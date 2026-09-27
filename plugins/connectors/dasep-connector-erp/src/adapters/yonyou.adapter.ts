@@ -1,5 +1,5 @@
 import { IExternalAdapter, ConnectorError } from "dasep-common"
-import { ConnectorConfig } from "../types"
+import type { ConnectorConfig } from "../types.ts"
 
 export class YonyouErpAdapter implements IExternalAdapter {
   readonly vendor = "yonyou"

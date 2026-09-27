@@ -3,3 +3,5 @@ packages:
   - "plugins/store/*"
   - "plugins/connectors/*"
   - "saas"
+allowBuilds:
+  esbuild: set this to true or false

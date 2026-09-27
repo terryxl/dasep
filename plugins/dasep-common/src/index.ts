@@ -4,9 +4,9 @@ export interface ITelemetryEvent {
     payload: Record<string, any>
   }
 
-import './types/cordis-augment';
+export * from './types/cordis-augment.ts';
 
-export * from "./types/connectors-types"
+export * from "./types/connectors-types.ts"
   
   export interface IGlobalOverrideConfig {
     [key: string]: any

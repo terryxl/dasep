@@ -1,4 +1,4 @@
-import { ITelemetryEvent } from '../types/telemetry.types'
+import type { ITelemetryEvent } from '../types/telemetry.types.ts'
 
 export interface IDasepFacade {
     getGlobalOverrideConfig(): Promise<Record<string,any>>

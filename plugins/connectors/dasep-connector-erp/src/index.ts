@@ -1,7 +1,7 @@
 import { Context } from "cordis"
 import { IDasepFacade, ITelemetryEvent, IExternalAdapter, ConnectorError } from "dasep-common"
-import { ConnectorConfig, IErpConnectorService } from "./types"
-import { createErpAdapter } from "./factory"
+import type { ConnectorConfig, IErpConnectorService } from "./types.ts"
+import { createErpAdapter } from "./factory.ts"
 
 declare module "cordis" {
   interface Services {

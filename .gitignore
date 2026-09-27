@@ -36,7 +36,8 @@ desktop/*.log
 !.env.template
 !.env.example
 
-.workbuddy
+.workbuddy/
+.opencode/
 source/deepseek-harness/
 
 # IDE

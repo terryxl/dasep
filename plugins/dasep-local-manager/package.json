@@ -1,6 +1,7 @@
 {
     "name": "@dasep-plugins/dasep-local-manager",
     "version": "1.0.0",
+    "type": "module",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "scripts": {
@@ -13,4 +14,4 @@
     "devDependencies": {
         "typescript": "^5.6.0"
     }
-}  
+}

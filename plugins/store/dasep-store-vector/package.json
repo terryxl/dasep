@@ -1,6 +1,7 @@
 {
     "name": "@dasep-plugins/dasep-store-vector",
     "version": "1.0.0",
+    "type": "module",
     "main": "./dist/index.js",
     "scripts": {
         "build": "tsc"

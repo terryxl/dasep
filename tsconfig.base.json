@@ -1,14 +1,24 @@
 {
     "$schema": "https://json.schemastore.org/tsconfig",
+    // 与 source/deepseek-harness 的 tsconfig.base.json 对齐：
+    //   - 源码相对导入一律写 `.ts` 后缀（DSH 源码 7136 处为此风格）
+    //   - allowImportingTsExtensions 允许这种写法
+    //   - rewriteRelativeImportExtensions 让 tsc emit 时把 `.ts` 改写成 `.js`，
+    //     产物因此是 Node 原生 ESM 可直接加载的（无需 bundler）
     "compilerOptions": {
-        "target": "ES2022",
-        "module": "CommonJS",
+        "target": "es2024",
+        "module": "esnext",
+        "moduleResolution": "bundler",
+        "declaration": true,
+        "declarationMap": true,
+        "sourceMap": true,
         "strict": true,
         "esModuleInterop": true,
         "skipLibCheck": true,
+        "allowImportingTsExtensions": true,
+        "rewriteRelativeImportExtensions": true,
+        "verbatimModuleSyntax": false,
         "resolveJsonModule": true,
-        "forceConsistentCasingInFileNames": true,
-        "declaration": true,
-        "declarationMap": true
+        "forceConsistentCasingInFileNames": true
     }
 }

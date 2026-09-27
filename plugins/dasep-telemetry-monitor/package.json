@@ -1,6 +1,7 @@
 {
     "name": "@dasep-plugins/dasep-telemetry-monitor",
     "version": "1.0.0",
+    "type": "module",
     "main": "./dist/index.js",
     "scripts": {
         "build": "tsc"

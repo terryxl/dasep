@@ -1,6 +1,6 @@
 import { IExternalAdapter } from "dasep-common"
-import { ConnectorConfig } from "./types"
-import { YonyouErpAdapter } from "./adapters/yonyou.adapter"
+import type { ConnectorConfig } from "./types.ts"
+import { YonyouErpAdapter } from "./adapters/yonyou.adapter.ts"
 
 export function createErpAdapter(cfg: ConnectorConfig): IExternalAdapter {
   switch (cfg.vendor) {
