@@ -1,0 +1,12 @@
+id: dasep-event-forward
+name: Dasep Event Forward
+description: DSH运行事件异步上报dasep后台，会话、skill、tool事件推送
+config:
+  batch_size:
+    type: number
+    description: 事件批量上报大小
+    default: 20
+  flush_interval_ms:
+    type: number
+    description: 批量刷出间隔毫秒
+    default: 1000

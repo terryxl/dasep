@@ -1,0 +1,3 @@
+id: dasep-approval-bridge
+name: Dasep Approval Bridge
+description: 审批桥接，支持本地自我确认或者远端业务领导审批，阻塞工具调用等待返回

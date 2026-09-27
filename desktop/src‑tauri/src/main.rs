@@ -1,0 +1,44 @@
+use tauri::Manager;
+use std::process::{Child, Command};
+
+enum BackendSource {
+    Dev,
+    Release
+}
+
+fn start_backend(app_handle: tauri::AppHandle) -> Child {
+    // 判断编译环境，区分开发/生产
+    #[cfg(debug_assertions)]
+    {
+        // dev模式：调用本机node，路径向上定位到项目根目录 source/deepseek‑harness
+        let root = std::env::current_dir().unwrap();
+        let mut p = Command::new("node");
+        p.arg("./source/deepseek-harness/dist/cli.js")
+            .arg("web")
+            .current_dir(root.parent().unwrap());
+        p.spawn().unwrap()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        // release 使用sidecar
+        let sidecar_path = app_handle.sidecar("dsh").unwrap();
+        Command::new(sidecar_path)
+            .arg("web")
+            .spawn()
+            .unwrap()
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            // 启动DSH后端子进程
+            let _child = start_backend(app.handle().clone());
+            Ok(())
+        })
+        .on_exit(|_app|{
+            // todo: kill dsh子进程，防止残留
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

@@ -1,0 +1,12 @@
+id: dasep-model-proxy
+name: Dasep Model Proxy
+description: 拉取会话所属用户模型配置；LLM发起前做配额校验；不转发大模型http报文
+config:
+  proxyMode:
+    type: string
+    enum: ["saas_proxy", "local_direct"]
+    default: "local_direct"
+  syncTokenToSaas:
+    type: boolean
+    description: local_direct模式是否把token计量上行同步SaaS
+    default: false

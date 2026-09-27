@@ -1,0 +1,3 @@
+id: dasep-token-meter
+name: Dasep Token Meter
+description: 采集LLM prompt/completion token消耗，上报dasep后台；只做采集，V2仅监控，V3配合model‑proxy做配额控制

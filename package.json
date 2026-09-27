@@ -1,0 +1,13 @@
+{
+    "name": "dasep-root",
+    "private": true,
+    "scripts": {
+        "install-all": "pnpm install",
+        "build:dsh": "cd source/deepseek-harness && pnpm run build",
+        "build:plugins": "node ./scripts/build-plugins.js",
+        "build": "pnpm build:dsh && pnpm build:plugins"
+    },
+    "devDependencies": {
+        "typescript": "^5.9.3"
+    }
+}

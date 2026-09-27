@@ -1,0 +1,16 @@
+{
+    "name": "@dasep-plugins/dasep-approval-bridge",
+    "version": "1.0.0",
+    "main": "./dist/index.js",
+    "scripts": {
+        "build": "tsc"
+    },
+    "dependencies": {
+        "dasep-common": "workspace:*",
+        "cordis": "^3.12.0"
+    },
+    "devDependencies": {
+        "typescript": "^5.6.0"
+    }
+  }
+  

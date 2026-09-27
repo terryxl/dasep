@@ -1,0 +1,11 @@
+id: dasep-connector-generic
+name: DASEP通用动态连接器插件
+description: DASEP通用动态连接器，支持管理界面运行时创建http连接器，无需编码；适合自定义http接口对接；复杂厂商系统请使用专用connector插件
+config:
+  enable:
+    type: boolean
+    default: false
+  pollInterval:
+    type: number
+    default: 3000
+    description: 配置轮询间隔毫秒，如果开启配置事件通知，设置0关闭轮询

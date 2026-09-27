@@ -1,0 +1,66 @@
+# Node / pnpm
+node_modules/
+.pnpm/
+pnpm-lock.yaml
+
+# 各个插件编译输出 dist
+plugins/*/dist/
+plugins/store/*/dist/
+plugins/connectors/*/dist/
+
+# source deepseek‑harness
+source/deepseek-harness/node_modules/
+source/deepseek-harness/.pnpm/
+source/deepseek-harness/dist/
+source/deepseek-harness/.env
+source/deepseek-harness/.env.local
+
+# saas业务后端
+saas/node_modules/
+saas/.pnpm/
+saas/dist/
+saas/.env
+saas/*.log
+
+# desktop tauri
+desktop/node_modules/
+desktop/.pnpm/
+desktop/target/
+desktop/src-tauri/target/
+desktop/build/
+desktop/*.log
+
+# 环境文件 禁止提交 .env，保留模板 .env.template / .env.template
+.env
+.env.*
+!.env.template
+!.env.example
+
+.workbuddy
+source/deepseek-harness/
+
+# IDE
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# OS 系统文件
+.DS_Store
+Thumbs.db
+
+# 临时日志
+*.log
+tmp/
+temp/
+
+# 本地开发产生，不需要提交
+*.local
+source/deepseek-harness/
+source/deepseek-harness/
+*.bak

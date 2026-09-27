@@ -1,0 +1,40 @@
+# dasep.patch.yml
+- insert: 
+    id: dasep-manager
+    name: "./plugins/dasep-manager"
+- insert: 
+    id: dasep-local-backend
+    name: "./plugins/dasep-local-backend"
+  - insert:
+    id: dasep-saas-manager
+    name: "./plugins/dasep-saas-manager"
+- insert:
+    id: dasep-session-gateway
+    name: "./plugins/dasep-session-gateway"
+- insert:
+    id: dasep-event-forward
+    name: "./plugins/dasep-event-forward"
+- insert:
+    id: dasep-approval-bridge
+    name: "./plugins/dasep-approval-bridge"
+- insert:
+    id: dasep-token-meter
+    name: "./plugins/dasep-token-meter"
+- insert:
+    id: dasep-model-proxy
+    name: "./plugins/dasep-model-proxy"
+- insert:
+    id: dasep-rag-bridge
+    name: "./plugins/dasep-rag-bridge"
+- insert:
+    id: dasep-telemetry-monitor
+    name: "./plugins/dasep-telemetry-monitor"
+- insert:
+    id: dasep-store-sql
+    name: "./plugins/store/dasep-store-sql"
+- insert:
+    id: dasep-store-vector
+    name: "./plugins/store/dasep-store-vector"
+- insert:
+    id: dasep-connector-erp
+    name: "./plugins/connectors/dasep-connector-erp"

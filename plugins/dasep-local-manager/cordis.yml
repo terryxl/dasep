@@ -1,0 +1,42 @@
+id: dasep-local-manager
+name: Dasep Local Backend
+description: 本地后端，替代 DASEP 云端子集能力；file/sqlite/mysql 可以同时启用，各司其职
+config:
+  fileStore:
+    type: object
+    properties:
+      enable:
+        type: boolean
+        default: false
+      base_path:
+        type: string
+        description: 文件存储根目录，用于导出临时文件
+  sqliteStore:
+    type: object
+    properties:
+      enable:
+        type: boolean
+        default: false
+      sqlite_path:
+        type: string
+        description: sqlite 数据库文件路径，主要用于遥测事件
+  mysqlStore:
+    type: object
+    properties:
+      enable:
+        type: boolean
+        default: false
+      mysql_host:
+        type: string
+      mysql_port:
+        type: number
+        default: 3306
+      mysql_user:
+        type: string
+      mysql_password:
+        type: string
+      mysql_database:
+        type: string
+      mysql_table_prefix:
+        type: string
+        default: "dasep_lb_"

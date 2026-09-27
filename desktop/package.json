@@ -1,0 +1,13 @@
+{
+    "name": "dasep-desktop",
+    "version": "0.1.0",
+    "private": true,
+    "scripts": {
+      "tauri": "tauri",
+      "dev": "tauri dev",
+      "build": "node ./scripts/pre-build.js && tauri build"
+    },
+    "devDependencies": {
+      "@tauri-apps/cli": "^2.0.0"
+    }
+}

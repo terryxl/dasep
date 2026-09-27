@@ -1,0 +1,21 @@
+id: dasep-connector-cms
+name: DASEP ERP连接器插件
+description: DASEP（数字AI智能执行中枢）ERP连接器插件，支持用友、金蝶等厂商；对外提供ERP业务能力供AI任务调用
+config:
+  vendor:
+    type: string
+    description: 选择厂商 yonyou|kingdee
+    default: "yonyou"
+  enable:
+    type: boolean
+    default: false
+  endpoint:
+    type: string
+    description: ERP开放接口地址
+  appKey:
+    type: string
+  appSecret:
+    type: string
+  timeout:
+    type: number
+    default: 10000

@@ -1,0 +1,52 @@
+id: dasep-manager
+name: Dasep Global Manager
+description: DASEP全局配置，提供saas后端地址、token、超时
+config:
+  ## 本地SAAS通信配置（原有settings）
+  dasep_base_url:
+    type: string
+  dasep_service_token:
+    type: string
+  request_timeout:
+    type: number
+    default: 3000
+  connect_timeout:
+    type: number
+    default: 500
+  retry_count:
+    type: number
+    default: 2
+
+  ## 业务行为开关、feature flags
+  enable_telemetry:
+    type: boolean
+    default: true
+  feature_flags:
+    type: object
+    properties:
+      enable_debug_log:
+        type: boolean
+        default: false
+      enable_sensitive_mask:
+        type: boolean
+        default: true
+
+  ## 远端配置同步开关
+  enable_remote_config_sync:
+    type: boolean
+    default: false
+  remote_config_path:
+    type: string
+  remote_poll_interval_ms:
+    type: number
+    default:10000
+  remote_config_overwrite_local:
+    type: boolean
+    default: false
+
+  ## 远端插件管控开关
+  enable_remote_plugin_control:
+    type: boolean
+    default: false
+  remote_plugin_control_path:
+    type: string
