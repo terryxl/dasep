@@ -8,7 +8,7 @@ const tscJs = path.join(rootDir, 'node_modules/typescript/lib/tsc.js');
 
 //第一步：优先编译 dasep‑common
 const commonDir = path.join(pluginsDir, 'dasep-common');
-console.log("\n👉 build plugin: dasep-common [priority]");
+console.log("\nbuild plugin: dasep-common [priority]");
 const retCommon = spawnSync(process.execPath, [tscJs, '--project', 'tsconfig.json'], {
     cwd: commonDir,
     stdio: ['inherit', 'inherit', 'inherit'],
@@ -42,7 +42,7 @@ for (const pluginPath of pluginFolders) {
     if (!fs.existsSync(pkgJsonPath)) {
         continue;
     }
-    console.log(`\n👉 build plugin: ${path.basename(pluginPath)}`);
+    console.log(`build plugin: ${path.basename(pluginPath)}`);
     const ret = spawnSync(process.execPath, [tscJs, '--project', 'tsconfig.json'], {
         cwd: pluginPath,
         stdio: ['inherit', 'inherit', 'inherit'],

@@ -1,0 +1,3 @@
+id: dasep-audit
+name: Dasep Audit
+description: append-only 合规轨迹，记录谁用了什么 prompt/skill/连接器、读了什么数据、批了什么；喂合规与计费。

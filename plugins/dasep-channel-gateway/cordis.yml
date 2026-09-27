@@ -1,0 +1,3 @@
+id: dasep-channel-gateway
+name: Dasep Channel Gateway
+description: 统一企微/钉钉/飞书/微信/网页/开放API 入站，生成会话交给 session-gateway。

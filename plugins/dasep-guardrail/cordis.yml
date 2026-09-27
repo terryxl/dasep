@@ -1,0 +1,3 @@
+id: dasep-guardrail
+name: Dasep Guardrail
+description: 围绕 model-proxy 与工具调用做自动安全预检；对“危险操作”决定直接拦 / 进审批 / 放行。

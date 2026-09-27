@@ -1,0 +1,3 @@
+id: dasep-notify
+name: Dasep Notify
+description: 将审批任务与系统告警推送到领导/员工终端，补齐“危险/业务审批 → 领导终端直接审核”的送达闭环。
