@@ -1,4 +1,4 @@
-# DASE 本地编译运行调试
+# DASEP 本地编译运行调试
 > 前置依赖：Node.js >=20.x、pnpm，`npm install -g pnpm`
 ## 前置说明
 - `source/deepseek-harness`：DSH上游内核
