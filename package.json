@@ -4,8 +4,11 @@
     "scripts": {
         "install-all": "pnpm install",
         "build:dsh": "cd source/deepseek-harness && pnpm run build",
+        "build:common": "node node_modules/typescript/bin/tsc -p dasep-common/tsconfig.json",
+        "build:storage": "node node_modules/typescript/bin/tsc -p dasep-storage/tsconfig.json",
         "build:plugins": "node ./scripts/build-plugins.js",
-        "build": "pnpm build:dsh && pnpm build:plugins"
+        "build:dasep": "pnpm build:common && pnpm build:storage && pnpm build:plugins",
+        "build": "pnpm build:dsh && pnpm build:common && pnpm build:storage && pnpm build:plugins"
     },
     "devDependencies": {
         "typescript": "^5.9.3"

@@ -1,0 +1,27 @@
+{
+    "name": "dasep-storage",
+    "version": "1.0.0",
+    "description": "dasep 持久化具体实现层：sqlite 数据库、文件缓存、配置读写（消费 dasep-common 的路径与接口）",
+    "type": "module",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.json"
+    },
+    "dependencies": {
+        "dasep-common": "workspace:*"
+    },
+    "devDependencies": {
+        "typescript": "^5.6.0",
+        "@types/node": "^22.0.0"
+    }
+}

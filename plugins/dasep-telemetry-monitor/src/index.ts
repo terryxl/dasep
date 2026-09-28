@@ -1,5 +1,5 @@
 import type { Context } from "cordis";
-import { DSH_HOOKS } from "dasep-common";
+import { DSH_HOOKS, onStart, onStop } from "dasep-common";
 
 export const name = "dasep-telemetry-monitor";
 
@@ -28,7 +28,7 @@ export function apply(ctx: Context, _cfg: any) {
         });
     }
 
-    ctx.on("stop", async () => {
+    onStop(ctx, async () => {
         ctx.logger.info(
             `[telemetry] unmounted. totalEvents=${Object.values(counts).reduce((a, b) => a + b, 0)} byType=${JSON.stringify(counts)}`,
         );

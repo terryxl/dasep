@@ -1,3 +1,24 @@
 id: dasep-saas-manager
-name: Dasep Token Meter
-description: 
+name: Dasep SaaS Manager
+description: SaaS 工作节点管理器；建立与控制面的 HTTP 连接，创建 dasep-common 的 DasepHttpClient 全局单例并注入 ctx.dasepHttp。单机本地部署时不加载本插件（改加载 dasep-local-manager）
+config:
+  baseUrl:
+    type: string
+    description: SaaS 控制面地址，如 https://saas.example.com
+  serviceToken:
+    type: string
+    description: 节点服务令牌
+  nodeId:
+    type: string
+    description: 节点身份 id
+  nodeSecret:
+    type: string
+    description: 节点身份密钥
+  requestTimeout:
+    type: number
+    default: 3000
+    description: 单次请求超时（ms）
+  probeOnStart:
+    type: boolean
+    default: true
+    description: 挂载时立刻探活；连不上只告警，不阻止加载

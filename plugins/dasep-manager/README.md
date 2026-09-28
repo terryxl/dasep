@@ -48,3 +48,61 @@ hook-router 只做「观察+翻译+重发」。要真正收到 DSH 事件，必�
 
 ### 测试
 见 `.workbuddy/hook-router-test.mjs`：挂载真实 hook-router + 真实 telemetry-monitor 到同一 cordis Context，发 DSH 原生事件名，验证 7 个 dasep 钩子均按名收到、无重复。
+
+---
+
+## 云端模型下发（已实现 · mock 版）
+
+`src/model-provision.ts` —— 从 SaaS 拉管理员配置的三个模型，**LLM 写进 DSH 内部存储**，embedding / rerank 登记到 dasep 自己的模型表。
+
+### 云端存 3 个模型：LLM / embedding / rerank
+
+| 种类 | 落点 | 说明 |
+|---|---|---|
+| **LLM** | **DSH 内部存储** | 写 `ctx.settings['llm-pi-ai'].providers.<id>` + `ctx.credentials` 凭证库。这与用户在本地「添加模型 provider」写的是**同两处**、同形状，效果等价 |
+| **embedding** | dasep 模型登记表 `ctx.dasepModels` | DSH 源码里**没有** embedding/rerank 的模型配置面（全仓搜不到），这类能力属 dasep RAG 侧，只能由 dasep 自己持有 |
+| **rerank** | 同上 | 同上 |
+
+> RAG 侧取用：`ctx.dasepModels.get('embedding')` / `.get('rerank')`。
+
+### DSH 侧写入形状（对齐 `packages/llm/llm-pi-ai`）
+```
+ctx.credentials.set('DASEP_SAAS_LLM_API_KEY', '<明文 key>')   // 凭证引用名必须是 shell 标识符
+ctx.settings.update('llm-pi-ai', {
+  providers: {
+    'dasep-saas-llm': {
+      displayName: '…', apiKeyEnv: 'DASEP_SAAS_LLM_API_KEY',
+      api: 'openai-completions', baseURL: '…',
+      models: [{ id: 'deepseek-chat', name: '…', contextWindow: …, maxTokens: … }],
+    },
+  },
+})
+```
+- 凭证引用名规则照抄 DSH 的 `deriveKeyRef()`（`packages/client/ui-settings-models/src/client/store.ts`）。
+- `update` 走合并语义，不会覆盖用户已有的其它 provider；若该路径非 volatile 字段被拒，会自动退回 `mutate` 路径寻址写入。
+- 明文 key **只进凭证库**，不进 settings。
+
+### 本地单机模式（http 为空）
+不加载 `dasep-saas-manager`（改加载 `dasep-local-manager`）时，`DasepHttpClient.getGlobal()` 为 `undefined`，
+本模块**只打一行日志**后直接返回，不写任何东西：
+```
+[dasep-manager] 本地单机模式：dasep-saas-manager 未挂载或未连上 SaaS（http 为空），跳过云端模型下发。
+```
+
+### 插件顺序无关
+若 `dasep-saas-manager` 挂载晚于本插件，首次 ready 时 http 仍为空 → 打跳过日志 → 收到 `dasep/saas-online` 事件后自动补跑一次。
+（没用 cordis 的 `internal/service`：那个事件带 isolate 过滤，跨 fork 收不到，实测无效。）
+
+### 配置项（`cordis.yml`）
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `model_provision_mode` | `mock` | `mock` 用内置模拟载荷；SaaS API 就绪后切 `remote` |
+| `models_path` | `/api/v1/nodes/models` | mode=remote 时的接口路径 |
+| `llm_settings_ns` | `llm-pi-ai` | DSH settings 命名空间，若 profile 改了 llm-pi-ai 实例 id 需同步 |
+| `llm_provider_id` | `dasep-saas-llm` | provider 路由 id |
+
+### 测试
+见 `.workbuddy/model-provision-test.mjs`，三个场景：
+- **A 本地单机模式**：不挂 saas 插件 → 只打一行日志，settings/credentials 零写入；
+- **B SaaS 模式**：挂 saas 插件 → 单例注入 `ctx.dasepHttp` → 三模型到位、LLM 写进 DSH、明文 key 不入配置；
+- **C 顺序颠倒**：manager 先挂载 → 首次跳过 → saas 上线后补跑成功。

@@ -50,3 +50,22 @@ config:
     default: false
   remote_plugin_control_path:
     type: string
+
+  ## 云端模型下发（LLM / embedding / rerank）
+  ## 说明：本地单机模式（不加载 dasep-saas-manager）下整段跳过，只打一行日志。
+  model_provision_mode:
+    type: string
+    default: mock
+    description: mock=用内置模拟载荷（SaaS API 未就绪时的默认），remote=真正请求 SaaS
+  models_path:
+    type: string
+    default: /api/v1/nodes/models
+    description: SaaS 模型配置接口路径（mode=remote 时生效）
+  llm_settings_ns:
+    type: string
+    default: llm-pi-ai
+    description: 写 LLM 用的 DSH settings 命名空间，即 llm-pi-ai 插件实例的 id
+  llm_provider_id:
+    type: string
+    default: dasep-saas-llm
+    description: 写 LLM 用的 provider 路由 id

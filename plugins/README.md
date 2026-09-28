@@ -180,3 +180,803 @@ DASEP 是基于 DSH 二次开发的桌面版，**核心智能体执行全部在�
 - dasep-connector-marketplace：连接器市场/目录服务
 
 > 暂缓（可选，未建骨架）：connector-esign 电子签、connector-logistics 物流（与 order 强相关，后置）；prompt/skill 内容库（V2，分配/启停已并入 manager 配置）。
+
+
+# 重构建议
+
+# DASEP 目标插件架构 · 功能责任清单
+
+## 分层原则
+
+L0 无业务 / L1 管控与安全 / L2 资产与授权 / L3 AI 能力 / L4 业务执行 / L5 系统适配 / L6 观测 / L7 持久化 / L8 部署形态
+
+每个插件统一规范：**定位 · 依赖 · 职责 · 暴露服务 · 明确不做 · 关键配置 · 内核扩展点**
+
+# L0 · 基础库（非插件）
+
+## dasep\-common
+
+**定位**：纯类型契约 \+ 无副作用工具，没有任何 cordis 入口。所有插件的公共依赖。
+
+**职责**
+
+- 公共 TS 类型：连接器模型、模型登记表、遥测事件、存储契约
+
+- 统一门面契约 `IDasepFacade`：getGlobalOverrideConfig / setGlobalOverrideConfig / getPluginControlState / setPluginControlState / acceptTelemetryEvent
+
+- DasepHttpClient：节点 → SaaS 的 HTTP 客户端（超时/重试/token 注入）
+
+- ConnectorError 统一异常语义
+
+- 路径常量（DSH\_HOME、数据目录、缓存目录）
+
+- DSH 宿主服务最小声明（DshSettingsService / DshCredentialService）
+
+**剥离业务**：`IGlobalOverrideConfig / IPluginControlState / IDasepFacade` 属于 manager 业务契约，移出到 `dasep-manager/src/contracts.ts`
+
+**修正**：lifecycle\.ts 的 onStart/onStop 双注册是过渡 hack。统一使用 DSH 的 `ctx.effect() + apply()` 返回 disposer，删除该文件
+
+**不做**：不含任何 service、不注册 hook、不读配置、不做鉴权
+
+# L1 · 管控与安全
+
+## dasep\-node 🆕 节点身份与设备准入
+
+吸收原 dasep\-manager 的节点管控职责
+
+**依赖**：dasep\-vault、dasep\-store\-sql、saas/local\-manager 之一
+
+**职责**
+
+- 节点身份：nodeId（设备唯一 ID，硬件指纹\+安装 UUID）、nodeName、绑定 tenantId
+
+- 首次注册/激活：管理员下发设备授权码 → 节点换取 nodeId/nodeSecret → 交 vault 加密落盘
+
+- 设备准入授权：消费云端下发的 capability 集合 —— documentIngest / ocr / embedding / connectorCall / apiForward / relayRole
+
+- 版本管理：客户端版本号上报、版本不匹配告警、静默升级包下载与校验
+
+- 插件开关下发：接收云端 pluginControlState，转换为本节点插件启停动作
+
+- 心跳与在线态：状态上报、断线退避、节点离线告警
+
+- 能力广播：发 dasep/node\-online、dasep/node\-offline、dasep/node\-capability 事件
+
+**暴露服务**：dasepNode：getId\(\) / getTenantId\(\) / getCapabilities\(\) / isAllowed\(cap\) / heartbeat\(\) / onCapabilityChange\(cb\)
+
+**不做**：不做用户/角色权限（→ dasep\-rbac）、不存业务数据、不做凭证加解密（→ dasep\-vault）
+
+**关键配置**：deviceAuthCode、nodeId、heartbeatIntervalMs、capabilityOverrides、autoUpdate
+
+**内核扩展点**：无
+
+## dasep\-rbac 🆕 四级权限（租户\-部门\-设备\-用户）
+
+从 manager 拆出，对应 STRUCYURE 3\.5 / P1 阶段
+
+**依赖**：dasep\-store\-sql、dasep\-saas\-manager / dasep\-local\-manager
+
+**职责**
+
+- 四级模型：tenant → department → device → user 资源隔离与继承
+
+- 主体管理：用户、角色、部门、设备租户级增删改查、SSO/LDAP 同步
+
+- 客体建模：Skill、连接器实例、提示词包、Agent 角色包、知识库、工具，统一`ResourceRef {type,id,tenantId,deptId}`
+
+- 授权判定：allow/deny 双向，deny 优先；部门默认 → 用户覆盖 → 角色并集
+
+- 可见性裁剪：`filterVisible()` 在资产注入 Agent 前做权限过滤
+
+- 三层前置校验：白名单校验 → 角色权限校验 → 员工状态校验
+
+- 高危能力默认关闭：通用连接器、shell、文件写入、凭证读取默认拒绝
+
+- 离职一键回收：禁用用户并回收其全部资产授权
+
+- 授权变更审计：所有 grant/revoke 接入 dasep\-audit
+
+**暴露服务**：dasepRbac：can\(\) / filterVisible\(\) / grant\(\) / revoke\(\) / revokeUser\(\) / switchPolicy\(\)
+
+**关键配置**：defaultPolicy、fourLevelEnforce、highRiskResources、deptIsolation
+
+**内核扩展点**：agent/pre\-step 裁剪、tools/guard
+
+**不做**：不存凭证、不做审批流、不解释授权语义
+
+## dasep\-vault 🆕 双模凭证保险箱（最高优先）
+
+STRUCYURE 3\.1 / 293 / 348\-349，核心差异化壁垒
+
+**依赖**：dasep\-store\-sql、OS 凭据管理器
+
+**职责**
+
+- 模式 B（个人凭证）：员工自录密钥存入本机 OS 凭据，不上云
+
+- 模式 A（全局凭证）：管理员统一密钥云端加密、本地解密使用
+
+- 优先级：个人凭证优先，无则校验全局凭证权限
+
+- 本地加密：内存解密、调用瞬间注入，不落盘、不进日志
+
+- 连接器凭证统一引用：实例绑定 credentialRef，由 vault 解析
+
+- 云端密文不参与业务调用，仅本地解密使用
+
+- 凭证轮换、吊销、离职清理、泄露应急处置
+
+- 凭证使用审计：仅记录引用 ID，不记录明文
+
+- 全局脱敏扫描：日志/遥测自动打码
+
+**暴露服务**：dasepVault：resolve\(\) / setPersonal\(\) / removePersonal\(\) / hasGlobal\(\) / rotate\(\) / scrub\(\)
+
+**关键配置**：personalStore、masterKeySource、globalCredentialTtl、allowPersonal
+
+**内核扩展点**：ctx\.credentials（大模型 Key 统一托管）
+
+**不做**：不存业务数据、不管理资产权限、不做网络请求
+
+## dasep\-manager（瘦身保留）
+
+剥离：节点身份、RBAC、凭证管理，仅保留中枢调度能力
+
+**依赖**：dasep\-telemetry、dasep\-node
+
+**职责**
+
+- hook\-router：DSH 内核事件映射 DASEP 系统钩子
+
+- 全局覆写配置：功能开关、模型策略、护栏、RAG 参数热更新
+
+- 统一遥测入口：转发事件至 dasep\-telemetry
+
+- 模型下发：拉取管理员 LLM/Embedding/Rerank 配置
+
+- 本地插件启停与状态查询 API
+
+- dasepFacade 全局门面入口
+
+**暴露服务**：dasepFacade、dasepConfig
+
+**必须修复**
+
+- 修复 hook\-router 空 disposer 问题
+
+- 清理废弃内核路径引用
+
+- 统一生命周期为 `ctx.effect() + apply()`
+
+**不做**：不管节点身份、不做 RBAC、不解密凭证、不做资产安装
+
+# L2 · 资产与授权（商业化核心）
+
+## dasep\-asset\-market 🆕 AI 资产市场客户端
+
+对应 STRUCYURE 第五章、P6 阶段
+
+**依赖**：dasep\-saas\-manager、dasep\-rbac、dasep\-skill\-registry、dasep\-prompt\-library、dasep\-connector\-core
+
+**职责**
+
+- 市场客户端：浏览、详情、版本、服务商信息展示
+
+- 四类资产：提示词包 / Skill / 连接器模板 / Agent 角色包
+
+- 免费领用、付费下单（交易全在云端）
+
+- 资产下载、本地落盘、节点分发
+
+- 资产安装/卸载/启用/停用（幂等执行）
+
+- 租户第三方资产开关：一键屏蔽非官方资产
+
+- 资产元数据安全校验、依赖合规校验
+
+- 版本更新、冲突处理、失败回滚
+
+- 资产标签、免责声明透传
+
+- 支持本地二次修改、禁止私自上架
+
+**暴露服务**：dasepAssetMarket：browse\(\) / detail\(\) / install\(\) / uninstall\(\) / enable\(\) / listInstalled\(\) / setThirdPartyPolicy\(\) / checkUpgrade\(\)
+
+**关键配置**：marketBaseUrl、allowThirdPartyAssets、autoInstallOfficial、assetCacheDir
+
+**不做**：不做交易结算、佣金、云端版权存储
+
+## dasep\-skill\-registry 🆕 Skill 注册与审核
+
+PLAN\.md 一期核心
+
+**依赖**：dasep\-rbac、dasep\-audit、dasep\-store\-sql
+
+**职责**
+
+- Skill 上传导入、格式识别、类型归类
+
+- 风险分级：低/中/高，可执行型默认中风险起
+
+- 静态安全扫描：硬编码密钥、高危域名、shell 检测
+
+- 管理员白名单管理
+
+- 版本快照、历史记录、版本对比、一键回滚
+
+- 审核流：提交\-通过\-驳回\-留痕
+
+- RBAC 角色绑定、员工 Skill 开关
+
+- Skill 调用统计、失败率、审批次数统计（V2）
+
+- 审核通过后注册至内核 Skill 体系
+
+**暴露服务**：dasepSkillRegistry：submit\(\) / approve\(\) / reject\(\) / list\(\) / snapshot\(\) / diff\(\) / rollback\(\) / grantToRole\(\) / scanReport\(\)
+
+**关键配置**：scanLevel、requireApproval、highRiskAutoDisable、skillDir
+
+**不做**：不执行 Skill、不落地工具白名单、不绑定知识库
+
+## dasep\-skill\-guard 🆕 Skill 权限护栏
+
+落地内核 `ctx.tools.restrict` 白名单机制
+
+**依赖**：dasep\-rbac、dasep\-audit
+
+**职责**
+
+- 解析 Skill 声明的 allow\_tools，编译为内核工具过滤器
+
+- Agent 作用域内强制工具白名单隔离
+
+- 未声明工具调用拦截 \+ 审计记录
+
+- 写入类工具强制断点确认，不可关闭
+
+- 只读工具支持配置关闭断点
+
+- Skill 源码密钥拦截，强制走 vault 凭证引用
+
+- 第三方 Skill 权限取「声明 ∩ 租户授权」交集
+
+- 子智能体权限继承，禁止逃逸
+
+**暴露服务**：dasepSkillGuard：applyTo\(\) / classify\(\) / isWriteTool\(\)
+
+**关键配置**：forceApprovalOnWrite、denyOnUndeclared、allowSubagentEscape
+
+**内核扩展点**：ctx\.tools\.restrict\(\) / ctx\.tools\.guard\(\) / approval/policy
+
+**不做**：不实现审批 UI、不做注入防御
+
+## dasep\-prompt\-library 🆕 提示词包
+
+**依赖**：dasep\-rbac、dasep\-asset\-market
+
+**职责**
+
+- 行业提示词包版本化管理、成套维护
+
+- 模板变量声明、参数 Schema、动态渲染
+
+- 供 Skill / 会话直接调用、支持命令挂载
+
+- RBAC 授权可见性控制
+
+- 行业标签检索、效果免责声明
+
+**暴露服务**：dasepPrompts：render\(\) / list\(\) / install\(\) / preview\(\)
+
+**不做**：不做向量检索、不存模型密钥
+
+# L3 · AI 能力（内核补齐 \+ 本地算力下沉）
+
+## dasep\-model\-proxy（瘦身重构）
+
+从自建代理改为内核 Provider 适配层
+
+**依赖**：dasep\-vault、dasep\-rbac、dasep\-telemetry
+
+**职责**
+
+- 多基座模型 Provider 注册（DeepSeek/通义/豆包/本地推理）
+
+- 模型密钥统一走 vault \+ ctx\.credentials
+
+- 多维度模型路由：用户/角色/Skill/Agent
+
+- Token 配额预检、超限降级
+
+- Token 用量上报遥测
+
+- Embedding/Rerank 模型全局登记，供上层组件复用
+
+**暴露服务**：dasepModelProxy：registerProviders\(\) / route\(\) / precheckQuota\(\) / getRegistry\(\)
+
+**明确删除**：自建 LLM 转发、流式封装、异常包装（内核已实现）
+
+**关键配置**：llmSettingsNs、llmProviderId、quotaPolicy、fallbackModel
+
+**内核扩展点**：registerConfigurableProviders / agent/request waterfall
+
+## dasep\-rag\-bridge（保留）
+
+补齐内核无检索能力缺口
+
+**依赖**：dasep\-store\-vector、dasep\-connector\-wiki、dasep\-rbac、dasep\-model\-proxy
+
+**职责**
+
+- 统一检索门面：query / retrieve
+
+- 三级检索优先级：本地副本 → 内网中继 → 云端主库
+
+- 租户/部门权限前置过滤，向量数据隔离
+
+- Rerank 重排能力封装
+
+- 溯源信息返回：页码、坐标、来源
+
+- 检索指标监控：命中率、空结果率、耗时
+
+- 结果组装注入 Agent 上下文
+
+**暴露服务**：dasepRag：query\(\) / retrieve\(\) / stats\(\) / setTopK\(\)
+
+**关键配置**：topK、rerankEnabled、tenantIsolation、cacheFirst
+
+**不做**：不解析文档、不切片、不向量化、不直接操作向量库底层
+
+## dasep\-doc\-tool 🆕 本地解析/OCR/切片/Embedding
+
+本地算力下沉核心组件，降低云端成本
+
+**依赖**：dasep\-model\-proxy、dasep\-store\-vector、dasep\-guardrail
+
+**职责**
+
+- 多格式文档解析：PDF/Word/Excel/图片/Markdown/HTML
+
+- 表格、多栏版式还原，合并单元格解析
+
+- 本地 OCR 票据、表单、扫描件结构化提取
+
+- 文本清洗：页眉页脚、断词、编码修复
+
+- 语义切片、保留章节/页码溯源元数据
+
+- 本地 Embedding 生成，原始文档不上云
+
+- 向量\+切片本地双写、增量上报云端
+
+- 临时文件自动清理、敏感文件不留残留
+
+- 作为可调用 Tool 开放给 Agent
+
+**暴露服务**：dasepDocTool：parse\(\) / ocr\(\) / chunk\(\) / embed\(\) / ingest\(\)
+
+**关键配置**：ocrEngine、ocrLang、chunkSize、embedConcurrency、uploadChunksToCloud
+
+**不做**：不管理知识库生命周期、不做检索、不上传原文件
+
+## dasep\-knowledge\-ingest（瘦身重构）
+
+**依赖**：dasep\-doc\-tool、dasep\-store\-vector、dasep\-saas\-manager
+
+**职责**
+
+- 多知识源注册：本地目录/NAS/连接器拉取/手工上传
+
+- 增量扫描、哈希去重、变更/删除处理
+
+- 知识管线编排：扫描→解析→切片→向量化→落库
+
+- 同步状态监控、失败重试
+
+- 文档变更事件通知，刷新 Agent 上下文
+
+- 云端增量同步、删除同步
+
+- 注册为内核知识源 Provider
+
+**暴露服务**：dasepKnowledgeIngest：addSource\(\) / scan\(\) / sync\(\) / status\(\) / removeSource\(\)
+
+**关键配置**：watchEnabled、scanIntervalMs、sourceRoots、batchSize
+
+**明确删除**：自研解析、切片、Embedding 逻辑（全部下沉 doc\-tool）
+
+**不做**：不做检索、不做权限判定
+
+## dasep\-guardrail（极致瘦身）
+
+核心逻辑约20行，依托内核扩展点实现
+
+**依赖**：dasep\-manager
+
+**职责**
+
+- Prompt 注入攻击识别与拦截
+
+- 身份证/手机号/密钥等敏感信息脱敏
+
+- 配合 skill\-guard 二次越权拦截
+
+- 行业合规词表过滤
+
+- 防护策略热更新（全局配置下发）
+
+- 基于 `tools/pre-execute` 与 `ctx.tools.guard` 实现拦截
+
+- 拦截事件统一审计落库
+
+**暴露服务**：dasepGuardrail：guardFactory\(\) / redact\(\) / scan\(\) / updatePolicy\(\)
+
+**关键配置**：enableInjectionDefense、enableRedaction、complianceDict、redactionPolicy
+
+**不做**：不做人工审批、不做权限判定
+
+# L4 · 业务执行编排
+
+## dasep\-workflow（原 dasep\-automation）
+
+**依赖**：dasep\-skill\-registry、dasep\-connector\-core、dasep\-approval\-bridge、dasep\-notify
+
+**职责**
+
+- DAG 业务流程编排、YAML 流程定义
+
+- 多触发源：手动/会话/定时/事件回调
+
+- 步骤类型：Skill调用、连接器调用、条件、循环、子流程、人工审批
+
+- 断点续跑、失败恢复、状态持久化
+
+- 步骤级重试、幂等防重
+
+- 步骤上下文变量传递、数据映射
+
+- 运行态可观测、轨迹追溯
+
+- 联动通知组件推送结果
+
+**暴露服务**：dasepWorkflow：define\(\) / run\(\) / resume\(\) / cancel\(\) / status\(\) / history\(\)
+
+**关键配置**：maxConcurrency、retryPolicy、checkpointEnabled、cronEnabled
+
+**不做**：不接管 Agent 主循环、不做可视化编辑器
+
+## dasep\-approval\-bridge（瘦身桥接层）
+
+**依赖**：dasep\-connector\-oa、dasep\-notify、dasep\-audit
+
+**职责**
+
+- 桥接内核原生 ApprovalService 能力，不重复造轮子
+
+- 多 OA/IM 远程审批人适配，收集审批结果回灌内核
+
+- 审批单标准化结构体定义
+
+- 外部审批回调适配、事件分发
+
+- 审批超时、降级、故障闭环策略
+
+- 审批请求幂等防重
+
+- 全流程审计留痕
+
+- 单次动作临时授权语义封装
+
+**暴露服务**：dasepApprovalBridge：request\(\) / registerAnswerer\(\) / decide\(\) / pending\(\)
+
+**明确删除**：自建工具阻塞、自建审批闸门
+
+**关键配置**：defaultPolicy、timeoutMs、failClosed、autoApproveMaxRisk
+
+**内核扩展点**：approval/request waterfall、ApprovalService
+
+## dasep\-notify（保留）
+
+**依赖**：dasep\-connector\-oa、dasep\-guardrail、dasep\-telemetry
+
+**职责**
+
+- 多通道触达：系统通知、邮件、企业IM
+
+- 系统事件订阅：审批、拦截、失败、离线、资产更新
+
+- 通知模板渲染、变量替换、深度链接
+
+- 触达策略、免打扰、值班升级
+
+- 消息幂等、重试、降级不阻塞主流程
+
+- IM 入站消息反向驱动会话/审批
+
+**暴露服务**：dasepNotify：subscribe\(\) / send\(\) / notify\(\) / bindInbound\(\)
+
+**关键配置**：channels、defaultChannel、quietHours、escalationPolicy
+
+**不做**：不推送未脱敏敏感数据、不做营销消息
+
+# L5 · 系统适配（连接器收敛层）
+
+## dasep\-connector\-core 🆕 连接器公共引擎
+
+所有连接器统一底座，消除重复代码
+
+**依赖**：dasep\-vault、dasep\-telemetry、dasep\-rbac
+
+**职责**
+
+- 统一 HTTP 引擎：超时、重试、退避、连接池
+
+- 多范式鉴权适配器：Bearer/Basic/ApiKey/HMAC 签名
+
+- 统一凭证解析（依赖 vault，不碰明文）
+
+- 限流熔断、并发控制、故障降级（防打垮业务系统）
+
+- 通用字段映射、类型转换、枚举、日期、单位换算
+
+- 厂商报文统一标准化、错误码统一翻译
+
+- 三种分页模式统一迭代器封装
+
+- 调用全链路遥测上报
+
+- 连接器实例注册中心、启停管理
+
+- Action 自动注册为 DSH 可调用工具（解决模型无法调用连接器痛点）
+
+**暴露服务**：dasepConnectorCore：register\(\) / get\(\) / list\(\) / invoke\(\) / test\(\)
+
+**关键配置**：defaultTimeoutMs、maxRetries、rateLimit、circuitBreaker、maskSecretsInLog
+
+**不做**：不实现厂商业务语义、不存储业务数据
+
+## dasep\-connector\-generic（主力保留）
+
+**依赖**：dasep\-connector\-core、dasep\-local\-manager、dasep\-rbac
+
+**职责**
+
+- UI 可视化动态创建 HTTP 连接器，无需编码发布
+
+- 实例独立配置、独立鉴权、独立开关、独立凭证引用
+
+- 接口模板、请求头、参数、Body、映射规则可视化配置
+
+- 连通性测试、样例回放
+
+- 高危权限标记、默认受控授权
+
+- 配置即时生效、自动生成 Agent 工具
+
+- 继承 core 限流熔断，支持实例级覆盖
+
+**约束**：仅适配通用 HTTP；复杂签名/OAuth 需 suite 专用适配器
+
+**不做**：不自动刷新 OAuth、不做复杂签名、不写业务逻辑
+
+## dasep\-connector\-suite 🆕 领域适配器收敛
+
+收敛 8 个老旧硬编码连接器为可商品化模板适配器
+
+**覆盖领域**：crm / erp / mes / wms / srm / lowcode / cms / ticket
+
+**依赖**：dasep\-connector\-core
+
+**职责**
+
+- 厂商产品线 profile 差异化适配（用友/U8/金蝶多版本）
+
+- 声明式适配器：配置\+轻量脚本，无硬编码业务
+
+- 统一错误码、分页、鉴权、重试封装
+
+- 可上架市场、版本化分发
+
+- V1 只读优先，规避写入复杂度
+
+**不做**：不做事务、不做单据写入、不硬编码厂商逻辑
+
+## dasep\-connector\-oa（保留）
+
+**依赖**：dasep\-connector\-core、dasep\-vault
+
+**职责**：OA审批发起、组织架构同步、公文摘要、IM 消息收发、回调事件化
+
+**明确删除**：自建审批状态机（移交 approval\-bridge）
+
+## dasep\-connector\-mail 🆕 邮箱适配
+
+**依赖**：dasep\-connector\-core、dasep\-doc\-tool、dasep\-notify
+
+**职责**：IMAP 收信、SMTP 发信、邮件解析、附件提取、AI 草稿生成、邮件事件驱动
+
+## dasep\-connector\-mcp 🆕 MCP 双向桥接
+
+**依赖**：内核 mcp group、dasep\-vault、dasep\-rbac
+
+**职责**：外部 MCP 工具纳入 DASEP、DASEP 能力对外暴露 MCP、命名空间隔离、权限映射、凭证托管、熔断摘除
+
+**明确删除**：自研 MCP 协议（复用内核）
+
+## dasep\-connector\-wiki（保留）
+
+**依赖**：dasep\-connector\-core、dasep\-knowledge\-ingest
+
+**职责**：多知识库平台适配、增量同步、权限求交、接入知识管线
+
+# L6 · 观测与审计
+
+## dasep\-telemetry 🆕 三合一合并
+
+合并：telemetry\-monitor \+ token\-meter \+ analytics \+ event\-forward
+
+**依赖**：dasep\-store\-sql
+
+**职责**
+
+- 全插件统一事件上报入口
+
+- 调用指标、耗时、错误率、熔断状态统计
+
+- 八维 Token 用量计量（会话/用户/角色/设备等）
+
+- 时间窗口聚合、实时指标计算
+
+- 阈值告警、异常突降突增检测
+
+- 多目标 Exporter：本地库/OTLP/Webhook
+
+- 大盘查询、用量趋势、ROI 视图
+
+**不做**：不做计费结算、不存敏感会话内容
+
+## dasep\-audit（瘦身保留）
+
+只消费事件、只做落库，不自建采集管道
+
+**依赖**：dasep\-telemetry、dasep\-store\-sql、dasep\-guardrail
+
+**职责**
+
+- 消费 DSH 内核会话、工具、审批、Agent 事件
+
+- 消费 DASEP 权限、资产、配置、凭证操作事件
+
+- 本地/云端双模式落库、可关闭云端上报
+
+- 数据脱敏、防篡改链式存储
+
+- 日志归档、过期清理、合规报表、追溯导出
+
+# L7 · 底层持久化
+
+## dasep\-store\-sql（保留）
+
+**职责**：SQL 驱动适配（SQLite/MySQL）、版本迁移、事务连接池、业务域数据表存储、崩溃恢复、WAL 备份
+
+**不做**：不存向量、不接管内核会话存储
+
+## dasep\-store\-vector（保留）
+
+**职责**：向量基础读写、本地/云端双写、租户分区、索引管理、LRU 缓存淘汰、维度校验、中继同步能力
+
+**不做**：不做切片、不做重排、不做权限过滤
+
+# L8 · 部署形态与组网
+
+## dasep\-saas\-manager（保留）
+
+SaaS 云端管控对接层
+
+**职责**：长连接保活、凭证托管、远程指令接收、状态上报、令牌轮换、配置冲突处理
+
+## dasep\-local\-manager（保留）
+
+本地单机管理后台，二选一替代 saas\-manager
+
+**职责**：本地管理 API、连接器/资产/权限/系统配置可视化管理
+
+## dasep\-relay 🆕 内网中继节点
+
+P7 增值内网隔离能力
+
+**职责**：内网向量/资产中继分发、白名单严格限流、流量节省、故障降级、转发审计
+
+**硬约束**：禁止转发原文档、密钥、大模型数据
+
+# 模式互斥矩阵
+
+|插件|本地开源模式|SaaS 增值模式|备注|
+|---|---|---|---|
+|dasep\-local\-manager|✅ 开启|❌ 关闭|本地独立后台|
+|dasep\-saas\-manager|❌ 关闭|✅ 开启|云端管控对接|
+|dasep\-relay|⭕ 可选|⭕ 可选|内网增值能力|
+|dasep\-store\-sql|SQLite|MySQL|自动适配|
+|dasep\-store\-vector|本地副本优先|云端主库优先|存储策略差异化|
+|其余 L0\-L7|✅ 通用|✅ 通用|运行时逻辑无差异|
+
+# 依赖与加载顺序（Cordis 规范）
+
+L0 dasep\-common（基础库）
+
+L7 dasep\-store\-sql、dasep\-store\-vector
+
+L1 dasep\-vault
+
+L1 dasep\-rbac
+
+L8 dasep\-saas\-manager / dasep\-local\-manager（二选一）
+
+L1 dasep\-node
+
+L6 dasep\-telemetry
+
+L6 dasep\-audit
+
+L1 dasep\-manager
+
+L3 dasep\-model\-proxy
+
+L3 dasep\-doc\-tool
+
+L3 dasep\-knowledge\-ingest
+
+L3 dasep\-rag\-bridge
+
+L3 dasep\-guardrail
+
+L2 dasep\-skill\-registry
+
+L2 dasep\-skill\-guard
+
+L2 dasep\-prompt\-library
+
+L4 dasep\-notify
+
+L4 dasep\-approval\-bridge
+
+L2 dasep\-asset\-market
+
+L5 dasep\-connector\-core
+
+L5 各业务连接器
+
+L4 dasep\-workflow
+
+L8 dasep\-relay
+
+# 新旧架构变更对照
+
+- **保留**：dasep\-common、dasep\-manager、dasep\-local\-manager、dasep\-saas\-manager、dasep\-audit、dasep\-rag\-bridge、dasep\-notify、store\-sql、store\-vector、connector\-oa、connector\-wiki
+
+- **更名**：dasep\-automation → dasep\-workflow
+
+- **合并重构**：telemetry\-monitor \+ token\-meter \+ analytics \+ event\-forward → dasep\-telemetry
+
+- **瘦身重构**：model\-proxy、knowledge\-ingest、guardrail、approval\-bridge
+
+- **彻底收敛**：8 个独立业务连接器 → connector\-suite 模板包
+
+- **全新新增**：node、rbac、vault、asset\-market、skill\-registry、skill\-guard、prompt\-library、doc\-tool、connector\-core、connector\-mail、connector\-mcp、relay
+
+# 核心落地优先级建议
+
+1. P0：修复现有生命周期、hook 内存泄漏、依赖报错（可运行底座）
+
+2. P1：dasep\-common 类型契约 \+ vault \+ rbac 基础安全底座
+
+3. P2：connector\-core 统一引擎，解决模型无法调用连接器核心问题
+
+4. P3：skill\-registry \+ skill\-guard 资产安全治理
+
+5. P4：doc\-tool 本地算力下沉、RAG 闭环
+
+6. P5：asset\-market 商业化生态底座
+
+> （注：部分内容可能由 AI 生成）

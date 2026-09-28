@@ -1,0 +1,26 @@
+{
+    "name": "dasep-common",
+    "version": "1.0.0",
+    "description": "dasep 基础工具、常量、抽象接口类型（契约层，零 runtime 依赖）",
+    "type": "module",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.json"
+    },
+    "dependencies": {},
+    "devDependencies": {
+        "typescript": "^5.6.0",
+        "cordis": "^3.12.0",
+        "@types/node": "^20.0.0"
+    }
+}

@@ -6,23 +6,13 @@ const rootDir = path.resolve(__dirname, '../');
 const pluginsDir = path.join(rootDir, 'plugins');
 const tscJs = path.join(rootDir, 'node_modules/typescript/lib/tsc.js');
 
-//第一步：优先编译 dasep‑common
-const commonDir = path.join(pluginsDir, 'dasep-common');
-console.log("\nbuild plugin: dasep-common [priority]");
-const retCommon = spawnSync(process.execPath, [tscJs, '--project', 'tsconfig.json'], {
-    cwd: commonDir,
-    stdio: ['inherit', 'inherit', 'inherit'],
-    shell: false
-});
-if(retCommon.status !==0){
-    console.error("❌ dasep‑common build failed, abort build");
-    process.exit(1);
-}
+// 注：dasep-common / dasep-storage 已迁移为顶层包，由根 package.json 的
+// build:common / build:storage 编译，不再由本脚本处理。
 
-//收集插件列表，排除dasep‑common
+//收集插件列表
 const entries = fs.readdirSync(pluginsDir, { withFileTypes: true });
 let pluginFolders = entries
-    .filter(d => d.isDirectory() && d.name !== 'dasep-common')
+    .filter(d => d.isDirectory())
     .map(d => path.join(pluginsDir, d.name));
 
 //二级 connectors插件 plugins/connectors/*
