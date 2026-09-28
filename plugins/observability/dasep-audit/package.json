@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-audit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "审计与操作日志（双通道） — 合规与追溯的落点。append-only + hash chain，不可篡改。与 telemetry 的区别是\"可聚合 vs 不可篡改\"",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,9 +1,6 @@
 packages:
-  - "plugins/*"
-  - "plugins/store/*"
-  - "plugins/connectors/*"
-  # 顶层 dasep-common 已接管 `dasep-common` 包名，排除旧 plugins 下的同名包
-  - "!plugins/dasep-common"
+  # 插件按 §2.2 能力分层放在 plugins/L<n>-<职责>/ 下，故用二级通配
+  - "plugins/*/*"
   - "dasep-common"
   - "dasep-storage"
   - "saas"

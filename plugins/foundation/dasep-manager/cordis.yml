@@ -1,0 +1,28 @@
+# dasep-manager — 系统门面与事件总线
+# 职责分层：L0 底座与本机治理　目录：plugins/foundation/dasep-manager/
+# 架构依据：plugins/STRUCTURE.md §2.6 第 1 行、§4 第 1 项、§6 依赖图
+id: dasep-manager
+name: 系统门面与事件总线
+description: 客户端的单一入口与胶水层：对外承接内核事件，对内广播 dasep 事件，并把全局覆写配置收口
+
+config:
+  enable_telemetry:
+    type: boolean
+    default: true
+    description: 遥测总开关；真正的执行点在 dasep-telemetry
+  enable_model_config_push:
+    type: boolean
+    default: true
+    description: 是否从管控面拉取三类模型配置并广播
+  model_config_pull_interval_ms:
+    type: number
+    default: 300000
+    description: 模型配置拉取周期
+  enable_hook_router:
+    type: boolean
+    default: true
+    description: 是否承接内核事件并广播为 dasep 钩子事件
+  feature_flags:
+    type: object
+    default: {}
+    description: 全局覆写开关集合（护栏、限额、上报等）

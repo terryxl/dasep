@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-prompt-library",
+  "version": "1.0.0",
+  "private": true,
+  "description": "提示词包 — 提示词资产的内容与渲染中枢：成套、模板化、参数化",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

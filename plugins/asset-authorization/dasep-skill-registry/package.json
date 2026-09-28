@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-skill-registry",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Skill 注册与审核 — Skill 的入库闸门：能不能进、什么版本、风险多高",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

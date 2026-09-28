@@ -1,0 +1,32 @@
+# dasep-approval — 审核中心 ★
+# 职责分层：L4 执行与协同　目录：plugins/execution-collaboration/dasep-approval/
+# 架构依据：plugins/STRUCTURE.md §2.6 第 23 行、§4 第 23 项、§6 依赖图
+id: dasep-approval
+name: 审核中心 ★
+description: "这一次要不要人批"的唯一裁决者。核心设计是注册式回答器——它定义插槽，不知道谁会来填（2.3 无环依赖的关键）
+
+config:
+  default_action:
+    type: string
+    default: approve
+    description: 未命中规则时的默认动作 pass / approve / redact / limit / block
+  on_timeout:
+    type: string
+    default: reject
+    description: 审核超时动作（fail-closed，不建议改）
+  timeout_minutes:
+    type: number
+    default: 60
+    description: 审核超时时长
+  enable_timeout_escalation:
+    type: boolean
+    default: true
+    description: 超时后是否升级到上级
+  internal_inbox:
+    type: boolean
+    default: true
+    description: 是否启用内置审核收件箱
+  enable_redact_before_return:
+    type: boolean
+    default: true
+    description: redact 动作是否先脱敏再返回

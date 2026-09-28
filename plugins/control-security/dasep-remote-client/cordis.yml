@@ -1,0 +1,32 @@
+# dasep-remote-client — 远端管控面客户端
+# 职责分层：L1 管控与安全　目录：plugins/control-security/dasep-remote-client/
+# 架构依据：plugins/STRUCTURE.md §2.6 第 6 行、§4 第 6 项、§6 依赖图
+id: dasep-remote-client
+name: 远端管控面客户端
+description: control-plane 的一种远程实现。它是"连管控面的管道"，不是管控面本体，也不是 local-manager 的二选一
+
+config:
+  endpoint:
+    type: string
+    default: ''
+    description: 官方 SaaS 或客户自研管控面地址
+  connect_mode:
+    type: string
+    default: poll
+    description: poll=HTTP 轮询；ws=长连接
+  poll_interval_ms:
+    type: number
+    default: 30000
+    description: 轮询周期（connect_mode=poll）
+  request_timeout_ms:
+    type: number
+    default: 10000
+    description: 单次请求超时
+  max_backoff_ms:
+    type: number
+    default: 300000
+    description: 断线退避上限
+  verify_command_signature:
+    type: boolean
+    default: true
+    description: 远程指令签名校验与重放防护

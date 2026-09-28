@@ -1,0 +1,36 @@
+# dasep-notify — 消息触达
+# 职责分层：L4 执行与协同　目录：plugins/execution-collaboration/dasep-notify/
+# 架构依据：plugins/STRUCTURE.md §2.6 第 24 行、§4 第 24 项、§6 依赖图
+id: dasep-notify
+name: 消息触达
+description: 全系统唯一的对外发声口。任何需要"告诉人"的事都发事件给它
+
+config:
+  enable_email_channel:
+    type: boolean
+    default: false
+    description: 是否启用邮件通道
+  enable_im_channel:
+    type: boolean
+    default: false
+    description: 是否启用 IM 通道
+  dnd_start:
+    type: string
+    default: '22:00'
+    description: 免打扰开始时间（HH:mm）
+  dnd_end:
+    type: string
+    default: '08:00'
+    description: 免打扰结束时间（HH:mm）
+  max_retry:
+    type: number
+    default: 3
+    description: 发送失败重试次数
+  retry_backoff_ms:
+    type: number
+    default: 5000
+    description: 重试退避基数
+  fail_open:
+    type: boolean
+    default: true
+    description: 触达失败绝不阻塞主流程

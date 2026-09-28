@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-manager",
+  "version": "1.0.0",
+  "private": true,
+  "description": "系统门面与事件总线 — 客户端的单一入口与胶水层：对外承接内核事件，对内广播 dasep 事件，并把全局覆写配置收口",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

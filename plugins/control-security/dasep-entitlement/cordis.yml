@@ -1,0 +1,24 @@
+# dasep-entitlement — 会员权益与配额执行
+# 职责分层：L1 管控与安全　目录：plugins/control-security/dasep-entitlement/
+# 架构依据：plugins/STRUCTURE.md §2.6 第 10 行、§4 第 10 项、§6 依赖图
+id: dasep-entitlement
+name: 会员权益与配额执行
+description: 商业权益在客户端的唯一执行点。与 rbac 取交集：一个管"授权"，一个管"买了没"
+
+config:
+  tier:
+    type: string
+    default: local
+    description: local=单机（配额无限）；其余为订阅等级
+  degrade_before_reject:
+    type: boolean
+    default: true
+    description: 超配额时先降级再拒绝
+  token_warning_ratio:
+    type: number
+    default: 0.8
+    description: Token 配额预警比例
+  enforce_concurrency:
+    type: boolean
+    default: true
+    description: 是否执行并发会话配额

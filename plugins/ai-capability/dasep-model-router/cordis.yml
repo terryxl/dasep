@@ -1,0 +1,32 @@
+# dasep-model-router — 模型路由与密钥托管
+# 职责分层：L3 AI 能力　目录：plugins/ai-capability/dasep-model-router/
+# 架构依据：plugins/STRUCTURE.md §2.6 第 16 行、§4 第 16 项、§6 依赖图
+id: dasep-model-router
+name: 模型路由与密钥托管
+description: 客户端的模型配置路由层。只做"选哪个模型、用哪个 Key、够不够量"，绝不代理流量
+
+config:
+  preferred_key_source:
+    type: string
+    default: personal
+    description: personal=个人 Key 优先；managed=管理员统一 Key 优先
+  allow_switch_source:
+    type: boolean
+    default: true
+    description: 是否允许用户随时切换 Key 来源
+  default_llm_model:
+    type: string
+    default: ''
+    description: 默认 LLM 模型
+  enable_key_health_check:
+    type: boolean
+    default: true
+    description: 是否做密钥连通性探测
+  key_check_interval_ms:
+    type: number
+    default: 3600000
+    description: 密钥健康检查周期
+  quota_precheck:
+    type: boolean
+    default: true
+    description: 调用前是否预检 Token 配额

@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-connector-commerce",
+  "version": "1.0.0",
+  "private": true,
+  "description": "销售订单与客服 — 电商店铺与客服两条强相关链路合并：订单源于客服会话，客服产生订单",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

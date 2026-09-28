@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-connector-mail",
+  "version": "1.0.0",
+  "private": true,
+  "description": "邮箱（IMAP / SMTP） — 邮件的收发与解析。注意：它是 Agent 的输入源与输出审计对象，不是自动发信工具",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

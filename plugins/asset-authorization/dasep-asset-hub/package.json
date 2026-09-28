@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-asset-hub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "资产中心 — 6 类资产的本地生命周期中枢：注册、装卸、启用、版本、依赖、可见性",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

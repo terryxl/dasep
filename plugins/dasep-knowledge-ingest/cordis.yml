@@ -1,3 +1,0 @@
-id: dasep-knowledge-ingest
-name: Dasep Knowledge Ingest
-description: DASEP Agent 本地知识库摄取层；扫描本地目录/文件，解析、分块并向量化写入向量库，为 rag-bridge 提供本地私有知识源（rag-bridge 只做检索桥，不摄取本地文件）。

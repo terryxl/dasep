@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-channel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "多渠道接入 — 把\"消息从哪来\"这一维度收口到一个插件，其余插件不感知渠道差异",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

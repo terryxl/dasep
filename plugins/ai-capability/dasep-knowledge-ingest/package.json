@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-knowledge-ingest",
+  "version": "1.0.0",
+  "private": true,
+  "description": "知识摄取 — 知识进入向量世界的唯一通道。决定\"扫什么、切完写哪、多久扫一次\"",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,7 +1,7 @@
 /**
  * SaaS 控制面 HTTP 客户端（工作节点侧）。
  *
- * 由 `dasep-saas-manager` 创建**全局单例**并注入 cordis 上下文（`ctx.dasepHttp`）；
+ * 由 `dasep-remote-client` 创建**全局单例**并注入 cordis 上下文（`ctx.dasepHttp`）；
  * 其它业务插件通过 `DasepHttpClient.getGlobal()` 或 `ctx.dasepHttp` 取用。
  *
  * 本地单机模式（只加载 `dasep-local-manager`）下没人创建它，
@@ -113,7 +113,7 @@ export class DasepHttpClient {
 
     private static _globalInstance: DasepHttpClient | undefined
 
-    /** 设置全局实例，由 dasep-saas-manager 调用；传 undefined 即撤销。 */
+    /** 设置全局实例，由 dasep-remote-client 调用；传 undefined 即撤销。 */
     public static setGlobal(inst: DasepHttpClient | undefined) {
         DasepHttpClient._globalInstance = inst
     }

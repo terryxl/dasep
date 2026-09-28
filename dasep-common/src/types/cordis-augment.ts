@@ -72,7 +72,7 @@ declare module 'cordis' {
         "agent/request-error": (payload: { agent?: unknown; turn: number; step: number; provider: string; failure: unknown; retryPolicy?: unknown; signal?: unknown }, next?: () => Promise<unknown>) => void | Promise<unknown>;
 
         /**
-         * SaaS 客户端上线通知。由 `dasep-saas-manager` 在注入 `ctx.dasepHttp` 后发射，
+         * SaaS 客户端上线通知。由 `dasep-remote-client` 在注入 `ctx.dasepHttp` 后发射，
          * 供比它更早挂载的插件（如 dasep-manager）补跑云端逻辑，免除插件顺序要求。
          * @param client 已就绪的 SaaS HTTP 客户端
          */
@@ -86,7 +86,7 @@ declare module 'cordis' {
     export interface Context {
         /**
          * SaaS 控制面 HTTP 客户端（全局单例）。
-         * 只有 `dasep-saas-manager` 挂载并连通后才存在；
+         * 只有 `dasep-remote-client` 挂载并连通后才存在；
          * 本地单机模式（只加载 `dasep-local-manager`，不加载 saas 插件）下为 undefined。
          */
         dasepHttp?: DasepHttpClient;

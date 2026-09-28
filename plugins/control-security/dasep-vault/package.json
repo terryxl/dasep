@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-vault",
+  "version": "1.0.0",
+  "private": true,
+  "description": "凭证保险箱 ★最高优先 — 唯一能拿到明文凭证的地方。整个系统里只有它在调用瞬间把明文注入内存",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

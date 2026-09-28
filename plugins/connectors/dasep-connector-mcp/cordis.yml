@@ -1,0 +1,32 @@
+# dasep-connector-mcp — MCP 双向桥接
+# 职责分层：L5 连接器　目录：plugins/connectors/dasep-connector-mcp/
+# 架构依据：plugins/STRUCTURE.md §2.6 第 33 行、§4 第 33 项、§6 依赖图
+id: dasep-connector-mcp
+name: MCP 双向桥接
+description: 让 DASEP 既能吃外部 MCP 工具，又能被外部 MCP 客户端使用，一次打通生态
+
+config:
+  transports:
+    type: array
+    default: ["stdio","sse","streamable-http"]
+    description: 启用的 MCP 传输方式
+  enable_inbound:
+    type: boolean
+    default: true
+    description: 是否聚合外部 MCP Server 工具
+  enable_outbound:
+    type: boolean
+    default: false
+    description: 是否导出 DASEP 能力为 MCP Server
+  outbound_bind_host:
+    type: string
+    default: 127.0.0.1
+    description: 出站 MCP 服务绑定地址（默认仅本机回环）
+  health_check_interval_ms:
+    type: number
+    default: 60000
+    description: 健康检查周期
+  auto_evict_unhealthy:
+    type: boolean
+    default: true
+    description: 不可用时是否自动摘除工具

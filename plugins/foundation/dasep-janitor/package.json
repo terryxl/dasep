@@ -1,0 +1,23 @@
+{
+  "name": "@dasep-plugins/dasep-janitor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "本机运维与缓存治理 — 客户端\"水电煤\"运维：保证磁盘不爆、缓存不脏、数据库不慢",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*",
+    "dasep-storage": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

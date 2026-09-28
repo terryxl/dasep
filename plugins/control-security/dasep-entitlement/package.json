@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-entitlement",
+  "version": "1.0.0",
+  "private": true,
+  "description": "会员权益与配额执行 — 商业权益在客户端的唯一执行点。与 rbac 取交集：一个管\"授权\"，一个管\"买了没\"",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

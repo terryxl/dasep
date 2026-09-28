@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-connector-suite",
+  "version": "1.0.0",
+  "private": true,
+  "description": "业务系统适配模板包 — 把 8 大领域的企业系统适配做成\"配置化 adapter 商品\"。收敛\"每厂商一个插件\"的做法",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

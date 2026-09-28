@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-rbac",
+  "version": "1.0.0",
+  "private": true,
+  "description": "授权判定 ★ — 唯一说了算\"这个主体能不能用这个资产\"的插件。组织授权的单一裁决点",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

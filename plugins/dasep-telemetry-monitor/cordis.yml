@@ -1,8 +1,0 @@
-id: dasep-telemetry-monitor
-name: Dasep Telemetry Monitor
-description: DSH实例进程、插件状态监控，定时上报dasep运维接口
-config:
-  reportInterval:
-      type: number
-      default: 10000
-      description: 上报间隔毫秒

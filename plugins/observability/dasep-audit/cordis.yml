@@ -1,0 +1,32 @@
+# dasep-audit — 审计与操作日志（双通道）
+# 职责分层：L6 观测　目录：plugins/observability/dasep-audit/
+# 架构依据：plugins/STRUCTURE.md §2.6 第 35 行、§4 第 35 项、§6 依赖图
+id: dasep-audit
+name: 审计与操作日志（双通道）
+description: 合规与追溯的落点。append-only + hash chain，不可篡改。与 telemetry 的区别是"可聚合 vs 不可篡改"
+
+config:
+  capture_tool_payload:
+    type: boolean
+    default: false
+    description: 工具载荷捕获开关；捕获后必须脱敏再落库
+  operation_retention_days:
+    type: number
+    default: 90
+    description: 操作日志保留天数
+  audit_retention_days:
+    type: number
+    default: 365
+    description: 审计日志保留天数
+  enable_archive:
+    type: boolean
+    default: true
+    description: 是否归档超期日志
+  cloud_report:
+    type: boolean
+    default: true
+    description: SaaS 模式下是否上报云端（受租户开关控制）
+  hash_chain:
+    type: boolean
+    default: true
+    description: append-only + hash chain 完整性校验

@@ -1,0 +1,22 @@
+{
+  "name": "@dasep-plugins/dasep-model-router",
+  "version": "1.0.0",
+  "private": true,
+  "description": "模型路由与密钥托管 — 客户端的模型配置路由层。只做\"选哪个模型、用哪个 Key、够不够量\"，绝不代理流量",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "cordis": "^3.18.1",
+    "typescript": "^5.9.3"
+  }
+}

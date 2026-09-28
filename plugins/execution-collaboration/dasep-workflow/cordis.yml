@@ -1,0 +1,32 @@
+# dasep-workflow — 自动化编排
+# 职责分层：L4 执行与协同　目录：plugins/execution-collaboration/dasep-workflow/
+# 架构依据：plugins/STRUCTURE.md §2.6 第 25 行、§4 第 25 项、§6 依赖图
+id: dasep-workflow
+name: 自动化编排
+description: 把"多步骤、需要人参与、可断点续跑"的流程从会话里拿出来，做成可复用的编排
+
+config:
+  max_concurrent_runs:
+    type: number
+    default: 5
+    description: 最大并发运行数
+  step_retry:
+    type: number
+    default: 2
+    description: 步骤级重试次数
+  step_timeout_ms:
+    type: number
+    default: 300000
+    description: 单步骤超时
+  enable_checkpoint:
+    type: boolean
+    default: true
+    description: 是否启用检查点断点续跑
+  idempotency_ttl_hours:
+    type: number
+    default: 24
+    description: 幂等键保留时长
+  enable_cron_trigger:
+    type: boolean
+    default: true
+    description: 是否启用 cron 定时触发

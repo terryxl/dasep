@@ -1,0 +1,24 @@
+# dasep-connector-suite — 业务系统适配模板包
+# 职责分层：L5 连接器　目录：plugins/connectors/dasep-connector-suite/
+# 架构依据：plugins/STRUCTURE.md §2.6 第 28 行、§4 第 28 项、§6 依赖图
+id: dasep-connector-suite
+name: 业务系统适配模板包
+description: 把 8 大领域的企业系统适配做成"配置化 adapter 商品"。收敛"每厂商一个插件"的做法
+
+config:
+  read_only_first:
+    type: boolean
+    default: true
+    description: MVP 阶段只封装查询类
+  allow_write_actions:
+    type: boolean
+    default: false
+    description: 写入类后置（V3），开启后默认强制审核
+  adapter_search_path:
+    type: string
+    default: ''
+    description: adapter 声明文件目录（配置化，非硬编码厂商）
+  default_required_permissions:
+    type: array
+    default: []
+    description: adapter 默认声明的权限列表

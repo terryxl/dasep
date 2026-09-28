@@ -1,0 +1,32 @@
+# dasep-store-sql — 业务域仓储
+# 职责分层：L7 持久化　目录：plugins/persistence/dasep-store-sql/
+# 架构依据：plugins/STRUCTURE.md §2.6 第 36 行、§4 第 36 项、§6 依赖图
+id: dasep-store-sql
+name: 业务域仓储
+description: 全系统唯一允许建业务表的地方。存储的"业务面"
+
+config:
+  db_file_name:
+    type: string
+    default: dasep.db
+    description: 数据库文件名（位于 db/ 目录）
+  wal_mode:
+    type: string
+    default: WAL
+    description: 日志模式
+  busy_timeout_ms:
+    type: number
+    default: 5000
+    description: 锁等待超时
+  migration_lock:
+    type: boolean
+    default: true
+    description: 迁移是否加锁（避免并发启动冲突）
+  backup_on_start:
+    type: boolean
+    default: false
+    description: 启动时是否备份
+  enable_table_registry_check:
+    type: boolean
+    default: true
+    description: 启动时校验所有业务表已声明 A/B/C/D 类别与权威源（DB-1）
