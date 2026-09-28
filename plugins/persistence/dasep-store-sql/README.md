@@ -3,7 +3,7 @@
 > **业务域仓储**
 >
 > - 职责分层：L7 持久化　目录 `plugins/persistence/`
-> - 架构依据：[STRUCTURE.md](../../STRUCTURE.md) §2.6 第 36 行、§4 第 36 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 36 行、§4 第 36 项、§6 依赖图
 
 ## 职责
 
@@ -11,7 +11,7 @@
 
 ## 功能清单
 
-- 业务域表（本插件拥有）：user_preference installation profile grant subject resource asset asset_install kb_binding prompt_pack skill skill_version tool_allowlist connector_instance adapter_profile mcp_server vault_secret control_plane_cache vector_source ingest_state rag_stat guardrail_policy telemetry_event metric_agg operation_log audit_log approval_task notify_template channel_binding oa_mapping wiki_space_map market_record workflow_run workflow_run_state janitor_stat session_binding 等（app_config 为设备级配置，落 config/ 经 IAppConfigStore，见 3.5）
+- 业务域表（本插件拥有）：user_preference installation profile grant subject resource asset asset_install kb_binding prompt_pack skill skill_version tool_allowlist connector_instance adapter_profile mcp_server vault_secret control_plane_cache vector_source ingest_state rag_stat guardrail_policy telemetry_event metric_agg operation_log audit_log approval_task notify_template channel_binding oa_mapping wiki_space_map market_record workflow_run workflow_run_state janitor_stat session_binding 等（app_config 为本机全局配置，落 config/ 经 IAppConfigStore，见 3.5）
 - Schema 迁移：版本号、向前迁移、失败回滚
 - 事务与连接池：批量写审计 / 遥测的事务边界
 - 域仓储 API：按域暴露增删改查，供业务插件消费

@@ -1,6 +1,6 @@
 # dasep-entitlement — 会员权益与配额执行
 # 职责分层：L1 管控与安全　目录：plugins/control-security/dasep-entitlement/
-# 架构依据：plugins/STRUCTURE.md §2.6 第 10 行、§4 第 10 项、§6 依赖图
+# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 10 行、§4 第 10 项、§6 依赖图
 id: dasep-entitlement
 name: 会员权益与配额执行
 description: 商业权益在客户端的唯一执行点。与 rbac 取交集：一个管"授权"，一个管"买了没"

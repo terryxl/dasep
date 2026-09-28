@@ -1,0 +1,71 @@
+/**
+ * 日志工厂（dasep-storage / log）
+ *
+ * 宿主启动时用这里的函数组装"配置 → sink → logger"，
+ * 内部模块（file-log-store.ts）不感知配置文件。
+ */
+import { createLogger, DEFAULT_LOG_CONFIG, getLogRoot, normalizeLogConfig, } from 'dasep-common';
+import { FileLogStore } from "./file-log-store.js";
+/**
+ * 创建文件日志存储（LOG.zh.md §3 / §6）。
+ * 落点默认 getLogRoot()，多 Profile 传 profileId 走独立目录（§6.6 / L-11）。
+ */
+export function createFileLogStore(opts) {
+    return new FileLogStore({
+        logRoot: opts?.logRoot ?? getLogRoot(opts?.profileId),
+        config: opts?.config ?? DEFAULT_LOG_CONFIG,
+        clock: opts?.clock,
+        pid: opts?.pid ?? process.pid,
+        quiet: opts?.quiet,
+    });
+}
+/**
+ * 从 ~/.dasep/config/app.json 的 logging 节点构造 ILogConfig。
+ *
+ * **两阶段时序**（LOG.zh.md §5 / CONFIG.zh.md §0 约束 5）：
+ *   阶段一  FileLogStore 先用 DEFAULT_LOG_CONFIG 建起来（此时配置服务尚未就绪）
+ *   阶段二  配置服务就绪后调本函数覆盖
+ *
+ * 入参刻意是 `IConfigService`（只有 `readGlobal`）而不是可写的 `IAppConfigStore`：
+ * 后者带 `set`/`write`，等于把 app.json 的写能力递给日志工厂，
+ * 与「app.json 系统只读」冲突。
+ *
+ * 读不到 / 字段非法时回落 DEFAULT_LOG_CONFIG，不抛错——
+ * 日志配置坏掉不能阻止应用启动。
+ */
+export async function loadLogConfig(configService) {
+    try {
+        const app = await configService.readGlobal();
+        return normalizeLogConfig(app?.logging);
+    }
+    catch {
+        return DEFAULT_LOG_CONFIG;
+    }
+}
+/**
+ * 一步组装日志：读 app.json → 建 store → 造根 logger。
+ * 返回的 logger 供**宿主 / sys** 使用（scope 默认 `dasep`）。
+ * 插件请走 {@link createPluginLogger}，别拿根 logger 再 child(pluginId)。
+ */
+export async function bootstrapLogger(configService, scope = 'dasep', opts) {
+    const config = await loadLogConfig(configService);
+    const store = createFileLogStore({ ...opts, config });
+    return { store, logger: createLogger(store, scope, { clock: opts?.clock }) };
+}
+/**
+ * 给单个插件造 logger：**scope 固定为 pluginId**（如 `dasep-audit`）。
+ *
+ * 插件写日志的唯一正规入口（LOG.zh.md §3「把 ILogger 注入插件 ctx」）：
+ *
+ *   const { store } = await bootstrapLogger(configService)    // 宿主启动一次
+ *   ctx.dasepLogger = createPluginLogger(store, 'dasep-audit')
+ *
+ * scope 用 pluginId 而非 `dasep.<pluginId>`：app.json 的 `logging.overrides`
+ * 以插件 id 为键（§5.2），scope 与键同形用户才能不看文档就配对。
+ * 插件内 `child('worker')` 得到 `dasep-audit.worker`，仍被 `dasep-audit` 覆盖
+ * （resolveThreshold 逐级截前缀）。
+ */
+export function createPluginLogger(sink, pluginId, opts) {
+    return createLogger(sink, pluginId, opts);
+}
+//# sourceMappingURL=factory.js.map

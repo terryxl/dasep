@@ -3,7 +3,7 @@
 > **会话与 Agent 编排接入**
 >
 > - 职责分层：L4 执行与协同　目录 `plugins/execution-collaboration/`
-> - 架构依据：[STRUCTURE.md](../../STRUCTURE.md) §2.6 第 21 行、§4 第 21 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 21 行、§4 第 21 项、§6 依赖图
 
 ## 职责
 

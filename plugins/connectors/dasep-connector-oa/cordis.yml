@@ -1,6 +1,6 @@
 # dasep-connector-oa — OA + IM 通道
 # 职责分层：L5 连接器　目录：plugins/connectors/dasep-connector-oa/
-# 架构依据：plugins/STRUCTURE.md §2.6 第 30 行、§4 第 30 项、§6 依赖图
+# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 30 行、§4 第 30 项、§6 依赖图
 id: dasep-connector-oa
 name: OA + IM 通道
 description: 两条通道合一：组织架构数据源（供 rbac / 本地 org 域）+ IM 交互通道（供 notify / channel）

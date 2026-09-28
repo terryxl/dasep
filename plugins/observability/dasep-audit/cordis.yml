@@ -1,6 +1,6 @@
 # dasep-audit — 审计与操作日志（双通道）
 # 职责分层：L6 观测　目录：plugins/observability/dasep-audit/
-# 架构依据：plugins/STRUCTURE.md §2.6 第 35 行、§4 第 35 项、§6 依赖图
+# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 35 行、§4 第 35 项、§6 依赖图
 id: dasep-audit
 name: 审计与操作日志（双通道）
 description: 合规与追溯的落点。append-only + hash chain，不可篡改。与 telemetry 的区别是"可聚合 vs 不可篡改"

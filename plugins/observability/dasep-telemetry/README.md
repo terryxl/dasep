@@ -3,7 +3,7 @@
 > **统一观测**
 >
 > - 职责分层：L6 观测　目录 `plugins/observability/`
-> - 架构依据：[STRUCTURE.md](../../STRUCTURE.md) §2.6 第 34 行、§4 第 34 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 34 行、§4 第 34 项、§6 依赖图
 
 ## 职责
 

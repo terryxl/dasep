@@ -3,7 +3,7 @@
 > **远程知识源**
 >
 > - 职责分层：L5 连接器　目录 `plugins/connectors/`
-> - 架构依据：[STRUCTURE.md](../../STRUCTURE.md) §2.6 第 32 行、§4 第 32 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 32 行、§4 第 32 项、§6 依赖图
 
 ## 职责
 

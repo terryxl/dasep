@@ -3,7 +3,7 @@
 > **系统门面与事件总线**
 >
 > - 职责分层：L0 底座与本机治理　目录 `plugins/foundation/`
-> - 架构依据：[STRUCTURE.md](../../STRUCTURE.md) §2.6 第 1 行、§4 第 1 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 1 行、§4 第 1 项、§6 依赖图
 
 ## 职责
 
@@ -19,7 +19,7 @@
 
 ## 数据所有权
 
-app_config（全局覆写配置：设备级类别 B 落 config/，经 IAppConfigStore；策略类覆写属 A 类缓存，经 control-plane）
+app_config（全局覆写配置：本机类别 B 落 config/，经 IAppConfigStore；策略类覆写属 A 类缓存，经 control-plane）
 
 ## 依赖
 

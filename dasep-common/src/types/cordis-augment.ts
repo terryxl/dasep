@@ -1,5 +1,6 @@
 import type {} from 'cordis';
 import type { DasepHttpClient } from '../http/dasep-client.ts';
+import type { ILogger } from '../log/log.types.ts';
 import type { DasepModelRegistry } from './model.types.ts';
 import type { DshCredentialService, DshSettingsService } from './dsh-host.types.ts';
 
@@ -96,6 +97,18 @@ declare module 'cordis' {
         settings?: DshSettingsService;
         /** DSH 原生凭证服务——API Key 存这里，不进配置文件 */
         credentials?: DshCredentialService;
+        /**
+         * 注入的日志器（LOG.zh.md §3）。
+         *
+         * 由宿主创建、**scope 已固定为本插件的 pluginId**（如 `dasep-audit`），
+         * 所以 `app.json` 的 `logging.overrides` 用插件 id 当键就能命中（§5.2）。
+         * 插件要写子模块日志用 `ctx.dasepLogger.child('worker')`，
+         * scope 变 `dasep-audit.worker`，仍会被 `dasep-audit` 的 override 覆盖。
+         *
+         * 插件**禁止**自己 new 文件句柄或直连 `dasep-storage`。
+         * 宿主未注入时（单测、库模式）为 undefined，调用前先判空或走 `console`。
+         */
+        dasepLogger?: ILogger;
     }
 }
 

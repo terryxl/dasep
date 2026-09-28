@@ -1,6 +1,6 @@
 # dasep-model-router — 模型路由与密钥托管
 # 职责分层：L3 AI 能力　目录：plugins/ai-capability/dasep-model-router/
-# 架构依据：plugins/STRUCTURE.md §2.6 第 16 行、§4 第 16 项、§6 依赖图
+# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 16 行、§4 第 16 项、§6 依赖图
 id: dasep-model-router
 name: 模型路由与密钥托管
 description: 客户端的模型配置路由层。只做"选哪个模型、用哪个 Key、够不够量"，绝不代理流量

@@ -1,6 +1,6 @@
 # dasep-asset-hub — 资产中心
 # 职责分层：L2 资产与授权　目录：plugins/asset-authorization/dasep-asset-hub/
-# 架构依据：plugins/STRUCTURE.md §2.6 第 11 行、§4 第 11 项、§6 依赖图
+# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 11 行、§4 第 11 项、§6 依赖图
 id: dasep-asset-hub
 name: 资产中心
 description: 6 类资产的本地生命周期中枢：注册、装卸、启用、版本、依赖、可见性

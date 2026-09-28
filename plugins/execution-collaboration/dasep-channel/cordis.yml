@@ -1,6 +1,6 @@
 # dasep-channel — 多渠道接入
 # 职责分层：L4 执行与协同　目录：plugins/execution-collaboration/dasep-channel/
-# 架构依据：plugins/STRUCTURE.md §2.6 第 22 行、§4 第 22 项、§6 依赖图
+# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 22 行、§4 第 22 项、§6 依赖图
 id: dasep-channel
 name: 多渠道接入
 description: 把"消息从哪来"这一维度收口到一个插件，其余插件不感知渠道差异

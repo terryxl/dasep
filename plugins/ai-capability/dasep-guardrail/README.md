@@ -3,7 +3,7 @@
 > **安全护栏**
 >
 > - 职责分层：L3 AI 能力　目录 `plugins/ai-capability/`
-> - 架构依据：[STRUCTURE.md](../../STRUCTURE.md) §2.6 第 20 行、§4 第 20 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 20 行、§4 第 20 项、§6 依赖图
 
 ## 职责
 

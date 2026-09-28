@@ -1,0 +1,81 @@
+/**
+ * 配置工厂（dasep-storage / config）
+ */
+import { type IAppConfigStore, type IConfigService } from 'dasep-common';
+export type { IAppConfigStore, IConfigService };
+/** 配置工厂的可选项 */
+export interface ConfigFactoryOptions {
+    /**
+     * 配置目录。省略则取 `getConfigRoot()`，即 `~/.dasep/config`。
+     *
+     * 两种用法：
+     *   - **生产**：不传 → `~/.dasep/config`
+     *     （Windows `C:\Users\<u>\.dasep\config`、macOS `/Users/<u>/.dasep/config`、
+     *     Linux `/home/<u>/.dasep/config`）
+     *   - **开发**：传 {@link getRepoConfigDir} → 直接用仓库里的 `config/`，
+     *     不碰用户家目录
+     *
+     * 只覆盖 config 而不重定向 dataRoot，是为了让开发模式的改动范围锁在
+     * `config/` 一个目录里——storage/cache/logs 仍走 `~/.dasep`，git status 干净。
+     */
+    configDir?: string;
+}
+/** 创建配置存储实例。默认 `~/.dasep/config`，可用 `opts.configDir` 覆盖。 */
+export declare function createConfigStore(opts?: ConfigFactoryOptions): IAppConfigStore;
+/**
+ * 创建配置服务（CONFIG.zh.md）。
+ * - readGlobal：读 `config/app.json`，**系统只读**（用户可手改文件）
+ * - readPlugin / writePluginOverride：读写 `config/plugins/{pluginId}.json`（稀疏覆盖）
+ * - forPlugin：给插件的自助改配置句柄
+ *
+ * 首次落盘调一次 `ensureConfigFiles()`，app.json 无则按模板建、有则原样保留。
+ *
+ * 写入前需先 forPlugin() 或 registerSchemas() 注册该插件 schema，否则写入被拒绝。
+ */
+export declare function createConfigService(opts?: ConfigFactoryOptions & {
+    env?: DasEnv;
+}): IConfigService;
+/**
+ * 仓库内 `config/` 目录。**仅开发模式使用**。
+ *
+ * 从本文件位置反推（`dasep-storage/src/config/` 上溯三级到仓库根），
+ * 不写死绝对路径，Windows / macOS / Linux 通用。
+ *
+ * 打包发布时由安装器把这份目录复制到 `~/.dasep/config`（见 CHECKLIST.md）。
+ */
+export declare function getRepoConfigDir(): string;
+/** 运行环境 */
+export type DasEnv = 'dev' | 'prod';
+/**
+ * 判定 dev / prod。
+ *
+ * **只有环境变量能切到 dev**，没有「目录存在即 dev」这种自动推断：
+ * 打包后的桌面版如果误判成 dev，会去读安装目录旁的 `config/`——那里可能
+ * 是只读的、也可能是上一次安装残留，写进去等于改用户看不到的地方。
+ * 猜错的代价不对称，所以宁可默认 prod。
+ *
+ * 打开方式（两处任选，建议第一处）：
+ *   1. `DASEP_ENV=dev`  ← 推荐，意图明确
+ *   2. `NODE_ENV=development`  ← 通用习惯，pnpm dev 脚本里通常已经有了
+ */
+export declare function resolveDasEnv(): DasEnv;
+/**
+ * 按环境解析配置目录。
+ *
+ * | 环境 | 配置目录 |
+ * | --- | --- |
+ * | dev  | `<repo>/config` |
+ * | prod | `~/.dasep/config` |
+ *
+ * 三平台的用户目录由 `os.homedir()` 给出，不用自己拼：
+ *   Windows `C:\Users\<user>\.dasep\config`
+ *   macOS   `/Users/<user>/.dasep/config`
+ *   Linux   `/home/<user>/.dasep/config`
+ *
+ * 即使是 dev，也要求仓库 `config/app.json` 确实存在才用仓库目录；
+ * 否则回落 prod——半套配置比没有配置更难查。
+ */
+export declare function resolveConfigDir(opts?: ConfigFactoryOptions & {
+    env?: DasEnv;
+}): string;
+//# sourceMappingURL=factory.d.ts.map

@@ -3,7 +3,7 @@
 > **实例身份与 Profile**
 >
 > - 职责分层：L1 管控与安全　目录 `plugins/control-security/`
-> - 架构依据：[STRUCTURE.md](../../STRUCTURE.md) §2.6 第 5 行、§4 第 5 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 5 行、§4 第 5 项、§6 依赖图
 
 ## 职责
 
@@ -32,7 +32,7 @@ installation、profile
 
 ## 明确不做
 
-- 无"设备准入审批"
+- 无"实例准入审批"（DASEP 只装在用户自己的电脑上，没有「设备」概念）
 - 不读策略（→ control-plane）
 - 不判权限
 - 不管知识库内容

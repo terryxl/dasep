@@ -1,7 +1,7 @@
 # DASEP 插件体系（37 个插件）
 
-> **本文档只做导航。** 架构定义、职责边界、数据所有权、依赖方向一律以 **[STRUCTURE.md](./STRUCTURE.md)** 为准；本文档不重复、不覆盖、不引入新结论。
-> 修改插件划分时，先改 `STRUCTURE.md`，再改本索引。
+> **本文档只做导航。** 架构定义、职责边界、数据所有权、依赖方向一律以 **[PLUGIN.zh.md](../docs/dev/PLUGIN.zh.md)** 为准；本文档不重复、不覆盖、不引入新结论。
+> 修改插件划分时，先改 `docs/dev/PLUGIN.zh.md`，再改本索引。
 
 ## 目录布局
 
@@ -19,14 +19,14 @@ plugins/
 └─ persistence/            持久化（L7）
 ```
 
-> 分层编号 `L<n>` 只表达职责归属，**不是**依赖顺序。真实依赖方向见 [STRUCTURE.md §6](./STRUCTURE.md)。
+> 分层编号 `L<n>` 只表达职责归属，**不是**依赖顺序。真实依赖方向见 [PLUGIN.zh.md §6](../docs/dev/PLUGIN.zh.md)。
 
 ## 插件索引
 
 | # | 插件 | 层 | 目录 | 职责 |
 |---|---|---|---|---|
 | 1 | [`dasep-manager`](./foundation/dasep-manager/) | L0 | `foundation/` | 客户端的单一入口与胶水层：对外承接内核事件，对内广播 dasep 事件，并把全局覆写配置收口 |
-| 2 | [`dasep-preference`](./foundation/dasep-preference/) | L0 | `foundation/` | 唯一"记住用户"的能力。纯本地、永不上云，兼管设备偏好与用户记忆两类内容 |
+| 2 | [`dasep-preference`](./foundation/dasep-preference/) | L0 | `foundation/` | 唯一"记住用户"的能力。纯本地、永不上云，兼管本机偏好与用户记忆两类内容 |
 | 3 | [`dasep-janitor`](./foundation/dasep-janitor/) | L0 | `foundation/` | 客户端"水电煤"运维：保证磁盘不爆、缓存不脏、数据库不慢 |
 | 4 | [`dasep-control-plane`](./control-security/dasep-control-plane/) | L1 | `control-security/` | 策略与元数据的唯一来源。定义 13 域 SPI，并提供"本地实现"这一默认实现 |
 | 5 | [`dasep-installation`](./control-security/dasep-installation/) | L1 | `control-security/` | 回答"我是谁、我属于谁、我能自述什么能力"，与 control-plane 的"我能用啥"严格分离 |
@@ -76,7 +76,7 @@ plugins/<layer-slug>/<plugin-id>/
 
 ## 相关文件
 
-- [`STRUCTURE.md`](./STRUCTURE.md) —— 架构唯一权威来源（划分准则、服务与事件契约、依赖图、不变量）
+- [`../docs/dev/PLUGIN.zh.md`](../docs/dev/PLUGIN.zh.md) —— 架构唯一权威来源（划分准则、服务与事件契约、依赖图、不变量）
 - [`../dasep.patch.yml`](../dasep.patch.yml) —— 插件加载清单，分组对齐 §6 依赖图
 - [`../scripts/build-plugins.js`](../scripts/build-plugins.js) —— 递归发现职责目录并逐个编译
 - [`../dasep-common/`](../dasep-common/) —— 类型契约与路径（插件唯一可依赖的公共库）

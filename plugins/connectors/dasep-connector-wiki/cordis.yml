@@ -1,6 +1,6 @@
 # dasep-connector-wiki — 远程知识源
 # 职责分层：L5 连接器　目录：plugins/connectors/dasep-connector-wiki/
-# 架构依据：plugins/STRUCTURE.md §2.6 第 32 行、§4 第 32 项、§6 依赖图
+# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 32 行、§4 第 32 项、§6 依赖图
 id: dasep-connector-wiki
 name: 远程知识源
 description: 把已有的企业 Wiki 变成知识源。只做"源适配"，不进入知识管线之后

@@ -1,6 +1,6 @@
 # dasep-local-manager — 本地管理后台
 # 职责分层：L1 管控与安全　目录：plugins/control-security/dasep-local-manager/
-# 架构依据：plugins/STRUCTURE.md §2.6 第 7 行、§4 第 7 项、§6 依赖图
+# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 7 行、§4 第 7 项、§6 依赖图
 id: dasep-local-manager
 name: 本地管理后台
 description: 本地模式下的配置入口与管理 UI。管"怎么配"，不管"配置是什么"（那是 control-plane）、不管"存在哪"（那是 store-sql）

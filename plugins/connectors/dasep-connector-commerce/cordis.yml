@@ -1,6 +1,6 @@
 # dasep-connector-commerce — 销售订单与客服
 # 职责分层：L5 连接器　目录：plugins/connectors/dasep-connector-commerce/
-# 架构依据：plugins/STRUCTURE.md §2.6 第 29 行、§4 第 29 项、§6 依赖图
+# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 29 行、§4 第 29 项、§6 依赖图
 id: dasep-connector-commerce
 name: 销售订单与客服
 description: 电商店铺与客服两条强相关链路合并：订单源于客服会话，客服产生订单

@@ -24,7 +24,7 @@ export function apply(ctx: Context, config: InstallationConfig = {}) {
   ctx.logger.info('[dasep-installation] 已加载')
 
   onStart(ctx, () => {
-    // 按 STRUCTURE.md §4 第 5 项实现能力；功能清单见本目录 README.md
+    // 按 PLUGIN.zh.md §4 第 5 项实现能力；功能清单见本目录 README.md
   })
 
   onStop(ctx, () => {

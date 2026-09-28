@@ -1,6 +1,6 @@
 # dasep-store-vector — 向量持久化
 # 职责分层：L7 持久化　目录：plugins/persistence/dasep-store-vector/
-# 架构依据：plugins/STRUCTURE.md §2.6 第 37 行、§4 第 37 项、§6 依赖图
+# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 37 行、§4 第 37 项、§6 依赖图
 id: dasep-store-vector
 name: 向量持久化
 description: 向量的唯一读写通道，与 knowledge-ingest（决定写哪）和 rag-bridge（决定查什么）严格分离

@@ -3,7 +3,7 @@
 > **授权判定 ★**
 >
 > - 职责分层：L1 管控与安全　目录 `plugins/control-security/`
-> - 架构依据：[STRUCTURE.md](../../STRUCTURE.md) §2.6 第 8 行、§4 第 8 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 8 行、§4 第 8 项、§6 依赖图
 
 ## 职责
 
