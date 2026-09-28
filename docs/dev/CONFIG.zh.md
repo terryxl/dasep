@@ -6,10 +6,12 @@
 >
 > **与其它文档的关系**：插件划分与数据所有权以 `PLUGIN.zh.md` 为准。**凡涉及"配置放在哪、什么格式、谁覆盖谁"，一律以本文为准**；本文与其它文档冲突时以本文为准。
 >
-> **现状声明**：本文定义**口径**。已落地的代码：`dasep-storage` 的 `JsonConfigStore`（`configDir/<section>.json`）、`FileConfigService`（稀疏合并 + schema 校验 + 插件自助句柄 `forPlugin`）、`dasep-common` 的 `mergePluginConfig` / `validatePatch` / `normalizeLogConfig`。
+> **业务敏感数据不在本文范围**：模型 API Key 的加密、密钥生命周期与存储表结构见 [`CRYPTO.zh.md`](CRYPTO.zh.md)。
+>
+> **现状声明**：已落地代码为 `dasep-storage` 的 `JsonConfigStore`（`configDir/<section>.json`）、`FileConfigService`（稀疏合并 + schema 校验 + 插件自助句柄 `forPlugin`）、`dasep-common` 的 `mergePluginConfig` / `validatePatch` / `normalizeLogConfig`。
 >
 > **两处代码落后于本文**（详见 CHECKLIST.md D、E）：
-> 1. §4 规定默认值以 `cordis.yml` 的 `config.*.default` 为准，**当前未实现**——运行时吃的是插件在 `forPlugin()` 里手写的 TS schema，`cordis.yml` 无任何代码读取（125 个 yml 中 37 个有 `config:` 段，插件 TS 中 0 个已写 schema）。
+> 1. §4 规定默认值以 `cordis.yml` 的 `config.*.default` 为准，**当前未实现**——运行时吃的是插件在 `forPlugin()` 里手写的 TS schema。
 > 2. §5「并发写需临时文件 + rename」未实现，实际是直接覆写。
 
 ---
@@ -50,14 +52,12 @@
 | dev | `<repo>/config` | 直接改仓库里的文件，改完即生效，不碰用户家目录 |
 | prod | `~/.dasep/config` | 客户实际使用；安装时由安装器从仓库 `config/` 拷贝而来 |
 
-判定由 `resolveDasEnv()` / `resolveConfigDir()` 负责。**只认环境变量**（`DASEP_ENV=dev`
-或 `NODE_ENV=development`）切 dev，**不做「目录存在即 dev」的自动推断**——打包后的桌面版
-一旦误判成 dev，会去读安装目录旁那份 `config/`，那里可能是只读的，也可能是上次安装的残留。
-猜错的代价不对称，所以默认一律 prod。
+判定由 `resolveDasEnv()` / `resolveConfigDir()` 负责：**只认环境变量**（`DASEP_ENV=dev` 或
+`NODE_ENV=development`）切 dev，**不做「目录存在即 dev」的自动推断**，默认一律 prod。
 
-`config/app.json` 入库且内容为全量默认值，dev 与安装共用同一份，不再另存 `app.example.json`
-（两份同内容文件必然漂移）。`config/plugins/*.example.json` 是**稀疏覆盖样例**，
-只作文档，**安装时不拷**。详见 [`../../config/README.md`](../../config/README.md) 与 CHECKLIST.md A、B。
+`config/app.json` 入库且内容为全量默认值，dev 与安装共用同一份，不另存 `app.example.json`。
+`config/plugins/*.example.json` 是**稀疏覆盖样例**，只作文档，**安装时不拷**。
+详见 [`../../config/README.md`](../../config/README.md) 与 CHECKLIST.md A、B。
 
 ### 1.2 分类与归属
 
@@ -78,19 +78,13 @@
 
 **结论：本机全局配置用 `~/.dasep/config/app.json`，插件覆盖用 `~/.dasep/config/plugins/{pluginId}.json`，都是 JSON。构建期 schema 用 `cordis.yml`，是 YAML。**
 
-理由：
-
-| 维度 | 说明 |
-|---|---|
-| **已有实现** | `IAppConfigStore` 已经是 section → JSON 的实现（`configDir/<section>.json`，key 走点分路径）。改 YAML 是破坏性变更，收益不抵成本 |
-| **写入方不同** | YAML 适合**人写**、机器只读（`cordis.yml` 正是这种：Git 托管、人写、运行时只读）。运行时配置是**机器读写**（设置页 `set()`、CLI 改参），JSON 的序列化-反序列化往返安全，无需引入 YAML 解析依赖 |
-| **YAML 的坑** | 隐式类型转换（`yes`/`no` → bool、`1.0` → string）、锚点别名、重复 key 静默覆盖、多文档——这些在"用户可改的配置"上是实打实的数据损坏来源，而收益仅是可读性 |
-| **可读性已够** | 配置量级是几十到几百个 key，JSON 带缩进完全可读；且配置的主要交互方是设置页，不是人手编辑 |
+分工依据是**读写方不同**：`cordis.yml` 是人写、机器只读（Git 托管、运行时只读），YAML 适合；运行时配置是机器读写（设置页 `set()`、CLI 改参），需要序列化往返安全。此外 `IAppConfigStore` 已是 section → JSON 的实现，改 YAML 是破坏性变更。
 
 **配套约定**：
 
 - JSON **不带注释**、不带尾逗号（`JSON.parse` 不支持）。手工编辑不是支持场景。
-- 需要注释时写在本文档或对应 schema 文件里，不写进配置文件。
+- 需要注释时写在本文档或对应 schema 文件里。
+- 禁止 YAML 的隐式类型转换（`yes`/`no` → bool、`1.0` → string）、锚点别名、重复 key 静默覆盖。
 - 若未来确实需要人编配置，正确做法是引入 `.jsonc` + 对应解析分支，**而不是**整体切换 YAML。
 
 ---
@@ -99,12 +93,7 @@
 
 `IAppConfigStore` 的接口是 `read(section)` / `get("ui.theme")`，天然对应**一个文件内多点分 key**。
 
-**结论：本机全局配置合并为单一 `~/.dasep/config/app.json`**，内部按子节点分域（`ui` / `network` / `startup` / …）。
-
-| 方案 | 取舍 |
-|---|---|
-| **单一 `app.json`（采用）** | ✅ 一次原子写即可保证跨域一致（如"代理"与"端点"必须同时生效）；<br>✅ 与现有 `get("ui.theme")` 点分 key 接口直接对应；<br>✅ 设置页读写简单，无跨文件协调<br>❌ 体积随配置增长，写放大 |
-| 多个 section 文件（`ui.json` / `network.json`…） | ✅ 按域隔离，单文件小<br>❌ 跨域一致性需额外协调；<br>❌ 出现 `read(section)` 的 section 命名规范问题（谁定义合法 section 名） |
+**结论：本机全局配置合并为单一 `~/.dasep/config/app.json`**，内部按子节点分域（`ui` / `network` / `startup` / …）。这样一次原子写即可保证跨域一致（如"代理"与"端点"必须同时生效），且设置页无需跨文件协调。
 
 **拆分触发条件**（满足任一再拆）：`app.json` 超过约 500 个 key；或某域需要独立的写入权限 / 独立的加密保护；或某域需要被非本机进程单独读写。
 
@@ -137,7 +126,7 @@
 | 只读不重写 | 插件运行期**不得**把合并后的完整配置写回 `cordis.yml` 或 json |
 | 并发写 | 写 `~/.dasep/config/plugins/*.json` 需串行化（临时文件 + rename），避免多进程写坏 |
 
-> **为什么必须稀疏**：一旦把默认值落盘，`cordis.yml` 里改默认值就不会生效（本机存了旧值），配置系统会静默失去升级能力。这是配置系统最常见的失效模式。
+> **必须稀疏**：一旦把默认值落盘，`cordis.yml` 里改默认值就不会生效（本机存了旧值），配置系统会静默失去升级能力。
 
 ---
 
@@ -151,11 +140,7 @@ dasep **只安装在用户自己的电脑上，单机单用户**，没有「设�
 | 用户手改文件 | ✅ 允许，下次启动生效 | ✅ 允许 |
 | 首次落盘 | 安装时从仓库 `config/app.json` 拷贝；`ensureConfigFiles()` 兜底 | 插件**首次 `set()` 时自动创建**（含 `plugins/` 目录） |
 
-**「app.json 只读」的确切含义是「系统不提供修改入口」，不是文件被写保护。**
-用户完全可以打开 `~/.dasep/config/app.json` 手工编辑，`readGlobal()` 下次启动就会读到。
-
-不给程序写入口的理由：全局配置影响所有插件（`logging.enabled` 一关全站无日志），
-不该被任一插件悄悄改掉。
+**「app.json 只读」指「系统不提供修改入口」，不是文件被写保护。** 用户可以手工编辑，`readGlobal()` 下次启动就会读到。不给程序写入口是因为全局配置影响所有插件（`logging.enabled` 一关全站无日志），不该被任一插件悄悄改掉。
 
 ### 插件配置文件何时被创建
 
@@ -166,8 +151,7 @@ dasep **只安装在用户自己的电脑上，单机单用户**，没有「设�
 | **`set()` 首次写入** | ✅ **建**，且只含本次改的 key |
 | `set()` 删到空对象 | 删文件，不留 `{}` |
 
-> **为什么只读不建文件**：凭空生成 `{}` 会让「用户改过」与「从没改过」无法区分，
-> 设置页也就无法显示哪些项是用户主动配的。
+> **只读不建文件**：凭空生成 `{}` 会让「用户改过」与「从没改过」无法区分，设置页无法显示哪些项是用户主动配的。
 
 ### 插件自助改配置
 
@@ -194,22 +178,21 @@ cfg.schema                                     // 供设置页渲染表单
 
 1. ❌ **禁止合并插件 `cordis.yml`** 为单一中央文件。
 2. ❌ **禁止把插件业务参数写进 `app.json`**。
-3. ❌ **禁止把本机全局 / 横切配置写进任意插件 `cordis.yml`**。
-4. ❌ **禁止 A 类云端策略落地任何本地配置文件**（含 `app.json` 与插件 json）。
-5. ❌ **禁止在配置文件里内置默认值**——默认值只在 `cordis.yml` 或源码常量里。
-6. ❌ **禁止插件运行时改写 `cordis.yml`**（只读）。
-7. ❌ **禁止把默认值抄进稀疏 json**。
-8. ❌ **禁止把横切配置的默认值挂靠到任何插件**——横切配置的生效不能依赖某个插件加载成功。
-9. ❌ **禁止混用格式**（`app.json` 不写 YAML、不带注释）。
+3. ❌ **禁止把模型 API Key 写进 `app.json`**——该文件是明文且用户可手改。模型 Key 的加密与存储见 [`CRYPTO.zh.md`](CRYPTO.zh.md)。
+4. ❌ **禁止把本机全局 / 横切配置写进任意插件 `cordis.yml`**。
+5. ❌ **禁止 A 类云端策略落地任何本地配置文件**（含 `app.json` 与插件 json）。
+6. ❌ **禁止在配置文件里内置默认值**——默认值只在 `cordis.yml` 或源码常量里。
+7. ❌ **禁止插件运行时改写 `cordis.yml`**（只读）。
+8. ❌ **禁止把默认值抄进稀疏 json**。
+9. ❌ **禁止把横切配置的默认值挂靠到任何插件**——横切配置的生效不能依赖某个插件加载成功。
+10. ❌ **禁止混用格式**（`app.json` 不写 YAML、不带注释）。
 
 ---
 
 ## 7. 待定问题
 
-1. **~~schema 的统一读取入口~~**：见 CHECKLIST.md D。当前 `cordis.yml` 未被任何代码读取，
-   插件默认值实际来自 `forPlugin()` 手写的 TS schema，等于默认值手抄两份。
-   待定是：build 期生成、还是运行时读 yml。
-2. **`app.json` 缺少 schema 文件**：插件侧有 `cordis.yml` 声明 schema，`app.json` 的字段约束只能靠宿主代码校验，两侧不对称。是给 `app.json` 也补一份独立 schema，还是维持"代码校验"现状？
+1. **schema 的统一读取入口**：`cordis.yml` 未被任何代码读取，插件默认值实际来自 `forPlugin()` 手写的 TS schema，等于默认值手抄两份。待定是 build 期生成、还是运行时读 yml。
+2. **`app.json` 缺少 schema 文件**：插件侧有 `cordis.yml` 声明 schema，`app.json` 的字段约束只能靠宿主代码校验，两侧不对称。是补一份独立 schema，还是维持"代码校验"现状？
 3. **A 类对 B 类的约束语义**：云端策略能否强制抬高某项本地设置的下限、或远程禁用某插件？语义一旦确定，§4 优先级链需补"约束层"。
-4. **~~`config/plugins/*.json` 的可写主体~~（已定）**：插件自助句柄 `forPlugin()` 已开放写入，插件改自己配置走它；用户手改文件同样有效。**待定的是并发写强度**——插件进程 + 设置页 + CLI 可能同时写同一文件，是否需要强制走串行化通道（临时文件 + rename）还是接受 last-write-wins。
+4. **插件 json 的并发写强度**：插件进程 + 设置页 + CLI 可能同时写同一文件，是否强制走串行化通道（临时文件 + rename）还是接受 last-write-wins。
 5. **boot 阶段的分阶段加载**：`configStore` 未就绪时的读取方需要源码常量兜底（§0 约束 5）。哪些模块属于"必须能在无配置文件时工作"？需逐个点名，否则兜底范围会随迭代漂移。

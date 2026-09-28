@@ -19,3 +19,6 @@ export * from './config/index.ts'
 
 // ---------- 日志体系：契约 + 纯函数 + ILogger 实现（口径见 docs/dev/LOG.zh.md）----------
 export * from './log/index.ts'
+
+// ---------- 业务敏感数据加解密：纯函数原语（口径见 docs/dev/CRYPTO.zh.md）----------
+export * from './crypto/index.ts'

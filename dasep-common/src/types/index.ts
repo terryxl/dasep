@@ -1,5 +1,6 @@
 /** 类型契约导出 */
 export * from './storage.types.ts'
+export * from './secret.types.ts'
 export * from './facade.types.ts'
 export * from './cordis-augment.ts'
 export * from './dsh-host.types.ts'

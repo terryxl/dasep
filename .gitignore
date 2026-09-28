@@ -5,6 +5,9 @@ pnpm-lock.yaml
 
 # 各个插件编译输出 dist（布局：plugins/<layer-slug>/<plugin-id>/dist）
 plugins/*/*/dist/
+*/dist/
+dasep-common/dist/
+dasep-storage/dist/
 
 # source deepseek‑harness
 source/deepseek-harness/node_modules/

@@ -11,7 +11,9 @@
         "build": "pnpm build:dsh && pnpm build:common && pnpm build:storage && pnpm build:plugins",
         "test": "pnpm build:common && pnpm build:storage && node --test tests/",
         "test:log": "pnpm build:common && pnpm build:storage && node --test tests/log.test.ts",
-        "test:config": "pnpm build:common && pnpm build:storage && node --test tests/config.test.ts"
+        "test:config": "pnpm build:common && pnpm build:storage && node --test tests/config.test.ts",
+        "test:crypto": "pnpm build:common && node --test tests/crypto.test.ts",
+        "test:secret": "pnpm build:common && pnpm build:storage && node --test tests/secret.test.ts"
     },
     "devDependencies": {
         "typescript": "^5.9.3",

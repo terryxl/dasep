@@ -71,6 +71,44 @@
 - [ ] **Linux 实机验证**：注意大小写**敏感**，与 macOS/Windows 行为相反
 - [ ] 三平台实机跑一遍 `pnpm test`
 
+## H. 业务敏感数据加解密（口径见 `docs/dev/CRYPTO.zh.md`）
+
+**密钥体系已定：单层租户密钥，没有全局主密钥。**
+
+- [x] `dasep-common/src/crypto/` 落地：`encryptSecret` / `decryptSecret` / base64 变体 / `generateDek` / `inspectEnvelope` / `tenantModelAad`
+- [x] **砍掉全局 KEK**：客户端必然要能本地解密，若它持全局 KEK 则一台失陷＝全平台所有租户一起泄。改成每租户一把后爆炸半径缩到单租户
+- [x] DEK 定位为**租户级产物**：租户入驻时生成一次，与员工无关，新员工入职不发 DEK
+- [x] **客户端 DEK 零落盘**：每次启动桌面版向云端取一次，仅在内存，进程退出即消失。不写钥匙串 / 文件 / 配置。权威副本只在 KMS，不向 N 台机器复制
+- [x] 信封格式版本化：`version(1) | alg(1) | nonceLen(1) | tagLen(1) | nonce(12) | tag(16) | ct`，开销 32 字节
+- [x] nonce 固定 12 字节且每次重新生成（测试跑 2000 次验证无重复）
+- [x] 错 key 与被篡改报**同一个** `AUTH_FAILED`，不给攻击者 oracle
+- [x] AAD 只保留 `tenantModelAad(tenantId, modelId)`，**连 modelId 一起绑**（只绑 tenantId 挡不住同租户跨模型搬运，已有测试证明）
+- [x] 密钥只收 `Buffer`/`Uint8Array` 且必须 32 字节，**拒收字符串**（防把口令当密钥）
+- [x] 测试：往返 / 篡改任一字节 / 跨租户 / 同租户跨模型互换 / 密文多机同步 / 租户 DEK 轮换 / 弱 AAD 反例
+- [x] 测试内置信封解剖诊断输出（`pnpm test:crypto`）
+- [x] 文档 `docs/dev/CRYPTO.zh.md`（密钥体系、信封格式、AAD 必要性、四阶段实现过程、表结构、信任边界、同类产品对照）
+- [x] **内存机密存储** `dasep-storage/src/secret/memory-secret-store.ts`：租户 DEK + access_token，纯内存零落盘。通用 `get/set/has/delete/keys/clear` + 具名 `getAccessToken` / `setAccessToken` / `clearAccessToken` / `getTenantDek` / `setTenantDek` / `clearTenantDek` / `clearAll`。DEK 入写出双拷贝、只收 32 字节、空串按删除
+- [x] **refresh_token 钥匙串存储** `keychain-refresh-token-store.ts`：**只有** `getRefreshToken` / `setRefreshToken` / `clearRefreshToken`，刻意不暴露通用读写
+- [x] **不降级**：`KeychainRefreshTokenStore` 每次操作前自查 `isAvailable()`，不可用抛 `KEYCHAIN_UNAVAILABLE`。防线在本类而非后端，"自称不可用却仍返回数据"的后端调不到；实测有测试守住
+- [x] `CliKeychainBackend`：macOS `/usr/bin/security`、Linux `secret-tool`、Windows PowerShell + DPAPI（`CurrentUser` 作用域）。不引原生模块，避开 `keytar` 归档后每平台编译工具链
+- [x] 密钥**不进 `argv`**（走 stdin / 环境变量，`argv` 会出现在 `ps` 里）、`spawnSync` 显式 pipe 不继承终端（不进宿主日志）
+- [x] 契约在 `dasep-common/src/types/secret.types.ts`（`IMemorySecretStore` / `IKeychainRefreshTokenStore` / `IKeychainBackend` / `KeychainError`），插件只依赖契约，宿主注入实现
+- [x] 存储测试 `pnpm test:secret`（35 项，含零落盘断言、不可用不落盘、只有 refresh_token 方法的断言）
+
+- [!] **SM4-GCM 在 Node 里不存在**（`getCiphers()` 无此 cipher，实测 `Unknown cipher`），本轮只做 AES-256-GCM。国密合规路径待定（`@noble/ciphers` 或 mbedtls）
+- [ ] **租户密钥在 SaaS 侧的存储介质未定**：倾向 KMS / HSM 按 `tenant_id` 取（业务库一条密钥都不落），备选是业务库存密文 + 服务端主密钥包着。**两种主密钥都绝不到客户端。** 待确认
+- [ ] 客户端取 DEK 的具体协议（TLS + 按租户鉴权），以及**取 DEK 失败时的 UX 决策**（阻断启动报"密钥已轮换"还是自动重取）
+- [ ] 客户端本地**是否缓存密文**、缓存在哪、怎么失效 —— 你说下一轮单独讨论
+- [ ] **Windows 当前是 DPAPI 而非 Credential Manager 本身**（系统无通用凭据读写 CLI，`cmdkey` 读不回来）。DPAPI `CurrentUser` 绑本机本账号，换机/换 Windows 账号需重新登录；跨机保留需求出现时得换原生库
+- [ ] **Linux 无 libsecret 环境**（headless / 无 GNOME Keyring / KWallet）：`secret-tool` 缺失即 `KEYCHAIN_UNAVAILABLE`，需提示装 secret-tool 或"本次不记住我"，**不允许静默降级**
+- [ ] **信任边界已知代价**：运行中的客户端持有本租户 DEK ⇒ 被攻破即可解开该租户全部模型 Key（其它租户不受影响）。这是"不绑设备/会话"的直接取舍。零落盘能挡离线窃取，**挡不住本机失陷**（明文 Key 必然进内存并发给模型厂商），补偿措施见 CRYPTO.zh.md §6
+- [ ] **`tenantModelAad()` 字符串拼接**：`modelId` 若可控且含 `/` 可构造碰撞串，从另一方向绕过 §3 的绑定，应改长度前缀或分隔符转义
+- [ ] **日志脱敏**：`dasep-log` 没有按 key 名脱敏的钩子，明文 Key 进日志目前靠约定挡
+- [ ] 密钥清零：JS 不保证 `Buffer` 归零（GC 会复制），只能尽力而为
+- [ ] 建表 DDL 入 SaaS 迁移脚本（**只有 `tenant_model_key` 一张表**，无 `tenant_dek`，见 CRYPTO.zh.md §5）
+- [ ] 授权校验在 SaaS API 层（谁能改哪个租户的 key），加解密模块不碰权限
+- [x] 禁止把模型 API Key 写进 `config/app.json`（明文且用户可手改）—— 写进 `docs/dev/CONFIG.zh.md`
+
 ## G. 其它
 
 - [ ] 根 `pnpm build` 被 DSH 环境阻塞（`git rev-parse HEAD` 失败，`client-build-environment.ts:54`）；`build:common` / `build:storage` / `test` / `build:dasep`（37 插件）均正常
