@@ -35,6 +35,7 @@ desktop/*.log
 .env.*
 !.env.template
 !.env.example
+!.env.docker.template
 
 .workbuddy/
 .opencode/
