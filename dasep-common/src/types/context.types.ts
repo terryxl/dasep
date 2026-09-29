@@ -2,6 +2,7 @@ import type { DasepHttpClient } from '../http/dasep-client.ts';
 import type { ILogger } from '../log/log.types.ts';
 import type { DasepModelConfigSdk, DasepModelRegistry } from './model.types.ts';
 import type { DasepTelemetrySdk } from './telemetry.types.ts';
+import type { DasepAuthorizationSdk, DasepRbacService, IAuthorizationSnapshotStore } from './authorization.types.ts';
 import type { IMemorySecretStore } from './secret.types.ts';
 import type { IDasepVectors } from './vector-store.types.ts';
 import type { DshCredentialService, DshSettingsService } from './dsh-host.types.ts';
@@ -179,11 +180,40 @@ export interface DasepContext {
     /**
      * 云端对话链路遥测 SDK（上报一段完整会话的链路元数据，无对话正文）。
      *
-     * 由 `dasep-remote-client` 连通管控面后注入（基于 `ctx.dasepHttp`，自带请求 MAC）；
+     * 由 `dasep-remote-client` 连通管控面后注入（基于 `ctx.dasepHttp`）；**免 MAC 签名**
+     * （遥测上报安全级别低，见 request-mac.ts EXEMPT_API_PARTS），仍带 scope + Bearer。
      * 本地单机模式（无 remote-client）下为 undefined。`dasep-telemetry` 采集聚合后
      * 在会话结束时消费它上报（`DasepTelemetrySdk.uploadConversation`）。
      */
     dasepTelemetrySdk?: DasepTelemetrySdk
+
+    /**
+     * 云端授权清单 SDK（拉取当前用户全部授权资产：skill / connector / prompt /
+     * agent-pack）。
+     *
+     * 由 `dasep-remote-client` 连通管控面后注入（基于 `ctx.dasepHttp`，**自动带请求
+     * MAC 加密签名** + scope 头 merchantId/departmentId/userId）；本地单机模式
+     * （无 remote-client）下为 undefined。`dasep-rbac` 的 `refreshAuthorizations`
+     * 消费它：登录 / 打开系统时主动拉取。
+     */
+    dasepAuthorizationSdk?: DasepAuthorizationSdk
+
+    /**
+     * 授权清单的**本地快照**（落盘兜底，`dasep-storage` 实现，宿主注入）。
+     *
+     * 云端拉取成功 → `save(dto)`；云端失败 → `load()` 读快照写内存。未注入时
+     * `refreshAuthorizations` 跳过快照路径（纯云端，失败即显式降级提示）。
+     */
+    dasepAuthorizationSnapshot?: IAuthorizationSnapshotStore
+
+    /**
+     * 授权判定服务（`dasep-rbac` 装配后挂在 ctx，供 `dasep-skill-guard` 等消费）。
+     *
+     * 判定读内存权威副本（`ctx.dasepSecrets` 的授权清单），不做 IO。`canUse` 未拉取
+     * 清单时返回 false（fail-closed）；`refresh()` 是登录 / 打开系统的调用点。
+     * 未装配（rbac 未加载 / 单测）时为 undefined，消费方先判空。
+     */
+    dasepRbac?: DasepRbacService
 
     /**
      * 后台任务异常上抛通道（**宿主注入**）。

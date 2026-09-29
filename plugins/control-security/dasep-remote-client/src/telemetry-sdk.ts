@@ -1,8 +1,9 @@
 /**
  * 云端对话链路遥测 SDK（`DasepTelemetrySdk` 的实现）。
  *
- * 基于 {@link DasepHttpClient} 发请求——路径 `/api/v1/telemetry/conversation` 不含
- * `/vector/` 免签段，自动带请求 MAC 摘要 + 租户 scope 头 + Bearer（与模型配置 SDK 同构）。
+ * 基于 {@link DasepHttpClient} 发请求——**遥测上报免 MAC 签名**（安全级别低、链路元数据、
+ * 无可篡改业务动作，见 `http/request-mac.ts` 的 `EXEMPT_API_PARTS`），但仍带租户 scope 头
+ * + Bearer。这与模型配置 SDK（须 MAC 加密）刻意不同。
  * `merchantId` / `departmentId` / `userId` 由 `DasepHttpClient` 的身份注入，DTO 里
  * 也显式携带（与云端 scope 一致），供云端直接落库。
  */

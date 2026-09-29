@@ -24,11 +24,13 @@
  * 用**哈希 body** 而非 body 本身：body 可能很大，签名串必须短且定长。
  * 用 HMAC-SHA256 而非裸 SHA：裸哈希可被彩虹表/碰撞构造。
  *
- * ## 不覆盖向量接口
+ * ## 不覆盖向量 / 遥测接口
  *
- * 向量接口的 body 是**大批量向量**（数百 KB ~ 数十 MB）。为它算 SHA-256
- * 是纯浪费：这些数据本身不是机密（要过 TLS），真正要防的越权由
- * `merchantId` / `departmentId` 的服务端隔离承担。
+ * - **向量接口**的 body 是**大批量向量**（数百 KB ~ 数十 MB）。为它算 SHA-256
+ *   是纯浪费：这些数据本身不是机密（要过 TLS），真正要防的越权由
+ *   `merchantId` / `departmentId` 的服务端隔离承担。
+ * - **遥测上报**（`/telemetry/`）**安全级别低**（链路元数据，无对话正文、无可篡改的
+ *   业务动作），且上报频次高、body 可能较大，不值得算摘要。
  * 故 {@link EXEMPT_API_PARTS} 列出免签路径。豁免的是**摘要**不是**鉴权**——
  * 这些请求照样带 Bearer 头与 scope 头。
  */
@@ -39,9 +41,10 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
  * 免签路径段。
  *
  * ⚠️ 加进这个列表 = 放弃该路径的防重放。**加之前先问：这个 body 值得哈希吗？**
- * 判断标准是「body 大到哈希开销不可接受」或「body 不承载可篡改的动作」。
+ * 判断标准是「body 大到哈希开销不可接受」或「body 不承载可篡改的动作 / 安全级别低」。
+ * 当前免签：`/vector/`（大批量向量）、`/telemetry/`（遥测上报，低安全级别，链路元数据）。
  */
-export const EXEMPT_API_PARTS: readonly string[] = ['/vector/']
+export const EXEMPT_API_PARTS: readonly string[] = ['/vector/', '/telemetry/']
 
 /** 摘要新鲜度窗口（秒）。云端与客户端的容忍上限。 */
 export const MAC_MAX_SKEW_SEC = 300

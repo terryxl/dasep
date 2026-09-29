@@ -7,6 +7,7 @@ import {
 import { ModelKeysSdk } from './model-keys-sdk.ts'
 import { readSaasConfig } from './saas-config.ts'
 import { TelemetrySdk } from './telemetry-sdk.ts'
+import { AuthorizationSdk } from './authorization-sdk.ts'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-remote-client'
@@ -80,19 +81,49 @@ export function installTelemetrySdk(
   return sdk
 }
 
+/**
+ * 装配并注入 `ctx.dasepAuthorizationSdk`（云端授权清单 SDK，基于 `ctx.dasepHttp`）。
+ *
+ * 与 {@link installModelSdk} 同条件：有云端配置（`saas.baseUrl` 非空）且已有 HTTP
+ * 客户端时装配；否则跳过（本地单机）。`dasep-rbac` 的 `refreshAuthorizations`
+ * 在登录 / 打开系统时消费它拉取当前用户授权清单（自动 MAC 加密 + scope 头）。
+ */
+export function installAuthorizationSdk(
+  ctx: DasepContext,
+  opts: { client?: DasepHttpClient; baseUrl?: string } = {},
+): AuthorizationSdk | undefined {
+  if (ctx.dasepAuthorizationSdk) return undefined
+  const baseUrl = opts.baseUrl ?? readSaasConfig().baseUrl
+  if (!baseUrl) {
+    ctx.logger.info('[dasep-remote-client] 未配置 saas.baseUrl，跳过授权清单 SDK 装配（本地单机）')
+    return undefined
+  }
+  const client = opts.client ?? DasepHttpClient.getGlobal()
+  if (!client) {
+    ctx.logger.warn('[dasep-remote-client] 无可用 HTTP 客户端（未登录 / 未创建），跳过授权清单 SDK 装配')
+    return undefined
+  }
+  const sdk = new AuthorizationSdk({ client })
+  ctx.dasepAuthorizationSdk = sdk
+  return sdk
+}
+
 export function apply(ctx: DasepContext, config: RemoteClientConfig = {}) {
   ctx.logger.info('[dasep-remote-client] 已加载')
 
   onStart(ctx, () => {
     // 按 PLUGIN.zh.md §4 第 6 项实现能力；功能清单见本目录 README.md。
-    // 云端连通后装配模型配置 SDK + 对话链路遥测 SDK；桌面版在重启/登录处主动拉取配置。
+    // 云端连通后装配模型配置 SDK + 对话链路遥测 SDK + 授权清单 SDK；
+    // 桌面版在重启/登录处主动拉取配置与授权清单。
     installModelSdk(ctx)
     installTelemetrySdk(ctx)
+    installAuthorizationSdk(ctx)
   })
 
   onStop(ctx, () => {
     // 卸载时清理，不得残留副作用（C-6 / R1）
     ctx.dasepModelSdk = undefined
     ctx.dasepTelemetrySdk = undefined
+    ctx.dasepAuthorizationSdk = undefined
   })
 }

@@ -33,8 +33,13 @@ export const PATH_MODEL_CONFIG = endpointPath('models', 'config')
 /** 模型路由需要的其余面（预留，当前无消费方）。 */
 export const PATH_ENTITLEMENT = endpointPath('entitlement')
 
-/** 对话链路遥测上报（会话结束整包 POST；无对话正文，见 dtos/telemetry.dto.ts）。 */
+/** 对话链路遥测上报（会话结束整包 POST；无对话正文，见 dtos/telemetry.dto.ts）。
+ *  **免 MAC 签名**（低安全级别，见 http/request-mac.ts 的 EXEMPT_API_PARTS）。 */
 export const PATH_TELEMETRY_CONVERSATION = endpointPath('telemetry', 'conversation')
+
+/** 当前用户授权资产清单（skill / connector / prompt / agent-pack）。
+ *  **须 MAC 加密**（路径不含 /vector/、/telemetry/ 免签段，DasepHttpClient 自动签名）。 */
+export const PATH_AUTHORIZED_ASSETS = endpointPath('authorization', 'assets')
 
 // ---------- 向量检索面（云端后端） ----------
 

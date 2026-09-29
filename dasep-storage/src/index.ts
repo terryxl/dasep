@@ -17,3 +17,6 @@ export * from './secret/index.ts'
 
 // ---------- 向量：IVectorStore 的 sqlite-vec / Qdrant / 云端实现 + 两个 factory ----------
 export * from './vector/index.ts'
+
+// ---------- 资产授权：授权清单本地快照落盘兜底（内存直接用现有 set/get）----------
+export * from './authorization/index.ts'

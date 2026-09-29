@@ -43,14 +43,32 @@ LLM 投影写 DSH settings。
 `dasep-telemetry` 采集聚合对话链路元数据后，经本插件上报云端：
 
 - `src/telemetry-sdk.ts` —— `TelemetrySdk implements DasepTelemetrySdk`：基于 `DasepHttpClient`
-  POST `/api/v1/telemetry/conversation`，**自动带请求 MAC 摘要 + 租户 scope + Bearer**
-  （路径不含 `/vector/` 免签段，除登录与向量外一律加密）。
+  POST `/api/v1/telemetry/conversation`，带租户 scope + Bearer；**免 MAC 签名**（安全级别低，
+  链路元数据、无可篡改业务动作，见 `request-mac.ts EXEMPT_API_PARTS`——与模型配置 SDK 须加密刻意不同）。
 - `src/index.ts` —— `installTelemetrySdk(ctx)`：`saas.baseUrl` 非空且有 HTTP 客户端时装配并注入
   `ctx.dasepTelemetrySdk`（与 `installModelSdk` 同条件，本地单机跳过）。
 
 上报内容是**链路元数据，无对话正文**：会话 Id / userId / merchantId / departmentId / 起止时间 /
 每次模型请求（provider、model、token、耗时、interrupted）/ tool call（成功空、失败记错误）/
 skills·connectors 聚合。DTO 与路径常量在 `dasep-common`（`dtos/telemetry.dto.ts`、
+`constants/api-paths.ts`）。
+
+## 云端授权清单 SDK（已落地）
+
+登录 / 打开系统时，`dasep-rbac` 的 `refreshAuthorizations` 经本插件的
+`AuthorizationSdk` 拉取**当前用户全部授权资产**（skill / connector / prompt / agent-pack）：
+
+- `src/authorization-sdk.ts` —— `AuthorizationSdk implements DasepAuthorizationSdk`：
+  基于 `DasepHttpClient` GET `/api/v1/authorization/assets`，**自动带请求 MAC 加密签名**
+  （路径不含 `/vector/`、`/telemetry/` 免签段）+ 租户 scope 头（`x-dasep-merchant-id` /
+  `x-dasep-department-id`）+ Bearer；userId 走 MAC 身份 + DTO body。**授权清单须加密**，
+  与遥测免签刻意不同。
+- `src/index.ts` —— `installAuthorizationSdk(ctx)`：`saas.baseUrl` 非空且有 HTTP 客户端时
+  装配并注入 `ctx.dasepAuthorizationSdk`（与 `installModelSdk` 同条件，本地单机跳过）。
+
+拉取结果由 `dasep-rbac` 装配进内存（`ctx.dasepSecrets` 的 `dasep.authorizedAssets`）并落本地
+快照（`dasep-storage` 的 `AuthorizationSnapshotStore`，离线兜底）。DTO / 路径常量在
+`dasep-common`（`dtos/authorization.dto.ts`、`types/authorization.types.ts`、
 `constants/api-paths.ts`）。
 
 ## 数据所有权

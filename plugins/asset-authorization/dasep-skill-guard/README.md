@@ -20,6 +20,20 @@
 - 第三方 Skill 权限取交集：市场安装权限 = 声明 ∩ 租户授权，租户侧二次确认
 - 子智能体传播：过滤器随 scope 继承，子级不可剥离
 
+## 当前落地（一期：skill / 连接器使用前授权拦截）
+
+在 **skill 每次调用前**（`before_invoke_skill`）与 **连接器每次调用前**
+（`before_invoke_connector`，dasep 自有钩子，类型见 `DshHookName`）订阅并查授权，
+`ctx.dasepRbac.canUse(kind, name)` **不过则抛错拦截**（fail-closed）：
+
+- **授权放行**：命中授权清单（含 agent-pack includes 展开）→ 不抛；
+- **未授权 / 清单未就绪 / rbac 未装配 / 拿不到名字** → 一律抛错拦截——判定不得只以
+  在线拉取为依据，拿不到清单宁可拒绝（DB-4 显式降级，不静默放行）。
+- 判定归 `dasep-rbac`（`ctx.dasepRbac`），本插件**只做执行点**，不做授权决策。
+- 文件：`src/index.ts`（`apply` 订阅两个钩子）。
+
+> 注：发射端（hook-router / dasep 运行时）当前尚未实现，钩子注册即就绪——发射端接上即生效。
+
 ## 内核扩展点
 
 工具过滤器、工具守卫、审核策略注入

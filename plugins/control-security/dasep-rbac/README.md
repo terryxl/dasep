@@ -25,6 +25,21 @@
 - 授权变更审计：发 dasep/grant/* 事件交 dasep-audit
 - 策略源可切换：本地档 / 远程档，判定逻辑同一份
 
+## 当前落地（一期：授权清单拉取 + 判定服务）
+
+登录 / 打开系统时 `refreshAuthorizations(ctx)` 主动拉取**当前用户**全部授权资产
+（skill / connector / prompt / agent-pack），装配进内存并暴露 `ctx.dasepRbac` 供
+`dasep-skill-guard` 消费：
+
+- **数据流（A 类，DB-4 离线兜底）**：云端成功 → `ctx.dasepSecrets.set('dasep.authorizedAssets', dto)`
+  （内存权威副本）+ 快照落盘；云端失败 → `snapshot.load()` 读快照写内存（离线降级、显式提示）；
+  连快照都没有 → `source:'none'`（fail-closed，判定全拒）。
+- **存储口径**：内存直接用现有 `set/get`（`ctx.dasepSecrets`），**不新建 store 类**；
+  快照由 `dasep-storage` 的 `AuthorizationSnapshotStore` 提供（宿主注入 `ctx.dasepAuthorizationSnapshot`）。
+- **判定（fail-closed）**：`canUse(kind, name)` 按 assetId/name 匹配；agent-pack `includes`
+  视同授权其内部资产；`expiresAt` 过期即不可用；`ready()` 为 false 时 `canUse` 一律 false。
+- **文件**：`src/authorization.ts`（`refreshAuthorizations` / `buildRbacService`）、`src/index.ts`（装配）。
+
 ## 内核扩展点
 
 Agent 前置步骤 waterfall、工具守卫

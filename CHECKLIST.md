@@ -109,15 +109,16 @@
 - [ ] 授权校验在 SaaS API 层（谁能改哪个租户的 key），加解密模块不碰权限
 - [x] 禁止把模型 API Key 写进 `config/app.json`（明文且用户可手改）—— 写进 `docs/dasep/CONFIG.zh.md`
 
-## I. 桌面版初始化调用（模型配置拉取 / 内存凭据桥）
+## I. 桌面版初始化调用（模型配置拉取 / 内存凭据桥 / 授权清单拉取）
 
-> 以下入口由**桌面版在打开 / 登录后主动调用**（不做服务端推送）。实现在 `dasep-model-router`（`plugins/ai-capability/dasep-model-router/src/`），口径见 `docs/dasep/CRYPTO.zh.md §阶段3`。
+> 以下入口由**桌面版在打开 / 登录后主动调用**（不做服务端推送）。模型配置实现在 `dasep-model-router`（`plugins/ai-capability/dasep-model-router/src/`），授权清单实现在 `dasep-rbac`（`plugins/control-security/dasep-rbac/src/`）。
 
 - [ ] 打开 / 登录后：**装配内存凭据桥** `installModelCredentials(ctx, {})` —— 把 `MemoryFirstCredentialProvider` 挂成 `ctx.credentials`（包住 `credentials-local`）。接缝（`ctx.credentials` / `ctx.dasepSecrets` / `ctx.provide`）不全时降级（本地单机）。`dasep-model-router` 的 `apply()` 已在启动 / `dasep/saas-online` 时自动装配，桌面版一般无需手动调；若先于 DSH 挂载则需补调 `installModelCredentials`
 - [x] 打开 / 登录后：**主动拉取模型配置** `refreshModelConfig(ctx)` —— 取数装配已落地为 `fetchRegistryFromSdk(sdk)`（`dasep-model-router/src/install.ts`），`sdk`（`DasepModelConfigSdk` 实现 `ModelKeysSdk`）由 `dasep-remote-client` 装配后注入 `ctx.dasepModelSdk`（经 `DasepHttpClient`，**自带请求 MAC**，除登录与向量外一律加密）：取租户 DEK（内存零落盘）→ 取 bundle（三类模型 + 密文 Key + revision）→ 逐条解密（`decryptSecretFromBase64(b64, DEK, { aad: tenantModelAad(tenantId, modelId) })`）→ `createModelRegistry()`。桌面侧只需在打开/登录处调 `refreshModelConfig(ctx)`（缺省用 `ctx.dasepModelSdk`）
 - [ ] `refreshModelConfig` 幂等：revision 未变整包丢弃，不重复解密、不重写投影（见 `docs/dasep/DASEP-API.zh.md §5`）
 - [ ] 同步状态对用户可见：上次同步时间 / bundle 版本 / 分类错误（`AUTH_FAILED` / `NETWORK` / `MALFORMED`）。内存态的代价 = 模型可用性依赖网络，静默失败会让整个会话"所有模型都不可用"
 - [ ] 用户选择云端统管 LLM 时，真 Key 注入由 `MemoryFirstCredentialProvider.resolve('DASEP_CLOUD_LLM_<id>')` 每请求完成（llm-pi-ai 每请求解析），**桌面版无需参与**
+- [ ] **打开 / 登录后：主动拉取授权清单** `refreshAuthorizations(ctx)`（`dasep-rbac/src/authorization.ts`）—— `sdk`（`DasepAuthorizationSdk` 实现 `AuthorizationSdk`，remote-client 装配注入 `ctx.dasepAuthorizationSdk`，经 `DasepHttpClient` **自动 MAC 加密** + scope 头 merchant/department + DTO body 的 userId）拉当前用户授权 skill / connector / prompt / agent-pack → 写内存（`ctx.dasepSecrets` 的 `dasep.authorizedAssets`）+ 快照（`dasep-storage` `AuthorizationSnapshotStore`，宿主注入 `ctx.dasepAuthorizationSnapshot`）；云端失败走快照兜底、无快照则 fail-closed。判定经 `ctx.dasepRbac.canUse` 由 `dasep-skill-guard` 消费（`before_invoke_skill` / `before_invoke_connector`）
 - [ ] 登出 / 进程退出：`bridge.dispose()` 清空内存明文；DEK 与三类模型明文 Key 随进程内存消失，无任何 at-rest 副本
 
 ## G. 其它

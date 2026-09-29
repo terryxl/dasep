@@ -1,5 +1,6 @@
 import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
+import { buildRbacService } from './authorization.ts'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-rbac'
@@ -16,14 +17,19 @@ export interface RbacConfig {
   temporary_grant_warn_hours?: number
 }
 
+export { refreshAuthorizations } from './authorization.ts'
+
 export function apply(ctx: DasepContext, config: RbacConfig = {}) {
   ctx.logger.info('[dasep-rbac] 已加载')
 
   onStart(ctx, () => {
-    // 按 PLUGIN.zh.md §4 第 8 项实现能力；功能清单见本目录 README.md
+    // 装配授权判定服务到 ctx.dasepRbac（skill-guard 等消费）。
+    // 拉取本身由桌面版在登录 / 打开系统时调 refreshAuthorizations（见 CHECKLIST）。
+    if (!ctx.dasepRbac) ctx.dasepRbac = buildRbacService(ctx)
   })
 
   onStop(ctx, () => {
     // 卸载时清理，不得残留副作用（C-6 / R1）
+    ctx.dasepRbac = undefined
   })
 }

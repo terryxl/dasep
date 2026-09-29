@@ -179,8 +179,8 @@ describe('6. 向量接口豁免', () => {
         assert.equal(isExempt('/health'), false)
     })
 
-    it('豁免表当前只含向量一段', () => {
-        assert.deepEqual([...EXEMPT_API_PARTS], ['/vector/'])
+    it('豁免表当前只含向量与遥测两段', () => {
+        assert.deepEqual([...EXEMPT_API_PARTS], ['/vector/', '/telemetry/'])
     })
 
     it('新鲜度窗口为 300 秒', () => {

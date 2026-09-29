@@ -12,7 +12,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { DasepHttpClient, computeMac, type RequestIdentity } from 'dasep-common'
+import { DasepHttpClient, type RequestIdentity } from 'dasep-common'
 import {
     ConversationCollector,
     type SessionTelemetryRecord,
@@ -115,7 +115,6 @@ describe('1. ConversationCollector 聚合（无正文 / tool 成功空失败记�
 // ── 2. TelemetrySdk 端到端：mock 云端 + MAC 校验 ──────────────────────
 
 function startMock(): Promise<{ port: number; close: () => void; sawSignature: () => boolean; sawBearer: () => boolean; body: () => unknown }> {
-    const macKeyHex = 'a'.repeat(64)
     const seen = { signature: false, bearer: false }
     let captured: unknown = undefined
     return new Promise((resolve) => {
@@ -128,16 +127,7 @@ function startMock(): Promise<{ port: number; close: () => void; sawSignature: (
                 if (req.url?.endsWith('/telemetry/conversation') && req.method === 'POST') {
                     const body = raw.length ? JSON.parse(raw) : undefined
                     captured = body
-                    // 校验 MAC：用同一把 key 重算（身份固定，user 只进摘要不单独发头）
-                    const sig = req.headers['x-dasep-signature']
-                    const ts = req.headers['x-dasep-ts']
-                    if (sig && ts) {
-                        const expected = computeMac(
-                            { merchantId: 'm1', departmentId: 'd1', userId: 'u1', timestamp: Number(ts), method: 'POST', path: '/api/v1/telemetry/conversation', body },
-                            macKeyHex,
-                        )
-                        if (sig !== expected) { res.statusCode = 401; res.end('{"error":"bad mac"}'); return }
-                    }
+                    // 遥测上报免签（低安全级别）：客户端不应发 MAC 头；仍要求 Bearer
                     res.statusCode = 202
                     res.end('{"ok":true}')
                     return
@@ -180,7 +170,7 @@ describe('2. TelemetrySdk 上报云端（MAC 加密 + 载荷正确）', () => {
             const sdk = new TelemetrySdk({ client })
             await sdk.uploadConversation(dto)
 
-            assert.equal(mock.sawSignature(), true, '上报必须带 MAC 签名（除登录与向量外一律加密）')
+            assert.equal(mock.sawSignature(), false, '遥测上报免 MAC 签名（安全级别低，见 request-mac EXEMPT_API_PARTS）')
             assert.equal(mock.sawBearer(), true)
             const got = mock.body() as { sessionId: string; requests: unknown[] }
             assert.equal(got.sessionId, 's1')

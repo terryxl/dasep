@@ -54,7 +54,9 @@ DSH 自带可插拔会话遥测（`session-telemetry`，`SessionTelemetryBackend
 
 会话结束（ops `shutdown` 标记 / 插件卸载）→ `collector.flushSession` 组装
 `ConversationTelemetryDto` → `ctx.dasepTelemetrySdk.uploadConversation(dto)`（POST
-`/api/v1/telemetry/conversation`，**MAC 加密**）。本地单机 / 未登录时无上报目标，只释放状态不报错。
+`/api/v1/telemetry/conversation`，**免 MAC 签名**——遥测上报安全级别低，见
+`request-mac.ts EXEMPT_API_PARTS`；仍带 scope + Bearer）。本地单机 / 未登录时无上报目标，
+只释放状态不报错。
 
 ### 实现文件
 
