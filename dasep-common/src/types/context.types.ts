@@ -1,0 +1,305 @@
+import type { DasepHttpClient } from '../http/dasep-client.ts';
+import type { ILogger } from '../log/log.types.ts';
+import type { DasepModelRegistry } from './model.types.ts';
+import type { DshCredentialService, DshSettingsService } from './dsh-host.types.ts';
+
+/**
+ * dasep 插件看到的 cordis `Context` —— **结构化最小声明**。
+ *
+ * ## 为什么不 `import type { Context } from 'cordis'`
+ *
+ * dasep 插件挂进 DSH（DeepSeek harness）运行时，DSH 用 `@deepseek-ai/cordis@4`，
+ * 而 dasep 仓库的 devDependency 是 `cordis@3`。若插件直接从 `cordis` 取 `Context` 类型，
+ * 就会出现「类型面 v3 / 运行时 v4」的错位；将来若直接 import DSH 的包还会拿到第三套
+ * 互相不兼容的 `Context` 类型。`Context` 还是 cordis 的 `@experimental` 面，不承诺稳定。
+ *
+ * 因此 dasep **自持一个结构化的 `DasepContext`**，不引用任何 cordis 类型：
+ *  - 只声明 dasep 真正用到的成员（`logger` / `on` + 注入的服务），保持最小面；
+ *  - 结构化类型与 cordis 主版本解耦，v3 / v4 的真实 Context 都能满足它；
+ *  - 这正是 DSH 自己对宿主能力的推荐接法（见 `dsh-host.types.ts`）。
+ *
+ * ## 服务挂在对象上，不平铺进 ctx
+ *
+ * 注入的能力一律是 `ctx.<service>` 对象（`ctx.timer` / `ctx.dasepLogger` /
+ * `ctx.dasepHttp` / `ctx.dasepModels` / `ctx.settings` / `ctx.credentials`），
+ * **不在 ctx 顶层平铺方法**。三个原因：
+ *  1. 平铺等于把 DSH 某一版本的服务形状固化进本文件（见 {@link DasepContext.timer}）；
+ *  2. DSH 的 mixin 是宿主可选行为，我们无权保证它一定装了；
+ *  3. 顶层成员越少，`DasepContext` 对真实 Context 的结构化要求越松，
+ *     宿主接入时需要满足的成员越少。
+ *
+ * ## 边界
+ *
+ * 这是**结构化子集**，不是 cordis 的完整 Context：
+ *  - 本文件只保证 dasep 用到的成员有类型；插件若要用别的 cordis 成员，
+ *    应先在本文件按“最小声明”补一条，而不是 `import type` 整个 cordis。
+ *  - 宿主把真实的 cordis Context 传进插件 `apply(ctx, config)` 时，
+ *    TypeScript 走的是结构化赋值：真实 Context 只要满足 `DasepContext` 的成员即可
+ *    （v3/v4 都有 `logger` 与 `on`）。若将来真实 Context 的 `on` 泛型签名与本声明
+ *    在宿主侧出现摩擦，只需在**宿主桥接处**加一次窄化 cast，不要把 cordis 类型引回插件面。
+ */
+
+/**
+ * cordis 内建 `ctx.logger` 的最小结构面（5 级，与 dasep `LOG_LEVELS` 对齐）。
+ * 这里只声明调用面，不依赖 cordis 的 `Logger` 类。
+ */
+export interface CordisLogger {
+    trace(message: string, ...args: unknown[]): void
+    debug(message: string, ...args: unknown[]): void
+    info(message: string, ...args: unknown[]): void
+    warn(message: string, ...args: unknown[]): void
+    error(message: string, ...args: unknown[]): void
+}
+
+/**
+ * dasep 注入的 cordis 服务 + 插件用到的 cordis 内建面。
+ * 五个 dasep 服务**全部可选**——本地单机模式下它们都不存在，调用方必须先判空。
+ */
+export interface DasepContext {
+    /** cordis 内建日志器。仅用于「已加载」这类框架级提示；业务日志走 {@link DasepContext.dasepLogger}。 */
+    readonly logger: CordisLogger
+    /**
+     * 订阅 cordis 事件，返回注销函数。
+     * 结构化签名覆盖同步/异步/瀑布（waterfall，handler 第二参为 `next`）三种监听形态。
+     * 注意：waterfall 监听器**必须调用 `next()`** 才会继续委托，否则短路整条链。
+     */
+    on(event: string, handler: (...args: any[]) => any): () => void
+    /**
+     * 注入的日志器（LOG.zh.md §3）。
+     *
+     * 由宿主创建、**scope 已固定为本插件的 pluginId**（如 `dasep-audit`），
+     * 所以 `app.json` 的 `logging.overrides` 用插件 id 当键就能命中（§5.2）。
+     * 插件要写子模块日志用 `ctx.dasepLogger.child('worker')`，
+     * scope 变 `dasep-audit.worker`，仍会被 `dasep-audit` 的 override 覆盖。
+     *
+     * 插件**禁止**自己 new 文件句柄或直连 `dasep-storage`。
+     * 宿主未注入时（单测、库模式）为 undefined，调用前先判空或走 `console`。
+     */
+    dasepLogger?: ILogger
+    /**
+     * SaaS 控制面 HTTP 客户端（全局单例）。
+     * 只有 `dasep-remote-client` 挂载并连通后才存在；
+     * 本地单机模式（只加载 `dasep-local-manager`，不加载 saas 插件）下为 undefined。
+     */
+    dasepHttp?: DasepHttpClient
+    /** 工作节点当前可用模型登记表（LLM / embedding / rerank） */
+    dasepModels?: DasepModelRegistry
+    /** DSH 原生设置服务——写入它就等于「用户在本地自己添加 provider」 */
+    settings?: DshSettingsService
+    /** DSH 原生凭证服务——API Key 存这里，不进配置文件 */
+    credentials?: DshCredentialService
+
+    /**
+     * 后台任务异常上抛通道（**宿主注入**）。
+     *
+     * ## 为什么需要它
+     *
+     * 周期/延迟任务的回调是**脱离调用栈**的：宿主包住 `apply()` 的 try/catch 抓不到它。
+     * 而裸 `setInterval` 回调里抛出的异常会变成 uncaughtException —— Node 默认
+     * **直接终止整个进程**，即「一个后台任务崩掉拖垮 agent 进程」。
+     *
+     * 所以约定是：捕获异常 → **经本通道交给宿主**处置（计数、熔断、落审计、决定退出），
+     * 同时保证异常绝不逃逸进定时器回调。**判定严重性是宿主的职责，不是定时器的。**
+     *
+     * ## 契约
+     *  - 宿主实现**不得抛异常**；即便抛了也会被吞掉，绝不连锁。
+     *  - 本方法**同步调用**，不等待。宿主若要异步上报请自行排队。
+     *  - 未注入（单测 / 库模式）时退化为 `logger.error` 记录，保证不静默丢错。
+     */
+    reportError?(info: DasepTaskErrorInfo): void
+
+    /* —— 定时器（DSH vendor-timer 提供；本地单机模式没有，故全部可选）—— */
+    /**
+     * 定时器**服务本体**。用它，不要用 ctx 上平铺的 mixin。
+     *
+     * DSH 的 `vendor-timer` 里 `timer` 是注册的服务（`super(ctx, 'timer')`），
+     * `timeout/interval/throttle/debounce` 只是它额外 mixin 到 ctx 的转发方法
+     * （`ctx.mixin('timer', [...])`）。两者等价，但**服务是稳定面**：
+     * mixin 列表里含已废弃的 `setTimeout/setInterval`，且属于 DSH 某一版本的具体
+     * 形状，把它们平铺进 `DasepContext` 等于把该版本固化进我们的类型面——
+     * 与本文件消除 cordis 版本耦合的初衷相反。DSH 改 mixin 形状时，
+     * 依赖 `ctx.timer.timeout` 不会编译失败。
+     *
+     * 另外 mixin 是**有条件**的：宿主没 `ctx.mixin(...)` 时 ctx 上就没有这些方法，
+     * 而 `ctx.timer` 一定在。平铺声明等于假设了一个我们无权保证的前提。
+     *
+     * ⚠️ 业务代码仍不建议直接调 `ctx.timer.*`（本地单机模式没有此服务），
+     * 用 `everyInterval()` / `onceAfter()`（见 utils/timer.ts），无 DSH 时自动回退。
+     */
+    readonly timer?: DasepTimer
+}
+
+/* ── 定时器（Timer）───────────────────────────────────────────────────────────
+ * 由 DSH 的 `@deepseek-ai/vendor-timer` 以**服务**形式提供（`ctx.timer`）。
+ * dasep **不自带**定时器实现；这里是结构化最小声明，只描述调用面。
+ *
+ * 全部方法都经 cordis `ctx.effect()` 包装：**context 销毁时自动清理定时器**，
+ * 不存在裸 setInterval 的泄漏。这是复用它而非自己写 setInterval 的主要理由。
+ *
+ * ⚠️ 整个服务**可选**：本地单机模式（不挂 DSH）下没有它。
+ * 业务代码不要直接调 `ctx.timer.*`，用 `everyInterval()`（见 utils/timer.ts），
+ * 它在无 DSH 时退回自带清理的实现，两条路径都保证不泄漏。
+ * ------------------------------------------------------------------------ */
+
+/** ctx.effect() 包装的定时器注销函数。 */
+export type TimerDisposer = () => void
+
+/** `throttle` / `debounce` 返回的包装函数，额外带 `dispose()`。 */
+export type WithDispose<T extends (...args: any[]) => any> = T & { dispose: TimerDisposer }
+
+export interface DasepTimer {
+    /**
+     * 跑一次：回调形态返回注销函数；Promise 形态等待 `delay` 毫秒。
+     * Promise 形态在 context 销毁时以 `Context has been disposed` 拒绝。
+     */
+    timeout(callback: () => void, delay: number): TimerDisposer
+    timeout(delay: number): Promise<void>
+    /**
+     * 周期跑：回调形态返回注销函数；
+     * **迭代器形态 `ctx.timer.interval(delay)` 返回 `AsyncIterableIterator`**，
+     * 适合 `for await (const _ of ctx.timer.interval(ms))` 的扫描循环写法。
+     */
+    interval(callback: () => void, delay: number): TimerDisposer
+    interval<R = any>(delay: number): AsyncIterableIterator<void, R, void>
+    /** 返回节流后的函数，尾随调用可由 `noTrailing` 关掉。 */
+    throttle<F extends (...args: any[]) => void>(callback: F, delay: number, noTrailing?: boolean): WithDispose<F>
+    /** 返回去抖后的函数。 */
+    debounce<F extends (...args: any[]) => void>(callback: F, delay: number): WithDispose<F>
+    // 注意：DSH 上还有 `setTimeout` / `setInterval`，但**已标 @deprecated**，
+    // 刻意不在此声明 —— 免得 dasep 侧误用。
+}
+
+/** 后台周期/延迟任务失败的元信息。宿主注入的 {@link DasepContext.reportError} 消费它。 */
+export interface DasepTaskErrorInfo {
+    /** 任务种类。 */
+    kind: 'interval' | 'timeout' | 'throttled'
+    /** 周期 / 延迟（毫秒）。 */
+    delayMs: number
+    /** 原始错误（保持原样，不包装，宿主可自行 instanceof 判定）。 */
+    cause: unknown
+}
+
+/**
+ * dasep 自定义钩子名（由 dasep 运行时/桥 发射，DSH 上游不自带这些名字）。
+ * 与插件 package.json 的 `dsh.hooks` 清单一一对应。
+ */
+export type DshHookName =
+    | 'before_prompt'
+    | 'after_prompt'
+    | 'before_invoke_skill'
+    | 'after_invoke_skill'
+    | 'before_invoke_connector'
+    | 'after_invoke_connector'
+    | 'on_error';
+
+/**
+ * dasep 钩子事件载荷。type 决定钩子种类；其余字段按钩子不同而异。
+ */
+export interface DshHookPayload {
+    type: DshHookName;
+    /** 事件发生时间戳(ms) */
+    ts: number;
+    /** 会话/请求标识，可选 */
+    sessionId?: string;
+    /** 钩子相关上下文（prompt 文本、skill 名、connector 名、错误信息等） */
+    [key: string]: unknown;
+}
+
+/** dasep 全部订阅钩子（与 DshHookName 同步，供桥/插件枚举用） */
+export const DSH_HOOKS: readonly DshHookName[] = [
+    'before_prompt',
+    'after_prompt',
+    'before_invoke_skill',
+    'after_invoke_skill',
+    'before_invoke_connector',
+    'after_invoke_connector',
+    'on_error',
+] as const;
+
+/* ── DSH 内核原生事件载荷（hook-router 订阅源 → 翻译成 dasep 钩子）────────────
+ * 这些是 DSH 原生事件名，dasep 不发明。来源：deepseek-harness
+ * `packages/core/scope/src/scoped-events.generated.ts` + `session/known-event-types.ts`。
+ * DSH 类型不在 dasep 依赖里，故仅用 unknown 标注关键字段。带 `next` 的是瀑布事件，
+ * 监听器必须调用 `next()` 才会继续委托。
+ * ------------------------------------------------------------------------ */
+
+/** `agent/pre-step`（瀑布）：每个 step 发起前，可拦截/改写。 */
+export interface DshAgentPreStepEvent {
+    agent?: unknown
+    messages?: unknown[]
+    turn: number
+    step: number
+    signal?: unknown
+    next?: () => Promise<unknown>
+}
+
+/** `turn/end`：一个 turn 结束。 */
+export interface DshTurnEndEvent {
+    agent?: unknown
+    turn: number
+}
+
+/** `tools/pre-execute`（瀑布）：工具执行前，dasep-guardrail 的文件写/出网前移就挂这里。 */
+export interface DshToolsPreExecuteEvent {
+    name: string
+    arguments?: unknown
+    agent?: unknown
+    next?: () => Promise<unknown>
+}
+
+/** `tools/result`：工具执行结果。 */
+export interface DshToolsResultEvent {
+    name: string
+    arguments?: unknown
+    agent?: unknown
+    result: unknown
+}
+
+/** `agent/error`：agent 步骤出错。 */
+export interface DshAgentErrorEvent {
+    agent?: unknown
+    turn: number
+    step: number
+    error: unknown
+}
+
+/** `agent/request-error`（瀑布）：模型请求失败，可在此重试/改路由。 */
+export interface DshAgentRequestErrorEvent {
+    agent?: unknown
+    turn: number
+    step: number
+    provider: string
+    failure: unknown
+    retryPolicy?: unknown
+    signal?: unknown
+    next?: () => Promise<unknown>
+}
+
+/**
+ * dasep 全部事件名。`on(event: string, ...)` 的调用面已由 {@link DasepContext.on} 覆盖，
+ * 这里集中登记，供 hook-router 订阅 / 插件枚举、便于查表。
+ *
+ * 事件分三类：
+ *  1. dasep 自有钩子（`DshHookName`）——由 dasep 运行时/桥发射；
+ *  2. DSH 内核原生事件（`AGENT_*` / `TURN_*` / `TOOLS_*`，见上）——dasep 不发明，
+ *     hook-router 订阅它们再翻译成 dasep 钩子；
+ *  3. 框架/桥事件（`APPROVAL_ASKED` / `START` / `STOP` / `DSH_RAW` / `SAAS_ONLINE`）。
+ */
+export const DASE_EVENTS = {
+    /** DSH 内核原生事件（hook-router 订阅源）。 */
+    AGENT_PRE_STEP: 'agent/pre-step',
+    AGENT_ERROR: 'agent/error',
+    AGENT_REQUEST_ERROR: 'agent/request-error',
+    TURN_END: 'turn/end',
+    TOOLS_PRE_EXECUTE: 'tools/pre-execute',
+    TOOLS_RESULT: 'tools/result',
+    /** SaaS 客户端上线通知：`dasep-remote-client` 连通并注入 `ctx.dasepHttp` 后发射，
+     *  供比它更早挂载的插件（如 dasep-manager）补跑云端逻辑，免除插件加载顺序要求。 */
+    SAAS_ONLINE: 'dasep/saas-online',
+    /** dsh 统一事件（原始报文传输层）：桥/运行时可只发这一个，再由 hook-router 扇出为各独立钩子。 */
+    DSH_RAW: 'dsh',
+    APPROVAL_ASKED: 'approval/asked',
+    /** 框架启动/停止（dasep 自有约定；真实 cordis 发 ready/dispose，见 `onStart`/`onStop`）。 */
+    START: 'start',
+    STOP: 'stop',
+} as const;

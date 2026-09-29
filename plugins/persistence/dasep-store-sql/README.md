@@ -3,7 +3,7 @@
 > **业务域仓储**
 >
 > - 职责分层：L7 持久化　目录 `plugins/persistence/`
-> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 36 行、§4 第 36 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 36 行、§4 第 36 项、§6 依赖图
 
 ## 职责
 

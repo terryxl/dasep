@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -18,7 +18,7 @@ export interface ConnectorOaConfig {
   register_approval_answerer?: boolean
 }
 
-export function apply(ctx: Context, config: ConnectorOaConfig = {}) {
+export function apply(ctx: DasepContext, config: ConnectorOaConfig = {}) {
   ctx.logger.info('[dasep-connector-oa] 已加载')
 
   onStart(ctx, () => {

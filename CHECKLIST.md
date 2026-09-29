@@ -71,7 +71,7 @@
 - [ ] **Linux 实机验证**：注意大小写**敏感**，与 macOS/Windows 行为相反
 - [ ] 三平台实机跑一遍 `pnpm test`
 
-## H. 业务敏感数据加解密（口径见 `docs/dev/CRYPTO.zh.md`）
+## H. 业务敏感数据加解密（口径见 `docs/dasep/CRYPTO.zh.md`）
 
 **密钥体系已定：单层租户密钥，没有全局主密钥。**
 
@@ -86,7 +86,7 @@
 - [x] 密钥只收 `Buffer`/`Uint8Array` 且必须 32 字节，**拒收字符串**（防把口令当密钥）
 - [x] 测试：往返 / 篡改任一字节 / 跨租户 / 同租户跨模型互换 / 密文多机同步 / 租户 DEK 轮换 / 弱 AAD 反例
 - [x] 测试内置信封解剖诊断输出（`pnpm test:crypto`）
-- [x] 文档 `docs/dev/CRYPTO.zh.md`（密钥体系、信封格式、AAD 必要性、四阶段实现过程、表结构、信任边界、同类产品对照）
+- [x] 文档 `docs/dasep/CRYPTO.zh.md`（密钥体系、信封格式、AAD 必要性、四阶段实现过程、表结构、信任边界、同类产品对照）
 - [x] **内存机密存储** `dasep-storage/src/secret/memory-secret-store.ts`：租户 DEK + access_token，纯内存零落盘。通用 `get/set/has/delete/keys/clear` + 具名 `getAccessToken` / `setAccessToken` / `clearAccessToken` / `getTenantDek` / `setTenantDek` / `clearTenantDek` / `clearAll`。DEK 入写出双拷贝、只收 32 字节、空串按删除
 - [x] **refresh_token 钥匙串存储** `keychain-refresh-token-store.ts`：**只有** `getRefreshToken` / `setRefreshToken` / `clearRefreshToken`，刻意不暴露通用读写
 - [x] **不降级**：`KeychainRefreshTokenStore` 每次操作前自查 `isAvailable()`，不可用抛 `KEYCHAIN_UNAVAILABLE`。防线在本类而非后端，"自称不可用却仍返回数据"的后端调不到；实测有测试守住
@@ -107,7 +107,7 @@
 - [ ] 密钥清零：JS 不保证 `Buffer` 归零（GC 会复制），只能尽力而为
 - [ ] 建表 DDL 入 SaaS 迁移脚本（**只有 `tenant_model_key` 一张表**，无 `tenant_dek`，见 CRYPTO.zh.md §5）
 - [ ] 授权校验在 SaaS API 层（谁能改哪个租户的 key），加解密模块不碰权限
-- [x] 禁止把模型 API Key 写进 `config/app.json`（明文且用户可手改）—— 写进 `docs/dev/CONFIG.zh.md`
+- [x] 禁止把模型 API Key 写进 `config/app.json`（明文且用户可手改）—— 写进 `docs/dasep/CONFIG.zh.md`
 
 ## G. 其它
 

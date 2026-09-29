@@ -1,6 +1,6 @@
 # `config/plugins/` 说明
 
-> 归属与格式口径见 [`../../docs/dev/CONFIG.zh.md`](../../docs/dev/CONFIG.zh.md)。
+> 归属与格式口径见 [`../../docs/dasep/CONFIG.zh.md`](../../docs/dasep/CONFIG.zh.md)。
 >
 > 本目录在仓库里**只有模板**。运行时真实位置是 `~/.dasep/config/plugins/`，
 > 由插件的 `forPlugin()` 自助句柄写入，或用户手改。

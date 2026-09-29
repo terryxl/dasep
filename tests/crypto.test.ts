@@ -1,5 +1,5 @@
 /**
- * 业务敏感数据加解密测试（口径见 docs/dev/CRYPTO.zh.md）
+ * 业务敏感数据加解密测试（口径见 docs/dasep/CRYPTO.zh.md）
  */
 
 import { describe, it } from 'node:test'

@@ -1,7 +1,7 @@
 /**
  * 配置合并与校验（纯函数，无 IO）
  *
- * 口径见 docs/dev/CONFIG.zh.md §4 生效优先级、§5 稀疏存储约定。
+ * 口径见 docs/dasep/CONFIG.zh.md §4 生效优先级、§5 稀疏存储约定。
  */
 
 import type { ConfigValue, IConfigFieldSchema, IConfigMergeResult, IPluginConfigSchema } from './config.types.ts'

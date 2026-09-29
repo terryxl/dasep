@@ -1,7 +1,7 @@
 /**
  * FileConfigService — IConfigService 的文件实现
  *
- * 落点（docs/dev/CONFIG.zh.md §1.1，dasep 只装在用户自己的电脑上）：
+ * 落点（docs/dasep/CONFIG.zh.md §1.1，dasep 只装在用户自己的电脑上）：
  *   - 本机全局：<configDir>/app.json              —— **系统只读**
  *   - 插件覆盖：  <configDir>/plugins/{pluginId}.json —— 稀疏，可写
  *

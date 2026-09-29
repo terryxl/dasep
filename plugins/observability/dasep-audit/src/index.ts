@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -20,7 +20,7 @@ export interface AuditConfig {
   hash_chain?: boolean
 }
 
-export function apply(ctx: Context, config: AuditConfig = {}) {
+export function apply(ctx: DasepContext, config: AuditConfig = {}) {
   ctx.logger.info('[dasep-audit] 已加载')
 
   onStart(ctx, () => {

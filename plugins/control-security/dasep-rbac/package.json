@@ -16,7 +16,6 @@
     "dasep-common": "workspace:*"
   },
   "devDependencies": {
-    "cordis": "^3.18.1",
     "typescript": "^5.9.3"
   }
 }

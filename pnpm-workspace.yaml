@@ -4,6 +4,13 @@ packages:
   - "dasep-common"
   - "dasep-storage"
   - "saas"
+  # 客户安装版后端 API（独立于 saas/api/saas 云端 SaaS）
+  - "saas/api/dasep-desktop"
 # 放行需要跑构建脚本的依赖（pnpm 11 默认屏蔽原生 build；better-sqlite3 已改用 node:sqlite，不再需要）
 allowBuilds:
+  '@prisma/engines': true
+  '@scarf/scarf': true
   esbuild: true
+  prisma: true
+minimumReleaseAgeExclude:
+  - '@nestjs/microservices@12.1.1'

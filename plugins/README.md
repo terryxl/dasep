@@ -1,7 +1,7 @@
 # DASEP 插件体系（37 个插件）
 
-> **本文档只做导航。** 架构定义、职责边界、数据所有权、依赖方向一律以 **[PLUGIN.zh.md](../docs/dev/PLUGIN.zh.md)** 为准；本文档不重复、不覆盖、不引入新结论。
-> 修改插件划分时，先改 `docs/dev/PLUGIN.zh.md`，再改本索引。
+> **本文档只做导航。** 架构定义、职责边界、数据所有权、依赖方向一律以 **[PLUGIN.zh.md](../docs/dasep/PLUGIN.zh.md)** 为准；本文档不重复、不覆盖、不引入新结论。
+> 修改插件划分时，先改 `docs/dasep/PLUGIN.zh.md`，再改本索引。
 
 ## 目录布局
 
@@ -19,7 +19,7 @@ plugins/
 └─ persistence/            持久化（L7）
 ```
 
-> 分层编号 `L<n>` 只表达职责归属，**不是**依赖顺序。真实依赖方向见 [PLUGIN.zh.md §6](../docs/dev/PLUGIN.zh.md)。
+> 分层编号 `L<n>` 只表达职责归属，**不是**依赖顺序。真实依赖方向见 [PLUGIN.zh.md §6](../docs/dasep/PLUGIN.zh.md)。
 
 ## 插件索引
 
@@ -76,7 +76,7 @@ plugins/<layer-slug>/<plugin-id>/
 
 ## 相关文件
 
-- [`../docs/dev/PLUGIN.zh.md`](../docs/dev/PLUGIN.zh.md) —— 架构唯一权威来源（划分准则、服务与事件契约、依赖图、不变量）
+- [`../docs/dasep/PLUGIN.zh.md`](../docs/dasep/PLUGIN.zh.md) —— 架构唯一权威来源（划分准则、服务与事件契约、依赖图、不变量）
 - [`../dasep.patch.yml`](../dasep.patch.yml) —— 插件加载清单，分组对齐 §6 依赖图
 - [`../scripts/build-plugins.js`](../scripts/build-plugins.js) —— 递归发现职责目录并逐个编译
 - [`../dasep-common/`](../dasep-common/) —— 类型契约与路径（插件唯一可依赖的公共库）

@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -18,7 +18,7 @@ export interface ConnectorCommerceConfig {
   enable_takeover?: boolean
 }
 
-export function apply(ctx: Context, config: ConnectorCommerceConfig = {}) {
+export function apply(ctx: DasepContext, config: ConnectorCommerceConfig = {}) {
   ctx.logger.info('[dasep-connector-commerce] 已加载')
 
   onStart(ctx, () => {

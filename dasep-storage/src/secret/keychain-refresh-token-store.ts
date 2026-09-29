@@ -1,7 +1,7 @@
 /**
  * KeychainRefreshTokenStore —— refresh_token 的系统钥匙串存储。
  *
- * 口径见 docs/dev/CRYPTO.zh.md §6「与认证凭证的处置区分」。
+ * 口径见 docs/dasep/CRYPTO.zh.md §6「与认证凭证的处置区分」。
  *
  * **刻意只暴露 refresh_token 的读写，不提供通用接口。** 钥匙串在本方案里
  * 只服务这一个用途；一旦做成通用机密库，"refresh_token 才有资格进钥匙串"

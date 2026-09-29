@@ -1,5 +1,5 @@
 # dasep.patch.yml
-# 插件加载清单。分组与顺序对应 docs/dev/PLUGIN.zh.md §6 依赖与加载顺序总图。
+# 插件加载清单。分组与顺序对应 docs/dasep/PLUGIN.zh.md §6 依赖与加载顺序总图。
 # 目录布局：plugins/<layer-slug>/<plugin-id>/（layer-slug 为纯英文 kebab-case）
 # 注意：行顺序不承载加载语义（激活由服务可用性驱动），分组只为阅读；
 #      所有可选服务一律判空调用，缺失即降级（§3.2 R4、§6 末）。

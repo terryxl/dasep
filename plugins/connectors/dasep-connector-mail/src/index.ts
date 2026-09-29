@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -20,7 +20,7 @@ export interface ConnectorMailConfig {
   attachment_landing?: boolean
 }
 
-export function apply(ctx: Context, config: ConnectorMailConfig = {}) {
+export function apply(ctx: DasepContext, config: ConnectorMailConfig = {}) {
   ctx.logger.info('[dasep-connector-mail] 已加载')
 
   onStart(ctx, () => {

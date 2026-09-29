@@ -1,7 +1,7 @@
 /**
  * 机密与凭据存储工厂（dasep-storage / secret）
  *
- * 口径见 docs/dev/CRYPTO.zh.md §6。
+ * 口径见 docs/dasep/CRYPTO.zh.md §6。
  *
  * 三个存储各管一段，**不要混用**：
  *

@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -16,7 +16,7 @@ export interface RbacConfig {
   temporary_grant_warn_hours?: number
 }
 
-export function apply(ctx: Context, config: RbacConfig = {}) {
+export function apply(ctx: DasepContext, config: RbacConfig = {}) {
   ctx.logger.info('[dasep-rbac] 已加载')
 
   onStart(ctx, () => {

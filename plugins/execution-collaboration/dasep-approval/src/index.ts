@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -20,7 +20,7 @@ export interface ApprovalConfig {
   enable_redact_before_return?: boolean
 }
 
-export function apply(ctx: Context, config: ApprovalConfig = {}) {
+export function apply(ctx: DasepContext, config: ApprovalConfig = {}) {
   ctx.logger.info('[dasep-approval] 已加载')
 
   onStart(ctx, () => {

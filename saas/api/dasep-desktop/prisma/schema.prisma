@@ -1,0 +1,27 @@
+// DASEP 客户安装版后端 API — Prisma schema
+// 技术栈：Prisma 7 + MySQL 8.0（utf8mb4）
+// 注意：连接 URL 不再放 schema（Prisma 7 移出），改在 prisma.config.ts（Migrate）与
+//       PrismaClient adapter（运行时，@prisma/adapter-mariadb）中提供。
+// 说明：业务 model 按 7 个功能模块（ai-capability/asset/connectors/execution/
+//       observability/security/vector）逐步补充；当前仅最小占位 model 保证链路可用。
+
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "client"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+/// 客户安装版实例登记（心跳/版本/平台）
+model AppInstance {
+  id           String   @id @default(cuid())
+  instanceName String
+  platform     String? // win | macos | linux
+  version      String? // 客户端版本号
+  lastSeenAt   DateTime @updatedAt
+  createdAt    DateTime @default(now())
+
+  @@map("app_instances")
+}

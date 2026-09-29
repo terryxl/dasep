@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -20,7 +20,7 @@ export interface InstallationConfig {
   local_role?: string
 }
 
-export function apply(ctx: Context, config: InstallationConfig = {}) {
+export function apply(ctx: DasepContext, config: InstallationConfig = {}) {
   ctx.logger.info('[dasep-installation] 已加载')
 
   onStart(ctx, () => {

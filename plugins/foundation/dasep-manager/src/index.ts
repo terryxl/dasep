@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -18,7 +18,7 @@ export interface ManagerConfig {
   feature_flags?: Record<string, unknown>
 }
 
-export function apply(ctx: Context, config: ManagerConfig = {}) {
+export function apply(ctx: DasepContext, config: ManagerConfig = {}) {
   ctx.logger.info('[dasep-manager] 已加载')
 
   onStart(ctx, () => {

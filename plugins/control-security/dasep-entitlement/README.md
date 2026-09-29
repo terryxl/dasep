@@ -3,7 +3,7 @@
 > **会员权益与配额执行**
 >
 > - 职责分层：L1 管控与安全　目录 `plugins/control-security/`
-> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 10 行、§4 第 10 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 10 行、§4 第 10 项、§6 依赖图
 
 ## 职责
 

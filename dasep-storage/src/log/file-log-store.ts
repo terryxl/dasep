@@ -1,7 +1,7 @@
 /**
  * FileLogStore — ILogSink 的文件实现
  *
- * 口径见 docs/dev/LOG.zh.md：
+ * 口径见 docs/dasep/LOG.zh.md：
  *   - 按天目录：<logRoot>/YYYY-MM-DD/app.log（跨天自动翻转，进程跨夜长跑也生效）
  *   - 单文件大小上限：超出后切 app.1.log（防止 trace 级别打爆磁盘）
  *   - 崩溃通道：<logRoot>/crash.log，单一文件、**同步写**，绕过等级过滤

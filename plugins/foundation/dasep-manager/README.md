@@ -3,7 +3,7 @@
 > **系统门面与事件总线**
 >
 > - 职责分层：L0 底座与本机治理　目录 `plugins/foundation/`
-> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 1 行、§4 第 1 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 1 行、§4 第 1 项、§6 依赖图
 
 ## 职责
 

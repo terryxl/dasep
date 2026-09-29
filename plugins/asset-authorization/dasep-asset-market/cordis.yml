@@ -1,6 +1,6 @@
 # dasep-asset-market — 资产市场客户端
 # 职责分层：L2 资产与授权　目录：plugins/asset-authorization/dasep-asset-market/
-# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 12 行、§4 第 12 项、§6 依赖图
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 12 行、§4 第 12 项、§6 依赖图
 id: dasep-asset-market
 name: 资产市场客户端
 description: 资产发现与领用通道，只对接目录与分发，不管理本地安装生命周期

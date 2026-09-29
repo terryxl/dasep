@@ -1,6 +1,6 @@
 # dasep-installation — 实例身份与 Profile
 # 职责分层：L1 管控与安全　目录：plugins/control-security/dasep-installation/
-# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 5 行、§4 第 5 项、§6 依赖图
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 5 行、§4 第 5 项、§6 依赖图
 id: dasep-installation
 name: 实例身份与 Profile
 description: 回答"我是谁、我属于谁、我能自述什么能力"，与 control-plane 的"我能用啥"严格分离

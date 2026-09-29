@@ -1,6 +1,6 @@
 # dasep-guardrail — 安全护栏
 # 职责分层：L3 AI 能力　目录：plugins/ai-capability/dasep-guardrail/
-# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 20 行、§4 第 20 项、§6 依赖图
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 20 行、§4 第 20 项、§6 依赖图
 id: dasep-guardrail
 name: 安全护栏
 description: 内容与出网的唯一闸门：进出的内容都要过它，所有出网目的地都要过它

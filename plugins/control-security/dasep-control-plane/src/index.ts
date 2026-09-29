@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -18,7 +18,7 @@ export interface ControlPlaneConfig {
   enable_org_source_provider?: boolean
 }
 
-export function apply(ctx: Context, config: ControlPlaneConfig = {}) {
+export function apply(ctx: DasepContext, config: ControlPlaneConfig = {}) {
   ctx.logger.info('[dasep-control-plane] 已加载')
 
   onStart(ctx, () => {

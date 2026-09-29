@@ -3,7 +3,7 @@
 > **审计与操作日志（双通道）**
 >
 > - 职责分层：L6 观测　目录 `plugins/observability/`
-> - 架构依据：[PLUGIN.zh.md](../../docs/dev/PLUGIN.zh.md) §2.6 第 35 行、§4 第 35 项、§6 依赖图
+> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 35 行、§4 第 35 项、§6 依赖图
 
 ## 职责
 

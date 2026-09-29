@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -16,7 +16,7 @@ export interface VaultConfig {
   enable_memory_managed_key?: boolean
 }
 
-export function apply(ctx: Context, config: VaultConfig = {}) {
+export function apply(ctx: DasepContext, config: VaultConfig = {}) {
   ctx.logger.info('[dasep-vault] 已加载')
 
   onStart(ctx, () => {

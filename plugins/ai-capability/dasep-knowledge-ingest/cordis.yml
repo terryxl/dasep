@@ -1,6 +1,6 @@
 # dasep-knowledge-ingest — 知识摄取
 # 职责分层：L3 AI 能力　目录：plugins/ai-capability/dasep-knowledge-ingest/
-# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 18 行、§4 第 18 项、§6 依赖图
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 18 行、§4 第 18 项、§6 依赖图
 id: dasep-knowledge-ingest
 name: 知识摄取
 description: 知识进入向量世界的唯一通道。决定"扫什么、切完写哪、多久扫一次"

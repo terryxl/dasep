@@ -1,6 +1,6 @@
 # dasep-store-sql — 业务域仓储
 # 职责分层：L7 持久化　目录：plugins/persistence/dasep-store-sql/
-# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 36 行、§4 第 36 项、§6 依赖图
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 36 行、§4 第 36 项、§6 依赖图
 id: dasep-store-sql
 name: 业务域仓储
 description: 全系统唯一允许建业务表的地方。存储的"业务面"

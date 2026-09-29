@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -20,7 +20,7 @@ export interface ConnectorMcpConfig {
   auto_evict_unhealthy?: boolean
 }
 
-export function apply(ctx: Context, config: ConnectorMcpConfig = {}) {
+export function apply(ctx: DasepContext, config: ConnectorMcpConfig = {}) {
   ctx.logger.info('[dasep-connector-mcp] 已加载')
 
   onStart(ctx, () => {

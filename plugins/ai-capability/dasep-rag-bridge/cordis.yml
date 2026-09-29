@@ -1,6 +1,6 @@
 # dasep-rag-bridge — 检索桥接
 # 职责分层：L3 AI 能力　目录：plugins/ai-capability/dasep-rag-bridge/
-# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 19 行、§4 第 19 项、§6 依赖图
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 19 行、§4 第 19 项、§6 依赖图
 id: dasep-rag-bridge
 name: 检索桥接
 description: 上层 Agent 与检索世界之间唯一的门。所有 RAG 需求只依赖它

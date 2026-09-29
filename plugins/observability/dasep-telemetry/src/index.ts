@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -22,7 +22,7 @@ export interface TelemetryConfig {
   alert_error_rate_ratio?: number
 }
 
-export function apply(ctx: Context, config: TelemetryConfig = {}) {
+export function apply(ctx: DasepContext, config: TelemetryConfig = {}) {
   ctx.logger.info('[dasep-telemetry] 已加载')
 
   onStart(ctx, () => {

@@ -1,6 +1,6 @@
 # dasep-skill-guard — Skill 权限护栏
 # 职责分层：L2 资产与授权　目录：plugins/asset-authorization/dasep-skill-guard/
-# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 14 行、§4 第 14 项、§6 依赖图
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 14 行、§4 第 14 项、§6 依赖图
 id: dasep-skill-guard
 name: Skill 权限护栏
 description: 把 Skill 里声明的 allow_tools 真正变成运行时的工具过滤器，并对写类操作强制审核

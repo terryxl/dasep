@@ -4,7 +4,7 @@
  * 定位：只定义接口与纯函数（合并 / 校验），**不做任何文件 IO**。
  * 原因：本包定位是「零 runtime 依赖的契约层」，且文件 IO 归 dasep-storage 实现。
  *
- * 权威口径见 docs/dev/CONFIG.zh.md：
+ * 权威口径见 docs/dasep/CONFIG.zh.md：
  *   - 本机全局配置 → ~/.dasep/config/app.json（系统只读，用户可自行手改文件）
  *   - 插件私有配置覆盖 → ~/.dasep/config/plugins/{pluginId}.json（稀疏，可写）
  *   - A 类云端策略   → 不落地任何本地文件（不在本契约范围内）

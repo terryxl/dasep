@@ -4,7 +4,7 @@
 >
 > **分层原则**：契约放 `dasep-common`，实现放 `dasep-storage`，宿主（`desktop` / `cli`）组装与拦截，插件只依赖契约、由宿主注入实例。
 >
-> **与其它文档的关系**：插件划分与数据边界以 `docs/dev/PLUGIN.zh.md` 为准；本文是其"日志存储"专项。
+> **与其它文档的关系**：插件划分与数据边界以 `docs/dasep/PLUGIN.zh.md` 为准；本文是其"日志存储"专项。
 >
 > **实现状态（勿当现状）**：`dasep-common` 已有 `getLogRoot()`；`LogLevel` / `ILogger` / `ILogEntry` / `ILogSink` / `ILogConfig` 与 `dasep-storage` 的 `FileLogStore` **尚未实现**，本文是待实现契约的权威定义。
 

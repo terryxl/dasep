@@ -1,5 +1,6 @@
 # Node / pnpm
 node_modules/
+dist/
 .pnpm/
 pnpm-lock.yaml
 
@@ -19,7 +20,6 @@ source/deepseek-harness/.env.local
 # saas业务后端
 saas/node_modules/
 saas/.pnpm/
-saas/dist/
 saas/.env
 saas/*.log
 

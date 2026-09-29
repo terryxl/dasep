@@ -1,6 +1,6 @@
 # dasep-connector-generic — 动态通用连接器
 # 职责分层：L5 连接器　目录：plugins/connectors/dasep-connector-generic/
-# 架构依据：docs/dev/PLUGIN.zh.md §2.6 第 27 行、§4 第 27 项、§6 依赖图
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 27 行、§4 第 27 项、§6 依赖图
 id: dasep-connector-generic
 name: 动态通用连接器
 description: 运行时后台 UI 动态创建连接器实例，无需编译发布。长尾业务系统的接入方式
