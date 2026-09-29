@@ -25,10 +25,25 @@ export interface DshSettingsService {
     mutate(ns: string, ops: readonly DasepSettingsPathOp[], expectedRevision?: number): Promise<void>;
 }
 
-/** DSH 凭证服务（ctx.credentials）的最小面。 */
+/**
+ * DSH 凭证服务（ctx.credentials）的最小面。
+ *
+ * ⚠️ **只用于用户自配 Key。** 云端统管 Key 不经这里——本地实现落
+ * `$DSH_HOME/.credentials.yaml` **明文**，写进去等于在用户机器上留一份可读可拷走的副本。
+ * 云端统管 Key 走 `ctx.dasepModels` 的内存副本，调用时注入。
+ *
+ * 口径见 docs/dasep/CRYPTO.zh.md §6、docs/dasep/DSH-CAPABILITY.zh.md §2.8.1。
+ */
 export interface DshCredentialService {
     /** 存一个凭证引用（引用名即环境变量风格的标识符）。 */
     set(ref: string, value: string): Promise<void>;
     /** 移除一个凭证引用；不存在时是空操作。 */
     unset(ref: string): Promise<void>;
+    /**
+     * 解析一个引用当前的值。**每调用解析、不得跨操作缓存**——这正是
+     * 「改了凭据下一次操作就生效」的原因。
+     */
+    resolve?(ref: string): Promise<{ value: string; source: string } | undefined>;
+    /** 描述一个引用的配置态而不取值，供配置界面显示「是否已配置」。 */
+    describe?(ref: string): Promise<{ configured: boolean; writable: boolean } | undefined>;
 }

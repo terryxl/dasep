@@ -1,0 +1,10 @@
+/** 向量存储：契约见 dasep-common，工厂见 ./factory.ts */
+export * from './vector-util.ts'
+export * from './vector-config-loader.ts'
+export * from './memory-vector-store.ts'
+export * from './sqlite-vector-store.ts'
+export * from './qdrant-vector-store.ts'
+export * from './cloud-vector-store.ts'
+export * from './inactive-vector-store.ts'
+export * from './dasep-vectors.ts'
+export * from './factory.ts'

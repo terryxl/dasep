@@ -18,5 +18,17 @@
   },
   "network": {
     "proxy": null
+  },
+  "userProfile": {
+    "maxChars": 1375
+  },
+  "vector": {
+    "backend": "auto",
+    "qdrantUrl": "",
+    "qdrantApiKey": "",
+    "collection": "knowledge",
+    "dimensions": 1024,
+    "forceScan": false,
+    "defaultLimit": 10
   }
 }

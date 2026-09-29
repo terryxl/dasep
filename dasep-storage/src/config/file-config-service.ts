@@ -17,6 +17,7 @@
 import { join } from 'node:path'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import {
+    DEFAULT_USER_PROFILE_MAX_CHARS,
     mergePluginConfig,
     validatePatch,
     type ConfigValue,
@@ -78,9 +79,10 @@ export function assertSafePluginId(pluginId: string): void {
 /**
  * 首次运行时写入的 app.json 骨架。
  *
- * 只给 logging 一节，且**值全部等于内置默认**——存在的意义是告诉用户
+ * 每节的**值全部等于内置默认**（logging → DEFAULT_LOG_CONFIG、
+ * userProfile → DEFAULT_USER_PROFILE_MAX_CHARS）——存在的意义是告诉用户
  * 「文件在这里、可以改」，而不是引入一套新的默认值。真正的默认值来源始终是
- * normalizeLogConfig(DEFAULT_LOG_CONFIG)，改这个模板不改变默认行为。
+ * 各自的 normalize*() 内置常量，改这个模板不改变默认行为。
  */
 const GLOBAL_TEMPLATE: Record<string, ConfigValue> = {
     logging: {
@@ -91,6 +93,22 @@ const GLOBAL_TEMPLATE: Record<string, ConfigValue> = {
         maxSegments: 5,
         retentionDays: 30,
         captureConsole: true,
+    },
+    // 用户画像（~/.dasep/storage/USER.md）的字符上限。默认值与
+    // DEFAULT_USER_PROFILE_MAX_CHARS 同源，写进模板只为让用户看得见、改得动。
+    userProfile: {
+        maxChars: DEFAULT_USER_PROFILE_MAX_CHARS,
+    },
+    // 向量后端配置（意图层）。值全部为内置默认，写进模板供用户手改；
+    // 真实默认值由 dasep-storage 的向量存储读取本段得到，不再写死在代码里。
+    vector: {
+        backend: 'auto',
+        qdrantUrl: '',
+        qdrantApiKey: '',
+        collection: 'knowledge',
+        dimensions: 1024,
+        forceScan: false,
+        defaultLimit: 10,
     },
 }
 

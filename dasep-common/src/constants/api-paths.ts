@@ -1,0 +1,62 @@
+/**
+ * SaaS 控制面端点路径（协议常量）。
+ *
+ * 口径见 docs/dasep/SAAS-API.zh.md（⚠️ **该文档当前为空**，以下路径是占位约定，
+ * 接入前必须与云端实际路由核对）。
+ *
+ * 放这里而不是各插件自带，因为端点是**跨插件的协议事实**：
+ * `dasep-local-manager` 拉模型配置、`dasep-remote-client` 建长连/轮询、
+ * `dasep-installation` 报安装状态，各自发各自的请求但说的是同一个云端 API。
+ * 路径散落在各插件里，改一次版本号要翻 N 个文件，且极易漏改。
+ *
+ * **传输不归这里管**：发请求用 `DasepHttpClient.get()`（`../http/dasep-client.ts`），
+ * 本文件只提供路径，不引入任何 IO。
+ */
+
+/** 全部端点的路径前缀。改 API 大版本只改这一处。 */
+export const API_PREFIX = '/api/v1' as const
+
+/** 拼接完整路径：`endpointPath(API_PREFIX, 'health')` → `/api/v1/health` */
+export function endpointPath(...segments: readonly string[]): string {
+    return [API_PREFIX, ...segments.map(s => (s.startsWith('/') ? s.slice(1) : s))].join('/')
+}
+
+/** 存活探测。`DasepHttpClient.health()` 已内置对 `/health` 的探测。 */
+export const PATH_HEALTH = endpointPath('health')
+
+/** 登录：用服务令牌换本租户 DEK。**取 DEK 必须凭租户身份，不是"给这个人发一把密钥"。 */
+export const PATH_TENANT_DEK = endpointPath('tenant', 'dek')
+
+/** 三类模型配置包（LLM / embedding / rerank，Key 为密文）。 */
+export const PATH_MODEL_CONFIG = endpointPath('models', 'config')
+
+/** 模型路由需要的其余面（预留，当前无消费方）。 */
+export const PATH_ENTITLEMENT = endpointPath('entitlement')
+
+// ---------- 向量检索面（云端后端） ----------
+
+/**
+ * 云端向量检索面。
+ *
+ * 云端能返回关键词召回与融合结果（后端自由度更大），而本地两个后端都不能——
+ * 差异由 `VectorStoreCapabilities.keywordRecall` 声明，不靠猜。
+ */
+export const PATH_VECTOR = {
+    /** 探活 */
+    health: endpointPath('vector', 'health'),
+    /** 建集合（含维度） */
+    create: (collection: string) => endpointPath('vector', 'collections', collection),
+    /** 列出集合 */
+    collections: endpointPath('vector', 'collections'),
+    /** 批量写入 */
+    upsert: (collection: string) => endpointPath('vector', 'collections', collection, 'points'),
+    /** 检索 */
+    search: (collection: string) => endpointPath('vector', 'collections', collection, 'search'),
+    /** 删除 */
+    delete: (collection: string) => endpointPath('vector', 'collections', collection, 'points', 'delete'),
+    /** 取回原始记录 */
+    get: (collection: string) => endpointPath('vector', 'collections', collection, 'points', 'get'),
+    /** 条数 */
+    count: (collection: string) => endpointPath('vector', 'collections', collection, 'points', 'count'),
+} as const
+

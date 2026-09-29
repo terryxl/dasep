@@ -1,8 +1,11 @@
 /** 类型契约导出 */
 export * from './storage.types.ts'
+export * from './user-profile.types.ts'
 export * from './secret.types.ts'
 export * from './facade.types.ts'
 export * from './context.types.ts'
 export * from './dsh-host.types.ts'
 export * from './connectors-types.ts'
 export * from './model.types.ts'
+export * from './vector-store.types.ts'
+export * from './session.types.ts'

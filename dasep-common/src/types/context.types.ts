@@ -1,6 +1,7 @@
 import type { DasepHttpClient } from '../http/dasep-client.ts';
 import type { ILogger } from '../log/log.types.ts';
 import type { DasepModelRegistry } from './model.types.ts';
+import type { IDasepVectors } from './vector-store.types.ts';
 import type { DshCredentialService, DshSettingsService } from './dsh-host.types.ts';
 
 /**
@@ -21,7 +22,7 @@ import type { DshCredentialService, DshSettingsService } from './dsh-host.types.
  * ## 服务挂在对象上，不平铺进 ctx
  *
  * 注入的能力一律是 `ctx.<service>` 对象（`ctx.timer` / `ctx.dasepLogger` /
- * `ctx.dasepHttp` / `ctx.dasepModels` / `ctx.settings` / `ctx.credentials`），
+ * `ctx.dasepHttp` / `ctx.dasepModels` / `ctx.dasepVectors` / `ctx.settings` / `ctx.credentials`），
  * **不在 ctx 顶层平铺方法**。三个原因：
  *  1. 平铺等于把 DSH 某一版本的服务形状固化进本文件（见 {@link DasepContext.timer}）；
  *  2. DSH 的 mixin 是宿主可选行为，我们无权保证它一定装了；
@@ -82,11 +83,66 @@ export interface DasepContext {
      * 本地单机模式（只加载 `dasep-local-manager`，不加载 saas 插件）下为 undefined。
      */
     dasepHttp?: DasepHttpClient
-    /** 工作节点当前可用模型登记表（LLM / embedding / rerank） */
+    /**
+     * 工作节点当前可用模型登记表（三类模型的**内存权威副本**）。
+     *
+     * 云端统管 Key 的明文只在这里，不进 settings、不进 credentials、不落盘；
+     * 进程退出即消失。LLM 的**非机密**路由档案（provider / baseURL / 模型名）另行
+     * 投影进 {@link DasepContext.settings}，投影里的 `apiKeyEnv` 只是一个标记串。
+     */
     dasepModels?: DasepModelRegistry
-    /** DSH 原生设置服务——写入它就等于「用户在本地自己添加 provider」 */
+
+    /**
+     * 向量存储的**聚合面**：本地、云端两个独立句柄 + 聚合检索。
+     *
+     * ## 为什么不是一个「已经选好后端」的实例
+     *
+     * 本地与云端**并存**，且并存是常态不是降级：本地存私人/高保密文档，
+     * 云端存三方知识库与管理员指定目录的共享知识。两者可能**同时**被调用
+     * （双写、两路都查），也可能**只调其中一路**（纯离线只写本地）。
+     * 共用一个实例就必须维护「当前是谁」的状态，一并发就错，所以是两个句柄。
+     *
+     * 用法两种，取决于这批数据的性质：
+     * ```ts
+     * // 共享知识：只查云端（本机私有内容根本不该上行）
+     * await ctx.dasepVectors!.query(q, { targets: ['cloud'] })
+     * // 或直接用句柄做双写
+     * await ctx.dasepVectors!.local.upsert(rows)
+     * await ctx.dasepVectors!.cloud.upsert(rows)
+     * ```
+     *
+     * ## 云端句柄永远存在，但可能不 active
+     *
+     * 单机版/没租户/没开通云端存储时，云端是**空操作句柄**（`capabilities.active === false`）：
+     * 写入不生效、检索恒空。**不要写 `if (ctx.dasepVectors.cloud)`**——
+     * 它不会为 null，这个判空是多余的；真要判断请看
+     * `ctx.dasepVectors.cloud.capabilities.active`，好让状态面把「没开通」显式告诉用户。
+     *
+     * ## 已就绪的含义
+     *
+     * 宿主保证注入时两路都已 `open()`，调用方**直接用，不必自己 open**。
+     * 代价是 Qdrant 探活（`auto` 模式，最长 2s）挪到了启动路径上；
+     * 换来调用方不必处理「还没开好」的中间态。
+     *
+     * ## 能力差异看 capabilities，不看实现类型
+     *
+     * 各后端能力不等价（Qdrant/sqlite-vec **都无**关键词召回）。
+     * 检索链据此决定跳不跳 BM25 段，且必须**显式告知用户**（§7 绝不静默降级）。
+     *
+     * 未注入时（无 embedding 模型 / 向量库未装 / 单测）为 undefined，
+     * 调用前先判空或走「跳过检索」分支——**这个判空是必须的**。
+     */
+    dasepVectors?: IDasepVectors
+
+    /** DSH 原生设置服务——LLM 的非机密路由档案写这里，落盘可重启 */
     settings?: DshSettingsService
-    /** DSH 原生凭证服务——API Key 存这里，不进配置文件 */
+    /**
+     * DSH 原生凭证服务——**只存用户自配**的 Key，不存云端统管 Key。
+     *
+     * 它的本地实现落 `$DSH_HOME/.credentials.yaml` **明文**，把云端统管 Key 写进去
+     * 等于在用户机器上留一份可读可拷走的副本，违反 [`PLUGIN.zh.md §0.1 L-6`]。
+     * 云端统管 Key 走 `ctx.dasepModels` 的内存副本，调用时注入。
+     */
     credentials?: DshCredentialService
 
     /**

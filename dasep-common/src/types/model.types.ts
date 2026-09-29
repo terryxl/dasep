@@ -1,86 +1,200 @@
 /**
- * 模型凭证模型。
+ * 三类模型的配置模型（契约层）。
  *
- * 云端 SaaS 为每个工作节点登记三套模型：LLM / Embedding / Rerank。
- * 三者的落点不同，这是理解本文件的钥匙：
- *  - LLM       → DSH 内部存储。DSH 用 `llm-pi-ai` 的 settings 命名空间 + credentials
- *                凭证库来描述一个 provider，用户在本地「添加模型」写的就是这两处，
- *                所以 dasep 也写这两处，效果与手工添加等价。
- *  - Embedding → DSH 没有对应内部存储（DSH 源码里搜不到 rerank/embedding 的模型配置面），
- *  - Rerank      属于 dasep RAG 侧的能力，由 dasep 自己的模型登记表持有。
+ * 口径见 docs/dasep/CRYPTO.zh.md §4 阶段 3、docs/dasep/PLUGIN.zh.md §4 第 16 项、
+ * docs/dasep/DSH-CAPABILITY.zh.md §2.3.1。
+ *
+ * 本文件的核心是**同一份模型信息的三种形态**，落点各不相同，混用其一就会破坏密钥处置：
+ *
+ * | 形态 | 类型 | Key 是什么 | 存活 |
+ * |---|---|---|---|
+ * | 线上格式 | {@link CloudModelEntry} | **密文**（base64 信封） | 一次同步的往返 |
+ * | 内存权威副本 | {@link DasepModelProfile} | **明文** | 进程内存，退出即消失 |
+ * | DSH 投影 | {@link DshLlmRouteProjection} | **一个标记串** | 落 settings，可重启 |
+ *
+ * 只有 LLM 有 DSH 投影：DSH 全仓无 embedding / rerank 的模型配置面，那两类只能自持于内存。
+ * 投影里**没有真 Key**——DSH 的 `apiKeyEnv` 本就是每请求解析的凭据引用，
+ * 写进去的是一个可判别来源的标记串，真 Key 在调用时从内存注入（见 {@link cloudKeyMarker}）。
  */
 
 /** 云端登记的模型种类。 */
-export type DasepModelKind = 'llm' | 'embedding' | 'rerank';
+export type DasepModelKind = 'llm' | 'embedding' | 'rerank'
 
 /** 三种模型，顺序即 SaaS 下发的约定顺序。 */
-export const DASEP_MODEL_KINDS: readonly DasepModelKind[] = ['llm', 'embedding', 'rerank'] as const;
+export const DASEP_MODEL_KINDS: readonly DasepModelKind[] = ['llm', 'embedding', 'rerank'] as const
 
-/** 一个模型凭证（SaaS 下发给工作节点的最小可用描述）。 */
-export interface DasepModelProfile {
+/** 标记串前缀。DSH 的凭据引用必须是 shell 标识符 `^[A-Za-z_][A-Za-z0-9_]*$`，用下划线分段以合规。 */
+const MARKER_PREFIX = 'DASEP_CLOUD_LLM'
+
+/**
+ * 云端下发的单个模型条目（**线上格式**）。
+ *
+ * `apiKeyCiphertext` 是 base64 信封，不是明文——云端从不持有明文，客户端也不该期望明文。
+ * 明文只存在于 {@link DasepModelProfile}，且只在内存里。
+ */
+export interface CloudModelEntry {
     /** 模型种类 */
-    kind: DasepModelKind;
-    /** 路由 id：LLM 即 DSH `llm-pi-ai` providers 下的键 */
-    provider: string;
+    kind: DasepModelKind
+    /** 稳定标识。标记串与 AAD 都用它，所以**同租户内不可重名**，也不可随展示名变化 */
+    modelId: string
+    /** 路由 id；LLM 即 DSH `llm-pi-ai` providers 下的键 */
+    provider: string
     /** 配置面展示名 */
-    displayName: string;
+    displayName: string
     /** wire 协议，如 openai-completions / openai-embeddings */
-    api?: string;
+    api?: string
     /** 端点地址 */
-    baseURL: string;
+    baseURL: string
     /** 模型 id */
-    model: string;
-    /** 明文 API Key（下发后立即写入凭证库，不进配置文件） */
-    apiKey: string;
-    contextWindow?: number;
-    maxTokens?: number;
+    model: string
+    /** base64 信封。用 `tenantModelAad(tenantId, modelId)` 作 AAD 加密，客户端同参解密 */
+    apiKeyCiphertext: string
+    contextWindow?: number
+    maxTokens?: number
     /** 厂商扩展字段（compat 等），原样透传给适配器 */
-    extra?: Record<string, unknown>;
-}
-
-/** SaaS 模型配置接口的响应体。 */
-export interface SaasModelConfigResponse {
-    nodeId?: string;
-    /** SaaS 侧配置版本号，用于判断是否需要重新下发 */
-    revision?: string;
-    models: DasepModelProfile[];
+    extra?: Record<string, unknown>
 }
 
 /**
- * 工作节点侧可用模型登记表。
- * LLM 之外种类的唯一落点（DSH 无 embedding/rerank 内部存储）。
+ * 一次同步取回的完整配置包。
+ *
+ * `revision` 是同步幂等的依据：版本未变则整包丢弃，不重复解密、不重写投影。
  */
-export interface DasepModelRegistry {
-    list(): readonly DasepModelProfile[];
-    get(kind: DasepModelKind): DasepModelProfile | undefined;
-    has(kind: DasepModelKind): boolean;
-    /** 该登记表来源的 SaaS 配置版本；mock 或本地模式下为空串 */
-    revision(): string;
+export interface CloudModelBundle {
+    /** 本租户标识。AAD 与客户端侧租户校验都用它 */
+    tenantId: string
+    /** 配置版本号；空串表示云端未启用版本管理 */
+    revision: string
+    models: readonly CloudModelEntry[]
 }
 
-/** 按种类建表，重名以先出现者为准。 */
+/**
+ * 解密后的模型条目（**内存权威副本**）。
+ *
+ * 三类模型的**唯一**权威形态都在这里，各消费方从内存副本取用。
+ * `apiKey` 是明文且只驻内存：它不进配置文件、不进 DSH 凭据存储、不进日志与遥测。
+ */
+export interface DasepModelProfile {
+    /** 模型种类 */
+    kind: DasepModelKind
+    /** 稳定标识，见 {@link CloudModelEntry.modelId} */
+    modelId: string
+    /** 路由 id；LLM 即 DSH `llm-pi-ai` providers 下的键 */
+    provider: string
+    /** 配置面展示名 */
+    displayName: string
+    /** wire 协议 */
+    api?: string
+    /** 端点地址 */
+    baseURL: string
+    /** 模型 id */
+    model: string
+    /** **明文** API Key，仅驻内存 */
+    apiKey: string
+    contextWindow?: number
+    maxTokens?: number
+    /** 厂商扩展字段，原样透传给适配器 */
+    extra?: Record<string, unknown>
+}
+
+/**
+ * LLM 路由在 DSH settings 里的投影（**不含密钥**）。
+ *
+ * 字段与 `llm-pi-ai` 的 `PiAiProviderProfile` 对应：非机密、落盘、进程重启后模型列表仍在。
+ * `apiKeyEnv` 存的是 {@link cloudKeyMarker} 生成的标记串，**不是**真 Key。
+ */
+export interface DshLlmRouteProjection {
+    provider: string
+    displayName: string
+    api?: string
+    baseURL: string
+    models: readonly { id: string }[]
+    apiKeyEnv: string
+}
+
+/**
+ * 由 `modelId` 生成云端统管 Key 的标记串。
+ *
+ * 这个串有两个身份，缺一不可：
+ * 1. **合法的 DSH 凭据引用名**——`^[A-Za-z_][A-Za-z0-9_]*$`，非字母数字一律折成下划线；
+ * 2. **可判别来源的标记**——`DASEP_CLOUD_LLM_` 前缀使它与用户自配 Key 的引用名
+ *    （形如 `DEEPSEEK_API_KEY`，由 {@link deriveKeyRef} 产出）绝大多数撞不上，
+ *    于是拦截点能只凭引用名判断「这条走云端统管」还是「这条是用户自己配的」。
+ *
+ * **两处已知碰撞，都不靠加长前缀来消除，因为消除不掉：**
+ * - 折成下划线使不同 `modelId` 可能产出同一标记串（`a-b` 与 `a_b`）。故 `modelId`
+ *   受同租户唯一约束（见 {@link CloudModelEntry.modelId}），且建表按 `modelId` 寻址。
+ * - 与自配引用名理论上有唯一一组相等：`provider='DASEP_CLOUD_LLM'` 且 `modelId='API_KEY'`。
+ *   故拦截点判别出云端统管后，仍须**按 `modelId` 回内存取明文**，不得只凭引用名取到的值就当明文用。
+ */
+export function cloudKeyMarker(modelId: string): string {
+    return `${MARKER_PREFIX}_${modelId.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`
+}
+
+/** 该引用名是否由 {@link cloudKeyMarker} 生成，即是否代表一条云端统管的 Key。 */
+export function isCloudManagedRef(ref: string): boolean {
+    return ref.startsWith(`${MARKER_PREFIX}_`)
+}
+
+/**
+ * 由 provider 路由 id 推导**用户自配** Key 的凭据引用名。
+ *
+ * 与 {@link cloudKeyMarker} 是两套并列的命名：自配 Key 走这个，落到 DSH 本地凭据存储；
+ * 云端统管 Key 走标记串，真值只在内存。两者命名空间不相交，
+ * 所以 {@link isCloudManagedRef} 是可靠的判别依据。
+ */
+export function deriveKeyRef(provider: string): string {
+    return `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
+}
+
+/**
+ * 工作节点侧的可用模型登记表（三类模型的内存读面）。
+ *
+ * 按 `modelId` 寻址而非按种类：设计要求多基座 provider 注册与按 用户/角色/Skill 的模型路由
+ * （`docs/dasep/PLUGIN.zh.md §4 第 16 项`），一类只留一个模型承载不了。
+ * 每种另有一个**默认**模型，供「不需要指定」的场合使用（如入库时选 embedding 模型）。
+ */
+export interface DasepModelRegistry {
+    /** 全部条目，按同步时的下发顺序 */
+    list(): readonly DasepModelProfile[]
+    /** 按种类过滤 */
+    listByKind(kind: DasepModelKind): readonly DasepModelProfile[]
+    /** 按稳定标识寻址 */
+    get(modelId: string): DasepModelProfile | undefined
+    /** 该种类的默认条目（下发顺序第一个）；该种类缺省时为 `undefined` */
+    defaultFor(kind: DasepModelKind): DasepModelProfile | undefined
+    /** 该种类是否可用。**rerank 缺省是合法配置**，此时为 `false` 而非报错 */
+    has(kind: DasepModelKind): boolean
+    /** 本登记表来源的配置版本；未启用版本管理时为空串 */
+    revision(): string
+    /** 本登记表所属租户；AAD 已把密文绑死在租户上，这里只供调用方校验 */
+    tenantId(): string
+}
+
+/**
+ * 按条目建表。同 `modelId` 重名时**后出现者覆盖先出现者**——
+ * 覆盖而非忽略，是为了让重复下发的条目收敛到最后一份，与「按 revision 整包替换」一致。
+ */
 export function createModelRegistry(
     models: readonly DasepModelProfile[],
     revision = '',
+    tenantId = '',
 ): DasepModelRegistry {
-    const byKind = new Map<DasepModelKind, DasepModelProfile>();
-    for (const kind of DASEP_MODEL_KINDS) {
-        const hit = models.find(m => m.kind === kind);
-        if (hit !== undefined) byKind.set(kind, hit);
+    const byId = new Map<string, DasepModelProfile>()
+    for (const model of models) byId.set(model.modelId, model)
+
+    const firstByKind = (kind: DasepModelKind): DasepModelProfile | undefined => {
+        for (const model of models) if (model.kind === kind) return byId.get(model.modelId)
+        return undefined
     }
+
     return {
         list: () => models,
-        get: (kind: DasepModelKind) => byKind.get(kind),
-        has: (kind: DasepModelKind) => byKind.has(kind),
+        listByKind: (kind) => models.filter(m => m.kind === kind),
+        get: (modelId) => byId.get(modelId),
+        defaultFor: (kind) => firstByKind(kind),
+        has: (kind) => firstByKind(kind) !== undefined,
         revision: () => revision,
-    };
-}
-
-/**
- * 由 provider 路由 id 推导凭证引用名，与 DSH 的 `deriveKeyRef` 同规则
- * （`packages/client/ui-settings-models/src/client/store.ts`）。
- * DSH 的凭证引用必须是 shell 标识符：`^[A-Za-z_][A-Za-z0-9_]*$`。
- */
-export function deriveKeyRef(provider: string): string {
-    return `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`;
+        tenantId: () => tenantId,
+    }
 }

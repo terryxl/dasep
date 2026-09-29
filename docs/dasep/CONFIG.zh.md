@@ -42,6 +42,7 @@
 | 插件 schema | `plugins/{layer}/{pluginId}/cordis.yml` | 仓库内，Git 托管，运行时只读 |
 | 插件运行时覆盖 | `~/.dasep\config\plugins\{pluginId}.json` | 运行期本机，稀疏 |
 | 本机全局配置（app.json） | `~/.dasep\config\app.json` | 运行期本机，**系统只读** |
+| 用户画像与偏好（USER.md） | `~/.dasep\storage\USER.md` | 运行期本机，**用户可手改**，markdown（不进 config 目录，见 §1.3） |
 | 数据根目录推导 | `dasep-common` 的 `getDataRoot()` / `getConfigRoot()` | 代码 |
 
 **仓库内 `config/` 与运行时目录的关系**：仓库 `config/` 是**配置的唯一真源**，
@@ -71,6 +72,29 @@
 | **未来新增 · 本机 B 类新增项** | 新的本机横切设置 | 宿主框架源码常量 | `~/.dasep/config/app.json` 新增子节点 | 不属于任何插件，不要写到任意插件 `cordis.yml` |
 | **未来新增 · A 类云端管控策略** | 新增 feature-flag、限额、护栏 | 管控面后台定义 | **不落地本地**，`control-plane` 内存缓存 | 即使新增，也禁止落到本地任何配置文件 |
 | **未来新增 · 公共模块可配置项** | 底层公共组件新增对外暴露参数 | 宿主框架源码常量 | `~/.dasep/config/app.json` 下对应模块子节点 | 区分：组件固化行为用源码常量不开放配置；需用户可修改才进 `app.json` |
+| **用户画像与偏好** | 称呼、职业、语言、沟通风格等**自然语言内容** | 无 schema（用户自己写） | `~/.dasep/storage/USER.md`（用户直接手改文件） | 只有**长度上限**这一项参数进 `app.json` 的 `userProfile.maxChars`；内容本身不进 JSON |
+
+### 1.3 USER.md 为什么不放在 config 目录
+
+`USER.md` 落在 `~/.dasep/storage/`（与业务库同层）而非 `config/`，理由是**读写方完全不同**：
+
+|  | config 目录 | USER.md |
+| --- | --- | --- |
+| 内容 | 程序参数（开关、数值、枚举） | 用户自己的话（自然语言、无 schema） |
+| 谁写 | 系统只读 / 插件自助写 | **用户手改**，系统只是搬运 |
+| 格式 | JSON（机器读，人改易踩转义坑） | markdown（人读人写） |
+| 体积约束 | 无 | 有上限，因为要塞进 system prompt |
+
+放进 `app.json` 会逼用户在 JSON 里写长句（转义、逗号、引号全是坑），
+放进插件配置又会让程序去解析自然语言。**两者不合并**。
+
+相关的唯一参数 `userProfile.maxChars`（默认 **1375**，渲染后文本的字符上限）
+按「公共模块可配置项」的规矩落在 `app.json`。上限语义：
+
+- 只对**渲染后文本**生效，磁盘上的 `USER.md` **永远完整**；
+- 超限默认**抛错**而不是静默截断（写入路径不能静默丢数据），
+  只有显式传 `truncate: true` 才裁剪；
+- 字符按 **Unicode 码点**计（emoji 不算两个），截断不会切出半个代理对。
 
 ---
 
