@@ -1,6 +1,8 @@
 import type { DasepHttpClient } from '../http/dasep-client.ts';
 import type { ILogger } from '../log/log.types.ts';
-import type { DasepModelRegistry } from './model.types.ts';
+import type { DasepModelConfigSdk, DasepModelRegistry } from './model.types.ts';
+import type { DasepTelemetrySdk } from './telemetry.types.ts';
+import type { IMemorySecretStore } from './secret.types.ts';
 import type { IDasepVectors } from './vector-store.types.ts';
 import type { DshCredentialService, DshSettingsService } from './dsh-host.types.ts';
 
@@ -144,6 +146,44 @@ export interface DasepContext {
      * 云端统管 Key 走 `ctx.dasepModels` 的内存副本，调用时注入。
      */
     credentials?: DshCredentialService
+
+    /**
+     * cordis 服务注册能力（宿主 / 桥注入）。
+     *
+     * 把某个实现注册成指定服务名（如 `credentials`）——这是 dasep-model-router
+     * 「包住 credentials-local、把内存优先的 provider 挂成 credentials 服务」所需的接缝。
+     * 只声明 `provide(name, service)` 一个成员，不引用 cordis 类型；
+     * 本地单机 / 未挂 DSH 时不存在，调用前先判空（R4）。
+     */
+    provide?(name: string, service: unknown): void
+
+    /**
+     * 内存机密存储（宿主注入）——明文 Key 的落点。
+     *
+     * 云端统管 Key 的真值只在这里，进程退出即消失、零落盘。由 dasep-model-router
+     * 的 {@link MemoryFirstCredentialProvider} 消费；插件不直接 import `dasep-storage`，
+     * 实例由宿主注入。
+     */
+    dasepSecrets?: IMemorySecretStore
+
+    /**
+     * 云端模型配置 SDK（取租户 DEK + 取三类模型配置包，两个独立远程 API）。
+     *
+     * 由 `dasep-remote-client` 连通管控面后注入（基于 `ctx.dasepHttp`，自带请求 MAC）；
+     * 本地单机模式（无 remote-client）下为 undefined。`dasep-model-router` 的
+     * `refreshModelConfig` 消费它：取 DEK → 取 bundle → 解密 → 装配内存登记表。
+     * 取到才刷新；undefined 则不刷新（本地自配 Key 路径）。
+     */
+    dasepModelSdk?: DasepModelConfigSdk
+
+    /**
+     * 云端对话链路遥测 SDK（上报一段完整会话的链路元数据，无对话正文）。
+     *
+     * 由 `dasep-remote-client` 连通管控面后注入（基于 `ctx.dasepHttp`，自带请求 MAC）；
+     * 本地单机模式（无 remote-client）下为 undefined。`dasep-telemetry` 采集聚合后
+     * 在会话结束时消费它上报（`DasepTelemetrySdk.uploadConversation`）。
+     */
+    dasepTelemetrySdk?: DasepTelemetrySdk
 
     /**
      * 后台任务异常上抛通道（**宿主注入**）。

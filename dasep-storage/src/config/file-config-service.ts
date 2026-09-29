@@ -110,6 +110,12 @@ const GLOBAL_TEMPLATE: Record<string, ConfigValue> = {
         forceScan: false,
         defaultLimit: 10,
     },
+    // 云端 SaaS 控制面地址（协议端点路径见 dasep-common/constants/api-paths.ts）。
+    // baseUrl 留空表示本地单机 / 未配置云端，remote-client 不装配云端 SDK。
+    saas: {
+        baseUrl: '',
+        requestTimeoutMs: 10000,
+    },
 }
 
 export class FileConfigService implements IConfigService {

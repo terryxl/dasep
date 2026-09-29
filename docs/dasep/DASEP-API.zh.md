@@ -206,8 +206,8 @@ x-dasep-department-id: d-7
 
 - 响应带 `revision`
 - 版本未变则**整包丢弃**：不重复解密、不重写投影
-- 这是 `dasep-local-manager` → `dasep/model-config/updated` → `dasep-model-router`
-  单向链路的幂等依据
+- 这是**桌面版主动拉取**（重启 / 登录后调 `/models/config`）→ `dasep-model-router` 的
+  `refreshModelConfig` 应用的幂等依据（不做服务端推送）
 
 同步必须暴露：同步时间、版本、分类错误（`AUTH_FAILED` / `NETWORK` / `MALFORMED`）。
 

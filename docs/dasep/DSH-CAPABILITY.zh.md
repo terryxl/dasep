@@ -284,7 +284,7 @@ dasep 主战场是 Windows 桌面 → 沙箱只能作「尽力隔离」。**conn
 
 **② 唯一可用的非落盘通道 = 自建内存型 `CredentialProvider`。**
 `CredentialProvider` 本就是"给第三方实现的"抽象类，其托管源可由 dasep 的 `IMemorySecretStore` 承载。DSH 侧完全无感——它只看到 `resolve(ref)` 返回了值。
-> **未决**：dasep 侧这个内存 provider 如何挂进 `ctx.credentials`？`credentials` 服务名已被 `credentials-local` 占用，Cordis 一个名字只能挂一个 Service。三个候选：① 写一个 provider 包住 `credentials-local`，内存层置于托管源之上（**倾向**：不改 vendored 源码，跟上游同步零摩擦，代价是多一层转发）；② 在 vendored DSH 的 credentials 包里加可插拔的额外层（语义最干净，但要改 vendored 源码并跟进上游同步）；③ 不动凭据层，改走 §2.3.1 的 `PiAiAuthInjection.authContext` 注入点。
+> **已定（方案①）**：dasep-model-router 落地 `MemoryFirstCredentialProvider`——写一个 provider **包住 `credentials-local`**，内存层置于托管源之上（不改 vendored 源码，跟上游同步零摩擦，代价是多一层转发）。实现见 `plugins/ai-capability/dasep-model-router/src/credentials.ts`，装配与主动拉取入口见 `install.ts`。**DSH 源码一律不动**。
 
 
 ### 2.9 Typert —— **不是 gateway，别搞错**

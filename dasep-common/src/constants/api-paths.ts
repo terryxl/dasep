@@ -33,6 +33,9 @@ export const PATH_MODEL_CONFIG = endpointPath('models', 'config')
 /** 模型路由需要的其余面（预留，当前无消费方）。 */
 export const PATH_ENTITLEMENT = endpointPath('entitlement')
 
+/** 对话链路遥测上报（会话结束整包 POST；无对话正文，见 dtos/telemetry.dto.ts）。 */
+export const PATH_TELEMETRY_CONVERSATION = endpointPath('telemetry', 'conversation')
+
 // ---------- 向量检索面（云端后端） ----------
 
 /**

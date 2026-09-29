@@ -9,6 +9,7 @@
 
 // ---------- 核心契约：类型 + 常量 + 路径 + 工具 + 客户端 ----------
 export * from './types/index.ts'
+export * from './dtos/index.ts'
 export * from './constants/index.ts'
 export * from './paths/index.ts'
 export * from './utils/index.ts'

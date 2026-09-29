@@ -588,7 +588,7 @@ plugins/<layer-slug>/<plugin-id>/
 | `dasep/control-plane/ready` | `{ mode, endpoint }` | 全局（消除挂载顺序依赖） |
 | `dasep/control-plane/policy-updated` | `{ domain, version, policy }` | rbac, entitlement, guardrail, approval |
 | `dasep/control-plane/stale` | `{ domain, since }` | 全局（进入离线态提示） |
-| `dasep/model-config/updated` | `{ kind, config }` | model-router |
+| ~~`dasep/model-config/updated`~~（已移除） | — | 模型配置改为**桌面版主动拉取**（`refreshModelConfig`），不做推送事件 |
 | `dasep/remote/online` / `offline` | `{ client }` | 全局（补跑初始化） |
 | `dasep/remote/command` | `{ commandId, action, payload }` | manager |
 | `dasep/installation/activated` | `{ instanceId, tenantId }` | 全局 |
@@ -670,7 +670,7 @@ interface AssetRef {
 | 项 | 内容 |
 |---|---|
 | **定位** | 客户端的单一入口与胶水层：对外承接内核事件，对内广播 dasep 事件，并把全局覆写配置收口 |
-| **功能清单** | ① `dasepFacade` 门面：全局覆写配置读写、插件状态查询/启停、遥测入口<br>② **事件总线**：承接内核原生事件 → 广播 dasep 事件<br>③ **hook-router**：`before_prompt` / `after_prompt` / `before_invoke_connector` / `on_error` 四类钩子<br>④ **模型配置下发**：从管控面取三类模型配置，发 `dasep/model-config/updated` 事件，由 `dasep-model-router` 消费（L0 不直接依赖 L3，见 D-2）<br>⑤ **全局覆写配置**：feature flags、护栏开关、限额、上报开关 |
+| **功能清单** | ① `dasepFacade` 门面：全局覆写配置读写、插件状态查询/启停、遥测入口<br>② **事件总线**：承接内核原生事件 → 广播 dasep 事件<br>③ **hook-router**：`before_prompt` / `after_prompt` / `before_invoke_connector` / `on_error` 四类钩子<br>④ **模型配置**：桌面版主动拉取最新三类模型配置，经 `dasep-model-router` 的 `refreshModelConfig` 应用（L0 不直接依赖 L3，见 D-2）——**不再有 `dasep/model-config/updated` 推送事件**<br>⑤ **全局覆写配置**：feature flags、护栏开关、限额、上报开关 |
 | **数据所有权** | `app_config`（全局覆写配置：本机类别 B 落 `config/`，经 `IAppConfigStore`；策略类覆写属 A 类缓存，经 `control-plane`） |
 | **对外服务** | `dasepFacade` |
 | **硬依赖** | `dasep-store-sql`（可选）、`dasep-telemetry`（软依赖） |
@@ -860,9 +860,9 @@ interface AssetRef {
 | 项 | 内容 |
 |---|---|
 | **定位** | 客户端的**模型配置路由层**。只做"选哪个模型、用哪个 Key、够不够量"，**绝不代理流量** |
-| **功能清单** | ① **三类模型统一纳管**：LLM / Embedding / Rerank，各自独立 provider 与端点<br>② **★ 双源密钥合并（核心）**：<br>· 云端托管 Key（管理员统一配置，密文下发，本地解密）<br>· 本地自定义 Key（用户自行添加）<br>· 两者**并存**、各带来源标记，用户**自由选择**使用哪一套（可设优先级 / 默认源，随时切换）<br>· ⚠️ **两类 Key 落点不同，这是设计定论不是实现细节**：<br>　· **LLM** —— 路由档案（`provider` / `baseURL` / `models[]` / `api` / `displayName` / `apiKeyEnv`）**合入 DSH settings**（非机密、落盘，进程重启后模型列表仍在）；`apiKeyEnv` 存的是一个**标记串**（形如 `DASEP_CLOUD_LLM_<id>`）而非密钥，用来判定"这条是云端统管还是用户自配"；真 Key **零落盘**<br>　· **Embedding / Rerank** —— **完全不进 DSH**（DSH 全仓无此二类模型类型，见 [`DSH-CAPABILITY.zh.md §2.3`](./DSH-CAPABILITY.zh.md)）；三类模型的权威副本**一律驻内存**（含明文 Key）<br>· ⚠️ **调用时拦截注入**：LLM 调用前按标记串判定，命中则注入内存中的真 Key；**不写回 DSH 凭据存储**（写入即明文落进 `.credentials.yaml`，且完全无必要——DSH 的 `apiKeyEnv` 本就是每请求解析，见 [`DSH-CAPABILITY.zh.md §2.3`](./DSH-CAPABILITY.zh.md)）<br>③ **多基座 provider 注册**：DeepSeek / 通义 / 豆包 / 本地推理（vLLM、Ollama）<br>④ **模型路由**：按 用户 / 角色 / Skill / Agent 角色包解析目标模型；**资产不绑死基座**，运行时可切<br>⑤ **直连三方 API**：**无任何流量中转层**（L-1）<br>⑥ **配额预检**：按 用户/角色/Skill 检查 Token 配额，交 `dasep-entitlement` 执行<br>⑦ **用量上报**：Token 用量报 `dasep-telemetry`（只转发，不统计）<br>⑧ **密钥健康检查**：连通性探测、失效提示、轮换提醒<br>⑨ **出网纳管**：模型 API 端点纳入 `dasep-guardrail` 出网白名单<br>⑩ **★ 配置同步入口**：消费 `dasep-local-manager` 从管控面取回的**统一配置包**（事件 `dasep/model-config/updated`；见本文 `dasep-local-manager` 功能清单「模型配置下发」）——**同步逻辑只有这一个入口**，幂等且带 bundle 版本号 |
+| **功能清单** | ① **三类模型统一纳管**：LLM / Embedding / Rerank，各自独立 provider 与端点<br>② **★ 双源密钥合并（核心）**：<br>· 云端托管 Key（管理员统一配置，密文下发，本地解密）<br>· 本地自定义 Key（用户自行添加）<br>· 两者**并存**、各带来源标记，用户**自由选择**使用哪一套（可设优先级 / 默认源，随时切换）<br>· ⚠️ **两类 Key 落点不同，这是设计定论不是实现细节**：<br>　· **LLM** —— 路由档案（`provider` / `baseURL` / `models[]` / `api` / `displayName` / `apiKeyEnv`）**合入 DSH settings**（非机密、落盘，进程重启后模型列表仍在）；`apiKeyEnv` 存的是一个**标记串**（形如 `DASEP_CLOUD_LLM_<id>`）而非密钥，用来判定"这条是云端统管还是用户自配"；真 Key **零落盘**<br>　· **Embedding / Rerank** —— **完全不进 DSH**（DSH 全仓无此二类模型类型，见 [`DSH-CAPABILITY.zh.md §2.3`](./DSH-CAPABILITY.zh.md)）；三类模型的权威副本**一律驻内存**（含明文 Key）<br>· ⚠️ **调用时拦截注入**：LLM 调用前按标记串判定，命中则注入内存中的真 Key；**不写回 DSH 凭据存储**（写入即明文落进 `.credentials.yaml`，且完全无必要——DSH 的 `apiKeyEnv` 本就是每请求解析，见 [`DSH-CAPABILITY.zh.md §2.3`](./DSH-CAPABILITY.zh.md)）<br>③ **多基座 provider 注册**：DeepSeek / 通义 / 豆包 / 本地推理（vLLM、Ollama）<br>④ **模型路由**：按 用户 / 角色 / Skill / Agent 角色包解析目标模型；**资产不绑死基座**，运行时可切<br>⑤ **直连三方 API**：**无任何流量中转层**（L-1）<br>⑥ **配额预检**：按 用户/角色/Skill 检查 Token 配额，交 `dasep-entitlement` 执行<br>⑦ **用量上报**：Token 用量报 `dasep-telemetry`（只转发，不统计）<br>⑧ **密钥健康检查**：连通性探测、失效提示、轮换提醒<br>⑨ **出网纳管**：模型 API 端点纳入 `dasep-guardrail` 出网白名单<br>⑩ **★ 配置同步入口（主动拉取）**：桌面版**每次重启 / 登录后主动调接口**取最新三类模型配置（不做服务端推送），经 `dasep-model-router` 的 `refreshModelConfig` 应用——同步逻辑只有这一个入口，幂等且带 bundle 版本号；内存凭据桥（方案①）见 [`DSH-CAPABILITY.zh.md §2.8.1`](./DSH-CAPABILITY.zh.md) |
 | **数据所有权** | 无（Key 归 `dasep-vault`；路由偏好归 `app_config`；**三类模型的权威副本驻进程内存**，进程退出即消失） |
-| **对外服务** | `providers(kind)` / `resolveKey(kind, pref)` / `route(modelPref)` / `precheckQuota()` / `testKey()` / `setPreferredSource(kind, source)` / `applyCloudConfig(bundle)`（幂等，消费 `dasep/model-config/updated`） |
+| **对外服务** | `providers(kind)` / `resolveKey(kind, pref)` / `route(modelPref)` / `precheckQuota()` / `testKey()` / `setPreferredSource(kind, source)` / `applyCloudConfig(bundle)` / `refreshModelConfig(ctx, { fetchRegistry })`（幂等，桌面版主动拉取时调用） |
 | **硬依赖** | `dasep-vault`、`dasep-rbac`、`dasep-entitlement`、`dasep-telemetry` |
 | **边界（不做）** | ❌ **不中转推理流量** ❌ 不自建流式封装 ❌ 不自建异常包装（内核已有重试）❌ 不做计费结算（只计量）❌ **不落盘 Key 明文**（明文只在内存，见 [`CRYPTO.zh.md §6`](./CRYPTO.zh.md)）❌ **不把云端 Key 写进 DSH 凭据存储**（L-6）❌ **不把 embedding/rerank 塞进 DSH**（DSH 无此二类模型类型）❌ 不做重排逻辑（只提供 Rerank 模型） |
 
@@ -1079,7 +1079,7 @@ interface AssetRef {
 | 项 | 内容 |
 |---|---|
 | **定位** | 全系统**唯一的"跑得怎么样"数据出口**。硬约束：**内容零载荷** |
-| **功能清单** | ① **统一事件入口** `emit()`：所有插件统一上报口<br>② **★ 全链路追踪（Trace）**：以"一次会话"为根 span，逐轮次展开，聚合总耗时、每轮耗时、模型、**Token（入/出/缓存命中）**、工具调用次数与耗时、错误数、模型切换次数、降级事件<br>③ **★ 内容零载荷（硬约束）**：遥测事件**只含元数据**（名称、耗时、大小、状态、错误码），**绝不含 prompt 文本、工具入参/返回、切片内容**；字段走**白名单**，非白名单一律丢弃<br>④ **统一指标**：调用次数、错误率、错误码分布、耗时 P50/P95/P99、队列深度、连接器健康、检索命中率与降级分布<br>⑤ **Token 计量**：接收 `model-router` 上报，按 `会话/用户/角色/部门/实例/Agent/Skill/模型` 八维统计<br>⑥ 聚合与时间窗口：分钟 / 小时 / 天 + 实时窗口<br>⑦ 阈值告警：用量、配额占用率、错误率突增、实例离线、连接器熔断、磁盘水位、向量配额<br>⑧ **Exporter 机制**：`local-db` / `otlp` / `http-webhook`（重试 + 退避 + 事件类型过滤 + 多目标）<br>⑨ 查询与看板数据接口：用量 / 成本趋势、ROI<br>⑩ 事件类型注册表：统一命名与 schema |
+| **功能清单** | ① **统一事件入口** `emit()`：所有插件统一上报口<br>② **★ 全链路追踪（Trace）**：以"一次会话"为根 span，逐轮次展开，聚合总耗时、每轮耗时、模型、**Token（入/出/缓存命中）**、工具调用次数与耗时、错误数、模型切换次数、降级事件<br>③ **★ 内容零载荷（硬约束）**：遥测事件**只含元数据**（名称、耗时、大小、状态、错误码），**绝不含 prompt 文本、工具入参/返回、切片内容**；字段走**白名单**，非白名单一律丢弃<br>④ **统一指标**：调用次数、错误率、错误码分布、耗时 P50/P95/P99、队列深度、连接器健康、检索命中率与降级分布<br>⑤ **Token 计量**：接收 `model-router` 上报，按 `会话/用户/角色/部门/实例/Agent/Skill/模型` 八维统计<br>⑥ 聚合与时间窗口：分钟 / 小时 / 天 + 实时窗口<br>⑦ 阈值告警：用量、配额占用率、错误率突增、实例离线、连接器熔断、磁盘水位、向量配额<br>⑧ **Exporter 机制**：`local-db` / `otlp` / `http-webhook`（重试 + 退避 + 事件类型过滤 + 多目标）<br>⑨ 查询与看板数据接口：用量 / 成本趋势、ROI<br>⑩ 事件类型注册表：统一命名与 schema<br>⑪ **★ 会话链路遥测上报（已落地）**：采集 DSH `ctx.sessionTelemetry` 的 ledger 记录 → `ConversationCollector` 按会话聚合（会话 Id / userId / merchantId / departmentId / 起止 / 每次模型请求 provider·model·token·耗时·interrupted / tool call 成功空·失败记错 / skills·connectors 聚合；**无对话正文**）→ 会话结束经 `dasep-remote-client` 的 `TelemetrySdk` 上报 `/api/v1/telemetry/conversation`（**MAC 加密**）；DTO 与路径常量在 `dasep-common` |
 | **数据所有权** | `telemetry_event`、`metric_agg`（类别 C；上报汇总为 A） |
 | **对外服务** | `emit()` / `trace()` / `recordToken()` / `query()` / `alert()` / `addExporter()` / `setEnabled(false)` |
 | **硬依赖** | `dasep-store-sql`（可选） |

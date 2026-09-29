@@ -69,6 +69,24 @@ export interface CloudModelBundle {
 }
 
 /**
+ * 云端模型配置的两个**独立远程 API**（SaaS 侧端点，`/dek` 与 `/models/config`）。
+ *
+ * 契约定义在 dasep-common；**实现由管控面链路提供**（remote-client 的 modelKeys 域 /
+ * 桌面侧 transport），`dasep-model-router` 消费本接口，按 CRYPTO 阶段 3 取 DEK → 取
+ * bundle → 逐条解密 → 装配成内存登记表（{@link DasepModelRegistry}）。
+ *
+ * 两个 API **互相独立、各自按租户鉴权**，不要合并成一个往返：
+ *  - `getTenantDek()`    取本租户 DEK（32 字节）。仅内存零落盘；取失败须显式报错、不静默回落
+ *  - `getModelsConfig()` 取统一配置包（三类模型 + 密文 Key + revision）。revision 未变整包丢弃
+ */
+export interface DasepModelConfigSdk {
+    /** 取本租户 DEK（32 字节）。按租户鉴权；仅内存零落盘，取失败须显式报错并阻断启动 */
+    getTenantDek(): Promise<Uint8Array>
+    /** 取统一配置包。`revision` 未变时调用方整包丢弃，不重复解密、不重写投影 */
+    getModelsConfig(): Promise<CloudModelBundle>
+}
+
+/**
  * 解密后的模型条目（**内存权威副本**）。
  *
  * 三类模型的**唯一**权威形态都在这里，各消费方从内存副本取用。

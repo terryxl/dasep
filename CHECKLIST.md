@@ -109,6 +109,17 @@
 - [ ] 授权校验在 SaaS API 层（谁能改哪个租户的 key），加解密模块不碰权限
 - [x] 禁止把模型 API Key 写进 `config/app.json`（明文且用户可手改）—— 写进 `docs/dasep/CONFIG.zh.md`
 
+## I. 桌面版初始化调用（模型配置拉取 / 内存凭据桥）
+
+> 以下入口由**桌面版在打开 / 登录后主动调用**（不做服务端推送）。实现在 `dasep-model-router`（`plugins/ai-capability/dasep-model-router/src/`），口径见 `docs/dasep/CRYPTO.zh.md §阶段3`。
+
+- [ ] 打开 / 登录后：**装配内存凭据桥** `installModelCredentials(ctx, {})` —— 把 `MemoryFirstCredentialProvider` 挂成 `ctx.credentials`（包住 `credentials-local`）。接缝（`ctx.credentials` / `ctx.dasepSecrets` / `ctx.provide`）不全时降级（本地单机）。`dasep-model-router` 的 `apply()` 已在启动 / `dasep/saas-online` 时自动装配，桌面版一般无需手动调；若先于 DSH 挂载则需补调 `installModelCredentials`
+- [x] 打开 / 登录后：**主动拉取模型配置** `refreshModelConfig(ctx)` —— 取数装配已落地为 `fetchRegistryFromSdk(sdk)`（`dasep-model-router/src/install.ts`），`sdk`（`DasepModelConfigSdk` 实现 `ModelKeysSdk`）由 `dasep-remote-client` 装配后注入 `ctx.dasepModelSdk`（经 `DasepHttpClient`，**自带请求 MAC**，除登录与向量外一律加密）：取租户 DEK（内存零落盘）→ 取 bundle（三类模型 + 密文 Key + revision）→ 逐条解密（`decryptSecretFromBase64(b64, DEK, { aad: tenantModelAad(tenantId, modelId) })`）→ `createModelRegistry()`。桌面侧只需在打开/登录处调 `refreshModelConfig(ctx)`（缺省用 `ctx.dasepModelSdk`）
+- [ ] `refreshModelConfig` 幂等：revision 未变整包丢弃，不重复解密、不重写投影（见 `docs/dasep/DASEP-API.zh.md §5`）
+- [ ] 同步状态对用户可见：上次同步时间 / bundle 版本 / 分类错误（`AUTH_FAILED` / `NETWORK` / `MALFORMED`）。内存态的代价 = 模型可用性依赖网络，静默失败会让整个会话"所有模型都不可用"
+- [ ] 用户选择云端统管 LLM 时，真 Key 注入由 `MemoryFirstCredentialProvider.resolve('DASEP_CLOUD_LLM_<id>')` 每请求完成（llm-pi-ai 每请求解析），**桌面版无需参与**
+- [ ] 登出 / 进程退出：`bridge.dispose()` 清空内存明文；DEK 与三类模型明文 Key 随进程内存消失，无任何 at-rest 副本
+
 ## G. 其它
 
 - [ ] 根 `pnpm build` 被 DSH 环境阻塞（`git rev-parse HEAD` 失败，`client-build-environment.ts:54`）；`build:common` / `build:storage` / `test` / `build:dasep`（37 插件）均正常

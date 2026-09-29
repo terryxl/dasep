@@ -1,5 +1,6 @@
 import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { DASE_EVENTS, onStart, onStop } from 'dasep-common'
+import { installModelCredentials, type InstallModelCredentialsResult } from './install.ts'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-model-router'
@@ -23,11 +24,27 @@ export interface ModelRouterConfig {
 export function apply(ctx: DasepContext, config: ModelRouterConfig = {}) {
   ctx.logger.info('[dasep-model-router] 已加载')
 
+  let bridge: InstallModelCredentialsResult | undefined
+
+  /** 装配内存凭据桥；只在接缝齐备时生效，缺接缝则降级（R4）。 */
+  const install = () => {
+    if (bridge) return
+    bridge = installModelCredentials(ctx, {})
+  }
+
   onStart(ctx, () => {
-    // 按 PLUGIN.zh.md §4 第 16 项实现能力；功能清单见本目录 README.md
+    // 核心能力之一：把内存优先的 ctx.credentials 挂进 DSH（见 README「内存凭据桥」）。
+    install()
+  })
+
+  // 云端连通后补跑一次（remote-client 上线广播；早于它的插件此时再装配，
+  // 消除插件加载顺序依赖——ctx.credentials 在 DSH 挂载后才存在）。
+  ctx.on(DASE_EVENTS.SAAS_ONLINE, () => {
+    install()
   })
 
   onStop(ctx, () => {
-    // 卸载时清理，不得残留副作用（C-6 / R1）
+    bridge?.dispose()
+    bridge = undefined
   })
 }

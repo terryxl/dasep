@@ -14,7 +14,7 @@
 - dasepFacade 门面：全局覆写配置读写、插件状态查询/启停、遥测入口
 - 事件总线：承接内核原生事件 → 广播 dasep 事件
 - hook-router：before_prompt / after_prompt / before_invoke_connector / on_error 四类钩子
-- 模型配置下发：从管控面取三类模型配置，发 dasep/model-config/updated 事件，由 dasep-model-router 消费（L0 不直接依赖 L3，见 D-2）
+- 模型配置：桌面版主动拉取最新三类模型配置，经 `dasep-model-router` 的 `refreshModelConfig` 应用（L0 不直接依赖 L3，见 D-2）——**不再有 `dasep/model-config/updated` 推送事件**
 - 全局覆写配置：feature flags、护栏开关、限额、上报开关
 
 ## 数据所有权
