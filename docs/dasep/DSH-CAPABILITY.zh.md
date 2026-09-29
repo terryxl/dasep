@@ -5,7 +5,7 @@
 > 盘点对象：`source/deepseek-harness`（下称 DSH），包名前缀 `@deepseek-ai/dsh-*`，内核是 **vendor 进来的 cordis fork `@deepseek-ai/cordis`**。
 > 本文回答两件事：① DSH 有什么能力；② `dasep-common` / `dasep-storage` 里哪些能换成 DSH 的、哪些必须自研。
 > 证据口径：全部来自源码实读（路径 + 行号可回溯）。标注「未确认」的**不要当事实引用**。
-> 相关文档：`plugins/STRUCTURE.md`（插件架构）、`CONFIG.zh.md`、`CRYPTO.zh.md`、`LOG.zh.md`、`PLUGIN.zh.md`、`STORE-VECTOR.md`。
+> 相关文档：`dasep-plugins/STRUCTURE.md`（插件架构）、`CONFIG.zh.md`、`CRYPTO.zh.md`、`LOG.zh.md`、`PLUGIN.zh.md`、`STORE-VECTOR.md`。
 
 ---
 
@@ -48,7 +48,7 @@
 ### 0.4 三个坑（不解决，引用无从谈起）
 
 1. **依赖没连上**：`E:/Project/dasep/node_modules` 下**没有 `@deepseek-ai/`**（DSH 的依赖装在自己的 `source/deepseek-harness/node_modules`，且只 link 了 14 个包）。纯函数库现在 import 不了。
-2. **cordis 双身份**：见铁律 2。我们的 `cordis-augment.ts` 写的是 `declare module "cordis"`，DSH 源码 1336 处 import 的是 `@deepseek-ai/cordis@4.0.4` —— **类型增强打在另一个类型身份上，运行时无效**。这是 `plugins/STRUCTURE.md` 第 9 章 P0 #4。
+2. **cordis 双身份**：见铁律 2。我们的 `cordis-augment.ts` 写的是 `declare module "cordis"`，DSH 源码 1336 处 import 的是 `@deepseek-ai/cordis@4.0.4` —— **类型增强打在另一个类型身份上，运行时无效**。这是 `dasep-plugins/STRUCTURE.md` 第 9 章 P0 #4。
 3. **DSH 还没构建**：`packages/**` 下**没有 `lib/`**（`exports` 指向的 `lib/index.js` 不存在），`pnpm build` = `tsx scripts/build.ts` 未跑过。DSH 是纯 TS 源码、无 dist。
 
 ---
@@ -284,7 +284,7 @@ dasep 主战场是 Windows 桌面 → 沙箱只能作「尽力隔离」。**conn
 
 **② 唯一可用的非落盘通道 = 自建内存型 `CredentialProvider`。**
 `CredentialProvider` 本就是"给第三方实现的"抽象类，其托管源可由 dasep 的 `IMemorySecretStore` 承载。DSH 侧完全无感——它只看到 `resolve(ref)` 返回了值。
-> **已定（方案①）**：dasep-model-router 落地 `MemoryFirstCredentialProvider`——写一个 provider **包住 `credentials-local`**，内存层置于托管源之上（不改 vendored 源码，跟上游同步零摩擦，代价是多一层转发）。实现见 `plugins/ai-capability/dasep-model-router/src/credentials.ts`，装配与主动拉取入口见 `install.ts`。**DSH 源码一律不动**。
+> **已定（方案①）**：dasep-model-router 落地 `MemoryFirstCredentialProvider`——写一个 provider **包住 `credentials-local`**，内存层置于托管源之上（不改 vendored 源码，跟上游同步零摩擦，代价是多一层转发）。实现见 `dasep-plugins/ai-capability/dasep-model-router/src/credentials.ts`，装配与主动拉取入口见 `install.ts`。**DSH 源码一律不动**。
 
 
 ### 2.9 Typert —— **不是 gateway，别搞错**
@@ -322,7 +322,7 @@ dasep 主战场是 Windows 桌面 → 沙箱只能作「尽力隔离」。**conn
       - id: plugin-manager
         name: '@deepseek-ai/dsh-plugin-manager'
   ```
-- 我们 `dasep.patch.yml` 里写 `name: "./plugins/dasep-manager"` 是**错的**，得改成 `@dasep-plugins/<id>`（各插件 package.json 的 name 已经是了，只差改 patch）。
+- 我们 `dasep.patch.yml` 里写 `name: "./dasep-plugins/dasep-manager"` 是**错的**，得改成 `@dasep-plugins/<id>`（各插件 package.json 的 name 已经是了，只差改 patch）。
 - Windows 加载失败的精确根因在 `@deepseek-ai/cordis-plugin-loader` 的 `ModuleLoader`，**该包源码不在本树，未确认**；可确定的是失败发生在「包名解析 / pnpm 符号链接」层，不在 YAML 写法。
 
 ---
@@ -553,7 +553,7 @@ dasep-storage dependencies: dasep-common workspace:* ← 仅此一项（@types/n
 
 **第 3 步带出的结论**：
 
-- **不需要项目级 `cordis.yml`。** 37 个插件各自持有 `plugins/{layer}/{pluginId}/cordis.yml`，已是 DSH 原生机制；再加一份项目级的只会制造第二个真源。`dasep.patch.yml` 是**装配清单**（挂哪 37 个、什么顺序），`config/app.json` 是**本机横切**，四者职责不同、不可合并。
+- **不需要项目级 `cordis.yml`。** 37 个插件各自持有 `dasep-plugins/{layer}/{pluginId}/cordis.yml`，已是 DSH 原生机制；再加一份项目级的只会制造第二个真源。`dasep.patch.yml` 是**装配清单**（挂哪 37 个、什么顺序），`config/app.json` 是**本机横切**，四者职责不同、不可合并。
 - **不引入 schemastery。** dasep 已有零依赖且有测试的配置层（`IConfigFieldSchema` / `mergePluginConfig` / `validatePatch`）。schemastery 的用途是「用 schema 校验值」，而此处要校验的是 **schema 本身与代码是否一致**，用不上它；引入只会给 `dasep-common` 加运行时依赖并重复已测逻辑。YAML 解析用 `js-yaml`（仅 devDependency，正是 DSH loader 自身所用）。
   > 防漂移测试第一次运行就抓到**真实损坏文件**：`dasep-approval/cordis.yml` 第 6 行值内半角双引号提前闭合，整个文件 YAML 不可解析 —— 因长期无代码读取 `cordis.yml` 而一直未暴露。已修（改用「」）。
 - **运行时接线刻意延后**：`cordis.yml` 仍无代码读取，默认值尚未真正生效。这是**预期状态** —— 插件代码尚未开始写、宿主 bootstrap 尚不存在，此刻造一个没人调用的加载器是负债。等插件代码与宿主成型后再接，届时 `IConfigService.readPlugin(id, schema)` 的 schema 应来自 yml 解析结果。

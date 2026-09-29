@@ -1,0 +1,44 @@
+# dasep-connector-core — 连接器公共引擎 ★
+# 职责分层：L5 连接器　目录：dasep-plugins/connectors/dasep-connector-core/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 26 行、§4 第 26 项、§6 依赖图
+id: dasep-connector-core
+name: 连接器公共引擎 ★
+description: 所有连接器的唯一公共机制层，也是"action 变成 Agent 工具"的唯一地点
+
+config:
+  request_timeout_ms:
+    type: number
+    default: 30000
+    description: 单次请求超时
+  max_retry:
+    type: number
+    default: 2
+    description: 重试次数
+  max_backoff_ms:
+    type: number
+    default: 30000
+    description: 退避上限
+  per_instance_qps:
+    type: number
+    default: 5
+    description: 单实例默认 QPS
+  max_concurrency:
+    type: number
+    default: 8
+    description: 单实例并发上限
+  breaker_failure_ratio:
+    type: number
+    default: 0.5
+    description: 失败率熔断阈值
+  breaker_cooldown_ms:
+    type: number
+    default: 30000
+    description: 熔断冷却时长
+  enable_tool_bridge:
+    type: boolean
+    default: true
+    description: action → Agent 工具桥接，关闭即等于没有连接器
+  audit_action_default:
+    type: string
+    default: approve
+    description: 未声明审核动作时的建议动作

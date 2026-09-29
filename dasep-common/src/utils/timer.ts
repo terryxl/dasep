@@ -73,7 +73,7 @@ function reportTaskError(
     // 2) 取证兜底。reason 而非 stack：stack 会被宿主 reporter 收去，重复打两遍只是噪音。
     try {
         const reason = cause instanceof Error ? cause.message : String(cause)
-        ctx.logger.error(`[dasep timer] ${kind} 任务异常（${delayMs}ms）: ${reason}`)
+        ctx.dasepLogger?.error(`[dasep timer] ${kind} 任务异常（${delayMs}ms）: ${reason}`)
     } catch {
         // 连日志都不可用时静默吞掉：此处绝不能让异常逃逸
     }

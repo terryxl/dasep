@@ -72,7 +72,7 @@ bodySha256
 
 - 算法：**HMAC-SHA256**（不是裸 SHA——裸哈希可被碰撞构造）
 - 输出：十六进制
-- 密钥：32 字节，与用户令牌**不同的那把**，由 KMS 按租户下发
+- 密钥（**`requestMacKey`**）：32 字节 / 64 位 hex，与用户令牌**不同的那把**，由云端按用户生成，**随登录响应下发**（`LoginResponseDto.requestMacKey`）。客户端存 `DasepHttpClient` 内存，**只用于本地计算签名、永不上行**——发出去=任何人都能伪造签名。
 - `bodySha256` 用哈希而非原文：body 可能很大，签名串必须短且定长
 - 空 body 的哈希取固定串 `empty`，使「无 body」也是确定值
 
@@ -89,13 +89,13 @@ bodySha256
 > ⚠️ 客户端时钟偏移超过窗口会导致全部请求被拒。**云端侧应同时接受双向偏移**，
 > 或在登录响应里下发服务端时间供客户端校准。当前未实现校准，属已知缺口。
 
-### 2.4 豁免：向量接口
+### 2.4 豁免：向量 / 遥测 / 登录
 
-`/vector/` 下的路径**不计算摘要**。
+`EXEMPT_API_PARTS` 当前豁免三段路径：`/vector/`（大批量向量）、`/telemetry/`（遥测上报）、`/auth/login`（登录本身）。
 
-**理由**：这些接口的 body 是大批量向量（数百 KB ~ 数十 MB）。为它算 SHA-256
-是纯开销——数据本身不是机密（TLS 已保护传输），真正要防的越权由
-服务端按 `merchantId` / `departmentId` 隔离承担。
+- **`/vector/`**：body 是数百 KB ~ 数十 MB 的大批量向量，算 SHA-256 是纯开销；数据本身非机密（TLS 已保护传输），真正要防的越权由服务端按 `merchantId` / `departmentId` 隔离承担。
+- **`/telemetry/`**：遥测上报，安全级别低，链路元数据（无对话正文）。
+- **`/auth/login`**：登录时**还没有** serviceToken / requestMacKey / 身份，无从签名，也无可防重放的动作。
 
 **豁免的是摘要，不是鉴权**：这些请求照样带 `Authorization` 与 scope 头。
 
@@ -231,6 +231,6 @@ x-dasep-department-id: d-7
 - [ ] **摘要不覆盖响应体**：当前只验证请求。响应篡改（中间人改结果）需靠 TLS + 响应签名，未实现
 - [ ] **`EXEMPT_API_PARTS` 是路径前缀匹配**（`includes`），若将来出现 `/vector/../admin` 这类路径需先规范化
 - [ ] **令牌绑定 scope 的校验在云端**，客户端无从验证；`SAAS-API.zh.md` 尚未定义
-- [ ] **请求摘要密钥的获取路径未定**：随登录响应下发，还是独立端点
+- [x] **请求摘要密钥的获取路径已定**：随登录响应下发（`LoginResponseDto.requestMacKey`），客户端存内存、永不上行
 - [ ] 无重放缓存接口定义：云端需自建（按 `(userId, signature)` 去重，窗口 300s）
 - [ ] 端点路径为占位约定，`SAAS-API.zh.md` 为空，接入前须核对

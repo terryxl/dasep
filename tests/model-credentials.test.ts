@@ -25,14 +25,14 @@ import {
     MEMORY_SOURCE,
     MemoryFirstCredentialProvider,
     type CredentialDelegate,
-} from '../plugins/ai-capability/dasep-model-router/src/credentials.ts'
+} from '../dasep-plugins/ai-capability/dasep-model-router/src/credentials.ts'
 import {
     applyModelConfig,
     fetchRegistryFromSdk,
     installModelCredentials,
     refreshModelConfig,
-} from '../plugins/ai-capability/dasep-model-router/src/install.ts'
-import { projectLlmRoutes, writeLlmProjection } from '../plugins/ai-capability/dasep-model-router/src/project.ts'
+} from '../dasep-plugins/ai-capability/dasep-model-router/src/install.ts'
+import { projectLlmRoutes, writeLlmProjection } from '../dasep-plugins/ai-capability/dasep-model-router/src/project.ts'
 
 function profile(over: Partial<DasepModelProfile> & { modelId: string }): DasepModelProfile {
     return {

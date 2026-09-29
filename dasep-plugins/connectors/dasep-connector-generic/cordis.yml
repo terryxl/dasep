@@ -1,0 +1,24 @@
+# dasep-connector-generic — 动态通用连接器
+# 职责分层：L5 连接器　目录：dasep-plugins/connectors/dasep-connector-generic/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 27 行、§4 第 27 项、§6 依赖图
+id: dasep-connector-generic
+name: 动态通用连接器
+description: 运行时后台 UI 动态创建连接器实例，无需编译发布。长尾业务系统的接入方式
+
+config:
+  allow_user_create:
+    type: boolean
+    default: false
+    description: 动态建实例是否对普通用户开放（默认仅管理员）
+  rate_limit_per_instance:
+    type: number
+    default: 2
+    description: 实例默认 QPS 覆盖值
+  enable_isolation:
+    type: boolean
+    default: false
+    description: 是否允许实例独立进程隔离
+  sample_replay:
+    type: boolean
+    default: true
+    description: 是否支持样例请求回放

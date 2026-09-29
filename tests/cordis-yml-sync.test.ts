@@ -33,7 +33,7 @@ import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import ts from 'typescript'
 
-const PLUGINS_DIR = 'plugins'
+const PLUGINS_DIR = 'dasep-plugins'
 const LAYERS = readdirSync(PLUGINS_DIR).filter(d => statSync(join(PLUGINS_DIR, d)).isDirectory())
 
 /** yml config 段允许的 type 取值。与 DSH schemastery 的基础标量类型对齐。 */

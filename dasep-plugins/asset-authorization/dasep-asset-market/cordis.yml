@@ -1,0 +1,28 @@
+# dasep-asset-market — 资产市场客户端
+# 职责分层：L2 资产与授权　目录：dasep-plugins/asset-authorization/dasep-asset-market/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 12 行、§4 第 12 项、§6 依赖图
+id: dasep-asset-market
+name: 资产市场客户端
+description: 资产发现与领用通道，只对接目录与分发，不管理本地安装生命周期
+
+config:
+  endpoint:
+    type: string
+    default: ''
+    description: 市场服务地址
+  allow_third_party:
+    type: boolean
+    default: false
+    description: 是否允许第三方服务商资产（高安全租户建议关闭）
+  allow_community_open_source:
+    type: boolean
+    default: true
+    description: 是否允许开源社区资产（须展示免责声明）
+  industries:
+    type: array
+    default: []
+    description: 订阅的行业标签
+  auto_check_upgrade:
+    type: boolean
+    default: true
+    description: 是否自动检查已领用资产的版本更新

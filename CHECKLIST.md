@@ -19,10 +19,10 @@
 
 ## B. 安装 / 打包时拷贝（**本轮先不做**）
 
-> 桌面版（`desktop/`，Tauri）安装器落地时再做。库侧只需保证 `getRepoConfigDir()` 稳定可用。
+> 桌面版（`dasep-desktop/`，Tauri）安装器落地时再做。库侧只需保证 `getRepoConfigDir()` 稳定可用。
 
 - [ ] 安装器把仓库 `config/` 全量拷到 `~/.dasep/config/`
-- [ ] **只拷真实文件，不拷 `*.example.json`**（`config/plugins/dasep-janitor.example.json` 永远不进用户机）
+- [ ] **只拷真实文件，不拷 `*.example.json`**（`config/dasep-plugins/dasep-janitor.example.json` 永远不进用户机）
 - [ ] 拷贝前判存在：**已存在的文件不覆盖**（重装 / 升级不能吃掉用户改动）
 - [ ] 区分「首次安装」与「升级」：升级时新增的配置项需要能补进既有 `app.json`（否则新版本加的字段用户永远看不到）
 - [ ] 首次安装后调一次 `ensureConfigFiles()` 兜底
@@ -30,7 +30,7 @@
 
 ## C. 插件配置读取与写入
 
-- [x] 插件**首次 `set()` 自动创建** `config/plugins/{pluginId}.json`（含 `plugins/` 目录）
+- [x] 插件**首次 `set()` 自动创建** `config/dasep-plugins/{pluginId}.json`（含 `dasep-plugins/` 目录）
 - [x] 注册 schema、只读 `get()` **不建文件**（避免凭空产生空配置）
 - [x] 删到空对象时**删文件**而不是留 `{}`
 - [x] `undefined` 删键 → 回落默认值（无「置空」语义）
@@ -111,7 +111,12 @@
 
 ## I. 桌面版初始化调用（模型配置拉取 / 内存凭据桥 / 授权清单拉取）
 
-> 以下入口由**桌面版在打开 / 登录后主动调用**（不做服务端推送）。模型配置实现在 `dasep-model-router`（`plugins/ai-capability/dasep-model-router/src/`），授权清单实现在 `dasep-rbac`（`plugins/control-security/dasep-rbac/src/`）。
+> 以下入口由**桌面版在打开 / 登录后主动调用**（不做服务端推送）。模型配置实现在 `dasep-model-router`（`dasep-plugins/ai-capability/dasep-model-router/src/`），授权清单实现在 `dasep-rbac`（`dasep-plugins/control-security/dasep-rbac/src/`）。**宿主装配层已建在 `dasep-host/`**（`bootstrapDasepContext` 注入 ctx 服务 + `initSession` 收口编排，见下）。
+
+- [x] **宿主装配层（`dasep-host/`）已建**：**`startDasep(ctx, opts)` 一次收口**（`dasep-host/start.ts`，`dasep-host/index.ts` 纯 re-export）——① `setupHostLogging`（`dasep-host/log.ts`）bootstrapLogger 建 sink + 宿主根 logger（scope `dasep-host`）→ ② `bootstrapDasepContext(ctx, opts)` 注入 `ctx.dasepLogger`（宿主 logger）+ `ctx.dasepSecrets`（`createMemorySecretStore`）/ `ctx.dasepConfig`（`createConfigStore`，configDir）/ `ctx.dasepAuthorizationSnapshot`（`createAuthorizationSnapshotStore`）/ `ctx.dasepPluginAdmin` → ③ `loadPlugins`（`dasep-host/loader.ts`）逐插件注入 `ctx.dasepLogger`（scope=pluginId，见下条）并挂载 36 个插件。之后由 `loginAndInit` / `initSession(ctx)` 收口打开/登录后的初始化编排（`refreshModelConfig` → `ctx.dasepRbac.refresh()` → 遥测标记；单机自动 `skip`，单步失败记 `errors` 不阻断）。**`ctx.dasepVectors` 装配已加**：`opts.vectors` 调 `createDasepVectors`，**本地库 active 由 embedding 源决定**（`detectEmbeddingSource`：`embedding.external` 配了非空 baseUrl→external、否则 `saas.baseUrl` 非空→cloud、否则→none 本地不启用；**本机优先**——SaaS 用户也可在本机 app.json 配外置接口，优先于云端企业 embedding）；`config/app.json` 加 `embedding.external` 段（单机配外置接口才启用本地 RAG，未配=本地 `InactiveVectorStore` 安静降级显式声明）；云端连 SaaS 接口或空句柄、合并召回在 `query`。测试 `tests/host.test.ts` 18/18（含 detectEmbeddingSource 本机优先 4 例）、`tests/start-dasep.test.ts` 2/2。`createDasepVectors` 契约/工厂（`dasep-storage/src/vector/factory.ts`）已吻合用户向量形态（Qdrant 优先/sqlite 可配、云端不直连向量库、本地+云端合并召回、单机空句柄）；**摄取链（doc-pipeline/knowledge-ingest）仍空壳，单机本地 embedding 待实现（doc-pipeline 用外置接口或云端企业 embedding 向量化）**
+- [x] **`dasep.patch.yml` 插件加载器已建**（`dasep-host/loader.ts`）：`parsePluginManifest`（mini 解析，零依赖）→ `resolvePluginEntry`（dist 优先 / src 回退）→ `loadPlugins`（动态 import + `ctx.plugin` 挂载，单插件失败不中断，36 个插件）。**激活边界**：只挂载不激活——`apply` 挂载即执行，`onStart`（ready）触发依赖宿主按 cordis Registry / DSH Loader 流程激活插件 scope（DSH 环境由 DSH Loader 激活；最小 `new Context()` 无激活流程，插件 scope ready 不触发，已实测 cordis 3.18 确认）。测试 `tests/loader.test.ts` 7/7。修了 dasep-storage secret 两处 interface 裸 import（`IKeychainBackend` → `import type`）
+- [x] **宿主日志装配已接通**（`dasep-host/log.ts` `setupHostLogging(configDir?)` → `bootstrapLogger(configService, 'dasep-host')`）：造全局 sink + 宿主根 logger（scope `dasep-host`，供 `bootstrap` / `init` / `login` / `refresh` 用，message 一律不带 `[xxx]` 前缀，归属由 scope 承载）；`bootstrapDasepContext` 支持 `opts.logger` 注入 `ctx.dasepLogger`（宿主层）；`loader.ts` `injectPluginLogger(childCtx, store, pluginId)` **逐插件注入** `ctx.dasepLogger`（scope=pluginId，配合 `logging.overrides` 以插件 id 配对）——因 cordis `ctx.plugin()` 不返回插件子 ctx，采用**包装插件 `apply`**：在插件子 ctx 作用域注入后转调原始 apply；未装配 logStore 时插件 `ctx.dasepLogger` 保持 undefined（静默跳过，不伪造）。测试 `tests/log-assembly.test.ts` 2/2 + loader `injectPluginLogger` 1
+- [x] **全局错误处理已挂载**（`dasep-host/errors.ts`）：`startDasep` 日志就绪即挂 `installGlobalErrorHandler` → `handleFatalError`（`writeCrash(sink,err,'sys')` 同步 crash.log → 宿主 `.error('[sys] 未捕获致命错误')` → `onFatal` 回调桌面壳弹窗 → 默认 `exit(1)`）；**错误分级**：防御校验 throw 不 catch（crash.log 兜底）、业务可恢复 catch 就地记 error、故意 fail-closed 保持抛出、核心致命抛到最上层统一写 + 通知壳（LOG.zh.md §7）。**fail-closed 留痕**：skill-guard 6 处拦截 throw 前已补 `ctx.dasepLogger?.warn`（拦截必留痕；hook-router 派发不 catch——throw 语义就是阻止工具调用，须传播给 DSH 内核）。测试 `tests/error-handler.test.ts` 4/4（含 onFatal 自抛不阻断、plain rejection 转串、install/dispose 监听增删）
 
 - [ ] 打开 / 登录后：**装配内存凭据桥** `installModelCredentials(ctx, {})` —— 把 `MemoryFirstCredentialProvider` 挂成 `ctx.credentials`（包住 `credentials-local`）。接缝（`ctx.credentials` / `ctx.dasepSecrets` / `ctx.provide`）不全时降级（本地单机）。`dasep-model-router` 的 `apply()` 已在启动 / `dasep/saas-online` 时自动装配，桌面版一般无需手动调；若先于 DSH 挂载则需补调 `installModelCredentials`
 - [x] 打开 / 登录后：**主动拉取模型配置** `refreshModelConfig(ctx)` —— 取数装配已落地为 `fetchRegistryFromSdk(sdk)`（`dasep-model-router/src/install.ts`），`sdk`（`DasepModelConfigSdk` 实现 `ModelKeysSdk`）由 `dasep-remote-client` 装配后注入 `ctx.dasepModelSdk`（经 `DasepHttpClient`，**自带请求 MAC**，除登录与向量外一律加密）：取租户 DEK（内存零落盘）→ 取 bundle（三类模型 + 密文 Key + revision）→ 逐条解密（`decryptSecretFromBase64(b64, DEK, { aad: tenantModelAad(tenantId, modelId) })`）→ `createModelRegistry()`。桌面侧只需在打开/登录处调 `refreshModelConfig(ctx)`（缺省用 `ctx.dasepModelSdk`）
@@ -120,11 +125,13 @@
 - [ ] 用户选择云端统管 LLM 时，真 Key 注入由 `MemoryFirstCredentialProvider.resolve('DASEP_CLOUD_LLM_<id>')` 每请求完成（llm-pi-ai 每请求解析），**桌面版无需参与**
 - [ ] **打开 / 登录后：主动拉取授权清单** `refreshAuthorizations(ctx)`（`dasep-rbac/src/authorization.ts`）—— `sdk`（`DasepAuthorizationSdk` 实现 `AuthorizationSdk`，remote-client 装配注入 `ctx.dasepAuthorizationSdk`，经 `DasepHttpClient` **自动 MAC 加密** + scope 头 merchant/department + DTO body 的 userId）拉当前用户授权 skill / connector / prompt / agent-pack → 写内存（`ctx.dasepSecrets` 的 `dasep.authorizedAssets`）+ 快照（`dasep-storage` `AuthorizationSnapshotStore`，宿主注入 `ctx.dasepAuthorizationSnapshot`）；云端失败走快照兜底、无快照则 fail-closed。判定经 `ctx.dasepRbac.canUse` 由 `dasep-skill-guard` 消费（`before_invoke_skill` / `before_invoke_connector`）
 - [ ] 登出 / 进程退出：`bridge.dispose()` 清空内存明文；DEK 与三类模型明文 Key 随进程内存消失，无任何 at-rest 副本
+- [x] **刷新换 token（access_token 过期）** `refreshSession(ctx)`（`dasep-host/refresh.ts`）—— 读 refresh_token（**内存降级位优先、钥匙串兜底**，两个都查）→ 调 `/auth/refresh`（**免 MAC**，见 `request-mac.ts` EXEMPT 四段）换新 token → 写内存机密存储 + 重建全局客户端；云端轮换 refresh_token / requestMacKey 同步更新；refresh_token 写**钥匙串优先、不可用降级内存**（非 at-rest，进程退出即消失，仅本次会话可续期）。测试 `tests/refresh.test.ts` 4/4。桌面版在 401 或主动续期处调用 `refreshSession(ctx)`
 
 ## G. 其它
 
 - [ ] 根 `pnpm build` 被 DSH 环境阻塞（`git rev-parse HEAD` 失败，`client-build-environment.ts:54`）；`build:common` / `build:storage` / `test` / `build:dasep`（37 插件）均正常
 - [ ] 仓库根 `test-log.mjs` 之类的临时脚本已随 `dist/paths.js` 迁移失效，清理
-- [x] **`dasep-local-manager` 已删除**（2026-09）：单机"本地兜底"职责不成立，功能全由 DSH 自带 + `dasep-storage` 覆盖；单机静默靠「三个 SDK 不装配 + skill-guard 单机放行」保证。已同步：删插件目录、`dasep.patch.yml`、`plugins/README.md`（编号顺延）、`PLUGIN.zh.md`（§4 第 7 项改"已移除"占位避免编号漂移）、common/control-plane/remote-client 相关注释与描述
-- [x] **`dasep-skill-guard` 单机放行**：`ctx.dasepRbac` 未装配（单机本地档）→ 放行；SaaS 已装配 → fail-closed 拦截（清单未就绪/未授权仍拦）。见 `plugins/asset-authorization/dasep-skill-guard/src/index.ts`
-- [x] **`dasep-manager` hook-router 发射端已实现**（`plugins/foundation/dasep-manager/src/hook-router.ts`）：订阅 DSH 原生事件 → `translateNative` 翻译 → `ctx.emit` 扇出 7 钩子；`tools/*` 按 `kind` 分流 skill/connector。给 `DasepContext` 补了 `emit` 类型（与 `on` 同一 emitter）。skill-guard 的拦截至此可从"注册即就绪"变为**真触发**（需真实 DSH 事件源）。测试 `tests/hook-router.test.ts` 12/12
+- [x] **`dasep-local-manager` 已删除**（2026-09）：单机"本地兜底"职责不成立，功能全由 DSH 自带 + `dasep-storage` 覆盖；单机静默靠「三个 SDK 不装配 + skill-guard 单机放行」保证。已同步：删插件目录、`dasep.patch.yml`、`dasep-plugins/README.md`（编号顺延）、`PLUGIN.zh.md`（§4 第 7 项改"已移除"占位避免编号漂移）、common/control-plane/remote-client 相关注释与描述
+- [x] **`dasep-skill-guard` 单机放行**：`ctx.dasepRbac` 未装配（单机本地档）→ 放行；SaaS 已装配 → fail-closed 拦截（清单未就绪/未授权仍拦）。见 `dasep-plugins/asset-authorization/dasep-skill-guard/src/index.ts`
+- [x] **`dasep-manager` hook-router 发射端已实现**（`dasep-plugins/foundation/dasep-manager/src/hook-router.ts`）：订阅 DSH 原生事件 → `translateNative` 翻译 → `ctx.emit` 扇出 7 钩子；`tools/*` 按 `kind` 分流 skill/connector。给 `DasepContext` 补了 `emit` 类型（与 `on` 同一 emitter）。skill-guard 的拦截至此可从"注册即就绪"变为**真触发**（需真实 DSH 事件源）。测试 `tests/hook-router.test.ts` 12/12
+- [x] **`dasep-manager` dasepFacade 门面已实现**（`dasep-plugins/foundation/dasep-manager/src/facade.ts`，实现 `IDasepFacade` 挂 `ctx.dasepFacade`）：全局覆写配置读写（`ctx.dasepConfig`，app section 平铺，静态 feature_flags 打底）/ 插件状态（`ctx.dasepPluginAdmin`）/ 遥测入口（转发 `ctx.dasepTelemetry`）。给 ctx 补 `dasepFacade/dasepConfig/dasepPluginAdmin/dasepTelemetry` 字段 + common `facade.types.ts` 补 `DasepPluginInfo/DasepPluginAdmin/DasepTelemetryCollector`。测试 `tests/facade.test.ts` 10/10。**宿主装配（P0）需注入 `ctx.dasepConfig`（createConfigStore）与 `ctx.dasepPluginAdmin`，否则门面降级**

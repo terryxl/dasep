@@ -1,0 +1,36 @@
+# dasep-telemetry — 统一观测
+# 职责分层：L6 观测　目录：dasep-plugins/observability/dasep-telemetry/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 34 行、§4 第 34 项、§6 依赖图
+id: dasep-telemetry
+name: 统一观测
+description: 全系统唯一的"跑得怎么样"数据出口。硬约束：内容零载荷
+
+config:
+  enabled:
+    type: boolean
+    default: true
+    description: 遥测总开关
+  content_zero_payload:
+    type: boolean
+    default: true
+    description: 内容零载荷硬约束，字段走白名单（A-7）
+  allowed_fields:
+    type: array
+    default: ["name","durationMs","size","status","errorCode","kind"]
+    description: 遥测字段白名单，非白名单一律丢弃
+  aggregation_windows:
+    type: array
+    default: ["minute","hour","day"]
+    description: 聚合时间窗口
+  export_targets:
+    type: array
+    default: []
+    description: Exporter 目标列表
+  local_retention_days:
+    type: number
+    default: 7
+    description: 本地明细保留天数
+  alert_error_rate_ratio:
+    type: number
+    default: 0.1
+    description: 错误率突增告警阈值

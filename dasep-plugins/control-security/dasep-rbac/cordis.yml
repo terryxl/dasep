@@ -1,0 +1,24 @@
+# dasep-rbac — 授权判定 ★
+# 职责分层：L1 管控与安全　目录：dasep-plugins/control-security/dasep-rbac/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 8 行、§4 第 8 项、§6 依赖图
+id: dasep-rbac
+name: 授权判定 ★
+description: 唯一说了算"这个主体能不能用这个资产"的插件。组织授权的单一裁决点
+
+config:
+  default_allow:
+    type: boolean
+    default: false
+    description: 未命中任何规则时的默认结论（建议 deny）
+  high_risk_default_deny:
+    type: boolean
+    default: true
+    description: 高危资产新建授权默认拒绝
+  enable_role_union:
+    type: boolean
+    default: true
+    description: 角色作为正交标签时是否取并集
+  temporary_grant_warn_hours:
+    type: number
+    default: 24
+    description: 临时授权到期前预警提前量

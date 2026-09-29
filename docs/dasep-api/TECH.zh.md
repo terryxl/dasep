@@ -1,14 +1,14 @@
 # dasep-desktop API — 技术栈与工程约定
 
-> **文档归属**：`docs/dasep-api/` 为 DASEP **后端 API**（客户安装版专用）的文档目录，对应工程 `saas/api/dasep-desktop`。
+> **文档归属**：`docs/dasep-api/` 为 DASEP **后端 API**（客户安装版专用）的文档目录，对应工程 `dasep-saas/api/dasep-desktop`。
 > 技术栈选型与版本已确认，作为该 API 工程初始化的依据。
-> 云端 SaaS 内部调用 API（`saas/api/saas`，基于 RuoYi）见 `docs/dasep/SAAS-API.zh.md`，两套工程完全独立。
+> 云端 SaaS 内部调用 API（`dasep-saas/api/saas`，基于 RuoYi）见 `docs/dasep/SAAS-API.zh.md`，两套工程完全独立。
 
 ## 1. 定位
 
-`saas/api/dasep-desktop` 是 DASEP **客户安装版专用后端 API**，独立于云端 SaaS：
+`dasep-saas/api/dasep-desktop` 是 DASEP **客户安装版专用后端 API**，独立于云端 SaaS：
 - 服务对象：桌面客户端（客户安装版）调用
-- 与 `saas/api/saas`（我方云端 SaaS 内部调用）**完全独立**，互不依赖、互不混用
+- 与 `dasep-saas/api/saas`（我方云端 SaaS 内部调用）**完全独立**，互不依赖、互不混用
 
 ## 2. 技术栈（已确认）
 
@@ -38,7 +38,7 @@
 
 ## 4. 工程与管理
 
-- **统一 pnpm workspace 管理**：`saas/api/dasep-desktop` 作为 workspace 包纳入根 `pnpm-workspace.yaml`；依赖统一在仓库根 `pnpm install`。
+- **统一 pnpm workspace 管理**：`dasep-saas/api/dasep-desktop` 作为 workspace 包纳入根 `pnpm-workspace.yaml`；依赖统一在仓库根 `pnpm install`。
 - **编译脚本**：在项目根目录 `package.json` 配置 `build:dasep-desktop`（`pnpm --filter @dasep/dasep-desktop-api build` → `tsc -p tsconfig.json`），并纳入顶层 `build` 链。
 - **模块目录**（已在 `src/` 下，按能力划分）：
   `ai-capability` / `asset` / `connectors` / `execution` / `observability` / `security` / `vector`
@@ -51,7 +51,7 @@
 - `src/`：`main.ts`（Fastify + pino logger + Swagger /api-docs）、`app.module.ts`、`app.controller.ts`(`/health`)、`app.service.ts`、`prisma.service.ts`（Prisma 7 driver adapter = `@prisma/adapter-mariadb`）
 - `prisma/schema.prisma`（MySQL + utf8mb4，占位 model `AppInstance`）+ `.env`（`DATABASE_URL`）+ `prisma.config.ts`（Prisma 7 url 移出 schema）
 - `tsconfig.json`（module commonjs，emitDecoratorMetadata）
-- 已纳入根 `pnpm-workspace.yaml`（`saas/api/dasep-desktop`）+ 根 `package.json` `build:dasep-desktop`
+- 已纳入根 `pnpm-workspace.yaml`（`dasep-saas/api/dasep-desktop`）+ 根 `package.json` `build:dasep-desktop`
 - 依赖已安装（`pnpm install`）、`prisma generate` 通过、`prisma migrate dev --name init` 建表成功、`tsc` 编译通过
 
 待办：

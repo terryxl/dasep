@@ -1,0 +1,32 @@
+# dasep-doc-pipeline — 解析 / OCR / 切片 / Embedding
+# 职责分层：L3 AI 能力　目录：dasep-plugins/ai-capability/dasep-doc-pipeline/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 17 行、§4 第 17 项、§6 依赖图
+id: dasep-doc-pipeline
+name: 解析 / OCR / 切片 / Embedding
+description: 纯产出层：把任意文档变成"切片 + 向量 + 全文索引 + 溯源元数据"四件套，不关心存哪
+
+config:
+  chunk_size:
+    type: number
+    default: 800
+    description: 切片目标长度（token 级）
+  chunk_overlap:
+    type: number
+    default: 120
+    description: 切片重叠长度
+  enable_ocr:
+    type: boolean
+    default: true
+    description: 是否启用本地 OCR
+  enable_bm25_index:
+    type: boolean
+    default: true
+    description: 是否与向量同源产出全文 / BM25 索引
+  temp_retention_hours:
+    type: number
+    default: 6
+    description: 解析中间产物保留时长
+  enable_extract_tool:
+    type: boolean
+    default: true
+    description: 是否把提取类子能力暴露为 Agent 工具

@@ -36,9 +36,7 @@ export function getSession(): LoginSession | undefined {
 export function setSession(session: LoginSession): void {
     const bad = validateIdentity(session)
     if (bad) throw new Error(`[session] 登录信息非法：${bad}`)
-    if (!session.serviceToken?.trim()) {
-        throw new Error('[session] 缺少 serviceToken（没有令牌就没有身份可言）')
-    }
+    // 令牌（access_token / refresh_token）归机密存储，本层只校验身份。
     current = { ...session }
 }
 

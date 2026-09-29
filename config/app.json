@@ -31,6 +31,14 @@
     "forceScan": false,
     "defaultLimit": 10
   },
+  "embedding": {
+    "external": {
+        "baseUrl": "http://127.0.0.1:9999",
+        "apiKey": "",
+        "model": "text-embedding-3-small",
+        "dimensions": 1024
+    }
+  },
   "saas": {
     "baseUrl": "http://127.0.0.1:8787",
     "requestTimeoutMs": 10000

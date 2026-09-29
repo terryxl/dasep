@@ -24,6 +24,12 @@ export function endpointPath(...segments: readonly string[]): string {
 /** 存活探测。`DasepHttpClient.health()` 已内置对 `/health` 的探测。 */
 export const PATH_HEALTH = endpointPath('health')
 
+/** 登录：账号密码换 token + 身份 + MAC 密钥。**免 MAC**（见 request-mac.ts 的 EXEMPT_API_PARTS）。 */
+export const PATH_LOGIN = endpointPath('auth', 'login')
+
+/** 刷新：refresh_token 换新 token（access_token 过期后调用）。**免 MAC**——刷新时旧凭据可能已过期/轮换，refresh_token 是唯一凭据，与 login 同级。 */
+export const PATH_REFRESH = endpointPath('auth', 'refresh')
+
 /** 登录：用服务令牌换本租户 DEK。**取 DEK 必须凭租户身份，不是"给这个人发一把密钥"。 */
 export const PATH_TENANT_DEK = endpointPath('tenant', 'dek')
 

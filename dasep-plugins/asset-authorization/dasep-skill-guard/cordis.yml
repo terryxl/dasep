@@ -1,0 +1,28 @@
+# dasep-skill-guard — Skill 权限护栏
+# 职责分层：L2 资产与授权　目录：dasep-plugins/asset-authorization/dasep-skill-guard/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 14 行、§4 第 14 项、§6 依赖图
+id: dasep-skill-guard
+name: Skill 权限护栏
+description: 把 Skill 里声明的 allow_tools 真正变成运行时的工具过滤器，并对写类操作强制审核
+
+config:
+  enforce_write_approval:
+    type: boolean
+    default: true
+    description: 写类操作强制审核，平台级不可关闭（A-12）
+  write_tool_patterns:
+    type: array
+    default: ["POST","PUT","PATCH","DELETE"]
+    description: 写类工具的 HTTP 方法特征
+  read_only_no_approval:
+    type: boolean
+    default: true
+    description: 只读类是否可配置免审
+  child_scope_inherit:
+    type: boolean
+    default: true
+    description: 子智能体继承且不可剥离工具过滤器
+  block_credential_literal:
+    type: boolean
+    default: true
+    description: 是否拦截源码中的疑似凭证明文

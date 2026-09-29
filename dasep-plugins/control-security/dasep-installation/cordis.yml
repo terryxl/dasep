@@ -1,0 +1,32 @@
+# dasep-installation — 实例身份与 Profile
+# 职责分层：L1 管控与安全　目录：dasep-plugins/control-security/dasep-installation/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 5 行、§4 第 5 项、§6 依赖图
+id: dasep-installation
+name: 实例身份与 Profile
+description: 回答"我是谁、我属于谁、我能自述什么能力"，与 control-plane 的"我能用啥"严格分离
+
+config:
+  instance_name:
+    type: string
+    default: DASEP 本机实例
+    description: 实例显示名
+  enable_heartbeat:
+    type: boolean
+    default: true
+    description: 是否定期上报心跳
+  heartbeat_interval_ms:
+    type: number
+    default: 60000
+    description: 心跳周期
+  max_backoff_ms:
+    type: number
+    default: 300000
+    description: 断线重连最大退避
+  max_profiles:
+    type: number
+    default: 5
+    description: 单机可创建的 Profile 数量上限
+  local_role:
+    type: string
+    default: admin
+    description: 本机首启动角色 admin / user / guest（属用户维度，非第四层）

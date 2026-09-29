@@ -3,6 +3,8 @@ import type { ILogger } from '../log/log.types.ts';
 import type { DasepModelConfigSdk, DasepModelRegistry } from './model.types.ts';
 import type { DasepTelemetrySdk } from './telemetry.types.ts';
 import type { DasepAuthorizationSdk, DasepRbacService, IAuthorizationSnapshotStore } from './authorization.types.ts';
+import type { IDasepFacade, DasepPluginAdmin, DasepTelemetryCollector } from './facade.types.ts';
+import type { IAppConfigStore } from './storage.types.ts';
 import type { IMemorySecretStore } from './secret.types.ts';
 import type { IDasepVectors } from './vector-store.types.ts';
 import type { DshCredentialService, DshSettingsService } from './dsh-host.types.ts';
@@ -44,24 +46,16 @@ import type { DshCredentialService, DshSettingsService } from './dsh-host.types.
  */
 
 /**
- * cordis 内建 `ctx.logger` 的最小结构面（5 级，与 dasep `LOG_LEVELS` 对齐）。
- * 这里只声明调用面，不依赖 cordis 的 `Logger` 类。
+ * `ctx.logger`（DSH 内建 cordis logger）**已彻底移除**：业务日志一律走
+ * {@link DasepContext.dasepLogger}（`ILogger`，scope 已含插件 id，见 LOG.zh.md §3）。
+ * 真实 cordis Context 仍自带 `logger`，但结构化子集不再声明它，插件侧也不许用。
  */
-export interface CordisLogger {
-    trace(message: string, ...args: unknown[]): void
-    debug(message: string, ...args: unknown[]): void
-    info(message: string, ...args: unknown[]): void
-    warn(message: string, ...args: unknown[]): void
-    error(message: string, ...args: unknown[]): void
-}
 
 /**
  * dasep 注入的 cordis 服务 + 插件用到的 cordis 内建面。
  * 五个 dasep 服务**全部可选**——本地单机模式下它们都不存在，调用方必须先判空。
  */
 export interface DasepContext {
-    /** cordis 内建日志器。仅用于「已加载」这类框架级提示；业务日志走 {@link DasepContext.dasepLogger}。 */
-    readonly logger: CordisLogger
     /**
      * 订阅 cordis 事件，返回注销函数。
      * 结构化签名覆盖同步/异步/瀑布（waterfall，handler 第二参为 `next`）三种监听形态。
@@ -198,6 +192,32 @@ export interface DasepContext {
      * 在会话结束时消费它上报（`DasepTelemetrySdk.uploadConversation`）。
      */
     dasepTelemetrySdk?: DasepTelemetrySdk
+
+    /**
+     * 统一门面（PLUGIN.zh.md 服务表：`dasepFacade | dasep-manager | L0 | 全局`）。
+     * 由 `dasep-manager` 在 onStart 装配并挂到 ctx；未挂 manager（单机精简 / 单测）时为
+     * undefined，业务插件判空降级（R4）。
+     */
+    dasepFacade?: IDasepFacade
+
+    /**
+     * 全局覆写配置存储（`app_config`，经 {@link IAppConfigStore}，JsonConfigStore 实现）。
+     * 宿主装配期注入（本地也是本机偏好 / 覆写配置的落点）；未注入时 facade 的配置读写
+     * 降级（get 返回 fallback、set 拒绝）。
+     */
+    dasepConfig?: IAppConfigStore
+
+    /**
+     * 插件状态查询 / 启停（宿主注入，能力来自 cordis runtime）。
+     * 未注入时 facade 的 `plugins` 判空降级（只读状态由桌面宿主负责）。
+     */
+    dasepPluginAdmin?: DasepPluginAdmin
+
+    /**
+     * 遥测采集入口（`dasep-telemetry` 注入）。facade 的 `acceptTelemetryEvent` 转发给它；
+     * 未注入则丢弃并记日志，manager 不代采集。
+     */
+    dasepTelemetry?: DasepTelemetryCollector
 
     /**
      * 云端授权清单 SDK（拉取当前用户全部授权资产：skill / connector / prompt /

@@ -27,7 +27,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { dirname, join } from 'node:path'
 import {
     APP_DATA_NAME,
-    IKeychainBackend,
+    type IKeychainBackend,
     KeychainError,
     getDataRoot,
 } from 'dasep-common'

@@ -6,7 +6,7 @@
 >
 > **相关文档**：[`CRYPTO.zh.md`](./CRYPTO.zh.md)（密钥与存储处置）、[`CONFIG.zh.md`](./CONFIG.zh.md)（配置归属）、[`DASEP.zh.md`](./DASEP.zh.md) §7（入库流程）。
 >
-> **实现状态**：本文是**设计稿**。当前仓库中向量链路 **全部为空壳**——`dasep-store-vector` / `doc-pipeline` / `knowledge-ingest` / `rag-bridge` 均只有配置 schema 与生命周期占位，**没有任何向量库依赖、没有 embedding 调用、没有切片、没有检索编排**。文中「已实现 / 未实现」已逐处标注。
+> **实现状态**：本文是**设计稿**，但**底层已落地一部分**：向量**存储层**（`dasep-storage/src/vector` 的 sqlite/qdrant/cloud/inactive store + `createDasepVectors` 工厂）与**装配层**（`dasep-host/bootstrap` 的 `ctx.dasepVectors` 注入，含 embedding 源决策）**已实现**；摄取链（`doc-pipeline` / `knowledge-ingest` / `rag-bridge` 插件）**仍只有配置 schema 与生命周期占位**，没有 embedding 调用、切片、检索编排。文中「已实现 / 未实现」已逐处标注。
 
 ---
 
@@ -112,7 +112,7 @@
 
 [`PLUGIN.zh.md`](./PLUGIN.zh.md) §3.5 有一条铁律：
 
-> ❌ **客户端不做多驱动选择**。云端用 MySQL 属于 `saas/api` 自己的持久化，与客户端插件**完全无关**；客户端直连云端数据库就是数据面上云，违背铁律 L-1。
+> ❌ **客户端不做多驱动选择**。云端用 MySQL 属于 `dasep-saas/api` 自己的持久化，与客户端插件**完全无关**；客户端直连云端数据库就是数据面上云，违背铁律 L-1。
 
 但 §1.6 模式 A 要求客户端直连**客户自有的** pgvector / Milvus / Qdrant，并列出 4 种后端。这里存在**两处张力**，本文的处置建议：
 
@@ -174,6 +174,60 @@
 > - 三方 API → **切片文本会出网到模型厂商**。这在 `L-1` 允许范围内（直连三方），但属于**产品与隐私决策**，必须：① 出网白名单显式登记；② 用户知情；③ 可关闭并回落本地模型。
 
 **对检索的影响**：rerank 与 embedding 同理（见 §6.5）。这是双库架构里**私人内容是否出网**的总闸门。
+
+### 3.3.1 ✅ 装配层 embedding 源决策（已实现）
+
+存储层**不做向量化**（store 只管存向量/检索），embedding 由摄取链消费。装配层只判断**本地库启不启用**，用一个 `DasepEmbeddingSource` 表达（`dasep-common/src/types/vector-store.types.ts`）：
+
+| kind | 含义 | 何时可用 | 本地库 |
+|---|---|---|---|
+| `external` | 本地外置接口（OpenAI 兼容，用户自配 `baseUrl/apiKey/model`） | 配了就可用（静态，单机版 RAG 靠它） | 真建 active |
+| `cloud` | 云端企业 embedding（登录后 `ctx.dasepModels` registry 提供） | 接入 SaaS 后动态；装配期按「预期可用」 | 真建 active |
+| 无 / `'none'` | 没有可用 embedding 源 | — | `InactiveVectorStore`（active:false，写入不生效、检索恒空） |
+
+**装配决策规则**（`dasep-host/bootstrap` 的 `detectEmbeddingSource`，读 `config/app.json`，**本机优先**）：
+1. `embedding.external` 配了非空 `baseUrl` → `external`（**本机优先**：SaaS 用户也可在本机配外置接口，优先于云端企业 embedding）；
+2. 否则 `saas.baseUrl` 非空（接入云端）→ `cloud`（本地库启用，向量化等登录后 registry）；
+3. 否则无 embedding 源 → 本地库**不启用**。
+
+**单机缺省**（未配外置接口、`saas.baseUrl` 空）即第 3 条：本地库是 `InactiveVectorStore`——安静降级但**显式声明**（`capabilities.active:false`，`describeBackends()` 可展示 reason「未配置 embedding 源」），调用方不判空、看 active 即可，绝不静默。**单机用户要 RAG：在 `config/app.json` 配外置 embedding 接口，本地库即启用。**
+
+> 云端 embedding 属登录态/企业设置，**不进 app.json**；`external` 属用户本机配置，进 app.json 的 `embedding.external` 段。`createDasepVectors` 的 `embedding` 参数允许调用方在装配时显式覆盖（测试/宿主）。
+
+### 3.3.2 接入 SaaS 后的完整语义与 embedding 配置形态
+
+**向量库——客户端一律走 SaaS API，无感**
+
+| 场景 | 走哪个向量库 | 客户端行为 |
+|---|---|---|
+| 开通 SaaS，默认 | 云端**托管**向量库（会员基础存储配额） | 走 SaaS 向量接口 |
+| 开通 SaaS，租户在 SaaS 配置**自建**向量库 | 租户自建的向量库 | 仍走 SaaS API——SaaS 后端把请求跳转到租户库，客户端**无感**、拿不到库地址（云端不直连是硬边界） |
+| 私人知识库（SaaS 用户 / 单机版） | **本地**私人向量库（Qdrant 优先 / sqlite 降级） | 本地直连 |
+
+本地私人库接入 SaaS 后**原样不动**，只是**多一个**云端商户库（不存在"切换"，只有"用哪一侧"）；对话召回 = 云端 + 本地**合并召回**（`ctx.dasepVectors.query`）。
+
+**embedding 配置形态（`config/app.json`）**
+
+- `embedding.external`：**本地外置接口**（单机版 RAG 靠它）。`null` = **未配置**（默认），未配则本地库不启用（`InactiveVectorStore`）。启用判定只看 `baseUrl` 非空；其余字段可选。**完整形态**：
+
+```json
+"embedding": {
+    "external": {
+        "baseUrl": "http://127.0.0.1:9999",
+        "apiKey": "",
+        "model": "text-embedding-3-small",
+        "dimensions": 1024
+    }
+}
+```
+
+  - `baseUrl`：OpenAI 兼容 embedding 服务地址（必填，非空即启用本地库）
+  - `apiKey`：服务鉴权 key（本地外置常为空串；三方购买的服务填 key）
+  - `model`：模型名（如 `text-embedding-3-small`）
+  - `dimensions`：维度，须与 `vector.dimensions` 一致
+  - > 注意：这四字段（尤其 `apiKey/model/dimensions`）目前由摄取链（`doc-pipeline`）消费；**当前摄取链还是空壳**，装配层只取 `baseUrl` 判断本地库启停，其余为摄取链预留。
+
+- SaaS 用户的 embedding 由**企业设置**下发（登录后 `ctx.dasepModels` registry），**不进本机 app.json**；`detectEmbeddingSource` 以 `saas.baseUrl` 非空判 `cloud`。
 
 ### 3.4 幂等与 Embedding 一致性
 
@@ -861,7 +915,7 @@ query ────────┤                                              �
 | 6 | 平台 API 配额需实测（飞书/Confluence 限流严格程度） | 待实测 |
 | 7 | 切片策略具体算法（语义边界如何判定） | `doc-pipeline` 已有配置（800/120 token），算法未实现 |
 | 8 | ACL 主体归一化映射表（各平台 open_id → 统一 principal） | 需与 `rbac` 协同设计 |
-| 9 | SaaS 端无源码（`saas/api` 只有 Dockerfile） | 云端 API 契约无法在本仓库落地 |
+| 9 | SaaS 端无源码（`dasep-saas/api` 只有 Dockerfile） | 云端 API 契约无法在本仓库落地 |
 | 10 | 全链路均为空壳 | 上述所有设计**尚无一行实现**，需排期 |
 | 11 | **Windows on ARM 无向量库预编译包**（§3.5.1）——LanceDB 与 sqlite-vec 均缺 | **需你定**：列为不支持 / 源码编译（与"一键安装"冲突）/ 引入第三个实现 |
 | 12 | **降级路径的中文 BM25 处置**（§3.5.1）——自接分词器补 parity，还是接受"仅语义召回"并显式告知 | **需你定**，倾向接受降级 |

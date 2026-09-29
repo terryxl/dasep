@@ -6,7 +6,7 @@
 >
 > **关于现有代码**：仓库现有代码是 **demo 与脚手架**，不作为设计依据。本文档**不标注实现度、不引用具体文件行号**。判断设计好坏一律按本文的架构原则，而不是按现状妥协。
 >
-> **与其它文档的关系**：产品定位以根 `STRUCYURE.md` 为准；分期与商业节奏以 `PLAN.md` 为准；本文取代 `plugins/README.md` 的功能罗列。**若冲突，插件划分、数据边界、本地库定位以本文为准。**
+> **与其它文档的关系**：产品定位以根 `STRUCYURE.md` 为准；分期与商业节奏以 `PLAN.md` 为准；本文取代 `dasep-plugins/README.md` 的功能罗列。**若冲突，插件划分、数据边界、本地库定位以本文为准。**
 
 ---
 
@@ -57,7 +57,7 @@
 | **开源** | 完全开源。客户可自行编译、修改、二次分发 |
 | **限制** | 不设限。**客户可自己开发云端管理平台**对接 —— 前提是实现 DASEP 管控面协议（`dasep-sdk`） |
 | **离线可用** | 装完即用。默认走内置本地管控面，不连任何外网也能完整使用 |
-| **组成** | `desktop/` + `dasep-common/` + `dasep-storage/` + `dasep-sdk/` + `dasep-cli/` + `plugins/`（本文档范围） |
+| **组成** | `dasep-desktop/` + `dasep-host/` + `dasep-common/` + `dasep-storage/` + `dasep-sdk/` + `dasep-plugins/`（本文档范围） |
 | **不含** | SaaS 服务端代码、市场运营后台 |
 
 ### 1.2 SaaS 系统（闭源 / 我们运维）
@@ -496,7 +496,7 @@ approvalPolicy:
 插件按**能力职责**分目录，目录名为纯英文 kebab-case：不含 `L<n>-` 前缀，不含中文。
 
 ```
-plugins/
+dasep-plugins/
 ├─ foundation/            底座与本机治理（L0）
 ├─ control-security/      管控与安全（L1）
 ├─ asset-authorization/   资产与授权（L2）
@@ -508,7 +508,7 @@ plugins/
 ├─ PLUGIN.zh.md          本文档（架构权威）
 └─ README.md              插件总览与索引
 
-plugins/<layer-slug>/<plugin-id>/
+dasep-plugins/<layer-slug>/<plugin-id>/
 ├─ package.json      name: "@dasep-plugins/<plugin-id>"，private: true
 ├─ cordis.yml        id / name / description / config（类型 + 默认值 + 说明齐全）
 ├─ tsconfig.json     统一继承根配置
@@ -638,7 +638,7 @@ interface AssetRef {
 | **被谁注入** | 由 `dasep-store-sql` 在启动时实例化并暴露 | 全局消费方 |
 
 **铁律**
-- ❌ **客户端不做多驱动选择**。云端用 MySQL 属于 `saas/api` 自己的持久化，与客户端插件**完全无关**；客户端直连云端数据库就是数据面上云，违背铁律 L-1。
+- ❌ **客户端不做多驱动选择**。云端用 MySQL 属于 `dasep-saas/api` 自己的持久化，与客户端插件**完全无关**；客户端直连云端数据库就是数据面上云，违背铁律 L-1。
 - **配置与数据分离**：本机全局配置（主题、数据目录、端点）走 `config/`；用户偏好记忆走 `storage/` 的 `user_preference` 表（需要查询与版本）；托管凭据密文走 `storage/` 的 `vault_secret` 表。**业务数据一律不进 `config/`**。
 - 每个表必须在 schema 注释里标明 **A/B/C/D 类别与权威源**（铁律 DB-1）。
 
@@ -669,7 +669,7 @@ interface AssetRef {
 | 项 | 内容 |
 |---|---|
 | **定位** | 客户端的单一入口与胶水层：对外承接内核事件，对内广播 dasep 事件，并把全局覆写配置收口 |
-| **功能清单** | ① `dasepFacade` 门面：全局覆写配置读写、插件状态查询/启停、遥测入口<br>② **事件总线**：承接内核原生事件 → 广播 dasep 事件<br>③ **hook-router**（**已实现**）：`before_prompt` / `after_prompt` / `before_invoke_skill` / `after_invoke_skill` / `before_invoke_connector` / `after_invoke_connector` / `on_error` 七类钩子。订阅 DSH 内核原生事件（`agent/pre-step`、`turn/end`、`tools/*`、`agent/error`、`agent/request-error`）→ 翻译 → `ctx.emit` 扇出；`tools/*` 按载荷 `kind` 分流 skill/connector（无 kind 默认 skill）<br>④ **模型配置**：桌面版主动拉取最新三类模型配置，经 `dasep-model-router` 的 `refreshModelConfig` 应用（L0 不直接依赖 L3，见 D-2）——**不再有 `dasep/model-config/updated` 推送事件**<br>⑤ **全局覆写配置**：feature flags、护栏开关、限额、上报开关 |
+| **功能清单** | ① `dasepFacade` 门面（**已实现**，实现 `IDasepFacade` 挂 `ctx.dasepFacade`）：全局覆写配置读写（经 `ctx.dasepConfig`）、插件状态查询/启停（经 `ctx.dasepPluginAdmin`）、遥测入口（转发 `ctx.dasepTelemetry`）<br>② **事件总线**：承接内核原生事件 → 广播 dasep 事件<br>③ **hook-router**（**已实现**）：`before_prompt` / `after_prompt` / `before_invoke_skill` / `after_invoke_skill` / `before_invoke_connector` / `after_invoke_connector` / `on_error` 七类钩子。订阅 DSH 内核原生事件（`agent/pre-step`、`turn/end`、`tools/*`、`agent/error`、`agent/request-error`）→ 翻译 → `ctx.emit` 扇出；`tools/*` 按载荷 `kind` 分流 skill/connector（无 kind 默认 skill）<br>④ **模型配置**：桌面版主动拉取最新三类模型配置，经 `dasep-model-router` 的 `refreshModelConfig` 应用（L0 不直接依赖 L3，见 D-2）——**不再有 `dasep/model-config/updated` 推送事件**<br>⑤ **全局覆写配置**：feature flags、护栏开关、限额、上报开关 |
 | **数据所有权** | `app_config`（全局覆写配置：本机类别 B 落 `config/`，经 `IAppConfigStore`；策略类覆写属 A 类缓存，经 `control-plane`） |
 | **对外服务** | `dasepFacade` |
 | **硬依赖** | `dasep-store-sql`（可选）、`dasep-telemetry`（软依赖） |
@@ -970,7 +970,7 @@ interface AssetRef {
 
 ---
 
-### L5 · 连接器层（8 个，`plugins/connectors/`）
+### L5 · 连接器层（8 个，`dasep-plugins/connectors/`）
 
 > 划分的两条关键理由：① **模板化 adapter 才能做市场商品**，代码化 connector 做不出商品生态（C-7）；② **公共机制必须收口**（HTTP、鉴权、限流、映射、工具暴露），否则每个连接器重复实现且质量不可控。
 
@@ -1096,7 +1096,7 @@ interface AssetRef {
 
 ---
 
-### L7 · 持久化层（2 个，`plugins/store/`）
+### L7 · 持久化层（2 个，`dasep-plugins/store/`）
 
 > 划分理由：把**机制**（引擎）与**内容**（业务表）分开，让"换存储实现"与"加业务表"互不影响；同时保证"**只有一处能建表**"（C-2）。
 
@@ -1264,14 +1264,13 @@ interface AssetRef {
 DASEP/
 ├─ source/deepseek-harness/      上游内核（独立仓库，插件宿主）
 │
-├─ desktop/                      Tauri 桌面外壳【开源】窗口/托盘/快捷键/更新/子进程管控
+├─ dasep-desktop/                      Tauri 桌面外壳【开源】窗口/托盘/快捷键/更新/子进程管控
 │
 ├─ dasep-common/                 顶层通用库【开源】纯类型契约 + 路径，无副作用
 ├─ dasep-storage/                顶层通用库【开源】★低层存储引擎（见 3.5）
 ├─ dasep-sdk/                    顶层通用库【开源】★管控面协议 SDK（客户自研云端用）
-├─ dasep-cli/                    顶层通用库【开源】安装、初始化、诊断、批量导入
 │
-├─ plugins/                      ★全部插件【开源】—— 本文档范围
+├─ dasep-plugins/                      ★全部插件【开源】—— 本文档范围
 │   ├─ foundation/               底座与本机治理（L0）
 │   ├─ control-security/         管控与安全（L1）
 │   ├─ asset-authorization/      资产与授权（L2）
@@ -1281,8 +1280,8 @@ DASEP/
 │   ├─ observability/            观测（L6）
 │   └─ persistence/              持久化（L7）
 │
-├─ saas/                         SaaS 服务端【闭源】api/ + frontend/
-├─ marketplace/                  资产市场服务（元数据域 #6；可与 `saas/` 合并部署或独立部署）
+├─ dasep-saas/                         SaaS 服务端【闭源】api/ + frontend/
+├─ marketplace/                  资产市场服务（元数据域 #6；可与 `dasep-saas/` 合并部署或独立部署）
 └─ config/  docs/  deploy/  tests/  build/  assets/
 ```
 

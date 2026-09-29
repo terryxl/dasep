@@ -16,6 +16,14 @@
  * 因此 `vector` 那段配置（backend / qdrantUrl / qdrantApiKey / collection /
  * dimensions / forceScan / defaultLimit）**只属于本地链路**，云端一个字段都不读。
  *
+ * ## 本地库启不启用：看 embedding 源（装配期决策）
+ *
+ * 存储层不做向量化，embedding 由摄取链消费；装配层只判断本地库有没有意义。
+ * `createDasepVectors` 的 `embedding` 参数决定本地句柄 active 与否：
+ * 有可用 embedding 源（本地外置接口 / 云端企业 embedding）→ 真建；
+ * 无 → {@link InactiveVectorStore}（active:false，reason 显式说明），**不静默降级**。
+ * 单机缺省即「未配 embedding → 本地库不启用」，配了外置接口才启用。
+ *
  * ## 为什么用类而不是一组函数
  *
  * 旧版是一组自由函数，问题在于「配置从哪来」没有落点：调用方要么自己读
@@ -46,6 +54,7 @@ import {
     type IVectorStore,
     type VectorBackendMode,
     type VectorStoreConfigValue,
+    type DasepEmbeddingSource,
 } from 'dasep-common'
 import { createConfigService } from '../config/factory.ts'
 import { CloudVectorStore, type CloudVectorStoreOptions } from './cloud-vector-store.ts'
@@ -346,6 +355,17 @@ export interface CreateDasepVectorsConfig {
      * 注意云端**不是直连向量库**，连的是 SaaS 的向量接口。
      */
     cloud?: (CloudVectorStoreConfig & { enabled?: boolean }) | undefined
+    /**
+     * 可用 embedding 源，决定**本地库是否 active**（装配期决策；存储层不做向量化，
+     * embedding 由摄取链消费，这里只判断本地库有没有意义）。
+     *
+     * - `external`：本地外置接口已配 → 本地库真建（单机版 RAG 就靠它）
+     * - `cloud`：接入 SaaS，预期登录后 registry 有企业 embedding → 本地库真建
+     * - `'none'` / 缺省：**无 embedding 源 → 本地库 {@link InactiveVectorStore}**
+     *   （active:false，写入不生效、检索恒空，reason 显式声明）。单机缺省即此，
+     *   用户配了外置接口才启用本地库。
+     */
+    embedding?: DasepEmbeddingSource | 'none'
     /** 本地后端探测结论回调 */
     onDetected?: (backend: string, detail: string) => void
     /** 配置服务。省略则按环境自建（dev 读仓库 `config/`，prod 读 `~/.dasep/config`） */
@@ -357,12 +377,13 @@ export interface CreateDasepVectorsConfig {
 /**
  * 组装注入 `ctx.dasepVectors` 的聚合面。**本地与云端分开造**：
  *
- * 1. 本地：读 `vector` 配置 → 探活（Qdrant 失败降级 sqlite）→ 建库；
+ * 1. 本地：读 `vector` 配置 → **按 embedding 源判定 active**（有 external/cloud → 探活建库；
+ *    无 → {@link InactiveVectorStore}，reason 说明未配 embedding 源）→ 建库或空实现；
  * 2. 云端：有 saas-manager 下发的配置就连 SaaS 接口，没有就是空实现；
  * 3. 两路各自 `open()` 后交给 {@link DasepVectors}。
  *
- * 本地**总是**真建；云端在未登录或未接 SaaS 时是空实现，
- * 所以单机版不需要任何分支，调用方也不用判空。
+ * 本地**总是有句柄**（不判空），active 与否看 embedding 源；云端在未接入 SaaS 时是空实现，
+ * 所以单机版不需要任何分支，调用方也不用判空——只须看 `capabilities.active` 显式降级。
  */
 export async function createDasepVectors(cfg: CreateDasepVectorsConfig = {}): Promise<IDasepVectors> {
     const f = new VectorStoreFactory({
@@ -377,7 +398,17 @@ export async function createDasepVectors(cfg: CreateDasepVectorsConfig = {}): Pr
         ...(cfg.collection === undefined ? {} : { collection: cfg.collection }),
         ...cfg.local,
     })
-    const local = await f.createLocalFrom(localCfg)
+    const collection = localCfg.collection || DEFAULT_VECTOR_COLLECTION
+
+    // 本地库 active 与否由 embedding 源决定：无 → InactiveVectorStore（安静降级、显式声明）
+    const embedding = cfg.embedding ?? 'none'
+    const local = embedding === 'none'
+        ? new InactiveVectorStore({
+              collection,
+              dimensions: localCfg.dimensions,
+              reason: '未配置 embedding 源：本地库未启用（单机请配置外置接口 embedding，或接入云端走企业 embedding）',
+          })
+        : await f.createLocalFrom(localCfg)
 
     // 云端拿本地的集合名与维度：建集合要带维度，两边必须一致
     const cloud = f.createCloud(cfg.cloud, local.collection, local.capabilities.dimensions)

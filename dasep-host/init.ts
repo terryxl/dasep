@@ -1,0 +1,80 @@
+import type { DasepContext, AuthorizationRefreshResult } from 'dasep-common'
+import { refreshModelConfig } from '../dasep-plugins/ai-capability/dasep-model-router/src/install.ts'
+
+/**
+ * host —— 初始化桥（登录 / 桌面版打开后的编排）。
+ *
+ * 把「每次重启、登录后要主动调用的初始化」收口到一处，供桌面宿主在打开 / 登录流程
+ * 里调用（CHECKLIST.md I 节）。编排原则：
+ *
+ *  - **经 ctx 服务 / 已装配函数编排，不感知底层是云端还是单机**——各动作内部自行判空：
+ *    有 `ctx.dasepModelSdk` 才拉模型配置、有 `ctx.dasepRbac` 才刷授权，单机自动跳过。
+ *  - **单步失败不阻断其它步骤**：记录到 `errors`，宿主据此决定是否提示用户，而不是
+ *    让整个初始化崩溃。
+ *  - 不静默假装成功：`errors` 非空即代表有未完成的初始化，宿主应展示。
+ */
+
+/** 初始化结果，供宿主登记 / 展示。 */
+export interface InitSessionResult {
+    /** 实际执行的步骤（含跳过项，如 `model-config:skip` / `authorization:skip`）。 */
+    steps: string[]
+    /** 模型配置是否成功刷新（云端 SDK 存在且拉到 registry 时 true）。 */
+    modelRefreshed: boolean
+    /** 授权刷新结果（rbac 执行时存在；单机无 rbac 时 undefined）。 */
+    authorization?: AuthorizationRefreshResult
+    /** 失败步骤清单：{ step, error }；非空即代表初始化未完全成功。 */
+    errors: { step: string; error: unknown }[]
+}
+
+/**
+ * 登录 / 桌面版打开后的初始化编排。
+ *
+ * 步骤：
+ *  1. **模型配置**：`refreshModelConfig`（model-router）——有 `ctx.dasepModelSdk` 走云端
+ *     拉取（取 DEK → 取 bundle → 解密 → 装配内存登记表 + 写 DSH settings）；单机走 DSH
+ *     自配，标记 `skip`。
+ *  2. **授权清单**：`ctx.dasepRbac.refresh()`——有 rbac（云端授权体系）刷授权清单到内存 +
+ *     快照兜底；单机无 rbac 标记 `skip`。
+ *  3. **遥测**：无主动动作（采集在会话期由 dasep-telemetry 消费，上报经 ctx.dasepTelemetrySdk），
+ *     标记 `telemetry` 以记录初始化已走到这一步。
+ */
+export async function initSession(ctx: DasepContext): Promise<InitSessionResult> {
+    const result: InitSessionResult = { steps: [], modelRefreshed: false, errors: [] }
+
+    // 1) 模型配置（云端主动拉取 / 单机 DSH 自配）
+    if (ctx.dasepModelSdk) {
+        result.steps.push('model-config')
+        try {
+            await refreshModelConfig(ctx)
+            result.modelRefreshed = true
+            ctx.dasepLogger?.info('模型配置已拉取（云端 registry）')
+        } catch (error) {
+            result.errors.push({ step: 'model-config', error })
+            ctx.dasepLogger?.warn(`[init] 模型配置拉取失败：${(error as Error)?.message ?? String(error)}`)
+        }
+    } else {
+        result.steps.push('model-config:skip') // 单机：模型配置走 DSH 自带
+        ctx.dasepLogger?.info('模型配置走 DSH 自带（单机，无云端 registry）')
+    }
+
+    // 2) 授权清单（云端授权体系刷新；单机无 rbac）
+    if (ctx.dasepRbac) {
+        result.steps.push('authorization')
+        try {
+            result.authorization = await ctx.dasepRbac.refresh()
+            ctx.dasepLogger?.info('授权清单已刷新')
+        } catch (error) {
+            result.errors.push({ step: 'authorization', error })
+            ctx.dasepLogger?.warn(`[init] 授权清单刷新失败：${(error as Error)?.message ?? String(error)}`)
+        }
+    } else {
+        result.steps.push('authorization:skip') // 单机：无资源授权体系
+        ctx.dasepLogger?.info('无授权清单（单机，无 rbac）')
+    }
+
+    // 3) 遥测就绪标记（采集 / 上报在会话期进行）
+    result.steps.push('telemetry')
+    ctx.dasepLogger?.info('初始化编排完成（遥测就绪）')
+
+    return result
+}

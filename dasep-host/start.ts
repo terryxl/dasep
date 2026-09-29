@@ -1,0 +1,86 @@
+import type { DasepContext, DasepPluginAdmin } from 'dasep-common'
+import type { CreateDasepVectorsConfig } from '../dasep-storage/src/vector/factory.ts'
+import { setupHostLogging, type HostLogging } from './log.ts'
+import { bootstrapDasepContext, type BootstrapResult } from './bootstrap.ts'
+import { loadPlugins, type LoadedPlugin } from './loader.ts'
+import { installGlobalErrorHandler, type GlobalErrorHandler } from './errors.ts'
+
+/** `startDasep` 一次启动的装配选项。 */
+export interface StartDasepOptions {
+    /** 仓库根（loader 解析插件 name 相对路径），默认 `process.cwd()`。 */
+    root?: string
+    /** 配置目录（setupHostLogging 与 bootstrapDasepContext 的 configDir 共用）；缺省走默认目录。 */
+    configDir?: string
+    /** 授权快照存储目录（bootstrap）。 */
+    authorizationSnapshotDir?: string
+    /** 插件管理面（bootstrap，注入 `ctx.dasepPluginAdmin`）。 */
+    pluginAdmin?: DasepPluginAdmin
+    /** 向量装配（bootstrap）：`true` = 工厂读 `config/app.json` 的 vector 段，或传 {@link CreateDasepVectorsConfig} 覆盖。 */
+    vectors?: CreateDasepVectorsConfig | boolean
+    /** 是否装配内存机密存储（bootstrap，默认 true）。 */
+    secrets?: boolean
+    /** 日志落点目录（默认 `getLogRoot()`；测试隔离 / 多 Profile 用）。 */
+    logRoot?: string
+    /** 插件 config 覆盖（键为插件 id，透传 loadPlugins）。 */
+    pluginConfigs?: Record<string, Record<string, unknown>>
+    /** manifest 文本；缺省读 `<root>/dasep.patch.yml`（透传 loadPlugins）。 */
+    manifest?: string
+    /** 致命错误回调（桌面壳弹窗 / 输出），透传 `installGlobalErrorHandler`。 */
+    onFatal?: (error: unknown) => void
+}
+
+/** `startDasep` 的装配结果（含日志 / bootstrap 实例 / 插件加载结果）。 */
+export interface StartDasepResult {
+    logging: HostLogging
+    bootstrap: BootstrapResult
+    plugins: LoadedPlugin[]
+    /** 已安装的全局错误处理器（宿主关闭时应 dispose）。 */
+    errorHandler: GlobalErrorHandler
+}
+
+/**
+ * host —— 宿主启动收口（桌面版打开 / 登录流程的第一步）。
+ *
+ * 三步一次接线（顺序即依赖序）：
+ *  1. **日志** `setupHostLogging`：bootstrapLogger 建全局 sink + 宿主根 logger（scope `dasep-host`）；
+ *  2. **服务装配** `bootstrapDasepContext`：注入 `ctx.dasepLogger`（宿主）+ secrets / config /
+ *     授权快照 / 插件管理面 / 向量面；
+ *  3. **插件加载** `loadPlugins`：逐插件注入 `ctx.dasepLogger`（scope=pluginId）并挂载。
+ *
+ * 之后由桌面版按 CHECKLIST.md §I 继续调 `loginAndInit` / `initSession`（登录与初始化编排）。
+ * 返回各步产物供宿主登记 / 清理（vectors 需 `close()`、logging.store 需 `flush()`）。
+ */
+export async function startDasep(
+    ctx: DasepContext,
+    opts: StartDasepOptions = {},
+): Promise<StartDasepResult> {
+    // 1) 日志先于一切：后续装配 / 挂载的日志都依赖 sink 与宿主 logger
+    const logging = await setupHostLogging(opts.configDir, opts.logRoot ? { logRoot: opts.logRoot } : undefined)
+
+    // 1.5) 全局错误处理：日志就绪即挂——此后任何逃逸到顶层的未捕获异常 / rejection 都被兜底
+    const errorHandler = installGlobalErrorHandler({
+        sink: logging.store,
+        logger: logging.hostLogger,
+        onFatal: opts.onFatal,
+    })
+
+    // 2) 服务装配：宿主 logger 注入 ctx.dasepLogger，其余服务按 opts 注入
+    const bootstrap = await bootstrapDasepContext(ctx, {
+        secrets: opts.secrets,
+        configDir: opts.configDir,
+        authorizationSnapshotDir: opts.authorizationSnapshotDir,
+        pluginAdmin: opts.pluginAdmin,
+        vectors: opts.vectors,
+        logger: logging.hostLogger,
+    })
+
+    // 3) 插件加载：每个插件子 ctx 注入 scope=pluginId 的 dasepLogger，再挂载 apply
+    const plugins = await loadPlugins(ctx, {
+        root: opts.root,
+        manifest: opts.manifest,
+        configs: opts.pluginConfigs,
+        logStore: logging.store,
+    })
+
+    return { logging, bootstrap, plugins, errorHandler }
+}

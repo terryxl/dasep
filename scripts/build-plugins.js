@@ -3,14 +3,14 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const rootDir = path.resolve(__dirname, '../');
-const pluginsDir = path.join(rootDir, 'plugins');
+const pluginsDir = path.join(rootDir, 'dasep-plugins');
 const tscJs = path.join(rootDir, 'node_modules/typescript/lib/tsc.js');
 
 // 注：dasep-common / dasep-storage 是顶层包，由根 package.json 的 build:common / build:storage 编译。
 
-// 插件按能力职责分目录：plugins/<layer-slug>/<plugin-id>/
+// 插件按能力职责分目录：dasep-plugins/<layer-slug>/<plugin-id>/
 // 目录名必须是纯英文 kebab-case，不含 L<n>- 前缀、不含中文。
-// 例：plugins/foundation/dasep-manager、plugins/persistence/dasep-store-sql
+// 例：dasep-plugins/foundation/dasep-manager、dasep-plugins/persistence/dasep-store-sql
 const LAYER_SLUGS = new Set([
     'foundation',
     'control-security',

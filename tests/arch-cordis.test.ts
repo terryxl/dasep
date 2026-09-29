@@ -15,7 +15,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, extname } from 'node:path'
 
 const ROOT = process.cwd()
-const PLUGINS_DIR = join(ROOT, 'plugins')
+const PLUGINS_DIR = join(ROOT, 'dasep-plugins')
 const COMMON_DIR = join(ROOT, 'dasep-common', 'src')
 const STORAGE_DIR = join(ROOT, 'dasep-storage', 'src')
 

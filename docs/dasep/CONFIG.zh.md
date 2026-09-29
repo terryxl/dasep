@@ -18,8 +18,8 @@
 
 ## 0. 前提约束
 
-1. `plugins/{layer}/{pluginId}/cordis.yml`：**每插件独立文件，禁止合并**；构建期 Git 托管、运行时只读。
-2. `~/.dasep/config/plugins/{pluginId}.json`：运行时本机，**稀疏存储，仅保存用户修改过的 key**；未修改项回落到 `cordis.yml` 默认值。
+1. `dasep-plugins/{layer}/{pluginId}/cordis.yml`：**每插件独立文件，禁止合并**；构建期 Git 托管、运行时只读。
+2. `~/.dasep/config/dasep-plugins/{pluginId}.json`：运行时本机，**稀疏存储，仅保存用户修改过的 key**；未修改项回落到 `cordis.yml` 默认值。
 3. `~/.dasep/config/app.json`：宿主系统级全局 **B 类**本机配置。**系统只读**（无写入 API），但用户可手改文件。
 4. **A 类云端管控策略**（feature-flag / 硬性限额 / 安全护栏）：**不落本地磁盘**，`control-plane` 内存缓存。
 5. **boot 早期兜底常量**：源码硬编码常量，**不属于文件配置**；配置文件只做覆盖，不是第一来源。
@@ -39,7 +39,7 @@
 
 | 位置 | 实际路径 | 性质 |
 |---|---|---|
-| 插件 schema | `plugins/{layer}/{pluginId}/cordis.yml` | 仓库内，Git 托管，运行时只读 |
+| 插件 schema | `dasep-plugins/{layer}/{pluginId}/cordis.yml` | 仓库内，Git 托管，运行时只读 |
 | 插件运行时覆盖 | `~/.dasep\config\plugins\{pluginId}.json` | 运行期本机，稀疏 |
 | 本机全局配置（app.json） | `~/.dasep\config\app.json` | 运行期本机，**系统只读** |
 | 用户画像与偏好（USER.md） | `~/.dasep\storage\USER.md` | 运行期本机，**用户可手改**，markdown（不进 config 目录，见 §1.3） |
@@ -57,18 +57,18 @@
 `NODE_ENV=development`）切 dev，**不做「目录存在即 dev」的自动推断**，默认一律 prod。
 
 `config/app.json` 入库且内容为全量默认值，dev 与安装共用同一份，不另存 `app.example.json`。
-`config/plugins/*.example.json` 是**稀疏覆盖样例**，只作文档，**安装时不拷**。
+`config/dasep-plugins/*.example.json` 是**稀疏覆盖样例**，只作文档，**安装时不拷**。
 详见 [`../../config/README.md`](../../config/README.md) 与 CHECKLIST.md A、B。
 
 ### 1.2 分类与归属
 
 | 配置分类 | 配置项示例 | 权威定义位置（构建期，schema + 默认值） | 运行时用户覆盖位置 | 备注 |
 | --- | --- | --- | --- | --- |
-| **插件私有配置**（各业务插件） | 插件自身业务参数：扫描周期、请求超时、模型参数等 | `plugins/{layer}/{pluginId}/cordis.yml`（每插件独立文件，禁止合并） | `~/.dasep/config/plugins/{pluginId}.json`（稀疏，只存变更 key） | ① `cordis.yml` 运行时只读，不改写；<br>② 生效值 = `cordis.yml` 默认值 merge 用户稀疏 json；<br>③ 插件不得自行拼配置路径（R5） |
+| **插件私有配置**（各业务插件） | 插件自身业务参数：扫描周期、请求超时、模型参数等 | `dasep-plugins/{layer}/{pluginId}/cordis.yml`（每插件独立文件，禁止合并） | `~/.dasep/config/dasep-plugins/{pluginId}.json`（稀疏，只存变更 key） | ① `cordis.yml` 运行时只读，不改写；<br>② 生效值 = `cordis.yml` 默认值 merge 用户稀疏 json；<br>③ 插件不得自行拼配置路径（R5） |
 | **本机 B 类全局配置**（宿主框架横切，不属于任何插件） | 本机通用设置、网络代理、界面语言、启动行为等 | 无独立 schema 文件；**默认值写在宿主框架源码常量** | `~/.dasep/config/app.json` | 属于宿主，不归任何插件；只放本地可篡改 B 类；**禁止放 A 类云端策略** |
 | **A 类云端管控策略** | feature-flag、硬性业务限额、安全护栏开关 | 管控面后台定义 | **不落地本地文件**，`control-plane` 内存缓存 | 参考 `dasep-manager` 现有 `app_config` 实现；不要写入 `app.json`、不要写入插件配置；云端为唯一权威源 |
 | **公共模块参数**（非插件、非全局的底层组件） | http 客户端默认超时、底层缓存策略、序列化策略等 | **优先：公共模块自身源码常量**；确需对外可配置则进 `~/.dasep/config/app.json` 对应节点 | `~/.dasep/config/app.json` 下对应公共模块子节点 | 若为框架横切能力，可配置项归 `app.json`；若为组件内部固化行为，直接用源码常量、不开放配置；**禁止散落到各插件 `cordis.yml`** |
-| **未来新增 · 插件新增配置项** | 业务插件新增自己的业务参数 | `plugins/{layer}/{pluginId}/cordis.yml`（插件自己加，不改其它文件） | `~/.dasep/config/plugins/{pluginId}.json`（稀疏） | 遵循一插件一文件；新增插件只新增文件，不修改已有插件文件；**不要往 `app.json` 塞插件业务参数** |
+| **未来新增 · 插件新增配置项** | 业务插件新增自己的业务参数 | `dasep-plugins/{layer}/{pluginId}/cordis.yml`（插件自己加，不改其它文件） | `~/.dasep/config/dasep-plugins/{pluginId}.json`（稀疏） | 遵循一插件一文件；新增插件只新增文件，不修改已有插件文件；**不要往 `app.json` 塞插件业务参数** |
 | **未来新增 · 本机 B 类新增项** | 新的本机横切设置 | 宿主框架源码常量 | `~/.dasep/config/app.json` 新增子节点 | 不属于任何插件，不要写到任意插件 `cordis.yml` |
 | **未来新增 · A 类云端管控策略** | 新增 feature-flag、限额、护栏 | 管控面后台定义 | **不落地本地**，`control-plane` 内存缓存 | 即使新增，也禁止落到本地任何配置文件 |
 | **未来新增 · 公共模块可配置项** | 底层公共组件新增对外暴露参数 | 宿主框架源码常量 | `~/.dasep/config/app.json` 下对应模块子节点 | 区分：组件固化行为用源码常量不开放配置；需用户可修改才进 `app.json` |
@@ -100,7 +100,7 @@
 
 ## 2. 文件格式：为什么是 JSON，不是 YAML
 
-**结论：本机全局配置用 `~/.dasep/config/app.json`，插件覆盖用 `~/.dasep/config/plugins/{pluginId}.json`，都是 JSON。构建期 schema 用 `cordis.yml`，是 YAML。**
+**结论：本机全局配置用 `~/.dasep/config/app.json`，插件覆盖用 `~/.dasep/config/dasep-plugins/{pluginId}.json`，都是 JSON。构建期 schema 用 `cordis.yml`，是 YAML。**
 
 分工依据是**读写方不同**：`cordis.yml` 是人写、机器只读（Git 托管、运行时只读），YAML 适合；运行时配置是机器读写（设置页 `set()`、CLI 改参），需要序列化往返安全。此外 `IAppConfigStore` 已是 section → JSON 的实现，改 YAML 是破坏性变更。
 
@@ -131,7 +131,7 @@
 |---|---|---|
 | L0 | 源码内置兜底常量 | 宿主框架源码常量 |
 | L1 | `cordis.yml` 的 `config.*.default` | —（`app.json` 无独立 schema，默认值只在源码常量里） |
-| L2 | `~/.dasep/config/plugins/{pluginId}.json` 稀疏覆盖 | `~/.dasep/config/app.json` 对应节点（用户手改） |
+| L2 | `~/.dasep/config/dasep-plugins/{pluginId}.json` 稀疏覆盖 | `~/.dasep/config/app.json` 对应节点（用户手改） |
 
 - **A 类云端策略不进这条链**：它不落地、不覆盖 B 类。B 类本地值与 A 类策略的关系是"**约束**"而非"覆盖"——具体语义见 §7 待定问题 3。
 - 同层只有一份来源，不存在合并歧义。单个 json 内出现重复 key 视为文件损坏，按 §5 处理。
@@ -142,13 +142,13 @@
 
 | 约定 | 说明 |
 |---|---|
-| 只写差异 | `~/.dasep/config/plugins/{pluginId}.json` **只出现用户真正改过的 key**，不得把 `cordis.yml` 默认值抄写进来 |
+| 只写差异 | `~/.dasep/config/dasep-plugins/{pluginId}.json` **只出现用户真正改过的 key**，不得把 `cordis.yml` 默认值抄写进来 |
 | 删除即回落 | 删掉某个 key = 回到 `cordis.yml` 默认值。不存在"置空"语义 |
 | 空对象合法 | `{}` 表示"用户未改过任何项"，等价于文件不存在 |
 | 未知 key | 视为无效配置：**拒绝加载该文件并回落到默认值**，同时告警。禁止静默接受，防止手工编辑塞入脏数据 |
 | 类型不符 | 同上，回落默认值 + 告警。不做自动类型转换 |
 | 只读不重写 | 插件运行期**不得**把合并后的完整配置写回 `cordis.yml` 或 json |
-| 并发写 | 写 `~/.dasep/config/plugins/*.json` 需串行化（临时文件 + rename），避免多进程写坏 |
+| 并发写 | 写 `~/.dasep/config/dasep-plugins/*.json` 需串行化（临时文件 + rename），避免多进程写坏 |
 
 > **必须稀疏**：一旦把默认值落盘，`cordis.yml` 里改默认值就不会生效（本机存了旧值），配置系统会静默失去升级能力。
 
@@ -158,11 +158,11 @@
 
 dasep **只安装在用户自己的电脑上，单机单用户**，没有「设备」这一层概念，也没有设备间同步。
 
-| | `~/.dasep/config/app.json` | `~/.dasep/config/plugins/{pluginId}.json` |
+| | `~/.dasep/config/app.json` | `~/.dasep/config/dasep-plugins/{pluginId}.json` |
 |---|---|---|
 | 系统写入 API | ❌ 无。`IConfigService` 上只有 `readGlobal`，**刻意不提供** `writeGlobal` | ✅ 有。`IConfigService.forPlugin(id, schema)` 返回自助句柄 |
 | 用户手改文件 | ✅ 允许，下次启动生效 | ✅ 允许 |
-| 首次落盘 | 安装时从仓库 `config/app.json` 拷贝；`ensureConfigFiles()` 兜底 | 插件**首次 `set()` 时自动创建**（含 `plugins/` 目录） |
+| 首次落盘 | 安装时从仓库 `config/app.json` 拷贝；`ensureConfigFiles()` 兜底 | 插件**首次 `set()` 时自动创建**（含 `dasep-plugins/` 目录） |
 
 **「app.json 只读」指「系统不提供修改入口」，不是文件被写保护。** 用户可以手工编辑，`readGlobal()` 下次启动就会读到。不给程序写入口是因为全局配置影响所有插件（`logging.enabled` 一关全站无日志），不该被任一插件悄悄改掉。
 

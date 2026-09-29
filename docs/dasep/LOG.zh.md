@@ -75,18 +75,24 @@
 **插件怎么拿 logger**（不新增插件侧任何依赖）：
 
 ```ts
-// 宿主：启动时造一次
-const { store, logger } = await bootstrapLogger(configStore)   // logger = 宿主/sys 用
+// 宿主侧（dasep-host/log.ts setupHostLogging）：bootstrapLogger(configService, 'dasep-host')
+// 造 sink + 宿主根 logger（scope = dasep-host），供 bootstrap / init / login / refresh 用。
+const { store, logger } = await setupHostLogging(configDir)   // logger = 宿主/sys 用，scope=dasep-host
 
-// 每个插件加载时：scope 固定为 pluginId
-ctx.dasepLogger = createPluginLogger(store, 'dasep-audit')
+// 每个插件加载时（dasep-host/loader.ts）：包装 apply 在**插件子 ctx** 注入 scope=pluginId 的 logger
+injectPluginLogger(childCtx, store, 'dasep-audit')   // 即 childCtx.dasepLogger = createPluginLogger(store, 'dasep-audit')
 
-// 插件内：直接用，或派生子模块
+// 插件内：直接用，或派生子模块（scope 自动 = pluginId）
 export function apply(ctx: Context) {
   ctx.dasepLogger?.info('已加载')              // scope = dasep-audit
   ctx.dasepLogger?.child('worker').debug('tick') // scope = dasep-audit.worker
 }
 ```
+
+> **实现注记**：宿主 `bootstrapLogger` 一次建全局 sink；`loader.ts` 加载每个插件时用
+> `injectPluginLogger(childCtx, store, pluginId)` 在插件子 ctx 注入——因为 cordis
+> `ctx.plugin()` 不返回插件子 ctx，只能包装插件 `apply` 在子 ctx 作用域内注入后转调原始 apply。
+> 未装配日志（logStore 缺省）时插件 `ctx.dasepLogger` 保持 undefined，日志静默跳过（不伪造、不伪造 scope）。
 
 `ctx.dasepLogger` 在 `cordis-augment.ts` 中声明为**可选**（单测 / 库模式下宿主未注入）。插件侧因此不引入 `dasep-storage` 依赖，只依赖 `dasep-common` 的 `ILogger` 类型。
 
@@ -210,6 +216,14 @@ export function apply(ctx: Context) {
 | 插件未捕获异常 | cordis `error` 事件订阅 | `dasep.<plugin>` | 否 | 宿主订阅后转发 |
 
 - **拦截器可关**（`captureConsole` 等配置项）。`logging.enabled=false` 会把崩溃通道一并关掉（见 §5.1），这是唯一的总闸。
+
+> **实现注记（`dasep-host/errors.ts`）**：宿主由 `startDasep` 在日志装配后挂 `installGlobalErrorHandler`，
+> `handleFatalError(sink, logger, err, { onFatal, exit })` 统一收口——`writeCrash(sink, err, 'sys')`（同步 crash.log）
+> → 宿主 logger `.error('[sys] 未捕获致命错误：…')` → `onFatal(err)` 回调桌面壳（弹窗 / 输出）→ 默认 `exit(1)`
+> （uncaughtException 后进程状态不可靠；壳可在 onFatal 内自行接管恢复）。
+> **错误分级**：① 防御校验类 throw（配置非法 / 参数非法 / 未 open 等）不 catch 不降级，逃逸由这里 crash.log 兜底；
+> ② 业务可恢复类（SDK 拉取失败、refresh 失败）由调用方 catch 就地记 error、不向上抛；③ 故意 fail-closed（skill-guard）
+> 保持抛出、throw 前已记 warn/error；④ 只有核心致命错误（配置损坏拒绝写入、启动核心装配失败等）抛到最上层由这里统一写 + 通知壳。
 - `crash.log` 是**单一文件、不进按天目录**，append 写；超过 `maxCrashEntries`（50 条）时从文件头部截断，保留最近若干条。不参与 `maxSegments` 段轮转，也不用 `maxFileSizeMb`——崩溃量按条数比按字节更好判断。
 
 ### 7.1 DSH 两种挂载形态

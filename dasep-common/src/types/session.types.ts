@@ -52,7 +52,14 @@ export interface RequestIdentity extends VectorScope {
     userId: string
 }
 
-/** 登录后拿到的个人信息 + 凭据。**整个进程共享这一份**。 */
+/**
+ * 登录后拿到的个人信息 + 身份。**整个进程共享这一份**。
+ *
+ * ⚠️ **令牌不在这一层。** access_token 归 {@link IMemorySecretStore}（仅内存），
+ * refresh_token 归 OS 钥匙串——token 是运行期凭据，不进登录态副本。
+ * 这里只放**身份**与**展示用基础信息**；HTTP 客户端的 Bearer 令牌由宿主从
+ * 登录响应取出，经内存机密存储注入，不经过本结构。
+ */
 export interface LoginSession {
     /** 商户（租户）id */
     merchantId: string
@@ -60,12 +67,19 @@ export interface LoginSession {
     departmentId: string
     /** 登录用户 id */
     userId: string
-    /** 服务令牌（Bearer）。内存持有，不落盘 */
-    serviceToken: string
     /** 请求摘要密钥（32 字节 hex）。不接摘要的部署可空 */
     requestMacKey?: string
     /** 登录时刻（ms），用于状态面显示与过期判断 */
     loggedInAt?: number
+    // ---------- 基础信息（UI 展示 / 审计，随登录态携带） ----------
+    /** 姓名 */
+    name?: string
+    /** 部门名称 */
+    departmentName?: string
+    /** 公司名称 */
+    companyName?: string
+    /** 员工编号 */
+    employeeNo?: string
 }
 
 /**

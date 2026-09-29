@@ -1,0 +1,28 @@
+# dasep-connector-oa — OA + IM 通道
+# 职责分层：L5 连接器　目录：dasep-plugins/connectors/dasep-connector-oa/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 30 行、§4 第 30 项、§6 依赖图
+id: dasep-connector-oa
+name: OA + IM 通道
+description: 两条通道合一：组织架构数据源（供 rbac / 本地 org 域）+ IM 交互通道（供 notify / channel）
+
+config:
+  vendors:
+    type: array
+    default: ["weaver","landray"]
+    description: OA 厂商适配列表
+  enable_org_sync:
+    type: boolean
+    default: true
+    description: 是否同步组织架构并注册 OrgSourceProvider
+  enable_im_channel:
+    type: boolean
+    default: true
+    description: 是否启用 IM 通道
+  enable_card_callback:
+    type: boolean
+    default: true
+    description: 是否接收 IM 卡片交互回调
+  register_approval_answerer:
+    type: boolean
+    default: true
+    description: 是否向 dasep-approval 注册式注册 IM 审核回答器

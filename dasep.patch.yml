@@ -1,6 +1,6 @@
 # dasep.patch.yml
 # 插件加载清单。分组与顺序对应 docs/dasep/PLUGIN.zh.md §6 依赖与加载顺序总图。
-# 目录布局：plugins/<layer-slug>/<plugin-id>/（layer-slug 为纯英文 kebab-case）
+# 目录布局：dasep-plugins/<layer-slug>/<plugin-id>/（layer-slug 为纯英文 kebab-case）
 # 注意：行顺序不承载加载语义（激活由服务可用性驱动），分组只为阅读；
 #      所有可选服务一律判空调用，缺失即降级（§3.2 R4、§6 末）。
 
@@ -12,123 +12,123 @@
 # ── 持久化 ────────────────────────────────────────────────
 - insert:
     - id: dasep-store-sql
-      name: './plugins/persistence/dasep-store-sql'
+      name: './dasep-plugins/persistence/dasep-store-sql'
 
     - id: dasep-store-vector
-      name: './plugins/persistence/dasep-store-vector'
+      name: './dasep-plugins/persistence/dasep-store-vector'
 
 # ── 管控与安全 ─────────────────────────────────────────────
 - insert:
     - id: dasep-vault
-      name: './plugins/control-security/dasep-vault'
+      name: './dasep-plugins/control-security/dasep-vault'
 
     - id: dasep-installation
-      name: './plugins/control-security/dasep-installation'
+      name: './dasep-plugins/control-security/dasep-installation'
 
     - id: dasep-control-plane
-      name: './plugins/control-security/dasep-control-plane'
+      name: './dasep-plugins/control-security/dasep-control-plane'
 
     - id: dasep-remote-client
-      name: './plugins/control-security/dasep-remote-client'
+      name: './dasep-plugins/control-security/dasep-remote-client'
 
     - id: dasep-rbac
-      name: './plugins/control-security/dasep-rbac'
+      name: './dasep-plugins/control-security/dasep-rbac'
 
     - id: dasep-entitlement
-      name: './plugins/control-security/dasep-entitlement'
+      name: './dasep-plugins/control-security/dasep-entitlement'
 
 # ── 底座与本机治理 ─────────────────────────────────────────
 - insert:
     - id: dasep-manager
-      name: './plugins/foundation/dasep-manager'
+      name: './dasep-plugins/foundation/dasep-manager'
 
     - id: dasep-preference
-      name: './plugins/foundation/dasep-preference'
+      name: './dasep-plugins/foundation/dasep-preference'
 
     - id: dasep-janitor
-      name: './plugins/foundation/dasep-janitor'
+      name: './dasep-plugins/foundation/dasep-janitor'
 
 # ── 观测 ──────────────────────────────────────────────────
 - insert:
     - id: dasep-telemetry
-      name: './plugins/observability/dasep-telemetry'
+      name: './dasep-plugins/observability/dasep-telemetry'
 
     - id: dasep-audit
-      name: './plugins/observability/dasep-audit'
+      name: './dasep-plugins/observability/dasep-audit'
 
 # ── 资产与授权 ─────────────────────────────────────────────
 - insert:
     - id: dasep-asset-hub
-      name: './plugins/asset-authorization/dasep-asset-hub'
+      name: './dasep-plugins/asset-authorization/dasep-asset-hub'
 
     - id: dasep-asset-market
-      name: './plugins/asset-authorization/dasep-asset-market'
+      name: './dasep-plugins/asset-authorization/dasep-asset-market'
 
     - id: dasep-skill-registry
-      name: './plugins/asset-authorization/dasep-skill-registry'
+      name: './dasep-plugins/asset-authorization/dasep-skill-registry'
 
     - id: dasep-skill-guard
-      name: './plugins/asset-authorization/dasep-skill-guard'
+      name: './dasep-plugins/asset-authorization/dasep-skill-guard'
 
     - id: dasep-prompt-library
-      name: './plugins/asset-authorization/dasep-prompt-library'
+      name: './dasep-plugins/asset-authorization/dasep-prompt-library'
 
 # ── AI 能力 ────────────────────────────────────────────────
 - insert:
     - id: dasep-model-router
-      name: './plugins/ai-capability/dasep-model-router'
+      name: './dasep-plugins/ai-capability/dasep-model-router'
 
     - id: dasep-doc-pipeline
-      name: './plugins/ai-capability/dasep-doc-pipeline'
+      name: './dasep-plugins/ai-capability/dasep-doc-pipeline'
 
     - id: dasep-knowledge-ingest
-      name: './plugins/ai-capability/dasep-knowledge-ingest'
+      name: './dasep-plugins/ai-capability/dasep-knowledge-ingest'
 
     - id: dasep-rag-bridge
-      name: './plugins/ai-capability/dasep-rag-bridge'
+      name: './dasep-plugins/ai-capability/dasep-rag-bridge'
 
     - id: dasep-guardrail
-      name: './plugins/ai-capability/dasep-guardrail'
+      name: './dasep-plugins/ai-capability/dasep-guardrail'
 
 # ── 执行与协同 ─────────────────────────────────────────────
 - insert:
     - id: dasep-session
-      name: './plugins/execution-collaboration/dasep-session'
+      name: './dasep-plugins/execution-collaboration/dasep-session'
 
     - id: dasep-channel
-      name: './plugins/execution-collaboration/dasep-channel'
+      name: './dasep-plugins/execution-collaboration/dasep-channel'
 
     - id: dasep-approval
-      name: './plugins/execution-collaboration/dasep-approval'
+      name: './dasep-plugins/execution-collaboration/dasep-approval'
 
     - id: dasep-notify
-      name: './plugins/execution-collaboration/dasep-notify'
+      name: './dasep-plugins/execution-collaboration/dasep-notify'
 
     - id: dasep-workflow
-      name: './plugins/execution-collaboration/dasep-workflow'
+      name: './dasep-plugins/execution-collaboration/dasep-workflow'
 
 # ── 连接器 ────────────────────────────────────────────────
 - insert:
     - id: dasep-connector-core
-      name: './plugins/connectors/dasep-connector-core'
+      name: './dasep-plugins/connectors/dasep-connector-core'
 
     - id: dasep-connector-generic
-      name: './plugins/connectors/dasep-connector-generic'
+      name: './dasep-plugins/connectors/dasep-connector-generic'
 
     - id: dasep-connector-suite
-      name: './plugins/connectors/dasep-connector-suite'
+      name: './dasep-plugins/connectors/dasep-connector-suite'
 
     - id: dasep-connector-commerce
-      name: './plugins/connectors/dasep-connector-commerce'
+      name: './dasep-plugins/connectors/dasep-connector-commerce'
 
     - id: dasep-connector-oa
-      name: './plugins/connectors/dasep-connector-oa'
+      name: './dasep-plugins/connectors/dasep-connector-oa'
 
     - id: dasep-connector-mail
-      name: './plugins/connectors/dasep-connector-mail'
+      name: './dasep-plugins/connectors/dasep-connector-mail'
 
     - id: dasep-connector-wiki
-      name: './plugins/connectors/dasep-connector-wiki'
+      name: './dasep-plugins/connectors/dasep-connector-wiki'
 
     - id: dasep-connector-mcp
-      name: './plugins/connectors/dasep-connector-mcp'
+      name: './dasep-plugins/connectors/dasep-connector-mcp'

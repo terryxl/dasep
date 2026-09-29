@@ -2,3 +2,4 @@
 export * from './model-config.dto.ts'
 export * from './telemetry.dto.ts'
 export * from './authorization.dto.ts'
+export * from './login.dto.ts'

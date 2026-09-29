@@ -1,0 +1,28 @@
+# dasep-channel — 多渠道接入
+# 职责分层：L4 执行与协同　目录：dasep-plugins/execution-collaboration/dasep-channel/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 22 行、§4 第 22 项、§6 依赖图
+id: dasep-channel
+name: 多渠道接入
+description: 把"消息从哪来"这一维度收口到一个插件，其余插件不感知渠道差异
+
+config:
+  enabled_channels:
+    type: array
+    default: []
+    description: 启用的渠道适配器 id 列表
+  per_channel_qps:
+    type: number
+    default: 5
+    description: 单渠道 QPS 上限
+  dedupe_window_seconds:
+    type: number
+    default: 300
+    description: 消息去重窗口
+  enable_attachment_landing:
+    type: boolean
+    default: true
+    description: 附件是否落地到解析管线
+  inbound_timeout_ms:
+    type: number
+    default: 10000
+    description: 入站处理超时

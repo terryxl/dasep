@@ -22,7 +22,7 @@ function makeCtx(withDshTimer: boolean): DasepContext & { fire(event: string): v
     const listeners = new Map<string, ((...a: any[]) => any)[]>()
     const effectCleanups: (() => any)[] = []
     const ctx: any = {
-        logger: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+        dasepLogger: { trace() {}, debug() {}, info() {}, warn() {}, error() {}, child: () => ctx.dasepLogger, scope: 'test' },
         on(event: string, handler: (...a: any[]) => any) {
             const arr = listeners.get(event) ?? []
             arr.push(handler)
@@ -146,7 +146,7 @@ for (const withDshTimer of [false, true]) {
         it('everyInterval：任务抛错不中断后续周期，且经 logger 上报', async () => {
             const ctx = makeCtx(withDshTimer)
             const errors: string[] = []
-            ctx.logger.error = (m: string) => { errors.push(m) }
+            ctx.dasepLogger.error = (m: string) => { errors.push(m) }
             let calls = 0
             everyInterval(ctx, 5, () => {
                 calls++
@@ -155,7 +155,7 @@ for (const withDshTimer of [false, true]) {
             await sleep(40)
             ctx.fire('dispose')
             assert.ok(calls >= 2, `抛错后应继续跑，实际 ${calls}`)
-            assert.ok(errors.length >= 1, '异常应经 ctx.logger.error 上报')
+            assert.ok(errors.length >= 1, '异常应经 ctx.dasepLogger?.error 上报')
             assert.match(errors[0], /boom/, '上报内容应含原始错误')
         })
 
@@ -177,7 +177,7 @@ for (const withDshTimer of [false, true]) {
         it('宿主 reportError 自身抛错也不逃逸（不连锁崩进程）', async () => {
             const ctx = makeCtx(withDshTimer)
             const errors: string[] = []
-            ctx.logger.error = (m: string) => { errors.push(m) }
+            ctx.dasepLogger.error = (m: string) => { errors.push(m) }
             ctx.reportError = () => { throw new Error('host-reporter-down') }
             let calls = 0
             everyInterval(ctx, 5, () => {
@@ -234,7 +234,7 @@ for (const withDshTimer of [false, true]) {
         it('everyInterval：异步 reject 不中断后续周期，也不产生未处理拒绝', async () => {
             const ctx = makeCtx(withDshTimer)
             const errors: string[] = []
-            ctx.logger.error = (m: string) => { errors.push(m) }
+            ctx.dasepLogger.error = (m: string) => { errors.push(m) }
             let calls = 0
             everyInterval(ctx, 5, async () => {
                 calls++

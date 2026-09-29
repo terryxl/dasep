@@ -194,6 +194,37 @@ export interface IVectorStore {
 }
 
 /**
+ * 装配期决定的**可用 embedding 源**（本地库启不启用看它）。
+ *
+ * 存储层**不做向量化**（store 只管存向量/检索），embedding 由摄取链（doc-pipeline）
+ * 消费；装配层只拿它判断「本地库有没有意义、要不要 active」。
+ *
+ * | kind | 说明 | 何时可用 |
+ * |---|---|---|
+ * | `external` | 本地外置接口（OpenAI 兼容，用户自配 baseUrl/apiKey/model） | 配了就可用（静态，单机版即靠它） |
+ * | `cloud` | 云端企业 embedding（由登录后模型 registry 提供） | 接入 SaaS 后动态可用；装配期只当「预期可用」 |
+ *
+ * `external` 与 `cloud` 二选一；都不满足 = 无 embedding 源 → 本地库 {@link InactiveVectorStore}
+ * （active:false，写入不生效、检索恒空，显式声明不静默）。
+ */
+export type DasepEmbeddingSource =
+    | {
+          kind: 'external'
+          /** OpenAI 兼容 embedding 服务地址 */
+          baseUrl: string
+          /** 服务鉴权 key（本地外置常为空串） */
+          apiKey?: string
+          /** 模型名，如 `text-embedding-3-small` */
+          model?: string
+          /** 维度，须与库一致 */
+          dimensions?: number
+      }
+    | {
+          /** 云端企业 embedding：模型与维度来自登录后 registry（`ctx.dasepModels`） */
+          kind: 'cloud'
+      }
+
+/**
  * 注入 `ctx.dasepVectors` 的**聚合面**：本地、云端各一个独立对象，外加合并召回。
  *
  * ## 两侧并存，不是二选一
@@ -216,7 +247,13 @@ export interface IVectorStore {
  * 私密检索、只查共享库这类场景直接用单侧，不该走合并。
  */
 export interface IDasepVectors {
-    /** 个人知识库句柄。**始终存在且 active**（单机版也只有它） */
+    /**
+     * 个人知识库句柄。**始终存在**（调用方不必判空），但**不一定 active**：
+     * 是否有可用 embedding 源决定 active——单机未配外置接口、且未接入云端企业 embedding
+     * 时是 {@link InactiveVectorStore}（写入不生效、检索恒空，reason 显式说明「未配置 embedding 源」）。
+     * 有 embedding 源（单机配了外置接口，或接入 SaaS 预期企业 embedding）则真建 active。
+     * 调用方一律看 `local.capabilities.active`，不要假设「本地一定可用」。
+     */
     readonly local: IVectorStore
     /**
      * 商户级云端知识库句柄。**始终存在，但不一定 active**：

@@ -2,11 +2,11 @@
 > 前置依赖：Node.js >=20.x、pnpm，`npm install -g pnpm`
 ## 前置说明
 - `source/deepseek-harness`：DSH上游内核
-- `plugins/`：自定义cordis插件
+- `dasep-plugins/`：自定义cordis插件
 - `scripts/build-plugins.js`：跨平台插件编译脚本
 - `tsconfig.base.json`：项目全局TS基础配置
 - `dasep.patch.yml`：DSH patch配置文件
-- `saas/`：业务后端
+- `dasep-saas/`：业务后端
 > Windows提示：patch配置遇到相对路径异常，请改用**绝对路径**。
 > ⚠️注意：`source/deepseek‑harness`存在lefthook git钩子postinstall报错；安装DSH依赖建议使用 `pnpm install --ignore‑scripts` 跳过钩子脚本。
 

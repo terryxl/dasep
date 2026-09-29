@@ -1,0 +1,24 @@
+# dasep-prompt-library — 提示词包
+# 职责分层：L2 资产与授权　目录：dasep-plugins/asset-authorization/dasep-prompt-library/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 15 行、§4 第 15 项、§6 依赖图
+id: dasep-prompt-library
+name: 提示词包
+description: 提示词资产的内容与渲染中枢：成套、模板化、参数化
+
+config:
+  industry_tags:
+    type: array
+    default: []
+    description: 内置行业标签
+  enable_slash_command:
+    type: boolean
+    default: true
+    description: 是否允许把提示词包注册为斜杠命令
+  max_render_size:
+    type: number
+    default: 20000
+    description: 单次渲染最大字符数
+  strict_var_validation:
+    type: boolean
+    default: true
+    description: 变量缺失时是否直接报错而非静默填空

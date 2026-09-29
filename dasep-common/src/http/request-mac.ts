@@ -42,9 +42,16 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
  *
  * ⚠️ 加进这个列表 = 放弃该路径的防重放。**加之前先问：这个 body 值得哈希吗？**
  * 判断标准是「body 大到哈希开销不可接受」或「body 不承载可篡改的动作 / 安全级别低」。
- * 当前免签：`/vector/`（大批量向量）、`/telemetry/`（遥测上报，低安全级别，链路元数据）。
+ * 当前免签：`/vector/`（大批量向量）、`/telemetry/`（遥测上报，低安全级别，链路元数据）、
+ * `/auth/login`（登录本身——此时还没有 token / MAC 密钥 / 身份，无从签名）、
+ * `/auth/refresh`（刷新——access_token 已过期，refresh_token 是唯一凭据，与 login 同级）。
  */
-export const EXEMPT_API_PARTS: readonly string[] = ['/vector/', '/telemetry/']
+export const EXEMPT_API_PARTS: readonly string[] = [
+    '/vector/',
+    '/telemetry/',
+    '/auth/login',
+    '/auth/refresh',
+]
 
 /** 摘要新鲜度窗口（秒）。云端与客户端的容忍上限。 */
 export const MAC_MAX_SKEW_SEC = 300

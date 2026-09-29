@@ -25,9 +25,9 @@ import {
     type RequestIdentity,
 } from 'dasep-common'
 import { AuthorizationSnapshotStore } from '../dasep-storage/src/authorization/authorization-snapshot-store.ts'
-import { AuthorizationSdk } from '../plugins/control-security/dasep-remote-client/src/authorization-sdk.ts'
-import { refreshAuthorizations, buildRbacService } from '../plugins/control-security/dasep-rbac/src/authorization.ts'
-import { apply as applySkillGuard } from '../plugins/asset-authorization/dasep-skill-guard/src/index.ts'
+import { AuthorizationSdk } from '../dasep-plugins/control-security/dasep-remote-client/src/authorization-sdk.ts'
+import { refreshAuthorizations, buildRbacService } from '../dasep-plugins/control-security/dasep-rbac/src/authorization.ts'
+import { apply as applySkillGuard } from '../dasep-plugins/asset-authorization/dasep-skill-guard/src/index.ts'
 
 const IDENTITY: RequestIdentity = { merchantId: 'm1', departmentId: 'd1', userId: 'u1' }
 

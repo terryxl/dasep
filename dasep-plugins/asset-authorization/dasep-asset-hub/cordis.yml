@@ -1,0 +1,24 @@
+# dasep-asset-hub — 资产中心
+# 职责分层：L2 资产与授权　目录：dasep-plugins/asset-authorization/dasep-asset-hub/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 11 行、§4 第 11 项、§6 依赖图
+id: dasep-asset-hub
+name: 资产中心
+description: 6 类资产的本地生命周期中枢：注册、装卸、启用、版本、依赖、可见性
+
+config:
+  auto_route_knowledge_base:
+    type: boolean
+    default: true
+    description: 未显式绑定时按语义在可见知识库中自动选库
+  enable_private_assets:
+    type: boolean
+    default: true
+    description: 是否允许 visibility=private 的企业私有资产
+  max_assets_per_pack:
+    type: number
+    default: 50
+    description: 单个角色包内资产数量上限
+  enable_export_bundle:
+    type: boolean
+    default: true
+    description: 是否支持本地资产目录导入导出

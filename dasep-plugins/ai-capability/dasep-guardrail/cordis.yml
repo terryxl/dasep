@@ -1,0 +1,36 @@
+# dasep-guardrail — 安全护栏
+# 职责分层：L3 AI 能力　目录：dasep-plugins/ai-capability/dasep-guardrail/
+# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 20 行、§4 第 20 项、§6 依赖图
+id: dasep-guardrail
+name: 安全护栏
+description: 内容与出网的唯一闸门：进出的内容都要过它，所有出网目的地都要过它
+
+config:
+  enable_injection_defense:
+    type: boolean
+    default: true
+    description: 输入侧提示注入防御
+  enable_redact:
+    type: boolean
+    default: true
+    description: 双向敏感信息脱敏
+  redact_patterns:
+    type: array
+    default: []
+    description: 额外脱敏规则（由管控面策略合并）
+  compliance_dict_path:
+    type: string
+    default: ''
+    description: 合规词表路径（相对 config/）
+  enable_egress_whitelist:
+    type: boolean
+    default: true
+    description: 出网目的地白名单
+  egress_whitelist:
+    type: array
+    default: []
+    description: 额外允许的出网目的地（BYO 模式只允许客户 endpoint + 三方模型 API）
+  enable_egress_assertion:
+    type: boolean
+    default: true
+    description: 零存储一键自检与出网审计断言
