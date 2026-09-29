@@ -1,5 +1,6 @@
 import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
+import { createHookRouter } from './hook-router'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-manager'
@@ -21,11 +22,20 @@ export interface ManagerConfig {
 export function apply(ctx: DasepContext, config: ManagerConfig = {}) {
   ctx.logger.info('[dasep-manager] 已加载')
 
+  let disposeHookRouter: (() => void) | undefined
+
   onStart(ctx, () => {
-    // 按 PLUGIN.zh.md §4 第 1 项实现能力；功能清单见本目录 README.md
+    // hook-router：订阅 DSH 内核原生事件 → 翻译 → 扇出 dasep 钩子（PLUGIN §4 第 1 项 ③）。
+    // skill-guard 等订阅方在各自 apply 里 ctx.on('before_invoke_skill'|...) 挂载，扇出天然命中。
+    if (config.enable_hook_router !== false) {
+      const router = createHookRouter(ctx)
+      disposeHookRouter = router.mount()
+    }
   })
 
   onStop(ctx, () => {
-    // 卸载时清理，不得残留副作用（C-6 / R1）
+    // 卸载时注销 hook-router 的 DSH 事件订阅，不得残留副作用（C-6 / R1）
+    disposeHookRouter?.()
+    disposeHookRouter = undefined
   })
 }

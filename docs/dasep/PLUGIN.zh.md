@@ -122,7 +122,7 @@
 |---|---|
 | 谁是真相？ | **本机**。本地库是唯一权威源，不存在第二个点 |
 | 存什么**真实用户元数据**？ | ① **组织架构**：部门、岗位、人员、账号、SSO 映射<br>② **角色与权限策略**<br>③ **资产授权关系**（含临时授权、批量授权）<br>④ **资产目录**：本地资产、提示词包、连接器模板、Agent 角色包<br>⑤ **三类模型配置**：provider / endpoint / 路由（Key 存系统凭据管理器）<br>⑥ **审核策略、降级限流策略、护栏策略、各类开关**<br>⑦ **向量库配置与索引状态**<br>⑧ **操作日志与审计日志**（真实合规记录）<br>⑨ **实例信息、插件与资产清单、遥测明细** |
-| 谁来写？ | `dasep-local-manager`（配置入口）→ `dasep-control-plane`（本地实现，即本地权威源）→ `dasep-store-sql`（域表落地） |
+| 谁来写？ | `dasep-control-plane`（本地实现，即本地权威源）→ `dasep-store-sql`（域表落地） |
 | 会同步到云吗？ | ❌ 单机免费版无订阅、无云端，数据完全不出本机 |
 | 与 SaaS 模式能混用吗？ | ❌ **不能**。A 类数据在两种模式里是**两个独立数据域**，模式切换必须显式导入/导出，禁止隐式共用同一份库（见 1.4.5） |
 
@@ -369,7 +369,7 @@ approvalPolicy:
 |---|---|---|---|
 | **L7** | 持久化层 | 存储引擎与业务表 | 2 |
 | **L6** | 观测层 | 遥测、审计留痕 | 2 |
-| **L1** | 管控与安全层 | 策略来源、身份、授权、凭证、权益、本地管理入口 | 7 |
+| **L1** | 管控与安全层 | 策略来源、身份、授权、凭证、权益 | 6 |
 | **L0** | 底座与本机治理层 | 门面、事件总线、本机偏好、本机运维 | 3 |
 | **L2** | 资产与授权层 | 资产的注册、审核、护栏、市场 | 5 |
 | **L3** | AI 能力层 | 模型路由、文档管线、摄取、检索、护栏 | 5 |
@@ -435,8 +435,7 @@ approvalPolicy:
 | 7 | 提示词与记忆谁注入 | `preference` 提供内容，`session` 决定注入时机 | 关注点分离：数据 vs 时机 |
 | 8 | 授权 vs 额度 | `rbac` 与 `entitlement` **取交集** | 前者是组织授权（免费也必须有），后者是商业权益（单机恒为无限） |
 | 9 | 遥测 vs 审计 | `telemetry` 聚合元数据；`audit` 合规留痕 | 可聚合 vs 不可篡改，保留期与开关不同 |
-| 10 | 本地管理 UI vs 管控面 | `local-manager` 是 UI/配置入口；`control-plane` 是策略来源本体 | 换管控面实现时 UI 不变 |
-| 11 | 实例身份 vs 策略读取 | `installation` 管身份/激活/心跳；`control-plane` 管策略与快照 | 身份是"我是谁"，策略是"我能用啥" |
+| 10 | 实例身份 vs 策略读取 | `installation` 管身份/激活/心跳；`control-plane` 管策略与快照 | 身份是"我是谁"，策略是"我能用啥" |
 | 12 | 市场目录 vs 本地安装 | `asset-market` 管目录与领用；`asset-hub` 管安装与生命周期 | 交易面 vs 使用面 |
 | 13 | 写类操作是否必须审（连接器声明 vs 平台强制） | `skill-guard` 平台级强制 > 连接器声明 `auditAction` > `approval` 策略默认 | 平台强制不可被连接器 / Skill 关闭；连接器只能收紧不能放松 |
 | 14 | 本地模式 org 域数据从哪来 | `dasep-connector-oa` 实现 `OrgSourceProvider` 注册给 `control-plane`（本地实现）消费 | 注册式反向，不构成硬依赖（D-2） |
@@ -670,7 +669,7 @@ interface AssetRef {
 | 项 | 内容 |
 |---|---|
 | **定位** | 客户端的单一入口与胶水层：对外承接内核事件，对内广播 dasep 事件，并把全局覆写配置收口 |
-| **功能清单** | ① `dasepFacade` 门面：全局覆写配置读写、插件状态查询/启停、遥测入口<br>② **事件总线**：承接内核原生事件 → 广播 dasep 事件<br>③ **hook-router**：`before_prompt` / `after_prompt` / `before_invoke_connector` / `on_error` 四类钩子<br>④ **模型配置**：桌面版主动拉取最新三类模型配置，经 `dasep-model-router` 的 `refreshModelConfig` 应用（L0 不直接依赖 L3，见 D-2）——**不再有 `dasep/model-config/updated` 推送事件**<br>⑤ **全局覆写配置**：feature flags、护栏开关、限额、上报开关 |
+| **功能清单** | ① `dasepFacade` 门面：全局覆写配置读写、插件状态查询/启停、遥测入口<br>② **事件总线**：承接内核原生事件 → 广播 dasep 事件<br>③ **hook-router**（**已实现**）：`before_prompt` / `after_prompt` / `before_invoke_skill` / `after_invoke_skill` / `before_invoke_connector` / `after_invoke_connector` / `on_error` 七类钩子。订阅 DSH 内核原生事件（`agent/pre-step`、`turn/end`、`tools/*`、`agent/error`、`agent/request-error`）→ 翻译 → `ctx.emit` 扇出；`tools/*` 按载荷 `kind` 分流 skill/connector（无 kind 默认 skill）<br>④ **模型配置**：桌面版主动拉取最新三类模型配置，经 `dasep-model-router` 的 `refreshModelConfig` 应用（L0 不直接依赖 L3，见 D-2）——**不再有 `dasep/model-config/updated` 推送事件**<br>⑤ **全局覆写配置**：feature flags、护栏开关、限额、上报开关 |
 | **数据所有权** | `app_config`（全局覆写配置：本机类别 B 落 `config/`，经 `IAppConfigStore`；策略类覆写属 A 类缓存，经 `control-plane`） |
 | **对外服务** | `dasepFacade` |
 | **硬依赖** | `dasep-store-sql`（可选）、`dasep-telemetry`（软依赖） |
@@ -709,7 +708,7 @@ interface AssetRef {
 | 项 | 内容 |
 |---|---|
 | **定位** | **策略与元数据的唯一来源**。定义 13 域 SPI，并提供"本地实现"这一默认实现 |
-| **功能清单** | ① **定义 `IControlPlane` SPI**，13 域严格对齐 1.7：<br>　`identity()` `org()` `grants()` `modelKeys()` `subscription()` `assetCatalog()` `market()` `telemetry()` `operationLog()` `auditLog()` `approvalPolicy()` `vectorConfig()` `instances()`<br>② **本地实现**（默认）：完全离线，数据落本机，`dasep-local-manager` 提供配置入口（本地模式下 1.4.2 的真实元数据即由此权威）<br>③ **远程实现**：`dasep-remote-client` 接入官方 SaaS 或客户自研平台<br>④ **策略缓存**：拉取后缓存，**离线用最后快照并标 `stale`**（铁律 DB-2 / DB-4）<br>⑤ **一致性**：策略版本号 + ETag，避免每次会话全量拉<br>⑥ **模式切换**：`local ⇄ remote` 只换实现，**不改任何业务插件**（铁律 L-8）<br>⑦ **权威源声明**：每域携带 `authority: 'local' \| 'cloud' \| 'customer'`，业务插件据此决定读写方向<br>⑧ **离线预算**：下发 `offlineGraceHours` 与各域缓存有效期 |
+| **功能清单** | ① **定义 `IControlPlane` SPI**，13 域严格对齐 1.7：<br>　`identity()` `org()` `grants()` `modelKeys()` `subscription()` `assetCatalog()` `market()` `telemetry()` `operationLog()` `auditLog()` `approvalPolicy()` `vectorConfig()` `instances()`<br>② **本地实现**（默认）：完全离线，数据落本机，配置入口由桌面宿主 / DSH 自带管理页承担（本地模式下 1.4.2 的真实元数据即由此权威）<br>③ **远程实现**：`dasep-remote-client` 接入官方 SaaS 或客户自研平台<br>④ **策略缓存**：拉取后缓存，**离线用最后快照并标 `stale`**（铁律 DB-2 / DB-4）<br>⑤ **一致性**：策略版本号 + ETag，避免每次会话全量拉<br>⑥ **模式切换**：`local ⇄ remote` 只换实现，**不改任何业务插件**（铁律 L-8）<br>⑦ **权威源声明**：每域携带 `authority: 'local' \| 'cloud' \| 'customer'`，业务插件据此决定读写方向<br>⑧ **离线预算**：下发 `offlineGraceHours` 与各域缓存有效期 |
 | **数据所有权** | `control_plane_cache`（类别 A；本地模式下升级为权威） |
 | **对外服务** | 13 域方法 + `authorityOf(domain)` + `isStale(domain)` + `onPolicyUpdate(cb)` |
 | **硬依赖** | `dasep-store-sql`（本地实现）、`dasep-remote-client`（远程实现，二者互斥） |
@@ -731,23 +730,20 @@ interface AssetRef {
 
 | 项 | 内容 |
 |---|---|
-| **定位** | `control-plane` 的一种**远程实现**。它是"连管控面的管道"，不是管控面本体，也不是 `local-manager` 的二选一 |
+| **定位** | `control-plane` 的一种**远程实现**。它是"连管控面的管道"，不是管控面本体 |
 | **功能清单** | ① 长连接（WebSocket / HTTP 轮询）+ 断线指数退避<br>② **实例凭证托管**：`instanceId`/`secret` 交 `dasep-vault` 加密落盘，云端不存明文<br>③ **接收远程指令**：策略更新、资产安装、插件启停、模型配置变更 → **发 `dasep/remote/command` 事件**，由 `dasepFacade` 消费并执行<br>④ **上报**：实例/插件状态、遥测汇总、操作与审计日志（受租户开关控制）、Token 计量、版本号<br>⑤ **令牌刷新**：访问 + 刷新令牌轮换<br>⑥ **上线广播**：发 `dasep/remote/online`，让早挂载插件补跑初始化（消除挂载顺序依赖）<br>⑦ **冲突策略**：云端 vs 本地修改的覆盖规则（A 类数据本地不得留无主增量，DB-1）<br>⑧ **安全**：传输加密、指令签名校验、重放防护 |
 | **数据所有权** | 无独立业务表（凭证入 `vault_secret`） |
 | **对外服务** | `dasepRemote`、宿主 HTTP 客户端服务 |
 | **硬依赖** | `dasep-vault`、`dasep-installation`（**不依赖 `dasep-manager`**，指令经事件下发，见 2.2 D-2） |
 | **边界（不做）** | ❌ **不中转任何数据面流量**（L-1）❌ 不存原始文档 ❌ 不做策略语义（只搬运，语义归 `control-plane`）❌ 不做支付结算 ❌ 不做配额判定 |
 
-#### 7. `dasep-local-manager` — 本地管理后台
+#### 7. `dasep-local-manager` — ~~本地管理后台~~（已移除）
 
-| 项 | 内容 |
-|---|---|
-| **定位** | 本地模式下的**配置入口与管理 UI**。管"怎么配"，不管"配置是什么"（那是 `control-plane`）、不管"存在哪"（那是 `store-sql`） |
-| **功能清单** | ① 本地 Web 管理后台 HTTP API（**仅绑回环地址**）<br>② **本地管控面的配置入口**：组织、授权、三类模型配置、审核策略、降级策略、向量库配置<br>③ 动态通用连接器实例 CRUD 界面后端<br>④ 本地资产/模板管理：Skill 导入审核、提示词包、连接器模板安装<br>⑤ 插件状态与系统配置管理 API<br>⑥ 遥测 / 审计查询与导出 API<br>⑦ 一键缓存重建、本机诊断与用量看板入口 |
-| **数据所有权** | 无（全部经 `dasep-store-sql` / `dasep-store-vector`） |
-| **对外服务** | 本地 HTTP API（REST）、`dasepLocalManager`（内部） |
-| **硬依赖** | `dasep-control-plane`、`dasep-store-sql` |
-| **边界（不做）** | ❌ 不含 DB 实现 ❌ 不含向量实现 ❌ 不含策略语义 ❌ 单机模式不向 SaaS 上报 ❌ 不对外暴露端口 |
+> **2026-09 移除**：单机"本地兜底"职责不成立——单机必需的能力（模型自配、向量本地
+> sqlite/Qdrant、插件自由装）全由 DSH 自带与 `dasep-storage` 覆盖；文档原清单里的
+> 组织/授权/审核/遥测查询/资产管理恰是单机不要的。单机静默由「三个 SDK 不装配 +
+> skill-guard 单机放行」保证，不需要管理后台插件。开源项目如需 SaaS 类云端平台可自行开发。
+> 保留本条编号为占位，避免 §4 后续编号漂移。
 
 #### 8. `dasep-rbac` — 授权判定 ★
 
@@ -1133,7 +1129,6 @@ interface AssetRef {
 | 插件 | 纯本地单机 | 官方 SaaS | 客户自研管控面 | 备注 |
 |---|---|---|---|---|
 | `dasep-control-plane` | ✅ 内置本地实现（**权威**） | ✅ 远程实现（**缓存**） | ✅ 客户实现（**缓存**） | 三种模式共用同一 SPI |
-| `dasep-local-manager` | ✅ 开 | ⭕ 可选（只读调试） | ⭕ 可选 | 本地管理 UI，不是控制面本体 |
 | `dasep-remote-client` | ❌ 关 | ✅ 开 | ✅ 开 | 客户自研平台同样用它 |
 | `dasep-store-sql` | ✅ **权威数据层** | ✅ **纯缓存层** | ✅ 纯缓存层 | 同一引擎，不同语义（1.4） |
 | `dasep-store-vector` | ✅ mode=local | ⭕ mode=platform / **byo** | ⭕ mode=byo | 三态 |
@@ -1166,7 +1161,6 @@ interface AssetRef {
   dasep-remote-client    ← dasep-vault, dasep-installation（指令经 dasep/remote/command 事件下发给 manager）
   dasep-rbac             ← dasep-control-plane, dasep-store-sql
   dasep-entitlement      ← dasep-control-plane
-  dasep-local-manager    ← dasep-control-plane, dasep-store-sql
 
 [L0 底座]
   dasep-manager          ← dasep-store-sql（可选）, dasep-telemetry（软依赖）
@@ -1348,7 +1342,7 @@ DASEP/
 
 | 期 | 目标 | 涉及插件 | 结束时可验证 |
 |---|---|---|---|
-| **P0 · 本地可用底座** | 断网状态下系统能跑、能管、能授权 | `store-sql` `store-vector` `control-plane`（本地实现）`installation` `vault` `rbac` `local-manager` `manager` `preference` `janitor` | A-2 A-3 A-4 A-11 |
+| **P0 · 本地可用底座** | 断网状态下系统能跑、能管、能授权 | `store-sql` `store-vector` `control-plane`（本地实现）`installation` `vault` `rbac` `manager` `preference` `janitor` | A-2 A-3 A-4 A-11 |
 | **P1 · 知识与检索** | 文档能进、能查、能降级 | `doc-pipeline` `knowledge-ingest` `rag-bridge` `model-router` `guardrail` | A-3 A-7 A-8 |
 | **P2 · 资产与授权** | 能装但用不了，安装即受控 | `skill-registry` `skill-guard` `prompt-library` `asset-hub` | A-4 A-10 A-12 |
 | **P3 · 连接器生态** | 业务系统真正能被模型调用 | `dasep-connector-core` `dasep-connector-generic` `dasep-connector-suite` `dasep-connector-oa` | A-6 A-9 |

@@ -333,9 +333,10 @@ describe('6. dasep-skill-guard 使用前拦截（授权放行 / 未授权拦 / �
         assert.throws(() => g.fireConnector({ name: 'crm' }), /授权清单未拉取/)
     })
 
-    it('rbac 服务缺失：fail-closed 拦截', () => {
+    it('rbac 未装配（单机本地档）：放行', () => {
         const g = guardCtx(undefined)
-        assert.throws(() => g.fireSkill({ name: 'web-search' }), /授权判定服务未就绪/)
+        assert.doesNotThrow(() => g.fireSkill({ name: 'web-search' }), '单机无授权体系，本地自配可直接用')
+        assert.doesNotThrow(() => g.fireConnector({ name: 'crm' }))
     })
 
     it('拿不到名字：fail-closed 拦截', () => {

@@ -27,8 +27,10 @@
 `ctx.dasepRbac.canUse(kind, name)` **不过则抛错拦截**（fail-closed）：
 
 - **授权放行**：命中授权清单（含 agent-pack includes 展开）→ 不抛；
-- **未授权 / 清单未就绪 / rbac 未装配 / 拿不到名字** → 一律抛错拦截——判定不得只以
-  在线拉取为依据，拿不到清单宁可拒绝（DB-4 显式降级，不静默放行）。
+- **单机放行**：`ctx.dasepRbac` **未装配**（无授权体系，本地档）→ **直接放行**——单机无
+  部门/租户/用户、无资源授权，装了 skill 应直接用（只受 allow_tools 约束）；
+- **SaaS fail-closed**：未授权 / 清单未就绪（`ready()` false）/ 拿不到名字 → 抛错拦截——
+  判定不得只以在线拉取为依据，拿不到清单宁可拒绝（DB-4 显式降级，不静默放行）。
 - 判定归 `dasep-rbac`（`ctx.dasepRbac`），本插件**只做执行点**，不做授权决策。
 - 文件：`src/index.ts`（`apply` 订阅两个钩子）。
 

@@ -4,7 +4,7 @@
  * 由 `dasep-remote-client` 创建**全局单例**并注入 cordis 上下文（`ctx.dasepHttp`）；
  * 其它业务插件通过 `DasepHttpClient.getGlobal()` 或 `ctx.dasepHttp` 取用。
  *
- * 本地单机模式（只加载 `dasep-local-manager`）下没人创建它，
+ * 本地单机模式（无 `dasep-remote-client` / 未登录）下没人创建它，
  * `getGlobal()` 返回 `undefined`，调用方据此走「跳过」分支。
  *
  * ## 租户标识在这一层统一附加

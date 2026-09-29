@@ -36,10 +36,14 @@ export interface SkillGuardConfig {
  * 就绪——发射端接上即生效）。载荷 `{ type, ts, sessionId?, name?... }`，`name` 取
  * skill / 连接器名（兼容 `skill` / `connector` 键）。
  *
- * ## 拦截语义：fail-closed
+ * ## 拦截语义：SaaS fail-closed，单机放行
  *
- * 未授权 → 抛错（中止调用）并记日志。**rbac 未就绪（未拉取到清单）也按未授权拦**——
- * 判定不得只以在线拉取为依据，拿不到清单宁可拒绝（DB-4 显式降级，不静默放行）。
+ *  - **单机（未装配授权体系）**：`ctx.dasepRbac` 为 undefined → **直接放行**。单机是
+ *    本地档，没有部门/租户/用户、无资源授权，装了 skill 应直接用（只受 allow_tools
+ *    约束），这是 rbac "本地档"的语义。
+ *  - **SaaS（已装配授权体系）**：未授权 → 抛错（中止调用）。rbac 存在但清单**未拉取**
+ *    （`ready()` false）也按未授权拦——判定不得只以在线拉取为依据，拿不到清单宁可拒绝
+ *    （DB-4 显式降级，不静默放行）。
  */
 
 const SKILL_HOOK = 'before_invoke_skill'
@@ -61,9 +65,8 @@ export function apply(ctx: DasepContext, config: SkillGuardConfig = {}) {
       throw new Error('[dasep-skill-guard] 无法识别被调用的 skill 名，已拦截（fail-closed）')
     }
     const rbac = ctx.dasepRbac
-    if (!rbac) {
-      throw new Error(`[dasep-skill-guard] 授权判定服务未就绪，已拦截 skill：${name}（fail-closed）`)
-    }
+    if (!rbac) return // 单机本地档：未装配授权体系 → 放行（本地自配可用）
+
     if (!rbac.ready()) {
       throw new Error(`[dasep-skill-guard] 授权清单未拉取，已拦截 skill：${name}（fail-closed，云端离线）`)
     }
@@ -78,9 +81,8 @@ export function apply(ctx: DasepContext, config: SkillGuardConfig = {}) {
       throw new Error('[dasep-skill-guard] 无法识别被调用的连接器名，已拦截（fail-closed）')
     }
     const rbac = ctx.dasepRbac
-    if (!rbac) {
-      throw new Error(`[dasep-skill-guard] 授权判定服务未就绪，已拦截连接器：${name}（fail-closed）`)
-    }
+    if (!rbac) return // 单机本地档：未装配授权体系 → 放行（本地自配可用）
+
     if (!rbac.ready()) {
       throw new Error(`[dasep-skill-guard] 授权清单未拉取，已拦截连接器：${name}（fail-closed，云端离线）`)
     }

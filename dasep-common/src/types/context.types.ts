@@ -69,6 +69,18 @@ export interface DasepContext {
      */
     on(event: string, handler: (...args: any[]) => any): () => void
     /**
+     * 发射 cordis 事件——hook-router 用它把翻译后的 dasep 钩子扇出给订阅方。
+     *
+     * 与 {@link DasepContext.on} 共用同一 emitter：插件在各自 apply 里 `ctx.on('before_invoke_skill', fn)`
+     * 注册，`dasep-manager` 的 hook-router 在订阅 DSH 内核原生事件后翻译并经此 `emit` 扇出，
+     * 订阅方天然命中。cordis 运行时本就有此能力，这里仅把类型暴露给 hook-router；
+     * DSH 上游源码不需要任何改动。
+     *
+     * 未挂 DSH 事件源（单测 / 库模式）时 emit 为空操作即可；真实运行是同一个 cordis 上下文对象，
+     * 调用面与 {@link DasepContext.on} 恒在同一个 emitter 上。
+     */
+    emit(event: string, ...args: any[]): void
+    /**
      * 注入的日志器（LOG.zh.md §3）。
      *
      * 由宿主创建、**scope 已固定为本插件的 pluginId**（如 `dasep-audit`），
@@ -83,7 +95,7 @@ export interface DasepContext {
     /**
      * SaaS 控制面 HTTP 客户端（全局单例）。
      * 只有 `dasep-remote-client` 挂载并连通后才存在；
-     * 本地单机模式（只加载 `dasep-local-manager`，不加载 saas 插件）下为 undefined。
+     * 本地单机模式（无 `dasep-remote-client`，不加载 saas 插件）下为 undefined。
      */
     dasepHttp?: DasepHttpClient
     /**

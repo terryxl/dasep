@@ -125,3 +125,6 @@
 
 - [ ] 根 `pnpm build` 被 DSH 环境阻塞（`git rev-parse HEAD` 失败，`client-build-environment.ts:54`）；`build:common` / `build:storage` / `test` / `build:dasep`（37 插件）均正常
 - [ ] 仓库根 `test-log.mjs` 之类的临时脚本已随 `dist/paths.js` 迁移失效，清理
+- [x] **`dasep-local-manager` 已删除**（2026-09）：单机"本地兜底"职责不成立，功能全由 DSH 自带 + `dasep-storage` 覆盖；单机静默靠「三个 SDK 不装配 + skill-guard 单机放行」保证。已同步：删插件目录、`dasep.patch.yml`、`plugins/README.md`（编号顺延）、`PLUGIN.zh.md`（§4 第 7 项改"已移除"占位避免编号漂移）、common/control-plane/remote-client 相关注释与描述
+- [x] **`dasep-skill-guard` 单机放行**：`ctx.dasepRbac` 未装配（单机本地档）→ 放行；SaaS 已装配 → fail-closed 拦截（清单未就绪/未授权仍拦）。见 `plugins/asset-authorization/dasep-skill-guard/src/index.ts`
+- [x] **`dasep-manager` hook-router 发射端已实现**（`plugins/foundation/dasep-manager/src/hook-router.ts`）：订阅 DSH 原生事件 → `translateNative` 翻译 → `ctx.emit` 扇出 7 钩子；`tools/*` 按 `kind` 分流 skill/connector。给 `DasepContext` 补了 `emit` 类型（与 `on` 同一 emitter）。skill-guard 的拦截至此可从"注册即就绪"变为**真触发**（需真实 DSH 事件源）。测试 `tests/hook-router.test.ts` 12/12

@@ -2,7 +2,7 @@
   "name": "@dasep-plugins/dasep-remote-client",
   "version": "1.0.0",
   "private": true,
-  "description": "远端管控面客户端 — control-plane 的一种远程实现。它是\"连管控面的管道\"，不是管控面本体，也不是 local-manager 的二选一",
+  "description": "远端管控面客户端 — control-plane 的一种远程实现。它是\"连管控面的管道\"，不是管控面本体",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

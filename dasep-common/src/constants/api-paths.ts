@@ -5,8 +5,8 @@
  * 接入前必须与云端实际路由核对）。
  *
  * 放这里而不是各插件自带，因为端点是**跨插件的协议事实**：
- * `dasep-local-manager` 拉模型配置、`dasep-remote-client` 建长连/轮询、
- * `dasep-installation` 报安装状态，各自发各自的请求但说的是同一个云端 API。
+ * `dasep-remote-client` 建长连/轮询、`dasep-installation` 报安装状态，各自发各自的
+ * 请求但说的是同一个云端 API。
  * 路径散落在各插件里，改一次版本号要翻 N 个文件，且极易漏改。
  *
  * **传输不归这里管**：发请求用 `DasepHttpClient.get()`（`../http/dasep-client.ts`），

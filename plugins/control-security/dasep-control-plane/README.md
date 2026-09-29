@@ -13,7 +13,7 @@
 
 - 定义 IControlPlane SPI，13 域严格对齐 1.7：
 - identity() org() grants() modelKeys() subscription() assetCatalog() market() telemetry() operationLog() auditLog() approvalPolicy() vectorConfig() instances()
-- 本地实现（默认）：完全离线，数据落本机，dasep-local-manager 提供配置入口（本地模式下 1.4.2 的真实元数据即由此权威）
+- 本地实现（默认）：完全离线，数据落本机，配置入口由桌面宿主 / DSH 自带管理页承担（本地模式下 1.4.2 的真实元数据即由此权威）
 - 远程实现：dasep-remote-client 接入官方 SaaS 或客户自研平台
 - 策略缓存：拉取后缓存，离线用最后快照并标 stale（铁律 DB-2 / DB-4）
 - 一致性：策略版本号 + ETag，避免每次会话全量拉
