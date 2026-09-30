@@ -8,14 +8,14 @@
  *  - **关键词召回**：本地 BM25 索引（`ctx.dasepKnowledgeIndex`，仅 personal 侧；云端关键词
  *    交给云端）。本地向量库无 keywordRecall，靠它补关键词段。
  *  - **融合**：RRF（Reciprocal Rank Fusion）——对语义/关键词两路按 rank 计分相加，同源去重。
- *  - **可选 rerank**：registry 有 rerank 模型时精排；rerank 协议未接 → **显式跳过**并记日志
- *    （不静默假装做了）。
+ *  - **可选 rerank**：解析 rerank 源（本机 `rerank.external` 优先 → registry 企业 rerank），
+ *    有则按 relevance score 重排；无源合法降级、调用失败回落融合结果并记日志（不静默）。
  *
  * 任一环节不可用（无 embedding 源 / 无向量面 / 无 BM25 索引）→ 显式降级该段，不静默、不抛错。
  */
 
 import type { DasepContext, DasepRag, DasepRagHit, DasepRagQuery } from 'dasep-common'
-import { resolveEmbeddingClient } from 'dasep-common'
+import { resolveEmbeddingClient, resolveRerankClient } from 'dasep-common'
 
 /** RRF 常数（经典 60）。 */
 const RRF_K = 60
@@ -101,12 +101,25 @@ function fuse(semantic: DasepRagHit[], keyword: DasepRagHit[], topK: number): Da
 }
 
 /**
- * 可选 rerank。registry 有 rerank 模型时本应精排；但 rerank 协议（cohere 等）非 OpenAI 标准、
- * 云端供应商实现待接，此处**显式跳过**并记日志——不静默假装做了精排。
+ * 可选 rerank。解析可用 rerank 客户端（本机 `rerank.external` 优先 → registry 企业 rerank）：
+ * 有则按 relevance score 重排（覆盖 RRF 分数）；无 → 合法缺省直接返回；调用失败 → 回落融合
+ * 结果并记 warn（精排失败不该让整次检索崩）。
  */
-async function maybeRerank(ctx: DasepContext, _query: string, hits: DasepRagHit[]): Promise<DasepRagHit[]> {
-    const rerankModel = ctx.dasepModels?.defaultFor('rerank')
-    if (!rerankModel) return hits // 无 rerank 模型：合法缺省，直接返回
-    ctx.dasepLogger?.info('registry 有 rerank 模型，但 rerank 协议未接，显式跳过精排')
-    return hits
+async function maybeRerank(ctx: DasepContext, query: string, hits: DasepRagHit[]): Promise<DasepRagHit[]> {
+    const rerank = await resolveRerankClient(ctx)
+    if (!rerank) return hits // 无 rerank 源：合法缺省（不配 rerank 即降级，不静默假装做了）
+    if (hits.length < 2) return hits // 单条无需精排
+    try {
+        const scores = await rerank.rerank(
+            query,
+            hits.map((h) => h.text),
+            hits.length,
+        )
+        return hits
+            .map((h, i) => ({ ...h, score: scores[i] ?? 0 }))
+            .sort((a, b) => b.score - a.score)
+    } catch (err) {
+        ctx.dasepLogger?.warn(`rerank 失败，回落融合结果：${(err as Error)?.message ?? String(err)}`)
+        return hits
+    }
 }

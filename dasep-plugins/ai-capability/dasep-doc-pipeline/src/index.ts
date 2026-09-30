@@ -34,13 +34,18 @@ export interface DocPipelineConfig {
 export function apply(ctx: DasepContext, config: DocPipelineConfig = {}) {
     ctx.dasepLogger?.info('已加载')
 
+    let cleanup: (() => void) | undefined
+
     onStart(ctx, async () => {
         const cfg = (await loadConfig(ctx)) ?? (config as unknown as DocPipelineAppConfig)
-        startScanning(ctx, cfg)
+        cleanup = startScanning(ctx, cfg)
+        ctx.dasepLogger?.info('doc-pipeline 扫描调度已启动')
     })
 
     onStop(ctx, () => {
-        // 定时器由 everyInterval / context 自动清理，无需手动（C-6 / R1）
+        // 关闭 watch / 清 cron setTimeout 链；everyInterval 由 context 自动清理（C-6 / R1）
+        cleanup?.()
+        cleanup = undefined
     })
 }
 

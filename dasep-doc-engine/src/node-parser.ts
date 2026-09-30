@@ -20,6 +20,8 @@ import { parseDocx } from './parsers/docx.ts'
 import { parseXlsx } from './parsers/xlsx.ts'
 import { parsePdf } from './parsers/pdf.ts'
 import { parseImage } from './parsers/image.ts'
+import { parsePptx } from './parsers/pptx.ts'
+import { parseOdt } from './parsers/odt.ts'
 
 export class NodeDocumentParser implements IDocumentParser {
     readonly kind = 'node' as const
@@ -48,6 +50,10 @@ export class NodeDocumentParser implements IDocumentParser {
                 return { type, title, markdown: await parseDocx(filePath), meta }
             case 'xlsx':
                 return { type, title, markdown: await parseXlsx(filePath), meta }
+            case 'pptx':
+                return { type, title, markdown: await parsePptx(filePath), meta }
+            case 'odt':
+                return { type, title, markdown: await parseOdt(filePath), meta }
             case 'pdf':
                 return { type, title, markdown: await parsePdf(filePath), meta }
             case 'image':

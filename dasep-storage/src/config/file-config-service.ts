@@ -133,6 +133,13 @@ const GLOBAL_TEMPLATE: Record<string, ConfigValue> = {
     embedding: {
         external: null,
     },
+    // rerank 源（RAG 精排）。`external` 为**本机优先**的外置 OpenAI 兼容 rerank 接口
+    // （baseUrl/apiKey/model，走 POST {baseUrl}/rerank）；null = 不配 rerank 即召回降级
+    // （resolveRerankClient：external 非空→external，否则 registry 企业 rerank，再否则→无，
+    //   rag-bridge 合法跳过精排，不静默）。
+    rerank: {
+        external: null,
+    },
 }
 
 export class FileConfigService implements IConfigService {

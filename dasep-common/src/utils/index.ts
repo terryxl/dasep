@@ -1,3 +1,4 @@
 /** 工具导出 */
 export * from './lifecycle.ts'
 export * from './timer.ts'
+export * from './cron.ts'

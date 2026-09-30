@@ -23,7 +23,8 @@
         "mammoth": "^1.8.0",
         "exceljs": "^4.4.0",
         "pdfjs-dist": "^4.10.0",
-        "tesseract.js": "^5.1.0"
+        "tesseract.js": "^5.1.0",
+        "jszip": "^3.10.1"
     },
     "devDependencies": {
         "typescript": "^5.6.0",

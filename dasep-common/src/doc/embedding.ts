@@ -21,11 +21,15 @@ export interface EmbeddingClient {
 
 /** OpenAI 兼容 embedding HTTP 客户端。 */
 export class HttpEmbeddingClient implements EmbeddingClient {
-    constructor(
-        private readonly baseUrl: string,
-        private readonly apiKey?: string,
-        private readonly model?: string,
-    ) {}
+    private readonly baseUrl: string
+    private readonly apiKey?: string
+    private readonly model?: string
+
+    constructor(baseUrl: string, apiKey?: string, model?: string) {
+        this.baseUrl = baseUrl
+        this.apiKey = apiKey
+        this.model = model
+    }
 
     async embed(texts: readonly string[]): Promise<Float32Array[]> {
         if (texts.length === 0) return []

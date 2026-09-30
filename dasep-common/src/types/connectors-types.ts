@@ -18,13 +18,20 @@ export interface IExternalAdapter {
   
   /** 适配器错误封装，连接器统一抛出异常 */
   export class ConnectorError extends Error {
+    public readonly vendor: string
+    public readonly action: string
+    public readonly code: string
+
     constructor(
-      public readonly vendor: string,
-      public readonly action: string,
-      public readonly code: string,
+      vendor: string,
+      action: string,
+      code: string,
       message: string
     ) {
       super(message)
+      this.vendor = vendor
+      this.action = action
+      this.code = code
       this.name = "ConnectorError"
     }
   }
