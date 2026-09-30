@@ -175,7 +175,7 @@ test('detectEmbeddingSource：都无 → undefined（本地库不启用）', asy
 
 test('initSession：单机（无 modelSdk、无 rbac）→ 全部 skip，无 errors', async () => {
     const r = await initSession(makeCtx())
-    assert.deepEqual(r.steps, ['model-config:skip', 'authorization:skip', 'telemetry'])
+    assert.deepEqual(r.steps, ['model-config:skip', 'authorization:skip', 'permission:skip', 'telemetry'])
     assert.equal(r.modelRefreshed, false)
     assert.equal(r.authorization, undefined)
     assert.deepEqual(r.errors, [])
@@ -192,7 +192,7 @@ test('initSession：云端（modelSdk + rbac）→ 拉模型、刷授权', async
         refresh: async () => ({ source: 'cloud' as const, degraded: false, count: 3 }),
     }
     const r = await initSession(makeCtx({ dasepModelSdk: sdk, dasepRbac: rbac }))
-    assert.deepEqual(r.steps, ['model-config', 'authorization', 'telemetry'])
+    assert.deepEqual(r.steps, ['model-config', 'authorization', 'permission:skip', 'telemetry'])
     assert.equal(r.modelRefreshed, true)
     assert.equal(r.authorization!.source, 'cloud')
     assert.deepEqual(r.errors, [])
@@ -225,6 +225,6 @@ test('initSession：rbac.refresh 抛错 → 记入 errors', async () => {
 test('initSession：仅 modelSdk（无 rbac）→ 模型刷新、授权 skip', async () => {
     const sdk = { getTenantDek: async () => Buffer.alloc(32, 1), getModelsConfig: async () => ({ tenantId: 't1', models: [] }) }
     const r = await initSession(makeCtx({ dasepModelSdk: sdk }))
-    assert.deepEqual(r.steps, ['model-config', 'authorization:skip', 'telemetry'])
+    assert.deepEqual(r.steps, ['model-config', 'authorization:skip', 'permission:skip', 'telemetry'])
     assert.equal(r.modelRefreshed, true)
 })

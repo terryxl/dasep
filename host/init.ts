@@ -1,5 +1,6 @@
 import type { DasepContext, AuthorizationRefreshResult } from 'dasep-common'
 import { refreshModelConfig } from '../dasep-plugins/ai-capability/dasep-model-router/src/install.ts'
+import { refreshPermissions, type PermissionRefreshResult } from './permissions.ts'
 
 /**
  * host —— 初始化桥（登录 / 桌面版打开后的编排）。
@@ -22,6 +23,8 @@ export interface InitSessionResult {
     modelRefreshed: boolean
     /** 授权刷新结果（rbac 执行时存在；单机无 rbac 时 undefined）。 */
     authorization?: AuthorizationRefreshResult
+    /** 权限拉取结果（有权限 SDK 时存在；单机无 remote-client 时 undefined）。 */
+    permission?: PermissionRefreshResult
     /** 失败步骤清单：{ step, error }；非空即代表初始化未完全成功。 */
     errors: { step: string; error: unknown }[]
 }
@@ -35,7 +38,9 @@ export interface InitSessionResult {
  *     自配，标记 `skip`。
  *  2. **授权清单**：`ctx.dasepRbac.refresh()`——有 rbac（云端授权体系）刷授权清单到内存 +
  *     快照兜底；单机无 rbac 标记 `skip`。
- *  3. **遥测**：无主动动作（采集在会话期由 dasep-telemetry 消费，上报经 ctx.dasepTelemetrySdk），
+ *  3. **权限清单**：`refreshPermissions`——有 `ctx.dasepPermissionSdk` 拉当前用户全部
+ *     系统级权限（维护私人/企业知识库等）写内存；单机无 SDK 标记 `skip`。
+ *  4. **遥测**：无主动动作（采集在会话期由 dasep-telemetry 消费，上报经 ctx.dasepTelemetrySdk），
  *     标记 `telemetry` 以记录初始化已走到这一步。
  */
 export async function initSession(ctx: DasepContext): Promise<InitSessionResult> {
@@ -72,7 +77,22 @@ export async function initSession(ctx: DasepContext): Promise<InitSessionResult>
         ctx.dasepLogger?.info('无授权清单（单机，无 rbac）')
     }
 
-    // 3) 遥测就绪标记（采集 / 上报在会话期进行）
+    // 3) 权限清单（云端主动拉取写内存；单机无 SDK 跳过）
+    if (ctx.dasepPermissionSdk) {
+        result.steps.push('permission')
+        try {
+            result.permission = await refreshPermissions(ctx)
+            ctx.dasepLogger?.info('权限清单已拉取')
+        } catch (error) {
+            result.errors.push({ step: 'permission', error })
+            ctx.dasepLogger?.warn(`[init] 权限清单拉取失败：${(error as Error)?.message ?? String(error)}`)
+        }
+    } else {
+        result.steps.push('permission:skip') // 单机：无权限管控
+        ctx.dasepLogger?.info('无权限清单（单机，无权限管控）')
+    }
+
+    // 4) 遥测就绪标记（采集 / 上报在会话期进行）
     result.steps.push('telemetry')
     ctx.dasepLogger?.info('初始化编排完成（遥测就绪）')
 

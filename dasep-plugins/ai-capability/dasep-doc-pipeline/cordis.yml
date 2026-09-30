@@ -1,32 +1,65 @@
-# dasep-doc-pipeline — 解析 / OCR / 切片 / Embedding
+# dasep-doc-pipeline — 文档摄取链（扫描 → 解析 → 切片 → 交接入库）
 # 职责分层：L3 AI 能力　目录：dasep-plugins/ai-capability/dasep-doc-pipeline/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 17 行、§4 第 17 项、§6 依赖图
+# 架构依据：docs/dasep/PLUGIN.zh.md、docs/dasep/RAG-INGEST.zh.md §7/§8
 id: dasep-doc-pipeline
-name: 解析 / OCR / 切片 / Embedding
-description: 纯产出层：把任意文档变成"切片 + 向量 + 全文索引 + 溯源元数据"四件套，不关心存哪
+name: 文档摄取链
+description: 目录扫描（白名单）→ 解析 → 结构感知切片 → 交 knowledge-ingest 入库；两套目录各自独立配置
 
 config:
-  chunk_size:
-    type: number
-    default: 800
-    description: 切片目标长度（token 级）
-  chunk_overlap:
-    type: number
-    default: 120
-    description: 切片重叠长度
-  enable_ocr:
-    type: boolean
-    default: true
-    description: 是否启用本地 OCR
-  enable_bm25_index:
-    type: boolean
-    default: true
-    description: 是否与向量同源产出全文 / BM25 索引
-  temp_retention_hours:
-    type: number
-    default: 6
-    description: 解析中间产物保留时长
-  enable_extract_tool:
-    type: boolean
-    default: true
-    description: 是否把提取类子能力暴露为 Agent 工具
+  parser:
+    type: object
+    default: {}
+    description: 解析引擎配置
+    properties:
+      kind:
+        type: string
+        default: node
+        enum: [node, python]
+        description: 解析引擎（node 默认；python 可选增强，后接）
+  chunker:
+    type: object
+    default: {}
+    description: 切片参数
+    properties:
+      chunkTokens:
+        type: number
+        default: 900
+        description: 目标切片大小（token 近似）
+      overlapRatio:
+        type: number
+        default: 0.12
+        description: 相邻切片重叠比例
+  personal:
+    type: object
+    default: {}
+    description: 员工私人知识库目录（本地向量库）——无权限判定，配了定时即扫
+    properties:
+      dir:
+        type: string
+        nullable: true
+        description: 扫描目录；空 → 当前工作目录
+      schedule:
+        type: object
+        description: 独立调度（本版 interval）
+        properties:
+          intervalSeconds:
+            type: number
+            default: 3600
+            description: 扫描间隔（秒）
+  tenant:
+    type: object
+    default: {}
+    description: 管理员上云部门/租户级目录（云端托管）——须有「维护企业知识库」权限才创建定时器
+    properties:
+      dir:
+        type: string
+        nullable: true
+        description: 扫描目录；未配置则不启用上云扫描
+      schedule:
+        type: object
+        description: 独立调度（本版 interval）
+        properties:
+          intervalSeconds:
+            type: number
+            default: 3600
+            description: 扫描间隔（秒）

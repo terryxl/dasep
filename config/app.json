@@ -42,5 +42,28 @@
   "saas": {
     "baseUrl": "http://127.0.0.1:8787",
     "requestTimeoutMs": 10000
+  },
+  "docPipeline": {
+    "parser": {
+      "kind": "node"
+    },
+    "chunker": {
+      "chunkTokens": 900,
+      "overlapRatio": 0.12
+    },
+    "personal": {
+      "dir": null,
+      "schedule": {
+        "mode": "interval",
+        "intervalSeconds": 3600
+      }
+    },
+    "tenant": {
+      "dir": null,
+      "schedule": {
+        "mode": "interval",
+        "intervalSeconds": 3600
+      }
+    }
   }
 }

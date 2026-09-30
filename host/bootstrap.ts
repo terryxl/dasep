@@ -8,10 +8,14 @@ import type {
     DasepEmbeddingSource,
     IConfigService,
     ILogger,
+    IDocIngestStateStore,
+    DasepKnowledgeIndexStore,
 } from 'dasep-common'
 import { createMemorySecretStore } from '../dasep-storage/src/secret/factory.ts'
 import { createConfigService, createConfigStore } from '../dasep-storage/src/config/factory.ts'
 import { createAuthorizationSnapshotStore } from '../dasep-storage/src/authorization/factory.ts'
+import { createDocIngestStateStore } from '../dasep-storage/src/ingest/factory.ts'
+import { createKnowledgeIndexStore } from '../dasep-storage/src/knowledge-index/factory.ts'
 import { createDasepVectors, type CreateDasepVectorsConfig } from '../dasep-storage/src/vector/factory.ts'
 
 /**
@@ -43,6 +47,10 @@ export interface BootstrapOptions {
     configDir?: string
     /** 授权快照存储目录。传入则注入 `ctx.dasepAuthorizationSnapshot`。 */
     authorizationSnapshotDir?: string
+    /** 摄取增量状态存储目录。传入则注入 `ctx.dasepDocIngestState`（doc-pipeline 指纹/lastScan 落盘）。 */
+    docIngestStateDir?: string
+    /** 知识库本地索引存储目录。传入则注入 `ctx.dasepKnowledgeIndex`（BM25 + 溯源映射）。 */
+    knowledgeIndexDir?: string
     /** 插件管理面（cordis runtime 能力，由宿主提供），注入 `ctx.dasepPluginAdmin`。 */
     pluginAdmin?: DasepPluginAdmin
     /**
@@ -67,6 +75,8 @@ export interface BootstrapResult {
     dasepSecrets?: IMemorySecretStore
     dasepConfig?: IAppConfigStore
     dasepAuthorizationSnapshot?: IAuthorizationSnapshotStore
+    dasepDocIngestState?: IDocIngestStateStore
+    dasepKnowledgeIndex?: DasepKnowledgeIndexStore
     dasepVectors?: IDasepVectors
 }
 
@@ -104,6 +114,21 @@ export async function bootstrapDasepContext(
         ctx.dasepAuthorizationSnapshot = a
         result.dasepAuthorizationSnapshot = a
         ctx.dasepLogger?.info(`[bootstrap] 授权快照存储已装配（${opts.authorizationSnapshotDir}）`)
+    }
+
+    if (opts.docIngestStateDir && !ctx.dasepDocIngestState) {
+        const i = createDocIngestStateStore({ storageDir: opts.docIngestStateDir })
+        ctx.dasepDocIngestState = i
+        result.dasepDocIngestState = i
+        ctx.dasepLogger?.info(`[bootstrap] 摄取状态存储已装配（${opts.docIngestStateDir}）`)
+    }
+
+    if (opts.knowledgeIndexDir && !ctx.dasepKnowledgeIndex) {
+        const k = createKnowledgeIndexStore({ storageDir: opts.knowledgeIndexDir })
+        await k.load() // 重建内存倒排（损坏→空索引，不抛错）
+        ctx.dasepKnowledgeIndex = k
+        result.dasepKnowledgeIndex = k
+        ctx.dasepLogger?.info(`[bootstrap] 知识库本地索引已装配（${opts.knowledgeIndexDir}）`)
     }
 
     if (opts.pluginAdmin) {

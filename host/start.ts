@@ -13,6 +13,10 @@ export interface StartDasepOptions {
     configDir?: string
     /** 授权快照存储目录（bootstrap）。 */
     authorizationSnapshotDir?: string
+    /** 摄取增量状态存储目录（bootstrap，doc-pipeline 指纹/lastScan 落盘）。 */
+    docIngestStateDir?: string
+    /** 知识库本地索引存储目录（bootstrap，BM25 + 溯源映射）。 */
+    knowledgeIndexDir?: string
     /** 插件管理面（bootstrap，注入 `ctx.dasepPluginAdmin`）。 */
     pluginAdmin?: DasepPluginAdmin
     /** 向量装配（bootstrap）：`true` = 工厂读 `config/app.json` 的 vector 段，或传 {@link CreateDasepVectorsConfig} 覆盖。 */
@@ -69,6 +73,8 @@ export async function startDasep(
         secrets: opts.secrets,
         configDir: opts.configDir,
         authorizationSnapshotDir: opts.authorizationSnapshotDir,
+        docIngestStateDir: opts.docIngestStateDir,
+        knowledgeIndexDir: opts.knowledgeIndexDir,
         pluginAdmin: opts.pluginAdmin,
         vectors: opts.vectors,
         logger: logging.hostLogger,

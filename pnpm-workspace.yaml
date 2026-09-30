@@ -3,6 +3,7 @@ packages:
   - "plugins/*/*"
   - "dasep-common"
   - "dasep-storage"
+  - "dasep-doc-engine"
   - "saas"
   # 客户安装版后端 API（独立于 saas/api/saas 云端 SaaS）
   - "saas/api/dasep-desktop"
@@ -12,5 +13,6 @@ allowBuilds:
   '@scarf/scarf': true
   esbuild: true
   prisma: true
+  tesseract.js: true
 minimumReleaseAgeExclude:
   - '@nestjs/microservices@12.1.1'

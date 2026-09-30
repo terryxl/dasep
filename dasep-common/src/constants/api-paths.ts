@@ -47,6 +47,10 @@ export const PATH_TELEMETRY_CONVERSATION = endpointPath('telemetry', 'conversati
  *  **须 MAC 加密**（路径不含 /vector/、/telemetry/ 免签段，DasepHttpClient 自动签名）。 */
 export const PATH_AUTHORIZED_ASSETS = endpointPath('authorization', 'assets')
 
+/** 当前用户全部系统级权限清单（维护私人/企业知识库等）。
+ *  **须 MAC 加密**（路径不含免签段）。**后续权限一律并入此 API**（结构不变，枚举加码）。 */
+export const PATH_USER_PERMISSIONS = endpointPath('permissions')
+
 // ---------- 向量检索面（云端后端） ----------
 
 /**

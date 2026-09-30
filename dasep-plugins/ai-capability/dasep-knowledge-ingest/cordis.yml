@@ -1,32 +1,17 @@
-# dasep-knowledge-ingest — 知识摄取
+# dasep-knowledge-ingest — 知识库入库服务
 # 职责分层：L3 AI 能力　目录：dasep-plugins/ai-capability/dasep-knowledge-ingest/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 18 行、§4 第 18 项、§6 依赖图
+# 架构依据：docs/dasep/RAG-INGEST.zh.md §11、docs/dasep/PLUGIN.zh.md §6 依赖图
+#
+# 职责边界：**不扫描、不切片**（扫描/白名单/切片在 dasep-doc-pipeline）。本插件只消费
+# doc-pipeline 产出的 ParsedDocument：embedding → 向量写入 local/cloud（按 scope）→
+# 本地 BM25 关键词段 + 溯源映射（personal）。embedding 源复用 app.json `embedding.external`
+# 或登录后 registry 企业 embedding，本插件不声明额外配置。
 id: dasep-knowledge-ingest
-name: 知识摄取
-description: 知识进入向量世界的唯一通道。决定"扫什么、切完写哪、多久扫一次"
+name: 知识库入库服务
+description: 知识进入向量世界的唯一通道——embedding → 向量库（本地/云端按 scope）→ 本地 BM25 + 溯源映射
 
 config:
-  scan_interval_minutes:
-    type: number
-    default: 60
-    description: 定时兜底扫描周期
-  trigger_on_idle:
+  enabled:
     type: boolean
     default: true
-    description: 空闲时是否触发扫描
-  max_file_size_mb:
-    type: number
-    default: 50
-    description: 单文件大小上限
-  allowed_extensions:
-    type: array
-    default: ["pdf","docx","xlsx","pptx","png","jpg","md","html","txt"]
-    description: 扩展名白名单
-  soft_delete_days:
-    type: number
-    default: 7
-    description: 软删除保留天数
-  quota_warning_ratio:
-    type: number
-    default: 0.8
-    description: 配额预警比例
+    description: 入库服务开关；false 则不装配 ctx.dasepKnowledgeIngest

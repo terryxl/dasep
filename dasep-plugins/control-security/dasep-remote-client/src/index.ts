@@ -8,6 +8,7 @@ import { ModelKeysSdk } from './model-keys-sdk.ts'
 import { readSaasConfig } from './saas-config.ts'
 import { TelemetrySdk } from './telemetry-sdk.ts'
 import { AuthorizationSdk } from './authorization-sdk.ts'
+import { PermissionSdk } from './permission-sdk.ts'
 export * from './login-sdk.ts'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
@@ -112,6 +113,35 @@ export function installAuthorizationSdk(
   return sdk
 }
 
+/**
+ * 装配并注入 `ctx.dasepPermissionSdk`（云端权限清单 SDK，基于 `ctx.dasepHttp`）。
+ *
+ * 与 {@link installModelSdk} 同条件：有云端配置（`saas.baseUrl` 非空）且已有 HTTP
+ * 客户端时装配；否则跳过（本地单机）。知识库维护插件 / 宿主在登录 / 打开系统时消费
+ * 它拉取当前用户全部系统级权限（维护私人/企业知识库等），自动 MAC 加密 + scope 头。
+ * **后续新增权限一律并入此 SDK 的 `fetchPermissions()`（枚举加码，结构不变）。**
+ */
+export function installPermissionSdk(
+  ctx: DasepContext,
+  opts: { client?: DasepHttpClient; baseUrl?: string } = {},
+): PermissionSdk | undefined {
+  if (ctx.dasepPermissionSdk) return undefined
+  const baseUrl = opts.baseUrl ?? readSaasConfig().baseUrl
+  if (!baseUrl) {
+    ctx.dasepLogger?.info('未配置 saas.baseUrl，跳过权限清单 SDK 装配（本地单机）')
+    return undefined
+  }
+  const client = opts.client ?? DasepHttpClient.getGlobal()
+  if (!client) {
+    ctx.dasepLogger?.warn('无可用 HTTP 客户端（未登录 / 未创建），跳过权限清单 SDK 装配')
+    return undefined
+  }
+  const sdk = new PermissionSdk({ client })
+  ctx.dasepPermissionSdk = sdk
+  ctx.dasepLogger?.info('权限清单 SDK 已装配')
+  return sdk
+}
+
 export function apply(ctx: DasepContext, config: RemoteClientConfig = {}) {
   ctx.dasepLogger?.info('已加载')
 
@@ -122,6 +152,7 @@ export function apply(ctx: DasepContext, config: RemoteClientConfig = {}) {
     installModelSdk(ctx)
     installTelemetrySdk(ctx)
     installAuthorizationSdk(ctx)
+    installPermissionSdk(ctx)
   })
 
   onStop(ctx, () => {
@@ -129,5 +160,6 @@ export function apply(ctx: DasepContext, config: RemoteClientConfig = {}) {
     ctx.dasepModelSdk = undefined
     ctx.dasepTelemetrySdk = undefined
     ctx.dasepAuthorizationSdk = undefined
+    ctx.dasepPermissionSdk = undefined
   })
 }

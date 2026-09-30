@@ -116,6 +116,23 @@ const GLOBAL_TEMPLATE: Record<string, ConfigValue> = {
         baseUrl: '',
         requestTimeoutMs: 10000,
     },
+    // 知识库摄取链（docPipeline 段，doc-pipeline 插件 loadConfig 读取）。
+    // 值全部为内置默认（parser kind=node、chunker 900/0.12、interval 3600、
+    // personal 缺省 cwd、tenant 缺省不上云扫描），写进模板供用户手改；
+    // 真实默认值由 dasep-common 的 chunker/parser 与 doc-pipeline scheduler 提供。
+    docPipeline: {
+        parser: { kind: 'node' },
+        chunker: { chunkTokens: 900, overlapRatio: 0.12 },
+        personal: { dir: null, schedule: { mode: 'interval', intervalSeconds: 3600 } },
+        tenant: { dir: null, schedule: { mode: 'interval', intervalSeconds: 3600 } },
+    },
+    // embedding 源（RAG 向量化）。`external` 为**本机优先**的外置 OpenAI 兼容接口
+    // （baseUrl/apiKey/model/dimensions）；null = 单机缺省不启用本地库（embedding 由
+    // host detectEmbeddingSource 判定：external 非空→external，否则 saas.baseUrl 非空→云端
+    // 企业 embedding，再否则→none 本地库不启用显式降级）。
+    embedding: {
+        external: null,
+    },
 }
 
 export class FileConfigService implements IConfigService {

@@ -20,3 +20,9 @@ export * from './vector/index.ts'
 
 // ---------- 资产授权：授权清单本地快照落盘兜底（内存直接用现有 set/get）----------
 export * from './authorization/index.ts'
+
+// ---------- 摄取：doc-pipeline 增量状态落盘（指纹 + lastScan）----------
+export * from './ingest/index.ts'
+
+// ---------- 知识索引：BM25 全文倒排 + source→chunkIds 溯源映射 ----------
+export * from './knowledge-index/index.ts'

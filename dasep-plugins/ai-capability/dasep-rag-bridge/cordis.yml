@@ -1,36 +1,17 @@
-# dasep-rag-bridge — 检索桥接
+# dasep-rag-bridge — RAG 检索桥
 # 职责分层：L3 AI 能力　目录：dasep-plugins/ai-capability/dasep-rag-bridge/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 19 行、§4 第 19 项、§6 依赖图
+# 架构依据：docs/dasep/RAG-INGEST.zh.md §11、docs/dasep/PLUGIN.zh.md §6 依赖图
+#
+# 职责：装配 `ctx.dasepRag`，走「语义（本地+云端合并）⊕ 关键词（本地 BM25）→ RRF 融合 →
+# 可选 rerank → 溯源回显」召回链。检索参数（topK/targets/includeKeywords/rerank）由调用方
+# 经 `DasepRagQuery` 传入，本插件不声明插件级配置；rerank 有无由 `ctx.dasepModels` registry
+# 决定（无 rerank 模型即合法跳过，有则当前协议未接显式跳过）。
 id: dasep-rag-bridge
-name: 检索桥接
-description: 上层 Agent 与检索世界之间唯一的门。所有 RAG 需求只依赖它
+name: RAG 检索桥
+description: RAG 召回链——语义 ⊕ 关键词 → 融合 → 可选 rerank → 溯源回显，装配 ctx.dasepRag
 
 config:
-  top_k:
-    type: number
-    default: 8
-    description: 默认 Top-K
-  rerank_top_n:
-    type: number
-    default: 5
-    description: Rerank 精排条数
-  enable_rerank:
+  enabled:
     type: boolean
     default: true
-    description: 是否启用 Rerank
-  per_user_qps:
-    type: number
-    default: 5
-    description: 单用户 QPS 上限
-  queue_timeout_ms:
-    type: number
-    default: 2000
-    description: 排队超时，超时转降级
-  enable_degradation_chain:
-    type: boolean
-    default: true
-    description: 严格执行 L0→L3 降级链并上报 dasep/rag/degraded
-  enforce_permission_filter:
-    type: boolean
-    default: true
-    description: 检索前权限前置过滤（不可关闭）
+    description: 检索桥开关；false 则不装配 ctx.dasepRag

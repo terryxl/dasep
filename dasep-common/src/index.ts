@@ -27,3 +27,6 @@ export * from './vector/index.ts'
 
 // ---------- 业务敏感数据加解密：纯函数原语（口径见 docs/dasep/CRYPTO.zh.md）----------
 export * from './crypto/index.ts'
+
+// ---------- 文档解析/切片契约（口径见 docs/dasep/RAG-INGEST.zh.md §4/§6）----------
+export * from './doc/index.ts'

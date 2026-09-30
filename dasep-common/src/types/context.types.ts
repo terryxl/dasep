@@ -3,6 +3,9 @@ import type { ILogger } from '../log/log.types.ts';
 import type { DasepModelConfigSdk, DasepModelRegistry } from './model.types.ts';
 import type { DasepTelemetrySdk } from './telemetry.types.ts';
 import type { DasepAuthorizationSdk, DasepRbacService, IAuthorizationSnapshotStore } from './authorization.types.ts';
+import type { DasepPermissionSdk } from './permission.types.ts';
+import type { DasepKnowledgeIngest, IDocIngestStateStore, DasepKnowledgeIndexStore } from '../doc/pipeline.types.ts';
+import type { DasepRag } from '../doc/rag.types.ts';
 import type { IDasepFacade, DasepPluginAdmin, DasepTelemetryCollector } from './facade.types.ts';
 import type { IAppConfigStore } from './storage.types.ts';
 import type { IMemorySecretStore } from './secret.types.ts';
@@ -229,6 +232,50 @@ export interface DasepContext {
      * 消费它：登录 / 打开系统时主动拉取。
      */
     dasepAuthorizationSdk?: DasepAuthorizationSdk
+
+    /**
+     * 云端权限清单 SDK（拉取当前用户全部系统级权限：维护私人/企业知识库等）。
+     *
+     * 由 `dasep-remote-client` 连通管控面后注入（基于 `ctx.dasepHttp`，**自动带请求
+     * MAC 加密签名** + scope 头 merchantId/departmentId/userId）；本地单机模式
+     * （无 remote-client）下为 undefined。消费方（知识库维护插件 / 宿主）在登录 /
+     * 打开系统时调用 `fetchPermissions()` 拉取并写入内存（`ctx.dasepSecrets` 的
+     * `USER_PERMISSIONS_KEY`），再经 `createPermissionAccess` 纯函数判定。
+     * **后续新增系统级权限一律并入本 API**。
+     */
+    dasepPermissionSdk?: DasepPermissionSdk
+
+    /**
+     * 摄取增量状态落盘 store（指纹 + lastScan，宿主注入）。
+     *
+     * doc-pipeline 用它读写指纹/上次扫描时间，防重启全量重扫。未注入时 doc-pipeline
+     * 用内存指纹（进程内去重，重启全扫），显式降级说明。
+     */
+    dasepDocIngestState?: IDocIngestStateStore
+
+    /**
+     * 知识库本地索引 store（BM25 倒排 + source→chunkIds 映射，宿主注入）。
+     *
+     * knowledge-ingest 用它建关键词召回段与溯源映射；remove 按源删。未注入时
+     * knowledge-ingest 本地关键词段不可用（显式降级），语义向量仍入库。
+     */
+    dasepKnowledgeIndex?: DasepKnowledgeIndexStore
+
+    /**
+     * RAG 检索服务（`dasep-rag-bridge` 装配后注入）。
+     *
+     * 上层（skill / agent 的 RAG 调用）经 `query(q)` 走「语义 ⊕ 关键词 → 融合 → 可选
+     * rerank → 溯源回显」召回链。未装配时上层走无 RAG 降级（不崩）。
+     */
+    dasepRag?: DasepRag
+
+    /**
+     * 知识库入库服务（`dasep-knowledge-ingest` 装配后注入）。
+     *
+     * doc-pipeline 切片产出后调 `ingest(doc)`（embedding + 向量 + BM25 + 溯源登记）；
+     * 文件删除调 `remove(sourcePath)`。未装配时 doc-pipeline 记日志显式降级。
+     */
+    dasepKnowledgeIngest?: DasepKnowledgeIngest
 
     /**
      * 授权清单的**本地快照**（落盘兜底，`dasep-storage` 实现，宿主注入）。
