@@ -74,7 +74,7 @@ export function createFacade(ctx: DasepContext, deps: FacadeDeps = {}): IDasepFa
                 }
                 return
             }
-            ctx.dasepLogger?.warn('遥测采集器未注入（ctx.dasepTelemetry），已丢弃事件：', event.eventType)
+            ctx.dasepLogger?.warn('遥测采集器未注入（ctx.dasepTelemetry），已丢弃事件', { eventType: event.eventType })
         },
     }
 }

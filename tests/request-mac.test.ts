@@ -357,11 +357,10 @@ describe('8. 构造期校验', () => {
         identity: { merchantId: 'm-1', departmentId: 'd-7', userId: 'u-42' },
     }
 
-    it('缺身份抛错', () => {
-        assert.throws(
-            () => new DasepHttpClient({ ...baseOpt, identity: undefined as never }),
-            /调用身份/,
-        )
+    it('缺身份抛错（构造合法；无登录态且未显式指定身份时取用才抛）', () => {
+        const c = new DasepHttpClient({ ...baseOpt, identity: undefined as never })
+        // identity 是可选项：缺省时每次请求从登录态取；两者都没有才抛，防漏租户
+        assert.throws(() => c.identity(), /尚未登录|显式指定身份/)
     })
 
     it('身份字段为空抛错', () => {
@@ -408,13 +407,13 @@ describe('8. 构造期校验', () => {
         const identity = { merchantId: 'm-1', departmentId: 'd-7', userId: 'u-42' }
         const c = new DasepHttpClient({ ...baseOpt, identity })
         identity.merchantId = 'm-tampered'
-        assert.equal(c.scope.merchantId, 'm-1')
+        assert.equal(c.scope().merchantId, 'm-1')
         assert.equal(c.userId, 'u-42')
     })
 
     it('scope 是身份的投影（不含 userId——存储不需要用户维度）', () => {
         const c = new DasepHttpClient({ ...baseOpt })
-        assert.deepEqual(c.scope, { merchantId: 'm-1', departmentId: 'd-7' })
+        assert.deepEqual(c.scope(), { merchantId: 'm-1', departmentId: 'd-7' })
     })
 
     it('构造出可用实例（合法配置不误伤）', () => {

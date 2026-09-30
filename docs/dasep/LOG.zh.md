@@ -75,11 +75,11 @@
 **插件怎么拿 logger**（不新增插件侧任何依赖）：
 
 ```ts
-// 宿主侧（dasep-host/log.ts setupHostLogging）：bootstrapLogger(configService, 'dasep-host')
+// 宿主侧（host/log.ts setupHostLogging）：bootstrapLogger(configService, 'dasep-host')
 // 造 sink + 宿主根 logger（scope = dasep-host），供 bootstrap / init / login / refresh 用。
 const { store, logger } = await setupHostLogging(configDir)   // logger = 宿主/sys 用，scope=dasep-host
 
-// 每个插件加载时（dasep-host/loader.ts）：包装 apply 在**插件子 ctx** 注入 scope=pluginId 的 logger
+// 每个插件加载时（host/loader.ts）：包装 apply 在**插件子 ctx** 注入 scope=pluginId 的 logger
 injectPluginLogger(childCtx, store, 'dasep-audit')   // 即 childCtx.dasepLogger = createPluginLogger(store, 'dasep-audit')
 
 // 插件内：直接用，或派生子模块（scope 自动 = pluginId）
@@ -217,7 +217,7 @@ export function apply(ctx: Context) {
 
 - **拦截器可关**（`captureConsole` 等配置项）。`logging.enabled=false` 会把崩溃通道一并关掉（见 §5.1），这是唯一的总闸。
 
-> **实现注记（`dasep-host/errors.ts`）**：宿主由 `startDasep` 在日志装配后挂 `installGlobalErrorHandler`，
+> **实现注记（`host/errors.ts`）**：宿主由 `startDasep` 在日志装配后挂 `installGlobalErrorHandler`，
 > `handleFatalError(sink, logger, err, { onFatal, exit })` 统一收口——`writeCrash(sink, err, 'sys')`（同步 crash.log）
 > → 宿主 logger `.error('[sys] 未捕获致命错误：…')` → `onFatal(err)` 回调桌面壳（弹窗 / 输出）→ 默认 `exit(1)`
 > （uncaughtException 后进程状态不可靠；壳可在 onFatal 内自行接管恢复）。

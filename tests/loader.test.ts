@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 import type { DasepContext, ILogEntry, ILogSink } from 'dasep-common'
-import { loadPlugins, injectPluginLogger, parsePluginManifest, resolvePluginEntry } from '../dasep-host/loader.ts'
+import { loadPlugins, injectPluginLogger, parsePluginManifest, resolvePluginEntry } from '../host/loader.ts'
 
 const REPO = fileURLToPath(new URL('..', import.meta.url)) // E:\Project\dasep\
 const PATCH_TEXT = readFileSync(join(REPO, 'dasep.patch.yml'), 'utf8')

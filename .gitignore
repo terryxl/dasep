@@ -10,6 +10,12 @@ dasep-plugins/*/*/dist/
 dasep-common/dist/
 dasep-storage/dist/
 
+# src 内的编译产物（防御性忽略：产物应只落在 dist/，src 只放 .ts 源码）
+**/src/**/*.js
+**/src/**/*.js.map
+**/src/**/*.d.ts
+**/src/**/*.d.ts.map
+
 # source deepseek‑harness
 source/deepseek-harness/node_modules/
 source/deepseek-harness/.pnpm/

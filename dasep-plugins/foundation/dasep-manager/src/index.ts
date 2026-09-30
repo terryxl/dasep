@@ -1,6 +1,6 @@
 import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
-import { createHookRouter } from './hook-router'
+import { createHookRouter } from './hook-router.ts'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-manager'

@@ -160,7 +160,12 @@ export async function loadPlugins(
                 },
             }
             const config = opts.configs?.[row.id]
-            await ctx.plugin(plugin, config)
+            // ctx 运行时是 cordis Context（DSH 注入），具备 plugin 挂载能力；DasepContext 是
+            // 纯数据契约不含该方法，这里用结构化断言仅取 plugin 面，不改变契约。
+            const mountable = ctx as unknown as {
+                plugin: (mod: { name: string; apply: (child: DasepContext, cfg: unknown) => unknown }, cfg?: unknown) => unknown
+            }
+            await mountable.plugin(plugin, config)
             results.push({ id: row.id, name: row.name, entry: entry.entry, ok: true })
         } catch (error) {
             results.push({ id: row.id, name: row.name, entry: entry.entry, ok: false, error })

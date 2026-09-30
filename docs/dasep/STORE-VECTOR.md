@@ -6,7 +6,7 @@
 >
 > **相关文档**：[`CRYPTO.zh.md`](./CRYPTO.zh.md)（密钥与存储处置）、[`CONFIG.zh.md`](./CONFIG.zh.md)（配置归属）、[`DASEP.zh.md`](./DASEP.zh.md) §7（入库流程）。
 >
-> **实现状态**：本文是**设计稿**，但**底层已落地一部分**：向量**存储层**（`dasep-storage/src/vector` 的 sqlite/qdrant/cloud/inactive store + `createDasepVectors` 工厂）与**装配层**（`dasep-host/bootstrap` 的 `ctx.dasepVectors` 注入，含 embedding 源决策）**已实现**；摄取链（`doc-pipeline` / `knowledge-ingest` / `rag-bridge` 插件）**仍只有配置 schema 与生命周期占位**，没有 embedding 调用、切片、检索编排。文中「已实现 / 未实现」已逐处标注。
+> **实现状态**：本文是**设计稿**，但**底层已落地一部分**：向量**存储层**（`dasep-storage/src/vector` 的 sqlite/qdrant/cloud/inactive store + `createDasepVectors` 工厂）与**装配层**（`host/bootstrap` 的 `ctx.dasepVectors` 注入，含 embedding 源决策）**已实现**；摄取链（`doc-pipeline` / `knowledge-ingest` / `rag-bridge` 插件）**仍只有配置 schema 与生命周期占位**，没有 embedding 调用、切片、检索编排。文中「已实现 / 未实现」已逐处标注。
 
 ---
 
@@ -185,7 +185,7 @@
 | `cloud` | 云端企业 embedding（登录后 `ctx.dasepModels` registry 提供） | 接入 SaaS 后动态；装配期按「预期可用」 | 真建 active |
 | 无 / `'none'` | 没有可用 embedding 源 | — | `InactiveVectorStore`（active:false，写入不生效、检索恒空） |
 
-**装配决策规则**（`dasep-host/bootstrap` 的 `detectEmbeddingSource`，读 `config/app.json`，**本机优先**）：
+**装配决策规则**（`host/bootstrap` 的 `detectEmbeddingSource`，读 `config/app.json`，**本机优先**）：
 1. `embedding.external` 配了非空 `baseUrl` → `external`（**本机优先**：SaaS 用户也可在本机配外置接口，优先于云端企业 embedding）；
 2. 否则 `saas.baseUrl` 非空（接入云端）→ `cloud`（本地库启用，向量化等登录后 registry）；
 3. 否则无 embedding 源 → 本地库**不启用**。

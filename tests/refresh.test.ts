@@ -7,7 +7,7 @@ import {
     readRefreshToken,
     refreshSession,
     writeRefreshToken,
-} from '../dasep-host/refresh.ts'
+} from '../host/refresh.ts'
 
 function makeCtx(): DasepContext {
     return {

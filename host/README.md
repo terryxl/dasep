@@ -54,7 +54,7 @@
 ## 用法
 
 ```ts
-import { bootstrapDasepContext, initSession } from '../dasep-host/index.ts'
+import { bootstrapDasepContext, initSession } from '../host/index.ts'
 
 // 桌面版启动（装配 ctx 服务）
 bootstrapDasepContext(ctx, {

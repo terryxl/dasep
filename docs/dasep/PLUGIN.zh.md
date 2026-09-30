@@ -57,7 +57,7 @@
 | **开源** | 完全开源。客户可自行编译、修改、二次分发 |
 | **限制** | 不设限。**客户可自己开发云端管理平台**对接 —— 前提是实现 DASEP 管控面协议（`dasep-sdk`） |
 | **离线可用** | 装完即用。默认走内置本地管控面，不连任何外网也能完整使用 |
-| **组成** | `dasep-desktop/` + `dasep-host/` + `dasep-common/` + `dasep-storage/` + `dasep-sdk/` + `dasep-plugins/`（本文档范围） |
+| **组成** | `dasep-desktop/` + `host/` + `dasep-common/` + `dasep-storage/` + `dasep-sdk/` + `dasep-plugins/`（本文档范围） |
 | **不含** | SaaS 服务端代码、市场运营后台 |
 
 ### 1.2 SaaS 系统（闭源 / 我们运维）

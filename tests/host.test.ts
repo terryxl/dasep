@@ -4,8 +4,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DasepContext, IMemorySecretStore } from 'dasep-common'
-import { bootstrapDasepContext, detectEmbeddingSource } from '../dasep-host/bootstrap.ts'
-import { initSession } from '../dasep-host/init.ts'
+import { bootstrapDasepContext, detectEmbeddingSource } from '../host/bootstrap.ts'
+import { initSession } from '../host/init.ts'
 import { createConfigService } from '../dasep-storage/src/config/factory.ts'
 
 function makeCtx(overrides: Record<string, unknown> = {}): DasepContext {

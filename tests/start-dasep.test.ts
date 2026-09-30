@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DasepContext } from 'dasep-common'
-import { startDasep } from '../dasep-host/start.ts'
+import { startDasep } from '../host/start.ts'
 
 function makeMockCtx(overrides: Record<string, unknown> = {}): DasepContext {
     return {

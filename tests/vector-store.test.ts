@@ -71,7 +71,14 @@ const DOCS: VectorRecord[] = [
 ]
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'dasep-vec-'))
-process.on('exit', () => rmSync(tmpRoot, { recursive: true, force: true }))
+process.on('exit', () => {
+    // Windows 文件锁：若仍有 sqlite 句柄未释放，rmSync 会抛 EBUSY；残留临时目录无害，忽略即可
+    try {
+        rmSync(tmpRoot, { recursive: true, force: true })
+    } catch {
+        /* 忽略：临时目录清理失败不影响测试结果 */
+    }
+})
 
 let seq = 0
 const dbPath = () => join(tmpRoot, `v${seq++}.db`)
@@ -791,12 +798,16 @@ describe('7. ctx.dasepVectors 聚合面', () => {
 // ── 8. 未开通云端：句柄存在但不生效 ──────────────────────────
 
 describe('8. 未开通云端存储', () => {
+    // 单机版有外置 embedding 源才启用本地库（STORE-VECTOR：无 embedding → 本地 InactiveVectorStore）。
+    // 这里模拟已配外置接口，验证「云端未开通时本地照常」；baseUrl 不会被请求（存储层不做向量化）。
+    const EMB = { kind: 'external' as const, baseUrl: 'http://127.0.0.1:9999', dimensions: DIMS }
     it('聚合面照样组装成功（单机版不该在这里失败）', async () => {
         const v = await createDasepVectors({
             collection: 'c',
             // dbPath 必给：不给就落到 ~/.dasep/storage/vector.db——那是用户**真实**知识库，
             // 测试写进去既污染用户数据，又让同批用例之间互相看见彼此的条目
             dbPath: dbPath(),
+            embedding: EMB,
             local: { backend: 'sqlite', dimensions: DIMS, collection: 'c', defaultLimit: 10 },
         })
         assert.ok(v.local.capabilities.active)
@@ -840,6 +851,7 @@ describe('8. 未开通云端存储', () => {
             // dbPath 必给：不给就落到 ~/.dasep/storage/vector.db——那是用户**真实**知识库，
             // 测试写进去既污染用户数据，又让同批用例之间互相看见彼此的条目
             dbPath: dbPath(),
+            embedding: EMB,
             local: { backend: 'sqlite', dimensions: DIMS, collection: 'c', defaultLimit: 10 },
         })
         assert.equal((await v.local.upsert(DOCS)).written, 3)
@@ -852,6 +864,7 @@ describe('8. 未开通云端存储', () => {
             // dbPath 必给：不给就落到 ~/.dasep/storage/vector.db——那是用户**真实**知识库，
             // 测试写进去既污染用户数据，又让同批用例之间互相看见彼此的条目
             dbPath: dbPath(),
+            embedding: EMB,
             local: { backend: 'sqlite', dimensions: DIMS, collection: 'c', defaultLimit: 10 },
         })
         await v.local.upsert([{ id: 'l1', vector: unit(DIMS, 0) }])

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setupHostLogging } from '../dasep-host/log.ts'
+import { setupHostLogging } from '../host/log.ts'
 
 test('setupHostLogging：返回 store 与 hostLogger（scope=dasep-host）', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dasep-log-'))

@@ -2,7 +2,7 @@ import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { clearSession, DasepHttpClient, getSession, type DasepContext } from 'dasep-common'
 import { createMemorySecretStore } from '../dasep-storage/src/secret/factory.ts'
-import { loginAndInit } from '../dasep-host/login.ts'
+import { loginAndInit } from '../host/login.ts'
 
 function makeCtx(): DasepContext {
     return {
