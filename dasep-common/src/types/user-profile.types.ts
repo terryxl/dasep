@@ -7,7 +7,7 @@
  *
  * ## 为什么单独一份文件，而不是塞进 app.json
  *
- * 与配置体系的分工（CONFIG.zh.md）：
+ * 与配置体系的分工（config.zh.md）：
  *   - `app.json` / `config/plugins/*.json` 是**程序参数**：json、机器读、
  *     值域有限（enum / number / boolean），人改的是开关不是句子。
  *   - `USER.md` 是**用户自己的话**：自然语言、无 schema，机器只做搬运
@@ -82,13 +82,29 @@ export interface UserProfilePatch {
 
 /** 画像相关的可配置项（app.json 的 `userProfile` 节点） */
 export interface IUserProfileConfig {
+    /**
+     * 启动级总开关（默认 `true`）。设 `false` 时**启动不装配**用户画像存储
+     * （`ctx.dasepUserProfile` 不注入）、不注入偏好——整个用户偏好系统禁用；
+     * 与 `injectPrompt` 的区别：`injectPrompt=false` 只关「注入提示词」，存储仍可用可写。
+     */
+    enabled: boolean
     /** 渲染后文本的总字符上限。超出即触发截断或报错，见 {@link UserProfileWriteOptions} */
     maxChars: number
+    /**
+     * 是否把用户偏好注入每次大模型调用的系统提示词（`dasep-prompt-inject` 消费）。
+     * 关闭后偏好仍可读可写，只是不进 prompt。
+     */
+    injectPrompt: boolean
+    /** 系统提示词段的排序位（DSH `systemPrompt.section()` 的 `order`，越小越靠前） */
+    promptOrder: number
 }
 
 /** 默认画像配置。与 app.json 是「默认值 vs 生效值」的关系，不是两套参数。 */
 export const DEFAULT_USER_PROFILE_CONFIG: IUserProfileConfig = {
+    enabled: true,
     maxChars: DEFAULT_USER_PROFILE_MAX_CHARS,
+    injectPrompt: true,
+    promptOrder: 100,
 }
 
 /**
@@ -103,10 +119,21 @@ export function normalizeUserProfileConfig(raw: unknown): IUserProfileConfig {
         return { ...DEFAULT_USER_PROFILE_CONFIG }
     }
     const src = raw as Partial<Record<keyof IUserProfileConfig, ConfigValue>>
+    const enabled = src.enabled
+    const enabledOk = typeof enabled === 'boolean'
     const maxChars = src.maxChars
-    const ok =
+    const maxCharsOk =
         typeof maxChars === 'number' && Number.isInteger(maxChars) && maxChars > 0 && maxChars <= 100_000
-    return { maxChars: ok ? maxChars : DEFAULT_USER_PROFILE_MAX_CHARS }
+    const injectPrompt = src.injectPrompt
+    const injectOk = typeof injectPrompt === 'boolean'
+    const promptOrder = src.promptOrder
+    const orderOk = typeof promptOrder === 'number' && Number.isFinite(promptOrder)
+    return {
+        enabled: enabledOk ? enabled : DEFAULT_USER_PROFILE_CONFIG.enabled,
+        maxChars: maxCharsOk ? maxChars : DEFAULT_USER_PROFILE_CONFIG.maxChars,
+        injectPrompt: injectOk ? injectPrompt : DEFAULT_USER_PROFILE_CONFIG.injectPrompt,
+        promptOrder: orderOk ? promptOrder : DEFAULT_USER_PROFILE_CONFIG.promptOrder,
+    }
 }
 
 /** 渲染结果：文本 + 是否被动过刀 */
@@ -126,7 +153,7 @@ export interface UserProfileWriteOptions {
      * 超限时是否截断。
      *
      * 默认 `false` —— **超限时抛 {@link UserProfileTooLargeError}，绝不静默丢弃**。
-     * 与 CONFIG.zh.md「写入路径不能静默丢数据」同一口径：写一半的画像比写不进去更糟，
+     * 与 config.zh.md「写入路径不能静默丢数据」同一口径：写一半的画像比写不进去更糟，
      * 用户会以为存上了。
      *
      * 传 `true` 则从尾部按行裁剪，并在末尾追加截断标记。
@@ -173,6 +200,16 @@ export interface IUserProfileStore {
      * 截断只影响喂给模型的那一份，磁盘上的 USER.md 永远是完整的。
      */
     render(opts?: { maxChars?: number }): Promise<UserProfileText>
+
+    /**
+     * `render` 的**同步**版本——DSH `system-prompt/assemble` 的 `section.text` 是
+     * 同步函数（每次组装时同步求值），注入用户偏好走它。
+     *
+     * 上限取 `opts.maxChars`，其次构造时显式指定的 `maxChars`，最后默认 1375；
+     * **不读 app.json**（异步路径 `render` 才读配置）。同步读 USER.md（本地小文件），
+     * 空画像返回空文本。
+     */
+    renderSync(opts?: { maxChars?: number }): UserProfileText
 
     /** 当前生效的字符上限（读自 app.json，回落 1375） */
     resolveMaxChars(): Promise<number>

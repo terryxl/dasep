@@ -2,7 +2,7 @@ import type { DasepContext, DshHookName, DshHookPayload } from 'dasep-common'
 import { DASE_EVENTS } from 'dasep-common'
 
 /**
- * hook-router —— dasep 钩子的发射端（PLUGIN.zh.md §4 第 1 项 ③、README.md 功能清单第 3 条）。
+ * hook-router —— dasep 钩子的发射端（plugin.zh.md §4 第 1 项 ③、README.md 功能清单第 3 条）。
  *
  * ## 职责：订阅 DSH 内核原生事件 → 翻译 → 扇出 dasep 钩子
  *

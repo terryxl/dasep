@@ -1,6 +1,6 @@
 # dasep-workflow — 自动化编排
 # 职责分层：L4 执行与协同　目录：dasep-plugins/execution-collaboration/dasep-workflow/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 25 行、§4 第 25 项、§6 依赖图
+# 架构依据：docs/dasep/plugin.zh.md §2.6 第 25 行、§4 第 25 项、§6 依赖图
 id: dasep-workflow
 name: 自动化编排
 description: 把"多步骤、需要人参与、可断点续跑"的流程从会话里拿出来，做成可复用的编排

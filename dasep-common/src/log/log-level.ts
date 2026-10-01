@@ -1,7 +1,7 @@
 /**
  * 日志等级判定与行格式化（纯函数，无 IO）
  *
- * 行格式契约（LOG.zh.md §4）：
+ * 行格式契约（log.zh.md §4）：
  *   - 编码 UTF-8 无 BOM、换行恒为 \n
  *   - 时间戳用**本机本地时间** YYYY-MM-DD HH:mm:ss.SSS，24 小时制
  *   - 首行带头；message 内换行（堆栈）原样透传
@@ -72,7 +72,7 @@ export function normalizeLogConfig(raw: unknown): ILogConfig {
  *   3. 末段兜底：`dasep-audit`（覆盖宿主误加 `dasep.` 根前缀形成的 `dasep.dasep-audit`）
  *
  * 为什么不能只做全等：插件 scope 由 `logger.child()` 逐段拼接而成，
- * 而 `app.json` 里手写的是插件 id（LOG.zh.md §58：`overrides` 的键写 `dasep-audit`）。
+ * 而 `app.json` 里手写的是插件 id（log.zh.md §58：`overrides` 的键写 `dasep-audit`）。
  * 只全等的话，文档给的配置永远匹配不上实际 scope，配置形同虚设。
  */
 export function resolveThreshold(config: ILogConfig, scope: string): LogLevel {
@@ -101,7 +101,7 @@ export function shouldWrite(config: ILogConfig, entry: ILogEntry): boolean {
 }
 
 /**
- * 该条目是否走 bypass 通道：error 及以上无视**等级阈值**强制落盘（LOG.zh.md §5.1）。
+ * 该条目是否走 bypass 通道：error 及以上无视**等级阈值**强制落盘（log.zh.md §5.1）。
  * 注意作用域——它不豁免 `enabled` 总开关。
  */
 export function isBypass(entry: ILogEntry): boolean {

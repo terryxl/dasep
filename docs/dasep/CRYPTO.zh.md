@@ -159,7 +159,7 @@
 
 > ⚠️ **同步入口唯一（主动拉取）**：桌面版**每次重启 / 登录后主动调接口**取回统一配置包（不做服务端推送），经 `dasep-model-router` 的 `refreshModelConfig` 应用。**同步必须幂等且带 bundle 版本号**——否则每次取用未命中都会打云端。同步状态（上次同步时间 / bundle 版本 / 失败原因，且失败原因须区分**鉴权失效**与**网络不可达**）要对用户可见，因为内存态的代价是**模型可用性从此依赖网络**，一次静默失败会让整个会话"所有模型都不可用"而用户不知道为什么。
 
-> ⚠️ **Rerank 缺省是合法配置**：配置包里没有 Rerank 时，检索链**跳过重排段**（退化为融合分数排序并显式提示"未启用重排"），**不是报错**。见 [`STORE-VECTOR.md §6.5`](./STORE-VECTOR.md)。
+> ⚠️ **Rerank 缺省是合法配置**：配置包里没有 Rerank 时，检索链**跳过重排段**（退化为融合分数排序并显式提示"未启用重排"），**不是报错**。见 [`store-vector.zh.md §6.5`](./store-vector.zh.md)。
 
 > ⚠️ **密文也不落本地缓存**：早期设想"key_ct 密文可落本地缓存"已**否决**。三类模型的权威副本一律只在内存，缓存密文会引入"本地有一份可离线解密的物料"，与本阶段零落盘的前提冲突。
 
@@ -237,7 +237,7 @@ CREATE TABLE tenant_model_key (
 
 > 钥匙串的覆盖范围是**离线窃取**（拷硬盘、翻备份、偷笔记本），**不是本机失陷**——同用户身份运行的任何进程都能读出凭据管理器里的条目。这决定了 refresh_token 适合放钥匙串，而 DEK 与模型 Key 都不需要。
 
-> ⚠️ **模型 Key 绝不进 DSH 凭据存储。** DSH 的凭据接缝设计是「配置只带引用、密钥每请求现取」（`llm-pi-ai` 的 `apiKeyEnv` 字段，解析为 `CredentialRef`），本地实现落 `$DSH_HOME/.credentials.yaml` **明文**。把云端统管 Key 写进去 = 在用户机器上留一份可读可拷走的明文，与 [`PLUGIN.zh.md §0.1 L-6`](./PLUGIN.zh.md)（凭证明文只在本机凭据管理器）直接冲突。正确做法是让 LLM 路由的 `apiKeyEnv` 存一个**标记串**，真 Key 走内存型 `CredentialProvider` 供给每次请求。见 [`DSH-CAPABILITY.zh.md §2.3`](./DSH-CAPABILITY.zh.md) 与 §2.8。
+> ⚠️ **模型 Key 绝不进 DSH 凭据存储。** DSH 的凭据接缝设计是「配置只带引用、密钥每请求现取」（`llm-pi-ai` 的 `apiKeyEnv` 字段，解析为 `CredentialRef`），本地实现落 `$DSH_HOME/.credentials.yaml` **明文**。把云端统管 Key 写进去 = 在用户机器上留一份可读可拷走的明文，与 [`plugin.zh.md §0.1 L-6`](./plugin.zh.md)（凭证明文只在本机凭据管理器）直接冲突。正确做法是让 LLM 路由的 `apiKeyEnv` 存一个**标记串**，真 Key 走内存型 `CredentialProvider` 供给每次请求。见 [`dsh-capability.zh.md §2.3`](./dsh-capability.zh.md) 与 §2.8。
 
 ### 存储代码
 

@@ -1,4 +1,4 @@
-import type { DasepContext, AuthorizationRefreshResult } from 'dasep-common'
+import type { DasepContext, AuthorizationRefreshResult, ModelConfigRefreshResult, ModelSyncErrorKind } from 'dasep-common'
 import { refreshModelConfig } from '../dasep-plugins/ai-capability/dasep-model-router/src/install.ts'
 import { refreshPermissions, type PermissionRefreshResult } from './permissions.ts'
 
@@ -21,12 +21,27 @@ export interface InitSessionResult {
     steps: string[]
     /** 模型配置是否成功刷新（云端 SDK 存在且拉到 registry 时 true）。 */
     modelRefreshed: boolean
+    /** 模型同步详情（revision / tenantId / 时间 / 失败分类），供桌面壳展示"上次同步"。 */
+    modelSync?: ModelConfigRefreshResult
     /** 授权刷新结果（rbac 执行时存在；单机无 rbac 时 undefined）。 */
     authorization?: AuthorizationRefreshResult
     /** 权限拉取结果（有权限 SDK 时存在；单机无 remote-client 时 undefined）。 */
     permission?: PermissionRefreshResult
     /** 失败步骤清单：{ step, error }；非空即代表初始化未完全成功。 */
     errors: { step: string; error: unknown }[]
+}
+
+/**
+ * 把模型同步失败分类登记为 {@link ModelSyncErrorKind}，供桌面壳向用户说明失败原因。
+ * 按错误消息启发式识别：DEK / bundle 拉取失败多为网络；解密 AUTH_FAILED；解析类 MALFORMED。
+ */
+export function classifyModelSyncError(err: unknown): ModelSyncErrorKind {
+    const msg = err instanceof Error ? err.message : String(err)
+    const lower = msg.toLowerCase()
+    if (msg.includes('AUTH_FAILED') || /auth/i.test(msg)) return 'AUTH_FAILED'
+    if (/(fetch|network|refused|timeout|econn|etimedout|socket|abort)/i.test(lower)) return 'NETWORK'
+    if (/(json|parse|malformed|syntax)/i.test(lower)) return 'MALFORMED'
+    return 'UNKNOWN'
 }
 
 /**
@@ -50,12 +65,23 @@ export async function initSession(ctx: DasepContext): Promise<InitSessionResult>
     if (ctx.dasepModelSdk) {
         result.steps.push('model-config')
         try {
-            await refreshModelConfig(ctx)
-            result.modelRefreshed = true
-            ctx.dasepLogger?.info('模型配置已拉取（云端 registry）')
+            const sync = await refreshModelConfig(ctx)
+            result.modelSync = sync ?? { ok: false, applied: false, syncedAt: Date.now(), errorKind: 'UNKNOWN' }
+            result.modelRefreshed = !!sync?.applied
+            ctx.dasepLogger?.info(
+                `模型配置已拉取（云端 registry${sync?.applied ? '' : '，revision 未变跳过（幂等）'}）`,
+            )
         } catch (error) {
+            result.modelSync = {
+                ok: false,
+                applied: false,
+                syncedAt: Date.now(),
+                errorKind: classifyModelSyncError(error),
+            }
             result.errors.push({ step: 'model-config', error })
-            ctx.dasepLogger?.warn(`[init] 模型配置拉取失败：${(error as Error)?.message ?? String(error)}`)
+            ctx.dasepLogger?.warn(
+                `[init] 模型配置拉取失败（${classifyModelSyncError(error)}）：${(error as Error)?.message ?? String(error)}`,
+            )
         }
     } else {
         result.steps.push('model-config:skip') // 单机：模型配置走 DSH 自带

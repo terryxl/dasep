@@ -4,7 +4,7 @@
  * 约定与 `model-config.dto.ts` / `authorization.dto.ts` 同：**所有与云端 SaaS 往返的
  * 报文一律放 `dasep-common/src/dtos/`**。这里是「拉取当前用户全部系统级权限」的线上报文。
  *
- * 口径见 `docs/dasep/RAG-INGEST.zh.md`（知识库维护权限）+ `docs/dasep/PLUGIN.zh.md`。
+ * 口径见 `docs/dasep/rag-ingest.zh.md`（知识库维护权限）+ `docs/dasep/plugin.zh.md`。
  */
 
 import type { PermissionKind } from '../types/permission.types.ts'

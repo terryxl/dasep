@@ -6,7 +6,7 @@
  *
  * 为什么放 dasep-common：本类只做参数整理与委托，是纯逻辑；
  * 真正的落盘在 dasep-storage 的 FileLogStore。这样插件拿到 ILogger 时
- * 依赖的仍只是契约层（LOG.zh.md §3 分层原则）。
+ * 依赖的仍只是契约层（log.zh.md §3 分层原则）。
  *
  * 用法（宿主组装，插件只消费）：
  *   const store = createFileLogStore()
@@ -74,7 +74,7 @@ export function createLogger(sink: ILogSink, scope: string, opts: ILoggerOptions
 
 /**
  * 崩溃通道便捷方法：绕过等级过滤同步落盘。
- * 供宿主在 uncaughtException / unhandledRejection 里调用（LOG.zh.md §7）。
+ * 供宿主在 uncaughtException / unhandledRejection 里调用（log.zh.md §7）。
  */
 export function writeCrash(sink: ILogSink, error: unknown, scope = 'sys'): void {
     const message = error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error)

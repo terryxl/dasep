@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
+    DEFAULT_USER_PROFILE_MAX_CHARS,
     USER_PROFILE_FILENAME,
     emptyUserProfile,
     normalizeUserProfileConfig,
@@ -107,7 +108,27 @@ export class UserProfileStore implements IUserProfileStore {
      */
     async render(opts?: { maxChars?: number }): Promise<UserProfileText> {
         const maxChars = opts?.maxChars ?? (await this.resolveMaxChars())
-        const full = await this.readRaw()
+        return this.renderText(await this.readRaw(), maxChars)
+    }
+
+    /**
+     * `render` 的同步版本——DSH `system-prompt/assemble` 的 `section.text` 是同步
+     * 求值（每次组装时现取），注入用户偏好走它。上限取显式 `maxChars`，其次构造时
+     * 显式指定的 `maxChars`，最后默认 1375（**不读 app.json**，读配置走异步 `render`）。
+     */
+    renderSync(opts?: { maxChars?: number }): UserProfileText {
+        const maxChars = opts?.maxChars ?? this.fixedMaxChars ?? DEFAULT_USER_PROFILE_MAX_CHARS
+        let raw = ''
+        try {
+            if (existsSync(this.filePath)) raw = readFileSync(this.filePath, 'utf8')
+        } catch {
+            /* 读不到当空画像 */
+        }
+        return this.renderText(raw, maxChars)
+    }
+
+    /** 按上限截断原始文本（不落盘，只影响喂模型的那一份）。 */
+    private renderText(full: string, maxChars: number): UserProfileText {
         const chars = countChars(full)
         if (chars <= maxChars) {
             return { text: full, chars, truncated: false, maxChars }

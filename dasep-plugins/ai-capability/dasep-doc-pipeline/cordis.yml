@@ -1,6 +1,6 @@
 # dasep-doc-pipeline — 文档摄取链（扫描 → 解析 → 切片 → 交接入库）
 # 职责分层：L3 AI 能力　目录：dasep-plugins/ai-capability/dasep-doc-pipeline/
-# 架构依据：docs/dasep/PLUGIN.zh.md、docs/dasep/RAG-INGEST.zh.md §7/§8
+# 架构依据：docs/dasep/plugin.zh.md、docs/dasep/rag-ingest.zh.md §7/§8
 id: dasep-doc-pipeline
 name: 文档摄取链
 description: 目录扫描（白名单）→ 解析 → 结构感知切片 → 交 knowledge-ingest 入库；两套目录各自独立配置

@@ -3,7 +3,7 @@
 > **统一观测**
 >
 > - 职责分层：L6 观测　目录 `dasep-plugins/observability/`
-> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 34 行、§4 第 34 项、§6 依赖图
+> - 架构依据：[plugin.zh.md](../../../docs/dasep/plugin.zh.md) §2.6 第 34 行、§4 第 34 项、§6 依赖图
 
 ## 职责
 

@@ -19,6 +19,8 @@ export interface StartDasepOptions {
     knowledgeIndexDir?: string
     /** 插件管理面（bootstrap，注入 `ctx.dasepPluginAdmin`）。 */
     pluginAdmin?: DasepPluginAdmin
+    /** 用户画像装配（bootstrap）：默认 true（getDbRoot），传字符串覆盖目录，false 不注入。 */
+    profile?: boolean | string
     /** 向量装配（bootstrap）：`true` = 工厂读 `config/app.json` 的 vector 段，或传 {@link CreateDasepVectorsConfig} 覆盖。 */
     vectors?: CreateDasepVectorsConfig | boolean
     /** 是否装配内存机密存储（bootstrap，默认 true）。 */
@@ -76,6 +78,7 @@ export async function startDasep(
         docIngestStateDir: opts.docIngestStateDir,
         knowledgeIndexDir: opts.knowledgeIndexDir,
         pluginAdmin: opts.pluginAdmin,
+        profile: opts.profile,
         vectors: opts.vectors,
         logger: logging.hostLogger,
     })

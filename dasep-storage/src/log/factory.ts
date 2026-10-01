@@ -27,7 +27,7 @@ export type LogFactoryOptions = Partial<IFileLogStoreOptions> & {
 }
 
 /**
- * 创建文件日志存储（LOG.zh.md §3 / §6）。
+ * 创建文件日志存储（log.zh.md §3 / §6）。
  * 落点默认 getLogRoot()，多 Profile 传 profileId 走独立目录（§6.6 / L-11）。
  */
 export function createFileLogStore(opts?: LogFactoryOptions): FileLogStore {
@@ -43,7 +43,7 @@ export function createFileLogStore(opts?: LogFactoryOptions): FileLogStore {
 /**
  * 从 ~/.dasep/config/app.json 的 logging 节点构造 ILogConfig。
  *
- * **两阶段时序**（LOG.zh.md §5 / CONFIG.zh.md §0 约束 5）：
+ * **两阶段时序**（log.zh.md §5 / config.zh.md §0 约束 5）：
  *   阶段一  FileLogStore 先用 DEFAULT_LOG_CONFIG 建起来（此时配置服务尚未就绪）
  *   阶段二  配置服务就绪后调本函数覆盖
  *
@@ -81,7 +81,7 @@ export async function bootstrapLogger(
 /**
  * 给单个插件造 logger：**scope 固定为 pluginId**（如 `dasep-audit`）。
  *
- * 插件写日志的唯一正规入口（LOG.zh.md §3「把 ILogger 注入插件 ctx」）：
+ * 插件写日志的唯一正规入口（log.zh.md §3「把 ILogger 注入插件 ctx」）：
  *
  *   const { store } = await bootstrapLogger(configService)    // 宿主启动一次
  *   ctx.dasepLogger = createPluginLogger(store, 'dasep-audit')

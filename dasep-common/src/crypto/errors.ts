@@ -1,7 +1,7 @@
 /**
  * 加解密错误（dasep-common / crypto）
  *
- * 口径见 docs/dasep/CRYPTO.zh.md §7。
+ * 口径见 docs/dasep/crypto.zh.md §7。
  */
 
 /** 加解密失败的原因分类 */

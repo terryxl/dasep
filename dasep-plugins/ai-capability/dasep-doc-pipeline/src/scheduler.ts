@@ -1,7 +1,7 @@
 /**
  * 扫描调度：两套目录各自独立配置 + 周期扫描（首扫 + interval/cron）+ 可选目录监视。
  *
- * 权限口径（docs/dasep/RAG-INGEST.zh.md §8.1）：
+ * 权限口径（docs/dasep/rag-ingest.zh.md §8.1）：
  *  - **personal**：无权限判定，配了定时即扫（单机/云上都一样）；
  *  - **tenant**：**创建定时器时**判定 `maintain-enterprise-knowledge` 权限，无权限不建
  *    定时器（fail-closed，不静默）；已建定时器扫描时不再判。

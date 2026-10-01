@@ -20,7 +20,10 @@
     "proxy": null
   },
   "userProfile": {
-    "maxChars": 1375
+    "enabled": true,
+    "maxChars": 1375,
+    "injectPrompt": true,
+    "promptOrder": 100
   },
   "vector": {
     "backend": "auto",

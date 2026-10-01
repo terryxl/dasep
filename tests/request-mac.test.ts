@@ -1,6 +1,6 @@
 /**
  * 控制面请求摘要（request MAC）测试。
- * 口径见 docs/dasep/DASEP-API.zh.md §2。
+ * 口径见 docs/dasep/dasep-api.zh.md §2。
  */
 
 import { describe, it } from 'node:test'

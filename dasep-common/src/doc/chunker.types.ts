@@ -1,7 +1,7 @@
 /**
  * 文档切片契约层（RAG 摄取链第二环）。
  *
- * 设计（docs/dasep/RAG-INGEST.zh.md §6）：
+ * 设计（docs/dasep/rag-ingest.zh.md §6）：
  *  - 在 **markdown 化之后**切片，不直接切原始文本；
  *  - **结构感知**：以 markdown 标题层级为边界，代码块 / 表格整体保留不拆；
  *  - `overlap`（窗口重叠，默认 10–15%）保证跨段语义连续；

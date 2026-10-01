@@ -4,9 +4,9 @@
 >
 > **适用范围**：本机全局配置、插件私有配置、云端管控策略、公共模块参数。所有新增配置项都按本文归位。
 >
-> **与其它文档的关系**：插件划分与数据所有权以 `PLUGIN.zh.md` 为准。**凡涉及"配置放在哪、什么格式、谁覆盖谁"，一律以本文为准**；本文与其它文档冲突时以本文为准。
+> **与其它文档的关系**：插件划分与数据所有权以 `plugin.zh.md` 为准。**凡涉及"配置放在哪、什么格式、谁覆盖谁"，一律以本文为准**；本文与其它文档冲突时以本文为准。
 >
-> **业务敏感数据不在本文范围**：模型 API Key 的加密、密钥生命周期与存储表结构见 [`CRYPTO.zh.md`](CRYPTO.zh.md)。
+> **业务敏感数据不在本文范围**：模型 API Key 的加密、密钥生命周期与存储表结构见 [`crypto.zh.md`](crypto.zh.md)。
 >
 > **现状声明**：已落地代码为 `dasep-storage` 的 `JsonConfigStore`（`configDir/<section>.json`）、`FileConfigService`（稀疏合并 + schema 校验 + 插件自助句柄 `forPlugin`）、`dasep-common` 的 `mergePluginConfig` / `validatePatch` / `normalizeLogConfig`。
 >
@@ -202,7 +202,7 @@ cfg.schema                                     // 供设置页渲染表单
 
 1. ❌ **禁止合并插件 `cordis.yml`** 为单一中央文件。
 2. ❌ **禁止把插件业务参数写进 `app.json`**。
-3. ❌ **禁止把模型 API Key 写进 `app.json`**——该文件是明文且用户可手改。模型 Key 的加密与存储见 [`CRYPTO.zh.md`](CRYPTO.zh.md)。
+3. ❌ **禁止把模型 API Key 写进 `app.json`**——该文件是明文且用户可手改。模型 Key 的加密与存储见 [`crypto.zh.md`](crypto.zh.md)。
 4. ❌ **禁止把本机全局 / 横切配置写进任意插件 `cordis.yml`**。
 5. ❌ **禁止 A 类云端策略落地任何本地配置文件**（含 `app.json` 与插件 json）。
 6. ❌ **禁止在配置文件里内置默认值**——默认值只在 `cordis.yml` 或源码常量里。

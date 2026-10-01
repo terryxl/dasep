@@ -1,5 +1,5 @@
 #  DASEP（Digital AI Smart Execution Pivot）数字 AI 智能执行中枢 
->英文全称：**Distributed AI Secure Execution Platform**
+>英文全称：**Digital AI Smart Execution Pivot**
 
 ## 一、产品整体概述
 DASEP是面向中大型企业、制造业、政企、高保密行业的新一代分布式私有化AI智能化底座平台，采用**云端统一管控 + 企业本地全量执行**创新架构。

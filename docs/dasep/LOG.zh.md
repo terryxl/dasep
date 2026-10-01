@@ -4,7 +4,7 @@
 >
 > **分层原则**：契约放 `dasep-common`，实现放 `dasep-storage`，宿主（`desktop` / `cli`）组装与拦截，插件只依赖契约、由宿主注入实例。
 >
-> **与其它文档的关系**：插件划分与数据边界以 `docs/dasep/PLUGIN.zh.md` 为准；本文是其"日志存储"专项。
+> **与其它文档的关系**：插件划分与数据边界以 `docs/dasep/plugin.zh.md` 为准；本文是其"日志存储"专项。
 >
 > **实现状态（勿当现状）**：`dasep-common` 已有 `getLogRoot()`；`LogLevel` / `ILogger` / `ILogEntry` / `ILogSink` / `ILogConfig` 与 `dasep-storage` 的 `FileLogStore` **尚未实现**，本文是待实现契约的权威定义。
 
@@ -156,7 +156,7 @@ export function apply(ctx: Context) {
 | `logging.retentionDays` | `number` | `30` | 保留天数；`0` 表示不清理。由 janitor 水位任务消费 |
 | `logging.captureConsole` | `boolean` | `true` | 是否拦截 `console.*`（**宿主层消费**，storage 不读） |
 
-示例（JSON，与 `CONFIG.zh.md` 口径一致）：
+示例（JSON，与 `config.zh.md` 口径一致）：
 
 ```json
 {
@@ -176,7 +176,7 @@ export function apply(ctx: Context) {
 ```
 
 - **容错**：任何一项缺失或非法都只回落该项，不影响其余。数值越界**钳到区间边界**而非拒绝启动（`maxFileSizeMb` 1–4096、`maxSegments` 1–100、`retentionDays` 0–3650）；字符串 `"64"` 这类不当作有效配置，回落默认。默认值定义在 `LOG_STORE_DEFAULTS`。
-- **稀疏**：`app.json` 可以只写用户真正改过的项；未写即用 `LOG_STORE_DEFAULTS` 兜底。详见 `CONFIG.zh.md` §5。
+- **稀疏**：`app.json` 可以只写用户真正改过的项；未写即用 `LOG_STORE_DEFAULTS` 兜底。详见 `config.zh.md` §5。
 - **`overrides` 匹配方式**：见 §2。
 - **读取时机**：基础版 = 宿主启动时读一次；进阶 = 监听配置变更热更（`FileLogStore` 持有当前 `ILogConfig`，`setConfig()` 更新即生效）。
 - **`dsh` 必须有独立 level**：DSH 内核在 debug 下输出量可能远超 dasep 自身，而 L-7 的只读捕获不做内容过滤，等于没有闸门。v1 至少给 `dsh` 配一个默认高于全局的阈值。
@@ -245,7 +245,7 @@ export function apply(ctx: Context) {
 - `ILogger` 只做**基础存储**（写文件），不替代 telemetry / audit；它们各自的落库逻辑仍在对应插件。**日志里的 error 不自动喂给 telemetry 的 `alert_error_rate_ratio`**，两者互不驱动。
 - **脱敏责任归属**：`ILogger` / `FileLogStore` **不做内容识别**（保持零平台假设、零插件依赖）。落盘前由宿主在写入链路上调用 `dasep-vault.scrub()`。vault 作为**可选服务**：缺失时跳过打码并写一条 debug 提示，**不得静默承诺"已脱敏"**。
 - **敏感数据**：默认 `info` 级不落敏感数据；`debug / trace` 属**显式开启**的排查模式，可能含脱敏前内容。
-- **类别登记**：`logs/` = **C 类、可清空**，与 `PLUGIN.zh.md` §8.2 一致。
+- **类别登记**：`logs/` = **C 类、可清空**，与 `plugin.zh.md` §8.2 一致。
 
 ---
 
@@ -281,5 +281,5 @@ export function apply(ctx: Context) {
 1. 改动分层 / 接口，需同步 `dasep-common`、`dasep-storage` 与本文。
 2. 新增日志来源，必须先确认其 scope 归属与是否受等级 / 保留期约束，再写入 §2 / §7。
 3. 日志与 telemetry / audit 的边界（§8）变更需产品与架构双重确认。
-4. 轮转 / 保留 / 水位相关表述必须与 `PLUGIN.zh.md` 中 `dasep-janitor` 的功能清单与配置项一致（`log_retention_days` / `logs_limit_mb`）。
-5. 落点目录、数据类别必须与 `PLUGIN.zh.md` §8.2 保持一致。
+4. 轮转 / 保留 / 水位相关表述必须与 `plugin.zh.md` 中 `dasep-janitor` 的功能清单与配置项一致（`log_retention_days` / `logs_limit_mb`）。
+5. 落点目录、数据类别必须与 `plugin.zh.md` §8.2 保持一致。

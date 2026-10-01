@@ -157,8 +157,8 @@ node -e "import('./dasep-storage/dist/config/factory.js').then(m=>console.log(m.
 > 所以目前只能手动设变量。接线后 `pnpm dev` 会自动带上 `DASEP_ENV=dev`。
 
 > 配置目录的归属与格式口径见 [`config/README.md`](config/README.md) 与
-> [`docs/dasep/CONFIG.zh.md`](docs/dasep/CONFIG.zh.md)；业务敏感数据（DEK / token）的
-> 存储处置见 [`docs/dasep/CRYPTO.zh.md`](docs/dasep/CRYPTO.zh.md)。
+> [`docs/dasep/config.zh.md`](docs/dasep/config.zh.md)；业务敏感数据（DEK / token）的
+> 存储处置见 [`docs/dasep/crypto.zh.md`](docs/dasep/crypto.zh.md)。
 
 ## 常见问题
 1. 修改插件代码行为不变：重新build插件，**重启DSH进程，网页刷新无效**

@@ -1,7 +1,7 @@
 /**
  * 认证加密原语（dasep-common / crypto）
  *
- * 口径见 docs/dasep/CRYPTO.zh.md §2 / §3 / §8。
+ * 口径见 docs/dasep/crypto.zh.md §2 / §3 / §8。
  *
  * 纯函数：只依赖 `node:crypto` 内置能力，密钥全部由外部传入。
  * 不读环境变量、不读文件、不生成密钥、不做任何 IO——

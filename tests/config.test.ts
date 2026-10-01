@@ -1,5 +1,5 @@
 /**
- * 配置体系测试（CONFIG.zh.md）
+ * 配置体系测试（config.zh.md）
  *
  * 跑法：pnpm test:config
  *

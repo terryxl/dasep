@@ -19,7 +19,7 @@ export interface SkillGuardConfig {
 }
 
 /**
- * dasep-skill-guard —— skill / 连接器使用的授权强制点（PLUGIN.zh.md §4 第 14 项）。
+ * dasep-skill-guard —— skill / 连接器使用的授权强制点（plugin.zh.md §4 第 14 项）。
  *
  * ## 本插件的唯一职责：把「能不能用」在执行点拦下来
  *

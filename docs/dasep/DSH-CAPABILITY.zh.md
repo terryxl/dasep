@@ -1,11 +1,11 @@
 # DSH 能力清单与 dasep 复用面
 
-> **本文由 `DHS.zh.md`（能力清单 + dasep 可直接调用面）与 `DSH-CAPABILITY.zh.md`（能力盘点 + 两库复用判定）合并而成，重复内容已去重，原 `DHS.zh.md` 已删除。**
+> **本文由 `DHS.zh.md`（能力清单 + dasep 可直接调用面）与 `dsh-capability.zh.md`（能力盘点 + 两库复用判定）合并而成，重复内容已去重，原 `DHS.zh.md` 已删除。**
 >
 > 盘点对象：`source/deepseek-harness`（下称 DSH），包名前缀 `@deepseek-ai/dsh-*`，内核是 **vendor 进来的 cordis fork `@deepseek-ai/cordis`**。
 > 本文回答两件事：① DSH 有什么能力；② `dasep-common` / `dasep-storage` 里哪些能换成 DSH 的、哪些必须自研。
 > 证据口径：全部来自源码实读（路径 + 行号可回溯）。标注「未确认」的**不要当事实引用**。
-> 相关文档：`dasep-plugins/STRUCTURE.md`（插件架构）、`CONFIG.zh.md`、`CRYPTO.zh.md`、`LOG.zh.md`、`PLUGIN.zh.md`、`STORE-VECTOR.md`。
+> 相关文档：`dasep-plugins/STRUCTURE.md`（插件架构）、`config.zh.md`、`crypto.zh.md`、`log.zh.md`、`plugin.zh.md`、`store-vector.zh.md`。
 
 ---
 
@@ -381,7 +381,7 @@ dasep-storage dependencies: dasep-common workspace:* ← 仅此一项（@types/n
 | **宿主**（desktop / cli） | ✅ | ✅ | ✅ |
 | **测试** | ✅ | ✅ | ✅ |
 
-依据 `PLUGIN.zh.md` §3.2 R3 与 `storage.types.ts` 头注释。**插件拿实现的方式是宿主注入 `ctx`，不是自己 import。**
+依据 `plugin.zh.md` §3.2 R3 与 `storage.types.ts` 头注释。**插件拿实现的方式是宿主注入 `ctx`，不是自己 import。**
 
 ### 4.2 `dasep-common` —— 插件可直接调（零第三方依赖）
 
@@ -418,7 +418,7 @@ dasep-storage dependencies: dasep-common workspace:* ← 仅此一项（@types/n
 
 > ⚠️ `readDpapiBlobRaw()` / `__writeRawForTest()` 是**测试辅助函数却从生产模块导出**，别在业务代码里用。
 
-### 4.4 机密三件套的处置（CRYPTO.zh.md §6，最易写错）
+### 4.4 机密三件套的处置（crypto.zh.md §6，最易写错）
 
 | 对象 | 落点 | API |
 |---|---|---|
@@ -484,7 +484,7 @@ dasep-storage dependencies: dasep-common workspace:* ← 仅此一项（@types/n
 | `config/json-config-store` + `file-config-service` | `storage-json` + `util/atomic-write` | **换底层** | 语义层保留（app.json 只读 + 插件稀疏覆盖是 DSH 没有的产品规则）；**把 `writeFileSync`（`file-config-service.ts:146`、`json-config-store.ts:67`）换成 `writeFileAtomic`**（tmp + rename + `withFileLock`）—— **这是目前唯一实质缺陷**：写一半崩了配置就废 |
 | `log/file-log-store.ts` | `output-retention`（是工具输出截断，不是轮转） | **自研 + 换底层** | 保留轮转；同样改原子写 |
 | `secret/memory-secret-store.ts` | 无（进程内密钥槽） | **自研** | "DEK 零落盘"是硬需求 |
-| `secret/keychain-cli-backend.ts` | `credentials-local`（明文 `.env`） | **自研（优势项）** | 严格强于 DSH。**不许降级为明文**（CRYPTO.zh.md §6） |
+| `secret/keychain-cli-backend.ts` | `credentials-local`（明文 `.env`） | **自研（优势项）** | 严格强于 DSH。**不许降级为明文**（crypto.zh.md §6） |
 | `secret/keychain-refresh-token-store.ts` | 无 | **自研** | — |
 
 ### 5.3 速查决策表

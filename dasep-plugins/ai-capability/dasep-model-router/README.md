@@ -3,7 +3,7 @@
 > **模型路由与密钥托管**
 >
 > - 职责分层：L3 AI 能力　目录 `dasep-plugins/ai-capability/`
-> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 16 行、§4 第 16 项、§6 依赖图
+> - 架构依据：[plugin.zh.md](../../../docs/dasep/plugin.zh.md) §2.6 第 16 行、§4 第 16 项、§6 依赖图
 
 ## 职责
 
@@ -18,9 +18,9 @@
   - 两者并存、各带来源标记，用户自由选择使用哪一套（可设优先级 / 默认源，随时切换）
   - **★ 两类 Key 落点不同（设计定论，非实现细节）**
     - **LLM**：路由档案（`provider` / `baseURL` / `models[]` / `api` / `displayName` / `apiKeyEnv`）**合入 DSH settings** —— 非机密、落盘，重启后模型列表仍在。`apiKeyEnv` 存的是**标记串**（形如 `DASEP_CLOUD_LLM_<id>`）而非密钥，用来判定「这条是云端统管还是用户自配」
-    - **Embedding / Rerank**：**完全不进 DSH**（DSH 全仓无此二类模型类型，见 [DSH-CAPABILITY.zh.md §2.3](../../../docs/dasep/DSH-CAPABILITY.zh.md)）
+    - **Embedding / Rerank**：**完全不进 DSH**（DSH 全仓无此二类模型类型，见 [dsh-capability.zh.md §2.3](../../../docs/dasep/dsh-capability.zh.md)）
     - **三类模型的权威副本一律驻进程内存**（含明文 Key），进程退出即消失
-  - **★ 调用时拦截注入**：LLM 调用前按标记串判定，命中则注入内存中的真 Key。**不写回 DSH 凭据存储** —— 写入即明文落进 `$DSH_HOME/.credentials.yaml`，且完全无必要（DSH 的 `apiKeyEnv` 本就是每请求解析，见 [DSH-CAPABILITY.zh.md §2.3.1](../../../docs/dasep/DSH-CAPABILITY.zh.md)）
+  - **★ 调用时拦截注入**：LLM 调用前按标记串判定，命中则注入内存中的真 Key。**不写回 DSH 凭据存储** —— 写入即明文落进 `$DSH_HOME/.credentials.yaml`，且完全无必要（DSH 的 `apiKeyEnv` 本就是每请求解析，见 [dsh-capability.zh.md §2.3.1](../../../docs/dasep/dsh-capability.zh.md)）
 - **★ 配置同步入口（主动拉取）**：桌面版**每次重启 / 登录后主动调接口**取最新三类模型配置（不做服务端推送），经 `refreshModelConfig(ctx, { fetchRegistry })` 应用——同步逻辑只有这一个入口，幂等且带 bundle 版本号
 - 多基座 provider 注册：DeepSeek / 通义 / 豆包 / 本地推理（vLLM、Ollama）
 - 模型路由：按 用户 / 角色 / Skill / Agent 角色包解析目标模型；资产不绑死基座，运行时可切
@@ -33,7 +33,7 @@
 ## ★ 内存凭据桥（已落地，方案①）
 
 把云端统管 Key 零落盘接进 DSH 的唯一通道 = **自建内存型 `CredentialProvider` 包住
-`credentials-local`**（对应 [DSH-CAPABILITY.zh.md §2.8.1「未决」](../../../docs/dasep/DSH-CAPABILITY.zh.md)，已定为方案①）。
+`credentials-local`**（对应 [dsh-capability.zh.md §2.8.1「未决」](../../../docs/dasep/dsh-capability.zh.md)，已定为方案①）。
 DSH 源码**一律不动**：只利用其预留的注入面（`ctx.credentials` 服务名 + `CredentialProvider` 抽象）。
 
 ### 核心机制
@@ -113,7 +113,7 @@ await refreshModelConfig(ctx, { fetchRegistry: () => fetchRegistryFromSdk(ctx.da
 - 不自建流式封装
 - 不自建异常包装（内核已有重试）
 - 不做计费结算（只计量）
-- **不落盘 Key 明文**（明文只在内存，见 [CRYPTO.zh.md §6](../../../docs/dasep/CRYPTO.zh.md)）
+- **不落盘 Key 明文**（明文只在内存，见 [crypto.zh.md §6](../../../docs/dasep/crypto.zh.md)）
 - **不把云端 Key 写进 DSH 凭据存储**（L-6）
 - **不把 embedding/rerank 塞进 DSH**（DSH 无此二类模型类型）
 - 不做重排逻辑（只提供 Rerank 模型）

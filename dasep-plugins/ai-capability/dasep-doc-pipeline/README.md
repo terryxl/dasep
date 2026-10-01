@@ -3,7 +3,7 @@
 > **解析 / OCR / 切片 / Embedding**
 >
 > - 职责分层：L3 AI 能力　目录 `dasep-plugins/ai-capability/`
-> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 17 行、§4 第 17 项、§6 依赖图
+> - 架构依据：[plugin.zh.md](../../../docs/dasep/plugin.zh.md) §2.6 第 17 行、§4 第 17 项、§6 依赖图
 
 ## 职责
 

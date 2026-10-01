@@ -4,7 +4,7 @@
  * 核心断言：云端统管 Key 走内存层（真值只在内存、只读），用户自配 Key 委托
  * credentials-local；`syncFromRegistry` 随登记表重建内存层；记录半原样透传。
  * 「每请求注入」：`resolve` 现取不缓存，内存登记表更新后下一次请求即拿新明文。
- * 口径见 docs/dasep/DSH-CAPABILITY.zh.md §2.3.1 / §2.8.1（未决已定为方案①）。
+ * 口径见 docs/dasep/dsh-capability.zh.md §2.3.1 / §2.8.1（未决已定为方案①）。
  */
 
 import { describe, it } from 'node:test'

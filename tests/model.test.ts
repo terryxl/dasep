@@ -1,7 +1,7 @@
 /**
  * 三类模型配置模型测试
- * 口径见 docs/dasep/CRYPTO.zh.md §4 阶段 3、docs/dasep/PLUGIN.zh.md §4 第 16 项、
- * docs/dasep/DSH-CAPABILITY.zh.md §2.3.1。
+ * 口径见 docs/dasep/crypto.zh.md §4 阶段 3、docs/dasep/plugin.zh.md §4 第 16 项、
+ * docs/dasep/dsh-capability.zh.md §2.3.1。
  */
 
 import { describe, it } from 'node:test'

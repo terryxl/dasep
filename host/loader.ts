@@ -103,13 +103,13 @@ export interface LoadPluginsOptions {
     /**
      * 全局日志 sink（来自 `setupHostLogging`）。提供则加载每个插件时，在**该插件的
      * ctx 作用域**注入 `ctx.dasepLogger = createPluginLogger(logStore, pluginId)`
-     * （LOG.zh.md §3）。不提供则插件的 `ctx.dasepLogger` 保持 undefined（静默跳过）。
+     * （log.zh.md §3）。不提供则插件的 `ctx.dasepLogger` 保持 undefined（静默跳过）。
      */
     logStore?: ILogSink
 }
 
 /**
- * 在插件子 ctx 注入 dasepLogger（scope=pluginId，LOG.zh.md §3）。导出供单测与宿主复用。
+ * 在插件子 ctx 注入 dasepLogger（scope=pluginId，log.zh.md §3）。导出供单测与宿主复用。
  * `logStore` 缺省（undefined）时保持 `ctx.dasepLogger` 原状（插件日志静默跳过，不伪造）。
  */
 export function injectPluginLogger(

@@ -1,5 +1,5 @@
 /**
- * 日志基础存储测试（LOG.zh.md）
+ * 日志基础存储测试（log.zh.md）
  *
  * 跑法：pnpm test:log
  *
@@ -155,7 +155,7 @@ describe('1. 等级判定与阈值', () => {
 
 // ── 2. overrides 匹配口径（本次修复的重点）──────────────────
 
-describe('2. overrides 的 key 与 scope 匹配（LOG.zh.md §58）', () => {
+describe('2. overrides 的 key 与 scope 匹配（log.zh.md §58）', () => {
     // 文档明写：键必须是完整 scope「dasep-audit」，不是「dasep.dasep-audit」。
     // 之前的实现只做全等匹配，导致文档给的配置永远命中不了实际 scope。
     it('文档口径：键写插件 id 就能命中', () => {
@@ -356,7 +356,7 @@ describe('4. enabled 总开关（优先级高于 bypass）', () => {
 
 // ── 5. 行格式契约 ────────────────────────────────────────────
 
-describe('5. 行格式契约（LOG.zh.md §4）', () => {
+describe('5. 行格式契约（log.zh.md §4）', () => {
     it('首行带头：时间戳/等级/scope/message', () => {
         const line = formatLine(entry({ level: 'warn', scope: 'dsh', message: '启动完成' }))
         assert.equal(line, '[2026-09-28 10:00:00.123][WARN][dsh] 启动完成')

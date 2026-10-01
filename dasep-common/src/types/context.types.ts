@@ -10,7 +10,8 @@ import type { IDasepFacade, DasepPluginAdmin, DasepTelemetryCollector } from './
 import type { IAppConfigStore } from './storage.types.ts';
 import type { IMemorySecretStore } from './secret.types.ts';
 import type { IDasepVectors } from './vector-store.types.ts';
-import type { DshCredentialService, DshSettingsService } from './dsh-host.types.ts';
+import type { DshCredentialService, DshSettingsService, DshSystemPromptService } from './dsh-host.types.ts';
+import type { IUserProfileStore } from './user-profile.types.ts';
 
 /**
  * dasep 插件看到的 cordis `Context` —— **结构化最小声明**。
@@ -50,7 +51,7 @@ import type { DshCredentialService, DshSettingsService } from './dsh-host.types.
 
 /**
  * `ctx.logger`（DSH 内建 cordis logger）**已彻底移除**：业务日志一律走
- * {@link DasepContext.dasepLogger}（`ILogger`，scope 已含插件 id，见 LOG.zh.md §3）。
+ * {@link DasepContext.dasepLogger}（`ILogger`，scope 已含插件 id，见 log.zh.md §3）。
  * 真实 cordis Context 仍自带 `logger`，但结构化子集不再声明它，插件侧也不许用。
  */
 
@@ -78,7 +79,7 @@ export interface DasepContext {
      */
     emit(event: string, ...args: any[]): void
     /**
-     * 注入的日志器（LOG.zh.md §3）。
+     * 注入的日志器（log.zh.md §3）。
      *
      * 由宿主创建、**scope 已固定为本插件的 pluginId**（如 `dasep-audit`），
      * 所以 `app.json` 的 `logging.overrides` 用插件 id 当键就能命中（§5.2）。
@@ -148,11 +149,20 @@ export interface DasepContext {
 
     /** DSH 原生设置服务——LLM 的非机密路由档案写这里，落盘可重启 */
     settings?: DshSettingsService
+
+    /**
+     * DSH 原生系统提示词服务——**提示词注入的官方接缝**（`dsh-prompt-inject` 消费）。
+     *
+     * 只在挂进 DSH（有 `ctx.systemPrompt`）后才存在；本地单机模式（未挂 DSH）为 undefined。
+     * 把用户偏好注入每次大模型调用，就用 `ctx.systemPrompt.section()` 注册一段——
+     * 不碰 hook-router，也完全不改 DSH 源码（见 dsh-capability.zh.md §2 注入面）。
+     */
+    systemPrompt?: DshSystemPromptService
     /**
      * DSH 原生凭证服务——**只存用户自配**的 Key，不存云端统管 Key。
      *
      * 它的本地实现落 `$DSH_HOME/.credentials.yaml` **明文**，把云端统管 Key 写进去
-     * 等于在用户机器上留一份可读可拷走的副本，违反 [`PLUGIN.zh.md §0.1 L-6`]。
+     * 等于在用户机器上留一份可读可拷走的副本，违反 [`plugin.zh.md §0.1 L-6`]。
      * 云端统管 Key 走 `ctx.dasepModels` 的内存副本，调用时注入。
      */
     credentials?: DshCredentialService
@@ -177,6 +187,14 @@ export interface DasepContext {
     dasepSecrets?: IMemorySecretStore
 
     /**
+     * 用户画像存储（宿主注入，`~/.dasep/storage/USER.md`）。
+     *
+     * `dasep-prompt-inject` 用它把用户偏好注入每次大模型调用的系统提示词
+     * （`renderSync()` 同步取文本）。未注入（宿主未装配 / 单测）时该插件跳过注入并记日志。
+     */
+    dasepUserProfile?: IUserProfileStore
+
+    /**
      * 云端模型配置 SDK（取租户 DEK + 取三类模型配置包，两个独立远程 API）。
      *
      * 由 `dasep-remote-client` 连通管控面后注入（基于 `ctx.dasepHttp`，自带请求 MAC）；
@@ -197,7 +215,7 @@ export interface DasepContext {
     dasepTelemetrySdk?: DasepTelemetrySdk
 
     /**
-     * 统一门面（PLUGIN.zh.md 服务表：`dasepFacade | dasep-manager | L0 | 全局`）。
+     * 统一门面（plugin.zh.md 服务表：`dasepFacade | dasep-manager | L0 | 全局`）。
      * 由 `dasep-manager` 在 onStart 装配并挂到 ctx；未挂 manager（单机精简 / 单测）时为
      * undefined，业务插件判空降级（R4）。
      */

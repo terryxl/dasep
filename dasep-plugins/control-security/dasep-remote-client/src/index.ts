@@ -146,7 +146,7 @@ export function apply(ctx: DasepContext, config: RemoteClientConfig = {}) {
   ctx.dasepLogger?.info('已加载')
 
   onStart(ctx, () => {
-    // 按 PLUGIN.zh.md §4 第 6 项实现能力；功能清单见本目录 README.md。
+    // 按 plugin.zh.md §4 第 6 项实现能力；功能清单见本目录 README.md。
     // 云端连通后装配模型配置 SDK + 对话链路遥测 SDK + 授权清单 SDK；
     // 桌面版在重启/登录处主动拉取配置与授权清单。
     installModelSdk(ctx)

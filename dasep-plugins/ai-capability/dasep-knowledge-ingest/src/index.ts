@@ -4,7 +4,7 @@
  * 装配 `ctx.dasepKnowledgeIngest`（doc-pipeline 切片产出后调用）：
  *  embedding（external / registry 企业 embedding）→ 向量写入 local/cloud（按 scope）→
  *  本地 BM25 关键词段 + 溯源映射（personal）。
- * 详见 `knowledge-ingest.ts` 与 docs/dasep/RAG-INGEST.zh.md §11。
+ * 详见 `knowledge-ingest.ts` 与 docs/dasep/rag-ingest.zh.md §11。
  */
 
 import type { DasepContext } from 'dasep-common'

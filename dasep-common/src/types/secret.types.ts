@@ -1,7 +1,7 @@
 /**
  * 机密与凭据存储契约（契约层，只写类型，无实现）。
  *
- * 口径见 docs/dasep/CRYPTO.zh.md §6「与认证凭证的处置区分」。
+ * 口径见 docs/dasep/crypto.zh.md §6「与认证凭证的处置区分」。
  *
  * 三类机密，处置**刻意不同**：
  *
@@ -136,7 +136,7 @@ export interface IKeychainBackend {
  * 钥匙串上的 refresh_token 存储。
  *
  * **只暴露 refresh_token 的读写**，刻意不提供通用接口——
- * 钥匙串在本方案里只服务这一个用途（CRYPTO.zh.md §6）。
+ * 钥匙串在本方案里只服务这一个用途（crypto.zh.md §6）。
  *
  * 为什么它和 DEK / access_token 分开放钥匙串：refresh_token 的价值**全部在
  * "你不用它的时候"**。落盘成明文文件意味着攻击者拷走磁盘就能在你登出之后

@@ -36,7 +36,7 @@ export function createConfigStore(opts?: ConfigFactoryOptions): IAppConfigStore 
 }
 
 /**
- * 创建配置服务（CONFIG.zh.md）。
+ * 创建配置服务（config.zh.md）。
  * - readGlobal：读 `config/app.json`，**系统只读**（用户可手改文件）
  * - readPlugin / writePluginOverride：读写 `config/plugins/{pluginId}.json`（稀疏覆盖）
  * - forPlugin：给插件的自助改配置句柄

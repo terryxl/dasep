@@ -1,5 +1,5 @@
 /**
- * dasep-rbac —— 授权拉取编排与判定（授权判定唯一 owner，PLUGIN.zh.md §4 第 8 项）。
+ * dasep-rbac —— 授权拉取编排与判定（授权判定唯一 owner，plugin.zh.md §4 第 8 项）。
  *
  * ## 读入路径只有两条（A 类数据，DB-4 离线兜底）
  *

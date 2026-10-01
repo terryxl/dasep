@@ -1,7 +1,7 @@
 /**
  * 请求摘要（request MAC）——控制面 API 的防篡改与防重放。
  *
- * 口径见 `docs/dasep/DASEP-API.zh.md` §2（请求签名）。
+ * 口径见 `docs/dasep/dasep-api.zh.md` §2（请求签名）。
  *
  * ## 为什么控制面 API 需要它
  *

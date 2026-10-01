@@ -2,11 +2,11 @@ import type { ILogger, ILogSink } from 'dasep-common'
 import { writeCrash } from 'dasep-common'
 
 /**
- * host —— 全局错误处理（LOG.zh.md §7「系统统一拦截」）。
+ * host —— 全局错误处理（log.zh.md §7「系统统一拦截」）。
  *
  * 桌面版启动时由 `startDasep` 在日志装配后挂载：所有**逃逸到顶层**的未捕获异常 /
  * rejection 都汇到这里，是「每个 throw 都留痕」的最终兜底点（业务层 catch 就地写、
- * 故意 throw 由抛出方写，逃逸的由这里统一写）。分级策略见 LOG.zh.md §7。
+ * 故意 throw 由抛出方写，逃逸的由这里统一写）。分级策略见 log.zh.md §7。
  *
  * 注意：`uncaughtException` 之后进程状态不可靠，本实现默认记完日志后 `exit(1)`；
  * 桌面壳可在 `onFatal` 回调里先弹窗 / 输出，再决定是否自行接管恢复。
@@ -19,7 +19,7 @@ export function handleFatalError(
     error: unknown,
     opts: { onFatal?: (error: unknown) => void; exit?: (code?: number) => void } = {},
 ): void {
-    // 1) 崩溃通道：同步写 crash.log（绕过等级过滤），scope=sys（LOG.zh.md §7）
+    // 1) 崩溃通道：同步写 crash.log（绕过等级过滤），scope=sys（log.zh.md §7）
     writeCrash(sink, error, 'sys')
 
     // 2) app 日志：宿主 scope 记 error，标明 sys 归属（message 不带 [host] 前缀）
@@ -56,7 +56,7 @@ export interface GlobalErrorHandler {
 }
 
 /**
- * 挂载 `uncaughtException` / `unhandledRejection` 到崩溃收尾（LOG.zh.md §7）。
+ * 挂载 `uncaughtException` / `unhandledRejection` 到崩溃收尾（log.zh.md §7）。
  * 返回句柄供宿主在关闭时 dispose；重复调用会叠加监听，宿主应只装一次。
  */
 export function installGlobalErrorHandler(opts: GlobalErrorHandlerOptions): GlobalErrorHandler {

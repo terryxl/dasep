@@ -1,0 +1,21 @@
+{
+  "name": "@dasep-plugins/dasep-prompt-inject",
+  "version": "1.0.0",
+  "private": true,
+  "description": "用户偏好注入 — 把 USER.md 的用户偏好自动加进每次大模型调用的系统提示词",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

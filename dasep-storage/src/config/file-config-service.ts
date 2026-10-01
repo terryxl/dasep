@@ -1,7 +1,7 @@
 /**
  * FileConfigService — IConfigService 的文件实现
  *
- * 落点（docs/dasep/CONFIG.zh.md §1.1，dasep 只装在用户自己的电脑上）：
+ * 落点（docs/dasep/config.zh.md §1.1，dasep 只装在用户自己的电脑上）：
  *   - 本机全局：<configDir>/app.json              —— **系统只读**
  *   - 插件覆盖：  <configDir>/plugins/{pluginId}.json —— 稀疏，可写
  *
@@ -153,7 +153,7 @@ export class FileConfigService implements IConfigService {
      * 实例，表现为「换了 configDir 仍能写上一个实例的插件配置」。
      */
     private readonly schemas = new Map<string, IPluginConfigSchema>()
-    /** 已被拒绝的覆盖项缓存，供宿主在启动日志里集中告警（CONFIG.zh.md §5） */
+    /** 已被拒绝的覆盖项缓存，供宿主在启动日志里集中告警（config.zh.md §5） */
     private readonly rejections: Array<{ pluginId: string; key: string; reason: string }> = []
 
     constructor(configDir: string, store: IConfigStore) {

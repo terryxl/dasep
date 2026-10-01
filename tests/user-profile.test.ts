@@ -184,3 +184,45 @@ describe('用户画像：落点', () => {
         assert.equal(renderUserProfile(emptyUserProfile()), '')
     })
 })
+
+describe('用户画像：renderSync（提示词注入用同步读）', () => {
+    it('空文件返回空文本（段自动消失的判据）', () => {
+        const store = createUserProfileStore({ storageDir: tempDir() })
+        const t = store.renderSync()
+        assert.equal(t.text, '')
+        assert.equal(t.chars, 0)
+        assert.equal(t.truncated, false)
+    })
+
+    it('同步返回 USER.md 全文，不落盘', async () => {
+        const dir = tempDir()
+        const store = createUserProfileStore({ storageDir: dir })
+        const body = '# 用户画像\n\n## 画像\n- 称呼: 小龙\n\n## 偏好\n- 语言: 简体中文'
+        await store.write({ profile: { 称呼: '小龙' }, preferences: { 语言: '简体中文' } })
+        const t = store.renderSync()
+        assert.equal(t.text.trim(), body.trim())
+        assert.equal(t.truncated, false)
+        // 磁盘完整
+        assert.equal(await store.readRaw(), t.text)
+    })
+
+    it('按 maxChars 截断并标记', async () => {
+        const store = createUserProfileStore({ storageDir: tempDir() })
+        await store.write({ profile: { 称呼: '小龙' }, preferences: { 语言: '简体中文' } })
+        const t = store.renderSync({ maxChars: 10 })
+        assert.equal(t.truncated, true)
+        assert.equal(countChars(t.text) <= 10, true)
+        assert.match(t.text, /已按上限截断/)
+    })
+
+    it('构造期显式 maxChars 优先于默认', async () => {
+        const store = createUserProfileStore({ storageDir: tempDir(), maxChars: 20 })
+        // write 用大上限保留磁盘完整内容；renderSync 走构造期 fixedMaxChars=20 → 截断
+        await store.write({ preferences: { 语言: '简体中文' } }, { truncate: true, maxChars: 100 })
+        const t = store.renderSync()
+        assert.equal(t.truncated, true)
+        assert.equal(countChars(t.text) <= 20, true)
+        // 磁盘未被 renderSync 截断（写入时已用 100 上限落盘）
+        assert.equal(await store.readRaw().then(r => countChars(r) > 20), true)
+    })
+})

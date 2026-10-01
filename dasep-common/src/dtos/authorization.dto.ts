@@ -5,8 +5,8 @@
  * `dasep-common/src/dtos/`**。这里是「拉取当前用户授权 skill / connector / prompt
  * / agent-pack 清单」的线上报文。
  *
- * 口径见 `docs/dasep/PLUGIN.zh.md §4 第 8 项`（rbac 授权判定唯一 owner）、
- * `docs/dasep/DASEP-API.zh.md`。
+ * 口径见 `docs/dasep/plugin.zh.md §4 第 8 项`（rbac 授权判定唯一 owner）、
+ * `docs/dasep/dasep-api.zh.md`。
  */
 
 import type { AuthorizedAssetKind } from '../types/authorization.types.ts'

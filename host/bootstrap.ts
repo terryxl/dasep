@@ -3,6 +3,7 @@ import type {
     IAuthorizationSnapshotStore,
     IAppConfigStore,
     IMemorySecretStore,
+    IUserProfileStore,
     DasepPluginAdmin,
     IDasepVectors,
     DasepEmbeddingSource,
@@ -11,11 +12,16 @@ import type {
     IDocIngestStateStore,
     DasepKnowledgeIndexStore,
 } from 'dasep-common'
+import {
+    normalizeUserProfileConfig,
+    type ConfigValue,
+} from 'dasep-common'
 import { createMemorySecretStore } from '../dasep-storage/src/secret/factory.ts'
 import { createConfigService, createConfigStore } from '../dasep-storage/src/config/factory.ts'
 import { createAuthorizationSnapshotStore } from '../dasep-storage/src/authorization/factory.ts'
 import { createDocIngestStateStore } from '../dasep-storage/src/ingest/factory.ts'
 import { createKnowledgeIndexStore } from '../dasep-storage/src/knowledge-index/factory.ts'
+import { createUserProfileStore } from '../dasep-storage/src/profile/factory.ts'
 import { createDasepVectors, type CreateDasepVectorsConfig } from '../dasep-storage/src/vector/factory.ts'
 
 /**
@@ -59,7 +65,12 @@ export interface BootstrapOptions {
      */
     logger?: ILogger
     /**
-     * 向量聚合面装配。传 `true` 用默认（工厂读 `config/app.json` 的 `vector` 段建本地，
+     * 用户画像存储装配。默认 `true`（目录取 `getDbRoot()`，即 `~/.dasep/storage`，
+     * 注入 `ctx.dasepUserProfile`——每次 LLM 调用注入用户偏好的来源）；传字符串覆盖目录；
+     * 传 `false` 不注入。
+     */
+    profile?: boolean | string
+    /** 向量聚合面装配。传 `true` 用默认（工厂读 `config/app.json` 的 `vector` 段建本地，
      * 云端由注入的 cloud 配置决定，缺省 InactiveVectorStore）；或传
      * {@link CreateDasepVectorsConfig} 覆盖。注入 `ctx.dasepVectors`。
      *
@@ -77,6 +88,7 @@ export interface BootstrapResult {
     dasepAuthorizationSnapshot?: IAuthorizationSnapshotStore
     dasepDocIngestState?: IDocIngestStateStore
     dasepKnowledgeIndex?: DasepKnowledgeIndexStore
+    dasepUserProfile?: IUserProfileStore
     dasepVectors?: IDasepVectors
 }
 
@@ -136,6 +148,21 @@ export async function bootstrapDasepContext(
         ctx.dasepLogger?.info('插件管理面已装配')
     }
 
+    // 用户画像：默认装配（getDbRoot），单机 / 云端都需要——每次 LLM 调用注入偏好。
+    // 启动级开关 `userProfile.enabled=false` 则不装配（整个用户偏好系统禁用）。
+    if (opts.profile !== false && !ctx.dasepUserProfile) {
+        const profileEnabled = await resolveProfileEnabled(opts.configDir)
+        if (!profileEnabled) {
+            ctx.dasepLogger?.info('[bootstrap] 用户偏好已禁用（userProfile.enabled=false），不装配')
+        } else {
+            const dir = typeof opts.profile === 'string' ? opts.profile : undefined
+            const p = createUserProfileStore(dir ? { storageDir: dir } : {})
+            ctx.dasepUserProfile = p
+            result.dasepUserProfile = p
+            ctx.dasepLogger?.info(`[bootstrap] 用户画像已装配（${p.filePath}）`)
+        }
+    }
+
     if (opts.vectors && !ctx.dasepVectors) {
         const cfg = opts.vectors === true ? {} : opts.vectors
         // embedding 源：显式传了用显式；否则读 config——**本机优先**：外置接口已配→external，
@@ -190,6 +217,21 @@ export async function detectEmbeddingSource(cs: IConfigService): Promise<DasepEm
     const saasBase = saas && typeof saas === 'object' ? saas['baseUrl'] : undefined
     if (typeof saasBase === 'string' && saasBase) return { kind: 'cloud' }
     return undefined
+}
+
+/**
+ * 读 `userProfile.enabled`（启动级开关）。配置读不出来 / 无 configDir 一律视为启用
+ * （不抛错、不静默禁用——配置写坏不拖垮用户偏好）。
+ */
+async function resolveProfileEnabled(configDir?: string): Promise<boolean> {
+    if (!configDir) return true
+    try {
+        const cs = createConfigService({ configDir })
+        const app = await cs.readGlobal<{ userProfile?: ConfigValue }>()
+        return normalizeUserProfileConfig(app?.userProfile).enabled
+    } catch {
+        return true
+    }
 }
 
 /** 日志用：把 DasepEmbeddingSource 或 'none' 描述成人话（不写 embedding 明文） */

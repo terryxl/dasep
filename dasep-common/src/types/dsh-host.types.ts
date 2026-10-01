@@ -1,13 +1,14 @@
 /**
  * DSH（DeepSeek harness）宿主服务的**结构化最小声明**。
  *
- * dasep 插件被挂进 DSH 的同一个 cordis Context 后，才能拿到这两个服务。
+ * dasep 插件被挂进 DSH 的同一个 cordis Context 后，才能拿到这几个服务。
  * 这里只声明 dasep 真正用到的那几个方法，不引入 DSH 的类型包——
  * 类型形状按 DSH 源码对齐：
- *  - `ctx.settings`    → packages/settings/settings/src/index.ts
- *  - `ctx.credentials` → packages/credentials/credentials/src/index.ts
+ *  - `ctx.settings`      → packages/settings/settings/src/index.ts
+ *  - `ctx.credentials`   → packages/credentials/credentials/src/index.ts
+ *  - `ctx.systemPrompt`  → packages/core/system-prompt/src/index.ts
  *
- * 全部成员可选：本地单机模式下这两个服务根本不存在，调用方必须先判空。
+ * 全部成员可选：本地单机模式下这些服务根本不存在，调用方必须先判空。
  */
 
 /** 一条路径寻址的 settings 编辑。 */
@@ -32,7 +33,7 @@ export interface DshSettingsService {
  * `$DSH_HOME/.credentials.yaml` **明文**，写进去等于在用户机器上留一份可读可拷走的副本。
  * 云端统管 Key 走 `ctx.dasepModels` 的内存副本，调用时注入。
  *
- * 口径见 docs/dasep/CRYPTO.zh.md §6、docs/dasep/DSH-CAPABILITY.zh.md §2.8.1。
+ * 口径见 docs/dasep/crypto.zh.md §6、docs/dasep/dsh-capability.zh.md §2.8.1。
  */
 export interface DshCredentialService {
     /** 存一个凭证引用（引用名即环境变量风格的标识符）。 */
@@ -46,4 +47,30 @@ export interface DshCredentialService {
     resolve?(ref: string): Promise<{ value: string; source: string } | undefined>;
     /** 描述一个引用的配置态而不取值，供配置界面显示「是否已配置」。 */
     describe?(ref: string): Promise<{ configured: boolean; writable: boolean } | undefined>;
+}
+
+/**
+ * DSH 系统提示词服务（ctx.systemPrompt）的最小面——**提示词注入的官方接缝**。
+ *
+ * 只声明 dasep 真正用到的 `section()`：把一段系统提示词注册进当前作用域，DSH 在
+ * **每次模型 step 前的组装**（`system-prompt/assemble` waterfall）里按 `order` 排序并入；
+ * `text` 支持同步函数（每次组装时求值），空文本段在渲染时自动消失。这是「把用户偏好
+ * 自动加进每次大模型调用提示词」的正确位置（不改 DSH 源码，用其预留注册 API）。
+ *
+ * 形状对齐 DSH `packages/core/system-prompt/src/index.ts` 的 `section(section: PromptSection)`。
+ */
+export interface DshSystemPromptService {
+    /**
+     * 注册一段系统提示词，返回注销函数（插件 onStop 时调用）。
+     * @param section `name` 需唯一（重复注册抛错，名字建议带 `dasep:` 前缀）；
+     *   `order` 决定段在提示词中的排序（越小越靠前，DSH 集中分配位见其 SECTION_ORDERS）；
+     *   `text` 为静态文本或**每次组装时同步求值的函数**。
+     */
+    section(section: {
+        name: string;
+        order: number;
+        text: string | (() => string);
+        interpolate?: boolean;
+        complete?: boolean;
+    }): () => void;
 }

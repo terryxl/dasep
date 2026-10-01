@@ -1,6 +1,6 @@
 # dasep-notify — 消息触达
 # 职责分层：L4 执行与协同　目录：dasep-plugins/execution-collaboration/dasep-notify/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 24 行、§4 第 24 项、§6 依赖图
+# 架构依据：docs/dasep/plugin.zh.md §2.6 第 24 行、§4 第 24 项、§6 依赖图
 id: dasep-notify
 name: 消息触达
 description: 全系统唯一的对外发声口。任何需要"告诉人"的事都发事件给它

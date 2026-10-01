@@ -3,7 +3,7 @@ import { bootstrapLogger, type LogFactoryOptions } from '../dasep-storage/src/lo
 import { createConfigService } from '../dasep-storage/src/config/factory.ts'
 
 /**
- * host —— 宿主日志装配（LOG.zh.md §3）。
+ * host —— 宿主日志装配（log.zh.md §3）。
  *
  * 桌面版启动时 `setupHostLogging` 一步组装：读 app.json logging → 建 FileLogStore →
  * 造宿主根 logger（scope `dasep-host`）。**插件的 `ctx.dasepLogger` 不在这里注入**，由

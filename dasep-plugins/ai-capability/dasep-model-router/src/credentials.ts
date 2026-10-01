@@ -1,7 +1,7 @@
 /**
  * 内存优先的 `ctx.credentials` 提供者（方案①：包住 credentials-local，内存层置于托管源之上）。
  *
- * 核心思想（对应 docs/dasep/DSH-CAPABILITY.zh.md §2.8.1「未决」——已定为方案①）：
+ * 核心思想（对应 docs/dasep/dsh-capability.zh.md §2.8.1「未决」——已定为方案①）：
  *  - DSH 全仓无 embedding / rerank 模型类型，三类模型的权威副本只驻 dasep 内存
  *    （`ctx.dasepModels` → {@link DasepModelRegistry}，含明文 Key）；
  *  - LLM 的**非机密**路由档案落 DSH settings（见 project.ts），`apiKeyEnv` 填标记串

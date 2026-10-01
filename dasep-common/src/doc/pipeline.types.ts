@@ -1,7 +1,7 @@
 /**
  * doc-pipeline 摄取链契约（扫描 → 解析 → 切片 → 交接入库）。
  *
- * 职责边界（docs/dasep/RAG-INGEST.zh.md §7/§8）：
+ * 职责边界（docs/dasep/rag-ingest.zh.md §7/§8）：
  *  - **doc-pipeline 插件**负责：目录扫描（白名单）、指纹增量、解析切片（`createDocumentParser`
  *    + `createMarkdownChunker`）、两套目录独立调度、tenant 创建定时器的权限判定；
  *  - **入库（embedding + 向量 + BM25 + 溯源）由 `dasep-knowledge-ingest` 消费**（`DasepKnowledgeIngest`）；

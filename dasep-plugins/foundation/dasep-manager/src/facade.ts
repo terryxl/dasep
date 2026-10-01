@@ -7,7 +7,7 @@ import type {
 } from 'dasep-common'
 
 /**
- * dasepFacade —— dasep-manager 的门面实现（PLUGIN.zh.md §4 第 1 项 ①、服务表 `dasepFacade | dasep-manager`）。
+ * dasepFacade —— dasep-manager 的门面实现（plugin.zh.md §4 第 1 项 ①、服务表 `dasepFacade | dasep-manager`）。
  *
  * 实现统一门面契约 {@link IDasepFacade}，在 onStart 挂到 `ctx.dasepFacade`。业务插件 /
  * 桌面版通过它：

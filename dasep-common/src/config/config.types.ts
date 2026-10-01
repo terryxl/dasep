@@ -1,10 +1,10 @@
 /**
- * 配置体系契约层（CONFIG.zh.md）
+ * 配置体系契约层（config.zh.md）
  *
  * 定位：只定义接口与纯函数（合并 / 校验），**不做任何文件 IO**。
  * 原因：本包定位是「零 runtime 依赖的契约层」，且文件 IO 归 dasep-storage 实现。
  *
- * 权威口径见 docs/dasep/CONFIG.zh.md：
+ * 权威口径见 docs/dasep/config.zh.md：
  *   - 本机全局配置 → ~/.dasep/config/app.json（系统只读，用户可自行手改文件）
  *   - 插件私有配置覆盖 → ~/.dasep/config/plugins/{pluginId}.json（稀疏，可写）
  *   - A 类云端策略   → 不落地任何本地文件（不在本契约范围内）
@@ -46,7 +46,7 @@ export interface IConfigService {
      * **系统不提供写入通道**——本接口刻意只有读，没有配套的 writeGlobal：
      * 全局配置影响所有插件（logging 开关等），不应由单个插件改写。
      * 但这**不代表文件不可改**：用户可以直接编辑 ~/.dasep/config/app.json，
-     * 下次启动即生效（见 CONFIG.zh.md「app.json 只读」的准确含义）。
+     * 下次启动即生效（见 config.zh.md「app.json 只读」的准确含义）。
      */
     readGlobal<T extends Record<string, ConfigValue> = Record<string, ConfigValue>>(): Promise<T>
 

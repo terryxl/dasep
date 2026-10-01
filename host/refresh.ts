@@ -9,7 +9,7 @@ import { createKeychainRefreshTokenStore } from '../dasep-storage/src/secret/fac
  *
  * ## 凭据降级到内存（不是明文文件）
  *
- * CRYPTO.zh.md §6 禁止的是把 refresh_token「悄悄降级成明文文件」——那是 at-rest 泄露。
+ * crypto.zh.md §6 禁止的是把 refresh_token「悄悄降级成明文文件」——那是 at-rest 泄露。
  * 而**降级到内存**（进程内 `ctx.dasepSecrets`）是安全的：进程退出即消失，不落盘，
  * 只是「本次会话可续期、无法跨进程」。这是宿主**显式**策略，钥匙串存储类本身仍保持
  * 「不可用即抛」的铁律不降级。

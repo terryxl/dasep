@@ -1,6 +1,6 @@
 # dasep-vault — 凭证保险箱 ★最高优先
 # 职责分层：L1 管控与安全　目录：dasep-plugins/control-security/dasep-vault/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 9 行、§4 第 9 项、§6 依赖图
+# 架构依据：docs/dasep/plugin.zh.md §2.6 第 9 行、§4 第 9 项、§6 依赖图
 id: dasep-vault
 name: 凭证保险箱 ★最高优先
 description: 唯一能拿到明文凭证的地方。整个系统里只有它在调用瞬间把明文注入内存

@@ -1,6 +1,6 @@
 # dasep-connector-core — 连接器公共引擎 ★
 # 职责分层：L5 连接器　目录：dasep-plugins/connectors/dasep-connector-core/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 26 行、§4 第 26 项、§6 依赖图
+# 架构依据：docs/dasep/plugin.zh.md §2.6 第 26 行、§4 第 26 项、§6 依赖图
 id: dasep-connector-core
 name: 连接器公共引擎 ★
 description: 所有连接器的唯一公共机制层，也是"action 变成 Agent 工具"的唯一地点

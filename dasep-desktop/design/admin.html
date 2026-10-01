@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>管理中心 · DASEP 数字AI智能执行中枢</title>
+<style>
+  :root{
+    --bg:#0b0d11;--card:#141922;--card-2:#0f1319;
+    --text:#e8ecf4;--text-2:#a9b2c4;--text-3:#6b7488;
+    --line:#232a38;--line-soft:rgba(255,255,255,.07);
+    --brand:#6d7bff;--violet:#a78bfa;--cyan:#22d3ee;
+    --green:#34d399;--amber:#fbbf24;--red:#f87171;
+    --brand-grad:linear-gradient(135deg,#6d7bff,#8b5cf6);
+    --green-soft:rgba(52,211,153,.14);--red-soft:rgba(248,113,113,.14);
+    --amber-soft:rgba(251,191,36,.14);--cyan-soft:rgba(34,211,238,.14);
+    --radius:18px;--radius-sm:9px;
+    --shadow:0 24px 60px rgba(0,0,0,.5);
+    --mono:ui-monospace,"Cascadia Code",Consolas,monospace;
+  }
+  html,body{height:100%}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;
+    display:flex;align-items:center;justify-content:center;min-height:100vh;padding:28px;
+  }
+  body::before{content:"";position:fixed;inset:0;background:radial-gradient(900px 520px at 50% -8%,rgba(109,123,255,.09),transparent 60%),radial-gradient(700px 400px at 100% 100%,rgba(139,92,246,.07),transparent 60%);pointer-events:none}
+  body::after{content:"";position:fixed;inset:0;background:rgba(0,0,0,.35);pointer-events:none}
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{background:#2a3344;border-radius:8px}
+  button{font-family:inherit;background:none;border:none;color:inherit;cursor:pointer}
+
+  .page{
+    position:relative;z-index:2;width:80%;max-width:1400px;
+    height:min(680px,calc(100vh - 56px));min-height:480px;
+    background:var(--card);border:1px solid var(--line);border-radius:20px;
+    box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden;
+    animation:winin .28s cubic-bezier(.3,1.2,.4,1) both;
+  }
+  @keyframes winin{from{opacity:0;transform:scale(.96) translateY(12px)}to{opacity:1;transform:none}}
+  .page.off{animation:winout .2s ease both;pointer-events:none}
+  @keyframes winout{to{opacity:0;transform:scale(.97)}}
+
+  .win-head{display:flex;align-items:center;gap:12px;padding:16px 22px;border-bottom:1px solid var(--line-soft);background:rgba(255,255,255,.012)}
+  .win-logo{width:34px;height:34px;border-radius:10px;background:var(--brand-grad);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px;color:#fff;box-shadow:0 6px 16px rgba(109,123,255,.4);flex-shrink:0}
+  .win-t{font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px}
+  .win-role{font-size:10.5px;font-weight:600;color:var(--amber);background:var(--amber-soft);border-radius:12px;padding:1px 8px}
+  .win-s{font-size:12px;color:var(--text-3);margin-top:1px}
+  .win-console{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:#fff;background:var(--brand-grad);border-radius:9px;padding:7px 14px;box-shadow:0 6px 14px rgba(109,123,255,.35);transition:.15s;flex-shrink:0}
+  .win-console:hover{filter:brightness(1.12);transform:translateY(-1px)}
+  .win-console svg{width:14px;height:14px}
+  .win-console .ext{font-size:11px;opacity:.85}
+  .wh-close{width:32px;height:32px;border-radius:9px;background:var(--card-2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--text-2);font-size:14px;transition:.15s}
+  .wh-close:hover{color:#fff;border-color:#39425c}
+
+  .win-body{flex:1;display:flex;min-height:0}
+  .win-nav{
+    width:210px;flex-shrink:0;display:flex;flex-direction:column;gap:4px;
+    padding:16px 12px;border-right:1px solid var(--line-soft);background:var(--bg);overflow-y:auto;
+  }
+  .wn-cap{font-size:11px;color:var(--text-3);letter-spacing:.6px;padding:2px 10px 8px}
+  .wn-item{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:var(--radius-sm);color:var(--text-2);cursor:pointer;font-size:13.5px;transition:.15s;position:relative}
+  .wn-item svg{width:16px;height:16px;flex-shrink:0;color:var(--text-3)}
+  .wn-item:hover{background:rgba(255,255,255,.04);color:var(--text)}
+  .wn-item:hover svg{color:var(--text-2)}
+  .wn-item.on{background:var(--card);color:#fff;font-weight:600;box-shadow:inset 0 0 0 1px var(--line)}
+  .wn-item.on svg{color:var(--brand)}
+.wn-item .wn-badge{margin-left:auto;font-size:10px;background:var(--card-2);color:var(--text-3);border-radius:20px;padding:0 6px}
+  .wn-item .wn-badge.hot{background:var(--red);color:#fff}
+  .wn-item .wn-badge{display:none}
+  .win-nav .vn-foot{margin-top:auto;padding-top:12px;font-size:11px;color:var(--text-3);line-height:1.8}
+  .win-nav .vn-foot b{color:var(--amber);font-weight:600}
+
+  .win-main{flex:1;display:flex;flex-direction:column;min-width:0}
+  .wm-head{display:flex;align-items:baseline;gap:12px;padding:16px 26px 14px;border-bottom:1px solid var(--line-soft)}
+  .wm-head .wm-side{margin-left:auto;display:flex;align-items:center;gap:8px;flex-shrink:0}
+  .wm-t{font-size:16px;font-weight:700;letter-spacing:.3px}
+  .wm-s{font-size:12px;color:var(--text-3);margin-top:2px}
+  .vh-vip{margin-left:auto;display:flex;align-items:center;gap:9px;height:34px;padding:0 13px;border-radius:9px;background:linear-gradient(135deg,rgba(109,123,255,.14),rgba(139,92,246,.10));border:1px solid rgba(139,92,246,.35);white-space:nowrap;flex-shrink:0}
+  .vh-vip .crown{width:16px;height:16px;color:#fbbf24;flex-shrink:0}
+  .vh-vip b{font-weight:700;color:#fff;font-size:12px;letter-spacing:.5px}
+  .vh-vip .i{font-size:11px;color:var(--text-3)}
+  .vh-vip .d{font-size:11px;color:var(--text-2)}
+  .vh-vip .exp{color:var(--amber);font-weight:600}
+  .wm-body{flex:1;overflow-y:auto;padding:16px 22px 24px}
+  .st-sec{display:none}
+  .st-sec.on{display:block}
+
+  /* 分组卡片 */
+  .st-group{background:rgba(13,16,21,.55);border:1px solid var(--line);border-radius:var(--radius-sm);padding:2px 14px 6px;margin-bottom:12px}
+  .st-gt{font-size:11.5px;font-weight:700;color:var(--text-3);letter-spacing:.5px;padding:10px 0 2px}
+  .st-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 0;border-top:1px solid var(--line-soft)}
+  .st-group .st-gt + .st-row{border-top:none}
+  .st-lb{font-size:13px}
+  .st-ds{font-size:11.5px;color:var(--text-3);margin-top:2px;line-height:1.45}
+  .st-val{flex-shrink:0;display:flex;align-items:center;gap:8px}
+  .st-sel{font-size:12px;color:var(--text-2);display:flex;align-items:center;gap:7px;cursor:pointer;border:1px solid var(--line);background:var(--card-2);border-radius:8px;padding:5px 10px}
+  .st-sel:hover{border-color:#39425c}
+  .st-sel .caret{color:var(--text-3);font-size:10px}
+  .sw{position:relative;width:34px;height:20px;background:var(--card-2);border:1px solid var(--line);border-radius:20px;cursor:pointer;transition:.2s;flex-shrink:0}
+  .sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--text-3);transition:.2s}
+  .sw.on{background:rgba(109,123,255,.35);border-color:var(--brand)}
+  .sw.on::after{left:16px;background:#fff;box-shadow:0 0 8px rgba(109,123,255,.6)}
+  .wm-reset{font-size:12px;color:var(--text-3);border:1px solid var(--line);border-radius:8px;padding:5px 12px;transition:.15s}
+  .wm-reset:hover{color:#fff;border-color:#39425c}
+  .mk-top{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+  .mk-search{margin-left:auto;display:flex;align-items:center;gap:8px;background:var(--card-2);border:1px solid var(--line);border-radius:9px;padding:6px 11px;color:var(--text-3);min-width:200px;flex-shrink:0}
+  .mk-search input{flex:1;min-width:0;background:none;border:none;outline:none;color:var(--text);font-size:12.5px;font-family:inherit}
+  .mk-search input::placeholder{color:var(--text-3)}
+  .mk-search svg{width:14px;height:14px;flex-shrink:0}
+  .at-tab .cnt{font-size:10px;background:var(--line);color:var(--text-2);border-radius:10px;padding:0 6px}
+  .mk-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(224px,1fr));gap:12px}
+  .mk-card{background:rgba(13,16,21,.55);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px;transition:.15s}
+  .mk-card:hover{border-color:#39425c;transform:translateY(-1px)}
+  .mk-hd{display:flex;align-items:flex-start;gap:10px}
+  .mk-ic{width:38px;height:38px;border-radius:11px;background:var(--brand-grad);display:flex;align-items:center;justify-content:center;color:#fff;flex-shrink:0}
+  .mk-ic svg{width:19px;height:19px}
+  .mk-ic.s2{background:linear-gradient(135deg,#22d3ee,#3b82f6)}
+  .mk-ic.s3{background:linear-gradient(135deg,#34d399,#059669)}
+  .mk-name{font-size:13px;font-weight:700;line-height:1.3}
+  .mk-meta{font-size:11px;color:var(--text-3);margin-top:2px}
+  .mk-ds{font-size:11.5px;color:var(--text-3);line-height:1.55;min-height:32px}
+  .mk-ft{display:flex;align-items:center;gap:8px;margin-top:auto}
+  .mk-rate{font-size:11px;color:var(--amber);font-weight:600;white-space:nowrap}
+  .mk-installs{font-size:11px;color:var(--text-3);white-space:nowrap}
+  .mk-btn{margin-left:auto;font-size:12px;font-weight:600;color:#fff;background:var(--brand-grad);border-radius:8px;padding:5px 12px;transition:.15s;white-space:nowrap}
+  .mk-btn:hover{opacity:.88}
+  .mk-btn.installed{background:transparent;color:var(--text-2);border:1px solid var(--line)}
+  .mk-note{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-3);border:1px dashed var(--line);border-radius:10px;padding:10px 12px;margin-top:12px}
+  .mk-note svg{width:14px;height:14px;flex-shrink:0;color:var(--brand)}
+  .wm-act{display:none}
+  .aud-f{display:flex;align-items:center;gap:16px;padding:10px 14px;flex-wrap:nowrap}
+  .aud-f .f{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-3);white-space:nowrap}
+  .us-bars{display:flex;align-items:flex-end;gap:10px;padding:14px 0 6px}
+  .us-bar{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0}
+  .us-b{width:60%;max-width:26px;border-radius:5px 5px 0 0;background:var(--brand-grad);opacity:.85}
+  .us-bar span{font-size:10px;color:var(--text-3);white-space:nowrap}
+
+  /* 行内操作 / 状态胶囊 */
+  .mg-row{display:flex;align-items:center;gap:12px;padding:11px 2px;border-top:1px solid var(--line-soft)}
+  .st-group .st-gt + .mg-row,.mg-row:first-of-type{border-top:none}
+  .mg-ic{width:30px;height:30px;border-radius:8px;background:var(--card-2);display:flex;align-items:center;justify-content:center;flex-shrink:0}
+  .mg-ic svg{width:15px;height:15px;color:var(--brand)}
+  .mg-t{flex:1;min-width:0}
+  .mg-name{font-size:13px;font-weight:600}
+  .mg-sub{font-size:11.5px;color:var(--text-3);margin-top:1px;line-height:1.45}
+  .mg-time{font-family:var(--mono);font-size:11.5px;color:var(--text-3);flex-shrink:0}
+  .mg-st{font-size:11px;font-weight:600;padding:2px 8px;border-radius:12px;flex-shrink:0}
+  .mg-st.ok{background:var(--green-soft);color:var(--green)}
+  .mg-st.warn{background:var(--amber-soft);color:var(--amber)}
+  .mg-st.cyan{background:var(--cyan-soft);color:var(--cyan)}
+  .mg-st.red{background:var(--red-soft);color:var(--red)}
+  .mg-st.neu{background:var(--card-2);color:var(--text-3)}
+  .mg-op{font-size:12px;color:var(--brand);cursor:pointer;font-weight:600;flex-shrink:0}
+  .mg-act{margin-left:auto;display:flex;gap:6px;align-items:center;flex-shrink:0}
+  .mg-row .mg-act .mg-btn{height:25px;padding:0 11px;font-size:11.5px}
+  .at-tabs{display:flex;align-items:center;gap:2px;background:var(--card-2);border:1px solid var(--line);border-radius:10px;padding:3px;margin-bottom:14px}
+  .at-tab{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:500;color:var(--text-3);padding:4px 12px;border-radius:8px;cursor:pointer;transition:.15s;user-select:none}
+  .at-tab:hover{color:var(--text)}
+  .at-tab.on{background:var(--card);color:#fff;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+  .at-tab .cnt{min-width:16px;text-align:center;font-size:10.5px;line-height:15px;padding:0 5px;border-radius:20px;background:var(--red-soft);color:var(--red);font-weight:600}
+  .mg-op:hover{text-decoration:underline}
+  .mg-btn{font-size:12px;font-weight:600;padding:5px 13px;border-radius:8px;border:1px solid var(--line);color:var(--text-2);flex-shrink:0;transition:.15s}
+  .mg-btn:hover{color:#fff;border-color:#39425c}
+  .mg-btn.primary{background:rgba(109,123,255,.16);border-color:rgba(109,123,255,.5);color:#c7cdff}
+  .mg-btn.primary:hover{background:rgba(109,123,255,.3)}
+
+  /* 统计卡 */
+  .stat-row{display:flex;gap:10px;flex-wrap:wrap;padding:10px 0 14px}
+  .stat{font-size:11.5px;color:var(--text-3);background:var(--card-2);border:1px solid var(--line);border-radius:9px;padding:8px 14px;display:flex;align-items:center;gap:6px}
+  .stat b{font-size:16px}
+  .stat b.g{color:var(--green)}.stat b.r{color:var(--red)}.stat b.a{color:var(--amber)}
+
+  /* 审计日志 */
+  .aud-row{display:flex;align-items:center;gap:10px;padding:8px 2px;border-top:1px solid var(--line-soft);font-family:var(--mono);font-size:11.5px;color:var(--text-2)}
+  .aud-row:first-of-type{border-top:none}
+  .aud-t{color:var(--text-3);flex-shrink:0}
+  .aud-act{flex:1;min-width:0;color:var(--text)}
+  .aud-src{color:var(--text-3);flex-shrink:0}
+  .aud-note{padding:2px 0 6px;font-size:11.5px;color:var(--text-3);line-height:1.6}
+
+  /* 关闭提示 */
+  .hint{position:fixed;inset:0;z-index:3;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;color:var(--text-3);font-size:13px}
+  .hint.show{display:flex}
+  .hint .h-btn{font-size:12.5px;color:#fff;background:var(--brand);border-radius:10px;padding:8px 20px;font-weight:600;box-shadow:0 8px 20px rgba(109,123,255,.4)}
+  .hint .h-btn:hover{filter:brightness(1.1)}
+
+  @media(max-width:820px){
+    body{padding:12px}
+    .page{width:100vw;height:100vh;min-height:0;border-radius:0;border:none}
+    .win-nav{width:100%;flex-direction:row;flex-wrap:nowrap;border-right:none;border-bottom:1px solid var(--line-soft);overflow-x:auto;padding:10px 12px;gap:6px}
+    .wn-cap,.vn-foot{display:none}
+    .wn-item{white-space:nowrap}
+    .win-body{flex-direction:column}
+  }
+</style>
+</head>
+<body>
+  <div class="page" id="page">
+    <div class="win-head">
+      <div class="win-logo">D</div>
+      <div>
+        <div class="win-t">管理中心 <span class="win-role">仅管理员</span></div>
+        <div class="win-s">DASEP 企业控制台 · 张伟 · 部门管理员</div>
+      </div>
+      <div class="vh-vip" title="服务时间 2026-01-01 ~ 2026-12-31 · 剩 92 天">
+        <svg class="crown" viewBox="0 0 24 24" fill="currentColor"><path d="M3 18V7l3.2 3.2L12 4l5.8 6.2L21 7v11H3z"/><path d="M3 21h18v-1.5H3z"/></svg>
+        <b>VIP · 专业版</b>
+        <span class="i">服务 2026-01-01 ~ 2026-12-31</span>
+        <span class="exp">剩 92 天</span>
+      </div>
+      <button class="win-console" id="consoleBtn" title="在浏览器中打开云端控制台"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><circle cx="12" cy="19" r="1"/></svg>云端控制台<span class="ext">↗</span></button>
+      <button class="wh-close" id="winClose" aria-label="关闭">✕</button>
+    </div>
+    <div class="win-body">
+      <nav class="win-nav">
+        <div class="wn-cap">管理中心</div>
+        <div class="wn-item on" data-s="kb" data-t="企业知识库" data-sub="企业知识库 · 文档库、索引与检索策略"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>企业知识库<span class="wn-badge">4</span></div>
+        <div class="wn-item" data-s="promptRev" data-t="提示词管理" data-sub="提示词模板与成员提交变更管理"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>提示词管理<span class="wn-badge">3</span></div>
+        <div class="wn-item" data-s="skillRev" data-t="技能管理" data-sub="Skill 资产与成员提交变更管理"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>技能管理<span class="wn-badge">2</span></div>
+        <div class="wn-item" data-s="connRev" data-t="连接器管理" data-sub="连接与授权申请管理"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M5.62 6.36a5 5 0 0 0-.07 6.79"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>连接器管理<span class="wn-badge">3</span></div>
+        <div class="wn-item" data-s="market" data-t="应用市场" data-sub="提示词 · 技能 · 连接器 — 搜索、安装与新增"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>应用市场</div>
+        
+        <div class="wn-item" data-s="perm" data-t="权限管理" data-sub="角色与成员授权"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3"/></svg>权限管理</div>
+        <div class="wn-item" data-s="apv" data-t="审批历史" data-sub="审批记录与统计"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>审批历史<span class="wn-badge hot">3</span></div>
+        <div class="wn-item" data-s="audit" data-t="审计日志" data-sub="全量操作留痕与导出"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>审计日志</div>
+        <div class="wn-item" data-s="usage" data-t="用量统计" data-sub="大模型 Token、调用次数与存储用量"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="8"/><rect x="12" y="6" width="3" height="12"/><rect x="17" y="14" width="3" height="4"/></svg>用量统计</div>
+        <div class="wn-item" data-s="model" data-t="模型设置" data-sub="大模型、向量模型与重排模型"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg>模型设置</div>
+        <div class="wn-item" data-s="plug" data-t="插件配置" data-sub="扩展能力插件的安装、启停与运行策略"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v2.5H7.5a2 2 0 0 0 0 4H9v2H6a2 2 0 0 0 0 4h3v3.5a2 2 0 0 0 4 0V15.5H16a2 2 0 0 0 0-4h-3v-2h1.5a2 2 0 0 0 0-4H13V3z"/></svg>插件配置</div>
+      </nav>
+
+      <main class="win-main">
+        <div class="wm-head">
+            <div>
+              <div class="wm-t" id="wmTitle">知识库</div>
+              <div class="wm-s" id="wmSub">文档库、索引与检索策略</div>
+            </div>
+            <div class="wm-side" id="wmSide"></div>
+          </div>
+        <div class="wm-body">
+
+          <!-- 知识库 -->
+          <div class="st-sec on" data-s="kb">
+            <div class="wm-act"><button class="mg-btn" onclick="return false">重建索引</button><button class="mg-btn primary" onclick="return false">上传文档</button></div>
+            <div class="st-group">
+              <div class="st-gt">企业知识库概览</div>
+              <div class="st-row"><div><div class="st-lb">已接入的库</div><div class="st-ds">财务制度 · 流程 SOP · 合同模板 · 法规资料</div></div><div class="st-val" style="font-size:12px;color:var(--text-2)">4 个库 · 126 MB · 42,380 条</div></div>
+              <div class="st-row"><div><div class="st-lb">索引状态</div><div class="st-ds">向量 + 全文索引 · 最近更新 09:41</div></div><div class="st-val"><span class="mg-st ok">已同步</span></div></div>
+              <div class="st-row"><div><div class="st-lb">自动增量索引</div><div class="st-ds">文档变更后 10 分钟内重建</div></div><div class="st-val"><div class="sw on"></div></div></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">文档库</div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></div><div class="mg-t"><div class="mg-name">财务制度规范</div><div class="mg-sub">18,420 条 · 92 MB</div></div><span class="mg-st ok">已索引</span><span class="mg-op">管理</span></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></div><div class="mg-t"><div class="mg-name">业务流程 SOP</div><div class="mg-sub">9,860 条 · 21 MB</div></div><span class="mg-st ok">已索引</span><span class="mg-op">管理</span></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></div><div class="mg-t"><div class="mg-name">合同模板</div><div class="mg-sub">5,120 条 · 8 MB · 版本受控</div></div><span class="mg-st warn">已冻结</span><span class="mg-op">管理</span></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></div><div class="mg-t"><div class="mg-name">法规资料</div><div class="mg-sub">8,980 条 · 12 MB</div></div><span class="mg-st cyan">同步中</span><span class="mg-op">管理</span></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">检索策略</div>
+              <div class="st-row"><div><div class="st-lb">默认引用片段数</div></div><div class="st-val"><div class="st-sel">3 条<span class="caret">▾</span></div></div></div>
+              <div class="st-row"><div><div class="st-lb">相似度阈值</div></div><div class="st-val"><div class="st-sel">0.65<span class="caret">▾</span></div></div></div>
+            </div>
+          </div>
+
+                    ﻿          <!-- 提示词管理 -->
+          <div class="st-sec" data-s="promptRev">
+            <div class="wm-act"><button class="mg-btn primary" onclick="return false">新建提示词</button><button class="mg-btn" onclick="return false">批量通过</button></div>
+            <div class="st-group">
+              <div class="st-gt">待审核 · 3</div>
+              <div class="mg-row"><div class="mg-time">09:15</div><div class="mg-t"><div class="mg-name">张伟 提交《销售话术优化》模板</div><div class="mg-sub">提示词 · 版本 v3 · 变更说明按最新口径更新</div></div><span class="mg-st warn">待审核</span><button class="mg-btn" style="height:26px" onclick="return false">通过</button><button class="mg-btn" style="height:26px" onclick="return false">驳回</button></div>
+              <div class="mg-row"><div class="mg-time">09:02</div><div class="mg-t"><div class="mg-name">李娜 提交《催款函措辞更新》</div><div class="mg-sub">提示词 · 版本 v2 · 措辞去繁从简</div></div><span class="mg-st warn">待审核</span><button class="mg-btn" style="height:26px" onclick="return false">通过</button><button class="mg-btn" style="height:26px" onclick="return false">驳回</button></div>
+              <div class="mg-row"><div class="mg-time">08:47</div><div class="mg-t"><div class="mg-name">王敏 提交《周报节选指导》</div><div class="mg-sub">提示词 · 版本 v1 · 新人发布</div></div><span class="mg-st warn">待审核</span><button class="mg-btn" style="height:26px" onclick="return false">通过</button><button class="mg-btn" style="height:26px" onclick="return false">驳回</button></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">提示词模板</div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg></div><div class="mg-t"><div class="mg-name">供应商催款函</div><div class="mg-sub">DASEP 官方 · v3.2.0</div></div><span class="mg-st ok">已生效</span><button class="mg-btn" onclick="return false">配置</button></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l1.7 4.3L18 11l-4.3 1.7L12 17l-1.7-4.3L6 11l4.3-1.7z"/></svg></div><div class="mg-t"><div class="mg-name">销售话术生成</div><div class="mg-sub">DASEP 官方 · v1.3.0</div></div><span class="mg-st ok">已生效</span><button class="mg-btn" onclick="return false">配置</button></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h5M8 17h8"/></svg></div><div class="mg-t"><div class="mg-name">周报自动汇总</div><div class="mg-sub">团队市场 · v2.0.1</div></div><span class="mg-st ok">已生效</span><button class="mg-btn" onclick="return false">配置</button></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M3 20h18M8 8v4M12 8v4M16 8v4"/></svg></div><div class="mg-t"><div class="mg-name">会议纪要整理</div><div class="mg-sub">DASEP 官方 · v1.5.0</div></div><span class="mg-st ok">已生效</span><button class="mg-btn" onclick="return false">配置</button></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">注入与审核策略</div>
+              <div class="st-row"><div><div class="st-lb">注入位置</div><div class="st-ds">提示词注入到系统消息首部</div></div><div class="st-val"><div class="st-sel">上下文首部<span class="caret">▾</span></div></div></div>
+              <div class="st-row"><div><div class="st-lb">全局注入权重</div><div class="st-ds">越高则越靠近主体指令</div></div><div class="st-val"><div class="st-sel">高<span class="caret">▾</span></div></div></div>
+              <div class="st-row"><div><div class="st-lb">默认审核人</div></div><div class="st-val"><div class="st-sel">部门管理员<span class="caret">▾</span></div></div></div>
+              <div class="st-row"><div><div class="st-lb">直接生效阈值</div><div class="st-ds">仅面向管理者的模板可跳过审核</div></div><div class="st-val"><div class="sw on"></div></div></div>
+              <div class="st-row"><div><div class="st-lb">敏感词筛查</div><div class="st-ds">发布前命中内部词表即驳回</div></div><div class="st-val"><div class="sw on"></div></div></div>
+            </div>
+          </div>
+
+          <!-- 技能管理 -->
+          <div class="st-sec" data-s="skillRev">
+            <div class="wm-act"><button class="mg-btn" onclick="return false">刷新匹配</button><button class="mg-btn primary" onclick="return false">新建技能</button></div>
+            <div class="st-group">
+              <div class="st-gt">待审核 · 2</div>
+              <div class="mg-row"><div class="mg-time">09:10</div><div class="mg-t"><div class="mg-name">张伟 提交《金蝶账单核对》技能</div><div class="mg-sub">Skill · 版本 v1 · 仅管理员可见</div></div><span class="mg-st warn">待审核</span><button class="mg-btn" style="height:26px" onclick="return false">通过</button><button class="mg-btn" style="height:26px" onclick="return false">驳回</button></div>
+              <div class="mg-row"><div class="mg-time">08:40</div><div class="mg-t"><div class="mg-name">李娜 提交《邮件自动归档》</div><div class="mg-sub">Skill · 版本 v1 · 个人使用</div></div><span class="mg-st warn">待审核</span><button class="mg-btn" style="height:26px" onclick="return false">通过</button><button class="mg-btn" style="height:26px" onclick="return false">驳回</button></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">技能列表</div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h5M8 17h8"/></svg></div><div class="mg-t"><div class="mg-name">Excel 报表专家</div><div class="mg-sub">DASEP 官方 · v2.3.0</div></div><span class="mg-st ok">已启用</span><button class="mg-btn" onclick="return false">配置</button></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12 6 8l12 0-3 4 3 4-12 0z"/></svg></div><div class="mg-t"><div class="mg-name">合同条款审查</div><div class="mg-sub">团队市场 · v0.9.4</div></div><span class="mg-st ok">已启用</span><button class="mg-btn" onclick="return false">配置</button></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h12"/><path d="M18 14v6M14 18h8"/></svg></div><div class="mg-t"><div class="mg-name">数据清洗引擎</div><div class="mg-sub">DASEP 官方 · v1.7.2</div></div><span class="mg-st ok">已启用</span><button class="mg-btn" onclick="return false">配置</button></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14l3-4 3 2 4-5"/></svg></div><div class="mg-t"><div class="mg-name">市场分析</div><div class="mg-sub">团队市场 · v1.0.2</div></div><span class="mg-st warn">待更新</span><button class="mg-btn" onclick="return false">更新</button></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">运行控制</div>
+              <div class="st-row"><div><div class="st-lb">失败自动重试</div><div class="st-ds">最多重试 2 次，指数退避</div></div><div class="st-val"><div class="sw on"></div></div></div>
+              <div class="st-row"><div><div class="st-lb">串行执行</div><div class="st-ds">同一会话内技能按序执行</div></div><div class="st-val"><div class="sw on"></div></div></div>
+              <div class="st-row"><div><div class="st-lb">运行内存上限</div><div class="st-ds">超限自动终止并告警</div></div><div class="st-val"><div class="st-sel">256 MB<span class="caret">▾</span></div></div></div>
+            </div>
+          </div>
+
+          <!-- 连接器管理 -->
+          <div class="st-sec" data-s="connRev">
+            <div class="wm-act"><button class="mg-btn" onclick="return false">全部测试</button><button class="mg-btn primary" onclick="return false">新增连接</button></div>
+            <div class="st-group">
+              <div class="st-gt">待审核 · 3</div>
+              <div class="mg-row"><div class="mg-time">09:20</div><div class="mg-t"><div class="mg-name">新增连接 金蝶云星空（测试环境）</div><div class="mg-sub">张伟 · 连接器接入申请</div></div><span class="mg-st warn">待审核</span><button class="mg-btn" style="height:26px" onclick="return false">通过</button><button class="mg-btn" style="height:26px" onclick="return false">驳回</button></div>
+              <div class="mg-row"><div class="mg-time">08:55</div><div class="mg-t"><div class="mg-name">CRM 销售云 · 授权范围扩大</div><div class="mg-sub">李娜 · 需读提单与跟进</div></div><span class="mg-st warn">待审核</span><button class="mg-btn" style="height:26px" onclick="return false">通过</button><button class="mg-btn" style="height:26px" onclick="return false">驳回</button></div>
+              <div class="mg-row"><div class="mg-time">08:31</div><div class="mg-t"><div class="mg-name">飞书开放平台 · 接入申请</div><div class="mg-sub">王敏 · 多维表格对接</div></div><span class="mg-st warn">待审核</span><button class="mg-btn" style="height:26px" onclick="return false">通过</button><button class="mg-btn" style="height:26px" onclick="return false">驳回</button></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">已接入系统</div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h14l-1 12H6L5 9z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg></div><div class="mg-t"><div class="mg-name">金蝶云星空</div><div class="mg-sub">账套、单据与库存 · 只写已授权单据</div></div><span class="mg-st ok">已连接</span><button class="mg-btn" onclick="return false">配置</button></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="11" rx="2"/><path d="M6 11h8M6 15h5"/></svg></div><div class="mg-t"><div class="mg-name">本地 WMS</div><div class="mg-sub">出入库编码映射 · 双向同步</div></div><span class="mg-st ok">已连接</span><button class="mg-btn" onclick="return false">配置</button></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><div class="mg-t"><div class="mg-name">CRM 销售云</div><div class="mg-sub">商机与跟进 · 授权待审批</div></div><span class="mg-st warn">未授权</span><button class="mg-btn" onclick="return false">授权</button></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">数据域映射</div>
+              <div class="mg-row"><div class="mg-time">物码</div><div class="mg-t"><div class="mg-name">金蝶物料编码 → DASEP 物码</div><div class="mg-sub">双向映射 · 冲突以金蝶为源</div></div><button class="mg-btn" onclick="return false">编辑</button></div>
+              <div class="mg-row"><div class="mg-time">状态</div><div class="mg-t"><div class="mg-name">订单状态 → 统一口径</div><div class="mg-sub">草稿/审批中/已过账/已作废</div></div><button class="mg-btn" onclick="return false">编辑</button></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">授权策略</div>
+              <div class="st-row"><div><div class="st-lb">数据脱敏</div><div class="st-ds">导出与回源时掩码手机号/账号</div></div><div class="st-val"><div class="sw on"></div></div></div>
+              <div class="st-row"><div><div class="st-lb">只读连接</div><div class="st-ds">非审批通过的写操作一律拦截</div></div><div class="st-val"><div class="sw on"></div></div></div>
+            </div>
+          </div>
+
+  <!-- 应用市场 -->
+          <div class="st-sec" data-s="market">
+            <div class="mk-top">
+              <div class="at-tabs" id="marketTabs">
+                <span class="at-tab on" data-t="prompt">提示词 <span class="cnt">8</span></span>
+                <span class="at-tab" data-t="skill">技能 <span class="cnt">6</span></span>
+                <span class="at-tab" data-t="conn">连接器 <span class="cnt">6</span></span>
+              </div>
+              <div class="mk-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><input placeholder="搜索提示词 / 技能 / 连接器"></div>
+              <button class="mg-btn primary" onclick="return false">＋ 新加</button>
+            </div>
+            <div id="mkPrompt">
+              <div class="mk-grid">
+                <div class="mk-card" data-kind="prompt"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l1.7 4.3L18 11l-4.3 1.7L12 17l-1.7-4.3L6 11l4.3-1.7z"/></svg></div><div><div class="mk-name">销售话术生成</div><div class="mk-meta">DASEP 官方 · v1.3.0</div></div></div><div class="mk-ds">按客户画像生成跟进话术，支持行业模板与语气切换。</div><div class="mk-ft"><span class="mk-rate">★ 4.8</span><span class="mk-installs">1,240 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+                <div class="mk-card" data-kind="prompt"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10V5a2 2 0 0 1 2-2h5l6-2-2 6 2 2-2 3 4 4-7 7z"/></svg></div><div><div class="mk-name">供应商催款函</div><div class="mk-meta">DASEP 官方 · v1.1.2</div></div></div><div class="mk-ds">按账期与往来记录一键起草催款函，附对账摘要。</div><div class="mk-ft"><span class="mk-rate">★ 4.6</span><span class="mk-installs">986 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+                <div class="mk-card" data-kind="prompt"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h5M8 17h8"/></svg></div><div><div class="mk-name">周报自动汇总</div><div class="mk-meta">团队市场 · v2.0.1</div></div></div><div class="mk-ds">聚合本周任务、审批与邮件生成结构化周报。</div><div class="mk-ft"><span class="mk-rate">★ 4.4</span><span class="mk-installs">2,310 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+                <div class="mk-card" data-kind="prompt"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/><path d="M14 2H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6z"/><path d="M9 6a3 3 0 0 0 6 0h3v4h-3a3 3 0 0 0-6 0z"/></svg></div><div><div class="mk-name">竞品分析报告</div><div class="mk-meta">团队市场 · v1.0.4</div></div></div><div class="mk-ds">扫描价格、功能与舆情输出竞品对比报告。</div><div class="mk-ft"><span class="mk-rate">★ 4.2</span><span class="mk-installs">654 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+                <div class="mk-card" data-kind="prompt"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M3 20h18M8 8v4M12 8v4M16 8v4"/></svg></div><div><div class="mk-name">会议纪要整理</div><div class="mk-meta">DASEP 官方 · v1.5.0</div></div></div><div class="mk-ds">转写后自动提炼待办、结论与责任人。</div><div class="mk-ft"><span class="mk-rate">★ 4.7</span><span class="mk-installs">3,052 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+                <div class="mk-card" data-kind="prompt"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg></div><div><div class="mk-name">Excel 数据核查</div><div class="mk-meta">社区市场 · v0.9.1</div></div></div><div class="mk-ds">按规则批量核查表格口径与越界值。</div><div class="mk-ft"><span class="mk-rate">★ 4.0</span><span class="mk-installs">388 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+                <div class="mk-card" data-kind="prompt"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.7 4.3 4.3 1.7-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7z"/><path d="M4 18l1 2.5L7.5 22 6 19.5c-.8-1-1.4-1-2 0z"/></svg></div><div><div class="mk-name">客户回访跟进</div><div class="mk-meta">团队市场 · v1.2.3</div></div></div><div class="mk-ds">结合 CRM 记录生成回访提纲并预约提醒。</div><div class="mk-ft"><span class="mk-rate">★ 4.5</span><span class="mk-installs">1,102 次安装</span><span class="mk-st warn">待更新</span><button class="mk-btn">更新</button></div></div>
+                <div class="mk-card" data-kind="prompt"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-5M9 15l3 3 3-3"/></svg></div><div><div class="mk-name">产品需求文档</div><div class="mk-meta">社区市场 · v0.8.2</div></div></div><div class="mk-ds">从对话纪要自动整理 PRD 结构与验收标准。</div><div class="mk-ft"><span class="mk-rate">★ 3.9</span><span class="mk-installs">233 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+              </div>
+            </div>
+            <div id="mkSkill" style="display:none">
+              <div class="mk-grid">
+                <div class="mk-card" data-kind="skill"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h5M8 17h8"/></svg></div><div><div class="mk-name">Excel 报表专家</div><div class="mk-meta">DASEP 官方 · v2.3.0</div></div></div><div class="mk-ds">透视汇总、公式校验与可视化报表编排。</div><div class="mk-ft"><span class="mk-rate">★ 4.9</span><span class="mk-installs">5,421 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+                <div class="mk-card" data-kind="skill"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h12"/><path d="M18 14v6M14 18h8"/></svg></div><div><div class="mk-name">数据清洗引擎</div><div class="mk-meta">DASEP 官方 · v1.7.2</div></div></div><div class="mk-ds">去重、补全与口径统一，支持 40+ 清洗规则。</div><div class="mk-ft"><span class="mk-rate">★ 4.7</span><span class="mk-installs">3,880 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+                <div class="mk-card" data-kind="skill"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg></div><div><div class="mk-name">邮件商务撰写</div><div class="mk-meta">团队市场 · v1.2.0</div></div></div><div class="mk-ds">语气适配中英文商务邮件，自动排版签名。</div><div class="mk-ft"><span class="mk-rate">★ 4.3</span><span class="mk-installs">1,742 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+                <div class="mk-card" data-kind="skill"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12 6 8l12 0-3 4 3 4-12 0z"/></svg></div><div><div class="mk-name">合同条款审查</div><div class="mk-meta">团队市场 · v0.9.4</div></div></div><div class="mk-ds">风险条款标注、变更差异与修改建议。</div><div class="mk-ft"><span class="mk-rate">★ 4.1</span><span class="mk-installs">927 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+                <div class="mk-card" data-kind="skill"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14l3-4 3 2 4-5"/></svg></div><div><div class="mk-name">市场趋势分析</div><div class="mk-meta">社区市场 · v1.0.2</div></div></div><div class="mk-ds">销量、价格与舆情联动输出趋势研判。</div><div class="mk-ft"><span class="mk-rate">★ 4.4</span><span class="mk-installs">1,513 次安装</span><span class="mk-st warn">待更新</span><button class="mk-btn">更新</button></div></div>
+                <div class="mk-card" data-kind="skill"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 18l6-6-4-4-6 6v4h4z"/><path d="M8 17l-4 4"/><rect x="7" y="8" width="10" height="5" rx="1"/></svg></div><div><div class="mk-name">代码审查助手</div><div class="mk-meta">DASEP 官方 · v1.4.1</div></div></div><div class="mk-ds">按规范检查提交差异，回归风险提示。</div><div class="mk-ft"><span class="mk-rate">★ 4.6</span><span class="mk-installs">2,240 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+              </div>
+            </div>
+            <div id="mkConn" style="display:none">
+              <div class="mk-grid">
+                <div class="mk-card" data-kind="conn"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h14l-1 12H6L5 9z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg></div><div><div class="mk-name">金蝶云星空</div><div class="mk-meta">DASEP 官方 · v3.1.0</div></div></div><div class="mk-ds">账套、单据与库存双写，含权限隔离。</div><div class="mk-ft"><span class="mk-rate">★ 4.9</span><span class="mk-installs">3,120 次接入</span><span class="mk-st ok">已连接</span><button class="mk-btn installed">已连接</button></div></div>
+                <div class="mk-card" data-kind="conn"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20M4 12a9 9 0 0 1 16 0M4 12a9 9 0 0 0 16 0"/><rect x="9" y="14" width="6" height="7" rx="1"/></svg></div><div><div class="mk-name">本地 WMS</div><div class="mk-meta">团队市场 · v2.2.1</div></div></div><div class="mk-ds">出入库实时回传与库位状态同步。</div><div class="mk-ft"><span class="mk-rate">★ 4.5</span><span class="mk-installs">1,846 次接入</span><span class="mk-st ok">已连接</span><button class="mk-btn installed">已连接</button></div></div>
+                <div class="mk-card" data-kind="conn"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><div><div class="mk-name">CRM 销售云</div><div class="mk-meta">团队市场 · v1.6.0</div></div></div><div class="mk-ds">商机、跟进与漏斗数据双向同步。</div><div class="mk-ft"><span class="mk-rate">★ 4.2</span><span class="mk-installs">990 次接入</span><span class="mk-st warn">未授权</span><button class="mk-btn">授权</button></div></div>
+                <div class="mk-card" data-kind="conn"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3v-7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg></div><div><div class="mk-name">企业微信</div><div class="mk-meta">DASEP 官方 · v1.9.2</div></div></div><div class="mk-ds">审批推送、告警提醒与机器人命令。</div><div class="mk-ft"><span class="mk-rate">★ 4.8</span><span class="mk-installs">8,410 次接入</span><span class="mk-st ok">已连接</span><button class="mk-btn installed">已连接</button></div></div>
+                <div class="mk-card" data-kind="conn"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 16l9 5 9-5"/></svg></div><div><div class="mk-name">飞书开放平台</div><div class="mk-meta">社区市场 · v1.0.1</div></div></div><div class="mk-ds">多维表格与审批流对接，免代码搭建。</div><div class="mk-ft"><span class="mk-rate">★ 4.1</span><span class="mk-installs">704 次接入</span><span class="mk-st cyan">未接入</span><button class="mk-btn">接入</button></div></div>
+                <div class="mk-card" data-kind="conn"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg></div><div><div class="mk-name">邮件 SMTP</div><div class="mk-meta">DASEP 官方 · v1.2.4</div></div></div><div class="mk-ds">定时摘要、审计副本与失败重发。</div><div class="mk-ft"><span class="mk-rate">★ 4.3</span><span class="mk-installs">2,687 次接入</span><span class="mk-st ok">已连接</span><button class="mk-btn installed">已连接</button></div></div>
+              </div>
+            </div>
+            <div class="mk-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 1 7 7c0 2.4-1.2 3.8-2.2 5-.7.9-1.8 1.4-1.8 2.5h-6c0-1.1-1.1-1.6-1.8-2.5C6.2 12.8 5 11.4 5 9a7 7 0 0 1 7-7z"/><path d="M9 22a3 3 0 0 0 6 0"/></svg>新加内容需提交审核后进入市场 · 个人与团队市场均可发布，支持评分与自动更新</div>
+          </div>
+
+<!-- 权限管理 -->
+          <div class="st-sec" data-s="perm">
+            <div class="wm-act"><button class="mg-btn primary" onclick="return false">新建角色</button></div>
+            <div class="st-group">
+              <div class="st-gt">角色</div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3"/></svg></div><div class="mg-t"><div class="mg-name">部门管理员</div><div class="mg-sub">全部权限 · 管理中心可见</div></div><span class="mg-st neu">1 人</span><span class="mg-op">管理</span></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3"/></svg></div><div class="mg-t"><div class="mg-name">审批员</div><div class="mg-sub">写操作审批 · 审计查询</div></div><span class="mg-st neu">3 人</span><span class="mg-op">管理</span></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3"/></svg></div><div class="mg-t"><div class="mg-name">普通成员</div><div class="mg-sub">只读 + 发起任务</div></div><span class="mg-st neu">12 人</span><span class="mg-op">管理</span></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3"/></svg></div><div class="mg-t"><div class="mg-name">访客</div><div class="mg-sub">仅知识库检索</div></div><span class="mg-st neu">2 人</span><span class="mg-op">管理</span></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">成员</div>
+              <div class="mg-row"><div class="mg-time">张</div><div class="mg-t"><div class="mg-name">张伟</div><div class="mg-sub">部门管理员 · 财务一部</div></div><span class="mg-st ok">启用</span><span class="mg-op">管理</span></div>
+              <div class="mg-row"><div class="mg-time">王</div><div class="mg-t"><div class="mg-name">王敏</div><div class="mg-sub">审批员 · 财务一部</div></div><span class="mg-st ok">启用</span><span class="mg-op">管理</span></div>
+              <div class="mg-row"><div class="mg-time">李</div><div class="mg-t"><div class="mg-name">李娜</div><div class="mg-sub">审批员 · 生产一部</div></div><span class="mg-st ok">启用</span><span class="mg-op">管理</span></div>
+              <div class="mg-row"><div class="mg-time">周</div><div class="mg-t"><div class="mg-name">周舟</div><div class="mg-sub">普通成员 · 财务一部</div></div><span class="mg-st warn">停用</span><span class="mg-op">管理</span></div>
+            </div>
+          </div>
+
+          <!-- 审批历史 -->
+          <div class="st-sec" data-s="apv">
+            <div class="stat-row">
+              <div class="stat"><b class="g">5</b>今日通过</div>
+              <div class="stat"><b class="r">1</b>今日驳回</div>
+              <div class="stat"><b class="a">3</b>待审批</div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">审批记录</div>
+              <div class="mg-row"><div class="mg-time">09:30</div><div class="mg-t"><div class="mg-name">张伟 → 起草供应商催款函</div><div class="mg-sub">写操作 · 发送邮件 · 附件 1</div></div><span class="mg-st red">写操作</span><span class="mg-st ok">通过</span><span class="mg-op">详情</span></div>
+              <div class="mg-row"><div class="mg-time">09:12</div><div class="mg-t"><div class="mg-name">李娜 → 删除过期库存记录 236 条</div><div class="mg-sub">写操作 · 影响 4 个表</div></div><span class="mg-st red">写操作</span><span class="mg-st ok">通过</span><span class="mg-op">详情</span></div>
+              <div class="mg-row"><div class="mg-time">08:45</div><div class="mg-t"><div class="mg-name">王敏 → 批量更新供应商主数据</div><div class="mg-sub">连接器 · 金蝶云星空</div></div><span class="mg-st cyan">连接器</span><span class="mg-st red">驳回</span><span class="mg-op">详情</span></div>
+              <div class="mg-row"><div class="mg-time">08:20</div><div class="mg-t"><div class="mg-name">张伟 → 导出《对账单一期》Excel</div><div class="mg-sub">导出 · 脱敏后交付</div></div><span class="mg-st warn">导出</span><span class="mg-st ok">通过</span><span class="mg-op">详情</span></div>
+            </div>
+          </div>
+
+          <!-- 审计日志 -->
+          <div class="st-sec" data-s="audit">
+            <div class="wm-act"><button class="mg-btn primary" onclick="return false">导出日志</button></div>
+            <div class="st-group aud-f">
+              <span class="f">时间范围 <span class="st-sel">近 7 天<span class="caret">▾</span></span></span>
+              <span class="f">操作类型 <span class="st-sel">全部<span class="caret">▾</span></span></span>
+              <span class="f">仅失败 / 告警 <span class="sw"></span></span>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">日志流</div>
+              <div class="aud-note">日志仅追加、不可篡改 · 管理员会话明文记录</div>
+              <div class="aud-row"><span class="aud-t">10:02:11</span><span>张伟</span><span class="aud-act">更新提示词「供应商催款函」</span><span class="aud-src">10.0.4.18</span><span class="mg-st ok">成功</span></div>
+              <div class="aud-row"><span class="aud-t">09:41:02</span><span>系统</span><span class="aud-act">知识库增量索引完成</span><span class="aud-src">daemon</span><span class="mg-st ok">成功</span></div>
+              <div class="aud-row"><span class="aud-t">09:35:41</span><span>李娜</span><span class="aud-act">登录 · 设备校验通过</span><span class="aud-src">10.0.4.12</span><span class="mg-st ok">成功</span></div>
+              <div class="aud-row"><span class="aud-t">09:12:05</span><span>张伟</span><span class="aud-act">发起审批 删除过期库存记录</span><span class="aud-src">10.0.4.18</span><span class="mg-st cyan">待审</span></div>
+              <div class="aud-row"><span class="aud-t">08:45:18</span><span>王敏</span><span class="aud-act">批量更新供应商主数据</span><span class="aud-src">10.0.4.22</span><span class="mg-st red">被驳回</span></div>
+              <div class="aud-row"><span class="aud-t">07:59:30</span><span>张伟</span><span class="aud-act">导出脱敏对账单失败 · 超时</span><span class="aud-src">10.0.4.18</span><span class="mg-st warn">告警</span></div>
+            </div>
+          </div>
+
+          <!-- 模型设置 -->
+          <div class="st-sec" data-s="model">
+            <div class="wm-act"><button class="mg-btn" onclick="return false">测试连通性</button></div>
+            <div class="at-tabs" id="modelTabs">
+              <span class="at-tab on" data-t="llm">大模型</span>
+              <span class="at-tab" data-t="emb">向量模型</span>
+              <span class="at-tab" data-t="rerank">重排模型</span>
+            </div>
+            <div id="mdLlm">
+              <div class="st-group">
+                <div class="st-gt">推理大模型</div>
+                <div class="st-row"><div><div class="st-lb">主对话模型</div><div class="st-ds">指令理解、规划与生成</div></div><div class="st-val"><span class="mg-st ok">已接入</span><div class="st-sel">dasep-llm-pro-32k<span class="caret">▾</span></div></div></div>
+                <div class="st-row"><div><div class="st-lb">快速模型（轻任务）</div><div class="st-ds">意图识别、摘要等低延迟任务</div></div><div class="st-val"><span class="mg-st ok">已接入</span><div class="st-sel">dasep-llm-fast-16k<span class="caret">▾</span></div></div></div>
+                <div class="st-row"><div><div class="st-lb">温度</div></div><div class="st-val"><div class="st-sel">0.3<span class="caret">▾</span></div></div></div>
+                <div class="st-row"><div><div class="st-lb">上下文窗口</div></div><div class="st-val"><div class="st-sel">32K<span class="caret">▾</span></div></div></div>
+              </div>
+              <div class="st-group">
+                <div class="st-gt">运行策略</div>
+                <div class="st-row"><div><div class="st-lb">超时自动降级</div><div class="st-ds">主模型超时切换到快速模型</div></div><div class="st-val"><div class="sw on"></div></div></div>
+                <div class="st-row"><div><div class="st-lb">敏感任务强制主模型</div><div class="st-ds">财务口径、审批类不参与降级</div></div><div class="st-val"><div class="sw on"></div></div></div>
+              </div>
+            </div>
+            <div id="mdEmb" style="display:none">
+              <div class="st-group">
+                <div class="st-gt">向量模型（Embedding）</div>
+                <div class="st-row"><div><div class="st-lb">向量模型</div><div class="st-ds">文档与查询统一向量化</div></div><div class="st-val"><span class="mg-st ok">已接入</span><div class="st-sel">dasep-embed-1536<span class="caret">▾</span></div></div></div>
+                <div class="st-row"><div><div class="st-lb">向量维度</div></div><div class="st-val"><div class="st-sel">1536<span class="caret">▾</span></div></div></div>
+                <div class="st-row"><div><div class="st-lb">分块大小</div><div class="st-ds">每文档片段 token 上限</div></div><div class="st-val"><div class="st-sel">512 tokens<span class="caret">▾</span></div></div></div>
+                <div class="st-row"><div><div class="st-lb">索引类型</div></div><div class="st-val"><div class="st-sel">向量 + 全文混合<span class="caret">▾</span></div></div></div>
+              </div>
+              <div class="st-group">
+                <div class="st-gt">维护</div>
+                <div class="st-row"><div><div class="st-lb">自动增量索引</div><div class="st-ds">文档变更后 10 分钟内重建 · 最近 09:41</div></div><div class="st-val"><div class="sw on"></div></div></div>
+                <div class="st-row"><div style="flex:1;min-width:0"><div class="st-lb">批量重建索引</div><div class="st-ds">全库重建预计 6 分 20 秒 · 128 MB</div></div><div class="st-val"><button class="mg-btn" style="height:26px" onclick="return false">重建</button></div></div>
+              </div>
+            </div>
+            <div id="mdRerank" style="display:none">
+              <div class="st-group">
+                <div class="st-gt">重排模型（Rerank）</div>
+                <div class="st-row"><div><div class="st-lb">启用重排</div><div class="st-ds">多路召回候选项精排</div></div><div class="st-val"><div class="sw on"></div></div></div>
+                <div class="st-row"><div><div class="st-lb">重排模型</div></div><div class="st-val"><span class="mg-st ok">已接入</span><div class="st-sel">dasep-rerank-base<span class="caret">▾</span></div></div></div>
+                <div class="st-row"><div><div class="st-lb">Top-K 重排条数</div></div><div class="st-val"><div class="st-sel">15<span class="caret">▾</span></div></div></div>
+                <div class="st-row"><div><div class="st-lb">最小通过得分</div><div class="st-ds">低于阈值的片段不进入引用</div></div><div class="st-val"><div class="st-sel">0.40<span class="caret">▾</span></div></div></div>
+              </div>
+              <div class="st-group">
+                <div class="st-gt">使用场景</div>
+                <div class="st-row"><div><div class="st-lb">混合检索后重排</div><div class="st-ds">向量 + 全文多路召回统一精排</div></div><div class="st-val"><div class="sw on"></div></div></div>
+                <div class="st-row"><div><div class="st-lb">引用超阈值再重排</div><div class="st-ds">仅 Top-50 候选项执行重排 · 降低延迟</div></div><div class="st-val"><div class="sw on"></div></div></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 用量统计 -->
+          <div class="st-sec" data-s="usage">
+            <div class="wm-act"><button class="mg-btn" onclick="return false">导出报表</button><button class="mg-btn primary" onclick="return false">查看用量明细</button></div>
+            <div class="st-group">
+              <div class="st-gt">本月用量</div>
+              <div class="st-row"><div><div class="st-lb">Token 消耗</div><div class="st-ds">本月 1.86M · 环比 +12%</div></div><div class="st-val"><span class="mg-st ok">预算内</span></div></div>
+              <div class="st-row"><div><div class="st-lb">模型调用次数</div><div class="st-ds">12,480 次 · 环比 +8%</div></div><div class="st-val"><span class="mg-st ok">预算内</span></div></div>
+              <div class="st-row"><div><div class="st-lb">文件与向量存储</div><div class="st-ds">128 MB · 共 3,240 个文档片段</div></div><div class="st-val"><span class="mg-st ok">正常</span></div></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">近 7 日调用</div>
+              <div class="us-bars">
+                <div class="us-bar"><div class="us-b" style="height:30%"></div><span>周一</span></div>
+                <div class="us-bar"><div class="us-b" style="height:52%"></div><span>周二</span></div>
+                <div class="us-bar"><div class="us-b" style="height:44%"></div><span>周三</span></div>
+                <div class="us-bar"><div class="us-b" style="height:66%"></div><span>周四</span></div>
+                <div class="us-bar"><div class="us-b" style="height:58%"></div><span>周五</span></div>
+                <div class="us-bar"><div class="us-b" style="height:80%"></div><span>周六</span></div>
+                <div class="us-bar"><div class="us-b" style="height:72%"></div><span>周日</span></div>
+              </div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">大模型用量</div>
+              <div class="st-row"><div><div class="st-lb">主对话模型</div><div class="st-ds">dasep-llm-pro-32k</div></div><div class="st-val"><span class="mg-st ok">1,328K</span></div></div>
+              <div class="st-row"><div><div class="st-lb">快速模型</div><div class="st-ds">dasep-llm-fast-16k</div></div><div class="st-val"><span class="mg-st ok">412K</span></div></div>
+              <div class="st-row"><div><div class="st-lb">向量模型</div><div class="st-ds">dasep-embed-1536</div></div><div class="st-val"><span class="mg-st ok">120K</span></div></div>
+              <div class="st-row"><div><div class="st-lb">重排模型</div><div class="st-ds">dasep-rerank-base</div></div><div class="st-val"><span class="mg-st ok">46K</span></div></div>
+            </div>
+          </div>
+
+          <!-- 插件配置 -->
+          <div class="st-sec" data-s="plug">
+            <div class="wm-act"><button class="mg-btn" onclick="return false">插件市场</button><button class="mg-btn primary" onclick="return false">安装本地插件</button></div>
+            <div class="st-group">
+              <div class="st-gt">已安装 · 6</div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M10 10v10"/></svg></div><div class="mg-t"><div class="mg-name">Excel 解析</div><div class="mg-sub">xlsx / csv 读取与合并 · v2.3.1</div></div><span class="mg-st ok">启用中</span><div class="sw on"></div></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></div><div class="mg-t"><div class="mg-name">PDF 解析</div><div class="mg-sub">版面还原与文本抽取 · v3.0.2</div></div><span class="mg-st ok">启用中</span><div class="sw on"></div></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3v-7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg></div><div class="mg-t"><div class="mg-name">企业微信通知</div><div class="mg-sub">审批、告警与计划完成推送 · v1.8.0</div></div><span class="mg-st ok">启用中</span><div class="sw on"></div></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg></div><div class="mg-t"><div class="mg-name">邮件通知</div><div class="mg-sub">SMTP 定时摘要与审计副本 · v1.2.4</div></div><span class="mg-st warn">即将到期</span><div class="sw on"></div></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><div class="mg-t"><div class="mg-name">定时任务</div><div class="mg-sub">周期执行与失败重试编排 · v2.0.1</div></div><span class="mg-st ok">启用中</span><div class="sw on"></div></div>
+              <div class="mg-row"><div class="mg-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4"/></svg></div><div class="mg-t"><div class="mg-name">语音识别</div><div class="mg-sub">会议录音转写与意图提取 · v0.9.3</div></div><span class="mg-st">未启用</span><div class="sw"></div></div>
+            </div>
+            <div class="st-group">
+              <div class="st-gt">插件策略</div>
+              <div class="st-row"><div><div class="st-lb">沙箱隔离运行</div><div class="st-ds">插件在受限沙箱中执行，访问权限受控</div></div><div class="st-val"><div class="sw on"></div></div></div>
+              <div class="st-row"><div><div class="st-lb">来源签名校验</div><div class="st-ds">仅允许官方签名来源安装与更新</div></div><div class="st-val"><div class="sw on"></div></div></div>
+              <div class="st-row"><div><div class="st-lb">自动更新</div><div class="st-ds">每日 03:00 检查更新 · 6 个均为最新版本</div></div><div class="st-val"><div class="sw on"></div></div></div>
+            </div>
+          </div>
+
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div class="hint" id="hint">
+    <span>管理中心已关闭（应用内为管理员入口，可从侧栏重新打开）</span>
+    <button class="h-btn" id="reopen">重新打开</button>
+  </div>
+
+<script>
+  // 左菜单切换
+  const navs = document.querySelectorAll('.wn-item');
+  const secs = document.querySelectorAll('.st-sec');
+  const fillSide = () => {
+    const side = document.querySelector('#wmSide');
+    side.innerHTML = '';
+    const cur = document.querySelector('.st-sec.on');
+    const act = cur ? cur.querySelector('.wm-act') : null;
+    if (act) { while (act.firstChild) side.appendChild(act.firstChild); act.remove(); }
+  };
+  navs.forEach(n => n.addEventListener('click', () => {
+    navs.forEach(x => x.classList.remove('on'));
+    n.classList.add('on');
+    secs.forEach(x => x.classList.toggle('on', x.dataset.s === n.dataset.s));
+    document.querySelector('#wmTitle').textContent = n.dataset.t;
+    document.querySelector('#wmSub').textContent = n.dataset.sub;
+    fillSide();
+  }));
+  fillSide();
+
+  // 市场卡片安装 / 更新
+  document.querySelectorAll('.mk-card').forEach(cd => {
+    const btn = cd.querySelector('.mk-btn');
+    if (btn && !btn.classList.contains('installed')) {
+      btn.addEventListener('click', () => {
+        btn.classList.add('installed');
+        const st = cd.querySelector('.mk-st');
+        const okTxt = cd.dataset.kind === 'conn' ? '已连接' : '启用中';
+        btn.textContent = cd.dataset.kind === 'conn' ? '已连接' : '已安装';
+        st.textContent = okTxt;
+        st.classList.remove('cyan', 'warn');
+        st.classList.add('ok');
+      });
+    }
+  });
+
+  // 开关
+  document.querySelectorAll('.sw').forEach(sw => sw.addEventListener('click', () => sw.classList.toggle('on')));
+
+  // 应用市场三 tab
+  document.querySelectorAll('#marketTabs .at-tab').forEach(t => t.addEventListener('click', () => {
+    document.querySelectorAll('#marketTabs .at-tab').forEach(x => x.classList.remove('on'));
+    t.classList.add('on');
+    ['prompt', 'skill', 'conn'].forEach(k => {
+      document.querySelector('#' + 'mk' + k[0].toUpperCase() + k.slice(1)).style.display = k === t.dataset.t ? 'block' : 'none';
+    });
+  }));
+
+  // 模型设置三 tab
+  document.querySelectorAll('#modelTabs .at-tab').forEach(t => t.addEventListener('click', () => {
+    document.querySelectorAll('#modelTabs .at-tab').forEach(x => x.classList.remove('on'));
+    t.classList.add('on');
+    ['llm', 'emb', 'rerank'].forEach(k => {
+      const map = { llm: 'mdLlm', emb: 'mdEmb', rerank: 'mdRerank' };
+      document.querySelector('#' + map[k]).style.display = k === t.dataset.t ? 'block' : 'none';
+    });
+  }));
+
+  // 关闭 / 重新打开（演示弹出）
+  const page = document.querySelector('#page');
+  const hint = document.querySelector('#hint');
+  const closeWin = () => { page.classList.add('off'); hint.classList.add('show'); };
+  const openWin = () => { page.classList.remove('off'); hint.classList.remove('show'); };
+  document.querySelector('#winClose').addEventListener('click', closeWin);
+  document.querySelector('#reopen').addEventListener('click', openWin);
+
+  // 云端控制台（打开外部网页，placeholder 地址请替换为真实控制台域名）
+  const CLOUD_CONSOLE_URL = 'https://dasep.example.net/console';
+  document.querySelector('#consoleBtn').addEventListener('click', () => window.open(CLOUD_CONSOLE_URL, '_blank', 'noopener'));
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') hint.classList.contains('show') ? openWin() : closeWin();
+  });
+</script>
+</body>
+</html>

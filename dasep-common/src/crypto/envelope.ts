@@ -1,7 +1,7 @@
 /**
  * 信封格式（dasep-common / crypto）
  *
- * 口径见 docs/dasep/CRYPTO.zh.md §2。
+ * 口径见 docs/dasep/crypto.zh.md §2。
  *
  * 密文是自描述的二进制信封，头部 4 字节固定：
  *   [0] version  [1] alg  [2] nonceLen  [3] tagLen

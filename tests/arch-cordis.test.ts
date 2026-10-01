@@ -1,7 +1,7 @@
 /**
  * 架构约束测试：cordis 3/4 类型面隔离。
  *
- * 背景见 docs/dasep/DSH-CAPABILITY.zh.md §0 与 dasep-common/src/types/context.types.ts：
+ * 背景见 docs/dasep/dsh-capability.zh.md §0 与 dasep-common/src/types/context.types.ts：
  * dasep 插件挂进 DSH 运行时（`@deepseek-ai/cordis@4`），若插件从 `cordis` 包取
  * `Context` 类型就会出现「类型面 v3 / 运行时 v4」的错位，且给桌面打包引入第二份
  * cordis。因此插件只认 dasep-common 自持的结构化 `DasepContext`。

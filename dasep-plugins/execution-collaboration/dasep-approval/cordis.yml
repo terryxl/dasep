@@ -1,6 +1,6 @@
 # dasep-approval — 审核中心 ★
 # 职责分层：L4 执行与协同　目录：dasep-plugins/execution-collaboration/dasep-approval/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 23 行、§4 第 23 项、§6 依赖图
+# 架构依据：docs/dasep/plugin.zh.md §2.6 第 23 行、§4 第 23 项、§6 依赖图
 id: dasep-approval
 name: 审核中心 ★
 description: 「这一次要不要人批」的唯一裁决者。核心设计是注册式回答器——它定义插槽，不知道谁会来填（2.3 无环依赖的关键）

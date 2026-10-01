@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DasepContext, IMemorySecretStore } from 'dasep-common'
+import { encryptSecretToBase64, generateDek, tenantModelAad } from 'dasep-common'
 import { bootstrapDasepContext, detectEmbeddingSource } from '../host/bootstrap.ts'
 import { initSession } from '../host/init.ts'
 import { createConfigService } from '../dasep-storage/src/config/factory.ts'
@@ -15,6 +16,35 @@ function makeCtx(overrides: Record<string, unknown> = {}): DasepContext {
         emit: () => {},
         ...overrides,
     } as unknown as DasepContext
+}
+
+/** 构造一个可真正解密成功的云端模型 SDK（真实 base64 信封，revision='r1'）。 */
+function makeModelSdk(): unknown {
+    const dek = generateDek()
+    return {
+        getTenantDek: async () => dek,
+        getModelsConfig: async () => ({
+            tenantId: 't1',
+            revision: 'r1',
+            models: [
+                {
+                    kind: 'llm',
+                    modelId: 'm1',
+                    provider: 'p',
+                    displayName: 'P',
+                    api: 'openai',
+                    baseURL: 'http://x',
+                    model: 'gpt-4o',
+                    apiKeyCiphertext: encryptSecretToBase64('secret-key', dek, {
+                        aad: tenantModelAad('t1', 'm1'),
+                    }),
+                    contextWindow: 128000,
+                    maxTokens: 8192,
+                    extra: {},
+                },
+            ],
+        }),
+    }
 }
 
 function tmpDir() {
@@ -182,10 +212,7 @@ test('initSession：单机（无 modelSdk、无 rbac）→ 全部 skip，无 err
 })
 
 test('initSession：云端（modelSdk + rbac）→ 拉模型、刷授权', async () => {
-    const sdk = {
-        getTenantDek: async () => Buffer.alloc(32, 1),
-        getModelsConfig: async () => ({ tenantId: 't1', models: [] }), // 空 → registry undefined，不抛
-    }
+    const sdk = makeModelSdk()
     const rbac = {
         ready: () => true,
         canUse: () => true,
@@ -223,7 +250,7 @@ test('initSession：rbac.refresh 抛错 → 记入 errors', async () => {
 })
 
 test('initSession：仅 modelSdk（无 rbac）→ 模型刷新、授权 skip', async () => {
-    const sdk = { getTenantDek: async () => Buffer.alloc(32, 1), getModelsConfig: async () => ({ tenantId: 't1', models: [] }) }
+    const sdk = makeModelSdk()
     const r = await initSession(makeCtx({ dasepModelSdk: sdk }))
     assert.deepEqual(r.steps, ['model-config', 'authorization:skip', 'permission:skip', 'telemetry'])
     assert.equal(r.modelRefreshed, true)

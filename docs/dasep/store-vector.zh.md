@@ -2,9 +2,9 @@
 
 > **文档定位**：双库并存模型的**落地口径**。回答四件事：云端库与本地库各是什么、增量扫描怎么做、外部知识库怎么接、检索怎么融合。
 >
-> **上位文档**：[`PLUGIN.zh.md`](./PLUGIN.zh.md) 是架构权威文档（插件划分、数据边界、本地库定位）。本文**不重新划分职责**，只在其框架内细化向量/知识这条链路。若冲突，以 [`PLUGIN.zh.md`](./PLUGIN.zh.md) 为准。
+> **上位文档**：[`plugin.zh.md`](./plugin.zh.md) 是架构权威文档（插件划分、数据边界、本地库定位）。本文**不重新划分职责**，只在其框架内细化向量/知识这条链路。若冲突，以 [`plugin.zh.md`](./plugin.zh.md) 为准。
 >
-> **相关文档**：[`CRYPTO.zh.md`](./CRYPTO.zh.md)（密钥与存储处置）、[`CONFIG.zh.md`](./CONFIG.zh.md)（配置归属）、[`DASEP.zh.md`](./DASEP.zh.md) §7（入库流程）。
+> **相关文档**：[`crypto.zh.md`](./crypto.zh.md)（密钥与存储处置）、[`config.zh.md`](./config.zh.md)（配置归属）、[`dasep.zh.md`](./dasep.zh.md) §7（入库流程）。
 >
 > **实现状态**：本文是**设计稿**，但**底层已落地一部分**：向量**存储层**（`dasep-storage/src/vector` 的 sqlite/qdrant/cloud/inactive store + `createDasepVectors` 工厂）与**装配层**（`host/bootstrap` 的 `ctx.dasepVectors` 注入，含 embedding 源决策）**已实现**；摄取链（`doc-pipeline` / `knowledge-ingest` / `rag-bridge` 插件）**仍只有配置 schema 与生命周期占位**，没有 embedding 调用、切片、检索编排。文中「已实现 / 未实现」已逐处标注。
 
@@ -16,13 +16,13 @@
 
 | 出处 | 范围 | 含义 |
 |---|---|---|
-| **[`PLUGIN.zh.md`](./PLUGIN.zh.md) §0.1** | `L-1` ~ `L-8` | **架构铁律**（本文只引用这一套） |
-| [`PLUGIN.zh.md`](./PLUGIN.zh.md) §1.9.1 | `L0` ~ `L3` | 检索降级级（**无连字符**） |
-| [`PLUGIN.zh.md`](./PLUGIN.zh.md) §2.2 | `L0` ~ `L7` | 插件分层 |
-| [`PLUGIN.zh.md`](./PLUGIN.zh.md) §1.8 | `L1` ~ `L4` | HITL 审核粒度 |
-| [`LOG.zh.md`](./LOG.zh.md) §9 | `L-1` ~ `L-12` | **日志层决策，与架构无关** |
+| **[`plugin.zh.md`](./plugin.zh.md) §0.1** | `L-1` ~ `L-8` | **架构铁律**（本文只引用这一套） |
+| [`plugin.zh.md`](./plugin.zh.md) §1.9.1 | `L0` ~ `L3` | 检索降级级（**无连字符**） |
+| [`plugin.zh.md`](./plugin.zh.md) §2.2 | `L0` ~ `L7` | 插件分层 |
+| [`plugin.zh.md`](./plugin.zh.md) §1.8 | `L1` ~ `L4` | HITL 审核粒度 |
+| [`log.zh.md`](./log.zh.md) §9 | `L-1` ~ `L-12` | **日志层决策，与架构无关** |
 
-代码注释里的引用惯例（见 `dasep-storage/src/log/factory.ts:31`）：引用日志层时写 [`LOG.zh.md §6.6 / L-11`](./LOG.zh.md)。**本文一律写全 [`PLUGIN.zh.md §0.1 L-3`](./PLUGIN.zh.md) 这样的形式**，不写裸 `L-3`。
+代码注释里的引用惯例（见 `dasep-storage/src/log/factory.ts:31`）：引用日志层时写 [`log.zh.md §6.6 / L-11`](./log.zh.md)。**本文一律写全 [`plugin.zh.md §0.1 L-3`](./plugin.zh.md) 这样的形式**，不写裸 `L-3`。
 
 ---
 
@@ -30,12 +30,12 @@
 
 | # | 你的描述 | 判定 | 说明 |
 |---|---|---|---|
-| 1 | 本地向量库与云端向量库并存 | ✅ **合理** | 与 [`PLUGIN.zh.md`](./PLUGIN.zh.md) §1.4.0 的 A/B 类划分自洽：企业库 = A 类云端权威 + 本地缓存（C 类），私人库 = B 类本机私有权威 |
+| 1 | 本地向量库与云端向量库并存 | ✅ **合理** | 与 [`plugin.zh.md`](./plugin.zh.md) §1.4.0 的 A/B 类划分自洽：企业库 = A 类云端权威 + 本地缓存（C 类），私人库 = B 类本机私有权威 |
 | 2 | 云端库作商户级知识库，全体员工共享 | ✅ **合理**，但要补 ACL | "全体可见"只是最粗的一种。`§1.6` 要求按 **租户/部门/知识库/文档** 四级分区，部门级隔离是硬要求（`rag-bridge` 的 `enforce_permission_filter`） |
 | 3 | 本地库作员工本机私人知识库，单机私有 | ✅ **合理** | B 类。`DB-5`：永不上云、用户可随时查看/导出/清空 |
 | 4 | 本地与云端同时检索，合并后重排召回 | ✅ **方向对**，但**融合算法、去重键、重排输入约束**三处必须先定（§5） | 直接加权求和是错的——两库相似度分数不可比 |
 | 5 | 本地知识目录定时扫描增量入库 | ⚠️ **概念对，实现要求被严重低估** | 缺增量判定两级化、扫描预算、崩溃恢复、隐私默认、watch 的定位。详见 §3 |
-| 6 | 外部知识库如何对接 | ⚠️ **SPI 在代码里根本不存在** | `SourceProvider` 只存在于 [`PLUGIN.zh.md`](./PLUGIN.zh.md) §2.5 裁决表第 4 条的措辞里。代码中只有 `IExternalAdapter`（`dasep-common/src/types/connectors-types.ts`），那是**业务系统调用**适配器，不是知识源。**第一步是定义这个 SPI**。详见 §4 |
+| 6 | 外部知识库如何对接 | ⚠️ **SPI 在代码里根本不存在** | `SourceProvider` 只存在于 [`plugin.zh.md`](./plugin.zh.md) §2.5 裁决表第 4 条的措辞里。代码中只有 `IExternalAdapter`（`dasep-common/src/types/connectors-types.ts`），那是**业务系统调用**适配器，不是知识源。**第一步是定义这个 SPI**。详见 §4 |
 
 **总评**：六条里 4 条可直接采纳，2 条（#5 #6）从"一句话需求"到"生产级实现"之间缺一大段。下面补齐。
 
@@ -70,7 +70,7 @@
 
 ### 2.1 ⚠️ 关键陷阱：「本地副本」≠「私人库」
 
-[`PLUGIN.zh.md`](./PLUGIN.zh.md) §1.6 里的 `local_replica`（本地副本双写）和 §2.2 的"私人库"是**两个完全不同的东西**，但名字相近，实现时极易混淆：
+[`plugin.zh.md`](./plugin.zh.md) §1.6 里的 `local_replica`（本地副本双写）和 §2.2 的"私人库"是**两个完全不同的东西**，但名字相近，实现时极易混淆：
 
 | | 企业库的**本地副本** | **私人知识库** |
 |---|---|---|
@@ -86,13 +86,13 @@
 
 > **降级级 L1「仅本地副本」绝对不能用私人库来顶替。**
 
-[`PLUGIN.zh.md`](./PLUGIN.zh.md) §1.9.1 的 L1 语义是"企业查询降级到缓存副本，结果标 `stale: true`"。如果实现时拿私人库去填这个坑，会同时造成两件事：
+[`plugin.zh.md`](./plugin.zh.md) §1.9.1 的 L1 语义是"企业查询降级到缓存副本，结果标 `stale: true`"。如果实现时拿私人库去填这个坑，会同时造成两件事：
 1. **语义错误**——`stale: true` 意味着"这是企业知识的旧版本"，而私人库返回的是**另一个集合**的内容；
 2. **数据边界事故**——把用户私人内容当企业知识返回，轻则答案错误，重则用户误以为系统"从公司知识库里找到了"，实际是系统读了他的私人笔记。
 
 > **个人建议**：在代码与 UI 上把两者彻底改名区分。副本用 `replica` / `企业副本` / "加速缓存"，私人库用 `personal` / `私人库` / "我的资料"。**不要让任何一个地方同时出现 "local" 指代两者。**
 
-### 2.2 企业库的三态（[`PLUGIN.zh.md`](./PLUGIN.zh.md) §1.6）
+### 2.2 企业库的三态（[`plugin.zh.md`](./plugin.zh.md) §1.6）
 
 企业库落点不是"云端/本地"二选一，而是三态：
 
@@ -110,13 +110,13 @@
 
 ### 2.3 ⚠️ 待澄清：`§3.5`「客户端不做多驱动选择」与 BYO 的张力
 
-[`PLUGIN.zh.md`](./PLUGIN.zh.md) §3.5 有一条铁律：
+[`plugin.zh.md`](./plugin.zh.md) §3.5 有一条铁律：
 
 > ❌ **客户端不做多驱动选择**。云端用 MySQL 属于 `dasep-saas/api` 自己的持久化，与客户端插件**完全无关**；客户端直连云端数据库就是数据面上云，违背铁律 L-1。
 
 但 §1.6 模式 A 要求客户端直连**客户自有的** pgvector / Milvus / Qdrant，并列出 4 种后端。这里存在**两处张力**，本文的处置建议：
 
-1. **语境澄清**：`§3.5` 那条针对的是「我方 SaaS 业务库」。BYO 端点是**客户自有基础设施**，且已在 `§1.9.3` 出网白名单中被显式豁免。二者不是一回事。建议在 [`PLUGIN.zh.md §3.5`](./PLUGIN.zh.md) 补一句澄清，避免后人按字面把 BYO 也禁掉。
+1. **语境澄清**：`§3.5` 那条针对的是「我方 SaaS 业务库」。BYO 端点是**客户自有基础设施**，且已在 `§1.9.3` 出网白名单中被显式豁免。二者不是一回事。建议在 [`plugin.zh.md §3.5`](./plugin.zh.md) 补一句澄清，避免后人按字面把 BYO 也禁掉。
 2. **驱动数量收敛**：即便语义澄清，「客户端要实现 4 种向量库驱动」仍然违反该铁律的**精神**（多驱动 = 多份升级负担 + 4 倍缺陷面）。**建议 BYO 只支持 1 个协议**（推荐 Qdrant REST：单 HTTP 端点、SDK 干净、跨语言）；需要第二种时走「网关」而非「再写一个驱动」。
 
 > **需你确认**：BYO 是否收敛到单协议（Qdrant）？还是坚持 pgvector 优先（客户现有 DB 复用率更高）？
@@ -150,7 +150,7 @@
                                                                     └─ 私人 sink → 本机
 ```
 
-对应 [`PLUGIN.zh.md §2.3`](./PLUGIN.zh.md) 的强制校验「派生产物要落库 → `doc-pipeline → store-vector`：管线只**产出**数据，`knowledge-ingest` 统一**编排落库**」。
+对应 [`plugin.zh.md §2.3`](./plugin.zh.md) 的强制校验「派生产物要落库 → `doc-pipeline → store-vector`：管线只**产出**数据，`knowledge-ingest` 统一**编排落库**」。
 
 **为什么不能做两套**：切片策略、embedding 模型、chunk 边界一旦两套漂移，跨库去重、融合排序、embedding 一致性断言全部失效，而且没有任何测试会报错——这与 `config/README.md` 里「两份同内容文件必然漂移」是同一个失败模式。
 
@@ -158,9 +158,9 @@
 
 | 边界 | 依据 | 落地 |
 |---|---|---|
-| 原始文档永不上云 | [`PLUGIN.zh.md §0.1 L-3`](./PLUGIN.zh.md) | 模式 B 只上传 chunk 文本 + 向量；原始文件不出本机 |
+| 原始文档永不上云 | [`plugin.zh.md §0.1 L-3`](./plugin.zh.md) | 模式 B 只上传 chunk 文本 + 向量；原始文件不出本机 |
 | 数据面流量不经我方中转 | `§0.1 L-1` | 模型调用由 `model-router` 解析后**客户端直连**三方 |
-| 模型 API Key 走 vault | `§0.1 L-6` + [`CRYPTO.zh.md`](./CRYPTO.zh.md) | 云端只存密文，客户端在内存中解密使用 |
+| 模型 API Key 走 vault | `§0.1 L-6` + [`crypto.zh.md`](./crypto.zh.md) | 云端只存密文，客户端在内存中解密使用 |
 | BYO 写出网白名单 | `§1.9.3` | `guardrail.egressCheck()` 唯一出网判定点，越界拒绝 + `dasep/egress/assertion` |
 
 ### 3.3 ⚠️ Embedding 位置：可在本机，也可三方云 API
@@ -395,7 +395,7 @@ VectorStore
 - 中断恢复时**从 checkpoint 继续**，且因为 §4.1 的两级判定，已完成的文件会被第一级直接跳过
 - 单个文件解析失败**不中断整轮**：记 `failed: { path, reason }`，继续下一个。失败清单要能在 UI 看到并支持重试
 
-> **临时文件治理**：`doc-pipeline` 已有 `temp_retention_hours: 6`。解析中间产物（PDF 拆页图、OCR 层）必须落 `temp/` 并即用即清，崩溃残留由 `dasep-janitor` 兜底（[`PLUGIN.zh.md §4 第 17 项 ⑨`](./PLUGIN.zh.md)）。否则一次崩溃能留下几个 GB 的中间图。
+> **临时文件治理**：`doc-pipeline` 已有 `temp_retention_hours: 6`。解析中间产物（PDF 拆页图、OCR 层）必须落 `temp/` 并即用即清，崩溃残留由 `dasep-janitor` 兜底（[`plugin.zh.md §4 第 17 项 ⑨`](./plugin.zh.md)）。否则一次崩溃能留下几个 GB 的中间图。
 
 ### 4.5 隐私默认（这一条最重要）
 
@@ -419,9 +419,9 @@ VectorStore
 **但企业库的本地副本（`enterprise_replica`）必须考虑加密**——这是一个**新增的暴露面**：源在企业，副本却落到了员工机器上。笔记本被拷走时，里面是公司知识。
 
 > ⚠️ **这里有个跨文档的密钥体系问题需要你定**：
-> 副本加密需要一个**本机数据密钥**，但 [`CRYPTO.zh.md §6`](./CRYPTO.zh.md) 定的租户 DEK 是**零落盘**的（每次启动从云端取、放内存、退出即消失）。
-> - 用 DEK 加密副本 → DEK 必须落盘 → **直接违反 [`CRYPTO.zh.md`](./CRYPTO.zh.md) 的零落盘设计**；
-> - 用独立本机密钥 → 走 [`CRYPTO.zh.md §6 存储代码`](./CRYPTO.zh.md) 里已实现的 `KeychainRefreshTokenStore` 那套机制（keychain / DPAPI）包一把 per-collection 本机数据密钥。
+> 副本加密需要一个**本机数据密钥**，但 [`crypto.zh.md §6`](./crypto.zh.md) 定的租户 DEK 是**零落盘**的（每次启动从云端取、放内存、退出即消失）。
+> - 用 DEK 加密副本 → DEK 必须落盘 → **直接违反 [`crypto.zh.md`](./crypto.zh.md) 的零落盘设计**；
+> - 用独立本机密钥 → 走 [`crypto.zh.md §6 存储代码`](./crypto.zh.md) 里已实现的 `KeychainRefreshTokenStore` 那套机制（keychain / DPAPI）包一把 per-collection 本机数据密钥。
 >
 > **建议后者**。需要你确认是否纳入本轮范围。
 
@@ -440,8 +440,8 @@ VectorStore
 
 - mtime 不可靠 → 周期性（如每周）做一次**全量 contentHash 校验**，不只信 mtime
 - 大量小文件 → 按目录分片扫描，避免单目录卡死
-- SMB 断连要能自动熔断（限流见 [`PLUGIN.zh.md §1.9.2`](./PLUGIN.zh.md)），别把整个扫描拖住
-- 凭证走 vault（[`PLUGIN.zh.md §0.1 L-6`](./PLUGIN.zh.md)），不进配置文件
+- SMB 断连要能自动熔断（限流见 [`plugin.zh.md §1.9.2`](./plugin.zh.md)），别把整个扫描拖住
+- 凭证走 vault（[`plugin.zh.md §0.1 L-6`](./plugin.zh.md)），不进配置文件
 
 ### 4.9 建议补充的配置项
 
@@ -473,7 +473,7 @@ VectorStore
 
 | 事实 | 依据 |
 |---|---|
-| `SourceProvider` 只存在于设计措辞 | [`PLUGIN.zh.md §2.5`](./PLUGIN.zh.md) 裁决表第 4 条：「知识源怎么枚举 → 连接器/目录 → **只实现 `SourceProvider`**；连接器只做"列举 + 取回 + 增量游标"，不切片、不落库」 |
+| `SourceProvider` 只存在于设计措辞 | [`plugin.zh.md §2.5`](./plugin.zh.md) 裁决表第 4 条：「知识源怎么枚举 → 连接器/目录 → **只实现 `SourceProvider`**；连接器只做"列举 + 取回 + 增量游标"，不切片、不落库」 |
 | 代码中**没有**这个接口 | 全仓搜索 `SourceProvider` 只命中两处**注释**（`connector-oa`、`control-plane` 的配置项描述） |
 | 现有 `IExternalAdapter` 不是它 | `dasep-common/src/types/connectors-types.ts` 的 `IExternalAdapter` 是 `invoke(action, params)`——**业务系统调用**（查订单、提审批），与知识源无关。两者不要混 |
 | `connector-wiki` 已有壳 | `platforms: [yuque, feishu, dingtalk, confluence]`，`enable_intersection_permission: true`，`sync_interval_minutes: 120`，`max_docs_per_space: 5000`——全是设计态 |
@@ -560,7 +560,7 @@ export interface ISourceProvider {
 ACL 变化：周期性重刷（不只是首次）
 ```
 
-**只做"全租户可见"的等效于没有部门隔离**，而 [`PLUGIN.zh.md §1.6`](./PLUGIN.zh.md) 明确要求按部门分区、`rag-bridge` 的 `enforce_permission_filter` 标注"不可关闭"。
+**只做"全租户可见"的等效于没有部门隔离**，而 [`plugin.zh.md §1.6`](./plugin.zh.md) 明确要求按部门分区、`rag-bridge` 的 `enforce_permission_filter` 标注"不可关闭"。
 
 **主体归一化**：不同平台的账号体系不同（飞书 open_id、Confluence account_id、内部系统工号）。需要一个统一的 `principal` 表示（建议 `type:id`，如 `user:u_123` / `group:g_dept_sales`），并在入库时把**用户展开为组**（否则离职员工从部门移出后，若文档 ACL 记的是"部门可见"而组没刷新，权限不会收敛）。
 
@@ -656,7 +656,7 @@ query ────────┤                                              �
 - 任何一路降级 → 发 `dasep/rag/degraded`（`{ level, reason }`）
 - 命中 `per_user_qps: 5` 上限 → 排队；`queue_timeout_ms: 2000` 超时转降级（已有配置）
 
-**三级检索顺序**（[`PLUGIN.zh.md §2.6 第 19 行`](./PLUGIN.zh.md)）：本机缓存副本 →（开中继）内网中继副本 → 权威向量库；**弱一致，缓存缺失自动降级**。
+**三级检索顺序**（[`plugin.zh.md §2.6 第 19 行`](./plugin.zh.md)）：本机缓存副本 →（开中继）内网中继副本 → 权威向量库；**弱一致，缓存缺失自动降级**。
 
 > ⚠️ 注意这条**顺序**指的是**企业库**的三个落点，与"企业 vs 私人"是**两个正交的轴**。完整矩阵见 §7。
 
@@ -720,7 +720,7 @@ query ────────┤                                              �
 
 **正确的模型是两个正交轴**：
 
-**轴 1 · 企业库健康度**（[`PLUGIN.zh.md §1.9.1`](./PLUGIN.zh.md)，无连字符的 `L0`~`L3`）：
+**轴 1 · 企业库健康度**（[`plugin.zh.md §1.9.1`](./plugin.zh.md)，无连字符的 `L0`~`L3`）：
 
 | 级 | 状态 | 触发 | 企业路行为 |
 |---|---|---|---|
@@ -764,7 +764,7 @@ query ────────┤                                              �
 <title>DASEP 双库并存知识检索架构 v2（示意）</title>
 <div style="width:100%;box-sizing:border-box;background:#f7f8fa;color:#222;padding:18px;font-family:-apple-system,'Segoe UI','Microsoft YaHei',sans-serif;font-size:14px;line-height:1.5;">
   <div style="text-align:center;font-size:17px;font-weight:700;margin-bottom:2px;">DASEP 知识库：双库并存 · 统一入库管道 · 双轴降级检索</div>
-  <div style="text-align:center;color:#8a8f98;font-size:12px;margin-bottom:14px;">v2 · 对照 PLUGIN.zh.md §1.4 / §1.6 / §1.9.1 / §2.5 · 实现态全部为空壳</div>
+  <div style="text-align:center;color:#8a8f98;font-size:12px;margin-bottom:14px;">v2 · 对照 plugin.zh.md §1.4 / §1.6 / §1.9.1 / §2.5 · 实现态全部为空壳</div>
 
   <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-bottom:14px;font-size:12px;color:#333;">
     <span style="background:#eaf1fb;border:1px solid #b7cde8;padding:2px 8px;border-radius:4px;">企业侧（A 类云端权威 / C 类本机副本）</span>
@@ -886,7 +886,7 @@ query ────────┤                                              �
 
 ---
 
-## 10. 架构不变量核对（[`PLUGIN.zh.md §9`](./PLUGIN.zh.md)）
+## 10. 架构不变量核对（[`plugin.zh.md §9`](./plugin.zh.md)）
 
 | # | 不变量 | 本设计是否满足 | 备注 |
 |---|---|---|---|
@@ -909,7 +909,7 @@ query ────────┤                                              �
 |---|---|---|
 | 1 | **`SourceProvider` SPI 契约**未定义（代码中不存在） | **最高优先**，是 §4/§5 的前置 |
 | 2 | BYO 是否收敛到单协议（§2.3）——`§3.5`「不做多驱动选择」与 §1.6 四后端的张力 | 需你定 |
-| 3 | 企业副本是否加密、用哪把本机密钥（§4.6）——与 [`CRYPTO.zh.md`](./CRYPTO.zh.md) 零落盘设计交互 | 需你定 |
+| 3 | 企业副本是否加密、用哪把本机密钥（§4.6）——与 [`crypto.zh.md`](./crypto.zh.md) 零落盘设计交互 | 需你定 |
 | 4 | 私人库内容是否允许发往云端 embedding/rerank（§3.3、§6.5） | 需你定，默认已设 false |
 | 5 | 两库 embedding 模型是否强制统一 | 建议**不强制**（用户有选择权），靠 RRF 容忍差异 |
 | 6 | 平台 API 配额需实测（飞书/Confluence 限流严格程度） | 待实测 |
@@ -919,7 +919,7 @@ query ────────┤                                              �
 | 10 | 全链路均为空壳 | 上述所有设计**尚无一行实现**，需排期 |
 | 11 | **Windows on ARM 无向量库预编译包**（§3.5.1）——LanceDB 与 sqlite-vec 均缺 | **需你定**：列为不支持 / 源码编译（与"一键安装"冲突）/ 引入第三个实现 |
 | 12 | **降级路径的中文 BM25 处置**（§3.5.1）——自接分词器补 parity，还是接受"仅语义召回"并显式告知 | **需你定**，倾向接受降级 |
-| 13 | **内存型 `CredentialProvider` 的挂载方式**（[`DSH-CAPABILITY.zh.md §2.8.1`](./DSH-CAPABILITY.zh.md)）——`credentials` 服务名已被 `credentials-local` 占用 | **需你定**，倾向"包一层，不改 vendored DSH" |
+| 13 | **内存型 `CredentialProvider` 的挂载方式**（[`dsh-capability.zh.md §2.8.1`](./dsh-capability.zh.md)）——`credentials` 服务名已被 `credentials-local` 占用 | **需你定**，倾向"包一层，不改 vendored DSH" |
 
 
 ---
@@ -928,12 +928,12 @@ query ────────┤                                              �
 
 | 编号 | 出处 | 含义 |
 |---|---|---|
-| [`PLUGIN.zh.md §0.1 L-1`](./PLUGIN.zh.md) | 架构铁律 | 数据面流量永不上云 |
-| [`PLUGIN.zh.md §0.1 L-3`](./PLUGIN.zh.md) | 架构铁律 | **原始文档**永不上云（只上切片+向量） |
-| [`PLUGIN.zh.md §0.1 L-6`](./PLUGIN.zh.md) | 架构铁律 | 凭证明文只在本机凭据管理器 |
-| [`PLUGIN.zh.md §1.9.1 L0~L3`](./PLUGIN.zh.md) | 降级级（无连字符） | 检索降级四态 |
-| [`PLUGIN.zh.md §1.4.3 DB-1~DB-6`](./PLUGIN.zh.md) | 本地库纪律 | 表类别声明、原子性、可清空重建 |
-| [`PLUGIN.zh.md §2.1 C-1~C-7`](./PLUGIN.zh.md) | 划分准则 | 单一决策归属、单一数据所有权等 |
-| [`PLUGIN.zh.md §3.2 R1~R7`](./PLUGIN.zh.md) | 生命周期 | 禁 import 兄弟插件、服务可选、路径只从 common 取 |
-| [`PLUGIN.zh.md §9 A-1~A-12`](./PLUGIN.zh.md) | 架构不变量 | 每期必须逐条核对 |
-| [`LOG.zh.md §9 L-1~L-12`](./LOG.zh.md) | **日志层** | 与本文无关，勿混 |
+| [`plugin.zh.md §0.1 L-1`](./plugin.zh.md) | 架构铁律 | 数据面流量永不上云 |
+| [`plugin.zh.md §0.1 L-3`](./plugin.zh.md) | 架构铁律 | **原始文档**永不上云（只上切片+向量） |
+| [`plugin.zh.md §0.1 L-6`](./plugin.zh.md) | 架构铁律 | 凭证明文只在本机凭据管理器 |
+| [`plugin.zh.md §1.9.1 L0~L3`](./plugin.zh.md) | 降级级（无连字符） | 检索降级四态 |
+| [`plugin.zh.md §1.4.3 DB-1~DB-6`](./plugin.zh.md) | 本地库纪律 | 表类别声明、原子性、可清空重建 |
+| [`plugin.zh.md §2.1 C-1~C-7`](./plugin.zh.md) | 划分准则 | 单一决策归属、单一数据所有权等 |
+| [`plugin.zh.md §3.2 R1~R7`](./plugin.zh.md) | 生命周期 | 禁 import 兄弟插件、服务可选、路径只从 common 取 |
+| [`plugin.zh.md §9 A-1~A-12`](./plugin.zh.md) | 架构不变量 | 每期必须逐条核对 |
+| [`log.zh.md §9 L-1~L-12`](./log.zh.md) | **日志层** | 与本文无关，勿混 |

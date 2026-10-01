@@ -1,14 +1,14 @@
 /**
  * FileLogStore — ILogSink 的文件实现
  *
- * 口径见 docs/dasep/LOG.zh.md：
+ * 口径见 docs/dasep/log.zh.md：
  *   - 按天目录：<logRoot>/YYYY-MM-DD/app.log（跨天自动翻转，进程跨夜长跑也生效）
  *   - 单文件大小上限：超出后切 app.1.log（防止 trace 级别打爆磁盘）
  *   - 崩溃通道：<logRoot>/crash.log，单一文件、**同步写**，绕过等级过滤
  *   - 写失败：降级到**有界**内存环，绝不把日志错误抛给业务主流程
- *   - disposer：dispose() 关句柄 + flush（LOG.zh.md §6.11）
+ *   - disposer：dispose() 关句柄 + flush（log.zh.md §6.11）
  *
- * 只负责落盘，不管日志从哪来（LOG.zh.md §3）。
+ * 只负责落盘，不管日志从哪来（log.zh.md §3）。
  *
  * 实现取向：与本仓库 JsonConfigStore / LruFileCache 一致，用同步 fs API。
  * 日志写入量级远小于业务 IO，且崩溃通道**必须**同步，同步实现可避免两套写入路径。
@@ -85,7 +85,7 @@ export class FileLogStore implements ILogSink {
         if (this.config.enabled) this.ensureRoot()
     }
 
-    /** 热更配置（LOG.zh.md §5 进阶；基础版只在启动时调一次） */
+    /** 热更配置（log.zh.md §5 进阶；基础版只在启动时调一次） */
     setConfig(config: ILogConfig): void {
         this.config = config
         // 从关闭切到开启时补建根目录（write 的 ensureFd 也会建，这里只是让
@@ -104,7 +104,7 @@ export class FileLogStore implements ILogSink {
         // 总开关优先级最高：enabled=false 时连 error 也不落。
         // bypass 只绕过「等级阈值」，不绕过「总开关」——用户显式关掉日志就该真的关掉。
         if (!this.config.enabled) return
-        // error 及以上走 bypass：无视等级阈值强制落盘（LOG.zh.md §5.1）
+        // error 及以上走 bypass：无视等级阈值强制落盘（log.zh.md §5.1）
         if (!isBypass(entry) && !shouldWrite(this.config, entry)) return
         const day = localDate(entry.ts)
         try {
@@ -128,7 +128,7 @@ export class FileLogStore implements ILogSink {
 
     /**
      * 崩溃写：同步落盘 + fsync。
-     * 进程即将退出，异步写会丢栈，所以必须同步（LOG.zh.md §6.9）。
+     * 进程即将退出，异步写会丢栈，所以必须同步（log.zh.md §6.9）。
      */
     writeSync(entry: ILogEntry): void {
         if (this.disposed) return
@@ -168,7 +168,7 @@ export class FileLogStore implements ILogSink {
      * @param retentionDays 覆盖配置值；省略时用 `config.retentionDays`（来自 app.json）
      * @returns 被删除的目录名
      *
-     * 由 `dasep-janitor` 的磁盘水位任务调用。按 LOG.zh.md §6.7 容忍删除失败
+     * 由 `dasep-janitor` 的磁盘水位任务调用。按 log.zh.md §6.7 容忍删除失败
      * （Windows 上文件被 tail/编辑器占用会 EBUSY），跳过继续、不中断整个任务。
      */
     prune(retentionDays?: number): string[] {
@@ -249,7 +249,7 @@ export class FileLogStore implements ILogSink {
 
     /**
      * 大小轮转：app.log → app.1.log，新开 app.log。
-     * 段数超限时丢最旧（不做 .gz 压缩，LOG.zh.md §10）。
+     * 段数超限时丢最旧（不做 .gz 压缩，log.zh.md §10）。
      */
     private rotate(): void {
         const dir = this.dayDir(this.currentDay ?? localDate(this.clock()))
@@ -329,7 +329,7 @@ export class FileLogStore implements ILogSink {
     }
 
     /**
-     * 纯文本指针替代符号链接：Windows 建 symlink 需管理员或开发者模式（LOG.zh.md §4）。
+     * 纯文本指针替代符号链接：Windows 建 symlink 需管理员或开发者模式（log.zh.md §4）。
      */
     private updatePointer(day: string): void {
         try {

@@ -21,6 +21,7 @@ import {
     type DasepModelConfigSdk,
     type DasepModelProfile,
     type DasepModelRegistry,
+    type ModelConfigRefreshResult,
     createModelRegistry,
     decryptSecretFromBase64,
     tenantModelAad,
@@ -91,6 +92,7 @@ export function installModelCredentials(
  * 桌面版 / 宿主拿到最新模型配置（解密后装配成登记表）后调用本函数：
  *  - 重同步 `ctx.credentials` 内存层（云端统管 Key 真值）；
  *  - 把 LLM 路由投影写进 DSH settings（`ctx.settings`，非机密、落盘可重启）。
+ * 幂等由 {@link refreshModelConfig} 在外层按 revision 判定（本函数不做）。
  */
 export async function applyModelConfig(
     ctx: DasepContext,
@@ -109,7 +111,16 @@ export async function applyModelConfig(
  *
  * `fetchRegistry` 可选：未传时若 `ctx.dasepModelSdk` 存在（remote-client 注入的云端
  * SDK），自动用 `fetchRegistryFromSdk` 走「取 DEK → 取 bundle → 解密 → 装配」；
- * 都没有则本次不刷新（本地单机走自配 Key）。拉取在桌面侧主动发起，不做服务端推送。
+ * 都没有则本次不刷新（本地单机走自配 Key），返回 `undefined`。
+ *
+ * **幂等**：与 `ctx.dasepModels`（当前已应用的登记表）比较 `revision + tenantId`，
+ * 版本未变则整包跳过（不重写投影、不重复同步），返回 `applied:false`；版本变化才
+ * 应用并把新登记表设为 `ctx.dasepModels`（embedding / rerank 云端源即读它，登录后
+ * 必须落位，否则企业 embedding / rerank 取不到）。
+ *
+ * **失败语义**：取 DEK 抛错会原样上抛（CRYPTO §6：显式报错并阻断，绝不静默回落），
+ * 由调用方（`initSession`）捕捉并按 {@link ModelSyncErrorKind} 分类登记；bundle 为空
+ * 视为「未取到」，返回 `ok:false` 不抛错。
  */
 export async function refreshModelConfig(
     ctx: DasepContext,
@@ -119,15 +130,53 @@ export async function refreshModelConfig(
         /** LLM 路由投影的 DSH settings 命名空间（缺省 `llm-pi-ai`）。 */
         llmSettingsNamespace?: string
     } = {},
-): Promise<void> {
+): Promise<ModelConfigRefreshResult | undefined> {
     const fetch = opts.fetchRegistry ?? (ctx.dasepModelSdk
         ? () => fetchRegistryFromSdk(ctx.dasepModelSdk!)
         : undefined)
-    if (!fetch) return
+    if (!fetch) return undefined
+
     const registry = await fetch()
-    if (registry) {
-        await applyModelConfig(ctx, registry, opts.llmSettingsNamespace)
+    if (!registry) {
+        // 拉取成功但返回空包（云端暂无模型配置 / 版本管理未启用），不视为错误
+        return { ok: false, applied: false, syncedAt: Date.now() }
     }
+
+    const prev = ctx.dasepModels
+    if (
+        prev &&
+        prev.tenantId() === registry.tenantId() &&
+        prev.revision() === registry.revision() &&
+        registry.revision() !== ''
+    ) {
+        // 幂等：版本未变，整包丢弃（CHECKLIST I 节）
+        ctx.dasepLogger?.debug(
+            `模型配置 revision 未变（${registry.revision()}），整包跳过（幂等），不重写投影`,
+        )
+        return {
+            ok: true,
+            applied: false,
+            revision: registry.revision(),
+            tenantId: registry.tenantId(),
+            syncedAt: Date.now(),
+        }
+    }
+
+    await applyModelConfig(ctx, registry, opts.llmSettingsNamespace)
+    // 把新登记表落位为当前生效配置（embedding / rerank 云端源、后续幂等对比都读它）
+    ctx.dasepModels = registry
+    return {
+        ok: true,
+        applied: true,
+        revision: registry.revision(),
+        tenantId: registry.tenantId(),
+        syncedAt: Date.now(),
+    }
+}
+
+/** 登出 / 进程退出时清空内存凭据桥（调 {@link installModelCredentials} 的 dispose）。 */
+export function disposeModelCredentials(ctx: DasepContext): void {
+    installed.get(ctx)?.dispose()
 }
 
 /**

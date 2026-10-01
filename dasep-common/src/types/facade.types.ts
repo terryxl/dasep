@@ -4,7 +4,7 @@
  * 统一门面：业务插件只依赖 IDasepFacade，不感知底层是云端 HTTP 还是本地后端。
  * 从 index.ts 迁出——根 index.ts 只做再导出，不放内部声明。
  *
- * `dasep-manager` 是 `dasepFacade` 的实现者（PLUGIN.zh.md 服务表：`dasepFacade | dasep-manager | L0`）：
+ * `dasep-manager` 是 `dasepFacade` 的实现者（plugin.zh.md 服务表：`dasepFacade | dasep-manager | L0`）：
  * onStart 时把本模块 {@link IDasepFacade} 的实现挂到 `ctx.dasepFacade`，供业务插件 / 桌面版调用。
  */
 

@@ -1,6 +1,6 @@
 # dasep-skill-registry — Skill 注册与审核
 # 职责分层：L2 资产与授权　目录：dasep-plugins/asset-authorization/dasep-skill-registry/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 13 行、§4 第 13 项、§6 依赖图
+# 架构依据：docs/dasep/plugin.zh.md §2.6 第 13 行、§4 第 13 项、§6 依赖图
 id: dasep-skill-registry
 name: Skill 注册与审核
 description: Skill 的入库闸门：能不能进、什么版本、风险多高

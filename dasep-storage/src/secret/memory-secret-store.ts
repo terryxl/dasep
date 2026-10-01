@@ -1,10 +1,10 @@
 /**
  * MemorySecretStore —— 内存机密存储。
  *
- * 口径见 docs/dasep/CRYPTO.zh.md §6「DEK 零落盘」与「与认证凭证的处置区分」。
+ * 口径见 docs/dasep/crypto.zh.md §6「DEK 零落盘」与「与认证凭证的处置区分」。
  *
  * **进程退出即消失，不产生任何 at-rest 副本。** 这是本类存在的全部意义：
- * 租户 DEK 与 access_token 都不许落盘（CONFIG.zh.md §6 禁止把密钥写进 app.json），
+ * 租户 DEK 与 access_token 都不许落盘（config.zh.md §6 禁止把密钥写进 app.json），
  * 但它们需要有地方待着——就是这里。
  *
  * 权威副本只存在于两处，本类都不是：

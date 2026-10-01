@@ -1,7 +1,7 @@
 /**
  * 向量存储契约（三类后端共用的唯一接口）。
  *
- * 口径见 docs/dasep/STORE-VECTOR.md §3.5.1（选型）、§3.5.2（能力声明接缝）。
+ * 口径见 docs/dasep/store-vector.zh.md §3.5.1（选型）、§3.5.2（能力声明接缝）。
  *
  * ## 为什么要带 `capabilities`
  *

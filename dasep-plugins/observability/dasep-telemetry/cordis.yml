@@ -1,6 +1,6 @@
 # dasep-telemetry — 统一观测
 # 职责分层：L6 观测　目录：dasep-plugins/observability/dasep-telemetry/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 34 行、§4 第 34 项、§6 依赖图
+# 架构依据：docs/dasep/plugin.zh.md §2.6 第 34 行、§4 第 34 项、§6 依赖图
 id: dasep-telemetry
 name: 统一观测
 description: 全系统唯一的"跑得怎么样"数据出口。硬约束：内容零载荷

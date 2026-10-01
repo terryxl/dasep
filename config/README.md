@@ -9,7 +9,7 @@
 > | dev | 仓库内本目录（需 `DASEP_ENV=dev` 或 `NODE_ENV=development`） |
 > | prod | `~/.dasep/config/`<br>Windows `C:\Users\<user>\.dasep\config\`<br>macOS `/Users/<user>/.dasep/config/`<br>Linux `/home/<user>/.dasep/config/` |
 >
-> 归属与格式口径见 [`../docs/dasep/CONFIG.zh.md`](../docs/dasep/CONFIG.zh.md)，
+> 归属与格式口径见 [`../docs/dasep/config.zh.md`](../docs/dasep/config.zh.md)，
 > 待办见 [`../CHECKLIST.md`](../CHECKLIST.md)。
 
 ## 本目录内容
@@ -32,7 +32,7 @@
 
 ## `app.json` 的 `logging` 节点
 
-日志是唯一已经在配置里有实体的横切模块（消费方为 `FileLogStore` + 宿主引导层）。字段口径见 [`../docs/dasep/LOG.zh.md`](../docs/dasep/LOG.zh.md) §5.2：
+日志是唯一已经在配置里有实体的横切模块（消费方为 `FileLogStore` + 宿主引导层）。字段口径见 [`../docs/dasep/log.zh.md`](../docs/dasep/log.zh.md) §5.2：
 
 | 键 | 默认值 | 说明 |
 |---|---|---|

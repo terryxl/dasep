@@ -4,7 +4,7 @@
  * 放契约层而非插件内：`dasep-knowledge-ingest`（入库向量化）与 `dasep-rag-bridge`
  * （query 向量化做语义召回）都依赖它，插件之间不能互相 import（只依赖 dasep-common）。
  *
- * 可配 embedding 源（本机优先，见 docs/dasep/RAG-INGEST.zh.md §2/§10）：
+ * 可配 embedding 源（本机优先，见 docs/dasep/rag-ingest.zh.md §2/§10）：
  *  - `external`：app.json 顶层 `embedding.external`（本地外置 OpenAI 兼容接口，单机 RAG 靠它）；
  *  - `cloud`：`ctx.dasepModels` registry 的企业 embedding 模型（登录后拉取，明文 key 在内存）。
  *

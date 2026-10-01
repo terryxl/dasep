@@ -3,7 +3,7 @@
 > **向量持久化**
 >
 > - 职责分层：L7 持久化　目录 `dasep-plugins/persistence/`
-> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 37 行、§4 第 37 项、§6 依赖图
+> - 架构依据：[plugin.zh.md](../../../docs/dasep/plugin.zh.md) §2.6 第 37 行、§4 第 37 项、§6 依赖图
 
 ## 职责
 

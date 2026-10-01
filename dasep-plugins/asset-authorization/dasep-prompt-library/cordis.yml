@@ -1,6 +1,6 @@
 # dasep-prompt-library — 提示词包
 # 职责分层：L2 资产与授权　目录：dasep-plugins/asset-authorization/dasep-prompt-library/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 15 行、§4 第 15 项、§6 依赖图
+# 架构依据：docs/dasep/plugin.zh.md §2.6 第 15 行、§4 第 15 项、§6 依赖图
 id: dasep-prompt-library
 name: 提示词包
 description: 提示词资产的内容与渲染中枢：成套、模板化、参数化

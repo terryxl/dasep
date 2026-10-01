@@ -3,7 +3,7 @@
 > **检索桥接**
 >
 > - 职责分层：L3 AI 能力　目录 `dasep-plugins/ai-capability/`
-> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 19 行、§4 第 19 项、§6 依赖图
+> - 架构依据：[plugin.zh.md](../../../docs/dasep/plugin.zh.md) §2.6 第 19 行、§4 第 19 项、§6 依赖图
 
 ## 职责
 

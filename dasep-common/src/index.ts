@@ -16,17 +16,17 @@ export * from './utils/index.ts'
 export * from './http/index.ts'
 export * from './session/index.ts'
 
-// ---------- 配置体系：契约 + 纯函数（口径见 docs/dasep/CONFIG.zh.md）----------
+// ---------- 配置体系：契约 + 纯函数（口径见 docs/dasep/config.zh.md）----------
 export * from './config/index.ts'
 
-// ---------- 日志体系：契约 + 纯函数 + ILogger 实现（口径见 docs/dasep/LOG.zh.md）----------
+// ---------- 日志体系：契约 + 纯函数 + ILogger 实现（口径见 docs/dasep/log.zh.md）----------
 export * from './log/index.ts'
 
-// ---------- 向量存储配置：意图层常量/类型（口径见 docs/dasep/STORE-VECTOR.md）---------
+// ---------- 向量存储配置：意图层常量/类型（口径见 docs/dasep/store-vector.zh.md）---------
 export * from './vector/index.ts'
 
-// ---------- 业务敏感数据加解密：纯函数原语（口径见 docs/dasep/CRYPTO.zh.md）----------
+// ---------- 业务敏感数据加解密：纯函数原语（口径见 docs/dasep/crypto.zh.md）----------
 export * from './crypto/index.ts'
 
-// ---------- 文档解析/切片契约（口径见 docs/dasep/RAG-INGEST.zh.md §4/§6）----------
+// ---------- 文档解析/切片契约（口径见 docs/dasep/rag-ingest.zh.md §4/§6）----------
 export * from './doc/index.ts'

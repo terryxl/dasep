@@ -1,6 +1,6 @@
 # dasep-rag-bridge — RAG 检索桥
 # 职责分层：L3 AI 能力　目录：dasep-plugins/ai-capability/dasep-rag-bridge/
-# 架构依据：docs/dasep/RAG-INGEST.zh.md §11、docs/dasep/PLUGIN.zh.md §6 依赖图
+# 架构依据：docs/dasep/rag-ingest.zh.md §11、docs/dasep/plugin.zh.md §6 依赖图
 #
 # 职责：装配 `ctx.dasepRag`，走「语义（本地+云端合并）⊕ 关键词（本地 BM25）→ RRF 融合 →
 # 可选 rerank → 溯源回显」召回链。检索参数（topK/targets/includeKeywords/rerank）由调用方

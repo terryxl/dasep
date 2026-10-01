@@ -505,7 +505,7 @@ dasep-plugins/
 ├─ connectors/            连接器（L5）
 ├─ observability/         观测（L6）
 ├─ persistence/           持久化（L7）
-├─ PLUGIN.zh.md          本文档（架构权威）
+├─ plugin.zh.md          本文档（架构权威）
 └─ README.md              插件总览与索引
 
 dasep-plugins/<layer-slug>/<plugin-id>/
@@ -856,11 +856,11 @@ interface AssetRef {
 | 项 | 内容 |
 |---|---|
 | **定位** | 客户端的**模型配置路由层**。只做"选哪个模型、用哪个 Key、够不够量"，**绝不代理流量** |
-| **功能清单** | ① **三类模型统一纳管**：LLM / Embedding / Rerank，各自独立 provider 与端点<br>② **★ 双源密钥合并（核心）**：<br>· 云端托管 Key（管理员统一配置，密文下发，本地解密）<br>· 本地自定义 Key（用户自行添加）<br>· 两者**并存**、各带来源标记，用户**自由选择**使用哪一套（可设优先级 / 默认源，随时切换）<br>· ⚠️ **两类 Key 落点不同，这是设计定论不是实现细节**：<br>　· **LLM** —— 路由档案（`provider` / `baseURL` / `models[]` / `api` / `displayName` / `apiKeyEnv`）**合入 DSH settings**（非机密、落盘，进程重启后模型列表仍在）；`apiKeyEnv` 存的是一个**标记串**（形如 `DASEP_CLOUD_LLM_<id>`）而非密钥，用来判定"这条是云端统管还是用户自配"；真 Key **零落盘**<br>　· **Embedding / Rerank** —— **完全不进 DSH**（DSH 全仓无此二类模型类型，见 [`DSH-CAPABILITY.zh.md §2.3`](./DSH-CAPABILITY.zh.md)）；三类模型的权威副本**一律驻内存**（含明文 Key）<br>· ⚠️ **调用时拦截注入**：LLM 调用前按标记串判定，命中则注入内存中的真 Key；**不写回 DSH 凭据存储**（写入即明文落进 `.credentials.yaml`，且完全无必要——DSH 的 `apiKeyEnv` 本就是每请求解析，见 [`DSH-CAPABILITY.zh.md §2.3`](./DSH-CAPABILITY.zh.md)）<br>③ **多基座 provider 注册**：DeepSeek / 通义 / 豆包 / 本地推理（vLLM、Ollama）<br>④ **模型路由**：按 用户 / 角色 / Skill / Agent 角色包解析目标模型；**资产不绑死基座**，运行时可切<br>⑤ **直连三方 API**：**无任何流量中转层**（L-1）<br>⑥ **配额预检**：按 用户/角色/Skill 检查 Token 配额，交 `dasep-entitlement` 执行<br>⑦ **用量上报**：Token 用量报 `dasep-telemetry`（只转发，不统计）<br>⑧ **密钥健康检查**：连通性探测、失效提示、轮换提醒<br>⑨ **出网纳管**：模型 API 端点纳入 `dasep-guardrail` 出网白名单<br>⑩ **★ 配置同步入口（主动拉取）**：桌面版**每次重启 / 登录后主动调接口**取最新三类模型配置（不做服务端推送），经 `dasep-model-router` 的 `refreshModelConfig` 应用——同步逻辑只有这一个入口，幂等且带 bundle 版本号；内存凭据桥（方案①）见 [`DSH-CAPABILITY.zh.md §2.8.1`](./DSH-CAPABILITY.zh.md) |
+| **功能清单** | ① **三类模型统一纳管**：LLM / Embedding / Rerank，各自独立 provider 与端点<br>② **★ 双源密钥合并（核心）**：<br>· 云端托管 Key（管理员统一配置，密文下发，本地解密）<br>· 本地自定义 Key（用户自行添加）<br>· 两者**并存**、各带来源标记，用户**自由选择**使用哪一套（可设优先级 / 默认源，随时切换）<br>· ⚠️ **两类 Key 落点不同，这是设计定论不是实现细节**：<br>　· **LLM** —— 路由档案（`provider` / `baseURL` / `models[]` / `api` / `displayName` / `apiKeyEnv`）**合入 DSH settings**（非机密、落盘，进程重启后模型列表仍在）；`apiKeyEnv` 存的是一个**标记串**（形如 `DASEP_CLOUD_LLM_<id>`）而非密钥，用来判定"这条是云端统管还是用户自配"；真 Key **零落盘**<br>　· **Embedding / Rerank** —— **完全不进 DSH**（DSH 全仓无此二类模型类型，见 [`dsh-capability.zh.md §2.3`](./dsh-capability.zh.md)）；三类模型的权威副本**一律驻内存**（含明文 Key）<br>· ⚠️ **调用时拦截注入**：LLM 调用前按标记串判定，命中则注入内存中的真 Key；**不写回 DSH 凭据存储**（写入即明文落进 `.credentials.yaml`，且完全无必要——DSH 的 `apiKeyEnv` 本就是每请求解析，见 [`dsh-capability.zh.md §2.3`](./dsh-capability.zh.md)）<br>③ **多基座 provider 注册**：DeepSeek / 通义 / 豆包 / 本地推理（vLLM、Ollama）<br>④ **模型路由**：按 用户 / 角色 / Skill / Agent 角色包解析目标模型；**资产不绑死基座**，运行时可切<br>⑤ **直连三方 API**：**无任何流量中转层**（L-1）<br>⑥ **配额预检**：按 用户/角色/Skill 检查 Token 配额，交 `dasep-entitlement` 执行<br>⑦ **用量上报**：Token 用量报 `dasep-telemetry`（只转发，不统计）<br>⑧ **密钥健康检查**：连通性探测、失效提示、轮换提醒<br>⑨ **出网纳管**：模型 API 端点纳入 `dasep-guardrail` 出网白名单<br>⑩ **★ 配置同步入口（主动拉取）**：桌面版**每次重启 / 登录后主动调接口**取最新三类模型配置（不做服务端推送），经 `dasep-model-router` 的 `refreshModelConfig` 应用——同步逻辑只有这一个入口，幂等且带 bundle 版本号；内存凭据桥（方案①）见 [`dsh-capability.zh.md §2.8.1`](./dsh-capability.zh.md) |
 | **数据所有权** | 无（Key 归 `dasep-vault`；路由偏好归 `app_config`；**三类模型的权威副本驻进程内存**，进程退出即消失） |
 | **对外服务** | `providers(kind)` / `resolveKey(kind, pref)` / `route(modelPref)` / `precheckQuota()` / `testKey()` / `setPreferredSource(kind, source)` / `applyCloudConfig(bundle)` / `refreshModelConfig(ctx, { fetchRegistry })`（幂等，桌面版主动拉取时调用） |
 | **硬依赖** | `dasep-vault`、`dasep-rbac`、`dasep-entitlement`、`dasep-telemetry` |
-| **边界（不做）** | ❌ **不中转推理流量** ❌ 不自建流式封装 ❌ 不自建异常包装（内核已有重试）❌ 不做计费结算（只计量）❌ **不落盘 Key 明文**（明文只在内存，见 [`CRYPTO.zh.md §6`](./CRYPTO.zh.md)）❌ **不把云端 Key 写进 DSH 凭据存储**（L-6）❌ **不把 embedding/rerank 塞进 DSH**（DSH 无此二类模型类型）❌ 不做重排逻辑（只提供 Rerank 模型） |
+| **边界（不做）** | ❌ **不中转推理流量** ❌ 不自建流式封装 ❌ 不自建异常包装（内核已有重试）❌ 不做计费结算（只计量）❌ **不落盘 Key 明文**（明文只在内存，见 [`crypto.zh.md §6`](./crypto.zh.md)）❌ **不把云端 Key 写进 DSH 凭据存储**（L-6）❌ **不把 embedding/rerank 塞进 DSH**（DSH 无此二类模型类型）❌ 不做重排逻辑（只提供 Rerank 模型） |
 
 #### 17. `dasep-doc-pipeline` — 解析 / OCR / 切片 / Embedding
 
@@ -1308,7 +1308,7 @@ DASEP/
 | `storage/` C 类表 | 遥测明细、审批任务、运行状态 | C | ✅ 是 |
 | `cache/` | 向量副本、BM25 索引、Embedding 缓存 | C | ✅ 是 |
 | `temp/` | 解析中间产物 | C | ✅ 是 |
-| `logs/` | 运行日志（按天目录 + 单文件大小上限，见 [LOG.zh.md](./LOG.zh.md)） | C | ✅ 是 |
+| `logs/` | 运行日志（按天目录 + 单文件大小上限，见 [log.zh.md](./log.zh.md)） | C | ✅ 是 |
 | 用户指定目录 | 原始文档 | D（永不上云） | 由用户管理 |
 
 ---

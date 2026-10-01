@@ -215,7 +215,7 @@ x-dasep-department-id: d-7
 
 ## 6. 密钥处置
 
-本节的硬约束来自 `CRYPTO.zh.md` §6：
+本节的硬约束来自 `crypto.zh.md` §6：
 
 - **模型 API Key 明文只在进程内存**，零落盘
 - **不写 `config/app.json`**（明文且用户可手改）

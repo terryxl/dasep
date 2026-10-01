@@ -22,7 +22,7 @@ export interface LoginRequestDto {
 /**
  * 登录响应：身份 + 基础信息 + 两类凭据 + 请求摘要密钥。
  *
- * 凭据落位（见 docs/dasep/CRYPTO.zh.md §6）：
+ * 凭据落位（见 docs/dasep/crypto.zh.md §6）：
  *   - {@link token}（== access_token，即旧称 serviceToken）→ 内存机密存储（短生命周期）
  *   - {@link refreshToken} → OS 钥匙串（唯一需要 at-rest 保护的凭据）
  *   - {@link requestMacKey} → HTTP 客户端内存，只算请求签名、永不上行

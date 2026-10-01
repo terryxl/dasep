@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>应用市场 · DASEP 数字AI智能执行中枢</title>
+<style>
+  :root{
+    --bg:#0b0d11;--card:#141922;--card-2:#0f1319;
+    --text:#e8ecf4;--text-2:#a9b2c4;--text-3:#6b7488;
+    --line:#232a38;--line-soft:rgba(255,255,255,.07);
+    --brand:#6d7bff;--violet:#a78bfa;--cyan:#22d3ee;
+    --green:#34d399;--amber:#fbbf24;--red:#f87171;
+    --brand-grad:linear-gradient(135deg,#6d7bff,#8b5cf6);
+    --green-soft:rgba(52,211,153,.14);--red-soft:rgba(248,113,113,.14);
+    --amber-soft:rgba(251,191,36,.14);--cyan-soft:rgba(34,211,238,.14);
+    --radius:18px;--radius-sm:9px;
+    --shadow:0 24px 60px rgba(0,0,0,.5);
+    --mono:ui-monospace,"Cascadia Code",Consolas,monospace;
+  }
+  html,body{height:100%}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;
+    display:flex;align-items:center;justify-content:center;min-height:100vh;padding:28px;
+  }
+  body::before{content:"";position:fixed;inset:0;background:radial-gradient(900px 520px at 50% -8%,rgba(109,123,255,.09),transparent 60%),radial-gradient(700px 400px at 100% 100%,rgba(139,92,246,.07),transparent 60%);pointer-events:none}
+  body::after{content:"";position:fixed;inset:0;background:rgba(0,0,0,.35);pointer-events:none}
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{background:#2a3344;border-radius:8px}
+  button{font-family:inherit;background:none;border:none;color:inherit;cursor:pointer}
+
+  /* ===== 弹窗窗口（居中） ===== */
+  .page{
+    position:relative;z-index:2;width:84%;max-width:1280px;
+    height:min(720px,calc(100vh - 40px));min-height:520px;
+    background:var(--card);border:1px solid var(--line);border-radius:20px;
+    box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden;
+    animation:winin .28s cubic-bezier(.3,1.2,.4,1) both;
+  }
+  @keyframes winin{from{opacity:0;transform:scale(.96) translateY(12px)}to{opacity:1;transform:none}}
+  .page.off{animation:winout .2s ease both;pointer-events:none}
+  @keyframes winout{to{opacity:0;transform:scale(.97)}}
+
+  /* ===== 顶栏 ===== */
+  .win-head{display:flex;align-items:center;gap:12px;padding:16px 22px;border-bottom:1px solid var(--line-soft);background:rgba(255,255,255,.012)}
+  .win-logo{width:34px;height:34px;border-radius:10px;background:var(--brand-grad);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px;color:#fff;box-shadow:0 6px 16px rgba(109,123,255,.4);flex-shrink:0}
+  .win-t{font-size:15px;font-weight:700}
+  .win-s{font-size:12px;color:var(--text-3);margin-top:1px}
+  .wh-close{margin-left:auto;width:32px;height:32px;border-radius:9px;background:var(--card-2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--text-2);font-size:14px;transition:.15s;flex-shrink:0}
+  .wh-close:hover{color:#fff;border-color:#39425c}
+
+  .win-body{flex:1;overflow-y:auto;padding:18px 22px 24px;min-height:0}
+
+  /* ===== 精选横条 ===== */
+  .hero{display:flex;align-items:center;gap:16px;padding:16px 20px;border-radius:16px;background:linear-gradient(120deg,rgba(109,123,255,.16),rgba(139,92,246,.10) 55%,rgba(34,211,238,.08));border:1px solid rgba(139,92,246,.32);margin-bottom:16px}
+  .hero .hz{font-size:15px;font-weight:800;letter-spacing:.5px}
+  .hero .hz span{color:var(--amber)}
+  .hero .hd{font-size:12px;color:var(--text-3);margin-top:3px}
+  .hero .chips{margin-left:auto;display:flex;gap:8px;flex-shrink:0}
+  .hero .chip{font-size:11.5px;font-weight:600;color:var(--text-2);border:1px solid var(--line);background:rgba(255,255,255,.04);border-radius:20px;padding:4px 12px}
+
+  /* ===== 控制行：tab / 搜索 / 新加 ===== */
+  .mk-ctl{display:flex;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap}
+  .mk-tabs{display:flex;align-items:center;gap:2px;background:var(--card-2);border:1px solid var(--line);border-radius:10px;padding:3px}
+  .mk-tab{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:500;color:var(--text-3);padding:4px 12px;border-radius:8px;cursor:pointer;transition:.15s;user-select:none}
+  .mk-tab:hover{color:var(--text)}
+  .mk-tab.on{background:var(--brand-grad);color:#fff;font-weight:600;box-shadow:0 4px 12px rgba(109,123,255,.35)}
+  .mk-tab i{font-style:normal;font-size:10px;background:rgba(255,255,255,.16);border-radius:10px;padding:0 6px}
+  .mk-search{margin-left:auto;display:flex;align-items:center;gap:8px;background:var(--card-2);border:1px solid var(--line);border-radius:10px;padding:7px 13px;color:var(--text-3);min-width:220px}
+  .mk-search input{flex:1;min-width:0;background:none;border:none;outline:none;color:var(--text);font-size:12.5px;font-family:inherit}
+  .mk-search input::placeholder{color:var(--text-3)}
+  .mk-search svg{width:14px;height:14px;flex-shrink:0}
+  .mg-btn{font-size:12.5px;font-weight:600;color:var(--text-2);border:1px solid var(--line);background:var(--card-2);border-radius:9px;padding:7px 14px;transition:.15s}
+  .mg-btn:hover{color:#fff;border-color:#39425c}
+  .mg-btn.primary{color:#fff;background:var(--brand-grad);border:none;box-shadow:0 6px 14px rgba(109,123,255,.35)}
+  .mg-btn.primary:hover{opacity:.9}
+
+  /* ===== 来源筛选 chips ===== */
+  .mk-chips{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+  .chip{font-size:11.5px;color:var(--text-3);border:1px solid var(--line);background:transparent;border-radius:20px;padding:4px 12px;cursor:pointer;transition:.15s}
+  .chip:hover{color:var(--text)}
+  .chip.on{color:var(--brand);border-color:rgba(109,123,255,.5);background:rgba(109,123,255,.12);font-weight:600}
+
+  /* ===== 卡片网格 ===== */
+  .mk-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+  .mk-card{background:rgba(13,16,21,.55);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px;transition:.15s}
+  .mk-card:hover{border-color:#39425c;transform:translateY(-1px)}
+  .mk-hd{display:flex;align-items:flex-start;gap:10px}
+  .mk-ic{width:40px;height:40px;border-radius:12px;background:var(--brand-grad);display:flex;align-items:center;justify-content:center;color:#fff;flex-shrink:0}
+  .mk-ic svg{width:20px;height:20px}
+  .mk-ic.s2{background:linear-gradient(135deg,#22d3ee,#3b82f6)}
+  .mk-ic.s3{background:linear-gradient(135deg,#34d399,#059669)}
+  .mk-name{font-size:13px;font-weight:700;line-height:1.3}
+  .mk-meta{font-size:11px;color:var(--text-3);margin-top:2px}
+  .mk-ds{font-size:11.5px;color:var(--text-3);line-height:1.55;min-height:34px}
+  .mk-ft{display:flex;align-items:center;gap:8px;margin-top:auto}
+  .mk-rate{font-size:11px;color:var(--amber);font-weight:600;white-space:nowrap}
+  .mk-installs{font-size:11px;color:var(--text-3);white-space:nowrap}
+  .mk-btn{margin-left:auto;font-size:12px;font-weight:600;color:#fff;background:var(--brand-grad);border-radius:8px;padding:5px 12px;transition:.15s;white-space:nowrap}
+  .mk-btn:hover{opacity:.88}
+  .mk-btn.installed{background:transparent;color:var(--text-2);border:1px solid var(--line)}
+  .mk-st{font-size:11px;font-weight:600;padding:2px 8px;border-radius:12px;flex-shrink:0}
+  .mk-st.ok{background:var(--green-soft);color:var(--green)}
+  .mk-st.cyan{background:var(--cyan-soft);color:var(--cyan)}
+  .mk-st.warn{background:var(--amber-soft);color:var(--amber)}
+
+  .empty{display:none;padding:40px 0;text-align:center;color:var(--text-3);font-size:13px}
+  .empty.on{display:block}
+
+  .mk-note{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-3);border:1px dashed var(--line);border-radius:10px;padding:10px 12px;margin-top:14px}
+  .mk-note svg{width:14px;height:14px;flex-shrink:0;color:var(--brand)}
+
+  @media(max-width:860px){
+    .page{width:96%;max-width:100%}
+    .hero .chips{display:none}
+    .mk-search{margin-left:0;min-width:100%}
+    .mk-grid{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}
+  }
+</style>
+</head>
+<body>
+<div class="page" id="page">
+  <div class="win-head">
+    <div class="win-logo">市</div>
+    <div>
+      <div class="win-t">应用市场</div>
+      <div class="win-s">提示词 · 技能 · 连接器 — 搜索、安装与新增</div>
+    </div>
+    <button class="wh-close" id="winClose" aria-label="关闭">✕</button>
+  </div>
+
+  <div class="win-body">
+    <div class="hero">
+      <div>
+        <div class="hz">本周精选 · <span>AI 办公助手</span> 上新</div>
+        <div class="hd">官方与团队市场共 6 个新内容上架 · 评分最高 4.9</div>
+      </div>
+      <div class="chips"><span class="chip">斩获人气</span><span class="chip">本周新品</span><span class="chip">编辑推荐</span></div>
+    </div>
+
+    <div class="mk-ctl">
+      <div class="mk-tabs" id="mkTabs">
+        <span class="mk-tab on" data-t="all">全部 <i>20</i></span>
+        <span class="mk-tab" data-t="prompt">提示词 <i>8</i></span>
+        <span class="mk-tab" data-t="skill">技能 <i>6</i></span>
+        <span class="mk-tab" data-t="conn">连接器 <i>6</i></span>
+        <span class="mk-tab" data-t="installed">已安装 <i>12</i></span>
+      </div>
+      <div class="mk-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><input id="mkInput" placeholder="搜索提示词 / 技能 / 连接器"></div>
+      <button class="mg-btn primary" onclick="return false">＋ 新加</button>
+    </div>
+
+    <div class="mk-chips" id="mkChips">
+      <span class="chip on" data-src="all">全部来源</span>
+      <span class="chip" data-src="官方">官方</span>
+      <span class="chip" data-src="团队">团队市场</span>
+      <span class="chip" data-src="社区">社区市场</span>
+    </div>
+
+    <div class="mk-grid" id="mkGrid">
+      <div class="mk-card" data-kind="prompt" data-src="官方" data-state="installed"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l1.7 4.3L18 11l-4.3 1.7L12 17l-1.7-4.3L6 11l4.3-1.7z"/></svg></div><div><div class="mk-name">销售话术生成</div><div class="mk-meta">官方 · v1.3.0</div></div></div><div class="mk-ds">按客户画像生成跟进话术，支持行业模板与语气切换。</div><div class="mk-ft"><span class="mk-rate">★ 4.8</span><span class="mk-installs">1,240 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+      <div class="mk-card" data-kind="prompt" data-src="官方" data-state="installed"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10V5a2 2 0 0 1 2-2h5l6-2-2 6 2 2-2 3 4 4-7 7z"/></svg></div><div><div class="mk-name">供应商催款函</div><div class="mk-meta">官方 · v1.1.2</div></div></div><div class="mk-ds">按账期与往来记录一键起草催款函，附对账摘要。</div><div class="mk-ft"><span class="mk-rate">★ 4.6</span><span class="mk-installs">986 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+      <div class="mk-card" data-kind="prompt" data-src="团队" data-state="not"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h5M8 17h8"/></svg></div><div><div class="mk-name">周报自动汇总</div><div class="mk-meta">团队 · v2.0.1</div></div></div><div class="mk-ds">聚合本周任务、审批与邮件生成结构化周报。</div><div class="mk-ft"><span class="mk-rate">★ 4.4</span><span class="mk-installs">2,310 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+      <div class="mk-card" data-kind="prompt" data-src="团队" data-state="not"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/><path d="M14 2H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6z"/><path d="M9 6a3 3 0 0 0 6 0h3v4h-3a3 3 0 0 0-6 0z"/></svg></div><div><div class="mk-name">竞品分析报告</div><div class="mk-meta">团队 · v1.0.4</div></div></div><div class="mk-ds">扫描价格、功能与舆情输出竞品对比报告。</div><div class="mk-ft"><span class="mk-rate">★ 4.2</span><span class="mk-installs">654 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+      <div class="mk-card" data-kind="prompt" data-src="官方" data-state="installed"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M3 20h18M8 8v4M12 8v4M16 8v4"/></svg></div><div><div class="mk-name">会议纪要整理</div><div class="mk-meta">官方 · v1.5.0</div></div></div><div class="mk-ds">转写后自动提炼待办、结论与责任人。</div><div class="mk-ft"><span class="mk-rate">★ 4.7</span><span class="mk-installs">3,052 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+      <div class="mk-card" data-kind="prompt" data-src="社区" data-state="not"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg></div><div><div class="mk-name">Excel 数据核查</div><div class="mk-meta">社区 · v0.9.1</div></div></div><div class="mk-ds">按规则批量核查表格口径与越界值。</div><div class="mk-ft"><span class="mk-rate">★ 4.0</span><span class="mk-installs">388 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+      <div class="mk-card" data-kind="prompt" data-src="团队" data-state="update"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.7 4.3 4.3 1.7-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7z"/><path d="M4 18l1 2.5L7.5 22 6 19.5c-.8-1-1.4-1-2 0z"/></svg></div><div><div class="mk-name">客户回访跟进</div><div class="mk-meta">团队 · v1.2.3</div></div></div><div class="mk-ds">结合 CRM 记录生成回访提纲并预约提醒。</div><div class="mk-ft"><span class="mk-rate">★ 4.5</span><span class="mk-installs">1,102 次安装</span><span class="mk-st warn">待更新</span><button class="mk-btn">更新</button></div></div>
+      <div class="mk-card" data-kind="prompt" data-src="社区" data-state="not"><div class="mk-hd"><div class="mk-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-5M9 15l3 3 3-3"/></svg></div><div><div class="mk-name">产品需求文档</div><div class="mk-meta">社区 · v0.8.2</div></div></div><div class="mk-ds">从对话纪要自动整理 PRD 结构与验收标准。</div><div class="mk-ft"><span class="mk-rate">★ 3.9</span><span class="mk-installs">233 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+
+      <div class="mk-card" data-kind="skill" data-src="官方" data-state="installed"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h5M8 17h8"/></svg></div><div><div class="mk-name">Excel 报表专家</div><div class="mk-meta">官方 · v2.3.0</div></div></div><div class="mk-ds">透视汇总、公式校验与可视化报表编排。</div><div class="mk-ft"><span class="mk-rate">★ 4.9</span><span class="mk-installs">5,421 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+      <div class="mk-card" data-kind="skill" data-src="官方" data-state="installed"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h12"/><path d="M18 14v6M14 18h8"/></svg></div><div><div class="mk-name">数据清洗引擎</div><div class="mk-meta">官方 · v1.7.2</div></div></div><div class="mk-ds">去重、补全与口径统一，支持 40+ 清洗规则。</div><div class="mk-ft"><span class="mk-rate">★ 4.7</span><span class="mk-installs">3,880 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+      <div class="mk-card" data-kind="skill" data-src="团队" data-state="not"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg></div><div><div class="mk-name">邮件商务撰写</div><div class="mk-meta">团队 · v1.2.0</div></div></div><div class="mk-ds">语气适配中英文商务邮件，自动排版签名。</div><div class="mk-ft"><span class="mk-rate">★ 4.3</span><span class="mk-installs">1,742 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+      <div class="mk-card" data-kind="skill" data-src="团队" data-state="not"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12 6 8l12 0-3 4 3 4-12 0z"/></svg></div><div><div class="mk-name">合同条款审查</div><div class="mk-meta">团队 · v0.9.4</div></div></div><div class="mk-ds">风险条款标注、变更差异与修改建议。</div><div class="mk-ft"><span class="mk-rate">★ 4.1</span><span class="mk-installs">927 次安装</span><span class="mk-st cyan">未安装</span><button class="mk-btn">安装</button></div></div>
+      <div class="mk-card" data-kind="skill" data-src="社区" data-state="update"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14l3-4 3 2 4-5"/></svg></div><div><div class="mk-name">市场趋势分析</div><div class="mk-meta">社区 · v1.0.2</div></div></div><div class="mk-ds">销量、价格与舆情联动输出趋势研判。</div><div class="mk-ft"><span class="mk-rate">★ 4.4</span><span class="mk-installs">1,513 次安装</span><span class="mk-st warn">待更新</span><button class="mk-btn">更新</button></div></div>
+      <div class="mk-card" data-kind="skill" data-src="官方" data-state="installed"><div class="mk-hd"><div class="mk-ic s2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 18l6-6-4-4-6 6v4h4z"/><path d="M8 17l-4 4"/><rect x="7" y="8" width="10" height="5" rx="1"/></svg></div><div><div class="mk-name">代码审查助手</div><div class="mk-meta">官方 · v1.4.1</div></div></div><div class="mk-ds">按规范检查提交差异，回归风险提示。</div><div class="mk-ft"><span class="mk-rate">★ 4.6</span><span class="mk-installs">2,240 次安装</span><span class="mk-st ok">启用中</span><button class="mk-btn installed">已安装</button></div></div>
+
+      <div class="mk-card" data-kind="conn" data-src="官方" data-state="installed"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h14l-1 12H6L5 9z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg></div><div><div class="mk-name">金蝶云星空</div><div class="mk-meta">官方 · v3.1.0</div></div></div><div class="mk-ds">账套、单据与库存双写，含权限隔离。</div><div class="mk-ft"><span class="mk-rate">★ 4.9</span><span class="mk-installs">3,120 次接入</span><span class="mk-st ok">已连接</span><button class="mk-btn installed">已连接</button></div></div>
+      <div class="mk-card" data-kind="conn" data-src="团队" data-state="installed"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20M4 12a9 9 0 0 1 16 0M4 12a9 9 0 0 0 16 0"/><rect x="9" y="14" width="6" height="7" rx="1"/></svg></div><div><div class="mk-name">本地 WMS</div><div class="mk-meta">团队 · v2.2.1</div></div></div><div class="mk-ds">出入库实时回传与库位状态同步。</div><div class="mk-ft"><span class="mk-rate">★ 4.5</span><span class="mk-installs">1,846 次接入</span><span class="mk-st ok">已连接</span><button class="mk-btn installed">已连接</button></div></div>
+      <div class="mk-card" data-kind="conn" data-src="团队" data-state="not"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><div><div class="mk-name">CRM 销售云</div><div class="mk-meta">团队 · v1.6.0</div></div></div><div class="mk-ds">商机、跟进与漏斗数据双向同步。</div><div class="mk-ft"><span class="mk-rate">★ 4.2</span><span class="mk-installs">990 次接入</span><span class="mk-st warn">未授权</span><button class="mk-btn">授权</button></div></div>
+      <div class="mk-card" data-kind="conn" data-src="官方" data-state="installed"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3v-7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg></div><div><div class="mk-name">企业微信</div><div class="mk-meta">官方 · v1.9.2</div></div></div><div class="mk-ds">审批推送、告警提醒与机器人命令。</div><div class="mk-ft"><span class="mk-rate">★ 4.8</span><span class="mk-installs">8,410 次接入</span><span class="mk-st ok">已连接</span><button class="mk-btn installed">已连接</button></div></div>
+      <div class="mk-card" data-kind="conn" data-src="社区" data-state="not"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 16l9 5 9-5"/></svg></div><div><div class="mk-name">飞书开放平台</div><div class="mk-meta">社区 · v1.0.1</div></div></div><div class="mk-ds">多维表格与审批流对接，免代码搭建。</div><div class="mk-ft"><span class="mk-rate">★ 4.1</span><span class="mk-installs">704 次接入</span><span class="mk-st cyan">未接入</span><button class="mk-btn">接入</button></div></div>
+      <div class="mk-card" data-kind="conn" data-src="官方" data-state="installed"><div class="mk-hd"><div class="mk-ic s3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg></div><div><div class="mk-name">邮件 SMTP</div><div class="mk-meta">官方 · v1.2.4</div></div></div><div class="mk-ds">定时摘要、审计副本与失败重发。</div><div class="mk-ft"><span class="mk-rate">★ 4.3</span><span class="mk-installs">2,687 次接入</span><span class="mk-st ok">已连接</span><button class="mk-btn installed">已连接</button></div></div>
+    </div>
+
+    <div class="empty" id="mkEmpty">没有匹配的内容，换个关键词试试</div>
+
+    <div class="mk-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 1 7 7c0 2.4-1.2 3.8-2.2 5-.7.9-1.8 1.4-1.8 2.5h-6c0-1.1-1.1-1.6-1.8-2.5C6.2 12.8 5 11.4 5 9a7 7 0 0 1 7-7z"/><path d="M9 22a3 3 0 0 0 6 0"/></svg>新加内容需提交审核后进入市场 · 个人与团队市场均可发布，支持评分与自动更新</div>
+  </div>
+</div>
+
+<script>
+  // 关闭（演示弹出）
+  document.querySelector('#winClose').addEventListener('click', () => {
+    const page = document.querySelector('#page');
+    page.classList.add('off');
+    setTimeout(() => page.style.display = 'none', 200);
+  });
+
+  const grid = document.querySelector('#mkGrid');
+  const cards = [...grid.querySelectorAll('.mk-card')];
+  const empty = document.querySelector('#mkEmpty');
+
+  let curTab = 'all';
+  let curSrc = 'all';
+  let kw = '';
+
+  const refresh = () => {
+    let vis = 0;
+    cards.forEach(cd => {
+      const kind = cd.dataset.kind;
+      const src = cd.dataset.src;
+      const st = cd.dataset.state;
+      const okTab = curTab === 'all' || (curTab === 'installed' ? st !== 'not' : kind === curTab);
+      const okSrc = curSrc === 'all' || src === curSrc;
+      const name = cd.querySelector('.mk-name').textContent.toLowerCase();
+      const okKw = !kw || name.includes(kw);
+      const show = okTab && okSrc && okKw;
+      cd.style.display = show ? '' : 'none';
+      if (show) vis++;
+    });
+    empty.classList.toggle('on', vis === 0);
+    grid.hidden = vis === 0;
+  };
+
+  // tab
+  document.querySelectorAll('#mkTabs .mk-tab').forEach(t => t.addEventListener('click', () => {
+    document.querySelectorAll('#mkTabs .mk-tab').forEach(x => x.classList.remove('on'));
+    t.classList.add('on');
+    curTab = t.dataset.t;
+    refresh();
+  }));
+
+  // 来源 chips
+  document.querySelectorAll('#mkChips .chip').forEach(ch => ch.addEventListener('click', () => {
+    document.querySelectorAll('#mkChips .chip').forEach(x => x.classList.remove('on'));
+    ch.classList.add('on');
+    curSrc = ch.dataset.src;
+    refresh();
+  }));
+
+  // 搜索
+  document.querySelector('#mkInput').addEventListener('input', e => {
+    kw = e.target.value.trim().toLowerCase();
+    refresh();
+  });
+
+  // 安装 / 更新
+  cards.forEach(cd => {
+    const btn = cd.querySelector('.mk-btn');
+    if (btn && !btn.classList.contains('installed')) {
+      btn.addEventListener('click', () => {
+        const st = cd.querySelector('.mk-st');
+        cd.dataset.state = 'installed';
+        btn.classList.add('installed');
+        const isConn = cd.dataset.kind === 'conn';
+        btn.textContent = isConn ? '已连接' : '已安装';
+        st.textContent = isConn ? '已连接' : '启用中';
+        st.classList.remove('cyan', 'warn');
+        st.classList.add('ok');
+        if (curTab === 'installed') refresh();
+      });
+    }
+  });
+</script>
+</body>
+</html>

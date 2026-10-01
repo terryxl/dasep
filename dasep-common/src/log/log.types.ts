@@ -1,21 +1,21 @@
 /**
- * 日志契约层（LOG.zh.md）
+ * 日志契约层（log.zh.md）
  *
  * 定位：类型 + 纯函数，**不做任何文件 IO**（IO 在 dasep-storage 的 FileLogStore）。
  *
- * 分层（LOG.zh.md §3）：
+ * 分层（log.zh.md §3）：
  *   - 插件：只用注入的 ILogger，禁止自己 new 文件句柄、禁止直连 storage
  *   - 宿主：组装 + 拦截（uncaughtException / console / DSH 输出）
  *   - storage：只负责落盘，不管日志从哪来
  */
 
-/** 等级序：trace < debug < info < warn < error（LOG.zh.md §5.1） */
+/** 等级序：trace < debug < info < warn < error（log.zh.md §5.1） */
 export const LOG_LEVELS = ['trace', 'debug', 'info', 'warn', 'error'] as const
 
 export type LogLevel = (typeof LOG_LEVELS)[number]
 
 /**
- * 日志来源（LOG.zh.md §2）
+ * 日志来源（log.zh.md §2）
  * - app：插件经 ILogger 手动写入
  * - sys：宿主统一拦截（未捕获异常 / rejection / console）
  * - dsh：DSH 内核输出（只读捕获）
@@ -36,7 +36,7 @@ export interface ILogEntry {
 }
 
 /**
- * 日志配置（LOG.zh.md §5.2）
+ * 日志配置（log.zh.md §5.2）
  *
  * 对应 `config/app.json` 的 `logging` 节点。字段**全部必填**：
  * 这是**归一化后**的形态，由 `normalizeLogConfig()` 产出，
@@ -60,7 +60,7 @@ export interface ILogConfig {
     captureConsole: boolean
 }
 
-/** 落盘通道。bypass 条目（error+ 与崩溃）无视等级阈值强制落盘（LOG.zh.md §5.1） */
+/** 落盘通道。bypass 条目（error+ 与崩溃）无视等级阈值强制落盘（log.zh.md §5.1） */
 export interface ILogSink {
     /** 常规写：内部按等级过滤 */
     write(entry: ILogEntry): void
@@ -68,7 +68,7 @@ export interface ILogSink {
     writeSync(entry: ILogEntry): void
     /** 刷缓冲 */
     flush(): Promise<void>
-    /** flush + 关句柄（LOG.zh.md §6.11 disposer） */
+    /** flush + 关句柄（log.zh.md §6.11 disposer） */
     dispose(): Promise<void>
 }
 
@@ -85,7 +85,7 @@ export interface ILogger {
     readonly scope: string
 }
 
-/** 时钟注入点：跨天与轮转必须可测（LOG.zh.md §6.1） */
+/** 时钟注入点：跨天与轮转必须可测（log.zh.md §6.1） */
 export type LogClock = () => number
 
 /** 1 MB（配置以 MB 为单位，内部换算成字节） */
@@ -100,17 +100,17 @@ export const MB = 1024 * 1024
  * 是「默认值 vs 生效值」的关系，不是互斥的两套参数。
  */
 export const LOG_STORE_DEFAULTS = {
-    /** 单个 app.log 大小上限：超出后切 app.1.log（LOG.zh.md §4） */
+    /** 单个 app.log 大小上限：超出后切 app.1.log（log.zh.md §4） */
     maxFileSizeMb: 32,
     /** 每目录保留的历史段数，超出丢最旧 */
     maxSegments: 5,
     /** 按天保留天数 */
     retentionDays: 30,
-    /** 有界内存兜底条数：磁盘已满时不该继续吃内存（LOG.zh.md §6.4） */
+    /** 有界内存兜底条数：磁盘已满时不该继续吃内存（log.zh.md §6.4） */
     ringBufferSize: 1000,
     /** 崩溃文件保留条数上限（crash.log 不进按天目录） */
     maxCrashEntries: 50,
-    /** 目录创建权限（POSIX；Windows 走 ACL，见 LOG.zh.md §4） */
+    /** 目录创建权限（POSIX；Windows 走 ACL，见 log.zh.md §4） */
     dirMode: 0o700,
 } as const
 
@@ -131,7 +131,7 @@ export const SEGMENT_LOG_FILE = 'app.1.log'
 export const CURRENT_POINTER_FILE = 'current.txt'
 
 /**
- * boot 早期兜底配置（LOG.zh.md §5.1 / CONFIG.zh.md §0.5）。
+ * boot 早期兜底配置（log.zh.md §5.1 / config.zh.md §0.5）。
  *
  * `FileLogStore` 的创建早于 `configStore`，这一阶段只能读源码常量；
  * `configStore` 就绪后由宿主用 `config/app.json` 的 logging 节点覆盖。

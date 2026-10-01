@@ -1,7 +1,7 @@
 /**
  * CliKeychainBackend —— 通过各平台**自带命令行工具**访问系统钥匙串。
  *
- * 口径见 docs/dasep/CRYPTO.zh.md §6。
+ * 口径见 docs/dasep/crypto.zh.md §6。
  *
  * 选型理由：不引入原生模块。`keytar` 早已归档，且需要为每个平台准备编译工具链，
  * 对一个分发到客户机器上的桌面应用来说代价太高。三个平台的系统工具都是**预装**的：
@@ -14,7 +14,7 @@
  *
  * **铁律：不许降级。** 后端不可用就抛 `KEYCHAIN_UNAVAILABLE`，
  * 绝不悄悄改写成明文文件——那正是 Codex issue #14704 干的事，
- * 用户只留一条 warn 日志却以为自己是安全的（见 CRYPTO.zh.md §6）。
+ * 用户只留一条 warn 日志却以为自己是安全的（见 crypto.zh.md §6）。
  *
  * Windows 说明：系统没有"通用凭据"命令行工具（`cmdkey` 只管网络凭据且读不回来），
  * 所以走 DPAPI —— 用 `ProtectedData` 把值加密成 base64 存进数据根目录下的单个文件。

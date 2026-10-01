@@ -24,7 +24,7 @@ export function apply(ctx: DasepContext, config: SessionConfig = {}) {
   ctx.dasepLogger?.info('已加载')
 
   onStart(ctx, () => {
-    // 按 PLUGIN.zh.md §4 第 21 项实现能力；功能清单见本目录 README.md
+    // 按 plugin.zh.md §4 第 21 项实现能力；功能清单见本目录 README.md
   })
 
   onStop(ctx, () => {

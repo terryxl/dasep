@@ -1,6 +1,6 @@
 # dasep-connector-suite — 业务系统适配模板包
 # 职责分层：L5 连接器　目录：dasep-plugins/connectors/dasep-connector-suite/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 28 行、§4 第 28 项、§6 依赖图
+# 架构依据：docs/dasep/plugin.zh.md §2.6 第 28 行、§4 第 28 项、§6 依赖图
 id: dasep-connector-suite
 name: 业务系统适配模板包
 description: 把 8 大领域的企业系统适配做成"配置化 adapter 商品"。收敛"每厂商一个插件"的做法

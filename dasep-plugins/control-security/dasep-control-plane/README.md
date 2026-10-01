@@ -3,7 +3,7 @@
 > **管控面 SPI 与本地实现**
 >
 > - 职责分层：L1 管控与安全　目录 `dasep-plugins/control-security/`
-> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 4 行、§4 第 4 项、§6 依赖图
+> - 架构依据：[plugin.zh.md](../../../docs/dasep/plugin.zh.md) §2.6 第 4 行、§4 第 4 项、§6 依赖图
 
 ## 职责
 

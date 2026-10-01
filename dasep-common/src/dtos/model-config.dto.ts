@@ -9,7 +9,7 @@
  *    `dtos/` 只放**线上报文**（与云端 JSON 一一对应）。wire 形态的领域类型
  *    （如 `CloudModelEntry` / `CloudModelBundle`）是两者的交汇，这里引用它而不重新定义。
  *
- * 口径见 `docs/dasep/CRYPTO.zh.md §4 阶段 3`、`docs/dasep/DASEP-API.zh.md`。
+ * 口径见 `docs/dasep/crypto.zh.md §4 阶段 3`、`docs/dasep/dasep-api.zh.md`。
  */
 
 import type { CloudModelBundle } from '../types/model.types.ts'

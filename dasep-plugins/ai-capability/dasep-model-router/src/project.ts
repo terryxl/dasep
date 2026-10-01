@@ -1,7 +1,7 @@
 /**
  * LLM 路由档案 → DSH settings 的投影（非机密，落盘可重启）。
  *
- * 与 credentials.ts 的分工（三类模型落点不同，见 docs/dasep/DSH-CAPABILITY.zh.md §2.3/§2.3.1）：
+ * 与 credentials.ts 的分工（三类模型落点不同，见 docs/dasep/dsh-capability.zh.md §2.3/§2.3.1）：
  *  - **LLM**：这里把路由档案（provider / baseURL / models / api / displayName / apiKeyEnv）
  *    投影进 DSH settings，桌面 UI 由此能列出并选择模型；`apiKeyEnv` 只填标记串
  *    （`cloudKeyMarker(modelId)`），真 Key 由 {@link MemoryFirstCredentialProvider} 调用时注入。

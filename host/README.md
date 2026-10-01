@@ -6,7 +6,7 @@
 
 ## 为什么是独立目录而不是插件
 
-插件架构约束「插件唯一可依赖 `dasep-common`，不得 import `dasep-storage`」（`docs/dasep/PLUGIN.zh.md §3.2`）。
+插件架构约束「插件唯一可依赖 `dasep-common`，不得 import `dasep-storage`」（`docs/dasep/plugin.zh.md §3.2`）。
 但 `secrets` / `config` / 授权快照 store 的实例只能由 `dasep-storage` 的工厂创建，所以装配
 必须放在**插件之外**——这里可自由 import `dasep-storage` 与各插件，是桌面版启动路径上的胶水层。
 

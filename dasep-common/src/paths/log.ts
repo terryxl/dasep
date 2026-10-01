@@ -6,7 +6,7 @@ import { dirOf, getDataRoot } from './root.ts'
 /**
  * 日志根目录。
  * 多 Profile 时各自独立目录，否则切 Profile 后日志混写无法归因
- * （LOG.zh.md §6.6 / L-11）。
+ * （log.zh.md §6.6 / L-11）。
  */
 export function getLogRoot(profileId?: string | null): string {
     if (profileId) {

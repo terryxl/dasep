@@ -1,7 +1,7 @@
 /**
  * 向量后端配置（意图层）的常量与类型。
  *
- * 口径见 docs/dasep/STORE-VECTOR.md §3.5.1、§3.5.2。
+ * 口径见 docs/dasep/store-vector.zh.md §3.5.1、§3.5.2。
  *
  * > **注意**：向量配置的**默认值/可配置项**（`VECTOR_CONFIG_SCHEMA` 的各个字段、
  * > 默认查询条数 `DEFAULT_QUERY_LIMIT`）**不再写死在代码里**，而是落在
@@ -83,7 +83,7 @@ export function validateDimensions(n: number): string | null {
  *
  * ## 为什么是「回落默认」而不是「抛错」
  *
- * 配置文件是**用户可手改**的（CONFIG.zh.md：app.json 系统只读、用户可编辑）。
+ * 配置文件是**用户可手改**的（config.zh.md：app.json 系统只读、用户可编辑）。
  * 用户把 `dimensions` 写成 `"1024"` 或删掉整个 `vector` 段，都不该让应用起不来——
  * 所以单个字段坏就坏那一字段，其余照常生效。
  *

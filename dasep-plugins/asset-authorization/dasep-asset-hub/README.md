@@ -3,7 +3,7 @@
 > **资产中心**
 >
 > - 职责分层：L2 资产与授权　目录 `dasep-plugins/asset-authorization/`
-> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 11 行、§4 第 11 项、§6 依赖图
+> - 架构依据：[plugin.zh.md](../../../docs/dasep/plugin.zh.md) §2.6 第 11 行、§4 第 11 项、§6 依赖图
 
 ## 职责
 

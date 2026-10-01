@@ -2,7 +2,7 @@
  * RAG 检索契约（`dasep-rag-bridge` 装配后注入 `ctx.dasepRag`）。
  *
  * 召回链：语义（本地+云端合并向量）⊕ 关键词（本地 BM25 索引）→ 融合 → 可选 rerank → 溯源回显。
- * 链路细节见 docs/dasep/RAG-INGEST.zh.md §11；上层（skill / agent 的 RAG 调用）只消费本接口。
+ * 链路细节见 docs/dasep/rag-ingest.zh.md §11；上层（skill / agent 的 RAG 调用）只消费本接口。
  */
 
 /** 检索请求。 */

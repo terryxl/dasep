@@ -1,6 +1,6 @@
 # dasep-knowledge-ingest — 知识库入库服务
 # 职责分层：L3 AI 能力　目录：dasep-plugins/ai-capability/dasep-knowledge-ingest/
-# 架构依据：docs/dasep/RAG-INGEST.zh.md §11、docs/dasep/PLUGIN.zh.md §6 依赖图
+# 架构依据：docs/dasep/rag-ingest.zh.md §11、docs/dasep/plugin.zh.md §6 依赖图
 #
 # 职责边界：**不扫描、不切片**（扫描/白名单/切片在 dasep-doc-pipeline）。本插件只消费
 # doc-pipeline 产出的 ParsedDocument：embedding → 向量写入 local/cloud（按 scope）→

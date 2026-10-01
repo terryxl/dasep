@@ -1,7 +1,7 @@
 /**
  * 资产授权（skill / connector / prompt / agent-pack）的契约层。
  *
- * 口径：PLUGIN.zh.md §4 第 8 项（`dasep-rbac` 是授权判定唯一 owner）、第 14 项
+ * 口径：plugin.zh.md §4 第 8 项（`dasep-rbac` 是授权判定唯一 owner）、第 14 项
  * （`dasep-skill-guard` 是 skill/连接器使用强制点）。登录 / 打开系统时主动拉取
  * **当前用户**全部授权资产清单（MAC 加密 API），每次使用 skill/连接器前做判定，
  * 不过即拦截。

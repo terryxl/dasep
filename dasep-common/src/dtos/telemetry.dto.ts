@@ -3,7 +3,7 @@
  *
  * ## 口径（产品定稿）
  *  - **不记录对话正文**：用户的提问、模型的回复都**不进 DTO**——避免业务会话数据上云
- *    （见 docs/dasep/DASEP.zh.md「云端不保存业务会话」的边界收窄说明）；
+ *    （见 docs/dasep/dasep.zh.md「云端不保存业务会话」的边界收窄说明）；
  *  - **tool call**：成功只记 `name` + 耗时，`error` 为空；失败额外记 `error` 错误信息；
  *  - **无 traceId**：DSH 无原生 trace 概念，不引入自造链路标识；会话链路用 `sessionId`
  *    唯一标识（与 DSH 本地存储一致）；

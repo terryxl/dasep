@@ -1,8 +1,8 @@
 /**
  * 三类模型的配置模型（契约层）。
  *
- * 口径见 docs/dasep/CRYPTO.zh.md §4 阶段 3、docs/dasep/PLUGIN.zh.md §4 第 16 项、
- * docs/dasep/DSH-CAPABILITY.zh.md §2.3.1。
+ * 口径见 docs/dasep/crypto.zh.md §4 阶段 3、docs/dasep/plugin.zh.md §4 第 16 项、
+ * docs/dasep/dsh-capability.zh.md §2.3.1。
  *
  * 本文件的核心是**同一份模型信息的三种形态**，落点各不相同，混用其一就会破坏密钥处置：
  *
@@ -169,7 +169,7 @@ export function deriveKeyRef(provider: string): string {
  * 工作节点侧的可用模型登记表（三类模型的内存读面）。
  *
  * 按 `modelId` 寻址而非按种类：设计要求多基座 provider 注册与按 用户/角色/Skill 的模型路由
- * （`docs/dasep/PLUGIN.zh.md §4 第 16 项`），一类只留一个模型承载不了。
+ * （`docs/dasep/plugin.zh.md §4 第 16 项`），一类只留一个模型承载不了。
  * 每种另有一个**默认**模型，供「不需要指定」的场合使用（如入库时选 embedding 模型）。
  */
 export interface DasepModelRegistry {
@@ -215,4 +215,30 @@ export function createModelRegistry(
         revision: () => revision,
         tenantId: () => tenantId,
     }
+}
+
+/** 模型同步失败分类（供宿主/桌面壳展示"上次同步"的失败原因，见 CHECKLIST I 节）。 */
+export type ModelSyncErrorKind = 'AUTH_FAILED' | 'NETWORK' | 'MALFORMED' | 'UNKNOWN'
+
+/**
+ * 模型配置刷新结果——`refreshModelConfig`（主动拉取）的返回值，供宿主登记 / 展示同步状态。
+ *
+ *  - `ok=false`：本次未取到可应用的新登记表（单机无 SDK / 云端返回空包）。
+ *  - `applied=false` + `ok=true`：`revision` 未变，整包跳过（**幂等**），未重写投影。
+ *  - `errorKind`：`ok=false` 且失败时存在。**DEK 拉取失败会直接上抛**（CRYPTO §6 阻断语义），
+ *    由调用方 `initSession` 捕捉后按此枚举分类登记。
+ */
+export interface ModelConfigRefreshResult {
+    /** 是否成功取到并应用。false = 未取到（单机无 SDK / 本次不刷新 / bundle 空）。 */
+    ok: boolean
+    /** 是否实际应用了新登记表。false = revision 未变，整包跳过（幂等）。 */
+    applied: boolean
+    /** 本次拉取到的配置版本（成功时存在）。 */
+    revision?: string
+    /** 本登记表所属租户 id（成功时存在）。 */
+    tenantId?: string
+    /** 拉取 / 刷新时间（epoch ms）。 */
+    syncedAt: number
+    /** 失败分类（`ok=false` 且失败时存在）。 */
+    errorKind?: ModelSyncErrorKind
 }

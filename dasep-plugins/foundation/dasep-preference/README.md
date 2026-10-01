@@ -3,7 +3,7 @@
 > **本地用户偏好与记忆**
 >
 > - 职责分层：L0 底座与本机治理　目录 `dasep-plugins/foundation/`
-> - 架构依据：[PLUGIN.zh.md](../../../docs/dasep/PLUGIN.zh.md) §2.6 第 2 行、§4 第 2 项、§6 依赖图
+> - 架构依据：[plugin.zh.md](../../../docs/dasep/plugin.zh.md) §2.6 第 2 行、§4 第 2 项、§6 依赖图
 
 ## 职责
 

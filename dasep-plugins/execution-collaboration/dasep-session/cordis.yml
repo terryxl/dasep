@@ -1,6 +1,6 @@
 # dasep-session — 会话与 Agent 编排接入
 # 职责分层：L4 执行与协同　目录：dasep-plugins/execution-collaboration/dasep-session/
-# 架构依据：docs/dasep/PLUGIN.zh.md §2.6 第 21 行、§4 第 21 项、§6 依赖图
+# 架构依据：docs/dasep/plugin.zh.md §2.6 第 21 行、§4 第 21 项、§6 依赖图
 id: dasep-session
 name: 会话与 Agent 编排接入
 description: 会话是"用户 + 授权 + 资产 + 记忆 + 模型"的装配现场。本插件负责装配时机与顺序

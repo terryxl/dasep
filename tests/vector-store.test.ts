@@ -6,7 +6,7 @@
  * 最典型的是忘了把 L2 距离翻成相似度，于是 `minScore` 阈值静默失效。
  * 各后端的差异只应体现在 `capabilities` 上，行为必须一致。
  *
- * 口径见 docs/dasep/STORE-VECTOR.md §3.5.1（选型）、§3.5.2（能力声明接缝）。
+ * 口径见 docs/dasep/store-vector.zh.md §3.5.1（选型）、§3.5.2（能力声明接缝）。
  */
 
 import { describe, it } from 'node:test'

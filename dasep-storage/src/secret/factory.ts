@@ -1,7 +1,7 @@
 /**
  * 机密与凭据存储工厂（dasep-storage / secret）
  *
- * 口径见 docs/dasep/CRYPTO.zh.md §6。
+ * 口径见 docs/dasep/crypto.zh.md §6。
  *
  * 三个存储各管一段，**不要混用**：
  *
@@ -38,7 +38,7 @@ export function createMemorySecretStore(): IMemorySecretStore {
     return new MemorySecretStore()
 }
 
-/** 创建 refresh_token 的钥匙串存储。**不可用时不降级**，见 CRYPTO.zh.md §6 */
+/** 创建 refresh_token 的钥匙串存储。**不可用时不降级**，见 crypto.zh.md §6 */
 export function createKeychainRefreshTokenStore(opts?: IKeychainRefreshTokenStoreOptions): IKeychainRefreshTokenStore {
     return new KeychainRefreshTokenStore(opts)
 }

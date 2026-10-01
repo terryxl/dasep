@@ -7,7 +7,7 @@
  * **没有 Node 绑定**，所以 Node 侧只能走 REST 连一个跑着的 Qdrant。
  * 这与文档「桌面端一键安装、用户零参与」有张力，故 Qdrant 被设计成
  * **可选加速项**：配了 URL 且探活成功才用，否则由工厂降级到 sqlite-vec
- * （见 `./factory.ts`）。文档 §3.5.1 的偏离回填在 `docs/dasep/STORE-VECTOR.md`。
+ * （见 `./factory.ts`）。文档 §3.5.1 的偏离回填在 `docs/dasep/store-vector.zh.md`。
  *
  * ## 为什么不用 @qdrant/js-client-rest
  *

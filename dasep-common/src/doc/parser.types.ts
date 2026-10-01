@@ -1,7 +1,7 @@
 /**
  * 文档解析契约层（RAG 摄取链第一环）。
  *
- * 设计原则（见 docs/dasep/RAG-INGEST.zh.md §4）：
+ * 设计原则（见 docs/dasep/rag-ingest.zh.md §4）：
  *  - **契约放 dasep-common（零依赖）**，只定义类型 + 纯函数（扩展名判定、解析器注册表）；
  *  - **实现由独立包注册**（Node 原生默认；Python 可选增强，接口对齐后接）——`doc-pipeline`
  *    只依赖这里的契约与 `createDocumentParser`，实现替换对上层无感；

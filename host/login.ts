@@ -17,7 +17,7 @@ import { initSession, type InitSessionResult } from './init.ts'
  *
  *  1. `LoginSdk.login(username, password)` → 云端返回 token + refreshToken + 身份 + 基础信息 + MAC 密钥
  *     （密码 HTTPS 明文上行，云端存加盐哈希；登录接口免 MAC——此时还没有可签名的东西）。
- *  2. **凭据落位**（CRYPTO.zh.md §6）：
+ *  2. **凭据落位**（crypto.zh.md §6）：
  *     - `token` → `ctx.dasepSecrets.setAccessToken()`（内存机密存储，短生命周期）
  *     - `refreshToken` → 钥匙串 `setRefreshToken()`（唯一需要 at-rest 保护的凭据）
  *  3. `setSession(...)`：写进程内登录态（身份 + 基础信息）——此后 HTTP 客户端 / 向量 / 审计
@@ -72,7 +72,7 @@ export async function loginAndInit(
     }
     const s = res.data
 
-    // 2) 凭据落位（CRYPTO.zh.md §6）：
+    // 2) 凭据落位（crypto.zh.md §6）：
     //    token → 内存机密存储（短生命周期）；refreshToken → 钥匙串优先、不可用降级内存
     //    （降级到内存非 at-rest，进程退出即消失，仅本次会话可续期；见 refresh.ts）
     ctx.dasepSecrets?.setAccessToken(s.token)
