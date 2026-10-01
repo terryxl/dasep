@@ -1,12 +1,11 @@
 packages:
-  # 插件按 §2.2 能力分层放在 plugins/L<n>-<职责>/ 下，故用二级通配
-  - "plugins/*/*"
+  # 插件按 §2.2 能力分层放在 dasep-plugins/L<n>-<职责>/ 下，故用二级通配
+  - "dasep-plugins/*/*"
   - "dasep-common"
   - "dasep-storage"
   - "dasep-doc-engine"
-  - "saas"
-  # 客户安装版后端 API（独立于 saas/api/saas 云端 SaaS）
-  - "saas/api/dasep-desktop"
+  # DASEP SaaS：api 下为 Node 微服务与共享库；saas 下为若依（Java）侧，不纳入 npm workspace
+  - "dasep-saas/api/*"
 # 放行需要跑构建脚本的依赖（pnpm 11 默认屏蔽原生 build；better-sqlite3 已改用 node:sqlite，不再需要）
 allowBuilds:
   '@prisma/engines': true

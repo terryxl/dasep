@@ -1,0 +1,23 @@
+{
+    "name": "@dasep/saas-common",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "description": "DASEP SaaS API 共享库（DTO / 领域类型 / 通用工具）。非独立服务，不部署，由各 API 服务按需依赖并打包进自身产物。",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "import": "./dist/index.js"
+        }
+    },
+    "files": ["dist"],
+    "scripts": {
+        "build": "tsc -p tsconfig.json"
+    },
+    "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "^5.9.3"
+    }
+}
