@@ -48,8 +48,6 @@ export interface ILogConfig {
     level: LogLevel
     /** 总开关。false 时连 error / 崩溃通道一起关（优先级高于 bypass） */
     enabled: boolean
-    /** 按 scope 覆盖，key 为完整 scope（`dasep-audit` / `dsh` / `sys`） */
-    overrides?: Record<string, LogLevel>
     /** 单个 `app.log` 上限（MB），超限轮转为 `app.1.log` */
     maxFileSizeMb: number
     /** 每目录保留的历史段数，超出丢最旧 */

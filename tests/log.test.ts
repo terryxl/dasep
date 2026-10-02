@@ -9,7 +9,7 @@
  * 覆盖重点：
  *   1. 等级判定与行格式契约
  *   2. logging 节点**每一项**是否真的生效（含越界钳位、类型非法回落）
- *   3. overrides 的 key 与实际 scope 的匹配口径（§58：键写插件 id）
+ *   3. scope 不参与等级判定（阈值全局唯一，旧 overrides 一节被忽略）
  *   4. enabled 总开关的优先级（是否连目录都不建、error 是否仍落）
  *   5. 按天目录 / 跨天 / 大小轮转 / 越界段清扫
  *   6. 保留期清理（配置驱动 + 参数覆盖）
@@ -49,7 +49,6 @@ import {
     normalizeLogConfig,
     parseLogLevel,
     previewLine,
-    resolveThreshold,
     shouldWrite,
     writeCrash,
     type ILogConfig,
@@ -153,61 +152,38 @@ describe('1. 等级判定与阈值', () => {
     })
 })
 
-// ── 2. overrides 匹配口径（本次修复的重点）──────────────────
+// ── 2. scope 不参与等级判定（阈值全局唯一）──────────────────
 
-describe('2. overrides 的 key 与 scope 匹配（log.zh.md §58）', () => {
-    // 文档明写：键必须是完整 scope「dasep-audit」，不是「dasep.dasep-audit」。
-    // 之前的实现只做全等匹配，导致文档给的配置永远命中不了实际 scope。
-    it('文档口径：键写插件 id 就能命中', () => {
-        const c = cfg({ level: 'info', overrides: { 'dasep-audit': 'debug' } })
-        assert.equal(resolveThreshold(c, 'dasep-audit'), 'debug')
+describe('2. 等级阈值与 scope 无关（log.zh.md §5.2）', () => {
+    // 曾经的 `logging.overrides`（按 scope 覆盖阈值）已移除：那套配置没有任何
+    // 消费方在用，留着只会让人以为「给某个插件调了日志等级」但其实没生效。
+    // 现在的口径：阈值只有全局一个，scope 只决定日志行上显示的归属。
+    it('任何 scope 都沿用全局阈值', () => {
+        const c = cfg({ level: 'warn' })
+        assert.equal(shouldWrite(c, entry({ level: 'warn' })), true)
+        assert.equal(shouldWrite(c, entry({ level: 'info' })), false)
+        // scope 深到三层也一样
+        const deep = { ...entry({ level: 'info' }), scope: 'dasep-audit.db.query' }
+        assert.equal(shouldWrite(c, deep), false)
     })
 
-    it('命中插件的子 scope（逐级截前缀）', () => {
-        const c = cfg({ level: 'info', overrides: { 'dasep-audit': 'debug' } })
-        assert.equal(resolveThreshold(c, 'dasep-audit.worker'), 'debug')
-        assert.equal(resolveThreshold(c, 'dasep-audit.db.query'), 'debug')
-    })
-
-    it('命中宿主误加 dasep. 根前缀的形态', () => {
-        const c = cfg({ level: 'info', overrides: { 'dasep-audit': 'debug' } })
-        assert.equal(resolveThreshold(c, 'dasep.dasep-audit'), 'debug')
-    })
-
-    it('更具体的键优先于更宽泛的键', () => {
-        const c = cfg({
-            level: 'info',
-            overrides: { 'dasep-audit': 'debug', 'dasep-audit.worker': 'error' },
-        })
-        assert.equal(resolveThreshold(c, 'dasep-audit.worker'), 'error')
-        assert.equal(resolveThreshold(c, 'dasep-audit.db'), 'debug')
-    })
-
-    it('不相关 scope 落回全局阈值', () => {
-        const c = cfg({ level: 'warn', overrides: { 'dasep-audit': 'debug' } })
-        assert.equal(resolveThreshold(c, 'dasep-vault'), 'warn')
-        assert.equal(resolveThreshold(c, 'dsh'), 'warn')
-    })
-
-    it('无 overrides 时等价于全局阈值', () => {
-        assert.equal(resolveThreshold(cfg({ level: 'error' }), 'dasep-audit'), 'error')
-    })
-
-    it('末段兜底不会误伤：dasep-audit.x 仍归 dasep-audit', () => {
-        const c = cfg({ level: 'error', overrides: { worker: 'trace' } })
-        // 末段是 worker，命中 trace
-        assert.equal(resolveThreshold(c, 'dasep-audit.worker'), 'trace')
+    it('配置文件里带 overrides 也不抛错，且被忽略', () => {
+        // 用户旧配置升级上来可能还留着 overrides 一节。
+        // 容忍它、忽略它——不能因为一个不认识的字段让日志整体失效。
+        const c = normalizeLogConfig({ level: 'warn', overrides: { 'dasep-audit': 'debug' } })
+        assert.equal(c.level, 'warn')
+        assert.equal((c as Record<string, unknown>).overrides, undefined, 'overrides 已不在契约里')
+        assert.equal(shouldWrite(c, entry({ level: 'debug', scope: 'dasep-audit' })), false)
     })
 })
 
 // ── 3. logging 节点全字段生效 ─────────────────────────────────
 
 describe('3. app.json 的 logging 节点每一项都生效', () => {
-    it('level / enabled / overrides 生效', () => {
-        const c = normalizeLogConfig({ level: 'warn', enabled: false, overrides: { dsh: 'trace' } })
+    it('level / enabled 生效', () => {
+        const c = normalizeLogConfig({ level: 'warn', enabled: false })
         assert.equal(c.level, 'warn')
         assert.equal(c.enabled, false)
-        assert.equal(c.overrides?.dsh, 'trace')
     })
 
     it('maxFileSizeMb / maxSegments / retentionDays / captureConsole 生效', () => {
@@ -234,7 +210,8 @@ describe('3. app.json 的 logging 节点每一项都生效', () => {
 
     it('非法等级回落，不让日志全丢', () => {
         assert.equal(normalizeLogConfig({ level: 'verbose' }).level, 'info')
-        assert.equal(normalizeLogConfig({ overrides: { 'dasep-audit': 'loud' } }).overrides?.['dasep-audit'], 'info')
+        assert.equal(normalizeLogConfig({ level: 123 }).level, 'info')
+        assert.equal(normalizeLogConfig({}).level, 'info')
     })
 
     it('数值越界钳到区间边界而非拒绝启动', () => {
@@ -767,35 +744,35 @@ describe('12. ILogger 委托与 child', () => {
 // ── 13. 插件注入路径 ─────────────────────────────────────────
 
 describe('13. 插件注入：createPluginLogger', () => {
-    it('scope 就是 pluginId（与 overrides 键同形）', () => {
+    it('scope 就是 pluginId', () => {
         const sink = new SpySink()
         const log = createPluginLogger(sink, 'dasep-audit')
         assert.equal(log.scope, 'dasep-audit', 'scope 应等于插件 id，而不是 dasep.dasep-audit')
     })
 
-    it('按 app.json 里的写法即可覆盖：{"dasep-audit":"debug"}', async () => {
+    it('插件 logger 与全局阈值一致：level=debug 时插件的 debug 放行', async () => {
         const root = mkRoot()
         const store = new FileLogStore({
             logRoot: root,
-            config: cfg({ level: 'info', overrides: { 'dasep-audit': 'debug' } }),
+            config: cfg({ level: 'debug' }),
             clock: () => NOW,
             quiet: true,
         })
         // 真实链路：createPluginLogger → child → sink → 等级过滤
         const log = createPluginLogger(store, 'dasep-audit', { clock: () => NOW })
-        log.debug('audit-internal')              // 全局 info 拦不住，但 override 放行
-        log.child('worker').debug('worker-dbg')  // 子 scope 同样被覆盖
+        log.debug('audit-internal')
+        log.child('worker').debug('worker-dbg')
         const t = readDay(root)
-        assert.ok(t.includes('audit-internal'), 'override 应放行 debug')
-        assert.ok(t.includes('worker-dbg'), '子 scope 也应被 override 覆盖')
+        assert.ok(t.includes('audit-internal'), 'level=debug 应放行 debug')
+        assert.ok(t.includes('worker-dbg'), '子 scope 同样受全局阈值约束')
         await store.dispose()
     })
 
-    it('未在 overrides 里出现的插件沿用全局阈值', () => {
+    it('所有插件都沿用全局阈值（没有 per-plugin 例外）', () => {
         const root = mkRoot()
         const store = new FileLogStore({
             logRoot: root,
-            config: cfg({ level: 'warn', overrides: { 'dasep-audit': 'debug' } }),
+            config: cfg({ level: 'warn' }),
             clock: () => NOW,
             quiet: true,
         })

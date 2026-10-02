@@ -1295,7 +1295,7 @@ interface AssetRef {
 
 ```
 DASEP/
-├─ source/deepseek-harness/      上游内核（独立仓库，插件宿主）
+├─ vendor/deepseek-harness/      上游内核（独立仓库，插件宿主）
 │
 ├─ dasep-desktop/                      Tauri 桌面外壳【开源】窗口/托盘/快捷键/更新/子进程管控
 │

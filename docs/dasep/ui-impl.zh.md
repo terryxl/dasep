@@ -1,0 +1,308 @@
+# DASEP 桌面 UI 重写可行性评估 —— 只做 DSH 原生首页（聊天窗口）
+
+> 范围：仅评估截图中可见的功能（左侧会话栏、消息流、输入框、底部状态栏、对话/轨迹标签）。
+> 搜索、设置页、插件管理页等**不在本评估范围**（截图左侧「插件」入口只保留接口映射）。
+> **硬约束：DSH 源码（`vendor/deepseek-harness`）一行不动。**
+
+---
+
+## 1. 结论（TL;DR）
+
+**可行，且有明确的落地路径。** 推荐路线：
+
+> **完全自写 React UI（Tauri webview 内），不改 DSH 源码，前端直连 DSH 官方前端通道——`POST /api`（RPC）+ `/api/remote.mux`（WebSocket 流）**。DSH 后端以 sidecar 子进程照常运行，官方前端（`dsh-web-frontend` dist）不再使用。
+>
+> **前端托管形态（2026-10-02 复核后修正）**：必须**同源**。DSH 的 `/api` 不发任何 CORS 头，且会话 cookie 是 `HttpOnly + SameSite=Strict`，任何跨源/跨站的页面（含 `tauri://localhost`）都拿不到也带不上它。因此页面应由 **DSH webserver 自己托管我们的 dist**（只改 `frontend-static` 的 `distIndex` 配置，§6.2 方案 A），或用 Rust 侧全反代（§6.2 方案 C，Electron 官方桌面就是这么做的）。
+
+这个通道**就是截图那个官方 UI 自己在用的通道**（`packages/client/connection` → `api/gateway`），截图里的每一个功能点都有对应的 RPC 方法与之匹配（见 §5 映射表），不存在"协议覆盖不了"的硬缺口。
+
+备选路线 B（`--patch` 裁剪官方前端模块）技术上可行但收益低：仍要跑完整 DSH 前端装配体系，"裁剪"省不掉它最大的复杂度（cordis DI + 模块装配），且换来的 UI 仍是 DSH 的皮肤，违背"重写"的初衷。
+
+---
+
+## 2. 背景与现状
+
+| 侧 | 现状 |
+|---|---|
+| `dasep-desktop/src` | **空壳**（`App.tsx` 0 行），仅 `design/` 下有 4 份静态设计稿（home / home-v2 / admin / market / settings） |
+| `dasep-desktop/src-tauri` | Tauri v2 骨架已建；README 定调「Rust 只做窗口/托盘/DSH 子进程生命周期管控，业务留在 DSH」 |
+| `vendor/deepseek-harness` | DSH 上游：`apps/web`（官方前端产物）、`apps/desktop-host`（桌面宿主进程）、`packages/client/*`（52 个 ui-* 前端模块）、`packages/api/*`（RPC controller）、`packages/host/webserver`（本地 HTTP 服务） |
+| 官方桌面版实现 | Electron 壳 + `apps/desktop-host` 启动 `profile: 'desktop'` 的 DSH 后端 + webserver（端口 **19387**，`apps/desktop-host/src/index.ts:30`），BrowserWindow 加载 webserver 托管的官方前端 |
+
+---
+
+## 3. 三条路线评估
+
+### 路线 A：在我们的 Vite 应用里直接 import DSH 的 React 组件 —— ❌ 不可行
+
+- `packages/client/ui-*` 不是可独立安装的组件库，是 **cordis 插件**：组件必须活在 cordis ctx 内，由 `packages/client/web/src/boot-client.ts:36-57` 的 `bootClient` 按 `window.__DSH_BOOT__` 注入清单逐个装配。
+- 模块清单是**运行时扫描**出来的：`packages/client/modules/src/index.ts:823-858` 扫描声明了 `dsh.client` 字段的包（package.json 契约见 `packages/client/modules/src/client/manifest.ts:161`），共 **52 个 ui-* 包**参与。
+- 状态层 `packages/client/store`（`contract.ts:56-103`，immer + useSyncExternalStore）与 connection、locale、api-controller 层层互锁。脱离装配链 import 单个组件 = 把整套前端运行时搬进我们工程，且注入点 `__DSH_BOOT__` 仍需 DSH 侧生成——等于没绕开。
+
+### 路线 B：保留 apps/web 装配机制，用 `--patch` 覆盖层只挂聊天模块 —— ⭕ 可行，不推荐
+
+- 插件行清单来自 `packages/bundle/base/cordis.patch.yml` + `packages/bundle/web-app/cordis.patch.yml`，运行时可用 `--patch` 覆盖层裁剪（不改源码，只改启动参数）。
+- 聊天首页的最小模块集（`packages/client/ui-chat/package.json` 的 `dsh.client.inject` 声明）：`ui-chat` + `ui-conversation` / `ui-input-trigger` / `ui-layout` / `ui-renderer` / `ui-session` / `ui-settings` / `ui-sidebar-right` / `ui-workspace` + `api-session-controller` / `api-workspace-controller` / `client-locale`。
+- **不推荐的原因**：每个保留模块仍拖入整张 cordis DI 图；省下的只是几个用不到的面板，付出的仍是「理解并维护 DSH 前端装配体系」的全部成本。裁剪是伪收益。
+
+### 路线 C：完全自写 UI + SDK stdio 协议 —— ⚠️ 受限，不推荐
+
+- `packages/sdk/protocol`（`types.ts:106-119`）只有 3 个方法：`initialize` / `session/prompt` / `shutdown` + 通知 `session.event` / `session.status` / `subagent.*`，传输是 **stdio 换行 JSON-RPC**，不是 HTTP/WS。
+- 逐项核对截图功能：发消息 ✅、流式收 token ✅；**会话列表 ❌、创建会话 ❌（隐式）、停止 ❌、模型列表 ❌、附件上传 ❌**。缺口太大，需自写桥接进程补齐，得不偿失。
+
+### 路线 C'（推荐）：完全自写 UI + 官方前端通道 —— ✅ 推荐
+
+官方前端自己走的是另一套、也是完整的一套：
+
+- **unary RPC**：HTTP `POST /api`（`packages/client/connection/src/client/rpc.ts:35`）
+- **流式**：WebSocket 多路复用 `REMOTE_STREAM_MUX_PATH = '/api/remote.mux'`（`packages/api/gateway/src/stream-protocol.ts:7`、`gateway/src/index.ts:239-262`），由 `typertGateway` 分发到各 controller 的 `@Remote` 方法
+- 服务端方法面 = `packages/api/*-controller` 的全部 `@Remote` 方法，**恰好覆盖截图所有功能**（§5）
+
+选它的理由：① 协议完整度 100%（官方 UI 同款）；② DSH 侧零改动（webserver + gateway 本来就在跑）；③ 我们的前端是普通 React 应用，不背 DSH 任何前端运行时。
+
+---
+
+## 4. 架构与数据流（推荐路线）
+
+```
+┌─────────────────────────── dasep-desktop ───────────────────────────┐
+│                                                                      │
+│  src/ （React 19 + Vite，自写聊天首页）  ← 唯一的自写部分              │
+│    │  同源直连（页面本身就由 19387 提供，见 §6.2 方案 A）              │
+│    │  fetch POST /api                              ← unary RPC      │
+│    │  new WebSocket ws://…/api/remote.mux          ← 流式            │
+│    ▼                                                                 │
+│  src-tauri/ （Rust 壳：窗口 / 托盘 / 子进程生命周期）                  │
+│    ├─ sidecar 启动「dasep 宿主进程」（我们照 desktop-host 新写，§6.1） │
+│    ├─ 收到 {type:'ready', url} —— url 带一次性 launch token          │
+│    └─ webview 首次导航到该 url → 303 + Set-Cookie → 落地我们的首页     │
+└──────────────────────────────────────────────────────────────────────┘
+                    │ spawn
+                    ▼
+        vendor/deepseek-harness 运行时（不改动）
+          ├─ cordis 内核 + 各 controller（session / workspace / commands …）
+          ├─ packages/host/webserver —— 127.0.0.1:19387，HTTP + WS
+          └─ frontend-static：distIndex 指向我们的 dist（纯配置）
+```
+
+---
+
+## 5. 截图功能 → DSH 接口映射（核心交付）
+
+所有 RPC 均走 `POST /api`，流均走 `/api/remote.mux`。行号为 `vendor/deepseek-harness` 内路径。
+
+| 截图元素 | 前端职责（我们写） | DSH 接口（直接调用） | 证据 |
+|---|---|---|---|
+| 「新会话」按钮 | 一个按钮 | RPC `session.create`（session-controller） | `packages/api/session-controller/src/index.ts:272` `@Remote('create')` |
+| 会话列表（含未分组） | 列表 + 分组渲染 | RPC `session.list`（条目含 `workspaceId`，用它分组） | `session-controller/src/index.ts:251`；`types.ts:286` |
+| 会话标题「把桌面文件…已完成」 | 标题展示 | `session.list` 条目自带标题；改名 `session.rename` | 同上 |
+| 工作区「dsh / workspace」分组 | 分组头、折叠 | RPC `workspaces.feed`（流）+ `workspaces.create/rename/delete/archiveSession` 等管理方法 | `packages/api/workspace-controller/src/index.ts:85-164`（create:85、rename:114、delete:124、archiveSession:154） |
+| 「标准模式」徽标 | 徽标展示 | agent preset：`agentPresets.read/select`（`standard` 为默认预设） | `packages/client/ui-agent-preset/src/client/seat-store.ts:230` |
+| 「对话 / 轨迹」标签 | 两个视图切换 | **同一个流** `session.follow` 的两个投影 target：`chat`（ui-chat）与 `trajectory`（ui-trajectory） | `ui-chat/src/client/apply.ts:101`；`ui-trajectory/src/client/index.ts:53` |
+| 消息流（用户气泡/助手流式回复） | 渲染 | `session.follow`（stream）里的 `assistant-stream` / `user` / `tool-result` 帧 | `session-controller/src/index.ts:479-482`；`types.ts:563` |
+| 状态行「用时 2 分 18 秒 / 已停止 / 已完成分析」 | 状态条 | 同一 follow 流的 turn 生命周期事件 | `ui-chat` turn-tail 渲染 |
+| 「已停止」= 中断 | 停止按钮（如有） | RPC `session.cancel` | `session-controller/src/index.ts:456` `@Remote('cancel')` |
+| 每条消息的时间戳 + 复制 | 纯前端 | —（消息帧自带时间戳） | — |
+| 输入框 `/` 斜杠命令 | 命令菜单 | RPC `commands.list`（返回 `CommandDescriptor[]`）+ `commands.execute` | `packages/interaction/commands/src/index.ts:314,360`；前端用法 `ui-commands/src/client/service.ts:108,406` |
+| `+` 附件 | 附件选择 | `session.attachment`（附件经 session 通道上传） | `ui-attachment/src/client/index.ts:16` |
+| 「仅可查看」权限选择器 | 下拉选择 | 读：RPC `permissionPresets.catalog`；切换：执行 `/permission` 命令（`read-only` = 仅可查看） | `packages/interaction/permission-presets/src/index.ts:292`；`ui-permission-presets/lib/client.js:120,164` |
+| 模型选择器「ollama/qwen3:14b」 | 下拉选择 | RPC `session.modelCatalog` / `selectModel` | `session-controller/src/catalog.ts`、`index.ts:425,436` 附近 |
+| 发送 | 输入提交 | RPC `session.prompt` | `session-controller/src/index.ts:425` `@Remote('prompt')` |
+| 状态栏「12 轮 20 步 · 8.3 tok/s」 | 文本渲染 | 投影 `sessionStats`（轮/步/tok 速率） | `ui-chat/.../StatsPills.tsx:108,242,326` |
+| 状态栏「35.4K tok · 库存命中 0%」 | 文本渲染 | 投影 `tokenUsage`；「库存命中」= `cacheReadTokens / (uncached+cacheRead+cacheWrite)`（缓存命中率） | 同上 |
+| 状态栏「1%」 | 文本渲染 | 投影 `contextPressure`（上下文窗口占用） | `ui-conversation/.../ContextMeter.tsx:57,91` |
+| 左侧「插件」入口 | 入口位保留 | RPC `pluginManager` / `pluginInventory`（页面本身超范围，只留接口位） | `ui-plugin-manager/src/client/index.ts:64-89` |
+| 底部「设置」 | 超范围 | `ui-settings*` 家族（本次不实现） | — |
+
+**关键认知**：「对话」「轨迹」「底部统计」不是三份数据，是 `session.follow` 一个流 + 三个**投影**（`session.projections`：`sessionStats` / `tokenUsage` / `contextPressure`）。UI 只挑自己要的投影渲染。
+
+---
+
+## 6. 实现要点与风险（按优先级）
+
+### 6.0 先看清官方桌面壳是怎么做的（我们的照抄对象）
+
+这一节是 1、2 两个问题的共同答案来源。官方桌面 **不是**「webview 打开 webserver 的 URL」，而是「自定义 scheme + 反代 + cookie 由壳持有」：
+
+| 环节 | 官方实现 | 证据 |
+|---|---|---|
+| 页面来源 | 自定义 scheme `dsh-app://app`，`protocol.handle` 里**从本地 disk 读 dist 文件** | `apps/desktop/src/main.ts:617-632`（`serveWebDocument`）、`ipc.ts:84` `SCHEME='dsh-app'` |
+| 静态 dist | `node_modules/@deepseek-ai/dsh-web-frontend/dist` | `main.ts:624` |
+| 业务请求 | 非静态路径 → `forwardWebRequest(request, hostUrl, hostCookie)`：Node 侧 fetch 转发到 `http://127.0.0.1:19387`，**删掉** `host/origin/cookie/sec-fetch-site` 后**塞入壳持有的 cookie** | `apps/desktop/src/web-document.ts:77-93` |
+| cookie 怎么来 | `authenticateWebHost(url)`：对带 token 的 URL 发一次 `fetch(url, {redirect:'manual'})`，从 303 响应抠 `set-cookie`，只保留 `name=value` | `web-document.ts:43-50`；调用点 `main.ts:417` |
+| WebSocket | `webRequest.onBeforeSendHeaders({urls:['ws://127.0.0.1/*']})` 里**注入** `cookie` + `origin: <host origin>` + `sec-fetch-site: same-origin` | `main.ts:665-676` |
+| WS 地址来源 | boot IPC 回给前端 `streamBaseUrl: new URL(hostUrl).origin` | `main.ts:644` |
+| cookie 不进页面 jar | 转发响应里显式删掉 `set-cookie`——"the shell owns it instead" | `web-document.ts:58-62` |
+
+**对我们的意义**：这套东西**全在 `apps/desktop`（壳）里，不在 harness 里**。我们要做的是把壳换成 Tauri，把 dist 换成我们自己的——架构原样照搬即可，DSH 源码一行不用动。
+
+---
+
+### 6.1 鉴权 token —— 已查清，不再是"未确认项"
+
+#### (a) token 是什么、从哪来
+
+- **一次性进程内随机串**：`randomBytes(32)` → base64url，存在模块级 `PROCESS_LAUNCH_TOKENS`（`WeakMap`，键是 `ctx.root`）。
+  `packages/client/connection/src/browser-auth.ts:52-58`
+- **不落盘、不打印**：webserver 包注释明确写 "Electron uses file:// plus IPC instead, and **this package never prints the URL**"（`packages/host/webserver/src/index.ts:4-5`）。所以**别指望从日志/环境/文件里捡 token**。
+- **唯一出口是服务方法** `connection.authenticatedUrl(baseUrl)` → `url.searchParams.set('token', …)`（`browser-auth.ts:223-227`，服务入口 `rpc-host.ts:121-123`）。
+
+#### (b) token 怎么变成 cookie（只此一条路）
+
+`BrowserAuth.authorizeIndex`（`browser-auth.ts:238-280`）是**唯一**铸 cookie 的地方，条件是铁硬的：
+
+```
+GET + pathname === '/' + 恰好一个 ?token= + Host 可解析 + token 逐字节相等
+  → 303 Location: './' + Set-Cookie: dsh-auth-<base64url(sha256(authority))>=v1.<payload>.<hmac>
+```
+
+- cookie 属性：**`HttpOnly; SameSite=Strict; Path=/`**，Max-Age = `cookieMaxAgeDays`（默认 30 天）→ `browser-auth.ts:120-123`
+- 签名密钥持久化在 credentials 记录 `client-connection/browser-session`（`browser-auth.ts:12`、`161-178`），**跨进程复用**——同一 host:port 下，上次启动发的 cookie 在新进程里依然验得过（`isAuthenticated`，`browser-auth.ts:287-300`）。
+- **别去伪造 cookie**：密钥虽然躺在 `$DSH_HOME/.credentials.yaml`（明文，我们能力盘点已确认），但那是内部实现细节，签名格式/版本号一变就炸。走正规 token→cookie 交换。
+
+#### (c) 谁在用这个 cookie
+
+- `/api` RPC：`requestRejection = isTrustedApiRequest(...)? … : 403`，再 `isAuthenticated(request) ? undefined : 401`（`rpc-host.ts:104-113`）；路由注册与 `admit` 见 `connection/src/index.ts:144-158`。
+- **WebSocket 同样要过 `admit`**：`api/gateway/src/index.ts:250-261`，握手被拒直接 `rejectRemoteStreamUpgrade`。
+- 另有一道 Host/Origin 围栏（`api-request-trust.ts:91-118`）：Host 必须 loopback 或 `trustedHosts`；`sec-fetch-site: cross-site` 直接拒；带 Origin 时必须与 Host 完全相等。
+
+#### (d) 我们对等做法（分方案）
+
+| 方案 | token 怎么给到 UI | 谁做 cookie 交换 |
+|---|---|---|
+| **A/B（同源托管，§6.2）** | 宿主进程 `process.send({type:'ready', url})` → Rust → **webview 首次导航到这个带 token 的 URL**，服务端 303 自动 Set-Cookie，落地我们的首页 | **服务端自己做，我们零代码** |
+| **C（Rust 全反代）** | 宿主进程给出 url | Rust 侧照抄 `authenticateWebHost`：`reqwest` GET 该 url（`redirect` 手动），抠 `set-cookie` 存住，之后每个转发请求带上 |
+
+宿主进程怎么来：**照 `apps/desktop-host/src/index.ts`（约 120 行）新写一个我们自己的**，放进 `host/`。它调的是 DSH 的公开启动 API（`loadProfileDirectory` / `runProfile`，来自 `@deepseek-ai/dsh/profile-boot`、`@deepseek-ai/dsh-app-boot`），拿到 `ctx` 后
+`ctx.connection.authenticatedUrl(\`http://127.0.0.1:${ctx.webServer.port}\`)`（`desktop-host/src/index.ts:103-104`），再通过 IPC/stdout 递给 Rust。
+——**新增文件，不改 DSH。**
+
+#### (e) token 与云端无关：先分清"本地通道"和"出网通道"
+
+这是最容易被误解的一点。系统里有**两类完全不同的通信**，token 只属于前者：
+
+| | 本地 UI 通道 | 出网通道 |
+|---|---|---|
+| 是什么 | `POST /api`（unary RPC）+ `ws://…/api/remote.mux`（多路复用流） | LLM 供应商调用、DeepSeek 账号登录、联网搜索/抓取、我们自己的 SaaS 接口 |
+| 谁↔谁 | **同一台机器上**：webview 页面 ↔ DSH Node 后端子进程 | **DSH Node 后端** ↔ 外部服务（DeepSeek / OpenAI / ollama / exa / perplexity / dasep-saas） |
+| 监听面 | `127.0.0.1:19387`，默认**只绑回环**（webserver Config 的 host 仅允许 `127.0.0.1` / `0.0.0.0`；web 补丁默认 `'127.0.0.1'`，`packages/bundle/web-app/cordis.patch.yml:163-167`） | 主动出站，不监听 |
+| 鉴权 | **本文的 token/cookie** | 各自的 API key / 账号 token，存在 `ctx.credentials` |
+| 代码位置 | `client/connection` 注册 `/api`；`api/gateway` 注册 WS | `packages/llm/*`（`llm-deepseek`、`llm-deepseek-account`、`llm-pi-ai`…）、`credentials/deepseek-account*`、`packages/web/*`（`web-search-*`、`web-fetch-http`）、我们的 `dasep-saas-manager` |
+
+**结论：浏览器 token 不是 DeepSeek 账号凭据，也不参与任何云端交互。** 云端侧的凭据走 `ctx.credentials`（`dsh-deepseek-account-platform`、`llm-deepseek-account`），与 `client-connection/browser-session` 那把 cookie 签名密钥是两条独立的记录。即便整机断网、账号未登录，`/api` 与本地 WS 照样要过 token/cookie。
+
+`/api` 与 WS 具体干什么：
+
+- **`/api`（HTTP POST，unary RPC）**：会话与工作区的增删查改、发消息、中断、命令、模型、权限、附件、设置等——即 §5 映射表里除"持续推送"以外的**所有一次性动作**（`session.create/list/prompt/cancel`、`commands.list/execute`、`workspaces.*`、`permissionPresets.catalog`、`session.modelCatalog/selectModel`…）。注册点 `client/connection/src/index.ts:144-158`。
+- **`/api/remote.mux`（WebSocket，多路复用流）**：**订阅类通道**，把多个 `@Remote` 流复用到一条 WS 上（`api/gateway/src/index.ts:239-262`）。聊天窗口真正吃的是它：**`session.follow`**（token 增量、工具结果、轮次状态、投影数值）、`workspaces.feed` 等。断线重连、cursor 续传也在这里。
+
+#### (f) 为什么全本地打包成一个 exe 还需要 token（威胁模型）
+
+因为**威胁不在远端，在用户自己的浏览器里**。
+
+DSH 后端是一个有实权的 agent：能读写文件、跑 shell 命令、驱动浏览器、读取凭证库里的 API key。它又在本地开了一个 HTTP 端口。于是出现经典的 **confused deputy（混淆代理）** 攻击面——用户随手打开的一个恶意网页，只要能往 `127.0.0.1:19387` 发请求，就能借"本机 agent"的身份干任何事：读 `~/.ssh`、执行命令、把结果回传。同源策略挡不住它（DNS rebinding 可以让攻击者的域名解析到 127.0.0.1，从而绕过同源判断）。
+
+所以这几道围栏是按"谁能证明自己是本应用自己的窗口"来设计的：
+
+1. **Host 围栏**：Host 必须是回环地址或显式 `trustedHosts`——挡 DNS rebinding（`api-request-trust.ts:91-118`）。
+2. **Origin / `sec-fetch-site` 围栏**：带 Origin 时必须与 Host 完全相等；`cross-site` 直接拒——挡恶意页面的跨站 fetch（同上）。
+3. **cookie 围栏**：必须持有 `dsh-auth-*` cookie，`/api` 与 **WS 都要过 `admit`**。而 cookie **只能靠 token 换**，token 是**每次进程启动新生成的随机串、只在进程内存、不打印**，只通过 IPC 交给壳自己启动的那个窗口。
+
+**打包形态不改变这个威胁**：exe 装到用户电脑上，后端照样监听回环端口，用户照样会开 Chrome。所以围栏该有还得有。
+
+**但对我们的成本几乎为零**：走 §6.2 方案 A 时，我们只是"把宿主进程给的那个 URL 交给 webview 做一次首次导航"，303 + Set-Cookie 由服务端完成，之后同源直连全自动——**不存在"我们要实现一套鉴权"这回事**。
+
+另外两点顺带的 hardening：
+
+- cookie 是 `HttpOnly`（页面 JS 读不到，第三方脚本偷不走）+ `SameSite=Strict`（跨站请求不带）。**前提是我们别让 webview 导航到任意外部站点**——外链一律交给系统浏览器打开。
+- cookie 默认 30 天且签名密钥跨进程复用，所以**旧 cookie 在新进程里仍有效**。这只影响"同一个 webview 配置文件"，不是新的攻击面；但如果我们做了"打开外部网页"的功能，那条路径要单独评估。
+
+---
+
+### 6.2 前端托管 —— 结论：必须同源，方案二（原退路）升级为首选
+
+先说决定性的两条硬事实：
+
+1. **DSH 不发任何 CORS 头**。全仓 grep `access-control-allow-origin`，`packages/` + `apps/` 非测试代码**零命中**。→ 页面与 `:19387` 不同源时，浏览器直接拦掉响应（`/api` 的 POST 是 `application/json`，还要先过 preflight，必然失败）。
+2. **cookie 是 `SameSite=Strict`**（`browser-auth.ts:122`）。→ 跨站页面不但收不到 Set-Cookie，连已存在的 cookie 也不会被自动带上；`/api` 和 WS 都过不了 `isAuthenticated`。
+
+于是可行性矩阵很清楚：
+
+| 方案 | 页面来源 | API/WS 怎么连 | 判定 |
+|---|---|---|---|
+| **A：DSH 托管我们的 dist（首选）** | `frontend-static` 的 `distIndex` 指向我们 dist | 同源，浏览器自动带 cookie，**零额外代码** | ✅ **推荐** |
+| **B：自写 `dasep-frontend` 占 fallback 位** | 同上，但不加载 `frontend-static` | 同源 | ✅ 更彻底 |
+| **C：Tauri/Rust 全反代（Electron 同款）** | Tauri 自定义 scheme 读本地 dist | Rust 转发 HTTP + 桥接 WS 并注入 cookie/Origin | ✅ 可行，但要多写 ~300-400 行 Rust 网络层 |
+| **D：Tauri 起本地 http 服务（127.0.0.1:PORT）+ 页面直连 19387** | 跨源（端口不同即不同源） | ❌ 无 CORS 头 | ❌ 不可行 |
+| **E：`tauri://localhost` 资产页直连 19387** | 跨站 + 跨源 | ❌ SameSite=Strict + 无 CORS | ❌ 不可行 |
+
+> 注意一个容易踩的错觉：SameSite 判定**忽略端口**，所以 `http://127.0.0.1:8080` 与 `http://127.0.0.1:19387` 是 same-site（cookie 会带）；但 **CORS 按 origin 判定，端口算在内**，所以仍然是跨源，照样被拦。方案 D 因此不成立。
+
+#### 方案 A（首选）：只改一行配置
+
+`frontend-static` 的 `Config` 只有 `distIndex` 一个字段（`packages/host/frontend-static/src/index.ts:29-37`），官方 web-app 也是运行时注入它的：
+
+```ts
+ctx.plugin(FrontendStatic, { distIndex: internals.resolveDistIndex() })   // packages/bundle/web-app/src/index.ts:232
+```
+
+我们在自己的 patch 层把这一行的 `distIndex` 指向 `dasep-desktop/dist/index.html` 即可。**纯配置，零源码改动。**
+
+- 该插件 `inject = ['webServer','connection']`（`frontend-static/src/index.ts:27`），占 webserver 的 **fallback 座位**（`registerFallback`，`src/index.ts:121`），index 响应前先过 `ctx.connection.authorizeIndex`（`src/index.ts:136`）——正是 §6.1(b) 那条铸 cookie 路径。**链路完全复用，我们不用写鉴权代码。**
+- `renderIndex` 会往我们的 index.html 注入 `__DSH_BOOT__` 等 global 并加 `<base href="./">`（`frontend-static/src/index.ts:117-120`）。我们不消费这些全局，无影响；`<base href="./">` 对我们用 Vite 打的绝对 `/assets/...` 反而更稳。
+
+#### 方案 B（更彻底）：自己占 fallback 座位
+
+patch 里**不启用** `frontend-static`，改挂我们自己的 `dasep-frontend` 插件，做三件事：
+
+1. `ctx.webServer.registerFallback(...)` 拿座位（注意：座位**只有一个**，`webserver/src/index.ts:197-203` 第二个注册会抛错）；
+2. pathname 为 `/` 时先调 `ctx.connection.authorizeIndex(req, res)`——**必须让 token 交换发生在 `/`**（`authorizeIndex` 硬编码 `url.pathname === '/'`，`browser-auth.ts:244`）；
+3. 校验通过后从磁盘读我们自己的 index.html 返回。
+
+好处：完全没有注入、没有 `__DSH_BOOT__`；代价：多写一个约 80 行的 cordis 插件，且要自己处理静态资源 MIME/遍历防护（`frontend-static` 的 `serveStatic` 是现成参考）。
+
+#### 方案 C（备选）：Rust 全反代，DSH 完全不碰静态文件
+
+只在「连静态文件都不想让 DSH 发」时选它。要写：
+
+- HTTP：`tauri` 自定义协议（`register_asynchronous_uri_scheme_protocol`）读 dist + `reqwest` 转发 `/api/*`，转发时删 `host/origin/cookie/sec-fetch-site` 并塞 cookie（照 `web-document.ts:77-93`）；
+- **WS：Tauri 没有 `webRequest.onBeforeSendHeaders` 这种 header 改写钩子**，所以要在 Rust 侧起一个 WS 端点给 webview，再用 `tokio-tungstenite` 连 `ws://127.0.0.1:19387/api/remote.mux` 并手动带上 `Cookie` / `Origin` 头做帧桥接。这是方案 C 真正的工作量所在。
+
+---
+
+### 6.3 流式协议要自己实现的部分
+
+`session.follow` 是带 cursor 的可恢复流：自写 UI 要处理 **cursor/resume、历史分页、compaction 重写**（compaction 发生后早期消息节点会被替换）。这是自写 UI 工作量最大的单点；官方 `ui-chat/src/client/apply.ts` 是现成的行为参考（读源码照抄语义，不是 import 代码）。
+
+### 6.4 三个"不是普通 REST"的坑
+
+1. **权限切换走命令通道**：`/permission` 是斜杠命令而非独立 REST 方法（写侧复用命令执行链）。
+2. **统计是投影不是累加**：tok/s、库存命中、1% 来自全量会话日志投影（session-query 体系），自己从消息节点累加一定对不上官方数值——必须消费投影。
+3. **附件与 SDK 协议无关**：不要被 `packages/sdk` 的 base64 内联误导，浏览器通道走 `session.attachment`。
+
+### 6.5 协议稳定性
+
+`/api` RPC 与 `@Remote` 方法名是 DSH 内部接口，无对外兼容性承诺，上游升级可能改名。缓解：fetch/WS 封装收敛到一个 `dsh-client.ts` 适配层（预计 200-300 行），方法名集中管理，上游变动只改一层。
+
+---
+
+## 7. 分期建议
+
+| 期 | 内容 | 验收 |
+|---|---|---|
+| P0 打通 | ① 照 `apps/desktop-host` 写 dasep 宿主进程并让它吐 `ready.url`；② Rust sidecar 起它、收 url、webview 导航过去；③ `frontend-static.distIndex` 指向我们的 dist（方案 A）；④ 最小页面跑通 `session.create` + `session.prompt` 流式回复 | 能发一句话并流式收到回答 |
+| P1 对话主页 | 消息流（含状态行/时间戳/复制）、发送、停止、新会话、会话列表 + 工作区分组 | 截图中间 2/3 可用 |
+| P2 输入框全家 | `/` 命令菜单、权限选择器、模型选择器、附件、轨迹标签 | 输入区全部可用 |
+| P3 状态栏 | 三个投影接入（sessionStats / tokenUsage / contextPressure） | 底部数值与官方 UI 对得上 |
+| 不做 | 搜索、设置页、插件管理页、登录/云能力（走 dasep 自己的管控面） | — |
+
+---
+
+## 附：证据可靠性说明
+
+本文所有 `文件:行号` 于 2026-10-02 在 `vendor/deepseek-harness` 实读源码得出；关键断言（`@Remote('create'/'prompt'/'cancel')`、`REMOTE_STREAM_MUX_PATH`、`permissionPresets.catalog`、desktop-host 端口 19387、`@Remote('list')`、commands 双方法、workspace 管理方法组）均经独立 grep 复核，非单一路径结论。
+
+同日复核推翻了本文初稿的两处判断，已按源码改正：
+
+1. **初稿假设「Tauri 自带 dist + 跨源访问 19387」可行** —— 错。DSH 全仓无 CORS 头，且 cookie 为 `SameSite=Strict`，跨源/跨站一律被拦。托管形态改为「DSH 同源托管我们的 dist」（§6.2 方案 A）或「Rust 全反代」（方案 C）。
+2. **初稿把 webserver 鉴权说成「Browser token cookie + Host/Origin 校验」含糊带过** —— 现已定位到精确链路：`authorizeIndex` 只在 `GET /` 上铸 cookie，`/api` 与 WS 各自 `admit`，token 只在进程内存、唯一出口是 `connection.authenticatedUrl()`（§6.1）。

@@ -88,7 +88,6 @@ const GLOBAL_TEMPLATE: Record<string, ConfigValue> = {
     logging: {
         level: 'info',
         enabled: true,
-        overrides: {},
         maxFileSizeMb: 32,
         maxSegments: 5,
         retentionDays: 30,

@@ -16,26 +16,15 @@ dasep-storage/dist/
 **/src/**/*.d.ts
 **/src/**/*.d.ts.map
 
-# source deepseek‑harness
-source/deepseek-harness/node_modules/
-source/deepseek-harness/.pnpm/
-source/deepseek-harness/dist/
-source/deepseek-harness/.env
-source/deepseek-harness/.env.local
+# vendor deepseek‑harness
+vendor/*
+vendor/deepseek-harness/
 
 # saas业务后端
 dasep-saas/node_modules/
 dasep-saas/.pnpm/
 dasep-saas/.env
 dasep-saas/*.log
-
-# desktop tauri
-dasep-desktop/node_modules/
-dasep-desktop/.pnpm/
-dasep-desktop/target/
-dasep-desktop/src-tauri/target/
-dasep-desktop/build/
-dasep-desktop/*.log
 
 # 环境文件 禁止提交 .env，保留模板 .env.template / .env.template
 .env
@@ -46,7 +35,6 @@ dasep-desktop/*.log
 
 .workbuddy/
 .opencode/
-source/deepseek-harness/
 
 # IDE
 .vscode/*
@@ -70,6 +58,5 @@ temp/
 
 # 本地开发产生，不需要提交
 *.local
-source/deepseek-harness/
-source/deepseek-harness/
+vendor/deepseek-harness/
 *.bak

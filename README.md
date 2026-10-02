@@ -1,19 +1,19 @@
 # DASEP 本地编译运行调试
 > 前置依赖：Node.js >=20.x、pnpm，`npm install -g pnpm`
 ## 前置说明
-- `source/deepseek-harness`：DSH上游内核
+- `vendor/deepseek-harness`：DSH上游内核
 - `dasep-plugins/`：自定义cordis插件
 - `scripts/build-plugins.js`：跨平台插件编译脚本
 - `tsconfig.base.json`：项目全局TS基础配置
 - `dasep.patch.yml`：DSH patch配置文件
 - `dasep-saas/`：业务后端
 > Windows提示：patch配置遇到相对路径异常，请改用**绝对路径**。
-> ⚠️注意：`source/deepseek‑harness`存在lefthook git钩子postinstall报错；安装DSH依赖建议使用 `pnpm install --ignore‑scripts` 跳过钩子脚本。
+> ⚠️注意：`vendor/deepseek‑harness`存在lefthook git钩子postinstall报错；安装DSH依赖建议使用 `pnpm install --ignore‑scripts` 跳过钩子脚本。
 
 ## 本地编译&调试步骤
 ### 1. 编译 DSH 上游内核
 ```bash
-cd source/deepseek-harness
+cd vendor/deepseek-harness
 pnpm install --ignore-scripts
 pnpm run build
 ```
@@ -49,12 +49,12 @@ pnpm build
 ### 3. DSH加载插件启动网页调试
 Mac / Linux
 ```bash
-cd source/deepseek-harness
+cd vendor/deepseek-harness
 pnpm dsh web --patch ../../dasep.patch.yml
 ```
 Windows PowerShell（使用绝对路径）
 ```powershell
-cd source\deepseek-harness
+cd vendor\deepseek-harness
 pnpm dsh web --patch C:\your-project-root\DASEP\dasep.patch.yml
 ```
 >浏览器访问：[http://127.0.0.1:3080](http://127.0.0.1:3080)
@@ -165,7 +165,7 @@ node -e "import('./dasep-storage/dist/config/factory.js').then(m=>console.log(m.
 2. Windows插件加载失败：检查patch路径，优先使用绝对路径
 3. 插件大量http报错：确认saas后端已启动，核对base_url与service_token
 4. 看不到插件日志：查看DSH启动终端窗口
-5. 执行pnpm install遇到lefthook报错：进入`source/deepseek‑harness`目录使用 `pnpm install --ignore‑scripts` 跳过postinstall钩子
+5. 执行pnpm install遇到lefthook报错：进入`vendor/deepseek‑harness`目录使用 `pnpm install --ignore‑scripts` 跳过postinstall钩子
 6. **改了仓库 `config/app.json` 没生效**：多半是没设 `DASEP_ENV=dev`，默认读的是 `~/.dasep/config`。见上文「运行时环境」
 7. **`$env:DASEP_ENV = dev` 报错**：`dev` 漏了引号，PowerShell 会把它当 cmdlet 去找。要写 `$env:DASEP_ENV = 'dev'`
 8. **设了变量还是走 prod**：变量设在了别的终端，或 DSH 进程在设变量之前就启动了，需两边都重来

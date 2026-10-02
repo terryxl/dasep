@@ -48,14 +48,10 @@ function clampNum(
  */
 export function normalizeLogConfig(raw: unknown): ILogConfig {
     const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-    const rawOverrides = (src.overrides && typeof src.overrides === 'object' ? src.overrides : {}) as Record<string, unknown>
-    const overrides: Record<string, LogLevel> = {}
-    for (const [k, v] of Object.entries(rawOverrides)) overrides[k] = parseLogLevel(v)
     return {
         level: parseLogLevel(src.level),
         // 只有显式 false 才关；其余（undefined / 0 / "" / null）都算开
         enabled: src.enabled === undefined ? true : src.enabled !== false && Boolean(src.enabled),
-        ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
         maxFileSizeMb: clampNum(src.maxFileSizeMb, LOG_STORE_DEFAULTS.maxFileSizeMb, LOG_CONFIG_BOUNDS.maxFileSizeMb),
         maxSegments: clampNum(src.maxSegments, LOG_STORE_DEFAULTS.maxSegments, LOG_CONFIG_BOUNDS.maxSegments),
         retentionDays: clampNum(src.retentionDays, LOG_STORE_DEFAULTS.retentionDays, LOG_CONFIG_BOUNDS.retentionDays),
@@ -64,40 +60,17 @@ export function normalizeLogConfig(raw: unknown): ILogConfig {
 }
 
 /**
- * 解析某 scope 生效的阈值。
- *
- * 匹配顺序（**从最具体到最宽泛**，先命中先返回）：
- *   1. 全等：`dasep-audit.worker`
- *   2. 逐级截前缀：`dasep-audit`（覆盖 `dasep-audit.worker` / `dasep-audit.db.query`）
- *   3. 末段兜底：`dasep-audit`（覆盖宿主误加 `dasep.` 根前缀形成的 `dasep.dasep-audit`）
- *
- * 为什么不能只做全等：插件 scope 由 `logger.child()` 逐段拼接而成，
- * 而 `app.json` 里手写的是插件 id（log.zh.md §58：`overrides` 的键写 `dasep-audit`）。
- * 只全等的话，文档给的配置永远匹配不上实际 scope，配置形同虚设。
- */
-export function resolveThreshold(config: ILogConfig, scope: string): LogLevel {
-    const overrides = config.overrides
-    if (!overrides) return config.level
-    const exact = overrides[scope]
-    if (exact !== undefined) return exact
-    const parts = scope.split('.')
-    for (let n = parts.length - 1; n >= 1; n--) {
-        const candidate = parts.slice(0, n).join('.')
-        const hit = overrides[candidate]
-        if (hit !== undefined) return hit
-    }
-    const last = overrides[parts[parts.length - 1]]
-    return last !== undefined ? last : config.level
-}
-
-/**
  * 该条目是否需要落盘。
+ *
+ * 阈值**只有全局一个**：`logging.level`。scope 只用于日志归属（哪行是谁写的），
+ * 不参与等级判定——想单独调某个插件的日志量，改全局 level，不要改代码。
+ *
  * **总开关 `enabled` 优先级最高**：关掉后连 error 也不落。
  * bypass 只绕过「等级阈值」，不绕过「总开关」——用户显式关日志就该真关掉。
  */
 export function shouldWrite(config: ILogConfig, entry: ILogEntry): boolean {
     if (!config.enabled) return false
-    return RANK[entry.level] >= RANK[resolveThreshold(config, entry.scope)]
+    return RANK[entry.level] >= RANK[config.level]
 }
 
 /**

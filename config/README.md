@@ -37,8 +37,7 @@
 | 键 | 默认值 | 说明 |
 |---|---|---|
 | `logging.enabled` | `true` | 总开关，优先级最高；`false` 时 `error` 与崩溃通道一并关闭 |
-| `logging.level` | `"info"` | 全局阈值 |
-| `logging.overrides` | `{}` | 按 scope 覆盖，key 为完整 scope（`dasep-audit` / `dsh` / `sys`） |
+| `logging.level` | `"info"` | **全局阈值**，所有 scope 共用（无 per-scope 覆盖） |
 | `logging.maxFileSizeMb` | `32` | 单个 `app.log` 上限（MB），超限轮转 |
 | `logging.maxSegments` | `5` | 每目录保留的历史段数，超出丢最旧 |
 | `logging.retentionDays` | `30` | 保留天数，`0` 表示不清理；由 janitor 水位任务消费 |

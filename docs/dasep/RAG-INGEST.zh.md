@@ -13,7 +13,7 @@
   1. **员工私人知识库目录** —— 本地扫描，向量入**本地私人向量库**（Sqlite / Qdrant）。
   2. **管理员可设置的上云部门级 / 租户级目录** —— 定时增量向量化，向量走**云端托管向量库**（SaaS API 无感跳转）。
 - 解析层：**纯 Node 起步 + tesseract.js OCR（wasm 零依赖）**；所有基础方法放 **dasep-common**；对外提供**接口层**，支持 Node 原生 / Python 双实现**可配置切换**（后面可整体替换为 Python）。
-- 硬约束：`source/deepseek-harness` 源码**绝不可动**。
+- 硬约束：`vendor/deepseek-harness` 源码**绝不可动**。
 
 ---
 

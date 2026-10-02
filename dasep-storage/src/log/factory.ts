@@ -89,10 +89,9 @@ export async function bootstrapLogger(
  *   const { store } = await bootstrapLogger(configService)    // 宿主启动一次
  *   ctx.dasepLogger = createPluginLogger(store, 'dasep-audit')
  *
- * scope 用 pluginId 而非 `dasep.<pluginId>`：app.json 的 `logging.overrides`
- * 以插件 id 为键（§5.2），scope 与键同形用户才能不看文档就配对。
- * 插件内 `child('worker')` 得到 `dasep-audit.worker`，仍被 `dasep-audit` 覆盖
- * （resolveThreshold 逐级截前缀）。
+ * scope 用 pluginId 而非 `dasep.<pluginId>`：短、和插件名一致，
+ * 用户在日志里检索插件名就能直接命中。
+ * 插件内 `child('worker')` 得到 `dasep-audit.worker`，父级 scope 一眼可辨。
  */
 export function createPluginLogger(
     sink: ILogSink,

@@ -2,11 +2,6 @@
   "logging": {
     "level": "info",
     "enabled": true,
-    "overrides": {
-      "dasep-audit": "debug",
-      "dasep-model-router": "warn",
-      "dsh": "warn"
-    },
     "maxFileSizeMb": 32,
     "maxSegments": 5,
     "retentionDays": 30,

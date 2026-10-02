@@ -23,10 +23,10 @@ fn start_backend(app_handle: tauri::AppHandle) -> Child {
     // 判断编译环境，区分开发/生产
     #[cfg(debug_assertions)]
     {
-        // dev模式：调用本机node，路径向上定位到项目根目录 source/deepseek-harness
+        // dev模式：调用本机node，路径向上定位到项目根目录 vendor/deepseek-harness
         let root = std::env::current_dir().unwrap();
         let mut p = Command::new("node");
-        p.arg("./source/deepseek-harness/dist/cli.js")
+        p.arg("./vendor/deepseek-harness/dist/cli.js")
             .arg("web")
             .env("DSH_HOME", &dsh_home)
             .current_dir(root.parent().unwrap());

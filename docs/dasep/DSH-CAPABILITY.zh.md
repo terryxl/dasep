@@ -2,7 +2,7 @@
 
 > **本文由 `DHS.zh.md`（能力清单 + dasep 可直接调用面）与 `dsh-capability.zh.md`（能力盘点 + 两库复用判定）合并而成，重复内容已去重，原 `DHS.zh.md` 已删除。**
 >
-> 盘点对象：`source/deepseek-harness`（下称 DSH），包名前缀 `@deepseek-ai/dsh-*`，内核是 **vendor 进来的 cordis fork `@deepseek-ai/cordis`**。
+> 盘点对象：`vendor/deepseek-harness`（下称 DSH），包名前缀 `@deepseek-ai/dsh-*`，内核是 **vendor 进来的 cordis fork `@deepseek-ai/cordis`**。
 > 本文回答两件事：① DSH 有什么能力；② `dasep-common` / `dasep-storage` 里哪些能换成 DSH 的、哪些必须自研。
 > 证据口径：全部来自源码实读（路径 + 行号可回溯）。标注「未确认」的**不要当事实引用**。
 > 相关文档：`dasep-plugins/STRUCTURE.md`（插件架构）、`config.zh.md`、`crypto.zh.md`、`log.zh.md`、`plugin.zh.md`、`store-vector.zh.md`。
@@ -28,7 +28,7 @@
 |---|---|---|
 | **L1** | 插件挂进同一个 cordis `Context`，经 `ctx.<service>` / `ctx.on('<event>')` 用能力 | **默认走这条**。零版本耦合 |
 | **L2** | 从 npm 装**固定版本**的窄包，只用它的公开 `exports` | L1 够不着、且能真删掉我们的代码和测试时 |
-| **L3** | import `source/deepseek-harness` 源码 | **禁止**。且 `pnpm-workspace.yaml` 不含 DSH，它不在 workspace 里 |
+| **L3** | import `vendor/deepseek-harness` 源码 | **禁止**。且 `pnpm-workspace.yaml` 不含 DSH，它不在 workspace 里 |
 
 > L1 的类型怎么办：见 `dasep-common/src/types/dsh-host.types.ts` —— 已经在用「结构化最小声明」（`DshSettingsService` / `DshCredentialService`，全成员可选）绕开类型包依赖。**这个模式是 DSH 接缝的官方姿势，继续复制它。**
 
@@ -47,7 +47,7 @@
 
 ### 0.4 三个坑（不解决，引用无从谈起）
 
-1. **依赖没连上**：`E:/Project/dasep/node_modules` 下**没有 `@deepseek-ai/`**（DSH 的依赖装在自己的 `source/deepseek-harness/node_modules`，且只 link 了 14 个包）。纯函数库现在 import 不了。
+1. **依赖没连上**：`E:/Project/dasep/node_modules` 下**没有 `@deepseek-ai/`**（DSH 的依赖装在自己的 `vendor/deepseek-harness/node_modules`，且只 link 了 14 个包）。纯函数库现在 import 不了。
 2. **cordis 双身份**：见铁律 2。我们的 `cordis-augment.ts` 写的是 `declare module "cordis"`，DSH 源码 1336 处 import 的是 `@deepseek-ai/cordis@4.0.4` —— **类型增强打在另一个类型身份上，运行时无效**。这是 `dasep-plugins/STRUCTURE.md` 第 9 章 P0 #4。
 3. **DSH 还没构建**：`packages/**` 下**没有 `lib/`**（`exports` 指向的 `lib/index.js` 不存在），`pnpm build` = `tsx scripts/build.ts` 未跑过。DSH 是纯 TS 源码、无 dist。
 
@@ -619,22 +619,22 @@ DSH 原生瀑布（`next()` 语义：不调 `next()` 即短路整条链）是 da
 
 ```powershell
 # DSH 分组表（权威）
-Get-Content source/deepseek-harness/packages/README.md
+Get-Content vendor/deepseek-harness/packages/README.md
 # 某组有哪些包 + 各自 ctx key
-Get-Content source/deepseek-harness/packages/<组>/README.md
+Get-Content vendor/deepseek-harness/packages/<组>/README.md
 # 某包的服务名 / 事件 / 配置
-rg -n "super\(ctx|ctx\.provide|ctx\.on\(|ctx\.emit\(|export const (inject|name|Config|apply)" source/deepseek-harness/packages/<组>/<包>/src
+rg -n "super\(ctx|ctx\.provide|ctx\.on\(|ctx\.emit\(|export const (inject|name|Config|apply)" vendor/deepseek-harness/packages/<组>/<包>/src
 # dasep 现有导出面
 rg -n "^export " dasep-common/src dasep-storage/src
 # DSH 里到底有没有某能力（负向证明）
-rg -n "createCipheriv|keytar|safeStorage|pbkdf2" source/deepseek-harness/packages
+rg -n "createCipheriv|keytar|safeStorage|pbkdf2" vendor/deepseek-harness/packages
 # cordis 版本（注意 vendor fork）
-cat source/deepseek-harness/vendor/cordis/package.json | rg version
+cat vendor/deepseek-harness/vendor/cordis/package.json | rg version
 ```
 
 重新统计包数（`Get-ChildItem -Recurse` 走 `vendor/` 会因 junction 循环报错，用 `rg` 更稳）：
 ```powershell
-rg --files -g "package.json" source/deepseek-harness/packages | Measure-Object
+rg --files -g "package.json" vendor/deepseek-harness/packages | Measure-Object
 ```
 
 ### 确定性边界

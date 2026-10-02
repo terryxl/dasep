@@ -652,11 +652,14 @@ describe('8. 仓库内 config/ 是 dev 与安装的唯一来源', () => {
         assert.ok(files.includes('app.json'), '缺少 config/app.json，dev 模式无从下手')
     })
 
-    it('app.json 是完整结构：logging 七项齐全', () => {
+    it('app.json 是完整结构：logging 六项齐全', () => {
         const app = read('config', 'app.json')
-        for (const k of ['level', 'enabled', 'overrides', 'maxFileSizeMb', 'maxSegments', 'retentionDays', 'captureConsole']) {
+        for (const k of ['level', 'enabled', 'maxFileSizeMb', 'maxSegments', 'retentionDays', 'captureConsole']) {
             assert.notEqual(app.logging[k], undefined, `app.json 缺 logging.${k}`)
         }
+        // overrides（按 scope 覆盖等级）已移除：没有消费方，留着会让人误以为
+        // 给某个插件调了日志等级。这里反向钉住，防止它被加回来。
+        assert.equal(app.logging.overrides, undefined, 'logging.overrides 已从契约移除')
     })
 
     it('app.json 里的 logging 值能被 normalizeLogConfig 接受且等于默认', () => {
@@ -687,18 +690,14 @@ describe('8. 仓库内 config/ 是 dev 与安装的唯一来源', () => {
         assert.deepEqual(r.rejected, [], `示例不该被判脏: ${JSON.stringify(r.rejected)}`)
     })
 
-    it('seed 骨架与仓库 app.json 一致（overrides 除外）', async () => {
+    it('seed 骨架与仓库 app.json 逐键一致', async () => {
         const { service: svc } = service(mkRoot())
         await svc.ensureConfigFiles()
         const seeded = (await svc.readGlobal<{ logging: Record<string, unknown> }>()).logging
         const app = read('config', 'app.json').logging
-        // overrides 是唯一允许不同的键：仓库里给的是示例值，
-        // seed 必须给空对象，否则会凭空给三个 scope 设死日志级别。
-        for (const k of Object.keys(app)) {
-            if (k === 'overrides') continue
-            assert.equal(seeded[k], app[k], `seed 与 app.json 的 logging.${k} 不一致`)
-        }
-        assert.deepEqual(seeded.overrides, {}, 'seed 的 overrides 必须是空的')
+        // 逐键比对：用户照 config/app.json 改出来的东西，和首次运行自动生成的
+        // 必须是同一份。两边漂移是最难排查的一类问题（"为什么我这台机器不一样"）
+        assert.deepEqual(seeded, app, 'seed 骨架与仓库 app.json 的 logging 段不一致')
     })
 })
 

@@ -8,7 +8,7 @@ import { createConfigService } from '../dasep-storage/src/config/factory.ts'
  * 桌面版启动时 `setupHostLogging` 一步组装：读 app.json logging → 建 FileLogStore →
  * 造宿主根 logger（scope `dasep-host`）。**插件的 `ctx.dasepLogger` 不在这里注入**，由
  * 插件加载器 `loader.ts` 加载每个插件时，用同一 store 调 `createPluginLogger(store, pluginId)`
- * 逐插件注入（scope = pluginId，保证 `logging.overrides` 以插件 id 为键能配对）。
+ * 逐插件注入（scope = pluginId，日志行里直接显示插件名，便于检索）。
  *
  * 宿主自身（bootstrap / init / login / refresh）用返回的 `hostLogger`（scope `dasep-host`），
  * message 不再带 `[xxx]` 前缀——归属由 scope 承载。

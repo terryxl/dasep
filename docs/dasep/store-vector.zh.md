@@ -323,7 +323,7 @@ VectorStore
 「跳过 BM25 段」与「Rerank 缺省跳过重排段"（§6.5）是**同一种处理**：可选阶段缺省即跳过，**不是报错**，且**必须显式标注**（§7 绝不静默降级）。
 
 
-**集成方式**：同进程 patch → 插件 `inject: ['timer','storage','subprocess',...]` 或 `ctx.get(...)` 直接复用 harness 服务；`@deepseek-ai/*` 包需在 DASEP pnpm-workspace **link 到 `source/deepseek-harness`**（或等 npm 发布）方可 import。`dsh-tool-fs-search` / `dsh-skill-office` 是给模型调用的 Agent 工具 / Skill，编程化复用走其底层，**勿硬套 Agent 接口**。
+**集成方式**：同进程 patch → 插件 `inject: ['timer','storage','subprocess',...]` 或 `ctx.get(...)` 直接复用 harness 服务；`@deepseek-ai/*` 包需在 DASEP pnpm-workspace **link 到 `vendor/deepseek-harness`**（或等 npm 发布）方可 import。`dsh-tool-fs-search` / `dsh-skill-office` 是给模型调用的 Agent 工具 / Skill，编程化复用走其底层，**勿硬套 Agent 接口**。
 
 ---
 

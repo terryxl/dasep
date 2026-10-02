@@ -55,9 +55,9 @@
 | **系统统一拦截** | 宿主拦截器转发 | `sys` | 无归属的杂散输出（异常堆栈、rejection、console） |
 | **DSH 内核** | 宿主捕获 harness 输出 | `dsh` | 只读捕获，仅落盘供排障 |
 
-> **`overrides` 的键写插件 id**（`dasep-audit`），不是 `dasep.dasep-audit`。
->
-> 匹配是**逐级截前缀**的，不是全等：`dasep-audit` 的 override 同时覆盖 `dasep-audit.worker`、`dasep-audit.db.query` 这类子 scope；更具体的键优先于更宽泛的键。
+> **scope 只决定归属，不决定等级**。上表的 scope 是日志行上的来源标识（便于检索过滤），
+> 等级过滤统一走全局阈值 `logging.level`——**没有按 scope 单独设阈值的能力**。
+> 插件内部 `logger.child('worker')` 得到子 scope `dasep-audit.worker`，父子层级在日志里一眼可辨。
 
 ---
 
@@ -149,8 +149,7 @@ export function apply(ctx: Context) {
 | 键 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `logging.enabled` | `boolean` | `true` | 总开关，优先级最高（见上） |
-| `logging.level` | `'trace' \| 'debug' \| 'info' \| 'warn' \| 'error'` | `"info"` | 全局阈值 |
-| `logging.overrides` | `Record<string, LogLevel>` | `{}` | **按 scope 覆盖**，key 为完整 scope：`dasep-audit` / `dsh` / `sys` |
+| `logging.level` | `'trace' \| 'debug' \| 'info' \| 'warn' \| 'error'` | `"info"` | **全局阈值**，所有 scope 共用（无 per-scope 覆盖） |
 | `logging.maxFileSizeMb` | `number` | `32` | 单个 `app.log` 上限（MB），超限轮转 |
 | `logging.maxSegments` | `number` | `5` | 每目录保留的历史段数，超出丢最旧 |
 | `logging.retentionDays` | `number` | `30` | 保留天数；`0` 表示不清理。由 janitor 水位任务消费 |
@@ -162,11 +161,6 @@ export function apply(ctx: Context) {
 {
   "logging": {
     "level": "info",
-    "overrides": {
-      "dasep-audit": "debug",
-      "dasep-model-router": "warn",
-      "dsh": "warn"
-    },
     "maxFileSizeMb": 32,
     "maxSegments": 5,
     "retentionDays": 30,
@@ -176,10 +170,10 @@ export function apply(ctx: Context) {
 ```
 
 - **容错**：任何一项缺失或非法都只回落该项，不影响其余。数值越界**钳到区间边界**而非拒绝启动（`maxFileSizeMb` 1–4096、`maxSegments` 1–100、`retentionDays` 0–3650）；字符串 `"64"` 这类不当作有效配置，回落默认。默认值定义在 `LOG_STORE_DEFAULTS`。
+- **未知键忽略**：配置文件里出现不认识的键（含旧版遗留的 `overrides`）一律忽略，不让一个陌生字段把日志整体搞坏。
 - **稀疏**：`app.json` 可以只写用户真正改过的项；未写即用 `LOG_STORE_DEFAULTS` 兜底。详见 `config.zh.md` §5。
-- **`overrides` 匹配方式**：见 §2。
 - **读取时机**：基础版 = 宿主启动时读一次；进阶 = 监听配置变更热更（`FileLogStore` 持有当前 `ILogConfig`，`setConfig()` 更新即生效）。
-- **`dsh` 必须有独立 level**：DSH 内核在 debug 下输出量可能远超 dasep 自身，而 L-7 的只读捕获不做内容过滤，等于没有闸门。v1 至少给 `dsh` 配一个默认高于全局的阈值。
+- **DSH 内核的量（已知取舍）**：§2 表里的 `dsh` 来源是只读捕获、不做内容过滤。过去文档要求给 `dsh` 单独配一个高于全局的阈值，**该能力随 `overrides` 一并移除**（移除原因：无任何消费方在用，留着只会让人误以为配了就生效）。现在 `level=debug` 会让 DSH 的输出量与 dasep 自身一同放大，**排障时按需调全局 `level`，不建议长期开 debug**。若日后确实需要，正确做法是给 DSH 捕获通道单独加闸门，而不是恢复 per-scope 配置。
 - **多 Profile**：见 §6 第 6 条。
 
 ---
