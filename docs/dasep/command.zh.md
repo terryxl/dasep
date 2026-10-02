@@ -84,8 +84,23 @@ DSH 客户端 UI 层的输入触发器只认两个字符，硬编码为 `Trigger
   `mode === 'intercept'` 且成功的命令统一置 `intercepted: true`——适配层据此**把命令参数
   插入并交给大模型执行**（触发模型），执行结果作为最终输出。
 - `mode === 'action'` 的命令**不触发模型**（如 `/preference` 是纯配置，把文本写进
-  PREFERENCE.md，命令完成即结束）——返回文本走**统一通道**展示（用户看到的同模型回复，
-  内容是我们配置的文本），由 `agent/pre-step` 的 `next()` 短路提供。
+  PREFERENCE.md，命令完成即结束）——返回文本走**统一 UI 上抛通道**展示（`ctx.dasepUi.push`，
+  kind=`command.<name>`、channel=chat，用户看到的同模型回复，内容是我们配置的文本），由
+  `agent/pre-step` 的 `next()` 短路提供（拦截见 §3.4）。UI 渲染成系统/命令消息气泡，
+  **不走模型回复链路**（不伪造 assistant 消息，见 [ui.zh.md](./ui.zh.md)）。
+
+### 3.4 命令拦截（agent/pre-step）
+
+`dasep-input-gate/src/sections/commands.ts` 挂在 DSH 原生 `agent/pre-step`（每个模型 step
+进入模型之前，`next()` 语义：不调 `next()` 即短路整条链）。从 `payload.messages` 取用户输入 →
+`dispatchCommand`：
+
+- 命中 **action** 命令 → 执行后短路 `{ kind: 'reject' }`（不触发模型），**UI 上抛**结果
+  （`ctx.dasepUi.push`，kind=`command.<name>`，level 按命令成败）；
+- 命中 **intercept** 命令 → 已执行，`return next()` 放行模型（命令参数随用户输入走）；
+- **默认 intercept（放行）**：未注册命令 / DSH 内置命令 → `return next()` 放行，确保 DSH
+  内置命令（如 `/help`）逻辑照常触发大模型调用；
+- 未装配命令服务 → `return next()` 放行（不拦截、不崩）。
 
 ### 3.3 新增一条命令（扩展模板）
 

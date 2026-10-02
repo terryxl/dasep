@@ -16,7 +16,7 @@
 - 模板渲染：事件 → 文案 + 变量 + 深度链接到审核收件箱
 - 触达策略：按事件/级别路由、免打扰时段、值班升级
 - 可靠性：幂等键、重试、失败降级（绝不阻塞主流程）
-- ws 下行接收（占位）：订阅 `notify.platform`（平台通知）+ `dasep/notify/message`（未知 type 兜底），收到记日志（`src/sections/ws-inbound.ts`）
+- ws 下行接收 + UI 上抛（发侧）：订阅 `notify.platform`（平台通知→notification）+ `dasep/notify/message`（未知 type 兜底→system），收到 `ctx.dasepUi.push` 上抛 + 记日志（`src/sections/ws-inbound.ts`）
 
 ## 数据所有权
 

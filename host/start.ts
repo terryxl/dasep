@@ -23,6 +23,12 @@ export interface StartDasepOptions {
     preference?: boolean | string
     /** 向量装配（bootstrap）：`true` = 工厂读 `config/app.json` 的 vector 段，或传 {@link CreateDasepVectorsConfig} 覆盖。 */
     vectors?: CreateDasepVectorsConfig | boolean
+    /** 本地 UI ws server 装配（bootstrap 透传）：默认 true；传 false 关闭（测试 / 无 UI 场景）。 */
+    uiWs?: boolean | { host?: string; port?: number }
+    /** 网络统一检测装配（bootstrap 透传）：默认 true；传 false 关闭（测试 / 单机无网）。 */
+    network?: boolean | { baseUrl?: string; probeIntervalMs?: number; probeTimeoutMs?: number }
+    /** 错误收口装配（bootstrap 透传）：默认 true；传 false 关闭（测试）。 */
+    errorReport?: boolean | { enabled?: boolean; maxBatch?: number; intervalMs?: number; clientVersion?: string }
     /** 是否装配内存机密存储（bootstrap，默认 true）。 */
     secrets?: boolean
     /** 日志落点目录（默认 `getLogRoot()`；测试隔离 / 多 Profile 用）。 */
@@ -60,8 +66,14 @@ export async function startDasep(
     ctx: DasepContext,
     opts: StartDasepOptions = {},
 ): Promise<StartDasepResult> {
-    // 1) 日志先于一切：后续装配 / 挂载的日志都依赖 sink 与宿主 logger
-    const logging = await setupHostLogging(opts.configDir, opts.logRoot ? { logRoot: opts.logRoot } : undefined)
+    // 1) 日志先于一切：后续装配 / 挂载的日志都依赖 sink 与宿主 logger。
+    //    error 级钩子：经 ctx.dasepErrorReporter（bootstrap 装配）代理收口（分级上抛 UI + 批量上云）。
+    //    bootstrap 前 error 未装配 → 代理判空跳过（落盘照常）。
+    const onError = (event: import('dasep-common').ILoggerErrorEvent) => ctx.dasepErrorReporter?.handleError(event)
+    const logging = await setupHostLogging(opts.configDir, {
+        ...(opts.logRoot ? { logRoot: opts.logRoot } : {}),
+        onError,
+    })
 
     // 1.5) 全局错误处理：日志就绪即挂——此后任何逃逸到顶层的未捕获异常 / rejection 都被兜底
     const errorHandler = installGlobalErrorHandler({
@@ -80,15 +92,19 @@ export async function startDasep(
         pluginAdmin: opts.pluginAdmin,
         preference: opts.preference,
         vectors: opts.vectors,
+        uiWs: opts.uiWs,
+        network: opts.network,
+        errorReport: opts.errorReport,
         logger: logging.hostLogger,
     })
 
-    // 3) 插件加载：每个插件子 ctx 注入 scope=pluginId 的 dasepLogger，再挂载 apply
+    // 3) 插件加载：每个插件子 ctx 注入 scope=pluginId 的 dasepLogger（挂同一 error 钩子），再挂载 apply
     const plugins = await loadPlugins(ctx, {
         root: opts.root,
         manifest: opts.manifest,
         configs: opts.pluginConfigs,
         logStore: logging.store,
+        onError,
     })
 
     return { logging, bootstrap, plugins, errorHandler }

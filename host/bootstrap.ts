@@ -12,11 +12,18 @@ import type {
     IDocIngestStateStore,
     DasepKnowledgeIndexStore,
     DasepCommandService,
+    UiMessageBridge,
+    DasepNetworkMonitor,
+    DasepErrorReporter,
 } from 'dasep-common'
 import {
     normalizePreferenceConfig,
     createCommandService,
     BUILTIN_COMMANDS,
+    NETWORK_ONLINE_EVENT,
+    NETWORK_OFFLINE_EVENT,
+    UI_KIND,
+    UI_CHANNELS,
     type ConfigValue,
 } from 'dasep-common'
 import { createMemorySecretStore } from '../dasep-storage/src/secret/factory.ts'
@@ -26,6 +33,12 @@ import { createDocIngestStateStore } from '../dasep-storage/src/ingest/factory.t
 import { createKnowledgeIndexStore } from '../dasep-storage/src/knowledge-index/factory.ts'
 import { createPreferenceStore } from '../dasep-storage/src/preference/factory.ts'
 import { createDasepVectors, type CreateDasepVectorsConfig } from '../dasep-storage/src/vector/factory.ts'
+import { UiMessageBus } from '../dasep-core/src/ui/UiMessageBus.ts'
+import { UIWsServer, DEFAULT_UI_WS_PORT } from '../dasep-core/src/ws/UIWsServer.ts'
+import { NetworkMonitor } from '../dasep-core/src/network/NetworkMonitor.ts'
+import { ErrorReporter } from '../dasep-core/src/error/ErrorReporter.ts'
+import { FileErrorStore } from '../dasep-storage/src/error/file-error-store.ts'
+import { getSession, identityOf } from 'dasep-common'
 
 /**
  * host —— 宿主装配层（非插件层，可依赖 `dasep-storage` 与各插件）。
@@ -82,6 +95,22 @@ export interface BootstrapOptions {
      * `ctx.dasepVectors.query`。单机本地 embedding 属摄取链（doc-pipeline）职责，不在装配。
      */
     vectors?: CreateDasepVectorsConfig | boolean
+    /**
+     * 本地 UI ws server 装配（UI 上抛真实传输，host 级）。默认 `true`（生产监听
+     * `ui.localWsPort`，见 {@link resolveUiWsPort}）；传 `false` 不装配（测试 / 无 UI 场景，
+     * 桥仍装配、UI 上抛回落进程内事件）；传对象覆盖 host / port。
+     */
+    uiWs?: boolean | { host?: string; port?: number }
+    /**
+     * 网络统一检测装配（`ctx.dasepNetwork`）。默认 `true`；传 `false` 不装配（测试 / 单机无网）；
+     * 传对象覆盖探测目标（缺省读 `saas.baseUrl`）/ 间隔 / 阈值。
+     */
+    network?: boolean | { baseUrl?: string; probeIntervalMs?: number; probeTimeoutMs?: number }
+    /**
+     * 错误收口装配（`ctx.dasepErrorReporter`）。默认 `true`；传 `false` 不装配；
+     * 传对象覆盖 uploadEnabled / maxBatch / intervalMs（缺省读 app.json `errorReport`）。
+     */
+    errorReport?: boolean | { enabled?: boolean; maxBatch?: number; intervalMs?: number; clientVersion?: string }
 }
 
 /** bootstrap 实际创建的实例，供宿主登记 / 清理用。 */
@@ -94,6 +123,14 @@ export interface BootstrapResult {
     dasepPreference?: IPreferenceStore
     dasepVectors?: IDasepVectors
     dasepCommands?: DasepCommandService
+    /** UI 上抛桥（发侧，宿主装配）。 */
+    dasepUi?: UiMessageBridge
+    /** 本地 UI ws server（host 装配，**不进 ctx**；宿主登记用于进程退出时 close）。 */
+    dasepUiServer?: UIWsServer
+    /** 网络统一检测（host 装配；宿主退出时 `stop()`）。 */
+    dasepNetwork?: DasepNetworkMonitor
+    /** 错误收口（host 装配 `dasep-core/error/ErrorReporter`，经 `ILogger.onError` 代理收口）。 */
+    dasepErrorReporter?: DasepErrorReporter
 }
 
 /**
@@ -180,6 +217,102 @@ export async function bootstrapDasepContext(
         )
     }
 
+    // UI 上抛桥（发侧）：所有"往 UI 抛"的消息经 `ctx.dasepUi.push(dto)` 发出。
+    // 传输：**本地 UI ws server**（host 装配，不进 ctx）——`push` 经 transport 广播给前端；
+    // 同时发进程内事件 `dasep/ui/message`（订阅 / 降级兜底）。单机也需要（本地 UI 展示）。
+    // 端口占用等启动失败 → 记 warn 降级：桥仍装配，UI 上抛回落进程内事件（不崩、不丢进程内）。
+    if (!ctx.dasepUi) {
+        let uiServer: UIWsServer | undefined
+        if (opts.uiWs !== false) {
+            try {
+                const uiCfg = typeof opts.uiWs === 'object' ? opts.uiWs : {}
+                const port = uiCfg.port ?? (await resolveUiWsPort(opts.configDir))
+                uiServer = new UIWsServer({ host: uiCfg.host, port })
+                await uiServer.start()
+                ctx.dasepLogger?.info(`[bootstrap] 本地 UI ws server 已启动（${uiServer.host}:${uiServer.boundPort ?? uiServer.port}）`)
+            } catch (err) {
+                uiServer = undefined
+                ctx.dasepLogger?.warn(
+                    `[bootstrap] 本地 UI ws server 启动失败，UI 上抛回落进程内事件：${(err as Error)?.message ?? String(err)}`,
+                )
+            }
+        }
+        const ui = new UiMessageBus(
+            (ev, dto) => ctx.emit(ev, dto),
+            uiServer ? dto => uiServer.broadcast(dto) : null,
+        )
+        ctx.dasepUi = ui
+        result.dasepUi = ui
+        if (uiServer) result.dasepUiServer = uiServer
+        ctx.dasepLogger?.info(
+            uiServer ? '[bootstrap] UI 上抛桥已装配（本地 ws + 进程内事件）' : '[bootstrap] UI 上抛桥已装配（进程内事件，本地 ws 未启用）',
+        )
+    }
+
+    // 网络统一检测（断网 / 联网恢复）：OS 网卡 + 云端探测聚合判定 online/offline。
+    // 状态变化 → 上抛 UI（network.offline / network.online）+ emit `dasep/network/online|offline`
+    // 事件（各模块订阅自己恢复 / 降级，如云端 ws 重连）。断网闸门 `isOnline()` 由
+    // `DasepHttpClient.networkGuard` 注入（离线短路，不发起请求）。
+    if (opts.network !== false && !ctx.dasepNetwork) {
+        const netCfg = opts.network === true ? {} : (opts.network ?? {})
+        const monitor = new NetworkMonitor({
+            baseUrl: netCfg.baseUrl ?? (await resolveSaasBaseUrl(opts.configDir)),
+            probeIntervalMs: netCfg.probeIntervalMs,
+            probeTimeoutMs: netCfg.probeTimeoutMs,
+        })
+        const unsub = monitor.on('change', (status) => {
+            const online = status === 'online'
+            ctx.dasepUi?.push({
+                kind: online ? UI_KIND.NETWORK_ONLINE : UI_KIND.NETWORK_OFFLINE,
+                level: online ? 'info' : 'warn',
+                title: online ? '网络已恢复' : '网络已断开',
+                message: online ? '已重新联网，相关服务将自动恢复' : '已断网，云端请求将暂停',
+                channel: UI_CHANNELS.system,
+            })
+            ctx.emit(online ? NETWORK_ONLINE_EVENT : NETWORK_OFFLINE_EVENT, { online })
+            ctx.dasepLogger?.[online ? 'info' : 'warn'](
+                `[bootstrap] 网络状态：${online ? 'online（联网，已恢复）' : 'offline（断网，云端请求暂停）'}（已上抛 UI + 事件）`,
+            )
+        })
+        monitor.start()
+        ctx.dasepNetwork = monitor
+        result.dasepNetwork = monitor
+        ctx.dasepLogger?.info('[bootstrap] 网络统一检测已装配（OS 网卡 + 云端探测）')
+    }
+
+    // 错误收口（分级上抛 UI + 批量上报云端）：经 `ILogger.onError` 代理（start.ts / loader 注入）
+    // 收口所有 error。读 app.json `errorReport` 配置（enabled / maxBatch / intervalMs）控制云端上报；
+    // 落盘缓冲 ~/.dasep/log/error.json（FileErrorStore）。仅本地上抛不受 uploadEnabled 影响。
+    if (opts.errorReport !== false && !ctx.dasepErrorReporter) {
+        const cfg = opts.errorReport === true ? {} : (opts.errorReport ?? {})
+        const errCfg = await resolveErrorReportConfig(opts.configDir)
+        const reporter = new ErrorReporter({
+            pushUi: dto => ctx.dasepUi?.push(dto),
+            getSdk: () => ctx.dasepLogSdk,
+            getIdentity: () => {
+                const id = identityOf(getSession())
+                return id || undefined
+            },
+            isOnline: () => ctx.dasepNetwork?.isOnline() ?? true,
+            onOnline: cb => {
+                if (!ctx.dasepNetwork) return () => {}
+                return ctx.dasepNetwork.on('change', s => { if (s === 'online') cb() })
+            },
+            logger: opts.logger,
+            clientVersion: errCfg.clientVersion ?? cfg.clientVersion,
+            store: await FileErrorStore.create(),
+            uploadEnabled: cfg.enabled ?? errCfg.enabled,
+            maxBatch: cfg.maxBatch ?? errCfg.maxBatch,
+            intervalMs: cfg.intervalMs ?? errCfg.intervalMs,
+        })
+        reporter.start()
+        ctx.dasepErrorReporter = reporter
+        result.dasepErrorReporter = reporter
+        ctx.dasepLogger?.info(
+            `[bootstrap] 错误收口已装配（云端上报：${reporter.uploadEnabled ? '开启' : '关闭'}，批量 ${reporter.maxBatch} 条 / ${Math.round(reporter.intervalMs / 1000)}s）`,
+        )
+    }
+
     if (opts.vectors && !ctx.dasepVectors) {
         const cfg = opts.vectors === true ? {} : opts.vectors
         // embedding 源：显式传了用显式；否则读 config——**本机优先**：外置接口已配→external，
@@ -257,4 +390,68 @@ function describeEmbeddingSource(src: DasepEmbeddingSource | 'none'): string {
     if (kind === 'none') return 'none（本地库不启用）'
     if (kind === 'cloud') return 'cloud（云端企业 embedding）'
     return 'external（本地外置接口）'
+}
+
+/**
+ * 读云端 baseUrl（网络探测目标）：`config/app.json` 的 `saas.baseUrl`；读不出 / 无 configDir
+ * 回落 `undefined`（单机只做 OS 网卡判定，不做云端探测）。不抛错。
+ */
+async function resolveSaasBaseUrl(configDir?: string): Promise<string | undefined> {
+    if (!configDir) return undefined
+    try {
+        const cs = createConfigService({ configDir })
+        const g = await cs.readGlobal<{ saas?: { baseUrl?: string } }>()
+        const b = g?.saas?.baseUrl
+        if (typeof b === 'string' && b) return b
+    } catch {
+        // 读失败回落 undefined（单机无云）
+    }
+    return undefined
+}
+
+/**
+ * 读错误上报配置：`config/app.json` 的 `errorReport` 节点
+ * （`enabled` / `maxBatch` / `intervalMs` / `clientVersion`）。
+ * 读不出 / 无 configDir 回落默认（enabled true / 10 条 / 5 分钟）。不抛错。
+ */
+async function resolveErrorReportConfig(
+    configDir?: string,
+): Promise<{ enabled: boolean; maxBatch: number; intervalMs: number; clientVersion?: string }> {
+    let enabled = true
+    let maxBatch = 10
+    let intervalMs = 300_000
+    let clientVersion: string | undefined
+    if (configDir) {
+        try {
+            const cs = createConfigService({ configDir })
+            const g = await cs.readGlobal<{ errorReport?: { enabled?: boolean; maxBatch?: number; intervalMs?: number; clientVersion?: string } }>()
+            const c = g?.errorReport
+            if (c) {
+                if (typeof c.enabled === 'boolean') enabled = c.enabled
+                if (typeof c.maxBatch === 'number' && c.maxBatch > 0) maxBatch = Math.floor(c.maxBatch)
+                if (typeof c.intervalMs === 'number' && c.intervalMs > 0) intervalMs = Math.floor(c.intervalMs)
+                if (typeof c.clientVersion === 'string' && c.clientVersion) clientVersion = c.clientVersion
+            }
+        } catch {
+            // 读失败回落默认
+        }
+    }
+    return { enabled, maxBatch, intervalMs, clientVersion }
+}
+
+/**
+ * 读本地 UI ws 端口：`config/app.json` 的 `ui.localWsPort`（合法端口号），缺省
+ * {@link DEFAULT_UI_WS_PORT}。读不出 / 无 configDir 一律回落默认（不抛错）。
+ */
+async function resolveUiWsPort(configDir?: string): Promise<number> {
+    if (!configDir) return DEFAULT_UI_WS_PORT
+    try {
+        const cs = createConfigService({ configDir })
+        const g = await cs.readGlobal<{ ui?: { localWsPort?: number } }>()
+        const p = g?.ui?.localWsPort
+        if (typeof p === 'number' && Number.isInteger(p) && p > 0 && p < 65536) return p
+    } catch {
+        // 配置读失败回落默认端口
+    }
+    return DEFAULT_UI_WS_PORT
 }

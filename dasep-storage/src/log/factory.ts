@@ -15,6 +15,7 @@ import {
     type ILogger,
     type ILogConfig,
     type ILogSink,
+    type ILoggerErrorEvent,
 } from 'dasep-common'
 import { FileLogStore, type IFileLogStoreOptions } from './file-log-store.ts'
 
@@ -24,6 +25,8 @@ export type { IFileLogStoreOptions }
 export type LogFactoryOptions = Partial<IFileLogStoreOptions> & {
     config?: ILogConfig
     profileId?: string
+    /** error 级钩子（透传 createLogger，供 ErrorReporter 收口；见 log/logger.ts）。 */
+    onError?: (event: ILoggerErrorEvent) => void
 }
 
 /**
@@ -75,7 +78,7 @@ export async function bootstrapLogger(
 ): Promise<{ store: FileLogStore; logger: ILogger }> {
     const config = await loadLogConfig(configService)
     const store = createFileLogStore({ ...opts, config })
-    return { store, logger: createLogger(store, scope, { clock: opts?.clock }) }
+    return { store, logger: createLogger(store, scope, { clock: opts?.clock, onError: opts?.onError }) }
 }
 
 /**
@@ -91,6 +94,10 @@ export async function bootstrapLogger(
  * 插件内 `child('worker')` 得到 `dasep-audit.worker`，仍被 `dasep-audit` 覆盖
  * （resolveThreshold 逐级截前缀）。
  */
-export function createPluginLogger(sink: ILogSink, pluginId: string, opts?: { clock?: () => number }): ILogger {
+export function createPluginLogger(
+    sink: ILogSink,
+    pluginId: string,
+    opts?: { clock?: () => number; onError?: (event: ILoggerErrorEvent) => void },
+): ILogger {
     return createLogger(sink, pluginId, opts)
 }

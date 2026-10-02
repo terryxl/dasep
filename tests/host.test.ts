@@ -55,7 +55,7 @@ function tmpDir() {
 
 test('bootstrap：注入 dasepSecrets（内存机密存储）', async () => {
     const ctx = makeCtx()
-    const created = await bootstrapDasepContext(ctx, { secrets: true })
+    const created = await bootstrapDasepContext(ctx, { uiWs: false,  secrets: true })
     assert.ok(ctx.dasepSecrets)
     assert.ok(created.dasepSecrets)
     // 真能 set/get（IMemorySecretStore 语义）
@@ -66,7 +66,7 @@ test('bootstrap：注入 dasepSecrets（内存机密存储）', async () => {
 
 test('bootstrap：注入 dasepConfig（JsonConfigStore，可读写 app section）', async () => {
     const ctx = makeCtx()
-    await bootstrapDasepContext(ctx, { configDir: tmpDir() })
+    await bootstrapDasepContext(ctx, { uiWs: false,  configDir: tmpDir() })
     assert.ok(ctx.dasepConfig)
     await ctx.dasepConfig!.set('app.x', 1)
     assert.equal(await ctx.dasepConfig!.get('app.x'), 1)
@@ -74,7 +74,7 @@ test('bootstrap：注入 dasepConfig（JsonConfigStore，可读写 app section�
 
 test('bootstrap：注入 dasepAuthorizationSnapshot', async () => {
     const ctx = makeCtx()
-    const created = await bootstrapDasepContext(ctx, { authorizationSnapshotDir: tmpDir() })
+    const created = await bootstrapDasepContext(ctx, { uiWs: false,  authorizationSnapshotDir: tmpDir() })
     assert.ok(ctx.dasepAuthorizationSnapshot)
     assert.ok(created.dasepAuthorizationSnapshot)
 })
@@ -86,22 +86,22 @@ test('bootstrap：注入 dasepPluginAdmin', async () => {
         enable: async () => {},
         disable: async () => {},
     }
-    await bootstrapDasepContext(ctx, { pluginAdmin: admin })
+    await bootstrapDasepContext(ctx, { uiWs: false,  pluginAdmin: admin })
     assert.equal(ctx.dasepPluginAdmin, admin)
     assert.equal((await ctx.dasepPluginAdmin!.list()).length, 1)
 })
 
 test('bootstrap：不传 configDir 则不注入 dasepConfig（单机精简）', async () => {
     const ctx = makeCtx()
-    await bootstrapDasepContext(ctx, {})
+    await bootstrapDasepContext(ctx, { uiWs: false, })
     assert.equal(ctx.dasepConfig, undefined)
 })
 
 test('bootstrap：幂等——二次调用不覆盖已注入实例', async () => {
     const ctx = makeCtx()
-    const created1 = await bootstrapDasepContext(ctx, { configDir: tmpDir() })
+    const created1 = await bootstrapDasepContext(ctx, { uiWs: false,  configDir: tmpDir() })
     const c1 = ctx.dasepConfig
-    const created2 = await bootstrapDasepContext(ctx, { configDir: tmpDir() })
+    const created2 = await bootstrapDasepContext(ctx, { uiWs: false,  configDir: tmpDir() })
     assert.equal(ctx.dasepConfig, c1) // 不被第二个覆盖
     assert.equal(created2.dasepConfig, undefined) // 未新建
     void created1
@@ -109,7 +109,7 @@ test('bootstrap：幂等——二次调用不覆盖已注入实例', async () =>
 
 test('bootstrap：注入 dasepVectors（配了外置 embedding → 本地真建 active，双句柄 + 合并召回）', async () => {
     const ctx = makeCtx()
-    const created = await bootstrapDasepContext(ctx, {
+    const created = await bootstrapDasepContext(ctx, { uiWs: false, 
         vectors: {
             dbPath: join(tmpDir(), 'vec.db'),
             local: { collection: 'kv', dimensions: 4 },
@@ -137,7 +137,7 @@ test('bootstrap：注入 dasepVectors（配了外置 embedding → 本地真建 
 test('bootstrap：vectors 无 embedding 源 → 本地库 inactive（单机缺省不装库，显式降级）', async () => {
     const ctx = makeCtx()
     // 空配置目录：embedding.external 为 null、saas.baseUrl 空 → 无 embedding 源
-    await bootstrapDasepContext(ctx, {
+    await bootstrapDasepContext(ctx, { uiWs: false, 
         configDir: tmpDir(),
         vectors: {
             dbPath: join(tmpDir(), 'vec.db'),
@@ -158,7 +158,7 @@ test('bootstrap：vectors 无 embedding 源 → 本地库 inactive（单机缺�
 
 test('bootstrap：不传 vectors 则不注入 dasepVectors（单机精简可省略）', async () => {
     const ctx = makeCtx()
-    await bootstrapDasepContext(ctx, {})
+    await bootstrapDasepContext(ctx, { uiWs: false, })
     assert.equal(ctx.dasepVectors, undefined)
 })
 

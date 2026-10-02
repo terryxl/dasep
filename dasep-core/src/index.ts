@@ -4,3 +4,11 @@
  */
 export { WsClient, createWsLifecycle } from './ws/WebSocketLifecycle.ts'
 export type { WsClientOptions } from './ws/WebSocketLifecycle.ts'
+export { UIWsServer, DEFAULT_UI_WS_PORT } from './ws/UIWsServer.ts'
+export type { UIWsServerOptions } from './ws/UIWsServer.ts'
+export { UiMessageBus } from './ui/UiMessageBus.ts'
+export type { UiTransport } from './ui/UiMessageBus.ts'
+export { NetworkMonitor, createNetworkMonitor } from './network/NetworkMonitor.ts'
+export type { NetworkMonitorOptions } from './network/NetworkMonitor.ts'
+export { ErrorReporter, UI_DEDUP_MS } from './error/ErrorReporter.ts'
+export type { ErrorReporterOptions } from './error/ErrorReporter.ts'

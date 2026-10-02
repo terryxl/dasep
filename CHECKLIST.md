@@ -160,3 +160,28 @@
 - [x] **三个业务下行 type + 广播定稿**（`dasep-common/src/websocket/inbound.ts`）：**事件名 = envelope.type（全局统一）**——`approval.pending`（当前员工待审数据，消费 dasep-approval）/ `approval.result`（待审被审批通知，消费 dasep-approval）/ `notify.platform`（平台级通知，消费 dasep-notify）；`WS_KNOWN_INBOUND_TYPES` 清单（后续业务 type 追加）+ **未知 type 走 `dasep/notify/message` 兜底**（`WS_FALLBACK_EVENT`，不静默丢弃，dasep-notify 统一收口）
 - [x] **approval / notify 进程内接收占位已落地**：`dasep-approval/src/sections/ws-inbound.ts`（订阅 `approval.pending`+`approval.result`）、`dasep-notify/src/sections/ws-inbound.ts`（订阅 `notify.platform`+`WS_FALLBACK_EVENT`），`apply` 装配，收到即记 info 日志
 - [ ] **业务填充**：approval 把待审数据入本地待办收件箱 / 审批结果触达用户；notify 把平台通知渲染模板 / 多通道触达管理员（当前为占位日志）
+
+## UI. UI 上抛统一通道（发侧）
+- [x] **契约**（`dasep-common/src/ui/message.ts`）：`UiMessageDto`（kind 点分业务域 / level / title / message / data / channel / ts）+ `UiMessageBridge` + `UI_KIND` / `UI_CHANNELS` + `UI_MESSAGE_EVENT`；**kind 去单独 type**（与 ws 下行 type 统一）
+- [x] **桥**（`dasep-core/src/ui/UiMessageBus.ts`）：`push` 发进程内 `dasep/ui/message` + `transport`（真实 UI 传输）
+- [x] **真实 UI 传输（本地 ws server）**：`dasep-core/src/ws/UIWsServer.ts`（与云端 `WsClient` **完全独立**：server 端 / localhost 环回 / host 级生命周期随进程启停不随登出）；`host/bootstrap.ts` 建 server 并接 `UiMessageBus` transport，`BootstrapResult.dasepUiServer` 宿主登记 close；`uiWs` 选项（默认 true，测试/无 UI 传 false）；端口读 `ui.localWsPort`（缺省 43310）
+- [x] **消费接线（发侧）**：action 命令短路上抛（`dasep-input-gate/sections/commands.ts`，kind=`command.<name>`、channel=chat）；approval 下行（pending→inbox / result→notification）；notify 下行（platform→notification / 未知兜底→system）
+- [x] 测试：`tests/ui-message.test.ts` 3/3 + `tests/ui-ws-server.test.ts` 4/4（广播给前端 client + **端口被占自动顺延**）；全量 **913/913**；36 插件 + host build 全绿
+- [ ] **UI 接收端**：自研 React（`dasep-desktop`）经本地 WS 连 `127.0.0.1:<ui.localWsPort>` 订阅 `dasep/ui/message`，按 kind 渲染 / 按 channel 定位；部分子组件可复用 DSH（设计见 `docs/dasep/ui.zh.md`）
+- [ ] **进程级 supervisor（dasep-desktop 壳）**：host 进程被杀 / 崩溃 → 壳守护重启（spawn + 监听退出 + 退避拉起）；开机自启（系统服务 / 启动项）。端口被占换端口已做（UIWsServer 顺延）；进程存活自启属壳职责，本轮只记录
+
+## NET. 网络统一检测（断网 / 联网恢复）- [x] **网络状态检测**：dasep-core `NetworkMonitor`（OS 网卡 + 云端探测聚合判定 `online/offline`，`probing` 防重入；无云端目标只做 OS 判定）。`ctx.dasepNetwork` 由 host 装配（`opts.network`，默认 true；探测目标读 `saas.baseUrl`）。测试 `tests/network.test.ts` 4/4
+- [x] **断网闸门**：`DasepHttpClient` 构造加 `networkGuard`；登录 / 刷新建全局 client 时挂 `ctx.dasepNetwork.isOnline`——离线时所有云端 API 请求**短路不发起**，返回"网络离线"。模型调用由 DSH 自身处理（不干预，用户确认）
+- [x] **断网 / 联网上抛 UI**：host 订阅 NetworkMonitor change → `ctx.dasepUi.push`（kind=`network.offline` / `network.online`，channel=`system`）+ emit `dasep/network/online|offline` 事件
+- [ ] **联网恢复编排（部分）**：`dasep/network/online` 事件已 emit（各模块订阅自己恢复）；**云端 ws 重连已在**（无限退避）。余下恢复动作登记待办：
+  - [ ] **模型配置 / 授权快照定时刷新**：加定时器定时拉取云端配置（LLM/embedding/rerank、skill/连接器授权）或由别的逻辑覆盖（联网恢复不主动拉，用户确认）
+  - [ ] **遥测积压上报 / 待办 / 通知补拉**：不做（断网工作不了；待办/通知由云端解决），仅记录
+
+## ERR. 运行时错误收口（分级上抛 UI + 全量上云上报，见 docs/dasep/error-report.zh.md）
+- [x] **收口点**：`ILogger.error()` 触发 `onError` 钩子（`dasep-common/log/logger.ts`）；host 装配 `ErrorReporter`（core）作为 hostLogger + 各插件 logger 的 onError 代理，`ctx.dasepErrorReporter` 收口
+- [x] **脱敏**：`log/sanitize.ts`（token / JWT / 64hex / mac 签名 / 路径 / 邮箱 / 手机号）——明文密钥绝不上 UI / 不出本机
+- [x] **分级上抛 UI**：默认 error 上抛（`system.error`，channel system）+ 限频去重（同错 10s 一次）；`fields.ui=false` 显式抑制后台可恢复错误
+- [x] **批量缓冲 + 上传**：落盘 `~/.dasep/log/error.json`（`dasep-storage/error/FileErrorStore`，上限 500 丢最旧）；满 `maxBatch`(10) 条或距上次 ≥ `intervalMs`(5min) 批量 `POST /logs/errors`（`ErrorReportDto[]`，**免 MAC**）；上传成功清空缓冲；断网保留 + 联网补发
+- [x] **配置**：`errorReport.{enabled,maxBatch,intervalMs,clientVersion}`（config/app.json）
+- [x] **SDK**：`dasep-remote-client/src/sdk/log-sdk.ts`（`installLogSdk` 装配 `ctx.dasepLogSdk`，与遥测完全独立）
+- [x] 测试 `tests/error-report.test.ts` 7/7；全量 **924/924** + 36 插件 build 全绿

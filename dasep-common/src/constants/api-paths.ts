@@ -43,6 +43,10 @@ export const PATH_ENTITLEMENT = endpointPath('entitlement')
  *  **免 MAC 签名**（低安全级别，见 http/request-mac.ts 的 EXEMPT_API_PARTS）。 */
 export const PATH_TELEMETRY_CONVERSATION = endpointPath('telemetry', 'conversation')
 
+/** 运行时错误上报（客户端全量 Error 上云，供远程诊断；POST 单条）。
+ *  **免 MAC 签名**——诊断数据，安全级别低（见 http/request-mac.ts 的 EXEMPT_API_PARTS）。 */
+export const PATH_LOG_ERRORS = endpointPath('logs', 'errors')
+
 /** 当前用户授权资产清单（skill / connector / prompt / agent-pack）。
  *  **须 MAC 加密**（路径不含 /vector/、/telemetry/ 免签段，DasepHttpClient 自动签名）。 */
 export const PATH_AUTHORIZED_ASSETS = endpointPath('authorization', 'assets')

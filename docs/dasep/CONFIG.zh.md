@@ -110,6 +110,20 @@ dasep-desktop（Tauri 壳）在拉起 DSH 前注入 `DSH_HOME=<homedir>/.dasep/d
   只有显式传 `truncate: true` 才裁剪；
 - 字符按 **Unicode 码点**计（emoji 不算两个），截断不会切出半个代理对。
 
+### 1.4 公共模块可配置项（app.json 节点清单）
+
+| 节点 | 默认 | 说明 |
+|---|---|---|
+| `preference.enabled` | `true` | 个人偏好启动级总开关；`false` 不装配偏好存储、不注入 |
+| `preference.injectPrompt` | `true` | 是否注入系统提示词 |
+| `preference.promptOrder` | `100` | 提示词段注入顺序 |
+| `preference.maxChars` | `1375` | 渲染后文本字符上限 |
+| `ui.localWsPort` | `3188` | 本地 UI ws server **首选**端口（UI 上抛通道，见 `ui.zh.md`）；被占用自动顺延探测 |
+| `errorReport.enabled` | `true` | 运行时错误**云端上报**总开关；`false` 只做本地上抛 UI + 落盘，不上报（见 `error-report.zh.md`） |
+| `errorReport.maxBatch` | `10` | 错误缓冲**满 N 条触发一次批量上传**（上传成功后清空缓冲） |
+| `errorReport.intervalMs` | `300000` | 距上次上传 ≥ N ms 触发一次批量上传（5 分钟） |
+| `errorReport.clientVersion` | 无 | 上报附带的客户端版本标识 |
+
 ---
 
 ## 2. 文件格式：为什么是 JSON，不是 YAML

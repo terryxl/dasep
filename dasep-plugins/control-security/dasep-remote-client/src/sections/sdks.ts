@@ -13,6 +13,7 @@ import {
 import { ModelKeysSdk } from '../sdk/model-keys-sdk.ts'
 import { readSaasConfig } from '../sdk/saas-config.ts'
 import { TelemetrySdk } from '../sdk/telemetry-sdk.ts'
+import { LogUploadSdk } from '../sdk/log-sdk.ts'
 import { AuthorizationSdk } from '../sdk/authorization-sdk.ts'
 import { PermissionSdk } from '../sdk/permission-sdk.ts'
 import { installWsClient, uninstallWsClient } from '../websocket/install-ws-client.ts'
@@ -101,6 +102,34 @@ export function installAuthorizationSdk(
 }
 
 /**
+ * 装配并注入 `ctx.dasepLogSdk`（云端运行时错误上报 SDK，基于 `ctx.dasepHttp`）。
+ *
+ * 与 {@link installModelSdk} 同条件：有云端配置（`saas.baseUrl` 非空）且已有 HTTP
+ * 客户端时装配；否则跳过（本地单机）。`dasep-core` ErrorReporter 在 logger 层收口
+ * 所有 error，经它上报云端（脱敏 + 断网缓冲）。
+ */
+export function installLogSdk(
+  ctx: DasepContext,
+  opts: { client?: DasepHttpClient; baseUrl?: string } = {},
+): LogUploadSdk | undefined {
+  if (ctx.dasepLogSdk) return undefined
+  const baseUrl = opts.baseUrl ?? readSaasConfig().baseUrl
+  if (!baseUrl) {
+    ctx.dasepLogger?.info('未配置 saas.baseUrl，跳过云端错误上报 SDK 装配（本地单机）')
+    return undefined
+  }
+  const client = opts.client ?? DasepHttpClient.getGlobal()
+  if (!client) {
+    ctx.dasepLogger?.warn('无可用 HTTP 客户端（未登录 / 未创建），跳过错误上报 SDK 装配')
+    return undefined
+  }
+  const sdk = new LogUploadSdk({ client })
+  ctx.dasepLogSdk = sdk
+  ctx.dasepLogger?.info('云端错误上报 SDK 已装配')
+  return sdk
+}
+
+/**
  * 装配并注入 `ctx.dasepPermissionSdk`（云端权限清单 SDK，基于 `ctx.dasepHttp`）。
  *
  * 与 {@link installModelSdk} 同条件：有云端配置（`saas.baseUrl` 非空）且已有 HTTP
@@ -133,15 +162,17 @@ export function installPermissionSdk(
 export function installSdks(ctx: DasepContext): void {
   installModelSdk(ctx)
   installTelemetrySdk(ctx)
+  installLogSdk(ctx)
   installAuthorizationSdk(ctx)
   installPermissionSdk(ctx)
   installWsClient(ctx)
 }
 
-/** 卸载时清理：摘除四个云端 SDK 引用 + 关闭 WebSocket 客户端，不留残留副作用（C-6 / R1）。 */
+/** 卸载时清理：摘除五个云端 SDK 引用 + 关闭 WebSocket 客户端，不留残留副作用（C-6 / R1）。 */
 export function uninstallSdks(ctx: DasepContext): void {
   ctx.dasepModelSdk = undefined
   ctx.dasepTelemetrySdk = undefined
+  ctx.dasepLogSdk = undefined
   ctx.dasepAuthorizationSdk = undefined
   ctx.dasepPermissionSdk = undefined
   uninstallWsClient(ctx)

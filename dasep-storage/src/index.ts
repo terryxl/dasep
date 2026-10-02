@@ -26,3 +26,6 @@ export * from './ingest/index.ts'
 
 // ---------- 知识索引：BM25 全文倒排 + source→chunkIds 溯源映射 ----------
 export * from './knowledge-index/index.ts'
+
+// ---------- 错误缓冲：error.json 落盘（错误上报前持久化，~/.dasep/log/error.json）----------
+export * from './error/index.ts'

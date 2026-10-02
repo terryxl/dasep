@@ -14,23 +14,42 @@
  *   logger.child('dasep-audit').info('已授权', { resourceId })
  */
 
-import type { ILogConfig, ILogger, ILogSink, LogLevel } from './log.types.ts'
+import type { ILogConfig, ILogger, ILogSink, LogLevel, LogSource } from './log.types.ts'
 import { formatLine, isBypass, shouldWrite } from './log-level.ts'
+
+/** error 级日志触发时的钩子事件（供 ErrorReporter 收口上抛 UI / 上报云端，见 core/ErrorReporter）。 */
+export interface ILoggerErrorEvent {
+    /** 来源 scope（插件 id / dasep-host / sys / dsh）。 */
+    scope: string
+    /** 日志来源。 */
+    source: LogSource
+    /** 错误信息（**未脱敏**，消费方脱敏）。 */
+    message: string
+    /** 可选结构化字段（**未脱敏**，消费方脱敏）。 */
+    fields?: Record<string, unknown>
+}
 
 export interface ILoggerOptions {
     /** 时间来源，默认 Date.now */
     clock?: () => number
+    /**
+     * error 级日志钩子：`error()` 写盘后触发（不阻塞、不 try 吞）。
+     * host 装配的 `ErrorReporter` 在这里收口——上抛 UI（限频去重）+ 上报云端（脱敏 + 缓冲）。
+     */
+    onError?: (event: ILoggerErrorEvent) => void
 }
 
 export class FileLogger implements ILogger {
     readonly scope: string
     private readonly sink: ILogSink
     private readonly clock: () => number
+    private readonly onError?: (event: ILoggerErrorEvent) => void
 
     constructor(sink: ILogSink, scope: string, opts: ILoggerOptions = {}) {
         this.sink = sink
         this.scope = scope ?? "dasep"
         this.clock = opts.clock ?? Date.now
+        this.onError = opts.onError
     }
 
     trace(message: string, fields?: Record<string, unknown>): void {
@@ -47,12 +66,14 @@ export class FileLogger implements ILogger {
     }
     error(message: string, fields?: Record<string, unknown>): void {
         this.write('error', message, fields)
+        // error 收口钩子：不阻塞、不 try 吞——钩子自身异常由其内部自愈，不应影响日志写入
+        this.onError?.({ scope: this.scope, source: 'app', message, fields })
     }
 
     /** 派生子 logger。空 scope 返回自身，避免产生 `dasep.` 这种空段 */
     child(scope: string): ILogger {
         if (!scope) return this
-        return new FileLogger(this.sink, `${this.scope}.${scope}`, { clock: this.clock })
+        return new FileLogger(this.sink, `${this.scope}.${scope}`, { clock: this.clock, onError: this.onError })
     }
 
     private write(level: LogLevel, message: string, fields?: Record<string, unknown>): void {

@@ -36,3 +36,5 @@ export * from './command/index.ts'
 
 // ---------- WebSocket 生命周期契约（DTO + 状态机 + 接口；实现层在 dasep-core）----------
 export * from './websocket/index.ts'
+export * from './ui/index.ts'
+export * from './network/index.ts'

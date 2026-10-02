@@ -62,6 +62,12 @@ export interface DasepClientOption {
      * 接了云端就应该有，否则请求会被云端拒。
      */
     requestMacKey?: string
+    /**
+     * 网络闸门：`request` 发起前调用，返回 `false`（离线）则**短路不发起**，
+     * 直接返回 `{ ok:false, status:0, error:'网络离线…' }`。由宿主装配的
+     * `ctx.dasepNetwork.isOnline` 注入；未传则不拦截（单机 / 无网络检测）。
+     */
+    networkGuard?: () => boolean
 }
 
 export interface DasepRequestOptions {
@@ -89,6 +95,8 @@ export class DasepHttpClient {
     private readonly fixedIdentity?: RequestIdentity
     /** 请求摘要密钥（hex）。未配置时本地单机模式不发摘要头。 */
     private readonly macKey?: string
+    /** 网络闸门（离线短路，见构造选项）。 */
+    private readonly networkGuard?: () => boolean
 
     constructor(opt: DasepClientOption) {
         if (opt.identity) {
@@ -109,6 +117,7 @@ export class DasepHttpClient {
         this.serviceToken = opt.serviceToken
         this.requestTimeout = opt.requestTimeout
         this.macKey = opt.requestMacKey
+        this.networkGuard = opt.networkGuard
     }
 
     /**
@@ -211,6 +220,10 @@ export class DasepHttpClient {
         // 放在 try 里会被下面的 catch-all 吞成 `ok:false`，
         // 于是一次越权尝试看起来像「网络超时」——安全检查被降级成了可忽略的失败。
         const method = opt.method ?? 'GET'
+        // 网络闸门：离线短路不发起（立即失败上抛，不挂起）。放在任何解析/构造前。
+        if (this.networkGuard && !this.networkGuard()) {
+            return { ok: false, status: 0, error: '网络离线（dasep 网络闸门拦截，不发起请求）' }
+        }
         // 身份每次解析一次并透传下去：中途登出也不会让一半字段用旧身份
         const id = this.identity()
         const scope = { merchantId: id.merchantId, departmentId: id.departmentId }

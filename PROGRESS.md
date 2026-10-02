@@ -14,6 +14,10 @@
 | 功能 | 状态 |
 |---|---|
 | WebSocket 生命周期实现：端点获取（`WsClientOptions.endpoint` 可注入加密取值函数）→ 建连（`wss`+token）→ 心跳（ping/pong 超时判死）→ 断线指数退避重连 → 状态机派发（`src/ws/WebSocketLifecycle.ts`，基于 ws，`createWsLifecycle` 工厂） | 已完成 |
+| 本地 UI ws server（UI 上抛真实传输）：`UIWsServer`（`src/ws/UIWsServer.ts`）——localhost 监听 / 前端 client 接入管理 / `broadcast(dto)` 推送；与云端 WsClient 完全独立（server 端 / 环回 / host 级生命周期随进程启停） | 已完成 |
+| UI 上抛桥（发侧）：`UiMessageBus`（`src/ui/UiMessageBus.ts`）——`push` 发进程内 `dasep/ui/message` + `transport` 广播给前端；宿主装配 `ctx.dasepUi` | 已完成 |
+| 网络统一检测：`NetworkMonitor`（`src/network/NetworkMonitor.ts`）——OS 网卡 + 云端探测聚合判定 `online/offline`（`probing` 防重入，云端连续失败达阈值才离线）；宿主装配 `ctx.dasepNetwork`；断网闸门经 `DasepHttpClient.networkGuard` 短路云端请求；状态变化上抛 UI（network.offline/online）+ emit `dasep/network/online\|offline` 事件 | 已完成 |
+| 运行时错误收口：`ErrorReporter`（`src/error/ErrorReporter.ts`）——logger `onError` 收口 → 分级上抛 UI（限频去重 + 脱敏）+ 落盘缓冲 `~/.dasep/log/error.json`（`FileErrorStore`）→ 满 N 条 / 到期批量上传云端（`DasepLogUploadSdk.uploadErrors`），成功后清空，断网保留 + 联网补发 | 已完成 |
 | 进程生命周期管理（后续扩展） | 待实现 |
 
 ## foundation · 底座与本机治理（L0）
@@ -257,7 +261,8 @@
 | 上下文插入·偏好注入：把 ~/.dasep/storage/PREFERENCE.md 偏好加进每次大模型调用系统提示词（systemPrompt.section） | 已完成 |
 | 上下文插入·注入点：DSH ctx.systemPrompt.section() 注册段，每次 step 前组装并入，空段自动消失 | 已完成 |
 | 配置（app.json preference 节点）：enabled 启动级总开关 / injectPrompt / promptOrder / maxChars | 已完成 |
-| 命令拦截/分发：消费 ctx.dasepCommands 识别 / @ # → 分发执行 → 按 mode 决定是否触发模型（action 纯配置不触发；intercept 插入并执行大模型） | 待实现 |
+| 命令拦截/分发：消费 ctx.dasepCommands 识别 / @ # → 分发执行 → 按 mode 决定是否触发模型（action 纯配置不触发；intercept 插入并执行大模型） | 已完成 |
+| 命令拦截结果 UI 上抛（发侧）：action 命令短路上抛 `ctx.dasepUi.push`（kind=`command.<name>`、channel=chat） | 已完成 |
 
 ### dasep-guardrail
 | 功能 | 状态 |
@@ -312,7 +317,7 @@
 | 幂等：不重复推送 / 计票 | 待实现 |
 | 审核人鉴权：持授权才可审、越权拒绝审计 | 待实现 |
 | 留痕：全过程进 audit | 待实现 |
-| **下行接收（占位）**：订阅 `approval.pending`（待审数据）/ `approval.result`（审批结果通知）ws 下行，收到记日志（`src/sections/ws-inbound.ts`） | 已完成 |
+| **下行接收 + UI 上抛（发侧）**：订阅 `approval.pending`（待审数据→inbox）/ `approval.result`（审批结果→notification）ws 下行，收到 `ctx.dasepUi.push` 上抛 + 记日志（`src/sections/ws-inbound.ts`） | 已完成 |
 
 ### dasep-notify
 | 功能 | 状态 |
@@ -322,7 +327,7 @@
 | 模板渲染：事件 → 文案 + 变量 + 深链 | 待实现 |
 | 触达策略：按事件 / 级别路由、免打扰、值班升级 | 待实现 |
 | 可靠性：幂等键 / 重试 / 失败降级 | 待实现 |
-| **下行接收（占位）**：订阅 `notify.platform`（平台通知）+ `dasep/notify/message`（未知 type 兜底）ws 下行，收到记日志（`src/sections/ws-inbound.ts`） | 已完成 |
+| **下行接收 + UI 上抛（发侧）**：订阅 `notify.platform`（平台通知→notification）+ `dasep/notify/message`（未知 type 兜底→system）ws 下行，收到 `ctx.dasepUi.push` 上抛 + 记日志（`src/sections/ws-inbound.ts`） | 已完成 |
 
 ### dasep-workflow
 | 功能 | 状态 |

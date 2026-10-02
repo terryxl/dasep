@@ -49,6 +49,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 export const EXEMPT_API_PARTS: readonly string[] = [
     '/vector/',
     '/telemetry/',
+    '/logs/',
     '/auth/login',
     '/auth/refresh',
 ]

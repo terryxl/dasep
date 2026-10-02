@@ -2,6 +2,8 @@ import type { DasepHttpClient } from '../http/dasep-client.ts';
 import type { ILogger } from '../log/log.types.ts';
 import type { DasepModelConfigSdk, DasepModelRegistry } from './model.types.ts';
 import type { DasepTelemetrySdk } from './telemetry.types.ts';
+import type { DasepLogUploadSdk } from './log-upload.types.ts';
+import type { DasepErrorReporter } from './error-reporter.types.ts';
 import type { DasepAuthorizationSdk, DasepRbacService, IAuthorizationSnapshotStore } from './authorization.types.ts';
 import type { DasepPermissionSdk } from './permission.types.ts';
 import type { DasepKnowledgeIngest, IDocIngestStateStore, DasepKnowledgeIndexStore } from '../doc/pipeline.types.ts';
@@ -14,6 +16,8 @@ import type { DshCredentialService, DshSettingsService, DshSystemPromptService }
 import type { IPreferenceStore } from './preference.types.ts';
 import type { DasepCommandService } from '../command/command.types.ts';
 import type { WebSocketLifecycle } from '../websocket/lifecycle.ts';
+import type { UiMessageBridge } from '../ui/message.ts';
+import type { DasepNetworkMonitor } from '../network/network.types.ts';
 
 /**
  * dasep 插件看到的 cordis `Context` —— **结构化最小声明**。
@@ -227,6 +231,22 @@ export interface DasepContext {
     dasepTelemetrySdk?: DasepTelemetrySdk
 
     /**
+     * 云端运行时错误上报 SDK（客户端全量 Error 上云，供远程诊断）。
+     *
+     * 由 `dasep-remote-client` 连通管控面后注入（基于 `ctx.dasepHttp`）；**免 MAC 签名**
+     * （诊断数据安全级别低，见 request-mac.ts EXEMPT_API_PARTS），仍带 scope + Bearer。
+     * 本地单机 / 未装配为 undefined——`dasep-core` ErrorReporter 判空只做本地上抛，不上报。
+     */
+    dasepLogSdk?: DasepLogUploadSdk
+
+    /**
+     * 运行时错误收口（host 装配 `dasep-core/error/ErrorReporter`，经 `ILogger.onError`
+     * 代理收口）：分级上抛 UI（限频去重 + 脱敏）+ 全量上云上报（脱敏 + 断网缓冲）。
+     * 未装配为 undefined——logger 的 onError 代理判空跳过。
+     */
+    dasepErrorReporter?: DasepErrorReporter
+
+    /**
      * 统一门面（plugin.zh.md 服务表：`dasepFacade | dasep-manager | L0 | 全局`）。
      * 由 `dasep-manager` 在 onStart 装配并挂到 ctx；未挂 manager（单机精简 / 单测）时为
      * undefined，业务插件判空降级（R4）。
@@ -280,11 +300,26 @@ export interface DasepContext {
      * 连通管控面后装配注入）。
      *
      * 消费方只经 {@link WebSocketLifecycle} 接口使用（connect / send / close / on）；
-     * **下行消息已由 remote-client 解析为 {@link WsInboundEnvelope} 并广播到
-     * `WS_MESSAGE_EVENT`（`dasep/ws/message`），消费插件用 `ctx.on` 订阅，不直接
-     * 读 ws 原始消息**。本地单机模式（无 remote-client）下为 undefined，消费方判空降级。
+     * **下行消息已由 remote-client 解析为 {@link WsInboundEnvelope} 并广播（事件名 =
+     * envelope.type；已知业务 type 按 type 广播，未知走 `dasep/notify/message` 兜底），
+     * 消费插件用 `ctx.on` 订阅，不直接读 ws 原始消息**。本地单机模式（无 remote-client）
+     * 下为 undefined，消费方判空降级。
      */
     dasepWs?: WebSocketLifecycle
+
+    /**
+     * UI 上抛桥（宿主装配）：插件调 `ctx.dasepUi.push(dto)` 把消息发到桌面 UI 通道
+     * （自研 React，dasep-desktop），UI 按 `kind` 渲染、按 `channel` 定位。
+     * 见 `dasep-common/src/ui/message.ts`。未装配（单机无 UI 桥）为 undefined，判空跳过。
+     */
+    dasepUi?: UiMessageBridge
+
+    /**
+     * 网络统一检测（宿主装配）：`online / offline` 单一权威状态；断网时网络请求经
+     * `isOnline()` 闸门短路；状态变化发 `dasep/network/online|offline` 事件 + 上抛 UI。
+     * 见 `dasep-common/src/network/network.types.ts`。未装配为 undefined，消费方判空降级。
+     */
+    dasepNetwork?: DasepNetworkMonitor
 
     /**
      * 摄取增量状态落盘 store（指纹 + lastScan，宿主注入）。

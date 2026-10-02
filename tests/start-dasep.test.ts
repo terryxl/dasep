@@ -20,7 +20,7 @@ test('startDasep：一次收口日志 / 服务装配 / 插件加载', async () =
     const recorded: string[] = []
     const ctx = makeMockCtx({ plugin: async (mod: { name: string }) => void recorded.push(mod.name) })
     try {
-        const { logging, bootstrap, plugins, errorHandler } = await startDasep(ctx, {
+        const { logging, bootstrap, plugins, errorHandler } = await startDasep(ctx, { uiWs: false, 
             root: process.cwd(),
             configDir: dir,
             logRoot: join(dir, 'logs'),
@@ -54,7 +54,7 @@ test('startDasep：不装配 secrets（secrets:false）→ ctx.dasepSecrets 保�
     const dir = mkdtempSync(join(tmpdir(), 'dasep-start-'))
     const ctx = makeMockCtx()
     try {
-        const { bootstrap } = await startDasep(ctx, { root: process.cwd(), configDir: dir, secrets: false })
+        const { bootstrap } = await startDasep(ctx, { uiWs: false,  root: process.cwd(), configDir: dir, secrets: false })
         assert.equal(bootstrap.dasepSecrets, undefined)
         assert.equal((ctx as any).dasepSecrets, undefined)
     } finally {

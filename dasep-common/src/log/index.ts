@@ -2,3 +2,4 @@
 export * from './log.types.ts'
 export * from './log-level.ts'
 export * from './logger.ts'
+export * from './sanitize.ts'

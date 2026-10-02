@@ -1,4 +1,4 @@
-import type { IConfigService, ILogger, ILogSink } from 'dasep-common'
+import type { IConfigService, ILogger, ILogSink, ILoggerErrorEvent } from 'dasep-common'
 import { bootstrapLogger, type LogFactoryOptions } from '../dasep-storage/src/log/factory.ts'
 import { createConfigService } from '../dasep-storage/src/config/factory.ts'
 
@@ -22,12 +22,17 @@ export interface HostLogging {
     hostLogger: ILogger
 }
 
+export interface HostLoggingOptions extends LogFactoryOptions {
+    /** error 级钩子（ErrorReporter 代理，透传根 logger；见 log/logger.ts onError）。 */
+    onError?: (event: ILoggerErrorEvent) => void
+}
+
 /**
  * 一步组装宿主日志。configDir 缺省时 createConfigService 走默认目录读 app.json。
  * 日志配置读不到 / 非法时回落 DEFAULT_LOG_CONFIG，不抛错（见 factory.loadLogConfig）。
- * opts 透传 createFileLogStore（如 `logRoot` 指定落点，测试 / 多 Profile 用）。
+ * opts 透传 createFileLogStore（如 `logRoot` 指定落点，测试 / 多 Profile 用）+ onError。
  */
-export async function setupHostLogging(configDir?: string, opts?: LogFactoryOptions): Promise<HostLogging> {
+export async function setupHostLogging(configDir?: string, opts?: HostLoggingOptions): Promise<HostLogging> {
     const cs = createConfigService(configDir ? { configDir } : {})
     const { store, logger } = await bootstrapLogger(cs, 'dasep-host', opts)
     return { store, hostLogger: logger }

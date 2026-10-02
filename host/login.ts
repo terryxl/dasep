@@ -100,6 +100,8 @@ export async function loginAndInit(
             requestTimeout: opts.timeoutMs ?? saas.requestTimeoutMs,
             identity: { merchantId: s.merchantId, departmentId: s.departmentId, userId: s.userId },
             requestMacKey: s.requestMacKey,
+            // 网络闸门：离线短路所有经此全局 client 的请求（不发起）。ctx.dasepNetwork 未装配 → 放行。
+            networkGuard: () => ctx.dasepNetwork?.isOnline() ?? true,
         })
     DasepHttpClient.setGlobal(client)
     ctx.dasepHttp = client

@@ -15,6 +15,7 @@
  */
 
 import type { DasepContext } from 'dasep-common'
+import { UI_CHANNELS } from 'dasep-common'
 
 /** 输入解析结果：命中的命令前缀 + 命令名 + 参数。未命中返回 null。 */
 export interface ParsedCommand {
@@ -35,7 +36,7 @@ export interface CommandDispatchResult {
     /** 命令参数（matched 时） */
     args?: string
     /** 命令执行结果（matched 且有命令执行服务时） */
-    result?: { ok: boolean; message: string }
+    result?: { ok: boolean; message: string; data?: unknown }
     /**
      * 是否把本次输入交给大模型：
      * `true` = 正常走模型（非命令 / 命令未注册 / `intercept` 命令需插入并执行模型）；
@@ -86,7 +87,7 @@ export async function dispatchCommand(
         matched: true,
         name: parsed.name,
         args: parsed.args,
-        result: { ok: res.ok, message: res.message },
+        result: { ok: res.ok, message: res.message, data: res.data },
         triggerModel,
     }
 }
@@ -117,8 +118,17 @@ export function installCommandGate(ctx: DasepContext): () => void {
         const r = await dispatchCommand(ctx, undefined, text)
         if (r.matched && !r.triggerModel) {
             // 命中 dasep 显式注册的 action 命令 → 短路，不触发模型。文本经 CommandResult 返回，
-            // 展示由 UI 统一通道负责。默认 intercept：未注册 / DSH 内置命令走下方 next() 放行，
-            // 确保 DSH 内置命令（如 /help）逻辑照常触发大模型调用。
+            // **UI 上抛（发侧）**：经 `ctx.dasepUi.push` 发到 UI 通道（kind=`command.<name>`，
+            // channel=chat，UI 渲染成系统/命令消息气泡，与模型回复同窗口但来源不同）。展示由
+            // UI 统一通道负责，非 agent/pre-step 伪造 assistant 消息。默认 intercept：未注册 /
+            // DSH 内置命令走下方 next() 放行，确保 DSH 内置命令（如 /help）照常触发大模型调用。
+            ctx.dasepUi?.push({
+                kind: `command.${r.name ?? ''}`,
+                channel: UI_CHANNELS.chat,
+                level: r.result?.ok ? 'success' : 'error',
+                message: r.result?.message,
+                data: r.result?.data,
+            })
             ctx.dasepLogger?.info(`命令 /${r.name ?? ''} 已执行（短路，不触发模型）：${r.result?.message ?? ''}`)
             return { kind: 'reject' }
         }

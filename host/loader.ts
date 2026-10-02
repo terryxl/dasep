@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { DasepContext, ILogSink } from 'dasep-common'
+import type { DasepContext, ILogSink, ILoggerErrorEvent } from 'dasep-common'
 import { createPluginLogger } from '../dasep-storage/src/log/factory.ts'
 
 /**
@@ -106,6 +106,11 @@ export interface LoadPluginsOptions {
      * （log.zh.md §3）。不提供则插件的 `ctx.dasepLogger` 保持 undefined（静默跳过）。
      */
     logStore?: ILogSink
+    /**
+     * error 级钩子（ErrorReporter 代理，透传 createPluginLogger onError；见 log/logger.ts）。
+     * 提供则注入每个插件的 `ctx.dasepLogger` 时一并挂上；不提供则插件 logger 不触发错误收口。
+     */
+    onError?: (event: ILoggerErrorEvent) => void
 }
 
 /**
@@ -116,8 +121,9 @@ export function injectPluginLogger(
     childCtx: DasepContext,
     logStore: ILogSink | undefined,
     pluginId: string,
+    opts?: { onError?: (event: ILoggerErrorEvent) => void },
 ): void {
-    if (logStore) childCtx.dasepLogger = createPluginLogger(logStore, pluginId)
+    if (logStore) childCtx.dasepLogger = createPluginLogger(logStore, pluginId, opts)
 }
 
 /**
@@ -155,7 +161,7 @@ export async function loadPlugins(
             const plugin = {
                 name: row.id,
                 apply: async (childCtx: DasepContext, cfg: unknown) => {
-                    injectPluginLogger(childCtx, opts.logStore, row.id)
+                    injectPluginLogger(childCtx, opts.logStore, row.id, { onError: opts.onError })
                     return innerApply.call(childCtx, childCtx, cfg)
                 },
             }
