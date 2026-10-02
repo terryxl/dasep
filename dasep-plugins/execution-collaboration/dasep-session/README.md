@@ -27,7 +27,7 @@ session_binding（类别 C）
 
 ## 依赖
 
-硬依赖：dasep-rbac、dasep-asset-hub、dasep-rag-bridge、dasep-model-router、dasep-preference、dasep-entitlement
+硬依赖：dasep-rbac、dasep-asset-hub、dasep-rag-bridge、dasep-model-router、dasep-entitlement
 
 > 跨插件通信只经服务与事件，禁止 import 兄弟插件（§3.2 R2）；所有 dasep 服务一律可选，读取时判空并降级（§3.2 R4）。
 

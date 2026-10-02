@@ -24,12 +24,12 @@ import {
     type RequestIdentity,
     type CloudModelEntry,
 } from 'dasep-common'
-import { ModelKeysSdk } from '../dasep-plugins/control-security/dasep-remote-client/src/model-keys-sdk.ts'
+import { ModelKeysSdk } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/model-keys-sdk.ts'
 import {
     fetchRegistryFromSdk,
     installModelCredentials,
     refreshModelConfig,
-} from '../dasep-plugins/ai-capability/dasep-model-router/src/install.ts'
+} from '../dasep-plugins/ai-capability/dasep-model-router/src/sections/install.ts'
 
 const IDENTITY: RequestIdentity = { merchantId: 'm1', departmentId: 'd1', userId: 'u1' }
 

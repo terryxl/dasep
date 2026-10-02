@@ -202,6 +202,18 @@ Python 实现（可选、后接）：同一 `IDocumentParser` 接口，子进程
 
 > 说明：DSH schedule 仍可用于真正的"定时提醒模型做事"类需求（reminder），与本方案的后台扫描调度不冲突。
 
+### 9.1 扫描承载：独立子进程（已定）
+
+定时扫描由**独立子进程（`child_process`）**承载，与主进程完全隔离，扫描再重也不影响用户使用：
+
+- **生命周期**：用户启用定时扫描 → 主进程 `spawn('node', [worker, scope 配置])`；禁用 / 配置变更 / 主进程退出 → 优雅 `SIGTERM` 停、超时 `SIGKILL`，确保杀净防孤儿；
+- **子进程独立完成全链路**：内部自跑 `everyInterval` / cron / `fs.watch`，到点扫描 → 解析 → 切片 → embedding → 直接入库（本地向量库）；扫描状态直接落盘 `~/.dasep/storage`，不依赖主进程内存；
+- **不依赖主进程 ctx 注入**：子进程自读 `config/app.json`、自连本地向量库与 embedding client（直连 `dasep-storage`；插件禁直连原则不适用于独立进程）；日志经 stdout 管道回主进程统一记录；
+- **权限判定在主进程 spawn 前**：tenant scope 先判 `maintain-enterprise-knowledge`，无权限不 spawn（fail-closed），子进程不携带权限逻辑；
+- **崩溃处理**：子进程异常退出（exit 事件）→ 主进程自动重启（指数退避防抖），连续失败停手记 error。
+
+> 待确认：① 一个子进程统一管 personal + tenant 两套调度，还是各起一个（倾向一个）；② 崩溃自动重启退避参数；③ 防孤儿加父进程心跳双保险。
+
 ---
 
 ## 10. 配置（`config/app.json`，doc-pipeline 经 `loadConfig` 读取）

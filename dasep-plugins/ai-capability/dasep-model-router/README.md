@@ -93,9 +93,14 @@ await refreshModelConfig(ctx, { fetchRegistry: () => fetchRegistryFromSdk(ctx.da
 
 ### 实现文件
 
-- `src/credentials.ts` —— `MemoryFirstCredentialProvider`（引用半 + 记录半 + `syncFromRegistry`）。
-- `src/project.ts` —— LLM 路由档案 → DSH settings 投影（`projectLlmRoutes` / `writeLlmProjection`）。
-- `src/install.ts` —— 装配（`installModelCredentials`）+ 主动拉取入口（`refreshModelConfig` / `applyModelConfig`）+ 取数装配（`fetchRegistryFromSdk`）。
+结构遵循插件源码组织规范（[plugin.zh.md §3.1.1](../../../docs/dasep/plugin.zh.md)）：`index.ts` 只做装配入口，契约与桥装配拆分到 `sections/`。
+
+- `src/index.ts` —— `name` + `apply`：onStart 调 `installModelBridge`、onStop 调 disposer（装配入口，不写业务实现）
+- `src/sections/config.ts` —— 契约：`ModelRouterConfig`
+- `src/sections/bridge.ts` —— 内存凭据桥装配：`installModelCredentials` 先装一次 + `dasep/saas-online` 补跑 + 返回 disposer
+- `src/service/credentials.ts` —— `MemoryFirstCredentialProvider`（引用半 + 记录半 + `syncFromRegistry`）。
+- `src/utils/project.ts` —— LLM 路由档案 → DSH settings 投影（`projectLlmRoutes` / `writeLlmProjection`）。
+- `src/sections/install.ts` —— 装配（`installModelCredentials`）+ 主动拉取入口（`refreshModelConfig` / `applyModelConfig`）+ 取数装配（`fetchRegistryFromSdk`）。
 
 ## 数据所有权
 

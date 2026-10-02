@@ -38,7 +38,11 @@
   快照由 `dasep-storage` 的 `AuthorizationSnapshotStore` 提供（宿主注入 `ctx.dasepAuthorizationSnapshot`）。
 - **判定（fail-closed）**：`canUse(kind, name)` 按 assetId/name 匹配；agent-pack `includes`
   视同授权其内部资产；`expiresAt` 过期即不可用；`ready()` 为 false 时 `canUse` 一律 false。
-- **文件**：`src/authorization.ts`（`refreshAuthorizations` / `buildRbacService`）、`src/index.ts`（装配）。
+- **文件**（结构遵循 [plugin.zh.md §3.1.1](../../../docs/dasep/plugin.zh.md)：`index.ts` 只做装配入口，契约与装配拆分到 `sections/`）：
+  - `src/index.ts` —— `name` + `apply`：`onStart` 调 `installRbac`、`onStop` 调 `uninstallRbac`（装配入口，不写业务实现）
+  - `src/sections/config.ts` —— `RbacConfig` 契约
+  - `src/sections/service.ts` —— `ctx.dasepRbac` 的装配（`installRbac`）/ 卸载（`uninstallRbac`）
+  - `src/service/authorization.ts` —— `refreshAuthorizations` / `buildRbacService`（授权拉取编排与判定服务构建）
 
 ## 内核扩展点
 

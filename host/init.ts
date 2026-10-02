@@ -1,5 +1,5 @@
 import type { DasepContext, AuthorizationRefreshResult, ModelConfigRefreshResult, ModelSyncErrorKind } from 'dasep-common'
-import { refreshModelConfig } from '../dasep-plugins/ai-capability/dasep-model-router/src/install.ts'
+import { refreshModelConfig } from '../dasep-plugins/ai-capability/dasep-model-router/src/sections/install.ts'
 import { refreshPermissions, type PermissionRefreshResult } from './permissions.ts'
 
 /**

@@ -28,7 +28,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 // js-yaml 5 是纯 ESM 且无 default 导出，只能用具名导入
 import { load as loadYaml } from 'js-yaml'
 import ts from 'typescript'
@@ -96,9 +96,9 @@ function defaultMatchesType(value: unknown, type: YmlType): boolean {
     }
 }
 
-/** 从 src/index.ts 提取 `export interface <X>Config` 的 { 属性名: 类型文本 }。 */
-function readTsConfigProps(srcPath: string): Map<string, string> {
-    const sf = ts.createSourceFile(srcPath, readFileSync(srcPath, 'utf8'), ts.ScriptTarget.Latest, true)
+/** 从单个文件提取 `interface <X>Config` 的 { 属性名: 类型文本 }（内联声明形态）。 */
+function collectConfigInterfaces(filePath: string): Map<string, string> {
+    const sf = ts.createSourceFile(filePath, readFileSync(filePath, 'utf8'), ts.ScriptTarget.Latest, true)
     const props = new Map<string, string>()
     sf.forEachChild(node => {
         if (!ts.isInterfaceDeclaration(node)) return
@@ -109,6 +109,71 @@ function readTsConfigProps(srcPath: string): Map<string, string> {
         }
     })
     return props
+}
+
+/** 收集 index.ts 里对 `<X>Config` 具名符号的 re-export / import 引用（跟随到契约文件，§3.1.1 拆分形态）。 */
+function collectConfigSymbolRefs(srcPath: string): Array<{ name: string; target: string }> {
+    const sf = ts.createSourceFile(srcPath, readFileSync(srcPath, 'utf8'), ts.ScriptTarget.Latest, true)
+    const refs: Array<{ name: string; target: string }> = []
+    sf.forEachChild(node => {
+        const withSpec = (spec: string | undefined, name: string): void => {
+            if (spec && /Config$/.test(name)) refs.push({ name, target: spec })
+        }
+        if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
+            && node.exportClause && ts.isNamedExports(node.exportClause)) {
+            for (const el of node.exportClause.elements) withSpec(node.moduleSpecifier.text, el.name.text)
+        }
+        if (ts.isImportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
+            && node.importClause && node.importClause.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
+            for (const el of node.importClause.namedBindings.elements) withSpec(node.moduleSpecifier.text, el.name.text)
+        }
+    })
+    return refs
+}
+
+/** 解析相对模块说明符为绝对路径；未带 .ts 后缀自动补。非相对说明符返回 undefined。 */
+function resolveTsModule(srcPath: string, spec: string): string | undefined {
+    if (!spec.startsWith('./') && !spec.startsWith('../')) return undefined
+    const p = join(dirname(srcPath), spec)
+    if (existsSync(p)) return p
+    if (existsSync(`${p}.ts`)) return `${p}.ts`
+    return undefined
+}
+
+/** 契约文件里 `type <name> = Record<string, unknown>`（自由形态配置）判定。 */
+function isFreeFormAlias(filePath: string, name: string): boolean {
+    const sf = ts.createSourceFile(filePath, readFileSync(filePath, 'utf8'), ts.ScriptTarget.Latest, true)
+    let free = false
+    sf.forEachChild(node => {
+        if (!ts.isTypeAliasDeclaration(node) || !ts.isIdentifier(node.name) || node.name.text !== name) return
+        free = (node.type && TS_TYPES.object.test(node.type.getText(sf))) || false
+    })
+    return free
+}
+
+/**
+ * 从 src/index.ts 提取插件配置形态：
+ *  - 内联 `export interface <X>Config`（骨架插件，契约仍内联在 index）；
+ *  - 或跟随 re-export / import 到 `sections/config.ts` 的契约接口（§3.1.1 拆分形态）；
+ *  - 契约是 `Record<string, unknown>` 类型别名（自由形态，如 ProviderConfig）时 freeForm=true——
+ *    TS 侧不枚举键，键级防漂移由 provider 级接口承担，键集比对跳过。
+ */
+function readTsConfigShape(srcPath: string): { props: Map<string, string>; freeForm: boolean } {
+    const props = collectConfigInterfaces(srcPath)
+    if (props.size > 0) return { props, freeForm: false }
+
+    let freeForm = false
+    for (const ref of collectConfigSymbolRefs(srcPath)) {
+        const target = resolveTsModule(srcPath, ref.target)
+        if (!target) continue
+        const targetProps = collectConfigInterfaces(target)
+        if (targetProps.size > 0) {
+            for (const [k, v] of targetProps) props.set(k, v)
+            return { props, freeForm: false }
+        }
+        if (isFreeFormAlias(target, ref.name)) freeForm = true
+    }
+    return { props, freeForm }
 }
 
 /** 从 src/index.ts 提取 `export const name = '...'`。 */
@@ -193,13 +258,15 @@ describe('cordis.yml ↔ TS 配置声明一致性', () => {
             it('config key 集合与 TS interface 完全一致（无遗漏、无多余）', () => {
                 if (!doc) return
                 const ymlKeys = new Set(Object.keys(doc!.config ?? {}))
-                const tsProps = readTsConfigProps(p.srcPath)
+                const { props, freeForm } = readTsConfigShape(p.srcPath)
 
-                assert.ok(tsProps.size > 0,
-                    `${p.rel}/src/index.ts 缺少 export interface <X>Config —— ` +
+                assert.ok(props.size > 0 || freeForm,
+                    `${p.rel}/src/index.ts 缺少 export interface <X>Config（或 ` +
+                    `sections/config.ts 的 <X>Config 契约 / Record<string, unknown> 自由形态）—— ` +
                     `没有它 apply() 的 config 参数无类型，且本测试无法比对`)
+                if (freeForm) return   // 自由形态配置：TS 侧不枚举键，键级防漂移由 provider 级接口承担
 
-                const tsKeys = new Set(tsProps.keys())
+                const tsKeys = new Set(props.keys())
                 const onlyYml = [...ymlKeys].filter(k => !tsKeys.has(k))
                 const onlyTs = [...tsKeys].filter(k => !ymlKeys.has(k))
 
@@ -211,10 +278,10 @@ describe('cordis.yml ↔ TS 配置声明一致性', () => {
 
             it('同名配置项的 yml type 与 TS 类型同族', () => {
                 if (!doc) return
-                const tsProps = readTsConfigProps(p.srcPath)
+                const { props } = readTsConfigShape(p.srcPath)
                 for (const [key, raw] of Object.entries<any>(doc!.config ?? {})) {
                     const type = raw.type as YmlType
-                    const tsText = tsProps.get(key)
+                    const tsText = props.get(key)
                     if (!tsText) continue   // key 集合差异已由上一条断言报出
                     assert.match(tsText, TS_TYPES[type],
                         `${p.rel}: config.${key} 声明 type="${type}"，但 TS 里是 "${tsText}"`)

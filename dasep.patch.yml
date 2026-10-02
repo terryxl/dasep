@@ -42,9 +42,6 @@
     - id: dasep-manager
       name: './dasep-plugins/foundation/dasep-manager'
 
-    - id: dasep-preference
-      name: './dasep-plugins/foundation/dasep-preference'
-
     - id: dasep-janitor
       name: './dasep-plugins/foundation/dasep-janitor'
 
@@ -89,6 +86,9 @@
 
     - id: dasep-guardrail
       name: './dasep-plugins/ai-capability/dasep-guardrail'
+
+    - id: dasep-input-gate
+      name: './dasep-plugins/ai-capability/dasep-input-gate'
 
 # ── 执行与协同 ─────────────────────────────────────────────
 - insert:

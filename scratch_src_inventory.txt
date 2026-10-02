@@ -1,0 +1,113 @@
+﻿=== dasep-doc-pipeline ===
+fingerprint.ts
+index.ts
+pipeline.ts
+scanner.ts
+scheduler.ts
+sections\config.ts
+sections\service.ts
+=== dasep-guardrail ===
+index.ts
+=== dasep-input-gate ===
+index.ts
+sections\commands.ts
+sections\config.ts
+sections\preference.ts
+sections\providers.ts
+=== dasep-knowledge-ingest ===
+index.ts
+knowledge-ingest.ts
+sections\config.ts
+sections\service.ts
+=== dasep-model-router ===
+credentials.ts
+index.ts
+install.ts
+project.ts
+sections\bridge.ts
+sections\config.ts
+=== dasep-rag-bridge ===
+index.ts
+rag.ts
+sections\config.ts
+sections\service.ts
+=== dasep-asset-hub ===
+index.ts
+=== dasep-asset-market ===
+index.ts
+=== dasep-prompt-library ===
+index.ts
+=== dasep-skill-guard ===
+index.ts
+sections\config.ts
+sections\guards.ts
+=== dasep-skill-registry ===
+index.ts
+=== dasep-connector-commerce ===
+index.ts
+=== dasep-connector-core ===
+index.ts
+=== dasep-connector-generic ===
+index.ts
+=== dasep-connector-mail ===
+index.ts
+=== dasep-connector-mcp ===
+index.ts
+=== dasep-connector-oa ===
+index.ts
+=== dasep-connector-suite ===
+index.ts
+=== dasep-connector-wiki ===
+index.ts
+=== dasep-control-plane ===
+index.ts
+=== dasep-entitlement ===
+index.ts
+=== dasep-installation ===
+index.ts
+=== dasep-rbac ===
+authorization.ts
+index.ts
+sections\config.ts
+sections\service.ts
+=== dasep-remote-client ===
+index.ts
+sdk\authorization-sdk.ts
+sdk\login-sdk.ts
+sdk\model-keys-sdk.ts
+sdk\permission-sdk.ts
+sdk\saas-config.ts
+sdk\telemetry-sdk.ts
+sections\config.ts
+sections\sdks.ts
+=== dasep-vault ===
+index.ts
+=== dasep-approval ===
+index.ts
+=== dasep-channel ===
+index.ts
+=== dasep-notify ===
+index.ts
+=== dasep-session ===
+index.ts
+=== dasep-workflow ===
+index.ts
+=== dasep-janitor ===
+index.ts
+=== dasep-manager ===
+facade.ts
+hook-router.ts
+index.ts
+sections\config.ts
+sections\install.ts
+=== dasep-audit ===
+index.ts
+=== dasep-telemetry ===
+collector.ts
+index.ts
+sections\config.ts
+sections\sink.ts
+=== dasep-store-sql ===
+index.ts
+=== dasep-store-vector ===
+index.ts

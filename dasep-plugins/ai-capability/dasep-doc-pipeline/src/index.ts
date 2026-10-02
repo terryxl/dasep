@@ -1,35 +1,26 @@
 /**
- * dasep-doc-pipeline —— 摄取链：目录扫描 → 解析 → 切片 → 交接入库。
+ * dasep-doc-pipeline —— 摄取链：目录扫描 → 解析 → 切片 → 交接入库（装配入口）。
  *
- * 配置主源：`app.json` 的 `docPipeline` 段（`ctx.dasepConfig.read('docPipeline')`），
- * cordis 静态 config 作兜底。两套目录（personal/tenant）各自独立调度与权限口径见
- * `scheduler.ts`。解析/切片经 `dasep-common` 契约（`dasep-doc-engine` 已注册 node 实现）。
+ * 本文件只保留三件事：插件 id（`name`）、配置形态（`DocPipelineConfig`，契约在
+ * `sections/config.ts`）、装配入口（`apply`）。配置读取 / 手动摄取 / 扫描调度装配
+ * 全部在 `sections/service.ts`（`loadConfig` / `ingestFile` / `startPipeline`）。
  */
-
 import {
     onStart,
     onStop,
     type DasepContext,
-    type ParsedDocument,
-    type DocPipelineConfig as DocPipelineAppConfig,
 } from 'dasep-common'
-import { startScanning } from './scheduler.ts'
-import { parseAndChunk } from './pipeline.ts'
+import { startPipeline } from './sections/service.ts'
+import type { DocPipelineConfig } from './sections/config.ts'
+
+/** 重新导出公共入口（CHECKLIST：`ingestFile` 为手动指定兜底入口，`loadConfig` 为配置读取）。 */
+export { loadConfig, ingestFile } from './sections/service.ts'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-doc-pipeline'
 
-/**
- * cordis 静态配置（兜底默认；**主配置源是 app.json 的 `docPipeline` 段**，经
- * `loadConfig` 读取覆盖）。字段为不透明对象——具体结构由 `DocPipelineAppConfig`
- * （`dasep-common` 契约）定义，此处仅作 cordis.yml 声明的 TS 对映。
- */
-export interface DocPipelineConfig {
-    parser?: object
-    chunker?: object
-    personal?: object
-    tenant?: object
-}
+/** 重新导出契约类型（cordis / 外部消费方保持兼容）。 */
+export type { DocPipelineConfig } from './sections/config.ts'
 
 export function apply(ctx: DasepContext, config: DocPipelineConfig = {}) {
     ctx.dasepLogger?.info('已加载')
@@ -37,9 +28,7 @@ export function apply(ctx: DasepContext, config: DocPipelineConfig = {}) {
     let cleanup: (() => void) | undefined
 
     onStart(ctx, async () => {
-        const cfg = (await loadConfig(ctx)) ?? (config as unknown as DocPipelineAppConfig)
-        cleanup = startScanning(ctx, cfg)
-        ctx.dasepLogger?.info('doc-pipeline 扫描调度已启动')
+        cleanup = await startPipeline(ctx, config)
     })
 
     onStop(ctx, () => {
@@ -47,25 +36,4 @@ export function apply(ctx: DasepContext, config: DocPipelineConfig = {}) {
         cleanup?.()
         cleanup = undefined
     })
-}
-
-/** 读取 app.json `docPipeline` 段；未注入配置存储返回 undefined。 */
-export async function loadConfig(ctx: DasepContext): Promise<DocPipelineAppConfig | undefined> {
-    if (!ctx.dasepConfig) return undefined
-    return await ctx.dasepConfig.read<DocPipelineAppConfig>('docPipeline')
-}
-
-/**
- * 手动指定（兜底）：手动摄取单个文件（解析 + 切片 + 入库）。
- * 供桌面/其他插件在用户主动选择文件/目录时调用。
- */
-export async function ingestFile(ctx: DasepContext, filePath: string): Promise<ParsedDocument> {
-    const cfg = (await loadConfig(ctx)) ?? {}
-    const doc = await parseAndChunk(cfg, filePath)
-    if (ctx.dasepKnowledgeIngest) {
-        await ctx.dasepKnowledgeIngest.ingest(doc)
-    } else {
-        ctx.dasepLogger?.warn(`切片已产出，待 knowledge-ingest 向量化：${filePath}`)
-    }
-    return doc
 }

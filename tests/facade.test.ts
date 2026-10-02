@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DasepContext, IDasepFacade } from 'dasep-common'
 import { JsonConfigStore } from '../dasep-storage/src/config/json-config-store.ts'
-import { createFacade } from '../dasep-plugins/foundation/dasep-manager/src/facade.ts'
+import { createFacade } from '../dasep-plugins/foundation/dasep-manager/src/service/facade.ts'
 
 function makeCtx(overrides: Record<string, unknown> = {}): DasepContext {
     return {

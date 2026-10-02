@@ -1,5 +1,6 @@
 import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
+import { installNotifyInbound } from './sections/ws-inbound.ts'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-notify'
@@ -26,6 +27,8 @@ export function apply(ctx: DasepContext, config: NotifyConfig = {}) {
   ctx.dasepLogger?.info('已加载')
 
   onStart(ctx, () => {
+    // 通知域下行消息接收（平台通知 + 未知兜底，占位见 sections/ws-inbound.ts）。
+    installNotifyInbound(ctx)
     // 按 plugin.zh.md §4 第 24 项实现能力；功能清单见本目录 README.md
   })
 

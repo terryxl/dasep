@@ -16,8 +16,8 @@ import { DasepHttpClient, type RequestIdentity } from 'dasep-common'
 import {
     ConversationCollector,
     type SessionTelemetryRecord,
-} from '../dasep-plugins/observability/dasep-telemetry/src/collector.ts'
-import { TelemetrySdk } from '../dasep-plugins/control-security/dasep-remote-client/src/telemetry-sdk.ts'
+} from '../dasep-plugins/observability/dasep-telemetry/src/service/collector.ts'
+import { TelemetrySdk } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/telemetry-sdk.ts'
 
 const IDENTITY: RequestIdentity = { merchantId: 'm1', departmentId: 'd1', userId: 'u1' }
 

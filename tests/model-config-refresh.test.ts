@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createModelRegistry, type DasepContext, type DasepModelProfile } from 'dasep-common'
-import { refreshModelConfig } from '../dasep-plugins/ai-capability/dasep-model-router/src/install.ts'
+import { refreshModelConfig } from '../dasep-plugins/ai-capability/dasep-model-router/src/sections/install.ts'
 
 function makeRegistry(revision: string) {
     return createModelRegistry([makeLlm()], revision, 't1')

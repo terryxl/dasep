@@ -30,3 +30,9 @@ export * from './crypto/index.ts'
 
 // ---------- 文档解析/切片契约（口径见 docs/dasep/rag-ingest.zh.md §4/§6）----------
 export * from './doc/index.ts'
+
+// ---------- 命令体系：契约 + 注册表 + 内置命令（口径见 docs/dasep/command.zh.md §3）----------
+export * from './command/index.ts'
+
+// ---------- WebSocket 生命周期契约（DTO + 状态机 + 接口；实现层在 dasep-core）----------
+export * from './websocket/index.ts'

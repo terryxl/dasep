@@ -307,6 +307,9 @@ dasep 主战场是 Windows 桌面 → 沙箱只能作「尽力隔离」。**conn
 
 ### 2.11 其它值得一提
 
+- **输入触发器（`/` 斜杠命令与 `@` 引用；**不支持 `#`**）** —— `packages/client/ui-input-trigger`：触发器字符硬编码为 `TriggerChar = '/' | '@'`（`ui-input-trigger/src/types.ts:34`），输入框按 **leading（行首）/ inline（行中）** 检测 `<trigger><name>` token 并弹菜单（`say /co`、`note: /go` 均命中）。已注册的 slash 源：`ui-commands/src/client/service.ts:116`（`trigger: '/'`，命令）、`ui-skill/src/client/index.ts:160`（`trigger: '/'`，技能）、`ui-conversation/src/client/apply.ts:511`（提交时的命令/技能解析）；`@` 走 `ui-reference/src/client/index.ts:55`（`trigger: '@'`，引用选择器：文件 / 目录 / 会话，支持 `@"..."` 带引号路径）。**`#` hashtag 无任何触发注册** —— `TriggerChar` 只有 `'/' | '@'`，全仓无 `trigger:'#'`。
+  > **对 dasep**：这是 **DSH 客户端 UI 层**能力（非引擎内核），dasep-desktop（Tauri 壳 + DSH）天然继承 `/` 与 `@`。`/` 经 `inputTriggers` 服务（`InputTriggerServiceContract`）**可扩展注册** dasep 自己的 slash 源（如 `/记住` 触发偏好记忆；每个 trigger 的 `name` 唯一，重复注册抛错）。`@` 引用格式化走 `dsh-file-reference/grammar` 的 `formatFileMention`（`@path` / `@"path"`）。`#` 想做只能自建：DSH 未预留触发位。
+
 - **`vendor/schemastery`** —— schema 校验 + **投影成 UI form**。**不支持 YAML**。dasep 的 `IConfigFieldSchema` 是更小的自研 schema；表单投影能力 dasep 还没有。
 - **`vendor/loader`** —— 组合根。cordis.yml 支持 `!!js`（**不是 `!js`**）在 plugin `config` 与 entry `disabled` 下求值；其余 metadata 必须字面量。YAML 只用于 **Loader 的 entry-list 文件**。
 - **`vendor/logger-console`** —— 只有 console exporter，**无文件输出、无轮转**。**弱于** dasep 的 `FileLogStore`（分段 + `current.txt` 指针 + 崩溃日志）。
@@ -455,6 +458,23 @@ dasep-storage dependencies: dasep-common workspace:* ← 仅此一项（@types/n
 - SaaS：`"dasep/saas-online"` —— `dasep-remote-client` 连通后发射，**用于消除插件加载顺序要求**（`dasep-manager` 可补跑云端逻辑）
 
 > `waterfall` 类事件（`agent/pre-step`、`tools/pre-execute`、`agent/request-error`）的 `next()` **必须调用**才能委托；不调会短路整条链 —— DSH 硬规则，dasep 的 hook-router 同样要守。
+
+### 4.5b 两个瀑布接缝的职责边界（dasep 插件分工）
+
+DSH 原生瀑布（`next()` 语义：不调 `next()` 即短路整条链）是 dasep 的两类拦截点。**按瀑布收口、各由一个插件装配**，避免多插件各自挂瀑布造成顺序竞争：
+
+| 瀑布接缝 | 时机 | 装配插件（唯一） | 职责 | 短路语义（不调 `next()`） |
+|---|---|---|---|---|
+| `agent/pre-step` | 每个模型 step **进入模型之前** | `dasep-input-gate` | 命令拦截 + prompt 注入改写 `messages` | 命中 `action` 命令 → 执行后短路，把配置的返回文本走**统一通道**（用户看到同模型回复）；命中 `intercept` → 改写 `{ ...decision, messages }` 插入命令参数后放行；未命中 → 注入改写后 `next()` |
+| `tools/pre-execute` | 每次**工具调用之前** | `dasep-skill-guard` | skill / 连接器权限 fail-closed | 未授权 / 清单未就绪 → 短路拒绝该次工具调用（模型收到拒绝结果）；有权 → `next()` |
+
+分工边界：
+
+- **`agent/pre-step` 归 input-gate**：只管"输入 → 模型"这一段的命令分发与注入改写，**不做权限判定**（权限不在此评估）。
+- **`tools/pre-execute` 归 skill-guard**：只管"工具调用"的权限 fail-closed，**不做命令解析、不做注入**。
+- 两瀑布互不干扰：命令拦截短路后不再进模型，但工具仍可能被后续调用、仍走权限；权限拒绝不阻止命令 / 注入面的执行。
+
+> 注：skill-guard 接缝**已迁移**到 DSH 原生 `tools/pre-execute` 瀑布（2026-10，见 skill-guard README「落地状态」），监听器签名与 `next()`/`deny` 骨架就位；授权判定逻辑尚未实现（当前临时放行），补齐后即为 fail-closed。
 
 ---
 

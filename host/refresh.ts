@@ -1,7 +1,7 @@
 import type { DasepContext } from 'dasep-common'
 import { DasepHttpClient, setSession, getSession } from 'dasep-common'
-import { LoginSdk } from '../dasep-plugins/control-security/dasep-remote-client/src/login-sdk.ts'
-import { readSaasConfig } from '../dasep-plugins/control-security/dasep-remote-client/src/saas-config.ts'
+import { LoginSdk } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/login-sdk.ts'
+import { readSaasConfig } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/saas-config.ts'
 import { createKeychainRefreshTokenStore } from '../dasep-storage/src/secret/factory.ts'
 
 /**

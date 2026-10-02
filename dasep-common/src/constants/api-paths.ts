@@ -51,6 +51,11 @@ export const PATH_AUTHORIZED_ASSETS = endpointPath('authorization', 'assets')
  *  **须 MAC 加密**（路径不含免签段）。**后续权限一律并入此 API**（结构不变，枚举加码）。 */
 export const PATH_USER_PERMISSIONS = endpointPath('permissions')
 
+/** WebSocket 连接信息（`GetWsEndpointResponseDto`：wsUrl + 连接 token）。
+ *  **须 MAC 加密**（路径不含免签段）——连接信息属敏感配置，与模型获取同级。
+ *  客户端先经此加密 API 换取连接信息，再用 `wsUrl` 建 `wss://` 长连接（握手带 token）。 */
+export const PATH_WS_ENDPOINT = endpointPath('ws', 'endpoint')
+
 // ---------- 向量检索面（云端后端） ----------
 
 /**

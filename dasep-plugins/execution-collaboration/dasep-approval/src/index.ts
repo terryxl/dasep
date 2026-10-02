@@ -1,5 +1,6 @@
 import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
+import { installApprovalInbound } from './sections/ws-inbound.ts'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-approval'
@@ -24,6 +25,8 @@ export function apply(ctx: DasepContext, config: ApprovalConfig = {}) {
   ctx.dasepLogger?.info('已加载')
 
   onStart(ctx, () => {
+    // 审批域下行消息接收（待审数据 / 审批结果，占位见 sections/ws-inbound.ts）。
+    installApprovalInbound(ctx)
     // 按 plugin.zh.md §4 第 23 项实现能力；功能清单见本目录 README.md
   })
 

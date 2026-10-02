@@ -19,7 +19,7 @@
   "network": {
     "proxy": null
   },
-  "userProfile": {
+  "preference": {
     "enabled": true,
     "maxChars": 1375,
     "injectPrompt": true,

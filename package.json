@@ -23,9 +23,11 @@
     },
     "devDependencies": {
         "@types/node": "^22.0.0",
+        "@types/ws": "^8.5.12",
         "dasep-common": "workspace:*",
         "dasep-storage": "workspace:*",
         "js-yaml": "^5.4.2",
-        "typescript": "^5.9.3"
+        "typescript": "^5.9.3",
+        "ws": "^8.18.0"
     }
 }

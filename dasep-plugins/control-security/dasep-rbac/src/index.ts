@@ -1,35 +1,39 @@
+/**
+ * dasep-rbac —— 授权判定（装配入口）。
+ *
+ * 本文件只保留三件事：插件 id（`name`）、配置形态（`RbacConfig`，契约在
+ * `sections/config.ts`）、装配入口（`apply`）。判定服务的装配 / 卸载逻辑全部在
+ * `sections/service.ts`（`installRbac` / `uninstallRbac`）；授权清单拉取编排与判定服务
+ * 构建在 `service/authorization.ts`。
+ */
 import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
-import { buildRbacService } from './authorization.ts'
+import { installRbac, uninstallRbac } from './sections/service.ts'
+import type { RbacConfig } from './sections/config.ts'
+
+/** 重新导出授权清单拉取入口（桌面版登录 / 打开系统时直接调用，公共 API 保持不变）。 */
+export { refreshAuthorizations } from './service/authorization.ts'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-rbac'
 
-/** cordis.yml 中声明的全部配置项 */
-export interface RbacConfig {
-  /** 未命中任何规则时的默认结论（建议 deny）（默认 false） */
-  default_allow?: boolean
-  /** 高危资产新建授权默认拒绝（默认 true） */
-  high_risk_default_deny?: boolean
-  /** 角色作为正交标签时是否取并集（默认 true） */
-  enable_role_union?: boolean
-  /** 临时授权到期前预警提前量（默认 24） */
-  temporary_grant_warn_hours?: number
-}
+/** 重新导出契约类型（cordis / 外部消费方保持兼容）。 */
+export type { RbacConfig } from './sections/config.ts'
 
-export { refreshAuthorizations } from './authorization.ts'
-
+/**
+ * 装配入口：只做 name / config / apply 骨架（§3.1.1），业务逻辑全部在 `sections/`。
+ * - `sections/config.ts`：RbacConfig 契约。
+ * - `sections/service.ts`：授权判定服务（`ctx.dasepRbac`）的装配 / 卸载。
+ * - `service/authorization.ts`：授权清单拉取编排（`refreshAuthorizations`）与判定服务构建（`buildRbacService`）。
+ */
 export function apply(ctx: DasepContext, config: RbacConfig = {}) {
   ctx.dasepLogger?.info('已加载')
 
   onStart(ctx, () => {
-    // 装配授权判定服务到 ctx.dasepRbac（skill-guard 等消费）。
-    // 拉取本身由桌面版在登录 / 打开系统时调 refreshAuthorizations（见 CHECKLIST）。
-    if (!ctx.dasepRbac) ctx.dasepRbac = buildRbacService(ctx)
+    installRbac(ctx)
   })
 
   onStop(ctx, () => {
-    // 卸载时清理，不得残留副作用（C-6 / R1）
-    ctx.dasepRbac = undefined
+    uninstallRbac(ctx)
   })
 }

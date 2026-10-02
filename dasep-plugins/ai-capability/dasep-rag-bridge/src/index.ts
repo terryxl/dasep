@@ -1,32 +1,32 @@
 /**
- * dasep-rag-bridge —— RAG 检索桥。
+ * dasep-rag-bridge —— RAG 检索桥（装配入口）。
  *
- * 装配 `ctx.dasepRag`（上层 skill / agent 的 RAG 调用入口）：语义 ⊕ 关键词 → 融合 →
- * 可选 rerank → 溯源回显。链路见 `rag.ts` 与 docs/dasep/rag-ingest.zh.md §11。
+ * 本文件只保留三件事：插件 id（`name`）、配置形态（`RagBridgeConfig`，契约在
+ * `sections/config.ts`）、装配入口（`apply`）。检索服务装配逻辑全部在
+ * `sections/service.ts`（`installRagBridge`）。
  */
 
 import type { DasepContext } from 'dasep-common'
 import { onStart, onStop } from 'dasep-common'
-import { createRag } from './rag.ts'
+import { installRagBridge } from './sections/service.ts'
+import type { RagBridgeConfig } from './sections/config.ts'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-rag-bridge'
 
-/** RAG 检索桥开关（默认装配）。 */
-export interface RagBridgeConfig {
-    enabled?: boolean
-}
+/** 重新导出契约类型（cordis / 外部消费方保持兼容）。 */
+export type { RagBridgeConfig } from './sections/config.ts'
 
+/**
+ * 装配入口：只做 name / config / apply 骨架（§3.1.1），业务逻辑全部在 `sections/`。
+ * - `sections/config.ts`：RagBridgeConfig 契约。
+ * - `sections/service.ts`：检索服务装配（`ctx.dasepRag`）。
+ */
 export function apply(ctx: DasepContext, config: RagBridgeConfig = {}) {
     ctx.dasepLogger?.info('已加载')
 
     onStart(ctx, () => {
-        if (config.enabled === false) {
-            ctx.dasepLogger?.warn('rag-bridge 已禁用（enabled=false），不装配检索服务')
-            return
-        }
-        ctx.dasepRag ??= createRag(ctx)
-        ctx.dasepLogger?.info('RAG 检索服务已装配')
+        installRagBridge(ctx, config)
     })
 
     onStop(ctx, () => {

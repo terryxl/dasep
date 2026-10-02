@@ -2,6 +2,7 @@ packages:
   # 插件按 §2.2 能力分层放在 dasep-plugins/L<n>-<职责>/ 下，故用二级通配
   - "dasep-plugins/*/*"
   - "dasep-common"
+  - "dasep-core"
   - "dasep-storage"
   - "dasep-doc-engine"
   # DASEP SaaS：api 下为 Node 微服务与共享库；saas 下为若依（Java）侧，不纳入 npm workspace

@@ -22,6 +22,7 @@
 - 幂等：不重复推送、不重复计票
 - 审核人鉴权：审核人须持该资产授权，越权审核直接拒绝并审计
 - 留痕：全过程进 dasep-audit
+- ws 下行接收（占位）：订阅 `approval.pending`（待审数据）/ `approval.result`（审批结果通知），收到记日志（`src/sections/ws-inbound.ts`）
 
 ## 数据所有权
 

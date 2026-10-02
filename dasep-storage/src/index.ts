@@ -9,8 +9,8 @@ export * from './cache/index.ts'
 export * from './config/index.ts'
 export * from './log/index.ts'
 
-// ---------- 用户画像与偏好：~/.dasep/storage/USER.md（用户可手改）----------
-export * from './profile/index.ts'
+// ---------- 个人偏好：~/.dasep/storage/PREFERENCE.md（用户可手改，每行一条）----------
+export * from './preference/index.ts'
 
 // ---------- 机密与凭据：内存存储（DEK / access_token）+ 钥匙串（refresh_token）----------
 export * from './secret/index.ts'

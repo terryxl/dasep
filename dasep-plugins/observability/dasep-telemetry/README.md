@@ -34,7 +34,7 @@ DSH 自带可插拔会话遥测（`session-telemetry`，`SessionTelemetryBackend
 （经 `ctx.provide`，cordis 同名覆盖语义），`emit()` 从 `session/event` 热路径同步收到
 **ledger 记录**（镜像 session-log 事件，`body` 是事件 `data` 深拷贝）。
 
-### 聚合口径（产品定稿，`src/collector.ts`）
+### 聚合口径（产品定稿，`src/service/collector.ts`）
 
 | 要的字段 | 事件来源 |
 |---|---|
@@ -60,7 +60,7 @@ DSH 自带可插拔会话遥测（`session-telemetry`，`SessionTelemetryBackend
 
 ### 实现文件
 
-- `src/collector.ts` —— `ConversationCollector`：事件分派 + 按会话聚合（纯逻辑，可单测）。
+- `src/service/collector.ts` —— `ConversationCollector`：事件分派 + 按会话聚合（纯逻辑，可单测）。
 - `src/index.ts` —— `SessionTelemetrySink` 装配 + 会话结束上报。
 
 ## 数据所有权

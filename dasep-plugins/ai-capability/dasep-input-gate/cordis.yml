@@ -1,0 +1,24 @@
+# dasep-input-gate — 输入闸门：上下文插入 + 命令拦截/分发
+# 职责分层：L3 AI 能力　目录：dasep-plugins/ai-capability/dasep-input-gate/
+# 架构依据：docs/dasep/plugin.zh.md §2.6、§4、§6 依赖图
+id: dasep-input-gate
+name: 输入闸门
+description: 上下文插入（把 PREFERENCE.md 等注入源经 systemPrompt.section() 并入每次大模型调用）+ 命令拦截/分发（消费 ctx.dasepCommands 识别 / @ # 并按 mode 决定是否触发模型）
+
+config:
+  inject_prompt:
+    type: boolean
+    default: true
+    description: 是否把偏好注入每次大模型调用的系统提示词（app.json preference.injectPrompt 同义；插件配置优先）
+  prompt_order:
+    type: number
+    default: 100
+    description: 系统提示词段排序位（越小越靠前；app.json preference.promptOrder 同义）
+  max_chars:
+    type: number
+    default: 1375
+    description: 注入文本的字符上限（app.json preference.maxChars 同义；0/负数回落默认）
+  command_enabled:
+    type: boolean
+    default: true
+    description: 是否启用 / @ # 输入触发拦截（消费 ctx.dasepCommands，经 DSH inputTriggers 或未来自研 UI 适配层分发）

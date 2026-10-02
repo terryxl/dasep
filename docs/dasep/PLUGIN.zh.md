@@ -440,7 +440,7 @@ approvalPolicy:
 | 13 | 写类操作是否必须审（连接器声明 vs 平台强制） | `skill-guard` 平台级强制 > 连接器声明 `auditAction` > `approval` 策略默认 | 平台强制不可被连接器 / Skill 关闭；连接器只能收紧不能放松 |
 | 14 | 本地模式 org 域数据从哪来 | `dasep-connector-oa` 实现 `OrgSourceProvider` 注册给 `control-plane`（本地实现）消费 | 注册式反向，不构成硬依赖（D-2） |
 
-### 2.6 37 个插件功能清单总表 ★
+### 2.6 36 个插件功能清单总表 ★
 
 > 这是本文档的**核心索引**。每一行都必须满足：定位一句话、核心能力可枚举、数据所有权唯一、绝不做的事明确。
 > 详细展开见第 4 章。
@@ -448,42 +448,41 @@ approvalPolicy:
 | # | 插件 | 层 | 一句话定位 | 核心能力 | 拥有数据 | **绝不做** |
 |---|---|---|---|---|---|---|
 | 1 | `dasep-manager` | L0 | 系统门面与事件总线 | 全局覆写配置、插件状态、DSH 钩子路由、模型配置下发 | `app_config` | 权限判定、解凭证、管资产安装 |
-| 2 | `dasep-preference` | L0 | 本地用户偏好与记忆 | "记住"指令捕获、三种作用域、冲突检测、导出清空 | `user_preference` | 上云画像、跨实例同步、存对话原文、记敏感信息 |
-| 3 | `dasep-janitor` | L0 | 本机运维与缓存治理 | 磁盘水位、缓存清理、日志轮转、数据库维护、一键重建缓存 | `janitor_stat` | 删业务数据、删审计、碰配置 |
-| 4 | `dasep-control-plane` | L1 | 管控面 SPI 与本地实现 | 13 域 SPI、本地/远程双实现、策略缓存、版本一致性、权威源声明 | `control_plane_cache` | 业务执行、流量中转、存原始文档 |
-| 5 | `dasep-installation` | L1 | 实例身份与 Profile | instanceId、激活绑定、心跳、版本上报、能力自述、多 Profile、本机角色 | `installation` `profile` | 实例准入审批、读策略、判权限 |
-| 6 | `dasep-remote-client` | L1 | 远端管控面客户端 | 长连接退避、凭证托管、指令接收、上报、令牌轮换、在线广播 | —（凭证入 vault） | 中转任何数据面流量 |
-| 7 | `dasep-local-manager` | L1 | 本地管理后台 | 回环管理 API 与页面、策略配置入口、连接器实例 CRUD、审计查询、缓存重建入口 | —（经 store-sql） | 含 DB 实现、含向量实现、含策略语义 |
-| 8 | `dasep-rbac` | L1 | 授权判定 ★ | 层级主体、allow/deny、可见性裁剪、模型密钥授权、知识库授权、临时授权、离职回收 | `grant` `subject` `resource` | 存凭证、做审批流、管商业额度 |
-| 9 | `dasep-vault` | L1 | 凭证保险箱 ★ | 双模凭证、三类模型 Key 托管、优先级、轮换吊销、泄露兜底 | `vault_secret` | 存业务数据、管资产权限、发网络请求 |
-| 10 | `dasep-entitlement` | L1 | 会员权益与配额 | 订阅快照、功能门、配额执行、三强制点、降级优先于拒绝 | —（经 control-plane） | 计费结算、判组织权限、阻断已开始会话 |
-| 11 | `dasep-asset-hub` | L2 | 资产中心 | 6 类客体统一注册、AssetHandler SPI、知识库三层绑定与自动路由、版本与依赖、可见性裁剪 | `asset` `asset_install` `kb_binding` | 执行资产内部逻辑、做授权判定、做交易 |
-| 12 | `dasep-asset-market` | L2 | 资产市场客户端 | 类目、商业轨+开源轨双轨、行业标签、领用分发、第三方开关、声明权限校验、免责声明透传 | `market_record` | 交易结算、佣金、版权、管理安装生命周期 |
-| 13 | `dasep-skill-registry` | L2 | Skill 注册与审核 | 导入、格式归类、风险分级、静态扫描、白名单、版本快照与回滚、审核流 | `skill` `skill_version` | 执行 Skill 脚本、白名单生效 |
-| 14 | `dasep-skill-guard` | L2 | Skill 权限护栏 | `allow_tools` 编译、越权拦截、写类强制审核、凭证隔离、第三方取交集、子智能体传播 | `tool_allowlist` | 审核 UI、内容注入防御、权限判定 |
-| 15 | `dasep-prompt-library` | L2 | 提示词包 | 成套导入、变量声明与渲染、注册斜杠命令、授权可见性、行业检索 | `prompt_pack` | 向量检索、存模型密钥、做效果优化 |
-| 16 | `dasep-model-router` | L3 | 模型路由与 Key 托管 | 三类模型纳管、**双源 Key 合并**、多基座 provider 注册、模型路由、配额预检、Key 健康检查 | —（Key 入 vault） | 自建 LLM 代理、自建流式封装、中转流量 |
-| 17 | `dasep-doc-pipeline` | L3 | 解析 / OCR / 切片 / Embedding | 多格式解析、版式还原、本地 OCR、语义清洗、语义切片、**同源 BM25 索引**、溯源元数据 | —（不落库） | 知识库生命周期、检索、把文件传出内网 |
-| 18 | `dasep-knowledge-ingest` | L3 | 知识摄取 | 知识源注册、目录扫描、定时增量向量化、管线编排、**写入目标断言**、软删除、配额预警、状态 | `vector_source` `ingest_state` | 检索、解析算法、权限判定 |
-| 19 | `dasep-rag-bridge` | L3 | 检索桥接 | 统一检索接口、三级检索顺序、权限前置过滤、Rerank、溯源返回、**降级链执行**、限流 | `rag_stat` | 向量化、切片、解析、直连向量实现细节 |
-| 20 | `dasep-guardrail` | L3 | 安全护栏 | 提示注入防御、双向脱敏、越权预检、合规词表、**出网白名单**、**零存储断言**、策略热更 | `guardrail_policy` | 人工审批、权限判定、内容生成 |
-| 21 | `dasep-session` | L4 | 会话与 Agent 编排 | 会话生命周期、上下文管理与记忆挂载、三层前置校验、资产注入、配额前置、会话隔离 | `session_binding` | 多渠道入站、检索实现、存记忆内容 |
-| 22 | `dasep-channel` | L4 | 多渠道接入 | Web/企微/钉钉/飞书/邮件/API/Webhook 入站、统一入站事件、出站回推、身份映射、附件落地、卡片回调 | `channel_binding` | 会话管理、审批状态机、渠道协议实现 |
-| 23 | `dasep-approval` | L4 | 审核中心 ★ | 四层策略引擎、内部收件箱、**注册式回答器**、外部 OA 桥接、审核单标准化、超时升级、审核人鉴权、幂等 | `approval_task` | 连接器协议适配、依赖具体连接器 |
-| 24 | `dasep-notify` | L4 | 消息触达 | 多通道触达、事件订阅与模板渲染、路由与免打扰、值班升级、幂等重试 | `notify_template` | 发送未脱敏敏感数据、业务营销、审批决策 |
-| 25 | `dasep-workflow` | L4 | 自动化编排 | DAG 定义、多触发源、多种步骤类型、断点续跑、重试幂等、变量映射、运行态可观测 | `workflow_run` | Agent 主循环、可视化编辑器、业务算法 |
-| 26 | `dasep-connector-core` | L5 | 连接器公共引擎 ★ | 统一 HTTP、鉴权适配、限流熔断、字段映射、报文转换、分页抽象、实例注册、**action → tool 桥接**、审核声明 | `connector_instance` | 厂商业务语义、存业务数据、授权判定 |
-| 27 | `dasep-connector-generic` | L5 | 动态通用连接器 | UI 动态建实例、action 模板、字段映射、样例回放、高危默认关闭、进程隔离开关 | —（入 core） | OAuth 自动刷新、复杂签名、业务逻辑 |
-| 28 | `dasep-connector-suite` | L5 | 业务系统适配模板包 | 8 大领域套件、**配置化 adapter**、同厂商多产品线参数化、预置 adapter、可开源化、只读优先 | `adapter_profile` | 业务逻辑、V3 前单据写入、硬编码厂商 |
-| 29 | `dasep-connector-commerce` | L5 | 销售订单与客服 | 三方电商平台订单/退换/对账、平台回调、客服台联动（会话接入走 `dasep-channel`）、工单联动、导出默认审核 | — | 平台运营规则、物流、存订单数据 |
-| 30 | `dasep-connector-oa` | L5 | OA + IM 通道 | OA 审批发起与查询、组织架构同步、公文摘要、IM 收发与卡片回调、**注册式审核回答器**、webhook 入站 | `oa_mapping` | 审批状态机、授权判定、存公文正文 |
-| 31 | `dasep-connector-mail` | L5 | 邮箱（IMAP/SMTP） | 增量收信、附件提取落地 doc-pipeline、MIME 解析、OAuth2 鉴权、新邮件事件化、回复草稿需确认 | — | 托管邮箱、反垃圾、**自动发信** |
-| 32 | `dasep-connector-wiki` | L5 | 远程知识源 | 语雀/飞书/钉钉/Confluence 适配、目录查询、增量同步、**源站权限 ∩ DASEP 权限** | `wiki_space_map` | RAG、向量化、长期存正文、切片 |
-| 33 | `dasep-connector-mcp` | L5 | MCP 双向桥接 | 入站聚合外部 MCP Server、出站导出 DASEP 能力、三种传输、工具名空间隔离、权限映射 | `mcp_server` | 自研 MCP 协议实现、绕过白名单暴露工具 |
-| 34 | `dasep-telemetry` | L6 | 统一观测 | 统一事件入口、会话级全链路 Trace、**内容零载荷**、统一指标、Token 计量、阈值告警、多 Exporter、查询接口 | `telemetry_event` `metric_agg` | 计费结算、保存业务内容、凭证明文 |
-| 35 | `dasep-audit` | L6 | 审计与操作日志（双通道） | 操作日志通道、审计日志通道、内核事件消费、工具载荷脱敏捕获、保留与归档、查询导出、合规报表、hash chain | `operation_log` `audit_log` | 云端会话原文、冷存后端、做告警通知 |
-| 36 | `dasep-store-sql` | L7 | 业务域仓储 | 业务表与 schema 迁移、事务与连接池、按域仓储 API、引擎注入、WAL 与备份、表元数据登记 | 全部业务表 | 多驱动选择、存向量、自研引擎、业务逻辑 |
-| 37 | `dasep-store-vector` | L7 | 向量持久化 | 向量 primitive、**三态驱动**、本地副本双写、出网断言、集合分区、维度保护、配额执行、副本容量治理 | 向量集合元数据 | 重排、权限过滤、切片、Embedding、决定写入目的地 |
+| 2 | `dasep-janitor` | L0 | 本机运维与缓存治理 | 磁盘水位、缓存清理、日志轮转、数据库维护、一键重建缓存 | `janitor_stat` | 删业务数据、删审计、碰配置 |
+| 3 | `dasep-control-plane` | L1 | 管控面 SPI 与本地实现 | 13 域 SPI、本地/远程双实现、策略缓存、版本一致性、权威源声明 | `control_plane_cache` | 业务执行、流量中转、存原始文档 |
+| 4 | `dasep-installation` | L1 | 实例身份与 Profile | instanceId、激活绑定、心跳、版本上报、能力自述、多 Profile、本机角色 | `installation` `profile` | 实例准入审批、读策略、判权限 |
+| 5 | `dasep-remote-client` | L1 | 远端管控面客户端 | 长连接退避、凭证托管、指令接收、上报、令牌轮换、在线广播 | —（凭证入 vault） | 中转任何数据面流量 |
+| 6 | `dasep-rbac` | L1 | 授权判定 ★ | 层级主体、allow/deny、可见性裁剪、模型密钥授权、知识库授权、临时授权、离职回收 | `grant` `subject` `resource` | 存凭证、做审批流、管商业额度 |
+| 7 | `dasep-vault` | L1 | 凭证保险箱 ★ | 双模凭证、三类模型 Key 托管、优先级、轮换吊销、泄露兜底 | `vault_secret` | 存业务数据、管资产权限、发网络请求 |
+| 8 | `dasep-entitlement` | L1 | 会员权益与配额 | 订阅快照、功能门、配额执行、三强制点、降级优先于拒绝 | —（经 control-plane） | 计费结算、判组织权限、阻断已开始会话 |
+| 9 | `dasep-asset-hub` | L2 | 资产中心 | 6 类客体统一注册、AssetHandler SPI、知识库三层绑定与自动路由、版本与依赖、可见性裁剪 | `asset` `asset_install` `kb_binding` | 执行资产内部逻辑、做授权判定、做交易 |
+| 10 | `dasep-asset-market` | L2 | 资产市场客户端 | 类目、商业轨+开源轨双轨、行业标签、领用分发、第三方开关、声明权限校验、免责声明透传 | `market_record` | 交易结算、佣金、版权、管理安装生命周期 |
+| 11 | `dasep-skill-registry` | L2 | Skill 注册与审核 | 导入、格式归类、风险分级、静态扫描、白名单、版本快照与回滚、审核流 | `skill` `skill_version` | 执行 Skill 脚本、白名单生效 |
+| 12 | `dasep-skill-guard` | L2 | Skill 权限护栏 | `allow_tools` 编译、越权拦截、写类强制审核、凭证隔离、第三方取交集、子智能体传播 | `tool_allowlist` | 审核 UI、内容注入防御、权限判定 |
+| 13 | `dasep-prompt-library` | L2 | 提示词包 | 成套导入、变量声明与渲染、注册斜杠命令、授权可见性、行业检索 | `prompt_pack` | 向量检索、存模型密钥、做效果优化 |
+| 14 | `dasep-model-router` | L3 | 模型路由与 Key 托管 | 三类模型纳管、**双源 Key 合并**、多基座 provider 注册、模型路由、配额预检、Key 健康检查 | —（Key 入 vault） | 自建 LLM 代理、自建流式封装、中转流量 |
+| 15 | `dasep-doc-pipeline` | L3 | 解析 / OCR / 切片 / Embedding | 多格式解析、版式还原、本地 OCR、语义清洗、语义切片、**同源 BM25 索引**、溯源元数据 | —（不落库） | 知识库生命周期、检索、把文件传出内网 |
+| 16 | `dasep-knowledge-ingest` | L3 | 知识摄取 | 知识源注册、目录扫描、定时增量向量化、管线编排、**写入目标断言**、软删除、配额预警、状态 | `vector_source` `ingest_state` | 检索、解析算法、权限判定 |
+| 17 | `dasep-rag-bridge` | L3 | 检索桥接 | 统一检索接口、三级检索顺序、权限前置过滤、Rerank、溯源返回、**降级链执行**、限流 | `rag_stat` | 向量化、切片、解析、直连向量实现细节 |
+| 18 | `dasep-guardrail` | L3 | 安全护栏 | 提示注入防御、双向脱敏、越权预检、合规词表、**出网白名单**、**零存储断言**、策略热更 | `guardrail_policy` | 人工审批、权限判定、内容生成 |
+| 19 | `dasep-input-gate` | L3 | 输入闸门：上下文插入 + 命令拦截/分发 | 注入源经 `systemPrompt.section()` 注册段、index 只做遍历（偏好注入源在 `sections/preference.ts`）；消费 `ctx.dasepCommands` 识别 / @ # 分发执行 | —（偏好内容属 storage） | 存储偏好、判权、改 DSH 源码 |
+| 20 | `dasep-session` | L4 | 会话与 Agent 编排 | 会话生命周期、上下文管理与记忆挂载、三层前置校验、资产注入、配额前置、会话隔离 | `session_binding` | 多渠道入站、检索实现、存记忆内容 |
+| 21 | `dasep-channel` | L4 | 多渠道接入 | Web/企微/钉钉/飞书/邮件/API/Webhook 入站、统一入站事件、出站回推、身份映射、附件落地、卡片回调 | `channel_binding` | 会话管理、审批状态机、渠道协议实现 |
+| 22 | `dasep-approval` | L4 | 审核中心 ★ | 四层策略引擎、内部收件箱、**注册式回答器**、外部 OA 桥接、审核单标准化、超时升级、审核人鉴权、幂等 | `approval_task` | 连接器协议适配、依赖具体连接器 |
+| 23 | `dasep-notify` | L4 | 消息触达 | 多通道触达、事件订阅与模板渲染、路由与免打扰、值班升级、幂等重试 | `notify_template` | 发送未脱敏敏感数据、业务营销、审批决策 |
+| 24 | `dasep-workflow` | L4 | 自动化编排 | DAG 定义、多触发源、多种步骤类型、断点续跑、重试幂等、变量映射、运行态可观测 | `workflow_run` | Agent 主循环、可视化编辑器、业务算法 |
+| 25 | `dasep-connector-core` | L5 | 连接器公共引擎 ★ | 统一 HTTP、鉴权适配、限流熔断、字段映射、报文转换、分页抽象、实例注册、**action → tool 桥接**、审核声明 | `connector_instance` | 厂商业务语义、存业务数据、授权判定 |
+| 26 | `dasep-connector-generic` | L5 | 动态通用连接器 | UI 动态建实例、action 模板、字段映射、样例回放、高危默认关闭、进程隔离开关 | —（入 core） | OAuth 自动刷新、复杂签名、业务逻辑 |
+| 27 | `dasep-connector-suite` | L5 | 业务系统适配模板包 | 8 大领域套件、**配置化 adapter**、同厂商多产品线参数化、预置 adapter、可开源化、只读优先 | `adapter_profile` | 业务逻辑、V3 前单据写入、硬编码厂商 |
+| 28 | `dasep-connector-commerce` | L5 | 销售订单与客服 | 三方电商平台订单/退换/对账、平台回调、客服台联动（会话接入走 `dasep-channel`）、工单联动、导出默认审核 | — | 平台运营规则、物流、存订单数据 |
+| 29 | `dasep-connector-oa` | L5 | OA + IM 通道 | OA 审批发起与查询、组织架构同步、公文摘要、IM 收发与卡片回调、**注册式审核回答器**、webhook 入站 | `oa_mapping` | 审批状态机、授权判定、存公文正文 |
+| 30 | `dasep-connector-mail` | L5 | 邮箱（IMAP/SMTP） | 增量收信、附件提取落地 doc-pipeline、MIME 解析、OAuth2 鉴权、新邮件事件化、回复草稿需确认 | — | 托管邮箱、反垃圾、**自动发信** |
+| 31 | `dasep-connector-wiki` | L5 | 远程知识源 | 语雀/飞书/钉钉/Confluence 适配、目录查询、增量同步、**源站权限 ∩ DASEP 权限** | `wiki_space_map` | RAG、向量化、长期存正文、切片 |
+| 32 | `dasep-connector-mcp` | L5 | MCP 双向桥接 | 入站聚合外部 MCP Server、出站导出 DASEP 能力、三种传输、工具名空间隔离、权限映射 | `mcp_server` | 自研 MCP 协议实现、绕过白名单暴露工具 |
+| 33 | `dasep-telemetry` | L6 | 统一观测 | 统一事件入口、会话级全链路 Trace、**内容零载荷**、统一指标、Token 计量、阈值告警、多 Exporter、查询接口 | `telemetry_event` `metric_agg` | 计费结算、保存业务内容、凭证明文 |
+| 34 | `dasep-audit` | L6 | 审计与操作日志（双通道） | 操作日志通道、审计日志通道、内核事件消费、工具载荷脱敏捕获、保留与归档、查询导出、合规报表、hash chain | `operation_log` `audit_log` | 云端会话原文、冷存后端、做告警通知 |
+| 35 | `dasep-store-sql` | L7 | 业务域仓储 | 业务表与 schema 迁移、事务与连接池、按域仓储 API、引擎注入、WAL 与备份、表元数据登记 | 全部业务表 | 多驱动选择、存向量、自研引擎、业务逻辑 |
+| 36 | `dasep-store-vector` | L7 | 向量持久化 | 向量 primitive、**三态驱动**、本地副本双写、出网断言、集合分区、维度保护、配额执行、副本容量治理 | 向量集合元数据 | 重排、权限过滤、切片、Embedding、决定写入目的地 |
 
 ---
 
@@ -513,7 +512,7 @@ dasep-plugins/<layer-slug>/<plugin-id>/
 ├─ cordis.yml        id / name / description / config（类型 + 默认值 + 说明齐全）
 ├─ tsconfig.json     统一继承根配置
 ├─ README.md         职责 / 功能清单 / 内核扩展点 / 数据所有权 / 依赖 / **明确不做** / 配置
-└─ src/index.ts      唯一入口
+└─ src/              装配入口 index.ts + 职责拆分文件（见 §3.1.1）
 ```
 
 | layer-slug | 职责分层 | 插件数 |
@@ -531,6 +530,46 @@ dasep-plugins/<layer-slug>/<plugin-id>/
 - 目录名：纯英文 kebab-case，无 `L<n>-` 前缀、无中文
 - 平台插件 `dasep-<domain>`，连接器插件 `dasep-connector-<system>`，存储插件 `dasep-store-<kind>`
 - 导出服务名 `dasep<Domain>`（大驼峰），事件前缀 `dasep/<域>/<动作>`
+
+### 3.1.1 插件源码组织规范（`index.ts` 只做装配入口）
+
+统一结构：`src/index.ts` **只保留三件事**——插件 id（`name`）、配置形态（config 引用）、装配入口
+（`apply`）。业务逻辑按职责拆分到独立 ts 文件；通用契约 / 配置 / 接口放 `config.ts`；有「注入源 /
+提供者 / 处理器集合」的插件用独立聚合文件；子目录命名贴合领域概念。
+
+```
+src/
+├─ index.ts            # name + apply（装配入口：只做生命周期装配，逻辑尽量薄，不写业务实现）
+├─ config.ts           # 通用契约：接口 / 类型 / 配置定义（保持 index 干净）
+├─ <domain>.ts         # 按职责拆分：一个职责一个文件
+└─ <domain>/           # 职责多时可建子目录，命名贴合领域概念（如 input-gate 的 sections/）
+   ├─ config.ts        #   该领域的契约
+   └─ ...
+```
+
+**规则（新增逻辑时遵循）**
+
+| # | 规则 |
+|---|---|
+| S1 | `index.ts` 只保留 `name`、config 引用、`apply`；不写具体业务实现 |
+| S2 | 契约 / 接口 / 配置类型放 `config.ts`（或领域子目录下 `config.ts`），不堆在 index |
+| S3 | 具体逻辑按职责拆文件（一个职责一个 ts），不把多个领域塞进一个文件 |
+| S4 | 有「注入源 / 提供者 / 处理器」集合的插件：每个源一个 ts，聚合列表独立文件（如 `providers.ts`），`index.ts` 只遍历装配 |
+| S5 | 子目录命名贴合领域概念（如系统提示词段 → `sections/`），与类型命名一致 |
+| S6 | 扩展新能力 = 新加 ts 加入聚合列表，`index.ts` 不改（保持装配入口稳定） |
+
+**示例**：`dasep-input-gate`（输入闸门：上下文插入 + 命令拦截/分发）
+
+```
+src/
+├─ index.ts            # name + apply：遍历 SECTION_PROVIDERS 注册段（只做装配）
+└─ sections/
+   ├─ config.ts        # 契约：PromptSectionProvider / PreparedSection / ProviderConfig
+   ├─ preference.ts    # 偏好注入源（一个源一个文件）
+   └─ providers.ts     # SECTION_PROVIDERS 聚合列表（新增注入源 = 新 ts + 加入此列表）
+```
+
+落地进度：本规范自 2026-10 起对新拆分插件生效；现有已实现插件按此逐步对齐；骨架插件（待实现）实现时遵循本规范。
 
 ### 3.2 生命周期与依赖规范
 
@@ -551,7 +590,7 @@ dasep-plugins/<layer-slug>/<plugin-id>/
 | 服务 | 提供者 | 层 | 主要消费者 |
 |---|---|---|---|
 | `dasepFacade` | `dasep-manager` | L0 | 全局 |
-| `dasepPreference` | `dasep-preference` | L0 | session, channel |
+| `dasepPreference` | 宿主注入（dasep-storage） | L0 | session, channel |
 | `dasepJanitor` | `dasep-janitor` | L0 | desktop（用量看板 / 一键清理）；`dasep-notify` 只订阅其事件，不取服务 |
 | `dasepControlPlane` | `dasep-control-plane` | L1 | 全局 |
 | `dasepInstallation` | `dasep-installation` | L1 | remote-client, telemetry |
@@ -675,16 +714,10 @@ interface AssetRef {
 | **硬依赖** | `dasep-store-sql`（可选）、`dasep-telemetry`（软依赖） |
 | **边界（不做）** | ❌ 不做权限判定 ❌ 不解凭证 ❌ 不管资产安装 ❌ 不管实例准入 ❌ 不决定注入内容 |
 
-#### 2. `dasep-preference` — 本地用户偏好与记忆
+#### 2. ~~`dasep-preference`~~ — 本地用户偏好与记忆（已移除）
 
-| 项 | 内容 |
-|---|---|
-| **定位** | 唯一"记住用户"的能力。纯本地、永不上云，兼管本机偏好与用户记忆两类内容 |
-| **功能清单** | ① **"记住"指令捕获**：在 Agent 前置步骤识别"记住 / 以后都 / 默认用 / 不要再…" → 抽取结构化事实 → **需用户确认** → 落库，每条标注来源会话与时间<br>② **三种作用域**：`user`（跨会话）/ `session`（会话内）/ `global`（跨用户本机；多 Profile 场景下按 Profile 隔离，不复用跨用户记忆）<br>③ **注入内容准备**：产出可注入条目，按会话相关性裁剪，避免上下文膨胀（**注入时机由 `session` 决定**）<br>④ **记忆能力**：覆盖、失效时间、冲突检测（新旧事实矛盾时询问用户）<br>⑤ **完全本地**：`user_preference` 表，**永不上云**，用户可全量查看 / 编辑 / 导出 / 清空<br>⑥ **偏好 vs 记忆分离**：`preference` 是设置（主题、默认模型、输出长度）；`memory` 是事实（"我们 ERP 用友 U8"）<br>⑦ **安全约束**：只记提炼后的结构化条目，**不存对话原文**；密码 / 密钥 / 身份证自动拒绝记忆 |
-| **数据所有权** | `user_preference`（类别 **B · 本机私有权威**） |
-| **对外服务** | `get()` / `set()` / `remember()` / `recall(query)` / `forget(key)` / `list()` / `export()` / `clear()` |
-| **硬依赖** | `dasep-store-sql` |
-| **边界（不做）** | ❌ 不做云端画像 ❌ 不跨实例同步 ❌ 不存对话原文 ❌ 不记敏感信息 ❌ 不决定注入时机（→ `dasep-session`） |
+插件已删除（2026-10）：偏好职责已拆至 `dasep-storage`（PREFERENCE.md 存储 → `ctx.dasepPreference`）、
+`dasep-input-gate`（系统提示词注入）、`dasep-common/command`（/preference 命令），无独立插件必要。
 
 #### 3. `dasep-janitor` — 本机运维与缓存治理
 
@@ -921,7 +954,7 @@ interface AssetRef {
 | **功能清单** | ① 会话生命周期：创建、恢复、结束、fork、标题生成<br>② 上下文管理：窗口裁剪、压缩、**挂载用户记忆**（内容来自 `preference`）<br>③ 会话隔离：按 用户 / 部门 / 租户 隔离，互不可见<br>④ **三层前置校验**：执行 `dasep-rbac` 白名单 + 角色权限 + 员工开关，**不过则不注入资产**<br>⑤ **资产注入**：按授权组装系统提示词（提示词包 + 角色包 + 知识库绑定 + 模型配置）<br>⑥ **配额前置**：新会话前调 `dasep-entitlement`<br>⑦ Agent 绑定：会话 → Agent 实例、模型、Skill 集合<br>⑧ 会话持久化：委托内核会话持久化；**不存云端**<br>⑨ 记忆与提示注入：系统提示组装阶段落地 |
 | **数据所有权** | `session_binding`（类别 C） |
 | **对外服务** | `open()` / `close()` / `list()` / `fork()` / `bindAgent()` / `injectableAssets()` |
-| **硬依赖** | `dasep-rbac`、`dasep-asset-hub`、`dasep-rag-bridge`、`dasep-model-router`、`dasep-preference`、`dasep-entitlement` |
+| **硬依赖** | `dasep-rbac`、`dasep-asset-hub`、`dasep-rag-bridge`、`dasep-model-router`、`dasep-entitlement` |
 | **边界（不做）** | ❌ 不做多渠道入站（→ `dasep-channel`）❌ 不做检索实现（→ `rag-bridge`）❌ 不存记忆内容（→ `preference`）❌ 不存会话原文到云端 ❌ 不做授权判定 |
 
 #### 22. `dasep-channel` — 多渠道接入
@@ -1164,7 +1197,6 @@ interface AssetRef {
 
 [L0 底座]
   dasep-manager          ← dasep-store-sql（可选）, dasep-telemetry（软依赖）
-  dasep-preference       ← dasep-store-sql
   dasep-janitor          ← dasep-storage, dasep-store-sql
 
 [L6 观测]
@@ -1184,11 +1216,12 @@ interface AssetRef {
   dasep-doc-pipeline     ← dasep-model-router
   dasep-knowledge-ingest ← dasep-doc-pipeline, dasep-store-vector, dasep-control-plane, dasep-entitlement, dasep-guardrail
   dasep-rag-bridge       ← dasep-store-vector, dasep-rbac, dasep-model-router
+  dasep-input-gate      ←（仅 dasep-common，无插件依赖）
 
 [L4 执行]
   dasep-notify           ← dasep-telemetry（可选）, dasep-store-sql
   dasep-approval         ← dasep-notify, dasep-rbac, dasep-store-sql
-  dasep-session          ← dasep-rbac, dasep-asset-hub, dasep-rag-bridge, dasep-model-router, dasep-preference, dasep-entitlement
+  dasep-session          ← dasep-rbac, dasep-asset-hub, dasep-rag-bridge, dasep-model-router, dasep-entitlement
   dasep-channel          ← dasep-session, dasep-notify
   dasep-workflow         ← dasep-skill-registry, dasep-connector-core, dasep-approval, dasep-notify
 

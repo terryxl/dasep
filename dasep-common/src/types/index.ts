@@ -1,6 +1,6 @@
 /** 类型契约导出 */
 export * from './storage.types.ts'
-export * from './user-profile.types.ts'
+export * from './preference.types.ts'
 export * from './secret.types.ts'
 export * from './facade.types.ts'
 export * from './context.types.ts'

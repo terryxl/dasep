@@ -1,7 +1,7 @@
 import type { DasepContext } from 'dasep-common'
 import { DasepHttpClient, clearSession } from 'dasep-common'
 import { clearRefreshToken } from './refresh.ts'
-import { disposeModelCredentials } from '../dasep-plugins/ai-capability/dasep-model-router/src/install.ts'
+import { disposeModelCredentials } from '../dasep-plugins/ai-capability/dasep-model-router/src/sections/install.ts'
 
 /**
  * host —— 登出清理桥。
@@ -17,6 +17,7 @@ import { disposeModelCredentials } from '../dasep-plugins/ai-capability/dasep-mo
  *  4. **登录态**：`clearSession()`——身份 / MAC 密钥等进程内状态置空。
  *  5. **全局 HTTP 客户端**：`DasepHttpClient.setGlobal(undefined)`——后续请求不再自动
  *     携带 token / MAC / scope 头。
+ *  6. **WebSocket 客户端**：`ctx.dasepWs?.close()`——断开长连接（终态，停心跳与重连）。
  *
  * 清理不抛错（每步内部 catch 记 warn，避免登出因某步失败而中断）；调用方无需 try。
  * 登出后如需再登录，走 `loginAndInit` 重新走一遍完整装配。
@@ -32,6 +33,8 @@ export async function logoutSession(ctx: DasepContext): Promise<void> {
 
     ctx.dasepSecrets?.clearAll()
     disposeModelCredentials(ctx)
+    ctx.dasepWs?.close()
+    ctx.dasepWs = undefined
     clearSession()
     DasepHttpClient.setGlobal(undefined)
     ctx.dasepHttp = undefined

@@ -31,8 +31,9 @@ control-plane 的一种远程实现。它是"连管控面的管道"，不是管�
   取 DEK 失败原样上抛（CRYPTO §6：不静默回落），长度非 32 字节判报文损坏。
 - `src/saas-config.ts` —— 读 `config/app.json` 的 `saas` 段（`baseUrl` / `requestTimeoutMs`，
   经 `dasep-storage` 的 `resolveConfigDir()`；协议端点路径在 `dasep-common/constants/api-paths.ts`）。
-- `src/index.ts` —— `installModelSdk(ctx)`：`saas.baseUrl` 非空且已有 HTTP 客户端时装配
-  `ModelKeysSdk` 并注入 `ctx.dasepModelSdk`；否则跳过（本地单机）。
+- `src/sections/sdks.ts` —— `installModelSdk(ctx)`：`saas.baseUrl` 非空且已有 HTTP 客户端时装配
+  `ModelKeysSdk` 并注入 `ctx.dasepModelSdk`；否则跳过（本地单机）。（四个 SDK 装配逻辑统一在此文件，
+  见 §3.1.1；`src/index.ts` 只做装配骨架。）
 
 装配后，桌面版在重启/登录处调 `dasep-model-router` 的 `refreshModelConfig(ctx)` 即可
 **主动拉取**（不做服务端推送），链路：取 DEK → 取 bundle → 解密 → 装配内存登记表 →
@@ -45,7 +46,7 @@ LLM 投影写 DSH settings。
 - `src/telemetry-sdk.ts` —— `TelemetrySdk implements DasepTelemetrySdk`：基于 `DasepHttpClient`
   POST `/api/v1/telemetry/conversation`，带租户 scope + Bearer；**免 MAC 签名**（安全级别低，
   链路元数据、无可篡改业务动作，见 `request-mac.ts EXEMPT_API_PARTS`——与模型配置 SDK 须加密刻意不同）。
-- `src/index.ts` —— `installTelemetrySdk(ctx)`：`saas.baseUrl` 非空且有 HTTP 客户端时装配并注入
+- `src/sections/sdks.ts` —— `installTelemetrySdk(ctx)`：`saas.baseUrl` 非空且有 HTTP 客户端时装配并注入
   `ctx.dasepTelemetrySdk`（与 `installModelSdk` 同条件，本地单机跳过）。
 
 上报内容是**链路元数据，无对话正文**：会话 Id / userId / merchantId / departmentId / 起止时间 /
@@ -63,13 +64,31 @@ skills·connectors 聚合。DTO 与路径常量在 `dasep-common`（`dtos/teleme
   （路径不含 `/vector/`、`/telemetry/` 免签段）+ 租户 scope 头（`x-dasep-merchant-id` /
   `x-dasep-department-id`）+ Bearer；userId 走 MAC 身份 + DTO body。**授权清单须加密**，
   与遥测免签刻意不同。
-- `src/index.ts` —— `installAuthorizationSdk(ctx)`：`saas.baseUrl` 非空且有 HTTP 客户端时
+- `src/sections/sdks.ts` —— `installAuthorizationSdk(ctx)`：`saas.baseUrl` 非空且有 HTTP 客户端时
   装配并注入 `ctx.dasepAuthorizationSdk`（与 `installModelSdk` 同条件，本地单机跳过）。
 
 拉取结果由 `dasep-rbac` 装配进内存（`ctx.dasepSecrets` 的 `dasep.authorizedAssets`）并落本地
 快照（`dasep-storage` 的 `AuthorizationSnapshotStore`，离线兜底）。DTO / 路径常量在
 `dasep-common`（`dtos/authorization.dto.ts`、`types/authorization.types.ts`、
 `constants/api-paths.ts`）。
+
+## WebSocket 客户端装配（已落地）
+
+云端 SDK 同一装配点新增 WebSocket 生命周期（`src/websocket/`，`installSdks` 一并装配）：
+
+- `src/websocket/ws-endpoint-sdk.ts` —— `WsEndpointSdk`：经 `DasepHttpClient` **自动 MAC 加密**
+  GET `/api/v1/ws/endpoint` 换取连接信息（`wsUrl` + 连接 token；连接信息属敏感配置，与模型获取同级加密）。
+- `src/websocket/install-ws-client.ts` —— `installWsClient(ctx)`：`saas.baseUrl` 非空且已有 HTTP 客户端时
+  `createWsLifecycle`（dasep-core，底层 `ws`）建实例，`endpoint` 为**取值函数**（每次建连现取、
+  token 过期自动刷新重取）；挂 `ctx.dasepWs`；**下行消息**（云端 → 客户端）解析为 `WsInboundEnvelope`
+  （`dasep-common/src/websocket/inbound.ts`：`{ type, data?, ts? }`）后广播，**事件名 = envelope.type**
+  （全局统一）：已知业务 type（`approval.pending` / `approval.result` / `notify.platform`，见
+  `WS_KNOWN_INBOUND_TYPES`）按 type 广播，**未知 type 走 `dasep/notify/message` 兜底**
+  （`WS_FALLBACK_EVENT`，dasep-notify 统一收口）——消费插件 `ctx.on` 按 type 订阅。
+  `parseInbound` 非法消息丢弃记 warn；单机 / 无客户端跳过（`ctx.dasepWs` undefined，判空降级）；
+  `uninstallWsClient` close + 摘除（登出清理已含 ws close，`host/logout.ts`）。
+- 生命周期底层在 `dasep-core`（`WsClient`：wss+token 建连 / ping-pong 心跳判死 / 指数退避重连 /
+  状态机派发）。**上行**（客户端 → 云端）本轮预留（走 HTTP 更稳）。
 
 ## 数据所有权
 

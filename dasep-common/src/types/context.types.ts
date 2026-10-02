@@ -11,7 +11,9 @@ import type { IAppConfigStore } from './storage.types.ts';
 import type { IMemorySecretStore } from './secret.types.ts';
 import type { IDasepVectors } from './vector-store.types.ts';
 import type { DshCredentialService, DshSettingsService, DshSystemPromptService } from './dsh-host.types.ts';
-import type { IUserProfileStore } from './user-profile.types.ts';
+import type { IPreferenceStore } from './preference.types.ts';
+import type { DasepCommandService } from '../command/command.types.ts';
+import type { WebSocketLifecycle } from '../websocket/lifecycle.ts';
 
 /**
  * dasep 插件看到的 cordis `Context` —— **结构化最小声明**。
@@ -187,12 +189,22 @@ export interface DasepContext {
     dasepSecrets?: IMemorySecretStore
 
     /**
-     * 用户画像存储（宿主注入，`~/.dasep/storage/USER.md`）。
+     * 个人偏好存储（宿主注入，`~/.dasep/storage/PREFERENCE.md`）。
      *
-     * `dasep-prompt-inject` 用它把用户偏好注入每次大模型调用的系统提示词
+     * `dasep-input-gate` 用它把偏好注入每次大模型调用的系统提示词
      * （`renderSync()` 同步取文本）。未注入（宿主未装配 / 单测）时该插件跳过注入并记日志。
      */
-    dasepUserProfile?: IUserProfileStore
+    dasepPreference?: IPreferenceStore
+
+    /**
+     * dasep 命令注册表（宿主注入，`dasep-common/src/command`）。
+     *
+     * 与 UI 完全解耦的纯命令契约：命令定义 + 注册 + 执行（成功/失败统一
+     * {@link CommandResult}、intercept/action 两种模式）。UI 适配层（DSH
+     * `inputTriggers` 或未来自研 UI）只消费注册表做菜单、提示与「是否拦截模型调用」
+     * 的判定。未注入（宿主未装配 / 单测）时命令不可执行。
+     */
+    dasepCommands?: DasepCommandService
 
     /**
      * 云端模型配置 SDK（取租户 DEK + 取三类模型配置包，两个独立远程 API）。
@@ -262,6 +274,17 @@ export interface DasepContext {
      * **后续新增系统级权限一律并入本 API**。
      */
     dasepPermissionSdk?: DasepPermissionSdk
+
+    /**
+     * WebSocket 生命周期实例（`dasep-core` 的 `WsClient` 实现，`dasep-remote-client`
+     * 连通管控面后装配注入）。
+     *
+     * 消费方只经 {@link WebSocketLifecycle} 接口使用（connect / send / close / on）；
+     * **下行消息已由 remote-client 解析为 {@link WsInboundEnvelope} 并广播到
+     * `WS_MESSAGE_EVENT`（`dasep/ws/message`），消费插件用 `ctx.on` 订阅，不直接
+     * 读 ws 原始消息**。本地单机模式（无 remote-client）下为 undefined，消费方判空降级。
+     */
+    dasepWs?: WebSocketLifecycle
 
     /**
      * 摄取增量状态落盘 store（指纹 + lastScan，宿主注入）。

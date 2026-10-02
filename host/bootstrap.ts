@@ -3,7 +3,7 @@ import type {
     IAuthorizationSnapshotStore,
     IAppConfigStore,
     IMemorySecretStore,
-    IUserProfileStore,
+    IPreferenceStore,
     DasepPluginAdmin,
     IDasepVectors,
     DasepEmbeddingSource,
@@ -11,9 +11,12 @@ import type {
     ILogger,
     IDocIngestStateStore,
     DasepKnowledgeIndexStore,
+    DasepCommandService,
 } from 'dasep-common'
 import {
-    normalizeUserProfileConfig,
+    normalizePreferenceConfig,
+    createCommandService,
+    BUILTIN_COMMANDS,
     type ConfigValue,
 } from 'dasep-common'
 import { createMemorySecretStore } from '../dasep-storage/src/secret/factory.ts'
@@ -21,7 +24,7 @@ import { createConfigService, createConfigStore } from '../dasep-storage/src/con
 import { createAuthorizationSnapshotStore } from '../dasep-storage/src/authorization/factory.ts'
 import { createDocIngestStateStore } from '../dasep-storage/src/ingest/factory.ts'
 import { createKnowledgeIndexStore } from '../dasep-storage/src/knowledge-index/factory.ts'
-import { createUserProfileStore } from '../dasep-storage/src/profile/factory.ts'
+import { createPreferenceStore } from '../dasep-storage/src/preference/factory.ts'
 import { createDasepVectors, type CreateDasepVectorsConfig } from '../dasep-storage/src/vector/factory.ts'
 
 /**
@@ -65,11 +68,11 @@ export interface BootstrapOptions {
      */
     logger?: ILogger
     /**
-     * 用户画像存储装配。默认 `true`（目录取 `getDbRoot()`，即 `~/.dasep/storage`，
-     * 注入 `ctx.dasepUserProfile`——每次 LLM 调用注入用户偏好的来源）；传字符串覆盖目录；
+     * 个人偏好存储装配。默认 `true`（目录取 `getDbRoot()`，即 `~/.dasep/storage`，
+     * 注入 `ctx.dasepPreference`——每次 LLM 调用注入偏好的来源）；传字符串覆盖目录；
      * 传 `false` 不注入。
      */
-    profile?: boolean | string
+    preference?: boolean | string
     /** 向量聚合面装配。传 `true` 用默认（工厂读 `config/app.json` 的 `vector` 段建本地，
      * 云端由注入的 cloud 配置决定，缺省 InactiveVectorStore）；或传
      * {@link CreateDasepVectorsConfig} 覆盖。注入 `ctx.dasepVectors`。
@@ -88,8 +91,9 @@ export interface BootstrapResult {
     dasepAuthorizationSnapshot?: IAuthorizationSnapshotStore
     dasepDocIngestState?: IDocIngestStateStore
     dasepKnowledgeIndex?: DasepKnowledgeIndexStore
-    dasepUserProfile?: IUserProfileStore
+    dasepPreference?: IPreferenceStore
     dasepVectors?: IDasepVectors
+    dasepCommands?: DasepCommandService
 }
 
 /**
@@ -148,19 +152,32 @@ export async function bootstrapDasepContext(
         ctx.dasepLogger?.info('插件管理面已装配')
     }
 
-    // 用户画像：默认装配（getDbRoot），单机 / 云端都需要——每次 LLM 调用注入偏好。
-    // 启动级开关 `userProfile.enabled=false` 则不装配（整个用户偏好系统禁用）。
-    if (opts.profile !== false && !ctx.dasepUserProfile) {
-        const profileEnabled = await resolveProfileEnabled(opts.configDir)
-        if (!profileEnabled) {
-            ctx.dasepLogger?.info('[bootstrap] 用户偏好已禁用（userProfile.enabled=false），不装配')
+    // 个人偏好：默认装配（getDbRoot），单机 / 云端都需要——每次 LLM 调用注入偏好。
+    // 启动级开关 `preference.enabled=false` 则不装配（整个偏好系统禁用）。
+    if (opts.preference !== false && !ctx.dasepPreference) {
+        const prefEnabled = await resolvePreferenceEnabled(opts.configDir)
+        if (!prefEnabled) {
+            ctx.dasepLogger?.info('[bootstrap] 个人偏好已禁用（preference.enabled=false），不装配')
         } else {
-            const dir = typeof opts.profile === 'string' ? opts.profile : undefined
-            const p = createUserProfileStore(dir ? { storageDir: dir } : {})
-            ctx.dasepUserProfile = p
-            result.dasepUserProfile = p
-            ctx.dasepLogger?.info(`[bootstrap] 用户画像已装配（${p.filePath}）`)
+            const dir = typeof opts.preference === 'string' ? opts.preference : undefined
+            const p = createPreferenceStore(dir ? { storageDir: dir } : {})
+            ctx.dasepPreference = p
+            result.dasepPreference = p
+            ctx.dasepLogger?.info(`[bootstrap] 个人偏好已装配（${p.filePath}）`)
         }
+    }
+
+    // 命令注册表：与 UI 解耦的纯命令契约（dasep-common/src/command）。
+    // 装配即注册内置命令（/preference 等）；适配层（DSH inputTriggers / 自研 UI）
+    // 作为 UI 侧消费方后置接入，命令本身不感知 UI。
+    if (!ctx.dasepCommands) {
+        const commands = createCommandService()
+        for (const desc of BUILTIN_COMMANDS) commands.register(desc)
+        ctx.dasepCommands = commands
+        result.dasepCommands = commands
+        ctx.dasepLogger?.info(
+            `[bootstrap] 命令注册表已装配（${BUILTIN_COMMANDS.length} 条内置命令：${commands.groups().join(', ')}）`,
+        )
     }
 
     if (opts.vectors && !ctx.dasepVectors) {
@@ -220,15 +237,15 @@ export async function detectEmbeddingSource(cs: IConfigService): Promise<DasepEm
 }
 
 /**
- * 读 `userProfile.enabled`（启动级开关）。配置读不出来 / 无 configDir 一律视为启用
- * （不抛错、不静默禁用——配置写坏不拖垮用户偏好）。
+ * 读 `preference.enabled`（启动级开关）。配置读不出来 / 无 configDir 一律视为启用
+ * （不抛错、不静默禁用——配置写坏不拖垮个人偏好）。
  */
-async function resolveProfileEnabled(configDir?: string): Promise<boolean> {
+async function resolvePreferenceEnabled(configDir?: string): Promise<boolean> {
     if (!configDir) return true
     try {
         const cs = createConfigService({ configDir })
-        const app = await cs.readGlobal<{ userProfile?: ConfigValue }>()
-        return normalizeUserProfileConfig(app?.userProfile).enabled
+        const app = await cs.readGlobal<{ preference?: ConfigValue }>()
+        return normalizePreferenceConfig(app?.preference).enabled
     } catch {
         return true
     }
