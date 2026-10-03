@@ -55,7 +55,23 @@ any ──close()──> closed（终态，停止心跳与重连）
 - **单机**：无 `saas.baseUrl` / 无 HTTP 客户端 → 跳过装配 → `ctx.dasepWs` undefined，消费方判空降级（R4）。
 - **登出**：`host/logout.ts` 已含 `ctx.dasepWs?.close()`（终态，停心跳与重连）。
 
-## 6. 下行广播（进程内，事件名 = type 全局统一）
+## 6. 连接粒度与建立时机（产品定稿）
+
+**粒度：每登录会话 / 设备一条 WS，按 userId 路由。**
+
+- 一条 WS = 一个客户端登录会话（设备粒度）；同一用户可多设备，各设备独立一条。
+- 每条 WS 携带 **userId**；云端 WS 管理器维护 `userId → [WS₁, WS₂, …]` 映射，下行按 userId 广播到该员工的所有在线设备。
+- 不做全量广播：下行内容按员工隔离（待办 / 审批结果 / 通知只推给对的人），避免数据越权。
+
+**建立时机：**
+
+1. **登录成功立即建连**：登录换 token → 经加密 API 取 `GetWsEndpointResponseDto`（wsUrl / 连接专用 token / 心跳间隔）→ 用 wsUrl 建连、握手带 token 校验登录态 → 云端开始按 userId 下发。
+2. **断线无限重连**：走 §4 状态机，指数退避；登录态失效 → 重登后重建。
+3. **客户端重启自动建连**：每次启动、登录后即建。
+
+**鉴权与路由**：握手使用**连接专用 token**（与 access_token 独立），云端据此校验登录态并识别 userId；WS 管理器凭映射表精准下行。
+
+## 7. 下行广播（进程内，事件名 = type 全局统一）
 
 ws 收到的**下行**消息（云端 → 客户端）由 remote-client 解析为 `WsInboundEnvelope`（`dasep-common/src/websocket/inbound.ts`，`{ type, data?, ts? }`）后广播，**事件名 = envelope.type 本身**：
 
@@ -76,12 +92,18 @@ ctx.on('notify.platform', (e: WsInboundEnvelope) => { /* 平台通知触达管�
 - `parseInbound` 对非法消息（非 JSON / 缺 type）丢弃并记 warn。
 - **上行**（客户端 → 云端）本轮**预留不做**（走 HTTP 更稳）。
 
-## 7. 典型消费
+## 8. 典型消费
 
 - 三方业务系统待审业务推送：`dasep-approval` 订阅 `approval.pending` / `approval.result`（当前占位，见 `dasep-approval/src/sections/ws-inbound.ts`）。
 - 平台级通知：`dasep-notify` 订阅 `notify.platform` + 未知兜底 `dasep/notify/message`（当前占位）。
-- 服务端（`dasep-saas/api/dasep-connector-hub`）提供 ws 推送：用 `ws` / `socket.io`（服务端选型后续定）。
+- 服务端（`dasep-saas/api/dasep-connector-hub`）已落地**云端 WS 长连接网关 + 取端点 API 闭环**：
+  - **取端点 API**：`GET /api/v1/ws/endpoint`（scope + Bearer access_token，userId 由服务端解析、不信任客户端传参）→ 返回 `{ wsUrl, token, expiresAt, heartbeatIntervalMs }`；
+  - **token 签发 / 验签**：`src/ws/ws-token.ts`（HMAC-SHA256，连接专用 token，payload uid/exp/iat）；签名密钥 `WS_TOKEN_SECRET`；
+  - **握手鉴权（双通道）**：配置 `WS_TOKEN_SECRET` → 验签（生产形态）；否则回落 `WS_TOKENS` 静态映射（联调）；无效 / 缺 token 一律 `4401`；
+  - **连接管理**：`userId → [WS]` 映射，按 userId 下行（`sendToUser` / `broadcastToUsers` / `broadcastAll`），断线清理；
+  - 客户端侧 `WsClient` 心跳 / 重连，服务端不做；
+  - 取端点 API 鉴权联调用 `WS_ACCESS_TOKENS`（静态映射），生产接云端 token 校验服务。
 
-## 8. 后续扩展
+## 9. 后续扩展
 
 `dasep-core` 定位为宿主核心实现层，后续容纳：进程生命周期管理、长连接、通用服务实现等（进程管理见 PROGRESS「待实现」）。

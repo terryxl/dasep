@@ -116,6 +116,8 @@
 
 **关键认知**：「对话」「轨迹」「底部统计」不是三份数据，是 `session.follow` 一个流 + 三个**投影**（`session.projections`：`sessionStats` / `tokenUsage` / `contextPressure`）。UI 只挑自己要的投影渲染。
 
+**关键认知（模型选择器）**：DSH **没有"积累的模型库"**，`session.modelCatalog` 是 LLM 注册表的**实时投影**（`catalog.ts:20-72`：`ctx.llm.listProviders()` × `listModels()`，某 provider 拉模型失败进 `failures` 数组，不拖垮目录）。出厂三条 provider 线（`packages/bundle/base/cordis.patch.yml:121-133,521-528`）：① `llm-pi-ai` **默认休眠零路由**，settings 的 `llm-pi-ai:` 段配了 provider 才出现（web 的 Models 页就是干这个的）——截图的 `ollama/qwen3:14b` 即用户自配的 OpenAI 兼容路由（DSH 源码 0 处 ollama，名字是配置里的 displayName）；模型清单来源：pi-ai 内置 catalog 认识的 provider 直接查表零网络，**不认识的（网关/自建如 ollama）现场 `GET {baseURL}/models` 拉**（`llm-pi-ai/src/discovery.ts` 头注）。② `llm-deepseek`（api-key，`llm-deepseek:` 段 + 凭证库）。③ `llm-deepseek-account`（账号登录）。默认模型 = `agentDefaultModel.currentSelection()`；`session.selectModel` 立即改当前会话并**后台把该选择持久化为新全局默认**（`commands.ts:151-176`）——"默认跟手走"，但模型列表本身不积累。对 dasep：云端 LLM key 落 DSH 内部存储 = 等同手工加 provider，选择器自动出分组；embedding/rerank 在 `ctx.dasepModels`，DSH 无此面，选择器看不到，正常。
+
 ---
 
 ## 6. 实现要点与风险（按优先级）

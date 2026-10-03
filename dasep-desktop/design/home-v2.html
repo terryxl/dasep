@@ -1,8 +1,8 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<html lang="zh-CN" data-page-node-id="nnyvfgHo7vUm6lZeJmFDoi">
+<head data-page-node-id="FbB2eimwX6xpJHp4J0fISE">
+<meta charset="UTF-8" data-page-node-id="YdBOTUIsSwPWBlD0BWwFN6">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" data-page-node-id="O9WCPGN4l4Hs849UV1qIEv">
 <title>DASEP · 数字AI智能执行中枢</title>
 <style>
   :root{
@@ -46,6 +46,8 @@
   .nav{flex:1;display:flex;flex-direction:column;gap:10px;overflow-y:auto;min-height:0;scrollbar-width:none;-ms-overflow-style:none}
   .nav::-webkit-scrollbar{display:none}
   .nav-card{background:rgba(13,16,21,.5);border:1px solid var(--line-soft);border-radius:var(--radius);padding:8px}
+  /* 工作空间卡吃掉剩余全部高度：卡内列表区滚动，超出才由 .nav 整体滚 */
+  .nav-card.grow{flex:1;min-height:160px;display:flex;flex-direction:column}
   .card-t1{font-size:11.5px;color:var(--text-3);padding:4px 8px;letter-spacing:.6px;display:flex;align-items:center;gap:6px}
   .card-t1 .bar{width:3px;height:11px;border-radius:2px;background:var(--brand-grad)}
   .nav-item{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:var(--radius-sm);color:var(--text-2);cursor:pointer;font-size:13.5px;transition:.15s;position:relative}
@@ -59,10 +61,27 @@
   .ai-row:hover{background:rgba(255,255,255,.04);color:var(--text)}
   .ai-row span{flex-shrink:0}
   .ai-row .dot{width:3px;height:3px;border-radius:50%;background:var(--text-3);flex-shrink:0}
-  .nav-pinned{margin-top:auto}
+
+  /* 工作空间：一级整体折叠 + 二级(每个工作空间)折叠，容器限高滚动 */
+  .nav-sep{height:1px;background:var(--line-soft);margin:6px 4px}
+  /* 工作空间卡：不拉伸、不写死高度；列表自然伸展，超出才出现滚动条 */
+  .ws-wrap{margin-top:2px;flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:2px 2px 4px}
+  .caret{width:13px;height:13px;color:var(--text-3);flex-shrink:0;transition:transform .18s}
+  .nav-item .caret{width:13px;height:13px;margin-left:-2px}
+  .ws-root.collapsed .caret,.ws-head.collapsed .caret{transform:rotate(-90deg)}
+  .ws-root.collapsed + .ws-wrap{display:none}
+  .ws-group{display:flex;flex-direction:column;gap:2px}
+  .ws-head{display:flex;align-items:center;gap:7px;padding:6px 8px;border-radius:8px;cursor:pointer;color:var(--text-2);transition:.12s}
+  .ws-head:hover{background:rgba(255,255,255,.04);color:var(--text)}
+  .ws-head .ws-ic{width:19px;height:19px;border-radius:6px;background:rgba(109,123,255,.16);display:flex;align-items:center;justify-content:center;flex-shrink:0}
+  .ws-head .ws-ic svg{width:11px;height:11px;color:var(--brand)}
+  .ws-head .ws-n{flex:1;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ws-head .ws-c{font-size:10.5px;color:var(--text-3);flex-shrink:0}
+  .ws-body{display:flex;flex-direction:column;gap:2px;margin-left:14px;padding:3px 0 5px 8px;border-left:1px solid var(--line-soft)}
+  .ws-head.collapsed + .ws-body{display:none}
 
   .sess-wrap{margin-top:2px;max-height:242px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:2px 2px 4px}
-  .sess{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;cursor:pointer;transition:.12s;color:var(--text-2)}
+  .sess{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;cursor:pointer;transition:.12s;color:var(--text-2)}
   .sess:hover{background:rgba(255,255,255,.04);color:var(--text)}
   .sess .ic{width:22px;height:22px;border-radius:7px;background:var(--card-2);display:flex;align-items:center;justify-content:center;flex-shrink:0}
   .sess .ic svg{width:12px;height:12px;color:var(--brand)}
@@ -72,7 +91,8 @@
   .sess-more{font-size:12px;color:var(--text-3);text-align:center;padding:4px 0;cursor:pointer}
   .sess-more:hover{color:var(--text)}
 
-  .appr-wrap{display:flex;flex-direction:column;gap:2px;padding:2px 2px 4px;max-height:210px;overflow-y:auto}
+  /* 固定显示 5 条（行高 19 + gap 2 + 容器内边距 6 ≈ 180），超出滚动 */
+  .appr-wrap{display:flex;flex-direction:column;gap:2px;padding:2px 2px 4px;max-height:180px;overflow-y:auto}
   .appr{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;cursor:pointer;transition:.12s}
   .appr:hover{background:rgba(255,255,255,.04)}
   .appr .a-title{flex:1;font-size:12.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -96,7 +116,22 @@
   .menu-btn{display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:10px;color:var(--text-2);background:var(--card);border:1px solid var(--line)}
   @media(min-width:1080px){.menu-btn{display:none}}
   .tb-title{font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px}
-  .tb-title .env-tag{font-size:11px;font-weight:500;color:var(--green);background:var(--green-soft);border:1px solid rgba(52,211,153,.25);padding:2px 8px;border-radius:20px}
+  /* env-tag 与 st-pill 等高，保证右侧一组对齐 */
+  .st-pill,.env-tag{box-sizing:border-box;min-height:30px}
+  /* 顶部主导航（居中分段胶囊） */
+  .tb-center{flex:1;min-width:0;display:flex;justify-content:flex-start}
+  .tb-tabs{display:flex;align-items:center;gap:2px;padding:3px;background:rgba(13,16,21,.55);border:1px solid var(--line-soft);border-radius:13px;max-width:100%;overflow-x:auto;scrollbar-width:none}
+  .tb-tabs::-webkit-scrollbar{display:none}
+  .tb-tab{display:flex;align-items:center;gap:6px;padding:6px 12px;border-radius:10px;font-size:12.5px;font-weight:600;color:#c3cbdd;white-space:nowrap;cursor:pointer;transition:.15s;flex-shrink:0}
+  .tb-tab svg{width:14px;height:14px;flex-shrink:0;color:#9aa5bd}
+  .tb-tab:hover{color:#fff;background:rgba(255,255,255,.07)}
+  .tb-tab:hover svg{color:#c3cbdd}
+  .tb-tab.on{color:#fff;background:rgba(109,123,255,.16);box-shadow:inset 0 0 0 1px rgba(109,123,255,.45)}
+  .tb-tab.on svg{color:#a8b3ff}
+  /* 标签之间的白色竖线：独立元素、放在胶囊外面 */
+  .tb-sep{width:1px;height:14px;background:rgba(255,255,255,.55);flex-shrink:0;margin:0 4px}
+  @media(max-width:900px){.tb-tab{padding:6px 9px}.tb-tab svg{display:none}}
+  .env-tag{display:inline-flex;align-items:center;font-size:12px;font-weight:500;color:var(--green);background:var(--green-soft);border:1px solid rgba(52,211,153,.25);padding:5px 11px;border-radius:20px;white-space:nowrap;line-height:1.5;flex-shrink:0}
   .st-pill{display:flex;align-items:center;gap:6px;padding:5px 11px;border-radius:20px;background:var(--card);border:1px solid var(--line);font-size:12px;color:var(--text-2)}
   .st-pill .ic{display:flex;align-items:center;justify-content:center}
   .st-pill .ic svg{width:15px;height:15px}
@@ -216,6 +251,13 @@
   .tool .caret{color:var(--text-3);font-size:10px}
   .tool.on{color:#fff;border-color:rgba(109,123,255,.5);background:rgba(109,123,255,.14)}
   .tool .tag{font-size:10px;background:rgba(109,123,255,.2);color:#c7cdff;border-radius:4px;padding:1px 5px}
+  /* + 号弹出：模式 / 技能 / 连接器 */
+  .plus-pop{display:none;position:absolute;bottom:calc(100% + 8px);left:0;z-index:75;width:184px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:5px}
+  .plus-pop.show{display:block}
+  .plus-pop .pi{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:8px;font-size:12.5px;color:var(--text-2);cursor:pointer;transition:.12s}
+  .plus-pop .pi:hover{background:var(--card-2);color:#fff}
+  .plus-pop .pi svg{width:14px;height:14px;flex-shrink:0}
+  .plus-pop .pi .arr{margin-left:auto;font-size:10px;color:var(--text-3)}
   .c-hint{margin-left:auto;font-size:12px;color:var(--text-3);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .c-hint kbd{font-size:11px;background:var(--card-2);border:1px solid var(--line);border-radius:5px;padding:0 6px;color:var(--text-2)}
   .c-hint a{margin-left:8px;color:var(--brand);text-decoration:none;font-weight:500}
@@ -233,16 +275,6 @@
   .page-foot a{color:var(--text-3);cursor:pointer}
   .page-foot a:hover{color:var(--text)}
   .page-foot .sep{color:#334155}
-
-  /* 帮助弹层 */
-  .pop{display:none;position:fixed;top:64px;right:16px;z-index:70;width:300px;background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:14px 16px}
-  .pop.show{display:block}
-  .pop h3{font-size:13px;font-weight:700;margin-bottom:8px;display:flex;align-items:center;gap:8px}
-  .pop h3 svg{width:14px;height:14px;color:var(--brand)}
-  .pop .krow{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:var(--text-2);padding:4px 0}
-  .pop .krow kbd{font-size:11px;background:var(--card-2);border:1px solid var(--line);border-radius:5px;padding:1px 6px;color:var(--text)}
-  .pop .note{margin-top:8px;font-size:11.5px;color:var(--amber);display:flex;gap:6px;align-items:flex-start}
-  .pop .note svg{width:12px;height:12px;flex-shrink:0;margin-top:1px}
 
   /* 遮罩 */
   .mask{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:55}
@@ -263,317 +295,198 @@
   .drawer{display:flex;flex-direction:column;position:fixed;left:0;top:0;bottom:0;z-index:80;width:282px;background:var(--bg);padding:16px 12px 12px;transform:translateX(-105%);transition:.25s}
   .drawer.show{transform:none;box-shadow:var(--shadow)}
   .drawer .nav{margin-top:10px}
-
-  /* ============ 设置面板 ============ */
-  .st-mask{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:75}
-  .st-mask.show{display:block}
-  .st-panel{display:flex;flex-direction:column;position:fixed;top:0;right:0;bottom:0;z-index:80;width:404px;max-width:100%;background:var(--bg);border-left:1px solid var(--line-soft);transform:translateX(105%);transition:.28s cubic-bezier(.4,0,.2,1)}
-  .st-panel.show{transform:none;box-shadow:var(--shadow)}
-  .st-head{display:flex;align-items:center;gap:10px;padding:16px 20px 12px;border-bottom:1px solid var(--line-soft)}
-  .st-title{font-size:16px;font-weight:700;flex:1}
-  .st-close{width:32px;height:32px;border-radius:9px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--text-2);font-size:14px}
-  .st-close:hover{color:#fff;border-color:#39425c}
-  .st-nav{display:flex;gap:2px;padding:12px 16px 10px;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line-soft)}
-  .st-nav::-webkit-scrollbar{display:none}
-  .st-tab{flex-shrink:0;font-size:12.5px;padding:6px 12px;border-radius:8px;color:var(--text-3);cursor:pointer;white-space:nowrap;transition:.15s}
-  .st-tab:hover{color:var(--text)}
-  .st-tab.on{background:var(--card);color:#fff;font-weight:600;border:1px solid var(--line)}
-  .st-body{flex:1;overflow-y:auto;padding:16px 20px 24px}
-  .st-sec{display:none}
-  .st-sec.on{display:block}
-  .st-group{background:var(--card);border:1px solid var(--line);border-radius:var(--radius-sm);padding:2px 14px 6px;margin-bottom:12px}
-  .st-gt{font-size:11.5px;font-weight:700;color:var(--text-3);letter-spacing:.5px;padding:10px 0 2px}
-  .st-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 0;border-top:1px solid var(--line-soft)}
-  .st-group .st-gt + .st-row{border-top:none}
-  .st-lb{font-size:13px}
-  .st-lb kbd{font-size:11px;background:var(--card-2);border:1px solid var(--line);border-radius:5px;padding:0 5px;color:var(--text-2)}
-  .st-ds{font-size:11.5px;color:var(--text-3);margin-top:2px;line-height:1.45}
-  .st-val{flex-shrink:0;display:flex;align-items:center;gap:8px}
-  .st-sel{font-size:12px;color:var(--text-2);display:flex;align-items:center;gap:7px;cursor:pointer;border:1px solid var(--line);background:var(--card-2);border-radius:8px;padding:5px 10px}
-  .st-sel:hover{border-color:#39425c}
-  .st-sel .caret{color:var(--text-3);font-size:10px}
-  .st-seg{display:flex;background:var(--card-2);border:1px solid var(--line);border-radius:8px;padding:2px}
-  .st-seg span{font-size:11.5px;padding:3px 9px;border-radius:6px;color:var(--text-3);cursor:pointer;white-space:nowrap;transition:.15s}
-  .st-seg span:hover{color:var(--text)}
-  .st-seg span.on{background:var(--card);color:#fff;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.3)}
-  .sw{position:relative;width:34px;height:20px;background:var(--card-2);border:1px solid var(--line);border-radius:20px;cursor:pointer;transition:.2s;flex-shrink:0}
-  .sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--text-3);transition:.2s}
-  .sw.on{background:rgba(109,123,255,.35);border-color:var(--brand)}
-  .sw.on::after{left:16px;background:#fff;box-shadow:0 0 8px rgba(109,123,255,.6)}
-  .st-cap{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--line-soft);cursor:pointer}
-  .st-cap:first-of-type{border-top:none}
-  .st-cap:hover{background:rgba(255,255,255,.015);margin:0 -10px;padding-left:10px;padding-right:10px}
-  .st-cap .c-l{display:flex;align-items:center;gap:10px;min-width:0}
-  .st-cap .c-ic{width:30px;height:30px;border-radius:8px;background:var(--card-2);display:flex;align-items:center;justify-content:center;flex-shrink:0}
-  .st-cap .c-ic svg{width:15px;height:15px;color:var(--brand)}
-  .st-cap .c-t{font-size:13px;font-weight:600}
-  .st-cap .c-s{font-size:11.5px;color:var(--text-3);margin-top:1px}
-  .st-cap .c-r{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-3);flex-shrink:0}
-  .st-cap .c-r .ok{color:var(--green);font-weight:600}
-  .st-clear{font-size:12px;color:var(--amber);font-weight:600;cursor:pointer}
-  .st-clear:hover{text-decoration:underline}
-  .st-about{text-align:center;padding:16px 0 6px}
-  .st-about .a-logo{width:52px;height:52px;border-radius:15px;background:var(--brand-grad);display:flex;margin:0 auto 12px;align-items:center;justify-content:center;font-weight:800;font-size:24px;color:#fff;box-shadow:0 10px 24px rgba(109,123,255,.4)}
-  .st-about .a-name{font-size:15px;font-weight:700}
-  .st-about .a-ver{font-size:12px;color:var(--text-3);margin-top:3px;line-height:1.6}
-  .st-about .a-links{display:flex;justify-content:center;gap:2px;margin-top:12px;font-size:12px;color:var(--text-2)}
-  .st-about .a-links a{color:var(--text-2);cursor:pointer;padding:2px 8px}
-  .st-about .a-links a:hover{color:#fff}
-  @media(max-width:760px){.st-panel{width:100%}}
 </style>
 </head>
-<body>
-<div class="app">
+<body data-page-node-id="fXbA0L9oA17SnMLHTBFT8d">
+<div class="app" data-page-node-id="wnPX8G7ZdVrmLE4akqpt7Y">
   <!-- ======== 侧栏(桌面) ======== -->
-  <aside class="sidebar">
-    <div class="brand">
-      <div class="brand-logo">D</div>
-      <div>
-        <div class="brand-name">宏图科技</div>
-        <div class="brand-sub">财务一部</div>
+  <aside class="sidebar" data-page-node-id="jKNM401LlXX2slFh9KarNC">
+    <div class="brand" data-page-node-id="NnQMCqYYaBRrMpDRVvtwCC">
+      <div class="brand-logo" data-page-node-id="xQBA6CeaAFlT4nPjEdaMQl">D</div>
+      <div data-page-node-id="eiPVISczeSXwRHApoVSFj9">
+        <div class="brand-name" data-page-node-id="zgcmIJxwxdrMT66boCNih6">宏图科技</div>
+        <div class="brand-sub" data-page-node-id="tFAFrntF7ZUBY33Afv9YVn">财务一部</div>
       </div>
     </div>
-    <nav class="nav">
-      <div class="nav-card">
-        <div class="nav-item active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>首页</div>
-        <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>会话<span class="nav-badge hot">12</span></div>
-        <div class="sess-wrap">
-          <div class="sess"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/></svg></span><span class="t">7 月供应商对账与质损汇总</span><span class="tm">09:35</span></div>
-          <div class="sess"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.25c-3.5-2.5-6.5-1.7-8 0-1.6 1.7-2 4.6-.3 7 1.3 1.8 4 3.4 8.3 5.75"/></svg></span><span class="t">检索「电子承兑汇票背书规则」</span><span class="tm">09:12</span></div>
-          <div class="sess"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg></span><span class="t">起草供应商催款函</span><span class="tm hot">审批中</span></div>
-          <div class="sess-more">全部会话 →</div>
+    <nav class="nav" data-page-node-id="IZuLhzy1ozl6ka6MZ8Tl9x">
+      <div class="nav-card" data-page-node-id="jLeqtrjDfqDIBH48c4wH81">
+        <div class="nav-item active" data-page-node-id="N7gkcsWanNLzQ4yNEwctfZ"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="zpC7imex3ALNc1HrgwPGAn"><path d="M3 10.5L12 3l9 7.5" data-page-node-id="rYdlm0E0wiEaK6BA9DcDGD"/><path d="M5 9.5V21h14V9.5" data-page-node-id="jBOIXVVoo26JHEIwvUH672"/></svg>首页</div>
+        <div class="nav-sep"></div>
+        <div class="ai-row" data-page-node-id="2TAkjrVgEYtcUi4r8K4nsi">提示词<span class="dot" data-page-node-id="hGYo5VnbkjH66SOIparIKX"></span>技能<span class="dot" data-page-node-id="5CxwweeG2Dy8hnr1GLomBa"></span>连接器</div>
+        <div class="nav-item" data-page-node-id="s3kLdMr50fn956LwhHawO3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="6QQkbbZkULTL8vOjtHhDOO"><path d="M4 17l6-6-6-6" data-page-node-id="3gGwmN7iDmXsfse9lxgGwB"/><path d="M12 19h8" data-page-node-id="N95lnRI0BafMyWyDKTtHLM"/></svg>自动化</div>
+        <div class="nav-item" data-page-node-id="z4FjBDvGWSK1TvXJoUGtoP"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="qFJZa1cxErprP3u6iRClUF"><path d="M12 6.25c-3.5-2.5-6.5-1.7-8 0-1.6 1.7-2 4.6-.3 7 1.3 1.8 4 3.4 8.3 5.75 4.3-2.35 7-3.95 8.3-5.75 1.7-2.4 1.3-5.3-.3-7-1.5-1.7-4.5-2.5-8 0z" data-page-node-id="mkIqV1tTv2NkVSsg4zVFKC"/></svg>知识库<span class="nav-badge" data-page-node-id="Rn7h9Gi0kYGjEYwoHwHsuz">4</span></div>
+      </div>
+      <div class="nav-card" data-page-node-id="41pAQYgcVpguUxBaSgdzau">
+        <div class="card-t1" data-page-node-id="NlFktxt9CY7rQpbw6Oft0J"><span class="bar" style="background:linear-gradient(135deg,#f87171,#fbbf24)" data-page-node-id="DHbSdo04IqZXyY8joMc3dT"></span>业务审批<span class="nav-badge">5</span></div>
+        <div class="appr-wrap" data-page-node-id="5fUyHGI297fj56oHO7hYmM">
+        <div class="appr" data-page-node-id="1dYWy418iLSYi2OTMcJJaG"><span class="a-title" data-page-node-id="GgO5X6qxCOlS7Vb3vlmmrL">起草供应商催款函</span><span class="a-tag write" data-page-node-id="AVrVZH4x6DjoWxeve6pGZG">写操作</span></div>
+        <div class="appr" data-page-node-id="hN5XSKnZPn2vqReC1J6Oqe"><span class="a-title" data-page-node-id="ipwtbeLnCeHnRX6ucdKyz4">删除过期库存记录 236 条</span><span class="a-tag write" data-page-node-id="Enva8qyYIVba24Leo979fM">写操作</span></div>
+        <div class="appr" data-page-node-id="n1FVYfCP3A76ZhJ4F1MGmN"><span class="a-title" data-page-node-id="L1PKdpjFTCeOZDPpvA6Xog">批量更新供应商主数据</span><span class="a-tag conn" data-page-node-id="uQ7GpbRZLcrIDOsHXsiP7M">连接器</span></div>
+        <div class="appr"><span class="a-title">导出《9 月费用明细》</span><span class="a-tag export">导出</span></div>
+        <div class="appr"><span class="a-title">调整客户信用额度上限</span><span class="a-tag write">写操作</span></div>
+        <div class="appr"><span class="a-title">同步跨境电商订单至总账</span><span class="a-tag conn">连接器</span></div>
+        <div class="appr"><span class="a-title">重置成员数据访问范围</span><span class="a-tag write">写操作</span></div>
         </div>
       </div>
-      <div class="nav-card">
-        <div class="card-t1"><span class="bar" style="background:linear-gradient(135deg,#f87171,#fbbf24)"></span>待审批</div>
-        <div class="appr-wrap">
-          <div class="appr"><span class="a-title">起草供应商催款函</span><span class="a-tag write">写操作</span></div>
-          <div class="appr"><span class="a-title">删除过期库存记录 236 条</span><span class="a-tag write">写操作</span></div>
-          <div class="appr"><span class="a-title">批量更新供应商主数据</span><span class="a-tag conn">连接器</span></div>
+      <div class="nav-card grow" data-page-node-id="GxtPPxe8jRoIbSiM9oXVvD">
+        <div class="nav-item ws-root" data-page-node-id="BG8JcybY8LVK0DxQW0tfVm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="I45hglzQcTqTJQC0RskAPg"><path d="M3 7a2 2 0 0 1 2-2h3.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" data-page-node-id="D20RJBnfKOJGFp4ktoBFnX"/></svg>工作空间<span class="nav-badge" data-page-node-id="Lmjp6gPG4N1mKtJPPhtCQk">12</span><svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></div>
+        <div class="ws-wrap" data-page-node-id="FCURlGuttrqD7U7C8r9hxf">
+          <div class="ws-group">
+            <div class="ws-head"><span class="ws-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/></svg></span><span class="ws-n">财务一部</span><span class="ws-c">7</span><svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></div>
+            <div class="ws-body">
+              <div class="sess" data-page-node-id="DUz8rTErTkWONW4IKr8PED"><span class="t" data-page-node-id="MF3AMW8LCkD2GMyAGx6bO9">7 月供应商对账与质损汇总</span><span class="tm" data-page-node-id="3CjSidytU9ZhmFkTyNi29b">09:35</span></div>
+              <div class="sess" data-page-node-id="cJyNwW2X0lToPiGrFYMZy6"><span class="t" data-page-node-id="4oJ7VQxHMjAd1wGPGJswRG">检索「电子承兑汇票背书规则」</span><span class="tm" data-page-node-id="o0FtjtauDAMMP1lRwN5dSr">09:12</span></div>
+          <div class="sess" data-page-node-id="s9BzPooluDJLAxaicD54ss"><span class="t" data-page-node-id="EhNsTvLlEWwdRuBe1pgdqY">起草供应商催款函</span><span class="tm hot" data-page-node-id="5a6A3yBnMNzk4caDmAD7uc">审批中</span></div>
+              <div class="sess"><span class="t">汇总本月采购对账单</span><span class="tm">08:58</span></div>
+              <div class="sess"><span class="t">检查供应商履约风险</span><span class="tm">昨天</span></div>
+              <div class="sess"><span class="t">导出 Q3 应收账龄表</span><span class="tm">昨天</span></div>
+              <div class="sess"><span class="t">发票稽核异常清单复核</span><span class="tm">周一</span></div>
+            </div>
+          </div>
+          <div class="ws-group">
+            <div class="ws-head collapsed"><span class="ws-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/></svg></span><span class="ws-n">生产一部</span><span class="ws-c">3</span><svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></div>
+            <div class="ws-body">
+              <div class="sess"><span class="t">上周生产复盘报告</span><span class="tm">周四</span></div>
+              <div class="sess"><span class="t">产线良率波动归因</span><span class="tm">周三</span></div>
+              <div class="sess"><span class="t">清理过期库存记录</span><span class="tm hot">审批中</span></div>
+            </div>
+          </div>
+          <div class="ws-group">
+            <div class="ws-head collapsed"><span class="ws-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/></svg></span><span class="ws-n">产品研发</span><span class="ws-c">2</span><svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></div>
+            <div class="ws-body">
+              <div class="sess"><span class="t">API 网关限流方案评审</span><span class="tm">上周</span></div>
+              <div class="sess"><span class="t">检索「灰度发布规范」</span><span class="tm">上周</span></div>
+            </div>
+          </div>
+          <div class="sess-more" data-page-node-id="YKbYKY2N4YqWVuoftq3Zbw">查看全部工作空间 →</div>
         </div>
-      </div>
-      <div class="nav-card nav-pinned">
-        <div class="card-t1"><span class="bar" style="background:linear-gradient(135deg,#22d3ee,#a78bfa)"></span>AI 能力</div>
-        <div class="ai-row">提示词<span class="dot"></span>技能<span class="dot"></span>连接器</div>
-        <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>自动化</div>
-        <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.25c-3.5-2.5-6.5-1.7-8 0-1.6 1.7-2 4.6-.3 7 1.3 1.8 4 3.4 8.3 5.75 4.3-2.35 7-3.95 8.3-5.75 1.7-2.4 1.3-5.3-.3-7-1.5-1.7-4.5-2.5-8 0z"/></svg>知识库<span class="nav-badge">4</span></div>
       </div>
     </nav>
-    <div class="side-foot">
-      <div class="user-row">
-        <div class="avatar">张</div>
-        <div><div class="user-name">张伟</div><div class="user-role">部门管理员 · 财务一部</div></div>
-        <div class="gear" aria-label="设置"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.02a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.02a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.02a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></div>
+    <div class="side-foot" data-page-node-id="1aZbCvkCXqGKDuTjJseLgR">
+      <div class="user-row" data-page-node-id="Evg5kSCXfpy8WK1xr2STHm">
+        <div class="avatar" data-page-node-id="aZUglpUxZfIZ2DPlX3oIC1">张</div>
+        <div data-page-node-id="tqQAeNm7r7dxudKCJnIF8t"><div class="user-name" data-page-node-id="Uo0Agb5WydM4EaMq0XhOE4">张伟</div><div class="user-role" data-page-node-id="Aws9wxuJJ5rrVG83ZKqbA5">部门管理员 · 财务一部</div></div>
+        <div class="gear" id="sideSettingsBtn" aria-label="设置"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.02a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.02a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.02a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></div>
       </div>
     </div>
   </aside>
 
   <!-- ======== 主区 ======== -->
-  <div class="main">
-    <header class="topbar">
-      <div class="menu-btn" id="menuBtn" aria-label="菜单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></div>
-      <div class="tb-title">首页 <span class="env-tag">本地执行 · 云端管控</span></div>
-      <div class="st-pill cyan hide-sm" title="云端管控"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg></span><span class="sub">云端管控</span><span class="lbl">已连接</span></div>
-      <div class="st-pill violet hide-sm" title="主模型"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="5"/></svg></span><span class="sub">DeepSeek-V3</span></div>
-      <div class="tb-right">
-        <div class="st-pill red" title="待审批"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></span><span class="lbl">待审批</span>&nbsp;<b>3</b></div>
-        <button class="icon-btn" id="helpBtn" aria-label="帮助"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg></button>
-        <button class="icon-btn" aria-label="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.02a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.02a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.02a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+  <div class="main" data-page-node-id="d6glbwgTmW0Rnh02X1FD46">
+    <header class="topbar" data-page-node-id="Bl08xVTyOn4NCiz7Psti5y">
+      <div class="menu-btn" id="menuBtn" aria-label="菜单" data-page-node-id="BLeZ7kdFX688GlLLnxm7NZ"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="FMiIVX1ZAE5NA70q5QcFHA"><path d="M4 6h16M4 12h16M4 18h16" data-page-node-id="aC8NMnpSLvM22ECj8vBhcO"/></svg></div>
+      <div class="tb-center">
+        <nav class="tb-tabs" id="tbTabs">
+          <div class="tb-tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>首页</div>
+          <span class="tb-sep"></span>
+          <div class="tb-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/></svg>工作空间</div>
+          <span class="tb-sep"></span>
+          <div class="tb-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg>业务审批</div>
+          <span class="tb-sep"></span>
+          <div class="tb-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 12h6M9 16h4"/></svg>业务辅助填报</div>
+          <span class="tb-sep"></span>
+          <div class="tb-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>交叉风控</div>
+          <span class="tb-sep"></span>
+          <div class="tb-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="18" r="2"/><path d="M6 8v4a4 4 0 0 0 4 4h6"/></svg>工作流编排</div>
+          <span class="tb-sep"></span>
+          <div class="tb-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>单据预审</div>
+          <span class="tb-sep"></span>
+          <div class="tb-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h8M4 12h2M4 18h8"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg>流程治理</div>
+          <span class="tb-sep"></span>
+          <div class="tb-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15L19 4"/><path d="M17 6l2 2"/><path d="M14 9l2 2"/></svg>我的授权</div>
+        </nav>
+      </div>
+      <div class="tb-right" data-page-node-id="8Az03QAadALg3NVS5FBEha">
+        <span class="env-tag" data-page-node-id="UtitawaOrFnLSpLacacAUw">本地执行 · 云端管控</span>
+        <div class="st-pill cyan hide-sm" title="云端管控" data-page-node-id="UnMKIUHWCfAibRpuDQZiGj"><span class="ic" data-page-node-id="saYHkU8kfVaUZqYevHI357"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="IEqPGD6IR1bsCLQP7Glz8U"><path d="M5 12.55a11 11 0 0 1 14.08 0" data-page-node-id="HsSWjRDUhW9F5ulwWj3SZj"/><path d="M1.42 9a16 16 0 0 1 21.16 0" data-page-node-id="YWfu6sPyDOfEgreeCpDpxB"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0" data-page-node-id="9L7c3quiYeDYD7T6gqFbAg"/><circle cx="12" cy="20" r="1" data-page-node-id="VexpwF6psu8QsyybZgGEg4"/></svg></span><span class="sub" data-page-node-id="XeX2QIf5HeHc9txjlnxL7K">云端管控</span><span class="lbl" data-page-node-id="vhwBlFkV8sFtL4wtgvvHkr">已连接</span></div>
+        <div class="st-pill red" title="待审批" data-page-node-id="BcqeK8wlPeAawvOMSiH2WE"><span class="ic" data-page-node-id="eKKD4npo6lpKAN5xRY2nfi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="aKRCaUpgSi0cNJMyO1eejp"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" data-page-node-id="IPIxqLLNiiRjLu5EUOMzoj"/><path d="M13.7 21a2 2 0 0 1-3.4 0" data-page-node-id="Nk3BrtmBtsaEjZAo1Mvov1"/></svg></span><b data-page-node-id="Ej9ljDFX620YH97hYWcmVV">3</b></div>
+        
+        <button class="icon-btn" id="settingsBtn" aria-label="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.02a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.02a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.02a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
       </div>
     </header>
 
-    <div class="page">
+    <div class="page" data-page-node-id="vqHjlParnXUDZstcR7skAU">
       <!-- 今日概览 -->
-      <div class="overview anim anim-1">
-        <div class="ov-main">
-          <h1>您好，张伟<span class="workspace-tag">财务一部</span></h1>
-          <p>今天 9月30日 周三 · 待办从这里开始，指令从这里发出</p>
+      <div class="overview anim anim-1" data-page-node-id="8GOqOHUPnckktaKBtzYIf3">
+        <div class="ov-main" data-page-node-id="6l7w7As1RpVYWPZS43ncZq">
+          <h1 data-page-node-id="ROBszTNQLwLuix9kiyGMKo">您好，张伟<span class="workspace-tag" data-page-node-id="JZJD29KIHDbhMp1MwdyK9e">财务一部</span></h1>
+          <p data-page-node-id="VELTD4I7WPMlh7kb3sz3Km">今天 9月30日 周三 · 待办从这里开始，指令从这里发出</p>
         </div>
-        <div class="ov-cards">
-          <div class="ov-card red"><span class="dot-i"></span><div>待办审批<br><b>3</b> 项</div></div>
-          <div class="ov-card amber"><span class="dot-i"></span><div>进行中<br><b>1</b> 项</div></div>
-          <div class="ov-card green"><span class="dot-i"></span><div>主模型<br><b>V3</b> 就绪</div></div>
+        <div class="ov-cards" data-page-node-id="h6kiXKaDQFstUgQQTCnNat">
+          <div class="ov-card red" data-page-node-id="VPE3DjlEEsaH7p2wkJe2n7"><span class="dot-i" data-page-node-id="PByjuCAPHWgd8ig4fyJ9yz"></span><div data-page-node-id="k47wY8apZxpdhgaj4RCrCk">待办审批<br data-page-node-id="n5Qe2dCIDPBJkcMagueinC"><b data-page-node-id="JMF87cDkXMBsmEfnbT75QW">3</b> 项</div></div>
+          <div class="ov-card amber" data-page-node-id="jBQ6EHH0yKWnBT3CI05pXR"><span class="dot-i" data-page-node-id="AlNeUdR3uKyGOYcPLJlvGA"></span><div data-page-node-id="59MpT20peD26vCcNuPgkZh">进行中<br data-page-node-id="Pks7O4Q8I9ClfBBOMoRVbE"><b data-page-node-id="92VWm988U8Lj0xiLvNchlz">1</b> 项</div></div>
+          <div class="ov-card green" data-page-node-id="EGB3I5E9YJIcYu97SD31w4"><span class="dot-i" data-page-node-id="Bi9YNGZIqeBG7bLhBkIco0"></span><div data-page-node-id="jRfHF7MMAAR5varm5AyZ7m">主模型<br data-page-node-id="hoPiGYghjci7MkKkA4TrL0"><b data-page-node-id="pgfXfA1LFmFJa3gNkiN1Xu">V3</b> 就绪</div></div>
         </div>
       </div>
 
       <!-- 待我审批 -->
-      <div class="section anim anim-2" id="todoSection">
-        <div class="sec-head">
-          <div class="sec-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>审批中心</div>
-          <div class="apv-tabs" id="apvTabs">
-            <span class="at-tab on" data-t="in">待我审批<span class="cnt">4</span></span>
-            <span class="at-tab" data-t="out">我发起的<span class="cnt cyan">2</span></span>
+      <div class="section anim anim-2" id="todoSection" data-page-node-id="QfEtj55t8bq0zkuXGoCcO9">
+        <div class="sec-head" data-page-node-id="IoEO5odHwAaWopeQFSYola">
+          <div class="sec-title" data-page-node-id="HddiLEoRMr5WsbQxW2U5Ln"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="dcrDTYPdztoPHMuRDhFFSw"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" data-page-node-id="x4uIcwjBSRnwrQzm0cVHvm"/><path d="M13.7 21a2 2 0 0 1-3.4 0" data-page-node-id="S38XGZTGeLNaD0g7sHgkUU"/></svg>审批中心</div>
+          <div class="apv-tabs" id="apvTabs" data-page-node-id="UywihnEQIkjRFw4aF0Gw52">
+            <span class="at-tab on" data-t="in" data-page-node-id="TuGB1mJDCeHQw5CNKSJX7E">待我审批<span class="cnt" data-page-node-id="9KI8TYFOCbthmGYBdSUxvd">4</span></span>
+            <span class="at-tab" data-t="out" data-page-node-id="24OfVC0NbcrrFDCLwaV5DF">我发起的<span class="cnt cyan" data-page-node-id="LFX5nCNYH3ICGRksQ7RdWC">2</span></span>
           </div>
-          <div class="sec-more">打开审批中心 →</div>
+          <div class="sec-more" data-page-node-id="ZAUdOFWKNxoGh5soXOPNKz">打开审批中心 →</div>
         </div>
-        <div class="todo-list" id="apvIn">
-          <div class="todo"><div class="t-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M22 7l-10 6L2 7"/></svg></div><div class="t-body"><div class="t-title">起草供应商催款函</div><div class="t-sub"><span class="who">张伟 · 财务一部</span><span>09:30</span><span class="a-tag write">写操作 · 发送邮件</span></div></div><div class="t-ops"><button class="btn ok">同意</button><button class="btn no">驳回</button></div></div>
-          <div class="todo"><div class="t-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></div><div class="t-body"><div class="t-title">删除过期库存记录 236 条</div><div class="t-sub"><span class="who">李娜 · 生产一部</span><span>09:12</span><span class="a-tag write">写操作 · 影响 4 个表</span></div></div><div class="t-ops"><button class="btn ok">同意</button><button class="btn no">驳回</button></div></div>
-          <div class="todo"><div class="t-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M2 7V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v2"/></svg></div><div class="t-body"><div class="t-title">批量更新供应商主数据</div><div class="t-sub"><span class="who">王敏 · 财务一部</span><span>08:45</span><span class="a-tag conn">连接器 · 金蝶云星空</span></div></div><div class="t-ops"><button class="btn ok">同意</button><button class="btn no">驳回</button></div></div>
-          <div class="todo"><div class="t-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg></div><div class="t-body"><div class="t-title">导出《对账单一期》Excel</div><div class="t-sub"><span class="who">张伟 · 财务一部</span><span>08:20</span><span class="a-tag export">导出 · 脱敏后交付</span></div></div><div class="t-ops"><button class="btn ok">同意</button><button class="btn no">驳回</button></div></div>
+        <div class="todo-list" id="apvIn" data-page-node-id="cuhKaJCzlphxswDPIu66wJ">
+          <div class="todo" data-page-node-id="uUvttTNeu3A67SFm5AHCKb"><div class="t-ic" data-page-node-id="mb43IyMzkA4DxdBPJpHLly"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="tGMqEQI32Jp0sGCODpRcAk"><rect x="2" y="4" width="20" height="16" rx="2" data-page-node-id="0XHpWIYzZBJzRFrZSyo58b"/><path d="M22 7l-10 6L2 7" data-page-node-id="BqVkzrPUlUKvRk8ABQpE8A"/></svg></div><div class="t-body" data-page-node-id="55MlpFAcK4BqKVqghlOuB1"><div class="t-title" data-page-node-id="9ntYY8fpUeqfSfGeOcDHSA">起草供应商催款函</div><div class="t-sub" data-page-node-id="mVuhRn7nuRPBcaFNHaEUB9"><span class="who" data-page-node-id="934qRjNXQxBaAukYdH7Xi8">张伟 · 财务一部</span><span data-page-node-id="hF9TEzVXDFVewaikWCI7v0">09:30</span><span class="a-tag write" data-page-node-id="s52IlmjOIQSyvbI6SvfZow">写操作 · 发送邮件</span></div></div><div class="t-ops" data-page-node-id="rlvkTeGHBwQEsZ8aASLqoW"><button class="btn ok" data-page-node-id="yNrPFYaAPJMCPE90luvOP1">同意</button><button class="btn no" data-page-node-id="BiqiJsiFxYmF42MwYf2TMC">驳回</button></div></div>
+          <div class="todo" data-page-node-id="iJTVp69Dl2SKPwwZK4POnV"><div class="t-ic" data-page-node-id="ai9lLSXOeM78rFnjx3HuwF"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="5Kb3tufDly4C0AYROxAw6P"><path d="M3 6h18" data-page-node-id="7FBdk8kzjtMgRCyT04LMrb"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" data-page-node-id="NBxHUbFkJdkvoATAU2TNqE"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" data-page-node-id="eDMUuckfM3euzm3b054X8p"/></svg></div><div class="t-body" data-page-node-id="K9QDBBP1qK74gBHs6oTFtY"><div class="t-title" data-page-node-id="BQP9YJ1nivmIZ1IalC6Nsx">删除过期库存记录 236 条</div><div class="t-sub" data-page-node-id="ndw8uKHsEX9wIQRFDqN7cJ"><span class="who" data-page-node-id="PGTZyJgpCAF84kyccnWMAy">李娜 · 生产一部</span><span data-page-node-id="jrjanAeuoDSp2KUdZrDZQE">09:12</span><span class="a-tag write" data-page-node-id="1QLK72HixnD4wPJhbunCQC">写操作 · 影响 4 个表</span></div></div><div class="t-ops" data-page-node-id="gbmM61MnJ9Rlq14hSlKUyl"><button class="btn ok" data-page-node-id="0fo5CQIWSmDSHidyEXGAje">同意</button><button class="btn no" data-page-node-id="5PHcoEr055uq6nkOqVP836">驳回</button></div></div>
+          <div class="todo" data-page-node-id="QeStRLkevebQlHIyd7HKoB"><div class="t-ic" data-page-node-id="tvBnGiH8K6sdqZgVFW8tzy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="eWYHsv5PHq3r1HJR20Fil6"><rect x="2" y="7" width="20" height="14" rx="2" data-page-node-id="KmFp4vMZmlfYScyVFTatDx"/><path d="M2 7V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v2" data-page-node-id="HTCya2hAFy6H0uSiRt1rCc"/></svg></div><div class="t-body" data-page-node-id="Rsh7j7sfBvYPaEG2XJhpDw"><div class="t-title" data-page-node-id="OkpCvF4nlSkm6KEOkd0tSP">批量更新供应商主数据</div><div class="t-sub" data-page-node-id="x1bBzdyIPob5M7u1ugavyB"><span class="who" data-page-node-id="BATRKpDqJC4O2FHcPaCJdw">王敏 · 财务一部</span><span data-page-node-id="FfCPaGzdt7ctOok7fFW0qf">08:45</span><span class="a-tag conn" data-page-node-id="H3wR9X52yxyHeVnpQDR0dJ">连接器 · 金蝶云星空</span></div></div><div class="t-ops" data-page-node-id="UYZeSwEeXx1RYL2CdP4Huy"><button class="btn ok" data-page-node-id="1xkqkYgADH4DBZi1DdLVTU">同意</button><button class="btn no" data-page-node-id="ohlXysrwHlMxpDQnPffYaF">驳回</button></div></div>
+          <div class="todo" data-page-node-id="cSaeXVdL8g5Ce58bztQPJw"><div class="t-ic" data-page-node-id="FKkGqhQUSnUZYycHhb61HH"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="bJIUdb1nKNRyBXR8LxXBQS"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" data-page-node-id="AVpLO6ICts6A06QTnLhcib"/><path d="M7 10l5 5 5-5" data-page-node-id="nvCXNXTNDE1SZgGZkezFSe"/><path d="M12 15V3" data-page-node-id="4ZFbMWyFv0NrHTS6pN4011"/></svg></div><div class="t-body" data-page-node-id="aCTxhs8Xf3Y6vwyqeeLsxN"><div class="t-title" data-page-node-id="wNUPcbFjWxAyI6tdQzcLzP">导出《对账单一期》Excel</div><div class="t-sub" data-page-node-id="WTTNiYLR9I36qUPmUPC5mC"><span class="who" data-page-node-id="To060wpGmByp1Ck7Pt3icC">张伟 · 财务一部</span><span data-page-node-id="HEDBT5Gv3nqBDyoQ9vZQp7">08:20</span><span class="a-tag export" data-page-node-id="7mDAxYuF7Cb0PSCoUObFFn">导出 · 脱敏后交付</span></div></div><div class="t-ops" data-page-node-id="0qriC4sSLIIgYOAW0UazwG"><button class="btn ok" data-page-node-id="YEkl2KGx5VRRVDCkPXNPJT">同意</button><button class="btn no" data-page-node-id="Pjo1ELAUUnriPcb2ECAVrM">驳回</button></div></div>
         </div>
-        <div class="todo-list" id="apvOut" style="display:none">
-          <div class="todo"><div class="t-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M19 9l-5 5-4-4-4 4"/></svg></div><div class="t-body"><div class="t-title">周生产复盘报告 · 数据校验</div><div class="t-sub"><span class="who">张伟 · 06-30 09:05</span><span class="a-tag skill">发起 · Skill 生产复盘</span></div></div><span class="t-status wait">待审批</span></div>
-          <div class="todo"><div class="t-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9"/><path d="M14 17H5"/><path d="M17 3v4l4 4-4 4"/><path d="M7 21v-4l-4-4 4-4"/></svg></div><div class="t-body"><div class="t-title">批量同步供应商账期</div><div class="t-sub"><span class="who">张伟 · 06-29 16:40</span><span class="a-tag conn">发起 · 金蝶云星空</span></div></div><span class="t-status doing">审批中</span></div>
+        <div class="todo-list" id="apvOut" style="display:none" data-page-node-id="4Rd1kmHL7OHZYnZzBnurVw">
+          <div class="todo" data-page-node-id="wuv31bVDYRFlqARcoo0RHi"><div class="t-ic" data-page-node-id="CV8rOND9NmCEr9EhKOBkRR"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="6FP5DAIp6gzyUr8laKa6cK"><path d="M3 3v18h18" data-page-node-id="6Fk4t7pNAWW23Grlr1VIbX"/><path d="M19 9l-5 5-4-4-4 4" data-page-node-id="Lbzn1NBh3UmM6mZKD5gee2"/></svg></div><div class="t-body" data-page-node-id="CR5GVYgq80gX07zDFitx3B"><div class="t-title" data-page-node-id="D5BOHYv42oIBiPLcdceZIY">周生产复盘报告 · 数据校验</div><div class="t-sub" data-page-node-id="2R3XInZjn3329YkHW4PonD"><span class="who" data-page-node-id="0fJylnpeDQk7S0oNqymN4j">张伟 · 06-30 09:05</span><span class="a-tag skill" data-page-node-id="UECBlqsdpDRNHO8CD7fJDC">发起 · Skill 生产复盘</span></div></div><span class="t-status wait" data-page-node-id="i4JTBNyS1uXxvqFXYbZHOr">待审批</span></div>
+          <div class="todo" data-page-node-id="YnaJK2FIv1CnEo4usRQwxt"><div class="t-ic" data-page-node-id="xDlkCrXbW8otDYaRlC38CO"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="VEbt9iHbi12QjDPLARdOJF"><path d="M20 7h-9" data-page-node-id="QAyGyebqRZT8PdKqjdrgvZ"/><path d="M14 17H5" data-page-node-id="c2fuA4MrOJkDTD6Z7Tjcjc"/><path d="M17 3v4l4 4-4 4" data-page-node-id="HMxCEq3qoIoG4XvLCe3rnf"/><path d="M7 21v-4l-4-4 4-4" data-page-node-id="p0C5pO4sbAwNXMjf9J2Gw4"/></svg></div><div class="t-body" data-page-node-id="pMRsYr69EYeKyt7xDpPVi5"><div class="t-title" data-page-node-id="MY218NCA2zbQJ4K9Cp9kXC">批量同步供应商账期</div><div class="t-sub" data-page-node-id="OSbznUdQztsOFGnFBIZdAf"><span class="who" data-page-node-id="2gLQk7hVlgikw806klQp9T">张伟 · 06-29 16:40</span><span class="a-tag conn" data-page-node-id="MFOUNs7rVv0b3eONvzBj7K">发起 · 金蝶云星空</span></div></div><span class="t-status doing" data-page-node-id="shJLH6A3ffZPEpXAsqzOCb">审批中</span></div>
         </div>
       </div>
 
       <!-- 聊天窗口 -->
-      <div class="home-mid anim anim-3">
-        <div class="composer" id="composer">
-          <div class="quickbar">
-            <div class="qb-chips" id="qbChips">
-              <span class="chip" data-v="汇总本月采购对账单">汇总本月采购对账单</span>
-              <span class="chip" data-v="生成上周生产复盘报告">生成上周生产复盘报告</span>
-              <span class="chip" data-v="检查供应商履约风险">检查供应商履约风险</span>
-              <span class="chip" data-v="查询库存健康度">查询库存健康度</span>
+      <div class="home-mid anim anim-3" data-page-node-id="mItK28GO6zGLw92B3oeZNC">
+        <div class="composer" id="composer" data-page-node-id="iXw2ZMKqdQPvABLD1g6kF1">
+          <div class="quickbar" data-page-node-id="bQvLeJZXK9VXh5OiT9aFGG">
+            <div class="qb-chips" id="qbChips" data-page-node-id="5ZRI8ePsP9AnEiRyca6Vy5">
+              <span class="chip" data-v="汇总本月采购对账单" data-page-node-id="WSRHAHp1ZFERGmhT06vfka">汇总本月采购对账单</span>
+              <span class="chip" data-v="生成上周生产复盘报告" data-page-node-id="mixynfETE0RHOHW2yySMV3">生成上周生产复盘报告</span>
+              <span class="chip" data-v="检查供应商履约风险" data-page-node-id="HxyX2PE5VrwCVcXe2wFN3z">检查供应商履约风险</span>
+              <span class="chip" data-v="查询库存健康度" data-page-node-id="9FhyV5I4rrXh4a2bAGGXgF">查询库存健康度</span>
             </div>
-            <button class="qb-edit" id="qbEdit" aria-label="编辑快捷指令"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>
-            <button class="qb-edit" id="qbMax" aria-label="放大聊天窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg></button>
+            <button class="qb-edit" id="qbEdit" aria-label="编辑快捷指令" data-page-node-id="hwqTf6Ct6pu02Lm4jGHwVz"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="pRU79Hed8ggYYFFlLhb1zi"><path d="M12 20h9" data-page-node-id="vnnBaMo15uQvtp1a8Qaj8S"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" data-page-node-id="4lkQJVaYH5w6ARhHfNSn06"/></svg></button>
+            <button class="qb-edit" id="qbMax" aria-label="放大聊天窗口" data-page-node-id="7Neegqvpx4UDyZFh0wfquB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="Pk0cHOiaVvpFatDbpiQVl6"><path d="M15 3h6v6" data-page-node-id="AFvnmGShizEAkLLPLDM35u"/><path d="M9 21H3v-6" data-page-node-id="bqJcWKSgvoVUFFCCChyNL8"/><path d="M21 3l-7 7" data-page-node-id="d4vtsbiWx93quT9124GgkT"/><path d="M3 21l7-7" data-page-node-id="RpSGXNrcztHg13g5kcJLwG"/></svg></button>
           </div>
-          <div class="qb-addbar" id="qbAddbar">
-            <input id="qbInput" placeholder="输入新的快捷指令，回车确认…" aria-label="新快捷指令">
-            <button class="qb-done" id="qbAddOk">添加</button>
+          <div class="qb-addbar" id="qbAddbar" data-page-node-id="px2bebqcpM9zTlPgPNMM7B">
+            <input id="qbInput" placeholder="输入新的快捷指令，回车确认…" aria-label="新快捷指令" data-page-node-id="GqP2DCL8VaLKqu8UVcznMx">
+            <button class="qb-done" id="qbAddOk" data-page-node-id="7iNFJsD3UITIInRSXIwEAW">添加</button>
           </div>
-          <div class="c-area">
+          <div class="c-area" data-page-node-id="7V1TktS5uXojaeDVIF02nN">
             <textarea class="c-input" id="cInput" rows="3" placeholder="描述你要执行的业务任务，如：汇总本月采购对账单…"></textarea>
-            <button class="send-btn" id="sendBtn" disabled aria-label="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg></button>
+            <button class="send-btn" id="sendBtn" disabled aria-label="发送" data-page-node-id="OkIZPKhMOMH8otsWAk6CPo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="gYvp9y38F5lC1HHvYXK8Yd"><path d="M22 2L11 13" data-page-node-id="khlHjBsH5rQAaEK2o2PZMs"/><path d="M22 2l-7 20-4-9-9-4z" data-page-node-id="tbVqZbi2l0Jbz00qbg9vWq"/></svg></button>
           </div>
-          <div class="c-tools">
-            <div class="tool on" id="wsTool" title="点击切换工作空间"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>选择工作空间 <span class="tag" id="wsName">财务一部</span><span class="caret">▾</span></div>
-            <div class="c-hint"><span class="guard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/></svg>写操作进入人工审批</span><span><kbd>/</kbd> 唤起 Skill</span><span><kbd>#</kbd> 引用知识库</span><span><kbd>@</kbd> 连接器</span><span><kbd>Enter</kbd> 发送</span><a href="#" onclick="return false">帮助</a></div>
+          <div class="c-tools" data-page-node-id="DxsYbCKGFlVxPLo363p0LX">
+            <div style="position:relative">
+              <div class="tool" id="plusTool" title="模式 · 技能 · 连接器" data-page-node-id="uOTGOjz7OqBFRnOGgj9F5U"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></div>
+              <div class="plus-pop" id="plusPop">
+                <div class="pi" data-plus="mode"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>模式<span class="arr">▸</span></div>
+                <div class="pi" data-plus="skill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>技能<span class="arr">▸</span></div>
+                <div class="pi" data-plus="conn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>连接器<span class="arr">▸</span></div>
+              </div>
+            </div>
+            <div class="tool on" id="wsTool" title="点击切换工作空间" data-page-node-id="uOTGOjz7OqBFRnOGgj9F5T"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="25HcFDPLaoH9GR8RtlmX6b"><rect x="3" y="3" width="18" height="18" rx="2" data-page-node-id="WnF41wvK0IaTb07cNruCQ5"/><path d="M3 9h18M9 21V9" data-page-node-id="UNO8N0rtabek4ljYHDOC6x"/></svg>工作空间 <span class="tag" id="wsName" data-page-node-id="nKCq2eh6v9BQQcuztqi9fN">财务一部</span><span class="caret" data-page-node-id="UurcU7kIAEwi4bHCmWJHUM">▾</span></div>
+            <div class="c-hint" data-page-node-id="qZgFPP5FsABVVSSRSyfHoz"><span class="guard" data-page-node-id="GpqdB2v1m2eieQ6KJrw1Nu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="qkcWS2OSbaRlNN5jb9DMgA"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z" data-page-node-id="F5a6Cy29ed3SExCi5jqiNj"/></svg>写操作进入人工审批</span><span data-page-node-id="cz2x9ExyKotFuoEp9rPiaO"><kbd data-page-node-id="GxmoQgXhSdbRZqANISMap4">/</kbd> 唤起 Skill</span><span data-page-node-id="dhh8IPOxMe2bbancxTebIh"><kbd data-page-node-id="ABmm35GhM962zUrQeInteF">#</kbd> 引用知识库</span><span data-page-node-id="TRrWVwFxnaJJD5XIzl4Il7"><kbd data-page-node-id="WQS7DWHAQYaEGksP48QcEV">@</kbd> 连接器</span><span data-page-node-id="CPxCb8SHpMqdw0G0r6ycB4"><kbd data-page-node-id="DeDAiweBwynFl3os8klBwl">Enter</kbd> 发送</span></div>
           </div>
         </div>
       </div>
 
-      <footer class="page-foot">
-        <span><a onclick="return false">操作手册</a> <span class="sep">·</span> <a onclick="return false">快捷键说明</a> <span class="sep">·</span> <a onclick="return false">数据安全白皮书</a></span>
-        <span>DASEP 数字AI智能执行中枢 · v2.4 · 本地执行</span>
+      <footer class="page-foot" data-page-node-id="6l1vwv6POKApyezpDHB8GZ">
+        <span data-page-node-id="BIC474QycCrFNaUlGfSrSL"><a onclick="return false" data-page-node-id="QIAeFT4cChdsQI3U2gZ7S9">操作手册</a> <span class="sep" data-page-node-id="msA1TOfcXpbj9Qxdv2jmu1">·</span> <a onclick="return false" data-page-node-id="GHyTN2GfBHF6tE3erZo70y">快捷键说明</a> <span class="sep" data-page-node-id="kkw4AjVEAVNn306oNAk0Vt">·</span> <a onclick="return false" data-page-node-id="7aeTey1FVfXAOOyLRIsIit">数据安全白皮书</a></span>
+        <span data-page-node-id="moClyQd63ajGX8CmjPdKiY">DASEP 数字AI智能执行中枢 · v2.4 · 本地执行</span>
       </footer>
     </div>
   </div>
 </div>
 
 <!-- 放大遮罩 -->
-<div class="mask" id="maxMask"></div>
-<!-- 帮助弹层 -->
-<div class="pop" id="helpPop">
-  <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>快捷键与提示</h3>
-  <div class="krow"><span>发送消息</span><kbd>Enter</kbd></div>
-  <div class="krow"><span>换行</span><kbd>Shift+Enter</kbd></div>
-  <div class="krow"><span>唤起 Skill</span><kbd>/</kbd></div>
-  <div class="krow"><span>引用知识库</span><kbd>#</kbd></div>
-  <div class="krow"><span>退出放大 / 关闭弹层</span><kbd>Esc</kbd></div>
-  <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/></svg>写操作、导出与跨库请求都会先进入人工审批，可在「待我审批」查看。</div>
-</div>
-
-<!-- 设置面板 -->
-<div class="st-mask" id="stMask"></div>
-<aside class="st-panel" id="stPanel">
-  <div class="st-head">
-    <div class="st-title">设置</div>
-    <button class="st-close" id="stClose" aria-label="关闭设置">✕</button>
-  </div>
-  <div class="st-nav">
-    <span class="st-tab on" data-s="gen">通用</span>
-    <span class="st-tab" data-s="model">模型与智能</span>
-    <span class="st-tab" data-s="as">审批与安全</span>
-    <span class="st-tab" data-s="cap">AI 能力</span>
-    <span class="st-tab" data-s="sync">数据与同步</span>
-    <span class="st-tab" data-s="about">关于</span>
-  </div>
-  <div class="st-body">
-
-    <!-- 通用 -->
-    <div class="st-sec on" data-s="gen">
-      <div class="st-group">
-        <div class="st-gt">显示</div>
-        <div class="st-row"><div><div class="st-lb">语言</div><div class="st-ds">界面与回复默认语言</div></div><div class="st-val"><div class="st-seg"><span class="on">简体中文</span><span>English</span></div></div></div>
-        <div class="st-row"><div><div class="st-lb">外观</div><div class="st-ds">跟随系统时自动切换深浅色</div></div><div class="st-val"><div class="st-seg"><span class="on">深色</span><span>浅色</span><span>跟随系统</span></div></div></div>
-      </div>
-      <div class="st-group">
-        <div class="st-gt">工作空间</div>
-        <div class="st-row"><div><div class="st-lb">默认工作空间</div><div class="st-ds">新会话的默认上下文</div></div><div class="st-val"><div class="st-sel">财务一部<span class="caret">▾</span></div></div></div>
-        <div class="st-row"><div><div class="st-lb">默认数据域</div><div class="st-ds">任务可访问的数据范围</div></div><div class="st-val"><div class="st-sel">财务<span class="caret">▾</span></div></div></div>
-        <div class="st-row"><div><div class="st-lb">桌面通知</div><div class="st-ds">审批到达、执行完成与异常提醒</div></div><div class="st-val"><div class="sw on"></div></div></div>
-      </div>
-    </div>
-
-    <!-- 模型与智能 -->
-    <div class="st-sec" data-s="model">
-      <div class="st-group">
-        <div class="st-gt">模型</div>
-        <div class="st-row"><div><div class="st-lb">主模型</div><div class="st-ds">任务理解与执行编排</div></div><div class="st-val"><div class="st-seg"><span class="on">DeepSeek-V3</span><span>DeepSeek-R1</span></div></div></div>
-        <div class="st-row"><div><div class="st-lb">推理强度</div><div class="st-ds">越高越谨慎、耗时略长</div></div><div class="st-val"><div class="st-seg"><span>谨慎</span><span class="on">均衡</span><span>激进</span></div></div></div>
-        <div class="st-row"><div><div class="st-lb">云端管控路由</div><div class="st-ds">全部调用经企业管控出口</div></div><div class="st-val"><div class="sw on"></div></div></div>
-      </div>
-      <div class="st-group">
-        <div class="st-gt">快捷唤起</div>
-        <div class="st-row"><div><div class="st-lb"><kbd>/</kbd> 唤起 Skill</div><div class="st-ds">输入时展开技能面板</div></div><div class="st-val"><div class="sw on"></div></div></div>
-        <div class="st-row"><div><div class="st-lb"><kbd>#</kbd> 引用知识库</div><div class="st-ds">检索企业知识后回复</div></div><div class="st-val"><div class="sw on"></div></div></div>
-        <div class="st-row"><div><div class="st-lb"><kbd>@</kbd> 连接器</div><div class="st-ds">调用企业业务系统</div></div><div class="st-val"><div class="sw on"></div></div></div>
-      </div>
-    </div>
-
-    <!-- 审批与安全 -->
-    <div class="st-sec" data-s="as">
-      <div class="st-group">
-        <div class="st-gt">人工审批</div>
-        <div class="st-row"><div><div class="st-lb">写操作进入人工审批</div><div class="st-ds">增删改、跨库请求执行前需审批</div></div><div class="st-val"><div class="sw on"></div></div></div>
-        <div class="st-row"><div><div class="st-lb">导出文件自动脱敏</div><div class="st-ds">手机号、账号、证件号等遮蔽</div></div><div class="st-val"><div class="sw on"></div></div></div>
-        <div class="st-row"><div><div class="st-lb">高风险操作二次确认</div><div class="st-ds">批量删除、清空、全量更新需手动确认</div></div><div class="st-val"><div class="sw on"></div></div></div>
-        <div class="st-row"><div><div class="st-lb">审批超时提醒</div><div class="st-ds">审批人长时间未处理时追催</div></div><div class="st-val"><div class="st-sel">30 分钟<span class="caret">▾</span></div></div></div>
-        <div class="st-row"><div><div class="st-lb">审计日志留存</div></div><div class="st-val"><div class="st-sel">180 天<span class="caret">▾</span></div></div></div>
-      </div>
-    </div>
-
-    <!-- AI 能力 -->
-    <div class="st-sec" data-s="cap">
-      <div class="st-group">
-        <div class="st-gt">能力资产</div>
-        <div class="st-cap"><div class="c-l"><div class="c-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg></div><div><div class="c-t">提示词库</div><div class="c-s">18 个 · 部门共享</div></div></div><div class="c-r">管理 <span class="st-arrow">→</span></div></div>
-        <div class="st-cap"><div class="c-l"><div class="c-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 12l3 3 5-6"/></svg></div><div><div class="c-t">技能库</div><div class="c-s">12 个 · 自动匹配</div></div></div><div class="c-r">管理 <span class="st-arrow">→</span></div></div>
-        <div class="st-cap"><div class="c-l"><div class="c-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M5.62 6.36a5 5 0 0 0-.07 6.79"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></div><div><div class="c-t">连接器</div><div class="c-s">金蝶云星空 · 已授权 2 个</div></div></div><div class="c-r"><span class="ok">已连接</span><span class="st-arrow">→</span></div></div>
-        <div class="st-cap"><div class="c-l"><div class="c-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 22v-4M2 12h4M22 12h-4"/></svg></div><div><div class="c-t">自动化规则</div><div class="c-s">6 条 · 定时任务 3 个</div></div></div><div class="c-r">管理 <span class="st-arrow">→</span></div></div>
-        <div class="st-cap"><div class="c-l"><div class="c-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.25c-3.5-2.5-6.5-1.7-8 0-1.6 1.7-2 4.6-.3 7 1.3 1.8 4 3.4 8.3 5.75 4.3-2.35 7-3.95 8.3-5.75 1.7-2.4 1.3-5.3-.3-7-1.5-1.7-4.5-2.5-8 0z"/></svg></div><div><div class="c-t">知识库</div><div class="c-s">4 个库 · 126 MB</div></div></div><div class="c-r">管理 <span class="st-arrow">→</span></div></div>
-      </div>
-    </div>
-
-    <!-- 数据与同步 -->
-    <div class="st-sec" data-s="sync">
-      <div class="st-group">
-        <div class="st-gt">数据域</div>
-        <div class="st-row"><div><div class="st-lb">财务</div><div class="st-ds">金蝶云星空 · 凭证 · 合同 · 应收应付</div></div><div class="st-val"><div class="sw on"></div></div></div>
-        <div class="st-row"><div><div class="st-lb">库存</div><div class="st-ds">本地产区 WMS · 只读</div></div><div class="st-val"><div class="sw on"></div></div></div>
-        <div class="st-row"><div><div class="st-lb">销售 · 客户池</div><div class="st-ds">CRM 未授权 · 需管理员开通</div></div><div class="st-val"><div class="sw" style="opacity:.45"></div></div></div>
-      </div>
-      <div class="st-group">
-        <div class="st-gt">同步</div>
-        <div class="st-row"><div><div class="st-lb">自动同步频率</div></div><div class="st-val"><div class="st-sel">15 分钟<span class="caret">▾</span></div></div></div>
-        <div class="st-row"><div style="flex:1;min-width:0"><div class="st-lb">本地缓存</div><div class="st-ds">126 MB · 最近同步 09:41 · 已启用增量</div></div><div class="st-val"><button class="st-clear" onclick="return false">清理</button></div></div>
-      </div>
-    </div>
-
-    <!-- 关于 -->
-    <div class="st-sec" data-s="about">
-      <div class="st-group" style="background:transparent;border:none;padding:2px 0 0">
-        <div class="st-about">
-          <div class="a-logo">D</div>
-          <div class="a-name">DASEP 数字AI智能执行中枢</div>
-          <div class="a-ver">v2.4 · 本地执行<br>构建 2026-09-30 · 引擎 DSH</div>
-          <div class="a-links"><a onclick="return false">用户协议</a><span class="st-arrow">·</span><a onclick="return false">数据安全白皮书</a><span class="st-arrow">·</span><a onclick="return false">快捷键说明</a></div>
-        </div>
-      </div>
-      <div class="st-group">
-        <div class="st-row"><div><div class="st-lb">许可</div></div><div class="st-val" style="font-size:11.5px;color:var(--text-3)">企业版</div></div>
-        <div class="st-row"><div><div class="st-lb">数据存储</div></div><div class="st-val" style="font-size:11.5px;color:var(--text-3)">本地加密</div></div>
-        <div class="st-row"><div><div class="st-lb">版本更新</div></div><div class="st-val" style="font-size:11.5px;color:var(--text-2)">有新版本</div></div>
-      </div>
-    </div>
-
-  </div>
-</aside>
-
+<div class="mask" id="maxMask" data-page-node-id="mEYEZcBs0cigJWMPpTgFFb"></div>
 <!-- ======== 底栏(移动) ======== -->
 <nav class="tabbar">
   <div class="tab active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>首页</div>
@@ -594,22 +507,59 @@
     </div>
   </div>
   <nav class="nav">
-    <div class="nav-card">
-      <div class="nav-item active">首页</div>
-      <div class="nav-item">会话<span class="nav-badge hot">12</span></div>
-      <div class="sess-wrap">
-        <div class="sess"><span class="t">7 月供应商对账与质损汇总</span><span class="tm">09:35</span></div>
-        <div class="sess"><span class="t">检索「电子承兑汇票背书规则」</span><span class="tm">09:12</span></div>
-        <div class="sess"><span class="t">起草供应商催款函</span><span class="tm hot">审批中</span></div>
+      <div class="nav-card">
+        <div class="nav-item active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>首页</div>
+        <div class="nav-sep"></div>
+        <div class="ai-row">提示词<span class="dot"></span>技能<span class="dot"></span>连接器</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>自动化</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.25c-3.5-2.5-6.5-1.7-8 0-1.6 1.7-2 4.6-.3 7 1.3 1.8 4 3.4 8.3 5.75 4.3-2.35 7-3.95 8.3-5.75 1.7-2.4 1.3-5.3-.3-7-1.5-1.7-4.5-2.5-8 0z"/></svg>知识库<span class="nav-badge">4</span></div>
       </div>
-    </div>
-    <div class="nav-card nav-pinned">
-      <div class="card-t1"><span class="bar" style="background:linear-gradient(135deg,#22d3ee,#a78bfa)"></span>AI 能力</div>
-      <div class="ai-row">提示词<span class="dot"></span>技能<span class="dot"></span>连接器</div>
-      <div class="nav-item">自动化</div>
-      <div class="nav-item">知识库<span class="nav-badge">4</span></div>
-    </div>
-  </nav>
+      <div class="nav-card">
+        <div class="card-t1"><span class="bar" style="background:linear-gradient(135deg,#f87171,#fbbf24)"></span>业务审批<span class="nav-badge">5</span></div>
+        <div class="appr-wrap">
+        <div class="appr"><span class="a-title">起草供应商催款函</span><span class="a-tag write">写操作</span></div>
+        <div class="appr"><span class="a-title">删除过期库存记录 236 条</span><span class="a-tag write">写操作</span></div>
+        <div class="appr"><span class="a-title">批量更新供应商主数据</span><span class="a-tag conn">连接器</span></div>
+        <div class="appr"><span class="a-title">导出《9 月费用明细》</span><span class="a-tag export">导出</span></div>
+        <div class="appr"><span class="a-title">调整客户信用额度上限</span><span class="a-tag write">写操作</span></div>
+        <div class="appr"><span class="a-title">同步跨境电商订单至总账</span><span class="a-tag conn">连接器</span></div>
+        <div class="appr"><span class="a-title">重置成员数据访问范围</span><span class="a-tag write">写操作</span></div>
+        </div>
+      </div>
+      <div class="nav-card grow">
+        <div class="nav-item ws-root"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h3.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>工作空间<span class="nav-badge">12</span><svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></div>
+        <div class="ws-wrap">
+          <div class="ws-group">
+            <div class="ws-head"><span class="ws-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/></svg></span><span class="ws-n">财务一部</span><span class="ws-c">7</span><svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></div>
+            <div class="ws-body">
+              <div class="sess"><span class="t">7 月供应商对账与质损汇总</span><span class="tm">09:35</span></div>
+              <div class="sess"><span class="t">检索「电子承兑汇票背书规则」</span><span class="tm">09:12</span></div>
+          <div class="sess"><span class="t">起草供应商催款函</span><span class="tm hot">审批中</span></div>
+              <div class="sess"><span class="t">汇总本月采购对账单</span><span class="tm">08:58</span></div>
+              <div class="sess"><span class="t">检查供应商履约风险</span><span class="tm">昨天</span></div>
+              <div class="sess"><span class="t">导出 Q3 应收账龄表</span><span class="tm">昨天</span></div>
+              <div class="sess"><span class="t">发票稽核异常清单复核</span><span class="tm">周一</span></div>
+            </div>
+          </div>
+          <div class="ws-group">
+            <div class="ws-head collapsed"><span class="ws-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/></svg></span><span class="ws-n">生产一部</span><span class="ws-c">3</span><svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></div>
+            <div class="ws-body">
+              <div class="sess"><span class="t">上周生产复盘报告</span><span class="tm">周四</span></div>
+              <div class="sess"><span class="t">产线良率波动归因</span><span class="tm">周三</span></div>
+              <div class="sess"><span class="t">清理过期库存记录</span><span class="tm hot">审批中</span></div>
+            </div>
+          </div>
+          <div class="ws-group">
+            <div class="ws-head collapsed"><span class="ws-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/></svg></span><span class="ws-n">产品研发</span><span class="ws-c">2</span><svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></div>
+            <div class="ws-body">
+              <div class="sess"><span class="t">API 网关限流方案评审</span><span class="tm">上周</span></div>
+              <div class="sess"><span class="t">检索「灰度发布规范」</span><span class="tm">上周</span></div>
+            </div>
+          </div>
+          <div class="sess-more">查看全部工作空间 →</div>
+        </div>
+      </div>
+    </nav>
   <div class="side-foot">
     <div class="user-row">
       <div class="avatar">张</div>
@@ -651,10 +601,21 @@
   qbMax.addEventListener('click', () => expand(!composer.classList.contains('max')));
   maxMask.addEventListener('click', () => expand(false));
 
-  // 帮助弹层
-  const helpPop = $('#helpPop');
-  $('#helpBtn').addEventListener('click', e => { e.stopPropagation(); helpPop.classList.toggle('show'); });
-  document.addEventListener('click', e => { if (!helpPop.contains(e.target)) helpPop.classList.remove('show'); });
+  // + 号弹出：模式 / 技能 / 连接器
+  const plusPop = $('#plusPop');
+  $('#plusTool').addEventListener('click', e => { e.stopPropagation(); plusPop.classList.toggle('show'); });
+  document.addEventListener('click', e => { if (!plusPop.contains(e.target)) plusPop.classList.remove('show'); });
+  plusPop.querySelectorAll('.pi').forEach(pi => pi.addEventListener('click', () => {
+    plusPop.classList.remove('show'); // TODO: 二级菜单（模式/技能/连接器列表）后续接真实数据
+  }));
+
+  // 设置入口：两个齿轮按钮（#settingsBtn 顶栏 / #sideSettingsBtn 侧栏用户行）保留视觉位置，
+  // 右侧抽屉式设置面板已移除，后续改为跳转到独立设置页，此处暂不绑定任何行为。
+
+  // 工作空间折叠：一级 .ws-root 收起整个工作空间区；二级 .ws-head 收起该工作空间下的对话
+  document.querySelectorAll('.ws-root, .ws-head').forEach(h => {
+    h.addEventListener('click', e => { e.stopPropagation(); h.classList.toggle('collapsed'); });
+  });
 
   // 快捷指令：编辑带完成bar + 行内新增
   const qbChips = $('#qbChips');
@@ -746,34 +707,19 @@
     t.classList.add('active');
   }));
 
-  // 设置面板
-  const stPanel = document.querySelector('#stPanel');
-  const stMask = document.querySelector('#stMask');
-  const openSettings = () => { stPanel.classList.add('show'); stMask.classList.add('show'); };
-  const closeSettings = () => { stPanel.classList.remove('show'); stMask.classList.remove('show'); };
-  document.querySelectorAll('.icon-btn[aria-label="设置"], .user-row .gear, #stClose, #stMask').forEach(b => {
-    b.addEventListener('click', () => {
-      if (b.id === 'stClose' || b.id === 'stMask') closeSettings(); else openSettings();
-    });
+  // 顶部主导航切换
+  $('#tbTabs').addEventListener('click', e => {
+    const tab = e.target.closest('.tb-tab');
+    if (!tab) return;
+    $('#tbTabs').querySelectorAll('.tb-tab').forEach(t => t.classList.toggle('on', t === tab));
   });
-  document.querySelectorAll('.st-tab').forEach(t => t.addEventListener('click', () => {
-    document.querySelectorAll('.st-tab').forEach(x => x.classList.remove('on'));
-    t.classList.add('on');
-    document.querySelectorAll('.st-sec').forEach(x => x.classList.toggle('on', x.dataset.s === t.dataset.s));
-  }));
-  document.querySelectorAll('.st-seg span').forEach(s => s.addEventListener('click', () => {
-    s.parentElement.querySelectorAll('span').forEach(x => x.classList.remove('on'));
-    s.classList.add('on');
-  }));
-  document.querySelectorAll('.st-panel .sw').forEach(sw => sw.addEventListener('click', () => sw.classList.toggle('on')));
 
-  // Esc 关闭放大 / 弹层 / 抽屉 / 设置
+  // Esc 关闭放大 / 弹层 / 抽屉
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       expand(false);
-      helpPop.classList.remove('show');
+      plusPop.classList.remove('show');
       closeDrawer();
-      closeSettings();
     }
   });
 </script>

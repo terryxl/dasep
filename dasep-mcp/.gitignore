@@ -1,0 +1,18 @@
+# 编译产物
+*.exe
+*.test
+*.out
+
+# 本模块依赖缓存 / vendor（统一由 go.mod 管理）
+/vendor/
+
+# 运行时 / 本地
+DINGTALK_ACCESS_TOKEN
+.env
+*.local
+
+# IDE / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
