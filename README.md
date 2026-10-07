@@ -205,19 +205,32 @@ pnpm dev:all
 启动顺序（`scripts/dev-all.js` 自动完成，无需手工操作）：
 1. 构建 `dasep-common` / `dasep-storage` / `dasep-core`（增量，保证日志与守卫代码最新）；
 2. `dasep-desktop build:web` 出最新前端产物（DSH 托管的就是 dist）；
-3. 拉起 **dasep 宿主**（`node host/bin/start-host.ts`：装配 ctx 服务 + **挂载 `dasep.patch.yml` 全部 36 个 dasep 插件** + 初始化编排，UI ws 默认 `127.0.0.1:3188`）；
-4. 若 `127.0.0.1:19387` 已被 DSH 占用则跳过守护（兼容手动实例），否则拉起 DSH 托管进程；
-5. 拉起 `dasep-desktop` 壳（`pnpm dev`：Vite + Tauri 窗口）。
+3. **DSH 环境装配（幂等，每次启动前自动执行，`~/.dasep` 无需手改）**：
+   - `~/.dasep/dsh/profiles/dasep` 缺失时自动创建（bundles=dsh-base）；**cordis.patch.yml 每次按
+     `config/dsh-web-pkgs.json` 的 `active-packages` 自动重写**（include 行 id 取自官方
+     web-app/cordis.patch.yml 的 insert 映射，与 overlay/base 保持一致）；
+   - **依赖可解析层**：`config/dsh-web-pkgs.json` 的 `all-packages`（71 个 @deepseek-ai 包：
+     session / workspace / api 控制器 / tools / host 服务 / agent 等候选库）全部 link 到
+     `apps/cli/node_modules/@deepseek-ai`（junction 指向 packages 源码，lib 已编译）；
+     不 link 则对应 include 行 import 失败 → 控制器不激活 → 端点 404（见 `docs/dasep/ui-impl.zh.md §10.7`）。
+   - **新增功能流程**：把要用到的包从 `all-packages` 拷贝进 `active-packages` →
+     `pnpm dev:all`（或 `node scripts/dev-all.js --ensure-dsh-env`）自动重写 profile 并生效；
+   - 独立验证入口：`node scripts/dev-all.js --ensure-dsh-env`（只装配、不启动进程）；
+4. 拉起 **dasep 宿主**（`node host/bin/start-host.ts`：装配 ctx 服务 + **挂载 `dasep.patch.yml` 全部 36 个 dasep 插件** + 初始化编排，UI ws 默认 `127.0.0.1:3188`）；
+5. 若 `127.0.0.1:19387` 已被 DSH 占用则跳过守护（兼容手动实例，退出时一并清理该实例），否则拉起 DSH 托管进程；
+6. **等待 DSH 就绪**（首启冷启动约 20-40s：端口监听 + token 捕获写入 `~/.dasep/dsh/last-url.txt`），**就绪后才拉起桌面壳**，避免窗口打开即 `/api` 502；
+7. 拉起 `dasep-desktop` 壳（`pnpm dev`：Vite + Tauri 窗口）。
 
 进程守卫行为：
 - **宿主 / DSH**：崩溃自动重启（退避 1s、上限 8/3 次），超限 `giveup` 并在日志/控制台提示；
-- **桌面壳**：不自动重启（Rust 重编译代价大），退出即整体收尾（停掉其余子进程）；
+- **桌面壳**：不自动重启（Rust 重编译代价大）；**关闭桌面窗口（或 Ctrl+C）= 整体收尾**：
+  停止 host / DSH / 桌面壳全部子进程（含启动前已占用的外部 DSH 实例），清进程树后 dev-all 退出；
 - **Ctrl+C / kill**：优雅停止全部子进程，Windows 下用 `taskkill /T /F` 清整棵进程树（不留残留、端口不悬挂）。
 
 **日志统一落盘**（dasep-common/dasep-storage 日志体系，非终端散打）：
 
 ```
-~/.dasep/logs/<日期>/app.log    运行日志（scope=dev-all / dev-all.host / dev-all.dsh / dev-all.desktop；宿主内部 dasep-host 与各插件 id）
+~/.dasep/logs/<日期>/app.log    运行日志（scope=dev-all / dev-all.dasep-host / dev-all.dasep-dsh / dev-all.dasep-desktop；宿主内部 dasep-host 与各插件 id）
 ~/.dasep/logs/crash.log         异常日志（同步追加）
 ~/.dasep/logs/current.txt       当前日志文件指针
 ```

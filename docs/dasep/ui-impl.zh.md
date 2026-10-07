@@ -382,6 +382,33 @@ typert registry 无 `session/*` → gateway 的 `claimsEndpoint` 全 false → *
 - 本机 PowerShell 会话的 stdout/落盘偶发怪异：验证兜底用独立进程（`host/verify-final.py`，urllib）。
 - 官方基线：`pnpm dsh --profile web` → `http://127.0.0.1:3080/?token=…`（测 RPC 用斜杠端点 + `{args:{}}`）。
 
+### 10.7 环境坑：vendor 依赖闭包缺 session 三包 → 连官方 web 都 404（2026-10-07 复发排查）
+**症状**：页面托管正常，但 `session/modelCatalog` 返回 **HTTP 404**；`--dump-config` 显示
+workspace / session-controller / file-upload 三行都在（patch 已应用），服务却在跑。
+**根因**（实测链路）：
+1. 三行 import 的包 `@deepseek-ai/dsh-workspace` / `dsh-api-session-controller` /
+   `dsh-client-file-upload` 是 **workspace 源码包**（`packages/{workspace,api,client}/*`），
+   但**从未被安装**（apps/cli 的 `node_modules`、`.pnpm`、lockfile 里全无）→
+   `createRuntimeResolution` 的依赖闭包不含它们 → include loader import 失败 →
+   `SessionController` 静默 inactive → 端点 404。
+2. **判定方法**：官方 `--profile web` 同样 404 —— 证明是 vendor 环境问题而非我们的
+   profile 配置；`pnpm install` 报 "Already up to date"（lockfile 与 packages 声明不同步）。
+**修复（不动 vendor 源码）**：三包 lib/ 已编译，直接在 `apps/cli/node_modules/@deepseek-ai/`
+下建 **junction** 指向 packages 源码（与 pnpm workspace link 同机制）：
+```
+New-Item -ItemType Junction -Path ...\apps\cli\node_modules\@deepseek-ai\dsh-workspace -Target ...\packages\workspace\workspace
+（dsh-api-session-controller → packages\api\session-controller；dsh-client-file-upload → packages\client\file-upload）
+```
+**收敛为项目配置（2026-10-07 晚）**：`dev:all` 改为读 `config/dsh-web-pkgs.json` 清单装配
+（71 个精选 @deepseek-ai 包：session/workspace/api 控制器/tools/host 服务/agent 等，官方 UI 组件
+`dsh-client-ui-*` 不装、按需增删），缺失自动 junction，profile `dasep` 缺失自动重建；
+独立恢复/验证入口 `node scripts/dev-all.js --ensure-dsh-env`。删 `~/.dasep` 后直接 `pnpm dev:all` 即可自愈。
+**验证**：`createRequire('apps/cli/package.json').resolve` 三包 ✓ → 重启 DSH →
+`session/modelCatalog` 从 **404 → 401**（端点激活；401=无 cookie 的预期鉴权，浏览器 token→cookie 后 200）。
+**profile 侧附带**：`~/.dasep/dsh/profiles/dasep/cordis.patch.yml` 曾被重建丢掉三行，
+已补回 `- insert:` 块（与 `dasep-frontend.patch.yml` overlay 重复 insert 同 id 行，实测无冲突，
+保留作 profile 自包含兜底）。
+
 ## 11. 标准 DSH 调用范式（后续功能照抄）
 
 ```
