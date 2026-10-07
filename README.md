@@ -77,12 +77,59 @@ cp .env.template .env
 - `dasep_service_token`：插件与后端通信token
 >配置在DSH网页插件设置界面填写，修改配置后重启DSH生效。
 
-### 5. Tauri桌面客户端【可选，开发后期使用】
->优先web调试插件逻辑，不要一开始调试桌面外壳
-```bash
-cd desktop
+### 5. Tauri 桌面客户端（dasep-desktop）【可选，开发后期使用】
+> 优先用 web 调试插件逻辑，再调试桌面外壳。完整说明见 [dasep-desktop/README.md](dasep-desktop/README.md)。
+
+**一键安装（首次，前端与 Rust 分开装）**
+
+前端依赖（执行目录：`dasep-desktop`）：
+
+```powershell
+cd dasep-desktop
 pnpm install
-pnpm tauri dev
+```
+
+Rust 工具链 + MSVC 链接器（执行目录：任意，装完重启终端）：
+
+```powershell
+# ① rustup（含 stable-msvc 工具链）
+winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements
+# ② Visual Studio Build Tools 的 C++ 桌面工作负载（链接器必需，约 2~6GB）
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-agreements --accept-package-agreements --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+# ③ 验证
+cargo --version
+```
+
+> ⚠️ rustup 若报 `could not create link ... (os error 183)`（符号链接被环境拦截），改用官方 MSI：
+> `https://static.rust-lang.org/dist/rust-1.99.0-x86_64-pc-windows-msvc.msi` 双击安装。
+> WebView2 运行时 Win10/11 自带，无需安装。
+>
+> ✅ 当前开发机状态（2026‑10）：Rust 已装好（MSI 1.99.0，系统 PATH 已含
+> `C:\Program Files\Rust stable MSVC 1.99\bin`，新开终端生效）；Visual Studio
+> Build Tools 2022（MSVC + Windows SDK）也已装好，`pnpm dev` 已实测可完整运行。
+
+**开发运行**
+
+```powershell
+# 【执行目录：仓库根 E:\Project\dasep】进入桌面项目
+cd dasep-desktop
+pnpm dev            # 开发模式：自动启动 Vite(:1420) + 编译 Rust 并弹出桌面窗口
+```
+
+只预览前端（无需 Rust）：
+
+```powershell
+# 【执行目录：dasep-desktop】从仓库根进入
+cd dasep-desktop
+pnpm dev:web        # 浏览器访问 http://localhost:1420
+```
+
+打包安装程序：
+
+```powershell
+# 【执行目录：dasep-desktop】从仓库根进入
+cd dasep-desktop
+pnpm build          # = pnpm build:web && tauri build，产物在 src-tauri/target/release/bundle/
 ```
 
 ## 运行时环境：dev / prod 判定（重要）

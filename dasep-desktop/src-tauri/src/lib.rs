@@ -1,0 +1,16 @@
+//! DASE Desktop 后端入口（Tauri v2 空壳）。
+//! 业务逻辑保持在前端 / 宿主进程中，Rust 侧仅承担窗口与系统能力。
+
+/// 示例命令：前端 `invoke("greet", { name })` 调用后返回问候语。
+#[tauri::command]
+fn greet(name: &str) -> String {
+    format!("你好，{}！消息来自 Rust 后端（Tauri 已联通）。", name)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![greet])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

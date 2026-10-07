@@ -50,7 +50,7 @@
 - `packages/sdk/protocol`（`types.ts:106-119`）只有 3 个方法：`initialize` / `session/prompt` / `shutdown` + 通知 `session.event` / `session.status` / `subagent.*`，传输是 **stdio 换行 JSON-RPC**，不是 HTTP/WS。
 - 逐项核对截图功能：发消息 ✅、流式收 token ✅；**会话列表 ❌、创建会话 ❌（隐式）、停止 ❌、模型列表 ❌、附件上传 ❌**。缺口太大，需自写桥接进程补齐，得不偿失。
 
-### 路线 C'（推荐）：完全自写 UI + 官方前端通道 —— ✅ 推荐
+### 路线 C'（推荐）：完全自写 UI + 官方前端通道 —— ✅ 推荐 - 我们的实现方案
 
 官方前端自己走的是另一套、也是完整的一套：
 
