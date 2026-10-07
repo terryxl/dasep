@@ -132,6 +132,113 @@ cd dasep-desktop
 pnpm build          # = pnpm build:web && tauri build，产物在 src-tauri/target/release/bundle/
 ```
 
+### 5.1 DSH 托管调试（当前主线：设置模型功能）
+
+> 页面由 DSH webserver 自己托管（同源，`dasep-desktop/dist`），DSH 源码一行不动。
+> 实现与调用范式详解见 [`docs/dasep/ui-impl.zh.md`](docs/dasep/ui-impl.zh.md)。
+
+**DSH 数据目录约定**：统一收进 `C:\Users\<user>\.dasep\dsh`（环境变量 `DSH_HOME` 注入；
+Tauri 壳在 `src-tauri/src/main.rs` 的 `start_backend` 注入尚未落地，当前用环境变量临时注入）。
+
+**首次初始化 profile（执行目录：`vendor/deepseek-harness`，装完 DSH 依赖后执行一次）**：
+
+```powershell
+# 【执行目录：vendor/deepseek-harness】
+$env:DSH_HOME = "$HOME\.dasep\dsh"
+pnpm dsh --profile dasep version-exemptions   # 初始化 profiles\dasep（bundles=['@deepseek-ai/dsh-base']），不跑 pnpm
+```
+
+**一键启动 DSH 托管（执行目录：`dasep-desktop`）**：
+
+```powershell
+# 【执行目录：dasep-desktop】= pnpm build:web 后启动 DSH 并托管 dist
+pnpm dsh:host
+```
+
+手动启动（与上面等价，适合调试）：
+
+```powershell
+# 【执行目录：vendor/deepseek-harness】
+$env:DSH_HOME = "$HOME\.dasep\dsh"
+pnpm dsh --profile dasep --patch E:/Project/dasep/dasep-desktop/host/dasep-frontend.patch.yml
+```
+
+启动后从 DSH 进程日志取 URL：`dasep-frontend: http://127.0.0.1:19387/?token=<每次随机>`。
+浏览器打开该 URL 即自动完成 token→cookie 交换并落地我们的首页（首页即「设置模型」）。
+
+**验证（执行目录：`dasep-desktop`）**：
+
+```powershell
+# 【执行目录：dasep-desktop】Token 从上面启动日志复制
+powershell -File host\verify-e2e.ps1 -Token <打印的token>
+```
+
+**与 DSH 调用的标准范式（后续功能照抄）**：
+
+```
+src/dsh/types.ts   镜像 DSH @Remote 数据契约（只写字段，不 import 前端）
+src/dsh/rpc.ts     标准 unary RPC 传输：POST /api/<endpoint>，信封 {type, rpcId, method, payload}
+src/dsh/client.ts  语义化方法（modelCatalog / createSession / selectModel …），集中管理端点名与 args 包装
+页面（App.tsx）只依赖 client.ts，不直接拼 RPC。
+```
+
+关键线格式（与官方 `createWebConnectionRpc` 一致）：
+- 端点用**斜杠**：`session/modelCatalog`（点分会被服务端拒配）；
+- payload 必须 `{ "args": { <参数名>: <值> } }`，参数名 = @Remote 方法参数名（无参 → `{ "args": {} }`）；
+- 响应 `{ "type":"server-response", "rpcId", "result": { ok:true, value } | { ok:false, error } }`，rpcId 必须回显一致。
+
+> 已落地验证（2026-10-07）：`session/modelCatalog` / `session/create` / `session/selectModel`
+> 全链路 200 ok；页面托管 + token→cookie 鉴权通过。
+
+### 5.2 一键启动全套开发环境（dev:all，带进程守卫）
+
+> 启动「左面板所有进程」：dasep 宿主（host）+ DSH 托管进程（带守卫）+ dasep-desktop 壳。
+> 进程维护逻辑在 `dasep-core/src/process/ProcessGuard.ts`（仓库公共能力，桌面壳后续复用）。
+
+**用法（执行目录：仓库根 `E:\Project\dasep`）**：
+
+```powershell
+# 【执行目录：E:\Project\dasep】
+pnpm dev:all
+```
+
+启动顺序（`scripts/dev-all.js` 自动完成，无需手工操作）：
+1. 构建 `dasep-common` / `dasep-storage` / `dasep-core`（增量，保证日志与守卫代码最新）；
+2. `dasep-desktop build:web` 出最新前端产物（DSH 托管的就是 dist）；
+3. 拉起 **dasep 宿主**（`node host/bin/start-host.ts`：装配 ctx 服务 + **挂载 `dasep.patch.yml` 全部 36 个 dasep 插件** + 初始化编排，UI ws 默认 `127.0.0.1:3188`）；
+4. 若 `127.0.0.1:19387` 已被 DSH 占用则跳过守护（兼容手动实例），否则拉起 DSH 托管进程；
+5. 拉起 `dasep-desktop` 壳（`pnpm dev`：Vite + Tauri 窗口）。
+
+进程守卫行为：
+- **宿主 / DSH**：崩溃自动重启（退避 1s、上限 8/3 次），超限 `giveup` 并在日志/控制台提示；
+- **桌面壳**：不自动重启（Rust 重编译代价大），退出即整体收尾（停掉其余子进程）；
+- **Ctrl+C / kill**：优雅停止全部子进程，Windows 下用 `taskkill /T /F` 清整棵进程树（不留残留、端口不悬挂）。
+
+**日志统一落盘**（dasep-common/dasep-storage 日志体系，非终端散打）：
+
+```
+~/.dasep/logs/<日期>/app.log    运行日志（scope=dev-all / dev-all.host / dev-all.dsh / dev-all.desktop；宿主内部 dasep-host 与各插件 id）
+~/.dasep/logs/crash.log         异常日志（同步追加）
+~/.dasep/logs/current.txt       当前日志文件指针
+```
+
+- DSH 页面 URL（`dasep-frontend: http://127.0.0.1:19387/?token=...`）在控制台与日志文件里都有；
+- **所有 catch 都落日志**；错误日志带 `{"error":{name,message,stack}}`（含调用栈/代码行），
+  定位用日志文件即可；
+- 日志规范详见 [`docs/dasep/ui-impl.zh.md`](docs/dasep/ui-impl.zh.md) §14。
+
+### 5.3 两个 host 的区别（重要）
+
+| | 仓库根 `host/` | `dasep-desktop/host/` |
+|---|---|---|
+| 角色 | **DASEP 宿主装配层**：桌面启动路径的胶水层（bootstrap 服务 + 挂载 dasep 插件 + 初始化编排） | **DSH 托管插件**：挂到 DSH webserver 的 fallback 座位，托管我们自研前端页面 |
+| 入口 | `host/bin/start-host.ts`（dev:all 第 3 步拉起；未来由 Tauri 壳拉起） | `dasep-frontend.ts` + `dasep-frontend.patch.yml`（`pnpm dsh --patch` 挂载） |
+| 依赖 | 可自由 import `dasep-storage` 与各插件（胶水层豁免插件约束） | cordis 插件（DSH 运行时注入 ctx） |
+| 运行环境 | 独立 node 进程 | DSH 进程内 |
+| 是否合并 | **不需要**：职责、运行环境完全不同；命名相似仅因都叫 host | 同左 |
+
+
+
 ## 运行时环境：dev / prod 判定（重要）
 
 dasep 的配置读哪个目录，由**环境变量**决定，判定逻辑在
@@ -148,6 +255,26 @@ dasep 的配置读哪个目录，由**环境变量**决定，判定逻辑在
 **只认环境变量，不做「目录存在即 dev」的自动推断。** 打包后的桌面版如果误判成 dev，
 会去读安装目录旁的 `config/`，那里可能是只读的、也可能是上次安装的残留，
 写进去等于改用户看不到的地方。猜错的代价不对称，所以宁可默认 prod。
+
+### doc-pipeline 扫描开关（默认关闭）
+
+`config/app.json` 的 `docPipeline` 段里，`personal` 与 `tenant` **各自独立**一个 `enabled`：
+
+```json
+"docPipeline": {
+  "parser": { "kind": "node" },
+  "chunker": { "chunkTokens": 900, "overlapRatio": 0.12 },
+  "personal": { "enabled": false, "dir": null, "schedule": { "mode": "interval", "intervalSeconds": 3600 } },
+  "tenant":   { "enabled": false, "dir": null, "schedule": { "mode": "interval", "intervalSeconds": 3600 } }
+}
+```
+
+- 缺省 / `false` = **关闭**：不首扫、不建定时器、不 watch（避免 dev 下按 `process.cwd()` 全仓库扫描刷日志）。
+- 由用户在 UI 上打开才启动：宿主暴露 `ctx.dasepDocScan.setEnabled(scope, true)`（`personal`/`tenant` 独立启停，
+  幂等），`status(scope)` 回显是否在扫，`config()` 取当前生效配置。动态启停的验证脚本：
+  `node scripts/verify-docscan.ts`（dev 下直接跑）。
+- `dev:all` 已为 host 进程注入 `DASEP_ENV=dev`，所以开发时改的就是仓库这份 `config/app.json`；
+  单独 `node host/bin/start-host.ts` 前先 `$env:DASEP_ENV='dev'`，否则回落 `~/.dasep/config`。
 
 ### PowerShell（Windows）
 

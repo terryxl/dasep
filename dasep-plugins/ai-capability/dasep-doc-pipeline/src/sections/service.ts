@@ -11,7 +11,12 @@ import {
     type DocPipelineConfig as DocPipelineAppConfig,
 } from 'dasep-common'
 import type { DocPipelineConfig } from './config.ts'
-import { startScanning } from '../service/scheduler.ts'
+import {
+    startScanning,
+    startScopeScanning,
+    stopScopeScanning,
+    isScopeScanning,
+} from '../service/scheduler.ts'
 import { parseAndChunk } from '../utils/pipeline.ts'
 
 /** 读取 app.json `docPipeline` 段；未注入配置存储返回 undefined。 */
@@ -45,6 +50,30 @@ export async function startPipeline(
 ): Promise<() => void> {
     const cfg = (await loadConfig(ctx)) ?? (config as unknown as DocPipelineAppConfig)
     const cleanup = startScanning(ctx, cfg)
-    ctx.dasepLogger?.info('doc-pipeline 扫描调度已启动')
+    ctx.dasepLogger?.info('doc-pipeline 扫描调度装配完成（仅 enabled=true 的 scope 会启动）')
     return cleanup
+}
+
+/**
+ * 用户（UI）动态启停某个 scope 的扫描——**启动扫描的唯一入口**。
+ *
+ * personal / tenant 独立：
+ *  - `enabled=true` → 立即启动该 scope（首扫 + 周期 + watch），幂等；
+ *  - `enabled=false` → 停止该 scope 的调度与监视（cleanup），幂等。
+ *
+ * 返回该 scope 的最新运行状态。调用方（宿主 / UI 桥）先判 `ctx.dasepConfig`
+ * 是否存在（不存在则仅内存状态生效，不落配置）。
+ */
+export async function setDocScanEnabled(
+    ctx: DasepContext,
+    scope: 'personal' | 'tenant',
+    enabled: boolean,
+): Promise<{ scope: 'personal' | 'tenant'; enabled: boolean }> {
+    const cfg = (await loadConfig(ctx)) ?? {}
+    if (enabled) {
+        startScopeScanning(ctx, cfg, scope)
+    } else {
+        stopScopeScanning(ctx, scope)
+    }
+    return { scope, enabled: isScopeScanning(scope) }
 }

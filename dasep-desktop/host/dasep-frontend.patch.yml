@@ -1,0 +1,44 @@
+# dasep-frontend.patch.yml —— DASE Desktop 前端托管 overlay（对 DSH 零改动，仅新增插件行）
+#
+# 用法（配合 dasep-desktop 前端构建产物）：
+#   cd vendor/deepseek-harness
+#   pnpm dsh --profile dasep --patch E:/Project/dasep/dasep-desktop/host/dasep-frontend.patch.yml
+#
+# 行语义：
+# - webserver / connection：DSH 的 HTTP 传输层（复制自 web-app bundle 的传输行，
+#   去掉官方页面相关行：web-startup/web-runtime/frontend-static）；
+# - dasep-frontend：占 webserver 唯一 fallback 座位，把我们的 dist 作为首页 `/` 同源托管，
+#   index 响应自动走 connection.authorizeIndex（token→cookie，鉴权零代码）。
+#
+# 本 overlay 是 DASE Desktop「在 DSH 之上托管完全独立页面」的标准入口；
+# 生产形态（Tauri webview + desktop profile）复用同一插件，仅把 fallback 座位换成桌面 profile。
+
+- insert:
+    - id: webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config:
+        host: '127.0.0.1'
+        port: 19387
+        compression: gzip
+        compressionLevel: 1
+        compressionThresholdBytes: 1024
+
+    - id: workspace
+      name: '@deepseek-ai/dsh-workspace'
+
+    # 会话控制器：提供 session/* 全部 RPC 端点（@Remote）。base 的
+    # `session` 行（dsh-session）只是数据层，不含控制器，必须显式挂载。
+    - id: session-controller
+      name: '@deepseek-ai/dsh-api-session-controller'
+
+    # 文件上传服务（fileUploads）：session-controller 的注入依赖之一。
+    - id: file-upload
+      name: '@deepseek-ai/dsh-client-file-upload'
+
+    - id: connection
+      name: '@deepseek-ai/dsh-client-connection'
+
+    - id: dasep-frontend
+      name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-frontend.ts'
+      config:
+        distIndex: 'E:/Project/dasep/dasep-desktop/dist/index.html'

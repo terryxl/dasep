@@ -9,7 +9,9 @@
       "dev:web": "vite",
       "build:web": "vite build",
       "preview": "vite preview",
-      "build": "tauri build"
+      "build": "tauri build",
+      "dsh:setup": "cd ../vendor/deepseek-harness && set \"DSH_HOME=C:\\Users\\Administrator\\.dasep\\dsh\" && pnpm dsh plugin --profile dasep version-exemptions",
+      "dsh:host": "pnpm build:web && cd ../vendor/deepseek-harness && set \"DSH_HOME=C:\\Users\\Administrator\\.dasep\\dsh\" && pnpm dsh --profile dasep --patch E:/Project/dasep/dasep-desktop/host/dasep-frontend.patch.yml"
     },
     "dependencies": {
       "@tauri-apps/api": "^2.0.0",

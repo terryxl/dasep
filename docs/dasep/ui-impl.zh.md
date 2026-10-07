@@ -308,3 +308,248 @@ patch 里**不启用** `frontend-static`，改挂我们自己的 `dasep-frontend
 
 1. **初稿假设「Tauri 自带 dist + 跨源访问 19387」可行** —— 错。DSH 全仓无 CORS 头，且 cookie 为 `SameSite=Strict`，跨源/跨站一律被拦。托管形态改为「DSH 同源托管我们的 dist」（§6.2 方案 A）或「Rust 全反代」（方案 C）。
 2. **初稿把 webserver 鉴权说成「Browser token cookie + Host/Origin 校验」含糊带过** —— 现已定位到精确链路：`authorizeIndex` 只在 `GET /` 上铸 cookie，`/api` 与 WS 各自 `admit`，token 只在进程内存、唯一出口是 `connection.authenticatedUrl()`（§6.1）。
+
+---
+
+# 落地记录（2026-10-07）—— 设置模型功能打通：经验与路线
+
+> 本节为**实际落地**记录：按 §6.2 **方案 B**（自写 `dasep-frontend` 占 fallback 座位）实现，
+> 已在真实 DSH 实例上全链路验证通过。硬约束全程遵守：`vendor/deepseek-harness` **一行未改**；
+> UI 代码全部在 `dasep-desktop/src`；`~/.dsh` 忽略，数据统一 `C:\Users\<user>\.dasep\dsh`（`DSH_HOME`）。
+
+## 8. 落地产物（文件即标准范式）
+
+| 文件 | 职责 |
+|---|---|
+| `dasep-desktop/src/dsh/types.ts` | 镜像 DSH `session-controller/types.ts` 数据契约（ModelSelection / ModelCatalog / SessionCreate / SessionSelectModel…），不 import 任何 DSH 前端 |
+| `dasep-desktop/src/dsh/rpc.ts` | 标准 unary RPC 传输：`POST /api/<endpoint>`，信封复刻 `client/connection/src/client/rpc.ts` |
+| `dasep-desktop/src/dsh/client.ts` | 语义化方法（modelCatalog / createSession / selectModel / listSessions），端点名 + args 包装集中管理 = **后续所有功能调 DSH 的唯一入口** |
+| `dasep-desktop/src/App.tsx` + `styles.css` | 首页「设置模型」UI：状态横幅、默认模型卡片、分组目录、失败 provider、RPC 链路日志面板（风格沿用 `design/settings.html`） |
+| `dasep-desktop/host/dasep-frontend.ts` | cordis 插件：占 webserver fallback 座位 + `/` 走 `authorizeIndex`（token→cookie 交换）+ 静态直出（MIME 表 + 路径遍历 403）+ 启动打印 URL（自定义 profile 无 web-runtime，token 唯一出口） |
+| `dasep-desktop/host/dasep-frontend.patch.yml` | overlay：webserver(19387) + workspace + session-controller + file-upload + connection + dasep-frontend |
+| `dasep-desktop/host/verify-e2e.ps1` | 可传 `-Token` 的 E2E 验证脚本（本机会话 PowerShell stdout 有怪异，验证时也可用内联/Python） |
+| `C:\Users\<user>\.dasep\dsh\profiles\dasep\` | 自定义 profile（bundles=`['@deepseek-ai/dsh-base']` + overlay patch） |
+
+## 9. 关键路线（从零到打通）
+
+```
+profile 初始化（version-exemptions，不跑 pnpm）
+   → pnpm dsh --profile dasep --patch host/dasep-frontend.patch.yml
+   → 日志打印 dasep-frontend: http://127.0.0.1:19387/?token=<随机>
+   → 浏览器/验证脚本：GET /?token= → 303 + Set-Cookie(dsh-auth-*) → 落地我们的 index.html
+   → 同源 POST /api/session/modelCatalog（带 cookie）→ ModelCatalog JSON
+   → session/create → sessionId → session/selectModel（平铺 ModelSelection + sessionId）→ 持久化为新全局默认
+```
+
+## 10. 踩坑经验（全部实锤，避免重走）
+
+### 10.1 路径分隔符：Windows 上 distIndex 必须 normalize（403 根因）
+插件 config 用正斜杠写 `distIndex: 'E:/…/dist/index.html'`，而 Windows 的
+`join/normalize/resolve` 输出反斜杠 → `target !== distRoot` 字符串比较恒真 →
+所有请求被判「路径越界」→ **403**。修复：插件入口 `const distIndex = normalize(config.distIndex)`。
+（官方 `frontend-static` 的 distIndex 由 `join()` 生成，天然反斜杠，所以官方没这问题。）
+
+### 10.2 base bundle 缺 session 控制器 → `/api` 404（本任务最大坑）
+**`session` 行（`@deepseek-ai/dsh-session`）≠ 会话控制器**。`SessionController`（@Remote 所在）
+是独立包 `@deepseek-ai/dsh-api-session-controller`，且 `static inject` 依赖 11 个服务
+（含 `workspaceRegistry`、`fileUploads`）。官方 web profile（base+web-app）才有：
+- `- id: workspace`（`@deepseek-ai/dsh-workspace` → 提供 `workspaceRegistry`）
+- `- id: session-controller`（`@deepseek-ai/dsh-api-session-controller` → 注册 `session/*` 端点）
+- `- id: file-upload`（`@deepseek-ai/dsh-client-file-upload` → 提供 `fileUploads`）
+
+缺任一行 → SessionController 不激活（cordis 静默 inactive，无 fail-loud）→
+typert registry 无 `session/*` → gateway 的 `claimsEndpoint` 全 false → **404 'not found'**。
+排查法：`pnpm dsh --profile web --dump-config` 对比行集合（官方 287 行 vs 我们初始 97 行）。
+**基线二分法**：`pnpm dsh --profile web`（官方）通了 → 一定是我们的行组合缺东西。
+
+### 10.3 端点格式是斜杠，不是点分
+`claimsEndpoint` 用 `endpoint.split('/')` 且要求恰好两段（`api/gateway/src/index.ts`）→
+端点必须 `session/modelCatalog`。官方 client：`route = ${channel}/${endpoint}`（斜杠）。
+点分 `session.modelCatalog` → `endpointFromPath` 直接返回 undefined → 404。
+
+### 10.4 payload 信封：必须 `{ args: {...} }`，key = @Remote 参数名
+`remoteRequest` 校验：payload 必须**恰好一个 plain-object 字段 `args`**。
+- 无参端点：`{ "args": {} }`
+- `create(request)` / `selectModel(request)`：`{ "args": { "request": <请求对象> } }`（key 即参数名）
+
+### 10.5 selectModel 请求是平铺的
+`SessionSelectModelRequest extends ModelSelection { sessionId }` →
+`{ sessionId, provider, model, reasoningEffort? }`（**不是** `{ sessionId, model: {...} }`）。
+嵌套写会报 `wire field "request" failed boundary validation`。
+
+### 10.6 验证环境注意
+- token 每次启动随机：验证脚本需从启动日志取新 token（`verify-e2e.ps1 -Token …`）。
+- 本机 PowerShell 会话的 stdout/落盘偶发怪异：验证兜底用独立进程（`host/verify-final.py`，urllib）。
+- 官方基线：`pnpm dsh --profile web` → `http://127.0.0.1:3080/?token=…`（测 RPC 用斜杠端点 + `{args:{}}`）。
+
+## 11. 标准 DSH 调用范式（后续功能照抄）
+
+```
+页面（App.tsx）                src/dsh/client.ts            src/dsh/rpc.ts            DSH
+  仅依赖语义方法  ──────►  端点名 + args 包装集中管理  ──►  信封（type/rpcId/method/payload）  ──►  POST /api/<endpoint>
+  （不碰线格式）              上游变更只改这一层              校验 rpcId 回显              同源 + cookie
+```
+
+新增功能步骤：① 在 `types.ts` 镜像类型 → ② 在 `client.ts` 加语义方法（端点名 + args 包装）
+→ ③ 页面只调 client 方法。**上游 DSH 接口变更 = 只改 types.ts + client.ts 两处。**
+
+## 12. 当前状态与遗留
+
+**已验证（2026-10-07，真实实例）**：页面托管 200（含 `<base href="./">` + `__DSH_CONNECTION_RECOVERY__` 注入、新 bundle）；
+`session/modelCatalog`、`session/create`、`session/selectModel` 全 200 ok；token→cookie 交换通过。
+
+**遗留**：
+- Tauri 壳 `src-tauri/src/main.rs` 的 `start_backend` 注入 `DSH_HOME=~/.dasep/dsh` **尚未落地**（本次用环境变量临时注入；CHECKLIST.md L144 计划项）。
+- 我方 fallback 对「未授权 index」返回 **403**，官方 `authorizeIndex` 语义是 **401**（行为差异已知，不阻塞，后续可对齐）。
+- `verify-e2e.ps1` 文件落盘在部分会话有怪异，脚本保留但验证可用 `host/verify-final.py` 兜底。
+- 本功能只覆盖 unary RPC；流式（`/api/remote.mux` + `session.follow`）为 P1+，未开始。
+
+## 13. 路线修订（相对 §7）
+
+| 期 | 原计划 | 实际（2026-10-07） |
+|---|---|---|
+| P0 | ① 宿主进程 ② Rust sidecar ③ frontend-static 方案 A ④ create+prompt 流式 | ① 改用**方案 B**（自写 fallback 插件，比方案 A 更彻底、零注入）；② Tauri 壳未动（本轮纯 web 验证）；③ 已完成托管 + 鉴权 + RPC 全通；④ 流式未开始（模型设置 = 无流式的最小 P0 子集，已通） |
+| P0+ | — | 「设置模型」首页功能（modelCatalog / create / selectModel）全通 = **首个完全独立页面范例**，范式沉淀于 §11 |
+| P0+ | — | **dev:all 一键启动**（DSH 守卫 + 桌面壳）落地，进程维护进 dasep-core/process/ProcessGuard，全量日志落盘（§14） |
+| P0+ | — | **宿主（根 host）接入 dev:all**：`host/bin/start-host.ts` 一键拉起，装配 ctx 服务 + 挂载 dasep.patch.yml 全部 36 插件 + 初始化编排（§15） |
+
+## 14. 全量日志与错误信息规范（后续功能照抄）
+
+> 背景：用户要求「所有日志打印写到项目定义目录（dasep-storage / dasep-common 日志体系）」+
+> 「所有 catch 都要捕捉并插入日志；错误日志包含调用栈/代码行等足够信息」。
+> 已全部落地并验证，本节省略过程，只留规范。
+
+### 14.1 日志怎么落盘（架构）
+
+```
+dasep-common  （契约 + 纯函数）ILogger / createLogger / getLogRoot / formatLine（fields 含 Error → {name,message,stack}）
+dasep-storage （落盘实现）   createFileLogStore({logRoot}) → 按天目录 <root>/<YYYY-MM-DD>/app.log + crash.log + current.txt
+调用方         createLogger(store, '<scope>') → logger.child('<子scope>')
+```
+
+- 任何「进程内常驻」的日志必须走这个体系，**不散打 console**（console 只作为同步镜像）。
+- 行格式：`[时间][LEVEL][scope][pid=N] message {"fields":...}`；message 内换行（堆栈）原样透传。
+
+### 14.2 进程守卫的日志（dasep-core/process/ProcessGuard）
+
+- 构造选项 `logger?: ILogger`（dasep-common 契约）。提供后：
+  - 关键事件落日志：`start`（info）、`exit→restart`（warn）、`giveup`（error）、`spawn error`（error）；
+  - 子进程输出行落日志：stdout→info（DSH 的 URL/token 行在这里）、stderr→warn（多数 CLI 把进度打 stderr，标 error 会刷屏）；
+- **所有 catch 都有日志**：emit 监听器异常、taskkill/kill 失败（warn，附 error）。
+- 未注入 logger 回落 console（单测/临时脚本可用）。
+
+### 14.3 catch 与错误信息规范（硬性要求）
+
+1. **每个 catch 都要落日志**：至少 `logger.error/warn(message, { error })`，禁止空 catch / 注释代替。
+2. **错误信息必须够定位**：`error` 为 Error 实例时**传实例**（safeStringify 自动序列化
+   `{name, message, stack}`，stack 含文件与行号，如 `at ProcessGuard.start (...ProcessGuard.js:142:14)`）；
+   非 Error 传 `String(error)`。
+3. 已知业务分支（如静态文件 ENOENT→404）允许先落日志再短路返回，但**不得静默吞**。
+4. 前端（浏览器内）没有落盘通道：catch 里 `console.error(error)`（控制台有 stack）+ UI 状态提示；
+   后续若接 DSH RPC / ws 上报再改为远端落盘。
+
+### 14.4 验证记录
+
+- 守卫单测：自动重启 N 次后 giveup、手动 stop 不再拉起 ✓；stop 对 idle 不抛 ✓。
+- catch 落日志实测（临时脚本，跑完已删）：listener 抛错 → 日志文件出现
+  `[ERROR][verify-catch.guard] start listener error {"error":{"name":"Error","message":"boom from listener","stack":"Error: boom from listener\n at ...verify-catch.mjs:19:29\n at ProcessGuard.emit (...ProcessGuard.js:122:17) ..."}}` ✓。
+- dev:all 实测：`~/.dasep/logs/2026-10-07/app.log` 含 dev-all / dev-all.dsh / dev-all.desktop
+  全部事件行 + DSH URL/token 行 ✓；`current.txt` 指针更新 ✓。
+
+## 15. 宿主（根 host）接入 dev:all（两个 host 的区别 + 挂载与初始化）
+
+> 背景：用户问「根目录 host 与 dasep-desktop/host 是不是一个东西、要不要合并」，并要求
+> dev:all 启动时把根 host 挂上并执行相关初始化。结论：**两个 host 职责不同、不需要合并**；
+> 宿主已接入 dev:all（第三个进程）。
+
+### 15.1 两个 host 的分工（命名相似，容易混淆）
+
+| | 仓库根 `host/` | `dasep-desktop/host/` |
+|---|---|---|
+| 角色 | **DASEP 宿主装配层**（桌面启动路径胶水层）：bootstrap 服务注入 + 挂载 dasep 插件 + 初始化编排 | **DSH 托管插件**：cordis 插件挂 DSH webserver fallback 座位，托管我们自研前端 |
+| 关键文件 | `bootstrap.ts` / `init.ts` / `loader.ts` / `start.ts` / `bin/start-host.ts`（本轮新增） | `dasep-frontend.ts` + `dasep-frontend.patch.yml` |
+| 运行环境 | 独立 node 进程（dev:all 拉起；未来 Tauri 壳拉起） | DSH 进程内（`pnpm dsh --patch` 挂载） |
+| 依赖 | 可 import `dasep-storage` / 各插件（胶水层豁免插件约束） | 插件约束：只依赖 `dasep-common` |
+
+### 15.2 宿主入口与「挂在 + 初始化」
+
+- **入口** `host/bin/start-host.ts`（新增，`node host/bin/start-host.ts` 直接跑源码，
+  node 22 支持 strip-types，host 相对 import 全带 `.ts` 后缀，无需编译）：
+  1. `startDasep(ctx, { root, configDir: ~/.dasep/config, authorizationSnapshotDir: ~/.dasep/storage })`
+     → 日志 sink + **ctx 服务装配**（secrets / config / 授权快照 / 偏好 / 命令注册 / UI 桥 /
+     网络 / 错误收口，UI ws 默认 127.0.0.1:3188）；
+  2. **挂载**：`loadPlugins` 读根 `dasep.patch.yml`，36 个 dasep 插件动态 import + `ctx.plugin()`；
+  3. `ctx.start()` → 触发 `ready` → 插件 `onStart`（dasep-manager 装配 `dasepFacade` 等）；
+  4. `initSession(ctx)` → 初始化编排（模型配置 / 授权 / 权限 / 遥测，单机自动 skip）；
+  5. 保持运行；SIGINT/SIGTERM → 优雅退出（ctx.stop → vectors.close → 日志 flush/dispose）。
+- **挂载与初始化的失败处理**：插件挂载失败逐条落日志（带 stack）不阻断；初始化单步失败记
+  `errors` 不阻断（initSession 既定语义）；全部满足 §14 catch 规范。
+
+### 15.3 MiniContext（本轮新增 `host/context.ts`）
+
+- 根仓库没有 cordis（DSH 的 `@deepseek-ai/cordis` 不可直接复用），而 `DasepContext` 本就是
+  「结构化最小声明、与 cordis 主版本解耦」，故实现最小兼容 ctx：
+  `on/emit/provide/plugin/start/stop`，父子 ctx 原型链共享 listeners（单 emitter）；
+  `provide` 挂根 ctx（跨插件共享）；`emit` 同步顺序调用、监听器异常不阻断。
+- **边界**：非完整 cordis（无 service registry / effect / middleware）；未来桌面壳接 DSH 时
+  换真实 cordis Context 传入 `startDasep`，宿主代码不变。
+- 实测：36 插件全部挂载成功（日志逐条 `已加载`），插件 onStart 生效
+  （dasep-doc-pipeline 已按 `config/app.json` 开关装配：默认 personal/tenant 均为
+  enabled=false，不扫描；开启方式见 §16）。
+
+### 15.4 已落地验证（2026-10-07）
+
+- 单独跑 `node host/bin/start-host.ts`：服务装配 → 36 插件加载 → 初始化编排，全通；
+  `~/.dasep/logs/2026-10-07/app.log` 出现 `[dasep-host]` 装配行 + 各插件 `已加载` 行。
+- dev:all 三进程拉起：host（UI ws 3188 OPEN）+ DSH（19387 OPEN）+ 桌面壳；端口验证通过后清理。
+- 已知噪音：~~单机未挂 dasep-doc-engine 时，doc-pipeline 全量扫描会刷大量
+  「解析器实现未注册：ParserKind=node」ERROR（降级行为，非错误），日志量会很大，属预期。~~
+  **已被 §16 修复**（doc-pipeline 默认关闭，不再全量扫）。
+
+---
+
+## 16. doc-pipeline 扫描默认关闭 + UI 动态启停（2026-10-07）
+
+### 16.1 问题
+
+宿主启动后 doc-pipeline **立即全量扫描 + 每小时定时**，且配置层无 off：
+
+- `personal.dir` 缺省 `process.cwd()`（宿主 cwd=仓库根）→ 扫整个仓库（15301 文件）；
+- `startScanning` 无条件首扫 + `interval` 缺省 3600s 挂 `everyInterval` 定时器；
+- 单机未挂 `dasep-doc-engine` 时，每个文件 `ParserKind=node` 无实现 → 逐文件 ERROR 刷屏
+  （降级行为，但噪音巨大）。
+
+### 16.2 方案（personal / tenant 各自独立，默认关，UI 打开才扫）
+
+| 层 | 改动 |
+|---|---|
+| 契约 | `dasep-common/src/doc/pipeline.types.ts`：`DocSourceConfig.enabled?: boolean`（缺省/false=**关闭**：不首扫、不建定时器、不 watch） |
+| 插件 | `dasep-doc-pipeline/src/service/scheduler.ts`：`startScanning` 只启动 `enabled===true` 的 scope；模块级 `activeScans Map<scope, cleanup>`；新增 `startScopeScanning` / `stopScopeScanning` / `isScopeScanning`（幂等） |
+| 入口 | `sections/service.ts` + `index.ts` 导出 `setDocScanEnabled(ctx, scope, enabled)`——**启动扫描的唯一入口**，返回 `{scope, enabled: 是否在扫}` |
+| 配置 | 仓库 `config/app.json` `docPipeline.personal/tenant` 各加 `"enabled": false` |
+| 宿主 | `host/bin/start-host.ts`：`configDir = resolveConfigDir()`（dev 读仓库 config）；装配后 `ctx.provide('dasepDocScan', { setEnabled, status, config })` 暴露给 UI |
+| 启动 | `scripts/dev-all.js`：host guard `env: { DASEP_ENV: 'dev' }`（否则 resolveConfigDir 回落 `~/.dasep/config`，读不到仓库开关） |
+
+UI 消费点（后续接）：`ctx.dasepDocScan.setEnabled('personal', true)` → 该 scope 首扫+周期+watch；
+`status(scope)` 回显；`config()` 拿当前生效配置（含 enabled）。
+
+### 16.3 落地与验证
+
+- 宿主启动（DASEP_ENV=dev）：日志
+  `[doc-pipeline] personal 扫描未启用（enabled=false，默认关闭），跳过调度` + 同款 tenant 行 +
+  `doc-pipeline 扫描控制已暴露（…personal=false tenant=false）`，**无全量扫描**。
+- 动态启停（`scripts/verify-docscan.ts`，与宿主同一批方法）：
+  `enable personal → true → disable → false`；`enable tenant → true → disable → false`；双 scope 独立。
+
+### 16.4 本轮教训（重复踩点）
+
+1. **loader 是 dist 优先**（`resolvePluginEntry`：`<plugin>/dist/index.js` 存在就用 dist）——
+   改插件 src 后必须重建 dist 才在宿主生效。构建：`node node_modules/typescript/bin/tsc -p <plugin>/tsconfig.json`
+   （或根 `pnpm build:plugins` 全量）。
+2. **cleanup 表里 push 的是函数不是返回值**：`cleanup.push(startScopeScanning(...))` 会 push 一个 boolean，
+   插件 stop 时对 boolean 调用抛 TypeError（编译期 TS2345 直接报）——插件级清理应
+   `cleanup.push(() => stopScopeScanning(ctx, 'personal'))`。
+3. **宿主注入的 `ctx.dasepConfig` 是 `createConfigStore`（IAppConfigStore，`read(section)`），
+   不是 `createConfigService`（IConfigService，`readGlobal()` 无参）**——验证脚本照抄宿主注入
+   方式，否则 `ctx.dasepConfig.read is not a function`。
+

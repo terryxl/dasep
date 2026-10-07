@@ -1,32 +1,230 @@
-import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createDshClient, type DshClient } from "./dsh/client.ts";
+import type { ModelCatalog, ModelSelection } from "./dsh/types.ts";
 
 /**
- * DASE Desktop 空壳首页。
- * 纯前端模式（pnpm dev:web）下 invoke 会失败并提示，这是预期行为；
- * 完整运行（pnpm dev）时由 Tauri 后端返回 greet 结果。
+ * DASE Desktop 首页 —— 最基础的「设置模型」功能。
+ *
+ * 目的：打通「DASE 独立页面 ↔ DSH 后端」这条链路，沉淀标准调用范式：
+ *  - 页面只通过 src/dsh/client.ts（DshClient 适配层）调用 DSH RPC；
+ *  - 所有 RPC 走与页面同源的 /api/<controller>.<method>（DSH webserver 托管本 dist）；
+ *  - 模型目录 = session.modelCatalog；切换默认模型 = session.create（拿 sessionId）+
+ *    session.selectModel（DSH 后台持久化为新全局默认）。
  */
-function App() {
-  const [name, setName] = useState("DASE");
-  const [greeting, setGreeting] = useState("正在连接 Tauri 后端…");
 
+const client: DshClient = createDshClient();
+
+type Status =
+  | { kind: "idle" }
+  | { kind: "loading"; text: string }
+  | { kind: "ok"; text: string }
+  | { kind: "error"; text: string };
+
+const STATUS_LABEL: Record<Status["kind"], string> = {
+  idle: "待操作",
+  loading: "进行中",
+  ok: "已成功",
+  error: "失败",
+};
+
+function App() {
+  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
+  const [selected, setSelected] = useState<ModelSelection | null>(null); // 用户暂选的模型
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [status, setStatus] = useState<Status>({ kind: "idle" });
+  const [logs, setLogs] = useState<string[]>([]);
+  const booted = useRef(false);
+
+  const appendLog = useCallback((text: string) => {
+    setLogs((prev) => [...prev, text]);
+  }, []);
+
+  /** 首次挂载：读取模型目录（session.modelCatalog）。 */
   useEffect(() => {
-    invoke<string>("greet", { name })
-      .then(setGreeting)
-      .catch(() =>
-        setGreeting("未检测到 Tauri 运行时（当前为纯前端预览，运行 pnpm dev 后由 Rust 后端应答）"),
+    if (booted.current) return;
+    booted.current = true;
+    setStatus({ kind: "loading", text: "正在读取 DSH 模型目录…" });
+    client
+      .modelCatalog()
+      .then((value) => {
+        setCatalog(value);
+        appendLog(`modelCatalog → ${value.groups.length} 个 provider 分组、${value.failures.length} 个失败`);
+        setStatus({ kind: "ok", text: `模型目录已读取（${new Date().toLocaleTimeString()}）` });
+      })
+      .catch((error: unknown) => {
+        console.error('[App] modelCatalog 失败:', error)
+        appendLog(`modelCatalog 失败：${error instanceof Error ? error.message : String(error)}`);
+        setStatus({ kind: "error", text: `无法连接 DSH：${error instanceof Error ? error.message : String(error)}` });
+      });
+  }, [appendLog]);
+
+  /** 应用选择：先确保有一个会话，再 selectModel（DSH 同时持久化为新全局默认）。 */
+  const applySelection = useCallback(async () => {
+    if (selected === null) return;
+    setStatus({ kind: "loading", text: "正在应用模型选择…" });
+    try {
+      const createValue = sessionId === null
+        ? await client.createSession({})
+        : { sessionId };
+      const value = await client.selectModel({
+        sessionId: createValue.sessionId,
+        provider: selected.provider,
+        model: selected.model,
+        ...(selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort }),
+      });
+      setSessionId(createValue.sessionId);
+      appendLog(
+        `session.create → ${createValue.sessionId}；selectModel → ${value.selected.provider}/${value.selected.model}`,
       );
-  }, [name]);
+      setStatus({
+        kind: "ok",
+        text: `已设为默认：${value.selected.provider}/${value.selected.model}`,
+      });
+    } catch (error: unknown) {
+      console.error('[App] applyModel 失败:', error)
+      appendLog(`应用选择失败：${error instanceof Error ? error.message : String(error)}`);
+      setStatus({ kind: "error", text: `应用失败：${error instanceof Error ? error.message : String(error)}` });
+    }
+  }, [selected, sessionId, appendLog]);
+
+  const current = catalog?.default ?? null;
+  const chosen = selected;
 
   return (
-    <main className="shell">
-      <h1>DASE Desktop</h1>
-      <p className="subtitle">UI 空壳已就绪 · React 19 + Vite + TypeScript</p>
-      <div className="panel">
-        <label htmlFor="name">称呼</label>
-        <input id="name" value={name} onChange={(e) => setName(e.target.value)} />
-        <p className="greet">{greeting}</p>
-      </div>
+    <main className="page">
+      <header className="head">
+        <div className="logo">DS</div>
+        <div>
+          <h1>DASE Desktop</h1>
+          <p className="subtitle">首页 · 设置模型（直连 DSH：session.modelCatalog / create / selectModel）</p>
+        </div>
+        <div className={`chip chip-${status.kind}`}>
+          <span className="dot" />
+          {STATUS_LABEL[status.kind]}
+        </div>
+      </header>
+
+      {status.kind !== "idle" && <div className={`banner banner-${status.kind}`}>{status.text}</div>}
+
+      <section className="grid">
+        {/* 当前默认模型 */}
+        <article className="card">
+          <div className="card-title">当前默认模型</div>
+          {current === null ? (
+            <p className="hint">尚未读取（等待 modelCatalog 返回）…</p>
+          ) : (
+            <>
+              <div className="default-model">
+                <span className="provider">{current.provider}</span>
+                <span className="model-name">{current.model}</span>
+                {current.reasoningEffort !== undefined && (
+                  <span className="effort">推理：{current.reasoningEffort}</span>
+                )}
+              </div>
+              <p className="hint">DSH 对未配置会话使用该默认选择（agentDefaultModel）</p>
+            </>
+          )}
+        </article>
+
+        {/* 我的选择 + 应用动作 */}
+        <article className="card">
+          <div className="card-title">本次选择</div>
+          {chosen === null ? (
+            <p className="hint">在下方目录中点选一个模型</p>
+          ) : (
+            <>
+              <div className="default-model pending">
+                <span className="provider">{chosen.provider}</span>
+                <span className="model-name">{chosen.model}</span>
+                {chosen.reasoningEffort !== undefined && <span className="effort">推理：{chosen.reasoningEffort}</span>}
+              </div>
+              <div className="actions">
+                <button className="primary" disabled={status.kind === "loading"} onClick={applySelection}>
+                  应用为默认
+                </button>
+                {sessionId !== null && <span className="session-id">会话：{sessionId}</span>}
+              </div>
+            </>
+          )}
+        </article>
+      </section>
+
+      {/* 模型目录 */}
+      <section className="card">
+        <div className="card-title">模型目录</div>
+        {catalog === null ? (
+          <p className="hint">加载中…</p>
+        ) : catalog.groups.length === 0 ? (
+          <p className="hint warn">目录为空：当前没有可用的 provider 分组（见下方失败列表）</p>
+        ) : (
+          catalog.groups.map((group) => (
+            <div className="group" key={group.id}>
+              <div className="group-head">
+                <span className="group-name">{group.name}</span>
+                <span className="group-id">{group.id}</span>
+              </div>
+              <div className="model-list">
+                {group.models.map((model) => {
+                  const isCurrent = current !== null
+                    && current.provider === group.id
+                    && current.model === model.id;
+                  const isChosen = chosen !== null
+                    && chosen.provider === group.id
+                    && chosen.model === model.id;
+                  return (
+                    <button
+                      key={model.id}
+                      className={`model-chip${isCurrent ? " current" : ""}${isChosen ? " chosen" : ""}`}
+                      onClick={() =>
+                        setSelected({
+                          provider: group.id,
+                          model: model.id,
+                          ...(model.reasoning?.defaultEffort === undefined
+                            ? {}
+                            : { reasoningEffort: model.reasoning.defaultEffort }),
+                        })
+                      }
+                    >
+                      <span className="model-chip-name">{model.name}</span>
+                      {isCurrent && <span className="tag tag-current">当前</span>}
+                      {isChosen && !isCurrent && <span className="tag tag-chosen">已选</span>}
+                      {model.description !== undefined && (
+                        <span className="model-chip-desc">{model.description}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))
+        )}
+
+        {catalog !== null && catalog.failures.length > 0 && (
+          <div className="failures">
+            <div className="failures-title">加载失败的 provider</div>
+            {catalog.failures.map((failure) => (
+              <div className="failure" key={failure.id}>
+                <span className="failure-name">{failure.name}</span>
+                <span className="failure-msg">{failure.message}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 操作日志（调试用：展示完整 RPC 链路） */}
+      <section className="card">
+        <div className="card-title">RPC 链路日志</div>
+        {logs.length === 0 ? (
+          <p className="hint">尚无调用记录</p>
+        ) : (
+          <ul className="logs">
+            {logs.map((line, index) => (
+              <li key={index}>{line}</li>
+            ))}
+          </ul>
+        )}
+      </section>
     </main>
   );
 }

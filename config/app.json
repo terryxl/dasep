@@ -57,6 +57,7 @@
       "overlapRatio": 0.12
     },
     "personal": {
+      "enabled": false,
       "dir": null,
       "schedule": {
         "mode": "interval",
@@ -64,6 +65,7 @@
       }
     },
     "tenant": {
+      "enabled": false,
       "dir": null,
       "schedule": {
         "mode": "interval",

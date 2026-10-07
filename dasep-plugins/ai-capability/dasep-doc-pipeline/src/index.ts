@@ -13,8 +13,9 @@ import {
 import { startPipeline } from './sections/service.ts'
 import type { DocPipelineConfig } from './sections/config.ts'
 
-/** 重新导出公共入口（CHECKLIST：`ingestFile` 为手动指定兜底入口，`loadConfig` 为配置读取）。 */
-export { loadConfig, ingestFile } from './sections/service.ts'
+/** 重新导出公共入口（CHECKLIST：`ingestFile` 为手动指定兜底入口，`loadConfig` 为配置读取，
+ *  `setDocScanEnabled` 为用户（UI）动态启停扫描的唯一入口）。 */
+export { loadConfig, ingestFile, setDocScanEnabled } from './sections/service.ts'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-doc-pipeline'

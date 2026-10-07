@@ -12,3 +12,5 @@ export { NetworkMonitor, createNetworkMonitor } from './network/NetworkMonitor.t
 export type { NetworkMonitorOptions } from './network/NetworkMonitor.ts'
 export { ErrorReporter, UI_DEDUP_MS } from './error/ErrorReporter.ts'
 export type { ErrorReporterOptions } from './error/ErrorReporter.ts'
+export { ProcessGuard } from './process/ProcessGuard.ts'
+export type { ProcessGuardOptions, ProcessGuardRestartOptions, ProcessGuardExitInfo } from './process/ProcessGuard.ts'

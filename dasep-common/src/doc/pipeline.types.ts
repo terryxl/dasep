@@ -30,6 +30,13 @@ export interface DocWatchConfig {
 
 /** 单个知识源（personal / tenant）的目录 + 调度 + 监视配置。 */
 export interface DocSourceConfig {
+    /**
+     * 扫描开关（**独立**：personal / tenant 各自生效，互不影响）。
+     * 缺省 / false = **关闭**：不首扫、不建定时器、不 watch。
+     * 需要用户在 UI 上主动打开后（经宿主暴露的 `setDocScanEnabled(scope, true)`）
+     * 才启动该 scope 的扫描；关闭则停掉该 scope 的调度与监视。
+     */
+    enabled?: boolean
     /** 扫描目录；null 或缺省 → 用当前工作目录 */
     dir?: string | null
     schedule?: DocScheduleConfig

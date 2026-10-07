@@ -6,6 +6,11 @@
  *  - **tenant**：**创建定时器时**判定 `maintain-enterprise-knowledge` 权限，无权限不建
  *    定时器（fail-closed，不静默）；已建定时器扫描时不再判。
  *
+ * 启动开关（`DocSourceConfig.enabled`，personal / tenant 独立）：
+ *  - 缺省 / false = **关闭**：不首扫、不建定时器、不 watch；
+ *  - 由用户在 UI 上打开后，经宿主暴露的 `setDocScanEnabled(scope, true)` 动态启动
+ *    （`startScopeScanning`），关闭则停掉该 scope 的调度与监视（`stopScopeScanning`）。
+ *
  * 调度形态（`DocScheduleConfig`，app.json `docPipeline.*.schedule`）：
  *  - `mode='cron'` + `cron` 表达式 → `nextCronRun`（dasep-common utils）算下次触发，setTimeout 链；
  *  - 否则走 `interval`（固定间隔秒，缺省 3600）；
@@ -38,24 +43,37 @@ const WATCH_DEBOUNCE_MS = 2000
 /** 模块级内存状态兜底（`ctx.dasepDocIngestState` 未注入时用；进程内去重，重启全扫）。 */
 const memoryState = new Map<string, DocIngestState>()
 
+/** 各 scope 当前活动的扫描调度（cleanup 表）：`setDocScanEnabled(scope, true)` 时登记，关闭时注销。 */
+const activeScans = new Map<string, () => void>()
+
 /**
  * 启动两套目录的扫描调度。返回清理函数（关 watch、清 cron setTimeout 链），
  * 供插件 `onStop` 调用——避免进程退出后残留定时器/文件监听。
+ *
+ * **只启动 `enabled=true` 的 scope**：personal / tenant 独立开关，缺省关闭——
+ * 用户未在 UI 打开前，不首扫、不建定时器（避免 dev 环境全仓库扫描刷日志）。
  */
 export function startScanning(ctx: DasepContext, cfg: DocPipelineConfig): () => void {
     const cleanup: Array<() => void> = []
 
-    // personal：无权限判定，配了定时即扫
-    const personalDir = cfg.personal?.dir ?? process.cwd()
-    cleanup.push(scheduleScope(ctx, cfg, 'personal', personalDir, cfg.personal))
+    // personal：无权限判定，enabled 才扫
+    if (cfg.personal?.enabled === true) {
+        startScopeScanning(ctx, cfg, 'personal')
+        cleanup.push(() => stopScopeScanning(ctx, 'personal'))
+    } else {
+        ctx.dasepLogger?.info('[doc-pipeline] personal 扫描未启用（enabled=false，默认关闭），跳过调度')
+    }
 
-    // tenant：须有维护企业知识库权限才创建定时器
-    if (cfg.tenant?.dir) {
+    // tenant：enabled 且须有维护企业知识库权限才创建定时器
+    if (cfg.tenant?.enabled === true) {
         if (hasEnterprisePermission(ctx)) {
-            cleanup.push(scheduleScope(ctx, cfg, 'tenant', cfg.tenant.dir, cfg.tenant))
+            startScopeScanning(ctx, cfg, 'tenant')
+            cleanup.push(() => stopScopeScanning(ctx, 'tenant'))
         } else {
             ctx.dasepLogger?.warn('无「维护企业知识库」权限，未创建上云目录扫描定时器（tenant）')
         }
+    } else {
+        ctx.dasepLogger?.info('[doc-pipeline] tenant 扫描未启用（enabled=false，默认关闭），跳过调度')
     }
 
     return () => {
@@ -67,6 +85,53 @@ export function startScanning(ctx: DasepContext, cfg: DocPipelineConfig): () => 
             }
         }
     }
+}
+
+/**
+ * 动态启动单个 scope 的扫描（用户在 UI 打开开关时经宿主调用）。
+ * 幂等：该 scope 已在扫描中则直接返回；启动成功登记到活动表。
+ * 返回当前是否处于扫描中。
+ */
+export function startScopeScanning(
+    ctx: DasepContext,
+    cfg: DocPipelineConfig,
+    scope: 'personal' | 'tenant',
+): boolean {
+    if (activeScans.has(scope)) {
+        ctx.dasepLogger?.info(`[doc-pipeline] ${scope} 扫描已在运行，跳过重复启动`)
+        return true
+    }
+    const source = scope === 'personal' ? cfg.personal : cfg.tenant
+    const dir = source?.dir ?? process.cwd()
+    const cleanup = scheduleScope(ctx, cfg, scope, dir, source)
+    activeScans.set(scope, cleanup)
+    ctx.dasepLogger?.info(`[doc-pipeline] ${scope} 扫描已启动（dir=${dir}）`)
+    return true
+}
+
+/**
+ * 动态停止单个 scope 的扫描（用户在 UI 关闭开关时经宿主调用）。
+ * 幂等：未在扫描中则直接返回。返回当前是否仍处于扫描中。
+ */
+export function stopScopeScanning(ctx: DasepContext, scope: 'personal' | 'tenant'): boolean {
+    const cleanup = activeScans.get(scope)
+    if (!cleanup) {
+        ctx.dasepLogger?.info(`[doc-pipeline] ${scope} 扫描未在运行，无需停止`)
+        return false
+    }
+    activeScans.delete(scope)
+    try {
+        cleanup()
+    } catch (err) {
+        ctx.dasepLogger?.warn(`[doc-pipeline] ${scope} 停止扫描失败：${(err as Error)?.message ?? String(err)}`)
+    }
+    ctx.dasepLogger?.info(`[doc-pipeline] ${scope} 扫描已停止`)
+    return false
+}
+
+/** 当前 scope 的扫描是否在运行（供 UI 状态回显）。 */
+export function isScopeScanning(scope: 'personal' | 'tenant'): boolean {
+    return activeScans.has(scope)
 }
 
 /** 是否持有维护企业知识库权限（fail-closed：无权限清单即 false）。 */
