@@ -21,10 +21,14 @@ import type {
   SessionListItem,
   SessionSelectModelRequest,
   SessionSelectModelValue,
+  UploadDayLogsResult,
 } from './types.ts'
 
 /** 当前 DSH 使用的控制器通道前缀（与官方客户端一致）。 */
 const CHANNEL = 'session'
+
+/** DASEP 工具 API 通道（独立于官方 channel，见 dasep-tools 插件）。 */
+const TOOLS_CHANNEL = 'dasep'
 
 export interface DshClient {
   /** 读取模型目录：可用分组 + 全局默认选择 + 失败分组。 */
@@ -35,6 +39,8 @@ export interface DshClient {
   selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>
   /** 列出可见会话（按活跃度排序）。 */
   listSessions(): Promise<readonly SessionListItem[]>
+  /** 工具 API：按日期压缩 ~/.dasep/logs/<dateKey> 目录并上传 SaaS（channel=dasep）。 */
+  uploadDayLogs(date: string): Promise<UploadDayLogsResult>
 }
 
 /**
@@ -50,5 +56,7 @@ export function createDshClient(rpc?: DshRpcCaller): DshClient {
     createSession: (request = {}) => caller.call<SessionCreateValue>(`${CHANNEL}/create`, { args: { request } }),
     selectModel: (request) => caller.call<SessionSelectModelValue>(`${CHANNEL}/selectModel`, { args: { request } }),
     listSessions: () => caller.call<readonly SessionListItem[]>(`${CHANNEL}/list`, { args: {} }),
+    uploadDayLogs: (date: string) =>
+      caller.call<UploadDayLogsResult>(`${TOOLS_CHANNEL}/${'logs/uploadDay'}`, { args: { date } }),
   }
 }

@@ -17,12 +17,14 @@
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
 import { MiniContext } from '../context.ts'
 import { startDasep } from '../start.ts'
 import { initSession } from '../init.ts'
 import { resolveConfigDir } from '../../dasep-storage/src/config/factory.ts'
 import { setDocScanEnabled, loadConfig } from '../../dasep-plugins/ai-capability/dasep-doc-pipeline/src/index.ts'
 import { isScopeScanning } from '../../dasep-plugins/ai-capability/dasep-doc-pipeline/src/service/scheduler.ts'
+import { refreshMerchantGlobalConfig, getMerchantGlobalConfig } from '../../dasep-core/src/config/merchant-config.ts'
 
 /** 仓库根（host/bin/start-host.ts → 上两级）。 */
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -61,6 +63,27 @@ async function main(): Promise<void> {
     // 触发 ready → 插件 onStart（dasep-manager 装配 dasepFacade 等）
     await ctx.start()
     hostLogger.info('ctx.start() 完成（插件 onStart 已执行）')
+
+    // 商户全局配置（每次启动桌面版拉一次，放入内存）：读 app.json `saas.baseUrl`（dev=127.0.0.1:8787），
+    // 管控客户端开关（当前为错误日志上传，默认上传 true）。失败不阻断，回落默认并落日志（带 stack）。
+    const merchant = await refreshMerchantGlobalConfig({
+        configDir,
+        logger: hostLogger.child('merchant-config'),
+    })
+    if (merchant.ok) {
+        hostLogger.info(`商户全局配置已拉取并缓存（errorUploadEnabled=${String(merchant.config?.errorUploadEnabled)}）`)
+    } else {
+        hostLogger.warn(`商户全局配置拉取失败（回落默认：错误日志上传开启）：${merchant.error ?? '未知原因'}`)
+    }
+    // 暴露给插件/UI（ctx.dasepMerchantConfig：get 读内存缓存 / refresh 重新拉取）
+    ctx.provide('dasepMerchantConfig', {
+        get: () => getMerchantGlobalConfig(),
+        refresh: () => refreshMerchantGlobalConfig({
+            configDir,
+            logger: hostLogger.child('merchant-config'),
+        }),
+    })
+    hostLogger.info('商户全局配置已暴露（ctx.dasepMerchantConfig：get/refresh）')
 
     // 初始化编排（单机自动 skip 云端步骤）
     const init = await initSession(ctx)

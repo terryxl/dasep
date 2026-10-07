@@ -166,12 +166,12 @@ pnpm dsh --profile dasep --patch E:/Project/dasep/dasep-desktop/host/dasep-front
 启动后从 DSH 进程日志取 URL：`dasep-frontend: http://127.0.0.1:19387/?token=<每次随机>`。
 浏览器打开该 URL 即自动完成 token→cookie 交换并落地我们的首页（首页即「设置模型」）。
 
-**验证（执行目录：`dasep-desktop`）**：
+**验证（DSH 就绪后）**：
 
-```powershell
-# 【执行目录：dasep-desktop】Token 从上面启动日志复制
-powershell -File host\verify-e2e.ps1 -Token <打印的token>
-```
+- 浏览器打开上面的 URL（首页即「设置模型」+「日志压缩上传」）；或
+- Node 探针：`POST http://127.0.0.1:19387/api/dasep/logs/uploadDay`（信封格式与
+  验证示例见 `docs/dasep/tools-api.zh.md` §5）；或
+- 能力验证：`node scripts/verify-log-upload.mjs [日期]`、`node scripts/verify-tools-api.mjs`（工具 API 信封全链路）。
 
 **与 DSH 调用的标准范式（后续功能照抄）**：
 
@@ -288,6 +288,41 @@ dasep 的配置读哪个目录，由**环境变量**决定，判定逻辑在
   `node scripts/verify-docscan.ts`（dev 下直接跑）。
 - `dev:all` 已为 host 进程注入 `DASEP_ENV=dev`，所以开发时改的就是仓库这份 `config/app.json`；
   单独 `node host/bin/start-host.ts` 前先 `$env:DASEP_ENV='dev'`，否则回落 `~/.dasep/config`。
+
+### 日志归档上传（按日期打包 → SaaS）
+
+分层：**契约/类型/常量在 `dasep-common`**（`archive/archive.types.ts`、`utils/date-input.ts`、
+`constants/api-paths.ts` 的 `PATH_LOG_BUNDLE_UPLOAD` / `SAAS_API_BASE`），
+**实现（真实 IO）在 `dasep-core`**（`archive/tools.ts` 工具探测、`archive/compress.ts` 压缩/解压、
+`logs/upload.ts` 上传编排）；`dasep-storage` 不动（日志写入已由 FileLogStore 承担）。
+
+- **工具探测**：Windows/macOS 自动查找 7-Zip（`7z`）> bsdtar（Windows 自带 `tar.exe` / macOS `/usr/bin/tar`）
+  > zip/unzip > **node-zip 内置兜底**（node zlib 实现，无外部依赖，恒可用）；
+- **核心方法**：`uploadDayLogsToSaaS(dateInput, opts?)` —— 日期支持 `2026-10-07 / 2026-10-7 / 2026/10/7`，
+  压缩 `~/.dasep/logs/<dateKey>/` 为 `~/.dasep/logs/archive/<dateKey>.zip` 后 POST 到
+  `{baseUrl ?? SAAS_API_BASE}{PATH_LOG_BUNDLE_UPLOAD}`（body=zip，免 MAC；云端未就绪时失败不抛、
+  落日志带 stack，压缩包保留本地）；
+- **验证**：`node scripts/verify-log-upload.mjs [日期]`（探测→压缩→解压回读→上传错误路径）、
+  `node scripts/verify-archive-nz.mjs`（node-zip 兜底分支：压缩→解压→内容比对→解析外部 tar 产物）。
+- **页面入口（工具 API）**：首页「日志压缩上传」卡片（日期输入 + 按钮）→ `src/dsh/client.ts` 的
+  `uploadDayLogs(date)` → `POST /api/dasep/logs/uploadDay`（channel=`dasep`，独立于官方 RPC，
+  信封与 DSH 风格一致）。完整契约/分层/新增功能维护步骤见 **`docs/dasep/tools-api.zh.md`**；
+  端到端信封验证：`node scripts/verify-tools-api.mjs`（fake ctx 装配 dasep-tools 插件 + 真实 HTTP 请求）。
+
+### 商户全局配置（启动拉取 → 内存，管控错误日志上传）
+
+- **SaaS API 基址配置驱动**：`resolveSaasBaseUrl(configDir)` 读 `config/app.json` 的 `saas.baseUrl`
+  （dev=`http://127.0.0.1:8787` 本地模拟），缺失才回落常量 `SAAS_API_BASE`；日志归档上传与商户配置
+  拉取都经它取基址；
+- **拉取**：host 每次启动拉一次 `GET {saasBaseUrl}/api/v1/merchant/config`（`PATH_MERCHANT_GLOBAL_CONFIG`），
+  归一化后放内存（`getMerchantGlobalConfig()`）；失败不阻断启动、不覆盖旧缓存、落日志带 stack；
+  已暴露 `ctx.dasepMerchantConfig`（get/refresh）给插件与 UI；
+- **管控开关**：商户全局配置的 `errorUploadEnabled`（**默认 true=上传**）经 ErrorReporter 的动态
+  `isUploadEnabled` 回调生效——`host/bootstrap.ts` 装配 `() => getMerchantGlobalConfig()?.errorUploadEnabled
+  ?? (app.json errorReport.enabled ?? true)`；false 时错误日志只上抛 UI，**不落盘不上传**
+  （`PATH_LOG_ERRORS`）；
+- **验证**：`node scripts/verify-merchant-config.mjs`（baseUrl 配置驱动 → 拉取失败不覆盖缓存 →
+  mock 成功进内存 → ErrorReporter 开关控制落盘）。
 
 ### PowerShell（Windows）
 

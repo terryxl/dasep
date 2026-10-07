@@ -55,6 +55,12 @@ export interface ErrorReporterOptions {
     store: IErrorBufferStore
     /** 云端上报开关（读 app.json `errorReport.enabled`；false → 只上抛 UI，不落盘不上传）。 */
     uploadEnabled?: boolean
+    /**
+     * 动态云端上报开关（**优先于 uploadEnabled**）：每次上报前调用。
+     * host 装配为 `() => getMerchantGlobalConfig()?.errorUploadEnabled ?? (本地配置 ?? true)`——
+     * 商户全局配置（云端下发）管控错误日志上传，默认上传 true。
+     */
+    isUploadEnabled?: () => boolean
     /** 满 N 条触发批量上传（默认 10）。 */
     maxBatch?: number
     /** 距上次上传 ≥ N ms 触发（默认 5 分钟）。 */
@@ -89,9 +95,14 @@ export class ErrorReporter implements DasepErrorReporter {
         this.unsubOnline = this.opts.onOnline?.(() => void this.upload())
     }
 
+    /** 上报开关（动态回调优先，回落静态 uploadEnabled，默认 true=上传）。 */
+    private uploadAllowed(): boolean {
+        return this.opts.isUploadEnabled?.() ?? this.uploadEnabled
+    }
+
     /** 启动定时器（间隔到期检查上传）。host 装配后调用。 */
     start(): void {
-        if (this.timer || !this.uploadEnabled) return
+        if (this.timer || !this.uploadAllowed()) return
         this.timer = setInterval(() => {
             if (this.uploading) return
             void this.maybeUpload('interval')
@@ -117,7 +128,7 @@ export class ErrorReporter implements DasepErrorReporter {
             if (!suppressUi) this.pushUiLimited(event.scope, message)
 
             // 2) 批量上报云端：先落盘缓冲，满条/到期触发批量上传
-            if (!this.uploadEnabled) return
+            if (!this.uploadAllowed()) return
             const id = this.opts.getIdentity?.()
             if (!id) return // 未登录 / 无身份 → 不落盘（无租户归属），只本地上抛
             const dto: ErrorReportDto = {
@@ -144,7 +155,7 @@ export class ErrorReporter implements DasepErrorReporter {
     /** 批量上传缓冲（幂等防并发）。联网补发 / 外部显式调用。 */
     async upload(): Promise<void> {
         if (this.uploading) return
-        if (!this.uploadEnabled) return
+        if (!this.uploadAllowed()) return
         this.uploading = true
         try {
             let dtos = await this.store.list()

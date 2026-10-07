@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createDshClient, type DshClient } from "./dsh/client.ts";
-import type { ModelCatalog, ModelSelection } from "./dsh/types.ts";
+import type { ModelCatalog, ModelSelection, UploadDayLogsResult } from "./dsh/types.ts";
 
 /**
  * DASE Desktop 首页 —— 最基础的「设置模型」功能。
@@ -34,6 +34,11 @@ function App() {
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [logs, setLogs] = useState<string[]>([]);
   const booted = useRef(false);
+
+  // ─── 日志压缩上传（工具 API：dasep/logs/uploadDay）───
+  const [date, setDate] = useState("");
+  const [uploadStatus, setUploadStatus] = useState<"idle" | "loading" | "ok" | "error">("idle");
+  const [uploadResult, setUploadResult] = useState<UploadDayLogsResult | null>(null);
 
   const appendLog = useCallback((text: string) => {
     setLogs((prev) => [...prev, text]);
@@ -89,6 +94,25 @@ function App() {
 
   const current = catalog?.default ?? null;
   const chosen = selected;
+
+  /** 日志压缩上传：按日期压缩 ~/.dasep/logs/<dateKey> 并上传 SaaS（dasep/logs/uploadDay）。 */
+  const runUpload = useCallback(async () => {
+    const d = date.trim();
+    if (d === "") return;
+    setUploadStatus("loading");
+    try {
+      const r = await client.uploadDayLogs(d);
+      setUploadResult(r);
+      appendLog(
+        `dasep/logs/uploadDay(${d}) → compressed=${String(r.compressed)} uploaded=${String(r.uploaded)} tool=${r.tool} bytes=${r.bytes}${r.error !== undefined ? ` error=${r.error}` : ""}`,
+      );
+      setUploadStatus(r.ok ? "ok" : "error");
+    } catch (error: unknown) {
+      console.error("[App] uploadDayLogs 失败:", error);
+      appendLog(`dasep/logs/uploadDay(${d}) 失败：${error instanceof Error ? error.message : String(error)}`);
+      setUploadStatus("error");
+    }
+  }, [date, appendLog]);
 
   return (
     <main className="page">
@@ -208,6 +232,42 @@ function App() {
                 <span className="failure-msg">{failure.message}</span>
               </div>
             ))}
+          </div>
+        )}
+      </section>
+
+      {/* 日志压缩上传（工具 API：dasep/logs/uploadDay —— 壳 UI ↔ 桌面后台标准调用示例） */}
+      <section className="card">
+        <div className="card-title">日志压缩上传 · 工具 API（dasep/logs/uploadDay）</div>
+        <div className="upload-row">
+          <input
+            className="date-input"
+            placeholder="日期，如 2026-10-07"
+            value={date}
+            disabled={uploadStatus === "loading"}
+            onChange={(e) => setDate(e.target.value)}
+          />
+          <button className="primary" disabled={uploadStatus === "loading" || date.trim() === ""} onClick={runUpload}>
+            压缩并上传
+          </button>
+          {uploadStatus !== "idle" && (
+            <span className={`chip chip-${uploadStatus}`}>
+              <span className="dot" />
+              {uploadStatus === "loading" ? "进行中" : uploadStatus === "ok" ? "已成功" : "失败"}
+            </span>
+          )}
+        </div>
+        {uploadResult !== null && (
+          <div className="upload-result">
+            <p>
+              日期目录：{uploadResult.dateKey || "—"} · 压缩：
+              {uploadResult.compressed ? "成功" : "失败"} · 上传：
+              {uploadResult.uploaded ? "成功" : "未完成"}
+            </p>
+            <p className="hint">
+              压缩包：{uploadResult.archivePath || "—"}（工具 {uploadResult.tool}，{uploadResult.bytes} B）
+            </p>
+            {uploadResult.error !== undefined && <p className="hint warn">{uploadResult.error}</p>}
           </div>
         )}
       </section>

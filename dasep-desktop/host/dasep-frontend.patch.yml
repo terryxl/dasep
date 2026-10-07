@@ -1,4 +1,4 @@
-# dasep-frontend.patch.yml —— DASE Desktop 前端托管 overlay（对 DSH 零改动，仅新增插件行）
+# dasep-frontend.patch.yml —— DASE Desktop overlay（对 DSH 零改动，仅新增插件行）
 #
 # 用法（配合 dasep-desktop 前端构建产物）：
 #   cd vendor/deepseek-harness
@@ -8,9 +8,12 @@
 # - webserver / connection：DSH 的 HTTP 传输层（复制自 web-app bundle 的传输行，
 #   去掉官方页面相关行：web-startup/web-runtime/frontend-static）；
 # - dasep-frontend：占 webserver 唯一 fallback 座位，把我们的 dist 作为首页 `/` 同源托管，
-#   index 响应自动走 connection.authorizeIndex（token→cookie，鉴权零代码）。
+#   index 响应自动走 connection.authorizeIndex（token→cookie，鉴权零代码）；
+# - dasep-tools：我们的**独立工具 API**（壳 UI ↔ 桌面后台，channel=`dasep`），
+#   在 webserver 挂 `/api/dasep/*` prefix 路由（信封与 DSH 风格一致、机制独立，
+#   不借用官方 @Remote / ctx.http）。新增能力见 dasep-core/src/tools/ + common 契约。
 #
-# 本 overlay 是 DASE Desktop「在 DSH 之上托管完全独立页面」的标准入口；
+# 本 overlay 是 DASE Desktop「在 DSH 之上托管完全独立页面 + 独立工具 API」的标准入口；
 # 生产形态（Tauri webview + desktop profile）复用同一插件，仅把 fallback 座位换成桌面 profile。
 
 - insert:
@@ -42,3 +45,7 @@
       name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-frontend.ts'
       config:
         distIndex: 'E:/Project/dasep/dasep-desktop/dist/index.html'
+
+    # 独立工具 API（壳 UI ↔ 桌面后台）：/api/dasep/*（channel=dasep）
+    - id: dasep-tools
+      name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-tools.ts'

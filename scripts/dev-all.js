@@ -367,7 +367,8 @@ async function main() {
       command: 'pnpm',
       args: ['dsh', '--profile', 'dasep', '--patch', DSH_PATCH],
       cwd: DSH_ROOT,
-      env: { DSH_HOME },
+      // DASEP_CONFIG_DIR：DSH 插件（dasep-tools 工具 API）读它定位 config/app.json（saas.baseUrl 等）
+      env: { DSH_HOME, DASEP_CONFIG_DIR: join(ROOT, 'config') },
       restart: { maxRestarts: 8, backoffMs: 1000 },
       logger: logger.child('dasep-dsh'),
       // 捕获 DSH 启动打印的 token URL（形如 `dasep-frontend: http://127.0.0.1:19387/?token=...`），

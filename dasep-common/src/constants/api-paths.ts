@@ -16,6 +16,13 @@
 /** 全部端点的路径前缀。改 API 大版本只改这一处。 */
 export const API_PREFIX = '/api/v1' as const
 
+/**
+ * SaaS API 基址**兜底常量**（仅当 config/app.json 的 `saas.baseUrl` 缺失/不可读时使用）。
+ * 运行时应经 dasep-core 的 resolveSaasBaseUrl(configDir) 解析（读 app.json saas.baseUrl），
+ * 不要直接依赖本常量（dev 下 app.json 配 127.0.0.1:8787 本地模拟 SaaS）。
+ */
+export const SAAS_API_BASE = 'https://api.dasep.app' as const
+
 /** 拼接完整路径：`endpointPath(API_PREFIX, 'health')` → `/api/v1/health` */
 export function endpointPath(...segments: readonly string[]): string {
     return [API_PREFIX, ...segments.map(s => (s.startsWith('/') ? s.slice(1) : s))].join('/')
@@ -46,6 +53,14 @@ export const PATH_TELEMETRY_CONVERSATION = endpointPath('telemetry', 'conversati
 /** 运行时错误上报（客户端全量 Error 上云，供远程诊断；POST 单条）。
  *  **免 MAC 签名**——诊断数据，安全级别低（见 http/request-mac.ts 的 EXEMPT_API_PARTS）。 */
 export const PATH_LOG_ERRORS = endpointPath('logs', 'errors')
+
+/** 日志日期目录压缩包上传（按日期归档 ~/.dasep/logs/<dateKey> 为 zip 后 POST，body=zip 二进制）。
+ *  **免 MAC 签名**——诊断归档数据，安全级别低；上传实现见 dasep-core/logs/upload.ts。 */
+export const PATH_LOG_BUNDLE_UPLOAD = endpointPath('logs', 'bundles', 'upload')
+
+/** 商户全局配置（GET，host 启动时拉取一次放入内存，管控客户端开关如错误日志上传）。
+ *  **免 MAC 签名**——公共控制面配置，不含密钥；拉取实现见 dasep-core/config/merchant-config.ts。 */
+export const PATH_MERCHANT_GLOBAL_CONFIG = endpointPath('merchant', 'config')
 
 /** 当前用户授权资产清单（skill / connector / prompt / agent-pack）。
  *  **须 MAC 加密**（路径不含 /vector/、/telemetry/ 免签段，DasepHttpClient 自动签名）。 */

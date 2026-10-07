@@ -37,6 +37,7 @@ import { UiMessageBus } from '../dasep-core/src/ui/UiMessageBus.ts'
 import { UIWsServer, DEFAULT_UI_WS_PORT } from '../dasep-core/src/ws/UIWsServer.ts'
 import { NetworkMonitor } from '../dasep-core/src/network/NetworkMonitor.ts'
 import { ErrorReporter } from '../dasep-core/src/error/ErrorReporter.ts'
+import { getMerchantGlobalConfig } from '../dasep-core/src/config/merchant-config.ts'
 import { FileErrorStore } from '../dasep-storage/src/error/file-error-store.ts'
 import { getSession, identityOf } from 'dasep-common'
 
@@ -281,11 +282,13 @@ export async function bootstrapDasepContext(
     }
 
     // 错误收口（分级上抛 UI + 批量上报云端）：经 `ILogger.onError` 代理（start.ts / loader 注入）
-    // 收口所有 error。读 app.json `errorReport` 配置（enabled / maxBatch / intervalMs）控制云端上报；
-    // 落盘缓冲 ~/.dasep/log/error.json（FileErrorStore）。仅本地上抛不受 uploadEnabled 影响。
+    // 收口所有 error。云端上报开关：**商户全局配置优先**（host 启动拉取，见 start-host.ts），
+    // 未拉取/拉取失败回落 app.json `errorReport.enabled`，再回落默认 true（上传）。
+    // 落盘缓冲 ~/.dasep/log/error.json（FileErrorStore）。仅本地上抛不受开关影响。
     if (opts.errorReport !== false && !ctx.dasepErrorReporter) {
         const cfg = opts.errorReport === true ? {} : (opts.errorReport ?? {})
         const errCfg = await resolveErrorReportConfig(opts.configDir)
+        const localEnabled = cfg.enabled ?? errCfg.enabled
         const reporter = new ErrorReporter({
             pushUi: dto => ctx.dasepUi?.push(dto),
             getSdk: () => ctx.dasepLogSdk,
@@ -301,7 +304,9 @@ export async function bootstrapDasepContext(
             logger: opts.logger,
             clientVersion: errCfg.clientVersion ?? cfg.clientVersion,
             store: await FileErrorStore.create(),
-            uploadEnabled: cfg.enabled ?? errCfg.enabled,
+            uploadEnabled: localEnabled,
+            // 商户全局配置（云端管控）优先；未拉取回落本地配置，默认 true=上传
+            isUploadEnabled: () => getMerchantGlobalConfig()?.errorUploadEnabled ?? localEnabled ?? true,
             maxBatch: cfg.maxBatch ?? errCfg.maxBatch,
             intervalMs: cfg.intervalMs ?? errCfg.intervalMs,
         })

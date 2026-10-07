@@ -153,6 +153,20 @@ button { font-family: inherit; background: none; border: none; color: inherit; c
 .hint { font-size: 12.5px; color: var(--text-3); }
 .hint.warn { color: var(--amber); }
 
+/* ── 日志压缩上传（工具 API dasep/logs/uploadDay）── */
+.upload-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.date-input {
+  width: 220px; height: 32px; padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  color: var(--text-1); font-size: 13px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+.date-input:focus { outline: none; border-color: var(--accent); }
+.date-input:disabled { opacity: 0.5; cursor: not-allowed; }
+.upload-result { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--card-2); font-size: 12.5px; }
+.upload-result p { margin: 2px 0; }
+
 /* ── 模型目录 ── */
 .group { margin-bottom: 14px; }
 .group-head { display: flex; align-items: center; gap: 10px; padding: 4px 0 8px; }

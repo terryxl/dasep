@@ -31,6 +31,9 @@ export * from './crypto/index.ts'
 // ---------- 文档解析/切片契约（口径见 docs/dasep/rag-ingest.zh.md §4/§6）----------
 export * from './doc/index.ts'
 
+// ---------- 归档/日志打包上传契约（类型；实现层在 dasep-core）----------
+export * from './archive/index.ts'
+
 // ---------- 命令体系：契约 + 注册表 + 内置命令（口径见 docs/dasep/command.zh.md §3）----------
 export * from './command/index.ts'
 
