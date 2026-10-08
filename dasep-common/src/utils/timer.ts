@@ -96,9 +96,10 @@ export function everyInterval(
     const tick = runGuarded(ctx, 'interval', delay, fn);
 
     // 优先用 DSH 定时器服务：它经 ctx.effect 包装，随 context 自动清理。
-    // 只认 `ctx.timer` 服务本体，不碰 ctx 上平铺的 mixin（见 context.types.ts 的理由）。
-    if (typeof ctx.timer?.interval === 'function') {
-        return ctx.timer.interval(tick, delay);
+    // 只认 `ctx.dasepTimer` 服务本体（DSH 官方注册名 timer，契约统一 dasep 前缀），
+    // 不碰 ctx 上平铺的 mixin（见 context.types.ts 的理由）。
+    if (typeof ctx.dasepTimer?.interval === 'function') {
+        return ctx.dasepTimer.interval(tick, delay);
     }
 
     // 退回自带实现：自己清定时器，并挂到 context 销毁上。
@@ -131,8 +132,8 @@ export function onceAfter(
     const delay = Math.max(0, Math.floor(delayMs));
     const fire = runGuarded(ctx, 'timeout', delay, fn);
 
-    if (typeof ctx.timer?.timeout === 'function') {
-        return ctx.timer.timeout(fire, delay);
+    if (typeof ctx.dasepTimer?.timeout === 'function') {
+        return ctx.dasepTimer.timeout(fire, delay);
     }
 
     const handle = setTimeout(fire, delay);
@@ -170,11 +171,11 @@ export function throttled<F extends (...args: any[]) => void>(
     const delay = Math.max(1, Math.floor(delayMs));
     const run = runGuarded(ctx, 'throttled', delay, () => fn());
 
-    if (typeof ctx.timer?.throttle === 'function') {
+    if (typeof ctx.dasepTimer?.throttle === 'function') {
         // 显式实例化泛型：throttle<F> 返回 WithDispose<F>，由 TS 从实参反推会得到
         // WithDispose<() => void>，无法证明它满足调用方要求的 F & {dispose}。
         // run 本身就是 () => void，cast 到 F 在运行期是恒等变换。
-        return ctx.timer.throttle<F>(run as F, delay);
+        return ctx.dasepTimer.throttle<F>(run as F, delay);
     }
 
     let lastCall = -Infinity;

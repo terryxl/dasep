@@ -36,9 +36,9 @@ import type { DasepNetworkMonitor } from '../network/network.types.ts';
  *
  * ## 服务挂在对象上，不平铺进 ctx
  *
- * 注入的能力一律是 `ctx.<service>` 对象（`ctx.timer` / `ctx.dasepLogger` /
- * `ctx.dasepHttp` / `ctx.dasepModels` / `ctx.dasepVectors` / `ctx.settings` / `ctx.credentials`），
- * **不在 ctx 顶层平铺方法**。三个原因：
+ * 注入的能力一律是 `ctx.<service>` 对象（`ctx.dasepTimer` / `ctx.dasepLogger` /
+ * `ctx.dasepHttp` / `ctx.dasepModels` / `ctx.dasepVectors` / `ctx.dasepSettings` /
+ * `ctx.dasepCredentials`），**不在 ctx 顶层平铺方法**。三个原因：
  *  1. 平铺等于把 DSH 某一版本的服务形状固化进本文件（见 {@link DasepContext.timer}）；
  *  2. DSH 的 mixin 是宿主可选行为，我们无权保证它一定装了；
  *  3. 顶层成员越少，`DasepContext` 对真实 Context 的结构化要求越松，
@@ -152,25 +152,34 @@ export interface DasepContext {
      */
     dasepVectors?: IDasepVectors
 
-    /** DSH 原生设置服务——LLM 的非机密路由档案写这里，落盘可重启 */
-    settings?: DshSettingsService
+    /** DSH 原生设置服务——LLM 的非机密路由档案写这里，落盘可重启。
+     *  **官方注册名是 `settings`**：本契约统一以 dasep 前缀声明；真实 DSH 环境由
+     *  service-bridge 桥接为 `dasepSettings`，本地单机（无 DSH）为 undefined。 */
+    dasepSettings?: DshSettingsService
 
     /**
      * DSH 原生系统提示词服务——**提示词注入的官方接缝**（`dsh-prompt-inject` 消费）。
      *
-     * 只在挂进 DSH（有 `ctx.systemPrompt`）后才存在；本地单机模式（未挂 DSH）为 undefined。
-     * 把用户偏好注入每次大模型调用，就用 `ctx.systemPrompt.section()` 注册一段——
+     * 只在挂进 DSH（官方注册名 `systemPrompt`，桥接为 `ctx.dasepSystemPrompt`）后才存在；
+     * 本地单机模式（未挂 DSH）为 undefined。
+     * 把用户偏好注入每次大模型调用，就用 `ctx.dasepSystemPrompt.section()` 注册一段——
      * 不碰 hook-router，也完全不改 DSH 源码（见 dsh-capability.zh.md §2 注入面）。
+     * **官方注册名是 `systemPrompt`**：本契约统一 dasep 前缀，真实 DSH 环境由
+     * service-bridge 桥接为 `dasepSystemPrompt`（本地单机无此服务，判空）。
      */
-    systemPrompt?: DshSystemPromptService
+    dasepSystemPrompt?: DshSystemPromptService
     /**
      * DSH 原生凭证服务——**只存用户自配**的 Key，不存云端统管 Key。
      *
      * 它的本地实现落 `$DSH_HOME/.credentials.yaml` **明文**，把云端统管 Key 写进去
      * 等于在用户机器上留一份可读可拷走的副本，违反 [`plugin.zh.md §0.1 L-6`]。
      * 云端统管 Key 走 `ctx.dasepModels` 的内存副本，调用时注入。
+     * **官方注册名是 `credentials`（DSH 的 llm / connection / webhook 都消费它，
+     * 不可改名）**：本契约统一 dasep 前缀声明；`dasep-model-router` 的桥
+     * `provide('credentials', provider)` 是**面向 DSH 输出**（给官方 llm 消费），
+     * 保持官方名；我们自己的消费一律读 `ctx.dasepCredentials`。
      */
-    credentials?: DshCredentialService
+    dasepCredentials?: DshCredentialService
 
     /**
      * cordis 服务注册能力（宿主 / 桥注入）。
@@ -398,26 +407,28 @@ export interface DasepContext {
      * mixin 列表里含已废弃的 `setTimeout/setInterval`，且属于 DSH 某一版本的具体
      * 形状，把它们平铺进 `DasepContext` 等于把该版本固化进我们的类型面——
      * 与本文件消除 cordis 版本耦合的初衷相反。DSH 改 mixin 形状时，
-     * 依赖 `ctx.timer.timeout` 不会编译失败。
+     * 依赖 `ctx.dasepTimer.timeout` 不会编译失败。
      *
      * 另外 mixin 是**有条件**的：宿主没 `ctx.mixin(...)` 时 ctx 上就没有这些方法，
-     * 而 `ctx.timer` 一定在。平铺声明等于假设了一个我们无权保证的前提。
+     * 而 `ctx.dasepTimer` 一定在（经 service-bridge 桥接）。平铺声明等于假设了一个我们无权保证的前提。
      *
-     * ⚠️ 业务代码仍不建议直接调 `ctx.timer.*`（本地单机模式没有此服务），
+     * ⚠️ 业务代码仍不建议直接调 `ctx.dasepTimer.*`（本地单机模式没有此服务），
      * 用 `everyInterval()` / `onceAfter()`（见 utils/timer.ts），无 DSH 时自动回退。
      */
-    readonly timer?: DasepTimer
+    readonly dasepTimer?: DasepTimer
 }
 
 /* ── 定时器（Timer）───────────────────────────────────────────────────────────
- * 由 DSH 的 `@deepseek-ai/vendor-timer` 以**服务**形式提供（`ctx.timer`）。
+ * 由 DSH 的 `@deepseek-ai/vendor-timer` 以**服务**形式提供（**官方注册名 `timer`**）。
  * dasep **不自带**定时器实现；这里是结构化最小声明，只描述调用面。
+ * 本契约统一以 dasep 前缀声明（`ctx.dasepTimer`）；真实 DSH 环境由 service-bridge
+ * 桥接 `timer → dasepTimer`，本地单机（无 DSH）为 undefined。
  *
  * 全部方法都经 cordis `ctx.effect()` 包装：**context 销毁时自动清理定时器**，
  * 不存在裸 setInterval 的泄漏。这是复用它而非自己写 setInterval 的主要理由。
  *
  * ⚠️ 整个服务**可选**：本地单机模式（不挂 DSH）下没有它。
- * 业务代码不要直接调 `ctx.timer.*`，用 `everyInterval()`（见 utils/timer.ts），
+ * 业务代码不要直接调 `ctx.dasepTimer.*`，用 `everyInterval()`（见 utils/timer.ts），
  * 它在无 DSH 时退回自带清理的实现，两条路径都保证不泄漏。
  * ------------------------------------------------------------------------ */
 
@@ -436,8 +447,8 @@ export interface DasepTimer {
     timeout(delay: number): Promise<void>
     /**
      * 周期跑：回调形态返回注销函数；
-     * **迭代器形态 `ctx.timer.interval(delay)` 返回 `AsyncIterableIterator`**，
-     * 适合 `for await (const _ of ctx.timer.interval(ms))` 的扫描循环写法。
+     * **迭代器形态 `ctx.dasepTimer.interval(delay)` 返回 `AsyncIterableIterator`**，
+     * 适合 `for await (const _ of ctx.dasepTimer.interval(ms))` 的扫描循环写法。
      */
     interval(callback: () => void, delay: number): TimerDisposer
     interval<R = any>(delay: number): AsyncIterableIterator<void, R, void>

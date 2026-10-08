@@ -257,7 +257,7 @@
 
 | 能力 | harness 包 | 说明 |
 |---|---|---|
-| 轻量定时 | `cordis-plugin-timer` → `ctx.timer.interval/throttle/debounce` | 无 cron 语法 |
+| 轻量定时 | `cordis-plugin-timer` → `ctx.dasepTimer.interval/throttle/debounce`（官方注册名 timer 经 service-bridge 桥接） | 无 cron 语法 |
 | 文件监听 | `chokidar`（harness 依赖） | |
 | 结构化存储 | `dsh-storage`(+`storage-sqlite`) → `ctx.storage/storageDomain` | 与自建 `dasep-storage` 并存或替代 |
 | 文件搜索 | `dsh-tool-fs-search` → 底层 ripgrep（`@vscode/ripgrep`） | glob / grep **正则**搜索，非语义；是 Agent tool，编程用走 `runRipgrep` / `resolveRgPath` |

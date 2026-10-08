@@ -308,6 +308,8 @@ dasep 的配置读哪个目录，由**环境变量**决定，判定逻辑在
   `uploadDayLogs(date)` → `POST /api/dasep/logs/uploadDay`（channel=`dasep`，独立于官方 RPC，
   信封与 DSH 风格一致）。完整契约/分层/新增功能维护步骤见 **`docs/dasep/tools-api.zh.md`**；
   端到端信封验证：`node scripts/verify-tools-api.mjs`（fake ctx 装配 dasep-tools 插件 + 真实 HTTP 请求）。
+- **ctx 注入对象清单**（全部 `ctx.dasepXxx` 的名字/类型/用途/装配点，含 DSH 官方注册名的命名规则）：
+  **`docs/dasep/ctx-injections.zh.md`**（新增插件先查表再写 `ctx.dasepXxx`）。
 
 ### 商户全局配置（启动拉取 → 内存，管控错误日志上传）
 

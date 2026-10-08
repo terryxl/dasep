@@ -1,6 +1,7 @@
 /**
  * 工具 API 端到端信封验证（node 直跑；执行目录：仓库根）。
- * 用 fake cordis ctx（webServer.register 捕获 handler）装配 dasep-tools 插件，
+ * 用 fake cordis ctx（webServer.register 捕获 handler——cordis 注入的是 DSH 官方注册名，
+ * 插件取用后别名 dasepWebServer，fake 对应官方名）装配 dasep-tools 插件，
  * 起真实 http server 把 /api/dasep/* 交给插件的 handler，验证完整信封链路：
  * client-request 解析 → controller 分发（uploadDayLogsToSaaS 真实执行）→ server-response {ok,value}。
  * 运行：node scripts/verify-tools-api.mjs

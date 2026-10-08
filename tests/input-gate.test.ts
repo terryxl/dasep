@@ -69,7 +69,7 @@ async function start(ctx: DasepContext) {
 describe('dasep-input-gate：注册系统提示词段', () => {
     it('默认注入：注册 dasep:preference 段，text 返回偏好文本', async () => {
         const sp = makeSystemPrompt()
-        const { ctx } = makeCtx({ systemPrompt: sp.systemPrompt, dasepPreference: makePreference() })
+        const { ctx } = makeCtx({ dasepSystemPrompt: sp.systemPrompt, dasepPreference: makePreference() })
         apply(ctx)
         await start(ctx)
         assert.equal(sp.sections.length, 1)
@@ -84,7 +84,7 @@ describe('dasep-input-gate：注册系统提示词段', () => {
         const sp = makeSystemPrompt()
         const preference = makePreference()
         const cfg = makeConfig({ maxChars: 60, promptOrder: 500, injectPrompt: true })
-        const { ctx } = makeCtx({ systemPrompt: sp.systemPrompt, dasepPreference: preference, dasepConfig: cfg })
+        const { ctx } = makeCtx({ dasepSystemPrompt: sp.systemPrompt, dasepPreference: preference, dasepConfig: cfg })
         apply(ctx)
         await start(ctx)
         assert.equal(sp.sections[0].order, 500)
@@ -94,7 +94,7 @@ describe('dasep-input-gate：注册系统提示词段', () => {
 
     it('插件 config 优先：inject_prompt=false 不注册', async () => {
         const sp = makeSystemPrompt()
-        const { ctx } = makeCtx({ systemPrompt: sp.systemPrompt, dasepPreference: makePreference() })
+        const { ctx } = makeCtx({ dasepSystemPrompt: sp.systemPrompt, dasepPreference: makePreference() })
         apply(ctx, { inject_prompt: false })
         await start(ctx)
         assert.equal(sp.sections.length, 0)
@@ -103,7 +103,7 @@ describe('dasep-input-gate：注册系统提示词段', () => {
     it('app.json injectPrompt=false 不注册', async () => {
         const sp = makeSystemPrompt()
         const cfg = makeConfig({ injectPrompt: false })
-        const { ctx } = makeCtx({ systemPrompt: sp.systemPrompt, dasepPreference: makePreference(), dasepConfig: cfg })
+        const { ctx } = makeCtx({ dasepSystemPrompt: sp.systemPrompt, dasepPreference: makePreference(), dasepConfig: cfg })
         apply(ctx)
         await start(ctx)
         assert.equal(sp.sections.length, 0)
@@ -112,7 +112,7 @@ describe('dasep-input-gate：注册系统提示词段', () => {
     it('preference.enabled=false 不注册（启动禁用）', async () => {
         const sp = makeSystemPrompt()
         const cfg = makeConfig({ enabled: false, injectPrompt: true })
-        const { ctx } = makeCtx({ systemPrompt: sp.systemPrompt, dasepPreference: makePreference(), dasepConfig: cfg })
+        const { ctx } = makeCtx({ dasepSystemPrompt: sp.systemPrompt, dasepPreference: makePreference(), dasepConfig: cfg })
         apply(ctx)
         await start(ctx)
         assert.equal(sp.sections.length, 0)
@@ -120,16 +120,16 @@ describe('dasep-input-gate：注册系统提示词段', () => {
 })
 
 describe('dasep-input-gate：判空降级', () => {
-    it('未装配 ctx.systemPrompt → 不注册不崩', async () => {
+    it('未装配 ctx.dasepSystemPrompt → 不注册不崩', async () => {
         const { ctx } = makeCtx({ dasepPreference: makePreference() })
         apply(ctx)
         await start(ctx)
-        // 不抛错即通过；无 section 可断言（无 systemPrompt）
+        // 不抛错即通过；无 section 可断言（无 dasepSystemPrompt）
     })
 
     it('未装配 ctx.dasepPreference → 不注册不崩', async () => {
         const sp = makeSystemPrompt()
-        const { ctx } = makeCtx({ systemPrompt: sp.systemPrompt })
+        const { ctx } = makeCtx({ dasepSystemPrompt: sp.systemPrompt })
         apply(ctx)
         await start(ctx)
         assert.equal(sp.sections.length, 0)
@@ -138,7 +138,7 @@ describe('dasep-input-gate：判空降级', () => {
     it('配置读不出来回落默认（默认注入仍生效）', async () => {
         const sp = makeSystemPrompt()
         const broken = { get: async () => { throw new Error('config broken') } }
-        const { ctx } = makeCtx({ systemPrompt: sp.systemPrompt, dasepPreference: makePreference(), dasepConfig: broken })
+        const { ctx } = makeCtx({ dasepSystemPrompt: sp.systemPrompt, dasepPreference: makePreference(), dasepConfig: broken })
         apply(ctx)
         await start(ctx)
         assert.equal(sp.sections.length, 1)

@@ -20,7 +20,11 @@ import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 
 export const name = 'dasep-frontend'
 
-/** 依赖 DSH 的两个宿主服务：webserver（HTTP）+ connection（鉴权）。 */
+/**
+ * 依赖 DSH 的两个宿主服务：webserver（HTTP）+ connection（鉴权）。
+ * **注意**：cordis `inject` 依赖名是 DSH **官方注册名**（vendor 契约，不可改）；
+ * 代码内统一以 `dasepWebServer` / `dasepConnection` 别名引用（见 apply）。
+ */
 export const inject = ['webServer', 'connection']
 
 export interface Config {
@@ -70,6 +74,8 @@ function resolveTarget(distRoot: string, pathname: string): string | null {
  */
 export function apply(ctx: unknown, config: Config): void {
   // 与 cordis 的 Context 类型脱钩：只用运行时存在的服务字段。
+  // 统一命名：cordis 注入的是 DSH 官方注册名 webServer/connection（vendor 契约，运行时只认
+  // 这些名字），取用后立即别名 dasepWebServer / dasepConnection，之后代码统一 dasep 前缀引用。
   const c = ctx as {
     effect(fn: () => () => void, label?: string): void
     get(name: string): unknown
@@ -83,18 +89,20 @@ export function apply(ctx: unknown, config: Config): void {
       authorizeIndex(req: unknown, res: unknown): boolean
     }
   }
+  const dasepWebServer = c.webServer
+  const dasepConnection = c.connection
   // distIndex 可能以正斜杠配置（如 'E:/...'），Windows 上 join/normalize/resolve
   // 输出反斜杠，直接字符串比较会因分隔符不一致而误判越界 → 先 normalize 统一。
   const distIndex = normalize(config.distIndex)
   const distRoot = dirname(distIndex)
 
   const renderIndex = async (): Promise<string> => {
-    const body = c.webServer.renderIndex(await readFile(distIndex, 'utf8'))
+    const body = dasepWebServer.renderIndex(await readFile(distIndex, 'utf8'))
     // 与 frontend-static 一致：base 指向 dist 根，保证相对资源引用正确。
     return body.replace(/<head(?:\s[^>]*)?>/i, (open) => `${open}<base href="./">`)
   }
 
-  c.effect(() => c.webServer.registerFallback(async (req, res) => {
+  c.effect(() => dasepWebServer.registerFallback(async (req, res) => {
     const r = req as { method?: string; url?: string }
     if (r.method !== 'GET' && r.method !== 'HEAD') {
       const s = res as { writeHead(code: number): void; end(): void }
@@ -112,7 +120,7 @@ export function apply(ctx: unknown, config: Config): void {
     }
     try {
       if (target === distRoot || target === distIndex) {
-        if (!c.connection.authorizeIndex(req, res)) return
+        if (!dasepConnection.authorizeIndex(req, res)) return
         const s = res as { writeHead(code: number, headers?: Record<string, string>): void; end(body?: string): void }
         s.writeHead(200, { 'content-type': HTML_MIME })
         s.end(await renderIndex())
@@ -143,11 +151,11 @@ export function apply(ctx: unknown, config: Config): void {
   // 与官方 web-app 的 announceReady 同语义（supervisor/用户凭这行打开页面并完成
   // token→cookie 交换）。读行即可，勿自行拼 token。
   const announce = (): void => {
-    const url = c.connection.authenticatedUrl(`http://127.0.0.1:${String(c.webServer.port)}`)
+    const url = dasepConnection.authenticatedUrl(`http://127.0.0.1:${String(dasepWebServer.port)}`)
     console.log(`dasep-frontend: ${url}`)
   }
-  const loader = c.get('loader') as { await(): Promise<unknown> } | undefined
-  const settled = loader?.await()
+  const dasepLoader = c.get('loader') as { await(): Promise<unknown> } | undefined
+  const settled = dasepLoader?.await()
   if (settled === undefined) announce()
   else void settled.then(announce)
 }

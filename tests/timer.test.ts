@@ -44,8 +44,8 @@ function makeCtx(withDshTimer: boolean): DasepContext & { fire(event: string): v
     }
     if (withDshTimer) {
         // DSH 里 interval/timeout 是 `ctx.timer` 服务的成员（服务本体经 super(ctx,'timer')
-        // 注册，mixin 只是转发）。这里**只给 ctx.timer**，刻意不在 ctx 顶层平铺 ——
-        // 这样测试就能守住「实现只依赖服务、不依赖 mixin」这条约定。
+        // 注册，mixin 只是转发）。契约统一 dasep 前缀，这里**只给 ctx.dasepTimer**，
+        // 刻意不在 ctx 顶层平铺 —— 这样测试就能守住「实现只依赖服务、不依赖 mixin」这条约定。
         const effect = (fn: () => any) => {
             const cleanup = fn()
             if (typeof cleanup === 'function') effectCleanups.push(cleanup)
@@ -56,7 +56,7 @@ function makeCtx(withDshTimer: boolean): DasepContext & { fire(event: string): v
             }
         }
         ctx.effect = effect
-        ctx.timer = {
+        ctx.dasepTimer = {
             timeout(cb: () => void, delay: number) {
                 const h = setTimeout(cb, delay)
                 return effect(() => () => clearTimeout(h))

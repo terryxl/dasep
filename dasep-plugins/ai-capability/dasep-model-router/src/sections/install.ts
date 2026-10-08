@@ -1,13 +1,16 @@
 /**
- * 把内存优先的 `ctx.credentials` 提供者挂进 DSH（方案①：包住 credentials-local），
+ * 把内存优先的 `ctx.dasepCredentials` 提供者挂进 DSH（方案①：包住 credentials-local），
  * 并暴露**主动拉取**的模型配置刷新入口。
  *
  * 装配只在三条接缝齐备时进行，否则静默降级并告警（§3.2 R4：可选服务判空）：
- *  - `ctx.credentials` —— 委托源（credentials-local）；DSH 挂载后才存在；
+ *  - `ctx.dasepCredentials` —— 委托源（DSH 官方 `credentials` 经 service-bridge 桥接；
+ *    本地单机无 DSH 为 undefined）；
  *  - `ctx.dasepSecrets` —— 内存机密存储（明文 Key 落点）；宿主注入；
  *  - `ctx.provide` —— cordis 服务注册能力；宿主 / 桥注入。
  *
- * 装配后把 {@link MemoryFirstCredentialProvider} 注册为 `credentials` 服务。
+ * 装配后把 {@link MemoryFirstCredentialProvider} 注册为 **DSH 官方 `credentials` 服务**
+ * （DSH 的 llm / connection / webhook 官方代码消费该名，vendor 契约不可改名；
+ * 我们自己的消费统一走 `ctx.dasepCredentials`）。
  * **不做推送订阅**：模型配置更新由桌面版**主动拉取**（每次重启、登录后调接口取最新
  * 配置），经 {@link refreshModelConfig} 把新登记表应用到内存层与 DSH settings。
  * DSH 源码零改动——只利用其预留的注入面。
@@ -52,7 +55,7 @@ export function hasModelCredentials(ctx: DasepContext): boolean {
 export function installModelCredentials(
     ctx: DasepContext,
     opts: {
-        /** 委托源；缺省取 `ctx.credentials`。 */
+        /** 委托源；缺省取 `ctx.dasepCredentials`（DSH 官方 credentials 经 service-bridge 桥接）。 */
         delegate?: DshCredentialServiceLike
         /** 内存机密存储；缺省取 `ctx.dasepSecrets`。 */
         memory?: import('dasep-common').IMemorySecretStore
@@ -60,7 +63,7 @@ export function installModelCredentials(
         registry?: DasepModelRegistry
     } = {},
 ): InstallModelCredentialsResult | undefined {
-    const delegate = opts.delegate ?? ctx.credentials
+    const delegate = opts.delegate ?? ctx.dasepCredentials
     const memory = opts.memory ?? ctx.dasepSecrets
     if (!delegate || !memory || !ctx.provide) {
         ctx.dasepLogger?.warn(
@@ -73,6 +76,8 @@ export function installModelCredentials(
     const registry = opts.registry ?? ctx.dasepModels
     if (registry) provider.syncFromRegistry(registry)
 
+    // 面向 DSH 输出：挂成**官方注册名 `credentials`**（DSH 的 llm / connection / webhook
+    // 官方代码消费 `ctx.credentials`，此名是 vendor 契约、不可改名；我们自己的消费走 dasepCredentials）
     ctx.provide('credentials', provider)
 
     const result: InstallModelCredentialsResult = {
@@ -90,8 +95,9 @@ export function installModelCredentials(
 /**
  * 把一份新登记表应用到内存层与 DSH settings（**主动拉取的落点**）。
  * 桌面版 / 宿主拿到最新模型配置（解密后装配成登记表）后调用本函数：
- *  - 重同步 `ctx.credentials` 内存层（云端统管 Key 真值）；
- *  - 把 LLM 路由投影写进 DSH settings（`ctx.settings`，非机密、落盘可重启）。
+ *  - 重同步 `ctx.dasepCredentials` 内存层（云端统管 Key 真值）；
+ *  - 把 LLM 路由投影写进 DSH settings（`ctx.dasepSettings`，非机密、落盘可重启；
+ *    官方注册名 settings，经 service-bridge 桥接）。
  * 幂等由 {@link refreshModelConfig} 在外层按 revision 判定（本函数不做）。
  */
 export async function applyModelConfig(
@@ -101,8 +107,8 @@ export async function applyModelConfig(
 ): Promise<void> {
     const bridge = installed.get(ctx)
     if (bridge) bridge.sync(registry)
-    if (ctx.settings) {
-        await writeLlmProjection(ctx.settings, projectLlmRoutes(registry), llmSettingsNamespace)
+    if (ctx.dasepSettings) {
+        await writeLlmProjection(ctx.dasepSettings, projectLlmRoutes(registry), llmSettingsNamespace)
     }
 }
 
@@ -218,4 +224,4 @@ export async function fetchRegistryFromSdk(
 }
 
 /** 委托源的宽松类型：credentials-local 满足它（含可选的记录半）。 */
-type DshCredentialServiceLike = NonNullable<import('dasep-common').DasepContext['credentials']>
+type DshCredentialServiceLike = NonNullable<import('dasep-common').DasepContext['dasepCredentials']>

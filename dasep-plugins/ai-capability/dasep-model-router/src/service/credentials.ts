@@ -1,5 +1,5 @@
 /**
- * 内存优先的 `ctx.credentials` 提供者（方案①：包住 credentials-local，内存层置于托管源之上）。
+ * 内存优先的 `ctx.dasepCredentials` 提供者（方案①：包住 credentials-local，内存层置于托管源之上）。
  *
  * 核心思想（对应 docs/dasep/dsh-capability.zh.md §2.8.1「未决」——已定为方案①）：
  *  - DSH 全仓无 embedding / rerank 模型类型，三类模型的权威副本只驻 dasep 内存
@@ -13,9 +13,10 @@
  *    原样委托给 credentials-local。
  *
  * 铁律（遵守）：
- *  - **DSH 源码一律不动**：只依赖 DSH 预留的注入面（`ctx.credentials` 服务名 +
+ *  - **DSH 源码一律不动**：只依赖 DSH 预留的注入面（官方注册名 `credentials` 服务 +
  *    `CredentialProvider` 抽象类），不修改 vendored `@deepseek-ai/*`，不写回
- *    `$DSH_HOME/.credentials.yaml`（L-6）。
+ *    `$DSH_HOME/.credentials.yaml`（L-6）。我们自己的引用统一 `ctx.dasepCredentials`
+ *    （DSH 官方 `credentials` 经 service-bridge 桥接）。
  *  - **明文只在内存**：`memory`（{@link IMemorySecretStore}）里的真 Key 进程退出即消失，
  *    {@link dispose} 可主动清空。
  *  - **内存层只读**：云端统管 ref 的 set/unset 一律拒绝，唯一写入口是

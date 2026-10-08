@@ -20,7 +20,11 @@ import type { DshToolsRequestEnvelope, DshToolsResponseEnvelope } from '../../da
 
 export const name = 'dasep-tools'
 
-/** 依赖 DSH 的 webserver 服务（仅用其路由注册，不动其它）。 */
+/**
+ * 依赖 DSH 的 webserver 服务（仅用其路由注册，不动其它）。
+ * **注意**：cordis `inject` 依赖名是 DSH **官方注册名** `webServer`（vendor 契约，不可改）；
+ * 代码内统一以 `dasepWebServer` 别名引用（见 apply）。
+ */
 export const inject = ['webServer']
 
 export interface Config {
@@ -51,16 +55,19 @@ function readBody(req: import('node:http').IncomingMessage): Promise<string | nu
 
 /** 装配：挂 /api/dasep/* 前缀路由，解析信封 → 分发 core 控制器 → 回响应信封。 */
 export function apply(ctx: unknown, config: Config): void {
+  // 统一命名：cordis 注入的是 DSH 官方注册名 webServer（vendor 契约，运行时只认这个名字），
+  // 取用后立即别名 dasepWebServer，之后代码统一 dasep 前缀引用。
   const c = ctx as {
     effect(fn: () => () => void, label?: string): void
     webServer: {
       register(route: { kind: 'prefix'; path: string; handler: (req: unknown, res: unknown) => void | Promise<void> }): () => void
     }
   }
+  const dasepWebServer = c.webServer
   const configDir = config.configDir ?? (typeof process.env.DASEP_CONFIG_DIR === 'string' ? process.env.DASEP_CONFIG_DIR : undefined)
   const tools = createDasepToolsController({ configDir })
 
-  c.effect(() => c.webServer.register({
+  c.effect(() => dasepWebServer.register({
     kind: 'prefix',
     path: `/api/${TOOLS_CHANNEL}`,
     handler: async (req, res) => {

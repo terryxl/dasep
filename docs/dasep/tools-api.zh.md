@@ -43,7 +43,7 @@
 |---|---|---|
 | 契约 | `dasep-common/src/types/dsh-tools.types.ts` | channel/method 常量、请求/响应 DTO、信封类型 |
 | 能力实现 | `dasep-core/src/tools/dasep-tools-controller.ts` | 方法表 + handler（调 core 能力模块，失败不抛、落日志带 stack） |
-| DSH 装配 | `dasep-desktop/host/dasep-tools.ts` | cordis 插件：`webServer.register({kind:'prefix', path:'/api/dasep'})` + 信封解析 |
+| DSH 装配 | `dasep-desktop/host/dasep-tools.ts` | cordis 插件：`dasepWebServer.register({kind:'prefix', path:'/api/dasep'})`（DSH 官方注册名 `webServer` 经 cordis 注入，插件内 dasep 前缀别名消费）+ 信封解析 |
 | 注册 | `dasep-desktop/host/dasep-frontend.patch.yml` | overlay 的 `dasep-tools` 行（insert 插件） |
 | 页面适配 | `dasep-desktop/src/dsh/client.ts` + `types.ts` | DshClient 方法（页面只碰这一层） |
 | 配置传递 | `scripts/dev-all.js` | DSH 子进程注入 `DASEP_CONFIG_DIR`（dev=仓库 config） |

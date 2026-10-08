@@ -10,20 +10,20 @@
 
 **提示词个性化 + 输入命令闸门**，两条职责统一收口到本插件：
 
-1. **上下文插入**：把偏好那段文本接到 DSH 的系统提示词组装面（`ctx.systemPrompt.section()`）——做「把偏好/未来其它注入源文本并进系统提示词」，不做存储、不判权、不改 DSH 源码。
+1. **上下文插入**：把偏好那段文本接到 DSH 的系统提示词组装面（`ctx.dasepSystemPrompt.section()`，官方注册名 systemPrompt 经 service-bridge 桥接）——做「把偏好/未来其它注入源文本并进系统提示词」，不做存储、不判权、不改 DSH 源码。
 2. **命令拦截/分发**：消费 `ctx.dasepCommands`，从聊天输入识别 `/ @ #` 前缀 → 查命令 → 分发执行 → 按命令 `mode` 决定是否触发模型。
 
 ## 在输入/权限分层中的位置
 
 本插件现在**同时是注入面 + 命令触发分发面**：
 
-- **注入面**：偏好等注入源经 `ctx.systemPrompt.section()` 并入系统提示词（`sections/providers.ts` 聚合，新增源不改 index）。
+- **注入面**：偏好等注入源经 `ctx.dasepSystemPrompt.section()` 并入系统提示词（`sections/providers.ts` 聚合，新增源不改 index）。
 - **命令触发分发面**：`/ @ #` 输入触发由本插件统一处理（消费 `ctx.dasepCommands`；`#` DSH 原生不支持需自建，`/` `@` DSH 支持）——**这是命令输入的同一处入口**，后续 `@ #` 等触发都在此分发。
 - 与之互补、**不归本插件**的另外两层：
   - **权限硬拦截面**：`dasep-skill-guard`，工具调用前 fail-closed 判权；
   - **输入侧预检**：`dasep-guardrail`，越权预检（拦/审/放）。
 
-## 为什么走 `ctx.systemPrompt.section()`（注入点定论）
+## 为什么走 `ctx.dasepSystemPrompt.section()`（注入点定论）
 
 偏好要**每次大模型调用都自动带上**，且 **DSH 源码一律不动**。可选接缝：
 
@@ -31,7 +31,7 @@
 |---|---|
 | `agent/pre-step`（waterfall，改 messages） | 载荷是 agent/turn，改写 messages 要绕进 DSH 会话结构；且 `dsh-compaction-basic` 等已抢占此 waterfall，多插件语义易冲突 |
 | hook-router 升级成 waterfall | 它是 dasep 自建**只读广播**发射端，为注入去改造它代价大、收益低 |
-| **`ctx.systemPrompt.section()`（注册段）** | **采用**。DSH 官方注册 API，每次模型 step 前的派生步骤组装系统提示词都会并入；`text` 支持同步函数每次现取，偏好更新即时生效；空段自动消失；完全不动源码、不动 hook-router |
+| **`ctx.systemPrompt.section()`（注册段）** | **采用**。DSH 官方注册 API（我们代码统一 `ctx.dasepSystemPrompt.section()` 引用），每次模型 step 前的派生步骤组装系统提示词都会并入；`text` 支持同步函数每次现取，偏好更新即时生效；空段自动消失；完全不动源码、不动 hook-router |
 
 `system-prompt/assemble` 是 DSH 专为组装提示词预留的协作式 waterfall（见 [dsh-capability.zh.md §2](../../../docs/dasep/dsh-capability.zh.md)），注入偏好是它的标准用法。
 
@@ -91,7 +91,7 @@ system-prompt/assemble 瀑布（DSH）
 
 ## 判空降级
 
-- 未挂 DSH（无 `ctx.systemPrompt`）→ 记 warn 跳过注入，不崩；
+- 未挂 DSH（无 `ctx.dasepSystemPrompt`，官方注册名 systemPrompt 经 service-bridge 桥接）→ 记 warn 跳过注入，不崩；
 - 宿主未装配 `ctx.dasepPreference` → 记 warn 跳过注入，不崩；
 - 宿主未装配 `ctx.dasepCommands` → 记 warn 跳过命令分发，不崩（纯 UI 适配层后置）；
 - 配置读不出 → 回落默认，注入照常。

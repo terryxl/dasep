@@ -45,7 +45,7 @@ DSH 客户端 UI 层的输入触发器只认两个字符，硬编码为 `Trigger
 - **偏好落点**：`~/.dasep/storage/PREFERENCE.md`（每行一条普通文本、无标题，由
   `dasep-storage` 的 `PreferenceStore` 读写，原子写、超限默认抛错）。
 - **注入**：`dasep-input-gate` 每次组装系统提示词时现取并去换行
-  （`ctx.systemPrompt.section('dasep:preference')`）。
+  （`ctx.dasepSystemPrompt.section('dasep:preference')`）。
 - **状态**：**已实现**（契约 + 注册 + 执行链路；UI 适配层——聊天窗口菜单 / 输入拦截——见 §3，后置接入）。
 
 > 后续命令在此追加，格式沿用「### /<command> <参数> + 语义 / 定义位置 / 状态」。

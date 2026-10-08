@@ -194,7 +194,7 @@ Python 实现（可选、后接）：同一 `IDocumentParser` 接口，子进程
 - 目录扫描是**纯后台运维任务**（扫目录 → 解析 → 向量化），不依赖 Agent / Session，且**不应激活会话**，语义不匹配。
 
 因此 doc-pipeline 采用：
-- **统一周期入口 `everyInterval`**（`dasep-common/src/utils/timer.ts`）：有 DSH 定时器服务（`ctx.timer`）就用它（经 `ctx.effect` 自动清理），无则回退**自带清理的 `setInterval`**（挂 context 销毁），两条路径都不泄漏；
+- **统一周期入口 `everyInterval`**（`dasep-common/src/utils/timer.ts`）：有 DSH 定时器服务（`ctx.dasepTimer`，官方注册名 timer 经 service-bridge 桥接）就用它（经 `ctx.effect` 自动清理），无则回退**自带清理的 `setInterval`**（挂 context 销毁），两条路径都不泄漏；
 - **首扫立即 + 周期扫描**：`schedule.mode='interval'` 走 `schedule.intervalSeconds`（默认 3600s）；`schedule.mode='cron'` 走 `schedule.cron`（五字段表达式，`nextCronRun` 算下次触发 → setTimeout 链，表达式非法/5 年内无匹配记 error 并**改用 interval 兜底**，不静默不崩）；异常由调度层捕获并上报宿主，**不中断后续周期**（一次瞬时抖动不停扫）；
 - **可选目录监视**：`watch.enabled=true` → `fs.watch(dir, {recursive})` 变更防抖（2s）触发增量扫描；watch 不可用（网络盘/权限）记 warn 降级，**不影响定时扫描**；插件 `onStop` 统一关闭 watch / 清 cron 定时链；
 - **落盘 `lastScan` / 指纹**：经 `ctx.dasepDocIngestState`（宿主注入），重启后续扫；

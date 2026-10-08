@@ -34,7 +34,7 @@
 
 把云端统管 Key 零落盘接进 DSH 的唯一通道 = **自建内存型 `CredentialProvider` 包住
 `credentials-local`**（对应 [dsh-capability.zh.md §2.8.1「未决」](../../../docs/dasep/dsh-capability.zh.md)，已定为方案①）。
-DSH 源码**一律不动**：只利用其预留的注入面（`ctx.credentials` 服务名 + `CredentialProvider` 抽象）。
+DSH 源码**一律不动**：只利用其预留的注入面（**DSH 官方 `credentials` 服务名** + `CredentialProvider` 抽象；我们自己的引用统一 `ctx.dasepCredentials`）。
 
 ### 核心机制
 
@@ -42,7 +42,7 @@ DSH 源码**一律不动**：只利用其预留的注入面（`ctx.credentials` 
 llm-pi-ai 每请求 resolve('DASEP_CLOUD_LLM_<id>')   ← apiKeyEnv 只存标记串，不存真 Key
         │
         ▼
-MemoryFirstCredentialProvider（挂成 ctx.credentials，包住 credentials-local）
+MemoryFirstCredentialProvider（挂成 **DSH 官方 `ctx.credentials`**，包住 credentials-local；我们消费走 `ctx.dasepCredentials`）
    ├─ isCloudManagedRef 命中 → 内存层(IMemorySecretStore)取真 Key → {value, source:'dasep-memory'}
    └─ 否则（用户自配，如 DEEPSEEK_API_KEY）→ 委托 credentials-local
 ```
@@ -71,7 +71,7 @@ LLM 每次请求 → credentials.resolve(apiKeyEnv)
 - **现取不缓存**：每次 `resolve` 都读内存层当前值，不跨调用缓存——DSH「改了凭据下一次操作就生效」的语义。
 - **云端配置更新后自动生效**：桌面版重拉配置 → `syncFromRegistry` 重建内存层 → **下一次请求即注入新明文**，无需重启、无需再动 DSH。
 - **只拦"用我们的 LLM"**：云端统管模型 `apiKeyEnv` 只存标记串、无明文可读，必然命中内存层注入；用户自配模型走委托原逻辑，照常。
-- 覆盖范围：走 `ctx.credentials` 取 key 的 provider（DSH 中 `apiKeyEnv` 系），即绝大多数；不经过 credentials 的个别 provider 不经桥——但云端模型无明文可读，天然不会掉进那种路径。
+- 覆盖范围：走 DSH 官方 `ctx.credentials` 取 key 的 provider（DSH 中 `apiKeyEnv` 系；我们侧消费经桥统一读 `ctx.dasepCredentials`），即绝大多数；不经过 credentials 的个别 provider 不经桥——但云端模型无明文可读，天然不会掉进那种路径。
 
 ### 主动拉取（不做推送）
 
@@ -89,7 +89,7 @@ await refreshModelConfig(ctx)
 await refreshModelConfig(ctx, { fetchRegistry: () => fetchRegistryFromSdk(ctx.dasepModelSdk!) })
 ```
 
-`refreshModelConfig` → `applyModelConfig`：重同步 `ctx.credentials` 内存层 + 把 LLM 投影写进 DSH settings。
+`refreshModelConfig` → `applyModelConfig`：重同步 `ctx.dasepCredentials` 内存层 + 把 LLM 投影写进 DSH settings（`ctx.dasepSettings`，官方注册名 settings 经 service-bridge 桥接）。
 
 ### 实现文件
 

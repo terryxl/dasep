@@ -28,21 +28,21 @@ function makeCtx(): DasepContext {
     } as unknown as DasepContext
 }
 /** settings 替身：只数 update 调用（writeLlmProjection 写投影的唯一入口）。 */
-function makeSettings(): DasepContext['settings'] & { writes: number } {
+function makeSettings(): DasepContext['dasepSettings'] & { writes: number } {
     const s: Record<string, unknown> = { writes: 0 }
     return new Proxy(s, {
         get: (t, k) => (k === 'writes' ? t.writes : undefined),
         set: (t, k, v) => ((t as Record<string, unknown>)[k] = v, true),
         apply: undefined as unknown,
-    }) as DasepContext['settings']
+    }) as DasepContext['dasepSettings']
 }
 
 test('refreshModelConfig 幂等：同 revision 整包跳过、revision 变则应用', async () => {
     const ctx = makeCtx()
     let settingsWrites = 0
-    ctx.settings = {
+    ctx.dasepSettings = {
         update: async () => { settingsWrites++ },
-    } as unknown as DasepContext['settings']
+    } as unknown as DasepContext['dasepSettings']
 
     // 首次：无 baseline → 应用并落位 ctx.dasepModels
     const r1 = await refreshModelConfig(ctx, { fetchRegistry: async () => makeRegistry('v1') })
