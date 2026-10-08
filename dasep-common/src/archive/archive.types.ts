@@ -1,9 +1,13 @@
 /**
- * 归档 / 日志打包上传的契约类型（dasep-common 契约层）。
+ * 归档契约类型（dasep-common 契约层）——**通用压缩/解压原语**。
  *
- * 定位：只声明类型与接口，不含任何 IO 实现——
- * 工具探测、压缩/解压执行、上传编排都在 dasep-core（见 core/archive 与 core/logs）。
- * 消费方：core 的 uploadDayLogsToSaaS / host 插件 / 未来 UI「日志归档」页。
+ * 定位：只声明类型与接口，不含任何 IO 实现——工具探测、压缩/解压执行、上传编排
+ * 都在 dasep-core（见 core/archive 与 core/logs）。
+ *
+ * 放置规则：
+ * - **通用原语**（工具探测 / Compress / Decompress 契约）→ 本文件，继续往这里加；
+ * - **业务场景 DTO**（如「日志按日压缩上传」UploadDayLogs*）→ 同目录独立文件
+ *   （`upload-day-logs.types.ts`），由 index.ts 统一再导出。
  */
 
 import type { ILogger } from '../log/log.types.ts'
@@ -49,39 +53,5 @@ export interface DecompressResult {
     entries?: number
     /** 实际使用的解压工具。 */
     tool?: ArchiveToolKind
-    error?: string
-}
-
-export interface UploadDayLogsOptions {
-    /** 日志器（未提供时回落 console）。 */
-    logger?: ILogger
-    /** 压缩工具选择，透传 compressDir。 */
-    tool?: ArchiveToolKind | 'auto'
-    /** SaaS API 基址（缺省按 configDir 读 app.json `saas.baseUrl`，再回落 constants 的 SAAS_API_BASE）。 */
-    baseUrl?: string
-    /** 配置目录（dev=仓库 config / prod=~/.dasep/config），供 baseUrl 缺省时解析 saas.baseUrl。 */
-    configDir?: string
-    /** 可选 bearer token（上传头 Authorization）。 */
-    token?: string
-}
-
-export interface UploadDayLogsResult {
-    ok: boolean
-    /** 归一化日期键（YYYY-MM-DD），即 ~/.dasep/logs/<dateKey>。 */
-    dateKey: string
-    /** 被压缩的日志目录（~/.dasep/logs/<dateKey>）。 */
-    logDir: string
-    /** 日志目录是否存在（不存在 → ok=false 且不上传）。 */
-    dirExists: boolean
-    /** 压缩包路径（~/.dasep/logs/archive/<dateKey>.zip）。 */
-    archivePath: string
-    /** 实际使用的压缩工具。 */
-    tool?: ArchiveToolKind
-    /** 压缩是否成功。 */
-    compressed: boolean
-    /** 上传是否成功（云端可达且 2xx）。 */
-    uploaded: boolean
-    entries?: number
-    bytes?: number
     error?: string
 }

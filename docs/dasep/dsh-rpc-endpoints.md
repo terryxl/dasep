@@ -4,7 +4,7 @@
 > （服务端权威注册）+ `super(ctx, …, { namespace })` 常量（channel）。
 > client 侧封装参考：`packages/client/*/src/client/*`（官方 UI 组件用 `ctx.remote.<ns>.<method>()`）；
 > 测试默认响应：`packages/test-support/client-runtime/src/assembly/remote-default-responses.ts`。
-> 我们前端的调用入口：`dasep-desktop/src/dsh/client.ts`（POST `/api/<channel>/<method>` +
+> 我们前端的调用入口：`dasep-desktop/src/dsh/client.ts`（`createDshClient` 官方 RPC / `createDasepClient` 工具 API，对外 `createRpcClient`；POST `/api/<channel>/<method>` +
 > `{type:'client-request',rpcId,method,payload}` 信封，经 Vite 代理同源转发）。
 
 **激活状态** = `config/dsh-web-pkgs.json` 的 `active-packages`。未激活的 channel 端点会 404；

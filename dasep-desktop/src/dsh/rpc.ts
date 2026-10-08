@@ -31,10 +31,11 @@ export interface RpcErrorBody {
 export type DshRpcResult<T> = { ok: true; value: T } | { ok: false; error: RpcErrorBody }
 
 export interface DshRpcError extends Error {
-  readonly code: string
-  readonly details: Record<string, unknown>
+  /** 服务端错误码（如 UNKNOWN_METHOD）。 */
+  code: string
+  /** 服务端错误详情（任意结构）。 */
+  details: Record<string, unknown>
 }
-
 function isRecord(value: unknown): value is Record<PropertyKey, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

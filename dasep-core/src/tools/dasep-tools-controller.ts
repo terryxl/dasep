@@ -7,6 +7,7 @@
  * 新增功能：本文件加一个方法实现即可（契约先在 common/types/dsh-tools.types.ts 声明）。
  */
 import type { ILogger, UploadDayLogsArgs, UploadDayLogsResult } from 'dasep-common'
+import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common'
 import { uploadDayLogsToSaaS } from '../logs/upload.ts'
 
 export interface DasepToolsControllerOptions {
@@ -17,11 +18,11 @@ export interface DasepToolsControllerOptions {
 }
 
 export interface DasepToolsController {
-    /** channel 名（与 DSH 风格一致）。 */
-    channel: 'dasep'
-    /** 方法表：key = `<namespace>/<method>`（契约见 common DASEP_TOOLS_METHODS）。 */
+    /** channel 名（契约见 common DASEP_TOOLS_CHANNEL，与 DSH 风格一致）。 */
+    channel: typeof DASEP_TOOLS_CHANNEL
+    /** 方法表：key = `<namespace>/<method>`（契约见 common DASEP_TOOLS_METHODS，单一事实源）。 */
     methods: {
-        'logs/uploadDay': (args: UploadDayLogsArgs) => Promise<UploadDayLogsResult>
+        [DASEP_TOOLS_METHODS.uploadDayLogs]: (args: UploadDayLogsArgs) => Promise<UploadDayLogsResult>
     }
 }
 
@@ -29,9 +30,9 @@ export interface DasepToolsController {
 export function createDasepToolsController(opts: DasepToolsControllerOptions = {}): DasepToolsController {
     const { configDir, logger } = opts
     return {
-        channel: 'dasep',
+        channel: DASEP_TOOLS_CHANNEL,
         methods: {
-            'logs/uploadDay': async (args) => {
+            [DASEP_TOOLS_METHODS.uploadDayLogs]: async (args) => {
                 const date = typeof args?.date === 'string' && args.date.trim() !== '' ? args.date.trim() : ''
                 if (!date) {
                     const error = new Error('缺少参数 date（如 2026-10-07）')

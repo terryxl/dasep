@@ -178,7 +178,7 @@ pnpm dsh --profile dasep --patch E:/Project/dasep/dasep-desktop/host/dasep-front
 ```
 src/dsh/types.ts   镜像 DSH @Remote 数据契约（只写字段，不 import 前端）
 src/dsh/rpc.ts     标准 unary RPC 传输：POST /api/<endpoint>，信封 {type, rpcId, method, payload}
-src/dsh/client.ts  语义化方法（modelCatalog / createSession / selectModel …），集中管理端点名与 args 包装
+src/dsh/client.ts  语义化方法：createDshClient（官方）+ createDasepClient（工具 API），对外统一 createRpcClient；集中管理端点名与 args 包装
 页面（App.tsx）只依赖 client.ts，不直接拼 RPC。
 ```
 
@@ -310,6 +310,8 @@ dasep 的配置读哪个目录，由**环境变量**决定，判定逻辑在
   端到端信封验证：`node scripts/verify-tools-api.mjs`（fake ctx 装配 dasep-tools 插件 + 真实 HTTP 请求）。
 - **ctx 注入对象清单**（全部 `ctx.dasepXxx` 的名字/类型/用途/装配点，含 DSH 官方注册名的命名规则）：
   **`docs/dasep/ctx-injections.zh.md`**（新增插件先查表再写 `ctx.dasepXxx`）。
+- **代码库目录规划**（新增功能怎么落目录：契约 common → 实现 core → 装配 host → 适配页面；
+  archive 域示例 + 浏览器子路径 import 规则）：**`docs/dasep/contract-layout.zh.md`**。
 
 ### 商户全局配置（启动拉取 → 内存，管控错误日志上传）
 

@@ -21,9 +21,9 @@
 ```
 ┌──────────────────────────────────────────────────────────────────┐
 │ 页面  dasep-desktop/src/App.tsx  （自研 React，按钮 + 输入 + 回显）  │
-│   │ 只调 src/dsh/client.ts（DshClient 适配层）                      │
+│   │ 只调 src/dsh/client.ts（createRpcClient 统一适配层）            │
 │   ▼                                                                │
-│ src/dsh/client.ts  —— 标准信封（复用 rpc.ts 的 createDshRpc）        │
+│ src/dsh/client.ts —— createDshClient(官方) + createDasepClient(工具) │
 │   │ POST /api/dasep/<method>   （Vite dev 代理 / 生产同源 19387）    │
 │   ▼                                                                │
 │ DSH webserver（19387）→ prefix 路由 /api/dasep/*                     │
@@ -45,7 +45,7 @@
 | 能力实现 | `dasep-core/src/tools/dasep-tools-controller.ts` | 方法表 + handler（调 core 能力模块，失败不抛、落日志带 stack） |
 | DSH 装配 | `dasep-desktop/host/dasep-tools.ts` | cordis 插件：`dasepWebServer.register({kind:'prefix', path:'/api/dasep'})`（DSH 官方注册名 `webServer` 经 cordis 注入，插件内 dasep 前缀别名消费）+ 信封解析 |
 | 注册 | `dasep-desktop/host/dasep-frontend.patch.yml` | overlay 的 `dasep-tools` 行（insert 插件） |
-| 页面适配 | `dasep-desktop/src/dsh/client.ts` + `types.ts` | DshClient 方法（页面只碰这一层） |
+| 页面适配 | `dasep-desktop/src/dsh/client.ts` + `types.ts` | RpcClient（createRpcClient 组合：DshClient 官方 + DasepClient 工具；页面只碰这一层） |
 | 配置传递 | `scripts/dev-all.js` | DSH 子进程注入 `DASEP_CONFIG_DIR`（dev=仓库 config） |
 
 ## 3. 已定义方法

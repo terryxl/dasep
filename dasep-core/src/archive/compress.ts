@@ -260,6 +260,26 @@ export async function compressDir(srcDir: string, outArchive: string, opts: Comp
 
     const { kind, path } = pickTool(opts.tool ?? 'auto', logger)
 
+    // 外部工具失败回落 node-zip（Windows 下外部 tar/zip 常读不了被进程写锁的日志文件；
+    // node fs 打开文件带共享读，node-zip 兜底恒可用）。
+    const fallbackToNodeZip = async (reason: string): Promise<CompressResult> => {
+        const warn = `外部工具 ${kind} 失败，回落 node-zip（${reason}）`
+        console.warn(`[dasep-archive] ${warn}`)
+        logger?.warn(warn)
+        try {
+            const r = createZip(srcDir, outArchive, logger)
+            if (!r.ok) return { ok: false, tool: 'node-zip', error: r.error }
+            const bytes = statSync(outArchive).size
+            logger?.info(`压缩完成（回落）：${outArchive}（${bytes} 字节，工具=node-zip）`)
+            return { ok: true, archivePath: outArchive, tool: 'node-zip', bytes, entries: r.entries }
+        } catch (error) {
+            const msg = `node-zip 回落失败 ${srcDir} → ${outArchive}：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
+            console.error(`[dasep-archive] ${msg}`)
+            logger?.error(msg)
+            return { ok: false, tool: 'node-zip', error: msg }
+        }
+    }
+
     try {
         let ok = false
         if (kind === 'node-zip') {
@@ -270,18 +290,18 @@ export async function compressDir(srcDir: string, outArchive: string, opts: Comp
             // 7z a -tzip out.zip <dir> —— 保留顶层目录
             const r = await runTool(path, ['a', '-tzip', outArchive, srcDir, '-y'], { logger, label: '7z' })
             ok = r.code === 0
-            if (!ok) return fail(new Error(`7z 退出码 ${String(r.code)}：${r.stderr.slice(0, 400)}`), '7z')
+            if (!ok) return await fallbackToNodeZip(`7z 退出码 ${String(r.code)}：${r.stderr.slice(0, 400)}`)
         } else if (kind === 'bsdtar' && path !== null) {
             // bsdtar -a -cf out.zip <dir> —— -a 按扩展名自动格式，保留顶层目录
             const r = await runTool(path, ['-a', '-cf', outArchive, srcDir], { logger, label: 'bsdtar' })
             ok = r.code === 0
-            if (!ok) return fail(new Error(`bsdtar 退出码 ${String(r.code)}：${r.stderr.slice(0, 400)}`), 'bsdtar')
+            if (!ok) return await fallbackToNodeZip(`bsdtar 退出码 ${String(r.code)}：${r.stderr.slice(0, 400)}`)
         } else if (kind === 'zip' && path !== null) {
             // zip -r out.zip <basename>（cwd=父目录，保留顶层目录）
             const baseName = srcDir.split(sep).filter((s) => s.length > 0).pop() ?? 'archive'
             const r = await runTool(path, ['-r', outArchive, baseName], { cwd: dirname(srcDir), logger, label: 'zip' })
             ok = r.code === 0
-            if (!ok) return fail(new Error(`zip 退出码 ${String(r.code)}：${r.stderr.slice(0, 400)}`), 'zip')
+            if (!ok) return await fallbackToNodeZip(`zip 退出码 ${String(r.code)}：${r.stderr.slice(0, 400)}`)
         } else {
             return fail(new Error(`工具 ${kind} 不可用且无 path（探测异常）`), kind)
         }

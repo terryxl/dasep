@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createDshClient, type DshClient } from "./dsh/client.ts";
-import type { ModelCatalog, ModelSelection, UploadDayLogsResult } from "./dsh/types.ts";
+import { createRpcClient, type RpcClient } from "./dsh/client.ts";
+import type { ModelCatalog, ModelSelection } from "./dsh/types.ts";
+import type { UploadDayLogsResult } from "dasep-common";
 
 /**
  * DASE Desktop 首页 —— 最基础的「设置模型」功能。
  *
  * 目的：打通「DASE 独立页面 ↔ DSH 后端」这条链路，沉淀标准调用范式：
- *  - 页面只通过 src/dsh/client.ts（DshClient 适配层）调用 DSH RPC；
- *  - 所有 RPC 走与页面同源的 /api/<controller>.<method>（DSH webserver 托管本 dist）；
+ *  - 页面只通过 src/dsh/client.ts（createRpcClient 统一适配层）调用后端；
+ *  - 官方 RPC（session.*）与 DASEP 工具 API（dasep/*）分开在
+ *    createDshClient / createDasepClient，createRpcClient 对外统一组合；
+ *  - 所有 RPC 走与页面同源的 /api/<channel>/<method>（DSH webserver 托管本 dist）；
  *  - 模型目录 = session.modelCatalog；切换默认模型 = session.create（拿 sessionId）+
  *    session.selectModel（DSH 后台持久化为新全局默认）。
  */
 
-const client: DshClient = createDshClient();
+const client: RpcClient = createRpcClient();
 
 type Status =
   | { kind: "idle" }

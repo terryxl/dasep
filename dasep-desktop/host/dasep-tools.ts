@@ -16,6 +16,7 @@
  */
 
 import { createDasepToolsController } from '../../dasep-core/dist/index.js'
+import { DASEP_TOOLS_CHANNEL } from '../../dasep-common/dist/index.js'
 import type { DshToolsRequestEnvelope, DshToolsResponseEnvelope } from '../../dasep-common/dist/index.js'
 
 export const name = 'dasep-tools'
@@ -32,7 +33,8 @@ export interface Config {
   configDir?: string
 }
 
-const TOOLS_CHANNEL = 'dasep'
+// channel 常量来自 common 契约（单一事实源，与页面 createDasepClient 同一份）
+const TOOLS_CHANNEL = DASEP_TOOLS_CHANNEL
 
 /** 读取请求 body（JSON 信封；非 JSON / 超大限流返回 null）。 */
 function readBody(req: import('node:http').IncomingMessage): Promise<string | null> {
@@ -54,7 +56,8 @@ function readBody(req: import('node:http').IncomingMessage): Promise<string | nu
 }
 
 /** 装配：挂 /api/dasep/* 前缀路由，解析信封 → 分发 core 控制器 → 回响应信封。 */
-export function apply(ctx: unknown, config: Config): void {
+export function apply(ctx: unknown, config: Config = {}): void {
+  // 注意：cordis 在插件无 config 段时传 undefined（非空对象），必须给默认值，否则激活即炸。
   // 统一命名：cordis 注入的是 DSH 官方注册名 webServer（vendor 契约，运行时只认这个名字），
   // 取用后立即别名 dasepWebServer，之后代码统一 dasep 前缀引用。
   const c = ctx as {
