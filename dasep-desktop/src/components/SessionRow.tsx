@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { Session } from "../../data/home";
+import { IconPencil, IconTrash } from "./icons";
 import shell from "../styles/layout.module.scss";
 import SessionActions from "./SessionActions";
-import SessionMenu from "./SessionMenu";
+import MoreMenu from "./MoreMenu";
 
 /** 会话行：标题 + 时间（悬浮显示 .sess-actions）、「…」弹出菜单、行内改名输入 */
 export default function SessionRow({
@@ -87,15 +88,28 @@ export default function SessionRow({
         />
       </div>
       {menuOpen && (
-        <SessionMenu
-          onRename={() => {
-            setMenuOpen(false);
-            setEditing(true);
-          }}
-          onDelete={() => {
-            setMenuOpen(false);
-            onDelete();
-          }}
+        <MoreMenu
+          items={[
+            {
+              key: "rename",
+              label: "重命名",
+              icon: <IconPencil />,
+              onClick: () => {
+                setMenuOpen(false);
+                setEditing(true);
+              },
+            },
+            {
+              key: "delete",
+              label: "删除任务",
+              icon: <IconTrash />,
+              danger: true,
+              onClick: () => {
+                setMenuOpen(false);
+                onDelete();
+              },
+            },
+          ]}
         />
       )}
     </div>

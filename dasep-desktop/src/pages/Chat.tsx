@@ -19,9 +19,19 @@ export default function Chat({ session }: { session: string | null }) {
     inputRef.current?.focus();
   };
 
+  // 引用回复：把该条消息作为上下文带入输入框，开启新一轮对话
+  const quote = (value: string) => {
+    const quoted = value
+      .split("\n")
+      .map((l) => `> ${l}`)
+      .join("\n");
+    setText((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${quoted}` : quoted));
+    inputRef.current?.focus();
+  };
+
   return (
     <div className={`${shell.page} ${chat.page}`}>
-      <ChatHistory session={session} />
+      <ChatHistory session={session} onQuote={quote} />
       <div className={chat.composerWrap}>
         <Composer
           text={text}
