@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { workspaceCount, workspaces, type Session } from "../../data/home";
+import { useAutoScrollbar } from "../hooks/useAutoScrollbar";
 import { ICONS, IconCaret, IconPin } from "./icons";
 import shell from "../styles/layout.module.scss";
 import SessionRow from "./SessionRow";
@@ -12,6 +13,7 @@ export default function AiSidebarWorkspaces({
   onOpenChat: (title?: string) => void;
 }) {
   const [rootCollapsed, setRootCollapsed] = useState(false);
+  const wsWrapRef = useAutoScrollbar<HTMLDivElement>();
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(workspaces.map((w) => [w.name, w.collapsed])),
@@ -60,7 +62,7 @@ export default function AiSidebarWorkspaces({
         <IconCaret />
       </div>
       {!rootCollapsed && (
-        <div className={shell.wsWrap}>
+        <div ref={wsWrapRef} className={shell.wsWrap}>
           <div className={shell.wsGroup}>
             <div
               className={pinnedCollapsed ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
@@ -122,7 +124,6 @@ export default function AiSidebarWorkspaces({
               )}
             </div>
           ))}
-          <div className={shell.sessMore}>查看全部工作空间 →</div>
         </div>
       )}
     </>

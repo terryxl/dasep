@@ -6,12 +6,16 @@ import shell from "../styles/layout.module.scss";
 export default function AiSidebarNav({ onOpenHome }: { onOpenHome: () => void }) {
   return (
     <>
+      <div className={shell.navSep} />
       <div className={`${shell.navItem} ${shell.active}`} onClick={onOpenHome}>
         {ICONS["house"]}首页
       </div>
-      <div className={shell.navSep} />
       <div className={shell.aiRow}>
-        提示词<span className={shell.dot} />技能<span className={shell.dot} />连接器
+        {ICONS["sparkles"]}提示词
+        <span className={shell.dot} />
+        技能
+        <span className={shell.dot} />
+        业务连接
       </div>
       <div className={shell.navItem}>{ICONS["arrow"]}自动化</div>
       <div className={shell.navItem}>

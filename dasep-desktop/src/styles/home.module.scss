@@ -244,7 +244,7 @@
 }
 .composer {
   width: 100%;
-  background: var(--card);
+  background: var(--bg); // 聊天窗口底色 = RGB(20,20,20)
   border: 1px solid var(--line);
   border-radius: 18px;
   box-shadow: var(--shadow);
@@ -256,7 +256,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 14px 2px;
+  padding: 12px 14px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 3px;
 }
 .qb-chips {
   display: flex;
@@ -276,8 +278,8 @@
   gap: 6px;
   font-size: 12px;
   color: var(--text-2);
-  background: var(--card);
-  border: 1px solid var(--line);
+  background: var(--surface);
+  border: 1px solid var(--surface-line);
   padding: 5px 13px;
   border-radius: 16px;
   cursor: pointer;
@@ -312,8 +314,8 @@
   width: 26px;
   height: 26px;
   border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--card);
+  border: 1px solid var(--surface-line);
+  background: var(--surface);
   color: var(--text-3);
   display: flex;
   align-items: center;
@@ -345,8 +347,8 @@
 .qb-addbar input {
   flex: 1;
   min-width: 0;
-  background: var(--card-2);
-  border: 1px solid var(--line);
+  background: var(--surface);
+  border: 1px solid var(--surface-line);
   border-radius: 9px;
   padding: 6px 11px;
   font-size: 12.5px;
@@ -427,7 +429,7 @@
   filter: brightness(1.1);
 }
 .send-btn:disabled {
-  background: var(--card-2);
+  background: var(--surface);
   color: var(--text-3);
   box-shadow: none;
   cursor: not-allowed;
@@ -479,8 +481,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--line);
-  background: var(--card-2);
+  border: 1px solid var(--surface-line);
+  background: var(--surface);
   padding: 6px 11px;
   border-radius: 9px;
   font-size: 12.5px;
@@ -516,8 +518,8 @@
   position: fixed;
   z-index: 120;
   width: 184px;
-  background: var(--card);
-  border: 1px solid var(--line);
+  background: var(--surface);
+  border: 1px solid var(--surface-line);
   border-radius: 12px;
   box-shadow: var(--shadow);
   padding: 5px;
@@ -535,7 +537,7 @@
   transition: 0.12s;
 }
 .plus-pop .pi:hover {
-  background: var(--card-2);
+  background: rgba(255, 255, 255, 0.07);
   color: #fff;
 }
 .plus-pop .pi svg {
@@ -559,8 +561,8 @@
 }
 .c-hint kbd {
   font-size: 11px;
-  background: var(--card-2);
-  border: 1px solid var(--line);
+  background: var(--surface);
+  border: 1px solid var(--surface-line);
   border-radius: 5px;
   padding: 0 6px;
   color: var(--text-2);
