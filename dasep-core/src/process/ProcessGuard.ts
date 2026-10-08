@@ -16,6 +16,7 @@
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import type { ILogger } from 'dasep-common'
+import { getDefaultLogger } from 'dasep-common'
 
 export interface ProcessGuardRestartOptions {
     /** 最大自动重启次数（默认 5；0 = 不自动重启）。 */
@@ -103,8 +104,9 @@ export class ProcessGuard {
         this.logger = options.logger
         const fallbackLine = (stream: 'stdout' | 'stderr', line: string): void => {
             const prefix = `[${this.name}]`
-            if (stream === 'stderr') console.error(`${prefix} ${line}`)
-            else console.log(`${prefix} ${line}`)
+            const log = this.logger ?? getDefaultLogger('dasep-process-guard')
+            if (stream === 'stderr') log.warn(`${prefix} ${line}`)
+            else log.info(`${prefix} ${line}`)
         }
         this.onLine = options.onLine ?? ((stream, line) => {
             fallbackLine(stream, line)
@@ -122,15 +124,10 @@ export class ProcessGuard {
      *  保证日志文件里可定位到调用栈与出错点。 */
     private log(level: 'info' | 'warn' | 'error', message: string, error?: unknown): void {
         const prefixed = `[${this.name}] ${message}`
-        if (level === 'error') console.error(prefixed, error ?? '')
-        else if (level === 'warn') console.warn(prefixed, error ?? '')
-        else console.log(prefixed)
-        const fields = error !== undefined ? { error: error instanceof Error ? error : String(error) } : undefined
-        if (this.logger !== undefined) {
-            if (level === 'error') this.logger.error(message, fields)
-            else if (level === 'warn') this.logger.warn(message, fields)
-            else this.logger.info(message, fields)
-        }
+        const log = this.logger ?? getDefaultLogger('dasep-process-guard')
+        if (level === 'error') log.error(prefixed, error !== undefined ? { error: error instanceof Error ? error : String(error) } : undefined)
+        else if (level === 'warn') log.warn(prefixed, error !== undefined ? { error: error instanceof Error ? error : String(error) } : undefined)
+        else log.info(prefixed, error !== undefined ? { error: error instanceof Error ? error : String(error) } : undefined)
     }
 
     get isRunning(): boolean {

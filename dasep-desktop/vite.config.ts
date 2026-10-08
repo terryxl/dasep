@@ -135,6 +135,13 @@ export default defineConfig({
   root: "src",
   plugins: [react(), dshApiProxy()],
 
+  // CSS Modules：只导出 camelCase 键（.tb-brand → style.tbBrand）
+  css: {
+    modules: {
+      localsConvention: "camelCaseOnly",
+    },
+  },
+
   // 防止 Vite 清屏，保留 Tauri 编译日志
   clearScreen: false,
   server: {

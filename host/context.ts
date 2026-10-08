@@ -1,4 +1,5 @@
 import type { DasepContext } from 'dasep-common'
+import { getDefaultLogger } from 'dasep-common'
 
 /**
  * host —— 最小 cordis 兼容 ctx（dev:all / 单机宿主用）。
@@ -51,7 +52,8 @@ export class MiniContext implements DasepContext {
             try {
                 handler(...args)
             } catch (error) {
-                console.error(`[ctx] 事件监听器异常（${event}）:`, error)
+                const msg = `[ctx] 事件监听器异常（${event}）: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
+                getDefaultLogger('dasep-host').error(msg)
             }
         }
     }

@@ -532,6 +532,13 @@ DSH 原生瀑布（`next()` 语义：不调 `next()` 即短路整条链）是 da
 |---|---|---|
 | `dasep-approval`（审核中心） | `ctx.approval` waterfall + fail-closed + `permissionPresets` + `authorization` | 只做**桌面端 answerer**（弹窗收批）+ 外部 OA 桥接 |
 | `dasep-token-meter` / `dasep-telemetry` | `ctx.tokenMeter`（计量已内置）+ `session-telemetry` + OTel 导出 | 只做**聚合查询接口 + 上报开关**，别重写计量 |
+
+> **5.4 落地修正（2026-10-08，telemetry 5 点优化后）**：`ctx.tokenMeter` 的跨会话计量仍直接复用；
+> 但**turn 级聚合与成本估算不再复用 DSH 运行时**——`llm/token-meter` 的 `route-pricing.ts` 是 **token 估值
+> （图片/文件折算 token）不是金钱计价**，且其运行时要 import `@deepseek-ai/dsh-llm`（违反铁律 L3 禁 import DSH 源码）。
+> 因此：turn 级 token 由 `dasep-telemetry` 从 ledger 事件自行解析 **camelCase `TokenUsage`**（修复了原按
+> snake_case 解析取不到 token 的 bug）；成本用**自持 `price_table`**（model → 每 1M token USD）估算 costCents，
+> 不算钱、不做计费。会话头尾的 `createSession`/`selectModel` 环节 DSH 无事件，只能由壳层打点（架构边界，记录在案）。
 | `dasep-workflow`（DAG 编排） | `ctx.workflowEngine`（跑 JS 编排脚本） | 只做 **YAML/表单 → JS 脚本**的编译层与断点续跑 |
 | 定时向量化 / 定时同步 | `ctx.interval()` + `ctx.jobs` | 接这两个，**别自己写定时器** |
 | `dasep-skill-guard`（工具白名单） | `ctx.tools.restrict()` + `guard()` | 只做「声明 → filter」编译层 |

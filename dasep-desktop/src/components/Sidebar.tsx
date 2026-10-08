@@ -1,0 +1,43 @@
+import { brand } from "../../data/home";
+import shell from "../styles/layout.module.scss";
+import AiSidebarNav from "./AiSidebarNav";
+import AiSidebarApprovals from "./AiSidebarApprovals";
+import AiSidebarWorkspaces from "./AiSidebarWorkspaces";
+import AiSidebarUser from "./AiSidebarUser";
+
+/** 桌面侧栏（≥1080px 显示） */
+export default function Sidebar({
+  onOpenSettings,
+  onOpenChat,
+  onOpenHome,
+}: {
+  onOpenSettings: () => void;
+  onOpenChat: (title?: string) => void;
+  onOpenHome: () => void;
+}) {
+  return (
+    <aside className={shell.sidebar}>
+      <div className={shell.brand}>
+        <div className={shell.brandLogo}>{brand.logo}</div>
+        <div>
+          <div className={shell.brandName}>{brand.name}</div>
+          <div className={shell.brandSub}>{brand.dept}</div>
+        </div>
+      </div>
+      <nav className={shell.nav}>
+        <div className={shell.navCard}>
+          <AiSidebarNav onOpenHome={onOpenHome} />
+        </div>
+        <div className={shell.navCard}>
+          <AiSidebarApprovals />
+        </div>
+        <div className={`${shell.navCard} ${shell.grow}`}>
+          <AiSidebarWorkspaces onOpenChat={onOpenChat} />
+        </div>
+      </nav>
+      <div className={shell.sideFoot}>
+        <AiSidebarUser onOpenSettings={onOpenSettings} />
+      </div>
+    </aside>
+  );
+}

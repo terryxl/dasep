@@ -10,6 +10,7 @@ packages:
   - "dasep-saas/api/*"
 # 放行需要跑构建脚本的依赖（pnpm 11 默认屏蔽原生 build；better-sqlite3 已改用 node:sqlite，不再需要）
 allowBuilds:
+  '@parcel/watcher': true
   '@prisma/engines': true
   '@scarf/scarf': true
   esbuild: true

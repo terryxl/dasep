@@ -1,0 +1,28 @@
+// ============ 设计令牌（CSS 变量）============
+:root {
+  --bg: #0b0d11;
+  --card: #141922;
+  --card-2: #0f1319;
+  --text: #e8ecf4;
+  --text-2: #a9b2c4;
+  --text-3: #6b7488;
+  --line: #232a38;
+  --line-soft: rgba(255, 255, 255, 0.07);
+  --brand: #6d7bff;
+  --violet: #a78bfa;
+  --cyan: #22d3ee;
+  --green: #34d399;
+  --amber: #fbbf24;
+  --red: #f87171;
+  --brand-grad: linear-gradient(135deg, #6d7bff, #8b5cf6);
+  --green-soft: rgba(52, 211, 153, 0.14);
+  --red-soft: rgba(248, 113, 113, 0.14);
+  --amber-soft: rgba(251, 191, 36, 0.14);
+  --cyan-soft: rgba(34, 211, 238, 0.14);
+  --radius: 16px;
+  --radius-sm: 9px;
+  --shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+  --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  --safe-top: 0px;
+  --safe-bot: 0px;
+}

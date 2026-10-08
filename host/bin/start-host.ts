@@ -21,6 +21,7 @@ import { readFileSync } from 'node:fs'
 import { MiniContext } from '../context.ts'
 import { startDasep } from '../start.ts'
 import { initSession } from '../init.ts'
+import { initDefaultLogger } from '../../dasep-common/dist/index.js'
 import { resolveConfigDir } from '../../dasep-storage/src/config/factory.ts'
 import { setDocScanEnabled, loadConfig } from '../../dasep-plugins/ai-capability/dasep-doc-pipeline/src/index.ts'
 import { isScopeScanning } from '../../dasep-plugins/ai-capability/dasep-doc-pipeline/src/service/scheduler.ts'
@@ -48,6 +49,9 @@ async function main(): Promise<void> {
     })
     const { logging, bootstrap, plugins, errorHandler } = started
     const hostLogger = logging.hostLogger
+    // 绑定进程级默认日志器：本进程内 dasep-core 等库代码（merchant-config / archive / tools 等）
+    // 未注入 logger 时统一回落这里（写 ~/.dasep/logs/<日期>/app.log），不再裸 console。
+    initDefaultLogger(hostLogger)
 
     // 插件挂载结果：失败的逐条落日志（带 stack），不阻断
     const failed = plugins.filter((p) => !p.ok)

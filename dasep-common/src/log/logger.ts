@@ -70,10 +70,14 @@ export class FileLogger implements ILogger {
         this.onError?.({ scope: this.scope, source: 'app', message, fields })
     }
 
-    /** 派生子 logger。空 scope 返回自身，避免产生 `dasep.` 这种空段 */
+    /** 派生子 logger。空 scope 返回自身，避免产生 `dasep.` 这种空段。
+     *  约定：scope 以 `dasep-` 开头视为**绝对 scope**（直接落地，不叠加父前缀，
+     *  供 getDefaultLogger 等「库模块统一 dasep- 前缀」场景使用，避免 dasep.dasep-tools 重复）；
+     *  其余视为相对 child（如 hostLogger.child('merchant-config') → dasep.merchant-config）。 */
     child(scope: string): ILogger {
         if (!scope) return this
-        return new FileLogger(this.sink, `${this.scope}.${scope}`, { clock: this.clock, onError: this.onError })
+        const next = scope.startsWith('dasep-') ? scope : `${this.scope}.${scope}`
+        return new FileLogger(this.sink, next, { clock: this.clock, onError: this.onError })
     }
 
     private write(level: LogLevel, message: string, fields?: Record<string, unknown>): void {

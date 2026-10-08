@@ -8,6 +8,7 @@
 import type {
     CommandContext, CommandDescriptor, CommandGroupId, CommandResult, DasepCommandService,
 } from './command.types.ts'
+import { getDefaultLogger } from '../log/default.ts'
 
 /** 注册一条命令前的必填校验（防御调用方 bug：不合法不注册）。 */
 function assertDescriptor(desc: CommandDescriptor): void {
@@ -96,8 +97,8 @@ export class CommandRegistry implements DasepCommandService {
             try {
                 fn()
             } catch (err) {
-                // 一个监听者抛错不能拖垮其余监听者；注册表状态已生效。
-                console.error('[dasep-command] registry listener failed:', err)
+                // 一个监听者抛错不能拖垮其余监听者；注册表状态已生效。走统一日志（带 stack）。
+                getDefaultLogger('dasep-command').error(`registry listener failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`)
             }
         }
     }

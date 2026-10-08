@@ -12,7 +12,7 @@
 
 import { mkdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { PATH_LOG_BUNDLE_UPLOAD, getLogRoot, parseDateInput } from 'dasep-common'
+import { PATH_LOG_BUNDLE_UPLOAD, getLogRoot, parseDateInput, getDefaultLogger } from 'dasep-common'
 import type { UploadDayLogsOptions, UploadDayLogsResult } from 'dasep-common'
 import { compressDir, archiveFileName } from '../archive/compress.ts'
 import { resolveSaasBaseUrl } from '../config/saas-base.ts'
@@ -23,11 +23,11 @@ import { resolveSaasBaseUrl } from '../config/saas-base.ts'
  * @returns 结构化结果；压缩失败或目录不存在 → ok=false（不上传）；上传失败 → uploaded=false（压缩包保留本地）。
  */
 export async function uploadDayLogsToSaaS(dateInput: string, opts: UploadDayLogsOptions = {}): Promise<UploadDayLogsResult> {
-    const logger = opts.logger
+    // 日志统一走 ILogger（注入优先，缺省回落进程级默认 logger——见 common log/default.ts）；不带裸 console。
+    const logger = opts.logger ?? getDefaultLogger('dasep-logs-upload')
     const fail = (error: unknown): UploadDayLogsResult => {
         const msg = `日志归档上传失败（${dateInput}）：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
-        console.error(`[dasep-logs-upload] ${msg}`)
-        logger?.error(msg)
+        logger.error(msg)
         return {
             ok: false,
             dateKey: '',
@@ -44,8 +44,7 @@ export async function uploadDayLogsToSaaS(dateInput: string, opts: UploadDayLogs
     const parsed = parseDateInput(dateInput)
     if (!parsed.ok) {
         const msg = `日期解析失败：${parsed.error}`
-        console.error(`[dasep-logs-upload] ${msg}`)
-        logger?.error(msg)
+        logger.error(msg)
         return {
             ok: false,
             dateKey: '',
@@ -69,8 +68,7 @@ export async function uploadDayLogsToSaaS(dateInput: string, opts: UploadDayLogs
     }
     if (!dirExists) {
         const msg = `日志目录不存在：${logDir}（该日期无日志或未启用归档）`
-        console.error(`[dasep-logs-upload] ${msg}`)
-        logger?.error(msg)
+        logger.error(msg)
         return { ok: false, dateKey, logDir, dirExists: false, archivePath: '', compressed: false, uploaded: false, error: msg }
     }
 
@@ -86,7 +84,7 @@ export async function uploadDayLogsToSaaS(dateInput: string, opts: UploadDayLogs
 
     const compressed = await compressDir(logDir, archivePath, {
         tool: opts.tool ?? 'auto',
-        logger: logger?.child('archive'),
+        logger: logger.child('archive'),
     })
     if (!compressed.ok) {
         return {
@@ -118,17 +116,14 @@ export async function uploadDayLogsToSaaS(dateInput: string, opts: UploadDayLogs
         uploaded = res.ok
         if (!uploaded) {
             const msg = `日志包上传被拒：HTTP ${res.status}（${url}）`
-            console.warn(`[dasep-logs-upload] ${msg}`)
-            logger?.warn(msg)
+            logger.warn(msg)
         } else {
             const msg = `日志包上传成功：${url}（${compressed.bytes ?? 0} 字节）`
-            console.log(`[dasep-logs-upload] ${msg}`)
-            logger?.info(msg)
+            logger.info(msg)
         }
     } catch (error) {
         const msg = `日志包上传请求失败（${url}）：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
-        console.warn(`[dasep-logs-upload] ${msg}`)
-        logger?.warn(msg)
+        logger.warn(msg)
         uploaded = false
     }
 

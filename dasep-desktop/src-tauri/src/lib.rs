@@ -1,6 +1,8 @@
 //! DASE Desktop 后端入口（Tauri v2 空壳）。
 //! 业务逻辑保持在前端 / 宿主进程中，Rust 侧仅承担窗口与系统能力。
 
+mod desktop;
+
 /// 示例命令：前端 `invoke("greet", { name })` 调用后返回问候语。
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -11,6 +13,11 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![greet])
+        .setup(|app| {
+            desktop::setup(app)?;
+            Ok(())
+        })
+        .on_window_event(desktop::on_window_event)
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

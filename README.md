@@ -1,5 +1,40 @@
 # DASEP 本地编译运行调试
 > 前置依赖：Node.js >=20.x、pnpm，`npm install -g pnpm`
+
+## 快速开始（Quick Start）
+
+### 1. 首次安装（唯一入口，执行目录：仓库根）
+
+```bash
+# 【执行目录：E:\Project\dasep】——pnpm workspace 的唯一安装入口
+pnpm install
+```
+
+> ⚠️ 各包的 `node_modules` 全是 workspace link/junction（指向根 store），
+> **禁止在子包目录单独 `pnpm install`**——会重建局部 store 弄乱依赖解析（本项目实测的坑）。
+> `vendor/deepseek-harness`（DSH 上游）存在 lefthook git 钩子 postinstall 报错；
+> 若需要单独装 DSH 依赖，用 `pnpm install --ignore-scripts`（见下文 §1）。
+> 桌面壳还需 Rust 工具链 + MSVC 链接器（本机 2026-10 已装好；全新机器见 §5）。
+
+### 2. 启动桌面（二选一）
+
+**一键启动全套开发环境（推荐）**——dasep 宿主 + DSH 托管进程（带进程守卫）+ 桌面壳：
+
+```bash
+# 【执行目录：E:\Project\dasep】仓库根
+pnpm dev:all
+```
+
+**只启动桌面壳**（Vite + Rust 窗口，不拉起 DSH / host）：
+
+```powershell
+# 【执行目录：E:\Project\dasep\dasep-desktop】
+cd dasep-desktop
+pnpm dev
+```
+
+> 详细说明：dev:all 的启动顺序 / 进程守卫 / 日志位置见 §5.2；DSH 托管调试见 §5.1。
+
 ## 前置说明
 - `vendor/deepseek-harness`：DSH上游内核
 - `dasep-plugins/`：自定义cordis插件

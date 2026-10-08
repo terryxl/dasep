@@ -16,21 +16,29 @@ config:
     description: 内容零载荷硬约束，字段走白名单（A-7）
   allowed_fields:
     type: array
-    default: ["name","durationMs","size","status","errorCode","kind"]
-    description: 遥测字段白名单，非白名单一律丢弃
+    default: []
+    description: 上报字段白名单，仅当显式配置且非空时启用（按 key 递归保留，白名单外丢弃；默认不过滤）
   aggregation_windows:
     type: array
     default: ["minute","hour","day"]
-    description: 聚合时间窗口
+    description: 聚合时间窗口（取最短窗口作快照/聚合节奏；最终包按窗口聚合上报）
   export_targets:
     type: array
     default: []
-    description: Exporter 目标列表
+    description: Exporter 目标列表（cloud=云端 SDK 上传，local=本地 JSONL 落盘；默认 cloud）
   local_retention_days:
     type: number
     default: 7
-    description: 本地明细保留天数
+    description: 本地明细保留天数（local target 落盘文件的清理期限）
   alert_error_rate_ratio:
     type: number
     default: 0.1
-    description: 错误率突增告警阈值
+    description: 错误率突增告警阈值（窗口聚合 errorRate 超阈值告警）
+  snapshot_interval_seconds:
+    type: number
+    default: 60
+    description: 定期快照间隔（秒）：在途会话按此间隔生成 partial 快照，防崩溃丢数据
+  price_table:
+    type: object
+    default: {}
+    description: 单价表（model → 每 1M token 的 USD 价格）；缺省/空表 = 不估算成本

@@ -28,7 +28,7 @@
  *  - **不新建内存 store 类**，与授权清单一致。
  */
 
-import type { GetPermissionsDto, PermissionDto } from '../dtos/permission.dto.ts'
+import type { GetPermissionsDto, PagePermissionDto, PagePermissionKind, PermissionDto } from '../dtos/permission.dto.ts'
 
 /**
  * 权限码。当前两个（知识库维护）；**后续系统级权限一律并入本联合类型 + 云端下发**。
@@ -45,6 +45,43 @@ export const USER_PERMISSION_KINDS: readonly PermissionKind[] = [
 
 /** 内存中权限清单的 set/get key（与 `ctx.dasepSecrets` 配合使用）。 */
 export const USER_PERMISSIONS_KEY = 'dasep.userPermissions'
+
+/**
+ * 已知页面权限码的顺序即约定顺序（与 `PagePermissionKind` 同步维护）。
+ * 新增桌面版页面：并入本数组 + 云端下发 `GetPermissionsDto.pages` 即可，结构不变。
+ */
+export const PAGE_PERMISSION_KINDS: readonly PagePermissionKind[] = [
+    'home',
+    'chat',
+    'settings',
+] as const
+
+/** 页面权限的本地兜底口径（code → name/描述）。云端下发通常带 name/visible，这里是缺省全可见兜底。 */
+export const USER_PAGES: readonly {
+    code: PagePermissionKind
+    name: string
+    visible: boolean
+    description: string
+}[] = [
+    {
+        code: 'home',
+        name: '首页',
+        visible: true,
+        description: '首页（模型设置等）',
+    },
+    {
+        code: 'chat',
+        name: '对话',
+        visible: true,
+        description: 'AI 对话页面',
+    },
+    {
+        code: 'settings',
+        name: '设置',
+        visible: true,
+        description: '系统设置',
+    },
+] as const
 
 /** 权限点的展示元数据（code → name/描述）。云端下发通常带 name，这里是本地兜底口径。 */
 export const USER_PERMISSIONS: readonly {
@@ -109,4 +146,30 @@ export function createPermissionAccess(
 export interface DasepPermissionSdk {
     /** 拉取当前用户（identity scope）的全部权限清单 */
     fetchPermissions(): Promise<GetPermissionsDto>
+}
+
+/**
+ * 页面权限判定读面（**纯函数，不吃 IO**）——桌面版菜单 / 页面展示控制用。
+ *
+ * 从 `GetPermissionsDto.pages`（或内存清单）取出后构建；**云端未下发（undefined）时
+ * 按全部可见兜底（fail-open）**，有清单时按 `visible` 判定。返回顺序稳定（PAGE_PERMISSION_KINDS）。
+ */
+export interface PageAccess {
+    /** 全部页面权限条目（缺省时返回 USER_PAGES 兜底表） */
+    list(): readonly PagePermissionDto[]
+    /** 某页面是否对当前用户可见（缺省 true；未知页面码按 true 兜底，不误伤新页面） */
+    visible(code: PagePermissionKind): boolean
+    /** 可见页面数量 */
+    visibleCount(): number
+}
+
+/** 从 `GetPermissionsDto.pages` 构建读面；传入 undefined（云端未下发）时按全可见兜底。 */
+export function createPageAccess(pages: readonly PagePermissionDto[] | undefined): PageAccess {
+    const list = pages !== undefined && pages.length > 0 ? pages : USER_PAGES
+    const visibleCodes = new Set(list.filter((p) => p.visible).map((p) => p.code))
+    return {
+        list: () => list,
+        visible: (code) => visibleCodes.has(code),
+        visibleCount: () => visibleCodes.size,
+    }
 }

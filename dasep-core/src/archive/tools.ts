@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ArchiveToolInfo, ArchiveToolKind, ILogger } from 'dasep-common'
+import { getDefaultLogger } from 'dasep-common'
 
 const WIN = process.platform === 'win32'
 
@@ -46,7 +47,7 @@ function resolveFromPath(name: string): string | null {
         return first ?? null
     } catch (error) {
         const msg = error instanceof Error ? (error.stack ?? error.message) : String(error)
-        console.warn(`[dasep-archive] PATH 探测 ${name} 失败：${msg}`)
+        getDefaultLogger('dasep-archive').warn(`PATH 探测 ${name} 失败：${msg}`)
         return null
     }
 }
@@ -72,8 +73,8 @@ export function detectArchiveTools(logger?: ILogger): ArchiveToolInfo[] {
         logger?.debug(`归档工具可用：${label}${path !== null ? ` @ ${path}` : ''}`)
     }
     const warn = (msg: string): void => {
-        console.warn(`[dasep-archive] ${msg}`)
-        logger?.warn(msg)
+        const log = logger ?? getDefaultLogger('dasep-archive')
+        log.warn(msg)
     }
 
     if (WIN) {

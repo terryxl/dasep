@@ -45,7 +45,7 @@ dasep-desktop                     # 项目根目录
 │   │   └── lib.rs                # 构建器与自定义 command（如 greet）
 │   ├── build.rs
 │   ├── Cargo.toml                # rust 依赖清单
-│   ├── app-icon.png              # 图标源图（1024×1024）
+│   ├── app-icon.png              # 图标源图（2048×2048）
 │   └── tauri.conf.json           # tauri 主配置：窗口、identifier、frontendDist、图标等
 ├── .gitignore
 ├── package.json                  # npm 脚本：dev/build/dev:web，前端依赖，@tauri-apps/cli

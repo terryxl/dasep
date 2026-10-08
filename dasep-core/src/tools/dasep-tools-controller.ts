@@ -7,7 +7,7 @@
  * 新增功能：本文件加一个方法实现即可（契约先在 common/types/dsh-tools.types.ts 声明）。
  */
 import type { ILogger, UploadDayLogsArgs, UploadDayLogsResult } from 'dasep-common'
-import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common'
+import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger } from 'dasep-common'
 import { uploadDayLogsToSaaS } from '../logs/upload.ts'
 
 export interface DasepToolsControllerOptions {
@@ -28,7 +28,9 @@ export interface DasepToolsController {
 
 /** 创建工具 API 控制器（能力实现；每个方法内部 catch 落日志带 stack，不抛）。 */
 export function createDasepToolsController(opts: DasepToolsControllerOptions = {}): DasepToolsController {
-    const { configDir, logger } = opts
+    // 日志统一走 ILogger（注入优先，缺省回落进程级默认 logger）；不带裸 console。
+    const { configDir } = opts
+    const logger = opts.logger ?? getDefaultLogger('dasep-tools')
     return {
         channel: DASEP_TOOLS_CHANNEL,
         methods: {
@@ -37,8 +39,7 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                 if (!date) {
                     const error = new Error('缺少参数 date（如 2026-10-07）')
                     const msg = `[dasep-tools] logs/uploadDay 参数错误：${error.stack ?? error.message}`
-                    console.warn(msg)
-                    logger?.warn(msg)
+                    logger.warn(msg)
                     return {
                         ok: false,
                         compressed: false,

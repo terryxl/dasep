@@ -1,0 +1,44 @@
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import shell from "../styles/layout.module.scss";
+import Sidebar from "../components/Sidebar";
+import Topbar from "../components/Topbar";
+import Drawer from "../components/Drawer";
+import MobileTabbar from "../components/MobileTabbar";
+
+/** 公共布局：左侧侧栏 + 上面顶栏 + 移动端抽屉/底栏固定不变，只有右侧工作区（children）随页面切换 */
+export default function Layout({
+  children,
+  onOpenSettings,
+  onOpenChat,
+  onOpenHome,
+}: {
+  children: ReactNode;
+  onOpenSettings: () => void;
+  onOpenChat: (title?: string) => void;
+  onOpenHome: () => void;
+}) {
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  // 全局 Esc：关闭抽屉
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  return (
+    <div className={shell.layout}>
+      <Sidebar onOpenSettings={onOpenSettings} onOpenChat={onOpenChat} onOpenHome={onOpenHome} />
+      <div className={shell.main}>
+        <Topbar onMenu={() => setDrawerOpen(true)} onOpenSettings={onOpenSettings} onOpenHome={onOpenHome} />
+        {children}
+      </div>
+      <MobileTabbar onOpenHome={onOpenHome} />
+      {drawerOpen && <div className={`${shell.mask} ${shell.show}`} onClick={() => setDrawerOpen(false)} />}
+      <Drawer show={drawerOpen} onOpenSettings={onOpenSettings} onOpenChat={onOpenChat} onOpenHome={onOpenHome} />
+    </div>
+  );
+}

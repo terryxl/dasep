@@ -8,7 +8,7 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { SAAS_API_BASE } from 'dasep-common'
+import { SAAS_API_BASE, getDefaultLogger } from 'dasep-common'
 
 /**
  * 解析 SaaS API 基址（去尾部斜杠）。
@@ -27,7 +27,7 @@ export function resolveSaasBaseUrl(configDir?: string | null): string {
             }
         } catch (error) {
             const msg = error instanceof Error ? (error.stack ?? error.message) : String(error)
-            console.warn(`[dasep-saas-config] 读取 saas.baseUrl 失败（${configDir}），回落 ${SAAS_API_BASE}：${msg}`)
+            getDefaultLogger('dasep-saas-config').warn(`读取 saas.baseUrl 失败（${configDir}），回落 ${SAAS_API_BASE}：${msg}`)
         }
     }
     return SAAS_API_BASE

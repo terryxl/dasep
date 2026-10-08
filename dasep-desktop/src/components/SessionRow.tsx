@@ -1,0 +1,103 @@
+import { useEffect, useRef, useState } from "react";
+import type { Session } from "../../data/home";
+import shell from "../styles/layout.module.scss";
+import SessionActions from "./SessionActions";
+import SessionMenu from "./SessionMenu";
+
+/** 会话行：标题 + 时间（悬浮显示 .sess-actions）、「…」弹出菜单、行内改名输入 */
+export default function SessionRow({
+  session,
+  pinned,
+  onOpenChat,
+  onTogglePin,
+  onRename,
+  onDelete,
+}: {
+  session: Session;
+  pinned: boolean;
+  onOpenChat: (title?: string) => void;
+  onTogglePin: () => void;
+  onRename: (title: string) => void;
+  onDelete: () => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(session.title);
+  const rowRef = useRef<HTMLDivElement>(null);
+
+  // 点击行外关闭弹出层（点击其它行的操作按钮时同样会走到这里，自动收起上一个菜单）
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (rowRef.current && !rowRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("click", onDoc);
+    return () => document.removeEventListener("click", onDoc);
+  }, [menuOpen]);
+
+  // 行点击跳转聊天；但操作区（data-sess-actions）的点击不跳转，且让它继续冒泡以关闭其它行菜单
+  const onRowClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = e.target as Element;
+    if (el.closest("[data-sess-actions]")) return;
+    onOpenChat(session.title);
+  };
+
+  const commitRename = () => {
+    const v = draft.trim();
+    if (v && v !== session.title) onRename(v);
+    setEditing(false);
+  };
+
+  // 改名态：整行变为输入框（点击不触发跳转）
+  if (editing) {
+    return (
+      <div className={shell.sess} onClick={(e) => e.stopPropagation()}>
+        <div className={shell.sessEdit}>
+          <input
+            autoFocus
+            value={draft}
+            aria-label="重命名任务"
+            placeholder="输入新名称…"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitRename();
+              } else if (e.key === "Escape") {
+                setDraft(session.title);
+                setEditing(false);
+              }
+            }}
+            onBlur={commitRename}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={shell.sess} ref={rowRef} onClick={onRowClick}>
+      <span className={shell.t}>{session.title}</span>
+      <span className={session.hot ? `${shell.tm} ${shell.hot}` : shell.tm}>{session.time}</span>
+      <div className={shell.sessActions} data-sess-actions>
+        <SessionActions
+          pinned={pinned}
+          onTogglePin={onTogglePin}
+          onOpenMenu={() => setMenuOpen((v) => !v)}
+        />
+      </div>
+      {menuOpen && (
+        <SessionMenu
+          onRename={() => {
+            setMenuOpen(false);
+            setEditing(true);
+          }}
+          onDelete={() => {
+            setMenuOpen(false);
+            onDelete();
+          }}
+        />
+      )}
+    </div>
+  );
+}

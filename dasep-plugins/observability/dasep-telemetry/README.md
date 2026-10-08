@@ -41,27 +41,47 @@ DSH 自带可插拔会话遥测（`session-telemetry`，`SessionTelemetryBackend
 | 会话 Id | `attributes['session.id']`（**与 DSH 本地存储一致**） |
 | merchantId / departmentId / userId | `ctx.dasepHttp.identity()`（云端 scope 一致） |
 | 会话起止 | 首末 ledger 事件 `time` |
+| 会话启动延迟 `sessionStartupMs` | 首个 `request/header` − 会话首个事件（近似"启动/配置耗时"；壳层 create/selectModel 打点留后续） |
 | provider / model | `request/header.header.config`（LlmCallConfig） |
-| 每次模型请求 | `step/start` → `step/end`（耗时）；`assistant/message.usage`（token）、`interrupted` |
+| 每次模型请求（step） | `step/start` → `step/end`（耗时）；`assistant/message.usage`（token）、`interrupted` |
+| token（step/turn） | `assistant/message.usage` 的 **camelCase** `TokenUsage`：`inputTokens`/`outputTokens`/`totalTokens`/`cacheReadTokens`/`cacheWriteTokens`/`reasoningTokens` |
+| **turn 级明细** | `turn/start` / `turn/end`（权威 `reason`：completed/interrupted/…）→ `turns[]`（整轮耗时、step 数、tool 数、token 汇总、结束原因） |
 | tool call | `tool/call`（name）+ `tool/result`（`message.source.callId` 关联，`isError`） |
 | skills / connectors 聚合 | `user/message.source`（非 prompt 注入来源）/ `tool/call.name` 去重 |
+| 成本估算 `costCents` | `price_table` 单价（model → 每 1M token USD）→ costCents；缺单价表不算 |
 
 **不记录对话正文**（硬约束）：`user/message`（用户问）、`assistant/message.message`（模型回复）
 都不进 DTO；`assistant/message` 只取 `usage`。**tool call**：成功只记 `name`+耗时、`error` 为空；
 失败记 `error.reason/name`。无 traceId（DSH 无原生 trace，不引入）。
 
-### 上报
+### 上报（含防崩溃快照 / 窗口聚合 / 多目标）
 
-会话结束（ops `shutdown` 标记 / 插件卸载）→ `collector.flushSession` 组装
-`ConversationTelemetryDto` → `ctx.dasepTelemetrySdk.uploadConversation(dto)`（POST
-`/api/v1/telemetry/conversation`，**免 MAC 签名**——遥测上报安全级别低，见
-`request-mac.ts EXEMPT_API_PARTS`；仍带 scope + Bearer）。本地单机 / 未登录时无上报目标，
-只释放状态不报错。
+- **会话结束**（ops `shutdown` 标记 / 插件卸载）→ `collector.flushSession` 组装**最终包**
+  `ConversationTelemetryDto`（含 `turns`）→ 上报；
+- **定期 partial 快照**（`snapshot_interval_seconds`，默认 60s）：在途会话按间隔生成
+  `partial: true` 快照上传——长会话中途崩溃最多丢一个间隔的数据；
+- **窗口聚合**（`aggregation_windows` 最短窗口，默认 minute）：最终包按窗口累加出
+  `TelemetryWindowAggregateDto`（会话数 / 请求数 / 错误率 / token 汇总 / 成本）→
+  `uploadWindowAggregate`（可选；实现方未提供时仅本地统计）；
+- **错误率告警**：窗口 `errorRate` 超 `alert_error_rate_ratio`（默认 0.1）→ `logger.warn`；
+- **多目标** `export_targets`：`cloud`（`ctx.dasepTelemetrySdk.uploadConversation`，POST
+  `/api/v1/telemetry/conversation`，**免 MAC 签名**——遥测上报安全级别低，见
+  `request-mac.ts EXEMPT_API_PARTS`；仍带 scope + Bearer）+ `local`（本地 JSONL 落盘
+  `~/.dasep/logs/telemetry/<dateKey>/<sessionId>-<startedAt>.json`，按
+  `local_retention_days` 清理过期目录）。默认 cloud；
+- **白名单过滤** `allowed_fields`：**仅当显式配置且非空时启用**（按 key 递归保留，白名单外丢弃；
+  默认 `[]` 不过滤——旧默认值会把核心字段砍光，属设计缺陷已修正）；
+- 本地单机 / 未登录时无上报目标，只释放状态不报错。
 
 ### 实现文件
 
-- `src/service/collector.ts` —— `ConversationCollector`：事件分派 + 按会话聚合（纯逻辑，可单测）。
-- `src/index.ts` —— `SessionTelemetrySink` 装配 + 会话结束上报。
+- `src/service/collector.ts` —— `ConversationCollector`：事件分派 + 按会话聚合（纯逻辑，可单测）；
+  turn 级（`turn/start`+`turn/end` reason）、camelCase usage、`firstRequestAt`→`sessionStartupMs`、
+  `price_table`→`costCents`。
+- `src/sections/sink.ts` —— `installTelemetrySink`：装配（`provide sessionTelemetry`）+
+  定期快照定时器（`ctx.dasepTimer.interval` 优先，setInterval 兜底）+ 窗口聚合 + 多目标上报 +
+  本地保留清理 + 错误率告警 + 白名单过滤。
+- `src/index.ts` —— 装配入口骨架（onStart/onStop）。
 
 ## 数据所有权
 
@@ -75,7 +95,7 @@ telemetry_event、metric_agg（类别 C；上报汇总为 A）
 
 ## 明确不做
 
-- 不做计费结算
+- 不做计费结算（成本只做**估算**：`price_table` 单价表按 model 配，缺省不算）
 - 不保存任何业务内容
 - 不保存凭证明文
 - 不被 notify 反向依赖（告警走事件）

@@ -1,0 +1,408 @@
+import type { ReactNode } from "react";
+
+/** 统一 SVG 封装：24 视口描边图标，尺寸由宿主 CSS 控制（如 .nav-item svg / .icon-btn svg）。 */
+function Svg({ children, sw = 2 }: { children: ReactNode; sw?: number }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={sw}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {children}
+    </svg>
+  );
+}
+
+export function IconHouse() {
+  return (
+    <Svg>
+      <path d="M3 10.5L12 3l9 7.5" />
+      <path d="M5 9.5V21h14V9.5" />
+    </Svg>
+  );
+}
+
+export function IconLayers() {
+  return (
+    <Svg>
+      <path d="M12 2l9 5-9 5-9-5z" />
+      <path d="M3 12l9 5 9-5" />
+    </Svg>
+  );
+}
+
+export function IconShield() {
+  return (
+    <Svg>
+      <path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z" />
+      <path d="M9 12l2 2 4-4" />
+    </Svg>
+  );
+}
+
+export function IconFileText() {
+  return (
+    <Svg>
+      <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+      <rect x="8" y="2" width="8" height="4" rx="1" />
+      <path d="M9 12h6M9 16h4" />
+    </Svg>
+  );
+}
+
+export function IconActivity() {
+  return (
+    <Svg>
+      <path d="M3 12h4l3 8 4-16 3 8h4" />
+    </Svg>
+  );
+}
+
+export function IconMerge() {
+  return (
+    <Svg>
+      <circle cx="6" cy="6" r="2" />
+      <circle cx="18" cy="18" r="2" />
+      <path d="M6 8v4a4 4 0 0 0 4 4h6" />
+    </Svg>
+  );
+}
+
+export function IconFileCheck() {
+  return (
+    <Svg>
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <path d="M14 2v6h6" />
+      <path d="M8 13h8M8 17h5" />
+    </Svg>
+  );
+}
+
+export function IconSliders() {
+  return (
+    <Svg>
+      <path d="M4 6h8M4 12h2M4 18h8" />
+      <circle cx="16" cy="6" r="2" />
+      <circle cx="10" cy="12" r="2" />
+      <circle cx="16" cy="18" r="2" />
+    </Svg>
+  );
+}
+
+export function IconKey() {
+  return (
+    <Svg>
+      <circle cx="8" cy="15" r="4" />
+      <path d="M10.85 12.15L19 4" />
+      <path d="M17 6l2 2" />
+      <path d="M14 9l2 2" />
+    </Svg>
+  );
+}
+
+export function IconArrow() {
+  return (
+    <Svg>
+      <path d="M4 17l6-6-6-6" />
+      <path d="M12 19h8" />
+    </Svg>
+  );
+}
+
+export function IconBook() {
+  return (
+    <Svg>
+      <path d="M12 6.25c-3.5-2.5-6.5-1.7-8 0-1.6 1.7-2 4.6-.3 7 1.3 1.8 4 3.4 8.3 5.75 4.3-2.35 7-3.95 8.3-5.75 1.7-2.4 1.3-5.3-.3-7-1.5-1.7-4.5-2.5-8 0z" />
+    </Svg>
+  );
+}
+
+export function IconFolder() {
+  return (
+    <Svg>
+      <path d="M3 7a2 2 0 0 1 2-2h3.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </Svg>
+  );
+}
+
+export function IconWindow() {
+  return (
+    <Svg>
+      <rect x="3" y="6" width="18" height="13" rx="2" />
+      <path d="M3 10h18" />
+    </Svg>
+  );
+}
+
+export function IconWindowSquare() {
+  return (
+    <Svg>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M3 9h18M9 21V9" />
+    </Svg>
+  );
+}
+
+export function IconMail() {
+  return (
+    <Svg>
+      <rect x="2" y="4" width="20" height="16" rx="2" />
+      <path d="M22 7l-10 6L2 7" />
+    </Svg>
+  );
+}
+
+export function IconTrash() {
+  return (
+    <Svg>
+      <path d="M3 6h18" />
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+    </Svg>
+  );
+}
+
+export function IconDb() {
+  return (
+    <Svg>
+      <rect x="2" y="7" width="20" height="14" rx="2" />
+      <path d="M2 7V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v2" />
+    </Svg>
+  );
+}
+
+export function IconDownload() {
+  return (
+    <Svg>
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <path d="M7 10l5 5 5-5" />
+      <path d="M12 15V3" />
+    </Svg>
+  );
+}
+
+export function IconChart() {
+  return (
+    <Svg>
+      <path d="M3 3v18h18" />
+      <path d="M19 9l-5 5-4-4-4 4" />
+    </Svg>
+  );
+}
+
+export function IconSwap() {
+  return (
+    <Svg>
+      <path d="M20 7h-9" />
+      <path d="M14 17H5" />
+      <path d="M17 3v4l4 4-4 4" />
+      <path d="M7 21v-4l-4-4 4-4" />
+    </Svg>
+  );
+}
+
+export function IconMenu() {
+  return (
+    <Svg>
+      <path d="M4 6h16M4 12h16M4 18h16" />
+    </Svg>
+  );
+}
+
+export function IconBell() {
+  return (
+    <Svg>
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.7 21a2 2 0 0 1-3.4 0" />
+    </Svg>
+  );
+}
+
+export function IconWifi() {
+  return (
+    <Svg>
+      <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+      <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+      <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+      <circle cx="12" cy="20" r="1" />
+    </Svg>
+  );
+}
+
+export function IconGear() {
+  return (
+    <Svg>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.02a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.02a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.02a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </Svg>
+  );
+}
+
+export function IconSend() {
+  return (
+    <Svg>
+      <path d="M22 2L11 13" />
+      <path d="M22 2l-7 20-4-9-9-4z" />
+    </Svg>
+  );
+}
+
+export function IconPlus() {
+  return (
+    <Svg sw={2.75}>
+      <path d="M12 5v14M5 12h14" />
+    </Svg>
+  );
+}
+
+export function IconPencil() {
+  return (
+    <Svg>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" />
+    </Svg>
+  );
+}
+
+export function IconBolt() {
+  return (
+    <Svg>
+      <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+    </Svg>
+  );
+}
+
+export function IconLink() {
+  return (
+    <Svg>
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </Svg>
+  );
+}
+
+export function IconChat() {
+  return (
+    <Svg>
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </Svg>
+  );
+}
+
+export function IconSparkles() {
+  return (
+    <Svg>
+      <path d="M12 3v3M12 18v3M3 12h3M18 12h3" />
+      <path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1" />
+    </Svg>
+  );
+}
+
+export function IconUser() {
+  return (
+    <Svg>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M20 21a8 8 0 1 0-16 0" />
+    </Svg>
+  );
+}
+
+/** 展开（放大）箭头：默认（窗口未最大化）显示。 */
+export function IconExpand() {
+  return (
+    <Svg>
+      <path d="M15 3h6v6" />
+      <path d="M9 21H3v-6" />
+      <path d="M21 3l-7 7" />
+      <path d="M3 21l7-7" />
+    </Svg>
+  );
+}
+
+/** 收起箭头：窗口最大化时显示。 */
+export function IconCollapse() {
+  return (
+    <Svg>
+      <path d="M4 14h6v6" />
+      <path d="M20 10h-6V4" />
+      <path d="M14 10l7-7" />
+      <path d="M3 21l7-7" />
+    </Svg>
+  );
+}
+
+/** 工作空间折叠箭头（2.5 描边，CSS 通过 .caret 控制尺寸）。 */
+export function IconCaret() {
+  return (
+    <svg
+      className="caret"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  );
+}
+
+/** 图钉（置顶/取消置顶） */
+export function IconPin() {
+  return (
+    <Svg>
+      <path d="M9 4h6l-1 6 3 3v2H7v-2l3-3z" />
+      <path d="M12 15v5" />
+    </Svg>
+  );
+}
+
+/** 三点更多（水平省略号，描边保证任意字体下等宽居中） */
+export function IconDots() {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor">
+      <circle cx="5" cy="12" r="1.7" />
+      <circle cx="12" cy="12" r="1.7" />
+      <circle cx="19" cy="12" r="1.7" />
+    </svg>
+  );
+}
+
+/** 数据驱动的图标映射（home.ts 中的 icon 键 → ReactNode）。 */
+export const ICONS: Record<string, ReactNode> = {
+  house: <IconHouse />,
+  layers: <IconLayers />,
+  shield: <IconShield />,
+  filetext: <IconFileText />,
+  activity: <IconActivity />,
+  merge: <IconMerge />,
+  filecheck: <IconFileCheck />,
+  sliders: <IconSliders />,
+  key: <IconKey />,
+  arrow: <IconArrow />,
+  book: <IconBook />,
+  folder: <IconFolder />,
+  window: <IconWindow />,
+  windowsquare: <IconWindowSquare />,
+  mail: <IconMail />,
+  trash: <IconTrash />,
+  db: <IconDb />,
+  download: <IconDownload />,
+  chart: <IconChart />,
+  swap: <IconSwap />,
+  bell: <IconBell />,
+  wifi: <IconWifi />,
+  gear: <IconGear />,
+  send: <IconSend />,
+  plus: <IconPlus />,
+  pencil: <IconPencil />,
+  bolt: <IconBolt />,
+  link: <IconLink />,
+  chat: <IconChat />,
+  sparkles: <IconSparkles />,
+  user: <IconUser />,
+};

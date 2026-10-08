@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFil
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createLogger, getLogRoot } from 'dasep-common'
+import { createLogger, getLogRoot, initDefaultLogger } from 'dasep-common'
 import { createFileLogStore } from 'dasep-storage'
 import { ProcessGuard } from '../dasep-core/dist/process/index.js'
 
@@ -321,6 +321,7 @@ async function main() {
   // 日志：~/.dasep/logs/<日期>/app.log（scope=dev-all.*），控制台同步
   store = createFileLogStore({ logRoot: getLogRoot() })
   logger = createLogger(store, 'dev-all')
+  initDefaultLogger(logger) // 本进程内库代码（dasep-core 等）缺省回落这里（写文件）
   log = (msg) => { console.log(`[dev-all] ${msg}`); logger.info(msg) }
   const logError = (msg) => { console.error(`[dev-all] ${msg}`); logger.error(msg) }
 

@@ -7,7 +7,7 @@
  * 所有 catch 落日志（带 stack），拉取失败不阻断启动。
  */
 
-import { PATH_MERCHANT_GLOBAL_CONFIG } from 'dasep-common'
+import { PATH_MERCHANT_GLOBAL_CONFIG, getDefaultLogger } from 'dasep-common'
 import type { ILogger, MerchantGlobalConfig } from 'dasep-common'
 import { resolveSaasBaseUrl } from './saas-base.ts'
 
@@ -62,7 +62,8 @@ export function getMerchantConfigUpdatedAt(): number {
  * 失败不抛异常、不覆盖已有缓存（保留旧值），返回 ok=false + error（已落日志带 stack）。
  */
 export async function refreshMerchantGlobalConfig(opts: RefreshMerchantConfigOptions = {}): Promise<RefreshMerchantConfigResult> {
-    const logger = opts.logger
+    // 日志统一走 ILogger（注入优先，缺省回落进程级默认 logger——见 common log/default.ts）；不带裸 console。
+    const logger = opts.logger ?? getDefaultLogger('dasep-merchant-config')
     const baseUrl = (opts.baseUrl ?? resolveSaasBaseUrl(opts.configDir)).replace(/\/+$/, '')
     const url = `${baseUrl}${PATH_MERCHANT_GLOBAL_CONFIG}`
     try {
@@ -75,21 +76,18 @@ export async function refreshMerchantGlobalConfig(opts: RefreshMerchantConfigOpt
         })
         if (!res.ok) {
             const msg = `商户全局配置拉取被拒：HTTP ${res.status}（${url}）`
-            console.warn(`[dasep-merchant-config] ${msg}`)
-            logger?.warn(msg)
+            logger.warn(msg)
             return { ok: false, fromCache: cached !== null, error: msg }
         }
         const config = normalize(await res.json())
         cached = config
         updatedAt = Date.now()
         const msg = `商户全局配置已拉取并缓存（errorUploadEnabled=${String(config.errorUploadEnabled)}）@ ${url}`
-        console.log(`[dasep-merchant-config] ${msg}`)
-        logger?.info(msg)
+        logger.info(msg)
         return { ok: true, config }
     } catch (error) {
         const msg = `商户全局配置拉取请求失败（${url}）：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
-        console.warn(`[dasep-merchant-config] ${msg}`)
-        logger?.warn(msg)
+        logger.warn(msg)
         return { ok: false, fromCache: cached !== null, error: msg }
     }
 }

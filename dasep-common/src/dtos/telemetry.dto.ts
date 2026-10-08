@@ -30,6 +30,22 @@ export interface ToolCallTelemetryDto {
     error?: string
 }
 
+/** 一次模型请求（step）的 token 消耗（字段对齐 DSH `TokenUsage` 的 camelCase 命名）。 */
+export interface TokenUsageTelemetryDto {
+    /** prompt 输入 tokens（`TokenUsage.inputTokens`）。 */
+    input: number
+    /** 输出 tokens（`TokenUsage.outputTokens`）。 */
+    output: number
+    /** 完整调用总 tokens（`TokenUsage.totalTokens`，适配器缺省时缺失）。 */
+    total?: number
+    /** 缓存命中 tokens（`TokenUsage.cacheReadTokens`）。 */
+    cacheRead?: number
+    /** 缓存写入 tokens（`TokenUsage.cacheWriteTokens`）。 */
+    cacheWrite?: number
+    /** reasoning tokens（`TokenUsage.reasoningTokens`，输出子集）。 */
+    reasoning?: number
+}
+
 /** 单次模型请求（一个 step）的遥测。 */
 export interface ModelRequestTelemetryDto {
     /** 会话内 turn 序号。 */
@@ -47,14 +63,69 @@ export interface ModelRequestTelemetryDto {
     /** 耗时（ms）。 */
     durationMs: number
     /** token 消耗（`assistant/message.usage`）；适配器未上报时缺失。 */
-    tokens?: { input: number; output: number }
+    tokens?: TokenUsageTelemetryDto
     /** 是否被中断（`assistant/message.interrupted`）。 */
     interrupted?: boolean
     /** 本请求发起的工具调用。 */
     tools: ToolCallTelemetryDto[]
+    /** 本次请求成本估算（美分；按 price_table 单价，缺单价表不算）。 */
+    costCents?: number
 }
 
-/** 一段完整会话的链路遥测（会话结束时整包上报）。 */
+/** 一个 turn（一轮用户交互：若干 step + 工具调用）的遥测。 */
+export interface TurnTelemetryDto {
+    /** turn 序号（DSH `turn/start.turn`）。 */
+    turn: number
+    /** turn 开始（`turn/start` time）。 */
+    startedAt: number
+    /** turn 结束（`turn/end` time）。 */
+    endedAt: number
+    /** 耗时（ms）。 */
+    durationMs: number
+    /** 本 turn 内模型请求（step）数。 */
+    requests: number
+    /** 本 turn 内工具调用数。 */
+    tools: number
+    /** turn 结束原因（DSH `turn/end.reason`：completed / interrupted 等）。 */
+    reason?: string
+    /** 是否被中断（turn/end reason 或任一步 interrupted）。 */
+    interrupted?: boolean
+    /** 本 turn token 汇总（各 step 求和）。 */
+    tokens?: TokenUsageTelemetryDto
+    /** 本 turn 成本估算（美分）。 */
+    costCents?: number
+}
+
+/** 按时间窗口聚合的会话/请求汇总（供云端趋势/成本看板，替代遍历明细）。 */
+export interface TelemetryWindowAggregateDto {
+    merchantId: string
+    departmentId: string
+    userId: string
+    /** 窗口粒度。 */
+    window: 'minute' | 'hour' | 'day'
+    /** 窗口键（minute=`2026-10-08T10:35` / hour=`2026-10-08T10` / day=`2026-10-08`）。 */
+    windowKey: string
+    /** 窗口内会话数（含 partial 快照去重）。 */
+    sessions: number
+    /** 窗口内模型请求数。 */
+    requests: number
+    /** 窗口内失败工具调用数（isError）。 */
+    errorCount: number
+    /** 错误率（errorCount/requests）。 */
+    errorRate: number
+    /** 请求总耗时（ms）。 */
+    sumDurationMs: number
+    /** prompt tokens 汇总。 */
+    sumInputTokens: number
+    /** 输出 tokens 汇总。 */
+    sumOutputTokens: number
+    /** 工具调用总数。 */
+    tools: number
+    /** 成本汇总（美分；缺单价表不算）。 */
+    sumCostCents?: number
+}
+
+/** 一段完整会话的链路遥测（会话结束时整包上报；中途快照带 `partial: true`）。 */
 export interface ConversationTelemetryDto {
     /** 租户商户 Id（与云端 scope 一致）。 */
     merchantId: string
@@ -77,4 +148,12 @@ export interface ConversationTelemetryDto {
     }
     /** 每次模型请求明细。 */
     requests: ModelRequestTelemetryDto[]
+    /** 每轮交互（turn）明细。 */
+    turns: TurnTelemetryDto[]
+    /** 会话首请求前等待（首个事件 → 首个 request/header，近似"启动/配置耗时"，ms）。 */
+    sessionStartupMs?: number
+    /** 会话级成本估算汇总（美分）。 */
+    costCents?: number
+    /** 中途快照标记：true = 定期防崩溃快照（非会话结束最终包），false/缺省 = 最终包。 */
+    partial?: boolean
 }

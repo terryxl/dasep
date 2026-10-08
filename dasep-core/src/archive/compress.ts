@@ -12,6 +12,7 @@ import { constants as zlibConstants, deflateRawSync, inflateRawSync } from 'node
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
 import type { ArchiveToolKind, CompressOptions, CompressResult, DecompressOptions, DecompressResult, ILogger } from 'dasep-common'
+import { getDefaultLogger } from 'dasep-common'
 import { detectArchiveTools } from './tools.ts'
 
 // ---------- 工具运行辅助 ----------
@@ -27,8 +28,8 @@ function runTool(
         child.stderr?.on('data', (c) => { stderr += String(c) })
         child.on('error', (error) => {
             const msg = `归档工具启动失败（${opts.label} ${cmd}）：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
-            console.error(`[dasep-archive] ${msg}`)
-            opts.logger?.error(msg)
+            const log = opts.logger ?? getDefaultLogger('dasep-archive')
+            log.error(msg)
             resolve({ code: null, stderr })
         })
         child.on('close', (code) => resolve({ code, stderr }))
@@ -41,8 +42,8 @@ function pickTool(kind: ArchiveToolKind | 'auto', logger?: ILogger): { kind: Arc
         const hit = list.find((t) => t.kind === kind)
         if (hit !== undefined) return hit
         const msg = `指定归档工具 ${kind} 不可用，回退 node-zip`
-        console.warn(`[dasep-archive] ${msg}`)
-        logger?.warn(msg)
+        const log = logger ?? getDefaultLogger('dasep-archive')
+        log.warn(msg)
         return { kind: 'node-zip', path: null }
     }
     return { kind: list[0].kind, path: list[0].path }
@@ -175,8 +176,8 @@ function createZip(srcDir: string, outArchive: string, logger?: ILogger): { ok: 
         return { ok: true, entries: metas.length }
     } catch (error) {
         const msg = `node-zip 写入失败 ${outArchive}：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
-        console.error(`[dasep-archive] ${msg}`)
-        logger?.error(msg)
+        const log = logger ?? getDefaultLogger('dasep-archive')
+        log.error(msg)
         return { ok: false, entries: 0, error: msg }
     }
 }
@@ -230,8 +231,8 @@ function extractZip(archivePath: string, outDir: string, logger?: ILogger): { ok
         return { ok: true, entries }
     } catch (error) {
         const msg = `node-zip 解压失败：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
-        console.error(`[dasep-archive] ${msg}`)
-        logger?.error(msg)
+        const log = logger ?? getDefaultLogger('dasep-archive')
+        log.error(msg)
         return { ok: false, entries: 0, error: msg }
     }
 }
@@ -246,8 +247,8 @@ export async function compressDir(srcDir: string, outArchive: string, opts: Comp
     const logger = opts.logger
     const fail = (error: unknown, tool?: ArchiveToolKind): CompressResult => {
         const msg = `压缩失败 ${srcDir} → ${outArchive}：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
-        console.error(`[dasep-archive] ${msg}`)
-        logger?.error(msg)
+        const log = logger ?? getDefaultLogger('dasep-archive')
+        log.error(msg)
         return { ok: false, tool, error: msg }
     }
 
@@ -264,18 +265,18 @@ export async function compressDir(srcDir: string, outArchive: string, opts: Comp
     // node fs 打开文件带共享读，node-zip 兜底恒可用）。
     const fallbackToNodeZip = async (reason: string): Promise<CompressResult> => {
         const warn = `外部工具 ${kind} 失败，回落 node-zip（${reason}）`
-        console.warn(`[dasep-archive] ${warn}`)
-        logger?.warn(warn)
+        const log = logger ?? getDefaultLogger('dasep-archive')
+        log.warn(warn)
         try {
             const r = createZip(srcDir, outArchive, logger)
             if (!r.ok) return { ok: false, tool: 'node-zip', error: r.error }
             const bytes = statSync(outArchive).size
-            logger?.info(`压缩完成（回落）：${outArchive}（${bytes} 字节，工具=node-zip）`)
+            log.info(`压缩完成（回落）：${outArchive}（${bytes} 字节，工具=node-zip）`)
             return { ok: true, archivePath: outArchive, tool: 'node-zip', bytes, entries: r.entries }
         } catch (error) {
             const msg = `node-zip 回落失败 ${srcDir} → ${outArchive}：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
-            console.error(`[dasep-archive] ${msg}`)
-            logger?.error(msg)
+            const log2 = logger ?? getDefaultLogger('dasep-archive')
+            log2.error(msg)
             return { ok: false, tool: 'node-zip', error: msg }
         }
     }
@@ -308,7 +309,8 @@ export async function compressDir(srcDir: string, outArchive: string, opts: Comp
 
         const bytes = statSync(outArchive).size
         if (!ok || bytes === 0) return fail(new Error(`产物为空或失败：${outArchive}`), kind)
-        logger?.info(`压缩完成：${outArchive}（${bytes} 字节，工具=${kind}）`)
+        const log = logger ?? getDefaultLogger('dasep-archive')
+        log.info(`压缩完成：${outArchive}（${bytes} 字节，工具=${kind}）`)
         return { ok: true, archivePath: outArchive, tool: kind, bytes }
     } catch (error) {
         return fail(error, kind)
@@ -323,8 +325,8 @@ export async function decompressArchive(archivePath: string, outDir: string, opt
     const logger = opts.logger
     const fail = (error: unknown, tool?: ArchiveToolKind): DecompressResult => {
         const msg = `解压失败 ${archivePath} → ${outDir}：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
-        console.error(`[dasep-archive] ${msg}`)
-        logger?.error(msg)
+        const log = logger ?? getDefaultLogger('dasep-archive')
+        log.error(msg)
         return { ok: false, tool, error: msg }
     }
 

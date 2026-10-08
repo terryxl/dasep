@@ -1,4 +1,4 @@
-import type { ConversationTelemetryDto } from '../dtos/telemetry.dto.ts'
+import type { ConversationTelemetryDto, TelemetryWindowAggregateDto } from '../dtos/telemetry.dto.ts'
 
 /**
  * 对话链路遥测上报 SDK 契约。
@@ -11,8 +11,13 @@ import type { ConversationTelemetryDto } from '../dtos/telemetry.dto.ts'
  */
 export interface DasepTelemetrySdk {
     /**
-     * 上报一段完整会话的链路遥测（会话结束时整包调用）。
+     * 上报一段完整会话的链路遥测（会话结束时整包调用；定期快照带 `partial: true`）。
      * @param dto - 已聚合的会话链路数据（无对话正文；tool 成功不记内容、失败记错误）。
      */
     uploadConversation(dto: ConversationTelemetryDto): Promise<void>
+    /**
+     * 上报按时间窗口聚合的汇总（可选：实现方未提供时仅本地统计/告警，不上云）。
+     * @param agg - 窗口聚合（minute/hour/day）。
+     */
+    uploadWindowAggregate?(agg: TelemetryWindowAggregateDto): Promise<void>
 }
