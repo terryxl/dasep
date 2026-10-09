@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Plugin, type Logger, createLogger } from "vite";
 import react from "@vitejs/plugin-react";
 import os from "node:os";
 import { readFileSync, existsSync } from "node:fs";
@@ -52,12 +52,25 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
  * DSH 只接受 authority-bound cookie 鉴权且拒绝浏览器跨站/跨源请求（sec-fetch-site/origin 栅栏），
  * 因此代理在 **Node 侧** 用 last-url.txt 里的 token 完成 token→cookie 交换，再携带 cookie 转发，
  * 浏览器侧保持同源（1420），无 CORS、无 token 泄漏。
+ *
+ * ⚠️ 交换必须**单飞**（见 {@link ensureReady}）。首屏会并发打出多个 `/api`
+ * （`session/modelCatalog`、`session/list`、`skills/list`…）。若把「已就绪」标记放在拿到
+ * cookie **之前**，第二个请求就会判为「已就绪、cookie 尚为空」→ **不带 cookie 转发 → 一次性 401**，
+ * 而 401 重试分支又因 `cookie === null` 不触发 —— 表现正是「刚打开桌面版，选择模型就 401，
+ * 点重试 / 刷新一下才好」。
  */
 function dshApiProxy(): Plugin {
   let dsh: { origin: string; token: string } | null = null;
   let cookie: string | null = null;
+  /** 进行中的 token→cookie 交换（单飞：并发请求共享同一个 Promise）。 */
+  let exchange: Promise<boolean> | null = null;
 
-  async function refreshCookie(): Promise<boolean> {
+  /**
+   * 真正做一次 token→cookie 交换。
+   * **只有校验通过（拿到 set-cookie）才置 `dsh`**：提前置位会让后续请求误判「已就绪但没有
+   * cookie」，从而永久 401（重试分支也被 `cookie === null` 挡住）。
+   */
+  async function exchangeCookie(): Promise<boolean> {
     const url = readDshUrl();
     const parsed = url ? parseDsh(url) : null;
     if (!parsed) {
@@ -65,13 +78,17 @@ function dshApiProxy(): Plugin {
       cookie = null;
       return false;
     }
-    dsh = parsed;
     try {
       const res = await fetch(`${parsed.origin}/?token=${encodeURIComponent(parsed.token)}`, {
         redirect: "manual",
       });
       const setCookie = res.headers.get("set-cookie");
-      if (!setCookie) return false;
+      if (!setCookie) {
+        // token 过期 / dev-all 尚未捕获到新 token：本次失败，保持「未就绪」等待下次重试。
+        cookie = null;
+        return false;
+      }
+      dsh = parsed;
       cookie = setCookie.split(";")[0]; // 只需 name=value
       return true;
     } catch {
@@ -80,40 +97,60 @@ function dshApiProxy(): Plugin {
     }
   }
 
+  /**
+   * 确保当前持有一枚可用 cookie（并发安全）。成功返回 DSH origin，失败返回 null。
+   * @param force - 忽略已有 cookie 强制重换（用于 401 后重试）。
+   */
+  async function ensureReady(force = false): Promise<string | null> {
+    if (exchange === null) {
+      if (!force && cookie !== null && dsh !== null) return dsh.origin;
+      exchange = exchangeCookie().finally(() => {
+        exchange = null;
+      });
+    }
+    const pending = exchange;
+    if (!(await pending)) return null;
+    return dsh === null ? null : dsh.origin;
+  }
+
   return {
     name: "dasep:dsh-api-proxy",
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         if (!req.url || !req.url.startsWith("/api/")) return next();
-        if (!dsh) await refreshCookie();
-        if (!dsh) {
+        // 等就绪（并发安全）：所有首屏并发请求都排在同一次交换之后，不会有人空手转发。
+        const origin = await ensureReady();
+        if (origin === null) {
           res.statusCode = 502;
           res.end("dasep: DSH 未就绪（先执行 pnpm dev:all 拉起 DSH）");
           return;
         }
-        const target = `${dsh.origin}${req.url}`;
         const headers: Record<string, string> = {};
         const contentType = req.headers["content-type"];
         if (typeof contentType === "string") headers["content-type"] = contentType;
-        if (cookie) headers["cookie"] = cookie;
+        if (cookie !== null) headers["cookie"] = cookie;
         const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req);
 
         let upstream: Response;
         try {
-          upstream = await fetch(target, { method: req.method, headers, body, redirect: "manual" });
+          upstream = await fetch(`${origin}${req.url}`, { method: req.method, headers, body, redirect: "manual" });
         } catch (error) {
           res.statusCode = 502;
           res.end(`dasep: DSH 转发失败：${String(error)}`);
           return;
         }
-        if (upstream.status === 401 && cookie) {
-          // DSH 重启/token 失效 → 重换 cookie 再试一次
-          cookie = null;
-          await refreshCookie();
-          if (cookie) {
-            headers["cookie"] = cookie;
+        if (upstream.status === 401) {
+          // DSH 重启 / token 轮换导致 cookie 失效 → 强制重换一次再试。
+          const retryOrigin = await ensureReady(true);
+          if (retryOrigin !== null) {
+            if (cookie !== null) headers["cookie"] = cookie;
             try {
-              upstream = await fetch(target, { method: req.method, headers, body, redirect: "manual" });
+              upstream = await fetch(`${retryOrigin}${req.url}`, {
+                method: req.method,
+                headers,
+                body,
+                redirect: "manual",
+              });
             } catch {
               /* 下面统一按当前 upstream 状态回写 */
             }
@@ -129,8 +166,44 @@ function dshApiProxy(): Plugin {
   };
 }
 
+/**
+ * 剥离 ANSI 颜色转义（SGR，`\x1b[<n>m`），避免带色日志在落盘 / 非 TTY 查看器里显示为乱码。
+ */
+function stripAnsi(s: string): string {
+  return s.replace(/\x1b\[[0-9;]*m/g, "");
+}
+
+/**
+ * 安静 logger：抑制 Vite 默认的 dev server 启动横幅（「VITE vX ready in …」「Local: http://…」行）
+ * 与 ANSI 颜色码。这些横幅经 dev-all 的 ProcessGuard 捕获后会**双写**进日志（见 ProcessGuard 默认
+ * onLine：fallbackLine 与 this.logger 各写一次）且不被解析 → 表现为「重复 + 乱码」，对开发无实用价值。
+ * 其余信息（报错、warn、HMR 更新等）原样透传（仅去色），不影响排障。
+ */
+function quietLogger(): Logger {
+  const base = createLogger();
+  const isBanner = (msg: string): boolean =>
+    /VITE v\d[\s\S]*?ready in/i.test(msg) || /Local:\s+https?:\/\//i.test(msg);
+  return {
+    ...base,
+    clearScreen: () => {}, // 等同顶层 clearScreen:false —— 保留 Tauri / Rust 编译日志
+    info(msg, opts) {
+      if (isBanner(msg)) return;
+      base.info(stripAnsi(msg), opts);
+    },
+    warn(msg, opts) {
+      if (isBanner(msg)) return;
+      base.warn(stripAnsi(msg), opts);
+    },
+    error(msg, opts) {
+      base.error(stripAnsi(msg), opts);
+    },
+  };
+}
+
 // https://vitejs.dev/config/
 export default defineConfig({
+  // 安静 logger：抑制 Vite 启动横幅 + 去色，避免被 dev-all 的 ProcessGuard 双写成「乱码 + 重复」。
+  customLogger: quietLogger(),
   // UI 源码目录（index.html 位于 src/ 下）
   root: "src",
   plugins: [react(), dshApiProxy()],
@@ -149,6 +222,8 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     host: host || false,
+    // 关掉 Vite 默认打印的「Local: http://…」行（已由上述 quietLogger 兜底过滤，双保险）
+    printUrls: false,
     hmr: host
       ? {
           protocol: "ws",

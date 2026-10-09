@@ -6,9 +6,10 @@
  * webserver 的 `/api/dasep/*`；同一控制器未来也可被 Tauri IPC 等其它宿主复用。
  * 新增功能：本文件加一个方法实现即可（契约先在 common/types/dsh-tools.types.ts 声明）。
  */
-import type { ILogger, UploadDayLogsArgs, UploadDayLogsResult } from 'dasep-common'
+import type { ILogger, RevealPathArgs, RevealPathResult, UploadDayLogsArgs, UploadDayLogsResult } from 'dasep-common'
 import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger } from 'dasep-common'
 import { uploadDayLogsToSaaS } from '../logs/upload.ts'
+import { revealPath } from './reveal-path.ts'
 
 export interface DasepToolsControllerOptions {
     /** 配置目录（dev=仓库 config / prod=~/.dasep/config；DSH 进程经 dev-all 注入 DASEP_CONFIG_DIR）。 */
@@ -23,6 +24,7 @@ export interface DasepToolsController {
     /** 方法表：key = `<namespace>/<method>`（契约见 common DASEP_TOOLS_METHODS，单一事实源）。 */
     methods: {
         [DASEP_TOOLS_METHODS.uploadDayLogs]: (args: UploadDayLogsArgs) => Promise<UploadDayLogsResult>
+        [DASEP_TOOLS_METHODS.revealPath]: (args: RevealPathArgs) => Promise<RevealPathResult>
     }
 }
 
@@ -55,6 +57,18 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                 }
                 // 压缩 + 上传全链路（失败不抛，结果结构见 common UploadDayLogsResult）
                 return uploadDayLogsToSaaS(date, { configDir, logger })
+            },
+            // 在宿主机文件管理器里定位一个路径（侧栏「打开所在文件夹」）。
+            // 实现见 tools/reveal-path.ts —— 关键差异是自己起进程时用 windowsHide:false，
+            // 不像 vendor 那样把 Explorer 窗口隐藏创建（那就是「点了没反应」的成因）。
+            [DASEP_TOOLS_METHODS.revealPath]: async (args) => {
+                const path = typeof args?.path === 'string' ? args.path : ''
+                const result = await revealPath(path)
+                if (!result.ok) {
+                    // 失败不抛（信封层照旧 ok:true 回传结果结构），但落一条日志便于排障。
+                    logger.warn(`[dasep-tools] fs/revealPath 未成功：path=${path} err=${result.error ?? '未知'}`)
+                }
+                return result
             },
         },
     }

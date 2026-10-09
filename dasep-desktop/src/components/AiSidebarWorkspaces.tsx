@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { createRpcClient } from "../dsh/client.ts";
 import type { SessionListItem } from "../dsh/types.ts";
 import { useAutoScrollbar } from "../hooks/useAutoScrollbar";
@@ -16,7 +17,7 @@ import ConfirmDialog from "./ConfirmDialog";
  * 每个工作空间下是该目录的真实会话（`session/list` 按 `canonical(cwd) === path` 归属）。
  * 会话行悬浮可置顶 / 改名 / 删除（只影响本侧栏的本地展示）；
  * 工作空间行悬浮显示「创建会话」与「…」：创建会话 = 设为当前并跳转聊天页；
- * 「…」= 打开所在文件夹（`session/openWorkspacePath` 的 reveal）/ 移除空间（`workspace/delete`）。
+ * 「…」= 打开所在文件夹（桌面壳走 Tauri `reveal_path`、浏览器回退 `dasep/fs/revealPath`；见 revealWorkspace 注释）/ 移除空间（`workspace/delete`）。
  */
 
 /** Windows/POSIX 路径统一（尾斜杠、大小写）后比较，对齐 DSH 的 canonical(cwd) 判定。 */
@@ -64,6 +65,9 @@ export default function AiSidebarWorkspaces({
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  // 「…」浮层的定位锚点（被点的那个按钮）：侧栏是 overflow 滚动容器，
+  // 菜单必须用 fixed 贴着按钮画，否则靠底部的行点开会看不到菜单。
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   // 已移除的工作空间：点击「移除空间」后立即从侧栏隐藏，再尽力在后端真删。
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   // 待确认移除的工作空间 id：非空时弹出确认框。
@@ -175,15 +179,44 @@ export default function AiSidebarWorkspaces({
     });
   };
 
-  /** 打开所在文件夹：让 DSH 宿主在文件管理器中显示该路径（失败静默）。 */
+  /**
+   * 打开所在文件夹：**桌面壳环境优先走 Tauri 命令 `reveal_path`**，浏览器环境回退到
+   * `dasep/fs/revealPath` 工具桥。
+   *
+   * 为什么要分两条路：
+   *  - **前置只有桌面壳做得到**。Windows 有前台锁定（Foreground Lock）：由无窗口的后台进程
+   *    （DSH node 宿主）发起的 GUI 子进程不能抢前台，Explorer 窗口只会停在后面/闪任务栏。
+   *    桌面壳自己有前台窗口，它调 `SetForegroundWindow` 才生效（见 src-tauri/src/desktop/reveal.rs）。
+   *  - DSH 官方 `session/openWorkspacePath` 不能用：其 Windows 实现把原生进程以
+   *    `windowsHide: true`（`SW_HIDE`）拉起 —— 进程起来了、还回 `{opened:true}`，
+   *    屏幕上却什么都没有（「点了没反应」）。
+   *
+   * 语义：**目录 → 进入该目录**；文件 → 在所在目录中选中。
+   */
   const revealWorkspace = (workspaceId: string) => {
     setMenuFor(null);
     const ws = findWorkspace(workspaceId);
     if (!ws) return;
-    rpc.openWorkspacePath(ws.path, "reveal").catch((err) => {
-      // 宿主不可达 / 原生打开能力未开 / 路径未通过 canonical 校验：把原因暴露出来便于定位。
-      console.error("[dasep] 打开所在文件夹失败", ws.path, err);
-    });
+    // 回退链：DSH 工具桥（能开窗；浏览器环境下也走这条）
+    const viaBridge = () =>
+      rpc
+        .revealPath(ws.path)
+        .then((result) => {
+          if (!result.ok) console.error("[dasep] 打开所在文件夹失败", ws.path, result.error ?? "未知原因");
+        })
+        .catch((err) => {
+          console.error("[dasep] 打开所在文件夹失败（桥不可达）", ws.path, err);
+        });
+    const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    if (inTauri) {
+      // 桌面壳：能把 Explorer 窗口提到最前；命令未注册（旧壳）时回退到桥。
+      invoke<string>("reveal_path", { path: ws.path }).catch((err) => {
+        console.warn("[dasep] Tauri reveal_path 不可用，回退 DSH 桥", err);
+        return viaBridge();
+      });
+      return;
+    }
+    void viaBridge();
   };
 
   /** 在该工作空间下新建会话：设为当前工作空间并跳转聊天页。 */
@@ -268,6 +301,7 @@ export default function AiSidebarWorkspaces({
                   aria-label="更多操作"
                   onClick={(e) => {
                     e.stopPropagation();
+                    setMenuAnchor(e.currentTarget);
                     setMenuFor(menuFor === ws.workspaceId ? null : ws.workspaceId);
                   }}
                 >
@@ -276,6 +310,7 @@ export default function AiSidebarWorkspaces({
               </div>
               {menuFor === ws.workspaceId && (
                 <MoreMenu
+                  anchor={menuAnchor}
                   items={[
                     {
                       key: "open",

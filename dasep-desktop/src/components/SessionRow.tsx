@@ -32,6 +32,8 @@ export default function SessionRow({
   onDelete: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  // 「…」浮层的定位锚点（被点的按钮）：会话行同样在 overflow 滚动容器里，必须 fixed 定位。
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(session.title);
   const rowRef = useRef<HTMLDivElement>(null);
@@ -94,11 +96,15 @@ export default function SessionRow({
         <SessionActions
           pinned={pinned}
           onTogglePin={onTogglePin}
-          onOpenMenu={() => setMenuOpen((v) => !v)}
+          onOpenMenu={(anchor) => {
+            setMenuAnchor(anchor);
+            setMenuOpen((v) => !v);
+          }}
         />
       </div>
       {menuOpen && (
         <MoreMenu
+          anchor={menuAnchor}
           items={[
             {
               key: "rename",

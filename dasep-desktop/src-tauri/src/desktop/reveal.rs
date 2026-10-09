@@ -1,0 +1,128 @@
+//! 「在文件管理器中打开/定位路径」的桌面壳命令（前端 `invoke("reveal_path", { path })`）。
+//!
+//! 为什么必须由桌面壳做前置：Windows 有**前台锁定**（Foreground Lock）—— 由后台进程
+//! （如无窗口的 DSH node 宿主）发起的 GUI 子进程不能抢前台，Explorer 窗口只会停在后面 /
+//! 闪任务栏。桌面壳自己有前台窗口，因此它调用 `SetForegroundWindow` 才会生效。
+//!
+//! 语义与 dasep-core 的 `revealPath` 一致：**目录 → 进入该目录**；文件 → 在所在目录中选中。
+//! 差别是本命令额外把新开（或复用后标题变更）的 Explorer 窗口提到最前。
+
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+#[cfg(windows)]
+use windows_sys::core::BOOL;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{HWND, LPARAM, TRUE};
+#[cfg(windows)]
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
+};
+
+/// 前端 `invoke("reveal_path", { path })`。成功返回实际执行的命令行（便于日志定位）。
+#[tauri::command]
+pub fn reveal_path(path: String) -> Result<String, String> {
+    let target = Path::new(&path);
+    if !target.exists() {
+        return Err(format!("路径不存在：{path}"));
+    }
+
+    #[cfg(windows)]
+    {
+        let is_dir = target.is_dir();
+        // 目录 → 直接进入；文件 → 在所在目录中选中（`/select,` 必须与目标同一 argv）。
+        let arg = if is_dir { path.clone() } else { format!("/select,{path}") };
+        Command::new("explorer.exe")
+            .arg(&arg)
+            .spawn()
+            .map_err(|e| format!("启动资源管理器失败：{e}"))?;
+
+        // 窗口标题判据：目录 = 目录名；文件 = 其所在目录名（Explorer 标题会显示这些）。
+        let hint = window_title_hint(target, is_dir);
+
+        // Explorer 是独立进程：窗口出现有小段延迟，且可能复用既有窗口（标题改写）。
+        // 轮询若干次，找到就提到前台 —— 找不到也不报错（窗口本身已打开）。
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(120));
+            if unsafe { focus_window_by_title(&hint) } {
+                break;
+            }
+        }
+        Ok(arg)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        Err("reveal_path 目前仅支持 Windows".to_string())
+    }
+}
+
+/// 依据目标算出用来匹配 Explorer 窗口标题的关键词。
+#[cfg(windows)]
+fn window_title_hint(target: &Path, is_dir: bool) -> String {
+    let pick = |p: Option<&Path>| {
+        p.and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    if is_dir {
+        pick(Some(target))
+    } else {
+        pick(target.parent())
+    }
+}
+
+/// `EnumWindows` 回调的上下文（模块级定义，避免嵌套 fn 引用函数体内类型的可见性问题）。
+/// 持 `String` 而非 `&str`：省掉生命周期参数，回调里读写更省心。
+#[cfg(windows)]
+struct FocusCtx {
+    hint: String,
+    found: HWND,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn focus_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: lparam 由 `focus_window_by_title` 传入，指向其栈上的 FocusCtx，生命周期覆盖整次枚举。
+    let ctx: &mut FocusCtx = &mut *(lparam as *mut FocusCtx);
+    if IsWindowVisible(hwnd) == 0 {
+        return TRUE;
+    }
+    let len = GetWindowTextLengthW(hwnd);
+    if len <= 0 {
+        return TRUE;
+    }
+    let mut buf = vec![0u16; (len + 1) as usize];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n <= 0 {
+        return TRUE;
+    }
+    let title = String::from_utf16_lossy(&buf[..n as usize]);
+    if !ctx.hint.is_empty() && title.starts_with(ctx.hint.as_str()) {
+        ctx.found = hwnd;
+        return 0; // FALSE：停止枚举
+    }
+    TRUE
+}
+
+/// 枚举顶层窗口，把标题以 `hint` 开头的第一个可见窗口恢复并提到前台。找到返回 true。
+#[cfg(windows)]
+#[allow(unused_unsafe)]
+unsafe fn focus_window_by_title(hint: &str) -> bool {
+    if hint.is_empty() {
+        return false;
+    }
+    let mut ctx = FocusCtx {
+        hint: hint.to_string(),
+        found: std::ptr::null_mut(),
+    };
+    unsafe { EnumWindows(Some(focus_cb), &mut ctx as *mut FocusCtx as LPARAM) };
+    if ctx.found.is_null() {
+        return false;
+    }
+    unsafe {
+        ShowWindow(ctx.found, SW_RESTORE);
+        SetForegroundWindow(ctx.found) != 0
+    }
+}

@@ -19,11 +19,39 @@ export const DASEP_TOOLS_CHANNEL = 'dasep' as const
 export const DASEP_TOOLS_METHODS = {
     /** 按日期压缩 ~/.dasep/logs/<dateKey> 目录并上传 SaaS（能力：dasep-core/logs/upload.ts）。 */
     uploadDayLogs: 'logs/uploadDay',
+    /** 在宿主机文件管理器里定位一个路径（能力：dasep-core/tools/reveal-path.ts）。 */
+    revealPath: 'fs/revealPath',
 } as const
 
 /** logs/uploadDay 请求参数（信封 payload.args）。日期支持 2026-10-07 / 2026-10-7 / 2026/10/7。 */
 export interface UploadDayLogsArgs {
     date: string
+}
+
+/** fs/revealPath 请求参数（信封 payload.args）。 */
+export interface RevealPathArgs {
+    /** 宿主文件系统绝对路径（目录或文件）。 */
+    path: string
+}
+
+/**
+ * fs/revealPath 结果。
+ *
+ * **不**复用 DSH 的 `session/openWorkspacePath`：那条链路的 Windows 实现把原生进程
+ * 以 `windowsHide: true`（= `SW_HIDE`）拉起，Explorer 窗口被隐藏创建 —— 进程起来了、
+ * 还回 `{opened:true}`，屏幕上却什么都没有（症状：「点了没反应」）。本方法自己起进程。
+ */
+export interface RevealPathResult {
+    /** 调用是否成功（路径不存在 / 平台不支持 / 命令非 0 退出 → false）。 */
+    ok: boolean
+    /** 是否已把目标交给文件管理器（成功时 true）。 */
+    opened: boolean
+    /** 原始路径（回显，便于前端提示与排障）。 */
+    path: string
+    /** 实际执行的命令（如 `explorer.exe /select,E:\x`），便于日志定位。 */
+    command?: string
+    /** 失败原因（`ok` 为假时给出）。 */
+    error?: string
 }
 
 /** 工具 API 统一请求信封（与 DSH client-request 同构，页面侧调用此格式）。 */

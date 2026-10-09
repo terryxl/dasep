@@ -585,3 +585,97 @@ UI 消费点（后续接）：`ctx.dasepDocScan.setEnabled('personal', true)` �
    不是 `createConfigService`（IConfigService，`readGlobal()` 无参）**——验证脚本照抄宿主注入
    方式，否则 `ctx.dasepConfig.read is not a function`。
 
+---
+
+## 17. 侧栏「…」菜单：`打开所在文件夹` + 浮层被滚动容器裁切（2026-10-09）
+
+### 17.1 症状与定位
+
+需求是「左侧栏 › 工作空间 › 行内『…』里加『打开所在文件夹』，打开工作空间目录」。查下来两件事：
+
+- **该菜单项早已实现**：`AiSidebarWorkspaces.tsx` 的 `revealWorkspace` →
+  `session/openWorkspacePath`（`action:'reveal'`，客户端形参名对齐 `@Remote` 签名）。真机直接打这个
+  RPC 返回 `{"opened":true}` 并真的弹出资源管理器 → **后端链路没问题**（DSH 的 `session-controller`
+  已在 active-packages 里，`verifyDesktopPath` 对 workspace 路径也放行）。
+- **真正的问题是浮层定位**：`.ws-wrap` 是 `overflow-y: auto` 的滚动容器，而 `.sess-menu` 是
+  `.ws-head` 内的 `position: absolute`。**靠近底部的行点开「…」，菜单整块被容器 overflow 裁掉**
+  （实测 `menu.bottom 795 > wrap.bottom 746`）→ 用户视角就是「点了没反应 / 这个按钮没实现」。
+  同理：菜单项虽在源码里（今天 17:36 的 `desktop logic` 提交），但 `dist/` 是 gitignore 的构建产物，
+  没重新 build 时页面加载的仍是旧产物 —— 两个原因叠加，才会被当成「功能没做」。
+
+### 17.2 修法（沿用 ChatHistory 已确立的 `position: fixed` 模式）
+
+- `MoreMenu` 新增可选 `anchor?: HTMLElement`：给了就改用 **`position: fixed`** 贴锚点定位 ——
+  `useLayoutEffect` 量尺寸后自动**上翻**（下方放不下且上方更宽裕时）+ **夹进视口**，
+  并监听 `scroll`(capture=true，内层容器滚动也能收到) / `resize` 跟随；量完前 `visibility: hidden`
+  防首帧闪（`useLayoutEffect` 在 paint 前跑完，不会抖）。
+  fixed 定位**天然不受祖先 overflow 裁切**，因此不需要 Portal —— 也就**不改变调用方的
+  「点击外部关闭」判定**（菜单仍是原 DOM 后代，`rowRef.contains()` 照旧成立）。
+- 传 `anchor` 的两处：`AiSidebarWorkspaces`（工作空间行「…」）、`SessionRow`（会话行「…」，
+  同一个滚动容器、同样的 bug）。`ChatHistory` 原本就自己算 fixed 坐标，未动。
+
+### 17.3 验证
+
+- 新探针 `.workbuddy/verify-workspace-reveal-menu.mjs`（headless Chrome + CDP 打真实页面）：
+  点「…」→ 断言菜单含「打开所在文件夹」「移除空间」、**未被滚动容器裁切**、**完整落在视口内**、
+  点击后菜单收起且无控制台报错。`--legacy` 会把浮层强行还原成相对定位，用来证明探针**有咬合**
+  （旧实现下「未被裁切」这条必然失败）。
+- ⚠️ 写侧栏 UI 探针的坑：侧栏在 DOM 里**有两份**（桌面侧栏 + 离屏的移动抽屉
+  `transform: translateX(-105%)`），`querySelectorAll` 会同时命中 → 必须按
+  `getBoundingClientRect().left >= 0` 过滤出可见元素，否则会点到离屏副本、量出负坐标，
+  误判成「定位算错了」。
+
+---
+
+## 18. 「打开所在文件夹」语义纠正 + Explorer 窗口前置（2026-10-09 续）
+
+### 18.1 症状
+
+功能已能开窗，但用户反馈两点：
+
+1. **停在上一层**：窗口开在父目录里、目标文件夹被**选中**，并没有「进入」目标目录；
+2. **窗口在后面**：资源管理器确实开出来了，但被桌面程序窗口盖住，不抢前台。
+
+### 18.2 根因
+
+- 症状 1 = `explorer.exe /select,<路径>` 的**固有语义**：`/select` 就是「打开**父目录**并在其中选中该项」。
+  「打开所在文件夹」在目录场景下要的是**进入该目录**，用 `/select` 属于选错了开关。
+- 症状 2 = Windows 的**前台锁定**（Foreground Lock）：由**后台进程**（无窗口的 DSH node 宿主）
+  发起的 GUI 子进程不能抢前台（`SetForegroundWindow` 被拒，只在任务栏闪烁）。
+  桌面壳有前台窗口，它调用才会生效。
+
+### 18.3 修法（按运行环境分两条路）
+
+- **语义（两路共用）**：`dasep-core/src/tools/reveal-path.ts` 的 `revealCommand` 加 `isDirectory` 分流 ——
+  目录 `explorer.exe <路径>`（进入该目录）、文件 `explorer.exe /select,<文件>`（在所在目录中选中）；
+  macOS `open <目录>` / `open -R <文件>`；Linux `xdg-open <目录>`。
+- **桌面壳（Tauri）**：新增命令 `reveal_path`（`dasep-desktop/src-tauri/src/desktop/reveal.rs`，注册于
+  `lib.rs` 的 `generate_handler!`）：起 `explorer.exe` 后轮询 `EnumWindows`，找标题以「目录名」开头的
+  可见窗口 → `ShowWindow(SW_RESTORE)` + `SetForegroundWindow` 提到最前。依赖
+  `windows-sys = "0.61"`（仅 `cfg(windows)` 目标；feature = `Win32_Foundation` +
+  `Win32_UI_WindowsAndMessaging`）。
+- **前端路由**（`AiSidebarWorkspaces.tsx` 的 `revealWorkspace`）：`__TAURI_INTERNALS__` 存在（桌面壳内）
+  → `invoke("reveal_path", { path })`；否则（浏览器打开 DSH 页面）→ 回退 `dasep/fs/revealPath` 工具桥。
+  Tauri 命令报错（旧壳 / 命令未注册）也会自动回退到桥 —— 保证两条路都能开窗，只有前置能力有差异。
+
+### 18.4 验证
+
+- 能力层（`dasep-core`）：探针 `.workbuddy/verify-reveal-path.mjs` 断言
+  `command` **不含** `/select,` + **可见窗口标题 = 目标目录名**（真机实测 `rvp_xxx [ master ↓0 ↑0 ]`）；
+  `--legacy` 用旧写法复现「未进入目标目录」（咬合证明）。
+- 信封层：同一探针起最小 http server 复刻 `dasep-tools` 装配，POST 信封 → `{ok:true,value:{ok:true}}`。
+- 边界：空路径 / 不存在路径 → `ok:false` + `error`（不静默）。
+- Rust 源码：`rustc --emit=metadata`（**不需要链接**）单独校验 Win32 调用与类型（`exit 0`）。
+
+### 18.5 本机环境踩坑
+
+- **`link.exe` 选错**：Git Bash 的 `/usr/bin/link.exe` 是 **coreutils 的 `link`**，不是 MSVC 链接器 ——
+  cargo 会报 "link.exe returned an unexpected error / 请安装 VS build tools"。真 MSVC 在
+  `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64`；
+  要么走 `vcvars64.bat`，要么显式设 `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER` + `LIB` / `INCLUDE`。
+- **沙箱拒绝执行新编译出的 build script**（`os error 5 拒绝访问`）→ `cargo check` 在本会话内走不完；
+  Rust 侧改用 `rustc --emit=metadata` 校验（见 18.4）。
+- **`windows-sys` 0.6x 挪了 core 类型**：`BOOL` 在 `windows_sys::core`，
+  `HWND` / `LPARAM` / `TRUE` 仍在 `Win32::Foundation`；`GetWindowTextW` 的缓冲参数是 `core::PWSTR`（= `*mut u16`）。
+
+

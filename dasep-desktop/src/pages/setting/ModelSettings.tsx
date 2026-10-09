@@ -39,9 +39,11 @@ import styles from "../../styles/model-settings.module.scss";
 type Tab = "org" | "mine";
 
 /**
- * 与云端对齐：用户选的是云端(cloud)模型 → 以企业默认(orgModels)覆盖；
- * 选的是本机自配(local) → 永远保留，不被云端覆盖（且确认该 local 模型仍在可选池）。
- * 仅当 cloud 项被企业默认改变时 dirty=true（只有此时才写回 config.yml）。
+ * 与云端对齐一次（打开设置页、拿到 `orgModels` / `pools` 之后）：
+ * - 用户选的是**本机自配**(local) → 永远保留，不被云端覆盖；但该模型已从配置里删掉就清掉；
+ * - 用户选的是**云端**(cloud) → 以**当前**企业默认覆盖（企业可能换了模型，也可能不再下发）；
+ *   企业未下发 / 标识不明 → 不留过期的云端选择（缺 key 即「跟随企业默认」）。
+ * 仅当结果与存储不一致时 `dirty=true`（只有此时才写回 config.yml）。
  */
 function reconcilePicks(
   stored: ModelPicks,
@@ -50,19 +52,23 @@ function reconcilePicks(
 ): { picks: ModelPicks; dirty: boolean } {
   const out: ModelPicks = {};
   let dirty = false;
+  const inPool = (cap: ModelCapability, id: string) =>
+    id !== "" && pools[cap]?.some((m) => m.id === id) === true;
   for (const cap of ["llm", "embedding", "rerank"] as ModelCapability[]) {
     const s = stored[cap];
-    if (!s) continue;
+    if (s === undefined) continue;
     if (s.source === "local") {
-      if (pools[cap]?.some((m) => m.id === s.id)) out[cap] = s;
+      if (inPool(cap, s.id)) out[cap] = s;
+      else dirty = true;
+      continue;
+    }
+    // 云端选择：必须对到「当前企业默认」，否则宁可清掉也不留一个指不到模型的 id。
+    const orgM = org[cap];
+    if (orgM !== null && inPool(cap, orgM.id)) {
+      out[cap] = { id: orgM.id, source: "cloud", cap };
+      if (orgM.id !== s.id) dirty = true;
     } else {
-      const orgM = org[cap];
-      if (orgM) {
-        out[cap] = { id: orgM.id, source: "cloud", cap };
-        if (orgM.id !== s.id) dirty = true;
-      } else {
-        out[cap] = s;
-      }
+      dirty = true;
     }
   }
   return { picks: out, dirty };

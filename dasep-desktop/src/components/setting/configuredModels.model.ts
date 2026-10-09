@@ -291,9 +291,14 @@ export function buildOrgModels(describe: SettingsDescribeValue): OrgModels {
   for (const [route, profile] of Object.entries(declared)) {
     if (!isCloudManagedRef(profile.apiKeyEnv)) continue
     const providerName = profile.displayName?.trim() || route
+    // 云端 route 的档案一定显式列了模型（云端投影固定写 `models: [{ id: profile.model }]`，
+    // 见 dasep-model-router/src/utils/project.ts），所以这里取首个即企业下发的那条。
     const model = profile.models?.[0]
     out.llm = {
       cap: 'llm',
+      // 与下拉池同一 id 空间（`<route>:<modelId>`），否则 config.yml 里记的云端选择对不上池子。
+      // 取不到模型清单时留空串，由调用方判「标识不明」而不是硬写一个假 id。
+      id: model === undefined ? '' : llmModelId(route, model.id),
       name: model?.name?.trim() || model?.id || providerName,
       provider: providerName,
       initial: initialFor(providerName),
@@ -310,6 +315,8 @@ export function buildOrgModels(describe: SettingsDescribeValue): OrgModels {
     const providerName = entry.provider?.trim() || '企业统管'
     out[cap] = {
       cap,
+      // 与下拉池同一 id 空间（`dasepModelId`）。
+      id: dasepModelId(entry),
       name: entry.name,
       provider: providerName,
       initial: initialFor(providerName),

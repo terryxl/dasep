@@ -77,6 +77,22 @@ export interface DshRpcCaller {
 }
 
 /**
+ * 401 重试前的等待时长。
+ *
+ * dev 下页面经 Vite 代理（`:1420`）访问 DSH，代理在 **Node 侧**异步做 token→cookie 交换；
+ * 首屏并发请求可能抢在交换完成之前发出，被 DSH 判为未鉴权（401）。稍等一拍重试即成功。
+ * 生产（DSH 同源托管 dist）下 401 意味着 cookie 真丢了，重试同样拿不到，仍会如实抛错。
+ */
+const UNAUTHORIZED_RETRY_DELAY_MS = 150
+
+/** 等待若干毫秒（仅用于上面的 401 重试）。 */
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms)
+  })
+}
+
+/**
  * 创建标准 DSH unary RPC 调用器。
  * @param doFetch - 传输覆盖（默认页面全局 fetch；相对路径自动解析到同源）。
  */
@@ -89,11 +105,18 @@ export function createDshRpc(doFetch?: (input: string | URL, init: RequestInit) 
       const rpcId = newUuid()
       const message: ClientRequest = { type: 'client-request', rpcId, method: endpoint, payload }
       const route = `/api/${endpoint}`.slice(1)
-      const response = await send(route, {
+      const init: RequestInit = {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(message),
-      })
+      }
+      let response = await send(route, init)
+      if (response.status === 401) {
+        // 401 发生在**鉴权层**（业务逻辑尚未执行、无副作用），重放安全；
+        // 请求体是同一个 JSON 字符串，可直接复用。只重试一次，避免真的未授权时反复打后端。
+        await delay(UNAUTHORIZED_RETRY_DELAY_MS)
+        response = await send(route, init)
+      }
       if (!response.ok) {
         throw new Error(`dsh: transport failure for ${endpoint}: HTTP ${String(response.status)}`)
       }

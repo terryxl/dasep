@@ -3,6 +3,7 @@
 //! 这里承载「窗口 / 托盘 / 原生菜单」等桌面外壳能力，与前端业务代码完全解耦：
 //! 后续如需新增窗口级扩展（例如原生菜单、开机自启、单实例等），在此目录下追加模块并在 `setup` / 各事件回调中挂载即可。
 
+pub mod reveal;
 pub mod tray;
 
 use tauri::{Window, WindowEvent};

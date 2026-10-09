@@ -152,6 +152,13 @@ export const CAPABILITY_META: { id: ModelCapability; label: string; desc: string
  */
 export interface OrgModelView {
   cap: ModelCapability;
+  /**
+   * 与「三个默认模型下拉」**同一个 id 空间** —— LLM 为 `<route>:<modelId>`（`llmModelId`），
+   * Embedding / Rerank 为 `dasepModelId(entry)`（见 configuredModels.model.ts）。
+   * 默认模型联动要靠它把「跟随企业默认」对到具体模型上；取不到模型清单时为空串
+   * （调用方须据此判「标识不明」，别拿空 id 去写 config.yml）。
+   */
+  id: string;
   /** 模型展示名。 */
   name: string;
   /** 供应商展示名。 */

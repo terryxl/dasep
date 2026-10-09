@@ -30,7 +30,7 @@ import { createDshRpc, type DshRpcCaller } from './rpc.ts'
 // 运行时值（channel/方法名常量）走子路径 `dasep-common/dsh-tools`（纯常量文件，无 node 依赖，
 // 不会把 common 顶层 index 链拖进浏览器 bundle）；类型走顶层（type-only，编译期擦除）。
 import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common/dsh-tools'
-import type { UploadDayLogsResult } from 'dasep-common'
+import type { RevealPathResult, UploadDayLogsResult } from 'dasep-common'
 import type {
   CommandDescriptor,
   CredentialInfo,
@@ -338,6 +338,17 @@ export interface DasepClient {
    * @param patch - 要合并进配置的顶层键值（如 `{ defaultWorkspace: {...} }`）。
    */
   setDesktopConfig(patch: Record<string, unknown>): Promise<Record<string, unknown>>
+  /**
+   * 在**宿主机文件管理器**里定位一个路径（侧栏工作空间「…」→「打开所在文件夹」）。
+   *
+   * 走 DASEP 工具 API `dasep/fs/revealPath`（host 桥 `dasep-tools` → `dasep-core/tools/reveal-path.ts`），
+   * **不**走 DSH 官方 `session/openWorkspacePath`：那条链路的 Windows 实现以
+   * `windowsHide: true`（`SW_HIDE`）拉起 explorer.exe，窗口被隐藏创建 ——
+   * 进程起来了、还回 `{opened:true}`，屏幕上却什么都没有（用户看到的是「点了没反应」）。
+   * @param path - 宿主文件系统绝对路径（目录或文件）。
+   * @returns 结果结构（不抛；`ok:false` 时 `error` 有原因）。
+   */
+  revealPath(path: string): Promise<RevealPathResult>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -454,6 +465,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/get`, { args: {} }),
     setDesktopConfig: (patch: Record<string, unknown>) =>
       caller.call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/set`, { args: { patch } }),
+    revealPath: (path: string) =>
+      caller.call<RevealPathResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.revealPath}`,
+        { args: { path } },
+      ),
   }
 }
 

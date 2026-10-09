@@ -14,7 +14,7 @@ pub fn run() {
     tauri::Builder::default()
         // 原生目录选择对话框：前端 `open({ directory: true })` 走它。
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .invoke_handler(tauri::generate_handler![greet, desktop::reveal::reveal_path])
         .setup(|app| {
             desktop::setup(app)?;
             Ok(())

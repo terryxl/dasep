@@ -9,7 +9,8 @@ export default function SessionActions({
 }: {
   pinned: boolean;
   onTogglePin: () => void;
-  onOpenMenu: () => void;
+  /** 打开「…」菜单；回传被点的按钮，供浮层做 fixed 定位（抗滚动容器裁切）。 */
+  onOpenMenu: (anchor: HTMLElement) => void;
 }) {
   return (
     <>
@@ -21,7 +22,12 @@ export default function SessionActions({
       >
         <IconPin />
       </button>
-      <button className={shell.sessBtn} title="更多操作" aria-label="更多操作" onClick={onOpenMenu}>
+      <button
+        className={shell.sessBtn}
+        title="更多操作"
+        aria-label="更多操作"
+        onClick={(e) => onOpenMenu(e.currentTarget)}
+      >
         <IconDots />
       </button>
     </>
