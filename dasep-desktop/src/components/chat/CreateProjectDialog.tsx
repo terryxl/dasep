@@ -11,9 +11,9 @@
  */
 
 import { useEffect, useRef } from 'react'
-import { ICONS } from './icons'
-import Overlay from './Overlay'
-import styles from '../styles/create-project-dialog.module.scss'
+import { ICONS } from '../icons'
+import Overlay from '../Overlay'
+import styles from '../../styles/create-project-dialog.module.scss'
 
 interface Props {
   /** 项目名称（受控）。 */
@@ -57,10 +57,14 @@ export default function CreateProjectDialog({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') {
+        // 捕获阶段拦截：弹窗在设置等其它弹层之上打开时，别连带关闭底层弹层
+        e.stopPropagation()
+        onClose()
+      }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [onClose])
 
   return (

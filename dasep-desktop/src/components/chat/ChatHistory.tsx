@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import chat from "../styles/chat.module.scss";
-import { useAutoScrollbar } from "../hooks/useAutoScrollbar";
-import { ICONS, IconCaret, IconDots } from "./icons";
-import MoreMenu, { type MoreMenuItem } from "./MoreMenu";
+import chat from "../../styles/chat.module.scss";
+import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
+import { ICONS, IconCaret, IconDots } from "../icons";
+import MoreMenu, { type MoreMenuItem } from "../MoreMenu";
 
 /** 聊天对话历史（mock）：
  *  用户消息 = 悬停后在气泡下方靠右显示 时间 + 复制；

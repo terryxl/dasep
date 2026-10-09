@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { quickCommands } from "../../data/home";
-import { IconPencil } from "./icons";
-import home from "../styles/home.module.scss";
+import { quickCommands } from "../../../data/home";
+import { IconPencil } from "../icons";
+import home from "../../styles/home.module.scss";
 
 /** 快捷指令行：「汇总本月采购对账单」等 chips + 编辑（删除/新增）
  *  放大/最大化按钮已上移到聊天框右侧（Composer.cArea），不在此处。 */

@@ -482,11 +482,65 @@ export function IconTranslate() {
   );
 }
 
+/** 信息（圆圈 i）——设置「关于」 */
+export function IconInfo() {
+  return (
+    <Svg>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 16v-4" />
+      <path d="M12 8h.01" />
+    </Svg>
+  );
+}
+
 /** 关闭（叉） */
 export function IconClose() {
   return (
     <Svg>
       <path d="M18 6L6 18M6 6l12 12" />
+    </Svg>
+  );
+}
+
+/** 锁（企业统一 / 不可修改） */
+export function IconLock() {
+  return (
+    <Svg sw={1.8}>
+      <rect x="4.5" y="10.5" width="15" height="10" rx="2" />
+      <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" />
+    </Svg>
+  );
+}
+
+/** 保存（软盘） */
+export function IconSave() {
+  return (
+    <Svg sw={1.8}>
+      <path d="M5 4h11.5L20 7.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19V5.5A1.5 1.5 0 0 1 5.5 4z" />
+      <path d="M8 4v5h7V4" />
+      <path d="M7 14h10v6H7z" />
+    </Svg>
+  );
+}
+
+/** 眼睛（显示原文） */
+export function IconEye() {
+  return (
+    <Svg>
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
+      <circle cx="12" cy="12" r="3" />
+    </Svg>
+  );
+}
+
+/** 眼睛划线（隐藏） */
+export function IconEyeOff() {
+  return (
+    <Svg>
+      <path d="M9.9 4.24A9.1 9.1 0 0 1 12 4c6.5 0 10 7 10 7a13.2 13.2 0 0 1-1.67 2.68" />
+      <path d="M6.61 6.61A13.5 13.5 0 0 0 2 11s3.5 7 10 7a9.3 9.3 0 0 0 5.39-1.61" />
+      <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+      <path d="M2 2l20 20" />
     </Svg>
   );
 }
@@ -536,4 +590,10 @@ export const ICONS: Record<string, ReactNode> = {
   reply: <IconReply />,
   translate: <IconTranslate />,
   close: <IconClose />,
+  info: <IconInfo />,
+  down: <IconCaret />,
+  eye: <IconEye />,
+  eyeoff: <IconEyeOff />,
+  lock: <IconLock />,
+  save: <IconSave />,
 };

@@ -13,10 +13,10 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
-import { ICONS } from './icons'
-import Overlay from './Overlay'
-import type { DirectoryListing } from '../dsh/client.ts'
-import styles from '../styles/directory-browser.module.scss'
+import { ICONS } from '../icons'
+import Overlay from '../Overlay'
+import type { DirectoryListing } from '../../dsh/client.ts'
+import styles from '../../styles/directory-browser.module.scss'
 
 interface Props {
   /** 当前浏览层；null 表示还在首次加载。 */

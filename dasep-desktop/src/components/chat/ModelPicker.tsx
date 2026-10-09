@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useModelCatalog } from "../hooks/useModelCatalog";
-import { ICONS, IconCaret } from "./icons";
-import home from "../styles/home.module.scss";
+import { useModelCatalog } from "../../hooks/useModelCatalog";
+import { ICONS, IconCaret } from "../icons";
+import home from "../../styles/home.module.scss";
 
 /**
  * 模型选择：工具条最右。

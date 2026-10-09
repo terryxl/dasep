@@ -1,0 +1,236 @@
+/**
+ * DSH slash 目录 —— 聊天输入框打 `/`（或 `、`）时那个弹层的数据源。
+ *
+ * 一个 `/` 菜单在 DSH 里其实是**两批数据合并**（vendor client/ui-input-trigger
+ * 允许同触发符注册多个 source）：
+ * 1. `commands/list` —— Host 命令注册表（vendor interaction/commands，
+ *    `@Remote list(agent)`）。这是真正「DSH 的命令」：/compact /goal /plan
+ *    /permission /feedback 之类，按该会话的 composition 解析。
+ * 2. `skills/list` —— 对该会话**对人可调**的 Skill（vendor client/ui-skill，
+ *    `trigger: '/'`、order 2）。就是输入框提示里「`/` 唤起 Skill」那一批。
+ *
+ * 两者都**必须挂在一个会话上**：`commands/list` 是 agent-scoped 端点，线侧
+ * args 要带 `agentId`（= sessionId）；`skills/list` 要 `request.sessionId`。
+ * 所以本模块先解析出一个「当前 agent」：取 `session/list`（已按活跃度降序）
+ * 的第一条；一条会话都没有时用 `session/create` 建一个空会话兜底 —— 否则
+ * 这两个端点无从调用。解析结果与目录都模块级缓存（新鲜期 {@link FRESH_MS}），
+ * 多个组件共享、单飞。
+ *
+ * 端点与类型都在 `src/dsh/client.ts` / `types.ts` 收口，本文件不新增 RPC。
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createRpcClient, type RpcClient } from '../dsh/client.ts'
+import type { CommandDescriptor, SkillEntry } from '../dsh/types.ts'
+
+const client: RpcClient = createRpcClient()
+
+/** 目录新鲜期：打开菜单时若缓存在此之内就直接用，不再打后端。 */
+const FRESH_MS = 60_000
+
+/** 加载生命周期。 */
+export type SlashStatus = 'idle' | 'loading' | 'ready' | 'error'
+
+/** 一行的来源：Host 命令 / Skill。 */
+export type SlashKind = 'command' | 'skill'
+
+/** 拍平成一行（弹层直接渲染它，不关心来源差异）。 */
+export interface SlashItem {
+  readonly kind: SlashKind
+  /** 命令/技能名，**不含**前导斜杠。 */
+  readonly name: string
+  /** 一句话说明。 */
+  readonly description: string
+  /** 命令的输入占位提示（`/plan` 的 `[off|message]` 之类）；技能没有。 */
+  readonly hint?: string
+  /** 仅人工可调（对应 Skill 的 `modelInvocable === false`）。 */
+  readonly userOnly?: boolean
+}
+
+/** 一个分组（弹层里的分节）。 */
+export interface SlashGroup {
+  readonly kind: SlashKind
+  readonly title: string
+  readonly items: readonly SlashItem[]
+}
+
+/** 一次成功加载的完整目录。 */
+export interface SlashCatalog {
+  /** 这批命令/技能挂在哪个会话上（= `commands/list` 的 agentId）。 */
+  readonly agentId: string
+  readonly commands: readonly CommandDescriptor[]
+  readonly skills: readonly SkillEntry[]
+  /** `skills/list` 单独失败时的原因；命令照常可用。 */
+  readonly skillsError: string | null
+}
+
+// —— 模块级缓存（跨组件共享） ——
+let cache: { value: SlashCatalog; at: number } | null = null
+let inflight: Promise<SlashCatalog> | null = null
+let agentId: string | null = null
+let agentIdInflight: Promise<string> | null = null
+
+/** 取出错误码（`DshRpcError` 才有）——把 `gateway/*`、`session/not-found` 这类码也显出来。 */
+function errorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' && code !== '' ? `${code}：${message}` : message
+}
+
+/**
+ * 解析「把命令/技能挂在哪个会话上」。
+ *
+ * 优先复用最近活跃的会话（`session/list` 本身就按活跃度降序）；一条都没有时
+ * 建一个空会话 —— `commands/list` / `skills/list` 都必须有 agent 才能调用。
+ * 失败不缓存，下次可重试。
+ * @returns 会话 id（同时作为 `commands/list` 的 agentId）。
+ */
+function resolveAgentId(): Promise<string> {
+  if (agentId !== null) return Promise.resolve(agentId)
+  if (agentIdInflight !== null) return agentIdInflight
+  const request = (async () => {
+    const sessions = await client.listSessions()
+    const recent = sessions[0]?.sessionId
+    if (recent !== undefined) return recent
+    const created = await client.createSession({})
+    return created.sessionId
+  })()
+  agentIdInflight = request
+  void request.then(
+    (value) => {
+      agentId = value
+      if (agentIdInflight === request) agentIdInflight = null
+    },
+    () => {
+      if (agentIdInflight === request) agentIdInflight = null
+    },
+  )
+  return request
+}
+
+/** 拉一次目录：命令必成功，技能失败只降级（不拖垮整个菜单）。 */
+async function fetchCatalog(): Promise<SlashCatalog> {
+  const id = await resolveAgentId()
+  const [commands, skills] = await Promise.all([
+    client.listCommands(id),
+    client.listSkills(id).then(
+      (value) => ({ value, error: null as string | null }),
+      (error: unknown) => ({ value: [] as readonly SkillEntry[], error: errorText(error) }),
+    ),
+  ])
+  return { agentId: id, commands, skills: skills.value, skillsError: skills.error }
+}
+
+function loadCatalog(force: boolean): Promise<SlashCatalog> {
+  if (!force && cache !== null && Date.now() - cache.at < FRESH_MS) {
+    return Promise.resolve(cache.value)
+  }
+  if (inflight !== null) return inflight
+  const request = fetchCatalog()
+    .then((value) => {
+      cache = { value, at: Date.now() }
+      return value
+    })
+    .finally(() => {
+      if (inflight === request) inflight = null
+    })
+  inflight = request
+  return request
+}
+
+export interface UseSlashCommands {
+  readonly catalog: SlashCatalog | null
+  readonly status: SlashStatus
+  readonly error: string | null
+  /** 强制重新拉取（忽略缓存）。 */
+  readonly reload: () => void
+  /** 分节后的行（命令在前、技能在后；空组不出现）。 */
+  readonly groups: readonly SlashGroup[]
+  /** 拍平的全部候选（键盘上下键的顺序就是它）。 */
+  readonly items: readonly SlashItem[]
+}
+
+/**
+ * 订阅 DSH slash 命令 + 技能目录。
+ * @param active - 是否正在使用（弹层打开时传 true 才触发加载）。
+ */
+export function useSlashCommands(active = true): UseSlashCommands {
+  const [catalog, setCatalog] = useState<SlashCatalog | null>(cache?.value ?? null)
+  const [status, setStatus] = useState<SlashStatus>(cache === null ? 'idle' : 'ready')
+  const [error, setError] = useState<string | null>(null)
+
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+
+  const refresh = useCallback(async (force: boolean) => {
+    const cached = cache
+    if (!force && cached !== null && Date.now() - cached.at < FRESH_MS) {
+      setCatalog(cached.value)
+      setStatus('ready')
+      setError(null)
+      return
+    }
+    // 已有旧数据时刷新不打 loading，避免菜单闪一下变空
+    if (cached === null) setStatus('loading')
+    try {
+      const value = await loadCatalog(force)
+      if (!alive.current) return
+      setCatalog(value)
+      setStatus('ready')
+      setError(null)
+    } catch (e: unknown) {
+      if (!alive.current) return
+      setError(errorText(e))
+      // 有旧数据就继续用旧数据，只在从未加载成功时才进入 error 态
+      setStatus(cache === null ? 'error' : 'ready')
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!active) return
+    void refresh(false)
+  }, [active, refresh])
+
+  const reload = useCallback(() => {
+    void refresh(true)
+  }, [refresh])
+
+  const groups = useMemo<SlashGroup[]>(() => {
+    if (catalog === null) return []
+    const out: SlashGroup[] = []
+    if (catalog.commands.length > 0) {
+      out.push({
+        kind: 'command',
+        title: '命令',
+        items: catalog.commands.map((command) => ({
+          kind: 'command',
+          name: command.name,
+          description: command.description,
+          ...(command.input === undefined ? {} : { hint: command.input.hint }),
+        })),
+      })
+    }
+    if (catalog.skills.length > 0) {
+      out.push({
+        kind: 'skill',
+        title: '技能',
+        items: catalog.skills.map((skill) => ({
+          kind: 'skill',
+          name: skill.name,
+          description: skill.description,
+          ...(skill.modelInvocable ? {} : { userOnly: true }),
+        })),
+      })
+    }
+    return out
+  }, [catalog])
+
+  const items = useMemo<SlashItem[]>(() => groups.flatMap((group) => group.items), [groups])
+
+  return { catalog, status, error, reload, groups, items }
+}

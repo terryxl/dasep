@@ -4,7 +4,7 @@ import home from "../styles/home.module.scss";
 import shell from "../styles/layout.module.scss";
 import Overview from "../components/Overview";
 import ApprovalCenter from "../components/ApprovalCenter";
-import Composer from "../components/Composer";
+import Composer from "../components/chat/Composer";
 
 /** 首页页面：概览 + 审批中心 + 聊天窗口（页面内容，壳由 Layout 提供） */
 export default function Home() {

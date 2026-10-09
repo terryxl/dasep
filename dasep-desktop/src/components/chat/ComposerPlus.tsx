@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ICONS } from "./icons";
-import home from "../styles/home.module.scss";
+import { ICONS } from "../icons";
+import home from "../../styles/home.module.scss";
 
 const ITEMS: { icon: string; label: string }[] = [
   { icon: "pencil", label: "模式" },

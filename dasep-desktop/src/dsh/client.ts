@@ -19,6 +19,9 @@
  *   → packages/api/workspace-controller/src/{directory-picker,index}.ts
  *   （directoryPicker 由 patch 挂的 dsh-host-directory-picker-browse 供能；
  *     pick 需 native 能力，本方案不挂 native，故不暴露）
+ * - commands/list → packages/interaction/commands/src/index.ts（`@Remote list`，
+ *   **agent-scoped**：args 里必须带 agentId = sessionId）
+ * - skills/list → packages/api/session-controller/src/skill-catalog.ts（args.request.sessionId）
  * 注意：RPC 端点一律用「斜杠」格式 `<namespace>/<method>`（与官方
  * createWebConnectionRpc 的 route 拼装一致），点分形式会被服务端拒配。
  */
@@ -29,6 +32,7 @@ import { createDshRpc, type DshRpcCaller } from './rpc.ts'
 import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common/dsh-tools'
 import type { UploadDayLogsResult } from 'dasep-common'
 import type {
+  CommandDescriptor,
   ModelCatalog,
   SessionCreateRequest,
   SessionCreateValue,
@@ -36,6 +40,8 @@ import type {
   SessionListValue,
   SessionSelectModelRequest,
   SessionSelectModelValue,
+  SkillEntry,
+  SkillListValue,
 } from './types.ts'
 
 /** DSH 工作空间视图（vendor .../workspace-controller/src/types.ts 的 WorkspaceView 子集）。 */
@@ -111,6 +117,10 @@ const CHANNEL = 'session'
 /** 工作空间 / 目录选择器 控制器通道（DSH @Remote 端点）。 */
 const WORKSPACE_CHANNEL = 'workspace'
 const DIRECTORY_PICKER_CHANNEL = 'directoryPicker'
+/** 命令注册表通道（vendor packages/interaction/commands，服务名 `commands`）。 */
+const COMMANDS_CHANNEL = 'commands'
+/** Skill 目录通道（vendor session-controller 的 `sessionSkillCatalog` 服务，命名空间 `skills`）。 */
+const SKILLS_CHANNEL = 'skills'
 
 /** DSH 官方 RPC 客户端面（channel=`session`）。 */
 export interface DshClient {
@@ -122,6 +132,22 @@ export interface DshClient {
   selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>
   /** 列出可见会话（按活跃度排序）。 */
   listSessions(): Promise<readonly SessionListItem[]>
+  /**
+   * 列出某个 agent（会话）当前**生效**的 slash 命令目录。
+   *
+   * `commands/list` 是 agent-scoped 端点：线侧 args 必须带 `agentId`
+   * （= sessionId，见 vendor `interaction/commands/lib/typert.remote-client.d.ts`
+   * 的 `scope: { context: 'agent', wire: 'agentId' }`）。命令是按该会话的
+   * composition 解析出来的，不同会话可能不同；会话不存在报 `session/not-found`。
+   * @param agentId - 会话 id（即 `sessionId`）。
+   */
+  listCommands(agentId: string): Promise<readonly CommandDescriptor[]>
+  /**
+   * 列出某个会话里**对人可调**的 Skill（即输入框打 `/` 时展示的那批，
+   * 见 vendor client/ui-skill —— 它与命令共用 `/`，order 排在命令之后）。
+   * @param sessionId - 会话 id。
+   */
+  listSkills(sessionId: string): Promise<readonly SkillEntry[]>
   /**
    * 最近使用过的工作空间，按最近使用倒序。
    *
@@ -169,12 +195,21 @@ export function createDshClient(rpc?: DshRpcCaller): DshClient {
     modelCatalog: () => caller.call<ModelCatalog>(`${CHANNEL}/modelCatalog`, { args: {} }),
     createSession: (request = {}) => caller.call<SessionCreateValue>(`${CHANNEL}/create`, { args: { request } }),
     selectModel: (request) => caller.call<SessionSelectModelValue>(`${CHANNEL}/selectModel`, { args: { request } }),
+    // 注意：session/list 的形参名是 `_request`（带下划线，见 vendor typert 描述符），
+    // 线格式必须写成 { _request: {} }；传 {} 会被 gateway 判为
+    // `gateway/arguments-invalid: missing "_request"`。
     listSessions: () =>
-      caller.call<SessionListValue>(`${CHANNEL}/list`, { args: {} }).then((value) => value.items),
+      caller.call<SessionListValue>(`${CHANNEL}/list`, { args: { _request: {} } }).then((value) => value.items),
+    listCommands: (agentId: string) =>
+      caller.call<readonly CommandDescriptor[]>(`${COMMANDS_CHANNEL}/list`, { args: { agentId } }),
+    listSkills: (sessionId: string) =>
+      caller.call<SkillListValue>(`${SKILLS_CHANNEL}/list`, {
+        args: { request: { sessionId } },
+      }).then((value) => value.skills),
     // 「最近使用的工作空间」不需要新端点：session/list 已按活跃度降序，且每项带 cwd；
     // 按 cwd 去重即得（首个出现的即该目录最近一次活动）。
     async recentWorkspaces(limit?: number) {
-      const { items } = await caller.call<SessionListValue>(`${CHANNEL}/list`, { args: {} })
+      const { items } = await caller.call<SessionListValue>(`${CHANNEL}/list`, { args: { _request: {} } })
       const seen = new Set<string>()
       const out: RecentWorkspace[] = []
       for (const item of items) {

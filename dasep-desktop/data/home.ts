@@ -176,7 +176,7 @@ export const wsCycle: string[] = ["财务一部", "生产一部"];
 
 // 模型清单不在前端写死：对话页「选择模型」弹层的数据来自 DSH 真实目录
 // （`session/modelCatalog` → 用户配好凭据的 provider 与其可用模型），
-// 见 src/hooks/useModelCatalog.ts 与 src/components/ModelPicker.tsx。
+// 见 src/hooks/useModelCatalog.ts 与 src/components/chat/ModelPicker.tsx。
 
 /** 企业/组织/用户（品牌与身份） */
 export const brand = { name: "宏图科技", dept: "财务一部", logo: "D" };

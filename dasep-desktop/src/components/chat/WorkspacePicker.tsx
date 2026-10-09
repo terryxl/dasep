@@ -16,10 +16,10 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ICONS } from './icons'
-import { workspacePathKey, type RecentWorkspace } from '../dsh/client.ts'
-import { useAutoScrollbar } from '../hooks/useAutoScrollbar'
-import styles from '../styles/workspace-picker.module.scss'
+import { ICONS } from '../icons'
+import { workspacePathKey, type RecentWorkspace } from '../../dsh/client.ts'
+import { useAutoScrollbar } from '../../hooks/useAutoScrollbar'
+import styles from '../../styles/workspace-picker.module.scss'
 
 /** 取路径最后一段作为展示名。 */
 function baseName(p: string): string {

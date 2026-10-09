@@ -1,0 +1,177 @@
+/* SlashMenu —— 聊天输入框 `/`（或 `、`）唤起的命令/技能目录层 */
+
+.panel {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  /* 与另外几个弹层同一套：底色 #1a1a1a + 明亮描边 + 内侧上高光/下暗边 + 外投影 */
+  background: var(--work-bg);
+  color: #e6e8ee;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.4),
+    0 2px 8px rgba(0, 0, 0, 0.35),
+    0 18px 44px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  /* 高于聊天窗口（放大态 z-index: 60）与工作空间浮层（200） */
+  z-index: 210;
+}
+
+/* 列表：可视区最多约 8 行，超出自身滚动（滚动条与聊天历史区同款，仅滚动时出现） */
+.list {
+  flex: 1;
+  min-height: 0;
+  max-height: 348px;
+  overflow-y: auto;
+  padding: 6px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.list[data-sb='on'] {
+  scrollbar-color: #2e2e2e transparent;
+}
+
+.list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.list::-webkit-scrollbar-thumb {
+  background: #2e2e2e;
+  border-radius: 3px;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.list[data-sb='on']::-webkit-scrollbar-thumb {
+  opacity: 1;
+}
+
+/* 分组：命令 / 技能。标题粘在列表顶部，长列表滚动时始终知道当前是哪一组 */
+.group + .group {
+  margin-top: 2px;
+}
+
+.groupHead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 11px 5px;
+  background: var(--work-bg);
+  font-size: 12px;
+  color: #7a8499;
+}
+
+.groupIcon {
+  display: inline-flex;
+  color: #7a8499;
+}
+
+.groupIcon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 11px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.rowOn {
+  background: #272d3b;
+}
+
+/* 命令名：等宽，与后面的说明拉开层次（略小于输入框的 14.5px） */
+.name {
+  flex: 0 0 auto;
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 14px;
+  font-weight: 500;
+  color: #e6e8ee;
+}
+
+/* 说明：占满剩余宽度，超长省略 */
+.desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  color: #8a93a6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 「仅人工」标记：技能里 modelInvocable=false 的那批 */
+.tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #a9b2c4;
+  font-size: 11.5px;
+}
+
+/* 命令的输入提示（如 [off|message]）：靠右侧、弱化 */
+.hint {
+  flex: 0 1 auto;
+  max-width: 42%;
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 12px;
+  color: #6b7488;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 读取中 / 空 / 失败 */
+.note {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 13.5px;
+  color: #7a8499;
+}
+
+.noteBad {
+  color: #f87171;
+  word-break: break-all;
+}
+
+.retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 5px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  background: transparent;
+  color: #e6e8ee;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.retry:hover {
+  background: #272d3b;
+}
+
+.retry svg {
+  width: 14px;
+  height: 14px;
+}

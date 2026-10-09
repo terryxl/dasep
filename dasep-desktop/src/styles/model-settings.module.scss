@@ -1,0 +1,626 @@
+/* 设置 · 模型与智能：右页内容区（主模型 / 推理强度 + 已配置模型列表）
+   顶层弹窗、左菜单样式见 settings-modal.module.scss。 */
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 22px 24px;
+}
+
+/* 顶栏动作：图标 + 添加自定义模型 */
+.add-model {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 128px;
+  padding: 6px 12px;
+  border: 1px solid rgba(109, 123, 255, 0.4);
+  border-radius: 8px;
+  background: rgba(109, 123, 255, 0.14);
+  color: #fff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.add-model svg {
+  width: 14px;
+  height: 14px;
+}
+.add-model:hover {
+  background: rgba(109, 123, 255, 0.24);
+  border-color: var(--brand);
+}
+
+/* 保存所有配置（主按钮） */
+.saveBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 120px;
+  padding: 6px 14px;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #6d7bff, #8b5cf6);
+  color: #fff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 0.15s;
+  box-shadow: 0 6px 14px rgba(109, 123, 255, 0.35);
+}
+.saveBtn svg {
+  width: 13px;
+  height: 13px;
+}
+.saveBtn:hover {
+  filter: brightness(1.1);
+}
+
+/* 顶部 tab：企业 / 个人 */
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card-2);
+  align-self: flex-start;
+}
+.tab {
+  padding: 4px 14px;
+  border-radius: 8px;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.tab:hover {
+  color: var(--text);
+}
+.tabOn {
+  background: var(--card);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* 卡片（无背景色，仅描边，与页面底色融为一体） */
+.card {
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 4px 16px 10px;
+}
+
+/* 分组标题 */
+.gt {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-3);
+  letter-spacing: 0.5px;
+  padding: 12px 0 4px;
+}
+
+/* 设置行 */
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.card .gt + .row {
+  border-top: none;
+}
+.rowMain {
+  min-width: 0;
+}
+.lb {
+  font-size: 13px;
+  color: var(--text);
+}
+.ds {
+  font-size: 11.5px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+.val {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 卡片抬头（默认模型 / 我的模型顶部说明） */
+.cardHead {
+  padding: 12px 0 8px;
+}
+.cardHead .gt,
+.listHead .gt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.orgBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 1px 8px;
+}
+.orgBadge svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* 能力行（LLM / Embedding / Rerank），默认模型卡与我的模型卡共用 */
+.capRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.cardHead + .capRow,
+.listHead + .capRow {
+  border-top: none;
+}
+.card > .capRow:first-child {
+  border-top: none;
+}
+.capMain {
+  min-width: 0;
+}
+.capLabel {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.capVal {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 只读模型胶囊 */
+.modelChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+}
+.chipAvatar {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+}
+.chipName {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+.chipProv {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.lock {
+  display: inline-flex;
+  color: var(--text-3);
+}
+.lock svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* 下拉选择（我的模型 · 各能力） */
+.select {
+  height: 34px;
+  padding: 0 30px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.select:hover {
+  border-color: #39425c;
+}
+.select:focus {
+  outline: none;
+  border-color: var(--brand);
+}
+.select option {
+  background: var(--card-2);
+  color: var(--text);
+}
+
+/* 工作空间按钮（未设置时显示「设置工作空间」，点击弹创建项目框） */
+.wsBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.wsBtn:hover {
+  border-color: #39425c;
+  color: #fff;
+}
+.wsBtn svg {
+  width: 12px;
+  height: 12px;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.wsEmpty {
+  color: var(--text-3);
+}
+.wsEmpty:hover {
+  color: #fff;
+}
+
+/* 池内分隔小标题 */
+.subGt {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-3);
+  letter-spacing: 0.5px;
+  margin-top: 6px;
+  padding: 14px 0 4px;
+  border-top: 1px solid var(--line-soft);
+}
+
+/* 池内模型行（按能力分组，仅操作按钮） */
+.capGroup + .capGroup {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+.empty {
+  padding: 14px 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.capGroupTitle {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-3);
+  letter-spacing: 0.5px;
+  padding: 10px 2px 2px;
+}
+.modelRowStatic {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  transition: 0.12s;
+}
+.modelRowStatic:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+.actBtn {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.actBtn:hover:not(:disabled) {
+  color: #fff;
+  border-color: #39425c;
+}
+.actBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.actDanger:hover:not(:disabled) {
+  color: var(--red);
+  border-color: var(--red);
+}
+.capTag {
+  font-size: 10px;
+  color: var(--text-3);
+  background: var(--surface);
+  border: 1px solid var(--surface-line);
+  border-radius: 20px;
+  padding: 1px 7px;
+}
+
+/* 主模型胶囊 */
+.mainPill {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(109, 123, 255, 0.18);
+  border: 1px solid rgba(109, 123, 255, 0.4);
+  border-radius: 8px;
+  padding: 4px 12px;
+}
+
+/* 列表抬头 */
+.listHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0 6px;
+}
+.listHead .gt {
+  padding: 0;
+}
+.listActions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.addBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.addBtn:hover {
+  color: #fff;
+  border-color: #39425c;
+}
+.addBtn svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* provider 分组 */
+.provider {
+  padding-top: 4px;
+}
+.provider + .provider {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+.providerHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px;
+}
+.mav {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fff;
+}
+.providerName {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.kindTag {
+  font-size: 10.5px;
+  color: var(--text-3);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 1px 8px;
+}
+.endpoint {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-3);
+}
+.connTag {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--green);
+  background: var(--green-soft);
+  border-radius: 12px;
+  padding: 2px 8px;
+}
+
+/* 模型行 */
+.modelRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: 0.12s;
+}
+.modelRow:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+.selected {
+  background: rgba(109, 123, 255, 0.1);
+  border-color: rgba(109, 123, 255, 0.4);
+}
+.radio {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid var(--line);
+  border-radius: 50%;
+  color: #fff;
+}
+.selected .radio {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+.radio svg {
+  width: 11px;
+  height: 11px;
+}
+.modelInfo {
+  flex: 1;
+  min-width: 0;
+}
+.modelName {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.modelNote {
+  font-size: 11.5px;
+  color: var(--text-3);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mainTag {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--brand);
+  background: rgba(109, 123, 255, 0.15);
+  border-radius: 20px;
+  padding: 1px 7px;
+}
+.offTag {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-radius: 20px;
+  padding: 1px 7px;
+}
+.modelVal {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.kindChip {
+  font-size: 10.5px;
+  color: var(--text-3);
+  background: var(--surface);
+  border: 1px solid var(--surface-line);
+  border-radius: 20px;
+  padding: 1px 8px;
+}
+
+/* 分段选择 */
+.seg {
+  display: flex;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+}
+.segItem {
+  padding: 3px 10px;
+  border-radius: 6px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.segItem:hover {
+  color: var(--text);
+}
+.segItem.on {
+  background: var(--card);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* 开关 */
+.sw {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--card-2);
+  cursor: pointer;
+  transition: 0.2s;
+}
+.sw::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: 0.2s;
+}
+.sw.on {
+  background: rgba(109, 123, 255, 0.35);
+  border-color: var(--brand);
+}
+.sw.on::after {
+  left: 16px;
+  background: #fff;
+  box-shadow: 0 0 8px rgba(109, 123, 255, 0.6);
+}

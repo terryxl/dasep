@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
 import shell from "../styles/layout.module.scss";
 import chat from "../styles/chat.module.scss";
-import Composer from "../components/Composer";
-import ChatHistory from "../components/ChatHistory";
+import Composer from "../components/chat/Composer";
+import ChatHistory from "../components/chat/ChatHistory";
 
 /** 聊天页面：上方为聊天历史（ChatHistory 组件，仅聊天历史与输入框可选全选/滑动选择），下方为 Composer 输入窗 + AI 免责声明 */
 export default function Chat({ session }: { session: string | null }) {
