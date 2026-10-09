@@ -1,4 +1,4 @@
-# DASE Desktop（Tauri‑Rust 桌面壳）
+# DASEP Desktop（Tauri‑Rust 桌面壳）
 
 > Tauri 仅仅作为桌面 GUI 外壳，**业务内核仍然是 deepseek‑harness，不迁移业务逻辑进 Rust**
 

@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "DASE Desktop",
+        "title": "DASEP Desktop",
         "width": 1200,
         "height": 800,
         "resizable": true

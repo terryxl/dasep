@@ -1,5 +1,5 @@
 /**
- * DSH（DeepSeek Harness）RPC 数据契约 —— DASE Desktop 消费的最小子集。
+ * DSH（DeepSeek Harness）RPC 数据契约 —— DASEP Desktop 消费的最小子集。
  *
  * 类型镜像自 vendor/deepseek-harness/packages/api/session-controller/src/types.ts
  * （只读参考，不 import 其前端组件；此处按需复制并保持字段名/结构一致）。

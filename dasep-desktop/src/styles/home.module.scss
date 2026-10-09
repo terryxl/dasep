@@ -260,6 +260,47 @@
   border-bottom: 1px solid var(--line-soft);
   margin-bottom: 3px;
 }
+// 引用回复上下文条：附着在聊天窗口上边框（首行，顶部圆角随 .composer 裁切）
+.quote-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.quote-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quote-close {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: 0.15s;
+}
+.quote-close:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.07);
+}
+.quote-close svg {
+  width: 14px;
+  height: 14px;
+}
 .qb-chips {
   display: flex;
   gap: 8px;
@@ -591,10 +632,11 @@
   transform: rotate(180deg);
 }
 // 模型弹出层：触发按钮右上方（Portal + fixed，规避 .composer 裁剪）
+// 宽度要放得下 provider 名 + 真实模型名（如 DeepSeek-V4-Pro）
 .model-pop {
   position: fixed;
   z-index: 120;
-  width: 214px;
+  width: 268px;
   background: var(--surface);
   border: 1px solid var(--surface-line);
   border-radius: 12px;
@@ -604,11 +646,11 @@
   flex-direction: column;
   transform: translateY(calc(-100% - 8px));
 }
-// 模型列表：最多显示 5 个，超出出现滚动条
+// 模型列表：超出出现滚动条（provider 分组标题会占行，可视高度约 5 行模型）
 .model-list {
   display: flex;
   flex-direction: column;
-  max-height: 168px;
+  max-height: 208px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -652,6 +694,92 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+// provider 分组：一组 = 一个 provider 名下的全部可用模型
+.model-group {
+  display: flex;
+  flex-direction: column;
+}
+// 分组标题：粘在列表顶部，长列表滚动时始终知道当前是哪家 provider
+.model-pop .model-group-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 10px 3px;
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+// 多 provider 时跟在产品名后面的区分后缀
+.model-group-sub {
+  color: var(--text-3);
+  opacity: 0.7;
+}
+// 当前行的推理档位（DSH 目录里的 reasoning.defaultEffort）
+.model-pop .mi-meta {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.model-pop .mi.on .mi-meta {
+  color: var(--brand);
+  opacity: 0.85;
+}
+// 当前模型的对号
+.model-pop .mi-check {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--brand);
+}
+// 空态 / 加载态 / 错误态的统一承载
+.model-note {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+.model-note-bad {
+  color: var(--amber);
+}
+.model-note-msg {
+  word-break: break-word;
+}
+.model-retry {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 4px 10px;
+  border: 1px solid var(--surface-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.model-retry:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+// 目录局部失败 / 同步状态的弱提示行（不挡用）
+.model-fail {
+  padding: 5px 10px 2px;
+  font-size: 11px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+.model-fail-bad {
+  color: var(--red);
 }
 // 底部固定项：配置自定义
 .model-cfg {

@@ -482,6 +482,15 @@ export function IconTranslate() {
   );
 }
 
+/** 关闭（叉） */
+export function IconClose() {
+  return (
+    <Svg>
+      <path d="M18 6L6 18M6 6l12 12" />
+    </Svg>
+  );
+}
+
 /** 数据驱动的图标映射（home.ts 中的 icon 键 → ReactNode）。 */
 export const ICONS: Record<string, ReactNode> = {
   house: <IconHouse />,
@@ -526,4 +535,5 @@ export const ICONS: Record<string, ReactNode> = {
   bookmark: <IconBookmark />,
   reply: <IconReply />,
   translate: <IconTranslate />,
+  close: <IconClose />,
 };

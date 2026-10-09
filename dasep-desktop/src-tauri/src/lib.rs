@@ -1,4 +1,4 @@
-//! DASE Desktop 后端入口（Tauri v2 空壳）。
+//! DASEP Desktop 后端入口（Tauri v2 空壳）。
 //! 业务逻辑保持在前端 / 宿主进程中，Rust 侧仅承担窗口与系统能力。
 
 mod desktop;

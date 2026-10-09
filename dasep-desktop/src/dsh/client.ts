@@ -1,5 +1,5 @@
 /**
- * DshClient / DasepClient / createRpcClient —— DASE Desktop 调后端的标准适配层。
+ * DshClient / DasepClient / createRpcClient —— DASEP Desktop 调后端的标准适配层。
  *
  * 分两层，页面只经 `createRpcClient()` 拿组合客户端：
  * 1. `createDshClient()` —— DSH 官方 @Remote 端点（channel=`session`）；

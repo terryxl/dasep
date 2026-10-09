@@ -1,4 +1,4 @@
-/** DASE 首页 mock 数据 —— 全部文案/结构对齐 design/home-v2.html，供 React 组件消费。 */
+/** DASEP 首页 mock 数据 —— 全部文案/结构对齐 design/home-v2.html，供 React 组件消费。 */
 
 export type TagType = "write" | "conn" | "export" | "skill";
 
@@ -174,23 +174,9 @@ export const quickCommands: string[] = [
 /** 「工作空间」工具条循环切换序列 */
 export const wsCycle: string[] = ["财务一部", "生产一部"];
 
-/** 模型选择（mock）：icon 对应 components/icons.tsx 的 ICONS 键 */
-export interface ModelItem {
-  id: string;
-  label: string;
-  icon: string;
-}
-
-export const models: ModelItem[] = [
-  { id: "deepseek-chat", label: "DeepSeek Chat", icon: "sparkles" },
-  { id: "deepseek-r1", label: "DeepSeek R1", icon: "sparkles" },
-  { id: "gpt-5", label: "GPT-5.2", icon: "sparkles" },
-  { id: "claude-sonnet", label: "Claude Sonnet 4.6", icon: "sparkles" },
-  { id: "qwen-max", label: "Qwen3-Max", icon: "sparkles" },
-  { id: "glm-5", label: "GLM-5", icon: "sparkles" },
-  { id: "kimi-k2", label: "Kimi-K2", icon: "sparkles" },
-  { id: "gemini-pro", label: "Gemini 3 Pro", icon: "sparkles" },
-];
+// 模型清单不在前端写死：对话页「选择模型」弹层的数据来自 DSH 真实目录
+// （`session/modelCatalog` → 用户配好凭据的 provider 与其可用模型），
+// 见 src/hooks/useModelCatalog.ts 与 src/components/ModelPicker.tsx。
 
 /** 企业/组织/用户（品牌与身份） */
 export const brand = { name: "宏图科技", dept: "财务一部", logo: "D" };

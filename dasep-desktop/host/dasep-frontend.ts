@@ -1,5 +1,5 @@
 /**
- * dasep-frontend —— DASE Desktop 的前端托管插件（cordis 插件）。
+ * dasep-frontend —— DASEP Desktop 的前端托管插件（cordis 插件）。
  *
  * 职责：在 DSH webserver 上占住 **fallback 座位**（与官方 web-app 的
  * frontend-static 同款机制），把我们的 SPA dist（dasep-desktop/dist）作为

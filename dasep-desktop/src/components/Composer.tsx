@@ -19,12 +19,15 @@ export default function Composer({
   inputRef,
   onPickQuick,
   hideQuickbar = false,
+  quote,
 }: {
   text: string;
   onText: (v: string) => void;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   onPickQuick: (v: string) => void;
   hideQuickbar?: boolean;
+  /** 引用回复上下文条：附着在聊天窗口上边框 */
+  quote?: { text: string; onClose: () => void };
 }) {
   const [max, setMax] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
@@ -74,6 +77,19 @@ export default function Composer({
   return (
     <>
       <div className={max ? `${home.composer} ${home.max}` : home.composer}>
+        {quote && (
+          <div className={home.quoteBar}>
+            <span className={home.quoteText}>{quote.text}</span>
+            <button
+              className={home.quoteClose}
+              aria-label="取消引用"
+              title="取消引用"
+              onClick={quote.onClose}
+            >
+              {ICONS["close"]}
+            </button>
+          </div>
+        )}
         {!hideQuickbar && (
           <div className={home.quickbar}>
             <QuickChips onPick={onPickQuick} />

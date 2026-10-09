@@ -1,4 +1,4 @@
-# dasep-frontend.patch.yml —— DASE Desktop overlay（对 DSH 零改动，仅新增插件行）
+# dasep-frontend.patch.yml —— DASEP Desktop overlay（对 DSH 零改动，仅新增插件行）
 #
 # 用法（配合 dasep-desktop 前端构建产物）：
 #   cd vendor/deepseek-harness
@@ -13,7 +13,7 @@
 #   在 webserver 挂 `/api/dasep/*` prefix 路由（信封与 DSH 风格一致、机制独立，
 #   不借用官方 @Remote / ctx.http）。新增能力见 dasep-core/src/tools/ + common 契约。
 #
-# 本 overlay 是 DASE Desktop「在 DSH 之上托管完全独立页面 + 独立工具 API」的标准入口；
+# 本 overlay 是 DASEP Desktop「在 DSH 之上托管完全独立页面 + 独立工具 API」的标准入口；
 # 生产形态（Tauri webview + desktop profile）复用同一插件，仅把 fallback 座位换成桌面 profile。
 
 - insert:
