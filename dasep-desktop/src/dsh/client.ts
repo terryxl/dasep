@@ -40,9 +40,26 @@ import type {
   SessionListValue,
   SessionSelectModelRequest,
   SessionSelectModelValue,
+  SettingsDescribeValue,
+  SettingsJsonValue,
+  SettingsNamespaceView,
   SkillEntry,
   SkillListValue,
 } from './types.ts'
+
+/** `llm/listConfigurableProviders` 的一个条目（vendor `LlmConfigurableProvider`）。 */
+export interface LlmConfigurableProvider {
+  /** pi-ai 路由 id（= settings 里 providers 字典的键）。 */
+  readonly provider: string
+  /** 展示名。 */
+  readonly displayName: string
+  /** 该路由档案所在的 settings 命名空间（恒为 `llm-pi-ai`）。 */
+  readonly settingsNs: string
+  /** 档案在命名空间内的路径（`['providers', <provider>]`）。 */
+  readonly settingsPath: readonly string[]
+  /** 用户是否已写过该路由的档案（false = catalog 里有、但没配过）。 */
+  readonly declared: boolean
+}
 
 /** DSH 工作空间视图（vendor .../workspace-controller/src/types.ts 的 WorkspaceView 子集）。 */
 export interface WorkspaceView {
@@ -121,6 +138,16 @@ const DIRECTORY_PICKER_CHANNEL = 'directoryPicker'
 const COMMANDS_CHANNEL = 'commands'
 /** Skill 目录通道（vendor session-controller 的 `sessionSkillCatalog` 服务，命名空间 `skills`）。 */
 const SKILLS_CHANNEL = 'skills'
+/**
+ * 设置文档通道（vendor packages/api/settings-controller，命名空间 `settings`）。
+ *
+ * 依赖 profile patch 里挂 `@deepseek-ai/dsh-api-settings-controller`（见
+ * config/dsh-web-pkgs.json 的 active-packages）；未挂时端点 404。该控制器同时
+ * 顺带挂出 `credentials` 命名空间。
+ */
+const SETTINGS_CHANNEL = 'settings'
+/** LLM 注册表通道（vendor packages/llm/llm，服务名 `llm`）。 */
+const LLM_CHANNEL = 'llm'
 
 /** DSH 官方 RPC 客户端面（channel=`session`）。 */
 export interface DshClient {
@@ -172,6 +199,48 @@ export interface DshClient {
    *   目录名），所以给出 title 时登记后再补一次 `workspace/rename`。
    */
   createWorkspace(path: string, title?: string): Promise<WorkspaceView>
+  /**
+   * 列出可配置的 provider 目录（`llm/listConfigurableProviders`）。
+   *
+   * 返回 pi-ai catalog 里的全部路由 + 用户已声明的路由，每项带 settings 地址。
+   * 用途：判断某 route 是否为「已安装的 catalog 路由」——catalog 里没有的路由
+   * 在 `llm-pi-ai.providers` 里**必须**显式声明 `api`，否则该插件的
+   * `assertServiceable` 会拒收（见 vendor llm-pi-ai/src/config.ts）。
+   * 同时也可用于给「添加模型」的供应商下拉框提供候选。
+   */
+  listConfigurableProviders(): Promise<readonly LlmConfigurableProvider[]>
+  /**
+   * 读取设置文档：全部命名空间的（已遮罩）视图 + 当前 profile 是否可写。
+   *
+   * 这是 DSH「设置 → 模型」官方页面的同款入口（官方页调的是
+   * `llm/listProviders` + `llm/listConfigurableProviders` + `settings/describe`）。
+   * DASEP 的模型配置页只需读这一处，即可拿到 LLM 与 Embedding/Rerank 三类模型的
+   * **真实存储值**。
+   */
+  describeSettings(): Promise<SettingsDescribeValue>
+  /**
+   * 合并写入某命名空间的可编辑字段（settings/update）。
+   *
+   * 只放行 `.volatile()` 路径（其余报 `settings/rejected`）；乐观锁不一致报
+   * `settings/conflict`。写入即生效（applies=live），不需要重启。
+   * @param ns - 命名空间（= profile patch 的插件条目 id，见 types.ts 的 SETTINGS_NS）。
+   * @param patch - 合并进去的字段（对象逐层合并；数组整体替换）。
+   * @param expectedRevision - describe 拿到的 revision；省略则跳过乐观锁校验。
+   */
+  updateSettings(
+    ns: string,
+    patch: Record<string, SettingsJsonValue>,
+    expectedRevision?: number,
+  ): Promise<SettingsNamespaceView>
+  /**
+   * 重置全部可编辑字段后写入给定字段（settings/replace；普通配置层保留）——
+   * 「整体覆盖」语义，例如把某个列表换成新数组。
+   */
+  replaceSettings(
+    ns: string,
+    section: Record<string, SettingsJsonValue>,
+    expectedRevision?: number,
+  ): Promise<SettingsNamespaceView>
 }
 
 /** DASEP 工具 API 客户端面（channel=`dasep`）。后续新增工具方法都加在这里。 */
@@ -247,6 +316,22 @@ export function createDshClient(rpc?: DshRpcCaller): DshClient {
         return workspace
       }
     },
+    // settings 通道参数名对齐 @Remote 签名：describe() / update(ns, patch, expectedRevision)
+    // / replace(ns, section, expectedRevision)。注意**不是** `_request` 包装（对比 session/list）：
+    // typert gateway 按描述符逐个校验 args 字段，包一层会被判 `unexpected "_request"`。
+    // expectedRevision 缺省时不发该键（描述符里是可选参数）。
+    listConfigurableProviders: () =>
+      caller.call<readonly LlmConfigurableProvider[]>(`${LLM_CHANNEL}/listConfigurableProviders`, { args: {} }),
+    describeSettings: () =>
+      caller.call<SettingsDescribeValue>(`${SETTINGS_CHANNEL}/describe`, { args: {} }),
+    updateSettings: (ns, patch, expectedRevision) =>
+      caller.call<SettingsNamespaceView>(`${SETTINGS_CHANNEL}/update`, {
+        args: { ns, patch, expectedRevision },
+      }),
+    replaceSettings: (ns, section, expectedRevision) =>
+      caller.call<SettingsNamespaceView>(`${SETTINGS_CHANNEL}/replace`, {
+        args: { ns, section, expectedRevision },
+      }),
   }
 }
 

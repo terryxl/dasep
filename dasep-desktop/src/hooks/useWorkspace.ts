@@ -1,17 +1,23 @@
 /**
- * useWorkspace —— Chat 页工作空间 widget 的状态 hook。
+ * useWorkspace —— 「工作空间」widget 的**共享**状态 hook（聊天窗 / 设置·通用 同源同例）。
  *
  * 数据来源（全部走 DSH 接口）：
  * - **历史列表** = 「最近使用过的 N 个工作空间」。DSH 判定「会话属于哪个工作空间」
  *   的唯一依据是 `canonical(cwd) === workspace.path`（vendor workspace/src/index.ts:844），
  *   所以用 `session/list`（已按活跃度降序、每项带 cwd）按 cwd 去重取前 N 个即得。
  *   只有**真正在该目录下创建过会话**的才算「用过」；仅被选中过、没开过会话的不算。
- * - **当前工作空间** = 前端 localStorage 里的指针（DSH 无此概念）；创建会话时把它
- *   作为 `cwd` 传下去，会话就会归到该工作空间下。
+ * - **当前/默认工作空间** = DSH settings 文档里的指针（`dasep-models.defaultWorkspace`，
+ *   见 src/data/workspaceStore.ts；localStorage 只作镜像兜底）。创建会话时把
+ *   它作为 `cwd` 传下去，会话就会归到该工作空间下。
  * - **登记** = 新选目录时调 `workspace/create`，工作空间本体由 DSH storageDomain 落库。
  *
+ * 实现：**模块级单例 + `useSyncExternalStore`**。两个消费端（聊天窗 Composer、
+ * 设置弹窗 GeneralSettings / WorkspaceFlow）取到的是同一份状态与同一批动作——
+ * 任何一端改动（建项目、选历史项、设默认），另一端立即重渲染。组件与数据路径
+ * 全仓库只有这一份，不存在「设置侧一套、聊天侧一套」的分叉。
+ *
  * 三个入口（对应浮层里的三处交互）：
- * 1. 点历史项 → `selectPath`（只改当前指针，不登记）；
+ * 1. 点历史项 → `selectPath`（只改指针，不登记；持久化走 DSH settings）；
  * 2. 「创建新项目」→ `openCreate` 打开 `CreateProjectDialog`（项目名 + 本地工作目录），
  *    提交走 `submitCreate`：**先在所选目录下 mkdir 出同名子目录**（`mkdirProject`），
  *    再把那个新目录登记为工作空间 —— 「工作目录」的语义是「项目建在哪个目录下」；
@@ -22,7 +28,7 @@
  * browse 能力不开任何系统窗口，见 patch 注释。
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { createRpcClient } from '../dsh/client.ts'
 import type { DirectoryListing, RecentWorkspace } from '../dsh/client.ts'
 import {
@@ -67,259 +73,275 @@ function baseName(path: string): string {
   return trimmed.split(/[\\/]/).pop() || path
 }
 
-export function useWorkspace() {
+/* ------------------------------------------------------------------ */
+/* 模块级单例状态：所有 useWorkspace() 消费端共享，改一处全部重渲染。  */
+/* ------------------------------------------------------------------ */
+
+interface WorkspaceState {
   /** 最近使用过的工作空间（DSH 真实数据，按最近使用倒序）。 */
-  const [recent, setRecent] = useState<readonly RecentWorkspace[]>([])
-  /** 当前工作空间指针（localStorage）。 */
-  const [current, setCurrent] = useState<CurrentWorkspace | null>(null)
+  recent: readonly RecentWorkspace[]
+  /** 当前/默认工作空间指针（DSH settings 文档）。 */
+  current: CurrentWorkspace | null
   /** 目录浏览器：null = 关闭；否则记录本次打开方式。 */
-  const [browseMode, setBrowseMode] = useState<BrowseMode | null>(null)
+  browseMode: BrowseMode | null
   /** 当前浏览到的那一层（树根 → 当前目录的面包屑都在里面）。 */
-  const [listing, setListing] = useState<DirectoryListing | null>(null)
+  listing: DirectoryListing | null
   /** 「创建项目」弹窗。`createOpen` 为真期间若 `browseMode` 也有值，则弹窗让位给目录浏览器。 */
-  const [createOpen, setCreateOpen] = useState(false)
-  const [createName, setCreateName] = useState('')
-  const [createPath, setCreatePath] = useState<string | null>(null)
+  createOpen: boolean
+  createName: string
+  createPath: string | null
   /** 系统原生文件夹选择器是否正在打开（此时页面本身没被压住，靠蒙层顶上）。 */
-  const [picking, setPicking] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const rpc = useMemo(() => createRpcClient(), [])
+  picking: boolean
+  busy: boolean
+  error: string | null
+}
 
-  useEffect(() => {
-    setCurrent(getCurrentWorkspace())
-  }, [])
+const rpc = createRpcClient()
 
-  /** 拉取「最近使用的工作空间」（全部；可视区高度与滚动由浮层负责）。 */
-  const refresh = useCallback(async () => {
-    try {
-      setRecent(await rpc.recentWorkspaces())
-    } catch (e) {
-      setError(messageOf(e))
+const state: WorkspaceState = {
+  recent: [],
+  current: null,
+  browseMode: null,
+  listing: null,
+  createOpen: false,
+  createName: '',
+  createPath: null,
+  picking: false,
+  busy: false,
+  error: null,
+}
+
+let version = 0
+const listeners = new Set<() => void>()
+
+function subscribe(onChange: () => void): () => void {
+  listeners.add(onChange)
+  return () => {
+    listeners.delete(onChange)
+  }
+}
+
+function getVersion(): number {
+  return version
+}
+
+/** 合并进状态并通知全部订阅端（每个 mutable 动作的唯一出口）。 */
+function commit(patch: Partial<WorkspaceState>): void {
+  Object.assign(state, patch)
+  version += 1
+  listeners.forEach((l) => l())
+}
+
+/** 拉取「最近使用的工作空间」（全部；可视区高度与滚动由浮层负责）。 */
+async function refresh(): Promise<void> {
+  try {
+    commit({ recent: await rpc.recentWorkspaces() })
+  } catch (e) {
+    commit({ error: messageOf(e) })
+  }
+}
+
+/** 首次加载：读 DSH settings 里的默认工作空间 + 拉最近使用列表。 */
+let started = false
+function ensureStarted(): void {
+  if (started) return
+  started = true
+  void (async () => {
+    commit({ current: await getCurrentWorkspace() })
+    await refresh()
+  })()
+}
+
+/* ---------- 动作 ---------- */
+
+/** 把某目录设为当前工作空间（不登记；用于选中历史项）；持久化走 DSH settings。 */
+function selectPath(path: string): void {
+  const next: CurrentWorkspace = { path }
+  commit({ current: next })
+  void setCurrentWorkspace(next)
+}
+
+/**
+ * 登记一个目录为工作空间并设为当前（`workspace/create` 落 DSH storageDomain）。
+ * @param name - 项目名；给出时登记后补一次 `workspace/rename`。
+ */
+async function createAndSelect(path: string, name?: string) {
+  const view = await rpc.createWorkspace(path, name)
+  const next: CurrentWorkspace = {
+    path: view.path || path,
+    workspaceId: view.workspaceId,
+    ...(name?.trim() ? { name: name.trim() } : {}),
+  }
+  commit({ current: next })
+  await setCurrentWorkspace(next)
+  await refresh()
+  return view
+}
+
+/* ---------- 创建项目弹窗 ---------- */
+
+/** 打开「创建项目」弹窗（清空上一次的输入）。 */
+function openCreate(): void {
+  commit({ createName: '', createPath: null, error: null, createOpen: true })
+}
+
+function closeCreate(): void {
+  commit({ createOpen: false, createName: '', createPath: null, error: null })
+}
+
+/* ---------- 目录浏览器（原生选择器的回退路径） ---------- */
+
+function closeBrowser(): void {
+  commit({ browseMode: null, listing: null, error: null })
+}
+
+/** 拉取某一层目录（省略 path = 家目录）；失败只报错、不清空已有列表。 */
+async function fetchListing(path?: string): Promise<boolean> {
+  commit({ busy: true, error: null })
+  try {
+    commit({ listing: await rpc.listDirectory(path) })
+    return true
+  } catch (e) {
+    commit({ error: messageOf(e) })
+    return false
+  } finally {
+    commit({ busy: false })
+  }
+}
+
+/** 打开目录浏览器（从家目录起）。 */
+async function openBrowser(mode: BrowseMode): Promise<void> {
+  commit({ browseMode: mode, listing: null, error: null })
+  await fetchListing(undefined)
+}
+
+/** 进入某个目录（列表行 / 面包屑 / 家目录都走它）。 */
+function openPath(path: string): void {
+  void fetchListing(path)
+}
+
+/**
+ * 在当前浏览目录下新建子目录；成功后进入该新目录。
+ * @returns 新目录的绝对路径；失败返回 null（错误已进 `error`）。
+ */
+async function createFolder(name: string): Promise<string | null> {
+  if (!state.listing) return null
+  commit({ busy: true, error: null })
+  try {
+    const created = await rpc.createDirectory(state.listing.path, name)
+    commit({ listing: await rpc.listDirectory(created) })
+    return created
+  } catch (e) {
+    commit({ error: messageOf(e) })
+    return null
+  } finally {
+    commit({ busy: false })
+  }
+}
+
+/**
+ * 目录浏览器里「选定某个目录」。语义按打开方式分：
+ * - `create`：只把路径填进创建项目弹窗（弹窗让位结束、重新出现），不登记；
+ * - `pick`：登记为工作空间并设为当前（浏览器关闭后弹窗不参与）。
+ */
+async function confirmPath(path: string): Promise<void> {
+  if (state.browseMode === 'create') {
+    commit({ createPath: path })
+    closeBrowser()
+    return
+  }
+  commit({ busy: true, error: null })
+  try {
+    await createAndSelect(path)
+    closeBrowser()
+  } catch (e) {
+    commit({ error: messageOf(e) })
+  } finally {
+    commit({ busy: false })
+  }
+}
+
+/**
+ * 「添加本地文件夹」/「选择本地文件夹创建项目」：弹**系统原生**文件夹选择器
+ * （Tauri 壳的 dialog 插件，本进程模态窗口，不会被页面盖住）；环境不具备该能力
+ * （浏览器开发 / 壳未注册插件）时回退到页面内目录浏览器。用户取消则什么都不做。
+ *
+ * 原生选择器是我们窗口的**属主模态**，点击已被系统挡住，但页面本身不会被压住，
+ * 所以期间把 `picking` 打开、由调用方盖一层蒙层（视觉上与自绘弹层一致）。
+ *
+ * @param mode - 回退到目录浏览器时按哪种语义处理选定结果。
+ * @returns 原生选择器中选中的路径；取消返回 `null`；走了回退路径返回 `undefined`。
+ */
+async function pickFolder(mode: BrowseMode = 'pick'): Promise<string | null | undefined> {
+  commit({ picking: true })
+  let path: string | null | undefined
+  try {
+    path = await pickFolderNative()
+  } finally {
+    // 先撤蒙层再决定后续：回退开目录浏览器时它自带 Overlay，别叠两层
+    commit({ picking: false })
+  }
+  if (path === undefined) {
+    await openBrowser(mode)
+    return undefined
+  }
+  if (path === null) return null
+  if (mode === 'create') commit({ createPath: path })
+  else await confirmPath(path)
+  return path
+}
+
+/**
+ * 在 `parent` 下建出名为 `name` 的子目录，返回其**绝对路径**（`<parent>/<name>`）。
+ *
+ * 同名目录已存在时**直接复用**：此时用户要的项目目录本来就在，报错把人拦住没有意义。
+ * 复用路径取自错误的 `details.path`（DSH 的 `DirectoryPickerError` 带 target），
+ * 这样不必自己做 Windows/POSIX 分隔符拼接。
+ */
+async function mkdirProject(parent: string, name: string): Promise<string> {
+  try {
+    return await rpc.createDirectory(parent, name)
+  } catch (e) {
+    if (rpcErrorCode(e) === 'directory-picker/exists') {
+      const existing = rpcErrorDetail(e, 'path')
+      if (existing) return existing
     }
-  }, [rpc])
+    throw e
+  }
+}
 
+/** 提交「创建项目」：项目名 + 本地工作目录都齐了才提交。 */
+async function submitCreate(): Promise<void> {
+  const name = state.createName.trim()
+  const parent = state.createPath
+  if (!name || !parent || state.busy) return
+  commit({ busy: true, error: null })
+  try {
+    // **真正落盘**：在所选目录下 mkdir 出同名子目录，再把 *新目录* 登记为工作空间。
+    // 这一步之前漏了 —— 只登记路径不建目录，「创建项目」等于没创建。
+    // DSH 的 `directoryPicker/createDirectory` 是非递归 mkdir（父目录必须存在），
+    // 因此 createPath 的语义是「项目建在哪个目录下」。
+    const dir = await mkdirProject(parent, name)
+    await createAndSelect(dir, name)
+    commit({ createOpen: false, createName: '', createPath: null })
+  } catch (e) {
+    commit({ error: messageOf(e) })
+  } finally {
+    commit({ busy: false })
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Hook 面：返回快照 + 动作。身份每次提交后刷新（组件按订阅重渲染）。  */
+/* ------------------------------------------------------------------ */
+
+export function useWorkspace() {
+  useSyncExternalStore(subscribe, getVersion, getVersion)
   useEffect(() => {
-    void refresh()
-  }, [refresh])
-
-  /** 把某目录设为当前工作空间（不登记；用于选中历史项）。 */
-  const selectPath = useCallback((path: string) => {
-    const next: CurrentWorkspace = { path }
-    setCurrent(next)
-    setCurrentWorkspace(next)
+    ensureStarted()
   }, [])
 
-  /**
-   * 登记一个目录为工作空间并设为当前（`workspace/create` 落 DSH storageDomain）。
-   * @param name - 项目名；给出时登记后补一次 `workspace/rename`。
-   */
-  const createAndSelect = useCallback(
-    async (path: string, name?: string) => {
-      const view = await rpc.createWorkspace(path, name)
-      const next: CurrentWorkspace = {
-        path: view.path || path,
-        workspaceId: view.workspaceId,
-        ...(name?.trim() ? { name: name.trim() } : {}),
-      }
-      setCurrent(next)
-      setCurrentWorkspace(next)
-      await refresh()
-      return view
-    },
-    [rpc, refresh],
-  )
-
-  /* ---------- 创建项目弹窗 ---------- */
-
-  /** 打开「创建项目」弹窗（清空上一次的输入）。 */
-  const openCreate = useCallback(() => {
-    setCreateName('')
-    setCreatePath(null)
-    setError(null)
-    setCreateOpen(true)
-  }, [])
-
-  const closeCreate = useCallback(() => {
-    setCreateOpen(false)
-    setCreateName('')
-    setCreatePath(null)
-    setError(null)
-  }, [])
-
-  /* ---------- 目录浏览器（原生选择器的回退路径） ---------- */
-
-  const closeBrowser = useCallback(() => {
-    setBrowseMode(null)
-    setListing(null)
-    setError(null)
-  }, [])
-
-  /** 拉取某一层目录（省略 path = 家目录）；失败只报错、不清空已有列表。 */
-  const fetchListing = useCallback(
-    async (path?: string) => {
-      setBusy(true)
-      setError(null)
-      try {
-        setListing(await rpc.listDirectory(path))
-        return true
-      } catch (e) {
-        setError(messageOf(e))
-        return false
-      } finally {
-        setBusy(false)
-      }
-    },
-    [rpc],
-  )
-
-  /** 打开目录浏览器（从家目录起）。 */
-  const openBrowser = useCallback(
-    async (mode: BrowseMode) => {
-      setBrowseMode(mode)
-      setListing(null)
-      setError(null)
-      await fetchListing(undefined)
-    },
-    [fetchListing],
-  )
-
-  /** 进入某个目录（列表行 / 面包屑 / 家目录都走它）。 */
-  const openPath = useCallback(
-    (path: string) => {
-      void fetchListing(path)
-    },
-    [fetchListing],
-  )
-
-  /**
-   * 在当前浏览目录下新建子目录；成功后进入该新目录。
-   * @returns 新目录的绝对路径；失败返回 null（错误已进 `error`）。
-   */
-  const createFolder = useCallback(
-    async (name: string): Promise<string | null> => {
-      if (!listing) return null
-      setBusy(true)
-      setError(null)
-      try {
-        const created = await rpc.createDirectory(listing.path, name)
-        setListing(await rpc.listDirectory(created))
-        return created
-      } catch (e) {
-        setError(messageOf(e))
-        return null
-      } finally {
-        setBusy(false)
-      }
-    },
-    [rpc, listing],
-  )
-
-  /**
-   * 目录浏览器里「选定某个目录」。语义按打开方式分：
-   * - `create`：只把路径填进创建项目弹窗（弹窗让位结束、重新出现），不登记；
-   * - `pick`：登记为工作空间并设为当前（浏览器关闭后弹窗不参与）。
-   */
-  const confirmPath = useCallback(
-    async (path: string) => {
-      if (browseMode === 'create') {
-        setCreatePath(path)
-        closeBrowser()
-        return
-      }
-      setBusy(true)
-      setError(null)
-      try {
-        await createAndSelect(path)
-        closeBrowser()
-      } catch (e) {
-        setError(messageOf(e))
-      } finally {
-        setBusy(false)
-      }
-    },
-    [browseMode, createAndSelect, closeBrowser],
-  )
-
-  /**
-   * 「添加本地文件夹」/「选择本地文件夹创建项目」：弹**系统原生**文件夹选择器
-   * （Tauri 壳的 dialog 插件，本进程模态窗口，不会被页面盖住）；环境不具备该能力
-   * （浏览器开发 / 壳未注册插件）时回退到页面内目录浏览器。用户取消则什么都不做。
-   *
-   * 原生选择器是我们窗口的**属主模态**，点击已被系统挡住，但页面本身不会被压住，
-   * 所以期间把 `picking` 打开、由调用方盖一层蒙层（视觉上与自绘弹层一致）。
-   *
-   * @param mode - 回退到目录浏览器时按哪种语义处理选定结果。
-   * @returns 原生选择器中选中的路径；取消返回 `null`；走了回退路径返回 `undefined`。
-   */
-  const pickFolder = useCallback(
-    async (mode: BrowseMode = 'pick'): Promise<string | null | undefined> => {
-      setPicking(true)
-      let path: string | null | undefined
-      try {
-        path = await pickFolderNative()
-      } finally {
-        // 先撤蒙层再决定后续：回退开目录浏览器时它自带 Overlay，别叠两层
-        setPicking(false)
-      }
-      if (path === undefined) {
-        await openBrowser(mode)
-        return undefined
-      }
-      if (path === null) return null
-      if (mode === 'create') setCreatePath(path)
-      else await confirmPath(path)
-      return path
-    },
-    [openBrowser, confirmPath],
-  )
-
-  /**
-   * 在 `parent` 下建出名为 `name` 的子目录，返回其**绝对路径**（`<parent>/<name>`）。
-   *
-   * 同名目录已存在时**直接复用**：此时用户要的项目目录本来就在，报错把人拦住没有意义。
-   * 复用路径取自错误的 `details.path`（DSH 的 `DirectoryPickerError` 带 target），
-   * 这样不必自己做 Windows/POSIX 分隔符拼接。
-   */
-  const mkdirProject = useCallback(
-    async (parent: string, name: string): Promise<string> => {
-      try {
-        return await rpc.createDirectory(parent, name)
-      } catch (e) {
-        if (rpcErrorCode(e) === 'directory-picker/exists') {
-          const existing = rpcErrorDetail(e, 'path')
-          if (existing) return existing
-        }
-        throw e
-      }
-    },
-    [rpc],
-  )
-
-  /** 提交「创建项目」：项目名 + 本地工作目录都齐了才提交。 */
-  const submitCreate = useCallback(async () => {
-    const name = createName.trim()
-    const parent = createPath
-    if (!name || !parent || busy) return
-    setBusy(true)
-    setError(null)
-    try {
-      // **真正落盘**：在所选目录下 mkdir 出同名子目录，再把 *新目录* 登记为工作空间。
-      // 这一步之前漏了 —— 只登记路径不建目录，「创建项目」等于没创建。
-      // DSH 的 `directoryPicker/createDirectory` 是非递归 mkdir（父目录必须存在），
-      // 因此 createPath 的语义是「项目建在哪个目录下」。
-      const dir = await mkdirProject(parent, name)
-      await createAndSelect(dir, name)
-      setCreateOpen(false)
-      setCreateName('')
-      setCreatePath(null)
-    } catch (e) {
-      setError(messageOf(e))
-    } finally {
-      setBusy(false)
-    }
-  }, [busy, createName, createPath, createAndSelect, mkdirProject])
-
+  const current = state.current
   const currentPath = current?.path ?? null
   /** 当前项目的展示名：优先用创建时填的项目名，选中历史项时回落目录名。 */
   const wsTitle = current ? current.name || baseName(current.path) : null
@@ -329,7 +351,7 @@ export function useWorkspace() {
   const wsName = wsTitle ?? '未选择工作空间'
 
   return {
-    recent,
+    recent: state.recent,
     current,
     currentPath,
     wsName,
@@ -337,19 +359,19 @@ export function useWorkspace() {
     selectPath,
     refresh,
     // 创建项目弹窗
-    createOpen,
-    createName,
-    createPath,
-    setCreateName,
+    createOpen: state.createOpen,
+    createName: state.createName,
+    createPath: state.createPath,
+    setCreateName: (name: string) => commit({ createName: name }),
     openCreate,
     closeCreate,
     submitCreate,
     // 目录浏览器（原生选择器的回退）
-    browseMode,
-    listing,
-    busy,
-    error,
-    picking,
+    browseMode: state.browseMode,
+    listing: state.listing,
+    busy: state.busy,
+    error: state.error,
+    picking: state.picking,
     openBrowser,
     closeBrowser,
     openPath,

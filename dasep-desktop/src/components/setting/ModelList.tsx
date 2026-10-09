@@ -69,16 +69,20 @@ export default function ModelList({
             >
               {test[m.id] === "testing" ? "测试中…" : "测试"}
             </button>
-            <button type="button" className={styles.actBtn} onClick={() => onEdit(g, m)}>
-              编辑
-            </button>
-            <button
-              type="button"
-              className={`${styles.actBtn} ${styles.actDanger}`}
-              onClick={() => onDelete(m.id)}
-            >
-              删除
-            </button>
+            {g.locked !== true && (
+              <>
+                <button type="button" className={styles.actBtn} onClick={() => onEdit(g, m)}>
+                  编辑
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.actBtn} ${styles.actDanger}`}
+                  onClick={() => onDelete(m.id)}
+                >
+                  删除
+                </button>
+              </>
+            )}
           </div>
         </div>
       ))}

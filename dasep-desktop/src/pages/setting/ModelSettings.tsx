@@ -6,12 +6,12 @@ import AddModelDialog, { type CustomModelDraft } from "../../components/setting/
 import { ICONS } from "../../components/icons";
 import {
   CAPABILITY_META,
-  modelProviders,
   orgDefaults,
   type ModelCapability,
   type SettingModel,
   type SettingProvider,
 } from "../../components/setting/modelCatalog";
+import { useConfiguredModels } from "../../hooks/useConfiguredModels";
 import styles from "../../styles/model-settings.module.scss";
 
 /**
@@ -20,17 +20,29 @@ import styles from "../../styles/model-settings.module.scss";
  * 顶栏居中「企业模型 / 个人自定义模型」两个 tab：
  * - 企业模型：默认模型 —— 企业统一设置、成员只读，按 LLM / Embedding / Rerank 展示；
  * - 个人自定义模型：为三类能力分别选择模型 + 独立「已配置的模型」卡片（测试 / 编辑 / 删除）。
+ *
+ * 「个人自定义模型」的数据**全部来自 DSH 真实存储**（见 hooks/useConfiguredModels.ts）：
+ * - 下拉框的可选池 `pools`      ← DSH 内置 catalog ∪ 已配置（「可选」要含内置模型）；
+ * - 「已配置的模型」列表 `providers` ← **只含配置里真实存在的**（`llm-pi-ai.providers`
+ *   + `dasep-models.models`）。DSH 内置适配器写在代码里的模型（DEFAULT_MODELS）
+ *   用户删改不了，因此不在列表里 —— 它们只作为下拉选项出现。
+ * 新增 / 编辑 / 删除会写回同一份 settings（落盘即时生效，无需重启 DSH）。
  */
 
 type Tab = "org" | "mine";
 
-/** 克隆一份可变目录：新添加的模型在页面内存中追加（不落库）。 */
-const cloneProviders = (): SettingProvider[] =>
-  modelProviders.map((p) => ({ ...p, models: p.models.map((m) => ({ ...m })) }));
-
 export default function ModelSettings() {
   const [tab, setTab] = useState<Tab>("org");
-  const [providers, setProviders] = useState<SettingProvider[]>(cloneProviders);
+  const {
+    providers,
+    pools,
+    status,
+    error,
+    busy,
+    reload,
+    saveModel: persistModel,
+    deleteModel: removeModel,
+  } = useConfiguredModels();
   // 空字符串 = 跟随企业默认
   const [picks, setPicks] = useState<Record<ModelCapability, string>>({
     llm: "",
@@ -57,8 +69,8 @@ export default function ModelSettings() {
     saveTimer.current = window.setTimeout(() => setSaved(false), 1600);
   };
 
-  const allModels = providers.flatMap((p) => p.models);
-  const poolFor = (cap: ModelCapability) => allModels.filter((m) => (m.cap ?? "llm") === cap);
+  // 某能力下可选的模型池（含 DSH 内置，供用户在「个人自定义模型」里选择）。
+  const poolFor = (cap: ModelCapability) => pools[cap];
 
   const openAdd = () => {
     setEditId(null);
@@ -74,7 +86,7 @@ export default function ModelSettings() {
       initial: provider.initial,
       color: provider.color,
       kind: provider.kind,
-      endpoint: provider.endpoint ?? model.note,
+      endpoint: provider.endpoint ?? "",
       modelName: model.name,
       cap: model.cap ?? "llm",
     });
@@ -87,49 +99,18 @@ export default function ModelSettings() {
     setInitial(undefined);
   };
 
-  // 自定义模型 → 追加到内存目录；编辑则按 id 原地更新。
-  const saveModel = (draft: CustomModelDraft) => {
-    setProviders((prev) => {
-      if (editId) {
-        return prev.map((p) => ({
-          ...p,
-          models: p.models.map((m) =>
-            m.id === editId
-              ? { ...m, name: draft.modelName, note: draft.endpoint, kind: draft.kind, cap: draft.cap }
-              : m,
-          ),
-        }));
-      }
-      const modelId = `${draft.providerId}:${draft.modelName}`;
-      const model: SettingModel = {
-        id: modelId,
-        name: draft.modelName,
-        note: draft.endpoint,
-        kind: draft.kind,
-        cap: draft.cap,
-        ...(draft.kind === "local" ? { status: "ready" as const } : {}),
-      };
-      const idx = prev.findIndex((p) => p.id === draft.providerId);
-      if (idx >= 0) {
-        return prev.map((p, i) => (i === idx ? { ...p, models: [...p.models, model] } : p));
-      }
-      const group: SettingProvider = {
-        id: draft.providerId,
-        name: draft.providerName,
-        initial: draft.initial,
-        color: draft.color,
-        kind: draft.kind,
-        endpoint: draft.endpoint,
-        models: [model],
-      };
-      return [...prev, group];
-    });
+  // 写回 DSH 存储（llm-pi-ai.providers / dasep-models）；成功后 hook 自动重载列表。
+  const saveModel = async (draft: CustomModelDraft) => {
+    try {
+      await persistModel(draft, editId);
+      closeDialog();
+    } catch {
+      // 失败原因由 hook 的 error 暴露；对话框保持打开，便于用户修正后重试。
+    }
   };
 
   const deleteModel = (modelId: string) => {
-    setProviders((prev) =>
-      prev.map((p) => ({ ...p, models: p.models.filter((m) => m.id !== modelId) })),
-    );
+    void removeModel(modelId);
   };
 
   const tabs = (
@@ -159,7 +140,7 @@ export default function ModelSettings() {
         center={tabs}
         action={
           <>
-            <button type="button" className={styles.addModel} onClick={openAdd}>
+            <button type="button" className={styles.addModel} onClick={openAdd} disabled={busy}>
               {ICONS["plus"]}
               <span>添加自定义模型</span>
             </button>
@@ -185,57 +166,79 @@ export default function ModelSettings() {
           <DefaultModels />
         ) : (
           <>
-            <section className={styles.card}>
-              {CAPABILITY_META.map((c) => (
-                <div className={styles.capRow} key={c.id}>
-                  <div className={styles.capMain}>
-                    <div className={styles.capLabel}>{c.label}</div>
-                    <div className={styles.ds}>{c.desc}</div>
-                  </div>
-                  <div className={styles.capVal}>
-                    <select
-                      className={styles.select}
-                      value={picks[c.id]}
-                      onChange={(e) => setPicks((p) => ({ ...p, [c.id]: e.target.value }))}
-                    >
-                      <option value="">跟随公司模型（{orgDefaults[c.id].name}）</option>
-                      {poolFor(c.id).length === 0 && (
-                        <option value="">该能力暂无模型，可点击右上角添加</option>
-                      )}
-                      {poolFor(c.id).map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              ))}
-            </section>
+            {status === "loading" && (
+              <section className={styles.card}>
+                <div className={styles.empty}>正在读取 DSH 模型存储…</div>
+              </section>
+            )}
 
-            <section className={styles.card}>
-              <div className={styles.cardHead}>
-                <div className={styles.gt}>已配置的模型</div>
-              </div>
-              <div className={styles.tabs}>
-                {CAPABILITY_META.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    className={capTab === c.id ? `${styles.tab} ${styles.tabOn}` : styles.tab}
-                    onClick={() => setCapTab(c.id)}
-                  >
-                    {c.label}
+            {status === "error" && (
+              <section className={styles.card}>
+                <div className={styles.empty}>
+                  读取 DSH 模型存储失败：{error}
+                  <button type="button" className={styles.actBtn} onClick={reload}>
+                    重试
                   </button>
-                ))}
-              </div>
-              <ModelList
-                groups={providers}
-                cap={capTab}
-                onEdit={openEdit}
-                onDelete={deleteModel}
-              />
-            </section>
+                </div>
+              </section>
+            )}
+
+            {status === "ready" && (
+              <>
+                <section className={styles.card}>
+                  {CAPABILITY_META.map((c) => (
+                    <div className={styles.capRow} key={c.id}>
+                      <div className={styles.capMain}>
+                        <div className={styles.capLabel}>{c.label}</div>
+                        <div className={styles.ds}>{c.desc}</div>
+                      </div>
+                      <div className={styles.capVal}>
+                        <select
+                          className={styles.select}
+                          value={picks[c.id]}
+                          onChange={(e) => setPicks((p) => ({ ...p, [c.id]: e.target.value }))}
+                        >
+                          <option value="">跟随公司模型（{orgDefaults[c.id].name}）</option>
+                          {poolFor(c.id).length === 0 && (
+                            <option value="">该能力暂无模型，可点击右上角添加</option>
+                          )}
+                          {poolFor(c.id).map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  ))}
+                </section>
+
+                <section className={styles.card}>
+                  <div className={styles.cardHead}>
+                    <div className={styles.gt}>已配置的模型</div>
+                    {error !== null && <div className={styles.ds}>操作失败：{error}</div>}
+                  </div>
+                  <div className={styles.tabs}>
+                    {CAPABILITY_META.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={capTab === c.id ? `${styles.tab} ${styles.tabOn}` : styles.tab}
+                        onClick={() => setCapTab(c.id)}
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                  <ModelList
+                    groups={providers}
+                    cap={capTab}
+                    onEdit={openEdit}
+                    onDelete={deleteModel}
+                  />
+                </section>
+              </>
+            )}
           </>
         )}
       </div>

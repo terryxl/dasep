@@ -38,7 +38,7 @@
   gap: 12px;
   padding: calc(12px + var(--safe-top)) 16px 12px;
   border-bottom: 1px solid var(--line-soft);
-  background: rgba(20, 20, 20, 0.8);
+  background: var(--bar-80);
   backdrop-filter: blur(14px);
   position: sticky;
   top: 0;
@@ -76,7 +76,7 @@
   align-items: center;
   gap: 2px;
   padding: 3px;
-  background: transparent; // ?? rgba(13,16,21,.55); ?????????; // ?? 1px ??
+  background: transparent; // ?? var(--strip-bg); ?????????; // ?? 1px ??
   border-radius: 13px;
   max-width: 100%;
   overflow-x: auto;
@@ -93,7 +93,7 @@
   border-radius: 10px;
   font-size: 12.5px;
   font-weight: 600;
-  color: #c3cbdd;
+  color: var(--nav-text);
   white-space: nowrap;
   cursor: pointer;
   transition: 0.15s;
@@ -103,27 +103,27 @@
   width: 14px;
   height: 14px;
   flex-shrink: 0;
-  color: #9aa5bd;
+  color: var(--nav-icon);
 }
 .tb-tab:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-strong);
+  background: var(--white-07);
 }
 .tb-tab:hover svg {
-  color: #c3cbdd;
+  color: var(--nav-text);
 }
 .tb-tab.on {
-  color: #fff;
-  background: rgba(109, 123, 255, 0.16);
-  box-shadow: inset 0 0 0 1px rgba(109, 123, 255, 0.45);
+  color: var(--text-strong);
+  background: var(--brand-16);
+  box-shadow: inset 0 0 0 1px var(--brand-45);
 }
 .tb-tab.on svg {
-  color: #a8b3ff;
+  color: var(--brand-light);
 }
 .tb-sep {
   width: 1px;
   height: 14px;
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--white-55);
   flex-shrink: 0;
   margin: 0 4px;
 }
@@ -142,7 +142,7 @@
   font-weight: 500;
   color: var(--green);
   background: var(--green-soft);
-  border: 1px solid rgba(52, 211, 153, 0.25);
+  border: 1px solid var(--green-border-soft);
   padding: 5px 11px;
   border-radius: 20px;
   white-space: nowrap;
@@ -226,8 +226,8 @@
   transition: 0.15s;
 }
 .icon-btn:hover {
-  color: #fff;
-  border-color: #39425c;
+  color: var(--text-strong);
+  border-color: var(--line-hi);
 }
 .icon-btn svg {
   width: 17px;
@@ -241,7 +241,7 @@
   height: 16px;
   border-radius: 50%;
   background: var(--red);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 10px;
   display: flex;
   align-items: center;
@@ -284,8 +284,8 @@
   justify-content: center;
   font-weight: 800;
   font-size: 17px;
-  color: #fff;
-  box-shadow: 0 6px 16px rgba(109, 123, 255, 0.4);
+  color: var(--on-accent);
+  box-shadow: 0 6px 16px var(--brand-40);
 }
 .brand-name {
   font-size: 14px; // ??16px?????
@@ -339,11 +339,11 @@
 }
 .card-t1 {
   font-size: 13.5px; // ???????(.nav?item)??
-  color: #fff; // ??????????
+  color: var(--text-strong); // ??????????
   // ???????+??+????+???? .ws?root ???
   width: 100%;
   border-radius: 0;
-  background: rgba(13, 16, 21, 0.5);
+  background: var(--strip-bg);
   border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
   padding: 9px 10px;
@@ -371,24 +371,24 @@
   gap: 10px;
   padding: 9px 10px;
   border-radius: var(--radius-sm);
-  color: #c3cbdd; // ??????????
+  color: var(--nav-text); // ??????????
   cursor: pointer;
   font-size: 13.5px;
   transition: 0.15s;
   position: relative;
 }
 .nav-item:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--white-04);
   color: var(--text);
 }
 .nav-item.active {
   background: var(--card);
-  color: #fff;
+  color: var(--text-strong);
   font-weight: 600;
 }
 //?????????hover ?????????????????
 .nav-item.active:hover {
-  background: #1a2130;
+  background: var(--nav-active-hover);
 }
 .nav-item.active::before {
   content: "";
@@ -417,7 +417,7 @@
 }
 .nav-badge.hot {
   background: var(--red);
-  color: #fff;
+  color: var(--on-accent);
 }
 .ai-row {
   display: flex;
@@ -428,7 +428,7 @@
   cursor: pointer;
   transition: 0.15s;
   font-size: 13.5px;
-  color: #c3cbdd; // ??????????
+  color: var(--nav-text); // ??????????
 }
 .ai-row svg {
   width: 17px;
@@ -436,7 +436,7 @@
   flex-shrink: 0;
 }
 .ai-row:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--white-04);
   color: var(--text);
 }
 .ai-row span {
@@ -472,13 +472,13 @@
 .nav-item.ws-root {
   width: 100%;
   border-radius: 0;
-  color: #fff; // ??????????
-  background: rgba(13, 16, 21, 0.5);
+  color: var(--text-strong); // ??????????
+  background: var(--strip-bg);
   border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
 }
 .nav-item.ws-root:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--white-06);
 }
 .nav-item :global(.caret) {
   width: 13px;
@@ -501,18 +501,18 @@
   padding: 6px 8px;
   border-radius: 8px;
   cursor: pointer;
-  color: #c3cbdd; // ??????????
+  color: var(--nav-text); // ??????????
   transition: 0.12s;
 }
 .ws-head:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--white-04);
   color: var(--text);
 }
 .ws-head .ws-ic {
   width: 19px;
   height: 19px;
   border-radius: 6px;
-  background: rgba(109, 123, 255, 0.16);
+  background: var(--brand-16);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -565,10 +565,10 @@
   border-radius: 8px;
   cursor: pointer;
   transition: 0.12s;
-  color: #c3cbdd; // ??????????
+  color: var(--nav-text); // ??????????
 }
 .sess:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--white-04);
   color: var(--text);
 }
 .sess .ic {
@@ -639,7 +639,7 @@
   line-height: 0;
 }
 .sess-btn:hover {
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--white-07);
   color: var(--text);
 }
 .sess-btn svg {
@@ -656,16 +656,16 @@
   right: 4px;
   z-index: 60;
   min-width: 148px;
-  // 底色 #1a1a1a（--work-bg，与右侧工作区同色）
+  // 底色 var(--work-bg)（--work-bg，与右侧工作区同色）
   background: var(--work-bg);
   // 明亮描边 + 内侧上高光 / 下暗边 + 外投影：做出凸起的 3D 层次
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid var(--white-18);
   border-radius: 10px;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.4),
-    0 2px 6px rgba(0, 0, 0, 0.35),
-    0 14px 34px rgba(0, 0, 0, 0.55);
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 6px var(--black-35),
+    0 14px 34px var(--black-55);
   padding: 5px;
 }
 .sess-menu-item {
@@ -682,7 +682,7 @@
 }
 .sess-menu-item:hover {
   background: var(--card-2);
-  color: #fff;
+  color: var(--text-strong);
 }
 .sess-menu-item svg {
   width: 14px;
@@ -762,7 +762,7 @@
   letter-spacing: 0.3px; // ????????????
 }
 // ???? / ???? ????????px??6px??????????????(data?sb)
-// ?????nav?card ?? #141414 ?#111215?
+// ?????nav?card ?? var(--bg) ?#111215?
 .appr-wrap,
 .ws-wrap {
   scrollbar-width: thin;
@@ -770,7 +770,7 @@
 }
 .appr-wrap[data-sb="on"],
 .ws-wrap[data-sb="on"] {
-  scrollbar-color: #1f212a transparent;
+  scrollbar-color: var(--sb-thumb-side) transparent;
 }
 .appr-wrap::-webkit-scrollbar,
 .ws-wrap::-webkit-scrollbar {
@@ -782,7 +782,7 @@
 }
 .appr-wrap::-webkit-scrollbar-thumb,
 .ws-wrap::-webkit-scrollbar-thumb {
-  background: #1f212a;
+  background: var(--sb-thumb-side);
   border-radius: 2px;
   opacity: 0;
   transition: opacity 0.2s ease;
@@ -801,12 +801,12 @@
   transition: 0.12s;
 }
 .appr:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--white-04);
 }
 .appr .a-title {
   flex: 1;
   font-size: 13.5px; // ??12.5?????
-  color: #c3cbdd; // ??????????
+  color: var(--nav-text); // ??????????
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -835,7 +835,7 @@
   color: var(--amber);
 }
 .a-tag.skill {
-  background: rgba(167, 139, 250, 0.16);
+  background: var(--violet-soft-2);
   color: var(--violet);
 }
 .side-foot {
@@ -858,7 +858,7 @@
   justify-content: center;
   font-weight: 700;
   font-size: 13px;
-  color: #fff;
+  color: var(--on-accent);
   flex-shrink: 0;
 }
 .user-name {
@@ -887,14 +887,14 @@
 }
 .user-row .gear:hover {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--white-05);
 }
 // ???????????????
 .mask {
   display: none;
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.55);
+  background: var(--black-55);
   z-index: 55;
 }
 .mask.show {
@@ -908,7 +908,7 @@
   right: 0;
   bottom: 0;
   z-index: 40;
-  background: rgba(20, 20, 20, 0.92);
+  background: var(--bar-92);
   backdrop-filter: blur(16px);
   border-top: 1px solid var(--line-soft);
   padding: 8px 6px calc(8px + var(--safe-bot));

@@ -24,7 +24,7 @@
   align-items: center;
   gap: 5px;
   color: var(--violet);
-  background: rgba(167, 139, 250, 0.12);
+  background: var(--violet-soft);
   padding: 1px 8px;
   border-radius: 14px;
   font-size: 11px;
@@ -70,14 +70,14 @@
   height: 280px;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: #2b3350 transparent;
+  scrollbar-color: var(--sb-thumb-blue) transparent;
   padding-right: 2px;
 }
 .todo-list::-webkit-scrollbar {
   width: 6px;
 }
 .todo-list::-webkit-scrollbar-thumb {
-  background: #2b3350;
+  background: var(--sb-thumb-blue);
   border-radius: 3px;
 }
 .todo {
@@ -92,7 +92,7 @@
   flex-shrink: 0;
 }
 .todo:hover {
-  border-color: #39425c;
+  border-color: var(--line-hi);
 }
 .todo .t-ic {
   width: 32px;
@@ -142,20 +142,20 @@
   transition: 0.15s;
 }
 .btn.ok {
-  background: rgba(52, 211, 153, 0.14);
+  background: var(--green-soft);
   color: var(--green);
-  border: 1px solid rgba(52, 211, 153, 0.3);
+  border: 1px solid var(--green-border);
 }
 .btn.ok:hover {
-  background: rgba(52, 211, 153, 0.28);
+  background: var(--green-hover);
 }
 .btn.no {
-  background: rgba(248, 113, 113, 0.12);
+  background: var(--red-bg);
   color: var(--red);
-  border: 1px solid rgba(248, 113, 113, 0.3);
+  border: 1px solid var(--red-border);
 }
 .btn.no:hover {
-  background: rgba(248, 113, 113, 0.24);
+  background: var(--red-hover);
 }
 .btn.ok,
 .btn.no {
@@ -200,9 +200,9 @@
 }
 .at-tab.on {
   background: var(--card);
-  color: #fff;
+  color: var(--text-strong);
   font-weight: 600;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 1px 4px var(--black-25);
 }
 .at-tab .cnt {
   min-width: 16px;
@@ -295,7 +295,7 @@
 }
 .quote-close:hover {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--white-07);
 }
 .quote-close svg {
   width: 14px;
@@ -329,7 +329,7 @@
   user-select: none;
 }
 .chip:hover {
-  color: #fff;
+  color: var(--text-strong);
   border-color: var(--brand);
 }
 .chip .x {
@@ -369,7 +369,7 @@
   border-color: var(--brand);
 }
 .qb-edit.on {
-  color: #fff;
+  color: var(--on-accent);
   background: var(--brand);
   border-color: var(--brand);
 }
@@ -409,11 +409,11 @@
   border-radius: 8px;
 }
 .qb-done:hover {
-  background: rgba(109, 123, 255, 0.15);
+  background: var(--brand-15);
 }
 
 .c-hint .sep {
-  color: #334155;
+  color: var(--sep-text);
 }
 .c-hint .guard {
   display: inline-flex;
@@ -457,14 +457,14 @@
   height: 42px;
   border-radius: 13px;
   background: var(--brand-grad);
-  color: #fff;
+  color: var(--on-accent);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   transition: 0.15s;
   flex-shrink: 0;
-  box-shadow: 0 6px 16px rgba(109, 123, 255, 0.35);
+  box-shadow: 0 6px 16px var(--brand-35);
 }
 .send-btn:hover {
   filter: brightness(1.1);
@@ -502,7 +502,7 @@
 }
 .max-btn:hover {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--white-05);
 }
 .max-btn svg {
   width: 15px;
@@ -533,7 +533,7 @@
 }
 .tool:hover {
   border-color: var(--brand);
-  color: #fff;
+  color: var(--text-strong);
 }
 .tool svg {
   width: 13px;
@@ -595,8 +595,8 @@
   transition: 0.12s;
 }
 .plus-pop .pi:hover {
-  background: rgba(255, 255, 255, 0.07);
-  color: #fff;
+  background: var(--white-07);
+  color: var(--text-strong);
 }
 .plus-pop .pi svg {
   width: 14px;
@@ -654,13 +654,13 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: #2e2e2e transparent;
+  scrollbar-color: var(--surface-line) transparent;
 }
 .model-list::-webkit-scrollbar {
   width: 6px;
 }
 .model-list::-webkit-scrollbar-thumb {
-  background: #2e2e2e;
+  background: var(--surface-line);
   border-radius: 3px;
 }
 .model-pop .mi {
@@ -676,8 +676,8 @@
   flex-shrink: 0;
 }
 .model-pop .mi:hover {
-  background: rgba(255, 255, 255, 0.07);
-  color: #fff;
+  background: var(--white-07);
+  color: var(--text-strong);
 }
 .model-pop .mi svg {
   width: 14px;
@@ -686,7 +686,7 @@
 }
 .model-pop .mi.on {
   color: var(--brand);
-  background: rgba(109, 123, 255, 0.16);
+  background: var(--brand-16);
 }
 .model-pop .mi-name {
   flex: 1;
@@ -765,8 +765,8 @@
   cursor: pointer;
 }
 .model-retry:hover {
-  background: rgba(255, 255, 255, 0.07);
-  color: #fff;
+  background: var(--white-07);
+  color: var(--text-strong);
 }
 // 目录局部失败 / 同步状态的弱提示行（不挡用）
 .model-fail {
@@ -796,8 +796,8 @@
   transition: 0.12s;
 }
 .model-cfg:hover {
-  background: rgba(255, 255, 255, 0.07);
-  color: #fff;
+  background: var(--white-07);
+  color: var(--text-strong);
 }
 .model-cfg svg {
   width: 14px;
@@ -874,7 +874,7 @@
   color: var(--text);
 }
 .page-foot .sep {
-  color: #334155;
+  color: var(--sep-text);
 }
 
 .anim {

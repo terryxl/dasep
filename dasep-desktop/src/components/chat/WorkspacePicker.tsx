@@ -34,6 +34,8 @@ interface Props {
   items: readonly RecentWorkspace[]
   /** 当前工作空间的目录路径：命中项右侧显示对号。 */
   currentPath: string | null
+  /** 浮层层级：聊天窗默认 200；叠在设置弹窗（蒙层 z=900）里要传更高值。 */
+  zIndex?: number
   onClose: () => void
   onSelect: (path: string) => void
   /** 创建新项目。 */
@@ -46,6 +48,7 @@ export default function WorkspacePicker({
   anchor,
   items,
   currentPath,
+  zIndex,
   onClose,
   onSelect,
   onCreateNew,
@@ -91,7 +94,7 @@ export default function WorkspacePicker({
     <div
       className={styles.panel}
       ref={ref}
-      style={{ position: 'fixed', left: pos.left, bottom: pos.bottom }}
+      style={{ position: 'fixed', left: pos.left, bottom: pos.bottom, zIndex: zIndex ?? 200 }}
     >
       <div className={styles.list} ref={listRef}>
         {items.length === 0 && (

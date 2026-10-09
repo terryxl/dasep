@@ -33,6 +33,12 @@ export interface SettingProvider {
   /** 云端=连接状态，本地=服务地址。 */
   status?: string;
   endpoint?: string;
+  /**
+   * 只读分组：仅用于**下拉框可选池**里的 DSH 内置 / 账号 provider（`catalogProviders` 产出），
+   * 列表里不提供编辑与删除。「已配置的模型」列表只含配置里真实存在的条目
+   * （`llm-pi-ai.providers` / `dasep-models`），所以那里不会出现 locked 行 —— 保留这个判断只是防御。
+   */
+  locked?: boolean;
   models: SettingModel[];
 }
 

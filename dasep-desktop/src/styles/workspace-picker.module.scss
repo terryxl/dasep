@@ -5,17 +5,17 @@
   max-height: 60vh;
   display: flex;
   flex-direction: column;
-  /* 弹出层底色 #1a1a1a（--work-bg，与右侧工作区同色） */
+  /* 弹出层底色 var(--work-bg)（--work-bg，与右侧工作区同色） */
   background: var(--work-bg);
-  color: #e6e8ee;
+  color: var(--popup-text);
   /* 明亮描边 + 内侧上高光 / 下暗边 + 外投影：做出凸起的 3D 层次 */
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid var(--white-18);
   border-radius: 12px;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.4),
-    0 2px 8px rgba(0, 0, 0, 0.35),
-    0 18px 44px rgba(0, 0, 0, 0.55);
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 8px var(--black-35),
+    0 18px 44px var(--black-55);
   overflow: hidden;
   z-index: 200;
 }
@@ -32,7 +32,7 @@
 }
 
 .list[data-sb='on'] {
-  scrollbar-color: #2e2e2e transparent;
+  scrollbar-color: var(--surface-line) transparent;
 }
 
 .list::-webkit-scrollbar {
@@ -44,7 +44,7 @@
 }
 
 .list::-webkit-scrollbar-thumb {
-  background: #2e2e2e;
+  background: var(--surface-line);
   border-radius: 3px;
   opacity: 0;
   transition: opacity 0.2s ease;
@@ -57,7 +57,7 @@
 .empty {
   padding: 24px 12px;
   text-align: center;
-  color: #7a8499;
+  color: var(--popup-text-4);
   font-size: 13px;
 }
 
@@ -75,13 +75,13 @@
 }
 
 .item:hover {
-  background: #272d3b;
+  background: var(--surface-hover);
 }
 
 .icon {
   display: inline-flex;
   flex: 0 0 auto;
-  color: #8a93a6;
+  color: var(--popup-text-3);
 }
 
 .icon svg {
@@ -104,7 +104,7 @@
   flex: 0 1 auto;
   min-width: 0;
   font-size: 12px;
-  color: #8a93a6;
+  color: var(--popup-text-3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -122,7 +122,7 @@
   flex: 0 0 auto;
   margin-left: auto;
   padding-left: 8px;
-  color: #3f6ad5;
+  color: var(--btn-primary);
 }
 
 .check svg {
@@ -135,7 +135,7 @@
   display: flex;
   flex-direction: column;
   padding: 8px;
-  border-top: 1px solid #2c3342;
+  border-top: 1px solid var(--line-div);
 }
 
 .action {
@@ -145,17 +145,17 @@
   padding: 10px 12px;
   border-radius: 8px;
   cursor: pointer;
-  color: #e6e8ee;
+  color: var(--popup-text);
 }
 
 .action:hover {
-  background: #272d3b;
+  background: var(--surface-hover);
 }
 
 .actionIcon {
   display: inline-flex;
   flex: 0 0 auto;
-  color: #8a93a6;
+  color: var(--popup-text-3);
 }
 
 .actionIcon svg {

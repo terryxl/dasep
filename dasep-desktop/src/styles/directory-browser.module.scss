@@ -7,17 +7,17 @@
   max-height: 72vh;
   display: flex;
   flex-direction: column;
-  /* 弹出层底色 #1a1a1a（--work-bg，与右侧工作区同色），与其他弹层保持一致 */
+  /* 弹出层底色 var(--work-bg)（--work-bg，与右侧工作区同色），与其他弹层保持一致 */
   background: var(--work-bg);
-  color: #e6e8ee;
+  color: var(--popup-text);
   /* 明亮描边 + 内侧上高光 / 下暗边 + 外投影：做出凸起的 3D 层次 */
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid var(--white-18);
   border-radius: 12px;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.4),
-    0 2px 8px rgba(0, 0, 0, 0.35),
-    0 18px 44px rgba(0, 0, 0, 0.55);
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 8px var(--black-35),
+    0 18px 44px var(--black-55);
   overflow: hidden;
 }
 
@@ -27,7 +27,7 @@
   align-items: center;
   gap: 6px;
   padding-right: 10px;
-  border-bottom: 1px solid #2c3342;
+  border-bottom: 1px solid var(--line-div);
 }
 
 .crumbs {
@@ -53,13 +53,13 @@
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: #8a93a6;
+  color: var(--popup-text-3);
   cursor: pointer;
 }
 
 .crumbsClose:hover {
-  background: #272d3b;
-  color: #e6e8ee;
+  background: var(--surface-hover);
+  color: var(--popup-text);
 }
 
 .crumbsClose svg {
@@ -71,12 +71,12 @@
   display: inline-flex;
   flex: 0 0 auto;
   margin-right: 6px;
-  color: #8a93a6;
+  color: var(--popup-text-3);
   cursor: pointer;
 }
 
 .home:hover {
-  color: #e6e8ee;
+  color: var(--popup-text);
 }
 
 .home svg {
@@ -94,23 +94,23 @@
   padding: 2px 6px;
   border-radius: 6px;
   font-size: 13px;
-  color: #9aa4b6;
+  color: var(--popup-text-2);
   cursor: pointer;
 }
 
 .crumb:hover {
-  background: #272d3b;
-  color: #e6e8ee;
+  background: var(--surface-hover);
+  color: var(--popup-text);
 }
 
 .crumbCur {
-  color: #e6e8ee;
+  color: var(--popup-text);
   font-weight: 500;
 }
 
 .sep {
   font-size: 12px;
-  color: #5a6376;
+  color: var(--popup-text-5);
 }
 
 .list {
@@ -129,13 +129,13 @@
 }
 
 .row:hover {
-  background: #272d3b;
+  background: var(--surface-hover);
 }
 
 .rowIcon {
   display: inline-flex;
   flex: 0 0 auto;
-  color: #8a93a6;
+  color: var(--popup-text-3);
 }
 
 .rowIcon svg {
@@ -151,7 +151,7 @@
   padding: 20px 12px;
   text-align: center;
   font-size: 13px;
-  color: #7a8499;
+  color: var(--popup-text-4);
 }
 
 .newBar {
@@ -159,7 +159,7 @@
   align-items: center;
   gap: 8px;
   padding: 10px 16px;
-  border-top: 1px solid #2c3342;
+  border-top: 1px solid var(--line-div);
 }
 
 .input {
@@ -167,22 +167,22 @@
   min-width: 0;
   padding: 7px 10px;
   border-radius: 8px;
-  border: 1px solid #333a4a;
-  background: #161b25;
-  color: #e6e8ee;
+  border: 1px solid var(--line-field);
+  background: var(--field);
+  color: var(--popup-text);
   font-size: 13px;
 }
 
 .input:focus {
   outline: none;
-  border-color: #3f6ad5;
+  border-color: var(--btn-primary);
 }
 
 .error {
   padding: 8px 16px;
-  border-top: 1px solid #2c3342;
+  border-top: 1px solid var(--line-div);
   font-size: 12px;
-  color: #f09595;
+  color: var(--error-text);
 }
 
 .footer {
@@ -190,14 +190,14 @@
   align-items: center;
   gap: 8px;
   padding: 10px 16px;
-  border-top: 1px solid #2c3342;
+  border-top: 1px solid var(--line-div);
 }
 
 .curPath {
   flex: 1;
   min-width: 0;
   font-size: 12px;
-  color: #8a93a6;
+  color: var(--popup-text-3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -206,16 +206,16 @@
 .ghost {
   flex: 0 0 auto;
   padding: 7px 12px;
-  border: 1px solid #333a4a;
+  border: 1px solid var(--line-field);
   border-radius: 8px;
-  background: #272d3b;
-  color: #e6e8ee;
+  background: var(--surface-hover);
+  color: var(--popup-text);
   font-size: 13px;
   cursor: pointer;
 }
 
 .ghost:hover {
-  background: #2f3646;
+  background: var(--surface-hover-2);
 }
 
 .ghost:disabled {
@@ -226,17 +226,17 @@
 .primary {
   flex: 0 0 auto;
   padding: 7px 14px;
-  border: 1px solid #3f6ad5;
+  border: 1px solid var(--btn-primary);
   border-radius: 8px;
-  background: #3f6ad5;
-  color: #fff;
+  background: var(--btn-primary);
+  color: var(--on-accent);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
 }
 
 .primary:not(:disabled):hover {
-  background: #3157b8;
+  background: var(--btn-primary-hover);
 }
 
 .primary:disabled {

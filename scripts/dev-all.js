@@ -24,7 +24,7 @@ import net from 'node:net'
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createLogger, getLogRoot, initDefaultLogger } from 'dasep-common'
 import { createFileLogStore } from 'dasep-storage'
 import { ProcessGuard } from '../dasep-core/dist/process/index.js'
@@ -86,7 +86,17 @@ function collectOfficialInsertIds() {
  *  - agent-default-model：首页「设置模型」的默认模型（provider/model/reasoningEffort）；
  *  - insert 块：active-packages 对应的 include 行（实例化控制器、挂端点），id 来自官方映射。
  *    必须用 insert 块（顶层条目是 id-targeted 覆盖，新增会 "entry not found" 警告）。
+ *
+ * 除 active-packages 外，insert 块末尾固定追加 DASEP_HOST_PLUGINS（dasep 自有 host 插件，
+ * 以 file:// 直接加载 .ts 源码）。**不要**把它们搬进 dasep-frontend.patch.yml：那个 overlay
+ * 不在 dsh-hmr 的监听列表里（HMR 只监听 profile 的 cordis.patch.yml 与 home 的
+ * cordis.patch.yml），改它必须重启进程；写在这里则跑 --ensure-dsh-env 即可热重载。
  */
+const DASEP_HOST_PLUGINS = [
+  // 三类模型中 Embedding / Rerank 的 settings 命名空间（LLM 走 llm-pi-ai.providers）。
+  { id: 'dasep-models', file: 'dasep-models.ts' },
+]
+
 function buildCordisPatch(activePkgs, idMap) {
   const rows = activePkgs
     .map((name) => {
@@ -94,6 +104,9 @@ function buildCordisPatch(activePkgs, idMap) {
       if (!idMap.has(name)) modError(`active-packages 中的 ${name} 未在官方 insert 映射中找到行 id，暂用 ${id}（若 DSH 启动报错请检查）`)
       return `    - id: ${id}\n      name: "${name}"`
     })
+    .join('\n')
+  const hostRows = DASEP_HOST_PLUGINS
+    .map(({ id, file }) => `    - id: ${id}\n      name: "${pathToFileURL(join(DESKTOP_DIR, 'host', file)).href}"`)
     .join('\n')
   return `# dsh profile "dasep" —— DASEP 项目标准 profile（dev-all 自动生成，勿手改）
 # 改 config/dsh-web-pkgs.json 的 active-packages 后重跑：node scripts/dev-all.js --ensure-dsh-env（或 pnpm dev:all）
@@ -106,6 +119,7 @@ function buildCordisPatch(activePkgs, idMap) {
 # ── 激活组件（来自 config/dsh-web-pkgs.json → active-packages）──
 - insert:
 ${rows}
+${hostRows}
 `
 }
 

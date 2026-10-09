@@ -6,17 +6,17 @@
   max-width: 92vw;
   display: flex;
   flex-direction: column;
-  /* 弹出层底色 #1a1a1a（--work-bg） */
+  /* 弹出层底色 var(--work-bg)（--work-bg） */
   background: var(--work-bg);
-  color: #e6e8ee;
+  color: var(--popup-text);
   /* 明亮描边 + 内侧上高光 / 下暗边 + 外投影：与其他弹层同一套 3D 层次 */
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid var(--white-18);
   border-radius: 12px;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.4),
-    0 2px 8px rgba(0, 0, 0, 0.35),
-    0 18px 44px rgba(0, 0, 0, 0.55);
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 8px var(--black-35),
+    0 18px 44px var(--black-55);
   overflow: hidden;
 }
 
@@ -45,13 +45,13 @@
   border: none;
   border-radius: 7px;
   background: transparent;
-  color: #8a93a6;
+  color: var(--popup-text-3);
   cursor: pointer;
 }
 
 .close:hover {
-  background: #272d3b;
-  color: #e6e8ee;
+  background: var(--surface-hover);
+  color: var(--popup-text);
 }
 
 .close svg {
@@ -68,7 +68,7 @@
 .label {
   padding: 10px 0 8px;
   font-size: 13px;
-  color: #9aa4b6;
+  color: var(--popup-text-2);
 }
 
 /* 输入框 / 「添加本地文件夹」按钮：同一套外观，后者整块可点 */
@@ -79,9 +79,9 @@
   height: 44px;
   box-sizing: border-box;
   padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--white-10);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.045);
+  background: var(--white-045);
   cursor: pointer;
   transition: border-color 0.15s;
 }
@@ -92,11 +92,11 @@
 }
 
 .field:hover {
-  border-color: rgba(255, 255, 255, 0.18);
+  border-color: var(--white-18);
 }
 
 .field:focus-within {
-  border-color: #3f6ad5;
+  border-color: var(--btn-primary);
 }
 
 /* 已选定目录后的那一格：可再次点击换目录 */
@@ -107,7 +107,7 @@
 .fieldIcon {
   display: inline-flex;
   flex: 0 0 auto;
-  color: #8a93a6;
+  color: var(--popup-text-3);
 }
 
 .fieldIcon svg {
@@ -121,7 +121,7 @@
   height: 100%;
   border: none;
   background: transparent;
-  color: #e6e8ee;
+  color: var(--popup-text);
   font-size: 14px;
   font-family: inherit;
 }
@@ -131,14 +131,14 @@
 }
 
 .input::placeholder {
-  color: #6f7789;
+  color: var(--popup-text-5);
 }
 
 .placeholder {
   flex: 1;
   min-width: 0;
   font-size: 14px;
-  color: #6f7789;
+  color: var(--popup-text-5);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -148,7 +148,7 @@
   flex: 1;
   min-width: 0;
   font-size: 13px;
-  color: #e6e8ee;
+  color: var(--popup-text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -160,23 +160,23 @@
   padding: 8px 2px 0;
   font-size: 12px;
   line-height: 1.5;
-  color: #8a93a6;
+  color: var(--popup-text-3);
   word-break: break-all;
 }
 
 .hintBad {
-  color: #f09595;
+  color: var(--error-text);
 }
 
 .hint strong {
-  color: #e6e8ee;
+  color: var(--popup-text);
   font-weight: 500;
 }
 
 .error {
   padding: 10px 18px 0;
   font-size: 12px;
-  color: #f09595;
+  color: var(--error-text);
 }
 
 .footer {
@@ -197,24 +197,24 @@
 }
 
 .ghost {
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: #e6e8ee;
+  border: 1px solid var(--white-14);
+  background: var(--white-06);
+  color: var(--popup-text);
 }
 
 .ghost:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--white-10);
 }
 
 .primary {
-  border: 1px solid #3f6ad5;
-  background: #3f6ad5;
-  color: #fff;
+  border: 1px solid var(--btn-primary);
+  background: var(--btn-primary);
+  color: var(--on-accent);
   font-weight: 500;
 }
 
 .primary:not(:disabled):hover {
-  background: #3157b8;
+  background: var(--btn-primary-hover);
 }
 
 .ghost:disabled,

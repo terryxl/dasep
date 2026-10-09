@@ -2,9 +2,11 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { setupDesktopBehaviors } from "./desktop";
+import { initTheme } from "./data/themeStore";
 import "./styles/variables.scss";
 import "./styles/base.scss";
 
+initTheme();
 setupDesktopBehaviors();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

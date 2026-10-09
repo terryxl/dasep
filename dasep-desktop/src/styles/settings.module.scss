@@ -30,8 +30,8 @@
     justify-content: center;
     font-weight: 800;
     font-size: 15px;
-    color: #fff;
-    box-shadow: 0 6px 16px rgba(109, 123, 255, 0.4);
+    color: var(--on-accent);
+    box-shadow: 0 6px 16px var(--brand-40);
     flex-shrink: 0;
   }
 
@@ -61,7 +61,7 @@
   }
 
   .back-btn:hover {
-    color: #fff;
+    color: var(--text-strong);
     border-color: var(--brand);
   }
 
@@ -86,16 +86,16 @@
   }
   .chip-ok .dot {
     background: var(--green);
-    box-shadow: 0 0 8px rgba(52, 211, 153, 0.6);
+    box-shadow: 0 0 8px var(--green-glow);
   }
   .chip-loading .dot {
     background: var(--amber);
-    box-shadow: 0 0 8px rgba(251, 191, 36, 0.6);
+    box-shadow: 0 0 8px var(--amber-glow);
     animation: pulse 1s ease infinite;
   }
   .chip-error .dot {
     background: var(--red);
-    box-shadow: 0 0 8px rgba(248, 113, 113, 0.6);
+    box-shadow: 0 0 8px var(--red-glow);
   }
 
   // ── 状态横幅 ──
@@ -156,13 +156,13 @@
   }
   .default-model.pending {
     border-color: var(--brand);
-    box-shadow: 0 0 0 1px rgba(109, 123, 255, 0.35);
+    box-shadow: 0 0 0 1px var(--brand-35);
   }
   .provider {
     font-size: 11px;
     font-weight: 600;
     color: var(--violet);
-    background: rgba(167, 139, 250, 0.12);
+    background: var(--violet-soft);
     border-radius: 6px;
     padding: 2px 8px;
   }
@@ -186,7 +186,7 @@
     padding: 0 16px;
     border-radius: 8px;
     background: var(--brand-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-size: 12.5px;
     font-weight: 600;
     transition: filter 0.15s;
@@ -291,7 +291,7 @@
   }
   .model-chip:hover {
     color: var(--text);
-    border-color: #39425c;
+    border-color: var(--line-hi);
   }
   .model-chip.current {
     border-color: var(--green);
@@ -319,7 +319,7 @@
     color: var(--green);
   }
   .tag-chosen {
-    background: rgba(109, 123, 255, 0.15);
+    background: var(--brand-15);
     color: var(--brand);
   }
 

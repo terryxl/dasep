@@ -1,37 +1,51 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import Segmented from "../../components/setting/Segmented";
-import CreateProjectDialog from "../../components/chat/CreateProjectDialog";
+import WorkspaceFlow from "../../components/chat/WorkspaceFlow";
 import { useWorkspace } from "../../hooks/useWorkspace";
+import { useTheme } from "../../hooks/useTheme";
+import type { ThemeChoice } from "../../data/themeStore";
 import { ICONS } from "../../components/icons";
 import styles from "../../styles/model-settings.module.scss";
+
+/** 外观分段：界面文案 → 主题取值。 */
+const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
+  { label: "深色", value: "dark" },
+  { label: "浅色", value: "light" },
+  { label: "跟随系统", value: "system" },
+];
 
 /**
  * 设置 · 通用
  * 参考 design/settings.html「通用」区块：显示 + 工作空间（默认数据域已去掉）。
- * 默认工作空间未设置时按钮显示「设置工作空间」；点击弹出与聊天窗口一致的「创建项目」弹窗。
+ * 默认工作空间复用聊天窗的整套 WorkspaceFlow（历史列表 / 创建项目 / 目录浏览器，
+ * 同一份 useWorkspace 单例）；按钮只做锚点 + 浮层开关。
+ * 默认工作空间的持久化走 DSH settings（dasep-models.defaultWorkspace），见
+ * src/data/workspaceStore.ts —— 与聊天窗创建/登记的工作空间同一份 DSH 存储。
  */
 export default function GeneralSettings() {
-  const [theme, setTheme] = useState("深色");
-  const {
-    current,
-    currentPath,
-    createOpen,
-    createName,
-    createPath,
-    setCreateName,
-    openCreate,
-    closeCreate,
-    submitCreate,
-    busy,
-    error,
-    pickFolder,
-  } = useWorkspace();
+  const { choice, set: setTheme } = useTheme();
+  const { current, currentPath } = useWorkspace();
+  const [wsOpen, setWsOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
 
   const workspaceLabel =
     current?.name ??
     (currentPath ? (currentPath.split(/[\\/]/).filter(Boolean).pop() ?? currentPath) : null) ??
     "设置工作空间";
+
+  // 浮层开着时 Esc 只收浮层、不透传到底层设置弹窗（捕获阶段截断）。
+  useEffect(() => {
+    if (!wsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setWsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [wsOpen]);
 
   return (
     <>
@@ -46,7 +60,14 @@ export default function GeneralSettings() {
               <div className={styles.ds}>跟随系统时自动切换深浅色</div>
             </div>
             <div className={styles.val}>
-              <Segmented options={["深色", "浅色", "跟随系统"]} value={theme} onChange={setTheme} />
+              <Segmented
+                options={THEME_OPTIONS.map((o) => o.label)}
+                value={THEME_OPTIONS.find((o) => o.value === choice)?.label ?? "深色"}
+                onChange={(label) => {
+                  const opt = THEME_OPTIONS.find((o) => o.label === label);
+                  if (opt) setTheme(opt.value);
+                }}
+              />
             </div>
           </div>
         </section>
@@ -60,10 +81,11 @@ export default function GeneralSettings() {
             </div>
             <div className={styles.val}>
               <button
+                ref={btnRef}
                 type="button"
                 className={current ? styles.wsBtn : `${styles.wsBtn} ${styles.wsEmpty}`}
-                onClick={openCreate}
-                title="点击创建 / 切换默认工作空间"
+                onClick={() => setWsOpen((v) => !v)}
+                title={`点击选择 / 创建默认工作空间 · 当前：${current?.name ?? workspaceLabel}`}
               >
                 <span>{workspaceLabel}</span>
                 {ICONS["down"]}
@@ -73,18 +95,8 @@ export default function GeneralSettings() {
         </section>
       </div>
 
-      {createOpen && (
-        <CreateProjectDialog
-          name={createName}
-          path={createPath}
-          busy={busy}
-          error={error}
-          onName={setCreateName}
-          onPickFolder={() => void pickFolder("create")}
-          onSubmit={() => void submitCreate()}
-          onClose={closeCreate}
-        />
-      )}
+      {/* 浮层 + 创建项目 + 目录浏览器 + 选择器蒙层：与聊天窗共用同一套（高于设置蒙层 900 浮起） */}
+      <WorkspaceFlow anchor={btnRef.current} open={wsOpen} onOpenChange={setWsOpen} zIndex={950} />
     </>
   );
 }

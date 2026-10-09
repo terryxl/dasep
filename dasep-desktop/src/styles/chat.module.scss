@@ -37,12 +37,12 @@
   width: 100%;
   overflow-y: auto;
   padding: 14px 0 8px;
-  // 窄滚动条：仅滚动时出现（data-sb 由 useAutoScrollbar 写入），颜色比底色 #1a1a1a 浅
+  // 窄滚动条：仅滚动时出现（data-sb 由 useAutoScrollbar 写入），颜色比底色 var(--work-bg) 浅
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
 }
 .history[data-sb="on"] {
-  scrollbar-color: #2e2e2e transparent;
+  scrollbar-color: var(--surface-line) transparent;
 }
 .history::-webkit-scrollbar {
   width: 6px;
@@ -51,7 +51,7 @@
   background: transparent;
 }
 .history::-webkit-scrollbar-thumb {
-  background: #2e2e2e;
+  background: var(--surface-line);
   border-radius: 3px;
   opacity: 0;
   transition: opacity 0.2s ease;
@@ -70,7 +70,7 @@
   height: 34px;
   border-radius: 50%;
   background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--white-14);
   backdrop-filter: blur(8px);
   color: var(--text-2);
   display: flex;
@@ -81,8 +81,8 @@
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .downBtn:hover {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.24);
+  background: var(--white-06);
+  border-color: var(--white-24);
   color: var(--text);
 }
 .downBtn :global(.caret) {
@@ -156,7 +156,7 @@
   justify-content: center;
   font-size: 11.5px;
   font-weight: 600;
-  color: #0b0d11;
+  color: var(--on-brand);
   background: var(--brand-grad);
   flex-shrink: 0;
 }
@@ -226,11 +226,11 @@
 }
 .act:hover {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--white-07);
 }
 .act.on {
   color: var(--brand);
-  background: rgba(109, 123, 255, 0.16);
+  background: var(--brand-16);
 }
 .act svg {
   width: 15px;

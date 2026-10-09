@@ -148,3 +148,76 @@ export interface SkillEntry {
 export interface SkillListValue {
   readonly skills: readonly SkillEntry[]
 }
+
+/**
+ * settings/describe 里的一个命名空间视图（镜像 vendor `SettingsNamespaceView`）。
+ *
+ * 命名空间 = profile patch 里的一个**插件条目 id**，其表单元数据来自该插件导出的
+ * schemastery `Config`（只保留标了 `.volatile()` 的字段）。DASEP 用到两个：
+ * - `llm-pi-ai`    —— LLM 的真源（`providers.<route>`，DSH 原生，聊天窗模型选择器同源）
+ * - `dasep-models` —— Embedding / Rerank（dasep 自建，见 dasep-desktop/host/dasep-models.ts）
+ */
+export interface SettingsNamespaceView {
+  /** 命名空间（= 插件条目 id）。 */
+  readonly ns: string
+  /** 该条目的配置是否由插件自动生成（与手工表单互斥）。 */
+  readonly autoGenerate: boolean
+  /** 表单 schema（schemastery 的 toJSON 投影，已按 volatile 过滤）。 */
+  readonly schema: unknown
+  /** 当前生效值（已 redactSecrets）。 */
+  readonly value: Record<string, unknown>
+  /** 基座层默认值。 */
+  readonly base?: Record<string, unknown>
+  /** 用户层（settings.yaml 里实际写下的那一层）。 */
+  readonly user?: Record<string, unknown>
+  /** 生效时机；目前恒为 `live`（改配置不需要重启）。 */
+  readonly applies: string
+  /** 被遮罩的密钥字段路径与是否已设置（明文永不出后端）。 */
+  readonly secrets: readonly { readonly path: readonly string[]; readonly set: boolean }[]
+  /** 修订号；写入时回传做乐观锁（不一致报 `settings/conflict`）。 */
+  readonly revision: number
+}
+
+/** settings/describe 返回值（镜像 vendor `SettingsDescribeValue`）。 */
+export interface SettingsDescribeValue {
+  /** 当前 profile 是否接受表单写入。 */
+  readonly writable: boolean
+  /** 是否已存在 settings 文档。 */
+  readonly hasDocument: boolean
+  readonly namespaces: readonly SettingsNamespaceView[]
+}
+
+/** 可写入 settings 的 JSON 值。 */
+export type SettingsJsonValue =
+  | null
+  | string
+  | number
+  | boolean
+  | readonly SettingsJsonValue[]
+  | { readonly [key: string]: SettingsJsonValue }
+
+/** settings 命名空间名（DASEP 用到的两个，集中在此避免拼错）。 */
+export const SETTINGS_NS = {
+  /** LLM：DSH 原生的 pi-ai provider 档案。 */
+  llm: 'llm-pi-ai',
+  /** Embedding / Rerank：dasep 自建命名空间。 */
+  dasepModels: 'dasep-models',
+} as const
+
+/** `dasep-models` 命名空间里的一条登记记录（与 host/dasep-models.ts 的 Config 对齐）。 */
+export interface DasepModelEntry {
+  /** 能力类型。 */
+  readonly kind: 'embedding' | 'rerank'
+  /** 展示名。 */
+  readonly name: string
+  /** 供应商标识。 */
+  readonly provider?: string
+  /** 模型 id。 */
+  readonly model?: string
+  /** 服务地址。 */
+  readonly baseURL?: string
+  /** 凭证引用名（对应 DSH 凭证库的键）。 */
+  readonly apiKeyEnv?: string
+  /** 向量维度（仅 embedding）。 */
+  readonly dimensions?: number
+}

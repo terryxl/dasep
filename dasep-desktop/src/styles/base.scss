@@ -39,7 +39,7 @@ textarea {
 [data-selectable] ::selection,
 input::selection,
 textarea::selection {
-  background: rgba(109, 123, 255, 0.35);
+  background: var(--brand-35);
 }
 
 body::before {
@@ -47,8 +47,8 @@ body::before {
   position: fixed;
   inset: 0;
   background:
-    radial-gradient(1200px 600px at 70% -10%, rgba(109, 123, 255, 0.06), transparent 60%),
-    radial-gradient(700px 400px at 100% 100%, rgba(139, 92, 246, 0.06), transparent 60%);
+    radial-gradient(1200px 600px at 70% -10%, var(--brand-06), transparent 60%),
+    radial-gradient(700px 400px at 100% 100%, var(--violet-06), transparent 60%);
   pointer-events: none;
 }
 
@@ -58,7 +58,7 @@ body::before {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2a3344;
+  background: var(--sb-thumb);
   border-radius: 8px;
 }
 

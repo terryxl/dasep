@@ -1,20 +1,87 @@
-// ============ 设计令牌（CSS 变量）============
+// ============ 设计令牌（CSS 变量）· 灰色色系（当前主题）============
+// 所有皮肤颜色集中在此文件；模块样式里一律用 var(--xxx)，禁止写死颜色值。
+// 为「外观切换」预留：切换时只改这里的数值——
+//   灰阶底（--bg/--card/--surface/--text 等）整套替换；
+//   深色系的白透明叠加层（--white-*）在浅色系里换成黑透明叠加层，反之亦然；
+//   品牌/状态色阶（--brand-*/--green-* 等）各主题单独配。
+// 数值 = 语义，命名 = 用途，改主题不看业务代码。
+
 :root {
-  --bg: #141414;
-  // 灰色色系：右侧工作区（首页/聊天等子页面）统一底色，RGB(26,26,26)；浅色色系后续在此切换
-  --work-bg: #1a1a1a;
-  --card: #141922;
-  --card-2: #0f1319;
+  color-scheme: dark;
+  // ── 基色 ──
+  --bg: #141414;               // 全 app 最底层底色 RGB(20,20,20)
+  --work-bg: #1a1a1a;          // 右侧工作区（首页/聊天等子页面）统一底色
+  --card: #141922;             // 侧栏背景 / 卡片 / 弹窗
+  --card-2: #0f1319;           // 更深的输入井 / 嵌套控件 / 选中项
+  --surface: #1e1e1e;          // 容器内控件底色（chips / kbd / 工具按钮 / 浮层）
+  --surface-line: #2e2e2e;     // 容器控件描边（chips / kbd / 输入井）/ 聊天区滚动条
+  --surface-hover: #272d3b;    // 列表项 / 菜单项 / 弹层行 hover 底
+  --surface-hover-2: #2f3646;  // 在 --surface-hover 底座 hover 之后再 hover（ghost 按钮）
+  --nav-active-hover: #1a2130; // 侧栏激活项再 hover
+  --field: #161b25;            // 表单输入井（目录浏览器输入框）
+
+  // ── 设置弹窗：顶栏 vs 内容区（浅色系里对调）──
+  --win-bg: var(--card);       // 弹窗整体底（含顶栏）：深色=card
+  --win-body-bg: var(--bg);    // 弹窗内容区底（左菜单 + 右页面）：深色=bg
+  --win-item-bg: var(--card);  // 左菜单激活项底：深色=card（内容区 bg 之上的高亮）
+
+  // ── 描边 / 分隔 ──
+  --line: #232a38;
+  --line-soft: var(--white-07); // 大部分分隔线 / 卡片内部细线
+  --line-hi: #39425c;          // 控件 hover 描边
+  --line-div: #2c3342;         // 弹层顶/底分隔线（面包屑 / footer）
+  --line-field: #333a4a;       // 弹层内输入框描边
+
+  // ── 文字 ──
   --text: #e8ecf4;
   --text-2: #a9b2c4;
   --text-3: #6b7488;
-  --line: #232a38;
-  // 灰色色系：容器内控件（chips / kbd / 工具按钮 / 弹层）的底色与描边，比 --bg(20,20,20) 浅
-  --surface: #1e1e1e;
-  --surface-line: #2e2e2e;
-  --line-soft: rgba(255, 255, 255, 0.07);
-  // 全局蒙层（Overlay）的遮罩色：深色蒙层，50% 不透明度（压暗底层、聚焦弹窗）
-  --scrim: rgba(0, 0, 0, 0.5);
+  --text-strong: #ffffff;      // 活动/悬停项的高对比文字：深色主题=白，浅色主题=深墨（随主题翻转）
+  --on-accent: #ffffff;        // 品牌/红/渐变实底之上的文字（两个主题都保持白色）
+  --brand-light: #a8b3ff;      // 品牌色的浅亮变体（选中 tab 图标）
+  --nav-text: #c3cbdd;         // 侧栏 / 顶栏 tabs 常规文字
+  --nav-icon: #9aa5bd;         // 顶栏 tab 图标
+  --sep-text: #334155;         // 弱化分隔符文字（快捷键分隔 ·）
+  --on-brand: #0b0d11;         // 品牌渐变上深色文字（聊天头像）
+
+  // ── 弹层（右侧弹出面板）专属文字阶 —— 底色与右侧工作区同色 ──
+  --popup-text: #e6e8ee;
+  --popup-text-2: #9aa4b6;     // 字段标签 / 面包屑
+  --popup-text-3: #8a93a6;     // 说明 / 图标 / 路径
+  --popup-text-4: #7a8499;     // 分组小标题 / 空态 / note
+  --popup-text-5: #6f7789;     // 弱提示 / 占位符
+  --error-text: #f09595;       // 弹层内错误文字（浅红，适配弹层底）
+
+  // ── 白透明阶（深色系的叠加层：悬停高亮 / 分隔 / 浅描边）──
+  // 浅色系切换时这一组翻转为「黑透明阶」。按不透明度递增命名。
+  --white-035: rgba(255, 255, 255, 0.035);
+  --white-04: rgba(255, 255, 255, 0.04);
+  --white-045: rgba(255, 255, 255, 0.045);
+  --white-05: rgba(255, 255, 255, 0.05);
+  --white-06: rgba(255, 255, 255, 0.06);
+  --white-07: rgba(255, 255, 255, 0.07);
+  --white-08: rgba(255, 255, 255, 0.08);
+  --white-10: rgba(255, 255, 255, 0.1);
+  --white-12: rgba(255, 255, 255, 0.12);
+  --white-14: rgba(255, 255, 255, 0.14);
+  --white-18: rgba(255, 255, 255, 0.18);
+  --white-24: rgba(255, 255, 255, 0.24);
+  --white-55: rgba(255, 255, 255, 0.55);
+
+  // ── 黑透明阶（阴影 / 蒙层）──
+  --black-25: rgba(0, 0, 0, 0.25);
+  --black-35: rgba(0, 0, 0, 0.35);
+  --black-40: rgba(0, 0, 0, 0.4);
+  --black-50: rgba(0, 0, 0, 0.5);
+  --black-55: rgba(0, 0, 0, 0.55);
+  --scrim: var(--black-50);    // 全局蒙层（Overlay）遮罩色
+
+  // 半透明底色条（顶栏 / 底栏 = --bg 的不透明度；侧栏组条）
+  --bar-80: rgba(20, 20, 20, 0.8);
+  --bar-92: rgba(20, 20, 20, 0.92);
+  --strip-bg: rgba(13, 16, 21, 0.5);
+
+  // ── 品牌 / 状态主色 ──
   --brand: #6d7bff;
   --violet: #a78bfa;
   --cyan: #22d3ee;
@@ -22,14 +89,198 @@
   --amber: #fbbf24;
   --red: #f87171;
   --brand-grad: linear-gradient(135deg, #6d7bff, #8b5cf6);
+  --brand-hover: #5b69f0;         // var(--brand) 实底按钮 hover
+  --btn-primary: #3f6ad5;         // 弹层主按钮蓝（创建项目 / 目录浏览器）
+  --btn-primary-hover: #3157b8;
+
+  // 品牌透明阶（选中 / 高亮 / 描边 / 光圈，按不透明度递增）
+  --brand-06: rgba(109, 123, 255, 0.06);
+  --brand-10: rgba(109, 123, 255, 0.1);
+  --brand-14: rgba(109, 123, 255, 0.14);
+  --brand-15: rgba(109, 123, 255, 0.15);
+  --brand-16: rgba(109, 123, 255, 0.16);
+  --brand-18: rgba(109, 123, 255, 0.18);
+  --brand-24: rgba(109, 123, 255, 0.24);
+  --brand-35: rgba(109, 123, 255, 0.35);
+  --brand-40: rgba(109, 123, 255, 0.4);
+  --brand-45: rgba(109, 123, 255, 0.45);
+  --brand-60: rgba(109, 123, 255, 0.6);
+
+  // 状态色透明阶（绿 = 通过/可用，红 = 失败，琥珀 = 警告，青 = 连接，紫 = 技能）
   --green-soft: rgba(52, 211, 153, 0.14);
+  --green-hover: rgba(52, 211, 153, 0.28);
+  --green-border: rgba(52, 211, 153, 0.3);
+  --green-border-soft: rgba(52, 211, 153, 0.25);
+  --green-glow: rgba(52, 211, 153, 0.6);
   --red-soft: rgba(248, 113, 113, 0.14);
+  --red-bg: rgba(248, 113, 113, 0.12);
+  --red-hover: rgba(248, 113, 113, 0.24);
+  --red-border: rgba(248, 113, 113, 0.3);
+  --red-glow: rgba(248, 113, 113, 0.6);
   --amber-soft: rgba(251, 191, 36, 0.14);
+  --amber-glow: rgba(251, 191, 36, 0.6);
   --cyan-soft: rgba(34, 211, 238, 0.14);
+  --violet-soft: rgba(167, 139, 250, 0.12);
+  --violet-soft-2: rgba(167, 139, 250, 0.16);
+  --violet-06: rgba(139, 92, 246, 0.06);
+
+  // ── 滚动条 ──
+  --sb-thumb: #2a3344;          // 全局细滚动条
+  --sb-thumb-blue: #2b3350;     // 待办 / 模型列表里的蓝色滚动条
+  --sb-thumb-side: #1f212a;     // 侧栏极细滚动条
+
+  // ── 阴影 / 光晕 ──
+  --shadow: 0 12px 30px var(--black-35);
+  --shadow-hi: 0 12px 30px var(--black-50);
+  --shadow-xs: 0 1px 4px var(--black-25);
+  --glow-brand: 0 0 8px var(--brand-60);
+  --glow-green: 0 0 8px var(--green-glow);
+  --glow-red: 0 0 8px var(--red-glow);
+  --glow-amber: 0 0 8px var(--amber-glow);
+  --brand-glow: 0 6px 16px var(--brand-35);
+  --brand-glow-2: 0 6px 16px var(--brand-40);
+  // 弹层统一凸起层次：内侧上高光 / 下暗边 + 两级外投影
+  --popup-shadow:
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 8px var(--black-35),
+    0 18px 44px var(--black-55);
+  --popup-shadow-sm:
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 6px var(--black-35),
+    0 14px 34px var(--black-55);
+
+  // ── 圆角 / 字体 / 安全区 ──
   --radius: 16px;
   --radius-sm: 9px;
-  --shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
   --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
   --safe-top: 0px;
   --safe-bot: 0px;
+}
+
+// ============ 浅色色系（外观切换 = 改 <html data-theme="light">）============
+// 与深色共用同一套语义令牌；这里只翻数值：
+//   灰阶底换成亮底，白透明阶换成深墨透明阶（悬停/描边），阴影减淡，「强文字」变深墨；
+//   品牌/状态主色加深一号保证白底可读。切换机制见 src/data/themeStore.ts。
+html[data-theme="light"] {
+  color-scheme: light;
+
+  // ── 基色 ──
+  --bg: #f2f3f6;
+  --work-bg: #ffffff;
+  --card: #ffffff;
+  --card-2: #eef0f4;
+  --surface: #f0f2f6;
+  --surface-line: #e1e4eb;
+  --surface-hover: #e6e9f0;
+  --surface-hover-2: #dde1ea;
+  --nav-active-hover: #e2e6ef;
+  --field: #eaecf2;
+
+  // ── 设置弹窗：浅色系顶栏与内容区对调（顶栏灰、内容白）──
+  --win-bg: var(--bg);
+  --win-body-bg: var(--card);
+  --win-item-bg: var(--bg);
+
+  // ── 描边 / 分隔 ──
+  --line: #d9dde6;
+  --line-soft: var(--white-07);
+  --line-hi: #bcc4d3;
+  --line-div: #d5d9e3;
+  --line-field: #c7cdda;
+
+  // ── 文字 ──
+  --text: #202838;
+  --text-2: #52607a;
+  --text-3: #8a93a6;
+  --text-strong: #202a3c;      // 活动/悬停项高对比文字 → 浅色主题用深墨
+  --on-accent: #ffffff;        // 品牌实底之上仍保持白
+  --brand-light: #5b6cff;
+  --nav-text: #3a4762;
+  --nav-icon: #7c88a1;
+  --sep-text: #c9cfda;
+  --on-brand: #ffffff;         // 品牌渐变上的文字（浅色主题白字更清晰）
+  --error-text: #d05550;
+
+  // ── 弹层文字 ──
+  --popup-text: #242c3d;
+  --popup-text-2: #4b5770;
+  --popup-text-3: #66718a;
+  --popup-text-4: #7d879b;
+  --popup-text-5: #96a0b2;
+
+  // ── 白透明阶 → 翻转成「深墨透明阶」（悬停高亮 / 分隔 / 浅描边）──
+  --white-035: rgba(28, 36, 54, 0.035);
+  --white-04: rgba(28, 36, 54, 0.04);
+  --white-045: rgba(28, 36, 54, 0.045);
+  --white-05: rgba(28, 36, 54, 0.05);
+  --white-06: rgba(28, 36, 54, 0.06);
+  --white-07: rgba(28, 36, 54, 0.07);
+  --white-08: rgba(28, 36, 54, 0.08);
+  --white-10: rgba(28, 36, 54, 0.1);
+  --white-12: rgba(28, 36, 54, 0.12);
+  --white-14: rgba(28, 36, 54, 0.14);
+  --white-18: rgba(28, 36, 54, 0.18);
+  --white-24: rgba(28, 36, 54, 0.24);
+  --white-55: rgba(28, 36, 54, 0.55);
+
+  // ── 黑透明阶（阴影在浅色主题里减淡）/ 蒙层 / 半透明条 ──
+  --black-25: rgba(15, 23, 42, 0.07);
+  --black-35: rgba(15, 23, 42, 0.1);
+  --black-40: rgba(15, 23, 42, 0.12);
+  --black-50: rgba(15, 23, 42, 0.16);
+  --black-55: rgba(15, 23, 42, 0.2);
+  --scrim: rgba(18, 26, 44, 0.45);
+  --bar-80: rgba(255, 255, 255, 0.82);
+  --bar-92: rgba(252, 253, 255, 0.94);
+  --strip-bg: rgba(255, 255, 255, 0.68);
+
+  // ── 品牌 / 状态主色（加深一号，保证白底可读）──
+  --brand: #5b6cff;
+  --violet: #7c3aed;
+  --cyan: #0aa2c0;
+  --green: #0fa968;
+  --amber: #d97706;
+  --red: #e04646;
+  --brand-grad: linear-gradient(135deg, #5b6cff, #8b5cf6);
+  --brand-hover: #4a5bee;
+  --btn-primary: #3f6ad5;
+  --btn-primary-hover: #3157b8;
+
+  // 品牌透明阶（浅色主题下透明度略收，避免叠加过重）
+  --brand-06: rgba(91, 108, 255, 0.07);
+  --brand-10: rgba(91, 108, 255, 0.1);
+  --brand-14: rgba(91, 108, 255, 0.1);
+  --brand-15: rgba(91, 108, 255, 0.11);
+  --brand-16: rgba(91, 108, 255, 0.12);
+  --brand-18: rgba(91, 108, 255, 0.14);
+  --brand-24: rgba(91, 108, 255, 0.18);
+  --brand-35: rgba(91, 108, 255, 0.22);
+  --brand-40: rgba(91, 108, 255, 0.3);
+  --brand-45: rgba(91, 108, 255, 0.32);
+  --brand-60: rgba(91, 108, 255, 0.45);
+
+  // 状态透明阶（随主色同步调深）
+  --green-soft: rgba(15, 169, 104, 0.1);
+  --green-hover: rgba(15, 169, 104, 0.16);
+  --green-border: rgba(15, 169, 104, 0.3);
+  --green-border-soft: rgba(15, 169, 104, 0.22);
+  --green-glow: rgba(15, 169, 104, 0.4);
+  --red-soft: rgba(224, 70, 70, 0.1);
+  --red-bg: rgba(224, 70, 70, 0.09);
+  --red-hover: rgba(224, 70, 70, 0.16);
+  --red-border: rgba(224, 70, 70, 0.3);
+  --red-glow: rgba(224, 70, 70, 0.4);
+  --amber-soft: rgba(217, 119, 6, 0.11);
+  --amber-glow: rgba(217, 119, 6, 0.4);
+  --cyan-soft: rgba(10, 162, 192, 0.1);
+  --violet-soft: rgba(124, 58, 237, 0.1);
+  --violet-soft-2: rgba(124, 58, 237, 0.13);
+  --violet-06: rgba(124, 58, 237, 0.05);
+
+  // ── 滚动条 ──
+  --sb-thumb: #c3c9d6;
+  --sb-thumb-blue: #c4cbe2;
+  --sb-thumb-side: #d6dae4;
 }
