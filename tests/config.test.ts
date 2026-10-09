@@ -594,6 +594,35 @@ describe('7c. ensureConfigFiles 落盘 app.json', () => {
         assert.equal(g.logging.level, 'debug', 'seed 覆盖了用户手改的值')
     })
 
+    it('升级：新增默认键补入既有 app.json，用户值优先（合并覆盖）', async () => {
+        const root = mkRoot()
+        const { service: svc } = service(root)
+        mkdirSync(root, { recursive: true })
+        // 用户只写过部分键，且改过 retentionDays
+        writeFileSync(
+            join(root, 'app.json'),
+            JSON.stringify({ logging: { level: 'debug', retentionDays: 90 } }) + '\n',
+        )
+        await svc.ensureConfigFiles()
+        const raw = JSON.parse(readFileSync(join(root, 'app.json'), 'utf8'))
+        // 用户已有值优先
+        assert.equal(raw.logging.level, 'debug')
+        assert.equal(raw.logging.retentionDays, 90)
+        // 模板里的缺失默认键被补入（否则升级新增字段用户永远看不到）
+        assert.equal(raw.logging.enabled, true, 'logging.enabled 未补入')
+        assert.equal(raw.logging.maxFileSizeMb, 32, 'logging.maxFileSizeMb 未补入')
+        assert.ok(raw.preference, '模板里的其它节也应补入')
+    })
+
+    it('损坏的 app.json 不被 ensureConfigFiles 覆盖（交给读取侧降级）', async () => {
+        const root = mkRoot()
+        const { service: svc } = service(root)
+        mkdirSync(root, { recursive: true })
+        writeFileSync(join(root, 'app.json'), '{{{ broken')
+        await svc.ensureConfigFiles()
+        assert.equal(readFileSync(join(root, 'app.json'), 'utf8'), '{{{ broken')
+    })
+
     it('configDir 不存在时自动创建', async () => {
         const root = join(mkRoot(), 'nested', 'deeper')
         const store = new JsonConfigStore(root)
@@ -733,10 +762,23 @@ describe('9. dev 用仓库 config/，prod 用 ~/.dasep/config', () => {
         assert.ok(dir.startsWith(home), `配置目录必须在用户家目录下: ${dir}`)
     })
 
-    it('dev 指向仓库 config/', () => {
+    it('dev 未播种运行时目录时回落仓库 config/', () => {
         const { resolveConfigDir, getRepoConfigDir } = dasepStorage
+        const root = mkRoot() // 全新临时 dataRoot，其下尚无 config/app.json
+        configureRoots({ dataRoot: root })
         assert.equal(resolveConfigDir({ env: 'dev' }), getRepoConfigDir())
         assert.equal(getRepoConfigDir(), join(repo, 'config'))
+        configureRoots()
+    })
+
+    it('dev 已播种 ~/.dasep/config 时优先运行时目录（运行时写入不污染仓库 git 树）', () => {
+        const { resolveConfigDir } = dasepStorage
+        const root = mkRoot()
+        mkdirSync(join(root, 'config'), { recursive: true })
+        writeFileSync(join(root, 'config', 'app.json'), '{}\n')
+        configureRoots({ dataRoot: root })
+        assert.equal(resolveConfigDir({ env: 'dev' }), join(root, 'config'))
+        configureRoots()
     })
 
     it('显式 configDir 优先级最高，dev/prop 都不改它', () => {

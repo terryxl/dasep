@@ -26,7 +26,7 @@ import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createLogger, getLogRoot, initDefaultLogger } from 'dasep-common'
-import { createFileLogStore } from 'dasep-storage'
+import { createFileLogStore, mergeConfigDefaults } from 'dasep-storage'
 import { ProcessGuard } from '../dasep-core/dist/process/index.js'
 import { load, dump } from 'js-yaml'
 
@@ -83,10 +83,14 @@ function collectOfficialInsertIds() {
 
 /**
  * 生成 profile "dasep" 的 cordis.patch.yml（每次装配按 config/dsh-web-pkgs.json 的
- * active-packages 重写，.dasep 不需要手改）：
+ * active-packages 重写 dev-all 自己管理的两块；其余顶层行原样保留，见 {@link readUnmanagedRows}）：
  *  - agent-default-model：首页「设置模型」的默认模型（provider/model/reasoningEffort）；
  *  - insert 块：active-packages 对应的 include 行（实例化控制器、挂端点），id 来自官方映射。
  *    必须用 insert 块（顶层条目是 id-targeted 覆盖，新增会 "entry not found" 警告）。
+ *
+ * ⚠️ 这里是 settings（原生「设置 → 模型」页）的落盘文件：用户增删的模型档案会被 settings 写成
+ * 额外的顶层行（`- id: llm-pi-ai` / `- id: dasep-models` 带 config）。整文件重写会删掉它们 ——
+ * 故必须经 {@link readUnmanagedRows} 读回并保留，否则「模型加完、重启就没了」。
  *
  * 除 active-packages 外，insert 块末尾固定追加 DASEP_HOST_PLUGINS（dasep 自有 host 插件，
  * 以 file:// 直接加载 .ts 源码）。**不要**把它们搬进 dasep-frontend.patch.yml：那个 overlay
@@ -98,7 +102,69 @@ const DASEP_HOST_PLUGINS = [
   { id: 'dasep-models', file: 'dasep-models.ts' },
 ]
 
-function buildCordisPatch(activePkgs, idMap) {
+/** 默认「首页设置模型」行 —— 仅当既有 profile 尚无该行时使用；已有则原样保留用户选择。 */
+const DEFAULT_AGENT_MODEL_ROW = `- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: deepseek-official
+    model: deepseek-v4-pro
+    reasoningEffort: high`
+
+/**
+ * 按顶层序列项（列 0 的 `- `）把 profile patch 文本切成块：缩进的续行归入当前块，首个 `- `
+ * 之前的注释/空行（dev-all 自己的文件头）丢弃。
+ *
+ * **刻意不做 YAML 解析** —— settings 写出的行可能带 `!<tag:yaml.org,2002:js>` 这类自定义 tag，
+ * js-yaml 会直接抛错；而这里只需原样搬运文本，无需理解其语义。
+ */
+function splitProfileRows(text) {
+  const blocks = []
+  let current = null
+  for (const line of text.split(/\r?\n/)) {
+    if (/^-\s|^-$/.test(line)) {
+      if (current !== null) blocks.push(current)
+      current = [line]
+    } else if (current !== null) {
+      current.push(line)
+    }
+  }
+  if (current !== null) blocks.push(current)
+  return blocks.map((lines) => lines.join('\n').replace(/\s+$/, ''))
+}
+
+/** 去掉块尾的纯注释/空行（如 dev-all 自己的「激活组件」分隔注释），避免保留块重复携带它。 */
+function stripTrailingComments(block) {
+  const lines = block.split('\n')
+  while (lines.length > 0 && /^\s*(?:#.*)?$/.test(lines[lines.length - 1])) lines.pop()
+  return lines.join('\n')
+}
+
+/**
+ * 从既有 profile patch 摘出 dev-all **不管理**的顶层行，重启时原样写回。
+ *
+ * 为什么必须保留：原生「设置 → 模型」页（settings 服务）把用户增删的模型档案写成额外顶层行
+ * （如 `- id: llm-pi-ai` / `- id: dasep-models`，各带 `config:`）。dev-all 若整文件重写，这些行
+ * 会被删掉 —— 表现就是「模型加完、重启就没了」。settings 落盘位置即本文件：
+ * `configEditor.documentPath` = `profileContext.patchPath` = `<profile>/cordis.patch.yml`。
+ *
+ * dev-all 只管理两块：`- insert:` 行（按 active-packages 重生成）与 `agent-default-model` 行
+ * （默认模型；已有则保留用户选择，缺失才用 {@link DEFAULT_AGENT_MODEL_ROW}）。
+ * @param text - 既有 cordis.patch.yml 全文（不存在时传空串）。
+ * @returns `{ agentRow, preserved }`：保留默认模型行原文 + 其余非托管顶层行原文。
+ */
+function readUnmanagedRows(text) {
+  let agentRow = null
+  const preserved = []
+  for (const block of splitProfileRows(text)) {
+    const head = block.split('\n', 1)[0]
+    if (/^-\s*insert:/.test(head)) continue
+    if (/^-\s*id:\s*agent-default-model\b/.test(head)) { agentRow = block; continue }
+    preserved.push(block)
+  }
+  return { agentRow, preserved }
+}
+
+function buildCordisPatch(activePkgs, idMap, managed = { agentRow: null, preserved: [] }) {
   const rows = activePkgs
     .map((name) => {
       const id = idMap.get(name) ?? name.slice('@deepseek-ai/dsh-'.length)
@@ -109,19 +175,19 @@ function buildCordisPatch(activePkgs, idMap) {
   const hostRows = DASEP_HOST_PLUGINS
     .map(({ id, file }) => `    - id: ${id}\n      name: "${pathToFileURL(join(DESKTOP_DIR, 'host', file)).href}"`)
     .join('\n')
-  return `# dsh profile "dasep" —— DASEP 项目标准 profile（dev-all 自动生成，勿手改）
-# 改 config/dsh-web-pkgs.json 的 active-packages 后重跑：node scripts/dev-all.js --ensure-dsh-env（或 pnpm dev:all）
-- id: agent-default-model
-  name: "@deepseek-ai/dsh-agent-default-model"
-  config:
-    provider: deepseek-official
-    model: deepseek-v4-pro
-    reasoningEffort: high
+  const agentRow = managed.agentRow !== null ? stripTrailingComments(managed.agentRow) : DEFAULT_AGENT_MODEL_ROW
+  const preserved = managed.preserved.length > 0 ? `${managed.preserved.join('\n')}\n` : ''
+  return `# dsh profile "dasep" —— DASEP 项目标准 profile（dev-all 自动生成）
+# dev-all 只重写「agent-default-model」与「insert」两块；其余顶层行（settings 写入的模型档案等）
+# 一律原样保留 —— 手改这些保留行是安全的。改 config/dsh-web-pkgs.json 的 active-packages 后重跑
+# \`node scripts/dev-all.js --ensure-dsh-env\`（或 pnpm dev:all）即生效。
+${agentRow}
 # ── 激活组件（来自 config/dsh-web-pkgs.json → active-packages）──
 - insert:
 ${rows}
 ${hostRows}
-`
+
+${preserved}`
 }
 
 /** DSH web 依赖闭包的「锚」：apps/cli 的 node_modules/@deepseek-ai（loader 的 installAnchor，
@@ -187,7 +253,8 @@ function readDshPkgConfig() {
 /**
  * DSH 环境装配（幂等，可在 DSH 启动前反复执行）：
  *  A. profile "dasep"：package.json / pnpm-workspace.yaml 缺失才创建；
- *     cordis.patch.yml **每次按 active-packages 重写**（.dasep 与仓库配置自动同步，勿手改）；
+ *     cordis.patch.yml 每次按 active-packages 重写**自己管理的两块**（agent-default-model 行 +
+ *     insert 行），其余顶层行（settings 写入的模型档案等）原样保留 —— 见 {@link readUnmanagedRows}；
  *  B. **依赖可解析层**：all-packages 全部 link 到 `apps/cli/node_modules/@deepseek-ai`
  *     （junction/symlink 指向 packages 源码，lib 已编译）。不 link 则对应 include 行 import 失败
  *     → 控制器不激活 → 端点 404（ui-impl §10.7）。
@@ -213,8 +280,10 @@ function ensureDshEnvironment() {
     } else {
       log(`DSH profile "dasep" 已存在：${profileDir}`)
     }
-    writeFileSync(join(profileDir, 'cordis.patch.yml'), buildCordisPatch(active, idMap), 'utf8')
-    log(`profile cordis.patch.yml 已同步 active-packages（${active.length} 个：${active.map((n) => idMap.get(n) ?? n).join(', ')}）`)
+    const patchPath = join(profileDir, 'cordis.patch.yml')
+    const managed = readUnmanagedRows(existsSync(patchPath) ? readFileSync(patchPath, 'utf8') : '')
+    writeFileSync(patchPath, buildCordisPatch(active, idMap, managed), 'utf8')
+    log(`profile cordis.patch.yml 已同步 active-packages（${active.length} 个：${active.map((n) => idMap.get(n) ?? n).join(', ')}），保留 ${managed.preserved.length} 条非托管行`)
   } catch (error) {
     modError(`DSH profile "dasep" 装配失败：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
   }
@@ -256,6 +325,86 @@ function ensureDshEnvironment() {
     }
   }
   log(`DSH web 依赖闭包装配：all-packages 候选 ${wanted.length} 个；已就位 ${skipped}、新链接 ${linked}、索引缺失 ${missing}`)
+}
+
+/**
+ * dev 运行时配置目录：生产也是这个目录（~/.dasep/config）。
+ * dev 通过「仓库 config/ → 此目录」幂等拷贝，让运行时写入（如 plugin override）
+ * 落到用户目录、不污染仓库 git 树。
+ */
+const RUNTIME_CONFIG_DIR = join(homedir(), '.dasep', 'config')
+
+/**
+ * dev 运行时配置拷贝：把仓库 `config/` 的「平台全局配置」幂等拷贝到
+ * {@link RUNTIME_CONFIG_DIR}（生产侧由安装器做同样拷贝，见 CHECKLIST.md §B）。
+ *
+ * 拷贝范围（与 IConfigService 读取范围一致）：
+ *   - `config/app.json` —— 平台全局只读配置（saas.baseUrl 等）
+ *   - `config/plugins/*.json` —— 插件稀疏覆盖（运行时 writePluginOverride 写入此处）
+ *
+ * 排除项：
+ *   - `*.example.json` —— 模板样例，不进入运行时
+ *   - 非 `.json` 文件（README 等）
+ *   - `dsh-web-pkgs.json` —— DSH 内部依赖清单，不属于 IConfigService，不拷
+ *
+ * 合并语义（**合并覆盖**，见 CHECKLIST.md §B）：
+ *   - 目标不存在 → 直接播种；
+ *   - 目标已存在 → 用 `mergeConfigDefaults` **深合并**（用户/运行期已有值优先、新增默认键补入），
+ *     有变化才写回。这样重装 / 升级既能补进新配置项，又不会吃掉已有改动；
+ *   - JSON 解析失败 / 非对象 → 跳过不碰（读取侧本就有降级）。
+ * 注意：prod 侧由安装器做同样拷贝（同一 `mergeConfigDefaults`）；库侧 `ensureConfigFiles()`
+ * 亦采用同一合并语义，两处口径一致。
+ */
+function ensureRuntimeConfig() {
+  try {
+    mkdirSync(RUNTIME_CONFIG_DIR, { recursive: true })
+    mkdirSync(join(RUNTIME_CONFIG_DIR, 'plugins'), { recursive: true })
+  } catch (error) {
+    modError(`创建运行时配置目录失败：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+    return
+  }
+
+  const srcRoot = join(ROOT, 'config')
+  if (!existsSync(srcRoot)) {
+    log(`仓库 config/ 不存在，跳过运行时配置拷贝（${srcRoot}）`)
+    return
+  }
+
+  let seeded = 0
+  let merged = 0
+  let unchanged = 0
+  const seed = (rel) => {
+    const src = join(srcRoot, rel)
+    const dst = join(RUNTIME_CONFIG_DIR, rel)
+    if (!existsSync(src)) return
+    try {
+      const template = readFileSync(src, 'utf8')
+      if (!existsSync(dst)) { writeFileSync(dst, template, 'utf8'); seeded++; return }
+      // 合并覆盖：新增默认键补入，用户/运行期已有值优先；解析不了就跳过（不碰）
+      const before = readFileSync(dst, 'utf8')
+      const mergedText = JSON.stringify(mergeConfigDefaults(JSON.parse(template), JSON.parse(before)), null, 2) + '\n'
+      if (mergedText === before) { unchanged++; return }
+      writeFileSync(dst, mergedText, 'utf8')
+      merged++
+    } catch {
+      unchanged++ // 任一文件非 JSON / 不可读 → 保持原样，交给读取侧降级
+    }
+  }
+
+  // app.json：平台全局只读配置（saas.baseUrl 等）
+  seed('app.json')
+
+  // plugins/*.json：插件稀疏覆盖（运行时 writePluginOverride 写入目标目录）
+  const pluginsSrc = join(srcRoot, 'plugins')
+  if (existsSync(pluginsSrc)) {
+    for (const name of readdirSync(pluginsSrc)) {
+      if (!name.endsWith('.json')) continue
+      if (name.endsWith('.example.json')) continue
+      seed(join('plugins', name))
+    }
+  }
+
+  log(`运行时配置合并：新播种 ${seeded}、合并覆盖 ${merged}、无变化 ${unchanged} → ${RUNTIME_CONFIG_DIR}`)
 }
 
 const guards = []
@@ -343,11 +492,15 @@ async function main() {
   // 独立模式：只装配 DSH 环境（profile 重建 + session 三包链接），不启动任何进程。
   if (process.argv.includes('--ensure-dsh-env')) {
     ensureDshEnvironment()
+    ensureRuntimeConfig()
     log('DSH 环境装配完成（--ensure-dsh-env 独立模式，不启动进程）。')
     return
   }
 
   logger.info(`dev-all 启动，DSH 数据目录=${DSH_HOME}`)
+
+  // 0.5) 运行时配置拷贝（仓库 config/ → ~/.dasep/config，幂等），须在启动宿主/DSH 前完成
+  ensureRuntimeConfig()
 
   // 1) 先出最新前端产物（DSH 托管的是 dist，必须先 build:web）
   log('构建前端产物（build:web）…')
@@ -383,8 +536,9 @@ async function main() {
       command: 'pnpm',
       args: ['dsh', '--profile', 'dasep', '--patch', DSH_PATCH],
       cwd: DSH_ROOT,
-      // DASEP_CONFIG_DIR：DSH 插件（dasep-tools 工具 API）读它定位 config/app.json（saas.baseUrl 等）
-      env: { DSH_HOME, DASEP_CONFIG_DIR: join(ROOT, 'config') },
+      // DASEP_CONFIG_DIR：DSH 插件（dasep-tools 工具 API）读它定位 config/app.json（saas.baseUrl 等）。
+      // 指向运行时拷贝目录 ~/.dasep/config（dev-all 已把仓库 config/ 幂等拷入），不读仓库目录。
+      env: { DSH_HOME, DASEP_CONFIG_DIR: RUNTIME_CONFIG_DIR },
       restart: { maxRestarts: 8, backoffMs: 1000 },
       logger: logger.child('dasep-dsh'),
       // 捕获 DSH 启动打印的 token URL（形如 `dasep-frontend: http://127.0.0.1:19387/?token=...`），

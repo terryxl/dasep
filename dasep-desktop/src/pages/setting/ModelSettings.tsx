@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import DefaultModels from "../../components/setting/DefaultModels";
 import ModelList from "../../components/setting/ModelList";
@@ -7,10 +7,12 @@ import { ICONS } from "../../components/icons";
 import {
   CAPABILITY_META,
   type ModelCapability,
+  type OrgModels,
   type SettingModel,
   type SettingProvider,
 } from "../../components/setting/modelCatalog";
 import { useConfiguredModels } from "../../hooks/useConfiguredModels";
+import { getDefaultModels, setDefaultModels, type ModelPicks } from "../../data/modelPicksStore";
 import styles from "../../styles/model-settings.module.scss";
 
 /**
@@ -21,14 +23,50 @@ import styles from "../../styles/model-settings.module.scss";
  * - 个人自定义模型：为三类能力分别选择模型 + 独立「已配置的模型」卡片（测试 / 编辑 / 删除）。
  *
  * 「个人自定义模型」的数据**全部来自 DSH 真实存储**（见 hooks/useConfiguredModels.ts）：
- * - 下拉框的可选池 `pools`      ← 与列表同口径，**只含配置里真实存在的模型**；
+ * - 下拉框的可选池 `pools`      ← 与列表同口径，**只含配置里真实存在的模型**（云端 + 本机自配）；
  * - 「已配置的模型」列表 `providers` ← `llm-pi-ai.providers` + `dasep-models.models`。
  * DSH 内置适配器写在代码里的模型（DEFAULT_MODELS / `session/modelCatalog`）用户删改不了，
  * 既不进列表、也不进下拉框 —— 没配模型时下拉就是空的，如实显示提示而不是拿内置模型充数。
  * 新增 / 编辑 / 删除会写回同一份 settings（落盘即时生效，无需重启 DSH）。
+ *
+ * 「三个默认模型下拉」的当前选择（用户开会话时实际默认使用的模型）落在桌面端偏好
+ * config.yml（`~/.dasep/dasep-desktop/config.yml` 的 `defaultModels`，见 data/modelPicksStore.ts），
+ * 与「默认工作空间」同桥、重启不丢。每个选择带 `source`(cloud/local) 与 `cap` 元数据，
+ * 供打开设置页时与云端对齐（cloud 以企业默认覆盖、local 保留）。全量模型本体仍在 DSH，
+ * 这里只存轻量选择，不重复存云端模型。
  */
 
 type Tab = "org" | "mine";
+
+/**
+ * 与云端对齐：用户选的是云端(cloud)模型 → 以企业默认(orgModels)覆盖；
+ * 选的是本机自配(local) → 永远保留，不被云端覆盖（且确认该 local 模型仍在可选池）。
+ * 仅当 cloud 项被企业默认改变时 dirty=true（只有此时才写回 config.yml）。
+ */
+function reconcilePicks(
+  stored: ModelPicks,
+  org: OrgModels,
+  pools: Record<ModelCapability, SettingModel[]>,
+): { picks: ModelPicks; dirty: boolean } {
+  const out: ModelPicks = {};
+  let dirty = false;
+  for (const cap of ["llm", "embedding", "rerank"] as ModelCapability[]) {
+    const s = stored[cap];
+    if (!s) continue;
+    if (s.source === "local") {
+      if (pools[cap]?.some((m) => m.id === s.id)) out[cap] = s;
+    } else {
+      const orgM = org[cap];
+      if (orgM) {
+        out[cap] = { id: orgM.id, source: "cloud", cap };
+        if (orgM.id !== s.id) dirty = true;
+      } else {
+        out[cap] = s;
+      }
+    }
+  }
+  return { picks: out, dirty };
+}
 
 export default function ModelSettings() {
   const [tab, setTab] = useState<Tab>("org");
@@ -45,12 +83,23 @@ export default function ModelSettings() {
     deleteModel: removeModel,
     testModel,
   } = useConfiguredModels();
-  // 空字符串 = 跟随企业默认
-  const [picks, setPicks] = useState<Record<ModelCapability, string>>({
-    llm: "",
-    embedding: "",
-    rerank: "",
-  });
+  /** 三个默认模型下拉的当前选择；缺某 key = 跟随企业默认。 */
+  const [picks, setPicks] = useState<ModelPicks>({});
+  /**
+   * 打开设置页（从 DSH 拉到 orgModels / pools 后）与云端对齐一次：
+   * cloud 选择以企业默认覆盖、local 选择保留。详见 reconcilePicks。
+   */
+  const initialized = useRef(false);
+  useEffect(() => {
+    if (status !== "ready" || initialized.current) return;
+    initialized.current = true;
+    void (async () => {
+      const stored = await getDefaultModels();
+      const { picks: reconciled, dirty } = reconcilePicks(stored, orgModels, pools);
+      setPicks(reconciled);
+      if (dirty) await setDefaultModels(reconciled);
+    })();
+  }, [status, orgModels, pools]);
   const [addOpen, setAddOpen] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [initial, setInitial] = useState<CustomModelDraft | undefined>(undefined);
@@ -90,6 +139,27 @@ export default function ModelSettings() {
     setEditId(null);
     setInitial(undefined);
     setKeyConfigured(false);
+  };
+
+  /** 三个默认模型下拉变更：即时写 config.yml（含 source/cap 元数据，供云端对齐）。 */
+  const onPickChange = (cap: ModelCapability, value: string) => {
+    const next: ModelPicks =
+      value === ""
+        ? (() => {
+            const n = { ...picks };
+            delete n[cap];
+            return n;
+          })()
+        : {
+            ...picks,
+            [cap]: {
+              id: value,
+              source: pools[cap]?.find((m) => m.id === value)?.source ?? "cloud",
+              cap,
+            },
+          };
+    setPicks(next);
+    void setDefaultModels(next);
   };
 
   // 写回 DSH 存储（llm-pi-ai.providers / dasep-models）；成功后 hook 自动重载列表。
@@ -223,8 +293,8 @@ export default function ModelSettings() {
                       <div className={styles.capVal}>
                         <select
                           className={styles.select}
-                          value={picks[c.id]}
-                          onChange={(e) => setPicks((p) => ({ ...p, [c.id]: e.target.value }))}
+                          value={picks[c.id]?.id ?? ""}
+                          onChange={(e) => onPickChange(c.id, e.target.value)}
                         >
                           <option value="">
                             {orgModels[c.id] === null

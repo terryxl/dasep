@@ -4,6 +4,11 @@ import { setupHostLogging, type HostLogging } from './log.ts'
 import { bootstrapDasepContext, type BootstrapResult } from './bootstrap.ts'
 import { loadPlugins, type LoadedPlugin } from './loader.ts'
 import { installGlobalErrorHandler, type GlobalErrorHandler } from './errors.ts'
+import {
+    createConfigService,
+    getRepoConfigDir,
+    resolveConfigDir,
+} from '../dasep-storage/src/config/factory.ts'
 
 /** `startDasep` 一次启动的装配选项。 */
 export interface StartDasepOptions {
@@ -55,6 +60,8 @@ export interface StartDasepResult {
  *
  * 三步一次接线（顺序即依赖序）：
  *  1. **日志** `setupHostLogging`：bootstrapLogger 建全局 sink + 宿主根 logger（scope `dasep-host`）；
+ *     紧随其后（1.6）对本地配置 `~/.dasep/config` 做**播种 / 合并覆盖**——安装 / 升级补进模板
+ *     新增项但绝不吃掉用户手改（`ensureConfigFiles()`，见 CHECKLIST.md §B）；
  *  2. **服务装配** `bootstrapDasepContext`：注入 `ctx.dasepLogger`（宿主）+ secrets / config /
  *     授权快照 / 插件管理面 / 向量面；
  *  3. **插件加载** `loadPlugins`：逐插件注入 `ctx.dasepLogger`（scope=pluginId）并挂载。
@@ -81,6 +88,22 @@ export async function startDasep(
         logger: logging.hostLogger,
         onFatal: opts.onFatal,
     })
+
+    // 1.6) 本地配置（`~/.dasep/config`）播种 / 合并：目标不存在按模板建；已存在则**合并覆盖**
+    //      （用户已有值优先、模板新增默认键补入）——安装 / 升级都不会吃掉用户对 app.json 的手改
+    //      （CHECKLIST.md §B）。失败只 warn 不阻断启动（配置问题不得阻断启动）。
+    //      注意跳过仓库 `config/`：dev 未播种时 resolveConfigDir() 会回落到它，那是源码工作树，
+    //      按模板键序改写会弄脏 git；dev 侧的合并由 dev-all 的 ensureRuntimeConfig() 负责。
+    try {
+        const configDir = resolveConfigDir(opts.configDir ? { configDir: opts.configDir } : {})
+        if (configDir !== getRepoConfigDir()) {
+            await createConfigService({ configDir }).ensureConfigFiles()
+        }
+    } catch (error) {
+        logging.hostLogger.warn(
+            `本地配置播种/合并失败（不阻断启动）：${error instanceof Error ? error.message : String(error)}`,
+        )
+    }
 
     // 2) 服务装配：宿主 logger 注入 ctx.dasepLogger，其余服务按 opts 注入
     const bootstrap = await bootstrapDasepContext(ctx, {

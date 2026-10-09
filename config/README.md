@@ -28,7 +28,9 @@
 - **`*.example.json` 永远不拷到用户机**。示例里的值是给人看的样例、不是用户选定的配置；
   当成生效配置装上去，客户会以为那就是自己的选择。
 
-装机拷贝的细则（不覆盖已有文件、区分首装与升级）见 CHECKLIST.md B，**本轮尚未实现**。
+装机拷贝的细则（**合并覆盖**：用户已有值优先、模板新增现默认键补入）见 CHECKLIST.md B。
+合并逻辑已就绪 —— 库侧 `mergeConfigDefaults()` + `ensureConfigFiles()`（已接入 host 启动），
+dev 侧 `dev-all` 的 `ensureRuntimeConfig()`；**安装器本身尚未落地**。
 
 ## `app.json` 的 `logging` 节点
 

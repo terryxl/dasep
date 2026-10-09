@@ -408,6 +408,11 @@ New-Item -ItemType Junction -Path ...\apps\cli\node_modules\@deepseek-ai\dsh-wor
 **profile 侧附带**：`~/.dasep/dsh/profiles/dasep/cordis.patch.yml` 曾被重建丢掉三行，
 已补回 `- insert:` 块（与 `dasep-frontend.patch.yml` overlay 重复 insert 同 id 行，实测无冲突，
 保留作 profile 自包含兜底）。
+**⚠️ 2026-10-09 修复**：这个文件同时是 DSH settings（原生「设置 → 模型」页）的落盘处，而
+`dev-all` 原先**整文件重写**它 → 用户添加的模型（settings 写成额外顶层行 `- id: llm-pi-ai`
+`- id: dasep-models` 等）重启即丢。现 `dev-all` 只重写 `agent-default-model` + `insert` 两块，
+**其余顶层行一律原样保留**（`readUnmanagedRows()`），存储位置与 DSH 原生保持一致。详见
+`config.zh.md` §8.8。
 
 ## 11. 标准 DSH 调用范式（后续功能照抄）
 

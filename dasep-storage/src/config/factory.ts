@@ -41,7 +41,8 @@ export function createConfigStore(opts?: ConfigFactoryOptions): IAppConfigStore 
  * - readPlugin / writePluginOverride：读写 `config/plugins/{pluginId}.json`（稀疏覆盖）
  * - forPlugin：给插件的自助改配置句柄
  *
- * 首次落盘调一次 `ensureConfigFiles()`，app.json 无则按模板建、有则原样保留。
+ * 首次落盘调一次 `ensureConfigFiles()`：app.json 无则按模板建，已存在则**合并覆盖**
+ * （用户已有值优先、新默认键补入 —— 见 `merge-config.ts` / CHECKLIST.md §B）。
  *
  * 写入前需先 forPlugin() 或 registerSchemas() 注册该插件 schema，否则写入被拒绝。
  */
@@ -88,7 +89,7 @@ export function resolveDasEnv(): DasEnv {
  *
  * | 环境 | 配置目录 |
  * | --- | --- |
- * | dev  | `<repo>/config` |
+ * | dev  | `~/.dasep/config`（dev-all 已把仓库 `config/` 幂等拷贝到此；不存在时回落仓库 `config/`） |
  * | prod | `~/.dasep/config` |
  *
  * 三平台的用户目录由 `os.homedir()` 给出，不用自己拼：
@@ -96,13 +97,19 @@ export function resolveDasEnv(): DasEnv {
  *   macOS   `/Users/<user>/.dasep/config`
  *   Linux   `/home/<user>/.dasep/config`
  *
- * 即使是 dev，也要求仓库 `config/app.json` 确实存在才用仓库目录；
- * 否则回落 prod——半套配置比没有配置更难查。
+ * dev 优先读 `~/.dasep/config`（运行时目录），而非仓库 `config/`：
+ *   - 让运行时写入（如 `writePluginOverride` 落到 `plugins/*.json`）不污染仓库 git 树；
+ *   - 与 dev-all 注入的 `DASEP_CONFIG_DIR`、DSH 插件读取口径一致（config.zh.md §1.1）。
+ * 仅当 `~/.dasep/config/app.json` 尚未播种（dev-all 未跑过）时回落仓库 `config/`，
+ * 保证直接跑单测 / 库调试也能拿到配置。
  */
 export function resolveConfigDir(opts?: ConfigFactoryOptions & { env?: DasEnv }): string {
     if (opts?.configDir) return opts.configDir
     const env = opts?.env ?? resolveDasEnv()
     if (env === 'dev') {
+        // 运行时目录：dev-all 会把仓库 config/ 幂等拷入此处（见 scripts/dev-all.js）
+        if (existsSync(join(getConfigRoot(), 'app.json'))) return getConfigRoot()
+        // 兜底：dev-all 尚未播种时直接用仓库 config/
         const repoDir = getRepoConfigDir()
         if (existsSync(join(repoDir, 'app.json'))) return repoDir
     }

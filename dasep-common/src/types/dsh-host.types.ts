@@ -16,6 +16,22 @@ export type DasepSettingsPathOp =
     | { op: 'set'; path: string[]; value: unknown }
     | { op: 'unset'; path: string[] };
 
+/**
+ * `settings.describe()` 返回的单个命名空间视图（最小面）。
+ *
+ * `value` = 生效值（基座层 merge 用户层）；`user` = **用户层**（用户/程序实际写入的部分）。
+ * 需要「按现有内容做增量对账」的写入方（如云端模型投影：保留本地条目、整组替换云端条目、
+ * 回收下线的云端条目）读 `user`，不要读 `value`（含基座默认，会把基座条目当成用户写入的）。
+ */
+export interface DshSettingsNamespaceView {
+    /** 命名空间 id（= profile patch 里插件条目的 id）。 */
+    ns: string;
+    /** 生效值（只读参考）。 */
+    value?: unknown;
+    /** 用户层存储值（增量对账以此为准）。 */
+    user?: unknown;
+}
+
 /** DSH 设置服务（ctx.settings）的最小面。 */
 export interface DshSettingsService {
     /** 把 patch 合并进一个命名空间的用户层。 */
@@ -24,6 +40,13 @@ export interface DshSettingsService {
     replace(ns: string, section: object, expectedRevision?: number): Promise<void>;
     /** 路径寻址写入，不需要复述已脱敏的密钥。 */
     mutate(ns: string, ops: readonly DasepSettingsPathOp[], expectedRevision?: number): Promise<void>;
+    /**
+     * 读取命名空间当前视图（DSH `settings/describe` 的最小面）。
+     *
+     * **可选**：service-bridge 未提供读面时为 `undefined`，调用方必须判空并降级
+     * （写入方降到「整批 update」——不删下线项，但也不误删本地项）。
+     */
+    describe?(options?: { redactSecrets?: boolean }): readonly DshSettingsNamespaceView[];
 }
 
 /**

@@ -14,6 +14,12 @@
 | N4 | **面向 DSH 的输出（桥），注册名保持官方名** | `dasep-model-router` 的 `ctx.provide('credentials', provider)`、`dasep-telemetry` 的 `ctx.provide('sessionTelemetry', sink)`——DSH 官方 llm / api-catalog 消费这两个名，**不能**改成 dasep 前缀。 |
 | N5 | **service-bridge 桥接约定** | 真实 DSH 生产环境由 `dasep-service-bridge`（待建）把官方服务 `timer→dasepTimer`、`settings→dasepSettings`、`credentials→dasepCredentials`、`systemPrompt→dasepSystemPrompt` 桥接为 dasep 别名；本地单机（无 DSH）这些字段为 `undefined`，业务代码一律判空降级。 |
 
+> **settings 桥要暴露完整读写面**：`dasepSettings` 除 `update/replace/mutate` 外，还须透传
+> `describe(options?)`（DSH `settings/describe` 的最小面，见 `DshSettingsNamespaceView`）。
+> 「云端模型投影」要做**增量对账**（保留用户自配、整组替换云端、回收已下线的云端条目），
+> 这需要先读命名空间当前值；缺读面时对账降级为整批 `update`（不回收下线项）。详见
+> [`dasep-model-router` README](../../dasep-plugins/ai-capability/dasep-model-router/README.md) 与 `utils/project.ts`。
+
 ## 2. 全量注入清单（DasepContext）
 
 > 来源列：**我们** = 宿主 bootstrap / start-host / 插件装配；**DSH 官方** = vendor 提供，经 service-bridge 桥接（N5），本地单机为 undefined。

@@ -209,6 +209,12 @@ for await (const _tick of ctx.interval(5 * 60_000)) await scanOnce()
 > **反过来说，"调用时把真 Key 写回 DSH 凭据存储"是错的**：写入落 `$DSH_HOME/.credentials.yaml` 明文（见 §2.8），既制造明文副本，又平白多出"写完怎么擦"和"崩在中间怎么办"两个问题。DSH 本就不要求密钥驻留。
 
 
+**投影写入是「对账」，不是整段覆盖**（`dasep-model-router` 的 `utils/project.ts`）：云端下发的
+三类模型是权威副本，每次主动拉取都**整组替换**，本次**未下发**的云端条目**回收**（unset，避免
+下线的模型一直挂在配置面），而**用户自配**条目（LLM 无 `DASEP_CLOUD_LLM_` 标记的 route、
+Embedding/Rerank 的 `source:'local'`）**一律保留**。对账需读面（`settings.describe()`）；
+读面缺失时 LLM 侧退用上一份登记表的 route 作回收依据，Embedding/Rerank 侧降级为整批 `update`。
+
 ### 2.4 MCP —— 工具**命名规则**要先对齐
 
 `mcp-client`（外部 MCP server → 原生工具）+ `mcp-resources`。MCP 工具有统一命名规则（避免撞名）。

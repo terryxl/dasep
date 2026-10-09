@@ -17,20 +17,23 @@
 - [ ] **`pnpm dev` 脚本里设 `DASEP_ENV=dev`** —— 库侧已就绪，脚本还没接
 - [ ] dev 模式下 `storage/cache/logs/temp` 仍走 `~/.dasep`，确认这样符合预期（仓库保持干净 vs 想全本地隔离）
 
-## B. 安装 / 打包时拷贝（**本轮先不做**）
+## B. 安装 / 打包时拷贝（安装器未落地；**合并语义已就绪**）
 
 > 桌面版（`dasep-desktop/`，Tauri）安装器落地时再做。库侧只需保证 `getRepoConfigDir()` 稳定可用。
 
 - [ ] 安装器把仓库 `config/` 全量拷到 `~/.dasep/config/`
-- [ ] **只拷真实文件，不拷 `*.example.json`**（`config/dasep-plugins/dasep-janitor.example.json` 永远不进用户机）
-- [ ] 拷贝前判存在：**已存在的文件不覆盖**（重装 / 升级不能吃掉用户改动）
-- [ ] 区分「首次安装」与「升级」：升级时新增的配置项需要能补进既有 `app.json`（否则新版本加的字段用户永远看不到）
-- [ ] 首次安装后调一次 `ensureConfigFiles()` 兜底
+- [ ] **只拷真实文件，不拷 `*.example.json`**（`config/plugins/dasep-janitor.example.json` 永远不进用户机）
+- [x] **播种 / 拷贝用「合并覆盖」**——既不是整体覆盖，也不是「存在即跳过」：目标已存在则深合并（**用户已有值优先、模板新增默认键补入**），内容无变化不重写。共用 `mergeConfigDefaults()`（`dasep-storage/src/config/merge-config.ts`）——安装器落地时直接复用同一个函数
+- [x] 区分「首次安装」与「升级」：升级新增的配置项能补进既有 `app.json`（不再"新版本加的字段用户永远看不到"）
+- [x] `ensureConfigFiles()` 走合并语义，且**已接入 host 启动**（`host/start.ts` 步骤 1.6；跳过仓库 `config/` 直读场景以免弄脏 git）
+- [x] dev 侧同口径：`scripts/dev-all.js` 的 `ensureRuntimeConfig()` 对 `~/.dasep/config` 做合并覆盖
 - [ ] Windows 需确认 `~/.dasep` 落在 `C:\Users\<u>\` 下不会踩权限/杀软锁定
+
+> 回归探针：`.workbuddy/verify-runtime-config-merge.mjs`（用户值优先 / 新增键补入 / 无变化不重写 / 损坏文件不碰）；库侧断言见 `tests/config.test.ts` §7c。
 
 ## C. 插件配置读取与写入
 
-- [x] 插件**首次 `set()` 自动创建** `config/dasep-plugins/{pluginId}.json`（含 `dasep-plugins/` 目录）
+- [x] 插件**首次 `set()` 自动创建** `config/plugins/{pluginId}.json`（含 `plugins/` 目录）
 - [x] 注册 schema、只读 `get()` **不建文件**（避免凭空产生空配置）
 - [x] 删到空对象时**删文件**而不是留 `{}`
 - [x] `undefined` 删键 → 回落默认值（无「置空」语义）

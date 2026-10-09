@@ -105,6 +105,12 @@ export function installModelCredentials(
  *  - 重同步 `ctx.dasepCredentials` 内存层（三类模型的云端统管 Key 真值都进内存层）；
  *  - 把 LLM 路由投影写进 `llm-pi-ai.providers`（**dict**，非机密、落盘可重启）；
  *  - 把 Embedding / Rerank 投影写进 `dasep-models.models`（带 `source: 'cloud'`）。
+ *
+ * **写入是「对账」不是「整段覆盖」**（见 utils/project.ts 文件头）：云端提供的条目整组替换、
+ * 云端本次没下发的云端条目回收、用户自配条目保留。回收的现有云端 route 来源：优先读存储
+ * （`settings.describe`），读不到时退用**上一份登记表**的 route（`ctx.dasepModels`，此刻尚未被
+ * 新表替换）——所以每次拉取即便云端从 3 类缩到 2 类，也能把下线的那类清掉。
+ *
  * 幂等由 {@link refreshModelConfig} 在外层按 revision 判定（本函数不做）。
  *
  * ⚠️ 两个命名空间缺一不可：只写 `llm-pi-ai` 会让企业 embedding / rerank 完全不出现在配置面
@@ -119,7 +125,9 @@ export async function applyModelConfig(
     const bridge = installed.get(ctx)
     if (bridge) bridge.sync(registry)
     if (ctx.dasepSettings) {
-        await writeLlmProjection(ctx.dasepSettings, projectLlmRoutes(registry), llmSettingsNamespace)
+        // 上一份登记表的 LLM route：读面（describe）缺失时的回收依据（写表前先取，勿在新表落位后取）。
+        const previousLlmRoutes = ctx.dasepModels?.listByKind('llm').map((p) => p.provider) ?? []
+        await writeLlmProjection(ctx.dasepSettings, projectLlmRoutes(registry), llmSettingsNamespace, previousLlmRoutes)
         await writeDasepModels(ctx.dasepSettings, projectDasepModels(registry), dasepModelsNamespace)
     }
 }

@@ -91,6 +91,12 @@ await refreshModelConfig(ctx, { fetchRegistry: () => fetchRegistryFromSdk(ctx.da
 
 `refreshModelConfig` → `applyModelConfig`：重同步 `ctx.dasepCredentials` 内存层 + 把 LLM 投影写进 DSH settings（`ctx.dasepSettings`，官方注册名 settings 经 service-bridge 桥接）。
 
+**投影写入是对账，不是整段覆盖**（见 `utils/project.ts` 文件头）：云端下发的模型是权威副本，
+每次拉取整组替换；云端本次**没下发**的云端条目**回收**（unset，避免下线的模型一直挂在配置面）；
+两个命名空间里的**用户自配**条目（LLM 无云端标记的 route、Embedding/Rerank 的 `source:'local'`）
+**一律保留**。对账需要读面（`ctx.dasepSettings.describe()`）；读面缺失时 LLM 侧退用**上一份登记表**
+的 route 作回收依据，Embedding/Rerank 侧降级为整批 `update`。
+
 ### 实现文件
 
 结构遵循插件源码组织规范（[plugin.zh.md §3.1.1](../../../docs/dasep/plugin.zh.md)）：`index.ts` 只做装配入口，契约与桥装配拆分到 `sections/`。
@@ -99,7 +105,7 @@ await refreshModelConfig(ctx, { fetchRegistry: () => fetchRegistryFromSdk(ctx.da
 - `src/sections/config.ts` —— 契约：`ModelRouterConfig`
 - `src/sections/bridge.ts` —— 内存凭据桥装配：`installModelCredentials` 先装一次 + `dasep/saas-online` 补跑 + 返回 disposer
 - `src/service/credentials.ts` —— `MemoryFirstCredentialProvider`（引用半 + 记录半 + `syncFromRegistry`）。
-- `src/utils/project.ts` —— LLM 路由档案 → DSH settings 投影（`projectLlmRoutes` / `writeLlmProjection`）。
+- `src/utils/project.ts` —— 三类模型 → DSH settings 投影（`projectLlmRoutes` / `writeLlmProjection`、`projectDasepModels` / `writeDasepModels`）。写入按「保留本地 + 整组替换云端 + 回收下线云端」对账（需 `describe` 读面）。
 - `src/sections/install.ts` —— 装配（`installModelCredentials`）+ 主动拉取入口（`refreshModelConfig` / `applyModelConfig`）+ 取数装配（`fetchRegistryFromSdk`）。
 
 ## 数据所有权

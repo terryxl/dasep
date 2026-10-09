@@ -15,7 +15,7 @@
  */
 
 import { join } from 'node:path'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import {
     DEFAULT_PREFERENCE_MAX_CHARS,
     mergePluginConfig,
@@ -27,6 +27,7 @@ import {
     type IPluginConfigHandle,
     type IPluginConfigSchema,
 } from 'dasep-common'
+import { isPlainRecord, mergeConfigDefaults } from './merge-config.ts'
 
 /** 本机全局配置所在的 section（即 app.json） */
 const GLOBAL_SECTION = 'app'
@@ -183,14 +184,36 @@ export class FileConfigService implements IConfigService {
     }
 
     /**
-     * 首次运行时把 app.json 落盘，供用户手改。幂等：已存在则不覆盖，
-     * 否则用户改过的值会在下次启动被模板冲掉。
+     * 首次运行时把 app.json 落盘（供用户手改）；已存在则**合并覆盖**（见下）。
+     *
+     * 已存在时的语义 —— **深合并、用户已有值优先、新默认键补入**：
+     *   - 用户改过的值绝不会被模板冲掉（早先整份覆盖的写法会冲掉，故弃用）；
+     *   - 但升级新增的配置项会补进既有文件（否则新版本加的字段用户永远看不到，
+     *     见 CHECKLIST.md §B「区分首次安装与升级」）。
+     * 文件损坏 / 非对象时**不碰**（读取侧本就有回落，配置问题不得阻断启动）。
      */
     async ensureConfigFiles(): Promise<void> {
         mkdirSync(this.configDir, { recursive: true })
         const target = join(this.configDir, `${GLOBAL_SECTION}.json`)
-        if (existsSync(target)) return
-        writeFileSync(target, JSON.stringify(GLOBAL_TEMPLATE, null, 2) + '\n', 'utf8')
+        if (!existsSync(target)) {
+            writeFileSync(target, JSON.stringify(GLOBAL_TEMPLATE, null, 2) + '\n', 'utf8')
+            return
+        }
+        const before = readFileSync(target, 'utf8')
+        let existing: unknown
+        try {
+            existing = JSON.parse(before)
+        } catch {
+            return // 手改坏了 → 留给读取侧的降级，不覆盖
+        }
+        if (!isPlainRecord(existing)) return
+        const next = JSON.stringify(mergeConfigDefaults(GLOBAL_TEMPLATE, existing), null, 2) + '\n'
+        if (next === before) return
+        try {
+            writeFileSync(target, next, 'utf8')
+        } catch {
+            // 写不进去（只读 / 被占用）也不阻断启动：配置问题不得阻断启动
+        }
     }
 
     // ---------- 插件配置 ----------
