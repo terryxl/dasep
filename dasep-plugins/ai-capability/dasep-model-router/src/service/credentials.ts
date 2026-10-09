@@ -67,10 +67,16 @@ export class MemoryFirstCredentialProvider implements DshCredentialService {
         this.memory = memory
     }
 
-    /** 按当前登记表重建内存层：每个 LLM 条目 → 标记串 → 明文 Key；清掉已下线的云端 Key。 */
+    /**
+     * 按当前登记表重建内存层：**三类模型**每个条目 → 标记串 → 明文 Key；清掉已下线的云端 Key。
+     *
+     * 三类都要进内存层：LLM 由 DSH 侧每请求 `credentials.resolve(apiKeyEnv)` 取；
+     * Embedding / Rerank 由 dasep 自己的 RAG 链路按同一条标记串取（DSH 不参与），
+     * 但**解析入口同为本 provider**——只登记 LLM 会让企业 embedding / rerank 取不到 Key。
+     */
     syncFromRegistry(registry: DasepModelRegistry): void {
         const desired = new Set<string>()
-        for (const profile of registry.listByKind('llm')) {
+        for (const profile of registry.list()) {
             const ref = cloudKeyMarker(profile.modelId)
             desired.add(ref)
             this.memory.set(ref, profile.apiKey)

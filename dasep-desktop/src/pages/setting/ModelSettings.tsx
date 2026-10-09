@@ -6,7 +6,6 @@ import AddModelDialog, { type CustomModelDraft } from "../../components/setting/
 import { ICONS } from "../../components/icons";
 import {
   CAPABILITY_META,
-  orgDefaults,
   type ModelCapability,
   type SettingModel,
   type SettingProvider,
@@ -22,10 +21,10 @@ import styles from "../../styles/model-settings.module.scss";
  * - 个人自定义模型：为三类能力分别选择模型 + 独立「已配置的模型」卡片（测试 / 编辑 / 删除）。
  *
  * 「个人自定义模型」的数据**全部来自 DSH 真实存储**（见 hooks/useConfiguredModels.ts）：
- * - 下拉框的可选池 `pools`      ← DSH 内置 catalog ∪ 已配置（「可选」要含内置模型）；
- * - 「已配置的模型」列表 `providers` ← **只含配置里真实存在的**（`llm-pi-ai.providers`
- *   + `dasep-models.models`）。DSH 内置适配器写在代码里的模型（DEFAULT_MODELS）
- *   用户删改不了，因此不在列表里 —— 它们只作为下拉选项出现。
+ * - 下拉框的可选池 `pools`      ← 与列表同口径，**只含配置里真实存在的模型**；
+ * - 「已配置的模型」列表 `providers` ← `llm-pi-ai.providers` + `dasep-models.models`。
+ * DSH 内置适配器写在代码里的模型（DEFAULT_MODELS / `session/modelCatalog`）用户删改不了，
+ * 既不进列表、也不进下拉框 —— 没配模型时下拉就是空的，如实显示提示而不是拿内置模型充数。
  * 新增 / 编辑 / 删除会写回同一份 settings（落盘即时生效，无需重启 DSH）。
  */
 
@@ -36,12 +35,15 @@ export default function ModelSettings() {
   const {
     providers,
     pools,
+    orgModels,
+    catalogRoutes,
     status,
     error,
     busy,
     reload,
     saveModel: persistModel,
     deleteModel: removeModel,
+    testModel,
   } = useConfiguredModels();
   // 空字符串 = 跟随企业默认
   const [picks, setPicks] = useState<Record<ModelCapability, string>>({
@@ -53,6 +55,8 @@ export default function ModelSettings() {
   const [editId, setEditId] = useState<string | null>(null);
   const [initial, setInitial] = useState<CustomModelDraft | undefined>(undefined);
   const [capTab, setCapTab] = useState<ModelCapability>("llm");
+  /** 正在编辑的模型所属路由是否已配好 Key（决定弹窗里 Key 框的占位文案）。 */
+  const [keyConfigured, setKeyConfigured] = useState(false);
   const [saved, setSaved] = useState(false);
   const saveTimer = useRef<number | null>(null);
 
@@ -69,7 +73,7 @@ export default function ModelSettings() {
     saveTimer.current = window.setTimeout(() => setSaved(false), 1600);
   };
 
-  // 某能力下可选的模型池（含 DSH 内置，供用户在「个人自定义模型」里选择）。
+  // 某能力下可选的模型池：只含配置里真实存在的模型（企业下发 + 用户自配）。
   const poolFor = (cap: ModelCapability) => pools[cap];
 
   const openAdd = () => {
@@ -80,8 +84,11 @@ export default function ModelSettings() {
 
   const openEdit = (provider: SettingProvider, model: SettingModel) => {
     setEditId(model.id);
+    setKeyConfigured(provider.keyConfigured === true);
     setInitial({
-      providerId: provider.id,
+      // LLM 用 route id（= providers 字典的键）；Embedding / Rerank 的分组 id 是
+      // `dasep:<展示名>`，这里给展示名，由弹窗按名回填到内置清单的供应商。
+      providerId: provider.id.startsWith("dasep:") ? provider.name : provider.id,
       providerName: provider.name,
       initial: provider.initial,
       color: provider.color,
@@ -97,6 +104,7 @@ export default function ModelSettings() {
     setAddOpen(false);
     setEditId(null);
     setInitial(undefined);
+    setKeyConfigured(false);
   };
 
   // 写回 DSH 存储（llm-pi-ai.providers / dasep-models）；成功后 hook 自动重载列表。
@@ -111,6 +119,41 @@ export default function ModelSettings() {
 
   const deleteModel = (modelId: string) => {
     void removeModel(modelId);
+  };
+
+  /**
+   * 「测试」按钮 → DSH 原生的模型发现（`llm/discoverModels`）。
+   * 目录路由只需 route（适配器自答）；手写网关用存储里的端点，Key 由宿主按引用解析。
+   */
+  const testRow = async (provider: SettingProvider, model: SettingModel) => {
+    const cap = model.cap ?? "llm";
+    const outcome = await testModel({
+      cap,
+      route: cap === "llm" ? provider.id : undefined,
+      baseURL: provider.endpoint,
+    });
+    return outcome.kind === "found"
+      ? {
+          ok: true,
+          note:
+            outcome.models.length === 0
+              ? "可用"
+              : `可用 · ${String(outcome.models.length)} 个模型`,
+        }
+      : { ok: false, note: outcome.message };
+  };
+
+  /** 「测试连接」（弹窗内）→ 同上，但用表单当前的草稿（含未存的端点与 Key）。 */
+  const testDraft = async (draft: CustomModelDraft) => {
+    const outcome = await testModel({
+      cap: draft.cap,
+      route: draft.providerId,
+      baseURL: draft.endpoint,
+      apiKey: draft.apiKey,
+    });
+    return outcome.kind === "found"
+      ? { ok: true, count: outcome.models.length }
+      : { ok: false, message: outcome.message };
   };
 
   const tabs = (
@@ -163,7 +206,19 @@ export default function ModelSettings() {
 
       <div className={styles.body}>
         {tab === "org" ? (
-          <DefaultModels />
+          <>
+            {status === "loading" && (
+              <section className={styles.card}>
+                <div className={styles.empty}>正在读取 DSH 模型存储…</div>
+              </section>
+            )}
+            {status === "error" && (
+              <section className={styles.card}>
+                <div className={styles.empty}>读取企业模型失败：{error}</div>
+              </section>
+            )}
+            {status === "ready" && <DefaultModels org={orgModels} />}
+          </>
         ) : (
           <>
             {status === "loading" && (
@@ -198,9 +253,16 @@ export default function ModelSettings() {
                           value={picks[c.id]}
                           onChange={(e) => setPicks((p) => ({ ...p, [c.id]: e.target.value }))}
                         >
-                          <option value="">跟随公司模型（{orgDefaults[c.id].name}）</option>
+                          <option value="">
+                            {orgModels[c.id] === null
+                              ? "跟随公司模型（企业未下发）"
+                              : `跟随公司模型（${orgModels[c.id]!.name}）`}
+                          </option>
                           {poolFor(c.id).length === 0 && (
-                            <option value="">该能力暂无模型，可点击右上角添加</option>
+                            // 纯提示，不可选中（value 与「跟随公司模型」同为空串，加 disabled 防误选）
+                            <option value="" disabled>
+                              该能力暂无模型，可点击右上角添加
+                            </option>
                           )}
                           {poolFor(c.id).map((m) => (
                             <option key={m.id} value={m.id}>
@@ -235,6 +297,7 @@ export default function ModelSettings() {
                     cap={capTab}
                     onEdit={openEdit}
                     onDelete={deleteModel}
+                    onTest={testRow}
                   />
                 </section>
               </>
@@ -243,7 +306,16 @@ export default function ModelSettings() {
         )}
       </div>
 
-      {addOpen && <AddModelDialog onClose={closeDialog} onSubmit={saveModel} initial={initial} />}
+      {addOpen && (
+        <AddModelDialog
+          onClose={closeDialog}
+          onSubmit={saveModel}
+          onTest={testDraft}
+          initial={initial}
+          catalogRoutes={catalogRoutes}
+          keyConfigured={keyConfigured}
+        />
+      )}
     </>
   );
 }

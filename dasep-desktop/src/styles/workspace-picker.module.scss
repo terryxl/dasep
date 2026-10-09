@@ -8,11 +8,11 @@
   /* 弹出层底色 var(--work-bg)（--work-bg，与右侧工作区同色） */
   background: var(--work-bg);
   color: var(--popup-text);
-  /* 明亮描边 + 内侧上高光 / 下暗边 + 外投影：做出凸起的 3D 层次 */
+  /* 底部暗边 + 外投影：光做「凸起」，不叠加内侧上高光——
+     上高光会跟白色边框叠成一条 2px 的「粗上边」，删掉让四边粗细一致 */
   border: 1px solid var(--white-18);
   border-radius: 12px;
   box-shadow:
-    inset 0 1px 0 var(--white-12),
     inset 0 -1px 0 var(--black-40),
     0 2px 8px var(--black-35),
     0 18px 44px var(--black-55);

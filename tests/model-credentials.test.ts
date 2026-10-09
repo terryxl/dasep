@@ -32,7 +32,12 @@ import {
     installModelCredentials,
     refreshModelConfig,
 } from '../dasep-plugins/ai-capability/dasep-model-router/src/sections/install.ts'
-import { projectLlmRoutes, writeLlmProjection } from '../dasep-plugins/ai-capability/dasep-model-router/src/utils/project.ts'
+import {
+    projectDasepModels,
+    projectLlmRoutes,
+    writeDasepModels,
+    writeLlmProjection,
+} from '../dasep-plugins/ai-capability/dasep-model-router/src/utils/project.ts'
 
 function profile(over: Partial<DasepModelProfile> & { modelId: string }): DasepModelProfile {
     return {
@@ -45,6 +50,13 @@ function profile(over: Partial<DasepModelProfile> & { modelId: string }): DasepM
         ...over,
     }
 }
+
+/**
+ * ⚠️ 装配用的服务键是 **`dasepCredentials`**（dasep 侧消费名），不是 `credentials`——
+ * `installModelCredentials` 读的是 `ctx.dasepCredentials`；`credentials` 只是
+ * `ctx.provide('credentials', provider)` 的**输出**名（给 DSH 官方 llm 消费）。
+ * 这里曾经把键名写成「credentials」（漏了 dasep 前缀），导致整个第 6 组断言全部静默失败。
+ */
 
 /** 记录半的调用痕迹，验证「原样透传委托」。 */
 function recordDelegate() {
@@ -65,20 +77,33 @@ function recordDelegate() {
 // ── 1. syncFromRegistry：随登记表重建内存层 ─────────────────────────
 
 describe('1. syncFromRegistry 随登记表重建内存层', () => {
-    it('每个 LLM 条目 → 标记串 → 明文 Key；embedding/rerank 不写内存', () => {
+    it('三类条目都 → 标记串 → 明文 Key（LLM 由 DSH 取，embedding/rerank 由 dasep RAG 取）', () => {
         const memory = new MemorySecretStore()
         const p = new MemoryFirstCredentialProvider(recordDelegate(), memory)
         const reg = createModelRegistry([
             profile({ modelId: 'llm-a' }),
             profile({ modelId: 'llm-b', provider: 'qwen' }),
-            profile({ modelId: 'emb-1', kind: 'embedding' }),
-            profile({ modelId: 'rr-1', kind: 'rerank' }),
+            profile({ modelId: 'emb-1', kind: 'embedding', apiKey: 'sk-emb' }),
+            profile({ modelId: 'rr-1', kind: 'rerank', apiKey: 'sk-rr' }),
         ])
         p.syncFromRegistry(reg)
         assert.equal(memory.get<string>(cloudKeyMarker('llm-a')), 'sk-plain')
         assert.equal(memory.get<string>(cloudKeyMarker('llm-b')), 'sk-plain')
-        assert.equal(memory.has(cloudKeyMarker('emb-1')), false, 'embedding 不进 DSH 凭据面')
-        assert.equal(memory.has(cloudKeyMarker('rr-1')), false, 'rerank 不进 DSH 凭据面')
+        // 三类同源：企业 embedding / rerank 的真 Key 必须在内存层，
+        // 否则 dasep 的 RAG 链路按同一条标记串取不到 Key。
+        assert.equal(memory.get<string>(cloudKeyMarker('emb-1')), 'sk-emb', 'embedding 也要进内存层')
+        assert.equal(memory.get<string>(cloudKeyMarker('rr-1')), 'sk-rr', 'rerank 也要进内存层')
+    })
+
+    it('三类都可由 resolve(标记串) 取回真 Key', async () => {
+        const memory = new MemorySecretStore()
+        const p = new MemoryFirstCredentialProvider(recordDelegate(), memory)
+        p.syncFromRegistry(createModelRegistry([
+            profile({ modelId: 'emb-1', kind: 'embedding', apiKey: 'sk-emb' }),
+        ]))
+        const got = await p.resolve(cloudKeyMarker('emb-1'))
+        assert.equal(got?.value, 'sk-emb')
+        assert.equal(got?.source, MEMORY_SOURCE)
     })
 
     it('已下线的云端 Key 被清掉（避免陈旧明文驻留）', () => {
@@ -254,7 +279,7 @@ describe('6. installModelCredentials 装配', () => {
         const provided: Record<string, unknown> = {}
         const memory = new MemorySecretStore()
         const { ctx } = mockCtx({
-            credentials: delegate,
+            dasepCredentials: delegate,
             dasepSecrets: memory,
             provide: (name, svc) => { provided[name] = svc },
             dasepModels: createModelRegistry([profile({ modelId: 'llm-a' })]),
@@ -270,24 +295,33 @@ describe('6. installModelCredentials 装配', () => {
         assert.equal(installModelCredentials(ctx, {}), undefined)
         // 缺 dasepSecrets
         const delegate = recordDelegate()
-        const c2 = mockCtx({ credentials: delegate, provide: () => {} })
+        const c2 = mockCtx({ dasepCredentials: delegate, provide: () => {} })
         assert.equal(installModelCredentials(c2.ctx, {}), undefined)
     })
 
-    it('applyModelConfig：主动拉取后把新登记表同步到内存层与 DSH settings', async () => {
+    it('applyModelConfig：主动拉取后把新登记表同步到内存层与两个 DSH settings 命名空间', async () => {
         const delegate = recordDelegate()
         const memory = new MemorySecretStore()
-        let writtenNs = ''
+        const written: { ns: string; patch: unknown }[] = []
         const { ctx } = mockCtx({
-            credentials: delegate,
+            dasepCredentials: delegate,
             dasepSecrets: memory,
             provide: () => {},
-            settings: { update: async (ns: string) => { writtenNs = ns } },
+            dasepSettings: { update: async (ns: string, patch: object) => { written.push({ ns, patch }) } },
         })
         installModelCredentials(ctx, {})
-        await applyModelConfig(ctx, createModelRegistry([profile({ modelId: 'llm-b', apiKey: 'sk-new' })]))
+        await applyModelConfig(ctx, createModelRegistry([
+            profile({ modelId: 'llm-b', apiKey: 'sk-new' }),
+            profile({ modelId: 'emb-1', kind: 'embedding', apiKey: 'sk-emb' }),
+        ]))
         assert.equal(memory.get<string>(cloudKeyMarker('llm-b')), 'sk-new')
-        assert.equal(writtenNs, 'llm-pi-ai')
+        assert.equal(memory.get<string>(cloudKeyMarker('emb-1')), 'sk-emb', 'embedding Key 也进内存层')
+        // 两个命名空间都要写：只写 llm-pi-ai 会让企业 embedding/rerank 在配置面完全不出现
+        assert.deepEqual(written.map(w => w.ns), ['llm-pi-ai', 'dasep-models'])
+        const llmPatch = written[0]!.patch as { providers: Record<string, unknown> }
+        assert.equal(Array.isArray(llmPatch.providers), false)
+        const embPatch = written[1]!.patch as { models: { source: string }[] }
+        assert.deepEqual(embPatch.models.map(m => m.source), ['cloud'])
     })
 
     it('refreshModelConfig：桌面版主动调用接口取最新配置并应用', async () => {
@@ -295,7 +329,7 @@ describe('6. installModelCredentials 装配', () => {
         const memory = new MemorySecretStore()
         let fetched = 0
         const { ctx } = mockCtx({
-            credentials: delegate,
+            dasepCredentials: delegate,
             dasepSecrets: memory,
             provide: () => {},
         })
@@ -313,7 +347,7 @@ describe('6. installModelCredentials 装配', () => {
     it('refreshModelConfig 取不到时不动内存层（空拉取安全）', async () => {
         const delegate = recordDelegate()
         const memory = new MemorySecretStore()
-        const { ctx } = mockCtx({ credentials: delegate, dasepSecrets: memory, provide: () => {} })
+        const { ctx } = mockCtx({ dasepCredentials: delegate, dasepSecrets: memory, provide: () => {} })
         installModelCredentials(ctx, {})
         await refreshModelConfig(ctx, { fetchRegistry: async () => undefined })
         assert.equal(memory.keys().length, 0)
@@ -322,7 +356,7 @@ describe('6. installModelCredentials 装配', () => {
     it('dispose 清空内存并解除已装登记', () => {
         const delegate = recordDelegate()
         const memory = new MemorySecretStore()
-        const { ctx } = mockCtx({ credentials: delegate, dasepSecrets: memory, provide: () => {} })
+        const { ctx } = mockCtx({ dasepCredentials: delegate, dasepSecrets: memory, provide: () => {} })
         const installed = installModelCredentials(ctx, {})
         assert.ok(installed)
         installed!.dispose()
@@ -333,14 +367,34 @@ describe('6. installModelCredentials 装配', () => {
 // ── 7. LLM 投影（project.ts）────────────────────────────────────────
 
 describe('7. LLM 路由投影', () => {
-    it('projectLlm 产出不含密钥、apiKeyEnv 为标记串', () => {
+    it('projectLlmRoutes 产出 **dict**（route 是 key），且不含密钥、apiKeyEnv 为标记串', () => {
         const reg = createModelRegistry([profile({ modelId: 'llm-a', provider: 'deepseek', api: 'openai-completions' })])
         const proj = projectLlmRoutes(reg)
-        assert.equal(proj.length, 1)
-        assert.equal(proj[0]!.apiKeyEnv, cloudKeyMarker('llm-a'))
-        assert.equal(proj[0]!.models[0]!.id, 'deepseek-chat')
-        // 投影里没有真 Key
-        assert.equal('apiKey' in proj[0]!, false)
+        // 形状回归：llm-pi-ai 的 providers 是 z.dict(profile)，写成数组会被 resolveProviders 直接抛错。
+        assert.equal(Array.isArray(proj), false, 'providers 必须是 dict，不能是数组')
+        assert.deepEqual(Object.keys(proj), ['deepseek'])
+        assert.equal(proj['deepseek']!.apiKeyEnv, cloudKeyMarker('llm-a'))
+        assert.equal(proj['deepseek']!.models[0]!.id, 'deepseek-chat')
+        assert.equal(proj['deepseek']!.api, 'openai-completions')
+        // 投影里没有真 Key，也没有 provider 字段（route 已经是 key）
+        assert.equal('apiKey' in proj['deepseek']!, false)
+        assert.equal('provider' in proj['deepseek']!, false)
+    })
+
+    it('projectDasepModels 产出 embedding/rerank 条目并标 source=cloud', () => {
+        const reg = createModelRegistry([
+            profile({ modelId: 'llm-a' }),
+            profile({ modelId: 'emb-1', kind: 'embedding', provider: 'bge', model: 'bge-m3', extra: { dimensions: 1024 } }),
+            profile({ modelId: 'rr-1', kind: 'rerank', provider: 'bge', model: 'bge-reranker-v2' }),
+        ])
+        const entries = projectDasepModels(reg)
+        assert.equal(entries.length, 2, 'LLM 不进 dasep-models')
+        assert.deepEqual(entries.map(e => e.kind), ['embedding', 'rerank'])
+        assert.ok(entries.every(e => e.source === 'cloud'))
+        assert.equal(entries[0]!.apiKeyEnv, cloudKeyMarker('emb-1'))
+        assert.equal(entries[0]!.dimensions, 1024)
+        assert.equal(entries[0]!.name, '模型')
+        assert.equal(entries[1]!.dimensions, undefined, 'rerank 无维度')
     })
 
     it('writeLlmProjection 把投影整批写进指定 namespace', async () => {
@@ -350,6 +404,18 @@ describe('7. LLM 路由投影', () => {
         await writeLlmProjection(settings as any, projectLlmRoutes(reg), 'llm-pi-ai')
         assert.equal(written!.ns, 'llm-pi-ai')
         assert.deepEqual(written!.patch, { providers: projectLlmRoutes(reg) })
+        // 载荷必须是 dict（不是数组）——单独立一条，防住「数组被 merge 静默替换」的老坑
+        const patch = written!.patch as { providers: unknown }
+        assert.equal(Array.isArray(patch.providers), false)
+    })
+
+    it('writeDasepModels 把 embedding/rerank 写进 dasep-models 的 models 数组', async () => {
+        let written: { ns: string; patch: unknown } | undefined
+        const settings = { update: async (ns: string, patch: object) => { written = { ns, patch } } }
+        const entries = projectDasepModels(createModelRegistry([profile({ modelId: 'emb-1', kind: 'embedding' })]))
+        await writeDasepModels(settings as any, entries, 'dasep-models')
+        assert.equal(written!.ns, 'dasep-models')
+        assert.deepEqual(written!.patch, { models: entries })
     })
 })
 

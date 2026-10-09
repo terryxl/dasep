@@ -39,9 +39,10 @@ function makeSettings(): DasepContext['dasepSettings'] & { writes: number } {
 
 test('refreshModelConfig 幂等：同 revision 整包跳过、revision 变则应用', async () => {
     const ctx = makeCtx()
-    let settingsWrites = 0
+    // 一次「应用」= 写两个命名空间（llm-pi-ai 的 providers + dasep-models 的 models）。
+    const nsWrites: string[] = []
     ctx.dasepSettings = {
-        update: async () => { settingsWrites++ },
+        update: async (ns: string) => { nsWrites.push(ns) },
     } as unknown as DasepContext['dasepSettings']
 
     // 首次：无 baseline → 应用并落位 ctx.dasepModels
@@ -51,7 +52,7 @@ test('refreshModelConfig 幂等：同 revision 整包跳过、revision 变则应
     assert.equal(r1?.tenantId, 't1')
     assert.ok(ctx.dasepModels)
     assert.equal(ctx.dasepModels!.revision(), 'v1')
-    assert.equal(settingsWrites, 1)
+    assert.deepEqual(nsWrites, ['llm-pi-ai', 'dasep-models'])
 
     // 二次：同 revision → 跳过，不重写投影、不换引用
     const before = ctx.dasepModels
@@ -59,13 +60,13 @@ test('refreshModelConfig 幂等：同 revision 整包跳过、revision 变则应
     assert.equal(r2?.applied, false)
     assert.equal(r2?.revision, 'v1')
     assert.equal(ctx.dasepModels, before) // 引用未换
-    assert.equal(settingsWrites, 1) // 投影未重写
+    assert.equal(nsWrites.length, 2) // 投影未重写
 
     // 三次：revision 变化 → 应用
     const r3 = await refreshModelConfig(ctx, { fetchRegistry: async () => makeRegistry('v2') })
     assert.equal(r3?.applied, true)
     assert.equal(ctx.dasepModels!.revision(), 'v2')
-    assert.equal(settingsWrites, 2)
+    assert.equal(nsWrites.length, 4)
 })
 
 test('refreshModelConfig：空 revision（未启用版本管理）不跳过、每次都应用', async () => {

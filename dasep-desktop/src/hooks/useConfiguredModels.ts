@@ -1,48 +1,109 @@
 /**
- * useConfiguredModels —— 设置页「个人自定义模型」的数据源：三类模型直连 DSH 存储。
+ * useConfiguredModels —— 设置页「个人自定义模型」的数据源：三类模型直连 DSH 存储，
+ * **写入路径与 DSH 原生「设置 → 模型」页逐条对齐**。
  *
- * 唯一读取入口是 `settings/describe`（DSH「设置 → 模型」官方页的同款通道），
- * 一次拿到模型的**真实存储值**：
+ * ## 读取（与原生页同一批端点）
+ * - `settings/describe`                 → 命名空间的**真实存储值**（含 `user` / `base` 两层）
+ * - `session/modelCatalog`              → 仅用于给已声明路由补显示名 / 补模型清单（不新增 provider）
+ * - `llm/listConfigurableProviders`     → pi-ai 目录里有哪些路由（决定 `api` / `baseURL` 要不要写）
+ * - `credentials/describe`              → 批量查引用状态（**永不含明文**），用于「缺 Key」与占位提示
+ *
+ * 三类模型落点：
  * - LLM（主模型）      ← 命名空间 `llm-pi-ai` 的 `providers`（DSH 原生 pi-ai provider 档案，
  *                         聊天窗模型选择器同源）；
  * - Embedding / Rerank ← 命名空间 `dasep-models` 的 `models`（dasep 自建，见
  *                         dasep-desktop/host/dasep-models.ts），按 `kind` 分流。
  *
- * 两个出口，口径不同，别混用：
- * - `providers`（「已配置的模型」列表）：**只含配置里真实存在的条目**。DSH 内置适配器自带的
- *   模型（如 `llm-deepseek` 的 `DEFAULT_MODELS`）写在代码里、用户删改不了，因此**不**进列表
- *   —— 见 `configuredModels.model.ts` 的 `buildProviders`。
- * - `pools`（三个能力下拉框）：内置 catalog ∪ 已配置，因为「可选」需要能选到内置模型。
+ * ## 写入（照搬原生页的存储语义，见 src/dsh/modelProfile.ts 的逐条对照）
+ * 1. **一律走 `settings/mutate` 的 path ops**（原生页 `operations.writeSettings` 的唯一形态）：
+ *    基准是**存储中的用户段**，只命名看得见的字段 —— 不是从一份部分可见的视图重建整段。
+ * 2. **API Key 单独走 `credentials/set`**，引用名 `deriveKeyRef(route)` = `<ROUTE>_API_KEY`。
+ *    Key 与档案分开存是 DSH 的既定分法：档案里只记引用名（`apiKeyEnv`），明文只进凭证库。
+ * 3. **`apiKeyEnv` 只在「本来没有引用、且这次真的输入了 Key」时才写** —— 留空表示让 provider
+ *    走它自带的认证链（原生 ProviderEditor / CustomProviderCard 同款判断）。
+ * 4. **`models` 写了就是「替换该 route 的目录」**（vendor llm-pi-ai/src/config.ts），
+ *    所以只写用户显式选中的行，绝不把整份目录抄进去。
+ * 5. **catalog 里没有的 route 必须自报 `api`**，否则 `assertServiceable` 拒收；
+ *    catalog 路由则不写 `api` / `baseURL`，交给目录自己供。
+ * 6. **删除** = 先 `credentials/unset` 再 `settings/mutate` 的 `unset`（原生
+ *    `removeProviderProfile` 的顺序：两步幂等，第二步失败时行还在、可重试），
+ *    且回传 `undefined` revision（不设乐观锁围栏）。
  *
  * 投影规则在 `components/setting/configuredModels.model.ts`（纯逻辑，可脱机验证）；
  * 本文件只负责取数、写入与 React 状态。
- *
- * 写入：读—改—写整个列表后经 settings/update|replace 落库；settings 的写入是 live 的
- * （applies=live，落盘即时、不需要重启 DSH）。
- *
- * 端点与类型都收口在 `src/dsh/client.ts` / `types.ts`，本文件不新增 RPC。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { createRpcClient, type RpcClient } from '../dsh/client.ts'
-import { SETTINGS_NS, type DasepModelEntry, type SettingsDescribeValue, type SettingsJsonValue } from '../dsh/types.ts'
+import { createRpcClient, type LlmConfigurableProvider, type RpcClient } from '../dsh/client.ts'
 import {
+  SETTINGS_NS,
+  type CredentialInfo,
+  type DasepModelEntry,
+  type LlmDiscoveredModel,
+  type SettingsDescribeValue,
+  type SettingsNamespaceView,
+} from '../dsh/types.ts'
+import {
+  DEFAULT_PROTOCOL,
+  apiKeyFailure,
+  asRecord,
+  deriveDasepKeyRef,
+  deriveKeyRef,
+  getPath,
+  isDasepManagedRef,
+  managedCredentialRef,
+  pathOps,
+  profilePath,
+  stringAt,
+} from '../dsh/modelProfile.ts'
+import {
+  buildOrgModels,
   buildPools,
   buildProviders,
   dasepModelId,
-  derivedApiKeyEnv,
   type LlmRouteProfile,
 } from '../components/setting/configuredModels.model.ts'
-import type { ModelCapability, SettingModel, SettingProvider } from '../components/setting/modelCatalog'
+import type { ModelCapability, OrgModels, SettingModel, SettingProvider } from '../components/setting/modelCatalog'
 import type { CustomModelDraft } from '../components/setting/AddModelDialog'
 
-const client: RpcClient = createRpcClient()
+const sharedClient: RpcClient = createRpcClient()
+
+/**
+ * 一次「测试连接 / 拉取模型清单」的目标。
+ * 与原生 `LlmModelDiscoveryRequest` 同形，外加能力类型（决定派发给哪个命名空间）。
+ */
+export interface ModelProbeTarget {
+  /** 能力类型：`llm` → `llm-pi-ai`；其余 → `dasep-models`。 */
+  cap: ModelCapability
+  /** 正在编辑/测试的 route（编辑既有路由时给；适配器可据此直接作答、免网络往返）。 */
+  route?: string
+  /** 端点（表单当前显示的，允许是「已改未存」的值）。 */
+  baseURL?: string
+  /** 线协议。 */
+  api?: string
+  /** 仅用于这次探测的 Key（未存的草稿）；留空时由宿主按存储中的引用解析。 */
+  apiKey?: string
+}
+
+/** 一次探测的结果。 */
+export type ModelProbeResult =
+  | { readonly kind: 'found'; readonly models: readonly LlmDiscoveredModel[] }
+  | { readonly kind: 'refused'; readonly message: string }
 
 export interface ConfiguredModelsApi {
   /** 「已配置的模型」列表：只含配置里真实存在的条目，可编辑 / 可删除。 */
   providers: SettingProvider[]
-  /** 三个能力下拉框的可选池（内置 ∪ 已配置）。 */
+  /** 三个能力下拉框的可选池（与列表同口径：只含配置里真实存在的模型）。 */
   pools: Record<ModelCapability, SettingModel[]>
+  /**
+   * 「企业模型」tab 的当前企业统管模型（三类各一，无则 `null`）。
+   * 与企业有没有下发同真同假 —— 不编造默认值。
+   */
+  orgModels: OrgModels
+  /** pi-ai 目录里已有的 route id（catalog 路由）——决定要不要写 `api` / `baseURL`。 */
+  catalogRoutes: readonly string[]
+  /** 引用名 → 凭证状态（`credentials/describe` 的结果；供「缺 Key」与占位提示使用）。 */
+  credentials: Record<string, CredentialInfo>
   status: 'loading' | 'ready' | 'error'
   error: string | null
   /** 写操作进行中（用于禁用按钮）。 */
@@ -52,13 +113,44 @@ export interface ConfiguredModelsApi {
   saveModel: (draft: CustomModelDraft, editId: string | null) => Promise<void>
   /** 删除一条已配置模型。 */
   deleteModel: (modelId: string) => Promise<void>
+  /** 测试连接 / 拉取模型清单（`llm/discoverModels`，宿主侧发起、不受浏览器同源限制）。 */
+  testModel: (target: ModelProbeTarget) => Promise<ModelProbeResult>
 }
 
 const EMPTY_POOLS: Record<ModelCapability, SettingModel[]> = { llm: [], embedding: [], rerank: [] }
+const EMPTY_ORG: OrgModels = { llm: null, embedding: null, rerank: null }
+
+function messageOf(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason)
+}
+
+/** 一条 LLM 路由的档案路径。 */
+function routePathOf(route: string): string[] {
+  return profilePath(route)
+}
+
+/** 需要向 `credentials/describe` 查询的全部引用名（去重、去空）。 */
+function refsToDescribe(describe: SettingsDescribeValue): string[] {
+  const refs = new Set<string>()
+  const llmNs = describe.namespaces.find((n) => n.ns === SETTINGS_NS.llm)
+  for (const [route, profile] of Object.entries((llmNs?.value.providers ?? {}) as Record<string, LlmRouteProfile>)) {
+    const named = stringAt(profile, ['apiKeyEnv'])
+    refs.add(named ?? deriveKeyRef(route))
+  }
+  const dasepNs = describe.namespaces.find((n) => n.ns === SETTINGS_NS.dasepModels)
+  const entries = (dasepNs?.value.models ?? []) as DasepModelEntry[]
+  for (const entry of entries) {
+    if (stringAt(entry, ['apiKeyEnv']) !== undefined) refs.add(entry.apiKeyEnv as string)
+  }
+  return [...refs]
+}
 
 export function useConfiguredModels(): ConfiguredModelsApi {
   const [providers, setProviders] = useState<SettingProvider[]>([])
   const [pools, setPools] = useState<Record<ModelCapability, SettingModel[]>>(EMPTY_POOLS)
+  const [orgModels, setOrgModels] = useState<OrgModels>(EMPTY_ORG)
+  const [catalogRoutes, setCatalogRoutes] = useState<readonly string[]>([])
+  const [credentials, setCredentials] = useState<Record<string, CredentialInfo>>({})
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -68,17 +160,27 @@ export function useConfiguredModels(): ConfiguredModelsApi {
     setStatus('loading')
     setError(null)
     try {
-      const [describe, catalog] = await Promise.all([
-        client.describeSettings(),
-        client.modelCatalog().catch(() => null),
+      // 目录与可配置路由表是「补全展示 / 决定写什么」的旁证；取不到不该让整个页面失败。
+      const [describe, catalog, configurable] = await Promise.all([
+        sharedClient.describeSettings(),
+        sharedClient.modelCatalog().catch(() => null),
+        sharedClient.listConfigurableProviders().catch((): readonly LlmConfigurableProvider[] => []),
       ])
+      // 凭证状态：一次批量 describe（原生页同样一次问完所有行引用的引用）。
+      const refs = refsToDescribe(describe)
+      const creds = refs.length === 0
+        ? {}
+        : await sharedClient.describeCredentials(refs).catch((): Record<string, CredentialInfo> => ({}))
       if (!alive.current) return
-      setProviders(buildProviders(describe, catalog))
-      setPools(buildPools(describe, catalog))
+      setProviders(buildProviders(describe, catalog, creds))
+      setPools(buildPools(describe, catalog, creds))
+      setOrgModels(buildOrgModels(describe))
+      setCatalogRoutes(configurable.map((p) => p.provider))
+      setCredentials(creds)
       setStatus('ready')
     } catch (reason) {
       if (!alive.current) return
-      setError(reason instanceof Error ? reason.message : String(reason))
+      setError(messageOf(reason))
       setStatus('error')
     }
   }, [])
@@ -100,18 +202,18 @@ export function useConfiguredModels(): ConfiguredModelsApi {
       setBusy(true)
       setError(null)
       try {
-        const describe = await client.describeSettings()
-        if (draft.cap === 'llm') await writeLlmModel(describe, draft, editId)
-        else await writeDasepModel(describe, draft, editId)
+        const describe = await sharedClient.describeSettings()
+        if (draft.cap === 'llm') await writeLlmModel(sharedClient, describe, draft, editId, catalogRoutes)
+        else await writeDasepModel(sharedClient, describe, draft, editId)
         await load()
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : String(reason))
+        setError(messageOf(reason))
         throw reason
       } finally {
         setBusy(false)
       }
     },
-    [load],
+    [load, catalogRoutes],
   )
 
   const deleteModel = useCallback(
@@ -119,38 +221,13 @@ export function useConfiguredModels(): ConfiguredModelsApi {
       setBusy(true)
       setError(null)
       try {
-        const describe = await client.describeSettings()
-        if (modelId.startsWith('dasep:')) {
-          const ns = describe.namespaces.find((n) => n.ns === SETTINGS_NS.dasepModels)
-          const entries = [...((ns?.value.models ?? []) as DasepModelEntry[])]
-          const kept = entries.filter((e) => dasepModelId(e) !== modelId)
-          await client.replaceSettings(
-            SETTINGS_NS.dasepModels,
-            { models: kept } as unknown as Record<string, SettingsJsonValue>,
-            ns?.revision,
-          )
-        } else {
-          const ns = describe.namespaces.find((n) => n.ns === SETTINGS_NS.llm)
-          const providersMap = { ...((ns?.value.providers ?? {}) as Record<string, LlmRouteProfile>) }
-          const sep = modelId.indexOf(':')
-          const route = modelId.slice(0, sep)
-          const modelIdInRoute = modelId.slice(sep + 1)
-          const current = providersMap[route]
-          if (current !== undefined) {
-            const kept = (current.models ?? []).filter((m) => m.id !== modelIdInRoute)
-            // 模型删空后该 route 不再算「已配置」，一并移除（否则 llm-pi-ai 会留一个空路由）。
-            if (kept.length === 0) delete providersMap[route]
-            else providersMap[route] = { ...current, models: kept }
-          }
-          await client.replaceSettings(
-            SETTINGS_NS.llm,
-            { providers: providersMap } as unknown as Record<string, SettingsJsonValue>,
-            ns?.revision,
-          )
-        }
+        const describe = await sharedClient.describeSettings()
+        const creds = await sharedClient.describeCredentials(refsToDescribe(describe)).catch((): Record<string, CredentialInfo> => ({}))
+        if (modelId.startsWith('dasep:')) await deleteDasepModel(sharedClient, describe, creds, modelId)
+        else await deleteLlmModel(sharedClient, describe, creds, modelId)
         await load()
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : String(reason))
+        setError(messageOf(reason))
         throw reason
       } finally {
         setBusy(false)
@@ -159,68 +236,241 @@ export function useConfiguredModels(): ConfiguredModelsApi {
     [load],
   )
 
-  return { providers, pools, status, error, busy, reload, saveModel, deleteModel }
+  const testModel = useCallback(async (target: ModelProbeTarget): Promise<ModelProbeResult> => {
+    const ns = target.cap === 'llm' ? SETTINGS_NS.llm : SETTINGS_NS.dasepModels
+    // 目录路由只报 route：适配器直接拿自带注册表作答，比问端点更准，也不花网络往返
+    // （原生 ModelListEditor 对 catalogProvider 就是这么调的）。
+    const catalogRoute = target.cap === 'llm' && target.route !== undefined && catalogRoutes.includes(target.route)
+    const request = catalogRoute
+      ? { provider: target.route as string }
+      : {
+          ...(target.route === undefined ? {} : { provider: target.route }),
+          ...(target.baseURL === undefined || target.baseURL === '' ? {} : { baseURL: target.baseURL }),
+          // 自报协议的 route 必须带上协议，否则发现适配器不知道该怎么问端点。
+          ...(target.cap === 'llm' ? { api: target.api ?? DEFAULT_PROTOCOL } : {}),
+          ...(target.apiKey === undefined || target.apiKey === '' ? {} : { apiKey: target.apiKey }),
+        }
+    try {
+      const models = await sharedClient.discoverModels(ns, request)
+      return { kind: 'found', models }
+    } catch (reason) {
+      return { kind: 'refused', message: messageOf(reason) }
+    }
+  }, [catalogRoutes])
+
+  return {
+    providers, pools, orgModels, catalogRoutes, credentials,
+    status, error, busy, reload, saveModel, deleteModel, testModel,
+  }
 }
 
-/** 写入 LLM：在 `llm-pi-ai.providers` 的目标 route 上加 / 改一条模型。 */
-async function writeLlmModel(describe: SettingsDescribeValue, draft: CustomModelDraft, editId: string | null): Promise<void> {
-  const ns = describe.namespaces.find((n) => n.ns === SETTINGS_NS.llm)
-  const providersMap = { ...((ns?.value.providers ?? {}) as Record<string, LlmRouteProfile>) }
-  const route = draft.providerId
-  const current: LlmRouteProfile = providersMap[route] ?? {}
-  const models = [...(current.models ?? [])]
-  const nextModel = { id: draft.modelName, name: draft.modelName }
+/* ────────────────────────────────────────────────────────────────────────────
+ * 写入
+ * ──────────────────────────────────────────────────────────────────────────── */
 
+/** 取命名空间视图；缺了就是 profile 没挂该插件，直接报出来而不是静默什么都不做。 */
+function namespaceOf(describe: SettingsDescribeValue, ns: string): SettingsNamespaceView {
+  const found = describe.namespaces.find((n) => n.ns === ns)
+  if (found === undefined) {
+    throw new Error(`DSH 未挂载 "${ns}" 命名空间（profile 缺少对应插件条目）`)
+  }
+  return found
+}
+
+/** 登录 Key 的字段级校验；不过就抛（与弹窗的按钮禁用同一套规则）。 */
+function requireValidKey(draft: CustomModelDraft): string {
+  const value = draft.apiKey?.trim() ?? ''
+  if (value.length === 0) return ''
+  const failure = apiKeyFailure(value)
+  if (failure !== undefined) {
+    throw new Error(failure === 'keyBlank' ? 'API Key 只有空白字符' : 'API Key 含非法字符（须为可打印 ASCII、不含空格）')
+  }
+  return value
+}
+
+/**
+ * 写入 LLM：在 `llm-pi-ai` 的 `providers.<route>` 档案上做最小的 path ops 编辑。
+ *
+ * 导出是为了能脱离浏览器直接跑真机断言（见 `.workbuddy/verify-model-storage-native.mjs`）——
+ * 参数里的 `client` 就是页面用的那个组合客户端，页面里传模块级单例。
+ * @param client - RPC 客户端。
+ * @param describe - 当前设置视图。
+ * @param draft - 表单草稿（route = `providerId`）。
+ * @param editId - 编辑的模型 id（`<route>:<modelId>`），`null` 表示新增。
+ * @param catalogRoutes - pi-ai 目录里已有的 route id。
+ */
+export async function writeLlmModel(
+  client: RpcClient,
+  describe: SettingsDescribeValue,
+  draft: CustomModelDraft,
+  editId: string | null,
+  catalogRoutes: readonly string[],
+): Promise<void> {
+  const ns = namespaceOf(describe, SETTINGS_NS.llm)
+  const route = draft.providerId
+  const path = routePathOf(route)
+  // 基准 = **用户层**的子档案（原生页 `committedOriginal`）。不是生效值：从一份含基座层的
+  // 视图重建，会把用户没写过的字段一并写进用户层。
+  const before = asRecord(getPath(ns.user, path))
+  const effective = asRecord(getPath(ns.value, path))
+  const next: Record<string, unknown> = { ...before }
+
+  const displayName = draft.providerName.trim()
+  if (displayName !== '') next.displayName = displayName
+
+  // catalog 路由默认不写 api / baseURL：协议与端点由目录自己供（vendor config.ts 的
+  // profile.api 注释：「省略则沿用该 route 已有的目录模型各自协议，这正是目录路由不需要
+  // 协议的原因」）。目录里没有的 route 则**必须**自报，否则 llm-pi-ai 的 assertServiceable 拒收。
+  // 草稿里的 endpoint 只在「用户动过输入框」或「非目录路由」时才有值（见 AddModelDialog）。
+  const declared = !catalogRoutes.includes(route)
+  const baseURL = draft.endpoint.trim()
+  if (declared) {
+    next.api = stringAt(before, ['api']) ?? stringAt(effective, ['api']) ?? DEFAULT_PROTOCOL
+  }
+  if (baseURL !== '') next.baseURL = baseURL
+
+  // models 写了就是「替换该 route 的目录」——只写用户显式选中的行。
+  const models = Array.isArray(before.models)
+    ? [...(before.models as { id: string; name?: string }[])]
+    : []
+  const nextModel = { id: draft.modelName, name: draft.modelName }
   if (editId !== null) {
-    const sep = editId.indexOf(':')
-    const oldId = editId.slice(sep + 1)
+    const oldId = editId.slice(editId.indexOf(':') + 1)
     const index = models.findIndex((m) => m.id === oldId)
     if (index >= 0) models[index] = { ...models[index], id: draft.modelName, name: draft.modelName }
-    else models.push(nextModel)
+    else if (!models.some((m) => m.id === draft.modelName)) models.push(nextModel)
   } else if (!models.some((m) => m.id === draft.modelName)) {
     models.push(nextModel)
   }
+  next.models = models
 
-  // catalog 里没有的路由必须显式声明协议，否则 llm-pi-ai 的 assertServiceable 会拒收
-  // （vendor llm-pi-ai/src/config.ts：只在 catalog 路由外做这一步，避免覆盖 catalog 自带协议）。
-  const catalogRoutes = await client.listConfigurableProviders().catch(() => [])
-  const known = new Set(catalogRoutes.map((p) => p.provider))
-  const baseURL = draft.endpoint.trim()
-  providersMap[route] = {
-    ...current,
-    displayName: current.displayName ?? draft.providerName,
-    ...(current.baseURL === undefined && baseURL !== '' ? { baseURL } : {}),
-    apiKeyEnv: current.apiKeyEnv ?? derivedApiKeyEnv(route),
-    ...(current.api === undefined && !known.has(route) ? { api: 'openai-completions' } : {}),
-    models,
+  // Key：引用名沿用档案已有的，否则按约定派生。
+  const keyValue = requireValidKey(draft)
+  const keyRef = stringAt(effective, ['apiKeyEnv']) ?? stringAt(before, ['apiKeyEnv']) ?? deriveKeyRef(route)
+  if (keyValue !== '' && stringAt(effective, ['apiKeyEnv']) === undefined) {
+    next.apiKeyEnv = keyRef
   }
 
-  await client.updateSettings(
-    SETTINGS_NS.llm,
-    { providers: providersMap } as unknown as Record<string, SettingsJsonValue>,
-    ns?.revision,
-  )
+  const ops = pathOps(path, before, next)
+  if (ops.length > 0) {
+    await client.mutateSettings(SETTINGS_NS.llm, ops, ns.revision)
+  }
+  if (keyValue !== '') await client.setCredential(keyRef, keyValue)
 }
 
-/** 写入 Embedding / Rerank：在 `dasep-models.models` 里加 / 改一条登记。 */
-async function writeDasepModel(describe: SettingsDescribeValue, draft: CustomModelDraft, editId: string | null): Promise<void> {
-  const ns = describe.namespaces.find((n) => n.ns === SETTINGS_NS.dasepModels)
-  const entries = [...((ns?.value.models ?? []) as DasepModelEntry[])]
+/**
+ * 写入 Embedding / Rerank：在 `dasep-models.models` 里加 / 改一条登记（导出理由同
+ * {@link writeLlmModel}）。
+ * @param client - RPC 客户端。
+ * @param describe - 当前设置视图。
+ * @param draft - 表单草稿。
+ * @param editId - 编辑的条目 id（`dasepModelId`），`null` 表示新增。
+ */
+export async function writeDasepModel(
+  client: RpcClient,
+  describe: SettingsDescribeValue,
+  draft: CustomModelDraft,
+  editId: string | null,
+): Promise<void> {
+  const ns = namespaceOf(describe, SETTINGS_NS.dasepModels)
+  const before = asRecord(getPath(ns.user, []))
+  const entries = Array.isArray(before.models) ? [...(before.models as DasepModelEntry[])] : []
+  const kind = draft.cap === 'rerank' ? 'rerank' : 'embedding'
   const baseURL = draft.endpoint.trim()
+  const keyValue = requireValidKey(draft)
+  const existing = editId === null ? undefined : entries.find((e) => dasepModelId(e) === editId)
+  const keyRef = stringAt(existing, ['apiKeyEnv']) ?? deriveDasepKeyRef(kind, draft.providerId)
+
   const next: DasepModelEntry = {
-    kind: draft.cap === 'rerank' ? 'rerank' : 'embedding',
+    kind,
+    // 显式写 local：设置页新增的都是用户自配，不能被当成企业统管（只读）。
+    source: 'local',
     name: draft.modelName,
     provider: draft.providerName.trim() || undefined,
     model: draft.modelName,
     ...(baseURL !== '' ? { baseURL } : {}),
+    // 与 LLM 同规则：只在这次真的输入了 Key 时才记引用名，否则保持 provider 自带认证。
+    ...(keyValue !== '' || stringAt(existing, ['apiKeyEnv']) !== undefined ? { apiKeyEnv: keyRef } : {}),
   }
   const index = editId === null ? -1 : entries.findIndex((e) => dasepModelId(e) === editId)
   if (index >= 0) entries[index] = next
   else if (!entries.some((e) => dasepModelId(e) === dasepModelId(next))) entries.push(next)
 
-  await client.replaceSettings(
-    SETTINGS_NS.dasepModels,
-    { models: entries } as unknown as Record<string, SettingsJsonValue>,
-    ns?.revision,
+  const after = { ...before, models: entries }
+  const ops = pathOps([], before, after)
+  if (ops.length > 0) {
+    await client.mutateSettings(SETTINGS_NS.dasepModels, ops, ns.revision)
+  }
+  if (keyValue !== '') await client.setCredential(keyRef, keyValue)
+}
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 删除（顺序照搬原生 removeProviderProfile：先凭据、后配置；两步都幂等）
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * 删一条 LLM 模型；该 route 的模型被删空时连档案一起删，并顺手清掉本页管理的凭据。
+ * @param client - RPC 客户端。
+ * @param describe - 当前设置视图。
+ * @param creds - 引用名 → 凭证状态。
+ * @param modelId - 模型 id（`<route>:<modelId>`）。
+ */
+export async function deleteLlmModel(
+  client: RpcClient,
+  describe: SettingsDescribeValue,
+  creds: Record<string, CredentialInfo>,
+  modelId: string,
+): Promise<void> {
+  const ns = namespaceOf(describe, SETTINGS_NS.llm)
+  const sep = modelId.indexOf(':')
+  const route = modelId.slice(0, sep)
+  const modelInRoute = modelId.slice(sep + 1)
+  const path = routePathOf(route)
+  const before = asRecord(getPath(ns.user, path))
+  const effective = asRecord(getPath(ns.value, path))
+  const models = (Array.isArray(before.models) ? (before.models as { id: string }[]) : [])
+    .filter((m) => m.id !== modelInRoute)
+
+  if (models.length > 0) {
+    const ops = pathOps(path, before, { ...before, models })
+    if (ops.length > 0) await client.mutateSettings(SETTINGS_NS.llm, ops, ns.revision)
+    return
+  }
+
+  // 模型删空 → 与原生页「移除 provider」一致：先卸凭据（引用名属于本页派生的那个才卸），
+  // 再 unset 整段档案；unset 不回传 revision（原生传 undefined，不设围栏）。
+  const named = stringAt(effective, ['apiKeyEnv'])
+  const keyRef = managedCredentialRef(named, route, named === undefined ? undefined : creds[named])
+  if (keyRef !== undefined) await client.unsetCredential(keyRef)
+  await client.mutateSettings(
+    SETTINGS_NS.llm,
+    [{ op: 'unset', path }],
+    undefined,
   )
+}
+
+/**
+ * 删一条 Embedding / Rerank 登记；凭据只卸「本页派生」的那条。
+ * @param client - RPC 客户端。
+ * @param describe - 当前设置视图。
+ * @param creds - 引用名 → 凭证状态。
+ * @param modelId - 条目 id（`dasepModelId`）。
+ */
+export async function deleteDasepModel(
+  client: RpcClient,
+  describe: SettingsDescribeValue,
+  creds: Record<string, CredentialInfo>,
+  modelId: string,
+): Promise<void> {
+  const ns = namespaceOf(describe, SETTINGS_NS.dasepModels)
+  const before = asRecord(getPath(ns.user, []))
+  const all = Array.isArray(before.models) ? (before.models as DasepModelEntry[]) : []
+  const removed = all.find((e) => dasepModelId(e) === modelId)
+  const after = { ...before, models: all.filter((e) => dasepModelId(e) !== modelId) }
+  const ref = removed === undefined ? undefined : stringAt(removed, ['apiKeyEnv'])
+  if (isDasepManagedRef(ref) && creds[ref as string]?.configured === true && creds[ref as string]?.writable === true) {
+    await client.unsetCredential(ref as string)
+  }
+  const ops = pathOps([], before, after)
+  if (ops.length > 0) await client.mutateSettings(SETTINGS_NS.dasepModels, ops, ns.revision)
 }

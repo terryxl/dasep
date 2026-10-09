@@ -96,7 +96,7 @@ export default function GeneralSettings() {
       </div>
 
       {/* 浮层 + 创建项目 + 目录浏览器 + 选择器蒙层：与聊天窗共用同一套（高于设置蒙层 900 浮起） */}
-      <WorkspaceFlow anchor={btnRef.current} open={wsOpen} onOpenChange={setWsOpen} zIndex={950} />
+      <WorkspaceFlow anchor={btnRef.current} open={wsOpen} onOpenChange={setWsOpen} zIndex={950} placement="top-left" />
     </>
   );
 }

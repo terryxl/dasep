@@ -63,3 +63,9 @@
     # 独立工具 API（壳 UI ↔ 桌面后台）：/api/dasep/*（channel=dasep）
     - id: dasep-tools
       name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-tools.ts'
+
+    # 已登记工作空间列表桥：/api/dasep-workspaces/*（channel=dasep-workspaces）。
+    # 有依赖官方运行时服务 workspaceRegistry 的插件（与机制独立的 dasep-tools 相反，
+    # 目的就是要读 DSH 的注册表）。新增方法见 host/dasep-workspaces.ts。
+    - id: dasep-workspaces
+      name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-workspaces.ts'

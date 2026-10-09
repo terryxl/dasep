@@ -204,10 +204,22 @@ export const SETTINGS_NS = {
   dasepModels: 'dasep-models',
 } as const
 
+/**
+ * 模型来源：`cloud` = 企业统管（云端下发，配置面只读）；`local` = 用户自配（可改可删）。
+ *
+ * 两类的判据不同，别混用：
+ *  - Embedding / Rerank：读 `dasep-models.models[].source`（本命名空间是我们自己的 schema）；
+ *  - LLM：读 `apiKeyEnv` 的 {@link isCloudManagedRef} 前缀（`llm-pi-ai` 的档案是严格 schema，
+ *    塞不进自造字段，而 `apiKeyEnv` 本来就是「这条走哪套 Key」的判据）。
+ */
+export type ModelSource = 'cloud' | 'local'
+
 /** `dasep-models` 命名空间里的一条登记记录（与 host/dasep-models.ts 的 Config 对齐）。 */
 export interface DasepModelEntry {
   /** 能力类型。 */
   readonly kind: 'embedding' | 'rerank'
+  /** 来源；旧数据没有这个字段，按 {@link ModelSource} 的默认（local）处理。 */
+  readonly source?: ModelSource
   /** 展示名。 */
   readonly name: string
   /** 供应商标识。 */
@@ -220,4 +232,97 @@ export interface DasepModelEntry {
   readonly apiKeyEnv?: string
   /** 向量维度（仅 embedding）。 */
   readonly dimensions?: number
+}
+
+/**
+ * 云端统管 Key 的标记串前缀 —— **必须与 `dasep-common` 的 `cloudKeyMarker` 保持一致**
+ * （契约源：`dasep-common/src/types/model.types.ts` 的 `MARKER_PREFIX`）。
+ *
+ * 前端**故意抄一份**而不 import：`dasep-common` 是 Node 侧包，只为这一个常量把它拉进浏览器
+ * 产物不划算。一致性由 `.workbuddy/verify-configured-models.mjs` 对真机数据断言兜住
+ * （云端写入的 `apiKeyEnv` 必须能被这里识别成 cloud）。
+ */
+export const CLOUD_KEY_MARKER_PREFIX = 'DASEP_CLOUD_LLM'
+
+/** 该凭据引用名是否代表一条**云端统管**的 Key（见 {@link CLOUD_KEY_MARKER_PREFIX}）。 */
+export function isCloudManagedRef(ref: string | undefined): boolean {
+  return typeof ref === 'string' && ref.startsWith(`${CLOUD_KEY_MARKER_PREFIX}_`)
+}
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 下面是「设置 → 模型」原生页用的那批端点对应的线侧类型。
+ * 镜像来源：packages/settings/settings/src/types.ts、packages/credentials/*、packages/llm/llm。
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * settings 的一次路径寻址编辑（镜像 vendor `SettingsPathOpView`）。
+ *
+ * 这是 `settings/mutate` 的载荷单元，也是原生 ProviderEditor 唯一使用的写入方式：
+ * `set` 在路径处写值（中间对象按需创建），`unset` 删掉该路径。
+ */
+export type SettingsPathOpView =
+  | { readonly op: 'set'; readonly path: readonly string[]; readonly value: SettingsJsonValue }
+  | { readonly op: 'unset'; readonly path: readonly string[] }
+
+/**
+ * 一条凭证引用的状态（镜像 vendor `CredentialInfo`）。
+ *
+ * **永不携带明文**：`credentials/describe` 只回答「配没配、能不能写、值从哪来」。
+ */
+export interface CredentialInfo {
+  /** 该引用下已有值。 */
+  readonly configured: boolean
+  /** 值的来源（如 `file` 表示落在 `.credentials.yaml`）；未配置时缺省。 */
+  readonly source?: string
+  /** 当前部署是否允许改这条引用（只读来源遮蔽时为 false）。 */
+  readonly writable: boolean
+}
+
+/** `llm/listProviders` 的一个条目（镜像 vendor `LlmProviderInfo` 的最小面）。 */
+export interface LlmProviderInfo {
+  /** provider 路由 id。 */
+  readonly id: string
+  /** 展示名。 */
+  readonly name: string
+  /** 该路由是否已注册成可用适配器。 */
+  readonly active?: boolean
+  /** 该路由的配置诊断（有助于修复；其余模型可能仍可用）。 */
+  readonly error?: string
+}
+
+/**
+ * 一次 provider 端点探测的入参（镜像 vendor `LlmModelDiscoveryRequest`）。
+ *
+ * 携带的是「用户正在编辑的草稿」而不是一个已存路由：正在添加的 provider 还没有 route 可指。
+ */
+export interface LlmModelDiscoveryRequest {
+  /**
+   * 草稿正在编辑的 route（编辑既有路由时给）。适配器已经认识它的模型时，会直接拿自带
+   * 注册表回答 —— 那是更好的答案，且不花网络往返。
+   */
+  readonly provider?: string
+  /** 要问的端点。适配器已能描述的路由可以不给。 */
+  readonly baseURL?: string
+  /** 端点说的线协议（草稿指定了就给）。 */
+  readonly api?: string
+  /** 仅用于这次探测的凭据；harness 不会存它。 */
+  readonly apiKey?: string
+}
+
+/**
+ * 端点自报的一个模型（镜像 vendor `LlmDiscoveredModel` 的展示面）。
+ *
+ * 除 id 外都可选 —— 多数供应商只报 id。
+ */
+export interface LlmDiscoveredModel {
+  /** 端点接受的模型 id。 */
+  readonly id: string
+  /** 端点给了人类可读名时用它。 */
+  readonly name?: string
+  /** 上下文窗口（端点披露时）。 */
+  readonly contextWindow?: number
+  /** 最大输出 token（端点披露时）。 */
+  readonly maxTokens?: number
+  /** 可接受的输入类型（探测到时为 `input` 字段的值）。 */
+  readonly inputModalities?: readonly string[]
 }

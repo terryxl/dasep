@@ -33,6 +33,10 @@ import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common/dsh-tools
 import type { UploadDayLogsResult } from 'dasep-common'
 import type {
   CommandDescriptor,
+  CredentialInfo,
+  LlmDiscoveredModel,
+  LlmModelDiscoveryRequest,
+  LlmProviderInfo,
   ModelCatalog,
   SessionCreateRequest,
   SessionCreateValue,
@@ -43,6 +47,7 @@ import type {
   SettingsDescribeValue,
   SettingsJsonValue,
   SettingsNamespaceView,
+  SettingsPathOpView,
   SkillEntry,
   SkillListValue,
 } from './types.ts'
@@ -83,18 +88,15 @@ export interface WorkspaceValue {
 }
 
 /**
- * 「最近使用过的工作空间」——由会话归属反推，而不是我们自己的选择记录。
+ * dasep-workspaces 桥 `list` 的返回值（host/dasep-workspaces.ts）。
  *
- * DSH 判定会话归属哪个工作空间的唯一依据是 `canonical(cwd) === workspace.path`
- * （vendor .../workspace/src/index.ts:844），所以「某目录下开过会话」即等价于
- * 「用过该工作空间」。`session/list` 本身按活跃度降序，按 cwd 去重后取前 N 个
- * 就是「最近使用的 N 个工作空间」。
+ * 语义 = DSH 工作空间**注册表**全量（display order：新登记在前）：只有
+ * `workspace/create` 创建/登记过的目录才在列；仅开过会话、没登记过的目录
+ * 不是工作空间，不入列 —— 与旧「最近使用（开过会话）」是两种口径。
  */
-export interface RecentWorkspace {
-  /** 目录绝对路径（即工作空间的 `path`）。 */
-  readonly path: string
-  /** 该目录下最近一次会话活动时间（epoch ms），列表即按它降序。 */
-  readonly lastUsedAt: number
+export interface WorkspaceListValue {
+  /** 全部已登记工作空间。 */
+  readonly workspaces: readonly WorkspaceView[]
 }
 
 /**
@@ -146,6 +148,16 @@ const SKILLS_CHANNEL = 'skills'
  * 顺带挂出 `credentials` 命名空间。
  */
 const SETTINGS_CHANNEL = 'settings'
+/**
+ * 凭证通道（vendor `CredentialsController`，与 `settings` 同包挂载 ——
+ * 见 packages/api/settings-controller/src/credentials.ts）。
+ *
+ * 三条方法：`describe(refs)`（批量查状态，**永不返明文**）/ `set(ref, value)` /
+ * `unset(ref)`。引用名须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`。
+ */
+const CREDENTIALS_CHANNEL = 'credentials'
+/** dasep-workspaces 桥通道（host/dasep-workspaces.ts，与官方 RPC 无关的 dasep channel）。 */
+const DASEP_WORKSPACES_CHANNEL = 'dasep-workspaces'
 /** LLM 注册表通道（vendor packages/llm/llm，服务名 `llm`）。 */
 const LLM_CHANNEL = 'llm'
 
@@ -176,14 +188,6 @@ export interface DshClient {
    */
   listSkills(sessionId: string): Promise<readonly SkillEntry[]>
   /**
-   * 最近使用过的工作空间，按最近使用倒序。
-   *
-   * 「使用过」= 在该目录下创建过会话（DSH 用 canonical cwd 判定归属），
-   * 因此只选过、没开过会话的目录不会出现在结果里。
-   * @param limit - 省略则返回全部（UI 侧用可视区高度 + 滚动呈现）。
-   */
-  recentWorkspaces(limit?: number): Promise<readonly RecentWorkspace[]>
-  /**
    * 列出一层目录（不传 path 则列家目录）。
    * 需要 **browse** 后端（见 patch：只挂 directory-picker-browse）。
    */
@@ -209,6 +213,21 @@ export interface DshClient {
    * 同时也可用于给「添加模型」的供应商下拉框提供候选。
    */
   listConfigurableProviders(): Promise<readonly LlmConfigurableProvider[]>
+  /** 列出**已注册成可用适配器**的 provider 路由（`llm/listProviders`）。 */
+  listProviders(): Promise<readonly LlmProviderInfo[]>
+  /**
+   * 问一个 provider 端点它提供哪些模型（`llm/discoverModels`）。
+   *
+   * 这是 DSH 原生的「测试连接 / 拉取模型清单」能力：原生页的 `fetchModels` 与
+   * `ModelListEditor` 的 catalogProvider 都用它。走的是**宿主进程**发起的请求，
+   * 因此不受浏览器同源/CORS 限制；`apiKey` 只用于这一次探测、harness 不落库。
+   *
+   * `settingsNs` 决定由哪个已注册的发现适配器来答（`llm-pi-ai` 是原生那一个；
+   * `dasep-models` 由我们自己的 host 插件注册，见 dasep-desktop/host/dasep-models.ts）。
+   * @param settingsNs - 命名空间（该适配器族）。
+   * @param request - 端点事实（按表单当前显示的内容给）。
+   */
+  discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest): Promise<readonly LlmDiscoveredModel[]>
   /**
    * 读取设置文档：全部命名空间的（已遮罩）视图 + 当前 profile 是否可写。
    *
@@ -223,6 +242,9 @@ export interface DshClient {
    *
    * 只放行 `.volatile()` 路径（其余报 `settings/rejected`）；乐观锁不一致报
    * `settings/conflict`。写入即生效（applies=live），不需要重启。
+   *
+   * 注意：模型配置**不要**用它 —— 原生页一律走 {@link mutateSettings}。
+   * 本方法保留给「整段字段一起换」的场景（如设置·通用里的 `defaultWorkspace`）。
    * @param ns - 命名空间（= profile patch 的插件条目 id，见 types.ts 的 SETTINGS_NS）。
    * @param patch - 合并进去的字段（对象逐层合并；数组整体替换）。
    * @param expectedRevision - describe 拿到的 revision；省略则跳过乐观锁校验。
@@ -233,20 +255,50 @@ export interface DshClient {
     expectedRevision?: number,
   ): Promise<SettingsNamespaceView>
   /**
-   * 重置全部可编辑字段后写入给定字段（settings/replace；普通配置层保留）——
-   * 「整体覆盖」语义，例如把某个列表换成新数组。
+   * 按路径对某命名空间的**用户段**做有序编辑（`settings/mutate`）。
+   *
+   * 这是 DSH 原生「设置 → 模型」页唯一的写入方式（`operations.writeSettings` →
+   * `ctx.remote.settings.mutate`）。相比 `update`/`replace`：
+   *  - ops 是**路径寻址**的，只碰你点名的字段，不会把「卡片看不见的字段」从部分可见的
+   *    视图重建一遍（那是会删字段的）；
+   *  - 解析基准是**存储中的用户段**，不是调用方上次读到的快照；
+   *  - `unset` 一个对象键时，宿主会取 base 层的继承值；继承值不存在才真删。
+   * @param ns - 命名空间。
+   * @param ops - 有序编辑（`set` / `unset`）。
+   * @param expectedRevision - 读到的 revision；不一致报 `settings/conflict`。
+   *   原生页：**创建/保存**回传 revision（乐观锁），**删除**传 `undefined`（不设围栏）。
    */
-  replaceSettings(
+  mutateSettings(
     ns: string,
-    section: Record<string, SettingsJsonValue>,
+    ops: readonly SettingsPathOpView[],
     expectedRevision?: number,
   ): Promise<SettingsNamespaceView>
+  /**
+   * 批量读取凭证引用状态（`credentials/describe`）。
+   * @param refs - 引用名列表（须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，最多 64 个）。
+   * @returns 每个引用名到其状态的映射；**永不包含明文**。
+   */
+  describeCredentials(refs: readonly string[]): Promise<Record<string, CredentialInfo>>
+  /**
+   * 写入一条凭证（`credentials/set`）。值只单向过线：没有任何读接口会把它取回。
+   * @param ref - 引用名。
+   * @param value - 非空明文。
+   */
+  setCredential(ref: string, value: string): Promise<void>
+  /** 删除一条凭证引用（`credentials/unset`，幂等）。 */
+  unsetCredential(ref: string): Promise<void>
 }
 
 /** DASEP 工具 API 客户端面（channel=`dasep`）。后续新增工具方法都加在这里。 */
 export interface DasepClient {
   /** 工具 API：按日期压缩 ~/.dasep/logs/<dateKey> 目录并上传 SaaS。 */
   uploadDayLogs(date: string): Promise<UploadDayLogsResult>
+  /**
+   * 全部**已登记**工作空间（dasep-workspaces 桥 → DSH 注册表，display order：
+   * 新登记在前；带 `title` 项目名）。与旧「会话反推」不同：只 `workspace/create`
+   * 创建/登记过的目录才在列。
+   */
+  listWorkspaces(): Promise<readonly WorkspaceView[]>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -275,23 +327,6 @@ export function createDshClient(rpc?: DshRpcCaller): DshClient {
       caller.call<SkillListValue>(`${SKILLS_CHANNEL}/list`, {
         args: { request: { sessionId } },
       }).then((value) => value.skills),
-    // 「最近使用的工作空间」不需要新端点：session/list 已按活跃度降序，且每项带 cwd；
-    // 按 cwd 去重即得（首个出现的即该目录最近一次活动）。
-    async recentWorkspaces(limit?: number) {
-      const { items } = await caller.call<SessionListValue>(`${CHANNEL}/list`, { args: { _request: {} } })
-      const seen = new Set<string>()
-      const out: RecentWorkspace[] = []
-      for (const item of items) {
-        const path = item.cwd?.trim()
-        if (!path) continue
-        const key = workspacePathKey(path)
-        if (seen.has(key)) continue
-        seen.add(key)
-        out.push({ path, lastUsedAt: item.updatedAt })
-        if (limit !== undefined && out.length >= limit) break
-      }
-      return out
-    },
     // 目录端点参数名对齐 @Remote 签名：list(path?) / createDirectory(path, name)。
     // path 省略时序列化会丢掉该 key，等于「列家目录」（后端默认）。
     listDirectory: (path?: string) =>
@@ -317,21 +352,33 @@ export function createDshClient(rpc?: DshRpcCaller): DshClient {
       }
     },
     // settings 通道参数名对齐 @Remote 签名：describe() / update(ns, patch, expectedRevision)
-    // / replace(ns, section, expectedRevision)。注意**不是** `_request` 包装（对比 session/list）：
+    // / mutate(ns, ops, expectedRevision)。注意**不是** `_request` 包装（对比 session/list）：
     // typert gateway 按描述符逐个校验 args 字段，包一层会被判 `unexpected "_request"`。
     // expectedRevision 缺省时不发该键（描述符里是可选参数）。
     listConfigurableProviders: () =>
       caller.call<readonly LlmConfigurableProvider[]>(`${LLM_CHANNEL}/listConfigurableProviders`, { args: {} }),
+    listProviders: () =>
+      caller.call<readonly LlmProviderInfo[]>(`${LLM_CHANNEL}/listProviders`, { args: {} }),
+    // discoverModels(settingsNs, request, signal?) —— 请求体形参名就是 settingsNs / request。
+    discoverModels: (settingsNs, request) =>
+      caller.call<readonly LlmDiscoveredModel[]>(`${LLM_CHANNEL}/discoverModels`, { args: { settingsNs, request } }),
     describeSettings: () =>
       caller.call<SettingsDescribeValue>(`${SETTINGS_CHANNEL}/describe`, { args: {} }),
     updateSettings: (ns, patch, expectedRevision) =>
       caller.call<SettingsNamespaceView>(`${SETTINGS_CHANNEL}/update`, {
         args: { ns, patch, expectedRevision },
       }),
-    replaceSettings: (ns, section, expectedRevision) =>
-      caller.call<SettingsNamespaceView>(`${SETTINGS_CHANNEL}/replace`, {
-        args: { ns, section, expectedRevision },
+    mutateSettings: (ns, ops, expectedRevision) =>
+      caller.call<SettingsNamespaceView>(`${SETTINGS_CHANNEL}/mutate`, {
+        args: { ns, ops, expectedRevision },
       }),
+    // credentials 通道：describe(refs) / set(ref, value) / unset(ref)。同样扁平形参名。
+    describeCredentials: (refs) =>
+      caller.call<Record<string, CredentialInfo>>(`${CREDENTIALS_CHANNEL}/describe`, { args: { refs: [...refs] } }),
+    setCredential: (ref, value) =>
+      caller.call<void>(`${CREDENTIALS_CHANNEL}/set`, { args: { ref, value } }),
+    unsetCredential: (ref) =>
+      caller.call<void>(`${CREDENTIALS_CHANNEL}/unset`, { args: { ref } }),
   }
 }
 
@@ -347,6 +394,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.uploadDayLogs}`,
         { args: { date } },
       ),
+    listWorkspaces: () =>
+      caller.call<WorkspaceListValue>(
+        `${DASEP_WORKSPACES_CHANNEL}/list`,
+        { args: {} },
+      ).then((value) => value.workspaces),
   }
 }
 

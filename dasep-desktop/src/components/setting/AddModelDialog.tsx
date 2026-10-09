@@ -7,6 +7,7 @@ import {
   type ModelCapability,
   type ModelKind,
 } from "./modelCatalog";
+import { ROUTE_PATTERN, apiKeyFailure, deriveKeyRef } from "../../dsh/modelProfile.ts";
 import styles from "../../styles/add-model-dialog.module.scss";
 
 /**
@@ -56,6 +57,10 @@ const LOCAL_PROVIDERS: ProviderOption[] = [
 ];
 
 export interface CustomModelDraft {
+  /**
+   * route id —— 就是写进 `llm-pi-ai.providers` 的那个键，也是派生根凭证引用名
+   * （`<ROUTE>_API_KEY`）的词干。所以它必须满足 DSH 的 `ROUTE_PATTERN`。
+   */
   providerId: string;
   providerName: string;
   initial: string;
@@ -65,6 +70,21 @@ export interface CustomModelDraft {
   modelName: string;
   /** 能力类型：主模型 / Embedding / Rerank。 */
   cap: ModelCapability;
+  /**
+   * 用户这次输入的 API Key 明文。**只在输入框非空时才有值**：
+   * 留空表示「不修改已保存的 Key」（编辑时）或「不配 Key、走 provider 自带认证链」（新建）。
+   * 落库走 DSH 的 `credentials/set`，引用名由 route 派生；这里从不回读明文。
+   */
+  apiKey?: string;
+}
+
+/** 一次「测试连接」的结果（由调用方接 DSH 的模型发现能力）。 */
+export interface TestOutcome {
+  ok: boolean;
+  /** 失败原因（被拒时的宿主诊断）。 */
+  message?: string;
+  /** 成功时端点自报的模型数。 */
+  count?: number;
 }
 
 type TestState = "idle" | "testing" | "ok" | "error";
@@ -72,40 +92,67 @@ type TestState = "idle" | "testing" | "ok" | "error";
 export default function AddModelDialog({
   onClose,
   onSubmit,
+  onTest,
   initial,
+  catalogRoutes = [],
+  keyConfigured = false,
 }: {
   onClose: () => void;
   onSubmit: (draft: CustomModelDraft) => void;
+  /** 测试连接：交由调用方走 DSH 的 `llm/discoverModels`（宿主侧发起，不受同源限制）。 */
+  onTest?: (draft: CustomModelDraft) => Promise<TestOutcome>;
   /** 传入则为「编辑」模式：预填该模型的配置。 */
   initial?: CustomModelDraft;
+  /** pi-ai 目录里已有的 route id：是目录路由就不必写端点，也不必自报协议。 */
+  catalogRoutes?: readonly string[];
+  /** 编辑既有模型且其引用已配好 Key —— 用于把 Key 输入框的占位换成「留空则不修改」。 */
+  keyConfigured?: boolean;
 }) {
   const initKind = initial?.kind ?? "cloud";
   const initOptions = initKind === "cloud" ? CLOUD_PROVIDERS : LOCAL_PROVIDERS;
-  const initProviderId = initOptions.some((o) => o.id === initial?.providerId)
-    ? (initial as CustomModelDraft).providerId
-    : initOptions[0].id;
+  // 编辑时回填供应商：先按 route id 找，找不到再按展示名找（Embedding / Rerank 的分组只存了展示名）；
+  // 都找不到才落到「自定义」并把原值填进路由标识（用户自定义过 route 的情况）。
+  const initOption =
+    initOptions.find((o) => o.id === initial?.providerId) ??
+    initOptions.find((o) => o.name === initial?.providerName);
+  const initProviderId = initial === undefined
+    ? initOptions[0].id
+    : initOption?.id ?? initOptions[initOptions.length - 1].id;
   const [kind, setKind] = useState<ModelKind>(initKind);
   const options = kind === "cloud" ? CLOUD_PROVIDERS : LOCAL_PROVIDERS;
   const [providerId, setProviderId] = useState(initProviderId);
   const provider = options.find((o) => o.id === providerId) ?? options[0];
+  /**
+   * 自定义供应商的 route id（如 `acme-gateway`）。内置清单里的 id 由我们定死，
+   * 自定义时由用户取 —— 原生页的创建卡片也是这么做的（route id 是**被选**出来的，
+   * 在它被命名之前那个 settings 地址根本不存在）。
+   */
+  const [customRoute, setCustomRoute] = useState(
+    initOption === undefined ? (initial?.providerId ?? "") : "",
+  );
+  const isCustom = providerId.startsWith("custom-");
+  const routeId = isCustom ? customRoute.trim() : providerId;
+  const routeInvalid = routeId.length > 0 && !ROUTE_PATTERN.test(routeId);
+  const isCatalogRoute = catalogRoutes.includes(routeId);
   const [modelName, setModelName] = useState(initial?.modelName ?? "");
-  const [endpoint, setEndpoint] = useState(initial?.endpoint ?? provider.endpoint);
+  const [endpoint, setEndpoint] = useState(initial?.endpoint ?? (isCatalogRoute ? "" : provider.endpoint));
+  /**
+   * 用户是否动过端点输入框。
+   *
+   * 目录路由的端点由 DSH 目录自己供 —— 预填出来的值只是**提示**，不是用户的选择，写进
+   * `providers.<route>.baseURL` 会覆盖目录端点。所以只有用户真的改过才把它当作配置写下去
+   * （原生 ProviderEditor 同样只在字段被编辑时发 op，未动的字段沿用继承值）。
+   */
+  const [endpointTouched, setEndpointTouched] = useState(false);
   const [cap, setCap] = useState<ModelCapability>(initial?.cap ?? "llm");
   const [apiKey, setApiKey] = useState("");
   const [test, setTest] = useState<TestState>("idle");
+  const [testNote, setTestNote] = useState<string>("");
   const [comboOpen, setComboOpen] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number } | null>(null);
 
   const comboRef = useRef<HTMLDivElement>(null);
-  const timer = useRef<number | null>(null);
-
-  useEffect(
-    () => () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-    },
-    [],
-  );
 
   // Esc 关闭：捕获阶段拦截，避免同页的设置弹窗也一起关掉
   useEffect(() => {
@@ -140,10 +187,13 @@ export default function AddModelDialog({
     const opts = next === "cloud" ? CLOUD_PROVIDERS : LOCAL_PROVIDERS;
     setKind(next);
     setProviderId(opts[0].id);
+    setCustomRoute("");
     setModelName("");
     setEndpoint(opts[0].endpoint);
+    setEndpointTouched(false);
     setApiKey("");
     setTest("idle");
+    setTestNote("");
     setComboOpen(false);
   };
 
@@ -151,7 +201,18 @@ export default function AddModelDialog({
     setProviderId(o.id);
     setModelName("");
     setEndpoint(o.endpoint);
+    setEndpointTouched(false);
     setTest("idle");
+    setTestNote("");
+    setComboOpen(false);
+  };
+
+  const pickCap = (next: ModelCapability) => {
+    if (next === cap) return;
+    setCap(next);
+    setModelName("");
+    setTest("idle");
+    setTestNote("");
     setComboOpen(false);
   };
 
@@ -167,39 +228,72 @@ export default function AddModelDialog({
     (m) => m.toLowerCase().includes(modelName.trim().toLowerCase()) && m !== modelName,
   );
 
-  const pickCap = (next: ModelCapability) => {
-    if (next === cap) return;
-    setCap(next);
-    setModelName("");
-    setTest("idle");
-    setComboOpen(false);
-  };
+  /** 当前表单对应的草稿（测试与提交共用一份，避免两处拼装走样）。 */
+  const buildDraft = (): CustomModelDraft => ({
+    providerId: routeId,
+    providerName: provider.name,
+    initial: provider.initial,
+    color: provider.color,
+    kind,
+    // 目录路由未被动过的端点不写（让目录自己供）；动过或非目录路由才作为配置写下去。
+    endpoint: isCatalogRoute && !endpointTouched ? "" : endpoint.trim(),
+    modelName: modelName.trim(),
+    cap,
+    // 只有真的输入了 Key 才带上；留空 = 不改动已存的（编辑）或不用 Key（新建）。
+    ...(apiKey.trim() === "" ? {} : { apiKey: apiKey.trim() }),
+  });
 
-  const runTest = () => {
+  /**
+   * 测试连接 —— 走 DSH 原生的 `llm/discoverModels`（宿主侧发起 HTTP，不受浏览器同源限制）。
+   * 对目录路由无需端点即可作答；对手写网关则用表单当前显示的 baseURL + 未存的 Key 试一次。
+   */
+  const runTest = async () => {
+    if (onTest === undefined) return;
     setTest("testing");
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      setTest(endpoint.trim() !== "" && (!provider.needsKey || apiKey.trim() !== "") ? "ok" : "error");
-    }, 900);
+    setTestNote("");
+    try {
+      const outcome = await onTest(buildDraft());
+      if (outcome.ok) {
+        setTest("ok");
+        setTestNote(
+          outcome.count === undefined || outcome.count === 0
+            ? "连接成功"
+            : `连接成功 · 端点报出 ${String(outcome.count)} 个模型`,
+        );
+      } else {
+        setTest("error");
+        setTestNote(outcome.message ?? "连接失败，请检查地址与 Key");
+      }
+    } catch (reason) {
+      setTest("error");
+      setTestNote(reason instanceof Error ? reason.message : String(reason));
+    }
   };
 
+  // Key 的合法性判定与后端写入用的是同一份规则（vendor client/ui-settings-models/src/client/apiKey.ts）。
+  const keyFailure = apiKeyFailure(apiKey);
+  const keyHint =
+    keyFailure === "keyBlank"
+      ? "API Key 只有空白字符"
+      : keyFailure === "keyIllegalCharacters"
+        ? "API Key 含非法字符（须为可打印 ASCII、不含空格，且不能是 NAME=value 形式）"
+        : undefined;
+
+  // 提交门槛：目录路由不必给端点（端点由目录自己供），其余必须给；协议由我们按 OpenAI 兼容补齐。
   const canSubmit =
-    modelName.trim() !== "" && endpoint.trim() !== "" && (!provider.needsKey || apiKey.trim() !== "");
+    modelName.trim() !== "" &&
+    routeId.length > 0 &&
+    !routeInvalid &&
+    (isCatalogRoute || endpoint.trim() !== "") &&
+    keyFailure === undefined;
 
   const submit = () => {
     if (!canSubmit) return;
-    onSubmit({
-      providerId: provider.id,
-      providerName: provider.name,
-      initial: provider.initial,
-      color: provider.color,
-      kind,
-      endpoint: endpoint.trim(),
-      modelName: modelName.trim(),
-      cap,
-    });
+    onSubmit(buildDraft());
     onClose();
   };
+
+  const showTestButton = onTest !== undefined;
 
   return (
     <Overlay zIndex={1000}>
@@ -254,30 +348,63 @@ export default function AddModelDialog({
             ))}
           </div>
 
+          {isCustom && (
+            <>
+              <div className={styles.label}>路由标识</div>
+              <input
+                className={styles.input}
+                value={customRoute}
+                placeholder="acme-gateway"
+                spellCheck={false}
+                onChange={(e) => {
+                  setCustomRoute(e.target.value);
+                  setTest("idle");
+                  setTestNote("");
+                }}
+              />
+              <div className={styles.note}>
+                小写字母开头，仅字母 / 数字 / 连字符（如 <code>acme-gateway</code>）。
+                它同时是 DSH 里该路由的配置键与 API Key 的引用名前缀
+                （<code>{(routeId === "" ? "ROUTE" : deriveKeyRef(routeId))}</code>）。
+              </div>
+            </>
+          )}
+          {routeInvalid && <div className={styles.status}>路由标识不合法：须小写字母开头，仅字母 / 数字 / 连字符</div>}
+
           <div className={styles.label}>接口地址</div>
           <input
             className={styles.input}
             value={endpoint}
-            placeholder="Base URL，如 https://api.deepseek.com/v1"
+            placeholder={
+              isCatalogRoute
+                ? `留空沿用目录默认（${provider.endpoint || "由 DSH 提供"}）`
+                : "Base URL，如 https://api.deepseek.com/v1"
+            }
             spellCheck={false}
             onChange={(e) => {
               setEndpoint(e.target.value);
+              setEndpointTouched(true);
               setTest("idle");
+              setTestNote("");
             }}
           />
 
-          <div className={styles.label}>API Key</div>
+          <div className={styles.label}>
+            API Key
+            <span className={styles.note}>（留空表示不修改已保存的 Key；新建时留空则走服务商自带认证）</span>
+          </div>
           {provider.needsKey ? (
             <div className={styles.combo}>
               <input
                 className={`${styles.input} ${styles.inputWithBtn}`}
                 type={showKey ? "text" : "password"}
                 value={apiKey}
-                placeholder="sk-..."
+                placeholder={keyConfigured ? "已保存，留空则不修改" : "sk-..."}
                 spellCheck={false}
                 onChange={(e) => {
                   setApiKey(e.target.value);
                   setTest("idle");
+                  setTestNote("");
                 }}
               />
               <button
@@ -304,6 +431,7 @@ export default function AddModelDialog({
               onChange={(e) => {
                 setModelName(e.target.value);
                 setTest("idle");
+                setTestNote("");
                 setComboOpen(true);
               }}
               onFocus={() => candidates.length > 0 && setComboOpen(true)}
@@ -350,22 +478,26 @@ export default function AddModelDialog({
             )}
 
           <div className={styles.testRow}>
-            <button
-              type="button"
-              className={styles.testBtn}
-              disabled={test === "testing" || endpoint.trim() === ""}
-              onClick={runTest}
-            >
-              {test === "testing" ? "测试中…" : "测试连接"}
-            </button>
+            {showTestButton && (
+              <button
+                type="button"
+                className={styles.testBtn}
+                disabled={test === "testing" || (!isCatalogRoute && endpoint.trim() === "") || modelName.trim() === ""}
+                title={isCatalogRoute ? "目录路由无需端点，直接问适配器" : "用当前地址与 Key 探测端点"}
+                onClick={() => void runTest()}
+              >
+                {test === "testing" ? "测试中…" : "测试连接"}
+              </button>
+            )}
             {test === "ok" && (
               <span className={`${styles.status} ${styles.ok}`}>
                 {ICONS["check"]}
-                连接成功
+                {testNote === "" ? "连接成功" : testNote}
               </span>
             )}
-            {test === "error" && <span className={`${styles.status} ${styles.err}`}>连接失败，请检查地址与 Key</span>}
+            {test === "error" && <span className={`${styles.status} ${styles.err}`}>{testNote}</span>}
           </div>
+          {keyHint !== undefined && <div className={styles.status}>{keyHint}</div>}
         </div>
 
         <div className={styles.footer}>

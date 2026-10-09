@@ -10,6 +10,7 @@
 
 import Overlay from "../Overlay";
 import WorkspacePicker from "./WorkspacePicker";
+import type { WorkspacePickerPlacement } from "./WorkspacePicker";
 import CreateProjectDialog from "./CreateProjectDialog";
 import DirectoryBrowser from "./DirectoryBrowser";
 import { useWorkspace } from "../../hooks/useWorkspace";
@@ -22,11 +23,16 @@ interface Props {
   onOpenChange: (open: boolean) => void
   /** 浮层层级；聊天窗用默认，设置弹窗（蒙层 900）里传更高值。 */
   zIndex?: number
+  /**
+   * 浮层定位；设置弹窗内传 `top-left` 钉在视口左上角，避免顶出上沿出界。
+   * @default 'above' —— 浮在锚点按钮正上方（聊天窗底栏）。
+   */
+  placement?: WorkspacePickerPlacement
 }
 
-export default function WorkspaceFlow({ anchor, open, onOpenChange, zIndex }: Props) {
+export default function WorkspaceFlow({ anchor, open, onOpenChange, zIndex, placement }: Props) {
   const {
-    recent,
+    workspaces,
     current,
     selectPath,
     openCreate,
@@ -53,9 +59,10 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, zIndex }: Pr
       {open && (
         <WorkspacePicker
           anchor={anchor}
-          items={recent}
+          items={workspaces}
           currentPath={current?.path ?? null}
           zIndex={zIndex}
+          placement={placement}
           onClose={() => onOpenChange(false)}
           onSelect={(path) => {
             selectPath(path);

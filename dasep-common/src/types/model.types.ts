@@ -10,9 +10,11 @@
  * |---|---|---|---|
  * | 线上格式 | {@link CloudModelEntry} | **密文**（base64 信封） | 一次同步的往返 |
  * | 内存权威副本 | {@link DasepModelProfile} | **明文** | 进程内存，退出即消失 |
- * | DSH 投影 | {@link DshLlmRouteProjection} | **一个标记串** | 落 settings，可重启 |
+ * | DSH 投影 | {@link DshLlmProviderProfile} / {@link DshDasepModelEntry} | **一个标记串** | 落 settings，可重启 |
  *
- * 只有 LLM 有 DSH 投影：DSH 全仓无 embedding / rerank 的模型配置面，那两类只能自持于内存。
+ * 三类都有 DSH 投影，但**落点不同**（DSH 原生只认 LLM 一种模型概念）：
+ *  - LLM → `llm-pi-ai.providers`（DSH 原生，聊天窗模型选择器同源，热生效）；
+ *  - Embedding / Rerank → `dasep-models.models`（dasep 自建命名空间，见 `dasep-desktop/host/dasep-models.ts`）。
  * 投影里**没有真 Key**——DSH 的 `apiKeyEnv` 本就是每请求解析的凭据引用，
  * 写进去的是一个可判别来源的标记串，真 Key 在调用时从内存注入（见 {@link cloudKeyMarker}）。
  */
@@ -120,14 +122,42 @@ export interface DasepModelProfile {
  *
  * 字段与 `llm-pi-ai` 的 `PiAiProviderProfile` 对应：非机密、落盘、进程重启后模型列表仍在。
  * `apiKeyEnv` 存的是 {@link cloudKeyMarker} 生成的标记串，**不是**真 Key。
+ *
+ * ⚠️ **没有 `provider` 字段**：`llm-pi-ai` 的 `Config.providers` 是
+ * `z.dict(profile)`，**route 就是 dict 的 key**（vendor `llm-pi-ai/src/config.ts:353`），
+ * 且 `resolveProviders` 对数组入参会直接抛
+ * `providers is now a dict keyed by provider route, not an array of profiles`。
+ * 所以写入时必须整批以 {@link DshLlmProvidersProjection} 的 dict 形态落库，
+ * 不能把 route 塞进值里。
  */
-export interface DshLlmRouteProjection {
-    provider: string
+export interface DshLlmProviderProfile {
     displayName: string
+    /** wire 协议。**不在 DSH 自带 catalog 里的 route 必须给**，否则 `assertServiceable` 拒收。 */
     api?: string
     baseURL: string
     models: readonly { id: string }[]
+    /** 凭据引用名（标记串）；真 Key 由内存凭据桥在每请求注入。 */
     apiKeyEnv: string
+}
+
+/** 整批 `llm-pi-ai.providers` 的形态：route → 档案。 */
+export type DshLlmProvidersProjection = Record<string, DshLlmProviderProfile>
+
+/**
+ * Embedding / Rerank 在 `dasep-models.models` 里的单条投影（**不含密钥**）。
+ *
+ * `source` 是「这条是云端统管还是本地自配」的唯一判据（本命名空间是我们自己的 schema，
+ * 可以自由加字段）；LLM 侧不需要这个字段——它的 {@link cloudKeyMarker} 标记串就是判据。
+ */
+export interface DshDasepModelEntry {
+    kind: 'embedding' | 'rerank'
+    source: 'cloud' | 'local'
+    name: string
+    provider: string
+    model: string
+    baseURL: string
+    apiKeyEnv: string
+    dimensions?: number
 }
 
 /**

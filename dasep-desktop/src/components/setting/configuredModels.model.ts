@@ -9,17 +9,27 @@
  *    **不**把 `session/modelCatalog` 里的内置 / 账号 provider 混进来：那些模型由 DSH 内置适配器
  *    （如 `llm-deepseek` 的 `DEFAULT_MODELS`）写在代码里，用户并不能删改，列进「已配置」名实不符。
  *
- * 2. **三个能力下拉框的可选池**（{@link buildPools}）—— 内置 catalog ∪ 上面的已配置条目。
- *    下拉框是「你可以选什么」，所以内置模型要在；列表是「你配了什么」，所以不在。
+ * 2. **三个能力下拉框的可选池**（{@link buildPools}）—— 与列表**同一口径**，只含配置里真实存在的。
+ *    DSH 内置 / 账号模型（`session/modelCatalog` 的 groups，如 `deepseek-official`）**两处都不进**：
+ *    那是 DSH 应用自带的模型，既不是企业下发也不是用户自配，混进「个人自定义模型」就是噪音
+ *    （用户没配过、也删不掉）。`catalog` 只用于给**已声明路由**补显示名 / 补模型清单。
+ *
+ * 3. **「企业模型」tab 的当前企业统管模型**（{@link buildOrgModels}）—— 只取**云端那一支**
+ *    （LLM 看 `apiKeyEnv` 的云端标记串；Embedding / Rerank 看 `source === 'cloud'`）。
+ *    企业没下发就是 `null`，由页面显示空态；**不编造默认值**。
  *
  * 之所以独立成文件：映射规则要能脱离浏览器直接跑（见
  * `.workbuddy/verify-configured-models.mjs`，用真机数据断言），
  * `hooks/useConfiguredModels.ts` 只负责取数、写入与 React 状态。
  */
 
-import { SETTINGS_NS } from '../../dsh/types.ts'
-import type { DasepModelEntry, ModelProviderGroup, SettingsDescribeValue } from '../../dsh/types.ts'
-import type { ModelCapability, ModelKind, SettingModel, SettingProvider } from './modelCatalog'
+import { SETTINGS_NS, isCloudManagedRef } from '../../dsh/types.ts'
+import type {
+  CredentialInfo, DasepModelEntry, ModelProviderGroup, ModelSource,
+  SettingsDescribeValue, SettingsNamespaceView,
+} from '../../dsh/types.ts'
+import { getPath, hasPath } from '../../dsh/modelProfile.ts'
+import type { ModelCapability, ModelKind, OrgModels, SettingModel, SettingProvider } from './modelCatalog'
 
 /** provider 头像底色（按 id 稳定取色，避免每次渲染跳动）。 */
 const PALETTE = ['#4d6bfe', '#10a37f', '#d97757', '#3b5bdb', '#0ea5e9', '#a78bfa', '#f59e0b', '#ec4899']
@@ -35,13 +45,28 @@ function initialFor(name: string): string {
   return text === '' ? '?' : text.slice(0, 1).toUpperCase()
 }
 
-/** llm-pi-ai 的 provider 档案（这里只取展示与增删模型用到的字段）。 */
+/**
+ * llm-pi-ai 的 provider 档案（只取展示与增删模型用到的字段）。
+ *
+ * 字段名与 vendor `PiAiProviderProfile` 对齐：`models` 里的一条只保证有 `id`，其余可选
+ * （原生 `PiAiModelProfile` 同上）。**`models` 一旦出现就是「替换该 route 的目录」**，
+ * 见 vendor llm-pi-ai/src/config.ts 的注释 —— 所以写入时必须写完整清单，不能只写新增那一条。
+ */
 export interface LlmRouteProfile {
   displayName?: string
   baseURL?: string
   api?: string
   apiKeyEnv?: string
-  models?: { id: string; name?: string; description?: string }[]
+  models?: LlmModelProfile[]
+}
+
+/** 一条 pi-ai 模型档案（vendor `PiAiModelProfile` 的展示子集）。 */
+export interface LlmModelProfile {
+  id: string
+  name?: string
+  description?: string
+  contextWindow?: number
+  maxTokens?: number
 }
 
 /** `dasep-models` 条目的稳定 id（编辑 / 删除定位与下拉框取值共用）。 */
@@ -54,62 +79,80 @@ export function llmModelId(route: string, modelId: string): string {
   return `${route}:${modelId}`
 }
 
-/** 由 provider id 派生凭证引用名（与 DSH 官方页约定一致：`<ROUTE>_API_KEY`）。 */
-export function derivedApiKeyEnv(providerId: string): string {
-  return `${providerId.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
-}
-
 function joinNote(parts: (string | number | undefined)[]): string {
   return parts.filter((p): p is string | number => p !== undefined && p !== '').join(' · ')
 }
 
+/**
+ * 一条已声明的 pi-ai route 的来源判定。
+ *
+ * LLM 不看 `dasep-models` 的 `source`（那边没有 LLM 条目），而是看 `apiKeyEnv`：
+ * 云端统管的 route 写的是 `cloudKeyMarker()` 产出的标记串，用户自配的是
+ * `<ROUTE>_API_KEY`（见 `deriveKeyRef`）。两者命名空间不相交，故判据可靠。
+ */
+function sourceOfRoute(profile: LlmRouteProfile): ModelSource {
+  return isCloudManagedRef(profile.apiKeyEnv) ? 'cloud' : 'local'
+}
+
 /** 一条已声明的 pi-ai route → 设置页卡片。`group` 用于补齐未显式列出模型的 route。 */
-function providerFromRoute(route: string, profile: LlmRouteProfile, group?: ModelProviderGroup): SettingProvider {
+function providerFromRoute(
+  route: string,
+  profile: LlmRouteProfile,
+  llmNs: SettingsNamespaceView | undefined,
+  group: ModelProviderGroup | undefined,
+  credentials: Record<string, CredentialInfo>,
+): SettingProvider {
   const declared = profile.models !== undefined && profile.models.length > 0 ? profile.models : (group?.models ?? [])
   const baseURL = typeof profile.baseURL === 'string' && profile.baseURL !== '' ? profile.baseURL : undefined
   const local = baseURL !== undefined
   const name = profile.displayName?.trim() || group?.name || route
   const kind: ModelKind = local ? 'local' : 'cloud'
+  const source = sourceOfRoute(profile)
+  // DSH 原生页的 removable：只有「用户层写了这个 route、基座层没写」才归本页管
+  // （vendor client/ui-settings-models/src/client/store.ts 的 `removable`）。
+  // 企业统管的 route 也不给删：删了下次下发还会回来，且不该由成员改。
+  const removable = source !== 'cloud'
+    && hasPath(llmNs?.user, ['providers', route])
+    && !hasPath(llmNs?.base, ['providers', route])
+  // 档案没点名的引用（provider 自带认证链）不欠 Key；点了名而凭证库里没有才提示「缺 Key」。
+  const ref = typeof profile.apiKeyEnv === 'string' && profile.apiKeyEnv !== '' ? profile.apiKeyEnv : undefined
+  const keyMissing = ref !== undefined && credentials[ref]?.configured !== true
   return {
     id: route,
     name,
     initial: initialFor(name),
     color: colorFor(route),
     kind,
-    status: local ? baseURL : '已配置',
+    source,
+    // 企业统管的 route 只读：删了下次拉取还会回来，且不该由成员改（企业模型 tab 是它的正位）。
+    ...(source === 'cloud' ? { locked: true } : {}),
+    status: local ? baseURL : source === 'cloud' ? '企业统管' : '已配置',
     ...(baseURL !== undefined ? { endpoint: baseURL } : {}),
+    ...(ref !== undefined && credentials[ref]?.configured === true ? { keyConfigured: true } : {}),
     models: declared.map((m) => ({
       id: llmModelId(route, m.id),
       name: m.name?.trim() || m.id,
       note: joinNote([m.id, m.description]),
       kind,
       cap: 'llm',
-    })),
-  }
-}
-
-/** `session/modelCatalog` 里的内置 / 账号 provider：只进「可选模型池」，不进「已配置」列表。 */
-function providerFromCatalogGroup(group: ModelProviderGroup): SettingProvider {
-  return {
-    id: group.id,
-    name: group.name || group.id,
-    initial: initialFor(group.name || group.id),
-    color: colorFor(group.id),
-    kind: 'cloud',
-    status: '内置',
-    locked: true,
-    models: group.models.map((m) => ({
-      id: llmModelId(group.id, m.id),
-      name: m.name?.trim() || m.id,
-      note: joinNote([m.id, m.description]),
-      kind: 'cloud',
-      cap: 'llm',
+      source,
+      removable,
+      keyMissing,
     })),
   }
 }
 
 /** `dasep-models` 的登记条目 → 设置页卡片（按 provider 归组）。 */
-function providersFromDasepEntries(entries: readonly DasepModelEntry[]): SettingProvider[] {
+function providersFromDasepEntries(
+  entries: readonly DasepModelEntry[],
+  dasepNs: SettingsNamespaceView | undefined,
+  credentials: Record<string, CredentialInfo>,
+): SettingProvider[] {
+  // 用户层实际写下的那些条目 id —— 与 DSH 的 removable 同义：写了才归本页管。
+  const userEntries = getPath(dasepNs?.user, ['models'])
+  const userOwned = new Set(
+    (Array.isArray(userEntries) ? userEntries : []).map((e) => dasepModelId(e as DasepModelEntry)),
+  )
   const grouped = new Map<string, DasepModelEntry[]>()
   for (const entry of entries) {
     const key = entry.provider?.trim() || '自定义'
@@ -120,20 +163,38 @@ function providersFromDasepEntries(entries: readonly DasepModelEntry[]): Setting
   return [...grouped.entries()].map(([providerName, list]) => {
     const endpoint = list.map((e) => e.baseURL).find((u): u is string => typeof u === 'string' && u !== '')
     const kind: ModelKind = endpoint !== undefined ? 'local' : 'cloud'
+    // 整组都是云端下发才算「企业统管」：混合组（同名 provider 下既有云又有自配）保持可编辑，
+    // 免得用户改不了自己那条。逐条的来源看 model.source（buildOrgModels 用的是它）。
+    const source: ModelSource = list.every((e) => e.source === 'cloud') ? 'cloud' : 'local'
+    const anyKey = list.some((e) => {
+      const ref = typeof e.apiKeyEnv === 'string' && e.apiKeyEnv !== '' ? e.apiKeyEnv : undefined
+      return ref !== undefined && credentials[ref]?.configured === true
+    })
     return {
       id: `dasep:${providerName}`,
       name: providerName,
       initial: initialFor(providerName),
       color: colorFor(providerName),
       kind,
-      ...(endpoint !== undefined ? { status: endpoint, endpoint } : { status: '已配置' }),
-      models: list.map((e) => ({
-        id: dasepModelId(e),
-        name: e.name,
-        note: joinNote([e.model, e.baseURL, e.dimensions !== undefined ? `${String(e.dimensions)} 维` : undefined]),
-        kind,
-        cap: e.kind,
-      })),
+      source,
+      ...(source === 'cloud' ? { locked: true } : {}),
+      ...(anyKey ? { keyConfigured: true } : {}),
+      ...(endpoint !== undefined ? { status: endpoint, endpoint } : { status: source === 'cloud' ? '企业统管' : '已配置' }),
+      models: list.map((e) => {
+        const id = dasepModelId(e)
+        const entrySource: ModelSource = e.source === 'cloud' ? 'cloud' : 'local'
+        const ref = typeof e.apiKeyEnv === 'string' && e.apiKeyEnv !== '' ? e.apiKeyEnv : undefined
+        return {
+          id,
+          name: e.name,
+          note: joinNote([e.model, e.baseURL, e.dimensions !== undefined ? `${String(e.dimensions)} 维` : undefined]),
+          kind,
+          cap: e.kind,
+          source: entrySource,
+          removable: entrySource !== 'cloud' && userOwned.has(id),
+          keyMissing: ref !== undefined && credentials[ref]?.configured !== true,
+        }
+      }),
     }
   })
 }
@@ -146,32 +207,33 @@ function providersFromDasepEntries(entries: readonly DasepModelEntry[]): Setting
  * —— 否则 DSH 内置适配器自带的模型（代码里的 `DEFAULT_MODELS`）会混进列表，
  * 而那些用户既没配过、也删不掉。
  *
+ * `credentials` 是 `credentials/describe` 的结果：只用来标「缺 Key」（口径同原生页的
+ * `providerUsable` —— 档案没点名引用的路由不欠 Key）。省略时不标。
+ *
  * @param describe - `settings/describe` 的结果。
  * @param catalog - `session/modelCatalog`（可选，仅用于补全已声明路由的展示信息）。
+ * @param credentials - `credentials/describe` 的结果（可选，用于「缺 Key」标记）。
  * @returns 仅含用户自己配置的 provider 分组。
  */
 export function buildProviders(
   describe: SettingsDescribeValue,
   catalog?: { groups: readonly ModelProviderGroup[] } | null,
+  credentials?: Record<string, CredentialInfo> | null,
 ): SettingProvider[] {
+  const creds = credentials ?? {}
   const out: SettingProvider[] = []
 
   const llmNs = describe.namespaces.find((n) => n.ns === SETTINGS_NS.llm)
   const declared = (llmNs?.value.providers ?? {}) as Record<string, LlmRouteProfile>
   const groupById = new Map((catalog?.groups ?? []).map((g) => [g.id, g]))
   for (const [route, profile] of Object.entries(declared)) {
-    out.push(providerFromRoute(route, profile, groupById.get(route)))
+    out.push(providerFromRoute(route, profile, llmNs, groupById.get(route), creds))
   }
 
   const dasepNs = describe.namespaces.find((n) => n.ns === SETTINGS_NS.dasepModels)
-  out.push(...providersFromDasepEntries((dasepNs?.value.models ?? []) as DasepModelEntry[]))
+  out.push(...providersFromDasepEntries((dasepNs?.value.models ?? []) as DasepModelEntry[], dasepNs, creds))
 
   return out
-}
-
-/** DSH 内置 / 账号 provider（`session/modelCatalog` 的 groups）：只作为下拉框的可选项。 */
-export function catalogProviders(catalog: { groups: readonly ModelProviderGroup[] } | null): SettingProvider[] {
-  return (catalog?.groups ?? []).map(providerFromCatalogGroup)
 }
 
 /** 某能力下可选的模型池（三个下拉框专用）。按模型 id 去重，先出现的优先。 */
@@ -187,19 +249,73 @@ export function poolFor(providers: readonly SettingProvider[], cap: ModelCapabil
 }
 
 /**
- * 三个下拉框的可选池 = DSH 内置 catalog（完整）∪ 已配置条目。
+ * 三个下拉框的可选池：与「已配置的模型」列表**同一口径**（只含配置里真实存在的）。
  *
- * 内置模型也要出现在这里：用户为「主模型」挑覆盖项时，得能选到 DeepSeek 自带的模型。
- * 同一模型既在 catalog 又在配置里时按 id 去重（catalog 在前，保留其规范名）。
+ * 早先这里是「内置 catalog ∪ 已配置」，结果是没配任何模型时，主模型下拉里也会列出
+ * DSH 自带的两条 DeepSeek（`deepseek-official`）—— 用户既没配过、也删不掉，纯噪音。
+ * 现在只放配置条目：企业没下发、用户也没配时下拉框就是空的，页面如实显示
+ * 「跟随公司模型（企业未下发）」+「该能力暂无模型…」，而不是拿别人的模型充数。
+ *
+ * `catalog` 仍要传下去：{@link buildProviders} 用它给**已声明路由**补显示名与模型清单
+ * （路由在 catalog 里、但配置没显式列 models 时，靠它兜底）。
  */
 export function buildPools(
   describe: SettingsDescribeValue,
   catalog: { groups: readonly ModelProviderGroup[] } | null,
+  credentials?: Record<string, CredentialInfo> | null,
 ): Record<ModelCapability, SettingModel[]> {
-  const groups = [...catalogProviders(catalog), ...buildProviders(describe, catalog)]
+  const groups = buildProviders(describe, catalog, credentials)
   return {
     llm: poolFor(groups, 'llm'),
     embedding: poolFor(groups, 'embedding'),
     rerank: poolFor(groups, 'rerank'),
   }
+}
+
+/**
+ * 「企业模型」tab 的数据：三类能力各自当前生效的**企业统管**模型。
+ *
+ * 口径（与 `buildProviders` 一样是「配置里真实存在的」，但只取云端那一支）：
+ *  - LLM：`llm-pi-ai.providers` 里 `apiKeyEnv` 命中云端标记串的 route（`isCloudManagedRef`）。
+ *    这类 route 由云端下发写入，是**企业统管**；用户自配的 route 不带该前缀，不进来。
+ *  - Embedding / Rerank：`dasep-models.models` 里 `source === 'cloud'` 的条目。
+ *
+ * 三类都没有 → 全 `null`，配置面显示空态。**不编造默认值**（早先这里读的是 mock 的
+ * `orgDefaults`，无论企业有没有下发都显示一台机器上并不存在的模型）。
+ */
+export function buildOrgModels(describe: SettingsDescribeValue): OrgModels {
+  const out: OrgModels = { llm: null, embedding: null, rerank: null }
+
+  const llmNs = describe.namespaces.find((n) => n.ns === SETTINGS_NS.llm)
+  const declared = (llmNs?.value.providers ?? {}) as Record<string, LlmRouteProfile>
+  for (const [route, profile] of Object.entries(declared)) {
+    if (!isCloudManagedRef(profile.apiKeyEnv)) continue
+    const providerName = profile.displayName?.trim() || route
+    const model = profile.models?.[0]
+    out.llm = {
+      cap: 'llm',
+      name: model?.name?.trim() || model?.id || providerName,
+      provider: providerName,
+      initial: initialFor(providerName),
+      color: colorFor(route),
+    }
+    break
+  }
+
+  const dasepNs = describe.namespaces.find((n) => n.ns === SETTINGS_NS.dasepModels)
+  for (const entry of (dasepNs?.value.models ?? []) as DasepModelEntry[]) {
+    if (entry.source !== 'cloud') continue
+    const cap = entry.kind
+    if (out[cap] !== null) continue
+    const providerName = entry.provider?.trim() || '企业统管'
+    out[cap] = {
+      cap,
+      name: entry.name,
+      provider: providerName,
+      initial: initialFor(providerName),
+      color: colorFor(providerName),
+    }
+  }
+
+  return out
 }

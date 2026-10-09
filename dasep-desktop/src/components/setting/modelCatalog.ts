@@ -1,9 +1,12 @@
 /**
- * 模型与智能 · mock 目录（对齐 DeepSeek Harness 的 provider → models 结构）。
+ * 模型与智能 · 展示层类型（对齐 DeepSeek Harness 的 provider → models 结构）。
  *
- * 仅用于「已配置模型」列表的展示与联动，不接真实 DSH：provider 分云端第三方与本地两类，
- * 本地 provider 带 endpoint 与运行状态。接入真实目录时用 `session/modelCatalog` 的 groups 替换即可。
+ * 真实数据由 `configuredModels.model.ts` 从 DSH 存储投影而来；本文件只放类型与
+ * 展示元数据（`CAPABILITY_META`）。文件底部的 `modelProviders` 是**早期 mock，已无生产引用**，
+ * 保留仅为历史对照 —— 新代码不要再读它。
  */
+
+import type { ModelSource } from "../../dsh/types";
 
 export type ModelKind = "cloud" | "local";
 
@@ -20,6 +23,16 @@ export interface SettingModel {
   cap?: ModelCapability;
   /** 本地模型的运行状态：ready=运行中，off=未启动。云端不填。 */
   status?: "ready" | "off";
+  /** 来源：cloud=企业统管（只读），local=用户自配。缺省按 local 处理。 */
+  source?: ModelSource;
+  /**
+   * 这一条能否由本页删除 —— 语义照搬 DSH 原生页的 `removable`：
+   * **只有「用户层拥有、且基座层没有」的配置才可删**（`hasPath(user) && !hasPath(base)`）。
+   * 由基座 / 适配器代码自带的条目即便出现在列表里也删不掉，删了下次加载还会回来。
+   */
+  removable?: boolean;
+  /** 该模型所属路由的凭证尚未配置（列表里提示「缺 Key」，不影响是否列出）。 */
+  keyMissing?: boolean;
 }
 
 export interface SettingProvider {
@@ -34,11 +47,18 @@ export interface SettingProvider {
   status?: string;
   endpoint?: string;
   /**
-   * 只读分组：仅用于**下拉框可选池**里的 DSH 内置 / 账号 provider（`catalogProviders` 产出），
-   * 列表里不提供编辑与删除。「已配置的模型」列表只含配置里真实存在的条目
-   * （`llm-pi-ai.providers` / `dasep-models`），所以那里不会出现 locked 行 —— 保留这个判断只是防御。
+   * 只读分组：企业统管（云端下发）的 provider —— 删了下次拉取还会回来，且不该由成员改，
+   * 因此列表里不给「编辑 / 删除」（`ModelList.tsx` 据此隐藏按钮）。
+   * 用户自配的分组不带这个标记。
    */
   locked?: boolean;
+  /**
+   * 来源：`cloud` = 企业统管（云端下发），`local` = 用户自配。缺省按 `local` 处理。
+   * LLM 组按 `apiKeyEnv` 是否云端标记串判定；Embedding / Rerank 组按条目的 `source` 判定。
+   */
+  source?: ModelSource;
+  /** 该组路由的凭证引用**已配置**（用于编辑弹窗把 Key 框的占位换成「留空则不修改」）。 */
+  keyConfigured?: boolean;
   models: SettingModel[];
 }
 
@@ -123,16 +143,24 @@ export const CAPABILITY_META: { id: ModelCapability; label: string; desc: string
   { id: "rerank", label: "Rerank", desc: "检索结果重排，提升命中质量" },
 ];
 
-/** 企业统一设置的默认模型（员工不可修改）。 */
-export interface DefaultAssignment {
-  provider: string;
+/**
+ * 企业统管（云端下发）的模型在设置页的展示形态。
+ *
+ * 来自 DSH 存储：LLM 取 `llm-pi-ai.providers` 里 `apiKeyEnv` 带云端标记的路由，
+ * Embedding / Rerank 取 `dasep-models.models` 里 `source === 'cloud'` 的条目。
+ * 全为 `null` 表示企业尚未下发（配置面显示空态，不编造默认值）。
+ */
+export interface OrgModelView {
+  cap: ModelCapability;
+  /** 模型展示名。 */
   name: string;
+  /** 供应商展示名。 */
+  provider: string;
+  /** 供应商头像字母。 */
   initial: string;
+  /** 供应商头像底色。 */
   color: string;
 }
 
-export const orgDefaults: Record<ModelCapability, DefaultAssignment> = {
-  llm: { provider: "DeepSeek", name: "DeepSeek-V3", initial: "D", color: "#4d6bfe" },
-  embedding: { provider: "智谱 AI", name: "embedding-3", initial: "智", color: "#3b5bdb" },
-  rerank: { provider: "硅基流动", name: "BGE-Reranker-v2-m3", initial: "硅", color: "#4f46e5" },
-};
+/** 三类能力各自的企业统管模型；无则为 `null`。 */
+export type OrgModels = Record<ModelCapability, OrgModelView | null>;

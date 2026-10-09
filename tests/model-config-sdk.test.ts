@@ -151,14 +151,16 @@ describe('云端模型配置 SDK 完整调用', () => {
 
     it('refreshModelConfig 缺省用 ctx.dasepModelSdk 走通「内存 + DSH settings」', async () => {
         const memory = new MemorySecretStore()
-        let writtenNs = ''
+        // 装配键是 dasep 侧消费名（dasepCredentials / dasepSettings），不是 DSH 官方注册名
+        // （credentials / settings 只出现在 ctx.provide 的**输出**侧）。
+        const writtenNs: string[] = []
         const ctx = {
             logger: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
             on: () => () => {},
-            credentials: { set: async () => {}, unset: async () => {}, resolve: async () => undefined, describe: async () => ({ configured: false, writable: true }) },
+            dasepCredentials: { set: async () => {}, unset: async () => {}, resolve: async () => undefined, describe: async () => ({ configured: false, writable: true }) },
             dasepSecrets: memory,
             provide: () => {},
-            settings: { update: async (ns: string) => { writtenNs = ns } },
+            dasepSettings: { update: async (ns: string) => { writtenNs.push(ns) } },
             dasepModelSdk: new ModelKeysSdk({ client }),
         } as never as Parameters<typeof refreshModelConfig>[0]
 
@@ -166,7 +168,7 @@ describe('云端模型配置 SDK 完整调用', () => {
         await refreshModelConfig(ctx)
         // 内存层已写入云端 LLM key（标记串 → 明文）
         assert.equal(memory.get<string>(cloudKeyMarker('llm-a')), 'sk-llm')
-        assert.equal(writtenNs, 'llm-pi-ai', 'LLM 投影写入 DSH settings 的 llm-pi-ai 段')
+        assert.deepEqual(writtenNs, ['llm-pi-ai', 'dasep-models'], '三类投影分别写入两个 DSH settings 命名空间')
     })
 
     it('未配云端（无 ctx.dasepModelSdk）时 refreshModelConfig 不刷新、不报错', async () => {

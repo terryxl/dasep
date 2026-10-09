@@ -1,12 +1,17 @@
 import { ICONS } from "../icons";
-import { CAPABILITY_META, orgDefaults } from "./modelCatalog";
+import { CAPABILITY_META, type OrgModels } from "./modelCatalog";
 import styles from "../../styles/model-settings.module.scss";
 
 /**
- * 默认模型卡片：企业统一设置，成员只读。
+ * 企业模型卡片：企业统一设置，成员只读。
  * 按能力分三类（LLM / Embedding / Rerank），右侧展示企业分配到的模型 + 锁标。
+ *
+ * 数据来自 DSH 真实存储（`useConfiguredModels` 的 `orgModels`）：
+ * LLM 取 `llm-pi-ai.providers` 里 `apiKeyEnv` 带云端标记的路由，Embedding / Rerank 取
+ * `dasep-models.models` 里 `source === 'cloud'` 的条目。**企业没下发就显示未下发**，
+ * 不再像早先那样读 mock 的 `orgDefaults` 编造一个本机并不存在的模型。
  */
-export default function DefaultModels() {
+export default function DefaultModels({ org }: { org: OrgModels }) {
   return (
     <section className={styles.card}>
       <div className={styles.cardHead}>
@@ -21,7 +26,7 @@ export default function DefaultModels() {
       </div>
 
       {CAPABILITY_META.map((c) => {
-        const d = orgDefaults[c.id];
+        const d = org[c.id];
         return (
           <div className={styles.capRow} key={c.id}>
             <div className={styles.capMain}>
@@ -29,13 +34,19 @@ export default function DefaultModels() {
               <div className={styles.ds}>{c.desc}</div>
             </div>
             <div className={styles.capVal}>
-              <span className={styles.modelChip}>
-                <span className={styles.chipName}>{d.name}</span>
-                <span className={styles.chipProv}>{d.provider}</span>
-              </span>
-              <span className={styles.lock} title="不可修改">
-                {ICONS["lock"]}
-              </span>
+              {d === null ? (
+                <span className={styles.ds}>企业尚未下发</span>
+              ) : (
+                <>
+                  <span className={styles.modelChip}>
+                    <span className={styles.chipName}>{d.name}</span>
+                    <span className={styles.chipProv}>{d.provider}</span>
+                  </span>
+                  <span className={styles.lock} title="不可修改">
+                    {ICONS["lock"]}
+                  </span>
+                </>
+              )}
             </div>
           </div>
         );

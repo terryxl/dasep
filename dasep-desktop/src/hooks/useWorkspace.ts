@@ -2,10 +2,11 @@
  * useWorkspace —— 「工作空间」widget 的**共享**状态 hook（聊天窗 / 设置·通用 同源同例）。
  *
  * 数据来源（全部走 DSH 接口）：
- * - **历史列表** = 「最近使用过的 N 个工作空间」。DSH 判定「会话属于哪个工作空间」
- *   的唯一依据是 `canonical(cwd) === workspace.path`（vendor workspace/src/index.ts:844），
- *   所以用 `session/list`（已按活跃度降序、每项带 cwd）按 cwd 去重取前 N 个即得。
- *   只有**真正在该目录下创建过会话**的才算「用过」；仅被选中过、没开过会话的不算。
+ * - **历史列表** = 「已登记的 N 个工作空间」：DSH 工作空间注册表（host 桥
+ *   `dasep-workspaces` → `ctx.workspaceRegistry.list()`，见 src/dsh/client.ts 的
+ *   `listWorkspaces`）。只有当 `workspace/create` **创建/登记过**的目录才在列
+ *   （display order 新登记在前）。旧口径（会话 cwd 反推）只认「开过会话」，
+ *   会话攒出来的目录（如 dev 环境被 `process.cwd()` 挂上会话的仓库目录）不算工作空间。
  * - **当前/默认工作空间** = DSH settings 文档里的指针（`dasep-models.defaultWorkspace`，
  *   见 src/data/workspaceStore.ts；localStorage 只作镜像兜底）。创建会话时把
  *   它作为 `cwd` 传下去，会话就会归到该工作空间下。
@@ -30,7 +31,7 @@
 
 import { useEffect, useSyncExternalStore } from 'react'
 import { createRpcClient } from '../dsh/client.ts'
-import type { DirectoryListing, RecentWorkspace } from '../dsh/client.ts'
+import type { DirectoryListing, WorkspaceView } from '../dsh/client.ts'
 import {
   getCurrentWorkspace,
   setCurrentWorkspace,
@@ -78,8 +79,8 @@ function baseName(path: string): string {
 /* ------------------------------------------------------------------ */
 
 interface WorkspaceState {
-  /** 最近使用过的工作空间（DSH 真实数据，按最近使用倒序）。 */
-  recent: readonly RecentWorkspace[]
+  /** 已登记的工作空间（DSH 注册表，display order：新登记在前）。 */
+  workspaces: readonly WorkspaceView[]
   /** 当前/默认工作空间指针（DSH settings 文档）。 */
   current: CurrentWorkspace | null
   /** 目录浏览器：null = 关闭；否则记录本次打开方式。 */
@@ -99,7 +100,7 @@ interface WorkspaceState {
 const rpc = createRpcClient()
 
 const state: WorkspaceState = {
-  recent: [],
+  workspaces: [],
   current: null,
   browseMode: null,
   listing: null,
@@ -132,10 +133,10 @@ function commit(patch: Partial<WorkspaceState>): void {
   listeners.forEach((l) => l())
 }
 
-/** 拉取「最近使用的工作空间」（全部；可视区高度与滚动由浮层负责）。 */
+/** 拉取「已登记的工作空间」（全部；可视区高度与滚动由浮层负责）。 */
 async function refresh(): Promise<void> {
   try {
-    commit({ recent: await rpc.recentWorkspaces() })
+    commit({ workspaces: await rpc.listWorkspaces() })
   } catch (e) {
     commit({ error: messageOf(e) })
   }
@@ -351,7 +352,7 @@ export function useWorkspace() {
   const wsName = wsTitle ?? '未选择工作空间'
 
   return {
-    recent: state.recent,
+    workspaces: state.workspaces,
     current,
     currentPath,
     wsName,

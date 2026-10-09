@@ -1,10 +1,11 @@
 /**
  * WorkspacePicker —— Chat 页底部「工作空间」按钮上方的下拉层。
  *
- * - 列表 = **最近使用过的工作空间**（DSH 真实数据：在该目录下创建过会话才算，
- *   见 `client.recentWorkspaces()`），按最近使用倒序，全部呈现；
+ * - 列表 = **已登记的工作空间**（DSH 注册表：`workspace/create` 创建/登记过才算，
+ *   见 `client.listWorkspaces()`），display order 新登记在前，全部呈现；
  * - 可视区最多 6 行，超出由列表自身滚动（滚动条与聊天页一致，仅滚动时出现）；
- * - 每条：目录图标 + 名称 + 路径（路径紧跟名称之后，仅悬停该行时显示）；
+ * - 每条：目录图标 + 标题（登记时目录名，可被项目名覆盖）+ 路径（路径紧跟名称之后，
+ *   仅悬停该行时显示）；
  * - 当前工作空间在行尾显示对号；
  * - 分隔线下方为两个图文动作：「创建新项目」「选择本地文件夹创建项目」；
  * - 点击历史项即设为当前；点击面板外部或按 Esc 关闭。
@@ -17,25 +18,28 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ICONS } from '../icons'
-import { workspacePathKey, type RecentWorkspace } from '../../dsh/client.ts'
+import { workspacePathKey, type WorkspaceView } from '../../dsh/client.ts'
 import { useAutoScrollbar } from '../../hooks/useAutoScrollbar'
 import styles from '../../styles/workspace-picker.module.scss'
 
-/** 取路径最后一段作为展示名。 */
-function baseName(p: string): string {
-  const t = p.replace(/[\\/]+$/, '')
-  return t.split(/[\\/]/).pop() || p
-}
+/** 浮层定位方式：`above` = 左缘贴按钮、向右展开（聊天窗底栏）；`top-left` = 右缘贴按钮、向左展开（设置弹窗内防右侧出界）。 */
+export type WorkspacePickerPlacement = 'above' | 'top-left'
 
 interface Props {
   /** 锚点按钮（「工作空间」按钮），浮层定位于其正上方。 */
   anchor: HTMLElement | null
-  /** 最近使用过的工作空间（按最近使用倒序）。 */
-  items: readonly RecentWorkspace[]
+  /** 已登记的工作空间（DSH 注册表，新登记在前）。 */
+  items: readonly WorkspaceView[]
   /** 当前工作空间的目录路径：命中项右侧显示对号。 */
   currentPath: string | null
   /** 浮层层级：聊天窗默认 200；叠在设置弹窗（蒙层 z=900）里要传更高值。 */
   zIndex?: number
+  /**
+   * 定位方式。都浮在锚点按钮正上方 8px，仅水平锚点不同：
+   * 默认 `above` 左缘贴按钮左缘（向右展开）；`top-left` 右缘贴按钮右缘、向左展开，
+   * 供设置弹窗里按钮靠右时使用，避免浮层顶出视口右侧。
+   */
+  placement?: WorkspacePickerPlacement
   onClose: () => void
   onSelect: (path: string) => void
   /** 创建新项目。 */
@@ -49,6 +53,7 @@ export default function WorkspacePicker({
   items,
   currentPath,
   zIndex,
+  placement = 'above',
   onClose,
   onSelect,
   onCreateNew,
@@ -57,13 +62,19 @@ export default function WorkspacePicker({
   const ref = useRef<HTMLDivElement>(null)
   // 列表滚动条：仅在滚动中出现（data-sb），与聊天历史区同一套行为
   const listRef = useAutoScrollbar<HTMLDivElement>()
-  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null)
+  const [pos, setPos] = useState<{ left?: number; right?: number; bottom: number } | null>(null)
 
-  // 依据锚点按钮位置，把浮层底部贴到按钮上方 8px。
+  // 定位：都浮在锚点按钮正上方 8px，差别在水平锚点——
+  // `above`     左缘贴按钮左缘（向右展开，聊天窗底栏用）；
+  // `top-left`  右缘贴按钮右缘（向左展开，设置弹窗里按钮靠右，避免顶出右侧出界）。
   useLayoutEffect(() => {
     if (!anchor) return
     const update = () => {
       const r = anchor.getBoundingClientRect()
+      if (placement === 'top-left') {
+        setPos({ right: window.innerWidth - r.right, bottom: window.innerHeight - r.top + 8 })
+        return
+      }
       setPos({ left: r.left, bottom: window.innerHeight - r.top + 8 })
     }
     update()
@@ -73,7 +84,7 @@ export default function WorkspacePicker({
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
     }
-  }, [anchor])
+  }, [anchor, placement])
 
   // 点击面板与锚点以外的区域关闭。
   useEffect(() => {
@@ -94,16 +105,22 @@ export default function WorkspacePicker({
     <div
       className={styles.panel}
       ref={ref}
-      style={{ position: 'fixed', left: pos.left, bottom: pos.bottom, zIndex: zIndex ?? 200 }}
+      style={{
+        position: 'fixed',
+        left: pos.left,
+        right: pos.right,
+        bottom: pos.bottom,
+        zIndex: zIndex ?? 200,
+      }}
     >
       <div className={styles.list} ref={listRef}>
         {items.length === 0 && (
-          <div className={styles.empty}>暂无使用过的工作空间，点击下方创建</div>
+          <div className={styles.empty}>暂无已创建工作空间，点击下方创建</div>
         )}
         {items.map((w) => (
-          <div key={w.path} className={styles.item} onClick={() => onSelect(w.path)}>
+          <div key={w.workspaceId} className={styles.item} onClick={() => onSelect(w.path)}>
             <span className={styles.icon}>{ICONS['folder']}</span>
-            <span className={styles.title}>{baseName(w.path)}</span>
+            <span className={styles.title}>{w.title || w.path.split(/[\\/]/).filter(Boolean).pop() || w.path}</span>
             <span className={styles.path}>{w.path}</span>
             {currentKey !== null && workspacePathKey(w.path) === currentKey && (
               <span className={styles.check}>{ICONS['check']}</span>

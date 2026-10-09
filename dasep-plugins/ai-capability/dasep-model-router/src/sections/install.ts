@@ -30,7 +30,14 @@ import {
     tenantModelAad,
 } from 'dasep-common'
 import { MemoryFirstCredentialProvider } from '../service/credentials.ts'
-import { projectLlmRoutes, writeLlmProjection } from '../utils/project.ts'
+import {
+    DEFAULT_DASEP_MODELS_NS,
+    DEFAULT_LLM_NS,
+    projectDasepModels,
+    projectLlmRoutes,
+    writeDasepModels,
+    writeLlmProjection,
+} from '../utils/project.ts'
 
 export interface InstallModelCredentialsResult {
     /** 已装配的 provider（供宿主 / 桥进一步包装成 cordis Service 时复用）。 */
@@ -95,20 +102,25 @@ export function installModelCredentials(
 /**
  * 把一份新登记表应用到内存层与 DSH settings（**主动拉取的落点**）。
  * 桌面版 / 宿主拿到最新模型配置（解密后装配成登记表）后调用本函数：
- *  - 重同步 `ctx.dasepCredentials` 内存层（云端统管 Key 真值）；
- *  - 把 LLM 路由投影写进 DSH settings（`ctx.dasepSettings`，非机密、落盘可重启；
- *    官方注册名 settings，经 service-bridge 桥接）。
+ *  - 重同步 `ctx.dasepCredentials` 内存层（三类模型的云端统管 Key 真值都进内存层）；
+ *  - 把 LLM 路由投影写进 `llm-pi-ai.providers`（**dict**，非机密、落盘可重启）；
+ *  - 把 Embedding / Rerank 投影写进 `dasep-models.models`（带 `source: 'cloud'`）。
  * 幂等由 {@link refreshModelConfig} 在外层按 revision 判定（本函数不做）。
+ *
+ * ⚠️ 两个命名空间缺一不可：只写 `llm-pi-ai` 会让企业 embedding / rerank 完全不出现在配置面
+ * （「企业模型」tab 读的就是这两处）。
  */
 export async function applyModelConfig(
     ctx: DasepContext,
     registry: DasepModelRegistry,
-    llmSettingsNamespace = 'llm-pi-ai',
+    llmSettingsNamespace = DEFAULT_LLM_NS,
+    dasepModelsNamespace = DEFAULT_DASEP_MODELS_NS,
 ): Promise<void> {
     const bridge = installed.get(ctx)
     if (bridge) bridge.sync(registry)
     if (ctx.dasepSettings) {
         await writeLlmProjection(ctx.dasepSettings, projectLlmRoutes(registry), llmSettingsNamespace)
+        await writeDasepModels(ctx.dasepSettings, projectDasepModels(registry), dasepModelsNamespace)
     }
 }
 
@@ -135,6 +147,8 @@ export async function refreshModelConfig(
         fetchRegistry?: () => Promise<DasepModelRegistry | undefined>
         /** LLM 路由投影的 DSH settings 命名空间（缺省 `llm-pi-ai`）。 */
         llmSettingsNamespace?: string
+        /** Embedding / Rerank 投影的 DSH settings 命名空间（缺省 `dasep-models`）。 */
+        dasepModelsNamespace?: string
     } = {},
 ): Promise<ModelConfigRefreshResult | undefined> {
     const fetch = opts.fetchRegistry ?? (ctx.dasepModelSdk
@@ -168,7 +182,7 @@ export async function refreshModelConfig(
         }
     }
 
-    await applyModelConfig(ctx, registry, opts.llmSettingsNamespace)
+    await applyModelConfig(ctx, registry, opts.llmSettingsNamespace, opts.dasepModelsNamespace)
     // 把新登记表落位为当前生效配置（embedding / rerank 云端源、后续幂等对比都读它）
     ctx.dasepModels = registry
     return {
