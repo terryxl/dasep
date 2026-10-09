@@ -81,6 +81,14 @@ export function IconFileCheck() {
   );
 }
 
+export function IconCheck() {
+  return (
+    <Svg>
+      <path d="M20 6L9 17l-5-5" />
+    </Svg>
+  );
+}
+
 export function IconSliders() {
   return (
     <Svg>
@@ -124,6 +132,25 @@ export function IconFolder() {
   return (
     <Svg>
       <path d="M3 7a2 2 0 0 1 2-2h3.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </Svg>
+  );
+}
+
+/** 关闭（✕）——弹层右上角。 */
+export function IconX() {
+  return (
+    <Svg>
+      <path d="M6 6l12 12M18 6L6 18" />
+    </Svg>
+  );
+}
+
+/** 文件夹 + 加号——「添加本地文件夹」。 */
+export function IconFolderPlus() {
+  return (
+    <Svg>
+      <path d="M3 7a2 2 0 0 1 2-2h3.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      <path d="M12 11v6M9 14h6" />
     </Svg>
   );
 }
@@ -469,6 +496,9 @@ export const ICONS: Record<string, ReactNode> = {
   arrow: <IconArrow />,
   book: <IconBook />,
   folder: <IconFolder />,
+  folderplus: <IconFolderPlus />,
+  x: <IconX />,
+  check: <IconCheck />,
   window: <IconWindow />,
   windowsquare: <IconWindowSquare />,
   mail: <IconMail />,

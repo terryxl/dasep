@@ -15,6 +15,10 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
+# 原生「选择文件夹」对话框：前端 open({ directory: true }) 走它。
+# 由本壳进程弹窗、主窗口为属主 → 是真正的模态子对话框，
+# 不存在「DSH 后端另起进程开窗口、点页面就被盖住」的问题。
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

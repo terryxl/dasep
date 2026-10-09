@@ -13,6 +13,8 @@
   --surface: #1e1e1e;
   --surface-line: #2e2e2e;
   --line-soft: rgba(255, 255, 255, 0.07);
+  // 全局蒙层（Overlay）的遮罩色：深色蒙层，50% 不透明度（压暗底层、聚焦弹窗）
+  --scrim: rgba(0, 0, 0, 0.5);
   --brand: #6d7bff;
   --violet: #a78bfa;
   --cyan: #22d3ee;

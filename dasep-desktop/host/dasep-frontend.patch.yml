@@ -29,6 +29,20 @@
     - id: workspace
       name: '@deepseek-ai/dsh-workspace'
 
+    # 目录选择器（browse 后端）+ 工作空间控制器。
+    # 注意：目录选择能力是「二选一」——pick 只认 native，list/createDirectory 只认
+    # browse（见 api/workspace-controller/src/directory-picker.ts 的 requireCapability）。
+    # 这里刻意只挂 browse：
+    # - browse 是纯 Node fs 的「列一层 / 建一级」，**不开任何系统窗口**；
+    # - native（directory-picker-auto 在桌面宿主上会选它）是另起子进程开
+    #   IFileOpenDialog，与我们的窗口无属主关系 → 点页面就会被盖住（非模态），
+    #   从页面侧无法阻止，故不使用；
+    # - 前端自绘目录浏览器，「创建新项目」用 createDirectory 真建文件夹。
+    - id: directory-picker
+      name: '@deepseek-ai/dsh-host-directory-picker-browse'
+    - id: workspace-controller
+      name: '@deepseek-ai/dsh-api-workspace-controller'
+
     # 会话控制器：提供 session/* 全部 RPC 端点（@Remote）。base 的
     # `session` 行（dsh-session）只是数据层，不含控制器，必须显式挂载。
     - id: session-controller

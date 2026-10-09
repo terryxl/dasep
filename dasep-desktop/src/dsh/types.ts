@@ -79,11 +79,23 @@ export interface SessionSelectModelValue {
   readonly selected: ModelSelection
 }
 
-/** 会话列表条目（session.list 的 items 元素）。 */
+/** 会话列表条目（session.list 的 items 元素；= DSH `SessionSummary` 的消费子集）。 */
 export interface SessionListItem {
-  readonly id: string
-  readonly title?: string
-  readonly model?: ModelSelection
-  readonly workspaceId?: string
+  readonly sessionId: string
+  /** 最近活动时间（epoch ms）——列表本身即按它降序。 */
+  readonly updatedAt: number
+  /**
+   * 会话的工作目录。DSH 判定「会话属于哪个工作空间」的唯一依据是
+   * `canonical(cwd) === workspace.path`（vendor workspace/src/index.ts:844），
+   * 因此按 cwd 分组即等于「按工作空间分组」。
+   */
   readonly cwd?: string
+  /** 尚未产生任何轮的空白会话。 */
+  readonly blank: boolean
+  readonly running: boolean
+}
+
+/** session.list 返回值（vendor 侧为 `SessionListValue`）。 */
+export interface SessionListValue {
+  readonly items: readonly SessionListItem[]
 }

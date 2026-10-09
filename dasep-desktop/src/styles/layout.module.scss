@@ -656,10 +656,16 @@
   right: 4px;
   z-index: 60;
   min-width: 148px;
-  background: var(--card);
-  border: 1px solid var(--line);
+  // 底色 #1a1a1a（--work-bg，与右侧工作区同色）
+  background: var(--work-bg);
+  // 明亮描边 + 内侧上高光 / 下暗边 + 外投影：做出凸起的 3D 层次
+  border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 10px;
-  box-shadow: var(--shadow);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.4),
+    0 2px 6px rgba(0, 0, 0, 0.35),
+    0 14px 34px rgba(0, 0, 0, 0.55);
   padding: 5px;
 }
 .sess-menu-item {

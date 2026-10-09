@@ -1,0 +1,17 @@
+/* Overlay —— 全局蒙层底座（模态 / 全屏浮层的公共底层） */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  /* 深色蒙层 50%：压暗底层、把注意力收到弹窗上（--scrim 是全局令牌，
+     见 variables.scss；浅色主题切换时改那里即可）。遮罩只负责「隔一层」，不负责关 */
+  background: var(--scrim, rgba(0, 0, 0, 0.5));
+  /* 遮罩内滚动不外溢到页面 */
+  overscroll-behavior: contain;
+}
+
+.centered {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}

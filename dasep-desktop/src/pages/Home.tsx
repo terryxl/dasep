@@ -8,12 +8,9 @@ import Composer from "../components/Composer";
 
 /** 首页页面：概览 + 审批中心 + 聊天窗口（页面内容，壳由 Layout 提供） */
 export default function Home() {
-  const [wsName, setWsName] = useState(wsCycle[0]);
+  const [wsName] = useState(wsCycle[0]);
   const [text, setText] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
-
-  const cycleWs = () =>
-    setWsName((cur) => wsCycle[(wsCycle.indexOf(cur) + 1) % wsCycle.length]);
 
   const pickQuick = (value: string) => {
     setText(value);
@@ -29,8 +26,6 @@ export default function Home() {
           text={text}
           onText={setText}
           inputRef={inputRef}
-          wsName={wsName}
-          onCycleWs={cycleWs}
           onPickQuick={pickQuick}
         />
       </div>

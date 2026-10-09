@@ -174,6 +174,24 @@ export const quickCommands: string[] = [
 /** 「工作空间」工具条循环切换序列 */
 export const wsCycle: string[] = ["财务一部", "生产一部"];
 
+/** 模型选择（mock）：icon 对应 components/icons.tsx 的 ICONS 键 */
+export interface ModelItem {
+  id: string;
+  label: string;
+  icon: string;
+}
+
+export const models: ModelItem[] = [
+  { id: "deepseek-chat", label: "DeepSeek Chat", icon: "sparkles" },
+  { id: "deepseek-r1", label: "DeepSeek R1", icon: "sparkles" },
+  { id: "gpt-5", label: "GPT-5.2", icon: "sparkles" },
+  { id: "claude-sonnet", label: "Claude Sonnet 4.6", icon: "sparkles" },
+  { id: "qwen-max", label: "Qwen3-Max", icon: "sparkles" },
+  { id: "glm-5", label: "GLM-5", icon: "sparkles" },
+  { id: "kimi-k2", label: "Kimi-K2", icon: "sparkles" },
+  { id: "gemini-pro", label: "Gemini 3 Pro", icon: "sparkles" },
+];
+
 /** 企业/组织/用户（品牌与身份） */
 export const brand = { name: "宏图科技", dept: "财务一部", logo: "D" };
 

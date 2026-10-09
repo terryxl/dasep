@@ -508,10 +508,27 @@
   font-size: 11.5px;
   line-height: 1;
   height: 27px;
-  padding: 0 8px 0 10px;
+  padding: 0 10px;
+  gap: 5px;
 }
-.tool.ws-tool :global(.caret) {
-  margin-right: -1px;
+// 图标略小于默认的 13px，跟 11.5px 的字配起来视觉等重
+.tool.ws-tool svg {
+  width: 12px;
+  height: 12px;
+}
+.tool.ws-tool .ws-ic {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+// 文字 = 当前项目名（没选时是「工作空间」）。宽度**正好放下「工作空间」四个字**
+// （1em = 一个汉字宽），更长的项目名直接被裁掉，既不撑开工具条也不留省略号。
+.tool.ws-tool .ws-label {
+  display: block;
+  max-width: 4em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: clip;
 }
 // + 号弹出：模式 / 技能 / 连接器（Portal 到 body，fixed 定位规避 .composer 的 overflow 裁剪）
 .plus-pop {
@@ -549,6 +566,115 @@
   margin-left: auto;
   font-size: 10px;
   color: var(--text-3);
+}
+// 模型选择：工具条最右（原「Enter 发送」位置）
+.model-tool {
+  font-size: 11.5px;
+  line-height: 1;
+  height: 27px;
+  padding: 0 8px 0 9px;
+  flex-shrink: 0;
+}
+// 模型名称：最多 4 个字的宽度，超出隐藏
+.model-name {
+  max-width: 4em;
+  overflow: hidden;
+  white-space: nowrap;
+}
+// 下拉箭头：放大到 16px（覆盖 .tool .caret 的 13px）
+.tool.model-tool :global(.caret) {
+  width: 16px;
+  height: 16px;
+}
+// 展开时箭头翻转（朝上）
+.tool.model-tool.open :global(.caret) {
+  transform: rotate(180deg);
+}
+// 模型弹出层：触发按钮右上方（Portal + fixed，规避 .composer 裁剪）
+.model-pop {
+  position: fixed;
+  z-index: 120;
+  width: 214px;
+  background: var(--surface);
+  border: 1px solid var(--surface-line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  transform: translateY(calc(-100% - 8px));
+}
+// 模型列表：最多显示 5 个，超出出现滚动条
+.model-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 168px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #2e2e2e transparent;
+}
+.model-list::-webkit-scrollbar {
+  width: 6px;
+}
+.model-list::-webkit-scrollbar-thumb {
+  background: #2e2e2e;
+  border-radius: 3px;
+}
+.model-pop .mi {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: 0.12s;
+  flex-shrink: 0;
+}
+.model-pop .mi:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+.model-pop .mi svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.model-pop .mi.on {
+  color: var(--brand);
+  background: rgba(109, 123, 255, 0.16);
+}
+.model-pop .mi-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+// 底部固定项：配置自定义
+.model-cfg {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: 0.12s;
+}
+.model-cfg:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+.model-cfg svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
 }
 .c-hint {
   margin-left: auto;
