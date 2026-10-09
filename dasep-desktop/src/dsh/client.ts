@@ -82,9 +82,19 @@ export interface WorkspaceCreateValue {
   created: boolean
 }
 
+/** workspace/delete 返回值（vendor WorkspaceDeleteValue 子集）。 */
+export interface WorkspaceDeleteValue {
+  readonly deleted: true
+}
+
 /** workspace/rename 返回值（只带被改的那一行）。 */
 export interface WorkspaceValue {
   workspace: WorkspaceView
+}
+
+/** session/openWorkspacePath 返回值（宿主已把路径交给本机打开器）。 */
+export interface SessionOpenWorkspacePathValue {
+  readonly opened: true
 }
 
 /**
@@ -158,6 +168,8 @@ const SETTINGS_CHANNEL = 'settings'
 const CREDENTIALS_CHANNEL = 'credentials'
 /** dasep-workspaces 桥通道（host/dasep-workspaces.ts，与官方 RPC 无关的 dasep channel）。 */
 const DASEP_WORKSPACES_CHANNEL = 'dasep-workspaces'
+/** dasep-config 桥通道（host/dasep-config.ts，桌面端自身偏好配置，独立 yml 存储）。 */
+const DASEP_CONFIG_CHANNEL = 'dasep-config'
 /** LLM 注册表通道（vendor packages/llm/llm，服务名 `llm`）。 */
 const LLM_CHANNEL = 'llm'
 
@@ -188,6 +200,14 @@ export interface DshClient {
    */
   listSkills(sessionId: string): Promise<readonly SkillEntry[]>
   /**
+   * 把宿主机上一个路径交给本机「文件管理器/默认应用」处理（`session/openWorkspacePath`）。
+   * `action: 'reveal'` 在文件管理器中显示该路径（打开所在文件夹）。
+   * @param path - 宿主文件系统绝对路径。
+   * @param action - 处理方式；省略 = 用默认应用打开，`reveal` = 文件管理器显示。
+   * @returns 宿主确认已接管。
+   */
+  openWorkspacePath(path: string, action?: "reveal"): Promise<SessionOpenWorkspacePathValue>
+  /**
    * 列出一层目录（不传 path 则列家目录）。
    * 需要 **browse** 后端（见 patch：只挂 directory-picker-browse）。
    */
@@ -203,6 +223,12 @@ export interface DshClient {
    *   目录名），所以给出 title 时登记后再补一次 `workspace/rename`。
    */
   createWorkspace(path: string, title?: string): Promise<WorkspaceView>
+  /**
+   * 注销一个工作空间（`workspace/delete`，从 DSH 工作空间注册表删除该登记）。
+   * 其下会话不受影响（会话按 cwd 归属，不再属于任何工作空间后仅从侧栏移除该空间）。
+   * @param workspaceId - 要删除的工作空间 id。
+   */
+  deleteWorkspace(workspaceId: string): Promise<void>
   /**
    * 列出可配置的 provider 目录（`llm/listConfigurableProviders`）。
    *
@@ -299,6 +325,19 @@ export interface DasepClient {
    * 创建/登记过的目录才在列。
    */
   listWorkspaces(): Promise<readonly WorkspaceView[]>
+  /**
+   * 读取桌面端自身偏好配置整份（dasep-config 桥 → 独立 yml，见 host/dasep-config.ts）。
+   *
+   * 这是「默认工作空间」等**咱们自己的设置**的真源，**不**走 DSH settings（DSH 会把
+   * 用户段回写进 cordis.patch.yml，每次 dev-all 重启即丢）。文件落在
+   * `~/.dasep/dasep-desktop/config.yml`，不在 DSH 管理的 profiles 目录，重启不丢。
+   */
+  getDesktopConfig(): Promise<Record<string, unknown>>
+  /**
+   * 浅合并写入桌面端自身偏好配置（顶层键整体替换 + 原子落盘），返回合并后整份。
+   * @param patch - 要合并进配置的顶层键值（如 `{ defaultWorkspace: {...} }`）。
+   */
+  setDesktopConfig(patch: Record<string, unknown>): Promise<Record<string, unknown>>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -327,6 +366,11 @@ export function createDshClient(rpc?: DshRpcCaller): DshClient {
       caller.call<SkillListValue>(`${SKILLS_CHANNEL}/list`, {
         args: { request: { sessionId } },
       }).then((value) => value.skills),
+    // 桌面路径动作：形参名对齐 @Remote 签名 openWorkspacePath(request, signal)，signal 省略由 gateway 补默认。
+    openWorkspacePath: (path, action) =>
+      caller.call<SessionOpenWorkspacePathValue>(`${CHANNEL}/openWorkspacePath`, {
+        args: { request: { path, ...(action === undefined ? {} : { action }) } },
+      }),
     // 目录端点参数名对齐 @Remote 签名：list(path?) / createDirectory(path, name)。
     // path 省略时序列化会丢掉该 key，等于「列家目录」（后端默认）。
     listDirectory: (path?: string) =>
@@ -351,6 +395,13 @@ export function createDshClient(rpc?: DshRpcCaller): DshClient {
         return workspace
       }
     },
+    // 删除工作空间：形参名对齐 @Remote 签名 delete(request)。
+    deleteWorkspace: (workspaceId) =>
+      caller
+        .call<WorkspaceDeleteValue>(`${WORKSPACE_CHANNEL}/delete`, {
+          args: { request: { workspaceId } },
+        })
+        .then(() => undefined),
     // settings 通道参数名对齐 @Remote 签名：describe() / update(ns, patch, expectedRevision)
     // / mutate(ns, ops, expectedRevision)。注意**不是** `_request` 包装（对比 session/list）：
     // typert gateway 按描述符逐个校验 args 字段，包一层会被判 `unexpected "_request"`。
@@ -399,6 +450,10 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
         `${DASEP_WORKSPACES_CHANNEL}/list`,
         { args: {} },
       ).then((value) => value.workspaces),
+    getDesktopConfig: () =>
+      caller.call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/get`, { args: {} }),
+    setDesktopConfig: (patch: Record<string, unknown>) =>
+      caller.call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/set`, { args: { patch } }),
   }
 }
 

@@ -21,9 +21,20 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 export const name = 'dasep-workspaces'
 
-/** 依赖 DSH 运行时的「工作空间注册表」服务（vendor .../workspace/workspace 的
- * `WorkspaceRegistry`，服务名 `workspaceRegistry`）。 */
-export const inject = ['workspaceRegistry']
+/**
+ * 依赖两个 DSH 运行时服务（都是 vendor 的**官方注册名**，不可改）：
+ * - `webServer` —— 挂 `/api/<CHANNEL>` 前缀路由（见 vendor host/webserver，服务名
+ *   由 `super(ctx, 'webServer')` 注册）。**漏了它会在 `c.webServer.register(...)`
+ *   处抛 `cannot get property "webServer" without inject`**，`apply` 整体失败 →
+ *   路由根本没挂上 → 前端 `listWorkspaces()` 拿到 404 → 列表恒为空
+ *   （「创建好了但列表显示不出来」的真因）；
+ * - `workspaceRegistry` —— 读工作空间注册表（vendor .../workspace/workspace 的
+ *   `WorkspaceRegistry`）。
+ *
+ * 与 `dasep-tools` / `dasep-frontend` 同一形态：inject 写全，`apply` 内直接
+ * `c.webServer` / `c.workspaceRegistry`（cordis 只允许读已 inject 的服务属性）。
+ */
+export const inject = ['webServer', 'workspaceRegistry']
 
 /** 独立 prefix 的 channel（与 tools 的 `/api/dasep/*` 不冲突：块字符分隔）。 */
 const CHANNEL = 'dasep-workspaces'

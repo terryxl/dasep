@@ -31,6 +31,7 @@ export default function Composer({
   onPickQuick,
   hideQuickbar = false,
   quote,
+  onOpenSettings,
 }: {
   text: string;
   onText: (v: string) => void;
@@ -39,6 +40,8 @@ export default function Composer({
   hideQuickbar?: boolean;
   /** 引用回复上下文条：附着在聊天窗口上边框 */
   quote?: { text: string; onClose: () => void };
+  /** 打开设置弹窗并定位到指定页（如模型选择器「配置自定义模型」→ model 页）。 */
+  onOpenSettings: (page?: string) => void;
 }) {
   const [max, setMax] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
@@ -239,7 +242,7 @@ export default function Composer({
               <kbd>@</kbd> 连接器
             </span>
           </div>
-          <ModelPicker />
+          <ModelPicker onOpenSettings={onOpenSettings} />
         </div>
       </div>
       {max && <div className={`${shell.mask} ${shell.show}`} onClick={() => setMax(false)} />}

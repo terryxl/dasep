@@ -405,6 +405,32 @@
   height: 17px;
   flex-shrink: 0;
 }
+.nav-new-chat {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 20px;
+  border: none;
+  background: var(--brand-grad);
+  color: var(--on-accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: filter 0.15s, box-shadow 0.15s;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+.nav-new-chat svg {
+  width: 13px;
+  height: 13px;
+}
+.nav-new-chat:hover {
+  filter: brightness(1.12);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
+}
 .nav-badge {
   margin-left: auto;
   font-size: 10.5px;
@@ -418,6 +444,11 @@
 .nav-badge.hot {
   background: var(--red);
   color: var(--on-accent);
+}
+.nav-badge.red {
+  background: var(--red-bg);
+  color: var(--red);
+  border: 1px solid var(--red-border);
 }
 .ai-row {
   display: flex;
@@ -477,9 +508,6 @@
   border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
 }
-.nav-item.ws-root:hover {
-  background: var(--white-06);
-}
 .nav-item :global(.caret) {
   width: 13px;
   height: 13px;
@@ -495,6 +523,7 @@
   gap: 2px;
 }
 .ws-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -531,10 +560,21 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ws-head .ws-c {
-  font-size: 10.5px;
-  color: var(--text-3);
+.ws-head .ws-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--card);
+  border-radius: 7px;
+  padding: 1px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
   flex-shrink: 0;
+}
+.ws-head:hover .ws-actions {
+  opacity: 1;
+  pointer-events: auto;
 }
 .ws-body {
   display: flex;
@@ -694,6 +734,15 @@
 .sess-menu-item.danger:hover {
   background: var(--red-soft);
   color: var(--red);
+}
+// 禁用条目（如默认工作空间的「移除空间」）：置灰、不可点
+.sess-menu-item[data-disabled="true"] {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+.sess-menu-item[data-disabled="true"]:hover {
+  background: transparent;
+  color: var(--text-3);
 }
 // 选中态（如「收藏」）：品牌色高亮
 .sess-menu-item[data-active="true"] {

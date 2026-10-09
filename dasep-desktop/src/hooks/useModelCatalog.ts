@@ -10,21 +10,36 @@
  * - `default`：DSH 持久化的全局默认选择（`agentDefaultModel`）；
  * - `failures`：配了 provider 但取不到模型的（如缺 API Key）。
  *
+ * **但要过一道筛子**：`modelCatalog` 是内核视角，必然带上基座自带的
+ * `deepseek-official` / `deepseek-account`（用户没配过、也删不掉，没配 Key 时
+ * 一选就报错）。弹层只显示**已声明路由**下的分组，口径与设置页 `buildProviders`
+ * 完全一致 —— 规则与理由见 `components/chat/catalogView.ts`。
+ *
+ * 同理 `default` 也要过筛子：profile 里的 `agent-default-model` 指着
+ * `deepseek-official/deepseek-v4-pro`，被筛掉后不能当成"当前模型"显示。
+ *
  * 缓存策略：模块级缓存 + 单飞（同一时刻只发一次请求），新鲜期 {@link FRESH_MS}。
- * 多个组件同时挂载时共享同一份数据。
+ * 多个组件同时挂载时共享同一份数据。设置页增删模型后调用
+ * {@link invalidateModelCatalog} 立刻作废缓存并叫醒在挂的消费方重取。
  *
  * 端点与类型都已在 `src/dsh/client.ts` / `types.ts` 收口，本文件不新增 RPC。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRpcClient, type RpcClient } from '../dsh/client.ts'
-import type { ModelCatalog, ModelSelection, ModelProviderGroup } from '../dsh/types.ts'
+import type {
+  ModelCatalog, ModelCatalogFailure, ModelProviderGroup, ModelSelection,
+} from '../dsh/types.ts'
 import { getModelSelection, setModelSelection } from '../data/modelStore.ts'
+import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups } from '../components/chat/catalogView.ts'
 
 const client: RpcClient = createRpcClient()
 
 /** 目录新鲜期：打开弹层时若缓存在此之内就直接用，不再打后端。 */
 const FRESH_MS = 60_000
+
+/** 没有已声明路由时的共享空数组（避免每次渲染新造引用）。 */
+const NO_ROUTES: readonly string[] = []
 
 /** 加载生命周期。 */
 export type ModelCatalogStatus = 'idle' | 'loading' | 'ready' | 'error'
@@ -36,18 +51,56 @@ export interface CatalogModelRow {
   readonly model: ModelProviderGroup['models'][number]
 }
 
-// —— 模块级缓存（跨组件共享） ——
-let cache: { value: ModelCatalog; at: number } | null = null
-let inflight: Promise<ModelCatalog> | null = null
+/** 一次加载拿到的两半：内核目录 + 用户声明的路由（两者必须同一次读到，否则会错位）。 */
+interface CatalogView {
+  readonly catalog: ModelCatalog
+  /** `llm-pi-ai.providers` 的 key —— 弹层允许出现的分组。 */
+  readonly routes: readonly string[]
+}
 
-function loadCatalog(force: boolean): Promise<ModelCatalog> {
+// —— 模块级缓存（跨组件共享） ——
+let cache: { value: CatalogView; at: number } | null = null
+let inflight: Promise<CatalogView> | null = null
+const listeners = new Set<() => void>()
+
+/**
+ * 作废缓存并叫醒所有在挂的消费方重新拉取。
+ *
+ * 由设置页在模型**增删成功后**调用（`hooks/useConfiguredModels.ts`）。
+ * 不叫的话，60s 新鲜期内弹层会一直端出旧列表 —— 表现为「刚配好的模型
+ * 在弹层里看不见 / 刚删的还在」，正是最难自己排查的那类不一致。
+ */
+export function invalidateModelCatalog(): void {
+  cache = null
+  for (const listener of [...listeners]) listener()
+}
+
+/** 订阅目录失效（返回退订函数）。 */
+function subscribe(onChange: () => void): () => void {
+  listeners.add(onChange)
+  return () => {
+    listeners.delete(onChange)
+  }
+}
+
+/**
+ * 取「内核目录 + 已声明路由」。
+ *
+ * 两者**必须一起取**：分开取会出现「目录是新的、路由是旧的」的中间态，
+ * 把刚配好的路由的模型全部筛掉。所以合成一个 Promise 与一份缓存。
+ * 任一失败即整体失败 —— 拿不到 `describe` 就无法判断哪些该显示，
+ * 此时**宁可报错也不能退回未过滤**（那正是要消灭的噪音）。
+ * @param force - 忽略新鲜期，强制走网络。
+ * @returns 目录视图。
+ */
+function loadView(force: boolean): Promise<CatalogView> {
   if (!force && cache !== null && Date.now() - cache.at < FRESH_MS) {
     return Promise.resolve(cache.value)
   }
   if (inflight !== null) return inflight
-  const request = client
-    .modelCatalog()
-    .then((value) => {
+  const request = Promise.all([client.modelCatalog(), client.describeSettings()])
+    .then(([catalog, describe]) => {
+      const value: CatalogView = { catalog, routes: declaredLlmRoutes(describe) }
       cache = { value, at: Date.now() }
       return value
     })
@@ -65,27 +118,28 @@ function errorText(error: unknown): string {
   return typeof code === 'string' && code !== '' ? `${code}：${message}` : message
 }
 
-/** 目录里的模型是否仍然存在（用户可能刚在 DSH 里删了 provider）。 */
-function inCatalog(catalog: ModelCatalog | null, selection: ModelSelection): boolean {
-  if (catalog === null) return true
-  return catalog.groups.some(
-    (group) => group.id === selection.provider && group.models.some((model) => model.id === selection.model),
-  )
+/** 该选择是否落在可见行里（**过滤后**的列表才算数）。 */
+function hasRow(rows: readonly CatalogModelRow[], selection: ModelSelection): boolean {
+  return rows.some((row) => row.provider === selection.provider && row.model.id === selection.model)
 }
 
 export interface UseModelCatalog {
-  /** DSH 返回的原始目录；未加载成功时为 null。 */
+  /** DSH 返回的原始目录（**未过滤**，含基座自带 provider）；诊断 / 兜底用。 */
   readonly catalog: ModelCatalog | null
   readonly status: ModelCatalogStatus
   /** 加载错误（有旧数据时也会带上，UI 可选择静默）。 */
   readonly error: string | null
   /** 强制重新拉取（忽略缓存）。 */
   readonly reload: () => void
-  /** 可用的 provider 分组（目录里 `groups` 的原样透出）。 */
+  /** 可用的 provider 分组（**只含用户已声明路由**）。 */
   readonly groups: readonly ModelProviderGroup[]
+  /** 已声明路由的加载失败（如某条配了但端点不通）。 */
+  readonly failures: readonly ModelCatalogFailure[]
+  /** 当前视为「已配置」的 LLM 路由（= `llm-pi-ai.providers` 的 key）。 */
+  readonly routes: readonly string[]
   /** 拍平的行（需要做搜索/定位时用）。 */
   readonly rows: readonly CatalogModelRow[]
-  /** 当前生效的选择：本地指针（若仍可用）→ 回落 DSH 全局默认。 */
+  /** 当前生效的选择：本地指针（若在可见列表里）→ 回落 DSH 全局默认（同样要可见）。 */
   readonly current: ModelSelection | null
   /** 当前选择对应的目录条目（用来显示模型显示名；找不到则 null）。 */
   readonly currentRow: CatalogModelRow | null
@@ -98,11 +152,11 @@ export interface UseModelCatalog {
 }
 
 /**
- * 订阅 DSH 模型目录。
+ * 订阅 DSH 模型目录（已按「已声明路由」过滤）。
  * @param active - 是否正在使用（弹层打开时传 true 才会触发加载）。
  */
 export function useModelCatalog(active = true): UseModelCatalog {
-  const [catalog, setCatalog] = useState<ModelCatalog | null>(cache?.value ?? null)
+  const [view, setView] = useState<CatalogView | null>(cache?.value ?? null)
   const [status, setStatus] = useState<ModelCatalogStatus>(cache === null ? 'idle' : 'ready')
   const [error, setError] = useState<string | null>(null)
   const [picked, setPicked] = useState<ModelSelection | null>(() => getModelSelection())
@@ -121,7 +175,7 @@ export function useModelCatalog(active = true): UseModelCatalog {
     const cached = cache
     // 缓存新鲜：直接采用（可能刚被另一个实例填过）
     if (!force && cached !== null && Date.now() - cached.at < FRESH_MS) {
-      setCatalog(cached.value)
+      setView(cached.value)
       setStatus('ready')
       setError(null)
       return
@@ -129,9 +183,9 @@ export function useModelCatalog(active = true): UseModelCatalog {
     // 已有旧数据时刷新不打 loading，避免列表闪一下变空
     if (cached === null) setStatus('loading')
     try {
-      const value = await loadCatalog(force)
+      const value = await loadView(force)
       if (!alive.current) return
-      setCatalog(value)
+      setView(value)
       setStatus('ready')
       setError(null)
     } catch (e: unknown) {
@@ -148,21 +202,42 @@ export function useModelCatalog(active = true): UseModelCatalog {
     void refresh(false)
   }, [active, refresh])
 
+  // 设置页增删模型后作废缓存 → 这里被叫醒，强制重取（缓存已被清空，force 只是提速）
+  useEffect(() => subscribe(() => { void refresh(true) }), [refresh])
+
   const reload = useCallback(() => {
     void refresh(true)
   }, [refresh])
 
-  const rows = useMemo<CatalogModelRow[]>(() => {
-    if (catalog === null) return []
-    return catalog.groups.flatMap((group) =>
-      group.models.map((model) => ({ provider: group.id, providerName: group.name, model })),
-    )
-  }, [catalog])
+  const catalog = view?.catalog ?? null
+  const routes = view?.routes ?? NO_ROUTES
+
+  // 弹层里能出现的分组：已声明路由 ∩ catalog 分组（见 components/chat/catalogView.ts）
+  const groups = useMemo<readonly ModelProviderGroup[]>(
+    () => visibleModelGroups(catalog?.groups ?? [], routes),
+    [catalog, routes],
+  )
+  const failures = useMemo<readonly ModelCatalogFailure[]>(
+    () => visibleCatalogFailures(catalog?.failures ?? [], routes),
+    [catalog, routes],
+  )
+
+  const rows = useMemo<CatalogModelRow[]>(
+    () =>
+      groups.flatMap((group) =>
+        group.models.map((model) => ({ provider: group.id, providerName: group.name, model })),
+      ),
+    [groups],
+  )
 
   const current = useMemo<ModelSelection | null>(() => {
-    if (picked !== null && inCatalog(catalog, picked)) return picked
-    return catalog?.default ?? picked
-  }, [picked, catalog])
+    // 本地指针要落在可见列表里才算数（用户可能刚把那条路由删了）
+    if (picked !== null && hasRow(rows, picked)) return picked
+    // 回落 DSH 全局默认 —— 但 profile 里那个默认指着 deepseek-official，
+    // 被筛掉后不能显示成"当前模型"，否则弹层会出现一个列表里根本没有的名字
+    const fallback = catalog?.default ?? null
+    return fallback !== null && hasRow(rows, fallback) ? fallback : null
+  }, [picked, rows, catalog])
 
   const currentRow = useMemo<CatalogModelRow | null>(
     () =>
@@ -200,7 +275,9 @@ export function useModelCatalog(active = true): UseModelCatalog {
     status,
     error,
     reload,
-    groups: catalog?.groups ?? [],
+    groups,
+    failures,
+    routes,
     rows,
     current,
     currentRow,

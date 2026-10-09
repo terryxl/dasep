@@ -30,11 +30,11 @@
  */
 
 import { useEffect, useSyncExternalStore } from 'react'
-import { createRpcClient } from '../dsh/client.ts'
+import { createRpcClient, workspacePathKey } from '../dsh/client.ts'
 import type { DirectoryListing, WorkspaceView } from '../dsh/client.ts'
 import {
-  getCurrentWorkspace,
-  setCurrentWorkspace,
+  getDefaultWorkspace,
+  setDefaultWorkspace,
   type CurrentWorkspace,
 } from '../data/workspaceStore.ts'
 import { pickFolderNative } from '../lib/nativeFolderPicker.ts'
@@ -47,6 +47,13 @@ import { pickFolderNative } from '../lib/nativeFolderPicker.ts'
  *               选定后直接登记为该工作空间。
  */
 export type BrowseMode = 'create' | 'pick'
+
+/**
+ * 工作空间「指针」作用域：
+ * - `session` —— 当前会话的工作空间：聊天窗里选择只作用于本次对话，**不落盘、不影响默认**；
+ * - `default` —— 设置·通用里的**默认工作空间**：仅此处可改，持久化，供「首页 → 新建会话」使用。
+ */
+export type WorkspaceScope = 'session' | 'default'
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -81,7 +88,9 @@ function baseName(path: string): string {
 interface WorkspaceState {
   /** 已登记的工作空间（DSH 注册表，display order：新登记在前）。 */
   workspaces: readonly WorkspaceView[]
-  /** 当前/默认工作空间指针（DSH settings 文档）。 */
+  /** 默认工作空间（设置·通用指定）：持久化，供「首页 → 新建会话」使用。 */
+  default: CurrentWorkspace | null
+  /** 当前会话的工作空间（仅内存）：聊天窗里选择只作用于本次对话。 */
   current: CurrentWorkspace | null
   /** 目录浏览器：null = 关闭；否则记录本次打开方式。 */
   browseMode: BrowseMode | null
@@ -101,6 +110,7 @@ const rpc = createRpcClient()
 
 const state: WorkspaceState = {
   workspaces: [],
+  default: null,
   current: null,
   browseMode: null,
   listing: null,
@@ -148,33 +158,74 @@ function ensureStarted(): void {
   if (started) return
   started = true
   void (async () => {
-    commit({ current: await getCurrentWorkspace() })
+    const def = await getDefaultWorkspace()
+    commit({ default: def, current: def })
     await refresh()
   })()
 }
 
 /* ---------- 动作 ---------- */
 
-/** 把某目录设为当前工作空间（不登记；用于选中历史项）；持久化走 DSH settings。 */
+/** 选中某个目录为**当前会话**的工作空间（仅内存，不落盘；聊天窗内选择只作用于本次对话）。 */
 function selectPath(path: string): void {
+  commit({ current: { path } })
+}
+
+/** 设置**默认工作空间**（仅设置·通用调用；持久化到 config，供「首页 → 新建会话」使用）。 */
+function setDefaultPath(path: string): void {
   const next: CurrentWorkspace = { path }
-  commit({ current: next })
-  void setCurrentWorkspace(next)
+  commit({ default: next })
+  void setDefaultWorkspace(next)
 }
 
 /**
- * 登记一个目录为工作空间并设为当前（`workspace/create` 落 DSH storageDomain）。
- * @param name - 项目名；给出时登记后补一次 `workspace/rename`。
+ * 把**默认工作空间**应用为当前会话的工作空间（供「首页 → 新建会话」）。
+ * 保证新会话总是落在设置里指定的默认目录，而不是上一次会话遗留的选择。
  */
-async function createAndSelect(path: string, name?: string) {
+export async function applyDefaultWorkspace(): Promise<void> {
+  const def = state.default ?? (await getDefaultWorkspace())
+  commit({ current: def })
+}
+
+/**
+ * 登记一个目录为工作空间并按作用域设为当前。
+ *
+ * **先查重目录**：若该目录已登记为工作空间，直接复用已有项（不重复创建、不改名），
+ * 只把指针指过去。DSH 后端 `workspace/create` 也会 `resolveByPath` 去重，这里前置一道
+ * 是为了复用已有标题、并省掉一次无谓的创建 + 改名。
+ *
+ * @param name - 项目名；给出时登记后补一次 `workspace/rename`。
+ * @param scope - `default` 写默认指针（持久化）；`session` 只改当前会话指针（不落盘）。
+ */
+async function createAndSelect(path: string, name: string | undefined, scope: WorkspaceScope) {
+  const key = workspacePathKey(path)
+  const existing = state.workspaces.find((w) => workspacePathKey(w.path) === key)
+  if (existing) {
+    const next: CurrentWorkspace = {
+      path: existing.path,
+      workspaceId: existing.workspaceId,
+      ...(existing.title ? { name: existing.title } : {}),
+    }
+    if (scope === 'default') {
+      commit({ default: next })
+      await setDefaultWorkspace(next)
+    } else {
+      commit({ current: next })
+    }
+    return existing
+  }
   const view = await rpc.createWorkspace(path, name)
   const next: CurrentWorkspace = {
     path: view.path || path,
     workspaceId: view.workspaceId,
     ...(name?.trim() ? { name: name.trim() } : {}),
   }
-  commit({ current: next })
-  await setCurrentWorkspace(next)
+  if (scope === 'default') {
+    commit({ default: next })
+    await setDefaultWorkspace(next)
+  } else {
+    commit({ current: next })
+  }
   await refresh()
   return view
 }
@@ -243,9 +294,9 @@ async function createFolder(name: string): Promise<string | null> {
 /**
  * 目录浏览器里「选定某个目录」。语义按打开方式分：
  * - `create`：只把路径填进创建项目弹窗（弹窗让位结束、重新出现），不登记；
- * - `pick`：登记为工作空间并设为当前（浏览器关闭后弹窗不参与）。
+ * - `pick`：登记为工作空间并按作用域设为当前/默认（浏览器关闭后弹窗不参与）。
  */
-async function confirmPath(path: string): Promise<void> {
+async function confirmPath(path: string, scope: WorkspaceScope): Promise<void> {
   if (state.browseMode === 'create') {
     commit({ createPath: path })
     closeBrowser()
@@ -253,7 +304,7 @@ async function confirmPath(path: string): Promise<void> {
   }
   commit({ busy: true, error: null })
   try {
-    await createAndSelect(path)
+    await createAndSelect(path, undefined, scope)
     closeBrowser()
   } catch (e) {
     commit({ error: messageOf(e) })
@@ -271,9 +322,10 @@ async function confirmPath(path: string): Promise<void> {
  * 所以期间把 `picking` 打开、由调用方盖一层蒙层（视觉上与自绘弹层一致）。
  *
  * @param mode - 回退到目录浏览器时按哪种语义处理选定结果。
+ * @param scope - 选定结果写入哪个指针（默认写当前会话）。
  * @returns 原生选择器中选中的路径；取消返回 `null`；走了回退路径返回 `undefined`。
  */
-async function pickFolder(mode: BrowseMode = 'pick'): Promise<string | null | undefined> {
+async function pickFolder(mode: BrowseMode = 'pick', scope: WorkspaceScope = 'session'): Promise<string | null | undefined> {
   commit({ picking: true })
   let path: string | null | undefined
   try {
@@ -288,7 +340,7 @@ async function pickFolder(mode: BrowseMode = 'pick'): Promise<string | null | un
   }
   if (path === null) return null
   if (mode === 'create') commit({ createPath: path })
-  else await confirmPath(path)
+  else await confirmPath(path, scope)
   return path
 }
 
@@ -312,7 +364,7 @@ async function mkdirProject(parent: string, name: string): Promise<string> {
 }
 
 /** 提交「创建项目」：项目名 + 本地工作目录都齐了才提交。 */
-async function submitCreate(): Promise<void> {
+async function submitCreate(scope: WorkspaceScope = 'session'): Promise<void> {
   const name = state.createName.trim()
   const parent = state.createPath
   if (!name || !parent || state.busy) return
@@ -323,7 +375,7 @@ async function submitCreate(): Promise<void> {
     // DSH 的 `directoryPicker/createDirectory` 是非递归 mkdir（父目录必须存在），
     // 因此 createPath 的语义是「项目建在哪个目录下」。
     const dir = await mkdirProject(parent, name)
-    await createAndSelect(dir, name)
+    await createAndSelect(dir, name, scope)
     commit({ createOpen: false, createName: '', createPath: null })
   } catch (e) {
     commit({ error: messageOf(e) })
@@ -344,12 +396,16 @@ export function useWorkspace() {
 
   const current = state.current
   const currentPath = current?.path ?? null
+  const def = state.default
+  const defaultPath = def?.path ?? null
   /** 当前项目的展示名：优先用创建时填的项目名，选中历史项时回落目录名。 */
   const wsTitle = current ? current.name || baseName(current.path) : null
   /** 按钮上的文字：没选时保留「工作空间」这个通用标签。 */
   const wsLabel = wsTitle ?? '工作空间'
   /** 悬浮提示用：把「未选择」也写清楚。 */
   const wsName = wsTitle ?? '未选择工作空间'
+  /** 默认工作空间的展示名（首页等处显示「当前默认目录」用）。 */
+  const defaultLabel = def ? def.name || baseName(def.path) : '工作空间'
 
   return {
     workspaces: state.workspaces,
@@ -357,7 +413,13 @@ export function useWorkspace() {
     currentPath,
     wsName,
     wsLabel,
+    /** 设置·通用里的**默认工作空间**（持久化）。 */
+    default: def,
+    defaultPath,
+    defaultLabel,
     selectPath,
+    setDefaultPath,
+    applyDefaultWorkspace,
     refresh,
     // 创建项目弹窗
     createOpen: state.createOpen,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import DefaultModels from "../../components/setting/DefaultModels";
 import ModelList from "../../components/setting/ModelList";
@@ -57,21 +57,6 @@ export default function ModelSettings() {
   const [capTab, setCapTab] = useState<ModelCapability>("llm");
   /** 正在编辑的模型所属路由是否已配好 Key（决定弹窗里 Key 框的占位文案）。 */
   const [keyConfigured, setKeyConfigured] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const saveTimer = useRef<number | null>(null);
-
-  useEffect(
-    () => () => {
-      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
-    },
-    [],
-  );
-
-  const saveAll = () => {
-    setSaved(true);
-    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => setSaved(false), 1600);
-  };
 
   // 某能力下可选的模型池：只含配置里真实存在的模型（企业下发 + 用户自配）。
   const poolFor = (cap: ModelCapability) => pools[cap];
@@ -181,26 +166,14 @@ export default function ModelSettings() {
         title="模型与智能"
         subtitle="默认模型与企业统一策略、个人模型配置"
         center={tabs}
+        // 「添加自定义模型」只在「个人自定义模型」tab 显示；企业模型 tab 隐藏。
         action={
-          <>
+          tab === "mine" ? (
             <button type="button" className={styles.addModel} onClick={openAdd} disabled={busy}>
               {ICONS["plus"]}
               <span>添加自定义模型</span>
             </button>
-            <button type="button" className={styles.saveBtn} onClick={saveAll}>
-              {saved ? (
-                <>
-                  {ICONS["check"]}
-                  <span>已保存</span>
-                </>
-              ) : (
-                <>
-                  {ICONS["save"]}
-                  <span>保存所有配置</span>
-                </>
-              )}
-            </button>
-          </>
+          ) : undefined
         }
       />
 

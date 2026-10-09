@@ -25,13 +25,13 @@ const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
  */
 export default function GeneralSettings() {
   const { choice, set: setTheme } = useTheme();
-  const { current, currentPath } = useWorkspace();
+  const { default: defaultWs, defaultPath } = useWorkspace();
   const [wsOpen, setWsOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
 
   const workspaceLabel =
-    current?.name ??
-    (currentPath ? (currentPath.split(/[\\/]/).filter(Boolean).pop() ?? currentPath) : null) ??
+    defaultWs?.name ??
+    (defaultPath ? (defaultPath.split(/[\\/]/).filter(Boolean).pop() ?? defaultPath) : null) ??
     "设置工作空间";
 
   // 浮层开着时 Esc 只收浮层、不透传到底层设置弹窗（捕获阶段截断）。
@@ -83,9 +83,9 @@ export default function GeneralSettings() {
               <button
                 ref={btnRef}
                 type="button"
-                className={current ? styles.wsBtn : `${styles.wsBtn} ${styles.wsEmpty}`}
+                className={defaultWs ? styles.wsBtn : `${styles.wsBtn} ${styles.wsEmpty}`}
                 onClick={() => setWsOpen((v) => !v)}
-                title={`点击选择 / 创建默认工作空间 · 当前：${current?.name ?? workspaceLabel}`}
+                title={`点击选择 / 创建默认工作空间 · 当前：${defaultWs?.name ?? workspaceLabel}`}
               >
                 <span>{workspaceLabel}</span>
                 {ICONS["down"]}
@@ -96,7 +96,14 @@ export default function GeneralSettings() {
       </div>
 
       {/* 浮层 + 创建项目 + 目录浏览器 + 选择器蒙层：与聊天窗共用同一套（高于设置蒙层 900 浮起） */}
-      <WorkspaceFlow anchor={btnRef.current} open={wsOpen} onOpenChange={setWsOpen} zIndex={950} placement="top-left" />
+      <WorkspaceFlow
+        anchor={btnRef.current}
+        open={wsOpen}
+        onOpenChange={setWsOpen}
+        scope="default"
+        zIndex={950}
+        placement="top-left"
+      />
     </>
   );
 }

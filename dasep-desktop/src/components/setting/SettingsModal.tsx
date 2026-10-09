@@ -38,8 +38,18 @@ const PAGES: Record<string, ComponentType> = {
   about: AboutSettings,
 };
 
-export default function SettingsModal({ onClose }: { onClose: () => void }) {
-  const [active, setActive] = useState(settingsMenu[0].id);
+export default function SettingsModal({
+  onClose,
+  initial,
+}: {
+  onClose: () => void;
+  /** 初始定位的菜单页 id（settingsMenu 路由键，如 "model"）；缺省 = 第一项（通用）。 */
+  initial?: string;
+}) {
+  // initial 必须是 PAGES 里存在的菜单键；任何非法值（含误传的 DOM 事件）都回落到第一项。
+  const [active, setActive] = useState(
+    initial && initial in PAGES ? initial : settingsMenu[0].id,
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

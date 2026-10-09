@@ -1,21 +1,20 @@
 /**
  * 工作空间的「当前 / 默认工作空间」指针。
  *
- * 从设置页起，这个指针落 **DSH settings 存储**（命名空间 `dasep-models` 的
- * `defaultWorkspace` 字段，见 host/dasep-models.ts）——与聊天窗创建/登记的工作空间
- * 同沉淀在 DSH 侧（settings.yaml，`applies=live`，写即生效、重启不丢）。
+ * 落盘位置：**桌面端自身偏好配置**（dasep-config 桥 → 独立 yml
+ * `~/.dasep/dasep-desktop/config.yml`，见 host/dasep-config.ts）。
+ *
+ * 为什么不再走 DSH settings：
+ *   旧实现把指针写进 DSH `dasep-models.defaultWorkspace`，而 DSH 把用户段回写到
+ *   cordis.patch.yml，该文件每次 dev-all 重启都会被整体重写 → 设置重启即丢。
+ *   「默认工作空间」是咱们桌面端自己的偏好，不该绕道 DSH，于是改用独立的 config 桥。
  *
  * localStorage 只作**镜像 + 兜底**：
- * - 读：优先 settings/describe（DSH 真源）；describe 不可用（如 settings-controller
- *   未挂载的纯浏览器环境）时回落 localStorage 镜像；
- * - 写：先写镜像保证本地即时可用，再异步写 DSH（失败静默，下次写入自动带全量字段）。
- *
- * 为什么不用 localStorage 当真源：它随 webview profile 走，清缓存/换 profile 就丢；
- * 工作空间本身在 DSH 侧，指针分两处存会越走越乱。
+ * - 读：优先 getDesktopConfig（真源）；桥不可用（如宿主未加载）时回落 localStorage 镜像；
+ * - 写：先落镜像保证本地即时可用，再异步写 config 桥（失败静默，下次写入自动带全量字段）。
  */
 
 import { createRpcClient } from '../dsh/client.ts'
-import { SETTINGS_NS, type SettingsJsonValue } from '../dsh/types.ts'
 
 const client = createRpcClient()
 
@@ -24,7 +23,7 @@ const MIRROR_KEY = "dasep.currentWorkspace"
 
 /** 「当前/默认工作空间」指针。 */
 export interface CurrentWorkspace {
-  /** 目录绝对路径（DSH 判定工作空间归属用的就是 path）。 */
+  /** 目录绝对路径（判定工作空间归属用的就是 path）。 */
   readonly path: string
   /** `workspace/create` 返回的 id（仅经我们登记过时才有）。 */
   readonly workspaceId?: string
@@ -50,7 +49,7 @@ function writeMirror(value: CurrentWorkspace): void {
   }
 }
 
-/** 从 settings 文档里取 `defaultWorkspace`（取不到返回 null）。 */
+/** 从配置对象里取 `defaultWorkspace`（取不到返回 null）。 */
 function fromDocument(
   value: unknown,
 ): CurrentWorkspace | null {
@@ -64,7 +63,7 @@ function fromDocument(
   }
 }
 
-/** 指针落库的完整对象（三个键始终带上，避免 settings 逐层合并时残留旧值）。 */
+/** 指针落库的完整对象（三个键始终带上，避免浅合并时残留旧值）。 */
 function toDocument(value: CurrentWorkspace): Record<string, unknown> {
   return {
     path: value.path,
@@ -75,13 +74,14 @@ function toDocument(value: CurrentWorkspace): Record<string, unknown> {
 
 /**
  * 读取「默认工作空间」。
- * 真源 = DSH settings 文档（`dasep-models.defaultWorkspace`）；读失败回落 localStorage 镜像。
+ * 真源 = config 桥（`~/.dasep/dasep-desktop/config.yml` 的 `defaultWorkspace`）；
+ * 桥读不到时回落 localStorage 镜像。
  */
-export async function getCurrentWorkspace(): Promise<CurrentWorkspace | null> {
+export async function getDefaultWorkspace(): Promise<CurrentWorkspace | null> {
   try {
-    const describe = await client.describeSettings()
-    const ns = describe.namespaces.find((n) => n.ns === SETTINGS_NS.dasepModels)
-    return fromDocument(ns?.value.defaultWorkspace)
+    const config = await client.getDesktopConfig()
+    const dw = (config as Record<string, unknown>).defaultWorkspace
+    return fromDocument(dw)
   } catch {
     return readMirror()
   }
@@ -89,20 +89,14 @@ export async function getCurrentWorkspace(): Promise<CurrentWorkspace | null> {
 
 /**
  * 设置「默认工作空间」。
- * 先落 localStorage 镜像（本地立即可用），再异步写 DSH settings（merge 语义，
- * 复用 models 写入的同一乐观锁 revision）；DSH 不可用时静默降级为仅镜像。
+ * 先落 localStorage 镜像（本地立即可用），再异步写 config 桥（顶层键整体替换，
+ * 落盘即生效、重启不丢）；桥不可用时静默降级为仅镜像。
  */
-export async function setCurrentWorkspace(value: CurrentWorkspace): Promise<void> {
+export async function setDefaultWorkspace(value: CurrentWorkspace): Promise<void> {
   writeMirror(value)
   try {
-    const describe = await client.describeSettings()
-    const ns = describe.namespaces.find((n) => n.ns === SETTINGS_NS.dasepModels)
-    await client.updateSettings(
-      SETTINGS_NS.dasepModels,
-      { defaultWorkspace: toDocument(value) } as unknown as Record<string, SettingsJsonValue>,
-      ns?.revision,
-    )
+    await client.setDesktopConfig({ defaultWorkspace: toDocument(value) })
   } catch {
-    /* 未挂 settings 控制器等：先只落镜像，等下次写入自带全量字段再同步 */
+    /* 宿主桥未加载等：先只落镜像，等下次写入自动带全量字段再同步 */
   }
 }

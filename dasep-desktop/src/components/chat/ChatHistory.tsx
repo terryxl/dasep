@@ -64,9 +64,7 @@ export default function ChatHistory({
 
   if (!session) {
     return (
-      <div className={chat.history} data-selectable>
-        <div className={chat.empty}>请从左侧选择一条会话，开始对话</div>
-      </div>
+      <div className={chat.history} data-selectable />
     );
   }
 

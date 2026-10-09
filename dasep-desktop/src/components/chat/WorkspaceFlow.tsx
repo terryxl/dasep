@@ -13,7 +13,8 @@ import WorkspacePicker from "./WorkspacePicker";
 import type { WorkspacePickerPlacement } from "./WorkspacePicker";
 import CreateProjectDialog from "./CreateProjectDialog";
 import DirectoryBrowser from "./DirectoryBrowser";
-import { useWorkspace } from "../../hooks/useWorkspace";
+import { useWorkspace, type WorkspaceScope } from "../../hooks/useWorkspace";
+import { useEffect } from "react";
 
 interface Props {
   /** 锚点按钮（浮层定位于其正上方）。 */
@@ -21,6 +22,11 @@ interface Props {
   /** 浮层开关。 */
   open: boolean
   onOpenChange: (open: boolean) => void
+  /**
+   * 作用域：`session`（默认，聊天窗）= 只改当前会话的工作空间，不落盘、不影响默认；
+   * `default`（设置·通用）= 改默认工作空间并持久化。
+   */
+  scope?: WorkspaceScope
   /** 浮层层级；聊天窗用默认，设置弹窗（蒙层 900）里传更高值。 */
   zIndex?: number
   /**
@@ -30,13 +36,16 @@ interface Props {
   placement?: WorkspacePickerPlacement
 }
 
-export default function WorkspaceFlow({ anchor, open, onOpenChange, zIndex, placement }: Props) {
+export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "session", zIndex, placement }: Props) {
   const {
     workspaces,
     current,
+    default: defaultWs,
     selectPath,
+    setDefaultPath,
     openCreate,
     pickFolder,
+    refresh,
     createOpen,
     createName,
     createPath,
@@ -54,18 +63,28 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, zIndex, plac
     confirmPath,
   } = useWorkspace();
 
+  // 每次打开浮层都重新拉取最新工作空间列表（注册表可能已被别处增删，
+  // 单例只在创建/选择后刷新，打开时若用缓存会显示过期数据）。
+  useEffect(() => {
+    if (open) void refresh();
+  }, [open, refresh]);
+
+  // 对号标记跟随当前作用域：聊天窗看 current，设置页看 default。
+  const markedPath = scope === "default" ? (defaultWs?.path ?? null) : (current?.path ?? null);
+
   return (
     <>
       {open && (
         <WorkspacePicker
           anchor={anchor}
           items={workspaces}
-          currentPath={current?.path ?? null}
+          currentPath={markedPath}
           zIndex={zIndex}
           placement={placement}
           onClose={() => onOpenChange(false)}
           onSelect={(path) => {
-            selectPath(path);
+            if (scope === "default") setDefaultPath(path);
+            else selectPath(path);
             onOpenChange(false);
           }}
           onCreateNew={() => {
@@ -74,7 +93,7 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, zIndex, plac
           }}
           onCreatePick={() => {
             onOpenChange(false);
-            void pickFolder("pick");
+            void pickFolder("pick", scope);
           }}
         />
       )}
@@ -87,8 +106,8 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, zIndex, plac
           busy={busy}
           error={error}
           onName={setCreateName}
-          onPickFolder={() => void pickFolder("create")}
-          onSubmit={() => void submitCreate()}
+          onPickFolder={() => void pickFolder("create", scope)}
+          onSubmit={() => void submitCreate(scope)}
           onClose={closeCreate}
         />
       )}
@@ -106,7 +125,7 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, zIndex, plac
           error={error}
           onGo={openPath}
           onCreateFolder={createFolder}
-          onConfirmPath={confirmPath}
+          onConfirmPath={(path) => void confirmPath(path, scope)}
           onClose={closeBrowser}
         />
       )}

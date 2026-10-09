@@ -28,6 +28,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createLogger, getLogRoot, initDefaultLogger } from 'dasep-common'
 import { createFileLogStore } from 'dasep-storage'
 import { ProcessGuard } from '../dasep-core/dist/process/index.js'
+import { load, dump } from 'js-yaml'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const DSH_ROOT = join(ROOT, 'vendor', 'deepseek-harness')

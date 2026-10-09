@@ -8,6 +8,8 @@ export interface MoreMenuItem {
   onClick: () => void;
   danger?: boolean;
   active?: boolean;
+  /** 禁用（置灰不可点）；被禁用的条目不会触发 onClick。 */
+  disabled?: boolean;
   /** 悬浮时在条目上方显示的补充提示 */
   tip?: string;
 }
@@ -35,8 +37,9 @@ export default function MoreMenu({
           key={it.key}
           className={it.danger ? `${shell.sessMenuItem} ${shell.danger}` : shell.sessMenuItem}
           data-active={it.active ? "true" : undefined}
+          data-disabled={it.disabled ? "true" : undefined}
           data-tip={it.tip || undefined}
-          onClick={it.onClick}
+          onClick={it.disabled ? undefined : it.onClick}
         >
           {it.icon}
           <span>{it.label}</span>

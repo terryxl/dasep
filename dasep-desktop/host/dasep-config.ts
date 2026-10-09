@@ -1,0 +1,190 @@
+/**
+ * dasep-config —— DASEP Desktop **自身偏好**的本地配置存储桥（channel=dasep-config）。
+ *
+ * 背景：「默认工作空间」等是桌面端自己的偏好，曾经错误地走了 DSH settings 命名空间
+ * （dasep-models.defaultWorkspace）；而 DSH 把用户段回写到 cordis.patch.yml，该文件
+ * 每次 dev-all 重启都会被整体重写 → 设置重启即丢（见排查记录）。这些设置是「咱们自己的」，
+ * 不该绕道 DSH，于是落到**独立 yml 文件**，由本宿主桥读写。
+ *
+ * 机制与 dasep-workspaces 同款：逻辑直接放 host 插件内、channel 字符串镜像、不引任何
+ * DSH 运行时服务（只依赖 node 标准库 + yaml）。前端经 src/dsh/client.ts 的
+ * getDesktopConfig() / setDesktopConfig() 调用（信封风格与 dasep-tools 一致）。
+ *
+ * 落盘位置（刻意避开 DSH 管理的 profiles 目录，dev-all 不会重写，重启不丢）：
+ *   - 环境变量 DASEP_DESKTOP_CONFIG 指向的整文件路径（可选）；
+ *   - 否则 ~/.dasep/dasep-desktop/config.yml。
+ *
+ * 语义（通用键值存储，便于后续把更多「咱们自己的设置」挪过来）：
+ *   - get  → 返回整份配置对象（缺文件/损坏回落 {}）；
+ *   - set  → 浅合并顶层键后原子落盘（tmp 写再 rename），返回合并后整份。
+ */
+
+import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { load, dump } from 'js-yaml'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+
+export const name = 'dasep-config'
+
+/** cordis `inject` 依赖名（vendor 官方注册名，不可改）。本桥只挂路由，不读 DSH 服务。 */
+export const inject = ['webServer']
+
+/** 独立 prefix 的 channel（与 /api/dasep、/api/dasep-workspaces 不冲突）。 */
+const CHANNEL = 'dasep-config'
+
+/** 请求体上限（一个信封足够小；防流式灌入）。 */
+const MAX_BODY = 64 * 1024
+
+/** 解析配置 yml 的绝对路径（env 优先，否则落到用户主目录下的稳定位置）。 */
+function resolveConfigPath(): string {
+  const fromEnv = process.env.DASEP_DESKTOP_CONFIG
+  if (typeof fromEnv === 'string' && fromEnv.trim() !== '') return fromEnv.trim()
+  return join(homedir(), '.dasep', 'dasep-desktop', 'config.yml')
+}
+
+/** 读取整份配置（文件不存在 / 损坏 / 非对象 均回落空对象）。 */
+function readConfig(path: string): Record<string, unknown> {
+  try {
+    if (!existsSync(path)) return {}
+    const raw = readFileSync(path, 'utf8')
+    if (raw.trim() === '') return {}
+    const parsed: unknown = load(raw)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, unknown>
+  } catch {
+    // 解析失败的 yml 不致命：当作空配置，set 时会整体覆盖重写。
+    return {}
+  }
+}
+
+/**
+ * 浅合并顶层键后原子落盘，返回合并后的整份配置。
+ * 先写 tmp 再 rename，避免进程在写一半时被杀留下半截文件。
+ */
+function writeConfig(path: string, patch: Record<string, unknown>): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...readConfig(path), ...patch }
+  const dir = dirname(path)
+  mkdirSync(dir, { recursive: true })
+  const tmp = `${path}.${process.pid}.tmp`
+  writeFileSync(tmp, dump(next, { indent: 2 }), 'utf8')
+  renameSync(tmp, path)
+  return next
+}
+
+/** 读取请求 body（JSON 信封；非 JSON / 超大限流返回 null）。 */
+function readBody(req: IncomingMessage): Promise<string | null> {
+  return new Promise((resolve) => {
+    let size = 0
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > MAX_BODY) {
+        req.destroy()
+        resolve(null)
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', () => resolve(null))
+  })
+}
+
+interface RequestEnvelope {
+  type: 'client-request'
+  rpcId: string
+  method: string
+  args: Record<string, unknown>
+}
+
+interface ResponseEnvelope {
+  type: 'server-response'
+  rpcId: string
+  result:
+    | { ok: true; value: unknown }
+    | { ok: false; error: { code: string; message: string; details: Record<string, unknown> } }
+}
+
+/** 解析 client-request 信封；结构不对返回 null。 */
+function parseEnvelope(raw: string): RequestEnvelope | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (parsed === null || typeof parsed !== 'object') return null
+  const m = parsed as Record<string, unknown>
+  if (m.type !== 'client-request' || typeof m.method !== 'string' || typeof m.rpcId !== 'string') return null
+  const payload = m.payload === null || typeof m.payload !== 'object' ? {} : (m.payload as Record<string, unknown>)
+  return {
+    type: 'client-request',
+    rpcId: m.rpcId,
+    method: m.method,
+    args: payload.args === null || typeof payload.args !== 'object' ? {} : (payload.args as Record<string, unknown>),
+  }
+}
+
+/** 装配：挂 /api/dasep-config 前缀路由，提供 get / set。 */
+export function apply(ctx: unknown): void {
+  const c = ctx as {
+    effect(fn: () => () => void, label?: string): void
+    webServer: {
+      register(route: { kind: 'prefix'; path: string; handler: (req: unknown, res: unknown) => void | Promise<void> }): () => void
+    }
+  }
+
+  const respond = (res: ServerResponse, envelope: ResponseEnvelope): void => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(envelope))
+  }
+
+  const configPath = resolveConfigPath()
+  console.log(`[dasep-config] 配置 yml：${configPath}`)
+
+  c.effect(() => c.webServer.register({
+    kind: 'prefix',
+    path: `/api/${CHANNEL}`,
+    handler: async (req, res) => {
+      const r = req as IncomingMessage
+      const s = res as ServerResponse
+      if (r.method !== 'POST') {
+        respond(s, { type: 'server-response', rpcId: '', result: { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: 'method not allowed', details: {} } } })
+        return
+      }
+      const raw = await readBody(r)
+      if (raw === null) {
+        respond(s, { type: 'server-response', rpcId: '', result: { ok: false, error: { code: 'INVALID_BODY', message: 'invalid body', details: {} } } })
+        return
+      }
+      const envelope = parseEnvelope(raw)
+      if (envelope === null) {
+        respond(s, { type: 'server-response', rpcId: '', result: { ok: false, error: { code: 'MALFORMED_ENVELOPE', message: 'malformed envelope', details: {} } } })
+        return
+      }
+      const key = envelope.method.startsWith(`${CHANNEL}/`) ? envelope.method.slice(`${CHANNEL}/`.length) : envelope.method
+      try {
+        if (key === 'get') {
+          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: readConfig(configPath) } })
+          return
+        }
+        if (key === 'set') {
+          const patch = envelope.args.patch
+          if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
+            respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'INVALID_ARGS', message: 'patch 必须是对象', details: {} } } })
+            return
+          }
+          const next = writeConfig(configPath, patch as Record<string, unknown>)
+          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: next } })
+          return
+        }
+        respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'UNKNOWN_METHOD', message: `未知方法：${CHANNEL}/${key}`, details: {} } } })
+      } catch (error) {
+        const text = error instanceof Error ? (error.stack ?? error.message) : String(error)
+        console.error(`[dasep-config] 方法 ${CHANNEL}/${key} 执行失败：${text}`)
+        respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'DASEP_CONFIG_ERROR', message: (error instanceof Error ? error.message : String(error)).slice(0, 800), details: {} } } })
+      }
+    },
+  }), 'dasep-config: /api/dasep-config/* get/set')
+}

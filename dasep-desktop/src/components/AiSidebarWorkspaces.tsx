@@ -1,130 +1,342 @@
-import { useState } from "react";
-import { workspaceCount, workspaces, type Session } from "../../data/home";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createRpcClient } from "../dsh/client.ts";
+import type { SessionListItem } from "../dsh/types.ts";
 import { useAutoScrollbar } from "../hooks/useAutoScrollbar";
-import { ICONS, IconCaret, IconPin } from "./icons";
+import { useWorkspace } from "../hooks/useWorkspace";
+import { ICONS, IconCaret, IconDots, IconPin } from "./icons";
 import shell from "../styles/layout.module.scss";
-import SessionRow from "./SessionRow";
+import SessionRow, { type SessionRowItem } from "./SessionRow";
+import MoreMenu from "./MoreMenu";
+import ConfirmDialog from "./ConfirmDialog";
 
-/** 左侧菜单第三卡片：工作空间模块（一级折叠 + 每个工作空间二级折叠）
- *  首个分组为「置顶任务」；会话行悬浮可置顶 / 改名 / 删除，点击跳转聊天窗口。 */
+/**
+ * 左侧菜单第三卡片：工作空间模块（「置顶任务」+ 真实工作空间列表）。
+ *
+ * 工作空间来自 DSH 注册表（`useWorkspace().workspaces` → `dasep-workspaces/list`）；
+ * 每个工作空间下是该目录的真实会话（`session/list` 按 `canonical(cwd) === path` 归属）。
+ * 会话行悬浮可置顶 / 改名 / 删除（只影响本侧栏的本地展示）；
+ * 工作空间行悬浮显示「创建会话」与「…」：创建会话 = 设为当前并跳转聊天页；
+ * 「…」= 打开所在文件夹（`session/openWorkspacePath` 的 reveal）/ 移除空间（`workspace/delete`）。
+ */
+
+/** Windows/POSIX 路径统一（尾斜杠、大小写）后比较，对齐 DSH 的 canonical(cwd) 判定。 */
+function canonicalPath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+/** 距 updatedAt 的友好相对时间。 */
+function relativeTime(updatedAt: number): string {
+  const min = Math.floor((Date.now() - updatedAt) / 60000);
+  if (min < 1) return "刚刚";
+  if (min < 60) return `${min} 分钟前`;
+  const hour = Math.floor(min / 60);
+  if (hour < 24) return `${hour} 小时前`;
+  const day = Math.floor(hour / 24);
+  return `${day} 天前`;
+}
+
+/**
+ * 把一条 DSH 会话摘要映射为会话行。DSH 列表不含标题：空白会话显示「新会话」，
+ * 其余用占位「会话 <id 短片段>」；待 DSH 暴露会话标题后替换。
+ */
+function rowOf(s: SessionListItem): SessionRowItem & { cwd?: string } {
+  return {
+    id: s.sessionId,
+    cwd: s.cwd,
+    title: s.blank ? "新会话" : `会话 ${s.sessionId.slice(0, 8)}`,
+    time: relativeTime(s.updatedAt),
+    hot: s.running,
+  };
+}
+
 export default function AiSidebarWorkspaces({
   onOpenChat,
 }: {
   onOpenChat: (title?: string) => void;
 }) {
-  const [rootCollapsed, setRootCollapsed] = useState(false);
   const wsWrapRef = useAutoScrollbar<HTMLDivElement>();
-  const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(workspaces.map((w) => [w.name, w.collapsed])),
-  );
-  const [groups, setGroups] = useState(workspaces);
-  const [pinned, setPinned] = useState<string[]>([]);
+  const { workspaces, selectPath, default: defaultWs } = useWorkspace();
+  const rpc = createRpcClient();
 
-  const findSession = (id: string): Session | undefined =>
-    groups
-      .flatMap((g) => g.sessions)
-      .find((s) => s.id === id);
+  // 真实会话列表（本地可改：重命名/删除只影响本侧栏展示）。
+  const [sessions, setSessions] = useState<(SessionRowItem & { cwd?: string })[]>([]);
+  const [pinned, setPinned] = useState<string[]>([]);
+  const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  // 已移除的工作空间：点击「移除空间」后立即从侧栏隐藏，再尽力在后端真删。
+  const [removed, setRemoved] = useState<Set<string>>(new Set());
+  // 待确认移除的工作空间 id：非空时弹出确认框。
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  // 默认折叠所有工作空间，只展开第一个（置顶恒展开）；仅在列表首次到达时初始化一次。
+  const collapsedSeeded = useRef(false);
+
+  useEffect(() => {
+    let alive = true;
+    rpc
+      .listSessions()
+      .then((list) => alive && setSessions(list.map(rowOf)))
+      .catch(() => {
+        // 会话列表拉取失败：工作空间照样显示，会话区留空，不打扰用户。
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const byWorkspace = useMemo(() => {
+    const map = new Map<string, (SessionRowItem & { cwd?: string })[]>();
+    for (const s of sessions) {
+      if (!s.cwd) continue;
+      const key = canonicalPath(s.cwd);
+      const list = map.get(key);
+      if (list) list.push(s);
+      else map.set(key, [s]);
+    }
+    return map;
+  }, [sessions]);
+
+  const byId = useMemo(() => {
+    const map = new Map<string, SessionRowItem & { cwd?: string }>();
+    for (const s of sessions) map.set(s.id, s);
+    return map;
+  }, [sessions]);
+
+  /** 侧栏实际展示的工作空间（排除本次已移除的）。 */
+  const visibleWorkspaces = useMemo(
+    () => workspaces.filter((w) => !removed.has(w.workspaceId)),
+    [workspaces, removed],
+  );
+
+  /** 默认工作空间（设置·通用指定）的路径键。 */
+  const defaultKey = defaultWs ? canonicalPath(defaultWs.path) : null;
+
+  /** 排序：默认工作空间固定排第一（即「置顶任务」下面），其余保持注册表顺序。 */
+  const orderedWorkspaces = useMemo(() => {
+    if (defaultKey === null) return visibleWorkspaces;
+    return [...visibleWorkspaces].sort((a, b) => {
+      const aDef = canonicalPath(a.path) === defaultKey ? 0 : 1;
+      const bDef = canonicalPath(b.path) === defaultKey ? 0 : 1;
+      return aDef - bDef;
+    });
+  }, [visibleWorkspaces, defaultKey]);
+
+  // 默认折叠所有工作空间，只展开第一个（默认工作空间在前、置顶恒展开）；
+  // 仅在列表首次到达时初始化一次。
+  useEffect(() => {
+    if (collapsedSeeded.current || orderedWorkspaces.length === 0) return;
+    collapsedSeeded.current = true;
+    setCollapsed(
+      Object.fromEntries(orderedWorkspaces.map((w, i) => [w.workspaceId, i !== 0])),
+    );
+  }, [orderedWorkspaces]);
+
+  const pinnedSessions = pinned
+    .map((id) => byId.get(id))
+    .filter((s): s is SessionRowItem & { cwd?: string } => s !== undefined);
+
+  const findWorkspace = (workspaceId: string) =>
+    workspaces.find((w) => w.workspaceId === workspaceId);
+
+  /** 该工作空间是否为默认工作空间（默认项固定第一、且不可移除）。 */
+  const isDefaultWorkspace = (ws: { path: string }) =>
+    defaultKey !== null && canonicalPath(ws.path) === defaultKey;
 
   const togglePin = (id: string) =>
     setPinned((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
 
   const renameSession = (id: string, title: string) =>
-    setGroups((gs) =>
-      gs.map((g) => ({
-        ...g,
-        sessions: g.sessions.map((s) => (s.id === id ? { ...s, title } : s)),
-      })),
-    );
+    setSessions((list) => list.map((s) => (s.id === id ? { ...s, title } : s)));
 
   const removeSession = (id: string) => {
-    setGroups((gs) =>
-      gs.map((g) => ({ ...g, sessions: g.sessions.filter((s) => s.id !== id) })),
-    );
+    setSessions((list) => list.filter((s) => s.id !== id));
     setPinned((p) => p.filter((x) => x !== id));
   };
 
-  const pinnedSessions = pinned
-    .map((id) => findSession(id))
-    .filter((s): s is Session => s !== undefined);
+  /** 移除工作空间：先从侧栏移除（立即生效），再调 `workspace/delete` 在 DSH 注册表真删；
+   *  后端失败只打印原因（下次启动会重新出现），不阻塞界面。 */
+  const removeWorkspace = (workspaceId: string) => {
+    setMenuFor(null);
+    const ws = findWorkspace(workspaceId);
+    if (!ws) return;
+    // 默认工作空间受保护：不可移除。
+    if (isDefaultWorkspace(ws)) return;
+    const own = new Set(byWorkspace.get(canonicalPath(ws.path))?.map((s) => s.id) ?? []);
+    setRemoved((r) => new Set(r).add(workspaceId));
+    setSessions((list) => list.filter((s) => !own.has(s.id)));
+    setPinned((p) => p.filter((x) => !own.has(x)));
+    setCollapsed((c) => {
+      const next = { ...c };
+      delete next[workspaceId];
+      return next;
+    });
+    rpc.deleteWorkspace(workspaceId).catch((err) => {
+      console.error("[dasep] 移除空间失败（仅从侧栏本地移除）", ws.path, err);
+    });
+  };
+
+  /** 打开所在文件夹：让 DSH 宿主在文件管理器中显示该路径（失败静默）。 */
+  const revealWorkspace = (workspaceId: string) => {
+    setMenuFor(null);
+    const ws = findWorkspace(workspaceId);
+    if (!ws) return;
+    rpc.openWorkspacePath(ws.path, "reveal").catch((err) => {
+      // 宿主不可达 / 原生打开能力未开 / 路径未通过 canonical 校验：把原因暴露出来便于定位。
+      console.error("[dasep] 打开所在文件夹失败", ws.path, err);
+    });
+  };
+
+  /** 在该工作空间下新建会话：设为当前工作空间并跳转聊天页。 */
+  const startSessionIn = (workspaceId: string) => {
+    setMenuFor(null);
+    const ws = findWorkspace(workspaceId);
+    if (!ws) return;
+    selectPath(ws.path);
+    onOpenChat();
+  };
+
+  // 点击行外关闭「…」弹层。
+  useEffect(() => {
+    if (!menuFor) return;
+    const onDoc = () => setMenuFor(null);
+    document.addEventListener("click", onDoc);
+    return () => document.removeEventListener("click", onDoc);
+  }, [menuFor]);
 
   return (
     <>
-      <div
-        className={
-          rootCollapsed ? `${shell.navItem} ${shell.wsRoot} ${shell.collapsed}` : `${shell.navItem} ${shell.wsRoot}`
-        }
-        onClick={() => setRootCollapsed((v) => !v)}
-      >
+      <div className={shell.navItem + " " + shell.wsRoot}>
         {ICONS["folder"]}
         <span>工作空间</span>
-        <span className={shell.navBadge}>{workspaceCount}</span>
-        <IconCaret />
       </div>
-      {!rootCollapsed && (
-        <div ref={wsWrapRef} className={shell.wsWrap}>
-          <div className={shell.wsGroup}>
+      <div ref={wsWrapRef} className={shell.wsWrap}>
+        <div className={shell.wsGroup}>
+          <div
+            className={pinnedCollapsed ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
+            onClick={() => setPinnedCollapsed((v) => !v)}
+          >
+            <span className={shell.wsIc}>
+              <IconPin />
+            </span>
+            <span className={shell.wsN}>置顶任务</span>
+            <IconCaret />
+          </div>
+          {!pinnedCollapsed && (
+            <div className={shell.wsBody}>
+              {pinnedSessions.length === 0 ? (
+                <div className={shell.wsEmpty}>暂无置顶任务</div>
+              ) : (
+                pinnedSessions.map((s) => (
+                  <SessionRow
+                    key={s.id}
+                    session={s}
+                    pinned
+                    onOpenChat={onOpenChat}
+                    onTogglePin={() => togglePin(s.id)}
+                    onRename={(t) => renameSession(s.id, t)}
+                    onDelete={() => removeSession(s.id)}
+                  />
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
+        {orderedWorkspaces.map((ws) => (
+          <div className={shell.wsGroup} key={ws.workspaceId}>
             <div
-              className={pinnedCollapsed ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
-              onClick={() => setPinnedCollapsed((v) => !v)}
+              className={collapsed[ws.workspaceId] ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
+              onClick={() => setCollapsed((c) => ({ ...c, [ws.workspaceId]: !c[ws.workspaceId] }))}
             >
-              <span className={shell.wsIc}>
-                <IconPin />
-              </span>
-              <span className={shell.wsN}>置顶任务</span>
-              <span className={shell.wsC}>{pinnedSessions.length}</span>
+              <span className={shell.wsIc}>{ICONS["window"]}</span>
+              <span className={shell.wsN}>{ws.title}</span>
+              <div className={shell.wsActions} data-ws-actions>
+                <button
+                  className={shell.sessBtn}
+                  title="在该工作空间创建会话"
+                  aria-label="在该工作空间创建会话"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    startSessionIn(ws.workspaceId);
+                  }}
+                >
+                  {ICONS["chat"]}
+                </button>
+                <button
+                  className={shell.sessBtn}
+                  title="更多操作"
+                  aria-label="更多操作"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuFor(menuFor === ws.workspaceId ? null : ws.workspaceId);
+                  }}
+                >
+                  <IconDots />
+                </button>
+              </div>
+              {menuFor === ws.workspaceId && (
+                <MoreMenu
+                  items={[
+                    {
+                      key: "open",
+                      label: "打开所在文件夹",
+                      icon: ICONS["folder"],
+                      onClick: () => revealWorkspace(ws.workspaceId),
+                    },
+                    {
+                      key: "remove",
+                      label: "移除空间",
+                      icon: ICONS["trash"],
+                      danger: true,
+                      disabled: isDefaultWorkspace(ws),
+                      tip: isDefaultWorkspace(ws) ? "默认工作空间不可移除" : undefined,
+                      onClick: () => {
+                        setMenuFor(null);
+                        setConfirmRemove(ws.workspaceId);
+                      },
+                    },
+                  ]}
+                />
+              )}
               <IconCaret />
             </div>
-            {!pinnedCollapsed && (
+            {!collapsed[ws.workspaceId] && (
               <div className={shell.wsBody}>
-                {pinnedSessions.length === 0 ? (
-                  <div className={shell.wsEmpty}>暂无置顶任务</div>
-                ) : (
-                  pinnedSessions.map((s) => (
-                    <SessionRow
-                      key={s.id}
-                      session={s}
-                      pinned
-                      onOpenChat={onOpenChat}
-                      onTogglePin={() => togglePin(s.id)}
-                      onRename={(t) => renameSession(s.id, t)}
-                      onDelete={() => removeSession(s.id)}
-                    />
-                  ))
-                )}
+                {(byWorkspace.get(canonicalPath(ws.path)) ?? []).map((s) => (
+                  <SessionRow
+                    key={s.id}
+                    session={s}
+                    pinned={pinned.includes(s.id)}
+                    onOpenChat={onOpenChat}
+                    onTogglePin={() => togglePin(s.id)}
+                    onRename={(t) => renameSession(s.id, t)}
+                    onDelete={() => removeSession(s.id)}
+                  />
+                ))}
               </div>
             )}
           </div>
+        ))}
+      </div>
 
-          {groups.map((ws) => (
-            <div className={shell.wsGroup} key={ws.name}>
-              <div
-                className={collapsed[ws.name] ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
-                onClick={() => setCollapsed((s) => ({ ...s, [ws.name]: !s[ws.name] }))}
-              >
-                <span className={shell.wsIc}>{ICONS["window"]}</span>
-                <span className={shell.wsN}>{ws.name}</span>
-                <span className={shell.wsC}>{ws.count}</span>
-                <IconCaret />
-              </div>
-              {!collapsed[ws.name] && (
-                <div className={shell.wsBody}>
-                  {ws.sessions.map((s) => (
-                    <SessionRow
-                      key={s.id}
-                      session={s}
-                      pinned={pinned.includes(s.id)}
-                      onOpenChat={onOpenChat}
-                      onTogglePin={() => togglePin(s.id)}
-                      onRename={(t) => renameSession(s.id, t)}
-                      onDelete={() => removeSession(s.id)}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+      {confirmRemove && (
+        <ConfirmDialog
+          title="移除工作空间"
+          description={
+            <>
+              确定要移除工作空间「
+              <strong>{findWorkspace(confirmRemove)?.title ?? ""}</strong>
+              」吗？仅移除工作空间本身，其下的任务与会话不会被删除。
+            </>
+          }
+          confirmText="移除"
+          danger
+          onConfirm={() => {
+            removeWorkspace(confirmRemove);
+            setConfirmRemove(null);
+          }}
+          onCancel={() => setConfirmRemove(null)}
+        />
       )}
     </>
   );

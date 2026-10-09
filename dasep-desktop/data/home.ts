@@ -107,60 +107,7 @@ export const sidebarApprovals: ApprSideItem[] = [
   { title: "重置成员数据访问范围", tag: "写操作", type: "write" },
 ];
 
-/** 侧栏 · 工作空间 */
-export interface Session {
-  id: string;
-  title: string;
-  time: string;
-  hot?: boolean;
-}
-
-export interface WorkspaceGroup {
-  name: string;
-  count: number;
-  collapsed: boolean;
-  sessions: Session[];
-}
-
-export const workspaces: WorkspaceGroup[] = [
-  {
-    name: "财务一部",
-    count: 7,
-    collapsed: false,
-    sessions: [
-      { id: "ws1", title: "7 月供应商对账与质损汇总", time: "09:35" },
-      { id: "ws2", title: "检索「电子承兑汇票背书规则」", time: "09:12" },
-      { id: "ws3", title: "起草供应商催款函", time: "审批中", hot: true },
-      { id: "ws4", title: "汇总本月采购对账单", time: "08:58" },
-      { id: "ws5", title: "检查供应商履约风险", time: "昨天" },
-      { id: "ws6", title: "导出 Q3 应收账龄表", time: "昨天" },
-      { id: "ws7", title: "发票稽核异常清单复核", time: "周一" },
-    ],
-  },
-  {
-    name: "生产一部",
-    count: 3,
-    collapsed: true,
-    sessions: [
-      { id: "ws8", title: "上周生产复盘报告", time: "周四" },
-      { id: "ws9", title: "产线良率波动归因", time: "周三" },
-      { id: "ws10", title: "清理过期库存记录", time: "审批中", hot: true },
-    ],
-  },
-  {
-    name: "产品研发",
-    count: 2,
-    collapsed: true,
-    sessions: [
-      { id: "ws11", title: "API 网关限流方案评审", time: "上周" },
-      { id: "ws12", title: "检索「灰度发布规范」", time: "上周" },
-    ],
-  },
-];
-
 /** 侧栏 · 徽章数字 */
-export const knowledgeCount = 4;
-export const workspaceCount = 12;
 export const approvalSideCount = 5;
 
 /** 快捷指令行（chips） */

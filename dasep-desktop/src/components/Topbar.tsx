@@ -27,11 +27,10 @@ function TopbarNav({ onOpenHome }: { onOpenHome: () => void }) {
   );
 }
 
-/** 顶部右侧：本地执行·云端管控 / 云端管控·已连接 / 待审批3 / 设置 */
+/** 顶部右侧：云端管控·已连接 / 待审批3 / 设置 */
 function TopbarStatus({ onOpenSettings }: { onOpenSettings: () => void }) {
   return (
     <div className={shell.tbRight}>
-      <span className={shell.envTag}>本地执行 · 云端管控</span>
       <div className={`${shell.stPill} ${shell.cyan} ${shell.hideSm}`} title="云端管控">
         <span className={shell.ic}>{ICONS["wifi"]}</span>
         <span className={shell.sub}>云端管控</span>
@@ -41,7 +40,8 @@ function TopbarStatus({ onOpenSettings }: { onOpenSettings: () => void }) {
         <span className={shell.ic}>{ICONS["bell"]}</span>
         <b>{pendingApprovals}</b>
       </div>
-      <button className={shell.iconBtn} aria-label="设置" onClick={onOpenSettings}>
+      {/* 同 AiSidebarUser：显式空参调用，避免 MouseEvent 被当作 page 实参。 */}
+      <button className={shell.iconBtn} aria-label="设置" onClick={() => onOpenSettings()}>
         {ICONS["gear"]}
       </button>
     </div>

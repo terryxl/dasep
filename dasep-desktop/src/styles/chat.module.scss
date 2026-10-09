@@ -90,17 +90,6 @@
   height: 15px;
 }
 
-// 无会话空态
-.empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  color: var(--text-3);
-  font-size: 12.5px;
-  letter-spacing: 0.3px;
-}
-
 // 消息列表：居中内容列（宽度/留白与输入框一致），每条间隔 40px
 .msgList {
   display: flex;

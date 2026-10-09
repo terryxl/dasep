@@ -26,7 +26,7 @@ export default function Sidebar({
       </div>
       <nav className={shell.nav}>
         <div className={shell.navCard}>
-          <AiSidebarNav onOpenHome={onOpenHome} />
+          <AiSidebarNav onOpenHome={onOpenHome} onOpenChat={onOpenChat} />
         </div>
         <div className={`${shell.navCard} ${shell.apprCard}`}>
           <AiSidebarApprovals />

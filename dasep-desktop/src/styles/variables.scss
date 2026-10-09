@@ -23,7 +23,6 @@
   // ── 设置弹窗：顶栏 vs 内容区（浅色系里对调）──
   --win-bg: var(--card);       // 弹窗整体底（含顶栏）：深色=card
   --win-body-bg: var(--bg);    // 弹窗内容区底（左菜单 + 右页面）：深色=bg
-  --win-item-bg: var(--card);  // 左菜单激活项底：深色=card（内容区 bg 之上的高亮）
 
   // ── 描边 / 分隔 ──
   --line: #232a38;
@@ -181,7 +180,6 @@ html[data-theme="light"] {
   // ── 设置弹窗：浅色系顶栏与内容区对调（顶栏灰、内容白）──
   --win-bg: var(--bg);
   --win-body-bg: var(--card);
-  --win-item-bg: var(--bg);
 
   // ── 描边 / 分隔 ──
   --line: #d9dde6;

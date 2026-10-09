@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import type { Session } from "../../data/home";
 import { IconPencil, IconTrash } from "./icons";
 import shell from "../styles/layout.module.scss";
 import SessionActions from "./SessionActions";
 import MoreMenu from "./MoreMenu";
+
+/**
+ * 会话行展示所需的最小字段。侧栏会话数据来自 DSH 会话列表
+ * （`session/list` 的 SessionListItem 不含标题），标题由侧栏按行生成。
+ */
+export interface SessionRowItem {
+  id: string;
+  title: string;
+  time: string;
+  hot?: boolean;
+}
 
 /** 会话行：标题 + 时间（悬浮显示 .sess-actions）、「…」弹出菜单、行内改名输入 */
 export default function SessionRow({
@@ -14,7 +24,7 @@ export default function SessionRow({
   onRename,
   onDelete,
 }: {
-  session: Session;
+  session: SessionRowItem;
   pinned: boolean;
   onOpenChat: (title?: string) => void;
   onTogglePin: () => void;

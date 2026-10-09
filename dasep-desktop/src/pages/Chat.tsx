@@ -5,7 +5,13 @@ import Composer from "../components/chat/Composer";
 import ChatHistory from "../components/chat/ChatHistory";
 
 /** 聊天页面：上方为聊天历史（ChatHistory 组件，仅聊天历史与输入框可选全选/滑动选择），下方为 Composer 输入窗 + AI 免责声明 */
-export default function Chat({ session }: { session: string | null }) {
+export default function Chat({
+  session,
+  onOpenSettings,
+}: {
+  session: string | null;
+  onOpenSettings: (page?: string) => void;
+}) {
   const [text, setText] = useState("");
   const [quote, setQuote] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -31,6 +37,7 @@ export default function Chat({ session }: { session: string | null }) {
           inputRef={inputRef}
           onPickQuick={pickQuick}
           hideQuickbar
+          onOpenSettings={onOpenSettings}
           quote={quote ? { text: quote, onClose: () => setQuote(null) } : undefined}
         />
       </div>

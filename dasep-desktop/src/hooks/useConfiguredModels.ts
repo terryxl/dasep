@@ -65,6 +65,7 @@ import {
 } from '../components/setting/configuredModels.model.ts'
 import type { ModelCapability, OrgModels, SettingModel, SettingProvider } from '../components/setting/modelCatalog'
 import type { CustomModelDraft } from '../components/setting/AddModelDialog'
+import { invalidateModelCatalog } from './useModelCatalog.ts'
 
 const sharedClient: RpcClient = createRpcClient()
 
@@ -205,6 +206,8 @@ export function useConfiguredModels(): ConfiguredModelsApi {
         const describe = await sharedClient.describeSettings()
         if (draft.cap === 'llm') await writeLlmModel(sharedClient, describe, draft, editId, catalogRoutes)
         else await writeDasepModel(sharedClient, describe, draft, editId)
+        // 对话页弹层的列表是「已声明路由 ∩ 内核目录」，刚加/改的路由要立刻可见
+        invalidateModelCatalog()
         await load()
       } catch (reason) {
         setError(messageOf(reason))
@@ -225,6 +228,7 @@ export function useConfiguredModels(): ConfiguredModelsApi {
         const creds = await sharedClient.describeCredentials(refsToDescribe(describe)).catch((): Record<string, CredentialInfo> => ({}))
         if (modelId.startsWith('dasep:')) await deleteDasepModel(sharedClient, describe, creds, modelId)
         else await deleteLlmModel(sharedClient, describe, creds, modelId)
+        invalidateModelCatalog()
         await load()
       } catch (reason) {
         setError(messageOf(reason))

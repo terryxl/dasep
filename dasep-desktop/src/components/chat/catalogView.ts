@@ -1,0 +1,92 @@
+/**
+ * 对话页「选择模型」弹层的可见目录投影（纯逻辑，无 React、无浏览器 API）。
+ *
+ * 口径与设置页的 `buildProviders`（`components/setting/configuredModels.model.ts`）
+ * **完全一致**：只认「配置里真实声明过的 LLM 路由」，即命名空间 `llm-pi-ai` 的
+ * `providers` 的 key。
+ *
+ * ## 为什么必须过滤
+ *
+ * `session/modelCatalog` 是**内核视角**的列表 —— `buildModelCatalog(ctx)` 把
+ * `ctx.llm.listProviders()` 的每个 provider 都列出来（vendor
+ * api/session-controller/src/catalog.ts），既不看凭据是否配好，也不问是谁配的。
+ * 于是它必然带上基座自带的：
+ * - `deepseek-official` —— `llm-deepseek-api-key` 无条件注册，模型写死在
+ *   `llm-deepseek/src/models.ts` 的 `DEFAULT_MODELS`（两条）。没配官方 Key 时
+ *   **一选就报 `MISSING_CREDENTIAL`**，是死行；
+ * - `deepseek-account` —— 登录态路由，没登录时无模型（会被 `models.length > 0`
+ *   挡掉，登录后就冒出来）。
+ *
+ * 这两条用户既没配过、也删不掉，属性就是**噪音**（判词同设置页那段注释）。
+ *
+ * ## 为什么取交集是安全的
+ *
+ * pi-ai 只为 `llm-pi-ai.providers` 里声明的 route 注册 adapter
+ * （vendor llm-pi-ai/src/index.ts：`const routes = [...profiles().keys()]`，
+ * 且 `loader/volatile-update` 时重注册）。所以
+ * 「catalog 里的分组」∩「已声明 route」**恰好等于用户真正配好的那些**：
+ * 过滤既不误伤任何可用项，也不放进任何噪音项。设置里删掉一条路由，
+ * 交集里立刻消失（pi-ai 的 `registration.replace(routes)` 会把 adapter 摘掉）。
+ *
+ * 独立成文件是为了能脱离浏览器直接断言（见 `.workbuddy/verify-chat-catalog.mjs`）。
+ */
+
+import { SETTINGS_NS } from '../../dsh/types.ts'
+import { getPath } from '../../dsh/modelProfile.ts'
+import type {
+  ModelCatalogFailure, ModelProviderGroup, SettingsDescribeValue,
+} from '../../dsh/types.ts'
+
+/**
+ * 从 `settings/describe` 取出用户声明过的 LLM 路由（`llm-pi-ai.providers` 的 key）。
+ *
+ * 取**生效值**（`view.value`，base 与 user 合并后）而不是只取 `user` 层：
+ * pi-ai 注册时读的是同一份生效配置（`config.providers.get()`），两边必须同源，
+ * 否则会出现「pi-ai 认了、弹层不认」的错位。
+ * @param describe - `settings/describe` 结果；不可用时传 `null`（视作没配任何路由）。
+ * @returns 路由名列表，顺序同配置里的书写顺序；无配置时为空数组。
+ */
+export function declaredLlmRoutes(describe: SettingsDescribeValue | null): readonly string[] {
+  if (describe === null) return []
+  const view = describe.namespaces.find((namespace) => namespace.ns === SETTINGS_NS.llm)
+  const providers = getPath(view?.value, ['providers'])
+  // `null` 也算"不是对象"：JSON 里显式写 `providers: null` 同样代表没有路由。
+  if (providers === null || typeof providers !== 'object' || Array.isArray(providers)) return []
+  return Object.keys(providers as Record<string, unknown>)
+}
+
+/**
+ * 只保留已声明路由的分组。
+ *
+ * 分组顺序跟随 catalog（DSH 是权威顺序）；组内模型清单**原样透出** ——
+ * 某条路由能跑哪些模型由它的 adapter 说了算，不在这里二次裁剪。
+ * @param groups - `session/modelCatalog` 的 `groups`。
+ * @param routes - {@link declaredLlmRoutes} 的结果。
+ * @returns 过滤后的分组；`routes` 为空时恒为空数组（弹层显示空态）。
+ */
+export function visibleModelGroups(
+  groups: readonly ModelProviderGroup[],
+  routes: readonly string[],
+): readonly ModelProviderGroup[] {
+  if (routes.length === 0) return []
+  const allowed = new Set(routes)
+  return groups.filter((group) => allowed.has(group.id))
+}
+
+/**
+ * 只保留已声明路由的加载失败。
+ *
+ * 同口径：没配过的路由即便取模型失败也不该出现在弹层里（否则基座那条
+ * `deepseek-official` 一缺 Key 就顶着一条红字，用户根本管不着它）。
+ * @param failures - `session/modelCatalog` 的 `failures`。
+ * @param routes - {@link declaredLlmRoutes} 的结果。
+ * @returns 过滤后的失败列表。
+ */
+export function visibleCatalogFailures(
+  failures: readonly ModelCatalogFailure[],
+  routes: readonly string[],
+): readonly ModelCatalogFailure[] {
+  if (routes.length === 0) return []
+  const allowed = new Set(routes)
+  return failures.filter((failure) => allowed.has(failure.id))
+}

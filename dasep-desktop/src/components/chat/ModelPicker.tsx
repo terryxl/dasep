@@ -14,18 +14,26 @@ import home from "../../styles/home.module.scss";
  *
  * 列表不是前端写死的：`useModelCatalog()` 走 DSH `session/modelCatalog`，
  * 即用户配好凭据的 provider 与其真实可用模型（含 reasoning 档位）。
+ *
+ * **只列用户自己配的路由**：钩子已按「已声明路由」（`llm-pi-ai.providers` 的 key）
+ * 过滤过一轮，DSH 基座自带的 `deepseek-official` / `deepseek-account` 不会出现在
+ * 这里（口径与设置页「已配置的模型」一致，理由见 `components/chat/catalogView.ts`）。
+ * 所以分组的抬头直接写真实 provider 名 —— 列表里已经没有"不是用户配的东西"了。
  */
 
-/** 分组抬头显示的产品名（不暴露底层 DSH provider 名，provider 名在 tooltip 里）。 */
-const PROVIDER_LABEL = "Dasep";
+/** 设置弹窗菜单路由键（settingsMenu 中 `model` = 模型与智能，见 SettingsModal PAGES）。 */
+const MODEL_MENU_ID = "model";
 
-export default function ModelPicker() {
+/** 空态里给用户的下一步指引（设置弹窗的菜单名）。 */
+const SETTINGS_LABEL = "设置 → 模型与智能";
+
+export default function ModelPicker({ onOpenSettings }: { onOpenSettings: (page?: string) => void }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   const btnRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
 
-  const { groups, current, currentRow, catalog, status, error, reload, select, applying, applyError } =
+  const { groups, failures, current, currentRow, status, error, reload, select, applying, applyError } =
     useModelCatalog();
 
   // 打开期间：点击外部 / Esc 关闭
@@ -64,7 +72,6 @@ export default function ModelPicker() {
     currentRow?.model.name ??
     (current !== null ? `${current.provider}/${current.model}` : status === "loading" ? "读取中…" : "选择模型");
   const effortTip = current?.reasoningEffort === undefined ? "" : ` · 推理 ${current.reasoningEffort}`;
-  const failures = catalog?.failures ?? [];
   const empty = groups.length === 0;
 
   return (
@@ -106,9 +113,9 @@ export default function ModelPicker() {
                   </>
                 ) : (
                   <>
-                    <span className={home.modelNoteBad}>DSH 里还没有可用模型</span>
+                    <span className={home.modelNoteBad}>还没配置模型</span>
                     <span className={home.modelNoteMsg}>
-                      先在 DSH 里配好 provider 凭据，模型才会出现在这里
+                      在「{SETTINGS_LABEL}」里添加一个模型，它就会出现在这里
                     </span>
                   </>
                 )}
@@ -119,11 +126,9 @@ export default function ModelPicker() {
                   <div className={home.modelGroup} key={group.id}>
                     <div
                       className={home.modelGroupHead}
-                      title={`${PROVIDER_LABEL} · 来自 DSH provider ${group.name}（${group.id}）`}
+                      title={`provider 路由 ${group.id}`}
                     >
-                      {PROVIDER_LABEL}
-                      {/* 多个 provider 时补一个后缀，否则光看 Dasep 分不清是哪家 */}
-                      {groups.length > 1 && <span className={home.modelGroupSub}>{group.name}</span>}
+                      {group.name}
                     </div>
                     {group.models.map((model) => {
                       const on = current !== null && current.provider === group.id && current.model === model.id;
@@ -174,7 +179,13 @@ export default function ModelPicker() {
               </div>
             )}
 
-            <div className={home.modelCfg} onClick={() => setOpen(false)}>
+            <div
+              className={home.modelCfg}
+              onClick={() => {
+                setOpen(false);
+                onOpenSettings(MODEL_MENU_ID);
+              }}
+            >
               {ICONS["gear"]}
               <span>配置自定义模型</span>
             </div>

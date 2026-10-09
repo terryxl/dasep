@@ -12,7 +12,7 @@ export default function AiSidebarApprovals() {
       <div className={shell.cardT1}>
         {ICONS["filecheck"]}
         <span className={shell.cardT1Name}>业务审批</span>
-        <span className={shell.navBadge}>{approvalSideCount}</span>
+        <span className={`${shell.navBadge} ${shell.red}`}>{approvalSideCount}</span>
       </div>
       <div ref={wrapRef} className={shell.apprWrap}>
         {sidebarApprovals.map((a) => (
