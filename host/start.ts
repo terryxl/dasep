@@ -1,4 +1,5 @@
-import type { DasepContext, DasepPluginAdmin } from 'dasep-common'
+import type { DasepContext, DasepPluginAdmin, ILoggerErrorEvent } from 'dasep-common'
+import { errText, initDefaultLogger, logEnter, logExit } from 'dasep-common'
 import type { CreateDasepVectorsConfig } from '../dasep-storage/src/vector/factory.ts'
 import { setupHostLogging, type HostLogging } from './log.ts'
 import { bootstrapDasepContext, type BootstrapResult } from './bootstrap.ts'
@@ -68,19 +69,31 @@ export interface StartDasepResult {
  *
  * 之后由桌面版按 CHECKLIST.md §I 继续调 `loginAndInit` / `initSession`（登录与初始化编排）。
  * 返回各步产物供宿主登记 / 清理（vectors 需 `close()`、logging.store 需 `flush()`）。
+ *
+ * 日志：入口 / 出口 + 每步耗时 / 结果都落 app.log；且**日志就绪即 `initDefaultLogger`**，
+ * 这样本函数后续步骤（loader / bootstrap）里走进程级默认 logger 的库代码也写文件（不再裸 console）。
  */
 export async function startDasep(
     ctx: DasepContext,
     opts: StartDasepOptions = {},
 ): Promise<StartDasepResult> {
+    const where = { file: 'host/start.ts', fn: 'startDasep' }
+    const startedAt = Date.now()
+
     // 1) 日志先于一切：后续装配 / 挂载的日志都依赖 sink 与宿主 logger。
     //    error 级钩子：经 ctx.dasepErrorReporter（bootstrap 装配）代理收口（分级上抛 UI + 批量上云）。
     //    bootstrap 前 error 未装配 → 代理判空跳过（落盘照常）。
-    const onError = (event: import('dasep-common').ILoggerErrorEvent) => ctx.dasepErrorReporter?.handleError(event)
+    const onError = (event: ILoggerErrorEvent) => ctx.dasepErrorReporter?.handleError(event)
     const logging = await setupHostLogging(opts.configDir, {
         ...(opts.logRoot ? { logRoot: opts.logRoot } : {}),
         onError,
     })
+
+    // 日志就绪即绑定进程级默认 logger（`getDefaultLogger` 的回落点）：
+    // 让后续 loader / bootstrap / 各库模块（dasep-core 等）——以及 startup 期间的错误——
+    // 都写进同一份 app.log，而不是 console 兜底。
+    initDefaultLogger(logging.hostLogger)
+    logEnter(logging.hostLogger, where, { root: opts.root ?? process.cwd(), configDir: opts.configDir ?? '(默认)' })
 
     // 1.5) 全局错误处理：日志就绪即挂——此后任何逃逸到顶层的未捕获异常 / rejection 都被兜底
     const errorHandler = installGlobalErrorHandler({
@@ -98,11 +111,12 @@ export async function startDasep(
         const configDir = resolveConfigDir(opts.configDir ? { configDir: opts.configDir } : {})
         if (configDir !== getRepoConfigDir()) {
             await createConfigService({ configDir }).ensureConfigFiles()
+            logging.hostLogger.debug('本地配置播种/合并完成', { configDir })
+        } else {
+            logging.hostLogger.debug('本地配置播种跳过（仓库 config/ 直读，避免弄脏 git）')
         }
     } catch (error) {
-        logging.hostLogger.warn(
-            `本地配置播种/合并失败（不阻断启动）：${error instanceof Error ? error.message : String(error)}`,
-        )
+        logging.hostLogger.warn(`本地配置播种/合并失败（不阻断启动）：${errText(error)}`)
     }
 
     // 2) 服务装配：宿主 logger 注入 ctx.dasepLogger，其余服务按 opts 注入
@@ -130,5 +144,10 @@ export async function startDasep(
         onError,
     })
 
+    const failed = plugins.filter((p) => !p.ok)
+    logExit(logging.hostLogger, where, startedAt, {
+        plugins: plugins.length,
+        failed: failed.length,
+    })
     return { logging, bootstrap, plugins, errorHandler }
 }

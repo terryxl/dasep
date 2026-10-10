@@ -18,6 +18,11 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import type { ILogger } from 'dasep-common'
 import { getDefaultLogger } from 'dasep-common'
 
+/** 剥离 ANSI 颜色转义（SGR，`\x1b[<n>m`），避免子进程 CLI（Vite / cargo / pnpm）的有色输出在落盘 / 非 TTY 查看器里显示成不可读的乱码。 */
+function stripAnsi(s: string): string {
+    return s.replace(/\x1b\[[0-9;]*m/g, '')
+}
+
 export interface ProcessGuardRestartOptions {
     /** 最大自动重启次数（默认 5；0 = 不自动重启）。 */
     maxRestarts?: number
@@ -104,17 +109,19 @@ export class ProcessGuard {
         this.logger = options.logger
         const fallbackLine = (stream: 'stdout' | 'stderr', line: string): void => {
             const prefix = `[${this.name}]`
+            const clean = stripAnsi(line)
             const log = this.logger ?? getDefaultLogger('dasep-process-guard')
-            if (stream === 'stderr') log.warn(`${prefix} ${line}`)
-            else log.info(`${prefix} ${line}`)
+            if (stream === 'stderr') log.warn(`${prefix} ${clean}`)
+            else log.info(`${prefix} ${clean}`)
         }
         this.onLine = options.onLine ?? ((stream, line) => {
-            fallbackLine(stream, line)
+            const clean = stripAnsi(line)
+            fallbackLine(stream, clean)
             // 输出行同步落日志：stdout → info（DSH 的 URL/token 行在这里）；
             // stderr → warn（很多 CLI 把进度也打 stderr，标 error 会刷屏，真错误由事件日志承担）
             if (this.logger !== undefined) {
-                if (stream === 'stderr') this.logger.warn(line)
-                else this.logger.info(line)
+                if (stream === 'stderr') this.logger.warn(clean)
+                else this.logger.info(clean)
             }
         })
     }

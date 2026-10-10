@@ -35,6 +35,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRpcClient, type LlmConfigurableProvider, type RpcClient } from '../dsh/client.ts'
+import { errorFields, uiLogger } from '../dsh/log.ts'
 import {
   SETTINGS_NS,
   type CredentialInfo,
@@ -68,6 +69,8 @@ import type { CustomModelDraft } from '../components/setting/AddModelDialog'
 import { invalidateModelCatalog } from './useModelCatalog.ts'
 
 const sharedClient: RpcClient = createRpcClient()
+
+const log = uiLogger('dasep-ui.configured-models')
 
 /**
  * 一次「测试连接 / 拉取模型清单」的目标。
@@ -164,8 +167,14 @@ export function useConfiguredModels(): ConfiguredModelsApi {
       // 目录与可配置路由表是「补全展示 / 决定写什么」的旁证；取不到不该让整个页面失败。
       const [describe, catalog, configurable] = await Promise.all([
         sharedClient.describeSettings(),
-        sharedClient.modelCatalog().catch(() => null),
-        sharedClient.listConfigurableProviders().catch((): readonly LlmConfigurableProvider[] => []),
+        sharedClient.modelCatalog().catch((e: unknown) => {
+          log.warn('读取模型目录失败（降级为空）', { op: 'read', where: 'hooks/useConfiguredModels.ts#load', fields: errorFields(e) })
+          return null
+        }),
+        sharedClient.listConfigurableProviders().catch((e: unknown): readonly LlmConfigurableProvider[] => {
+          log.warn('读取可配置路由失败（降级为空）', { op: 'read', where: 'hooks/useConfiguredModels.ts#load', fields: errorFields(e) })
+          return []
+        }),
       ])
       // 凭证状态：一次批量 describe（原生页同样一次问完所有行引用的引用）。
       const refs = refsToDescribe(describe)
@@ -183,6 +192,7 @@ export function useConfiguredModels(): ConfiguredModelsApi {
       if (!alive.current) return
       setError(messageOf(reason))
       setStatus('error')
+      log.warn('加载已配置模型失败', { op: 'read', where: 'hooks/useConfiguredModels.ts#load', fields: errorFields(reason) })
     }
   }, [])
 
@@ -211,6 +221,7 @@ export function useConfiguredModels(): ConfiguredModelsApi {
         await load()
       } catch (reason) {
         setError(messageOf(reason))
+        log.error('保存模型失败', { op: editId === null ? 'add' : 'update', where: 'hooks/useConfiguredModels.ts#saveModel', fields: errorFields(reason) })
         throw reason
       } finally {
         setBusy(false)
@@ -225,13 +236,17 @@ export function useConfiguredModels(): ConfiguredModelsApi {
       setError(null)
       try {
         const describe = await sharedClient.describeSettings()
-        const creds = await sharedClient.describeCredentials(refsToDescribe(describe)).catch((): Record<string, CredentialInfo> => ({}))
+        const creds = await sharedClient.describeCredentials(refsToDescribe(describe)).catch((e: unknown): Record<string, CredentialInfo> => {
+          log.warn('读取凭证状态失败（降级为空）', { op: 'read', where: 'hooks/useConfiguredModels.ts#deleteModel', fields: errorFields(e) })
+          return {}
+        })
         if (modelId.startsWith('dasep:')) await deleteDasepModel(sharedClient, describe, creds, modelId)
         else await deleteLlmModel(sharedClient, describe, creds, modelId)
         invalidateModelCatalog()
         await load()
       } catch (reason) {
         setError(messageOf(reason))
+        log.error('删除模型失败', { op: 'remove', where: 'hooks/useConfiguredModels.ts#deleteModel', fields: errorFields(reason) })
         throw reason
       } finally {
         setBusy(false)
@@ -258,6 +273,7 @@ export function useConfiguredModels(): ConfiguredModelsApi {
       const models = await sharedClient.discoverModels(ns, request)
       return { kind: 'found', models }
     } catch (reason) {
+      log.error('测试模型连接失败', { op: 'test', where: 'hooks/useConfiguredModels.ts#testModel', fields: errorFields(reason) })
       return { kind: 'refused', message: messageOf(reason) }
     }
   }, [catalogRoutes])

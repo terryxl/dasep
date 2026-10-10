@@ -1,4 +1,5 @@
 import type { DasepContext, AuthorizationRefreshResult, ModelConfigRefreshResult, ModelSyncErrorKind } from 'dasep-common'
+import { logCatch, logEnter, logExit } from 'dasep-common'
 import { refreshModelConfig } from '../dasep-plugins/ai-capability/dasep-model-router/src/sections/install.ts'
 import { refreshPermissions, type PermissionRefreshResult } from './permissions.ts'
 
@@ -13,6 +14,9 @@ import { refreshPermissions, type PermissionRefreshResult } from './permissions.
  *  - **单步失败不阻断其它步骤**：记录到 `errors`，宿主据此决定是否提示用户，而不是
  *    让整个初始化崩溃。
  *  - 不静默假装成功：`errors` 非空即代表有未完成的初始化，宿主应展示。
+ *
+ * 日志（ui-impl.zh.md §14 / 用户要求）：函数入口 / 出口 + 每个关键步骤 + 异常（含调用栈）
+ * 都落 `~/.dasep/logs/<日期>/app.log`，定位标签统一 `host/init.ts#initSession()`。
  */
 
 /** 初始化结果，供宿主登记 / 展示。 */
@@ -59,6 +63,10 @@ export function classifyModelSyncError(err: unknown): ModelSyncErrorKind {
  *     标记 `telemetry` 以记录初始化已走到这一步。
  */
 export async function initSession(ctx: DasepContext): Promise<InitSessionResult> {
+    const where = { file: 'host/init.ts', fn: 'initSession' }
+    const startedAt = Date.now()
+    logEnter(ctx.dasepLogger, where)
+
     const result: InitSessionResult = { steps: [], modelRefreshed: false, errors: [] }
 
     // 1) 模型配置（云端主动拉取 / 单机 DSH 自配）
@@ -79,9 +87,9 @@ export async function initSession(ctx: DasepContext): Promise<InitSessionResult>
                 errorKind: classifyModelSyncError(error),
             }
             result.errors.push({ step: 'model-config', error })
-            ctx.dasepLogger?.warn(
-                `[init] 模型配置拉取失败（${classifyModelSyncError(error)}）：${(error as Error)?.message ?? String(error)}`,
-            )
+            logCatch(ctx.dasepLogger, { ...where, fn: 'initSession.model-config' }, error, {
+                kind: classifyModelSyncError(error),
+            })
         }
     } else {
         result.steps.push('model-config:skip') // 单机：模型配置走 DSH 自带
@@ -96,7 +104,7 @@ export async function initSession(ctx: DasepContext): Promise<InitSessionResult>
             ctx.dasepLogger?.info('授权清单已刷新')
         } catch (error) {
             result.errors.push({ step: 'authorization', error })
-            ctx.dasepLogger?.warn(`[init] 授权清单刷新失败：${(error as Error)?.message ?? String(error)}`)
+            logCatch(ctx.dasepLogger, { ...where, fn: 'initSession.authorization' }, error)
         }
     } else {
         result.steps.push('authorization:skip') // 单机：无资源授权体系
@@ -111,7 +119,7 @@ export async function initSession(ctx: DasepContext): Promise<InitSessionResult>
             ctx.dasepLogger?.info('权限清单已拉取')
         } catch (error) {
             result.errors.push({ step: 'permission', error })
-            ctx.dasepLogger?.warn(`[init] 权限清单拉取失败：${(error as Error)?.message ?? String(error)}`)
+            logCatch(ctx.dasepLogger, { ...where, fn: 'initSession.permission' }, error)
         }
     } else {
         result.steps.push('permission:skip') // 单机：无权限管控
@@ -122,5 +130,9 @@ export async function initSession(ctx: DasepContext): Promise<InitSessionResult>
     result.steps.push('telemetry')
     ctx.dasepLogger?.info('初始化编排完成（遥测就绪）')
 
+    logExit(ctx.dasepLogger, where, startedAt, {
+        steps: result.steps.join(','),
+        errors: result.errors.length,
+    })
     return result
 }

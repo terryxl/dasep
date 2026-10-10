@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { errorFields, uiLogger } from "../../dsh/log.ts";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import DefaultModels from "../../components/setting/DefaultModels";
 import ModelList from "../../components/setting/ModelList";
@@ -37,6 +38,8 @@ import styles from "../../styles/model-settings.module.scss";
  */
 
 type Tab = "org" | "mine";
+
+const log = uiLogger("dasep-ui.model-settings");
 
 /**
  * 与云端对齐一次（打开设置页、拿到 `orgModels` / `pools` 之后）：
@@ -173,8 +176,9 @@ export default function ModelSettings() {
     try {
       await persistModel(draft, editId);
       closeDialog();
-    } catch {
+    } catch (err) {
       // 失败原因由 hook 的 error 暴露；对话框保持打开，便于用户修正后重试。
+      log.error("保存模型失败", { op: "update", where: "pages/setting/ModelSettings.tsx#saveModel", fields: errorFields(err) });
     }
   };
 

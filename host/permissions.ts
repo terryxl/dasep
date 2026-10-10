@@ -1,4 +1,5 @@
 import { USER_PERMISSIONS_KEY, type DasepContext } from 'dasep-common'
+import { logCatch, logEnter, logExit } from 'dasep-common'
 
 /**
  * host —— 权限清单初始化桥（登录 / 桌面版打开后的编排）。
@@ -11,6 +12,8 @@ import { USER_PERMISSIONS_KEY, type DasepContext } from 'dasep-common'
  *  - **不抛错**：云端失败返回 `degraded`（调用方据此提示），不阻断 initSession 其它步骤；
  *  - **无 SDK 即 skip**（本地单机无 remote-client，无权限管控，私人知识库默认可用）；
  *  - **写入依赖 `ctx.dasepSecrets`**，未注入时只记日志，本次函数内仍可判定（降级不静默）。
+ *
+ * 日志：入口 / 出口 + 异常（含调用栈）落 app.log。
  */
 
 /** 权限拉取结果，供宿主登记 / 展示。 */
@@ -29,9 +32,14 @@ export interface PermissionRefreshResult {
  * @returns 拉取结果；`source` 为 `degraded`/`skip` 时调用方应显式处理（提示 / 单机放行）。
  */
 export async function refreshPermissions(ctx: DasepContext): Promise<PermissionRefreshResult> {
+    const where = { file: 'host/permissions.ts', fn: 'refreshPermissions' }
+    const startedAt = Date.now()
+    logEnter(ctx.dasepLogger, where)
+
     const sdk = ctx.dasepPermissionSdk
     if (!sdk) {
         ctx.dasepLogger?.info('无权限清单 SDK（单机，无权限管控）')
+        logExit(ctx.dasepLogger, where, startedAt, { source: 'skip' })
         return { source: 'skip' }
     }
     try {
@@ -42,9 +50,11 @@ export async function refreshPermissions(ctx: DasepContext): Promise<PermissionR
             ctx.dasepLogger?.warn('内存机密存储未注入（ctx.dasepSecrets），权限清单仅本次函数内可判定')
         }
         ctx.dasepLogger?.info(`权限清单已拉取（${dto.permissions.length} 项，revision=${dto.revision}）`)
+        logExit(ctx.dasepLogger, where, startedAt, { source: 'cloud', count: dto.permissions.length })
         return { source: 'cloud', count: dto.permissions.length }
     } catch (error) {
-        ctx.dasepLogger?.warn(`[permissions] 权限清单拉取失败：${(error as Error)?.message ?? String(error)}`)
+        logCatch(ctx.dasepLogger, where, error)
+        logExit(ctx.dasepLogger, where, startedAt, { source: 'degraded' })
         return { source: 'degraded', error }
     }
 }

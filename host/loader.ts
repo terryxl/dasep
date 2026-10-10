@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { DasepContext, ILogSink, ILoggerErrorEvent } from 'dasep-common'
+import type { DasepContext, ILogSink, ILogger, ILoggerErrorEvent } from 'dasep-common'
+import { errText, getDefaultLogger } from 'dasep-common'
 import { createPluginLogger } from '../dasep-storage/src/log/factory.ts'
 
 /**
@@ -28,6 +29,11 @@ import { createPluginLogger } from '../dasep-storage/src/log/factory.ts'
  * `loadPlugins` 只做「解析 → import → `ctx.plugin` 挂载」，不调用 `ctx.start()`——挂载
  * 后插件 `apply` 已执行，但 `onStart`（`ready` 事件）回调要等宿主 `ctx.start()` 才跑
  * （如 dasep-manager 在 onStart 才装配 `ctx.dasepFacade`）。start 时机归宿主。
+ *
+ * ## 日志
+ *
+ * 每个插件的挂载结果（成功 debug / 失败 error 带 stack）都落 app.log，scope=`dasep-loader`。
+ * 失败不静默：既进返回结果（宿主可展示），也进日志（排障可检索）。
  */
 
 /** dasep.patch.yml 里的一条插件行。 */
@@ -111,6 +117,8 @@ export interface LoadPluginsOptions {
      * 提供则注入每个插件的 `ctx.dasepLogger` 时一并挂上；不提供则插件 logger 不触发错误收口。
      */
     onError?: (event: ILoggerErrorEvent) => void
+    /** 加载器自身日志器（缺省取进程级默认 logger，scope=dasep-loader）。 */
+    logger?: ILogger
 }
 
 /**
@@ -141,13 +149,17 @@ export async function loadPlugins(
             ? readFileSync(join(root, 'dasep.patch.yml'), 'utf8')
             : '')
 
+    const log = opts.logger ?? getDefaultLogger('dasep-loader')
     const rows = parsePluginManifest(manifest)
     const results: LoadedPlugin[] = []
+    log.info(`开始加载 dasep 插件清单（${rows.length} 条）`, { root })
 
     for (const row of rows) {
         const entry = resolvePluginEntry(root, row.name)
         if (!entry) {
-            results.push({ id: row.id, name: row.name, ok: false, error: new Error(`插件入口不存在: ${row.name}（dist 与 src 均无）`) })
+            const error = new Error(`插件入口不存在: ${row.name}（dist 与 src 均无）`)
+            results.push({ id: row.id, name: row.name, ok: false, error })
+            log.error(`插件入口不存在：${row.id}（${row.name}）`, { stack: error.stack })
             continue
         }
         try {
@@ -173,10 +185,14 @@ export async function loadPlugins(
             }
             await mountable.plugin(plugin, config)
             results.push({ id: row.id, name: row.name, entry: entry.entry, ok: true })
+            log.debug(`插件已挂载：${row.id}`, { entry: entry.entry })
         } catch (error) {
             results.push({ id: row.id, name: row.name, entry: entry.entry, ok: false, error })
+            // 挂载失败必须留痕（含 stack）：这是「插件静默不生效」最常见的排查入口
+            log.error(`插件挂载失败：${row.id}（${row.name}）`, { entry: entry.entry, stack: errText(error) })
         }
     }
 
+    log.info(`dasep 插件清单加载完成（成功 ${results.filter(r => r.ok).length} / 失败 ${results.filter(r => !r.ok).length}）`)
     return results
 }

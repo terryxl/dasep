@@ -54,6 +54,7 @@
 | **开发手动** | 插件调用注入的 `ILogger` | `<pluginId>`（如 `dasep-audit`） | 主通道，结构化、有归属 |
 | **系统统一拦截** | 宿主拦截器转发 | `sys` | 无归属的杂散输出（异常堆栈、rejection、console） |
 | **DSH 内核** | 宿主捕获 harness 输出 | `dsh` | 只读捕获，仅落盘供排障 |
+| **前端（WebView）** | `dasep/log/write` RPC（见 §7.2） | `dasep-ui.*`（如 `dasep-ui.settings`） | UI 侧操作 / 配置 / 异常；前端无 fs、无 ctx，只能经 RPC 落盘 |
 
 > **scope 只决定归属，不决定等级**。上表的 scope 是日志行上的来源标识（便于检索过滤），
 > 等级过滤统一走全局阈值 `logging.level`——**没有按 scope 单独设阈值的能力**。
@@ -224,6 +225,63 @@ export function apply(ctx: Context) {
 
 - **插件 patch 进 harness（同进程）**：内核 logger 是 cordis `Logger`，宿主拿到其输出流 → 转发 `dsh` scope（拿不到则退化为只拦子进程模式）。
 - **desktop 子进程跑 harness**：接管 stdout/stderr 逐行写，天然隔离、不侵入内核。
+
+### 7.2 前端（WebView）日志桥 —— `dasep/log/write`
+
+前端（`dasep-desktop` React，跑在 Tauri WebView / 浏览器）是**第四个 JS realm**：没有文件系统、
+没有 `ctx: DasepContext`（`ctx` 只存在于 Node 进程内的插件作用域）。它的日志**只能经 RPC**
+送到 Node 侧落盘：
+
+```
+WebView 业务代码                        DSH 进程（node）                    磁盘
+┌──────────────────────┐   RPC    ┌─────────────────────────────┐      ┌──────────────┐
+│ uiLogger('dasep-ui.x')│ ───────→ │ dasep-tools 桥 /api/dasep/* │ ───→ │ logs/<日期>/  │
+│  · console 镜像       │ 批量节流  │  → 控制器 log/write          │      │ app.log      │
+│  · 队列(500)+250ms    │          │  → loggerFor(scope)         │      │ scope=       │
+│  · pagehide beacon    │          │  → getDefaultLogger         │      │ dasep-ui.*   │
+│  · onerror/rejection  │          │  → FileLogStore             │      │              │
+└──────────────────────┘          └─────────────────────────────┘      └──────────────┘
+```
+
+**四个组成部分**（2026-10-10 接入）：
+
+| 部分 | 位置 | 说明 |
+|---|---|---|
+| 契约 | `dasep-common/src/types/dsh-tools.types.ts` | `DASEP_TOOLS_METHODS.writeLog` + `DasepLogEntry/Args/Result`；前端常量走 `dasep-common/dsh-tools` 子路径 |
+| DSH 进程绑定 | `dasep-desktop/host/dasep-logging.ts`（patch `dasep-logging` 行） | **补齐 DSH 进程的 `initDefaultLogger`**——此前只有 host/dev-all 进程绑过，DSH 里 `getDefaultLogger` 全是 console 兜底。**同步建 store 绑定、异步读 app.json 热更配置**（晚绑定会被先跑的桥缓存住 console 兜底）；**必须排在 `dasep-tools` 之前** |
+| 控制器方法 | `dasep-core/src/tools/dasep-tools-controller.ts` | `log/write` 逐条按 `scope` 惰性派生 logger；`op`/`where`/`clientTs` 并入结构化字段；脏数据跳过不炸整批；失败不抛 |
+| 前端模块 | `dasep-desktop/src/dsh/log.ts` | `uiLogger(scope)` / `uiLogError` / `loggedThrowUi` / `errorFields` / `installUiErrorHandlers`（onerror+unhandledrejection）；批量节流（250ms / 每批 ≤100 条）；**pagehide/visibilitychange 用 `navigator.sendBeacon` 兜底**；任何失败只降级 console 并限频告警，绝不影响业务 |
+
+**入口装配**：`src/main.tsx` 在 React 挂载前 `installUiErrorHandlers()` + 记一条 `startup`。
+
+**防递归铁律**：`src/dsh/rpc.ts` 与 `src/dsh/log.ts` 内部**禁止**调 uiLogger（logger 自身走 RPC，会成环）；
+log.ts 对自身 RPC 失败只 `console.warn` 限频提示。
+
+**等级与字段约定**：
+- 每条必带**定位三件套**：`scope`（归属模块）+ `op`（操作）+ `where`（`文件#方法`）；
+- 拉取/读取失败 → `warn`；用户操作（增删改配置）失败 → `error`；成功的关键操作 → `info`（不要给每次渲染都加 info）；
+- localStorage 读失败是预期回退（隐私模式），记 `debug`；写失败是「配置没存住」的信号，记 `warn`。
+
+**验证**：`.workbuddy/verify-frontend-log-rpc.mjs`（5 组 8 断言：DSH 存活 → token/cookie → 信封 →
+落盘行含 op/where → DSH 进程 dasep-logging 绑定）。
+
+### 7.3 函数级追踪助手 —— `dasep-common/src/log/trace.ts`
+
+「函数入口 / 出口 / 关键步骤 / throw 前」的统一落日志工具（纯逻辑、零 IO，logger 为 undefined 时 no-op）：
+
+| 助手 | 等级 | 用途 |
+|---|---|---|
+| `logEnter(logger, where, fields?)` | debug | 函数入口（`→ 进入 file#fn()`） |
+| `logExit(logger, where, startedAt, fields?)` | debug | 函数出口（含耗时 ms） |
+| `logStep(logger, where, step, fields?)` | info | 关键步骤 |
+| `logCatch(logger, where, error, fields?)` | error | catch 分支（**含 stack**） |
+| `loggedThrow(logger, where, msg, {cause, fields})` | error | **throw 之前落日志（含 stack）再抛**，返回 never |
+| `traceCall(logger, where, body)` | — | 包裹一次调用：入口/出口/异常自动记录，异常原样重抛 |
+| `errText(error)` | — | Error → 一行文本（stack 优先） |
+
+`where` 是 `{ file, cls?, fn }`，由 `whereLabel()` 渲染成 `file#Cls.fn()`——**检索「某个方法都干了什么」
+直接按标签过滤**。host 根目录的 `start / bootstrap / init / login / logout / refresh / permissions / loader`
+均已按此约定接入。
 
 ---
 

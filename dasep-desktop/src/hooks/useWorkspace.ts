@@ -38,6 +38,7 @@ import {
   type CurrentWorkspace,
 } from '../data/workspaceStore.ts'
 import { pickFolderNative } from '../lib/nativeFolderPicker.ts'
+import { errorFields, uiLogger } from '../dsh/log.ts'
 
 /**
  * 目录浏览器的用途：
@@ -107,6 +108,7 @@ interface WorkspaceState {
 }
 
 const rpc = createRpcClient()
+const log = uiLogger('dasep-ui.workspace')
 
 const state: WorkspaceState = {
   workspaces: [],
@@ -149,6 +151,7 @@ async function refresh(): Promise<void> {
     commit({ workspaces: await rpc.listWorkspaces() })
   } catch (e) {
     commit({ error: messageOf(e) })
+    log.warn('刷新工作空间列表失败', { op: 'read', where: 'hooks/useWorkspace.ts#refresh', fields: errorFields(e) })
   }
 }
 
@@ -255,6 +258,7 @@ async function fetchListing(path?: string): Promise<boolean> {
     return true
   } catch (e) {
     commit({ error: messageOf(e) })
+    log.warn('读取目录列表失败', { op: 'read', where: 'hooks/useWorkspace.ts#fetchListing', fields: errorFields(e) })
     return false
   } finally {
     commit({ busy: false })
@@ -285,6 +289,7 @@ async function createFolder(name: string): Promise<string | null> {
     return created
   } catch (e) {
     commit({ error: messageOf(e) })
+    log.error('创建文件夹失败', { op: 'add', where: 'hooks/useWorkspace.ts#createFolder', fields: errorFields(e) })
     return null
   } finally {
     commit({ busy: false })
@@ -308,6 +313,7 @@ async function confirmPath(path: string, scope: WorkspaceScope): Promise<void> {
     closeBrowser()
   } catch (e) {
     commit({ error: messageOf(e) })
+    log.error('确认工作空间路径失败', { op: 'add', where: 'hooks/useWorkspace.ts#confirmPath', fields: errorFields(e) })
   } finally {
     commit({ busy: false })
   }
@@ -379,6 +385,7 @@ async function submitCreate(scope: WorkspaceScope = 'session'): Promise<void> {
     commit({ createOpen: false, createName: '', createPath: null })
   } catch (e) {
     commit({ error: messageOf(e) })
+    log.error('创建项目失败', { op: 'add', where: 'hooks/useWorkspace.ts#submitCreate', fields: errorFields(e) })
   } finally {
     commit({ busy: false })
   }

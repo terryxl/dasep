@@ -1,4 +1,5 @@
 import type { DasepContext } from 'dasep-common'
+import { logCatch, logEnter, logExit } from 'dasep-common'
 import { DasepHttpClient, clearSession } from 'dasep-common'
 import { clearRefreshToken } from './refresh.ts'
 import { disposeModelCredentials } from '../dasep-plugins/ai-capability/dasep-model-router/src/sections/install.ts'
@@ -23,12 +24,15 @@ import { disposeModelCredentials } from '../dasep-plugins/ai-capability/dasep-mo
  * 登出后如需再登录，走 `loginAndInit` 重新走一遍完整装配。
  */
 export async function logoutSession(ctx: DasepContext): Promise<void> {
+    const where = { file: 'host/logout.ts', fn: 'logoutSession' }
+    const startedAt = Date.now()
+    logEnter(ctx.dasepLogger, where)
     ctx.dasepLogger?.info('[logout] 登出：清理凭据与内存明文')
 
     try {
         await clearRefreshToken(ctx)
     } catch (err) {
-        ctx.dasepLogger?.warn(`[logout] refresh_token 清理失败：${(err as Error)?.message ?? String(err)}`)
+        logCatch(ctx.dasepLogger, { ...where, fn: 'logoutSession.clearRefreshToken' }, err)
     }
 
     ctx.dasepSecrets?.clearAll()
@@ -40,4 +44,5 @@ export async function logoutSession(ctx: DasepContext): Promise<void> {
     ctx.dasepHttp = undefined
 
     ctx.dasepLogger?.info('[logout] 已清理：内存明文、refresh_token、登录态、全局客户端')
+    logExit(ctx.dasepLogger, where, startedAt)
 }

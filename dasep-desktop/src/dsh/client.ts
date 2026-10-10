@@ -30,7 +30,7 @@ import { createDshRpc, type DshRpcCaller } from './rpc.ts'
 // 运行时值（channel/方法名常量）走子路径 `dasep-common/dsh-tools`（纯常量文件，无 node 依赖，
 // 不会把 common 顶层 index 链拖进浏览器 bundle）；类型走顶层（type-only，编译期擦除）。
 import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common/dsh-tools'
-import type { RevealPathResult, UploadDayLogsResult } from 'dasep-common'
+import type { DasepLogEntry, DasepLogWriteResult, RevealPathResult, UploadDayLogsResult } from 'dasep-common'
 import type {
   CommandDescriptor,
   CredentialInfo,
@@ -349,6 +349,14 @@ export interface DasepClient {
    * @returns 结果结构（不抛；`ok:false` 时 `error` 有原因）。
    */
   revealPath(path: string): Promise<RevealPathResult>
+  /**
+   * 把前端操作 / 异常日志批量落盘（`dasep/log/write` → 工具控制器 → `ILogger` → `FileLogStore`）。
+   *
+   * 前端（WebView）没有文件系统、没有 `ctx`，这是**唯一**的落盘通道。见 `src/dsh/log.ts`。
+   * @param entries - 日志条目（含 level/scope/message + op/where/fields 定位三件套）。
+   * @returns 结果结构（不抛；`ok:false` 时 `error` 有原因）。
+   */
+  writeLog(entries: readonly DasepLogEntry[]): Promise<DasepLogWriteResult>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -469,6 +477,12 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<RevealPathResult>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.revealPath}`,
         { args: { path } },
+      ),
+    // 前端日志落盘：args 形状对齐控制器 log/write（entries 数组）。
+    writeLog: (entries: readonly DasepLogEntry[]) =>
+      caller.call<DasepLogWriteResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.writeLog}`,
+        { args: { entries: [...entries] } },
       ),
   }
 }

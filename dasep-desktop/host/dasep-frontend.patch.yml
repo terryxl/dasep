@@ -26,6 +26,14 @@
         compressionLevel: 1
         compressionThresholdBytes: 1024
 
+    # 日志体系（DSH 进程）：装配 FileLogStore + 绑定进程级默认 logger
+    # （initDefaultLogger），让 DSH 进程里所有 dasep 代码（各桥 / 工具控制器）与
+    # 前端经 `dasep/log/write` 送来的日志都落到 ~/.dasep/logs/<日期>/app.log。
+    # **必须排在 dasep-tools 之前**：后者在 apply 期即 getDefaultLogger(scope) 并缓存，
+    # 晚绑定会让它缓存住 console 兜底（永不落盘）。见 host/dasep-logging.ts。
+    - id: dasep-logging
+      name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-logging.ts'
+
     - id: workspace
       name: '@deepseek-ai/dsh-workspace'
 

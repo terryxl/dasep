@@ -12,6 +12,7 @@
  */
 
 import { invoke, isTauri } from '@tauri-apps/api/core'
+import { errorFields, uiLogger } from '../dsh/log.ts'
 
 /**
  * 打开系统文件夹选择器。
@@ -22,6 +23,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
  */
 export async function pickFolderNative(): Promise<string | null | undefined> {
   if (!isTauri()) return undefined
+  const log = uiLogger('dasep-ui.native-folder-picker')
   try {
     // 直接发插件的 IPC 命令（`plugin:<name>|<command>`），不引 npm 侧的
     // `@tauri-apps/plugin-dialog` 包装包 —— 为一个小封装多一个依赖不值当。
@@ -29,8 +31,9 @@ export async function pickFolderNative(): Promise<string | null | undefined> {
       options: { directory: true, multiple: false, title: '选择文件夹' },
     })
     return typeof selected === 'string' ? selected : null
-  } catch {
+  } catch (err) {
     // 插件未注册 / 权限未授予 / 环境不支持：不是致命错误，交给调用方走回退路径
+    log.warn('打开系统文件夹选择器失败（回退浏览器）', { op: 'open', where: 'lib/nativeFolderPicker.ts#pickFolderNative', fields: errorFields(err) })
     return undefined
   }
 }

@@ -9,6 +9,7 @@ import shell from "../styles/layout.module.scss";
 import SessionRow, { type SessionRowItem } from "./SessionRow";
 import MoreMenu from "./MoreMenu";
 import ConfirmDialog from "./ConfirmDialog";
+import { errorFields, uiLogger } from "../dsh/log.ts";
 
 /**
  * 左侧菜单第三卡片：工作空间模块（「置顶任务」+ 真实工作空间列表）。
@@ -50,6 +51,8 @@ function rowOf(s: SessionListItem): SessionRowItem & { cwd?: string } {
   };
 }
 
+const log = uiLogger("dasep-ui.workspace-sidebar");
+
 export default function AiSidebarWorkspaces({
   onOpenChat,
 }: {
@@ -80,8 +83,9 @@ export default function AiSidebarWorkspaces({
     rpc
       .listSessions()
       .then((list) => alive && setSessions(list.map(rowOf)))
-      .catch(() => {
+      .catch((err: unknown) => {
         // 会话列表拉取失败：工作空间照样显示，会话区留空，不打扰用户。
+        log.warn("会话列表拉取失败（工作空间照常显示）", { op: "read", where: "components/AiSidebarWorkspaces.tsx#useEffect", fields: errorFields(err) });
       });
     return () => {
       alive = false;
@@ -174,8 +178,8 @@ export default function AiSidebarWorkspaces({
       delete next[workspaceId];
       return next;
     });
-    rpc.deleteWorkspace(workspaceId).catch((err) => {
-      console.error("[dasep] 移除空间失败（仅从侧栏本地移除）", ws.path, err);
+    rpc.deleteWorkspace(workspaceId).catch((err: unknown) => {
+      log.error("移除工作空间失败（仅从侧栏本地移除）", { op: "remove", where: "components/AiSidebarWorkspaces.tsx#removeWorkspace", fields: errorFields(err, { path: ws.path }) });
     });
   };
 
@@ -202,16 +206,16 @@ export default function AiSidebarWorkspaces({
       rpc
         .revealPath(ws.path)
         .then((result) => {
-          if (!result.ok) console.error("[dasep] 打开所在文件夹失败", ws.path, result.error ?? "未知原因");
+          if (!result.ok) log.error("打开所在文件夹失败", { op: "open", where: "components/AiSidebarWorkspaces.tsx#revealWorkspace", fields: { path: ws.path, error: result.error ?? "未知原因" } });
         })
-        .catch((err) => {
-          console.error("[dasep] 打开所在文件夹失败（桥不可达）", ws.path, err);
+        .catch((err: unknown) => {
+          log.error("打开所在文件夹失败（桥不可达）", { op: "open", where: "components/AiSidebarWorkspaces.tsx#revealWorkspace", fields: errorFields(err, { path: ws.path }) });
         });
     const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
     if (inTauri) {
       // 桌面壳：能把 Explorer 窗口提到最前；命令未注册（旧壳）时回退到桥。
-      invoke<string>("reveal_path", { path: ws.path }).catch((err) => {
-        console.warn("[dasep] Tauri reveal_path 不可用，回退 DSH 桥", err);
+      invoke<string>("reveal_path", { path: ws.path }).catch((err: unknown) => {
+        log.warn("Tauri reveal_path 不可用，回退 DSH 桥", { op: "open", where: "components/AiSidebarWorkspaces.tsx#revealWorkspace", fields: errorFields(err) });
         return viaBridge();
       });
       return;

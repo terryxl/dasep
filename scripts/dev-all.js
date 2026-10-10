@@ -517,6 +517,7 @@ async function main() {
     env: { DASEP_ENV: 'dev' },
     restart: { maxRestarts: 3, backoffMs: 1000 },
     logger: logger.child('dasep-host'),
+    onLine: consoleMirror('dasep-host', logger.child('dasep-host')),
   })
   host.start()
   guards.push(host)
@@ -544,15 +545,16 @@ async function main() {
       // 捕获 DSH 启动打印的 token URL（形如 `dasep-frontend: http://127.0.0.1:19387/?token=...`），
       // 写入 ~/.dasep/dsh/last-url.txt，供 Tauri 壳启动时读取并导航（桌面壳与浏览器同源 19387）。
       onLine: (stream, line) => {
-        const prefixed = `[dasep-dsh] ${line}`
+        const clean = line.replace(/\x1b\[[0-9;]*m/g, '')
+        const prefixed = `[dasep-dsh] ${clean}`
         if (stream === 'stderr') console.error(prefixed)
         else console.log(prefixed)
         if (logger !== undefined) {
-          if (stream === 'stderr') logger.warn(line)
-          else logger.info(line)
+          if (stream === 'stderr') logger.warn(clean)
+          else logger.info(clean)
         }
-        if (stream === 'stdout' && line.includes('token=')) {
-          const m = line.match(/https?:\/\/\S+/)
+        if (stream === 'stdout' && clean.includes('token=')) {
+          const m = clean.match(/https?:\/\/\S+/)
           if (m !== null) {
             try {
               writeFileSync(LAST_URL_FILE, m[0].trim() + '\n', 'utf8')
@@ -582,6 +584,9 @@ async function main() {
     cwd: ROOT,
     restart: { maxRestarts: 0 },
     logger: logger.child('dasep-desktop'),
+    // 关键：壳（tauri dev / cargo）输出必须回显，否则 Rust 编译错误只落日志文件，
+    // 终端安静 → 表现为「点了没反应 / 运行不起来又没有任何错误信息」。
+    onLine: consoleMirror('dasep-desktop', logger.child('dasep-desktop'), { stripProgress: true }),
   })
   desktop.on('exit', async () => {
     log('桌面壳已退出，正在停止其余子进程 …')
@@ -593,6 +598,45 @@ async function main() {
   guards.push(desktop)
 
   log('全部已拉起：宿主(dasep-host) + DSH(dasep-dsh, 19387) + 桌面壳(dasep-desktop)。Ctrl+C 停止全部；日志见 ~/.dasep/logs/<日期>/app.log（scope 分列）。')
+}
+
+/**
+ * 让子进程（host / 桌面壳）的输出**同时**回显到终端与日志文件。
+ *
+ * 为什么需要：ProcessGuard 未传 onLine 时只把输出写进 logger（= 日志文件），
+ * 终端一片安静 —— 于是 Rust / 前端编译失败会表现成「运行不起来，还没有错误信息」，
+ * 排障时只能去翻 ~/.dasep/logs/<date>/app.log。dsh 守卫此前显式 console.log 才有输出。
+ *
+ * @param name          终端前缀（如 dasep-desktop）
+ * @param logger        落盘用的 logger（可为 undefined）
+ * @param stripProgress 丢弃 cargo 的 `Building [===>] n/m: xxx` 进度片段（\r 原地刷新会把
+ *                      多次刷新攒进同一「行」，不过滤会刷屏并淹没真正的错误）
+ */
+function consoleMirror(name, logger, { stripProgress = false } = {}) {
+    // cargo 带 --color always，行里夹 ANSI（如 `\x1b[1m\x1b[96m Building\x1b[0m [==>] 3/9: x`），
+    // 不先去色进度正则就匹配不上；去色同时也让落盘日志干净。
+    const ANSI_RE = /\u001b\[[0-9;]*m/g
+    const clean = (s) => {
+        const plain = s.replace(ANSI_RE, '')
+        if (stripProgress) {
+            const leftover = plain.replace(/Building \[[^\]]*\]\s*\d+\/\d+:\s*\S*/g, '')
+            if (leftover.trim() === '') return ''
+        }
+        return plain.replace(/\s{2,}/g, ' ').trim()
+    }
+    return (stream, line) => {
+        for (const seg of line.split('\r')) {
+            const l = clean(seg)
+            if (l === '') continue
+            const prefixed = `[${name}] ${l}`
+            if (stream === 'stderr') console.error(prefixed)
+            else console.log(prefixed)
+            if (logger !== undefined) {
+                if (stream === 'stderr') logger.warn(l)
+                else logger.info(l)
+            }
+        }
+    }
 }
 
 let stopAllStarted = false

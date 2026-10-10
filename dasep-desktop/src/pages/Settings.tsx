@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRpcClient, type RpcClient } from "../dsh/client.ts";
+import { errorFields, uiLogger } from "../dsh/log.ts";
 import type { ModelCatalog, ModelSelection } from "../dsh/types.ts";
 import type { UploadDayLogsResult } from "dasep-common";
 import s from "../styles/settings.module.scss";
@@ -11,6 +12,7 @@ import s from "../styles/settings.module.scss";
  */
 
 const client: RpcClient = createRpcClient();
+const log = uiLogger("dasep-ui.settings");
 
 type Status =
   | { kind: "idle" }
@@ -76,7 +78,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
         setStatus({ kind: "ok", text: `模型目录已读取（${new Date().toLocaleTimeString()}）` });
       })
       .catch((error: unknown) => {
-        console.error("[SettingsModel] modelCatalog 失败:", error);
+        log.error("读取模型目录失败", { op: "read", where: "pages/Settings.tsx#useEffect", fields: errorFields(error) });
         appendLog(`modelCatalog 失败：${error instanceof Error ? error.message : String(error)}`);
         setStatus({ kind: "error", text: `无法连接 DSH：${error instanceof Error ? error.message : String(error)}` });
       });
@@ -103,7 +105,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
         text: `已设为默认：${value.selected.provider}/${value.selected.model}`,
       });
     } catch (error: unknown) {
-      console.error("[SettingsModel] applyModel 失败:", error);
+      log.error("应用模型选择失败", { op: "apply", where: "pages/Settings.tsx#applySelection", fields: errorFields(error) });
       appendLog(`应用选择失败：${error instanceof Error ? error.message : String(error)}`);
       setStatus({ kind: "error", text: `应用失败：${error instanceof Error ? error.message : String(error)}` });
     }
@@ -123,8 +125,10 @@ export default function Settings({ onBack }: { onBack: () => void }) {
         `dasep/logs/uploadDay(${d}) → compressed=${String(r.compressed)} uploaded=${String(r.uploaded)} tool=${r.tool} bytes=${r.bytes}${r.error !== undefined ? ` error=${r.error}` : ""}`,
       );
       setUploadStatus(r.ok ? "ok" : "error");
+      if (r.ok) log.info("日志上传完成", { op: "upload", where: "pages/Settings.tsx#runUpload", fields: { date: d } });
+      else log.warn("日志上传未完成", { op: "upload", where: "pages/Settings.tsx#runUpload", fields: { date: d, error: r.error } });
     } catch (error: unknown) {
-      console.error("[SettingsModel] uploadDayLogs 失败:", error);
+      log.error("上传日志失败", { op: "upload", where: "pages/Settings.tsx#runUpload", fields: errorFields(error) });
       appendLog(`dasep/logs/uploadDay(${d}) 失败：${error instanceof Error ? error.message : String(error)}`);
       setUploadStatus("error");
     }

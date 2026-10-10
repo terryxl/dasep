@@ -10,12 +10,19 @@
  *
  * 跟随系统：`system` 模式下监听 `prefers-color-scheme` 实时切换；用户显式切到
  * 「深色/浅色」时只用用户选择，不再跟随系统。
+ *
+ * 日志：localStorage 读/写失败分别落 debug / warn（scope `dasep-ui.theme`）。
  */
+
+import { errorFields, uiLogger } from '../dsh/log.ts'
 
 export type ThemeChoice = "dark" | "light" | "system"
 
 /** 实际生效的色系（`system` 时 = 跟随系统解析出的结果）。 */
 export type ResolvedTheme = "dark" | "light"
+
+const log = uiLogger('dasep-ui.theme')
+const WHERE = 'data/themeStore.ts'
 
 const THEME_KEY = "dasep.theme"
 const DEFAULT_THEME: ThemeChoice = "dark"
@@ -34,7 +41,12 @@ function read(): ThemeChoice {
     return raw === "dark" || raw === "light" || raw === "system"
       ? raw
       : DEFAULT_THEME
-  } catch {
+  } catch (err) {
+    log.debug('读取主题偏好失败，回退默认', {
+      op: 'read',
+      where: `${WHERE}#read`,
+      fields: errorFields(err),
+    })
     return DEFAULT_THEME
   }
 }
@@ -87,11 +99,17 @@ export function getResolvedTheme(): ResolvedTheme {
 
 /** 切换主题并持久化。 */
 export function setThemeChoice(next: ThemeChoice): void {
+  log.info('切换主题', { op: 'config', where: `${WHERE}#setThemeChoice`, fields: { theme: next } })
   apply(next)
   try {
     globalThis.localStorage?.setItem(THEME_KEY, next)
-  } catch {
-    /* 隐私模式/配额限制：静默降级 */
+  } catch (err) {
+    // 隐私模式/配额限制：静默降级（主题本次生效但不持久化）
+    log.warn('保存主题偏好失败（本次生效，重启不保留）', {
+      op: 'config',
+      where: `${WHERE}#setThemeChoice`,
+      fields: errorFields(err, { theme: next }),
+    })
   }
   emit()
 }

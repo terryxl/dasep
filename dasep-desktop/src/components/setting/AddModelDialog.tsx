@@ -9,6 +9,9 @@ import {
 } from "./modelCatalog";
 import { ROUTE_PATTERN, apiKeyFailure, deriveKeyRef } from "../../dsh/modelProfile.ts";
 import styles from "../../styles/add-model-dialog.module.scss";
+import { errorFields, uiLogger } from "../../dsh/log.ts";
+
+const log = uiLogger("dasep-ui.add-model-dialog");
 
 /**
  * AddModelDialog —— 「添加自定义模型」弹窗（模型与智能页顶栏动作触发）。
@@ -265,6 +268,7 @@ export default function AddModelDialog({
         setTestNote(outcome.message ?? "连接失败，请检查地址与 Key");
       }
     } catch (reason) {
+      log.error("测试连接失败", { op: "test", where: "components/setting/AddModelDialog.tsx#runTest", fields: errorFields(reason) });
       setTest("error");
       setTestNote(reason instanceof Error ? reason.message : String(reason));
     }

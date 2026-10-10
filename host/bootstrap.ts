@@ -16,6 +16,7 @@ import type {
     DasepNetworkMonitor,
     DasepErrorReporter,
 } from 'dasep-common'
+import { logEnter, logExit } from 'dasep-common'
 import {
     normalizePreferenceConfig,
     createCommandService,
@@ -148,6 +149,10 @@ export async function bootstrapDasepContext(
     if (opts.logger && !ctx.dasepLogger) {
         ctx.dasepLogger = opts.logger
     }
+
+    const where = { file: 'host/bootstrap.ts', fn: 'bootstrapDasepContext' }
+    const startedAt = Date.now()
+    logEnter(ctx.dasepLogger, where)
 
     if (opts.secrets !== false && !ctx.dasepSecrets) {
         const s = createMemorySecretStore()
@@ -335,6 +340,9 @@ export async function bootstrapDasepContext(
         )
     }
 
+    logExit(ctx.dasepLogger, where, startedAt, {
+        services: Object.keys(result).join(','),
+    })
     return result
 }
 

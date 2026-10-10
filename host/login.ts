@@ -1,5 +1,5 @@
 import type { DasepContext, LoginRequestDto, LoginResponseDto } from 'dasep-common'
-import { DasepHttpClient, setSession } from 'dasep-common'
+import { DasepHttpClient, logCatch, logEnter, logExit, setSession } from 'dasep-common'
 import { LoginSdk } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/login-sdk.ts'
 import { readSaasConfig } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/saas-config.ts'
 import {
@@ -30,6 +30,9 @@ import { initSession, type InitSessionResult } from './init.ts'
  *
  * 单机版**不登录**：`saas.baseUrl` 为空 → `LoginSdk` 直接返回 `ok:false`，宿主按「本地单机」
  * 处理，不装配云端链路。这正是单机与云端的唯一分叉点，之后 `initSession` 内部判空即可。
+ *
+ * 日志（ui-impl.zh.md §14）：入口 / 出口 + 每个关键步骤 + 异常（含调用栈）落 app.log。
+ * **不打印密码 / token 明文**——fields 只放身份标识与布尔状态。
  */
 
 export interface LoginOptions {
@@ -56,27 +59,45 @@ export async function loginAndInit(
     creds: LoginRequestDto,
     opts: LoginOptions = {},
 ): Promise<LoginAndInitResult> {
+    const where = { file: 'host/login.ts', fn: 'loginAndInit' }
+    const startedAt = Date.now()
+    logEnter(ctx.dasepLogger, where, { username: creds.username, baseUrl: opts.baseUrl ?? '(config)' })
+
     const saas = readSaasConfig()
     const baseUrl = opts.baseUrl ?? saas.baseUrl
 
     // 1) 登录（免 MAC，裸 fetch；密码 HTTPS 明文上行）
     if (!baseUrl) {
         ctx.dasepLogger?.info('未配置 saas.baseUrl，跳过云端登录（本地单机）')
+        logExit(ctx.dasepLogger, where, startedAt, { result: 'skip-no-baseUrl' })
         return { ok: false, error: '未配置 saas.baseUrl，无法登录云端（本地单机无需登录）' }
     }
     const sdk = new LoginSdk({ baseUrl, timeoutMs: opts.timeoutMs ?? saas.requestTimeoutMs })
-    const res = await sdk.login(creds)
+    let res: Awaited<ReturnType<LoginSdk['login']>>
+    try {
+        res = await sdk.login(creds)
+    } catch (error) {
+        // 网络层抛出（fetch 失败等）：先落日志（含 stack + 调用栈），再原样上抛
+        logCatch(ctx.dasepLogger, { ...where, fn: 'loginAndInit.sdk.login' }, error, { baseUrl })
+        logExit(ctx.dasepLogger, where, startedAt, { result: 'throw', stage: 'sdk.login' })
+        throw error
+    }
     if (!res.ok || !res.data) {
-        ctx.dasepLogger?.warn(`[login] 登录失败：${res.error ?? '未知错误'}`)
+        logCatch(ctx.dasepLogger, { ...where, fn: 'loginAndInit.sdk.login' }, new Error(res.error ?? '未知错误'), {
+            baseUrl,
+        })
+        logExit(ctx.dasepLogger, where, startedAt, { result: 'fail', reason: res.error ?? '未知错误' })
         return { ok: false, error: res.error ?? '登录失败' }
     }
     const s = res.data
+    ctx.dasepLogger?.info(`[login] 云端鉴权通过（merchantId=${s.merchantId} userId=${s.userId}）`)
 
     // 2) 凭据落位（crypto.zh.md §6）：
     //    token → 内存机密存储（短生命周期）；refreshToken → 钥匙串优先、不可用降级内存
     //    （降级到内存非 at-rest，进程退出即消失，仅本次会话可续期；见 refresh.ts）
     ctx.dasepSecrets?.setAccessToken(s.token)
-    await writeRefreshToken(ctx, s.refreshToken)
+    const stored = await writeRefreshToken(ctx, s.refreshToken)
+    ctx.dasepLogger?.info(`[login] refresh_token 已落位（${stored.stored === 'keychain' ? '钥匙串' : '内存降级'}）`)
 
     // 3) 写进程内登录态（身份 + 基础信息；令牌不进登录态，归 secrets）
     setSession({
@@ -122,5 +143,6 @@ export async function loginAndInit(
         )
     }
 
+    logExit(ctx.dasepLogger, where, startedAt, { result: 'ok', initErrors: init.errors.length })
     return { ok: true, session: s, init }
 }

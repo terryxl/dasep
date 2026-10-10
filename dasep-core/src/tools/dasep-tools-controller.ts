@@ -6,7 +6,16 @@
  * webserver 的 `/api/dasep/*`；同一控制器未来也可被 Tauri IPC 等其它宿主复用。
  * 新增功能：本文件加一个方法实现即可（契约先在 common/types/dsh-tools.types.ts 声明）。
  */
-import type { ILogger, RevealPathArgs, RevealPathResult, UploadDayLogsArgs, UploadDayLogsResult } from 'dasep-common'
+import type {
+    DasepLogEntry,
+    DasepLogWriteArgs,
+    DasepLogWriteResult,
+    ILogger,
+    RevealPathArgs,
+    RevealPathResult,
+    UploadDayLogsArgs,
+    UploadDayLogsResult,
+} from 'dasep-common'
 import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger } from 'dasep-common'
 import { uploadDayLogsToSaaS } from '../logs/upload.ts'
 import { revealPath } from './reveal-path.ts'
@@ -25,6 +34,7 @@ export interface DasepToolsController {
     methods: {
         [DASEP_TOOLS_METHODS.uploadDayLogs]: (args: UploadDayLogsArgs) => Promise<UploadDayLogsResult>
         [DASEP_TOOLS_METHODS.revealPath]: (args: RevealPathArgs) => Promise<RevealPathResult>
+        [DASEP_TOOLS_METHODS.writeLog]: (args: DasepLogWriteArgs) => Promise<DasepLogWriteResult>
     }
 }
 
@@ -33,6 +43,21 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
     // 日志统一走 ILogger（注入优先，缺省回落进程级默认 logger）；不带裸 console。
     const { configDir } = opts
     const logger = opts.logger ?? getDefaultLogger('dasep-tools')
+
+    /**
+     * 取「某 scope」的 logger。
+     *
+     * 为什么不用构造期的 `logger`：`log/write` 是**前端**日志入口，scope 由前端按模块给
+     * （`dasep-ui.<模块>`），必须逐条派生；且要**惰性**解析 —— DSH 进程的进程级默认 logger
+     * 由 `dasep-logging` 插件在启动早期绑定，构造期过早解析会缓存住 console 兜底。
+     *
+     * 派生约定：`dasep-` 前缀视为绝对 scope（不叠加父前缀），否则相对拼到父 scope 下。
+     */
+    const loggerFor = (scope: string): ILogger => {
+        const s = scope.trim() || 'dasep-ui'
+        return opts.logger ? opts.logger.child(s) : getDefaultLogger(s)
+    }
+
     return {
         channel: DASEP_TOOLS_CHANNEL,
         methods: {
@@ -69,6 +94,49 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                     logger.warn(`[dasep-tools] fs/revealPath 未成功：path=${path} err=${result.error ?? '未知'}`)
                 }
                 return result
+            },
+            /**
+             * 前端日志落盘（WebView 唯一的落盘通道）。
+             *
+             * 前端（浏览器 realm）没有 fs、没有 ctx，只能经此把「所有操作 + catch 异常」
+             * 送到 DSH 进程写 `~/.dasep/logs/<日期>/app.log`。
+             * 逐条按 `scope` 派生 logger；`op` / `where` 并入结构化字段（用户要求
+             * 「日志要含操作 + 所在文件类方法」）。整批失败不抛（信封回 `ok:false`）。
+             */
+            [DASEP_TOOLS_METHODS.writeLog]: async (args) => {
+                const list: DasepLogEntry[] = Array.isArray(args?.entries) ? args.entries : []
+                let written = 0
+                try {
+                    for (const entry of list) {
+                        if (!entry || typeof entry.message !== 'string' || entry.message === '') continue
+                        const log = loggerFor(typeof entry.scope === 'string' ? entry.scope : '')
+                        const fields: Record<string, unknown> = { ...(entry.fields ?? {}) }
+                        if (typeof entry.op === 'string' && entry.op) fields.op = entry.op
+                        if (typeof entry.where === 'string' && entry.where) fields.where = entry.where
+                        if (typeof entry.ts === 'number' && Number.isFinite(entry.ts)) fields.clientTs = entry.ts
+                        const payload = Object.keys(fields).length > 0 ? fields : undefined
+                        switch (entry.level) {
+                            case 'debug':
+                                log.debug(entry.message, payload)
+                                break
+                            case 'warn':
+                                log.warn(entry.message, payload)
+                                break
+                            case 'error':
+                                log.error(entry.message, payload)
+                                break
+                            default:
+                                log.info(entry.message, payload)
+                                break
+                        }
+                        written++
+                    }
+                    return { ok: true, written }
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error)
+                    logger.warn(`[dasep-tools] log/write 落盘失败（已写 ${written} 条）：${message}`)
+                    return { ok: false, written, error: message }
+                }
             },
         },
     }

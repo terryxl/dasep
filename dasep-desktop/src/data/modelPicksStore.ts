@@ -18,13 +18,18 @@
  *
  * 启动对齐语义见 ModelSettings 的 reconcilePicks：云端(cloud)模型以企业默认为准、
  * 本机自配(local)永远保留。
+ *
+ * 日志：所有 catch 分支落 app.log（scope `dasep-ui.model-picks`，带 op / where / stack）。
  */
 
 import { createRpcClient } from '../dsh/client.ts'
+import { errorFields, uiLogger } from '../dsh/log.ts'
 import type { ModelCapability } from '../components/setting/modelCatalog'
 import type { ModelSource } from '../dsh/types.ts'
 
 const client = createRpcClient()
+const log = uiLogger('dasep-ui.model-picks')
+const WHERE = 'data/modelPicksStore.ts'
 
 /** localStorage 镜像键（只读兜底 / 写前同步）。 */
 const MIRROR_KEY = 'dasep.defaultModels'
@@ -49,7 +54,12 @@ function readMirror(): ModelPicks {
     const raw = globalThis.localStorage?.getItem(MIRROR_KEY)
     const value = raw ? (JSON.parse(raw) as ModelPicks | null) : null
     return value && typeof value === 'object' ? sanitize(value) : {}
-  } catch {
+  } catch (err) {
+    log.debug('读取 localStorage 镜像失败，回退空选择', {
+      op: 'read',
+      where: `${WHERE}#readMirror`,
+      fields: errorFields(err),
+    })
     return {}
   }
 }
@@ -57,8 +67,13 @@ function readMirror(): ModelPicks {
 function writeMirror(value: ModelPicks): void {
   try {
     globalThis.localStorage?.setItem(MIRROR_KEY, JSON.stringify(value))
-  } catch {
-    /* 隐私模式 / 配额限制：静默降级 */
+  } catch (err) {
+    // 隐私模式 / 配额限制：静默降级（写失败=选择没本地暂存，留痕）
+    log.warn('写入 localStorage 镜像失败（模型选择未本地暂存）', {
+      op: 'write',
+      where: `${WHERE}#writeMirror`,
+      fields: errorFields(err),
+    })
   }
 }
 
@@ -103,7 +118,12 @@ export async function getDefaultModels(): Promise<ModelPicks> {
   try {
     const config = await client.getDesktopConfig()
     return fromDocument((config as Record<string, unknown>).defaultModels)
-  } catch {
+  } catch (err) {
+    log.warn('读取模型选择失败，回退本地镜像', {
+      op: 'read',
+      where: `${WHERE}#getDefaultModels`,
+      fields: errorFields(err),
+    })
     return readMirror()
   }
 }
@@ -115,10 +135,20 @@ export async function getDefaultModels(): Promise<ModelPicks> {
  */
 export async function setDefaultModels(value: ModelPicks): Promise<void> {
   const clean = toDocument(value)
+  log.info('保存模型选择（默认三模型）', {
+    op: 'config',
+    where: `${WHERE}#setDefaultModels`,
+    fields: { caps: Object.keys(clean).join(',') },
+  })
   writeMirror(clean)
   try {
     await client.setDesktopConfig({ defaultModels: clean })
-  } catch {
-    /* 宿主桥未加载等：先只落镜像，等下次写入自动带全量字段再同步 */
+  } catch (err) {
+    // 宿主桥未加载等：先只落镜像，等下次写入自动带全量字段再同步
+    log.warn('保存模型选择到 config 桥失败（仅落本地镜像）', {
+      op: 'config',
+      where: `${WHERE}#setDefaultModels`,
+      fields: errorFields(err),
+    })
   }
 }

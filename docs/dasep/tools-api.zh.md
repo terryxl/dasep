@@ -59,6 +59,23 @@
   - 目录不存在 / 压缩失败 / 上传失败**都不抛**（ok/compressed/uploaded 分开返回，错误带原因）。
 - **上传基址**：`saas.baseUrl` 配置驱动（dev=`http://127.0.0.1:8787`，见 `dasep-core/src/config/saas-base.ts`）。
 
+### `dasep/log/write` —— 前端（WebView）日志落盘
+
+- **能力**：工具控制器 `log/write` handler → 按 entry.scope 派生 `ILogger`（进程级默认 logger，DSH 进程由 `dasep-logging` 插件绑定 FileLogStore）→ 落 `~/.dasep/logs/<日期>/app.log`。
+- **为什么存在**：前端跑在 WebView（浏览器 realm），**没有文件系统、也没有 `ctx: DasepContext`**——`ctx` 只存在于 Node 进程内的插件作用域。前端唯一落盘通道就是这条 RPC（见 `log.zh.md` §7.2）。
+- **请求 args**：`{ entries: DasepLogEntry[] }`，每条含：
+  - `level`：`debug | info | warn | error`（trace 不收）；
+  - `scope`：建议 `dasep-ui.<模块>`（如 `dasep-ui.settings`）；
+  - `message`：人读消息；
+  - `op?`：操作名（add/remove/update/config/read/write/load/apply/open/upload…）；
+  - `where?`：所在文件/类/方法（如 `settings/ModelSettings.tsx#addModel`）；
+  - `fields?`：结构化字段（`Error` 先在前端经 `errorFields()` 展开为 `{name,message,stack}`）；
+  - `ts?`：前端产生时刻（落盘行里带 `clientTs`）。
+  - `op` / `where` / `clientTs` 会并入落盘行的结构化字段（检索「操作 + 所在文件方法」直接 grep）。
+- **响应 value**（`DasepLogWriteResult`）：`{ ok, written, error? }`——**不抛**；单条脏数据（null / 缺 message）安全跳过，不让整批失败。
+- **前端侧统一入口**：`dasep-desktop/src/dsh/log.ts` 的 `uiLogger(scope)`（批量节流 + console 镜像 + pagehide 时 `sendBeacon` 兜底 + `window.onerror`/`unhandledrejection` 全局拦截）。**业务代码不要直接拼 RPC**，一律 `uiLogger` / `uiLogError` / `loggedThrowUi`。
+- **注意（防递归）**：`src/dsh/rpc.ts` 与 `src/dsh/log.ts` 内部**禁止**再调 uiLogger——logger 自身走 RPC，会成环。
+
 ## 4. 新增功能的标准步骤（本文档核心，持续维护）
 
 1. **契约**：`dasep-common/src/types/dsh-tools.types.ts` 加方法常量（`DASEP_TOOLS_METHODS`）+ 请求/响应 DTO；

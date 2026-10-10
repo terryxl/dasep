@@ -21,6 +21,13 @@ export const DASEP_TOOLS_METHODS = {
     uploadDayLogs: 'logs/uploadDay',
     /** 在宿主机文件管理器里定位一个路径（能力：dasep-core/tools/reveal-path.ts）。 */
     revealPath: 'fs/revealPath',
+    /**
+     * 前端操作 / 异常日志落盘（能力：工具控制器 → `ILogger` → `FileLogStore`）。
+     *
+     * 前端跑在 WebView（浏览器 realm）：**没有文件系统、没有 ctx**，只能经此 RPC 把日志
+     * 送到 Node 侧（DSH 进程）落 `~/.dasep/logs/<日期>/app.log`。见 dasep-desktop/src/dsh/log.ts。
+     */
+    writeLog: 'log/write',
 } as const
 
 /** logs/uploadDay 请求参数（信封 payload.args）。日期支持 2026-10-07 / 2026-10-7 / 2026/10/7。 */
@@ -50,6 +57,52 @@ export interface RevealPathResult {
     path: string
     /** 实际执行的命令（如 `explorer.exe /select,E:\x`），便于日志定位。 */
     command?: string
+    /** 失败原因（`ok` 为假时给出）。 */
+    error?: string
+}
+
+/* ── log/write：前端（WebView）日志落盘 ───────────────────────────────────────
+ * 「前端所有操作（增 / 删 / 改 / 配置）+ catch 异常」都要能落到 .dasep 日志里。
+ * 前端没有 fs、没有 ctx，只有 HTTP/RPC 一条通道能到 Node 侧，故设此方法：
+ *   前端 uiLogger(...) → 批量节流 → RPC `dasep/log/write` → 工具控制器 → ILogger → FileLogStore
+ * ------------------------------------------------------------------------- */
+
+/** 前端日志等级（与 {@link ILogger} 对齐；前端用不到 trace，不收）。 */
+export type DasepLogLevel = 'debug' | 'info' | 'warn' | 'error'
+
+/**
+ * 一条前端日志。
+ *
+ * **必带定位三件套**（用户要求「日志信息需要包含操作、所在文件类方法」）：
+ * `scope`（归属模块）+ `op`（操作：add/remove/update/config…）+ `where`（文件#方法）。
+ * 三者都会并入落盘行的结构化字段，便于检索。
+ */
+export interface DasepLogEntry {
+    level: DasepLogLevel
+    /** 归属 scope，建议 `dasep-ui.<模块>`（如 `dasep-ui.settings`）。 */
+    scope: string
+    /** 人读消息。 */
+    message: string
+    /** 结构化字段；`Error` 已由前端展开为 `{name, message, stack}`。 */
+    fields?: Record<string, unknown>
+    /** 操作名（增 / 删 / 改 / 配置 / 打开…），便于检索。 */
+    op?: string
+    /** 所在文件 / 类 / 方法（如 `settings/ModelSettings.tsx#addModel`）。 */
+    where?: string
+    /** 前端产生时刻（ms）；缺省由宿主补 `Date.now()`。 */
+    ts?: number
+}
+
+/** log/write 请求参数（信封 payload.args）。 */
+export interface DasepLogWriteArgs {
+    entries: DasepLogEntry[]
+}
+
+/** log/write 结果（不抛：落盘失败只回 `ok:false` + 原因，不影响前端主流程）。 */
+export interface DasepLogWriteResult {
+    ok: boolean
+    /** 实际写入条数。 */
+    written: number
     /** 失败原因（`ok` 为假时给出）。 */
     error?: string
 }

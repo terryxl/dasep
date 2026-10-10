@@ -8,7 +8,14 @@
  * 有会话时同步给 DSH，没有会话时至少界面能如实反映用户选了什么。
  *
  * 模型**列表**不在这里缓存 —— 它来自 DSH 真实注册表（`modelCatalog()`）。
+ *
+ * 日志：localStorage 读/写失败分别落 debug / warn（scope `dasep-ui.model`）。
  */
+
+import { errorFields, uiLogger } from '../dsh/log.ts'
+
+const log = uiLogger('dasep-ui.model')
+const WHERE = 'data/modelStore.ts'
 
 const SELECTION_KEY = 'dasep.currentModel'
 
@@ -23,7 +30,12 @@ function read<T>(key: string, fallback: T): T {
   try {
     const raw = globalThis.localStorage?.getItem(key)
     return raw ? (JSON.parse(raw) as T) : fallback
-  } catch {
+  } catch (err) {
+    log.debug('读取 localStorage 失败，回退默认值', {
+      op: 'read',
+      where: `${WHERE}#read`,
+      fields: errorFields(err, { key }),
+    })
     return fallback
   }
 }
@@ -31,8 +43,13 @@ function read<T>(key: string, fallback: T): T {
 function write(key: string, value: unknown): void {
   try {
     globalThis.localStorage?.setItem(key, JSON.stringify(value))
-  } catch {
-    /* 隐私模式 / 配额限制：静默降级 */
+  } catch (err) {
+    // 隐私模式 / 配额限制：静默降级（选择本次生效但不持久化）
+    log.warn('写入 localStorage 失败（当前模型选择未持久化）', {
+      op: 'write',
+      where: `${WHERE}#write`,
+      fields: errorFields(err, { key }),
+    })
   }
 }
 
@@ -45,5 +62,10 @@ export function getModelSelection(): StoredModelSelection | null {
 
 /** 设置「当前模型」。 */
 export function setModelSelection(value: StoredModelSelection): void {
+  log.info('切换当前模型', {
+    op: 'config',
+    where: `${WHERE}#setModelSelection`,
+    fields: { provider: value.provider, model: value.model },
+  })
   write(SELECTION_KEY, value)
 }

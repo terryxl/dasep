@@ -22,8 +22,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRpcClient, type RpcClient } from '../dsh/client.ts'
 import type { CommandDescriptor, SkillEntry } from '../dsh/types.ts'
+import { errorFields, uiLogger } from '../dsh/log.ts'
 
 const client: RpcClient = createRpcClient()
+const log = uiLogger('dasep-ui.slash-commands')
 
 /** 目录新鲜期：打开菜单时若缓存在此之内就直接用，不再打后端。 */
 const FRESH_MS = 60_000
@@ -115,7 +117,10 @@ async function fetchCatalog(): Promise<SlashCatalog> {
     client.listCommands(id),
     client.listSkills(id).then(
       (value) => ({ value, error: null as string | null }),
-      (error: unknown) => ({ value: [] as readonly SkillEntry[], error: errorText(error) }),
+      (error: unknown) => {
+        log.warn('加载技能目录失败（仅降级，命令仍可用）', { op: 'read', where: 'hooks/useSlashCommands.ts#fetchCatalog', fields: errorFields(error) })
+        return { value: [] as readonly SkillEntry[], error: errorText(error) }
+      },
     ),
   ])
   return { agentId: id, commands, skills: skills.value, skillsError: skills.error }
@@ -186,6 +191,7 @@ export function useSlashCommands(active = true): UseSlashCommands {
     } catch (e: unknown) {
       if (!alive.current) return
       setError(errorText(e))
+      log.warn('加载 slash 命令失败', { op: 'read', where: 'hooks/useSlashCommands.ts#refresh', fields: errorFields(e) })
       // 有旧数据就继续用旧数据，只在从未加载成功时才进入 error 态
       setStatus(cache === null ? 'error' : 'ready')
     }

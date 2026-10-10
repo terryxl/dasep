@@ -31,9 +31,11 @@ import type {
   ModelCatalog, ModelCatalogFailure, ModelProviderGroup, ModelSelection,
 } from '../dsh/types.ts'
 import { getModelSelection, setModelSelection } from '../data/modelStore.ts'
+import { errorFields, uiLogger } from '../dsh/log.ts'
 import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups } from '../components/chat/catalogView.ts'
 
 const client: RpcClient = createRpcClient()
+const log = uiLogger('dasep-ui.model-catalog')
 
 /** 目录新鲜期：打开弹层时若缓存在此之内就直接用，不再打后端。 */
 const FRESH_MS = 60_000
@@ -191,6 +193,7 @@ export function useModelCatalog(active = true): UseModelCatalog {
     } catch (e: unknown) {
       if (!alive.current) return
       setError(errorText(e))
+      log.warn('加载模型目录失败', { op: 'read', where: 'hooks/useModelCatalog.ts#refresh', fields: errorFields(e) })
       // 有旧数据就继续用旧数据，只在从未加载成功时才进入 error 态
       setStatus(cache === null ? 'error' : 'ready')
     }
@@ -264,7 +267,10 @@ export function useModelCatalog(active = true): UseModelCatalog {
         ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
       })
     } catch (e: unknown) {
-      if (alive.current) setApplyError(errorText(e))
+      if (alive.current) {
+        setApplyError(errorText(e))
+        log.error('应用模型选择失败', { op: 'apply', where: 'hooks/useModelCatalog.ts#select', fields: errorFields(e) })
+      }
     } finally {
       if (alive.current) setApplying(false)
     }

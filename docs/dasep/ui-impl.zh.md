@@ -678,4 +678,52 @@ UI 消费点（后续接）：`ctx.dasepDocScan.setEnabled('personal', true)` �
 - **`windows-sys` 0.6x 挪了 core 类型**：`BOOL` 在 `windows_sys::core`，
   `HWND` / `LPARAM` / `TRUE` 仍在 `Win32::Foundation`；`GetWindowTextW` 的缓冲参数是 `core::PWSTR`（= `*mut u16`）。
 
+---
+
+## 19. 「运行不起来了，还没有错误信息」= 子进程输出没回显（2026-10-09 续）
+
+### 19.1 症状
+
+加完 18 节的 Tauri 命令后用户反馈：**桌面版起不来了，而且没有任何错误信息**。
+
+### 19.2 根因（两个叠加）
+
+1. **真的编译失败**：`error[E0432]: unresolved import windows_sys::Win32::Foundation::BOOL`
+   —— `windows-sys` 0.6x 把 `BOOL` 挪到了 `windows_sys::core`（见 18.5），`reveal.rs` 的 import 路径没跟上。
+   日志时间线可证：23:28 / 23:31 两次该错误；23:41 那次用户等不及（编译没完）按了 Ctrl+C。
+2. **错误压根不到终端**：`ProcessGuard` **不传 `onLine` 时只把子进程输出写进 logger（= 日志文件），
+   不打印到终端**（`ProcessGuard.ts` 的 default onLine → `fallbackLine` → `logger.info/warn`）。
+   `dsh` 守卫自己写了 `console.log` 才有输出；`host` / `desktop` 两个守卫没写 →
+   **cargo 的编译错误永远只落在 `~/.dasep/logs/<date>/app.log`**，终端一片安静。
+   于是「编译失败」被感知成「运行不起来 + 零错误信息」。
+3. （同类触发器）**残留 Vite 占着 1420** 也会让壳启动失败（`Error: Port 1420 is already in use` →
+   `beforeDevCommand terminated with a non-zero status code`），这是修复前**同样静默**的另一种表现。
+
+### 19.3 修法
+
+- `reveal.rs`：`use windows_sys::core::BOOL;`（`HWND`/`LPARAM`/`TRUE` 仍在 `Win32::Foundation`）。
+- `scripts/dev-all.js` 新增 `consoleMirror(name, logger, { stripProgress })` 并挂到 **`host` 与 `desktop`** 两个守卫：
+  - 输出**同时**回显终端（stdout→`console.log`、stderr→`console.error`）与写日志文件（与 `dsh` 守卫一致）；
+  - 先剥 ANSI（cargo 用 `--color always`，行里夹 `\x1b[1m\x1b[96m Building\x1b[0m …`，
+    不去色连 `Building [` 都匹配不上）；
+  - `stripProgress=true`（仅 desktop）丢弃 `Building [===>] n/m: xxx` 纯进度片段 ——
+    \r 原地刷新会把多次刷新攒进同一「行」，不过滤会刷屏并淹没真正的错误。
+
+### 19.4 验证
+
+- **咬合（决定性）**：在 `reveal_path` 里注入 `compile_error!("__probe_reveal_visible_error__")` →
+  终端立刻出现 `[dasep-desktop] error: … --> src\desktop\reveal.rs:26:5` +
+  `error: could not compile \`dasep-desktop\` (lib) due to 1 previous error`；还原后恢复
+  `Finished dev profile … in 18.96s` → `Running target\debug\dasep-desktop.exe`。
+- 进度条过滤用日志里的**真实字符串**（含 ANSI）单测：纯进度 DROP、`Compiling`/`error`/`-->` KEEP。
+- 干净启动一轮：进度条泄漏 `grep -c "Building \["` = **0**，`Finished … in 2.11s` → `Running …`。
+- 界面体检探针 `.workbuddy/probe-app-boot.mjs`（headless Chrome + CDP 打开壳实际加载的 `:1420`）：
+  标题 `DASEP`、`body.innerHTML` 32k、可见文本 851 字，除一条 favicon 404 外**无控制台错误/异常**。
+
+### 19.5 教训
+
+- **给 ProcessGuard 加子进程就顺手加 `onLine`**，否则「失败」和「没跑」在终端上长得一模一样。
+- 排查这类「无输出」问题时，`~/.dasep/logs/<date>/app.log` 才是第一现场（终端可能是空的）。
+
+
 
