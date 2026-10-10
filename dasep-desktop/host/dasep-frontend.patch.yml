@@ -21,7 +21,10 @@
       name: '@deepseek-ai/dsh-host-webserver'
       config:
         host: '127.0.0.1'
-        port: 19387
+        # DSH 网页版监听端口。**首选 18818**；端口被占用时由 dev-all 顺延探测空闲端口，
+        # 并把「运行时 overlay」（本文件的副本，仅换这一行）传给 DSH（DSH 自身无回退能力）。
+        # 端口要保持稳定：浏览器登录 cookie 绑定 authority 127.0.0.1:<port>，变了就要重登。
+        port: 18818
         compression: gzip
         compressionLevel: 1
         compressionThresholdBytes: 1024

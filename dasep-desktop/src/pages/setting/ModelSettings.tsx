@@ -228,6 +228,7 @@ export default function ModelSettings() {
         className={tab === "org" ? `${styles.tab} ${styles.tabOn}` : styles.tab}
         onClick={() => setTab("org")}
       >
+        <span className={styles.dot} style={{ background: "#4d6bfe" }} />
         企业模型
       </button>
       <button
@@ -235,6 +236,7 @@ export default function ModelSettings() {
         className={tab === "mine" ? `${styles.tab} ${styles.tabOn}` : styles.tab}
         onClick={() => setTab("mine")}
       >
+        <span className={styles.dot} style={{ background: "#a78bfa" }} />
         个人自定义模型
       </button>
     </div>
@@ -341,6 +343,7 @@ export default function ModelSettings() {
                         className={capTab === c.id ? `${styles.tab} ${styles.tabOn}` : styles.tab}
                         onClick={() => setCapTab(c.id)}
                       >
+                        <span className={styles.dot} style={{ background: c.color }} />
                         {c.label}
                       </button>
                     ))}

@@ -128,6 +128,19 @@ function messageOf(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason)
 }
 
+/**
+ * 给用户看的探测失败原因：剥掉 dsh RPC 客户端加的那层前缀。
+ *
+ * 客户端抛的是 `dsh rpc <endpoint>: <宿主原话>`（见 src/dsh/rpc.ts），直接展示会变成
+ * 「dsh rpc llm/discoverModels: http://…/models answered 401; check the API key」——
+ * 前缀对用户毫无意义，宿主那句话才是他要看的。
+ */
+function probeMessage(reason: unknown): string {
+  const raw = messageOf(reason)
+  const stripped = /^dsh rpc [^:]+: ([\s\S]*)$/.exec(raw)
+  return stripped === null ? raw : stripped[1]
+}
+
 /** 一条 LLM 路由的档案路径。 */
 function routePathOf(route: string): string[] {
   return profilePath(route)
@@ -216,6 +229,17 @@ export function useConfiguredModels(): ConfiguredModelsApi {
         const describe = await sharedClient.describeSettings()
         if (draft.cap === 'llm') await writeLlmModel(sharedClient, describe, draft, editId, catalogRoutes)
         else await writeDasepModel(sharedClient, describe, draft, editId)
+        log.info(editId === null ? '添加模型' : '更新模型', {
+          op: editId === null ? 'add' : 'update',
+          where: 'hooks/useConfiguredModels.ts#saveModel',
+          fields: {
+            providerId: draft.providerId,
+            model: draft.modelName,
+            cap: draft.cap,
+            endpoint: draft.endpoint,
+            apiKeyProvided: Boolean(draft.apiKey),
+          },
+        })
         // 对话页弹层的列表是「已声明路由 ∩ 内核目录」，刚加/改的路由要立刻可见
         invalidateModelCatalog()
         await load()
@@ -242,6 +266,11 @@ export function useConfiguredModels(): ConfiguredModelsApi {
         })
         if (modelId.startsWith('dasep:')) await deleteDasepModel(sharedClient, describe, creds, modelId)
         else await deleteLlmModel(sharedClient, describe, creds, modelId)
+        log.info('删除模型', {
+          op: 'remove',
+          where: 'hooks/useConfiguredModels.ts#deleteModel',
+          fields: { modelId },
+        })
         invalidateModelCatalog()
         await load()
       } catch (reason) {
@@ -257,26 +286,41 @@ export function useConfiguredModels(): ConfiguredModelsApi {
 
   const testModel = useCallback(async (target: ModelProbeTarget): Promise<ModelProbeResult> => {
     const ns = target.cap === 'llm' ? SETTINGS_NS.llm : SETTINGS_NS.dasepModels
-    // 目录路由只报 route：适配器直接拿自带注册表作答，比问端点更准，也不花网络往返
-    // （原生 ModelListEditor 对 catalogProvider 就是这么调的）。
-    const catalogRoute = target.cap === 'llm' && target.route !== undefined && catalogRoutes.includes(target.route)
-    const request = catalogRoute
-      ? { provider: target.route as string }
-      : {
-          ...(target.route === undefined ? {} : { provider: target.route }),
-          ...(target.baseURL === undefined || target.baseURL === '' ? {} : { baseURL: target.baseURL }),
-          // 自报协议的 route 必须带上协议，否则发现适配器不知道该怎么问端点。
-          ...(target.cap === 'llm' ? { api: target.api ?? DEFAULT_PROTOCOL } : {}),
-          ...(target.apiKey === undefined || target.apiKey === '' ? {} : { apiKey: target.apiKey }),
-        }
+    /**
+     * 请求体 = 表单上真实看得见的东西 —— **不再对「目录路由」做削减**。
+     *
+     * 旧写法是「目录路由只报 `provider`，让适配器拿自带清单作答」（原生 ModelListEditor 对
+     * catalogProvider 就是这么调的）。它默认了「目录里的路由一定有自带模型清单」——实测不成立：
+     * `llm/listConfigurableProviders` 报出的 42 条里，相当一部分只有 provider 元数据、没有模型
+     * 清单（`zhipu` / `openai` 之外的一大票，以及全部本地意向的路由），pi-ai 的发现实现会直接抛
+     * `pi-ai ships no catalog for provider "zhipu", … set a baseURL`；而 baseURL 与用户刚输入的
+     * Key 都被那条捷径丢掉了 → 用户看到的就是「测试连接永远失败，且看起来根本没拿 Key 去测」。
+     *
+     * 现在一律带上端点 / 协议 / 用户输入的 Key：
+     * - 目录里**有**自带清单的路由仍会在 pi-ai 内部短路（不起网络请求，行为与原生页一致）；
+     * - 目录里**没有**清单的路由这才真正发一次 `GET <baseURL>/models` —— 带 Key 或不带。
+     * Key 只用于这一次探测，harness 不落库（落库走 `credentials/set`）。
+     */
+    const request = {
+      ...(target.route === undefined ? {} : { provider: target.route }),
+      ...(target.baseURL === undefined || target.baseURL === '' ? {} : { baseURL: target.baseURL }),
+      // 自报协议的 route 必须带上协议，否则发现适配器不知道该怎么问端点。
+      ...(target.cap === 'llm' ? { api: target.api ?? DEFAULT_PROTOCOL } : {}),
+      ...(target.apiKey === undefined || target.apiKey === '' ? {} : { apiKey: target.apiKey }),
+    }
     try {
       const models = await sharedClient.discoverModels(ns, request)
+      log.info('测试模型连接成功', {
+        op: 'test',
+        where: 'hooks/useConfiguredModels.ts#testModel',
+        fields: { route: target.route ?? null, endpoint: target.baseURL ?? null, cap: target.cap, count: models.length },
+      })
       return { kind: 'found', models }
     } catch (reason) {
       log.error('测试模型连接失败', { op: 'test', where: 'hooks/useConfiguredModels.ts#testModel', fields: errorFields(reason) })
-      return { kind: 'refused', message: messageOf(reason) }
+      return { kind: 'refused', message: probeMessage(reason) }
     }
-  }, [catalogRoutes])
+  }, [])
 
   return {
     providers, pools, orgModels, catalogRoutes, credentials,

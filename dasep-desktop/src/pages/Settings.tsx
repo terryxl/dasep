@@ -97,6 +97,15 @@ export default function Settings({ onBack }: { onBack: () => void }) {
         ...(selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort }),
       });
       setSessionId(createValue.sessionId);
+      log.info("应用模型选择", {
+        op: "apply",
+        where: "pages/Settings.tsx#applySelection",
+        fields: {
+          sessionId: createValue.sessionId,
+          provider: value.selected.provider,
+          model: value.selected.model,
+        },
+      });
       appendLog(
         `session.create → ${createValue.sessionId}；selectModel → ${value.selected.provider}/${value.selected.model}`,
       );

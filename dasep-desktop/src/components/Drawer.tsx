@@ -11,11 +11,17 @@ export default function Drawer({
   onOpenSettings,
   onOpenChat,
   onOpenHome,
+  onOpenMarket,
+  onOpenAutomation,
+  automationActive = false,
 }: {
   show: boolean;
   onOpenSettings: () => void;
   onOpenChat: (title?: string) => void;
   onOpenHome: () => void;
+  onOpenMarket: () => void;
+  onOpenAutomation: () => void;
+  automationActive?: boolean;
 }) {
   return (
     <aside className={show ? `${shell.drawer} ${shell.show}` : shell.drawer}>
@@ -28,7 +34,13 @@ export default function Drawer({
       </div>
       <nav className={shell.nav}>
         <div className={shell.navCard}>
-          <AiSidebarNav onOpenHome={onOpenHome} onOpenChat={onOpenChat} />
+          <AiSidebarNav
+            onOpenHome={onOpenHome}
+            onOpenChat={onOpenChat}
+            onOpenMarket={onOpenMarket}
+            onOpenAutomation={onOpenAutomation}
+            automationActive={automationActive}
+          />
         </div>
         <div className={`${shell.navCard} ${shell.apprCard}`}>
           <AiSidebarApprovals />

@@ -209,6 +209,11 @@ async function createAndSelect(path: string, name: string | undefined, scope: Wo
       workspaceId: existing.workspaceId,
       ...(existing.title ? { name: existing.title } : {}),
     }
+    log.info('选中已登记的工作空间', {
+      op: 'select',
+      where: 'hooks/useWorkspace.ts#createAndSelect',
+      fields: { path: existing.path, workspaceId: existing.workspaceId, scope },
+    })
     if (scope === 'default') {
       commit({ default: next })
       await setDefaultWorkspace(next)
@@ -286,6 +291,11 @@ async function createFolder(name: string): Promise<string | null> {
   try {
     const created = await rpc.createDirectory(state.listing.path, name)
     commit({ listing: await rpc.listDirectory(created) })
+    log.info('创建文件夹', {
+      op: 'add',
+      where: 'hooks/useWorkspace.ts#createFolder',
+      fields: { parent: state.listing.path, name, created },
+    })
     return created
   } catch (e) {
     commit({ error: messageOf(e) })
@@ -382,6 +392,11 @@ async function submitCreate(scope: WorkspaceScope = 'session'): Promise<void> {
     // 因此 createPath 的语义是「项目建在哪个目录下」。
     const dir = await mkdirProject(parent, name)
     await createAndSelect(dir, name, scope)
+    log.info('创建项目', {
+      op: 'add',
+      where: 'hooks/useWorkspace.ts#submitCreate',
+      fields: { parent, name, dir, scope },
+    })
     commit({ createOpen: false, createName: '', createPath: null })
   } catch (e) {
     commit({ error: messageOf(e) })

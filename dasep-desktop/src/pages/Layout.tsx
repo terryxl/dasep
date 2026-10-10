@@ -12,11 +12,17 @@ export default function Layout({
   onOpenSettings,
   onOpenChat,
   onOpenHome,
+  onOpenMarket,
+  onOpenAutomation,
+  automationActive = false,
 }: {
   children: ReactNode;
   onOpenSettings: () => void;
   onOpenChat: (title?: string) => void;
   onOpenHome: () => void;
+  onOpenMarket: () => void;
+  onOpenAutomation: () => void;
+  automationActive?: boolean;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -31,14 +37,29 @@ export default function Layout({
 
   return (
     <div className={shell.layout}>
-      <Sidebar onOpenSettings={onOpenSettings} onOpenChat={onOpenChat} onOpenHome={onOpenHome} />
+      <Sidebar
+        onOpenSettings={onOpenSettings}
+        onOpenChat={onOpenChat}
+        onOpenHome={onOpenHome}
+        onOpenMarket={onOpenMarket}
+        onOpenAutomation={onOpenAutomation}
+        automationActive={automationActive}
+      />
       <div className={shell.main}>
         <Topbar onMenu={() => setDrawerOpen(true)} onOpenSettings={onOpenSettings} onOpenHome={onOpenHome} />
         {children}
       </div>
       <MobileTabbar onOpenHome={onOpenHome} />
       {drawerOpen && <div className={`${shell.mask} ${shell.show}`} onClick={() => setDrawerOpen(false)} />}
-      <Drawer show={drawerOpen} onOpenSettings={onOpenSettings} onOpenChat={onOpenChat} onOpenHome={onOpenHome} />
+      <Drawer
+        show={drawerOpen}
+        onOpenSettings={onOpenSettings}
+        onOpenChat={onOpenChat}
+        onOpenHome={onOpenHome}
+        onOpenMarket={onOpenMarket}
+        onOpenAutomation={onOpenAutomation}
+        automationActive={automationActive}
+      />
     </div>
   );
 }

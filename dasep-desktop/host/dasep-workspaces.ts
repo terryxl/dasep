@@ -31,10 +31,14 @@ export const name = 'dasep-workspaces'
  * - `workspaceRegistry` —— 读工作空间注册表（vendor .../workspace/workspace 的
  *   `WorkspaceRegistry`）。
  *
+ * 另加 `connection` —— 只借它的**鉴权裁决**：我们的路由前缀 `/api/dasep-workspaces` 比官方
+ * `/api` 长，而 webServer 按**最长前缀**匹配 → 官方那条带 `connection.admit` 的路由永远不会
+ * 命中我们，必须自己调 `connection.requestRejection` 补上同一套裁决（见 handler 顶部）。
+ *
  * 与 `dasep-tools` / `dasep-frontend` 同一形态：inject 写全，`apply` 内直接
  * `c.webServer` / `c.workspaceRegistry`（cordis 只允许读已 inject 的服务属性）。
  */
-export const inject = ['webServer', 'workspaceRegistry']
+export const inject = ['webServer', 'workspaceRegistry', 'connection']
 
 /** 独立 prefix 的 channel（与 tools 的 `/api/dasep/*` 不冲突：块字符分隔）。 */
 const CHANNEL = 'dasep-workspaces'
@@ -125,8 +129,13 @@ export function apply(ctx: unknown): void {
       register(route: { kind: 'prefix'; path: string; handler: (req: unknown, res: unknown) => void | Promise<void> }): () => void
     }
     workspaceRegistry: RegistryLike
+    connection: {
+      /** 鉴权裁决：403 = Host/Origin 栅栏拒绝；401 = 无有效浏览器 cookie；undefined = 放行。 */
+      requestRejection(request: unknown): 401 | 403 | undefined
+    }
   }
   const registry = c.workspaceRegistry
+  const dasepConnection = c.connection
 
   const respond = (res: ServerResponse, envelope: ResponseEnvelope): void => {
     res.writeHead(200, { 'content-type': 'application/json' })
@@ -139,6 +148,14 @@ export function apply(ctx: unknown): void {
     handler: async (req, res) => {
       const r = req as IncomingMessage
       const s = res as ServerResponse
+      // 鉴权：与 DSH 官方 /api 通道同一套裁决（Host/Origin 栅栏 → 403；浏览器 cookie → 401）。
+      // 必须自己调（我们的前缀更长，官方那条带鉴权的路由不会命中我们），见文件头注释。
+      const rejected = dasepConnection.requestRejection(r)
+      if (rejected !== undefined) {
+        s.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+        s.end(rejected === 401 ? 'unauthorized' : 'forbidden')
+        return
+      }
       if (r.method !== 'POST') {
         respond(s, {
           type: 'server-response',

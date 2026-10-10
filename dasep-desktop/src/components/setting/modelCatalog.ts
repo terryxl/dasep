@@ -137,10 +137,10 @@ export const modelProviders: SettingProvider[] = [
 ];
 
 /** 能力分类的展示元数据（默认模型 / 我的模型两块共用）。 */
-export const CAPABILITY_META: { id: ModelCapability; label: string; desc: string }[] = [
-  { id: "llm", label: "主模型", desc: "对话、推理与工具调用" },
-  { id: "embedding", label: "Embedding", desc: "文本向量化，用于知识库检索" },
-  { id: "rerank", label: "Rerank", desc: "检索结果重排，提升命中质量" },
+export const CAPABILITY_META: { id: ModelCapability; label: string; desc: string; color: string }[] = [
+  { id: "llm", label: "主模型", desc: "对话、推理与工具调用", color: "#4d6bfe" },
+  { id: "embedding", label: "Embedding", desc: "文本向量化，用于知识库检索，知识库向量生成", color: "#10a37f" },
+  { id: "rerank", label: "Rerank", desc: "检索结果重排，提升命中质量", color: "#d97757" },
 ];
 
 /**

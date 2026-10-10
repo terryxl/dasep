@@ -10,10 +10,16 @@ export default function Sidebar({
   onOpenSettings,
   onOpenChat,
   onOpenHome,
+  onOpenMarket,
+  onOpenAutomation,
+  automationActive = false,
 }: {
   onOpenSettings: () => void;
   onOpenChat: (title?: string) => void;
   onOpenHome: () => void;
+  onOpenMarket: () => void;
+  onOpenAutomation: () => void;
+  automationActive?: boolean;
 }) {
   return (
     <aside className={shell.sidebar}>
@@ -26,7 +32,13 @@ export default function Sidebar({
       </div>
       <nav className={shell.nav}>
         <div className={shell.navCard}>
-          <AiSidebarNav onOpenHome={onOpenHome} onOpenChat={onOpenChat} />
+          <AiSidebarNav
+            onOpenHome={onOpenHome}
+            onOpenChat={onOpenChat}
+            onOpenMarket={onOpenMarket}
+            onOpenAutomation={onOpenAutomation}
+            automationActive={automationActive}
+          />
         </div>
         <div className={`${shell.navCard} ${shell.apprCard}`}>
           <AiSidebarApprovals />

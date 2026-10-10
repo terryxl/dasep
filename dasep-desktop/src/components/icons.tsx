@@ -277,6 +277,26 @@ export function IconSend() {
   );
 }
 
+/** 搜索（放大镜）——市场搜索框。 */
+export function IconSearch() {
+  return (
+    <Svg>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m21 21-4.3-4.3" />
+    </Svg>
+  );
+}
+
+/** 提示灯（灯泡）——市场底部的说明条。 */
+export function IconBulb() {
+  return (
+    <Svg>
+      <path d="M12 2a7 7 0 0 1 7 7c0 2.4-1.2 3.8-2.2 5-.7.9-1.8 1.4-1.8 2.5h-6c0-1.1-1.1-1.6-1.8-2.5C6.2 12.8 5 11.4 5 9a7 7 0 0 1 7-7z" />
+      <path d="M9 22a3 3 0 0 0 6 0" />
+    </Svg>
+  );
+}
+
 export function IconPlus() {
   return (
     <Svg sw={2.75}>
@@ -596,4 +616,6 @@ export const ICONS: Record<string, ReactNode> = {
   eyeoff: <IconEyeOff />,
   lock: <IconLock />,
   save: <IconSave />,
+  search: <IconSearch />,
+  bulb: <IconBulb />,
 };

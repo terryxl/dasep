@@ -95,6 +95,11 @@ function resolveAgentId(): Promise<string> {
     const recent = sessions[0]?.sessionId
     if (recent !== undefined) return recent
     const created = await client.createSession({})
+    log.info('自动创建会话（命令/技能目录需要 agent）', {
+      op: 'add',
+      where: 'hooks/useSlashCommands.ts#resolveAgentId',
+      fields: { sessionId: created.sessionId },
+    })
     return created.sessionId
   })()
   agentIdInflight = request

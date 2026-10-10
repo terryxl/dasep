@@ -18,7 +18,9 @@ const log = uiLogger("dasep-ui.add-model-dialog");
  *
  * 底层复用公共 `Overlay`（叠在设置弹窗之上，故 zIndex=1000）；
  * 支持：类型（云端第三方 / 本地）→ 服务商 → 模型名 / 接口地址 / API Key，
- * 并提供「测试连接」（模拟，仅演示联动）。Esc 用捕获阶段拦截，避免连带关闭设置弹窗。
+ * 并提供「测试连接」（走宿主的 `llm/discoverModels`，真发一次 `GET <地址>/models`）。
+ * API Key 云端 / 本地都显示、都可留空，填了就存进凭证库。Esc 用捕获阶段拦截，
+ * 避免连带关闭设置弹窗。
  */
 
 interface ProviderOption {
@@ -33,6 +35,14 @@ interface ProviderOption {
   embeddingModels?: string[];
   /** Rerank 候选清单（选能力类型为 Rerank 时展示）。 */
   rerankModels?: string[];
+  /**
+   * 该供应商**是否必须**配 Key。
+   *
+   * 只决定文案（提示语气与占位符），**不再决定输入框显不显示** —— 云端与本地一律显示，
+   * 两边都是「可留空」：云端留空 = 不改动已存的 Key / 走服务商自带认证；本地留空 =
+   * 不带认证直接探测（Ollama / LM Studio 这类多半不看 Key）。用户填了 Key 就照云端那套
+   * 存进凭证库（`credentials/set`，引用名由 route 派生，见 {@link deriveKeyRef}）。
+   */
   needsKey: boolean;
 }
 
@@ -247,15 +257,30 @@ export default function AddModelDialog({
   });
 
   /**
+   * **测试专用的草稿**：与提交草稿只差端点一处。
+   *
+   * 提交时，未被用户动过的目录路由端点会留空（让目录自己供，不覆盖它）；但**测试必须有一个
+   * 可问的地址**：pi-ai 的目录里有一部分路由只有 provider 元数据、没有模型清单（实测 `zhipu`
+   * 就是），那种路由的发现能力只能靠「端点 + Key 真发一次请求」才算数 —— 留空就会得到
+   * `pi-ai ships no catalog for provider "zhipu"… set a baseURL`，用户读作「测试连接坏了」。
+   * 所以这里把内置清单里的默认端点填回去，让测试真有东西可测。
+   */
+  const buildTestDraft = (): CustomModelDraft => {
+    const draft = buildDraft();
+    return { ...draft, endpoint: draft.endpoint !== "" ? draft.endpoint : provider.endpoint };
+  };
+
+  /**
    * 测试连接 —— 走 DSH 原生的 `llm/discoverModels`（宿主侧发起 HTTP，不受浏览器同源限制）。
-   * 对目录路由无需端点即可作答；对手写网关则用表单当前显示的 baseURL + 未存的 Key 试一次。
+   * 目录里自带清单的路由由适配器直接作答；其余（含手写网关、本地服务、只有元数据的目录路由）
+   * 用表单当前显示的端点 + 用户刚输入的 Key 真发一次 `GET <baseURL>/models`。
    */
   const runTest = async () => {
     if (onTest === undefined) return;
     setTest("testing");
     setTestNote("");
     try {
-      const outcome = await onTest(buildDraft());
+      const outcome = await onTest(buildTestDraft());
       if (outcome.ok) {
         setTest("ok");
         setTestNote(
@@ -282,6 +307,13 @@ export default function AddModelDialog({
       : keyFailure === "keyIllegalCharacters"
         ? "API Key 含非法字符（须为可打印 ASCII、不含空格，且不能是 NAME=value 形式）"
         : undefined;
+
+  /**
+   * 测试真正会去问的地址：用户填了就用填的；目录路由没填则退回内置清单里的默认端点
+   * （与 {@link buildTestDraft} 同口径 —— 目录里没有模型清单的路由必须给地址才测得出东西）。
+   */
+  const probeEndpoint =
+    endpoint.trim() !== "" ? endpoint.trim() : isCatalogRoute ? provider.endpoint : "";
 
   // 提交门槛：目录路由不必给端点（端点由目录自己供），其余必须给；协议由我们按 OpenAI 兼容补齐。
   const canSubmit =
@@ -395,35 +427,42 @@ export default function AddModelDialog({
 
           <div className={styles.label}>
             API Key
-            <span className={styles.note}>（留空表示不修改已保存的 Key；新建时留空则走服务商自带认证）</span>
+            <span className={styles.note}>
+              {provider.needsKey
+                ? "（留空表示不修改已保存的 Key；新建时留空则走服务商自带认证）"
+                : "（可选 —— 本地服务通常不校验 Key；填了会和云端一样存进凭证库）"}
+            </span>
           </div>
-          {provider.needsKey ? (
-            <div className={styles.combo}>
-              <input
-                className={`${styles.input} ${styles.inputWithBtn}`}
-                type={showKey ? "text" : "password"}
-                value={apiKey}
-                placeholder={keyConfigured ? "已保存，留空则不修改" : "sk-..."}
-                spellCheck={false}
-                onChange={(e) => {
-                  setApiKey(e.target.value);
-                  setTest("idle");
-                  setTestNote("");
-                }}
-              />
-              <button
-                type="button"
-                className={styles.comboToggle}
-                aria-label={showKey ? "隐藏" : "显示原文"}
-                title={showKey ? "隐藏" : "显示原文"}
-                onClick={() => setShowKey((v) => !v)}
-              >
-                {showKey ? ICONS["eyeoff"] : ICONS["eye"]}
-              </button>
-            </div>
-          ) : (
-            <div className={styles.note}>本地服务无需 API Key</div>
-          )}
+          {/* Key 输入框云端 / 本地一律显示：两边都可留空，填了都存（见 ProviderOption.needsKey）。 */}
+          <div className={styles.combo}>
+            <input
+              className={`${styles.input} ${styles.inputWithBtn}`}
+              type={showKey ? "text" : "password"}
+              value={apiKey}
+              placeholder={
+                keyConfigured
+                  ? "已保存，留空则不修改"
+                  : provider.needsKey
+                    ? "sk-..."
+                    : "可选，如 sk-... / 网关令牌"
+              }
+              spellCheck={false}
+              onChange={(e) => {
+                setApiKey(e.target.value);
+                setTest("idle");
+                setTestNote("");
+              }}
+            />
+            <button
+              type="button"
+              className={styles.comboToggle}
+              aria-label={showKey ? "隐藏" : "显示原文"}
+              title={showKey ? "隐藏" : "显示原文"}
+              onClick={() => setShowKey((v) => !v)}
+            >
+              {showKey ? ICONS["eyeoff"] : ICONS["eye"]}
+            </button>
+          </div>
 
           <div className={styles.label}>模型名称</div>
           <div className={styles.combo} ref={comboRef}>
@@ -486,8 +525,14 @@ export default function AddModelDialog({
               <button
                 type="button"
                 className={styles.testBtn}
-                disabled={test === "testing" || (!isCatalogRoute && endpoint.trim() === "") || modelName.trim() === ""}
-                title={isCatalogRoute ? "目录路由无需端点，直接问适配器" : "用当前地址与 Key 探测端点"}
+                disabled={test === "testing" || probeEndpoint === "" || modelName.trim() === ""}
+                title={
+                  probeEndpoint === ""
+                    ? "先填写接口地址"
+                    : isCatalogRoute
+                      ? "目录自带清单的路由直接作答；否则用内置端点 + Key 实测一次"
+                      : "用当前地址与 Key 实测一次（GET <地址>/models）"
+                }
                 onClick={() => void runTest()}
               >
                 {test === "testing" ? "测试中…" : "测试连接"}

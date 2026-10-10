@@ -4,6 +4,12 @@
 > 搜索、设置页、插件管理页等**不在本评估范围**（截图左侧「插件」入口只保留接口映射）。
 > **硬约束：DSH 源码（`vendor/deepseek-harness`）一行不动。**
 
+> **端口变更（2026-10-10）**：本机 DSH webserver 端口由 `19387` 改为 **`18818`**（dev-all 首选；
+> 被占用时自动顺延探测空闲端口，见 `scripts/dev-all.js` 的 `DSH_PORT_PREFERRED` / `resolveDshPort`）。
+> 下文凡把 `19387` 当作「本机 DSH 端口」者，现按 `18818` 理解；标注为**上游 / 官方实现**者
+> （官方 Desktop profile 默认端口、Electron 壳转发目标等）仍是上游的 `19387`，与我们无关。
+> 顺带一提：改用 `18818` 也正好避开了与官方 Desktop profile 默认端口（19387）撞车的可能。
+
 ---
 
 ## 1. 结论（TL;DR）
@@ -116,7 +122,7 @@
 
 **关键认知**：「对话」「轨迹」「底部统计」不是三份数据，是 `session.follow` 一个流 + 三个**投影**（`session.projections`：`sessionStats` / `tokenUsage` / `contextPressure`）。UI 只挑自己要的投影渲染。
 
-**关键认知（模型选择器）**：DSH **没有"积累的模型库"**，`session.modelCatalog` 是 LLM 注册表的**实时投影**（`catalog.ts:20-72`：`ctx.llm.listProviders()` × `listModels()`，某 provider 拉模型失败进 `failures` 数组，不拖垮目录）。出厂三条 provider 线（`packages/bundle/base/cordis.patch.yml:121-133,521-528`）：① `llm-pi-ai` **默认休眠零路由**，settings 的 `llm-pi-ai:` 段配了 provider 才出现（web 的 Models 页就是干这个的）——截图的 `ollama/qwen3:14b` 即用户自配的 OpenAI 兼容路由（DSH 源码 0 处 ollama，名字是配置里的 displayName）；模型清单来源：pi-ai 内置 catalog 认识的 provider 直接查表零网络，**不认识的（网关/自建如 ollama）现场 `GET {baseURL}/models` 拉**（`llm-pi-ai/src/discovery.ts` 头注）。② `llm-deepseek`（api-key，`llm-deepseek:` 段 + 凭证库）。③ `llm-deepseek-account`（账号登录）。默认模型 = `agentDefaultModel.currentSelection()`；`session.selectModel` 立即改当前会话并**后台把该选择持久化为新全局默认**（`commands.ts:151-176`）——"默认跟手走"，但模型列表本身不积累。对 dasep：云端 LLM key 落 DSH 内部存储 = 等同手工加 provider，选择器自动出分组；embedding/rerank 在 `ctx.dasepModels`，DSH 无此面，选择器看不到，正常。
+**关键认知（模型选择器）**：DSH **没有"积累的模型库"**，`session.modelCatalog` 是 LLM 注册表的**实时投影**（`catalog.ts:20-72`：`ctx.llm.listProviders()` × `listModels()`，某 provider 拉模型失败进 `failures` 数组，不拖垮目录）。出厂三条 provider 线（`packages/bundle/base/cordis.patch.yml:121-133,521-528`）：① `llm-pi-ai` **默认休眠零路由**，settings 的 `llm-pi-ai:` 段配了 provider 才出现（web 的 Models 页就是干这个的）——截图的 `ollama/qwen3:14b` 即用户自配的 OpenAI 兼容路由（DSH 源码 0 处 ollama，名字是配置里的 displayName）；模型清单来源：pi-ai 内置 catalog 认识的 provider 直接查表零网络，**不认识的（网关/自建如 ollama）现场 `GET {baseURL}/models` 拉**（`llm-pi-ai/src/discovery.ts` 头注）。⚠️ **但「目录里有这个 provider」≠「它有模型清单」** —— 2026-10-10 实测：`llm/listConfigurableProviders` 的 42 条里有只报元数据、零模型的（如 `zhipu`），这类路由**必须**带 `baseURL` 才测得动，见 §20.2。② `llm-deepseek`（api-key，`llm-deepseek:` 段 + 凭证库）。③ `llm-deepseek-account`（账号登录）。默认模型 = `agentDefaultModel.currentSelection()`；`session.selectModel` 立即改当前会话并**后台把该选择持久化为新全局默认**（`commands.ts:151-176`）——"默认跟手走"，但模型列表本身不积累。对 dasep：云端 LLM key 落 DSH 内部存储 = 等同手工加 provider，选择器自动出分组；embedding/rerank 在 `ctx.dasepModels`，DSH 无此面，选择器看不到，正常。
 
 ---
 
@@ -325,8 +331,8 @@ patch 里**不启用** `frontend-static`，改挂我们自己的 `dasep-frontend
 | `dasep-desktop/src/dsh/rpc.ts` | 标准 unary RPC 传输：`POST /api/<endpoint>`，信封复刻 `client/connection/src/client/rpc.ts` |
 | `dasep-desktop/src/dsh/client.ts` | 语义化方法：`createDshClient`（官方 modelCatalog / createSession / selectModel / listSessions）+ `createDasepClient`（工具 API，channel=dasep），对外统一 `createRpcClient`；端点名 + args 包装集中管理 = **后续所有功能调后端的唯一入口** |
 | `dasep-desktop/src/App.tsx` + `styles.css` | 首页「设置模型」UI：状态横幅、默认模型卡片、分组目录、失败 provider、RPC 链路日志面板（风格沿用 `design/settings.html`） |
-| `dasep-desktop/host/dasep-frontend.ts` | cordis 插件：占 webserver fallback 座位 + `/` 走 `authorizeIndex`（token→cookie 交换）+ 静态直出（MIME 表 + 路径遍历 403）+ 启动打印 URL（自定义 profile 无 web-runtime，token 唯一出口） |
-| `dasep-desktop/host/dasep-frontend.patch.yml` | overlay：webserver(19387) + workspace + session-controller + file-upload + connection + dasep-frontend |
+| `dasep-desktop/host/dasep-frontend.ts` | cordis 插件：占 webserver fallback 座位 + `/` 走 `authorizeIndex`（token→cookie 交换）+ 静态直出（MIME 表 + 路径越界 403；**静态缺失静默 404、不落日志**）+ 启动打印 URL（自定义 profile 无 web-runtime，token 唯一出口） |
+| `dasep-desktop/host/dasep-frontend.patch.yml` | overlay：webserver(**18818**，被占用时由 dev-all 顺延探测) + workspace + session-controller + file-upload + connection + dasep-frontend |
 | `dasep-desktop/host/verify-e2e.ps1` | 可传 `-Token` 的 E2E 验证脚本（本机会话 PowerShell stdout 有怪异，验证时也可用内联/Python） |
 | `C:\Users\<user>\.dasep\dsh\profiles\dasep\` | 自定义 profile（bundles=`['@deepseek-ai/dsh-base']` + overlay patch） |
 
@@ -335,7 +341,7 @@ patch 里**不启用** `frontend-static`，改挂我们自己的 `dasep-frontend
 ```
 profile 初始化（version-exemptions，不跑 pnpm）
    → pnpm dsh --profile dasep --patch host/dasep-frontend.patch.yml
-   → 日志打印 dasep-frontend: http://127.0.0.1:19387/?token=<随机>
+   → 日志打印 dasep-frontend: http://127.0.0.1:18818/?token=<随机>
    → 浏览器/验证脚本：GET /?token= → 303 + Set-Cookie(dsh-auth-*) → 落地我们的 index.html
    → 同源 POST /api/session/modelCatalog（带 cookie）→ ModelCatalog JSON
    → session/create → sessionId → session/selectModel（平铺 ModelSelection + sessionId）→ 持久化为新全局默认
@@ -413,6 +419,22 @@ New-Item -ItemType Junction -Path ...\apps\cli\node_modules\@deepseek-ai\dsh-wor
 `- id: dasep-models` 等）重启即丢。现 `dev-all` 只重写 `agent-default-model` + `insert` 两块，
 **其余顶层行一律原样保留**（`readUnmanagedRows()`），存储位置与 DSH 原生保持一致。详见
 `config.zh.md` §8.8。
+
+### 10.8 fallback 静态缺失被当异常刷日志 + index 先写头后读文件会崩（2026-10-10）
+**症状**：日志被 `[dasep-frontend] fallback handler error: ENOENT … dist/favicon.ico` /
+`… dist/dashboard` 刷屏（dev-all 守卫捕获子进程输出 → 全部落盘，`app.log` 里 `[WARN][dev-all]`）。
+**根因 1**：fallback 覆盖所有未命中路由，浏览器自动请求 `/favicon.ico`、SPA 深链（`/dashboard`）
+本就不存在 → `readFile` 抛 ENOENT；旧 catch **先** `console.error` 再判 404，于是「正常的 404」
+被当异常写日志。**修复**：静态缺失（`ENOENT/EISDIR/ENOTDIR` 且非 index 目标）静默 404、不落日志；
+只有 index.html 自身读不到（dist 未 build）等真问题才记 error。
+**根因 2**（同函数，探针顺带抓到）：index 分支旧顺序是先 `writeHead(200)` 再 `await renderIndex()`，
+dist 缺 index.html 时 readFile 抛错 → catch 里再 `writeHead(404)` → **ERR_HTTP_HEADERS_SENT** 崩溃。
+**修复**：先 `await renderIndex()` 再写头。
+**顺带**：`src/index.html` 加 `<link rel="icon" href="data:,">`，从源头消掉浏览器自动发的 favicon
+请求（否则每开一次页面就产生一条 404）。⚠️ 改了 src 记得 `vite build`，否则 dist（网页版）不带。
+**探针**：`.workbuddy/verify-frontend-static-miss.mjs`（14/14）—— fake ctx + 真实 http server，
+断言静态缺失 404 且 `console.error` 零输出、index 正常（含 `<base href="./">`）、405/穿越边界、
+dist 未 build 时仍落 error 告警。
 
 ## 11. 标准 DSH 调用范式（后续功能照抄）
 
@@ -724,6 +746,73 @@ UI 消费点（后续接）：`ctx.dasepDocScan.setEnabled('personal', true)` �
 
 - **给 ProcessGuard 加子进程就顺手加 `onLine`**，否则「失败」和「没跑」在终端上长得一模一样。
 - 排查这类「无输出」问题时，`~/.dasep/logs/<date>/app.log` 才是第一现场（终端可能是空的）。
+
+## 20. 「添加自定义模型」：本地可配 Key + 「测试连接」永远失败（2026-10-10）
+
+### 20.1 诉求
+
+1. 「添加自定义模型」选**本地**时也要有 API Key 输入框（与云端一样），**可留空**；
+   填了就要跟云端一样存进凭证库。
+2. 「测试连接」不工作 —— 用户原话：「你是拿着 token 去测试的吗？」
+
+### 20.2 症状与定位（真机 RPC 实测）
+
+对运行中的 DSH 直接打 `llm/discoverModels`（探针 `.workbuddy/probe-discover-models.mjs`）：
+
+| 请求 | 实测结果 |
+|---|---|
+| `{provider:'ollama'}` | ✗ `pi-ai ships no catalog for provider "ollama" … set a baseURL` |
+| `{provider:'zhipu'}` | ✗ 同上（**zhipu 在 `llm/listConfigurableProviders` 的 42 条里，却没有自带模型清单**）|
+| `{provider:'zhipu', baseURL:…}` | ✗ `… answered 401; check the API key`（**没带 Key**）|
+| `{provider:'deepseek'}` | ✓ 直接返回 catalog 清单（pi-ai 内部短路，零网络）|
+
+两条根因：
+
+1. **前端把「目录路由」的请求削成了只报 `provider`**（`useConfiguredModels.testModel` 里那条
+   `catalogRoute ? { provider } : {…}` 捷径，来源是原生 `ModelListEditor` 对 catalogProvider 的调法）。
+   它默认「目录里的路由一定有自带清单」—— 实测不成立：42 条目录路由里相当一部分
+   （`zhipu`、以及几乎全部本地意向的路由）只有 provider 元数据、没有模型清单。
+   于是那条捷径**同时丢掉了 baseURL 与用户刚输入的 Key** → 用户看到的就是
+   「测试连接永远失败，而且看起来根本没拿 Key 去测」。
+   ⚠️ 由此修正 §119 的旧结论：「pi-ai 认识这个 provider」≠「pi-ai 有它的模型清单」。
+2. **弹窗对目录路由不填端点**（`isCatalogRoute ? ""`），而提交语义又要求「未动过的目录端点不写」，
+   所以「测试」连一个可问的地址都拿不到。
+
+### 20.3 修法
+
+- `components/setting/AddModelDialog.tsx`
+  - API Key 输入框**云端 / 本地一律显示**：`ProviderOption.needsKey` 降级为「只决定文案与占位符」
+    （`false` = 可选，提示「本地服务通常不校验 Key；填了会和云端一样存进凭证库」），
+    `draft.apiKey` 的收集逻辑本来就不分 kind，所以**存 Key 那条链一行没改**（照走 `credentials/set`）。
+  - 新增 `buildTestDraft()`：**测试专用草稿**，端点取「用户填的」否则退回内置清单里的默认端点；
+    提交仍走 `buildDraft()`（未动过的目录端点留空，不覆盖目录）。按钮禁用与 tooltip 同步改用
+    `probeEndpoint`。
+- `hooks/useConfiguredModels.ts`
+  - `testModel` 删掉「目录路由只报 provider」的捷径，一律带上 `provider` + `baseURL` + `api` + `apiKey`
+    （自带清单的路由仍会在 pi-ai 内部短路，行为不变）。
+  - 失败文案剥掉 RPC 前缀：`probeMessage()` 把 `dsh rpc <endpoint>: …` 还原成宿主的原话。
+
+### 20.4 验证（`.workbuddy/verify-add-model-local-key.mjs`，9/9）
+
+headless Chrome 驱动真实页面（点设置 → 模型与智能 → 个人自定义模型 → 添加自定义模型），
+同时起一个**假 OpenAI 兼容端点**（`:18099/v1/models`，要求 `Bearer testkey-123`，否则 401）：
+
+- **UI**：切「本地」后 `input[type=password]` 仍存在，文案已是「可选」。
+- **正例**：本地 + 自定义路由 + 假端点 + Key → 「连接成功 · 端点报出 2 个模型」，
+  假端点侧日志确认收到 `authorization=Bearer testkey-1…`。
+- **反例**：清空 Key 再测 → 假端点收到 `authorization=(无)` → UI 显示
+  `http://127.0.0.1:18099/v1/models answered 401; check the API key`（证明 Key 真随请求发出）。
+- **云端目录路由**：选智谱 + 模型名 → 结果从 `ships no catalog` 变成
+  `https://open.bigmodel.cn/api/paas/v4/models answered 401; check the API key`（端点被真问过）。
+- 回归：`verify-model-storage-native.mjs` 62/62（写路径未受影响，跑完两个命名空间 user 段与跑前逐字一致）。
+
+### 20.5 教训
+
+- 「测试连接」失败时先分辨**两类错**：`ships no catalog` / `no discovery registered` 是**压根没请求**
+  （配置/接线问题），`answered 4xx` / `could not reach` 才是**请求发出去了**（凭据/网络问题）。
+- 前端对宿主能力做「聪明削减」时要留退路：目录路由的『自带清单』是**可选的**而非保证，
+  削减掉的字段恰恰是它没有清单时唯一的活路。
+
 
 
 

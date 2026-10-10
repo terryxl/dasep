@@ -68,8 +68,8 @@
 
 | 官方注册名 | 代码内别名 | 类型 | 用途 | 消费插件 |
 |---|---|---|---|---|
-| `webServer` | `dasepWebServer` | webserver 服务 | HTTP 路由 / fallback 座位 / renderIndex | `dasep-tools`（register prefix `/api/dasep`）、`dasep-frontend`（registerFallback） |
-| `connection` | `dasepConnection` | connection 服务 | token→cookie 鉴权、authenticatedUrl | `dasep-frontend` |
+| `webServer` | `dasepWebServer` | webserver 服务 | HTTP 路由 / fallback 座位 / renderIndex | `dasep-frontend`（registerFallback）、`dasep-tools`（prefix `/api/dasep`）、`dasep-workspaces`（prefix `/api/dasep-workspaces`）、`dasep-config`（prefix `/api/dasep-config`） |
+| `connection` | `dasepConnection` | connection 服务 | token→cookie 鉴权、authenticatedUrl、**`requestRejection` 鉴权前置** | `dasep-frontend`（authorizeIndex / authenticatedUrl）、`dasep-tools` / `dasep-workspaces` / `dasep-config`（**各自 handler 顶部 requestRejection —— 我们的前缀最长，官方 `/api` 的鉴权路由永不命中我们**，见 `tools-api.zh.md` §4） |
 | `loader` | `dasepLoader` | loader 服务 | Loader 树 await（等插件挂完再 announce URL） | `dasep-frontend` |
 | `sessionTelemetry` | —（保持官方名） | SessionTelemetryBackend | 会话遥测 ledger（**DSH api-catalog 消费名，只由我们 sink 实现**） | `dasep-telemetry` `provide('sessionTelemetry', sink)`（N4） |
 | `credentials` | `dasepCredentials`（读侧） | CredentialProvider | 凭证解析（**DSH llm/connection/webhook 官方消费**） | `dasep-model-router` `provide('credentials', provider)`（N4 桥） |

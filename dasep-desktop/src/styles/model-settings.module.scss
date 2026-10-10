@@ -79,6 +79,9 @@
   align-self: flex-start;
 }
 .tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 4px 14px;
   border-radius: 8px;
   color: var(--text-3);
@@ -94,6 +97,13 @@
   background: var(--card);
   color: var(--text-strong);
   font-weight: 600;
+}
+/* tab 字前带颜色的小点（同「添加自定义模型」供应商 chip） */
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
 /* 卡片（无背景色，仅描边，与页面底色融为一体） */

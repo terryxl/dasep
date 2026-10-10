@@ -283,6 +283,35 @@ log.ts 对自身 RPC 失败只 `console.warn` 限频提示。
 直接按标签过滤**。host 根目录的 `start / bootstrap / init / login / logout / refresh / permissions / loader`
 均已按此约定接入。
 
+### 7.4 前端写操作日志覆盖清单（2026-10-10 补齐）
+
+**规则**：每一个「用户可见的写操作」（增 / 删 / 改 / 登记 / 应用）在**成功路径**必须落一条 `info`，
+失败路径落 `error`/`warn`；两者都带 `op` + `where`（`文件#方法`）+ `fields`（关键实参）。
+
+**为什么要专门补**：此前这些动作**只在 `catch` 里打日志** → 用户操作成功时 app.log 里一条都没有，
+看起来「删除工作空间 / 会话、创建模型 / 删除模型全都没日志」。
+
+| 动作 | 位置（`where`） | 等级 |
+|---|---|---|
+| 登记工作空间 / 选中已登记项 | `hooks/useWorkspace.ts#createAndSelect` | info |
+| 创建项目（mkdir + 登记） | `hooks/useWorkspace.ts#submitCreate` | info |
+| 创建文件夹 | `hooks/useWorkspace.ts#createFolder` | info |
+| 移除工作空间（真删成功 / 失败） | `components/AiSidebarWorkspaces.tsx#removeWorkspace` | info / error |
+| 新建会话（切换工作空间） | `components/AiSidebarWorkspaces.tsx#startSessionIn` | info |
+| 置顶 / 取消置顶、重命名、删除会话 | `components/AiSidebarWorkspaces.tsx#togglePin / #renameSession / #removeSession` | info |
+| 添加 / 更新模型 | `hooks/useConfiguredModels.ts#saveModel` | info |
+| 删除模型 | `hooks/useConfiguredModels.ts#deleteModel` | info |
+| 测试连接成功 | `hooks/useConfiguredModels.ts#testModel` | info |
+| 应用模型选择（设置页 / 对话页） | `pages/Settings.tsx#applySelection`、`hooks/useModelCatalog.ts#select` | info |
+| 自动创建会话（命令/技能目录兜底） | `hooks/useSlashCommands.ts#resolveAgentId` | info |
+| 创建 / 更新 / 暂停恢复 / 删除自动化 | `pages/automation/Automation.tsx#save / #toggle / #delete`（scope `dasep-ui.automation`） | info |
+
+已先有日志的（本次未动）：主题切换、默认工作空间、三模型默认选择、当前模型切换、各类读取失败降级。
+
+**验证**：`.workbuddy/verify-ui-action-logs.mjs` —— headless Chrome 驱动真实 UI 走
+「自动化 → 创建自动化 → 删除自动化」全链，断言 app.log 里出现对应 `info` 行（含 scope / where / fields），
+**13/13**。
+
 ---
 
 ## 8. 边界：日志 ≠ 遥测 ≠ 审计

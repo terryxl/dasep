@@ -22,11 +22,13 @@ import type { DshToolsRequestEnvelope, DshToolsResponseEnvelope } from '../../da
 export const name = 'dasep-tools'
 
 /**
- * 依赖 DSH 的 webserver 服务（仅用其路由注册，不动其它）。
- * **注意**：cordis `inject` 依赖名是 DSH **官方注册名** `webServer`（vendor 契约，不可改）；
- * 代码内统一以 `dasepWebServer` 别名引用（见 apply）。
+ * 依赖 DSH 的两个服务：
+ * - `webServer` —— 仅用其路由注册（不动其它）；
+ * - `connection` —— 只借它的**鉴权裁决**（`requestRejection`，见 apply）。
+ * **注意**：cordis `inject` 依赖名是 DSH **官方注册名**（vendor 契约，不可改）；
+ * 代码内统一以 `dasepWebServer` / `dasepConnection` 别名引用（见 apply）。
  */
-export const inject = ['webServer']
+export const inject = ['webServer', 'connection']
 
 export interface Config {
   /** DASEP 配置目录（dev=仓库 config / prod=~/.dasep/config）；缺省读 DASEP_CONFIG_DIR env。 */
@@ -65,8 +67,13 @@ export function apply(ctx: unknown, config: Config = {}): void {
     webServer: {
       register(route: { kind: 'prefix'; path: string; handler: (req: unknown, res: unknown) => void | Promise<void> }): () => void
     }
+    connection: {
+      /** 鉴权裁决：403 = Host/Origin 栅栏拒绝；401 = 无有效浏览器 cookie；undefined = 放行。 */
+      requestRejection(request: unknown): 401 | 403 | undefined
+    }
   }
   const dasepWebServer = c.webServer
+  const dasepConnection = c.connection
   const configDir = config.configDir ?? (typeof process.env.DASEP_CONFIG_DIR === 'string' ? process.env.DASEP_CONFIG_DIR : undefined)
   const tools = createDasepToolsController({ configDir })
 
@@ -76,6 +83,15 @@ export function apply(ctx: unknown, config: Config = {}): void {
     handler: async (req, res) => {
       const r = req as import('node:http').IncomingMessage
       const s = res as import('node:http').ServerResponse
+      // 鉴权：与 DSH 官方 /api 通道同一套裁决（Host/Origin 栅栏 → 403；浏览器 cookie → 401）。
+      // 为什么必须自己调：我们的前缀 `/api/dasep` 比官方 `/api` 长，而 webServer 按**最长前缀**
+      // 匹配（host/webserver 的 match()）→ 官方那条带 connection.admit 的路由永不命中我们。
+      const rejected = dasepConnection.requestRejection(r)
+      if (rejected !== undefined) {
+        s.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+        s.end(rejected === 401 ? 'unauthorized' : 'forbidden')
+        return
+      }
       if (r.method !== 'POST') {
         s.writeHead(405, { 'content-type': 'application/json' })
         s.end(JSON.stringify({ type: 'server-response', rpcId: '', result: { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: 'method not allowed', details: {} } } }))

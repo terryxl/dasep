@@ -79,6 +79,9 @@
   --bar-80: rgba(20, 20, 20, 0.8);
   --bar-92: rgba(20, 20, 20, 0.92);
   --strip-bg: rgba(13, 16, 21, 0.5);
+  // 输入井色的不透明版（--strip-bg 叠在 --card 上的纯色结果）：浮层/弹出层用，
+  // 既与输入框背景一致又不会透出底下内容。
+  --strip-solid: #10141b;
 
   // ── 品牌 / 状态主色 ──
   --brand: #6d7bff;
@@ -88,6 +91,8 @@
   --amber: #fbbf24;
   --red: #f87171;
   --brand-grad: linear-gradient(135deg, #6d7bff, #8b5cf6);
+  --skill-grad: linear-gradient(135deg, #22d3ee, #3b82f6); // 市场 · 技能卡片图标底
+  --conn-grad: linear-gradient(135deg, #34d399, #059669); // 市场 · 连接器卡片图标底
   --brand-hover: #5b69f0;         // var(--brand) 实底按钮 hover
   --btn-primary: #3f6ad5;         // 弹层主按钮蓝（创建项目 / 目录浏览器）
   --btn-primary-hover: #3157b8;
@@ -242,6 +247,8 @@ html[data-theme="light"] {
   --amber: #d97706;
   --red: #e04646;
   --brand-grad: linear-gradient(135deg, #5b6cff, #8b5cf6);
+  --skill-grad: linear-gradient(135deg, #0aa2c0, #2563eb); // 市场 · 技能卡片图标底
+  --conn-grad: linear-gradient(135deg, #0fa968, #047857); // 市场 · 连接器卡片图标底
   --brand-hover: #4a5bee;
   --btn-primary: #3f6ad5;
   --btn-primary-hover: #3157b8;

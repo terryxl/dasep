@@ -103,7 +103,13 @@ function dshApiProxy(): Plugin {
    */
   async function ensureReady(force = false): Promise<string | null> {
     if (exchange === null) {
-      if (!force && cookie !== null && dsh !== null) return dsh.origin;
+      // 端口/实例漂移检测：last-url 指向的 origin 与缓存的 dsh.origin 不一致（dev-all 因端口被占用
+      // 顺延换了端口、或 DSH 重启换了端口）→ 缓存的 origin+cookie 立即作废，强制重换。
+      // 否则代理会拿旧 origin 去 fetch → 连不上 → 502，且**永远走不到**下面「401 → 强制重换」的自愈分支。
+      const url = readDshUrl();
+      const current = url === null ? null : parseDsh(url);
+      const drifted = current !== null && dsh !== null && current.origin !== dsh.origin;
+      if (!force && !drifted && cookie !== null && dsh !== null) return dsh.origin;
       exchange = exchangeCookie().finally(() => {
         exchange = null;
       });

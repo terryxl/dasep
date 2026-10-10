@@ -70,7 +70,8 @@ function resolveTarget(distRoot: string, pathname: string): string | null {
 /**
  * 挂载插件：占 fallback 座位，服务我们的 dist。
  * - `/` 与 `/index.html`：authorizeIndex（token→cookie）→ renderIndex（注入）+ `<base href="./">`
- * - 其余路径：从 dist 根直出静态文件（未知扩展 octet-stream，缺失 404，非 GET/HEAD 405）
+ * - 其余路径：从 dist 根直出静态文件（未知扩展 octet-stream；**缺失/目录等静默 404，
+ *   不落日志**；仅 index.html 自身读不到才记 error；非 GET/HEAD 405）
  */
 export function apply(ctx: unknown, config: Config): void {
   // 与 cordis 的 Context 类型脱钩：只用运行时存在的服务字段。
@@ -118,12 +119,17 @@ export function apply(ctx: unknown, config: Config): void {
       s.end()
       return
     }
+    const isIndexRequest = target === distRoot || target === distIndex
     try {
-      if (target === distRoot || target === distIndex) {
+      if (isIndexRequest) {
         if (!dasepConnection.authorizeIndex(req, res)) return
+        // 先读完 index 再写响应头：readFile 失败时头还没发，catch 才能正常写 404。
+        // （旧顺序 writeHead(200) → await renderIndex() 在 dist 未 build 时会抛
+        //  ERR_HTTP_HEADERS_SENT，把「前端没 build」变成一个难懂的崩溃。）
+        const html = await renderIndex()
         const s = res as { writeHead(code: number, headers?: Record<string, string>): void; end(body?: string): void }
         s.writeHead(200, { 'content-type': HTML_MIME })
-        s.end(await renderIndex())
+        s.end(html)
       } else {
         const body = await readFile(target)
         const type = MIME[extname(target)] ?? 'application/octet-stream'
@@ -132,11 +138,20 @@ export function apply(ctx: unknown, config: Config): void {
         s.end(body)
       }
     } catch (error) {
-      // 先落日志（进程输出会被 dev-all 的守卫捕获写入日志文件）；已知静态缺失 404，
-      // 其余上抛交给 DSH 运行时
-      console.error('[dasep-frontend] fallback handler error:', error)
       const code = (error as NodeJS.ErrnoException).code
-      if (STATIC_MISS_CODES.has(code)) {
+      const isStaticMiss = code !== undefined && STATIC_MISS_CODES.has(code)
+      // 静态资源缺失（/favicon.ico、SPA 未导出的深层路径、目录被当文件取等）是**预期路径**，
+      // 不是异常：静默 404，**绝不落日志** —— 否则浏览器每次请求 favicon 都刷一条 ENOENT。
+      if (isStaticMiss && !isIndexRequest) {
+        const s = res as { writeHead(code: number): void; end(): void }
+        s.writeHead(404)
+        s.end()
+        return
+      }
+      // 走到这里才是真问题：index.html 自身读不到（dist 未 build）、权限错误等。
+      // 落日志（进程输出被 dev-all 守卫捕获写入日志文件）后，缺失类仍按 404 收尾，其余上抛。
+      console.error('[dasep-frontend] fallback handler error:', error)
+      if (isStaticMiss) {
         const s = res as { writeHead(code: number): void; end(): void }
         s.writeHead(404)
         s.end()

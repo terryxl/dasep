@@ -1,0 +1,28 @@
+{
+    "name": "@dasep/console-api",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "description": "DASEP SaaS 管理后台（若依）扩展接口：模型设置 / 授权 / 资产 / 遥测查询等",
+    "scripts": {
+        "build": "tsc -p tsconfig.json",
+        "start": "node dist/main.js",
+        "start:dev": "tsc -p tsconfig.json && node --watch dist/main.js"
+    },
+    "dependencies": {
+        "@dasep/saas-common": "workspace:*",
+        "@nestjs/common": "^12.0.0",
+        "@nestjs/core": "^12.0.0",
+        "@nestjs/microservices": "^12.1.1",
+        "@nestjs/platform-fastify": "^12.0.0",
+        "@nestjs/swagger": "^12.0.2",
+        "pino": "^10.3.1",
+        "reflect-metadata": "^0.2.2",
+        "rxjs": "^7.8.1",
+        "zod": "^4.6.5"
+    },
+    "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "^5.9.3"
+    }
+}

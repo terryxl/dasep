@@ -4,8 +4,9 @@
  * 启动内容（并行）：
  *  1. dasep 宿主：`node host/bin/start-host.ts` —— 装配 ctx 服务 + 挂载
  *     `dasep.patch.yml` 全部 dasep 插件 + 初始化编排（崩溃自动重启）
- *  2. DSH 托管进程：`pnpm dsh --profile dasep --patch host/dasep-frontend.patch.yml`
- *     （DSH_HOME=~/.dasep/dsh；若 19387 已有 DSH 在监听则跳过，避免与手动实例冲突）
+ *  2. DSH 托管进程：`pnpm dsh --profile dasep --patch <运行时 overlay>`（首选端口 18818，
+ *     被占用自动顺延探测空闲端口；该 overlay 由 dev-all 按实际端口生成，见 {@link writeRuntimePatch}）
+ *     （DSH_HOME=~/.dasep/dsh；若首选端口已有 DSH 在监听且 last-url 指向它，则复用，避免与手动实例冲突）
  *  3. dasep-desktop 壳：`pnpm dev`（Tauri dev：Vite + Rust 窗口）
  *
  * 进程守卫（dasep-core/process/ProcessGuard）：
@@ -33,9 +34,29 @@ import { load, dump } from 'js-yaml'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const DSH_ROOT = join(ROOT, 'vendor', 'deepseek-harness')
 const DESKTOP_DIR = join(ROOT, 'dasep-desktop')
-const DSH_HOME = join(homedir(), '.dasep', 'dsh')
+/**
+ * DSH 数据目录。默认 `~/.dasep/dsh`；可用 `DASEP_DSH_HOME` 覆盖 —— 探针借此把 last-url /
+ * 运行时 overlay 隔离到临时目录，既不碰真实文件，也能确定性地验证「端口复用 vs 顺延」。
+ */
+const DSH_HOME = process.env.DASEP_DSH_HOME ?? join(homedir(), '.dasep', 'dsh')
 const DSH_PATCH = join(ROOT, 'dasep-desktop', 'host', 'dasep-frontend.patch.yml')
-const DSH_PORT = 19387
+/**
+ * DSH webserver 首选端口（可用 `DASEP_DSH_PORT` 覆盖，便于同时跑多套 / 探针挑空闲基址）。
+ * **保持稳定很重要**：浏览器登录 cookie 绑定 authority `127.0.0.1:<port>`（30 天有效），
+ * 端口一变 cookie 立即失效、需重新用 token URL 登录。
+ */
+const DSH_PORT_PREFERRED = Number(process.env.DASEP_DSH_PORT ?? 18818)
+/** 首选端口被占用时，从首选起顺延探测空闲端口的最大步数（耗尽即报错）。 */
+const DSH_PORT_PROBE_LIMIT = 50
+/**
+ * 「运行时 overlay」：把 repo overlay 的 webserver 端口替换成本次实际可用端口后再传给 DSH。
+ * DSH 的 webserver 只有「固定端口 / 端口 0（系统分配）」两种，**没有「首选 + 顺延」**，
+ * 故由本编排脚本补上。文件落 `~/.dasep/dsh/runtime/`（不在仓库 git 树内），
+ * 避免为改一个端口而污染 repo 文件。
+ */
+const DSH_RUNTIME_PATCH = join(DSH_HOME, 'runtime', 'dasep-frontend.patch.yml')
+/** 本次实际使用的 DSH 端口：启动时经 {@link resolveDshPort} 解析后赋值。 */
+let DSH_PORT = DSH_PORT_PREFERRED
 /** dev-all 捕获 DSH 访问地址（含 token）的落盘位置；Tauri/Vite 代理读取同路径。 */
 const LAST_URL_FILE = join(DSH_HOME, 'last-url.txt')
 
@@ -448,8 +469,71 @@ function isPortListening(port, host = '127.0.0.1', timeoutMs = 800) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** 探测端口是否空闲（临时 server 试 listen；占用/出错返回 false）。 */
+function isPortFree(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const probe = net.createServer()
+    probe.once('error', () => resolve(false))
+    probe.listen(port, host, () => probe.close(() => resolve(true)))
+  })
+}
+
+/** 从 start 起顺延探测第一个空闲端口；耗尽抛错。 */
+async function findFreePort(start, limit) {
+  for (let p = start; p < start + limit; p++) {
+    if (await isPortFree(p)) return p
+  }
+  throw new Error(`DSH 端口探测失败：${start}..${start + limit - 1} 均被占用`)
+}
+
 /**
- * 等待 DSH 就绪：① 19387 端口已监听；② last-url.txt 已捕获到新 token（非启动前旧值）。
+ * 解析「是否已有可复用的 DSH 实例」：首选端口在监听，且 last-url.txt 指向的正是它
+ * （⇒ 本机既有 DSH，而非别的程序占了端口）。命中返回该端口，否则 null。
+ */
+async function resolveReusableDshPort() {
+  if (!(await isPortListening(DSH_PORT_PREFERRED))) return null
+  const url = existsSync(LAST_URL_FILE) ? readFileSync(LAST_URL_FILE, 'utf8').trim() : ''
+  try {
+    const u = new URL(url)
+    const loopback = u.hostname === '127.0.0.1' || u.hostname === 'localhost'
+    if (loopback && u.port !== '' && Number(u.port) === DSH_PORT_PREFERRED) return DSH_PORT_PREFERRED
+  } catch { /* last-url 缺失/损坏 → 视为不可复用 */ }
+  return null
+}
+
+/** 解析本次要用的 DSH 端口（可复用既有实例 → 否则从首选顺延探测空闲端口）。 */
+async function resolveDshPort() {
+  const reusable = await resolveReusableDshPort()
+  if (reusable !== null) return reusable
+  return findFreePort(DSH_PORT_PREFERRED, DSH_PORT_PROBE_LIMIT)
+}
+
+/**
+ * 生成「运行时 overlay」：把 repo overlay 的 webserver `port:` 行换成实际端口后落盘，返回其路径。
+ * 未匹配到 `port:` 行（或写入失败）时回退原路径并记错 —— 让 DSH 按 repo 值启动，而非静默跑错端口。
+ */
+function writeRuntimePatch(port) {
+  const text = readFileSync(DSH_PATCH, 'utf8')
+  // 用 test 判定「是否匹配」而非比较替换前后文本 —— 端口本就等于目标值时文本不变，
+  // 用文本相等判失败会误报（曾经踩过）。
+  const portLine = /^([ \t]*)port:[ \t]*\d+([ \t]*)$/m
+  if (!portLine.test(text)) {
+    modError(`运行时 overlay 生成失败：${DSH_PATCH} 未找到可替换的 \`port:\` 行，回退原 overlay`)
+    return DSH_PATCH
+  }
+  const replaced = text.replace(portLine, `$1port: ${port}$2`)
+  try {
+    mkdirSync(dirname(DSH_RUNTIME_PATCH), { recursive: true })
+    writeFileSync(DSH_RUNTIME_PATCH, replaced, 'utf8')
+  } catch (error) {
+    modError(`写入运行时 overlay 失败（${error instanceof Error ? error.message : String(error)}），回退原 overlay`)
+    return DSH_PATCH
+  }
+  return DSH_RUNTIME_PATCH
+}
+
+/**
+ * 等待 DSH 就绪：① 实际端口（{@link DSH_PORT}）已监听；② last-url.txt 已捕获到新 token（非启动前旧值）。
  * DSH 冷启动（pnpm dsh + tsx 全量加载）约 20-40s；就绪前不拉起桌面壳，避免窗口打开即 502。
  */
 async function waitForDshReady({ timeoutMs = 90_000 } = {}) {
@@ -469,7 +553,7 @@ async function waitForDshReady({ timeoutMs = 90_000 } = {}) {
       await sleep(1500)
     }
   }
-  return { ok: false, reason: sawPort ? 'last-url 一直未捕获到 token' : '19387 端口始终未监听' }
+  return { ok: false, reason: sawPort ? 'last-url 一直未捕获到 token' : `端口 ${DSH_PORT} 始终未监听` }
 }
 
 let logger
@@ -526,24 +610,33 @@ async function main() {
   ensureDshEnvironment()
 
   // 2.5) DSH 托管进程（带守卫，崩溃自动重启）
-  if (await isPortListening(DSH_PORT)) {
+  //      端口：首选 18818；被占用则顺延探测空闲端口。已有可复用实例（首选端口在监听 且
+  //      last-url 指向它）时跳过守护，复用现有实例。
+  const reusablePort = await resolveReusableDshPort()
+  if (reusablePort !== null) {
+    DSH_PORT = reusablePort
     const pid = findPidOnPort(DSH_PORT)
     if (pid !== null) externalPids.push(pid)
     log(`127.0.0.1:${DSH_PORT} 已有 DSH 在运行（pid=${String(pid)}）—— 跳过守护（使用现有实例；会话退出时会一并停止该实例）`)
   } else {
-    log(`启动 DSH 托管进程（127.0.0.1:${DSH_PORT}，崩溃自动重启）…`)
+    DSH_PORT = await findFreePort(DSH_PORT_PREFERRED, DSH_PORT_PROBE_LIMIT)
+    if (DSH_PORT !== DSH_PORT_PREFERRED) {
+      log(`127.0.0.1:${DSH_PORT_PREFERRED} 已被占用，DSH 顺延到空闲端口 127.0.0.1:${DSH_PORT}`)
+    }
+    const dshPatch = writeRuntimePatch(DSH_PORT)
+    log(`启动 DSH 托管进程（127.0.0.1:${DSH_PORT}，崩溃自动重启；overlay=${dshPatch}）…`)
     const dsh = new ProcessGuard({
       name: 'dasep-dsh',
       command: 'pnpm',
-      args: ['dsh', '--profile', 'dasep', '--patch', DSH_PATCH],
+      args: ['dsh', '--profile', 'dasep', '--patch', dshPatch],
       cwd: DSH_ROOT,
       // DASEP_CONFIG_DIR：DSH 插件（dasep-tools 工具 API）读它定位 config/app.json（saas.baseUrl 等）。
       // 指向运行时拷贝目录 ~/.dasep/config（dev-all 已把仓库 config/ 幂等拷入），不读仓库目录。
       env: { DSH_HOME, DASEP_CONFIG_DIR: RUNTIME_CONFIG_DIR },
       restart: { maxRestarts: 8, backoffMs: 1000 },
       logger: logger.child('dasep-dsh'),
-      // 捕获 DSH 启动打印的 token URL（形如 `dasep-frontend: http://127.0.0.1:19387/?token=...`），
-      // 写入 ~/.dasep/dsh/last-url.txt，供 Tauri 壳启动时读取并导航（桌面壳与浏览器同源 19387）。
+      // 捕获 DSH 启动打印的 token URL（形如 `dasep-frontend: http://127.0.0.1:<port>/?token=...`，<port>
+      // 为本次实际端口），写入 ~/.dasep/dsh/last-url.txt，供 Vite 代理 / 脚本读取（页面与 DSH 同源该端口）。
       onLine: (stream, line) => {
         const clean = line.replace(/\x1b\[[0-9;]*m/g, '')
         const prefixed = `[dasep-dsh] ${clean}`
@@ -597,7 +690,7 @@ async function main() {
   desktop.start()
   guards.push(desktop)
 
-  log('全部已拉起：宿主(dasep-host) + DSH(dasep-dsh, 19387) + 桌面壳(dasep-desktop)。Ctrl+C 停止全部；日志见 ~/.dasep/logs/<日期>/app.log（scope 分列）。')
+  log(`全部已拉起：宿主(dasep-host) + DSH(dasep-dsh, ${DSH_PORT}) + 桌面壳(dasep-desktop)。Ctrl+C 停止全部；日志见 ~/.dasep/logs/<日期>/app.log（scope 分列）。`)
 }
 
 /**
@@ -679,9 +772,23 @@ process.on('SIGTERM', async () => {
   process.exit(0)
 })
 
+// 工具入口：`node scripts/dev-all.js --print-dsh-port` —— 解析本次要用的 DSH 端口、生成运行时
+// overlay，并把端口打到 stdout（不启动任何进程）。用于验证「首选 18818 / 被占用顺延 / 既有实例复用」。
+if (process.argv.includes('--print-dsh-port')) {
+  resolveDshPort()
+    .then((port) => {
+      const patch = writeRuntimePatch(port)
+      if (patch !== DSH_PATCH) console.error(`[dev-all] 运行时 overlay → ${patch}`)
+      process.stdout.write(`${port}\n`)
+      process.exit(0)
+    })
+    .catch((error) => {
+      console.error(`[dev-all] 解析 DSH 端口失败：${error instanceof Error ? error.message : String(error)}`)
+      process.exit(1)
+    })
 // 独立入口：`node scripts/dev-all.js --ensure-dsh-env` —— 只做 DSH 环境装配（profile 重建 +
 // session 三包链接），不启动任何进程；用于「删掉 ~/.dasep 后 / 换机器后」的恢复与验证。
-if (process.argv.includes('--ensure-dsh-env')) {
+} else if (process.argv.includes('--ensure-dsh-env')) {
   main().catch(async (error) => {
     console.error('[dev-all] DSH 环境装配失败：', error)
     logger?.error(`DSH 环境装配失败：${error instanceof Error ? error.stack ?? error.message : String(error)}`)

@@ -27,8 +27,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 export const name = 'dasep-config'
 
-/** cordis `inject` 依赖名（vendor 官方注册名，不可改）。本桥只挂路由，不读 DSH 服务。 */
-export const inject = ['webServer']
+/**
+ * cordis `inject` 依赖名（vendor 官方注册名，不可改）。
+ * 本桥不读 DSH 的数据服务，但**要借 `connection` 的鉴权裁决**：我们的路由前缀
+ * `/api/dasep-config` 比官方 `/api` 长，webServer 按最长前缀匹配 → 官方那条带鉴权的
+ * 路由永远不命中我们，必须自己调 `requestRejection`（见 apply 内 handler 顶部）。
+ */
+export const inject = ['webServer', 'connection']
 
 /** 独立 prefix 的 channel（与 /api/dasep、/api/dasep-workspaces 不冲突）。 */
 const CHANNEL = 'dasep-config'
@@ -133,7 +138,12 @@ export function apply(ctx: unknown): void {
     webServer: {
       register(route: { kind: 'prefix'; path: string; handler: (req: unknown, res: unknown) => void | Promise<void> }): () => void
     }
+    connection: {
+      /** 鉴权裁决：403 = Host/Origin 栅栏拒绝；401 = 无有效浏览器 cookie；undefined = 放行。 */
+      requestRejection(request: unknown): 401 | 403 | undefined
+    }
   }
+  const dasepConnection = c.connection
 
   const respond = (res: ServerResponse, envelope: ResponseEnvelope): void => {
     res.writeHead(200, { 'content-type': 'application/json' })
@@ -149,6 +159,14 @@ export function apply(ctx: unknown): void {
     handler: async (req, res) => {
       const r = req as IncomingMessage
       const s = res as ServerResponse
+      // 鉴权：与 DSH 官方 /api 通道同一套裁决（Host/Origin 栅栏 → 403；浏览器 cookie → 401）。
+      // 必须自己调（我们的前缀更长，官方那条带鉴权的路由不会命中我们），见文件头注释。
+      const rejected = dasepConnection.requestRejection(r)
+      if (rejected !== undefined) {
+        s.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+        s.end(rejected === 401 ? 'unauthorized' : 'forbidden')
+        return
+      }
       if (r.method !== 'POST') {
         respond(s, { type: 'server-response', rpcId: '', result: { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: 'method not allowed', details: {} } } })
         return

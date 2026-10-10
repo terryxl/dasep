@@ -150,13 +150,32 @@ export default function AiSidebarWorkspaces({
   const isDefaultWorkspace = (ws: { path: string }) =>
     defaultKey !== null && canonicalPath(ws.path) === defaultKey;
 
-  const togglePin = (id: string) =>
+  const togglePin = (id: string) => {
+    const next = !pinned.includes(id);
+    log.info(next ? "置顶会话" : "取消置顶会话", {
+      op: "update",
+      where: "components/AiSidebarWorkspaces.tsx#togglePin",
+      fields: { sessionId: id },
+    });
     setPinned((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  };
 
-  const renameSession = (id: string, title: string) =>
+  const renameSession = (id: string, title: string) => {
+    log.info("重命名会话", {
+      op: "update",
+      where: "components/AiSidebarWorkspaces.tsx#renameSession",
+      fields: { sessionId: id, title },
+    });
     setSessions((list) => list.map((s) => (s.id === id ? { ...s, title } : s)));
+  };
 
   const removeSession = (id: string) => {
+    const target = sessions.find((s) => s.id === id);
+    log.info("删除会话（仅侧栏本地移除）", {
+      op: "remove",
+      where: "components/AiSidebarWorkspaces.tsx#removeSession",
+      fields: { sessionId: id, cwd: target?.cwd ?? null },
+    });
     setSessions((list) => list.filter((s) => s.id !== id));
     setPinned((p) => p.filter((x) => x !== id));
   };
@@ -178,9 +197,17 @@ export default function AiSidebarWorkspaces({
       delete next[workspaceId];
       return next;
     });
-    rpc.deleteWorkspace(workspaceId).catch((err: unknown) => {
-      log.error("移除工作空间失败（仅从侧栏本地移除）", { op: "remove", where: "components/AiSidebarWorkspaces.tsx#removeWorkspace", fields: errorFields(err, { path: ws.path }) });
-    });
+    rpc.deleteWorkspace(workspaceId)
+      .then(() => {
+        log.info("移除工作空间", {
+          op: "remove",
+          where: "components/AiSidebarWorkspaces.tsx#removeWorkspace",
+          fields: { workspaceId, path: ws.path },
+        });
+      })
+      .catch((err: unknown) => {
+        log.error("移除工作空间失败（仅从侧栏本地移除）", { op: "remove", where: "components/AiSidebarWorkspaces.tsx#removeWorkspace", fields: errorFields(err, { path: ws.path }) });
+      });
   };
 
   /**
@@ -228,6 +255,11 @@ export default function AiSidebarWorkspaces({
     setMenuFor(null);
     const ws = findWorkspace(workspaceId);
     if (!ws) return;
+    log.info("新建会话（切换工作空间）", {
+      op: "add",
+      where: "components/AiSidebarWorkspaces.tsx#startSessionIn",
+      fields: { workspaceId, path: ws.path },
+    });
     selectPath(ws.path);
     onOpenChat();
   };
