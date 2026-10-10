@@ -13,7 +13,9 @@ export default function Drawer({
   onOpenHome,
   onOpenMarket,
   onOpenAutomation,
+  onOpenLibrary,
   automationActive = false,
+  libraryActive = false,
 }: {
   show: boolean;
   onOpenSettings: () => void;
@@ -21,7 +23,9 @@ export default function Drawer({
   onOpenHome: () => void;
   onOpenMarket: () => void;
   onOpenAutomation: () => void;
+  onOpenLibrary: () => void;
   automationActive?: boolean;
+  libraryActive?: boolean;
 }) {
   return (
     <aside className={show ? `${shell.drawer} ${shell.show}` : shell.drawer}>
@@ -39,7 +43,9 @@ export default function Drawer({
             onOpenChat={onOpenChat}
             onOpenMarket={onOpenMarket}
             onOpenAutomation={onOpenAutomation}
+            onOpenLibrary={onOpenLibrary}
             automationActive={automationActive}
+            libraryActive={libraryActive}
           />
         </div>
         <div className={`${shell.navCard} ${shell.apprCard}`}>

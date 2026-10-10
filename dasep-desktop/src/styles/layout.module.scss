@@ -507,6 +507,31 @@
   background: var(--strip-bg);
   border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
+  cursor: default; // 标题不可点
+}
+/* 「工作空间」标题右侧朝右箭头：可点 → 打开聊天窗口 */
+.ws-root .ws-root-arrow {
+  flex: 0 0 auto;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: 0.12s;
+}
+.ws-root .ws-root-arrow:hover {
+  background: var(--white-07);
+  color: var(--brand);
+}
+.ws-root .ws-root-arrow svg {
+  width: 13px;
+  height: 13px;
 }
 .nav-item :global(.caret) {
   width: 13px;

@@ -14,7 +14,9 @@ export default function Layout({
   onOpenHome,
   onOpenMarket,
   onOpenAutomation,
+  onOpenLibrary,
   automationActive = false,
+  libraryActive = false,
 }: {
   children: ReactNode;
   onOpenSettings: () => void;
@@ -22,7 +24,9 @@ export default function Layout({
   onOpenHome: () => void;
   onOpenMarket: () => void;
   onOpenAutomation: () => void;
+  onOpenLibrary: () => void;
   automationActive?: boolean;
+  libraryActive?: boolean;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -43,13 +47,15 @@ export default function Layout({
         onOpenHome={onOpenHome}
         onOpenMarket={onOpenMarket}
         onOpenAutomation={onOpenAutomation}
+        onOpenLibrary={onOpenLibrary}
         automationActive={automationActive}
+        libraryActive={libraryActive}
       />
       <div className={shell.main}>
         <Topbar onMenu={() => setDrawerOpen(true)} onOpenSettings={onOpenSettings} onOpenHome={onOpenHome} />
         {children}
       </div>
-      <MobileTabbar onOpenHome={onOpenHome} />
+      <MobileTabbar onOpenHome={onOpenHome} onOpenLibrary={onOpenLibrary} />
       {drawerOpen && <div className={`${shell.mask} ${shell.show}`} onClick={() => setDrawerOpen(false)} />}
       <Drawer
         show={drawerOpen}
@@ -58,7 +64,9 @@ export default function Layout({
         onOpenHome={onOpenHome}
         onOpenMarket={onOpenMarket}
         onOpenAutomation={onOpenAutomation}
+        onOpenLibrary={onOpenLibrary}
         automationActive={automationActive}
+        libraryActive={libraryActive}
       />
     </div>
   );

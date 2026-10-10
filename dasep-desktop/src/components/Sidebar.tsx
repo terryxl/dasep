@@ -12,14 +12,18 @@ export default function Sidebar({
   onOpenHome,
   onOpenMarket,
   onOpenAutomation,
+  onOpenLibrary,
   automationActive = false,
+  libraryActive = false,
 }: {
   onOpenSettings: () => void;
   onOpenChat: (title?: string) => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
   onOpenAutomation: () => void;
+  onOpenLibrary: () => void;
   automationActive?: boolean;
+  libraryActive?: boolean;
 }) {
   return (
     <aside className={shell.sidebar}>
@@ -37,7 +41,9 @@ export default function Sidebar({
             onOpenChat={onOpenChat}
             onOpenMarket={onOpenMarket}
             onOpenAutomation={onOpenAutomation}
+            onOpenLibrary={onOpenLibrary}
             automationActive={automationActive}
+            libraryActive={libraryActive}
           />
         </div>
         <div className={`${shell.navCard} ${shell.apprCard}`}>

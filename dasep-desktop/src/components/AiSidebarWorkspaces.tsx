@@ -277,6 +277,15 @@ export default function AiSidebarWorkspaces({
       <div className={shell.navItem + " " + shell.wsRoot}>
         {ICONS["folder"]}
         <span>工作空间</span>
+        <button
+          type="button"
+          className={shell.wsRootArrow}
+          title="打开聊天窗口"
+          aria-label="打开聊天窗口"
+          onClick={() => onOpenChat()}
+        >
+          {ICONS["arrow"]}
+        </button>
       </div>
       <div ref={wsWrapRef} className={shell.wsWrap}>
         <div className={shell.wsGroup}>

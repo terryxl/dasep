@@ -2,21 +2,26 @@ import { ICONS } from "./icons";
 import shell from "../styles/layout.module.scss";
 import { applyDefaultWorkspace } from "../hooks/useWorkspace";
 
-/** 左侧菜单第一卡片：首页 / 提示词·技能·连接器 / 自动化 / 知识库；点击「首页」跳转首页，
- * 「提示词 · 技能 · 业务连接」跳转应用市场页面，「自动化」跳转自动化页面。 */
+/** 左侧菜单第一卡片：首页 / 提示词·技能·连接器 / 自动化 / 资料库；点击「首页」跳转首页，
+ * 「提示词 · 技能 · 业务连接」跳转应用市场页面，「自动化」跳转自动化页面，「资料库」跳转资料库页面。 */
 export default function AiSidebarNav({
   onOpenHome,
   onOpenChat,
   onOpenMarket,
   onOpenAutomation,
+  onOpenLibrary,
   automationActive = false,
+  libraryActive = false,
 }: {
   onOpenHome: () => void;
   onOpenChat: () => void;
   onOpenMarket: () => void;
   onOpenAutomation: () => void;
+  onOpenLibrary: () => void;
   /** 当前是否停在自动化页面（用于菜单高亮，与其他菜单互斥）。 */
   automationActive?: boolean;
+  /** 当前是否停在资料库页面（用于菜单高亮，与其他菜单互斥）。 */
+  libraryActive?: boolean;
 }) {
   return (
     <>
@@ -48,8 +53,11 @@ export default function AiSidebarNav({
       >
         {ICONS["arrow"]}自动化
       </div>
-      <div className={shell.navItem}>
-        {ICONS["book"]}知识库
+      <div
+        className={libraryActive ? `${shell.navItem} ${shell.active}` : shell.navItem}
+        onClick={onOpenLibrary}
+      >
+        {ICONS["book"]}资料库
       </div>
     </>
   );

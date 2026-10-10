@@ -39,5 +39,10 @@ export * from './command/index.ts'
 
 // ---------- WebSocket 生命周期契约（DTO + 状态机 + 接口；实现层在 dasep-core）----------
 export * from './websocket/index.ts'
+
+// ---------- 声明式资源视图：数据契约 ResourceSpec + 视图配置 ViewConfig + 合并结果 ResolvedView
+//            （纯类型；编译/合并纯函数后续加入，口径见 docs/dasep/schema-form.zh.md）----------
+export * from './schema/index.ts'
+
 export * from './ui/index.ts'
 export * from './network/index.ts'
