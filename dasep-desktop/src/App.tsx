@@ -1,23 +1,52 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Layout from "./pages/Layout";
 import Home from "./pages/Home";
 import Chat from "./pages/Chat";
 import Market from "./pages/market/Market";
 import Automation from "./pages/automation/Automation";
 import Library from "./pages/library/Library";
+import Reflect from "./pages/reflect/Reflect";
+import SchemaPreview from "./pages/schema-form/SchemaPreview";
+import WorkspaceExplorer from "./components/workspace/WorkspaceExplorer";
 import SettingsModal from "./components/setting/SettingsModal";
 import { settingsMenu } from "./components/setting/settingsMenu";
 
 export default function App() {
-  const [page, setPage] = useState<"home" | "chat" | "market" | "automation" | "library">("home");
+  const [page, setPage] = useState<"home" | "chat" | "market" | "automation" | "library" | "reflect">("home");
   const [session, setSession] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState(settingsMenu[0].id);
+  const [explorerOpen, setExplorerOpen] = useState(false);
 
   const openChat = (title?: string) => {
     setSession(title ?? null);
     setPage("chat");
   };
+
+  // 点侧栏「工作空间」箭头：未打开时打开浮层；仅在「不在聊天窗口」时才跳转到新的聊天窗口。
+  // 已经处于聊天窗口时不跳转（保留当前会话），只展开浮层。已打开时收起浮层。
+  const toggleExplorer = () => {
+    if (explorerOpen) {
+      setExplorerOpen(false);
+      return;
+    }
+    if (page !== "chat") openChat();
+    setExplorerOpen(true);
+  };
+
+  // 离开聊天窗口时自动收起浮层。
+  useEffect(() => {
+    if (page !== "chat") setExplorerOpen(false);
+  }, [page]);
+
+  // 开发预览台（声明式视图渲染层）：http://localhost:1420/#/schema-preview
+  // 刻意不进产品导航，避免给正式菜单加调试入口。
+  const [hash, setHash] = useState(() => window.location.hash);
+  useEffect(() => {
+    const onHash = () => setHash(window.location.hash);
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
 
   const openHome = () => setPage("home");
 
@@ -27,6 +56,8 @@ export default function App() {
 
   const openLibrary = () => setPage("library");
 
+  const openReflect = () => setPage("reflect");
+
   // 打开设置弹窗；page 省略 = 默认页（通用）。模型选择器「配置自定义模型」传 "model"。
   // 兜底：DOM onClick 若直接挂载本函数，会把 MouseEvent 当首个实参传进来；
   // 非字符串一律按「默认页」处理，避免菜单高亮失配。
@@ -35,15 +66,20 @@ export default function App() {
     setSettingsOpen(true);
   };
 
+  // 预览台：只渲染视图本体，不套 Layout（避免无关依赖，也便于单独静态化）
+  if (hash === "#/schema-preview") return <SchemaPreview />;
+
   return (
     <>
       <Layout
         onOpenSettings={openSettings}
         onOpenChat={openChat}
+        onOpenExplorer={toggleExplorer}
         onOpenHome={openHome}
         onOpenMarket={openMarket}
         onOpenAutomation={openAutomation}
         onOpenLibrary={openLibrary}
+        onOpenReflect={openReflect}
         automationActive={page === "automation"}
         libraryActive={page === "library"}
       >
@@ -55,10 +91,15 @@ export default function App() {
           <Automation />
         ) : page === "library" ? (
           <Library />
+        ) : page === "reflect" ? (
+          <Reflect />
         ) : (
           <Home onOpenSettings={openSettings} />
         )}
       </Layout>
+      {explorerOpen && (
+        <WorkspaceExplorer onOpenChat={openChat} onClose={() => setExplorerOpen(false)} />
+      )}
       {settingsOpen && (
         <SettingsModal initial={settingsPage} onClose={() => setSettingsOpen(false)} />
       )}

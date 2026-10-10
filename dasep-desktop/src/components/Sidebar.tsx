@@ -9,6 +9,7 @@ import AiSidebarUser from "./AiSidebarUser";
 export default function Sidebar({
   onOpenSettings,
   onOpenChat,
+  onOpenExplorer,
   onOpenHome,
   onOpenMarket,
   onOpenAutomation,
@@ -18,6 +19,7 @@ export default function Sidebar({
 }: {
   onOpenSettings: () => void;
   onOpenChat: (title?: string) => void;
+  onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
   onOpenAutomation: () => void;
@@ -50,7 +52,7 @@ export default function Sidebar({
           <AiSidebarApprovals />
         </div>
         <div className={`${shell.navCard} ${shell.grow}`}>
-          <AiSidebarWorkspaces onOpenChat={onOpenChat} />
+          <AiSidebarWorkspaces onOpenChat={onOpenChat} onOpenExplorer={onOpenExplorer} />
         </div>
       </nav>
       <div className={shell.sideFoot}>

@@ -5,7 +5,7 @@ import {
   LIB_GROUPS,
   groupOfSpace,
   type LibActive,
-} from "../../components/library/library.data";
+} from "../../../data/library";
 import LibrarySidebar from "../../components/library/LibrarySidebar";
 import LibraryMain from "../../components/library/LibraryMain";
 

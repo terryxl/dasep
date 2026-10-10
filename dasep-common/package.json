@@ -10,6 +10,10 @@
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
         },
+        "./schema": {
+            "types": "./dist/schema/index.d.ts",
+            "default": "./dist/schema/index.js"
+        },
         "./dsh-tools": {
             "types": "./dist/types/dsh-tools.types.d.ts",
             "default": "./dist/types/dsh-tools.types.js"

@@ -124,13 +124,19 @@ export interface ActionConfig {
     visibleWhen?: string
 }
 
+/** 排序口径。列表默认排序、用户级偏好、`PageModel` 的排序态共用同一个形状。 */
+export interface SortSpec {
+    field: string
+    dir: 'asc' | 'desc'
+}
+
 /** 列表页配置。 */
 export interface ListConfig {
     /** 显示字段数组。**数组顺序即列顺序**，无需额外维护 order */
     columns: readonly ColumnConfig[]
     /** 行主键；缺省 `spec.primaryKey` */
     rowKey?: string
-    defaultSort?: { field: string; dir: 'asc' | 'desc' }
+    defaultSort?: SortSpec
     pageSize?: number
     pageSizeOptions?: readonly number[]
     /** 顶部搜索框命中哪些字段 */

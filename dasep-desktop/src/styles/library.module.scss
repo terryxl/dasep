@@ -24,6 +24,78 @@
   box-sizing: border-box;
 }
 
+/* 全域数映左栏：头部卡片 + 搜索固定，仅树区域滚动；左右内边距减半（12→6） */
+.lb-side-fix {
+  overflow: hidden;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+.lb-side-top {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.lb-tree-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  /* 滚动条贴到最右缘；并预留滚动条槽位，出现/消失时内容宽度不变（不抖动） */
+  margin-right: -6px;
+  padding-right: 6px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.lb-tree-scroll[data-sb="on"] {
+  scrollbar-color: var(--sb-thumb) transparent;
+}
+.lb-tree-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.lb-tree-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 8px;
+  transition: background 0.2s ease;
+}
+.lb-tree-scroll[data-sb="on"]::-webkit-scrollbar-thumb {
+  background: var(--sb-thumb);
+}
+
+/* 全域数映右侧工作区：滚动条仅在滚动时出现（窄）；预留槽位避免内容抖动 */
+.lb-main-auto {
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.lb-main-auto[data-sb="on"] {
+  scrollbar-color: var(--sb-thumb) transparent;
+}
+.lb-main-auto::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.lb-main-auto::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 8px;
+  transition: background 0.2s ease;
+}
+.lb-main-auto[data-sb="on"]::-webkit-scrollbar-thumb {
+  background: var(--sb-thumb);
+}
+
+/* 全域数映右侧表头：滚动时不随行滚动（吸顶） */
+.lb-table-head-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--work-bg);
+}
+
 /* 头部卡片 */
 .lb-hero {
   display: flex;

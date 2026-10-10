@@ -9,15 +9,32 @@
  */
 
 import type { CapabilityKind, FieldSpec } from './resource.types.ts'
-import type { ActionConfig, ColumnAlign, ColumnRenderer, FilterConfig, MaskKind, WidgetKind } from './view.types.ts'
+import type {
+    ActionConfig,
+    ColumnAlign,
+    ColumnFixed,
+    ColumnRenderer,
+    FilterOperator,
+    MaskKind,
+    SortSpec,
+    WidgetKind,
+} from './view.types.ts'
 
 /** 一列的最终形态。 */
 export interface ResolvedColumn {
+    /** 字段名（= `spec.name`）；行取值用 */
+    name: string
     /** 原始字段契约（`label` / `type` / `constraints` 都在里面，渲染层按需取） */
     spec: FieldSpec
     label: string
     width?: number | string
+    minWidth?: number
+    maxWidth?: number
     align: ColumnAlign
+    /** 横向滚动时的冻结列 */
+    fixed?: ColumnFixed
+    /** 默认隐藏；用户级偏好可再切回来（`PageModel.columns` 会把它剔除） */
+    hidden: boolean
     sortable: boolean
     filterable: boolean
     /** 已解析的渲染器（override > type 默认） */
@@ -29,6 +46,8 @@ export interface ResolvedColumn {
 
 /** 一个字段的最终形态（表单 / 详情共用）。 */
 export interface ResolvedField {
+    /** 字段名（= `spec.name`）；表单状态键 / 值取值用 */
+    name: string
     spec: FieldSpec
     /** 已解析控件：`FieldOverride.widget` > `format`/`enum` 特判 > `type` 默认 > `json` 兜底 */
     widget: WidgetKind
@@ -49,16 +68,26 @@ export interface ResolvedGroup {
     fields: readonly ResolvedField[]
 }
 
+/** 常驻筛选条的最终形态（字段已解析，渲染层不必再查 schema）。 */
+export interface ResolvedFilter {
+    name: string
+    spec: FieldSpec
+    label: string
+    widget: WidgetKind
+    operator: FilterOperator
+    defaultValue?: unknown
+}
+
 /** 列表视图的最终形态。 */
 export interface ResolvedList {
     columns: readonly ResolvedColumn[]
     rowKey: string
-    defaultSort?: { field: string; dir: 'asc' | 'desc' }
+    defaultSort?: SortSpec
     pageSize: number
     pageSizeOptions: readonly number[]
     /** 搜索框命中的字段（已解析成 `FieldSpec`，渲染层直接拿去建输入项） */
     searchable: readonly FieldSpec[]
-    filters: readonly FilterConfig[]
+    filters: readonly ResolvedFilter[]
     rowActions: readonly ActionConfig[]
     batchActions: readonly ActionConfig[]
     selectable: boolean
@@ -99,6 +128,8 @@ export interface ResolvedView {
     resourceId: string
     title: string
     description?: string
+    /** 记录主键字段名；`PageModel` 构建器靠它取行 id */
+    primaryKey: string
     /** 全量能力表（已按 `ops` + `capabilities` 合并，渲染层直接读布尔值） */
     capabilities: Readonly<Record<CapabilityKind, boolean>>
     list?: ResolvedList

@@ -55,8 +55,10 @@ const log = uiLogger("dasep-ui.workspace-sidebar");
 
 export default function AiSidebarWorkspaces({
   onOpenChat,
+  onOpenExplorer,
 }: {
   onOpenChat: (title?: string) => void;
+  onOpenExplorer: () => void;
 }) {
   const wsWrapRef = useAutoScrollbar<HTMLDivElement>();
   const { workspaces, selectPath, default: defaultWs } = useWorkspace();
@@ -280,9 +282,10 @@ export default function AiSidebarWorkspaces({
         <button
           type="button"
           className={shell.wsRootArrow}
-          title="打开聊天窗口"
-          aria-label="打开聊天窗口"
-          onClick={() => onOpenChat()}
+          title="打开工作空间"
+          aria-label="打开工作空间"
+          data-ws-trigger
+          onClick={() => onOpenExplorer()}
         >
           {ICONS["arrow"]}
         </button>

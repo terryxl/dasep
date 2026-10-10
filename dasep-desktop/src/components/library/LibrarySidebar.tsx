@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { ICONS, IconDots } from "../icons";
 import Toggle from "../setting/Toggle";
 import { useAnchoredPopup } from "../automation/useAnchoredPopup";
+import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import { uiLogger } from "../../dsh/log.ts";
 import {
   LIB_GROUPS,
@@ -9,7 +10,7 @@ import {
   LIB_KINDS,
   LIB_NAV,
   type LibActive,
-} from "./library.data";
+} from "../../../data/library";
 import shell from "../../styles/layout.module.scss";
 import styles from "../../styles/library.module.scss";
 
@@ -192,38 +193,43 @@ export default function LibrarySidebar({
     () => setDotsOpen(false),
     { dir: "down", align: "right" },
   );
+  const sbRef = useAutoScrollbar<HTMLDivElement>();
 
   return (
-    <aside className={styles.lbSide}>
-      {/* 头部卡片 */}
-      <div className={styles.lbHero}>
-        <span className={styles.lbHeroIc}>{ICONS["book"]}</span>
-        <span className={styles.lbHeroMain}>
-          <span className={styles.lbHeroTitle}>资料库</span>
-          <span className={styles.lbHeroSub}>共 {LIB_ITEMS.length} 项 · 本地运行</span>
-        </span>
+    <aside className={`${styles.lbSide} ${styles.lbSideFix}`}>
+      <div className={styles.lbSideTop}>
+        {/* 头部卡片 */}
+        <div className={styles.lbHero}>
+          <span className={styles.lbHeroIc}>{ICONS["book"]}</span>
+          <span className={styles.lbHeroMain}>
+            <span className={styles.lbHeroTitle}>资料库</span>
+            <span className={styles.lbHeroSub}>共 {LIB_ITEMS.length} 项 · 本地运行</span>
+          </span>
+        </div>
+
+        {/* 搜索 */}
+        <label className={styles.lbSearch}>
+          {ICONS["search"]}
+          <input
+            value={search}
+            placeholder="搜索资料库"
+            onChange={(e) => onSearch(e.target.value)}
+          />
+          {search !== "" && (
+            <button
+              type="button"
+              className={styles.lbSearchClear}
+              aria-label="清空"
+              onClick={() => onSearch("")}
+            >
+              {ICONS["x"]}
+            </button>
+          )}
+        </label>
       </div>
 
-      {/* 搜索 */}
-      <label className={styles.lbSearch}>
-        {ICONS["search"]}
-        <input
-          value={search}
-          placeholder="搜索资料库"
-          onChange={(e) => onSearch(e.target.value)}
-        />
-        {search !== "" && (
-          <button
-            type="button"
-            className={styles.lbSearchClear}
-            aria-label="清空"
-            onClick={() => onSearch("")}
-          >
-            {ICONS["x"]}
-          </button>
-        )}
-      </label>
-
+      {/* 顶层菜单 + 空间分组（仅此区域滚动） */}
+      <div className={styles.lbTreeScroll} ref={sbRef}>
       {/* 顶层菜单：最近 / 本地产物 / 我的偏好 */}
       <div className={styles.lbNav}>
         {LIB_NAV.map((n) => {
@@ -391,6 +397,7 @@ export default function LibrarySidebar({
           </div>
         );
       })}
+      </div>
     </aside>
   );
 }

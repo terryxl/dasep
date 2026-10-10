@@ -1,0 +1,48 @@
+/**
+ * 全域数映 · 右侧内容区布局（列表页宿主 + 占位）。
+ */
+
+.host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 顶部「凭证管理」长条右侧的工具栏位（导出 / 刷新 / 新建）——靠右、不参与标题的 flex 伸展 */
+.top-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fill {
+  flex: 1;
+  min-height: 0;
+}
+
+.empty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px 24px;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.emptyTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.emptyHint {
+  font-size: 12px;
+  line-height: 1.7;
+  max-width: 320px;
+}

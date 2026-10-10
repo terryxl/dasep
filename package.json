@@ -21,7 +21,10 @@
         "test:log": "pnpm build:common && pnpm build:storage && node --test tests/log.test.ts",
         "test:config": "pnpm build:common && pnpm build:storage && node --test tests/config.test.ts",
         "test:crypto": "pnpm build:common && node --test tests/crypto.test.ts",
-        "test:secret": "pnpm build:common && pnpm build:storage && node --test tests/secret.test.ts"
+    "test:schema": "pnpm build:common && node --test tests/schema-form.test.ts tests/page-model.test.ts",
+    "test:view": "pnpm build:common && node --test tests/schema-render.test.ts",
+        "test:secret": "pnpm build:common && pnpm build:storage && node --test tests/secret.test.ts",
+        "verify:render": "node .workbuddy/build-schema-preview.mjs && node .workbuddy/verify-schema-render.mjs && node .workbuddy/verify-reflect-render.mjs"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",

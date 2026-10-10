@@ -35,16 +35,18 @@
 
 ```
 dasep-common/src/schema/
-├── index.ts             # barrel（已建）
-├── resource.types.ts    # ResourceSpec / FieldSpec / OperationSpec / FieldType …（已建，15 个导出）
-├── view.types.ts        # ViewConfig / ListConfig / ColumnConfig / WidgetKind …（已建，18 个导出）
-├── resolved.types.ts    # ResolvedView / ResolvedColumn / ResolvedField …（已建，8 个导出）
-├── widget-map.ts        # FieldType + format → WidgetKind 默认映射（待建）
-├── compose.ts           # ResourceSpec + ViewConfig → ResolvedView（待建，纯函数）
-├── page-model.types.ts  # PageModel / UiActionModel / UiIntent …（待建，见 §3.2）
-├── page-model.ts        # buildListView / buildDetailView / buildFormView（待建，纯函数）
-├── derive-openapi.ts    # OpenAPI 3.x → ResourceSpec（待建）
-└── derive-mcp.ts        # MCP tool schema → ResourceSpec（待建）
+├── index.ts                # barrel（已建）
+├── resource.types.ts       # ResourceSpec / FieldSpec / OperationSpec / FieldType …（已建）
+├── view.types.ts           # ViewConfig / ListConfig / ColumnConfig / WidgetKind …（已建）
+├── resolved.types.ts       # ResolvedView / ResolvedColumn / ResolvedField …（已建）
+├── widget-map.ts           # FieldType + format → WidgetKind / ColumnRenderer 默认映射（已建）
+├── openapi.types.ts        # OpenApiDocument / DeriveOptions 等输入类型（已建）
+├── inline-refs.ts          # 内部 $ref 消解 + allOf 展平（已建）
+├── derive-openapi.ts       # OpenAPI 3.x → ResourceSpec[]（已建）
+├── compose.ts              # ResourceSpec + ViewConfig → ResolvedView（已建）
+├── page-model.types.ts     # PageModel / UiActionModel / UiIntent / ListUiState …（已建，见 §3.2）
+├── page-model.ts           # buildListView / buildDetailView / buildFormView + 归一化/脱敏/可见性求值（已建）
+└── derive-mcp.ts           # MCP tool schema → ResourceSpec（待建）
 ```
 
 已在 `dasep-common/src/index.ts` 挂 `export * from './schema/index.ts'`，`tsc` 编译通过、产物落地。
@@ -344,28 +346,40 @@ MCP tool     ├─► ① derive 编译 ──► ResourceSpec ─┐
 ```ts
 /** 交互意图。JSON 里**只带意图**，不带函数；渲染器负责 intent → handler 查表。 */
 export type UiIntent =
-  | { kind: 'list'; page?: number; size?: number; sort?: SortSpec; filters?: Record<string, unknown>; search?: string }
-  | { kind: 'detail'; id: string | number }
+  | { kind: 'list'; page?: number; size?: number; sort?: SortSpec; filters?: Readonly<Record<string, unknown>>; search?: string }
+  | { kind: 'detail'; id?: string | number }
   | { kind: 'create' }
-  | { kind: 'update'; id: string | number }
-  | { kind: 'delete'; id: string | number }
+  | { kind: 'update'; id?: string | number }
+  | { kind: 'delete'; id?: string | number }
+  | { kind: 'batch-delete'; ids?: readonly (string | number)[] }
+  | { kind: 'cancel' }
   | { kind: 'custom'; actionId: string; id?: string | number }
   | { kind: 'navigate'; to: string }
+
+// 注：id / ids **缺省 = 由渲染器按上下文补齐** —— 行内动作取当前行的 rowKey，
+// 批量动作取当前 selection，表单提交取 recordId。行内动作另带 bind: 'record' 标记。
+// 这样「行内动作表」才能一份形状喂给所有行，不必按行展开成 N 份。
 
 export interface UiActionModel {
   id: string
   label: string
   /** ← 不是 onClick。渲染器据此查表 */
   intent: UiIntent
-  variant?: 'primary' | 'default' | 'danger'
+  variant: 'primary' | 'default' | 'danger'
+  /** 行内动作：`intent.id` 由渲染器用当前行主键补齐 */
+  bind?: 'record'
   icon?: string
-  disabled?: boolean
+  disabled: boolean
   disabledReason?: string
+  /** 简易可见性表达式；行内动作留给渲染器按行求值（`evaluateVisibleWhen`） */
+  visibleWhen?: string
 }
 
 /** 字段 + 这一帧的值与校验态（渲染器不再自己管 value） */
 export interface ResolvedFieldModel extends ResolvedField {
   value?: unknown
+  /** 值已脱敏（详情页 mask） */
+  masked?: boolean
   error?: string
   disabled?: boolean
 }
@@ -419,13 +433,37 @@ export interface FormPageModel {
 export type PageModel = ListPageModel | DetailPageModel | FormPageModel
 ```
 
-构建器是纯函数，落在契约层：
+构建器是纯函数，落在契约层（**已建** `page-model.ts`；完整类型定义见 `page-model.types.ts`）：
 
 ```ts
-buildListView(resolved: ResolvedView, data: unknown, state: ListUiState): ListPageModel
-buildDetailView(resolved: ResolvedView, record: unknown): DetailPageModel
-buildFormView(resolved: ResolvedView, values?: Record<string, unknown>): FormPageModel
+buildListView(view: ResolvedView, data?: unknown, state?: ListUiState): ListPageModel
+buildDetailView(view: ResolvedView, record: unknown, state?: { loading?: boolean; error?: string }): DetailPageModel
+buildFormView(view: ResolvedView, mode: 'create' | 'edit', values?: Record<string, unknown>, state?: FormUiState): FormPageModel
 ```
+
+四个附带导出的纯函数，渲染层直接复用（免得再实现一遍）：
+
+```ts
+normalizeListData(data: unknown): { rows: Record<string, unknown>[]; total?: number }  // 认顶层数组 / items / data.items / { total }
+normalizeRecord(data: unknown): Record<string, unknown>                                // unwrap { data }
+maskValue(value: unknown, kind: MaskKind): unknown                                     // email / phone / id / secret
+evaluateVisibleWhen(expression: string | undefined, row: Record<string, unknown>): boolean
+```
+
+三条实现约定：
+
+- **零函数** —— 按钮只带 `intent`，模型可 `JSON.stringify` 往返（有测试断言）；
+- **不猜深层语义** —— `resultPath` 的取数归执行器，构建器只管「已经拿到手的东西怎么摆」；
+  归一化只认常见包裹，认不出就是空行数组，不硬猜；
+- **高频零成本** —— 翻页 / 排序 / 输入只调本文件纯函数，不往返 Node。
+
+几个细节口径：
+
+- `buildListView` 的 `columns` **已剔除 `hidden`**（要列显隐菜单请读 `ResolvedView.list.columns`）；
+- 排序**三级回落**：`state.sort`（显式） > `state.sort = null`（用户清空，回落到「无排序」） > `ViewConfig.defaultSort`；
+- `batchActions` 无选中时 `disabled: true`（理由「未选中任何行」）；工具栏按 `capabilities` 裁剪，刷新恒在；
+- 提交按钮在**表单只读**或**调用方要了当前资源没有的能力**（如 `mode: 'edit'` 但没有 `ops.update`）时 `disabled`；
+- `evaluateVisibleWhen` 语法不认识时 **fail-open** —— 真正的权限闸门是 `capabilities`，那一关在 `compose` 已经过完了，不该因为一段配置看不懂就把按钮藏掉。
 
 ## 3.3 渲染引擎落点：**不放 `dasep-core`**
 
@@ -443,6 +481,59 @@ buildFormView(resolved: ResolvedView, values?: Record<string, unknown>): FormPag
 一句话：**`dasep-common` 放「怎么算」，`dasep-core` 放「怎么连」，`dasep-desktop` 放「怎么画」。**
 
 判断落点的通用口诀：**纯函数 + 前后端共用 → `dasep-common`；有 IO + 只在宿主进程跑 → `dasep-core`；碰 DOM/React → `dasep-desktop`。**
+
+## 3.4 「OpenAPI → JSON」这一步放 core 还是 common？
+
+**编译（纯函数）放 `dasep-common`；拉取与解析（IO）放 `dasep-core` 或 host 插件。** 分界线就是「有没有 IO」。
+
+```ts
+// dasep-common/src/schema/openapi.types.ts —— 只声明编译真正用到的字段，其余 unknown / 索引签名
+export interface OpenApiDocument {
+  openapi?: string
+  info?: { title?: string; version?: string }
+  servers?: readonly { url?: string }[]
+  paths: Readonly<Record<string, OpenApiPathItem>>
+  components?: { schemas?: Readonly<Record<string, OpenApiSchema>> }
+}
+export interface DeriveOptions {
+  serverId?: string
+  include?: readonly string[]
+  methodFilter?: readonly string[]
+  maxDepth?: number
+}
+
+// dasep-common/src/schema/derive-openapi.ts —— 纯函数，吃「已经解析好的 JS 对象」，不接 URL / 字符串
+export function deriveFromOpenApiDocument(doc: OpenApiDocument, opts?: DeriveOptions): ResourceSpec[]
+/** 同上，另返回非致命问题（未解析 ref / 循环 / 空 schema / 被跳过的路径） */
+export function deriveFromOpenApiDocumentDetailed(doc: OpenApiDocument, opts?: DeriveOptions): {
+  specs: ResourceSpec[]
+  warnings: DeriveWarning[]
+}
+```
+
+```ts
+// dasep-core/src/views/openapi-loader.ts（或直接写在 host/dasep-views.ts）—— 有 IO
+export async function loadOpenApiDocument(
+  src: { kind: 'url'; url: string } | { kind: 'file'; path: string } | { kind: 'text'; text: string },
+): Promise<OpenApiDocument>
+// url → fetch；file → fs.readFile；text → 以 { 开头按 JSON 解析，否则走 YAML 库
+```
+
+| 步骤 | 有 IO？ | 落点 |
+|---|---|---|
+| fetch URL / 读文件 / YAML → JS 对象 | ✅ | `dasep-core` 或 host 插件 |
+| `$ref` 内联 | ❌ 纯 | `dasep-common` |
+| `paths` → `ResourceSpec[]`（类型 + format 收敛、enum 提取、required 归集、body/query 拆解） | ❌ 纯 | `dasep-common` |
+| `ResourceSpec` + `ViewConfig` → `ResolvedView` → `PageModel` | ❌ 纯 | `dasep-common` |
+| 调 tool / HTTP 真正取数 | ✅ | `dasep-core/src/views/` 或 host 插件 |
+
+三条理由 + 一条硬约束：
+
+1. **前端也要编译** —— 用户在设置里粘一段 OpenAPI 想立刻预览、或从本地文件导入，编译必须在浏览器里跑得动。
+2. **`dasep-common` 的 `dependencies` 是空对象**（「零 runtime 依赖」是它的定位，见 `dasep-common/package.json`）。编译函数若直接引 `yaml` 或 `@apidevtools/swagger-parser` 就破了这个定位 ——
+   **所以签名只吃 JS 对象**：YAML 解析留在调用方（host 侧已有 `js-yaml`）。
+3. **前端不能依赖 `dasep-core`**（它带 `ws`，Vite 打包会炸）→ 编译一旦落在 core，前端就断供。
+4. **`$ref` 内联自己写**：只支持内部 ref（`#/components/schemas/X`）+ 循环检测，纯 TS、零依赖；跨文件 / 远程 ref 由 loader 先拉平再喂进来。这一档覆盖绝大多数 OpenAPI 文档，暂不引第三方解析器。
 
 ## 4. type / format → widget 默认映射
 
@@ -514,3 +605,258 @@ buildFormView(resolved: ResolvedView, values?: Record<string, unknown>): FormPag
 2. `capabilities` 由谁判：后端下发 vs 前端按 `ops` 推导。
 3. ViewConfig 存**资源级**（`views/<id>.json`）就够，还是同时要**用户级**列偏好。
 4. `fieldAccess` P0 只做全局 readOnly，还是要按角色（需要角色从哪来）。
+
+---
+
+## 8. 附：第三方渲染器生态（2026-10 选型参考）
+
+| 库 | 范式 | 覆盖范围 | 状态（2026-10） | 对我们的适配度 |
+|---|---|---|---|---|
+| **react-jsonschema-form (RJSF)** | JSON Schema + 可选 uiSchema | 只有表单 | 活跃（~15.9k★，提交在几天内） | 表单够用，**无列表 / 详情** |
+| **JSON Forms** | **数据 Schema + UI Schema 两份文档** | 只有表单 | 活跃，MIT，React/Angular/Vue | **架构跟咱们最像**（数据 / 展示分离） |
+| **SurveyJS** | 自有 JSON（问卷导向） | 表单 / 问卷 | 活跃（第三方评分最高） | 语义偏问卷；商业版收费 |
+| **Form.io**（formio.js） | 自有 JSON | 表单 + 表单后端（权限 / 版本 / 工作流 / Webhook / 审计） | 活跃 | 功能最全，但绑它的平台 |
+| **Formily** | JSON Schema / JSX 双写 + observable 字段模型 | 只有表单 | ⚠️ **2025 年起停更**（最后提交 2025-06，PR 无人审） | 不引入 |
+| **Formly** | 字段配置数组 | 表单（Angular 一等公民） | 活跃 | React 侧非一等 |
+| **react-hook-form / TanStack Form** | **不是渲染器**，是表单状态库 | — | 活跃 | 可当底层，widget 自己配 |
+| **TanStack Table** | headless 表格 | **列表**（排序 / 分页 / filter / 列宽 / 分组） | 活跃 | **列表侧最该看的** |
+| **json-render**（Vercel） | Zod Catalog + JSON spec + 多端 Renderer | 通用 UI 树 | 新：2026-01 发布，v0.19.0，13–15k★，Apache-2.0 | 架构同源，能当 renderer，但**无表格 / 分页语义** |
+
+### 三条结论
+
+1. **表单渲染器很多，但没人给你「列表 + 详情 + CRUD 闭环」。**
+   咱们要的三件套里第三方只帮得上 1/3（表单）；列表要么上 TanStack Table、要么自己写；详情基本自己写。
+   → 所以 `SchemaTable` / `SchemaDetail` 别指望现成件，**自己写反而更快**。
+
+2. **`json-render`（Vercel）看似最对口，但有三个坑：**
+   - 它的 spec 是**通用 UI 树**（`{root, elements:{type,props,children,visible}}`），**没有表格 / 分页 / 行选择 / 排序**这些概念 —— 得自己往 catalog 注册 `Table`/`Pagination` 并自己算 rows/pages，**页面语义层省不掉**。
+   - 它官方那 36 个组件是 **shadcn/ui（Radix + Tailwind）**，而咱们前端是**手写 scss module、零 UI 库**（`dasep-desktop/package.json` 只有 react / react-dom / @tauri-apps/api / dasep-common），接它等于把 Tailwind + Radix 搬进来、视觉全部重做。
+   - **v0.19.0，2026-01 才发布**，pre-1.0；放在渲染主链路上要认这个版本风险。
+
+3. **策略：借协议，不借实现。**
+   咱们的 `ResolvedView` + `PageModel` **已经就是这个架构**（受约束目录 + JSON spec + renderer），只是没有 AI 那半 —— **不需要为了架构去接它**。值得借的是它的三个设计：
+   - `Zod Catalog` 定义「允许的组件 / 动作」当护栏 ⟶ 对应咱们的 `widget-map.ts` + `WidgetKind`；
+   - `$bindState` / `VisibilityProvider` / `ValidationProvider` 三个概念 ⟶ 正好对应咱们的 `value` / `visibleWhen` / `error`；
+   - 扁平 element map（按 id 索引的元素表，天然支持流式增量）⟶ 将来若做流式渲染可借鉴。
+
+   **后门留好**：`PageModel` → json-render spec 是一次**纯投影**（跟 `ResolvedView` → `PageModel` 同一个套路）。等哪天真要 TUI / PDF / AI 代写视图，再写这个 adaptor，现在不绑。
+
+---
+
+## 9. 已落地：契约层 + 编译链 + 页面模型（纯函数，零依赖）
+
+`dasep-common/src/schema/` 四个类型文件 + 六个纯函数文件已全部建好，`tsc` 通过，
+`tests/schema-form.test.ts` + `tests/page-model.test.ts` 共 **48/48** 通过。
+
+### 9.1 导出清单
+
+| 文件 | 导出 | 干什么 |
+|---|---|---|
+| `widget-map.ts` | `defaultWidgetFor` / `defaultRendererFor` / `resolveWidget` / `resolveRenderer` / `hasEnum` / `isLongText` / `isNarrowRange` / `isObjectArray` / `defaultSortable` / `isListableField` / `defaultColumnFields` | 类型 → 控件 / 单元格渲染器的**唯一**判据；`SLIDER_MAX_STEPS=20`、`TEXTAREA_MAX_LENGTH=255`、`DEFAULT_MAX_COLUMNS=8` |
+| `openapi.types.ts` | `OpenApiDocument` / `OpenApiSchema` / `OpenApiOperation` / `OpenApiParameter` / `DeriveOptions` / `DeriveWarning` | 输入类型。只声明用到的字段，其余 `unknown`，厂商扩展 `x-*` 也能喂进来 |
+| `inline-refs.ts` | `inlineRefs(document, node?, { onWarn, maxDepth })` | 内部 `$ref` 就地展开（循环检测）+ `allOf` 展平成单节点；**不改动入参** |
+| `derive-openapi.ts` | `deriveFromOpenApiDocument` / `deriveFromOpenApiDocumentDetailed` / `fingerprint` / `sanitizeIdPart` / `resourceIdOf` | OpenAPI 文档 → `ResourceSpec[]` |
+| `compose.ts` | `compose` / `composeWithDiagnostics` / `DEFAULT_PAGE_SIZE` / `DEFAULT_PAGE_SIZE_OPTIONS` / `DEFAULT_EMPTY_TEXT` | spec + 附加数据 → `ResolvedView` |
+| `page-model.ts` | `buildListView` / `buildDetailView` / `buildFormView` / `normalizeListData` / `normalizeRecord` / `maskValue` / `evaluateVisibleWhen` / `DEFAULT_PAGE` | `ResolvedView` + 数据 + 交互状态 → `PageModel`（见 §3.2） |
+
+### 9.2 编译约定（都写进了实现，别处不用再猜）
+
+1. **路径族归并**：`familyOf()` 剥掉尾部参数段，`/pets` 与 `/pets/{petId}` 归成同一族 → **一族一个 CRUD 资源**。
+   否则 list/create 与 get/update/delete 会散成两个资源，凑不成一张表。
+2. **op 判定**：`method` + 「末段是不是 `{param}`」两件事决定 ——
+   `GET` 集合→`list`、`GET` 单条→`get`、`POST`→`create`、`PUT|PATCH`→`update`、`DELETE`→`delete`。
+   同 op 多候选时：`create` 偏好非 item 路径，其余偏好 item 路径（`POST /x/{id}/activate` 不会抢走 `create`）。
+3. **字段双面**：字段集优先取**读模型**（`get` 单条响应 → `list` 列表项），再用**写模型**（请求体）补齐
+   `writeOnly` 字段。`$ref` 已展开、`allOf` 已合并，所以 `PetCreate = allOf[Pet, {secret}]` 能拿到完整字段。
+4. **`resultPath` 语义**：`'data.items'` 表示「响应体取 `.data.items`」；**空串 `''` 表示「响应根就是数组」**（与「未设置 = 缺省 `data`」区分开）。
+5. **`idField`**：优先 `id` → item 路径参数名 → 匹配 `/(^|_)id$/i` 的字段 → 兜底 `DEFAULT_ID_FIELD`。
+6. **分页只认事实**：从 query 参数名推断（`page`+`pageSize` → `style:'page'`；`offset`+`limit` → `'offset'`；`cursor` → `'cursor'`）；**猜不出就不写**，不编造。
+7. **指纹**：`fingerprint()` 是键序无关的 djb2，落在 `spec.source.hash` —— 上游 schema 一变指纹就变，可据此提示复核 `ViewConfig`。
+8. **id 文件名安全**：`resourceIdOf('openapi', 'petstore', '/pets/{petId}')` → `openapi:petstore_pets_petId`，
+   直接把 `views/<id>.json` 当文件名用（Windows 也安全）。
+9. **不崩**：未解析 / 外部 `$ref` → 空对象 + 告警；循环引用 → 就地截断 + 告警；
+   无字段的路径（如纯 `/health`）与 `deprecated` 操作 → 跳过 + 告警。**告警走返回值，不进 `throw`。**
+10. **`compose` 三不变量**：不崩（未知字段引用只记 `warnings`）、填满（无 `undefined` 空洞）、可序列化（`JSON.stringify` 往返无损）。
+11. **能力闸门**：`capabilities.op` 缺省由 `spec.ops` 有无推导，`export`/`import` 缺省 `false`；
+    显式给 `false` 可关掉后端确实提供的能力。视图有无：`list` 需 `ops.list`，`form` 需 `ops.create|update`，
+    `detail` 需 `ops.get` **或** 显式配了 `detail`（后者支持「复用列表行数据」不取详情接口）。
+12. **`writeOnly` 去列表、`readOnly` 去必填**：`writeOnly` 字段不进默认列与详情，但进表单且默认给密码框；
+    `readOnly` 字段在表单里 `required` 强制为 `false`（只读又必填是矛盾态）。
+
+### 9.3 已知偏差 / 待办
+
+- **列表侧的 `array<string>` 默认渲染器是 `json` 而不是「tag 组」**（§4 表里写的 tag 组），
+  因为 `ColumnRenderer` 目前没有 tag 组类型。P1 加 `'tags'` 渲染器时同步改 `defaultRendererFor`。
+- `derive-mcp.ts`（MCP tool schema → spec）尚未落地；前端 React 渲染层（`SchemaTable` 等）未开工。
+- `OperationSpec.resultPath` / `bind` / `paramIn` 已能编译出来，但**还没有执行器去用**（属 P1 的 `dasep-views` 桥）。
+- 未做：`exclusiveMinimum/Maximum` 的数值化、`oneOf/anyOf` 的联合类型建模（目前落 `unknown` → JSON 编辑器）、
+  跨文件 / 远程 `$ref` 拉平（留给 loader）。
+- 用户级偏好（拖过的列宽、切过的列显隐）**故意没进 `PageModel`**，它是读 `ResolvedView` 之后叠加的一层
+  运行时 delta（落桌面 `config.yml`），本层不参与。
+
+### 9.4 跑法
+
+```bash
+pnpm test:schema                                     # 48 个用例（编译链 28 + 页面模型 20）
+node .workbuddy/probe-view-compile.mjs               # 内置样例跑通全链：spec → ResolvedView → 三种 PageModel
+node .workbuddy/probe-view-compile.mjs --json        # 额外打印完整 ResolvedView / PageModel JSON
+node .workbuddy/probe-view-compile.mjs api.json      # 喂真实 OpenAPI 文档
+```
+
+### 9.5 页面模型层落地（`page-model.types.ts` + `page-model.ts`）
+
+细节见 §3.2。三点值得单独记：
+
+- **`ResolvedView` 补了 `primaryKey`**（此前只有 `ResolvedList.rowKey`）—— `buildDetailView` / `buildFormView`
+  要拿记录主键去填 `intent.id`，而详情/表单页未必有 list 视图。
+- **`ResolvedList.filters` 从 `FilterConfig[]` 变成 `ResolvedFilter[]`**（带 `spec` / `label` / `widget`）——
+  与 `searchable: FieldSpec[]` 同一口径：渲染层不做 schema 判断。筛选字段不在列里也要能解析出来。
+- **`build*View` 缺视图时 `throw`**（与 `compose` 的「只告警不崩」相反）。理由是故障性质不同：
+  `compose` 吃的是**用户配置**（可以错），`build*View` 吃的是**代码接线**（错了就该炸，别默默渲染个空页）。
+
+---
+
+## 10. 已落地：React 渲染层（`dasep-desktop/src/schema-form/`）
+
+### 10.1 落点
+
+| 文件 | 职责 |
+|---|---|
+| `types.ts` | 对外契约：`SchemaViewProps` / `IntentHandler` / `ViewActionContext` / `CellProps` / `WidgetProps` |
+| `intent.ts` | 意图补齐（`bind: 'record'` 用当前行主键填 `intent.id`）、可见性、勾选集合运算 |
+| `display.ts` | 值 → 文本口径（空值占位 / 千分位 / 货币 / 日期令牌 / JSON 截断） |
+| `texts.ts` | 三态文案兜底（宿主传 `ResolvedView.texts` 覆盖） |
+| `cells.tsx` | `ColumnRenderer` → 组件注册表（12 个渲染器） |
+| `widgets/` | `WidgetKind` → 控件注册表 + 5 个「族」实现 + `readonly.ts`（控件 → 只读文本） |
+| `FieldShell.tsx` | 标签 / 必填 / 只读角标 / 说明 / 错误的排版外壳 |
+| `SchemaTable.tsx` | 列表：工具栏 / 搜索（250ms 防抖）/ 筛选 / 排序 / 分页 / 勾选 / 批量 / 行内动作 |
+| `SchemaDetail.tsx` | 详情：分组字段（只读）+ 脱敏角标 + 动作条 |
+| `SchemaForm.tsx` | 表单：分组栅格（`data-columns`）+ 控件分派 + 提交/取消 |
+| `SchemaView.tsx` | 按 `model.kind` 分发 |
+| `styles/schema-view.module.scss` | 全部走设计令牌，深浅色通吃 |
+
+### 10.2 对外契约：只吃 `PageModel`，只吐 `UiIntent`
+
+```tsx
+<SchemaView
+  model={pageModel}                       // buildListView / buildDetailView / buildFormView 的产物
+  onIntent={(intent, ctx) => { … }}       // 唯一出口：翻页 / 排序 / 增删改 / 导航全在这里落地
+  onSearchChange={…} onFilterChange={…} onSelectionChange={…} onFieldChange={…}
+  texts={view.texts}                      // 文案覆盖（可选）
+  cellRenderers={{…}} widgets={{…}}       // 换掉单个单元格渲染器 / 控件
+/>
+```
+
+四条硬约束（都写进了 `types.ts` 的头注释）：
+
+1. **不认 schema** —— 组件只见已解析产物，不做任何 `FieldType` / `format` 判断。
+2. **不取数据** —— 本层零请求；数据由宿主取好后 `build*View` 成 `PageModel` 传进来。
+3. **输出只有意图** —— 按钮不带 `onClick`，统一走 `onIntent`；`PageModel` 因此可 `JSON.stringify` 往返。
+4. **文案可覆盖** —— 三态文案默认由渲染层兜底。
+
+**`list` 意图是完整快照，不是增量补丁**：每次翻页/排序/筛选都把当前 `page`/`size`/`sort`/`filters`/`search`
+一并带上，宿主整份覆盖 `ListUiState` 即可，不存在「只改了 page 就把排序丢了」的模糊地带。
+
+**行内动作的 id 由渲染器补**：`UiActionModel.bind === 'record'` 时，执行前用当前行的 `rowKey` 填 `intent.id`；
+取不到就原样派出去（不抛错）。补齐来源统一成一句话：行内取当前行主键、批量取 `selection`、表单提交取 `recordId`。
+
+### 10.3 表单完全受控
+
+`SchemaForm` 的值来自 `field.value`，改动经 `onFieldChange(name, value)` 交回宿主重建 `PageModel`。
+组件内只有两处必要的本地状态，都是输入体验所需、不构成第二份数据源：
+
+- 搜索框输入缓冲（250ms 防抖后才 `onSearchChange`）
+- `tags` 的草稿文本、`json` 的原始文本（JSON 只在解析成功时才递出去，避免半截 JSON 把宿主状态污染成字符串）
+
+### 10.4 两张注册表都是 `Record<Union, …>`
+
+`CELL_RENDERERS: Record<ColumnRenderer, …>` 与 `WIDGETS: Record<WidgetKind, …>` —— 联合类型新增取值时
+**编译期就报缺键**，不会静默少一个实现。宿主用 `cellRenderers` / `widgets` 覆盖单个键。
+
+### 10.5 为此补的三处 `PageModel` 缺口
+
+| 缺口 | 为什么必须补 |
+|---|---|
+| `FilterModel.spec: FieldSpec` | 筛选控件要拿 `enum` 建下拉；只给字段名的话渲染层得回头查 schema，破了「不认 schema」 |
+| `ListPageModel.selectable: boolean` | 决定要不要渲染勾选列；用 `batchActions.length > 0` 推断不可靠 |
+| `FormPageModel.columns` / `readOnly` | 栅格列数无法从 `span` 反推（2 列 + 全 span1 会退化成 1 列）；整表只读此前只能靠读按钮的 `disabledReason` |
+
+另：`UiIntent` 的 `list.sort` 允许 `null`（= 清空排序，与 `ListUiState.sort` 同口径），表头第三次点击即可取消排序。
+
+### 10.6 前端只能用 `dasep-common/schema` 子路径
+
+`dasep-common` 的**根 barrel 会把 `node:*` 依赖一起拽进浏览器包**，所以前端此前一律只用 `import type`。
+但渲染层运行时**必须**用 `evaluateVisibleWhen`（行内可见性按行求值）、预览台还要用
+`deriveFromOpenApiDocument` / `compose` / `build*View` —— 这些纯函数正是设计上「前端本地零往返」的那半边。
+
+因此给 `dasep-common/package.json` 加了 `"./schema"` 子路径导出（与既有的 `"./dsh-tools"` 同一套路）。
+`schema/` 按设计零依赖、零 IO、零 DOM，可以安全进浏览器包。
+
+### 10.7 预览台与验收
+
+预览台 `pages/schema-form/SchemaPreview.tsx` 在一个页面里跑完整条链
+（OpenAPI 文档 → `ResourceSpec` → `ResolvedView` → 三种 `PageModel` → `SchemaView`），
+数据是内存假数据，交互全在本地 `setState` 兑现。两个入口：
+
+- **dev**：`http://localhost:1420/#/schema-preview`（刻意不进产品导航，避免给正式菜单加调试入口）
+- **离线单文件**：`node .workbuddy/build-schema-preview.mjs` → `.workbuddy/schema-preview.html`（JS/CSS 全内联）
+
+```bash
+pnpm test:view                                    # 36 个纯函数用例（display + intent）
+node .workbuddy/build-schema-preview.mjs          # 打自包含预览页
+node .workbuddy/verify-schema-render.mjs          # 无头 Chrome 真机跑：35 项断言 + 零运行时异常
+```
+
+`verify-schema-render.mjs` **不需要 DSH / Tauri / dev-all** —— 预览页是单文件，`file://` 直接开。
+这正是「渲染层不取数」的直接好处：离开后端也能单独验。
+
+### 10.8 已知偏差（没藏）
+
+- **嵌套结构（`table` / `subform`）P0 退化为 JSON 编辑**。逐字段嵌套编辑需要「未解析的 `FieldSpec` →
+  `ResolvedField`」这一步，属 P1；与其假装能编辑，不如让用户明确按 JSON 改并给一行提示。
+- **`tags` 的 `multiselect` 与 `tags` 共用「数组」语义**，但 `array<string>` 在列表侧的默认渲染器仍是 `json`
+  （`ColumnRenderer` 暂无 `tags` 类型），§4 表里写的「tag 组」待 P1 补。
+- **`tree-select` 退化为扁平 `select`** —— `FieldSpec` 里没有 children 概念，没有层级数据来源。
+- **`file` 只录入地址**，真上传要宿主提供。
+- **`daterange` 输出两个原生日期串**（`[start, end]`），不做时区规整。
+- 用户级偏好（列宽 / 显隐 / 排序 delta）仍未落地 —— 它读 `ResolvedView` 后叠加，不属于 `PageModel`。
+
+### 10.9 列表页已拆成独立构件（`dasep-desktop/src/components/data-view/`）
+
+`SchemaTable` 原先是把「查询 / 按钮 / 列表 / 翻页」揉在一起的大组件。现已拆成互不依赖的小件，
+落在 **`dasep-desktop/src/components/data-view/`**：
+
+| 构件 | 职责 |
+|---|---|
+| `DataListView` | **组合器**：列表页的唯一装配点；所有交互在这里换算成 `UiIntent` |
+| `ViewQuery` | 查询区：搜索（防抖）+ 常驻筛选（+ 可选「查询 / 重置」） |
+| `ViewHeader` / `ViewActions` / `ViewBatchBar` | 按钮：头部（标题 + 工具栏）/ 通用按钮组 / 批量条 |
+| `ViewTable` | 列表区：**数据区（可横 / 纵滚）+ 独立操作栏**；表头排序 / 行勾选 / 单元格 / 行内动作 / 三态 |
+| `ViewPager` | 翻页区：每页条数 + 上/下页（完全受控） |
+
+- **`schema-form/SchemaTable.tsx` 退化为薄壳**：`<DataListView {...props} />`。既有引用
+  （`SchemaView`、预览台）一行不用改，DOM 与行为完全一致（旧 35 项断言原样通过）。
+- **子件不拼意图**：`ViewTable` 只上报「点了哪一列 / 点了哪一行 / 勾了哪几行」，三击排序循环、
+  翻页、改页大小都在 `DataListView` 里做 —— 子件因此可单独渲染、单独测。
+- **查询区两种模式**（`ViewQuery.props.onApply` 有无）：
+  **即时** = 搜索防抖 250ms + 筛选一改就上报（旧行为，预览台用）；
+  **手动** = 搜索/筛选先在本地草稿里攒着，点「查询」才整份提交（凭证簿这类 ERP 习惯，全域数映用）。
+- 单元格渲染（`cells.tsx`）与表单控件（`widgets/`）仍留在 `schema-form/`；本层只做**编排**。
+- 纯展示辅助（`listIntent` / `sortMark` / `columnStyle` / `pageCountOf` …）集中在
+  `data-view/helpers.ts`，无状态、可单测。
+- **跨件版式约定**（都在 `styles/schema-view.module.scss`，全域数映按此定稿）：
+  - **不画计数**：`ViewHeader` / `ViewPager` 都没有「共 N 条」（`--page-total` 类已删）。
+  - **列表视口固定 10 行**（`ViewTable` 的 `VISIBLE_ROWS` + `VIEWPORT_SLACK_PX=30`）：
+    渲染后用 ref 实测「表头 + 前 10 行」高度写 `max-height`，切 20 / 50 条时**容器内部纵滚**，
+    不再把整页撑长；行数不足 10 行或三态占位时清空 `max-height`（自然收拢）。
+  - **末列「操作」吸右**：`.th-actions/.td-actions { position: sticky; right: 0 }`；
+    其余列整表 `width: max-content` → 超出即横向滚动。
+  - **数据区去底色**：`.scroll` 透明、`.th/.th-actions/.td-actions` 取 `--work-bg`（与工作区同底），
+    保证吸顶表头 / 吸右操作列仍能盖住穿过的单元格。
+  - **筛选不另起标题**：`ViewQuery` 把字段名塞进 `ResolvedFieldModel.placeholder`，
+    下拉把它当**首项**默认显示、文本框当输入提示 —— 少一行、不另起 `filter-label`。
+  - **查询 / 重置靠左**（`.filters` 内联，`.query-actions` 无 `margin-left:auto`）；**翻页靠右**
+    （`.pagination { justify-content: flex-end }`）。
+
+**验收**：`verify-schema-render.mjs` 37 项全过（证明薄壳未回归）；
+新增 `verify-reflect-render.mjs`（全域数映列表页，44 项）—— 见 [reflect.zh.md](./reflect.zh.md)。

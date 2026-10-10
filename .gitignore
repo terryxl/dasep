@@ -60,3 +60,6 @@ temp/
 *.local
 vendor/deepseek-harness/
 *.bak
+
+# 渲染层独立预览构建产物（.workbuddy/build-schema-preview.mjs 生成）
+dasep-desktop/preview-dist/

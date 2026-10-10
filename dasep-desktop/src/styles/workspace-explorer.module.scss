@@ -1,0 +1,326 @@
+/* 工作空间浏览浮层（独立于聊天窗口，点侧栏箭头按需出现）：
+   固定定位贴在全局侧栏右侧；宽度 / 背景 / 边框 与资料库左栏（.lb-side）保持一致。 */
+.overlay {
+  position: fixed;
+  top: 0; /* 运行时对齐到顶栏下沿（工作区顶边），见组件内 useEffect */
+  bottom: 0;
+  left: 262px; /* 全局侧栏宽度 */
+  width: 224px; /* 与 .lb-side 一致 */
+  z-index: 480;
+  display: flex;
+  background: var(--work-bg);
+  border-right: 1px solid var(--line-soft);
+}
+@media (max-width: 1079px) {
+  .overlay {
+    left: 0;
+  }
+}
+
+.side {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 6px; /* 左右内边距与全域数映/资料库一致（6px） */
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+/* 头部卡片 + 搜索：固定，不参与滚动 */
+.side-top {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 头部卡片 */
+.hero {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+.hero-ic {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--brand-14);
+  color: var(--brand);
+}
+.hero-ic svg {
+  width: 17px;
+  height: 17px;
+}
+.hero-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.hero-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.hero-sub {
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hero-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: 0.12s;
+}
+.hero-close:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.hero-close svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* 搜索框 */
+.search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--strip-bg);
+  color: var(--text-3);
+  margin: 2px 0 4px;
+}
+.search:focus-within {
+  border-color: var(--brand);
+}
+.search svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+}
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: inherit;
+  outline: none;
+}
+.search input::placeholder {
+  color: var(--text-3);
+}
+.search-clear {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.search-clear:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.search-clear svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* 工作空间 → 任务 树（仅此区域滚动；滚动条窄、仅滚动时出现） */
+.tree {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* 滚动条贴到最右缘；并预留滚动条槽位，出现/消失时内容宽度不变（不抖动） */
+  margin-right: -6px;
+  padding-right: 6px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.tree[data-sb="on"] {
+  scrollbar-color: var(--sb-thumb) transparent;
+}
+.tree::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.tree::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 8px;
+  transition: background 0.2s ease;
+}
+.tree[data-sb="on"]::-webkit-scrollbar-thumb {
+  background: var(--sb-thumb);
+}
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 9px;
+  transition: 0.12s;
+}
+.row:hover {
+  background: var(--white-07);
+}
+.row-sel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 4px 8px 9px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.row:hover .row-sel {
+  color: var(--text-strong);
+}
+.row-ic {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--text-3);
+}
+.row-ic svg {
+  width: 15px;
+  height: 15px;
+}
+.row-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 「在该工作空间创建会话」：悬浮行时出现，位于名称与折叠箭头之间 */
+.row-new {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: 0.12s;
+}
+.row:hover .row-new {
+  opacity: 1;
+  pointer-events: auto;
+}
+.row-new:hover {
+  background: var(--white-07);
+  color: var(--brand);
+}
+.row-new svg {
+  width: 14px;
+  height: 14px;
+}
+/* 展开/收起箭头：最右 */
+.caret-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-right: 5px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: 0.12s;
+}
+.caret-btn:hover {
+  color: var(--text);
+}
+.caret {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--text-3);
+  transition: transform 0.18s;
+}
+.caret svg {
+  width: 14px;
+  height: 14px;
+}
+.col .caret {
+  transform: rotate(-90deg);
+}
+
+/* 下级任务（会话）行：复用侧栏 SessionRow（shell.sess），这里只给容器留缩进 */
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0 6px 10px;
+}
+.empty {
+  padding: 9px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}

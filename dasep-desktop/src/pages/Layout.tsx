@@ -11,20 +11,24 @@ export default function Layout({
   children,
   onOpenSettings,
   onOpenChat,
+  onOpenExplorer,
   onOpenHome,
   onOpenMarket,
   onOpenAutomation,
   onOpenLibrary,
+  onOpenReflect,
   automationActive = false,
   libraryActive = false,
 }: {
   children: ReactNode;
   onOpenSettings: () => void;
   onOpenChat: (title?: string) => void;
+  onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
   onOpenAutomation: () => void;
   onOpenLibrary: () => void;
+  onOpenReflect: () => void;
   automationActive?: boolean;
   libraryActive?: boolean;
 }) {
@@ -44,6 +48,7 @@ export default function Layout({
       <Sidebar
         onOpenSettings={onOpenSettings}
         onOpenChat={onOpenChat}
+        onOpenExplorer={onOpenExplorer}
         onOpenHome={onOpenHome}
         onOpenMarket={onOpenMarket}
         onOpenAutomation={onOpenAutomation}
@@ -52,7 +57,12 @@ export default function Layout({
         libraryActive={libraryActive}
       />
       <div className={shell.main}>
-        <Topbar onMenu={() => setDrawerOpen(true)} onOpenSettings={onOpenSettings} onOpenHome={onOpenHome} />
+        <Topbar
+          onMenu={() => setDrawerOpen(true)}
+          onOpenSettings={onOpenSettings}
+          onOpenHome={onOpenHome}
+          onOpenReflect={onOpenReflect}
+        />
         {children}
       </div>
       <MobileTabbar onOpenHome={onOpenHome} onOpenLibrary={onOpenLibrary} />
@@ -61,6 +71,7 @@ export default function Layout({
         show={drawerOpen}
         onOpenSettings={onOpenSettings}
         onOpenChat={onOpenChat}
+        onOpenExplorer={onOpenExplorer}
         onOpenHome={onOpenHome}
         onOpenMarket={onOpenMarket}
         onOpenAutomation={onOpenAutomation}

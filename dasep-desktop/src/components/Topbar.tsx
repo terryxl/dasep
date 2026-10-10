@@ -3,8 +3,8 @@ import { pendingApprovals, topNav } from "../../data/home";
 import { ICONS, IconMenu } from "./icons";
 import shell from "../styles/layout.module.scss";
 
-/** 顶部导航（居中分段胶囊）：首页 / 工作空间 / … / 我的授权；点击「首页」跳转首页 */
-function TopbarNav({ onOpenHome }: { onOpenHome: () => void }) {
+/** 顶部导航（居中分段胶囊）：首页 / 全域数映 / … / 我的授权；点击「首页」跳首页、「全域数映」跳全域数映页 */
+function TopbarNav({ onOpenHome, onOpenReflect }: { onOpenHome: () => void; onOpenReflect: () => void }) {
   const [active, setActive] = useState(topNav[0].id);
   return (
     <div className={shell.tbCenter}>
@@ -16,6 +16,7 @@ function TopbarNav({ onOpenHome }: { onOpenHome: () => void }) {
             onClick={() => {
               setActive(item.id);
               if (item.id === "home") onOpenHome();
+              if (item.id === "favorites") onOpenReflect();
             }}
           >
             {ICONS[item.icon]}
@@ -53,17 +54,19 @@ export default function Topbar({
   onMenu,
   onOpenSettings,
   onOpenHome,
+  onOpenReflect,
 }: {
   onMenu: () => void;
   onOpenSettings: () => void;
   onOpenHome: () => void;
+  onOpenReflect: () => void;
 }) {
   return (
     <header className={shell.topbar}>
       <button className={shell.menuBtn} aria-label="菜单" onClick={onMenu}>
         <IconMenu />
       </button>
-      <TopbarNav onOpenHome={onOpenHome} />
+      <TopbarNav onOpenHome={onOpenHome} onOpenReflect={onOpenReflect} />
       <TopbarStatus onOpenSettings={onOpenSettings} />
     </header>
   );

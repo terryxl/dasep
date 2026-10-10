@@ -11,7 +11,7 @@ export interface TopNavItem {
 /** 顶部主导航（9 项），icon 对应 components/icons.tsx 的 ICONS 键。 */
 export const topNav: TopNavItem[] = [
   { id: "home", label: "首页", icon: "house" },
-  { id: "favorites", label: "表单中心", icon: "bookmark" },
+  { id: "favorites", label: "全域数映", icon: "bookmark" },
   { id: "approval", label: "业务审批", icon: "shield" },
   { id: "form", label: "业务辅助填报", icon: "filetext" },
   { id: "risk", label: "交叉风控", icon: "activity" },

@@ -7,7 +7,7 @@ import {
   libTitle,
   type LibActive,
   type LibItem,
-} from "./library.data";
+} from "../../../data/library";
 import { uiLogger } from "../../dsh/log.ts";
 import styles from "../../styles/library.module.scss";
 
