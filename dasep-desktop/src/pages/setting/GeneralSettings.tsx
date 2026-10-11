@@ -4,6 +4,7 @@ import Segmented from "../../components/setting/Segmented";
 import WorkspaceFlow from "../../components/chat/WorkspaceFlow";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { useTheme } from "../../hooks/useTheme";
+import { useModelChainEnabled, setModelChainEnabled } from "../../data/modelChainStore";
 import type { ThemeChoice } from "../../data/themeStore";
 import { ICONS } from "../../components/icons";
 import styles from "../../styles/model-settings.module.scss";
@@ -25,6 +26,7 @@ const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
  */
 export default function GeneralSettings() {
   const { choice, set: setTheme } = useTheme();
+  const chainEnabled = useModelChainEnabled();
   const { default: defaultWs, defaultPath } = useWorkspace();
   const [wsOpen, setWsOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -66,6 +68,21 @@ export default function GeneralSettings() {
                 onChange={(label) => {
                   const opt = THEME_OPTIONS.find((o) => o.label === label);
                   if (opt) setTheme(opt.value);
+                }}
+              />
+            </div>
+          </div>
+          <div className={styles.row}>
+            <div className={styles.rowMain}>
+              <div className={styles.lb}>模型调用链</div>
+              <div className={styles.ds}>记录每次模型交互与工具调用；关闭时不收集、聊天窗口不显示入口</div>
+            </div>
+            <div className={styles.val}>
+              <Segmented
+                options={["关闭", "开启"]}
+                value={chainEnabled ? "开启" : "关闭"}
+                onChange={(label) => {
+                  void setModelChainEnabled(label === "开启");
                 }}
               />
             </div>

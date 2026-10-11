@@ -34,6 +34,7 @@ interface RawSessionRow {
     session_id: string
     user_title: string | null
     pinned: number
+    deleted: number
     extra: string
     version: number
     created_at: number
@@ -45,6 +46,7 @@ function toSessionRow(r: RawSessionRow): SessionMetaRow {
         session_id: r.session_id,
         user_title: r.user_title,
         pinned: r.pinned,
+        deleted: r.deleted,
         extra: r.extra,
         version: r.version,
         created_at: r.created_at,
@@ -72,8 +74,8 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
         const userTitle = patch.user_title !== undefined ? patch.user_title : (prev?.user_title ?? null)
         const pinned = patch.pinned !== undefined ? patch.pinned : (prev?.pinned ?? 0)
         await db.exec(
-            `INSERT INTO dasep_session_meta (session_id, user_title, pinned, extra, version, created_at, updated_at)
-             VALUES (?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
+            `INSERT INTO dasep_session_meta (session_id, user_title, pinned, deleted, extra, version, created_at, updated_at)
+             VALUES (?, ?, ?, 0, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
              ON CONFLICT(session_id) DO UPDATE SET
                user_title=excluded.user_title, pinned=excluded.pinned,
                version=dasep_session_meta.version+1,
@@ -97,6 +99,10 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
             }
             const rows = await db.query<RawSessionRow>('SELECT * FROM dasep_session_meta ORDER BY created_at')
             return rows.map(toSessionRow)
+        },
+        remove: async (sessionId) => {
+            // 软删除：置 deleted=1（保留记录，前端列表过滤 → 删除后重启不重现）。
+            await db.exec('UPDATE dasep_session_meta SET deleted = 1 WHERE session_id = ?', [sessionId])
         },
     }
 }
@@ -184,6 +190,9 @@ export function createMessageMetaStore(db: IAppDb): IMessageMetaStore {
         setSummary: (sessionId, messageId, summary) => upsert(sessionId, messageId, { summary }),
         remove: async (sessionId, messageId) => {
             await db.exec('DELETE FROM dasep_message_meta WHERE session_id = ? AND message_id = ?', [sessionId, messageId])
+        },
+        removeBySession: async (sessionId) => {
+            await db.exec('DELETE FROM dasep_message_meta WHERE session_id = ?', [sessionId])
         },
     }
 }

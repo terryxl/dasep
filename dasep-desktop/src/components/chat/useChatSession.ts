@@ -20,10 +20,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DshFollowFrame, DshJsonValue } from "dasep-common";
 import { createRpcClient, type RpcClient } from "../../dsh/client.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
+import { getModelChainEnabled } from "../../data/modelChainStore";
+import { getModelSelection } from "../../data/modelStore";
 import { useWorkspace } from "../../hooks/useWorkspace";
 
 const log = uiLogger("dasep-ui.chat-session");
 const client: RpcClient = createRpcClient();
+
+/** 发起聊天后等待模型首次回复的超时（ms）：超时未收到任何 assistant 帧/事件 → 前端兜底提示，
+ * 避免模型配置异常 / 网络不可用时界面静默无反应。 */
+const MODEL_RESPONSE_TIMEOUT_MS = 30_000;
 
 /** 一条渲染视图模型消息（与 ChatHistory 渲染层解耦）。 */
 export interface ChatMessage {
@@ -32,10 +38,12 @@ export interface ChatMessage {
   messageId: string | null;
   role: "user" | "ai";
   text: string;
+  /** 思考（reasoning）过程文本；仅 assistant 消息可有，user 恒为 null。 */
+  reasoning: string | null;
   at: Date;
 }
 
-/** hook 返回面（冻结接口，勿改）。 */
+/** hook 返回面。 */
 export interface ChatSession {
   messages: ChatMessage[];
   sessionId: string | null;
@@ -44,6 +52,8 @@ export interface ChatSession {
   streaming: boolean;
   hasMore: boolean;
   loadingMore: boolean;
+  /** 会话调用链（每次模型交互 + 工具调用记录，按 seq 升序）。 */
+  chain: ChainEntry[];
   submit(text: string): Promise<boolean>;
   cancel(): void;
   loadMore(): Promise<void>;
@@ -62,8 +72,106 @@ interface Entry {
   messageId: string | null;
   role: "user" | "ai";
   text: string;
+  /** 思考过程文本（assistant 消息）；user 为 null。 */
+  reasoning: string | null;
   at: number;
   seq: number | null;
+}
+
+/** 调用链单条记录（供「调用链」tab 展示每次模型交互 / 工具调用）。 */
+export interface ChainEntry {
+  /** 聚合类型：prompt=用户提问；attempt=模型调用（失败/重试/取消）；reply=模型回复产出；tool=工具调用；toolResult=工具结果。 */
+  kind: "prompt" | "attempt" | "reply" | "tool" | "toolResult";
+  type: string;
+  seq: number;
+  at: number;
+  title: string;
+  detail: string;
+  /** 工具调用 id（tool/call 与 tool/result 配对用）。 */
+  callId: string | null;
+  /** 该次模型调用发送给模型的对话上下文（从会话事件重构的"提示词"；DSH 不持久化完整 provider 请求）。 */
+  prompt?: string;
+}
+
+/** WireEvent → 调用链记录（不关心的事件返回 null）。 */
+function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | null {
+  const type = asStr(rec.type);
+  const seq = asNum(rec.seq);
+  const time = asNum(rec.time) ?? Date.now();
+  const data = asRecord(rec.data);
+  if (!type || seq === undefined) return null;
+  switch (type) {
+    case "user/message": {
+      const content = asArr(data?.content) ?? [];
+      const text = textOfContent(content);
+      if (!text) return null;
+      return { kind: "prompt", type, seq, at: time, title: text, detail: text, callId: null };
+    }
+    case "assistant/attempt": {
+      const msg = asRecord(data?.message);
+      const content = (msg && asArr(msg.content)) ?? [];
+      return { kind: "attempt", type, seq, at: time, title: "模型调用", detail: textOfContent(content) || "(无文本，可能重试/取消)", callId: null };
+    }
+    case "assistant/message": {
+      const msg = asRecord(data?.message);
+      const content = (msg && asArr(msg.content)) ?? [];
+      const text = textOfContent(content);
+      return { kind: "reply", type, seq, at: time, title: "模型回复", detail: text.slice(0, 120), callId: null };
+    }
+    case "tool/call": {
+      const name = asStr(data?.name) ?? "工具";
+      const args = asRecord(data?.arguments) ?? (typeof data?.arguments === "string" ? { raw: data.arguments } : null);
+      let detail = "";
+      try {
+        detail = args ? JSON.stringify(args) : "";
+      } catch {
+        detail = "";
+      }
+      return { kind: "tool", type, seq, at: time, title: name, detail, callId: asStr(data?.callId) ?? null };
+    }
+    case "tool/result": {
+      const msg = asRecord(data?.message);
+      const content = (msg && asArr(msg.content)) ?? [];
+      const text = textOfContent(content);
+      return { kind: "toolResult", type, seq, at: time, title: "工具结果", detail: text || "(空结果)", callId: asStr(data?.callId) ?? null };
+    }
+    default:
+      return null;
+  }
+}
+
+/** 发送给模型的上下文条目（重构的"提示词"）。 */
+interface CtxItem {
+  role: string;
+  text: string;
+}
+
+/** 上下文 → 可读的"提示词"文本。 */
+function formatCtx(ctx: readonly CtxItem[]): string {
+  return ctx.map((c) => `【${c.role}】\n${c.text}`).join("\n\n");
+}
+
+/**
+ * 把一条事件转成调用链记录，并维护"发送给模型的对话上下文"：
+ *  - user/message → 追加用户消息；
+ *  - assistant/attempt|assistant/message → 把调用前的上下文快照作为该调用的 prompt（提示词），成功回复再追加模型消息；
+ *  - tool/call → 追加工具调用（含参数）；tool/result → 追加工具结果。
+ * DSH 不持久化发给 provider 的完整请求（系统提示 / 工具 schema），这里是会话层面可重构的最接近"真实提示词"的数据。
+ */
+function toChainWithContext(rec: Record<string, DshJsonValue>, ctx: CtxItem[]): ChainEntry | null {
+  const entry = toChainEntry(rec);
+  if (!entry) return null;
+  if (entry.type === "user/message") {
+    ctx.push({ role: "用户", text: entry.title });
+  } else if (entry.type === "assistant/attempt" || entry.type === "assistant/message") {
+    entry.prompt = formatCtx(ctx);
+    if (entry.type === "assistant/message") ctx.push({ role: "模型", text: entry.title });
+  } else if (entry.type === "tool/call") {
+    ctx.push({ role: "工具调用", text: `${entry.title}${entry.detail ? `\n${entry.detail}` : ""}` });
+  } else if (entry.type === "tool/result") {
+    ctx.push({ role: "工具结果", text: entry.detail });
+  }
+  return entry;
 }
 
 /* ── DshJsonValue 窄化助手 ── */
@@ -84,12 +192,24 @@ function asArr(v: DshJsonValue | undefined): readonly DshJsonValue[] | null {
   return Array.isArray(v) ? v : null;
 }
 
-/** ContentBlock[] → 展示文本：仅 text 块按序 join '\n'（reasoning / 图片 / 工具块不展示）。 */
+/** ContentBlock[] → 正式展示文本：仅取 text 块按序 join '\n'（思考文本单独取，见 {@link reasoningOfContent}）。 */
 function textOfContent(content: readonly DshJsonValue[]): string {
   const out: string[] = [];
   for (const block of content) {
     const b = asRecord(block);
-    if (b && asStr(b.type) === "text" && typeof b.text === "string") out.push(b.text);
+    if (!b) continue;
+    if (asStr(b.type) === "text" && typeof b.text === "string") out.push(b.text);
+  }
+  return out.join("\n");
+}
+
+/** ContentBlock[] → 思考过程文本：仅取 reasoning 块按序 join '\n'。 */
+function reasoningOfContent(content: readonly DshJsonValue[]): string {
+  const out: string[] = [];
+  for (const block of content) {
+    const b = asRecord(block);
+    if (!b) continue;
+    if (asStr(b.type) === "reasoning" && typeof b.text === "string") out.push(b.text);
   }
   return out.join("\n");
 }
@@ -101,9 +221,11 @@ function textOfContent(content: readonly DshJsonValue[]): string {
  */
 class StreamAggregator {
   private blocks: (string | null)[] = [];
+  private reasoning: (string | null)[] = [];
 
   private ensure(index: number): void {
     while (this.blocks.length <= index) this.blocks.push(null);
+    while (this.reasoning.length <= index) this.reasoning.push(null);
   }
 
   apply(chunk: DshJsonValue): void {
@@ -115,20 +237,25 @@ class StreamAggregator {
       case "block-start":
         this.ensure(index);
         this.blocks[index] = "";
+        this.reasoning[index] = "";
         break;
       case "text-delta": {
         this.ensure(index);
         this.blocks[index] = (this.blocks[index] ?? "") + (asStr(c.text) ?? "");
         break;
       }
-      case "reasoning-delta":
-        // 思考过程本轮不展示
+      case "reasoning-delta": {
+        this.ensure(index);
+        this.reasoning[index] = (this.reasoning[index] ?? "") + (asStr(c.text) ?? "");
         break;
+      }
       case "block-end": {
         this.ensure(index);
         const block = asRecord(c.block);
         if (block && asStr(block.type) === "text") this.blocks[index] = asStr(block.text) ?? "";
         else this.blocks[index] = null;
+        if (block && asStr(block.type) === "reasoning") this.reasoning[index] = asStr(block.text) ?? "";
+        else this.reasoning[index] = null;
         break;
       }
       default:
@@ -138,7 +265,13 @@ class StreamAggregator {
   }
 
   text(): string {
+    // 正式文本（text 块），不混入推理。
     return this.blocks.filter((b): b is string => b !== null && b.length > 0).join("\n");
+  }
+
+  /** 思考过程文本（reasoning 块）。 */
+  reasoningText(): string {
+    return this.reasoning.filter((b): b is string => b !== null && b.length > 0).join("\n");
   }
 }
 
@@ -159,15 +292,16 @@ function eventToEntry(rec: Record<string, DshJsonValue>): Entry | null {
     const text = textOfContent(content);
     if (!text) return null;
     // user/message 的 data 本身即 message 对象（含 id=MessageId，见 payload-validation messageValue(data)）。
-    return { id: `m:${seq}`, messageId: asStr(data.id) ?? null, role: "user", text, at: time, seq };
+    return { id: `m:${seq}`, messageId: asStr(data.id) ?? null, role: "user", text, reasoning: null, at: time, seq };
   }
   if (type === "assistant/message") {
     const msg = asRecord(data.message);
     const content = (msg && asArr(msg.content)) ?? [];
     const text = textOfContent(content);
-    if (!text) return null;
+    const reasoning = reasoningOfContent(content);
+    if (!text && !reasoning) return null;
     // assistant/message 的 data.message 即 message 对象，id=MessageId。
-    return { id: `m:${seq}`, messageId: asStr(msg?.id) ?? null, role: "ai", text, at: time, seq };
+    return { id: `m:${seq}`, messageId: asStr(msg?.id) ?? null, role: "ai", text, reasoning, at: time, seq };
   }
   return null;
 }
@@ -177,6 +311,8 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
+  // 调用链（每次模型交互 + 工具调用），随 follow 事件追加。
+  const [chain, setChain] = useState<ChainEntry[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   // 当前真正 follow 的 sessionId（侧栏选中 / 本地新建统一收敛到这一个）。
@@ -186,6 +322,8 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const durableRef = useRef<Entry[]>([]);
   const streamRef = useRef<Entry | null>(null);
   const aggRef = useRef<StreamAggregator>(new StreamAggregator());
+  // 发送给模型的对话上下文（重构提示词用；关闭调用链时不维护）。
+  const ctxRef = useRef<CtxItem[]>([]);
   const optimisticRef = useRef<Entry[]>([]);
   const removedRef = useRef<Set<string>>(new Set());
   const cursorRef = useRef<number>(-1);
@@ -193,6 +331,8 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const followCloseRef = useRef<(() => void) | null>(null);
   const createPromiseRef = useRef<Promise<string | null> | null>(null);
   const aliveRef = useRef(true);
+  // 等待模型首次回复的超时状态：submit 成功后挂起，收到 assistant 帧/事件即清除；超时触发兜底提示。
+  const pendingRef = useRef<{ requestId: string; timer: ReturnType<typeof setTimeout> | null; fired: boolean } | null>(null);
 
   const { currentPath } = useWorkspace();
   const currentPathRef = useRef(currentPath);
@@ -205,17 +345,25 @@ export function useChatSession(sessionId: string | null): ChatSession {
     const durable = [...durableRef.current].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
     for (const e of durable) {
       if (removed.has(e.id)) continue;
-      out.push({ id: e.id, messageId: e.messageId, role: e.role, text: e.text, at: new Date(e.at) });
+      out.push({ id: e.id, messageId: e.messageId, role: e.role, text: e.text, reasoning: e.reasoning, at: new Date(e.at) });
     }
     const s = streamRef.current;
     if (s && !removed.has(s.id)) {
-      out.push({ id: s.id, messageId: null, role: s.role, text: s.text, at: new Date(s.at) });
+      out.push({ id: s.id, messageId: null, role: s.role, text: s.text, reasoning: s.reasoning, at: new Date(s.at) });
     }
     for (const e of optimisticRef.current) {
       if (removed.has(e.id)) continue;
-      out.push({ id: e.id, messageId: null, role: e.role, text: e.text, at: new Date(e.at) });
+      out.push({ id: e.id, messageId: null, role: e.role, text: e.text, reasoning: e.reasoning, at: new Date(e.at) });
     }
     setMessages(out);
+  }, []);
+
+  /** 清除等待模型回复的挂起状态。返回 true 表示此前已超时提示过（收到回复 → 顺带清掉兜底错误）。 */
+  const clearPending = useCallback((): boolean => {
+    const p = pendingRef.current;
+    if (p?.timer) clearTimeout(p.timer);
+    pendingRef.current = null;
+    return p?.fired === true;
   }, []);
 
   /** 订阅一个 session 的实时流（开流前先关旧流、清空视图）。 */
@@ -229,6 +377,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
       optimisticRef.current = [];
       removedRef.current = new Set();
       pendingSeqRef.current = null;
+      pendingRef.current = null;
       cursorRef.current = -1;
       setStreaming(false);
       setHasMore(false);
@@ -239,10 +388,37 @@ export function useChatSession(sessionId: string | null): ChatSession {
       const handle = client.follow(
         { address: { kind: "session", sessionId: sid }, assistantStream: true, maxMessages: 50 },
         {
-          onFrame: (frame) => handleFrame(frame),
+          onFrame: (frame) => {
+            // 诊断：确认 follow 是否连上（首帧 snapshot）与收到的事件类型
+            if (frame.type === "snapshot") {
+              log.info("follow 首帧 snapshot", {
+                op: "follow",
+                where: "useChatSession.ts#startFollow",
+                fields: { sessionId: sid, cursor: frame.cursor, records: frame.records.length, hasMore: frame.hasMore },
+              });
+            } else if (frame.type === "event") {
+              const ev = asRecord(frame.event);
+              log.info("follow 事件帧", {
+                op: "follow",
+                where: "useChatSession.ts#startFollow",
+                fields: { sessionId: sid, type: asStr(ev?.type) },
+              });
+            }
+            handleFrame(frame);
+          },
+          onEnd: () => {
+            if (!aliveRef.current) return;
+            log.warn("follow 流结束", { op: "follow", where: "useChatSession.ts#startFollow", fields: { sessionId: sid } });
+          },
           onError: (err) => {
             if (!aliveRef.current) return;
-            setError(err && typeof err === "object" && "message" in err ? String((err as { message?: unknown }).message) : "实时流连接失败");
+            const msg = err && typeof err === "object" && "message" in err ? String((err as { message?: unknown }).message) : "实时流连接失败";
+            log.error("会话实时流连接失败", {
+              op: "follow",
+              where: "useChatSession.ts#startFollow",
+              fields: errorFields(err, { sessionId: sid }),
+            });
+            setError(msg);
             setStatus("error");
           },
         },
@@ -257,6 +433,11 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const applyEvent = useCallback(
     (rec: Record<string, DshJsonValue>) => {
       if (rec.ignorable === true) return;
+      // 调用链：收集模型交互 / 工具调用事件（增量）；开关关闭时不收集（防性能开销）。
+      if (getModelChainEnabled()) {
+        const chainEntry = toChainWithContext(rec, ctxRef.current);
+        if (chainEntry) setChain((prev) => [...prev, chainEntry]);
+      }
       const type = asStr(rec.type);
       const seq = asNum(rec.seq);
       // surfaceOp=replace：移除视图中 seq ∈ [startSeq,endSeq] 的已渲染消息（compact 折叠前缀）。
@@ -278,6 +459,23 @@ export function useChatSession(sessionId: string | null): ChatSession {
       }
       // assistant/message 到达：若正是流式块等待的定稿 seq → 删流式块；否则有流式块也先删。
       if (type === "assistant/message") {
+        const recData = asRecord(rec.data);
+        const msg = asRecord(recData?.message);
+        const cleared = clearPending();
+        if (cleared) {
+          setError(null);
+          const msgId = asStr(msg?.id);
+          const msgText = msg?.text;
+          log.info("模型回复产出", {
+            op: "reply",
+            where: "useChatSession.ts#applyEvent",
+            fields: {
+              seq,
+              messageId: msgId ?? null,
+              textLength: typeof msgText === "string" ? msgText.length : 0,
+            },
+          });
+        }
         if (seq !== undefined && pendingSeqRef.current === seq) {
           pendingSeqRef.current = null;
           streamRef.current = null;
@@ -294,7 +492,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
       if (i >= 0) list[i] = entry;
       else list.push(entry);
     },
-    [],
+    [clearPending],
   );
 
   /** 应用一个 assistant 流块帧（start/chunk/end）。 */
@@ -306,8 +504,16 @@ export function useChatSession(sessionId: string | null): ChatSession {
       const attemptId = asStr(f.attemptId);
       if (type === "start") {
         // 新的 start 替换旧的尝试（只认当前 attemptId）。
+        if (clearPending()) {
+          setError(null);
+          log.info("模型回复开始（流式）", {
+            op: "reply-start",
+            where: "useChatSession.ts#applyStreamFrame",
+            fields: { attemptId: attemptId ?? null, textLength: 0 },
+          });
+        }
         streamRef.current = attemptId
-          ? { id: `stream:${attemptId}`, messageId: null, role: "ai", text: "", at: Date.now(), seq: null }
+          ? { id: `stream:${attemptId}`, messageId: null, role: "ai", text: "", reasoning: "", at: Date.now(), seq: null }
           : null;
         aggRef.current = new StreamAggregator();
         pendingSeqRef.current = null;
@@ -319,6 +525,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
       if (type === "chunk") {
         aggRef.current.apply(f.chunk as DshJsonValue);
         s.text = aggRef.current.text();
+        s.reasoning = aggRef.current.reasoningText();
         s.at = Date.now();
         return;
       }
@@ -330,12 +537,17 @@ export function useChatSession(sessionId: string | null): ChatSession {
           pendingSeqRef.current = asNum(outcome?.seq) ?? null;
         } else {
           // assistant/attempt 定稿（无可见文本）/ abandoned → 直接删流式块。
+          log.warn("模型回复未产出（attempt 未定稿文本）", {
+            op: "stream",
+            where: "useChatSession.ts#applyStreamFrame",
+            fields: { attemptId: attemptId ?? null, outcome: outcome ?? undefined },
+          });
           streamRef.current = null;
           setStreaming(false);
         }
       }
     },
-    [],
+    [clearPending],
   );
 
   /** follow 帧分发。 */
@@ -345,13 +557,23 @@ export function useChatSession(sessionId: string | null): ChatSession {
         cursorRef.current = frame.cursor;
         setHasMore(frame.hasMore);
         const durable: Entry[] = [];
+        const chainEnabled = getModelChainEnabled();
+        // 重置"发送给模型的上下文"后按序重建（增量事件会接着维护，见 applyEvent）。
+        ctxRef.current = [];
+        const chainHistory: ChainEntry[] = [];
         for (const recJson of frame.records) {
           const ev = asRecord(asRecord(recJson)?.event);
           if (!ev) continue;
           const entry = eventToEntry(ev);
           if (entry) durable.push(entry);
+          if (chainEnabled) {
+            const ce = toChainWithContext(ev, ctxRef.current);
+            if (ce) chainHistory.push(ce);
+          }
         }
         durableRef.current = durable;
+        // 开关关闭时不收集历史调用链（防性能开销）。
+        setChain(chainEnabled ? chainHistory : []);
         streamRef.current = null;
         setStreaming(false);
         // 重连 / 首屏开屏时，进行中的 assistant 流基线 → 重建为流式消息。
@@ -365,8 +587,9 @@ export function useChatSession(sessionId: string | null): ChatSession {
             if (m && m.chunk !== undefined) agg.apply(m.chunk as DshJsonValue);
           }
           const text = agg.text();
-          if (text) {
-            streamRef.current = { id: `stream:${openingId}`, messageId: null, role: "ai", text, at: Date.now(), seq: null };
+          const reasoning = agg.reasoningText();
+          if (text || reasoning) {
+            streamRef.current = { id: `stream:${openingId}`, messageId: null, role: "ai", text, reasoning, at: Date.now(), seq: null };
             aggRef.current = agg;
             setStreaming(true);
           }
@@ -416,6 +639,11 @@ export function useChatSession(sessionId: string | null): ChatSession {
         return v.sessionId;
       } catch (e) {
         if (aliveRef.current) {
+          log.error("新建会话失败", {
+            op: "create",
+            where: "useChatSession.ts#createSessionOnce",
+            fields: errorFields(e, { cwd: currentPathRef.current ?? null }),
+          });
           setError(e instanceof Error ? e.message : String(e));
           setStatus("error");
         }
@@ -443,6 +671,43 @@ export function useChatSession(sessionId: string | null): ChatSession {
   useEffect(() => {
     if (!activeId) return;
     startFollow(activeId);
+    // 新会话就绪：先记录当前使用的模型（有无显式选择都打，便于核对聊天实际生效的模型）。
+    const sel = getModelSelection();
+    log.info("新会话就绪，当前模型", {
+      op: "session-open",
+      where: "useChatSession.ts#activeId",
+      fields: {
+        sessionId: activeId,
+        provider: sel?.provider ?? null,
+        model: sel?.model ?? null,
+        reasoningEffort: sel?.reasoningEffort ?? null,
+      },
+    });
+    // 会话就绪后，把当前模型选择补同步给 DSH（若选模型时会话未建、selectModel 漏同步）：
+    // DSH 无模型参数，聊天只用全局默认（agentDefaultModel），必须经 session/selectModel 持久化。
+    if (sel) {
+      client
+        .selectModel({
+          sessionId: activeId,
+          provider: sel.provider,
+          model: sel.model,
+          ...(sel.reasoningEffort === undefined ? {} : { reasoningEffort: sel.reasoningEffort }),
+        })
+        .then(() =>
+          log.info("会话就绪，已同步当前模型到 DSH", {
+            op: "apply",
+            where: "useChatSession.ts#activeId",
+            fields: { sessionId: activeId, provider: sel.provider, model: sel.model },
+          }),
+        )
+        .catch((err: unknown) =>
+          log.warn("同步当前模型到会话失败", {
+            op: "apply",
+            where: "useChatSession.ts#activeId",
+            fields: errorFields(err, { sessionId: activeId, provider: sel.provider, model: sel.model }),
+          }),
+        );
+    }
     return () => {
       followCloseRef.current?.();
       followCloseRef.current = null;
@@ -462,7 +727,12 @@ export function useChatSession(sessionId: string | null): ChatSession {
         setActiveId(sid);
       }
       const requestId = crypto.randomUUID();
-      const optimistic: Entry = { id: `rpc:${requestId}`, messageId: null, role: "user", text: trimmed, at: Date.now(), seq: null };
+      log.info("发起聊天", {
+        op: "send",
+        where: "useChatSession.ts#submit",
+        fields: { sessionId: sid, requestId, text: trimmed.length > 200 ? `${trimmed.slice(0, 200)}…` : trimmed },
+      });
+      const optimistic: Entry = { id: `rpc:${requestId}`, messageId: null, role: "user", text: trimmed, reasoning: null, at: Date.now(), seq: null };
       optimisticRef.current = [...optimisticRef.current, optimistic];
       flush();
       try {
@@ -472,8 +742,31 @@ export function useChatSession(sessionId: string | null): ChatSession {
           mode: "queue",
           content: [{ type: "text", text: trimmed }],
         });
+        log.info("聊天提交成功", {
+          op: "send",
+          where: "useChatSession.ts#submit",
+          fields: { sessionId: sid, requestId },
+        });
+        // 挂起「等待模型首次回复」的超时兜底：超时未收到任何 assistant 帧/事件 → 通用提示，
+        // 避免模型配置异常 / 断网 / key 无效时界面静默无反应。
+        const timer = setTimeout(() => {
+          if (pendingRef.current?.requestId !== requestId) return;
+          pendingRef.current.fired = true;
+          log.warn("等待模型回复超时（可能模型配置异常或网络不可用）", {
+            op: "timeout",
+            where: "useChatSession.ts#submit",
+            fields: { sessionId: sid, requestId },
+          });
+          setError("模型未响应：请检查模型配置与网络连接（API Key / 服务商 / 网络）");
+        }, MODEL_RESPONSE_TIMEOUT_MS);
+        pendingRef.current = { requestId, timer, fired: false };
         return true;
       } catch (e) {
+        log.error("聊天提交失败", {
+          op: "send",
+          where: "useChatSession.ts#submit",
+          fields: errorFields(e, { sessionId: sid, requestId }),
+        });
         optimisticRef.current = optimisticRef.current.filter((x) => x.id !== optimistic.id);
         setError(e instanceof Error ? e.message : String(e));
         flush();
@@ -519,6 +812,11 @@ export function useChatSession(sessionId: string | null): ChatSession {
       setHasMore(page.hasMore);
       flush();
     } catch (e) {
+      log.warn("加载更早消息失败", {
+        op: "read",
+        where: "useChatSession.ts#loadMore",
+        fields: errorFields(e, { sessionId: sid }),
+      });
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoadingMore(false);
@@ -534,6 +832,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
     optimisticRef.current = [];
     removedRef.current = new Set();
     pendingSeqRef.current = null;
+    pendingRef.current = null;
     cursorRef.current = -1;
     setStreaming(false);
     setHasMore(false);
@@ -547,7 +846,14 @@ export function useChatSession(sessionId: string | null): ChatSession {
         if (!aliveRef.current) return;
         setActiveId(v.sessionId);
       } catch (e) {
-        if (aliveRef.current) setError(e instanceof Error ? e.message : String(e));
+        if (aliveRef.current) {
+          log.warn("新建会话切换失败", {
+            op: "create",
+            where: "useChatSession.ts#createNewSession",
+            fields: errorFields(e, { cwd: currentPathRef.current ?? null }),
+          });
+          setError(e instanceof Error ? e.message : String(e));
+        }
       }
     })();
   }, [flush]);
@@ -555,10 +861,15 @@ export function useChatSession(sessionId: string | null): ChatSession {
   /** 本地删除（DSH 聊天契约无删除端点，仅视图层 removedIds 过滤）。 */
   const removeMessage = useCallback(
     (id: string) => {
+      log.info("删除消息", {
+        op: "remove",
+        where: "useChatSession.ts#removeMessage",
+        fields: { sessionId: activeId ?? null, messageId: id },
+      });
       removedRef.current = new Set(removedRef.current).add(id);
       flush();
     },
-    [flush],
+    [activeId, flush],
   );
 
   return {
@@ -569,6 +880,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
     streaming,
     hasMore,
     loadingMore,
+    chain,
     submit,
     cancel,
     loadMore,

@@ -139,7 +139,7 @@ export default function ParameterSettings() {
 
   return (
     <>
-      <SettingsHeader title="系统配置" subtitle="系统参数与运行配置" />
+      <SettingsHeader title="系统管理" subtitle="系统参数与运行配置" />
 
       <div className={styles.root}>
         <nav className={styles.subNav}>

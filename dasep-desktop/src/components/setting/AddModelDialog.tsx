@@ -130,14 +130,27 @@ export default function AddModelDialog({
 }) {
   const initKind = initial?.kind ?? "cloud";
   const initOptions = initKind === "cloud" ? CLOUD_PROVIDERS : LOCAL_PROVIDERS;
-  // 编辑时回填供应商：先按 route id 找，找不到再按展示名找（Embedding / Rerank 的分组只存了展示名）；
-  // 都找不到才落到「自定义」并把原值填进路由标识（用户自定义过 route 的情况）。
-  const initOption =
-    initOptions.find((o) => o.id === initial?.providerId) ??
-    initOptions.find((o) => o.name === initial?.providerName);
+  const builtinIds = new Set(initOptions.map((o) => o.id));
+  // 编辑回填：主模型（cap==='llm'）的 providerId 就是真实 route。只要 route 不在内置清单的
+  // id 集合里 → 一定是用户自定义路由，**直接走自定义分支并保留原 route**，不再用展示名去撞
+  // 内置清单 —— 否则用户用「自定义」服务商建的路由（displayName 被存成「自定义」）会在编辑时
+  // 按展示名误配到内置的「自定义」卡片，路由标识被清空（此前的 bug）。
+  // Embedding / Rerank 的 providerId 是分组展示名（openEdit 对 `dasep:` 分组给 name），
+  // 仍按原来的「先 id 后 name」回填到内置供应商。
+  const customById =
+    initial !== undefined &&
+    initial.cap === "llm" &&
+    !initial.providerId.startsWith("dasep:") &&
+    !builtinIds.has(initial.providerId);
+  const initOption = customById
+    ? undefined
+    : initOptions.find((o) => o.id === initial?.providerId) ??
+      initOptions.find((o) => o.name === initial?.providerName);
   const initProviderId = initial === undefined
     ? initOptions[0].id
-    : initOption?.id ?? initOptions[initOptions.length - 1].id;
+    : customById
+      ? initOptions[initOptions.length - 1].id
+      : initOption?.id ?? initOptions[initOptions.length - 1].id;
   const [kind, setKind] = useState<ModelKind>(initKind);
   const options = kind === "cloud" ? CLOUD_PROVIDERS : LOCAL_PROVIDERS;
   const [providerId, setProviderId] = useState(initProviderId);
@@ -148,7 +161,7 @@ export default function AddModelDialog({
    * 在它被命名之前那个 settings 地址根本不存在）。
    */
   const [customRoute, setCustomRoute] = useState(
-    initOption === undefined ? (initial?.providerId ?? "") : "",
+    customById ? (initial?.providerId ?? "") : "",
   );
   const isCustom = providerId.startsWith("custom-");
   const routeId = isCustom ? customRoute.trim() : providerId;

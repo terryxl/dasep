@@ -2,7 +2,7 @@
 #
 # 用法（配合 dasep-desktop 前端构建产物）：
 #   cd vendor/deepseek-harness
-#   pnpm dsh --profile dasep --patch E:/Project/dasep/dasep-desktop/host/dasep-frontend.patch.yml
+#   pnpm dsh --profile dasep --patch <项目根>/dasep-desktop/host/dasep-frontend.patch.yml
 #
 # 行语义：
 # - webserver / connection：DSH 的 HTTP 传输层（复制自 web-app bundle 的传输行，
@@ -35,7 +35,7 @@
     # **必须排在 dasep-tools 之前**：后者在 apply 期即 getDefaultLogger(scope) 并缓存，
     # 晚绑定会让它缓存住 console 兜底（永不落盘）。见 host/dasep-logging.ts。
     - id: dasep-logging
-      name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-logging.ts'
+      name: '{{DESKTOP_URL}}/host/dasep-logging.ts'
 
     - id: workspace
       name: '@deepseek-ai/dsh-workspace'
@@ -67,19 +67,19 @@
       name: '@deepseek-ai/dsh-client-connection'
 
     - id: dasep-frontend
-      name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-frontend.ts'
+      name: '{{DESKTOP_URL}}/host/dasep-frontend.ts'
       config:
-        distIndex: 'E:/Project/dasep/dasep-desktop/dist/index.html'
+        distIndex: '{{DESKTOP_PATH}}/dist/index.html'
 
     # 独立工具 API（壳 UI ↔ 桌面后台）：/api/dasep/*（channel=dasep）
     - id: dasep-tools
-      name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-tools.ts'
+      name: '{{DESKTOP_URL}}/host/dasep-tools.ts'
 
     # 已登记工作空间列表桥：/api/dasep-workspaces/*（channel=dasep-workspaces）。
     # 有依赖官方运行时服务 workspaceRegistry 的插件（与机制独立的 dasep-tools 相反，
     # 目的就是要读 DSH 的注册表）。新增方法见 host/dasep-workspaces.ts。
     - id: dasep-workspaces
-      name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-workspaces.ts'
+      name: '{{DESKTOP_URL}}/host/dasep-workspaces.ts'
 
     # 桌面端自身偏好配置桥：/api/dasep-config/*（channel=dasep-config）。
     # 「默认工作空间」等是咱们自己的偏好，不绕道 DSH settings（DSH 会把用户段回写进
@@ -87,7 +87,7 @@
     # yml（~/.dasep/dasep-desktop/config.yml，不在 DSH 管理的 profiles 目录内）。
     # 逻辑在 host 插件内（与 dasep-workspaces 同款），不依赖 DSH 运行时服务。
     - id: dasep-config
-      name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-config.ts'
+      name: '{{DESKTOP_URL}}/host/dasep-config.ts'
 
     # 持久化 KV 层切 SQLite（WAL）：DSH storage-sqlite 后端。
     # 包须已加入 config/dsh-web-pkgs.json 的 all-packages（link），否则该行 import 失败、
@@ -103,7 +103,14 @@
     # 会话/消息元数据库初始化（与 DSH 共用上面的 SQLite 库）：首次启动幂等创建
     # dasep_session_meta / dasep_message_meta（表已存在则跳过），见 host/dasep-meta.ts。
     - id: dasep-meta
-      name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-meta.ts'
+      name: '{{DESKTOP_URL}}/host/dasep-meta.ts'
+
+    # 本地凭据服务（ctx.credentials）：读 $DSH_HOME/.credentials.yaml，按 CredentialRef
+    # 逐请求解析 provider 的 apiKeyEnv（如 INTERN_API_KEY）。不装配则 llm-pi-ai 的
+    # auth 拿不到 key → 模型调用无 key → 静默失败（前端表现"等待模型回复超时"）。
+    # 官方同款装配见 packages/bundle/base/cordis.patch.yml 的 `credentials` 行。
+    - id: credentials
+      name: '@deepseek-ai/dsh-credentials-local'
 
 # 顶层覆盖（insert 块之外）：把 base 的 storage-domain 后端从 json 切到 sqlite，
 # 使上面的 storage-sqlite 后端被路由使用（DSH 启动即在该 path 建库）。会话日志仍为 JSONL，

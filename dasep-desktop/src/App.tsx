@@ -9,7 +9,11 @@ import Reflect from "./pages/reflect/Reflect";
 import SchemaPreview from "./pages/schema-form/SchemaPreview";
 import WorkspaceExplorer from "./components/workspace/WorkspaceExplorer";
 import SettingsModal from "./components/setting/SettingsModal";
+import Toaster from "./components/Toaster";
 import { settingsMenu } from "./components/setting/settingsMenu";
+import { uiLogger } from "./dsh/log";
+
+const log = uiLogger("dasep-ui.navigation");
 
 export default function App() {
   const [page, setPage] = useState<"home" | "chat" | "market" | "automation" | "library" | "reflect">("home");
@@ -19,9 +23,23 @@ export default function App() {
   const [settingsPage, setSettingsPage] = useState(settingsMenu[0].id);
   const [explorerOpen, setExplorerOpen] = useState(false);
 
+  // 主视图切换：进入任意页面都落日志（含从聊天离开/进入，带当前会话）。
+  useEffect(() => {
+    log.info(`进入页面：${page}`, {
+      op: "open",
+      where: "App.tsx#page",
+      fields: { page, sessionId: session },
+    });
+  }, [page]);
+
   const openChat = (sessionId?: string) => {
     setSession(sessionId ?? null);
     setPage("chat");
+    log.info(`打开聊天${sessionId ? `：会话 ${sessionId}` : "（新建会话窗口）"}`, {
+      op: "open",
+      where: "App.tsx#openChat",
+      fields: { sessionId: sessionId ?? null },
+    });
   };
 
   // 点侧栏「工作空间」箭头：未打开时打开浮层；仅在「不在聊天窗口」时才跳转到新的聊天窗口。
@@ -63,8 +81,14 @@ export default function App() {
   // 兜底：DOM onClick 若直接挂载本函数，会把 MouseEvent 当首个实参传进来；
   // 非字符串一律按「默认页」处理，避免菜单高亮失配。
   const openSettings = (targetPage?: unknown) => {
-    setSettingsPage(typeof targetPage === "string" ? targetPage : settingsMenu[0].id);
+    const next = typeof targetPage === "string" ? targetPage : settingsMenu[0].id;
+    setSettingsPage(next);
     setSettingsOpen(true);
+    log.info(`打开设置：${next}`, {
+      op: "open",
+      where: "App.tsx#openSettings",
+      fields: { settingsPage: next },
+    });
   };
 
   // 预览台：只渲染视图本体，不套 Layout（避免无关依赖，也便于单独静态化）
@@ -104,6 +128,7 @@ export default function App() {
       {settingsOpen && (
         <SettingsModal initial={settingsPage} onClose={() => setSettingsOpen(false)} />
       )}
+      <Toaster />
     </>
   );
 }

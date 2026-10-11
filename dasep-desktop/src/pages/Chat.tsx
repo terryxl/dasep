@@ -1,12 +1,18 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import shell from "../styles/layout.module.scss";
 import chat from "../styles/chat.module.scss";
 import Composer from "../components/chat/Composer";
 import ChatHistory from "../components/chat/ChatHistory";
+import ChainLog from "../components/chat/ChainLog";
 import { useChatSession } from "../components/chat/useChatSession";
 import { ICONS } from "../components/icons";
+import { toast } from "../data/toastStore";
+import { useModelChainEnabled } from "../data/modelChainStore";
+import { uiLogger } from "../dsh/log";
 
-/** 聊天页面：上方为聊天历史（ChatHistory，数据来自 DSH 实时流），下方为 Composer 输入窗 + AI 免责声明 */
+const log = uiLogger("dasep-ui.chat-view");
+
+/** 聊天页面：顶部 tab（聊天 | 调用链）；聊天视图为历史 + Composer，调用链视图为模型调用记录 */
 export default function Chat({
   sessionId,
   onOpenSettings,
@@ -16,10 +22,23 @@ export default function Chat({
 }) {
   const [text, setText] = useState("");
   const [quote, setQuote] = useState<string | null>(null);
+  // 顶部视图切换：聊天 | 调用链
+  const [view, setView] = useState<"chat" | "chain">("chat");
   // 右侧覆盖层开关：打开时小球消失、显示覆盖层（右上角关闭图标可收起）
   const [panelOpen, setPanelOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const session = useChatSession(sessionId);
+  // 模型调用链开关（默认关闭）：关闭时不显示「调用链」tab。
+  const chainEnabled = useModelChainEnabled();
+
+  // 会话错误 → 居中上方提示层（5 秒自动消失）。去重：同一条错误只弹一次。
+  const lastErrorRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (session.error && session.error !== lastErrorRef.current) {
+      toast(session.error, { kind: "error" });
+    }
+    lastErrorRef.current = session.error;
+  }, [session.error]);
 
   const pickQuick = (value: string) => {
     setText(value);
@@ -32,20 +51,50 @@ export default function Chat({
     inputRef.current?.focus();
   };
 
+  const switchView = (next: "chat" | "chain") => {
+    setView(next);
+    log.info(next === "chat" ? "切换到聊天视图" : "切换到调用链视图", {
+      op: "switch",
+      where: "pages/Chat.tsx#switchView",
+      fields: { view: next, sessionId: session.sessionId },
+    });
+  };
+
   return (
     <div className={`${shell.page} ${chat.page}`}>
-      <ChatHistory
-        messages={session.messages}
-        sessionId={session.sessionId}
-        hasMore={session.hasMore}
-        loadingMore={session.loadingMore}
-        onLoadMore={() => {
-          void session.loadMore();
-        }}
-        onDelete={(id) => session.removeMessage(id)}
-        onQuote={onQuote}
-        onNewSession={() => session.createNewSession()}
-      />
+      {chainEnabled && (
+        <div className={chat.tabs}>
+          <button
+            className={view === "chat" ? `${chat.tab} ${chat.tabActive}` : chat.tab}
+            onClick={() => switchView("chat")}
+          >
+            聊天
+          </button>
+          <button
+            className={view === "chain" ? `${chat.tab} ${chat.tabActive}` : chat.tab}
+            onClick={() => switchView("chain")}
+          >
+            调用链
+          </button>
+        </div>
+      )}
+      {chainEnabled && view === "chain" ? (
+        <ChainLog chain={session.chain} />
+      ) : (
+        <ChatHistory
+          key={session.sessionId ?? "new"}
+          messages={session.messages}
+          sessionId={session.sessionId}
+          hasMore={session.hasMore}
+          loadingMore={session.loadingMore}
+          onLoadMore={() => {
+            void session.loadMore();
+          }}
+          onDelete={(id) => session.removeMessage(id)}
+          onQuote={onQuote}
+          onNewSession={() => session.createNewSession()}
+        />
+      )}
       <div className={chat.composerWrap}>
         <Composer
           text={text}
@@ -55,6 +104,7 @@ export default function Chat({
           hideQuickbar
           onOpenSettings={onOpenSettings}
           sessionId={session.sessionId}
+          statusTip={{ streaming: session.streaming }}
           onSend={(t) => {
             void session.submit(t);
           }}

@@ -39,6 +39,8 @@ const DESKTOP_DIR = join(ROOT, 'dasep-desktop')
  * 运行时 overlay 隔离到临时目录，既不碰真实文件，也能确定性地验证「端口复用 vs 顺延」。
  */
 const DSH_HOME = process.env.DASEP_DSH_HOME ?? join(homedir(), '.dasep', 'dsh')
+/** dasep 自建 Agent preset 声明（脱离 vendor，dev-all 装配进 dasep profile）。 */
+const PRESET_DASEP_FILE = join(dirname(fileURLToPath(import.meta.url)), 'preset-dasep.yml')
 const DSH_PATCH = join(ROOT, 'dasep-desktop', 'host', 'dasep-frontend.patch.yml')
 /**
  * DSH webserver 首选端口（可用 `DASEP_DSH_PORT` 覆盖，便于同时跑多套 / 探针挑空闲基址）。
@@ -198,16 +200,28 @@ function buildCordisPatch(activePkgs, idMap, managed = { agentRow: null, preserv
     .join('\n')
   const agentRow = managed.agentRow !== null ? stripTrailingComments(managed.agentRow) : DEFAULT_AGENT_MODEL_ROW
   const preserved = managed.preserved.length > 0 ? `${managed.preserved.join('\n')}\n` : ''
+  // dasep 自建 Agent preset：脱离 vendor（deepseek-harness 升级不影响）。基于 DSH 官方 standard 复制，
+  // 唯一差异是 skill-filesystem 锁死技能扫描源（只扫 ~/.dasep/dsh/skills + DSH 预设内置技能）。
+  const presetYml = existsSync(PRESET_DASEP_FILE) ? readFileSync(PRESET_DASEP_FILE, 'utf8') : ''
+  const presetRows = presetYml.trim().length > 0 ? `${presetYml.trimEnd()}\n` : ''
+  // 把 DSH 默认 Agent preset 从官方 standard 指到 dasep（覆盖 web-app insert 的 agent-preset-registry config）。
+  const registryDefaultRow = [
+    '- id: agent-preset-registry',
+    '  name: "@deepseek-ai/dsh-agent-preset-registry"',
+    '  config:',
+    '    default: dasep',
+  ].join('\n')
   return `# dsh profile "dasep" —— DASEP 项目标准 profile（dev-all 自动生成）
-# dev-all 只重写「agent-default-model」与「insert」两块；其余顶层行（settings 写入的模型档案等）
-# 一律原样保留 —— 手改这些保留行是安全的。改 config/dsh-web-pkgs.json 的 active-packages 后重跑
-# \`node scripts/dev-all.js --ensure-dsh-env\`（或 pnpm dev:all）即生效。
+# dev-all 重写「agent-default-model」「agent-preset-registry」「preset-dasep」「insert」四块；其余顶层行
+# （settings 写入的模型档案等）一律原样保留 —— 手改这些保留行是安全的。改 config/dsh-web-pkgs.json 的
+# active-packages 后重跑 \`node scripts/dev-all.js --ensure-dsh-env\`（或 pnpm dev:all）即生效。
 ${agentRow}
-# ── 激活组件（来自 config/dsh-web-pkgs.json → active-packages）──
+${registryDefaultRow}
+# ── 激活组件（来自 config/dsh-web-pkgs.json → active-packages + dasep 自建 preset）──
 - insert:
 ${rows}
 ${hostRows}
-
+${presetRows}
 ${preserved}`
 }
 
@@ -522,6 +536,15 @@ function writeRuntimePatch(port) {
     return DSH_PATCH
   }
   const replaced = text.replace(portLine, `$1port: ${port}$2`)
+    // 把 dasep-frontend.patch.yml 里的路径占位符换成实际项目路径（仓库文件不再写死绝对路径，
+    // 换机器/clone 到别处也跟随 DESKTOP_DIR）。残留占位符会落到 overlay，DSH 加载即失败，
+    // 故替换后校验。
+    .replaceAll('{{DESKTOP_URL}}', pathToFileURL(DESKTOP_DIR).href)
+    .replaceAll('{{DESKTOP_PATH}}', DESKTOP_DIR.replace(/\\/g, '/'))
+  if (replaced.includes('{{DESKTOP')) {
+    modError(`运行时 overlay 生成失败：${DSH_PATCH} 存在未替换的路径占位符，回退原 overlay`)
+    return DSH_PATCH
+  }
   try {
     mkdirSync(dirname(DSH_RUNTIME_PATCH), { recursive: true })
     writeFileSync(DSH_RUNTIME_PATCH, replaced, 'utf8')

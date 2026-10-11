@@ -146,6 +146,9 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 return s.setPinned(argString(args, 'sessionId'), !!args.pinned)
             case 'list':
                 return s.list(args.pinnedOnly ? { pinnedOnly: !!args.pinnedOnly } : undefined)
+            case 'remove':
+                await s.remove(argString(args, 'sessionId'))
+                return undefined
             default:
                 throw new Error(`未知会话元数据方法：${fn}`)
         }
@@ -175,6 +178,9 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
             }
             case 'remove':
                 await m.remove(sessionId, argString(args, 'messageId'))
+                return undefined
+            case 'removeBySession':
+                await m.removeBySession(sessionId)
                 return undefined
             default:
                 throw new Error(`未知消息元数据方法：${fn}`)

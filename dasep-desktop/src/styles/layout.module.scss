@@ -1,14 +1,14 @@
-// ============ ?????CSS Module? ============
-// ?????? + ?????? + ????????????????????????????
-// ???? design/home?v2.html??? style.* ???Vite ?? camelCase?
-// .caret ???????????????? base.scss???????? :global(.caret) ??
-// ????????
+// ============ 顶部栏 + 主区 + 侧栏的 CSS Module ============
+// 布局 + 顶部栏 + 工作空间/会话/应用 导航 + 抽屉。
+// 参考 design/home-v2 的 style 提取，类名经 Vite 转 camelCase。
+// .caret 由父级 base.scss 提供，这里用 :global(.caret) 微调。
+// 侧栏为桌面端（≥1080px）显示，窄屏走底部 tabbar。
 .layout {
   display: flex;
   height: 100vh;
   overflow: hidden;
 }
-// ???????flex ???topbar + ????????????????
+// 主区：flex 撑满剩余宽度，纵向 topbar + 页面内容。
 .main {
   flex: 1;
   min-width: 0;
@@ -16,7 +16,7 @@
   flex-direction: column;
   background: var(--work-bg);
 }
-// ????????????
+// 页面内容：居中、限宽、可滚动留白。
 .page {
   flex: 1;
   width: 100%;
@@ -31,7 +31,7 @@
     padding: 22px 28px 40px;
   }
 }
-// ???????
+// 顶部栏：吸顶、半透明毛玻璃。
 .topbar {
   display: flex;
   align-items: center;
@@ -44,6 +44,7 @@
   top: 0;
   z-index: 20;
 }
+// 菜单按钮：宽屏隐藏（有侧栏时不需要）。
 .menu-btn {
   display: flex;
   align-items: center;
@@ -60,7 +61,7 @@
     display: none;
   }
 }
-// env-tag ? st?pill ??????????????? .st?pill,
+// env-tag 与 .st-pill 同构为 pill（圆角胶囊），预留最小高度。
 .env-tag {
   box-sizing: border-box;
   min-height: 30px;
@@ -71,12 +72,13 @@
   display: flex;
   justify-content: flex-start;
 }
+// 顶部 tab 组：横向滚动。
 .tb-tabs {
   display: flex;
   align-items: center;
   gap: 2px;
   padding: 3px;
-  background: transparent; // ?? var(--strip-bg); ?????????; // ?? 1px ??
+  background: transparent; // 与 tabbar 底色保持一致；分隔用 1px 描边。
   border-radius: 13px;
   max-width: 100%;
   overflow-x: auto;
@@ -149,6 +151,7 @@
   line-height: 1.5;
   flex-shrink: 0;
 }
+// 状态胶囊（如服务连接状态）。
 .st-pill {
   display: flex;
   align-items: center;
@@ -211,6 +214,7 @@
   align-items: center;
   gap: 10px;
 }
+// 顶部图标按钮（带角标）。
 .icon-btn {
   position: relative;
   width: 36px;
@@ -233,6 +237,7 @@
   width: 17px;
   height: 17px;
 }
+// 角标：右上角圆形小红点。
 .icon-btn .dot {
   position: absolute;
   top: -3px;
@@ -248,7 +253,7 @@
   justify-content: center;
   border: 2px solid var(--bg);
 }
-// ???????
+// 侧栏：桌面端（≥1080px）显示，固定 262px。
 .sidebar {
   width: 262px;
   flex-shrink: 0;
@@ -257,7 +262,7 @@
   position: sticky;
   top: 0;
   height: 100vh;
-  padding: 16px 0 12px; // ???0??????12px?????????
+  padding: 16px 0 12px; // 底部留出 12px 呼吸空间，避免贴边。
   border-right: 1px solid var(--line-soft);
   background: var(--bg);
 }
@@ -270,8 +275,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  // ??? 1.5px?????(Y?0.75) ?????????
-  // (???= 12 + tabs 36.75 + 12?tabs ??1px???? 38.75 ?36.75)
+  // logo 垂直居中微调（Y 偏移 0.75px）。
+  // 顶部高度 = 12 + tabs 36.75 + 12，tab 高度 38.75 → 36.75。
   padding: 2px 8px 1.5px;
 }
 .brand-logo {
@@ -288,7 +293,7 @@
   box-shadow: 0 6px 16px var(--brand-40);
 }
 .brand-name {
-  font-size: 14px; // ??16px?????
+  font-size: 14px; // 原 16px 略大，压缩到 14px。
   font-weight: 700;
   letter-spacing: 0.3px;
 }
@@ -297,11 +302,12 @@
   color: var(--text-3);
   margin-top: 1px;
 }
+// 导航主区：纵向滚动，占满剩余高度。
 .nav {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 9px; // ??10px??????????????????????1px
+  gap: 9px; // 原 10px 压缩 1px，避免溢出触 1px。
   overflow-y: auto;
   min-height: 0;
   scrollbar-width: none;
@@ -311,14 +317,14 @@
   display: none;
 }
 .nav-card {
-  //????????????????????????????????
+  // 让卡片融入侧栏（去边框圆角），视觉统一。
   background: transparent;
   border: none;
   border-radius: 0;
   padding: 0;
 }
-// ?????????????????????????? .nav ??
-// ????????????????????????????????6px????
+// 工作空间区块撑满剩余高度，滚动与下面内容分离。
+// 放到 .nav 内滚动，区块自身也参与 6px 间距。
 .nav-card.grow {
   flex: 1;
   min-height: 160px;
@@ -327,9 +333,9 @@
   margin: 0;
   background: transparent;
   border: none;
-  padding: 0; // ???/???????????
+  padding: 0; // 卡片自带的内边距去掉，交给内部滚动区。
 }
-// ??????????????????????????????????**?????**????????
+// 应用卡片同款，去边框圆角融入侧栏。
 .nav-card.appr-card {
   margin: 0;
   background: transparent;
@@ -338,9 +344,9 @@
   padding: 0;
 }
 .card-t1 {
-  font-size: 13.5px; // ???????(.nav?item)??
-  color: var(--text-strong); // ??????????
-  // ???????+??+????+???? .ws?root ???
+  font-size: 13.5px; // 与导航项字号一致。
+  color: var(--text-strong); // 标题用更强对比色。
+  // 标题行带上下分隔线，与工作空间 .ws-root 一致。
   width: 100%;
   border-radius: 0;
   background: var(--strip-bg);
@@ -357,7 +363,7 @@
   height: 17px;
   flex-shrink: 0;
 }
-//???????????????hover????
+// 标题名可点（hover 提亮）。
 .card-t1-name {
   cursor: pointer;
   transition: color 0.15s;
@@ -371,7 +377,7 @@
   gap: 10px;
   padding: 9px 10px;
   border-radius: var(--radius-sm);
-  color: var(--nav-text); // ??????????
+  color: var(--nav-text); // 默认弱化文字。
   cursor: pointer;
   font-size: 13.5px;
   transition: 0.15s;
@@ -386,10 +392,11 @@
   color: var(--text-strong);
   font-weight: 600;
 }
-//?????????hover ?????????????????
+// 激活项 hover 换底色。
 .nav-item.active:hover {
   background: var(--nav-active-hover);
 }
+// 激活左侧品牌色竖条指示。
 .nav-item.active::before {
   content: "";
   position: absolute;
@@ -405,6 +412,7 @@
   height: 17px;
   flex-shrink: 0;
 }
+// 新建会话按钮（右侧胶囊）。
 .nav-new-chat {
   margin-left: auto;
   display: inline-flex;
@@ -431,6 +439,7 @@
   filter: brightness(1.12);
   box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
 }
+// 右侧数字角标（如未读计数）。
 .nav-badge {
   margin-left: auto;
   font-size: 10.5px;
@@ -450,6 +459,7 @@
   color: var(--red);
   border: 1px solid var(--red-border);
 }
+// AI 功能入口行。
 .ai-row {
   display: flex;
   align-items: center;
@@ -459,7 +469,7 @@
   cursor: pointer;
   transition: 0.15s;
   font-size: 13.5px;
-  color: var(--nav-text); // ??????????
+  color: var(--nav-text); // 默认弱化文字。
 }
 .ai-row svg {
   width: 17px;
@@ -483,31 +493,31 @@
 .nav-sep {
   height: 1px;
   background: var(--line-soft);
-  margin: 2px 0 8px; // ??????????????????????
+  margin: 2px 0 8px; // 分隔线上下留白均衡。
 }
-// ?????????????? + ???(??????)?????????
+// 工作空间列表滚动区：撑满剩余，可滚动。
 .ws-wrap {
   margin-top: 2px;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  // ??????????????????????? .ws?wrap ???????????
+  // 预留滚动条位，避免内容跳动。
   scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding: 2px 0 4px;
-  letter-spacing: 0.3px; // ????????????
+  letter-spacing: 0.3px; // 列表文字间距统一。
 }
-// ????????????????????????????????? nav?item ???
+// 工作空间区块标题（不可点），与 nav-item 区分。
 .nav-item.ws-root {
   width: 100%;
   border-radius: 0;
-  color: var(--text-strong); // ??????????
+  color: var(--text-strong); // 标题用强对比色。
   background: var(--strip-bg);
   border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
-  cursor: default; // 标题不可点
+  cursor: default; // 标题不可点。
 }
 /* 「工作空间」标题右侧朝右箭头：可点 → 打开聊天窗口 */
 .ws-root .ws-root-arrow {
@@ -538,6 +548,7 @@
   height: 13px;
   margin-left: -2px;
 }
+// 折叠态：caret 旋转 90° 指向右。
 .ws-root.collapsed :global(.caret),
 .ws-head.collapsed :global(.caret) {
   transform: rotate(-90deg);
@@ -547,6 +558,7 @@
   flex-direction: column;
   gap: 2px;
 }
+// 工作空间头：图标 + 名称 + hover 操作。
 .ws-head {
   position: relative;
   display: flex;
@@ -555,7 +567,7 @@
   padding: 6px 8px;
   border-radius: 8px;
   cursor: pointer;
-  color: var(--nav-text); // ??????????
+  color: var(--nav-text); // 默认弱化文字。
   transition: 0.12s;
 }
 .ws-head:hover {
@@ -579,12 +591,13 @@
 }
 .ws-head .ws-n {
   flex: 1;
-  font-size: 13.5px; // ??12.5?????
+  font-size: 13.5px; // 原 12.5px 上调。
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+// hover 浮出的操作按钮组（重命名/更多）。
 .ws-head .ws-actions {
   display: flex;
   align-items: center;
@@ -605,13 +618,14 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  // ?????????/???
+  // 缩进以体现层级/父子。
   margin-left: 14px;
   padding: 3px 0 5px 8px;
 }
 .ws-head.collapsed + .ws-body {
   display: none;
 }
+// 会话列表滚动区（限高）。
 .sess-wrap {
   margin-top: 2px;
   max-height: 242px;
@@ -630,7 +644,7 @@
   border-radius: 8px;
   cursor: pointer;
   transition: 0.12s;
-  color: var(--nav-text); // ??????????
+  color: var(--nav-text); // 默认弱化文字。
 }
 .sess:hover {
   background: var(--white-04);
@@ -653,24 +667,24 @@
 }
 .sess .t {
   flex: 1;
-  font-size: 13.5px; // ??12.5?????
+  font-size: 13.5px; // 原 12.5px 上调。
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .sess .tm {
-  font-size: 11.5px; // ??11?????
+  font-size: 11.5px; // 原 11px 微调。
   color: var(--text-3);
   flex-shrink: 0;
 }
 .sess .tm.hot {
   color: var(--amber);
 }
-// hover???????
+// hover 时时间隐藏，给操作按钮让位。
 .sess:hover .tm {
   opacity: 0;
 }
-// hover???????????? + ??????????
+// hover 浮出的会话操作按钮组（置顶/更多）。
 .sess-actions {
   position: absolute;
   top: 50%;
@@ -714,16 +728,16 @@
 .sess-btn.pinned {
   color: var(--brand);
 }
-// hover???????????/????
+// hover 弹出的会话菜单（重命名/置顶/收藏/删除）。
 .sess-menu {
   position: absolute;
   top: calc(100% + 4px);
   right: 4px;
   z-index: 60;
   min-width: 148px;
-  // 底色 var(--work-bg)（--work-bg，与右侧工作区同色）
+  // 底色 var(--work-bg)，与右侧工作区同色。
   background: var(--work-bg);
-  // 明亮描边 + 内侧上高光 / 下暗边 + 外投影：做出凸起的 3D 层次
+  // 明亮描边 + 内侧上高光 / 下暗边 + 外投影：做出凸起的 3D 层次。
   border: 1px solid var(--white-18);
   border-radius: 10px;
   box-shadow:
@@ -760,7 +774,7 @@
   background: var(--red-soft);
   color: var(--red);
 }
-// 禁用条目（如默认工作空间的「移除空间」）：置灰、不可点
+// 禁用条目（如默认工作空间的「移除空间」）：置灰、不可点。
 .sess-menu-item[data-disabled="true"] {
   color: var(--text-3);
   cursor: not-allowed;
@@ -769,14 +783,14 @@
   background: transparent;
   color: var(--text-3);
 }
-// 选中态（如「收藏」）：品牌色高亮
+// 选中态（如「收藏」）：品牌色高亮。
 .sess-menu-item[data-active="true"] {
   color: var(--brand);
 }
 .sess-menu-item[data-active="true"]:hover {
   color: var(--brand);
 }
-// 条目补充提示（如「新会话中继续」）：悬浮时显示在条目上方
+// 条目补充提示（如「新会话中继续」）：悬浮时显示在条目上方。
 .sess-menu-item[data-tip]::after {
   content: attr(data-tip);
   position: absolute;
@@ -798,7 +812,7 @@
 .sess-menu-item[data-tip]:hover::after {
   opacity: 1;
 }
-// ????????
+// 重命名编辑框。
 .sess-edit {
   flex: 1;
   min-width: 0;
@@ -816,27 +830,27 @@
 .sess-edit input:focus {
   border-color: var(--brand);
 }
-// ??????? .ws?empty
+// 空态提示。
 .ws-empty {
   font-size: 11.5px;
   color: var(--text-3);
   padding: 5px 8px;
   text-align: center;
 }
-// ?????????????5????19 + gap2 +?????6 ?180???????
-// ?????????????????????????????
+// 应用列表滚动区：5 项 × 19 + gap2 + 下 6 = 180 封顶，超出滚动。
+// 与工作空间列表同风格，缩进对齐。
 .appr-wrap {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 2px 0 4px 14px; // ????????????
+  padding: 2px 0 4px 14px; // 与工作空间列表对齐缩进。
   max-height: 180px;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  letter-spacing: 0.3px; // ????????????
+  letter-spacing: 0.3px; // 列表文字间距统一。
 }
-// ???? / ???? ????????px??6px??????????????(data?sb)
-// ?????nav?card ?? var(--bg) ?#111215?
+// 应用 / 工作空间滚动条：透明，悬浮时（data-sb=on）显示 3px 细条。
+// 卡片区域底色用 var(--bg)，与侧栏 #111215 一致。
 .appr-wrap,
 .ws-wrap {
   scrollbar-width: thin;
@@ -865,6 +879,7 @@
 .ws-wrap[data-sb="on"]::-webkit-scrollbar-thumb {
   opacity: 1;
 }
+// 单个应用行。
 .appr {
   display: flex;
   align-items: center;
@@ -879,16 +894,17 @@
 }
 .appr .a-title {
   flex: 1;
-  font-size: 13.5px; // ??12.5?????
-  color: var(--nav-text); // ??????????
+  font-size: 13.5px; // 原 12.5px 上调。
+  color: var(--nav-text); // 默认弱化文字。
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .appr .a-sub {
-  font-size: 12px; // ??11?????
+  font-size: 12px; // 原 11px 微调。
   color: var(--text-3);
 }
+// 应用类型角标。
 .a-tag {
   font-size: 10.5px;
   padding: 1px 6px;
@@ -913,14 +929,14 @@
   color: var(--violet);
 }
 .side-foot {
-  padding: 6px 4px 0; // ??10px????????????
+  padding: 6px 4px 0; // 原 10px 收窄，给内容更多空间。
   border-top: 1px solid var(--line-soft);
 }
 .user-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 8px 0; // ??6px
+  padding: 4px 8px 0; // 原 6px 收窄。
 }
 .avatar {
   width: 32px;
@@ -943,6 +959,7 @@
   font-size: 11px;
   color: var(--text-3);
 }
+// 用户行齿轮（设置入口）。
 .user-row .gear {
   margin-left: auto;
   color: var(--text-3);
@@ -963,7 +980,7 @@
   color: var(--text);
   background: var(--white-05);
 }
-// ???????????????
+// 遮罩：移动端抽屉打开时覆盖。
 .mask {
   display: none;
   position: fixed;
@@ -974,7 +991,7 @@
 .mask.show {
   display: block;
 }
-// ?????????
+// 底部 tabbar：窄屏显示，替代侧栏。
 .tabbar {
   display: flex;
   position: fixed;
@@ -1010,7 +1027,7 @@
   width: 20px;
   height: 20px;
 }
-// ????????
+// 抽屉：移动端左侧滑出导航。
 .drawer {
   display: flex;
   flex-direction: column;
@@ -1021,7 +1038,7 @@
   z-index: 80;
   width: 282px;
   background: var(--bg);
-  padding: 16px 0 12px; // ????????????0??????12px
+  padding: 16px 0 12px; // 顶部留安全区，底部 12px。
   transform: translateX(-105%);
   transition: 0.25s;
 }

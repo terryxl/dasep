@@ -260,6 +260,19 @@
   border-bottom: 1px solid var(--line-soft);
   margin-bottom: 3px;
 }
+// 发送状态提示条（模型生成中 / 会话错误）：附着在输入框容器内顶部，永远紧贴输入框
+.tip-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.tip-bar-busy {
+  color: var(--accent, #4f46e5);
+}
 // 引用回复上下文条：附着在聊天窗口上边框（首行，顶部圆角随 .composer 裁切）
 .quote-bar {
   display: flex;

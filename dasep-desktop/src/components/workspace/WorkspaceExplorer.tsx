@@ -5,6 +5,7 @@ import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import { ICONS } from "../icons";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import SessionRow, { type SessionRowItem } from "../SessionRow";
+import ConfirmDialog from "../ConfirmDialog";
 import styles from "../../styles/workspace-explorer.module.scss";
 
 const log = uiLogger("dasep-ui.workspace-explorer");
@@ -67,6 +68,7 @@ export default function WorkspaceExplorer({
   const [tasks, setTasks] = useState<Task[]>([]);
   const [pinned, setPinned] = useState<string[]>([]);
   const [removed, setRemoved] = useState<Set<string>>(() => new Set());
+  const [confirmRemoveTask, setConfirmRemoveTask] = useState<{ id: string; title: string } | null>(null);
   const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
@@ -81,27 +83,32 @@ export default function WorkspaceExplorer({
   // 拉取真实会话（任务）：工作空间拿 DSH 注册表，任务按 cwd 归属到工作空间。
   useEffect(() => {
     let alive = true;
-    rpc
-      .listSessions()
-      .then((list) => {
+    const load = async () => {
+      try {
+        const [list, metaRows] = await Promise.all([rpc.listSessions(), rpc.listSessionMeta()]);
         if (!alive) return;
+        // 过滤已软删除的会话（删除后重启不重现）。
+        const deletedIds = new Set(metaRows.filter((m) => m.deleted === 1).map((m) => m.session_id));
         setRealTasks(
-          list.map((s) => ({
-            id: s.sessionId,
-            cwd: s.cwd ?? "",
-            title: s.blank ? "新会话" : `会话 ${s.sessionId.slice(0, 8)}`,
-            time: relativeTime(s.updatedAt),
-            hot: s.running,
-          })),
+          list
+            .filter((s) => !deletedIds.has(s.sessionId))
+            .map((s) => ({
+              id: s.sessionId,
+              cwd: s.cwd ?? "",
+              title: s.blank ? "新会话" : `会话 ${s.sessionId.slice(0, 8)}`,
+              time: relativeTime(s.updatedAt),
+              hot: s.running,
+            })),
         );
-      })
-      .catch((err: unknown) => {
+      } catch (err: unknown) {
         log.warn("会话列表拉取失败（工作空间照常显示）", {
           op: "read",
           where: "components/workspace/WorkspaceExplorer.tsx#useEffect",
           fields: errorFields(err),
         });
-      });
+      }
+    };
+    void load();
     return () => {
       alive = false;
     };
@@ -143,21 +150,68 @@ export default function WorkspaceExplorer({
     setCollapsed({});
   }, [kw]);
 
-  const togglePin = (id: string) =>
+  const togglePin = (id: string) => {
+    const next = !pinned.includes(id);
     setPinned((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+    log.info(next ? "置顶会话（浮层）" : "取消置顶会话（浮层）", {
+      op: "update",
+      where: "components/workspace/WorkspaceExplorer.tsx#togglePin",
+      fields: { sessionId: id },
+    });
+  };
 
-  const renameTask = (id: string, title: string) =>
+  const renameTask = (id: string, title: string) => {
     setTasks((list) => list.map((t) => (t.id === id ? { ...t, title } : t)));
+    log.info("重命名会话（浮层）", {
+      op: "update",
+      where: "components/workspace/WorkspaceExplorer.tsx#renameTask",
+      fields: { sessionId: id, title },
+    });
+  };
 
   const removeTask = (id: string) => {
+    const target = realTasks.find((t) => t.id === id);
+    // 先弹确认框，确认后才真正删除（与侧栏一致）。
+    setConfirmRemoveTask({ id, title: target?.title ?? id });
+  };
+
+  /** 真正删除会话（浮层）：归档（workspace/archiveSession，从列表消失）+ 清空会话/消息元数据 + 本地移除。 */
+  const doRemoveTask = async (id: string) => {
+    const target = realTasks.find((t) => t.id === id);
+    log.info("删除会话（浮层）", {
+      op: "remove",
+      where: "components/workspace/WorkspaceExplorer.tsx#doRemoveTask",
+      fields: { sessionId: id, cwd: target?.cwd ?? null },
+    });
+    // 本地先移除（立即生效）。
     setRemoved((r) => new Set(r).add(id));
     setPinned((p) => p.filter((x) => x !== id));
+    try {
+      await rpc.archiveSession(id);
+      await rpc.deleteSessionMeta(id);
+      log.info("删除会话完成（浮层，已归档 + 清理会话/消息元数据）", {
+        op: "remove",
+        where: "components/workspace/WorkspaceExplorer.tsx#doRemoveTask",
+        fields: { sessionId: id },
+      });
+    } catch (err: unknown) {
+      log.warn("删除会话后端清理失败（浮层，已从列表移除，重启可能重新出现）", {
+        op: "remove",
+        where: "components/workspace/WorkspaceExplorer.tsx#doRemoveTask",
+        fields: errorFields(err, { sessionId: id }),
+      });
+    }
   };
 
   /** 在该工作空间新建会话：设为当前工作空间并打开聊天窗口（浮层随之收起）。 */
   const startSession = (path: string) => {
     selectPath(path);
     onOpenChat();
+    log.info("新建会话（浮层，切换工作空间）", {
+      op: "create",
+      where: "components/workspace/WorkspaceExplorer.tsx#startSession",
+      fields: { cwd: path },
+    });
   };
 
   return (
@@ -265,6 +319,26 @@ export default function WorkspaceExplorer({
           {rows.length === 0 && <div className={styles.empty}>没有匹配的工作空间</div>}
         </div>
       </aside>
+
+      {confirmRemoveTask && (
+        <ConfirmDialog
+          title="删除会话"
+          description={
+            <>
+              确定要删除会话「
+              <strong>{confirmRemoveTask.title}</strong>
+              」吗？会话及其消息元数据（标签 / 收藏 / 模型上下文）将一并删除。
+            </>
+          }
+          confirmText="删除"
+          danger
+          onConfirm={() => {
+            void doRemoveTask(confirmRemoveTask.id);
+            setConfirmRemoveTask(null);
+          }}
+          onCancel={() => setConfirmRemoveTask(null)}
+        />
+      )}
     </div>
   );
 }

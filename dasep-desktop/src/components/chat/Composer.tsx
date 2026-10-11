@@ -34,6 +34,7 @@ export default function Composer({
   onOpenSettings,
   sessionId,
   onSend,
+  statusTip,
 }: {
   text: string;
   onText: (v: string) => void;
@@ -48,6 +49,8 @@ export default function Composer({
   sessionId?: string | null;
   /** 提交一条消息（聊天页传入；缺省时维持原行为——只清空不提交，首页不受影响）。 */
   onSend?: (text: string) => void;
+  /** 生成中状态提示：渲染在输入框容器内顶部，贴合输入框。会话错误不在这里，走聊天页顶部 Toast。 */
+  statusTip?: { streaming: boolean };
 }) {
   const [max, setMax] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
@@ -122,6 +125,11 @@ export default function Composer({
   return (
     <>
       <div className={max ? `${home.composer} ${home.max}` : home.composer} ref={composerRef}>
+        {statusTip?.streaming && (
+          <div className={`${home.tipBar} ${home.tipBarBusy}`} role="status">
+            正在生成…
+          </div>
+        )}
         {quote && (
           <div className={home.quoteBar}>
             <span className={home.quoteText}>{quote.text}</span>

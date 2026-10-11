@@ -4,6 +4,7 @@ import os from "node:os";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import type { IncomingMessage } from "node:http";
+import net from "node:net";
 
 // Tauri 开发环境下由宿主提供的 host（如局域网真机调试）
 const host = process.env.TAURI_DEV_HOST;
@@ -167,6 +168,52 @@ function dshApiProxy(): Plugin {
         const ct = upstream.headers.get("content-type");
         if (ct) res.setHeader("content-type", ct);
         res.end(buf);
+      });
+
+      // follow/control 等实时流端点（/api/remote.mux）走 WebSocket upgrade：
+      // dshApiProxy 的 middleware 只覆盖 HTTP /api/*，不处理 upgrade；这里补一个 WS 隧道，
+      // 复用同一 token→cookie 交换，把 /api/remote.mux 的升级转发到 DSH。
+      // 没有它，前端 follow（stream.ts 连 ws://同源/api/remote.mux）在 dev 下连不通 DSH，
+      // 收不到任何增量帧 → 聊天 30s 超时（生产同源托管 dist 时天然可用）。
+      server.httpServer?.on("upgrade", (req, socket, head) => {
+        if (!req.url || !req.url.startsWith("/api/remote.mux")) return;
+        void (async () => {
+          const origin = await ensureReady();
+          if (origin === null || cookie === null) {
+            socket.destroy();
+            return;
+          }
+          const u = new URL(origin);
+          const up = net.createConnection(Number(u.port), u.hostname, () => {
+            const key = typeof req.headers["sec-websocket-key"] === "string" ? req.headers["sec-websocket-key"] : "";
+            const ver = typeof req.headers["sec-websocket-version"] === "string" ? req.headers["sec-websocket-version"] : "13";
+            up.write(
+              [
+                `GET /api/remote.mux HTTP/1.1`,
+                `Host: ${u.hostname}:${u.port}`,
+                `Connection: Upgrade`,
+                `Upgrade: websocket`,
+                `Cookie: ${cookie}`,
+                `Sec-WebSocket-Key: ${key}`,
+                `Sec-WebSocket-Version: ${ver}`,
+                ``,
+                ``,
+              ].join("\r\n"),
+            );
+            if (head && head.length) up.write(head);
+            up.on("data", (d: Buffer) => {
+              if (!socket.destroyed) socket.write(d);
+            });
+            socket.on("data", (d: Buffer) => {
+              if (!up.destroyed) up.write(d);
+            });
+            up.on("close", () => socket.destroy());
+            socket.on("close", () => up.destroy());
+            up.on("error", () => socket.destroy());
+            socket.on("error", () => up.destroy());
+          });
+          up.on("error", () => socket.destroy());
+        })();
       });
     },
   };

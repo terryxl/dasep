@@ -82,6 +82,8 @@ export default function AiSidebarWorkspaces({
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   // 待确认移除的工作空间 id：非空时弹出确认框。
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  // 待确认删除的会话：非空时弹出确认框。
+  const [confirmRemoveSession, setConfirmRemoveSession] = useState<{ id: string; title: string } | null>(null);
   // 默认折叠所有工作空间，只展开第一个（置顶恒展开）；仅在列表首次到达时初始化一次。
   const collapsedSeeded = useRef(false);
 
@@ -94,7 +96,9 @@ export default function AiSidebarWorkspaces({
         const [list, metaRows] = await Promise.all([rpc.listSessions(), rpc.listSessionMeta()]);
         if (!alive) return;
         const metaBy = new Map(metaRows.map((m) => [m.session_id, m]));
-        setSessions(list.map((s) => rowOf(s, metaBy.get(s.sessionId)?.user_title ?? null)));
+        // 过滤已软删除的会话（删除后重启不重现）。
+        const deletedIds = new Set(metaRows.filter((m) => m.deleted === 1).map((m) => m.session_id));
+        setSessions(list.filter((s) => !deletedIds.has(s.sessionId)).map((s) => rowOf(s, metaBy.get(s.sessionId)?.user_title ?? null)));
         setPinned(metaRows.filter((m) => m.pinned === 1).map((m) => m.session_id));
       } catch (err: unknown) {
         // 会话列表拉取失败：工作空间照样显示，会话区留空，不打扰用户。
@@ -171,6 +175,10 @@ export default function AiSidebarWorkspaces({
   const isDefaultWorkspace = (ws: { path: string }) =>
     defaultKey !== null && canonicalPath(ws.path) === defaultKey;
 
+  /** 该工作空间下面是否还有会话/消息任务（有则不可移除）。 */
+  const hasSessions = (ws: { path: string }) =>
+    (byWorkspace.get(canonicalPath(ws.path))?.length ?? 0) > 0;
+
   const togglePin = (id: string) => {
     const next = !pinned.includes(id);
     log.info(next ? "置顶会话" : "取消置顶会话", {
@@ -216,6 +224,11 @@ export default function AiSidebarWorkspaces({
         selectPath(s.cwd);
         const ws = workspaces.find((w) => canonicalPath(w.path) === canonicalPath(s.cwd!));
         if (ws) setCollapsed((c) => ({ ...c, [ws.workspaceId]: false }));
+        log.info("打开会话（切换工作空间）", {
+          op: "open",
+          where: "components/AiSidebarWorkspaces.tsx#openChatIn",
+          fields: { sessionId: sid, cwd: s.cwd },
+        });
       }
     }
     onOpenChat(sid);
@@ -223,13 +236,37 @@ export default function AiSidebarWorkspaces({
 
   const removeSession = (id: string) => {
     const target = sessions.find((s) => s.id === id);
-    log.info("删除会话（仅侧栏本地移除）", {
+    setMenuFor(null);
+    // 先弹确认框，确认后才真正删除。
+    setConfirmRemoveSession({ id, title: target?.title ?? id });
+  };
+
+  /** 真正删除会话：归档（workspace/archiveSession，从分组列表消失）+ 清空会话/消息元数据 + 本地移除。 */
+  const doRemoveSession = async (id: string) => {
+    const target = sessions.find((s) => s.id === id);
+    log.info("删除会话", {
       op: "remove",
-      where: "components/AiSidebarWorkspaces.tsx#removeSession",
+      where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
       fields: { sessionId: id, cwd: target?.cwd ?? null },
     });
+    // 本地先移除（立即生效）
     setSessions((list) => list.filter((s) => s.id !== id));
     setPinned((p) => p.filter((x) => x !== id));
+    try {
+      await rpc.archiveSession(id);
+      await rpc.deleteSessionMeta(id);
+      log.info("删除会话完成（已归档 + 清理会话/消息元数据）", {
+        op: "remove",
+        where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
+        fields: { sessionId: id },
+      });
+    } catch (err: unknown) {
+      log.warn("删除会话后端清理失败（已从列表移除，重启可能重新出现）", {
+        op: "remove",
+        where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
+        fields: errorFields(err, { sessionId: id }),
+      });
+    }
   };
 
   /** 移除工作空间：先从侧栏移除（立即生效），再调 `workspace/delete` 在 DSH 注册表真删；
@@ -238,8 +275,8 @@ export default function AiSidebarWorkspaces({
     setMenuFor(null);
     const ws = findWorkspace(workspaceId);
     if (!ws) return;
-    // 默认工作空间受保护：不可移除。
-    if (isDefaultWorkspace(ws)) return;
+    // 默认工作空间受保护：不可移除；下面有会话/任务的工作空间也不可移除（需先清空）。
+    if (isDefaultWorkspace(ws) || hasSessions(ws)) return;
     const own = new Set(byWorkspace.get(canonicalPath(ws.path))?.map((s) => s.id) ?? []);
     setRemoved((r) => new Set(r).add(workspaceId));
     setSessions((list) => list.filter((s) => !own.has(s.id)));
@@ -421,8 +458,12 @@ export default function AiSidebarWorkspaces({
                       label: "移除空间",
                       icon: ICONS["trash"],
                       danger: true,
-                      disabled: isDefaultWorkspace(ws),
-                      tip: isDefaultWorkspace(ws) ? "默认工作空间不可移除" : undefined,
+                      disabled: isDefaultWorkspace(ws) || hasSessions(ws),
+                      tip: isDefaultWorkspace(ws)
+                        ? "默认工作空间不可移除"
+                        : hasSessions(ws)
+                          ? "该工作空间下有会话/任务，请先清空再移除"
+                          : undefined,
                       onClick: () => {
                         setMenuFor(null);
                         setConfirmRemove(ws.workspaceId);
@@ -469,6 +510,26 @@ export default function AiSidebarWorkspaces({
             setConfirmRemove(null);
           }}
           onCancel={() => setConfirmRemove(null)}
+        />
+      )}
+
+      {confirmRemoveSession && (
+        <ConfirmDialog
+          title="删除会话"
+          description={
+            <>
+              确定要删除会话「
+              <strong>{confirmRemoveSession.title}</strong>
+              」吗？会话及其消息元数据（标签 / 收藏 / 模型上下文）将一并删除。
+            </>
+          }
+          confirmText="删除"
+          danger
+          onConfirm={() => {
+            void doRemoveSession(confirmRemoveSession.id);
+            setConfirmRemoveSession(null);
+          }}
+          onCancel={() => setConfirmRemoveSession(null)}
         />
       )}
     </>

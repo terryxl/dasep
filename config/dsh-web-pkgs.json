@@ -4,7 +4,8 @@
     "@deepseek-ai/dsh-workspace",
     "@deepseek-ai/dsh-api-session-controller",
     "@deepseek-ai/dsh-client-file-upload",
-    "@deepseek-ai/dsh-api-settings-controller"
+    "@deepseek-ai/dsh-api-settings-controller",
+    "@deepseek-ai/dsh-client-ui-conversation"
   ],
   "all-packages": [
     "@deepseek-ai/dsh-workspace",
@@ -24,12 +25,14 @@
     "@deepseek-ai/dsh-session-stats",
     "@deepseek-ai/dsh-session-turn-outline",
     "@deepseek-ai/dsh-message-feedback",
+    "@deepseek-ai/dsh-credentials-local",
     "@deepseek-ai/dsh-storage-sqlite",
     "@deepseek-ai/dsh-app-boot",
     "@deepseek-ai/dsh-client-connection",
     "@deepseek-ai/dsh-client-modules",
     "@deepseek-ai/dsh-client-resources",
     "@deepseek-ai/dsh-client-hmr",
+    "@deepseek-ai/dsh-client-ui-conversation",
     "@deepseek-ai/dsh-cordis-client-runner",
     "@deepseek-ai/dsh-cordis-host-runner",
     "@deepseek-ai/dsh-launch-environment",

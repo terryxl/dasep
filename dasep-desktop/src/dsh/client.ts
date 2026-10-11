@@ -447,6 +447,10 @@ export interface DasepClient {
   setMessageSummary(sessionId: string, messageId: string, summary: string | null): Promise<MessageMetaRow>
   /** 删除一条消息元数据。 */
   removeMessageMeta(sessionId: string, messageId: string): Promise<void>
+  /** 删除一个会话的全部元数据（会话元数据 + 该会话全部消息元数据）；删除会话时同步清理。 */
+  deleteSessionMeta(sessionId: string): Promise<void>
+  /** 归档一个会话（workspace 通道：会话从工作空间分组/列表消失）。 */
+  archiveSession(sessionId: string): Promise<void>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -634,6 +638,12 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setSummary`, { args: { sessionId, messageId, summary } }),
     removeMessageMeta: (sessionId: string, messageId: string) =>
       caller.call<void>(`${DASEP_META_CHANNEL}/messageMeta/remove`, { args: { sessionId, messageId } }),
+    deleteSessionMeta: async (sessionId: string) => {
+      await caller.call<void>(`${DASEP_META_CHANNEL}/sessionMeta/remove`, { args: { sessionId } })
+      await caller.call<void>(`${DASEP_META_CHANNEL}/messageMeta/removeBySession`, { args: { sessionId } })
+    },
+    archiveSession: (sessionId: string) =>
+      caller.call<void>(`${WORKSPACE_CHANNEL}/archiveSession`, { args: { request: { sessionId } } }),
   }
 }
 

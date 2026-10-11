@@ -37,6 +37,7 @@ export default function MessageScrubber({
   containerRef: RefObject<HTMLDivElement | null>;
 }) {
   const [marks, setMarks] = useState<Mark[]>([]);
+  const [hover, setHover] = useState<number | null>(null);
 
   /** 量取每条消息根元素相对容器视口顶部的纵向位置（滚动时实时变化）。 */
   const measure = useCallback(() => {
@@ -85,11 +86,21 @@ export default function MessageScrubber({
     return `var(${tagColorVar(first?.color ?? "gray-2")})`;
   };
 
-  if (marks.length === 0) return null;
+  // 横线可见条宽度：hover 时当前条 ×2、上下两条 ×1.5；否则基准 9px。
+  const BASE = 9;
+  const widthOf = (i: number): number => {
+    if (hover === null) return BASE;
+    if (hover === i) return BASE * 2;
+    if (Math.abs(hover - i) === 1) return BASE * 1.5;
+    return BASE;
+  };
+
+  // 仅一条消息时不显示横条
+  if (marks.length <= 1) return null;
 
   return (
     <div className={chat.scrub}>
-      {marks.map((mk) => {
+      {marks.map((mk, i) => {
         const m = messages.find((x) => x.id === mk.id);
         if (!m) return null;
         const color = colorOf(m);
@@ -99,11 +110,17 @@ export default function MessageScrubber({
             key={mk.id}
             type="button"
             className={chat.scrubMark}
-            style={{ top: mk.top, ...(color ? { background: color } : {}) }}
             title={tip}
             aria-label={m.role === "user" ? `定位到提问：${tip.slice(0, 50)}` : `定位到回答：${tip.slice(0, 50)}`}
+            onMouseEnter={() => setHover(i)}
+            onMouseLeave={() => setHover(null)}
             onClick={() => jump(mk.id)}
-          />
+          >
+            <span
+              className={chat.scrubBar}
+              style={{ ...(color ? { background: color } : {}), width: widthOf(i) }}
+            />
+          </button>
         );
       })}
     </div>

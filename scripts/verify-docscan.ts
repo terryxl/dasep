@@ -9,6 +9,7 @@
  * 运行：`node scripts/verify-docscan.ts`（DASEP_ENV=dev 读取仓库 config/app.json）。
  */
 import { MiniContext } from '../host/context.ts'
+import { fileURLToPath } from 'node:url'
 import { createConfigStore } from '../dasep-storage/src/config/factory.ts'
 import {
     setDocScanEnabled,
@@ -19,7 +20,7 @@ import { isScopeScanning } from '../dasep-plugins/ai-capability/dasep-doc-pipeli
 async function main(): Promise<void> {
     const ctx = new MiniContext()
     // 与宿主装配一致：dev 下读仓库 config/app.json
-    ctx.provide('dasepConfig', createConfigStore({ configDir: 'E:/Project/dasep/config' }))
+    ctx.provide('dasepConfig', createConfigStore({ configDir: fileURLToPath(new URL('../config', import.meta.url)) }))
 
     const cfg = await loadConfig(ctx)
     console.log('[verify] app.json docPipeline config =', JSON.stringify(cfg, null, 2))

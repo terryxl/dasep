@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReactNode, Ref } from "react";
+import type { CSSProperties, ReactNode, Ref } from "react";
 import chat from "../../styles/chat.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import { useChatTags } from "../../hooks/useChatTags";
@@ -151,6 +151,8 @@ function MessageRow({
   /** 标签变更上报（键=DSH MessageId）：ChatHistory 汇总后供左侧滚动指示条着色。 */
   onTagsChange?: (messageId: string, tags: string[]) => void;
 }) {
+  // 流式条目（未定稿）id 为 stream:*：回复未完成时不显示操作按钮。
+  const isStreaming = msg.id.startsWith("stream:");
   const rpc = createRpcClient();
   const [copied, setCopied] = useState(false);
   const [vote, setVote] = useState<"up" | "down" | null>(null);
@@ -230,6 +232,11 @@ function MessageRow({
   }, [anchor]);
 
   const copy = () => {
+    log.info("复制消息", {
+      op: "copy",
+      where: "components/chat/ChatHistory.tsx#copy",
+      fields: { sessionId, messageId: msg.messageId ?? null, length: msg.text.length },
+    });
     navigator.clipboard?.writeText(msg.text).then(
       () => {
         setCopied(true);
@@ -245,6 +252,11 @@ function MessageRow({
   const toggleTag = (id: string) => {
     const next = tags.includes(id) ? tags.filter((x) => x !== id) : [...tags, id];
     setTags(next);
+    log.info(`设置标签：${next.length ? next.join(",") : "（清空）"}`, {
+      op: "update",
+      where: "components/chat/ChatHistory.tsx#toggleTag",
+      fields: { sessionId, messageId: msg.messageId ?? null, tags: next },
+    });
     if (msg.messageId) onTagsChange?.(msg.messageId, next);
     if (metaKey) {
       rpc
@@ -259,6 +271,11 @@ function MessageRow({
   const toggleFav = () => {
     const next = !faved;
     setFaved(next);
+    log.info(next ? "收藏消息" : "取消收藏", {
+      op: "update",
+      where: "components/chat/ChatHistory.tsx#toggleFav",
+      fields: { sessionId, messageId: msg.messageId ?? null, favorite: next },
+    });
     if (metaKey) {
       rpc
         .setMessageFavorite(sessionId!, msg.messageId!, next)
@@ -272,6 +289,11 @@ function MessageRow({
   const toggleContext = () => {
     const next = !inContext;
     setInContext(next);
+    log.info(next ? "加入模型上下文" : "从模型上下文移除", {
+      op: "update",
+      where: "components/chat/ChatHistory.tsx#toggleContext",
+      fields: { sessionId, messageId: msg.messageId ?? null, inContext: next },
+    });
     if (metaKey) {
       rpc
         .setMessageInContext(sessionId!, msg.messageId!, next)
@@ -303,7 +325,8 @@ function MessageRow({
     </button>
   );
 
-  // 标签入口：未选时是图标按钮；选中后图标隐去，改为一排圆点（各用标签真实颜色，头像式堆叠），点开 TagPicker 管理全部
+  // 标签入口：未选时是图标按钮；选中后图标隐去，改为一排小圆徽章
+  // （图标 + 标签设置色 + 外圈小圆），头像式堆叠，点开 TagPicker 管理全部
   const tagButton = (ref: Ref<HTMLButtonElement>) => (
     <button
       ref={ref}
@@ -320,8 +343,10 @@ function MessageRow({
               <span
                 key={id}
                 className={chat.dot}
-                style={{ background: `var(${tagColorVar(t?.color ?? "gray-2")})` }}
-              />
+                style={{ "--c": `var(${tagColorVar(t?.color ?? "gray-2")})` } as CSSProperties}
+              >
+                {ICONS[t?.icon ?? "tag"]}
+              </span>
             );
           })}
     </button>
@@ -373,6 +398,11 @@ function MessageRow({
       icon: ICONS["summary"],
       onClick: () => {
         setAnchor(null);
+        log.info("点击摘要（暂未实现）", {
+          op: "summarize",
+          where: "components/chat/ChatHistory.tsx#menu",
+          fields: { sessionId, messageId: msg.messageId ?? null },
+        });
         summarize();
       },
     },
@@ -382,6 +412,11 @@ function MessageRow({
       icon: ICONS["refresh"],
       onClick: () => {
         setAnchor(null);
+        log.info("点击重新生成（暂未实现）", {
+          op: "regenerate",
+          where: "components/chat/ChatHistory.tsx#menu",
+          fields: { sessionId, messageId: msg.messageId ?? null },
+        });
         regenerate();
       },
     },
@@ -401,6 +436,11 @@ function MessageRow({
       icon: ICONS["reply"],
       onClick: () => {
         setAnchor(null);
+        log.info("引用回复", {
+          op: "quote",
+          where: "components/chat/ChatHistory.tsx#menu",
+          fields: { sessionId, messageId: msg.messageId ?? null },
+        });
         onQuote?.(msg.text);
       },
     },
@@ -410,6 +450,11 @@ function MessageRow({
       icon: ICONS["translate"],
       onClick: () => {
         setAnchor(null);
+        log.info("点击翻译（暂未实现）", {
+          op: "translate",
+          where: "components/chat/ChatHistory.tsx#menu",
+          fields: { sessionId, messageId: msg.messageId ?? null },
+        });
         translate();
       },
     },
@@ -419,6 +464,11 @@ function MessageRow({
       icon: ICONS["chat"],
       onClick: () => {
         setAnchor(null);
+        log.info("新会话中继续", {
+          op: "newSession",
+          where: "components/chat/ChatHistory.tsx#menu",
+          fields: { sessionId, messageId: msg.messageId ?? null },
+        });
         onNewSession?.();
       },
     },
@@ -428,6 +478,11 @@ function MessageRow({
       icon: ICONS["share"],
       onClick: () => {
         setAnchor(null);
+        log.info("点击分享（暂未实现）", {
+          op: "share",
+          where: "components/chat/ChatHistory.tsx#menu",
+          fields: { sessionId, messageId: msg.messageId ?? null },
+        });
         share();
       },
     },
@@ -448,51 +503,61 @@ function MessageRow({
       <span className={chat.avatar}>D</span>
       <div className={chat.col}>
         <div className={chat.name}>Dasep</div>
+        {msg.reasoning ? (
+          <details className={chat.thinking} open={isStreaming}>
+            <summary>思考过程</summary>
+            <div className={chat.thinkingBody}>{renderText(msg.reasoning)}</div>
+          </details>
+        ) : null}
         <div className={chat.bubble}>{renderText(msg.text)}</div>
         <div className={chat.meta}>
-          {tagButton(tagBtnRef)}
-          <button
-            className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
-            data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-            aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-            onClick={toggleContext}
-          >
-            {ICONS["link"]}
-          </button>
-          {iconBtn("copy", copied ? "已复制" : "复制", copy)}
-          {iconBtn("like", vote === "up" ? "取消点赞" : "点赞", () => onVote("up"), vote === "up")}
-          {iconBtn(
-            "dislike",
-            vote === "down" ? "取消点踩" : "点踩",
-            () => onVote("down"),
-            vote === "down",
+          {!isStreaming && (
+            <>
+              {tagButton(tagBtnRef)}
+              <button
+                className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
+                data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+                aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+                onClick={toggleContext}
+              >
+                {ICONS["link"]}
+              </button>
+              {iconBtn("copy", copied ? "已复制" : "复制", copy)}
+              {iconBtn("like", vote === "up" ? "取消点赞" : "点赞", () => onVote("up"), vote === "up")}
+              {iconBtn(
+                "dislike",
+                vote === "down" ? "取消点踩" : "点踩",
+                () => onVote("down"),
+                vote === "down",
+              )}
+              {iconBtn("download", "导出", exportMsg)}
+              <span className={chat.moreWrap} ref={wrapRef}>
+                <button
+                  className={chat.act}
+                  data-tip="更多操作"
+                  aria-label="更多操作"
+                  onClick={(e) =>
+                    anchor ? setAnchor(null) : setAnchor({ x: e.clientX, y: e.clientY })
+                  }
+                >
+                  <IconDots />
+                </button>
+                {anchor && (
+                  <MoreMenu
+                    items={menuItems}
+                    style={{
+                      position: "fixed",
+                      right: "auto",
+                      bottom: "auto",
+                      width: "max-content",
+                      left: pos ? pos.x : anchor.x + 10,
+                      top: pos ? pos.y : anchor.y + 10,
+                    }}
+                  />
+                )}
+              </span>
+            </>
           )}
-          {iconBtn("download", "导出", exportMsg)}
-          <span className={chat.moreWrap} ref={wrapRef}>
-            <button
-              className={chat.act}
-              data-tip="更多操作"
-              aria-label="更多操作"
-              onClick={(e) =>
-                anchor ? setAnchor(null) : setAnchor({ x: e.clientX, y: e.clientY })
-              }
-            >
-              <IconDots />
-            </button>
-            {anchor && (
-              <MoreMenu
-                items={menuItems}
-                style={{
-                  position: "fixed",
-                  right: "auto",
-                  bottom: "auto",
-                  width: "max-content",
-                  left: pos ? pos.x : anchor.x + 10,
-                  top: pos ? pos.y : anchor.y + 10,
-                }}
-              />
-            )}
-          </span>
           <span className={chat.time}>{fmtTime(msg.at)}</span>
         </div>
         {tagOpen && (
