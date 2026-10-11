@@ -18,7 +18,7 @@ export default function Sidebar({
   libraryActive = false,
 }: {
   onOpenSettings: () => void;
-  onOpenChat: (title?: string) => void;
+  onOpenChat: (sessionId?: string) => void;
   onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;

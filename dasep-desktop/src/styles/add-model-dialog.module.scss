@@ -3,7 +3,7 @@
    叠在设置弹窗之上（zIndex=1000）。 */
 
 .panel {
-  width: 860px;
+  width: 910px; // 860 + 50：加宽编辑弹窗，避免能力/服务商/模型名区域拥挤
   max-width: 92vw;
   height: min(680px, calc(100vh - 56px)); // 与设置弹窗同高
   min-height: 520px;
@@ -208,7 +208,10 @@
   padding: 16px 0 4px;
 }
 .test-btn {
-  padding: 7px 16px;
+  flex: 0 0 auto;
+  width: 92px; // 固定宽度：测试中… 状态文字变长时不跳动
+  box-sizing: border-box;
+  padding: 7px 0;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--card-2);

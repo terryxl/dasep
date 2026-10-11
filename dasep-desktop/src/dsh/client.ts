@@ -31,6 +31,21 @@ import { createDshRpc, type DshRpcCaller } from './rpc.ts'
 // 不会把 common 顶层 index 链拖进浏览器 bundle）；类型走顶层（type-only，编译期擦除）。
 import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common/dsh-tools'
 import type { DasepLogEntry, DasepLogWriteResult, RevealPathResult, UploadDayLogsResult } from 'dasep-common'
+import type { SessionMetaRow, MessageMetaRow } from 'dasep-common'
+// DSH 聊天 / 实时流 契约（dasep-common 契约层，浏览器安全）。
+import type {
+  DshCancelRequest,
+  DshCancelValue,
+  DshFollowFrame,
+  DshFollowRequest,
+  DshJsonValue,
+  DshPage,
+  DshPageRequest,
+  DshPromptRequest,
+  DshPromptValue,
+  DshProjectionsRequest,
+} from 'dasep-common'
+import { createDshStreamClient, type DshStreamClient, type DshStreamError } from './stream.ts'
 import type {
   CommandDescriptor,
   CredentialInfo,
@@ -170,6 +185,8 @@ const CREDENTIALS_CHANNEL = 'credentials'
 const DASEP_WORKSPACES_CHANNEL = 'dasep-workspaces'
 /** dasep-config 桥通道（host/dasep-config.ts，桌面端自身偏好配置，独立 yml 存储）。 */
 const DASEP_CONFIG_CHANNEL = 'dasep-config'
+/** dasep-meta 桥（会话/消息元数据读写，/api/dasep-meta/*）。 */
+const DASEP_META_CHANNEL = 'dasep-meta'
 /** LLM 注册表通道（vendor packages/llm/llm，服务名 `llm`）。 */
 const LLM_CHANNEL = 'llm'
 
@@ -313,6 +330,56 @@ export interface DshClient {
   setCredential(ref: string, value: string): Promise<void>
   /** 删除一条凭证引用（`credentials/unset`，幂等）。 */
   unsetCredential(ref: string): Promise<void>
+
+  /**
+   * 提交一条用户消息到会话（`session/prompt`，unary）。
+   *
+   * 返回**受理回执**（`accepted:true`）；消息是否进入流水、assistant 的逐步输出，
+   * 都经 {@link follow} 订阅的实时流观察。`requestId` 由调用方铸造、用于幂等。
+   */
+  prompt(request: DshPromptRequest): Promise<DshPromptValue>
+  /**
+   * 分页读取会话历史（`session/page`，unary）。
+   *
+   * `throughSeq` 取 {@link follow} opening 帧的 `cursor`（含首条 log cut）；
+   * 逐页向前用返回的 `beforeSeq` 前进，直到 `hasMore` 为 false。
+   */
+  page(request: DshPageRequest): Promise<DshPage>
+  /**
+   * 请求取消会话当前正在运行的工作（`session/cancel`，unary，幂等）。
+   * 只受理对**该会话**当前激活尝试的取消；无正在运行的尝试也回 `accepted:true`。
+   */
+  cancel(request: DshCancelRequest): Promise<DshCancelValue>
+  /**
+   * 读取会话投影基线（`session/projections`，unary；不激活 Agent）。
+   * 会话不存在返回 `null`。
+   */
+  projections(request: DshProjectionsRequest): Promise<DshJsonValue | null>
+  /**
+   * 订阅一个会话的实时流（`session/follow`，WebSocket stream）。
+   *
+   * 每条流先收到恰好一个 `snapshot` 帧（历史开屏 + cursor + 投影），随后是
+   * 有序持久事件（user/message、assistant/message、turn/…）与可选的 assistant
+   * 流块帧。调用返回的 `close()` 结束订阅（上行半关）。
+   */
+  follow(
+    request: DshFollowRequest,
+    handlers: {
+      onFrame: (frame: DshFollowFrame) => void
+      onEnd?: () => void
+      onError?: (error: DshStreamError) => void
+    },
+  ): { close(): void }
+  /**
+   * 订阅全局投影控制流（`session/control`，WebSocket stream）。
+   *
+   * 每条流先收到 `baseline` 帧，随后是各会话的 `projection` 更新帧。
+   */
+  control(handlers: {
+    onFrame: (frame: DshJsonValue) => void
+    onEnd?: () => void
+    onError?: (error: DshStreamError) => void
+  }): { close(): void }
 }
 
 /** DASEP 工具 API 客户端面（channel=`dasep`）。后续新增工具方法都加在这里。 */
@@ -357,6 +424,29 @@ export interface DasepClient {
    * @returns 结果结构（不抛；`ok:false` 时 `error` 有原因）。
    */
   writeLog(entries: readonly DasepLogEntry[]): Promise<DasepLogWriteResult>
+  // ----- 会话 / 消息元数据（dasep-meta 桥 → DAO，见 host/dasep-meta.ts）-----
+  /** 读一个会话元数据（改标题/置顶）；无记录返回 undefined。 */
+  getSessionMeta(sessionId: string): Promise<SessionMetaRow | undefined>
+  /** 改会话标题（覆盖 DSH 默认标题；null=清除自定义标题）。 */
+  setSessionTitle(sessionId: string, userTitle: string | null): Promise<SessionMetaRow>
+  /** 置顶 / 取消置顶。 */
+  setSessionPinned(sessionId: string, pinned: boolean): Promise<SessionMetaRow>
+  /** 会话元数据列表；pinnedOnly=true 只取已置顶。 */
+  listSessionMeta(opts?: { pinnedOnly?: boolean }): Promise<SessionMetaRow[]>
+  /** 读一条消息元数据（标签/收藏/上下文/摘要）；无记录返回 undefined。 */
+  getMessageMeta(sessionId: string, messageId: string): Promise<MessageMetaRow | undefined>
+  /** 读某会话全部消息元数据。 */
+  listMessageMetaBySession(sessionId: string): Promise<MessageMetaRow[]>
+  /** 覆盖设置消息标签（多选）。 */
+  setMessageTags(sessionId: string, messageId: string, tags: string[]): Promise<MessageMetaRow>
+  /** 设置消息收藏。 */
+  setMessageFavorite(sessionId: string, messageId: string, favorite: boolean): Promise<MessageMetaRow>
+  /** 设置消息是否在模型上下文（link 移除/加入）。 */
+  setMessageInContext(sessionId: string, messageId: string, inContext: boolean): Promise<MessageMetaRow>
+  /** 设置消息摘要；null=清除。 */
+  setMessageSummary(sessionId: string, messageId: string, summary: string | null): Promise<MessageMetaRow>
+  /** 删除一条消息元数据。 */
+  removeMessageMeta(sessionId: string, messageId: string): Promise<void>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -365,8 +455,12 @@ export type RpcClient = DshClient & DasepClient
 /**
  * 构建 DSH 官方客户端。
  * @param rpc - 可选注入的 RPC 调用器（默认使用页面同源的标准实现）。
+ * @param streams - 可选注入的实时流客户端（默认惰性建立；仅 follow/control 用到时才会真正连 WS）。
  */
-export function createDshClient(rpc?: DshRpcCaller): DshClient {
+export function createDshClient(
+  rpc?: DshRpcCaller,
+  streams: DshStreamClient = createDshStreamClient(),
+): DshClient {
   const caller = rpc ?? createDshRpc()
   // DSH Remote 端点约定：payload 必须是恰好一个 plain-object 的 args 字段，
   // args 的 key 为方法参数名（见 api/gateway 的 remoteRequest 校验）。
@@ -449,6 +543,39 @@ export function createDshClient(rpc?: DshRpcCaller): DshClient {
       caller.call<void>(`${CREDENTIALS_CHANNEL}/set`, { args: { ref, value } }),
     unsetCredential: (ref) =>
       caller.call<void>(`${CREDENTIALS_CHANNEL}/unset`, { args: { ref } }),
+
+    // ---------- 聊天：unary（prompt/page/cancel/projections） ----------
+    // 形参名对齐 @Remote 签名 prompt(request, signal)/page(request, signal)/
+    // cancel(request)/projections(request)，signal 省略由 gateway 补默认。
+    prompt: (request) => caller.call<DshPromptValue>(`${CHANNEL}/prompt`, { args: { request } }),
+    page: (request) => caller.call<DshPage>(`${CHANNEL}/page`, { args: { request } }),
+    cancel: (request) => caller.call<DshCancelValue>(`${CHANNEL}/cancel`, { args: { request } }),
+    projections: (request) =>
+      caller.call<DshJsonValue | null>(`${CHANNEL}/projections`, { args: { request } }),
+
+    // ---------- 聊天：实时流（follow / control） ----------
+    // follow/control 是 @Remote mode:'stream' 端点，走 /api/remote.mux 的 open
+    // （endpoint 即方法名，payload = { args: {...} }）。每帧 item.value 即一帧。
+    follow: (request, handlers) => {
+      const handle = streams.open({
+        endpoint: `${CHANNEL}/follow`,
+        payload: { args: { request } },
+        onItem: (value) => handlers.onFrame(value as DshFollowFrame),
+        onEnd: handlers.onEnd,
+        onError: handlers.onError,
+      })
+      return { close: () => handle.end() }
+    },
+    control: (handlers) => {
+      const handle = streams.open({
+        endpoint: `${CHANNEL}/control`,
+        payload: { args: {} },
+        onItem: (value) => handlers.onFrame(value as DshJsonValue),
+        onEnd: handlers.onEnd,
+        onError: handlers.onError,
+      })
+      return { close: () => handle.end() }
+    },
   }
 }
 
@@ -484,6 +611,29 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.writeLog}`,
         { args: { entries: [...entries] } },
       ),
+    // 会话/消息元数据：dasep-meta 桥（method = dasep-meta/<store>/<fn>）
+    getSessionMeta: (sessionId: string) =>
+      caller.call<SessionMetaRow | undefined>(`${DASEP_META_CHANNEL}/sessionMeta/get`, { args: { sessionId } }),
+    setSessionTitle: (sessionId: string, userTitle: string | null) =>
+      caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setTitle`, { args: { sessionId, userTitle } }),
+    setSessionPinned: (sessionId: string, pinned: boolean) =>
+      caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setPinned`, { args: { sessionId, pinned } }),
+    listSessionMeta: (opts?: { pinnedOnly?: boolean }) =>
+      caller.call<SessionMetaRow[]>(`${DASEP_META_CHANNEL}/sessionMeta/list`, { args: { pinnedOnly: !!opts?.pinnedOnly } }),
+    getMessageMeta: (sessionId: string, messageId: string) =>
+      caller.call<MessageMetaRow | undefined>(`${DASEP_META_CHANNEL}/messageMeta/get`, { args: { sessionId, messageId } }),
+    listMessageMetaBySession: (sessionId: string) =>
+      caller.call<MessageMetaRow[]>(`${DASEP_META_CHANNEL}/messageMeta/listBySession`, { args: { sessionId } }),
+    setMessageTags: (sessionId: string, messageId: string, tags: string[]) =>
+      caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setTags`, { args: { sessionId, messageId, tags } }),
+    setMessageFavorite: (sessionId: string, messageId: string, favorite: boolean) =>
+      caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setFavorite`, { args: { sessionId, messageId, favorite } }),
+    setMessageInContext: (sessionId: string, messageId: string, inContext: boolean) =>
+      caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setInContext`, { args: { sessionId, messageId, inContext } }),
+    setMessageSummary: (sessionId: string, messageId: string, summary: string | null) =>
+      caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setSummary`, { args: { sessionId, messageId, summary } }),
+    removeMessageMeta: (sessionId: string, messageId: string) =>
+      caller.call<void>(`${DASEP_META_CHANNEL}/messageMeta/remove`, { args: { sessionId, messageId } }),
   }
 }
 
@@ -493,5 +643,6 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
  */
 export function createRpcClient(rpc?: DshRpcCaller): RpcClient {
   const caller = rpc ?? createDshRpc()
-  return { ...createDshClient(caller), ...createDasepClient(caller) }
+  const streams = createDshStreamClient()
+  return { ...createDshClient(caller, streams), ...createDasepClient(caller) }
 }

@@ -13,13 +13,14 @@ import { settingsMenu } from "./components/setting/settingsMenu";
 
 export default function App() {
   const [page, setPage] = useState<"home" | "chat" | "market" | "automation" | "library" | "reflect">("home");
+  // 当前打开的真实会话 id（侧栏选中的 DSH 会话；null = 新建空白会话窗口，由聊天页自行 createSession）。
   const [session, setSession] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState(settingsMenu[0].id);
   const [explorerOpen, setExplorerOpen] = useState(false);
 
-  const openChat = (title?: string) => {
-    setSession(title ?? null);
+  const openChat = (sessionId?: string) => {
+    setSession(sessionId ?? null);
     setPage("chat");
   };
 
@@ -84,7 +85,7 @@ export default function App() {
         libraryActive={page === "library"}
       >
         {page === "chat" ? (
-          <Chat session={session} onOpenSettings={openSettings} />
+          <Chat sessionId={session} onOpenSettings={openSettings} />
         ) : page === "market" ? (
           <Market />
         ) : page === "automation" ? (

@@ -6,6 +6,7 @@ import {
 } from "./modelCatalog";
 import styles from "../../styles/model-settings.module.scss";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
+import { friendlyModelError } from "../../dsh/modelProfile.ts";
 
 /**
  * 已配置的模型：按当前选中的能力 tab（主模型 / Embedding / Rerank）
@@ -50,13 +51,13 @@ export default function ModelList({
         ...s,
         [m.id]: outcome.ok
           ? { state: "ok", note: outcome.note }
-          : { state: "error", note: outcome.note },
+          : { state: "error", note: friendlyModelError(outcome.note) },
       }));
     } catch (reason) {
       log.error("测试模型连接失败", { op: "test", where: "components/setting/ModelList.tsx#runTest", fields: errorFields(reason) });
       setTest((s) => ({
         ...s,
-        [m.id]: { state: "error", note: reason instanceof Error ? reason.message : String(reason) },
+        [m.id]: { state: "error", note: friendlyModelError(reason) },
       }));
     }
   };

@@ -1,0 +1,393 @@
+/* 设置 · 参数配置：右页内容区（竖列子菜单 + 标签配置表）
+   顶层弹窗、左菜单样式见 settings-modal.module.scss。 */
+
+.root {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* 页内竖列子菜单。 */
+.sub-nav {
+  width: 170px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 12px;
+  border-right: 1px solid var(--line-soft);
+  background: var(--win-body-bg);
+  overflow-y: auto;
+}
+.sub-item {
+  padding: 8px 12px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.sub-item:hover {
+  background: var(--white-04);
+  color: var(--text);
+}
+.sub-on {
+  background: var(--brand-16);
+  color: var(--text-strong);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--brand-45);
+}
+
+/* 内容区。 */
+.pane {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 16px 22px 24px;
+}
+.pane-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+.pane-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+.pane-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+.head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--brand-40);
+  border-radius: 8px;
+  background: var(--brand-14);
+  color: var(--text-strong);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.add-btn svg {
+  width: 13px;
+  height: 13px;
+}
+.add-btn:hover {
+  background: var(--brand-24);
+  border-color: var(--brand);
+}
+
+/* 保存所有改动（主按钮） */
+.save-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border: 1px solid var(--brand);
+  border-radius: 8px;
+  background: var(--brand-grad);
+  color: var(--on-accent);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: var(--brand-glow);
+  transition: 0.15s;
+}
+.save-btn svg {
+  width: 13px;
+  height: 13px;
+}
+.save-btn:hover {
+  filter: brightness(1.06);
+}
+
+/* 恢复默认（次要文本按钮） */
+.undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: none;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.undo-btn svg {
+  width: 13px;
+  height: 13px;
+}
+.undo-btn:hover {
+  color: var(--text);
+  border-color: var(--line-hi);
+  background: var(--white-06);
+}
+
+/* 标签配置表（不用 overflow:hidden，否则会裁掉弹层） */
+.table {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.tr {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(104px, 1fr) minmax(104px, 1fr) 60px 140px 112px 52px;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+}
+.tr + .tr {
+  border-top: 1px solid var(--line-soft);
+}
+.tr-open {
+  z-index: 5;
+}
+.th {
+  padding-top: 9px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-3);
+  letter-spacing: 0.5px;
+}
+
+.name-input {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  transition: 0.15s;
+}
+.order-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: center;
+  transition: 0.15s;
+}
+/* 主键：用户自定义，保存时须唯一（冲突行描红） */
+.key-input {
+  min-width: 0;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text);
+  font-family: var(--mono, inherit);
+  font-size: 12.5px;
+  transition: 0.15s;
+}
+.key-input::placeholder {
+  color: var(--text-3);
+}
+.key-input-bad {
+  border-color: var(--red);
+  box-shadow: inset 0 0 0 1px var(--red);
+}
+.name-input:focus,
+.key-input:focus,
+.order-input:focus {
+  outline: none;
+  border-color: var(--brand);
+}
+.key-input-bad:focus {
+  border-color: var(--red);
+}
+
+/* 主键校验提示（空 / 重复） */
+.error-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--red-soft);
+  border-radius: var(--radius-sm);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 12px;
+}
+.error-bar svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+/* 颜色 / 图标：触发器 + 下拉选择板 */
+.picker {
+  position: relative;
+}
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.trigger:hover {
+  border-color: var(--line-hi);
+}
+.trigger > svg {
+  width: 12px;
+  height: 12px;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.trigger-text {
+  min-width: 18px;
+  text-align: left;
+}
+.trigger-icon {
+  display: inline-flex;
+}
+.trigger-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.dot {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--c);
+}
+
+/* 选择板：绝对定位于触发器正下方。 */
+.panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card-2);
+  box-shadow: var(--popup-shadow-sm);
+}
+/* 色板：色相 × 4 明度（grid-auto-flow: column，按列排列，灰在最左） */
+.color-panel {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(4, 22px);
+  grid-auto-columns: 22px;
+  gap: 10px;
+  padding: 12px;
+}
+.swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: inset 0 0 0 1px var(--white-12);
+  cursor: pointer;
+  transition: 0.15s;
+}
+.swatch:hover {
+  transform: scale(1.12);
+}
+.swatch-on {
+  border-color: var(--text-strong);
+  box-shadow: 0 0 0 2px var(--card-2);
+}
+
+/* 图标选择板：靠触发按钮右缘向左展开，避免越出内容区 */
+.icon-panel {
+  display: grid;
+  left: auto;
+  right: 0;
+  grid-template-columns: repeat(8, 28px);
+  gap: 8px;
+  padding: 12px;
+}
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: 0.15s;
+}
+.icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+.icon-btn:hover {
+  color: var(--text);
+  background: var(--white-06);
+}
+.icon-on {
+  color: var(--brand);
+  border-color: var(--brand-45);
+  background: var(--brand-14);
+}
+
+/* 删除行：红字文本按钮 */
+.del-btn {
+  justify-self: start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--red);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.del-btn:hover {
+  filter: brightness(1.12);
+  text-decoration: underline;
+}

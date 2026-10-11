@@ -88,3 +88,27 @@
     # 逻辑在 host 插件内（与 dasep-workspaces 同款），不依赖 DSH 运行时服务。
     - id: dasep-config
       name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-config.ts'
+
+    # 持久化 KV 层切 SQLite（WAL）：DSH storage-sqlite 后端。
+    # 包须已加入 config/dsh-web-pkgs.json 的 all-packages（link），否则该行 import 失败、
+    # 后端不注册 → 下方 storage-domain.backend:sqlite 打开域时会 backend-not-found。
+    # 库文件在 ~/.dasep/dsh/storages/sqlite/main.db（DSH 启动即建），dasep 的会话/消息
+    # 元数据表（dasep-storage META_SCHEMA_SQL 的 dasep_* 表）与其共用此库。
+    - id: storage-sqlite
+      name: '@deepseek-ai/dsh-storage-sqlite'
+      config:
+        path: !!js dshHomePath('storages/sqlite/main.db')
+        journalMode: wal
+
+    # 会话/消息元数据库初始化（与 DSH 共用上面的 SQLite 库）：首次启动幂等创建
+    # dasep_session_meta / dasep_message_meta（表已存在则跳过），见 host/dasep-meta.ts。
+    - id: dasep-meta
+      name: 'file:///E:/Project/dasep/dasep-desktop/host/dasep-meta.ts'
+
+# 顶层覆盖（insert 块之外）：把 base 的 storage-domain 后端从 json 切到 sqlite，
+# 使上面的 storage-sqlite 后端被路由使用（DSH 启动即在该 path 建库）。会话日志仍为 JSONL，
+# 不受影响。restate 了 storage-domain 行的全部 key（backend）。
+- id: storage-domain
+  config:
+    backend: sqlite
+

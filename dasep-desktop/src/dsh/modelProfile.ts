@@ -201,3 +201,23 @@ export function managedCredentialRef(
     ? managed
     : undefined
 }
+
+/**
+ * 把宿主的模型探测错误（多为英文诊断）映射为一条稳定的中文文案，
+ * 避免把原始英文错误直接展示给用户。匹配不到已知模式时也给标准中文兜底。
+ * @param raw - 抛出的 Error / 宿主返回的 message / 任意值。
+ */
+export function friendlyModelError(raw: unknown): string {
+  const s = raw instanceof Error ? raw.message : String(raw ?? '')
+  const t = s.toLowerCase()
+  if (t === '') return '连接失败，请检查接口地址与 API Key 后重试'
+  if (t.includes('401') || t.includes('unauthorized') || t.includes('api key') || t.includes('invalid key') || t.includes('authentication'))
+    return 'API Key 无效或未配置，请检查后重试'
+  if (t.includes('404') || t.includes('not found')) return '接口地址不存在（404），请检查 Base URL'
+  if (t.includes('fetch failed') || t.includes('econnrefused') || t.includes('enotfound') || t.includes('timeout') || t.includes('timed out') || t.includes('network') || t.includes('connection'))
+    return '无法连接到接口地址，请检查地址与网络后重试'
+  if (t.includes('cors')) return '接口存在跨域限制，请检查服务地址'
+  if (t.includes('json') || t.includes('parse') || t.includes('response'))
+    return '接口返回异常，请确认服务支持 OpenAI 兼容协议'
+  return '连接失败，请检查接口地址与 API Key 后重试'
+}

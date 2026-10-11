@@ -1,9 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import shell from "../../styles/layout.module.scss";
+import chat from "../../styles/chat.module.scss";
 import { ICONS } from "../icons";
-
-/** 标签选项（固定 3 个，均不超过 6 字）。 */
-export const TAG_OPTIONS = ["原始材料", "待复核", "重点条款"] as const;
+import { tagColorVar, type ChatTag } from "../../data/chatTags";
 
 /** 弹出层与触发按钮 / 视口边缘之间的间隙（px）。 */
 const GAP = 4;
@@ -26,20 +25,24 @@ function place(anchor: HTMLElement, menu: HTMLElement): { top: number; left: num
 
 /**
  * 标签选择弹出层：样式与「…」三点菜单层一致（复用 .sess-menu / .sess-menu-item）。
- * 显示固定选项（原始材料 / 待复核 / 重点条款），**可多选**：点击切换选中，不自动关闭；
- * 点选项外 / Esc 关闭。定位在触发按钮下方。
+ * 选项来自**真实数据**（`options`：由 chatTagsStore 从 config.yml 的 `chatTags` 读出，
+ * 缺失回内置默认），每个标签带自己的颜色与图标。
+ * **可多选**：点击切换选中，不自动关闭；点选项外 / Esc 关闭。定位在触发按钮下方。
  */
 export default function TagPicker({
   anchor,
+  options,
   value,
   onChange,
   onClose,
 }: {
   anchor: HTMLElement | null;
-  /** 已选标签。 */
-  value: string[];
-  /** 点击某个标签（切换选中/取消）。 */
-  onChange: (tag: string) => void;
+  /** 可选标签（真实配置来源）。 */
+  options: readonly ChatTag[];
+  /** 已选标签 id。 */
+  value: readonly string[];
+  /** 点击某个标签（切换选中/取消），回传标签 id。 */
+  onChange: (id: string) => void;
   onClose: () => void;
 }) {
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -89,7 +92,7 @@ export default function TagPicker({
         position: "fixed",
         right: "auto",
         bottom: "auto",
-        minWidth: 132,
+        minWidth: 156,
         top: pos ? pos.top : 0,
         left: pos ? pos.left : 0,
         visibility: pos ? "visible" : "hidden",
@@ -98,31 +101,26 @@ export default function TagPicker({
       data-tag-picker
       onClick={(e) => e.stopPropagation()}
     >
-      {TAG_OPTIONS.map((t) => {
-        const on = value.includes(t);
+      {options.map((t) => {
+        const on = value.includes(t.id);
         return (
           <div
-            key={t}
+            key={t.id}
             className={shell.sessMenuItem}
             data-active={on ? "true" : undefined}
-            onClick={() => onChange(t)}
+            onClick={() => onChange(t.id)}
           >
-            <span>{t}</span>
-            {on && (
-              <span
-                style={{
-                  marginLeft: "auto",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  color: "var(--brand)",
-                }}
-              >
-                {ICONS["check"]}
-              </span>
-            )}
+            <span
+              className={chat.tagOptDot}
+              style={{ background: `var(${tagColorVar(t.color)})` }}
+            />
+            <span className={chat.tagOptIc}>{ICONS[t.icon] ?? ICONS["tag"]}</span>
+            <span className={chat.tagOptName}>{t.name}</span>
+            {on && <span className={chat.tagOptCheck}>{ICONS["check"]}</span>}
           </div>
         );
       })}
+      {options.length === 0 && <div className={shell.sessMenuItem}>暂无标签</div>}
     </div>
   );
 }

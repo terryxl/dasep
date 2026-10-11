@@ -14,6 +14,7 @@ import {
 } from "../../components/setting/modelCatalog";
 import { useConfiguredModels } from "../../hooks/useConfiguredModels";
 import { getDefaultModels, setDefaultModels, type ModelPicks } from "../../data/modelPicksStore";
+import { friendlyModelError } from "../../dsh/modelProfile.ts";
 import styles from "../../styles/model-settings.module.scss";
 
 /**
@@ -269,7 +270,7 @@ export default function ModelSettings() {
             )}
             {status === "error" && (
               <section className={styles.card}>
-                <div className={styles.empty}>读取企业模型失败：{error}</div>
+                <div className={styles.empty}>读取企业模型失败：{friendlyModelError(error)}</div>
               </section>
             )}
             {status === "ready" && <DefaultModels org={orgModels} />}
@@ -285,7 +286,7 @@ export default function ModelSettings() {
             {status === "error" && (
               <section className={styles.card}>
                 <div className={styles.empty}>
-                  读取 DSH 模型存储失败：{error}
+                  读取 DSH 模型存储失败：{friendlyModelError(error)}
                   <button type="button" className={styles.actBtn} onClick={reload}>
                     重试
                   </button>
@@ -333,7 +334,7 @@ export default function ModelSettings() {
                 <section className={styles.card}>
                   <div className={styles.cardHead}>
                     <div className={styles.gt}>已配置的模型</div>
-                    {error !== null && <div className={styles.ds}>操作失败：{error}</div>}
+                    {error !== null && <div className={styles.ds}>操作失败：{friendlyModelError(error)}</div>}
                   </div>
                   <div className={styles.tabs}>
                     {CAPABILITY_META.map((c) => (

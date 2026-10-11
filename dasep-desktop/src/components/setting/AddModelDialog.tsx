@@ -7,11 +7,18 @@ import {
   type ModelCapability,
   type ModelKind,
 } from "./modelCatalog";
-import { ROUTE_PATTERN, apiKeyFailure, deriveKeyRef } from "../../dsh/modelProfile.ts";
+import { ROUTE_PATTERN, apiKeyFailure, deriveKeyRef, friendlyModelError } from "../../dsh/modelProfile.ts";
 import styles from "../../styles/add-model-dialog.module.scss";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 
 const log = uiLogger("dasep-ui.add-model-dialog");
+
+/**
+ * 编辑既有模型时 Key 输入框的**掩码占位**：DSH 的明文 Key 只进凭证库（前端从不回读），
+ * 这里用一个固定掩码让用户明确看到「该模型已配置 Key」，而不是一个空输入框。
+ * 提交 / 测试时掩码值按「留空 = 不修改已存 Key」处理。
+ */
+const KEY_MASK = "••••••••";
 
 /**
  * AddModelDialog —— 「添加自定义模型」弹窗（模型与智能页顶栏动作触发）。
@@ -158,7 +165,9 @@ export default function AddModelDialog({
    */
   const [endpointTouched, setEndpointTouched] = useState(false);
   const [cap, setCap] = useState<ModelCapability>(initial?.cap ?? "llm");
-  const [apiKey, setApiKey] = useState("");
+  const [apiKey, setApiKey] = useState(
+    initial !== undefined && keyConfigured ? KEY_MASK : "",
+  );
   const [test, setTest] = useState<TestState>("idle");
   const [testNote, setTestNote] = useState<string>("");
   const [comboOpen, setComboOpen] = useState(false);
@@ -252,8 +261,8 @@ export default function AddModelDialog({
     endpoint: isCatalogRoute && !endpointTouched ? "" : endpoint.trim(),
     modelName: modelName.trim(),
     cap,
-    // 只有真的输入了 Key 才带上；留空 = 不改动已存的（编辑）或不用 Key（新建）。
-    ...(apiKey.trim() === "" ? {} : { apiKey: apiKey.trim() }),
+    // 只有真的输入了 Key 才带上；留空或掩码占位 = 不改动已存的（编辑）或不用 Key（新建）。
+    ...(apiKey.trim() === "" || apiKey === KEY_MASK ? {} : { apiKey: apiKey.trim() }),
   });
 
   /**
@@ -290,17 +299,18 @@ export default function AddModelDialog({
         );
       } else {
         setTest("error");
-        setTestNote(outcome.message ?? "连接失败，请检查地址与 Key");
+        setTestNote(friendlyModelError(outcome.message ?? ""));
       }
     } catch (reason) {
       log.error("测试连接失败", { op: "test", where: "components/setting/AddModelDialog.tsx#runTest", fields: errorFields(reason) });
       setTest("error");
-      setTestNote(reason instanceof Error ? reason.message : String(reason));
+      setTestNote(friendlyModelError(reason));
     }
   };
 
-  // Key 的合法性判定与后端写入用的是同一份规则（vendor client/ui-settings-models/src/client/apiKey.ts）。
-  const keyFailure = apiKeyFailure(apiKey);
+  // Key 的合法性判定与后端写入用的是同一份规则（vendor client/ui-settings-models/src/client/apiKey.ts）；
+  // 掩码占位（编辑时未改 Key）不参与合法性校验。
+  const keyFailure = apiKey === KEY_MASK ? undefined : apiKeyFailure(apiKey);
   const keyHint =
     keyFailure === "keyBlank"
       ? "API Key 只有空白字符"

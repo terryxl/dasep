@@ -92,6 +92,33 @@
   height: 15px;
 }
 
+// 加载更早消息：消息列表顶部居中的极简按钮（样式与「回到底部」一致）
+.loadMore {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+.loadMore button {
+  border: 1px solid var(--white-14);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.loadMore button:hover:not(:disabled) {
+  background: var(--white-06);
+  border-color: var(--white-24);
+  color: var(--text);
+}
+.loadMore button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 // 消息列表：居中内容列（宽度/留白与输入框一致），每条间隔 40px
 .msgList {
   display: flex;
@@ -258,46 +285,46 @@
   align-items: center;
 }
 
-// 已选标签 chips：气泡下方、操作行上方；单个最长 6 字，超长隐藏（省略号）。
-// 颜色按标签类型：原始材料=绿 / 待复核=黄 / 重点条款=红。
-.tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-width: 100%;
-  margin-top: 10px; // 与上方气泡正文拉开间距
+// 「标签」入口：未选时是图标按钮；选中后图标隐去，改为一排按类型着色的圆点（头像式堆叠），点开 TagPicker 管理全部
+.tag-stack {
+  width: auto;
+  gap: 0;
+  padding: 0 6px;
 }
-.tag {
-  max-width: 6.5em;
+.tag-stack .dot {
+  margin-left: -3px;
+}
+.tag-stack .dot:first-child {
+  margin-left: 0;
+}
+.dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+// 标签选择弹出层（TagPicker）：色点 + 图标 + 名称 + 选中勾
+.tag-opt-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.tag-opt-ic {
+  display: flex;
+  flex-shrink: 0;
+}
+.tag-opt-name {
+  flex: 1;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 1px 9px; // 高度略收：垂直内边距从 3px 减到 1px
-  border-radius: 999px;
-  font-size: 12px;
-  line-height: 1.5;
-  border: none;
-  font: inherit;
-  cursor: pointer; // 点击标签文字即删除该标签
 }
-.tag:hover {
-  opacity: 0.78;
-  filter: brightness(0.96);
-}
-.tagGreen {
-  color: var(--green);
-  background: var(--green-soft);
-  border: 1px solid var(--green-border-soft);
-}
-.tagYellow {
-  color: var(--amber);
-  background: var(--amber-soft);
-  border: 1px solid var(--amber-glow);
-}
-.tagRed {
-  color: var(--red);
-  background: var(--red-soft);
-  border: 1px solid var(--red-border);
+.tag-opt-check {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--brand);
 }
 
 // 模型上下文按钮：默认（在上下文中）灰色走 .act；已移除上下文时为「移除」态，粉红高亮

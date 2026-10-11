@@ -3,14 +3,15 @@ import shell from "../styles/layout.module.scss";
 import chat from "../styles/chat.module.scss";
 import Composer from "../components/chat/Composer";
 import ChatHistory from "../components/chat/ChatHistory";
+import { useChatSession } from "../components/chat/useChatSession";
 import { ICONS } from "../components/icons";
 
-/** 聊天页面：上方为聊天历史（ChatHistory 组件，仅聊天历史与输入框可选全选/滑动选择），下方为 Composer 输入窗 + AI 免责声明 */
+/** 聊天页面：上方为聊天历史（ChatHistory，数据来自 DSH 实时流），下方为 Composer 输入窗 + AI 免责声明 */
 export default function Chat({
-  session,
+  sessionId,
   onOpenSettings,
 }: {
-  session: string | null;
+  sessionId: string | null;
   onOpenSettings: (page?: string) => void;
 }) {
   const [text, setText] = useState("");
@@ -18,6 +19,7 @@ export default function Chat({
   // 右侧覆盖层开关：打开时小球消失、显示覆盖层（右上角关闭图标可收起）
   const [panelOpen, setPanelOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const session = useChatSession(sessionId);
 
   const pickQuick = (value: string) => {
     setText(value);
@@ -32,7 +34,18 @@ export default function Chat({
 
   return (
     <div className={`${shell.page} ${chat.page}`}>
-      <ChatHistory session={session} onQuote={onQuote} />
+      <ChatHistory
+        messages={session.messages}
+        sessionId={session.sessionId}
+        hasMore={session.hasMore}
+        loadingMore={session.loadingMore}
+        onLoadMore={() => {
+          void session.loadMore();
+        }}
+        onDelete={(id) => session.removeMessage(id)}
+        onQuote={onQuote}
+        onNewSession={() => session.createNewSession()}
+      />
       <div className={chat.composerWrap}>
         <Composer
           text={text}
@@ -41,6 +54,10 @@ export default function Chat({
           onPickQuick={pickQuick}
           hideQuickbar
           onOpenSettings={onOpenSettings}
+          sessionId={session.sessionId}
+          onSend={(t) => {
+            void session.submit(t);
+          }}
           quote={quote ? { text: quote, onClose: () => setQuote(null) } : undefined}
         />
       </div>

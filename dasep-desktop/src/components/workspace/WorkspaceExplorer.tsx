@@ -55,7 +55,7 @@ export default function WorkspaceExplorer({
   onOpenChat,
   onClose,
 }: {
-  onOpenChat: (title?: string) => void;
+  onOpenChat: (sessionId?: string) => void;
   onClose: () => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);

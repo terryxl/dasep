@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useModelCatalog } from "../../hooks/useModelCatalog";
 import { ICONS, IconCaret } from "../icons";
 import home from "../../styles/home.module.scss";
+import { friendlyModelError } from "../../dsh/modelProfile.ts";
 
 /**
  * 模型选择：工具条最右。
@@ -27,7 +28,14 @@ const MODEL_MENU_ID = "model";
 /** 空态里给用户的下一步指引（设置弹窗的菜单名）。 */
 const SETTINGS_LABEL = "设置 → 模型与智能";
 
-export default function ModelPicker({ onOpenSettings }: { onOpenSettings: (page?: string) => void }) {
+export default function ModelPicker({
+  onOpenSettings,
+  sessionId,
+}: {
+  onOpenSettings: (page?: string) => void;
+  /** 当前真实会话 id：传入时把模型选择同步到该会话（selectModel）；缺省只写本地指针。 */
+  sessionId?: string | null;
+}) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   const btnRef = useRef<HTMLDivElement>(null);
@@ -104,8 +112,8 @@ export default function ModelPicker({ onOpenSettings }: { onOpenSettings: (page?
                 ) : error !== null ? (
                   <>
                     <span className={home.modelNoteBad}>读取失败</span>
-                    <span className={home.modelNoteMsg} title={error}>
-                      {error}
+                    <span className={home.modelNoteMsg} title={friendlyModelError(error)}>
+                      {friendlyModelError(error)}
                     </span>
                     <button className={home.modelRetry} onClick={reload}>
                       重试
@@ -138,13 +146,16 @@ export default function ModelPicker({ onOpenSettings }: { onOpenSettings: (page?
                           key={model.id}
                           title={model.description === undefined ? model.name : `${model.name} · ${model.description}`}
                           onClick={() => {
-                            void select({
-                              provider: group.id,
-                              model: model.id,
-                              ...(model.reasoning?.defaultEffort === undefined
-                                ? {}
-                                : { reasoningEffort: model.reasoning.defaultEffort }),
-                            });
+                            void select(
+                              {
+                                provider: group.id,
+                                model: model.id,
+                                ...(model.reasoning?.defaultEffort === undefined
+                                  ? {}
+                                  : { reasoningEffort: model.reasoning.defaultEffort }),
+                              },
+                              sessionId ?? undefined,
+                            );
                             setOpen(false);
                           }}
                         >
@@ -166,7 +177,7 @@ export default function ModelPicker({ onOpenSettings }: { onOpenSettings: (page?
             {failures.length > 0 && (
               <div
                 className={home.modelFail}
-                title={failures.map((f) => `${f.name}（${f.id}）：${f.message}`).join("\n")}
+                title={failures.map((f) => `${f.name}（${f.id}）：${friendlyModelError(f.message)}`).join("\n")}
               >
                 {failures.length} 个 provider 取不到模型
               </div>
@@ -174,8 +185,8 @@ export default function ModelPicker({ onOpenSettings }: { onOpenSettings: (page?
             {/* 同步给 DSH 的状态（当前对话页还没有真实会话，通常不出现） */}
             {applying && <div className={home.modelFail}>正在同步到 DSH…</div>}
             {applyError !== null && (
-              <div className={`${home.modelFail} ${home.modelFailBad}`} title={applyError}>
-                同步失败：{applyError}
+              <div className={`${home.modelFail} ${home.modelFailBad}`} title={friendlyModelError(applyError)}>
+                同步失败：{friendlyModelError(applyError)}
               </div>
             )}
 

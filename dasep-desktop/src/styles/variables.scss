@@ -92,6 +92,40 @@
   --red: #f87171;
   --pink: #f472b6;
   --pink-soft: rgba(244, 114, 182, 0.14);
+
+  // ── 标签色板（设置 · 聊天标签）：8 色相 × 4 明度，命名 --tag-<hue>-<n>（n=1 浅 … 4 深）──
+  --tag-gray-1: #d1d5db;
+  --tag-gray-2: #9ca3af;
+  --tag-gray-3: #6b7280;
+  --tag-gray-4: #374151;
+  --tag-red-1: #fca5a5;
+  --tag-red-2: #f87171;
+  --tag-red-3: #ef4444;
+  --tag-red-4: #b91c1c;
+  --tag-orange-1: #fdba74;
+  --tag-orange-2: #fb923c;
+  --tag-orange-3: #f97316;
+  --tag-orange-4: #c2410c;
+  --tag-yellow-1: #fde047;
+  --tag-yellow-2: #facc15;
+  --tag-yellow-3: #eab308;
+  --tag-yellow-4: #a16207;
+  --tag-green-1: #86efac;
+  --tag-green-2: #4ade80;
+  --tag-green-3: #22c55e;
+  --tag-green-4: #15803d;
+  --tag-teal-1: #5eead4;
+  --tag-teal-2: #2dd4bf;
+  --tag-teal-3: #14b8a6;
+  --tag-teal-4: #0f766e;
+  --tag-blue-1: #93c5fd;
+  --tag-blue-2: #60a5fa;
+  --tag-blue-3: #3b82f6;
+  --tag-blue-4: #1d4ed8;
+  --tag-purple-1: #c4b5fd;
+  --tag-purple-2: #a78bfa;
+  --tag-purple-3: #8b5cf6;
+  --tag-purple-4: #6d28d9;
   --brand-grad: linear-gradient(135deg, #6d7bff, #8b5cf6);
   --skill-grad: linear-gradient(135deg, #22d3ee, #3b82f6); // 市场 · 技能卡片图标底
   --conn-grad: linear-gradient(135deg, #34d399, #059669); // 市场 · 连接器卡片图标底

@@ -1,0 +1,189 @@
+/**
+ * 会话 / 消息元数据 DAO —— 读写基本方法（复用 IAppDb/SqliteAppDb，不直接操作 node:sqlite）。
+ *
+ * 提供两个 store（单独暴露）：
+ *   - createSessionMetaStore(db) → 改标题 / 置顶 / 列表
+ *   - createMessageMetaStore(db) → 标签 / 收藏 / 模型上下文 / 摘要 / 删除
+ *
+ * 表：dasep_session_meta / dasep_message_meta（见 meta-schema.ts，需先 ensureMetaSchema）。
+ * tags 在 DB 存 JSON 数组字符串，本层转成 string[] 对外。
+ */
+import type { IAppDb, ISessionMetaStore, IMessageMetaStore, SessionMetaRow, MessageMetaRow } from 'dasep-common'
+
+// ---------------------------------------------------------------------------
+// 工具：JSON 数组互转
+// ---------------------------------------------------------------------------
+function parseTags(raw: string): string[] {
+    try {
+        const parsed: unknown = JSON.parse(raw)
+        return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+    } catch {
+        return []
+    }
+}
+
+function dumpTags(tags: string[]): string {
+    return JSON.stringify(Array.isArray(tags) ? tags.filter((x) => typeof x === 'string') : [])
+}
+
+// ---------------------------------------------------------------------------
+// 会话元数据 store
+// ---------------------------------------------------------------------------
+/** dasep_session_meta 的原始行（tags 等字段已归一） */
+interface RawSessionRow {
+    session_id: string
+    user_title: string | null
+    pinned: number
+    extra: string
+    version: number
+    created_at: number
+    updated_at: number
+}
+
+function toSessionRow(r: RawSessionRow): SessionMetaRow {
+    return {
+        session_id: r.session_id,
+        user_title: r.user_title,
+        pinned: r.pinned,
+        extra: r.extra,
+        version: r.version,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+    }
+}
+
+const SESSION_SELECT = 'SELECT * FROM dasep_session_meta WHERE session_id = ?'
+
+/**
+ * 会话元数据 DAO 工厂。db 需已 open + ensureMetaSchema。
+ * upsert：无则建行（version=0，created_at=now），有则合并更新（version+1，保留 created_at）。
+ */
+export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
+    async function read(sessionId: string): Promise<SessionMetaRow | undefined> {
+        const rows = await db.query<RawSessionRow>(SESSION_SELECT, [sessionId])
+        return rows.length > 0 ? toSessionRow(rows[0]) : undefined
+    }
+
+    async function upsert(
+        sessionId: string,
+        patch: { user_title?: string | null; pinned?: number },
+    ): Promise<SessionMetaRow> {
+        const prev = await read(sessionId)
+        const userTitle = patch.user_title !== undefined ? patch.user_title : (prev?.user_title ?? null)
+        const pinned = patch.pinned !== undefined ? patch.pinned : (prev?.pinned ?? 0)
+        await db.exec(
+            `INSERT INTO dasep_session_meta (session_id, user_title, pinned, extra, version, created_at, updated_at)
+             VALUES (?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
+             ON CONFLICT(session_id) DO UPDATE SET
+               user_title=excluded.user_title, pinned=excluded.pinned,
+               version=dasep_session_meta.version+1,
+               updated_at=strftime('%s','now')*1000`,
+            [sessionId, userTitle, pinned],
+        )
+        const row = (await db.query<RawSessionRow>(SESSION_SELECT, [sessionId]))[0]
+        return toSessionRow(row)
+    }
+
+    return {
+        get: (sessionId) => read(sessionId),
+        setTitle: (sessionId, userTitle) => upsert(sessionId, { user_title: userTitle }),
+        setPinned: (sessionId, pinned) => upsert(sessionId, { pinned: pinned ? 1 : 0 }),
+        list: async (opts) => {
+            if (opts?.pinnedOnly) {
+                const rows = await db.query<RawSessionRow>(
+                    'SELECT * FROM dasep_session_meta WHERE pinned = 1 ORDER BY created_at',
+                )
+                return rows.map(toSessionRow)
+            }
+            const rows = await db.query<RawSessionRow>('SELECT * FROM dasep_session_meta ORDER BY created_at')
+            return rows.map(toSessionRow)
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 消息元数据 store
+// ---------------------------------------------------------------------------
+/** dasep_message_meta 原始行（tags 为 DB JSON 字符串） */
+interface RawMessageRow {
+    session_id: string
+    message_id: string
+    tags: string
+    favorite: number
+    in_context: number
+    summary: string | null
+    extra: string
+    version: number
+    created_at: number
+    updated_at: number
+}
+
+function toMessageRow(r: RawMessageRow): MessageMetaRow {
+    return {
+        session_id: r.session_id,
+        message_id: r.message_id,
+        tags: parseTags(r.tags),
+        favorite: r.favorite,
+        in_context: r.in_context,
+        summary: r.summary,
+        extra: r.extra,
+        version: r.version,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+    }
+}
+
+const MESSAGE_SELECT = 'SELECT * FROM dasep_message_meta WHERE session_id = ? AND message_id = ?'
+
+/**
+ * 消息元数据 DAO 工厂。db 需已 open + ensureMetaSchema。
+ * upsert：无则建行，有则按 patch 合并更新（version+1，保留 created_at）。
+ */
+export function createMessageMetaStore(db: IAppDb): IMessageMetaStore {
+    async function read(sessionId: string, messageId: string): Promise<MessageMetaRow | undefined> {
+        const rows = await db.query<RawMessageRow>(MESSAGE_SELECT, [sessionId, messageId])
+        return rows.length > 0 ? toMessageRow(rows[0]) : undefined
+    }
+
+    async function upsert(
+        sessionId: string,
+        messageId: string,
+        patch: { tags?: string[]; favorite?: number; in_context?: number; summary?: string | null },
+    ): Promise<MessageMetaRow> {
+        const prev = await read(sessionId, messageId)
+        const tags = patch.tags !== undefined ? dumpTags(patch.tags) : (prev !== undefined ? dumpTags(prev.tags) : '[]')
+        const favorite = patch.favorite !== undefined ? patch.favorite : (prev?.favorite ?? 0)
+        const inContext = patch.in_context !== undefined ? patch.in_context : (prev?.in_context ?? 1)
+        const summary = patch.summary !== undefined ? patch.summary : (prev?.summary ?? null)
+        await db.exec(
+            `INSERT INTO dasep_message_meta
+               (session_id, message_id, tags, favorite, in_context, summary, extra, version, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
+             ON CONFLICT(session_id, message_id) DO UPDATE SET
+               tags=excluded.tags, favorite=excluded.favorite, in_context=excluded.in_context, summary=excluded.summary,
+               version=dasep_message_meta.version+1,
+               updated_at=strftime('%s','now')*1000`,
+            [sessionId, messageId, tags, favorite, inContext, summary],
+        )
+        const row = (await db.query<RawMessageRow>(MESSAGE_SELECT, [sessionId, messageId]))[0]
+        return toMessageRow(row)
+    }
+
+    return {
+        get: (sessionId, messageId) => read(sessionId, messageId),
+        listBySession: async (sessionId) => {
+            const rows = await db.query<RawMessageRow>(
+                'SELECT * FROM dasep_message_meta WHERE session_id = ? ORDER BY message_id',
+                [sessionId],
+            )
+            return rows.map(toMessageRow)
+        },
+        setTags: (sessionId, messageId, tags) => upsert(sessionId, messageId, { tags }),
+        setFavorite: (sessionId, messageId, favorite) => upsert(sessionId, messageId, { favorite: favorite ? 1 : 0 }),
+        setInContext: (sessionId, messageId, inContext) => upsert(sessionId, messageId, { in_context: inContext ? 1 : 0 }),
+        setSummary: (sessionId, messageId, summary) => upsert(sessionId, messageId, { summary }),
+        remove: async (sessionId, messageId) => {
+            await db.exec('DELETE FROM dasep_message_meta WHERE session_id = ? AND message_id = ?', [sessionId, messageId])
+        },
+    }
+}

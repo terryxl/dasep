@@ -22,7 +22,7 @@ export default function Layout({
 }: {
   children: ReactNode;
   onOpenSettings: () => void;
-  onOpenChat: (title?: string) => void;
+  onOpenChat: (sessionId?: string) => void;
   onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;

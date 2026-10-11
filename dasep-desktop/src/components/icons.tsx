@@ -545,6 +545,17 @@ export function IconInfo() {
   );
 }
 
+/** 警告（圆圈叹号）——重点 / 提醒类标签 */
+export function IconAlert() {
+  return (
+    <Svg>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 7.5v5" />
+      <path d="M12 16.5h.01" />
+    </Svg>
+  );
+}
+
 /** 关闭（叉） */
 export function IconClose() {
   return (
@@ -646,6 +657,7 @@ export const ICONS: Record<string, ReactNode> = {
   context: <IconContext />,
   close: <IconClose />,
   info: <IconInfo />,
+  alert: <IconAlert />,
   down: <IconCaret />,
   eye: <IconEye />,
   eyeoff: <IconEyeOff />,

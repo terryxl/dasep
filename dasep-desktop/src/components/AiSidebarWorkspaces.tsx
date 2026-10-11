@@ -16,7 +16,8 @@ import { errorFields, uiLogger } from "../dsh/log.ts";
  *
  * 工作空间来自 DSH 注册表（`useWorkspace().workspaces` → `dasep-workspaces/list`）；
  * 每个工作空间下是该目录的真实会话（`session/list` 按 `canonical(cwd) === path` 归属）。
- * 会话行悬浮可置顶 / 改名 / 删除（只影响本侧栏的本地展示）；
+ * 会话行悬浮可置顶 / 改名 / 删除：置顶与改名**持久化到 dasep_session_meta**（dasep-meta 桥，
+ * 显示名优先自定义标题，置顶的会话进「置顶任务」组），删除仅从本侧栏移除；
  * 工作空间行悬浮显示「创建会话」与「…」：创建会话 = 设为当前并跳转聊天页；
  * 「…」= 打开所在文件夹（桌面壳走 Tauri `reveal_path`、浏览器回退 `dasep/fs/revealPath`；见 revealWorkspace 注释）/ 移除空间（`workspace/delete`）。
  */
@@ -39,13 +40,17 @@ function relativeTime(updatedAt: number): string {
 
 /**
  * 把一条 DSH 会话摘要映射为会话行。DSH 列表不含标题：空白会话显示「新会话」，
- * 其余用占位「会话 <id 短片段>」；待 DSH 暴露会话标题后替换。
+ * 其余用占位「会话 <id 短片段>」；若该会话有**自定义标题**（dasep_session_meta.user_title，
+ * 侧栏改名写入），优先显示自定义标题。
  */
-function rowOf(s: SessionListItem): SessionRowItem & { cwd?: string } {
+function rowOf(
+  s: SessionListItem,
+  userTitle: string | null,
+): SessionRowItem & { cwd?: string } {
   return {
     id: s.sessionId,
     cwd: s.cwd,
-    title: s.blank ? "新会话" : `会话 ${s.sessionId.slice(0, 8)}`,
+    title: userTitle ?? (s.blank ? "新会话" : `会话 ${s.sessionId.slice(0, 8)}`),
     time: relativeTime(s.updatedAt),
     hot: s.running,
   };
@@ -57,7 +62,7 @@ export default function AiSidebarWorkspaces({
   onOpenChat,
   onOpenExplorer,
 }: {
-  onOpenChat: (title?: string) => void;
+  onOpenChat: (sessionId?: string) => void;
   onOpenExplorer: () => void;
 }) {
   const wsWrapRef = useAutoScrollbar<HTMLDivElement>();
@@ -80,15 +85,23 @@ export default function AiSidebarWorkspaces({
   // 默认折叠所有工作空间，只展开第一个（置顶恒展开）；仅在列表首次到达时初始化一次。
   const collapsedSeeded = useRef(false);
 
+  // 会话列表加载：并行拉 DSH 会话摘要 + dasep_session_meta（user_title/pinned），
+  // 合并出显示名（有自定义标题优先）与置顶集合；置顶/改名持久化到 meta（见 togglePin/renameSession）。
   useEffect(() => {
     let alive = true;
-    rpc
-      .listSessions()
-      .then((list) => alive && setSessions(list.map(rowOf)))
-      .catch((err: unknown) => {
+    const load = async () => {
+      try {
+        const [list, metaRows] = await Promise.all([rpc.listSessions(), rpc.listSessionMeta()]);
+        if (!alive) return;
+        const metaBy = new Map(metaRows.map((m) => [m.session_id, m]));
+        setSessions(list.map((s) => rowOf(s, metaBy.get(s.sessionId)?.user_title ?? null)));
+        setPinned(metaRows.filter((m) => m.pinned === 1).map((m) => m.session_id));
+      } catch (err: unknown) {
         // 会话列表拉取失败：工作空间照样显示，会话区留空，不打扰用户。
         log.warn("会话列表拉取失败（工作空间照常显示）", { op: "read", where: "components/AiSidebarWorkspaces.tsx#useEffect", fields: errorFields(err) });
-      });
+      }
+    };
+    void load();
     return () => {
       alive = false;
     };
@@ -159,16 +172,31 @@ export default function AiSidebarWorkspaces({
       where: "components/AiSidebarWorkspaces.tsx#togglePin",
       fields: { sessionId: id },
     });
+    // 乐观更新置顶组，持久化到 dasep_session_meta；失败回滚本地。
     setPinned((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+    rpc
+      .setSessionPinned(id, next)
+      .catch((err: unknown) => {
+        log.error("置顶持久化失败，回滚本地状态", { op: "update", where: "components/AiSidebarWorkspaces.tsx#togglePin", fields: errorFields(err, { sessionId: id }) });
+        setPinned((p) => (next ? p.filter((x) => x !== id) : [...p, id]));
+      });
   };
 
   const renameSession = (id: string, title: string) => {
+    const prev = sessions.find((s) => s.id === id)?.title;
     log.info("重命名会话", {
       op: "update",
       where: "components/AiSidebarWorkspaces.tsx#renameSession",
       fields: { sessionId: id, title },
     });
+    // 乐观更新显示名，持久化到 dasep_session_meta.user_title；失败回滚本地。
     setSessions((list) => list.map((s) => (s.id === id ? { ...s, title } : s)));
+    rpc
+      .setSessionTitle(id, title)
+      .catch((err: unknown) => {
+        log.error("重命名持久化失败，回滚本地状态", { op: "update", where: "components/AiSidebarWorkspaces.tsx#renameSession", fields: errorFields(err, { sessionId: id }) });
+        setSessions((list) => list.map((s) => (s.id === id ? { ...s, title: prev ?? s.title } : s)));
+      });
   };
 
   const removeSession = (id: string) => {

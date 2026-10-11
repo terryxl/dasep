@@ -596,7 +596,11 @@ async function main() {
   const host = new ProcessGuard({
     name: 'dasep-host',
     command: 'node',
-    args: [join(ROOT, 'host', 'bin', 'start-host.ts')],
+    // --disable-warning：Node 直接跑 .ts（start-host.ts 用 ESM 语法但仓库未声明 module type），
+    // 会先按 CJS 解析失败再转 ESM 并打 MODULE_TYPELESS_PACKAGE_JSON 警告（纯性能/噪音）。
+    // 不把 "type":"module" 加到根 package.json —— 那会让 scripts/*.js 与 tests/*.ts（现按 CJS）全改 ESM，
+    // 风险大于收益；只在本进程精准抑制这一个警告。
+    args: ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', join(ROOT, 'host', 'bin', 'start-host.ts')],
     cwd: ROOT,
     env: { DASEP_ENV: 'dev' },
     restart: { maxRestarts: 3, backoffMs: 1000 },

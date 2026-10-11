@@ -32,6 +32,8 @@ export default function Composer({
   hideQuickbar = false,
   quote,
   onOpenSettings,
+  sessionId,
+  onSend,
 }: {
   text: string;
   onText: (v: string) => void;
@@ -42,6 +44,10 @@ export default function Composer({
   quote?: { text: string; onClose: () => void };
   /** 打开设置弹窗并定位到指定页（如模型选择器「配置自定义模型」→ model 页）。 */
   onOpenSettings: (page?: string) => void;
+  /** 当前真实会话 id：透传给模型选择器，使 selectModel 同步到该会话（缺省 = 首页，不绑定会话）。 */
+  sessionId?: string | null;
+  /** 提交一条消息（聊天页传入；缺省时维持原行为——只清空不提交，首页不受影响）。 */
+  onSend?: (text: string) => void;
 }) {
   const [max, setMax] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
@@ -197,6 +203,7 @@ export default function Composer({
               }
               if (e.key === "Enter" && !e.shiftKey && text.trim()) {
                 e.preventDefault();
+                if (onSend) onSend(text);
                 clear();
               }
             }}
@@ -214,7 +221,11 @@ export default function Composer({
               className={home.sendBtn}
               disabled={!text.trim()}
               aria-label="发送"
-              onClick={() => text.trim() && clear()}
+              onClick={() => {
+                if (!text.trim()) return;
+                if (onSend) onSend(text);
+                clear();
+              }}
             >
               {ICONS["send"]}
             </button>
@@ -242,7 +253,7 @@ export default function Composer({
               <kbd>@</kbd> 连接器
             </span>
           </div>
-          <ModelPicker onOpenSettings={onOpenSettings} />
+          <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} />
         </div>
       </div>
       {max && <div className={`${shell.mask} ${shell.show}`} onClick={() => setMax(false)} />}

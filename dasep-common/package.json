@@ -17,6 +17,10 @@
         "./dsh-tools": {
             "types": "./dist/types/dsh-tools.types.d.ts",
             "default": "./dist/types/dsh-tools.types.js"
+        },
+        "./dsh-rpc": {
+            "types": "./dist/types/dsh-rpc.types.d.ts",
+            "default": "./dist/types/dsh-rpc.types.js"
         }
     },
     "files": [

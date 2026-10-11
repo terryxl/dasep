@@ -57,3 +57,82 @@ export interface IAppConfigStore {
     /** 删除某个 key */
     remove(key: string): Promise<void>
 }
+
+// ============================================================================
+// 会话 / 消息元数据（与 DSH 共用 SQLite，dasep_ 表）
+// ----------------------------------------------------------------------------
+// 用途：会话级改标题 / 置顶，消息级标签 / 收藏 / 模型上下文 / 摘要。
+// 键：会话 = SessionId；消息 = MessageId（= DSH 消息事件 data.message.id）。
+// 表由 dasep-storage 创建（dasep_session_meta / dasep_message_meta）；
+// 本文件只定义类型契约，DAO 实现（复用 IAppDb/SqliteAppDb）在 dasep-storage 注入。
+// ============================================================================
+
+/** dasep_session_meta 行（会话元数据） */
+export interface SessionMetaRow {
+    session_id: string
+    /** 用户自定义标题（覆盖 DSH 默认标题）；null=未改 */
+    user_title: string | null
+    /** 是否置顶：0 否 / 1 是 */
+    pinned: number
+    /** 扩展 JSON 字符串 */
+    extra: string
+    /** 乐观锁版本 */
+    version: number
+    /** 创建时间 epoch ms */
+    created_at: number
+    /** 更新时间 epoch ms */
+    updated_at: number
+}
+
+/** dasep_message_meta 行（消息元数据） */
+export interface MessageMetaRow {
+    session_id: string
+    /** DSH MessageId = 消息事件 data.message.id */
+    message_id: string
+    /** 多选标签（DAO 层与 DB JSON 数组互转） */
+    tags: string[]
+    /** 收藏：0 否 / 1 是 */
+    favorite: number
+    /** 是否在模型上下文：1 在 / 0 已移除（link 按钮） */
+    in_context: number
+    /** 摘要结果；null=未生成 */
+    summary: string | null
+    /** 扩展 JSON 字符串 */
+    extra: string
+    /** 乐观锁版本 */
+    version: number
+    /** 创建时间 epoch ms */
+    created_at: number
+    /** 更新时间 epoch ms */
+    updated_at: number
+}
+
+/** 会话元数据 DAO（改标题 / 置顶）；依赖 IAppDb 契约，实现由 dasep-storage 注入 */
+export interface ISessionMetaStore {
+    /** 读一个会话元数据；无记录返回 undefined */
+    get(sessionId: string): Promise<SessionMetaRow | undefined>
+    /** 改标题（覆盖 DSH 默认标题）；null=清除自定义标题；upsert */
+    setTitle(sessionId: string, userTitle: string | null): Promise<SessionMetaRow>
+    /** 置顶 / 取消置顶；upsert */
+    setPinned(sessionId: string, pinned: boolean): Promise<SessionMetaRow>
+    /** 会话元数据列表；pinnedOnly=true 只取已置顶（按 created_at 升序） */
+    list(opts?: { pinnedOnly?: boolean }): Promise<SessionMetaRow[]>
+}
+
+/** 消息元数据 DAO（标签 / 收藏 / 模型上下文 / 摘要）；依赖 IAppDb 契约，实现由 dasep-storage 注入 */
+export interface IMessageMetaStore {
+    /** 读一条消息元数据；无记录返回 undefined */
+    get(sessionId: string, messageId: string): Promise<MessageMetaRow | undefined>
+    /** 读某会话全部消息元数据（按 message_id 排序） */
+    listBySession(sessionId: string): Promise<MessageMetaRow[]>
+    /** 覆盖设置标签（多选）；upsert */
+    setTags(sessionId: string, messageId: string, tags: string[]): Promise<MessageMetaRow>
+    /** 设置收藏；upsert */
+    setFavorite(sessionId: string, messageId: string, favorite: boolean): Promise<MessageMetaRow>
+    /** 设置是否在模型上下文（link 移除/加入）；upsert */
+    setInContext(sessionId: string, messageId: string, inContext: boolean): Promise<MessageMetaRow>
+    /** 设置摘要；null=清除；upsert */
+    setSummary(sessionId: string, messageId: string, summary: string | null): Promise<MessageMetaRow>
+    /** 删除一条消息元数据 */
+    remove(sessionId: string, messageId: string): Promise<void>
+}

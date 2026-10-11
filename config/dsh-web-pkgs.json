@@ -24,6 +24,7 @@
     "@deepseek-ai/dsh-session-stats",
     "@deepseek-ai/dsh-session-turn-outline",
     "@deepseek-ai/dsh-message-feedback",
+    "@deepseek-ai/dsh-storage-sqlite",
     "@deepseek-ai/dsh-app-boot",
     "@deepseek-ai/dsh-client-connection",
     "@deepseek-ai/dsh-client-modules",

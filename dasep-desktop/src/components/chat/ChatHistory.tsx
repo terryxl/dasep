@@ -1,38 +1,61 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import chat from "../../styles/chat.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
+import { useChatTags } from "../../hooks/useChatTags";
 import { ICONS, IconCaret, IconDots } from "../icons";
 import MoreMenu, { type MoreMenuItem } from "../MoreMenu";
 import TagPicker from "./TagPicker";
-import { chatMessages, type ChatMessage } from "../../../data/chat";
+import { tagColorVar, type ChatTag } from "../../data/chatTags";
+import type { ChatMessage } from "./useChatSession";
+import { createRpcClient } from "../../dsh/client.ts";
+import { errorFields, uiLogger } from "../../dsh/log.ts";
 
-/** 聊天对话历史（mock，数据见 data/chat.ts）：
+const log = uiLogger("dasep-ui.chat-message-meta");
+
+/** 聊天对话历史（受控组件，数据来自 useChatSession 的 DSH 实时流）：
  *  用户消息 = 悬停后在气泡下方靠右显示 时间 + 复制；
  *  AI 消息 = 恒显，头行显示「Dasep」，气泡下方靠左显示
- *    复制/点赞/点踩/导出/「…」更多（重新生成/收藏/引用回复/翻译/新会话中继续/分享/删除，图标+文字）/时间；
+ *    复制/点赞/点踩/导出/「…」更多（摘要/重新生成/收藏/引用回复/翻译/新会话中继续/分享/删除，图标+文字）/时间；
  *    图标按钮悬浮时在其上方显示 tip。
- *  session 为空（新建会话窗口）时展示 data/chat.ts 的默认演示历史。
  *  根节点带 data-selectable：全局仅此区域（与输入框）允许选中/全选；
- *  未到底部时在历史区下部居中显示「回到底部」箭头。 */
+ *  未到底部时在历史区下部居中显示「回到底部」箭头。
+ *  messages 变化且用户处于近底部时自动滚到底（流式输出体验）；
+ *  hasMore 时在消息列表顶部显示「加载更早消息」。 */
 export default function ChatHistory({
-  session,
+  messages,
+  sessionId,
+  hasMore,
+  loadingMore,
+  onLoadMore,
+  onDelete,
   onQuote,
   onNewSession,
 }: {
-  session: string | null;
+  messages: ChatMessage[];
+  /** 当前会话 id（消息级元数据 dasep_message_meta 的复合键之一）。 */
+  sessionId: string | null;
+  hasMore: boolean;
+  loadingMore?: boolean;
+  onLoadMore: () => void;
+  onDelete: (id: string) => void;
   onQuote?: (text: string) => void;
   onNewSession?: () => void;
 }) {
   const sbRef = useAutoScrollbar<HTMLDivElement>();
   const boxRef = useRef<HTMLDivElement | null>(null);
   const [showDown, setShowDown] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>(() => chatMessages(session));
+  // 用户是否处于近底部（用于流式输出时自动跟随；回翻历史时不抢滚动）。
+  const nearBottomRef = useRef(true);
+  // 真实标签配置（config.yml 的 chatTags，缺失回内置默认）；标签弹出层与已选圆点都用它。
+  const tagOptions = useChatTags();
 
   const onScroll = useCallback(() => {
     const el = boxRef.current;
     if (!el) return;
-    setShowDown(el.scrollHeight - el.scrollTop - el.clientHeight > 24);
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowDown(dist > 24);
+    nearBottomRef.current = dist < 80;
   }, []);
 
   const setBox = useCallback(
@@ -48,15 +71,12 @@ export default function ChatHistory({
     [onScroll, sbRef],
   );
 
-  // 切换会话后内容高度变化，重新判定是否到底部
+  // 消息变化（新消息 / 流式输出）且用户在近底部 → 滚到底；加载更早则保持当前位置。
   useEffect(() => {
-    onScroll();
-  }, [session, onScroll]);
-
-  // 切换会话后重建消息列表
-  useEffect(() => {
-    setMessages(chatMessages(session));
-  }, [session]);
+    const el = boxRef.current;
+    if (!el || !nearBottomRef.current) return;
+    el.scrollTo({ top: el.scrollHeight });
+  }, [messages]);
 
   const toBottom = () => {
     const el = boxRef.current;
@@ -67,13 +87,22 @@ export default function ChatHistory({
     <div className={chat.zone}>
       <div ref={setBox} className={chat.history} data-selectable>
         <div className={chat.msgList}>
+          {hasMore && (
+            <div className={chat.loadMore}>
+              <button disabled={loadingMore} onClick={onLoadMore}>
+                {loadingMore ? "加载中…" : "加载更早消息"}
+              </button>
+            </div>
+          )}
           {messages.map((m) => (
             <MessageRow
               key={m.id}
               msg={m}
+              sessionId={sessionId}
+              tagOptions={tagOptions}
               onQuote={onQuote}
               onNewSession={onNewSession}
-              onDelete={(id) => setMessages((ms) => ms.filter((x) => x.id !== id))}
+              onDelete={onDelete}
             />
           ))}
         </div>
@@ -89,19 +118,24 @@ export default function ChatHistory({
 
 function MessageRow({
   msg,
+  sessionId,
+  tagOptions,
   onQuote,
   onNewSession,
   onDelete,
 }: {
   msg: ChatMessage;
+  sessionId: string | null;
+  tagOptions: readonly ChatTag[];
   onQuote?: (text: string) => void;
   onNewSession?: () => void;
-  onDelete: (id: number) => void;
+  onDelete: (id: string) => void;
 }) {
+  const rpc = createRpcClient();
   const [copied, setCopied] = useState(false);
   const [vote, setVote] = useState<"up" | "down" | null>(null);
   const [faved, setFaved] = useState(false);
-  // 标签：已选集合 + 弹出层开关 + 触发按钮（作为弹出层定位锚点）
+  // 标签：已选 tag id 集合 + 弹出层开关 + 触发按钮（作为弹出层定位锚点）
   const [tags, setTags] = useState<string[]>([]);
   const [tagOpen, setTagOpen] = useState(false);
   const tagBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -111,6 +145,33 @@ function MessageRow({
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const wrapRef = useRef<HTMLSpanElement | null>(null);
+
+  // 消息级元数据键（DSH MessageId 定稿后才有；乐观 rpc:* / 流式 stream:* 为 null → 暂不读写）。
+  const metaKey =
+    sessionId && msg.messageId ? `${sessionId}\u0000${msg.messageId}` : null;
+  // 同一 (sessionId, messageId) 只从 meta 初始化一次：避免流式增补 / 重渲染覆盖用户已改状态。
+  const metaInitRef = useRef<Set<string>>(new Set());
+
+  // 挂载 / messageId 定稿时，从 dasep_message_meta 拉取初始标签/收藏/上下文。
+  useEffect(() => {
+    if (!metaKey || metaInitRef.current.has(metaKey)) return;
+    metaInitRef.current.add(metaKey);
+    let alive = true;
+    rpc
+      .getMessageMeta(sessionId!, msg.messageId!)
+      .then((row) => {
+        if (!alive || !row) return;
+        setTags(Array.isArray(row.tags) ? row.tags.filter((t): t is string => typeof t === "string") : []);
+        setFaved(row.favorite === 1);
+        setInContext(row.in_context !== 0);
+      })
+      .catch((err: unknown) => {
+        log.warn("读取消息元数据失败", { op: "read", where: "components/chat/ChatHistory.tsx#MessageRow", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [metaKey, rpc, sessionId, msg.messageId]);
 
   // 点击弹层外 / Esc 关闭「…」菜单
   useEffect(() => {
@@ -158,9 +219,44 @@ function MessageRow({
 
   const onVote = (v: "up" | "down") => setVote((cur) => (cur === v ? null : v));
 
-  // 标签多选：点已选则取消，未选则加入
-  const toggleTag = (t: string) =>
-    setTags((cur) => (cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t]));
+  // 标签多选：点已选则取消，未选则加入（按 tag id）；持久化到 dasep_message_meta.tags。
+  const toggleTag = (id: string) => {
+    const next = tags.includes(id) ? tags.filter((x) => x !== id) : [...tags, id];
+    setTags(next);
+    if (metaKey) {
+      rpc
+        .setMessageTags(sessionId!, msg.messageId!, next)
+        .catch((err: unknown) => {
+          log.warn("保存消息标签失败", { op: "update", where: "components/chat/ChatHistory.tsx#toggleTag", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
+        });
+    }
+  };
+
+  // 收藏开关；持久化到 dasep_message_meta.favorite。
+  const toggleFav = () => {
+    const next = !faved;
+    setFaved(next);
+    if (metaKey) {
+      rpc
+        .setMessageFavorite(sessionId!, msg.messageId!, next)
+        .catch((err: unknown) => {
+          log.warn("保存消息收藏失败", { op: "update", where: "components/chat/ChatHistory.tsx#toggleFav", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
+        });
+    }
+  };
+
+  // 模型上下文开关（link：默认加入/灰色，移除=粉色）；持久化到 dasep_message_meta.in_context。
+  const toggleContext = () => {
+    const next = !inContext;
+    setInContext(next);
+    if (metaKey) {
+      rpc
+        .setMessageInContext(sessionId!, msg.messageId!, next)
+        .catch((err: unknown) => {
+          log.warn("保存模型上下文失败", { op: "update", where: "components/chat/ChatHistory.tsx#toggleContext", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
+        });
+    }
+  };
 
   const exportMsg = () => {
     const blob = new Blob([msg.text], { type: "text/plain;charset=utf-8" });
@@ -184,25 +280,35 @@ function MessageRow({
     </button>
   );
 
+  // 标签入口：未选时是图标按钮；选中后图标隐去，改为一排圆点（各用标签真实颜色，头像式堆叠），点开 TagPicker 管理全部
+  const tagButton = (ref: Ref<HTMLButtonElement>) => (
+    <button
+      ref={ref}
+      className={tags.length ? `${chat.act} ${chat.tagStack}` : chat.act}
+      data-tip="标签"
+      aria-label="标签"
+      onClick={() => setTagOpen((o) => !o)}
+    >
+      {tags.length === 0
+        ? ICONS["tag"]
+        : tags.map((id) => {
+            const t = tagOptions.find((o) => o.id === id);
+            return (
+              <span
+                key={id}
+                className={chat.dot}
+                style={{ background: `var(${tagColorVar(t?.color ?? "gray-2")})` }}
+              />
+            );
+          })}
+    </button>
+  );
+
   if (msg.role === "user") {
     return (
       <div className={chat.me}>
         <div className={chat.col}>
           <div className={chat.bubble}>{renderText(msg.text)}</div>
-          {tags.length > 0 && (
-            <div className={chat.tags}>
-              {tags.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  className={`${chat.tag} ${chat[tagCls(t)]}`}
-                  onClick={() => toggleTag(t)}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
-          )}
           <div className={`${chat.meta} ${chat.meMeta}`}>
             <span className={chat.time}>{fmtTime(msg.at)}</span>
             <button
@@ -217,23 +323,16 @@ function MessageRow({
               className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
               data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
               aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-              onClick={() => setInContext((v) => !v)}
+              onClick={toggleContext}
             >
               {ICONS["link"]}
             </button>
-            <button
-              ref={tagBtnRef}
-              className={tags.length ? `${chat.act} ${chat.on}` : chat.act}
-              data-tip="标签"
-              aria-label="标签"
-              onClick={() => setTagOpen((o) => !o)}
-            >
-              {ICONS["tag"]}
-            </button>
+            {tagButton(tagBtnRef)}
           </div>
           {tagOpen && (
             <TagPicker
               anchor={tagBtnRef.current}
+              options={tagOptions}
               value={tags}
               onChange={toggleTag}
               onClose={() => setTagOpen(false)}
@@ -270,7 +369,7 @@ function MessageRow({
       active: faved,
       onClick: () => {
         setAnchor(null);
-        setFaved((v) => !v);
+        toggleFav();
       },
     },
     {
@@ -327,35 +426,13 @@ function MessageRow({
       <div className={chat.col}>
         <div className={chat.name}>Dasep</div>
         <div className={chat.bubble}>{renderText(msg.text)}</div>
-        {tags.length > 0 && (
-          <div className={chat.tags}>
-            {tags.map((t) => (
-              <button
-                key={t}
-                type="button"
-                className={`${chat.tag} ${chat[tagCls(t)]}`}
-                onClick={() => toggleTag(t)}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-        )}
         <div className={chat.meta}>
-          <button
-            ref={tagBtnRef}
-            className={tags.length ? `${chat.act} ${chat.on}` : chat.act}
-            data-tip="标签"
-            aria-label="标签"
-            onClick={() => setTagOpen((o) => !o)}
-          >
-            {ICONS["tag"]}
-          </button>
+          {tagButton(tagBtnRef)}
           <button
             className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
             data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
             aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-            onClick={() => setInContext((v) => !v)}
+            onClick={toggleContext}
           >
             {ICONS["link"]}
           </button>
@@ -398,6 +475,7 @@ function MessageRow({
         {tagOpen && (
           <TagPicker
             anchor={tagBtnRef.current}
+            options={tagOptions}
             value={tags}
             onChange={toggleTag}
             onClose={() => setTagOpen(false)}
@@ -413,10 +491,6 @@ const regenerate = () => {};
 const share = () => {};
 const translate = () => {};
 
-// 标签 → 颜色类：原始材料=绿 / 待复核=黄 / 重点条款=红（对应 chat.module.scss 的 tagGreen/tagYellow/tagRed）
-const tagCls = (t: string) =>
-  t === "原始材料" ? "tagGreen" : t === "待复核" ? "tagYellow" : "tagRed";
-
 const fmtTime = (d: Date) =>
   `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(
     d.getMinutes(),
@@ -424,4 +498,3 @@ const fmtTime = (d: Date) =>
 
 const renderText = (text: string): ReactNode[] =>
   text.split("\n").map((seg, i) => <span key={i}>{seg}</span>);
-

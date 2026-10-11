@@ -13,6 +13,7 @@ import ApprovalSettings from "../../pages/setting/ApprovalSettings";
 import KnowledgeSettings from "../../pages/setting/KnowledgeSettings";
 import PreferenceSettings from "../../pages/setting/PreferenceSettings";
 import AboutSettings from "../../pages/setting/AboutSettings";
+import ParameterSettings from "../../pages/setting/ParameterSettings";
 import ManageCenter from "../../pages/manage/ManageCenter";
 import styles from "../../styles/settings-modal.module.scss";
 
@@ -34,6 +35,7 @@ const PAGES: Record<string, ComponentType> = {
   approval: ApprovalSettings,
   knowledge: KnowledgeSettings,
   preference: PreferenceSettings,
+  params: ParameterSettings,
   manage: ManageCenter,
   about: AboutSettings,
 };

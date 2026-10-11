@@ -26,7 +26,7 @@ export default function SessionRow({
 }: {
   session: SessionRowItem;
   pinned: boolean;
-  onOpenChat: (title?: string) => void;
+  onOpenChat: (sessionId?: string) => void;
   onTogglePin: () => void;
   onRename: (title: string) => void;
   onDelete: () => void;
@@ -52,7 +52,7 @@ export default function SessionRow({
   const onRowClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const el = e.target as Element;
     if (el.closest("[data-sess-actions]")) return;
-    onOpenChat(session.title);
+    onOpenChat(session.id);
   };
 
   const commitRename = () => {
