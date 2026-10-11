@@ -4,12 +4,15 @@ import chat from "../../styles/chat.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import { ICONS, IconCaret, IconDots } from "../icons";
 import MoreMenu, { type MoreMenuItem } from "../MoreMenu";
+import TagPicker from "./TagPicker";
+import { chatMessages, type ChatMessage } from "../../../data/chat";
 
-/** 聊天对话历史（mock）：
+/** 聊天对话历史（mock，数据见 data/chat.ts）：
  *  用户消息 = 悬停后在气泡下方靠右显示 时间 + 复制；
  *  AI 消息 = 恒显，头行显示「Dasep」，气泡下方靠左显示
  *    复制/点赞/点踩/导出/「…」更多（重新生成/收藏/引用回复/翻译/新会话中继续/分享/删除，图标+文字）/时间；
  *    图标按钮悬浮时在其上方显示 tip。
+ *  session 为空（新建会话窗口）时展示 data/chat.ts 的默认演示历史。
  *  根节点带 data-selectable：全局仅此区域（与输入框）允许选中/全选；
  *  未到底部时在历史区下部居中显示「回到底部」箭头。 */
 export default function ChatHistory({
@@ -24,9 +27,7 @@ export default function ChatHistory({
   const sbRef = useAutoScrollbar<HTMLDivElement>();
   const boxRef = useRef<HTMLDivElement | null>(null);
   const [showDown, setShowDown] = useState(false);
-  const [messages, setMessages] = useState<Message[]>(() =>
-    session ? buildMessages(session) : [],
-  );
+  const [messages, setMessages] = useState<ChatMessage[]>(() => chatMessages(session));
 
   const onScroll = useCallback(() => {
     const el = boxRef.current;
@@ -54,19 +55,13 @@ export default function ChatHistory({
 
   // 切换会话后重建消息列表
   useEffect(() => {
-    setMessages(session ? buildMessages(session) : []);
+    setMessages(chatMessages(session));
   }, [session]);
 
   const toBottom = () => {
     const el = boxRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
-
-  if (!session) {
-    return (
-      <div className={chat.history} data-selectable />
-    );
-  }
 
   return (
     <div className={chat.zone}>
@@ -98,7 +93,7 @@ function MessageRow({
   onNewSession,
   onDelete,
 }: {
-  msg: Message;
+  msg: ChatMessage;
   onQuote?: (text: string) => void;
   onNewSession?: () => void;
   onDelete: (id: number) => void;
@@ -106,6 +101,12 @@ function MessageRow({
   const [copied, setCopied] = useState(false);
   const [vote, setVote] = useState<"up" | "down" | null>(null);
   const [faved, setFaved] = useState(false);
+  // 标签：已选集合 + 弹出层开关 + 触发按钮（作为弹出层定位锚点）
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagOpen, setTagOpen] = useState(false);
+  const tagBtnRef = useRef<HTMLButtonElement | null>(null);
+  // 是否在模型上下文中（默认加入；点击可移除/加入）
+  const [inContext, setInContext] = useState(true);
   // 「…」菜单：anchor = 鼠标点击位置（菜单显示在其右下），pos = 越界修正后的最终位置
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
@@ -157,6 +158,10 @@ function MessageRow({
 
   const onVote = (v: "up" | "down") => setVote((cur) => (cur === v ? null : v));
 
+  // 标签多选：点已选则取消，未选则加入
+  const toggleTag = (t: string) =>
+    setTags((cur) => (cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t]));
+
   const exportMsg = () => {
     const blob = new Blob([msg.text], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -184,6 +189,20 @@ function MessageRow({
       <div className={chat.me}>
         <div className={chat.col}>
           <div className={chat.bubble}>{renderText(msg.text)}</div>
+          {tags.length > 0 && (
+            <div className={chat.tags}>
+              {tags.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  className={`${chat.tag} ${chat[tagCls(t)]}`}
+                  onClick={() => toggleTag(t)}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+          )}
           <div className={`${chat.meta} ${chat.meMeta}`}>
             <span className={chat.time}>{fmtTime(msg.at)}</span>
             <button
@@ -194,13 +213,47 @@ function MessageRow({
             >
               {ICONS["copy"]}
             </button>
+            <button
+              className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
+              data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+              aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+              onClick={() => setInContext((v) => !v)}
+            >
+              {ICONS["link"]}
+            </button>
+            <button
+              ref={tagBtnRef}
+              className={tags.length ? `${chat.act} ${chat.on}` : chat.act}
+              data-tip="标签"
+              aria-label="标签"
+              onClick={() => setTagOpen((o) => !o)}
+            >
+              {ICONS["tag"]}
+            </button>
           </div>
+          {tagOpen && (
+            <TagPicker
+              anchor={tagBtnRef.current}
+              value={tags}
+              onChange={toggleTag}
+              onClose={() => setTagOpen(false)}
+            />
+          )}
         </div>
       </div>
     );
   }
 
   const menuItems: MoreMenuItem[] = [
+    {
+      key: "summarize",
+      label: "摘要",
+      icon: ICONS["summary"],
+      onClick: () => {
+        setAnchor(null);
+        summarize();
+      },
+    },
     {
       key: "regenerate",
       label: "重新生成",
@@ -242,7 +295,6 @@ function MessageRow({
       key: "newSession",
       label: "新会话中继续",
       icon: ICONS["chat"],
-      tip: "在新会话中继续",
       onClick: () => {
         setAnchor(null);
         onNewSession?.();
@@ -275,7 +327,38 @@ function MessageRow({
       <div className={chat.col}>
         <div className={chat.name}>Dasep</div>
         <div className={chat.bubble}>{renderText(msg.text)}</div>
+        {tags.length > 0 && (
+          <div className={chat.tags}>
+            {tags.map((t) => (
+              <button
+                key={t}
+                type="button"
+                className={`${chat.tag} ${chat[tagCls(t)]}`}
+                onClick={() => toggleTag(t)}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+        )}
         <div className={chat.meta}>
+          <button
+            ref={tagBtnRef}
+            className={tags.length ? `${chat.act} ${chat.on}` : chat.act}
+            data-tip="标签"
+            aria-label="标签"
+            onClick={() => setTagOpen((o) => !o)}
+          >
+            {ICONS["tag"]}
+          </button>
+          <button
+            className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
+            data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+            aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+            onClick={() => setInContext((v) => !v)}
+          >
+            {ICONS["link"]}
+          </button>
           {iconBtn("copy", copied ? "已复制" : "复制", copy)}
           {iconBtn("like", vote === "up" ? "取消点赞" : "点赞", () => onVote("up"), vote === "up")}
           {iconBtn(
@@ -312,14 +395,27 @@ function MessageRow({
           </span>
           <span className={chat.time}>{fmtTime(msg.at)}</span>
         </div>
+        {tagOpen && (
+          <TagPicker
+            anchor={tagBtnRef.current}
+            value={tags}
+            onChange={toggleTag}
+            onClose={() => setTagOpen(false)}
+          />
+        )}
       </div>
     </div>
   );
 }
 
+const summarize = () => {};
 const regenerate = () => {};
 const share = () => {};
 const translate = () => {};
+
+// 标签 → 颜色类：原始材料=绿 / 待复核=黄 / 重点条款=红（对应 chat.module.scss 的 tagGreen/tagYellow/tagRed）
+const tagCls = (t: string) =>
+  t === "原始材料" ? "tagGreen" : t === "待复核" ? "tagYellow" : "tagRed";
 
 const fmtTime = (d: Date) =>
   `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(
@@ -329,82 +425,3 @@ const fmtTime = (d: Date) =>
 const renderText = (text: string): ReactNode[] =>
   text.split("\n").map((seg, i) => <span key={i}>{seg}</span>);
 
-interface Message {
-  id: number;
-  role: "user" | "ai";
-  text: string;
-  at: Date;
-}
-
-function buildMessages(session: string): Message[] {
-  const list: Omit<Message, "id">[] = [
-    { role: "user", text: session, at: new Date(2026, 9, 5, 22, 39) },
-    {
-      role: "ai",
-      text: `好的，已收到任务“${session}”。\n我先核对数据范围与权限，随后会自动完成并汇报结果。`,
-      at: new Date(2026, 9, 5, 22, 39),
-    },
-    {
-      role: "ai",
-      text: "已读取相关数据源并完成校验：\n• 涉及 3 个表、共 4,216 条记录\n• 风险项 1 条，待你确认后处理\n\n需要我继续执行吗？",
-      at: new Date(2026, 9, 5, 22, 41),
-    },
-    {
-      role: "user",
-      text: "继续，风险项按默认规则处理。",
-      at: new Date(2026, 9, 5, 22, 46),
-    },
-    {
-      role: "ai",
-      text: "已按默认规则处理完成，结果与导出文件已整理到本会话中，随时可复核。",
-      at: new Date(2026, 9, 5, 22, 47),
-    },
-    {
-      role: "user",
-      text: "风险项按哪个规则处理的？先给我看规则摘要。",
-      at: new Date(2026, 9, 5, 22, 49),
-    },
-    {
-      role: "ai",
-      text: "默认规则如下：\n• 金额 ≤ 5,000 元：自动放行\n• 5,000 – 50,000 元：二级审批\n• > 50,000 元：三级审批并抄送财务负责人\n\n本次风险项金额 3,280 元，落在自动放行区间，已直接处理。",
-      at: new Date(2026, 9, 5, 22, 50),
-    },
-    {
-      role: "user",
-      text: "好，另外把结果同步到企业微信。",
-      at: new Date(2026, 9, 5, 22, 53),
-    },
-    {
-      role: "ai",
-      text: "企业微信连接器需要授权后才能写入。我已发起授权申请，待你在「我的授权」中通过后会自动继续。",
-      at: new Date(2026, 9, 5, 22, 54),
-    },
-    { role: "user", text: "授权通过了，继续。", at: new Date(2026, 9, 5, 23, 1) },
-    {
-      role: "ai",
-      text: "已同步 4 条结果到企业微信「财务审批群」，并附上导出文件链接。",
-      at: new Date(2026, 9, 5, 23, 2),
-    },
-    {
-      role: "user",
-      text: "把本月的对账差异也一并汇总。",
-      at: new Date(2026, 9, 5, 23, 6),
-    },
-    {
-      role: "ai",
-      text: "本月对账差异共 12 笔，合计差异金额 8,432.17 元：\n• 供应商单方入账 7 笔\n• 时间性差异 4 笔（次月到账）\n• 待核销 1 笔\n\n明细已生成 CSV，可在本会话中下载。",
-      at: new Date(2026, 9, 5, 23, 8),
-    },
-    {
-      role: "user",
-      text: "待核销那笔先挂起，其他处理掉。",
-      at: new Date(2026, 9, 5, 23, 10),
-    },
-    {
-      role: "ai",
-      text: "处理完成：7 笔已确认入账、4 笔标记为时间性差异，1 笔已挂起并加入下月跟踪清单。",
-      at: new Date(2026, 9, 5, 23, 11),
-    },
-  ];
-  return list.map((m, i) => ({ ...m, id: i }));
-}

@@ -196,8 +196,6 @@ export const VOUCHER_FIXTURE: RfFormFixture = {
         ],
         searchable: ['summary', 'subjectName', 'id'],
         filters: [{ field: 'voucherType' }, { field: 'status' }, { field: 'period' }],
-        // 不用行多选（随之也不会有批量动作）
-        selectable: false,
         pageSize: 10,
         pageSizeOptions: [10, 20, 50],
         defaultSort: { field: 'voucherDate', dir: 'desc' },
@@ -212,7 +210,7 @@ export const VOUCHER_FIXTURE: RfFormFixture = {
             { title: '分录', fields: ['subjectCode', 'subjectName', 'debit', 'credit'] },
             { title: '其它', fields: ['status', 'maker', 'auditor', 'attachmentCount', 'remark'] },
         ],
-        texts: { createTitle: '新建', editTitle: '编辑凭证' },
+        texts: { createTitle: '新建', editTitle: '编辑' },
     },
     rows,
 }

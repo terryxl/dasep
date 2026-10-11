@@ -3,14 +3,16 @@
  *
  * 把一个 `RfFormFixture`（mock OpenAPI + 权限元数据 + 展示布局 + 假数据）编译成可渲染的列表页：
  *
- *   fixture.openapi ─derive→ ResourceSpec ─compose(+权限/布局)→ ResolvedView ─buildListView→ ListPageModel
+ *   fixture.openapi ─derive→ ResourceSpec ─compose(+权限/布局)→ ResolvedView ─build*View→ PageModel
  *                                                                                        ↓
- *                                                             DataListView（查询 / 按钮 / 列表 / 翻页）
+ *                                                             列表 / 详情 / 表单（Schema*）
  *
  * 与正式页面的差别只有一处：**数据是内存假数据**（渲染层不做取数，符合其契约）。
- * 翻页 / 排序 / 搜索 / 筛选 / 删除都在本地 `setState` 上兑现，意图流转会写日志便于观察。
+ * 翻页 / 排序 / 搜索 / 筛选 / 删除都在本地 `setState` 上兑现；**新建 / 编辑**用 `SchemaForm`
+ * （一行一个字段）渲染，提交后直接改本地行，不落库；**导出**走 `custom/export` → CSV 下载。
+ * 意图流转会写日志便于观察。
  *
- * 版式：顶部「凭证管理」长条由本件自带 —— 标题靠左、**工具栏（导出 / 刷新 / 新建）靠右长在同一行**；
+ * 版式：顶部「凭证管理」长条由本件自带 —— 标题靠左、**工具栏（导出 / 新建）靠右长在同一行**；
  * 因此 `DataListView` 走 `showHeader={false}`，不再重复一个标题行。
  *
  * 由 `ReflectMain` 以 `key={businessId}` 挂载，切换业务时本地状态自然重建。
@@ -18,10 +20,13 @@
 
 import { useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { buildListView, compose, deriveFromOpenApiDocument } from 'dasep-common/schema'
-import type { SortSpec, UiActionModel, UiIntent } from 'dasep-common/schema'
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import { buildDetailView, buildFormView, buildListView, compose, deriveFromOpenApiDocument } from 'dasep-common/schema'
+import type { ResolvedColumn, SortSpec, UiActionModel, UiIntent } from 'dasep-common/schema'
 import { fixtureToViewConfig, type RfFormFixture } from '../../../data/reflect-forms/index.ts'
 import DataListView from '../data-view/DataListView.tsx'
+import SchemaDetail from '../../schema-form/SchemaDetail.tsx'
+import SchemaForm from '../../schema-form/SchemaForm.tsx'
 import ViewActions from '../data-view/ViewActions.tsx'
 import type { QueryPatch, ViewActionContext } from '../data-view/types.ts'
 import { resolveActionIntent } from '../../schema-form/intent.ts'
@@ -40,6 +45,18 @@ interface ListState {
     search: string
     filters: Record<string, unknown>
     selection: readonly (string | number)[]
+}
+
+/** 编辑 / 新建表单状态（**内存版**：提交直接改本地行，不落库）。 */
+interface FormState {
+    mode: 'create' | 'edit'
+    /** 编辑态的记录主键，用于提交时定位行 */
+    recordId?: string | number
+    /** 编辑态的来源行 —— 取消时退回「查看页」用 */
+    record?: Readonly<Record<string, unknown>>
+    /** 当前表单值（受控，逐字段回写） */
+    values: Record<string, unknown>
+    dirty: boolean
 }
 
 /**
@@ -86,6 +103,96 @@ function asId(value: unknown): string | number | undefined {
     return undefined
 }
 
+// ──────────────────────────────────────────────────────────── CSV 导出（下载）
+
+/** 单元格 → CSV 文本：枚举出 label（如 记→记账凭证），其余原样字符串化。 */
+function csvCell(column: ResolvedColumn, value: unknown): string {
+    if (value === null || value === undefined) return ''
+    const option = column.spec.enum?.find((o) => String(o.value) === String(value))
+    const text = option !== undefined ? (option.label ?? String(value)) : String(value)
+    // RFC 4180：含逗号 / 引号 / 换行时用引号包裹，内部引号翻倍
+    if (/[",\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`
+    return text
+}
+
+/** 组装 CSV 文本：UTF-8 带 BOM 表头 + 数据行（供另存 / 浏览器下载共用）。 */
+function buildCsv(columns: readonly ResolvedColumn[], rows: readonly Readonly<Record<string, unknown>>[]): string {
+    const head = columns.map((column) => `"${(column.label ?? column.name).replace(/"/g, '""')}"`).join(',')
+    const body = rows.map((row) => columns.map((column) => csvCell(column, row[column.name])).join(',')).join('\r\n')
+    return `\uFEFF${[head, body].filter(Boolean).join('\r\n')}`
+}
+
+/** 浏览器环境回退：Blob 直接下载（无系统「另存为」对话框）。 */
+function downloadCsvBlob(filename: string, csv: string): void {
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    a.click()
+    URL.revokeObjectURL(url)
+}
+
+/** 导出当前可见行：Tauri 壳内走「另存为」对话框选路径并落盘，浏览器回退 Blob 下载。 */
+function exportRowsCsv(
+    title: string,
+    columns: readonly ResolvedColumn[],
+    rows: readonly Readonly<Record<string, unknown>>[],
+    log: ReturnType<typeof uiLogger>,
+): void {
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+    const filename = `${title}-${stamp}.csv`
+    const csv = buildCsv(columns, rows)
+
+    if (!isTauri()) {
+        downloadCsvBlob(filename, csv)
+        return
+    }
+
+    // 原生「另存为」对话框：弹文件夹选择窗口，选好路径后由壳进程落盘
+    invoke<string | null>('plugin:dialog|save', {
+        options: {
+            title: `导出${title}`,
+            defaultPath: filename,
+            filters: [{ name: 'CSV 文件', extensions: ['csv'] }],
+        },
+    })
+        .then((path) => {
+            // 用户取消 → 不下载
+            if (typeof path !== 'string' || path === '') return
+            return invoke('write_text_file', { path, contents: csv })
+        })
+        .then((saved) => {
+            if (saved === undefined) return
+            log.info('reflect 导出（另存为）成功', {
+                op: 'export',
+                where: 'reflect#exportRowsCsv',
+                fields: { rows: rows.length, filename },
+            })
+        })
+        .catch((err) => {
+            log.warn('导出另存失败，回退浏览器下载', {
+                op: 'export.fallback',
+                where: 'reflect#exportRowsCsv',
+                fields: err instanceof Error ? { message: err.message } : {},
+            })
+            downloadCsvBlob(filename, csv)
+        })
+}
+
+/** 新建表单的预填值（取各字段 `defaultValue`）。 */
+function defaultsOf(view: {
+    form?: { groups: readonly { fields: readonly { name: string; defaultValue?: unknown }[] }[] }
+}): Record<string, unknown> {
+    const values: Record<string, unknown> = {}
+    for (const group of view.form?.groups ?? []) {
+        for (const field of group.fields) {
+            if (field.defaultValue !== undefined) values[field.name] = field.defaultValue
+        }
+    }
+    return values
+}
+
 export default function ReflectFormView({
     fixture,
     title,
@@ -108,6 +215,10 @@ export default function ReflectFormView({
     }, [fixture])
 
     const [rows, setRows] = useState<readonly Readonly<Record<string, unknown>>[]>(() => fixture.rows)
+    /** 非空 = 正在看这条记录的「查看页」，空 = 回到列表。 */
+    const [viewing, setViewing] = useState<Readonly<Record<string, unknown>> | null>(null)
+    /** 非空 = 正在「新建 / 编辑」的表单页；提交 / 取消后置空回到列表（编辑可退回查看页）。 */
+    const [form, setForm] = useState<FormState | null>(null)
     const [state, setState] = useState<ListState>(() => ({
         page: 1,
         size: compiled?.view.list?.pageSize ?? 10,
@@ -136,6 +247,21 @@ export default function ReflectFormView({
         )
     }, [compiled, rows, state])
 
+    /** 查看页模型：有选中的记录、且该资源有 detail 视图时才建（否则 buildDetailView 会抛）。 */
+    const detailModel = useMemo(() => {
+        if (!compiled || !viewing || !compiled.view.detail) return undefined
+        return buildDetailView(compiled.view, viewing)
+    }, [compiled, viewing])
+
+    /** 表单页模型：新建 / 编辑共用 `buildFormView`（mode 决定提交意图与标题）。 */
+    const formModel = useMemo(() => {
+        if (!compiled || !form || !compiled.view.form) return undefined
+        return buildFormView(compiled.view, form.mode, form.values, {
+            recordId: form.recordId,
+            dirty: form.dirty,
+        })
+    }, [compiled, form])
+
     if (!compiled || !pageModel) {
         return (
             <div className={styles.empty}>
@@ -156,6 +282,56 @@ export default function ReflectFormView({
         setState((prev) => ({ ...prev, selection: [] }))
     }
 
+    /** 打开「编辑」：值来自当前行；取消时回到该行的查看页。 */
+    const openEdit = (record: Readonly<Record<string, unknown>>) => {
+        setViewing(null)
+        setForm({ mode: 'edit', recordId: asId(record[primaryKey]), record, values: { ...record }, dirty: false })
+    }
+
+    /** 打开「新建」：值取各字段默认值（缺省为空）。 */
+    const openCreate = () => {
+        setViewing(null)
+        setForm({ mode: 'create', values: defaultsOf(compiled.view), dirty: false })
+    }
+
+    /** 保存「编辑」：按主键替换本地行；其他字段（如只读的 id）随原行保留。 */
+    const submitEdit = (values: Record<string, unknown>) => {
+        const key = form?.recordId
+        if (key === undefined) return
+        setRows((prev) =>
+            prev.map((row) => (String(row[primaryKey]) === String(key) ? { ...row, ...values } : row)),
+        )
+        setForm(null)
+        setViewing(null)
+    }
+
+    /** 保存「新建」：主键缺省时补一个临时 id（mock 不落库）。 */
+    const submitCreate = (values: Record<string, unknown>) => {
+        const id = asId(values[primaryKey]) ?? `NEW-${Date.now()}`
+        setRows((prev) => [...prev, { ...values, [primaryKey]: id }])
+        setForm(null)
+        setViewing(null)
+    }
+
+    /** 关闭表单：编辑态退回该行的查看页，新建态回列表。 */
+    const closeForm = () => {
+        const backTo = form?.mode === 'edit' ? form.record ?? null : null
+        setForm(null)
+        setViewing(backTo)
+    }
+
+    /** 字段值变更：回写受控状态（`dirty` 置真），`SchemaForm` 靠重建后的模型呈现。 */
+    const handleFieldChange = (name: string, value: unknown) => {
+        setForm((prev) => (prev ? { ...prev, values: { ...prev.values, [name]: value }, dirty: true } : prev))
+    }
+
+    /** 导出：按当前「搜索 + 筛选」口径导出可见行（分页外全量）→「另存为」对话框（Tauri）/ 浏览器下载。 */
+    const exportRows = () => {
+        const searchFields = (compiled.view.list?.searchable ?? []).map((field) => field.name)
+        const { rows: filtered } = localQuery(rows, state, searchFields)
+        exportRowsCsv(pageModel.title, pageModel.columns, filtered, log)
+    }
+
     const handleIntent = (intent: UiIntent, context: ViewActionContext) => {
         log.info('reflect 意图', {
             op: 'intent',
@@ -174,23 +350,64 @@ export default function ReflectFormView({
                     selection: prev.selection,
                 }))
                 break
+            case 'detail': {
+                // 行内「查看」带的是当前行（`bind: 'record'`）；兜底再按主键在本地行里找
+                const target = intent.id ?? asId(context.record?.[primaryKey])
+                const record =
+                    context.record ??
+                    (target !== undefined ? rows.find((row) => String(row[primaryKey]) === String(target)) : undefined)
+                if (record) setViewing(record)
+                break
+            }
+            case 'update':
+                if (form) {
+                    // 表单「保存」：编辑态提交
+                    submitEdit(form.values)
+                } else {
+                    // 行内 / 查看页「编辑」：打开编辑表单
+                    const target = intent.id ?? asId(context.record?.[primaryKey])
+                    const record =
+                        context.record ??
+                        (target !== undefined ? rows.find((row) => String(row[primaryKey]) === String(target)) : undefined)
+                    if (record) openEdit(record)
+                }
+                break
+            case 'create':
+                if (form) {
+                    // 表单「保存」：新建态提交
+                    submitCreate(form.values)
+                } else {
+                    // 工具栏「新建」：打开新建表单
+                    openCreate()
+                }
+                break
+            case 'cancel':
+                // 表单「取消」；无表单时（查看页「返回」）退到列表
+                if (form) closeForm()
+                else setViewing(null)
+                break
             case 'delete': {
                 const target = intent.id ?? asId(context.record?.[primaryKey])
                 if (target !== undefined) remove([target])
+                // 正在看的那条被删了：退回列表
+                setViewing(null)
                 break
             }
-            case 'batch-delete':
-                remove(intent.ids ?? context.selection ?? [])
+            case 'custom': {
+                if (intent.actionId === 'export') {
+                    exportRows()
+                    break
+                }
+                log.info('reflect 该自定义动作暂无对应实现', {
+                    op: 'intent.unhandled',
+                    where: 'ReflectFormView#handleIntent',
+                    fields: { actionId: intent.actionId, businessId: fixture.businessId },
+                })
                 break
-            // 详情 / 表单视图本轮不在范围内（只做列表页），先留日志，不静默
-            case 'detail':
-            case 'create':
-            case 'update':
-            case 'cancel':
-            case 'custom':
+            }
             case 'navigate':
             default:
-                log.info('reflect 该意图暂无对应视图（本轮只做列表页）', {
+                log.info('reflect 该意图暂无对应视图', {
                     op: 'intent.unhandled',
                     where: 'ReflectFormView#handleIntent',
                     fields: { kind: intent.kind, businessId: fixture.businessId },
@@ -208,32 +425,64 @@ export default function ReflectFormView({
     const headContext: ViewActionContext = { selection: pageModel.selection, rowKey: pageModel.rowKey }
     const fireHead = (action: UiActionModel) => handleIntent(resolveActionIntent(action, headContext), headContext)
 
-    return (
-        <div className={styles.host}>
-            {/* 顶部长条：标题靠左，工具栏（导出 / 刷新 / 新建）靠右长在同一行 */}
-            <div className={lb.lbTopCard}>
-                <div className={lb.lbNameStatic}>
-                    <span className={lb.lbNameBtnIc}>{ICONS[icon]}</span>
-                    <span className={lb.lbNameText}>{title ?? pageModel.title}</span>
-                </div>
-                <span className={styles.topActions}>
-                    <ViewActions actions={pageModel.toolbar} onAction={fireHead} />
-                    {headerExtra}
-                </span>
-            </div>
+    /** 编辑保存按钮下方的常驻高亮提示（`SchemaForm` 已按 `.form-notice` 高亮排版，只给文案）。 */
+    const reviewNote: ReactNode =
+        form?.mode === 'edit'
+            ? '本次修改保存后需提交审核，审核通过后才会正式生效；审核期间原单据不受影响。'
+            : '保存后单据进入待审核状态，审核通过后才会正式生效。'
 
-            <DataListView
-                model={pageModel}
-                onIntent={handleIntent}
-                /* 手动查询模式：出「查询 / 重置」按钮，符合凭证簿这类 ERP 的习惯 */
-                onApply={applyQuery}
-                onReset={resetQuery}
-                onSelectionChange={(ids) => setState((prev) => ({ ...prev, selection: ids }))}
-                texts={compiled.view.texts}
-                /* 标题 + 工具栏已上提到顶部长条，这里不再重复渲染头部 */
-                showHeader={false}
-                className={styles.fill}
-            />
+    return (
+        <div className={styles.host} data-selectable>
+            {formModel ? (
+                /* 编辑 / 新建：一行一个字段（标签靠左、控件靠右），透明底 + 行间细线；
+                   保存 / 取消 + 「需提交审核」高亮提示上移到标题右侧（actionPlacement=header） */
+                <SchemaForm
+                    model={formModel}
+                    onIntent={handleIntent}
+                    onFieldChange={handleFieldChange}
+                    layout="rows"
+                    texts={compiled.view.texts}
+                    footerNote={reviewNote}
+                    actionsPlacement="header"
+                    className={styles.fill}
+                />
+            ) : detailModel ? (
+                /* 查看页：一行一个属性（名称 值），整块固定高度、超出滚动；自带返回 / 编辑 / 删除 */
+                <SchemaDetail
+                    model={detailModel}
+                    onIntent={handleIntent}
+                    layout="rows"
+                    texts={compiled.view.texts}
+                    className={styles.fill}
+                />
+            ) : (
+                <>
+                    {/* 顶部长条：标题靠左，工具栏（导出 / 新建）靠右长在同一行 */}
+                    <div className={lb.lbTopCard}>
+                        <div className={lb.lbNameStatic}>
+                            <span className={lb.lbNameBtnIc}>{ICONS[icon]}</span>
+                            <span className={lb.lbNameText}>{title ?? pageModel.title}</span>
+                        </div>
+                        <span className={styles.topActions}>
+                            <ViewActions actions={pageModel.toolbar} onAction={fireHead} />
+                            {headerExtra}
+                        </span>
+                    </div>
+
+                    <DataListView
+                        model={pageModel}
+                        onIntent={handleIntent}
+                        /* 手动查询模式：出「查询 / 重置」按钮，符合凭证簿这类 ERP 的习惯 */
+                        onApply={applyQuery}
+                        onReset={resetQuery}
+                        onSelectionChange={(ids) => setState((prev) => ({ ...prev, selection: ids }))}
+                        texts={compiled.view.texts}
+                        /* 标题 + 工具栏已上提到顶部长条，这里不再重复渲染头部 */
+                        showHeader={false}
+                        className={styles.fill}
+                    />
+                </>
+            )}
         </div>
     )
 }

@@ -40,10 +40,9 @@ export type UiIntent =
     | { kind: 'create' }
     | { kind: 'update'; id?: string | number }
     | { kind: 'delete'; id?: string | number }
-    | { kind: 'batch-delete'; ids?: readonly (string | number)[] }
-    | { kind: 'cancel' }
     | { kind: 'custom'; actionId: string; id?: string | number }
     | { kind: 'navigate'; to: string }
+    | { kind: 'cancel' }
 
 export type UiActionVariant = 'primary' | 'default' | 'danger'
 

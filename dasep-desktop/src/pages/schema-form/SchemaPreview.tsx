@@ -236,7 +236,6 @@ function configFor(spec: ResourceSpec): ViewConfig {
                 { id: 'edit', label: '编辑', kind: 'dialog-form', op: 'update' },
                 { id: 'delete', label: '删除', kind: 'confirm', op: 'delete', danger: true },
             ],
-            batchActions: [{ id: 'batch-delete', label: '批量删除', kind: 'confirm', op: 'delete', danger: true }],
         },
         form: {
             columns: 2,
@@ -330,9 +329,6 @@ export default function SchemaPreview() {
                 setMode('list')
                 break
             }
-            case 'batch-delete':
-                removeRows(intent.ids ?? context.selection ?? [])
-                break
             case 'cancel':
                 setMode('list')
                 break

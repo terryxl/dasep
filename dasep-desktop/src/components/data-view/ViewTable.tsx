@@ -7,8 +7,8 @@
  * 本件不发意图、不拼 `label`；它只把「用户点了什么」原样上报（`onSort` / `onRowAction` / `onIntent`），
  * 由 `DataListView` 组装成 `UiIntent`。
  *
- * 视口高度：**固定为 10 行（含表头）**，超出即数据区内部纵向滚动 —— 与「每页条数」解耦，
- * 这样切到 20 / 50 条时列表不再把整页撑长，只在框内滚。行数不足 10 行时按实际高度自然收拢。
+ * 视口高度：**恒为 10 行（含表头）**，超出即数据区内部纵向滚动 —— 与「每页条数」解耦。
+ * 行数不足 10 行（含空 / 载入 / 出错三态）时**框内留白**，视口高度不变，翻页位置不随条数跳动。
  *
  * 两栏是**各自独立渲染**的，故需显式对齐：纵向滚动由数据区驱动（`onScroll` → 操作栏 `scrollTop`），
  * 行高则由数据区实测后逐行写回操作行（`getBoundingClientRect`），避免两侧行错位。
@@ -24,8 +24,10 @@ import styles from '../../styles/schema-view.module.scss'
 
 /** 视口固定容纳的数据行数（不含表头）。 */
 const VISIBLE_ROWS = 10
-/** 视口余量：吸顶表头 / 横向滚动条 / 末行描边容易压住最后一行，留 30px 让第 10 行完整可见。 */
-const VIEWPORT_SLACK_PX = 30
+/** 视口余量：吸顶表头 / 横向滚动条 / 末行描边容易压住最后一行，留 15px 让第 10 行完整可见。 */
+const VIEWPORT_SLACK_PX = 15
+/** 没有数据行可实测时（三态）用来撑起视口的缺省行高。 */
+const FALLBACK_ROW_PX = 40
 
 export default function ViewTable({
     model,
@@ -40,6 +42,7 @@ export default function ViewTable({
     const wrapRef = useRef<HTMLDivElement>(null)
     const scrollRef = useRef<HTMLDivElement>(null)
     const paneBodyRef = useRef<HTMLDivElement>(null)
+    const paneInnerRef = useRef<HTMLDivElement>(null)
     // 行 hover 需**跨两栏**同步（左右各自渲染，CSS `:hover` 管不到对面），故提为状态
     const [hovered, setHovered] = useState<number | null>(null)
 
@@ -53,25 +56,44 @@ export default function ViewTable({
 
         const head = box.querySelector('thead tr')
         const dataRows = [...box.querySelectorAll('tbody tr')]
+        const dataRowHeights = dataRows.map((row) => row.getBoundingClientRect().height).filter((h) => h > 0)
+        const hasDataRows = !model.state.loading && model.state.error === undefined && model.rows.length > 0
 
-        // 视口 = 表头 + 10 行；不足 10 行（含三态占位）时按自然高度
-        if (dataRows.length >= VISIBLE_ROWS) {
-            const height =
-                (head?.getBoundingClientRect().height ?? 0) +
-                dataRows.slice(0, VISIBLE_ROWS).reduce((sum, row) => sum + row.getBoundingClientRect().height, 0)
-            wrap.style.setProperty('--sf-vp-h', height > 0 ? `${Math.ceil(height) + VIEWPORT_SLACK_PX}px` : '')
+        // 视口高度**恒为「表头 + 10 行」**：少于 10 行时框内留白，翻页位置不随条数 / 三态跳动。
+        const headHeight = head?.getBoundingClientRect().height ?? 0
+        let rowsHeight: number
+        if (hasDataRows && dataRowHeights.length >= VISIBLE_ROWS) {
+            rowsHeight = dataRowHeights.slice(0, VISIBLE_ROWS).reduce((sum, h) => sum + h, 0)
+        } else if (hasDataRows && dataRowHeights.length > 0) {
+            const average = dataRowHeights.reduce((sum, h) => sum + h, 0) / dataRowHeights.length
+            rowsHeight = average * VISIBLE_ROWS
         } else {
-            wrap.style.removeProperty('--sf-vp-h')
+            rowsHeight = FALLBACK_ROW_PX * VISIBLE_ROWS
         }
+        const viewportHeight = headHeight + rowsHeight
+        // 写在**父容器**上（列表外层的定位插槽）：高度上限要盖住「列表 + 浮层」这一整层，
+        // 否则插槽仍会撑满可用高、把翻页条顶到底部；CSS 变量会向下继承，列表本身照样取到。
+        const viewportHost = wrap.parentElement ?? wrap
+        viewportHost.style.setProperty(
+            '--sf-vp-h',
+            viewportHeight > 0 ? `${Math.ceil(viewportHeight) + VIEWPORT_SLACK_PX}px` : '',
+        )
 
-        // 操作行与数据行**分别渲染**，逐行把实测行高写回操作行 —— 否则两端行会各按各的内容高错位
+        // 操作行与数据行**分别渲染**，逐行把实测行高写回操作行 —— 否则两端行会各按各的内容高错位。
+        // 写回**不取整**：行高常带小数（字号 / 行高比例所致），逐行 Math.ceil 会累积成几像素漂移，
+        // 越靠下的行错位越明显。保留原始小数高度，两端累计高度才严格一致。
         const paneRows = [...(paneBodyRef.current?.querySelectorAll('[data-action-row]') ?? [])] as HTMLElement[]
         dataRows.forEach((row, index) => {
             const target = paneRows[index]
             if (!target) return
             const rowHeight = row.getBoundingClientRect().height
-            target.style.height = rowHeight > 0 ? `${Math.ceil(rowHeight)}px` : ''
+            target.style.height = rowHeight > 0 ? `${rowHeight}px` : ''
         })
+
+        // 数据区若有横向滚动条，其视口比操作栏矮，用 `scrollTop` 同步会在到底部时被夹住而错行；
+        // 改用 `translateY(-scrollTop)` 平移操作栏内容（平移不受滚动范围夹取），两端逐行严格对齐。
+        const inner = paneInnerRef.current
+        if (inner) inner.style.transform = `translateY(${-box.scrollTop}px)`
     }, [model])
 
     const rowIds = model.rows
@@ -84,11 +106,11 @@ export default function ViewTable({
     /** 有真实数据行时才在操作栏里铺行（三态占位时只留表头）。 */
     const hasRows = !model.state.loading && model.state.error === undefined && model.rows.length > 0
 
-    /** 数据区纵向滚 → 操作栏跟着滚（操作栏自身 `overflow: hidden`，仍可编程滚动）。 */
+    /** 数据区纵向滚 → 操作栏内容整体位移（`translateY` 不受滚动范围夹取，避免到底部时错行）。 */
     const syncScroll = () => {
         const box = scrollRef.current
-        const pane = paneBodyRef.current
-        if (box && pane) pane.scrollTop = box.scrollTop
+        const inner = paneInnerRef.current
+        if (box && inner) inner.style.transform = `translateY(${-box.scrollTop}px)`
     }
 
     const rowActionButtons = (row: Readonly<Record<string, unknown>>, context: ViewActionContext) => (
@@ -227,27 +249,29 @@ export default function ViewTable({
                 <div className={styles.actionsPane}>
                     <div className={styles.actionsHead}>操作</div>
                     <div className={styles.actionsBody} ref={paneBodyRef}>
-                        {hasRows &&
-                            model.rows.map((row, index) => {
-                                const id = recordId(row, model.rowKey)
-                                const context: ViewActionContext = {
-                                    record: row,
-                                    rowKey: model.rowKey,
-                                    selection: model.selection,
-                                }
-                                return (
-                                    <div
-                                        key={id !== undefined ? String(id) : `act-${index}`}
-                                        data-action-row=""
-                                        className={
-                                            hovered === index ? `${styles.actionsRow} ${styles.actionsRowOn}` : styles.actionsRow
-                                        }
-                                        onMouseEnter={() => setHovered(index)}
-                                    >
-                                        {rowActionButtons(row, context)}
-                                    </div>
-                                )
-                            })}
+                        <div className={styles.actionsScroll} ref={paneInnerRef}>
+                            {hasRows &&
+                                model.rows.map((row, index) => {
+                                    const id = recordId(row, model.rowKey)
+                                    const context: ViewActionContext = {
+                                        record: row,
+                                        rowKey: model.rowKey,
+                                        selection: model.selection,
+                                    }
+                                    return (
+                                        <div
+                                            key={id !== undefined ? String(id) : `act-${index}`}
+                                            data-action-row=""
+                                            className={
+                                                hovered === index ? `${styles.actionsRow} ${styles.actionsRowOn}` : styles.actionsRow
+                                            }
+                                            onMouseEnter={() => setHovered(index)}
+                                        >
+                                            {rowActionButtons(row, context)}
+                                        </div>
+                                    )
+                                })}
+                        </div>
                     </div>
                 </div>
             )}

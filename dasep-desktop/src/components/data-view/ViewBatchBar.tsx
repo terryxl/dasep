@@ -1,17 +1,17 @@
 /**
- * 数据视图 · 批量操作条 —— 已选计数 + 批量按钮。
+ * 数据视图 · 批量动作条（列表下方）。
  *
- * 只在有批量动作时由组合器渲染。
+ * 只画动作按钮（图标按钮，提示走 `title`），不再有横条与「已选 N 项」计数。
+ * 非空时由 `DataListView` 渲染在列表下方。
  */
 
 import type { ViewBatchBarProps } from './types.ts'
 import ViewActions from './ViewActions.tsx'
 import styles from '../../styles/schema-view.module.scss'
 
-export default function ViewBatchBar({ count, actions, disabled = false, onAction }: ViewBatchBarProps) {
+export default function ViewBatchBar({ actions, disabled = false, onAction }: ViewBatchBarProps) {
     return (
         <div className={styles.batchBar}>
-            <span className={styles.batchText}>已选 {count} 项</span>
             <ViewActions actions={actions} disabled={disabled} onAction={onAction} />
         </div>
     )

@@ -16,7 +16,7 @@
  * 口径见 `docs/dasep/schema-form.zh.md` §3.2 / §10。
  */
 
-import type { ComponentType } from 'react'
+import type { ComponentType, ReactNode } from 'react'
 import type {
     DetailPageModel,
     FormPageModel,
@@ -102,6 +102,12 @@ export interface SchemaTableProps extends ViewTextsProps {
 export interface SchemaDetailProps extends ViewTextsProps {
     model: DetailPageModel
     onIntent?: IntentHandler
+    /**
+     * 字段排布：
+     *  - `grid`（默认）标签在上、值在下的两列栅格；
+     *  - `rows` 一行一个属性（名称 值），整块固定高度、超出滚动。
+     */
+    layout?: 'grid' | 'rows'
     className?: string
 }
 
@@ -113,6 +119,22 @@ export interface SchemaFormProps extends ViewTextsProps {
     onFieldChange?: (name: string, value: unknown) => void
     /** 覆盖内置控件（同一 `WidgetKind` 换实现） */
     widgets?: Partial<Record<string, WidgetComponent>>
+    /**
+     * 字段排布：
+     *  - `grid`（默认）按分组的栅格，标签在上、控件在下；
+     *  - `rows` 一行一个，标签靠左、控件靠右（同详情页「行」排布）。
+     */
+    layout?: 'grid' | 'rows'
+    /** 顶部标题覆盖（缺省用 `model.title`，如「编辑凭证」固定为「编辑」） */
+    title?: string
+    /**
+     * 动作按钮（保存 / 取消）排布：
+     *  - `footer`（默认）动作条在表单底部，`footerNote` 高亮提示在其下方；
+     *  - `header` 动作与 `footerNote` 上移到标题栏右侧（如全域数映编辑页顶栏）。
+     */
+    actionsPlacement?: 'footer' | 'header'
+    /** 动作条下方的常驻提示（如「所有修改将提交审核」），宿主给文案，渲染层只负责高亮排版 */
+    footerNote?: ReactNode
     className?: string
 }
 

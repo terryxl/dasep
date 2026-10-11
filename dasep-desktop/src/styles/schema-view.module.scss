@@ -21,6 +21,8 @@
   gap: 12px;
   padding: 16px 20px 12px;
   flex: 0 0 auto;
+  /* 顶部栏底边一条分隔线，与列表页顶部长条同款（查看 / 编辑 / 预览一致） */
+  border-bottom: 1px solid var(--line);
 }
 
 .head-main {
@@ -115,6 +117,44 @@
   background: var(--red-hover);
 }
 
+/* 图标 + 文案按钮（批量条里的「引用提问」等）：图文并排，图标取左菜单同款 */
+.icon-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--white-14);
+  border-radius: 8px;
+  background: var(--white-06);
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.icon-btn-ic {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-2);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--white-10);
+  border-color: var(--white-18);
+}
+
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
 /* 表格行内的小号文字按钮 */
 .link-btn {
   padding: 3px 8px;
@@ -189,24 +229,50 @@
   white-space: nowrap;
 }
 
-/* ─────────────────────────────── 批量条 ─────────────────────────────── */
+/* ─────────────────────────────── 批量动作（列表下方，无横条） ─────────────────────────────── */
 
-.batch-bar {
+/* 列表 + 浮层的定位容器 */
+.list-slot {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  /* 与列表同口径收在 10 行高（变量由 ViewTable 写在本容器上），翻页条随之固定 */
+  max-height: var(--sf-vp-h, none);
   display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 20px 12px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--brand-24);
-  background: var(--brand-06);
-  flex: 0 0 auto;
+  flex-direction: column;
+  /* 列表与翻页条之间的底距（从 `.list-wrap` 移来，避免被 max-height 吃掉） */
+  margin-bottom: 12px;
 }
 
-.batch-text {
-  font-size: 12px;
-  color: var(--text-2);
-  margin-right: auto;
+/* 批量动作（引用提问）：浮层，压不回列表布局，浮在表头多选框上方 */
+.batch-bar {
+  position: absolute;
+  top: -27px;
+  left: 20px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 浮在表头上的按钮：品牌实底，醒目凸起 */
+.batch-bar .icon-btn {
+  background: var(--brand-grad);
+  border-color: transparent;
+  color: var(--on-accent);
+  box-shadow: var(--brand-glow);
+}
+
+.batch-bar .icon-btn .icon-btn-ic {
+  color: var(--on-accent);
+}
+
+.batch-bar .icon-btn:hover:not(:disabled) {
+  background: var(--brand-grad);
+  border-color: transparent;
+  color: var(--on-accent);
+  filter: brightness(1.18);
+  box-shadow: var(--brand-glow-2);
 }
 
 /* ─────────────────────────────── 表格 ─────────────────────────────── */
@@ -220,7 +286,8 @@
   max-height: var(--sf-vp-h, none);
   display: flex;
   align-items: stretch;
-  margin: 0 20px 12px;
+  /* 底距移到 `.list-slot`（否则会被 slot 的 max-height 吃掉，列表矮 12px） */
+  margin: 0 20px;
   border: 1px solid var(--line);
   border-radius: 10px;
   overflow: hidden;
@@ -236,6 +303,9 @@
   /* 视口高度（= 表头 + 10 行）由 ViewTable 实测写回；未设时随内容自然高 */
   max-height: var(--sf-vp-h, none);
   scrollbar-width: thin;
+  /* 外层工作区（.lb-main-auto）把 scrollbar-color 设成 transparent 做「滚动才显」，
+     而 scrollbar-color 是继承属性 —— 不显式覆盖，本表横/纵滚动条会跟着透明看不见。 */
+  scrollbar-color: var(--sb-thumb) transparent;
 }
 
 .table {
@@ -306,8 +376,13 @@
 .actions-body {
   flex: 1 1 auto;
   min-height: 0;
-  /* 纵向滚动由数据区驱动，这里只承接同步（overflow: hidden 仍可编程滚动） */
+  /* 纵向滚动由数据区驱动：这里用 translateY 平移内层（`overflow: hidden` 裁剪） */
   overflow: hidden;
+}
+
+/* 操作行内层：整体平移对齐数据区（不受滚动范围夹取） */
+.actions-scroll {
+  will-change: transform;
 }
 
 .actions-row {
@@ -1042,6 +1117,46 @@ html[data-theme='light'] .widget-select {
   background: var(--amber-soft);
 }
 
+/* 详情 · 一行一个属性（名称 值）：整块高度固定，内容超出在内部纵向滚动 */
+.body-scroll {
+  padding: 16px 20px 20px;
+  scrollbar-width: thin;
+  /* 覆盖外层工作区继承下来的 transparent（auto-hide），否则滚条不可见 */
+  scrollbar-color: var(--sb-thumb) transparent;
+}
+
+/* 查看页：不分组的「名称 值」行；透明底 —— 直接用工作区背景，不另起卡片 */
+.detail-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.detail-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 13px;
+}
+
+.detail-row:last-child {
+  border-bottom: none;
+}
+
+.detail-row-label {
+  flex: 0 0 132px;
+  color: var(--text-3);
+}
+
+.detail-row-value {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
 .state-block {
   padding: 40px 16px;
   text-align: center;
@@ -1080,6 +1195,39 @@ html[data-theme='light'] .widget-select {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+/* 编辑页 · 一行一个：标签靠左固定宽，控件靠右；透明底 + 行间细线（对齐查看页的行排布） */
+.form-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.form-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.form-row:last-child {
+  border-bottom: none;
+}
+
+.form-row-label {
+  flex: 0 0 132px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.form-row-control {
+  flex: 1;
+  min-width: 0;
+}
+
 .form-footer {
   display: flex;
   align-items: center;
@@ -1087,6 +1235,55 @@ html[data-theme='light'] .widget-select {
   gap: 10px;
   padding: 12px 20px 18px;
   flex: 0 0 auto;
+}
+
+/* 动作条下方的常驻提示：品牌色软底 + 左侧高亮竖条，提示「需审核」 */
+.form-notice {
+  flex: 0 0 auto;
+  margin: 0 20px 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--brand-40);
+  border-left: 3px solid var(--brand);
+  border-radius: 8px;
+  background: var(--brand-14);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 表单动作按钮排（保存 / 取消）——footer / header 两处共用 */
+.form-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+/* 动作上移到标题右侧：提示与按钮同一行（不换行），水平右对齐、垂直居中 */
+.head-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* 顶部提示：粉色字体、居中，与按钮同一行显示、不换行 */
+.form-notice-header {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--pink-soft);
+  color: var(--pink);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  text-align: center;
 }
 
 /* ─────────────────────────────── 查询区动作（查询 / 重置按钮组） ─────────────────────────────── */

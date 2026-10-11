@@ -90,6 +90,8 @@
   --green: #34d399;
   --amber: #fbbf24;
   --red: #f87171;
+  --pink: #f472b6;
+  --pink-soft: rgba(244, 114, 182, 0.14);
   --brand-grad: linear-gradient(135deg, #6d7bff, #8b5cf6);
   --skill-grad: linear-gradient(135deg, #22d3ee, #3b82f6); // 市场 · 技能卡片图标底
   --conn-grad: linear-gradient(135deg, #34d399, #059669); // 市场 · 连接器卡片图标底
@@ -246,6 +248,8 @@ html[data-theme="light"] {
   --green: #0fa968;
   --amber: #d97706;
   --red: #e04646;
+  --pink: #db2777;
+  --pink-soft: rgba(219, 39, 119, 0.1);
   --brand-grad: linear-gradient(135deg, #5b6cff, #8b5cf6);
   --skill-grad: linear-gradient(135deg, #0aa2c0, #2563eb); // 市场 · 技能卡片图标底
   --conn-grad: linear-gradient(135deg, #0fa968, #047857); // 市场 · 连接器卡片图标底

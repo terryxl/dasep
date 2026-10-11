@@ -4,8 +4,8 @@
  * 对应 `data/reflect.ts` 里 `yonyou-gl-2`。
  *
  * 与「凭证管理」刻意做成**两种权限形态**：这是一张**只读报表** ——
- * OpenAPI 只有 `GET`，权限元数据只开 `list` + `export`，于是工具栏里不会有「新建 / 编辑 / 删除」，
- * 行多选与批量动作也随之为空。权限元数据真的在起作用，不是摆设。
+ * OpenAPI 只有 `GET`（列表 + 单条），权限元数据只开 `list` + `export`，于是工具栏里不会有「新建 / 编辑 / 删除」；
+ * 行内保留「查看」（`get` 能力由单条 `GET` 推出）。行多选与批量动作走平台通用默认（见 `index.ts`）。
  */
 
 import type { OpenApiDocument } from 'dasep-common/schema'
@@ -46,6 +46,20 @@ const openapi: OpenApiDocument = {
                                     },
                                 },
                             },
+                        },
+                    },
+                },
+            },
+        },
+        '/subject-balances/{id}': {
+            get: {
+                tags: ['科目余额表'],
+                summary: '查询单个科目余额',
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                responses: {
+                    '200': {
+                        content: {
+                            'application/json': { schema: { $ref: '#/components/schemas/SubjectBalance' } },
                         },
                     },
                 },
@@ -144,10 +158,15 @@ export const BALANCE_FIXTURE: RfFormFixture = {
         ],
         searchable: ['subjectName', 'id'],
         filters: [{ field: 'direction' }, { field: 'level' }, { field: 'currency' }],
-        selectable: false,
         pageSize: 10,
         pageSizeOptions: [10, 20, 50],
         defaultSort: { field: 'id', dir: 'asc' },
+        sections: [
+            { title: '科目', fields: ['id', 'subjectName', 'level', 'direction', 'currency'] },
+            { title: '期初余额', fields: ['beginDebit', 'beginCredit'] },
+            { title: '本期发生', fields: ['currentDebit', 'currentCredit'] },
+            { title: '期末余额', fields: ['endDebit', 'endCredit'] },
+        ],
         texts: {},
     },
     rows,

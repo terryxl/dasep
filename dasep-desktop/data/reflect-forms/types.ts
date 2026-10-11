@@ -18,6 +18,7 @@
  */
 
 import type {
+    ActionConfig,
     CapabilityKind,
     ColumnConfig,
     FilterConfig,
@@ -55,6 +56,8 @@ export interface RfFormLayout {
     filters?: readonly FilterConfig[]
     /** 行多选 */
     selectable?: boolean
+    /** 批量动作（勾选后出现在列表下方） */
+    batchActions?: readonly ActionConfig[]
     /** 每页条数（含档位） */
     pageSize?: number
     pageSizeOptions?: readonly number[]

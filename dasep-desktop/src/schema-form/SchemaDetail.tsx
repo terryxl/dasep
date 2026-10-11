@@ -1,5 +1,9 @@
 /**
- * 详情视图 —— 分组字段 + 动作条。
+ * 详情视图 —— 字段 + 动作条。
+ *
+ * 两种排布（`layout`）：
+ *  - `grid`（默认）分组栅格，标签在上、值在下，供预览台等用；
+ *  - `rows` 一行一个属性（名称 值），不带分组、透明底，整块固定高度、超出滚动，供「全域数映」查看页用。
  *
  * 只读：值经 `widgetText` 按控件口径写成一行字（`select` 出枚举 label、`date` 出 `yyyy-MM-dd`、
  * 密码类出 `••••••`）。脱敏字段标一个「已脱敏」角标 —— 脱敏本身在 `buildDetailView` 里做完了，
@@ -19,8 +23,15 @@ function actionClass(variant: string): string {
     return styles.btn
 }
 
-export default function SchemaDetail({ model, onIntent, texts, className }: SchemaDetailProps) {
+export default function SchemaDetail({ model, onIntent, texts, layout = 'grid', className }: SchemaDetailProps) {
     const copy = mergeTexts(texts)
+
+    const renderValue = (field: (typeof model.sections)[number]['fields'][number]) => (
+        <>
+            {widgetText(field, field.value, copy.empty)}
+            {field.masked === true && <span className={styles.maskedBadge}>已脱敏</span>}
+        </>
+    )
 
     return (
         <div className={[styles.root, className].filter(Boolean).join(' ')}>
@@ -44,7 +55,7 @@ export default function SchemaDetail({ model, onIntent, texts, className }: Sche
                 </div>
             </header>
 
-            <div className={styles.body}>
+            <div className={layout === 'rows' ? `${styles.body} ${styles.bodyScroll}` : styles.body}>
                 {model.state.loading ? (
                     <div className={styles.stateBlock}>
                         <span className={styles.spinner} />
@@ -56,6 +67,16 @@ export default function SchemaDetail({ model, onIntent, texts, className }: Sche
                     </div>
                 ) : model.state.empty ? (
                     <div className={styles.stateBlock}>{copy.empty}</div>
+                ) : layout === 'rows' ? (
+                    /* 查看页：不分组的扁平「名称 值」行 */
+                    <div className={styles.detailRows}>
+                        {model.sections.flatMap((section) => section.fields).map((field, index) => (
+                            <div key={`${field.name}-${index}`} className={styles.detailRow}>
+                                <span className={styles.detailRowLabel}>{field.label}</span>
+                                <span className={styles.detailRowValue}>{renderValue(field)}</span>
+                            </div>
+                        ))}
+                    </div>
                 ) : (
                     model.sections.map((section, index) => (
                         <section key={section.title ?? `section-${index}`} className={styles.section}>
@@ -63,12 +84,7 @@ export default function SchemaDetail({ model, onIntent, texts, className }: Sche
                             <div className={styles.sectionGrid}>
                                 {section.fields.map((field) => (
                                     <FieldShell key={field.name} field={field} stacked>
-                                        <span className={styles.detailValue}>
-                                            {widgetText(field, field.value, copy.empty)}
-                                        </span>
-                                        {field.masked === true && (
-                                            <span className={styles.maskedBadge}>已脱敏</span>
-                                        )}
+                                        <span className={styles.detailValue}>{renderValue(field)}</span>
                                     </FieldShell>
                                 ))}
                             </div>

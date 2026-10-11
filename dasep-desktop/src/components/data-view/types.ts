@@ -52,9 +52,8 @@ export interface ViewHeaderProps extends ViewTextsProps {
     onAction: (action: UiActionModel) => void
 }
 
-/** 批量操作条：已选计数 + 按钮。 */
+/** 批量操作条：勾选后出现在列表下方的按钮组（无横条 / 无计数）。 */
 export interface ViewBatchBarProps {
-    count: number
     actions: readonly UiActionModel[]
     disabled?: boolean
     onAction: (action: UiActionModel) => void

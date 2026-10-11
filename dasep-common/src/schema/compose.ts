@@ -285,11 +285,8 @@ function buildList(
         filters.push(resolvedFilter)
     }
 
-    const batchActions: readonly ActionConfig[] =
-        list?.batchActions ??
-        (list?.selectable === true && capabilities.delete
-            ? [{ id: 'batch-delete', label: '批量删除', kind: 'confirm', op: 'delete', danger: true }]
-            : [])
+    // 不再自动生成「批量删除」：批量动作一律由配置显式给出（`list.batchActions`）
+    const batchActions: readonly ActionConfig[] = list?.batchActions ?? []
 
     const resolved: ResolvedList = {
         columns,

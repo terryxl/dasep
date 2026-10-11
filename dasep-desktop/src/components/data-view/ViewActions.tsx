@@ -7,22 +7,39 @@
 
 import type { ViewActionsProps } from './types.ts'
 import { actionClass } from './helpers.ts'
+import { ICONS } from '../icons'
+import styles from '../../styles/schema-view.module.scss'
 
 export default function ViewActions({ actions, disabled = false, onAction }: ViewActionsProps) {
     return (
         <>
-            {actions.map((action) => (
-                <button
-                    key={action.id}
-                    type="button"
-                    className={actionClass(action)}
-                    disabled={disabled || action.disabled}
-                    title={action.disabledReason}
-                    onClick={() => onAction(action)}
-                >
-                    {action.label}
-                </button>
-            ))}
+            {actions.map((action) =>
+                action.icon !== undefined ? (
+                    // 带图标 = 图标 + 文案（如「引用提问」），与左菜单同款图标
+                    <button
+                        key={action.id}
+                        type="button"
+                        className={styles.iconBtn}
+                        disabled={disabled || action.disabled}
+                        title={action.disabledReason ?? action.label}
+                        onClick={() => onAction(action)}
+                    >
+                        <span className={styles.iconBtnIc}>{ICONS[action.icon]}</span>
+                        {action.label}
+                    </button>
+                ) : (
+                    <button
+                        key={action.id}
+                        type="button"
+                        className={actionClass(action)}
+                        disabled={disabled || action.disabled}
+                        title={action.disabledReason}
+                        onClick={() => onAction(action)}
+                    >
+                        {action.label}
+                    </button>
+                ),
+            )}
         </>
     )
 }

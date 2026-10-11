@@ -92,24 +92,22 @@ export default function DataListView({
                 onReset={onReset}
             />
 
-            {model.batchActions.length > 0 && (
-                <ViewBatchBar
-                    count={model.selection.length}
-                    actions={model.batchActions}
-                    disabled={disabled}
-                    onAction={fireBatch}
+            <div className={styles.listSlot}>
+                <ViewTable
+                    model={model}
+                    onSort={toggleSort}
+                    onSelectionChange={onSelectionChange}
+                    onRowAction={fireRow}
+                    onIntent={emit}
+                    cellRenderers={cellRenderers}
+                    texts={texts}
                 />
-            )}
 
-            <ViewTable
-                model={model}
-                onSort={toggleSort}
-                onSelectionChange={onSelectionChange}
-                onRowAction={fireRow}
-                onIntent={emit}
-                cellRenderers={cellRenderers}
-                texts={texts}
-            />
+                {/* 勾选后的批量动作（引用提问）：浮在表头多选框上方 */}
+                {model.batchActions.length > 0 && model.selection.length > 0 && (
+                    <ViewBatchBar actions={model.batchActions} disabled={disabled} onAction={fireBatch} />
+                )}
+            </div>
 
             <ViewPager
                 page={page}
@@ -118,7 +116,7 @@ export default function DataListView({
                 sizeOptions={model.pagination.sizeOptions}
                 disabled={disabled}
                 onPageChange={(next) => emit?.(listIntent(model, { page: next }), {})}
-                onSizeChange={(next) => emit?.(listIntent(model, { page: 1, size: next }), {})}
+                onSizeChange={(next) => emit?.(listIntent(model, { size: next, page: 1 }), {})}
             />
         </div>
     )

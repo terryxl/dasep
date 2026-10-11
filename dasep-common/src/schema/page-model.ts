@@ -234,7 +234,7 @@ function toRowAction(action: ActionConfig): UiActionModel {
 }
 
 function toBatchAction(action: ActionConfig, hasSelection: boolean): UiActionModel {
-    const intent: UiIntent = action.op === 'delete' ? { kind: 'batch-delete' } : { kind: 'custom', actionId: action.id }
+    const intent: UiIntent = { kind: 'custom', actionId: action.id }
     const model = baseAction(action, intent, action.danger === true ? 'danger' : 'default')
     if (!hasSelection) {
         model.disabled = true
@@ -246,8 +246,8 @@ function toBatchAction(action: ActionConfig, hasSelection: boolean): UiActionMod
 /**
  * 列表工具栏：按 `capabilities` 裁剪。
  *
- * **顺序即展示顺序**（从左到右）：导出 → 导入 → 刷新 → 新建。
- * 刷新是常驻项（不需要任何能力）；新建放最右（主操作靠右，符合工具栏习惯）。
+ * **顺序即展示顺序**（从左到右）：导出 → 导入 → 新建。
+ * 新建放最右（主操作靠右，符合工具栏习惯）。
  */
 function buildToolbar(view: ResolvedView): UiActionModel[] {
     const actions: UiActionModel[] = []
@@ -257,7 +257,6 @@ function buildToolbar(view: ResolvedView): UiActionModel[] {
     if (view.capabilities.import) {
         actions.push({ id: 'import', label: '导入', intent: { kind: 'custom', actionId: 'import' }, variant: 'default', disabled: false })
     }
-    actions.push({ id: 'refresh', label: '刷新', intent: { kind: 'list' }, variant: 'default', disabled: false })
     if (view.capabilities.create) {
         actions.push({
             id: 'create',

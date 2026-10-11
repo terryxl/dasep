@@ -3,6 +3,7 @@ import shell from "../styles/layout.module.scss";
 import chat from "../styles/chat.module.scss";
 import Composer from "../components/chat/Composer";
 import ChatHistory from "../components/chat/ChatHistory";
+import { ICONS } from "../components/icons";
 
 /** 聊天页面：上方为聊天历史（ChatHistory 组件，仅聊天历史与输入框可选全选/滑动选择），下方为 Composer 输入窗 + AI 免责声明 */
 export default function Chat({
@@ -14,6 +15,8 @@ export default function Chat({
 }) {
   const [text, setText] = useState("");
   const [quote, setQuote] = useState<string | null>(null);
+  // 右侧覆盖层开关：打开时小球消失、显示覆盖层（右上角关闭图标可收起）
+  const [panelOpen, setPanelOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const pickQuick = (value: string) => {
@@ -42,6 +45,31 @@ export default function Chat({
         />
       </div>
       <div className={chat.disclaimer}>内容由 AI 生成，请核实重要信息</div>
+      {panelOpen ? (
+        <aside className={chat.sidePanel}>
+          <header className={chat.sideHead}>
+            <span className={chat.sideTitle}>快捷助手</span>
+            <button
+              className={chat.sideClose}
+              data-tip="关闭"
+              aria-label="关闭"
+              onClick={() => setPanelOpen(false)}
+            >
+              {ICONS["x"]}
+            </button>
+          </header>
+          <div className={chat.sideBody} />
+        </aside>
+      ) : (
+        <button
+          className={chat.floatBall}
+          title="快捷助手"
+          aria-label="快捷助手"
+          onClick={() => setPanelOpen(true)}
+        >
+          {ICONS["sparkles"]}
+        </button>
+      )}
     </div>
   );
 }

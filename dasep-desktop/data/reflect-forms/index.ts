@@ -9,7 +9,7 @@
  * 本模块**不引 React、不取数**；真实取数是 P1 的宿主取数桥（`host/dasep-views.ts`）。
  */
 
-import type { FieldAccess, ViewConfig } from 'dasep-common/schema'
+import type { ActionConfig, FieldAccess, ViewConfig } from 'dasep-common/schema'
 import type { RfFormFixture } from './types.ts'
 import { VOUCHER_FIXTURE } from './voucher.ts'
 import { BALANCE_FIXTURE } from './balance.ts'
@@ -27,6 +27,14 @@ const BY_BUSINESS = new Map(REFLECT_FORMS.map((fixture) => [fixture.businessId, 
 export function reflectFormOf(businessId: string | undefined): RfFormFixture | undefined {
     return businessId === undefined ? undefined : BY_BUSINESS.get(businessId)
 }
+
+/**
+ * 列表「通用默认」——所有动态生成的列表都自带，业务布局可显式覆盖。
+ * 多选 + 「引用提问」是平台级能力，不写在具体业务里。
+ */
+const DEFAULT_BATCH_ACTIONS: readonly ActionConfig[] = [
+    { id: 'quote', label: '引用提问', kind: 'call', icon: 'reply' },
+]
 
 /**
  * 权限元数据 + 展示布局 → `ViewConfig`。
@@ -53,7 +61,9 @@ export function fixtureToViewConfig(fixture: RfFormFixture, resourceId: string):
             columns: layout.columns,
             searchable: layout.searchable,
             filters: layout.filters,
-            selectable: layout.selectable,
+            // 通用默认：所有列表都可多选、都有「引用提问」（业务可显式关闭 / 覆盖）
+            selectable: layout.selectable ?? true,
+            batchActions: layout.batchActions ?? DEFAULT_BATCH_ACTIONS,
             pageSize: layout.pageSize,
             pageSizeOptions: layout.pageSizeOptions,
             defaultSort: layout.defaultSort,
