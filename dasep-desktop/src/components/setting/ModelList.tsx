@@ -7,6 +7,7 @@ import {
 import styles from "../../styles/model-settings.module.scss";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import { friendlyModelError } from "../../dsh/modelProfile.ts";
+import ConfirmDialog from "../ConfirmDialog";
 
 /**
  * 已配置的模型：按当前选中的能力 tab（主模型 / Embedding / Rerank）
@@ -40,6 +41,8 @@ export default function ModelList({
   onTest: (provider: SettingProvider, model: SettingModel) => Promise<{ ok: boolean; note?: string }>;
 }) {
   const [test, setTest] = useState<Record<string, RowTest>>({});
+  // 待确认删除的模型 id：非空时弹出通用确认框。
+  const [confirmId, setConfirmId] = useState<string | null>(null);
 
   const log = uiLogger("dasep-ui.model-list");
 
@@ -115,7 +118,7 @@ export default function ModelList({
                 className={`${styles.actBtn} ${styles.actDanger}`}
                 disabled={!managed}
                 title={managed ? undefined : lockReason(g, m)}
-                onClick={() => onDelete(m.id)}
+                onClick={() => setConfirmId(m.id)}
               >
                 删除
               </button>
@@ -123,6 +126,28 @@ export default function ModelList({
           </div>
         );
       })}
+
+      {confirmId !== null && (() => {
+        const target = rows.find((r) => r.m.id === confirmId);
+        const name = target?.m.name ?? confirmId;
+        return (
+          <ConfirmDialog
+            title="删除模型"
+            description={
+              <>
+                确定要删除模型「<strong>{name}</strong>」吗？删除后不可恢复。
+              </>
+            }
+            confirmText="删除"
+            danger
+            onConfirm={() => {
+              onDelete(confirmId);
+              setConfirmId(null);
+            }}
+            onCancel={() => setConfirmId(null)}
+          />
+        );
+      })()}
     </>
   );
 }

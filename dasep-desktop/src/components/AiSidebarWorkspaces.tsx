@@ -144,15 +144,21 @@ export default function AiSidebarWorkspaces({
     });
   }, [visibleWorkspaces, defaultKey]);
 
+  /** 侧栏只展示**下面有会话**的工作空间；全部工作空间在「工作空间」箭头入口（WorkspaceExplorer）里查。 */
+  const workspaceWithSessions = useMemo(
+    () => orderedWorkspaces.filter((w) => byWorkspace.get(canonicalPath(w.path))?.length),
+    [orderedWorkspaces, byWorkspace],
+  );
+
   // 默认折叠所有工作空间，只展开第一个（默认工作空间在前、置顶恒展开）；
   // 仅在列表首次到达时初始化一次。
   useEffect(() => {
-    if (collapsedSeeded.current || orderedWorkspaces.length === 0) return;
+    if (collapsedSeeded.current || workspaceWithSessions.length === 0) return;
     collapsedSeeded.current = true;
     setCollapsed(
-      Object.fromEntries(orderedWorkspaces.map((w, i) => [w.workspaceId, i !== 0])),
+      Object.fromEntries(workspaceWithSessions.map((w, i) => [w.workspaceId, i !== 0])),
     );
-  }, [orderedWorkspaces]);
+  }, [workspaceWithSessions]);
 
   const pinnedSessions = pinned
     .map((id) => byId.get(id))
@@ -197,6 +203,22 @@ export default function AiSidebarWorkspaces({
         log.error("重命名持久化失败，回滚本地状态", { op: "update", where: "components/AiSidebarWorkspaces.tsx#renameSession", fields: errorFields(err, { sessionId: id }) });
         setSessions((list) => list.map((s) => (s.id === id ? { ...s, title: prev ?? s.title } : s)));
       });
+  };
+
+  /**
+   * 打开会话对应的聊天：先把它所在的工作空间设为当前（selectPath，仅内存指针），
+   * 并展开侧栏该工作空间组，再打开聊天页由 useChatSession follow 加载历史。
+   */
+  const openChatIn = (sid?: string) => {
+    if (sid) {
+      const s = byId.get(sid);
+      if (s?.cwd) {
+        selectPath(s.cwd);
+        const ws = workspaces.find((w) => canonicalPath(w.path) === canonicalPath(s.cwd!));
+        if (ws) setCollapsed((c) => ({ ...c, [ws.workspaceId]: false }));
+      }
+    }
+    onOpenChat(sid);
   };
 
   const removeSession = (id: string) => {
@@ -340,7 +362,7 @@ export default function AiSidebarWorkspaces({
                     key={s.id}
                     session={s}
                     pinned
-                    onOpenChat={onOpenChat}
+                    onOpenChat={openChatIn}
                     onTogglePin={() => togglePin(s.id)}
                     onRename={(t) => renameSession(s.id, t)}
                     onDelete={() => removeSession(s.id)}
@@ -351,7 +373,7 @@ export default function AiSidebarWorkspaces({
           )}
         </div>
 
-        {orderedWorkspaces.map((ws) => (
+        {workspaceWithSessions.map((ws) => (
           <div className={shell.wsGroup} key={ws.workspaceId}>
             <div
               className={collapsed[ws.workspaceId] ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
@@ -418,7 +440,7 @@ export default function AiSidebarWorkspaces({
                     key={s.id}
                     session={s}
                     pinned={pinned.includes(s.id)}
-                    onOpenChat={onOpenChat}
+                    onOpenChat={openChatIn}
                     onTogglePin={() => togglePin(s.id)}
                     onRename={(t) => renameSession(s.id, t)}
                     onDelete={() => removeSession(s.id)}

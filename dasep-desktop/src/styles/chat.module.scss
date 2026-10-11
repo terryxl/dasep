@@ -129,6 +129,35 @@
   padding: 0 var(--chat-pad, 16px);
 }
 
+// 左侧滚动指示条（MessageScrubber）：贴着历史区左缘浮动，每消息一条横线
+.scrub {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 14px;
+  z-index: 5;
+  pointer-events: none; // 容器不挡点击，仅横线本身可点
+}
+.scrubMark {
+  position: absolute;
+  left: 3px;
+  width: 8px;
+  height: 3px;
+  border-radius: 2px;
+  border: none;
+  padding: 0;
+  background: var(--text-3); // 默认灰；设标签后用第一个标签颜色（JS 内联覆盖）
+  opacity: 0.55;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: opacity 0.15s ease, height 0.15s ease;
+}
+.scrubMark:hover {
+  opacity: 1;
+  height: 5px;
+}
+
 // 单条消息：头像 + 正文列（头行/气泡/操作行）
 .he,
 .me {

@@ -6,6 +6,7 @@ import { useChatTags } from "../../hooks/useChatTags";
 import { ICONS, IconCaret, IconDots } from "../icons";
 import MoreMenu, { type MoreMenuItem } from "../MoreMenu";
 import TagPicker from "./TagPicker";
+import MessageScrubber from "./MessageScrubber";
 import { tagColorVar, type ChatTag } from "../../data/chatTags";
 import type { ChatMessage } from "./useChatSession";
 import { createRpcClient } from "../../dsh/client.ts";
@@ -49,6 +50,15 @@ export default function ChatHistory({
   const nearBottomRef = useRef(true);
   // 真实标签配置（config.yml 的 chatTags，缺失回内置默认）；标签弹出层与已选圆点都用它。
   const tagOptions = useChatTags();
+  // 消息标签汇总（键 = DSH MessageId）：MessageRow 上报，供左侧滚动指示条着色。
+  const [tagsById, setTagsById] = useState<Record<string, string[]>>({});
+  const onMsgTags = useCallback((mid: string, tags: string[]) => {
+    setTagsById((m) => {
+      const cur = m[mid];
+      if (cur && cur.length === tags.length && cur.every((t, i) => t === tags[i])) return m;
+      return { ...m, [mid]: tags };
+    });
+  }, []);
 
   const onScroll = useCallback(() => {
     const el = boxRef.current;
@@ -103,10 +113,17 @@ export default function ChatHistory({
               onQuote={onQuote}
               onNewSession={onNewSession}
               onDelete={onDelete}
+              onTagsChange={onMsgTags}
             />
           ))}
         </div>
       </div>
+      <MessageScrubber
+        messages={messages}
+        tagsById={tagsById}
+        tagOptions={tagOptions}
+        containerRef={boxRef}
+      />
       {showDown && (
         <button className={chat.downBtn} title="回到底部" onClick={toBottom}>
           <IconCaret />
@@ -123,6 +140,7 @@ function MessageRow({
   onQuote,
   onNewSession,
   onDelete,
+  onTagsChange,
 }: {
   msg: ChatMessage;
   sessionId: string | null;
@@ -130,6 +148,8 @@ function MessageRow({
   onQuote?: (text: string) => void;
   onNewSession?: () => void;
   onDelete: (id: string) => void;
+  /** 标签变更上报（键=DSH MessageId）：ChatHistory 汇总后供左侧滚动指示条着色。 */
+  onTagsChange?: (messageId: string, tags: string[]) => void;
 }) {
   const rpc = createRpcClient();
   const [copied, setCopied] = useState(false);
@@ -161,7 +181,9 @@ function MessageRow({
       .getMessageMeta(sessionId!, msg.messageId!)
       .then((row) => {
         if (!alive || !row) return;
-        setTags(Array.isArray(row.tags) ? row.tags.filter((t): t is string => typeof t === "string") : []);
+        const tids = Array.isArray(row.tags) ? row.tags.filter((t): t is string => typeof t === "string") : [];
+        setTags(tids);
+        if (msg.messageId) onTagsChange?.(msg.messageId, tids);
         setFaved(row.favorite === 1);
         setInContext(row.in_context !== 0);
       })
@@ -171,7 +193,7 @@ function MessageRow({
     return () => {
       alive = false;
     };
-  }, [metaKey, rpc, sessionId, msg.messageId]);
+  }, [metaKey, rpc, sessionId, msg.messageId, onTagsChange]);
 
   // 点击弹层外 / Esc 关闭「…」菜单
   useEffect(() => {
@@ -223,6 +245,7 @@ function MessageRow({
   const toggleTag = (id: string) => {
     const next = tags.includes(id) ? tags.filter((x) => x !== id) : [...tags, id];
     setTags(next);
+    if (msg.messageId) onTagsChange?.(msg.messageId, next);
     if (metaKey) {
       rpc
         .setMessageTags(sessionId!, msg.messageId!, next)
@@ -306,7 +329,7 @@ function MessageRow({
 
   if (msg.role === "user") {
     return (
-      <div className={chat.me}>
+      <div className={chat.me} data-mid={msg.id}>
         <div className={chat.col}>
           <div className={chat.bubble}>{renderText(msg.text)}</div>
           <div className={`${chat.meta} ${chat.meMeta}`}>
@@ -421,7 +444,7 @@ function MessageRow({
   ];
 
   return (
-    <div className={chat.he}>
+    <div className={chat.he} data-mid={msg.id}>
       <span className={chat.avatar}>D</span>
       <div className={chat.col}>
         <div className={chat.name}>Dasep</div>

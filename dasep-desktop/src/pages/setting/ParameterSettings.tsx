@@ -12,8 +12,11 @@ import {
 import { getChatTags, setChatTags } from "../../data/chatTagsStore";
 import styles from "../../styles/param-settings.module.scss";
 
-/** 参数配置左侧子菜单（目前仅「聊天标签」一项）。 */
-const SUBMENU = [{ id: "chat-tags", label: "聊天标签" }] as const;
+/** 系统配置左侧子菜单：聊天标签 + 缓存管理（后者为占位空页）。 */
+const SUBMENU = [
+  { id: "chat-tags", label: "聊天标签" },
+  { id: "cache", label: "缓存管理" },
+] as const;
 
 /** 当前展开的选择板：哪一行的哪个字段。 */
 type OpenPicker = { id: string; field: "color" | "icon" } | null;
@@ -136,7 +139,7 @@ export default function ParameterSettings() {
 
   return (
     <>
-      <SettingsHeader title="参数配置" subtitle="系统参数与运行配置" />
+      <SettingsHeader title="系统配置" subtitle="系统参数与运行配置" />
 
       <div className={styles.root}>
         <nav className={styles.subNav}>
@@ -153,6 +156,8 @@ export default function ParameterSettings() {
         </nav>
 
         <div className={styles.pane}>
+          {sub === "chat-tags" ? (
+            <>
           <div className={styles.paneHead}>
             <div>
               <div className={styles.paneTitle}>聊天标签</div>
@@ -304,6 +309,13 @@ export default function ParameterSettings() {
               </div>
             ))}
           </div>
+            </>
+          ) : (
+            <div className={styles.cachePane}>
+              <div className={styles.paneTitle}>缓存管理</div>
+              <div className={styles.paneSub}>本地缓存与存储清理（功能开发中，敬请期待）</div>
+            </div>
+          )}
         </div>
       </div>
 

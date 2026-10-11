@@ -224,6 +224,10 @@ export default function AddModelDialog({
     setModelName("");
     setEndpoint(o.endpoint);
     setEndpointTouched(false);
+    // 切换服务商清空 Key 输入框：掩码是「上一个已配 Key 的服务商」的提示，
+    // 不清空会残留到新服务商；留空 = 新服务商不配 Key / 不覆盖。
+    setApiKey("");
+    setShowKey(false);
     setTest("idle");
     setTestNote("");
     setComboOpen(false);
@@ -466,8 +470,21 @@ export default function AddModelDialog({
             <button
               type="button"
               className={styles.comboToggle}
-              aria-label={showKey ? "隐藏" : "显示原文"}
-              title={showKey ? "隐藏" : "显示原文"}
+              aria-label={
+                apiKey === KEY_MASK
+                  ? "已保存的 Key 不可回显"
+                  : showKey
+                    ? "隐藏"
+                    : "显示原文"
+              }
+              title={
+                apiKey === KEY_MASK
+                  ? "已保存的 API Key 出于安全原因不可回显（明文只进凭证库、无读取接口）；如需更换请输入新 Key"
+                  : showKey
+                    ? "隐藏"
+                    : "显示原文"
+              }
+              disabled={apiKey === KEY_MASK}
               onClick={() => setShowKey((v) => !v)}
             >
               {showKey ? ICONS["eyeoff"] : ICONS["eye"]}
