@@ -63,12 +63,19 @@ export function useTurns(
         callId: e.callId,
       });
     }
-    // turnSteps[0] 是第一个 prompt 之前的条目（通常为空），去掉
-    if (turnSteps.length > 0 && turnSteps[0].length === 0) turnSteps.shift();
+    // 第一个 prompt 之前的条目（greeting 等）不属于任何用户问答轮次，直接丢弃。
+    // 不管它是否为空——只要第一个 chain 条目不是 prompt，它就属于"前置噪声"。
+    if (chain.length > 0 && chain[0].kind !== "prompt") {
+      turnSteps.shift();
+    } else if (turnSteps.length > 0 && turnSteps[0].length === 0) {
+      turnSteps.shift();
+    }
 
     // 2. 把 messages 按 user/ai 交替配对
     //    一个 user 消息后面紧跟的 ai 消息 = 一轮。流式 stream:* 也算 ai。
+    //    开头的 AI 问候（无前置 user）不消耗 turnSteps 槽位，steps 为空。
     const turns: Turn[] = [];
+    let stepIdx = 0; // 只在有 userMsg 的轮次上递增，与 chain 的 prompt 切分对齐
     let i = 0;
     while (i < messages.length) {
       const m = messages[i];
@@ -83,16 +90,17 @@ export function useTurns(
         turns.push({
           userMsg: m,
           aiMsg: ai,
-          steps: turnSteps[turns.length] ?? [],
+          steps: turnSteps[stepIdx] ?? [],
           streaming: false,
         });
+        stepIdx++;
         i = j;
       } else {
-        // 开头就是 ai（异常边界：没有配对的 user），单独成轮
+        // 开头就是 ai（如欢迎语）：单独成轮，但不消耗 turnSteps 槽位
         turns.push({
           userMsg: null,
           aiMsg: m,
-          steps: turnSteps[turns.length] ?? [],
+          steps: [],
           streaming: false,
         });
         i++;

@@ -184,6 +184,11 @@ export default function ChatHistory({
                   onRequestSelect={(mode) => selection.enterWith(turn.aiMsg!.id, mode)}
                   executionSteps={turn.steps}
                   streaming={turn.streaming}
+                  totalMs={
+                    turn.userMsg && turn.aiMsg
+                      ? turn.aiMsg.at.getTime() - turn.userMsg.at.getTime()
+                      : undefined
+                  }
                   onLoadChain={onLoadChain}
                 />
               )}
@@ -233,6 +238,7 @@ function MessageRow({
   onRequestSelect,
   executionSteps,
   streaming,
+  totalMs,
   onLoadChain,
 }: {
   msg: ChatMessage;
@@ -255,6 +261,8 @@ function MessageRow({
   executionSteps?: TurnStep[];
   /** 是否正在流式输出（仅 AI 消息传入）。 */
   streaming?: boolean;
+  /** 本轮思考+执行共用时（ms）：由外层按「AI 回复时间 - 用户提问时间」传入。 */
+  totalMs?: number;
   /** 展开执行过程块时触发：按需加载历史 chain。 */
   onLoadChain?: () => void;
 }) {
@@ -614,13 +622,12 @@ function MessageRow({
           <MessageSelectCheckbox checked={!!selected} onToggle={() => onToggleSelect?.()} />
         </div>
       )}
-      <span className={chat.avatar}>D</span>
       <div className={chat.col}>
-        <div className={chat.name}>Dasep</div>
         <ExecutionBlock
           reasoning={msg.reasoning}
           steps={executionSteps ?? []}
           streaming={streaming ?? false}
+          totalMs={totalMs}
           onExpand={onLoadChain}
         />
         <div className={chat.bubble}>{renderText(msg.text)}</div>

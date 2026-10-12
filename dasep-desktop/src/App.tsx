@@ -1,17 +1,19 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import Layout from "./pages/Layout";
 import Home from "./pages/Home";
 import Chat from "./pages/Chat";
-import Market from "./pages/market/Market";
-import Automation from "./pages/automation/Automation";
-import Library from "./pages/library/Library";
-import Reflect from "./pages/reflect/Reflect";
 import SchemaPreview from "./pages/schema-form/SchemaPreview";
 import WorkspaceExplorer from "./components/workspace/WorkspaceExplorer";
 import SettingsModal from "./components/setting/SettingsModal";
 import Toaster from "./components/Toaster";
 import { settingsMenu } from "./components/setting/settingsMenu";
 import { uiLogger } from "./dsh/log";
+
+// 主页面懒加载：只在切到对应页面时才加载代码 chunk。
+const Market = lazy(() => import("./pages/market/Market"));
+const Automation = lazy(() => import("./pages/automation/Automation"));
+const Library = lazy(() => import("./pages/library/Library"));
+const Reflect = lazy(() => import("./pages/reflect/Reflect"));
 
 const log = uiLogger("dasep-ui.navigation");
 
@@ -110,19 +112,21 @@ export default function App() {
         automationActive={page === "automation"}
         libraryActive={page === "library"}
       >
-        {page === "chat" ? (
-          <Chat sessionId={session} onOpenSettings={openSettings} />
-        ) : page === "market" ? (
-          <Market />
-        ) : page === "automation" ? (
-          <Automation />
-        ) : page === "library" ? (
-          <Library />
-        ) : page === "reflect" ? (
-          <Reflect />
-        ) : (
-          <Home onOpenSettings={openSettings} />
-        )}
+        <Suspense fallback={<div style={{ padding: 40, textAlign: "center", color: "#9aa3b2", fontSize: 13 }}>加载中…</div>}>
+          {page === "chat" ? (
+            <Chat sessionId={session} onOpenSettings={openSettings} />
+          ) : page === "market" ? (
+            <Market />
+          ) : page === "automation" ? (
+            <Automation />
+          ) : page === "library" ? (
+            <Library />
+          ) : page === "reflect" ? (
+            <Reflect />
+          ) : (
+            <Home onOpenSettings={openSettings} />
+          )}
+        </Suspense>
       </Layout>
       {explorerOpen && (
         <WorkspaceExplorer

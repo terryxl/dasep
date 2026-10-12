@@ -10,7 +10,7 @@
   padding: 16px 0 2px;
   min-height: 0;
   --chat-pad: 16px; // 内容列左右留白
-  --chat-col: 1080px; // 内容列最大宽度
+  --chat-col: 1180px; // 内容列最大宽度（历史区/输入框/免责声明共用，整体 +100px）
 }
 @media (min-width: 720px) {
   .page.page {
@@ -127,7 +127,7 @@
   display: flex;
   flex-direction: column;
   gap: 40px;
-  width: min(100%, var(--chat-col, 1080px));
+  width: min(100%, var(--chat-col, 1180px));
   margin: 0 auto;
   padding: 0 var(--chat-pad, 16px);
 }
@@ -181,11 +181,12 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  max-width: 86%;
+  max-width: 100%;
 }
 .me {
   flex-direction: row-reverse;
   margin-left: auto;
+  max-width: 60%; // 用户消息：最宽 60%
 }
 
 .col {
@@ -196,7 +197,8 @@
   max-width: 100%;
 }
 .he .col {
-  align-items: flex-start; // AI：头行/操作行靠左
+  flex: 1 1 auto; // AI：内容列占满整行，内部 md 表格/代码块可到内容区 100%
+  align-items: stretch; // 正文/思考块撑满列宽，右侧不留白（子项按内容左对齐）
 }
 .me .col {
   align-items: flex-end; // 用户：头行/操作行靠右
@@ -242,7 +244,7 @@
   padding: 9px 12px;
   border-radius: 12px;
   border-top-left-radius: 4px;
-  font-size: 16px; // 聊天历史问答正文
+  font-size: 17px; // 聊天历史问答正文
   line-height: 1.65;
   color: var(--text);
 }
@@ -459,14 +461,14 @@
 
 // 输入框/免责声明：与消息列表同一内容列，保证左右边缘对齐
 .composer-wrap {
-  width: min(100%, var(--chat-col, 1080px));
+  width: min(100%, var(--chat-col, 1180px));
   margin: 0 auto;
   padding: 12px var(--chat-pad, 16px); // 底部 12px 保留：输入框与免责声明之间的间隔
   flex-shrink: 0; // 历史区压缩时输入框不得被压扁
 }
 
 .disclaimer {
-  width: min(100%, var(--chat-col, 1080px));
+  width: min(100%, var(--chat-col, 1180px));
   margin: 0 auto;
   text-align: center;
   font-size: 12px;
@@ -477,7 +479,7 @@
 
 // 发送状态提示条：模型流式生成中 / 会话错误（让"没反应"变得可见）
 .streamBar {
-  width: min(100%, var(--chat-col, 1080px));
+  width: min(100%, var(--chat-col, 1180px));
   margin: 0 auto 4px;
   padding: 8px var(--chat-pad, 16px);
   font-size: 12px;
@@ -685,6 +687,7 @@
   align-items: start;
   gap: 10px;
   padding: 8px 10px;
+  width: 100%;
   border-radius: 8px;
   border-left: 3px solid var(--line-soft);
 }
@@ -748,6 +751,10 @@
   word-break: break-all;
   overflow-wrap: anywhere;
 }
+// 思考过程正文：稍微缩进，与标题文字对齐
+.thinkingDetail {
+  padding-left: 22px;
+}
 .chainPromptTitle {
   grid-column: 2 / -1;
   margin: 6px 0 0;
@@ -784,30 +791,42 @@
   gap: 4px;
 }
 
-/* 执行过程折叠块（内联在 AI 消息正文上方） */
+/* 思考执行折叠块（内联在 AI 消息正文上方） */
 .execBlock {
   margin: 2px 0 6px;
-  border: 1px solid var(--white-10, rgba(255,255,255,0.08));
-  border-radius: 8px;
-  background: var(--white-04, rgba(255,255,255,0.03));
-  overflow: hidden;
+  background: transparent;
+  width: 100%; // 占满整个消息列宽，不固定宽度
 }
 .execHead {
   display: flex;
   align-items: center;
+  justify-content: flex-start; // 靠左，与回复正文左对齐
   gap: 6px;
-  padding: 6px 10px;
+  padding: 4px 0 6px;
   cursor: pointer;
   font-size: 12px;
   color: var(--text-3, #9aa3b2);
   user-select: none;
+  background: transparent;
+  transition: color 0.15s;
+  width: 100%; // 占满整行，靠右才真正到容器右缘
+  border-bottom: 1px dashed var(--border, rgba(255, 255, 255, 0.14)); // 头行下虚线分隔
   &:hover {
-    background: var(--white-06, rgba(255,255,255,0.05));
+    background: transparent;
+    color: #fff; // 鼠标放上字体变白
   }
   svg {
     width: 13px;
     height: 13px;
     flex-shrink: 0;
+  }
+  // 思考执行头行箭头：折叠朝右(→)，展开朝下(↓)
+  .chainCaret svg {
+    transform: rotate(-90deg);
+    transition: transform 0.15s;
+  }
+  .chainCaret.caretOpen svg {
+    transform: rotate(0deg);
   }
 }
 .execIcon {
@@ -817,12 +836,132 @@
 .execTitle {
   font-weight: 500;
 }
+.execHead:hover .execTitle {
+  color: #fff;
+}
 .execBody {
   padding: 4px 0;
-  border-top: 1px solid var(--white-08, rgba(255,255,255,0.06));
   display: flex;
   flex-direction: column;
   gap: 2px;
+  width: 100%;
+  align-items: stretch;
+  text-align: left;
+  .chainRow {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    border-left: none;
+    padding: 3px 0;
+    width: 100%;
+  }
+  .chainRow:hover {
+    background: transparent;
+  }
+  .chainKind {
+    flex-shrink: 0;
+    min-width: 72px;
+  }
+  .chainTitle {
+    flex: 1;
+    min-width: 0;
+  }
+  .chainDetail {
+    background: transparent;
+    border: none;
+    width: 100%;
+  }
+}
+.thinkingStep {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/* StepRow 独立布局（不依赖 chainRow grid） */
+.stepRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 3px 0;
+  width: 100%;
+}
+.stepKind {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 72px;
+  font-size: 12px;
+  color: var(--text-3, #9aa3b2);
+  svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+}
+.stepIcon {
+  display: inline-flex;
+  align-items: center;
+}
+.stepTitle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text, #e6e8eb);
+  cursor: pointer;
+}
+.stepTitleText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stepDetail {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  background: var(--white-04, rgba(255,255,255,0.03));
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #c8cdd5);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}
+.thinkingHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-3, #9aa3b2);
+  cursor: pointer;
+  user-select: none;
+  padding: 4px 0;
+  svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+  // 思考过程箭头：折叠朝右(→)，展开朝下(↓)
+  .chainCaret svg {
+    transform: rotate(-90deg);
+    transition: transform 0.15s;
+  }
+  .chainCaret.caretOpen svg {
+    transform: rotate(0deg);
+  }
+}
+/* 箭头展开时旋转 180° */
+.caretOpen {
+  svg {
+    transform: rotate(180deg);
+  }
+}
+.execHeadOpen {
+  /* 展开态不需要特殊样式，箭头旋转由 caretOpen 控制 */
 }
 
 /* 历史区状态层：打开 loading / error+重试 / 空态 / 重试本消息 */

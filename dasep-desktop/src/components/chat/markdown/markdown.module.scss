@@ -1,10 +1,14 @@
 /* ============ Markdown 内容渲染样式（消息正文 / 思考正文共用） ============ */
 
 .markdown {
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.7;
   color: var(--text, #e6e8eb);
   word-break: break-word;
+  /* 允许在 flex 气泡内收缩（min-width:0），并限制自身宽度不撑出聊天区域 */
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
 }
 
 /* 标题 */
@@ -48,6 +52,7 @@
 /* ============ 代码块 ============ */
 .codeBlock {
   margin: 8px 0;
+  width: 100%;
   border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
   border-radius: 10px;
   background: #16181d;
@@ -195,19 +200,31 @@
 .lbClose:hover { background: rgba(255, 255, 255, 0.3); }
 
 /* ============ 表格 ============ */
-.tableWrap { margin: 8px 0; overflow-x: auto; }
+/* 最大宽度 = 聊天窗口（内容区）的 100%：width:100% 撑满可用宽，max-width 保证不超出；
+   overflow-x 兜底极宽表格横向滚动。 */
+.tableWrap { margin: 8px 0; width: 100%; overflow-x: auto; max-width: 100%; }
 .table {
   border-collapse: collapse;
-  width: max-content;
-  min-width: 100%;
-  font-size: 13px;
+  /* auto + width:auto：列宽随内容自然分配（不再被均分成百分比）；
+     max-width:100% 兜底——列多/内容宽时封顶到聊天区域 100%，单元格内折行。
+     overflow-wrap 保证超长内容在单元格内折行而不是把表格撑出去。 */
+  table-layout: auto;
+  width: auto;
+  max-width: 100%;
+  /* 字体继承外层 .markdown，不再写死 13px；md 标题等显式设了字号的仍走自己的。 */
 }
 .th, .td {
   border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.09));
   padding: 6px 10px;
   text-align: left;
+  vertical-align: top;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  /* 每列最小宽度：避免短列被相邻超宽列挤到几乎为零；
+     列多导致总宽超过内容区时，.tableWrap 的 overflow-x:auto 出横向滚动条。 */
+  min-width: 100px;
 }
-.th { background: rgba(255, 255, 255, 0.04); font-weight: 600; white-space: nowrap; }
+.th { background: rgba(255, 255, 255, 0.04); font-weight: 600; }
 .td { color: var(--text, #e6e8eb); }
 
 /* ============ 文件类型图标 ============ */
