@@ -5,7 +5,7 @@
  *  - 标题行 = thinkingHead（图标 + 四字词 + 箭头），可点击展开/折叠；
  *  - 展开内容 = chainDetail + thinkingDetail（无边框、缩进）。
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import chat from "../../../styles/chat.module.scss";
 import { ICONS } from "../../icons";
 import type { TurnStep } from "./useTurns";
@@ -32,6 +32,10 @@ export default function StepRow({
   active: boolean;
 }) {
   const [open, setOpen] = useState(active);
+  // 流式执行中：当前正在执行的一步展开，执行完（active 变 false）自动折叠、开启下一步。
+  useEffect(() => {
+    setOpen(active);
+  }, [active]);
   const meta = KIND_META[step.kind];
   const hasDetail = step.detail.length > 0;
 

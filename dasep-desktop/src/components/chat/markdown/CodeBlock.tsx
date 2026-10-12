@@ -10,11 +10,12 @@ function diffLine(line: string): React.ReactNode {
   return line;
 }
 
-/** 代码块：语言标签 + 换行切换 + 复制(带确认态) + 行号 + shiki 语法高亮；lang=diff 时 diff 着色。 */
+/** 代码块：语言标签 + 折叠 + 行号切换 + 换行切换 + 复制(带确认态) + shiki 语法高亮；lang=diff 时 diff 着色。 */
 export function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const [copied, setCopied] = useState(false);
   const [wrapped, setWrapped] = useState(false);
   const [showLines, setShowLines] = useState(true);
+  const [collapsed, setCollapsed] = useState(false);
   const trimmed = code.replace(/\n$/, "");
   const lines = useMemo(() => trimmed.split("\n"), [trimmed]);
   // shiki 逐行 HTML；未知语言 / 失败 → undefined → 纯文本。
@@ -32,9 +33,22 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }) {
     }
   };
   return (
-    <div className={md.codeBlock} data-lang={lang || undefined}>
+    <div className={md.codeBlock} data-lang={lang || undefined} data-collapsed={collapsed || undefined}>
       <div className={md.codeHead}>
-        <span className={md.codeLang}>{lang || "code"}</span>
+        <span className={md.codeHeadLeft}>
+          <button
+            type="button"
+            className={md.codeLangBtn}
+            onClick={() => setCollapsed((v) => !v)}
+            title={collapsed ? `展开 ${lang || "code"} 代码块` : `折叠 ${lang || "code"} 代码块`}
+            aria-expanded={!collapsed}
+          >
+            <span className={md.codeLang}>{lang || "code"}</span>
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
+              <path d="M3 1.5L7 5L3 8.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </span>
         <div className={md.codeActions}>
           <button className={md.codeBtn} title={showLines ? "隐藏行号" : "显示行号"} onClick={() => setShowLines((v) => !v)}>
             {showLines ? "行号" : "行号"}
@@ -47,22 +61,26 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }) {
           </button>
         </div>
       </div>
-      <pre className={wrapped ? `${md.codePre} ${md.codeWrap}` : md.codePre}>
-        <code>
-          {lines.map((ln, i) => (
-            <span key={i} className={md.codeLine}>
-              {showLines && <span className={md.codeGutter}>{i + 1}</span>}
-              <span className={md.codeSrc}>
-                {htmlLines?.[i]
-                  ? <span dangerouslySetInnerHTML={{ __html: htmlLines[i] }} />
-                  : lang === "diff"
-                    ? diffLine(ln)
-                    : ln}
+      {collapsed ? (
+        <div className={md.codeCollapsedHint}>共 {lines.length} 行代码，点击左侧箭头展开</div>
+      ) : (
+        <pre className={wrapped ? `${md.codePre} ${md.codeWrap}` : md.codePre}>
+          <code>
+            {lines.map((ln, i) => (
+              <span key={i} className={md.codeLine}>
+                {showLines && <span className={md.codeGutter}>{i + 1}</span>}
+                <span className={md.codeSrc}>
+                  {htmlLines?.[i]
+                    ? <span dangerouslySetInnerHTML={{ __html: htmlLines[i] }} />
+                    : lang === "diff"
+                      ? diffLine(ln)
+                      : ln}
+                </span>
               </span>
-            </span>
-          ))}
-        </code>
-      </pre>
+            ))}
+          </code>
+        </pre>
+      )}
     </div>
   );
 }

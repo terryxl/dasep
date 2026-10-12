@@ -13,6 +13,26 @@ import md from "./markdown.module.scss";
 const INLINE_RE =
   /(`+)([^`]+)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|(\$)([^$ \n][^$\n]*?)\$/;
 
+/**
+ * 判断一段文本是不是"裸本地文件路径"（用于把行内代码里的 `E:\xxx\yyy.md` 自动升级为 FileLink）。
+ * 严格白名单：必须是纯路径字符、有文件扩展名、不以 http/mailto 开头。
+ */
+function looksLikeLocalPath(s: string): boolean {
+  const t = s.trim();
+  if (t.length === 0 || t.length > 200) return false;
+  if (/^(https?:|mailto:|file:)/i.test(t)) return false;
+  // 必须有扩展名（最后一段含 .）
+  const lastSeg = t.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
+  if (!lastSeg.includes(".") || lastSeg.startsWith(".")) return false;
+  // 不能有代码/句子符号（= ; { } ( ) | 等）
+  if (/[=;{}()|,，。;；]/.test(t)) return false;
+  // 开头模式：Windows 盘符 / UNC / POSIX 绝对 / 相对路径 ./ ../
+  const isAbs = /^[A-Za-z]:[\\/]/.test(t) || t.startsWith("\\\\") || t.startsWith("/");
+  const isRel = /^\.{1,2}[\\/]/.test(t);
+  if (!isAbs && !isRel) return false;
+  return true;
+}
+
 function inlineParse(text: string): ReactNode[] {
   const out: ReactNode[] = [];
   let rest = text;
@@ -26,7 +46,13 @@ function inlineParse(text: string): ReactNode[] {
     if (m.index > 0) out.push(rest.slice(0, m.index));
     const [full, , code, alt, imgUrl, ltext, linkUrl, bold, strike, ital, ital2, , math] = m;
     if (code !== undefined) {
-      out.push(<code key={key++} className={md.inlineCode}>{code}</code>);
+      // 行内代码如果是个本地文件路径（如 `E:\Project\test.md` / `./docs/x.md`），
+      // 自动升级为 FileLink（能预览就卡片，不能就纯文本）；否则保持原 code 样式。
+      if (looksLikeLocalPath(code)) {
+        out.push(<FileLink key={key++} href={code.trim()} />);
+      } else {
+        out.push(<code key={key++} className={md.inlineCode}>{code}</code>);
+      }
     } else if (imgUrl !== undefined) {
       // 网络图片（http/https）→ ImageBlock（带 lightbox）；
       // 其他协议 / 本地路径 → 走 FileLink（图片类型会自动升级为缩略图卡片）。

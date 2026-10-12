@@ -71,7 +71,10 @@ function revealCommand(
 ): { command: string; args: string[] } | null {
     if (platform === 'win32') {
         // 目录 → 进入该目录；文件 → 在所在目录中选中（单 argv，逗号后紧跟目标）。
-        return { command: 'explorer.exe', args: [isDirectory ? path : `/select,${path}`] }
+        // 走 `cmd /c start "" explorer.exe ...`：start 会强制新窗口抢到前台，
+        // 直接调 explorer.exe 后台进程起的窗口会被 Windows 前台锁定挡在后面（只闪任务栏）。
+        const target = isDirectory ? path : `/select,${path}`
+        return { command: 'cmd.exe', args: ['/c', 'start', '', 'explorer.exe', target] }
     }
     if (platform === 'darwin') return { command: 'open', args: isDirectory ? [path] : ['-R', path] }
     if (platform === 'linux') return { command: 'xdg-open', args: [isDirectory ? path : dirname(path)] }

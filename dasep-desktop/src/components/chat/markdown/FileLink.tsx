@@ -134,7 +134,10 @@ type LoadState = "idle" | "loading" | "ready" | "error" | "tooLarge";
 export function FileLink({ href }: { href: string }) {
   const { currentPath } = useWorkspace();
   const [opening, setOpening] = useState(false);
+  const [revealed, setRevealed] = useState(false);
   const [zoom, setZoom] = useState(false);
+  const [textCollapsed, setTextCollapsed] = useState(true);
+  const [textCollapsed, setTextCollapsed] = useState(false);
   const [file, setFile] = useState<ReadLocalFileResult | null>(null);
   const [state, setState] = useState<LoadState>("idle");
   const parsed = useMemo(() => parseLine(href), [href]);
@@ -179,6 +182,36 @@ export function FileLink({ href }: { href: string }) {
     }
   };
 
+  const onReveal = async () => {
+    setRevealed(true);
+    try {
+      const res = await client().revealPath(abs);
+      log.info("打开所在目录", {
+        op: "reveal", where: "chat/markdown/FileLink.tsx#onReveal",
+        fields: { path: abs, ok: res.ok },
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log.error("打开所在目录失败", { op: "reveal", where: "chat/markdown/FileLink.tsx#onReveal", fields: { path: abs, error: msg } });
+    } finally {
+      setRevealed(false);
+    }
+  };
+
+  /** 蒙层点击：系统默认应用打开（不传 line → 后端跳过 VS Code 优先，直接 start）。 */
+  const onOpenDefault = async () => {
+    try {
+      const res = await client().openFileAtLine(abs);
+      log.info("默认应用打开文件", {
+        op: "open-default", where: "chat/markdown/FileLink.tsx#onOpenDefault",
+        fields: { path: abs, ok: res.opened === true, viaEditor: res.viaEditor === true, error: res.error },
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log.error("默认应用打开文件失败", { op: "open-default", where: "chat/markdown/FileLink.tsx#onOpenDefault", fields: { path: abs, error: msg } });
+    }
+  };
+
   // 派生预览内容
   const imageSrc = kind === "image" && state === "ready" && file?.base64
     ? `data:${file.mime || "image/png"};base64,${file.base64}`
@@ -202,20 +235,33 @@ export function FileLink({ href }: { href: string }) {
       <>
         <span className={md.imageFileCard} data-loading={state === "loading" || undefined}>
           <span className={md.ifcTop}>
-            <span className={md.ifcTitle}>
-              <FileTypeIcon name={name} size={16} />
-              <span className={md.ifcName} title={abs}>{name}</span>
-            </span>
             <button
               type="button"
-              className={md.ifcOpen}
-              onClick={() => void onOpen()}
-              disabled={opening}
-              title={`打开文件：${abs}`}
+              className={md.ifcTitleBtn}
+              onClick={() => kind === "text" && setTextCollapsed((v) => !v)}
+              aria-expanded={!textCollapsed}
+              title={kind === "text" ? (textCollapsed ? "展开预览" : "折叠预览") : name}
             >
-              {opening ? "打开中…" : "打开"}
+              <FileTypeIcon name={name} size={16} />
+              <span className={md.ifcName} title={abs}>{name}</span>
+              {kind === "text" && (
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
+                  <path d="M3 1.5L7 5L3 8.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              className={md.ifcDir}
+              onClick={() => void onReveal()}
+              disabled={revealed}
+              title={`打开所在目录：${abs}`}
+              aria-label="打开所在目录"
+            >
+              <FolderIcon />
             </button>
           </span>
+          {!(kind === "text" && textCollapsed) && (
           <span className={md.ifcBody}>
             {kind === "image" && imageSrc && (
               <img
@@ -224,16 +270,45 @@ export function FileLink({ href }: { href: string }) {
                 alt={name}
                 loading="lazy"
                 decoding="async"
-                onClick={() => setZoom(true)}
+                onClick={(e) => { e.stopPropagation(); setZoom(true); }}
               />
             )}
             {kind === "text" && textPreview && (
-              <pre className={md.ifcText}>
-                {textPreview.text}
-                {textPreview.truncated ? "\n…" : ""}
-              </pre>
+              <div className={md.ifcTextWrap}>
+                <pre className={`${md.ifcText} ${textCollapsed ? md.ifcTextCollapsed : ""}`}>
+                  {textPreview.text}
+                  {textPreview.truncated ? "\n…" : ""}
+                </pre>
+                {textPreview.text.split("\n").length > 3 && (
+                  <button
+                    type="button"
+                    className={md.ifcTextToggle}
+                    onClick={() => setTextCollapsed((v) => !v)}
+                  >
+                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
+                      <path d="M3 1.5L7 5L3 8.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    {textCollapsed ? "展开" : "折叠"}
+                  </button>
+                )}
+              </div>
             )}
+            <button
+              type="button"
+              className={md.ifcOverlay}
+              onClick={() => void onOpenDefault()}
+              aria-label="打开文件"
+              tabIndex={-1}
+            >
+              <span className={md.ifcOverlayContent}>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden>
+                  <path d="M14 3h6v6M21 3l-9.5 9.5M14 21H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+                <span className={md.ifcOverlayText}>点击打开</span>
+              </span>
+            </button>
           </span>
+          )}
         </span>
         {zoom && imageSrc && (
           <div className={md.lightbox} onClick={() => setZoom(false)} role="presentation">
@@ -271,5 +346,13 @@ export function FileLinkLabel({ name }: { name: string }) {
       <span className={md.fileLinkIcon}><FileTypeIcon name={name} size={16} /></span>
       <span className={md.fileLinkName}>{name}</span>
     </span>
+  );
+}
+
+function FolderIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="currentColor" opacity="0.9" />
+    </svg>
   );
 }

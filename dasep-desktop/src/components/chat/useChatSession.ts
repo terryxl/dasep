@@ -22,6 +22,7 @@ import { createRpcClient, type RpcClient } from "../../dsh/client.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import { friendlyModelError } from "../../dsh/modelProfile";
 import { getModelSelection } from "../../data/modelStore";
+import { getThinkingChainEnabled } from "../../data/thinkingChainStore";
 import { useWorkspace } from "../../hooks/useWorkspace";
 
 const log = uiLogger("dasep-ui.chat-session");
@@ -515,10 +516,9 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const applyEvent = useCallback(
     (rec: Record<string, DshJsonValue>) => {
       if (rec.ignorable === true) return;
-      // 调用链：始终收集模型交互 / 工具调用事件（增量）。
-      // 聊天历史内每条 AI 回复的「思考执行」块要展示工具调用 / 工具结果 / 模型中间输出，
-      // 不依赖「模型调用链」开关；开关只控制独立「调用链」tab 的显示入口（见 pages/Chat.tsx）。
-      const chainEntry = toChainWithContext(rec, ctxRef.current);
+      // 调用链收集受「思考执行链」开关控制：开启时增量收集模型交互 / 工具调用事件；
+      // 关闭时直接丢弃（不构建、不追加），避免占用性能。
+      const chainEntry = getThinkingChainEnabled() ? toChainWithContext(rec, ctxRef.current) : null;
       if (chainEntry) setChain((prev) => [...prev, chainEntry]);
       const type = asStr(rec.type);
       const seq = asNum(rec.seq);
@@ -1044,6 +1044,8 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const loadChain = useCallback(() => {
     if (chainLoadedRef.current) return;
     chainLoadedRef.current = true;
+    // 思考执行链关闭：历史执行过程数据直接丢弃，不按需构建（省性能）。
+    if (!getThinkingChainEnabled()) return;
     const records = snapshotRecordsRef.current;
     if (records.length === 0) return;
     ctxRef.current = [];

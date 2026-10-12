@@ -191,6 +191,9 @@ function readUnmanagedRows(text) {
     if (/^-\s*id:\s*skill-filesystem\b/.test(head)) continue
     if (/^-\s*id:\s*agent-preset-registry\b/.test(head)) continue
     if (/^-\s*id:\s*sandbox-policy\b/.test(head)) continue
+    // fs-sandbox 由 presetRows 托管（禁用 base 的 fs-sandbox + insert fs-local），
+    // 旧 patch 里残留的手动 fs-sandbox 覆盖行不再保留，否则会按 id 盖回错误内容。
+    if (/^-\s*id:\s*fs-sandbox\b/.test(head)) continue
     preserved.push(block)
   }
   return { agentRow, preserved }

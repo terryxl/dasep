@@ -170,3 +170,34 @@
   name: '@deepseek-ai/dsh-sandbox-policy'
   config:
     mode: workspace-write
+
+# ── 顶层替换文件系统后端：禁用 base 的 fs-sandbox，装配裸本地 fs-local（不改 vendor）──
+# base bundle 默认装配 dsh-fs-sandbox（confining 后端）。其 sandboxMode 由 sandbox-policy 的
+# defaultMode 提供（schema 固定三态 read-only/workspace-write/danger-full-access + 默认 read-only），
+# 因此**永远不为 undefined** —— 于是 tool-fs 的 FsSandboxController 一定把 escalationModes 置为非空、
+# write/edit 工具 schema 一定「广告」escalation 字段（justification / sandbox_permissions）。
+# 模型一旦只带 justification 而漏带 sandbox_permissions，DSH 运行时 validateEscalationArgs
+# （vendor/.../sandbox/src/escalation.ts）就在 write 工具 execute 内部硬校验并抛
+# `invalid escalation: justification is only valid together with sandbox_permissions`。
+# 该错误发生在工具 execute 内部，任何 pre-execute 权限插件（skill-guard）都无法拦下。
+#
+# 根治：把文件系统后端从 confining 的 fs-sandbox 换成**裸本地后端** dsh-fs-local
+# （LocalFileSystem 子类，sandboxMode 恒为 undefined，见 fs/fs/src/index.ts 基类）。
+# FsSandboxController 因此把 escalationModes 置空、不再广告 escalation 字段，模型不会再携带
+# justification —— invalid escalation 从根上消失；可写/完全控制档下 write/edit 直接真实操作
+# （无围栏、不弹授权、不重试）；只读档的拦截由 dasep-skill-guard 在 pre-execute 负责。
+#
+# DSH patch 语义（见 @deepseek-ai/cordis-plugin-include applyEntryPatches）：
+#   - name 是「断言」而非「重命名」：patch 带 name 且与 base 行不一致会被跳过，故**不写 name**；
+#   - 顶层 `- id: fs-sandbox / disabled: true` 能命中 base insert 块内的同 id 行（官方 web-app 即
+#     用此法禁用 base 的 tool-fs / tool-jobs / tool-fs-search），禁用后该行不再注册 ctx.fs；
+#   - 用顶层 `insert:` 追加一条 `fs-local` 行独占注册 ctx.fs（sandboxMode=undefined）。
+#
+# 仅影响文件系统后端注册的 ctx.fs；shell 执行器（bash/pwsh-sandbox）与 sandbox-policy /
+# permission-presets 相互独立、全部保留 —— 权限按钮三档照常工作；fs-observation-policy
+# （write 覆盖已存在文件前须先 read）也保留。
+- id: fs-sandbox
+  disabled: true
+- insert:
+  - id: fs-local
+    name: '@deepseek-ai/dsh-fs-local'
