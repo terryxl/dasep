@@ -148,11 +148,25 @@
 
 # ── 顶层锁死 base bundle 的全局 skill-filesystem（不改 vendor）──
 # base bundle 自带一个全局 skill-filesystem，默认 includeDefaultRoots:true → 会扫
-# ~/.agents/skills。preset 内那份 skill-filesystem 是独立实例、管不到 base 这份，
-# 故在此按 id 顶层覆盖：includeDefaultRoots:false + 空 customSkillDirs → base 空转，
-# 不再扫 .agents；真实技能只由 preset 内的那份提供（~/.dasep/dsh/skills + 预设内置）。
+# ~/.agents/skills（agentsHome/skills）。preset 内那份 skill-filesystem 挂在独立 isolate
+# 子树里、管不到 base 这份，故在此按 id 顶层覆盖真正供模型用的那份：
+#   includeDefaultRoots:false  → 关掉默认根（含 ~/.agents/skills、项目 .agents/skills、
+#                                自动 bundled 根）；
+#   customSkillDirs 显式列出   → 只扫 dasep 自己的技能目录 ~/.dasep/dsh/skills
+#                                （用户放在这里的 skill，如 dingtalk-aisearch）。
 - id: skill-filesystem
   name: '@deepseek-ai/dsh-skill-filesystem'
   config:
     includeDefaultRoots: false
-    customSkillDirs: []
+    customSkillDirs:
+      - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:os').homedir(), '.dasep', 'dsh', 'skills')
+
+# ── 顶层覆盖沙箱默认档（不改 vendor）──
+# base bundle 默认 mode = DSH_PERMISSION_MODE ?? 'workspace-write'。
+# dasep 系统默认「可写」(workspace-write)：会话工作目录内自由读写，越出工作目录的写操作
+# 走审批；用户可在输入框下方权限按钮里逐会话切到「只读」或「完全控制」(danger-full-access)，
+# 切档是会话级 sandbox/mode 事件、持久化可回放，不写在这里。
+- id: sandbox-policy
+  name: '@deepseek-ai/dsh-sandbox-policy'
+  config:
+    mode: workspace-write

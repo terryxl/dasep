@@ -211,6 +211,14 @@ export interface DshClient {
    */
   listCommands(agentId: string): Promise<readonly CommandDescriptor[]>
   /**
+   * 直接执行一个已注册 slash 命令（`commands/execute`，agent-scoped），
+   * **不把命令文本发给模型**。用于 UI 控件（如权限档位切换 `/permission <preset>`）
+   * 以编程方式切档。线侧 args 须带 agentId（= sessionId）。
+   * @param agentId - 会话 id（即 `sessionId`）。
+   * @param line - 命令行，如 `/permission danger-full-access`。
+   */
+  executeCommand(agentId: string, line: string): Promise<unknown>
+  /**
    * 列出某个会话里**对人可调**的 Skill（即输入框打 `/` 时展示的那批，
    * 见 vendor client/ui-skill —— 它与命令共用 `/`，order 排在命令之后）。
    * @param sessionId - 会话 id。
@@ -479,6 +487,10 @@ export function createDshClient(
       caller.call<SessionListValue>(`${CHANNEL}/list`, { args: { _request: {} } }).then((value) => value.items),
     listCommands: (agentId: string) =>
       caller.call<readonly CommandDescriptor[]>(`${COMMANDS_CHANNEL}/list`, { args: { agentId } }),
+    // 直接执行 slash 命令（不发模型）：submittedAttachments 固定空数组（见
+    // vendor commands remote-client 签名 execute(agentId, line, submittedAttachments, signal?)）。
+    executeCommand: (agentId: string, line: string) =>
+      caller.call<unknown>(`${COMMANDS_CHANNEL}/execute`, { args: { agentId, line, submittedAttachments: [] } }),
     listSkills: (sessionId: string) =>
       caller.call<SkillListValue>(`${SKILLS_CHANNEL}/list`, {
         args: { request: { sessionId } },

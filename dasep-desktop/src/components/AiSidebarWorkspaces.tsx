@@ -10,6 +10,13 @@ import SessionRow, { type SessionRowItem } from "./SessionRow";
 import MoreMenu from "./MoreMenu";
 import ConfirmDialog from "./ConfirmDialog";
 import { errorFields, uiLogger } from "../dsh/log.ts";
+import {
+  useSessionList,
+  markSessionLocallyDeleted,
+  setSessionLocallyPinned,
+  setSessionLocallyTitle,
+  refreshSessionList,
+} from "../data/sessionListStore";
 
 /**
  * 左侧菜单第三卡片：工作空间模块（「置顶任务」+ 真实工作空间列表）。
@@ -61,17 +68,34 @@ const log = uiLogger("dasep-ui.workspace-sidebar");
 export default function AiSidebarWorkspaces({
   onOpenChat,
   onOpenExplorer,
+  currentSessionId,
+  onOpenNewSession,
 }: {
   onOpenChat: (sessionId?: string) => void;
   onOpenExplorer: () => void;
+  /** 当前打开的会话 id（App 的 session 状态；用于删除当前会话后跳回新建会话页）。 */
+  currentSessionId: string | null;
+  /** 跳转到新建会话页（App.openChat() 无参）。 */
+  onOpenNewSession: () => void;
 }) {
   const wsWrapRef = useAutoScrollbar<HTMLDivElement>();
   const { workspaces, selectPath, default: defaultWs } = useWorkspace();
   const rpc = createRpcClient();
 
-  // 真实会话列表（本地可改：重命名/删除只影响本侧栏展示）。
-  const [sessions, setSessions] = useState<(SessionRowItem & { cwd?: string })[]>([]);
-  const [pinned, setPinned] = useState<string[]>([]);
+  // 会话列表来自共享 store（侧栏 / 浮层同一份数据，删除/置顶/改名后两边一起刷新）。
+  const { sessions: rawSessions, metaRows, archivedIds } = useSessionList();
+  const metaBy = useMemo(() => new Map(metaRows.map((m) => [m.session_id, m])), [metaRows]);
+  // 过滤 DSH 已归档会话（删除 = 归档，重启后以 workspace/follow 的归档集合为准，不重现）。
+  const archivedSet = useMemo(() => new Set(archivedIds), [archivedIds]);
+  const sessions = useMemo(
+    () =>
+      rawSessions
+        .filter((s) => !archivedSet.has(s.sessionId))
+        .map((s) => rowOf(s, metaBy.get(s.sessionId)?.user_title ?? null)),
+    [rawSessions, archivedSet, metaBy],
+  );
+  const pinned = useMemo(() => metaRows.filter((m) => m.pinned === 1).map((m) => m.session_id), [metaRows]);
+
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [menuFor, setMenuFor] = useState<string | null>(null);
@@ -86,30 +110,6 @@ export default function AiSidebarWorkspaces({
   const [confirmRemoveSession, setConfirmRemoveSession] = useState<{ id: string; title: string } | null>(null);
   // 默认折叠所有工作空间，只展开第一个（置顶恒展开）；仅在列表首次到达时初始化一次。
   const collapsedSeeded = useRef(false);
-
-  // 会话列表加载：并行拉 DSH 会话摘要 + dasep_session_meta（user_title/pinned），
-  // 合并出显示名（有自定义标题优先）与置顶集合；置顶/改名持久化到 meta（见 togglePin/renameSession）。
-  useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const [list, metaRows] = await Promise.all([rpc.listSessions(), rpc.listSessionMeta()]);
-        if (!alive) return;
-        const metaBy = new Map(metaRows.map((m) => [m.session_id, m]));
-        // 过滤已软删除的会话（删除后重启不重现）。
-        const deletedIds = new Set(metaRows.filter((m) => m.deleted === 1).map((m) => m.session_id));
-        setSessions(list.filter((s) => !deletedIds.has(s.sessionId)).map((s) => rowOf(s, metaBy.get(s.sessionId)?.user_title ?? null)));
-        setPinned(metaRows.filter((m) => m.pinned === 1).map((m) => m.session_id));
-      } catch (err: unknown) {
-        // 会话列表拉取失败：工作空间照样显示，会话区留空，不打扰用户。
-        log.warn("会话列表拉取失败（工作空间照常显示）", { op: "read", where: "components/AiSidebarWorkspaces.tsx#useEffect", fields: errorFields(err) });
-      }
-    };
-    void load();
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   const byWorkspace = useMemo(() => {
     const map = new Map<string, (SessionRowItem & { cwd?: string })[]>();
@@ -186,30 +186,29 @@ export default function AiSidebarWorkspaces({
       where: "components/AiSidebarWorkspaces.tsx#togglePin",
       fields: { sessionId: id },
     });
-    // 乐观更新置顶组，持久化到 dasep_session_meta；失败回滚本地。
-    setPinned((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+    // 乐观更新共享 store（侧栏/浮层同时生效），持久化到 dasep_session_meta；失败回滚。
+    setSessionLocallyPinned(id, next);
     rpc
       .setSessionPinned(id, next)
       .catch((err: unknown) => {
         log.error("置顶持久化失败，回滚本地状态", { op: "update", where: "components/AiSidebarWorkspaces.tsx#togglePin", fields: errorFields(err, { sessionId: id }) });
-        setPinned((p) => (next ? p.filter((x) => x !== id) : [...p, id]));
+        setSessionLocallyPinned(id, !next);
       });
   };
 
   const renameSession = (id: string, title: string) => {
-    const prev = sessions.find((s) => s.id === id)?.title;
     log.info("重命名会话", {
       op: "update",
       where: "components/AiSidebarWorkspaces.tsx#renameSession",
       fields: { sessionId: id, title },
     });
-    // 乐观更新显示名，持久化到 dasep_session_meta.user_title；失败回滚本地。
-    setSessions((list) => list.map((s) => (s.id === id ? { ...s, title } : s)));
+    // 乐观更新显示名，持久化到 dasep_session_meta.user_title；失败重新拉取。
+    setSessionLocallyTitle(id, title);
     rpc
       .setSessionTitle(id, title)
       .catch((err: unknown) => {
-        log.error("重命名持久化失败，回滚本地状态", { op: "update", where: "components/AiSidebarWorkspaces.tsx#renameSession", fields: errorFields(err, { sessionId: id }) });
-        setSessions((list) => list.map((s) => (s.id === id ? { ...s, title: prev ?? s.title } : s)));
+        log.error("重命名持久化失败，重新拉取", { op: "update", where: "components/AiSidebarWorkspaces.tsx#renameSession", fields: errorFields(err, { sessionId: id }) });
+        void refreshSessionList();
       });
   };
 
@@ -249,13 +248,22 @@ export default function AiSidebarWorkspaces({
       where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
       fields: { sessionId: id, cwd: target?.cwd ?? null },
     });
-    // 本地先移除（立即生效）
-    setSessions((list) => list.filter((s) => s.id !== id));
-    setPinned((p) => p.filter((x) => x !== id));
+    // 本地先从共享 store 移除并登记进归档集合（立即生效，侧栏/浮层同时消失）。
+    markSessionLocallyDeleted(id);
     try {
-      await rpc.archiveSession(id);
-      await rpc.deleteSessionMeta(id);
-      log.info("删除会话完成（已归档 + 清理会话/消息元数据）", {
+      // 删除 = DSH 原生归档（workspace/archiveSession）。归档失败（如会话有在跑任务返回
+      // workspace/session-active）只记日志：重启后由 workspace/follow 的归档集合决定，
+      // 失败的会暂时重现。dasep_session_meta 的行保留（置顶/改名不删，将来取消归档仍在）。
+      await rpc.archiveSession(id).catch((err: unknown) => {
+        log.warn("归档会话失败（不影响本次本地移除）", {
+          op: "remove",
+          where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
+          fields: errorFields(err, { sessionId: id }),
+        });
+      });
+      // 删除的是当前打开的会话 → 跳回新建会话页（App 把 session 置 null，聊天页据此新建）。
+      if (id === currentSessionId) onOpenNewSession();
+      log.info("删除会话完成（已归档）", {
         op: "remove",
         where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
         fields: { sessionId: id },
@@ -277,10 +285,7 @@ export default function AiSidebarWorkspaces({
     if (!ws) return;
     // 默认工作空间受保护：不可移除；下面有会话/任务的工作空间也不可移除（需先清空）。
     if (isDefaultWorkspace(ws) || hasSessions(ws)) return;
-    const own = new Set(byWorkspace.get(canonicalPath(ws.path))?.map((s) => s.id) ?? []);
     setRemoved((r) => new Set(r).add(workspaceId));
-    setSessions((list) => list.filter((s) => !own.has(s.id)));
-    setPinned((p) => p.filter((x) => !own.has(x)));
     setCollapsed((c) => {
       const next = { ...c };
       delete next[workspaceId];
@@ -515,15 +520,15 @@ export default function AiSidebarWorkspaces({
 
       {confirmRemoveSession && (
         <ConfirmDialog
-          title="删除会话"
+          title="归档会话"
           description={
             <>
-              确定要删除会话「
+              确定要归档会话「
               <strong>{confirmRemoveSession.title}</strong>
-              」吗？会话及其消息元数据（标签 / 收藏 / 模型上下文）将一并删除。
+              」吗？归档后将从侧栏隐藏（不删除消息内容）。
             </>
           }
-          confirmText="删除"
+          confirmText="归档"
           danger
           onConfirm={() => {
             void doRemoveSession(confirmRemoveSession.id);

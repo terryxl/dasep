@@ -15,6 +15,8 @@ export default function Drawer({
   onOpenMarket,
   onOpenAutomation,
   onOpenLibrary,
+  currentSessionId,
+  onOpenNewSession,
   automationActive = false,
   libraryActive = false,
 }: {
@@ -26,6 +28,8 @@ export default function Drawer({
   onOpenMarket: () => void;
   onOpenAutomation: () => void;
   onOpenLibrary: () => void;
+  currentSessionId: string | null;
+  onOpenNewSession: () => void;
   automationActive?: boolean;
   libraryActive?: boolean;
 }) {
@@ -54,7 +58,12 @@ export default function Drawer({
           <AiSidebarApprovals />
         </div>
         <div className={`${shell.navCard} ${shell.grow}`}>
-          <AiSidebarWorkspaces onOpenChat={onOpenChat} onOpenExplorer={onOpenExplorer} />
+          <AiSidebarWorkspaces
+            onOpenChat={onOpenChat}
+            onOpenExplorer={onOpenExplorer}
+            currentSessionId={currentSessionId}
+            onOpenNewSession={onOpenNewSession}
+          />
         </div>
       </nav>
       <div className={shell.sideFoot}>

@@ -4,11 +4,13 @@ import QuickChips from "./QuickChips";
 import ComposerPlus from "./ComposerPlus";
 import ModelPicker from "./ModelPicker";
 import WorkspaceFlow from "./WorkspaceFlow";
+import PermissionPicker, { type SandboxMode } from "./PermissionPicker";
 import SlashMenu from "./SlashMenu";
 import { detectSlashTrigger, filterSlashGroups } from "./slash-menu.model";
 import type { SlashItem } from "../../hooks/useSlashCommands";
-import { ICONS, IconCollapse, IconExpand } from "../icons";
+import { useSessionPermission } from "../../hooks/useSessionPermission";
 import { useWorkspace } from "../../hooks/useWorkspace";
+import { ICONS, IconCollapse, IconExpand } from "../icons";
 import { useSlashCommands } from "../../hooks/useSlashCommands";
 import home from "../../styles/home.module.scss";
 import shell from "../../styles/layout.module.scss";
@@ -54,8 +56,12 @@ export default function Composer({
 }) {
   const [max, setMax] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
+  const [permOpen, setPermOpen] = useState(false);
   const [slash, setSlash] = useState<SlashState | null>(null);
   const wsBtnRef = useRef<HTMLDivElement>(null);
+  const permBtnRef = useRef<HTMLDivElement>(null);
+  const { mode: permMode, setMode: setPermMode } = useSessionPermission(sessionId);
+  const { wsName, wsLabel } = useWorkspace();
   // 弹层左边缘要对齐「聊天窗口」（即 .composer 本身），拿它的 rect 定位
   const composerRef = useRef<HTMLDivElement>(null);
   // slash 目录只在菜单真的打开时才去拉（active = slash !== null）
@@ -102,8 +108,6 @@ export default function Composer({
     });
   };
 
-  const { wsName, wsLabel } = useWorkspace();
-
   // Esc：收起放大 / 关闭工作空间浮层。slash 菜单开着时不抢——那一层由输入框自己收
   // （用 ref 读，避免把 slash 放进依赖导致监听反复重挂）
   useEffect(() => {
@@ -111,6 +115,7 @@ export default function Composer({
       if (e.key === "Escape" && !menuOpenRef.current) {
         setMax(false);
         setWsOpen(false);
+        setPermOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -245,26 +250,42 @@ export default function Composer({
             <span className={home.wsIc}>{ICONS["folder"]}</span>
             <span className={home.wsLabel}>{wsLabel}</span>
           </div>
-          {/* 浮层 + 创建项目 + 目录浏览器 + 选择器蒙层：与设置·通用共用同一套（WorkspaceFlow） */}
           <WorkspaceFlow anchor={wsBtnRef.current} open={wsOpen} onOpenChange={setWsOpen} />
-          <div className={home.cHint}>
-            <span className={home.guard}>
-              {ICONS["shield"]}写操作进入人工审批
-            </span>
-            <span>
-              <kbd>/</kbd> 唤起 Skill
-            </span>
-            <span>
-              <kbd>#</kbd> 引用知识库
-            </span>
-            <span>
-              <kbd>@</kbd> 连接器
+          {/* 权限档位：三选一（只读 / 工作目录写入 / 完全访问），作用于本会话 */}
+          <div
+            className={`${home.tool} ${home.wsTool}`}
+            ref={permBtnRef}
+            title="本会话权限范围：只读 / 工作目录写入 / 完全访问"
+            style={{ padding: "0 14px" }}
+            onClick={() => setPermOpen((v) => !v)}
+          >
+            <span className={home.wsIc}>{ICONS["shield"]}</span>
+            <span className={home.wsLabel} style={{ fontWeight: 600 }}>
+              {permMode === "read-only"
+                ? "只读"
+                : permMode === "danger-full-access"
+                  ? "完全控制"
+                  : permMode === "workspace-write"
+                    ? "可写"
+                    : "权限"}
             </span>
           </div>
           <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} />
         </div>
       </div>
       {max && <div className={`${shell.mask} ${shell.show}`} onClick={() => setMax(false)} />}
+      {/* 权限档位三选一浮层（独立 portal 组件，定位在权限按钮正上方） */}
+      {permOpen && (
+        <PermissionPicker
+          anchor={permBtnRef.current}
+          current={permMode}
+          onClose={() => setPermOpen(false)}
+          onSelect={(m: SandboxMode) => {
+            // 选完不自动关层：让用户看到选中态已切过来，可再改/手动点外部或 Esc 关。
+            void setPermMode(m)
+          }}
+        />
+      )}
       {/* 输入框里打了 `/` 或 `、`：在聊天窗口左上方弹出 DSH 命令/技能目录。
           数据来自 useSlashCommands（commands/list + skills/list），过滤与键盘由本组件驱动。 */}
       {slash !== null && (

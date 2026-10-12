@@ -19,11 +19,11 @@
  *   - set  → 浅合并顶层键后原子落盘（tmp 写再 rename），返回合并后整份。
  */
 
-import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { load, dump } from 'js-yaml'
+import { writeFileSync, renameSync, mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { dump } from 'js-yaml'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
 
 export const name = 'dasep-config'
 
@@ -41,34 +41,12 @@ const CHANNEL = 'dasep-config'
 /** 请求体上限（一个信封足够小；防流式灌入）。 */
 const MAX_BODY = 64 * 1024
 
-/** 解析配置 yml 的绝对路径（env 优先，否则落到用户主目录下的稳定位置）。 */
-function resolveConfigPath(): string {
-  const fromEnv = process.env.DASEP_DESKTOP_CONFIG
-  if (typeof fromEnv === 'string' && fromEnv.trim() !== '') return fromEnv.trim()
-  return join(homedir(), '.dasep', 'dasep-desktop', 'config.yml')
-}
-
-/** 读取整份配置（文件不存在 / 损坏 / 非对象 均回落空对象）。 */
-function readConfig(path: string): Record<string, unknown> {
-  try {
-    if (!existsSync(path)) return {}
-    const raw = readFileSync(path, 'utf8')
-    if (raw.trim() === '') return {}
-    const parsed: unknown = load(raw)
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    return parsed as Record<string, unknown>
-  } catch {
-    // 解析失败的 yml 不致命：当作空配置，set 时会整体覆盖重写。
-    return {}
-  }
-}
-
 /**
  * 浅合并顶层键后原子落盘，返回合并后的整份配置。
  * 先写 tmp 再 rename，避免进程在写一半时被杀留下半截文件。
  */
 function writeConfig(path: string, patch: Record<string, unknown>): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...readConfig(path), ...patch }
+  const next: Record<string, unknown> = { ...readConfigFile(path), ...patch }
   const dir = dirname(path)
   mkdirSync(dir, { recursive: true })
   const tmp = `${path}.${process.pid}.tmp`
@@ -184,7 +162,7 @@ export function apply(ctx: unknown): void {
       const key = envelope.method.startsWith(`${CHANNEL}/`) ? envelope.method.slice(`${CHANNEL}/`.length) : envelope.method
       try {
         if (key === 'get') {
-          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: readConfig(configPath) } })
+          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: readConfigFile(configPath) } })
           return
         }
         if (key === 'set') {

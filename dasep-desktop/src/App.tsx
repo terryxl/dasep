@@ -105,6 +105,8 @@ export default function App() {
         onOpenAutomation={openAutomation}
         onOpenLibrary={openLibrary}
         onOpenReflect={openReflect}
+        currentSessionId={session}
+        onOpenNewSession={() => openChat()}
         automationActive={page === "automation"}
         libraryActive={page === "library"}
       >
@@ -123,7 +125,12 @@ export default function App() {
         )}
       </Layout>
       {explorerOpen && (
-        <WorkspaceExplorer onOpenChat={openChat} onClose={() => setExplorerOpen(false)} />
+        <WorkspaceExplorer
+          onOpenChat={openChat}
+          onClose={() => setExplorerOpen(false)}
+          currentSessionId={session}
+          onOpenNewSession={() => openChat()}
+        />
       )}
       {settingsOpen && (
         <SettingsModal initial={settingsPage} onClose={() => setSettingsOpen(false)} />

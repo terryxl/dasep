@@ -11,7 +11,6 @@ export const META_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_session_meta (
     session_id  TEXT    NOT NULL,
     user_title  TEXT,
     pinned      INTEGER NOT NULL DEFAULT 0,
-    deleted     INTEGER NOT NULL DEFAULT 0,
     extra       TEXT    NOT NULL DEFAULT '{}',
     version     INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
@@ -45,11 +44,7 @@ export async function ensureMetaSchema(db: IAppDb): Promise<boolean> {
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('dasep_session_meta','dasep_message_meta')",
     )
     if (rows.length === 2) {
-        // 已有表：迁移新增列（软删除标记），列已存在则跳过。
-        const cols = await db.query<{ name: string }>('PRAGMA table_info(dasep_session_meta)')
-        if (!cols.some((c) => c.name === 'deleted')) {
-            await db.exec('ALTER TABLE dasep_session_meta ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
-        }
+        // 已有表：不再做软删除列迁移（删除改走 DSH 归档，dasep_session_meta 只留置顶/改名）。
         return false
     }
     await db.exec(META_SCHEMA_SQL)

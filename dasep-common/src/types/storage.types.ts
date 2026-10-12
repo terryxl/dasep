@@ -74,8 +74,6 @@ export interface SessionMetaRow {
     user_title: string | null
     /** 是否置顶：0 否 / 1 是 */
     pinned: number
-    /** 软删除标记：1=已删除（前端列表过滤，重启后不重现）；0=正常 */
-    deleted: number
     /** 扩展 JSON 字符串 */
     extra: string
     /** 乐观锁版本 */
@@ -119,7 +117,7 @@ export interface ISessionMetaStore {
     setPinned(sessionId: string, pinned: boolean): Promise<SessionMetaRow>
     /** 会话元数据列表；pinnedOnly=true 只取已置顶（按 created_at 升序） */
     list(opts?: { pinnedOnly?: boolean }): Promise<SessionMetaRow[]>
-    /** 删除一个会话：软删除（置 deleted=1，保留记录供列表过滤；删除会话时同步清理） */
+    /** 删除会话已走 DSH 原生归档；本方法为兼容空操作，不删 dasep_session_meta 行 */
     remove(sessionId: string): Promise<void>
 }
 

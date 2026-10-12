@@ -117,7 +117,7 @@ export default function SessionRow({
             },
             {
               key: "delete",
-              label: "删除任务",
+              label: "归档任务",
               icon: <IconTrash />,
               danger: true,
               onClick: () => {

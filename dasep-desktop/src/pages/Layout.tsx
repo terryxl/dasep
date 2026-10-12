@@ -17,6 +17,8 @@ export default function Layout({
   onOpenAutomation,
   onOpenLibrary,
   onOpenReflect,
+  currentSessionId,
+  onOpenNewSession,
   automationActive = false,
   libraryActive = false,
 }: {
@@ -29,6 +31,8 @@ export default function Layout({
   onOpenAutomation: () => void;
   onOpenLibrary: () => void;
   onOpenReflect: () => void;
+  currentSessionId: string | null;
+  onOpenNewSession: () => void;
   automationActive?: boolean;
   libraryActive?: boolean;
 }) {
@@ -53,6 +57,8 @@ export default function Layout({
         onOpenMarket={onOpenMarket}
         onOpenAutomation={onOpenAutomation}
         onOpenLibrary={onOpenLibrary}
+        currentSessionId={currentSessionId}
+        onOpenNewSession={onOpenNewSession}
         automationActive={automationActive}
         libraryActive={libraryActive}
       />
@@ -76,6 +82,8 @@ export default function Layout({
         onOpenMarket={onOpenMarket}
         onOpenAutomation={onOpenAutomation}
         onOpenLibrary={onOpenLibrary}
+        currentSessionId={currentSessionId}
+        onOpenNewSession={onOpenNewSession}
         automationActive={automationActive}
         libraryActive={libraryActive}
       />

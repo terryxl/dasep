@@ -2,7 +2,10 @@
 
 > 主题：让 DSH（deepseek-harness，`vendor/deepseek-harness`）的**持久化 KV 存储层**改用 SQLite，并开启 WAL；
 > 覆盖本地开发（`dev:all`）与生产客户安装两套形态。
-> 状态：**调研完成，方案已定，尚未实施**（改动点待执行时逐项验证）。
+> 状态：**已实施（2026-10-11）** —— `~/.dasep/dsh/storages/sqlite/main.db` 已启用并开启 WAL，
+> 会话投影等 domain 数据已落库。下方 §一~§六为当初的方案依据（仍适用）；实施落地与
+> DASEP 自有的会话/消息元数据表（`dasep_session_meta` / `dasep_message_meta`）见
+> [`dasep-metadata-storage.zh.md`](./dasep-metadata-storage.zh.md)。
 
 ---
 

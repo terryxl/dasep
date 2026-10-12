@@ -21,6 +21,7 @@ import type { DshFollowFrame, DshJsonValue } from "dasep-common";
 import { createRpcClient, type RpcClient } from "../../dsh/client.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import { getModelChainEnabled } from "../../data/modelChainStore";
+import { friendlyModelError } from "../../dsh/modelProfile";
 import { getModelSelection } from "../../data/modelStore";
 import { useWorkspace } from "../../hooks/useWorkspace";
 
@@ -54,9 +55,15 @@ export interface ChatSession {
   loadingMore: boolean;
   /** 会话调用链（每次模型交互 + 工具调用记录，按 seq 升序）。 */
   chain: ChainEntry[];
+  /** 最近一次成功提交、等待回复中/超时未产出的用户文本；null=无可重试。 */
+  retryableText: string | null;
   submit(text: string): Promise<boolean>;
   cancel(): void;
   loadMore(): Promise<void>;
+  /** 重试打开会话历史流（错误/断流后重新 follow）。 */
+  retryOpen(): void;
+  /** 重试本消息：把最近一次提交的用户文本重新 submit。 */
+  retryLastMessage(): Promise<boolean>;
   createNewSession(): void;
   removeMessage(id: string): void;
 }
@@ -315,8 +322,12 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const [chain, setChain] = useState<ChainEntry[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  // 最近一次成功提交、等待回复中/超时未产出的用户文本：供「重试本消息」条件渲染与重发。
+  const [retryableText, setRetryableText] = useState<string | null>(null);
   // 当前真正 follow 的 sessionId（侧栏选中 / 本地新建统一收敛到这一个）。
   const [activeId, setActiveId] = useState<string | null>(sessionId);
+  const activeIdRef = useRef<string | null>(activeId);
+  activeIdRef.current = activeId;
 
   // 内部可变状态放 ref，避免高频流帧触发额外渲染；flush() 一次性推到 React。
   const durableRef = useRef<Entry[]>([]);
@@ -328,6 +339,12 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const removedRef = useRef<Set<string>>(new Set());
   const cursorRef = useRef<number>(-1);
   const pendingSeqRef = useRef<number | null>(null);
+  // 最近一次已应用事件的 seq（gap 检测基准）。snapshot 帧设为快照尾 cursor，事件帧推进。
+  const lastEventSeqRef = useRef<number>(-1);
+  // 事件缺口自动补拉进行中标志（防并发重复补拉）。
+  const repairingRef = useRef(false);
+  // 最近一次成功提交的用户文本：超时后供「重试本消息」重新 submit。
+  const lastUserTextRef = useRef<string | null>(null);
   const followCloseRef = useRef<(() => void) | null>(null);
   const createPromiseRef = useRef<Promise<string | null> | null>(null);
   const aliveRef = useRef(true);
@@ -412,13 +429,13 @@ export function useChatSession(sessionId: string | null): ChatSession {
           },
           onError: (err) => {
             if (!aliveRef.current) return;
-            const msg = err && typeof err === "object" && "message" in err ? String((err as { message?: unknown }).message) : "实时流连接失败";
             log.error("会话实时流连接失败", {
               op: "follow",
               where: "useChatSession.ts#startFollow",
               fields: errorFields(err, { sessionId: sid }),
             });
-            setError(msg);
+            // 实时流失败多为可重试（网络/断流）→ 稳定中文文案；界面据此提供「重试打开」。
+            setError(friendlyModelError(err));
             setStatus("error");
           },
         },
@@ -464,6 +481,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
         const cleared = clearPending();
         if (cleared) {
           setError(null);
+          setRetryableText(null);
           const msgId = asStr(msg?.id);
           const msgText = msg?.text;
           log.info("模型回复产出", {
@@ -495,6 +513,55 @@ export function useChatSession(sessionId: string | null): ChatSession {
     [clearPending],
   );
 
+  /**
+   * 事件缺口自动补拉（兜底，对齐 DSH RemoteJournalStream 的 gap 修复）：
+   * follow 事件 seq 跳号（理论上后端 gap-free，仅重连/异常边界可能发生）→
+   * 用 page 拉回 [lastEventSeq+1, toSeq-1] 缺口的渲染事件，prepend 进 durable。
+   * repairingRef 防并发重复补拉；chain/上下文不在此补（诊断链漏几条可接受）。
+   */
+  const repairGap = useCallback(
+    async (toSeq: number) => {
+      const sid = activeIdRef.current;
+      if (!sid || repairingRef.current) return;
+      const fromSeq = lastEventSeqRef.current + 1;
+      if (fromSeq > toSeq) return;
+      repairingRef.current = true;
+      try {
+        log.warn("检测到会话事件缺口，自动补拉", {
+          op: "read",
+          where: "useChatSession.ts#repairGap",
+          fields: { sessionId: sid, fromSeq, toSeq },
+        });
+        const page = await client.page({
+          address: { kind: "session", sessionId: sid },
+          throughSeq: toSeq,
+          beforeSeq: fromSeq,
+          maxMessages: 50,
+        });
+        const existing = new Set(durableRef.current.map((e) => e.seq));
+        for (const rec of page.records) {
+          const ev = asRecord(rec.event);
+          if (!ev) continue;
+          const entry = eventToEntry(ev);
+          if (entry && entry.seq !== null && !existing.has(entry.seq)) {
+            durableRef.current.push(entry);
+            existing.add(entry.seq);
+          }
+        }
+        flush();
+      } catch (e) {
+        log.warn("缺口自动补拉失败", {
+          op: "read",
+          where: "useChatSession.ts#repairGap",
+          fields: errorFields(e, { sessionId: sid, fromSeq, toSeq }),
+        });
+      } finally {
+        repairingRef.current = false;
+      }
+    },
+    [flush],
+  );
+
   /** 应用一个 assistant 流块帧（start/chunk/end）。 */
   const applyStreamFrame = useCallback(
     (frame: DshJsonValue) => {
@@ -506,6 +573,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
         // 新的 start 替换旧的尝试（只认当前 attemptId）。
         if (clearPending()) {
           setError(null);
+          setRetryableText(null);
           log.info("模型回复开始（流式）", {
             op: "reply-start",
             where: "useChatSession.ts#applyStreamFrame",
@@ -555,6 +623,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
     (frame: DshFollowFrame) => {
       if (frame.type === "snapshot") {
         cursorRef.current = frame.cursor;
+        lastEventSeqRef.current = frame.cursor;
         setHasMore(frame.hasMore);
         const durable: Entry[] = [];
         const chainEnabled = getModelChainEnabled();
@@ -600,7 +669,17 @@ export function useChatSession(sessionId: string | null): ChatSession {
       }
       if (frame.type === "event") {
         const ev = asRecord(frame.event);
-        if (ev) applyEvent(ev);
+        if (ev) {
+          const seq = asNum(ev.seq);
+          // 事件 seq 跳号兜底（后端 gap-free，仅异常边界可能发生）→ 自动补拉缺口历史。
+          if (seq !== undefined) {
+            if (lastEventSeqRef.current >= 0 && seq > lastEventSeqRef.current + 1) {
+              void repairGap(seq - 1);
+            }
+            if (seq > lastEventSeqRef.current) lastEventSeqRef.current = seq;
+          }
+          applyEvent(ev);
+        }
         flush();
         return;
       }
@@ -609,7 +688,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
         flush();
       }
     },
-    [applyEvent, applyStreamFrame, flush],
+    [applyEvent, applyStreamFrame, flush, repairGap],
   );
 
   /* ── 生命周期 ── */
@@ -624,8 +703,10 @@ export function useChatSession(sessionId: string | null): ChatSession {
   }, []);
 
   // 侧栏选中会话（prop sessionId）→ 采纳为 activeId（prop 优先）。
+  // prop 变 null（点「新建会话」/ 删除当前会话后跳新建）同样重置为 null，交给下方
+  // effect 新建真实会话；否则聊天窗口会停留在被切走前的旧会话、新建跳转失效。
   useEffect(() => {
-    if (sessionId) setActiveId(sessionId);
+    setActiveId(sessionId);
   }, [sessionId]);
 
   // 本地新建会话（幂等，单飞）。cwd 取当前工作空间指针，会话才会归到对应工作空间下。
@@ -747,8 +828,12 @@ export function useChatSession(sessionId: string | null): ChatSession {
           where: "useChatSession.ts#submit",
           fields: { sessionId: sid, requestId },
         });
+        // 记录本次成功提交的用户文本：超时后供「重试本消息」重新 submit。
+        lastUserTextRef.current = trimmed;
+        setRetryableText(trimmed);
         // 挂起「等待模型首次回复」的超时兜底：超时未收到任何 assistant 帧/事件 → 通用提示，
-        // 避免模型配置异常 / 断网 / key 无效时界面静默无反应。
+        // 避免模型配置异常 / 断网 / key 无效时界面静默无反应。这是「可重试」类错误：
+        // 界面据此提供「重试本消息」入口（见返回的 lastUserText / retryLastMessage）。
         const timer = setTimeout(() => {
           if (pendingRef.current?.requestId !== requestId) return;
           pendingRef.current.fired = true;
@@ -757,7 +842,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
             where: "useChatSession.ts#submit",
             fields: { sessionId: sid, requestId },
           });
-          setError("模型未响应：请检查模型配置与网络连接（API Key / 服务商 / 网络）");
+          setError("模型未响应：请检查模型配置与网络连接（API Key / 服务商 / 网络），可点击重试本消息");
         }, MODEL_RESPONSE_TIMEOUT_MS);
         pendingRef.current = { requestId, timer, fired: false };
         return true;
@@ -768,7 +853,8 @@ export function useChatSession(sessionId: string | null): ChatSession {
           fields: errorFields(e, { sessionId: sid, requestId }),
         });
         optimisticRef.current = optimisticRef.current.filter((x) => x.id !== optimistic.id);
-        setError(e instanceof Error ? e.message : String(e));
+        // 提交失败多为终态（会话不存在 / 参数错误等）→ 稳定中文文案（复用模型探测的友好错误映射）。
+        setError(friendlyModelError(e));
         flush();
         return false;
       }
@@ -784,6 +870,20 @@ export function useChatSession(sessionId: string | null): ChatSession {
     });
   }, [activeId]);
 
+  /** 重试打开会话历史流：错误/断流后重新 follow（对齐 DSH openState 的 error → retry 入口）。 */
+  const retryOpen = useCallback(() => {
+    const sid = activeId;
+    if (!sid) return;
+    startFollow(sid);
+  }, [activeId, startFollow]);
+
+  /** 重试本消息：超时/可重试失败后，把最近一次提交的用户文本重新 submit。 */
+  const retryLastMessage = useCallback(async (): Promise<boolean> => {
+    const text = retryableText ?? lastUserTextRef.current;
+    if (!text) return false;
+    return submit(text);
+  }, [retryableText, submit]);
+
   const loadMore = useCallback(async () => {
     const sid = activeId;
     if (!sid || loadingMore || !hasMore) return;
@@ -798,6 +898,8 @@ export function useChatSession(sessionId: string | null): ChatSession {
         throughSeq: cursorRef.current,
         ...(oldest !== null ? { beforeSeq: oldest } : {}),
         maxMessages: 50,
+        // 回合窗口：向前翻页切在回合边界，保证不截断 mid-turn（对齐 DSH history.ts paginate）。
+        turnWindow: { minMessages: 1, minTurns: 1 },
       });
       const existing = new Set(durableRef.current.map((e) => e.seq));
       for (const rec of page.records) {
@@ -881,9 +983,12 @@ export function useChatSession(sessionId: string | null): ChatSession {
     hasMore,
     loadingMore,
     chain,
+    retryableText,
     submit,
     cancel,
     loadMore,
+    retryOpen,
+    retryLastMessage,
     createNewSession,
     removeMessage,
   };

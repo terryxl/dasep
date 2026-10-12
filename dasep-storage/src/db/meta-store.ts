@@ -34,7 +34,6 @@ interface RawSessionRow {
     session_id: string
     user_title: string | null
     pinned: number
-    deleted: number
     extra: string
     version: number
     created_at: number
@@ -46,7 +45,6 @@ function toSessionRow(r: RawSessionRow): SessionMetaRow {
         session_id: r.session_id,
         user_title: r.user_title,
         pinned: r.pinned,
-        deleted: r.deleted,
         extra: r.extra,
         version: r.version,
         created_at: r.created_at,
@@ -74,8 +72,8 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
         const userTitle = patch.user_title !== undefined ? patch.user_title : (prev?.user_title ?? null)
         const pinned = patch.pinned !== undefined ? patch.pinned : (prev?.pinned ?? 0)
         await db.exec(
-            `INSERT INTO dasep_session_meta (session_id, user_title, pinned, deleted, extra, version, created_at, updated_at)
-             VALUES (?, ?, ?, 0, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
+            `INSERT INTO dasep_session_meta (session_id, user_title, pinned, extra, version, created_at, updated_at)
+             VALUES (?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
              ON CONFLICT(session_id) DO UPDATE SET
                user_title=excluded.user_title, pinned=excluded.pinned,
                version=dasep_session_meta.version+1,
@@ -100,9 +98,9 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
             const rows = await db.query<RawSessionRow>('SELECT * FROM dasep_session_meta ORDER BY created_at')
             return rows.map(toSessionRow)
         },
-        remove: async (sessionId) => {
-            // 软删除：置 deleted=1（保留记录，前端列表过滤 → 删除后重启不重现）。
-            await db.exec('UPDATE dasep_session_meta SET deleted = 1 WHERE session_id = ?', [sessionId])
+        remove: async (_sessionId) => {
+            // 删除会话已改走 DSH 原生归档（workspace/archiveSession），dasep_session_meta
+            // 的行（置顶/改名）保留不删，将来取消归档仍在。此方法保留为兼容空操作。
         },
     }
 }

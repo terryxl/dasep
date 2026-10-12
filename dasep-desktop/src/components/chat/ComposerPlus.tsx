@@ -46,7 +46,7 @@ export default function ComposerPlus() {
   return (
     <>
       <div
-        className={home.tool}
+        className={home.toolPlus}
         id="plusTool"
         ref={btnRef}
         title="模式 · 技能 · 连接器"

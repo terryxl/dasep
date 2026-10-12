@@ -39,6 +39,8 @@
   width: 100%;
   overflow-y: auto;
   padding: 14px 0 8px;
+  display: flex;
+  flex-direction: column;
   // 窄滚动条：仅滚动时出现（data-sb 由 useAutoScrollbar 写入），颜色比底色 var(--work-bg) 浅
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
@@ -121,6 +123,7 @@
 
 // 消息列表：居中内容列（宽度/留白与输入框一致），每条间隔 40px
 .msgList {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 40px;
@@ -636,6 +639,11 @@
   gap: 2px;
 }
 .chainEmpty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 40px 16px;
   text-align: center;
   color: var(--text-3);
@@ -738,3 +746,24 @@
 .chain-reply { border-left-color: #0ea5e9; }
 .chain-tool { border-left-color: #f59e0b; }
 .chain-toolResult { border-left-color: #64748b; }
+
+/* 历史区状态层：打开 loading / error+重试 / 空态 / 重试本消息 */
+.histState {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 12px;
+  color: var(--dsw-alias-text-tertiary, #9aa3b2);
+  font-size: 13px;
+  button {
+    border: 1px solid var(--dsw-alias-border, #dcdfe6);
+    background: transparent;
+    color: inherit;
+    border-radius: 6px;
+    padding: 3px 12px;
+    cursor: pointer;
+    &:hover { border-color: currentColor; }
+  }
+}

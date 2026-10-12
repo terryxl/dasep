@@ -7,6 +7,13 @@ import { errorFields, uiLogger } from "../../dsh/log.ts";
 import SessionRow, { type SessionRowItem } from "../SessionRow";
 import ConfirmDialog from "../ConfirmDialog";
 import styles from "../../styles/workspace-explorer.module.scss";
+import {
+  useSessionList,
+  markSessionLocallyDeleted,
+  setSessionLocallyPinned,
+  setSessionLocallyTitle,
+  refreshSessionList,
+} from "../../data/sessionListStore";
 
 const log = uiLogger("dasep-ui.workspace-explorer");
 
@@ -55,19 +62,21 @@ interface WsNode {
 export default function WorkspaceExplorer({
   onOpenChat,
   onClose,
+  currentSessionId,
+  onOpenNewSession,
 }: {
   onOpenChat: (sessionId?: string) => void;
   onClose: () => void;
+  /** 当前打开的会话 id（删除当前会话后跳回新建会话页）。 */
+  currentSessionId: string | null;
+  /** 跳转到新建会话页。 */
+  onOpenNewSession: () => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const { workspaces, selectPath } = useWorkspace();
   const rpc = createRpcClient();
   const sbRef = useAutoScrollbar<HTMLDivElement>();
 
-  const [realTasks, setRealTasks] = useState<Task[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [pinned, setPinned] = useState<string[]>([]);
-  const [removed, setRemoved] = useState<Set<string>>(() => new Set());
   const [confirmRemoveTask, setConfirmRemoveTask] = useState<{ id: string; title: string } | null>(null);
   const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -80,55 +89,32 @@ export default function WorkspaceExplorer({
     if (header) el.style.top = `${header.getBoundingClientRect().bottom}px`;
   }, []);
 
-  // 拉取真实会话（任务）：工作空间拿 DSH 注册表，任务按 cwd 归属到工作空间。
-  useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const [list, metaRows] = await Promise.all([rpc.listSessions(), rpc.listSessionMeta()]);
-        if (!alive) return;
-        // 过滤已软删除的会话（删除后重启不重现）。
-        const deletedIds = new Set(metaRows.filter((m) => m.deleted === 1).map((m) => m.session_id));
-        setRealTasks(
-          list
-            .filter((s) => !deletedIds.has(s.sessionId))
-            .map((s) => ({
-              id: s.sessionId,
-              cwd: s.cwd ?? "",
-              title: s.blank ? "新会话" : `会话 ${s.sessionId.slice(0, 8)}`,
-              time: relativeTime(s.updatedAt),
-              hot: s.running,
-            })),
-        );
-      } catch (err: unknown) {
-        log.warn("会话列表拉取失败（工作空间照常显示）", {
-          op: "read",
-          where: "components/workspace/WorkspaceExplorer.tsx#useEffect",
-          fields: errorFields(err),
-        });
-      }
-    };
-    void load();
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  // 真实会话到达后作为任务列表的初始数据（后续本地改名/删除在 tasks 上生效）。
-  useEffect(() => {
-    setTasks(realTasks);
-  }, [realTasks]);
+  // 会话列表来自共享 store（与侧栏同一份数据，删除/置顶/改名后两边一起刷新）。
+  // 工作空间搜索浮层显示全部会话（含已归档）；侧栏才过滤归档。
+  const { sessions: rawSessions, metaRows } = useSessionList();
+  const metaBy = useMemo(() => new Map(metaRows.map((m) => [m.session_id, m])), [metaRows]);
+  const tasks = useMemo<Task[]>(
+    () =>
+      rawSessions
+        .map((s) => ({
+          id: s.sessionId,
+          cwd: s.cwd ?? "",
+          title: metaBy.get(s.sessionId)?.user_title ?? (s.blank ? "新会话" : `会话 ${s.sessionId.slice(0, 8)}`),
+          time: relativeTime(s.updatedAt),
+          hot: s.running,
+        })),
+    [rawSessions, metaBy],
+  );
+  const pinned = useMemo(() => metaRows.filter((m) => m.pinned === 1).map((m) => m.session_id), [metaRows]);
 
   const nodes = useMemo<WsNode[]>(() => {
     return workspaces.map((w) => ({
       id: w.workspaceId,
       name: w.title || baseName(w.path),
       path: w.path,
-      tasks: tasks.filter(
-        (t) => t.cwd && canonical(t.cwd) === canonical(w.path) && !removed.has(t.id),
-      ),
+      tasks: tasks.filter((t) => t.cwd && canonical(t.cwd) === canonical(w.path)),
     }));
-  }, [workspaces, tasks, removed]);
+  }, [workspaces, tasks]);
 
   const kw = search.trim().toLowerCase();
 
@@ -152,44 +138,65 @@ export default function WorkspaceExplorer({
 
   const togglePin = (id: string) => {
     const next = !pinned.includes(id);
-    setPinned((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
     log.info(next ? "置顶会话（浮层）" : "取消置顶会话（浮层）", {
       op: "update",
       where: "components/workspace/WorkspaceExplorer.tsx#togglePin",
       fields: { sessionId: id },
     });
+    // 乐观更新共享 store（侧栏/浮层同时生效），持久化到 dasep_session_meta；失败回滚。
+    setSessionLocallyPinned(id, next);
+    rpc
+      .setSessionPinned(id, next)
+      .catch((err: unknown) => {
+        log.error("置顶持久化失败（浮层），回滚", { op: "update", where: "components/workspace/WorkspaceExplorer.tsx#togglePin", fields: errorFields(err, { sessionId: id }) });
+        setSessionLocallyPinned(id, !next);
+      });
   };
 
   const renameTask = (id: string, title: string) => {
-    setTasks((list) => list.map((t) => (t.id === id ? { ...t, title } : t)));
     log.info("重命名会话（浮层）", {
       op: "update",
       where: "components/workspace/WorkspaceExplorer.tsx#renameTask",
       fields: { sessionId: id, title },
     });
+    // 乐观更新显示名，持久化到 dasep_session_meta.user_title；失败重新拉取。
+    setSessionLocallyTitle(id, title);
+    rpc
+      .setSessionTitle(id, title)
+      .catch((err: unknown) => {
+        log.error("重命名持久化失败（浮层），重新拉取", { op: "update", where: "components/workspace/WorkspaceExplorer.tsx#renameTask", fields: errorFields(err, { sessionId: id }) });
+        void refreshSessionList();
+      });
   };
 
   const removeTask = (id: string) => {
-    const target = realTasks.find((t) => t.id === id);
+    const target = tasks.find((t) => t.id === id);
     // 先弹确认框，确认后才真正删除（与侧栏一致）。
     setConfirmRemoveTask({ id, title: target?.title ?? id });
   };
 
   /** 真正删除会话（浮层）：归档（workspace/archiveSession，从列表消失）+ 清空会话/消息元数据 + 本地移除。 */
   const doRemoveTask = async (id: string) => {
-    const target = realTasks.find((t) => t.id === id);
+    const target = tasks.find((t) => t.id === id);
     log.info("删除会话（浮层）", {
       op: "remove",
       where: "components/workspace/WorkspaceExplorer.tsx#doRemoveTask",
       fields: { sessionId: id, cwd: target?.cwd ?? null },
     });
-    // 本地先移除（立即生效）。
-    setRemoved((r) => new Set(r).add(id));
-    setPinned((p) => p.filter((x) => x !== id));
+    // 本地先从共享 store 移除并登记进归档集合（立即生效，侧栏/浮层同时消失）。
+    markSessionLocallyDeleted(id);
     try {
-      await rpc.archiveSession(id);
-      await rpc.deleteSessionMeta(id);
-      log.info("删除会话完成（浮层，已归档 + 清理会话/消息元数据）", {
+      // 删除 = DSH 原生归档（workspace/archiveSession）。dasep_session_meta 行保留不删。
+      await rpc.archiveSession(id).catch((err: unknown) => {
+        log.warn("归档会话失败（浮层，不影响本次本地移除）", {
+          op: "remove",
+          where: "components/workspace/WorkspaceExplorer.tsx#doRemoveTask",
+          fields: errorFields(err, { sessionId: id }),
+        });
+      });
+      // 删除的是当前打开的会话 → 跳回新建会话页（App 把 session 置 null，聊天页据此新建）。
+      if (id === currentSessionId) onOpenNewSession();
+      log.info("删除会话完成（浮层，已归档）", {
         op: "remove",
         where: "components/workspace/WorkspaceExplorer.tsx#doRemoveTask",
         fields: { sessionId: id },
@@ -322,15 +329,15 @@ export default function WorkspaceExplorer({
 
       {confirmRemoveTask && (
         <ConfirmDialog
-          title="删除会话"
+          title="归档会话"
           description={
             <>
-              确定要删除会话「
+              确定要归档会话「
               <strong>{confirmRemoveTask.title}</strong>
-              」吗？会话及其消息元数据（标签 / 收藏 / 模型上下文）将一并删除。
+              」吗？归档后将从侧栏隐藏（不删除消息内容）。
             </>
           }
-          confirmText="删除"
+          confirmText="归档"
           danger
           onConfirm={() => {
             void doRemoveTask(confirmRemoveTask.id);

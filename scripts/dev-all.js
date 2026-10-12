@@ -123,6 +123,8 @@ function collectOfficialInsertIds() {
 const DASEP_HOST_PLUGINS = [
   // 三类模型中 Embedding / Rerank 的 settings 命名空间（LLM 走 llm-pi-ai.providers）。
   { id: 'dasep-models', file: 'dasep-models.ts' },
+  // 把 DSH 默认注入的 runtime-context 快照替换成 DASEP 可配置文本（config.yml → runtimeContext）。
+  { id: 'dasep-prompt', file: 'dasep-prompt.ts' },
 ]
 
 /** 默认「首页设置模型」行 —— 仅当既有 profile 尚无该行时使用；已有则原样保留用户选择。 */
@@ -182,6 +184,13 @@ function readUnmanagedRows(text) {
     const head = block.split('\n', 1)[0]
     if (/^-\s*insert:/.test(head)) continue
     if (/^-\s*id:\s*agent-default-model\b/.test(head)) { agentRow = block; continue }
+    // skill-filesystem / agent-preset-registry / sandbox-policy 由 presetRows /
+    // registryDefaultRow 托管，旧 patch 里的残留（含历史上误写的 customSkillDirs:[]、
+    // 旧的 danger-full-access 默认档）不再保留，否则会排在 presetRows 之后、按 id
+    // 合并时把正确覆盖盖回去。
+    if (/^-\s*id:\s*skill-filesystem\b/.test(head)) continue
+    if (/^-\s*id:\s*agent-preset-registry\b/.test(head)) continue
+    if (/^-\s*id:\s*sandbox-policy\b/.test(head)) continue
     preserved.push(block)
   }
   return { agentRow, preserved }

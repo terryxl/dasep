@@ -24,6 +24,8 @@ export default function Chat({
   const [quote, setQuote] = useState<string | null>(null);
   // 顶部视图切换：聊天 | 调用链
   const [view, setView] = useState<"chat" | "chain">("chat");
+  // 进入聊天视图计数：作为 ChatHistory key 一部分，每次切回聊天都重挂并定位到底。
+  const [enterTick, setEnterTick] = useState(0);
   // 右侧覆盖层开关：打开时小球消失、显示覆盖层（右上角关闭图标可收起）
   const [panelOpen, setPanelOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -53,6 +55,7 @@ export default function Chat({
 
   const switchView = (next: "chat" | "chain") => {
     setView(next);
+    if (next === "chat") setEnterTick((t) => t + 1);
     log.info(next === "chat" ? "切换到聊天视图" : "切换到调用链视图", {
       op: "switch",
       where: "pages/Chat.tsx#switchView",
@@ -82,13 +85,20 @@ export default function Chat({
         <ChainLog chain={session.chain} />
       ) : (
         <ChatHistory
-          key={session.sessionId ?? "new"}
+          key={`${session.sessionId ?? "new"}-${enterTick}`}
           messages={session.messages}
           sessionId={session.sessionId}
+          status={session.status}
+          error={session.error}
+          retryableText={session.retryableText}
           hasMore={session.hasMore}
           loadingMore={session.loadingMore}
           onLoadMore={() => {
             void session.loadMore();
+          }}
+          onRetryOpen={() => session.retryOpen()}
+          onRetryLastMessage={() => {
+            void session.retryLastMessage();
           }}
           onDelete={(id) => session.removeMessage(id)}
           onQuote={onQuote}

@@ -26,9 +26,14 @@ const log = uiLogger("dasep-ui.chat-message-meta");
 export default function ChatHistory({
   messages,
   sessionId,
+  status,
+  error,
+  retryableText,
   hasMore,
   loadingMore,
   onLoadMore,
+  onRetryOpen,
+  onRetryLastMessage,
   onDelete,
   onQuote,
   onNewSession,
@@ -36,9 +41,19 @@ export default function ChatHistory({
   messages: ChatMessage[];
   /** 当前会话 id（消息级元数据 dasep_message_meta 的复合键之一）。 */
   sessionId: string | null;
+  /** 会话打开状态：loading / ready / error（对齐 DSH openState）。 */
+  status?: "idle" | "loading" | "ready" | "error";
+  /** 会话打开失败的中文错误文案。 */
+  error?: string | null;
+  /** 最近一次提交未产出回复的用户文本（超时后可重试）。 */
+  retryableText?: string | null;
   hasMore: boolean;
   loadingMore?: boolean;
   onLoadMore: () => void;
+  /** 打开历史失败后重新 follow（重试打开）。 */
+  onRetryOpen?: () => void;
+  /** 重试最近一次提交（超时后重发同文本）。 */
+  onRetryLastMessage?: () => void;
   onDelete: (id: string) => void;
   onQuote?: (text: string) => void;
   onNewSession?: () => void;
@@ -48,6 +63,8 @@ export default function ChatHistory({
   const [showDown, setShowDown] = useState(false);
   // 用户是否处于近底部（用于流式输出时自动跟随；回翻历史时不抢滚动）。
   const nearBottomRef = useRef(true);
+  // 本次挂载是否已完成「打开会话 → 定位到底」。key 随 sessionId 变化重挂载，保证每次打开都定位。
+  const didInitRef = useRef(false);
   // 真实标签配置（config.yml 的 chatTags，缺失回内置默认）；标签弹出层与已选圆点都用它。
   const tagOptions = useChatTags();
   // 消息标签汇总（键 = DSH MessageId）：MessageRow 上报，供左侧滚动指示条着色。
@@ -88,6 +105,18 @@ export default function ChatHistory({
     el.scrollTo({ top: el.scrollHeight });
   }, [messages]);
 
+  // 打开会话：历史就绪后强制定位到最底部（首次，不受 nearBottom 限制）。
+  useEffect(() => {
+    if (status !== "ready" || messages.length === 0 || didInitRef.current) return;
+    didInitRef.current = true;
+    const el = boxRef.current;
+    if (el) {
+      const go = () => el.scrollTo({ top: el.scrollHeight });
+      requestAnimationFrame(go);
+      setTimeout(go, 150); // 异步内容（长文本/图片）渲染后再兜底一次
+    }
+  }, [status, messages.length]);
+
   const toBottom = () => {
     const el = boxRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
@@ -116,6 +145,28 @@ export default function ChatHistory({
               onTagsChange={onMsgTags}
             />
           ))}
+          {status === "loading" && messages.length === 0 && (
+            <div className={chat.histState}>加载对话中…</div>
+          )}
+          {status === "error" && (
+            <div className={chat.histState}>
+              <span>{error ?? "加载失败"}</span>
+              {onRetryOpen && (
+                <button onClick={onRetryOpen}>重试</button>
+              )}
+            </div>
+          )}
+          {status === "ready" && messages.length === 0 && (
+            <div className={chat.histState}>暂无消息，开始你的第一句对话吧</div>
+          )}
+          {retryableText && status !== "error" && (
+            <div className={chat.histState}>
+              <span>上一次未得到回复</span>
+              {onRetryLastMessage && (
+                <button onClick={() => { void onRetryLastMessage(); }}>重试本消息</button>
+              )}
+            </div>
+          )}
         </div>
       </div>
       <MessageScrubber
@@ -124,7 +175,7 @@ export default function ChatHistory({
         tagOptions={tagOptions}
         containerRef={boxRef}
       />
-      {showDown && (
+      {showDown && messages.length > 0 && (
         <button className={chat.downBtn} title="回到底部" onClick={toBottom}>
           <IconCaret />
         </button>
@@ -376,6 +427,15 @@ function MessageRow({
               {ICONS["link"]}
             </button>
             {tagButton(tagBtnRef)}
+            <button
+              className={chat.act}
+              data-tip="删除"
+              aria-label="删除"
+              style={{ marginLeft: "auto" }}
+              onClick={() => onDelete(msg.id)}
+            >
+              {ICONS["trash"]}
+            </button>
           </div>
           {tagOpen && (
             <TagPicker
