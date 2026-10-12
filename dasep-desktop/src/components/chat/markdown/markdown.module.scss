@@ -124,6 +124,9 @@
   color: #d5d8de;
   max-height: 520px;
   overflow-y: auto;
+  /* 覆盖从 .history 继承来的 transparent，保证滚动条一直可见 */
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
 }
 .codeNoWrap { white-space: pre; }
 .codeLine { display: block; min-height: 1.6em; }
@@ -135,7 +138,9 @@
   color: var(--text-3, #565b66);
   user-select: none;
 }
-.codeSrc { white-space: pre-wrap; }
+/* 默认不换行：长行在代码块内横向滚动；点「换行」时用 .codeWrap 覆盖为折行 */
+.codeSrc { white-space: pre; }
+.codeWrap .codeSrc { white-space: pre-wrap; }
 
 /* token 着色 */
 .tokComment { color: #6b7280; font-style: italic; }
@@ -200,17 +205,22 @@
 .lbClose:hover { background: rgba(255, 255, 255, 0.3); }
 
 /* ============ 表格 ============ */
-/* 最大宽度 = 聊天窗口（内容区）的 100%：width:100% 撑满可用宽，max-width 保证不超出；
-   overflow-x 兜底极宽表格横向滚动。 */
-.tableWrap { margin: 8px 0; width: 100%; overflow-x: auto; max-width: 100%; }
+/* 表格按内容宽度自然撑开，单元格不折行；超出内容区时由 .tableWrap 出横向滚动条。 */
+.tableWrap {
+  margin: 8px 0;
+  width: 100%;
+  overflow-x: auto;
+  max-width: 100%;
+  /* 覆盖从 .history 继承来的 transparent，保证滚动条一直可见 */
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
+}
 .table {
   border-collapse: collapse;
   /* auto + width:auto：列宽随内容自然分配（不再被均分成百分比）；
-     max-width:100% 兜底——列多/内容宽时封顶到聊天区域 100%，单元格内折行。
-     overflow-wrap 保证超长内容在单元格内折行而不是把表格撑出去。 */
+     不设 max-width，内容宽时表格自然超出，由 .tableWrap 横向滚动而不是折行。 */
   table-layout: auto;
   width: auto;
-  max-width: 100%;
   /* 字体继承外层 .markdown，不再写死 13px；md 标题等显式设了字号的仍走自己的。 */
 }
 .th, .td {
@@ -218,10 +228,8 @@
   padding: 6px 10px;
   text-align: left;
   vertical-align: top;
-  overflow-wrap: break-word;
-  word-break: break-word;
-  /* 每列最小宽度：避免短列被相邻超宽列挤到几乎为零；
-     列多导致总宽超过内容区时，.tableWrap 的 overflow-x:auto 出横向滚动条。 */
+  /* 单元格不折行，长内容不换行；表格整体超出内容区时内部横向滚动。 */
+  white-space: nowrap;
   min-width: 100px;
 }
 .th { background: rgba(255, 255, 255, 0.04); font-weight: 600; }
@@ -353,6 +361,94 @@
 }
 .attDir:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); color: var(--text, #e6e8eb); }
 .attDir:disabled { opacity: 0.4; cursor: default; }
+
+/* ============ 本地图片文件卡片（FileLink 检测到 png/jpg/... 时升级） ============ */
+/* 比 AttachmentCard 紧凑：一行标题 + 缩略图，无时间行；行内块级，左右留小 margin。 */
+.imageFileCard {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 4px 6px 4px 0;
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.09));
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  overflow: hidden;
+  width: fit-content;
+  min-width: 200px;
+  max-width: 420px;
+  vertical-align: top;
+}
+.imageFileCard[data-loading] { opacity: 0.7; }
+.ifcTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+  background: rgba(255, 255, 255, 0.02);
+}
+.ifcTitle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ifcName {
+  font-size: 12.5px;
+  color: var(--text, #e6e8eb);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 260px;
+}
+.ifcOpen {
+  border: none;
+  background: transparent;
+  color: var(--brand, #3b82f6);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.ifcOpen:hover:not(:disabled) { background: rgba(59, 130, 246, 0.12); }
+.ifcOpen:disabled { opacity: 0.5; cursor: default; }
+.ifcBody {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 10px;
+  min-height: 32px;
+}
+.ifcImg {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+.ifcText {
+  margin: 0;
+  width: 100%;
+  max-height: 180px;
+  overflow: auto;
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #d5d8de;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #16181d;
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.ifcStatus { color: var(--text-3, #6b7280); font-size: 12.5px; padding: 6px 0; }
+
+/* 想预览但文件找不到/读失败：退化为纯文本（行内链接在段落里不突兀）。 */
+.plainLinkText {
+  color: var(--text-2, #9aa3b2);
+  text-decoration: underline dotted rgba(154, 163, 178, 0.5);
+  text-underline-offset: 3px;
+  word-break: break-all;
+}
 
 /* ============ 数学（KaTeX 排版由 katex.min.css 提供，这里只包容器） ============ */
 .mathInline { display: inline-block; margin: 0 2px; }

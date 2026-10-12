@@ -5,6 +5,7 @@ import WorkspaceFlow from "../../components/chat/WorkspaceFlow";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { useTheme } from "../../hooks/useTheme";
 import { useModelChainEnabled, setModelChainEnabled } from "../../data/modelChainStore";
+import { useThinkingChainEnabled, setThinkingChainEnabled } from "../../data/thinkingChainStore";
 import type { ThemeChoice } from "../../data/themeStore";
 import { ICONS } from "../../components/icons";
 import styles from "../../styles/model-settings.module.scss";
@@ -27,6 +28,7 @@ const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
 export default function GeneralSettings() {
   const { choice, set: setTheme } = useTheme();
   const chainEnabled = useModelChainEnabled();
+  const thinkingChainEnabled = useThinkingChainEnabled();
   const { default: defaultWs, defaultPath } = useWorkspace();
   const [wsOpen, setWsOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -75,7 +77,7 @@ export default function GeneralSettings() {
           <div className={styles.row}>
             <div className={styles.rowMain}>
               <div className={styles.lb}>模型调用链</div>
-              <div className={styles.ds}>记录每次模型交互与工具调用；关闭时不收集、聊天窗口不显示入口</div>
+              <div className={styles.ds}>记录每次模型交互与工具调用；聊天内回复始终展示执行过程，关闭时仅隐藏独立「调用链」入口</div>
             </div>
             <div className={styles.val}>
               <Segmented
@@ -83,6 +85,21 @@ export default function GeneralSettings() {
                 value={chainEnabled ? "开启" : "关闭"}
                 onChange={(label) => {
                   void setModelChainEnabled(label === "开启");
+                }}
+              />
+            </div>
+          </div>
+          <div className={styles.row}>
+            <div className={styles.rowMain}>
+              <div className={styles.lb}>思考执行链</div>
+              <div className={styles.ds}>关闭时聊天内仅显示最后一次思考；开启后完整展示每次思考、工具调用、工具结果与中间回复</div>
+            </div>
+            <div className={styles.val}>
+              <Segmented
+                options={["关闭", "开启"]}
+                value={thinkingChainEnabled ? "开启" : "关闭"}
+                onChange={(label) => {
+                  void setThinkingChainEnabled(label === "开启");
                 }}
               />
             </div>

@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import md from "./markdown.module.scss";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { useWorkspace } from "../../../hooks/useWorkspace";
 import { createRpcClient } from "../../../dsh/client.ts";
 import { uiLogger } from "../../../dsh/log.ts";
+import type { ReadLocalFileResult } from "dasep-common";
 
 const log = uiLogger("dasep-ui.chat-file-link");
 
@@ -11,6 +12,43 @@ let clientSingleton: ReturnType<typeof createRpcClient> | null = null;
 function client(): ReturnType<typeof createRpcClient> {
   if (!clientSingleton) clientSingleton = createRpcClient();
   return clientSingleton;
+}
+
+/** 模块级缓存：同一路径不重复发 RPC（缩略图 / 文本 base64 可能较大）。 */
+const readCache = new Map<string, ReadLocalFileResult>();
+const READ_INFLIGHT = new Map<string, Promise<ReadLocalFileResult>>();
+
+async function readLocalCached(abs: string): Promise<ReadLocalFileResult> {
+  const hit = readCache.get(abs);
+  if (hit) return hit;
+  const inflight = READ_INFLIGHT.get(abs);
+  if (inflight) return inflight;
+  const p = client()
+    .readLocalFile(abs)
+    .then((res) => {
+      // 错误结果不缓存（路径可能刚被创建）；成功/超限结果缓存。
+      if (res.ok) readCache.set(abs, res);
+      return res;
+    })
+    .catch((e) => {
+      log.warn("读取本地文件失败", {
+        op: "read",
+        where: "chat/markdown/FileLink.tsx#readLocalCached",
+        fields: { path: abs, error: e instanceof Error ? e.message : String(e) },
+      });
+      return { ok: false, path: abs, name: "", size: 0, mtimeMs: 0, mime: "", error: String(e) };
+    })
+    .finally(() => READ_INFLIGHT.delete(abs));
+  READ_INFLIGHT.set(abs, p);
+  return p;
+}
+
+/** base64 → UTF-8 文本（文本预览用）。 */
+function b64ToUtf8(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder("utf-8").decode(bytes);
 }
 
 /** 把（可能相对 cwd 的）链接 resolve 为绝对路径（Windows/POSIX 通吃）。 */
@@ -48,15 +86,83 @@ function parseLine(href: string): { path: string; line?: number } {
   return { path, line: Number(m[1]) };
 }
 
-/** 本地文件链接：模型回复 / 用户消息 markdown 里的本地路径 → 点击打开/预览。
+/** 图片扩展名（与后端 IMAGE_EXTS / FileTypeIcon img 类对齐）。 */
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "svg"]);
+/** 文本 / 代码扩展名（与后端 TEXT_EXTS 对齐；md/txt/ts/json 等可作文本预览）。 */
+const TEXT_EXTS = new Set([
+  "md", "markdown", "txt", "log", "ini", "conf", "xml",
+  "json", "jsonc", "ts", "tsx", "js", "jsx", "mjs", "cjs",
+  "py", "go", "rs", "java", "c", "cpp", "h", "hpp",
+  "css", "scss", "less", "html", "htm",
+  "yaml", "yml", "toml", "sql", "sh",
+]);
+
+function extOf(name: string): string {
+  const i = name.lastIndexOf(".");
+  return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
+}
+
+/** 文本预览截断：最多多少字符 / 多少行。 */
+const TEXT_PREVIEW_MAX_CHARS = 800;
+const TEXT_PREVIEW_MAX_LINES = 15;
+
+function clipText(full: string): { text: string; truncated: boolean } {
+  // 先按行截
+  const lines = full.split("\n");
+  let cut = lines.length > TEXT_PREVIEW_MAX_LINES;
+  let body = cut ? lines.slice(0, TEXT_PREVIEW_MAX_LINES).join("\n") : full;
+  // 再按字符截（防止单行过长）
+  if (body.length > TEXT_PREVIEW_MAX_CHARS) {
+    body = body.slice(0, TEXT_PREVIEW_MAX_CHARS);
+    cut = true;
+  }
+  return { text: body, truncated: cut };
+}
+
+type PreviewKind = "image" | "text" | null;
+type LoadState = "idle" | "loading" | "ready" | "error" | "tooLarge";
+
+/**
+ * 本地文件链接：模型回复 / 用户消息 markdown 里的本地路径 → 卡片预览。
+ * - 图片（png/jpg/gif/webp/svg...）：base64 → 缩略图卡片，点击图 lightbox 放大
+ * - 文本/代码（md/txt/ts/json...）：base64 → 前 15 行 / 800 字文本预览
+ * - 其他（pdf/zip/xlsx...）：保持 pill 按钮
+ * 角落"打开"按钮走原 openFileAtLine（VS Code --goto 优先）；失败/超限 → 退化为 pill 按钮。
+ *
  * 相对路径按当前工作空间 cwd resolve；`#L24` 行片段 → 优先 VS Code 定位到行，fallback 默认应用。
- * 组件自洽，调用方只传链接文本。 */
+ */
 export function FileLink({ href }: { href: string }) {
   const { currentPath } = useWorkspace();
   const [opening, setOpening] = useState(false);
+  const [zoom, setZoom] = useState(false);
+  const [file, setFile] = useState<ReadLocalFileResult | null>(null);
+  const [state, setState] = useState<LoadState>("idle");
   const parsed = useMemo(() => parseLine(href), [href]);
   const abs = useMemo(() => resolvePath(currentPath, parsed.path), [currentPath, parsed.path]);
   const name = basename(parsed.path);
+  const ext = useMemo(() => extOf(name), [name]);
+  const kind: PreviewKind = useMemo(() => {
+    if (IMAGE_EXTS.has(ext)) return "image";
+    if (TEXT_EXTS.has(ext)) return "text";
+    return null;
+  }, [ext]);
+
+  useEffect(() => {
+    if (!kind) return;
+    let alive = true;
+    setState("loading");
+    setFile(null);
+    readLocalCached(abs).then((res) => {
+      if (!alive) return;
+      setFile(res);
+      if (!res.ok) { setState("error"); return; }
+      if (res.tooLarge) { setState("tooLarge"); return; }
+      if (!res.base64) { setState("error"); return; }
+      setState("ready");
+    });
+    return () => { alive = false; };
+  }, [abs, kind]);
+
   const onOpen = async () => {
     setOpening(true);
     try {
@@ -72,6 +178,83 @@ export function FileLink({ href }: { href: string }) {
       setOpening(false);
     }
   };
+
+  // 派生预览内容
+  const imageSrc = kind === "image" && state === "ready" && file?.base64
+    ? `data:${file.mime || "image/png"};base64,${file.base64}`
+    : null;
+  const textPreview = useMemo(() => {
+    if (kind !== "text" || state !== "ready" || !file?.base64) return null;
+    try {
+      return clipText(b64ToUtf8(file.base64));
+    } catch {
+      return null;
+    }
+  }, [kind, state, file]);
+
+  // 只有"成功拿到 base64"才渲染卡片。
+  const showCard = (kind === "image" && imageSrc) || (kind === "text" && textPreview);
+  // 想预览但没成功（路径不存在 / RPC 失败 / 超限）→ 纯文本，不插按钮。
+  const wantPreview = kind !== null;
+
+  if (showCard) {
+    return (
+      <>
+        <span className={md.imageFileCard} data-loading={state === "loading" || undefined}>
+          <span className={md.ifcTop}>
+            <span className={md.ifcTitle}>
+              <FileTypeIcon name={name} size={16} />
+              <span className={md.ifcName} title={abs}>{name}</span>
+            </span>
+            <button
+              type="button"
+              className={md.ifcOpen}
+              onClick={() => void onOpen()}
+              disabled={opening}
+              title={`打开文件：${abs}`}
+            >
+              {opening ? "打开中…" : "打开"}
+            </button>
+          </span>
+          <span className={md.ifcBody}>
+            {kind === "image" && imageSrc && (
+              <img
+                className={md.ifcImg}
+                src={imageSrc}
+                alt={name}
+                loading="lazy"
+                decoding="async"
+                onClick={() => setZoom(true)}
+              />
+            )}
+            {kind === "text" && textPreview && (
+              <pre className={md.ifcText}>
+                {textPreview.text}
+                {textPreview.truncated ? "\n…" : ""}
+              </pre>
+            )}
+          </span>
+        </span>
+        {zoom && imageSrc && (
+          <div className={md.lightbox} onClick={() => setZoom(false)} role="presentation">
+            <img className={md.lightboxImg} src={imageSrc} alt={name} />
+            <button className={md.lbClose} aria-label="关闭" onClick={() => setZoom(false)}>×</button>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  // 想预览但文件找不到 / 读失败：显示原始文字（纯文本，不要按钮/图标/"打开"）
+  if (wantPreview) {
+    return (
+      <span className={md.plainLinkText} title={abs}>
+        {name}
+      </span>
+    );
+  }
+
+  // 非图片/文本类型（pdf/zip/xlsx...）：保持 pill 按钮（这些本来就不预览）
   return (
     <button type="button" className={md.fileLink} onClick={() => void onOpen()} data-tip={`打开文件：${abs}${parsed.line ? `:${parsed.line}` : ""}`}>
       <span className={md.fileLinkIcon}><FileTypeIcon name={name} size={16} /></span>

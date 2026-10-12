@@ -13,16 +13,6 @@ import md from "./markdown.module.scss";
 const INLINE_RE =
   /(`+)([^`]+)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|(\$)([^$ \n][^$\n]*?)\$/;
 
-/** 协议白名单：仅 http/https（mailto 也放行，图片除外由调用方区分）。 */
-function sanitizeUrl(url: string): string {
-  try {
-    const p = new URL(url).protocol;
-    return p === "http:" || p === "https:" ? url : "";
-  } catch {
-    return "";
-  }
-}
-
 function inlineParse(text: string): ReactNode[] {
   const out: ReactNode[] = [];
   let rest = text;
@@ -35,11 +25,16 @@ function inlineParse(text: string): ReactNode[] {
     }
     if (m.index > 0) out.push(rest.slice(0, m.index));
     const [full, , code, alt, imgUrl, ltext, linkUrl, bold, strike, ital, ital2, , math] = m;
-    const sUrl = imgUrl !== undefined ? sanitizeUrl(imgUrl) : linkUrl !== undefined ? sanitizeUrl(linkUrl) : "";
     if (code !== undefined) {
       out.push(<code key={key++} className={md.inlineCode}>{code}</code>);
     } else if (imgUrl !== undefined) {
-      out.push(sUrl ? <ImageBlock key={key++} src={sUrl} alt={alt ?? ""} /> : (alt || "图片"));
+      // 网络图片（http/https）→ ImageBlock（带 lightbox）；
+      // 其他协议 / 本地路径 → 走 FileLink（图片类型会自动升级为缩略图卡片）。
+      if (/^https?:\/\//i.test(imgUrl)) {
+        out.push(<ImageBlock key={key++} src={imgUrl} alt={alt ?? ""} />);
+      } else {
+        out.push(<FileLink key={key++} href={imgUrl} />);
+      }
     } else if (linkUrl !== undefined) {
       // 外链（http/https/mailto）→ 新窗口；其余（本地/相对路径）→ 本地文件链接（FileLink，点击打开）。
       out.push(

@@ -186,7 +186,7 @@
 .me {
   flex-direction: row-reverse;
   margin-left: auto;
-  max-width: 60%; // 用户消息：最宽 60%
+  max-width: calc(60% + 100px); // 用户消息：60% 基础上再宽 100px
 }
 
 .col {
@@ -244,12 +244,10 @@
   padding: 9px 12px;
   border-radius: 12px;
   border-top-left-radius: 4px;
+  max-width: 100%; // 不换行的代码/表格 min-content 会把气泡撑破父列，这里兜底封顶
   font-size: 17px; // 聊天历史问答正文
   line-height: 1.65;
   color: var(--text);
-}
-.bubble span {
-  display: block;
 }
 
 // 大模型回复：无边框、无背景，直接铺在页面上
@@ -265,6 +263,11 @@
   border-top-right-radius: 4px;
   background: var(--surface);
   border: 1px solid var(--line-soft);
+  // 用户输入正文限高，超出竖向滚动（模型回复不限高）
+  max-height: 350px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
 }
 
 // 思考过程块：灰色斜体、可折叠（details），位于正式回复上方
@@ -890,7 +893,7 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  min-width: 72px;
+  min-width: 14px; /* 仅图标列（标题已固定为四字词，不再并列标签） */
   font-size: 12px;
   color: var(--text-3, #9aa3b2);
   svg {
@@ -921,9 +924,10 @@
 .stepDetail {
   flex-basis: 100%;
   margin: 2px 0 0;
-  padding: 6px 8px;
-  background: var(--white-04, rgba(255,255,255,0.03));
-  border-radius: 6px;
+  padding: 6px 10px 6px 22px; /* 与「思考过程」展开内容对齐缩进，无边框无背景 */
+  background: transparent;
+  border: none;
+  border-radius: 0;
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-2, #c8cdd5);

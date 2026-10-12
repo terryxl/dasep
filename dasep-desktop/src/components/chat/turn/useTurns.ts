@@ -25,6 +25,11 @@ export interface Turn {
   userMsg: ChatMessage | null;
   /** 本轮的 AI 消息（正文气泡；含 reasoning）。 */
   aiMsg: ChatMessage | null;
+  /**
+   * 本轮所有模型回复的思考过程，按出现顺序每条一条（标题 + 内容）。
+   * 渲染时第一条作为「思考过程」主条目，其余与它同级、各自独立展开。
+   */
+  reasonings: { title: string; detail: string; at: number }[];
   /** 执行过程步骤（思考 + 工具调用 + 工具结果 + 临时输出）。 */
   steps: TurnStep[];
   /** 是否正在流式输出（决定折叠/展开态）。 */
@@ -34,11 +39,14 @@ export interface Turn {
 /**
  * 把 messages（扁平 user/ai 交替）+ chain（扁平事件流）聚合成轮次。
  *
- * 策略：按 chain 里的 `prompt` 条目切分轮次边界；每个 prompt 之后、下一个 prompt
- * 之前的 chain 条目 = 本轮步骤。messages 按出现顺序配对：第 N 个 user 消息对应
- * 第 N 轮，其后紧跟的 ai 消息 = 本轮 AI 回复。
+ * 一轮 = 一个用户提问 + 后续所有模型处理（思考 / 工具调用 / 工具结果 / 临时输出）
+ * + 最终 AI 回复。
  *
- * 流式中的 stream:* 消息也纳入对应轮次。
+ * 轮次边界以 messages 里的**真实用户消息**为准（user 消息 + 其后所有 ai 消息）。
+ * chain 里的执行步骤（reply / tool / toolResult）按 `seq` 归属到最近的用户轮次，
+ * 而**不用 chain 的 prompt 切分轮次**——因为 chain 的 prompt 可能包含注入上下文
+ * （系统注入的 user/message 也会被映射成 prompt，数量往往多于渲染出来的真实用户消息），
+ * 用它切分会导致真实轮次的步骤错位为空。
  */
 export function useTurns(
   messages: readonly ChatMessage[],
@@ -46,60 +54,45 @@ export function useTurns(
   streaming: boolean,
 ): Turn[] {
   return useMemo(() => {
-    // 1. 按 prompt 切分 chain 为轮次
-    const turnSteps: TurnStep[][] = [[]];
-    for (const e of chain) {
-      if (e.kind === "prompt") {
-        turnSteps.push([]);
-        continue;
-      }
-      if (e.kind === "attempt") continue;
-      turnSteps[turnSteps.length - 1].push({
-        seq: e.seq,
-        at: e.at,
-        kind: e.kind as TurnStep["kind"],
-        title: e.title,
-        detail: e.detail,
-        callId: e.callId,
-      });
-    }
-    // 第一个 prompt 之前的条目（greeting 等）不属于任何用户问答轮次，直接丢弃。
-    // 不管它是否为空——只要第一个 chain 条目不是 prompt，它就属于"前置噪声"。
-    if (chain.length > 0 && chain[0].kind !== "prompt") {
-      turnSteps.shift();
-    } else if (turnSteps.length > 0 && turnSteps[0].length === 0) {
-      turnSteps.shift();
-    }
-
-    // 2. 把 messages 按 user/ai 交替配对
-    //    一个 user 消息后面紧跟的 ai 消息 = 一轮。流式 stream:* 也算 ai。
-    //    开头的 AI 问候（无前置 user）不消耗 turnSteps 槽位，steps 为空。
+    // 1. 按 messages 生成轮次：一个 user + 其后所有 ai = 一轮；开头 ai（欢迎语）单独成轮。
     const turns: Turn[] = [];
-    let stepIdx = 0; // 只在有 userMsg 的轮次上递增，与 chain 的 prompt 切分对齐
+    // 有 userMsg 的轮次的锚点 seq（用于把 chain 步骤按 seq 归属）。
+    const userAnchors: { turnIdx: number; seq: number | null }[] = [];
     let i = 0;
     while (i < messages.length) {
       const m = messages[i];
       if (m.role === "user") {
-        // 找紧跟的 ai 消息（可能有多个——中间回复 + 最终回复，取最后一个有 text 的）
+        // 找紧跟的 ai 消息（可能有多个——中间输出 + 最终回复，取最后一个有 text 的）。
         let ai: ChatMessage | null = null;
         let j = i + 1;
         while (j < messages.length && messages[j].role === "ai") {
           ai = messages[j];
           j++;
         }
+        // 思考过程：把每次模型回复的 reasoning 单独记一条（不合并），渲染时与「思考过程」同级。
+        const aiList = messages.slice(i + 1, j);
+        const reasonings = aiList
+          .filter((a): a is ChatMessage & { reasoning: string } =>
+            typeof a.reasoning === "string" && a.reasoning.trim().length > 0,
+          )
+          .map((a) => ({ title: "思考过程", detail: a.reasoning, at: a.at.getTime() }));
         turns.push({
           userMsg: m,
           aiMsg: ai,
-          steps: turnSteps[stepIdx] ?? [],
+          reasonings,
+          steps: [],
           streaming: false,
         });
-        stepIdx++;
+        userAnchors.push({ turnIdx: turns.length - 1, seq: m.seq ?? null });
         i = j;
       } else {
-        // 开头就是 ai（如欢迎语）：单独成轮，但不消耗 turnSteps 槽位
         turns.push({
           userMsg: null,
           aiMsg: m,
+          reasonings:
+            typeof m.reasoning === "string" && m.reasoning.trim().length > 0
+              ? [{ title: "思考过程", detail: m.reasoning, at: m.at.getTime() }]
+              : [],
           steps: [],
           streaming: false,
         });
@@ -107,7 +100,48 @@ export function useTurns(
       }
     }
 
-    // 3. 标记正在流式的那一轮（最后一轮、且 streaming=true）
+    // 2. 把 chain 的 reply / tool / toolResult 按 seq 归属到最近的用户轮次。
+    //    chain 的 prompt（含注入上下文）不参与切分，只作为噪声跳过。
+    if (userAnchors.length > 0) {
+      for (const e of chain) {
+        if (e.kind === "attempt" || e.kind === "prompt") continue;
+        // 找 e.seq 归属：第一个 user.seq > e.seq 的轮次的前一轮；超出所有 user.seq 归最后一轮。
+        let idx = userAnchors.length - 1;
+        for (let k = 0; k < userAnchors.length; k++) {
+          const s = userAnchors[k].seq;
+          if (s !== null && e.seq <= s) {
+            idx = k - 1;
+            break;
+          }
+        }
+        if (idx < 0) continue; // 在第一个用户提问之前（前置噪声），丢弃
+        turns[userAnchors[idx].turnIdx].steps.push({
+          seq: e.seq,
+          at: e.at,
+          kind: e.kind as TurnStep["kind"],
+          title: e.title,
+          detail: e.detail,
+          callId: e.callId,
+        });
+      }
+    }
+
+    // 3. 每轮移除最后一条 reply（最终回复）：其正文已作为该轮 AI 气泡展示给用户，
+    //    折叠块内不再重复展示；中间的模型回复（临时输出）仍保留。
+    for (const turn of turns) {
+      const steps = turn.steps;
+      if (steps.length === 0) continue;
+      let lastReplyIdx = -1;
+      for (let k = steps.length - 1; k >= 0; k--) {
+        if (steps[k].kind === "reply") {
+          lastReplyIdx = k;
+          break;
+        }
+      }
+      if (lastReplyIdx >= 0) steps.splice(lastReplyIdx, 1);
+    }
+
+    // 4. 标记正在流式的那一轮（最后一轮、且 streaming=true）
     if (streaming && turns.length > 0) {
       turns[turns.length - 1].streaming = true;
     }

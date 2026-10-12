@@ -20,6 +20,7 @@ import {
     AUTHORIZED_ASSETS_KEY,
     createAuthorizationAccess,
     DasepHttpClient,
+    setSandboxMode,
     type AuthorizedAssetsDto,
     type AuthorizedAssetKind,
     type RequestIdentity,
@@ -294,9 +295,13 @@ describe('5. buildRbacService 判定服务（canUse / ready / refresh）', () =>
 })
 
 // ── 6. dasep-skill-guard 强制点接缝（tools/pre-execute）─────────────────────
-// 落地状态（2026-10）：**仅迁移接缝，授权判定未实现**（当前临时放行，见 guards.ts）。
-// 本组测试验证接缝已挂 DSH `tools/pre-execute` 瀑布 + 当前临时放行；fail-closed
-// 拦截用例（未授权 / 未就绪 / 拿不到名字 → deny）在判定实现后补回。
+// 落地状态（2026-10）：**仅迁移接缝，授权判定未实现**；本组测试验证：
+//   - 接缝已挂 DSH `tools/pre-execute` 瀑布；
+//   - 只读档下写/命令类工具 fail-closed deny（不改参数、不让模型重试）；
+//   - 可写/完全控制档直接放行；
+//   - 非写/命令类工具（只读档下）放行。
+// 默认档由 dasep-common sandbox-mode-store 提供（workspace-write），测试用
+// setSandboxMode 显式切档后断言。
 
 function guardCtx(_rbac: unknown) {
     const handlers = new Map<string, (...a: unknown[]) => unknown>()
@@ -314,7 +319,7 @@ function guardCtx(_rbac: unknown) {
     }
 }
 
-describe('6. dasep-skill-guard 强制点接缝（tools/pre-execute，判定待实现 → 当前临时放行）', () => {
+describe('6. dasep-skill-guard 强制点接缝（tools/pre-execute，只读档拦写/命令类）', () => {
     it('接缝已挂 DSH tools/pre-execute 瀑布', () => {
         const g = guardCtx({})
         assert.equal(g.handlers.has('tools/pre-execute'), true)
@@ -322,21 +327,51 @@ describe('6. dasep-skill-guard 强制点接缝（tools/pre-execute，判定待�
         assert.equal(g.handlers.has('before_invoke_connector'), false)
     })
 
-    it('当前临时放行：任意 exec 载荷均 return next() 放行', () => {
+    it('默认档（可写）：写/命令类工具直接放行（return next()）', () => {
         const g = guardCtx({})
-        assert.equal(g.fireTool({ name: 'web-search' }), 'NEXT')
-        assert.equal(g.fireTool({ name: 'mail' }), 'NEXT')
-        assert.equal(g.fireTool({ skill: 'web-search' }), 'NEXT')
-    })
-
-    it('单机（未装配 dasepRbac）：同样放行（本地档自配可用）', () => {
-        const g = guardCtx(undefined)
+        assert.equal(g.fireTool({ name: 'write' }), 'NEXT')
+        assert.equal(g.fireTool({ name: 'edit' }), 'NEXT')
+        assert.equal(g.fireTool({ name: 'pwsh' }), 'NEXT')
         assert.equal(g.fireTool({ name: 'web-search' }), 'NEXT')
     })
 
-    it('fail-closed 拦截用例待判定实现后补回（当前不拦截）', () => {
-        const g = guardCtx({})
-        // 占位断言：当前临时态明确"不拦截"，实现 fail-closed 后改为 expect deny。
-        assert.equal(g.fireTool({}), 'NEXT')
+    it('只读档：写/命令类工具 fail-closed deny，其余放行', () => {
+        // 切到只读档（dasep-common store；guards 的 currentMode 读它）。
+        setSandboxMode('read-only')
+        try {
+            const g = guardCtx({})
+            const writeDeny = g.fireTool({ name: 'write' }) as { kind: string; reason?: string }
+            assert.equal(writeDeny.kind, 'deny')
+            assert.match(writeDeny.reason ?? '', /只读模式/)
+            assert.equal((g.fireTool({ name: 'edit' }) as { kind: string }).kind, 'deny')
+            assert.equal((g.fireTool({ name: 'str_replace_editor' }) as { kind: string }).kind, 'deny')
+            assert.equal((g.fireTool({ name: 'pwsh' }) as { kind: string }).kind, 'deny')
+            // 非写/命令类工具不受只读档影响
+            assert.equal(g.fireTool({ name: 'web-search' }), 'NEXT')
+        } finally {
+            setSandboxMode('workspace-write') // 还原默认档，避免污染其它用例
+        }
+    })
+
+    it('完全控制档：写/命令类工具直接放行', () => {
+        setSandboxMode('danger-full-access')
+        try {
+            const g = guardCtx({})
+            assert.equal(g.fireTool({ name: 'write' }), 'NEXT')
+            assert.equal(g.fireTool({ name: 'pwsh' }), 'NEXT')
+        } finally {
+            setSandboxMode('workspace-write')
+        }
+    })
+
+    it('单机（未装配 dasepRbac）：写/命令类按权限档决策', () => {
+        setSandboxMode('read-only')
+        try {
+            const g = guardCtx(undefined)
+            assert.equal((g.fireTool({ name: 'write' }) as { kind: string }).kind, 'deny')
+            assert.equal(g.fireTool({ name: 'web-search' }), 'NEXT')
+        } finally {
+            setSandboxMode('workspace-write')
+        }
     })
 })

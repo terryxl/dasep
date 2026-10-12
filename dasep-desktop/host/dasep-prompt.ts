@@ -33,8 +33,8 @@ const CONTEXT_NAME = 'dasep:runtime-context'
 const DEFAULT_RUNTIME_CONTEXT = {
   enabled: true,
   text: [
-    'Current DASEP file policy: workspace-write. Any available operation enforced by the DASEP file sandbox may modify files under the session workspace: "{{cwd}}". Some platform temporary areas may also be writable.',
-    'Approval policy: ask. Operations that require approval may ask through the configured answerers; without an available answerer, the request fails closed.',
+    'Current DASEP permission: workspace-write (writable). You may directly create, modify, and delete files under the session workspace: "{{cwd}}". No extra sandbox_permissions / justification arguments are needed for file writes.',
+    'If the session is switched to read-only, any file-modifying or command-executing tool call will be blocked once and the user will be asked to switch the permission or approve — do not retry the blocked call yourself; wait for the user to change the permission.',
   ].join('\n'),
 }
 

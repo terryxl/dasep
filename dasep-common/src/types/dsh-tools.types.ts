@@ -37,6 +37,17 @@ export const DASEP_TOOLS_METHODS = {
      */
     openFileAtLine: 'fs/openFileAtLine',
     /**
+     * 按宿主绝对路径读取任意本地文件内容（消息里本地图片链接 → 缩略图卡片用）。
+     *
+     * 与 {@link readAttachment} 的区别：那个只认 DSH 内容寻址附件 `sha256:<hex>`；
+     * 这个接受任意宿主绝对路径（消息 markdown 里 `[name](E:\path\to.png)` /
+     * `![alt](E:\path\to.png)` 解析出来的路径），返回结构与 {@link ReadAttachmentResult}
+     * 对齐，前端可复用同一套图片/文本渲染分支。
+     *
+     * 安全：图片类上限 10MB、文本类 256KB，超限不回 base64（前端降级为普通文件按钮）。
+     */
+    readLocalFile: 'fs/readLocalFile',
+    /**
      * 前端操作 / 异常日志落盘（能力：工具控制器 → `ILogger` → `FileLogStore`）。
      *
      * 前端跑在 WebView（浏览器 realm）：**没有文件系统、没有 ctx**，只能经此 RPC 把日志
@@ -195,5 +206,42 @@ export interface OpenFileAtLineResult {
     /** 实际执行命令（便于日志定位）。 */
     command?: string
     /** 失败 / 无法定位原因（`ok:false` 或 `viaEditor:false` 时说明）。 */
+    error?: string
+}
+
+/* ── fs/readLocalFile：按宿主绝对路径读任意本地文件（消息里本地图片链接缩略图用） ── */
+
+/** fs/readLocalFile 请求参数（信封 payload.args）。 */
+export interface ReadLocalFileArgs {
+    /** 宿主绝对路径（调用方负责把相对 cwd 的路径 resolve 成绝对路径）。 */
+    path: string
+}
+
+/**
+ * fs/readLocalFile 结果（**不抛**：`ok:false` 时 `error` 带原因）。
+ *
+ * 形状与 {@link ReadAttachmentResult} 对齐，前端可复用同一套图片/文本预览分支；
+ * 区别仅在入参是任意绝对路径而非 DSH 附件引用。
+ */
+export interface ReadLocalFileResult {
+    ok: boolean
+    /** 回显路径。 */
+    path: string
+    /** 文件名（basename，前端卡片标题用）。 */
+    name: string
+    /** 字节数（stat 成功时给出）。 */
+    size: number
+    /** 文件修改时间（epoch ms）。 */
+    mtimeMs: number
+    /** 推断的 MIME 类型（按扩展名；未知为空）。 */
+    mime: string
+    /** 文件内容 base64（图片/文本预览用；超限或二进制类型时省略）。 */
+    base64?: string
+    /**
+     * 大小超限标记（图片 > 10MB / 文本 > 256KB 时：ok 仍为 true，但不回 base64）；
+     * 前端据此降级为普通文件按钮，不发图。
+     */
+    tooLarge?: boolean
+    /** 失败原因（`ok` 为假时给出）。 */
     error?: string
 }

@@ -10,8 +10,9 @@
  *   - 读：先从 config 桥取；config 里有该键（且为布尔）→ 用它；否则用代码默认。
  *   - 写：布尔覆盖 `modelChainEnabled` 顶层键（浅合并 + 原子落盘），重启不丢。
  *
- * 关闭的含义：聊天窗口不显示「调用链」tab，**且不再收集调用链事件**（useChatSession 跳过
- * toChainEntry，避免 follow 事件处理开销）。
+ * 关闭的含义：聊天窗口不显示独立的「调用链」tab 入口。调用链事件**始终收集**——
+ * 聊天历史内每条 AI 回复的「思考执行」块需要展示工具调用 / 工具结果 / 临时输出，
+ * 不依赖此开关；开关只控制独立「调用链」入口（见 pages/Chat.tsx）。
  *
  * 日志：所有 catch 分支落 app.log（scope `dasep-ui.model-chain`，带 op / where）。
  */

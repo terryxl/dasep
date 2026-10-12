@@ -17,8 +17,10 @@ import StepRow from "./StepRow";
 import type { TurnStep } from "./useTurns";
 
 interface ExecutionBlockProps {
-  /** 思考过程文本（来自 ChatMessage.reasoning）。 */
+  /** 第一次模型回复的思考过程文本（来自 ChatMessage.reasoning）。 */
   reasoning: string | null;
+  /** 其余每次模型回复的思考过程，各自一条、与「思考过程」同级。 */
+  extraReasonings?: { title: string; detail: string; at: number }[];
   /** 从 chain 过滤出的执行步骤。 */
   steps: TurnStep[];
   /** 是否正在流式输出（决定块整体展开/折叠）。 */
@@ -38,16 +40,11 @@ function fmtDur(ms: number): string {
   return `${m}m${s}s`;
 }
 
-export default function ExecutionBlock({ reasoning, steps, streaming, totalMs, onExpand }: ExecutionBlockProps) {
+export default function ExecutionBlock({ reasoning, extraReasonings = [], steps, streaming, totalMs, onExpand }: ExecutionBlockProps) {
   // 块整体展开态：流式时展开，跑完后折叠成一行。用户可手动切。
   const [open, setOpen] = useState(streaming);
   useEffect(() => {
     setOpen(streaming);
-  }, [streaming]);
-  // 思考过程单独展开态。
-  const [thinkingOpen, setThinkingOpen] = useState(streaming);
-  useEffect(() => {
-    setThinkingOpen(streaming);
   }, [streaming]);
 
   // 展开时自动触发 chain 加载（无论是流式默认展开还是用户点击展开）。
@@ -64,17 +61,22 @@ export default function ExecutionBlock({ reasoning, steps, streaming, totalMs, o
     setOpen((o) => !o);
   };
 
-  // 合并思考作为第一步
+  // 合并思考作为第一步：第一次 reasoning 作为「思考过程」主条目，
+  // 其余每次模型回复的 reasoning 各作为一条同级步骤，与工具调用/结果/回复按时间排序。
   const allSteps = useMemo(() => {
     const list: { kind: "thinking" | TurnStep["kind"]; title: string; detail: string; at: number; seq: number }[] = [];
     if (reasoning && reasoning.trim()) {
       list.push({ kind: "thinking", title: "思考过程", detail: reasoning, at: 0, seq: -1 });
     }
+    let extraSeq = -2;
+    for (const r of extraReasonings) {
+      list.push({ kind: "thinking", title: r.title, detail: r.detail, at: r.at, seq: extraSeq-- });
+    }
     for (const s of steps) {
       list.push({ kind: s.kind, title: s.title, detail: s.detail, at: s.at, seq: s.seq });
     }
-    return list;
-  }, [reasoning, steps]);
+    return list.sort((a, b) => a.at - b.at);
+  }, [reasoning, extraReasonings, steps]);
 
   // 思考 + 执行共用时：优先用上层按消息时间差传入的 totalMs（历史消息也可靠），
   // 缺省回退到执行步骤时间戳跨度（epoch ms）。
@@ -106,32 +108,13 @@ export default function ExecutionBlock({ reasoning, steps, streaming, totalMs, o
       </div>
       {open && (
         <div className={chat.execBody}>
-          {allSteps.map((s, i) =>
-            s.kind === "thinking" ? (
-              <div key="thinking" className={chat.thinkingStep}>
-                <div
-                  className={chat.thinkingHead}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setThinkingOpen((o) => !o)}
-                  onKeyDown={(e) => e.key === "Enter" && setThinkingOpen((o) => !o)}
-                >
-                  <span className={chat.execIcon}>{ICONS["sparkles"]}</span>
-                  <span>思考过程</span>
-                  <span className={`${chat.chainCaret} ${thinkingOpen ? chat.caretOpen : ""}`}>{ICONS["down"]}</span>
-                </div>
-                {thinkingOpen && (
-                  <pre className={`${chat.chainDetail} ${chat.thinkingDetail}`}>{s.detail.replace(/^\s*\n/, "")}</pre>
-                )}
-              </div>
-            ) : (
-              <StepRow
-                key={s.seq}
-                step={{ seq: s.seq, at: s.at, kind: s.kind as TurnStep["kind"], title: s.title, detail: s.detail, callId: null }}
-                active={streaming && i === allSteps.length - 1}
-              />
-            ),
-          )}
+          {allSteps.map((s, i) => (
+            <StepRow
+              key={s.seq}
+              step={{ seq: s.seq, at: s.at, kind: s.kind, title: s.title, detail: s.detail, callId: null }}
+              active={streaming && i === allSteps.length - 1}
+            />
+          ))}
         </div>
       )}
     </div>

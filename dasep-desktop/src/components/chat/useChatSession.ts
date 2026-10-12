@@ -20,7 +20,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DshFollowFrame, DshJsonValue } from "dasep-common";
 import { createRpcClient, type RpcClient } from "../../dsh/client.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
-import { getModelChainEnabled } from "../../data/modelChainStore";
 import { friendlyModelError } from "../../dsh/modelProfile";
 import { getModelSelection } from "../../data/modelStore";
 import { useWorkspace } from "../../hooks/useWorkspace";
@@ -58,6 +57,8 @@ export interface ChatMessage {
   text: string;
   /** 思考（reasoning）过程文本；仅 assistant 消息可有，user 恒为 null。 */
   reasoning: string | null;
+  /** 消息对应的持久事件 seq；乐观 `rpc:*` / 流式 `stream:*` 未定稿为 null。 */
+  seq: number | null;
   at: Date;
   /** 消息附带的文件 / 图片（content 的 file/image 块）。 */
   attachments: MessageAttachment[];
@@ -146,7 +147,7 @@ function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | null {
       const msg = asRecord(data?.message);
       const content = (msg && asArr(msg.content)) ?? [];
       const text = textOfContent(content);
-      return { kind: "reply", type, seq, at: time, title: "模型回复", detail: text.slice(0, 120), callId: null };
+      return { kind: "reply", type, seq, at: time, title: "模型回复", detail: text, callId: null };
     }
     case "tool/call": {
       const name = asStr(data?.name) ?? "工具";
@@ -414,6 +415,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
     role: e.role,
     text: e.text,
     reasoning: e.reasoning,
+    seq: e.seq,
     at: new Date(e.at),
     attachments: e.attachments ?? [],
   });
@@ -513,11 +515,11 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const applyEvent = useCallback(
     (rec: Record<string, DshJsonValue>) => {
       if (rec.ignorable === true) return;
-      // 调用链：收集模型交互 / 工具调用事件（增量）；开关关闭时不收集（防性能开销）。
-      if (getModelChainEnabled()) {
-        const chainEntry = toChainWithContext(rec, ctxRef.current);
-        if (chainEntry) setChain((prev) => [...prev, chainEntry]);
-      }
+      // 调用链：始终收集模型交互 / 工具调用事件（增量）。
+      // 聊天历史内每条 AI 回复的「思考执行」块要展示工具调用 / 工具结果 / 模型中间输出，
+      // 不依赖「模型调用链」开关；开关只控制独立「调用链」tab 的显示入口（见 pages/Chat.tsx）。
+      const chainEntry = toChainWithContext(rec, ctxRef.current);
+      if (chainEntry) setChain((prev) => [...prev, chainEntry]);
       const type = asStr(rec.type);
       const seq = asNum(rec.seq);
       // surfaceOp=replace：移除视图中 seq ∈ [startSeq,endSeq] 的已渲染消息（compact 折叠前缀）。
@@ -1041,7 +1043,6 @@ export function useChatSession(sessionId: string | null): ChatSession {
    */
   const loadChain = useCallback(() => {
     if (chainLoadedRef.current) return;
-    if (!getModelChainEnabled()) return;
     chainLoadedRef.current = true;
     const records = snapshotRecordsRef.current;
     if (records.length === 0) return;

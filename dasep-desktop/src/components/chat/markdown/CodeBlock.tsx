@@ -13,7 +13,7 @@ function diffLine(line: string): React.ReactNode {
 /** 代码块：语言标签 + 换行切换 + 复制(带确认态) + 行号 + shiki 语法高亮；lang=diff 时 diff 着色。 */
 export function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const [copied, setCopied] = useState(false);
-  const [wrapped, setWrapped] = useState(true);
+  const [wrapped, setWrapped] = useState(false);
   const [showLines, setShowLines] = useState(true);
   const trimmed = code.replace(/\n$/, "");
   const lines = useMemo(() => trimmed.split("\n"), [trimmed]);
@@ -47,7 +47,7 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }) {
           </button>
         </div>
       </div>
-      <pre className={wrapped ? md.codePre : `${md.codePre} ${md.codeNoWrap}`}>
+      <pre className={wrapped ? `${md.codePre} ${md.codeWrap}` : md.codePre}>
         <code>
           {lines.map((ln, i) => (
             <span key={i} className={md.codeLine}>

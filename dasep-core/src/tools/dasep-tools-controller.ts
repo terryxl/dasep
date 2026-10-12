@@ -15,6 +15,8 @@ import type {
     OpenFileAtLineResult,
     ReadAttachmentArgs,
     ReadAttachmentResult,
+    ReadLocalFileArgs,
+    ReadLocalFileResult,
     RevealPathArgs,
     RevealPathResult,
     UploadDayLogsArgs,
@@ -24,6 +26,7 @@ import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, setSandboxM
 import { uploadDayLogsToSaaS } from '../logs/upload.ts'
 import { revealPath } from './reveal-path.ts'
 import { readAttachment } from './attachment-read.ts'
+import { readLocalFile } from './read-local-file.ts'
 import { openFileAtLine } from './open-file-at-line.ts'
 
 export interface DasepToolsControllerOptions {
@@ -43,6 +46,7 @@ export interface DasepToolsController {
         [DASEP_TOOLS_METHODS.writeLog]: (args: DasepLogWriteArgs) => Promise<DasepLogWriteResult>
         [DASEP_TOOLS_METHODS.readAttachment]: (args: ReadAttachmentArgs) => Promise<ReadAttachmentResult>
         [DASEP_TOOLS_METHODS.openFileAtLine]: (args: OpenFileAtLineArgs) => Promise<OpenFileAtLineResult>
+        [DASEP_TOOLS_METHODS.readLocalFile]: (args: ReadLocalFileArgs) => Promise<ReadLocalFileResult>
         [DASEP_TOOLS_METHODS.setSandboxMode]: (args: { mode: string }) => Promise<{ ok: boolean; mode: string }>
     }
 }
@@ -122,6 +126,17 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                     logger.warn(`[dasep-tools] fs/openFileAtLine 未成功：path=${path} err=${result.error ?? '未知'}`)
                 } else if (result.line && !result.viaEditor) {
                     logger.warn(`[dasep-tools] fs/openFileAtLine 已用默认应用打开（未定位行）：path=${path}:${result.line}`)
+                }
+                return result
+            },
+            // 读任意本地文件（消息 markdown 里的本地图片链接 → 缩略图卡片数据源）。
+            // 能力在 tools/read-local-file.ts；图片 10MB / 文本 256KB 上限，超限 tooLarge=true。
+            [DASEP_TOOLS_METHODS.readLocalFile]: async (args) => {
+                const result = await readLocalFile(args ?? { path: '' })
+                if (!result.ok) {
+                    logger.warn(`[dasep-tools] fs/readLocalFile 未成功：path=${result.path} err=${result.error ?? '未知'}`)
+                } else if (result.tooLarge) {
+                    logger.debug(`[dasep-tools] fs/readLocalFile 文件过大已降级：path=${result.path} size=${result.size}`)
                 }
                 return result
             },

@@ -1,29 +1,33 @@
 /**
- * StepRow —— 执行过程里的单步行（工具调用 / 工具结果 / 临时输出）。
+ * StepRow —— 执行过程里的单步行（工具调用 / 工具结果 / 临时输出 / 后续思考过程）。
  *
- * 行为：
- *  - 正在跑的那一步默认展开；
- *  - 跑完后折叠成一行（图标 + 标签 + 标题 + 箭头）；
- *  - 用户点标题可手动展开/折叠。
- *
- * 独立布局，不依赖 chainRow grid（避免与外层 execBody 样式冲突）。
+ * 样式完全复用第一个「思考过程」的结构：
+ *  - 标题行 = thinkingHead（图标 + 四字词 + 箭头），可点击展开/折叠；
+ *  - 展开内容 = chainDetail + thinkingDetail（无边框、缩进）。
  */
 import { useState, type ReactNode } from "react";
 import chat from "../../../styles/chat.module.scss";
 import { ICONS } from "../../icons";
 import type { TurnStep } from "./useTurns";
 
-const KIND_META: Record<TurnStep["kind"], { label: string; icon: ReactNode }> = {
+const KIND_META: Record<TurnStep["kind"] | "thinking", { label: string; icon: ReactNode }> = {
+  thinking: { label: "思考过程", icon: ICONS["sparkles"] },
   reply: { label: "模型回复", icon: ICONS["chat"] },
   tool: { label: "工具调用", icon: ICONS["bolt"] },
-  toolResult: { label: "工具结果", icon: ICONS["check"] },
+  toolResult: { label: "执行结果", icon: ICONS["check"] },
+};
+
+/** 标题固定为四字词（不附带工具名 / 重复词）。 */
+const TITLE_FIX: Partial<Record<TurnStep["kind"] | "thinking", string>> = {
+  tool: "工具调用",
+  toolResult: "执行结果",
 };
 
 export default function StepRow({
   step,
   active,
 }: {
-  step: TurnStep;
+  step: TurnStep | { kind: "thinking"; title: string; detail: string; at: number; seq: number; callId: null };
   /** 是否正在执行这一步（true=默认展开；false=已完成，默认折叠）。 */
   active: boolean;
 }) {
@@ -31,30 +35,27 @@ export default function StepRow({
   const meta = KIND_META[step.kind];
   const hasDetail = step.detail.length > 0;
 
+  // 无内容的步骤（如纯工具中转、无正文的模型回复）整行不展示。
+  if (!hasDetail) return null;
+
+  const title = TITLE_FIX[step.kind] ?? step.title;
+  const body = step.detail.replace(/^\s*\n/, "");
+
   return (
-    <div className={chat.stepRow}>
-      <div className={chat.stepKind}>
-        <span className={chat.stepIcon}>{meta.icon}</span>
-        <span>{meta.label}</span>
+    <div className={chat.thinkingStep}>
+      <div
+        className={chat.thinkingHead}
+        role="button"
+        tabIndex={0}
+        onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => e.key === "Enter" && setOpen((o) => !o)}
+      >
+        <span className={chat.execIcon}>{meta.icon}</span>
+        <span>{title}</span>
+        <span className={`${chat.chainCaret} ${open ? chat.caretOpen : ""}`}>{ICONS["down"]}</span>
       </div>
-      {hasDetail ? (
-        <div
-          className={chat.stepTitle}
-          role="button"
-          tabIndex={0}
-          onClick={() => setOpen((o) => !o)}
-          onKeyDown={(e) => e.key === "Enter" && setOpen((o) => !o)}
-        >
-          <span className={chat.stepTitleText}>{step.title}</span>
-          <span className={`${chat.chainCaret} ${open ? chat.caretOpen : ""}`}>{ICONS["down"]}</span>
-        </div>
-      ) : (
-        <div className={chat.stepTitle}>
-          <span className={chat.stepTitleText}>{step.title}</span>
-        </div>
-      )}
-      {open && hasDetail && (
-        <pre className={chat.stepDetail}>{step.detail}</pre>
+      {open && (
+        <pre className={`${chat.chainDetail} ${chat.thinkingDetail}`}>{body}</pre>
       )}
     </div>
   );

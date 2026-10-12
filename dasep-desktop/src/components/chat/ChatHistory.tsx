@@ -17,6 +17,7 @@ import { type MessageSelection } from "./message-selection/useMessageSelection";
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
 import ExecutionBlock from "./turn/ExecutionBlock";
 import { useTurns, type TurnStep } from "./turn/useTurns";
+import { useThinkingChainEnabled } from "../../data/thinkingChainStore";
 
 const log = uiLogger("dasep-ui.chat-message-meta");
 
@@ -116,6 +117,8 @@ export default function ChatHistory({
 
   // 把扁平 messages + chain 聚合成轮次（用户提问 → 执行过程 → AI 回复）。
   const turns = useTurns(messages, chain, streaming);
+  // 「思考执行链」开关：关闭时折叠块只显示最后一次思考，开启时完整展示。
+  const thinkingChainEnabled = useThinkingChainEnabled();
 
   // 消息变化（新消息 / 流式输出）且用户在近底部 → 滚到底；加载更早则保持当前位置。
   useEffect(() => {
@@ -172,6 +175,12 @@ export default function ChatHistory({
               {turn.aiMsg && (
                 <MessageRow
                   msg={turn.aiMsg}
+                  reasoning={
+                    thinkingChainEnabled
+                      ? (turn.reasonings[0]?.detail ?? null)
+                      : (turn.reasonings[turn.reasonings.length - 1]?.detail ?? null)
+                  }
+                  extraReasonings={thinkingChainEnabled ? turn.reasonings.slice(1) : []}
                   sessionId={sessionId}
                   tagOptions={tagOptions}
                   onQuote={onQuote}
@@ -182,7 +191,7 @@ export default function ChatHistory({
                   selected={selection.isSelected(turn.aiMsg.id)}
                   onToggleSelect={() => selection.toggle(turn.aiMsg!.id)}
                   onRequestSelect={(mode) => selection.enterWith(turn.aiMsg!.id, mode)}
-                  executionSteps={turn.steps}
+                  executionSteps={thinkingChainEnabled ? turn.steps : []}
                   streaming={turn.streaming}
                   totalMs={
                     turn.userMsg && turn.aiMsg
@@ -227,6 +236,8 @@ export default function ChatHistory({
 
 function MessageRow({
   msg,
+  reasoning,
+  extraReasonings,
   sessionId,
   tagOptions,
   onQuote,
@@ -242,6 +253,10 @@ function MessageRow({
   onLoadChain,
 }: {
   msg: ChatMessage;
+  /** 第一次模型回复的思考过程（来自 useTurns，覆盖 msg.reasoning）。 */
+  reasoning?: string | null;
+  /** 其余每次模型回复的思考过程，各自一条、与「思考过程」同级。 */
+  extraReasonings?: { title: string; detail: string; at: number }[];
   sessionId: string | null;
   tagOptions: readonly ChatTag[];
   onQuote?: (text: string) => void;
@@ -624,7 +639,8 @@ function MessageRow({
       )}
       <div className={chat.col}>
         <ExecutionBlock
-          reasoning={msg.reasoning}
+          reasoning={reasoning ?? msg.reasoning}
+          extraReasonings={extraReasonings ?? []}
           steps={executionSteps ?? []}
           streaming={streaming ?? false}
           totalMs={totalMs}
