@@ -328,6 +328,47 @@
 .fileLinkPlain:hover { border-color: var(--line-soft, rgba(255, 255, 255, 0.09)); background: rgba(255, 255, 255, 0.04); }
 .fileLinkPlain .fileLinkAction { display: none; }
 
+/* ============ 用户消息附件：回形针 + 文件名（不预览） ============ */
+.userAttachmentList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0;
+  max-width: 100%;
+  justify-content: flex-end;
+}
+.userAttachmentItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 120px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 999px;
+  /* 常态即采用（原 hover）观感：鼠标移上去不再变化 */
+  border: 1px solid var(--line-hi, rgba(255, 255, 255, 0.16));
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text, #e6e8eb);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.userAttachmentIcon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--brand, #6d7bff);
+  opacity: 0.9;
+}
+.userAttachmentIcon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.userAttachmentName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ============ 附件 / 产物卡片 ============ */
 .attachmentList { display: flex; flex-direction: column; gap: 8px; margin: 4px 0; max-width: 100%; }
 .attachmentCard {

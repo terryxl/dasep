@@ -10,7 +10,7 @@ import MessageScrubber from "./MessageScrubber";
 import { tagColorVar, type ChatTag } from "../../data/chatTags";
 import type { ChatMessage, ChainEntry } from "./useChatSession";
 import { MarkdownText } from "./markdown/MarkdownText";
-import { AttachmentCard } from "./markdown/AttachmentCard";
+import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
 import { createRpcClient } from "../../dsh/client.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import { type MessageSelection } from "./message-selection/useMessageSelection";
@@ -24,7 +24,8 @@ const log = uiLogger("dasep-ui.chat-message-meta");
 /** 聊天对话历史（受控组件，数据来自 useChatSession 的 DSH 实时流）：
  *  用户消息 = 悬停后在气泡下方靠右显示 时间 + 复制；
  *  AI 消息 = 恒显，头行显示「Dasep」，气泡下方靠左显示
- *    复制/点赞/点踩/导出/「…」更多（摘要/重新生成/收藏/引用回复/翻译/新会话中继续/分享/删除，图标+文字）/时间；
+ *    复制/点赞/点踩/收藏/「…」更多（摘要/重新生成/引用回复/翻译/新会话中继续/分享，图标+文字）/时间；
+ *    （「删除」已整体下线，代码保留在注释中）
  *    图标按钮悬浮时在其上方显示 tip。
  *  根节点带 data-selectable：全局仅此区域（与输入框）允许选中/全选；
  *  未到底部时在历史区下部居中显示「回到底部」箭头。
@@ -44,10 +45,11 @@ export default function ChatHistory({
   loadingMore,
   onLoadMore,
   onRetryOpen,
-  onDelete,
+  // onDelete, // 暂时禁用删除（删除功能整体下线）
   onQuote,
   onNewSession,
   selection,
+  metaEpoch,
 }: {
   messages: ChatMessage[];
   /** 会话调用链（思考 / 工具调用 / 工具结果 / 临时输出），用于内联执行过程块。 */
@@ -75,11 +77,13 @@ export default function ChatHistory({
   onRetryOpen?: () => void;
   /** 重试最近一次提交（超时后重发同文本）。 */
   onRetryLastMessage?: () => void;
-  onDelete: (id: string) => void;
+  // onDelete: (id: string) => void; // 暂时禁用删除
   onQuote?: (text: string) => void;
   onNewSession?: () => void;
   /** 消息多选状态（由聊天页持有，多选时隐藏输入框、底部钉动作条）。 */
   selection: MessageSelection;
+  /** 元数据刷新计数（父级批量收藏落库后自增）：值变化时各条目重读 dasep_message_meta。 */
+  metaEpoch?: number;
 }) {
   const sbRef = useAutoScrollbar<HTMLDivElement>();
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -167,10 +171,11 @@ export default function ChatHistory({
                 <MessageRow
                   msg={turn.userMsg}
                   sessionId={sessionId}
+                  metaEpoch={metaEpoch}
                   tagOptions={tagOptions}
                   onQuote={onQuote}
                   onNewSession={onNewSession}
-                  onDelete={onDelete}
+                  // onDelete={onDelete} // 暂时禁用删除
                   onTagsChange={onMsgTags}
                   selectionActive={selection.active}
                   selected={selection.isSelected(turn.userMsg.id)}
@@ -191,7 +196,7 @@ export default function ChatHistory({
                   tagOptions={tagOptions}
                   onQuote={onQuote}
                   onNewSession={onNewSession}
-                  onDelete={onDelete}
+                  // onDelete={onDelete} // 暂时禁用删除
                   onTagsChange={onMsgTags}
                   selectionActive={selection.active}
                   selected={selection.isSelected(turn.aiMsg.id)}
@@ -207,6 +212,7 @@ export default function ChatHistory({
                       : undefined
                   }
                   onLoadChain={onLoadChain}
+                  metaEpoch={metaEpoch}
                 />
               )}
             </div>
@@ -261,6 +267,7 @@ function MessageRow({
   stopped,
   totalMs,
   onLoadChain,
+  metaEpoch,
 }: {
   msg: ChatMessage;
   /** 第一次模型回复的思考过程（来自 useTurns，覆盖 msg.reasoning）。 */
@@ -271,7 +278,7 @@ function MessageRow({
   tagOptions: readonly ChatTag[];
   onQuote?: (text: string) => void;
   onNewSession?: () => void;
-  onDelete: (id: string) => void;
+  // onDelete: (id: string) => void; // 暂时禁用删除
   /** 标签变更上报（键=DSH MessageId）：ChatHistory 汇总后供左侧滚动指示条着色。 */
   onTagsChange?: (messageId: string, tags: string[]) => void;
   /** 是否处于多选模式（显示 checkbox）。 */
@@ -294,6 +301,8 @@ function MessageRow({
   totalMs?: number;
   /** 展开执行过程块时触发：按需加载历史 chain。 */
   onLoadChain?: () => void;
+  /** 元数据刷新计数：父级批量收藏落库后自增，触发本条目重读元数据回显收藏态。 */
+  metaEpoch?: number;
 }) {
   // 流式条目（未定稿）id 为 stream:*：回复未完成时不显示操作按钮。
   const isStreaming = msg.id.startsWith("stream:");
@@ -315,13 +324,15 @@ function MessageRow({
   // 消息级元数据键（DSH MessageId 定稿后才有；乐观 rpc:* / 流式 stream:* 为 null → 暂不读写）。
   const metaKey =
     sessionId && msg.messageId ? `${sessionId}\u0000${msg.messageId}` : null;
-  // 同一 (sessionId, messageId) 只从 meta 初始化一次：避免流式增补 / 重渲染覆盖用户已改状态。
+  // 初始化键 = epoch + metaKey：外部（批量收藏）落库后 metaEpoch 自增 → 各条目重读一次元数据。
+  const metaInitKey = metaKey ? `${metaEpoch ?? 0}:${metaKey}` : null;
+  // 同一初始化键只从 meta 初始化一次：避免流式增补 / 重渲染覆盖用户已改状态。
   const metaInitRef = useRef<Set<string>>(new Set());
 
-  // 挂载 / messageId 定稿时，从 dasep_message_meta 拉取初始标签/收藏/上下文。
+  // 挂载 / messageId 定稿 / epoch 变化时，从 dasep_message_meta 拉取初始标签/收藏/上下文。
   useEffect(() => {
-    if (!metaKey || metaInitRef.current.has(metaKey)) return;
-    metaInitRef.current.add(metaKey);
+    if (!metaInitKey || metaInitRef.current.has(metaInitKey)) return;
+    metaInitRef.current.add(metaInitKey);
     let alive = true;
     rpc
       .getMessageMeta(sessionId!, msg.messageId!)
@@ -332,6 +343,8 @@ function MessageRow({
         if (msg.messageId) onTagsChange?.(msg.messageId, tids);
         setFaved(row.favorite === 1);
         setInContext(row.in_context !== 0);
+        // 点赞 / 点踩回显（落库在 liked / disliked 两列，互斥）。
+        setVote(row.liked ? "up" : row.disliked ? "down" : null);
       })
       .catch((err: unknown) => {
         log.warn("读取消息元数据失败", { op: "read", where: "components/chat/ChatHistory.tsx#MessageRow", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
@@ -339,7 +352,7 @@ function MessageRow({
     return () => {
       alive = false;
     };
-  }, [metaKey, rpc, sessionId, msg.messageId, onTagsChange]);
+  }, [metaInitKey, rpc, sessionId, msg.messageId, onTagsChange]);
 
   // 点击弹层外 / Esc 关闭「…」菜单
   useEffect(() => {
@@ -390,7 +403,21 @@ function MessageRow({
     );
   };
 
-  const onVote = (v: "up" | "down") => setVote((cur) => (cur === v ? null : v));
+  // 点赞 / 点踩（互斥，再点同侧即取消）：乐观更新本地状态，同时落盘 dasep_message_meta。
+  const onVote = (v: "up" | "down") => {
+    const next = vote === v ? null : v;
+    setVote(next);
+    log.info(next === "up" ? "点赞" : next === "down" ? "点踩" : "取消评价", {
+      op: "vote",
+      where: "components/chat/ChatHistory.tsx#onVote",
+      fields: { sessionId, messageId: msg.messageId ?? null, vote: next },
+    });
+    if (metaKey) {
+      rpc.setMessageVote(sessionId!, msg.messageId!, next).catch((err: unknown) => {
+        log.warn("保存点赞/点踩失败", { op: "vote", where: "components/chat/ChatHistory.tsx#onVote", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
+      });
+    }
+  };
 
   // 标签多选：点已选则取消，未选则加入（按 tag id）；持久化到 dasep_message_meta.tags。
   const toggleTag = (id: string) => {
@@ -428,16 +455,6 @@ function MessageRow({
           log.warn("保存模型上下文失败", { op: "update", where: "components/chat/ChatHistory.tsx#toggleContext", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
         });
     }
-  };
-
-  const exportMsg = () => {
-    const blob = new Blob([msg.text], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `dasep-${msg.id}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
   };
 
   const iconBtn = (key: string, tip: string, onClick: () => void, on = false) => (
@@ -484,7 +501,7 @@ function MessageRow({
       <div className={chat.me} data-mid={msg.id}>
         <div className={chat.col}>
           <div className={chat.bubble}>{renderText(msg.text)}</div>
-          <AttachmentCard attachments={msg.attachments} />
+          <UserAttachmentList attachments={msg.attachments} />
           <div className={`${chat.meta} ${chat.meMeta}`}>
             <span className={chat.time}>{fmtTime(msg.at)}</span>
             {!selectionActive && (
@@ -506,6 +523,7 @@ function MessageRow({
                   {ICONS["link"]}
                 </button>
                 {tagButton(tagBtnRef)}
+                {/* 暂时禁用删除入口（删除功能整体下线）
                 <button
                   className={chat.act}
                   data-tip="删除"
@@ -515,6 +533,7 @@ function MessageRow({
                 >
                   {ICONS["trash"]}
                 </button>
+                */}
               </>
             )}
           </div>
@@ -564,16 +583,6 @@ function MessageRow({
           fields: { sessionId, messageId: msg.messageId ?? null },
         });
         regenerate();
-      },
-    },
-    {
-      key: "favorite",
-      label: "收藏",
-      icon: ICONS["bookmark"],
-      active: faved,
-      onClick: () => {
-        setAnchor(null);
-        onRequestSelect?.("favorite");
       },
     },
     {
@@ -632,6 +641,7 @@ function MessageRow({
         share();
       },
     },
+    /* 暂时禁用删除入口（删除功能整体下线）
     {
       key: "delete",
       label: "删除",
@@ -642,6 +652,7 @@ function MessageRow({
         onRequestSelect?.("delete");
       },
     },
+    */
   ];
 
   return (
@@ -670,11 +681,7 @@ function MessageRow({
             <>
               {/* 本轮被用户停止：操作行最左侧一枚静态「已停止」标记（复用停止图标）。 */}
               {stopped && (
-                <span
-                  aria-label="已停止"
-                  title="本轮已被停止"
-                  style={{ display: "inline-flex", alignItems: "center", gap: 4, opacity: 0.6, fontSize: 12 }}
-                >
+                <span className={chat.stoppedTag} aria-label="已停止" title="本轮已被停止">
                   {ICONS["stop"]}已停止
                 </span>
               )}
@@ -697,7 +704,7 @@ function MessageRow({
                     () => onVote("down"),
                     vote === "down",
                   )}
-                  {iconBtn("download", "导出", exportMsg)}
+                  {iconBtn("bookmark", faved ? "取消收藏" : "收藏", () => onRequestSelect?.("favorite"), faved)}
                   <span className={chat.moreWrap} ref={wrapRef}>
                     <button
                       className={chat.act}

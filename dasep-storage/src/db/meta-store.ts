@@ -115,6 +115,8 @@ interface RawMessageRow {
     tags: string
     favorite: number
     in_context: number
+    liked: number
+    disliked: number
     summary: string | null
     extra: string
     version: number
@@ -129,6 +131,8 @@ function toMessageRow(r: RawMessageRow): MessageMetaRow {
         tags: parseTags(r.tags),
         favorite: r.favorite,
         in_context: r.in_context,
+        liked: r.liked,
+        disliked: r.disliked,
         summary: r.summary,
         extra: r.extra,
         version: r.version,
@@ -152,22 +156,32 @@ export function createMessageMetaStore(db: IAppDb): IMessageMetaStore {
     async function upsert(
         sessionId: string,
         messageId: string,
-        patch: { tags?: string[]; favorite?: number; in_context?: number; summary?: string | null },
+        patch: {
+            tags?: string[]
+            favorite?: number
+            in_context?: number
+            summary?: string | null
+            vote?: 'up' | 'down' | null
+        },
     ): Promise<MessageMetaRow> {
         const prev = await read(sessionId, messageId)
         const tags = patch.tags !== undefined ? dumpTags(patch.tags) : (prev !== undefined ? dumpTags(prev.tags) : '[]')
         const favorite = patch.favorite !== undefined ? patch.favorite : (prev?.favorite ?? 0)
         const inContext = patch.in_context !== undefined ? patch.in_context : (prev?.in_context ?? 1)
+        // 点赞 / 点踩互斥：vote 一传就同时决定两列（up → liked=1,disliked=0；down → 反之；null → 都 0）。
+        const liked = patch.vote !== undefined ? (patch.vote === 'up' ? 1 : 0) : (prev?.liked ?? 0)
+        const disliked = patch.vote !== undefined ? (patch.vote === 'down' ? 1 : 0) : (prev?.disliked ?? 0)
         const summary = patch.summary !== undefined ? patch.summary : (prev?.summary ?? null)
         await db.exec(
             `INSERT INTO dasep_message_meta
-               (session_id, message_id, tags, favorite, in_context, summary, extra, version, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
+               (session_id, message_id, tags, favorite, in_context, liked, disliked, summary, extra, version, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
              ON CONFLICT(session_id, message_id) DO UPDATE SET
-               tags=excluded.tags, favorite=excluded.favorite, in_context=excluded.in_context, summary=excluded.summary,
+               tags=excluded.tags, favorite=excluded.favorite, in_context=excluded.in_context,
+               liked=excluded.liked, disliked=excluded.disliked, summary=excluded.summary,
                version=dasep_message_meta.version+1,
                updated_at=strftime('%s','now')*1000`,
-            [sessionId, messageId, tags, favorite, inContext, summary],
+            [sessionId, messageId, tags, favorite, inContext, liked, disliked, summary],
         )
         const row = (await db.query<RawMessageRow>(MESSAGE_SELECT, [sessionId, messageId]))[0]
         return toMessageRow(row)
@@ -185,6 +199,7 @@ export function createMessageMetaStore(db: IAppDb): IMessageMetaStore {
         setTags: (sessionId, messageId, tags) => upsert(sessionId, messageId, { tags }),
         setFavorite: (sessionId, messageId, favorite) => upsert(sessionId, messageId, { favorite: favorite ? 1 : 0 }),
         setInContext: (sessionId, messageId, inContext) => upsert(sessionId, messageId, { in_context: inContext ? 1 : 0 }),
+        setVote: (sessionId, messageId, vote) => upsert(sessionId, messageId, { vote }),
         setSummary: (sessionId, messageId, summary) => upsert(sessionId, messageId, { summary }),
         remove: async (sessionId, messageId) => {
             await db.exec('DELETE FROM dasep_message_meta WHERE session_id = ? AND message_id = ?', [sessionId, messageId])

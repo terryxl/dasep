@@ -11,7 +11,7 @@
  *
  * RPC 方法（method = `dasep-meta/<store>/<fn>`）：
  *   sessionMeta:  get | setTitle | setPinned | list
- *   messageMeta:  get | listBySession | setTags | setFavorite | setInContext | setSummary | remove
+ *   messageMeta:  get | listBySession | setTags | setFavorite | setInContext | setVote | setSummary | remove
  *
  * 与 DSH 的关系：库文件 = DSH storage-sqlite 的 path（默认 ~/.dasep/dsh/storages/sqlite/main.db）；
  * 我们只建 dasep_ 前缀表，不碰 DSH 的 units / u_* 表与 user_version（DSH openDatabase 用
@@ -172,6 +172,11 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 return m.setFavorite(sessionId, argString(args, 'messageId'), !!args.favorite)
             case 'setInContext':
                 return m.setInContext(sessionId, argString(args, 'messageId'), !!args.inContext)
+            case 'setVote': {
+                const vote = args.vote
+                if (vote !== null && vote !== 'up' && vote !== 'down') throw new Error('vote 必须是 up / down / null')
+                return m.setVote(sessionId, argString(args, 'messageId'), vote as 'up' | 'down' | null)
+            }
             case 'setSummary': {
                 const summary = args.summary
                 return m.setSummary(sessionId, argString(args, 'messageId'), summary === null ? null : argString({ summary }, 'summary'))

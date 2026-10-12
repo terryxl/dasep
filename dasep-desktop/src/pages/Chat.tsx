@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import shell from "../styles/layout.module.scss";
 import chat from "../styles/chat.module.scss";
 import Composer from "../components/chat/Composer";
@@ -12,7 +12,8 @@ import { useMessageSelection } from "../components/chat/message-selection/useMes
 import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
 import { toast } from "../data/toastStore";
 import { useModelChainEnabled } from "../data/modelChainStore";
-import { uiLogger } from "../dsh/log";
+import { createRpcClient } from "../dsh/client.ts";
+import { errorFields, uiLogger } from "../dsh/log";
 
 const log = uiLogger("dasep-ui.chat-view");
 
@@ -41,10 +42,14 @@ export default function Chat({
     attachmentParts: attachments.serialize,
     onAttachmentsConsumed: attachments.clear,
   });
-  // 消息多选（删除/分享批量动作）：选中状态提到本层，便于多选时隐藏输入框、底部钉动作条。
+  // 消息多选（收藏/删除批量动作）：选中状态提到本层，便于多选时隐藏输入框、底部钉动作条。
   const selection = useMessageSelection(session.messages);
   // 模型调用链开关（默认关闭）：关闭时不显示「调用链」tab。
   const chainEnabled = useModelChainEnabled();
+
+  // 消息元数据刷新计数：批量收藏落库后自增一次，让历史区各条目重读 dasep_message_meta（收藏态回显）。
+  const [metaEpoch, setMetaEpoch] = useState(0);
+  const rpc = useMemo(() => createRpcClient(), []);
 
   // 会话错误 → 居中上方提示层（5 秒自动消失）。去重：同一条错误只弹一次。
   const lastErrorRef = useRef<string | null>(null);
@@ -75,6 +80,44 @@ export default function Chat({
       fields: { view: next, sessionId: session.sessionId },
     });
   };
+
+  /**
+   * 批量收藏：把当前多选集合里**已落库**的消息整体写成 dasep_message_meta.favorite=1。
+   *
+   * 未定稿的乐观条目（`rpc:*` / `stream:*`，messageId 为 null）无处可写，跳过；
+   * 一条都没得写时提示并退出多选。写入完成后自增 metaEpoch，让历史区重读元数据回显收藏态。
+   */
+  const favoriteSelected = useCallback(() => {
+    const sid = session.sessionId;
+    const ids = selection.selectedIds;
+    const targets = session.messages
+      .filter((m) => ids.has(m.id) && m.messageId)
+      .map((m) => m.messageId as string);
+    log.info("批量收藏对话", {
+      op: "favorite",
+      where: "pages/Chat.tsx#favoriteSelected",
+      fields: { sessionId: sid, count: selection.count, targets: targets.length },
+    });
+    if (!sid || targets.length === 0) {
+      toast("这些消息还没落库，暂时无法收藏", { kind: "error" });
+      selection.clear();
+      return;
+    }
+    void Promise.all(targets.map((mid) => rpc.setMessageFavorite(sid, mid, true)))
+      .then(() => {
+        setMetaEpoch((e) => e + 1);
+        toast(`已收藏 ${targets.length} 条对话`, { kind: "success" });
+      })
+      .catch((err: unknown) => {
+        log.warn("批量收藏失败", {
+          op: "favorite",
+          where: "pages/Chat.tsx#favoriteSelected",
+          fields: errorFields(err, { sessionId: sid, targets: targets.length }),
+        });
+        toast("收藏失败，请重试", { kind: "error" });
+      });
+    selection.clear();
+  }, [rpc, selection, session.messages, session.sessionId]);
 
   return (
     <ChatDropZone
@@ -124,10 +167,11 @@ export default function Chat({
           onRetryLastMessage={() => {
             void session.retryLastMessage();
           }}
-          onDelete={(id) => session.removeMessage(id)}
+          // onDelete={(id) => session.removeMessage(id)} // 暂时禁用删除
           onQuote={onQuote}
           onNewSession={() => session.createNewSession()}
           selection={selection}
+          metaEpoch={metaEpoch}
         />
       )}
       {!selection.active && (
@@ -170,13 +214,11 @@ export default function Chat({
                     label: "收藏对话",
                     icon: "bookmark",
                     favorite: true,
-                    onClick: () => {
-                      log.info("批量收藏（暂未实现）", { op: "favorite", where: "pages/Chat.tsx", fields: { count: selection.count } });
-                      selection.clear();
-                    },
+                    onClick: favoriteSelected,
                   },
                 ]
               : []),
+            /* 暂时禁用删除入口（删除功能整体下线）
             ...(selection.mode === "delete"
               ? [
                   {
@@ -191,6 +233,7 @@ export default function Chat({
                   },
                 ]
               : []),
+            */
           ]}
         />
       )}

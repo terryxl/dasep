@@ -90,7 +90,7 @@ export interface ChatSession {
   /** 重试本消息：把最近一次提交的用户文本重新 submit。 */
   retryLastMessage(): Promise<boolean>;
   createNewSession(): void;
-  removeMessage(id: string): void;
+  // removeMessage(id: string): void; // 暂时禁用删除
   /** 按需加载历史 chain（执行过程数据）：用户展开执行过程块时调用，snapshot 时不构建。 */
   loadChain(): void;
 }
@@ -1064,7 +1064,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     })();
   }, [flush]);
 
-  /** 本地删除（DSH 聊天契约无删除端点，仅视图层 removedIds 过滤）。 */
+  /* 暂时禁用删除（删除功能整体下线；DSH 聊天契约本无删除端点，仅视图层 removedIds 过滤）
   const removeMessage = useCallback(
     (id: string) => {
       log.info("删除消息", {
@@ -1077,6 +1077,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     },
     [activeId, flush],
   );
+  */
 
   /**
    * 按需加载历史 chain：snapshot 时不遍历构建，用户展开执行过程块时调用。
@@ -1123,7 +1124,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     retryOpen,
     retryLastMessage,
     createNewSession,
-    removeMessage,
+    // removeMessage, // 暂时禁用删除
     loadChain,
   };
 }

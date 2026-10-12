@@ -195,3 +195,28 @@ export function AttachmentCard({ attachments }: { attachments: readonly MessageA
     </div>
   );
 }
+
+/** 通用「附件」图标（回形针）——用户消息附件统一用它做前置标签。 */
+function PaperclipIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    </svg>
+  );
+}
+
+/** 用户消息里的附件：**不预览**，仅展示「回形针 + 文件名」（最多 120px，超出省略号隐藏）。
+ * 完整预览卡片（AttachmentCard）只用于模型回复侧；用户侧只留名字 + 通用附件标签，避免气泡被撑大。 */
+export function UserAttachmentList({ attachments }: { attachments: readonly MessageAttachment[] }) {
+  if (!attachments || attachments.length === 0) return null;
+  return (
+    <div className={md.userAttachmentList}>
+      {attachments.map((a, i) => (
+        <span key={i} className={md.userAttachmentItem} title={a.name}>
+          <span className={md.userAttachmentIcon}><PaperclipIcon /></span>
+          <span className={md.userAttachmentName}>{a.name}</span>
+        </span>
+      ))}
+    </div>
+  );
+}

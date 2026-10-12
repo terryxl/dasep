@@ -95,6 +95,10 @@ export interface MessageMetaRow {
     favorite: number
     /** 是否在模型上下文：1 在 / 0 已移除（link 按钮） */
     in_context: number
+    /** 点赞：0 否 / 1 是（与 disliked 互斥） */
+    liked: number
+    /** 点踩：0 否 / 1 是（与 liked 互斥） */
+    disliked: number
     /** 摘要结果；null=未生成 */
     summary: string | null
     /** 扩展 JSON 字符串 */
@@ -133,6 +137,8 @@ export interface IMessageMetaStore {
     setFavorite(sessionId: string, messageId: string, favorite: boolean): Promise<MessageMetaRow>
     /** 设置是否在模型上下文（link 移除/加入）；upsert */
     setInContext(sessionId: string, messageId: string, inContext: boolean): Promise<MessageMetaRow>
+    /** 设置点赞 / 点踩（互斥；null=两者都取消）；upsert。落库为 liked / disliked 两列 */
+    setVote(sessionId: string, messageId: string, vote: 'up' | 'down' | null): Promise<MessageMetaRow>
     /** 设置摘要；null=清除；upsert */
     setSummary(sessionId: string, messageId: string, summary: string | null): Promise<MessageMetaRow>
     /** 删除一条消息元数据 */

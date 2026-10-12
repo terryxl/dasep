@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS dasep_message_meta (
     tags        TEXT    NOT NULL DEFAULT '[]',
     favorite    INTEGER NOT NULL DEFAULT 0,
     in_context  INTEGER NOT NULL DEFAULT 1,
+    liked       INTEGER NOT NULL DEFAULT 0,
+    disliked    INTEGER NOT NULL DEFAULT 0,
     summary     TEXT,
     extra       TEXT    NOT NULL DEFAULT '{}',
     version     INTEGER NOT NULL DEFAULT 0,
@@ -44,9 +46,27 @@ export async function ensureMetaSchema(db: IAppDb): Promise<boolean> {
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('dasep_session_meta','dasep_message_meta')",
     )
     if (rows.length === 2) {
-        // 已有表：不再做软删除列迁移（删除改走 DSH 归档，dasep_session_meta 只留置顶/改名）。
+        // 已有表：做增量列迁移（幂等，只补缺失的列）。删除改走 DSH 归档，dasep_session_meta 只留置顶/改名。
+        await ensureMessageMetaColumns(db)
         return false
     }
     await db.exec(META_SCHEMA_SQL)
     return true
+}
+
+/** 建表语句之外「后加」的列（存量库迁移用）：[列名, 列定义]。新增列往这里加一行即可。 */
+const MESSAGE_META_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+    ['liked', 'INTEGER NOT NULL DEFAULT 0'],
+    ['disliked', 'INTEGER NOT NULL DEFAULT 0'],
+]
+
+/** 幂等补齐 dasep_message_meta 的后加列（列清单对不上 → ALTER TABLE ADD COLUMN）。 */
+async function ensureMessageMetaColumns(db: IAppDb): Promise<void> {
+    const cols = await db.query<{ name: string }>("SELECT name FROM pragma_table_info('dasep_message_meta')")
+    const have = new Set(cols.map((c) => c.name))
+    for (const [col, ddl] of MESSAGE_META_ADDED_COLUMNS) {
+        if (!have.has(col)) {
+            await db.exec(`ALTER TABLE dasep_message_meta ADD COLUMN ${col} ${ddl}`)
+        }
+    }
 }

@@ -341,6 +341,19 @@
   opacity: 1;
 }
 
+// 「已停止」标记：不换行、按内容撑开（避免被 flex 压窄导致「已停止」折行）
+.stoppedTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  opacity: 0.6;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 0 4px;
+}
+
 .act {
   position: relative;
   display: inline-flex;
@@ -858,6 +871,43 @@
 .execHead:hover .execTitle {
   color: #fff;
 }
+/* 执行中：「共用时」文字手电筒扫描——一道高光沿文字横向扫过（gradient + background-clip:text）。
+   只在思考/工具阶段挂（thinking），进入最终答案或本轮结束即移除。
+   ⚠️ 必须 background-repeat: repeat：文字用 -webkit-text-fill-color:transparent 显示，
+      渐变一旦被 background-position 移出元素（no-repeat 时必发生），文字会整段消失。 */
+.execTitleScan {
+  background-image: linear-gradient(
+    100deg,
+    var(--text-3, #9aa3b2) 0%,
+    var(--text-3, #9aa3b2) 38%,
+    var(--text, #e6e8eb) 50%,
+    var(--text-3, #9aa3b2) 62%,
+    var(--text-3, #9aa3b2) 100%
+  );
+  background-repeat: repeat;
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: execScan 2s linear infinite;
+  will-change: background-position;
+}
+/* 200% → 0%：光从前往后扫（左 → 右）；两端渲染完全相同（差一个平铺周期）→ 无缝循环。
+   文字下方任何时刻都有渐变覆盖，不会出现「扫到一半字没了」。 */
+@keyframes execScan {
+  0% { background-position: 200% 0; }
+  100% { background-position: 0% 0; }
+}
+/* 尊重「减少动态效果」系统偏好：只保留静态文字。 */
+@media (prefers-reduced-motion: reduce) {
+  .execTitleScan {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+    color: inherit;
+  }
+}
 /* 思考中：平稳呼吸的活动图标（替代逐 token 抖动的「已用时」观感） */
 .execIconLive {
   animation: execBreath 1.6s ease-in-out infinite;
@@ -866,27 +916,6 @@
 @keyframes execBreath {
   0%, 100% { opacity: 0.5; transform: scale(0.9); }
   50% { opacity: 1; transform: scale(1.1); }
-}
-/* 思考中：三个柔和跳动的加载点（贴近 WorkBuddy「正在读取文件」的加载观感） */
-.execDots {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  margin-left: 1px;
-  i {
-    width: 3px;
-    height: 3px;
-    border-radius: 50%;
-    background: currentColor;
-    opacity: 0.3;
-    animation: execDot 1.2s ease-in-out infinite;
-  }
-  i:nth-child(2) { animation-delay: 0.2s; }
-  i:nth-child(3) { animation-delay: 0.4s; }
-}
-@keyframes execDot {
-  0%, 60%, 100% { opacity: 0.25; transform: translateY(0); }
-  30% { opacity: 1; transform: translateY(-2px); }
 }
 .execBody {
   padding: 4px 0;

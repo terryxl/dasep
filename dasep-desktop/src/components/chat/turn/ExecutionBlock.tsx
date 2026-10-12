@@ -160,12 +160,8 @@ export default function ExecutionBlock({ reasoning, extraReasonings = [], steps,
         onKeyDown={(e) => e.key === "Enter" && handleToggle()}
       >
         <span className={`${chat.execIcon} ${thinking ? chat.execIconLive : ""}`}>{ICONS["activity"]}</span>
-        <span className={chat.execTitle}>{headTitle}</span>
-        {thinking && (
-          <span className={chat.execDots} aria-hidden>
-            <i /><i /><i />
-          </span>
-        )}
+        {/* 执行中（思考/工具阶段）：「共用时」文字带手电筒扫描高光；进入最终答案或本轮结束即停。 */}
+        <span className={`${chat.execTitle} ${thinking ? chat.execTitleScan : ""}`}>{headTitle}</span>
         <span className={`${chat.chainCaret} ${open ? chat.caretOpen : ""}`}>{ICONS["down"]}</span>
       </div>
       {bodyOpen && (

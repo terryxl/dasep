@@ -454,6 +454,8 @@ export interface DasepClient {
   setMessageFavorite(sessionId: string, messageId: string, favorite: boolean): Promise<MessageMetaRow>
   /** 设置消息是否在模型上下文（link 移除/加入）。 */
   setMessageInContext(sessionId: string, messageId: string, inContext: boolean): Promise<MessageMetaRow>
+  /** 设置消息点赞 / 点踩（互斥；null=取消）；落盘 liked / disliked 两列。 */
+  setMessageVote(sessionId: string, messageId: string, vote: 'up' | 'down' | null): Promise<MessageMetaRow>
   /** 设置消息摘要；null=清除。 */
   setMessageSummary(sessionId: string, messageId: string, summary: string | null): Promise<MessageMetaRow>
   /** 删除一条消息元数据。 */
@@ -658,6 +660,8 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setFavorite`, { args: { sessionId, messageId, favorite } }),
     setMessageInContext: (sessionId: string, messageId: string, inContext: boolean) =>
       caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setInContext`, { args: { sessionId, messageId, inContext } }),
+    setMessageVote: (sessionId: string, messageId: string, vote: 'up' | 'down' | null) =>
+      caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setVote`, { args: { sessionId, messageId, vote } }),
     setMessageSummary: (sessionId: string, messageId: string, summary: string | null) =>
       caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setSummary`, { args: { sessionId, messageId, summary } }),
     removeMessageMeta: (sessionId: string, messageId: string) =>
