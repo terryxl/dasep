@@ -36,6 +36,10 @@ export interface Turn {
   streaming: boolean;
   /** 该轮是否正在执行（当前活跃轮次；供「思考执行」折叠块三级折叠判断）。 */
   active: boolean;
+  /** 模型是否正在输出最终答案（非思考/工具阶段）：true 时折叠一级（整块收起）。
+   *  区别于 streaming：streaming 在思考（reasoning）流式阶段即为 true，finalAnswer 仅在
+   *  最终正文开始输出（AI 消息出现非空 text）时才为 true。 */
+  finalAnswer: boolean;
 }
 
 /**
@@ -86,6 +90,7 @@ export function useTurns(
           steps: [],
           streaming: false,
           active: false,
+          finalAnswer: false,
         });
         userAnchors.push({ turnIdx: turns.length - 1, seq: m.seq ?? null });
         i = j;
@@ -100,6 +105,7 @@ export function useTurns(
           steps: [],
           streaming: false,
           active: false,
+          finalAnswer: false,
         });
         i++;
       }
@@ -152,6 +158,21 @@ export function useTurns(
     }
     if (working && turns.length > 0) {
       turns[turns.length - 1].active = true;
+    }
+    // 5. 标记「最终答案已开始输出」（用于折叠一级）：
+    //    - 流式轮次且 AI 消息已出现最终正文文本（思考阶段文本为空 → false）；
+    //    - 且仅当本轮没有任何工具调用步骤时才在「最终答案开始」即折叠一级——
+    //      有工具调用的轮次无法在流式阶段区分「中间输出」与「最终答案」（两者都是正在输出文本，
+    //      只有后面跟不跟工具才不同，流式当时无法预判），故这类轮次整轮保持展开，
+    //      仅在本轮结束（active=false）时折叠一级，避免中间步骤输出把整块误收起。
+    if (streaming && turns.length > 0) {
+      const last = turns[turns.length - 1];
+      const hasTool = last.steps.some((s) => s.kind === "tool" || s.kind === "toolResult");
+      last.finalAnswer =
+        !hasTool &&
+        !!last.aiMsg &&
+        typeof last.aiMsg.text === "string" &&
+        last.aiMsg.text.length > 0;
     }
 
     return turns;

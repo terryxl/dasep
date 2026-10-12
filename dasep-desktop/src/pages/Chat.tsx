@@ -4,7 +4,9 @@ import chat from "../styles/chat.module.scss";
 import Composer from "../components/chat/Composer";
 import ChatHistory from "../components/chat/ChatHistory";
 import ChainLog from "../components/chat/ChainLog";
+import { ChatDropZone } from "../components/chat/ChatDropZone";
 import { useChatSession } from "../components/chat/useChatSession";
+import { useChatAttachments } from "../hooks/useChatAttachments";
 import { useMessageSelection } from "../components/chat/message-selection/useMessageSelection";
 import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
 import { toast } from "../data/toastStore";
@@ -28,7 +30,12 @@ export default function Chat({
   // 进入聊天视图计数：作为 ChatHistory key 一部分，每次切回聊天都重挂并定位到底。
   const [enterTick, setEnterTick] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const session = useChatSession(sessionId);
+  // 聊天发送前的附件暂存（拖拽/选择进来）；全部状态与上传逻辑收敛在 hook 内。
+  const attachments = useChatAttachments();
+  const session = useChatSession(sessionId, {
+    attachmentParts: attachments.serialize,
+    onAttachmentsConsumed: attachments.clear,
+  });
   // 消息多选（删除/分享批量动作）：选中状态提到本层，便于多选时隐藏输入框、底部钉动作条。
   const selection = useMessageSelection(session.messages);
   // 模型调用链开关（默认关闭）：关闭时不显示「调用链」tab。
@@ -112,7 +119,7 @@ export default function Chat({
         />
       )}
       {!selection.active && (
-        <div className={chat.composerWrap}>
+        <ChatDropZone onAddFiles={attachments.addFiles}>
           <Composer
             text={text}
             onText={setText}
@@ -126,8 +133,10 @@ export default function Chat({
               void session.submit(t);
             }}
             quote={quote ? { text: quote, onClose: () => setQuote(null) } : undefined}
+            attachments={attachments.items}
+            onRemoveAttachment={attachments.remove}
           />
-        </div>
+        </ChatDropZone>
       )}
       {!selection.active && <div className={chat.disclaimer}>内容由 AI 生成，请核实重要信息</div>}
       {selection.active && (

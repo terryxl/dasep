@@ -195,7 +195,7 @@ export default function ChatHistory({
                   onToggleSelect={() => selection.toggle(turn.aiMsg!.id)}
                   onRequestSelect={(mode) => selection.enterWith(turn.aiMsg!.id, mode)}
                   executionSteps={thinkingChainEnabled ? turn.steps : []}
-                  streaming={turn.streaming}
+                  finalAnswer={turn.finalAnswer}
                   active={turn.active}
                   totalMs={
                     turn.userMsg && turn.aiMsg
@@ -252,7 +252,7 @@ function MessageRow({
   onToggleSelect,
   onRequestSelect,
   executionSteps,
-  streaming,
+  finalAnswer,
   active,
   totalMs,
   onLoadChain,
@@ -279,8 +279,8 @@ function MessageRow({
   onRequestSelect?: (mode: "favorite" | "delete") => void;
   /** 本轮执行过程步骤（仅 AI 消息传入）。 */
   executionSteps?: TurnStep[];
-  /** 是否正在流式输出（仅 AI 消息传入）。 */
-  streaming?: boolean;
+  /** 模型是否正在输出最终答案（非思考/工具阶段；仅 AI 消息传入）。 */
+  finalAnswer?: boolean;
   /** 该轮是否正在执行（当前活跃轮次；仅 AI 消息传入）。 */
   active?: boolean;
   /** 本轮思考+执行共用时（ms）：由外层按「AI 回复时间 - 用户提问时间」传入。 */
@@ -649,7 +649,7 @@ function MessageRow({
           reasoning={reasoning ?? msg.reasoning}
           extraReasonings={extraReasonings ?? []}
           steps={executionSteps ?? []}
-          streaming={streaming ?? false}
+          finalAnswer={finalAnswer ?? false}
           active={active ?? false}
           totalMs={totalMs}
           onExpand={onLoadChain}
@@ -657,54 +657,60 @@ function MessageRow({
         <div className={chat.bubble}>{renderText(msg.text)}</div>
         <AttachmentCard attachments={msg.attachments} />
         <div className={chat.meta}>
-          {!isStreaming && !selectionActive && (
+          {/* 日期 + 操作按钮整组：仅在本轮「执行结束」后显示（active=false 且非流式）。
+              执行中（思考/工具/流式阶段）一律隐藏，避免打断「思考执行」头行的呈现。 */}
+          {!active && !isStreaming && (
             <>
-              {tagButton(tagBtnRef)}
-              <button
-                className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
-                data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-                aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-                onClick={toggleContext}
-              >
-                {ICONS["link"]}
-              </button>
-              {iconBtn("copy", copied ? "已复制" : "复制", copy)}
-              {iconBtn("like", vote === "up" ? "取消点赞" : "点赞", () => onVote("up"), vote === "up")}
-              {iconBtn(
-                "dislike",
-                vote === "down" ? "取消点踩" : "点踩",
-                () => onVote("down"),
-                vote === "down",
+              {!selectionActive && (
+                <>
+                  {tagButton(tagBtnRef)}
+                  <button
+                    className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
+                    data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+                    aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+                    onClick={toggleContext}
+                  >
+                    {ICONS["link"]}
+                  </button>
+                  {iconBtn("copy", copied ? "已复制" : "复制", copy)}
+                  {iconBtn("like", vote === "up" ? "取消点赞" : "点赞", () => onVote("up"), vote === "up")}
+                  {iconBtn(
+                    "dislike",
+                    vote === "down" ? "取消点踩" : "点踩",
+                    () => onVote("down"),
+                    vote === "down",
+                  )}
+                  {iconBtn("download", "导出", exportMsg)}
+                  <span className={chat.moreWrap} ref={wrapRef}>
+                    <button
+                      className={chat.act}
+                      data-tip="更多操作"
+                      aria-label="更多操作"
+                      onClick={(e) =>
+                        anchor ? setAnchor(null) : setAnchor({ x: e.clientX, y: e.clientY })
+                      }
+                    >
+                      <IconDots />
+                    </button>
+                    {anchor && (
+                      <MoreMenu
+                        items={menuItems}
+                        style={{
+                          position: "fixed",
+                          right: "auto",
+                          bottom: "auto",
+                          width: "max-content",
+                          left: pos ? pos.x : anchor.x + 10,
+                          top: pos ? pos.y : anchor.y + 10,
+                        }}
+                      />
+                    )}
+                  </span>
+                </>
               )}
-              {iconBtn("download", "导出", exportMsg)}
-              <span className={chat.moreWrap} ref={wrapRef}>
-                <button
-                  className={chat.act}
-                  data-tip="更多操作"
-                  aria-label="更多操作"
-                  onClick={(e) =>
-                    anchor ? setAnchor(null) : setAnchor({ x: e.clientX, y: e.clientY })
-                  }
-                >
-                  <IconDots />
-                </button>
-                {anchor && (
-                  <MoreMenu
-                    items={menuItems}
-                    style={{
-                      position: "fixed",
-                      right: "auto",
-                      bottom: "auto",
-                      width: "max-content",
-                      left: pos ? pos.x : anchor.x + 10,
-                      top: pos ? pos.y : anchor.y + 10,
-                    }}
-                  />
-                )}
-              </span>
+              <span className={chat.time}>{fmtTime(msg.at)}</span>
             </>
           )}
-          <span className={chat.time}>{fmtTime(msg.at)}</span>
         </div>
         {tagOpen && (
           <TagPicker

@@ -300,6 +300,15 @@ export function IconSend() {
   );
 }
 
+/** 停止（实心圆角方块）——生成中替换发送图标，点击中断当前输出。 */
+export function IconStop() {
+  return (
+    <Svg sw={0}>
+      <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />
+    </Svg>
+  );
+}
+
 /** 搜索（放大镜）——市场搜索框。 */
 export function IconSearch() {
   return (
@@ -660,6 +669,7 @@ export const ICONS: Record<string, ReactNode> = {
   wifi: <IconWifi />,
   gear: <IconGear />,
   send: <IconSend />,
+  stop: <IconStop />,
   plus: <IconPlus />,
   pencil: <IconPencil />,
   bolt: <IconBolt />,

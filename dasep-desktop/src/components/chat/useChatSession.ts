@@ -17,7 +17,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DshFollowFrame, DshJsonValue } from "dasep-common";
+import type { DshFollowFrame, DshJsonValue, DshPromptContentPart } from "dasep-common";
 import { createRpcClient, type RpcClient } from "../../dsh/client.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import { friendlyModelError } from "../../dsh/modelProfile";
@@ -365,7 +365,21 @@ function eventToEntry(rec: Record<string, DshJsonValue>): Entry | null {
   return null;
 }
 
-export function useChatSession(sessionId: string | null): ChatSession {
+/** 可选的附件注入：把发送前的暂存附件上传并序列化为 prompt content part（由 useChatAttachments 提供）。 */
+export interface ChatSessionOptions {
+  /** 发送前调用：上传全部暂存附件，返回 DSH prompt content part；空列表返回 []。 */
+  attachmentParts?: (sessionId: string) => Promise<readonly DshPromptContentPart[]>;
+  /** 发送成功后调用：清空附件暂存。 */
+  onAttachmentsConsumed?: () => void;
+}
+
+export function useChatSession(sessionId: string | null, opts?: ChatSessionOptions): ChatSession {
+  // 附件序列化/清空回调：用 ref 持有，避免 submit 因依赖变化频繁重建。
+  const attachmentPartsRef = useRef(opts?.attachmentParts);
+  attachmentPartsRef.current = opts?.attachmentParts;
+  const onConsumedRef = useRef(opts?.onAttachmentsConsumed);
+  onConsumedRef.current = opts?.onAttachmentsConsumed;
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
@@ -889,16 +903,22 @@ export function useChatSession(sessionId: string | null): ChatSession {
       optimisticRef.current = [...optimisticRef.current, optimistic];
       flush();
       try {
+        // 发送前把暂存附件上传并序列化为 content part（无附件则返回 []）。
+        const extra: readonly DshPromptContentPart[] = attachmentPartsRef.current
+          ? await attachmentPartsRef.current(sid)
+          : [];
         await client.prompt({
           requestId,
           sessionId: sid,
           mode: "queue",
-          content: [{ type: "text", text: trimmed }],
+          content: [{ type: "text", text: trimmed }, ...extra],
         });
+        // 发送成功 → 清空附件暂存（失败路径不清除，便于用户移除后重试）。
+        onConsumedRef.current?.();
         log.info("聊天提交成功", {
           op: "send",
           where: "useChatSession.ts#submit",
-          fields: { sessionId: sid, requestId },
+          fields: { sessionId: sid, requestId, attachments: extra.length },
         });
         // 本轮开始执行：标记 working，供折叠块展示执行步骤。
         setWorking(true);

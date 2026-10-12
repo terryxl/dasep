@@ -12,6 +12,8 @@ import { useSessionPermission } from "../../hooks/useSessionPermission";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { ICONS, IconCollapse, IconExpand } from "../icons";
 import { useSlashCommands } from "../../hooks/useSlashCommands";
+import type { StagedAttachment } from "../../hooks/useChatAttachments";
+import { ComposerAttachments } from "./ComposerAttachments";
 import home from "../../styles/home.module.scss";
 import shell from "../../styles/layout.module.scss";
 
@@ -36,6 +38,8 @@ export default function Composer({
   onOpenSettings,
   sessionId,
   onSend,
+  attachments,
+  onRemoveAttachment,
 }: {
   text: string;
   onText: (v: string) => void;
@@ -50,6 +54,10 @@ export default function Composer({
   sessionId?: string | null;
   /** 提交一条消息（聊天页传入；缺省时维持原行为——只清空不提交，首页不受影响）。 */
   onSend?: (text: string) => void;
+  /** 待发送附件（拖拽/选择进来、发送前暂存）；为空不渲染。由聊天页透传，Composer 不持状态。 */
+  attachments?: StagedAttachment[];
+  /** 移除一枚待发送附件。 */
+  onRemoveAttachment?: (id: string) => void;
   /** 生成中状态提示：渲染在输入框容器内顶部，贴合输入框。会话错误不在这里，走聊天页顶部 Toast。 */
   statusTip?: { streaming: boolean };
 }) {
@@ -146,6 +154,9 @@ export default function Composer({
           <div className={home.quickbar}>
             <QuickChips onPick={onPickQuick} />
           </div>
+        )}
+        {attachments && attachments.length > 0 && (
+          <ComposerAttachments items={attachments} onRemove={onRemoveAttachment ?? (() => {})} />
         )}
         <div className={home.cArea}>
           <textarea
