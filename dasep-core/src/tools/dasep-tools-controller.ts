@@ -11,6 +11,8 @@ import type {
     DasepLogWriteArgs,
     DasepLogWriteResult,
     ILogger,
+    OpenFileAtLineArgs,
+    OpenFileAtLineResult,
     ReadAttachmentArgs,
     ReadAttachmentResult,
     RevealPathArgs,
@@ -22,6 +24,7 @@ import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, setSandboxM
 import { uploadDayLogsToSaaS } from '../logs/upload.ts'
 import { revealPath } from './reveal-path.ts'
 import { readAttachment } from './attachment-read.ts'
+import { openFileAtLine } from './open-file-at-line.ts'
 
 export interface DasepToolsControllerOptions {
     /** 配置目录（dev=仓库 config / prod=~/.dasep/config；DSH 进程经 dev-all 注入 DASEP_CONFIG_DIR）。 */
@@ -39,6 +42,7 @@ export interface DasepToolsController {
         [DASEP_TOOLS_METHODS.revealPath]: (args: RevealPathArgs) => Promise<RevealPathResult>
         [DASEP_TOOLS_METHODS.writeLog]: (args: DasepLogWriteArgs) => Promise<DasepLogWriteResult>
         [DASEP_TOOLS_METHODS.readAttachment]: (args: ReadAttachmentArgs) => Promise<ReadAttachmentResult>
+        [DASEP_TOOLS_METHODS.openFileAtLine]: (args: OpenFileAtLineArgs) => Promise<OpenFileAtLineResult>
         [DASEP_TOOLS_METHODS.setSandboxMode]: (args: { mode: string }) => Promise<{ ok: boolean; mode: string }>
     }
 }
@@ -109,6 +113,25 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                 }
                 return result
             },
+            // 打开本地文件（可选定位到行）：本地链接 #L24/#L24-L30 语义。
+            // 能力在 tools/open-file-at-line.ts；VS Code --goto 优先，fallback 默认应用打开。
+            [DASEP_TOOLS_METHODS.openFileAtLine]: async (args) => {
+                const path = typeof args?.path === 'string' ? args.path : ''
+                const result = await openFileAtLine(args ?? { path: '', line: undefined })
+                if (!result.ok) {
+                    logger.warn(`[dasep-tools] fs/openFileAtLine 未成功：path=${path} err=${result.error ?? '未知'}`)
+                } else if (result.line && !result.viaEditor) {
+                    logger.warn(`[dasep-tools] fs/openFileAtLine 已用默认应用打开（未定位行）：path=${path}:${result.line}`)
+                }
+                return result
+            },
+            // 推送当前会话沙箱档到 Node 侧（skill-guard escalation 归一化读此值）。
+            [DASEP_TOOLS_METHODS.setSandboxMode]: async (args) => {
+              const mode = typeof args?.mode === 'string' ? args.mode : ''
+              const applied = setSandboxMode(mode)
+              logger.debug(`[dasep-tools] sandbox/setMode → ${applied}`)
+              return { ok: true, mode: applied }
+            },
             /**
              * 前端日志落盘（WebView 唯一的落盘通道）。
              *
@@ -117,13 +140,6 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
              * 逐条按 `scope` 派生 logger；`op` / `where` 并入结构化字段（用户要求
              * 「日志要含操作 + 所在文件类方法」）。整批失败不抛（信封回 `ok:false`）。
              */
-            // 推送当前会话沙箱档到 Node 侧（skill-guard escalation 归一化读此值）。
-            [DASEP_TOOLS_METHODS.setSandboxMode]: async (args) => {
-              const mode = typeof args?.mode === 'string' ? args.mode : ''
-              const applied = setSandboxMode(mode)
-              logger.debug(`[dasep-tools] sandbox/setMode → ${applied}`)
-              return { ok: true, mode: applied }
-            },
             [DASEP_TOOLS_METHODS.writeLog]: async (args) => {
                 const list: DasepLogEntry[] = Array.isArray(args?.entries) ? args.entries : []
                 let written = 0

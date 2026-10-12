@@ -216,8 +216,14 @@
 
 验证：`tsc --noEmit`（exit 0）+ `vite build`（built in 11.34s，exit 0）。**需重启 DSH 进程**加载新 dasep-core dist 后生效。
 
+### 已完成（本地文件链接行定位 + 完整语法高亮）
+
+* **完整语法高亮（shiki）**：新增 `dasep-desktop/src/components/chat/markdown/highlight.ts`——`shiki/core` 同步核心 + `engine/javascript`（JS 正则引擎，无 oniguruma WASM）+ CSS 变量主题（`--shiki-*`，深色配色集中在 `markdown.module.scss` 的 `.codeBlock` 内）。boot 常用语言集（typescript/shellscript/json/python/go/rust/yaml/html/css/sql/markdown/diff/java/cpp/c），TS 一族统一走 typescript grammar（同 DSH）。`CodeBlock.tsx` 接入：逐行 HTML（`dangerouslySetInnerHTML`，内容已转义），未知语言 / shiki 失败 → 纯文本兜底；diff 也走 shiki（失败退行首着色）。**新增依赖** `shiki @shikijs/langs @shikijs/engine-javascript@4.5.0`。
+* **本地文件链接行定位**：`FileLink.tsx` 新增 `parseLine` 解析 `#L24` / `#L24-L30`（对齐 DSH `file-link.ts`）；后端新增 RPC `dasep/fs/openFileAtLine`（common 契约 + `dasep-core/tools/open-file-at-line.ts` + controller 注册 + `client.ts` 暴露）：优先 VS Code CLI `code --goto <path>:<line>` 精确定位，未装编辑器则 fallback 默认应用打开（结果 `viaEditor:false` + error 说明无法定位行）。按钮文案按行号显示「跳转 L24」，tip 显示 `path:line`。
+
+> 依赖安装注意：pnpm 跨盘（C 盘 store → E 盘 node_modules）无法硬链接，需在项目 `.npmrc` 固化
+> `store-dir=E:\.pnpm-store` + `package-import-method=copy`（本次已写入），安装命令去掉 `--store-dir` 参数即可。
+
 ### 待办（P2）
 
-* 本地文件链接 `#L24` 行定位、链接分类图标。
-* 完整语法高亮（现为基础着色）。
 * DSH 式流式冻结优化（现 `useMemo` 全量重渲，纯文本无压力；流式长文本可后续加）。

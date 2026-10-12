@@ -38,18 +38,33 @@ function basename(p: string): string {
   return i >= 0 ? t.slice(i + 1) : t;
 }
 
-/** 本地文件链接：模型回复 / 用户消息 markdown 里的本地路径 → 点击用默认应用打开/预览。
- * 相对路径按当前工作空间 cwd resolve；组件自洽，调用方只传链接文本。 */
+/** 解析本地链接的 GitHub 风格行片段：`file#L24` / `file#L24-L30` → {path, line}。 */
+function parseLine(href: string): { path: string; line?: number } {
+  const hash = href.indexOf("#");
+  const path = hash < 0 ? href : href.slice(0, hash);
+  if (hash < 0) return { path };
+  const m = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/.exec(href.slice(hash + 1));
+  if (!m) return { path };
+  return { path, line: Number(m[1]) };
+}
+
+/** 本地文件链接：模型回复 / 用户消息 markdown 里的本地路径 → 点击打开/预览。
+ * 相对路径按当前工作空间 cwd resolve；`#L24` 行片段 → 优先 VS Code 定位到行，fallback 默认应用。
+ * 组件自洽，调用方只传链接文本。 */
 export function FileLink({ href }: { href: string }) {
   const { currentPath } = useWorkspace();
   const [opening, setOpening] = useState(false);
-  const abs = useMemo(() => resolvePath(currentPath, href), [currentPath, href]);
-  const name = basename(href);
+  const parsed = useMemo(() => parseLine(href), [href]);
+  const abs = useMemo(() => resolvePath(currentPath, parsed.path), [currentPath, parsed.path]);
+  const name = basename(parsed.path);
   const onOpen = async () => {
     setOpening(true);
     try {
-      const res = await client().openWorkspacePath(abs);
-      log.info("打开本地文件链接", { op: "open", where: "chat/markdown/FileLink.tsx#onOpen", fields: { path: abs, ok: (res as { opened?: boolean }).opened === true } });
+      const res = await client().openFileAtLine(abs, parsed.line);
+      log.info("打开本地文件链接", {
+        op: "open", where: "chat/markdown/FileLink.tsx#onOpen",
+        fields: { path: abs, line: parsed.line, ok: res.opened === true, viaEditor: res.viaEditor === true, error: res.error },
+      });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       log.error("打开本地文件链接失败", { op: "open", where: "chat/markdown/FileLink.tsx#onOpen", fields: { path: abs, error: msg } });
@@ -58,10 +73,10 @@ export function FileLink({ href }: { href: string }) {
     }
   };
   return (
-    <button type="button" className={md.fileLink} onClick={() => void onOpen()} data-tip={`打开文件：${abs}`}>
+    <button type="button" className={md.fileLink} onClick={() => void onOpen()} data-tip={`打开文件：${abs}${parsed.line ? `:${parsed.line}` : ""}`}>
       <span className={md.fileLinkIcon}><FileTypeIcon name={name} size={16} /></span>
       <span className={md.fileLinkName}>{name}</span>
-      <span className={md.fileLinkAction}>{opening ? "打开中…" : "打开"}</span>
+      <span className={md.fileLinkAction}>{opening ? "打开中…" : parsed.line ? `跳转 L${parsed.line}` : "打开"}</span>
     </button>
   );
 }

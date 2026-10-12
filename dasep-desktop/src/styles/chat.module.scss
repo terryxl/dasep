@@ -777,6 +777,54 @@
 .chain-tool { border-left-color: #f59e0b; }
 .chain-toolResult { border-left-color: #64748b; }
 
+/* 轮次分组：用户提问 + 执行过程 + AI 回复 */
+.turn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 执行过程折叠块（内联在 AI 消息正文上方） */
+.execBlock {
+  margin: 2px 0 6px;
+  border: 1px solid var(--white-10, rgba(255,255,255,0.08));
+  border-radius: 8px;
+  background: var(--white-04, rgba(255,255,255,0.03));
+  overflow: hidden;
+}
+.execHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-3, #9aa3b2);
+  user-select: none;
+  &:hover {
+    background: var(--white-06, rgba(255,255,255,0.05));
+  }
+  svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+}
+.execIcon {
+  display: inline-flex;
+  align-items: center;
+}
+.execTitle {
+  font-weight: 500;
+}
+.execBody {
+  padding: 4px 0;
+  border-top: 1px solid var(--white-08, rgba(255,255,255,0.06));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 /* 历史区状态层：打开 loading / error+重试 / 空态 / 重试本消息 */
 .histState {
   flex: 1;

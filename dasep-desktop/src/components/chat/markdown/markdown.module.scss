@@ -52,6 +52,35 @@
   border-radius: 10px;
   background: #16181d;
   overflow: hidden;
+  /* shiki CSS 变量主题（深色，对应 highlight.ts 的 createCssVariablesTheme）；token 的
+     color 直接引用这些变量，集中在这里配色、不散落在 JS。 */
+  --shiki-color: #d5d8de;
+  --shiki-token-keyword: #c678dd;
+  --shiki-token-string: #98c379;
+  --shiki-token-comment: #5c6370;
+  --shiki-token-number: #d19a66;
+  --shiki-token-function: #61afef;
+  --shiki-token-parameter: #e06c75;
+  --shiki-token-type: #56b6c2;
+  --shiki-token-constant: #d19a66;
+  --shiki-token-property: #e5c07b;
+  --shiki-token-constructor: #61afef;
+  --shiki-token-symbol: #e5c07b;
+  --shiki-token-important: #c678dd;
+  --shiki-token-variable: #d5d8de;
+  --shiki-token-regexp: #98c379;
+  --shiki-token-punctuation: #abb2bf;
+  --shiki-token-decorator: #e5c07b;
+  --shiki-token-namespace: #e06c75;
+  --shiki-token-operator: #56b6c2;
+  --shiki-token-annotation: #abb2bf;
+  --shiki-token-meta: #e06c75;
+  --shiki-token-class: #61afef;
+  --shiki-token-tag: #e06c75;
+  --shiki-token-marker: #e5c07b;
+  --shiki-token-link: #61afef;
+  --shiki-token-error: #f7768e;
+  --shiki-token-attribute: #e5c07b;
 }
 .codeHead {
   display: flex;

@@ -85,6 +85,8 @@ export interface ChatSession {
   retryLastMessage(): Promise<boolean>;
   createNewSession(): void;
   removeMessage(id: string): void;
+  /** 按需加载历史 chain（执行过程数据）：用户展开执行过程块时调用，snapshot 时不构建。 */
+  loadChain(): void;
 }
 
 /* ── 线协议局部精确类型（传输层是 DshJsonValue，这里在 hook 内窄化） ──
@@ -396,6 +398,10 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const aliveRef = useRef(true);
   // 等待模型首次回复的超时状态：submit 成功后挂起，收到 assistant 帧/事件即清除；超时触发兜底提示。
   const pendingRef = useRef<{ requestId: string; timer: ReturnType<typeof setTimeout> | null; fired: boolean } | null>(null);
+  // snapshot 原始事件记录（延迟构建 chain 用：历史加载时不遍历构建执行过程，展开时才构建）。
+  const snapshotRecordsRef = useRef<Record<string, DshJsonValue>[]>([]);
+  // chain 是否已按需加载过（避免重复构建）。
+  const chainLoadedRef = useRef(false);
 
   const { currentPath } = useWorkspace();
   const currentPathRef = useRef(currentPath);
@@ -683,23 +689,21 @@ export function useChatSession(sessionId: string | null): ChatSession {
         lastEventSeqRef.current = frame.cursor;
         setHasMore(frame.hasMore);
         const durable: Entry[] = [];
-        const chainEnabled = getModelChainEnabled();
         // 重置"发送给模型的上下文"后按序重建（增量事件会接着维护，见 applyEvent）。
         ctxRef.current = [];
-        const chainHistory: ChainEntry[] = [];
+        // 性能优化：snapshot 时不遍历构建 chain（执行过程数据延迟加载）。
+        // 只存原始 records，等用户展开执行过程块时才构建。
+        snapshotRecordsRef.current = frame.records.map((r) => asRecord(r) ?? {});
         for (const recJson of frame.records) {
           const ev = asRecord(asRecord(recJson)?.event);
           if (!ev) continue;
           const entry = eventToEntry(ev);
           if (entry) durable.push(entry);
-          if (chainEnabled) {
-            const ce = toChainWithContext(ev, ctxRef.current);
-            if (ce) chainHistory.push(ce);
-          }
         }
         durableRef.current = durable;
-        // 开关关闭时不收集历史调用链（防性能开销）。
-        setChain(chainEnabled ? chainHistory : []);
+        // 历史 chain 默认空（延迟加载）；当前流式轮次的 chain 由 applyEvent 增量追加。
+        chainLoadedRef.current = false;
+        setChain([]);
         streamRef.current = null;
         setStreaming(false);
         // 重连 / 首屏开屏时，进行中的 assistant 流基线 → 重建为流式消息。
@@ -1031,6 +1035,32 @@ export function useChatSession(sessionId: string | null): ChatSession {
     [activeId, flush],
   );
 
+  /**
+   * 按需加载历史 chain：snapshot 时不遍历构建，用户展开执行过程块时调用。
+   * 只构建一次（chainLoadedRef 守卫），之后增量事件由 applyEvent 追加。
+   */
+  const loadChain = useCallback(() => {
+    if (chainLoadedRef.current) return;
+    if (!getModelChainEnabled()) return;
+    chainLoadedRef.current = true;
+    const records = snapshotRecordsRef.current;
+    if (records.length === 0) return;
+    ctxRef.current = [];
+    const built: ChainEntry[] = [];
+    for (const recJson of records) {
+      const ev = asRecord(asRecord(recJson)?.event);
+      if (!ev) continue;
+      const ce = toChainWithContext(ev, ctxRef.current);
+      if (ce) built.push(ce);
+    }
+    setChain((prev) => {
+      // 合并增量已追加的（当前流式轮次）：去重 by seq
+      const seen = new Set(built.map((b) => b.seq));
+      const tail = prev.filter((p) => !seen.has(p.seq));
+      return [...built, ...tail];
+    });
+  }, []);
+
   return {
     messages,
     sessionId: activeId,
@@ -1048,5 +1078,6 @@ export function useChatSession(sessionId: string | null): ChatSession {
     retryLastMessage,
     createNewSession,
     removeMessage,
+    loadChain,
   };
 }

@@ -30,6 +30,13 @@ export const DASEP_TOOLS_METHODS = {
      */
     readAttachment: 'fs/readAttachment',
     /**
+     * 打开本地文件（可选定位到行）。能力：dasep-core/tools/open-file-at-line.ts。
+     *
+     * 优先用 VS Code CLI `code --goto path:line` 精确定位（本地文件链接 `#L24` / `#L24-L30`
+     * 的语义）；未安装编辑器则 fallback 系统默认应用打开（无法定位到行，结果里说明）。
+     */
+    openFileAtLine: 'fs/openFileAtLine',
+    /**
      * 前端操作 / 异常日志落盘（能力：工具控制器 → `ILogger` → `FileLogStore`）。
      *
      * 前端跑在 WebView（浏览器 realm）：**没有文件系统、没有 ctx**，只能经此 RPC 把日志
@@ -161,5 +168,32 @@ export interface ReadAttachmentResult {
     /** 文件内容 base64（文本/图片预览用；超限或非可读时省略）。 */
     base64?: string
     /** 失败原因（`ok` 为假时给出）。 */
+    error?: string
+}
+
+/* ── fs/openFileAtLine：打开本地文件（可选定位到行，本地链接 #L24 语义） ───────── */
+
+/** fs/openFileAtLine 请求参数（信封 payload.args）。 */
+export interface OpenFileAtLineArgs {
+    /** 宿主绝对路径。 */
+    path: string
+    /** 目标行号（≥1）；缺省/无效则不定位、仅打开。 */
+    line?: number
+}
+
+/** fs/openFileAtLine 结果（**不抛**：`ok:false` 时 `error` 带原因）。 */
+export interface OpenFileAtLineResult {
+    ok: boolean
+    /** 是否已把文件交给某个应用（VS Code / 默认应用；成功时 true）。 */
+    opened: boolean
+    /** true=经编辑器（VS Code --goto）定位到行；false=默认应用打开（无法定位行）。 */
+    viaEditor: boolean
+    /** 回显路径。 */
+    path: string
+    /** 回显行号（若有）。 */
+    line?: number
+    /** 实际执行命令（便于日志定位）。 */
+    command?: string
+    /** 失败 / 无法定位原因（`ok:false` 或 `viaEditor:false` 时说明）。 */
     error?: string
 }

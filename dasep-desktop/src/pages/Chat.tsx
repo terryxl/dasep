@@ -88,6 +88,9 @@ export default function Chat({
         <ChatHistory
           key={`${session.sessionId ?? "new"}-${enterTick}`}
           messages={session.messages}
+          chain={session.chain}
+          streaming={session.streaming}
+          onLoadChain={() => session.loadChain()}
           sessionId={session.sessionId}
           status={session.status}
           error={session.error}

@@ -8,13 +8,15 @@ import MoreMenu, { type MoreMenuItem } from "../MoreMenu";
 import TagPicker from "./TagPicker";
 import MessageScrubber from "./MessageScrubber";
 import { tagColorVar, type ChatTag } from "../../data/chatTags";
-import type { ChatMessage } from "./useChatSession";
+import type { ChatMessage, ChainEntry } from "./useChatSession";
 import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard } from "./markdown/AttachmentCard";
 import { createRpcClient } from "../../dsh/client.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import { type MessageSelection } from "./message-selection/useMessageSelection";
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
+import ExecutionBlock from "./turn/ExecutionBlock";
+import { useTurns, type TurnStep } from "./turn/useTurns";
 
 const log = uiLogger("dasep-ui.chat-message-meta");
 
@@ -29,6 +31,9 @@ const log = uiLogger("dasep-ui.chat-message-meta");
  *  hasMore 时在消息列表顶部显示「加载更早消息」。 */
 export default function ChatHistory({
   messages,
+  chain,
+  streaming,
+  onLoadChain,
   sessionId,
   status,
   error,
@@ -42,6 +47,12 @@ export default function ChatHistory({
   selection,
 }: {
   messages: ChatMessage[];
+  /** 会话调用链（思考 / 工具调用 / 工具结果 / 临时输出），用于内联执行过程块。 */
+  chain: ChainEntry[];
+  /** 是否正在流式输出（决定执行过程块展开/折叠）。 */
+  streaming: boolean;
+  /** 用户展开执行过程块时触发：按需加载历史 chain（snapshot 时不构建）。 */
+  onLoadChain?: () => void;
   /** 当前会话 id（消息级元数据 dasep_message_meta 的复合键之一）。 */
   sessionId: string | null;
   /** 会话打开状态：loading / ready / error（对齐 DSH openState）。 */
@@ -103,6 +114,9 @@ export default function ChatHistory({
     [onScroll, sbRef],
   );
 
+  // 把扁平 messages + chain 聚合成轮次（用户提问 → 执行过程 → AI 回复）。
+  const turns = useTurns(messages, chain, streaming);
+
   // 消息变化（新消息 / 流式输出）且用户在近底部 → 滚到底；加载更早则保持当前位置。
   useEffect(() => {
     const el = boxRef.current;
@@ -138,21 +152,42 @@ export default function ChatHistory({
               </button>
             </div>
           )}
-          {messages.map((m) => (
-            <MessageRow
-              key={m.id}
-              msg={m}
-              sessionId={sessionId}
-              tagOptions={tagOptions}
-              onQuote={onQuote}
-              onNewSession={onNewSession}
-              onDelete={onDelete}
-              onTagsChange={onMsgTags}
-              selectionActive={selection.active}
-              selected={selection.isSelected(m.id)}
-              onToggleSelect={() => selection.toggle(m.id)}
-              onRequestSelect={(mode) => selection.enterWith(m.id, mode)}
-            />
+          {turns.map((turn, ti) => (
+            <div key={ti} className={chat.turn}>
+              {turn.userMsg && (
+                <MessageRow
+                  msg={turn.userMsg}
+                  sessionId={sessionId}
+                  tagOptions={tagOptions}
+                  onQuote={onQuote}
+                  onNewSession={onNewSession}
+                  onDelete={onDelete}
+                  onTagsChange={onMsgTags}
+                  selectionActive={selection.active}
+                  selected={selection.isSelected(turn.userMsg.id)}
+                  onToggleSelect={() => selection.toggle(turn.userMsg!.id)}
+                  onRequestSelect={(mode) => selection.enterWith(turn.userMsg!.id, mode)}
+                />
+              )}
+              {turn.aiMsg && (
+                <MessageRow
+                  msg={turn.aiMsg}
+                  sessionId={sessionId}
+                  tagOptions={tagOptions}
+                  onQuote={onQuote}
+                  onNewSession={onNewSession}
+                  onDelete={onDelete}
+                  onTagsChange={onMsgTags}
+                  selectionActive={selection.active}
+                  selected={selection.isSelected(turn.aiMsg.id)}
+                  onToggleSelect={() => selection.toggle(turn.aiMsg!.id)}
+                  onRequestSelect={(mode) => selection.enterWith(turn.aiMsg!.id, mode)}
+                  executionSteps={turn.steps}
+                  streaming={turn.streaming}
+                  onLoadChain={onLoadChain}
+                />
+              )}
+            </div>
           ))}
           {status === "loading" && messages.length === 0 && (
             <div className={chat.histState}>加载对话中…</div>
@@ -196,6 +231,9 @@ function MessageRow({
   selected,
   onToggleSelect,
   onRequestSelect,
+  executionSteps,
+  streaming,
+  onLoadChain,
 }: {
   msg: ChatMessage;
   sessionId: string | null;
@@ -213,6 +251,12 @@ function MessageRow({
   onToggleSelect?: () => void;
   /** 点单条动作入口：进入多选并选中本条（替代直接操作）。 */
   onRequestSelect?: (mode: "favorite" | "delete") => void;
+  /** 本轮执行过程步骤（仅 AI 消息传入）。 */
+  executionSteps?: TurnStep[];
+  /** 是否正在流式输出（仅 AI 消息传入）。 */
+  streaming?: boolean;
+  /** 展开执行过程块时触发：按需加载历史 chain。 */
+  onLoadChain?: () => void;
 }) {
   // 流式条目（未定稿）id 为 stream:*：回复未完成时不显示操作按钮。
   const isStreaming = msg.id.startsWith("stream:");
@@ -573,12 +617,12 @@ function MessageRow({
       <span className={chat.avatar}>D</span>
       <div className={chat.col}>
         <div className={chat.name}>Dasep</div>
-        {msg.reasoning ? (
-          <details className={chat.thinking} open={isStreaming}>
-            <summary>思考过程</summary>
-            <div className={chat.thinkingBody}>{renderText(msg.reasoning)}</div>
-          </details>
-        ) : null}
+        <ExecutionBlock
+          reasoning={msg.reasoning}
+          steps={executionSteps ?? []}
+          streaming={streaming ?? false}
+          onExpand={onLoadChain}
+        />
         <div className={chat.bubble}>{renderText(msg.text)}</div>
         <AttachmentCard attachments={msg.attachments} />
         <div className={chat.meta}>

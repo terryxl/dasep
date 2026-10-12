@@ -32,6 +32,7 @@ import { createDshRpc, type DshRpcCaller } from './rpc.ts'
 import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common/dsh-tools'
 import type { DasepLogEntry, DasepLogWriteResult, RevealPathResult, UploadDayLogsResult } from 'dasep-common'
 import type { ReadAttachmentResult } from 'dasep-common'
+import type { OpenFileAtLineResult } from 'dasep-common'
 import type { SessionMetaRow, MessageMetaRow } from 'dasep-common'
 // DSH 聊天 / 实时流 契约（dasep-common 契约层，浏览器安全）。
 import type {
@@ -458,6 +459,8 @@ export interface DasepClient {
   removeMessageMeta(sessionId: string, messageId: string): Promise<void>
   /** 读取 DSH 附件内容（附件卡片预览 / 打开所在目录）。 */
   readAttachment(attachmentId: string): Promise<ReadAttachmentResult>
+  /** 打开本地文件（可选定位到行）：VS Code --goto 优先，fallback 默认应用打开。 */
+  openFileAtLine(path: string, line?: number): Promise<OpenFileAtLineResult>
   /** 删除一个会话的全部元数据（会话元数据 + 该会话全部消息元数据）；删除会话时同步清理。 */
   deleteSessionMeta(sessionId: string): Promise<void>
   /** 归档一个会话（workspace 通道：会话从工作空间分组/列表消失）。 */
@@ -660,6 +663,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<ReadAttachmentResult>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.readAttachment}`,
         { args: { attachmentId } },
+      ),
+    openFileAtLine: (path: string, line?: number) =>
+      caller.call<OpenFileAtLineResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.openFileAtLine}`,
+        { args: { path, ...(typeof line === 'number' ? { line } : {}) } },
       ),
     deleteSessionMeta: async (sessionId: string) => {
       await caller.call<void>(`${DASEP_META_CHANNEL}/sessionMeta/remove`, { args: { sessionId } })
