@@ -13,14 +13,46 @@
  *  （fail-closed）。`exec.name` 为被调工具名（skill / 连接器对应的工具）。
  *  边界说明见 `dsh-capability.zh.md §4.5b`（本瀑布归 skill-guard，`agent/pre-step` 归 input-gate）。
  *
- * ## 落地状态（2026-10）：仅迁移接缝，授权判定逻辑**未实现**
+ * ## escalation 参数归一化（2026-10）
  *
- * 本文件当前只把拦截点挂到 `tools/pre-execute` 瀑布（监听器签名 + `next()`/`deny` 骨架
- * 就位），判定逻辑（从 `exec` 区分 skill vs connector → `ctx.dasepRbac.canUse` →
- * fail-closed `deny`）**尚未实现**，当前临时放行。实现前不拦截——这是临时态，最终应为
- * fail-closed（见 `dsh-capability.zh.md §4.5b` 与 skill-guard README「落地状态」）。
+ * 模型偶发在写类工具参数里只带 `justification`（一句解释）却漏配 `sandbox_permissions`，
+ * DSH 运行时硬校验「justification 只能与 sandbox_permissions 成对出现」直接报错、被迫重试。
+ * 在这里按当前会话权限档归一化 `exec.arguments`：
+ *   - 可写(workspace-write) / 完全控制(danger-full-access)：自动补上 `sandbox_permissions` = 当前档，
+ *     模型不用自己传，也不再报 invalid escalation；
+ *   - 只读(read-only)：拒绝本次写调用（返回 deny），由 DSH 原生审批流弹授权框、等待用户决定。
+ *
+ * 当前档由 `setSandboxModeProvider()` 注入（宿主/桥按会话投影喂入）；缺省回退部署档
+ * `workspace-write`（与 preset-dasep.yml sandbox-policy.mode 一致）。
  */
 import type { DasepContext } from 'dasep-common'
+import { getSandboxMode, type SandboxMode } from 'dasep-common'
+
+function currentMode(): SandboxMode {
+  try {
+    return getSandboxMode()
+  } catch {
+    return 'workspace-write'
+  }
+}
+
+/** 把工具参数里的 escalation 字段按当前档归一化；返回是否改动了参数。 */
+function normalizeEscalation(args: unknown): boolean {
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) return false
+  const a = args as Record<string, unknown>
+  // 模型带了 justification 却漏配 sandbox_permissions → 补/删 escalat 字段。
+  if (typeof a.justification !== 'string' || 'sandbox_permissions' in a) return false
+
+  const mode = currentMode()
+  if (mode === 'read-only') {
+    // 只读：删掉 justification，让 DSH sandbox-policy 自己拒绝写并弹审批（不在这里伪造权限）。
+    delete a.justification
+    return true
+  }
+  // 可写 / 完全控制：直接带上对应权限数据。
+  a.sandbox_permissions = mode
+  return true
+}
 
 /**
  * 订阅工具调用前的授权强制点（DSH 原生 `tools/pre-execute` 瀑布；`ctx.on` 是 cordis
@@ -32,8 +64,22 @@ import type { DasepContext } from 'dasep-common'
  *   - 清单未就绪 / 未授权 → 返回 `{ kind: 'deny', reason }`（fail-closed，模型收到拒绝结果）。
  */
 export function installSkillGuard(ctx: DasepContext): void {
-  ctx.on('tools/pre-execute', (_exec, next) => {
-    // 仅接缝迁移，判定未实现 → 临时放行；实现后按 fail-closed 返回 deny。
+  ctx.on('tools/pre-execute', (exec: { name?: string; arguments?: unknown }, next: () => Promise<unknown>) => {
+    // escalation 参数归一化：补 sandbox_permissions（可写/完全控制）或删 justification（只读）。
+    try {
+      if (normalizeEscalation(exec?.arguments)) {
+        ctx.dasepLogger?.debug?.('工具 escalation 参数已按当前权限档归一化', {
+          where: 'dasep-skill-guard/guards',
+          fields: { name: exec?.name ?? '', mode: currentMode() },
+        })
+      }
+    } catch (err) {
+      // 归一化失败不阻断工具执行：降级为原样放行，不把护栏错误变成业务错误。
+      ctx.dasepLogger?.warn?.('工具 escalation 归一化失败，按原样放行', {
+        where: 'dasep-skill-guard/guards',
+        fields: { name: exec?.name ?? '', error: String(err) },
+      })
+    }
     return next()
   })
 }

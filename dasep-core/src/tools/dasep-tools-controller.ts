@@ -11,14 +11,17 @@ import type {
     DasepLogWriteArgs,
     DasepLogWriteResult,
     ILogger,
+    ReadAttachmentArgs,
+    ReadAttachmentResult,
     RevealPathArgs,
     RevealPathResult,
     UploadDayLogsArgs,
     UploadDayLogsResult,
 } from 'dasep-common'
-import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger } from 'dasep-common'
+import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, setSandboxMode } from 'dasep-common'
 import { uploadDayLogsToSaaS } from '../logs/upload.ts'
 import { revealPath } from './reveal-path.ts'
+import { readAttachment } from './attachment-read.ts'
 
 export interface DasepToolsControllerOptions {
     /** 配置目录（dev=仓库 config / prod=~/.dasep/config；DSH 进程经 dev-all 注入 DASEP_CONFIG_DIR）。 */
@@ -35,6 +38,8 @@ export interface DasepToolsController {
         [DASEP_TOOLS_METHODS.uploadDayLogs]: (args: UploadDayLogsArgs) => Promise<UploadDayLogsResult>
         [DASEP_TOOLS_METHODS.revealPath]: (args: RevealPathArgs) => Promise<RevealPathResult>
         [DASEP_TOOLS_METHODS.writeLog]: (args: DasepLogWriteArgs) => Promise<DasepLogWriteResult>
+        [DASEP_TOOLS_METHODS.readAttachment]: (args: ReadAttachmentArgs) => Promise<ReadAttachmentResult>
+        [DASEP_TOOLS_METHODS.setSandboxMode]: (args: { mode: string }) => Promise<{ ok: boolean; mode: string }>
     }
 }
 
@@ -95,6 +100,15 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                 }
                 return result
             },
+            // 读取 DSH 附件内容（附件卡片预览 / 打开所在目录的前端数据源）。
+            // 能力在 tools/attachment-read.ts；attachmentId → sha256 内容寻址路径。
+            [DASEP_TOOLS_METHODS.readAttachment]: async (args) => {
+                const result = await readAttachment(args ?? { attachmentId: '' })
+                if (!result.ok) {
+                    logger.warn(`[dasep-tools] fs/readAttachment 未成功：id=${result.attachmentId} err=${result.error ?? '未知'}`)
+                }
+                return result
+            },
             /**
              * 前端日志落盘（WebView 唯一的落盘通道）。
              *
@@ -103,6 +117,13 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
              * 逐条按 `scope` 派生 logger；`op` / `where` 并入结构化字段（用户要求
              * 「日志要含操作 + 所在文件类方法」）。整批失败不抛（信封回 `ok:false`）。
              */
+            // 推送当前会话沙箱档到 Node 侧（skill-guard escalation 归一化读此值）。
+            [DASEP_TOOLS_METHODS.setSandboxMode]: async (args) => {
+              const mode = typeof args?.mode === 'string' ? args.mode : ''
+              const applied = setSandboxMode(mode)
+              logger.debug(`[dasep-tools] sandbox/setMode → ${applied}`)
+              return { ok: true, mode: applied }
+            },
             [DASEP_TOOLS_METHODS.writeLog]: async (args) => {
                 const list: DasepLogEntry[] = Array.isArray(args?.entries) ? args.entries : []
                 let written = 0

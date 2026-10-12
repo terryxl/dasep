@@ -22,12 +22,22 @@ export const DASEP_TOOLS_METHODS = {
     /** 在宿主机文件管理器里定位一个路径（能力：dasep-core/tools/reveal-path.ts）。 */
     revealPath: 'fs/revealPath',
     /**
+     * 按 DSH 附件引用读取真实附件内容（能力：dasep-core/tools/attachment-read.ts）。
+     *
+     * DSH 附件是**内容寻址**存储：`attachmentId` 形如 `sha256:<64hex>`，真实文件位于
+     * `<DSH_HOME>/attachments/v1/objects/<sha256前2位>/<sha256>`。前端跑在 WebView 读不了
+     * 本地文件，故由本 RPC resolve 路径 + 读内容（base64）+ 元数据（size / mtime / mime）。
+     */
+    readAttachment: 'fs/readAttachment',
+    /**
      * 前端操作 / 异常日志落盘（能力：工具控制器 → `ILogger` → `FileLogStore`）。
      *
      * 前端跑在 WebView（浏览器 realm）：**没有文件系统、没有 ctx**，只能经此 RPC 把日志
      * 送到 Node 侧（DSH 进程）落 `~/.dasep/logs/<日期>/app.log`。见 dasep-desktop/src/dsh/log.ts。
      */
     writeLog: 'log/write',
+    /** 推送当前会话沙箱权限档到 Node 侧（skill-guard escalation 归一化用）。 */
+    setSandboxMode: 'sandbox/setMode',
 } as const
 
 /** logs/uploadDay 请求参数（信封 payload.args）。日期支持 2026-10-07 / 2026-10-7 / 2026/10/7。 */
@@ -123,4 +133,33 @@ export interface DshToolsResponseEnvelope<T = unknown> {
     result:
         | { ok: true; value: T }
         | { ok: false; error: { code: string; message: string; details: Record<string, unknown> } }
+}
+
+/* ── fs/readAttachment：读取 DSH 附件内容（附件卡片预览 / 打开所在目录） ───────── */
+
+/** fs/readAttachment 请求参数（信封 payload.args）。 */
+export interface ReadAttachmentArgs {
+    /** DSH 附件引用（`sha256:<64hex>`，见 message content 的 file/image 块 attachmentId）。 */
+    attachmentId: string
+}
+
+/** fs/readAttachment 结果（**不抛**：`ok:false` 时 `error` 带原因）。 */
+export interface ReadAttachmentResult {
+    ok: boolean
+    /** 回显附件引用。 */
+    attachmentId: string
+    /** resolve 出的宿主绝对路径（失败时可能为空）。 */
+    path: string
+    /** 附件展示名（由 attachmentId 派生或调用方传入；失败时为空）。 */
+    name: string
+    /** 字节数（stat 成功时给出）。 */
+    size: number
+    /** 文件修改时间（epoch ms，= 附件"创建/生成时间"，stat 成功时给出）。 */
+    mtimeMs: number
+    /** 推断的 MIME 类型（按扩展名/内容嗅探；未知为空）。 */
+    mime: string
+    /** 文件内容 base64（文本/图片预览用；超限或非可读时省略）。 */
+    base64?: string
+    /** 失败原因（`ok` 为假时给出）。 */
+    error?: string
 }

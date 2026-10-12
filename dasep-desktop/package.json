@@ -14,10 +14,14 @@
     "dsh:host": "pnpm build:web && node ../scripts/make-overlay.mjs && cd ../vendor/deepseek-harness && set \"DSH_HOME=%USERPROFILE%\\.dasep\\dsh\" && pnpm dsh --profile dasep --patch %USERPROFILE%\\.dasep\\dsh\\runtime\\dasep-frontend.patch.yml"
   },
   "dependencies": {
+    "@shikijs/engine-javascript": "^4.5.0",
+    "@shikijs/langs": "^4.5.0",
     "@tauri-apps/api": "^2.0.0",
     "dasep-common": "workspace:*",
+    "katex": "^0.19.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "shiki": "^4.5.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",

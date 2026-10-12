@@ -225,6 +225,19 @@
   flex-shrink: 0;
 }
 
+// 消息多选 checkbox：模型回复靠左、用户消息靠右
+.heSelect {
+  display: flex;
+  align-items: center;
+  padding-top: 6px;
+  flex-shrink: 0;
+}
+.meSelect {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+
 .bubble {
   padding: 9px 12px;
   border-radius: 12px;
@@ -265,7 +278,7 @@
   cursor: pointer;
   user-select: none;
   color: var(--text-2);
-  font-style: italic;
+  font-style: normal;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -286,7 +299,7 @@
 }
 .thinkingBody {
   white-space: pre-wrap;
-  font-style: italic;
+  font-style: normal;
   opacity: 0.85;
   margin-top: 2px;
 }
@@ -394,9 +407,11 @@
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  border: 1.5px solid var(--c);
-  color: var(--c);
-  box-shadow: 0 0 0 2px var(--bg);
+  // 背景 = 标签在设置里选的颜色；图标用聊天窗口底色（镂空效果）
+  background: var(--c);
+  color: var(--work-bg);
+  // 外圈也用聊天窗口底色，堆叠时形成留白
+  box-shadow: 0 0 0 2px var(--work-bg);
 }
 .dot svg {
   width: 10px;
@@ -648,6 +663,21 @@
   text-align: center;
   color: var(--text-3);
   font-size: 14px;
+}
+// 一轮完整问答：外层大括号容器
+.chainTurn {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px 10px;
+  margin-bottom: 10px;
+  background: var(--white-04, rgba(255, 255, 255, 0.03));
+}
+.chainTurnHead {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 6px;
+  padding-left: 2px;
 }
 .chainRow {
   display: grid;

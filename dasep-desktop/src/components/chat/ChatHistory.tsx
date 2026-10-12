@@ -9,8 +9,12 @@ import TagPicker from "./TagPicker";
 import MessageScrubber from "./MessageScrubber";
 import { tagColorVar, type ChatTag } from "../../data/chatTags";
 import type { ChatMessage } from "./useChatSession";
+import { MarkdownText } from "./markdown/MarkdownText";
+import { AttachmentCard } from "./markdown/AttachmentCard";
 import { createRpcClient } from "../../dsh/client.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
+import { type MessageSelection } from "./message-selection/useMessageSelection";
+import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
 
 const log = uiLogger("dasep-ui.chat-message-meta");
 
@@ -28,15 +32,14 @@ export default function ChatHistory({
   sessionId,
   status,
   error,
-  retryableText,
   hasMore,
   loadingMore,
   onLoadMore,
   onRetryOpen,
-  onRetryLastMessage,
   onDelete,
   onQuote,
   onNewSession,
+  selection,
 }: {
   messages: ChatMessage[];
   /** 当前会话 id（消息级元数据 dasep_message_meta 的复合键之一）。 */
@@ -57,6 +60,8 @@ export default function ChatHistory({
   onDelete: (id: string) => void;
   onQuote?: (text: string) => void;
   onNewSession?: () => void;
+  /** 消息多选状态（由聊天页持有，多选时隐藏输入框、底部钉动作条）。 */
+  selection: MessageSelection;
 }) {
   const sbRef = useAutoScrollbar<HTMLDivElement>();
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -143,6 +148,10 @@ export default function ChatHistory({
               onNewSession={onNewSession}
               onDelete={onDelete}
               onTagsChange={onMsgTags}
+              selectionActive={selection.active}
+              selected={selection.isSelected(m.id)}
+              onToggleSelect={() => selection.toggle(m.id)}
+              onRequestSelect={(mode) => selection.enterWith(m.id, mode)}
             />
           ))}
           {status === "loading" && messages.length === 0 && (
@@ -182,8 +191,11 @@ function MessageRow({
   tagOptions,
   onQuote,
   onNewSession,
-  onDelete,
   onTagsChange,
+  selectionActive,
+  selected,
+  onToggleSelect,
+  onRequestSelect,
 }: {
   msg: ChatMessage;
   sessionId: string | null;
@@ -193,6 +205,14 @@ function MessageRow({
   onDelete: (id: string) => void;
   /** 标签变更上报（键=DSH MessageId）：ChatHistory 汇总后供左侧滚动指示条着色。 */
   onTagsChange?: (messageId: string, tags: string[]) => void;
+  /** 是否处于多选模式（显示 checkbox）。 */
+  selectionActive?: boolean;
+  /** 本条是否选中。 */
+  selected?: boolean;
+  /** 切换本条选中。 */
+  onToggleSelect?: () => void;
+  /** 点单条动作入口：进入多选并选中本条（替代直接操作）。 */
+  onRequestSelect?: (mode: "favorite" | "delete") => void;
 }) {
   // 流式条目（未定稿）id 为 stream:*：回复未完成时不显示操作按钮。
   const isStreaming = msg.id.startsWith("stream:");
@@ -310,23 +330,6 @@ function MessageRow({
     }
   };
 
-  // 收藏开关；持久化到 dasep_message_meta.favorite。
-  const toggleFav = () => {
-    const next = !faved;
-    setFaved(next);
-    log.info(next ? "收藏消息" : "取消收藏", {
-      op: "update",
-      where: "components/chat/ChatHistory.tsx#toggleFav",
-      fields: { sessionId, messageId: msg.messageId ?? null, favorite: next },
-    });
-    if (metaKey) {
-      rpc
-        .setMessageFavorite(sessionId!, msg.messageId!, next)
-        .catch((err: unknown) => {
-          log.warn("保存消息收藏失败", { op: "update", where: "components/chat/ChatHistory.tsx#toggleFav", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
-        });
-    }
-  };
 
   // 模型上下文开关（link：默认加入/灰色，移除=粉色）；持久化到 dasep_message_meta.in_context。
   const toggleContext = () => {
@@ -400,35 +403,45 @@ function MessageRow({
       <div className={chat.me} data-mid={msg.id}>
         <div className={chat.col}>
           <div className={chat.bubble}>{renderText(msg.text)}</div>
+          <AttachmentCard attachments={msg.attachments} />
           <div className={`${chat.meta} ${chat.meMeta}`}>
             <span className={chat.time}>{fmtTime(msg.at)}</span>
-            <button
-              className={chat.act}
-              data-tip={copied ? "已复制" : "复制"}
-              aria-label="复制"
-              onClick={copy}
-            >
-              {ICONS["copy"]}
-            </button>
-            <button
-              className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
-              data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-              aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-              onClick={toggleContext}
-            >
-              {ICONS["link"]}
-            </button>
-            {tagButton(tagBtnRef)}
-            <button
-              className={chat.act}
-              data-tip="删除"
-              aria-label="删除"
-              style={{ marginLeft: "auto" }}
-              onClick={() => onDelete(msg.id)}
-            >
-              {ICONS["trash"]}
-            </button>
+            {!selectionActive && (
+              <>
+                <button
+                  className={chat.act}
+                  data-tip={copied ? "已复制" : "复制"}
+                  aria-label="复制"
+                  onClick={copy}
+                >
+                  {ICONS["copy"]}
+                </button>
+                <button
+                  className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
+                  data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+                  aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+                  onClick={toggleContext}
+                >
+                  {ICONS["link"]}
+                </button>
+                {tagButton(tagBtnRef)}
+                <button
+                  className={chat.act}
+                  data-tip="删除"
+                  aria-label="删除"
+                  style={{ marginLeft: "auto" }}
+                  onClick={() => onRequestSelect?.("delete")}
+                >
+                  {ICONS["trash"]}
+                </button>
+              </>
+            )}
           </div>
+          {selectionActive && (
+            <div className={chat.meSelect}>
+              <MessageSelectCheckbox checked={!!selected} onToggle={() => onToggleSelect?.()} />
+            </div>
+          )}
           {tagOpen && (
             <TagPicker
               anchor={tagBtnRef.current}
@@ -479,7 +492,7 @@ function MessageRow({
       active: faved,
       onClick: () => {
         setAnchor(null);
-        toggleFav();
+        onRequestSelect?.("favorite");
       },
     },
     {
@@ -545,13 +558,18 @@ function MessageRow({
       danger: true,
       onClick: () => {
         setAnchor(null);
-        onDelete(msg.id);
+        onRequestSelect?.("delete");
       },
     },
   ];
 
   return (
     <div className={chat.he} data-mid={msg.id}>
+      {selectionActive && (
+        <div className={chat.heSelect}>
+          <MessageSelectCheckbox checked={!!selected} onToggle={() => onToggleSelect?.()} />
+        </div>
+      )}
       <span className={chat.avatar}>D</span>
       <div className={chat.col}>
         <div className={chat.name}>Dasep</div>
@@ -562,8 +580,9 @@ function MessageRow({
           </details>
         ) : null}
         <div className={chat.bubble}>{renderText(msg.text)}</div>
+        <AttachmentCard attachments={msg.attachments} />
         <div className={chat.meta}>
-          {!isStreaming && (
+          {!isStreaming && !selectionActive && (
             <>
               {tagButton(tagBtnRef)}
               <button
@@ -636,5 +655,5 @@ const fmtTime = (d: Date) =>
     d.getMinutes(),
   ).padStart(2, "0")}`;
 
-const renderText = (text: string): ReactNode[] =>
-  text.split("\n").map((seg, i) => <span key={i}>{seg}</span>);
+const renderText = (text: string): ReactNode =>
+  text ? <MarkdownText text={text} /> : null;

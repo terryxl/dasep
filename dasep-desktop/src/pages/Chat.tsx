@@ -5,7 +5,8 @@ import Composer from "../components/chat/Composer";
 import ChatHistory from "../components/chat/ChatHistory";
 import ChainLog from "../components/chat/ChainLog";
 import { useChatSession } from "../components/chat/useChatSession";
-import { ICONS } from "../components/icons";
+import { useMessageSelection } from "../components/chat/message-selection/useMessageSelection";
+import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
 import { toast } from "../data/toastStore";
 import { useModelChainEnabled } from "../data/modelChainStore";
 import { uiLogger } from "../dsh/log";
@@ -26,10 +27,10 @@ export default function Chat({
   const [view, setView] = useState<"chat" | "chain">("chat");
   // 进入聊天视图计数：作为 ChatHistory key 一部分，每次切回聊天都重挂并定位到底。
   const [enterTick, setEnterTick] = useState(0);
-  // 右侧覆盖层开关：打开时小球消失、显示覆盖层（右上角关闭图标可收起）
-  const [panelOpen, setPanelOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const session = useChatSession(sessionId);
+  // 消息多选（删除/分享批量动作）：选中状态提到本层，便于多选时隐藏输入框、底部钉动作条。
+  const selection = useMessageSelection(session.messages);
   // 模型调用链开关（默认关闭）：关闭时不显示「调用链」tab。
   const chainEnabled = useModelChainEnabled();
 
@@ -103,49 +104,63 @@ export default function Chat({
           onDelete={(id) => session.removeMessage(id)}
           onQuote={onQuote}
           onNewSession={() => session.createNewSession()}
+          selection={selection}
         />
       )}
-      <div className={chat.composerWrap}>
-        <Composer
-          text={text}
-          onText={setText}
-          inputRef={inputRef}
-          onPickQuick={pickQuick}
-          hideQuickbar
-          onOpenSettings={onOpenSettings}
-          sessionId={session.sessionId}
-          statusTip={{ streaming: session.streaming }}
-          onSend={(t) => {
-            void session.submit(t);
-          }}
-          quote={quote ? { text: quote, onClose: () => setQuote(null) } : undefined}
+      {!selection.active && (
+        <div className={chat.composerWrap}>
+          <Composer
+            text={text}
+            onText={setText}
+            inputRef={inputRef}
+            onPickQuick={pickQuick}
+            hideQuickbar
+            onOpenSettings={onOpenSettings}
+            sessionId={session.sessionId}
+            statusTip={{ streaming: session.streaming }}
+            onSend={(t) => {
+              void session.submit(t);
+            }}
+            quote={quote ? { text: quote, onClose: () => setQuote(null) } : undefined}
+          />
+        </div>
+      )}
+      {!selection.active && <div className={chat.disclaimer}>内容由 AI 生成，请核实重要信息</div>}
+      {selection.active && (
+        <MessageSelectionBar
+          count={selection.count}
+          onClose={selection.clear}
+          actions={[
+            ...(selection.mode === "favorite"
+              ? [
+                  {
+                    key: "favorite",
+                    label: "收藏对话",
+                    icon: "bookmark",
+                    favorite: true,
+                    onClick: () => {
+                      log.info("批量收藏（暂未实现）", { op: "favorite", where: "pages/Chat.tsx", fields: { count: selection.count } });
+                      selection.clear();
+                    },
+                  },
+                ]
+              : []),
+            ...(selection.mode === "delete"
+              ? [
+                  {
+                    key: "delete",
+                    label: "删除对话",
+                    icon: "trash",
+                    danger: true,
+                    onClick: () => {
+                      log.info("批量删除（暂未实现）", { op: "delete", where: "pages/Chat.tsx", fields: { count: selection.count } });
+                      selection.clear();
+                    },
+                  },
+                ]
+              : []),
+          ]}
         />
-      </div>
-      <div className={chat.disclaimer}>内容由 AI 生成，请核实重要信息</div>
-      {panelOpen ? (
-        <aside className={chat.sidePanel}>
-          <header className={chat.sideHead}>
-            <span className={chat.sideTitle}>快捷助手</span>
-            <button
-              className={chat.sideClose}
-              data-tip="关闭"
-              aria-label="关闭"
-              onClick={() => setPanelOpen(false)}
-            >
-              {ICONS["x"]}
-            </button>
-          </header>
-          <div className={chat.sideBody} />
-        </aside>
-      ) : (
-        <button
-          className={chat.floatBall}
-          title="快捷助手"
-          aria-label="快捷助手"
-          onClick={() => setPanelOpen(true)}
-        >
-          {ICONS["sparkles"]}
-        </button>
       )}
     </div>
   );

@@ -33,6 +33,23 @@ const client: RpcClient = createRpcClient();
 const MODEL_RESPONSE_TIMEOUT_MS = 30_000;
 
 /** 一条渲染视图模型消息（与 ChatHistory 渲染层解耦）。 */
+/** 消息内附带的文件 / 图片块（DSH message content 的 file/image 块窄化）。 */
+export interface MessageAttachment {
+  kind: "file" | "image";
+  /** DSH 附件存储的引用键（需后端 resolve 才能取到真实文件/预览）。 */
+  attachmentId: string | null;
+  /** 附件展示名（file 块必带；image 块缺省时回退占位名）。 */
+  name: string;
+  /** 字节数；未知为 null。 */
+  bytes: number | null;
+  /** MIME 类型（image 块带；file 块可为 null）。 */
+  mediaType: string | null;
+  /** 图片宽（仅 image 块）；未知为 null。 */
+  width: number | null;
+  /** 图片高（仅 image 块）；未知为 null。 */
+  height: number | null;
+}
+
 export interface ChatMessage {
   id: string;
   /** DSH 消息 ID（`dasep_message_meta` 的复合键之一）；乐观 `rpc:*`/流式 `stream:*` 未定稿为 null。 */
@@ -42,6 +59,8 @@ export interface ChatMessage {
   /** 思考（reasoning）过程文本；仅 assistant 消息可有，user 恒为 null。 */
   reasoning: string | null;
   at: Date;
+  /** 消息附带的文件 / 图片（content 的 file/image 块）。 */
+  attachments: MessageAttachment[];
 }
 
 /** hook 返回面。 */
@@ -83,6 +102,8 @@ interface Entry {
   reasoning: string | null;
   at: number;
   seq: number | null;
+  /** 消息附带的文件 / 图片块。 */
+  attachments: MessageAttachment[];
 }
 
 /** 调用链单条记录（供「调用链」tab 展示每次模型交互 / 工具调用）。 */
@@ -221,6 +242,31 @@ function reasoningOfContent(content: readonly DshJsonValue[]): string {
   return out.join("\n");
 }
 
+/** ContentBlock[] → 消息附带的文件 / 图片块（`file` / `image` 块窄化为展示元数据）。
+ * attachmentId 是 DSH 附件存储的引用键，本轮仅作展示层；取真实文件/预览待后端 resolve。 */
+function attachmentsOfContent(content: readonly DshJsonValue[]): MessageAttachment[] {
+  const out: MessageAttachment[] = [];
+  for (const block of content) {
+    const b = asRecord(block);
+    if (!b) continue;
+    const t = asStr(b.type);
+    if (t !== "file" && t !== "image") continue;
+    const att = asRecord(b.attachment);
+    if (!att) continue;
+    const isImage = t === "image";
+    out.push({
+      kind: isImage ? "image" : "file",
+      attachmentId: asStr(att.attachmentId) ?? null,
+      name: asStr(att.name) ?? (isImage ? "图片" : "附件"),
+      bytes: asNum(att.bytes) ?? null,
+      mediaType: asStr(att.mediaType) ?? null,
+      width: isImage ? (asNum(att.width) ?? null) : null,
+      height: isImage ? (asNum(att.height) ?? null) : null,
+    });
+  }
+  return out;
+}
+
 /**
  * assistant 流块聚合（对齐官方 assistant.ts 的 updateChunk）：
  * 按 attemptId 维护 blocks: (string|null)[]，text-delta 拼接、reasoning 忽略、
@@ -299,7 +345,7 @@ function eventToEntry(rec: Record<string, DshJsonValue>): Entry | null {
     const text = textOfContent(content);
     if (!text) return null;
     // user/message 的 data 本身即 message 对象（含 id=MessageId，见 payload-validation messageValue(data)）。
-    return { id: `m:${seq}`, messageId: asStr(data.id) ?? null, role: "user", text, reasoning: null, at: time, seq };
+    return { id: `m:${seq}`, messageId: asStr(data.id) ?? null, role: "user", text, reasoning: null, at: time, seq, attachments: attachmentsOfContent(content) };
   }
   if (type === "assistant/message") {
     const msg = asRecord(data.message);
@@ -308,7 +354,7 @@ function eventToEntry(rec: Record<string, DshJsonValue>): Entry | null {
     const reasoning = reasoningOfContent(content);
     if (!text && !reasoning) return null;
     // assistant/message 的 data.message 即 message 对象，id=MessageId。
-    return { id: `m:${seq}`, messageId: asStr(msg?.id) ?? null, role: "ai", text, reasoning, at: time, seq };
+    return { id: `m:${seq}`, messageId: asStr(msg?.id) ?? null, role: "ai", text, reasoning, at: time, seq, attachments: attachmentsOfContent(content) };
   }
   return null;
 }
@@ -355,6 +401,17 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const currentPathRef = useRef(currentPath);
   currentPathRef.current = currentPath;
 
+  /** Entry → 渲染用 ChatMessage（带附件；乐观/流式消息 attachments 为空数组）。 */
+  const toMessage = (e: Entry): ChatMessage => ({
+    id: e.id,
+    messageId: e.messageId,
+    role: e.role,
+    text: e.text,
+    reasoning: e.reasoning,
+    at: new Date(e.at),
+    attachments: e.attachments ?? [],
+  });
+
   /** 把内部 ref 状态拍平为渲染用 ChatMessage[]（durable 按 seq 升序，再挂流式 / 乐观）。 */
   const flush = useCallback(() => {
     const out: ChatMessage[] = [];
@@ -362,15 +419,15 @@ export function useChatSession(sessionId: string | null): ChatSession {
     const durable = [...durableRef.current].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
     for (const e of durable) {
       if (removed.has(e.id)) continue;
-      out.push({ id: e.id, messageId: e.messageId, role: e.role, text: e.text, reasoning: e.reasoning, at: new Date(e.at) });
+      out.push(toMessage(e));
     }
     const s = streamRef.current;
     if (s && !removed.has(s.id)) {
-      out.push({ id: s.id, messageId: null, role: s.role, text: s.text, reasoning: s.reasoning, at: new Date(s.at) });
+      out.push(toMessage(s));
     }
     for (const e of optimisticRef.current) {
       if (removed.has(e.id)) continue;
-      out.push({ id: e.id, messageId: null, role: e.role, text: e.text, reasoning: e.reasoning, at: new Date(e.at) });
+      out.push(toMessage(e));
     }
     setMessages(out);
   }, []);
@@ -581,7 +638,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
           });
         }
         streamRef.current = attemptId
-          ? { id: `stream:${attemptId}`, messageId: null, role: "ai", text: "", reasoning: "", at: Date.now(), seq: null }
+          ? { id: `stream:${attemptId}`, messageId: null, role: "ai", text: "", reasoning: "", at: Date.now(), seq: null, attachments: [] }
           : null;
         aggRef.current = new StreamAggregator();
         pendingSeqRef.current = null;
@@ -658,7 +715,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
           const text = agg.text();
           const reasoning = agg.reasoningText();
           if (text || reasoning) {
-            streamRef.current = { id: `stream:${openingId}`, messageId: null, role: "ai", text, reasoning, at: Date.now(), seq: null };
+            streamRef.current = { id: `stream:${openingId}`, messageId: null, role: "ai", text, reasoning, at: Date.now(), seq: null, attachments: [] };
             aggRef.current = agg;
             setStreaming(true);
           }
@@ -813,7 +870,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
         where: "useChatSession.ts#submit",
         fields: { sessionId: sid, requestId, text: trimmed.length > 200 ? `${trimmed.slice(0, 200)}…` : trimmed },
       });
-      const optimistic: Entry = { id: `rpc:${requestId}`, messageId: null, role: "user", text: trimmed, reasoning: null, at: Date.now(), seq: null };
+      const optimistic: Entry = { id: `rpc:${requestId}`, messageId: null, role: "user", text: trimmed, reasoning: null, at: Date.now(), seq: null, attachments: [] };
       optimisticRef.current = [...optimisticRef.current, optimistic];
       flush();
       try {

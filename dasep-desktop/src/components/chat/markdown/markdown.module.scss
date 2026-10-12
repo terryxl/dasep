@@ -1,0 +1,362 @@
+/* ============ Markdown 内容渲染样式（消息正文 / 思考正文共用） ============ */
+
+.markdown {
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--text, #e6e8eb);
+  word-break: break-word;
+}
+
+/* 标题 */
+.h { font-weight: 700; margin: 10px 0 6px; font-size: 15px; }
+.h1 { font-weight: 700; margin: 12px 0 8px; font-size: 18px; }
+.h2 { font-weight: 700; margin: 11px 0 7px; font-size: 16px; }
+.h3 { font-weight: 700; margin: 10px 0 6px; font-size: 15px; }
+
+.para { margin: 4px 0; }
+
+/* 列表 */
+.list { margin: 4px 0; padding-left: 22px; }
+.li { margin: 2px 0; }
+
+/* 引用 */
+.quote {
+  margin: 6px 0;
+  padding: 2px 12px;
+  border-left: 3px solid var(--line, #3a3f4a);
+  color: var(--text-2, #9aa3b2);
+}
+.quoteLine { margin: 1px 0; }
+
+/* 行内代码 */
+.inlineCode {
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  font-size: 0.9em;
+  background: var(--white-06, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+/* 链接 */
+.link { color: var(--brand, #3b82f6); text-decoration: none; }
+.link:hover { text-decoration: underline; }
+
+/* 分割线 */
+.hr { border: none; border-top: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07)); margin: 12px 0; }
+
+/* ============ 代码块 ============ */
+.codeBlock {
+  margin: 8px 0;
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+  border-radius: 10px;
+  background: #16181d;
+  overflow: hidden;
+}
+.codeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+  background: rgba(255, 255, 255, 0.03);
+}
+.codeLang {
+  font-size: 12px;
+  color: var(--text-2, #9aa3b2);
+  font-family: ui-monospace, Consolas, monospace;
+}
+.codeActions { display: flex; gap: 4px; }
+.codeBtn {
+  border: none;
+  background: transparent;
+  color: var(--text-3, #6b7280);
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.codeBtn:hover { background: rgba(255, 255, 255, 0.08); color: var(--text, #e6e8eb); }
+.codePre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  white-space: pre;
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #d5d8de;
+  max-height: 520px;
+  overflow-y: auto;
+}
+.codeNoWrap { white-space: pre; }
+.codeLine { display: block; min-height: 1.6em; }
+.codeGutter {
+  display: inline-block;
+  width: 3ch;
+  margin-right: 10px;
+  text-align: right;
+  color: var(--text-3, #565b66);
+  user-select: none;
+}
+.codeSrc { white-space: pre-wrap; }
+
+/* token 着色 */
+.tokComment { color: #6b7280; font-style: italic; }
+.tokString { color: #7ee08a; }
+.tokKw { color: #6aa9ff; font-weight: 600; }
+.tokNum { color: #f0a860; }
+.tokFunc { color: #e6c27a; }
+
+/* ============ 图片 ============ */
+.imgFrame {
+  display: inline-flex;
+  max-width: 100%;
+  margin: 6px 0;
+  border-radius: 8px;
+  overflow: hidden;
+  vertical-align: middle;
+}
+.img {
+  max-width: 100%;
+  max-height: 420px;
+  border-radius: 8px;
+  cursor: zoom-in;
+  display: block;
+}
+.imgStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3, #6b7280);
+  font-size: 12.5px;
+  padding: 10px 14px;
+  border: 1px dashed var(--line-soft, rgba(255, 255, 255, 0.07));
+  border-radius: 8px;
+}
+
+/* lightbox 放大 */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(0, 0, 0, 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: zoom-out;
+}
+.lightboxImg { max-width: 92vw; max-height: 92vh; border-radius: 6px; }
+.lbClose {
+  position: absolute;
+  top: 18px;
+  right: 22px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.lbClose:hover { background: rgba(255, 255, 255, 0.3); }
+
+/* ============ 表格 ============ */
+.tableWrap { margin: 8px 0; overflow-x: auto; }
+.table {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font-size: 13px;
+}
+.th, .td {
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.09));
+  padding: 6px 10px;
+  text-align: left;
+}
+.th { background: rgba(255, 255, 255, 0.04); font-weight: 600; white-space: nowrap; }
+.td { color: var(--text, #e6e8eb); }
+
+/* ============ 文件类型图标 ============ */
+.fileIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  flex-shrink: 0;
+  user-select: none;
+}
+.fileIconImg { background: #34b98c; }
+.fileIconCode { background: #3b82f6; }
+.fileIconPdf { background: #e5534b; }
+.fileIconDoc { background: #7c6cf0; }
+.fileIconSheet { background: #2f9e6b; }
+.fileIconZip { background: #e08a3c; }
+.fileIconFile { background: #6b7280; }
+
+/* ============ 本地文件链接 ============ */
+.fileLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.09));
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  padding: 4px 10px 4px 6px;
+  margin: 2px 4px 2px 0;
+  cursor: pointer;
+  color: var(--text, #e6e8eb);
+  font-size: 13px;
+  max-width: 100%;
+  transition: 0.15s;
+}
+.fileLink:hover { border-color: var(--brand, #3b82f6); background: rgba(59, 130, 246, 0.08); }
+.fileLinkIcon { display: inline-flex; }
+.fileLinkName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fileLinkAction { color: var(--brand, #3b82f6); font-size: 12px; flex-shrink: 0; }
+.fileLinkPlain { cursor: default; }
+.fileLinkPlain:hover { border-color: var(--line-soft, rgba(255, 255, 255, 0.09)); background: rgba(255, 255, 255, 0.04); }
+.fileLinkPlain .fileLinkAction { display: none; }
+
+/* ============ 附件 / 产物卡片 ============ */
+.attachmentList { display: flex; flex-direction: column; gap: 8px; margin: 4px 0; max-width: 100%; }
+.attachmentCard {
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.09));
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  overflow: hidden;
+  max-width: 100%;
+  width: fit-content;
+  min-width: 220px;
+  max-width: 460px;
+}
+.attachmentCard[data-loading] { opacity: 0.7; }
+/* 上：名字 */
+.attTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+  background: rgba(255, 255, 255, 0.02);
+}
+.attTitle { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.attTitleIcon { display: inline-flex; flex-shrink: 0; }
+.attTitleName { font-size: 13.5px; color: var(--text, #e6e8eb); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 中：预览 */
+.attPreview { padding: 10px 12px; }
+.attImage { display: block; max-width: 100%; max-height: 320px; border-radius: 6px; cursor: zoom-in; }
+.attText {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #d5d8de;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #16181d;
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.attIconBig {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--line-soft, rgba(255, 255, 255, 0.1));
+  border-radius: 6px;
+}
+.attIconLabel { font-size: 12px; color: var(--text-3, #6b7280); }
+.attStatus { display: inline-flex; align-items: center; color: var(--text-3, #6b7280); font-size: 12.5px; padding: 6px 0; }
+.attError { color: #f7768e; }
+/* 下：时间左 + 目录图标右 */
+.attFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+}
+.attTime { font-size: 12px; color: var(--text-3, #6b7280); }
+.attDir {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-2, #9aa3b2);
+  cursor: pointer;
+  transition: 0.15s;
+}
+.attDir:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); color: var(--text, #e6e8eb); }
+.attDir:disabled { opacity: 0.4; cursor: default; }
+
+/* ============ 数学（KaTeX 排版由 katex.min.css 提供，这里只包容器） ============ */
+.mathInline { display: inline-block; margin: 0 2px; }
+.mathDisplay { display: block; margin: 10px 0; overflow-x: auto; }
+
+/* ============ 任务列表 ============ */
+.taskItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 3px 0;
+}
+.taskCheck { margin-top: 3px; accent-color: var(--brand, #3b82f6); cursor: default; flex-shrink: 0; }
+.taskText { flex: 1; min-width: 0; }
+
+/* ============ JSON 树 ============ */
+.jsonTree {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+  border-radius: 10px;
+  background: #16181d;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #d5d8de;
+  overflow-x: auto;
+}
+.jsonNode { display: inline; }
+.jsonToggle {
+  border: none;
+  background: transparent;
+  color: var(--text-3, #6b7280);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0 3px;
+  vertical-align: 1px;
+}
+.jsonToggle:hover { color: var(--text, #e6e8eb); }
+.jsonType { color: var(--text-3, #8a919c); font-size: 11.5px; margin-right: 4px; }
+.jsonChildren { display: flex; flex-direction: column; padding-left: 14px; }
+.jsonRow { display: flex; align-items: baseline; white-space: pre; }
+.jsonKey { color: #7aa2f7; }
+.jsonColon { color: var(--text-3, #6b7280); }
+.jsonString { color: #7ee08a; }
+.jsonNumber { color: #f0a860; }
+.jsonBool { color: #c58af9; }
+.jsonNull { color: #6b7280; font-style: italic; }
+
+/* ============ diff 代码块行首着色 ============ */
+.diffAdd { color: #7ee08a; background: rgba(46, 160, 67, 0.12); display: block; }
+.diffDel { color: #f7768e; background: rgba(248, 81, 73, 0.12); display: block; }
+.diffHunk { color: #7aa2f7; font-weight: 600; display: block; }

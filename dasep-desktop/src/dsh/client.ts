@@ -31,6 +31,7 @@ import { createDshRpc, type DshRpcCaller } from './rpc.ts'
 // 不会把 common 顶层 index 链拖进浏览器 bundle）；类型走顶层（type-only，编译期擦除）。
 import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common/dsh-tools'
 import type { DasepLogEntry, DasepLogWriteResult, RevealPathResult, UploadDayLogsResult } from 'dasep-common'
+import type { ReadAttachmentResult } from 'dasep-common'
 import type { SessionMetaRow, MessageMetaRow } from 'dasep-common'
 // DSH 聊天 / 实时流 契约（dasep-common 契约层，浏览器安全）。
 import type {
@@ -455,11 +456,15 @@ export interface DasepClient {
   setMessageSummary(sessionId: string, messageId: string, summary: string | null): Promise<MessageMetaRow>
   /** 删除一条消息元数据。 */
   removeMessageMeta(sessionId: string, messageId: string): Promise<void>
+  /** 读取 DSH 附件内容（附件卡片预览 / 打开所在目录）。 */
+  readAttachment(attachmentId: string): Promise<ReadAttachmentResult>
   /** 删除一个会话的全部元数据（会话元数据 + 该会话全部消息元数据）；删除会话时同步清理。 */
   deleteSessionMeta(sessionId: string): Promise<void>
   /** 归档一个会话（workspace 通道：会话从工作空间分组/列表消失）。 */
   archiveSession(sessionId: string): Promise<void>
   unarchiveSession(sessionId: string): Promise<void>
+  /** 把当前会话沙箱档推到 Node 侧（skill-guard escalation 归一化读此值）。 */
+  setSandboxMode(mode: 'read-only' | 'workspace-write' | 'danger-full-access'): Promise<{ ok: boolean; mode: string }>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -651,6 +656,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setSummary`, { args: { sessionId, messageId, summary } }),
     removeMessageMeta: (sessionId: string, messageId: string) =>
       caller.call<void>(`${DASEP_META_CHANNEL}/messageMeta/remove`, { args: { sessionId, messageId } }),
+    readAttachment: (attachmentId: string) =>
+      caller.call<ReadAttachmentResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.readAttachment}`,
+        { args: { attachmentId } },
+      ),
     deleteSessionMeta: async (sessionId: string) => {
       await caller.call<void>(`${DASEP_META_CHANNEL}/sessionMeta/remove`, { args: { sessionId } })
       await caller.call<void>(`${DASEP_META_CHANNEL}/messageMeta/removeBySession`, { args: { sessionId } })
@@ -659,6 +669,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<void>(`${WORKSPACE_CHANNEL}/archiveSession`, { args: { request: { sessionId } } }),
     unarchiveSession: (sessionId: string) =>
       caller.call<void>(`${WORKSPACE_CHANNEL}/unarchiveSession`, { args: { request: { sessionId } } }),
+    setSandboxMode: (mode: 'read-only' | 'workspace-write' | 'danger-full-access') =>
+      caller.call<{ ok: boolean; mode: string }>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.setSandboxMode}`,
+        { args: { mode } },
+      ),
   }
 }
 

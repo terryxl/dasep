@@ -1,0 +1,156 @@
+// ============ 消息多选：checkbox + 底部动作条（通用） ============
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+}
+
+.box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid var(--text-3);
+  color: #fff;
+  transition: 0.15s;
+}
+
+.check[data-checked] .box {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+// 底部动作条：贴内容区最底部、100% 宽、固定高度
+.bar {
+  position: relative;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.06);
+}
+
+// 内容列与消息列表同宽居中，使右侧按钮对齐用户消息气泡右缘
+.inner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 100px;
+  width: min(100%, var(--chat-col, 1080px));
+  margin: 0 auto;
+  padding: 0 var(--chat-pad, 16px);
+}
+
+.left {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.count {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 auto; // 动作按钮居中
+}
+
+// 动作按钮：带图标的胶囊；默认中性描边，favorite / danger 用语义色（浅底 + 描边 + 悬停加亮）
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 18px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card-2);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    background 0.15s,
+    border-color 0.15s,
+    box-shadow 0.15s,
+    transform 0.1s;
+}
+.btn:hover {
+  color: var(--text-strong);
+  border-color: var(--line-hi);
+  background: var(--white-06);
+}
+.btn:active {
+  transform: translateY(1px);
+}
+
+.btn-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.btn-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.btn.danger {
+  color: var(--red);
+  border-color: var(--red-border);
+  background: var(--red-soft);
+}
+.btn.danger:hover {
+  color: var(--red);
+  border-color: var(--red);
+  background: var(--red-hover);
+  box-shadow: 0 4px 14px var(--red-soft);
+}
+
+.btn.favorite {
+  color: var(--green);
+  border-color: var(--green-border);
+  background: var(--green-soft);
+}
+.btn.favorite:hover {
+  color: var(--green);
+  border-color: var(--green);
+  background: var(--green-hover);
+  box-shadow: 0 4px 14px var(--green-soft);
+}
+
+.close {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--text-3);
+  background: transparent;
+}
+.close:hover {
+  background: var(--white-07);
+  color: var(--text);
+}

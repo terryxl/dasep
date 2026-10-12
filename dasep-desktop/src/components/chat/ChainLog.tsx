@@ -76,10 +76,27 @@ export default function ChainLog({ chain }: { chain: readonly ChainEntry[] }) {
     return <div className={chat.chainEmpty}>暂无模型调用记录</div>;
   }
 
+  // 按「提问(prompt)」切分轮次：一次完整问答 = 一个 prompt 到下一个 prompt 之前。
+  const turns: ChainEntry[][] = [];
+  let cur: ChainEntry[] = [];
+  for (const e of chain) {
+    if (e.kind === "prompt" && cur.length > 0) {
+      turns.push(cur);
+      cur = [];
+    }
+    cur.push(e);
+  }
+  if (cur.length > 0) turns.push(cur);
+
   return (
     <div className={chat.chain} data-selectable>
-      {chain.map((e) => (
-        <ChainRow key={e.seq} entry={e} />
+      {turns.map((turn, i) => (
+        <div key={i} className={chat.chainTurn}>
+          <div className={chat.chainTurnHead}>第 {i + 1} 轮问答</div>
+          {turn.map((e) => (
+            <ChainRow key={e.seq} entry={e} />
+          ))}
+        </div>
       ))}
     </div>
   );

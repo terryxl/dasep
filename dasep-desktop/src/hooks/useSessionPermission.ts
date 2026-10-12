@@ -47,7 +47,10 @@ export function useSessionPermission(sessionId?: string | null) {
       const rpc = createRpcClient()
       const proj = await rpc.projections({ sessionId })
       // 投影里没有显式 sandbox（新会话还没切过档）= 走部署默认「可写」。
-      setModeState(findSandbox(proj) ?? DEFAULT_MODE)
+      const m = findSandbox(proj) ?? DEFAULT_MODE
+      setModeState(m)
+      // 推到 Node 侧：skill-guard 的 tools/pre-execute 瀑布按此档归一化 escalation 参数。
+      rpc.setSandboxMode(m).catch(() => {})
     } catch {
       // 读档失败不打断用户：按钮停在上次/默认显示
     }
@@ -66,6 +69,8 @@ export function useSessionPermission(sessionId?: string | null) {
       setSwitching(true)
       try {
         const rpc = createRpcClient()
+        // 先推 Node 侧再发命令，保证下一次工具调用就是新档（命令本身也会落投影）。
+        rpc.setSandboxMode(next).catch(() => {})
         await rpc.executeCommand(sessionId, `/permission ${next}`)
       } catch {
         // 切档 RPC 失败（如 /permission 命令未挂载）：本地选中已生效，留待后端补挂。
