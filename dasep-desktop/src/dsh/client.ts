@@ -459,6 +459,7 @@ export interface DasepClient {
   deleteSessionMeta(sessionId: string): Promise<void>
   /** 归档一个会话（workspace 通道：会话从工作空间分组/列表消失）。 */
   archiveSession(sessionId: string): Promise<void>
+  unarchiveSession(sessionId: string): Promise<void>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -656,6 +657,8 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
     },
     archiveSession: (sessionId: string) =>
       caller.call<void>(`${WORKSPACE_CHANNEL}/archiveSession`, { args: { request: { sessionId } } }),
+    unarchiveSession: (sessionId: string) =>
+      caller.call<void>(`${WORKSPACE_CHANNEL}/unarchiveSession`, { args: { request: { sessionId } } }),
   }
 }
 

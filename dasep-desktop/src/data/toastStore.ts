@@ -12,6 +12,14 @@
 /** 提示类型：info 普通 / success 成功 / error 错误（决定图标与配色）。 */
 export type ToastKind = "info" | "success" | "error";
 
+/** 提示右侧的可选动作按钮（如「撤销」）。 */
+export interface ToastAction {
+  /** 按钮文案，如「撤销」。 */
+  label: string;
+  /** 点击回调；点完自动关闭本条提示。 */
+  onClick: () => void;
+}
+
 /** 一条提示。 */
 export interface ToastItem {
   /** 自增 id（React key 与手动关闭用）。 */
@@ -22,6 +30,8 @@ export interface ToastItem {
   kind: ToastKind;
   /** 存活时长（ms）；0 = 常驻（需手动关闭）。 */
   duration: number;
+  /** 可选动作按钮（如「撤销」）。 */
+  action?: ToastAction;
 }
 
 /** `toast()` 的可选参数。 */
@@ -30,6 +40,8 @@ export interface ToastOptions {
   kind?: ToastKind;
   /** 存活时长（ms），默认 5000；传 0 表示常驻。 */
   duration?: number;
+  /** 可选动作按钮（如「撤销」）。 */
+  action?: ToastAction;
 }
 
 /** 默认存活时长：5 秒。 */
@@ -80,7 +92,7 @@ export function toast(message: string, opts: ToastOptions = {}): number {
   const id = ++seq;
   const duration = opts.duration ?? DEFAULT_DURATION;
   const kind = opts.kind ?? "info";
-  items = [...items, { id, message, kind, duration }];
+  items = [...items, { id, message, kind, duration, action: opts.action }];
   emit();
   if (duration > 0) {
     timers.set(

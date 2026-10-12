@@ -192,6 +192,29 @@ export function IconTrash() {
   );
 }
 
+/** 归档：收纳盒 + 向下箭头（收入）。 */
+export function IconArchive() {
+  return (
+    <Svg>
+      <rect x="3" y="4" width="18" height="4" rx="1" />
+      <path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8" />
+      <path d="M12 11v5" />
+      <path d="M9.5 13.5 12 16l2.5-2.5" />
+    </Svg>
+  );
+}
+
+/** 撤销归档：向上箭头从托盘取出（恢复到列表）。 */
+export function IconUnarchive() {
+  return (
+    <Svg>
+      <path d="M12 15V4" />
+      <path d="M8.5 7.5 12 4l3.5 3.5" />
+      <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+    </Svg>
+  );
+}
+
 export function IconDb() {
   return (
     <Svg>

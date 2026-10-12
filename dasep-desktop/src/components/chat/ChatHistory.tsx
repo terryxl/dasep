@@ -159,14 +159,6 @@ export default function ChatHistory({
           {status === "ready" && messages.length === 0 && (
             <div className={chat.histState}>暂无消息，开始你的第一句对话吧</div>
           )}
-          {retryableText && status !== "error" && (
-            <div className={chat.histState}>
-              <span>上一次未得到回复</span>
-              {onRetryLastMessage && (
-                <button onClick={() => { void onRetryLastMessage(); }}>重试本消息</button>
-              )}
-            </div>
-          )}
         </div>
       </div>
       <MessageScrubber

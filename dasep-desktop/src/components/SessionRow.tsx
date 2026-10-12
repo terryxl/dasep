@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { IconPencil, IconTrash } from "./icons";
+import { IconPencil, IconArchive, IconUnarchive } from "./icons";
 import shell from "../styles/layout.module.scss";
 import SessionActions from "./SessionActions";
 import MoreMenu from "./MoreMenu";
@@ -19,17 +19,22 @@ export interface SessionRowItem {
 export default function SessionRow({
   session,
   pinned,
+  archived = false,
   onOpenChat,
   onTogglePin,
   onRename,
   onDelete,
+  onUnarchive,
 }: {
   session: SessionRowItem;
   pinned: boolean;
+  /** 是否已被 DSH 归档：已归档行的「…」菜单显示「撤销归档」（仅搜索浮层需要）。 */
+  archived?: boolean;
   onOpenChat: (sessionId?: string) => void;
   onTogglePin: () => void;
   onRename: (title: string) => void;
   onDelete: () => void;
+  onUnarchive?: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   // 「…」浮层的定位锚点（被点的按钮）：会话行同样在 overflow 滚动容器里，必须 fixed 定位。
@@ -115,16 +120,25 @@ export default function SessionRow({
                 setEditing(true);
               },
             },
-            {
-              key: "delete",
-              label: "归档任务",
-              icon: <IconTrash />,
-              danger: true,
-              onClick: () => {
-                setMenuOpen(false);
-                onDelete();
-              },
-            },
+            archived
+              ? {
+                  key: "unarchive",
+                  label: "撤销归档",
+                  icon: <IconUnarchive />,
+                  onClick: () => {
+                    setMenuOpen(false);
+                    onUnarchive?.();
+                  },
+                }
+              : {
+                  key: "delete",
+                  label: "归档任务",
+                  icon: <IconArchive />,
+                  onClick: () => {
+                    setMenuOpen(false);
+                    onDelete();
+                  },
+                },
           ]}
         />
       )}

@@ -17,6 +17,7 @@ import {
   setSessionLocallyTitle,
   refreshSessionList,
 } from "../data/sessionListStore";
+import { toast } from "../data/toastStore";
 
 /**
  * 左侧菜单第三卡片：工作空间模块（「置顶任务」+ 真实工作空间列表）。
@@ -106,8 +107,6 @@ export default function AiSidebarWorkspaces({
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   // 待确认移除的工作空间 id：非空时弹出确认框。
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
-  // 待确认删除的会话：非空时弹出确认框。
-  const [confirmRemoveSession, setConfirmRemoveSession] = useState<{ id: string; title: string } | null>(null);
   // 默认折叠所有工作空间，只展开第一个（置顶恒展开）；仅在列表首次到达时初始化一次。
   const collapsedSeeded = useRef(false);
 
@@ -233,47 +232,47 @@ export default function AiSidebarWorkspaces({
     onOpenChat(sid);
   };
 
+  /** 归档会话（侧栏）：去掉二次确认，直接归档并弹「可撤销」提示。 */
   const removeSession = (id: string) => {
-    const target = sessions.find((s) => s.id === id);
     setMenuFor(null);
-    // 先弹确认框，确认后才真正删除。
-    setConfirmRemoveSession({ id, title: target?.title ?? id });
+    void doRemoveSession(id);
   };
 
-  /** 真正删除会话：归档（workspace/archiveSession，从分组列表消失）+ 清空会话/消息元数据 + 本地移除。 */
+  /** 归档会话：本地先移除 → workspace/archiveSession → 成功 toast（带撤销）/ 失败 toast。 */
   const doRemoveSession = async (id: string) => {
     const target = sessions.find((s) => s.id === id);
-    log.info("删除会话", {
-      op: "remove",
+    log.info("归档会话", {
+      op: "archive",
       where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
       fields: { sessionId: id, cwd: target?.cwd ?? null },
     });
     // 本地先从共享 store 移除并登记进归档集合（立即生效，侧栏/浮层同时消失）。
     markSessionLocallyDeleted(id);
     try {
-      // 删除 = DSH 原生归档（workspace/archiveSession）。归档失败（如会话有在跑任务返回
-      // workspace/session-active）只记日志：重启后由 workspace/follow 的归档集合决定，
-      // 失败的会暂时重现。dasep_session_meta 的行保留（置顶/改名不删，将来取消归档仍在）。
-      await rpc.archiveSession(id).catch((err: unknown) => {
-        log.warn("归档会话失败（不影响本次本地移除）", {
-          op: "remove",
-          where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
-          fields: errorFields(err, { sessionId: id }),
-        });
-      });
+      await rpc.archiveSession(id);
       // 删除的是当前打开的会话 → 跳回新建会话页（App 把 session 置 null，聊天页据此新建）。
       if (id === currentSessionId) onOpenNewSession();
-      log.info("删除会话完成（已归档）", {
-        op: "remove",
-        where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
-        fields: { sessionId: id },
+      toast("已归档对话，你可以撤销", {
+        kind: "success",
+        action: {
+          label: "撤销",
+          onClick: () => {
+            rpc.unarchiveSession(id)
+              .then(() => { void refreshSessionList(); })
+              .catch((err: unknown) => {
+                log.warn("撤销归档失败", { op: "unarchive", where: "components/AiSidebarWorkspaces.tsx", fields: errorFields(err, { sessionId: id }) });
+                toast("撤销归档失败", { kind: "error" });
+              });
+          },
+        },
       });
     } catch (err: unknown) {
-      log.warn("删除会话后端清理失败（已从列表移除，重启可能重新出现）", {
-        op: "remove",
+      log.warn("归档会话失败", {
+        op: "archive",
         where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
         fields: errorFields(err, { sessionId: id }),
       });
+      toast("归档失败", { kind: "error" });
     }
   };
 
@@ -454,7 +453,7 @@ export default function AiSidebarWorkspaces({
                   items={[
                     {
                       key: "open",
-                      label: "打开所在文件夹",
+                      label: "打开工作目录",
                       icon: ICONS["folder"],
                       onClick: () => revealWorkspace(ws.workspaceId),
                     },
@@ -515,26 +514,6 @@ export default function AiSidebarWorkspaces({
             setConfirmRemove(null);
           }}
           onCancel={() => setConfirmRemove(null)}
-        />
-      )}
-
-      {confirmRemoveSession && (
-        <ConfirmDialog
-          title="归档会话"
-          description={
-            <>
-              确定要归档会话「
-              <strong>{confirmRemoveSession.title}</strong>
-              」吗？归档后将从侧栏隐藏（不删除消息内容）。
-            </>
-          }
-          confirmText="归档"
-          danger
-          onConfirm={() => {
-            void doRemoveSession(confirmRemoveSession.id);
-            setConfirmRemoveSession(null);
-          }}
-          onCancel={() => setConfirmRemoveSession(null)}
         />
       )}
     </>

@@ -5,7 +5,6 @@ import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import { ICONS } from "../icons";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import SessionRow, { type SessionRowItem } from "../SessionRow";
-import ConfirmDialog from "../ConfirmDialog";
 import styles from "../../styles/workspace-explorer.module.scss";
 import {
   useSessionList,
@@ -14,6 +13,7 @@ import {
   setSessionLocallyTitle,
   refreshSessionList,
 } from "../../data/sessionListStore";
+import { toast } from "../../data/toastStore";
 
 const log = uiLogger("dasep-ui.workspace-explorer");
 
@@ -77,7 +77,6 @@ export default function WorkspaceExplorer({
   const rpc = createRpcClient();
   const sbRef = useAutoScrollbar<HTMLDivElement>();
 
-  const [confirmRemoveTask, setConfirmRemoveTask] = useState<{ id: string; title: string } | null>(null);
   const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
@@ -91,7 +90,8 @@ export default function WorkspaceExplorer({
 
   // 会话列表来自共享 store（与侧栏同一份数据，删除/置顶/改名后两边一起刷新）。
   // 工作空间搜索浮层显示全部会话（含已归档）；侧栏才过滤归档。
-  const { sessions: rawSessions, metaRows } = useSessionList();
+  const { sessions: rawSessions, metaRows, archivedIds } = useSessionList();
+  const archivedSet = useMemo(() => new Set(archivedIds), [archivedIds]);
   const metaBy = useMemo(() => new Map(metaRows.map((m) => [m.session_id, m])), [metaRows]);
   const tasks = useMemo<Task[]>(
     () =>
@@ -169,44 +169,67 @@ export default function WorkspaceExplorer({
       });
   };
 
+  /** 归档任务（浮层）：去掉二次确认，直接归档并弹「可撤销」提示。 */
   const removeTask = (id: string) => {
-    const target = tasks.find((t) => t.id === id);
-    // 先弹确认框，确认后才真正删除（与侧栏一致）。
-    setConfirmRemoveTask({ id, title: target?.title ?? id });
+    void doRemoveTask(id);
   };
 
-  /** 真正删除会话（浮层）：归档（workspace/archiveSession，从列表消失）+ 清空会话/消息元数据 + 本地移除。 */
+  /** 归档会话（浮层）：本地先移除 → workspace/archiveSession → 成功 toast（带撤销）/ 失败 toast。 */
   const doRemoveTask = async (id: string) => {
     const target = tasks.find((t) => t.id === id);
-    log.info("删除会话（浮层）", {
-      op: "remove",
+    log.info("归档会话（浮层）", {
+      op: "archive",
       where: "components/workspace/WorkspaceExplorer.tsx#doRemoveTask",
       fields: { sessionId: id, cwd: target?.cwd ?? null },
     });
     // 本地先从共享 store 移除并登记进归档集合（立即生效，侧栏/浮层同时消失）。
     markSessionLocallyDeleted(id);
     try {
-      // 删除 = DSH 原生归档（workspace/archiveSession）。dasep_session_meta 行保留不删。
-      await rpc.archiveSession(id).catch((err: unknown) => {
-        log.warn("归档会话失败（浮层，不影响本次本地移除）", {
-          op: "remove",
-          where: "components/workspace/WorkspaceExplorer.tsx#doRemoveTask",
-          fields: errorFields(err, { sessionId: id }),
-        });
-      });
+      await rpc.archiveSession(id);
       // 删除的是当前打开的会话 → 跳回新建会话页（App 把 session 置 null，聊天页据此新建）。
       if (id === currentSessionId) onOpenNewSession();
-      log.info("删除会话完成（浮层，已归档）", {
-        op: "remove",
-        where: "components/workspace/WorkspaceExplorer.tsx#doRemoveTask",
-        fields: { sessionId: id },
+      toast("已归档对话，你可以撤销", {
+        kind: "success",
+        action: {
+          label: "撤销",
+          onClick: () => {
+            rpc.unarchiveSession(id)
+              .then(() => { void refreshSessionList(); })
+              .catch((err: unknown) => {
+                log.warn("撤销归档失败（浮层）", { op: "unarchive", where: "components/workspace/WorkspaceExplorer.tsx", fields: errorFields(err, { sessionId: id }) });
+                toast("撤销归档失败", { kind: "error" });
+              });
+          },
+        },
       });
     } catch (err: unknown) {
-      log.warn("删除会话后端清理失败（浮层，已从列表移除，重启可能重新出现）", {
-        op: "remove",
+      log.warn("归档会话失败（浮层）", {
+        op: "archive",
         where: "components/workspace/WorkspaceExplorer.tsx#doRemoveTask",
         fields: errorFields(err, { sessionId: id }),
       });
+      toast("归档失败", { kind: "error" });
+    }
+  };
+
+  /** 撤销归档（浮层）：调 workspace/unarchiveSession，会话重新出现在侧栏。 */
+  const unarchiveTask = async (id: string) => {
+    log.info("撤销归档会话（浮层）", {
+      op: "unarchive",
+      where: "components/workspace/WorkspaceExplorer.tsx#unarchiveTask",
+      fields: { sessionId: id },
+    });
+    try {
+      await rpc.unarchiveSession(id);
+      void refreshSessionList();
+      toast("已撤销归档对话", { kind: "success" });
+    } catch (err: unknown) {
+      log.warn("撤销归档失败（浮层）", {
+        op: "unarchive",
+        where: "components/workspace/WorkspaceExplorer.tsx#unarchiveTask",
+        fields: errorFields(err, { sessionId: id }),
+      });
+      toast("撤销归档失败", { kind: "error" });
     }
   };
 
@@ -311,10 +334,12 @@ export default function WorkspaceExplorer({
                           key={t.id}
                           session={t}
                           pinned={pinned.includes(t.id)}
+                          archived={archivedSet.has(t.id)}
                           onOpenChat={onOpenChat}
                           onTogglePin={() => togglePin(t.id)}
                           onRename={(title) => renameTask(t.id, title)}
                           onDelete={() => removeTask(t.id)}
+                          onUnarchive={() => void unarchiveTask(t.id)}
                         />
                       ))
                     )}
@@ -326,26 +351,6 @@ export default function WorkspaceExplorer({
           {rows.length === 0 && <div className={styles.empty}>没有匹配的工作空间</div>}
         </div>
       </aside>
-
-      {confirmRemoveTask && (
-        <ConfirmDialog
-          title="归档会话"
-          description={
-            <>
-              确定要归档会话「
-              <strong>{confirmRemoveTask.title}</strong>
-              」吗？归档后将从侧栏隐藏（不删除消息内容）。
-            </>
-          }
-          confirmText="归档"
-          danger
-          onConfirm={() => {
-            void doRemoveTask(confirmRemoveTask.id);
-            setConfirmRemoveTask(null);
-          }}
-          onCancel={() => setConfirmRemoveTask(null)}
-        />
-      )}
     </div>
   );
 }

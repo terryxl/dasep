@@ -55,6 +55,20 @@
   overflow-wrap: anywhere;
 }
 
+.action {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand);
+  background: transparent;
+  transition: 0.15s;
+}
+.action:hover {
+  background: var(--white-07);
+}
+
 .close {
   display: flex;
   flex-shrink: 0;

@@ -36,7 +36,6 @@ export default function Composer({
   onOpenSettings,
   sessionId,
   onSend,
-  statusTip,
 }: {
   text: string;
   onText: (v: string) => void;
@@ -130,11 +129,6 @@ export default function Composer({
   return (
     <>
       <div className={max ? `${home.composer} ${home.max}` : home.composer} ref={composerRef}>
-        {statusTip?.streaming && (
-          <div className={`${home.tipBar} ${home.tipBarBusy}`} role="status">
-            正在生成…
-          </div>
-        )}
         {quote && (
           <div className={home.quoteBar}>
             <span className={home.quoteText}>{quote.text}</span>

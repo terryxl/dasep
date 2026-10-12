@@ -30,6 +30,18 @@ export default function Toaster() {
         >
           <span className={styles.icon}>{ICONS[ICON[t.kind]]}</span>
           <span className={styles.msg}>{t.message}</span>
+          {t.action && (
+            <button
+              type="button"
+              className={styles.action}
+              onClick={() => {
+                t.action!.onClick();
+                dismissToast(t.id);
+              }}
+            >
+              {t.action.label}
+            </button>
+          )}
           <button
             type="button"
             className={styles.close}
