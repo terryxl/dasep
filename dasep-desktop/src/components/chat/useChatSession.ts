@@ -74,6 +74,8 @@ export interface ChatSession {
   streaming: boolean;
   /** 当前是否有一个正在执行的轮次（提交后 → true，该轮结束 turn/end → false）。 */
   working: boolean;
+  /** 最近一轮是否以「用户停止」结束（turn/end 的 reason.kind==='aborted'）；新一轮开始复位。 */
+  stopped: boolean;
   hasMore: boolean;
   loadingMore: boolean;
   /** 会话调用链（每次模型交互 + 工具调用记录，按 seq 升序）。 */
@@ -387,6 +389,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   // 当前是否有一个正在执行的轮次（提交后 → true；该轮结束 turn/end → false）。
   // 供「思考执行」折叠块判断"执行步骤阶段（展开）/ 输出正文（折叠二级）/ 本轮结束（折叠一级）"。
   const [working, setWorking] = useState(false);
+  // 最近一轮是否以「用户停止」结束：DSH 中断时 turn/end 的 reason.kind === 'aborted'。
+  // 供 UI 在该轮显示「已停止」（如头行/消息尾标记）；新一轮开始即复位。
+  const [stopped, setStopped] = useState(false);
   // 调用链（每次模型交互 + 工具调用），随 follow 事件追加。
   const [chain, setChain] = useState<ChainEntry[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -544,6 +549,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       // turn/end：一个 turn（用户提问的完整处理，含最终回复）结束 → 本轮不再执行，结束 working。
       if (type === "turn/end") {
         setWorking(false);
+        // 本轮是否为「用户手动停止」：DSH 收敛中断时把 reason 记为
+        // {kind:'aborted', reason:{kind:'user'}}；正常结束/报错不是 aborted。
+        const endReason = asRecord(asRecord(rec.data)?.reason);
+        setStopped(asStr(endReason?.kind) === "aborted");
       }
       // surfaceOp=replace：移除视图中 seq ∈ [startSeq,endSeq] 的已渲染消息（compact 折叠前缀）。
       const op = asRecord(rec.surfaceOp);
@@ -920,8 +929,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           where: "useChatSession.ts#submit",
           fields: { sessionId: sid, requestId, attachments: extra.length },
         });
-        // 本轮开始执行：标记 working，供折叠块展示执行步骤。
+        // 本轮开始执行：标记 working，供折叠块展示执行步骤；新一轮开始即清掉上一轮的「已停止」。
         setWorking(true);
+        setStopped(false);
         // 记录本次成功提交的用户文本：超时后供「重试本消息」重新 submit。
         lastUserTextRef.current = trimmed;
         setRetryableText(trimmed);
@@ -1102,6 +1112,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     error,
     streaming,
     working,
+    stopped,
     hasMore,
     loadingMore,
     chain,

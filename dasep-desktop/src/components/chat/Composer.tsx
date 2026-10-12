@@ -12,8 +12,6 @@ import { useSessionPermission } from "../../hooks/useSessionPermission";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { ICONS, IconCollapse, IconExpand } from "../icons";
 import { useSlashCommands } from "../../hooks/useSlashCommands";
-import type { StagedAttachment } from "../../hooks/useChatAttachments";
-import { ComposerAttachments } from "./ComposerAttachments";
 import home from "../../styles/home.module.scss";
 import shell from "../../styles/layout.module.scss";
 
@@ -38,8 +36,9 @@ export default function Composer({
   onOpenSettings,
   sessionId,
   onSend,
-  attachments,
-  onRemoveAttachment,
+  onAddFiles,
+  busy = false,
+  onStop,
 }: {
   text: string;
   onText: (v: string) => void;
@@ -54,12 +53,12 @@ export default function Composer({
   sessionId?: string | null;
   /** 提交一条消息（聊天页传入；缺省时维持原行为——只清空不提交，首页不受影响）。 */
   onSend?: (text: string) => void;
-  /** 待发送附件（拖拽/选择进来、发送前暂存）；为空不渲染。由聊天页透传，Composer 不持状态。 */
-  attachments?: StagedAttachment[];
-  /** 移除一枚待发送附件。 */
-  onRemoveAttachment?: (id: string) => void;
-  /** 生成中状态提示：渲染在输入框容器内顶部，贴合输入框。会话错误不在这里，走聊天页顶部 Toast。 */
-  statusTip?: { streaming: boolean };
+  /** 「+」弹层「上传文件或图片」选好文件后回调（交给聊天页暂存为待发送附件）。 */
+  onAddFiles?: (files: File[]) => void;
+  /** 生成中：发送键切换为「停止」。为 true 时按钮不置灰、点击走 onStop。 */
+  busy?: boolean;
+  /** 点击「停止」：中断当前模型输出。 */
+  onStop?: () => void;
 }) {
   const [max, setMax] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
@@ -155,9 +154,6 @@ export default function Composer({
             <QuickChips onPick={onPickQuick} />
           </div>
         )}
-        {attachments && attachments.length > 0 && (
-          <ComposerAttachments items={attachments} onRemove={onRemoveAttachment ?? (() => {})} />
-        )}
         <div className={home.cArea}>
           <textarea
             className={home.cInput}
@@ -236,21 +232,26 @@ export default function Composer({
               {max ? <IconCollapse /> : <IconExpand />}
             </button>
             <button
-              className={home.sendBtn}
-              disabled={!text.trim()}
-              aria-label="发送"
+              className={busy ? `${home.sendBtn} ${home.stop}` : home.sendBtn}
+              disabled={!busy && !text.trim()}
+              aria-label={busy ? "停止生成" : "发送"}
+              title={busy ? "停止生成" : "发送"}
               onClick={() => {
+                if (busy) {
+                  onStop?.();
+                  return;
+                }
                 if (!text.trim()) return;
                 if (onSend) onSend(text);
                 clear();
               }}
             >
-              {ICONS["send"]}
+              {busy ? ICONS["stop"] : ICONS["send"]}
             </button>
           </div>
         </div>
         <div className={home.cTools}>
-          <ComposerPlus />
+          <ComposerPlus onPickFiles={onAddFiles} />
           <div className={`${home.tool} ${home.wsTool}`} id="wsTool" ref={wsBtnRef} title={`点击选择工作空间 · 当前：${wsName}`} onClick={() => setWsOpen((v) => !v)}>
             <span className={home.wsIc}>{ICONS["folder"]}</span>
             <span className={home.wsLabel}>{wsLabel}</span>

@@ -246,7 +246,9 @@
   width: 100%;
   background: var(--bg); // 聊天窗口底色 = RGB(20,20,20)
   border: 1px solid var(--line);
-  border-radius: 18px;
+  // 上两角半径可被 --composer-tr 覆盖：待发送附件横条贴在上沿时置 0，
+  // 由横条提供顶角圆角，两者拼成「连体」（见 chat.module.scss .attachRail）。
+  border-radius: var(--composer-tr, 18px) var(--composer-tr, 18px) 18px 18px;
   box-shadow: var(--shadow);
   transition: 0.15s;
   overflow: hidden;
@@ -493,6 +495,20 @@
   height: 18px;
 }
 
+// 生成中：发送键切换为「停止」（中性底 + 悬停转红），点击中断当前输出
+.send-btn.stop {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+.send-btn.stop:hover {
+  filter: none;
+  background: var(--red-soft);
+  border-color: var(--red-border);
+  color: var(--red);
+}
+
 // 聊天框右侧竖排：放大/收起 + 发送（放大按钮在发送按钮上面）
 .c-side {
   display: flex;
@@ -619,6 +635,12 @@
   margin-left: auto;
   font-size: 10px;
   color: var(--text-3);
+}
+// 弹层内分隔线：「上传文件或图片」（动作项）与 模式/技能/连接器（子菜单项）之间
+.plus-pop .piDivider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--surface-line);
 }
 // 模型选择：工具条最右（原「Enter 发送」位置）
 .model-tool {
@@ -854,6 +876,8 @@
   max-height: none;
   display: flex;
   flex-direction: column;
+  // 放大态脱离原位置（附件横条不随之移动），故恢复四角圆角，不用「连体」那套
+  border-radius: 18px;
 }
 .composer.max .c-area {
   flex: 1;

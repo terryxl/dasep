@@ -45,3 +45,100 @@ export async function pickFileNative(
     return undefined
   }
 }
+
+/* ── 附件上传：多选 + 读字节 → File（DSH 附件上传只收字节，不收路径） ── */
+
+/** 常见扩展名 → MIME（仅服务图片缩略图预览与类型图标；未命中回退空串）。 */
+const MIME_BY_EXT: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  svg: 'image/svg+xml',
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  csv: 'text/csv',
+  json: 'application/json',
+  zip: 'application/zip',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+
+/** 由文件名推断 MIME（无扩展名 / 未知类型返回空串，前端按「非图片」处理）。 */
+function mimeOf(name: string): string {
+  const i = name.lastIndexOf('.')
+  return i >= 0 ? (MIME_BY_EXT[name.slice(i + 1).toLowerCase()] ?? '') : ''
+}
+
+/** 取路径最后一段作为文件名（Windows 反斜杠 / POSIX 斜杠都认）。 */
+function fileNameOf(path: string): string {
+  return path.split(/[\\/]/).pop() || path
+}
+
+/** 一枚由系统文件选择器选出、并已读成 `File` 的待发送附件。 */
+export interface PickedFile {
+  readonly name: string
+  readonly file: File
+}
+
+/**
+ * 打开系统文件选择器（**可多选**），把选中文件读成前端 `File`。
+ *
+ * 与 {@link pickFileNative} 的分工：后者只回路径（「只要路径」的场景，如技能安装包）；
+ * 本函数额外用壳命令 `read_file_bytes` 取回**原始字节**再组装 `File` —— 因为 DSH 的
+ * 附件上传只收字节、不收路径。之后走与拖拽完全相同的附件链路（暂存 → 发送时上传）。
+ *
+ * @param defaultPath 对话框**起始目录**（通常传当前工作空间绝对路径）；缺省时用系统默认目录。
+ * @returns 选中文件数组（**空数组 = 用户取消**）；`undefined` = 当前环境不具备原生选择能力
+ *          （浏览器开发环境 / 壳未注册 dialog 插件），调用方应回退到 `<input type="file">`。
+ */
+export async function pickFilesNative(
+  defaultPath?: string | null,
+): Promise<PickedFile[] | undefined> {
+  if (!isTauri()) return undefined
+  const log = uiLogger('dasep-ui.native-file-picker')
+  try {
+    const options: Record<string, unknown> = {
+      directory: false,
+      multiple: true,
+      title: '上传文件或图片',
+    }
+    // 起始目录：只有给了绝对路径才设（路径不存在时由对话框自行回退到系统默认）。
+    if (defaultPath) options.defaultPath = defaultPath
+    const selected = await invoke<string | string[] | null>('plugin:dialog|open', { options })
+    if (selected === null) return [] // 用户取消
+    const paths = Array.isArray(selected) ? selected : [selected]
+    const out: PickedFile[] = []
+    for (const path of paths) {
+      const name = fileNameOf(path)
+      const bytes = await readFileBytes(path)
+      out.push({ name, file: new File([bytes], name, { type: mimeOf(name) }) })
+    }
+    return out
+  } catch (err) {
+    log.warn('打开系统文件选择器失败（回退浏览器）', {
+      op: 'open',
+      where: 'lib/nativeFilePicker.ts#pickFilesNative',
+      fields: errorFields(err),
+    })
+    return undefined
+  }
+}
+
+/**
+ * 调壳命令读取文件原始字节。
+ * Tauri 对 `tauri::ipc::Response` 的 Raw 响应在 JS 侧落到 `ArrayBuffer`；
+ * 若某些平台回落成数字数组，这里也一并兼容。
+ */
+async function readFileBytes(path: string): Promise<Uint8Array<ArrayBuffer>> {
+  const raw = await invoke<ArrayBuffer | number[]>('read_file_bytes', { path })
+  return raw instanceof ArrayBuffer ? new Uint8Array(raw) : Uint8Array.from(raw)
+}

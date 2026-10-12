@@ -1,15 +1,17 @@
 /**
- * ChatDropZone —— 把「文件拖拽到聊天输入框」的交互收敛到本组件。
+ * ChatDropZone —— 把「文件拖拽到聊天窗口」的交互收敛到本组件（逻辑全在此，聊天页不感知）。
  *
- * 在自身根节点挂 drag 监听（dragenter/over/leave/drop），拖入时显示 DropOverlay，
- * 松开时把 Files 交给 onAddFiles。聊天窗口 Composer 完全不感知拖拽逻辑。
+ * 用法：作为聊天页的根容器，包住整页内容并透传页面根类名（className）。
+ * 拖拽进入本区域任意位置 → 显示整窗 DropOverlay；松开 → 把 Files 交给 onAddFiles。
  *
- * 与 DSH 自带 UI 的差异：DSH 在 document 级别挂监听；这里把监听范围限定在输入框
- * 区域（.composerWrap），避免接管页面其它区域的文件拖放，行为更可控、也更符合
- * 「聊天窗口保持干净轻量」的约束。
+ * ⚠️ 说明：桌面端（Tauri/WebView2）必须在 src-tauri/tauri.conf.json 里把窗口设为
+ * `"dragDropEnabled": false`，否则 WebView 的原生文件拖放会接管，HTML5 的
+ * dragenter/dragover/drop 根本不触发（表现为「拖进去毫无反应」）。
+ *
+ * 与 DSH 自带 UI 一致，监听挂在容器根节点，用进入/离开计数消除子元素冒泡造成的闪烁。
  */
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { DropOverlay } from "./DropOverlay";
 import chat from "../../styles/chat.module.scss";
 
@@ -18,14 +20,23 @@ function dragHasFiles(e: DragEvent): boolean {
 }
 
 export function ChatDropZone({
+  className,
+  style,
+  dataAttach,
   onAddFiles,
   children,
 }: {
+  /** 透传给根节点的类名（通常为聊天页根的 page 类），保证布局不受包裹层影响。 */
+  className?: string;
+  /** 透传到根节点的内联样式（聊天页用它下发 --attach-rail-h 等布局变量）。 */
+  style?: CSSProperties;
+  /** 是否已有待发送附件：供 CSS 做条件样式（如「附件横条与输入框连体」）。 */
+  dataAttach?: boolean;
   onAddFiles: (files: File[]) => void;
   children: ReactNode;
 }) {
   const [dragging, setDragging] = useState(false);
-  // 进入/离开计数：子元素也会冒泡 dragenter/leave，用计数避免闪烁。
+  // 进入/离开计数：子元素之间移动也会冒泡 dragenter/leave，用计数避免遮罩闪烁。
   const counter = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -60,21 +71,35 @@ export function ChatDropZone({
       const files = Array.from(e.dataTransfer?.files ?? []);
       if (files.length > 0) onAddFiles(files);
     };
+    // 兜底：拖拽在窗口外结束（未触发 drop）时也复位遮罩。
+    const onDragEnd = () => {
+      counter.current = 0;
+      setDragging(false);
+    };
 
     el.addEventListener("dragenter", onDragEnter);
     el.addEventListener("dragover", onDragOver);
     el.addEventListener("dragleave", onDragLeave);
     el.addEventListener("drop", onDrop);
+    window.addEventListener("dragend", onDragEnd);
+    window.addEventListener("blur", onDragEnd);
     return () => {
       el.removeEventListener("dragenter", onDragEnter);
       el.removeEventListener("dragover", onDragOver);
       el.removeEventListener("dragleave", onDragLeave);
       el.removeEventListener("drop", onDrop);
+      window.removeEventListener("dragend", onDragEnd);
+      window.removeEventListener("blur", onDragEnd);
     };
   }, [onAddFiles]);
 
   return (
-    <div ref={rootRef} className={`${chat.composerWrap} ${chat.dz}`}>
+    <div
+      ref={rootRef}
+      className={className ? `${className} ${chat.dropZone}` : chat.dropZone}
+      style={style}
+      data-attach={dataAttach ? "" : undefined}
+    >
       {children}
       {dragging && <DropOverlay />}
     </div>

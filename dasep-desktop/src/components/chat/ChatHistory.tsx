@@ -35,6 +35,7 @@ export default function ChatHistory({
   chain,
   streaming,
   working,
+  stopped,
   onLoadChain,
   sessionId,
   status,
@@ -55,6 +56,8 @@ export default function ChatHistory({
   streaming: boolean;
   /** 当前是否有正在执行的轮次（提交后 → true，该轮结束 turn/end → false）。 */
   working: boolean;
+  /** 最近一轮是否以「用户停止」结束（turn/end 的 reason.kind==='aborted'）；供该轮显示「已停止」。 */
+  stopped?: boolean;
   /** 用户展开执行过程块时触发：按需加载历史 chain（snapshot 时不构建）。 */
   onLoadChain?: () => void;
   /** 当前会话 id（消息级元数据 dasep_message_meta 的复合键之一）。 */
@@ -197,6 +200,7 @@ export default function ChatHistory({
                   executionSteps={thinkingChainEnabled ? turn.steps : []}
                   finalAnswer={turn.finalAnswer}
                   active={turn.active}
+                  stopped={stopped === true && turn === turns[turns.length - 1]}
                   totalMs={
                     turn.userMsg && turn.aiMsg
                       ? turn.aiMsg.at.getTime() - turn.userMsg.at.getTime()
@@ -254,6 +258,7 @@ function MessageRow({
   executionSteps,
   finalAnswer,
   active,
+  stopped,
   totalMs,
   onLoadChain,
 }: {
@@ -283,6 +288,8 @@ function MessageRow({
   finalAnswer?: boolean;
   /** 该轮是否正在执行（当前活跃轮次；仅 AI 消息传入）。 */
   active?: boolean;
+  /** 该轮是否以「用户停止」结束（仅 AI 消息传入）——操作行显示「已停止」标记。 */
+  stopped?: boolean;
   /** 本轮思考+执行共用时（ms）：由外层按「AI 回复时间 - 用户提问时间」传入。 */
   totalMs?: number;
   /** 展开执行过程块时触发：按需加载历史 chain。 */
@@ -661,6 +668,16 @@ function MessageRow({
               执行中（思考/工具/流式阶段）一律隐藏，避免打断「思考执行」头行的呈现。 */}
           {!active && !isStreaming && (
             <>
+              {/* 本轮被用户停止：操作行最左侧一枚静态「已停止」标记（复用停止图标）。 */}
+              {stopped && (
+                <span
+                  aria-label="已停止"
+                  title="本轮已被停止"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 4, opacity: 0.6, fontSize: 12 }}
+                >
+                  {ICONS["stop"]}已停止
+                </span>
+              )}
               {!selectionActive && (
                 <>
                   {tagButton(tagBtnRef)}

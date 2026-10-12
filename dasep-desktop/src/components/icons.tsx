@@ -640,6 +640,17 @@ export function IconEyeOff() {
   );
 }
 
+/** 上传（托盘 + 上箭头）——「上传文件或图片」。与 IconDownload 对称。 */
+export function IconUpload() {
+  return (
+    <Svg>
+      <path d="M21 15v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3" />
+      <path d="M7 9l5-5 5 5" />
+      <path d="M12 4v12" />
+    </Svg>
+  );
+}
+
 /** 数据驱动的图标映射（home.ts 中的 icon 键 → ReactNode）。 */
 export const ICONS: Record<string, ReactNode> = {
   house: <IconHouse />,
@@ -674,6 +685,7 @@ export const ICONS: Record<string, ReactNode> = {
   pencil: <IconPencil />,
   bolt: <IconBolt />,
   link: <IconLink />,
+  upload: <IconUpload />,
   chat: <IconChat />,
   sparkles: <IconSparkles />,
   user: <IconUser />,

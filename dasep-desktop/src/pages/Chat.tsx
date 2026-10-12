@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import shell from "../styles/layout.module.scss";
 import chat from "../styles/chat.module.scss";
 import Composer from "../components/chat/Composer";
 import ChatHistory from "../components/chat/ChatHistory";
 import ChainLog from "../components/chat/ChainLog";
 import { ChatDropZone } from "../components/chat/ChatDropZone";
+import { ComposerAttachments } from "../components/chat/ComposerAttachments";
 import { useChatSession } from "../components/chat/useChatSession";
 import { useChatAttachments } from "../hooks/useChatAttachments";
 import { useMessageSelection } from "../components/chat/message-selection/useMessageSelection";
@@ -32,6 +33,10 @@ export default function Chat({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // 聊天发送前的附件暂存（拖拽/选择进来）；全部状态与上传逻辑收敛在 hook 内。
   const attachments = useChatAttachments();
+  // 附件横条实测高度（由 ComposerAttachments.onHeight 上报）：横条悬浮、不占输入框高度，
+  // 故把它下发给页面根（--attach-rail-h），让下方「回到底部」按钮同步上移，不被横条压住。
+  const [railH, setRailH] = useState(0);
+  const hasAttach = attachments.items.length > 0;
   const session = useChatSession(sessionId, {
     attachmentParts: attachments.serialize,
     onAttachmentsConsumed: attachments.clear,
@@ -72,7 +77,13 @@ export default function Chat({
   };
 
   return (
-    <div className={`${shell.page} ${chat.page}`}>
+    <ChatDropZone
+      className={`${shell.page} ${chat.page}`}
+      // 两个信息下发给页面根：横条实测高度（布局变量）与「是否有附件」（供 CSS 连体样式）。
+      style={{ "--attach-rail-h": `${railH}px` } as CSSProperties}
+      dataAttach={hasAttach}
+      onAddFiles={attachments.addFiles}
+    >
       {chainEnabled && (
         <div className={chat.tabs}>
           <button
@@ -98,6 +109,7 @@ export default function Chat({
           chain={session.chain}
           streaming={session.streaming}
           working={session.working}
+          stopped={session.stopped}
           onLoadChain={() => session.loadChain()}
           sessionId={session.sessionId}
           status={session.status}
@@ -119,7 +131,14 @@ export default function Chat({
         />
       )}
       {!selection.active && (
-        <ChatDropZone onAddFiles={attachments.addFiles}>
+        // 输入框区域：定位容器。待发送附件栏「悬浮」在其上沿之外（不占输入框高度、
+        // 盖在引用条之上），故附件栏是 .composerWrap 的绝对定位子节点，而非塞进 .composer 内。
+        <div className={chat.composerWrap}>
+          <ComposerAttachments
+            items={attachments.items}
+            onRemove={attachments.remove}
+            onHeight={setRailH}
+          />
           <Composer
             text={text}
             onText={setText}
@@ -128,15 +147,15 @@ export default function Chat({
             hideQuickbar
             onOpenSettings={onOpenSettings}
             sessionId={session.sessionId}
-            statusTip={{ streaming: session.streaming }}
+            busy={session.streaming || session.working}
+            onStop={session.cancel}
             onSend={(t) => {
               void session.submit(t);
             }}
             quote={quote ? { text: quote, onClose: () => setQuote(null) } : undefined}
-            attachments={attachments.items}
-            onRemoveAttachment={attachments.remove}
+            onAddFiles={attachments.addFiles}
           />
-        </ChatDropZone>
+        </div>
       )}
       {!selection.active && <div className={chat.disclaimer}>内容由 AI 生成，请核实重要信息</div>}
       {selection.active && (
@@ -175,6 +194,6 @@ export default function Chat({
           ]}
         />
       )}
-    </div>
+    </ChatDropZone>
   );
 }
