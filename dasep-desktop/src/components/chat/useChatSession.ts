@@ -72,6 +72,8 @@ export interface ChatSession {
   status: "idle" | "loading" | "ready" | "error";
   error: string | null;
   streaming: boolean;
+  /** 当前是否有一个正在执行的轮次（提交后 → true，该轮结束 turn/end → false）。 */
+  working: boolean;
   hasMore: boolean;
   loadingMore: boolean;
   /** 会话调用链（每次模型交互 + 工具调用记录，按 seq 升序）。 */
@@ -368,6 +370,9 @@ export function useChatSession(sessionId: string | null): ChatSession {
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
+  // 当前是否有一个正在执行的轮次（提交后 → true；该轮结束 turn/end → false）。
+  // 供「思考执行」折叠块判断"执行步骤阶段（展开）/ 输出正文（折叠二级）/ 本轮结束（折叠一级）"。
+  const [working, setWorking] = useState(false);
   // 调用链（每次模型交互 + 工具调用），随 follow 事件追加。
   const [chain, setChain] = useState<ChainEntry[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -522,6 +527,10 @@ export function useChatSession(sessionId: string | null): ChatSession {
       if (chainEntry) setChain((prev) => [...prev, chainEntry]);
       const type = asStr(rec.type);
       const seq = asNum(rec.seq);
+      // turn/end：一个 turn（用户提问的完整处理，含最终回复）结束 → 本轮不再执行，结束 working。
+      if (type === "turn/end") {
+        setWorking(false);
+      }
       // surfaceOp=replace：移除视图中 seq ∈ [startSeq,endSeq] 的已渲染消息（compact 折叠前缀）。
       const op = asRecord(rec.surfaceOp);
       if (op && asStr(op.op) === "replace") {
@@ -891,6 +900,8 @@ export function useChatSession(sessionId: string | null): ChatSession {
           where: "useChatSession.ts#submit",
           fields: { sessionId: sid, requestId },
         });
+        // 本轮开始执行：标记 working，供折叠块展示执行步骤。
+        setWorking(true);
         // 记录本次成功提交的用户文本：超时后供「重试本消息」重新 submit。
         lastUserTextRef.current = trimmed;
         setRetryableText(trimmed);
@@ -1070,6 +1081,7 @@ export function useChatSession(sessionId: string | null): ChatSession {
     status,
     error,
     streaming,
+    working,
     hasMore,
     loadingMore,
     chain,

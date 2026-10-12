@@ -137,7 +137,6 @@ export function FileLink({ href }: { href: string }) {
   const [revealed, setRevealed] = useState(false);
   const [zoom, setZoom] = useState(false);
   const [textCollapsed, setTextCollapsed] = useState(true);
-  const [textCollapsed, setTextCollapsed] = useState(false);
   const [file, setFile] = useState<ReadLocalFileResult | null>(null);
   const [state, setState] = useState<LoadState>("idle");
   const parsed = useMemo(() => parseLine(href), [href]);

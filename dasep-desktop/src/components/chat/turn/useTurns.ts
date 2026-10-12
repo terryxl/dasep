@@ -34,6 +34,8 @@ export interface Turn {
   steps: TurnStep[];
   /** 是否正在流式输出（决定折叠/展开态）。 */
   streaming: boolean;
+  /** 该轮是否正在执行（当前活跃轮次；供「思考执行」折叠块三级折叠判断）。 */
+  active: boolean;
 }
 
 /**
@@ -52,6 +54,7 @@ export function useTurns(
   messages: readonly ChatMessage[],
   chain: readonly ChainEntry[],
   streaming: boolean,
+  working: boolean,
 ): Turn[] {
   return useMemo(() => {
     // 1. 按 messages 生成轮次：一个 user + 其后所有 ai = 一轮；开头 ai（欢迎语）单独成轮。
@@ -82,6 +85,7 @@ export function useTurns(
           reasonings,
           steps: [],
           streaming: false,
+          active: false,
         });
         userAnchors.push({ turnIdx: turns.length - 1, seq: m.seq ?? null });
         i = j;
@@ -95,6 +99,7 @@ export function useTurns(
               : [],
           steps: [],
           streaming: false,
+          active: false,
         });
         i++;
       }
@@ -141,11 +146,14 @@ export function useTurns(
       if (lastReplyIdx >= 0) steps.splice(lastReplyIdx, 1);
     }
 
-    // 4. 标记正在流式的那一轮（最后一轮、且 streaming=true）
+    // 4. 标记正在流式的那一轮（最后一轮、且 streaming=true）；以及正在执行的那一轮（working=true）。
     if (streaming && turns.length > 0) {
       turns[turns.length - 1].streaming = true;
     }
+    if (working && turns.length > 0) {
+      turns[turns.length - 1].active = true;
+    }
 
     return turns;
-  }, [messages, chain, streaming]);
+  }, [messages, chain, streaming, working]);
 }

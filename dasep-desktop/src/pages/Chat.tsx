@@ -90,6 +90,7 @@ export default function Chat({
           messages={session.messages}
           chain={session.chain}
           streaming={session.streaming}
+          working={session.working}
           onLoadChain={() => session.loadChain()}
           sessionId={session.sessionId}
           status={session.status}

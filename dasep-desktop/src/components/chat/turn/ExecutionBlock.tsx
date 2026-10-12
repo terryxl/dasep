@@ -3,10 +3,15 @@
  *
  * 位置：AI 消息正文气泡上方，把思考 + 工具调用 + 工具结果 + 临时输出包在一起。
  *
- * 折叠/展开规则：
- *  - 正在流式跑（streaming=true）：块展开，正在跑的那步展开，前面已完成的步折叠；
- *  - 跑完（streaming=false）：整个块折叠成一行「执行过程 · N 步」，用户可点开看；
- *  - 中间穿插的模型临时输出（reply 步骤）也在块内，不单独弹出。
+ * 三级折叠（当前流式轮次）：
+ *  - 一级 = 块标题（execHead 展开态 / 折叠态）；
+ *  - 二级 = 内容区（execBody，各步骤行）；
+ *  - 三级 = 单个步骤的展开内容（stepDetail）。
+ *
+ * 折叠规则（由 active「该轮正在执行」+ streaming「是否输出正文」驱动）：
+ *  - 执行步骤阶段（active 且 !streaming）：一级展开 + 二级展开 + 当前步展开；
+ *  - 模型输出正文（active 且 streaming）：折叠二级（内容收起，保留一级标题）；
+ *  - 本轮输出完成 / 历史（!active）：折叠一级（标题收起为一行，点击可展开）。
  *
  * 思考过程（reasoning）作为第一步，与 chain 的 reply/tool/toolResult 并列。
  */
@@ -23,8 +28,10 @@ interface ExecutionBlockProps {
   extraReasonings?: { title: string; detail: string; at: number }[];
   /** 从 chain 过滤出的执行步骤。 */
   steps: TurnStep[];
-  /** 是否正在流式输出（决定块整体展开/折叠）。 */
+  /** 是否正在流式输出正文（决定折叠二级）。 */
   streaming: boolean;
+  /** 该轮是否正在执行（当前活跃轮次；决定折叠一级 / 执行步骤展开）。 */
+  active: boolean;
   /** 本轮思考+执行共用时（ms）；由上层按消息时间差传入，缺省回退 steps 时间戳跨度。 */
   totalMs?: number;
   /** 用户展开此块时触发：按需加载历史 chain（snapshot 时不构建）。 */
@@ -40,25 +47,37 @@ function fmtDur(ms: number): string {
   return `${m}m${s}s`;
 }
 
-export default function ExecutionBlock({ reasoning, extraReasonings = [], steps, streaming, totalMs, onExpand }: ExecutionBlockProps) {
-  // 块整体展开态：流式时展开，跑完后折叠成一行。用户可手动切。
-  const [open, setOpen] = useState(streaming);
+export default function ExecutionBlock({ reasoning, extraReasonings = [], steps, streaming, active, totalMs, onExpand }: ExecutionBlockProps) {
+  // 一级：块标题展开态（箭头方向 + execHeadOpen 样式）。
+  const [open, setOpen] = useState(false);
+  // 二级：内容区（execBody）是否显示。
+  const [bodyOpen, setBodyOpen] = useState(false);
+
+  // 自动折叠：该轮执行中，标题保持展开；输出正文折叠二级；本轮结束 / 历史折叠一级。
   useEffect(() => {
-    setOpen(streaming);
-  }, [streaming]);
+    if (!active) {
+      setOpen(false);
+      setBodyOpen(false);
+      return;
+    }
+    setOpen(true);
+    setBodyOpen(!streaming);
+  }, [active, streaming]);
 
   // 展开时自动触发 chain 加载（无论是流式默认展开还是用户点击展开）。
   // 用 ref 守卫避免 onExpand 函数引用变化导致重复触发。
   const expandFiredRef = useRef(false);
   useEffect(() => {
-    if (open && onExpand && !expandFiredRef.current) {
+    if (bodyOpen && onExpand && !expandFiredRef.current) {
       expandFiredRef.current = true;
       onExpand();
     }
-  }, [open, onExpand]);
+  }, [bodyOpen, onExpand]);
 
   const handleToggle = () => {
-    setOpen((o) => !o);
+    const next = !open;
+    setOpen(next);
+    setBodyOpen(next);
   };
 
   // 合并思考作为第一步：第一次 reasoning 作为「思考过程」主条目，
@@ -106,13 +125,13 @@ export default function ExecutionBlock({ reasoning, extraReasonings = [], steps,
         <span className={chat.execTitle}>{headTitle}</span>
         <span className={`${chat.chainCaret} ${open ? chat.caretOpen : ""}`}>{ICONS["down"]}</span>
       </div>
-      {open && (
+      {bodyOpen && (
         <div className={chat.execBody}>
           {allSteps.map((s, i) => (
             <StepRow
               key={s.seq}
               step={{ seq: s.seq, at: s.at, kind: s.kind, title: s.title, detail: s.detail, callId: null }}
-              active={streaming && i === allSteps.length - 1}
+              active={active && !streaming && i === allSteps.length - 1}
             />
           ))}
         </div>

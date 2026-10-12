@@ -34,6 +34,7 @@ export default function ChatHistory({
   messages,
   chain,
   streaming,
+  working,
   onLoadChain,
   sessionId,
   status,
@@ -52,6 +53,8 @@ export default function ChatHistory({
   chain: ChainEntry[];
   /** 是否正在流式输出（决定执行过程块展开/折叠）。 */
   streaming: boolean;
+  /** 当前是否有正在执行的轮次（提交后 → true，该轮结束 turn/end → false）。 */
+  working: boolean;
   /** 用户展开执行过程块时触发：按需加载历史 chain（snapshot 时不构建）。 */
   onLoadChain?: () => void;
   /** 当前会话 id（消息级元数据 dasep_message_meta 的复合键之一）。 */
@@ -116,7 +119,7 @@ export default function ChatHistory({
   );
 
   // 把扁平 messages + chain 聚合成轮次（用户提问 → 执行过程 → AI 回复）。
-  const turns = useTurns(messages, chain, streaming);
+  const turns = useTurns(messages, chain, streaming, working);
   // 「思考执行链」开关：关闭时折叠块只显示最后一次思考，开启时完整展示。
   const thinkingChainEnabled = useThinkingChainEnabled();
 
@@ -193,6 +196,7 @@ export default function ChatHistory({
                   onRequestSelect={(mode) => selection.enterWith(turn.aiMsg!.id, mode)}
                   executionSteps={thinkingChainEnabled ? turn.steps : []}
                   streaming={turn.streaming}
+                  active={turn.active}
                   totalMs={
                     turn.userMsg && turn.aiMsg
                       ? turn.aiMsg.at.getTime() - turn.userMsg.at.getTime()
@@ -249,6 +253,7 @@ function MessageRow({
   onRequestSelect,
   executionSteps,
   streaming,
+  active,
   totalMs,
   onLoadChain,
 }: {
@@ -276,6 +281,8 @@ function MessageRow({
   executionSteps?: TurnStep[];
   /** 是否正在流式输出（仅 AI 消息传入）。 */
   streaming?: boolean;
+  /** 该轮是否正在执行（当前活跃轮次；仅 AI 消息传入）。 */
+  active?: boolean;
   /** 本轮思考+执行共用时（ms）：由外层按「AI 回复时间 - 用户提问时间」传入。 */
   totalMs?: number;
   /** 展开执行过程块时触发：按需加载历史 chain。 */
@@ -643,6 +650,7 @@ function MessageRow({
           extraReasonings={extraReasonings ?? []}
           steps={executionSteps ?? []}
           streaming={streaming ?? false}
+          active={active ?? false}
           totalMs={totalMs}
           onExpand={onLoadChain}
         />
