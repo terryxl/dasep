@@ -1,0 +1,191 @@
+/* SummaryDialog —— 单条消息摘要弹窗样式（蒙层由 Overlay 负责）。
+   视觉与 confirm-dialog 保持一致，正文区更大、可滚动。 */
+
+.panel {
+  width: 960px;
+  max-width: 92vw;
+  display: flex;
+  flex-direction: column;
+  background: var(--work-bg);
+  color: var(--popup-text);
+  border: 1px solid var(--white-18);
+  border-radius: 12px;
+  box-shadow:
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 8px var(--black-35),
+    0 18px 44px var(--black-55);
+  overflow: hidden;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 18px 4px;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.badge {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--popup-text-3);
+  border: 1px solid var(--white-12);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--popup-text-3);
+  cursor: pointer;
+}
+
+.close:hover {
+  background: var(--surface-hover);
+  color: var(--popup-text);
+}
+
+.close svg {
+  width: 15px;
+  height: 15px;
+}
+
+.body {
+  padding: 10px 18px 6px;
+  min-height: 224px;
+  max-height: 92vh;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--popup-text-2);
+  word-break: break-word;
+}
+
+.text {
+  white-space: pre-wrap;
+}
+
+.placeholder {
+  color: var(--popup-text-3);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px 16px;
+}
+
+.iconBtn {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--white-12);
+  border-radius: 8px;
+  background: var(--white-06);
+  color: var(--popup-text-2);
+  cursor: pointer;
+}
+
+.iconBtn:hover:not(:disabled) {
+  background: var(--white-10);
+  color: var(--popup-text);
+}
+
+.iconBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.iconBtn svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* 图标按钮悬浮提示（替代原生 title；右对齐按钮，向左展开，不越出面板） */
+.iconBtn[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 30;
+}
+
+.iconBtn[data-tip]:hover::after {
+  opacity: 1;
+}
+
+/* 二次确认行（点「重新生成」后出现，替换图标按钮） */
+.confirm {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+
+.confirmText {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--popup-text-3);
+}
+
+.ghost {
+  flex: 0 0 auto;
+  padding: 5px 12px;
+  border: 1px solid var(--white-14);
+  border-radius: 7px;
+  background: var(--white-06);
+  color: var(--popup-text);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.ghost:hover {
+  background: var(--white-10);
+}
+
+.danger {
+  border-color: var(--red);
+  background: var(--red);
+  color: var(--on-accent);
+}
+
+.danger:hover {
+  background: var(--red-hover);
+}

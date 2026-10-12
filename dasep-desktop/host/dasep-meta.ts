@@ -11,7 +11,8 @@
  *
  * RPC 方法（method = `dasep-meta/<store>/<fn>`）：
  *   sessionMeta:  get | setTitle | setPinned | list
- *   messageMeta:  get | listBySession | setTags | setFavorite | setInContext | setVote | setSummary | remove
+ *   messageMeta:  get | listBySession | setTags | setFavorite | setInContext | setVote | setSummary | remove | translate | summarize
+ *                 （translate = 借 DSH llm 服务做一次性翻译，不落库；summarize = 生成摘要并落库到 summary 列）
  *
  * 与 DSH 的关系：库文件 = DSH storage-sqlite 的 path（默认 ~/.dasep/dsh/storages/sqlite/main.db）；
  * 我们只建 dasep_ 前缀表，不碰 DSH 的 units / u_* 表与 user_version（DSH openDatabase 用
@@ -37,8 +38,8 @@ export const inject = ['webServer', 'connection']
 /** 独立 prefix 的 channel。 */
 const CHANNEL = 'dasep-meta'
 
-/** 请求体上限（一个 RPC 信封足够小）。 */
-const MAX_BODY = 64 * 1024
+/** 请求体上限（translate 要把消息正文整段带过来，故放宽到 256KB）。 */
+const MAX_BODY = 256 * 1024
 
 /** 与 DSH storage-sqlite 共用的库文件路径（DASEP_DSH_HOME 可覆盖）。 */
 function resolveDbPath(): string {
@@ -122,6 +123,148 @@ function argString(args: Record<string, unknown>, key: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// LLM（翻译）—— 借 DSH 的 llm 服务做一次性生成：不建会话、不污染上下文
+// ---------------------------------------------------------------------------
+/** `llm.stream` 的最小形态（DSH GenerateOptions → AsyncIterable<StreamChunk>）。 */
+interface LlmLike {
+    stream(options: {
+        provider: string
+        model: string
+        system?: string
+        messages: readonly unknown[]
+        maxTokens?: number
+        signal?: AbortSignal
+    }): AsyncIterable<unknown>
+}
+
+/** 本插件 apply 收到的上下文（只声明用到的面，避免 import cordis / DSH 类型）。 */
+interface Ctx {
+    get?: (name: string, strict?: boolean) => unknown
+    root?: Ctx
+    llm?: unknown
+    inject?: (deps: readonly string[], callback: (scoped: Ctx) => void) => unknown
+    effect(fn: () => () => void, label?: string): void
+    webServer: {
+        register(route: { kind: 'prefix'; path: string; handler: (req: unknown, res: unknown) => void | Promise<void> }): () => void
+    }
+    connection: { requestRejection(request: unknown): 401 | 403 | undefined }
+}
+
+/** llm 服务句柄（就绪后填入；未就绪时翻译直接报错）。 */
+let llmStream: LlmLike['stream'] | null = null
+
+/**
+ * 宽松取 llm 服务（同 dasep-models）：ctx.get → 穿透隔离域 → root → ctx.llm。
+ * 全部落空返回 undefined（不是抛错：元数据库功能不该被一个可选的模型调用拖垮）。
+ */
+function llmService(ctx: Ctx): LlmLike | undefined {
+    const reads: (() => unknown)[] = [
+        () => ctx.get?.('llm'),
+        () => ctx.get?.('llm', false),
+        () => ctx.root?.get?.('llm'),
+        () => ctx.llm,
+    ]
+    for (const read of reads) {
+        try {
+            const value = read()
+            if (value !== null && typeof value === 'object'
+                && typeof (value as LlmLike).stream === 'function') {
+                return value as LlmLike
+            }
+        } catch {
+            // 该策略不可用（未 inject / 跨隔离域）—— 试下一个
+        }
+    }
+    return undefined
+}
+
+/** 翻译指令：主要是中文 → 英文，否则 → 简体中文；只出译文，代码原样保留。 */
+const TRANSLATE_SYSTEM = [
+    'You are a translation engine. Translate the input text.',
+    'If it is mainly Chinese, translate into English; otherwise translate into Simplified Chinese.',
+    'Keep Markdown structure, code blocks and inline code exactly as-is (never translate code).',
+    'Output ONLY the translation — no quotes, no explanations, no extra headings.',
+].join(' ')
+
+/** 消费一次流式生成，收齐 text-delta（终态非 stop 视为失败）。what = 用于报错的产物名。 */
+async function collectText(stream: AsyncIterable<unknown>, what = '文本'): Promise<string> {
+    let out = ''
+    let reasonKind: string | undefined
+    for await (const chunk of stream) {
+        if (chunk === null || typeof chunk !== 'object') continue
+        const c = chunk as { type?: unknown; text?: unknown; reason?: { kind?: unknown } }
+        if (c.type === 'text-delta' && typeof c.text === 'string') out += c.text
+        else if (c.type === 'finish') reasonKind = typeof c.reason?.kind === 'string' ? c.reason.kind : undefined
+    }
+    if (reasonKind !== undefined && reasonKind !== 'stop') {
+        throw new Error(`${what}失败（模型终止原因：${reasonKind}）`)
+    }
+    const text = out.trim()
+    if (text === '') throw new Error(`模型没有返回${what}`)
+    return text
+}
+
+/** 翻译一段文本：一次性调模型，返回译文（不落库）。 */
+async function translateText(args: Record<string, unknown>): Promise<{ text: string }> {
+    const text = argString(args, 'text')
+    const provider = argString(args, 'provider')
+    const model = argString(args, 'model')
+    if (text.trim() === '') throw new Error('没有可翻译的内容')
+    if (llmStream === null) throw new Error('LLM 服务尚未就绪，请稍后重试')
+    const stream = llmStream({
+        provider,
+        model,
+        system: TRANSLATE_SYSTEM,
+        messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+        maxTokens: 4096,
+        signal: AbortSignal.timeout(120_000),
+    })
+    return { text: await collectText(stream, '译文') }
+}
+
+/** 摘要指令：把一段内容压成 3 句以内的中文要点。 */
+const SUMMARY_SYSTEM = [
+    'You are a summarization engine.',
+    'Summarize the user-provided content into at most 3 concise sentences in Simplified Chinese.',
+    'Capture the key points and conclusions faithfully; do not invent facts.',
+    'Output ONLY the summary — no preamble, no headings, no quotes.',
+].join(' ')
+
+/**
+ * 生成一条消息的摘要：
+ *  1) 先读库——summary 已有且未 force → 直接返回（省一次模型调用）；
+ *  2) 否则调模型生成，落库到 dasep_message_meta.summary，返回 { text, cached:false }。
+ */
+async function summarizeText(args: Record<string, unknown>): Promise<{ text: string; cached: boolean }> {
+    if (!messageMeta) throw new Error('消息元数据 DAO 未初始化')
+    const store = messageMeta
+    const sessionId = argString(args, 'sessionId')
+    const messageId = argString(args, 'messageId')
+    if (args.force !== true) {
+        const row = await store.get(sessionId, messageId)
+        const cached = typeof row?.summary === 'string' ? row.summary.trim() : ''
+        if (cached !== '') return { text: cached, cached: true }
+    }
+    const text = argString(args, 'text')
+    const provider = argString(args, 'provider')
+    const model = argString(args, 'model')
+    if (text.trim() === '') throw new Error('没有可摘要的内容')
+    if (llmStream === null) throw new Error('LLM 服务尚未就绪，请稍后重试')
+    const stream = llmStream({
+        provider,
+        model,
+        system: SUMMARY_SYSTEM,
+        messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+        maxTokens: 1024,
+        signal: AbortSignal.timeout(120_000),
+    })
+    const summary = await collectText(stream, '摘要')
+    await store.setSummary(sessionId, messageId, summary)
+    return { text: summary, cached: false }
+}
+
+
+// ---------------------------------------------------------------------------
 // 方法分发
 // ---------------------------------------------------------------------------
 async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
@@ -155,6 +298,8 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
     }
 
     if (storeName === 'messageMeta') {
+        // 翻译不落库、与 DAO 无关：先处理（不需要 sessionId/messageId，也不该被 DAO 未就绪拖累）
+        if (fn === 'translate') return translateText(args)
         if (!messageMeta) throw new Error('消息元数据 DAO 未初始化')
         const m = messageMeta
         const sessionId = argString(args, 'sessionId')
@@ -177,6 +322,8 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 if (vote !== null && vote !== 'up' && vote !== 'down') throw new Error('vote 必须是 up / down / null')
                 return m.setVote(sessionId, argString(args, 'messageId'), vote as 'up' | 'down' | null)
             }
+            case 'summarize':
+                return summarizeText(args)
             case 'setSummary': {
                 const summary = args.summary
                 return m.setSummary(sessionId, argString(args, 'messageId'), summary === null ? null : argString({ summary }, 'summary'))
@@ -199,13 +346,7 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
 // 装配
 // ---------------------------------------------------------------------------
 export async function apply(ctx: unknown): Promise<void> {
-    const c = ctx as {
-        effect(fn: () => () => void, label?: string): void
-        webServer: {
-            register(route: { kind: 'prefix'; path: string; handler: (req: unknown, res: unknown) => void | Promise<void> }): () => void
-        }
-        connection: { requestRejection(request: unknown): 401 | 403 | undefined }
-    }
+    const c = ctx as Ctx
 
     // 1) 初始化元数据库 + DAO
     const dbPath = resolveDbPath()
@@ -274,4 +415,22 @@ export async function apply(ctx: unknown): Promise<void> {
             }),
         'dasep-meta: /api/dasep-meta/* 会话/消息元数据读写',
     )
+
+    // 3) 解析 llm 服务（供「翻译」用）：先当场试（多数情况已就绪），没成就 ctx.inject 等它就绪。
+    //    刻意**不**写进模块级 inject —— 那会让整个插件（含元数据库初始化）卡在等 llm。
+    const adoptLlm = (scoped: Ctx): boolean => {
+        const llm = llmService(scoped)
+        if (llm === undefined) return false
+        llmStream = llm.stream.bind(llm)
+        console.log('[dasep-meta] llm 服务就绪：翻译可用')
+        return true
+    }
+    if (!adoptLlm(c) && typeof c.inject === 'function') {
+        try {
+            c.inject(['llm'], (scoped) => { adoptLlm(scoped) })
+            console.log('[dasep-meta] llm 尚未就绪，已排入 inject 等待（翻译在就绪后可用）')
+        } catch (error) {
+            console.warn('[dasep-meta] 等待 llm 服务失败：', error)
+        }
+    }
 }

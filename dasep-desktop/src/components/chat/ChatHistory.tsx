@@ -12,10 +12,13 @@ import type { ChatMessage, ChainEntry } from "./useChatSession";
 import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
 import { createRpcClient } from "../../dsh/client.ts";
+import { getModelSelection } from "../../data/modelStore.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import { type MessageSelection } from "./message-selection/useMessageSelection";
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
 import ExecutionBlock from "./turn/ExecutionBlock";
+import SummaryDialog from "./SummaryDialog";
+import ConfirmDialog from "../ConfirmDialog";
 import { useTurns, type TurnStep } from "./turn/useTurns";
 import { useThinkingChainEnabled } from "../../data/thinkingChainStore";
 
@@ -25,6 +28,8 @@ const log = uiLogger("dasep-ui.chat-message-meta");
  *  用户消息 = 悬停后在气泡下方靠右显示 时间 + 复制；
  *  AI 消息 = 恒显，头行显示「Dasep」，气泡下方靠左显示
  *    复制/点赞/点踩/收藏/「…」更多（摘要/重新生成/引用回复/翻译/新会话中继续/分享，图标+文字）/时间；
+ *    「翻译」= 借模型生成译文，操作条日期右侧出现「翻译中…」/「原文 · 译文」切换（不落库）；复制随当前显示内容复制原文或译文。
+ *    「摘要」= 借模型生成要点，弹窗展示并落库到 message_meta.summary（有则秒出）。
  *    （「删除」已整体下线，代码保留在注释中）
  *    图标按钮悬浮时在其上方显示 tip。
  *  根节点带 data-selectable：全局仅此区域（与输入框）允许选中/全选；
@@ -316,6 +321,17 @@ function MessageRow({
   const tagBtnRef = useRef<HTMLButtonElement | null>(null);
   // 是否在模型上下文中（默认加入；点击可移除/加入）
   const [inContext, setInContext] = useState(true);
+  // 翻译：译文（null = 未翻译）+ 进行中 + 是否显示译文（false = 原文）
+  const [translation, setTranslation] = useState<string | null>(null);
+  const [transLoading, setTransLoading] = useState(false);
+  const [showTrans, setShowTrans] = useState(false);
+  // 摘要：正文（null = 尚无）+ 生成中 + 是否读库缓存 + 弹窗开关
+  const [summary, setSummary] = useState<string | null>(null);
+  const [sumLoading, setSumLoading] = useState(false);
+  const [sumCached, setSumCached] = useState(false);
+  const [sumOpen, setSumOpen] = useState(false);
+  // 菜单「重新生成」二次确认（会覆盖当前回复，先弹确认框）。
+  const [confirmRegen, setConfirmRegen] = useState(false);
   // 「…」菜单：anchor = 鼠标点击位置（菜单显示在其右下），pos = 越界修正后的最终位置
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
@@ -345,6 +361,8 @@ function MessageRow({
         setInContext(row.in_context !== 0);
         // 点赞 / 点踩回显（落库在 liked / disliked 两列，互斥）。
         setVote(row.liked ? "up" : row.disliked ? "down" : null);
+        // 摘要回显（落库在 summary 列）。
+        setSummary(typeof row.summary === "string" ? row.summary : null);
       })
       .catch((err: unknown) => {
         log.warn("读取消息元数据失败", { op: "read", where: "components/chat/ChatHistory.tsx#MessageRow", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
@@ -389,12 +407,15 @@ function MessageRow({
   }, [anchor]);
 
   const copy = () => {
+    // 复制「当前显示的那一份」——看译文时复制译文，看原文时复制原文。
+    const showingTrans = showTrans && translation !== null ? "translation" : "original";
+    const text = showingTrans === "translation" && translation !== null ? translation : msg.text;
     log.info("复制消息", {
       op: "copy",
       where: "components/chat/ChatHistory.tsx#copy",
-      fields: { sessionId, messageId: msg.messageId ?? null, length: msg.text.length },
+      fields: { sessionId, messageId: msg.messageId ?? null, length: text.length, source: showingTrans },
     });
-    navigator.clipboard?.writeText(msg.text).then(
+    navigator.clipboard?.writeText(text).then(
       () => {
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1400);
@@ -455,6 +476,74 @@ function MessageRow({
           log.warn("保存模型上下文失败", { op: "update", where: "components/chat/ChatHistory.tsx#toggleContext", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
         });
     }
+  };
+
+  // 翻译：借 host 的 llm 服务一次性生成译文（不落库），正文上方切换「原文 / 译文」。
+  const doTranslate = () => {
+    const sel = getModelSelection();
+    const mid = msg.messageId ?? "";
+    if (sel === null) {
+      log.warn("翻译失败：尚未选择模型", { op: "translate", where: "components/chat/ChatHistory.tsx#translate", fields: { sessionId, messageId: mid } });
+      return;
+    }
+    // 已有译文：直接切到译文视图，不重复调用模型。
+    if (translation !== null) {
+      setShowTrans(true);
+      return;
+    }
+    if (transLoading) return;
+    if (!sessionId || mid === "") {
+      log.warn("翻译失败：消息尚未定稿", { op: "translate", where: "components/chat/ChatHistory.tsx#translate", fields: { sessionId, messageId: mid } });
+      return;
+    }
+    const src = msg.text.slice(0, 20000);
+    log.info("翻译消息", { op: "translate", where: "components/chat/ChatHistory.tsx#translate", fields: { sessionId, messageId: mid, provider: sel.provider, model: sel.model, chars: src.length } });
+    setTransLoading(true);
+    setShowTrans(true);
+    rpc
+      .translateMessage(sessionId, mid, src, sel.provider, sel.model)
+      .then((res) => setTranslation(res.text))
+      .catch((err: unknown) => {
+        setShowTrans(false);
+        log.warn("翻译失败", { op: "translate", where: "components/chat/ChatHistory.tsx#translate", fields: errorFields(err, { sessionId, messageId: mid }) });
+      })
+      .finally(() => setTransLoading(false));
+  };
+
+  // 摘要：点菜单弹出弹窗。内存已有 → 直接显示；否则调 RPC（host 侧先读库，有则秒回）。
+  const doSummarize = (force: boolean) => {
+    const sel = getModelSelection();
+    const mid = msg.messageId ?? "";
+    setSumOpen(true);
+    // 非强制生成、且内存里已有摘要 → 直接展示，不再请求。
+    if (!force && summary !== null && summary.trim() !== "") {
+      setSumCached(true);
+      return;
+    }
+    if (sel === null) {
+      log.warn("摘要失败：尚未选择模型", { op: "summarize", where: "components/chat/ChatHistory.tsx#summarize", fields: { sessionId, messageId: mid } });
+      setSumOpen(false);
+      return;
+    }
+    if (!sessionId || mid === "") {
+      log.warn("摘要失败：消息尚未定稿", { op: "summarize", where: "components/chat/ChatHistory.tsx#summarize", fields: { sessionId, messageId: mid } });
+      setSumOpen(false);
+      return;
+    }
+    const src = msg.text.slice(0, 20000);
+    log.info("生成摘要", { op: "summarize", where: "components/chat/ChatHistory.tsx#summarize", fields: { sessionId, messageId: mid, provider: sel.provider, model: sel.model, chars: src.length, force } });
+    setSumLoading(true);
+    rpc
+      .summarizeMessage(sessionId, mid, src, sel.provider, sel.model, force)
+      .then((res) => {
+        setSummary(res.text);
+        setSumCached(res.cached);
+      })
+      .catch((err: unknown) => {
+        setSumOpen(false);
+        log.warn("摘要失败", { op: "summarize", where: "components/chat/ChatHistory.tsx#summarize", fields: errorFields(err, { sessionId, messageId: mid }) });
+      })
+      .finally(() => setSumLoading(false));
   };
 
   const iconBtn = (key: string, tip: string, onClick: () => void, on = false) => (
@@ -520,7 +609,7 @@ function MessageRow({
                   aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
                   onClick={toggleContext}
                 >
-                  {ICONS["link"]}
+                  {ICONS[inContext ? "link" : "linkoff"]}
                 </button>
                 {tagButton(tagBtnRef)}
                 {/* 暂时禁用删除入口（删除功能整体下线）
@@ -563,12 +652,7 @@ function MessageRow({
       icon: ICONS["summary"],
       onClick: () => {
         setAnchor(null);
-        log.info("点击摘要（暂未实现）", {
-          op: "summarize",
-          where: "components/chat/ChatHistory.tsx#menu",
-          fields: { sessionId, messageId: msg.messageId ?? null },
-        });
-        summarize();
+        doSummarize(false);
       },
     },
     {
@@ -577,12 +661,12 @@ function MessageRow({
       icon: ICONS["refresh"],
       onClick: () => {
         setAnchor(null);
-        log.info("点击重新生成（暂未实现）", {
+        log.info("点击重新生成", {
           op: "regenerate",
           where: "components/chat/ChatHistory.tsx#menu",
           fields: { sessionId, messageId: msg.messageId ?? null },
         });
-        regenerate();
+        setConfirmRegen(true);
       },
     },
     {
@@ -605,12 +689,7 @@ function MessageRow({
       icon: ICONS["translate"],
       onClick: () => {
         setAnchor(null);
-        log.info("点击翻译（暂未实现）", {
-          op: "translate",
-          where: "components/chat/ChatHistory.tsx#menu",
-          fields: { sessionId, messageId: msg.messageId ?? null },
-        });
-        translate();
+        doTranslate();
       },
     },
     {
@@ -672,7 +751,7 @@ function MessageRow({
           totalMs={totalMs}
           onExpand={onLoadChain}
         />
-        <div className={chat.bubble}>{renderText(msg.text)}</div>
+        <div className={chat.bubble}>{renderText(showTrans && translation !== null ? translation : msg.text)}</div>
         <AttachmentCard attachments={msg.attachments} />
         <div className={chat.meta}>
           {/* 日期 + 操作按钮整组：仅在本轮「执行结束」后显示（active=false 且非流式）。
@@ -689,12 +768,12 @@ function MessageRow({
                 <>
                   {tagButton(tagBtnRef)}
                   <button
-                    className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
+                    className={chat.act}
                     data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
                     aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
                     onClick={toggleContext}
                   >
-                    {ICONS["link"]}
+                    {ICONS[inContext ? "link" : "linkoff"]}
                   </button>
                   {iconBtn("copy", copied ? "已复制" : "复制", copy)}
                   {iconBtn("like", vote === "up" ? "取消点赞" : "点赞", () => onVote("up"), vote === "up")}
@@ -733,6 +812,27 @@ function MessageRow({
                 </>
               )}
               <span className={chat.time}>{fmtTime(msg.at)}</span>
+              {/* 翻译状态：进行中显示「翻译中…」；完成后在日期右侧给出「原文 / 译文」切换。 */}
+              {transLoading ? (
+                <span className={chat.transHint}>翻译中…</span>
+              ) : translation !== null ? (
+                <span className={chat.transBar} data-tip="译文为临时生成，离开本聊天页面后将丢失">
+                  <button
+                    type="button"
+                    className={!showTrans ? `${chat.transTab} ${chat.transTabOn}` : chat.transTab}
+                    onClick={() => setShowTrans(false)}
+                  >
+                    原文
+                  </button>
+                  <button
+                    type="button"
+                    className={showTrans ? `${chat.transTab} ${chat.transTabOn}` : chat.transTab}
+                    onClick={() => setShowTrans(true)}
+                  >
+                    译文
+                  </button>
+                </span>
+              ) : null}
             </>
           )}
         </div>
@@ -745,15 +845,35 @@ function MessageRow({
             onClose={() => setTagOpen(false)}
           />
         )}
+        {sumOpen && (
+          <SummaryDialog
+            loading={sumLoading}
+            text={summary}
+            cached={sumCached}
+            onRegenerate={() => doSummarize(true)}
+            onClose={() => setSumOpen(false)}
+          />
+        )}
+        {confirmRegen && (
+          <ConfirmDialog
+            title="重新生成"
+            description="将重新生成这条回复，当前内容会被覆盖。确定继续？"
+            confirmText="重新生成"
+            danger
+            onConfirm={() => {
+              setConfirmRegen(false);
+              regenerate();
+            }}
+            onCancel={() => setConfirmRegen(false)}
+          />
+        )}
       </div>
     </div>
   );
 }
 
-const summarize = () => {};
 const regenerate = () => {};
 const share = () => {};
-const translate = () => {};
 
 const fmtTime = (d: Date) =>
   `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(

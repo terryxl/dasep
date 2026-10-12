@@ -458,6 +458,10 @@ export interface DasepClient {
   setMessageVote(sessionId: string, messageId: string, vote: 'up' | 'down' | null): Promise<MessageMetaRow>
   /** 设置消息摘要；null=清除。 */
   setMessageSummary(sessionId: string, messageId: string, summary: string | null): Promise<MessageMetaRow>
+  /** 翻译一条消息正文（借 host 的 llm 服务一次性生成，不落库）；返回译文。 */
+  translateMessage(sessionId: string, messageId: string, text: string, provider: string, model: string): Promise<{ text: string }>
+  /** 摘要一条消息（先读库、有则直接返回；无则调模型生成并落库到 summary 列）。 */
+  summarizeMessage(sessionId: string, messageId: string, text: string, provider: string, model: string, force?: boolean): Promise<{ text: string; cached: boolean }>
   /** 删除一条消息元数据。 */
   removeMessageMeta(sessionId: string, messageId: string): Promise<void>
   /** 读取 DSH 附件内容（附件卡片预览 / 打开所在目录）。 */
@@ -664,6 +668,10 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setVote`, { args: { sessionId, messageId, vote } }),
     setMessageSummary: (sessionId: string, messageId: string, summary: string | null) =>
       caller.call<MessageMetaRow>(`${DASEP_META_CHANNEL}/messageMeta/setSummary`, { args: { sessionId, messageId, summary } }),
+    translateMessage: (sessionId: string, messageId: string, text: string, provider: string, model: string) =>
+      caller.call<{ text: string }>(`${DASEP_META_CHANNEL}/messageMeta/translate`, { args: { sessionId, messageId, text, provider, model } }),
+    summarizeMessage: (sessionId: string, messageId: string, text: string, provider: string, model: string, force?: boolean) =>
+      caller.call<{ text: string; cached: boolean }>(`${DASEP_META_CHANNEL}/messageMeta/summarize`, { args: { sessionId, messageId, text, provider, model, force: force === true } }),
     removeMessageMeta: (sessionId: string, messageId: string) =>
       caller.call<void>(`${DASEP_META_CHANNEL}/messageMeta/remove`, { args: { sessionId, messageId } }),
     readAttachment: (attachmentId: string) =>

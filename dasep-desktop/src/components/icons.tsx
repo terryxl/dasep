@@ -395,6 +395,16 @@ export function IconLink() {
   );
 }
 
+export function IconLinkOff() {
+  return (
+    <Svg>
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+      <path d="M4 4l16 16" />
+    </Svg>
+  );
+}
+
 export function IconChat() {
   return (
     <Svg>
@@ -685,6 +695,7 @@ export const ICONS: Record<string, ReactNode> = {
   pencil: <IconPencil />,
   bolt: <IconBolt />,
   link: <IconLink />,
+  linkoff: <IconLinkOff />,
   upload: <IconUpload />,
   chat: <IconChat />,
   sparkles: <IconSparkles />,
