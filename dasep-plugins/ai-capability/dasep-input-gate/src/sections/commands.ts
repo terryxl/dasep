@@ -15,7 +15,7 @@
  */
 
 import type { DasepContext } from 'dasep-common'
-import { UI_CHANNELS } from 'dasep-common'
+import { getDefaultLogger, UI_CHANNELS } from 'dasep-common'
 
 /** 输入解析结果：命中的命令前缀 + 命令名 + 参数。未命中返回 null。 */
 export interface ParsedCommand {
@@ -129,7 +129,12 @@ export function installCommandGate(ctx: DasepContext): () => void {
                 message: r.result?.message,
                 data: r.result?.data,
             })
-            ctx.dasepLogger?.info(`命令 /${r.name ?? ''} 已执行（短路，不触发模型）：${r.result?.message ?? ''}`)
+            // ⚠️ 事件回调（runtime 激活）里不能访问 ctx.dasepLogger（从未 provide，访问即抛
+            // `cannot get property "dasepLogger" without inject`）→ 用进程级默认 logger。
+            getDefaultLogger('dasep-input-gate').info(`命令 /${r.name ?? ''} 已执行（短路，不触发模型）：${r.result?.message ?? ''}`, {
+                where: 'dasep-input-gate/commands',
+                fields: { name: r.name ?? '' },
+            })
             return { kind: 'reject' }
         }
         return next()

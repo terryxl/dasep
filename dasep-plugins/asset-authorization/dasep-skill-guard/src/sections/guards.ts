@@ -41,9 +41,11 @@
  */
 import type { DasepContext } from 'dasep-common'
 import {
+    getDefaultLogger,
     getSandboxMode,
     getTurnGrantedAt,
     getTurnRejectedAt,
+    markTurnRejected,
     type SandboxMode,
 } from 'dasep-common'
 
@@ -138,7 +140,11 @@ export function installSkillGuard(ctx: DasepContext): void {
                     return next()
                 }
                 // 未决 → ask：DSH approval 通道弹输入框下方的授权条（授权/禁止操作）。
-                ctx.dasepLogger?.info?.('只读档发起授权询问', {
+                // ⚠️ 用进程级默认 logger（getDefaultLogger）而非 ctx.dasepLogger：
+                // dasepLogger 从未被 provide，事件回调（runtime 激活）里访问它必然抛
+                // `cannot get property "dasepLogger" without inject` → 拦截器异常 →
+                // 工具调用失败 → 模型收到错误反复重试（2026-10-13 线上事故根因）。
+                getDefaultLogger('dasep-skill-guard').info('只读档发起授权询问', {
                     where: 'dasep-skill-guard/guards',
                     fields: { name: exec.name, mode: currentMode(), sessionId },
                 })
@@ -149,11 +155,20 @@ export function installSkillGuard(ctx: DasepContext): void {
                 } as never
             }
         } catch (err) {
-            // 判档失败不阻断工具执行：降级为原样放行，不把护栏错误变成业务错误。
-            ctx.dasepLogger?.warn?.('工具权限判定失败，按原样放行', {
+            // 判档失败 = 权限状态不可信 → fail-closed 拒绝本次写/命令（模型收到固定拒绝即停），
+            // 并记本回合拒绝（后续同类调用直接拒绝、不再弹窗）——杜绝「报错后不断重试/反复输出」。
+            try {
+                const sid = exec?.agent?.id
+                if (typeof sid === 'string' && sid !== '') markTurnRejected(sid)
+            } catch { /* 标记失败不阻断拒绝本身 */ }
+            getDefaultLogger('dasep-skill-guard').warn('工具权限判定失败，已安全拒绝本次操作', {
                 where: 'dasep-skill-guard/guards',
                 fields: { name: exec?.name ?? '', error: String(err) },
             })
+            return {
+                kind: 'deny',
+                reason: '权限判定异常，本次操作已被安全拒绝。请勿重试被拒的操作；如持续出现，请切换到「工作空间写入」或「完全访问」档。',
+            } as never
         }
         return next()
     })
