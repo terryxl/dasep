@@ -19,7 +19,6 @@ export default function HistorySkeleton({ rows = 2 }: { rows?: number }) {
           <div className={chat.skelUser} />
           <div className={chat.skelAi}>
             <div className={chat.skelHead}>
-              <span className={chat.skelDot} />
               <span className={chat.skelName} />
             </div>
             <span className={`${chat.skelLine} ${chat.skelW88}`} />
