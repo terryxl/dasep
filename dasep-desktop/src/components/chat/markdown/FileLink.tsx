@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useEffect, useMemo, useState } from "react";
 import md from "./markdown.module.scss";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -131,7 +132,7 @@ type LoadState = "idle" | "loading" | "ready" | "error" | "tooLarge";
  *
  * 相对路径按当前工作空间 cwd resolve；`#L24` 行片段 → 优先 VS Code 定位到行，fallback 默认应用。
  */
-export function FileLink({ href }: { href: string }) {
+function FileLink({ href }: { href: string }) {
   const { currentPath } = useWorkspace();
   const [opening, setOpening] = useState(false);
   const [revealed, setRevealed] = useState(false);
@@ -339,7 +340,7 @@ export function FileLink({ href }: { href: string }) {
 }
 
 /** 用于渲染"本地文件链接"无交互时的纯标识（仅图标+名，供不需要点击的场合）。 */
-export function FileLinkLabel({ name }: { name: string }) {
+function FileLinkLabel({ name }: { name: string }) {
   return (
     <span className={`${md.fileLink} ${md.fileLinkPlain}`}>
       <span className={md.fileLinkIcon}><FileTypeIcon name={name} size={16} /></span>
@@ -355,3 +356,10 @@ function FolderIcon() {
     </svg>
   );
 }
+
+
+const FileLinkMemo = memo(FileLink);
+export { FileLinkMemo as FileLink };
+
+const FileLinkLabelMemo = memo(FileLinkLabel);
+export { FileLinkLabelMemo as FileLinkLabel };

@@ -22,7 +22,7 @@
  *
  * 思考过程（reasoning）作为第一步，与 chain 的 reply/tool/toolResult 并列。
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import chat from "../../../styles/chat.module.scss";
 import { ICONS } from "../../icons";
 import StepRow from "./StepRow";
@@ -54,7 +54,7 @@ function fmtDur(ms: number): string {
   return `${m}m${s}s`;
 }
 
-export default function ExecutionBlock({ reasoning, extraReasonings = [], steps, finalAnswer, active, totalMs, onExpand }: ExecutionBlockProps) {
+function ExecutionBlock({ reasoning, extraReasonings = [], steps, finalAnswer, active, totalMs, onExpand }: ExecutionBlockProps) {
   // 一级：块标题展开态（箭头方向 + execHeadOpen 样式）。
   const [open, setOpen] = useState(false);
   // 二级：内容区（execBody）是否显示。
@@ -178,3 +178,8 @@ export default function ExecutionBlock({ reasoning, extraReasonings = [], steps,
     </div>
   );
 }
+
+
+
+
+export default memo(ExecutionBlock);

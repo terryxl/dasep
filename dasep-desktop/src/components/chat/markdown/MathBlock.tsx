@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { createElement, useMemo } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import katex from "katex";
@@ -35,7 +36,7 @@ function domToReact(node: ChildNode, key: number): ReactNode {
 }
 
 /** 渲染 TeX 源为 React 元素（KaTeX）。解析失败时降级为「strict:ignore」重试，再失败给错误 span。 */
-export function MathBlock({ source, display }: { source: string; display: boolean }) {
+function MathBlock({ source, display }: { source: string; display: boolean }) {
   const node = useMemo(() => {
     let html: string;
     try {
@@ -56,3 +57,7 @@ export function MathBlock({ source, display }: { source: string; display: boolea
   }, [source, display]);
   return <span className={display ? md.mathDisplay : md.mathInline}>{node}</span>;
 }
+
+
+const MathBlockMemo = memo(MathBlock);
+export { MathBlockMemo as MathBlock };

@@ -1519,3 +1519,116 @@
   color: var(--text-3);
   font-weight: 400;
 }
+
+// ============ 历史加载骨架屏（HistorySkeleton）============
+// 打开会话（loading 期）替代消息列表：两轮「提问 + 回复」的空白占位轮廓。
+// 列宽/留白复用消息列表的 --chat-col / --chat-pad，轮廓与真实消息对齐；
+// 颜色全用白透明阶（--white-*），换肤只动 variables.scss。
+.skel {
+  display: flex;
+  flex-direction: column;
+  gap: 44px;
+  width: min(100%, var(--chat-col, 1180px));
+  margin: 0 auto;
+  padding: 10px var(--chat-pad, 16px) 24px;
+  animation: skelBreathe 1.6s ease-in-out infinite;
+}
+@keyframes skelBreathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.skelTurn {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+// 用户提问占位：右侧圆角块（气泡轮廓）
+.skelUser {
+  align-self: flex-end;
+  width: 46%;
+  height: 32px;
+  border-radius: 12px;
+  background: var(--white-08);
+}
+// AI 回复占位：头像点 + 名字条 + 三行渐短文本
+.skelAi {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.skelHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.skelDot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--white-10);
+}
+.skelName {
+  width: 64px;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--white-06);
+}
+.skelLine {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--white-05);
+}
+.skelW88 {
+  width: 88%;
+}
+.skelW60 {
+  width: 60%;
+}
+.skelW38 {
+  width: 38%;
+}
+
+// 历史内容淡入：全部加载完 + 定位到底部后整块**纯淡入**（0.15s，无位移 —— 不做上滑，
+// 避免「晃一下」）。包裹层同时承担消息列的列间距（与 .msgList 同款 flex/gap）。
+.histIn {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+  animation: histIn 0.15s ease both;
+}
+@keyframes histIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+// 骨架屏覆盖层：绝对定位盖在历史区上（不参与布局 → 不影响已滚到底的定位），
+// 与内容淡入同时**交叉淡出**（0.15s），淡完由组件卸载。
+.skelOverlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  padding: 14px 0 8px; // 与 .history 一致，骨架轮廓位置对齐
+}
+.skelOverlayOut {
+  animation: skelOut 0.15s ease forwards;
+}
+// 淡出期间关掉骨架自身的呼吸动画，避免「一边呼吸一边变淡」的杂乱感。
+.skelOverlayOut .skel {
+  animation: none;
+}
+@keyframes skelOut {
+  to {
+    opacity: 0;
+  }
+}

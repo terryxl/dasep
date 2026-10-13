@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import type { ReactNode } from "react";
 import { CodeBlock } from "./CodeBlock";
 import { ImageBlock } from "./ImageBlock";
@@ -295,10 +295,13 @@ function renderBlocks(bs: Block[]): ReactNode[] {
 }
 
 /** 对外主组件：将 assistant/user 消息文本渲染为 GFM 子集。 */
-export function MarkdownText({ text }: { text: string }) {
+function MarkdownText({ text }: { text: string }) {
   const node = useMemo(() => {
     const bs = parseBlocks(text);
     return <div className={md.markdown}>{renderBlocks(bs)}</div>;
   }, [text]);
   return node;
 }
+
+const MarkdownTextMemo = memo(MarkdownText);
+export { MarkdownTextMemo as MarkdownText };

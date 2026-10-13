@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useState } from "react";
 import md from "./markdown.module.scss";
 
@@ -52,7 +53,7 @@ function JsonValue({ value, depth, open }: { value: unknown; depth: number; open
 }
 
 /** 可折叠 JSON 树：把 ````json 代码块的可解析内容渲染为树。 */
-export function JsonTree({ value }: { value: unknown }) {
+function JsonTree({ value }: { value: unknown }) {
   return (
     <div className={md.jsonTree}>
       <JsonValue value={value} depth={0} open />
@@ -70,3 +71,7 @@ export function tryParseJson(text: string): unknown | null {
     return null;
   }
 }
+
+
+const JsonTreeMemo = memo(JsonTree);
+export { JsonTreeMemo as JsonTree };

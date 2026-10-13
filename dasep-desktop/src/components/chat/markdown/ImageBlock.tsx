@@ -1,10 +1,11 @@
+import { memo } from "react";
 import { useState } from "react";
 import md from "./markdown.module.scss";
 
 /** Markdown 图片：懒加载 + 点击放大 lightbox。
  *  - 加载成功：显示图片
  *  - 加载失败：不显示"图片加载失败"，退化为原始 URL 纯文本（与 FileLink 本地文件找不到时一致） */
-export function ImageBlock({ src, alt }: { src: string; alt: string }) {
+function ImageBlock({ src, alt }: { src: string; alt: string }) {
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [zoom, setZoom] = useState(false);
 
@@ -42,3 +43,7 @@ export function ImageBlock({ src, alt }: { src: string; alt: string }) {
     </>
   );
 }
+
+
+const ImageBlockMemo = memo(ImageBlock);
+export { ImageBlockMemo as ImageBlock };

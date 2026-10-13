@@ -1,3 +1,4 @@
+import { memo } from "react";
 import md from "./markdown.module.scss";
 
 type Kind = "img" | "code" | "pdf" | "doc" | "sheet" | "zip" | "file";
@@ -17,7 +18,7 @@ export function fileKind(name: string): { kind: Kind; label: string } {
 }
 
 /** 文件类型图标（色块 + 短标签），按扩展名着色。 */
-export function FileTypeIcon({ name, size = 20 }: { name: string; size?: number }) {
+function FileTypeIcon({ name, size = 20 }: { name: string; size?: number }) {
   const { kind, label } = fileKind(name);
   return (
     <span className={`${md.fileIcon} ${md[`fileIcon${kind[0].toUpperCase()}${kind.slice(1)}`]}`} style={{ width: size, height: size }}>
@@ -25,3 +26,7 @@ export function FileTypeIcon({ name, size = 20 }: { name: string; size?: number 
     </span>
   );
 }
+
+
+const FileTypeIconMemo = memo(FileTypeIcon);
+export { FileTypeIconMemo as FileTypeIcon };

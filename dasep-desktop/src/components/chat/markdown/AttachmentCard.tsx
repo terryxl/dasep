@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useEffect, useState } from "react";
 import type { ReadAttachmentResult } from "dasep-common";
 import type { MessageAttachment } from "../useChatSession";
@@ -185,7 +186,7 @@ function FolderIcon() {
 
 /** 附件/产物卡片列表：渲染消息 content 的 file/image 块为完整预览卡片。
  * 组件独立；数据经 `dasep/fs/readAttachment` RPC 从后端 resolve 真实文件。 */
-export function AttachmentCard({ attachments }: { attachments: readonly MessageAttachment[] }) {
+function AttachmentCard({ attachments }: { attachments: readonly MessageAttachment[] }) {
   if (!attachments || attachments.length === 0) return null;
   return (
     <div className={md.attachmentList}>
@@ -207,7 +208,7 @@ function PaperclipIcon() {
 
 /** 用户消息里的附件：**不预览**，仅展示「回形针 + 文件名」（最多 120px，超出省略号隐藏）。
  * 完整预览卡片（AttachmentCard）只用于模型回复侧；用户侧只留名字 + 通用附件标签，避免气泡被撑大。 */
-export function UserAttachmentList({ attachments }: { attachments: readonly MessageAttachment[] }) {
+function UserAttachmentList({ attachments }: { attachments: readonly MessageAttachment[] }) {
   if (!attachments || attachments.length === 0) return null;
   return (
     <div className={md.userAttachmentList}>
@@ -220,3 +221,10 @@ export function UserAttachmentList({ attachments }: { attachments: readonly Mess
     </div>
   );
 }
+
+
+const AttachmentCardMemo = memo(AttachmentCard);
+export { AttachmentCardMemo as AttachmentCard };
+
+const UserAttachmentListMemo = memo(UserAttachmentList);
+export { UserAttachmentListMemo as UserAttachmentList };

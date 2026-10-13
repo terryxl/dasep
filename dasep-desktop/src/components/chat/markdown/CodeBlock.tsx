@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import md from "./markdown.module.scss";
 import { highlightLines } from "./highlight";
 
@@ -11,7 +11,7 @@ function diffLine(line: string): React.ReactNode {
 }
 
 /** 代码块：语言标签 + 折叠 + 行号切换 + 换行切换 + 复制(带确认态) + shiki 语法高亮；lang=diff 时 diff 着色。 */
-export function CodeBlock({ code, lang }: { code: string; lang: string }) {
+function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const [copied, setCopied] = useState(false);
   const [wrapped, setWrapped] = useState(false);
   const [showLines, setShowLines] = useState(true);
@@ -84,4 +84,7 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }) {
     </div>
   );
 }
+
+const CodeBlockMemo = memo(CodeBlock);
+export { CodeBlockMemo as CodeBlock };
 

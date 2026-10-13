@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import chat from "../../styles/chat.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import { useChatTags } from "../../hooks/useChatTags";
 import { ICONS, IconCaret, IconDots } from "../icons";
 import MoreMenu, { type MoreMenuItem } from "../MoreMenu";
+import HistorySkeleton from "./HistorySkeleton";
 import TagPicker from "./TagPicker";
 import MessageScrubber from "./MessageScrubber";
 import { tagColorVar, type ChatTag } from "../../data/chatTags";
@@ -26,6 +27,20 @@ import { useThinkingChainEnabled } from "../../data/thinkingChainStore";
 import { toast } from "../../data/toastStore";
 
 const log = uiLogger("dasep-ui.chat-message-meta");
+
+/**
+ * 「重新生成」确认窗（毫秒）。
+ * 提交成功只代表 DSH 收下了 prompt —— turn 仍可能在**启动阶段**就抛错，
+ * 此时 `user/message` 从未落盘。若旧轮在「提交成功」时就落库隐藏，新轮又不存在，
+ * 就会新旧皆无 = 整会话历史空白。因此隐藏改为「等新轮真的落盘才确认」，
+ * 窗口内没等到任何新消息 → 判定失败、撤销隐藏（宁可见，不可丢）。
+ */
+const REGEN_CONFIRM_TIMEOUT_MS = 20_000;
+
+// 稳定空数组常量：memo 浅比较要求引用稳定，内联 [] 每次渲染都是新引用（会让子组件白重渲染）。
+// 注意只读使用，绝不原地改。
+const EMPTY_REASONINGS: { title: string; detail: string; at: number }[] = [];
+const EMPTY_STEPS: TurnStep[] = [];
 
 /**
  * 消息/会话元数据统一 RPC 实例（模块级单例）。
@@ -137,6 +152,21 @@ export default function ChatHistory({
   const nearBottomRef = useRef(true);
   // 本次挂载是否已完成「打开会话 → 定位到底」。key 随 sessionId 变化重挂载，保证每次打开都定位。
   const didInitRef = useRef(false);
+  // 骨架屏覆盖层是否仍在树上：就绪后**交叉淡出**（与内容淡入同时），约 0.24s 后卸载。
+  // 初值：若挂载时就已是就绪态（如从「调用链」切回聊天视图重挂），直接不显示骨架屏。
+  const [skelMounted, setSkelMounted] = useState(() => !(status === "ready" && messages.length > 0));
+  useEffect(() => {
+    if (status !== "ready" || messages.length === 0) {
+      setSkelMounted(true);
+      return;
+    }
+    const t = setTimeout(() => setSkelMounted(false), 240);
+    return () => {
+      clearTimeout(t);
+    };
+  }, [status, messages.length]);
+  // 正在淡出的那次渲染：叠在内容之上的骨架屏加淡出动画类。
+  const skelFading = skelMounted && status === "ready" && messages.length > 0;
   // 真实标签配置（config.yml 的 chatTags，缺失回内置默认）；标签弹出层与已选圆点都用它。
   const tagOptions = useChatTags();
   // 消息标签汇总（键 = DSH MessageId）：MessageRow 上报，供左侧滚动指示条着色。
@@ -286,16 +316,37 @@ export default function ChatHistory({
   // （提问 + 旧回复）只在**视图层**隐藏：落库 dasep_message_meta.hidden=1
   // （重开会话仍然不显示），渲染时过滤掉。新轮追加在末尾——旧轮本是最后一轮，
   // 隐藏后新轮正好出现在同一位置，视觉上就是「原地替换」。
-  const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
-  // hidden 已按会话初始化过（只读一次）：重新生成流程本地集合已同步，避免
-  // metaEpoch 触发的缓存刷新把刚乐观隐藏、尚未落库的那一轮又「读回来」。
-  const hiddenInitForRef = useRef<string | null>(null);
-  // 会话级元数据缓存（metaRows，页面层持有）首次到达时，用 hidden=1 初始化隐藏集合。
+  // 视图隐藏集合 = 服务端 hidden（metaRows 派生）+ 本地乐观隐藏（重生成流程标记）。
+  // 拆成两个集合而不是「每会话只初始化一次」的单一集合：metaRows **每次变化都重建**
+  // 服务端部分——避免首次拉取数据不完整（hidden 字段缺失 / 时序过早）时被 ref 锁死，
+  // 导致重开 / 切回会话后旧轮不再被过滤（旧轮重新可见）。
+  const [serverHidden, setServerHidden] = useState<ReadonlySet<string>>(() => new Set());
+  const [optimisticHidden, setOptimisticHidden] = useState<ReadonlySet<string>>(() => new Set());
+  // 会话级元数据缓存（metaRows，页面层持有）到达 / 刷新 → 重建服务端隐藏集合。
   useEffect(() => {
-    if (!metaRows || hiddenInitForRef.current === sessionId) return;
-    hiddenInitForRef.current = sessionId;
-    setHiddenIds(new Set([...metaRows.values()].filter((r) => r.hidden === 1).map((r) => r.message_id)));
-  }, [metaRows, sessionId]);
+    const ids = new Set(
+      [...(metaRows?.values() ?? [])].filter((r) => r.hidden === 1).map((r) => r.message_id),
+    );
+    setServerHidden(ids);
+    log.info("重新生成：hidden 集合重建", {
+      op: "server-hidden",
+      where: "components/chat/ChatHistory.tsx#serverHidden",
+      fields: { sessionId, rows: metaRows?.size ?? 0, hiddenCount: ids.size },
+    });
+  }, [metaRows]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 切会话：清空上一会话的隐藏状态（乐观 + 服务端），新会话按新 metaRows 重建。
+  useEffect(() => {
+    setOptimisticHidden(new Set());
+    setServerHidden(new Set());
+  }, [sessionId]);
+
+  // 渲染判定 = 服务端 hidden ∪ 乐观隐藏（落库前乐观标记也保持隐藏，不闪回）。
+  const hiddenIds = useMemo<ReadonlySet<string>>(() => {
+    if (optimisticHidden.size === 0) return serverHidden;
+    const merged = new Set(serverHidden);
+    for (const id of optimisticHidden) merged.add(id);
+    return merged;
+  }, [serverHidden, optimisticHidden]);
 
   const isHiddenTurn = useCallback(
     (t: Turn) =>
@@ -307,10 +358,10 @@ export default function ChatHistory({
   // chain 步骤按 seq 归属轮次，若提前把消息删掉，旧轮的思考/工具步骤会错算到前一轮。
   const viewTurns = turns.filter((t) => !isHiddenTurn(t));
 
-  /** 本地隐藏集合的增删（不落库）。 */
+  /** 本地乐观隐藏集合的增删（不落库）。 */
   const markHidden = useCallback((ids: string[], on: boolean) => {
     if (ids.length === 0) return;
-    setHiddenIds((prev) => {
+    setOptimisticHidden((prev) => {
       const next = new Set(prev);
       for (const id of ids) {
         if (on) next.add(id);
@@ -350,11 +401,67 @@ export default function ChatHistory({
     [sessionId],
   );
 
+  // ── 「重新生成」确认窗 ───────────────────────────────────────────────
+  // 提交成功 ≠ 新轮存在（见 REGEN_CONFIRM_TIMEOUT_MS 注释）。所以这里不再「提交成功就落库」，
+  // 而是：本地先隐藏（视觉立即让位）→ 等新轮真的落盘 → 才落库确认；超时未落盘 → 撤销本地隐藏。
+  // 判定基线是「已定稿（有 messageId）的消息数」——乐观气泡 / 流式条目不计。
+  const persistedCount = useMemo(
+    () => messages.reduce((n, m) => n + (m.messageId ? 1 : 0), 0),
+    [messages],
+  );
+  // 回调（定时器 / await 之后）要读**最新**值 → 一律走 ref，不吃闭包里的旧快照。
+  const persistedCountRef = useRef(0);
+  persistedCountRef.current = persistedCount;
+  const liveRef = useRef({ working, status });
+  liveRef.current = { working, status };
+  const regenPendingRef = useRef<{ ids: string[]; baseline: number; timer: number } | null>(null);
+  const abandonRegenRef = useRef<() => void>(() => {});
+
+  /** 确认窗到期仍未落盘 → 撤销本地隐藏，旧轮原样回来。 */
+  const abandonRegen = useCallback(() => {
+    const p = regenPendingRef.current;
+    if (!p) return;
+    // 仍在执行：prompt 是 queue 模式，可能只是排在前一轮后面 → 再给一个窗口，别误判。
+    if (liveRef.current.working) {
+      p.timer = window.setTimeout(() => abandonRegenRef.current(), REGEN_CONFIRM_TIMEOUT_MS);
+      return;
+    }
+    regenPendingRef.current = null;
+    markHidden(p.ids, false);
+    log.warn("重新生成：确认窗内新轮未落盘，已撤销旧轮隐藏", {
+      op: "regenerate",
+      where: "components/chat/ChatHistory.tsx#abandonRegen",
+      fields: { sessionId, hidden: p.ids.length },
+    });
+  }, [markHidden, sessionId]);
+  abandonRegenRef.current = abandonRegen;
+
+  // 新轮真的落盘（出现新的、已定稿的消息）→ 确认隐藏旧轮并落库。
+  useEffect(() => {
+    const p = regenPendingRef.current;
+    if (!p || persistedCount <= p.baseline) return;
+    window.clearTimeout(p.timer);
+    regenPendingRef.current = null;
+    persistHidden(p.ids);
+  }, [persistedCount, persistHidden]);
+
+  // 切会话 / 卸载：停表并丢弃在途确认（此时旧轮仍可见 —— 宁可见不可丢）。
+  useEffect(
+    () => () => {
+      const p = regenPendingRef.current;
+      if (p) window.clearTimeout(p.timer);
+      regenPendingRef.current = null;
+    },
+    [sessionId],
+  );
+
   /**
    * 重新生成一轮 = 软替换：
    *  1) **先本地隐藏**旧轮（立即让位，不必等 RPC，避免旧回复和新气泡同屏一闪）；
    *  2) 再提交同一提问；
-   *  3) 提交成功 → 落库隐藏；提交失败（返回 false）→ 撤销本地隐藏，旧回复原样回来。
+   *  3) 提交失败（返回 false）→ 撤销本地隐藏，旧回复原样回来；
+   *  4) 提交成功 ≠ 新轮存在 —— **不立刻落库**，交给确认窗：新轮落盘才确认隐藏，
+   *     确认窗内没等到 → 视为失败，撤销隐藏（否则旧轮永久隐藏、新轮不存在 = 历史空白）。
    */
   const regenTurn = useCallback(
     async (t: Turn) => {
@@ -363,15 +470,84 @@ export default function ChatHistory({
       const ids = [t.userMsg.messageId, t.aiMsg?.messageId].filter(
         (x): x is string => typeof x === "string" && x !== "",
       );
+      // 没有可隐藏的定稿消息（整轮都是流式条目）→ 没什么可替换的，直接重发。
+      if (ids.length === 0) {
+        await onRegenerate(t.userMsg.text);
+        return;
+      }
+      // 基线取**提交前**的落盘条数：提交期间 follow 帧可能先到，不能等 await 之后再取。
+      const baseline = persistedCountRef.current;
       markHidden(ids, true);
       const ok = await onRegenerate(t.userMsg.text);
       if (ok === false) {
         markHidden(ids, false);
         return;
       }
-      persistHidden(ids);
+      // 提交期间新轮已落盘 → 直接确认，不必等窗口。
+      if (persistedCountRef.current > baseline) {
+        persistHidden(ids);
+        return;
+      }
+      // 否则挂确认窗：窗口内出现新消息 → 上方的 effect 落库确认；超时 → abandonRegen 撤销。
+      const prev = regenPendingRef.current;
+      if (prev) window.clearTimeout(prev.timer);
+      regenPendingRef.current = {
+        ids,
+        baseline,
+        timer: window.setTimeout(() => abandonRegenRef.current(), REGEN_CONFIRM_TIMEOUT_MS),
+      };
     },
     [onRegenerate, markHidden, persistHidden],
+  );
+
+  // ── 消息级交互回调稳定化（配合 MessageRow React.memo 局部渲染）──────────────
+  // 每个 turn 的 onRegenerate / onToggleSelect / onRequestSelect 若写成内联箭头，
+  // 每次渲染都会是新引用 → memo 失效、流式时全量重渲染。这里按消息 id 缓存稳定
+  // 回调；selection 的 toggle/enterWith 随选中态变化（依赖 selected），用 ref 取最新。
+  const regenCbRef = useRef(new Map<string, () => void>());
+  const getRegenCb = useCallback(
+    (t: Turn): (() => void) | undefined => {
+      const key = t.userMsg?.id ?? t.aiMsg?.id ?? "";
+      if (!key) return undefined;
+      let cb = regenCbRef.current.get(key);
+      if (!cb) {
+        cb = () => {
+          void regenTurn(t);
+        };
+        regenCbRef.current.set(key, cb);
+      }
+      return cb;
+    },
+    [regenTurn],
+  );
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const toggleCbRef = useRef(new Map<string, () => void>());
+  const getToggleCb = useCallback((id: string): (() => void) | undefined => {
+    if (!id) return undefined;
+    let cb = toggleCbRef.current.get(id);
+    if (!cb) {
+      cb = () => {
+        selectionRef.current.toggle(id);
+      };
+      toggleCbRef.current.set(id, cb);
+    }
+    return cb;
+  }, []);
+  const requestSelectCbRef = useRef(new Map<string, (mode: "favorite" | "unfavorite" | "delete") => void>());
+  const getRequestSelectCb = useCallback(
+    (id: string): ((mode: "favorite" | "unfavorite" | "delete") => void) | undefined => {
+      if (!id) return undefined;
+      let cb = requestSelectCbRef.current.get(id);
+      if (!cb) {
+        cb = (mode) => {
+          selectionRef.current.enterWith(id, mode);
+        };
+        requestSelectCbRef.current.set(id, cb);
+      }
+      return cb;
+    },
+    [],
   );
 
   // 消息变化（新消息 / 流式输出）且用户在近底部 → 滚到底；加载更早则保持当前位置。
@@ -382,15 +558,15 @@ export default function ChatHistory({
   }, [messages]);
 
   // 打开会话：历史就绪后强制定位到最底部（首次，不受 nearBottom 限制）。
-  useEffect(() => {
+  // useLayoutEffect：在浏览器**绘制前**同步滚到底 → 用户看到的第一帧就是底部，
+  // 不会出现「先看到顶部旧消息、再跳到底」的闪烁；配合 loading 期的骨架屏闸门（下方 JSX）。
+  useLayoutEffect(() => {
     if (status !== "ready" || messages.length === 0 || didInitRef.current) return;
     didInitRef.current = true;
     const el = boxRef.current;
-    if (el) {
-      const go = () => el.scrollTo({ top: el.scrollHeight });
-      requestAnimationFrame(go);
-      setTimeout(go, 150); // 异步内容（长文本/图片）渲染后再兜底一次
-    }
+    if (!el) return;
+    el.scrollTop = el.scrollHeight; // 同步定位：首帧即底部
+    setTimeout(() => el.scrollTo({ top: el.scrollHeight }), 150); // 异步内容（长文本/图片）渲染后再兜底一次
   }, [status, messages.length]);
 
   const toBottom = () => {
@@ -402,6 +578,9 @@ export default function ChatHistory({
     <div className={chat.zone}>
       <div ref={setBox} className={chat.history} data-selectable>
         <div className={chat.msgList}>
+          {status !== "ready" && status !== "error" ? null /* 载入中：不渲染消息，由骨架屏覆盖层占位 */ : (
+            // 就绪（已由上方 useLayoutEffect 同步定位到底部）→ 整块淡入。
+            <div className={chat.histIn}>
           {hasMore && (
             <div className={chat.loadMore}>
               <button disabled={loadingMore} onClick={onLoadMore}>
@@ -428,8 +607,8 @@ export default function ChatHistory({
                   selectionActive={selection.active}
                   selectionMode={selection.mode}
                   selected={selection.isSelected(turn.userMsg.id)}
-                  onToggleSelect={() => selection.toggle(turn.userMsg!.id)}
-                  onRequestSelect={(mode) => selection.enterWith(turn.userMsg!.id, mode)}
+                  onToggleSelect={getToggleCb(turn.userMsg!.id)}
+                  onRequestSelect={getRequestSelectCb(turn.userMsg!.id)}
                 />
               )}
               {turn.aiMsg && (
@@ -440,7 +619,7 @@ export default function ChatHistory({
                       ? (turn.reasonings[0]?.detail ?? null)
                       : (turn.reasonings[turn.reasonings.length - 1]?.detail ?? null)
                   }
-                  extraReasonings={thinkingChainEnabled ? turn.reasonings.slice(1) : []}
+                  extraReasonings={thinkingChainEnabled ? turn.reasonings.slice(1) : EMPTY_REASONINGS}
                   sessionId={sessionId}
                   metaEpoch={metaEpoch}
                   metaRow={metaRows?.get(turn.aiMsg.messageId ?? "") ?? null}
@@ -455,9 +634,9 @@ export default function ChatHistory({
                   selectionActive={selection.active}
                   selectionMode={selection.mode}
                   selected={selection.isSelected(turn.aiMsg.id)}
-                  onToggleSelect={() => selection.toggle(turn.aiMsg!.id)}
-                  onRequestSelect={(mode) => selection.enterWith(turn.aiMsg!.id, mode)}
-                  executionSteps={thinkingChainEnabled ? turn.steps : []}
+                  onToggleSelect={getToggleCb(turn.aiMsg!.id)}
+                  onRequestSelect={getRequestSelectCb(turn.aiMsg!.id)}
+                  executionSteps={thinkingChainEnabled ? turn.steps : EMPTY_STEPS}
                   finalAnswer={turn.finalAnswer}
                   active={turn.active}
                   stopped={stopped === true && turn === turns[turns.length - 1]}
@@ -470,14 +649,11 @@ export default function ChatHistory({
                   // 只允许最后一轮重新生成：软替换靠「隐藏旧轮 + 新轮落在末尾」成立，
                   // 中间轮被替换时新轮位置对不上（会跑到列表底部）。
                   canRegenerate={turn === turns[turns.length - 1]}
-                  onRegenerate={turn.userMsg ? () => void regenTurn(turn) : undefined}
+                  onRegenerate={getRegenCb(turn)}
                 />
               )}
             </div>
           ))}
-          {status === "loading" && messages.length === 0 && (
-            <div className={chat.histState}>加载对话中…</div>
-          )}
           {status === "error" && (
             <div className={chat.histState}>
               <span>{error ?? "加载失败"}</span>
@@ -489,8 +665,15 @@ export default function ChatHistory({
           {status === "ready" && messages.length === 0 && (
             <div className={chat.histState}>暂无消息，开始你的第一句对话吧</div>
           )}
+            </div>
+          )}
         </div>
       </div>
+      {skelMounted && status !== "error" && (
+        <div className={`${chat.skelOverlay} ${skelFading ? chat.skelOverlayOut : ""}`} aria-hidden="true">
+          <HistorySkeleton rows={2} />
+        </div>
+      )}
       <MessageScrubber
         messages={messages}
         tagsById={tagsById}
@@ -506,7 +689,7 @@ export default function ChatHistory({
   );
 }
 
-function MessageRow({
+const MessageRow = memo(function MessageRow({
   msg,
   reasoning,
   extraReasonings,
@@ -1221,7 +1404,7 @@ function MessageRow({
       </div>
     </div>
   );
-}
+});
 
 const fmtTime = (d: Date) =>
   `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(

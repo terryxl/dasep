@@ -5,7 +5,7 @@
  *  - 标题行 = thinkingHead（图标 + 四字词 + 箭头），可点击展开/折叠；
  *  - 展开内容 = chainDetail + thinkingDetail（无边框、缩进）。
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import chat from "../../../styles/chat.module.scss";
 import { ICONS } from "../../icons";
 import type { TurnStep } from "./useTurns";
@@ -23,7 +23,7 @@ const TITLE_FIX: Partial<Record<TurnStep["kind"] | "thinking", string>> = {
   toolResult: "执行结果",
 };
 
-export default function StepRow({
+function StepRow({
   step,
   active,
 }: {
@@ -64,3 +64,8 @@ export default function StepRow({
     </div>
   );
 }
+
+
+
+
+export default memo(StepRow);

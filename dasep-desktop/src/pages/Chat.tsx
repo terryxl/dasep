@@ -163,10 +163,11 @@ export default function Chat({
   // 引用回复：把该条消息作为下一条提问的引用上下文 —— 先在上边框的引用条里展示，
   // 发送时由 encodeQuote 编码成 <quote> 文本块随正文一起提交（DSH 只接受 text 片，
   // 且被引用内容已在会话历史里 → 只带定位 + 有界摘录，见 components/chat/quoteCodec.ts）。
-  const onQuote = (q: QuoteRef) => {
+  // useCallback 稳定引用：消息组件 React.memo 靠它避免流式时全量重渲染。
+  const onQuote = useCallback((q: QuoteRef) => {
     setQuote(q);
     inputRef.current?.focus();
-  };
+  }, []);
 
   /**
    * 重新生成：把该轮的用户提问原样重新提交一次。
@@ -187,6 +188,14 @@ export default function Chat({
     });
     return session.submit(trimmed);
   };
+
+  // 稳定回调（消息组件 memo 依赖）：方法本身是 useCallback，按引用取依赖即可。
+  const handleLoadChain = useCallback(() => {
+    void session.loadChain();
+  }, [session.loadChain]);
+  const handleNewSession = useCallback((opts?: { fromSeq?: number; atSeq?: number }) => {
+    void session.createNewSession(opts);
+  }, [session.createNewSession]);
 
   const switchView = (next: "chat" | "chain") => {
     setView(next);
@@ -277,7 +286,7 @@ export default function Chat({
           streaming={session.streaming}
           working={session.working}
           stopped={session.stopped}
-          onLoadChain={() => session.loadChain()}
+          onLoadChain={handleLoadChain}
           sessionId={session.sessionId}
           status={session.status}
           error={session.error}
@@ -297,7 +306,7 @@ export default function Chat({
           // 消费制：跳转触发一次后立刻清掉，避免切会话重挂时用旧 token 再跳一次
           //（旧会话的 seq 在新会话里必然找不到 → 弹「不在当前视图里」假报错）。
           onJumpConsumed={() => setQuoteJump(undefined)}
-          onNewSession={(opts) => session.createNewSession(opts)}
+          onNewSession={handleNewSession}
           selection={selection}
           metaEpoch={metaEpoch}
           metaRows={metaRows}

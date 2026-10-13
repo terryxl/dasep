@@ -457,6 +457,16 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const snapshotRecordsRef = useRef<Record<string, DshJsonValue>[]>([]);
   // chain 是否已按需加载过（避免重复构建）。
   const chainLoadedRef = useRef(false);
+  // ── 局部渲染支撑（P0 性能优化）────────────────────────────────────────────
+  // 消息对象缓存：Entry 引用未变 → 复用上次生成的 ChatMessage。配合子组件 React.memo，
+  // 模型回复流式时只有变化的那条消息对象引用变化 → 只重渲染该条（局部渲染）。
+  const messageCacheRef = useRef(new Map<string, { entry: Entry; msg: ChatMessage }>());
+  // chain 增量缓冲：applyEvent 只追加到 ref，flush 时与消息同帧一次性提交。
+  // 避免 chain 引用每帧变化 → useTurns 依赖 chain 每帧全量重算 → 拖累整页渲染。
+  const chainBufRef = useRef<ChainEntry[]>([]);
+  // RAF 合并：流式高频事件帧最多每帧（~16ms）一次 React 提交，杜绝「每网络帧全量渲染」。
+  const rafPendingRef = useRef(false);
+  const rafIdRef = useRef<number | null>(null);
 
   const { currentPath } = useWorkspace();
   const currentPathRef = useRef(currentPath);
@@ -474,25 +484,65 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     attachments: e.attachments ?? [],
   });
 
-  /** 把内部 ref 状态拍平为渲染用 ChatMessage[]（durable 按 seq 升序，再挂流式 / 乐观）。 */
-  const flush = useCallback(() => {
+  /** 把内部 ref 状态拍平为渲染用 ChatMessage[] 并提交（单帧合并，局部渲染）。 */
+  const commit = useCallback(() => {
     const out: ChatMessage[] = [];
     const removed = removedRef.current;
+    const cache = messageCacheRef.current;
     const durable = [...durableRef.current].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+    // durable / optimistic 条目：Entry 引用未变 → 复用上次 ChatMessage（引用稳定 → memo 生效）。
     for (const e of durable) {
       if (removed.has(e.id)) continue;
-      out.push(toMessage(e));
+      const c = cache.get(e.id);
+      if (c && c.entry === e) {
+        out.push(c.msg);
+      } else {
+        const m = toMessage(e);
+        cache.set(e.id, { entry: e, msg: m });
+        out.push(m);
+      }
     }
     const s = streamRef.current;
     if (s && !removed.has(s.id)) {
+      // 流式条目内容原地更新（text/reasoning 逐块变化）→ 每次重建，保证渲染到最新内容；
+      // 它也是流式时唯一引用变化的条目 → 只有这条消息重渲染（局部渲染的核心）。
       out.push(toMessage(s));
     }
     for (const e of optimisticRef.current) {
       if (removed.has(e.id)) continue;
-      out.push(toMessage(e));
+      const c = cache.get(e.id);
+      if (c && c.entry === e) {
+        out.push(c.msg);
+      } else {
+        const m = toMessage(e);
+        cache.set(e.id, { entry: e, msg: m });
+        out.push(m);
+      }
     }
-    setMessages(out);
+    // 清理缓存中已不在视图的消息（乐观定稿 / surfaceOp 折叠 / 移除等），防泄漏。
+    const alive = new Set(out.map((m) => m.id));
+    for (const id of [...cache.keys()]) {
+      if (!alive.has(id)) cache.delete(id);
+    }
+    setMessages((prev) => {
+      // 逐项引用全同 → 复用 prev（state 引用不变 → React 跳过本轮渲染）。
+      // 无变化帧（如仅 status 波动）与历史稳定帧（消息内容未变）都不再触发全量重渲染。
+      if (prev.length === out.length && prev.every((m, i) => m === out[i])) return prev;
+      return out;
+    });
+    setChain((prev) => (prev === chainBufRef.current ? prev : chainBufRef.current));
   }, []);
+
+  /** flush：RAF 合并提交（高频流帧最多每帧一次 React 提交）。 */
+  const flush = useCallback(() => {
+    if (rafPendingRef.current) return;
+    rafPendingRef.current = true;
+    rafIdRef.current = requestAnimationFrame(() => {
+      rafPendingRef.current = false;
+      rafIdRef.current = null;
+      commit();
+    });
+  }, [commit]);
 
   /** 清除等待模型回复的挂起状态。返回 true 表示此前已超时提示过（收到回复 → 顺带清掉兜底错误）。 */
   const clearPending = useCallback((): boolean => {
@@ -511,7 +561,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       // 调用链收集受「思考执行链」开关控制：开启时增量收集模型交互 / 工具调用事件；
       // 关闭时直接丢弃（不构建、不追加），避免占用性能。
       const chainEntry = getThinkingChainEnabled() ? toChainWithContext(rec, ctxRef.current) : null;
-      if (chainEntry) setChain((prev) => [...prev, chainEntry]);
+      if (chainEntry) chainBufRef.current = [...chainBufRef.current, chainEntry];
       const type = asStr(rec.type);
       const seq = asNum(rec.seq);
       // turn/end：一个 turn（用户提问的完整处理，含最终回复）结束 → 本轮不再执行，结束 working。
@@ -712,6 +762,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         durableRef.current = durable;
         // 历史 chain 默认空（延迟加载）；当前流式轮次的 chain 由 applyEvent 增量追加。
         chainLoadedRef.current = false;
+        chainBufRef.current = [];
         setChain([]);
         streamRef.current = null;
         setStreaming(false);
@@ -824,11 +875,16 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
               });
             } else if (frame.type === "event") {
               const ev = asRecord(frame.event);
-              log.info("follow 事件帧", {
-                op: "follow",
-                where: "useChatSession.ts#openFollowStream",
-                fields: { sessionId: sid, type: asStr(ev?.type) },
-              });
+              const t = asStr(ev?.type);
+              // 日志降频：text-delta / reasoning-delta 等高频事件帧不落日志（避免日志风暴
+              // 拖慢流式渲染与磁盘 I/O），只打轮次/消息边界等关键帧。
+              if (t === "turn/start" || t === "turn/end" || t === "user/message" || t === "assistant/message" || t === "assistant/attempt") {
+                log.info("follow 事件帧", {
+                  op: "follow",
+                  where: "useChatSession.ts#openFollowStream",
+                  fields: { sessionId: sid, type: t },
+                });
+              }
             }
             handleFrame(frame);
           },
@@ -877,6 +933,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -1238,12 +1298,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       const ce = toChainWithContext(ev, ctxRef.current);
       if (ce) built.push(ce);
     }
-    setChain((prev) => {
-      // 合并增量已追加的（当前流式轮次）：去重 by seq
-      const seen = new Set(built.map((b) => b.seq));
-      const tail = prev.filter((p) => !seen.has(p.seq));
-      return [...built, ...tail];
-    });
+    // 统一走 chainBuf（与 flush 提交同一来源）：合并增量已追加的（当前流式轮次），去重 by seq。
+    const cur = chainBufRef.current;
+    const seen = new Set(built.map((b) => b.seq));
+    const tail = cur.filter((p) => !seen.has(p.seq));
+    chainBufRef.current = [...built, ...tail];
+    setChain(chainBufRef.current);
   }, []);
 
   return {
