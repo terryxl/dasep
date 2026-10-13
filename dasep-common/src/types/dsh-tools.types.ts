@@ -54,6 +54,8 @@ export const DASEP_TOOLS_METHODS = {
      * 送到 Node 侧（DSH 进程）落 `~/.dasep/logs/<日期>/app.log`。见 dasep-desktop/src/dsh/log.ts。
      */
     writeLog: 'log/write',
+    /** 查询当前生效的全局日志级别（`config/app.json` 的 `logging.level`；前端据此决定 debug 是否入队 RPC）。 */
+    getLogLevel: 'log/level',
     /** 推送当前会话沙箱权限档到 Node 侧（skill-guard escalation 归一化用）。 */
     setSandboxMode: 'sandbox/setMode',
     /** 查询当前挂起的授权问答（只读档写/命令工具被拦后，前端轮询弹出授权条）。 */
@@ -101,6 +103,11 @@ export interface RevealPathResult {
 
 /** 前端日志等级（与 {@link ILogger} 对齐；前端用不到 trace，不收）。 */
 export type DasepLogLevel = 'debug' | 'info' | 'warn' | 'error'
+
+/** log/level 结果：当前生效的全局日志级别（`config/app.json` 的 `logging.level`）。 */
+export interface GetLogLevelResult {
+    level: DasepLogLevel
+}
 
 /**
  * 一条前端日志。

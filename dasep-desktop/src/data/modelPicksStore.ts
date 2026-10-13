@@ -135,7 +135,7 @@ export async function getDefaultModels(): Promise<ModelPicks> {
  */
 export async function setDefaultModels(value: ModelPicks): Promise<void> {
   const clean = toDocument(value)
-  log.info('保存模型选择（默认三模型）', {
+  log.debug('保存模型选择（默认三模型）', {
     op: 'config',
     where: `${WHERE}#setDefaultModels`,
     fields: { caps: Object.keys(clean).join(',') },

@@ -229,7 +229,7 @@ export function useConfiguredModels(): ConfiguredModelsApi {
         const describe = await sharedClient.describeSettings()
         if (draft.cap === 'llm') await writeLlmModel(sharedClient, describe, draft, editId, catalogRoutes)
         else await writeDasepModel(sharedClient, describe, draft, editId)
-        log.info(editId === null ? '添加模型' : '更新模型', {
+        log.debug(editId === null ? '添加模型' : '更新模型', {
           op: editId === null ? 'add' : 'update',
           where: 'hooks/useConfiguredModels.ts#saveModel',
           fields: {
@@ -266,7 +266,7 @@ export function useConfiguredModels(): ConfiguredModelsApi {
         })
         if (modelId.startsWith('dasep:')) await deleteDasepModel(sharedClient, describe, creds, modelId)
         else await deleteLlmModel(sharedClient, describe, creds, modelId)
-        log.info('删除模型', {
+        log.debug('删除模型', {
           op: 'remove',
           where: 'hooks/useConfiguredModels.ts#deleteModel',
           fields: { modelId },
@@ -310,7 +310,7 @@ export function useConfiguredModels(): ConfiguredModelsApi {
     }
     try {
       const models = await sharedClient.discoverModels(ns, request)
-      log.info('测试模型连接成功', {
+      log.debug('测试模型连接成功', {
         op: 'test',
         where: 'hooks/useConfiguredModels.ts#testModel',
         fields: { route: target.route ?? null, endpoint: target.baseURL ?? null, cap: target.cap, count: models.length },

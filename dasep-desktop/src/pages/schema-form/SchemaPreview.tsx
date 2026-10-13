@@ -301,7 +301,7 @@ export default function SchemaPreview() {
     }
 
     const handleIntent = (intent: UiIntent, context: ViewActionContext) => {
-        log.info('preview 意图', { op: 'intent', where: 'SchemaPreview#handleIntent', fields: { kind: intent.kind } })
+        log.debug('preview 意图', { op: 'intent', where: 'SchemaPreview#handleIntent', fields: { kind: intent.kind } })
         switch (intent.kind) {
             case 'list':
                 setListState((prev) => ({
@@ -336,7 +336,7 @@ export default function SchemaPreview() {
                 window.open(intent.to, '_blank', 'noreferrer')
                 break
             case 'custom':
-                log.info('preview 自定义动作', { op: 'custom', where: 'SchemaPreview#handleIntent', fields: { actionId: intent.actionId } })
+                log.debug('preview 自定义动作', { op: 'custom', where: 'SchemaPreview#handleIntent', fields: { actionId: intent.actionId } })
                 break
             default:
                 break

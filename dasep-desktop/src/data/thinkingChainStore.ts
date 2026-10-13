@@ -64,7 +64,7 @@ export async function initThinkingChain(): Promise<void> {
     const config = (await client.getDesktopConfig()) as Record<string, unknown>;
     const v = config[CONFIG_KEY];
     enabled = v === true || v === false ? v : DEFAULT_ENABLED;
-    log.info("读取思考执行链开关", {
+    log.debug("读取思考执行链开关", {
       op: "read",
       where: `${WHERE}#initThinkingChain`,
       fields: { enabled },
@@ -84,7 +84,7 @@ export async function initThinkingChain(): Promise<void> {
 export async function setThinkingChainEnabled(next: boolean): Promise<void> {
   enabled = next;
   emit();
-  log.info(next ? "开启思考执行链" : "关闭思考执行链", {
+  log.debug(next ? "开启思考执行链" : "关闭思考执行链", {
     op: "config",
     where: `${WHERE}#setThinkingChainEnabled`,
     fields: { enabled: next },

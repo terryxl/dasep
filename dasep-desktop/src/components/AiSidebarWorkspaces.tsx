@@ -219,7 +219,7 @@ export default function AiSidebarWorkspaces({
 
   const togglePin = (id: string) => {
     const next = !pinned.includes(id);
-    log.info(next ? "置顶会话" : "取消置顶会话", {
+    log.debug(next ? "置顶会话" : "取消置顶会话", {
       op: "update",
       where: "components/AiSidebarWorkspaces.tsx#togglePin",
       fields: { sessionId: id },
@@ -235,7 +235,7 @@ export default function AiSidebarWorkspaces({
   };
 
   const renameSession = (id: string, title: string) => {
-    log.info("重命名会话", {
+    log.debug("重命名会话", {
       op: "update",
       where: "components/AiSidebarWorkspaces.tsx#renameSession",
       fields: { sessionId: id, title },
@@ -261,7 +261,7 @@ export default function AiSidebarWorkspaces({
         selectPath(s.cwd);
         const ws = workspaces.find((w) => canonicalPath(w.path) === canonicalPath(s.cwd!));
         if (ws) setCollapsed((c) => ({ ...c, [ws.workspaceId]: false }));
-        log.info("打开会话（切换工作空间）", {
+        log.debug("打开会话（切换工作空间）", {
           op: "open",
           where: "components/AiSidebarWorkspaces.tsx#openChatIn",
           fields: { sessionId: sid, cwd: s.cwd },
@@ -291,7 +291,7 @@ export default function AiSidebarWorkspaces({
 
   const doContinueSession = async (id: string) => {
     const target = sessions.find((s) => s.id === id);
-    log.info("新会话中继续（会话级）", {
+    log.debug("新会话中继续（会话级）", {
       op: "fork",
       where: "components/AiSidebarWorkspaces.tsx#doContinueSession",
       fields: { sessionId: id, cwd: target?.cwd ?? null },
@@ -315,7 +315,7 @@ export default function AiSidebarWorkspaces({
    *  失败时列表不动 + 带错误码提示，绝不「假成功」（否则重启后会话复活）。 */
   const doRemoveSession = async (id: string) => {
     const target = sessions.find((s) => s.id === id);
-    log.info("归档会话", {
+    log.debug("归档会话", {
       op: "archive",
       where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
       fields: { sessionId: id, cwd: target?.cwd ?? null, stopActivity: true },
@@ -373,7 +373,7 @@ export default function AiSidebarWorkspaces({
     });
     rpc.deleteWorkspace(workspaceId)
       .then(() => {
-        log.info("移除工作空间", {
+        log.debug("移除工作空间", {
           op: "remove",
           where: "components/AiSidebarWorkspaces.tsx#removeWorkspace",
           fields: { workspaceId, path: ws.path },
@@ -429,7 +429,7 @@ export default function AiSidebarWorkspaces({
     setMenuFor(null);
     const ws = findWorkspace(workspaceId);
     if (!ws) return;
-    log.info("新建会话（切换工作空间）", {
+    log.debug("新建会话（切换工作空间）", {
       op: "add",
       where: "components/AiSidebarWorkspaces.tsx#startSessionIn",
       fields: { workspaceId, path: ws.path },

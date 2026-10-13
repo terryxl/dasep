@@ -30,7 +30,7 @@ import { createDshRpc, type DshRpcCaller } from './rpc.ts'
 // 运行时值（channel/方法名常量）走子路径 `dasep-common/dsh-tools`（纯常量文件，无 node 依赖，
 // 不会把 common 顶层 index 链拖进浏览器 bundle）；类型走顶层（type-only，编译期擦除）。
 import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common/dsh-tools'
-import type { DasepLogEntry, DasepLogWriteResult, RevealPathResult, UploadDayLogsResult } from 'dasep-common'
+import type { DasepLogEntry, DasepLogWriteResult, GetLogLevelResult, RevealPathResult, UploadDayLogsResult } from 'dasep-common'
 import type { ReadAttachmentResult } from 'dasep-common'
 import type { OpenFileAtLineResult } from 'dasep-common'
 import type { ReadLocalFileResult } from 'dasep-common'
@@ -452,6 +452,8 @@ export interface DasepClient {
    * @returns 结果结构（不抛；`ok:false` 时 `error` 有原因）。
    */
   writeLog(entries: readonly DasepLogEntry[]): Promise<DasepLogWriteResult>
+  /** 查询当前生效的全局日志级别（`config/app.json` 的 `logging.level`；前端日志据此过滤 debug 入队）。 */
+  getLogLevel(): Promise<GetLogLevelResult>
   // ----- 会话 / 消息元数据（dasep-meta 桥 → DAO，见 host/dasep-meta.ts）-----
   /** 读一个会话元数据（改标题/置顶）；无记录返回 undefined。 */
   getSessionMeta(sessionId: string): Promise<SessionMetaRow | undefined>
@@ -678,6 +680,12 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<DasepLogWriteResult>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.writeLog}`,
         { args: { entries: [...entries] } },
+      ),
+    // 当前生效全局日志级别：与后端 FileLogStore 同一份 config/app.json 配置。
+    getLogLevel: () =>
+      caller.call<GetLogLevelResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.getLogLevel}`,
+        { args: {} },
       ),
     // 会话/消息元数据：dasep-meta 桥（method = dasep-meta/<store>/<fn>）
     getSessionMeta: (sessionId: string) =>

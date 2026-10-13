@@ -115,7 +115,7 @@ export async function getDefaultWorkspace(): Promise<CurrentWorkspace | null> {
  * 落盘即生效、重启不丢）；桥不可用时静默降级为仅镜像。
  */
 export async function setDefaultWorkspace(value: CurrentWorkspace): Promise<void> {
-  log.info('设置默认工作空间', { op: 'config', where: `${WHERE}#setDefaultWorkspace`, fields: { path: value.path } })
+  log.debug('设置默认工作空间', { op: 'config', where: `${WHERE}#setDefaultWorkspace`, fields: { path: value.path } })
   writeMirror(value)
   try {
     await client.setDesktopConfig({ defaultWorkspace: toDocument(value) })

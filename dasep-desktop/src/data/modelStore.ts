@@ -62,7 +62,7 @@ export function getModelSelection(): StoredModelSelection | null {
 
 /** 设置「当前模型」。 */
 export function setModelSelection(value: StoredModelSelection): void {
-  log.info('切换当前模型', {
+  log.debug('切换当前模型', {
     op: 'config',
     where: `${WHERE}#setModelSelection`,
     fields: { provider: value.provider, model: value.model },

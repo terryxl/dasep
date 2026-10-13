@@ -99,7 +99,7 @@ export function getResolvedTheme(): ResolvedTheme {
 
 /** 切换主题并持久化。 */
 export function setThemeChoice(next: ThemeChoice): void {
-  log.info('切换主题', { op: 'config', where: `${WHERE}#setThemeChoice`, fields: { theme: next } })
+  log.debug('切换主题', { op: 'config', where: `${WHERE}#setThemeChoice`, fields: { theme: next } })
   apply(next)
   try {
     globalThis.localStorage?.setItem(THEME_KEY, next)

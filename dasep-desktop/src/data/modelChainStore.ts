@@ -64,7 +64,7 @@ export async function initModelChain(): Promise<void> {
     const config = (await client.getDesktopConfig()) as Record<string, unknown>;
     const v = config[CONFIG_KEY];
     enabled = v === true || v === false ? v : DEFAULT_ENABLED;
-    log.info("读取模型调用链开关", {
+    log.debug("读取模型调用链开关", {
       op: "read",
       where: `${WHERE}#initModelChain`,
       fields: { enabled },
@@ -84,7 +84,7 @@ export async function initModelChain(): Promise<void> {
 export async function setModelChainEnabled(next: boolean): Promise<void> {
   enabled = next;
   emit();
-  log.info(next ? "开启模型调用链" : "关闭模型调用链", {
+  log.debug(next ? "开启模型调用链" : "关闭模型调用链", {
     op: "config",
     where: `${WHERE}#setModelChainEnabled`,
     fields: { enabled: next },

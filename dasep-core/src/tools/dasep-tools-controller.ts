@@ -14,6 +14,7 @@ import type {
     DasepLogEntry,
     DasepLogWriteArgs,
     DasepLogWriteResult,
+    GetLogLevelResult,
     ILogger,
     OpenFileAtLineArgs,
     OpenFileAtLineResult,
@@ -26,12 +27,14 @@ import type {
     UploadDayLogsArgs,
     UploadDayLogsResult,
 } from 'dasep-common'
-import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, listPendingApprovals, respondApproval, setSandboxMode } from 'dasep-common'
+import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, listPendingApprovals, normalizeLogConfig, respondApproval, setSandboxMode } from 'dasep-common'
 import { uploadDayLogsToSaaS } from '../logs/upload.ts'
 import { revealPath } from './reveal-path.ts'
 import { readAttachment } from './attachment-read.ts'
 import { readLocalFile } from './read-local-file.ts'
 import { openFileAtLine } from './open-file-at-line.ts'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 export interface DasepToolsControllerOptions {
     /** 配置目录（dev=仓库 config / prod=~/.dasep/config；DSH 进程经 dev-all 注入 DASEP_CONFIG_DIR）。 */
@@ -48,6 +51,7 @@ export interface DasepToolsController {
         [DASEP_TOOLS_METHODS.uploadDayLogs]: (args: UploadDayLogsArgs) => Promise<UploadDayLogsResult>
         [DASEP_TOOLS_METHODS.revealPath]: (args: RevealPathArgs) => Promise<RevealPathResult>
         [DASEP_TOOLS_METHODS.writeLog]: (args: DasepLogWriteArgs) => Promise<DasepLogWriteResult>
+        [DASEP_TOOLS_METHODS.getLogLevel]: (args?: Record<string, never>) => Promise<GetLogLevelResult>
         [DASEP_TOOLS_METHODS.readAttachment]: (args: ReadAttachmentArgs) => Promise<ReadAttachmentResult>
         [DASEP_TOOLS_METHODS.openFileAtLine]: (args: OpenFileAtLineArgs) => Promise<OpenFileAtLineResult>
         [DASEP_TOOLS_METHODS.readLocalFile]: (args: ReadLocalFileArgs) => Promise<ReadLocalFileResult>
@@ -219,6 +223,26 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                     const message = error instanceof Error ? error.message : String(error)
                     logger.warn(`[dasep-tools] log/write 落盘失败（已写 ${written} 条）：${message}`)
                     return { ok: false, written, error: message }
+                }
+            },
+            // 当前生效的全局日志级别（config/app.json `logging.level`）。
+            // 与 FileLogStore 的 shouldWrite 阈值同一份配置：前端据此把低于阈值的级别
+            // （默认 info → debug）只打 console、不入队 RPC，省通道、落盘量由后端同一阈值兜底。
+            // 读不到 / 配置非法 → 回落 'info'（与后端默认一致，保证前后端阈值不打架）。
+            [DASEP_TOOLS_METHODS.getLogLevel]: async (): Promise<GetLogLevelResult> => {
+                try {
+                    const dir =
+                        opts.configDir ??
+                        (typeof process.env.DASEP_CONFIG_DIR === 'string' ? process.env.DASEP_CONFIG_DIR : '')
+                    if (dir === '') return { level: 'info' }
+                    const raw = JSON.parse(readFileSync(join(dir, 'app.json'), 'utf8')) as {
+                        logging?: unknown
+                    }
+                    // trace 前端不收（RANK 无 trace），映射到 debug（前端最低级）——语义一致：全收。
+                    const level = normalizeLogConfig(raw?.logging).level
+                    return { level: level === 'trace' ? 'debug' : level }
+                } catch {
+                    return { level: 'info' }
                 }
             },
         },

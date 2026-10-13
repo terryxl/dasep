@@ -97,7 +97,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
         ...(selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort }),
       });
       setSessionId(createValue.sessionId);
-      log.info("应用模型选择", {
+      log.debug("应用模型选择", {
         op: "apply",
         where: "pages/Settings.tsx#applySelection",
         fields: {
@@ -134,7 +134,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
         `dasep/logs/uploadDay(${d}) → compressed=${String(r.compressed)} uploaded=${String(r.uploaded)} tool=${r.tool} bytes=${r.bytes}${r.error !== undefined ? ` error=${r.error}` : ""}`,
       );
       setUploadStatus(r.ok ? "ok" : "error");
-      if (r.ok) log.info("日志上传完成", { op: "upload", where: "pages/Settings.tsx#runUpload", fields: { date: d } });
+      if (r.ok) log.debug("日志上传完成", { op: "upload", where: "pages/Settings.tsx#runUpload", fields: { date: d } });
       else log.warn("日志上传未完成", { op: "upload", where: "pages/Settings.tsx#runUpload", fields: { date: d, error: r.error } });
     } catch (error: unknown) {
       log.error("上传日志失败", { op: "upload", where: "pages/Settings.tsx#runUpload", fields: errorFields(error) });

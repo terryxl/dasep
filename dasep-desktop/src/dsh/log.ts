@@ -39,6 +39,20 @@ const FLUSH_DELAY_MS = 250
 /** 落盘失败告警的限频间隔。 */
 const WARN_THROTTLE_MS = 10_000
 
+/** 级别权重（与后端 dasep-common/log-level 的 RANK 对齐）。 */
+const RANK: Record<DasepLogLevel, number> = { debug: 1, info: 2, warn: 3, error: 4 }
+
+/**
+ * 前端日志阈值（与后端 FileLogStore 同一份 `config/app.json` 的 `logging.level`）。
+ * - 默认 'info'（与后端默认一致）：拉取失败 / 未完成时行为与后端一致，阈值不打架；
+ * - 启动时经 `dasep/log/level` RPC 拉真实配置覆盖（见 {@link initUiLogLevel}）；
+ * - 低于阈值的级别（默认 info 时 = debug）**只打 console、不入队 RPC**——
+ *   后端本来也会按同一阈值丢弃，这里提前挡掉，省 RPC 通道与落盘量；
+ * - error 恒入队（对齐后端 bypass 语义：error 无视等级阈值强制落盘）。
+ */
+let minRank = RANK.info
+let levelInitStarted = false
+
 /** 一条日志的可选定位信息（用户要求「日志要含操作 + 所在文件类方法」）。 */
 export interface UiLogOptions {
     /** 操作名（add / remove / update / config / open / click …）。 */
@@ -148,13 +162,16 @@ function consoleEmit(level: DasepLogLevel, line: string, fields?: Record<string,
 }
 
 /**
- * 写一条前端日志（底层入口）。先镜像 console，再入队等 RPC 落盘。
+ * 写一条前端日志（底层入口）。先镜像 console，再按全局阈值决定是否入队等 RPC 落盘。
  * @param level - 级别（trace 不收，前端用不到）。
  * @param scope - 归属 scope（建议 `dasep-ui.<模块>`）。
  */
 export function uiLog(level: DasepLogLevel, scope: string, message: string, options: UiLogOptions = {}): void {
     const s = scope.trim() || 'dasep-ui'
     consoleEmit(level, `[${s}] ${message}`, options.fields)
+    // 级别过滤：低于全局阈值（config/app.json `logging.level`）不入队——后端同阈值兜底，
+    // 这里提前省 RPC；error 恒落盘（对齐后端 bypass）。
+    if (level !== 'error' && RANK[level] < minRank) return
     const entry: DasepLogEntry = { level, scope: s, message, ts: Date.now() }
     if (options.fields !== undefined) entry.fields = options.fields
     if (options.op !== undefined) entry.op = options.op
@@ -165,6 +182,25 @@ export function uiLog(level: DasepLogLevel, scope: string, message: string, opti
     }
     queue.push(entry)
     scheduleFlush()
+}
+
+/**
+ * 启动时拉一次后端生效的全局日志级别（`config/app.json` `logging.level`），覆盖前端阈值。
+ * 幂等：重复调用只发起一次；失败 / 未完成时保持默认 info（与后端默认一致）。
+ * 前端入口（main）应尽早调用一次。
+ */
+export function initUiLogLevel(): void {
+    if (levelInitStarted) return
+    levelInitStarted = true
+    void rpc()
+        .getLogLevel()
+        .then((res) => {
+            const level = res?.level
+            if (level && RANK[level] !== undefined) minRank = RANK[level]
+        })
+        .catch(() => {
+            /* 保持默认 info */
+        })
 }
 
 /** 取一个前端 logger（按模块 scope）。 */

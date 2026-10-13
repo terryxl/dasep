@@ -65,7 +65,7 @@ export async function forkSessionWithTitle(
     const title = meta?.user_title?.trim();
     if (title) {
       await rpc.setSessionTitle(childId, `${title}${FORK_TITLE_SUFFIX}`);
-      log.info('fork 新会话已派生标题', {
+      log.debug('fork 新会话已派生标题', {
         op: 'fork',
         where: 'dsh/forkSession.ts#forkSessionWithTitle',
         fields: { sessionId, childId, title: `${title}${FORK_TITLE_SUFFIX}` },

@@ -86,7 +86,7 @@ function SideDotsMenu({
   const act = (op: string) => {
     setOpen(false);
     setSub(false);
-    log.info("侧栏菜单", {
+    log.debug("侧栏菜单", {
       op,
       where: "components/library/LibrarySidebar.tsx#sideMenu",
       fields: { scope, label },

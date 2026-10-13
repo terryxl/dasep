@@ -73,7 +73,7 @@ export async function autoTitleFromFirstQuestion(sessionId: string, rawQuestion:
       });
       return;
     }
-    log.info("自动生成会话标题", {
+    log.debug("自动生成会话标题", {
       op: "title",
       where: "data/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
       fields: { sessionId, via: "direct", chars, titleChars: chars },
@@ -90,7 +90,7 @@ export async function autoTitleFromFirstQuestion(sessionId: string, rawQuestion:
     const r = await rpc.autoSessionTitle(sessionId, text, sel.provider, sel.model);
     // cached = 库里已有标题（host 未调模型也未改写）→ 用返回值回填本地显示即可。
     setSessionLocallyTitle(sessionId, r.title);
-    log.info("自动生成会话标题", {
+    log.debug("自动生成会话标题", {
       op: "title",
       where: "data/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
       fields: { sessionId, via: "model", cached: r.cached, chars, titleChars: [...r.title].length },

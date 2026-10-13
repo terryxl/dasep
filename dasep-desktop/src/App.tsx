@@ -34,7 +34,7 @@ export default function App() {
 
   // 主视图切换：进入任意页面都落日志（含从聊天离开/进入，带当前会话）。
   useEffect(() => {
-    log.info(`进入页面：${page}`, {
+    log.debug(`进入页面：${page}`, {
       op: "open",
       where: "App.tsx#page",
       fields: { page, sessionId: session },
@@ -44,7 +44,7 @@ export default function App() {
   const openChat = (sessionId?: string) => {
     setSession(sessionId ?? null);
     setPage("chat");
-    log.info(`打开聊天${sessionId ? `：会话 ${sessionId}` : "（新建会话窗口）"}`, {
+    log.debug(`打开聊天${sessionId ? `：会话 ${sessionId}` : "（新建会话窗口）"}`, {
       op: "open",
       where: "App.tsx#openChat",
       fields: { sessionId: sessionId ?? null },
@@ -93,7 +93,7 @@ export default function App() {
     const next = typeof targetPage === "string" ? targetPage : settingsMenu[0].id;
     setSettingsPage(next);
     setSettingsOpen(true);
-    log.info(`打开设置：${next}`, {
+    log.debug(`打开设置：${next}`, {
       op: "open",
       where: "App.tsx#openSettings",
       fields: { settingsPage: next },

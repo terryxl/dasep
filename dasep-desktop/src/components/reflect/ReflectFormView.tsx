@@ -164,7 +164,7 @@ function exportRowsCsv(
         })
         .then((saved) => {
             if (saved === undefined) return
-            log.info('reflect 导出（另存为）成功', {
+            log.debug('reflect 导出（另存为）成功', {
                 op: 'export',
                 where: 'reflect#exportRowsCsv',
                 fields: { rows: rows.length, filename },
@@ -333,7 +333,7 @@ export default function ReflectFormView({
     }
 
     const handleIntent = (intent: UiIntent, context: ViewActionContext) => {
-        log.info('reflect 意图', {
+        log.debug('reflect 意图', {
             op: 'intent',
             where: 'ReflectFormView#handleIntent',
             fields: { kind: intent.kind, businessId: fixture.businessId },
@@ -398,7 +398,7 @@ export default function ReflectFormView({
                     exportRows()
                     break
                 }
-                log.info('reflect 该自定义动作暂无对应实现', {
+                log.debug('reflect 该自定义动作暂无对应实现', {
                     op: 'intent.unhandled',
                     where: 'ReflectFormView#handleIntent',
                     fields: { actionId: intent.actionId, businessId: fixture.businessId },
@@ -407,7 +407,7 @@ export default function ReflectFormView({
             }
             case 'navigate':
             default:
-                log.info('reflect 该意图暂无对应视图', {
+                log.debug('reflect 该意图暂无对应视图', {
                     op: 'intent.unhandled',
                     where: 'ReflectFormView#handleIntent',
                     fields: { kind: intent.kind, businessId: fixture.businessId },

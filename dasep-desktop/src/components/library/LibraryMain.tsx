@@ -73,7 +73,7 @@ export default function LibraryMain({
     const v = draft.trim();
     if (v) {
       setName(v);
-      log.info("重命名资料", {
+      log.debug("重命名资料", {
         op: "rename",
         where: "components/library/LibraryMain.tsx#rename",
         fields: { from: name, to: v, zone: active.zone, spaceId: active.spaceId ?? "" },
@@ -86,7 +86,7 @@ export default function LibraryMain({
     const v = editDraft.trim();
     if (v) {
       setList((l) => l.map((x) => (x.id === id ? { ...x, title: v } : x)));
-      log.info("重命名条目", {
+      log.debug("重命名条目", {
         op: "rename",
         where: "components/library/LibraryMain.tsx#renameRow",
         fields: { id, to: v },
@@ -97,7 +97,7 @@ export default function LibraryMain({
 
   const removeRow = (id: string) => {
     setList((l) => l.filter((x) => x.id !== id));
-    log.info("删除条目", {
+    log.debug("删除条目", {
       op: "delete",
       where: "components/library/LibraryMain.tsx#deleteRow",
       fields: { id },
@@ -229,7 +229,7 @@ export default function LibraryMain({
                         icon: ICONS["plus"],
                         onClick: () => {
                           setMenuId(null);
-                          log.info("添加到任务", {
+                          log.debug("添加到任务", {
                             op: "add",
                             where: "components/library/LibraryMain.tsx#toTask",
                             fields: { id: it.id, title: it.title },

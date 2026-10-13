@@ -5,7 +5,7 @@ import { setupDesktopBehaviors } from "./desktop";
 import { initTheme } from "./data/themeStore";
 import { initModelChain } from "./data/modelChainStore";
 import { initThinkingChain } from "./data/thinkingChainStore";
-import { installUiErrorHandlers, uiLogger } from "./dsh/log";
+import { initUiLogLevel, installUiErrorHandlers, uiLogger } from "./dsh/log";
 import "./styles/variables.scss";
 import "./styles/base.scss";
 
@@ -14,6 +14,8 @@ initTheme();
 void initModelChain();
 // 读取「思考执行链」开关（异步：config 桥读不到时保持代码默认关闭）。
 void initThinkingChain();
+// 拉一次后端生效的全局日志级别（config/app.json logging.level），低于阈值的 debug 只打 console 不入队。
+initUiLogLevel();
 setupDesktopBehaviors();
 // 全局前端错误拦截（window.onerror / unhandledrejection → 落 DSH 进程日志）。
 // 尽早安装：早于 React 挂载，首屏渲染期的异常也能收住。

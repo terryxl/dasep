@@ -70,7 +70,7 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
     answeringRef.current = true;
     try {
       await rpc.approvalRespond(ask.id, allow);
-      log.info(allow ? "授权本次操作" : "禁止本次操作", {
+      log.debug(allow ? "授权本次操作" : "禁止本次操作", {
         op: allow ? "grant" : "reject",
         where: "components/chat/PermissionAskBar.tsx#respond",
         fields: { sessionId, toolName: ask.toolName, id: ask.id },

@@ -887,7 +887,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             if (gen !== followGenRef.current) return;
             // 诊断：确认 follow 是否连上（首帧 snapshot）与收到的事件类型
             if (frame.type === "snapshot") {
-              log.info("follow 首帧 snapshot", {
+              log.debug("follow 首帧 snapshot", {
                 op: "follow",
                 where: "useChatSession.ts#openFollowStream",
                 fields: { sessionId: sid, cursor: frame.cursor, records: frame.records.length, hasMore: frame.hasMore },
@@ -898,7 +898,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
               // 日志降频：text-delta / reasoning-delta 等高频事件帧不落日志（避免日志风暴
               // 拖慢流式渲染与磁盘 I/O），只打轮次/消息边界等关键帧。
               if (t === "turn/start" || t === "turn/end" || t === "user/message" || t === "assistant/message" || t === "assistant/attempt") {
-                log.info("follow 事件帧", {
+                log.debug("follow 事件帧", {
                   op: "follow",
                   where: "useChatSession.ts#openFollowStream",
                   fields: { sessionId: sid, type: t },
@@ -1298,7 +1298,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   /* 暂时禁用删除（删除功能整体下线；DSH 聊天契约本无删除端点，仅视图层 removedIds 过滤）
   const removeMessage = useCallback(
     (id: string) => {
-      log.info("删除消息", {
+      log.debug("删除消息", {
         op: "remove",
         where: "useChatSession.ts#removeMessage",
         fields: { sessionId: activeId ?? null, messageId: id },

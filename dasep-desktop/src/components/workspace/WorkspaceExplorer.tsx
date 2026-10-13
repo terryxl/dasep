@@ -148,7 +148,7 @@ export default function WorkspaceExplorer({
 
   const togglePin = (id: string) => {
     const next = !pinned.includes(id);
-    log.info(next ? "置顶会话（浮层）" : "取消置顶会话（浮层）", {
+    log.debug(next ? "置顶会话（浮层）" : "取消置顶会话（浮层）", {
       op: "update",
       where: "components/workspace/WorkspaceExplorer.tsx#togglePin",
       fields: { sessionId: id },
@@ -164,7 +164,7 @@ export default function WorkspaceExplorer({
   };
 
   const renameTask = (id: string, title: string) => {
-    log.info("重命名会话（浮层）", {
+    log.debug("重命名会话（浮层）", {
       op: "update",
       where: "components/workspace/WorkspaceExplorer.tsx#renameTask",
       fields: { sessionId: id, title },
@@ -187,7 +187,7 @@ export default function WorkspaceExplorer({
   /** 归档会话（浮层）：本地先移除 → workspace/archiveSession → 成功 toast（带撤销）/ 失败 toast。 */
   const doRemoveTask = async (id: string) => {
     const target = tasks.find((t) => t.id === id);
-    log.info("归档会话（浮层）", {
+    log.debug("归档会话（浮层）", {
       op: "archive",
       where: "components/workspace/WorkspaceExplorer.tsx#doRemoveTask",
       fields: { sessionId: id, cwd: target?.cwd ?? null },
@@ -224,7 +224,7 @@ export default function WorkspaceExplorer({
 
   /** 撤销归档（浮层）：调 workspace/unarchiveSession，会话重新出现在侧栏。 */
   const unarchiveTask = async (id: string) => {
-    log.info("撤销归档会话（浮层）", {
+    log.debug("撤销归档会话（浮层）", {
       op: "unarchive",
       where: "components/workspace/WorkspaceExplorer.tsx#unarchiveTask",
       fields: { sessionId: id },
@@ -247,7 +247,7 @@ export default function WorkspaceExplorer({
   const startSession = (path: string) => {
     selectPath(path);
     onOpenChat();
-    log.info("新建会话（浮层，切换工作空间）", {
+    log.debug("新建会话（浮层，切换工作空间）", {
       op: "create",
       where: "components/workspace/WorkspaceExplorer.tsx#startSession",
       fields: { cwd: path },

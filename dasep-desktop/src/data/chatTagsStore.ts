@@ -130,7 +130,7 @@ export async function getChatTags(): Promise<ChatTag[]> {
  */
 export async function setChatTags(tags: ChatTag[]): Promise<void> {
   const doc = toDocument(tags)
-  log.info('保存聊天标签', {
+  log.debug('保存聊天标签', {
     op: 'config',
     where: `${WHERE}#setChatTags`,
     fields: { count: doc.length },

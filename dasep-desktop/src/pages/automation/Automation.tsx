@@ -32,7 +32,7 @@ export default function Automation() {
 
   const save = (form: AutomationForm) => {
     if (dialog?.item) {
-      log.info("更新自动化", {
+      log.debug("更新自动化", {
         op: "update",
         where: "pages/automation/Automation.tsx#save",
         fields: { id: dialog.item.id, name: form.name },
@@ -42,7 +42,7 @@ export default function Automation() {
       );
     } else {
       const id = `au-${Date.now()}`;
-      log.info("创建自动化", {
+      log.debug("创建自动化", {
         op: "add",
         where: "pages/automation/Automation.tsx#save",
         fields: { id, name: form.name },
@@ -61,7 +61,7 @@ export default function Automation() {
   };
 
   const toggle = (item: AutomationItem) => {
-    log.info(item.enabled ? "暂停自动化" : "恢复自动化", {
+    log.debug(item.enabled ? "暂停自动化" : "恢复自动化", {
       op: "update",
       where: "pages/automation/Automation.tsx#toggle",
       fields: { id: item.id, name: item.name },
@@ -198,7 +198,7 @@ export default function Automation() {
           confirmText="删除"
           danger
           onConfirm={() => {
-            log.info("删除自动化", {
+            log.debug("删除自动化", {
               op: "remove",
               where: "pages/automation/Automation.tsx#delete",
               fields: { id: deleting.id, name: deleting.name },

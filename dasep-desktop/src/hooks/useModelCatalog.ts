@@ -266,7 +266,7 @@ export function useModelCatalog(active = true): UseModelCatalog {
         model: selection.model,
         ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
       })
-      log.info('已把模型选择应用到会话', {
+      log.debug('已把模型选择应用到会话', {
         op: 'apply',
         where: 'hooks/useModelCatalog.ts#select',
         fields: { sessionId, provider: selection.provider, model: selection.model },
