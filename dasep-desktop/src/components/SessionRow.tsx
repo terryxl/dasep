@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { IconPencil, IconArchive, IconUnarchive, ICONS } from "./icons";
 import shell from "../styles/layout.module.scss";
 import SessionActions from "./SessionActions";
-import MoreMenu from "./MoreMenu";
+import MoreMenu, { type MoreMenuItem } from "./MoreMenu";
 
 /**
  * 会话行展示所需的最小字段。侧栏会话数据来自 DSH 会话列表
@@ -32,6 +32,7 @@ export default function SessionRow({
   onOpenChat,
   onTogglePin,
   onRename,
+  onArchive,
   onDelete,
   onUnarchive,
   onContinue,
@@ -44,6 +45,9 @@ export default function SessionRow({
   onOpenChat: (sessionId?: string) => void;
   onTogglePin: () => void;
   onRename: (title: string) => void;
+  /** 归档（可撤销；有值才显示「归档」菜单项）。 */
+  onArchive?: () => void;
+  /** 删除（真删除，二次确认；始终显示）。 */
   onDelete: () => void;
   onUnarchive?: () => void;
   /** 会话级「新会话中继续」：整个会话 fork 到新会话（由宿主编排，本组件不持有逻辑）。 */
@@ -135,51 +139,71 @@ export default function SessionRow({
       {menuOpen && (
         <MoreMenu
           anchor={menuAnchor}
-          items={[
-            {
-              key: "rename",
-              label: "重命名",
-              icon: <IconPencil />,
-              onClick: () => {
-                setMenuOpen(false);
-                // 打开改名态时重置草稿为「当前标题」，避免上次输入的残留文本被当成新名字。
-                setDraft(session.title);
-                setEditing(true);
-              },
-            },
-            ...(onContinue
-              ? [
-                  {
-                    key: "continue",
-                    label: "新会话中继续",
-                    icon: ICONS["chat"],
-                    onClick: () => {
-                      setMenuOpen(false);
-                      onContinue();
-                    },
-                  },
-                ]
-              : []),
-            archived
-              ? {
-                  key: "unarchive",
-                  label: "撤销归档",
-                  icon: <IconUnarchive />,
-                  onClick: () => {
-                    setMenuOpen(false);
-                    onUnarchive?.();
-                  },
-                }
-              : {
-                  key: "delete",
-                  label: "归档任务",
-                  icon: <IconArchive />,
-                  onClick: () => {
-                    setMenuOpen(false);
-                    onDelete();
-                  },
+          items={
+            [
+              {
+                key: "rename",
+                label: "重命名",
+                icon: <IconPencil />,
+                onClick: () => {
+                  setMenuOpen(false);
+                  // 打开改名态时重置草稿为「当前标题」，避免上次输入的残留文本被当成新名字。
+                  setDraft(session.title);
+                  setEditing(true);
                 },
-          ]}
+              },
+              ...(onContinue
+                ? [
+                    {
+                      key: "continue",
+                      label: "新会话中继续",
+                      icon: ICONS["chat"],
+                      onClick: () => {
+                        setMenuOpen(false);
+                        onContinue();
+                      },
+                    },
+                  ]
+                : []),
+              ...(archived
+                ? [
+                    {
+                      key: "unarchive",
+                      label: "撤销归档",
+                      icon: <IconUnarchive />,
+                      onClick: () => {
+                        setMenuOpen(false);
+                        onUnarchive?.();
+                      },
+                    },
+                  ]
+                : [
+                    ...(onArchive
+                      ? [
+                          {
+                            key: "archive",
+                            label: "归档",
+                            icon: <IconArchive />,
+                            onClick: () => {
+                              setMenuOpen(false);
+                              onArchive();
+                            },
+                          },
+                        ]
+                      : []),
+                    {
+                      key: "delete",
+                      label: "删除",
+                      icon: ICONS["trash"],
+                      danger: true,
+                      onClick: () => {
+                        setMenuOpen(false);
+                        onDelete();
+                      },
+                    },
+                  ]),
+            ] satisfies MoreMenuItem[]
+          }
         />
       )}
     </div>

@@ -30,7 +30,8 @@ import { toast } from "../data/toastStore";
  * 每个工作空间下是该目录的真实会话（`session/list` 按 `canonical(cwd) === path` 归属）；
  * 工作空间按**旗下最新会话的更新时间倒序**排列（最近聊过的排最前），首个默认展开、其余默认折叠。
  * 会话行悬浮可置顶 / 改名 / 删除：置顶与改名**持久化到 dasep_session_meta**（dasep-meta 桥，
- * 显示名优先自定义标题，置顶的会话进「置顶任务」组），删除仅从本侧栏移除；
+ * 显示名优先自定义标题，置顶的会话进「置顶任务」组），删除 = **真删除**（host/dasep-session-delete
+ * 桥：DSH 停止并归档 → 删会话磁盘文件 → 清投影缓存 → 清元数据，二次确认后不可恢复）；
  * 工作空间行悬浮显示「创建会话」与「…」：创建会话 = 设为当前并跳转聊天页；
  * 「…」= 打开所在文件夹（桌面壳走 Tauri `reveal_path`、浏览器回退 `dasep/fs/revealPath`；见 revealWorkspace 注释）/ 移除空间（`workspace/delete`）。
  */
@@ -73,15 +74,17 @@ function rowOf(
 
 const log = uiLogger("dasep-ui.workspace-sidebar");
 
-/** 归档失败文案：已知错误码转稳定中文，其余透出（含后端 message 便于排查）。 */
+/** 删除/归档失败文案：已知错误码转稳定中文，其余透出（含后端 message 便于排查）。 */
 function archiveFriendlyError(e: unknown): string {
   if (typeof e === "object" && e !== null && "code" in e) {
     const code = (e as { code?: string }).code;
-    if (code === "workspace/session-active") return "该会话正在运行，无法归档（请先停止后再试）";
-    if (code === "session/not-found") return "归档失败：会话不存在或已被删除";
+    if (code === "workspace/session-active") return "该会话正在运行，无法删除（请先停止后再试）";
+    if (code === "session/not-found") return "删除失败：会话不存在或已被删除";
+    if (code === "INVALID_SESSION_ID") return "删除失败：会话标识非法";
+    if (code === "DASEP_SESSION_DELETE_ERROR") return "删除失败：会话未能完整清理";
   }
   const raw = e instanceof Error ? e.message : String(e);
-  return raw.startsWith("dsh rpc") ? `归档失败：${raw}` : raw;
+  return raw.startsWith("dsh rpc") ? `删除失败：${raw}` : raw;
 }
 
 export default function AiSidebarWorkspaces({
@@ -131,6 +134,8 @@ export default function AiSidebarWorkspaces({
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   // 待确认移除的工作空间 id：非空时弹出确认框。
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  // 待确认删除的会话 id：非空时弹出删除确认框（真删除，不可恢复）。
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
   // 工作空间默认全部折叠，只展开排序第一的（即最近有会话的那个）；仅首次到达时初始化一次，
   // 之后顺序变化不复位（不打断用户当前的展开状态）。
   const collapsedSeeded = useRef(false);
@@ -206,6 +211,15 @@ export default function AiSidebarWorkspaces({
     .map((id) => byId.get(id))
     .filter((s): s is SessionRowItem & { cwd?: string } => s !== undefined);
 
+  // 会话搜索（P2-6）：空串 = 正常分组视图；非空 = 平铺「搜索结果」（按显示名过滤，含自定义标题）。
+  const [query, setQuery] = useState("");
+  const searching = query.trim().length > 0;
+  const searchResults = useMemo(() => {
+    if (!searching) return [];
+    const q = query.trim().toLowerCase();
+    return sessions.filter((s) => s.title.toLowerCase().includes(q));
+  }, [sessions, query, searching]);
+
   const findWorkspace = (workspaceId: string) =>
     workspaces.find((w) => w.workspaceId === workspaceId);
 
@@ -271,10 +285,17 @@ export default function AiSidebarWorkspaces({
     onOpenChat(sid);
   };
 
-  /** 归档会话（侧栏）：去掉二次确认，直接归档并弹「可撤销」提示。 */
+  /** 删除会话（侧栏）：二次确认后真删（不可恢复）。 */
+  /** 归档会话（侧栏）：去掉二次确认，直接归档并弹「可撤销」提示（撤销归档保留）。 */
+  const archiveSession = (id: string) => {
+    setMenuFor(null);
+    void doArchiveSession(id);
+  };
+
+  /** 删除会话（侧栏）：二次确认后真删（不可恢复）。 */
   const removeSession = (id: string) => {
     setMenuFor(null);
-    void doRemoveSession(id);
+    setConfirmDeleteSessionId(id);
   };
 
   /**
@@ -313,11 +334,11 @@ export default function AiSidebarWorkspaces({
 
   /** 归档会话：先 workspace/archiveSession 成功（stopActivity 停止其运行工作）→ 再本地移除；
    *  失败时列表不动 + 带错误码提示，绝不「假成功」（否则重启后会话复活）。 */
-  const doRemoveSession = async (id: string) => {
+  const doArchiveSession = async (id: string) => {
     const target = sessions.find((s) => s.id === id);
     log.debug("归档会话", {
       op: "archive",
-      where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
+      where: "components/AiSidebarWorkspaces.tsx#doArchiveSession",
       fields: { sessionId: id, cwd: target?.cwd ?? null, stopActivity: true },
     });
     try {
@@ -326,9 +347,9 @@ export default function AiSidebarWorkspaces({
       await rpc.archiveSession(id, { stopActivity: true });
       // 后端已 durable 落盘，本地再从共享 store 移除并登记进归档集合（侧栏/浮层同时消失）。
       markSessionLocallyDeleted(id);
-      // 删除的是当前打开的会话 → 跳回新建会话页（App 把 session 置 null，聊天页据此新建）。
+      // 归档的是当前打开的会话 → 跳回新建会话页（App 把 session 置 null，聊天页据此新建）。
       if (id === currentSessionId) onOpenNewSession();
-      toast("已归档对话，你可以撤销", {
+      toast("已归档，你可以撤销", {
         kind: "success",
         action: {
           label: "撤销",
@@ -350,6 +371,33 @@ export default function AiSidebarWorkspaces({
     } catch (err: unknown) {
       log.warn("归档会话失败", {
         op: "archive",
+        where: "components/AiSidebarWorkspaces.tsx#doArchiveSession",
+        fields: errorFields(err, { sessionId: id }),
+      });
+      toast(archiveFriendlyError(err), { kind: "error" });
+    }
+  };
+
+  /** 真删除会话：host/dasep-session-delete 桥编排（DSH 停止并归档 → 删磁盘文件 → 清缓存 → 清元数据）；
+   *  成功 → 本地移除（登记进归档集合，与 DSH 归档集合一致，重启不重现）；失败 → 列表不动 + 带错误码提示。 */
+  const doRemoveSession = async (id: string) => {
+    const target = sessions.find((s) => s.id === id);
+    log.debug("删除会话", {
+      op: "delete",
+      where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
+      fields: { sessionId: id, cwd: target?.cwd ?? null },
+    });
+    try {
+      // 宿主编排：stopActivity 停止运行工作 + 归档 + 删文件 + 清缓存 + 清元数据（幂等）。
+      await rpc.deleteSession(id);
+      // 后端已 durable 落盘，本地再从共享 store 移除并登记进归档集合（侧栏/浮层同时消失）。
+      markSessionLocallyDeleted(id);
+      // 删除的是当前打开的会话 → 跳回新建会话页（App 把 session 置 null，聊天页据此新建）。
+      if (id === currentSessionId) onOpenNewSession();
+      toast("已删除对话", { kind: "success" });
+    } catch (err: unknown) {
+      log.warn("删除会话失败", {
+        op: "delete",
         where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
         fields: errorFields(err, { sessionId: id }),
       });
@@ -462,7 +510,60 @@ export default function AiSidebarWorkspaces({
           {ICONS["arrow"]}
         </button>
       </div>
+      {/* 会话搜索（P2-6）：按显示名（含自定义标题）过滤；有查询时改平铺「搜索结果」，不再分组。 */}
+      <div className={shell.wsSearch}>
+        <span className={shell.wsSearchIc}>{ICONS["search"]}</span>
+        <input
+          className={shell.wsSearchInput}
+          type="search"
+          value={query}
+          placeholder="搜索会话"
+          aria-label="搜索会话"
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {query !== "" && (
+          <button
+            type="button"
+            className={shell.wsSearchClear}
+            title="清除搜索"
+            aria-label="清除搜索"
+            onClick={() => setQuery("")}
+          >
+            {ICONS["close"]}
+          </button>
+        )}
+      </div>
       <div ref={wsWrapRef} className={shell.wsWrap}>
+        {searching ? (
+          <div className={shell.wsGroup}>
+            <div className={shell.wsHeadStatic}>
+              <span className={shell.wsIc}>{ICONS["search"]}</span>
+              <span className={shell.wsN}>搜索结果</span>
+              <span className={shell.wsCount}>{searchResults.length}</span>
+            </div>
+            <div className={shell.wsBody}>
+              {searchResults.length === 0 ? (
+                <div className={shell.wsEmpty}>没有匹配的会话</div>
+              ) : (
+                searchResults.map((s) => (
+                  <SessionRow
+                    key={s.id}
+                    session={s}
+                    pinned={pinned.includes(s.id)}
+                    active={currentSessionId === s.id}
+                    onOpenChat={openChatIn}
+                    onTogglePin={() => togglePin(s.id)}
+                    onRename={(t) => renameSession(s.id, t)}
+                    onArchive={() => archiveSession(s.id)}
+                    onDelete={() => removeSession(s.id)}
+                    onContinue={() => continueSession(s.id)}
+                  />
+                ))
+              )}
+            </div>
+          </div>
+        ) : (
+        <>
         <div className={shell.wsGroup}>
           <div
             className={pinnedCollapsed ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
@@ -488,6 +589,7 @@ export default function AiSidebarWorkspaces({
                     onOpenChat={openChatIn}
                     onTogglePin={() => togglePin(s.id)}
                     onRename={(t) => renameSession(s.id, t)}
+                    onArchive={() => archiveSession(s.id)}
                     onDelete={() => removeSession(s.id)}
                     onContinue={() => continueSession(s.id)}
                   />
@@ -572,6 +674,7 @@ export default function AiSidebarWorkspaces({
                     onOpenChat={openChatIn}
                     onTogglePin={() => togglePin(s.id)}
                     onRename={(t) => renameSession(s.id, t)}
+                    onArchive={() => archiveSession(s.id)}
                     onDelete={() => removeSession(s.id)}
                     onContinue={() => continueSession(s.id)}
                   />
@@ -580,6 +683,8 @@ export default function AiSidebarWorkspaces({
             )}
           </div>
         ))}
+        </>
+        )}
       </div>
 
       {confirmRemove && (
@@ -599,6 +704,27 @@ export default function AiSidebarWorkspaces({
             setConfirmRemove(null);
           }}
           onCancel={() => setConfirmRemove(null)}
+        />
+      )}
+
+      {confirmDeleteSessionId && (
+        <ConfirmDialog
+          title="删除对话"
+          description={
+            <>
+              确定要删除对话「
+              <strong>{byId.get(confirmDeleteSessionId)?.title ?? ""}</strong>
+              」吗？删除后该对话的本地记录将不可恢复。
+            </>
+          }
+          confirmText="删除"
+          danger
+          onConfirm={() => {
+            const id = confirmDeleteSessionId;
+            setConfirmDeleteSessionId(null);
+            void doRemoveSession(id);
+          }}
+          onCancel={() => setConfirmDeleteSessionId(null)}
         />
       )}
     </>

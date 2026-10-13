@@ -127,7 +127,7 @@ export interface ISessionMetaStore {
     setPinned(sessionId: string, pinned: boolean): Promise<SessionMetaRow>
     /** 会话元数据列表；pinnedOnly=true 只取已置顶（按 created_at 升序） */
     list(opts?: { pinnedOnly?: boolean }): Promise<SessionMetaRow[]>
-    /** 删除会话已走 DSH 原生归档；本方法为兼容空操作，不删 dasep_session_meta 行 */
+    /** 删除该会话的元数据行（会话被真删除时同步清理；删除不存在的行为空，幂等） */
     remove(sessionId: string): Promise<void>
 }
 

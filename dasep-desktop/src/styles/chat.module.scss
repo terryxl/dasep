@@ -1653,3 +1653,21 @@
     opacity: 0;
   }
 }
+
+/* 长正文「展开全文」（P1-3）：超长单条正文默认截断渲染，点此展开全文 / 收起 */
+.bodyMore {
+  display: block;
+  margin: 10px 0 0;
+  cursor: pointer;
+  border: 1px solid var(--white-14);
+  border-radius: 999px;
+  padding: 3px 14px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+.bodyMore:hover {
+  border-color: var(--brand, #5b6cff);
+  color: var(--text);
+}

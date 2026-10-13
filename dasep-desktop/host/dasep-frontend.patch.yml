@@ -105,6 +105,21 @@
     - id: dasep-meta
       name: '{{DESKTOP_URL}}/host/dasep-meta.ts'
 
+    # 会话（对话）真删除桥：/api/dasep-session/*（channel=dasep-session，方法 delete）。
+    # DSH 没有会话硬删除 API（只有归档），本桥在不改 DSH 源码的前提下编排
+    # 「停止并归档 → 删会话磁盘文件 → 清投影缓存 → 清 DASEP 元数据」，见
+    # host/dasep-session-delete.ts（依赖官方运行时服务 workspaceRegistry）。
+    - id: dasep-session-delete
+      name: '{{DESKTOP_URL}}/host/dasep-session-delete.ts'
+
+    # 会话内消息批量删除桥：/api/dasep-message/*（channel=dasep-message，方法 removeMany）。
+    # DSH 没有消息级删除端点，本桥在不改 DSH 源码的前提下，按官方 surface replace
+    # 协议（compaction/prune + 空 system/message 替换，与 compaction-tool-result-pruner
+    # 同款）把选中消息从模型上下文移除；视图移除由前端已有的 surfaceOp=replace 处理
+    # 自动完成（无需新代码）。见 host/dasep-message-delete.ts（依赖 sessions/tokenMeter）。
+    - id: dasep-message-delete
+      name: '{{DESKTOP_URL}}/host/dasep-message-delete.ts'
+
     # 本地凭据服务（ctx.credentials）：读 $DSH_HOME/.credentials.yaml，按 CredentialRef
     # 逐请求解析 provider 的 apiKeyEnv（如 INTERN_API_KEY）。不装配则 llm-pi-ai 的
     # auth 拿不到 key → 模型调用无 key → 静默失败（前端表现"等待模型回复超时"）。

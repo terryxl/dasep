@@ -354,12 +354,14 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       output: {
-        // P1 性能优化：把体积大头依赖拆成独立 chunk（react 全家桶 / shiki 语法高亮 /
-        // katex 数学渲染 / tauri 桥），主 chunk 从 ~2.6MB 明显瘦身，浏览器并行加载。
+        // P1/P2 性能优化：把体积大头依赖拆成独立 chunk，浏览器并行加载。
+        //  - react-vendor / tauri：首屏常驻，单独拆以便缓存复用；
+        //  - katex：MathBlock 已改为动态 import，仅含数学块的消息才按需加载此 chunk；
+        //  - shiki：**不再**在此静态列出 —— 它已整体搬进 highlightWorker（Web Worker），
+        //    由 Vite 自动归入 Worker 独立 chunk，主线程首屏包完全不含 shiki。
         // dasep-common 为本地 workspace 源码，跟随调用方 chunk，不单独拆。
         manualChunks: {
           "react-vendor": ["react", "react-dom", "react-dom/client"],
-          "shiki": ["shiki", "@shikijs/engine-javascript", "@shikijs/langs"],
           "katex": ["katex"],
           "tauri": ["@tauri-apps/api"],
         },

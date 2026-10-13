@@ -193,6 +193,10 @@ const DASEP_WORKSPACES_CHANNEL = 'dasep-workspaces'
 const DASEP_CONFIG_CHANNEL = 'dasep-config'
 /** dasep-meta 桥（会话/消息元数据读写，/api/dasep-meta/*）。 */
 const DASEP_META_CHANNEL = 'dasep-meta'
+/** dasep-session-delete 桥（会话真删除，/api/dasep-session/*）。 */
+const DASEP_SESSION_DELETE_CHANNEL = 'dasep-session'
+/** dasep-message-delete 桥（会话内消息批量删除，/api/dasep-message/*）。 */
+const DASEP_MESSAGE_DELETE_CHANNEL = 'dasep-message'
 /** LLM 注册表通道（vendor packages/llm/llm，服务名 `llm`）。 */
 const LLM_CHANNEL = 'llm'
 
@@ -495,6 +499,20 @@ export interface DasepClient {
   readLocalFile(path: string): Promise<ReadLocalFileResult>
   /** 删除一个会话的全部元数据（会话元数据 + 该会话全部消息元数据）；删除会话时同步清理。 */
   deleteSessionMeta(sessionId: string): Promise<void>
+  /**
+   * 真删除一个会话（host/dasep-session-delete.ts 编排）：DSH 停止并归档 → 删除
+   * 会话磁盘文件 → 清投影缓存 → 清 DASEP 元数据。失败抛 {@link DshRpcError}。
+   */
+  deleteSession(sessionId: string): Promise<{ deleted: boolean }>
+  /**
+   * 会话内**批量删除消息**（host/dasep-message-delete.ts 编排）：按官方 surface
+   * replace 协议把选中消息从模型上下文移除；视图移除由前端已有的 surfaceOp=replace
+   * 处理自动完成。失败抛 {@link DshRpcError}（如会话未运行 / append 校验拒绝）。
+   * @param sessionId - 目标会话 id（须处于运行中，删除入口只在打开的聊天页）。
+   * @param messageIds - 要删除的消息 id（DASEP 视图消息的 messageId；已定稿才有效）。
+   * @returns removed=实际移除条数；missing=请求但在当前 surface 找不到的 id（幂等跳过）。
+   */
+  removeMessages(sessionId: string, messageIds: string[]): Promise<{ removed: number; missing: string[] }>
   /** 归档一个会话（workspace 通道：会话从工作空间分组/列表消失）。 */
   /**
    * 归档一个会话（= 停止并归档，durable）。
@@ -739,6 +757,17 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       await caller.call<void>(`${DASEP_META_CHANNEL}/sessionMeta/remove`, { args: { sessionId } })
       await caller.call<void>(`${DASEP_META_CHANNEL}/messageMeta/removeBySession`, { args: { sessionId } })
     },
+    /**
+     * 真删除一个会话（host/dasep-session-delete.ts 编排）：
+     * DSH 停止并归档 → 删除会话磁盘文件（JSONL 等）→ 清投影缓存 → 清 DASEP 元数据。
+     * 失败抛 {@link DshRpcError}（如会话不存在 / 删除被拒）。
+     */
+    deleteSession: (sessionId: string) =>
+      caller.call<{ deleted: boolean }>(`${DASEP_SESSION_DELETE_CHANNEL}/delete`, { args: { sessionId } }),
+    removeMessages: (sessionId: string, messageIds: string[]) =>
+      caller.call<{ removed: number; missing: string[] }>(`${DASEP_MESSAGE_DELETE_CHANNEL}/removeMany`, {
+        args: { sessionId, messageIds: [...messageIds] },
+      }),
     archiveSession: (sessionId: string, opts?: { stopActivity?: boolean }) =>
       caller.call<void>(`${WORKSPACE_CHANNEL}/archiveSession`, {
         args: {

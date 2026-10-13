@@ -5,6 +5,7 @@ mod desktop;
 
 use std::fs;
 use std::path::Path;
+use tauri::Manager;
 
 /// 示例命令：前端 `invoke("greet", { name })` 调用后返回问候语。
 #[tauri::command]
@@ -24,33 +25,283 @@ fn write_text_file(path: String, contents: String) -> Result<(), String> {
 }
 
 /// 前端 `invoke("read_file_bytes", { path })`：读取任意本地文件的**原始字节**。
-///
-/// 用于「+ → 上传文件或图片」：dialog 只能给出路径，而 DSH 的附件上传只收字节
-/// （`POST /api/session/uploadFileBinary`，body = 原始文件内容），故由壳进程把文件读出来。
-/// 走 IPC **Raw 响应**（`tauri::ipc::Response`）直接回二进制，避免 `Vec<u8>` 被序列化成
-/// JSON 数字数组造成的体积膨胀与解析开销；前端 `invoke` 侧拿到的是 `ArrayBuffer`。
 #[tauri::command]
 fn read_file_bytes(path: String) -> Result<tauri::ipc::Response, String> {
     let bytes = fs::read(&path).map_err(|e| format!("读取文件失败：{e}"))?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-  tauri::Builder::default()
-    // 原生目录选择对话框：前端 `open({ directory: true })` 走它。
-    .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![
-      greet,
-      write_text_file,
-      read_file_bytes,
-      desktop::reveal::reveal_path
-    ])
+/// 从 `catch_unwind` 的 panic payload 里提取可读文案。
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "<非字符串 panic payload>".to_string()
+    }
+}
+
+/// 判断 Tauri 启动错误是否属于「WebView2 锁占用 / create webview 失败」一类。
+fn is_busy_error(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    m.contains("0x800700aa")
+        || m.contains("0x8000ffff")
+        || m.contains("error_busy")
+        || m.contains("create webview")
+}
+
+/// 判断是否为「应用数据目录访问被拒绝 / os error 5」一类。
+fn is_access_denied(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    m.contains("os error 5")
+        || m.contains("拒绝访问")
+        || m.contains("access is denied")
+        || m.contains("accessdenied")
+        || m.contains("e_accessdenied")
+}
+
+/// 打印「启动失败」的自救指引。
+fn suggest_data_dir_fix(identifier: &str) {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| "%LOCALAPPDATA%".to_string());
+    let dir = format!("{}\\{}", local, identifier);
+    eprintln!("[self-heal] 该错误与「webview 数据目录 / WebView2 锁」相关，排查顺序：");
+    eprintln!("[self-heal]   目标目录：{dir}");
+    eprintln!("[self-heal]   1) 结束孤儿 WebView2 宿主，再删数据目录，然后重试：");
+    eprintln!("[self-heal]        taskkill /F /IM msedgewebview2.exe");
+    eprintln!("[self-heal]        Remove-Item -Recurse -Force \"{dir}\"");
+    eprintln!("[self-heal]   2) 把项目目录 / exe 加入杀软与 Windows Defender 排除列表");
+}
+
+// ─────────────────────────── Windows 专用：进程探测 / 清理 ───────────────────────────
+
+#[cfg(windows)]
+fn hide_console(cmd: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// 是否有**另一个**本 app 实例在运行（tasklist 里除自身外还有 dasep-desktop.exe）。
+#[cfg(windows)]
+fn another_instance_running() -> bool {
+    let mut c = std::process::Command::new("tasklist");
+    hide_console(&mut c);
+    let out = c
+        .args(["/FI", "IMAGENAME eq dasep-desktop.exe", "/FO", "CSV", "/NH"])
+        .output();
+    match out {
+        Ok(o) => {
+            let s = String::from_utf8_lossy(&o.stdout).to_lowercase();
+            s.lines().filter(|l| l.contains("dasep-desktop.exe")).count() > 1
+        }
+        Err(_) => false,
+    }
+}
+
+/// 列出与本 app 数据目录相关的 WebView2 宿主进程 PID
+/// （`msedgewebview2.exe` 且命令行含本 app identifier）。
+#[cfg(windows)]
+fn list_our_webview_brokers(identifier: &str) -> Vec<u32> {
+    let filter = format!(
+        "name='msedgewebview2.exe' and CommandLine like '%{}%'",
+        identifier
+    );
+    let mut c = std::process::Command::new("wmic");
+    hide_console(&mut c);
+    let out = c
+        .args([
+            "process",
+            "where",
+            filter.as_str(),
+            "get",
+            "ProcessId",
+            "/format:value",
+        ])
+        .output();
+    let Ok(o) = out else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&o.stdout);
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("ProcessId="))
+        .filter_map(|p| p.trim().parse::<u32>().ok())
+        .filter(|&p| p != 0)
+        .collect()
+}
+
+#[cfg(windows)]
+fn kill_pid(pid: u32) {
+    let pid_s = pid.to_string();
+    let mut c = std::process::Command::new("taskkill");
+    hide_console(&mut c);
+    let _ = c.args(["/F", "/PID", pid_s.as_str()]).output();
+}
+
+/// B′ 启动自愈合（修正版，针对真实根因）。
+///
+/// 背景：`tauri dev` 监视 `src-tauri`，文件一变就**杀掉正在运行的 app 并立即重启**；
+/// 被杀 app 的 WebView2 宿主（`msedgewebview2.exe`）不会随之退出，变成**孤儿**并
+/// 继续占用 `<app_local_data>/EBWebView`（WebView2 真实数据目录）→ 新实例
+/// `create_webview` 即报 `0x800700AA`（资源占用）/ `0x8000FFFF`（灾难性故障）。
+///
+/// 策略（**只在确有孤儿时动手**，避免每次启动都丢 WebView2 本地状态）：
+///   1) 若已有另一个本 app 实例在跑 → 不动（交由单实例逻辑）；
+///   2) 否则检查是否存在本 app 的孤儿 WebView2 宿主：有 → 杀掉 → 清 `EBWebView`；
+///   3) 无孤儿 → 什么都不做（保留正常缓存 / 登录态）。
+#[cfg(windows)]
+fn prepare_webview_data_dir(identifier: &str) {
+    let Some(local) = std::env::var("LOCALAPPDATA").ok() else {
+        return;
+    };
+    let dir = Path::new(&local).join(identifier);
+    let ebwebview = dir.join("EBWebView");
+
+    if another_instance_running() {
+        eprintln!("[self-heal] 检测到另一个本 app 实例在运行 → 交由单实例逻辑，跳过数据目录清理");
+        return;
+    }
+
+    let orphans = list_our_webview_brokers(identifier);
+    if orphans.is_empty() {
+        return; // 无孤儿：保留现状，不清
+    }
+
+    eprintln!("[self-heal] 发现孤儿 WebView2 宿主 {orphans:?} → 清理后重置 EBWebView");
+    for pid in orphans {
+        kill_pid(pid);
+    }
+    if ebwebview.exists() {
+        match fs::remove_dir_all(&ebwebview) {
+            Ok(()) => eprintln!("[self-heal] ✓ 已重置 EBWebView"),
+            Err(e) => eprintln!("[self-heal] ! 仍无法清理 EBWebView（{e}），继续尝试启动"),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn prepare_webview_data_dir(_identifier: &str) {}
+
+/// 启动诊断：从 **exe 自身进程上下文** 打印 webview 数据目录的路径 / 存在性 / 写入探测。
+/// （PowerShell 能写 ≠ exe 能写；这段用于区分「环境权限」与「进程级拦截」。）
+#[cfg(windows)]
+fn diagnose_data_dir(identifier: &str) {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| "<未设置>".into());
+    let dir = Path::new(&local).join(identifier);
+    eprintln!("[diag] LOCALAPPDATA      = {local}");
+    eprintln!("[diag] webview 数据目录 = {dir:?}");
+    eprintln!("[diag] 已存在           = {}", dir.exists());
+    match fs::create_dir_all(&dir) {
+        Ok(()) => {
+            let probe = dir.join("__dasep_probe.tmp");
+            match fs::write(&probe, b"ok") {
+                Ok(()) => {
+                    let _ = fs::remove_file(&probe);
+                    eprintln!("[diag] 写入探测         = OK（exe 可写该目录）");
+                }
+                Err(e) => eprintln!("[diag] 写入探测         = 失败（exe 被拒写）：{e}"),
+            }
+        }
+        Err(e) => eprintln!("[diag] create_dir_all   = 失败：{e}"),
+    }
+}
+
+#[cfg(not(windows))]
+fn diagnose_data_dir(_identifier: &str) {}
+
+/// 建窗前置检查：确保 webview 数据目录可创建（失败给出精确指引）。
+#[cfg(windows)]
+fn preflight_webview_data_dir(identifier: &str) {
+    let Some(local) = std::env::var("LOCALAPPDATA").ok() else {
+        return;
+    };
+    let dir = Path::new(&local).join(identifier);
+    if dir.exists() {
+        return;
+    }
+    if let Err(e) = fs::create_dir_all(&dir) {
+        eprintln!("[self-heal] create_dir_all({dir:?}) 失败：{e}");
+        suggest_data_dir_fix(identifier);
+        std::process::exit(1);
+    }
+    eprintln!("[self-heal] ✓ 已预建 webview 数据目录 {:?}", dir);
+}
+
+#[cfg(not(windows))]
+fn preflight_webview_data_dir(_identifier: &str) {}
+
+/// 组装 Tauri Builder（单实例 + 对话框 + 命令 + 窗口事件）。
+fn build_app() -> tauri::Builder<tauri::Wry> {
+    tauri::Builder::default()
+        // 原生目录选择对话框：前端 `open({ directory: true })` 走它。
+        .plugin(tauri_plugin_dialog::init())
+        // A 单实例：第二个启动聚焦已有窗口而非再建一个 webview（避免双开抢 WebView2 锁）。
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            write_text_file,
+            read_file_bytes,
+            desktop::reveal::reveal_path
+        ])
         .setup(|app| {
             desktop::setup(app)?;
             Ok(())
         })
         .on_window_event(desktop::on_window_event)
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // 让 panic 带 backtrace，便于定位（仅诊断用，不影响正常路径）。
+    if std::env::var_os("RUST_BACKTRACE").is_none() {
+        std::env::set_var("RUST_BACKTRACE", "1");
+    }
+
+    // generate_context! 会内嵌前端资源，只调用一次。
+    // 显式标注运行时类型，否则 `.config()` 处无法推断 `Runtime`（E0283）。
+    let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    // 取 identifier（tauri.conf.json 的 com.dasep.desktop）用于定位本 app 的数据目录。
+    let identifier = context.config().identifier.clone();
+
+    // 启动前：诊断 → 自愈合（孤儿 broker）→ 预建目录。均在建窗前、从 exe 自身上下文执行。
+    diagnose_data_dir(&identifier);
+    prepare_webview_data_dir(&identifier);
+    preflight_webview_data_dir(&identifier);
+
+    // ⚠️ Tauri 在建窗 / setup 失败时通常**直接 panic**（而非返回 Err），
+    // 故用 catch_unwind 兜住，输出干净的自救指引 + **真实 panic 文案**。
+    // 只跑一次事件循环（同进程二次 run 事件循环本身不可靠，故不重试重跑）。
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        build_app().run(context)
+    }));
+
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            let msg = err.to_string();
+            eprintln!("[fatal] Tauri run() 返回错误：{msg}");
+            if is_access_denied(&msg) || is_busy_error(&msg) {
+                suggest_data_dir_fix(&identifier);
+            } else {
+                eprintln!("[fatal] 该错误不匹配「数据目录 / WebView2 锁」模式，请把完整文案反馈。");
+            }
+            std::process::exit(1);
+        }
+        Err(payload) => {
+            let msg = panic_payload_message(payload.as_ref());
+            eprintln!("[fatal] Tauri 初始化 panic：{msg}");
+            if is_access_denied(&msg) || is_busy_error(&msg) {
+                suggest_data_dir_fix(&identifier);
+            } else {
+                eprintln!("[fatal] 该 panic 不匹配「数据目录 / WebView2 锁」模式，请把上面完整文案 + backtrace 反馈。");
+            }
+            std::process::exit(1);
+        }
+    }
 }

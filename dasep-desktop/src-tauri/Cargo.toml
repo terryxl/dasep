@@ -19,6 +19,8 @@ tauri = { version = "2", features = ["tray-icon"] }
 # 由本壳进程弹窗、主窗口为属主 → 是真正的模态子对话框，
 # 不存在「DSH 后端另起进程开窗口、点页面就被盖住」的问题。
 tauri-plugin-dialog = "2"
+# 单实例：第二个启动聚焦已有窗口而非再建 webview（防双开抢 WebView2 锁 → HRESULT 0x800700AA）。
+tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

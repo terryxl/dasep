@@ -1,6 +1,6 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useState, useEffect } from "react";
 import md from "./markdown.module.scss";
-import { highlightLines } from "./highlight";
+import { requestHighlight } from "./highlightClient";
 
 /** diff 代码块行首着色的兜底（shiki diff 失败时用）：+绿 / -红 / @@ 块头高亮。 */
 function diffLine(line: string): React.ReactNode {
@@ -10,7 +10,13 @@ function diffLine(line: string): React.ReactNode {
   return line;
 }
 
-/** 代码块：语言标签 + 折叠 + 行号切换 + 换行切换 + 复制(带确认态) + shiki 语法高亮；lang=diff 时 diff 着色。 */
+/**
+ * 代码块：语言标签 + 折叠 + 行号切换 + 换行切换 + 复制(带确认态) + shiki 语法高亮；lang=diff 时 diff 着色。
+ *
+ * 高亮（P1-5）：首帧直接渲染纯文本（monospace，不阻塞 paint），paint 后通过
+ * `requestHighlight` 在 Web Worker 里异步算出逐行着色 HTML 再 hydrate 进来；
+ * 语言未知 / Worker 不可用 → 始终保持纯文本（与优化前失败分支一致），不会整块白屏。
+ */
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const [copied, setCopied] = useState(false);
   const [wrapped, setWrapped] = useState(false);
@@ -18,11 +24,21 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const [collapsed, setCollapsed] = useState(false);
   const trimmed = code.replace(/\n$/, "");
   const lines = useMemo(() => trimmed.split("\n"), [trimmed]);
-  // shiki 逐行 HTML；未知语言 / 失败 → undefined → 纯文本。
-  const htmlLines = useMemo(
-    () => highlightLines(trimmed, lang === "diff" ? "diff" : lang),
-    [trimmed, lang],
-  );
+  // 着色 HTML：初始为 null（纯文本占位），Worker 算完后 hydrate。
+  const [htmlLines, setHtmlLines] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    setHtmlLines(null);
+    const targetLang = lang === "diff" ? "diff" : lang;
+    requestHighlight(trimmed, targetLang).then((r) => {
+      if (alive) setHtmlLines(r);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [trimmed, lang]);
+
   const onCopy = async () => {
     try {
       await navigator.clipboard.writeText(trimmed);
@@ -87,4 +103,3 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
 
 const CodeBlockMemo = memo(CodeBlock);
 export { CodeBlockMemo as CodeBlock };
-

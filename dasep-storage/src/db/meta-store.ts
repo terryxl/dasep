@@ -98,9 +98,10 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
             const rows = await db.query<RawSessionRow>('SELECT * FROM dasep_session_meta ORDER BY created_at')
             return rows.map(toSessionRow)
         },
-        remove: async (_sessionId) => {
-            // 删除会话已改走 DSH 原生归档（workspace/archiveSession），dasep_session_meta
-            // 的行（置顶/改名）保留不删，将来取消归档仍在。此方法保留为兼容空操作。
+        remove: async (sessionId) => {
+            // 真删除：会话被删除（dasep-session-delete 桥）时同步清掉该行的置顶/改名
+            // 元数据。归档流程（workspace/archiveSession）不调本方法，行保留供撤销恢复。
+            await db.exec('DELETE FROM dasep_session_meta WHERE session_id = ?', [sessionId])
         },
     }
 }

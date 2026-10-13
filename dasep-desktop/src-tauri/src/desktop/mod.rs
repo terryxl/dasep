@@ -9,8 +9,14 @@ pub mod tray;
 use tauri::{Window, WindowEvent};
 
 /// 应用启动时挂载窗口级能力。
+///
+/// ⚠️ 托盘是**可选**能力：初始化失败（如 `os error 5` / 图标资源被拒）时只告警、
+/// **不向 setup 上抛**——否则一个托盘问题会让整个窗口起不来（Tauri 会把这里的 `?`
+/// 包装成 `Failed to setup app: {e}` 直接 panic）。
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
-    tray::init(app)?;
+    if let Err(e) = tray::init(app) {
+        eprintln!("[desktop] 托盘初始化失败（已忽略，不影响主窗口）：{e}");
+    }
     Ok(())
 }
 

@@ -256,6 +256,8 @@ export default function ChatHistory({
         (t) => t.userMsg?.seq === seq || t.aiMsg?.seq === seq,
       );
       if (idx >= 0 && virtualHandleRef.current) {
+        // 主动跳转 = 离开贴底态：显式置位，避免虚拟列表的「贴底补底」把视口抢回底部。
+        nearBottomRef.current = false;
         virtualHandleRef.current.scrollToIndex(idx, { align: "center" });
         requestAnimationFrame(() => {
           const el = box.querySelector<HTMLElement>('[data-mid="m:' + seq + '"]');
@@ -403,11 +405,16 @@ export default function ChatHistory({
   const viewTurns = turns.filter((t) => !isHiddenTurn(t));
   viewTurnsRef.current = viewTurns;
 
-  // 渲染单个轮次（user + ai 消息）。虚拟列表模式与非虚拟模式共用，
-  // 保证开关关闭时渲染结果与优化前 100% 一致。
-  const renderTurn = (turn: Turn, ti: number) => (
-            <Boundary key={turn.userMsg?.id ?? turn.aiMsg?.id ?? String(ti)} label={turn.userMsg?.id ?? turn.aiMsg?.id ?? String(ti)}>
-            <div key={turn.userMsg?.id ?? turn.aiMsg?.id ?? String(ti)} className={chat.turn}>
+  // P1-3：不再做「整轮收起」——老轮的思考/工具链由 ExecutionBlock 按轮默认折叠（只留一行标题），
+  // 超长**正文**改由 MessageRow 的「展开全文」按条截断渲染（答案始终可见，同时省 DOM）。
+  const turnIdOf = (t: Turn): string => t.userMsg?.id ?? t.aiMsg?.id ?? "";
+
+  // 渲染单个轮次（user + ai 消息）。虚拟列表模式与非虚拟模式共用。
+  const renderTurn = (turn: Turn, _ti: number) => {
+    const id = turnIdOf(turn);
+    return (
+            <Boundary key={id} label={id}>
+            <div className={chat.turn}>
               {turn.userMsg && (
                 <MessageRow
                   msg={turn.userMsg}
@@ -472,7 +479,8 @@ export default function ChatHistory({
               )}
             </div>
             </Boundary>
-  );
+    );
+  };
 
   /** 本地乐观隐藏集合的增删（不落库）。 */
   const markHidden = useCallback((ids: string[], on: boolean) => {
@@ -663,17 +671,21 @@ export default function ChatHistory({
     el.scrollTo({ top: el.scrollHeight });
   }, [messages]);
 
-  // 打开会话：历史就绪后强制定位到最底部（首次，不受 nearBottom 限制）。
+  // 打开会话：强制定位到最底部（不受 nearBottom 限制）。
   // useLayoutEffect：在浏览器**绘制前**同步滚到底 → 用户看到的第一帧就是底部，
-  // 不会出现「先看到顶部旧消息、再跳到底」的闪烁；配合 loading 期的骨架屏闸门（下方 JSX）。
+  // 不会出现「先看到顶部旧消息、再跳到底」的闪烁；配合 loading 期骨架屏闸门（下方 JSX）。
+  // ⚠️ 虚拟列表下 frame 0 只能到「估算底部」（见 VirtualTurnList 的 stickToBottomRef 说明）：
+  //   `scrollTop = scrollHeight` 用的是 estimateSize × count 的估算总高，真实高度更高的内容
+  //   测量完成后实际底部更靠下 —— 故这里保持 nearBottomRef = true，由虚拟列表的 RO 持续补底。
   useLayoutEffect(() => {
     if (status !== "ready" || messages.length === 0 || didInitRef.current) return;
     didInitRef.current = true;
     const el = boxRef.current;
     if (!el) return;
+    nearBottomRef.current = true; // 贴底：后续流式消息 / 内容撑高继续自动跟随（setBox 首帧可能误判为不贴底）
     el.scrollTop = el.scrollHeight; // 同步定位：首帧即底部
-    // 骨架屏快速放行：首帧位置已正确（绘制前同步定位），60ms 后即允许遮罩消失；
-    // 后续异步内容（图片等）撑高高度时由 messages 跟随 effect 自动贴底，不需要遮罩继续挡着。
+    // 骨架屏快速放行：首帧位置已正确（绘制前同步定位），160ms 后即允许遮罩消失；
+    // 后续异步内容（图片等）撑高高度时由 messages 跟随 effect / 虚拟列表 RO 补底，遮罩不必继续挡。
     const done = window.setTimeout(() => setInitScrolled(true), 160);
     // 少量兜底滚动（不阻塞遮罩消失）。
     const tail = window.setTimeout(() => {
@@ -688,6 +700,8 @@ export default function ChatHistory({
   const toBottom = () => {
     const el = boxRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    // 点「回到底部」= 重新回到贴底态：此后内容撑高继续自动补底。
+    nearBottomRef.current = true;
   };
 
   return (
@@ -706,6 +720,7 @@ export default function ChatHistory({
           className={chat.history}
           dataSelectable
           onScrollElementReady={setBox}
+          stickToBottomRef={nearBottomRef}
           exposeHandle={(h) => {
             virtualHandleRef.current = h;
           }}
@@ -1127,6 +1142,9 @@ const MessageRow = memo(function MessageRow({
   // 引用回复：引用关系编码在消息文本里（DSH 只接受 text 片，见 quoteCodec），
   // 渲染前把它拆出来单独成卡，正文保持原样。
   const parsed = useMemo(() => splitQuote(msg.text), [msg.text]);
+  // 正文渲染（P1-3）：超长正文按条截断 + 「展开全文」；流式 / 执行中不截断，避免切掉正在输出的尾部。
+  const renderText = (text: string): ReactNode =>
+    text ? <BodyWithMore text={text} live={isStreaming || !!active} /> : null;
   const quote = parsed.quote;
   const quoteTitle =
     quote === null
@@ -1181,7 +1199,6 @@ const MessageRow = memo(function MessageRow({
                   </button>
                 )}
                 {tagButton(tagBtnRef)}
-                {/* 暂时禁用删除入口（删除功能整体下线）
                 <button
                   className={chat.act}
                   data-tip="删除"
@@ -1191,7 +1208,6 @@ const MessageRow = memo(function MessageRow({
                 >
                   {ICONS["trash"]}
                 </button>
-                */}
               </>
             )}
           </div>
@@ -1275,7 +1291,6 @@ const MessageRow = memo(function MessageRow({
         onNewSession?.({ fromSeq: forkFromSeq ?? undefined, atSeq: msg.seq ?? undefined });
       },
     },
-    /* 暂时禁用删除入口（删除功能整体下线）
     {
       key: "delete",
       label: "删除",
@@ -1286,7 +1301,6 @@ const MessageRow = memo(function MessageRow({
         onRequestSelect?.("delete");
       },
     },
-    */
   ];
 
   return (
@@ -1445,5 +1459,38 @@ const fmtTime = (d: Date) =>
     d.getMinutes(),
   ).padStart(2, "0")}`;
 
-const renderText = (text: string): ReactNode =>
-  text ? <MarkdownText text={text} /> : null;
+/** 单条正文「展开全文」阈值：超过则默认只渲染前 N 字（省 DOM），点击展开全文。 */
+const BODY_MORE_CHARS = 2400;
+
+/** 在 ≤limit 处按最近的换行截断（避免把一行/一段 Markdown 从中间劈开）；找不到合适换行则硬截。 */
+function cutAtLine(text: string, limit: number): string {
+  const head = text.slice(0, limit);
+  const nl = head.lastIndexOf("\n");
+  return nl > limit * 0.5 ? head.slice(0, nl) : head;
+}
+
+/**
+ * 正文渲染（P1-3）：超长正文默认**截断渲染** + 「展开全文 / 收起」按钮。
+ * - `live`（流式/执行中）时不截断：避免正在输出的长回复被切掉尾部、或展开态来回跳。
+ * - 截断只发生在历史（已定稿）消息上，与 `ExecutionBlock` 的老轮折叠互补（后者折思考/工具链）。
+ */
+function BodyWithMore({ text, live }: { text: string; live?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = text.length > BODY_MORE_CHARS;
+  const cut = long && !live && !expanded;
+  return (
+    <>
+      <MarkdownText text={cut ? cutAtLine(text, BODY_MORE_CHARS) : text} />
+      {long && !live && (
+        <button
+          type="button"
+          className={chat.bodyMore}
+          onClick={() => setExpanded((v) => !v)}
+          title={expanded ? "收起" : "展开全文"}
+        >
+          {expanded ? "收起 ↑" : `展开全文（共 ${text.length} 字）↓`}
+        </button>
+      )}
+    </>
+  );
+}

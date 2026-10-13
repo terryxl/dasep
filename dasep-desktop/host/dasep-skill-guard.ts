@@ -48,20 +48,25 @@ export const name = 'dasep-skill-guard'
  */
 function mountToolHiding(ctx: unknown): void {
   const c = ctx as {
-    tools?: unknown
     inject?: (deps: string[], cb: (scoped: unknown) => void) => void
   }
-  if (c.tools !== undefined) {
-    installToolHiding(ctx)
-    return
-  }
+  // ⚠️ 不能读 `c.tools` 做「是否已就绪」探测：cordis 的 ctx 是 Proxy，未 `inject` 时读取
+  // `ctx.tools` 会直接抛 `cannot get property "tools" without inject`（本错误历史来源——每次
+  // 启动都在这里抛，导致 hide 隐藏段永远装不上、退化成 guards 的硬拒）。
+  // 改用 `c.inject`（cordis 必带的 ctx 方法，读取不会抛）等 `tools` 就绪后，由 cb 拿到的
+  // `scoped`（已带 tools）挂载隐藏段——installToolHiding 内 `c.tools` 此时可读、不再抛。
   if (typeof c.inject === 'function') {
     // 服务晚就绪（patch insert 早于 base bundle）：等它就绪再挂隐藏段；此处不影响硬拒。
     c.inject(['tools'], (scoped) => installToolHiding(scoped))
     return
   }
-  // 既没服务也没 inject：交给 installToolHiding 自己 warn 降级（hide → deny 兜底）。
-  installToolHiding(ctx)
+  // 兜底（理论上 cordis ctx 必带 inject）：直接装，installToolHiding 内部会因 tools 缺失
+  // warn 降级（hide → deny 兜底）；guards 的硬拒已先行装好，安全。吸收其潜在抛错。
+  try {
+    installToolHiding(ctx)
+  } catch {
+    /* hide 失败本就回落 deny，见 tool-hiding.ts 失败口径 */
+  }
 }
 
 /**

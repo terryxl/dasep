@@ -1,8 +1,5 @@
-import { memo } from "react";
-import { createElement, useMemo } from "react";
+import { memo, createElement, useState, useEffect } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import katex from "katex";
-import "katex/dist/katex.min.css";
 import md from "./markdown.module.scss";
 
 /** 把 KaTeX 的 style 字符串转成 React style 对象（KaTeX 只产出 kebab-case 声明）。 */
@@ -35,29 +32,63 @@ function domToReact(node: ChildNode, key: number): ReactNode {
     : createElement(element.localName, props, ...children);
 }
 
-/** 渲染 TeX 源为 React 元素（KaTeX）。解析失败时降级为「strict:ignore」重试，再失败给错误 span。 */
+/**
+ * 渲染 TeX 源为 React 元素（KaTeX）。
+ *
+ * KaTeX 体积大（~300KB JS + CSS），绝大多数消息没有公式却会随首屏加载 —— 改为
+ * **动态 import**（P2-8 / P1-5 同思路）：仅在某条消息真的含数学块时才拉取 KaTeX 与其样式，
+ * 拉取期间先渲染等宽占位（与最终高度接近，避免跳动），拿到后 hydrate 成公式。
+ */
 function MathBlock({ source, display }: { source: string; display: boolean }) {
-  const node = useMemo(() => {
-    let html: string;
-    try {
-      html = katex.renderToString(source, { displayMode: display, throwOnError: true });
-    } catch (error) {
-      try {
-        html = katex.renderToString(source, { displayMode: display, strict: "ignore", throwOnError: false });
-      } catch {
-        return (
-          <span className="katex-error" style={{ color: "#cc0000" }} title={String(error)}>
-            {source}
-          </span>
-        );
-      }
-    }
-    const parsed = new DOMParser().parseFromString(html, "text/html");
-    return [...parsed.body.childNodes].map(domToReact);
-  }, [source, display]);
-  return <span className={display ? md.mathDisplay : md.mathInline}>{node}</span>;
-}
+  const [node, setNode] = useState<ReactNode | null>(null);
 
+  useEffect(() => {
+    let alive = true;
+    Promise.all([import("katex"), import("katex/dist/katex.min.css")])
+      .then(([katexMod]) => {
+        if (!alive) return;
+        const katex = katexMod.default;
+        try {
+          const html = katex.renderToString(source, { displayMode: display, throwOnError: true });
+          const parsed = new DOMParser().parseFromString(html, "text/html");
+          setNode([...parsed.body.childNodes].map(domToReact));
+        } catch (error) {
+          try {
+            const html = katex.renderToString(source, {
+              displayMode: display,
+              strict: "ignore",
+              throwOnError: false,
+            });
+            const parsed = new DOMParser().parseFromString(html, "text/html");
+            setNode([...parsed.body.childNodes].map(domToReact));
+          } catch {
+            setNode(
+              <span className="katex-error" style={{ color: "#cc0000" }} title={String(error)}>
+                {source}
+              </span>,
+            );
+          }
+        }
+      })
+      .catch(() => {
+        if (alive) setNode(<span>{source}</span>);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [source, display]);
+
+  const wrapCls = display ? md.mathDisplay : md.mathInline;
+  // 占位：等宽展示原始源，高度与最终公式接近，避免 hydrate 时布局跳动。
+  if (node === null) {
+    return (
+      <span className={wrapCls}>
+        <code>{source}</code>
+      </span>
+    );
+  }
+  return <span className={wrapCls}>{node}</span>;
+}
 
 const MathBlockMemo = memo(MathBlock);
 export { MathBlockMemo as MathBlock };

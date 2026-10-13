@@ -14,6 +14,7 @@ import { useChatAttachments } from "../hooks/useChatAttachments";
 import { useMessageSelection, type SelectionMode } from "../components/chat/message-selection/useMessageSelection";
 import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
 import PermissionAskBar from "../components/chat/PermissionAskBar";
+import ConfirmDialog from "../components/ConfirmDialog";
 import { toast } from "../data/toastStore";
 import { useModelChainEnabled } from "../data/modelChainStore";
 import { refreshSessionList } from "../data/sessionListStore";
@@ -86,6 +87,8 @@ export default function Chat({
   }, [session.sessionId, onSessionChange]);
   // 消息元数据刷新计数：批量收藏/取消收藏落库后自增一次，让会话级元数据缓存重读（回显收藏态）。
   const [metaEpoch, setMetaEpoch] = useState(0);
+  // 「批量删除」二次确认（删除不可撤销，先弹确认框）。
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const rpc = useMemo(() => createRpcClient(), []);
 
   // 当前会话**全部**消息元数据缓存（dasep_message_meta，键 = DSH MessageId）：
@@ -247,6 +250,63 @@ export default function Chat({
     [rpc, selection, session.messages, session.sessionId],
   );
 
+  /**
+   * 批量删除消息：调 host/dasep-message-delete 桥（channel=dasep-message）把当前多选
+   * 集合里**已落库**的消息按官方 surface replace 协议从**模型上下文**移除
+   * （compaction/prune 影子定价 + 空 system/message 替换；DSH 日志追加式保留原文）。
+   *
+   * 视图移除**不需要**这里动手：useChatSession#applyEvent 已原生处理 surfaceOp=replace
+   * （为 compaction 折叠前缀而建），收到替换事件即把 seq∈[startSeq,endSeq] 的消息从视图
+   * 移除，替换事件本身（空 system/message）不渲染气泡——重开 / 切回会话同样生效。
+   *
+   * 未定稿的乐观条目（`rpc:*` / `stream:*`，messageId 为 null）无处可删，跳过；
+   * 一条都没得删时提示并退出多选。交互入口见 ChatHistory（单条「删除」→ 多选
+   * delete 模式），本函数仅负责调 RPC + 提示。
+   */
+  const bulkDelete = useCallback(() => {
+    const sid = session.sessionId;
+    const ids = selection.selectedIds;
+    const targets = session.messages
+      .filter((m) => ids.has(m.id) && m.messageId)
+      .map((m) => m.messageId as string);
+    if (!sid || targets.length === 0) {
+      toast("这些消息还没落库，暂时无法删除", { kind: "error" });
+      selection.clear();
+      return;
+    }
+    rpc
+      .removeMessages(sid, targets)
+      .then(({ removed, missing }) => {
+        const skipped = missing.length;
+        if (removed > 0) {
+          toast(
+            skipped > 0 ? `已删除 ${removed} 条对话（${skipped} 条已不在会话中）` : `已删除 ${removed} 条对话`,
+            { kind: "success" },
+          );
+        } else if (skipped > 0) {
+          // 全部 missing：目标本就已删除 / 不在 surface（幂等），不报错。
+          toast(`这 ${skipped} 条对话已不在会话中`, { kind: "success" });
+        } else {
+          toast("没有可删除的对话", { kind: "error" });
+        }
+      })
+      .catch((err: unknown) => {
+        log.warn("批量删除失败", {
+          op: "delete",
+          where: "pages/Chat.tsx#bulkDelete",
+          fields: errorFields(err, { sessionId: sid, targets: targets.length }),
+        });
+        const msg = err instanceof Error ? err.message : "";
+        toast(
+          msg && /会话未在运行中|SESSION_NOT_FOUND/.test(msg)
+            ? "会话已关闭，请重新打开后再删除"
+            : "删除失败，请重试",
+          { kind: "error" },
+        );
+      });
+    selection.clear();
+  }, [rpc, selection, session.messages, session.sessionId]);
+
   return (
     <ChatDropZone
       className={`${shell.page} ${chat.page}`}
@@ -399,7 +459,6 @@ export default function Chat({
                   },
                 ]
               : []),
-            /* 暂时禁用删除入口（删除功能整体下线）
             ...(selection.mode === "delete"
               ? [
                   {
@@ -407,14 +466,32 @@ export default function Chat({
                     label: "删除对话",
                     icon: "trash",
                     danger: true,
+                    // 先弹二次确认（删除不可撤销：消息将从模型上下文移除且无法恢复）。
                     onClick: () => {
-                      selection.clear();
+                      setConfirmDelete(true);
                     },
                   },
                 ]
               : []),
-            */
           ]}
+        />
+      )}
+      {confirmDelete && (
+        <ConfirmDialog
+          title="删除对话"
+          description={
+            <>
+              确定删除选中的 <b>{selection.count}</b> 条对话吗？删除后这些消息将从
+              模型上下文中移除，且<strong>无法恢复</strong>。
+            </>
+          }
+          confirmText="删除"
+          danger
+          onConfirm={() => {
+            setConfirmDelete(false);
+            bulkDelete();
+          }}
+          onCancel={() => setConfirmDelete(false)}
         />
       )}
     </ChatDropZone>
