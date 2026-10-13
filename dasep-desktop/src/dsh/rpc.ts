@@ -85,6 +85,27 @@ export interface DshRpcCaller {
  */
 const UNAUTHORIZED_RETRY_DELAY_MS = 150
 
+/**
+ * 传输层自动重试（仅限只读方法）的退避序列与判定。
+ *
+ * 覆盖两类「后端临时不可用」：fetch 抛错（连接拒绝 / 断连）与代理/网关的 502/503/504。
+ * **只对只读方法重试**——unary RPC 不全幂等：`session/create` 重放会建出空会话、
+ * `session/prompt` 重放会重复提问，写操作的失败必须留给调用方的手动重试。
+ * 只读判定按方法的**末段**白名单（get / list / listBySession / describe /
+ * modelCatalog / page / projections），与 client.ts 的命名约定对齐。
+ */
+const TRANSPORT_RETRY_DELAYS_MS = [300, 600, 1_200]
+const TRANSPORT_RETRY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504])
+const READONLY_LAST_SEGMENTS: ReadonlySet<string> = new Set([
+  'get',
+  'list',
+  'listBySession',
+  'describe',
+  'modelCatalog',
+  'page',
+  'projections',
+])
+
 /** 等待若干毫秒（仅用于上面的 401 重试）。 */
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -110,7 +131,27 @@ export function createDshRpc(doFetch?: (input: string | URL, init: RequestInit) 
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(message),
       }
-      let response = await send(route, init)
+      // 传输层自动重试（只读方法）：连接失败 / 502/503/504 按退避序列重放。
+      // 请求体是同一个 JSON 字符串，重放直接复用；只读方法无副作用，重放安全。
+      const readonly = READONLY_LAST_SEGMENTS.has(endpoint.slice(endpoint.lastIndexOf('/') + 1))
+      const maxRetries = readonly ? TRANSPORT_RETRY_DELAYS_MS.length : 0
+      let response: Response | null = null
+      let transportError: unknown = null
+      for (let attempt = 0; ; attempt++) {
+        transportError = null
+        response = null
+        try {
+          response = await send(route, init)
+        } catch (error) {
+          transportError = error
+        }
+        const retriable =
+          transportError !== null ||
+          (response !== null && TRANSPORT_RETRY_STATUSES.has(response.status))
+        if (!retriable || attempt >= maxRetries) break
+        await delay(TRANSPORT_RETRY_DELAYS_MS[attempt])
+      }
+      if (response === null) throw transportError
       if (response.status === 401) {
         // 401 发生在**鉴权层**（业务逻辑尚未执行、无副作用），重放安全；
         // 请求体是同一个 JSON 字符串，可直接复用。只重试一次，避免真的未授权时反复打后端。

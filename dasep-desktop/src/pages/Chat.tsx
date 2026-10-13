@@ -7,6 +7,7 @@ import ChainLog from "../components/chat/ChainLog";
 import { ChatDropZone } from "../components/chat/ChatDropZone";
 import { ComposerAttachments } from "../components/chat/ComposerAttachments";
 import { useChatSession } from "../components/chat/useChatSession";
+import { encodeQuote, type QuoteRef } from "../components/chat/quoteCodec";
 import { useChatAttachments } from "../hooks/useChatAttachments";
 import { useMessageSelection } from "../components/chat/message-selection/useMessageSelection";
 import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
@@ -17,6 +18,12 @@ import { errorFields, uiLogger } from "../dsh/log";
 
 const log = uiLogger("dasep-ui.chat-view");
 
+/** 引用条的预览文案：压掉换行（横条只有一行），超长交给 CSS 省略号。 */
+function quotePreview(q: QuoteRef): string {
+  const one = q.text.replace(/\s+/g, " ").trim();
+  return (q.seq === null ? "" : "上文第 " + q.seq + " 条 · ") + one;
+}
+
 /** 聊天页面：顶部 tab（聊天 | 调用链）；聊天视图为历史 + Composer，调用链视图为模型调用记录 */
 export default function Chat({
   sessionId,
@@ -26,7 +33,11 @@ export default function Chat({
   onOpenSettings: (page?: string) => void;
 }) {
   const [text, setText] = useState("");
-  const [quote, setQuote] = useState<string | null>(null);
+  const [quote, setQuote] = useState<QuoteRef | null>(null);
+  // 引用条「定位」请求：token 自增一次触发 ChatHistory 滚到被引用的原消息。
+  const [quoteJump, setQuoteJump] = useState<
+    { seq: number | null; messageId: string | null; token: number } | undefined
+  >();
   // 顶部视图切换：聊天 | 调用链
   const [view, setView] = useState<"chat" | "chain">("chat");
   // 进入聊天视图计数：作为 ChatHistory key 一部分，每次切回聊天都重挂并定位到底。
@@ -65,9 +76,11 @@ export default function Chat({
     inputRef.current?.focus();
   };
 
-  // 引用回复：把该条消息作为上下文，显示在聊天窗口上边框的引用条里，开启新一轮对话
-  const onQuote = (value: string) => {
-    setQuote(value);
+  // 引用回复：把该条消息作为下一条提问的引用上下文 —— 先在上边框的引用条里展示，
+  // 发送时由 encodeQuote 编码成 <quote> 文本块随正文一起提交（DSH 只接受 text 片，
+  // 且被引用内容已在会话历史里 → 只带定位 + 有界摘录，见 components/chat/quoteCodec.ts）。
+  const onQuote = (q: QuoteRef) => {
+    setQuote(q);
     inputRef.current?.focus();
   };
 
@@ -189,7 +202,11 @@ export default function Chat({
           }}
           // onDelete={(id) => session.removeMessage(id)} // 暂时禁用删除
           onQuote={onQuote}
-          onNewSession={() => session.createNewSession()}
+          jumpTo={quoteJump}
+          // 消费制：跳转触发一次后立刻清掉，避免切会话重挂时用旧 token 再跳一次
+          //（旧会话的 seq 在新会话里必然找不到 → 弹「不在当前视图里」假报错）。
+          onJumpConsumed={() => setQuoteJump(undefined)}
+          onNewSession={(atSeq) => session.createNewSession(atSeq)}
           selection={selection}
           metaEpoch={metaEpoch}
           onRegenerate={onRegenerate}
@@ -215,9 +232,46 @@ export default function Chat({
             busy={session.streaming || session.working}
             onStop={session.cancel}
             onSend={(t) => {
-              void session.submit(t);
+              const body = t.trim();
+              if (!body) return;
+              // 引用块与正文一起提交；发完即清引用，否则引用条会残留到下一次提问。
+              const payload = quote ? encodeQuote(quote, body) : body;
+              setQuote(null);
+              log.info(quote ? "发送（带引用）" : "发送", {
+                op: "send",
+                where: "pages/Chat.tsx#send",
+                fields: {
+                  sessionId: session.sessionId,
+                  quoteSeq: quote?.seq ?? null,
+                  chars: payload.length,
+                },
+              });
+              void session.submit(payload);
             }}
-            quote={quote ? { text: quote, onClose: () => setQuote(null) } : undefined}
+            quote={
+              quote
+                ? {
+                    text: quotePreview(quote),
+                    onClose: () => setQuote(null),
+                    // 点引用条 → 定位回被引用的原消息（不取消引用）。
+                    onJump:
+                      quote.seq === null
+                        ? undefined
+                        : () => {
+                            log.info("引用条定位", {
+                              op: "quote",
+                              where: "pages/Chat.tsx#quoteJump",
+                              fields: { sessionId: session.sessionId, seq: quote.seq },
+                            });
+                            setQuoteJump({
+                              seq: quote.seq,
+                              messageId: quote.messageId,
+                              token: Date.now(),
+                            });
+                          },
+                  }
+                : undefined
+            }
             onAddFiles={attachments.addFiles}
           />
         </div>

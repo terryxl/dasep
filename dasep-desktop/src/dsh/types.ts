@@ -82,6 +82,27 @@ export interface SessionSelectModelValue {
   readonly selected: ModelSelection
 }
 
+/**
+ * session.fork 入参（镜像 vendor session-controller/src/types.ts 的 `SessionForkRequest`）。
+ *
+ * 「新会话中继续」的数据契约：把源会话的**事件前缀**派生为一个新会话
+ * （DSH 侧 `buildForkSeed` 拷贝 `[0, atSeq]` + 追加 `session/end-seed`；mid-turn 自动补 closers）。
+ */
+export interface SessionForkRequest {
+  readonly sessionId: string
+  /**
+   * 精确**包含**切分点（事件 seq，inclusive）。
+   * 省略 = 取源会话**最近完成回合**前缀（会话级「新会话中继续」语义）。
+   * 给定 = 继承到该事件为止（消息级「新会话中继续」语义：传所选消息的 seq）。
+   */
+  readonly atSeq?: number
+}
+
+/** session.fork 返回值（镜像 vendor `SessionForkValue`）。 */
+export interface SessionForkValue {
+  readonly sessionId: string
+}
+
 /** 会话列表条目（session.list 的 items 元素；= DSH `SessionSummary` 的消费子集）。 */
 export interface SessionListItem {
   readonly sessionId: string

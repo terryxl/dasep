@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { IconPencil, IconArchive, IconUnarchive } from "./icons";
+import { IconPencil, IconArchive, IconUnarchive, ICONS } from "./icons";
 import shell from "../styles/layout.module.scss";
 import SessionActions from "./SessionActions";
 import MoreMenu from "./MoreMenu";
@@ -25,6 +25,7 @@ export default function SessionRow({
   onRename,
   onDelete,
   onUnarchive,
+  onContinue,
 }: {
   session: SessionRowItem;
   pinned: boolean;
@@ -35,6 +36,8 @@ export default function SessionRow({
   onRename: (title: string) => void;
   onDelete: () => void;
   onUnarchive?: () => void;
+  /** 会话级「新会话中继续」：整个会话 fork 到新会话（由宿主编排，本组件不持有逻辑）。 */
+  onContinue?: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   // 「…」浮层的定位锚点（被点的按钮）：会话行同样在 overflow 滚动容器里，必须 fixed 定位。
@@ -120,6 +123,19 @@ export default function SessionRow({
                 setEditing(true);
               },
             },
+            ...(onContinue
+              ? [
+                  {
+                    key: "continue",
+                    label: "新会话中继续",
+                    icon: ICONS["chat"],
+                    onClick: () => {
+                      setMenuOpen(false);
+                      onContinue();
+                    },
+                  },
+                ]
+              : []),
             archived
               ? {
                   key: "unarchive",

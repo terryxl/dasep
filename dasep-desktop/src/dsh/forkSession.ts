@@ -1,0 +1,73 @@
+/**
+ * 「新会话中继续」的领域模块：fork 派生会话 + 标题派生。
+ *
+ * 两个 UI 入口共用（解耦点，页面只依赖本文件暴露的函数）：
+ *  - **会话级**（侧栏会话「…」菜单）：`forkSessionWithTitle(rpc, sessionId)` ——
+ *    不传 `atSeq`，继承源会话**最近完成回合**前缀（整个会话语义）；
+ *  - **消息级**（聊天窗消息「…」菜单）：`forkSessionWithTitle(rpc, sessionId, msg.seq)` ——
+ *    继承到该消息为止（该轮「提问 + 回复」语义）。
+ *
+ * 职责边界：
+ *  - 本模块只做「fork + 标题复制」，不碰 React 状态、不碰路由/打开逻辑；
+ *  - 错误**向上抛**，由调用方（useChatSession / 侧栏）决定提示方式；
+ *  - 依赖面收窄为 RpcClient 的三个方法（Pick），不引整个客户端类型链以外的概念。
+ *
+ * 底层契约：`session/fork`（vendor session-controller），派生会话继承 cwd /
+ * agentPreset / parentSession，消息前缀由 `buildForkSeed` 原样拷贝并追加
+ * `session/end-seed` 标记；mid-turn 切分自动补 synthetic closers。
+ */
+
+import type { RpcClient } from './client.ts'
+import { uiLogger } from './log.ts'
+
+const log = uiLogger('dasep-ui.chat-session.fork');
+
+/** 本模块需要的客户端能力子集（缩小耦合面，便于测试与替换）。 */
+export type ForkSessionClient = Pick<RpcClient, 'fork' | 'getSessionMeta' | 'setSessionTitle'>;
+
+/** fork 派生会话标题的后缀，用于在侧栏辨识「由某会话派生」的关系。 */
+const FORK_TITLE_SUFFIX = '（分支）';
+
+/**
+ * 从源会话派生一个新会话并返回其 sessionId。
+ *
+ * @param rpc - 客户端能力子集（fork + 会话元数据读写）。
+ * @param sessionId - 源会话 id。
+ * @param atSeq - 精确**包含**切分点（事件 seq）；省略 = 最近完成回合前缀（整个会话）。
+ * @returns 新派生会话的 sessionId。
+ * @throws 源会话不存在 / 无完成回合 / atSeq 不存在等（见 `session/not-found`、
+ *   `session/fork-unavailable`），由调用方转成用户提示。
+ */
+export async function forkSessionWithTitle(
+  rpc: ForkSessionClient,
+  sessionId: string,
+  atSeq?: number,
+): Promise<string> {
+  const { sessionId: childId } = await rpc.fork({
+    sessionId,
+    ...(atSeq === undefined ? {} : { atSeq }),
+  });
+
+  // 标题派生（best-effort）：源会话有自定义标题时，新会话命名为「标题（分支）」。
+  // 任一步失败都只记日志、不影响 fork 结果本身。
+  try {
+    const meta = await rpc.getSessionMeta(sessionId);
+    const title = meta?.user_title?.trim();
+    if (title) {
+      await rpc.setSessionTitle(childId, `${title}${FORK_TITLE_SUFFIX}`);
+      log.info('fork 新会话已派生标题', {
+        op: 'fork',
+        where: 'dsh/forkSession.ts#forkSessionWithTitle',
+        fields: { sessionId, childId, title: `${title}${FORK_TITLE_SUFFIX}` },
+      });
+    }
+  } catch (err: unknown) {
+    log.warn('fork 标题派生失败（不影响 fork 结果）', {
+      op: 'fork',
+      where: 'dsh/forkSession.ts#forkSessionWithTitle',
+      fields: { sessionId, childId, error: err instanceof Error ? err.message : String(err) },
+    });
+  }
+
+  return childId;
+}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { createRpcClient } from "../dsh/client.ts";
+import { forkSessionWithTitle } from "../dsh/forkSession.ts";
 import type { SessionListItem } from "../dsh/types.ts";
 import { useAutoScrollbar } from "../hooks/useAutoScrollbar";
 import { useWorkspace } from "../hooks/useWorkspace";
@@ -238,6 +239,40 @@ export default function AiSidebarWorkspaces({
     void doRemoveSession(id);
   };
 
+  /**
+   * 会话级「新会话中继续」：把整个会话 fork 到新会话并打开。
+   *
+   * 与聊天窗消息级入口共用 fork 领域模块（`forkSessionWithTitle`），
+   * 这里不传 atSeq → 继承源会话最近完成回合前缀（整个会话语义）；
+   * 新会话继承源 cwd（同一工作空间、列表排最前），标题按「原标题（分支）」派生。
+   */
+  const continueSession = (id: string) => {
+    setMenuFor(null);
+    void doContinueSession(id);
+  };
+
+  const doContinueSession = async (id: string) => {
+    const target = sessions.find((s) => s.id === id);
+    log.info("新会话中继续（会话级）", {
+      op: "fork",
+      where: "components/AiSidebarWorkspaces.tsx#doContinueSession",
+      fields: { sessionId: id, cwd: target?.cwd ?? null },
+    });
+    try {
+      const childId = await forkSessionWithTitle(rpc, id);
+      void refreshSessionList();
+      onOpenChat(childId);
+      toast("已在新会话中继续", { kind: "success" });
+    } catch (e) {
+      log.warn("新会话中继续失败（会话级）", {
+        op: "fork",
+        where: "components/AiSidebarWorkspaces.tsx#doContinueSession",
+        fields: errorFields(e, { sessionId: id }),
+      });
+      toast("新会话中继续失败，请重试", { kind: "error" });
+    }
+  };
+
   /** 归档会话：本地先移除 → workspace/archiveSession → 成功 toast（带撤销）/ 失败 toast。 */
   const doRemoveSession = async (id: string) => {
     const target = sessions.find((s) => s.id === id);
@@ -407,6 +442,7 @@ export default function AiSidebarWorkspaces({
                     onTogglePin={() => togglePin(s.id)}
                     onRename={(t) => renameSession(s.id, t)}
                     onDelete={() => removeSession(s.id)}
+                    onContinue={() => continueSession(s.id)}
                   />
                 ))
               )}
@@ -489,6 +525,7 @@ export default function AiSidebarWorkspaces({
                     onTogglePin={() => togglePin(s.id)}
                     onRename={(t) => renameSession(s.id, t)}
                     onDelete={() => removeSession(s.id)}
+                    onContinue={() => continueSession(s.id)}
                   />
                 ))}
               </div>

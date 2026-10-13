@@ -58,6 +58,8 @@ import type {
   ModelCatalog,
   SessionCreateRequest,
   SessionCreateValue,
+  SessionForkRequest,
+  SessionForkValue,
   SessionListItem,
   SessionListValue,
   SessionSelectModelRequest,
@@ -201,6 +203,20 @@ export interface DshClient {
   createSession(request?: SessionCreateRequest): Promise<SessionCreateValue>
   /** 为指定会话选择模型；DSH 会在后台把该选择持久化为新全局默认。 */
   selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>
+  /**
+   * 派生会话（`session/fork`）——「新会话中继续」的数据契约。
+   *
+   * 把源会话的一个**事件前缀**派生为全新会话：继承 cwd（归入同一工作空间）、
+   * agentPreset、parentSession 元数据；消息由 DSH 侧 `buildForkSeed` 原样拷贝。
+   *  - 省略 `atSeq` → 继承最近完成回合（会话级入口语义）；
+   *  - 给定 `atSeq` → 继承到该消息为止（消息级入口语义，传所选消息的 seq）。
+   *
+   * 错误码（RemoteError）：`session/not-found`（源不存在）、
+   * `session/fork-unavailable`（无完成回合 / atSeq 不存在）、`session/workspace-attach-failed`。
+   * @param request - 源会话 + 可选精确切分点。
+   * @returns 新派生会话的 sessionId。
+   */
+  fork(request: SessionForkRequest): Promise<SessionForkValue>
   /** 列出可见会话（按活跃度排序）。 */
   listSessions(): Promise<readonly SessionListItem[]>
   /**
@@ -500,6 +516,8 @@ export function createDshClient(
     modelCatalog: () => caller.call<ModelCatalog>(`${CHANNEL}/modelCatalog`, { args: {} }),
     createSession: (request = {}) => caller.call<SessionCreateValue>(`${CHANNEL}/create`, { args: { request } }),
     selectModel: (request) => caller.call<SessionSelectModelValue>(`${CHANNEL}/selectModel`, { args: { request } }),
+    // 派生会话：形参名对齐 @Remote 签名 fork(request)（无 signal），gateway 按描述符校验。
+    fork: (request) => caller.call<SessionForkValue>(`${CHANNEL}/fork`, { args: { request } }),
     // 注意：session/list 的形参名是 `_request`（带下划线，见 vendor typert 描述符），
     // 线格式必须写成 { _request: {} }；传 {} 会被 gateway 判为
     // `gateway/arguments-invalid: missing "_request"`。

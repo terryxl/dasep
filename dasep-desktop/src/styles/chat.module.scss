@@ -1304,3 +1304,82 @@
 .transBar[data-tip]:hover::after {
   opacity: 1;
 }
+
+// ---- 引用回复：用户消息上方的引用卡（点击跳回被引用的原消息）----
+// 引用关系编码在消息文本里（DSH 无原生引用片，见 components/chat/quoteCodec.ts），
+// 展示时剥离标签还原成这张卡；发送前由 Composer 的 .quoteBar 承担同一角色。
+.quoteCard {
+  position: relative; // data-tip 气泡的定位基准
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+  padding: 8px 12px 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-left: 2px solid var(--surface-line);
+  border-radius: 10px;
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.quoteCard:hover {
+  border-left-color: var(--text-3);
+  background: var(--surface-hover);
+}
+.quoteCardHead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+.quoteCardHead svg {
+  width: 13px;
+  height: 13px;
+}
+.quoteCardBody {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  // 最多 3 行：卡片只是定位线索，完整内容在原消息里
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.quoteCardMore {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.quoteCard[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 30;
+}
+.quoteCard[data-tip]:hover::after {
+  opacity: 1;
+}
+// 跳转高亮：目标消息短暂描边（类名由 JS 在 1.2s 后摘掉）
+.jumpFlash {
+  outline: 2px solid var(--surface-line);
+  outline-offset: 6px;
+  border-radius: 8px;
+}

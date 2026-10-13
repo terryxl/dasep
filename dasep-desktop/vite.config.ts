@@ -120,30 +120,89 @@ function dshApiProxy(): Plugin {
     return dsh === null ? null : dsh.origin;
   }
 
+  /** 首屏等待 DSH 就绪：总时长上限与退避序列（挂住请求等后端，超时才放行 502）。 */
+  const READY_WAIT_TOTAL_MS = 15_000;
+  const READY_WAIT_BASE_MS = 500;
+  const READY_WAIT_MAX_MS = 2_000;
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /**
+   * ensureReady + 有限退避重试。
+   *
+   * 「壳先开、DSH 后起」的窗口里（dev-all 的 `waitForDshReady` 有一条不阻塞的放行路径：
+   * 端口已监听但 last-url 还是旧 token），首屏请求会拿不到 cookie → 若直接 502，页面就是
+   * 一屏报错。这里改成带退避地继续交换（每次都会重读 last-url，能追上端口漂移和新 token），
+   * 把请求挂住等后端起来；总时长超限才 502。所有并发请求共享同一次交换（单飞），不会重试风暴。
+   */
+  async function ensureReadyWaiting(): Promise<string | null> {
+    const deadline = Date.now() + READY_WAIT_TOTAL_MS;
+    let wait = READY_WAIT_BASE_MS;
+    for (;;) {
+      const origin = await ensureReady();
+      if (origin !== null) return origin;
+      if (Date.now() + wait > deadline) return null;
+      await sleep(wait);
+      wait = Math.min(wait * 2, READY_WAIT_MAX_MS);
+    }
+  }
+
   return {
     name: "dasep:dsh-api-proxy",
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         if (!req.url || !req.url.startsWith("/api/")) return next();
         // 等就绪（并发安全）：所有首屏并发请求都排在同一次交换之后，不会有人空手转发。
-        const origin = await ensureReady();
+        // 失败不立刻 502：ensureReadyWaiting 会带退避继续等（见上），后端起来后这批请求自然成功。
+        const origin = await ensureReadyWaiting();
         if (origin === null) {
           res.statusCode = 502;
-          res.end("dasep: DSH 未就绪（先执行 pnpm dev:all 拉起 DSH）");
+          res.end("dasep: DSH 未就绪（等待 15s 仍不可用；先执行 pnpm dev:all 拉起 DSH）");
           return;
         }
         const headers: Record<string, string> = {};
         const contentType = req.headers["content-type"];
         if (typeof contentType === "string") headers["content-type"] = contentType;
         if (cookie !== null) headers["cookie"] = cookie;
-        const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req);
+        // Buffer 运行时可直接作 fetch body（undici 接受 Uint8Array）；这里断言绕过
+        // DOM lib 的 BodyInit 窄化（本文件不进 tsc 构建，但别给手工检查添新错）。
+        const body =
+          req.method === "GET" || req.method === "HEAD"
+            ? undefined
+            : ((await readBody(req)) as unknown as BodyInit);
 
-        let upstream: Response;
+        let upstream: Response | null = null;
+        let firstError: unknown = null;
         try {
           upstream = await fetch(`${origin}${req.url}`, { method: req.method, headers, body, redirect: "manual" });
         } catch (error) {
+          firstError = error;
+        }
+        if (upstream === null) {
+          // 连不上缓存的 origin（DSH 换实例/端口 / 刚崩）：强制重换一次 cookie 再试一发。
+          // 重试用的 origin 由 ensureReady(true) 重新解析 last-url 得到。
+          const retryOrigin = await ensureReady(true);
+          if (retryOrigin !== null) {
+            if (cookie !== null) headers["cookie"] = cookie;
+            try {
+              upstream = await fetch(`${retryOrigin}${req.url}`, {
+                method: req.method,
+                headers,
+                body,
+                redirect: "manual",
+              });
+            } catch {
+              /* 落到下面统一 502 */
+            }
+          }
+        }
+        if (upstream === null) {
           res.statusCode = 502;
-          res.end(`dasep: DSH 转发失败：${String(error)}`);
+          res.end(
+            `dasep: DSH 转发失败：${
+              firstError === null ? "重换 cookie 后仍连不上 upstream" : String(firstError)
+            }`,
+          );
           return;
         }
         if (upstream.status === 401) {

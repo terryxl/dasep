@@ -45,8 +45,8 @@ export default function Composer({
   inputRef: RefObject<HTMLTextAreaElement | null>;
   onPickQuick: (v: string) => void;
   hideQuickbar?: boolean;
-  /** 引用回复上下文条：附着在聊天窗口上边框 */
-  quote?: { text: string; onClose: () => void };
+  /** 引用回复上下文条：附着在聊天窗口上边框；点条目可定位回被引用的原消息。 */
+  quote?: { text: string; onClose: () => void; onJump?: () => void };
   /** 打开设置弹窗并定位到指定页（如模型选择器「配置自定义模型」→ model 页）。 */
   onOpenSettings: (page?: string) => void;
   /** 当前真实会话 id：透传给模型选择器，使 selectModel 同步到该会话（缺省 = 首页，不绑定会话）。 */
@@ -138,7 +138,16 @@ export default function Composer({
       <div className={max ? `${home.composer} ${home.max}` : home.composer} ref={composerRef}>
         {quote && (
           <div className={home.quoteBar}>
-            <span className={home.quoteText}>{quote.text}</span>
+            {/* 整条可点：定位回被引用的原消息（不取消引用）；✕ 仍只负责取消。 */}
+            <button
+              type="button"
+              className={home.quoteJump}
+              onClick={() => quote.onJump?.()}
+              disabled={!quote.onJump}
+              title={quote.onJump ? "定位到被引用的原消息" : undefined}
+            >
+              <span className={home.quoteText}>{quote.text}</span>
+            </button>
             <button
               className={home.quoteClose}
               aria-label="取消引用"

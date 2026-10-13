@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import chat from "../../styles/chat.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
@@ -20,7 +20,9 @@ import ExecutionBlock from "./turn/ExecutionBlock";
 import SummaryDialog from "./SummaryDialog";
 import ConfirmDialog from "../ConfirmDialog";
 import { useTurns, type Turn, type TurnStep } from "./turn/useTurns";
+import { splitQuote, type QuoteInfo, type QuoteRef } from "./quoteCodec";
 import { useThinkingChainEnabled } from "../../data/thinkingChainStore";
+import { toast } from "../../data/toastStore";
 
 const log = uiLogger("dasep-ui.chat-message-meta");
 
@@ -34,6 +36,9 @@ const log = uiLogger("dasep-ui.chat-message-meta");
  *    提交成功后把旧轮（提问 + 旧回复）标记 hidden 并从视图隐藏 → 视觉上即原地替换。
  *    仅最后一轮可用（被替换的旧轮若不是最后一轮，新轮会落在列表末尾、位置对不上）；
  *    非最后一轮的「…」菜单里直接**不显示**这一项。
+ *    「引用回复」= 把源消息编码成 <quote> 文本块，随下一条提问一起提交（DSH 只接受
+ *    text 片；被引用内容已在会话历史里 → 只带定位 + 有界摘录，见 quoteCodec.ts）；
+ *    展示时剥掉标签，还原成可点击跳转的引用卡。
  *    （「删除」已整体下线，代码保留在注释中）
  *    图标按钮悬浮时在其上方显示 tip。
  *  根节点带 data-selectable：全局仅此区域（与输入框）允许选中/全选；
@@ -60,6 +65,8 @@ export default function ChatHistory({
   selection,
   metaEpoch,
   onRegenerate,
+  jumpTo,
+  onJumpConsumed,
 }: {
   messages: ChatMessage[];
   /** 会话调用链（思考 / 工具调用 / 工具结果 / 临时输出），用于内联执行过程块。 */
@@ -88,8 +95,10 @@ export default function ChatHistory({
   /** 重试最近一次提交（超时后重发同文本）。 */
   onRetryLastMessage?: () => void;
   // onDelete: (id: string) => void; // 暂时禁用删除
-  onQuote?: (text: string) => void;
-  onNewSession?: () => void;
+  /** 引用回复：把源消息交给页面，作为下一条提问的引用上下文（含 messageId/seq/role）。 */
+  onQuote?: (q: QuoteRef) => void;
+  /** 新会话中继续：传消息 seq = 从当前会话 fork 到该消息为止；省略 = 空白新会话。 */
+  onNewSession?: (atSeq?: number) => void;
   /** 消息多选状态（由聊天页持有，多选时隐藏输入框、底部钉动作条）。 */
   selection: MessageSelection;
   /** 元数据刷新计数（父级批量收藏落库后自增）：值变化时各条目重读 dasep_message_meta。 */
@@ -97,6 +106,10 @@ export default function ChatHistory({
   /** 重新生成该轮回复：把该轮的用户提问交给页面重新提交（undefined = 无可重发生成的提问）。
    *  返回 false = 提交失败 → 不隐藏旧轮（旧回复留着，让用户看到不是「点一下变空白」）。 */
   onRegenerate?: (text: string) => void | Promise<boolean>;
+  /** 外部请求跳转到被引用消息（Composer 引用条点击）：token 变化时触发一次。 */
+  jumpTo?: { seq: number | null; messageId?: string | null; token: number };
+  /** 跳转已消费（无论成败）：父级据此清掉 jumpTo，防止切会话重挂时残留 token 误跳。 */
+  onJumpConsumed?: () => void;
 }) {
   const sbRef = useAutoScrollbar<HTMLDivElement>();
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -142,6 +155,112 @@ export default function ChatHistory({
   const turns = useTurns(messages, chain, streaming, working);
   // 「思考执行链」开关：关闭时折叠块只显示最后一次思考，开启时完整展示。
   const thinkingChainEnabled = useThinkingChainEnabled();
+
+  /** 一次跳转尝试：目标已在 DOM 里就滚动 + 描边，返回是否命中。 */
+  const tryJumpToSeq = useCallback(
+    (seq: number): boolean => {
+      const box = boxRef.current;
+      if (!box) return false;
+      const el = box.querySelector<HTMLElement>('[data-mid="m:' + seq + '"]');
+      if (!el) return false;
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      el.classList.add(chat.jumpFlash);
+      window.setTimeout(() => el.classList.remove(chat.jumpFlash), 1200);
+      log.info("跳转到被引用的消息", {
+        op: "quote",
+        where: "components/chat/ChatHistory.tsx#jumpToQuote",
+        fields: { sessionId, seq },
+      });
+      return true;
+    },
+    [sessionId],
+  );
+
+  /** 待续跳队列：目标不在已加载窗口时先自动「加载更早消息」，加载完再试。 */
+  const pendingJumpRef = useRef<{ seq: number; tries: number } | null>(null);
+
+  /** 翻到头仍找不到：明确提示，不再静默失败（静默会让用户以为功能坏了）。 */
+  const giveUpJump = useCallback(
+    (seq: number) => {
+      log.warn("引用跳转失败：原消息不在当前视图", {
+        op: "quote",
+        where: "components/chat/ChatHistory.tsx#jumpToQuote",
+        fields: { sessionId, seq },
+      });
+      toast("被引用的原消息不在当前视图里（可能已被重新生成或清理）", { kind: "error" });
+    },
+    [sessionId],
+  );
+
+  /**
+   * 跳转到被引用的消息（点引用卡 / 点 Composer 引用条都走这里）。
+   * - 目标已加载 → 直接滚动 + 描边；
+   * - 目标被「加载更早消息」挡在窗口外 → 自动翻页继续找（有限次），找到再跳；
+   * - 翻到头仍没有（被「重新生成」隐藏、或不是同一会话）→ 明确提示。
+   */
+  const jumpToQuote = useCallback(
+    (q: { seq: number | null; messageId?: string | null }) => {
+      if (q.seq === null) {
+        log.warn("引用跳转失败：该引用没有位置信息", {
+          op: "quote",
+          where: "components/chat/ChatHistory.tsx#jumpToQuote",
+          fields: { sessionId, messageId: q.messageId ?? null },
+        });
+        toast("这条引用没有位置信息（可能来自较早版本），无法定位", { kind: "error" });
+        return;
+      }
+      if (tryJumpToSeq(q.seq)) return;
+      if (hasMore) {
+        pendingJumpRef.current = { seq: q.seq, tries: 0 };
+        log.info("引用目标不在当前窗口，自动加载更早消息", {
+          op: "quote",
+          where: "components/chat/ChatHistory.tsx#jumpToQuote",
+          fields: { sessionId, seq: q.seq },
+        });
+        onLoadMore();
+        return;
+      }
+      giveUpJump(q.seq);
+    },
+    [tryJumpToSeq, hasMore, onLoadMore, giveUpJump, sessionId],
+  );
+
+  // 自动翻页续跳：消息列表变化 / 一轮加载结束后重试，最多 10 轮（防死循环）。
+  useEffect(() => {
+    const p = pendingJumpRef.current;
+    if (!p) return;
+    if (loadingMore) return; // 等这一轮加载结束
+    if (tryJumpToSeq(p.seq)) {
+      pendingJumpRef.current = null;
+      return;
+    }
+    if (!hasMore || p.tries >= 10) {
+      pendingJumpRef.current = null;
+      giveUpJump(p.seq);
+      return;
+    }
+    p.tries += 1;
+    onLoadMore();
+  }, [messages.length, loadingMore, hasMore, tryJumpToSeq, giveUpJump, onLoadMore]);
+
+  // 外部请求跳转（Composer 引用条点击）：仅在请求 token 变化时触发一次。
+  const jumpRef = useRef(jumpToQuote);
+  jumpRef.current = jumpToQuote;
+  // 已消费的 token 去重：StrictMode 下 effect 双跑、或父级 setState 传播前重挂，
+  // 同一 token 可能到达两次 —— 只认第一次，避免重复跳转/重复报错 toast。
+  const consumedTokenRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!jumpTo) return;
+    if (consumedTokenRef.current === jumpTo.token) return;
+    consumedTokenRef.current = jumpTo.token;
+    jumpRef.current({ seq: jumpTo.seq, messageId: jumpTo.messageId ?? null });
+    // 消费制：触发一次就通知父级清掉 jumpTo。否则切会话（key 变化重挂）时，
+    // effect 会对残留的旧 token 再跳一次 —— 旧会话的 seq 在新会话里找不到，
+    // 就会凭空弹「被引用的原消息不在当前视图里」。
+    onJumpConsumed?.();
+    // 只在 token 变化时触发；jumpToQuote 走 ref 取最新值，避免因依赖变化重复跳。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpTo?.token]);
 
   // ── 「重新生成」的软替换 ──────────────────────────────────────────────
   // DSH 没有「删除 / 替换历史事件」的接口（session/prompt 只能追加），所以旧轮
@@ -300,6 +419,7 @@ export default function ChatHistory({
                   metaEpoch={metaEpoch}
                   tagOptions={tagOptions}
                   onQuote={onQuote}
+                  onJumpQuote={jumpToQuote}
                   onNewSession={onNewSession}
                   // onDelete={onDelete} // 暂时禁用删除
                   onTagsChange={onMsgTags}
@@ -321,6 +441,7 @@ export default function ChatHistory({
                   sessionId={sessionId}
                   tagOptions={tagOptions}
                   onQuote={onQuote}
+                  onJumpQuote={jumpToQuote}
                   onNewSession={onNewSession}
                   // onDelete={onDelete} // 暂时禁用删除
                   onTagsChange={onMsgTags}
@@ -385,6 +506,7 @@ function MessageRow({
   sessionId,
   tagOptions,
   onQuote,
+  onJumpQuote,
   onNewSession,
   onTagsChange,
   selectionActive,
@@ -408,8 +530,12 @@ function MessageRow({
   extraReasonings?: { title: string; detail: string; at: number }[];
   sessionId: string | null;
   tagOptions: readonly ChatTag[];
-  onQuote?: (text: string) => void;
-  onNewSession?: () => void;
+  /** 引用回复：把本条作为引用上下文交给页面（含 messageId/seq/role）。 */
+  onQuote?: (q: QuoteRef) => void;
+  /** 点引用卡：跳转并高亮被引用的原消息（滚动容器在父级）。 */
+  onJumpQuote?: (q: QuoteInfo) => void;
+  /** 新会话中继续：传消息 seq = 从当前会话 fork 到该消息为止；省略 = 空白新会话。 */
+  onNewSession?: (atSeq?: number) => void;
   // onDelete: (id: string) => void; // 暂时禁用删除
   /** 标签变更上报（键=DSH MessageId）：ChatHistory 汇总后供左侧滚动指示条着色。 */
   onTagsChange?: (messageId: string, tags: string[]) => void;
@@ -542,7 +668,8 @@ function MessageRow({
   const copy = () => {
     // 复制「当前显示的那一份」——看译文时复制译文，看原文时复制原文。
     const showingTrans = showTrans && translation !== null ? "translation" : "original";
-    const text = showingTrans === "translation" && translation !== null ? translation : msg.text;
+    // 原文取「剥离引用块后的正文」：引用卡是单独渲染的，复制不该带上编码标签。
+    const text = showingTrans === "translation" && translation !== null ? translation : parsed.body;
     log.info("复制消息", {
       op: "copy",
       where: "components/chat/ChatHistory.tsx#copy",
@@ -629,7 +756,7 @@ function MessageRow({
       log.warn("翻译失败：消息尚未定稿", { op: "translate", where: "components/chat/ChatHistory.tsx#translate", fields: { sessionId, messageId: mid } });
       return;
     }
-    const src = msg.text.slice(0, 20000);
+    const src = parsed.body.slice(0, 20000);
     log.info("翻译消息", { op: "translate", where: "components/chat/ChatHistory.tsx#translate", fields: { sessionId, messageId: mid, provider: sel.provider, model: sel.model, chars: src.length } });
     setTransLoading(true);
     setShowTrans(true);
@@ -663,7 +790,7 @@ function MessageRow({
       setSumOpen(false);
       return;
     }
-    const src = msg.text.slice(0, 20000);
+    const src = parsed.body.slice(0, 20000);
     log.info("生成摘要", { op: "summarize", where: "components/chat/ChatHistory.tsx#summarize", fields: { sessionId, messageId: mid, provider: sel.provider, model: sel.model, chars: src.length, force } });
     setSumLoading(true);
     rpc
@@ -737,11 +864,39 @@ function MessageRow({
     </button>
   );
 
+  // 引用回复：引用关系编码在消息文本里（DSH 只接受 text 片，见 quoteCodec），
+  // 渲染前把它拆出来单独成卡，正文保持原样。
+  const parsed = useMemo(() => splitQuote(msg.text), [msg.text]);
+  const quote = parsed.quote;
+  const quoteTitle =
+    quote === null
+      ? ""
+      : "引用 · " +
+        (quote.role === "user" ? "你的提问" : "模型回复") +
+        (quote.seq === null ? "" : " · 上文第 " + quote.seq + " 条");
+
   if (msg.role === "user") {
     return (
       <div className={chat.me} data-mid={msg.id}>
         <div className={chat.col}>
-          <div className={chat.bubble}>{renderText(msg.text)}</div>
+          {quote && (
+            <button
+              className={chat.quoteCard}
+              data-tip={quote.seq === null ? undefined : "跳转到被引用的消息"}
+              aria-label="跳转到被引用的消息"
+              onClick={() => onJumpQuote?.(quote)}
+            >
+              <span className={chat.quoteCardHead}>
+                {ICONS["reply"]}
+                {quoteTitle}
+              </span>
+              <span className={chat.quoteCardBody}>{quote.excerpt}</span>
+              {quote.truncated && (
+                <span className={chat.quoteCardMore}>原消息较长，此处仅保留首尾摘要</span>
+              )}
+            </button>
+          )}
+          <div className={chat.bubble}>{renderText(parsed.body)}</div>
           <UserAttachmentList attachments={msg.attachments} />
           <div className={`${chat.meta} ${chat.meMeta}`}>
             <span className={chat.time}>{fmtTime(msg.at)}</span>
@@ -835,9 +990,15 @@ function MessageRow({
         log.info("引用回复", {
           op: "quote",
           where: "components/chat/ChatHistory.tsx#menu",
-          fields: { sessionId, messageId: msg.messageId ?? null },
+          fields: { sessionId, messageId: msg.messageId ?? null, seq: msg.seq, chars: parsed.body.length },
         });
-        onQuote?.(msg.text);
+        // 只交出正文：本条若自己也是引用回复，嵌套引用没有意义（引用块只是定位线索）。
+        onQuote?.({
+          messageId: msg.messageId,
+          seq: msg.seq,
+          role: msg.role === "user" ? "user" : "ai",
+          text: parsed.body,
+        });
       },
     },
     {
@@ -853,14 +1014,17 @@ function MessageRow({
       key: "newSession",
       label: "新会话中继续",
       icon: ICONS["chat"],
+      // 未落库的乐观（rpc:*）/ 流式（stream:*）消息没有事件 seq，无法指定 fork 切分点 → 禁用。
+      disabled: msg.seq === null,
+      tip: msg.seq === null ? "消息尚未保存，暂无法在新会话中继续" : undefined,
       onClick: () => {
         setAnchor(null);
         log.info("新会话中继续", {
           op: "newSession",
           where: "components/chat/ChatHistory.tsx#menu",
-          fields: { sessionId, messageId: msg.messageId ?? null },
+          fields: { sessionId, messageId: msg.messageId ?? null, atSeq: msg.seq ?? null },
         });
-        onNewSession?.();
+        onNewSession?.(msg.seq ?? undefined);
       },
     },
     {
@@ -908,7 +1072,7 @@ function MessageRow({
           totalMs={totalMs}
           onExpand={onLoadChain}
         />
-        <div className={chat.bubble}>{renderText(showTrans && translation !== null ? translation : msg.text)}</div>
+        <div className={chat.bubble}>{renderText(showTrans && translation !== null ? translation : parsed.body)}</div>
         <AttachmentCard attachments={msg.attachments} />
         <div className={chat.meta}>
           {/* 日期 + 操作按钮整组：仅在本轮「执行结束」后显示（active=false 且非流式）。

@@ -19,6 +19,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DshFollowFrame, DshJsonValue, DshPromptContentPart } from "dasep-common";
 import { createRpcClient, type RpcClient } from "../../dsh/client.ts";
+import { forkSessionWithTitle } from "../../dsh/forkSession.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import { friendlyModelError } from "../../dsh/modelProfile";
 import { getModelSelection } from "../../data/modelStore";
@@ -31,6 +32,17 @@ const client: RpcClient = createRpcClient();
 /** 发起聊天后等待模型首次回复的超时（ms）：超时未收到任何 assistant 帧/事件 → 前端兜底提示，
  * 避免模型配置异常 / 网络不可用时界面静默无反应。 */
 const MODEL_RESPONSE_TIMEOUT_MS = 30_000;
+
+/**
+ * fork / 新建会话失败的友好文案：`session/fork-unavailable` 等已知错误转稳定中文，
+ * 其余原样透出（便于排查）。
+ */
+function forkFriendlyError(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e);
+  if (raw.includes("fork-unavailable")) return "当前会话暂无可继续的对话内容，请先完成一轮对话";
+  if (raw.includes("session/not-found")) return "源会话不存在或已被删除";
+  return raw;
+}
 
 /** 一条渲染视图模型消息（与 ChatHistory 渲染层解耦）。 */
 /** 消息内附带的文件 / 图片块（DSH message content 的 file/image 块窄化）。 */
@@ -89,7 +101,12 @@ export interface ChatSession {
   retryOpen(): void;
   /** 重试本消息：把最近一次提交的用户文本重新 submit。 */
   retryLastMessage(): Promise<boolean>;
-  createNewSession(): void;
+  /**
+   * 新建（或 fork 派生）会话并切换。
+   * @param atSeq - 消息级「新会话中继续」：从当前会话 fork 到该消息为止；
+   *   省略 = 顶部/侧栏的空白新会话（保持原 session/create 语义）。
+   */
+  createNewSession(atSeq?: number): void;
   // removeMessage(id: string): void; // 暂时禁用删除
   /** 按需加载历史 chain（执行过程数据）：用户展开执行过程块时调用，snapshot 时不构建。 */
   loadChain(): void;
@@ -1029,8 +1046,15 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     }
   }, [activeId, hasMore, loadingMore, flush]);
 
-  /** 新建真实会话并切换（「新会话中继续」）。 */
-  const createNewSession = useCallback(() => {
+  /**
+   * 新建（或 fork 派生）会话并切换。
+   *
+   *  - `atSeq` 省略：空白新会话（`session/create`，顶部/侧栏「新建会话」语义，原逻辑不变）；
+   *  - `atSeq` 给定：消息级「新会话中继续」—— 从当前会话 fork 到该消息为止
+   *    （`session/fork`，经 fork 领域模块派生标题），继承到「提问+回复」该轮；
+   *    失败不离开当前会话。
+   */
+  const createNewSession = useCallback((atSeq?: number) => {
     followCloseRef.current?.();
     followCloseRef.current = null;
     durableRef.current = [];
@@ -1046,19 +1070,28 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setError(null);
     flush();
     void (async () => {
-      const cwd = currentPathRef.current;
+      const sourceId = activeIdRef.current;
       try {
-        const v = await client.createSession(cwd ? { cwd } : {});
+        // fork 需要源会话（菜单只在消息上出现，理论上必有；防御性兜底）。
+        let nextId: string;
+        if (atSeq !== undefined) {
+          if (!sourceId) return;
+          nextId = await forkSessionWithTitle(client, sourceId, atSeq);
+        } else {
+          const cwd = currentPathRef.current;
+          const v = await client.createSession(cwd ? { cwd } : {});
+          nextId = v.sessionId;
+        }
         if (!aliveRef.current) return;
-        setActiveId(v.sessionId);
+        setActiveId(nextId);
       } catch (e) {
         if (aliveRef.current) {
-          log.warn("新建会话切换失败", {
+          log.warn("新会话切换失败（fork/新建）", {
             op: "create",
             where: "useChatSession.ts#createNewSession",
-            fields: errorFields(e, { cwd: currentPathRef.current ?? null }),
+            fields: errorFields(e, { sessionId: sourceId ?? null, atSeq: atSeq ?? null, cwd: currentPathRef.current ?? null }),
           });
-          setError(e instanceof Error ? e.message : String(e));
+          setError(forkFriendlyError(e));
         }
       }
     })();
