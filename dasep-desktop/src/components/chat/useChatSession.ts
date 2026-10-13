@@ -88,6 +88,8 @@ export interface ChatSession {
   sessionId: string | null;
   status: "idle" | "loading" | "ready" | "error";
   error: string | null;
+  /** error 的语义分类：'max-tokens'=输出被截断（非失败，全局提示用 info），其余='error'。 */
+  errorKind: "error" | "max-tokens" | null;
   streaming: boolean;
   /** 当前是否有一个正在执行的轮次（提交后 → true，该轮结束 turn/end → false）。 */
   working: boolean;
@@ -408,6 +410,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
+  /** 当前 error 的语义分类：'max-tokens'=输出被截断（非失败，全局提示用 info），其余='error'。 */
+  const [errorKind, setErrorKind] = useState<"error" | "max-tokens" | null>(null);
   const [streaming, setStreaming] = useState(false);
   // 当前是否有一个正在执行的轮次（提交后 → true；该轮结束 turn/end → false）。
   // 供「思考执行」折叠块判断"执行步骤阶段（展开）/ 输出正文（折叠二级）/ 本轮结束（折叠一级）"。
@@ -570,7 +574,54 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 本轮是否为「用户手动停止」：DSH 收敛中断时把 reason 记为
         // {kind:'aborted', reason:{kind:'user'}}；正常结束/报错不是 aborted。
         const endReason = asRecord(asRecord(rec.data)?.reason);
-        setStopped(asStr(endReason?.kind) === "aborted");
+        const rk = asStr(endReason?.kind);
+        setStopped(rk === "aborted");
+        // 模型调用链**报错结束**（reason.kind==='error'）：立即停止本轮（DSH 已收敛），
+        // 并在页面顶部弹出全局错误提示（toast 常驻，用户手动关闭）——绝不静默。
+        if (rk === "error") {
+          const errInfo = asRecord(endReason?.error);
+          const code = asStr(errInfo?.code);
+          const rawMsg = asStr(errInfo?.message) || "模型调用失败，请重试或检查模型配置";
+          // 立即停止链路：清掉超时挂起、清掉残留流式块、标记可重试。
+          clearPending();
+          streamRef.current = null;
+          pendingSeqRef.current = null;
+          setStreaming(false);
+          const friendly = friendlyModelError(rawMsg);
+          setError(friendly);
+          setErrorKind("error");
+          setRetryableText(lastUserTextRef.current);
+          log.error("模型回合报错结束", {
+            op: "turn-error",
+            where: "useChatSession.ts#applyEvent",
+            fields: { seq, code: code ?? null, message: rawMsg },
+          });
+          // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
+        } else if (rk === "max-tokens") {
+          // 输出达到上限被截断：停止残留流式块，全局提示。
+          clearPending();
+          streamRef.current = null;
+          pendingSeqRef.current = null;
+          setStreaming(false);
+          const friendly = "回复达到模型最大输出长度，已被截断。可调整模型配置或拆分为更短的问题后重试。";
+          setError(friendly);
+          setErrorKind("max-tokens");
+          setRetryableText(lastUserTextRef.current);
+          log.warn("模型输出达到 max-tokens 上限", {
+            op: "turn-max-tokens",
+            where: "useChatSession.ts#applyEvent",
+            fields: { seq },
+          });
+        } else if (rk === "completed") {
+          // 正常完成：清掉超时挂起（如果之前超时 fired 过，顺带清掉错误提示）。
+          const cleared = clearPending();
+          if (cleared) {
+            setError(null);
+            setErrorKind(null);
+            setRetryableText(null);
+          }
+        }
+        // aborted：用户主动停止，不弹错误、不重试。
       }
       // surfaceOp=replace：移除视图中 seq ∈ [startSeq,endSeq] 的已渲染消息（compact 折叠前缀）。
       const op = asRecord(rec.surfaceOp);
@@ -596,6 +647,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         const cleared = clearPending();
         if (cleared) {
           setError(null);
+          setErrorKind(null);
           setRetryableText(null);
           const msgId = asStr(msg?.id);
           const msgText = msg?.text;
@@ -691,6 +743,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 新的 start 替换旧的尝试（只认当前 attemptId）。
         if (clearPending()) {
           setError(null);
+          setErrorKind(null);
           setRetryableText(null);
           log.info("模型回复开始（流式）", {
             op: "reply-start",
@@ -721,13 +774,19 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         if (kind === "committed" && asStr(outcome?.eventType) === "assistant/message") {
           // 等对应的 assistant/message 持久事件到达后再删流式块、渲染定稿。
           pendingSeqRef.current = asNum(outcome?.seq) ?? null;
-        } else {
-          // assistant/attempt 定稿（无可见文本）/ abandoned → 直接删流式块。
-          log.warn("模型回复未产出（attempt 未定稿文本）", {
-            op: "stream",
+        } else if (kind === "abandoned") {
+          // attempt 提交失败（DSH 必然随后 throw → turn/end error/aborted 兜底，见 vendor
+          // agent-loop agent.ts#step catch）：这里只记异常日志 + 删流式块，
+          // 错误提示由 turn/end 分支统一输出（不在此 setError，避免误报用户停止场景）。
+          log.warn("模型回复未产出（attempt 提交失败）", {
+            op: "stream-abandoned",
             where: "useChatSession.ts#applyStreamFrame",
-            fields: { attemptId: attemptId ?? null, outcome: outcome ?? undefined },
+            fields: { attemptId: attemptId ?? null },
           });
+          streamRef.current = null;
+          setStreaming(false);
+        } else {
+          // committed + assistant/attempt：无可见文本定稿（如纯工具调用回合）→ 正常，静默清块。
           streamRef.current = null;
           setStreaming(false);
         }
@@ -752,6 +811,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         setHasMore(frame.hasMore);
         // 成功收到快照 → 清掉断流/重连期间残留的错误提示（对齐 vendor 打开成功复位）。
         setError(null);
+        setErrorKind(null);
         const durable: Entry[] = [];
         // 重置"发送给模型的上下文"后按序重建（增量事件会接着维护，见 applyEvent）。
         ctxRef.current = [];
@@ -837,6 +897,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setHasMore(false);
     setStatus("loading");
     setError(null);
+    setErrorKind(null);
     // ⚠️ 这里必须**同步** commit，不能走 flush()（RAF 合并提交）：flush 会把「清空消息」
     // 推迟到下一帧，而 setActiveId 是立即提交的 —— 中间那一帧就是「旧会话消息 + 新会话 key」，
     // 旧消息会重挂并重放淡入动画。同步 commit 后，清空与换会话落在同一批更新里。
@@ -861,7 +922,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         const attempt = followAttemptRef.current;
         if (attempt >= RECONNECT_MAX_ATTEMPTS) {
           setError(err === undefined ? "会话实时流已断开，请重试" : friendlyModelError(err));
+          setErrorKind("error");
           setStatus("error");
+          // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
           return;
         }
         followAttemptRef.current = attempt + 1;
@@ -1001,6 +1064,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             fields: errorFields(e, { cwd: currentPathRef.current ?? null }),
           });
           setError(e instanceof Error ? e.message : String(e));
+          setErrorKind("error");
           setStatus("error");
         }
         return null;
@@ -1153,7 +1217,13 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             where: "useChatSession.ts#submit",
             fields: { sessionId: sid, requestId },
           });
+          // 立即停止模型调用链路：主动 cancel 后端运行，避免模型在后台空转。
+          void client.cancel({ sessionId: sid }).catch((e: unknown) => {
+            log.warn("超时取消运行失败", { op: "cancel", where: "useChatSession.ts#submit-timeout", fields: errorFields(e, { sessionId: sid }) });
+          });
           setError("模型未响应：请检查模型配置与网络连接（API Key / 服务商 / 网络），可点击重试本消息");
+          setErrorKind("error");
+          // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
         }, MODEL_RESPONSE_TIMEOUT_MS);
         pendingRef.current = { requestId, timer, fired: false };
         return true;
@@ -1166,6 +1236,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         optimisticRef.current = optimisticRef.current.filter((x) => x.id !== optimistic.id);
         // 提交失败多为终态（会话不存在 / 参数错误等）→ 稳定中文文案（复用模型探测的友好错误映射）。
         setError(friendlyModelError(e));
+        setErrorKind("error");
+        // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
         flush();
         return false;
       }
@@ -1231,6 +1303,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         fields: errorFields(e, { sessionId: sid }),
       });
       setError(e instanceof Error ? e.message : String(e));
+      setErrorKind("error");
     } finally {
       setLoadingMore(false);
     }
@@ -1259,6 +1332,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setHasMore(false);
     setStatus("loading");
     setError(null);
+    setErrorKind(null);
     flush();
     void (async () => {
       const sourceId = activeIdRef.current;
@@ -1290,6 +1364,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             }),
           });
           setError(forkFriendlyError(e));
+          setErrorKind("error");
         }
       }
     })();
@@ -1342,6 +1417,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     sessionId: activeId,
     status,
     error,
+    errorKind,
     streaming,
     working,
     stopped,

@@ -154,6 +154,9 @@ export default function ChatHistory({
   const nearBottomRef = useRef(true);
   // 本次挂载是否已完成「打开会话 → 定位到底」。key 随 sessionId 变化重挂载，保证每次打开都定位。
   const didInitRef = useRef(false);
+  // 初始滚动（含异步内容兜底）是否已确认完成：骨架屏必须等到它为 true 才允许淡出，
+  // 否则消息还没定位到底、遮罩先消失，用户会看到「先显示前面消息、再跳到底」。
+  const [initScrolled, setInitScrolled] = useState(false);
   // 会话「有没有历史」——决定要不要显示加载占位行（确实没有消息的会话一律不显示，见下）。
   // 取值来自 DSH `session/list` 的 `blank`（"folded prefix contains no turn"，实测随列表返回）：
   //   'blank'   新建窗口（无 sessionId）/ 列表标记为空 → 没有历史可等；
@@ -183,13 +186,16 @@ export default function ChatHistory({
       setSkelMounted(true);
       return;
     }
-    const t = setTimeout(() => setSkelMounted(false), 240);
+    // 消息已渲染、且初始滚动定位（含异步内容兜底）确认完成后，才开始为卸载计时。
+    // initScrolled 为 false 时保持遮罩，避免提前露出未定位的消息。
+    if (messages.length === 0 || !initScrolled) return;
+    const t = setTimeout(() => setSkelMounted(false), 320);
     return () => {
       clearTimeout(t);
     };
-  }, [mayHaveHistory, status, messages.length]);
-  // 正在淡出的那次渲染：叠在内容之上的骨架屏加淡出动画类。
-  const skelFading = skelMounted && status === "ready" && messages.length > 0;
+  }, [mayHaveHistory, status, messages.length, initScrolled]);
+  // 正在淡出的那次渲染：必须已完成初始滚动才开始淡出动画。
+  const skelFading = skelMounted && status === "ready" && messages.length > 0 && initScrolled;
   // 真实标签配置（config.yml 的 chatTags，缺失回内置默认）；标签弹出层与已选圆点都用它。
   const tagOptions = useChatTags();
   // 消息标签汇总（键 = DSH MessageId）：MessageRow 上报，供左侧滚动指示条着色。
@@ -571,7 +577,17 @@ export default function ChatHistory({
     const el = boxRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight; // 同步定位：首帧即底部
-    setTimeout(() => el.scrollTo({ top: el.scrollHeight }), 150); // 异步内容（长文本/图片）渲染后再兜底一次
+    // 骨架屏快速放行：首帧位置已正确（绘制前同步定位），60ms 后即允许遮罩消失；
+    // 后续异步内容（图片等）撑高高度时由 messages 跟随 effect 自动贴底，不需要遮罩继续挡着。
+    const done = window.setTimeout(() => setInitScrolled(true), 60);
+    // 少量兜底滚动（不阻塞遮罩消失）。
+    const tail = window.setTimeout(() => {
+      el.scrollTop = el.scrollHeight;
+    }, 180);
+    return () => {
+      clearTimeout(done);
+      clearTimeout(tail);
+    };
   }, [status, messages.length]);
 
   const toBottom = () => {
@@ -583,7 +599,10 @@ export default function ChatHistory({
     <div className={chat.zone}>
       <div ref={setBox} className={chat.history} data-selectable>
         <div className={chat.msgList}>
-          {status !== "ready" && status !== "error" ? null /* 载入中：不渲染消息，由骨架屏覆盖层占位 */ : (
+          {status !== "ready" && status !== "error" ? null /* 载入中：不渲染消息，由骨架屏覆盖层占位 */
+          : status === "ready" && messages.length === 0 && mayHaveHistory ? null /* 确认有历史但消息尚未 commit（RAF 差一帧）：
+            不渲染空 histIn，否则淡入动画会在消息内容出现前提前播完（表现为一闪而非缓慢淡入）；
+            空白会话（!mayHaveHistory）不受此限，正常渲染「暂无消息」提示 */ : (
             // 就绪（已由上方 useLayoutEffect 同步定位到底部）→ 整块淡入。
             <div className={chat.histIn}>
           {hasMore && (

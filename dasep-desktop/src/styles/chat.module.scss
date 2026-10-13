@@ -1599,13 +1599,13 @@
   width: 38%;
 }
 
-// 历史内容淡入：全部加载完 + 定位到底部后整块**纯淡入**（0.15s，无位移 —— 不做上滑，
+// 历史内容淡入：全部加载完 + 定位到底部后整块**纯淡入**（0.35s 缓慢淡入，无位移 —— 不做上滑，
 // 避免「晃一下」）。包裹层同时承担消息列的列间距（与 .msgList 同款 flex/gap）。
 .histIn {
   display: flex;
   flex-direction: column;
   gap: 40px;
-  animation: histIn 0.15s ease both;
+  animation: histIn 0.35s ease both;
 }
 @keyframes histIn {
   from {
@@ -1617,7 +1617,7 @@
 }
 
 // 骨架屏覆盖层：绝对定位盖在历史区上（不参与布局 → 不影响已滚到底的定位），
-// 与内容淡入同时**交叉淡出**（0.15s），淡完由组件卸载。
+// 初始滚动确认完成后**交叉淡出**（0.3s），淡完由组件卸载。
 .skelOverlay {
   position: absolute;
   inset: 0;
@@ -1626,7 +1626,7 @@
   padding: 14px 0 8px; // 与 .history 一致，骨架轮廓位置对齐
 }
 .skelOverlayOut {
-  animation: skelOut 0.15s ease forwards;
+  animation: skelOut 0.3s ease forwards;
 }
 // 淡出期间关掉骨架自身的呼吸动画，避免「一边呼吸一边变淡」的杂乱感。
 .skelOverlayOut .skel {
