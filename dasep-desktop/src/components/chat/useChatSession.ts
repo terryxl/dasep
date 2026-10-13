@@ -818,6 +818,32 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   );
 
   /**
+   * 清空「当前视图」：断流重连之外的**会话切换**（首开 / 换会话 / 新建）都要先走它。
+   *
+   * ⚠️ 必须与 `setActiveId` 在**同一次提交**里触发（见下方 prop 同步 effect）：只清 refs 不够，
+   * 消息 state 也要同一批落成空 —— 否则旧会话的消息会在新会话的 key 下重挂一帧，
+   * 重放 `.histIn` 淡入动画，表现为「上一个对话页先闪一下，然后才跳过去」。
+   */
+  const clearViewState = useCallback(() => {
+    durableRef.current = [];
+    streamRef.current = null;
+    aggRef.current = new StreamAggregator();
+    optimisticRef.current = [];
+    removedRef.current = new Set();
+    pendingSeqRef.current = null;
+    pendingRef.current = null;
+    cursorRef.current = -1;
+    setStreaming(false);
+    setHasMore(false);
+    setStatus("loading");
+    setError(null);
+    // ⚠️ 这里必须**同步** commit，不能走 flush()（RAF 合并提交）：flush 会把「清空消息」
+    // 推迟到下一帧，而 setActiveId 是立即提交的 —— 中间那一帧就是「旧会话消息 + 新会话 key」，
+    // 旧消息会重挂并重放淡入动画。同步 commit 后，清空与换会话落在同一批更新里。
+    commit();
+  }, [commit]);
+
+  /**
    * 建立会话实时流（首开 / 断流重连共用）。
    *
    *  - `clearView` 为 true（首开 / 手动重试）：先清空视图状态再开流；
@@ -828,19 +854,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const openFollowStream = useCallback(
     (sid: string, gen: number, clearView: boolean) => {
       if (clearView) {
-        durableRef.current = [];
-        streamRef.current = null;
-        aggRef.current = new StreamAggregator();
-        optimisticRef.current = [];
-        removedRef.current = new Set();
-        pendingSeqRef.current = null;
-        pendingRef.current = null;
-        cursorRef.current = -1;
-        setStreaming(false);
-        setHasMore(false);
-        setStatus("loading");
-        setError(null);
-        flush();
+        clearViewState();
       }
       const scheduleReconnect = (err?: unknown) => {
         if (gen !== followGenRef.current || !aliveRef.current) return;
@@ -912,7 +926,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       followCloseRef.current = handle.close;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [flush, handleFrame],
+    [flush, handleFrame, clearViewState],
   );
 
   /** 订阅一个 session 的实时流（开流前先关旧流、取消待执行重连、清空视图）。 */
@@ -959,9 +973,16 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   // 侧栏选中会话（prop sessionId）→ 采纳为 activeId（prop 优先）。
   // prop 变 null（点「新建会话」/ 删除当前会话后跳新建）同样重置为 null，交给下方
   // effect 新建真实会话；否则聊天窗口会停留在被切走前的旧会话、新建跳转失效。
+  //
+  // ⚠️ 换会话时必须**同时**清空视图（clearViewState 与 setActiveId 同一批）：
+  // 只设 activeId 的话，这一帧 render 里 ChatHistory 的 key 已变（重挂）但 messages 还是
+  // 上一个会话的 → 旧消息重挂一帧并重放淡入动画 =「上一个对话页先闪一下，然后才跳过去」。
+  // 相等则不动：Chat 内部新建 / fork 已经 setActiveId 到新会话，随后 prop 追平时不能把新视图清掉。
   useEffect(() => {
+    if (activeIdRef.current === sessionId) return;
+    clearViewState();
     setActiveId(sessionId);
-  }, [sessionId]);
+  }, [sessionId, clearViewState]);
 
   // 本地新建会话（幂等，单飞）。cwd 取当前工作空间指针，会话才会归到对应工作空间下。
   const createSessionOnce = useCallback(async (): Promise<string | null> => {

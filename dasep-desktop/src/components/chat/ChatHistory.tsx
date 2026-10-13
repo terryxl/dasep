@@ -624,7 +624,7 @@ export default function ChatHistory({
                       ? (turn.reasonings[0]?.detail ?? null)
                       : (turn.reasonings[turn.reasonings.length - 1]?.detail ?? null)
                   }
-                  extraReasonings={thinkingChainEnabled ? turn.reasonings.slice(1) : EMPTY_REASONINGS}
+                  extraReasonings={thinkingChainEnabled ? turn.extraReasonings : EMPTY_REASONINGS}
                   sessionId={sessionId}
                   metaEpoch={metaEpoch}
                   metaRow={metaRows?.get(turn.aiMsg.messageId ?? "") ?? null}

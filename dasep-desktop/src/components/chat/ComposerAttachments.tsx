@@ -121,7 +121,7 @@ export function ComposerAttachments({
         {items.map((it) => (
           <div key={it.id} className={chat.attachCard} data-error={it.status === "error" || undefined}>
             {it.previewUrl ? (
-              <img className={chat.attachThumb} src={it.previewUrl} alt={it.name} />
+              <img className={chat.attachThumb} src={it.previewUrl} alt={it.name} loading="lazy" decoding="async" />
             ) : (
               <span className={chat.attachIc}>
                 <FileTypeIcon name={it.name} size={20} />

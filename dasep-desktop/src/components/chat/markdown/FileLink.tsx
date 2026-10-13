@@ -300,7 +300,7 @@ function FileLink({ href }: { href: string }) {
         </span>
         {zoom && imageSrc && (
           <div className={md.lightbox} onClick={() => setZoom(false)} role="presentation">
-            <img className={md.lightboxImg} src={imageSrc} alt={name} />
+            <img className={md.lightboxImg} src={imageSrc} alt={name} loading="lazy" decoding="async" />
             <button className={md.lbClose} aria-label="关闭" onClick={() => setZoom(false)}>×</button>
           </div>
         )}

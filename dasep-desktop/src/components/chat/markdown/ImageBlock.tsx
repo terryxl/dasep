@@ -34,7 +34,7 @@ function ImageBlock({ src, alt }: { src: string; alt: string }) {
       </span>
       {zoom && (
         <div className={md.lightbox} onClick={() => setZoom(false)} role="presentation">
-          <img className={md.lightboxImg} src={src} alt={alt || "图片"} />
+          <img className={md.lightboxImg} src={src} alt={alt || "图片"} loading="lazy" decoding="async" />
           <button className={md.lbClose} aria-label="关闭" onClick={() => setZoom(false)}>
             ×
           </button>

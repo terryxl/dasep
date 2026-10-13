@@ -7,7 +7,7 @@
  * 不污染 useChatSession 的数据流：只在渲染层做分组，chain 里的 prompt 条目
  * （用户提问本身）不进入执行过程块——用户气泡已经表达了提问。
  */
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import type { ChatMessage, ChainEntry } from "../useChatSession";
 
 /** 一轮里的一个执行步骤（从 chain 过滤掉 prompt / attempt 失败重试等噪声）。 */
@@ -30,6 +30,9 @@ export interface Turn {
    * 渲染时第一条作为「思考过程」主条目，其余与它同级、各自独立展开。
    */
   reasonings: { title: string; detail: string; at: number }[];
+  /** 预 slice 的「其余思考过程」（第一条已作为主条目）。渲染直接用、不再 slice，
+   *  保证引用稳定 → MessageRow React.memo 有效（流式时只重渲染变化的那一轮）。 */
+  extraReasonings: { title: string; detail: string; at: number }[];
   /** 执行过程步骤（思考 + 工具调用 + 工具结果 + 临时输出）。 */
   steps: TurnStep[];
   /** 是否正在流式输出（决定折叠/展开态）。 */
@@ -60,6 +63,16 @@ export function useTurns(
   streaming: boolean,
   working: boolean,
 ): Turn[] {
+  // 轮次对象缓存（局部渲染支撑）：
+  // - chain 引用未变化 → userMsg/aiMsg 引用相同的轮次复用旧 turn 对象，
+  //   使历史轮次的 turn / reasonings / extraReasonings / steps 引用保持稳定，
+  //   配合 MessageRow React.memo：流式高频帧只重渲染变化的那一轮（局部渲染）。
+  // - chain 变化（历史 chain 按需加载）→ 整批失效重建，steps 归属必须重新算。
+  const turnCacheRef = useRef(new Map<string, Turn>());
+  const chainRef = useRef(chain);
+  const chainChanged = chain !== chainRef.current;
+  chainRef.current = chain;
+
   return useMemo(() => {
     // 1. 按 messages 生成轮次：一个 user + 其后所有 ai = 一轮；开头 ai（欢迎语）单独成轮。
     const turns: Turn[] = [];
@@ -87,6 +100,7 @@ export function useTurns(
           userMsg: m,
           aiMsg: ai,
           reasonings,
+          extraReasonings: reasonings.slice(1),
           steps: [],
           streaming: false,
           active: false,
@@ -95,13 +109,15 @@ export function useTurns(
         userAnchors.push({ turnIdx: turns.length - 1, seq: m.seq ?? null });
         i = j;
       } else {
+        const reasonings =
+          typeof m.reasoning === "string" && m.reasoning.trim().length > 0
+            ? [{ title: "思考过程", detail: m.reasoning, at: m.at.getTime() }]
+            : [];
         turns.push({
           userMsg: null,
           aiMsg: m,
-          reasonings:
-            typeof m.reasoning === "string" && m.reasoning.trim().length > 0
-              ? [{ title: "思考过程", detail: m.reasoning, at: m.at.getTime() }]
-              : [],
+          reasonings,
+          extraReasonings: reasonings.slice(1),
           steps: [],
           streaming: false,
           active: false,
@@ -175,6 +191,32 @@ export function useTurns(
         last.aiMsg.text.length > 0;
     }
 
-    return turns;
-  }, [messages, chain, streaming, working]);
+    // 6. 轮次对象复用（局部渲染）：chain 未变化时，userMsg/aiMsg 引用均相同的轮次
+    //    直接复用缓存中的旧 turn 对象（reasonings/extraReasonings/steps 引用保持稳定）。
+    //    流式那一轮（aiMsg 为 stream 条目、每帧重建）引用必不同 → 不会误复用，标记照常生效；
+    //    chain 变化（历史 chain 加载）→ 整批新建，steps 归属重新算。
+    const cache = turnCacheRef.current;
+    const out: Turn[] = [];
+    const keys = new Set<string>();
+    for (const t of turns) {
+      const key = t.userMsg?.id ?? t.aiMsg?.id ?? "";
+      if (key !== "") {
+        keys.add(key);
+        if (!chainChanged) {
+          const prev = cache.get(key);
+          if (prev !== undefined && prev.userMsg === t.userMsg && prev.aiMsg === t.aiMsg) {
+            out.push(prev);
+            continue;
+          }
+        }
+        cache.set(key, t);
+      }
+      out.push(t);
+    }
+    // 清理已不在视图的轮次缓存（消息被隐藏 / 会话切换），防泄漏。
+    for (const k of [...cache.keys()]) {
+      if (!keys.has(k)) cache.delete(k);
+    }
+    return out;
+  }, [messages, chain, streaming, working, chainChanged]);
 }
