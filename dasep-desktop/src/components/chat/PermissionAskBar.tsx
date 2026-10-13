@@ -1,18 +1,37 @@
 /**
- * PermissionAskBar —— 只读档授权弹出层（输入框下方，独立组件）。
+ * PermissionAskBar —— 权限授权弹出层（输入框上方，独立组件）。
  *
- * 链路：模型在只读档调用写/命令类工具 → skill-guard 返回 `ask` → DSH approval 通道
+ * 链路：模型工具调用被判为需审批（skill-guard 的 `ask`，或围栏提权）→ DSH approval 通道
  * → dasep-approval answerer 挂 pending → 本组件轮询 `approval/pending` 取到 →
- * 在**输入框下方**弹一个条（工具名 + 原因 + 「授权 / 禁止操作」两个按钮），
+ * 在**输入框上方**弹一个条（工具名 + 原因 + 两个按钮），
  * **不写入消息列表、不污染上下文**。
  *
- * - 「授权」 → `approval/respond(id, true)` → 本次操作放行，**当前模型回合**内
- *   后续写/命令调用直接放行（模型继续干活）。
- * - 「禁止操作」 → `approval/respond(id, false)` → 本次拒绝，当前回合后续写/命令
- *   调用直接拒绝、不再弹窗（模型收到固定拒绝即停，解决"不断重试/反复输出"）。
+ * ## 按钮文案按作用域区分（`ask.scope`）
+ *
+ * 同一个弹条服务两条来源，语义不同 —— 文案必须跟着变，否则会骗用户：
+ *
+ * | scope | 来源 | 按钮 | 说明行 |
+ * |---|---|---|---|
+ * | `'turn'` | 策略询问（矩阵 `ask` 格） | **本回合允许** | 本回合内同类操作不再询问 |
+ * | `'once'` | 沙箱越界写提权（vendor 只认一次） | **仅本次允许** | 仅本次调用生效 |
+ *
+ * - 「本回合允许」→ `approval/respond(id, true)` → 本次放行，且 `approval-store` 记下
+ *   (会话, 矩阵格子)，**本回合内同格**的后续询问由 skill-guard 直接放行（不再弹条）；
+ *   用户下一条消息 = 新回合 → 记忆清空，重新开始询问。
+ * - 「禁止操作」→ `approval/respond(id, false)` → 本次拒绝；**不写任何回合记忆**
+ *   （拒绝只否掉那一次，同类操作再次发起仍会问）。
  * - 120s 未操作 → 宿主按「禁止」处理（fail-closed），条自然消失。
  *
  * 会话切走（sessionId 为 null）停止轮询并清空；respond 挂起期间不重复拉取/不重复弹。
+ *
+ * ## 日志口径（info）
+ *
+ * 授权链路此前只有 skill-guard 侧的「发起授权询问」一条 info，用户点击之后的
+ * 全链路不可见（`approval/respond` 的 debug 在 level=info 下被丢弃）。这里补三条
+ * info，与 `dasep-tools`（后端 respond）和 `dasep-approval`（answerer settle）对齐：
+ *   - 弹出授权条：id 变化时记一次（同一 id 轮询不重复）；
+ *   - 用户点击允许/禁止：`respond` 入口；
+ *   - 回应结果：`ok` / `consumed`（consumed=false 即静默失败，是「点了没反应」的判据）。
  */
 import { useEffect, useRef, useState } from "react";
 import chat from "../../styles/chat.module.scss";
@@ -26,6 +45,10 @@ const log = uiLogger("dasep-ui.permission-ask");
 /** 轮询间隔（ms）：授权条挂起时模型回合在等，及时拿到用户决定。 */
 const POLL_MS = 800;
 
+/** 说明行文案（按作用域）。 */
+const HINT_TURN = "本回合内同类操作将不再询问";
+const HINT_ONCE = "仅本次调用生效";
+
 interface PermissionAskBarProps {
   /** 组合 RPC 客户端（页面层传入，与 metaRpc 同源）。 */
   rpc: RpcClient;
@@ -37,6 +60,9 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
   const [ask, setAsk] = useState<ApprovalAskView | null>(null);
   // 回应挂起中：期间不轮询拉新、不重复弹（连点防抖）。
   const answeringRef = useRef(false);
+  // 已记过「弹出授权条」的 id：同一 id 反复轮询只记一条；
+  // id 变化（含同回合第二次 ask，如沙箱提权）会再记一条 —— 正是排查「两次 ask」的线索。
+  const loggedAskIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!sessionId) {
@@ -51,6 +77,21 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
         const list = await rpc.approvalPending(sessionId);
         if (!alive) return;
         const first = list.find((a) => a.sessionId === sessionId) ?? null;
+        if (first !== null && loggedAskIdRef.current !== first.id) {
+          loggedAskIdRef.current = first.id;
+          log.info("弹出授权条", {
+            op: "ask",
+            where: "components/chat/PermissionAskBar.tsx#poll",
+            fields: {
+              sessionId,
+              id: first.id,
+              toolName: first.toolName,
+              scope: first.scope,
+              reason: first.reason,
+              pendingCount: list.length,
+            },
+          });
+        }
         // 同 id 保持现状（避免每次轮询重建 DOM/闪烁）。
         setAsk((prev) => (prev?.id === first?.id ? prev : first));
       } catch {
@@ -68,18 +109,35 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
   const respond = async (allow: boolean) => {
     if (!ask || answeringRef.current) return;
     answeringRef.current = true;
+    // 快照当前 ask：await 期间 setAsk(null) 不影响本条日志的字段。
+    const target = ask;
+    log.info(allow ? "用户点击「允许」" : "用户点击「禁止操作」", {
+      op: allow ? "grant" : "reject",
+      where: "components/chat/PermissionAskBar.tsx#respond",
+      fields: { sessionId, id: target.id, toolName: target.toolName, scope: target.scope },
+    });
     try {
-      await rpc.approvalRespond(ask.id, allow);
-      log.debug(allow ? "授权本次操作" : "禁止本次操作", {
-        op: allow ? "grant" : "reject",
+      const res = await rpc.approvalRespond(target.id, allow);
+      // consumed=false 表示该 ask 已超时/已回应/从未存在 —— 条会消失但后端未 settle，
+      // 是「点了允许、模型仍说没权限」最常见的静默失败，必须留痕。
+      log.info(allow ? "允许回应已提交" : "禁止回应已提交", {
+        op: "respond-done",
         where: "components/chat/PermissionAskBar.tsx#respond",
-        fields: { sessionId, toolName: ask.toolName, id: ask.id },
+        fields: {
+          sessionId,
+          id: target.id,
+          toolName: target.toolName,
+          scope: target.scope,
+          ok: res?.ok,
+          consumed: res?.consumed,
+          ...(res?.error !== undefined ? { error: res.error } : {}),
+        },
       });
     } catch (err) {
       log.warn("回应授权失败", {
         op: "respond",
         where: "components/chat/PermissionAskBar.tsx#respond",
-        fields: errorFields(err, { sessionId, id: ask.id }),
+        fields: errorFields(err, { sessionId, id: target.id }),
       });
       toast("操作失败，请重试", { kind: "error" });
     } finally {
@@ -90,13 +148,18 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
 
   if (!ask) return null;
   const text = ask.displayReason?.zh ?? ask.reason;
+  // 作用域决定按钮文案：策略询问可记整回合；围栏提权（vendor 只认本次）不能许诺。
+  const turnScoped = ask.scope === "turn";
   return (
     <div className={chat.permissionAsk} role="alert">
       <span className={chat.permissionAskIcon} aria-hidden="true" />
-      <div className={chat.permissionAskText}>{text}</div>
+      <div className={chat.permissionAskText}>
+        <span className={chat.permissionAskReason}>{text}</span>
+        <span className={chat.permissionAskHint}>{turnScoped ? HINT_TURN : HINT_ONCE}</span>
+      </div>
       <div className={chat.permissionAskActions}>
         <button type="button" className={chat.permissionAskAllow} onClick={() => void respond(true)}>
-          授权
+          {turnScoped ? "本回合允许" : "仅本次允许"}
         </button>
         <button type="button" className={chat.permissionAskDeny} onClick={() => void respond(false)}>
           禁止操作

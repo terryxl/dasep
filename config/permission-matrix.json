@@ -1,0 +1,213 @@
+{
+  "version": 1,
+  "defaultMode": "workspace-write",
+  "modeOrder": ["read-only", "workspace-write", "danger-full-access"],
+
+  "decisions": {
+    "allow": "直接放行，不询问",
+    "ask": "弹出授权条；用户点「本回合允许」后，本回合内同一矩阵格子的后续询问直接放行（下一条用户消息 = 新回合 → 重置），点「禁止操作」或 120s 超时不写任何记忆",
+    "deny": "直接拒绝，不询问；模型应停止并提示用户切档",
+    "hide": "从模型可见的工具清单中摘除（restrict），并保留硬拒兜底",
+    "sandbox": "策略层不判定，交给沙箱围栏处理（围栏拒绝后由模型带成对参数提权 → 一次性审批）"
+  },
+
+  "approvalScope": {
+    "grantScope": "turn",
+    "grantKey": "本表判定出来的格子（source）：tools.<toolGroup> / commands.<commandClass> / paths.protected —— 用户批准的是「一类操作」，不是某个工具名",
+    "turnBoundary": "agent/pre-step 载荷里的 turn 号变化即重置（dasep-skill-guard/src/sections/turn-grants.ts）",
+    "rememberDeny": false,
+    "escalation": "沙箱越界写提权不是本表决策：vendor 明写 applies only to this call → 前端按 scope=once 显示「仅本次允许」",
+    "fallback": "认不出会话 id / callId 时一律按「仅本次」处理（fail-safe：绝不许诺「本回合不再问」）"
+  },
+
+  "enforcement": {
+    "tools": "policy",
+    "commands": "policy",
+    "paths": "sandbox",
+    "protectedPaths": "policy"
+  },
+
+  "commandMatching": {
+    "segment": "命令串先按 ; && || | 与换行拆段，逐段判定；任一段命中更严的类，整条命令取该类",
+    "precedence": ["dangerous", "network", "mutate", "readOnly"],
+    "fallback": "未命中任何类 → 用该档 commands.default",
+    "patternScope": "正则匹配整段命令串（大小写不敏感）",
+    "programScope": "取该段首个 token 的命令名（去掉目录与 .exe/.cmd 扩展名）后精确比对",
+    "disclaimer": "shell 图灵完备，本表只做降噪与审计，不是安全边界；安全边界由沙箱围栏负责"
+  },
+
+  "toolGroups": {
+    "fsRead": ["read", "read_image", "grep", "glob"],
+    "fsWrite": ["write", "edit", "str_replace_editor"],
+    "shell": ["pwsh", "bash"],
+    "codeExec": ["run_code"],
+    "webSearch": ["web_search"],
+    "webFetch": ["web_fetch"],
+    "delegate": ["subagent", "subagent_fork", "subagent_codex", "subagent_claude_code", "send_message", "interrupt_agent", "list_agents", "list_subagent_models"],
+    "workflow": ["workflow", "ralph"],
+    "jobs": ["job_output", "job_list", "job_kill"],
+    "goal": ["get_goal", "create_goal", "update_goal"],
+    "interactive": ["ask_user_question", "todo_write", "present", "skill"],
+    "pluginAdmin": ["plugin_manager"]
+  },
+
+  "commandClasses": {
+    "readOnly": {
+      "programs": ["ls", "dir", "cat", "type", "head", "tail", "less", "more", "wc", "stat", "file", "pwd", "where", "which", "grep", "rg", "find", "echo", "printf", "date", "whoami", "hostname", "env", "printenv", "tree", "du", "df", "basename", "dirname", "realpath", "readlink", "sort", "uniq", "cut", "tr", "diff", "cmp"],
+      "patterns": [
+        "^git\\s+(status|log|diff|show|branch|remote|rev-parse|describe|blame|ls-files|shortlog|reflog|stash\\s+list|config\\s+--get)\\b",
+        "^node\\s+(-v|--version)\\b",
+        "^tsc\\s+--noEmit\\b",
+        "^(npm|pnpm|yarn)\\s+(ls|list|view|outdated|why)\\b"
+      ]
+    },
+    "mutate": {
+      "programs": ["mkdir", "md", "touch", "cp", "copy", "mv", "move", "ren", "rename", "tee", "ln", "mklink", "patch"],
+      "patterns": [
+        "^git\\s+(add|commit|checkout|switch|restore|stash|merge|rebase|cherry-pick|tag|init|config\\s+(--set|--add)|mv|rm\\s+(?!-r|-f)|rmdir)\\b",
+        "^(npm|pnpm|yarn)\\s+(run|test|exec|dlx)\\b",
+        "^(npx|tsc|eslint|prettier|jest|vitest|pytest|make|msbuild|dotnet|go|cargo)\\b",
+        "^rm\\b",
+        "^Remove-Item\\b",
+        "^New-Item\\b",
+        "^Move-Item\\b",
+        "^Copy-Item\\b"
+      ]
+    },
+    "dangerous": {
+      "programs": ["format", "mkfs", "fdisk", "diskpart", "dd", "shutdown", "reboot", "poweroff", "takeown", "icacls", "chmod", "chown", "chgrp", "sudo", "doas", "runas", "reg", "netsh", "sc", "schtasks", "bcdedit", "vssadmin", "cipher", "taskkill"],
+      "patterns": [
+        "^rm\\s+.*(-[a-z]*r|-[a-z]*f|--recursive|--force)\\b",
+        "^(del|erase)\\s+.*/s\\b",
+        "^(rd|rmdir)\\s+/s\\b",
+        "^Remove-Item\\b.*-(Recurse|Force)\\b",
+        "^(Stop-Process|Stop-Computer|Restart-Computer)\\b",
+        "^taskkill\\b.*/f\\b",
+        "^git\\s+(push\\s+.*--force|reset\\s+--hard|clean\\s+-[a-z]*[fdx]|branch\\s+-D|checkout\\s+--\\s)",
+        "^(Start-Process)\\b.*-Verb\\s+RunAs\\b",
+        "^Set-Acl\\b",
+        "^dd\\s+.*of=",
+        "\\|\\s*(sh|bash|zsh|iex|Invoke-Expression)\\b"
+      ]
+    },
+    "network": {
+      "programs": ["curl", "wget", "iwr", "Invoke-WebRequest", "Invoke-RestMethod", "Start-BitsTransfer", "ssh", "scp", "sftp", "rsync", "telnet", "ftp", "ncat", "ping", "tracert", "traceroute", "nslookup", "dig", "winget", "choco", "scoop", "pip", "pip3", "docker"],
+      "patterns": [
+        "^git\\s+(clone|pull|push|fetch|remote\\s+update)\\b",
+        "^(npm|pnpm|yarn)\\s+(install|i|ci|add|remove|uninstall|update|publish|link)\\b",
+        "^pip3?\\s+(install|download)\\b",
+        "^(apt|apt-get|brew|choco|winget|scoop)\\b"
+      ]
+    }
+  },
+
+  "protectedPaths": [
+    "~/.dasep/config/**",
+    "~/.dasep/dsh/profiles/**",
+    "~/.dasep/dsh/credentials.yaml",
+    "**/cordis.patch.yml",
+    "**/dasep.patch.yml",
+    "${workspace}/.git/**"
+  ],
+
+  "policy": {
+    "read-only": {
+      "approval": "never",
+      "tools": {
+        "default": "deny",
+        "fsRead": "allow",
+        "fsWrite": "hide",
+        "shell": "hide",
+        "codeExec": "deny",
+        "webSearch": "allow",
+        "webFetch": "deny",
+        "delegate": "hide",
+        "workflow": "hide",
+        "jobs": "allow",
+        "goal": "allow",
+        "interactive": "allow",
+        "pluginAdmin": "deny"
+      },
+      "commands": {
+        "default": "deny",
+        "readOnly": "allow",
+        "mutate": "deny",
+        "dangerous": "deny",
+        "network": "deny"
+      },
+      "paths": {
+        "readInsideWorkspace": "allow",
+        "readOutsideWorkspace": "allow",
+        "writeInsideWorkspace": "deny",
+        "writeOutsideWorkspace": "deny",
+        "protected": "deny"
+      }
+    },
+
+    "workspace-write": {
+      "approval": "on-request",
+      "tools": {
+        "default": "allow",
+        "fsRead": "allow",
+        "fsWrite": "allow",
+        "shell": "allow",
+        "codeExec": "allow",
+        "webSearch": "allow",
+        "webFetch": "ask",
+        "delegate": "allow",
+        "workflow": "allow",
+        "jobs": "allow",
+        "goal": "allow",
+        "interactive": "allow",
+        "pluginAdmin": "ask"
+      },
+      "commands": {
+        "default": "allow",
+        "readOnly": "allow",
+        "mutate": "allow",
+        "dangerous": "ask",
+        "network": "ask"
+      },
+      "paths": {
+        "readInsideWorkspace": "allow",
+        "readOutsideWorkspace": "allow",
+        "writeInsideWorkspace": "allow",
+        "writeOutsideWorkspace": "sandbox",
+        "protected": "ask"
+      }
+    },
+
+    "danger-full-access": {
+      "approval": "on-request",
+      "tools": {
+        "default": "allow",
+        "fsRead": "allow",
+        "fsWrite": "allow",
+        "shell": "allow",
+        "codeExec": "allow",
+        "webSearch": "allow",
+        "webFetch": "allow",
+        "delegate": "allow",
+        "workflow": "allow",
+        "jobs": "allow",
+        "goal": "allow",
+        "interactive": "allow",
+        "pluginAdmin": "ask"
+      },
+      "commands": {
+        "default": "allow",
+        "readOnly": "allow",
+        "mutate": "allow",
+        "dangerous": "allow",
+        "network": "allow"
+      },
+      "paths": {
+        "readInsideWorkspace": "allow",
+        "readOutsideWorkspace": "allow",
+        "writeInsideWorkspace": "allow",
+        "writeOutsideWorkspace": "allow",
+        "protected": "ask"
+      }
+    }
+  }
+}

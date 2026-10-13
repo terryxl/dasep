@@ -42,6 +42,7 @@
 | 插件 schema | `dasep-plugins/{layer}/{pluginId}/cordis.yml` | 仓库内，Git 托管，运行时只读 |
 | 插件运行时覆盖 | `~/.dasep\config\plugins\{pluginId}.json` | 运行期本机，稀疏 |
 | 本机全局配置（app.json） | `~/.dasep\config\app.json` | 运行期本机，**系统只读** |
+| 权限能力边界矩阵 | `<repo>/config/permission-matrix.json` → `~/.dasep\config/permission-matrix.json` | 仓库内为真源（全量默认值，同 `app.json` 款）；运行期本机只读 |
 | 个人偏好（PREFERENCE.md） | `~/.dasep\storage\PREFERENCE.md` | 运行期本机，**用户可手改**，每行一条纯文本（不进 config 目录，见 §1.3） |
 | DSH（DeepSeek Harness）数据 | `~/.dasep\dsh` | dasep-desktop 壳以 `$DSH_HOME` 环境变量注入（见下） |
 | 桌面端偏好（config.yml） | `~/.dasep\dasep-desktop\config.yml` | 运行期本机，**可读写**；桌面端自己的设置（默认工作空间、模型设置页三个下拉等），**独立于 `IConfigService`**（见 §8） |
@@ -92,6 +93,7 @@ dasep-desktop（Tauri 壳）在拉起 DSH 前注入 `DSH_HOME=<homedir>/.dasep/d
 | --- | --- | --- | --- | --- |
 | **插件私有配置**（各业务插件） | 插件自身业务参数：扫描周期、请求超时、模型参数等 | `dasep-plugins/{layer}/{pluginId}/cordis.yml`（每插件独立文件，禁止合并） | `~/.dasep/config/plugins/{pluginId}.json`（稀疏，只存变更 key） | ① `cordis.yml` 运行时只读，不改写；<br>② 生效值 = `cordis.yml` 默认值 merge 用户稀疏 json；<br>③ 插件不得自行拼配置路径（R5） |
 | **本机 B 类全局配置**（宿主框架横切，不属于任何插件） | 本机通用设置、网络代理、界面语言、启动行为等 | 无独立 schema 文件；**默认值写在宿主框架源码常量** | `~/.dasep/config/app.json` | 属于宿主，不归任何插件；只放本地可篡改 B 类；**禁止放 A 类云端策略** |
+| **平台策略 · 权限能力边界**（三档权限矩阵，被多个 DSH 侧插件共同消费） | 三档（`read-only` / `workspace-write` / `danger-full-access`）× 工具 / 命令 / 路径的决策表；工具名分组、命令分类表、保护路径 | `<repo>/config/permission-matrix.json`（**入库即全量默认值**，与 `app.json` 同款；不分 schema/覆盖两份） | `~/.dasep/config/permission-matrix.json`（用户可手改；系统无写入 API） | 消费方是 `dasep-skill-guard` + `dasep-prompt`（均在 DSH 进程）→ 按 §6.9 **不得挂靠某个插件**，故独立成文件；读取路径经 `getConfigRoot()` 拼出 |
 | **A 类云端管控策略** | feature-flag、硬性业务限额、安全护栏开关 | 管控面后台定义 | **不落地本地文件**，`control-plane` 内存缓存 | 参考 `dasep-manager` 现有 `app_config` 实现；不要写入 `app.json`、不要写入插件配置；云端为唯一权威源 |
 | **公共模块参数**（非插件、非全局的底层组件） | http 客户端默认超时、底层缓存策略、序列化策略等 | **优先：公共模块自身源码常量**；确需对外可配置则进 `~/.dasep/config/app.json` 对应节点 | `~/.dasep/config/app.json` 下对应公共模块子节点 | 若为框架横切能力，可配置项归 `app.json`；若为组件内部固化行为，直接用源码常量、不开放配置；**禁止散落到各插件 `cordis.yml`** |
 | **未来新增 · 插件新增配置项** | 业务插件新增自己的业务参数 | `dasep-plugins/{layer}/{pluginId}/cordis.yml`（插件自己加，不改其它文件） | `~/.dasep/config/plugins/{pluginId}.json`（稀疏） | 遵循一插件一文件；新增插件只新增文件，不修改已有插件文件；**不要往 `app.json` 塞插件业务参数** |

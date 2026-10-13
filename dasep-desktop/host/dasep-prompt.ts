@@ -38,31 +38,38 @@ const RUNTIME_CONTEXT_ENABLED = true
  *
  * 之前这里写死 `workspace-write`，导致即便用户切到只读，注入给模型的文案仍说「可直接增删改文件」，
  * 与真实档位脱钩（2026-10 只读拦截失效排查）。现改为按真实档位生成：
- *  - read-only：明确禁止写文件 / 执行命令，并提示写类工具会被拦一次、需用户切档或授权；
- *  - workspace-write / danger-full-access：保留「可直接操作工作区」措辞，`{{cwd}}` 由 DSH 装配时
- *    插值成当前工作区路径。
+ *  - read-only：明确禁止写文件 / 执行命令，并提示写类工具会被**直接拦下、不提供授权**，需用户切到
+ *    「工作空间写入」或「完全访问」档后重试；
+ *  - workspace-write：区内（工作目录 + 系统临时目录）直接写、无需额外参数；**区外写入被沙箱拒绝**，
+ *    确需时带 `sandbox_permissions` + `justification` **成对**重试一次走用户授权；
+ *  - danger-full-access：围栏关闭、全部本地文件可读写，**不要**再传 escalation 参数；
+ *  - `{{cwd}}` 由 DSH 装配时插值成当前工作区路径。
  *
  * 文本与 dasep-skill-guard 的 `tools/pre-execute` 拦截保持一致：只读档下写 / 命令类工具会被
- * `{ kind: 'deny' }` 一步拦下，模型收到拒绝结果后不应自行重试。
+ * `{ kind: 'deny' }` **一步硬拦**（不弹授权），模型收到拒绝结果后不应自行重试。workspace-write
+ * 档的越界写不经过 skill-guard（它只管只读档），由 fs-sandbox 围栏 + 提权审批处理。
  */
 function buildRuntimeContextText(): string {
   const mode: SandboxMode = getSandboxMode()
   if (mode === 'read-only') {
     return [
-      'Current DASEP permission: read-only. You must NOT create, modify, or delete any files, nor execute any commands.',
-      'If a file-modifying or command-executing tool call is needed, it will be blocked once and the user will be asked to switch the permission or approve — do not retry the blocked call yourself; wait for the user to change the permission.',
+      'Current DASEP permission: read-only. You may read files and search the web, but you must NOT create, modify, or delete any files, nor execute any commands or code, nor fetch web pages (web_fetch), nor install/manage plugins.',
+      'Any file-modifying or command-executing tool call is blocked outright — no approval is offered for it. Do not retry the blocked call yourself; ask the user to switch the permission mode to "workspace-write" or "danger-full-access" if the operation is genuinely needed.',
     ].join('\n')
   }
   if (mode === 'danger-full-access') {
     return [
-      'Current DASEP permission: danger-full-access (full access). You may directly create, modify, and delete files and execute commands under the session workspace: "{{cwd}}". No extra sandbox_permissions / justification arguments are needed.',
-      'If the session is switched to read-only, any file-modifying or command-executing tool call will be blocked once and the user will be asked to switch the permission or approve — do not retry the blocked call yourself; wait for the user to change the permission.',
+      'Current DASEP permission: danger-full-access (full access). The sandbox fence is OFF: you may directly read, create, modify, and delete files anywhere the user account can reach, and execute any command. Do NOT pass `sandbox_permissions` or `justification` — nothing is confined here, so escalating is meaningless.',
+      'One exception asks for approval even here: writing DASEP\'s own protected config (e.g. `~/.dasep/config/**`, `~/.dasep/dsh/profiles/**`, `credentials.yaml`, `*cordis.patch.yml`) and installing/managing plugins. When such a call is pending approval, stop and wait for the user — never edit those files around the gate.',
+      'If the session is switched to read-only, any file-modifying or command-executing tool call is blocked outright; do not retry it yourself — ask the user to switch the permission mode back if the operation is needed.',
     ].join('\n')
   }
   // workspace-write（部署默认档）
   return [
-    'Current DASEP permission: workspace-write (writable). You may directly create, modify, and delete files under the session workspace: "{{cwd}}". No extra sandbox_permissions / justification arguments are needed for file writes.',
-    'If the session is switched to read-only, any file-modifying or command-executing tool call will be blocked once and the user will be asked to switch the permission or approve — do not retry the blocked call yourself; wait for the user to change the permission.',
+    'Current DASEP permission: workspace-write. You may read anywhere; you may directly create, modify, or delete files inside the session workspace "{{cwd}}" and the system temp directory — no `sandbox_permissions` or `justification` is needed for those. The sandbox refuses writes OUTSIDE that boundary.',
+    'If (and only if) a genuinely required file write falls outside the workspace, retry that exact same call once with `sandbox_permissions: "danger-full-access"` AND a one-sentence `justification` — pass BOTH together; a lone `justification` is rejected as malformed. The user is asked to approve that single call; if it is rejected, stop and explain instead of working around it.',
+    'Some calls inside the workspace still require one approval before they run: dangerous/irreversible commands (`rm -rf`, `git reset --hard`, `git clean -fdx`, `git push --force`, `Remove-Item -Recurse`, `chmod`/`reg`/`sudo`-style system changes), networked commands (`npm/pnpm install`, `git push`, `curl`/`wget`/`iwr`, `pip install`), the `web_fetch` tool, installing/managing plugins, and any write to DASEP\'s own protected config (`~/.dasep/config/**`, `~/.dasep/dsh/profiles/**`, `*cordis.patch.yml`, `.git/`). Each approval covers that single call only. When one of these is pending approval, stop and wait for the user\'s decision — do not retry the call, do not paper over it with a different command, and if it is rejected, stop and explain.',
+    'If the session is switched to read-only, any file-modifying or command-executing tool call is blocked outright; do not retry it yourself — ask the user to switch the permission mode back if the operation is needed.',
   ].join('\n')
 }
 

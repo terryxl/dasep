@@ -11,11 +11,13 @@
  * agent 在 dasep-dsh 里执行的写操作（2026-10 只读仍写成功排查的根因）。
  *
  * 本文件把**同一套只读判定**（复用 dasep-skill-guard 的实现，见 `installSkillGuard`）
- * 装进 **DSH 进程**，与下列三者同进程：
+ * 装进 **DSH 进程**，与下列四者同进程：
  *   - agent 循环 / `tools/pre-execute` 瀑布发射点（DSH 内核 core/tools）；
  *   - `sandbox-mode-store` 的写入方 `dasep-tools`（`dasep/sandbox/setMode` RPC 的 handler）；
- *   - `dasep-prompt`（系统提示里注入运行时上下文档位、按 `getSandboxMode()` 动态生成）。
- * 同进程 ⇒ 同 `dasep-common` 模块实例 ⇒ 档位「一处写入（UI 切档）、拦截处即读到」。
+ *   - `dasep-prompt`（系统提示里注入运行时上下文档位、按 `getSandboxMode()` 动态生成）；
+ *   - `dasep-approval` answerer + `approval-store`（回合级授权记忆 must 与拦截器同实例）。
+ * 同进程 ⇒ 同 `dasep-common` 模块实例 ⇒ 档位「一处写入（UI 切档）、拦截处即读到」，
+ * 授权「一处写入（用户点允许）、拦截处即放行」。
  *
  * ## 加载方式
  *
@@ -33,13 +35,46 @@
  * `@deepseek-ai/schemastery` 同理），不留任何相对路径假设。
  */
 import { installSkillGuard } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts'
+import { installToolHiding } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/tool-hiding.ts'
+import { installTurnGrants } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/turn-grants.ts'
 
 export const name = 'dasep-skill-guard'
 
 /**
- * cordis 装配入口：订阅 `tools/pre-execute` 瀑布。
- * `ctx` 是 DSH 注入的 cordis Context（具备 `on`），结构化断言仅取用到的面。
+ * ⚠️ **刻意不写 `export const inject = ['tools']`**：那样会让整个插件等 `tools` 就绪才激活——
+ * 万一该作用域拿不到 `tools`，连 `tools/pre-execute` 的硬拒（`guards.ts`）都一起失效。
+ * 这里改成 `installSkillGuard` **无条件先装**，只有 `hide` 执行段（`tool-hiding.ts`）需要 `tools`
+ * （`ctx.tools.schemas(agent)` 拿真实工具名）→ 按「当场试 → 等就绪 → 最后降级」三级处理。
+ */
+function mountToolHiding(ctx: unknown): void {
+  const c = ctx as {
+    tools?: unknown
+    inject?: (deps: string[], cb: (scoped: unknown) => void) => void
+  }
+  if (c.tools !== undefined) {
+    installToolHiding(ctx)
+    return
+  }
+  if (typeof c.inject === 'function') {
+    // 服务晚就绪（patch insert 早于 base bundle）：等它就绪再挂隐藏段；此处不影响硬拒。
+    c.inject(['tools'], (scoped) => installToolHiding(scoped))
+    return
+  }
+  // 既没服务也没 inject：交给 installToolHiding 自己 warn 降级（hide → deny 兜底）。
+  installToolHiding(ctx)
+}
+
+/**
+ * cordis 装配入口：三条强制手段同进程装配——
+ *   ① `tools/pre-execute` 瀑布（allow / ask / deny 的单次调用决策，见 guards.ts）；
+ *   ② `agent/created` + 档位订阅（`hide` 的真隐藏，见 tool-hiding.ts）；
+ *   ③ `agent/pre-step` + `agent/disposed`（回合边界 → 回合级授权记忆的重置，见 turn-grants.ts）。
+ * 三者都按 `config/permission-matrix.json` 的当前档策略工作；`hide` 失败时回落 ① 的硬拒。
+ * ③ 与 ① 必须同进程：它们共享 `approval-store`（回合记忆）这个模块单例。
+ * `ctx` 是 DSH 注入的 cordis Context，结构化断言仅取用到的面。
  */
 export function apply(ctx: unknown): void {
   installSkillGuard(ctx as never)
+  installTurnGrants(ctx)
+  mountToolHiding(ctx)
 }

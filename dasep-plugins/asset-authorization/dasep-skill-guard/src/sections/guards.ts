@@ -1,52 +1,84 @@
 /**
- * skill / 连接器授权拦截（业务逻辑，与装配入口 index 分离，见 §3.1.1）。
+ * 三档权限拦截（业务逻辑，与装配入口 index 分离，见 §3.1.1）。
  *
- * ## 本插件的唯一职责：把「能不能用」在执行点拦下来
+ * ## 本插件在权限体系里的位置
  *
- * 判定本身归 `dasep-rbac`（`ctx.dasepRbac.canUse`）；本插件只负责在 skill / 连接器
- * 每次使用前拦截、不过则拒。授权 ≠ 额度 ≠ 审核 ≠ 护栏，本插件只做授权这一层。
+ * 系统权限是**一条轴**（这台机器能做什么），判定点在 **DSH 进程**的
+ * `tools/pre-execute` 瀑布。本文件是这条轴的**策略闸门**：
  *
- * ## 接缝：DSH 原生 `tools/pre-execute` 瀑布（已从 dasep 自有钩子迁移）
+ *   档位（UI 权限按钮）→ `dasep/sandbox/setMode` RPC → `sandbox-mode-store` 内存镜像
+ *     → 本插件每次工具调用前读档 + 读矩阵 → allow / deny / ask
+ *       → 围栏（`fs-sandbox` / `pwsh-sandbox`）负责**路径边界**，本层不重复判（防空弹窗）
  *
- *  `ctx.on('tools/pre-execute', (exec, next) => PreToolDecision)`：每次**工具调用之前**。
- *  `next()` 语义：`return next()` 委托放行；返回 `{ kind: 'deny', reason }` 拒绝本次工具调用
- *  （fail-closed）；返回 `{ kind: 'ask', reason, displayReason }` 则由 DSH 原生 approval
- *  通道询问用户（allowed-once 放行一次 / rejected 拒绝）。`exec.name` 为被调工具名。
- *  边界说明见 `dsh-capability.zh.md §4.5b`（本瀑布归 skill-guard，`agent/pre-step` 归 input-gate）。
+ * 业务权限（rbac / entitlement / approval / guardrail）是**另一条轴**，见
+ * `docs/dasep/permission-model.zh.md` §7；将来与本层在同一个决策出口合流
+ * （「N 个决策源 → 1 个决策 → 1 个审批」），本文件的 `decideToolCall` 就是那个出口的雏形。
  *
- * ## 只读档拦截（2026-10 重构 → 2026-10 授权问答）
+ * ## 决策来源：`config/permission-matrix.json`（唯一真源）
  *
- * 原 escalation 参数归一化（补/删 `sandbox_permissions` / `justification`）**不再可行**：
- * DSH 在 `createExecution` 里对 `exec.arguments` 先 `snapshotJsonValue` 再 `deepFreeze`
- * （vendor `core/tools/src/index.ts`），且 `tools/pre-execute` 的 `PreToolDecision` 只有
- * allow/deny/cancel/ask，`allow` 不带参数 payload——所以在这个接缝上**无法改写参数**，
- * 也就无法"自动补全 sandbox_permissions"。且 dasep 用 fs-local（sandboxMode=undefined）
- * 替换了 confining 的 fs-sandbox，写工具 schema 不广告 escalation 字段——模型本就不该带。
+ * 拦截**不再硬编码工具名**。每次调用都走 `dasep-common` 的判定引擎：
+ * `decideToolCall(matrix, { name, args, mode })` → `{ decision, source, ... }`，
+ * 决策词表 `allow` / `ask` / `deny` / `hide` / `sandbox`（`tools.<分组>` →
+ * `commands.<命令类>` → `paths.protected` 依次 meet 合并，最严者胜）。
  *
- * 只读档的行为（v3，授权问答版）：
- *   - **可写(workspace-write) / 完全控制(danger-full-access)**：直接放行（`next()`）。
- *   - **只读(read-only)**：对写/命令类工具返回 `{ kind: 'ask' }`（vendor 原生语义）→
- *     弹输入框下方的授权条：
- *       - 用户**授权** → allowed-once → 本次调用放行，且当前模型回合（turn）内后续
- *         写/命令调用直接放行（`approval-store` 回合授权标记 ≥ 回合开始时刻）；
- *       - 用户**禁止** → rejected → 本次拒绝，且当前回合后续写/命令调用直接拒绝
- *         （不再弹窗、模型收到固定拒绝即停，解决"不断重试/反复输出"）；
- *       - 120s 未操作 → 按「禁止」处理（fail-closed，不挂起模型）。
- *   授权/拒绝的**回合语义**由 `agent/pre-step` 的 `turn` 号维护：新回合第一步前重置
- *   「本回合开始时刻」，旧回合的授权/拒绝标记自然失效。
+ * 矩阵按 **mtime 缓存**读取（`~/.dasep/config/permission-matrix.json`，经 `getConfigRoot()`）：
+ * 用户手改矩阵**立即生效**，不用重启 DSH；文件不可用则降级到内置兜底表（只读档仍会拦写/命令），
+ * **绝不抛异常**——拦截器抛异常会让工具调用失败、模型反复重试（2026-10-13 线上事故根因）。
  *
- * 当前档由 `setSandboxMode()` 注入（宿主/桥按会话投影喂入 `dasep-common` 的
- * `sandbox-mode-store`，见 `useSessionPermission` → `dasep/sandbox/setMode` RPC）；
- * 缺省回退部署档 `workspace-write`（与 preset-dasep.yml sandbox-policy.mode 一致）。
+ * ## 三档行为（v1，2026-10-13）
+ *
+ * | 档 | 工具层 | 命令层 | 保护路径 |
+ * |---|---|---|---|
+ * | 只读 | 写 / 命令 / 代码执行 / 联网抓取 / 委派 / 工作流 / 装插件 → **拒**（`hide`/`deny`，不问） | 白名单外一律拒 | 拒 |
+ * | 工作空间写入 | 放行；`web_fetch`、`plugin_manager` → **询问** | 危险 / 联网类 → **询问** | **询问** |
+ * | 完全访问 | 放行；`plugin_manager` → 询问 | 放行 | 询问 |
+ *
+ * ⭐ **`ask` 复用现有授权通道，且作用域是「本回合 + 同格」**：返回 `{ kind: 'ask' }` →
+ * DSH `ApprovalService` → `approval/request` 瀑布 → `dasep-approval` answerer 挂
+ * `approval-store` pending → 输入框上方那条授权条（`PermissionAskBar`）——与围栏提权审批
+ * **同一条通道、同一个弹条**。
+ *   - 「同格」= 矩阵判定出的 `source`（`tools.webFetch` / `commands.dangerous` /
+ *     `paths.protected`）。用户点「本回合允许」后，**本回合内同格**的后续询问直接放行
+ *     （`hasTurnGrant`，见下方「回合级授权记忆」），下一条用户消息（新回合）重新开始问。
+ *   - 点「禁止操作」/ 120s 超时 = `rejected`，**不写任何回合记忆**（拒绝只否掉那一次）。
+ *   - 沙箱提权那条（vendor `approveEscalation`）**不走**本层的记忆：vendor 明写
+ *     "applies only to this call"，前端按 `scope='once'` 显示「仅本次允许」。
+ *
+ * ⭐ **`hide` 由 `tool-hiding.ts` 真正执行**（`agent.ctx.tools.restrict({ deny })`，在
+ * `agent/created` 时按当前档挂限制、切档时重算）：隐藏成功的工具**根本不在模型清单里**，
+ * 本文件自然收不到它的 `tools/pre-execute`。这里仍把 `hide` 按 `deny` 处理，是**兜底**——
+ * hide 执行失败（名字未注册 / agent 作用域不可用）时退化成「看得见但一调就被拒」，绝不放开。
+ *
+ * ## ⚠️ 防双弹窗（这条不能删）
+ *
+ * 若本次调用**自带提权申请**（参数含成对 `sandbox_permissions` + `justification`），
+ * 说明它已经会走围栏自己的审批（vendor `approveEscalation`）。此时本层把 `ask` **降级为放行**，
+ * 让围栏去问 —— 否则同一次调用会弹两次审批（2026-10-13 事故：`approval/asked` ×2、
+ * `decided` ×1、回合永久挂起）。
+ *
+ * ## v1 未做的事（别当成已做）
+ *
+ * - **`paths.writeInside/OutsideWorkspace` 不判定**：矩阵 `enforcement.paths = sandbox`，
+ *   路径边界归围栏；本层只判 `paths.protected`（保护路径）。
+ * - **没有「本回合拒绝记忆」**：用户拒绝只否掉那一次调用；同类操作再次发起仍会询问
+ *   （不替模型把一整类操作封死一整个回合）。
+ * - **命令分类只是降噪 / 审计**：shell 图灵完备（`pwsh -EncodedCommand`、`bash -c`、变量拼接、
+ *   写脚本再跑……），静态白名单必被绕过；真边界是沙箱围栏。
+ * - **档位仍是两份事实源**（vendor `ctx.sandboxPolicy` vs `sandbox-mode-store` 镜像），
+ *   靠前端同时推，可能不同步（P6）。
  */
-import type { DasepContext } from 'dasep-common'
 import {
+    decideToolCall,
+    describeVerdict,
     getDefaultLogger,
     getSandboxMode,
-    getTurnGrantedAt,
-    getTurnRejectedAt,
-    markTurnRejected,
+    hasTurnGrant,
+    loadPermissionMatrix,
+    registerPolicyAsk,
+    requestsSandboxEscalation,
+    type PermissionVerdict,
     type SandboxMode,
+    type ToolCallInput,
 } from 'dasep-common'
 
 function currentMode(): SandboxMode {
@@ -57,119 +89,139 @@ function currentMode(): SandboxMode {
     }
 }
 
-/** 会修改用户文件 / 执行命令的工具名——只读档下需要拦下的一组。 */
-const MUTATING_TOOLS: ReadonlySet<string> = new Set([
-    // 文件写类（tool-fs / str-replace-editor）
-    'write',
-    'edit',
-    'str_replace_editor',
-    // 命令执行类（tool-pwsh / tool-bash）
-    'pwsh',
-    'bash',
-])
-
-/** 只读档下的拒绝文案（模型收到后应停下，把选择权交给用户）。 */
-const READONLY_DENY_REASON =
-    '当前会话为只读模式，禁止修改文件或执行命令。请在输入框下方的权限按钮切换到「工作空间写入」或「完全访问」；本回复中若已询问过授权，请勿再重试被拒的操作。'
-
-/** 只读档授权条的展示文案（前端授权条 + 模型侧可见的询问理由）。 */
-const READONLY_ASK_DISPLAY = {
-    en: 'The session is read-only. The model wants to modify a file or run a command. Allow it once for this reply, or block it to stop this request.',
-    zh: '当前为只读模式，模型请求修改文件或执行命令。授权后本次回复内允许继续，禁止则停止本次请求。',
+/** 从 DSH 的 `ToolExecution` 上取出本层需要的三个字段（结构化断言，不 import vendor 类型）。 */
+interface ExecFacts {
+    name: string
+    args: unknown
+    /** agent.id = SessionId；缺失时无法做回合记忆（退化成每次都问）。 */
+    sessionId?: string
+    /** 工具调用 id：与审批请求的 callId 一致，用来把「这是策略询问」告诉 answerer。 */
+    callId?: string
 }
 
-/** 会话级「回合授权状态」：记录最近一次 agent/pre-step 的回合开始时刻。 */
-interface TurnState {
-    /** 最近一次 pre-step 的回合号（变化 = 新回合）。 */
-    turn: number
-    /** 该回合开始时刻（epoch ms；授权/拒绝标记只有 ≥ 该时刻才在本回合生效）。 */
-    startedAt: number
+function execFacts(execRaw: unknown): ExecFacts {
+    const exec = (execRaw ?? {}) as { name?: unknown; arguments?: unknown; agent?: unknown; callId?: unknown }
+    const agent = exec.agent as { id?: unknown } | undefined
+    return {
+        name: typeof exec.name === 'string' ? exec.name : '',
+        args: exec.arguments ?? {},
+        ...(typeof agent?.id === 'string' && agent.id !== '' ? { sessionId: agent.id } : {}),
+        ...(typeof exec.callId === 'string' && exec.callId !== '' ? { callId: exec.callId } : {}),
+    }
 }
-
-/** 会话级回合状态表（agent.id = SessionId；只读档拦截时惰性创建，会话量小无回收压力）。 */
-const turnStateBySession = new Map<string, TurnState>()
 
 /**
- * 订阅工具调用前的授权强制点（DSH 原生 `tools/pre-execute` 瀑布；`ctx.on` 是 cordis
+ * 订阅工具调用前的权限强制点（DSH 原生 `tools/pre-execute` 瀑布；`ctx.on` 是 cordis
  * effect：scope 销毁自动注销）。
  *
- * 只读档下对写/命令类工具返回 `{ kind: 'ask' }` 走授权问答；已决回合（授权/拒绝）按
- * 标记直接放行/拒绝，不再重复询问；可写/完全控制档直接放行（真实操作）。
- *
- * TODO(授权判定)：实现 fail-closed 判定后，从 `exec.name` 取工具名 → 区分 kind
- * （skill / connector）→ `ctx.dasepRbac.canUse(kind, name)`：
- *   - 单机（未装配 `ctx.dasepRbac`）→ 放行（本地档自配可用）；
- *   - 清单未就绪 / 未授权 → 返回 `{ kind: 'deny', reason }`（fail-closed，模型收到拒绝结果）。
+ * 决策按 `config/permission-matrix.json` 走（见文件头）；任何异常都 fail-closed 拒绝本次
+ * 写 / 命令类调用，并把原因回给模型，避免「异常 → 工具失败 → 模型重试」的循环。
  */
-export function installSkillGuard(ctx: DasepContext): void {
-    // 回合边界：agent 每步（每次调模型）前触发，payload 带 turn 号。
-    // 新回合第一步 → 重置本回合开始时刻；同回合内 pre-execute 用它与授权/拒绝标记比较。
-    // ⚠️ 必须 return next() 委托放行：本监听只记录回合状态，绝不阻断/短路 pre-step
-    // 瀑布——否则 agent 每步的 PreStepDecision 无人接续、整轮立即终止（2026-10-13 线上事故根因）。
-    ctx.on('agent/pre-step', (payload: { agent?: { id?: string }; turn?: number }, next: () => Promise<unknown>) => {
-        const sessionId = payload?.agent?.id
-        if (typeof sessionId === 'string' && sessionId !== '') {
-            const turn = typeof payload?.turn === 'number' ? payload.turn : 0
-            const prev = turnStateBySession.get(sessionId)
-            if (prev === undefined || prev.turn !== turn) {
-                turnStateBySession.set(sessionId, { turn, startedAt: Date.now() })
-            }
-        }
-        return next()
-    })
+export function installSkillGuard(ctx: { on: (event: string, listener: (exec: unknown, next: () => Promise<unknown>) => unknown) => unknown }): void {
+    ctx.on('tools/pre-execute', (execRaw, next) => {
+        const facts = execFacts(execRaw)
+        // 名字缺失的调用本层无法判定（DSH 侧对未知工具另有 UNKNOWN_TOOL 处理）→ 不插手。
+        if (facts.name === '') return next()
 
-    ctx.on('tools/pre-execute', (exec: { name?: string; agent?: { id?: string } }, next: () => Promise<unknown>) => {
-        // 只读档 + 写/命令类工具 → 走授权问答（ask），已决回合直接放行/拒绝。
         try {
-            if (exec?.name !== undefined && MUTATING_TOOLS.has(exec.name) && currentMode() === 'read-only') {
-                const sessionId = exec?.agent?.id
-                // 无 agent 的调用无法路由授权（fail-closed：直接拒绝，不弹窗）。
-                if (typeof sessionId !== 'string' || sessionId === '') {
-                    return { kind: 'deny', reason: READONLY_DENY_REASON } as never
-                }
-                const st = turnStateBySession.get(sessionId)
-                const startedAt = st?.startedAt ?? 0
-                // 本回合已拒绝（用户点「禁止操作」或超时）→ 后续写/命令直接拒绝，不再询问。
-                const rejectedAt = getTurnRejectedAt(sessionId)
-                if (rejectedAt !== undefined && rejectedAt >= startedAt) {
-                    return { kind: 'deny', reason: READONLY_DENY_REASON } as never
-                }
-                // 本回合已授权（用户点「授权」）→ 本次调用放行，工具真实执行。
-                const grantedAt = getTurnGrantedAt(sessionId)
-                if (grantedAt !== undefined && grantedAt >= startedAt) {
-                    return next()
-                }
-                // 未决 → ask：DSH approval 通道弹输入框下方的授权条（授权/禁止操作）。
-                // ⚠️ 用进程级默认 logger（getDefaultLogger）而非 ctx.dasepLogger：
-                // dasepLogger 从未被 provide，事件回调（runtime 激活）里访问它必然抛
-                // `cannot get property "dasepLogger" without inject` → 拦截器异常 →
-                // 工具调用失败 → 模型收到错误反复重试（2026-10-13 线上事故根因）。
-                getDefaultLogger('dasep-skill-guard').info('只读档发起授权询问', {
-                    where: 'dasep-skill-guard/guards',
-                    fields: { name: exec.name, mode: currentMode(), sessionId },
-                })
-                return {
-                    kind: 'ask',
-                    reason: READONLY_DENY_REASON,
-                    displayReason: READONLY_ASK_DISPLAY,
-                } as never
-            }
+            const mode = currentMode()
+            const input: ToolCallInput = { name: facts.name, args: facts.args, mode }
+            const matrix = loadPermissionMatrix() // 永不抛：读不到就降级兜底
+            const verdict = decideToolCall(matrix, input)
+            return applyVerdict(input, verdict, facts, next)
         } catch (err) {
-            // 判档失败 = 权限状态不可信 → fail-closed 拒绝本次写/命令（模型收到固定拒绝即停），
-            // 并记本回合拒绝（后续同类调用直接拒绝、不再弹窗）——杜绝「报错后不断重试/反复输出」。
-            try {
-                const sid = exec?.agent?.id
-                if (typeof sid === 'string' && sid !== '') markTurnRejected(sid)
-            } catch { /* 标记失败不阻断拒绝本身 */ }
-            getDefaultLogger('dasep-skill-guard').warn('工具权限判定失败，已安全拒绝本次操作', {
+            // 判定异常 = 权限状态不可信 → fail-closed 拒绝本次调用（模型收到固定拒绝即停）。
+            getDefaultLogger('dasep-skill-guard').warn('权限判定失败，已安全拒绝本次操作', {
                 where: 'dasep-skill-guard/guards',
-                fields: { name: exec?.name ?? '', error: String(err) },
+                fields: { name: facts.name, error: String(err) },
             })
             return {
                 kind: 'deny',
-                reason: '权限判定异常，本次操作已被安全拒绝。请勿重试被拒的操作；如持续出现，请切换到「工作空间写入」或「完全访问」档。',
-            } as never
+                reason: '权限判定异常，本次操作已被安全拒绝。请勿重试被拒的操作；如持续出现，请让用户检查权限配置（~/.dasep/config/permission-matrix.json）。',
+            }
         }
-        return next()
     })
+}
+
+/** 把判定结果落到 DSH 决策（allow / deny / ask），并留下可排查的 info 日志。 */
+function applyVerdict(
+    input: ToolCallInput,
+    verdict: PermissionVerdict,
+    facts: ExecFacts,
+    next: () => Promise<unknown>,
+): unknown {
+    const log = getDefaultLogger('dasep-skill-guard')
+
+    // ⭐ 防双弹窗：本次调用自带提权参数 → 围栏会自己问，本层让位（不重复 ask）。
+    if (verdict.decision === 'ask' && requestsSandboxEscalation(input.args)) {
+        log.info('授权让位给沙箱围栏（本次调用自带提权参数，避免二次弹窗）', {
+            where: 'dasep-skill-guard/guards',
+            fields: { name: input.name, mode: input.mode, source: verdict.source },
+        })
+        return next()
+    }
+
+    const text = describeVerdict(input, verdict)
+
+    if (verdict.decision === 'ask') {
+        // ⭐ 回合级授权记忆：本回合内**同一格**（矩阵 source）已获用户批准 → 直接放行。
+        if (facts.sessionId !== undefined && hasTurnGrant(facts.sessionId, verdict.source)) {
+            log.info('本回合已授权，同格调用直接放行（不重复弹授权条）', {
+                where: 'dasep-skill-guard/guards',
+                fields: {
+                    name: input.name,
+                    mode: input.mode,
+                    source: verdict.source,
+                    sessionId: facts.sessionId,
+                    ...verdict.commandClass !== undefined ? { commandClass: verdict.commandClass } : {},
+                },
+            })
+            return next()
+        }
+
+        log.info('发起授权询问', {
+            where: 'dasep-skill-guard/guards',
+            fields: {
+                name: input.name,
+                mode: input.mode,
+                source: verdict.source,
+                sessionId: facts.sessionId ?? '',
+                callId: facts.callId ?? '',
+                ...verdict.commandClass !== undefined ? { commandClass: verdict.commandClass } : {},
+                ...verdict.command !== undefined ? { command: verdict.command } : {},
+                ...verdict.protectedPath !== undefined ? { protectedPath: verdict.protectedPath } : {},
+                reason: text.reason,
+            },
+        })
+        // 登记「这次调用是策略询问（可本回合记忆）而非围栏提权（仅本次）」——answerer 按
+        // callId 取回，前端据此显示「本回合允许」。登记失败不影响询问本身。
+        if (facts.callId !== undefined && facts.sessionId !== undefined) {
+            registerPolicyAsk(facts.callId, facts.sessionId, verdict.source)
+        }
+        return {
+            kind: 'ask',
+            reason: text.reason,
+            ...text.displayReason !== undefined ? { displayReason: text.displayReason } : {},
+        }
+    }
+
+    if (verdict.decision === 'deny' || verdict.decision === 'hide') {
+        log.info('权限拦截：拒绝本次调用', {
+            where: 'dasep-skill-guard/guards',
+            fields: {
+                name: input.name,
+                mode: input.mode,
+                source: verdict.source,
+                ...verdict.toolGroup !== undefined ? { toolGroup: verdict.toolGroup } : {},
+                ...verdict.commandClass !== undefined ? { commandClass: verdict.commandClass } : {},
+                // hide 本该让模型看不到这个工具（tool-hiding.ts）。走到这里说明隐藏没生效
+                // （名字未注册 / agent 作用域不可用），故按 deny 兜底 —— 日志标出来便于定位。
+                ...verdict.decision === 'hide' ? { hideFallback: '工具未被隐藏（hide 未生效），此处按 deny 兜底拒绝' } : {},
+            },
+        })
+        return { kind: 'deny', reason: text.reason }
+    }
+
+    // allow / sandbox（sandbox = 交给围栏）→ 委托放行。
+    return next()
 }

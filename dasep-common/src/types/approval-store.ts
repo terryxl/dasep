@@ -1,19 +1,48 @@
 /**
- * 进程内「只读档授权问答」共享 store（dasep-common / types）。
+ * 进程内「授权问答」共享 store（dasep-common / types）。
  *
- * 链路（只读档写/命令类工具被 skill-guard 拦下时）：
+ * ## 链路
  *
- *   模型工具调用 → skill-guard `tools/pre-execute` 返回 `{ kind: 'ask' }`
- *     → vendor serviceAsk → ApprovalService.request → `approval/request` 瀑布
- *     → dasep-approval answerer（DSH 进程插件）调本模块 `askForApproval` 挂 pending
- *     → 前端轮询 `dasep/approval/pending` 取到 → 输入框下方弹出授权条
- *     → 用户点「授权/禁止操作」 → `dasep/approval/respond` → 本模块 settle
- *     → answerer 把 outcome 返回瀑布 → allowed-once=放行一次 / rejected=拒绝并停止本回合
+ * 模型工具调用 → skill-guard `tools/pre-execute` 返回 `{ kind: 'ask' }`
+ *   → vendor `serviceAsk` → `ApprovalService.request` → `approval/request` 瀑布
+ *   → dasep-approval answerer（DSH 进程插件）调本模块 `askForApproval` 挂 pending
+ *   → 前端轮询 `dasep/approval/pending` 取到 → 输入框上方弹出授权条
+ *   → 用户点「允许/禁止」 → `dasep/approval/respond` → 本模块 settle
+ *   → answerer 把 outcome 返回瀑布 → `allowed-once`=放行 / `rejected`=拒绝
  *
- * 与 sandbox-mode-store 同款「同进程单例」：answerer 插件（DSH 进程）写 pending，
- * dasep-tools 控制器（DSH 进程）供前端查询/回应，共享同一个模块实例。
- * 审计（approval/asked + approval/decided 落会话日志）由 ApprovalService 自动完成，本模块不管。
+ * ## 两种作用域（2026-10-13 起）
+ *
+ * 同一个弹条服务两条来源，**作用域不同**，前端按钮文案按 `scope` 区分：
+ *
+ * | 来源 | scope | 语义 |
+ * |---|---|---|
+ * | 策略询问（矩阵决策为 `ask`） | `'turn'` | 授权后**本回合内同格**（同一工具组 / 命令类 / 保护路径）的后续询问直接放行 |
+ * | 沙箱提权（vendor `approveEscalation`） | `'once'` | 仅本次生效 —— vendor 明写 "applies only to this call"，记忆无从生效 |
+ *
+ * 「同格」的键就是矩阵判定出来的 `source`（`tools.webFetch` / `commands.dangerous` /
+ * `paths.protected`）——即用户批准的是**一类操作**，不是一个工具名。
+ *
+ * ⚠️ **为什么不能把作用域塞进 approval 通道的返回值**：vendor
+ * `user-approval/src/index.ts#decide` 会把非词表返回归一成 `unavailable`
+ * （`OUTCOMES.includes(outcome) ? outcome : 'unavailable'`），`allowed-once` 是唯一授权值。
+ * 所以回合记忆**只能存在本模块**（同进程单例），由 skill-guard 在下一次
+ * `tools/pre-execute` 时读取 —— 这也是 `approval-store` 必须与拦截器同进程的原因。
+ *
+ * ## 回合边界
+ *
+ * 靠 `agent/pre-step` 的载荷 `{ agent, turn, step }`：`noteTurn` 发现 `turn` 变化即清空该会话
+ * 的已授权集合（`turn-grants.ts` 订阅）。因此「授权一次」只覆盖**当前回合**，用户下一条消息
+ * （新回合）重新开始询问。
+ *
+ * ## 与 sandbox-mode-store 同款
+ *
+ * 「同进程单例」：answerer 插件（DSH 进程）写 pending，dasep-tools 控制器（DSH 进程）
+ * 供前端查询/回应，skill-guard（DSH 进程）读回合授权 —— 共享同一个模块实例。
+ * 审计（`approval/asked` + `approval/decided` 落会话日志）由 ApprovalService 自动完成，本模块不管。
  */
+
+/** 授权作用域：`turn`=本回合内同格不再询问；`once`=仅本次生效。 */
+export type ApprovalScope = 'turn' | 'once'
 
 /** 一次授权问答的展示信息（前端授权条用）。 */
 export interface ApprovalAskView {
@@ -21,14 +50,21 @@ export interface ApprovalAskView {
     id: string
     /** 会话 id（agent.id = SessionId）。 */
     sessionId: string
-    /** 被拦工具名（write / edit / str_replace_editor / pwsh / bash）。 */
+    /** 被拦工具名（write / edit / str_replace_editor / pwsh / bash / web_fetch …）。 */
     toolName: string
-    /** 模型侧原因（skill-guard 的拒绝/询问文案）。 */
+    /** 模型侧原因（skill-guard 的询问文案 / 围栏提权的 justification）。 */
     reason: string
     /** 展示文案（zh/en；前端优先取 zh）。 */
     displayReason?: { readonly en: string; readonly [locale: string]: string }
     /** 发起时刻（epoch ms，前端可显示超时倒计时）。 */
     askedAt: number
+    /**
+     * 作用域（前端据此渲染按钮与说明）。
+     * 默认 `'once'` —— 认不出来源时**绝不**许诺「本回合不再问」（fail-safe 方向）。
+     */
+    scope: ApprovalScope
+    /** 同格判定的键（矩阵 `source`，如 `tools.webFetch`）；仅 `scope === 'turn'` 时存在。 */
+    grantKey?: string
 }
 
 /** 授权问答的最终结果（与 approval 通道 outcome 对齐）。 */
@@ -46,56 +82,123 @@ export const APPROVAL_ASK_TIMEOUT_MS = 120_000
 
 const pending = new Map<string, PendingEntry>()
 
-/* ── 回合级授权/拒绝标记 ─────────────────────────────────────────────────────────
- * 「授权后继续」= 授权一次，**当前模型回合**内后续写/命令调用直接放行；「禁止后停止」
- * = 拒绝一次，当前回合后续写/命令调用直接拒绝、不再弹窗。
- * skill-guard 在 pre-step 记录每回合开始时刻（turnStartAt），pre-execute 时比较
- * 标记时刻 ≥ turnStartAt 判定本回合是否已决。标记由 respond/超时写入（同进程单例）。
+/* ── 回合级授权记忆 ──────────────────────────────────────────────────────────────
+ * 键 = (sessionId, 矩阵 source)。回合号变化即整表失效（noteTurn）。
+ * ⚠️ 只记「已批准」，**不记「已拒绝」**：拒绝只否掉那一次调用；同类操作再发起仍会询问
+ * （交给模型自己去判断要不要换做法，而不是我们替它把一整类操作封死一整个回合）。
  * --------------------------------------------------------------------------- */
 
-const turnGrantedAt = new Map<string, number>()
-const turnRejectedAt = new Map<string, number>()
-
-/** 记录本回合已授权（respond allow=true 时写）。 */
-export function markTurnGranted(sessionId: string): void {
-    turnGrantedAt.set(sessionId, Date.now())
+interface TurnState {
+    /** 当前回合号（来自 `agent/pre-step` 载荷）。 */
+    turn: number
+    /** 本回合内已获授权的格子（矩阵 source）。 */
+    granted: Set<string>
 }
 
-/** 记录本回合已拒绝（respond allow=false / 超时未操作时写）。 */
-export function markTurnRejected(sessionId: string): void {
-    turnRejectedAt.set(sessionId, Date.now())
+const turns = new Map<string, TurnState>()
+
+/**
+ * 记录会话当前回合号（`agent/pre-step` 时调）。回合号变化 → 清空该会话已授权集合。
+ * 同回合重复调用是幂等的（每个 step 都会来一次，不能把手里的授权冲掉）。
+ */
+export function noteTurn(sessionId: string, turn: number): void {
+    const prev = turns.get(sessionId)
+    if (prev !== undefined && prev.turn === turn) return
+    turns.set(sessionId, { turn, granted: new Set() })
 }
 
-/** 最近一次授权时刻（无则 undefined）。 */
-export function getTurnGrantedAt(sessionId: string): number | undefined {
-    return turnGrantedAt.get(sessionId)
+/** 本回合内该格子是否已获授权（skill-guard 询问前查）。 */
+export function hasTurnGrant(sessionId: string, grantKey: string): boolean {
+    return turns.get(sessionId)?.granted.has(grantKey) === true
 }
 
-/** 最近一次拒绝时刻（无则 undefined）。 */
-export function getTurnRejectedAt(sessionId: string): number | undefined {
-    return turnRejectedAt.get(sessionId)
+/** 记一次「本回合同格已授权」（respond allow 时写）。 */
+function grantTurn(sessionId: string, grantKey: string): void {
+    const state = turns.get(sessionId)
+    if (state === undefined) {
+        // 没见过 pre-step（理论上不会：pre-step 先于本回合任何工具调用）→ 记在哨兵回合上，
+        // 下一个真回合的 noteTurn 会把它清掉 —— 退化成「只问一次」，不会漏问。
+        turns.set(sessionId, { turn: Number.NaN, granted: new Set([grantKey]) })
+        return
+    }
+    state.granted.add(grantKey)
 }
 
-/** 清理会话的回合标记（切走会话/会话关闭时可选调用，避免无界增长）。 */
+/** 清空某会话的回合记忆（agent 销毁 / 会话关闭时调，避免无界增长）。 */
 export function clearTurnMarks(sessionId: string): void {
-    turnGrantedAt.delete(sessionId)
-    turnRejectedAt.delete(sessionId)
+    turns.delete(sessionId)
+}
+
+/** 清空全部回合记忆（测试用）。 */
+export function resetTurnGrants(): void {
+    turns.clear()
+}
+
+/* ── 策略询问登记表（callId → 格子）──────────────────────────────────────────────
+ * 策略询问与沙箱提权**走同一个 approval 通道**，且 vendor 的 `PreToolDecision.ask` 只有
+ * `reason` / `displayReason` 两个自由字段（没有位置放作用域）。所以 skill-guard 在返回
+ * `{kind:'ask'}` 之前，把 `callId → { sessionId, grantKey }` 登记到本表；answerer 收到
+ * 同 callId 的审批请求时取出，即知这是「策略询问」（可本回合记忆）还是「围栏提权」（仅本次）。
+ * 不依赖文案前缀匹配 —— vendor 的措辞改了也不会失效。
+ * --------------------------------------------------------------------------- */
+
+interface PolicyAsk {
+    sessionId: string
+    grantKey: string
+    at: number
+}
+
+const policyAsks = new Map<string, PolicyAsk>()
+const POLICY_ASK_TTL_MS = 5 * 60_000
+
+/** 登记「这次调用是策略询问」（skill-guard 返回 ask 前调）。 */
+export function registerPolicyAsk(callId: string, sessionId: string, grantKey: string): void {
+    prunePolicyAsks()
+    policyAsks.set(callId, { sessionId, grantKey, at: Date.now() })
+}
+
+/**
+ * 取出并消费登记（answerer 收到审批请求时调）。
+ * @returns 登记信息；`undefined` = 不是策略询问（即沙箱提权）→ 作用域按 `'once'`。
+ */
+export function takePolicyAsk(callId: string): PolicyAsk | undefined {
+    const hit = policyAsks.get(callId)
+    if (hit === undefined) return undefined
+    policyAsks.delete(callId)
+    return hit
+}
+
+/** 清理过期登记（审批通道不可用 = 登记永不被消费，必须有界）。 */
+function prunePolicyAsks(): void {
+    if (policyAsks.size < 64) return
+    const cutoff = Date.now() - POLICY_ASK_TTL_MS
+    for (const [callId, entry] of policyAsks) {
+        if (entry.at < cutoff) policyAsks.delete(callId)
+    }
+    // 极端兜底：宁可丢回合记忆（退化成每次询问），也不让这张表无界增长。
+    if (policyAsks.size >= 512) policyAsks.clear()
 }
 
 /**
  * 挂起一次授权问答（answerer 调）。
- * @returns 用户最终决定（'allowed-once'=授权 / 'rejected'=禁止或超时）。
+ * @returns 用户最终决定（'allowed-once'=允许 / 'rejected'=禁止或超时）。
  */
 export function askForApproval(ask: {
     sessionId: string
     toolName: string
     reason: string
     displayReason?: { readonly en: string; readonly [locale: string]: string }
+    /** 作用域；给 `'turn'` 时必须同时给 `grantKey`，否则按 `'once'` 处理。 */
+    scope?: ApprovalScope
+    /** 同格键（矩阵 source）。 */
+    grantKey?: string
 }): Promise<ApprovalOutcome> {
     const id =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID()
             : `ask-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    // 只有「策略询问 + 有格子键」才允许本回合记忆；其余一律 once（fail-safe）。
+    const turnScoped = ask.scope === 'turn' && ask.grantKey !== undefined
     const view: ApprovalAskView = {
         id,
         sessionId: ask.sessionId,
@@ -103,15 +206,16 @@ export function askForApproval(ask: {
         reason: ask.reason,
         ...(ask.displayReason === undefined ? {} : { displayReason: ask.displayReason }),
         askedAt: Date.now(),
+        scope: turnScoped ? 'turn' : 'once',
+        ...(turnScoped ? { grantKey: ask.grantKey } : {}),
     }
     return new Promise<ApprovalOutcome>((resolve) => {
-        // 超时兜底：用户 120s 未操作 → 按「禁止」处理（fail-closed，模型收到拒绝即停；
-        // 并写回合拒绝标记，本回合后续写/命令调用不再弹窗）。
+        // 超时兜底：用户 120s 未操作 → 按「禁止」处理（fail-closed，模型收到拒绝即停）。
+        // 注意超时**不写**任何回合记忆 —— 没人表态就不该替用户放行，也不该替他封掉一整类操作。
         const timer = setTimeout(() => {
             const entry = pending.get(id)
             if (entry === undefined) return
             pending.delete(id)
-            markTurnRejected(entry.view.sessionId)
             entry.settle('rejected')
         }, APPROVAL_ASK_TIMEOUT_MS)
         pending.set(id, { view, settle: resolve, timer })
@@ -128,7 +232,7 @@ export function listPendingApprovals(sessionId?: string): readonly ApprovalAskVi
 }
 
 /**
- * 回应一次授权问答（前端点「授权/禁止操作」调）。
+ * 回应一次授权问答（前端点「允许/禁止」调）。
  * @returns true=已消费；false=该 id 不存在（已超时/已回应/从未存在）。
  */
 export function respondApproval(id: string, allow: boolean): boolean {
@@ -136,8 +240,9 @@ export function respondApproval(id: string, allow: boolean): boolean {
     if (entry === undefined) return false
     pending.delete(id)
     clearTimeout(entry.timer)
-    if (allow) markTurnGranted(entry.view.sessionId)
-    else markTurnRejected(entry.view.sessionId)
+    if (allow && entry.view.scope === 'turn' && entry.view.grantKey !== undefined) {
+        grantTurn(entry.view.sessionId, entry.view.grantKey)
+    }
     entry.settle(allow ? 'allowed-once' : 'rejected')
     return true
 }

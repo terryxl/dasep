@@ -18,8 +18,34 @@
 |---|---|---|---|
 | `README.md` | 本说明 | 否 | 否 |
 | `app.json` | `app.json` 的**权威内容**（含全部 `logging` 项 + 公共模块节点） | 是 | 是 |
+| `permission-matrix.json` | **三档权限能力边界矩阵**（三档 × 工具/命令/路径的决策表 + 命令分类表 + 保护路径） | 是 | 是 |
 | `plugins/README.md` | 插件覆盖文件的稀疏约定 | 否 | 否 |
 | `plugins/dasep-janitor.example.json` | 插件覆盖示例（稀疏，只写变更 key） | 否 | 否 |
+
+### `permission-matrix.json`
+
+三档权限（`read-only` / `workspace-write` / `danger-full-access`）的**能力边界唯一真源**：把
+`docs/dasep/permission-model.zh.md` §1.3 的决策矩阵落成机器可读的表。分两半——**分类**
+（`toolGroups` 工具名分组、`commandClasses` 命令分类、`protectedPaths`）与**策略**
+（`policy.<mode>.{tools,commands,paths}`）——三档共用同一份分类，改分类不必改三处。
+
+- 决策词表只有 5 个值：`allow` / `ask` / `deny` / `hide` / `sandbox`（含义见文件内 `decisions`）。
+- **`approvalScope` 说明 `ask` 批准后的作用域**（文档性字段，代码不读）：`grantScope = turn`，
+  键是**本表判定出来的格子**（`tools.<组>` / `commands.<类>` / `paths.protected`）——
+  即「批准一类操作」，本回合内同格不再询问，下一条用户消息重置；**不记「已拒绝」**。
+  沙箱越界写提权不是本表决策，只能仅本次（前端按 `scope=once` 显示「仅本次允许」）。
+- **平台策略、不属任何插件**：消费方是 DSH 进程内的 `dasep-skill-guard` 与 `dasep-prompt`
+  两处，按 config.zh.md §6.9 不得挂靠到某个插件，故独立成文件。
+  **2026-10-13 起已被代码消费**：`dasep-skill-guard` 的 `tools/pre-execute` 拦截不再硬编码工具名，
+  改为读本表（工具分组 → `tools.*`、命令分类 → `commands.*`、保护路径 → `paths.protected`，
+  逐层 meet 合并）出 `allow` / `deny` / `ask`；判定引擎与加载器在 `dasep-common/src/permission/`
+  （`loadPermissionMatrix` 按 mtime 缓存 + 坏文件降级）。改本表**立即生效**（不必重启 DSH）。
+  同日补齐 **`hide` 的执行段**（`dasep-skill-guard` 的 `tool-hiding.ts`）：`agent/created` + 档位订阅时
+  用 `agent.ctx.tools.restrict({ deny })` 把该档 `hide` 的工具**从模型可见清单摘除**，切档先 lift 再重挂；
+  隐藏失败（名字未注册 / agent 作用域不可用）**回落为 `deny` 硬拒**，绝不放开。
+- 与 `app.json` 同款：入库即**全量默认值**，dev 由 `dev-all` 的 `ensureRuntimeConfig()` 幂等
+  合并覆盖到 `~/.dasep/config/`，装机由安装器拷贝；运行时读取路径 `~/.dasep/config/permission-matrix.json`
+  （经 `dasep-common` 的 `getConfigRoot()` 拼出，禁止硬编码）。
 
 两条规则：
 

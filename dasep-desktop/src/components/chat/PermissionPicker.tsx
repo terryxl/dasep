@@ -2,10 +2,11 @@
  * PermissionPicker —— Composer 工具条「权限档位」按钮上方的三选一浮层。
  *
  * 三档对应 DSH sandbox mode（vendor sandbox-policy），也是 permission-presets
- * 里配置好的同名预设：
- *   - read-only          只读：禁止读写本地文件、禁止执行命令
- *   - workspace-write    工作空间写入：仅当前工作目录可写，越界需申请
- *   - danger-full-access 完全访问：不限制文件修改与命令执行
+ * 里配置好的同名预设；**描述文案按 `config/permission-matrix.json` 的三档能力边界写**
+ * （文案只解释行为，判定不在这里——判定在 DSH 进程的 dasep-skill-guard）：
+ *   - read-only          只读：禁写文件、禁跑命令、禁联网抓取
+ *   - workspace-write    工作空间写入：区内直接写；越界写、危险/联网命令、受保护配置需确认
+ *   - danger-full-access 完全访问：不限文件与命令；仅受保护配置仍需确认
  *
  * 写档走 `commands/execute(agentId, '/permission <preset>')`（不发模型）；
  * 读档由调用方（useSessionPermission）注入 current。定位与关闭复用
@@ -30,18 +31,18 @@ const OPTIONS: readonly Option[] = [
   {
     value: 'read-only',
     name: '只读模式',
-    desc: '仅可查看与对话，禁止读写本地文件、禁止执行命令。',
+    desc: '仅可查看与对话，禁止写入/修改本地文件、禁止执行命令与联网抓取。',
   },
   {
     value: 'workspace-write',
     name: '工作空间写入',
-    desc: '可在当前工作目录内读写文件。',
+    desc: '当前工作目录内可直接读写；越界写入、危险或联网命令、联网抓取与受保护配置需你确认。',
     warn: true,
   },
   {
     value: 'danger-full-access',
     name: '完全访问',
-    desc: '不限制文件修改与命令执行，由你自行承担风险。',
+    desc: '不限制文件修改与命令执行（自行承担风险）；仅 dasep 自身配置等受保护路径仍需确认。',
     warn: true,
   },
 ]

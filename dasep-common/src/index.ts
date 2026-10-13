@@ -19,6 +19,10 @@ export * from './session/index.ts'
 // ---------- 配置体系：契约 + 纯函数（口径见 docs/dasep/config.zh.md）----------
 export * from './config/index.ts'
 
+// ---------- 权限体系：三档矩阵契约 + 加载器 + 纯判定引擎
+//            （口径见 docs/dasep/permission-model.zh.md；真源 config/permission-matrix.json）----------
+export * from './permission/index.ts'
+
 // ---------- 日志体系：契约 + 纯函数 + ILogger 实现（口径见 docs/dasep/log.zh.md）----------
 export * from './log/index.ts'
 

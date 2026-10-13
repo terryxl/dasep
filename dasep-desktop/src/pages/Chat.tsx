@@ -327,6 +327,7 @@ export default function Chat({
             inputRef={inputRef}
             onPickQuick={pickQuick}
             hideQuickbar
+            askBar={<PermissionAskBar rpc={rpc} sessionId={session.sessionId} />}
             onOpenSettings={onOpenSettings}
             sessionId={session.sessionId}
             busy={session.streaming || session.working}
@@ -370,10 +371,6 @@ export default function Chat({
             onAddFiles={attachments.addFiles}
           />
         </div>
-      )}
-      {!selection.active && (
-        // 只读档授权弹出层：输入框正下方、免责声明上方（独立条，不写入消息列表、不污染上下文）。
-        <PermissionAskBar rpc={rpc} sessionId={session.sessionId} />
       )}
       {!selection.active && <div className={chat.disclaimer}>内容由 AI 生成，请核实重要信息</div>}
       {selection.active && (

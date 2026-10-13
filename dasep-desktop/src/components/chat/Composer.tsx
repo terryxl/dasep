@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import QuickChips from "./QuickChips";
 // 弹层 / 扩展类组件懒加载：独立 chunk，首屏不进主包（P1 性能优化）。
 const ComposerPlus = lazy(() => import("./ComposerPlus"));
@@ -41,6 +41,7 @@ export default function Composer({
   onAddFiles,
   busy = false,
   onStop,
+  askBar,
 }: {
   text: string;
   onText: (v: string) => void;
@@ -61,6 +62,8 @@ export default function Composer({
   busy?: boolean;
   /** 点击「停止」：中断当前模型输出。 */
   onStop?: () => void;
+  /** 输入框盒内顶部插槽（首行）：只读档授权提示条等「附着在输入框上方、与之连体」的横条。 */
+  askBar?: ReactNode;
 }) {
   const [max, setMax] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
@@ -139,6 +142,7 @@ export default function Composer({
     <Suspense fallback={null}>
       <>
       <div className={max ? `${home.composer} ${home.max}` : home.composer} ref={composerRef}>
+        {askBar}
         {quote && (
           <div className={home.quoteBar}>
             {/* 整条可点：定位回被引用的原消息（不取消引用）；✕ 仍只负责取消。 */}

@@ -198,9 +198,15 @@ function readUnmanagedRows(text) {
     if (/^-\s*id:\s*skill-filesystem\b/.test(head)) continue
     if (/^-\s*id:\s*agent-preset-registry\b/.test(head)) continue
     if (/^-\s*id:\s*sandbox-policy\b/.test(head)) continue
-    // fs-sandbox 由 presetRows 托管（禁用 base 的 fs-sandbox + insert fs-local），
-    // 旧 patch 里残留的手动 fs-sandbox 覆盖行不再保留，否则会按 id 盖回错误内容。
+    // fs-sandbox 归 presetRows 托管（预设里**不再**禁用它；历史上曾「disabled + insert fs-local」，
+    // P2/B1 已回退为保留 base 的 fs-sandbox 真围栏）。旧 patch 里残留的手动 fs-sandbox 覆盖行
+    // 一律不保留，否则会按 id 盖回错误内容。
     if (/^-\s*id:\s*fs-sandbox\b/.test(head)) continue
+    // 同理：pwsh-sandbox / bash-sandbox 也归 presetRows 托管（base 自带，通常不动；但若在
+    // preset 里显式 disable / 覆盖，旧 patch 里的残留行会被当「非托管行」原样保留 → 按 id
+    // 盖回错误内容）。列进跳过表，避免以后在 preset 里开关 shell 后端时被残留行骗一次。
+    if (/^-\s*id:\s*pwsh-sandbox\b/.test(head)) continue
+    if (/^-\s*id:\s*bash-sandbox\b/.test(head)) continue
     preserved.push(block)
   }
   return { agentRow, preserved }
@@ -394,6 +400,8 @@ const RUNTIME_CONFIG_DIR = join(homedir(), '.dasep', 'config')
  *
  * 拷贝范围（与 IConfigService 读取范围一致）：
  *   - `config/app.json` —— 平台全局只读配置（saas.baseUrl 等）
+ *   - `config/permission-matrix.json` —— 三档权限能力边界矩阵（平台策略，非插件私有；
+ *     消费方是 DSH 进程内的 dasep-skill-guard 与 dasep-prompt，故不挂在任何插件 cordis.yml 下）
  *   - `config/plugins/*.json` —— 插件稀疏覆盖（运行时 writePluginOverride 写入此处）
  *
  * 排除项：
@@ -447,6 +455,9 @@ function ensureRuntimeConfig() {
 
   // app.json：平台全局只读配置（saas.baseUrl 等）
   seed('app.json')
+
+  // permission-matrix.json：三档权限能力边界矩阵（平台策略）
+  seed('permission-matrix.json')
 
   // plugins/*.json：插件稀疏覆盖（运行时 writePluginOverride 写入目标目录）
   const pluginsSrc = join(srcRoot, 'plugins')

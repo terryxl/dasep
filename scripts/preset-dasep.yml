@@ -163,41 +163,38 @@
 
 # ── 顶层覆盖沙箱默认档（不改 vendor）──
 # base bundle 默认 mode = DSH_PERMISSION_MODE ?? 'workspace-write'。
-# dasep 系统默认「可写」(workspace-write)：会话工作目录内自由读写，越出工作目录的写操作
-# 走审批；用户可在输入框下方权限按钮里逐会话切到「只读」或「完全控制」(danger-full-access)，
-# 切档是会话级 sandbox/mode 事件、持久化可回放，不写在这里。
+# dasep 系统默认「可写」(workspace-write)：会话工作目录 + 系统临时目录内自由读写；
+# **越出该边界（工作目录之外）的写操作由文件系统围栏拦下 → 走用户授权**
+# （模型带 sandbox_permissions + justification 成对重试一次，见 host/dasep-prompt.ts）。
+# 只读档(read-only)下写 / 命令类工具由 dasep-skill-guard 在 tools/pre-execute **硬拦**
+# （{kind:'deny'}，不弹授权）。用户可在输入框下方权限按钮里逐会话切到「只读」或
+# 「完全控制」(danger-full-access)；切档是会话级 sandbox/mode 事件、持久化可回放，不写在这里。
 - id: sandbox-policy
   name: '@deepseek-ai/dsh-sandbox-policy'
   config:
     mode: workspace-write
 
-# ── 顶层替换文件系统后端：禁用 base 的 fs-sandbox，装配裸本地 fs-local（不改 vendor）──
-# base bundle 默认装配 dsh-fs-sandbox（confining 后端）。其 sandboxMode 由 sandbox-policy 的
-# defaultMode 提供（schema 固定三态 read-only/workspace-write/danger-full-access + 默认 read-only），
-# 因此**永远不为 undefined** —— 于是 tool-fs 的 FsSandboxController 一定把 escalationModes 置为非空、
-# write/edit 工具 schema 一定「广告」escalation 字段（justification / sandbox_permissions）。
-# 模型一旦只带 justification 而漏带 sandbox_permissions，DSH 运行时 validateEscalationArgs
-# （vendor/.../sandbox/src/escalation.ts）就在 write 工具 execute 内部硬校验并抛
-# `invalid escalation: justification is only valid together with sandbox_permissions`。
-# 该错误发生在工具 execute 内部，任何 pre-execute 权限插件（skill-guard）都无法拦下。
+# ── 文件系统后端：保持 base 的 fs-sandbox（真围栏，= permission-model 的 P2/B1）──
+# 历史：曾用「顶层 disabled: fs-sandbox + insert: fs-local」把 fs 后端换成裸本地后端，以规避
+# `invalid escalation`（模型只带 justification、漏带 sandbox_permissions 时，DSH 运行时
+# validateEscalationArgs 在 write 工具 execute 内部硬抛，pre-execute 权限插件拦不到）。
+# 但那样同时**丢掉了「工作目录之外只读」这条承诺** —— fs 侧越界写直通、无人管。
 #
-# 根治：把文件系统后端从 confining 的 fs-sandbox 换成**裸本地后端** dsh-fs-local
-# （LocalFileSystem 子类，sandboxMode 恒为 undefined，见 fs/fs/src/index.ts 基类）。
-# FsSandboxController 因此把 escalationModes 置空、不再广告 escalation 字段，模型不会再携带
-# justification —— invalid escalation 从根上消失；可写/完全控制档下 write/edit 直接真实操作
-# （无围栏、不弹授权、不重试）；只读档的拦截由 dasep-skill-guard 在 pre-execute 负责。
+# 现恢复 fs-sandbox（confining）。其围栏是**信任代码里的纯策略检查**（canonicalize-then-contain，
+# 见 vendor/deepseek-harness/packages/fs/fs-sandbox/src/index.ts，头注释明说
+# "NOT a kernel boundary"）→ **三平台一致**，不依赖内核特性/特权，与 shell 侧
+# pwsh-sandbox / bash-sandbox 走 OS runner 不同。workspace-write 的允许写根 =
+# workspaceRoot + /tmp + os.tmpdir()（vendor/deepseek-harness/packages/sandbox/sandbox/src/roots.ts）。
 #
-# DSH patch 语义（见 @deepseek-ai/cordis-plugin-include applyEntryPatches）：
-#   - name 是「断言」而非「重命名」：patch 带 name 且与 base 行不一致会被跳过，故**不写 name**；
-#   - 顶层 `- id: fs-sandbox / disabled: true` 能命中 base insert 块内的同 id 行（官方 web-app 即
-#     用此法禁用 base 的 tool-fs / tool-jobs / tool-fs-search），禁用后该行不再注册 ctx.fs；
-#   - 用顶层 `insert:` 追加一条 `fs-local` 行独占注册 ctx.fs（sandboxMode=undefined）。
+# 越界写的唯一出路：模型带 sandbox_permissions（更宽档；workspace-write 只有
+# danger-full-access 严格更宽）+ justification **成对**重试一次 → approveEscalation
+# （vendor/.../sandbox/sandbox/src/escalation.ts）里 requestedMode 重复有效档会直接短路、
+# 严格更宽才走一次用户审批（一次性、仅该次调用）。
+# ⚠️ 参数必须成对：只带 justification 会在 write 的 execute 内部硬抛
+# `invalid escalation: justification is only valid together with sandbox_permissions`
+# —— 故 host/dasep-prompt.ts 的文案已明确要求成对传。
 #
-# 仅影响文件系统后端注册的 ctx.fs；shell 执行器（bash/pwsh-sandbox）与 sandbox-policy /
-# permission-presets 相互独立、全部保留 —— 权限按钮三档照常工作；fs-observation-policy
-# （write 覆盖已存在文件前须先 read）也保留。
-- id: fs-sandbox
-  disabled: true
-- insert:
-  - id: fs-local
-    name: '@deepseek-ai/dsh-fs-local'
+# 与 P0（只读档硬拦）不冲突：只读档已不再产生任何 approval ask，故 workspace-write 档下的
+# 越界提权是**唯一**的审批，不会再叠成「一次调用两次审批」。
+# 本块不改动 shell 执行器（bash / pwsh-sandbox 继承 base）、permission-presets、
+# fs-observation-policy（write 覆盖已存在文件前须先 read）——全部保留。

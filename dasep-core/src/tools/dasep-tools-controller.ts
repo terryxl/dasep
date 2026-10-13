@@ -176,7 +176,9 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                 return { ok: false, consumed: false, error: '缺少参数 id' }
               }
               const consumed = respondApproval(id, allow)
-              logger.debug(`[dasep-tools] approval/respond id=${id} allow=${allow} consumed=${consumed}`)
+              // info（非 debug）：这是「用户点击授权 → 后端是否真的消费」的唯一后端证据，
+              // consumed=false 即静默失败（ask 已超时/已回应），必须落盘。
+              logger.info(`[dasep-tools] approval/respond id=${id} allow=${allow} consumed=${consumed}`)
               if (!consumed) {
                 return { ok: false, consumed: false, error: '该授权请求已超时或已回应' }
               }

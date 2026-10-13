@@ -18,6 +18,8 @@
         "build": "pnpm build:dsh && pnpm build:dasep",
         "dev:all": "node ./scripts/dev-all.js",
         "test": "pnpm build:common && pnpm build:storage && node --test tests/",
+  "gen:perm-prompts": "node ./scripts/gen-permission-prompts.mjs",
+  "gen:user-perm-prompts": "node ./scripts/gen-user-perm-prompts.mjs",
         "test:log": "pnpm build:common && pnpm build:storage && node --test tests/log.test.ts",
         "test:config": "pnpm build:common && pnpm build:storage && node --test tests/config.test.ts",
         "test:crypto": "pnpm build:common && node --test tests/crypto.test.ts",

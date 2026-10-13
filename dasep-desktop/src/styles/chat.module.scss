@@ -501,24 +501,20 @@
   flex-shrink: 0;
 }
 
-// 只读档授权弹出层：输入框正下方（composer 与免责声明之间）的独立条。
-// 不写入消息列表、不污染上下文；两个按钮（授权 / 禁止操作）。
+// 只读档授权提示条：渲染在输入框盒内首行（与「引用回复」条同一范式）——
+// 与输入框连成一块、紧贴其上沿；不写入消息列表、不污染上下文。
+// 主题自适应：琥珀警示色阶，深浅主题均可读；出现时淡入下滑。
 .permission-ask {
-  width: min(100%, var(--chat-col, 1180px));
-  margin: 0 auto 6px;
-  padding: 8px 12px;
-  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 10px;
+  padding: 8px 16px;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--text-1, #1f2329);
-  background: #fff8e6;
-  border: 1px solid #f0c96a;
-  border-radius: 8px;
-  box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
-  flex-shrink: 0;
+  color: var(--text);
+  background: var(--amber-soft);
+  border-bottom: 1px solid var(--line-soft);
+  animation: permAskIn 0.2s ease-out;
 
   // 警示图标（! 圆点）：只用颜色之外还有字符，避免色盲不可读
   &-icon {
@@ -526,8 +522,8 @@
     height: 18px;
     flex-shrink: 0;
     border-radius: 50%;
-    background: #d97706;
-    color: #fff;
+    background: var(--amber);
+    color: var(--on-amber);
     font-weight: 700;
     font-size: 12px;
     display: inline-flex;
@@ -543,6 +539,19 @@
     flex: 1 1 auto;
     min-width: 0;
     word-break: break-word;
+    // 两行：原因 + 作用域说明（说明弱化一档，不抢主文案）
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  &-reason {
+    color: var(--text);
+  }
+
+  &-hint {
+    font-size: 12px;
+    color: var(--text-2);
   }
 
   &-actions {
@@ -553,13 +562,13 @@
 
   &-allow,
   &-deny {
-    border: none;
+    border: 1px solid transparent;
     border-radius: 6px;
     padding: 5px 14px;
     font-size: 13px;
     cursor: pointer;
     line-height: 1.4;
-    transition: filter 0.12s;
+    transition: filter 0.12s, background 0.12s, border-color 0.12s;
 
     &:hover {
       filter: brightness(1.06);
@@ -570,14 +579,26 @@
   }
 
   &-allow {
-    background: #d97706;
-    color: #fff;
+    background: var(--amber);
+    color: var(--on-amber);
   }
 
   &-deny {
     background: transparent;
-    color: #c0392b;
-    border: 1px solid #e0a8a0;
+    color: var(--red);
+    border-color: var(--red-border);
+  }
+}
+
+// 授权条进入动画：从顶部轻微下滑 + 淡入（被输入框圆角裁切，观感是从上沿滑出）。
+@keyframes permAskIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 

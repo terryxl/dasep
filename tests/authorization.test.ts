@@ -299,7 +299,8 @@ describe('5. buildRbacService 判定服务（canUse / ready / refresh）', () =>
 //   - 接缝已挂 DSH `tools/pre-execute` 瀑布；
 //   - 只读档下写/命令类工具 fail-closed deny（不改参数、不让模型重试）；
 //   - 可写/完全控制档直接放行；
-//   - 非写/命令类工具（只读档下）放行。
+//   - 只读档是**白名单语义**（2026-10-13 起读 `config/permission-matrix.json`）：
+//     读类 / 只读检索类放行，**未登记的工具名一律拒绝**。
 // 默认档由 dasep-common sandbox-mode-store 提供（workspace-write），测试用
 // setSandboxMode 显式切档后断言。
 
@@ -346,8 +347,11 @@ describe('6. dasep-skill-guard 强制点接缝（tools/pre-execute，只读档�
             assert.equal((g.fireTool({ name: 'edit' }) as { kind: string }).kind, 'deny')
             assert.equal((g.fireTool({ name: 'str_replace_editor' }) as { kind: string }).kind, 'deny')
             assert.equal((g.fireTool({ name: 'pwsh' }) as { kind: string }).kind, 'deny')
-            // 非写/命令类工具不受只读档影响
-            assert.equal(g.fireTool({ name: 'web-search' }), 'NEXT')
+            // 只读档是**白名单语义**：读类 / 只读检索类工具按矩阵放行
+            assert.equal(g.fireTool({ name: 'read' }), 'NEXT')
+            assert.equal(g.fireTool({ name: 'web_search' }), 'NEXT')
+            // 未登记的（或旧名）工具名 → fail-closed 拒绝；不再「非写类一律放行」
+            assert.equal((g.fireTool({ name: 'web-search' }) as { kind: string }).kind, 'deny')
         } finally {
             setSandboxMode('workspace-write') // 还原默认档，避免污染其它用例
         }
@@ -369,7 +373,7 @@ describe('6. dasep-skill-guard 强制点接缝（tools/pre-execute，只读档�
         try {
             const g = guardCtx(undefined)
             assert.equal((g.fireTool({ name: 'write' }) as { kind: string }).kind, 'deny')
-            assert.equal(g.fireTool({ name: 'web-search' }), 'NEXT')
+            assert.equal(g.fireTool({ name: 'read' }), 'NEXT')
         } finally {
             setSandboxMode('workspace-write')
         }
