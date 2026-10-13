@@ -14,6 +14,7 @@ import {
   refreshSessionList,
 } from "../../data/sessionListStore";
 import { sessionDisplayTitle } from "../../data/sessionTitle";
+import { resolveSessionRowState, useSessionActivity } from "../../data/sessionActivityStore";
 import { toast } from "../../data/toastStore";
 
 const log = uiLogger("dasep-ui.workspace-explorer");
@@ -93,21 +94,26 @@ export default function WorkspaceExplorer({
   // 工作空间搜索浮层显示全部会话（含已归档）；侧栏才过滤归档。
   const { sessions: rawSessions, metaRows, archivedIds } = useSessionList();
   const archivedSet = useMemo(() => new Set(archivedIds), [archivedIds]);
+  // 会话活动状态（谁在跑 / 谁跑完没看）：revision 变化时重算每行的状态位。
+  const activity = useSessionActivity();
   const metaBy = useMemo(() => new Map(metaRows.map((m) => [m.session_id, m])), [metaRows]);
   const tasks = useMemo<Task[]>(
-    () =>
-      rawSessions
-        .map((s) => ({
-          id: s.sessionId,
-          cwd: s.cwd ?? "",
-          title: sessionDisplayTitle(s.sessionId, {
-            userTitle: metaBy.get(s.sessionId)?.user_title,
-            blank: s.blank,
-          }),
-          time: relativeTime(s.updatedAt),
-          hot: s.running,
-        })),
-    [rawSessions, metaBy],
+    () => {
+      // activity.revision 只是「重算触发器」：已读水位 / 当前会话变化时重算每行状态位。
+      void activity.revision;
+      return rawSessions.map((s) => ({
+        id: s.sessionId,
+        cwd: s.cwd ?? "",
+        title: sessionDisplayTitle(s.sessionId, {
+          userTitle: metaBy.get(s.sessionId)?.user_title,
+          blank: s.blank,
+        }),
+        time: relativeTime(s.updatedAt),
+        updatedAt: s.updatedAt,
+        state: resolveSessionRowState(s.sessionId, s.updatedAt, s.running),
+      }));
+    },
+    [rawSessions, metaBy, activity.revision],
   );
   const pinned = useMemo(() => metaRows.filter((m) => m.pinned === 1).map((m) => m.session_id), [metaRows]);
 

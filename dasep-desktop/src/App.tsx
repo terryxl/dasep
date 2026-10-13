@@ -7,6 +7,7 @@ import WorkspaceExplorer from "./components/workspace/WorkspaceExplorer";
 import SettingsModal from "./components/setting/SettingsModal";
 import Toaster from "./components/Toaster";
 import { settingsMenu } from "./components/setting/settingsMenu";
+import { setActiveSession } from "./data/sessionActivityStore";
 import { uiLogger } from "./dsh/log";
 
 // 主页面懒加载：只在切到对应页面时才加载代码 chunk。
@@ -24,6 +25,12 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState(settingsMenu[0].id);
   const [explorerOpen, setExplorerOpen] = useState(false);
+
+  // 会话活动状态上报：侧栏据此判断「正在执行（转圈）」与「跑完未读（绿点）」。
+  // session 为 null（新建会话窗口）时清空；Chat 内部新建/fork 后由 onSessionChange 回灌真实 id。
+  useEffect(() => {
+    setActiveSession(session);
+  }, [session]);
 
   // 主视图切换：进入任意页面都落日志（含从聊天离开/进入，带当前会话）。
   useEffect(() => {

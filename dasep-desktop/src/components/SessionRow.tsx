@@ -12,7 +12,14 @@ export interface SessionRowItem {
   id: string;
   title: string;
   time: string;
-  hot?: boolean;
+  /**
+   * 右侧状态位（三选一，与 `time` 互斥）：
+   *  - `running`：会话正在执行且**不是当前会话** → 绿色转圈（时间整块隐藏）；
+   *  - `unread`：后台跑完但用户还没看 → 绿色圆点（替代时间）；
+   *  - 缺省：正常显示相对时间。
+   * 由 `data/sessionActivityStore` 统一裁决，行组件只负责画。
+   */
+  state?: "running" | "unread";
   /** 原始更新时间戳（ms）；仅用于排序（侧栏按「旗下最新会话」给工作空间排序），展示仍用 time。 */
   updatedAt?: number;
 }
@@ -108,7 +115,13 @@ export default function SessionRow({
       onClick={onRowClick}
     >
       <span className={shell.t}>{session.title}</span>
-      <span className={session.hot ? `${shell.tm} ${shell.hot}` : shell.tm}>{session.time}</span>
+      {session.state === "running" ? (
+        <span className={shell.tmSpin} role="img" aria-label="正在执行" title="正在执行" />
+      ) : session.state === "unread" ? (
+        <span className={shell.tmDot} role="img" aria-label="有新回复" title="有新回复" />
+      ) : (
+        <span className={shell.tm}>{session.time}</span>
+      )}
       <div className={shell.sessActions} data-sess-actions>
         <SessionActions
           pinned={pinned}

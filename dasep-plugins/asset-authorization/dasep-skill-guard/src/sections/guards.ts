@@ -102,14 +102,18 @@ const turnStateBySession = new Map<string, TurnState>()
 export function installSkillGuard(ctx: DasepContext): void {
     // 回合边界：agent 每步（每次调模型）前触发，payload 带 turn 号。
     // 新回合第一步 → 重置本回合开始时刻；同回合内 pre-execute 用它与授权/拒绝标记比较。
-    ctx.on('agent/pre-step', (payload: { agent?: { id?: string }; turn?: number }) => {
+    // ⚠️ 必须 return next() 委托放行：本监听只记录回合状态，绝不阻断/短路 pre-step
+    // 瀑布——否则 agent 每步的 PreStepDecision 无人接续、整轮立即终止（2026-10-13 线上事故根因）。
+    ctx.on('agent/pre-step', (payload: { agent?: { id?: string }; turn?: number }, next: () => Promise<unknown>) => {
         const sessionId = payload?.agent?.id
-        if (typeof sessionId !== 'string' || sessionId === '') return
-        const turn = typeof payload?.turn === 'number' ? payload.turn : 0
-        const prev = turnStateBySession.get(sessionId)
-        if (prev === undefined || prev.turn !== turn) {
-            turnStateBySession.set(sessionId, { turn, startedAt: Date.now() })
+        if (typeof sessionId === 'string' && sessionId !== '') {
+            const turn = typeof payload?.turn === 'number' ? payload.turn : 0
+            const prev = turnStateBySession.get(sessionId)
+            if (prev === undefined || prev.turn !== turn) {
+                turnStateBySession.set(sessionId, { turn, startedAt: Date.now() })
+            }
         }
+        return next()
     })
 
     ctx.on('tools/pre-execute', (exec: { name?: string; agent?: { id?: string } }, next: () => Promise<unknown>) => {

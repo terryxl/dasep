@@ -15,6 +15,7 @@ import MessageSelectionBar from "../components/chat/message-selection/MessageSel
 import PermissionAskBar from "../components/chat/PermissionAskBar";
 import { toast } from "../data/toastStore";
 import { useModelChainEnabled } from "../data/modelChainStore";
+import { refreshSessionList } from "../data/sessionListStore";
 import { createRpcClient } from "../dsh/client.ts";
 import type { MessageMetaRow } from "dasep-common";
 import { errorFields, uiLogger } from "../dsh/log";
@@ -62,6 +63,17 @@ export default function Chat({
     attachmentParts: attachments.serialize,
     onAttachmentsConsumed: attachments.clear,
   });
+  // 本会话执行结束（working 落回 false）→ 延迟刷新一次侧栏会话列表，作用有两个：
+  //  ① 让侧栏「正在执行」转圈及时收掉（不必等下一次轮询 / 窗口 focus）；
+  //  ② 把本会话的**已读水位**推进到最终 updatedAt —— 否则「跑完刚看完就切走」会因水位
+  //     停在轮次中途而被误标成未读（绿点）。延迟 500ms 是等 DSH 把 updatedAt 落盘。
+  const sessionWorking = session.working;
+  const activeSessionId = session.sessionId;
+  useEffect(() => {
+    if (sessionWorking || !activeSessionId) return;
+    const t = window.setTimeout(() => void refreshSessionList(), 500);
+    return () => window.clearTimeout(t);
+  }, [sessionWorking, activeSessionId]);
   // 当前会话变化 → 上报 App（消息级 fork/会话内新建只改内部 activeId，
   // App 的 session 不同步则侧栏高亮停留原会话）。去重：仅值变化时上报。
   const reportedSessionRef = useRef<string | null | undefined>(undefined);

@@ -686,11 +686,36 @@
   color: var(--text-3);
   flex-shrink: 0;
 }
-.sess .tm.hot {
-  color: var(--amber);
+// 会话行右侧状态位（与时间三选一，同一位置）：运行中绿色转圈 / 未读绿色圆点。
+// 固定尺寸且不收缩，不参与标题（.t）的省略计算。
+.sess .tm-spin {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  margin: 0 1px;
+  border-radius: 50%;
+  border: 1.5px solid var(--green-border-soft);
+  border-top-color: var(--green);
+  animation: sess-spin 0.7s linear infinite;
 }
-// hover 时时间隐藏，给操作按钮让位。
-.sess:hover .tm {
+.sess .tm-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  margin: 0 3px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 3px var(--green-soft);
+}
+@keyframes sess-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+// hover 时状态位与时间一并隐藏，给操作按钮让位（三者互斥，占同一位置）。
+.sess:hover .tm,
+.sess:hover .tm-spin,
+.sess:hover .tm-dot {
   opacity: 0;
 }
 // hover 浮出的会话操作按钮组（置顶/更多）。

@@ -20,6 +20,7 @@ import {
   refreshSessionList,
 } from "../data/sessionListStore";
 import { sessionDisplayTitle } from "../data/sessionTitle";
+import { resolveSessionRowState, useSessionActivity } from "../data/sessionActivityStore";
 import { toast } from "../data/toastStore";
 
 /**
@@ -65,7 +66,8 @@ function rowOf(
     title: sessionDisplayTitle(s.sessionId, { userTitle, blank: s.blank }),
     time: relativeTime(s.updatedAt),
     updatedAt: s.updatedAt,
-    hot: s.running,
+    // 右侧状态位（运行中转圈 / 未读绿点 / 正常时间）：由活动状态 store 统一裁决。
+    state: resolveSessionRowState(s.sessionId, s.updatedAt, s.running),
   };
 }
 
@@ -101,15 +103,20 @@ export default function AiSidebarWorkspaces({
 
   // 会话列表来自共享 store（侧栏 / 浮层同一份数据，删除/置顶/改名后两边一起刷新）。
   const { sessions: rawSessions, metaRows, archivedIds } = useSessionList();
+  // 会话活动状态（谁在跑 / 谁跑完没看）：revision 变化时重算每行的状态位。
+  const activity = useSessionActivity();
   const metaBy = useMemo(() => new Map(metaRows.map((m) => [m.session_id, m])), [metaRows]);
   // 过滤 DSH 已归档会话（删除 = 归档，重启后以 workspace/follow 的归档集合为准，不重现）。
   const archivedSet = useMemo(() => new Set(archivedIds), [archivedIds]);
   const sessions = useMemo(
-    () =>
-      rawSessions
+    () => {
+      // activity.revision 只是「重算触发器」：已读水位 / 当前会话变化时，每行状态位要跟着重算。
+      void activity.revision;
+      return rawSessions
         .filter((s) => !archivedSet.has(s.sessionId))
-        .map((s) => rowOf(s, metaBy.get(s.sessionId)?.user_title ?? null)),
-    [rawSessions, archivedSet, metaBy],
+        .map((s) => rowOf(s, metaBy.get(s.sessionId)?.user_title ?? null));
+    },
+    [rawSessions, archivedSet, metaBy, activity.revision],
   );
   const pinned = useMemo(() => metaRows.filter((m) => m.pinned === 1).map((m) => m.session_id), [metaRows]);
 
