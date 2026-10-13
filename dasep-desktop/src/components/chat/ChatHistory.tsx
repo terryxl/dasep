@@ -12,10 +12,12 @@ const MessageScrubber = lazy(() => import("./MessageScrubber"));
 const SummaryDialog = lazy(() => import("./SummaryDialog"));
 import { tagColorVar, type ChatTag } from "../../data/chatTags";
 import type { ChatMessage, ChainEntry } from "./useChatSession";
+import VirtualTurnList, { type VirtualTurnListHandle } from "./VirtualTurnList";
 import { useTurns, type Turn, type TurnStep } from "./turn/useTurns";
 import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
 import { createRpcClient } from "../../dsh/client.ts";
+import { MessageErrorBoundary } from "./MessageErrorBoundary";
 import type { MessageMetaRow } from "dasep-common";
 import { getModelSelection } from "../../data/modelStore.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
@@ -147,6 +149,12 @@ export default function ChatHistory({
   /** 跳转已消费（无论成败）：父级据此清掉 jumpTo，防止切会话重挂时残留 token 误跳。 */
   onJumpConsumed?: () => void;
 }) {
+  // P0-2 错误边界：常驻开启，每条消息包一层，单条渲染失败只隔离该条、不拖垮整窗。
+  const Boundary = MessageErrorBoundary;
+  // P0-1 虚拟列表：常驻开启（turn 级虚拟化），复用既有 onScroll / 贴底 / jump 逻辑。
+  const virtualHandleRef = useRef<VirtualTurnListHandle | null>(null);
+  // 引用跳转需在回调里读到最新 viewTurns：用 ref 兜住（viewTurns 声明在下方，避免 TDZ）。
+  const viewTurnsRef = useRef<Turn[]>([]);
   const sbRef = useAutoScrollbar<HTMLDivElement>();
   const boxRef = useRef<HTMLDivElement | null>(null);
   const [showDown, setShowDown] = useState(false);
@@ -173,6 +181,10 @@ export default function ChatHistory({
     }, [sessionId]),
   );
   const mayHaveHistory = sessionKind === "has";
+  // 是否渲染历史内容：载入中（非 ready/error）不渲染；有历史但消息尚未 commit 的空态也不渲染。
+  const renderHistory =
+    (status === "ready" || status === "error") &&
+    !(status === "ready" && messages.length === 0 && mayHaveHistory);
   // 骨架屏覆盖层是否仍在树上：就绪后**交叉淡出**（与内容淡入同时），约 0.24s 后卸载。
   // 初值：挂载时就已就绪（如从「调用链」切回聊天视图重挂）或没有历史 → 直接不显示骨架屏。
   const [skelMounted, setSkelMounted] = useState(() => mayHaveHistory && status !== "ready");
@@ -239,14 +251,25 @@ export default function ChatHistory({
     (seq: number): boolean => {
       const box = boxRef.current;
       if (!box) return false;
-      const el = box.querySelector<HTMLElement>('[data-mid="m:' + seq + '"]');
-      if (!el) return false;
-      el.scrollIntoView({ block: "center", behavior: "smooth" });
-      el.classList.add(chat.jumpFlash);
-      window.setTimeout(() => el.classList.remove(chat.jumpFlash), 1200);
-      return true;
+      // 虚拟列表：目标轮次可能不在 DOM，先 scrollToIndex 滚到该轮次，下一帧再描边。
+      const idx = viewTurnsRef.current.findIndex(
+        (t) => t.userMsg?.seq === seq || t.aiMsg?.seq === seq,
+      );
+      if (idx >= 0 && virtualHandleRef.current) {
+        virtualHandleRef.current.scrollToIndex(idx, { align: "center" });
+        requestAnimationFrame(() => {
+          const el = box.querySelector<HTMLElement>('[data-mid="m:' + seq + '"]');
+          if (el) {
+            el.scrollIntoView({ block: "center", behavior: "smooth" });
+            el.classList.add(chat.jumpFlash);
+            window.setTimeout(() => el.classList.remove(chat.jumpFlash), 1200);
+          }
+        });
+        return true;
+      }
+      return false;
     },
-    [sessionId],
+    [sessionId, virtualHandleRef],
   );
 
   /** 待续跳队列：目标不在已加载窗口时先自动「加载更早消息」，加载完再试。 */
@@ -378,6 +401,78 @@ export default function ChatHistory({
   // 视图轮次 = 轮次去掉被隐藏的旧轮。注意 turns 必须在**完整** messages 上聚合：
   // chain 步骤按 seq 归属轮次，若提前把消息删掉，旧轮的思考/工具步骤会错算到前一轮。
   const viewTurns = turns.filter((t) => !isHiddenTurn(t));
+  viewTurnsRef.current = viewTurns;
+
+  // 渲染单个轮次（user + ai 消息）。虚拟列表模式与非虚拟模式共用，
+  // 保证开关关闭时渲染结果与优化前 100% 一致。
+  const renderTurn = (turn: Turn, ti: number) => (
+            <Boundary key={turn.userMsg?.id ?? turn.aiMsg?.id ?? String(ti)} label={turn.userMsg?.id ?? turn.aiMsg?.id ?? String(ti)}>
+            <div key={turn.userMsg?.id ?? turn.aiMsg?.id ?? String(ti)} className={chat.turn}>
+              {turn.userMsg && (
+                <MessageRow
+                  msg={turn.userMsg}
+                  sessionId={sessionId}
+                  metaEpoch={metaEpoch}
+                  metaRow={metaRows?.get(turn.userMsg.messageId ?? "") ?? null}
+                  onMetaRowUpdated={onMetaRowUpdated}
+                  tagOptions={tagOptions}
+                  onQuote={onQuote}
+                  onJumpQuote={jumpToQuote}
+                  onNewSession={onNewSession}
+                  forkFromSeq={turn.userMsg.seq}
+                  // onDelete={onDelete} // 暂时禁用删除
+                  onTagsChange={onMsgTags}
+                  selectionActive={selection.active}
+                  selectionMode={selection.mode}
+                  selected={selection.isSelected(turn.userMsg.id)}
+                  onToggleSelect={getToggleCb(turn.userMsg!.id)}
+                  onRequestSelect={getRequestSelectCb(turn.userMsg!.id)}
+                />
+              )}
+              {turn.aiMsg && (
+                <MessageRow
+                  msg={turn.aiMsg}
+                  reasoning={
+                    thinkingChainEnabled
+                      ? (turn.reasonings[0]?.detail ?? null)
+                      : (turn.reasonings[turn.reasonings.length - 1]?.detail ?? null)
+                  }
+                  extraReasonings={thinkingChainEnabled ? turn.extraReasonings : EMPTY_REASONINGS}
+                  sessionId={sessionId}
+                  metaEpoch={metaEpoch}
+                  metaRow={metaRows?.get(turn.aiMsg.messageId ?? "") ?? null}
+                  onMetaRowUpdated={onMetaRowUpdated}
+                  tagOptions={tagOptions}
+                  onQuote={onQuote}
+                  onJumpQuote={jumpToQuote}
+                  onNewSession={onNewSession}
+                  forkFromSeq={turn.userMsg?.seq ?? null}
+                  // onDelete={onDelete} // 暂时禁用删除
+                  onTagsChange={onMsgTags}
+                  selectionActive={selection.active}
+                  selectionMode={selection.mode}
+                  selected={selection.isSelected(turn.aiMsg.id)}
+                  onToggleSelect={getToggleCb(turn.aiMsg!.id)}
+                  onRequestSelect={getRequestSelectCb(turn.aiMsg!.id)}
+                  executionSteps={thinkingChainEnabled ? turn.steps : EMPTY_STEPS}
+                  finalAnswer={turn.finalAnswer}
+                  active={turn.active}
+                  stopped={stopped === true && turn === turns[turns.length - 1]}
+                  totalMs={
+                    turn.userMsg && turn.aiMsg
+                      ? turn.aiMsg.at.getTime() - turn.userMsg.at.getTime()
+                      : undefined
+                  }
+                  onLoadChain={onLoadChain}
+                  // 只允许最后一轮重新生成：软替换靠「隐藏旧轮 + 新轮落在末尾」成立，
+                  // 中间轮被替换时新轮位置对不上（会跑到列表底部）。
+                  canRegenerate={turn === turns[turns.length - 1]}
+                  onRegenerate={getRegenCb(turn)}
+                />
+              )}
+            </div>
+            </Boundary>
+  );
 
   /** 本地乐观隐藏集合的增删（不落库）。 */
   const markHidden = useCallback((ids: string[], on: boolean) => {
@@ -597,102 +692,40 @@ export default function ChatHistory({
 
   return (
     <div className={chat.zone}>
-      <div ref={setBox} className={chat.history} data-selectable>
-        <div className={chat.msgList}>
-          {status !== "ready" && status !== "error" ? null /* 载入中：不渲染消息，由骨架屏覆盖层占位 */
-          : status === "ready" && messages.length === 0 && mayHaveHistory ? null /* 确认有历史但消息尚未 commit（RAF 差一帧）：
-            不渲染空 histIn，否则淡入动画会在消息内容出现前提前播完（表现为一闪而非缓慢淡入）；
-            空白会话（!mayHaveHistory）不受此限，正常渲染「暂无消息」提示 */ : (
-            // 就绪（已由上方 useLayoutEffect 同步定位到底部）→ 整块淡入。
-            <div className={chat.histIn}>
-          {hasMore && (
-            <div className={chat.loadMore}>
-              <button disabled={loadingMore} onClick={onLoadMore}>
-                {loadingMore ? "加载中…" : "加载更早消息"}
-              </button>
-            </div>
-          )}
-          {viewTurns.map((turn, ti) => (
-            <div key={turn.userMsg?.id ?? turn.aiMsg?.id ?? String(ti)} className={chat.turn}>
-              {turn.userMsg && (
-                <MessageRow
-                  msg={turn.userMsg}
-                  sessionId={sessionId}
-                  metaEpoch={metaEpoch}
-                  metaRow={metaRows?.get(turn.userMsg.messageId ?? "") ?? null}
-                  onMetaRowUpdated={onMetaRowUpdated}
-                  tagOptions={tagOptions}
-                  onQuote={onQuote}
-                  onJumpQuote={jumpToQuote}
-                  onNewSession={onNewSession}
-                  forkFromSeq={turn.userMsg.seq}
-                  // onDelete={onDelete} // 暂时禁用删除
-                  onTagsChange={onMsgTags}
-                  selectionActive={selection.active}
-                  selectionMode={selection.mode}
-                  selected={selection.isSelected(turn.userMsg.id)}
-                  onToggleSelect={getToggleCb(turn.userMsg!.id)}
-                  onRequestSelect={getRequestSelectCb(turn.userMsg!.id)}
-                />
-              )}
-              {turn.aiMsg && (
-                <MessageRow
-                  msg={turn.aiMsg}
-                  reasoning={
-                    thinkingChainEnabled
-                      ? (turn.reasonings[0]?.detail ?? null)
-                      : (turn.reasonings[turn.reasonings.length - 1]?.detail ?? null)
-                  }
-                  extraReasonings={thinkingChainEnabled ? turn.extraReasonings : EMPTY_REASONINGS}
-                  sessionId={sessionId}
-                  metaEpoch={metaEpoch}
-                  metaRow={metaRows?.get(turn.aiMsg.messageId ?? "") ?? null}
-                  onMetaRowUpdated={onMetaRowUpdated}
-                  tagOptions={tagOptions}
-                  onQuote={onQuote}
-                  onJumpQuote={jumpToQuote}
-                  onNewSession={onNewSession}
-                  forkFromSeq={turn.userMsg?.seq ?? null}
-                  // onDelete={onDelete} // 暂时禁用删除
-                  onTagsChange={onMsgTags}
-                  selectionActive={selection.active}
-                  selectionMode={selection.mode}
-                  selected={selection.isSelected(turn.aiMsg.id)}
-                  onToggleSelect={getToggleCb(turn.aiMsg!.id)}
-                  onRequestSelect={getRequestSelectCb(turn.aiMsg!.id)}
-                  executionSteps={thinkingChainEnabled ? turn.steps : EMPTY_STEPS}
-                  finalAnswer={turn.finalAnswer}
-                  active={turn.active}
-                  stopped={stopped === true && turn === turns[turns.length - 1]}
-                  totalMs={
-                    turn.userMsg && turn.aiMsg
-                      ? turn.aiMsg.at.getTime() - turn.userMsg.at.getTime()
-                      : undefined
-                  }
-                  onLoadChain={onLoadChain}
-                  // 只允许最后一轮重新生成：软替换靠「隐藏旧轮 + 新轮落在末尾」成立，
-                  // 中间轮被替换时新轮位置对不上（会跑到列表底部）。
-                  canRegenerate={turn === turns[turns.length - 1]}
-                  onRegenerate={getRegenCb(turn)}
-                />
-              )}
-            </div>
-          ))}
-          {status === "error" && (
-            <div className={chat.histState}>
-              <span>{error ?? "加载失败"}</span>
-              {onRetryOpen && (
-                <button onClick={onRetryOpen}>重试</button>
-              )}
-            </div>
-          )}
-          {status === "ready" && messages.length === 0 && (
-            <div className={chat.histState}>暂无消息，开始你的第一句对话吧</div>
-          )}
-            </div>
-          )}
+      {hasMore && (
+        <div className={chat.loadMore}>
+          <button disabled={loadingMore} onClick={onLoadMore}>
+            {loadingMore ? "加载中…" : "加载更早消息"}
+          </button>
         </div>
-      </div>
+      )}
+      {renderHistory ? (
+        <VirtualTurnList
+          items={viewTurns}
+          renderItem={renderTurn}
+          className={chat.history}
+          dataSelectable
+          onScrollElementReady={setBox}
+          exposeHandle={(h) => {
+            virtualHandleRef.current = h;
+          }}
+          footer={
+            <>
+              {status === "error" && (
+                <div className={chat.histState}>
+                  <span>{error ?? "加载失败"}</span>
+                  {onRetryOpen && (
+                    <button onClick={onRetryOpen}>重试</button>
+                  )}
+                </div>
+              )}
+              {status === "ready" && messages.length === 0 && !mayHaveHistory && (
+                <div className={chat.histState}>暂无消息，开始你的第一句对话吧</div>
+              )}
+            </>
+          }
+        />
+      ) : null}
       {skelMounted && status !== "error" && mayHaveHistory && (
         <div className={`${chat.skelOverlay} ${skelFading ? chat.skelOverlayOut : ""}`} aria-hidden="true">
           <HistorySkeleton rows={2} />
