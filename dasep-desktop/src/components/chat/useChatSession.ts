@@ -741,7 +741,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     (frame: DshFollowFrame) => {
       if (frame.type === "snapshot") {
         // snapshot 幂等：已应用过不低于本 cursor 的窗口 → 过期/重复快照丢弃（防重连、异常边界竞态）。
-        if (cursorRef.current >= 0 && frame.cursor <= cursorRef.current) return;
+        // 丢弃也要 flush 一次：effect 重跑（StrictMode 双挂载 / 断流重连）后 ref 里可能已有
+        // 完整数据但一次都没提交过 —— 这帧快照虽然内容重复，却可能是唯一能触发提交的帧。
+        if (cursorRef.current >= 0 && frame.cursor <= cursorRef.current) {
+          flush();
+          return;
+        }
         cursorRef.current = frame.cursor;
         lastEventSeqRef.current = frame.cursor;
         setHasMore(frame.hasMore);
@@ -933,10 +938,15 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      // ⚠️ 取消在途 RAF 时必须把 pending 标志一并复位：rafPendingRef 若卡在 true，
+      // flush() 会永远认为「已排程」而直接 return —— 消息从此再也不提交，整页空白。
+      // StrictMode 双挂载（setup → cleanup → setup）必然踩中：首个 snapshot 的 RAF
+      // 被 cleanup 取消，第二个 snapshot 又被幂等守卫丢弃 → 两次都没提交成。
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
+      rafPendingRef.current = false;
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;

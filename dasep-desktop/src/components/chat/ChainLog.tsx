@@ -1,10 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import chat from "../../styles/chat.module.scss";
 import { ICONS } from "../icons";
-import { uiLogger } from "../../dsh/log";
 import type { ChainEntry } from "./useChatSession";
-
-const log = uiLogger("dasep-ui.chain");
 
 /** 各聚合类型对应的标签文案、图标与样式类。 */
 const KIND: Record<ChainEntry["kind"], { label: string; icon: ReactNode; cls: string }> = {
@@ -64,11 +61,6 @@ function ChainRow({ entry }: { entry: ChainEntry }) {
 /** 模型调用链面板：展示会话内每次模型交互 / 工具调用记录（数据来自 useChatSession.chain）。 */
 export default function ChainLog({ chain }: { chain: readonly ChainEntry[] }) {
   useEffect(() => {
-    log.info("打开调用链面板", {
-      op: "open",
-      where: "components/chat/ChainLog.tsx",
-      fields: { count: chain.length },
-    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

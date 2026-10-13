@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import chat from "../../styles/chat.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
@@ -6,25 +6,27 @@ import { useChatTags } from "../../hooks/useChatTags";
 import { ICONS, IconCaret, IconDots } from "../icons";
 import MoreMenu, { type MoreMenuItem } from "../MoreMenu";
 import HistorySkeleton from "./HistorySkeleton";
-import TagPicker from "./TagPicker";
-import MessageScrubber from "./MessageScrubber";
+// 弹层类组件懒加载：不常开、独立 chunk，避免进聊天页就全量下载（P1 性能优化）。
+const TagPicker = lazy(() => import("./TagPicker"));
+const MessageScrubber = lazy(() => import("./MessageScrubber"));
+const SummaryDialog = lazy(() => import("./SummaryDialog"));
 import { tagColorVar, type ChatTag } from "../../data/chatTags";
 import type { ChatMessage, ChainEntry } from "./useChatSession";
+import { useTurns, type Turn, type TurnStep } from "./turn/useTurns";
 import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
 import { createRpcClient } from "../../dsh/client.ts";
 import type { MessageMetaRow } from "dasep-common";
 import { getModelSelection } from "../../data/modelStore.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
-import { type MessageSelection, type SelectionMode } from "./message-selection/useMessageSelection";
-import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
-import ExecutionBlock from "./turn/ExecutionBlock";
-import SummaryDialog from "./SummaryDialog";
-import ConfirmDialog from "../ConfirmDialog";
-import { useTurns, type Turn, type TurnStep } from "./turn/useTurns";
 import { splitQuote, type QuoteInfo, type QuoteRef } from "./quoteCodec";
 import { useThinkingChainEnabled } from "../../data/thinkingChainStore";
 import { toast } from "../../data/toastStore";
+import { getSessionListSnapshot, subscribeSessionList } from "../../data/sessionListStore";
+import type { MessageSelection, SelectionMode } from "./message-selection/useMessageSelection";
+import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
+import ExecutionBlock from "./turn/ExecutionBlock";
+import ConfirmDialog from "../ConfirmDialog";
 
 const log = uiLogger("dasep-ui.chat-message-meta");
 
@@ -152,11 +154,32 @@ export default function ChatHistory({
   const nearBottomRef = useRef(true);
   // 本次挂载是否已完成「打开会话 → 定位到底」。key 随 sessionId 变化重挂载，保证每次打开都定位。
   const didInitRef = useRef(false);
+  // 会话「有没有历史」——决定要不要显示加载占位行（确实没有消息的会话一律不显示，见下）。
+  // 取值来自 DSH `session/list` 的 `blank`（"folded prefix contains no turn"，实测随列表返回）：
+  //   'blank'   新建窗口（无 sessionId）/ 列表标记为空 → 没有历史可等；
+  //   'has'     列表确认该会话已有轮次 → 允许出现占位行；
+  //   'unknown' 列表暂未收录（例如刚创建的会话，列表刷新还没回来）→ 当作没有，**宁可不出占位**。
+  // 用选择器形态订阅：getSnapshot 返回字符串（按值比较），值不变不会因列表轮询白重渲染历史。
+  const sessionKind = useSyncExternalStore(
+    subscribeSessionList,
+    useCallback(() => {
+      if (!sessionId) return "blank";
+      const item = getSessionListSnapshot().sessions.find((s) => s.sessionId === sessionId);
+      if (!item) return "unknown";
+      return item.blank ? "blank" : "has";
+    }, [sessionId]),
+  );
+  const mayHaveHistory = sessionKind === "has";
   // 骨架屏覆盖层是否仍在树上：就绪后**交叉淡出**（与内容淡入同时），约 0.24s 后卸载。
-  // 初值：若挂载时就已是就绪态（如从「调用链」切回聊天视图重挂），直接不显示骨架屏。
-  const [skelMounted, setSkelMounted] = useState(() => !(status === "ready" && messages.length > 0));
+  // 初值：挂载时就已就绪（如从「调用链」切回聊天视图重挂）或没有历史 → 直接不显示骨架屏。
+  const [skelMounted, setSkelMounted] = useState(() => mayHaveHistory && status !== "ready");
   useEffect(() => {
-    if (status !== "ready" || messages.length === 0) {
+    // 只有「确认有历史」的会话才允许占位行出现；新建/空白/未收录 → 占位行永不出现。
+    if (!mayHaveHistory) {
+      setSkelMounted(false);
+      return;
+    }
+    if (status !== "ready") {
       setSkelMounted(true);
       return;
     }
@@ -164,7 +187,7 @@ export default function ChatHistory({
     return () => {
       clearTimeout(t);
     };
-  }, [status, messages.length]);
+  }, [mayHaveHistory, status, messages.length]);
   // 正在淡出的那次渲染：叠在内容之上的骨架屏加淡出动画类。
   const skelFading = skelMounted && status === "ready" && messages.length > 0;
   // 真实标签配置（config.yml 的 chatTags，缺失回内置默认）；标签弹出层与已选圆点都用它。
@@ -215,11 +238,6 @@ export default function ChatHistory({
       el.scrollIntoView({ block: "center", behavior: "smooth" });
       el.classList.add(chat.jumpFlash);
       window.setTimeout(() => el.classList.remove(chat.jumpFlash), 1200);
-      log.info("跳转到被引用的消息", {
-        op: "quote",
-        where: "components/chat/ChatHistory.tsx#jumpToQuote",
-        fields: { sessionId, seq },
-      });
       return true;
     },
     [sessionId],
@@ -230,11 +248,11 @@ export default function ChatHistory({
 
   /** 翻到头仍找不到：明确提示，不再静默失败（静默会让用户以为功能坏了）。 */
   const giveUpJump = useCallback(
-    (seq: number) => {
+    (_seq: number) => {
       log.warn("引用跳转失败：原消息不在当前视图", {
-        op: "quote",
-        where: "components/chat/ChatHistory.tsx#jumpToQuote",
-        fields: { sessionId, seq },
+        op: "jump",
+        where: "components/chat/ChatHistory.tsx#giveUpJump",
+        fields: { sessionId, seq: _seq },
       });
       toast("被引用的原消息不在当前视图里（可能已被重新生成或清理）", { kind: "error" });
     },
@@ -251,9 +269,9 @@ export default function ChatHistory({
     (q: { seq: number | null; messageId?: string | null }) => {
       if (q.seq === null) {
         log.warn("引用跳转失败：该引用没有位置信息", {
-          op: "quote",
+          op: "jump",
           where: "components/chat/ChatHistory.tsx#jumpToQuote",
-          fields: { sessionId, messageId: q.messageId ?? null },
+          fields: { sessionId },
         });
         toast("这条引用没有位置信息（可能来自较早版本），无法定位", { kind: "error" });
         return;
@@ -261,11 +279,6 @@ export default function ChatHistory({
       if (tryJumpToSeq(q.seq)) return;
       if (hasMore) {
         pendingJumpRef.current = { seq: q.seq, tries: 0 };
-        log.info("引用目标不在当前窗口，自动加载更早消息", {
-          op: "quote",
-          where: "components/chat/ChatHistory.tsx#jumpToQuote",
-          fields: { sessionId, seq: q.seq },
-        });
         onLoadMore();
         return;
       }
@@ -328,9 +341,11 @@ export default function ChatHistory({
       [...(metaRows?.values() ?? [])].filter((r) => r.hidden === 1).map((r) => r.message_id),
     );
     setServerHidden(ids);
+    // 重建日志（排障关键：隐藏过滤缺陷曾因「每会话只初始化一次、被 ref 锁死不再重建」
+    // 导致重开旧轮重现；此日志用于确认每次 metaRows 变化都重建了隐藏集合）。
     log.info("重新生成：hidden 集合重建", {
-      op: "server-hidden",
-      where: "components/chat/ChatHistory.tsx#serverHidden",
+      op: "regenerate",
+      where: "components/chat/ChatHistory.tsx#hiddenRebuild",
       fields: { sessionId, rows: metaRows?.size ?? 0, hiddenCount: ids.size },
     });
   }, [metaRows]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -392,11 +407,6 @@ export default function ChatHistory({
           });
         });
       }
-      log.info("重新生成：旧轮已隐藏", {
-        op: "regenerate",
-        where: "components/chat/ChatHistory.tsx#persistHidden",
-        fields: { sessionId, hidden: ids.length },
-      });
     },
     [sessionId],
   );
@@ -428,11 +438,6 @@ export default function ChatHistory({
     }
     regenPendingRef.current = null;
     markHidden(p.ids, false);
-    log.warn("重新生成：确认窗内新轮未落盘，已撤销旧轮隐藏", {
-      op: "regenerate",
-      where: "components/chat/ChatHistory.tsx#abandonRegen",
-      fields: { sessionId, hidden: p.ids.length },
-    });
   }, [markHidden, sessionId]);
   abandonRegenRef.current = abandonRegen;
 
@@ -669,17 +674,19 @@ export default function ChatHistory({
           )}
         </div>
       </div>
-      {skelMounted && status !== "error" && (
+      {skelMounted && status !== "error" && mayHaveHistory && (
         <div className={`${chat.skelOverlay} ${skelFading ? chat.skelOverlayOut : ""}`} aria-hidden="true">
           <HistorySkeleton rows={2} />
         </div>
       )}
-      <MessageScrubber
-        messages={messages}
-        tagsById={tagsById}
-        tagOptions={tagOptions}
-        containerRef={boxRef}
-      />
+      <Suspense fallback={null}>
+        <MessageScrubber
+          messages={messages}
+          tagsById={tagsById}
+          tagOptions={tagOptions}
+          containerRef={boxRef}
+        />
+      </Suspense>
       {showDown && messages.length > 0 && (
         <button className={chat.downBtn} title="回到底部" onClick={toBottom}>
           <IconCaret />
@@ -877,11 +884,6 @@ const MessageRow = memo(function MessageRow({
     const showingTrans = showTrans && translation !== null ? "translation" : "original";
     // 原文取「剥离引用块后的正文」：引用卡是单独渲染的，复制不该带上编码标签。
     const text = showingTrans === "translation" && translation !== null ? translation : parsed.body;
-    log.info("复制消息", {
-      op: "copy",
-      where: "components/chat/ChatHistory.tsx#copy",
-      fields: { sessionId, messageId: msg.messageId ?? null, length: text.length, source: showingTrans },
-    });
     navigator.clipboard?.writeText(text).then(
       () => {
         setCopied(true);
@@ -895,16 +897,15 @@ const MessageRow = memo(function MessageRow({
   const onVote = (v: "up" | "down") => {
     const next = vote === v ? null : v;
     setVote(next);
-    log.info(next === "up" ? "点赞" : next === "down" ? "点踩" : "取消评价", {
-      op: "vote",
-      where: "components/chat/ChatHistory.tsx#onVote",
-      fields: { sessionId, messageId: msg.messageId ?? null, vote: next },
-    });
     if (metaKey) {
       metaRpc.setMessageVote(sessionId!, msg.messageId!, next)
         .then((row) => onMetaRowUpdated?.(row))
         .catch((err: unknown) => {
-          log.warn("保存点赞/点踩失败", { op: "vote", where: "components/chat/ChatHistory.tsx#onVote", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
+          log.warn("保存点赞/点踩失败", {
+            op: "vote",
+            where: "components/chat/ChatHistory.tsx#onVote",
+            fields: errorFields(err, { sessionId, messageId: msg.messageId }),
+          });
         });
     }
   };
@@ -913,18 +914,17 @@ const MessageRow = memo(function MessageRow({
   const toggleTag = (id: string) => {
     const next = tags.includes(id) ? tags.filter((x) => x !== id) : [...tags, id];
     setTags(next);
-    log.info(`设置标签：${next.length ? next.join(",") : "（清空）"}`, {
-      op: "update",
-      where: "components/chat/ChatHistory.tsx#toggleTag",
-      fields: { sessionId, messageId: msg.messageId ?? null, tags: next },
-    });
     if (msg.messageId) onTagsChange?.(msg.messageId, next);
     if (metaKey) {
       metaRpc
         .setMessageTags(sessionId!, msg.messageId!, next)
         .then((row) => onMetaRowUpdated?.(row))
         .catch((err: unknown) => {
-          log.warn("保存消息标签失败", { op: "update", where: "components/chat/ChatHistory.tsx#toggleTag", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
+          log.warn("保存消息标签失败", {
+            op: "update",
+            where: "components/chat/ChatHistory.tsx#toggleTag",
+            fields: errorFields(err, { sessionId, messageId: msg.messageId }),
+          });
         });
     }
   };
@@ -936,11 +936,6 @@ const MessageRow = memo(function MessageRow({
   const toggleContext = () => {
     const next = !inContext;
     setInContext(next);
-    log.info(next ? "加入模型上下文" : "从模型上下文移除", {
-      op: "update",
-      where: "components/chat/ChatHistory.tsx#toggleContext",
-      fields: { sessionId, messageId: msg.messageId ?? null, inContext: next },
-    });
     if (metaKey) {
       metaRpc
         .setMessageInContext(sessionId!, msg.messageId!, next)
@@ -970,7 +965,6 @@ const MessageRow = memo(function MessageRow({
       return;
     }
     const src = parsed.body.slice(0, 20000);
-    log.info("翻译消息", { op: "translate", where: "components/chat/ChatHistory.tsx#translate", fields: { sessionId, messageId: mid, provider: sel.provider, model: sel.model, chars: src.length } });
     setTransLoading(true);
     setShowTrans(true);
     metaRpc
@@ -1004,7 +998,6 @@ const MessageRow = memo(function MessageRow({
       return;
     }
     const src = parsed.body.slice(0, 20000);
-    log.info("生成摘要", { op: "summarize", where: "components/chat/ChatHistory.tsx#summarize", fields: { sessionId, messageId: mid, provider: sel.provider, model: sel.model, chars: src.length, force } });
     setSumLoading(true);
     metaRpc
       .summarizeMessage(sessionId, mid, src, sel.provider, sel.model, force)
@@ -1178,11 +1171,6 @@ const MessageRow = memo(function MessageRow({
     icon: ICONS["refresh"],
     onClick: () => {
       setAnchor(null);
-      log.info("点击重新生成", {
-        op: "regenerate",
-        where: "components/chat/ChatHistory.tsx#menu",
-        fields: { sessionId, messageId: msg.messageId ?? null },
-      });
       setConfirmRegen(true);
     },
   };
@@ -1204,11 +1192,6 @@ const MessageRow = memo(function MessageRow({
       icon: ICONS["reply"],
       onClick: () => {
         setAnchor(null);
-        log.info("引用回复", {
-          op: "quote",
-          where: "components/chat/ChatHistory.tsx#menu",
-          fields: { sessionId, messageId: msg.messageId ?? null, seq: msg.seq, chars: parsed.body.length },
-        });
         // 只交出正文：本条若自己也是引用回复，嵌套引用没有意义（引用块只是定位线索）。
         onQuote?.({
           messageId: msg.messageId,
@@ -1237,11 +1220,6 @@ const MessageRow = memo(function MessageRow({
       tip: msg.seq === null || forkFromSeq == null ? "消息尚未保存，暂无法在新会话中继续" : undefined,
       onClick: () => {
         setAnchor(null);
-        log.info("新会话中继续", {
-          op: "newSession",
-          where: "components/chat/ChatHistory.tsx#menu",
-          fields: { sessionId, messageId: msg.messageId ?? null, fromSeq: forkFromSeq ?? null, atSeq: msg.seq ?? null },
-        });
         onNewSession?.({ fromSeq: forkFromSeq ?? undefined, atSeq: msg.seq ?? undefined });
       },
     },
@@ -1369,22 +1347,26 @@ const MessageRow = memo(function MessageRow({
           )}
         </div>
         {tagOpen && (
-          <TagPicker
-            anchor={tagBtnRef.current}
-            options={tagOptions}
-            value={tags}
-            onChange={toggleTag}
-            onClose={() => setTagOpen(false)}
-          />
+          <Suspense fallback={null}>
+            <TagPicker
+              anchor={tagBtnRef.current}
+              options={tagOptions}
+              value={tags}
+              onChange={toggleTag}
+              onClose={() => setTagOpen(false)}
+            />
+          </Suspense>
         )}
         {sumOpen && (
-          <SummaryDialog
-            loading={sumLoading}
-            text={summary}
-            cached={sumCached}
-            onRegenerate={() => doSummarize(true)}
-            onClose={() => setSumOpen(false)}
-          />
+          <Suspense fallback={null}>
+            <SummaryDialog
+              loading={sumLoading}
+              text={summary}
+              cached={sumCached}
+              onRegenerate={() => doSummarize(true)}
+              onClose={() => setSumOpen(false)}
+            />
+          </Suspense>
         )}
         {confirmRegen && (
           <ConfirmDialog

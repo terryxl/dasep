@@ -169,11 +169,7 @@ function FileLink({ href }: { href: string }) {
   const onOpen = async () => {
     setOpening(true);
     try {
-      const res = await client().openFileAtLine(abs, parsed.line);
-      log.info("打开本地文件链接", {
-        op: "open", where: "chat/markdown/FileLink.tsx#onOpen",
-        fields: { path: abs, line: parsed.line, ok: res.opened === true, viaEditor: res.viaEditor === true, error: res.error },
-      });
+      await client().openFileAtLine(abs, parsed.line);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       log.error("打开本地文件链接失败", { op: "open", where: "chat/markdown/FileLink.tsx#onOpen", fields: { path: abs, error: msg } });
@@ -185,11 +181,7 @@ function FileLink({ href }: { href: string }) {
   const onReveal = async () => {
     setRevealed(true);
     try {
-      const res = await client().revealPath(abs);
-      log.info("打开所在目录", {
-        op: "reveal", where: "chat/markdown/FileLink.tsx#onReveal",
-        fields: { path: abs, ok: res.ok },
-      });
+      await client().revealPath(abs);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       log.error("打开所在目录失败", { op: "reveal", where: "chat/markdown/FileLink.tsx#onReveal", fields: { path: abs, error: msg } });
@@ -201,11 +193,7 @@ function FileLink({ href }: { href: string }) {
   /** 蒙层点击：系统默认应用打开（不传 line → 后端跳过 VS Code 优先，直接 start）。 */
   const onOpenDefault = async () => {
     try {
-      const res = await client().openFileAtLine(abs);
-      log.info("默认应用打开文件", {
-        op: "open-default", where: "chat/markdown/FileLink.tsx#onOpenDefault",
-        fields: { path: abs, ok: res.opened === true, viaEditor: res.viaEditor === true, error: res.error },
-      });
+      await client().openFileAtLine(abs);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       log.error("默认应用打开文件失败", { op: "open-default", where: "chat/markdown/FileLink.tsx#onOpenDefault", fields: { path: abs, error: msg } });

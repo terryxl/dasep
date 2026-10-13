@@ -893,6 +893,11 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  // 浏览器级虚拟化（P1）：屏幕外的消息轮次跳过渲染/布局（等价原生虚拟列表的
+  // 收益，但不改动任何 JS 滚动/滚底/跳转逻辑）；contain-intrinsic-size 给估算
+  // 高度占位，滚动条长度在进入视口时微调一次。
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
 }
 
 /* 思考执行折叠块（内联在 AI 消息正文上方） */

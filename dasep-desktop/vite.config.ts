@@ -352,5 +352,18 @@ export default defineConfig({
     // 输出到项目根 dist/（tauri.conf.json 的 frontendDist 指向 ../dist）
     outDir: "../dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // P1 性能优化：把体积大头依赖拆成独立 chunk（react 全家桶 / shiki 语法高亮 /
+        // katex 数学渲染 / tauri 桥），主 chunk 从 ~2.6MB 明显瘦身，浏览器并行加载。
+        // dasep-common 为本地 workspace 源码，跟随调用方 chunk，不单独拆。
+        manualChunks: {
+          "react-vendor": ["react", "react-dom", "react-dom/client"],
+          "shiki": ["shiki", "@shikijs/engine-javascript", "@shikijs/langs"],
+          "katex": ["katex"],
+          "tauri": ["@tauri-apps/api"],
+        },
+      },
+    },
   },
 });

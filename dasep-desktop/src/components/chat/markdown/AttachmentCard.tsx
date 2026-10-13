@@ -104,8 +104,7 @@ function AttachmentItem({ att }: { att: MessageAttachment }) {
     if (!data?.path) return;
     setRevealed(true);
     try {
-      const res = await client().revealPath(data.path);
-      log.info("打开附件所在目录", { op: "reveal", where: "chat/markdown/AttachmentCard.tsx#AttachmentItem", fields: { path: data.path, ok: res.ok } });
+      await client().revealPath(data.path);
     } catch (e) {
       log.error("打开附件所在目录失败", { op: "reveal", where: "chat/markdown/AttachmentCard.tsx#AttachmentItem", fields: { path: data.path, error: e instanceof Error ? e.message : String(e) } });
     } finally {

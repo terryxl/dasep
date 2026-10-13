@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import QuickChips from "./QuickChips";
-import ComposerPlus from "./ComposerPlus";
-import ModelPicker from "./ModelPicker";
-import WorkspaceFlow from "./WorkspaceFlow";
-import PermissionPicker, { type SandboxMode } from "./PermissionPicker";
-import SlashMenu from "./SlashMenu";
+// 弹层 / 扩展类组件懒加载：独立 chunk，首屏不进主包（P1 性能优化）。
+const ComposerPlus = lazy(() => import("./ComposerPlus"));
+const ModelPicker = lazy(() => import("./ModelPicker"));
+const WorkspaceFlow = lazy(() => import("./WorkspaceFlow"));
+const PermissionPicker = lazy(() => import("./PermissionPicker"));
+const SlashMenu = lazy(() => import("./SlashMenu"));
+import type { SandboxMode } from "./PermissionPicker";
 import { detectSlashTrigger, filterSlashGroups } from "./slash-menu.model";
 import type { SlashItem } from "../../hooks/useSlashCommands";
 import { useSessionPermission } from "../../hooks/useSessionPermission";
@@ -134,7 +136,8 @@ export default function Composer({
   };
 
   return (
-    <>
+    <Suspense fallback={null}>
+      <>
       <div className={max ? `${home.composer} ${home.max}` : home.composer} ref={composerRef}>
         {quote && (
           <div className={home.quoteBar}>
@@ -318,6 +321,7 @@ export default function Composer({
           onReload={slashReload}
         />
       )}
-    </>
+      </>
+      </Suspense>
   );
 }

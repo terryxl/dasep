@@ -48,11 +48,6 @@ export default function SessionTitleBar({ sessionId }: { sessionId: string | nul
     setSessionLocallyTitle(sessionId, next);
     try {
       await createRpcClient().setSessionTitle(sessionId, next);
-      log.info("重命名会话（标题栏）", {
-        op: "update",
-        where: "components/chat/SessionTitleBar.tsx#commit",
-        fields: { sessionId, title: next },
-      });
     } catch (err) {
       log.error("重命名持久化失败（标题栏），重新拉取", {
         op: "update",

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import shell from "../styles/layout.module.scss";
 import chat from "../styles/chat.module.scss";
 import Composer from "../components/chat/Composer";
 import ChatHistory from "../components/chat/ChatHistory";
-import ChainLog from "../components/chat/ChainLog";
+// 调用链视图懒加载：默认聊天视图用不到，独立 chunk（P1 性能优化）。
+const ChainLog = lazy(() => import("../components/chat/ChainLog"));
 import { ChatDropZone } from "../components/chat/ChatDropZone";
 import { ComposerAttachments } from "../components/chat/ComposerAttachments";
 import { useChatSession } from "../components/chat/useChatSession";
@@ -117,10 +118,10 @@ export default function Chat({
         setMetaRows(new Map(rows.map((r) => [r.message_id, r])));
       })
       .catch((err: unknown) => {
-        log.warn("读取会话消息元数据失败", {
-          op: "read",
-          where: "pages/Chat.tsx#metaRows",
-          fields: errorFields(err, { sessionId: sid }),
+        log.warn("拉取会话元数据失败", {
+          op: "list",
+          where: "pages/Chat.tsx#metaReload",
+          fields: errorFields(err, { sessionId: session.sessionId }),
         });
       });
     return () => {
@@ -181,9 +182,10 @@ export default function Chat({
   const onRegenerate = async (value: string): Promise<boolean> => {
     const trimmed = value.trim();
     if (!trimmed) return false;
+    // 关键流程日志（提交重生成；失败排查用）
     log.info("重新生成回复", {
       op: "regenerate",
-      where: "pages/Chat.tsx#regenerate",
+      where: "pages/Chat.tsx#onRegenerate",
       fields: { sessionId: session.sessionId, chars: trimmed.length },
     });
     return session.submit(trimmed);
@@ -200,11 +202,6 @@ export default function Chat({
   const switchView = (next: "chat" | "chain") => {
     setView(next);
     if (next === "chat") setEnterTick((t) => t + 1);
-    log.info(next === "chat" ? "切换到聊天视图" : "切换到调用链视图", {
-      op: "switch",
-      where: "pages/Chat.tsx#switchView",
-      fields: { view: next, sessionId: session.sessionId },
-    });
   };
 
   /**
@@ -223,11 +220,6 @@ export default function Chat({
         .filter((m) => ids.has(m.id) && m.messageId)
         .map((m) => m.messageId as string);
       const verb = favorite ? "收藏" : "取消收藏";
-      log.info(`批量${verb}对话`, {
-        op: favorite ? "favorite" : "unfavorite",
-        where: "pages/Chat.tsx#bulkFavorite",
-        fields: { sessionId: sid, count: selection.count, targets: targets.length },
-      });
       if (!sid || targets.length === 0) {
         toast(favorite ? "这些消息还没落库，暂时无法收藏" : "这些消息还没落库，暂时无法取消收藏", { kind: "error" });
         selection.clear();
@@ -277,7 +269,9 @@ export default function Chat({
         </div>
       )}
       {chainEnabled && view === "chain" ? (
-        <ChainLog chain={session.chain} />
+        <Suspense fallback={null}>
+          <ChainLog chain={session.chain} />
+        </Suspense>
       ) : (
         <ChatHistory
           key={`${session.sessionId ?? "new"}-${enterTick}`}
@@ -360,11 +354,6 @@ export default function Chat({
                       quote.seq === null
                         ? undefined
                         : () => {
-                            log.info("引用条定位", {
-                              op: "quote",
-                              where: "pages/Chat.tsx#quoteJump",
-                              fields: { sessionId: session.sessionId, seq: quote.seq },
-                            });
                             setQuoteJump({
                               seq: quote.seq,
                               messageId: quote.messageId,
@@ -418,7 +407,6 @@ export default function Chat({
                     icon: "trash",
                     danger: true,
                     onClick: () => {
-                      log.info("批量删除（暂未实现）", { op: "delete", where: "pages/Chat.tsx", fields: { count: selection.count } });
                       selection.clear();
                     },
                   },
