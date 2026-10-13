@@ -35,6 +35,9 @@ const client: RpcClient = createRpcClient();
  * 避免模型配置异常 / 网络不可用时界面静默无反应。 */
 const MODEL_RESPONSE_TIMEOUT_MS = 30_000;
 
+/** 断流自动重连上限次数（对齐 vendor resync 语义）：超过上限转入错误态，交用户手动「重试打开」。 */
+const RECONNECT_MAX_ATTEMPTS = 3;
+
 /**
  * fork / 新建会话失败的友好文案：`session/fork-unavailable` 等已知错误转稳定中文，
  * 其余原样透出（便于排查）。
@@ -440,6 +443,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   // 最近一次成功提交的用户文本：超时后供「重试本消息」重新 submit。
   const lastUserTextRef = useRef<string | null>(null);
   const followCloseRef = useRef<(() => void) | null>(null);
+  // 打开世代：每次实际建立流自增。旧流回调凭世代校验丢弃迟到帧，
+  // 根治「快速切换会话 / 断流重试时旧流 snapshot/事件帧污染新会话视图」（对齐 vendor openGeneration 防呆）。
+  const followGenRef = useRef(0);
+  // 断流自动重连：退避定时器与已尝试次数（对齐 vendor resync；超过上限转入错误态交用户重试）。
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const followAttemptRef = useRef(0);
   const createPromiseRef = useRef<Promise<string | null> | null>(null);
   const aliveRef = useRef(true);
   // 等待模型首次回复的超时状态：submit 成功后挂起，收到 assistant 帧/事件即清除；超时触发兜底提示。
@@ -493,68 +502,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     return p?.fired === true;
   }, []);
 
-  /** 订阅一个 session 的实时流（开流前先关旧流、清空视图）。 */
-  const startFollow = useCallback(
-    (sid: string) => {
-      followCloseRef.current?.();
-      followCloseRef.current = null;
-      durableRef.current = [];
-      streamRef.current = null;
-      aggRef.current = new StreamAggregator();
-      optimisticRef.current = [];
-      removedRef.current = new Set();
-      pendingSeqRef.current = null;
-      pendingRef.current = null;
-      cursorRef.current = -1;
-      setStreaming(false);
-      setHasMore(false);
-      setStatus("loading");
-      setError(null);
-      flush();
-
-      const handle = client.follow(
-        { address: { kind: "session", sessionId: sid }, assistantStream: true, maxMessages: 50 },
-        {
-          onFrame: (frame) => {
-            // 诊断：确认 follow 是否连上（首帧 snapshot）与收到的事件类型
-            if (frame.type === "snapshot") {
-              log.info("follow 首帧 snapshot", {
-                op: "follow",
-                where: "useChatSession.ts#startFollow",
-                fields: { sessionId: sid, cursor: frame.cursor, records: frame.records.length, hasMore: frame.hasMore },
-              });
-            } else if (frame.type === "event") {
-              const ev = asRecord(frame.event);
-              log.info("follow 事件帧", {
-                op: "follow",
-                where: "useChatSession.ts#startFollow",
-                fields: { sessionId: sid, type: asStr(ev?.type) },
-              });
-            }
-            handleFrame(frame);
-          },
-          onEnd: () => {
-            if (!aliveRef.current) return;
-            log.warn("follow 流结束", { op: "follow", where: "useChatSession.ts#startFollow", fields: { sessionId: sid } });
-          },
-          onError: (err) => {
-            if (!aliveRef.current) return;
-            log.error("会话实时流连接失败", {
-              op: "follow",
-              where: "useChatSession.ts#startFollow",
-              fields: errorFields(err, { sessionId: sid }),
-            });
-            // 实时流失败多为可重试（网络/断流）→ 稳定中文文案；界面据此提供「重试打开」。
-            setError(friendlyModelError(err));
-            setStatus("error");
-          },
-        },
-      );
-      followCloseRef.current = handle.close;
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [flush],
-  );
+  // openFollowStream / startFollow 依赖 handleFrame，声明后移到 handleFrame 之后（见下）。
 
   /** 应用一条持久事件（增量）。 */
   const applyEvent = useCallback(
@@ -653,8 +601,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           address: { kind: "session", sessionId: sid },
           throughSeq: toSeq,
           beforeSeq: fromSeq,
-          maxMessages: 50,
+          // 缺口补拉保持无 turnWindow（精确覆盖缺口区间）；上限提到 500 防重连大缺口截断。
+          maxMessages: 500,
         });
+        // 幂等兜底：缺口已被 snapshot / 事件覆盖（lastEventSeqRef 推进到 ≥ toSeq）→ 本次补拉结果过期，丢弃。
+        if (lastEventSeqRef.current >= toSeq) return;
         const existing = new Set(durableRef.current.map((e) => e.seq));
         for (const rec of page.records) {
           const ev = asRecord(rec.event);
@@ -739,9 +690,13 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const handleFrame = useCallback(
     (frame: DshFollowFrame) => {
       if (frame.type === "snapshot") {
+        // snapshot 幂等：已应用过不低于本 cursor 的窗口 → 过期/重复快照丢弃（防重连、异常边界竞态）。
+        if (cursorRef.current >= 0 && frame.cursor <= cursorRef.current) return;
         cursorRef.current = frame.cursor;
         lastEventSeqRef.current = frame.cursor;
         setHasMore(frame.hasMore);
+        // 成功收到快照 → 清掉断流/重连期间残留的错误提示（对齐 vendor 打开成功复位）。
+        setError(null);
         const durable: Entry[] = [];
         // 重置"发送给模型的上下文"后按序重建（增量事件会接着维护，见 applyEvent）。
         ctxRef.current = [];
@@ -806,12 +761,126 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     [applyEvent, applyStreamFrame, flush, repairGap],
   );
 
+  /**
+   * 建立会话实时流（首开 / 断流重连共用）。
+   *
+   *  - `clearView` 为 true（首开 / 手动重试）：先清空视图状态再开流；
+   *  - 为 false（自动重连）：保留当前视图与乐观消息，snapshot 到达时全量重建窗口，
+   *    避免断流重连时界面闪白 / 丢乐观状态（对齐 vendor resync 语义）。
+   *  - 断流 / 错误后自动带退避重连（上限 RECONNECT_MAX_ATTEMPTS），超过上限转入错误态。
+   */
+  const openFollowStream = useCallback(
+    (sid: string, gen: number, clearView: boolean) => {
+      if (clearView) {
+        durableRef.current = [];
+        streamRef.current = null;
+        aggRef.current = new StreamAggregator();
+        optimisticRef.current = [];
+        removedRef.current = new Set();
+        pendingSeqRef.current = null;
+        pendingRef.current = null;
+        cursorRef.current = -1;
+        setStreaming(false);
+        setHasMore(false);
+        setStatus("loading");
+        setError(null);
+        flush();
+      }
+      const scheduleReconnect = (err?: unknown) => {
+        if (gen !== followGenRef.current || !aliveRef.current) return;
+        const attempt = followAttemptRef.current;
+        if (attempt >= RECONNECT_MAX_ATTEMPTS) {
+          setError(err === undefined ? "会话实时流已断开，请重试" : friendlyModelError(err));
+          setStatus("error");
+          return;
+        }
+        followAttemptRef.current = attempt + 1;
+        reconnectTimerRef.current = setTimeout(() => {
+          reconnectTimerRef.current = null;
+          if (gen !== followGenRef.current || !aliveRef.current) return;
+          // 重连：开新世代丢弃旧流残留帧；保留当前视图（snapshot 到达时全量重建窗口）。
+          const g = ++followGenRef.current;
+          openFollowStream(sid, g, false);
+        }, 1000 * 2 ** attempt);
+      };
+      const handle = client.follow(
+        {
+          address: { kind: "session", sessionId: sid },
+          assistantStream: true,
+          // 开屏窗口对齐 DSH 官方前端（ui-conversation HISTORY_PAGE_OPTIONS）：
+          // 最多 500 条消息、至少 2 轮，保证首屏覆盖绝大多数会话历史。
+          maxMessages: 500,
+          turnWindow: { minMessages: 50, minTurns: 2 },
+        },
+        {
+          onFrame: (frame) => {
+            if (gen !== followGenRef.current) return;
+            // 诊断：确认 follow 是否连上（首帧 snapshot）与收到的事件类型
+            if (frame.type === "snapshot") {
+              log.info("follow 首帧 snapshot", {
+                op: "follow",
+                where: "useChatSession.ts#openFollowStream",
+                fields: { sessionId: sid, cursor: frame.cursor, records: frame.records.length, hasMore: frame.hasMore },
+              });
+            } else if (frame.type === "event") {
+              const ev = asRecord(frame.event);
+              log.info("follow 事件帧", {
+                op: "follow",
+                where: "useChatSession.ts#openFollowStream",
+                fields: { sessionId: sid, type: asStr(ev?.type) },
+              });
+            }
+            handleFrame(frame);
+          },
+          onEnd: () => {
+            if (gen !== followGenRef.current || !aliveRef.current) return;
+            log.warn("follow 流结束", { op: "follow", where: "useChatSession.ts#openFollowStream", fields: { sessionId: sid } });
+            scheduleReconnect();
+          },
+          onError: (err) => {
+            if (gen !== followGenRef.current || !aliveRef.current) return;
+            log.error("会话实时流连接失败", {
+              op: "follow",
+              where: "useChatSession.ts#openFollowStream",
+              fields: errorFields(err, { sessionId: sid }),
+            });
+            scheduleReconnect(err);
+          },
+        },
+      );
+      followCloseRef.current = handle.close;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [flush, handleFrame],
+  );
+
+  /** 订阅一个 session 的实时流（开流前先关旧流、取消待执行重连、清空视图）。 */
+  const startFollow = useCallback(
+    (sid: string) => {
+      followCloseRef.current?.();
+      followCloseRef.current = null;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      followAttemptRef.current = 0;
+      // 新世代：丢弃旧流迟到的帧。
+      const gen = ++followGenRef.current;
+      openFollowStream(sid, gen, true);
+    },
+    [openFollowStream],
+  );
+
   /* ── 生命周期 ── */
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       followCloseRef.current?.();
       followCloseRef.current = null;
     };
@@ -907,6 +976,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     return () => {
       followCloseRef.current?.();
       followCloseRef.current = null;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
     };
   }, [activeId, startFollow]);
 
@@ -1044,9 +1117,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         address: { kind: "session", sessionId: sid },
         throughSeq: cursorRef.current,
         ...(oldest !== null ? { beforeSeq: oldest } : {}),
-        maxMessages: 50,
-        // 回合窗口：向前翻页切在回合边界，保证不截断 mid-turn（对齐 DSH history.ts paginate）。
-        turnWindow: { minMessages: 1, minTurns: 1 },
+        // 翻页窗口对齐 DSH 官方前端：500 条/页、至少 2 轮（切在回合边界，不截断 mid-turn）。
+        maxMessages: 500,
+        turnWindow: { minMessages: 50, minTurns: 2 },
       });
       const existing = new Set(durableRef.current.map((e) => e.seq));
       for (const rec of page.records) {

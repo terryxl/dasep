@@ -12,6 +12,7 @@ import SessionTitleBar from "../components/chat/SessionTitleBar";
 import { useChatAttachments } from "../hooks/useChatAttachments";
 import { useMessageSelection, type SelectionMode } from "../components/chat/message-selection/useMessageSelection";
 import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
+import PermissionAskBar from "../components/chat/PermissionAskBar";
 import { toast } from "../data/toastStore";
 import { useModelChainEnabled } from "../data/modelChainStore";
 import { createRpcClient } from "../dsh/client.ts";
@@ -355,6 +356,10 @@ export default function Chat({
             onAddFiles={attachments.addFiles}
           />
         </div>
+      )}
+      {!selection.active && (
+        // 只读档授权弹出层：输入框正下方、免责声明上方（独立条，不写入消息列表、不污染上下文）。
+        <PermissionAskBar rpc={rpc} sessionId={session.sessionId} />
       )}
       {!selection.active && <div className={chat.disclaimer}>内容由 AI 生成，请核实重要信息</div>}
       {selection.active && (

@@ -129,6 +129,9 @@ const DASEP_HOST_PLUGINS = [
   // dasep.patch.yml 里那份挂在 dasep-host（MiniContext，既无 agent 也无 waterfall，emit 还
   // 直接丢弃返回值），拦不到 agent 在 DSH 里执行的写操作。见 dasep-desktop/host/dasep-skill-guard.ts。
   { id: 'dasep-skill-guard', file: 'dasep-skill-guard.ts' },
+  // 只读档授权问答 answerer（`approval/request` 瀑布 → approval-store pending → 前端授权条）。
+  // 与 skill-guard 同进程（carrier 是 agent scope），见 dasep-desktop/host/dasep-approval.ts。
+  { id: 'dasep-approval', file: 'dasep-approval.ts' },
 ]
 
 /** 默认「首页设置模型」行 —— 仅当既有 profile 尚无该行时使用；已有则原样保留用户选择。 */

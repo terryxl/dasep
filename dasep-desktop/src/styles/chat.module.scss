@@ -469,16 +469,6 @@
   color: var(--brand);
 }
 
-// 模型上下文按钮：默认（在上下文中）灰色走 .act；已移除上下文时为「移除」态，粉红高亮
-.removed {
-  color: #f472b6;
-  background: rgba(244, 114, 182, 0.14);
-}
-.removed:hover {
-  color: #f472b6;
-  background: rgba(244, 114, 182, 0.2);
-}
-
 .time {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -509,6 +499,86 @@
   color: var(--text-3);
   padding: 0 var(--chat-pad, 16px) 8px;
   flex-shrink: 0;
+}
+
+// 只读档授权弹出层：输入框正下方（composer 与免责声明之间）的独立条。
+// 不写入消息列表、不污染上下文；两个按钮（授权 / 禁止操作）。
+.permission-ask {
+  width: min(100%, var(--chat-col, 1180px));
+  margin: 0 auto 6px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-1, #1f2329);
+  background: #fff8e6;
+  border: 1px solid #f0c96a;
+  border-radius: 8px;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
+  flex-shrink: 0;
+
+  // 警示图标（! 圆点）：只用颜色之外还有字符，避免色盲不可读
+  &-icon {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: #d97706;
+    color: #fff;
+    font-weight: 700;
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+
+    &::after {
+      content: "!";
+    }
+  }
+
+  &-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  &-actions {
+    flex-shrink: 0;
+    display: flex;
+    gap: 8px;
+  }
+
+  &-allow,
+  &-deny {
+    border: none;
+    border-radius: 6px;
+    padding: 5px 14px;
+    font-size: 13px;
+    cursor: pointer;
+    line-height: 1.4;
+    transition: filter 0.12s;
+
+    &:hover {
+      filter: brightness(1.06);
+    }
+    &:active {
+      filter: brightness(0.95);
+    }
+  }
+
+  &-allow {
+    background: #d97706;
+    color: #fff;
+  }
+
+  &-deny {
+    background: transparent;
+    color: #c0392b;
+    border: 1px solid #e0a8a0;
+  }
 }
 
 // 发送状态提示条：模型流式生成中 / 会话错误（让"没反应"变得可见）

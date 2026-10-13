@@ -35,6 +35,7 @@ import type { ReadAttachmentResult } from 'dasep-common'
 import type { OpenFileAtLineResult } from 'dasep-common'
 import type { ReadLocalFileResult } from 'dasep-common'
 import type { SessionMetaRow, MessageMetaRow } from 'dasep-common'
+import type { ApprovalAskView, ApprovalRespondResult } from 'dasep-common'
 // DSH 聊天 / 实时流 契约（dasep-common 契约层，浏览器安全）。
 import type {
   DshCancelRequest,
@@ -504,6 +505,10 @@ export interface DasepClient {
   unarchiveSession(sessionId: string): Promise<void>
   /** 把当前会话沙箱档推到 Node 侧（skill-guard escalation 归一化读此值）。 */
   setSandboxMode(mode: 'read-only' | 'workspace-write' | 'danger-full-access'): Promise<{ ok: boolean; mode: string }>
+  /** 查询当前挂起的授权问答（只读档写/命令工具被拦后，前端轮询弹出授权条）。 */
+  approvalPending(sessionId?: string): Promise<readonly ApprovalAskView[]>
+  /** 回应一次授权问答：授权（true）→ 本回合写/命令放行；禁止（false）→ 本回合停止询问。 */
+  approvalRespond(id: string, allow: boolean): Promise<ApprovalRespondResult>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -741,6 +746,16 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<{ ok: boolean; mode: string }>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.setSandboxMode}`,
         { args: { mode } },
+      ),
+    approvalPending: (sessionId?: string) =>
+      caller.call<readonly ApprovalAskView[]>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalPending}`,
+        { args: { ...(sessionId ? { sessionId } : {}) } },
+      ),
+    approvalRespond: (id: string, allow: boolean) =>
+      caller.call<ApprovalRespondResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalRespond}`,
+        { args: { id, allow } },
       ),
   }
 }

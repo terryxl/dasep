@@ -606,8 +606,12 @@ function MessageRow({
   const [tags, setTags] = useState<string[]>([]);
   const [tagOpen, setTagOpen] = useState(false);
   const tagBtnRef = useRef<HTMLButtonElement | null>(null);
-  // 是否在模型上下文中（默认加入；点击可移除/加入）
-  const [inContext, setInContext] = useState(true);
+  // 是否在模型上下文中。**默认 = 未加入**：dasep_message_meta 只有「设置过」的消息才有行，
+  // 没有行说明用户从未设置过这条消息 ⇒ 不能默认当成「已加入」。
+  const [inContext, setInContext] = useState(false);
+  // 「模型上下文」开关按钮的可见性：功能暂缓 —— 请求侧「移出上下文」的过滤尚未落地
+  // （调研见 docs/dasep/context-exclusion.zh.md），先隐藏 UI。恢复时把下面这行改 true 即可。
+  const CONTEXT_TOGGLE_VISIBLE: boolean = false;
   // 翻译：译文（null = 未翻译）+ 进行中 + 是否显示译文（false = 原文）
   const [translation, setTranslation] = useState<string | null>(null);
   const [transLoading, setTransLoading] = useState(false);
@@ -643,7 +647,8 @@ function MessageRow({
     setTags(tids);
     if (msg.messageId) onTagsChange?.(msg.messageId, tids);
     setFaved(row?.favorite === 1);
-    setInContext(row?.in_context !== 0);
+    // 只有显式落库 in_context=1 才算「已加入」；无记录 / in_context=0 一律未选中。
+    setInContext(row?.in_context === 1);
     // 点赞 / 点踩回显（落库在 liked / disliked 两列，互斥）。
     setVote(row?.liked ? "up" : row?.disliked ? "down" : null);
     // 摘要回显（落库在 summary 列）。
@@ -742,7 +747,9 @@ function MessageRow({
   };
 
 
-  // 模型上下文开关（link：默认加入/灰色，移除=粉色）；持久化到 dasep_message_meta.in_context。
+  // 模型上下文开关：样式与「模型回复」下方那颗完全一致（纯图标按钮，不做背景变色）——
+  // 未加入 = 普通链条（点击即加入）；已加入 = 链条加一条斜线（点击即移出）。
+  // 持久化到 dasep_message_meta.in_context。
   const toggleContext = () => {
     const next = !inContext;
     setInContext(next);
@@ -935,14 +942,16 @@ function MessageRow({
                 >
                   {ICONS["copy"]}
                 </button>
-                <button
-                  className={inContext ? chat.act : `${chat.act} ${chat.removed}`}
-                  data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-                  aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-                  onClick={toggleContext}
-                >
-                  {ICONS[inContext ? "link" : "linkoff"]}
-                </button>
+                {CONTEXT_TOGGLE_VISIBLE && (
+                  <button
+                    className={chat.act}
+                    data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+                    aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+                    onClick={toggleContext}
+                  >
+                    {ICONS[inContext ? "linkoff" : "link"]}
+                  </button>
+                )}
                 {tagButton(tagBtnRef)}
                 {/* 暂时禁用删除入口（删除功能整体下线）
                 <button
@@ -1100,14 +1109,16 @@ function MessageRow({
               {!selectionActive && (
                 <>
                   {tagButton(tagBtnRef)}
-                  <button
-                    className={chat.act}
-                    data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-                    aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
-                    onClick={toggleContext}
-                  >
-                    {ICONS[inContext ? "link" : "linkoff"]}
-                  </button>
+                  {CONTEXT_TOGGLE_VISIBLE && (
+                    <button
+                      className={chat.act}
+                      data-tip={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+                      aria-label={inContext ? "从模型上下文中移除" : "加入模型上下文"}
+                      onClick={toggleContext}
+                    >
+                      {ICONS[inContext ? "linkoff" : "link"]}
+                    </button>
+                  )}
                   {iconBtn("copy", copied ? "已复制" : "复制", copy)}
                   {iconBtn("like", vote === "up" ? "取消点赞" : "点赞", () => onVote("up"), vote === "up")}
                   {iconBtn(

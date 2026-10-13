@@ -7,6 +7,10 @@
  * 新增功能：本文件加一个方法实现即可（契约先在 common/types/dsh-tools.types.ts 声明）。
  */
 import type {
+    ApprovalAskView,
+    ApprovalPendingArgs,
+    ApprovalRespondArgs,
+    ApprovalRespondResult,
     DasepLogEntry,
     DasepLogWriteArgs,
     DasepLogWriteResult,
@@ -22,7 +26,7 @@ import type {
     UploadDayLogsArgs,
     UploadDayLogsResult,
 } from 'dasep-common'
-import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, setSandboxMode } from 'dasep-common'
+import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, listPendingApprovals, respondApproval, setSandboxMode } from 'dasep-common'
 import { uploadDayLogsToSaaS } from '../logs/upload.ts'
 import { revealPath } from './reveal-path.ts'
 import { readAttachment } from './attachment-read.ts'
@@ -48,6 +52,8 @@ export interface DasepToolsController {
         [DASEP_TOOLS_METHODS.openFileAtLine]: (args: OpenFileAtLineArgs) => Promise<OpenFileAtLineResult>
         [DASEP_TOOLS_METHODS.readLocalFile]: (args: ReadLocalFileArgs) => Promise<ReadLocalFileResult>
         [DASEP_TOOLS_METHODS.setSandboxMode]: (args: { mode: string }) => Promise<{ ok: boolean; mode: string }>
+        [DASEP_TOOLS_METHODS.approvalPending]: (args: ApprovalPendingArgs) => Promise<readonly ApprovalAskView[]>
+        [DASEP_TOOLS_METHODS.approvalRespond]: (args: ApprovalRespondArgs) => Promise<ApprovalRespondResult>
     }
 }
 
@@ -146,6 +152,31 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
               const applied = setSandboxMode(mode)
               logger.debug(`[dasep-tools] sandbox/setMode → ${applied}`)
               return { ok: true, mode: applied }
+            },
+            // 查询挂起的授权问答（只读档写/命令工具被拦后，前端轮询弹出授权条）。
+            // 能力在 approval-store（同进程单例：answerer 写、这里读）。
+            [DASEP_TOOLS_METHODS.approvalPending]: async (args) => {
+              const sessionId = typeof args?.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
+              const list = listPendingApprovals(sessionId)
+              if (list.length > 0) {
+                logger.debug(`[dasep-tools] approval/pending 返回 ${list.length} 条（session=${sessionId ?? '*'})`)
+              }
+              return list
+            },
+            // 回应一次授权问答：授权 → 本回合写/命令放行；禁止 → 本回合不再询问（模型收到拒绝即停）。
+            // 能力在 approval-store；失败（已超时/已回应）不抛，回 ok:false。
+            [DASEP_TOOLS_METHODS.approvalRespond]: async (args) => {
+              const id = typeof args?.id === 'string' ? args.id : ''
+              const allow = args?.allow === true
+              if (id === '') {
+                return { ok: false, consumed: false, error: '缺少参数 id' }
+              }
+              const consumed = respondApproval(id, allow)
+              logger.debug(`[dasep-tools] approval/respond id=${id} allow=${allow} consumed=${consumed}`)
+              if (!consumed) {
+                return { ok: false, consumed: false, error: '该授权请求已超时或已回应' }
+              }
+              return { ok: true, consumed: true }
             },
             /**
              * 前端日志落盘（WebView 唯一的落盘通道）。

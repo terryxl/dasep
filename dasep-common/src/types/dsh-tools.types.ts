@@ -56,6 +56,10 @@ export const DASEP_TOOLS_METHODS = {
     writeLog: 'log/write',
     /** 推送当前会话沙箱权限档到 Node 侧（skill-guard escalation 归一化用）。 */
     setSandboxMode: 'sandbox/setMode',
+    /** 查询当前挂起的授权问答（只读档写/命令工具被拦后，前端轮询弹出授权条）。 */
+    approvalPending: 'approval/pending',
+    /** 回应一次授权问答（前端点「授权 / 禁止操作」）。 */
+    approvalRespond: 'approval/respond',
 } as const
 
 /** logs/uploadDay 请求参数（信封 payload.args）。日期支持 2026-10-07 / 2026-10-7 / 2026/10/7。 */
@@ -151,6 +155,36 @@ export interface DshToolsResponseEnvelope<T = unknown> {
     result:
         | { ok: true; value: T }
         | { ok: false; error: { code: string; message: string; details: Record<string, unknown> } }
+}
+
+/* ── approval/pending + approval/respond：只读档授权问答 ────────────────────────
+ * 模型在只读档调用写/命令类工具 → skill-guard pre-execute 返回 ask →
+ * dasep-approval answerer 挂 pending（approval-store）→ 前端轮询本方法取到 →
+ * 输入框下方弹出授权条（工具名 + 原因 + 授权 / 禁止操作）→ 点按钮回应。
+ * 授权 = 当前模型回合内写/命令放行；禁止 = 本回合不再询问、模型收到拒绝即停。
+ * ------------------------------------------------------------------------- */
+
+/** approval/pending 请求参数（可只取某会话；省略 = 全部）。 */
+export interface ApprovalPendingArgs {
+    /** 只查该会话的挂起授权（前端按当前会话过滤）。 */
+    sessionId?: string
+}
+
+/** approval/respond 请求参数。 */
+export interface ApprovalRespondArgs {
+    /** 授权请求 id（来自 approval/pending 返回）。 */
+    id: string
+    /** true=授权（允许本次操作，本回合后续写/命令放行）；false=禁止操作（本回合停止询问）。 */
+    allow: boolean
+}
+
+/** approval/respond 结果（不抛：id 不存在时 ok=false）。 */
+export interface ApprovalRespondResult {
+    ok: boolean
+    /** 是否已消费（false = 该请求已超时/已回应/从未存在）。 */
+    consumed: boolean
+    /** 未消费原因（仅 ok=false 时给）。 */
+    error?: string
 }
 
 /* ── fs/readAttachment：读取 DSH 附件内容（附件卡片预览 / 打开所在目录） ───────── */
