@@ -114,7 +114,11 @@ export default function App() {
       >
         <Suspense fallback={<div style={{ padding: 40, textAlign: "center", color: "#9aa3b2", fontSize: 13 }}>加载中…</div>}>
           {page === "chat" ? (
-            <Chat sessionId={session} onOpenSettings={openSettings} />
+            <Chat
+              sessionId={session}
+              onOpenSettings={openSettings}
+              onSessionChange={setSession}
+            />
           ) : page === "market" ? (
             <Market />
           ) : page === "automation" ? (

@@ -12,9 +12,10 @@ import type { ChatMessage, ChainEntry } from "./useChatSession";
 import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
 import { createRpcClient } from "../../dsh/client.ts";
+import type { MessageMetaRow } from "dasep-common";
 import { getModelSelection } from "../../data/modelStore.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
-import { type MessageSelection } from "./message-selection/useMessageSelection";
+import { type MessageSelection, type SelectionMode } from "./message-selection/useMessageSelection";
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
 import ExecutionBlock from "./turn/ExecutionBlock";
 import SummaryDialog from "./SummaryDialog";
@@ -26,10 +27,19 @@ import { toast } from "../../data/toastStore";
 
 const log = uiLogger("dasep-ui.chat-message-meta");
 
+/**
+ * 消息/会话元数据统一 RPC 实例（模块级单例）。
+ * 禁止在组件体内 `createRpcClient()`：每次新建都会连带创建新的流客户端，
+ * 且把实例放进 effect deps 会让 effect 每次渲染重跑——旧 effect 的 cleanup
+ * 会把**在途请求的结果直接丢弃**（alive=false），元数据回显就会永久缺失。
+ * 所有读写、整批拉取共用同一实例，effect deps 里不再出现不稳定引用。
+ */
+const metaRpc = createRpcClient();
+
 /** 聊天对话历史（受控组件，数据来自 useChatSession 的 DSH 实时流）：
  *  用户消息 = 悬停后在气泡下方靠右显示 时间 + 复制；
  *  AI 消息 = 恒显，头行显示「Dasep」，气泡下方靠左显示
- *    复制/点赞/点踩/收藏/「…」更多（摘要/重新生成/引用回复/翻译/新会话中继续/分享，图标+文字）/时间；
+ *    复制/点赞/点踩/收藏/「…」更多（摘要/重新生成/引用回复/翻译/新会话中继续，图标+文字）/时间；
  *    「翻译」= 借模型生成译文，操作条日期右侧出现「翻译中…」/「原文 · 译文」切换（不落库）；复制随当前显示内容复制原文或译文。
  *    「摘要」= 借模型生成要点，弹窗展示并落库到 message_meta.summary（有则秒出）。
  *    「重新生成」= 软替换最后一条回复：先提交同一提问（DSH 无替换接口 → 只能追加），
@@ -64,6 +74,8 @@ export default function ChatHistory({
   onNewSession,
   selection,
   metaEpoch,
+  metaRows,
+  onMetaRowUpdated,
   onRegenerate,
   jumpTo,
   onJumpConsumed,
@@ -103,6 +115,13 @@ export default function ChatHistory({
   selection: MessageSelection;
   /** 元数据刷新计数（父级批量收藏落库后自增）：值变化时各条目重读 dasep_message_meta。 */
   metaEpoch?: number;
+  /**
+   * 当前会话**全部**消息元数据缓存（键 = DSH MessageId，页面层持有、切走清理）：
+   * 打开会话 / metaEpoch 变化时由页面整批拉取；本条按 messageId 查出 metaRow 下发。
+   */
+  metaRows?: ReadonlyMap<string, MessageMetaRow> | null;
+  /** 本条写操作（收藏/标签/点赞/上下文/摘要）落库成功回调：父级合并进会话元数据缓存。 */
+  onMetaRowUpdated?: (row: MessageMetaRow) => void;
   /** 重新生成该轮回复：把该轮的用户提问交给页面重新提交（undefined = 无可重发生成的提问）。
    *  返回 false = 提交失败 → 不隐藏旧轮（旧回复留着，让用户看到不是「点一下变空白」）。 */
   onRegenerate?: (text: string) => void | Promise<boolean>;
@@ -268,34 +287,15 @@ export default function ChatHistory({
   // （重开会话仍然不显示），渲染时过滤掉。新轮追加在末尾——旧轮本是最后一轮，
   // 隐藏后新轮正好出现在同一位置，视觉上就是「原地替换」。
   const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
+  // hidden 已按会话初始化过（只读一次）：重新生成流程本地集合已同步，避免
+  // metaEpoch 触发的缓存刷新把刚乐观隐藏、尚未落库的那一轮又「读回来」。
+  const hiddenInitForRef = useRef<string | null>(null);
+  // 会话级元数据缓存（metaRows，页面层持有）首次到达时，用 hidden=1 初始化隐藏集合。
   useEffect(() => {
-    if (!sessionId) {
-      setHiddenIds(new Set());
-      return;
-    }
-    let alive = true;
-    createRpcClient()
-      .listMessageMetaBySession(sessionId)
-      .then((rows) => {
-        if (!alive) return;
-        const next = new Set<string>();
-        for (const r of rows) if (r.hidden === 1) next.add(r.message_id);
-        setHiddenIds(next);
-      })
-      .catch((err: unknown) => {
-        log.warn("读取隐藏消息标记失败", {
-          op: "read",
-          where: "components/chat/ChatHistory.tsx#hiddenMeta",
-          fields: errorFields(err, { sessionId }),
-        });
-      });
-    return () => {
-      alive = false;
-    };
-    // 只在打开会话（sessionId 变化）时读一次：hidden 的唯一写方就是本组件的
-    // 重新生成流程（本地集合已同步），故**故意不跟 metaEpoch**——否则批量收藏
-    // 触发的重读可能把刚乐观隐藏、尚未落库的那一轮又「读回来」。
-  }, [sessionId]);
+    if (!metaRows || hiddenInitForRef.current === sessionId) return;
+    hiddenInitForRef.current = sessionId;
+    setHiddenIds(new Set([...metaRows.values()].filter((r) => r.hidden === 1).map((r) => r.message_id)));
+  }, [metaRows, sessionId]);
 
   const isHiddenTurn = useCallback(
     (t: Turn) =>
@@ -324,9 +324,8 @@ export default function ChatHistory({
   const persistHidden = useCallback(
     (ids: string[]) => {
       if (!sessionId || ids.length === 0) return;
-      const rpc = createRpcClient();
       for (const id of ids) {
-        rpc.setMessageHidden(sessionId, id, true).catch((err: unknown) => {
+        metaRpc.setMessageHidden(sessionId, id, true).catch((err: unknown) => {
           log.warn("隐藏旧轮落库失败", {
             op: "regenerate",
             where: "components/chat/ChatHistory.tsx#persistHidden",
@@ -334,7 +333,7 @@ export default function ChatHistory({
           });
         });
         // 移出模型上下文：否则重发同一提问后，模型会同时看到「被废弃的回答」和「新回答」。
-        rpc.setMessageInContext(sessionId, id, false).catch((err: unknown) => {
+        metaRpc.setMessageInContext(sessionId, id, false).catch((err: unknown) => {
           log.warn("旧轮移出模型上下文失败", {
             op: "regenerate",
             where: "components/chat/ChatHistory.tsx#persistHidden",
@@ -417,6 +416,8 @@ export default function ChatHistory({
                   msg={turn.userMsg}
                   sessionId={sessionId}
                   metaEpoch={metaEpoch}
+                  metaRow={metaRows?.get(turn.userMsg.messageId ?? "") ?? null}
+                  onMetaRowUpdated={onMetaRowUpdated}
                   tagOptions={tagOptions}
                   onQuote={onQuote}
                   onJumpQuote={jumpToQuote}
@@ -425,6 +426,7 @@ export default function ChatHistory({
                   // onDelete={onDelete} // 暂时禁用删除
                   onTagsChange={onMsgTags}
                   selectionActive={selection.active}
+                  selectionMode={selection.mode}
                   selected={selection.isSelected(turn.userMsg.id)}
                   onToggleSelect={() => selection.toggle(turn.userMsg!.id)}
                   onRequestSelect={(mode) => selection.enterWith(turn.userMsg!.id, mode)}
@@ -440,6 +442,9 @@ export default function ChatHistory({
                   }
                   extraReasonings={thinkingChainEnabled ? turn.reasonings.slice(1) : []}
                   sessionId={sessionId}
+                  metaEpoch={metaEpoch}
+                  metaRow={metaRows?.get(turn.aiMsg.messageId ?? "") ?? null}
+                  onMetaRowUpdated={onMetaRowUpdated}
                   tagOptions={tagOptions}
                   onQuote={onQuote}
                   onJumpQuote={jumpToQuote}
@@ -448,6 +453,7 @@ export default function ChatHistory({
                   // onDelete={onDelete} // 暂时禁用删除
                   onTagsChange={onMsgTags}
                   selectionActive={selection.active}
+                  selectionMode={selection.mode}
                   selected={selection.isSelected(turn.aiMsg.id)}
                   onToggleSelect={() => selection.toggle(turn.aiMsg!.id)}
                   onRequestSelect={(mode) => selection.enterWith(turn.aiMsg!.id, mode)}
@@ -461,7 +467,6 @@ export default function ChatHistory({
                       : undefined
                   }
                   onLoadChain={onLoadChain}
-                  metaEpoch={metaEpoch}
                   // 只允许最后一轮重新生成：软替换靠「隐藏旧轮 + 新轮落在末尾」成立，
                   // 中间轮被替换时新轮位置对不上（会跑到列表底部）。
                   canRegenerate={turn === turns[turns.length - 1]}
@@ -512,7 +517,10 @@ function MessageRow({
   onNewSession,
   forkFromSeq,
   onTagsChange,
+  metaRow,
+  onMetaRowUpdated,
   selectionActive,
+  selectionMode,
   selected,
   onToggleSelect,
   onRequestSelect,
@@ -546,12 +554,14 @@ function MessageRow({
   onTagsChange?: (messageId: string, tags: string[]) => void;
   /** 是否处于多选模式（显示 checkbox）。 */
   selectionActive?: boolean;
+  /** 多选动作模式：checkbox 按模式过滤（favorite 只勾未收藏；unfavorite 只勾已收藏）。 */
+  selectionMode?: SelectionMode;
   /** 本条是否选中。 */
   selected?: boolean;
   /** 切换本条选中。 */
   onToggleSelect?: () => void;
-  /** 点单条动作入口：进入多选并选中本条（替代直接操作）。 */
-  onRequestSelect?: (mode: "favorite" | "delete") => void;
+  /** 点单条动作入口：进入多选并选中本条（收藏/取消收藏/删除）。 */
+  onRequestSelect?: (mode: "favorite" | "unfavorite" | "delete") => void;
   /** 本轮执行过程步骤（仅 AI 消息传入）。 */
   executionSteps?: TurnStep[];
   /** 模型是否正在输出最终答案（非思考/工具阶段；仅 AI 消息传入）。 */
@@ -566,6 +576,10 @@ function MessageRow({
   onLoadChain?: () => void;
   /** 元数据刷新计数：父级批量收藏落库后自增，触发本条目重读元数据回显收藏态。 */
   metaEpoch?: number;
+  /** 本条消息的元数据（会话级整批拉取后按 messageId 查出下发；null = 尚未拉取/无记录）。 */
+  metaRow?: MessageMetaRow | null;
+  /** 本条写操作（收藏/标签/点赞/上下文/摘要）落库成功回调：父级合并进会话整批元数据。 */
+  onMetaRowUpdated?: (row: MessageMetaRow) => void;
   /** 重新生成：由父级注入，会重新提交本轮的用户提问（缺省表示该轮取不到提问文本）。 */
   /** 重新生成（undefined = 本轮取不到提问文本 / 页面未接）。 */
   onRegenerate?: () => void;
@@ -575,10 +589,19 @@ function MessageRow({
 }) {
   // 流式条目（未定稿）id 为 stream:*：回复未完成时不显示操作按钮。
   const isStreaming = msg.id.startsWith("stream:");
-  const rpc = createRpcClient();
   const [copied, setCopied] = useState(false);
   const [vote, setVote] = useState<"up" | "down" | null>(null);
   const [faved, setFaved] = useState(false);
+  // 多选 checkbox 是否对本条显示：进入多选且**模式匹配**——
+  // favorite（批量收藏）只给未收藏消息显示；unfavorite（批量取消收藏）只给已收藏消息显示；
+  // delete 模式对全部消息显示（暂未启用）。
+  const showCheckbox = selectionActive
+    ? selectionMode === "favorite"
+      ? !faved
+      : selectionMode === "unfavorite"
+        ? faved
+        : true
+    : false;
   // 标签：已选 tag id 集合 + 弹出层开关 + 触发按钮（作为弹出层定位锚点）
   const [tags, setTags] = useState<string[]>([]);
   const [tagOpen, setTagOpen] = useState(false);
@@ -604,37 +627,28 @@ function MessageRow({
   // 消息级元数据键（DSH MessageId 定稿后才有；乐观 rpc:* / 流式 stream:* 为 null → 暂不读写）。
   const metaKey =
     sessionId && msg.messageId ? `${sessionId}\u0000${msg.messageId}` : null;
-  // 初始化键 = epoch + metaKey：外部（批量收藏）落库后 metaEpoch 自增 → 各条目重读一次元数据。
-  const metaInitKey = metaKey ? `${metaEpoch ?? 0}:${metaKey}` : null;
-  // 同一初始化键只从 meta 初始化一次：避免流式增补 / 重渲染覆盖用户已改状态。
+  // 初始化键 = epoch + metaKey + metaRow 就绪态：整批元数据尚未下发（metaRow=null）时不初始化；
+  // metaEpoch 变化（批量收藏落库重拉）→ 新 key → 从最新 metaRow 重新初始化回显。
+  const metaInitKey = metaRow && metaKey ? `${metaEpoch ?? 0}:${metaKey}` : null;
+  // 同一初始化键只从 meta 初始化一次：避免重渲染覆盖用户已改状态（乐观更新与回显互不打架）。
   const metaInitRef = useRef<Set<string>>(new Set());
 
-  // 挂载 / messageId 定稿 / epoch 变化时，从 dasep_message_meta 拉取初始标签/收藏/上下文。
+  // metaRow 就绪 / messageId 定稿 / epoch 变化时，初始化本条标签/收藏/上下文/点赞/摘要。
+  // 数据来自父级 listBySession 整批下发的同步 props（无在途请求，不存在结果被 cleanup 丢弃的问题）。
   useEffect(() => {
     if (!metaInitKey || metaInitRef.current.has(metaInitKey)) return;
     metaInitRef.current.add(metaInitKey);
-    let alive = true;
-    rpc
-      .getMessageMeta(sessionId!, msg.messageId!)
-      .then((row) => {
-        if (!alive || !row) return;
-        const tids = Array.isArray(row.tags) ? row.tags.filter((t): t is string => typeof t === "string") : [];
-        setTags(tids);
-        if (msg.messageId) onTagsChange?.(msg.messageId, tids);
-        setFaved(row.favorite === 1);
-        setInContext(row.in_context !== 0);
-        // 点赞 / 点踩回显（落库在 liked / disliked 两列，互斥）。
-        setVote(row.liked ? "up" : row.disliked ? "down" : null);
-        // 摘要回显（落库在 summary 列）。
-        setSummary(typeof row.summary === "string" ? row.summary : null);
-      })
-      .catch((err: unknown) => {
-        log.warn("读取消息元数据失败", { op: "read", where: "components/chat/ChatHistory.tsx#MessageRow", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [metaInitKey, rpc, sessionId, msg.messageId, onTagsChange]);
+    const row = metaRow;
+    const tids = Array.isArray(row?.tags) ? row.tags.filter((t): t is string => typeof t === "string") : [];
+    setTags(tids);
+    if (msg.messageId) onTagsChange?.(msg.messageId, tids);
+    setFaved(row?.favorite === 1);
+    setInContext(row?.in_context !== 0);
+    // 点赞 / 点踩回显（落库在 liked / disliked 两列，互斥）。
+    setVote(row?.liked ? "up" : row?.disliked ? "down" : null);
+    // 摘要回显（落库在 summary 列）。
+    setSummary(typeof row?.summary === "string" ? row.summary : null);
+  }, [metaInitKey, metaRow, msg.messageId, onTagsChange]);
 
   // 点击弹层外 / Esc 关闭「…」菜单
   useEffect(() => {
@@ -699,9 +713,11 @@ function MessageRow({
       fields: { sessionId, messageId: msg.messageId ?? null, vote: next },
     });
     if (metaKey) {
-      rpc.setMessageVote(sessionId!, msg.messageId!, next).catch((err: unknown) => {
-        log.warn("保存点赞/点踩失败", { op: "vote", where: "components/chat/ChatHistory.tsx#onVote", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
-      });
+      metaRpc.setMessageVote(sessionId!, msg.messageId!, next)
+        .then((row) => onMetaRowUpdated?.(row))
+        .catch((err: unknown) => {
+          log.warn("保存点赞/点踩失败", { op: "vote", where: "components/chat/ChatHistory.tsx#onVote", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
+        });
     }
   };
 
@@ -716,8 +732,9 @@ function MessageRow({
     });
     if (msg.messageId) onTagsChange?.(msg.messageId, next);
     if (metaKey) {
-      rpc
+      metaRpc
         .setMessageTags(sessionId!, msg.messageId!, next)
+        .then((row) => onMetaRowUpdated?.(row))
         .catch((err: unknown) => {
           log.warn("保存消息标签失败", { op: "update", where: "components/chat/ChatHistory.tsx#toggleTag", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
         });
@@ -735,8 +752,9 @@ function MessageRow({
       fields: { sessionId, messageId: msg.messageId ?? null, inContext: next },
     });
     if (metaKey) {
-      rpc
+      metaRpc
         .setMessageInContext(sessionId!, msg.messageId!, next)
+        .then((row) => onMetaRowUpdated?.(row))
         .catch((err: unknown) => {
           log.warn("保存模型上下文失败", { op: "update", where: "components/chat/ChatHistory.tsx#toggleContext", fields: errorFields(err, { sessionId, messageId: msg.messageId }) });
         });
@@ -765,7 +783,7 @@ function MessageRow({
     log.info("翻译消息", { op: "translate", where: "components/chat/ChatHistory.tsx#translate", fields: { sessionId, messageId: mid, provider: sel.provider, model: sel.model, chars: src.length } });
     setTransLoading(true);
     setShowTrans(true);
-    rpc
+    metaRpc
       .translateMessage(sessionId, mid, src, sel.provider, sel.model)
       .then((res) => setTranslation(res.text))
       .catch((err: unknown) => {
@@ -798,7 +816,7 @@ function MessageRow({
     const src = parsed.body.slice(0, 20000);
     log.info("生成摘要", { op: "summarize", where: "components/chat/ChatHistory.tsx#summarize", fields: { sessionId, messageId: mid, provider: sel.provider, model: sel.model, chars: src.length, force } });
     setSumLoading(true);
-    rpc
+    metaRpc
       .summarizeMessage(sessionId, mid, src, sel.provider, sel.model, force)
       .then((res) => {
         setSummary(res.text);
@@ -821,7 +839,9 @@ function MessageRow({
     setSumCached(false);
     setSumOpen(false);
     if (!sessionId || mid === "") return;
-    rpc.setMessageSummary(sessionId, mid, null).catch((err: unknown) => {
+    metaRpc.setMessageSummary(sessionId, mid, null)
+      .then((row) => onMetaRowUpdated?.(row))
+      .catch((err: unknown) => {
       log.warn("清空摘要落库失败", {
         op: "summarize",
         where: "components/chat/ChatHistory.tsx#clearSummary",
@@ -938,7 +958,7 @@ function MessageRow({
               </>
             )}
           </div>
-          {selectionActive && (
+          {showCheckbox && (
             <div className={chat.meSelect}>
               <MessageSelectCheckbox checked={!!selected} onToggle={() => onToggleSelect?.()} />
             </div>
@@ -1033,20 +1053,6 @@ function MessageRow({
         onNewSession?.({ fromSeq: forkFromSeq ?? undefined, atSeq: msg.seq ?? undefined });
       },
     },
-    {
-      key: "share",
-      label: "分享",
-      icon: ICONS["share"],
-      onClick: () => {
-        setAnchor(null);
-        log.info("点击分享（暂未实现）", {
-          op: "share",
-          where: "components/chat/ChatHistory.tsx#menu",
-          fields: { sessionId, messageId: msg.messageId ?? null },
-        });
-        share();
-      },
-    },
     /* 暂时禁用删除入口（删除功能整体下线）
     {
       key: "delete",
@@ -1063,7 +1069,7 @@ function MessageRow({
 
   return (
     <div className={chat.he} data-mid={msg.id}>
-      {selectionActive && (
+      {showCheckbox && (
         <div className={chat.heSelect}>
           <MessageSelectCheckbox checked={!!selected} onToggle={() => onToggleSelect?.()} />
         </div>
@@ -1110,7 +1116,12 @@ function MessageRow({
                     () => onVote("down"),
                     vote === "down",
                   )}
-                  {iconBtn("bookmark", faved ? "取消收藏" : "收藏", () => onRequestSelect?.("favorite"), faved)}
+                  {iconBtn(
+                    "bookmark",
+                    faved ? "取消收藏" : "收藏",
+                    () => onRequestSelect?.(faved ? "unfavorite" : "favorite"),
+                    faved,
+                  )}
                   <span className={chat.moreWrap} ref={wrapRef}>
                     <button
                       className={chat.act}
@@ -1200,8 +1211,6 @@ function MessageRow({
     </div>
   );
 }
-
-const share = () => {};
 
 const fmtTime = (d: Date) =>
   `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(

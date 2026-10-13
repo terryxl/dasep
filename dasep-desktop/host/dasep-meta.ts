@@ -10,9 +10,10 @@
  *   createAppDbAt → open → ensureMetaSchema → createSessionMetaStore / createMessageMetaStore。
  *
  * RPC 方法（method = `dasep-meta/<store>/<fn>`）：
- *   sessionMeta:  get | setTitle | setPinned | list
+ *   sessionMeta:  get | setTitle | setPinned | list | autoTitle
  *   messageMeta:  get | listBySession | setTags | setFavorite | setInContext | setVote | setSummary | remove | translate | summarize
  *                 （translate = 借 DSH llm 服务做一次性翻译，不落库；summarize = 生成摘要并落库到 summary 列）
+ *                 （sessionMeta/autoTitle = 首个提问 → 压成 10–15 字标题并落库到 user_title；已有标题则不覆盖）
  *
  * 与 DSH 的关系：库文件 = DSH storage-sqlite 的 path（默认 ~/.dasep/dsh/storages/sqlite/main.db）；
  * 我们只建 dasep_ 前缀表，不碰 DSH 的 units / u_* 表与 user_version（DSH openDatabase 用
@@ -186,8 +187,17 @@ const TRANSLATE_SYSTEM = [
     'Output ONLY the translation — no quotes, no explanations, no extra headings.',
 ].join(' ')
 
-/** 消费一次流式生成，收齐 text-delta（终态非 stop 视为失败）。what = 用于报错的产物名。 */
-async function collectText(stream: AsyncIterable<unknown>, what = '文本'): Promise<string> {
+/**
+ * 消费一次流式生成，收齐 text-delta。what = 用于报错的产物名。
+ *
+ * opts.allowTruncated：终止原因为 `max-tokens`（推理模型把预算耗在 reasoning 上时的典型终态）
+ * 但已经拿到正文时，不抛错、直接返回这份截断文本 —— 供标题这类「有总比没有好」的产物使用。
+ */
+async function collectText(
+    stream: AsyncIterable<unknown>,
+    what = '文本',
+    opts: { allowTruncated?: boolean } = {},
+): Promise<string> {
     let out = ''
     let reasonKind: string | undefined
     for await (const chunk of stream) {
@@ -196,10 +206,11 @@ async function collectText(stream: AsyncIterable<unknown>, what = '文本'): Pro
         if (c.type === 'text-delta' && typeof c.text === 'string') out += c.text
         else if (c.type === 'finish') reasonKind = typeof c.reason?.kind === 'string' ? c.reason.kind : undefined
     }
-    if (reasonKind !== undefined && reasonKind !== 'stop') {
+    const text = out.trim()
+    const truncated = reasonKind === 'max-tokens' && text !== ''
+    if (reasonKind !== undefined && reasonKind !== 'stop' && !(opts.allowTruncated === true && truncated)) {
         throw new Error(`${what}失败（模型终止原因：${reasonKind}）`)
     }
-    const text = out.trim()
     if (text === '') throw new Error(`模型没有返回${what}`)
     return text
 }
@@ -263,6 +274,67 @@ async function summarizeText(args: Record<string, unknown>): Promise<{ text: str
     return { text: summary, cached: false }
 }
 
+/** 标题指令：把用户的第一句提问压成 10–15 字的名词短语标题（只出标题、绝不回答问题）。 */
+const TITLE_SYSTEM = [
+    'You are a titling engine.',
+    'Compress the user-provided question into a topic title in Simplified Chinese, 10 to 15 characters long.',
+    'Use a noun phrase that captures the topic; never answer the question.',
+    'Output ONLY the title on a single line — no punctuation, no quotes, no markdown, no prefixes like "标题：".',
+    'Reply with the title directly; do not write out any reasoning, analysis or explanation.',
+].join(' ')
+
+/** 清洗模型返回的标题：去包裹符号与「标题：」前缀、压掉换行、去结尾标点，并按「字」限长。 */
+function cleanTitle(raw: string, maxChars = 20): string {
+    let t = raw.replace(/\r?\n+/g, ' ').trim()
+    t = t.replace(/^(标题|题目|title)\s*[:：]\s*/i, '')
+    // 去掉成对包裹符号（引号 / 书名号 / 括号）
+    t = t.replace(/^["'“”‘’《〈【\[（(]+/, '').replace(/["'“”‘’》〉】\]）)]+$/, '')
+    t = t.replace(/[。！？!?.,，、；;：:]+$/, '')
+    t = t.replace(/\s+/g, ' ').trim()
+    return [...t].slice(0, maxChars).join('')
+}
+
+/**
+ * 「首个提问 → 会话标题」：一次性调模型生成 10–15 字标题，并落库到 session_meta.user_title。
+ *
+ * 与「消息摘要」**共用同一条管线**（`llmStream` + `collectText` + 同一 dasep-meta RPC 通道），
+ * 但工序不同：摘要提示词是「3 句以内要点」、落 message_meta.summary（按消息、带缓存）；
+ * 标题提示词是「10–15 字名词短语」、落 session_meta.user_title（按会话、等同手动改名，
+ * 侧栏与聊天页标题栏立刻可见）。
+ *
+ * 幂等：库里已有非空标题（用户改过名 / 早先已生成）→ 不调模型、不改写，直接返回 cached=true。
+ * 长度分档（<10 字直接用原提问）在前端判断，能省一次模型调用就不调。
+ */
+async function autoTitle(args: Record<string, unknown>): Promise<{ title: string; cached: boolean }> {
+    if (!sessionMeta) throw new Error('会话元数据 DAO 未初始化')
+    const store = sessionMeta
+    const sessionId = argString(args, 'sessionId')
+    const existing = (await store.get(sessionId))?.user_title
+    if (typeof existing === 'string' && existing.trim() !== '') {
+        return { title: existing.trim(), cached: true }
+    }
+    const text = argString(args, 'text')
+    const provider = argString(args, 'provider')
+    const model = argString(args, 'model')
+    if (text.trim() === '') throw new Error('没有可生成标题的内容')
+    if (llmStream === null) throw new Error('LLM 服务尚未就绪，请稍后重试')
+    const stream = llmStream({
+        provider,
+        model,
+        system: TITLE_SYSTEM,
+        messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+        // 推理模型（如 intern-s1）的 reasoning 与正文共用这份预算 —— 给小了会在思考阶段
+        // 就被 max-tokens 掐断、正文一个字都没有。标题很短，给足预算只是上限、不是目标。
+        maxTokens: 4096,
+        signal: AbortSignal.timeout(60_000),
+    })
+    // 真被截断时也用已拿到的正文（cleanTitle 会再限长）——好过整条退回「前 15 字」。
+    const title = cleanTitle(await collectText(stream, '标题', { allowTruncated: true }))
+    if (title === '') throw new Error('模型没有返回有效的标题')
+    await store.setTitle(sessionId, title)
+    return { title, cached: false }
+}
+
 
 // ---------------------------------------------------------------------------
 // 方法分发
@@ -289,6 +361,9 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 return s.setPinned(argString(args, 'sessionId'), !!args.pinned)
             case 'list':
                 return s.list(args.pinnedOnly ? { pinnedOnly: !!args.pinnedOnly } : undefined)
+            case 'autoTitle':
+                // 首个提问 → 会话标题：与消息摘要共用 llm 管线，但落 user_title（会话级、等同手动改名）。
+                return autoTitle(args)
             case 'remove':
                 await s.remove(argString(args, 'sessionId'))
                 return undefined

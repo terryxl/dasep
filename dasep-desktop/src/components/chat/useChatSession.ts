@@ -20,6 +20,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DshFollowFrame, DshJsonValue, DshPromptContentPart } from "dasep-common";
 import { createRpcClient, type RpcClient } from "../../dsh/client.ts";
 import { forkSessionWithTitle } from "../../dsh/forkSession.ts";
+import { autoTitleFromFirstQuestion } from "../../data/sessionTitleAuto";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import { refreshSessionList } from "../../data/sessionListStore";
 import { friendlyModelError } from "../../dsh/modelProfile";
@@ -915,6 +916,16 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     async (text: string): Promise<boolean> => {
       const trimmed = text.trim();
       if (!trimmed) return false;
+      // 是否「本会话的第一条提问」——自动标题只认第一问，之后再提问一律不触发。
+      // 必须防一种竞态：打开一个**已有历史**的会话时消息还没加载完（messages 仍是空数组），
+      // 光看 messages.length 会把它误判成首问、给老会话改名。所以：
+      //   · 本次提交才创建会话（activeId 为空）→ 必然是首问；
+      //   · 否则要求「历史已就绪」：status === "ready"（follow 的 snapshot 帧已到）且还没有任何消息。
+      // 历史未就绪时一律不触发 —— 宁可漏一次（标题先留「新会话」），也不要给老会话乱改名。
+      // ⚠️ 这个判定必须在 prompt() 之前取值：prompt 会让 DSH 投射 turn/start，之后再用任何
+      //    「本会话是否为空」的口径都会带上自己刚发出的这一轮。
+      const createdNow = activeId === null;
+      const isFirstQuestion = createdNow || (status === "ready" && messages.length === 0);
       let sid = activeId;
       if (!sid) {
         sid = await createSessionOnce();
@@ -925,7 +936,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       log.info("发起聊天", {
         op: "send",
         where: "useChatSession.ts#submit",
-        fields: { sessionId: sid, requestId, text: trimmed.length > 200 ? `${trimmed.slice(0, 200)}…` : trimmed },
+        fields: { sessionId: sid, requestId, firstQuestion: isFirstQuestion, text: trimmed.length > 200 ? `${trimmed.slice(0, 200)}…` : trimmed },
       });
       const optimistic: Entry = { id: `rpc:${requestId}`, messageId: null, role: "user", text: trimmed, reasoning: null, at: Date.now(), seq: null, attachments: [] };
       optimisticRef.current = [...optimisticRef.current, optimistic];
@@ -943,6 +954,19 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         });
         // 发送成功 → 清空附件暂存（失败路径不清除，便于用户移除后重试）。
         onConsumedRef.current?.();
+        // 首条提问 → 自动给会话命名：<10 字直接用提问，≥10 字借模型压成 10–15 字。
+        // fire-and-forget：标题生成不阻塞也不影响聊天主链路，失败只在内部记日志。
+        // 命名完成后再刷新共享会话列表 —— 否则这个刚建的会话不会进侧栏（见下）：
+        // 侧栏读的是 session/list 快照，它只在窗口重新获得焦点时同步，而左上角「新建会话」
+        // 这条路径（AiSidebarNav → onOpenChat 无参 → 聊天页挂载时 createSessionOnce）没有任何
+        // refresh 调用，不主动刷就一直看不见。
+        // ⚠️ 顺序不能反：先等标题落库，再刷新，否则刷回来的是没有标题的旧快照。
+        if (isFirstQuestion) {
+          void autoTitleFromFirstQuestion(sid, trimmed)
+            .catch(() => undefined)
+            .then(() => refreshSessionList())
+            .catch(() => undefined);
+        }
         log.info("聊天提交成功", {
           op: "send",
           where: "useChatSession.ts#submit",
@@ -982,7 +1006,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         return false;
       }
     },
-    [activeId, createSessionOnce, flush],
+    [activeId, createSessionOnce, flush, messages.length, status],
   );
 
   const cancel = useCallback(() => {

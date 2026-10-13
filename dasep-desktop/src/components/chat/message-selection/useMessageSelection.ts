@@ -31,7 +31,18 @@ function buildPairMap(messages: readonly SelectableMessage[]): Map<string, strin
   return pair;
 }
 
-export type SelectionMode = "favorite" | "delete";
+/** 多选动作模式：favorite=批量收藏（只勾未收藏消息）；unfavorite=批量取消收藏（只勾已收藏消息）；delete=删除（暂禁用）。 */
+export type SelectionMode = "favorite" | "unfavorite" | "delete";
+
+/** 多选 hook 的可选配置。 */
+export interface MessageSelectionOptions {
+  /**
+   * 配对资格判定 `(id, mode) => boolean`：false 表示该消息在当前模式下**不可参与多选**
+   * （选中/连带配对时被跳过）。典型用途：favorite 模式只允许未收藏消息、unfavorite 模式
+   * 只允许已收藏消息参与，保证「未收藏的没有 checkbox，反之亦然」。
+   */
+  pairEligible?: (id: string, mode: SelectionMode) => boolean;
+}
 
 export interface MessageSelection {
   /** 是否处于多选模式（控制 checkbox 是否显示、底部动作条是否出现）。 */
@@ -52,7 +63,10 @@ export interface MessageSelection {
   clear: () => void;
 }
 
-export function useMessageSelection(messages: readonly SelectableMessage[]): MessageSelection {
+export function useMessageSelection(
+  messages: readonly SelectableMessage[],
+  opts?: MessageSelectionOptions,
+): MessageSelection {
   const [active, setActive] = useState(false);
   const [mode, setMode] = useState<SelectionMode>("delete");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -67,27 +81,44 @@ export function useMessageSelection(messages: readonly SelectableMessage[]): Mes
     return pair ? [id, pair] : [id];
   }, []);
 
-  const enterWith = useCallback(
-    (id: string, m: SelectionMode) => {
-      setActive(true);
-      setMode(m);
-      setSelected(new Set(idsOf(id)));
+  // 模式感知的配对过滤（外部注入；缺省 = 全部可参与）。
+  const pairEligible = opts?.pairEligible;
+  const pairEligibleRef = useRef(pairEligible);
+  pairEligibleRef.current = pairEligible;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  /** 展开 id（含配对），剔除当前模式下不可参与的消息。 */
+  const eligibleOf = useCallback(
+    (id: string, m: SelectionMode): string[] => {
+      const eligible = pairEligibleRef.current;
+      return idsOf(id).filter((x) => (eligible ? eligible(x, m) : true));
     },
     [idsOf],
   );
 
+  const enterWith = useCallback(
+    (id: string, m: SelectionMode) => {
+      setActive(true);
+      setMode(m);
+      setSelected(new Set(eligibleOf(id, m)));
+    },
+    [eligibleOf],
+  );
+
   const toggle = useCallback((id: string) => {
     setActive(true);
+    const m = modeRef.current;
     setSelected((prev) => {
       const next = new Set(prev);
       const wantAdd = !next.has(id);
-      for (const x of idsOf(id)) {
+      for (const x of eligibleOf(id, m)) {
         if (wantAdd) next.add(x);
         else next.delete(x);
       }
       return next;
     });
-  }, [idsOf]);
+  }, [eligibleOf]);
 
   const clear = useCallback(() => {
     setActive(false);

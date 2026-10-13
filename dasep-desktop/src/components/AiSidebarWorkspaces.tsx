@@ -26,7 +26,8 @@ import { toast } from "../data/toastStore";
  * 左侧菜单第三卡片：工作空间模块（「置顶任务」+ 真实工作空间列表）。
  *
  * 工作空间来自 DSH 注册表（`useWorkspace().workspaces` → `dasep-workspaces/list`）；
- * 每个工作空间下是该目录的真实会话（`session/list` 按 `canonical(cwd) === path` 归属）。
+ * 每个工作空间下是该目录的真实会话（`session/list` 按 `canonical(cwd) === path` 归属）；
+ * 工作空间按**旗下最新会话的更新时间倒序**排列（最近聊过的排最前），首个默认展开、其余默认折叠。
  * 会话行悬浮可置顶 / 改名 / 删除：置顶与改名**持久化到 dasep_session_meta**（dasep-meta 桥，
  * 显示名优先自定义标题，置顶的会话进「置顶任务」组），删除仅从本侧栏移除；
  * 工作空间行悬浮显示「创建会话」与「…」：创建会话 = 设为当前并跳转聊天页；
@@ -63,6 +64,7 @@ function rowOf(
     cwd: s.cwd,
     title: sessionDisplayTitle(s.sessionId, { userTitle, blank: s.blank }),
     time: relativeTime(s.updatedAt),
+    updatedAt: s.updatedAt,
     hot: s.running,
   };
 }
@@ -111,7 +113,8 @@ export default function AiSidebarWorkspaces({
   );
   const pinned = useMemo(() => metaRows.filter((m) => m.pinned === 1).map((m) => m.session_id), [metaRows]);
 
-  const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
+  // 「置顶任务」组恒在最上面，默认**折叠**（展开与否是用户自己的选择）。
+  const [pinnedCollapsed, setPinnedCollapsed] = useState(true);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [menuFor, setMenuFor] = useState<string | null>(null);
   // 「…」浮层的定位锚点（被点的那个按钮）：侧栏是 overflow 滚动容器，
@@ -121,7 +124,8 @@ export default function AiSidebarWorkspaces({
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   // 待确认移除的工作空间 id：非空时弹出确认框。
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
-  // 默认折叠所有工作空间，只展开第一个（置顶恒展开）；仅在列表首次到达时初始化一次。
+  // 工作空间默认全部折叠，只展开排序第一的（即最近有会话的那个）；仅首次到达时初始化一次，
+  // 之后顺序变化不复位（不打断用户当前的展开状态）。
   const collapsedSeeded = useRef(false);
 
   const byWorkspace = useMemo(() => {
@@ -151,15 +155,29 @@ export default function AiSidebarWorkspaces({
   /** 默认工作空间（设置·通用指定）的路径键。 */
   const defaultKey = defaultWs ? canonicalPath(defaultWs.path) : null;
 
-  /** 排序：默认工作空间固定排第一（即「置顶任务」下面），其余保持注册表顺序。 */
+  /**
+   * 工作空间排序：按其下**最新会话的更新时间**倒序 —— 最近聊过的排最前。
+   *
+   * 不再把默认工作空间固定在第一（旧逻辑 = 默认空间恒定排最前）；只有两条工作空间的
+   * 最新会话时间**完全相同**时，才用「默认工作空间优先」兜底，其余保持注册表顺序
+   * （Array.sort 稳定，同刻元素相对次序不变）。
+   */
   const orderedWorkspaces = useMemo(() => {
-    if (defaultKey === null) return visibleWorkspaces;
+    /** 该工作空间下最新一条会话的时间（没有会话 → 0，会被排到最后；侧栏本就不展示空空间）。 */
+    const latestAt = (ws: { path: string }): number => {
+      const rows = byWorkspace.get(canonicalPath(ws.path));
+      if (!rows || rows.length === 0) return 0;
+      return rows.reduce((max, r) => Math.max(max, r.updatedAt ?? 0), 0);
+    };
     return [...visibleWorkspaces].sort((a, b) => {
+      const byTime = latestAt(b) - latestAt(a);
+      if (byTime !== 0) return byTime;
+      if (defaultKey === null) return 0;
       const aDef = canonicalPath(a.path) === defaultKey ? 0 : 1;
       const bDef = canonicalPath(b.path) === defaultKey ? 0 : 1;
       return aDef - bDef;
     });
-  }, [visibleWorkspaces, defaultKey]);
+  }, [visibleWorkspaces, byWorkspace, defaultKey]);
 
   /** 侧栏只展示**下面有会话**的工作空间；全部工作空间在「工作空间」箭头入口（WorkspaceExplorer）里查。 */
   const workspaceWithSessions = useMemo(
@@ -167,7 +185,7 @@ export default function AiSidebarWorkspaces({
     [orderedWorkspaces, byWorkspace],
   );
 
-  // 默认折叠所有工作空间，只展开第一个（默认工作空间在前、置顶恒展开）；
+  // 默认折叠所有工作空间，只展开排序第一的（按其下最新会话倒序后的第一个）；
   // 仅在列表首次到达时初始化一次。
   useEffect(() => {
     if (collapsedSeeded.current || workspaceWithSessions.length === 0) return;

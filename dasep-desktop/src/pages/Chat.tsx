@@ -10,11 +10,12 @@ import { useChatSession } from "../components/chat/useChatSession";
 import { encodeQuote, type QuoteRef } from "../components/chat/quoteCodec";
 import SessionTitleBar from "../components/chat/SessionTitleBar";
 import { useChatAttachments } from "../hooks/useChatAttachments";
-import { useMessageSelection } from "../components/chat/message-selection/useMessageSelection";
+import { useMessageSelection, type SelectionMode } from "../components/chat/message-selection/useMessageSelection";
 import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
 import { toast } from "../data/toastStore";
 import { useModelChainEnabled } from "../data/modelChainStore";
 import { createRpcClient } from "../dsh/client.ts";
+import type { MessageMetaRow } from "dasep-common";
 import { errorFields, uiLogger } from "../dsh/log";
 
 const log = uiLogger("dasep-ui.chat-view");
@@ -29,9 +30,15 @@ function quotePreview(q: QuoteRef): string {
 export default function Chat({
   sessionId,
   onOpenSettings,
+  onSessionChange,
 }: {
   sessionId: string | null;
   onOpenSettings: (page?: string) => void;
+  /**
+   * 当前会话变化上报（消息级「新会话中继续」fork / 会话内新建等 Chat 内部切换）：
+   * App 用它同步 `session`，使侧栏高亮（currentSessionId）与右侧一致。
+   */
+  onSessionChange?: (sessionId: string | null) => void;
 }) {
   const [text, setText] = useState("");
   const [quote, setQuote] = useState<QuoteRef | null>(null);
@@ -54,14 +61,77 @@ export default function Chat({
     attachmentParts: attachments.serialize,
     onAttachmentsConsumed: attachments.clear,
   });
-  // 消息多选（收藏/删除批量动作）：选中状态提到本层，便于多选时隐藏输入框、底部钉动作条。
-  const selection = useMessageSelection(session.messages);
-  // 模型调用链开关（默认关闭）：关闭时不显示「调用链」tab。
-  const chainEnabled = useModelChainEnabled();
-
-  // 消息元数据刷新计数：批量收藏落库后自增一次，让历史区各条目重读 dasep_message_meta（收藏态回显）。
+  // 当前会话变化 → 上报 App（消息级 fork/会话内新建只改内部 activeId，
+  // App 的 session 不同步则侧栏高亮停留原会话）。去重：仅值变化时上报。
+  const reportedSessionRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!onSessionChange) return;
+    if (reportedSessionRef.current === session.sessionId) return;
+    reportedSessionRef.current = session.sessionId;
+    onSessionChange(session.sessionId);
+  }, [session.sessionId, onSessionChange]);
+  // 消息元数据刷新计数：批量收藏/取消收藏落库后自增一次，让会话级元数据缓存重读（回显收藏态）。
   const [metaEpoch, setMetaEpoch] = useState(0);
   const rpc = useMemo(() => createRpcClient(), []);
+
+  // 当前会话**全部**消息元数据缓存（dasep_message_meta，键 = DSH MessageId）：
+  // 打开会话 / metaEpoch 变化时一次性整批拉取。供消息级回显（MessageRow 按 messageId 查）、
+  // 多选收藏/取消收藏的模式过滤（按 favorite 判定）、以及后续「会话内消息列表/收藏列表」展示。
+  // 页面切走（本组件卸载）即整体清理，不跨会话复用。
+  const [metaRows, setMetaRows] = useState<ReadonlyMap<string, MessageMetaRow> | null>(null);
+  // 写操作（收藏/标签/点赞/上下文/清摘要）落库成功后回调：合并进缓存，保持单条数据新鲜。
+  const onMetaRowUpdated = useCallback((row: MessageMetaRow) => {
+    setMetaRows((prev) => {
+      if (!prev) return prev;
+      const cur = prev.get(row.message_id);
+      if (cur && cur.version === row.version) return prev;
+      const next = new Map(prev);
+      next.set(row.message_id, row);
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    const sid = session.sessionId;
+    if (!sid) {
+      setMetaRows(null);
+      return;
+    }
+    let alive = true;
+    rpc
+      .listMessageMetaBySession(sid)
+      .then((rows) => {
+        if (!alive) return;
+        setMetaRows(new Map(rows.map((r) => [r.message_id, r])));
+      })
+      .catch((err: unknown) => {
+        log.warn("读取会话消息元数据失败", {
+          op: "read",
+          where: "pages/Chat.tsx#metaRows",
+          fields: errorFields(err, { sessionId: sid }),
+        });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [rpc, session.sessionId, metaEpoch]);
+
+  // 多选配对资格：favorite 模式只允许未收藏消息参与、unfavorite 只允许已收藏消息参与
+  // （checkbox 过滤与连带配对过滤共用同一判定 → 「未收藏的没有 checkbox，反之亦然」）。
+  const pairEligible = useCallback(
+    (id: string, mode: SelectionMode): boolean => {
+      if (mode !== "favorite" && mode !== "unfavorite") return true;
+      // 缓存未就绪（首拉中/失败）：保守放行，避免入口消息被过滤成空选（批量动作本身幂等）。
+      if (!metaRows) return true;
+      const m = session.messages.find((x) => x.id === id);
+      const faved = m?.messageId ? (metaRows.get(m.messageId)?.favorite === 1) : false;
+      return mode === "favorite" ? !faved : faved;
+    },
+    [session.messages, metaRows],
+  );
+  // 消息多选（收藏/删除批量动作）：选中状态提到本层，便于多选时隐藏输入框、底部钉动作条。
+  const selection = useMessageSelection(session.messages, { pairEligible });
+  // 模型调用链开关（默认关闭）：关闭时不显示「调用链」tab。
+  const chainEnabled = useModelChainEnabled();
 
   // 会话错误 → 居中上方提示层（5 秒自动消失）。去重：同一条错误只弹一次。
   const lastErrorRef = useRef<string | null>(null);
@@ -116,42 +186,48 @@ export default function Chat({
   };
 
   /**
-   * 批量收藏：把当前多选集合里**已落库**的消息整体写成 dasep_message_meta.favorite=1。
+   * 批量收藏 / 批量取消收藏：把当前多选集合里**已落库**的消息整体写成
+   * dasep_message_meta.favorite = favorite（true=收藏，false=取消收藏）。
    *
    * 未定稿的乐观条目（`rpc:*` / `stream:*`，messageId 为 null）无处可写，跳过；
-   * 一条都没得写时提示并退出多选。写入完成后自增 metaEpoch，让历史区重读元数据回显收藏态。
+   * 一条都没得写时提示并退出多选。写入完成后自增 metaEpoch，让历史区重读元数据回显收藏态
+   * （并刷新会话级元数据缓存 metaRows）。
    */
-  const favoriteSelected = useCallback(() => {
-    const sid = session.sessionId;
-    const ids = selection.selectedIds;
-    const targets = session.messages
-      .filter((m) => ids.has(m.id) && m.messageId)
-      .map((m) => m.messageId as string);
-    log.info("批量收藏对话", {
-      op: "favorite",
-      where: "pages/Chat.tsx#favoriteSelected",
-      fields: { sessionId: sid, count: selection.count, targets: targets.length },
-    });
-    if (!sid || targets.length === 0) {
-      toast("这些消息还没落库，暂时无法收藏", { kind: "error" });
-      selection.clear();
-      return;
-    }
-    void Promise.all(targets.map((mid) => rpc.setMessageFavorite(sid, mid, true)))
-      .then(() => {
-        setMetaEpoch((e) => e + 1);
-        toast(`已收藏 ${targets.length} 条对话`, { kind: "success" });
-      })
-      .catch((err: unknown) => {
-        log.warn("批量收藏失败", {
-          op: "favorite",
-          where: "pages/Chat.tsx#favoriteSelected",
-          fields: errorFields(err, { sessionId: sid, targets: targets.length }),
-        });
-        toast("收藏失败，请重试", { kind: "error" });
+  const bulkFavorite = useCallback(
+    (favorite: boolean) => {
+      const sid = session.sessionId;
+      const ids = selection.selectedIds;
+      const targets = session.messages
+        .filter((m) => ids.has(m.id) && m.messageId)
+        .map((m) => m.messageId as string);
+      const verb = favorite ? "收藏" : "取消收藏";
+      log.info(`批量${verb}对话`, {
+        op: favorite ? "favorite" : "unfavorite",
+        where: "pages/Chat.tsx#bulkFavorite",
+        fields: { sessionId: sid, count: selection.count, targets: targets.length },
       });
-    selection.clear();
-  }, [rpc, selection, session.messages, session.sessionId]);
+      if (!sid || targets.length === 0) {
+        toast(favorite ? "这些消息还没落库，暂时无法收藏" : "这些消息还没落库，暂时无法取消收藏", { kind: "error" });
+        selection.clear();
+        return;
+      }
+      void Promise.all(targets.map((mid) => rpc.setMessageFavorite(sid, mid, favorite)))
+        .then(() => {
+          setMetaEpoch((e) => e + 1);
+          toast(`已${verb} ${targets.length} 条对话`, { kind: "success" });
+        })
+        .catch((err: unknown) => {
+          log.warn(`批量${verb}失败`, {
+            op: favorite ? "favorite" : "unfavorite",
+            where: "pages/Chat.tsx#bulkFavorite",
+            fields: errorFields(err, { sessionId: sid, targets: targets.length }),
+          });
+          toast(`${verb}失败，请重试`, { kind: "error" });
+        });
+      selection.clear();
+    },
+    [rpc, selection, session.messages, session.sessionId],
+  );
 
   return (
     <ChatDropZone
@@ -211,6 +287,8 @@ export default function Chat({
           onNewSession={(opts) => session.createNewSession(opts)}
           selection={selection}
           metaEpoch={metaEpoch}
+          metaRows={metaRows}
+          onMetaRowUpdated={onMetaRowUpdated}
           onRegenerate={onRegenerate}
         />
       )}
@@ -291,7 +369,17 @@ export default function Chat({
                     label: "收藏对话",
                     icon: "bookmark",
                     favorite: true,
-                    onClick: favoriteSelected,
+                    onClick: () => bulkFavorite(true),
+                  },
+                ]
+              : []),
+            ...(selection.mode === "unfavorite"
+              ? [
+                  {
+                    key: "unfavorite",
+                    label: "取消收藏",
+                    icon: "bookmark",
+                    onClick: () => bulkFavorite(false),
                   },
                 ]
               : []),

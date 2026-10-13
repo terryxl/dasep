@@ -456,6 +456,8 @@ export interface DasepClient {
   getSessionMeta(sessionId: string): Promise<SessionMetaRow | undefined>
   /** 改会话标题（覆盖 DSH 默认标题；null=清除自定义标题）。 */
   setSessionTitle(sessionId: string, userTitle: string | null): Promise<SessionMetaRow>
+  /** 首个提问 → 自动生成 10–15 字会话标题并落库；已有标题则直接返回（cached=true，不调模型）。 */
+  autoSessionTitle(sessionId: string, text: string, provider: string, model: string): Promise<{ title: string; cached: boolean }>
   /** 置顶 / 取消置顶。 */
   setSessionPinned(sessionId: string, pinned: boolean): Promise<SessionMetaRow>
   /** 会话元数据列表；pinnedOnly=true 只取已置顶。 */
@@ -677,6 +679,8 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<SessionMetaRow | undefined>(`${DASEP_META_CHANNEL}/sessionMeta/get`, { args: { sessionId } }),
     setSessionTitle: (sessionId: string, userTitle: string | null) =>
       caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setTitle`, { args: { sessionId, userTitle } }),
+    autoSessionTitle: (sessionId: string, text: string, provider: string, model: string) =>
+      caller.call<{ title: string; cached: boolean }>(`${DASEP_META_CHANNEL}/sessionMeta/autoTitle`, { args: { sessionId, text, provider, model } }),
     setSessionPinned: (sessionId: string, pinned: boolean) =>
       caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setPinned`, { args: { sessionId, pinned } }),
     listSessionMeta: (opts?: { pinnedOnly?: boolean }) =>

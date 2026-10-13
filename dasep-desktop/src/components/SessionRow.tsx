@@ -13,6 +13,8 @@ export interface SessionRowItem {
   title: string;
   time: string;
   hot?: boolean;
+  /** 原始更新时间戳（ms）；仅用于排序（侧栏按「旗下最新会话」给工作空间排序），展示仍用 time。 */
+  updatedAt?: number;
 }
 
 /** 会话行：标题 + 时间（悬浮显示 .sess-actions）、「…」弹出菜单、行内改名输入 */
