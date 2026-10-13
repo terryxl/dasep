@@ -189,7 +189,7 @@ export default function ChatHistory({
     // 消息已渲染、且初始滚动定位（含异步内容兜底）确认完成后，才开始为卸载计时。
     // initScrolled 为 false 时保持遮罩，避免提前露出未定位的消息。
     if (messages.length === 0 || !initScrolled) return;
-    const t = setTimeout(() => setSkelMounted(false), 320);
+    const t = setTimeout(() => setSkelMounted(false), 160);
     return () => {
       clearTimeout(t);
     };
@@ -579,7 +579,7 @@ export default function ChatHistory({
     el.scrollTop = el.scrollHeight; // 同步定位：首帧即底部
     // 骨架屏快速放行：首帧位置已正确（绘制前同步定位），60ms 后即允许遮罩消失；
     // 后续异步内容（图片等）撑高高度时由 messages 跟随 effect 自动贴底，不需要遮罩继续挡着。
-    const done = window.setTimeout(() => setInitScrolled(true), 60);
+    const done = window.setTimeout(() => setInitScrolled(true), 160);
     // 少量兜底滚动（不阻塞遮罩消失）。
     const tail = window.setTimeout(() => {
       el.scrollTop = el.scrollHeight;
