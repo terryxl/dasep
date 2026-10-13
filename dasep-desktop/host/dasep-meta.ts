@@ -328,6 +328,9 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 const summary = args.summary
                 return m.setSummary(sessionId, argString(args, 'messageId'), summary === null ? null : argString({ summary }, 'summary'))
             }
+            case 'setHidden':
+                // 「重新生成」的软替换：旧轮（user + ai）视图隐藏，DSH 事件不删。
+                return m.setHidden(sessionId, argString(args, 'messageId'), !!args.hidden)
             case 'remove':
                 await m.remove(sessionId, argString(args, 'messageId'))
                 return undefined

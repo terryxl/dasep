@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS dasep_message_meta (
     liked       INTEGER NOT NULL DEFAULT 0,
     disliked    INTEGER NOT NULL DEFAULT 0,
     summary     TEXT,
+    hidden      INTEGER NOT NULL DEFAULT 0,
     extra       TEXT    NOT NULL DEFAULT '{}',
     version     INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
@@ -58,6 +59,7 @@ export async function ensureMetaSchema(db: IAppDb): Promise<boolean> {
 const MESSAGE_META_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
     ['liked', 'INTEGER NOT NULL DEFAULT 0'],
     ['disliked', 'INTEGER NOT NULL DEFAULT 0'],
+    ['hidden', 'INTEGER NOT NULL DEFAULT 0'],
 ]
 
 /** 幂等补齐 dasep_message_meta 的后加列（列清单对不上 → ALTER TABLE ADD COLUMN）。 */

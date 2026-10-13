@@ -19,7 +19,7 @@ import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
 import ExecutionBlock from "./turn/ExecutionBlock";
 import SummaryDialog from "./SummaryDialog";
 import ConfirmDialog from "../ConfirmDialog";
-import { useTurns, type TurnStep } from "./turn/useTurns";
+import { useTurns, type Turn, type TurnStep } from "./turn/useTurns";
 import { useThinkingChainEnabled } from "../../data/thinkingChainStore";
 
 const log = uiLogger("dasep-ui.chat-message-meta");
@@ -30,6 +30,10 @@ const log = uiLogger("dasep-ui.chat-message-meta");
  *    复制/点赞/点踩/收藏/「…」更多（摘要/重新生成/引用回复/翻译/新会话中继续/分享，图标+文字）/时间；
  *    「翻译」= 借模型生成译文，操作条日期右侧出现「翻译中…」/「原文 · 译文」切换（不落库）；复制随当前显示内容复制原文或译文。
  *    「摘要」= 借模型生成要点，弹窗展示并落库到 message_meta.summary（有则秒出）。
+ *    「重新生成」= 软替换最后一条回复：先提交同一提问（DSH 无替换接口 → 只能追加），
+ *    提交成功后把旧轮（提问 + 旧回复）标记 hidden 并从视图隐藏 → 视觉上即原地替换。
+ *    仅最后一轮可用（被替换的旧轮若不是最后一轮，新轮会落在列表末尾、位置对不上）；
+ *    非最后一轮的「…」菜单里直接**不显示**这一项。
  *    （「删除」已整体下线，代码保留在注释中）
  *    图标按钮悬浮时在其上方显示 tip。
  *  根节点带 data-selectable：全局仅此区域（与输入框）允许选中/全选；
@@ -55,6 +59,7 @@ export default function ChatHistory({
   onNewSession,
   selection,
   metaEpoch,
+  onRegenerate,
 }: {
   messages: ChatMessage[];
   /** 会话调用链（思考 / 工具调用 / 工具结果 / 临时输出），用于内联执行过程块。 */
@@ -89,6 +94,9 @@ export default function ChatHistory({
   selection: MessageSelection;
   /** 元数据刷新计数（父级批量收藏落库后自增）：值变化时各条目重读 dasep_message_meta。 */
   metaEpoch?: number;
+  /** 重新生成该轮回复：把该轮的用户提问交给页面重新提交（undefined = 无可重发生成的提问）。
+   *  返回 false = 提交失败 → 不隐藏旧轮（旧回复留着，让用户看到不是「点一下变空白」）。 */
+  onRegenerate?: (text: string) => void | Promise<boolean>;
 }) {
   const sbRef = useAutoScrollbar<HTMLDivElement>();
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -135,6 +143,119 @@ export default function ChatHistory({
   // 「思考执行链」开关：关闭时折叠块只显示最后一次思考，开启时完整展示。
   const thinkingChainEnabled = useThinkingChainEnabled();
 
+  // ── 「重新生成」的软替换 ──────────────────────────────────────────────
+  // DSH 没有「删除 / 替换历史事件」的接口（session/prompt 只能追加），所以旧轮
+  // （提问 + 旧回复）只在**视图层**隐藏：落库 dasep_message_meta.hidden=1
+  // （重开会话仍然不显示），渲染时过滤掉。新轮追加在末尾——旧轮本是最后一轮，
+  // 隐藏后新轮正好出现在同一位置，视觉上就是「原地替换」。
+  const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    if (!sessionId) {
+      setHiddenIds(new Set());
+      return;
+    }
+    let alive = true;
+    createRpcClient()
+      .listMessageMetaBySession(sessionId)
+      .then((rows) => {
+        if (!alive) return;
+        const next = new Set<string>();
+        for (const r of rows) if (r.hidden === 1) next.add(r.message_id);
+        setHiddenIds(next);
+      })
+      .catch((err: unknown) => {
+        log.warn("读取隐藏消息标记失败", {
+          op: "read",
+          where: "components/chat/ChatHistory.tsx#hiddenMeta",
+          fields: errorFields(err, { sessionId }),
+        });
+      });
+    return () => {
+      alive = false;
+    };
+    // 只在打开会话（sessionId 变化）时读一次：hidden 的唯一写方就是本组件的
+    // 重新生成流程（本地集合已同步），故**故意不跟 metaEpoch**——否则批量收藏
+    // 触发的重读可能把刚乐观隐藏、尚未落库的那一轮又「读回来」。
+  }, [sessionId]);
+
+  const isHiddenTurn = useCallback(
+    (t: Turn) =>
+      (t.userMsg?.messageId != null && hiddenIds.has(t.userMsg.messageId)) ||
+      (t.aiMsg?.messageId != null && hiddenIds.has(t.aiMsg.messageId)),
+    [hiddenIds],
+  );
+  // 视图轮次 = 轮次去掉被隐藏的旧轮。注意 turns 必须在**完整** messages 上聚合：
+  // chain 步骤按 seq 归属轮次，若提前把消息删掉，旧轮的思考/工具步骤会错算到前一轮。
+  const viewTurns = turns.filter((t) => !isHiddenTurn(t));
+
+  /** 本地隐藏集合的增删（不落库）。 */
+  const markHidden = useCallback((ids: string[], on: boolean) => {
+    if (ids.length === 0) return;
+    setHiddenIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (on) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }, []);
+
+  /** 落库：hidden=1 + 移出模型上下文。 */
+  const persistHidden = useCallback(
+    (ids: string[]) => {
+      if (!sessionId || ids.length === 0) return;
+      const rpc = createRpcClient();
+      for (const id of ids) {
+        rpc.setMessageHidden(sessionId, id, true).catch((err: unknown) => {
+          log.warn("隐藏旧轮落库失败", {
+            op: "regenerate",
+            where: "components/chat/ChatHistory.tsx#persistHidden",
+            fields: errorFields(err, { sessionId, messageId: id }),
+          });
+        });
+        // 移出模型上下文：否则重发同一提问后，模型会同时看到「被废弃的回答」和「新回答」。
+        rpc.setMessageInContext(sessionId, id, false).catch((err: unknown) => {
+          log.warn("旧轮移出模型上下文失败", {
+            op: "regenerate",
+            where: "components/chat/ChatHistory.tsx#persistHidden",
+            fields: errorFields(err, { sessionId, messageId: id }),
+          });
+        });
+      }
+      log.info("重新生成：旧轮已隐藏", {
+        op: "regenerate",
+        where: "components/chat/ChatHistory.tsx#persistHidden",
+        fields: { sessionId, hidden: ids.length },
+      });
+    },
+    [sessionId],
+  );
+
+  /**
+   * 重新生成一轮 = 软替换：
+   *  1) **先本地隐藏**旧轮（立即让位，不必等 RPC，避免旧回复和新气泡同屏一闪）；
+   *  2) 再提交同一提问；
+   *  3) 提交成功 → 落库隐藏；提交失败（返回 false）→ 撤销本地隐藏，旧回复原样回来。
+   */
+  const regenTurn = useCallback(
+    async (t: Turn) => {
+      if (!onRegenerate || !t.userMsg) return;
+      // 本轮已定稿的消息 id（user + ai）；乐观 / 流式条目（messageId=null）不计。
+      const ids = [t.userMsg.messageId, t.aiMsg?.messageId].filter(
+        (x): x is string => typeof x === "string" && x !== "",
+      );
+      markHidden(ids, true);
+      const ok = await onRegenerate(t.userMsg.text);
+      if (ok === false) {
+        markHidden(ids, false);
+        return;
+      }
+      persistHidden(ids);
+    },
+    [onRegenerate, markHidden, persistHidden],
+  );
+
   // 消息变化（新消息 / 流式输出）且用户在近底部 → 滚到底；加载更早则保持当前位置。
   useEffect(() => {
     const el = boxRef.current;
@@ -170,8 +291,8 @@ export default function ChatHistory({
               </button>
             </div>
           )}
-          {turns.map((turn, ti) => (
-            <div key={ti} className={chat.turn}>
+          {viewTurns.map((turn, ti) => (
+            <div key={turn.userMsg?.id ?? turn.aiMsg?.id ?? String(ti)} className={chat.turn}>
               {turn.userMsg && (
                 <MessageRow
                   msg={turn.userMsg}
@@ -218,6 +339,10 @@ export default function ChatHistory({
                   }
                   onLoadChain={onLoadChain}
                   metaEpoch={metaEpoch}
+                  // 只允许最后一轮重新生成：软替换靠「隐藏旧轮 + 新轮落在末尾」成立，
+                  // 中间轮被替换时新轮位置对不上（会跑到列表底部）。
+                  canRegenerate={turn === turns[turns.length - 1]}
+                  onRegenerate={turn.userMsg ? () => void regenTurn(turn) : undefined}
                 />
               )}
             </div>
@@ -273,6 +398,8 @@ function MessageRow({
   totalMs,
   onLoadChain,
   metaEpoch,
+  canRegenerate,
+  onRegenerate,
 }: {
   msg: ChatMessage;
   /** 第一次模型回复的思考过程（来自 useTurns，覆盖 msg.reasoning）。 */
@@ -308,6 +435,12 @@ function MessageRow({
   onLoadChain?: () => void;
   /** 元数据刷新计数：父级批量收藏落库后自增，触发本条目重读元数据回显收藏态。 */
   metaEpoch?: number;
+  /** 重新生成：由父级注入，会重新提交本轮的用户提问（缺省表示该轮取不到提问文本）。 */
+  /** 重新生成（undefined = 本轮取不到提问文本 / 页面未接）。 */
+  onRegenerate?: () => void;
+  /** 是否允许重新生成：仅**最后一轮**为 true（软替换要求新轮落在列表末尾）。
+   *  为 false 时「…」菜单里**不显示**「重新生成」这一项（不置灰）。 */
+  canRegenerate?: boolean;
 }) {
   // 流式条目（未定稿）id 为 stream:*：回复未完成时不显示操作按钮。
   const isStreaming = msg.id.startsWith("stream:");
@@ -546,6 +679,25 @@ function MessageRow({
       .finally(() => setSumLoading(false));
   };
 
+  // 清空摘要：本地状态置空 + 落库置空（写 null）。
+  // 「重新生成」会换一份新回复，旧摘要不再对应新内容 → 直接清掉；
+  // 清库是必须的：否则用户下次点「摘要」时 host 先从库里读到旧摘要秒回，等于没清。
+  // 这里不主动重新生成，等用户再点「摘要」时才调模型（host 读库为空 → 走生成）。
+  const clearSummary = () => {
+    const mid = msg.messageId ?? "";
+    setSummary(null);
+    setSumCached(false);
+    setSumOpen(false);
+    if (!sessionId || mid === "") return;
+    rpc.setMessageSummary(sessionId, mid, null).catch((err: unknown) => {
+      log.warn("清空摘要落库失败", {
+        op: "summarize",
+        where: "components/chat/ChatHistory.tsx#clearSummary",
+        fields: errorFields(err, { sessionId, messageId: mid }),
+      });
+    });
+  };
+
   const iconBtn = (key: string, tip: string, onClick: () => void, on = false) => (
     <button
       key={key}
@@ -645,6 +797,24 @@ function MessageRow({
     );
   }
 
+  // 「重新生成」只在**最后一轮**出现：软替换要求被替换的旧轮正好是最后一轮
+  // （新轮追加到末尾即原位置）。非最后一轮 / 取不到本轮提问文本时**整项不显示**。
+  const canRegen = canRegenerate !== false && onRegenerate !== undefined;
+  const regenItem: MoreMenuItem = {
+    key: "regenerate",
+    label: "重新生成",
+    icon: ICONS["refresh"],
+    onClick: () => {
+      setAnchor(null);
+      log.info("点击重新生成", {
+        op: "regenerate",
+        where: "components/chat/ChatHistory.tsx#menu",
+        fields: { sessionId, messageId: msg.messageId ?? null },
+      });
+      setConfirmRegen(true);
+    },
+  };
+
   const menuItems: MoreMenuItem[] = [
     {
       key: "summarize",
@@ -655,20 +825,7 @@ function MessageRow({
         doSummarize(false);
       },
     },
-    {
-      key: "regenerate",
-      label: "重新生成",
-      icon: ICONS["refresh"],
-      onClick: () => {
-        setAnchor(null);
-        log.info("点击重新生成", {
-          op: "regenerate",
-          where: "components/chat/ChatHistory.tsx#menu",
-          fields: { sessionId, messageId: msg.messageId ?? null },
-        });
-        setConfirmRegen(true);
-      },
-    },
+    ...(canRegen ? [regenItem] : []),
     {
       key: "quote",
       label: "引用回复",
@@ -857,12 +1014,14 @@ function MessageRow({
         {confirmRegen && (
           <ConfirmDialog
             title="重新生成"
-            description="将重新生成这条回复，当前内容会被覆盖。确定继续？"
+            description="将重新发送这条提问，由模型重新生成回复；当前这条回复会被新回复替换（原回复不再显示）。确定继续？"
             confirmText="重新生成"
             danger
             onConfirm={() => {
               setConfirmRegen(false);
-              regenerate();
+              // 重新生成 = 换一份新回复，旧摘要随之作废：先置空（含清库），下次点「摘要」再生成。
+              clearSummary();
+              onRegenerate?.();
             }}
             onCancel={() => setConfirmRegen(false)}
           />
@@ -872,7 +1031,6 @@ function MessageRow({
   );
 }
 
-const regenerate = () => {};
 const share = () => {};
 
 const fmtTime = (d: Date) =>

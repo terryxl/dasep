@@ -118,6 +118,7 @@ interface RawMessageRow {
     liked: number
     disliked: number
     summary: string | null
+    hidden: number
     extra: string
     version: number
     created_at: number
@@ -134,6 +135,7 @@ function toMessageRow(r: RawMessageRow): MessageMetaRow {
         liked: r.liked,
         disliked: r.disliked,
         summary: r.summary,
+        hidden: r.hidden,
         extra: r.extra,
         version: r.version,
         created_at: r.created_at,
@@ -161,6 +163,7 @@ export function createMessageMetaStore(db: IAppDb): IMessageMetaStore {
             favorite?: number
             in_context?: number
             summary?: string | null
+            hidden?: number
             vote?: 'up' | 'down' | null
         },
     ): Promise<MessageMetaRow> {
@@ -172,16 +175,18 @@ export function createMessageMetaStore(db: IAppDb): IMessageMetaStore {
         const liked = patch.vote !== undefined ? (patch.vote === 'up' ? 1 : 0) : (prev?.liked ?? 0)
         const disliked = patch.vote !== undefined ? (patch.vote === 'down' ? 1 : 0) : (prev?.disliked ?? 0)
         const summary = patch.summary !== undefined ? patch.summary : (prev?.summary ?? null)
+        const hidden = patch.hidden !== undefined ? patch.hidden : (prev?.hidden ?? 0)
         await db.exec(
             `INSERT INTO dasep_message_meta
-               (session_id, message_id, tags, favorite, in_context, liked, disliked, summary, extra, version, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
+               (session_id, message_id, tags, favorite, in_context, liked, disliked, summary, hidden, extra, version, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
              ON CONFLICT(session_id, message_id) DO UPDATE SET
                tags=excluded.tags, favorite=excluded.favorite, in_context=excluded.in_context,
                liked=excluded.liked, disliked=excluded.disliked, summary=excluded.summary,
+               hidden=excluded.hidden,
                version=dasep_message_meta.version+1,
                updated_at=strftime('%s','now')*1000`,
-            [sessionId, messageId, tags, favorite, inContext, liked, disliked, summary],
+            [sessionId, messageId, tags, favorite, inContext, liked, disliked, summary, hidden],
         )
         const row = (await db.query<RawMessageRow>(MESSAGE_SELECT, [sessionId, messageId]))[0]
         return toMessageRow(row)
@@ -201,6 +206,7 @@ export function createMessageMetaStore(db: IAppDb): IMessageMetaStore {
         setInContext: (sessionId, messageId, inContext) => upsert(sessionId, messageId, { in_context: inContext ? 1 : 0 }),
         setVote: (sessionId, messageId, vote) => upsert(sessionId, messageId, { vote }),
         setSummary: (sessionId, messageId, summary) => upsert(sessionId, messageId, { summary }),
+        setHidden: (sessionId, messageId, hidden) => upsert(sessionId, messageId, { hidden: hidden ? 1 : 0 }),
         remove: async (sessionId, messageId) => {
             await db.exec('DELETE FROM dasep_message_meta WHERE session_id = ? AND message_id = ?', [sessionId, messageId])
         },

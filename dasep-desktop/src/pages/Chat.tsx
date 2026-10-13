@@ -71,6 +71,26 @@ export default function Chat({
     inputRef.current?.focus();
   };
 
+  /**
+   * 重新生成：把该轮的用户提问原样重新提交一次。
+   *
+   * DSH 的 `session/prompt` 只能**追加**（没有「替换 / 删除某条回复」的接口），
+   * 所以做法是「软替换」：由 ChatHistory 先把旧轮（提问 + 旧回复）标记为隐藏，
+   * 再把同一提问重新提交，新回复追加在末尾——旧轮被隐藏后，视觉上就是原地替换。
+   *
+   * 返回 submit 结果：false = 未能提交（此时调用方**不要**隐藏旧轮，避免「点了变成空白」）。
+   */
+  const onRegenerate = async (value: string): Promise<boolean> => {
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    log.info("重新生成回复", {
+      op: "regenerate",
+      where: "pages/Chat.tsx#regenerate",
+      fields: { sessionId: session.sessionId, chars: trimmed.length },
+    });
+    return session.submit(trimmed);
+  };
+
   const switchView = (next: "chat" | "chain") => {
     setView(next);
     if (next === "chat") setEnterTick((t) => t + 1);
@@ -172,6 +192,7 @@ export default function Chat({
           onNewSession={() => session.createNewSession()}
           selection={selection}
           metaEpoch={metaEpoch}
+          onRegenerate={onRegenerate}
         />
       )}
       {!selection.active && (

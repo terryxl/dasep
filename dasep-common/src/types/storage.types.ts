@@ -101,6 +101,12 @@ export interface MessageMetaRow {
     disliked: number
     /** 摘要结果；null=未生成 */
     summary: string | null
+    /**
+     * 视图隐藏：1=隐藏 / 0=正常。
+     * 仅供「重新生成」的**软替换**使用：被重新生成的旧轮（用户提问 + 旧回复）
+     * 标记为隐藏后视图层不再渲染，DSH 侧的持久事件仍然保留（DSH 无删除接口）。
+     */
+    hidden: number
     /** 扩展 JSON 字符串 */
     extra: string
     /** 乐观锁版本 */
@@ -141,6 +147,8 @@ export interface IMessageMetaStore {
     setVote(sessionId: string, messageId: string, vote: 'up' | 'down' | null): Promise<MessageMetaRow>
     /** 设置摘要；null=清除；upsert */
     setSummary(sessionId: string, messageId: string, summary: string | null): Promise<MessageMetaRow>
+    /** 视图隐藏（「重新生成」软替换：旧轮的 user + ai 双双置 hidden）；upsert */
+    setHidden(sessionId: string, messageId: string, hidden: boolean): Promise<MessageMetaRow>
     /** 删除一条消息元数据 */
     remove(sessionId: string, messageId: string): Promise<void>
     /** 删除某会话的全部消息元数据（删除会话时同步清理） */
