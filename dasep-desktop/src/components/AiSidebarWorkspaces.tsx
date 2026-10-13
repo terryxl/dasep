@@ -14,10 +14,12 @@ import { errorFields, uiLogger } from "../dsh/log.ts";
 import {
   useSessionList,
   markSessionLocallyDeleted,
+  markSessionLocallyRestored,
   setSessionLocallyPinned,
   setSessionLocallyTitle,
   refreshSessionList,
 } from "../data/sessionListStore";
+import { sessionDisplayTitle } from "../data/sessionTitle";
 import { toast } from "../data/toastStore";
 
 /**
@@ -59,13 +61,24 @@ function rowOf(
   return {
     id: s.sessionId,
     cwd: s.cwd,
-    title: userTitle ?? (s.blank ? "新会话" : `会话 ${s.sessionId.slice(0, 8)}`),
+    title: sessionDisplayTitle(s.sessionId, { userTitle, blank: s.blank }),
     time: relativeTime(s.updatedAt),
     hot: s.running,
   };
 }
 
 const log = uiLogger("dasep-ui.workspace-sidebar");
+
+/** 归档失败文案：已知错误码转稳定中文，其余透出（含后端 message 便于排查）。 */
+function archiveFriendlyError(e: unknown): string {
+  if (typeof e === "object" && e !== null && "code" in e) {
+    const code = (e as { code?: string }).code;
+    if (code === "workspace/session-active") return "该会话正在运行，无法归档（请先停止后再试）";
+    if (code === "session/not-found") return "归档失败：会话不存在或已被删除";
+  }
+  const raw = e instanceof Error ? e.message : String(e);
+  return raw.startsWith("dsh rpc") ? `归档失败：${raw}` : raw;
+}
 
 export default function AiSidebarWorkspaces({
   onOpenChat,
@@ -273,18 +286,21 @@ export default function AiSidebarWorkspaces({
     }
   };
 
-  /** 归档会话：本地先移除 → workspace/archiveSession → 成功 toast（带撤销）/ 失败 toast。 */
+  /** 归档会话：先 workspace/archiveSession 成功（stopActivity 停止其运行工作）→ 再本地移除；
+   *  失败时列表不动 + 带错误码提示，绝不「假成功」（否则重启后会话复活）。 */
   const doRemoveSession = async (id: string) => {
     const target = sessions.find((s) => s.id === id);
     log.info("归档会话", {
       op: "archive",
       where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
-      fields: { sessionId: id, cwd: target?.cwd ?? null },
+      fields: { sessionId: id, cwd: target?.cwd ?? null, stopActivity: true },
     });
-    // 本地先从共享 store 移除并登记进归档集合（立即生效，侧栏/浮层同时消失）。
-    markSessionLocallyDeleted(id);
     try {
-      await rpc.archiveSession(id);
+      // stopActivity: true = 归档即停止其运行工作（对齐官方「停止并归档」语义），
+      // 运行中的会话不再被 workspace/session-active 拒绝。
+      await rpc.archiveSession(id, { stopActivity: true });
+      // 后端已 durable 落盘，本地再从共享 store 移除并登记进归档集合（侧栏/浮层同时消失）。
+      markSessionLocallyDeleted(id);
       // 删除的是当前打开的会话 → 跳回新建会话页（App 把 session 置 null，聊天页据此新建）。
       if (id === currentSessionId) onOpenNewSession();
       toast("已归档对话，你可以撤销", {
@@ -293,7 +309,12 @@ export default function AiSidebarWorkspaces({
           label: "撤销",
           onClick: () => {
             rpc.unarchiveSession(id)
-              .then(() => { void refreshSessionList(); })
+              .then(() => {
+                // 本地先从归档集合移除（对称于 markSessionLocallyDeleted），
+                // 不依赖 workspace/follow 帧；再刷新列表兜底。
+                markSessionLocallyRestored(id);
+                void refreshSessionList();
+              })
               .catch((err: unknown) => {
                 log.warn("撤销归档失败", { op: "unarchive", where: "components/AiSidebarWorkspaces.tsx", fields: errorFields(err, { sessionId: id }) });
                 toast("撤销归档失败", { kind: "error" });
@@ -307,7 +328,7 @@ export default function AiSidebarWorkspaces({
         where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
         fields: errorFields(err, { sessionId: id }),
       });
-      toast("归档失败", { kind: "error" });
+      toast(archiveFriendlyError(err), { kind: "error" });
     }
   };
 
@@ -438,6 +459,7 @@ export default function AiSidebarWorkspaces({
                     key={s.id}
                     session={s}
                     pinned
+                    active={currentSessionId === s.id}
                     onOpenChat={openChatIn}
                     onTogglePin={() => togglePin(s.id)}
                     onRename={(t) => renameSession(s.id, t)}
@@ -521,6 +543,7 @@ export default function AiSidebarWorkspaces({
                     key={s.id}
                     session={s}
                     pinned={pinned.includes(s.id)}
+                    active={currentSessionId === s.id}
                     onOpenChat={openChatIn}
                     onTogglePin={() => togglePin(s.id)}
                     onRename={(t) => renameSession(s.id, t)}

@@ -3,9 +3,9 @@
  *
  * 两个 UI 入口共用（解耦点，页面只依赖本文件暴露的函数）：
  *  - **会话级**（侧栏会话「…」菜单）：`forkSessionWithTitle(rpc, sessionId)` ——
- *    不传 `atSeq`，继承源会话**最近完成回合**前缀（整个会话语义）；
- *  - **消息级**（聊天窗消息「…」菜单）：`forkSessionWithTitle(rpc, sessionId, msg.seq)` ——
- *    继承到该消息为止（该轮「提问 + 回复」语义）。
+ *    不传任何切分点，继承源会话**最近完成回合**前缀（整个会话语义）；
+ *  - **消息级**（聊天窗消息「…」菜单）：`forkSessionWithTitle(rpc, sessionId, { fromSeq, atSeq })` ——
+ *    只继承 `[fromSeq, atSeq]` 区间（如该轮「提问 + 回复」），不携带更早历史。
  *
  * 职责边界：
  *  - 本模块只做「fork + 标题复制」，不碰 React 状态、不碰路由/打开逻辑；
@@ -13,8 +13,8 @@
  *  - 依赖面收窄为 RpcClient 的三个方法（Pick），不引整个客户端类型链以外的概念。
  *
  * 底层契约：`session/fork`（vendor session-controller），派生会话继承 cwd /
- * agentPreset / parentSession，消息前缀由 `buildForkSeed` 原样拷贝并追加
- * `session/end-seed` 标记；mid-turn 切分自动补 synthetic closers。
+ * agentPreset / parentSession；借出事件由 `buildForkSeed` 拷贝（区间裁剪时从 0 重映射 seq）
+ * 并追加 `session/end-seed` 标记；mid-turn 切分自动补 synthetic closers。
  */
 
 import type { RpcClient } from './client.ts'
@@ -28,24 +28,34 @@ export type ForkSessionClient = Pick<RpcClient, 'fork' | 'getSessionMeta' | 'set
 /** fork 派生会话标题的后缀，用于在侧栏辨识「由某会话派生」的关系。 */
 const FORK_TITLE_SUFFIX = '（分支）';
 
+/** 消息级「新会话中继续」的区间切分点（继承 [fromSeq, atSeq]；字段缺省时按 DSH 语义回退）。 */
+export interface ForkRange {
+  /** 继承区间的**包含**起点（事件 seq）：如该轮提问的 seq。 */
+  readonly fromSeq?: number;
+  /** 继承区间的**包含**终点（事件 seq）：如该回复的 seq。 */
+  readonly atSeq?: number;
+}
+
 /**
  * 从源会话派生一个新会话并返回其 sessionId。
  *
  * @param rpc - 客户端能力子集（fork + 会话元数据读写）。
  * @param sessionId - 源会话 id。
- * @param atSeq - 精确**包含**切分点（事件 seq）；省略 = 最近完成回合前缀（整个会话）。
+ * @param range - 可选区间切分：`{ fromSeq, atSeq }` 只继承该区间（消息级语义，
+ *   如仅「该轮提问 + 回复」）；省略 = 最近完成回合前缀（会话级「整个会话」语义）。
  * @returns 新派生会话的 sessionId。
- * @throws 源会话不存在 / 无完成回合 / atSeq 不存在等（见 `session/not-found`、
+ * @throws 源会话不存在 / 无完成回合 / 切分点不存在等（见 `session/not-found`、
  *   `session/fork-unavailable`），由调用方转成用户提示。
  */
 export async function forkSessionWithTitle(
   rpc: ForkSessionClient,
   sessionId: string,
-  atSeq?: number,
+  range?: ForkRange,
 ): Promise<string> {
   const { sessionId: childId } = await rpc.fork({
     sessionId,
-    ...(atSeq === undefined ? {} : { atSeq }),
+    // JSON 序列化会丢弃 undefined 字段：只有显式给出的切分点才会到达后端。
+    ...(range ? { fromSeq: range.fromSeq, atSeq: range.atSeq } : {}),
   });
 
   // 标题派生（best-effort）：源会话有自定义标题时，新会话命名为「标题（分支）」。

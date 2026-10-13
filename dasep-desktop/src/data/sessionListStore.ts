@@ -126,20 +126,41 @@ export function markSessionLocallyDeleted(id: string): void {
   emit();
 }
 
-/** 本地切换置顶（乐观更新；失败由调用方回滚）。 */
+/**
+ * 本地恢复一条归档会话：从归档集合移除（撤销归档后立即生效，无需等回包）。
+ * 与 `markSessionLocallyDeleted` 对称；用于撤销归档时不依赖 workspace/follow 帧。
+ */
+export function markSessionLocallyRestored(id: string): void {
+  if (!state.archivedIds.includes(id)) return;
+  state = { ...state, archivedIds: state.archivedIds.filter((x) => x !== id) };
+  emit();
+}
+
+/**
+ * 本地切换置顶（乐观更新；失败由调用方回滚）。
+ *
+ * ⚠️ 必须 upsert：会话在 dasep_session_meta 里**可能还没有行**（从没置顶/改过名/打过标签），
+ * 此时 `map` 会静默失配 → 界面上「点了没反应」，直到窗口重新获得焦点触发 refreshSessionList 才生效。
+ */
 export function setSessionLocallyPinned(id: string, pinned: boolean): void {
+  const exists = state.metaRows.some((m) => m.session_id === id);
   state = {
     ...state,
-    metaRows: state.metaRows.map((m) => (m.session_id === id ? { ...m, pinned: pinned ? 1 : 0 } : m)),
+    metaRows: exists
+      ? state.metaRows.map((m) => (m.session_id === id ? { ...m, pinned: pinned ? 1 : 0 } : m))
+      : [...state.metaRows, { session_id: id, pinned: pinned ? 1 : 0 }],
   };
   emit();
 }
 
-/** 本地改名（乐观更新；失败由调用方回滚或重新拉取）。 */
+/** 本地改名（乐观更新；失败由调用方回滚或重新拉取）。同样必须 upsert，理由见上。 */
 export function setSessionLocallyTitle(id: string, title: string): void {
+  const exists = state.metaRows.some((m) => m.session_id === id);
   state = {
     ...state,
-    metaRows: state.metaRows.map((m) => (m.session_id === id ? { ...m, user_title: title } : m)),
+    metaRows: exists
+      ? state.metaRows.map((m) => (m.session_id === id ? { ...m, user_title: title } : m))
+      : [...state.metaRows, { session_id: id, user_title: title }],
   };
   emit();
 }

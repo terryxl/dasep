@@ -96,6 +96,12 @@ export interface SessionForkRequest {
    * 给定 = 继承到该事件为止（消息级「新会话中继续」语义：传所选消息的 seq）。
    */
   readonly atSeq?: number
+  /**
+   * 可选**区间起点**（事件 seq，inclusive）：只继承 `[fromSeq, atSeq]` 而非前缀
+   * `[0, atSeq]`（如仅「该轮提问 + 回复」）；DSH 侧会对借出事件从 0 重映射 seq。
+   * 省略 = 精确前缀语义（向后兼容）。
+   */
+  readonly fromSeq?: number
 }
 
 /** session.fork 返回值（镜像 vendor `SessionForkValue`）。 */

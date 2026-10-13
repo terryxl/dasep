@@ -650,6 +650,15 @@
   background: var(--white-04);
   color: var(--text);
 }
+// 当前打开的会话：高亮背景 + 加粗（与 .nav-item.active 视觉一致），hover 换底色。
+.sess.active {
+  background: var(--card);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+.sess.active:hover {
+  background: var(--nav-active-hover);
+}
 .sess .ic {
   width: 22px;
   height: 22px;

@@ -97,8 +97,8 @@ export default function ChatHistory({
   // onDelete: (id: string) => void; // 暂时禁用删除
   /** 引用回复：把源消息交给页面，作为下一条提问的引用上下文（含 messageId/seq/role）。 */
   onQuote?: (q: QuoteRef) => void;
-  /** 新会话中继续：传消息 seq = 从当前会话 fork 到该消息为止；省略 = 空白新会话。 */
-  onNewSession?: (atSeq?: number) => void;
+  /** 新会话中继续：传区间 `{ fromSeq, atSeq }` = 从当前会话 fork 继承该区间（该轮提问+回复）；省略 = 空白新会话。 */
+  onNewSession?: (opts?: { fromSeq?: number; atSeq?: number }) => void;
   /** 消息多选状态（由聊天页持有，多选时隐藏输入框、底部钉动作条）。 */
   selection: MessageSelection;
   /** 元数据刷新计数（父级批量收藏落库后自增）：值变化时各条目重读 dasep_message_meta。 */
@@ -421,6 +421,7 @@ export default function ChatHistory({
                   onQuote={onQuote}
                   onJumpQuote={jumpToQuote}
                   onNewSession={onNewSession}
+                  forkFromSeq={turn.userMsg.seq}
                   // onDelete={onDelete} // 暂时禁用删除
                   onTagsChange={onMsgTags}
                   selectionActive={selection.active}
@@ -443,6 +444,7 @@ export default function ChatHistory({
                   onQuote={onQuote}
                   onJumpQuote={jumpToQuote}
                   onNewSession={onNewSession}
+                  forkFromSeq={turn.userMsg?.seq ?? null}
                   // onDelete={onDelete} // 暂时禁用删除
                   onTagsChange={onMsgTags}
                   selectionActive={selection.active}
@@ -508,6 +510,7 @@ function MessageRow({
   onQuote,
   onJumpQuote,
   onNewSession,
+  forkFromSeq,
   onTagsChange,
   selectionActive,
   selected,
@@ -534,8 +537,10 @@ function MessageRow({
   onQuote?: (q: QuoteRef) => void;
   /** 点引用卡：跳转并高亮被引用的原消息（滚动容器在父级）。 */
   onJumpQuote?: (q: QuoteInfo) => void;
-  /** 新会话中继续：传消息 seq = 从当前会话 fork 到该消息为止；省略 = 空白新会话。 */
-  onNewSession?: (atSeq?: number) => void;
+  /** 新会话中继续：传区间 `{ fromSeq, atSeq }` = 从当前会话 fork 继承该区间（该轮提问+回复）；省略 = 空白新会话。 */
+  onNewSession?: (opts?: { fromSeq?: number; atSeq?: number }) => void;
+  /** 消息级 fork 的继承区间起点（事件 seq）：user 消息 = 自身；ai 消息 = 该轮提问的 seq。 */
+  forkFromSeq?: number | null;
   // onDelete: (id: string) => void; // 暂时禁用删除
   /** 标签变更上报（键=DSH MessageId）：ChatHistory 汇总后供左侧滚动指示条着色。 */
   onTagsChange?: (messageId: string, tags: string[]) => void;
@@ -1014,17 +1019,18 @@ function MessageRow({
       key: "newSession",
       label: "新会话中继续",
       icon: ICONS["chat"],
-      // 未落库的乐观（rpc:*）/ 流式（stream:*）消息没有事件 seq，无法指定 fork 切分点 → 禁用。
-      disabled: msg.seq === null,
-      tip: msg.seq === null ? "消息尚未保存，暂无法在新会话中继续" : undefined,
+      // 未落库（seq=null）消息无法指定切分点；消息级语义只带「该轮提问 + 回复」，
+      // 提问 seq（forkFromSeq）缺失时同样禁用。
+      disabled: msg.seq === null || forkFromSeq == null,
+      tip: msg.seq === null || forkFromSeq == null ? "消息尚未保存，暂无法在新会话中继续" : undefined,
       onClick: () => {
         setAnchor(null);
         log.info("新会话中继续", {
           op: "newSession",
           where: "components/chat/ChatHistory.tsx#menu",
-          fields: { sessionId, messageId: msg.messageId ?? null, atSeq: msg.seq ?? null },
+          fields: { sessionId, messageId: msg.messageId ?? null, fromSeq: forkFromSeq ?? null, atSeq: msg.seq ?? null },
         });
-        onNewSession?.(msg.seq ?? undefined);
+        onNewSession?.({ fromSeq: forkFromSeq ?? undefined, atSeq: msg.seq ?? undefined });
       },
     },
     {

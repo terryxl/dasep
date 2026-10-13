@@ -7,7 +7,9 @@
 .page.page {
   position: relative;
   max-width: none;
-  padding: 16px 0 2px;
+  // 上留白 = 标题栏到窗口顶部的距离（标题栏自身无上内边距），故调小此处即可让标题上移；
+  // 标题栏高度与其下方分隔线的间距不变 → 下面内容不会被顶下去。
+  padding: 8px 0 2px;
   min-height: 0;
   --chat-pad: 16px; // 内容列左右留白
   --chat-col: 1180px; // 内容列最大宽度（历史区/输入框/免责声明共用，整体 +100px）
@@ -19,7 +21,7 @@
 }
 @media (min-width: 720px) {
   .page.page {
-    padding-top: 22px;
+    padding-top: 12px;
     --chat-pad: 28px;
   }
 }
@@ -1382,4 +1384,68 @@
   outline: 2px solid var(--surface-line);
   outline-offset: 6px;
   border-radius: 8px;
+}
+
+// ── 会话标题栏（聊天页顶部横条）──────────────────────────────
+// 独立组件 components/chat/SessionTitleBar.tsx：标题居中（粗体大号）+ 行尾编辑图标。
+// 后续要往里加东西（面包屑 / 状态标记 / 操作）直接加在 .titleBar 里。
+.titleBar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  // 页面根左右无内边距 → 这里就是整窗宽；下边框 = 横条下方的 100% 宽分隔线。
+  padding: 0 16px 10px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--line-soft);
+  flex-shrink: 0;
+}
+.titleText {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+  text-align: center;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.titleEdit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.titleEdit:hover {
+  color: var(--text);
+  background: var(--white-10);
+}
+.titleEdit svg {
+  width: 16px;
+  height: 16px;
+}
+// 就地改名输入框：与标题同字号同粗细、居中，只留一条下划线，视觉上「原地编辑」
+.titleInput {
+  width: min(100%, 520px);
+  text-align: center;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--line-hi);
+  outline: none;
+  padding: 2px 6px;
+}
+.titleInput::placeholder {
+  color: var(--text-3);
+  font-weight: 400;
 }

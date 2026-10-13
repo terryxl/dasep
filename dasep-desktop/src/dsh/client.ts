@@ -491,7 +491,14 @@ export interface DasepClient {
   /** 删除一个会话的全部元数据（会话元数据 + 该会话全部消息元数据）；删除会话时同步清理。 */
   deleteSessionMeta(sessionId: string): Promise<void>
   /** 归档一个会话（workspace 通道：会话从工作空间分组/列表消失）。 */
-  archiveSession(sessionId: string): Promise<void>
+  /**
+   * 归档一个会话（= 停止并归档，durable）。
+   * @param sessionId - 目标会话 id。
+   * @param opts.stopActivity - true 时同时停止该会话运行中的工作（agent turn / job /
+   *   subagent / schedule），不再受 `workspace/session-active` 拒绝；省略则运行中会话会被拒。
+   */
+  archiveSession(sessionId: string, opts?: { stopActivity?: boolean }): Promise<void>
+  /** 撤销归档（幂等）。 */
   unarchiveSession(sessionId: string): Promise<void>
   /** 把当前会话沙箱档推到 Node 侧（skill-guard escalation 归一化读此值）。 */
   setSandboxMode(mode: 'read-only' | 'workspace-write' | 'danger-full-access'): Promise<{ ok: boolean; mode: string }>
@@ -715,8 +722,15 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       await caller.call<void>(`${DASEP_META_CHANNEL}/sessionMeta/remove`, { args: { sessionId } })
       await caller.call<void>(`${DASEP_META_CHANNEL}/messageMeta/removeBySession`, { args: { sessionId } })
     },
-    archiveSession: (sessionId: string) =>
-      caller.call<void>(`${WORKSPACE_CHANNEL}/archiveSession`, { args: { request: { sessionId } } }),
+    archiveSession: (sessionId: string, opts?: { stopActivity?: boolean }) =>
+      caller.call<void>(`${WORKSPACE_CHANNEL}/archiveSession`, {
+        args: {
+          request: {
+            sessionId,
+            ...(opts?.stopActivity ? { stopActivity: true } : {}),
+          },
+        },
+      }),
     unarchiveSession: (sessionId: string) =>
       caller.call<void>(`${WORKSPACE_CHANNEL}/unarchiveSession`, { args: { request: { sessionId } } }),
     setSandboxMode: (mode: 'read-only' | 'workspace-write' | 'danger-full-access') =>

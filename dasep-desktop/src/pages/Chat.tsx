@@ -8,6 +8,7 @@ import { ChatDropZone } from "../components/chat/ChatDropZone";
 import { ComposerAttachments } from "../components/chat/ComposerAttachments";
 import { useChatSession } from "../components/chat/useChatSession";
 import { encodeQuote, type QuoteRef } from "../components/chat/quoteCodec";
+import SessionTitleBar from "../components/chat/SessionTitleBar";
 import { useChatAttachments } from "../hooks/useChatAttachments";
 import { useMessageSelection } from "../components/chat/message-selection/useMessageSelection";
 import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
@@ -160,6 +161,7 @@ export default function Chat({
       dataAttach={hasAttach}
       onAddFiles={attachments.addFiles}
     >
+      <SessionTitleBar sessionId={session.sessionId} />
       {chainEnabled && (
         <div className={chat.tabs}>
           <button
@@ -206,7 +208,7 @@ export default function Chat({
           // 消费制：跳转触发一次后立刻清掉，避免切会话重挂时用旧 token 再跳一次
           //（旧会话的 seq 在新会话里必然找不到 → 弹「不在当前视图里」假报错）。
           onJumpConsumed={() => setQuoteJump(undefined)}
-          onNewSession={(atSeq) => session.createNewSession(atSeq)}
+          onNewSession={(opts) => session.createNewSession(opts)}
           selection={selection}
           metaEpoch={metaEpoch}
           onRegenerate={onRegenerate}

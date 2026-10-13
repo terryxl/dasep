@@ -26,6 +26,7 @@ export default function SessionRow({
   onDelete,
   onUnarchive,
   onContinue,
+  active = false,
 }: {
   session: SessionRowItem;
   pinned: boolean;
@@ -38,6 +39,8 @@ export default function SessionRow({
   onUnarchive?: () => void;
   /** 会话级「新会话中继续」：整个会话 fork 到新会话（由宿主编排，本组件不持有逻辑）。 */
   onContinue?: () => void;
+  /** 当前打开的会话：高亮背景 + 加粗（让用户一眼认出正在聊哪条）。 */
+  active?: boolean;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   // 「…」浮层的定位锚点（被点的按钮）：会话行同样在 overflow 滚动容器里，必须 fixed 定位。
@@ -97,7 +100,11 @@ export default function SessionRow({
   }
 
   return (
-    <div className={shell.sess} ref={rowRef} onClick={onRowClick}>
+    <div
+      className={active ? `${shell.sess} ${shell.active}` : shell.sess}
+      ref={rowRef}
+      onClick={onRowClick}
+    >
       <span className={shell.t}>{session.title}</span>
       <span className={session.hot ? `${shell.tm} ${shell.hot}` : shell.tm}>{session.time}</span>
       <div className={shell.sessActions} data-sess-actions>
@@ -120,6 +127,8 @@ export default function SessionRow({
               icon: <IconPencil />,
               onClick: () => {
                 setMenuOpen(false);
+                // 打开改名态时重置草稿为「当前标题」，避免上次输入的残留文本被当成新名字。
+                setDraft(session.title);
                 setEditing(true);
               },
             },

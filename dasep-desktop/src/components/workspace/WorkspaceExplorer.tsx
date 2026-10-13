@@ -13,6 +13,7 @@ import {
   setSessionLocallyTitle,
   refreshSessionList,
 } from "../../data/sessionListStore";
+import { sessionDisplayTitle } from "../../data/sessionTitle";
 import { toast } from "../../data/toastStore";
 
 const log = uiLogger("dasep-ui.workspace-explorer");
@@ -99,7 +100,10 @@ export default function WorkspaceExplorer({
         .map((s) => ({
           id: s.sessionId,
           cwd: s.cwd ?? "",
-          title: metaBy.get(s.sessionId)?.user_title ?? (s.blank ? "新会话" : `会话 ${s.sessionId.slice(0, 8)}`),
+          title: sessionDisplayTitle(s.sessionId, {
+            userTitle: metaBy.get(s.sessionId)?.user_title,
+            blank: s.blank,
+          }),
           time: relativeTime(s.updatedAt),
           hot: s.running,
         })),
