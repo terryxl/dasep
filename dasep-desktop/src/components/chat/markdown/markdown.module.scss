@@ -524,10 +524,14 @@
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.04);
   overflow: hidden;
-  width: fit-content;
-  min-width: 200px;
-  max-width: 420px;
+  width: 320px;
+  max-width: 100%;
   vertical-align: top;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+.imageFileCard:hover {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: var(--line, rgba(255, 255, 255, 0.16));
 }
 .imageFileCard[data-loading] { opacity: 0.7; }
 .ifcTop {
@@ -538,11 +542,14 @@
   padding: 6px 10px;
   border-bottom: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
   background: rgba(255, 255, 255, 0.02);
+  transition: background 0.18s ease;
 }
+.imageFileCard:hover .ifcTop { background: rgba(255, 255, 255, 0.05); }
 .ifcTitleBtn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
   min-width: 0;
   background: none;
   border: none;
@@ -556,14 +563,22 @@
 .ifcTitleBtn:hover { color: var(--text, #e6e8eb); }
 .ifcChevron { transition: transform 0.15s ease; opacity: 0.7; flex-shrink: 0; }
 .ifcChevron[data-expanded] { transform: rotate(90deg); }
+.ifcTitleBtn > svg, .ifcTitleStatic > svg { flex-shrink: 0; }
 .ifcName {
   font-size: 12.5px;
   color: var(--text, #e6e8eb);
   font-weight: 500;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 260px;
+}
+.ifcActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 .ifcOpenBtn {
   display: inline-flex;
@@ -585,6 +600,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 .ifcTitleStatic .ifcName { cursor: default; }
@@ -626,7 +642,7 @@
 .ifcText {
   margin: 0;
   width: 100%;
-  max-height: 360px;
+  max-height: 300px;
   overflow: auto;
   font-family: ui-monospace, "SF Mono", Consolas, monospace;
   font-size: 12px;
@@ -646,7 +662,99 @@
   flex-direction: column;
   gap: 4px;
 }
+/* md 展开后内容底部的「复制 / 放大」操作条 */
+.ifcMdBar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-end;
+  padding-top: 2px;
+}
+.ifcCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.12));
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2, #9aa3b2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.ifcCopyBtn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); color: var(--text, #e6e8eb); }
+.ifcCopyBtn:disabled { opacity: 0.4; cursor: default; }
 .ifcStatus { color: var(--text-3, #6b7280); font-size: 12.5px; padding: 6px 0; }
+
+/* md 放大全屏遮罩（portal 到 body） */
+.ifcZoomMask {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+}
+.ifcZoomPanel {
+  width: min(900px, 92vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: #1b1e24;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.16));
+  border-radius: 10px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+.ifcZoomHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line-soft, rgba(255, 255, 255, 0.1));
+  flex-shrink: 0;
+}
+.ifcZoomName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text, #e6e8eb);
+}
+.ifcZoomClose {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2, #9aa3b2);
+  font-size: 14px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.ifcZoomClose:hover { background: rgba(255, 255, 255, 0.1); color: var(--text, #e6e8eb); }
+.ifcZoomText {
+  margin: 0;
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 14px 16px;
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: #d5d8de;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 
 /* 想预览但文件找不到/读失败：退化为纯文本（行内链接在段落里不突兀）。 */
 .plainLinkText {

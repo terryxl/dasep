@@ -290,6 +290,11 @@ export default function AiSidebarWorkspaces({
   const removeSession = (id: string) => {
     setMenuFor(null);
     setConfirmDeleteSessionId(id);
+    log.info("请求删除会话（待二次确认）", {
+      op: "delete",
+      where: "components/AiSidebarWorkspaces.tsx#removeSession",
+      fields: { sessionId: id, title: byId.get(id)?.title ?? null },
+    });
   };
 
   /**
@@ -376,24 +381,40 @@ export default function AiSidebarWorkspaces({
    *  成功 → 本地移除（登记进归档集合，与 DSH 归档集合一致，重启不重现）；失败 → 列表不动 + 带错误码提示。 */
   const doRemoveSession = async (id: string) => {
     const target = sessions.find((s) => s.id === id);
-    log.info("删除会话", {
+    const startedAt = Date.now();
+    log.info("删除会话：开始（已二次确认，走宿主编排桥）", {
       op: "delete",
       where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
-      fields: { sessionId: id, cwd: target?.cwd ?? null },
+      fields: {
+        sessionId: id,
+        cwd: target?.cwd ?? null,
+        isCurrent: id === currentSessionId,
+        channel: "dasep-session/delete",
+      },
     });
     try {
       // 宿主编排：stopActivity 停止运行工作 + 归档 + 删文件 + 清缓存 + 清元数据（幂等）。
       await rpc.deleteSession(id);
+      log.info("删除会话：宿主桥返回成功", {
+        op: "delete",
+        where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
+        fields: { sessionId: id, elapsedMs: Date.now() - startedAt },
+      });
       // 后端已 durable 落盘，本地再从共享 store 移除并登记进归档集合（侧栏/浮层同时消失）。
       markSessionLocallyDeleted(id);
       // 删除的是当前打开的会话 → 跳回首页（不再自动新建会话）。
       if (id === currentSessionId) onOpenHome();
+      log.info("删除会话：完成（本地列表已移除）", {
+        op: "delete",
+        where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
+        fields: { sessionId: id, jumpedHome: id === currentSessionId, elapsedMs: Date.now() - startedAt },
+      });
       toast("已删除对话", { kind: "success" });
     } catch (err: unknown) {
       log.warn("删除会话失败", {
         op: "delete",
         where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
-        fields: errorFields(err, { sessionId: id }),
+        fields: errorFields(err, { sessionId: id, elapsedMs: Date.now() - startedAt }),
       });
       toast(archiveFriendlyError(err), { kind: "error" });
     }

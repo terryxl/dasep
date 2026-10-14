@@ -35,7 +35,7 @@
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { readdir, rm } from 'node:fs/promises'
+import { readdir, rm, rmdir } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { getSessionMetaStore, getMessageMetaStore } from './dasep-meta.ts'
 import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
@@ -101,6 +101,10 @@ function dshHome(): string {
  * 目录名就是**会话全键**（`session-<uuid>`，与投影缓存域 key、workspace `sessionIds` 同形态）；
  * 入参必须是 canonicalSessionKey 规范化后的全键（handler 入口已做），这里**不再拼前缀**。
  * 两层扫描（projectKey 目录数有限），精确匹配目录名；找不到 = 幂等成功（返回 false，调用方只记录不报错）。
+ *
+ * 删完会话目录后**顺手清掉变空的 projectKey 目录**（`sessions/--E-xxx--/`）：
+ * 它是 DSH 按 cwd 编码出来的容器目录，会话全删光后留着会让用户看着像「没删干净」——
+ * 实测用户就是盯着这个残留目录判断「文件没删」的。删空目录失败（非空 = 期间又建了会话）静默跳过。
  */
 async function removeSessionDir(sessionId: string): Promise<boolean> {
   const sessionsRoot = join(dshHome(), 'sessions')
@@ -110,16 +114,51 @@ async function removeSessionDir(sessionId: string): Promise<boolean> {
   } catch (error) {
     // sessions 根不存在 / 不可读：会话数据本就不在，幂等成功（仍记日志便于区分「无数据」与「扫不到」）。
     logCatch(log(), { ...WHERE, fn: 'removeSessionDir.readdirRoot' }, error, { sessionId, sessionsRoot })
+    log().info('sessions 根目录不可读，跳过目录清理（幂等）', {
+      where: `${WHERE.file}#removeSessionDir`,
+      fields: { sessionId, sessionsRoot },
+    })
     return false
   }
   const targetName = sessionId
   for (const entry of projectDirs) {
     if (!entry.isDirectory()) continue
+    const projectDir = join(sessionsRoot, entry.name)
     try {
-      const inner = await readdir(join(sessionsRoot, entry.name), { withFileTypes: true })
+      const inner = await readdir(projectDir, { withFileTypes: true })
       const target = inner.find((d) => d.isDirectory() && d.name === targetName)
       if (target === undefined) continue
-      await rm(join(sessionsRoot, entry.name, target.name), { recursive: true, force: true })
+      const targetDir = join(projectDir, target.name)
+      log().info('命中会话目录，开始删除', {
+        where: `${WHERE.file}#removeSessionDir`,
+        fields: { sessionId, projectDir: entry.name, targetDir },
+      })
+      await rm(targetDir, { recursive: true, force: true })
+      // 会话目录删掉后 projectKey 容器目录可能空了 —— 一并清掉（失败 = 还有别的会话，跳过）。
+      const left = await readdir(projectDir)
+      if (left.length === 0) {
+        try {
+          await rmdir(projectDir)
+          log().info('会话目录已删除，空的工作空间容器目录已一并清理', {
+            where: `${WHERE.file}#removeSessionDir`,
+            fields: { sessionId, projectDir: entry.name },
+          })
+        } catch (error: unknown) {
+          log().info('容器目录未能删除（可能刚被并发写入），保留', {
+            where: `${WHERE.file}#removeSessionDir`,
+            fields: {
+              sessionId,
+              projectDir: entry.name,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          })
+        }
+      } else {
+        log().info('会话目录已删除，容器目录仍剩其它会话，保留', {
+          where: `${WHERE.file}#removeSessionDir`,
+          fields: { sessionId, projectDir: entry.name, remaining: left.length },
+        })
+      }
       return true
     } catch (error: unknown) {
       // 单个 project 目录不可读/删除失败：记录但不中断（继续扫其它 project）。
@@ -129,6 +168,10 @@ async function removeSessionDir(sessionId: string): Promise<boolean> {
       })
     }
   }
+  log().info('未找到该会话的磁盘目录（可能已删或从未落盘），按幂等成功处理', {
+    where: `${WHERE.file}#removeSessionDir`,
+    fields: { sessionId, sessionsRoot },
+  })
   return false
 }
 
@@ -149,6 +192,10 @@ async function removeProjectionCacheFile(sessionId: string): Promise<void> {
   const cacheFile = join(dshHome(), 'storages', 'session_projcache', 'sessions', `${sessionId}.json`)
   try {
     await rm(cacheFile, { force: true })
+    log().info('已清理 json 后端投影缓存残留文档（不存在也算幂等成功）', {
+      where: `${WHERE.file}#removeProjectionCacheFile`,
+      fields: { sessionId, cacheFile },
+    })
   } catch (error) {
     // 不可删（权限等）：无害，缓存非权威、读时自动失效。
     logCatch(log(), { ...WHERE, fn: 'removeProjectionCacheFile' }, error, { sessionId, cacheFile })
@@ -239,7 +286,7 @@ function adoptProjectionCache(scoped: unknown): boolean {
     return false
   }
   projcacheTable = table
-  log().debug('投影缓存表句柄就绪（sessionProjectionCache.sessions）', { where: `${WHERE.file}#adoptProjectionCache` })
+  log().info('投影缓存表句柄就绪（sessionProjectionCache.sessions）', { where: `${WHERE.file}#adoptProjectionCache` })
   return true
 }
 
@@ -255,9 +302,10 @@ async function clearProjectionCacheRow(sessionId: string): Promise<void> {
   if (projcacheTable === undefined) projcacheResolve?.()
   const table = projcacheTable
   if (table === undefined) {
-    log().debug('投影缓存表不可用，跳过 sqlite 域行清理（非权威，读时自失效）', {
+    // info 级（不是 debug）：这行是「库里那行还在」的最常见原因，必须能在默认阈值下落盘可见。
+    log().info('投影缓存表不可用，跳过 sqlite 域行清理（非权威，读时自失效）', {
       where: `${WHERE.file}#clearProjectionCacheRow`,
-      fields: { sessionId },
+      fields: { sessionId, projcacheResolveReady: typeof projcacheResolve === 'function' },
     })
     return
   }
@@ -265,7 +313,7 @@ async function clearProjectionCacheRow(sessionId: string): Promise<void> {
     // 入参是 canonicalSessionKey 规范化后的全键（= 域 key 本身），直接删，**不再拼前缀**
     // （2026-10-14 踩：对全键输入再拼 `session-` 变 `session-session-…`，静默不命中）。
     const removed = await table.delete(sessionId)
-    log().debug(removed ? '已清投影缓存域行（u_session_projcache_sessions）' : '投影缓存无该会话的域行（幂等）', {
+    log().info(removed ? '已清投影缓存域行（u_session_projcache_sessions）' : '投影缓存无该会话的域行（幂等）', {
       where: `${WHERE.file}#clearProjectionCacheRow`,
       fields: { sessionId, removed },
     })
@@ -280,17 +328,35 @@ async function clearMeta(sessionId: string): Promise<void> {
   if (sessionMeta !== null) {
     try {
       await sessionMeta.remove(sessionId)
+      log().info('已清会话元数据行（dasep_session_meta）', {
+        where: `${WHERE.file}#clearMeta.sessionMeta`,
+        fields: { sessionId },
+      })
     } catch (error: unknown) {
       logCatch(log(), { ...WHERE, fn: 'clearMeta.sessionMeta' }, error, { sessionId })
     }
+  } else {
+    log().info('会话语义元数据 DAO 未初始化，跳过（幂等）', {
+      where: `${WHERE.file}#clearMeta.sessionMeta`,
+      fields: { sessionId },
+    })
   }
   const messageMeta = getMessageMetaStore()
   if (messageMeta !== null) {
     try {
       await messageMeta.removeBySession(sessionId)
+      log().info('已清该会话全部消息元数据行（dasep_message_meta）', {
+        where: `${WHERE.file}#clearMeta.messageMeta`,
+        fields: { sessionId },
+      })
     } catch (error: unknown) {
       logCatch(log(), { ...WHERE, fn: 'clearMeta.messageMeta' }, error, { sessionId })
     }
+  } else {
+    log().info('消息元数据 DAO 未初始化，跳过（幂等）', {
+      where: `${WHERE.file}#clearMeta.messageMeta`,
+      fields: { sessionId },
+    })
   }
 }
 
@@ -407,12 +473,20 @@ export function apply(ctx: unknown): void {
   projcacheResolve = () => adoptProjectionCache(c)
   if (!projcacheResolve() && typeof c.inject === 'function') {
     try {
-      c.inject(['sessionProjectionCache'], (scoped) => { adoptProjectionCache(scoped) })
-      log().debug('sessionProjectionCache 尚未就绪，已排入 inject 等待', { where: `${WHERE.file}#apply()` })
+      c.inject(['sessionProjectionCache'], (scoped) => {
+        if (adoptProjectionCache(scoped)) return
+        log().info('sessionProjectionCache 已注入但表仍未打开（域未就绪）', {
+          where: `${WHERE.file}#apply.inject`,
+          fields: { dep: 'sessionProjectionCache' },
+        })
+      })
+      log().info('sessionProjectionCache 尚未就绪，已排入 inject 等待', { where: `${WHERE.file}#apply()` })
     } catch (error: unknown) {
       // 排不进等待队列 = sqlite 域行清理将不可用（读时自失效兜底）：error 级 + 调用栈。
       logCatch(log(), { ...WHERE, fn: 'apply.inject' }, error, { deps: ['sessionProjectionCache'] })
     }
+  } else if (projcacheTable !== undefined) {
+    log().info('投影缓存表在装配期即就绪，删除链路可清理 sqlite 域行', { where: `${WHERE.file}#apply()` })
   }
 
   const respond = (res: ServerResponse, envelope: ResponseEnvelope): void => {
@@ -500,24 +574,50 @@ export function apply(ctx: unknown): void {
         return
       }
       // 校验通过后规范化为全键（见 canonicalSessionKey 注释：防双前缀静默不命中）。
+      const rawSessionId = sessionId
       sessionId = canonicalSessionKey(sessionId)
+
+      // 整条链路按步骤打 info（默认日志阈值就是 info，debug 落不了盘 —— 2026-10-14
+      // 删除「静默无效」时就是因为在默认阈值下看不到任何一步，只能靠事后翻磁盘猜）。
+      const startedAt = Date.now()
+      const elapsed = (): number => Date.now() - startedAt
+      log().info('收到会话删除请求', {
+        where: `${WHERE.file}#apply.handler.delete`,
+        fields: { rpcId: envelope.rpcId, rawSessionId, sessionId, normalized: rawSessionId !== sessionId },
+      })
 
       try {
         // 1) 停活 + 归档（DSH 权威操作；stop 全部发出并等待 settle；会话不存在在此抛错）。
         await registry.archiveSession(sessionId, { stopActivity: true })
+        log().info('① 已停止活动并归档（DSH registry）', {
+          where: `${WHERE.file}#apply.handler.delete`,
+          fields: { sessionId, stopActivity: true, elapsedMs: elapsed() },
+        })
         // 2) 给追加式 JSONL writer 一个排空窗口（兜底，不影响成功语义）。
         await new Promise((resolve) => {
           setTimeout(resolve, DRAIN_DELAY_MS)
         })
         // 3) 删会话目录（找不到 = 幂等成功）。
-        await removeSessionDir(sessionId)
+        const dirRemoved = await removeSessionDir(sessionId)
+        log().info('② 会话磁盘目录处理完成', {
+          where: `${WHERE.file}#apply.handler.delete`,
+          fields: { sessionId, dirRemoved, elapsedMs: elapsed() },
+        })
         // 4) 清投影缓存：sqlite 后端域行（sessionProjectionCache 的 KvTable，非阻断）
         //    + json 后端历史残留文件（幂等）。
         await clearProjectionCacheRow(sessionId)
         await removeProjectionCacheFile(sessionId)
+        log().info('③ 投影缓存清理完成', {
+          where: `${WHERE.file}#apply.handler.delete`,
+          fields: { sessionId, elapsedMs: elapsed() },
+        })
         // 5) 清 DASEP 元数据（DAO 未初始化 / 单步失败不阻断，幂等）。
         await clearMeta(sessionId)
         // 注意：DSH 的会话搜索索引无需（也不该）在这里清 —— 派生库自愈，见上方注释。
+        log().info('✅ 会话删除链路全部完成', {
+          where: `${WHERE.file}#apply.handler.delete`,
+          fields: { sessionId, rpcId: envelope.rpcId, elapsedMs: elapsed() },
+        })
         respond(s, {
           type: 'server-response',
           rpcId: envelope.rpcId,
@@ -526,6 +626,10 @@ export function apply(ctx: unknown): void {
       } catch (error: unknown) {
         // 归档阶段失败（会话不存在 / registry 拒绝等）：不动文件，如实报错。
         const message = error instanceof Error ? error.message : String(error)
+        log().error('❌ 会话删除失败（归档阶段抛错，文件与缓存未动）', {
+          where: `${WHERE.file}#apply.handler.delete`,
+          fields: { rpcId: envelope.rpcId, sessionId, elapsedMs: elapsed(), message, stack: error instanceof Error ? error.stack : undefined },
+        })
         logCatch(log(), { ...WHERE, fn: 'apply.handler.delete' }, error, {
           rpcId: envelope.rpcId,
           sessionId,

@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import md from "./markdown.module.scss";
-import { FileTypeIcon } from "./FileTypeIcon";
 import { useWorkspace } from "../../../hooks/useWorkspace";
 import { createRpcClient } from "../../../dsh/client.ts";
 import { uiLogger } from "../../../dsh/log.ts";
@@ -87,7 +87,7 @@ function parseLine(href: string): { path: string; line?: number } {
   return { path, line: Number(m[1]) };
 }
 
-/** 图片扩展名（与后端 IMAGE_EXTS / FileTypeIcon img 类对齐）。 */
+/** 图片扩展名（与后端 IMAGE_EXTS 对齐）。 */
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "svg"]);
 
 function extOf(name: string): string {
@@ -117,9 +117,9 @@ type LoadState = "idle" | "loading" | "ready" | "error" | "tooLarge";
 
 /**
  * 本地文件链接：模型回复 / 用户消息 markdown 里的本地路径 → 折叠卡片。
- * - 仅「图片」与「.md」可预览（默认折叠，点击标题展开）；
+ * - 仅「图片」与「.md」可预览（默认折叠，点击标题展开/收起）；
  * - 图片：展开后直接显示图片，点击图片即用系统应用打开（无蒙层 / lightbox）；
- * - md：展开后直接显示文件内容（无折叠/展开/打开文件按钮，仅内容）；
+ * - md：展开后显示文本内容，标题仍可点击收起，保留「打开文件」与「打开所在目录」；
  * - 其他类型（pdf/zip/xlsx/pptx/...）：不可预览，仅图标 + 名称 + 打开/打开目录；
  * - 读取失败 / 超限时卡片内展示状态，不污染正文。
  */
@@ -129,6 +129,8 @@ function FileLink({ href }: { href: string }) {
   const [file, setFile] = useState<ReadLocalFileResult | null>(null);
   const [state, setState] = useState<LoadState>("idle");
   const [revealed, setRevealed] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [zoom, setZoom] = useState(false);
   const parsed = useMemo(() => parseLine(href), [href]);
   const abs = useMemo(() => resolvePath(currentPath, parsed.path), [currentPath, parsed.path]);
   const name = basename(parsed.path);
@@ -201,45 +203,61 @@ function FileLink({ href }: { href: string }) {
     }
   }, [kind, state, file]);
 
-  // md 展开后只显示内容，不再渲染头部（折叠/展开/打开文件都去掉）。
-  const showHeader = !(kind === "md" && !collapsed);
-  const showImageBody = kind === "image" && !collapsed;
-  const showMdBody = kind === "md" && !collapsed;
+  // 放大用：完整（不截断）文本。仅在 md 已就绪时计算。
+  const fullText = useMemo(() => {
+    if (kind !== "md" || state !== "ready" || !file?.base64) return "";
+    try {
+      return b64ToUtf8(file.base64);
+    } catch {
+      return "";
+    }
+  }, [kind, state, file]);
 
-  const frontIcon =
-    kind === "image" ? <IconImage />
-    : kind === "md" ? <IconDoc />
-    : <FileTypeIcon name={name} size={16} />;
+  const onCopy = async () => {
+    const text = fullText || textPreview?.text || "";
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log.error("复制 md 内容失败", { op: "copy", where: "chat/markdown/FileLink.tsx#onCopy", fields: { path: abs, error: msg } });
+    }
+  };
+
+  const frontIcon = fileFrontIcon(name);
 
   return (
     <span className={md.imageFileCard} data-loading={state === "loading" || undefined}>
-      {showHeader && (
-        <span className={md.ifcTop}>
-          {canPreview ? (
-            <button
-              type="button"
-              className={md.ifcTitleBtn}
-              onClick={() => setCollapsed((v) => !v)}
-              aria-expanded={!collapsed}
-              title={name}
-            >
-              {frontIcon}
-              <span className={md.ifcName} title={abs}>{name}</span>
-              <Chevron expanded={!collapsed} />
-            </button>
-          ) : (
-            <span className={md.ifcTitleStatic} title={name}>
-              {frontIcon}
-              <span className={md.ifcName} title={abs}>{name}</span>
-            </span>
-          )}
-          {/* 打开文件（图标），紧挨「打开所在目录」左侧 */}
+      <span className={md.ifcTop}>
+        {canPreview ? (
+          <button
+            type="button"
+            className={md.ifcTitleBtn}
+            onClick={() => setCollapsed((v) => !v)}
+            aria-expanded={!collapsed}
+            title={name}
+          >
+            {frontIcon}
+            <span className={md.ifcName} title={abs}>{name}</span>
+            <Chevron expanded={!collapsed} />
+          </button>
+        ) : (
+          <span className={md.ifcTitleStatic} title={name}>
+            {frontIcon}
+            <span className={md.ifcName} title={abs}>{name}</span>
+          </span>
+        )}
+
+        {/* 打开文件（图标）与「打开所在目录」紧挨成一组 */}
+        <span className={md.ifcActions}>
           <button
             type="button"
             className={md.ifcOpenBtn}
             onClick={() => void (kind === "md" ? onOpenText() : onOpenDefault())}
             disabled={state === "loading"}
-            title={kind === "md" ? "打开文件" : "打开文件"}
+            title="打开文件"
             aria-label="打开文件"
           >
             <IconOpen />
@@ -255,9 +273,9 @@ function FileLink({ href }: { href: string }) {
             <FolderIcon />
           </button>
         </span>
-      )}
+      </span>
 
-      {showImageBody && (
+      {kind === "image" && !collapsed && (
         <span className={md.ifcBody}>
           {state === "loading" && <span className={md.ifcStatus}>加载中…</span>}
           {state === "error" && (
@@ -282,7 +300,7 @@ function FileLink({ href }: { href: string }) {
         </span>
       )}
 
-      {showMdBody && (
+      {kind === "md" && !collapsed && (
         <span className={md.ifcBody}>
           {state === "loading" && <span className={md.ifcStatus}>加载中…</span>}
           {state === "error" && (
@@ -302,10 +320,69 @@ function FileLink({ href }: { href: string }) {
           {state === "ready" && !textPreview && (
             <span className={md.ifcStatus}>暂无可预览内容</span>
           )}
+          {state === "ready" && fullText && (
+            <span className={md.ifcMdBar}>
+              <button
+                type="button"
+                className={md.ifcCopyBtn}
+                onClick={(e) => { e.stopPropagation(); void onCopy(); }}
+                disabled={!fullText}
+              >
+                {copied ? "已复制" : "复制"}
+              </button>
+              <button
+                type="button"
+                className={md.ifcCopyBtn}
+                onClick={(e) => { e.stopPropagation(); setZoom(true); }}
+                disabled={!fullText}
+              >
+                放大
+              </button>
+            </span>
+          )}
         </span>
+      )}
+
+      {zoom && fullText && createPortal(
+        <div
+          className={md.ifcZoomMask}
+          onClick={(e) => { e.stopPropagation(); setZoom(false); }}
+        >
+          <div className={md.ifcZoomPanel} onClick={(e) => e.stopPropagation()}>
+            <div className={md.ifcZoomHead}>
+              <span className={md.ifcZoomName} title={abs}>{name}</span>
+              <button
+                type="button"
+                className={md.ifcZoomClose}
+                onClick={() => setZoom(false)}
+                aria-label="关闭"
+                title="关闭"
+              >
+                ✕
+              </button>
+            </div>
+            <pre className={md.ifcZoomText}>{fullText}</pre>
+          </div>
+        </div>,
+        document.body,
       )}
     </span>
   );
+}
+
+/** 按扩展名挑最合适的文件类型图标。 */
+function fileFrontIcon(name: string) {
+  const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+  if (IMAGE_EXTS.has(ext)) return <IconImage />;
+  if (ext === "md" || ext === "markdown") return <IconDoc />;
+  if (ext === "pdf") return <IconPdf />;
+  if (["xls", "xlsx", "csv"].includes(ext)) return <IconSheet />;
+  if (["zip", "rar", "7z", "tar", "gz", "bz2"].includes(ext)) return <IconZip />;
+  if (["ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "jsonc", "css", "scss", "sass", "less", "html", "htm", "py", "go", "rs", "java", "kt", "swift", "c", "cpp", "h", "hpp", "cs", "sh", "sql", "yml", "yaml", "toml"].includes(ext)) {
+    return <IconCode />;
+  }
+  if (["doc", "docx", "txt", "rtf", "wps", "log", "ini", "conf", "xml"].includes(ext)) return <IconDoc />;
+  return <IconFile />;
 }
 
 /** 图片专用图标。 */
@@ -326,6 +403,56 @@ function IconDoc({ size = 16 }: { size?: number }) {
       <path d="M6 3h8l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
       <path d="M13 3v5h5" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
       <path d="M8.5 12.5h7M8.5 15.5h7M8.5 9h2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** PDF 专用图标。 */
+function IconPdf({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path d="M6 3h8l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+      <path d="M13 3v5h5" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+      <path d="M8.5 13h2M8.5 16h3.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** 表格（xlsx/csv）专用图标。 */
+function IconSheet({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
+      <rect x="4" y="4" width="16" height="16" rx="2" stroke="currentColor" strokeWidth="1.7" />
+      <path d="M4 9.3h16M4 14.6h16M9.3 4v16M14.6 4v16" stroke="currentColor" strokeWidth="1.15" />
+    </svg>
+  );
+}
+
+/** 压缩包（zip/rar/7z...）专用图标。 */
+function IconZip({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path d="M4.5 7.5l7.5-3 7.5 3v9l-7.5 3-7.5-3V7.5Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+      <path d="M4.5 7.5l7.5 3 7.5-3M12 10.5V19.5" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** 代码 / 脚本（ts/js/py/json...）专用图标。 */
+function IconCode({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path d="M9 8l-4 4 4 4M15 8l4 4-4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** 通用文件图标。 */
+function IconFile({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path d="M7 3h7l4 4v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+      <path d="M13 3v5h5" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
     </svg>
   );
 }

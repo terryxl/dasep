@@ -11,7 +11,7 @@ import md from "./markdown.module.scss";
 
 // 非全局正则：每次 exec 取首个匹配；嵌套靠递归。末尾三项 = 行内数学 `$...$`、裸网址、裸 Windows 路径。
 const INLINE_RE =
-  /(`+)([^`]+)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|(\$)([^$ \n][^$\n]*?)\$|(https?:\/\/[^\s<>"'`「」【】]+)|([A-Za-z]:[\\/][^\s<>"'`「」【】]+)/;
+  /(`+)([^`]+)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|(\$)([^$ \n][^$\n]*?)\$|(https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+)|([A-Za-z]:[\\/][^<>"'\n]*\.[A-Za-z0-9]{1,16})/;
 
 /**
  * 判断一段文本是不是"裸本地文件路径"（用于把行内代码里的 `E:\xxx\yyy.md` 自动升级为 FileLink）。
@@ -21,11 +21,13 @@ function looksLikeLocalPath(s: string): boolean {
   const t = s.trim();
   if (t.length === 0 || t.length > 200) return false;
   if (/^(https?:|mailto:|file:)/i.test(t)) return false;
-  // 必须有扩展名（最后一段含 .）
+  // 必须有扩展名（最后一段含 .），且扩展名是纯 ASCII 字母/数字、长度合理
   const lastSeg = t.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
   if (!lastSeg.includes(".") || lastSeg.startsWith(".")) return false;
-  // 不能有代码/句子符号（= ; { } ( ) | 等）
-  if (/[=;{}()|,，。;；]/.test(t)) return false;
+  const ext = lastSeg.slice(lastSeg.lastIndexOf(".") + 1);
+  if (!/^[A-Za-z0-9]+$/.test(ext) || ext.length > 20) return false;
+  // 不能有非法路径/句子符号（= ; { } ( ) | ? * < > " ' 等）
+  if (/[=;{}()|,，。;；?*|<>"']/.test(t)) return false;
   // 开头模式：Windows 盘符 / UNC / POSIX 绝对 / 相对路径 ./ ../
   const isAbs = /^[A-Za-z]:[\\/]/.test(t) || t.startsWith("\\\\") || t.startsWith("/");
   const isRel = /^\.{1,2}[\\/]/.test(t);
