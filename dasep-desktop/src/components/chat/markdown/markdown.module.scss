@@ -11,35 +11,41 @@
   width: 100%;
 }
 
-/* 标题 */
-.h { font-weight: 700; margin: 10px 0 6px; font-size: 15px; }
-.h1 { font-weight: 700; margin: 12px 0 8px; font-size: 18px; }
-.h2 { font-weight: 700; margin: 11px 0 7px; font-size: 16px; }
-.h3 { font-weight: 700; margin: 10px 0 6px; font-size: 15px; }
+/* 标题（首块不留顶部间距，避免正文开头空一截） */
+.h { font-weight: 700; margin: 12px 0 6px; font-size: 15px; }
+.h1 { font-weight: 700; margin: 18px 0 8px; font-size: 18px; letter-spacing: 0.2px; }
+.h2 { font-weight: 700; margin: 15px 0 7px; font-size: 16px; letter-spacing: 0.2px; }
+.h3 { font-weight: 700; margin: 12px 0 6px; font-size: 15px; }
+.markdown > :first-child { margin-top: 0; }
 
-.para { margin: 4px 0; }
+.para { margin: 6px 0; }
 
-/* 列表 */
-.list { margin: 4px 0; padding-left: 22px; }
-.li { margin: 2px 0; }
+/* 列表：同级项间留呼吸感；序号/圆点一律走浏览器默认色，不额外着色 */
+.list { margin: 6px 0; padding-left: 22px; }
+.listOrdered { padding-left: 26px; }
+.li { margin: 5px 0; }
+.liChildren { margin-top: 3px; }
+.liChildren .list { margin: 3px 0; }
 
-/* 引用 */
+/* 引用：加浅底色块 + 圆角，与正文区分更明显 */
 .quote {
-  margin: 6px 0;
-  padding: 2px 12px;
+  margin: 8px 0;
+  padding: 6px 12px;
   border-left: 3px solid var(--line, #3a3f4a);
+  border-radius: 0 6px 6px 0;
+  background: var(--white-04, rgba(255, 255, 255, 0.04));
   color: var(--text-2, #9aa3b2);
 }
 .quoteLine { margin: 1px 0; }
 
-/* 行内代码 */
+/* 行内代码：去边框、底色更柔，弱化「芯片感」，长路径不撑破排版 */
 .inlineCode {
   font-family: ui-monospace, "SF Mono", Consolas, monospace;
-  font-size: 0.9em;
-  background: var(--white-06, rgba(255, 255, 255, 0.06));
-  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
-  border-radius: 4px;
-  padding: 0 5px;
+  font-size: 0.875em;
+  background: var(--white-08, rgba(255, 255, 255, 0.08));
+  border-radius: 5px;
+  padding: 1px 6px;
+  word-break: break-all;
 }
 
 /* 链接 */

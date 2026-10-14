@@ -9,9 +9,9 @@ import md from "./markdown.module.scss";
 
 /* ============ 行内（inline）解析 ============ */
 
-// 非全局正则：每次 exec 取首个匹配；嵌套靠递归。末尾一项 = 行内数学 `$...$`。
+// 非全局正则：每次 exec 取首个匹配；嵌套靠递归。末尾两项 = 行内数学 `$...$`、裸网址（GFM autolink）。
 const INLINE_RE =
-  /(`+)([^`]+)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|(\$)([^$ \n][^$\n]*?)\$/;
+  /(`+)([^`]+)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|(\$)([^$ \n][^$\n]*?)\$|(https?:\/\/[^\s<>"'`「」【】]+)/;
 
 /**
  * 判断一段文本是不是"裸本地文件路径"（用于把行内代码里的 `E:\xxx\yyy.md` 自动升级为 FileLink）。
@@ -88,10 +88,12 @@ function inlineParse(text: string): ReactNode[] {
 
 /* ============ 块级（block）解析 ============ */
 
+type ListItem = { text: string; num?: number; children: Block[] };
+
 type Block =
   | { t: "heading"; level: number; text: string }
   | { t: "paragraph"; text: string }
-  | { t: "list"; ordered: boolean; items: string[] }
+  | { t: "list"; ordered: boolean; items: ListItem[] }
   | { t: "quote"; lines: string[] }
   | { t: "code"; lang: string; code: string }
   | { t: "table"; header: string[]; rows: string[][] }
@@ -105,6 +107,43 @@ function parseRow(s: string): string[] {
     .replace(/\|$/, "")
     .split("|")
     .map((x) => x.trim());
+}
+
+/** 行首空白宽度（tab 记 4）。 */
+function indentOf(line: string): number {
+  let n = 0;
+  for (const ch of line) {
+    if (ch === " ") n += 1;
+    else if (ch === "\t") n += 4;
+    else break;
+  }
+  return n;
+}
+
+/** 识别一行是否为列表项标记；返回编号（有序）、正文起始列与正文文本。 */
+function listItemMarker(line: string): { ordered: boolean; num: number | undefined; contentCol: number; text: string } | null {
+  const raw = line.slice(indentOf(line));
+  const m = /^([-*+]|\d+[.)])(\s+)(.*)$/.exec(raw);
+  if (!m) return null;
+  const ordered = /^\d/.test(m[1]);
+  const ind = indentOf(line);
+  return {
+    ordered,
+    num: ordered ? parseInt(m[1], 10) : undefined,
+    contentCol: ind + m[1].length + m[2].length,
+    text: m[3],
+  };
+}
+
+/** 去掉一组行的公共缩进（按非空行的最小缩进）。 */
+function dedentLines(lines: string[]): string {
+  let min = Infinity;
+  for (const l of lines) {
+    if (l.trim() === "") continue;
+    min = Math.min(min, indentOf(l));
+  }
+  if (!Number.isFinite(min)) min = 0;
+  return lines.map((l) => l.slice(Math.min(indentOf(l), min))).join("\n");
 }
 
 function parseBlocks(text: string): Block[] {
@@ -188,24 +227,45 @@ function parseBlocks(text: string): Block[] {
       out.push({ t: "table", header, rows });
       continue;
     }
-    const u = /^[-*+]\s+(.+)$/.exec(t);
-    const o = /^\d+[.)]\s+(.+)$/.exec(t);
-    if (u || o) {
+    const first = listItemMarker(line);
+    if (first) {
       flush();
-      const ordered = Boolean(o);
-      const items: string[] = [];
+      const ind0 = indentOf(line);
+      const ordered = first.ordered;
+      const items: ListItem[] = [];
       while (i < lines.length) {
-        const tt = lines[i].trim();
-        if (ordered) {
-          const mm = /^\d+[.)]\s+(.+)$/.exec(tt);
-          if (!mm) break;
-          items.push(mm[1]);
-        } else {
-          const mm = /^[-*+]\s+(.+)$/.exec(tt);
-          if (!mm) break;
-          items.push(mm[1]);
-        }
+        const mk = listItemMarker(lines[i]);
+        if (!mk || mk.ordered !== ordered || indentOf(lines[i]) !== ind0) break;
+        const contentCol = mk.contentCol;
+        const body: string[] = [];
         i++;
+        // 收集本项的缩进正文：缩进更深的内容行 / 懒续行；空行按「下一个非空行归属」决定去留。
+        while (i < lines.length) {
+          const ln = lines[i];
+          if (ln.trim() === "") {
+            let j = i + 1;
+            while (j < lines.length && lines[j].trim() === "") j++;
+            if (j >= lines.length) break;
+            const nind = indentOf(lines[j]);
+            const nIsItem = listItemMarker(lines[j]) !== null && nind === ind0;
+            if (nind > ind0 || nIsItem) {
+              body.push("");
+              i++;
+              continue;
+            }
+            break;
+          }
+          const ind = indentOf(ln);
+          if (ind >= contentCol || ind > ind0) {
+            body.push(ln);
+            i++;
+            continue;
+          }
+          break;
+        }
+        // 正文递归解析成子块（嵌套列表 / 段落 / 代码围栏…），纯空正文跳过。
+        const children = body.some((l) => l.trim() !== "") ? parseBlocks(dedentLines(body)) : [];
+        items.push({ text: mk.text, num: mk.num, children });
       }
       out.push({ t: "list", ordered, items });
       continue;
@@ -234,23 +294,30 @@ function renderBlocks(bs: Block[]): ReactNode[] {
         );
       case "list": {
         const items = b.items.map((it, j) => {
-          const tm = /^\[([ xX])\]\s+(.+)$/.exec(it);
-          if (tm) {
-            return (
-              <li key={j} className={md.taskItem}>
-                <input type="checkbox" checked={tm[1] !== " "} readOnly className={md.taskCheck} />
-                <span className={md.taskText}>{inlineParse(tm[2])}</span>
-              </li>
-            );
-          }
+          const tm = /^\[([ xX])\]\s+(.+)$/.exec(it.text);
+          const head = tm ? (
+            <>
+              <input type="checkbox" checked={tm[1] !== " "} readOnly className={md.taskCheck} />
+              <span className={md.taskText}>{inlineParse(tm[2])}</span>
+            </>
+          ) : (
+            inlineParse(it.text)
+          );
           return (
-            <li key={j} className={md.li}>
-              {inlineParse(it)}
+            <li
+              key={j}
+              className={tm ? md.taskItem : md.li}
+              value={b.ordered && it.num !== undefined ? it.num : undefined}
+            >
+              {head}
+              {it.children.length > 0 && (
+                <div className={md.liChildren}>{renderBlocks(it.children)}</div>
+              )}
             </li>
           );
         });
         return b.ordered ? (
-          <ol key={idx} className={md.list}>{items}</ol>
+          <ol key={idx} className={`${md.list} ${md.listOrdered}`}>{items}</ol>
         ) : (
           <ul key={idx} className={md.list}>{items}</ul>
         );
