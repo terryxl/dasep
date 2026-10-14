@@ -42,7 +42,15 @@
  * 改动本文件后需重启 DSH（该 overlay 不在 dsh-hmr 监听列表）。
  */
 
+import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
+
 export const name = 'dasep-tool-result-enhancer'
+
+/** 日志定位（LogWhere 同款：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-tool-result-enhancer.ts', fn: 'apply' }
+
+/** 进程级默认 logger（惰性取用：顶层解析会缓存住 console 兜底，且 DSH 侧无 ctx.dasepLogger）。 */
+const log = () => getDefaultLogger('dasep-tool-result-enhancer')
 
 /** 成功标签（统一、置顶，避免 per-tool 文案歧义）。 */
 const SUCCESS_LABEL = '执行成功！'
@@ -73,6 +81,16 @@ interface ResultLike {
 }
 
 /**
+ * 尽力从 exec 里取工具名（结构不保证 → 全兜底，永不抛，取不到返回空串）。
+ * 只为日志定位用：本插件每次工具执行后都会跑，日志不带工具名等于没法归因。
+ */
+function toolNameOf(exec: unknown): string {
+  if (exec === null || typeof exec !== 'object') return ''
+  const name = (exec as { name?: unknown }).name
+  return typeof name === 'string' ? name : ''
+}
+
+/**
  * cordis 装配入口：订阅 `tools/post-execute`，在模型可见 content 前注入成功/失败标签。
  * `ctx` 是 DSH 注入的 cordis Context；结构化断言只取 `on` 方法（cordis 必带，无需 inject）。
  */
@@ -90,8 +108,13 @@ export function apply(ctx: unknown): void {
         if (downstream !== null && typeof downstream === 'object') {
           decision = downstream as PostDecisionLike
         }
-      } catch {
+      } catch (error) {
+        // 下游监听器抛错：按铁律降级为 accept（保留原始结果），但必须留痕 ——
+        // 否则「标签没打上」会表现成静默失效，且查不出是哪一环抛的。
         decision = { kind: 'accept' }
+        logCatch(log(), { ...WHERE, fn: 'apply.postExecute.downstream' }, error, {
+          toolName: toolNameOf(exec),
+        })
       }
 
       // 2) 只处理 accept；block（策略拦截/纠正反馈）是特殊失败态，已由下游反馈说明，不覆盖。
@@ -115,8 +138,12 @@ export function apply(ctx: unknown): void {
 
       const newContent: ContentBlockLike[] = [{ type: 'text', text: label }, ...baseContent]
       return { ...decision, content: newContent }
-    } catch {
-      // fail-open：本插件任何异常都绝不许把正常工具结果变成错误。
+    } catch (error) {
+      // fail-open：本插件任何异常都绝不许把正常工具结果变成错误 ——
+      // 但落 error 级 + 调用栈 + 工具名（此前是裸吞，打标签失效完全无声）。
+      logCatch(log(), { ...WHERE, fn: 'apply.postExecute' }, error, {
+        toolName: toolNameOf(exec),
+      })
       return { kind: 'accept' }
     }
   })

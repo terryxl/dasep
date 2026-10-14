@@ -37,8 +37,15 @@
 import { installSkillGuard } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts'
 import { installToolHiding } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/tool-hiding.ts'
 import { installTurnGrants } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/turn-grants.ts'
+import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
 
 export const name = 'dasep-skill-guard'
+
+/** 日志定位（LogWhere 同款：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-skill-guard.ts', fn: 'apply' }
+
+/** 进程级默认 logger（惰性取用：顶层解析会缓存住 console 兜底，且 DSH 侧无 ctx.dasepLogger）。 */
+const log = () => getDefaultLogger('dasep-skill-guard')
 
 /**
  * ⚠️ **刻意不写 `export const inject = ['tools']`**：那样会让整个插件等 `tools` 就绪才激活——
@@ -64,8 +71,12 @@ function mountToolHiding(ctx: unknown): void {
   // warn 降级（hide → deny 兜底）；guards 的硬拒已先行装好，安全。吸收其潜在抛错。
   try {
     installToolHiding(ctx)
-  } catch {
-    /* hide 失败本就回落 deny，见 tool-hiding.ts 失败口径 */
+  } catch (error) {
+    // hide 装不上只是退化成 guards 的硬拒（安全侧），但**不能无声**：
+    // 裸吞异常会让「工具没被隐藏、只能靠硬拒兜底」这件事在日志里查不到。
+    logCatch(log(), { ...WHERE, fn: 'mountToolHiding.fallback' }, error, {
+      reason: '兜底路径（ctx.inject 不可用）下直接装 hide 段失败，已回落 guards 硬拒',
+    })
   }
 }
 

@@ -13,10 +13,22 @@
  *
  * 用法（经 overlay patch 插入，见 dasep-frontend.patch.yml 的 dasep-tools 行）。
  * 配置目录经 dev-all 注入的环境变量 DASEP_CONFIG_DIR 传入（dev=仓库 config / prod=~/.dasep/config）。
+ *
+ * ## 日志口径
+ *
+ * 与根目录 `host/`（宿主进程）**同款**：catch 统一走 dasep-common 的 `logCatch`
+ * （`LogWhere = { file, cls?, fn }`，error 级且**自动附带调用栈**），fields 带本次入参；
+ * 普通输出走 `debug`（默认 info 阈值下不刷屏，排查时把 logging.level 调到 debug 才可见）。
+ * 级别约定见 dasep-common `log/trace.ts` 文件头（入口/出口=debug，关键步骤=info，异常=error）。
+ *
+ * ⚠️ logger 来源与根 host 不同：根 host 的插件由 `host/loader.ts` 逐插件注入
+ * `ctx.dasepLogger`；而本插件跑在 **DSH 进程**，那里 `ctx.dasepLogger` 从未被 provide
+ * （访问必然抛，见同目录 dasep-approval.ts 的说明），故沿用进程级默认 logger，且**惰性取用**
+ * （顶层解析会缓存住 console 兜底）。落盘由 dasep-logging 绑定的 FileLogStore 负责。
  */
 
 import { createDasepToolsController } from '../../dasep-core/dist/index.js'
-import { DASEP_TOOLS_CHANNEL } from '../../dasep-common/dist/index.js'
+import { DASEP_TOOLS_CHANNEL, getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
 import type { DshToolsRequestEnvelope, DshToolsResponseEnvelope } from '../../dasep-common/dist/index.js'
 
 export const name = 'dasep-tools'
@@ -37,6 +49,12 @@ export interface Config {
 
 // channel 常量来自 common 契约（单一事实源，与页面 createDasepClient 同一份）
 const TOOLS_CHANNEL = DASEP_TOOLS_CHANNEL
+
+/** 日志定位（与根 host 的 LogWhere 同款：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-tools.ts', fn: 'apply' }
+
+/** 进程级默认 logger（⚠️ 惰性取用，理由见文件头「日志口径」）。 */
+const log = () => getDefaultLogger('dasep-tools')
 
 /** 读取请求 body（JSON 信封；非 JSON / 超大限流返回 null）。 */
 function readBody(req: import('node:http').IncomingMessage): Promise<string | null> {
@@ -117,8 +135,13 @@ export function apply(ctx: unknown, config: Config = {}): void {
             }
           }
         }
-      } catch {
+      } catch (error) {
         envelope = null
+        // 信封解析失败是客户端入参问题：记 error 级（自带调用栈）+ 截断原文，便于复现。
+        logCatch(log(), { ...WHERE, fn: 'apply.handler.parseEnvelope' }, error, {
+          channel: TOOLS_CHANNEL,
+          raw: raw.slice(0, 500),
+        })
       }
       // 响应信封与官方完全一致：result = { ok:true, value } | { ok:false, error:{code,message,details} }
       // （页面 src/dsh/rpc.ts 的 parseResponse 按此解析，前端无需差异分支）
@@ -142,13 +165,17 @@ export function apply(ctx: unknown, config: Config = {}): void {
         const result = await (handler as (args: Record<string, unknown>) => Promise<unknown>)(payload.args)
         respond({ type: 'server-response', rpcId, result: { ok: true, value: result } })
       } catch (error) {
-        // 能力实现已不抛；这里兜底（信封解析等外层异常）——落日志（DSH stdout 会被 dev-all 捕获）
-        const text = error instanceof Error ? (error.stack ?? error.message) : String(error)
-        console.error(`[dasep-tools] 方法 ${TOOLS_CHANNEL}/${key} 执行失败：${text}`)
+        // 能力实现已不抛；这里兜底（信封解析等外层异常）——落标准日志（error 级，自带调用栈 + 入参）
+        logCatch(log(), { ...WHERE, fn: `apply.handler.${key}` }, error, {
+          channel: TOOLS_CHANNEL,
+          key,
+          rpcId,
+          args: payload.args,
+        })
         respond({ type: 'server-response', rpcId, result: { ok: false, error: { code: 'DASEP_TOOLS_ERROR', message: (error instanceof Error ? error.message : String(error)).slice(0, 800), details: {} } } })
       }
     },
   }), 'dasep-tools: /api/dasep/* tools api')
 
-  console.log(`[dasep-tools] 工具 API 已挂载：/api/${TOOLS_CHANNEL}/*（channel=${TOOLS_CHANNEL}，configDir=${configDir ?? '未指定（回落默认）'}）`)
+  log().debug(`工具 API 已挂载：/api/${TOOLS_CHANNEL}/*（channel=${TOOLS_CHANNEL}，configDir=${configDir ?? '未指定（回落默认）'}）`)
 }

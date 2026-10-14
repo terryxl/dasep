@@ -18,8 +18,15 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
 
 export const name = 'dasep-workspaces'
+
+/** 日志定位（LogWhere 同款：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-workspaces.ts', fn: 'apply' }
+
+/** 进程级默认 logger（惰性取用：顶层解析会缓存住 console 兜底，且 DSH 侧无 ctx.dasepLogger）。 */
+const log = () => getDefaultLogger('dasep-workspaces')
 
 /**
  * 依赖两个 DSH 运行时服务（都是 vendor 的**官方注册名**，不可改）：
@@ -104,13 +111,19 @@ function parseEnvelope(raw: string): RequestEnvelope | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
-  } catch {
+  } catch (error) {
+    // 信封不是合法 JSON = 客户端入参问题：落 error 级 + 调用栈，原文截断保留便于复现。
+    logCatch(log(), { ...WHERE, fn: 'parseEnvelope' }, error, {
+      channel: CHANNEL,
+      raw: raw.slice(0, 500),
+      rawLength: raw.length,
+    })
     return null
   }
   if (parsed === null || typeof parsed !== 'object') return null
   const m = parsed as Record<string, unknown>
   if (m.type !== 'client-request' || typeof m.method !== 'string' || typeof m.rpcId !== 'string') return null
-  const payload = m.payload === null || typeof m.payload !== 'object' ? {} : (m.payload as Record<string, unknown>)
+  const payload = m.payload === null || typeof payload !== 'object' ? {} : (m.payload as Record<string, unknown>)
   return {
     type: 'client-request',
     rpcId: m.rpcId,

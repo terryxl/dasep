@@ -17,8 +17,15 @@
 
 import { readFile } from 'node:fs/promises'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
+import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
 
 export const name = 'dasep-frontend'
+
+/** 日志定位（LogWhere 同款：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-frontend.ts', fn: 'apply' }
+
+/** 进程级默认 logger（惰性取用：顶层解析会缓存住 console 兜底）。 */
+const log = () => getDefaultLogger('dasep-frontend')
 
 /**
  * 依赖 DSH 的两个宿主服务：webserver（HTTP）+ connection（鉴权）。
@@ -70,8 +77,9 @@ function resolveTarget(distRoot: string, pathname: string): string | null {
 /**
  * 挂载插件：占 fallback 座位，服务我们的 dist。
  * - `/` 与 `/index.html`：authorizeIndex（token→cookie）→ renderIndex（注入）+ `<base href="./">`
- * - 其余路径：从 dist 根直出静态文件（未知扩展 octet-stream；**缺失/目录等静默 404，
- *   不落日志**；仅 index.html 自身读不到才记 error；非 GET/HEAD 405）
+ * - 其余路径：从 dist 根直出静态文件（未知扩展 octet-stream；**缺失/目录等静默 404**，
+ *   仅按 debug 级留痕（默认不可见，避免 favicon 每次请求刷屏）；
+ *   仅 index.html 自身读不到才记 error；非 GET/HEAD 405）
  */
 export function apply(ctx: unknown, config: Config): void {
   // 与 cordis 的 Context 类型脱钩：只用运行时存在的服务字段。
@@ -141,16 +149,31 @@ export function apply(ctx: unknown, config: Config): void {
       const code = (error as NodeJS.ErrnoException).code
       const isStaticMiss = code !== undefined && STATIC_MISS_CODES.has(code)
       // 静态资源缺失（/favicon.ico、SPA 未导出的深层路径、目录被当文件取等）是**预期路径**，
-      // 不是异常：静默 404，**绝不落日志** —— 否则浏览器每次请求 favicon 都刷一条 ENOENT。
+      // 不是异常：静默 404，只按 debug 级留痕 —— 默认 info 阈值下不落盘，
+      // 否则浏览器每次请求 favicon 都刷一条 ENOENT（排查时把 level 调到 debug 即可见）。
       if (isStaticMiss && !isIndexRequest) {
+        log().debug('静态资源缺失（预期路径，已 404）', {
+          where: `${WHERE.file}#apply.fallback()`,
+          path: r.url ?? '/',
+          target,
+          errno: code,
+          message: error instanceof Error ? error.message : String(error),
+        })
         const s = res as { writeHead(code: number): void; end(): void }
         s.writeHead(404)
         s.end()
         return
       }
       // 走到这里才是真问题：index.html 自身读不到（dist 未 build）、权限错误等。
-      // 落日志（进程输出被 dev-all 守卫捕获写入日志文件）后，缺失类仍按 404 收尾，其余上抛。
-      console.error('[dasep-frontend] fallback handler error:', error)
+      // 落 error 级（带调用栈 + 目标路径）后，缺失类仍按 404 收尾，其余上抛。
+      logCatch(log(), { ...WHERE, fn: 'apply.fallback' }, error, {
+        path: r.url ?? '/',
+        target,
+        distRoot,
+        distIndex,
+        isIndexRequest,
+        errno: code,
+      })
       if (isStaticMiss) {
         const s = res as { writeHead(code: number): void; end(): void }
         s.writeHead(404)
@@ -165,6 +188,10 @@ export function apply(ctx: unknown, config: Config): void {
   // 唯一出口是 connection.authenticatedUrl —— 这里在 Loader 树挂完后打印首页 URL，
   // 与官方 web-app 的 announceReady 同语义（supervisor/用户凭这行打开页面并完成
   // token→cookie 交换）。读行即可，勿自行拼 token。
+  //
+  // ⚠️ 这行**必须**走 stdout 且保持 `dasep-frontend: <url>` 形态，不能改成 logger：
+  // scripts/dev-all.js 的 onLine 从 **stdout** 里抓 `token=` 写入 ~/.dasep/dsh/last-url.txt，
+  // Vite 代理与桌面壳据此判定 DSH 就绪；改走日志通道会让 URL 抓不到 → 整条启动链断。
   const announce = (): void => {
     const url = dasepConnection.authenticatedUrl(`http://127.0.0.1:${String(dasepWebServer.port)}`)
     console.log(`dasep-frontend: ${url}`)

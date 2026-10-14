@@ -17,6 +17,17 @@
  * 语义（通用键值存储，便于后续把更多「咱们自己的设置」挪过来）：
  *   - get  → 返回整份配置对象（缺文件/损坏回落 {}）；
  *   - set  → 浅合并顶层键后原子落盘（tmp 写再 rename），返回合并后整份。
+ *
+ * ## 日志口径
+ *
+ * 与根目录 `host/`（宿主进程）**同款**：catch 统一走 dasep-common 的 `logCatch`
+ * （`LogWhere = { file, cls?, fn }`，error 级且**自动附带调用栈**），fields 带本次入参；
+ * 普通输出走 `debug`（默认 info 阈值下不刷屏，排查时把 logging.level 调到 debug 才可见）。
+ *
+ * ⚠️ logger 来源与根 host 不同：根 host 的插件由 `host/loader.ts` 逐插件注入
+ * `ctx.dasepLogger`；而本插件跑在 **DSH 进程**，那里 `ctx.dasepLogger` 从未被 provide
+ * （访问必然抛，见同目录 dasep-approval.ts 的说明），故沿用进程级默认 logger，且**惰性取用**
+ * （顶层解析会缓存住 console 兜底）。落盘由 dasep-logging 绑定的 FileLogStore 负责。
  */
 
 import { writeFileSync, renameSync, mkdirSync } from 'node:fs'
@@ -24,6 +35,7 @@ import { dirname } from 'node:path'
 import { dump } from 'js-yaml'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
+import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
 
 export const name = 'dasep-config'
 
@@ -40,6 +52,12 @@ const CHANNEL = 'dasep-config'
 
 /** 请求体上限（一个信封足够小；防流式灌入）。 */
 const MAX_BODY = 64 * 1024
+
+/** 日志定位（与根 host 的 LogWhere 同款：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-config.ts', fn: 'apply' }
+
+/** 进程级默认 logger（⚠️ 惰性取用，理由见文件头「日志口径」）。 */
+const log = () => getDefaultLogger('dasep-config')
 
 /**
  * 浅合并顶层键后原子落盘，返回合并后的整份配置。
@@ -94,7 +112,9 @@ function parseEnvelope(raw: string): RequestEnvelope | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
-  } catch {
+  } catch (error) {
+    // 信封解析失败是客户端入参问题：记 error 级（自带调用栈）+ 截断原文，便于复现。
+    logCatch(log(), { ...WHERE, fn: 'parseEnvelope' }, error, { raw: raw.slice(0, 500) })
     return null
   }
   if (parsed === null || typeof parsed !== 'object') return null
@@ -129,7 +149,7 @@ export function apply(ctx: unknown): void {
   }
 
   const configPath = resolveConfigPath()
-  console.log(`[dasep-config] 配置 yml：${configPath}`)
+  log().debug(`配置 yml：${configPath}`)
 
   c.effect(() => c.webServer.register({
     kind: 'prefix',
@@ -177,8 +197,14 @@ export function apply(ctx: unknown): void {
         }
         respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'UNKNOWN_METHOD', message: `未知方法：${CHANNEL}/${key}`, details: {} } } })
       } catch (error) {
-        const text = error instanceof Error ? (error.stack ?? error.message) : String(error)
-        console.error(`[dasep-config] 方法 ${CHANNEL}/${key} 执行失败：${text}`)
+        // 落标准日志（error 级，自带调用栈 + 入参），不再只打 console（console 不进日志文件）。
+        logCatch(log(), { ...WHERE, fn: `apply.handler.${key}` }, error, {
+          channel: CHANNEL,
+          key,
+          rpcId: envelope.rpcId,
+          args: envelope.args,
+          configPath,
+        })
         respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'DASEP_CONFIG_ERROR', message: (error instanceof Error ? error.message : String(error)).slice(0, 800), details: {} } } })
       }
     },

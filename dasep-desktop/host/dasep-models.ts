@@ -30,10 +30,17 @@
  */
 
 import z from '@deepseek-ai/schemastery'
+import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
 
 const NAME = 'dasep-models'
 
 export const name = NAME
+
+/** 日志定位（LogWhere 同款：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-models.ts', fn: 'apply' }
+
+/** 进程级默认 logger（惰性取用：顶层解析会缓存住 console 兜底，且 DSH 侧无 ctx.dasepLogger）。 */
+const log = () => getDefaultLogger(NAME)
 
 /* ────────────────────────────────────────────────────────────────────────────
  * 模型发现适配器需要的 DSH 服务面（只声明用到的部分，避免 import DSH 包）。
@@ -167,6 +174,17 @@ function createDiscovery(
         ...(signal === undefined ? {} : { signal }),
       })
     } catch (error: unknown) {
+      // 网络层失败（DNS / 拒绝连接 / 超时 / 中止）：落 error 级 + 调用栈。
+      // ⚠️ 只记凭据**来源**不记明文 key；aborted 单独标出，便于与真故障区分。
+      logCatch(log(), { ...WHERE, fn: 'createDiscovery.fetch' }, error, {
+        url,
+        baseURL,
+        provider: request.provider ?? '',
+        api: request.api ?? '',
+        hasApiKey: apiKey !== undefined,
+        apiKeySource: typed.length > 0 ? 'request' : 'settings',
+        aborted: signal?.aborted === true,
+      })
       if (signal?.aborted === true) throw new Error('model discovery aborted by caller')
       throw new Error(`could not reach ${url}`)
     }
@@ -177,7 +195,13 @@ function createDiscovery(
     let body: unknown
     try {
       body = await response.json()
-    } catch {
+    } catch (error) {
+      // 端点回了 2xx 但不是 JSON（常见于网关返回 HTML 登录页）：带上状态码与 content-type 便于判定。
+      logCatch(log(), { ...WHERE, fn: 'createDiscovery.parseJson' }, error, {
+        url,
+        status: response.status,
+        contentType: response.headers.get('content-type') ?? '',
+      })
       throw new Error(`${url} did not answer with JSON`)
     }
     return readListing(body, url)
@@ -314,12 +338,18 @@ function llmService(ctx: PluginContext): LlmLike | undefined {
     () => ctx.root?.get?.('llm'),
     () => ctx.llm,
   ]
-  for (const read of reads) {
+  for (const [index, read] of reads.entries()) {
     try {
       const value = read()
       if (value !== undefined && value !== null) return value as LlmLike
-    } catch {
-      // 该策略不可用（未 inject / 跨隔离域）—— 试下一个
+    } catch (error) {
+      // 该策略不可用（未 inject / 跨隔离域）—— 四条递进策略里的**预期失败**，不是故障：
+      // 记 debug 级（带定位 + 错误 + 调用栈），按「普通输出用 debug」不刷 error 日志；试下一个。
+      log().debug(`取 llm 服务的第 ${index + 1}/${reads.length} 条策略不可用`, {
+        where: `${WHERE.file}#llmService()[${index}]`,
+        error: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      })
     }
   }
   return undefined
@@ -343,10 +373,14 @@ function registerDiscovery(ctx: PluginContext): boolean {
   if (llm === undefined || typeof llm.registerModelDiscovery !== 'function') return false
   try {
     llm.registerModelDiscovery(NAME, createDiscovery(ctx))
-    console.log(`${NAME}: 模型发现适配器已注册（Embedding / Rerank 的「测试连接」可用）`)
+    log().debug('模型发现适配器已注册（Embedding / Rerank 的「测试连接」可用）')
     return true
   } catch (error) {
-    console.warn(`${NAME}: 注册模型发现适配器失败（可能已被同名注册）：${error instanceof Error ? error.message : String(error)}`)
+    // 注册失败（多为同名重复注册 / 服务面变更）：落 error 级 + 调用栈。
+    logCatch(log(), { ...WHERE, fn: 'registerDiscovery' }, error, {
+      settingsNs: NAME,
+      method: 'registerModelDiscovery',
+    })
     return true
   }
 }
@@ -375,11 +409,16 @@ export function apply(ctx?: PluginContext): void {
   if (typeof ctx.inject === 'function') {
     try {
       ctx.inject(['llm'], (scoped) => { registerDiscovery(scoped) })
-      console.log(`${NAME}: llm 服务尚未就绪，已排入 inject 等待（Embedding / Rerank 的「测试连接」在就绪后可用）`)
+      log().debug('llm 服务尚未就绪，已排入 inject 等待（Embedding / Rerank 的「测试连接」在就绪后可用）')
       return
     } catch (error) {
-      console.warn(`${NAME}: 注册 inject 等待失败：${error instanceof Error ? error.message : String(error)}`)
+      // 排不进等待队列 = 「测试连接」将永久不可用：落 error 级 + 调用栈。
+      logCatch(log(), { ...WHERE, fn: 'apply.inject' }, error, { deps: ['llm'], settingsNs: NAME })
     }
   }
-  console.warn(`${NAME}: llm 服务不可用，Embedding / Rerank 的「测试连接」不可用（存储不受影响）`)
+  // 降级结论（非异常，但功能确实缺失）→ warn 级，默认阈值下可见。
+  log().warn('llm 服务不可用，Embedding / Rerank 的「测试连接」不可用（存储不受影响）', {
+    where: `${WHERE.file}#apply()`,
+    settingsNs: NAME,
+  })
 }

@@ -30,8 +30,15 @@ import {
     createMessageMetaStore,
 } from '../../dasep-storage/dist/index.js'
 import type { ISessionMetaStore, IMessageMetaStore } from '../../dasep-common/dist/index.js'
+import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
 
 export const name = 'dasep-meta'
+
+/** 日志定位（LogWhere 同款：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-meta.ts', fn: 'apply' }
+
+/** 进程级默认 logger（惰性取用：顶层解析会缓存住 console 兜底，且 DSH 侧无 ctx.dasepLogger）。 */
+const log = () => getDefaultLogger('dasep-meta')
 
 /** cordis inject 依赖：借 webServer 挂前缀路由 + connection 的鉴权裁决（与 dasep-config 同款）。 */
 export const inject = ['webServer', 'connection']
@@ -41,6 +48,9 @@ const CHANNEL = 'dasep-meta'
 
 /** 请求体上限（translate 要把消息正文整段带过来，故放宽到 256KB）。 */
 const MAX_BODY = 256 * 1024
+
+/** 入参落日志时单个字符串值的上限（正文可达 256KB，整段落盘会撑爆日志）。 */
+const MAX_ARG_CHARS = 500
 
 /** 与 DSH storage-sqlite 共用的库文件路径（DASEP_DSH_HOME 可覆盖）。 */
 function resolveDbPath(): string {
@@ -60,6 +70,20 @@ export function getSessionMetaStore(): ISessionMetaStore | null {
 /** 取消息元数据 DAO（未初始化返回 null）。 */
 export function getMessageMetaStore(): IMessageMetaStore | null {
     return messageMeta
+}
+
+/**
+ * 入参摘要：字符串值超过 {@link MAX_ARG_CHARS} 截断（保留原长度便于判断），其余原样。
+ * 只用于日志 fields —— 不影响真实入参。
+ */
+function briefArgs(args: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(args)) {
+        out[key] = typeof value === 'string' && value.length > MAX_ARG_CHARS
+            ? `${value.slice(0, MAX_ARG_CHARS)}…(截断，原长 ${String(value.length)} 字)`
+            : value
+    }
+    return out
 }
 
 // ---------------------------------------------------------------------------
@@ -102,13 +126,19 @@ function parseEnvelope(raw: string): RequestEnvelope | null {
     let parsed: unknown
     try {
         parsed = JSON.parse(raw)
-    } catch {
+    } catch (error) {
+        // 信封不是合法 JSON = 客户端入参问题：落 error 级 + 调用栈，原文截断保留便于复现。
+        logCatch(log(), { ...WHERE, fn: 'parseEnvelope' }, error, {
+            channel: CHANNEL,
+            raw: raw.slice(0, MAX_ARG_CHARS),
+            rawLength: raw.length,
+        })
         return null
     }
     if (parsed === null || typeof parsed !== 'object') return null
     const m = parsed as Record<string, unknown>
     if (m.type !== 'client-request' || typeof m.method !== 'string' || typeof m.rpcId !== 'string') return null
-    const payload = m.payload === null || typeof m.payload !== 'object' ? {} : (m.payload as Record<string, unknown>)
+    const payload = m.payload === null || typeof payload !== 'object' ? {} : (m.payload as Record<string, unknown>)
     return {
         type: 'client-request',
         rpcId: m.rpcId,
@@ -165,15 +195,21 @@ function llmService(ctx: Ctx): LlmLike | undefined {
         () => ctx.root?.get?.('llm'),
         () => ctx.llm,
     ]
-    for (const read of reads) {
+    for (const [index, read] of reads.entries()) {
         try {
             const value = read()
             if (value !== null && typeof value === 'object'
                 && typeof (value as LlmLike).stream === 'function') {
                 return value as LlmLike
             }
-        } catch {
-            // 该策略不可用（未 inject / 跨隔离域）—— 试下一个
+        } catch (error) {
+            // 该策略不可用（未 inject / 跨隔离域）—— 四条递进策略里的**预期失败**，不是故障：
+            // 记 debug 级（带定位 + 错误 + 调用栈），按「普通输出用 debug」不刷 error 日志；试下一个。
+            log().debug(`取 llm 服务的第 ${index + 1}/${String(reads.length)} 条策略不可用`, {
+                where: `${WHERE.file}#llmService()[${String(index)}]`,
+                error: error instanceof Error ? error.message : String(error),
+                stack: error instanceof Error ? error.stack : undefined,
+            })
         }
     }
     return undefined
@@ -434,7 +470,7 @@ export async function apply(ctx: unknown): Promise<void> {
     const created = await ensureMetaSchema(db)
     sessionMeta = createSessionMetaStore(db)
     messageMeta = createMessageMetaStore(db)
-    console.log(`[dasep-meta] 元数据库就绪：${dbPath}（${created ? '已建表' : '表已存在，跳过'}）`)
+    log().debug(`元数据库就绪：${dbPath}（${created ? '已建表' : '表已存在，跳过'}）`, { where: `${WHERE.file}#apply()`, dbPath, created })
 
     // 2) 挂 /api/dasep-meta 前缀 RPC
     const dasepConnection = c.connection
@@ -474,8 +510,13 @@ export async function apply(ctx: unknown): Promise<void> {
                         const value = await dispatch(envelope)
                         respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value } })
                     } catch (error) {
-                        const text = error instanceof Error ? (error.stack ?? error.message) : String(error)
-                        console.error(`[dasep-meta] 方法 ${envelope.method} 执行失败：${text}`)
+                        // 方法执行失败：落 error 级 + 调用栈，带上方法名 / rpcId / 入参摘要（正文已截断）。
+                        logCatch(log(), { ...WHERE, fn: `apply.handler.${envelope.method}` }, error, {
+                            channel: CHANNEL,
+                            method: envelope.method,
+                            rpcId: envelope.rpcId,
+                            args: briefArgs(envelope.args),
+                        })
                         respond(s, {
                             type: 'server-response',
                             rpcId: envelope.rpcId,
@@ -500,15 +541,16 @@ export async function apply(ctx: unknown): Promise<void> {
         const llm = llmService(scoped)
         if (llm === undefined) return false
         llmStream = llm.stream.bind(llm)
-        console.log('[dasep-meta] llm 服务就绪：翻译可用')
+        log().debug('llm 服务就绪：翻译可用', { where: `${WHERE.file}#adoptLlm()` })
         return true
     }
     if (!adoptLlm(c) && typeof c.inject === 'function') {
         try {
             c.inject(['llm'], (scoped) => { adoptLlm(scoped) })
-            console.log('[dasep-meta] llm 尚未就绪，已排入 inject 等待（翻译在就绪后可用）')
+            log().debug('llm 尚未就绪，已排入 inject 等待（翻译在就绪后可用）', { where: `${WHERE.file}#apply()` })
         } catch (error) {
-            console.warn('[dasep-meta] 等待 llm 服务失败：', error)
+            // 排不进等待队列 = 翻译将永久不可用：落 error 级 + 调用栈。
+            logCatch(log(), { ...WHERE, fn: 'apply.inject' }, error, { deps: ['llm'], channel: CHANNEL })
         }
     }
 }

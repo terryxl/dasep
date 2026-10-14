@@ -32,6 +32,7 @@ import { join } from 'node:path'
 import { readdir, rm } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { getSessionMetaStore, getMessageMetaStore } from './dasep-meta.ts'
+import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
 
 export const name = 'dasep-session-delete'
 
@@ -43,6 +44,12 @@ const CHANNEL = 'dasep-session'
 
 /** 请求体上限（一个信封足够小；防流式灌入）。 */
 const MAX_BODY = 64 * 1024
+
+/** 日志定位（LogWhere：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-session-delete.ts', fn: 'apply' }
+
+/** 进程级默认 logger（惰性取用：DSH 里 ctx.dasepLogger 未被 provide，取顶层会缓存 console 兜底）。 */
+const log = () => getDefaultLogger('dasep-session-delete')
 
 /** 停止活动后给 JSONL writer 排空的等待（毫秒）：归档的 stop 已 settle，这拍只是兜底。 */
 const DRAIN_DELAY_MS = 150
@@ -79,8 +86,9 @@ async function removeSessionDir(sessionId: string): Promise<boolean> {
   let projectDirs: import('node:fs').Dirent[]
   try {
     projectDirs = await readdir(sessionsRoot, { withFileTypes: true })
-  } catch {
-    // sessions 根不存在 / 不可读：会话数据本就不在，幂等成功。
+  } catch (error) {
+    // sessions 根不存在 / 不可读：会话数据本就不在，幂等成功（仍记日志便于区分「无数据」与「扫不到」）。
+    logCatch(log(), { ...WHERE, fn: 'removeSessionDir.readdirRoot' }, error, { sessionId, sessionsRoot })
     return false
   }
   const targetName = `session-${sessionId}`
@@ -94,7 +102,10 @@ async function removeSessionDir(sessionId: string): Promise<boolean> {
       return true
     } catch (error: unknown) {
       // 单个 project 目录不可读/删除失败：记录但不中断（继续扫其它 project）。
-      console.warn(`[dasep-session-delete] 删除会话目录失败：${join(sessionsRoot, entry.name)}：${String(error)}`)
+      logCatch(log(), { ...WHERE, fn: 'removeSessionDir.removeDir' }, error, {
+        sessionId,
+        projectDir: join(sessionsRoot, entry.name),
+      })
     }
   }
   return false
@@ -105,8 +116,9 @@ async function removeProjectionCacheFile(sessionId: string): Promise<void> {
   const cacheFile = join(dshHome(), 'storages', 'session_projcache', 'sessions', `${sessionId}.json`)
   try {
     await rm(cacheFile, { force: true })
-  } catch {
+  } catch (error) {
     // 不可删（权限等）：无害，缓存非权威、读时自动失效。
+    logCatch(log(), { ...WHERE, fn: 'removeProjectionCacheFile' }, error, { sessionId, cacheFile })
   }
 }
 
@@ -117,7 +129,7 @@ async function clearMeta(sessionId: string): Promise<void> {
     try {
       await sessionMeta.remove(sessionId)
     } catch (error: unknown) {
-      console.warn(`[dasep-session-delete] 清理会话元数据失败（不阻断删除）：${String(error)}`)
+      logCatch(log(), { ...WHERE, fn: 'clearMeta.sessionMeta' }, error, { sessionId })
     }
   }
   const messageMeta = getMessageMetaStore()
@@ -125,7 +137,7 @@ async function clearMeta(sessionId: string): Promise<void> {
     try {
       await messageMeta.removeBySession(sessionId)
     } catch (error: unknown) {
-      console.warn(`[dasep-session-delete] 清理消息元数据失败（不阻断删除）：${String(error)}`)
+      logCatch(log(), { ...WHERE, fn: 'clearMeta.messageMeta' }, error, { sessionId })
     }
   }
 }
@@ -146,7 +158,7 @@ function removeFromSearchIndex(sessionId: string): void {
     }
   } catch (error: unknown) {
     // 表不存在 / 数据库未打开：幂等成功，不阻断删除。
-    console.warn(`[dasep-session-delete] 清理搜索索引失败（不阻断删除）：${String(error)}`)
+    logCatch(log(), { ...WHERE, fn: 'removeFromSearchIndex' }, error, { sessionId })
   }
 }
 
@@ -188,7 +200,8 @@ function parseEnvelope(raw: string): RequestEnvelope | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
-  } catch {
+  } catch (error) {
+    logCatch(log(), { ...WHERE, fn: 'parseEnvelope' }, error, { raw: raw.slice(0, 500) })
     return null
   }
   if (parsed === null || typeof parsed !== 'object') return null
@@ -286,6 +299,10 @@ export function apply(ctx: unknown): void {
       try {
         sessionId = argString(envelope.args, 'sessionId')
       } catch (error: unknown) {
+        logCatch(log(), { ...WHERE, fn: 'apply.handler.argString' }, error, {
+          rpcId: envelope.rpcId,
+          args: envelope.args,
+        })
         respond(s, {
           type: 'server-response',
           rpcId: envelope.rpcId,
@@ -331,7 +348,10 @@ export function apply(ctx: unknown): void {
       } catch (error: unknown) {
         // 归档阶段失败（会话不存在 / registry 拒绝等）：不动文件，如实报错。
         const message = error instanceof Error ? error.message : String(error)
-        console.error(`[dasep-session-delete] 删除会话失败：${message}`)
+        logCatch(log(), { ...WHERE, fn: 'apply.handler.delete' }, error, {
+          rpcId: envelope.rpcId,
+          sessionId,
+        })
         respond(s, {
           type: 'server-response',
           rpcId: envelope.rpcId,

@@ -40,9 +40,16 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
 import { getMessageMetaStore } from './dasep-meta.ts'
 
 export const name = 'dasep-message-delete'
+
+/** 日志定位（LogWhere 同款：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-message-delete.ts', fn: 'apply' }
+
+/** 进程级默认 logger（惰性取用：顶层解析会缓存住 console 兜底，且 DSH 侧无 ctx.dasepLogger）。 */
+const log = () => getDefaultLogger('dasep-message-delete')
 
 /** cordis inject 依赖：webServer 挂路由 + sessions 读 live Session + tokenMeter 影子定价 + connection 鉴权。 */
 export const inject = ['webServer', 'sessions', 'tokenMeter', 'connection']
@@ -153,13 +160,19 @@ function parseEnvelope(raw: string): RequestEnvelope | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
-  } catch {
+  } catch (error) {
+    // 信封不是合法 JSON = 客户端入参问题：落 error 级 + 调用栈，原文截断保留便于复现。
+    logCatch(log(), { ...WHERE, fn: 'parseEnvelope' }, error, {
+      channel: CHANNEL,
+      raw: raw.slice(0, 500),
+      rawLength: raw.length,
+    })
     return null
   }
   if (parsed === null || typeof parsed !== 'object') return null
   const m = parsed as Record<string, unknown>
   if (m.type !== 'client-request' || typeof m.method !== 'string' || typeof m.rpcId !== 'string') return null
-  const payload = m.payload === null || typeof m.payload !== 'object' ? {} : (m.payload as Record<string, unknown>)
+  const payload = m.payload === null || typeof payload !== 'object' ? {} : (m.payload as Record<string, unknown>)
   return {
     type: 'client-request',
     rpcId: m.rpcId,
@@ -330,7 +343,13 @@ export function apply(ctx: unknown): void {
           const metaStore = getMessageMetaStore()
           if (metaStore !== null) {
             await Promise.all(removedIds.map((id) => metaStore.remove(sessionId, id).catch((error: unknown) => {
-              console.warn(`[dasep-message-delete] 清理消息元数据失败（不阻断删除）：${String(error)}`)
+              // 单条 meta 清理失败不阻断删除（消息本身已从上下文移除），但要留在日志里：
+              // 落 error 级 + 调用栈，带 sessionId / messageId 便于事后补清幽灵行。
+              logCatch(log(), { ...WHERE, fn: 'apply.handler.clearMeta' }, error, {
+                channel: CHANNEL,
+                sessionId,
+                messageId: id,
+              })
             })))
           }
         }
@@ -341,8 +360,16 @@ export function apply(ctx: unknown): void {
         })
       } catch (error: unknown) {
         // append 权威校验失败（协议违规 / 序列化拒绝等）：如实报错，不回滚已落地的替换。
+        // 落 error 级 + 调用栈，带方法名 / rpcId / 入参（sessionId + 请求的 id 数与首末几个 id）。
         const message = error instanceof Error ? error.message : String(error)
-        console.error(`[dasep-message-delete] 批量删除消息失败：${message}`)
+        logCatch(log(), { ...WHERE, fn: `apply.handler.${envelope.method}` }, error, {
+          channel: CHANNEL,
+          method: envelope.method,
+          rpcId: envelope.rpcId,
+          sessionId,
+          messageIdCount: Array.isArray(messageIds) ? messageIds.length : 0,
+          messageIds: Array.isArray(messageIds) ? (messageIds as unknown[]).slice(0, 20) : messageIds,
+        })
         respond(s, {
           type: 'server-response',
           rpcId: envelope.rpcId,

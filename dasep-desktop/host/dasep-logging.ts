@@ -33,11 +33,14 @@
  * 位置在 `dasep-tools` 之前（保证绑定早于其它桥的 logger 缓存）。
  */
 
-import { createLogger, getLogRoot, initDefaultLogger } from '../../dasep-common/dist/index.js'
+import { createLogger, getLogRoot, initDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
 import { createFileLogStore, loadLogConfig } from '../../dasep-storage/dist/log/factory.js'
 import { createConfigService } from '../../dasep-storage/dist/config/factory.js'
 
 export const name = 'dasep-logging'
+
+/** 日志定位（LogWhere 同款：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-logging.ts', fn: 'apply' }
 
 export interface Config {
   /** DASEP 配置目录（dev=仓库 config / prod=~/.dasep/config）；缺省读 DASEP_CONFIG_DIR env。 */
@@ -70,9 +73,12 @@ export function apply(ctx: unknown, config: Config = {}): void {
         `[dasep-logging] 日志配置已应用（level=${cfg.level} enabled=${cfg.enabled} maxFileSizeMb=${cfg.maxFileSizeMb} retentionDays=${cfg.retentionDays}）`,
       )
     } catch (error) {
-      logger.warn(
-        `[dasep-logging] 读 app.json logging 失败，沿用默认配置：${error instanceof Error ? error.message : String(error)}`,
-      )
+      // 沿用默认配置不阻断启动，但必须留下完整现场：error 级 + 调用栈 + 配置目录
+      // （此前只有 message，排查「为什么我的 level 没生效」时无从下手）。
+      logCatch(logger, { ...WHERE, fn: 'apply.loadLogConfig' }, error, {
+        configDir: configDir ?? '未指定（回落默认）',
+        logRoot,
+      })
     }
   })()
 
