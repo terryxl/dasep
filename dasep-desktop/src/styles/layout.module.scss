@@ -756,14 +756,15 @@
   background: var(--white-04);
   color: var(--text);
 }
-// 当前打开的会话：高亮背景 + 加粗（与 .nav-item.active 视觉一致），hover 换底色。
+// 当前打开的会话：**比所在面板底色浅一档**的高亮底 + 加粗（侧栏、工作空间浏览浮层通用）。
+// 不用 var(--card)：会话行所在面板底就是 --card / --work-bg，同色等于没有选中反馈。
 .sess.active {
-  background: var(--card);
+  background: var(--sel-bg);
   color: var(--text-strong);
   font-weight: 600;
 }
 .sess.active:hover {
-  background: var(--nav-active-hover);
+  background: var(--sel-bg-hover);
 }
 .sess .ic {
   width: 22px;

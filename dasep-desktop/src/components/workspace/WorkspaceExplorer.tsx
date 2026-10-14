@@ -384,6 +384,7 @@ export default function WorkspaceExplorer({
                           session={t}
                           pinned={pinned.includes(t.id)}
                           archived={archivedSet.has(t.id)}
+                          active={currentSessionId === t.id}
                           onOpenChat={onOpenChat}
                           onTogglePin={() => togglePin(t.id)}
                           onRename={(title) => renameTask(t.id, title)}

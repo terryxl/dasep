@@ -13,6 +13,8 @@
   --work-bg: #1a1a1a;          // 右侧工作区（首页/聊天等子页面）统一底色
   --card: #141922;             // 侧栏背景 / 卡片 / 弹窗
   --card-2: #0f1319;           // 更深的输入井 / 嵌套控件 / 选中项
+  --sel-bg: rgba(255, 255, 255, 0.06);        // 会话行「当前打开」选中底：比所在面板底色浅一档（面板底 = --card / --work-bg）
+  --sel-bg-hover: rgba(255, 255, 255, 0.095); // 选中行再 hover：比 --sel-bg 再亮一档
   --surface: #1e1e1e;          // 容器内控件底色（chips / kbd / 工具按钮 / 浮层）
   --surface-line: #2e2e2e;     // 容器控件描边（chips / kbd / 输入井）/ 聊天区滚动条
   --surface-hover: #272d3b;    // 列表项 / 菜单项 / 弹层行 hover 底
@@ -212,6 +214,8 @@ html[data-theme="light"] {
   --work-bg: #ffffff;
   --card: #ffffff;
   --card-2: #eef0f4;
+  --sel-bg: rgba(28, 36, 54, 0.065);          // 会话行「当前打开」选中底（浅色系底色是白 ⇒ 用深墨淡染，视觉上仍是「比底淡一档」）
+  --sel-bg-hover: rgba(28, 36, 54, 0.1);      // 选中行再 hover：比 --sel-bg 再重一档
   --surface: #f0f2f6;
   --surface-line: #e1e4eb;
   --surface-hover: #e6e9f0;
