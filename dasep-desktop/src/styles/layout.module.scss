@@ -873,7 +873,9 @@
   position: absolute;
   top: calc(100% + 4px);
   right: 4px;
-  z-index: 60;
+  // 传 anchor 时浮层 Portal 到 body，需与工作空间浮层(z-index:480)等同级竞争；
+  // 60 会被压在其下导致「点三个点弹不出来」。抬到 500：高于各浮层，低于弹窗(900)/提示(1000)。
+  z-index: 500;
   min-width: 148px;
   // 底色 var(--work-bg)，与右侧工作区同色。
   background: var(--work-bg);
