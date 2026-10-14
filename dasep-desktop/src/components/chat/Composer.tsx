@@ -10,6 +10,7 @@ const SlashMenu = lazy(() => import("./SlashMenu"));
 import type { SandboxMode } from "./PermissionPicker";
 import { detectSlashTrigger, filterSlashGroups } from "./slash-menu.model";
 import type { SlashItem } from "../../hooks/useSlashCommands";
+import { useComposerPaste } from "../../hooks/useComposerPaste";
 import { useSessionPermission } from "../../hooks/useSessionPermission";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { ICONS, IconCollapse, IconExpand } from "../icons";
@@ -75,6 +76,9 @@ export default function Composer({
   const { wsName, wsLabel } = useWorkspace();
   // 弹层左边缘要对齐「聊天窗口」（即 .composer 本身），拿它的 rect 定位
   const composerRef = useRef<HTMLDivElement>(null);
+  // 粘贴图片/文件 → 待发送附件：实现全在 hook 里，本组件只交出容器 ref 与回调
+  // （与拖拽 ChatDropZone、`+` 选择 ComposerPlus 三条路汇入同一个 attachments.addFiles）。
+  useComposerPaste({ root: composerRef, onAddFiles });
   // slash 目录只在菜单真的打开时才去拉（active = slash !== null）
   const { groups: slashGroups, status: slashStatus, error: slashError, reload: slashReload } = useSlashCommands(
     slash !== null,

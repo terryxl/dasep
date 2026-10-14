@@ -133,6 +133,32 @@ export async function pickFilesNative(
   }
 }
 
+/** 当前环境是否能读本地绝对路径的字节（= 桌面壳内；浏览器开发环境不行，只能靠 File 对象）。 */
+export function canReadLocalFiles(): boolean {
+  return isTauri();
+}
+
+/**
+ * 把一批**本地绝对路径**读成前端 `File`。
+ *
+ * 用于「只拿到路径、拿不到 File」的入口 —— 目前是粘贴 `file://` URI（资源管理器复制文件，
+ * 见 `lib/clipboardFiles.ts`）；与 {@link pickFilesNative} 共用壳命令 `read_file_bytes`，
+ * 读出来的结果走完全相同的附件链路（暂存 → 发送时上传）。
+ *
+ * @returns 读出的文件数组；浏览器环境（无法读路径）返回空数组。
+ *          单个路径读失败会抛出，由调用方决定提示方式。
+ */
+export async function filesFromPaths(paths: readonly string[]): Promise<PickedFile[]> {
+  if (!isTauri()) return [];
+  const out: PickedFile[] = [];
+  for (const path of paths) {
+    const name = fileNameOf(path);
+    const bytes = await readFileBytes(path);
+    out.push({ name, file: new File([bytes], name, { type: mimeOf(name) }) });
+  }
+  return out;
+}
+
 /**
  * 调壳命令读取文件原始字节。
  * Tauri 对 `tauri::ipc::Response` 的 Raw 响应在 JS 侧落到 `ArrayBuffer`；
