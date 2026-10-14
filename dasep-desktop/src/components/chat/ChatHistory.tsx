@@ -382,7 +382,7 @@ export default function ChatHistory({
     setServerHidden(ids);
     // 重建日志（排障关键：隐藏过滤缺陷曾因「每会话只初始化一次、被 ref 锁死不再重建」
     // 导致重开旧轮重现；此日志用于确认每次 metaRows 变化都重建了隐藏集合）。
-    log.info("重新生成：hidden 集合重建", {
+    log.debug("重新生成：hidden 集合重建", {
       op: "regenerate",
       where: "components/chat/ChatHistory.tsx#hiddenRebuild",
       fields: { sessionId, rows: metaRows?.size ?? 0, hiddenCount: ids.size },

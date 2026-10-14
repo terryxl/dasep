@@ -120,6 +120,13 @@
     - id: dasep-message-delete
       name: '{{DESKTOP_URL}}/host/dasep-message-delete.ts'
 
+    # 工具执行结果打标：所有工具结果在模型可见 content 前注入「执行成功！/执行失败！」
+    # 独立 text 块（置顶），判定只认 result.isError 布尔（不靠文本匹配）。不动 vendor、不改
+    # 编译产物，纯靠 DSH 原生 `tools/post-execute` 瀑布；fail-open 不污染正常结果。见
+    # host/dasep-tool-result-enhancer.ts。
+    - id: dasep-tool-result-enhancer
+      name: '{{DESKTOP_URL}}/host/dasep-tool-result-enhancer.ts'
+
     # 本地凭据服务（ctx.credentials）：读 $DSH_HOME/.credentials.yaml，按 CredentialRef
     # 逐请求解析 provider 的 apiKeyEnv（如 INTERN_API_KEY）。不装配则 llm-pi-ai 的
     # auth 拿不到 key → 模型调用无 key → 静默失败（前端表现"等待模型回复超时"）。
