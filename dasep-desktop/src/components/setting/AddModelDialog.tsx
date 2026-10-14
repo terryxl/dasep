@@ -105,6 +105,14 @@ export interface TestOutcome {
   message?: string;
   /** 成功时端点自报的模型数。 */
   count?: number;
+  /**
+   * 成功时端点自报的**模型 id 列表**（顺序即端点给出的顺序）。
+   *
+   * 与 `count` 同源、不重复用途：`count` 只做文案，本字段供弹窗把读到的清单
+   * **并入模型下拉框**（见 {@link AddModelDialog} 的 `discovered`）。
+   * 允许为空数组 —— 端点可用但没报出任何模型。
+   */
+  models?: readonly string[];
 }
 
 type TestState = "idle" | "testing" | "ok" | "error";
@@ -183,6 +191,15 @@ export default function AddModelDialog({
   );
   const [test, setTest] = useState<TestState>("idle");
   const [testNote, setTestNote] = useState<string>("");
+  /**
+   * 「测试连接」从端点**实际读到**的模型 id 清单。
+   *
+   * 与内置的 `provider.models` 是两回事：内置清单是**静态候选**（随包发布，会过时），
+   * 这里是**该端点当场自报的真相**。展示时并入候选并**排在最上面** —— 用户刚测通的
+   * 那几个才是他要选的，不该被几十条可能不存在于该端点的内置条目压在下面。
+   * 换服务商 / 换类型 / 换端点会清空（那份清单只对当时的端点成立）。
+   */
+  const [discovered, setDiscovered] = useState<readonly string[]>([]);
   const [comboOpen, setComboOpen] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number } | null>(null);
@@ -229,6 +246,7 @@ export default function AddModelDialog({
     setApiKey("");
     setTest("idle");
     setTestNote("");
+    setDiscovered([]);
     setComboOpen(false);
   };
 
@@ -243,6 +261,8 @@ export default function AddModelDialog({
     setShowKey(false);
     setTest("idle");
     setTestNote("");
+    // 上一家的模型清单对这家不成立（端点是另一个）。
+    setDiscovered([]);
     setComboOpen(false);
   };
 
@@ -252,17 +272,31 @@ export default function AddModelDialog({
     setModelName("");
     setTest("idle");
     setTestNote("");
+    // 主模型 / Embedding / Rerank 是三套不同的端点能力，清单不可混用。
+    setDiscovered([]);
     setComboOpen(false);
   };
 
   // 已知清单 → 可下拉选择；同时输入框仍可自由填写（可选可填）。
   // 候选按能力类型过滤：主模型 → models，Embedding → embeddingModels，Rerank → rerankModels。
-  const candidates =
+  const builtinCandidates =
     cap === "embedding"
       ? (provider.embeddingModels ?? [])
       : cap === "rerank"
         ? (provider.rerankModels ?? [])
         : provider.models;
+  /**
+   * 候选池 = **实测读到的** ∪ 内置静态清单，且实测的排在**最前面**。
+   *
+   * 顺序即优先级：刚测通的端点是当下最可信的来源；内置清单只作兜底（它随包发布、可能过时，
+   * 也可能压根不属于这个端点 —— 例如「自定义」服务商的内置清单本就是空的）。
+   * 实测清单内部保持端点给出的原始顺序（供应商多半按推荐度排），不去排序。
+   */
+  const candidates = (() => {
+    if (discovered.length === 0) return builtinCandidates;
+    const seen = new Set(discovered);
+    return [...discovered, ...builtinCandidates.filter((m) => !seen.has(m))];
+  })();
   const suggestions = candidates.filter(
     (m) => m.toLowerCase().includes(modelName.trim().toLowerCase()) && m !== modelName,
   );
@@ -300,6 +334,13 @@ export default function AddModelDialog({
    * 测试连接 —— 走 DSH 原生的 `llm/discoverModels`（宿主侧发起 HTTP，不受浏览器同源限制）。
    * 目录里自带清单的路由由适配器直接作答；其余（含手写网关、本地服务、只有元数据的目录路由）
    * 用表单当前显示的端点 + 用户刚输入的 Key 真发一次 `GET <baseURL>/models`。
+   *
+   * 成功时做两件事（本轮新增）：
+   *  1. 把端点自报的模型 id **并入候选下拉框的最上面**（去重、保持端点给的顺序）；
+   *  2. 用户**没填**模型名时，默认填入读到的**第一个**模型。
+   *
+   * ②只在「填空」时生效，不覆盖用户已输入的模型名 —— 测试的功能是"补全用户没**告诉我们的**信息"，
+   * 而不是"改写用户已经做出的选择"。（编辑既有模型时 `modelName` 本就非空，天然不受影响。）
    */
   const runTest = async () => {
     if (onTest === undefined) return;
@@ -314,6 +355,12 @@ export default function AddModelDialog({
             ? "连接成功"
             : `连接成功 · 端点报出 ${String(outcome.count)} 个模型`,
         );
+        const found = outcome.models ?? [];
+        if (found.length > 0) {
+          setDiscovered(found);
+          // 未填模型名 ⇒ 默认第一个（已填则不动，见上方说明）。
+          if (modelName.trim() === "") setModelName(found[0]);
+        }
       } else {
         setTest("error");
         setTestNote(friendlyModelError(outcome.message ?? ""));
@@ -423,6 +470,8 @@ export default function AddModelDialog({
                   setCustomRoute(e.target.value);
                   setTest("idle");
                   setTestNote("");
+                  // 路由变了 ⇒ 目录自带清单也可能变，上一轮读到的实测清单一并作废。
+                  setDiscovered([]);
                 }}
               />
               <div className={styles.note}>
@@ -449,6 +498,8 @@ export default function AddModelDialog({
               setEndpointTouched(true);
               setTest("idle");
               setTestNote("");
+              // 换了地址，上一轮从旧地址读到的模型清单不再成立。
+              setDiscovered([]);
             }}
           />
 
@@ -509,7 +560,11 @@ export default function AddModelDialog({
             <input
               className={styles.input}
               value={modelName}
-              placeholder={candidates.length > 0 ? "选择或输入模型名" : "如 deepseek-chat / qwen2.5:7b"}
+              placeholder={
+                candidates.length > 0
+                  ? "选择或输入模型名"
+                  : "如 deepseek-chat / qwen2.5:7b —— 或先点下方「测试连接」自动获取"
+              }
               spellCheck={false}
               onChange={(e) => {
                 setModelName(e.target.value);
@@ -565,13 +620,21 @@ export default function AddModelDialog({
               <button
                 type="button"
                 className={styles.testBtn}
-                disabled={test === "testing" || probeEndpoint === "" || modelName.trim() === ""}
+                /**
+                 * ⚠️ 这里**不再要求填了模型名**。
+                 *
+                 * 旧条件是 `modelName.trim() === ""` 也禁用 —— 但「测试连接」的用途之一正是
+                 * **反查该端点有哪些模型**（用户还不知道模型名，才要问端点），要求先填模型名
+                 * 会与这个用途自相矛盾（且是死锁：不测就不知道模型，不填模型就不能测）。
+                 * 现在只要有「问得出去的地址」就能点：地址 + Key（可选）即是全部输入。
+                 */
+                disabled={test === "testing" || probeEndpoint === ""}
                 title={
                   probeEndpoint === ""
                     ? "先填写接口地址"
                     : isCatalogRoute
                       ? "目录自带清单的路由直接作答；否则用内置端点 + Key 实测一次"
-                      : "用当前地址与 Key 实测一次（GET <地址>/models）"
+                      : "用当前地址与 Key 实测一次（GET <地址>/models）；读到的模型会并入下方候选"
                 }
                 onClick={() => void runTest()}
               >

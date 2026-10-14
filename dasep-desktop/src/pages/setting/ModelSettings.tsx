@@ -218,7 +218,12 @@ export default function ModelSettings() {
       apiKey: draft.apiKey,
     });
     return outcome.kind === "found"
-      ? { ok: true, count: outcome.models.length }
+      ? {
+          ok: true,
+          count: outcome.models.length,
+          // 把端点自报的清单原样交给弹窗 —— 它会并入模型下拉框、并在用户没填模型名时默认取第一个。
+          models: outcome.models.map((m) => m.id),
+        }
       : { ok: false, message: outcome.message };
   };
 
