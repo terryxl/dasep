@@ -9,6 +9,7 @@ import SessionRow, { type SessionRowItem } from "../SessionRow";
 import styles from "../../styles/workspace-explorer.module.scss";
 import {
   useSessionList,
+  markSessionDeleted,
   markSessionLocallyDeleted,
   setSessionLocallyPinned,
   setSessionLocallyTitle,
@@ -244,8 +245,9 @@ export default function WorkspaceExplorer({
     try {
       // 宿主编排：stopActivity 停止运行工作 + 归档 + 删文件 + 清缓存 + 清元数据（幂等）。
       await rpc.deleteSession(id);
-      // 后端已 durable 落盘，本地再从共享 store 移除并登记进归档集合（侧栏/浮层同时消失）。
-      markSessionLocallyDeleted(id);
+      // 后端已 durable 落盘，本地再从共享 store 移除并记墓碑（侧栏/浮层同时消失；
+      // 墓碑防 DSH 重启前的僵尸记录经 refresh 复活 —— 见 sessionListStore.markSessionDeleted）。
+      markSessionDeleted(id);
       // 删除的是当前打开的会话 → 跳回首页（不再自动新建会话）。
       if (id === currentSessionId) onOpenHome();
       toast("已删除对话", { kind: "success" });

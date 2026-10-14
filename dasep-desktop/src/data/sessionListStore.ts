@@ -45,6 +45,54 @@ let inflight: Promise<void> | null = null;
 let started = false;
 let workspaceStreamStarted = false;
 
+/**
+ * 「真删除」会话的本地墓碑。
+ *
+ * DSH 原生没有删除会话的 API（归档 ≠ 删除，文件保留）；dasep 的删除桥绕过 DSH 直接删
+ * 磁盘文件，但 DSH 内存里的 live 会话对象并未驱逐 —— `session/list` 在 **DSH 进程重启前**
+ * 仍会把它返回来（corpus 对 live 会话无条件收录），导致刷新后浮层「删了又出现」、点击还会
+ * 把它复活。墓碑持续把这类僵尸从 `fetchAll` 结果里过滤掉；DSH 重启后服务端不再返回，
+ * `fetchAll` 会顺手把过期的墓碑清掉（见 `pruneTombstones`）。
+ *
+ * 持久化到 localStorage（key 见 `TOMBSTONE_KEY`）：模块级 Set 只活在本页面生命周期，
+ * 刷新页面就丢了；而僵尸在 DSH 重启前一直存在，所以墓碑必须跨页面刷新存活。
+ */
+const TOMBSTONE_KEY = "dasep.sessionList.deletedTombstones";
+const deletedTombstones = new Set<string>(loadTombstones());
+
+function loadTombstones(): string[] {
+  try {
+    const raw = window.localStorage.getItem(TOMBSTONE_KEY);
+    if (raw === null) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveTombstones(): void {
+  try {
+    window.localStorage.setItem(TOMBSTONE_KEY, JSON.stringify([...deletedTombstones]));
+  } catch {
+    // 存储不可用（隐私模式等）：墓碑退化为页面生命周期内有效，可接受。
+  }
+}
+
+/** 从墓碑集合里清掉「服务端已不再返回」的 id（DSH 重启后僵尸消失，墓碑过期）。 */
+function pruneTombstones(sessions: readonly SessionListItem[]): void {
+  if (deletedTombstones.size === 0) return;
+  const live = new Set(sessions.map((s) => s.sessionId));
+  let changed = false;
+  for (const id of deletedTombstones) {
+    if (!live.has(id)) {
+      deletedTombstones.delete(id);
+      changed = true;
+    }
+  }
+  if (changed) saveTombstones();
+}
+
 function emit(): void {
   listeners.forEach((l) => l());
 }
@@ -64,11 +112,26 @@ export function getSessionListSnapshot(): SessionListState {
 
 async function fetchAll(): Promise<void> {
   const rpc = createRpcClient();
-  const [sessions, metaRows] = await Promise.all([
-    rpc.listSessions().catch(() => [] as SessionListItem[]),
+  // 会话拉取失败（catch → null）时**不**做墓碑过滤/清理：空结果 ≠ 服务端真没有，
+  // 误清墓碑会让僵尸在下次成功拉取时重新冒出来。
+  const [sessionsResult, metaRows] = await Promise.all([
+    rpc.listSessions().then(
+      (v) => v,
+      () => null,
+    ),
     rpc.listSessionMeta().catch(() => [] as SessionMetaRow[]),
   ]);
-  state = { ...state, sessions, metaRows };
+  if (sessionsResult === null) {
+    state = { ...state, metaRows };
+    emit();
+    return;
+  }
+  // 墓碑过滤：真删除过的会话，即便 DSH 在重启前仍把僵尸记录返回来，也不进任何界面。
+  const visible =
+    deletedTombstones.size === 0 ? sessionsResult : sessionsResult.filter((s) => !deletedTombstones.has(s.sessionId));
+  // 服务端已不再返回的墓碑 = 过期（DSH 重启后僵尸消失），顺手清掉防止 localStorage 无限增长。
+  pruneTombstones(visible);
+  state = { ...state, sessions: visible, metaRows };
   emit();
 }
 
@@ -124,6 +187,18 @@ export function markSessionLocallyDeleted(id: string): void {
     metaRows: state.metaRows,
   };
   emit();
+}
+
+/**
+ * 真删除一条会话（不可恢复）：在归档处理之上**额外记墓碑**。
+ *
+ * 只有真删除走这里；归档（可撤销）走 `markSessionLocallyDeleted`，否则归档的会话
+ * 会被墓碑永久过滤、浮层里「已归档」的行和撤销归档都会失效。
+ */
+export function markSessionDeleted(id: string): void {
+  deletedTombstones.add(id);
+  saveTombstones();
+  markSessionLocallyDeleted(id);
 }
 
 /**
