@@ -63,10 +63,14 @@ export default function SessionRow({
   const rowRef = useRef<HTMLDivElement>(null);
 
   // 点击行外关闭弹出层（点击其它行的操作按钮时同样会走到这里，自动收起上一个菜单）
+  // 菜单 Portal 到 body，不在 rowRef 子树里，需按 [data-more-menu] 标记单独判。
   useEffect(() => {
     if (!menuOpen) return;
     const onDoc = (e: MouseEvent) => {
-      if (rowRef.current && !rowRef.current.contains(e.target as Node)) setMenuOpen(false);
+      const t = e.target as Node;
+      if (rowRef.current?.contains(t)) return;
+      if (t instanceof Element && t.closest("[data-more-menu]")) return;
+      setMenuOpen(false);
     };
     document.addEventListener("click", onDoc);
     return () => document.removeEventListener("click", onDoc);
@@ -177,31 +181,29 @@ export default function SessionRow({
                       },
                     },
                   ]
-                : [
-                    ...(onArchive
-                      ? [
-                          {
-                            key: "archive",
-                            label: "归档",
-                            icon: <IconArchive />,
-                            onClick: () => {
-                              setMenuOpen(false);
-                              onArchive();
-                            },
-                          },
-                        ]
-                      : []),
-                    {
-                      key: "delete",
-                      label: "删除",
-                      icon: ICONS["trash"],
-                      danger: true,
-                      onClick: () => {
-                        setMenuOpen(false);
-                        onDelete();
+                : onArchive
+                  ? [
+                      {
+                        key: "archive",
+                        label: "归档",
+                        icon: <IconArchive />,
+                        onClick: () => {
+                          setMenuOpen(false);
+                          onArchive();
+                        },
                       },
-                    },
-                  ]),
+                    ]
+                  : []),
+              {
+                key: "delete",
+                label: "删除",
+                icon: ICONS["trash"],
+                danger: true,
+                onClick: () => {
+                  setMenuOpen(false);
+                  onDelete();
+                },
+              },
             ] satisfies MoreMenuItem[]
           }
         />

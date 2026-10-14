@@ -834,6 +834,7 @@ const MessageRow = memo(function MessageRow({
   active,
   stopped,
   totalMs,
+  alwaysShow,
   onLoadChain,
   metaEpoch,
   canRegenerate,
@@ -880,6 +881,8 @@ const MessageRow = memo(function MessageRow({
   stopped?: boolean;
   /** 本轮思考+执行共用时（ms）：由外层按「AI 回复时间 - 用户提问时间」传入。 */
   totalMs?: number;
+  /** 无过程内容也强制显示「思考执行」头行（纯文本轮只渲染标题+虚线）：该轮有真实用户提问时为 true。 */
+  alwaysShow?: boolean;
   /** 展开执行过程块时触发：按需加载历史 chain。 */
   onLoadChain?: () => void;
   /** 元数据刷新计数：父级批量收藏落库后自增，触发本条目重读元数据回显收藏态。 */
@@ -950,9 +953,8 @@ const MessageRow = memo(function MessageRow({
   const [sumOpen, setSumOpen] = useState(false);
   // 菜单「重新生成」二次确认（会覆盖当前回复，先弹确认框）。
   const [confirmRegen, setConfirmRegen] = useState(false);
-  // 「…」菜单：anchor = 鼠标点击位置（菜单显示在其右下），pos = 越界修正后的最终位置
+  // 「…」菜单：anchor 作为开关（非 null = 展开），定位由 MoreMenu 内部按 anchor=wrapRef 自动计算
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
-  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const wrapRef = useRef<HTMLSpanElement | null>(null);
 
   // 消息级元数据键（DSH MessageId 定稿后才有；乐观 rpc:* / 流式 stream:* 为 null → 暂不读写）。
@@ -982,11 +984,14 @@ const MessageRow = memo(function MessageRow({
     setSummary(typeof row?.summary === "string" ? row.summary : null);
   }, [metaInitKey, metaRow, msg.messageId, onTagsChange]);
 
-  // 点击弹层外 / Esc 关闭「…」菜单
+  // 点击弹层外 / Esc 关闭「…」菜单（菜单 Portal 到 body，不在 wrapRef 子树里，需按标记单独判）
   useEffect(() => {
     if (!anchor) return;
     const onDoc = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setAnchor(null);
+      const t = e.target as Node;
+      if (wrapRef.current?.contains(t)) return;
+      if (t instanceof Element && t.closest("[data-more-menu]")) return;
+      setAnchor(null);
     };
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape") setAnchor(null);
@@ -997,23 +1002,6 @@ const MessageRow = memo(function MessageRow({
       document.removeEventListener("click", onDoc);
       document.removeEventListener("keydown", onEsc);
     };
-  }, [anchor]);
-
-  // 菜单出现在鼠标右下；贴边越界时翻到鼠标的另一侧
-  useEffect(() => {
-    if (!anchor) {
-      setPos(null);
-      return;
-    }
-    const menu = wrapRef.current?.querySelector("[data-more-menu]");
-    if (!menu) return;
-    const r = menu.getBoundingClientRect();
-    const gap = 10;
-    let left = anchor.x + gap;
-    let top = anchor.y + gap;
-    if (left + r.width > window.innerWidth - 8) left = Math.max(8, anchor.x - r.width - gap);
-    if (top + r.height > window.innerHeight - 8) top = Math.max(8, anchor.y - r.height - gap);
-    setPos({ x: left, y: top });
   }, [anchor]);
 
   const copy = () => {
@@ -1444,23 +1432,20 @@ const MessageRow = memo(function MessageRow({
                       className={chat.act}
                       data-tip="更多操作"
                       aria-label="更多操作"
-                      onClick={(e) =>
-                        anchor ? setAnchor(null) : setAnchor({ x: e.clientX, y: e.clientY })
-                      }
+                      onClick={() => {
+                        // 不 stopPropagation：让点击冒泡到 document，使其它消息已展开的
+                        // 「…」菜单被其 onDoc 收起（同一时刻只留一个菜单）。本条的 onDoc
+                        // 因 target 落在 wrapRef 内而自动跳过，不会误关自己。
+                        anchor ? setAnchor(null) : setAnchor({ x: 0, y: 0 });
+                      }}
                     >
                       <IconDots />
                     </button>
                     {anchor && (
                       <MoreMenu
                         items={menuItems}
-                        style={{
-                          position: "fixed",
-                          right: "auto",
-                          bottom: "auto",
-                          width: "max-content",
-                          left: pos ? pos.x : anchor.x + 10,
-                          top: pos ? pos.y : anchor.y + 10,
-                        }}
+                        anchor={wrapRef.current}
+                        align="left"
                       />
                     )}
                   </span>

@@ -90,14 +90,17 @@ function archiveFriendlyError(e: unknown): string {
 export default function AiSidebarWorkspaces({
   onOpenChat,
   onOpenExplorer,
+  onOpenHome,
   currentSessionId,
   onOpenNewSession,
 }: {
   onOpenChat: (sessionId?: string) => void;
   onOpenExplorer: () => void;
-  /** 当前打开的会话 id（App 的 session 状态；用于删除当前会话后跳回新建会话页）。 */
+  /** 跳回首页（App.openHome）：删除当前会话后不再新建会话，直接回首页。 */
+  onOpenHome: () => void;
+  /** 当前打开的会话 id（App 的 session 状态；用于删除当前会话后跳回首页）。 */
   currentSessionId: string | null;
-  /** 跳转到新建会话页（App.openChat() 无参）。 */
+  /** 跳转到新建会话页（App.openChat() 无参），归档当前会话后使用。 */
   onOpenNewSession: () => void;
 }) {
   const wsWrapRef = useAutoScrollbar<HTMLDivElement>();
@@ -392,8 +395,8 @@ export default function AiSidebarWorkspaces({
       await rpc.deleteSession(id);
       // 后端已 durable 落盘，本地再从共享 store 移除并登记进归档集合（侧栏/浮层同时消失）。
       markSessionLocallyDeleted(id);
-      // 删除的是当前打开的会话 → 跳回新建会话页（App 把 session 置 null，聊天页据此新建）。
-      if (id === currentSessionId) onOpenNewSession();
+      // 删除的是当前打开的会话 → 跳回首页（不再自动新建会话）。
+      if (id === currentSessionId) onOpenHome();
       toast("已删除对话", { kind: "success" });
     } catch (err: unknown) {
       log.warn("删除会话失败", {

@@ -94,6 +94,8 @@ export interface ToolCardProps {
   tool: ToolCallNode;
   /** 展示模式（决定初始展开态；verbose 恒展开）。 */
   mode: ProcessDisplayMode;
+  /** 是否正在执行这一步（true=展开；false=已完成，默认折叠）。 */
+  active?: boolean;
   /** P1-C：命中本卡片的 pending 审批（同工具名）；null = 无。 */
   ask?: ApprovalAskView | null;
   /** P1-C：回应审批（allow=true 放行 / false 拒绝）。 */
@@ -102,15 +104,20 @@ export interface ToolCardProps {
   showApproval?: boolean;
 }
 
-function ToolCard({ tool, mode, ask, onRespond, showApproval = true }: ToolCardProps) {
+function ToolCard({ tool, mode, active = false, ask, onRespond, showApproval = true }: ToolCardProps) {
   const cat = toolCategory(tool.name);
   const phase = PHASE_META[tool.phase];
   const summary = toolSummary(tool.argsRaw);
-  const [open, setOpen] = useState(mode === "detailed" || mode === "verbose");
-  // verbose 恒展开：模式变化时若为 verbose 强制展开（其余不干预用户手动状态）。
+  // 初始展开：verbose 恒展开；正在执行（active）展开；已完成默认折叠。
+  const [open, setOpen] = useState(mode === "verbose" || active);
+  // verbose 恒展开；active 变化时同步（执行中展开，完成后折叠）。
   useEffect(() => {
-    if (mode === "verbose") setOpen(true);
-  }, [mode]);
+    if (mode === "verbose") {
+      setOpen(true);
+    } else {
+      setOpen(active);
+    }
+  }, [mode, active]);
 
   // 结果统计（行数 / KB）。
   const resultLines = tool.resultText ? tool.resultText.split("\n").length : 0;
@@ -145,6 +152,11 @@ function ToolCard({ tool, mode, ask, onRespond, showApproval = true }: ToolCardP
     setOpen((o) => !o);
   };
 
+  const getCLs = (top, cls) => {
+    const clsKey = top + cls.charAt(0).toUpperCase() + cls.slice(1);
+    return clsKey;
+  }
+
   const responding = useRef(false);
   const respond = (allow: boolean) => {
     if (!ask || responding.current) return;
@@ -153,7 +165,7 @@ function ToolCard({ tool, mode, ask, onRespond, showApproval = true }: ToolCardP
   };
 
   return (
-    <div className={`${chat.toolCard} ${chat[`toolCard-${phase.cls}`]}`}>
+    <div className={`${chat.toolCard} ${chat[getCLs("toolCard", phase.cls)]}`}>
       <div
         className={chat.toolCardHead}
         role="button"
@@ -165,11 +177,12 @@ function ToolCard({ tool, mode, ask, onRespond, showApproval = true }: ToolCardP
         <span className={`${chat.toolCardIcon} ${phase.live ? chat.toolCardIconLive : ""}`}>
           {CATEGORY_ICON[cat]}
         </span>
+        <span className={chat.toolCardLabel}>工具执行</span>
         <span className={chat.toolCardName} title={tool.name}>
           {tool.name}
         </span>
         {summary && <span className={chat.toolCardSummary}>{summary}</span>}
-        <span className={`${chat.toolCardPhase} ${chat[`toolCardPhase-${phase.cls}`]}`}>
+        <span className={`${chat.toolCardPhase} ${chat[getCLs("toolCardPhase", phase.cls)]}`}>
           {phase.icon}
           {phase.label}
         </span>
@@ -200,7 +213,7 @@ function ToolCard({ tool, mode, ask, onRespond, showApproval = true }: ToolCardP
             </div>
           ) : (
             tool.resultText !== "" && (
-              <div className={`${chat.toolCardResult} ${chat[`toolCardResult-${phase.cls}`]}`}>
+              <div className={`${chat.toolCardResult} ${chat[getCLs("toolCardResult", phase.cls)]}`}>
                 <div className={chat.toolCardResultHead}>
                   <span className={chat.toolCardSectionTitle}>
                     结果 · {resultLines} 行 / {resultKB} KB

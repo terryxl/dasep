@@ -59,6 +59,7 @@ export default function Sidebar({
           <AiSidebarWorkspaces
             onOpenChat={onOpenChat}
             onOpenExplorer={onOpenExplorer}
+            onOpenHome={onOpenHome}
             currentSessionId={currentSessionId}
             onOpenNewSession={onOpenNewSession}
           />

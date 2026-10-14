@@ -50,6 +50,8 @@ interface ExecutionBlockProps {
   active: boolean;
   /** 本轮思考+执行共用时（ms）；由上层按消息时间差传入，缺省回退组成员时间戳跨度。 */
   totalMs?: number;
+  /** 无过程内容（纯文本回复）也强制渲染头行 + 虚线：该轮有真实用户提问时为 true（欢迎语等无主轮为 false）。 */
+  alwaysShow?: boolean;
   /** 用户展开此块时触发：按需加载历史 chain（snapshot 时不构建）。 */
   onExpand?: () => void;
   /** 展示模式（P1-B）：决定组/卡片的默认展开密度。 */
@@ -71,15 +73,10 @@ function fmtDur(ms: number): string {
   return `${m}m${s}s`;
 }
 
-/** 轮次页脚（P2-C）：耗时 + token 用量。standard 及以上展示。 */
-function TurnFooter({ ms, usage, mode }: { ms: number | undefined; usage: ProjectionUsage | null | undefined; mode: ProcessDisplayMode }) {
-  if (mode === "compact") return null;
-  const parts: string[] = [];
-  if (typeof ms === "number" && Number.isFinite(ms) && ms > 0) parts.push(`耗时 ${fmtDur(ms)}`);
-  if (usage?.inputTokens != null) parts.push(`输入 ${usage.inputTokens} tok`);
-  if (usage?.outputTokens != null) parts.push(`输出 ${usage.outputTokens} tok`);
-  if (parts.length === 0) return null;
-  return <div className={chat.turnFooter}>{parts.join(" · ")}</div>;
+/** token 数量格式化：≥1000 → `X.Xk`；否则原样。 */
+function fmtTokens(n: number): string {
+  if (n < 1000) return `${n}`;
+  return `${(n / 1000).toFixed(1)}k`;
 }
 
 /** 150ms 最短标题保留（防流式高频抖动）：标题变化后至少保留 150ms 才更新。 */
@@ -213,6 +210,7 @@ const GroupMember = memo(function GroupMember({
       <ToolCard
         tool={member.tool}
         mode={mode}
+        active={active}
         ask={ask}
         onRespond={onRespondApproval ? (id, allow) => onRespondApproval(id, allow) : undefined}
         showApproval={mode !== "compact"}
@@ -236,6 +234,7 @@ function ExecutionBlock({
   finalAnswer,
   active,
   totalMs,
+  alwaysShow,
   onExpand,
   mode,
   usage,
@@ -321,7 +320,18 @@ function ExecutionBlock({
   // 思考中优先用本地节流计时（平稳跳动，每 1s 更新一次）；其余阶段用 totalMs / 时间戳跨度。
   const shownMs = thinking && typeof liveMs === "number" ? liveMs : ms;
   const durMs = shownMs ?? 0;
-  const headTitle = `思考执行 · 共用时 ${fmtDur(durMs)}`;
+  // 标题行：共用时 + 输入/输出 tokens（合并在一行，不再底部另起页脚）。
+  const titleParts: string[] = [`思考执行 · 共用时 ${fmtDur(durMs)}`];
+
+  const usageParts: string[] = []
+  if (usage?.inputTokens != null || usage?.outputTokens != null) usageParts.push(` 共消耗(`);
+  if (usage?.inputTokens != null) usageParts.push(`输入 ${fmtTokens(usage.inputTokens)} tok`);
+  if (usage?.inputTokens != null && usage?.outputTokens != null) usageParts.push(` , `);
+  if (usage?.outputTokens != null) usageParts.push(`输出 ${fmtTokens(usage.outputTokens)} tok`);
+  if (usage?.inputTokens != null || usage?.outputTokens != null) usageParts.push(`)`);
+  titleParts.push(usageParts.join(""))
+
+  const headTitle = titleParts.join(" · ");
 
   return (
     <div className={chat.execBlock}>
@@ -351,8 +361,6 @@ function ExecutionBlock({
           ))}
         </div>
       )}
-      {/* P2-C：轮次页脚（耗时 / token 用量）；常显于块底部。 */}
-      <TurnFooter ms={shownMs ?? ms} usage={usage} mode={mode} />
     </div>
   );
 }

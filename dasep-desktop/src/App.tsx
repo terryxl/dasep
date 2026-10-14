@@ -143,6 +143,7 @@ export default function App() {
         <WorkspaceExplorer
           onOpenChat={openChat}
           onClose={() => setExplorerOpen(false)}
+          onOpenHome={openHome}
           currentSessionId={session}
           onOpenNewSession={() => openChat()}
         />

@@ -130,6 +130,26 @@ async function clearMeta(sessionId: string): Promise<void> {
   }
 }
 
+/** 从 SQLite 搜索索引中删除会话记录（persisted_sessions + persisted_docs FTS）。 */
+function removeFromSearchIndex(sessionId: string): void {
+  try {
+    const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite')
+    const dbPath = join(dshHome(), 'storages', 'sqlite', 'main.db')
+    const db = new DatabaseSync(dbPath)
+    try {
+      // persisted_sessions：会话索引主表
+      db.prepare('DELETE FROM persisted_sessions WHERE id = ?').run(sessionId)
+      // persisted_docs：FTS5 全文搜索索引（按 session_id 删）
+      db.prepare('DELETE FROM persisted_docs WHERE session_id = ?').run(sessionId)
+    } finally {
+      db.close()
+    }
+  } catch (error: unknown) {
+    // 表不存在 / 数据库未打开：幂等成功，不阻断删除。
+    console.warn(`[dasep-session-delete] 清理搜索索引失败（不阻断删除）：${String(error)}`)
+  }
+}
+
 /** 读取请求 body（JSON 信封；非 JSON / 超大限流返回 null）。 */
 function readBody(req: IncomingMessage): Promise<string | null> {
   return new Promise((resolve) => {
@@ -301,6 +321,8 @@ export function apply(ctx: unknown): void {
         await removeProjectionCacheFile(sessionId)
         // 5) 清 DASEP 元数据（DAO 未初始化 / 单步失败不阻断，幂等）。
         await clearMeta(sessionId)
+        // 6) 清 SQLite 搜索索引（persisted_sessions + FTS docs；表不存在 = 幂等成功）。
+        removeFromSearchIndex(sessionId)
         respond(s, {
           type: 'server-response',
           rpcId: envelope.rpcId,

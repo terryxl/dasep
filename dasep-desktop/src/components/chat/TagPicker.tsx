@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import shell from "../../styles/layout.module.scss";
 import chat from "../../styles/chat.module.scss";
 import { ICONS } from "../icons";
@@ -28,6 +29,9 @@ function place(anchor: HTMLElement, menu: HTMLElement): { top: number; left: num
  * 选项来自**真实数据**（`options`：由 chatTagsStore 从 config.yml 的 `chatTags` 读出，
  * 缺失回内置默认），每个标签带自己的颜色与图标。
  * **可多选**：点击切换选中，不自动关闭；点选项外 / Esc 关闭。定位在触发按钮下方。
+ * 通过 Portal 挂到 `document.body`：`position: fixed` 的包含块一旦被祖先的
+ * `transform` / `content-visibility`（消息轮次 `.turn` 带 `content-visibility: auto`）
+ * 影响会退化成「相对该祖先」，浮层坐标被算偏 —— Portal 后 fixed 才真正相对视口。
  */
 export default function TagPicker({
   anchor,
@@ -84,7 +88,7 @@ export default function TagPicker({
     };
   }, [anchor, onClose]);
 
-  return (
+  return createPortal(
     <div
       ref={menuRef}
       className={shell.sessMenu}
@@ -121,6 +125,7 @@ export default function TagPicker({
         );
       })}
       {options.length === 0 && <div className={shell.sessMenuItem}>暂无标签</div>}
-    </div>
+    </div>,
+    document.body,
   );
 }

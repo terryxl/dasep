@@ -14,8 +14,16 @@ use tauri::{Window, WindowEvent};
 /// **不向 setup 上抛**——否则一个托盘问题会让整个窗口起不来（Tauri 会把这里的 `?`
 /// 包装成 `Failed to setup app: {e}` 直接 panic）。
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
-    if let Err(e) = tray::init(app) {
-        eprintln!("[desktop] 托盘初始化失败（已忽略，不影响主窗口）：{e}");
+    match tray::init(app) {
+        Ok(()) => {
+            eprintln!(
+                "[desktop] 托盘初始化成功（若任务栏看不到，请点开任务栏右侧 '^' 溢出区确认）"
+            );
+        }
+        Err(e) => {
+            // 不再静默吞掉：把完整错误链打印出来，便于定位（托盘失败不影响主窗口启动）。
+            eprintln!("[desktop] 托盘初始化失败（已忽略，不影响主窗口）：\n  {e:#}");
+        }
     }
     Ok(())
 }

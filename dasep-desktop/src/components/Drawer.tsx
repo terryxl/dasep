@@ -85,6 +85,7 @@ export default function Drawer({
               <AiSidebarWorkspaces
                 onOpenChat={onOpenChat}
                 onOpenExplorer={onOpenExplorer}
+                onOpenHome={onOpenHome}
                 currentSessionId={currentSessionId}
                 onOpenNewSession={onOpenNewSession}
               />

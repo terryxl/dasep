@@ -177,12 +177,14 @@ export default function VirtualTurnList({
               data-index={vi.index}
               ref={rowVirtualizer.measureElement}
               style={{
+                // 用 top 而非 transform 定位：祖先一旦有 transform，就会成为内部
+                // `position: fixed` 浮层的包含块 —— 消息操作行的「…」菜单 / 标签选择
+                // 用视口坐标定位，会被算到离屏的行上（点在聊天里「弹出层不显示」）。
                 position: "absolute",
-                top: 0,
+                top: vi.start,
                 left: 0,
                 width: "100%",
                 paddingBottom: isLast ? 0 : TURN_GAP,
-                transform: `translateY(${vi.start}px)`,
               }}
             >
               {renderItem(items[vi.index], vi.index)}

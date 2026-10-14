@@ -12,6 +12,22 @@ use tauri::{
 
 const MAIN_WINDOW: &str = "main";
 
+/// 加载托盘图标。
+///
+/// Windows 上优先用「应用内嵌 ICO 资源」（`from_app_icon_resource` 经 `LoadImageW`
+/// 直接拿到 HICON），绕开 RGBA→HICON 转换的 alpha 坑；取不到再回退默认窗口图标。
+fn load_tray_icon(app: &App) -> Result<tauri::image::Image<'_>, String> {
+    if let Ok(icon) = tauri::image::Image::from_app_icon_resource(32) {
+        eprintln!("[desktop] 托盘图标：取自应用内嵌 ICO 资源");
+        return Ok(icon);
+    }
+    if let Some(icon) = app.default_window_icon() {
+        eprintln!("[desktop] 托盘图标：取自默认窗口图标");
+        return Ok(icon.clone());
+    }
+    Err("无法获取任何托盘图标（ICO 资源与默认窗口图标均为空）".into())
+}
+
 /// 建托盘图标与右键菜单。
 pub fn init(app: &App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "显示主界面", true, None::<&str>)?;
@@ -19,8 +35,13 @@ pub fn init(app: &App) -> tauri::Result<()> {
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&show, &separator, &quit])?;
 
+    let icon = load_tray_icon(app).map_err(|e| {
+        eprintln!("[desktop] 托盘图标加载失败：{e}");
+        tauri::Error::AssetNotFound(e)
+    })?;
+
     TrayIconBuilder::with_id("dasep-main-tray")
-        .icon(app.default_window_icon().expect("缺少应用图标").clone())
+        .icon(icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app_handle, event| match event.id().as_ref() {
@@ -40,6 +61,7 @@ pub fn init(app: &App) -> tauri::Result<()> {
         })
         .build(app)?;
 
+    eprintln!("[desktop] 托盘初始化成功");
     Ok(())
 }
 
