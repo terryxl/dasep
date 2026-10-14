@@ -67,6 +67,20 @@ const DRAIN_DELAY_MS = 150
  */
 const SESSION_ID_RE = /^[\w-]{1,64}$/
 
+/**
+ * 把调用方传入的会话标识**规范化为 DSH 全键** `session-<uuid>`。
+ *
+ * 实际调用方（前端 `AiSidebarWorkspaces#doRemoveSession` 等）传的**已经是全键**
+ * （`session-<uuid>`，与 workspace 记录 `sessionIds`、投影缓存域 key 同形态）；
+ * 也兼容裸 uuid（自动拼上前缀）。后续所有落点都直接用规范键，**禁止再拼 `session-`**
+ * —— 2026-10-14 踩过：三处 `session-${sessionId}` 对全键输入叠出 `session-session-…`，
+ * 目录与投影缓存行全部静默不命中，而 `clearMeta`（用原样键）却删成功了，
+ * 表现为「我们的表清了、DSH 的没清」且全程无报错日志。
+ */
+function canonicalSessionKey(sessionId: string): string {
+  return sessionId.startsWith('session-') ? sessionId : `session-${sessionId}`
+}
+
 /** workspaceRegistry 服务的结构子集（只声明删除编排用到的面）。 */
 interface RegistryLike {
   /**
@@ -83,9 +97,10 @@ function dshHome(): string {
 }
 
 /**
- * 删除会话目录：`<home>/sessions/<projectKey>/session-<id>/`。
- * 两层扫描（projectKey 目录数有限），精确匹配目录名 `session-<id>`；
- * 找不到 = 幂等成功（返回 false，调用方只记录不报错）。
+ * 删除会话目录：`<home>/sessions/<projectKey>/<sessionKey>/`。
+ * 目录名就是**会话全键**（`session-<uuid>`，与投影缓存域 key、workspace `sessionIds` 同形态）；
+ * 入参必须是 canonicalSessionKey 规范化后的全键（handler 入口已做），这里**不再拼前缀**。
+ * 两层扫描（projectKey 目录数有限），精确匹配目录名；找不到 = 幂等成功（返回 false，调用方只记录不报错）。
  */
 async function removeSessionDir(sessionId: string): Promise<boolean> {
   const sessionsRoot = join(dshHome(), 'sessions')
@@ -97,7 +112,7 @@ async function removeSessionDir(sessionId: string): Promise<boolean> {
     logCatch(log(), { ...WHERE, fn: 'removeSessionDir.readdirRoot' }, error, { sessionId, sessionsRoot })
     return false
   }
-  const targetName = `session-${sessionId}`
+  const targetName = sessionId
   for (const entry of projectDirs) {
     if (!entry.isDirectory()) continue
     try {
@@ -120,9 +135,10 @@ async function removeSessionDir(sessionId: string): Promise<boolean> {
 /**
  * 清理持久化投影缓存文档（json 后端布局的历史残留）；文件不存在 = 幂等成功。
  *
- * 文件名 = 域 key + `.json`，而 key 自带 `session-` 前缀（DSH 会话键统一为 `session-<uuid>`：
+ * 文件名 = 域 key + `.json`，域 key 即**会话全键** `session-<uuid>`（DSH 会话键统一形态：
  * sqlite 后端 `u_session_projcache_sessions.key`、workspace 记录的 `sessionIds` 都是这个形态）
- * —— 所以是 `session-<id>.json`，此前写成 `<id>.json` 永远命中不到。
+ * —— 入参必须是规范化后的全键（handler 入口已做），这里直接拼 `.json`，不再叠前缀
+ * （历史两次踩坑：先写成 `<id>.json` 命中不到；后对全键输入又拼 `session-` 变成双前缀）。
  *
  * sqlite 后端（本 profile 现行）下该域落在主库（`u_session_projcache_sessions` 表），
  * 不再写上述 json 文件 —— 权威清理由 {@link clearProjectionCacheRow} 走
@@ -130,7 +146,7 @@ async function removeSessionDir(sessionId: string): Promise<boolean> {
  * 本函数只兜底清 json 后端的历史残留，两者都幂等。
  */
 async function removeProjectionCacheFile(sessionId: string): Promise<void> {
-  const cacheFile = join(dshHome(), 'storages', 'session_projcache', 'sessions', `session-${sessionId}.json`)
+  const cacheFile = join(dshHome(), 'storages', 'session_projcache', 'sessions', `${sessionId}.json`)
   try {
     await rm(cacheFile, { force: true })
   } catch (error) {
@@ -154,16 +170,72 @@ interface ProjectionCacheTableLike {
 }
 
 /**
- * 已就绪的投影缓存 `sessions` 表句柄：
- * `undefined` = 服务尚未就绪（inject 未回调），`null` = 服务在但表不可用，非空 = 可用。
+ * 已就绪的投影缓存 `sessions` 表句柄。
+ *
+ * `undefined` = 尚不可用（服务没就绪 / 表还没开 / 压根没挂载）——**不区分**这几种：
+ * 三种情况的可观测后果与处理方式完全一致（跳过清理、落日志、下次请求再试），
+ * 多一个 `null` 状态只会多一条没人走的死分支。
  */
-let projcacheTable: ProjectionCacheTableLike | null | undefined = undefined
+let projcacheTable: ProjectionCacheTableLike | undefined = undefined
 
-/** 从 scoped ctx 结构化取 `sessionProjectionCache` 的表；取不到返回 false（排队 inject 兜底）。 */
+/**
+ * 兜底重取器（apply 时装上）：删行时若句柄仍没就绪，再当场解析一次。
+ *
+ * 为什么不只靠 inject 回调：`ctx.inject` 只是排队，服务若因任何原因没走到回调，
+ * 回调永不触发 —— 那清理会**静默**永久失效。删除请求发来时进程早已装配完毕，
+ * 此刻再取一次命中率极高，把「回调空转」这条失效路径堵死。
+ */
+let projcacheResolve: (() => boolean) | undefined = undefined
+
+/** `sessionProjectionCache` 服务的最小面（只用到私有的已开表句柄 `table`）。 */
+interface ProjectionCacheLike {
+  table?: ProjectionCacheTableLike
+}
+
+/**
+ * 该服务实例上「已打开的 `sessions` 表」句柄（`private table?`，运行时就是普通属性）。
+ *
+ * 为什么要碰私有字段：该服务**没有**公开的删除/失效 API（公开面只有 `write(session)`），
+ * 而域表的 `delete()` 才是唯一能把「磁盘行 + 内存 records + changed 事件」一起收敛的入口。
+ * 因此取它的私有 `table`（TS 的 `private` 关键字不留运行时痕迹，字段名未被压扁，
+ * 见 lib/index.js 的 `this.table = domain.table("sessions")`），而不是直连 main.db 改表。
+ */
+function projectionCacheService(scoped: unknown): ProjectionCacheLike | undefined {
+  const s = scoped as {
+    get?: (name: string, strict?: boolean) => unknown
+    root?: { get?: (name: string, strict?: boolean) => unknown }
+    sessionProjectionCache?: unknown
+  } | undefined
+  // 递进策略（同 dasep-meta 的 llmService）：ctx 是惰性代理，未 inject 时**直读属性会抛错**
+  // （`cannot get property "sessionProjectionCache" without inject`）—— 这个错误曾把整个
+  // 插件的 apply 打断，删除路由整条没注册。所以每一条都单独 try，失败**静默**试下一条。
+  const reads: (() => unknown)[] = [
+    () => s?.get?.('sessionProjectionCache'),
+    () => s?.get?.('sessionProjectionCache', false),
+    () => s?.root?.get?.('sessionProjectionCache'),
+    () => s?.sessionProjectionCache,
+  ]
+  for (const read of reads) {
+    try {
+      const value = read()
+      if (value !== null && typeof value === 'object') return value as ProjectionCacheLike
+    } catch {
+      // 该策略不可用（未 inject / 跨隔离域）—— 预期失败，静默试下一条。
+      // 刻意不落日志：第 4 条直读必抛、前 3 条失败只是返回 undefined，只给最后一条记
+      // 带 `error`/`stack` 的日志会让正常的挂载时序在终端里呈现成「启动报错」（同 dasep-models）。
+      // 「服务没就绪」由调用方表达：apply() 打「已排入 inject 等待」，删行时打「跳过清理」。
+    }
+  }
+  return undefined
+}
+
+/** 从 scoped ctx 取出「已就绪的」投影缓存表；取不到返回 false（排队 inject 兜底）。 */
 function adoptProjectionCache(scoped: unknown): boolean {
-  const svc = (scoped as { sessionProjectionCache?: unknown } | undefined)?.sessionProjectionCache
-  const table = (svc as { table?: ProjectionCacheTableLike } | undefined)?.table
+  const svc = projectionCacheService(scoped)
+  if (svc === undefined) return false
+  const table = svc.table
   if (table === undefined || typeof table.delete !== 'function' || typeof table.keys !== 'function') {
+    // 服务在但表还没开（`[Service.init]` 未跑完）—— 交给 inject 回调再取一次。
     return false
   }
   projcacheTable = table
@@ -179,17 +251,20 @@ function adoptProjectionCache(scoped: unknown): boolean {
  * 读时 identity 校验会自动失效该行）——但都落日志，便于发现「服务一直没就绪」这类问题。
  */
 async function clearProjectionCacheRow(sessionId: string): Promise<void> {
+  // 句柄还没就绪就先缓一步：当场再解析一次（inject 回调可能压根没触发）。
+  if (projcacheTable === undefined) projcacheResolve?.()
   const table = projcacheTable
-  if (table === undefined || table === null) {
-    log().debug('投影缓存服务不可用，跳过 sqlite 域行清理（非权威，读时自失效）', {
+  if (table === undefined) {
+    log().debug('投影缓存表不可用，跳过 sqlite 域行清理（非权威，读时自失效）', {
       where: `${WHERE.file}#clearProjectionCacheRow`,
-      fields: { sessionId, state: table === undefined ? 'not-ready' : 'unavailable' },
+      fields: { sessionId },
     })
     return
   }
   try {
-    // DSH 会话键统一带 `session-` 前缀：域 key = `session-<uuid>`（不带前缀会静默不命中）。
-    const removed = await table.delete(`session-${sessionId}`)
+    // 入参是 canonicalSessionKey 规范化后的全键（= 域 key 本身），直接删，**不再拼前缀**
+    // （2026-10-14 踩：对全键输入再拼 `session-` 变 `session-session-…`，静默不命中）。
+    const removed = await table.delete(sessionId)
     log().debug(removed ? '已清投影缓存域行（u_session_projcache_sessions）' : '投影缓存无该会话的域行（幂等）', {
       where: `${WHERE.file}#clearProjectionCacheRow`,
       fields: { sessionId, removed },
@@ -322,9 +397,15 @@ export function apply(ctx: unknown): void {
   const dasepConnection = c.connection
 
   // 解析 sessionProjectionCache（清 sqlite 投影缓存域行用）：先当场试（多数情况已就绪），
-  // 没成就 ctx.inject 排队等它。刻意**不**写进模块级 inject —— 那会让整个删除桥
-  // 卡在等这个非核心服务，服务缺席时整桥不加载。
-  if (!adoptProjectionCache(c) && typeof c.inject === 'function') {
+  // 没成就 ctx.inject 排队等它 + 装兜底重取器。
+  //
+  // ⚠️ 只能走 `ctx.get('sessionProjectionCache')` 这类**安全读**（见 projectionCacheService）：
+  // 直接读 `ctx.sessionProjectionCache` 在未 inject 时按 cordis 设计**抛错**
+  // （reflect.ts 的 `cannot get property "..." without inject`），而 apply 里任何一处抛出
+  // 都会让整个插件装配失败 —— 后果是删除路由整条不注册（前端 delete 直接 404/400）。
+  // 所以本块整体包在 try 里，且投影缓存拿不到**绝不**影响删除主流程。
+  projcacheResolve = () => adoptProjectionCache(c)
+  if (!projcacheResolve() && typeof c.inject === 'function') {
     try {
       c.inject(['sessionProjectionCache'], (scoped) => { adoptProjectionCache(scoped) })
       log().debug('sessionProjectionCache 尚未就绪，已排入 inject 等待', { where: `${WHERE.file}#apply()` })
@@ -418,6 +499,8 @@ export function apply(ctx: unknown): void {
         })
         return
       }
+      // 校验通过后规范化为全键（见 canonicalSessionKey 注释：防双前缀静默不命中）。
+      sessionId = canonicalSessionKey(sessionId)
 
       try {
         // 1) 停活 + 归档（DSH 权威操作；stop 全部发出并等待 settle；会话不存在在此抛错）。

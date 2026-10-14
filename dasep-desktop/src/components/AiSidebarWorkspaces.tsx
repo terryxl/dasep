@@ -376,7 +376,7 @@ export default function AiSidebarWorkspaces({
    *  成功 → 本地移除（登记进归档集合，与 DSH 归档集合一致，重启不重现）；失败 → 列表不动 + 带错误码提示。 */
   const doRemoveSession = async (id: string) => {
     const target = sessions.find((s) => s.id === id);
-    log.debug("删除会话", {
+    log.info("删除会话", {
       op: "delete",
       where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
       fields: { sessionId: id, cwd: target?.cwd ?? null },

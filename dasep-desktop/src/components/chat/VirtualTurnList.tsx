@@ -182,8 +182,10 @@ export default function VirtualTurnList({
                 // 用视口坐标定位，会被算到离屏的行上（点在聊天里「弹出层不显示」）。
                 position: "absolute",
                 top: vi.start,
-                left: 0,
-                width: "100%",
+                // 绝对定位以「填充盒」为包含块 → left/right 必须显式让出 --chat-pad，
+                // 否则 width:100% 会连左右内边距一起占满，使历史比输入框宽 2×--chat-pad。
+                left: "var(--chat-pad, 16px)",
+                right: "var(--chat-pad, 16px)",
                 paddingBottom: isLast ? 0 : TURN_GAP,
               }}
             >

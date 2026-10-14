@@ -198,13 +198,14 @@ $env:DSH_HOME = "$HOME\.dasep\dsh"
 pnpm dsh --profile dasep --patch E:/Project/dasep/dasep-desktop/host/dasep-frontend.patch.yml
 ```
 
-启动后从 DSH 进程日志取 URL：`dasep-frontend: http://127.0.0.1:19387/?token=<每次随机>`。
+启动后从 DSH 进程日志取 URL：`dasep-frontend: http://127.0.0.1:18818/?token=<每次随机>`（端口由
+dev-all 首选 18818，被占用会顺延；以 `~/.dasep/dsh/last-url.txt` 为准）。
 浏览器打开该 URL 即自动完成 token→cookie 交换并落地我们的首页（首页即「设置模型」）。
 
 **验证（DSH 就绪后）**：
 
 - 浏览器打开上面的 URL（首页即「设置模型」+「日志压缩上传」）；或
-- Node 探针：`POST http://127.0.0.1:19387/api/dasep/logs/uploadDay`（信封格式与
+- Node 探针：`POST http://127.0.0.1:18818/api/dasep/logs/uploadDay`（信封格式与
   验证示例见 `docs/dasep/tools-api.zh.md` §5）；或
 - 能力验证：`node scripts/verify-log-upload.mjs [日期]`、`node scripts/verify-tools-api.mjs`（工具 API 信封全链路）。
 
@@ -252,7 +253,7 @@ pnpm dev:all
      `pnpm dev:all`（或 `node scripts/dev-all.js --ensure-dsh-env`）自动重写 profile 并生效；
    - 独立验证入口：`node scripts/dev-all.js --ensure-dsh-env`（只装配、不启动进程）；
 4. 拉起 **dasep 宿主**（`node host/bin/start-host.ts`：装配 ctx 服务 + **挂载 `dasep.patch.yml` 全部 36 个 dasep 插件** + 初始化编排，UI ws 默认 `127.0.0.1:3188`）；
-5. 若 `127.0.0.1:19387` 已被 DSH 占用则跳过守护（兼容手动实例，退出时一并清理该实例），否则拉起 DSH 托管进程；
+5. 若 `127.0.0.1:18818`（`DASEP_DSH_PORT` 可覆盖，被占用则顺延）已被 DSH 占用则跳过守护（兼容手动实例，退出时一并清理该实例），否则拉起 DSH 托管进程；
 6. **等待 DSH 就绪**（首启冷启动约 20-40s：端口监听 + token 捕获写入 `~/.dasep/dsh/last-url.txt`），**就绪后才拉起桌面壳**，避免窗口打开即 `/api` 502；
 7. 拉起 `dasep-desktop` 壳（`pnpm dev`：Vite + Tauri 窗口）。
 
@@ -270,7 +271,7 @@ pnpm dev:all
 ~/.dasep/logs/current.txt       当前日志文件指针
 ```
 
-- DSH 页面 URL（`dasep-frontend: http://127.0.0.1:19387/?token=...`）在控制台与日志文件里都有；
+- DSH 页面 URL（`dasep-frontend: http://127.0.0.1:18818/?token=...`）在控制台与日志文件里都有；
 - **所有 catch 都落日志**；错误日志带 `{"error":{name,message,stack}}`（含调用栈/代码行），
   定位用日志文件即可；
 - 日志规范详见 [`docs/dasep/ui-impl.zh.md`](docs/dasep/ui-impl.zh.md) §14。

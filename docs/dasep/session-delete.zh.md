@@ -204,7 +204,11 @@ DSH 运行时可被 DASEP 插件（`host/dasep-*.ts`，经 profile patch 挂载�
 
 1. **不会让被删会话「复活」**：列表 / 工作空间索引从 `sessionPersistence`（扫描 session log 文件）重建，缓存不是权威；log 文件删除后，缓存记录读时 identity 对不上 → 视为未缓存 → 无害。
 
-2. **孤儿缓存会残留**（已处理）：删除流程第 ③ 步「清投影缓存」同时清 sqlite 域行（`u_session_projcache_sessions`，经 `sessionProjectionCache` 的 KvTable.delete）与 json 后端历史残留文档；服务未就绪/单步失败不阻断删除（非权威缓存，读时 identity 校验自失效），但会落日志。注意 key 带 `session-` 前缀（DSH 会话键统一形态），不带前缀会静默不命中。
+2. **孤儿缓存会残留**（已处理）：删除流程第 ③ 步「清投影缓存」同时清 sqlite 域行（`u_session_projcache_sessions`，经 `sessionProjectionCache` 的 KvTable.delete）与 json 后端历史残留文档；服务未就绪/单步失败不阻断删除（非权威缓存，读时 identity 校验自失效），但会落日志。
+
+   **会话键必须用「全键」形态，且只规范化一次**（2026-10-14 实测踩过双前缀坑）：前端传来的 `sessionId` 本身就是全键 `session-<uuid>`（与目录名、域 key、workspace `sessionIds` 同形态）。删除桥的 handler 入口用 `canonicalSessionKey()` 统一规范化（裸 uuid 自动拼前缀、全键原样），后续目录名 / json 文件名 / KvTable.delete **直接用规范键**。此前三处写成 `session-${sessionId}` 对全键输入叠出 `session-session-…`，目录与域行**全部静默不命中**，而 `clearMeta`（用原样键）却删成功——表现恰是「我们的 `dasep_*` 表清了、DSH 的目录和 `u_session_projcache_sessions` 行都在」且全程无报错日志。回归用例见 `.workbuddy/scratch/probe-session-delete-e2e.mjs`（场景 B = 全键入参）。
+
+   **取服务只能走安全读**（否则整桥挂掉，实测踩过）：cordis 的 `ctx` 是惰性代理，`sessionProjectionCache` **没写进本插件 `export const inject`**，直读 `ctx.sessionProjectionCache` 会抛 `Error: cannot get property "sessionProjectionCache" without inject`（`vendor/cordis/src/reflect.ts:144`）；`apply` 里任何一处未捕获的抛出都会让**整个插件装配失败**——表现是 `dsh: warning: N entries did not activate` + 删除通道整条不注册（前端 delete 变成 400/404）。正确写法：四条递进策略 `ctx.get?.(name)` → `ctx.get?.(name, false)` → `ctx.root?.get?.(name)` → `ctx.name`（会抛，兜底），每条单独 try/catch、失败记 debug；取不到再 `ctx.inject([name], cb)` 排队等，并额外留一个「请求期再解析一次」的兜底（inject 回调可能永不触发 → 静默永久失效）。同理**不要**为了「安全」把非核心依赖写进模块级 `inject`：服务缺席时整桥 pending（`preset-dasep` 就是这种 pending 态），连删除都做不了。
 
 3. **内存态由 stopActivity 兜底**：删除前 `archiveSession(stopActivity:true)` 已把 live session 停掉，避免删文件撞上正在写 / 读的会话。
 

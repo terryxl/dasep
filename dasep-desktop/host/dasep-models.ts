@@ -338,18 +338,19 @@ function llmService(ctx: PluginContext): LlmLike | undefined {
     () => ctx.root?.get?.('llm'),
     () => ctx.llm,
   ]
-  for (const [index, read] of reads.entries()) {
+  for (const read of reads) {
     try {
       const value = read()
       if (value !== undefined && value !== null) return value as LlmLike
-    } catch (error) {
-      // 该策略不可用（未 inject / 跨隔离域）—— 四条递进策略里的**预期失败**，不是故障：
-      // 记 debug 级（带定位 + 错误 + 调用栈），按「普通输出用 debug」不刷 error 日志；试下一个。
-      log().debug(`取 llm 服务的第 ${index + 1}/${reads.length} 条策略不可用`, {
-        where: `${WHERE.file}#llmService()[${index}]`,
-        error: error instanceof Error ? error.message : String(error),
-        stack: error instanceof Error ? error.stack : undefined,
-      })
+    } catch {
+      // 该策略不可用（未 inject / 跨隔离域）—— 四条递进里的**预期失败**，静默试下一条。
+      //
+      // 刻意不落日志：第 4 条 `ctx.llm` 直读必抛（ctx 是惰性代理），而前 3 条失败时
+      // 只是返回 undefined、本来就不记 —— 只给最后一条记带 `error`/`stack` 的日志，
+      // 会让一次正常的挂载顺序时序（llm 由 base bundle 提供，比本插件晚）在终端与
+      // 日志里呈现成一条「启动报错」，实际功能完全正常。
+      // 「服务没就绪」的结论已由调用方 apply() 的汇总日志表达（排入 inject 等待 / 最终 warn），
+      // 信息不丢。
     }
   }
   return undefined

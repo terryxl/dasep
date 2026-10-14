@@ -9,7 +9,7 @@ import net from "node:net";
 // Tauri 开发环境下由宿主提供的 host（如局域网真机调试）
 const host = process.env.TAURI_DEV_HOST;
 
-// dev-all 捕获 DSH 访问地址（http://127.0.0.1:19387/?token=...）的落盘位置
+// dev-all 捕获 DSH 访问地址（http://127.0.0.1:18818/?token=...）的落盘位置
 const LAST_URL_FILE = join(os.homedir(), ".dasep", "dsh", "last-url.txt");
 
 /** 读取 dev-all 写入的 DSH 访问地址；无（未启动 dev:all / 纯前端开发）返回 null。 */
@@ -49,7 +49,8 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 
 /**
  * DSH API 代理（dev 调试模式）：
- * 页面仍由 Vite(1420) 提供（热更新、可调试源码），`/api/*` 请求由本中间件转发到 DSH(19387)。
+ * 页面仍由 Vite(1420) 提供（热更新、可调试源码），`/api/*` 请求由本中间件转发到 last-url.txt
+ * 里的 DSH origin（dev-all 首选 18818，端口漂移自动跟随；19387 是上游官方 Desktop 默认端口，与我们无关）。
  * DSH 只接受 authority-bound cookie 鉴权且拒绝浏览器跨站/跨源请求（sec-fetch-site/origin 栅栏），
  * 因此代理在 **Node 侧** 用 last-url.txt 里的 token 完成 token→cookie 交换，再携带 cookie 转发，
  * 浏览器侧保持同源（1420），无 CORS、无 token 泄漏。
