@@ -8,6 +8,10 @@
  *  - 组件只负责**派生**：归档过滤、自定义标题、置顶集合；不要各自再拉一次。
  *  - 删除会话 = DSH 原生 `workspace/archiveSession`；归档集合由 `workspace/follow` 流推送，
  *    重启后也以它为准过滤，不再在 dasep_session_meta 里维护软删墓碑。
+ *  - **真删除**（不可恢复）= 宿主编排桥 `dasep-session/delete` + 墓碑过滤：
+ *    「删过」这件事记在 host 落盘的全局墓碑（`<dasep home>/session-tombstones.json`）与
+ *    本 origin 的 localStorage 里，两者并集后过滤 `session/list` 结果 —— 因为 DSH 没有
+ *    驱逐会话的远端 API，进程内的活会话对象会让 `session/list` 在重启前持续把它返回来。
  */
 import { useEffect, useSyncExternalStore } from "react";
 import { createRpcClient } from "../dsh/client.ts";
@@ -54,11 +58,23 @@ let workspaceStreamStarted = false;
  * 把它复活。墓碑持续把这类僵尸从 `fetchAll` 结果里过滤掉；DSH 重启后服务端不再返回，
  * `fetchAll` 会顺手把过期的墓碑清掉（见 `pruneTombstones`）。
  *
- * 持久化到 localStorage（key 见 `TOMBSTONE_KEY`）：模块级 Set 只活在本页面生命周期，
- * 刷新页面就丢了；而僵尸在 DSH 重启前一直存在，所以墓碑必须跨页面刷新存活。
+ * 落点有**两层**（见下方两个 Set）：localStorage（key 见 `TOMBSTONE_KEY`，只在本 origin 有效）
+ * + 宿主侧全局落盘（`<dasep home>/session-tombstones.json`）。模块级 Set 只活在本页面生命周期、
+ * 刷新页面就丢；而僵尸在 DSH 重启前一直存在，所以墓碑必须跨页面刷新、跨入口存活。
  */
 const TOMBSTONE_KEY = "dasep.sessionList.deletedTombstones";
 const deletedTombstones = new Set<string>(loadTombstones());
+
+/**
+ * host 侧「全局删除墓碑」的内存镜像 —— 来源 `<dasep home>/session-tombstones.json`
+ * （写入见 host/dasep-session-delete.ts 的墓碑段落）。
+ *
+ * 为什么要两份并集：上面那份 localStorage 只在本 origin 有效（dev 1420 / DSH 18818 /
+ * Tauri 壳是三个 origin，各存一份），清缓存就丢；而「DSH 活会话僵尸」是**服务端**现象，
+ * 不随浏览器状态变化。host 那份落盘在宿主机，侧栏与工作空间搜索浮层共用，跨 origin / 跨
+ * 浏览器 / 清缓存都在 —— 见 docs/dasep/session-delete.zh.md。
+ */
+const serverTombstones = new Set<string>();
 
 function loadTombstones(): string[] {
   try {
@@ -79,18 +95,39 @@ function saveTombstones(): void {
   }
 }
 
-/** 从墓碑集合里清掉「服务端已不再返回」的 id（DSH 重启后僵尸消失，墓碑过期）。 */
+/** 是否为「真删除过」的会话（并集：本 origin localStorage + host 全局墓碑）。 */
+function isTombstoned(id: string): boolean {
+  return deletedTombstones.has(id) || serverTombstones.has(id);
+}
+
+/**
+ * 从墓碑集合里清掉「服务端已不再返回」的 id（DSH 重启后僵尸消失，墓碑过期）。
+ *
+ * ⚠️ 入参必须是**服务端原始结果**（未过滤），见 fetchAll 里的调用点注释。
+ * 服务端那份墓碑要交给 host 清（`clearDeletedSessions`）：判据「DSH 是否还返回」只有前端
+ * 看得见 —— 前端把过期 id 报给 host，host 只负责按 id 删自己的文件。
+ */
 function pruneTombstones(sessions: readonly SessionListItem[]): void {
-  if (deletedTombstones.size === 0) return;
+  if (deletedTombstones.size === 0 && serverTombstones.size === 0) return;
   const live = new Set(sessions.map((s) => s.sessionId));
-  let changed = false;
-  for (const id of deletedTombstones) {
-    if (!live.has(id)) {
-      deletedTombstones.delete(id);
-      changed = true;
+  const stale: string[] = [];
+  const dropStale = (set: Set<string>): void => {
+    for (const sessionId of set) {
+      if (live.has(sessionId)) continue;
+      set.delete(sessionId);
+      if (!stale.includes(sessionId)) stale.push(sessionId);
     }
+  };
+  dropStale(deletedTombstones);
+  dropStale(serverTombstones);
+  if (stale.length > 0) {
+    // localStorage 那份同步落盘（否则下次刷新又捡回来）。
+    saveTombstones();
+    // host 那份：清理是幂等的，失败就等下一轮再清，不影响本次过滤。
+    void createRpcClient()
+      .clearDeletedSessions(stale)
+      .catch(() => 0);
   }
-  if (changed) saveTombstones();
 }
 
 function emit(): void {
@@ -114,21 +151,32 @@ async function fetchAll(): Promise<void> {
   const rpc = createRpcClient();
   // 会话拉取失败（catch → null）时**不**做墓碑过滤/清理：空结果 ≠ 服务端真没有，
   // 误清墓碑会让僵尸在下次成功拉取时重新冒出来。
-  const [sessionsResult, metaRows] = await Promise.all([
+  const [sessionsResult, metaRows, deletedIds] = await Promise.all([
     rpc.listSessions().then(
       (v) => v,
       () => null,
     ),
     rpc.listSessionMeta().catch(() => [] as SessionMetaRow[]),
+    // host 侧全局墓碑（落盘，跨 origin 共享）。取不到（接口缺失 / 请求失败）返回 null ⇒
+    // **不清空**内存里那份、也不参与本轮 prune，避免「一次网络抖动 = 僵尸全回来」。
+    rpc.listDeletedSessions().then(
+      (v) => v,
+      () => null,
+    ),
   ]);
+  if (deletedIds !== null) {
+    serverTombstones.clear();
+    for (const id of deletedIds) serverTombstones.add(id);
+  }
   if (sessionsResult === null) {
     state = { ...state, metaRows };
     emit();
     return;
   }
   // 墓碑过滤：真删除过的会话，即便 DSH 在重启前仍把僵尸记录返回来，也不进任何界面。
-  const visible =
-    deletedTombstones.size === 0 ? sessionsResult : sessionsResult.filter((s) => !deletedTombstones.has(s.sessionId));
+  // 两份墓碑（localStorage + host 全局）取并集 —— 侧栏与工作空间搜索浮层都吃这一份结果。
+  const noTombstone = deletedTombstones.size === 0 && serverTombstones.size === 0;
+  const visible = noTombstone ? sessionsResult : sessionsResult.filter((s) => !isTombstoned(s.sessionId));
   // ⚠️ 传**未过滤的服务端原始结果**，不能传 `visible`：僵尸仍在服务端返回 ⇒ 必然不在
   // `visible` 里 ⇒ 会被误判「已过期」当场清掉，墓碑等于没记（下一次 refresh 就复活）。
   // 「过期」的判据是「服务端不再返回」，不是「界面不显示」。
@@ -200,6 +248,9 @@ export function markSessionLocallyDeleted(id: string): void {
 export function markSessionDeleted(id: string): void {
   deletedTombstones.add(id);
   saveTombstones();
+  // host 侧那份已由删除桥在返回成功前落盘（见 host/dasep-session-delete.ts#addTombstone），
+  // 这里同步内存镜像，避免「本次会话内 host 还没被再读一次」时出现短暂的空窗。
+  serverTombstones.add(id);
   markSessionLocallyDeleted(id);
 }
 

@@ -412,6 +412,15 @@ export interface DshClient {
     onEnd?: () => void
     onError?: (error: DshStreamError) => void
   }): { close(): void }
+  /**
+   * 强制重建实时流底层连接（丢弃可能已半开的 WebSocket 并立刻重连）。
+   *
+   * 用途：上层在「本轮长时间无任何帧」判定链路静默时调用 —— 半开连接（休眠 / 切网 /
+   * 页面冻结）的 close 事件永不到来，光靠 onclose 自动重连救不回来，只能主动重建；
+   * 否则用户下一次提问仍会静默卡住。无活动流时是空操作，重建幂等。
+   * 见 {@link createDshStreamClient} 的 `reconnectNow`。
+   */
+  reviveStreams(): void
 }
 
 /** DASEP 工具 API 客户端面（channel=`dasep`）。后续新增工具方法都加在这里。 */
@@ -504,6 +513,16 @@ export interface DasepClient {
    * 会话磁盘文件 → 清投影缓存 → 清 DASEP 元数据。失败抛 {@link DshRpcError}。
    */
   deleteSession(sessionId: string): Promise<{ deleted: boolean }>
+  /**
+   * 读「已删除会话」全局墓碑（host 侧 `<dasep home>/session-tombstones.json`）。
+   *
+   * 真删除是绕过 DSH 直接删磁盘文件，但 `session/list` 会并入 DSH 进程内的**活会话**
+   * （不看磁盘文件），于是删掉的会话在刷新后复活 —— 侧栏与工作空间搜索浮层共用本墓碑过滤。
+   * 放 host 侧而不是只放 localStorage：1420 / 18818 / Tauri 壳是三个 origin，localStorage 各一份。
+   */
+  listDeletedSessions(): Promise<string[]>
+  /** 清掉已确认不再出现在 `session/list` 里的墓碑 id（DSH 重启后僵尸消失即触发，避免永久累积）。 */
+  clearDeletedSessions(ids: readonly string[]): Promise<number>
   /**
    * 会话内**批量删除消息**（host/dasep-message-delete.ts 编排）：按官方 surface
    * replace 协议把选中消息从模型上下文移除；视图移除由前端已有的 surfaceOp=replace
@@ -664,6 +683,8 @@ export function createDshClient(
       })
       return { close: () => handle.end() }
     },
+    // 强断重连实时流（半开连接兜底；见 DshClient.reviveStreams 的说明）。
+    reviveStreams: () => streams.reconnectNow(),
   }
 }
 
@@ -764,6 +785,16 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
      */
     deleteSession: (sessionId: string) =>
       caller.call<{ deleted: boolean }>(`${DASEP_SESSION_DELETE_CHANNEL}/delete`, { args: { sessionId } }),
+    // 全局删除墓碑（host 侧落盘，跨 origin 共享）：读 / 过期清理。两者都幂等，
+    // 接口不可用时前端退化为「只靠 localStorage 墓碑」，因此这里失败不抛给调用方。
+    listDeletedSessions: () =>
+      caller
+        .call<{ ids?: unknown }>(`${DASEP_SESSION_DELETE_CHANNEL}/listDeleted`, { args: {} })
+        .then((v) => (Array.isArray(v?.ids) ? v.ids.filter((x): x is string => typeof x === 'string') : [])),
+    clearDeletedSessions: (ids: readonly string[]) =>
+      caller
+        .call<{ removed?: unknown }>(`${DASEP_SESSION_DELETE_CHANNEL}/clearDeleted`, { args: { ids: [...ids] } })
+        .then((v) => (typeof v?.removed === 'number' ? v.removed : 0)),
     removeMessages: (sessionId: string, messageIds: string[]) =>
       caller.call<{ removed: number; missing: string[] }>(`${DASEP_MESSAGE_DELETE_CHANNEL}/removeMany`, {
         args: { sessionId, messageIds: [...messageIds] },

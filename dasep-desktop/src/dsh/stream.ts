@@ -8,6 +8,9 @@
  *
  * 职责：建连、open 打开流、按 streamId 分发服务端帧、断线后对仍活动的流自动重连并重发 open。
  * 不含会话/消息渲染逻辑（那属于 UI 层，后续接入）。仅依赖浏览器原生 WebSocket，可被 dasep-desktop 直接 import。
+ *
+ * 另提供 {@link DshStreamClient.reconnectNow}：唤醒 / 网络恢复 / 上层看门狗判定链路静默时
+ * **强制重建连接** —— 半开 socket 场景（见 {@link WAKE_REVIVE_MIN_HIDDEN_MS}）只能靠重建救回。
  */
 
 import {
@@ -47,11 +50,28 @@ export interface DshStreamHandle {
 export interface DshStreamClient {
   open(opts: DshStreamOpen): DshStreamHandle
   close(): void
+  /**
+   * 强制重建底层连接（丢弃当前 socket，立刻新建并重发全部活动流的 open）。
+   *
+   * 用于**半开连接**兜底：机器休眠 / 切网 / 页面被冻结后，socket 的 readyState 可能
+   * 仍是 OPEN 且 close 事件永不到来 —— 只靠 `onclose` 驱动的自动重连救不回来。
+   * 无活动流时是空操作；重建是幂等的（上层对重复 snapshot 有 cursor 幂等守卫，
+   * 持久事件按 seq 去重）。
+   */
+  reconnectNow(): void
 }
 
 interface PendingStream extends DshStreamOpen {
   readonly streamId: string
 }
+
+/**
+ * 唤醒后强断重连的最小后台时长（ms）。
+ *
+ * 后台不足该时长就回来的（切走一秒又切回）不重连：那种情况连接基本不可能坏，
+ * 白白付一次「重开流 + 重传快照」的代价。
+ */
+const WAKE_REVIVE_MIN_HIDDEN_MS = 15_000
 
 function streamId(): string {
   const c = globalThis.crypto
@@ -64,6 +84,8 @@ export function createDshStreamClient(): DshStreamClient {
   let connecting = false
   let manualClosed = false
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  /** 页面进入后台的时刻（唤醒判定用）；null=当前在前台。 */
+  let hiddenSince: number | null = null
 
   /** 仍处于活动状态（已 open、未 end/cancel）的流。 */
   const streams = new Map<string, PendingStream>()
@@ -113,6 +135,8 @@ export function createDshStreamClient(): DshStreamClient {
       resendOpens()
     })
     socket.addEventListener('message', (event) => {
+      // 已被 reconnectNow 替换的旧 socket：其缓冲帧直接丢弃，避免与新连接重复交付。
+      if (ws !== socket) return
       if (typeof event.data !== 'string') return
       let msg: DshStreamServerMessage
       try {
@@ -123,8 +147,10 @@ export function createDshStreamClient(): DshStreamClient {
       dispatch(msg)
     })
     socket.addEventListener('close', () => {
+      // 主动重建时旧 socket 已被摘掉 → 它的关闭不参与重连调度（新连接已在路上）。
+      if (ws !== socket) return
       connecting = false
-      if (ws === socket) ws = null
+      ws = null
       if (manualClosed) return
       // 还有活动流则稍后重连（本地 DSH，基本可恢复）
       if (streams.size > 0 && reconnectTimer === null) {
@@ -135,6 +161,52 @@ export function createDshStreamClient(): DshStreamClient {
       }
     })
   }
+
+  /** 强制重建连接：摘掉（可能半开的）旧 socket，立刻新建并重发活动 open。 */
+  const reconnectNow = (): void => {
+    if (manualClosed || streams.size === 0) return
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+    const stale = ws
+    ws = null
+    connecting = false
+    if (stale && (stale.readyState === WebSocket.OPEN || stale.readyState === WebSocket.CONNECTING)) {
+      try {
+        stale.close()
+      } catch {
+        // 已断开：忽略
+      }
+    }
+    ensureOpen()
+  }
+
+  /** 页面回到前台 / 网络恢复：连接可能已半开（close 事件永不到达）→ 重建。 */
+  const onWake = (): void => {
+    if (manualClosed) return
+    const hiddenFor = hiddenSince === null ? 0 : Date.now() - hiddenSince
+    hiddenSince = null
+    if (streams.size === 0) return
+    if (hiddenFor >= WAKE_REVIVE_MIN_HIDDEN_MS) {
+      reconnectNow()
+      return
+    }
+    // 前台短暂抖动（如 online 事件）：只在连接确实已断时才补建。
+    if (ws === null || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) ensureOpen()
+  }
+
+  const onVisibilityChange = (): void => {
+    if (document.visibilityState === 'hidden') {
+      if (hiddenSince === null) hiddenSince = Date.now()
+      return
+    }
+    onWake()
+  }
+
+  const hasDom = typeof document !== 'undefined' && typeof document.addEventListener === 'function'
+  if (hasDom) document.addEventListener('visibilitychange', onVisibilityChange)
+  if (typeof globalThis.addEventListener === 'function') globalThis.addEventListener('online', onWake)
 
   return {
     open(opts) {
@@ -165,9 +237,12 @@ export function createDshStreamClient(): DshStreamClient {
         clearTimeout(reconnectTimer)
         reconnectTimer = null
       }
+      if (hasDom) document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (typeof globalThis.removeEventListener === 'function') globalThis.removeEventListener('online', onWake)
       streams.clear()
       if (ws) ws.close()
       ws = null
     },
+    reconnectNow,
   }
 }

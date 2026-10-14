@@ -3,6 +3,7 @@
 > 主题：调研 DSH 原始聊天页面（`apps/web` → `@deepseek-ai/dsh-client-web` → `packages/client/ui-conversation`）
 > 在「数据加载、翻页加载、错误处理、重试、兜底」上的实现，作为 DASEP 桌面端把模型访问做得更健壮的参照。
 > 状态：**调研完成（2026-10-11）**；改进方向 A–E 已定并逐一实施。
+> 2026-10-14 追加 F–H：链路「静默卡死」兜底（实测踩到一次首帧后卡住不动的场景，见 §5）。
 
 ---
 
@@ -92,7 +93,51 @@ DSH 把"打开历史 → 实时跟随 → 向前翻页 → 错误 → 重试 →
 
 ---
 
-## 五、相关文档
+## 五、补充：链路「静默卡死」兜底（F/G/H，2026-10-14 实施）
+
+线上实测到一次：界面停在「思考执行 · 共用时 1m7s」不动，Composer 卡在停止按钮，只能切会话解冻。复盘发现 A–E 存在一个**结构性盲区**：
+
+**盲区成因**（`useChatSession.ts`）
+
+- `MODEL_RESPONSE_TIMEOUT_MS`（30s）只覆盖「发出提问 → **首个**回复帧」这一段：`clearPending()` 在
+  收到第一个流式帧 / assistant 事件时就被调用，此后不再有任何计时。
+- 首帧之后若模型中途挂住（上游 provider 断流不出帧 / 工具调用卡死 / TCP 半开），
+  `working` 永远是 `true` → 执行块永久停在「思考执行」扫描态。截图里的 1m7s 早过 30s，
+  说明定时器已被首帧清掉、随后链路静默 —— 正好落在这个盲区。
+- `src/dsh/stream.ts` 的自动重连**只挂在 `close` 事件**上：休眠 / 切网 / 页面冻结后的半开
+  socket，`readyState` 仍是 `OPEN` 且 `close` 永不到来 → 永不重连。
+
+**F. 帧级「链路静默」看门狗**（`useChatSession.ts`）
+
+- `pendingToolsRef`（tool/call 与 tool/result 配对计数）+ `lastActivityAtRef`（最近一次**真实帧**，
+  **不含 snapshot** —— 否则重连每次重传快照都会刷新计时，真卡死反而判不出来）。
+- `working` 期间每 5s 巡检：静默 > `TURN_IDLE_TIMEOUT_MS`（90s）判卡死；若有工具在跑 / 等审批，
+  阈值放宽到 `TURN_TOOL_IDLE_TIMEOUT_MS`（15min）。
+- 超阈**先问一次** `dasep-tools/approvalPending`：有挂起审批 = 回合正等用户点确认，属正常等待，
+  只刷新计时不兜底（避免误杀「用户离开去开会」；该探测只在跨阈值时发起，不占轮询预算）。
+- 判死后的出口与 30s 超时一致：`cancel` 后端 → `reviveStreams()` 强断重连 → 清 `working`/`streaming`
+  → 中文错误 + 「重试本消息」（已产生的部分文本保留在视图里，不清空）。
+
+**G. 半开连接强断重连**（`src/dsh/stream.ts`、`src/dsh/client.ts`）
+
+- `DshStreamClient.reconnectNow()`：摘掉旧 socket → 立刻新建 → `open` 时重发全部活动流；
+  旧 socket 的 `message`/`close` 回调按 socket 身份守卫，不参与重连调度、不重复交付缓冲帧。
+  经 `DshClient.reviveStreams()` 暴露给 UI 层（看门狗兜底时调用）。
+- 唤醒自动重建：后台 ≥15s 回到前台、或 `online` 事件 → 重建连接（半开 socket 只能靠重建救回；
+  重建幂等：上层对重复 snapshot 有 cursor 守卫、持久事件按 seq 去重）。
+- **刻意不做**「无差别静默强断」：会话空闲时 DSH 本来就没有帧，定时强断会让每个空闲会话
+  周期性重传整窗快照（500 条量级）。静默判定交给 F（它知道「本轮是否在执行」），
+  传输层只负责「被要求时重建」与「唤醒时自救」。
+
+**H. 快照判「本轮已中断」只记日志、不就地清执行态**
+
+- 重连/开屏快照里 `assistantStream.activeAttempt` 缺失 = 后端没有进行中的尝试。
+  但**回合刚开始、首个 token 未到时也是这个形状** —— 就地清零会误杀正常回合，
+  所以此处只落一条 warn 诊断日志，真正的兜底仍交给 F（要求「确实长期无帧」才动手）。
+
+---
+
+## 六、相关文档
 
 - DSH 存储/会话层：`dsh-storage-sqlite.zh.md`、`dasep-metadata-storage.zh.md`
 - DSH 装配 / profile：`dsh-skill-scanning.zh.md`、`plugin.zh.md`、`architecture.zh.md`

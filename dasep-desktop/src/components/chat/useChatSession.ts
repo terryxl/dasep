@@ -36,6 +36,27 @@ const client: RpcClient = createRpcClient();
  * 避免模型配置异常 / 网络不可用时界面静默无反应。 */
 const MODEL_RESPONSE_TIMEOUT_MS = 30_000;
 
+/**
+ * 本轮「链路静默」看门狗（ms）：working 期间**完全没有帧**超过该时长 → 判定链路卡死。
+ *
+ * 为什么还需要它：{@link MODEL_RESPONSE_TIMEOUT_MS} 只覆盖「发出提问 → 首个回复帧」这一段，
+ * 首帧一到就被清掉。此后若模型中途挂住（上游 provider 断流不再出帧 / 工具调用卡死 /
+ * TCP 半开收不到帧），原先没有任何兜底 —— working 永远是 true，执行块永久停在
+ * 「思考执行 · 共用时 N」扫描态且 Composer 卡在停止按钮，只能切会话解冻。
+ */
+const TURN_IDLE_TIMEOUT_MS = 90_000;
+
+/**
+ * 有未回收的工具调用时的静默阈值（ms）：显著放宽。
+ *
+ * 工具执行期间（长命令 / 构建 / 测试）和「等用户审批」都可能长时间不出帧，
+ * 那属于正常等待而非链路卡死，用放大的阈值避免误杀。
+ */
+const TURN_TOOL_IDLE_TIMEOUT_MS = 15 * 60_000;
+
+/** 看门狗巡检间隔（ms）。后台标签页定时器会被浏览器节流，回到前台时会立即补检一次。 */
+const IDLE_CHECK_INTERVAL_MS = 5_000;
+
 /** 断流自动重连上限次数（对齐 vendor resync 语义）：超过上限转入错误态，交用户手动「重试打开」。 */
 const RECONNECT_MAX_ATTEMPTS = 3;
 
@@ -464,6 +485,16 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const aliveRef = useRef(true);
   // 等待模型首次回复的超时状态：submit 成功后挂起，收到 assistant 帧/事件即清除；超时触发兜底提示。
   const pendingRef = useRef<{ requestId: string; timer: ReturnType<typeof setTimeout> | null; fired: boolean } | null>(null);
+  // ── 「链路静默」看门狗（本轮长时间无任何帧 → 自动兜底，见 checkIdle）──────────
+  // working 是 React state，看门狗定时器里需要**同步**读执行态 → 用 ref 镜像。
+  const workingRef = useRef(false);
+  workingRef.current = working;
+  /** 最近一次**真实链路活动**（事件帧 / 流块帧，**不含** snapshot）的时间戳（epoch ms）。 */
+  const lastActivityAtRef = useRef(0);
+  /** 已发出但尚未回收的 tool/call 数（>0 = 工具在跑或等审批 → 用放宽阈值）。 */
+  const pendingToolsRef = useRef(0);
+  /** 看门狗巡检定时器（working 期间存在）。 */
+  const idleTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // snapshot 原始事件记录（延迟构建 chain 用：历史加载时不遍历构建执行过程，展开时才构建）。
   const snapshotRecordsRef = useRef<Record<string, DshJsonValue>[]>([]);
   // chain 是否已按需加载过（避免重复构建）。
@@ -608,6 +639,16 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     return p?.fired === true;
   }, []);
 
+  /**
+   * 记录一次「真实链路活动」（供静默看门狗刷新计时）。
+   *
+   * ⚠️ 只由事件帧 / 流块帧触发，**snapshot 不算** —— 否则断流重连每次重传快照都会刷新计时，
+   * 真卡死（后端已无进行中的尝试、一直重连）反而永远判不出来。
+   */
+  const touchActivity = useCallback(() => {
+    lastActivityAtRef.current = Date.now();
+  }, []);
+
   // openFollowStream / startFollow 依赖 handleFrame，声明后移到 handleFrame 之后（见下）。
 
   /** 应用一条持久事件（增量）。 */
@@ -620,8 +661,13 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       if (chainEntry) chainBufRef.current = [...chainBufRef.current, chainEntry];
       const type = asStr(rec.type);
       const seq = asNum(rec.seq);
+      // 工具调用计数（供静默看门狗：有未回收的 tool/call 时用放宽阈值，长命令 / 等审批不算卡死）。
+      if (type === "tool/call") pendingToolsRef.current += 1;
+      else if (type === "tool/result") pendingToolsRef.current = Math.max(0, pendingToolsRef.current - 1);
       // turn/end：一个 turn（用户提问的完整处理，含最终回复）结束 → 本轮不再执行，结束 working。
       if (type === "turn/end") {
+        // 轮次边界：工具计数归零（异常路径下可能有 call 未配 result，别让它长期抬高阈值）。
+        pendingToolsRef.current = 0;
         setWorking(false);
         // 本轮是否为「用户手动停止」：DSH 收敛中断时把 reason 记为
         // {kind:'aborted', reason:{kind:'user'}}；正常结束/报错不是 aborted。
@@ -909,6 +955,16 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             aggRef.current = agg;
             setStreaming(true);
           }
+        } else if (workingRef.current) {
+          // 前端自认「本轮执行中」、但后端快照里没有任何进行中的尝试 → 上游那一轮已随
+          // 进程 / 连接终止（turn/end 永不会再来）。这里只记诊断日志、**不**就地清执行态：
+          // 开回合初期（首次 token 还没到）也可能出现同样的快照形状，就地清零会误杀正常回合。
+          // 真正兜底交给静默看门狗（连续无帧 → checkIdle），它要求「确实长期没有帧」才动手。
+          log.warn("重连/开屏快照显示后端无进行中的尝试（本轮可能已中断）", {
+            op: "follow",
+            where: "useChatSession.ts#handleFrame",
+            fields: { sessionId: activeIdRef.current ?? null, silentMs: Date.now() - lastActivityAtRef.current },
+          });
         }
         setStatus("ready");
         flush();
@@ -925,6 +981,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             }
             if (seq > lastEventSeqRef.current) lastEventSeqRef.current = seq;
           }
+          // 真实链路活动：刷新静默看门狗计时（snapshot 不算，见 touchActivity）。
+          touchActivity();
           applyEvent(ev);
           pushEventRecord(ev);
         }
@@ -932,11 +990,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         return;
       }
       if (frame.type === "assistant-stream") {
+        touchActivity();
         applyStreamFrame(frame.frame);
         flush();
       }
     },
-    [applyEvent, applyStreamFrame, flush, repairGap, pushEventRecord, resetEvents],
+    [applyEvent, applyStreamFrame, flush, repairGap, pushEventRecord, resetEvents, touchActivity],
   );
 
   /**
@@ -969,11 +1028,96 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     // 表现为新会话一进来就停在「思考执行」扫描态、无法交互。
     setWorking(false);
     setStopped(false);
+    // 看门狗状态同步复位：换会话后不许拿上一会话的静默时长 / 工具计数继续判。
+    pendingToolsRef.current = 0;
+    lastActivityAtRef.current = Date.now();
     // ⚠️ 这里必须**同步** commit，不能走 flush()（RAF 合并提交）：flush 会把「清空消息」
     // 推迟到下一帧，而 setActiveId 是立即提交的 —— 中间那一帧就是「旧会话消息 + 新会话 key」，
     // 旧消息会重挂并重放淡入动画。同步 commit 后，清空与换会话落在同一批更新里。
     commit();
   }, [commit]);
+
+  /**
+   * 「链路静默」看门狗巡检（working 期间每 {@link IDLE_CHECK_INTERVAL_MS} 一次）。
+   *
+   * 判据 = 「距上次**真实帧**的时长」超过阈值：
+   *  - 无未回收的工具调用 → {@link TURN_IDLE_TIMEOUT_MS}；
+   *  - 有工具在跑（长命令 / 等用户在审批条上点确认）→ {@link TURN_TOOL_IDLE_TIMEOUT_MS}（放宽）。
+   *
+   * 超阈先问一次 host「是否有挂起的审批问答」：有 = 回合正挂在**等用户**上（正常等待，
+   * 只刷新计时、不兜底）；没有才判定链路卡死，然后：
+   *  ① `cancel` 后端运行（别让模型在后台空转）；
+   *  ② `reviveStreams()` 强断重连实时流（半开 WS 只有重建能救回，否则下一次提问照样静默卡住）；
+   *  ③ 清执行态 + 报错 + 标记可重试（复用 30s 超时那一套用户可见出口）。
+   */
+  const checkIdle = useCallback(async () => {
+    if (!workingRef.current) return;
+    const silentMs = Date.now() - lastActivityAtRef.current;
+    const timeout = pendingToolsRef.current > 0 ? TURN_TOOL_IDLE_TIMEOUT_MS : TURN_IDLE_TIMEOUT_MS;
+    if (silentMs < timeout) return;
+    const sid = activeIdRef.current;
+    if (sid) {
+      try {
+        const asks = await client.approvalPending(sid);
+        if (!workingRef.current) return;
+        if (asks.length > 0) {
+          // 等用户在审批条上做选择：正常的「静默」，刷新计时（下一轮超时再问一次）。
+          touchActivity();
+          return;
+        }
+      } catch {
+        // 审批探测失败不阻断兜底（轻量查询，通道瞬断时下一轮再问）。
+      }
+    }
+    if (!workingRef.current) return;
+    log.warn("本轮长时间无任何链路活动，判定链路卡死并自动兜底", {
+      op: "idle-timeout",
+      where: "useChatSession.ts#checkIdle",
+      fields: {
+        sessionId: sid ?? null,
+        silentMs,
+        timeout,
+        pendingTools: pendingToolsRef.current,
+        streaming: streamRef.current !== null,
+      },
+    });
+    // 停掉 30s「等首回复」挂起（若还挂着），避免随后重复报错。
+    clearPending();
+    if (sid) {
+      void client.cancel({ sessionId: sid }).catch((e: unknown) => {
+        log.warn("静默兜底取消运行失败", {
+          op: "cancel",
+          where: "useChatSession.ts#checkIdle",
+          fields: errorFields(e, { sessionId: sid }),
+        });
+      });
+    }
+    // 半开连接（休眠 / 切网 / 页面冻结）的 close 事件永不到来 → 只能主动重建。
+    client.reviveStreams();
+    setWorking(false);
+    setStopped(false);
+    // 流式块不再算「进行中」（已产生的部分文本保留在视图里，不清空）。
+    setStreaming(false);
+    setError(`本轮已超过 ${String(Math.round(timeout / 1000))} 秒没有任何模型输出，已自动停止：可能是模型服务卡住或网络中断。可点击重试本消息`);
+    setErrorKind("error");
+    setRetryableText(lastUserTextRef.current);
+    touchActivity();
+  }, [clearPending, touchActivity]);
+
+  // working 期间开启巡检；本轮结束（working=false）即停。定时器在后台会被节流，回前台立刻补检。
+  useEffect(() => {
+    if (!working) return;
+    lastActivityAtRef.current = Date.now();
+    if (idleTimerRef.current === null) {
+      idleTimerRef.current = setInterval(() => void checkIdle(), IDLE_CHECK_INTERVAL_MS);
+    }
+    return () => {
+      if (idleTimerRef.current !== null) {
+        clearInterval(idleTimerRef.current);
+        idleTimerRef.current = null;
+      }
+    };
+  }, [working, checkIdle]);
 
   /**
    * 建立会话实时流（首开 / 断流重连共用）。

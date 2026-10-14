@@ -166,16 +166,18 @@ DSH 运行时可被 DASEP 插件（`host/dasep-*.ts`，经 profile patch 挂载�
 
 | # | 文件                                                             | 改动                                                                                                      | 性质          |
 | - | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ----------- |
-| 1 | `dasep-desktop/host/dasep-session-delete.ts`                   | **新增**插件：`dasep-session/delete` 端点，编排 ①→⑤ 各步（参照 `dasep-meta.ts` 的 `apply/effect/webServer.register` 模板） | 新增（DASEP 侧） |
+| 1 | `dasep-desktop/host/dasep-session-delete.ts`                   | **新增**插件：`dasep-session/delete` 端点，编排 ①→⑥ 各步（参照 `dasep-meta.ts` 的 `apply/effect/webServer.register` 模板）；另提供 `listDeleted` / `clearDeleted`（全局删除墓碑读写，见 §5.4） | 新增（DASEP 侧） |
 | 2 | `dasep-desktop/host/dasep-frontend.patch.yml`                  | 在 overlay insert 块注册新插件行（`dasep-session-delete`，本地 URL 加载，无需 web-pkgs 清单）                           | 修改（DASEP 侧） |
-| 3 | `dasep-desktop/src/dsh/client.ts`                              | `DasepClient` 加 `deleteSession(sessionId)` 方法（返回值内联 `{deleted:boolean}`，无需改 types.ts）                  | 修改（DASEP 侧） |
+| 3 | `dasep-desktop/src/dsh/client.ts`                              | `DasepClient` 加 `deleteSession(sessionId)` / `listDeletedSessions()` / `clearDeletedSessions(ids)`（返回内联，无需改 types.ts）                  | 修改（DASEP 侧） |
 | 4 | `dasep-desktop/src/components/AiSidebarWorkspaces.tsx`         | 会话行新增「删除」确认弹窗（复用 `ConfirmDialog`）→ `deleteSession` → 本地移除；删除当前打开的会话后**跳回首页**（不再自动新建会话）；**归档 / 撤销归档流程原样保留**                    | 修改（DASEP 侧） |
 | 5 | `dasep-desktop/src/components/SessionRow.tsx` / `workspace/WorkspaceExplorer.tsx` | 会话行菜单新增「删除」（danger + 垃圾桶图标，二次确认）；「归档」「撤销归档」菜单项保留                                  | 修改（DASEP 侧） |
 | 6 | `dasep-storage/src/db/meta-store.ts`                          | `ISessionMetaStore.remove` 从「兼容空操作」改为真删行（`DELETE FROM dasep_session_meta`）；归档流程不调用它，行保留供撤销恢复       | 修改（DASEP 侧） |
 | 7 | `dasep-common/src/types/storage.types.ts`                     | `ISessionMetaStore.remove` 注释同步为「真删、幂等」语义                                                                  | 修改（DASEP 侧） |
 | — | `vendor/deepseek-harness/**`                                   | **不改动**（前端 `sessionListStore.ts` 复用现有 `markSessionLocallyDeleted`，无需改动）                             | 不动          |
 
-> **2026-10-14 增补**：`sessionListStore.ts` 后来还是改了 —— 真删除路径新增 `markSessionDeleted`（墓碑，localStorage 持久化），原因见 §5.2 第 1 条的实测修正（`session/list` 的 live 分支会让已删会话在 DSH 重启前一直被返回）。归档路径仍用 `markSessionLocallyDeleted` 不变。
+> **2026-10-14 增补（两轮）**：
+> ① `sessionListStore.ts` 真删除路径新增 `markSessionDeleted`（墓碑，localStorage 持久化），原因见 §5.2 第 1 条的实测修正（`session/list` 的 live 分支会让已删会话在 DSH 重启前一直被返回）。归档路径仍用 `markSessionLocallyDeleted` 不变。
+> ② 墓碑**升级为宿主侧全局落盘**（`host/dasep-session-delete.ts` 写 `<dasep home>/session-tombstones.json`，新增 `dasep-session/listDeleted` / `clearDeleted` 端点），前端 localStorage 那份降级为**并集的一层**。原因：墓碑只在 localStorage 里时，`1420`（dev）、`18818`（DSH 入口）、Tauri 壳是**三个 origin，各存一份**，换入口 / 清缓存即失效；且"过期清理"曾把判据写错（传过滤后的列表 ⇒ 僵尸必然不在里面 ⇒ 墓碑当场被清）导致删完刷新又回来。详见 §5.4。
 
 ## 5. DSH 的会话缓存与对删除的影响
 
@@ -213,7 +215,7 @@ DSH 运行时可被 DASEP 插件（`host/dasep-*.ts`，经 profile patch 挂载�
 
    于是：**只要会话在本 DSH 进程内被打开过一次，删掉文件后 `session/list` 在 DSH 重启前仍会返回它**（僵尸记录），前端一刷新列表它就「复活」，点击还会把会话重新 attach（重开 → 回到 live 集合 → 彻底复活）。2026-10-14 实测：两个会话的目录 / 投影缓存行 / 元数据全部删除成功，`session/list` 仍返回两条，20:21 被浮层重新打开了一次。
 
-   **缓解（已在 DASEP 侧落地）**：`sessionListStore.markSessionDeleted(id)` —— 真删除时记**墓碑**（localStorage 持久化，key `dasep.sessionList.deletedTombstones`），`fetchAll` 拉回的列表一律先过滤墓碑 id；服务端不再返回某 id 时墓碑自动过期清理（DSH 重启后即如此）。归档路径（可撤销）继续走 `markSessionLocallyDeleted`，**不**记墓碑，否则浮层「已归档」行与撤销归档会失效。彻底清除僵尸仍需重启 DSH 进程（registry 从磁盘重建，删除的会话自然消失）。
+   **缓解（已在 DASEP 侧落地，见 §5.4）**：真删除落**两层墓碑**——宿主侧全局落盘（`<dasep home>/session-tombstones.json`，跨 origin / 清缓存都在）+ 本 origin localStorage；`fetchAll` 取两者**并集**过滤 `session/list` 结果。归档路径（可撤销）继续走 `markSessionLocallyDeleted`，**不**记墓碑，否则浮层「已归档」行与撤销归档会失效。彻底清除僵尸仍需重启 DSH 进程（registry 从磁盘重建，且此时会话目录已删 ⇒ 持久化分支也不再返回它）。
 
 2. **孤儿缓存会残留**（已处理）：删除流程第 ③ 步「清投影缓存」同时清 sqlite 域行（`u_session_projcache_sessions`，经 `sessionProjectionCache` 的 KvTable.delete）与 json 后端历史残留文档；服务未就绪/单步失败不阻断删除（非权威缓存，读时 identity 校验自失效），但会落日志。
 
@@ -232,6 +234,28 @@ DSH 运行时可被 DASEP 插件（`host/dasep-*.ts`，经 profile patch 挂载�
 开发机 `~/.dasep/dsh/storages/` 现已由 storage-sqlite 后端建库（`storages/sqlite/main.db`，含 `u_workspace_workspaces` / `u_session_projcache_sessions` 等域表 + `dasep_*` 元数据表）；`storages/session_projcache/sessions/*.json` 是早期 json 后端留下的**历史残留**（键名 = `session-<uuid>`）。同理 `sessions/` 下会话目录名也是 `session-<uuid>`（DSH 会话键统一带 `session-` 前缀）。
 
 因此新插件的缓存 / 元数据清理逻辑**必须容错**（文件 / 目录不存在直接跳过），不能成为删除的硬前置。
+
+### 5.4 「已删除」全局墓碑（真删除的唯一可靠标记）
+
+删除是**绕过 DSH 删磁盘文件**，而 `session/list` 会并入 DSH 进程内的 live 会话（§5.2 第 1 条），
+DSH 又没有驱逐会话的远端 API ⇒ 「删过」这件事**只能由 DASEP 自己记住**，并在列表侧过滤掉。
+
+| 层  | 位置                                                                    | 生效范围                                       |
+| -- | --------------------------------------------------------------------- | ------------------------------------------ |
+| 全局 | `<dasep home>/session-tombstones.json`（`host/dasep-session-delete.ts` 读写） | 宿主落盘：跨 origin、跨浏览器、清缓存都在；侧栏与工作空间浮层共用同一份结果   |
+| 本机 | `localStorage["dasep.sessionList.deletedTombstones"]`                  | 只在本 origin 有效（dev `1420` / DSH `18818` / Tauri 壳是三个 origin，各一份） |
+
+* **写**：删除桥在返回成功**之前**登记全局墓碑（步骤 6）；前端 `markSessionDeleted` 同时写 localStorage。
+* **读**：前端 `fetchAll()` 并行取 `session/list` + `dasep_session_meta` + `dasep-session/listDeleted`，
+  用两层墓碑的**并集**过滤。取墓碑失败返回 `null` ⇒ 保留内存里那份、本轮不做清理（避免一次网络抖动让僵尸全回来）。
+* **过期清理（prune）**：判据只有一条 —— **「DSH 是否还返回该 id」**，而只有前端看得见 `session/list`，
+  所以由前端把过期 id 报给宿主（`dasep-session/clearDeleted`），宿主只按 id 删自己文件里的记录。
+  DSH 重启后僵尸消失即触发，墓碑不会永久累积。
+* **踩坑（务必保持现状）**：`pruneTombstones()` 的入参必须是**未过滤的服务端原始结果**。
+  曾经传的是过滤后的 `visible` —— 僵尸被墓碑滤掉后必然不在 `visible` 里 ⇒ 被误判「已过期」当场清掉 ⇒
+  墓碑等于没记，下一次刷新（或换 origin 打开）僵尸就回来，且**全程无报错**。「过期」= 服务端不返回，≠ 界面不显示。
+* **手工补录**：某条会话「文件 / 元数据都删干净了但界面还在」时，直接往该文件里加一条
+  `"session-<uuid>": <毫秒时间戳>`，刷新页面即生效（宿主桥重启一次后其读接口才可用）。
 
 ## 6. 风险与注意事项
 

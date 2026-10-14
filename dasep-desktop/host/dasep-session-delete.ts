@@ -20,6 +20,8 @@
  *      （两者都幂等，见 docs/dasep/session-delete.zh.md）。
  *   4. 清 DASEP 元数据：dasep_session_meta 行 + dasep_message_meta 全部行
  *      （复用 dasep-meta 的 DAO 单例；DAO 未初始化则跳过 —— 幂等）。
+ *   5. 落「已删除」持久墓碑（`<dasep home>/session-tombstones.json`）—— 见下方墓碑段落：
+ *      DSH 的内存活会话不会被删文件影响，`session/list` 仍会返回它，只能靠墓碑过滤。
  *
  * 不做的事：DSH 的会话全文搜索索引（session-query-sqlite）不在这里清 —— 它在独立的派生
  * 库里、本 profile 未启用（openAt: never），而且本身自愈（会话日志删除后下一次查询即收敛）。
@@ -29,13 +31,13 @@
  * （不 import @deepseek-ai 包）、`connection.requestRejection` 补鉴权裁决。
  * 挂载见 dasep-frontend.patch.yml 的 `dasep-session-delete` 行。
  *
- * 前端只见 `client.deleteSession(sessionId)`（src/dsh/client.ts）；
- * channel 常量两端各自维护（与 dasep-workspaces 同款：字符串镜像）。
+ * 前端只见 `client.deleteSession(sessionId)` / `listDeletedSessions()` / `clearDeletedSessions(ids)`
+ * （src/dsh/client.ts）；channel 常量两端各自维护（与 dasep-workspaces 同款：字符串镜像）。
  */
 
 import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { readdir, rm, rmdir } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { mkdir, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { getSessionMetaStore, getMessageMetaStore } from './dasep-meta.ts'
 import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
@@ -94,6 +96,109 @@ interface RegistryLike {
 function dshHome(): string {
   const env = process.env.DASEP_DSH_HOME?.trim() || process.env.DSH_HOME?.trim()
   return env || join(homedir(), '.dasep', 'dsh')
+}
+
+// ---------------------------------------------------------------------------
+// 「已删除会话」持久墓碑（真删除是绕过 DSH 删文件，DSH 内存/索引并不知道）
+// ---------------------------------------------------------------------------
+/**
+ * 为什么需要它：`session/list` 的数据源是
+ *   `persistence.list()`（磁盘扫描） ∪ `ctx.sessions.list()`（本进程 attach 过的活会话）
+ * ——活会话那一路**不看磁盘文件**，删文件删不掉它；而 DSH 没有驱逐/关闭会话的远端 API
+ * （session 通道只有 list/open/create/prompt/fork/rename/selectModel/page/search…，
+ * 归档 `workspace/archiveSession` 也只写归档集合并停活，不驱逐对象）。于是「删完刷新又回来」。
+ *
+ * 所以「删过」这件事必须由我们自己记住，并在 `session/list` 结果里过滤掉。记录点有两个：
+ *   1. 前端 localStorage（即时、但当次页面内有效，且 **1420 / 18818 / Tauri 三个 origin 各一份**）；
+ *   2. 这里 —— 落盘到 `<dasep home>/session-tombstones.json`，跨 origin / 跨浏览器 / 清缓存都还在。
+ * 前端 union 两者后过滤（见 src/data/sessionListStore.ts）。
+ *
+ * 过期（prune）判据由**前端**给：某 id 已不再出现在 `session/list` ⇒ 它真的没了 ⇒
+ * 前端调 `clearDeleted` 让这里删掉该条（DSH 重启后活会话消失即触发）。
+ * host 侧不自己判断「还在不在」——判据只有「DSH 是否还返回」这一条，而 host 拿不到干净的列表视图。
+ */
+const TOMBSTONE_VERSION = 1
+
+/** 墓碑文件路径：`<dasep home>/session-tombstones.json`（DSH home 的上一级 = dasep home）。 */
+function tombstonePath(): string {
+  return join(dirname(dshHome()), 'session-tombstones.json')
+}
+
+/** 内存缓存（undefined = 尚未从磁盘加载；加载失败按空表处理，不阻断删除）。 */
+let tombstoneCache: Map<string, number> | undefined = undefined
+
+/** 写盘串行链：并发 add/remove 不互相覆盖（读-改-写全程排队）。 */
+let tombstoneQueue: Promise<void> = Promise.resolve()
+
+/** 从磁盘加载墓碑表（幂等；文件不存在 / 坏 JSON 都视为空表）。 */
+async function loadTombstones(): Promise<Map<string, number>> {
+  if (tombstoneCache !== undefined) return tombstoneCache
+  const map = new Map<string, number>()
+  try {
+    const raw = await readFile(tombstonePath(), 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed !== null && typeof parsed === 'object') {
+      const ids = (parsed as { ids?: unknown }).ids
+      if (ids !== null && typeof ids === 'object') {
+        for (const [id, at] of Object.entries(ids as Record<string, unknown>)) {
+          if (SESSION_ID_RE.test(id)) map.set(id, typeof at === 'number' ? at : 0)
+        }
+      }
+    }
+  } catch (error: unknown) {
+    // 文件不存在（首次运行）是常态；真读不了也只是退化为「无墓碑」，不影响删除主流程。
+    const code = (error as { code?: unknown }).code
+    if (code !== 'ENOENT') {
+      logCatch(log(), { ...WHERE, fn: 'loadTombstones' }, error, { path: tombstonePath() })
+    }
+  }
+  tombstoneCache = map
+  return map
+}
+
+/** 把墓碑表落盘（经串行链；写失败只记日志，不影响调用方）。 */
+function persistTombstones(): void {
+  const snapshot = tombstoneCache ?? new Map<string, number>()
+  tombstoneQueue = tombstoneQueue.then(async () => {
+    const path = tombstonePath()
+    const ids: Record<string, number> = {}
+    for (const [id, at] of snapshot) ids[id] = at
+    const body = JSON.stringify({ version: TOMBSTONE_VERSION, ids }, null, 2)
+    try {
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, body, 'utf8')
+    } catch (error: unknown) {
+      logCatch(log(), { ...WHERE, fn: 'persistTombstones' }, error, { path, count: snapshot.size })
+    }
+  })
+}
+
+/** 登记一条墓碑（真删除成功后调用；幂等）。 */
+async function addTombstone(sessionId: string): Promise<void> {
+  const map = await loadTombstones()
+  map.set(sessionId, Date.now())
+  persistTombstones()
+  log().info('已登记删除墓碑（跨 origin 生效，防 DSH 活会话僵尸复活）', {
+    where: `${WHERE.file}#addTombstone`,
+    fields: { sessionId, path: tombstonePath(), total: map.size },
+  })
+}
+
+/** 清掉若干墓碑（前端确认这些 id 已不在 session/list 里 = 真没了）；返回实际删除条数。 */
+async function removeTombstones(ids: readonly string[]): Promise<number> {
+  const map = await loadTombstones()
+  let removed = 0
+  for (const id of ids) {
+    if (map.delete(id)) removed += 1
+  }
+  if (removed > 0) persistTombstones()
+  return removed
+}
+
+/** 当前全部墓碑 id（供前端 union 过滤）。 */
+async function listTombstones(): Promise<string[]> {
+  const map = await loadTombstones()
+  return [...map.keys()]
 }
 
 /**
@@ -443,7 +548,7 @@ function argString(args: Record<string, unknown>, key: string): string {
 }
 
 /**
- * 装配：挂 `/api/dasep-session` 前缀路由，只提供 `delete`。
+ * 装配：挂 `/api/dasep-session` 前缀路由，提供 `delete` / `listDeleted` / `clearDeleted`。
  * 编排见文件头注释；任一步失败（除幂等项）→ 返回 ok:false + 稳定错误码，绝不半删假装成功。
  */
 export function apply(ctx: unknown): void {
@@ -535,6 +640,29 @@ export function apply(ctx: unknown): void {
         return
       }
       const key = envelope.method.startsWith(`${CHANNEL}/`) ? envelope.method.slice(`${CHANNEL}/`.length) : envelope.method
+
+      // `listDeleted`：返回全部「已删除」会话 id，前端 union localStorage 后过滤 session/list。
+      if (key === 'listDeleted') {
+        const ids = await listTombstones()
+        respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: { ids } } })
+        return
+      }
+
+      // `clearDeleted`：前端确认这些 id 已不再出现在 session/list（= 真没了）后清墓碑。
+      if (key === 'clearDeleted') {
+        const raw = envelope.args.ids
+        const ids = (Array.isArray(raw) ? raw : [])
+          .filter((x): x is string => typeof x === 'string' && SESSION_ID_RE.test(x))
+          .map(canonicalSessionKey)
+        const removed = await removeTombstones(ids)
+        log().info('清理过期删除墓碑', {
+          where: `${WHERE.file}#apply.handler.clearDeleted`,
+          fields: { rpcId: envelope.rpcId, requested: ids.length, removed },
+        })
+        respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: { removed } } })
+        return
+      }
+
       if (key !== 'delete') {
         respond(s, {
           type: 'server-response',
@@ -613,6 +741,9 @@ export function apply(ctx: unknown): void {
         })
         // 5) 清 DASEP 元数据（DAO 未初始化 / 单步失败不阻断，幂等）。
         await clearMeta(sessionId)
+        // 6) 落「已删除」持久墓碑：DSH 仍会在 `session/list` 里返回这条活会话僵尸
+        //    （它不看磁盘文件），前端靠墓碑把它滤掉；删文件删不掉 DSH 的内存对象。
+        await addTombstone(sessionId)
         // 注意：DSH 的会话搜索索引无需（也不该）在这里清 —— 派生库自愈，见上方注释。
         log().info('✅ 会话删除链路全部完成', {
           where: `${WHERE.file}#apply.handler.delete`,
