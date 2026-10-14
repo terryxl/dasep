@@ -123,7 +123,7 @@ function parseEnvelope(raw: string): RequestEnvelope | null {
   if (parsed === null || typeof parsed !== 'object') return null
   const m = parsed as Record<string, unknown>
   if (m.type !== 'client-request' || typeof m.method !== 'string' || typeof m.rpcId !== 'string') return null
-  const payload = m.payload === null || typeof payload !== 'object' ? {} : (m.payload as Record<string, unknown>)
+  const payload = m.payload === null || typeof m.payload !== 'object' ? {} : (m.payload as Record<string, unknown>)
   return {
     type: 'client-request',
     rpcId: m.rpcId,

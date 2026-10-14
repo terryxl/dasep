@@ -96,7 +96,10 @@ function toolNameOf(exec: unknown): string {
  */
 export function apply(ctx: unknown): void {
   const c = ctx as {
-    on(event: string, listener: (...args: unknown[]) => unknown): unknown
+    // 照实写出瀑布监听器的形状：参数是 (exec, result, next) 三元组，末尾 next() 取下游决策。
+    // 不能写成 `(...args: unknown[])`：strictFunctionTypes 下参数逆变会拒收这个具体三元组
+    // （TS2345）。结构断言只作用于本文件，写窄一点不影响运行时。
+    on(event: string, listener: (exec: unknown, result: unknown, next: () => Promise<unknown>) => unknown): unknown
   }
 
   c.on('tools/post-execute', async (exec: unknown, result: unknown, next: () => Promise<unknown>): Promise<unknown> => {

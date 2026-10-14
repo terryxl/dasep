@@ -10,6 +10,7 @@
     "build:web": "vite build",
     "preview": "vite preview",
     "build": "tauri build",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.host.json",
     "dsh:setup": "cd ../vendor/deepseek-harness && set \"DSH_HOME=%USERPROFILE%\\.dasep\\dsh\" && pnpm dsh plugin --profile dasep version-exemptions",
     "dsh:host": "pnpm build:web && node ../scripts/make-overlay.mjs && cd ../vendor/deepseek-harness && set \"DSH_HOME=%USERPROFILE%\\.dasep\\dsh\" && pnpm dsh --profile dasep --patch %USERPROFILE%\\.dasep\\dsh\\runtime\\dasep-frontend.patch.yml"
   },

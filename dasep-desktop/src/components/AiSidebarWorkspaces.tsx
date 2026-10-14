@@ -214,15 +214,6 @@ export default function AiSidebarWorkspaces({
     .map((id) => byId.get(id))
     .filter((s): s is SessionRowItem & { cwd?: string } => s !== undefined);
 
-  // 会话搜索（P2-6）：空串 = 正常分组视图；非空 = 平铺「搜索结果」（按显示名过滤，含自定义标题）。
-  const [query, setQuery] = useState("");
-  const searching = query.trim().length > 0;
-  const searchResults = useMemo(() => {
-    if (!searching) return [];
-    const q = query.trim().toLowerCase();
-    return sessions.filter((s) => s.title.toLowerCase().includes(q));
-  }, [sessions, query, searching]);
-
   const findWorkspace = (workspaceId: string) =>
     workspaces.find((w) => w.workspaceId === workspaceId);
 
@@ -513,60 +504,7 @@ export default function AiSidebarWorkspaces({
           {ICONS["arrow"]}
         </button>
       </div>
-      {/* 会话搜索（P2-6）：按显示名（含自定义标题）过滤；有查询时改平铺「搜索结果」，不再分组。 */}
-      <div className={shell.wsSearch}>
-        <span className={shell.wsSearchIc}>{ICONS["search"]}</span>
-        <input
-          className={shell.wsSearchInput}
-          type="search"
-          value={query}
-          placeholder="搜索会话"
-          aria-label="搜索会话"
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        {query !== "" && (
-          <button
-            type="button"
-            className={shell.wsSearchClear}
-            title="清除搜索"
-            aria-label="清除搜索"
-            onClick={() => setQuery("")}
-          >
-            {ICONS["close"]}
-          </button>
-        )}
-      </div>
       <div ref={wsWrapRef} className={shell.wsWrap}>
-        {searching ? (
-          <div className={shell.wsGroup}>
-            <div className={shell.wsHeadStatic}>
-              <span className={shell.wsIc}>{ICONS["search"]}</span>
-              <span className={shell.wsN}>搜索结果</span>
-              <span className={shell.wsCount}>{searchResults.length}</span>
-            </div>
-            <div className={shell.wsBody}>
-              {searchResults.length === 0 ? (
-                <div className={shell.wsEmpty}>没有匹配的会话</div>
-              ) : (
-                searchResults.map((s) => (
-                  <SessionRow
-                    key={s.id}
-                    session={s}
-                    pinned={pinned.includes(s.id)}
-                    active={currentSessionId === s.id}
-                    onOpenChat={openChatIn}
-                    onTogglePin={() => togglePin(s.id)}
-                    onRename={(t) => renameSession(s.id, t)}
-                    onArchive={() => archiveSession(s.id)}
-                    onDelete={() => removeSession(s.id)}
-                    onContinue={() => continueSession(s.id)}
-                  />
-                ))
-              )}
-            </div>
-          </div>
-        ) : (
-        <>
         <div className={shell.wsGroup}>
           <div
             className={pinnedCollapsed ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
@@ -686,8 +624,6 @@ export default function AiSidebarWorkspaces({
             )}
           </div>
         ))}
-        </>
-        )}
       </div>
 
       {confirmRemove && (

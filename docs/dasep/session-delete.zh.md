@@ -77,7 +77,7 @@ DSH 运行时可被 DASEP 插件（`host/dasep-*.ts`，经 profile patch 挂载�
 
 2. **删会话文件**：定位并删除 `sessions/*/session-<uuid>/` 目录（按 id 匹配即可，无需复刻 projectKey 编码规则）。
 
-3. **清投影缓存**（幂等，不存在则跳过）：删除 `session_projcache/sessions/<sessionId>.json`。
+3. **清投影缓存**（幂等，不存在则跳过）：**sqlite 后端**（现行）经 `sessionProjectionCache` 已打开的 `sessions` 表（storage-domain KvTable）`delete('session-<id>')` —— 走 DSH 自己的写链，主库行（`u_session_projcache_sessions`）与内存 records 一起收敛；json 后端的历史残留文档 `session_projcache/sessions/session-<id>.json` 一并删除。**不直连 main.db 改表**：绕过域层会让 DSH 的内存 records 与磁盘失同步，同 key 的后续 put 还会把旧行写回来。
 
 4. **清 DASEP 元数据**：复用 `deleteSessionMeta`（`dasep_session_meta` + `dasep_message_meta` 两条 DAO 路径）。
 
@@ -204,15 +204,17 @@ DSH 运行时可被 DASEP 插件（`host/dasep-*.ts`，经 profile patch 挂载�
 
 1. **不会让被删会话「复活」**：列表 / 工作空间索引从 `sessionPersistence`（扫描 session log 文件）重建，缓存不是权威；log 文件删除后，缓存记录读时 identity 对不上 → 视为未缓存 → 无害。
 
-2. **孤儿缓存文件会残留**（推荐处理）：删除流程加一步「清投影缓存」（第 3 节步骤 ③），不删也不报错，只占一点磁盘。
+2. **孤儿缓存会残留**（已处理）：删除流程第 ③ 步「清投影缓存」同时清 sqlite 域行（`u_session_projcache_sessions`，经 `sessionProjectionCache` 的 KvTable.delete）与 json 后端历史残留文档；服务未就绪/单步失败不阻断删除（非权威缓存，读时 identity 校验自失效），但会落日志。注意 key 带 `session-` 前缀（DSH 会话键统一形态），不带前缀会静默不命中。
 
 3. **内存态由 stopActivity 兜底**：删除前 `archiveSession(stopActivity:true)` 已把 live session 停掉，避免删文件撞上正在写 / 读的会话。
 
 4. **registry KV 残留可彻底清理**：`KvTable.delete(key)`（`packages/storage/storage-domain/src/domain.ts`）可用；不清理则重启后 registry 从文件重建索引，残留 id 自然消失，无害。
 
+5. **全文搜索索引不需要清、也不该清**：会话搜索索引是 `session-query-sqlite` 的**独立派生库**（配置项 `path`），不在 `storages/sqlite/main.db`。它每次查询前都用 `persistence.list()` 对账（`SqliteSessionQueryEngine._reconcile()`），索引里有、会话日志文件里没有的条目会被自动删除并推进 `search_state.global_generation` —— 删掉会话目录后索引即自行收敛。绕过服务直接连库改还会漏掉 generation 递增（游标有效性靠它），反而制造不一致。另外本项目 profile 里搜索是**关闭**的：base 与 web-app 两层都是 `path: ':memory:'` + `openAt: 'never'`，一个 `persisted_*` 表都不会建。
+
 ### 5.3 实况提示
 
-当前开发机 `~/.dasep/dsh/storages/` 为空（storage 域尚未初始化），说明部署环境可能尚未启用 json/sqlite 存储后端。
+开发机 `~/.dasep/dsh/storages/` 现已由 storage-sqlite 后端建库（`storages/sqlite/main.db`，含 `u_workspace_workspaces` / `u_session_projcache_sessions` 等域表 + `dasep_*` 元数据表）；`storages/session_projcache/sessions/*.json` 是早期 json 后端留下的**历史残留**（键名 = `session-<uuid>`）。同理 `sessions/` 下会话目录名也是 `session-<uuid>`（DSH 会话键统一带 `session-` 前缀）。
 
 因此新插件的缓存 / 元数据清理逻辑**必须容错**（文件 / 目录不存在直接跳过），不能成为删除的硬前置。
 

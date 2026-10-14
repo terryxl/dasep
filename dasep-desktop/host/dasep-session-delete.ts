@@ -13,11 +13,17 @@
  *   2. 删除会话目录 `~/.dasep/dsh/sessions/<projectKey>/session-<id>/`
  *      （含 session.vN.jsonl.zstd；追加式存储，删即消失）。按 sessionId 在
  *      sessions 根下两层扫描匹配，无需复刻 DSH 的 projectKey 编码规则。
- *   3. 清理持久化投影缓存文档 `storages/session_projcache/sessions/<id>.json`
- *      （json 后端布局；幂等，不存在跳过。投影缓存非权威，sqlite 后端下域记录
- *      读时 identity 校验自动失效、无需也不便清理，见 docs/dasep/session-delete.zh.md）。
+ *   3. 清理持久化投影缓存：**sqlite 后端**（本 profile 现行）经 `sessionProjectionCache`
+ *      已打开的 `sessions` 表（storage-domain KvTable）`delete('session-<id>')` ——
+ *      走 DSH 自己的写链，主库行（`u_session_projcache_sessions`）与内存 records 一起收敛；
+ *      json 后端的历史残留文档 `storages/session_projcache/sessions/session-<id>.json` 一并删除
+ *      （两者都幂等，见 docs/dasep/session-delete.zh.md）。
  *   4. 清 DASEP 元数据：dasep_session_meta 行 + dasep_message_meta 全部行
  *      （复用 dasep-meta 的 DAO 单例；DAO 未初始化则跳过 —— 幂等）。
+ *
+ * 不做的事：DSH 的会话全文搜索索引（session-query-sqlite）不在这里清 —— 它在独立的派生
+ * 库里、本 profile 未启用（openAt: never），而且本身自愈（会话日志删除后下一次查询即收敛）。
+ * 详见 removeProjectionCacheFile 上方注释。
  *
  * 与 dasep-workspaces 同形态：inject 写全、结构化类型访问 DSH 运行时服务
  * （不 import @deepseek-ai 包）、`connection.requestRejection` 补鉴权裁决。
@@ -111,14 +117,85 @@ async function removeSessionDir(sessionId: string): Promise<boolean> {
   return false
 }
 
-/** 清理持久化投影缓存文档（json 后端布局）；文件不存在 = 幂等成功。 */
+/**
+ * 清理持久化投影缓存文档（json 后端布局的历史残留）；文件不存在 = 幂等成功。
+ *
+ * 文件名 = 域 key + `.json`，而 key 自带 `session-` 前缀（DSH 会话键统一为 `session-<uuid>`：
+ * sqlite 后端 `u_session_projcache_sessions.key`、workspace 记录的 `sessionIds` 都是这个形态）
+ * —— 所以是 `session-<id>.json`，此前写成 `<id>.json` 永远命中不到。
+ *
+ * sqlite 后端（本 profile 现行）下该域落在主库（`u_session_projcache_sessions` 表），
+ * 不再写上述 json 文件 —— 权威清理由 {@link clearProjectionCacheRow} 走
+ * `sessionProjectionCache` 服务的 KvTable 完成（磁盘行 + 内存 records 一起收敛）；
+ * 本函数只兜底清 json 后端的历史残留，两者都幂等。
+ */
 async function removeProjectionCacheFile(sessionId: string): Promise<void> {
-  const cacheFile = join(dshHome(), 'storages', 'session_projcache', 'sessions', `${sessionId}.json`)
+  const cacheFile = join(dshHome(), 'storages', 'session_projcache', 'sessions', `session-${sessionId}.json`)
   try {
     await rm(cacheFile, { force: true })
   } catch (error) {
     // 不可删（权限等）：无害，缓存非权威、读时自动失效。
     logCatch(log(), { ...WHERE, fn: 'removeProjectionCacheFile' }, error, { sessionId, cacheFile })
+  }
+}
+
+/**
+ * `sessionProjectionCache.sessions` 表的结构子集（storage-domain KvTable）。
+ *
+ * 只声明需要的两面：`keys()` 供孤儿清点、`delete(key)` 供删行。delete 走 DSH
+ * **自己的写链**（域层先查内存 records、再 `DELETE FROM u_session_projcache_sessions`
+ * 并移除内存映射、广播 changed 事件，见 storage-domain/src/domain.ts）——
+ * 刻意**不**直连 main.db 改表：那会让 DSH 的内存 records 与磁盘失同步，
+ * 之后同 key 的 put 又会把旧行写回来。
+ */
+interface ProjectionCacheTableLike {
+  keys(): IterableIterator<string>
+  delete(key: string): Promise<boolean>
+}
+
+/**
+ * 已就绪的投影缓存 `sessions` 表句柄：
+ * `undefined` = 服务尚未就绪（inject 未回调），`null` = 服务在但表不可用，非空 = 可用。
+ */
+let projcacheTable: ProjectionCacheTableLike | null | undefined = undefined
+
+/** 从 scoped ctx 结构化取 `sessionProjectionCache` 的表；取不到返回 false（排队 inject 兜底）。 */
+function adoptProjectionCache(scoped: unknown): boolean {
+  const svc = (scoped as { sessionProjectionCache?: unknown } | undefined)?.sessionProjectionCache
+  const table = (svc as { table?: ProjectionCacheTableLike } | undefined)?.table
+  if (table === undefined || typeof table.delete !== 'function' || typeof table.keys !== 'function') {
+    return false
+  }
+  projcacheTable = table
+  log().debug('投影缓存表句柄就绪（sessionProjectionCache.sessions）', { where: `${WHERE.file}#adoptProjectionCache` })
+  return true
+}
+
+/**
+ * 清理 sqlite 后端的投影缓存域行：`u_session_projcache_sessions` 中
+ * `key = 'session-<id>'` 的那行，经 `sessionProjectionCache` 的 KvTable.delete 删除。
+ *
+ * 服务未就绪 / 表不可用 / 单次删除失败都**不阻断删除**（投影缓存非权威，
+ * 读时 identity 校验会自动失效该行）——但都落日志，便于发现「服务一直没就绪」这类问题。
+ */
+async function clearProjectionCacheRow(sessionId: string): Promise<void> {
+  const table = projcacheTable
+  if (table === undefined || table === null) {
+    log().debug('投影缓存服务不可用，跳过 sqlite 域行清理（非权威，读时自失效）', {
+      where: `${WHERE.file}#clearProjectionCacheRow`,
+      fields: { sessionId, state: table === undefined ? 'not-ready' : 'unavailable' },
+    })
+    return
+  }
+  try {
+    // DSH 会话键统一带 `session-` 前缀：域 key = `session-<uuid>`（不带前缀会静默不命中）。
+    const removed = await table.delete(`session-${sessionId}`)
+    log().debug(removed ? '已清投影缓存域行（u_session_projcache_sessions）' : '投影缓存无该会话的域行（幂等）', {
+      where: `${WHERE.file}#clearProjectionCacheRow`,
+      fields: { sessionId, removed },
+    })
+  } catch (error: unknown) {
+    logCatch(log(), { ...WHERE, fn: 'clearProjectionCacheRow' }, error, { sessionId })
   }
 }
 
@@ -142,25 +219,27 @@ async function clearMeta(sessionId: string): Promise<void> {
   }
 }
 
-/** 从 SQLite 搜索索引中删除会话记录（persisted_sessions + persisted_docs FTS）。 */
-function removeFromSearchIndex(sessionId: string): void {
-  try {
-    const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite')
-    const dbPath = join(dshHome(), 'storages', 'sqlite', 'main.db')
-    const db = new DatabaseSync(dbPath)
-    try {
-      // persisted_sessions：会话索引主表
-      db.prepare('DELETE FROM persisted_sessions WHERE id = ?').run(sessionId)
-      // persisted_docs：FTS5 全文搜索索引（按 session_id 删）
-      db.prepare('DELETE FROM persisted_docs WHERE session_id = ?').run(sessionId)
-    } finally {
-      db.close()
-    }
-  } catch (error: unknown) {
-    // 表不存在 / 数据库未打开：幂等成功，不阻断删除。
-    logCatch(log(), { ...WHERE, fn: 'removeFromSearchIndex' }, error, { sessionId })
-  }
-}
+/**
+ * 刻意**不**清 DSH 的会话全文搜索索引（`session-query-sqlite` 的 `persisted_sessions` /
+ * `persisted_docs`）。三条理由，任一条都足以否决这步：
+ *
+ *  1. 库不对：该索引在**独立的派生库**里（插件配置项 `path`），不在
+ *     `storages/sqlite/main.db`。本项目 profile 更没启用搜索 —— base 与 web-app 两层
+ *     都是 `path: ':memory:'` + `openAt: 'never'`（此时一个 `persisted_*` 表都不会建），
+ *     实测主库只有 registry KV（`units` / `u_workspace_workspaces` / `u_session_projcache_sessions`）
+ *     与 `dasep_*` 元数据表。
+ *  2. 不需要：索引是**自愈**的。`SqliteSessionQueryEngine._reconcile()` 每次查询前用
+ *     `persistence.list()` 对账，索引里有、会话日志文件里没有的条目会被 `_deleteSession()`
+ *     删掉并推进 `search_state.global_generation`。第 3 步删掉会话目录后，索引下一次查询
+ *     即自行收敛，不会留下命中。
+ *  3. 不该绕：绕过服务直接连库改，还会漏掉 generation 递增（游标有效性靠它判定），
+ *     反而制造出服务看不见的不一致。
+ *
+ * 历史包袱：这里曾用 `require('node:sqlite')` 直连 main.db 删表 —— 本仓是 ESM
+ * （package.json `type: module`），`require` 未定义，一调用即 ReferenceError
+ * （即日志里的「清理搜索索引失败（不阻断删除）」）；即便补上 import，表也不存在。
+ * 整步已移除。
+ */
 
 /** 读取请求 body（JSON 信封；非 JSON / 超大限流返回 null）。 */
 function readBody(req: IncomingMessage): Promise<string | null> {
@@ -229,6 +308,8 @@ function argString(args: Record<string, unknown>, key: string): string {
 export function apply(ctx: unknown): void {
   const c = ctx as {
     effect(fn: () => () => void, label?: string): void
+    /** 惰性依赖注入（dasep-meta 同款）：服务未就绪时排队，就绪后回调。 */
+    inject?: (deps: readonly string[], callback: (scoped: unknown) => void) => unknown
     webServer: {
       register(route: { kind: 'prefix'; path: string; handler: (req: unknown, res: unknown) => void | Promise<void> }): () => void
     }
@@ -239,6 +320,19 @@ export function apply(ctx: unknown): void {
   }
   const registry = c.workspaceRegistry
   const dasepConnection = c.connection
+
+  // 解析 sessionProjectionCache（清 sqlite 投影缓存域行用）：先当场试（多数情况已就绪），
+  // 没成就 ctx.inject 排队等它。刻意**不**写进模块级 inject —— 那会让整个删除桥
+  // 卡在等这个非核心服务，服务缺席时整桥不加载。
+  if (!adoptProjectionCache(c) && typeof c.inject === 'function') {
+    try {
+      c.inject(['sessionProjectionCache'], (scoped) => { adoptProjectionCache(scoped) })
+      log().debug('sessionProjectionCache 尚未就绪，已排入 inject 等待', { where: `${WHERE.file}#apply()` })
+    } catch (error: unknown) {
+      // 排不进等待队列 = sqlite 域行清理将不可用（读时自失效兜底）：error 级 + 调用栈。
+      logCatch(log(), { ...WHERE, fn: 'apply.inject' }, error, { deps: ['sessionProjectionCache'] })
+    }
+  }
 
   const respond = (res: ServerResponse, envelope: ResponseEnvelope): void => {
     res.writeHead(200, { 'content-type': 'application/json' })
@@ -334,12 +428,13 @@ export function apply(ctx: unknown): void {
         })
         // 3) 删会话目录（找不到 = 幂等成功）。
         await removeSessionDir(sessionId)
-        // 4) 清持久化投影缓存文件（json 后端；幂等）。
+        // 4) 清投影缓存：sqlite 后端域行（sessionProjectionCache 的 KvTable，非阻断）
+        //    + json 后端历史残留文件（幂等）。
+        await clearProjectionCacheRow(sessionId)
         await removeProjectionCacheFile(sessionId)
         // 5) 清 DASEP 元数据（DAO 未初始化 / 单步失败不阻断，幂等）。
         await clearMeta(sessionId)
-        // 6) 清 SQLite 搜索索引（persisted_sessions + FTS docs；表不存在 = 幂等成功）。
-        removeFromSearchIndex(sessionId)
+        // 注意：DSH 的会话搜索索引无需（也不该）在这里清 —— 派生库自愈，见上方注释。
         respond(s, {
           type: 'server-response',
           rpcId: envelope.rpcId,

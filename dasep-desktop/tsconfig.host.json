@@ -1,0 +1,21 @@
+{
+  // host/*.ts 由 DSH 通过 file:// URL 直接加载（Node 原生 type-stripping）：
+  // 没有编译步骤，也不在 dasep-desktop/tsconfig.json 的 include 里 ——
+  // 也就是说这些桥从来没被类型检查过。后果已经踩到两次：
+  //   1) dasep-session-delete 里 require('node:sqlite')（ESM 下未定义）且表不存在；
+  //   2) dasep-meta / dasep-workspaces / dasep-message-delete 里 `typeof payload`
+  //      自引用（TDZ）→ 每次请求 400。
+  // 本配置把 host 目录纳入检查：`pnpm typecheck:host`（noEmit，只把关不产出）。
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": ["es2024"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["host"]
+}

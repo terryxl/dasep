@@ -45,16 +45,35 @@ const RUNTIME_CONTEXT_ENABLED = true
  *  - danger-full-access：围栏关闭、全部本地文件可读写，**不要**再传 escalation 参数；
  *  - `{{cwd}}` 由 DSH 装配时插值成当前工作区路径。
  *
+ * 另含一条**与档位无关、三档都注入**的常驻约束：`send_message` / `interrupt_agent` /
+ * `list_agents` 只用于跟 **agent** 通信，绝不面向人类用户；根会话没创建子代理时这三个工具
+ * **没有任何合法目标**。起因（2026-10-14）：根会话只收到「你好」，模型却调 `send_message`
+ * `agent_id: "user"` → `subagent "user" is unavailable` 并重试一次 —— 弱模型把「回复用户」
+ * 误判成「给子代理发消息」；而 vendor 为 KB cache 前缀稳定**刻意**让工具目录恒定
+ * （该包 README：「父级与可继续子级继承相同的 send_message 定义和顺序」），把「什么时候不该用」
+ * 的判断责任推给了模型，故在提示词里兜一层。
+ * ⚠️ 这半条规则必须**双向**写全：子代理的官方用法正是 `send_message({agent_id: <父级>})` 回传结果
+ * （见 vendor 子代理系统提示），本段是进程级替换、**子代理会话也读得到** —— 只写「只能发给自己
+ * spawn 的子级」会让子代理该发不发。
+ *
  * 文本与 dasep-skill-guard 的 `tools/pre-execute` 拦截保持一致：只读档下写 / 命令类工具会被
  * `{ kind: 'deny' }` **一步硬拦**（不弹授权），模型收到拒绝结果后不应自行重试。workspace-write
  * 档的越界写不经过 skill-guard（它只管只读档），由 fs-sandbox 围栏 + 提权审批处理。
  */
 function buildRuntimeContextText(): string {
   const mode: SandboxMode = getSandboxMode()
+
+  /** 三档共用的 agent 通信约束（见上方文件头说明；只读档下这三个工具被矩阵 hide，仍保留以便切档后立即生效）。 */
+  const AGENT_MESSAGING_NOTE = [
+    'Agent-messaging tools (`send_message`, `interrupt_agent`, `list_agents`) exist to talk to agents, never to the human. The only valid `agent_id` is a direct subagent you started yourself — or, when you are yourself a subagent, the agent that started you (send your result back to it that way).',
+    'Never target the user: no agent named `user` exists, and `send_message` can never deliver anything to the human. A session that has started no subagent has no valid target at all — to answer the user, write plain text in your reply instead of calling a tool.',
+  ].join('\n')
+
   if (mode === 'read-only') {
     return [
       'Current DASEP permission: read-only. You may read files and search the web, but you must NOT create, modify, or delete any files, nor execute any commands or code, nor fetch web pages (web_fetch), nor install/manage plugins.',
       'Any file-modifying or command-executing tool call is blocked outright — no approval is offered for it. Do not retry the blocked call yourself; ask the user to switch the permission mode to "workspace-write" or "danger-full-access" if the operation is genuinely needed.',
+      AGENT_MESSAGING_NOTE,
     ].join('\n')
   }
   if (mode === 'danger-full-access') {
@@ -62,6 +81,7 @@ function buildRuntimeContextText(): string {
       'Current DASEP permission: danger-full-access (full access). The sandbox fence is OFF: you may directly read, create, modify, and delete files anywhere the user account can reach, and execute any command. Do NOT pass `sandbox_permissions` or `justification` — nothing is confined here, so escalating is meaningless.',
       'One exception asks for approval even here: writing DASEP\'s own protected config (e.g. `~/.dasep/config/**`, `~/.dasep/dsh/profiles/**`, `credentials.yaml`, `*cordis.patch.yml`) and installing/managing plugins. When such a call is pending approval, stop and wait for the user — never edit those files around the gate.',
       'If the session is switched to read-only, any file-modifying or command-executing tool call is blocked outright; do not retry it yourself — ask the user to switch the permission mode back if the operation is needed.',
+      AGENT_MESSAGING_NOTE,
     ].join('\n')
   }
   // workspace-write（部署默认档）
@@ -70,6 +90,7 @@ function buildRuntimeContextText(): string {
     'If (and only if) a genuinely required file write falls outside the workspace, retry that exact same call once with `sandbox_permissions: "danger-full-access"` AND a one-sentence `justification` — pass BOTH together; a lone `justification` is rejected as malformed. The user is asked to approve that single call; if it is rejected, stop and explain instead of working around it.',
     'Some calls inside the workspace still require one approval before they run: dangerous/irreversible commands (`rm -rf`, `git reset --hard`, `git clean -fdx`, `git push --force`, `Remove-Item -Recurse`, `chmod`/`reg`/`sudo`-style system changes), networked commands (`npm/pnpm install`, `git push`, `curl`/`wget`/`iwr`, `pip install`), the `web_fetch` tool, installing/managing plugins, and any write to DASEP\'s own protected config (`~/.dasep/config/**`, `~/.dasep/dsh/profiles/**`, `*cordis.patch.yml`, `.git/`). Each approval covers that single call only. When one of these is pending approval, stop and wait for the user\'s decision — do not retry the call, do not paper over it with a different command, and if it is rejected, stop and explain.',
     'If the session is switched to read-only, any file-modifying or command-executing tool call is blocked outright; do not retry it yourself — ask the user to switch the permission mode back if the operation is needed.',
+    AGENT_MESSAGING_NOTE,
   ].join('\n')
 }
 

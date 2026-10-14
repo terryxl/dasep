@@ -1141,17 +1141,39 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     return createPromiseRef.current;
   }, []);
 
-  // 新会话窗口（无 activeId）→ 首次进入立即建真实会话，沿用整个窗口生命周期。
-  useEffect(() => {
-    if (activeId) return;
-    let cancelled = false;
-    void createSessionOnce().then((sid) => {
-      if (!cancelled && sid) setActiveId(sid);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeId, createSessionOnce]);
+  // 把当前模型选择同步到指定会话（DSH 无模型参数，只用全局默认 agentDefaultModel，
+  // 用户显式选择的模型必须经 session/selectModel 持久化到该会话上）。
+  // 抽成独立函数：既在「会话就绪」effect 里补同步（选模型时会话还没建、selectModel 漏同步），
+  // 也在 submit「本轮才创建会话」时**先 await 再 prompt**，避免首条消息用默认模型。
+  const syncModelToSession = useCallback((sid: string): Promise<void> => {
+    const sel = getModelSelection();
+    if (!sel) return Promise.resolve();
+    return client
+      .selectModel({
+        sessionId: sid,
+        provider: sel.provider,
+        model: sel.model,
+        ...(sel.reasoningEffort === undefined ? {} : { reasoningEffort: sel.reasoningEffort }),
+      })
+      .then(() =>
+        log.info("会话就绪，已同步当前模型到 DSH", {
+          op: "apply",
+          where: "useChatSession.ts#syncModelToSession",
+          fields: { sessionId: sid, provider: sel.provider, model: sel.model },
+        }),
+      )
+      .catch((err: unknown) =>
+        log.warn("同步当前模型到会话失败", {
+          op: "apply",
+          where: "useChatSession.ts#syncModelToSession",
+          fields: errorFields(err, { sessionId: sid, provider: sel.provider, model: sel.model }),
+        }),
+      );
+  }, []);
+
+  // 注：新会话窗口（无 activeId）**不再**在挂载时立即建真实会话 —— 否则点「新建会话」
+  // 就会在侧栏/浮层凭空多出一个空任务（用户预期「第一次发起对话时才创建」）。现在
+  // 会话完全延迟到 submit 里首次发送时创建（见 submit 的 createSessionOnce 分支）。
 
   // activeId 确定后开流。
   useEffect(() => {
@@ -1169,31 +1191,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         reasoningEffort: sel?.reasoningEffort ?? null,
       },
     });
-    // 会话就绪后，把当前模型选择补同步给 DSH（若选模型时会话未建、selectModel 漏同步）：
-    // DSH 无模型参数，聊天只用全局默认（agentDefaultModel），必须经 session/selectModel 持久化。
-    if (sel) {
-      client
-        .selectModel({
-          sessionId: activeId,
-          provider: sel.provider,
-          model: sel.model,
-          ...(sel.reasoningEffort === undefined ? {} : { reasoningEffort: sel.reasoningEffort }),
-        })
-        .then(() =>
-          log.info("会话就绪，已同步当前模型到 DSH", {
-            op: "apply",
-            where: "useChatSession.ts#activeId",
-            fields: { sessionId: activeId, provider: sel.provider, model: sel.model },
-          }),
-        )
-        .catch((err: unknown) =>
-          log.warn("同步当前模型到会话失败", {
-            op: "apply",
-            where: "useChatSession.ts#activeId",
-            fields: errorFields(err, { sessionId: activeId, provider: sel.provider, model: sel.model }),
-          }),
-        );
-    }
+    // 会话就绪后，把当前模型选择补同步给 DSH（若选模型时会话未建、selectModel 漏同步）。
+    void syncModelToSession(activeId);
     return () => {
       followCloseRef.current?.();
       followCloseRef.current = null;
@@ -1202,7 +1201,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         reconnectTimerRef.current = null;
       }
     };
-  }, [activeId, startFollow]);
+  }, [activeId, startFollow, syncModelToSession]);
 
   /* ── 动作 ── */
 
@@ -1225,6 +1224,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         sid = await createSessionOnce();
         if (!sid) return false;
         setActiveId(sid);
+        // 会话是本轮才创建的：把当前模型选择同步到它上面再 prompt。
+        // 「会话就绪」effect 的补同步是 fire-and-forget，可能晚于 prompt 才到达 → 首条消息
+        // 会落到 DSH 默认模型。这里先 await 同步完成，保证第一条提问就用用户选中的模型。
+        await syncModelToSession(sid);
       }
       const requestId = crypto.randomUUID();
       log.info("发起聊天", {
@@ -1308,7 +1311,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         return false;
       }
     },
-    [activeId, createSessionOnce, flush, messages.length, status],
+    [activeId, createSessionOnce, flush, messages.length, status, syncModelToSession],
   );
 
   const cancel = useCallback(() => {
