@@ -175,6 +175,8 @@ DSH 运行时可被 DASEP 插件（`host/dasep-*.ts`，经 profile patch 挂载�
 | 7 | `dasep-common/src/types/storage.types.ts`                     | `ISessionMetaStore.remove` 注释同步为「真删、幂等」语义                                                                  | 修改（DASEP 侧） |
 | — | `vendor/deepseek-harness/**`                                   | **不改动**（前端 `sessionListStore.ts` 复用现有 `markSessionLocallyDeleted`，无需改动）                             | 不动          |
 
+> **2026-10-14 增补**：`sessionListStore.ts` 后来还是改了 —— 真删除路径新增 `markSessionDeleted`（墓碑，localStorage 持久化），原因见 §5.2 第 1 条的实测修正（`session/list` 的 live 分支会让已删会话在 DSH 重启前一直被返回）。归档路径仍用 `markSessionLocallyDeleted` 不变。
+
 ## 5. DSH 的会话缓存与对删除的影响
 
 ### 5.1 DSH 有哪些会话缓存
@@ -204,6 +206,15 @@ DSH 运行时可被 DASEP 插件（`host/dasep-*.ts`，经 profile patch 挂载�
 
 1. **不会让被删会话「复活」**：列表 / 工作空间索引从 `sessionPersistence`（扫描 session log 文件）重建，缓存不是权威；log 文件删除后，缓存记录读时 identity 对不上 → 视为未缓存 → 无害。
 
+   **⚠️ 2026-10-14 实测修正：这条只对持久化分支成立，`session/list` 还有 live 分支，且 live 会话删文件后不会消失。** `session/list` 的真实取数路径是 `session-controller/src/list.ts#ApiSessionList.list()` → `session-query/src/corpus.ts#SessionCorpus.listSessions()`，取数 = **持久化扫描 ∪ live 会话**：
+
+   * 持久化分支：`session-persistence-jsonl#list()` 每次扫盘 + `pendingEntries()`（本进程「已创建未落盘」会话）——文件删了确实就没了；
+   * **live 分支：`ctx.sessions.list()` 对本进程 attach 过的会话对象无条件收录**。`archiveSession` 只停活动 + 把会话移出分组界面（registry 归档集合），**不把 live 对象从 `ctx.sessions` 驱逐**（`core/session/src/index.ts` 的 `detachEntered` 是私有方法，无公开 API，见 §7 方案 C 注）。
+
+   于是：**只要会话在本 DSH 进程内被打开过一次，删掉文件后 `session/list` 在 DSH 重启前仍会返回它**（僵尸记录），前端一刷新列表它就「复活」，点击还会把会话重新 attach（重开 → 回到 live 集合 → 彻底复活）。2026-10-14 实测：两个会话的目录 / 投影缓存行 / 元数据全部删除成功，`session/list` 仍返回两条，20:21 被浮层重新打开了一次。
+
+   **缓解（已在 DASEP 侧落地）**：`sessionListStore.markSessionDeleted(id)` —— 真删除时记**墓碑**（localStorage 持久化，key `dasep.sessionList.deletedTombstones`），`fetchAll` 拉回的列表一律先过滤墓碑 id；服务端不再返回某 id 时墓碑自动过期清理（DSH 重启后即如此）。归档路径（可撤销）继续走 `markSessionLocallyDeleted`，**不**记墓碑，否则浮层「已归档」行与撤销归档会失效。彻底清除僵尸仍需重启 DSH 进程（registry 从磁盘重建，删除的会话自然消失）。
+
 2. **孤儿缓存会残留**（已处理）：删除流程第 ③ 步「清投影缓存」同时清 sqlite 域行（`u_session_projcache_sessions`，经 `sessionProjectionCache` 的 KvTable.delete）与 json 后端历史残留文档；服务未就绪/单步失败不阻断删除（非权威缓存，读时 identity 校验自失效），但会落日志。
 
    **会话键必须用「全键」形态，且只规范化一次**（2026-10-14 实测踩过双前缀坑）：前端传来的 `sessionId` 本身就是全键 `session-<uuid>`（与目录名、域 key、workspace `sessionIds` 同形态）。删除桥的 handler 入口用 `canonicalSessionKey()` 统一规范化（裸 uuid 自动拼前缀、全键原样），后续目录名 / json 文件名 / KvTable.delete **直接用规范键**。此前三处写成 `session-${sessionId}` 对全键输入叠出 `session-session-…`，目录与域行**全部静默不命中**，而 `clearMeta`（用原样键）却删成功——表现恰是「我们的 `dasep_*` 表清了、DSH 的目录和 `u_session_projcache_sessions` 行都在」且全程无报错日志。回归用例见 `.workbuddy/scratch/probe-session-delete-e2e.mjs`（场景 B = 全键入参）。
@@ -228,7 +239,7 @@ DSH 运行时可被 DASEP 插件（`host/dasep-*.ts`，经 profile patch 挂载�
 
 * **并发写**：删除前必须已归档且无运行活动（`archiveSession` 的 `stopActivity` 已兜底），避免删除正在追加的文件。
 
-* **一致性**：删文件后 live follow 流 / 投影缓存可能短暂持有该会话，删除后让前端断开 follow 并刷新列表；重启后 DSH registry 自动重建索引，不会复活。
+* **一致性**：删文件后 live follow 流 / 投影缓存可能短暂持有该会话；删除后让前端断开 follow 并刷新列表；重启后 DSH registry 自动重建索引，不会复活。**⚠️ 2026-10-14 修正：「刷新列表」本身不会让 `session/list` 停止返回已删会话 —— 它的 live 分支在 DSH 重启前一直收录本进程 attach 过的会话（见 §5.2 第 1 条修正）。刷新前必须先有前端墓碑过滤（`markSessionDeleted`），否则刷新 = 把僵尸拉回界面。**
 
 * **撤销语义**：如需「可撤销删除」，走「归档 + 30 秒内撤销」两段式，撤销仅调 `unarchiveSession`；超时后后台真删。
 

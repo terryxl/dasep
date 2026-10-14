@@ -129,8 +129,10 @@ async function fetchAll(): Promise<void> {
   // 墓碑过滤：真删除过的会话，即便 DSH 在重启前仍把僵尸记录返回来，也不进任何界面。
   const visible =
     deletedTombstones.size === 0 ? sessionsResult : sessionsResult.filter((s) => !deletedTombstones.has(s.sessionId));
-  // 服务端已不再返回的墓碑 = 过期（DSH 重启后僵尸消失），顺手清掉防止 localStorage 无限增长。
-  pruneTombstones(visible);
+  // ⚠️ 传**未过滤的服务端原始结果**，不能传 `visible`：僵尸仍在服务端返回 ⇒ 必然不在
+  // `visible` 里 ⇒ 会被误判「已过期」当场清掉，墓碑等于没记（下一次 refresh 就复活）。
+  // 「过期」的判据是「服务端不再返回」，不是「界面不显示」。
+  pruneTombstones(sessionsResult);
   state = { ...state, sessions: visible, metaRows };
   emit();
 }

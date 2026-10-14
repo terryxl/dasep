@@ -964,6 +964,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setStatus("loading");
     setError(null);
     setErrorKind(null);
+    // 切换/重开会话必须同步清除「执行中」态：否则上一会话卡在 working 的冻结态
+    // 会原样带到新会话视图（尤其「首问即失败」导致 working 未被 turn/end 清零时），
+    // 表现为新会话一进来就停在「思考执行」扫描态、无法交互。
+    setWorking(false);
+    setStopped(false);
     // ⚠️ 这里必须**同步** commit，不能走 flush()（RAF 合并提交）：flush 会把「清空消息」
     // 推迟到下一帧，而 setActiveId 是立即提交的 —— 中间那一帧就是「旧会话消息 + 新会话 key」，
     // 旧消息会重挂并重放淡入动画。同步 commit 后，清空与换会话落在同一批更新里。
@@ -990,6 +995,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           setError(err === undefined ? "会话实时流已断开，请重试" : friendlyModelError(err));
           setErrorKind("error");
           setStatus("error");
+          // 断流且重连耗尽：本轮若正在执行（working=true）必须主动清零，
+          // 否则 ExecutionBlock 会永久停在「思考执行」扫描态、Composer 卡在停止按钮无法重试。
+          setWorking(false);
+          setStopped(false);
           // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
           return;
         }
@@ -1301,6 +1310,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           });
           setError("模型未响应：请检查模型配置与网络连接（API Key / 服务商 / 网络），可点击重试本消息");
           setErrorKind("error");
+          // 关键：超时即「后端未在 30s 内收敛」，若只设错误而不清 working，
+          // ExecutionBlock 会永久停在「思考执行」扫描态（active 持续为真），
+          // Composer 也卡在停止按钮、无法发送/重试。主动清零执行态，让卡片折叠、恢复可交互。
+          setWorking(false);
+          setStopped(false);
           // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
         }, MODEL_RESPONSE_TIMEOUT_MS);
         pendingRef.current = { requestId, timer, fired: false };
@@ -1326,10 +1340,15 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const cancel = useCallback(() => {
     const sid = activeId;
     if (!sid) return;
+    // 先清掉「等待首回复」超时挂起：避免后端已收敛（turn/end aborted）但 30s 超时未到时误报「模型未响应」。
+    clearPending();
+    // 乐观清零执行态：即便后端卡死、永远不回 turn/end，点击「停止」也能立即解冻
+    // （折叠执行块、Composer 恢复可发送），不必傻等 30s 超时兜底。
+    setWorking(false);
     void client.cancel({ sessionId: sid }).catch((e: unknown) => {
       log.warn("取消运行失败", { op: "cancel", where: "useChatSession#cancel", fields: errorFields(e) });
     });
-  }, [activeId]);
+  }, [activeId, clearPending]);
 
   /** 重试打开会话历史流：错误/断流后重新 follow（对齐 DSH openState 的 error → retry 入口）。 */
   const retryOpen = useCallback(() => {
