@@ -13,16 +13,21 @@ const SummaryDialog = lazy(() => import("./SummaryDialog"));
 import { tagColorVar, type ChatTag } from "../../data/chatTags";
 import type { ChatMessage, ChainEntry } from "./useChatSession";
 import VirtualTurnList, { type VirtualTurnListHandle } from "./VirtualTurnList";
-import { useTurns, type Turn, type TurnStep } from "./turn/useTurns";
+import { useTurns, type Turn } from "./turn/useTurns";
+import { useChatProjection } from "./projection/useChatProjection";
+import type { ProjectionEvent, ProjectionUsage, TurnProjection } from "./projection/chatProjection";
+import { groupTurn, type ProcessGroup } from "./projection/processGroups";
+import { useApprovalPendings } from "../../data/approvalPendings";
 import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
 import { createRpcClient } from "../../dsh/client.ts";
 import { MessageErrorBoundary } from "./MessageErrorBoundary";
 import type { MessageMetaRow } from "dasep-common";
+import type { ApprovalAskView } from "dasep-common";
 import { getModelSelection } from "../../data/modelStore.ts";
 import { errorFields, uiLogger } from "../../dsh/log.ts";
 import { splitQuote, type QuoteInfo, type QuoteRef } from "./quoteCodec";
-import { useThinkingChainEnabled } from "../../data/thinkingChainStore";
+import { useProcessDisplayMode, type ProcessDisplayMode } from "../../data/thinkingChainStore";
 import { toast } from "../../data/toastStore";
 import { getSessionListSnapshot, subscribeSessionList } from "../../data/sessionListStore";
 import type { MessageSelection, SelectionMode } from "./message-selection/useMessageSelection";
@@ -43,8 +48,8 @@ const REGEN_CONFIRM_TIMEOUT_MS = 20_000;
 
 // 稳定空数组常量：memo 浅比较要求引用稳定，内联 [] 每次渲染都是新引用（会让子组件白重渲染）。
 // 注意只读使用，绝不原地改。
-const EMPTY_REASONINGS: { title: string; detail: string; at: number }[] = [];
-const EMPTY_STEPS: TurnStep[] = [];
+/** 稳定空数组常量：过程分组 memo 浅比较要求引用稳定。 */
+const EMPTY_GROUPS: ProcessGroup[] = [];
 
 /**
  * 消息/会话元数据统一 RPC 实例（模块级单例）。
@@ -77,6 +82,7 @@ const metaRpc = createRpcClient();
 export default function ChatHistory({
   messages,
   chain,
+  events,
   streaming,
   working,
   stopped,
@@ -102,6 +108,8 @@ export default function ChatHistory({
   messages: ChatMessage[];
   /** 会话调用链（思考 / 工具调用 / 工具结果 / 临时输出），用于内联执行过程块。 */
   chain: ChainEntry[];
+  /** 会话原始事件（投影层唯一输入；useChatSession.events）。P0-A：过程展示从事件投影。 */
+  events: readonly ProjectionEvent[];
   /** 是否正在流式输出（决定执行过程块展开/折叠）。 */
   streaming: boolean;
   /** 当前是否有正在执行的轮次（提交后 → true，该轮结束 turn/end → false）。 */
@@ -243,8 +251,8 @@ export default function ChatHistory({
 
   // 把扁平 messages + chain 聚合成轮次（用户提问 → 执行过程 → AI 回复）。
   const turns = useTurns(messages, chain, streaming, working);
-  // 「思考执行链」开关：关闭时折叠块只显示最后一次思考，开启时完整展示。
-  const thinkingChainEnabled = useThinkingChainEnabled();
+  // 工作步骤展示模式：简洁省略过程，标准/详细/完全展开逐级展开（见 thinkingChainStore）。
+  const processMode = useProcessDisplayMode();
 
   /** 一次跳转尝试：目标已在 DOM 里就滚动 + 描边，返回是否命中。 */
   const tryJumpToSeq = useCallback(
@@ -405,9 +413,49 @@ export default function ChatHistory({
   const viewTurns = turns.filter((t) => !isHiddenTurn(t));
   viewTurnsRef.current = viewTurns;
 
+  // 轮次稳定 key（user 消息 id 优先；欢迎语等无 user 的轮用 ai 消息 id）。
+  const turnIdOf = (t: Turn): string => t.userMsg?.id ?? t.aiMsg?.id ?? "";
+
+  // ── 投影层接入（P0-A）：过程展示（思考 / 工具卡片 / 分组摘要）改由事件投影驱动，
+  //    不再依赖 useTurns 的「messages + chain 靠 seq 对齐」。
+  const projection = useChatProjection(events);
+  // user 消息 seq → 投影轮（轮次配对锚点：消息层的轮边界仍由 messages 表达）。
+  // 投影轮对象引用稳定（projectChat 复用签名）→ MessageRow 内部按 projectTurn 引用
+  // 惰性计算 groups/usage/interrupted，流式期间历史轮 memo 不失效。
+  const projByUserSeq = useMemo(() => {
+    const m = new Map<number, TurnProjection>();
+    for (const pt of projection.turns) {
+      for (const n of pt.nodes) {
+        if (n.kind === "user" && n.seq > 0) m.set(n.seq, pt);
+      }
+    }
+    return m;
+  }, [projection]);
+  const projectTurnOf = (t: Turn): TurnProjection | undefined =>
+    t.userMsg?.seq != null ? projByUserSeq.get(t.userMsg.seq) : undefined;
+
+  // ── P1-C：挂起审批（供工具卡片内嵌「允许 / 拒绝」按钮；PermissionAskBar 兜底保留）──
+  const pendingAsks = useApprovalPendings(metaRpc, sessionId);
+  const respondApproval = useCallback(
+    (askId: string, allow: boolean) => {
+      log.info(allow ? "卡片允许" : "卡片拒绝", {
+        op: allow ? "grant" : "reject",
+        where: "components/chat/ChatHistory.tsx#respondApproval",
+        fields: { sessionId, id: askId },
+      });
+      void metaRpc.approvalRespond(askId, allow).catch((err: unknown) => {
+        log.warn("卡片回应授权失败", {
+          op: "respond",
+          where: "components/chat/ChatHistory.tsx#respondApproval",
+          fields: errorFields(err, { sessionId, id: askId }),
+        });
+      });
+    },
+    [sessionId],
+  );
+
   // P1-3：不再做「整轮收起」——老轮的思考/工具链由 ExecutionBlock 按轮默认折叠（只留一行标题），
   // 超长**正文**改由 MessageRow 的「展开全文」按条截断渲染（答案始终可见，同时省 DOM）。
-  const turnIdOf = (t: Turn): string => t.userMsg?.id ?? t.aiMsg?.id ?? "";
 
   // 渲染单个轮次（user + ai 消息）。虚拟列表模式与非虚拟模式共用。
   const renderTurn = (turn: Turn, _ti: number) => {
@@ -439,12 +487,6 @@ export default function ChatHistory({
               {turn.aiMsg && (
                 <MessageRow
                   msg={turn.aiMsg}
-                  reasoning={
-                    thinkingChainEnabled
-                      ? (turn.reasonings[0]?.detail ?? null)
-                      : (turn.reasonings[turn.reasonings.length - 1]?.detail ?? null)
-                  }
-                  extraReasonings={thinkingChainEnabled ? turn.extraReasonings : EMPTY_REASONINGS}
                   sessionId={sessionId}
                   metaEpoch={metaEpoch}
                   metaRow={metaRows?.get(turn.aiMsg.messageId ?? "") ?? null}
@@ -461,7 +503,12 @@ export default function ChatHistory({
                   selected={selection.isSelected(turn.aiMsg.id)}
                   onToggleSelect={getToggleCb(turn.aiMsg!.id)}
                   onRequestSelect={getRequestSelectCb(turn.aiMsg!.id)}
-                  executionSteps={thinkingChainEnabled ? turn.steps : EMPTY_STEPS}
+                  // P0-A/P0-B：过程展示由事件投影派生（工具卡片 / 分组摘要），取代 chain 的 TurnStep。
+                  // 传投影轮引用（稳定）→ MessageRow 内部惰性计算 groups/usage/interrupted，memo 有效。
+                  projectTurn={projectTurnOf(turn)}
+                  processMode={processMode}
+                  approvalAsks={pendingAsks}
+                  onRespondApproval={respondApproval}
                   finalAnswer={turn.finalAnswer}
                   active={turn.active}
                   stopped={stopped === true && turn === turns[turns.length - 1]}
@@ -765,8 +812,6 @@ export default function ChatHistory({
 
 const MessageRow = memo(function MessageRow({
   msg,
-  reasoning,
-  extraReasonings,
   sessionId,
   tagOptions,
   onQuote,
@@ -781,7 +826,10 @@ const MessageRow = memo(function MessageRow({
   selected,
   onToggleSelect,
   onRequestSelect,
-  executionSteps,
+  projectTurn,
+  processMode,
+  approvalAsks,
+  onRespondApproval,
   finalAnswer,
   active,
   stopped,
@@ -792,10 +840,6 @@ const MessageRow = memo(function MessageRow({
   onRegenerate,
 }: {
   msg: ChatMessage;
-  /** 第一次模型回复的思考过程（来自 useTurns，覆盖 msg.reasoning）。 */
-  reasoning?: string | null;
-  /** 其余每次模型回复的思考过程，各自一条、与「思考过程」同级。 */
-  extraReasonings?: { title: string; detail: string; at: number }[];
   sessionId: string | null;
   tagOptions: readonly ChatTag[];
   /** 引用回复：把本条作为引用上下文交给页面（含 messageId/seq/role）。 */
@@ -819,8 +863,15 @@ const MessageRow = memo(function MessageRow({
   onToggleSelect?: () => void;
   /** 点单条动作入口：进入多选并选中本条（收藏/取消收藏/删除）。 */
   onRequestSelect?: (mode: "favorite" | "unfavorite" | "delete") => void;
-  /** 本轮执行过程步骤（仅 AI 消息传入）。 */
-  executionSteps?: TurnStep[];
+  /** 本轮的投影轮（P0-A：事件投影的结果；引用稳定 → 内部惰性计算，memo 有效）。
+   *  undefined = 消息轮没有对应投影轮（欢迎语 / 配对失败）→ 过程区不渲染。 */
+  projectTurn?: TurnProjection | null;
+  /** 展示模式（P1-B）。 */
+  processMode?: ProcessDisplayMode;
+  /** 当前会话挂起审批（P1-C：卡片内嵌允许/拒绝）。 */
+  approvalAsks?: readonly ApprovalAskView[] | null;
+  /** 回应审批（P1-C）。 */
+  onRespondApproval?: (askId: string, allow: boolean) => void;
   /** 模型是否正在输出最终答案（非思考/工具阶段；仅 AI 消息传入）。 */
   finalAnswer?: boolean;
   /** 该轮是否正在执行（当前活跃轮次；仅 AI 消息传入）。 */
@@ -846,6 +897,25 @@ const MessageRow = memo(function MessageRow({
 }) {
   // 流式条目（未定稿）id 为 stream:*：回复未完成时不显示操作按钮。
   const isStreaming = msg.id.startsWith("stream:");
+  // ── P0-A/P1-A/P1-D/P2-C：按投影轮引用惰性派生过程展示数据（引用稳定 → memo 有效）。
+  const pt = projectTurn ?? null;
+  const processGroups = useMemo<ProcessGroup[]>(
+    () => (pt && processMode !== "compact" ? groupTurn(pt) : EMPTY_GROUPS),
+    [pt, processMode],
+  );
+  const usage = useMemo<ProjectionUsage | null>(() => {
+    if (!pt) return null;
+    let u: ProjectionUsage | null = null;
+    for (const n of pt.nodes) {
+      if (n.kind === "assistant-step" && n.usage) u = n.usage;
+    }
+    return u;
+  }, [pt]);
+  const interruptedBody = useMemo<boolean>(() => {
+    if (!pt) return false;
+    if (pt.status === "aborted" || pt.status === "interrupted") return true;
+    return pt.nodes.some((n) => n.kind === "assistant-step" && n.interrupted);
+  }, [pt]);
   const [copied, setCopied] = useState(false);
   const [vote, setVote] = useState<"up" | "down" | null>(null);
   const [faved, setFaved] = useState(false);
@@ -1312,15 +1382,24 @@ const MessageRow = memo(function MessageRow({
       )}
       <div className={chat.col}>
         <ExecutionBlock
-          reasoning={reasoning ?? msg.reasoning}
-          extraReasonings={extraReasonings ?? []}
-          steps={executionSteps ?? []}
+          groups={processGroups ?? EMPTY_GROUPS}
           finalAnswer={finalAnswer ?? false}
           active={active ?? false}
           totalMs={totalMs}
           onExpand={onLoadChain}
+          mode={processMode ?? "standard"}
+          usage={usage}
+          approvalAsk={approvalAsks}
+          onRespondApproval={onRespondApproval}
         />
         <div className={chat.bubble}>{renderText(showTrans && translation !== null ? translation : parsed.body)}</div>
+        {/* P1-D：中断语义完整化——正文「说到一半」明确标记，而不只是操作行的「已停止」。 */}
+        {interruptedBody && (
+          <div className={chat.interruptedBody} aria-label="已中断" title="本轮输出被中断，保留已送达的内容">
+            {ICONS["stop"]}
+            <span>（已中断）</span>
+          </div>
+        )}
         <AttachmentCard attachments={msg.attachments} />
         <div className={chat.meta}>
           {/* 日期 + 操作按钮整组：仅在本轮「执行结束」后显示（active=false 且非流式）。

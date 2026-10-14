@@ -1,0 +1,252 @@
+/**
+ * processGroups 分组纯函数测试（P1-A）。
+ *
+ * 跑法：node --test tests/process-groups.test.ts
+ * 零测试依赖；processGroups.ts 零 runtime import。
+ *
+ * 覆盖重点：
+ *   1. 工具类别映射（read/write/edit/command/web/subagent/…）
+ *   2. 工具类别变化不拆组（read → grep → read 同组，「读取 3 次」）
+ *   3. 有正文的 assistant 回复拆组（之后重新起组）
+ *   4. 推理作为组内 reasoning 成员、不单独起组
+ *   5. 摘要排序：次数降序、同数按首现；取前三
+ *   6. 实时标题：running 工具 →「正在读取 foo.ts」；无 running → null
+ *   7. 参数摘要：字段优先级取第一个非空；空白合并；非对象 raw 兜底
+ */
+
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+
+import {
+  groupTurn,
+  summarizeToolArgs,
+  toolCategory,
+  type ProcessGroup,
+} from '../dasep-desktop/src/components/chat/projection/processGroups.ts'
+import type { TurnProjection, ToolCallNode, ChatNode } from '../dasep-desktop/src/components/chat/projection/chatProjection.ts'
+
+/* ── 构造助手 ── */
+
+let SEQ = 100
+function nextSeq(): number { return ++SEQ }
+
+function tool(name: string, argsRaw: string, phase: ToolCallNode['phase'] = 'done'): ToolCallNode {
+  return {
+    kind: 'tool-call',
+    key: `tc:${nextSeq()}`,
+    seq: SEQ,
+    at: 1000 + SEQ,
+    turn: 1,
+    step: 1,
+    callId: `c-${SEQ}`,
+    name,
+    argsRaw,
+    phase,
+    resultText: '',
+    resultAt: phase === 'done' || phase === 'error' ? 2000 + SEQ : null,
+    resultIsError: phase === 'error',
+    resultCode: phase === 'error' ? 'E' : null,
+    resultReason: phase === 'error' ? 'x' : null,
+  }
+}
+
+function reasoning(text: string): ChatNode {
+  return { kind: 'assistant-step', key: `a:${nextSeq()}`, seq: SEQ, at: 1000 + SEQ, turn: 1, step: 1, text: '', reasoning: text, hasToolCalls: false, interrupted: false, usage: null }
+}
+
+function reply(text: string): ChatNode {
+  return { kind: 'assistant-step', key: `a:${nextSeq()}`, seq: SEQ, at: 1000 + SEQ, turn: 1, step: 2, text, reasoning: '', hasToolCalls: false, interrupted: false, usage: null }
+}
+
+function userNode(text: string): ChatNode {
+  return { kind: 'user', key: `u:${nextSeq()}`, seq: SEQ, at: 1000 + SEQ, turn: 1, step: 0, text }
+}
+
+function turnOf(nodes: ChatNode[], status: TurnProjection['status'] = 'completed'): TurnProjection {
+  return {
+    turn: 1,
+    key: 't:1',
+    status,
+    startSeq: nodes[0]?.seq ?? 1,
+    endSeq: status === 'completed' ? nodes[nodes.length - 1]?.seq ?? 1 : null,
+    startAt: nodes[0]?.at ?? 1000,
+    endAt: status === 'completed' ? (nodes[nodes.length - 1]?.at ?? 1000) : null,
+    endMessage: null,
+    nodes,
+    toolCount: nodes.filter((n) => n.kind === 'tool-call').length,
+    signature: 'x',
+  }
+}
+
+const summaryOf = (g: ProcessGroup): string => g.summary
+const tools = (g: ProcessGroup): ToolCallNode[] => g.members.filter((m) => m.kind === 'tool').map((m) => (m as { tool: ToolCallNode }).tool)
+
+describe('工具类别映射', () => {
+  it('高频工具名精确归类', () => {
+    assert.equal(toolCategory('read'), 'read')
+    assert.equal(toolCategory('grep'), 'read')
+    assert.equal(toolCategory('glob'), 'read')
+    assert.equal(toolCategory('write'), 'write')
+    assert.equal(toolCategory('str_replace_editor'), 'edit')
+    assert.equal(toolCategory('exec_command'), 'command')
+    assert.equal(toolCategory('bash'), 'command')
+    assert.equal(toolCategory('web_search'), 'web')
+    assert.equal(toolCategory('web_fetch'), 'web')
+    assert.equal(toolCategory('subagent'), 'subagent')
+    assert.equal(toolCategory('ask_user'), 'question')
+    assert.equal(toolCategory('plan'), 'plan')
+    assert.equal(toolCategory('whatever_unknown'), 'other')
+  })
+
+  it('前缀归类与大小写归一化', () => {
+    assert.equal(toolCategory('subagent_read-docs'), 'subagent')
+    assert.equal(toolCategory('Terminal_Execute'), 'command')
+    assert.equal(toolCategory('SearchFiles'), 'search')
+  })
+})
+
+describe('分组规则', () => {
+  it('工具类别变化不拆组：read→grep→read 同一组「读取 3 次」', () => {
+    const groups = groupTurn(turnOf([
+      tool('read', '{"path":"a.ts"}'),
+      tool('grep', '{"pattern":"x"}'),
+      tool('read', '{"path":"b.ts"}'),
+    ]))
+    assert.equal(groups.length, 1)
+    assert.equal(summaryOf(groups[0]), '读取 3 次')
+    assert.equal(groups[0].toolCount, 3)
+    assert.equal(tools(groups[0]).length, 3)
+  })
+
+  it('类别混合：read ×2 + exec_command → 「读取 2 次、命令 1 次」（次数降序）', () => {
+    const groups = groupTurn(turnOf([
+      tool('read', '{"path":"a.ts"}'),
+      tool('exec_command', '{"command":"npm test"}'),
+      tool('read', '{"path":"b.ts"}'),
+    ]))
+    assert.equal(groups.length, 1)
+    assert.equal(summaryOf(groups[0]), '读取 2 次、命令 1 次')
+  })
+
+  it('有正文的 assistant 回复拆组，回复自身进入新组', () => {
+    const groups = groupTurn(turnOf([
+      tool('read', '{"path":"a.ts"}'),
+      reply('中间输出：找到相关代码'),
+      tool('read', '{"path":"b.ts"}'),
+      reply('最终答案：完成了'),
+    ]))
+    assert.equal(groups.length, 2)
+    assert.equal(groups[0].toolCount, 1)
+    assert.equal(groups[1].toolCount, 1)
+    assert.equal(groups[1].members[0].kind, 'reply')
+  })
+
+  it('推理作为组内 reasoning 成员、不单独起组', () => {
+    const groups = groupTurn(turnOf([
+      reasoning('先看看文件结构'),
+      tool('read', '{"path":"a.ts"}'),
+    ]))
+    assert.equal(groups.length, 1)
+    assert.equal(groups[0].members[0].kind, 'reasoning')
+    assert.equal(groups[0].toolCount, 1)
+  })
+
+  it('用户节点拆组但不进过程组', () => {
+    const groups = groupTurn(turnOf([
+      userNode('第一个问题'),
+      tool('read', '{"path":"a.ts"}'),
+      userNode('第二个问题'),
+      tool('read', '{"path":"b.ts"}'),
+    ]))
+    assert.equal(groups.length, 2)
+    assert.equal(groups[0].toolCount, 1)
+    assert.equal(groups[1].toolCount, 1)
+    assert.ok(groups.every((g) => !g.members.some((m) => m.kind === 'user' as never)))
+  })
+
+  it('无过程成员（仅用户消息）→ 空数组', () => {
+    assert.equal(groupTurn(turnOf([userNode('问')])).length, 0)
+  })
+
+  it('纯回复（无工具）→ 一组、成员为 reply', () => {
+    const groups = groupTurn(turnOf([userNode('问'), reply('中间输出'), reply('最终答案')]))
+    assert.equal(groups.length, 1)
+    assert.equal(groups[0].members[0].kind, 'reply')
+    assert.equal(groups[0].toolCount, 0)
+  })
+
+  it('最后一轮最后一条有正文的回复 = 最终回复，不进过程组', () => {
+    const groups = groupTurn(turnOf([
+      tool('read', '{"path":"a.ts"}'),
+      reply('中间输出：找到相关代码'),
+      tool('read', '{"path":"b.ts"}'),
+      reply('最终答案：完成了'),
+    ]))
+    assert.equal(groups.length, 2)
+    assert.equal(groups[0].members[0].kind, 'tool')
+    assert.equal(groups[1].members[0].kind, 'reply')
+    // 最终回复（最后一个 reply 成员）被排除：groups[1] 的 reply 是中间输出
+    const replies = groups[1].members.filter((m) => m.kind === 'reply')
+    assert.equal(replies.length, 1)
+    assert.equal((replies[0] as { node: { text: string } }).node.text, '中间输出：找到相关代码')
+  })
+})
+
+describe('摘要排序', () => {
+  it('次数降序、同数按首现；只取前三', () => {
+    const groups = groupTurn(turnOf([
+      tool('read', '{}'),
+      tool('write', '{}'),
+      tool('read', '{}'),
+      tool('exec_command', '{}'),
+      tool('read', '{}'),
+      tool('write', '{}'),
+      tool('web_search', '{}'),
+      tool('write', '{}'),
+    ]))
+    // read 3、write 3、command 1、web 1 → 前三文案 = 读取 3 次、写入 3 次、命令 1 次
+    assert.equal(summaryOf(groups[0]), '读取 3 次、写入 3 次、命令 1 次')
+    // counts 全量（不止前三，供视图扩展），但已按次数降序
+    assert.deepEqual(groups[0].counts.map((c) => c.category), ['read', 'write', 'command', 'web'])
+  })
+})
+
+describe('实时标题', () => {
+  it('含 running 工具 → 「正在读取 foo.ts」', () => {
+    const groups = groupTurn(turnOf([
+      tool('read', '{"path":"foo.ts"}', 'running'),
+      tool('read', '{"path":"b.ts"}'),
+    ]))
+    assert.equal(groups[0].active, true)
+    assert.equal(groups[0].liveTitle, '正在读取 foo.ts')
+  })
+
+  it('全部完成 → active=false、liveTitle=null', () => {
+    const groups = groupTurn(turnOf([tool('read', '{"path":"a.ts"}')]))
+    assert.equal(groups[0].active, false)
+    assert.equal(groups[0].liveTitle, null)
+  })
+})
+
+describe('参数人话摘要', () => {
+  it('字段优先级：file_path 在 path 前', () => {
+    assert.equal(summarizeToolArgs('{"path":"x","file_path":"/a/b.ts"}'), '/a/b.ts')
+  })
+
+  it('空白合并 + 首尾去白', () => {
+    assert.equal(summarizeToolArgs('{"command":"  npm   test  "}'), 'npm test')
+  })
+
+  it('非 JSON raw 兜底：截断到 200 字', () => {
+    const raw = 'x'.repeat(300)
+    assert.equal(summarizeToolArgs(raw).length, 201)
+  })
+
+  it('无命中字段 → 空串', () => {
+    assert.equal(summarizeToolArgs('{"foo":1,"bar":2}'), '')
+  })
+
+  it('对象值 JSON.stringify', () => {
+    assert.equal(summarizeToolArgs('{"queries":["a","b"]}'), '["a","b"]')
+  })
+})

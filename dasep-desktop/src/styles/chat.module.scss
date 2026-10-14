@@ -1671,3 +1671,337 @@
   border-color: var(--brand, #5b6cff);
   color: var(--text);
 }
+
+/* ═══ 工具调用卡片（P0-B/P0-C）═══ */
+.toolCard {
+  width: 100%;
+  border: 1px solid var(--white-14, rgba(255, 255, 255, 0.14));
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  margin: 2px 0;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+.toolCard:hover {
+  border-color: var(--white-25, rgba(255, 255, 255, 0.25));
+}
+/* 状态色：失败红 / 中断灰 / 运行中品牌色 / 完成绿（左边条） */
+.toolCard-error {
+  border-left: 3px solid #ef4444;
+}
+.toolCard-interrupted {
+  border-left: 3px solid #64748b;
+  opacity: 0.82;
+}
+.toolCard-running {
+  border-left: 3px solid var(--brand, #5b6cff);
+}
+.toolCard-done {
+  border-left: 3px solid #10b981;
+}
+/* 头行：图标 + 工具名 + 人话摘要 + 状态 + 箭头 */
+.toolCardHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  color: var(--text-2, #c8cdd5);
+  min-width: 0;
+  svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+}
+.toolCardIcon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-3, #9aa3b2);
+  flex-shrink: 0;
+}
+.toolCardIconLive {
+  animation: execBreath 1.4s ease-in-out infinite;
+  transform-origin: center;
+  color: var(--brand, #5b6cff);
+}
+.toolCardName {
+  font-weight: 600;
+  color: var(--text, #e6e8eb);
+  flex-shrink: 0;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+.toolCardSummary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3, #9aa3b2);
+}
+.toolCardPhase {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-3, #9aa3b2);
+}
+.toolCardPhase-running {
+  color: var(--brand, #5b6cff);
+}
+.toolCardPhase-done {
+  color: #10b981;
+}
+.toolCardPhase-error {
+  color: #ef4444;
+}
+.toolCardPhase-interrupted {
+  color: #94a3b8;
+}
+.toolCardCaret {
+  flex-shrink: 0;
+  display: inline-flex;
+  svg {
+    transform: rotate(-90deg);
+    transition: transform 0.15s;
+  }
+}
+.toolCardCaret.caretOpen svg {
+  transform: rotate(0deg);
+}
+/* 卡片体：参数 + 结果 + 审批 */
+.toolCardBody {
+  padding: 4px 10px 8px;
+  border-top: 1px dashed var(--white-10, rgba(255, 255, 255, 0.1));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+.toolCardSection {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.toolCardSectionTitle {
+  font-size: 11px;
+  color: var(--text-3, #9aa3b2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.toolCardPre {
+  margin: 0;
+  padding: 6px 8px;
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #c8cdd5);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.toolCardResult {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.toolCardResult-error {
+  border-radius: 6px;
+}
+.toolCardResultHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.toolCardResultHead .toolCardSectionTitle {
+  flex: 1;
+  min-width: 0;
+}
+.toolCardCopy,
+.toolCardExpandAll {
+  border: none;
+  background: transparent;
+  color: var(--text-3, #9aa3b2);
+  font-size: 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  svg {
+    width: 12px;
+    height: 12px;
+  }
+}
+.toolCardCopy:hover,
+.toolCardExpandAll:hover {
+  color: var(--text, #e6e8eb);
+  background: rgba(255, 255, 255, 0.06);
+}
+.toolCardResultScroll {
+  max-height: 200px;
+  overflow-y: auto;
+  border-radius: 6px;
+}
+.toolCardErrorCode {
+  font-size: 11px;
+  color: #ef4444;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  padding: 2px 0 0;
+}
+.toolCardResultWaiting {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3, #9aa3b2);
+  font-size: 12px;
+  padding: 2px 0;
+}
+/* P1-C：卡片内嵌审批按钮 */
+.toolCardApproval {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(91, 108, 255, 0.08);
+  border: 1px solid rgba(91, 108, 255, 0.25);
+  font-size: 12px;
+}
+.toolCardApprovalReason {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2, #c8cdd5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toolCardApprovalActions {
+  display: inline-flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.toolCardAllow,
+.toolCardDeny {
+  border-radius: 6px;
+  padding: 3px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+.toolCardAllow {
+  background: #10b981;
+  color: #06281d;
+  font-weight: 600;
+}
+.toolCardAllow:hover {
+  background: #34d399;
+}
+.toolCardDeny {
+  background: transparent;
+  border-color: var(--white-25, rgba(255, 255, 255, 0.25));
+  color: var(--text-2, #c8cdd5);
+}
+.toolCardDeny:hover {
+  border-color: #ef4444;
+  color: #ef4444;
+}
+
+/* ═══ 过程分组（P1-A）═══ */
+.toolGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+}
+.toolGroupHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--text-3, #9aa3b2);
+  cursor: pointer;
+  user-select: none;
+  min-width: 0;
+  svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+  // 组头箭头：折叠朝右(→)，展开朝下(↓)
+  .chainCaret svg {
+    transform: rotate(-90deg);
+    transition: transform 0.15s;
+  }
+  .chainCaret.caretOpen svg {
+    transform: rotate(0deg);
+  }
+}
+.toolGroupHead:hover {
+  color: var(--text, #e6e8eb);
+}
+.toolGroupIcon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.toolGroupTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.toolGroupCount {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-3, #9aa3b2);
+  border: 1px solid var(--white-14, rgba(255, 255, 255, 0.14));
+  border-radius: 999px;
+  padding: 0 7px;
+  line-height: 16px;
+}
+.toolGroupBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 0 4px;
+  width: 100%;
+}
+
+/* ═══ 轮次页脚（P2-C：耗时 / token 用量）═══ */
+.turnFooter {
+  padding: 4px 0 2px;
+  font-size: 11px;
+  color: var(--text-3, #9aa3b2);
+  border-top: 1px dashed var(--white-10, rgba(255, 255, 255, 0.1));
+  margin-top: 4px;
+  user-select: none;
+}
+
+/* ═══ 中断语义（P1-D）：正文「说到一半」明确标记 ═══ */
+.interruptedBody {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: #94a3b8;
+  user-select: none;
+  svg {
+    width: 12px;
+    height: 12px;
+  }
+}

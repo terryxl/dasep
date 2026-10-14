@@ -5,7 +5,12 @@ import WorkspaceFlow from "../../components/chat/WorkspaceFlow";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { useTheme } from "../../hooks/useTheme";
 import { useModelChainEnabled, setModelChainEnabled } from "../../data/modelChainStore";
-import { useThinkingChainEnabled, setThinkingChainEnabled } from "../../data/thinkingChainStore";
+import {
+  useProcessDisplayMode,
+  setProcessDisplayMode,
+  PROCESS_DISPLAY_MODES,
+  type ProcessDisplayMode,
+} from "../../data/thinkingChainStore";
 import type { ThemeChoice } from "../../data/themeStore";
 import { ICONS } from "../../components/icons";
 import styles from "../../styles/model-settings.module.scss";
@@ -28,7 +33,7 @@ const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
 export default function GeneralSettings() {
   const { choice, set: setTheme } = useTheme();
   const chainEnabled = useModelChainEnabled();
-  const thinkingChainEnabled = useThinkingChainEnabled();
+  const processMode = useProcessDisplayMode();
   const { default: defaultWs, defaultPath } = useWorkspace();
   const [wsOpen, setWsOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -50,6 +55,9 @@ export default function GeneralSettings() {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [wsOpen]);
+
+  const currentLabel =
+    PROCESS_DISPLAY_MODES.find((o) => o.value === processMode)?.label ?? "标准";
 
   return (
     <>
@@ -91,17 +99,25 @@ export default function GeneralSettings() {
           </div>
           <div className={styles.row}>
             <div className={styles.rowMain}>
-              <div className={styles.lb}>思考执行链</div>
-              <div className={styles.ds}>关闭时聊天内仅显示最后一次思考；开启后完整展示每次思考、工具调用、工具结果与中间回复</div>
+              <div className={styles.lb}>工作步骤展示</div>
+              <div className={styles.ds}>控制模型思考、工具调用、工具结果与中间输出的呈现密度：简洁（仅摘要）/ 标准（卡片折叠）/ 详细（卡片展开）/ 完全展开（含内部明细）</div>
             </div>
             <div className={styles.val}>
-              <Segmented
-                options={["关闭", "开启"]}
-                value={thinkingChainEnabled ? "开启" : "关闭"}
-                onChange={(label) => {
-                  void setThinkingChainEnabled(label === "开启");
+              <select
+                className={styles.wsBtn}
+                value={currentLabel}
+                onChange={(e) => {
+                  const next = PROCESS_DISPLAY_MODES.find((o) => o.label === e.target.value);
+                  if (next) void setProcessDisplayMode(next.value as ProcessDisplayMode);
                 }}
-              />
+                title="选择工作步骤展示密度"
+              >
+                {PROCESS_DISPLAY_MODES.map((o) => (
+                  <option key={o.value} value={o.label}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
         </section>

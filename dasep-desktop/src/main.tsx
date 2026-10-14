@@ -4,7 +4,7 @@ import App from "./App";
 import { setupDesktopBehaviors } from "./desktop";
 import { initTheme } from "./data/themeStore";
 import { initModelChain } from "./data/modelChainStore";
-import { initThinkingChain } from "./data/thinkingChainStore";
+import { initProcessDisplay } from "./data/thinkingChainStore";
 import { initUiLogLevel, installUiErrorHandlers, uiLogger } from "./dsh/log";
 import "./styles/variables.scss";
 import "./styles/base.scss";
@@ -12,8 +12,8 @@ import "./styles/base.scss";
 initTheme();
 // 读取「模型调用链」开关（异步：config 桥读不到时保持代码默认关闭）。
 void initModelChain();
-// 读取「思考执行链」开关（异步：config 桥读不到时保持代码默认关闭）。
-void initThinkingChain();
+// 读取「工作步骤展示」模式（异步：config 桥读不到时保持代码默认标准）。
+void initProcessDisplay();
 // 拉一次后端生效的全局日志级别（config/app.json logging.level），低于阈值的 debug 只打 console 不入队。
 initUiLogLevel();
 setupDesktopBehaviors();

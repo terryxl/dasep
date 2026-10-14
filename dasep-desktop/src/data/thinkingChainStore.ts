@@ -1,20 +1,25 @@
 /**
- * 思考执行链开关（设置 · 通用 · 思考执行链）。
+ * 工作步骤展示模式（设置 · 通用 · 工作步骤展示）。
+ *
+ * 取代原「思考执行链」布尔开关：四档显示模式控制模型输出过程（思考 / 工具调用 /
+ * 工具结果 / 中间输出）的呈现密度。原开关仅布尔「是否展示完整过程」，现细分为
+ * 四档，与 DSH 自带 UI 的「工作步骤展示」对齐（见 docs/dasep/model-output-presentation-gap.zh.md）。
+ * 文件名保留 `thinkingChainStore.ts` 以最小化引用改动，语义已整体迁移到展示模式。
  *
  * 落盘位置：桌面端自身偏好配置（dasep-config 桥 → `~/.dasep/dasep-desktop/config.yml`
- * 的 `thinkingChainEnabled`，见 host/dasep-config.ts）。与「模型调用链 / 聊天标签 /
+ * 的 `processDisplayMode`，见 host/dasep-config.ts）。与「模型调用链 / 聊天标签 /
  * 默认三模型 / 默认工作空间」同桥同文件，只是不同顶层键。
  *
- * 语义（与用户约定一致）：
- *   - 默认**关闭**（代码写死 {@link DEFAULT_ENABLED} = false，config.yml 缺失该键时使用）。
- *   - 读：先从 config 桥取；config 里有该键（且为布尔）→ 用它；否则用代码默认。
- *   - 写：布尔覆盖 `thinkingChainEnabled` 顶层键（浅合并 + 原子落盘），重启不丢。
+ * 迁移：旧键 `thinkingChainEnabled`（布尔）在 init 时读取——`true`→`detailed`、
+ * `false`→`standard`，缺失→默认 `standard`。新键写入后旧键不再使用（保留无害）。
  *
- * 关闭的含义：聊天内每条 AI 回复的「思考执行」折叠块**只显示最后一次思考**（与本项目最初
- * 的行为一致）；开启后则全部展示（每次思考过程 + 工具调用 + 工具结果 + 中间模型回复）。
- * 「模型调用链」开关（modelChainStore）负责独立「调用链」入口，与本开关互不影响。
+ * 四档语义（供渲染层消费；P0-B 工具卡片 / P1-A 过程分组 / P1-B 展示模式共用）：
+ *  - compact  简洁：过程收起为一行摘要，调用链不收集（合并渲染开销最小，等价旧「关闭」）。
+ *  - standard 标准（默认）：工具卡片折叠挂摘要、可展开；首段思考可见。
+ *  - detailed 详细：工具卡片默认展开；全段思考展示。
+ *  - verbose  完全展开：上述 + 内部原始明细（调用链 raw / 调试字段）。
  *
- * 日志：所有 catch 分支落 app.log（scope `dasep-ui.thinking-chain`，带 op / where）。
+ * 日志：所有 catch 分支落 app.log（scope `dasep-ui.process-display`，带 op / where）。
  */
 
 import { useSyncExternalStore } from "react";
@@ -22,58 +27,84 @@ import { createRpcClient } from "../dsh/client.ts";
 import { errorFields, uiLogger } from "../dsh/log.ts";
 
 const client = createRpcClient();
-const log = uiLogger("dasep-ui.thinking-chain");
+const log = uiLogger("dasep-ui.process-display");
 const WHERE = "data/thinkingChainStore.ts";
 
-/** config.yml 顶层键。 */
-const CONFIG_KEY = "thinkingChainEnabled";
+/** 四档展示模式。 */
+export type ProcessDisplayMode = "compact" | "standard" | "detailed" | "verbose";
+
+/** 设置 UI 用的有序选项（标签 → 取值）。 */
+export const PROCESS_DISPLAY_MODES: ReadonlyArray<{ value: ProcessDisplayMode; label: string }> = [
+  { value: "compact", label: "简洁" },
+  { value: "standard", label: "标准" },
+  { value: "detailed", label: "详细" },
+  { value: "verbose", label: "完全展开" },
+];
+
+/** 配置键（新）。 */
+const CONFIG_KEY = "processDisplayMode";
+/** 旧键（迁移用，只读）。 */
+const LEGACY_KEY = "thinkingChainEnabled";
 /** 代码写死的默认值（config.yml 缺失该键时使用）。 */
-const DEFAULT_ENABLED = false;
+const DEFAULT_MODE: ProcessDisplayMode = "standard";
 
 const listeners = new Set<() => void>();
-let enabled = DEFAULT_ENABLED;
+let mode: ProcessDisplayMode = DEFAULT_MODE;
 let inited = false;
 
 function emit(): void {
   listeners.forEach((l) => l());
 }
 
-/** 订阅开关变化；返回退订函数（配合 useSyncExternalStore）。 */
-export function subscribeThinkingChain(onChange: () => void): () => void {
+/** 订阅模式变化；返回退订函数（配合 useSyncExternalStore）。 */
+export function subscribeProcessDisplay(onChange: () => void): () => void {
   listeners.add(onChange);
   return () => {
     listeners.delete(onChange);
   };
 }
 
-/** 当前开关（稳定快照）。 */
-export function getThinkingChainEnabled(): boolean {
-  return enabled;
+/** 当前模式（稳定快照）。 */
+export function getProcessDisplayMode(): ProcessDisplayMode {
+  return mode;
 }
 
 /** React 订阅 hook。 */
-export function useThinkingChainEnabled(): boolean {
-  return useSyncExternalStore(subscribeThinkingChain, getThinkingChainEnabled, getThinkingChainEnabled);
+export function useProcessDisplayMode(): ProcessDisplayMode {
+  return useSyncExternalStore(subscribeProcessDisplay, getProcessDisplayMode, getProcessDisplayMode);
 }
 
-/** 启动时调用一次：从 config 桥读取开关（异步），读不到用代码默认关闭。 */
-export async function initThinkingChain(): Promise<void> {
+/**
+ * 是否收集调用链（旧「思考执行链」收集开关的等价，供非 React 的流式帧处理读取）。
+ * 简洁模式下不收集，省性能；其余模式收集（旧「开启」语义）。
+ */
+export function collectChainEnabled(): boolean {
+  return mode !== "compact";
+}
+
+/** 启动读取：从 config 桥读取模式（异步），读不到用默认标准；旧布尔键迁移。 */
+export async function initProcessDisplay(): Promise<void> {
   if (inited) return;
   inited = true;
   try {
     const config = (await client.getDesktopConfig()) as Record<string, unknown>;
     const v = config[CONFIG_KEY];
-    enabled = v === true || v === false ? v : DEFAULT_ENABLED;
-    log.debug("读取思考执行链开关", {
+    if (v === "compact" || v === "standard" || v === "detailed" || v === "verbose") {
+      mode = v;
+    } else {
+      const legacy = config[LEGACY_KEY];
+      mode = legacy === true ? "detailed" : legacy === false ? "standard" : DEFAULT_MODE;
+    }
+    log.debug("读取工作步骤展示模式", {
       op: "read",
-      where: `${WHERE}#initThinkingChain`,
-      fields: { enabled },
+      where: `${WHERE}#initProcessDisplay`,
+      fields: { mode },
     });
   } catch (err) {
-    enabled = DEFAULT_ENABLED;
-    log.warn("读取思考执行链开关失败，用默认关闭", {
+    mode = DEFAULT_MODE;
+    log.warn("读取工作步骤展示模式失败，用默认标准", {
       op: "read",
-      where: `${WHERE}#initThinkingChain`,
+      where: `${WHERE}#initProcessDisplay`,
       fields: errorFields(err),
     });
   }
@@ -81,21 +112,21 @@ export async function initThinkingChain(): Promise<void> {
 }
 
 /** 切换并持久化（config 桥失败时本次生效但不落盘）。 */
-export async function setThinkingChainEnabled(next: boolean): Promise<void> {
-  enabled = next;
+export async function setProcessDisplayMode(next: ProcessDisplayMode): Promise<void> {
+  mode = next;
   emit();
-  log.debug(next ? "开启思考执行链" : "关闭思考执行链", {
+  log.debug("设置工作步骤展示模式", {
     op: "config",
-    where: `${WHERE}#setThinkingChainEnabled`,
-    fields: { enabled: next },
+    where: `${WHERE}#setProcessDisplayMode`,
+    fields: { mode: next },
   });
   try {
     await client.setDesktopConfig({ [CONFIG_KEY]: next });
   } catch (err) {
-    log.warn("保存思考执行链开关失败（本次生效，重启不保留）", {
+    log.warn("保存工作步骤展示模式失败（本次生效，重启不保留）", {
       op: "config",
-      where: `${WHERE}#setThinkingChainEnabled`,
-      fields: errorFields(err, { enabled: next }),
+      where: `${WHERE}#setProcessDisplayMode`,
+      fields: errorFields(err, { mode: next }),
     });
   }
 }

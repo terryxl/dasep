@@ -1,0 +1,371 @@
+/**
+ * processGroups —— 「过程分组」纯函数（P1-A）。
+ *
+ * 对齐 vendor `ui-chat/src/client/conversation-nodes/process-groups.ts` +
+ * `process-activity.ts`（详见 docs/dasep/model-output-presentation-gap.zh.md §1.3/§1.4）。
+ *
+ * 输入是投影轮（TurnProjection.nodes），输出是 ProcessGroup[]：
+ *  - **拆组边界**：有正文的 assistant 回复（中间输出）打断当前组，之后重新起组；
+ *    用户消息（由消息气泡表达，不进入过程展示）；
+ *  - **不拆组**：工具类别变化 —— 连续 read/grep/read 属同一组，组头汇总「读取 3 次」；
+ *  - **推理归组**：assistant 步骤的 reasoning 作为组内 `reasoning` 成员进入当前组，不单独起组；
+ *  - **摘要**：按工具类别计数，取前三（次数降序、同数按首次出现），如「读取 3 次、搜索 1 次」；
+ *  - **同 callId 只计一次**：投影节点本身每条 tool/call 一个节点（无 preparing/start/result 三阶段
+ *    重复），天然满足；
+ *  - **实时标题**：未结束组（含 running 工具）给出「正在读取 foo.ts」；150ms 最短标题保留在
+ *    视图层（ToolGroup），本模块只算「当前标题」。
+ *
+ * 纯函数约束：零 runtime import（仅 import type），可用 node --test 直接单测
+ * （tests/process-groups.test.ts）。
+ */
+
+import type {
+  AssistantStepNode,
+  ToolCallNode,
+  TurnProjection,
+} from "./chatProjection";
+
+/** 工具类别（简化自 DSH 的 14 类，收敛到我们实际工具集）。 */
+export type ToolCategory =
+  | "read"
+  | "search"
+  | "write"
+  | "edit"
+  | "command"
+  | "web"
+  | "subagent"
+  | "plan"
+  | "question"
+  | "other";
+
+/** 类别 → 中文动词（组头摘要与实时标题共用）。 */
+export const CATEGORY_LABEL: Record<ToolCategory, string> = {
+  read: "读取",
+  search: "搜索",
+  write: "写入",
+  edit: "编辑",
+  command: "命令",
+  web: "网页",
+  subagent: "子任务",
+  plan: "计划",
+  question: "提问",
+  other: "工具",
+};
+
+/** 类别 → 实时标题动词（「正在{verb} {摘要}」）。 */
+const CATEGORY_VERB: Record<ToolCategory, string> = {
+  read: "读取",
+  search: "搜索",
+  write: "写入",
+  edit: "编辑",
+  command: "执行命令",
+  web: "访问",
+  subagent: "派发子任务",
+  plan: "规划",
+  question: "提问",
+  other: "调用",
+};
+
+/** 组内成员：工具调用 / 推理 / 中间回复。 */
+export type ProcessMember =
+  | { kind: "tool"; tool: ToolCallNode }
+  | { kind: "reasoning"; node: AssistantStepNode }
+  | { kind: "reply"; node: AssistantStepNode };
+
+/** 类别计数（次数降序；同数按首次出现顺序，由构建器保证）。 */
+export interface CategoryCount {
+  category: ToolCategory;
+  count: number;
+}
+
+export interface ProcessGroup {
+  /** 稳定 key（组首成员 key）；渲染层用它保持折叠状态跨模式/跨渲染不重挂载。 */
+  key: string;
+  members: ProcessMember[];
+  /** 活动摘要：「读取 3 次、搜索 1 次、命令 1 次」（前三）。 */
+  summary: string;
+  /** 类别计数（已排序）。 */
+  counts: CategoryCount[];
+  /** 组内工具调用总数（含 running/interrupted）。 */
+  toolCount: number;
+  /** 组内是否仍有 running 工具（决定「未结束组」实时标题与默认展开）。 */
+  active: boolean;
+  /** 实时标题（active 时）：「正在读取 foo.ts」；其余为 null。 */
+  liveTitle: string | null;
+}
+
+/* ── 工具名 → 类别 ───────────────────────────────────────────────────────────────
+ * 精确/前缀匹配，顺序敏感（subagent_ 前缀要小心与 read 等区分：工具名完整匹配优先，
+ * 再按前缀）。归类尽力而为：认不出的落 other，绝不让展示崩。
+ * ----------------------------------------------------------------------------- */
+
+const NAME_EXACT: Record<string, ToolCategory> = {
+  // read 族
+  read: "read",
+  read_file: "read",
+  view: "read",
+  cat: "read",
+  glob: "read",
+  grep: "read",
+  find: "read",
+  list: "read",
+  ls: "read",
+  "directory-list": "read",
+  "file-search": "read",
+  "code-search": "read",
+  // write 族
+  write: "write",
+  write_file: "write",
+  create: "write",
+  append: "write",
+  overwrite: "write",
+  "create-file": "write",
+  // edit 族
+  edit: "edit",
+  "str_replace_editor": "edit",
+  "apply_patch": "edit",
+  patch: "edit",
+  "edit-file": "edit",
+  // command 族
+  exec_command: "command",
+  bash: "command",
+  pwsh: "command",
+  powershell: "command",
+  shell: "command",
+  terminal: "command",
+  run: "command",
+  "run_code": "command",
+  // web 族
+  web_search: "web",
+  web_fetch: "web",
+  fetch: "web",
+  http: "web",
+  browse: "web",
+  url: "web",
+  // subagent 族
+  subagent: "subagent",
+  agent: "subagent",
+  delegate: "subagent",
+  spawn: "subagent",
+  task: "subagent",
+  // plan 族
+  plan: "plan",
+  "plan-apply": "plan",
+  // question 族
+  ask_user: "question",
+  ask: "question",
+  question: "question",
+  prompt_user: "question",
+  "ask_human": "question",
+};
+
+const NAME_PREFIX: Array<{ prefix: string; category: ToolCategory }> = [
+  { prefix: "subagent_", category: "subagent" },
+  { prefix: "terminal_", category: "command" },
+  { prefix: "web_", category: "web" },
+  { prefix: "file_", category: "read" },
+  { prefix: "code_", category: "read" },
+  { prefix: "read_", category: "read" },
+  { prefix: "search", category: "search" },
+  { prefix: "query", category: "search" },
+];
+
+/** 工具名 → 类别（归一化小写）。 */
+export function toolCategory(name: string): ToolCategory {
+  const n = name.trim().toLowerCase();
+  if (n === "") return "other";
+  const exact = NAME_EXACT[n];
+  if (exact !== undefined) return exact;
+  for (const { prefix, category } of NAME_PREFIX) {
+    if (n.startsWith(prefix)) return category;
+  }
+  return "other";
+}
+
+/* ── 参数 → 人话摘要（DSH §1.5 字段优先级，160 字素簇截断在视图层做） ────────── */
+
+const SUMMARY_FIELD_ORDER: readonly string[] = [
+  "title",
+  "description",
+  "objective",
+  "task",
+  "task_name",
+  "name",
+  "question",
+  "questions",
+  "prompt",
+  "message",
+  "command",
+  "cmd",
+  "queries",
+  "query",
+  "pattern",
+  "url",
+  "uri",
+  "file_path",
+  "path",
+  "target",
+  "action",
+  "status",
+];
+
+/** 从 argsRaw（JSON 字符串）按字段优先级取第一个非空值（对象/数组 JSON.stringify）。 */
+export function summarizeToolArgs(argsRaw: string): string {
+  let parsed: unknown = null;
+  try {
+    const t = argsRaw.trim();
+    if (t) parsed = JSON.parse(t);
+  } catch {
+    parsed = null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    // 非对象参数（raw 文本）：直接取前 N 字。
+    const raw = argsRaw.trim().replace(/\s+/g, " ");
+    return raw.length > 200 ? `${raw.slice(0, 200)}…` : raw;
+  }
+  const obj = parsed as Record<string, unknown>;
+  for (const field of SUMMARY_FIELD_ORDER) {
+    const v = obj[field];
+    if (v === undefined || v === null) continue;
+    const s = typeof v === "string" ? v : safeStringify(v);
+    const merged = s.replace(/\s+/g, " ").trim();
+    if (merged) return merged;
+  }
+  return "";
+}
+
+function safeStringify(v: unknown): string {
+  try {
+    return JSON.stringify(v);
+  } catch {
+    return String(v);
+  }
+}
+
+/* ── 分组构建 ─────────────────────────────────────────────────────────────────── */
+
+function pushCount(counts: Map<ToolCategory, number>, c: ToolCategory): void {
+  counts.set(c, (counts.get(c) ?? 0) + 1);
+}
+
+/** 组内最后一个 running 工具的实时标题。 */
+function liveTitleOf(members: readonly ProcessMember[]): string | null {
+  for (let i = members.length - 1; i >= 0; i--) {
+    const m = members[i];
+    if (m.kind === "tool" && m.tool.phase === "running") {
+      const cat = toolCategory(m.tool.name);
+      const summary = summarizeToolArgs(m.tool.argsRaw);
+      const what = summary ? ` ${summary}` : "";
+      return `正在${CATEGORY_VERB[cat]}${what}`;
+    }
+    // 中间回复 / 推理后的新工具从后往前找第一个 running 即可。
+  }
+  return null;
+}
+
+/** 汇总类别计数 → 文案（前三，次数降序、同数按首现）。 */
+function summarizeCounts(counts: readonly CategoryCount[]): string {
+  const top = counts.slice(0, 3);
+  return top.map((c) => `${CATEGORY_LABEL[c.category]} ${c.count} 次`).join("、");
+}
+
+/**
+ * 把一个投影轮的节点折叠成过程组。
+ *
+ * 规则补充：**最后一轮的最后一条有正文的 assistant 回复 = 最终回复**，由消息气泡表达，
+ * 不进入过程组（避免正文在气泡与过程区重复）；其前面的中间输出（正文 + 后跟工具）保留。
+ *
+ * @param turn - 投影轮（含 nodes 与 status）。
+ * @returns 过程组数组（无任何过程成员的轮返回 []）。
+ */
+export function groupTurn(turn: TurnProjection): ProcessGroup[] {
+  const groups: ProcessGroup[] = [];
+  let current: {
+    members: ProcessMember[];
+    counts: Map<ToolCategory, number>;
+    toolCount: number;
+    active: boolean;
+  } | null = null;
+
+  // 最终回复排除：最后一条 text 非空的 assistant-step 不进过程组。
+  let lastReplySeq: number | null = null;
+  for (let i = turn.nodes.length - 1; i >= 0; i--) {
+    const n = turn.nodes[i];
+    if (n.kind === "assistant-step" && n.text.trim().length > 0) {
+      lastReplySeq = n.seq;
+      break;
+    }
+  }
+
+  const flush = (): void => {
+    if (!current) return;
+    if (current.members.length === 0) return;
+    const countsArr: CategoryCount[] = [...current.counts.entries()]
+      .map(([category, count]) => ({ category, count }))
+      .sort((a, b) => b.count - a.count);
+    const first = current.members[0];
+    groups.push({
+      key: `${turn.key}:g${groups.length}:${first.kind === "tool" ? first.tool.seq : first.node.seq}`,
+      members: current.members,
+      summary: summarizeCounts(countsArr),
+      counts: countsArr,
+      toolCount: current.toolCount,
+      active: current.active,
+      liveTitle: current.active ? liveTitleOf(current.members) : null,
+    });
+    current = null;
+  };
+
+  const ensureGroup = () => {
+    if (!current) {
+      current = { members: [], counts: new Map(), toolCount: 0, active: false };
+    }
+    return current;
+  };
+
+  for (const node of turn.nodes) {
+    if (node.seq === lastReplySeq) continue; // 最终回复：交给消息气泡
+    switch (node.kind) {
+      case "user":
+        // 用户消息由消息气泡表达：作为拆组边界（组边界由回复/用户消息打断），不进过程组。
+        flush();
+        break;
+      case "assistant-step": {
+        const hasText = node.text.trim().length > 0;
+        if (hasText) {
+          // 有正文的 assistant 回复 = 拆组边界：结束当前组，回复自身进入新组。
+          flush();
+          const g = ensureGroup();
+          g.members.push({ kind: "reply", node });
+        } else if (node.reasoning.trim().length > 0) {
+          // 纯推理：作为组内 reasoning 成员（不单独起组）。
+          const g = ensureGroup();
+          g.members.push({ kind: "reasoning", node });
+        }
+        // 正文与思考皆空的 assistant 步骤不投影（投影层已保证），无需处理。
+        break;
+      }
+      case "tool-call": {
+        const g = ensureGroup();
+        g.members.push({ kind: "tool", tool: node });
+        g.toolCount += 1;
+        pushCount(g.counts, toolCategory(node.name));
+        if (node.phase === "running") g.active = true;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  flush();
+  return groups;
+}
+
+/** 便捷：一组内所有工具节点（供渲染层计数 / 首行预览）。 */
+export function toolsOf(group: ProcessGroup): ToolCallNode[] {
+  const out: ToolCallNode[] = [];
+  for (const m of group.members) {
+    if (m.kind === "tool") out.push(m.tool);
+  }
+  return out;
+}

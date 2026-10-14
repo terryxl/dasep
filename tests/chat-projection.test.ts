@@ -1,0 +1,415 @@
+/**
+ * chatProjection 投影层测试（P0-A）。
+ *
+ * 跑法：node --test tests/chat-projection.test.ts
+ *
+ * 用 node:test + node:assert，零测试依赖（Node ≥ 22 原生剥离类型）。
+ * 投影模块本身零 runtime import，无需先 build 任何 workspace 包。
+ *
+ * 覆盖重点：
+ *   1. 轮次归属：turn/start…turn/end 包夹，节点 turn/step 字段来自事件而非猜测
+ *   2. 工具配对：tool/call + tool/result（done / error / 孤儿结果 / 中断收敛）
+ *   3. 消息过滤：注入上下文不投影；正文思考皆空的 assistant 步骤不投影
+ *   4. surfaceOp=replace 区间过滤（compact 折叠）
+ *   5. 边界轮：空轮不发射；进行中轮零节点也发射；窗口截断 pre 桶；前轮未闭合（崩溃）合成 interrupted
+ *   6. 对象复用签名：同输入引用稳定；追加事件只重建受影响轮；gap 插队（段长变化）使复用失效
+ *   7. usage / interrupted 标记提取
+ */
+
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { projectChat, type ProjectionEvent, type TurnProjection } from '../dasep-desktop/src/components/chat/projection/chatProjection.ts'
+
+/* ── 事件构造助手（wire record 形状） ── */
+
+let SEQ = 0
+
+/** 造一条事件：seq 自增（显式传 seq 覆盖），data 为事件体。 */
+function ev(type: string, data: Record<string, unknown>, opts?: {
+  seq?: number
+  time?: number
+  ignorable?: boolean
+  surfaceOp?: unknown
+}): ProjectionEvent {
+  const seq = opts?.seq ?? ++SEQ
+  return {
+    type,
+    seq,
+    time: opts?.time ?? 1000 + seq,
+    data,
+    ...(opts?.ignorable === true ? { ignorable: true } : {}),
+    ...(opts?.surfaceOp !== undefined ? { surfaceOp: opts.surfaceOp } : {}),
+  }
+}
+
+const turnStart = (turn: number, seq?: number) => ev('turn/start', { turn }, seq === undefined ? undefined : { seq })
+const turnEnd = (turn: number, reason: Record<string, unknown>, seq?: number) =>
+  ev('turn/end', { turn, reason }, seq === undefined ? undefined : { seq })
+const userMsg = (text: string, seq?: number, source: Record<string, unknown> = { kind: 'user' }) =>
+  ev('user/message', { id: `msg-u-${seq ?? 0}`, role: 'user', content: [{ type: 'text', text }], source })
+const assistantMsg = (blocks: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) =>
+  ev('assistant/message', { turn: 1, step: 1, message: { id: 'msg-a', role: 'assistant', content: blocks, source: { provider: 'p', model: 'm' } }, ...extra })
+const toolCall = (callId: string, name: string, args: Record<string, unknown>, turn = 1, step = 1) =>
+  ev('tool/call', { turn, step, callId, name, arguments: JSON.stringify(args) })
+const toolResult = (callId: string, text: string, isError = false, extra: Record<string, unknown> = {}) =>
+  ev('tool/result', { turn: 1, step: 1, message: { id: 'msg-t', role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', callId }, isError }, ...extra })
+
+/** 轮内取节点（按 kind 过滤）。 */
+function nodesOf(t: TurnProjection | undefined, kind: string): Array<Record<string, unknown>> {
+  return (t?.nodes ?? []).filter((n) => n.kind === kind) as Array<Record<string, unknown>>
+}
+
+describe('基础轮次归属', () => {
+  it('user → assistant(正文+思考) → completed：节点、状态、runningIndex', () => {
+    const events = [
+      turnStart(1),
+      userMsg('你好'),
+      assistantMsg([{ type: 'reasoning', text: '想一想' }, { type: 'text', text: '你好！' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.turns.length, 1)
+    const t = p.turns[0]
+    assert.equal(t.key, 't:1')
+    assert.equal(t.status, 'completed')
+    assert.equal(p.runningIndex, null)
+    assert.equal(t.nodes.length, 2)
+    assert.equal(nodesOf(t, 'user').length, 1)
+    const a = nodesOf(t, 'assistant-step')[0]
+    assert.equal(a.text, '你好！')
+    assert.equal(a.reasoning, '想一想')
+    assert.equal(a.hasToolCalls, false)
+    assert.equal(a.interrupted, false)
+    // turn/end 记入 endSeq/endAt
+    assert.equal(t.endSeq, events[3].seq)
+    assert.equal(t.startSeq, events[0].seq)
+  })
+
+  it('注入上下文（source.kind!=="user"）不投影；整轮无可见节点不发射', () => {
+    const events = [
+      turnStart(1),
+      userMsg('注入', undefined, { kind: 'file-change' }),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.turns.length, 0)
+  })
+
+  it('纯 tool-call 块的 assistant/message 不投影（工具由 tool/call 表达）', () => {
+    const events = [
+      turnStart(1),
+      userMsg('跑一下'),
+      assistantMsg([{ type: 'tool-call', callId: 'c1', name: 'read', arguments: '{}' }]),
+      toolCall('c1', 'read', { path: 'a.ts' }),
+      toolResult('c1', '文件内容'),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.turns.length, 1)
+    const t = p.turns[0]
+    assert.equal(nodesOf(t, 'assistant-step').length, 0)
+    assert.equal(nodesOf(t, 'tool-call').length, 1)
+    assert.equal(t.toolCount, 1)
+  })
+
+  it('多个 text 块按序 join；空文本 user/message 不投影', () => {
+    const events = [
+      turnStart(1),
+      userMsg(''),
+      assistantMsg([{ type: 'text', text: '第一段' }, { type: 'text', text: '第二段' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(nodesOf(p.turns[0], 'user').length, 0)
+    assert.equal(nodesOf(p.turns[0], 'assistant-step')[0].text, '第一段\n第二段')
+  })
+})
+
+describe('工具配对与中断收敛', () => {
+  it('tool/call + tool/result(成功) → done，resultText/resultAt 回填', () => {
+    const events = [
+      turnStart(1),
+      toolCall('c1', 'read', { path: 'a.ts' }),
+      toolResult('c1', '文件内容'),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    const n = nodesOf(p.turns[0], 'tool-call')[0]
+    assert.equal(n.phase, 'done')
+    assert.equal(n.resultText, '文件内容')
+    assert.equal(n.resultIsError, false)
+    assert.equal(n.resultCode, null)
+    assert.notEqual(n.resultAt, null)
+    assert.equal(n.name, 'read')
+    assert.equal(n.argsRaw, JSON.stringify({ path: 'a.ts' }))
+  })
+
+  it('isError 结果 → error 相位 + errorCode/reason', () => {
+    const events = [
+      turnStart(1),
+      toolCall('c1', 'edit', { path: 'a.ts' }),
+      toolResult('c1', '文件不存在', true, { error: { name: 'FsError', code: 'ENOENT', reason: 'no such file' } }),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    const n = nodesOf(p.turns[0], 'tool-call')[0]
+    assert.equal(n.phase, 'error')
+    assert.equal(n.resultCode, 'ENOENT')
+    assert.equal(n.resultReason, 'no such file')
+  })
+
+  it('轮 aborted 关闭时未回结果的工具 → interrupted（不再永远转圈）', () => {
+    const events = [
+      turnStart(1),
+      toolCall('c1', 'exec_command', { command: 'npm test' }),
+      turnEnd(1, { kind: 'aborted', reason: { kind: 'user' } }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.turns[0].status, 'aborted')
+    const n = nodesOf(p.turns[0], 'tool-call')[0]
+    assert.equal(n.phase, 'interrupted')
+    assert.equal(n.resultCode, 'interrupted')
+    assert.equal(n.resultIsError, true)
+  })
+
+  it('孤儿 tool/result（call 在未加载页）忽略不崩', () => {
+    const events = [
+      turnStart(1),
+      toolResult('ghost', '结果'),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    // 孤儿结果不产生节点；该轮无可见节点 → 不发射
+    assert.equal(p.turns.length, 0)
+  })
+
+  it('前一轮未闭合（崩溃截断）：turn/start 直接开新轮 → 前轮合成 interrupted', () => {
+    const events = [
+      turnStart(1),
+      userMsg('第一问'),
+      toolCall('c1', 'read', { path: 'x' }),
+      turnStart(2), // 没有 turn/end(1)
+      userMsg('第二问'),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.turns.length, 2)
+    assert.equal(p.turns[0].status, 'interrupted')
+    assert.equal(nodesOf(p.turns[0], 'tool-call')[0].phase, 'interrupted')
+    assert.equal(p.turns[1].status, 'running')
+    assert.equal(p.runningIndex, 1)
+  })
+})
+
+describe('surfaceOp=replace（compact 折叠）', () => {
+  it('区间内节点被过滤；区间外保留', () => {
+    const base = [
+      turnStart(1),
+      userMsg('旧问题一'),
+      assistantMsg([{ type: 'text', text: '旧回答一' }]),
+      turnEnd(1, { kind: 'completed' }),
+      turnStart(2),
+      userMsg('新问题'),
+      assistantMsg([{ type: 'text', text: '新回答' }]),
+    ]
+    // 折叠 [旧问题一, 旧回答一]：replace 挂在 checkpoint user/message 上
+    const checkpoint = userMsg('已压缩的上下文', undefined, { kind: 'compaction' })
+    checkpoint.surfaceOp = { op: 'replace', startSeq: base[1].seq, endSeq: base[2].seq }
+    const events = [...base, checkpoint]
+    const p = projectChat(events)
+    // 轮 1 的可见节点全被折叠 → 已完成空轮不发射，只剩轮 2
+    assert.equal(p.turns.length, 1)
+    const t2 = p.turns[0]
+    assert.equal(t2.key, 't:2')
+    assert.equal(nodesOf(t2, 'user').length, 1)
+    assert.equal(nodesOf(t2, 'assistant-step')[0].text, '新回答')
+  })
+})
+
+describe('边界轮', () => {
+  it('空轮（只有 turn/start+end）不发射；进行中轮零节点发射', () => {
+    const events = [
+      turnStart(1),
+      turnEnd(1, { kind: 'completed' }),
+      turnStart(2),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.turns.length, 1)
+    assert.equal(p.turns[0].key, 't:2')
+    assert.equal(p.turns[0].status, 'running')
+    assert.equal(p.turns[0].nodes.length, 0)
+    assert.equal(p.runningIndex, 0)
+  })
+
+  it('窗口截断：无 turn/start 的前置事件落 pre 桶，首个 turn/start 将其闭合', () => {
+    const events = [
+      assistantMsg([{ type: 'text', text: '半截回答' }]),
+      toolResult('gone', 'x'),
+      turnStart(1),
+      userMsg('新问题'),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.turns.length, 2)
+    const pre = p.turns[0]
+    assert.ok(pre.key.startsWith('t:pre:'))
+    // 无未完成工具 → 按 completed 闭合（历史截断，非中断）
+    assert.equal(pre.status, 'completed')
+    assert.equal(nodesOf(pre, 'assistant-step')[0].text, '半截回答')
+    assert.equal(p.turns[1].key, 't:1')
+    assert.equal(p.runningIndex, 1)
+  })
+
+  it('ignorable 事件跳过；无 seq/type 的坏记录跳过不崩', () => {
+    const events: ProjectionEvent[] = [
+      { type: 'x', seq: 1, time: 1, data: {}, ignorable: true },
+      { time: 2, data: {} } as ProjectionEvent,
+      turnStart(1),
+      userMsg('你好'),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.turns.length, 1)
+    assert.equal(nodesOf(p.turns[0], 'user').length, 1)
+  })
+})
+
+describe('usage 与 interrupted 标记', () => {
+  it('assistant/message 带 usage → 节点提取；interrupted:true 保留', () => {
+    const events = [
+      turnStart(1),
+      assistantMsg(
+        [{ type: 'text', text: '说到一半' }],
+        { interrupted: true, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, reasoningTokens: 2 } },
+      ),
+      turnEnd(1, { kind: 'aborted', reason: { kind: 'user' } }),
+    ]
+    const p = projectChat(events)
+    const a = nodesOf(p.turns[0], 'assistant-step')[0]
+    assert.equal(a.interrupted, true)
+    assert.deepEqual(a.usage, { inputTokens: 10, outputTokens: 5, totalTokens: 15, reasoningTokens: 2 })
+  })
+
+  it('usage 缺失 / 非对象 → null', () => {
+    const events = [
+      turnStart(1),
+      assistantMsg([{ type: 'text', text: '回答' }], { usage: 'bad' }),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(nodesOf(p.turns[0], 'assistant-step')[0].usage, null)
+  })
+
+  it('error 轮提取 endMessage（message + code）', () => {
+    const events = [
+      turnStart(1),
+      userMsg('问'),
+      turnEnd(1, { kind: 'error', error: { message: 'provider 429', code: 'RATE_LIMIT' } }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.turns[0].status, 'error')
+    assert.equal(p.turns[0].endMessage, 'provider 429 (RATE_LIMIT)')
+  })
+})
+
+describe('对象复用签名（引用稳定）', () => {
+  it('同输入 + prev：已完成轮对象引用不变', () => {
+    const events = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'text', text: '答' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p1 = projectChat(events)
+    const p2 = projectChat(events, p1.turns)
+    assert.equal(p2.turns[0], p1.turns[0])
+  })
+
+  it('追加事件到进行中轮：只重建该轮，历史轮引用稳定', () => {
+    const history = [
+      turnStart(1),
+      userMsg('第一问'),
+      assistantMsg([{ type: 'text', text: '第一答' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p1 = projectChat(history)
+    // 新一轮开始 + 流出工具调用
+    const more = [
+      turnStart(2),
+      userMsg('第二问'),
+      toolCall('c1', 'read', { path: 'x' }),
+    ]
+    const p2 = projectChat([...history, ...more], p1.turns)
+    assert.equal(p2.turns[0], p1.turns[0]) // 历史轮复用
+    assert.notEqual(p2.turns[1], undefined)
+    assert.equal(p2.turns[1].status, 'running')
+    // 工具结果回填：只改活跃轮内容
+    const p3 = projectChat([...history, ...more, toolResult('c1', '内容')], p2.turns)
+    assert.equal(p3.turns[0], p1.turns[0]) // 历史轮仍复用
+    assert.notEqual(p3.turns[1], p2.turns[1]) // 活跃轮重建
+    assert.equal(nodesOf(p3.turns[1], 'tool-call')[0].phase, 'done')
+  })
+
+  it('gap 补拉插队（段长变化、节点数不变）使复用失效，内容正确回填', () => {
+    // 场景：事件流跳号——tool/call(seq3) 与 assistant/message(seq15) 之间缺 4-14；
+    // 该轮 lastSeq=15、节点 3 个。补拉插入 tool/result(seq4)：节点数不变（回填进已有工具），
+    // 但段长 +1 → 复用失效，且工具从 running 变 done。
+    const head: ProjectionEvent[] = [
+      ev('turn/start', { turn: 1 }, { seq: 1 }),
+      ev('user/message', { id: 'u', role: 'user', content: [{ type: 'text', text: '问' }], source: { kind: 'user' } }, { seq: 2 }),
+      ev('tool/call', { turn: 1, step: 1, callId: 'c1', name: 'read', arguments: '{"path":"x"}' }, { seq: 3 }),
+      ev('assistant/message', { turn: 1, step: 2, message: { id: 'a', role: 'assistant', content: [{ type: 'text', text: '中间输出' }], source: { provider: 'p', model: 'm' } } }, { seq: 15 }),
+    ]
+    const p1 = projectChat(head)
+    const t1 = p1.turns[0]
+    assert.equal(nodesOf(t1, 'tool-call')[0].phase, 'running')
+    const repaired = ev('tool/result', { turn: 1, step: 1, message: { id: 't', role: 'tool', content: [{ type: 'text', text: '补拉回的结果' }], source: { kind: 'tool', callId: 'c1' }, isError: false } }, { seq: 4 })
+    const merged = [...head.slice(0, 3), repaired, ...head.slice(3)]
+    const p2 = projectChat(merged, p1.turns)
+    // 段长变化 → 不复用（即使节点数与 lastSeq 均相同）
+    assert.notEqual(p2.turns[0], t1)
+    assert.equal(p2.turns[0].nodes.length, t1.nodes.length)
+    // 且内容正确：工具已配对完成
+    assert.equal(nodesOf(p2.turns[0], 'tool-call')[0].phase, 'done')
+    assert.equal(nodesOf(p2.turns[0], 'tool-call')[0].resultText, '补拉回的结果')
+  })
+
+  it('surfaceOp replace 出现 → replaceEpoch 变化，全部轮重建', () => {
+    const history = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'text', text: '答' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p1 = projectChat(history)
+    const checkpoint = userMsg('compact', undefined, { kind: 'compaction' })
+    checkpoint.surfaceOp = { op: 'replace', startSeq: history[1].seq, endSeq: history[2].seq }
+    const p2 = projectChat([...history, checkpoint], p1.turns)
+    // 轮 1 全部可见节点被折叠 → 不再发射（轮对象从 turns 中消失，谈不上复用）
+    assert.equal(p2.turns.length, 0)
+  })
+})
+
+describe('杂项', () => {
+  it('空事件流 → 空投影', () => {
+    const p = projectChat([])
+    assert.equal(p.turns.length, 0)
+    assert.equal(p.runningIndex, null)
+  })
+
+  it('多轮顺序与 turn 字段（节点带轮号，不靠消息序列推导）', () => {
+    const events = [
+      turnStart(1),
+      userMsg('一'),
+      assistantMsg([{ type: 'text', text: '答一' }]),
+      turnEnd(1, { kind: 'completed' }),
+      turnStart(2),
+      userMsg('二'),
+      turnEnd(2, { kind: 'max-tokens' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.turns.length, 2)
+    assert.equal(p.turns[0].turn, 1)
+    assert.equal(p.turns[1].turn, 2)
+    assert.equal(p.turns[1].status, 'max-tokens')
+    assert.equal(nodesOf(p.turns[1], 'user')[0].turn, 2)
+  })
+})

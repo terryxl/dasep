@@ -341,6 +341,7 @@ export default function Chat({
           key={`${session.sessionId ?? "new"}-${enterTick}`}
           messages={session.messages}
           chain={session.chain}
+          events={session.events}
           streaming={session.streaming}
           working={session.working}
           stopped={session.stopped}

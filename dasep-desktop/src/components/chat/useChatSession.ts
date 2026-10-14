@@ -25,8 +25,9 @@ import { errorFields, uiLogger } from "../../dsh/log.ts";
 import { refreshSessionList } from "../../data/sessionListStore";
 import { friendlyModelError } from "../../dsh/modelProfile";
 import { getModelSelection } from "../../data/modelStore";
-import { getThinkingChainEnabled } from "../../data/thinkingChainStore";
+import { collectChainEnabled } from "../../data/thinkingChainStore";
 import { useWorkspace } from "../../hooks/useWorkspace";
+import type { ProjectionEvent } from "./projection/chatProjection";
 
 const log = uiLogger("dasep-ui.chat-session");
 const client: RpcClient = createRpcClient();
@@ -99,6 +100,10 @@ export interface ChatSession {
   loadingMore: boolean;
   /** 会话调用链（每次模型交互 + 工具调用记录，按 seq 升序）。 */
   chain: ChainEntry[];
+  /** 原始会话事件（升序 wire record，含 ignorable）：投影层（chatProjection）的唯一输入。
+   *  始终收集（O(1) push；与 chain 的惰性构建不同，投影是 O(n) 纯折叠且流式帧不进这里）。
+   *  引用只在 durable 事件 / snapshot / 翻页提交时换新 → useChatProjection 的 useMemo 低频重算。 */
+  events: readonly ProjectionEvent[];
   /** 最近一次成功提交、等待回复中/超时未产出的用户文本；null=无可重试。 */
   retryableText: string | null;
   submit(text: string): Promise<boolean>;
@@ -421,6 +426,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const [stopped, setStopped] = useState(false);
   // 调用链（每次模型交互 + 工具调用），随 follow 事件追加。
   const [chain, setChain] = useState<ChainEntry[]>([]);
+  // 原始事件流（投影层输入）：与 chain 分离，不受「思考执行链」开关控制。
+  const [events, setEvents] = useState<readonly ProjectionEvent[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   // 最近一次成功提交、等待回复中/超时未产出的用户文本：供「重试本消息」条件渲染与重发。
@@ -471,6 +478,49 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   // RAF 合并：流式高频事件帧最多每帧（~16ms）一次 React 提交，杜绝「每网络帧全量渲染」。
   const rafPendingRef = useRef(false);
   const rafIdRef = useRef<number | null>(null);
+  // ── 事件流收集（投影层输入，P0-A）──────────────────────────────────────────
+  // 始终收集（便宜）：buf 原地 push + 脏标志；commit 时按需排序并换新引用提交。
+  const eventsBufRef = useRef<ProjectionEvent[]>([]);
+  const eventsDirtyRef = useRef(false);
+  const eventsNeedSortRef = useRef(false);
+
+  /** snapshot：整窗替换事件缓冲。 */
+  const resetEvents = useCallback((evs: readonly ProjectionEvent[]) => {
+    eventsBufRef.current = evs.slice();
+    eventsNeedSortRef.current = false;
+    eventsDirtyRef.current = true;
+  }, []);
+
+  /** 增量事件：原地 push；乱序（gap 补拉后到）置排序标志，commit 时统一排。 */
+  const pushEventRecord = useCallback((rec: Record<string, DshJsonValue>) => {
+    const buf = eventsBufRef.current;
+    const seq = asNum(rec.seq);
+    const tailSeq = buf.length > 0 ? asNum(buf[buf.length - 1].seq) : undefined;
+    buf.push(rec);
+    if (seq !== undefined && tailSeq !== undefined && seq < tailSeq) eventsNeedSortRef.current = true;
+    eventsDirtyRef.current = true;
+  }, []);
+
+  /** 翻页 / 补拉：并入头部（page 记录顺序不保证升序，排序兜底）。 */
+  const mergeEventRecords = useCallback((evs: readonly ProjectionEvent[]) => {
+    if (evs.length === 0) return;
+    eventsBufRef.current = [...evs, ...eventsBufRef.current];
+    eventsNeedSortRef.current = true;
+    eventsDirtyRef.current = true;
+  }, []);
+
+  /** commit 内提交事件缓冲：脏则（必要时先排序）换新引用 setEvents。 */
+  const commitEvents = useCallback(() => {
+    if (!eventsDirtyRef.current) return;
+    eventsDirtyRef.current = false;
+    let arr = eventsBufRef.current;
+    if (eventsNeedSortRef.current) {
+      eventsNeedSortRef.current = false;
+      arr = arr.slice().sort((a, b) => (asNum(a.seq) ?? 0) - (asNum(b.seq) ?? 0));
+      eventsBufRef.current = arr;
+    }
+    setEvents(arr.slice());
+  }, []);
 
   const { currentPath } = useWorkspace();
   const currentPathRef = useRef(currentPath);
@@ -535,7 +585,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       return out;
     });
     setChain((prev) => (prev === chainBufRef.current ? prev : chainBufRef.current));
-  }, []);
+    // 事件缓冲（投影层输入）与消息/链同帧提交。
+    commitEvents();
+  }, [commitEvents]);
 
   /** flush：RAF 合并提交（高频流帧最多每帧一次 React 提交）。 */
   const flush = useCallback(() => {
@@ -564,7 +616,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       if (rec.ignorable === true) return;
       // 调用链收集受「思考执行链」开关控制：开启时增量收集模型交互 / 工具调用事件；
       // 关闭时直接丢弃（不构建、不追加），避免占用性能。
-      const chainEntry = getThinkingChainEnabled() ? toChainWithContext(rec, ctxRef.current) : null;
+      const chainEntry = collectChainEnabled() ? toChainWithContext(rec, ctxRef.current) : null;
       if (chainEntry) chainBufRef.current = [...chainBufRef.current, chainEntry];
       const type = asStr(rec.type);
       const seq = asNum(rec.seq);
@@ -709,6 +761,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 幂等兜底：缺口已被 snapshot / 事件覆盖（lastEventSeqRef 推进到 ≥ toSeq）→ 本次补拉结果过期，丢弃。
         if (lastEventSeqRef.current >= toSeq) return;
         const existing = new Set(durableRef.current.map((e) => e.seq));
+        const gapEvents: ProjectionEvent[] = [];
         for (const rec of page.records) {
           const ev = asRecord(rec.event);
           if (!ev) continue;
@@ -717,7 +770,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             durableRef.current.push(entry);
             existing.add(entry.seq);
           }
+          gapEvents.push(ev);
         }
+        mergeEventRecords(gapEvents);
         flush();
       } catch (e) {
         log.warn("缺口自动补拉失败", {
@@ -729,7 +784,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         repairingRef.current = false;
       }
     },
-    [flush],
+    [flush, mergeEventRecords],
   );
 
   /** 应用一个 assistant 流块帧（start/chunk/end）。 */
@@ -818,6 +873,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 性能优化：snapshot 时不遍历构建 chain（执行过程数据延迟加载）。
         // 只存原始 records，等用户展开执行过程块时才构建。
         snapshotRecordsRef.current = frame.records.map((r) => asRecord(r) ?? {});
+        // 投影层事件流：snapshot 整窗替换（含 ignorable，投影内部自过滤）。
+        resetEvents(
+          frame.records
+            .map((r) => asRecord(asRecord(r)?.event))
+            .filter((r): r is Record<string, DshJsonValue> => r !== null),
+        );
         for (const recJson of frame.records) {
           const ev = asRecord(asRecord(recJson)?.event);
           if (!ev) continue;
@@ -865,6 +926,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             if (seq > lastEventSeqRef.current) lastEventSeqRef.current = seq;
           }
           applyEvent(ev);
+          pushEventRecord(ev);
         }
         flush();
         return;
@@ -874,7 +936,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         flush();
       }
     },
-    [applyEvent, applyStreamFrame, flush, repairGap],
+    [applyEvent, applyStreamFrame, flush, repairGap, pushEventRecord, resetEvents],
   );
 
   /**
@@ -893,6 +955,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     pendingSeqRef.current = null;
     pendingRef.current = null;
     cursorRef.current = -1;
+    // 事件缓冲（投影层输入）同步清空。
+    eventsBufRef.current = [];
+    eventsNeedSortRef.current = false;
+    eventsDirtyRef.current = true;
     setStreaming(false);
     setHasMore(false);
     setStatus("loading");
@@ -1285,6 +1351,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         turnWindow: { minMessages: 50, minTurns: 2 },
       });
       const existing = new Set(durableRef.current.map((e) => e.seq));
+      const pageEvents: ProjectionEvent[] = [];
       for (const rec of page.records) {
         const ev = asRecord(rec.event);
         if (!ev) continue;
@@ -1293,7 +1360,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           durableRef.current.push(entry);
           existing.add(entry.seq);
         }
+        pageEvents.push(ev);
       }
+      mergeEventRecords(pageEvents);
       setHasMore(page.hasMore);
       flush();
     } catch (e) {
@@ -1307,7 +1376,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     } finally {
       setLoadingMore(false);
     }
-  }, [activeId, hasMore, loadingMore, flush]);
+  }, [activeId, hasMore, loadingMore, flush, mergeEventRecords]);
 
   /**
    * 新建（或 fork 派生）会话并切换。
@@ -1328,6 +1397,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     pendingSeqRef.current = null;
     pendingRef.current = null;
     cursorRef.current = -1;
+    // 事件缓冲（投影层输入）同步清空。
+    eventsBufRef.current = [];
+    eventsNeedSortRef.current = false;
+    eventsDirtyRef.current = true;
     setStreaming(false);
     setHasMore(false);
     setStatus("loading");
@@ -1392,8 +1465,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const loadChain = useCallback(() => {
     if (chainLoadedRef.current) return;
     chainLoadedRef.current = true;
-    // 思考执行链关闭：历史执行过程数据直接丢弃，不按需构建（省性能）。
-    if (!getThinkingChainEnabled()) return;
+    // 简洁模式：历史执行过程数据直接丢弃，不按需构建（省性能）。
+    if (!collectChainEnabled()) return;
     const records = snapshotRecordsRef.current;
     if (records.length === 0) return;
     ctxRef.current = [];
@@ -1424,6 +1497,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     hasMore,
     loadingMore,
     chain,
+    events,
     retryableText,
     submit,
     cancel,
