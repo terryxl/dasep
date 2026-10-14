@@ -102,7 +102,9 @@ function useMinTitle(title: string | null, minMs = 150): string | null {
   return shown;
 }
 
-/** 一个过程组：组头摘要行（可折叠）+ 组内成员（ToolCard / 推理行 / 回复行）。
+/** 一个过程组：组头描述行（图标 + 文字，不折叠）+ 组内成员（ToolCard / 推理行 / 回复行）。
+ *  头行即「发生了什么」：有命令 →「读取 3 次、搜索 1 次」这类计数；无命令 →「本次没有执行命令」兜底。
+ *  无计数徽标、无箭头、无点击折叠；成员始终平铺。
  *  独立导出供渲染冒烟直接测试（scripts/smoke-chat-render.mjs）。 */
 export function ToolGroup({
   group,
@@ -118,69 +120,34 @@ export function ToolGroup({
   /** 是否最后一步正在执行（组内最后一个成员是活跃轮的最后一步 → 默认展开）。 */
   lastMemberActive: boolean;
 }) {
-  // 默认展开：verbose/detailed 恒展开；standard 运行中组展开；或该组是活跃轮的最后一组。
-  const [open, setOpen] = useState(
-    () =>
-      mode === "verbose" ||
-      mode === "detailed" ||
-      (mode === "standard" && group.active) ||
-      lastMemberActive,
-  );
-  const userToggledRef = useRef(false);
-  useEffect(() => {
-    if (mode === "verbose") {
-      setOpen(true);
-      return;
-    }
-    // standard：运行中组自动展开实时详情（用户手动折叠过则尊重用户）。
-    if (mode === "standard" && group.active && !userToggledRef.current) setOpen(true);
-    if (lastMemberActive && !userToggledRef.current) setOpen(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, group.active]);
-
-  const toggle = () => {
-    if (mode === "verbose") return; // verbose 不支持收起
-    userToggledRef.current = true;
-    setOpen((o) => !o);
-  };
-
-  // 组头摘要：实时标题（含 150ms 最短保留）优先于静态摘要。
+  // 组头只是「发生了什么」的描述行：图标 + 文字（有命令 →「读取 3 次、搜索 1 次」这类计数；
+  // 无命令 →「本次没有执行命令」兜底）。不折叠、无计数徽标/箭头/点击——成员
+  // （工具卡 / 思考过程 / 模型回复）始终平铺显示。
   const live = useMinTitle(group.liveTitle);
-  const headText = group.active && live ? live : group.summary;
+  const headText =
+    group.active && live
+      ? live
+      : group.summary || (group.toolCount === 0 ? "本次没有执行命令" : "");
   const headIcon = group.active ? ICONS["activity"] : ICONS["layers"];
 
   return (
     <div className={chat.toolGroup}>
-      <div
-        className={`${chat.toolGroupHead} ${open ? chat.toolGroupHeadOpen : ""}`}
-        role="button"
-        tabIndex={0}
-        onClick={toggle}
-        onKeyDown={(e) => e.key === "Enter" && toggle()}
-      >
+      <div className={chat.toolGroupHead}>
         <span className={`${chat.toolGroupIcon} ${group.active ? chat.execIconLive : ""}`}>{headIcon}</span>
-        <span className={chat.toolGroupTitle}>{headText || group.summary}</span>
-        <span className={chat.toolGroupCount} title="工具调用次数">
-          {group.toolCount}
-        </span>
-        {mode !== "verbose" && (
-          <span className={`${chat.chainCaret} ${open ? chat.caretOpen : ""}`}>{ICONS["down"]}</span>
-        )}
+        <span className={chat.toolGroupTitle}>{headText}</span>
       </div>
-      {open && (
-        <div className={chat.toolGroupBody}>
-          {group.members.map((m, i) => (
-            <GroupMember
-              key={memberKey(m)}
-              member={m}
-              mode={mode}
-              active={lastMemberActive && i === group.members.length - 1}
-              approvalAsk={approvalAsks}
-              onRespondApproval={onRespondApproval}
-            />
-          ))}
-        </div>
-      )}
+      <div className={chat.toolGroupBody}>
+        {group.members.map((m, i) => (
+          <GroupMember
+            key={memberKey(m)}
+            member={m}
+            mode={mode}
+            active={lastMemberActive && i === group.members.length - 1}
+            approvalAsk={approvalAsks}
+            onRespondApproval={onRespondApproval}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -217,7 +184,7 @@ const GroupMember = memo(function GroupMember({
       />
     );
   }
-  // 推理 / 中间回复：StepRow 行（标题固定「思考过程」/「模型回复」）。
+  // 推理 / 中间回复：StepRow 行（标题固定「思考过程」/「模型回复」）。展开态由 mode 控制（标准折叠 / 详细·完全展开展开）。
   const kind = member.kind === "reasoning" ? "thinking" : "reply";
   const detail = member.node.reasoning || member.node.text;
   return (
@@ -225,6 +192,7 @@ const GroupMember = memo(function GroupMember({
       key={member.node.key}
       step={{ seq: member.node.seq, at: member.node.at, kind, title: kind === "thinking" ? "思考过程" : "模型回复", detail, callId: null }}
       active={active}
+      mode={mode}
     />
   );
 });
@@ -313,9 +281,11 @@ function ExecutionBlock({
   }, [totalMs, groups]);
 
   // 执行中（active）即便还没有任何组/思考，也要先亮出「思考执行」头行 + 虚线；
-  // 历史/已完成轮次若完全没有内容，则不渲染（避免空标题）。
+  // 历史/已完成轮次：有内容正常渲染；无内容（纯文本回复）但 alwaysShow（有真实提问）也渲染
+  // 头行 + 空内容区——「思考执行」是每轮的固定信息位（用时/tokens），不因无工具而消失；
+  // 只有欢迎语等无主轮（!alwaysShow 且无内容）才不渲染（避免空标题）。
   const hasContent = groups.length > 0;
-  if (!hasContent && !active) return null;
+  if (!hasContent && !active && !alwaysShow) return null;
 
   // 思考中优先用本地节流计时（平稳跳动，每 1s 更新一次）；其余阶段用 totalMs / 时间戳跨度。
   const shownMs = thinking && typeof liveMs === "number" ? liveMs : ms;
@@ -324,14 +294,14 @@ function ExecutionBlock({
   const titleParts: string[] = [`思考执行 · 共用时 ${fmtDur(durMs)}`];
 
   const usageParts: string[] = []
-  if (usage?.inputTokens != null || usage?.outputTokens != null) usageParts.push(` 共消耗(`);
+  if (usage?.inputTokens != null || usage?.outputTokens != null) usageParts.push(` 共消耗 ( `);
   if (usage?.inputTokens != null) usageParts.push(`输入 ${fmtTokens(usage.inputTokens)} tok`);
   if (usage?.inputTokens != null && usage?.outputTokens != null) usageParts.push(` , `);
   if (usage?.outputTokens != null) usageParts.push(`输出 ${fmtTokens(usage.outputTokens)} tok`);
-  if (usage?.inputTokens != null || usage?.outputTokens != null) usageParts.push(`)`);
+  if (usage?.inputTokens != null || usage?.outputTokens != null) usageParts.push(` )`);
   titleParts.push(usageParts.join(""))
 
-  const headTitle = titleParts.join(" · ");
+  const headTitle = titleParts.join("  ·  ");
 
   return (
     <div className={chat.execBlock}>

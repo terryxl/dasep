@@ -80,6 +80,7 @@ import {
     type SandboxMode,
     type ToolCallInput,
 } from 'dasep-common'
+import { checkLoop } from './loop-breaker.ts'
 
 function currentMode(): SandboxMode {
     try {
@@ -124,6 +125,15 @@ export function installSkillGuard(ctx: { on: (event: string, listener: (exec: un
         if (facts.name === '') return next()
 
         try {
+            // 循环护栏（健壮性兜底，独立于权限）：命中重复/超额即拒绝，把提示回给模型跳出循环。
+            const loop = checkLoop(facts.sessionId, facts.name, facts.args)
+            if (loop.blocked) {
+                getDefaultLogger('dasep-skill-guard').info('循环护栏拦截：拒绝重复/超额工具调用', {
+                    where: 'dasep-skill-guard/guards',
+                    fields: { name: facts.name, sessionId: facts.sessionId ?? '' },
+                })
+                return { kind: 'deny', reason: loop.reason }
+            }
             const mode = currentMode()
             const input: ToolCallInput = { name: facts.name, args: facts.args, mode }
             const matrix = loadPermissionMatrix() // 永不抛：读不到就降级兜底

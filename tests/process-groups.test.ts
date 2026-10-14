@@ -190,6 +190,35 @@ describe('分组规则', () => {
     assert.equal(replies.length, 1)
     assert.equal((replies[0] as { node: { text: string } }).node.text, '中间输出：找到相关代码')
   })
+
+  it('最终回复的 reasoning 仍进过程组（正文不重复）', () => {
+    const final = { kind: 'assistant-step', key: `a:${nextSeq()}`, seq: SEQ + 1, at: 1000 + SEQ + 1, turn: 1, step: 2, text: '最终答案正文', reasoning: '先分析再作答', hasToolCalls: false, interrupted: false, usage: null } as ChatNode
+    const groups = groupTurn(turnOf([
+      tool('read', '{"path":"a.ts"}'),
+      final,
+    ]))
+    assert.equal(groups.length, 1)
+    assert.equal(groups[0].members.length, 2)
+    assert.equal(groups[0].members[0].kind, 'tool')
+    assert.equal(groups[0].members[1].kind, 'reasoning')
+    // 正文不进组：没有 reply 成员
+    assert.ok(!groups[0].members.some((m) => m.kind === 'reply'))
+    assert.equal((groups[0].members[1] as { node: { reasoning: string } }).node.reasoning, '先分析再作答')
+  })
+
+  it('纯文本轮（唯一节点是带 reasoning 的最终回复）→ 一组、仅 reasoning 成员', () => {
+    const final = { kind: 'assistant-step', key: `a:${nextSeq()}`, seq: SEQ + 1, at: 1000 + SEQ + 1, turn: 1, step: 1, text: '直接作答正文', reasoning: '简短思考', hasToolCalls: false, interrupted: false, usage: null } as ChatNode
+    const groups = groupTurn(turnOf([userNode('问'), final]))
+    assert.equal(groups.length, 1)
+    assert.equal(groups[0].members.length, 1)
+    assert.equal(groups[0].members[0].kind, 'reasoning')
+    assert.equal(groups[0].toolCount, 0)
+  })
+
+  it('最终回复无 reasoning → 仍完全不进组（旧行为不变）', () => {
+    const groups = groupTurn(turnOf([userNode('问'), reply('纯文本回复')]))
+    assert.equal(groups.length, 0)
+  })
 })
 
 describe('摘要排序', () => {

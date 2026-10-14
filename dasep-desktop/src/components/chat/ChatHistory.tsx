@@ -16,7 +16,7 @@ import VirtualTurnList, { type VirtualTurnListHandle } from "./VirtualTurnList";
 import { useTurns, type Turn } from "./turn/useTurns";
 import { useChatProjection } from "./projection/useChatProjection";
 import type { ProjectionEvent, ProjectionUsage, TurnProjection } from "./projection/chatProjection";
-import { groupTurn, type ProcessGroup } from "./projection/processGroups";
+import { groupTurn, type ProcessGroup, type ProcessMember } from "./projection/processGroups";
 import { useApprovalPendings } from "../../data/approvalPendings";
 import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
@@ -517,6 +517,8 @@ export default function ChatHistory({
                       ? turn.aiMsg.at.getTime() - turn.userMsg.at.getTime()
                       : undefined
                   }
+                  // 纯文本轮（无工具/无中间输出）也强制显示「思考执行」头行；欢迎语轮（无用户提问）不显示。
+                  alwaysShow={turn.userMsg != null}
                   onLoadChain={onLoadChain}
                   // 只允许最后一轮重新生成：软替换靠「隐藏旧轮 + 新轮落在末尾」成立，
                   // 中间轮被替换时新轮位置对不上（会跑到列表底部）。
@@ -902,10 +904,52 @@ const MessageRow = memo(function MessageRow({
   const isStreaming = msg.id.startsWith("stream:");
   // ── P0-A/P1-A/P1-D/P2-C：按投影轮引用惰性派生过程展示数据（引用稳定 → memo 有效）。
   const pt = projectTurn ?? null;
-  const processGroups = useMemo<ProcessGroup[]>(
-    () => (pt && processMode !== "compact" ? groupTurn(pt) : EMPTY_GROUPS),
-    [pt, processMode],
-  );
+  // 过程分组：基于投影轮（持久事件）。流式推理实时叠加：
+  // 推理模型的「思考过程」在 assistant/message 持久事件（通常工具调用完成时）到达前不进投影，
+  // 若不做叠加，提问后模型一开始思考时「思考执行」块里看不到思考内容，要等工具调用完才一起出现。
+  // 因此把 stream 条目持有的实时 reasoning 手动注入：投影里已有 reasoning 成员（中间输出已落库）时不再叠加，避免双份。
+  const processGroups = useMemo<ProcessGroup[]>(() => {
+    const base = pt && processMode !== "compact" ? groupTurn(pt) : EMPTY_GROUPS;
+    if (
+      isStreaming &&
+      msg.reasoning &&
+      !base.some((g) => g.members.some((m) => m.kind === "reasoning"))
+    ) {
+      const member: ProcessMember = {
+        kind: "reasoning",
+        node: {
+          kind: "assistant-step",
+          key: "stream-reasoning",
+          seq: -1,
+          at: msg.at.getTime(),
+          turn: pt?.turn ?? 0,
+          step: 0,
+          text: "",
+          reasoning: msg.reasoning,
+          hasToolCalls: false,
+          interrupted: false,
+          usage: null,
+        },
+      };
+      const groups = base.slice();
+      if (groups.length > 0) {
+        const last = groups.length - 1;
+        groups[last] = { ...groups[last], members: [...groups[last].members, member] };
+      } else {
+        groups.push({
+          key: "stream-reasoning",
+          members: [member],
+          summary: "",
+          counts: [],
+          toolCount: 0,
+          active: true,
+          liveTitle: "正在思考…",
+        });
+      }
+      return groups;
+    }
+    return base;
+  }, [pt, processMode, isStreaming, msg.reasoning]);
   const usage = useMemo<ProjectionUsage | null>(() => {
     if (!pt) return null;
     let u: ProjectionUsage | null = null;
@@ -1374,6 +1418,7 @@ const MessageRow = memo(function MessageRow({
           finalAnswer={finalAnswer ?? false}
           active={active ?? false}
           totalMs={totalMs}
+          alwaysShow={alwaysShow ?? false}
           onExpand={onLoadChain}
           mode={processMode ?? "standard"}
           usage={usage}

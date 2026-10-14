@@ -9,6 +9,7 @@ import { memo, useEffect, useState, type ReactNode } from "react";
 import chat from "../../../styles/chat.module.scss";
 import { ICONS } from "../../icons";
 import type { TurnStep } from "./useTurns";
+import type { ProcessDisplayMode } from "../../../data/thinkingChainStore";
 
 const KIND_META: Record<TurnStep["kind"] | "thinking", { label: string; icon: ReactNode }> = {
   thinking: { label: "思考过程", icon: ICONS["sparkles"] },
@@ -26,16 +27,23 @@ const TITLE_FIX: Partial<Record<TurnStep["kind"] | "thinking", string>> = {
 function StepRow({
   step,
   active,
+  mode,
 }: {
   step: TurnStep | { kind: "thinking"; title: string; detail: string; at: number; seq: number; callId: null };
-  /** 是否正在执行这一步（true=默认展开；false=已完成，默认折叠）。 */
+  /** 是否正在执行这一步（仅当未传 mode 时用于决定默认展开态）。 */
   active: boolean;
+  /** 工作步骤展示模式：详细 / 完全展开 → 内容默认展开；标准 → 折叠（标题恒在）；未传 → 回落 active 行为。 */
+  mode?: ProcessDisplayMode;
 }) {
-  const [open, setOpen] = useState(active);
-  // 流式执行中：当前正在执行的一步展开，执行完（active 变 false）自动折叠、开启下一步。
+  // 展开态由「工作步骤展示」模式决定：
+  //  - 详细 / 完全展开 → 内容默认展开；
+  //  - 标准 → 折叠（标题「思考过程 / 模型回复」恒显示，内容收起）；
+  //  - 未传 mode（兼容旧调用）→ 回落原 active 行为（执行中展开、完成后折叠）。
+  const initOpen = mode === undefined ? active : mode === "detailed" || mode === "verbose";
+  const [open, setOpen] = useState(initOpen);
   useEffect(() => {
-    setOpen(active);
-  }, [active]);
+    setOpen(initOpen);
+  }, [initOpen]);
   const meta = KIND_META[step.kind];
   const hasDetail = step.detail.length > 0;
 

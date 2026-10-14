@@ -272,8 +272,9 @@ function summarizeCounts(counts: readonly CategoryCount[]): string {
 /**
  * 把一个投影轮的节点折叠成过程组。
  *
- * 规则补充：**最后一轮的最后一条有正文的 assistant 回复 = 最终回复**，由消息气泡表达，
- * 不进入过程组（避免正文在气泡与过程区重复）；其前面的中间输出（正文 + 后跟工具）保留。
+ * 规则补充：**最后一轮的最后一条有正文的 assistant 回复 = 最终回复**，其正文由消息气泡表达、
+ * 不进过程组（避免正文在气泡与过程区重复）；但其 reasoning 仍作为 reasoning 成员进组
+ * （推理模型的思考挂在最终回复节点上，不能丢）；其前面的中间输出（正文 + 后跟工具）保留。
  *
  * @param turn - 投影轮（含 nodes 与 status）。
  * @returns 过程组数组（无任何过程成员的轮返回 []）。
@@ -287,7 +288,7 @@ export function groupTurn(turn: TurnProjection): ProcessGroup[] {
     active: boolean;
   } | null = null;
 
-  // 最终回复排除：最后一条 text 非空的 assistant-step 不进过程组。
+  // 最终回复定位：最后一条 text 非空的 assistant-step；其正文不进过程组（reasoning 仍进）。
   let lastReplySeq: number | null = null;
   for (let i = turn.nodes.length - 1; i >= 0; i--) {
     const n = turn.nodes[i];
@@ -324,7 +325,16 @@ export function groupTurn(turn: TurnProjection): ProcessGroup[] {
   };
 
   for (const node of turn.nodes) {
-    if (node.seq === lastReplySeq) continue; // 最终回复：交给消息气泡
+    if (node.kind === "assistant-step" && node.seq === lastReplySeq) {
+      // 最终回复：正文交给消息气泡（不重复展示），但 reasoning 仍进过程组——
+      // 推理模型的思考挂在最终回复节点上，整节点跳过会把「思考过程」一起丢掉
+      // （纯文本轮唯一的过程内容就是它，展开后空块即此因）。
+      if (node.reasoning.trim().length > 0) {
+        const g = ensureGroup();
+        g.members.push({ kind: "reasoning", node });
+      }
+      continue;
+    }
     switch (node.kind) {
       case "user":
         // 用户消息由消息气泡表达：作为拆组边界（组边界由回复/用户消息打断），不进过程组。

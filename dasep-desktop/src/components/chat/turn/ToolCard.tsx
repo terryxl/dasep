@@ -152,7 +152,7 @@ function ToolCard({ tool, mode, active = false, ask, onRespond, showApproval = t
     setOpen((o) => !o);
   };
 
-  const getCLs = (top, cls) => {
+  const getCLs = (top: string, cls: string) => {
     const clsKey = top + cls.charAt(0).toUpperCase() + cls.slice(1);
     return clsKey;
   }
