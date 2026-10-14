@@ -9,9 +9,9 @@ import md from "./markdown.module.scss";
 
 /* ============ 行内（inline）解析 ============ */
 
-// 非全局正则：每次 exec 取首个匹配；嵌套靠递归。末尾两项 = 行内数学 `$...$`、裸网址（GFM autolink）。
+// 非全局正则：每次 exec 取首个匹配；嵌套靠递归。末尾三项 = 行内数学 `$...$`、裸网址、裸 Windows 路径。
 const INLINE_RE =
-  /(`+)([^`]+)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|(\$)([^$ \n][^$\n]*?)\$|(https?:\/\/[^\s<>"'`「」【】]+)/;
+  /(`+)([^`]+)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|(\$)([^$ \n][^$\n]*?)\$|(https?:\/\/[^\s<>"'`「」【】]+)|([A-Za-z]:[\\/][^\s<>"'`「」【】]+)/;
 
 /**
  * 判断一段文本是不是"裸本地文件路径"（用于把行内代码里的 `E:\xxx\yyy.md` 自动升级为 FileLink）。
@@ -44,15 +44,44 @@ function inlineParse(text: string): ReactNode[] {
       break;
     }
     if (m.index > 0) out.push(rest.slice(0, m.index));
-    const [full, , code, alt, imgUrl, ltext, linkUrl, bold, strike, ital, ital2, , math] = m;
+    const [full, , code, alt, imgUrl, ltext, linkUrl, bold, strike, ital, ital2, , math, bare, winPath] = m;
     if (code !== undefined) {
       // 行内代码如果是个本地文件路径（如 `E:\Project\test.md` / `./docs/x.md`），
-      // 自动升级为 FileLink（能预览就卡片，不能就纯文本）；否则保持原 code 样式。
+      // 自动升级为 FileLink（能预览就卡片，不能就纯文本）；如果是网址则保留代码样式但可点击；
+      // 否则保持原 code 样式。
       if (looksLikeLocalPath(code)) {
         out.push(<FileLink key={key++} href={code.trim()} />);
+      } else if (/^https?:\/\//i.test(code.trim())) {
+        out.push(
+          <code key={key++} className={md.inlineCode}>
+            <a className={md.link} href={code.trim()} target="_blank" rel="noreferrer">{code}</a>
+          </code>,
+        );
       } else {
         out.push(<code key={key++} className={md.inlineCode}>{code}</code>);
       }
+    } else if (bare !== undefined) {
+      // 裸网址（模型直接写 http(s)://... 而非 [文字](url)）：自动转链接。
+      // 去掉粘在尾部的标点（中文句号/括号等很常见），标点退回普通文本。
+      const trimmed = bare.replace(/[.,;:!?)\]}>）】」、，。；：！？]+$/, "");
+      const tail = bare.slice(trimmed.length);
+      out.push(
+        <a key={key++} className={md.link} href={trimmed} target="_blank" rel="noreferrer">
+          {trimmed}
+        </a>,
+      );
+      if (tail !== "") out.push(tail);
+    } else if (winPath !== undefined) {
+      // 裸 Windows 路径（模型直接写 E:\xxx\y.md，无反引号/粗体）：尾部标点剥离后校验，
+      // 像「E:\xxx」这种没有扩展名/含非法字符的匹配退回普通文本，不误伤。
+      const trimmed = winPath.replace(/[.,;:!?)\]}>）】」、，。；：！？]+$/, "");
+      const tail = winPath.slice(trimmed.length);
+      if (looksLikeLocalPath(trimmed)) {
+        out.push(<FileLink key={key++} href={trimmed} />);
+      } else {
+        out.push(winPath);
+      }
+      if (tail !== "") out.push(tail);
     } else if (imgUrl !== undefined) {
       // 网络图片（http/https）→ ImageBlock（带 lightbox）；
       // 其他协议 / 本地路径 → 走 FileLink（图片类型会自动升级为缩略图卡片）。
@@ -73,7 +102,12 @@ function inlineParse(text: string): ReactNode[] {
           : <FileLink key={key++} href={linkUrl} />,
       );
     } else if (bold !== undefined) {
-      out.push(<strong key={key++}>{inlineParse(bold)}</strong>);
+      // 粗体内容整段是本地路径（模型爱写 **E:\xxx\y.md**）→ 升级 FileLink，不套 strong。
+      if (looksLikeLocalPath(bold)) {
+        out.push(<FileLink key={key++} href={bold.trim()} />);
+      } else {
+        out.push(<strong key={key++}>{inlineParse(bold)}</strong>);
+      }
     } else if (strike !== undefined) {
       out.push(<del key={key++}>{inlineParse(strike)}</del>);
     } else if (math !== undefined) {

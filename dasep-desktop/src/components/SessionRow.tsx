@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { isPlaceholderTitle } from "../data/sessionTitle";
 import { IconPencil, IconArchive, IconUnarchive, ICONS } from "./icons";
 import shell from "../styles/layout.module.scss";
 import SessionActions from "./SessionActions";
@@ -85,7 +86,11 @@ export default function SessionRow({
 
   const commitRename = () => {
     const v = draft.trim();
-    if (v && v !== session.title) onRename(v);
+    // 占位显示名（未命名会话的「会话 <id 短片段>」/「新会话」）**不得落库**：
+    // 草稿是拿显示名预填的，而显示名可能在编辑期间被自动标题改写 → 只比对「当前显示名」
+    // 会把预填的占位名当成新名字写进 user_title，此后该会话的自动标题永久失效
+    // （host autoTitle 判定「已有标题」→ cached=true）。见 data/sessionTitle.ts#isPlaceholderTitle。
+    if (v && v !== session.title && !isPlaceholderTitle(session.id, v)) onRename(v);
     setEditing(false);
   };
 

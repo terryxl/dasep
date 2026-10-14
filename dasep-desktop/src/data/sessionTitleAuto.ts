@@ -22,6 +22,7 @@ import { createRpcClient } from "../dsh/client.ts";
 import { errorFields, uiLogger } from "../dsh/log.ts";
 import { getModelSelection } from "./modelStore";
 import { getSessionListSnapshot, setSessionLocallyTitle } from "./sessionListStore";
+import { isPlaceholderTitle } from "./sessionTitle";
 import { stripQuote } from "../components/chat/quoteCodec";
 
 const log = uiLogger("dasep-ui.session-title-auto");
@@ -53,8 +54,14 @@ export async function autoTitleFromFirstQuestion(sessionId: string, rawQuestion:
   const text = normalizeQuestion(rawQuestion);
   if (text === "") return;
   // 已有自定义标题（用户改过名 / 上次已生成）→ 不覆盖，也不再调模型。
+  // 占位显示名例外：它只是「没标题」的回退显示值，历史脏数据里可能被误落库，
+  // 不能因为它的存在就让这个会话的自动标题永久失效（见 data/sessionTitle.ts#isPlaceholderTitle）。
   const titled = getSessionListSnapshot().metaRows.some(
-    (m) => m.session_id === sessionId && typeof m.user_title === "string" && m.user_title.trim() !== "",
+    (m) =>
+      m.session_id === sessionId &&
+      typeof m.user_title === "string" &&
+      m.user_title.trim() !== "" &&
+      !isPlaceholderTitle(sessionId, m.user_title),
   );
   if (titled) return;
   handled.add(sessionId);

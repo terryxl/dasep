@@ -8,7 +8,7 @@ import {
   setSessionLocallyTitle,
   useSessionList,
 } from "../../data/sessionListStore";
-import { sessionDisplayTitle } from "../../data/sessionTitle";
+import { isPlaceholderTitle, sessionDisplayTitle } from "../../data/sessionTitle";
 import { toast } from "../../data/toastStore";
 
 const log = uiLogger("dasep-ui.session-title-bar");
@@ -36,7 +36,10 @@ export default function SessionTitleBar({ sessionId }: { sessionId: string | nul
   const title = sessionId ? sessionDisplayTitle(sessionId, { userTitle, blank: item?.blank }) : "新会话";
 
   const startEdit = () => {
-    setDraft(title);
+    // 预填「已落库的自定义标题」（没有就留空），**不预填占位显示名**：
+    // 占位名（「会话 session-」/「新会话」）只是没标题时的显示回退值，一旦被落库，
+    // 自动标题就会把它当成「已有标题」而永久失效（host autoTitle 判 cached）。
+    setDraft(userTitle ?? "");
     setEditing(true);
   };
 
@@ -44,7 +47,11 @@ export default function SessionTitleBar({ sessionId }: { sessionId: string | nul
   const commit = async () => {
     setEditing(false);
     const next = draft.trim();
-    if (!sessionId || !next || next === title) return;
+    const persisted = (userTitle ?? "").trim();
+    // 与「已落库标题」比对，而不是与显示名比对：显示名可能本来就是占位名，
+    // 也可能在编辑期间被自动标题改写（那时早先预填的草稿就不是用户想改的名字了）。
+    // 占位名一律拒收 —— 见 data/sessionTitle.ts#isPlaceholderTitle。
+    if (!sessionId || !next || next === persisted || isPlaceholderTitle(sessionId, next)) return;
     setSessionLocallyTitle(sessionId, next);
     try {
       await createRpcClient().setSessionTitle(sessionId, next);

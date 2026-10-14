@@ -329,6 +329,18 @@ function cleanTitle(raw: string, maxChars = 20): string {
 }
 
 /**
+ * 是否是「占位显示名」—— 未命名会话的前端回退显示值（`会话 <id 短片段>` / `新会话`）。
+ *
+ * 占位名不是真标题：若它被落库（改名路径的历史脏数据），不能让 `autoTitle` 把它判成
+ * 「已有标题」而永远走 cached 分支 —— 否则该会话的自动标题永久失效。
+ * ⚠️ 规则须与前端 `dasep-desktop/src/data/sessionTitle.ts#isPlaceholderTitle` 完全一致。
+ */
+function isPlaceholderTitle(sessionId: string, title: string): boolean {
+    const t = title.trim()
+    return t === '新会话' || t === `会话 ${sessionId.slice(0, 8)}`
+}
+
+/**
  * 「首个提问 → 会话标题」：一次性调模型生成 10–15 字标题，并落库到 session_meta.user_title。
  *
  * 与「消息摘要」**共用同一条管线**（`llmStream` + `collectText` + 同一 dasep-meta RPC 通道），
@@ -344,7 +356,9 @@ async function autoTitle(args: Record<string, unknown>): Promise<{ title: string
     const store = sessionMeta
     const sessionId = argString(args, 'sessionId')
     const existing = (await store.get(sessionId))?.user_title
-    if (typeof existing === 'string' && existing.trim() !== '') {
+    // 已有非空标题 → 直接 cached（不调模型、不改写）。占位显示名除外：它只是「没标题」的
+    // 回退显示值，历史脏数据里可能被误落库，不能让它把自动标题永久挡在 cached 分支上。
+    if (typeof existing === 'string' && existing.trim() !== '' && !isPlaceholderTitle(sessionId, existing)) {
         return { title: existing.trim(), cached: true }
     }
     const text = argString(args, 'text')

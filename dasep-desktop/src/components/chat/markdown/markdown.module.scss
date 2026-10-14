@@ -539,7 +539,6 @@
   border-bottom: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
   background: rgba(255, 255, 255, 0.02);
 }
-.ifcTitle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .ifcTitleBtn {
   display: inline-flex;
   align-items: center;
@@ -555,8 +554,8 @@
   border-radius: 4px;
 }
 .ifcTitleBtn:hover { color: var(--text, #e6e8eb); }
-.ifcTitleBtn svg { transition: transform 0.15s ease; opacity: 0.7; flex-shrink: 0; }
-.ifcTitleBtn[aria-expanded="true"] svg { transform: rotate(90deg); }
+.ifcChevron { transition: transform 0.15s ease; opacity: 0.7; flex-shrink: 0; }
+.ifcChevron[data-expanded] { transform: rotate(90deg); }
 .ifcName {
   font-size: 12.5px;
   color: var(--text, #e6e8eb);
@@ -566,18 +565,29 @@
   white-space: nowrap;
   max-width: 260px;
 }
-.ifcOpen {
+.ifcOpenBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
   border: none;
   background: transparent;
-  color: var(--brand, #3b82f6);
-  font-size: 12px;
+  color: var(--text-2, #9aa3b2);
   cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 4px;
+  transition: 0.15s;
   flex-shrink: 0;
 }
-.ifcOpen:hover:not(:disabled) { background: rgba(59, 130, 246, 0.12); }
-.ifcOpen:disabled { opacity: 0.5; cursor: default; }
+.ifcOpenBtn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); color: var(--text, #e6e8eb); }
+.ifcOpenBtn:disabled { opacity: 0.4; cursor: default; }
+.ifcTitleStatic {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ifcTitleStatic .ifcName { cursor: default; }
 .ifcDir {
   display: inline-flex;
   align-items: center;
@@ -607,14 +617,16 @@
 .ifcImg {
   display: block;
   max-width: 100%;
-  max-height: 260px;
+  max-height: 300px;
   border-radius: 6px;
-  cursor: zoom-in;
+  cursor: pointer;
+  transition: filter 0.15s ease;
 }
+.ifcImg:hover { filter: brightness(1.05); }
 .ifcText {
   margin: 0;
   width: 100%;
-  max-height: 180px;
+  max-height: 360px;
   overflow: auto;
   font-family: ui-monospace, "SF Mono", Consolas, monospace;
   font-size: 12px;
@@ -633,69 +645,6 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-.ifcTextCollapsed {
-  max-height: 76px;
-  overflow: hidden;
-  position: relative;
-  mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
-  -webkit-mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
-}
-.ifcTextToggle {
-  align-self: center;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: none;
-  background: transparent;
-  color: var(--text-3, #6b7280);
-  font-size: 11.5px;
-  cursor: pointer;
-  padding: 2px 8px;
-  border-radius: 4px;
-  transition: color 0.15s ease, background 0.15s ease;
-}
-.ifcTextToggle:hover { color: var(--text, #e6e8eb); background: rgba(255, 255, 255, 0.06); }
-.ifcTextToggle svg { transition: transform 0.18s ease; }
-.ifcTextCollapsed + .ifcTextToggle svg { transform: rotate(-90deg); }
-/* 蒙层：默认透明，hover 时半透明模糊 + 居中"点击打开" */
-.ifcOverlay {
-  position: absolute;
-  inset: 0;
-  border: none;
-  background: rgba(10, 12, 16, 0);
-  backdrop-filter: blur(0px);
-  -webkit-backdrop-filter: blur(0px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.18s ease, background 0.18s ease, backdrop-filter 0.18s ease;
-  color: #fff;
-  border-radius: inherit;
-}
-.imageFileCard:hover .ifcOverlay {
-  opacity: 1;
-  background: rgba(10, 12, 16, 0.5);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
-}
-.ifcOverlayContent {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  transform: translateY(4px);
-  transition: transform 0.18s ease;
-}
-.imageFileCard:hover .ifcOverlayContent {
-  transform: translateY(0);
-}
-.ifcOverlayText {
-  font-size: 12.5px;
-  font-weight: 500;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
 }
 .ifcStatus { color: var(--text-3, #6b7280); font-size: 12.5px; padding: 6px 0; }
 

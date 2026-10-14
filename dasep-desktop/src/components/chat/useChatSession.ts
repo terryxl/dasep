@@ -1210,15 +1210,24 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       const trimmed = text.trim();
       if (!trimmed) return false;
       // 是否「本会话的第一条提问」——自动标题只认第一问，之后再提问一律不触发。
-      // 必须防一种竞态：打开一个**已有历史**的会话时消息还没加载完（messages 仍是空数组），
-      // 光看 messages.length 会把它误判成首问、给老会话改名。所以：
+      // 必须防一种竞态：打开一个**已有历史**的会话时消息还没加载完，光看「当前有没有消息」
+      // 会把它误判成首问、让老会话白跑一次标题生成。所以：
       //   · 本次提交才创建会话（activeId 为空）→ 必然是首问；
-      //   · 否则要求「历史已就绪」：status === "ready"（follow 的 snapshot 帧已到）且还没有任何消息。
-      // 历史未就绪时一律不触发 —— 宁可漏一次（标题先留「新会话」），也不要给老会话乱改名。
+      //   · 否则以 follow 的 snapshot 为权威：snapshot 已落地且窗口内一条消息都没有，才算空会话。
+      // 历史未就绪时一律不触发 —— 宁可漏一次（标题先留占位名），也不要给老会话乱改名。
       // ⚠️ 这个判定必须在 prompt() 之前取值：prompt 会让 DSH 投射 turn/start，之后再用任何
       //    「本会话是否为空」的口径都会带上自己刚发出的这一轮。
+      //   判据必须是**同步 ref**，不能用 messages / status 这类 React state：
+      //   snapshot 到达时 `setStatus("ready")` 立即提交，而 `setMessages` 走 flush() 的 RAF
+      //   合并提交 —— 两者之间存在「status 已是 ready、messages 仍为空」的一帧。窗口在后台 /
+      //   最小化时 RAF 被浏览器挂起，这一帧可能一直持续到用户回来交互 → 老会话被误判成首问、
+      //   白跑一次模型调用。改用 follow 的 snapshot 同步落地的 ref：snapshot 已应用（cursor>=0）
+      //   且窗口内一条消息都没有（durable 为空）才算「空会话」。
+      //   ⚠️ cursorRef / durableRef 都在 snapshot 分支里**同步**赋值（不经过 RAF），
+      //      所以「重开一个已有一轮对话的老会话」在这里必然 durable 非空 → 绝不触发。
       const createdNow = activeId === null;
-      const isFirstQuestion = createdNow || (status === "ready" && messages.length === 0);
+      const snapshotApplied = cursorRef.current >= 0;
+      const isFirstQuestion = createdNow || (snapshotApplied && durableRef.current.length === 0);
       let sid = activeId;
       if (!sid) {
         sid = await createSessionOnce();
@@ -1311,7 +1320,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         return false;
       }
     },
-    [activeId, createSessionOnce, flush, messages.length, status, syncModelToSession],
+    [activeId, createSessionOnce, flush, syncModelToSession],
   );
 
   const cancel = useCallback(() => {
