@@ -48,20 +48,9 @@ function inlineParse(text: string): ReactNode[] {
     if (m.index > 0) out.push(rest.slice(0, m.index));
     const [full, , code, alt, imgUrl, ltext, linkUrl, bold, strike, ital, ital2, , math, bare, winPath] = m;
     if (code !== undefined) {
-      // 行内代码如果是个本地文件路径（如 `E:\Project\test.md` / `./docs/x.md`），
-      // 自动升级为 FileLink（能预览就卡片，不能就纯文本）；如果是网址则保留代码样式但可点击；
-      // 否则保持原 code 样式。
-      if (looksLikeLocalPath(code)) {
-        out.push(<FileLink key={key++} href={code.trim()} />);
-      } else if (/^https?:\/\//i.test(code.trim())) {
-        out.push(
-          <code key={key++} className={md.inlineCode}>
-            <a className={md.link} href={code.trim()} target="_blank" rel="noreferrer">{code}</a>
-          </code>,
-        );
-      } else {
-        out.push(<code key={key++} className={md.inlineCode}>{code}</code>);
-      }
+      // 行内代码内部一律保留原始文字：不升级 FileLink、不做可点击链接
+      // （模型回复里写在代码/路径块中的文件路径应保持原样，不转卡片）。
+      out.push(<code key={key++} className={md.inlineCode}>{code}</code>);
     } else if (bare !== undefined) {
       // 裸网址（模型直接写 http(s)://... 而非 [文字](url)）：自动转链接。
       // 去掉粘在尾部的标点（中文句号/括号等很常见），标点退回普通文本。

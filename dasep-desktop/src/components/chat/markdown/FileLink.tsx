@@ -228,6 +228,11 @@ function FileLink({ href }: { href: string }) {
 
   const frontIcon = fileFrontIcon(name);
 
+  // 文件不存在或读取失败：直接回退为普通字符串，不显示卡片。
+  if (canPreview && state === "error") {
+    return <span>{parsed.path}</span>;
+  }
+
   return (
     <span className={md.imageFileCard} data-loading={state === "loading" || undefined}>
       <span className={md.ifcTop}>
@@ -324,19 +329,23 @@ function FileLink({ href }: { href: string }) {
             <span className={md.ifcMdBar}>
               <button
                 type="button"
-                className={md.ifcCopyBtn}
+                className={md.ifcMdActionBtn}
                 onClick={(e) => { e.stopPropagation(); void onCopy(); }}
                 disabled={!fullText}
+                title={copied ? "已复制" : "复制"}
+                aria-label="复制"
               >
-                {copied ? "已复制" : "复制"}
+                <IconCopy />
               </button>
               <button
                 type="button"
-                className={md.ifcCopyBtn}
+                className={md.ifcMdActionBtn}
                 onClick={(e) => { e.stopPropagation(); setZoom(true); }}
                 disabled={!fullText}
+                title="放大"
+                aria-label="放大"
               >
-                放大
+                <IconExpand />
               </button>
             </span>
           )}
@@ -351,15 +360,27 @@ function FileLink({ href }: { href: string }) {
           <div className={md.ifcZoomPanel} onClick={(e) => e.stopPropagation()}>
             <div className={md.ifcZoomHead}>
               <span className={md.ifcZoomName} title={abs}>{name}</span>
-              <button
-                type="button"
-                className={md.ifcZoomClose}
-                onClick={() => setZoom(false)}
-                aria-label="关闭"
-                title="关闭"
-              >
-                ✕
-              </button>
+              <span className={md.ifcZoomActions}>
+                <button
+                  type="button"
+                  className={md.ifcZoomCopyBtn}
+                  onClick={() => void onCopy()}
+                  disabled={!fullText}
+                  title={copied ? "已复制" : "复制"}
+                  aria-label="复制"
+                >
+                  <IconCopy size={15} />
+                </button>
+                <button
+                  type="button"
+                  className={md.ifcZoomClose}
+                  onClick={() => setZoom(false)}
+                  aria-label="关闭"
+                  title="关闭"
+                >
+                  ✕
+                </button>
+              </span>
             </div>
             <pre className={md.ifcZoomText}>{fullText}</pre>
           </div>
@@ -464,6 +485,25 @@ function IconOpen({ size = 15 }: { size?: number }) {
       <path d="M14 4h6v6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M20 4l-8 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** 复制图标。 */
+function IconCopy({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
+      <rect x="7" y="7" width="13" height="13" rx="2" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M17 4H4v13" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** 放大/全屏图标。 */
+function IconExpand({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path d="M15 3h6v6M21 3l-8 8M9 21H3v-6M3 21l8-8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

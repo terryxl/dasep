@@ -622,6 +622,7 @@
 .ifcDir:disabled { opacity: 0.4; cursor: default; }
 .ifcBody {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   padding: 8px 10px;
@@ -666,26 +667,28 @@
 .ifcMdBar {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  align-self: flex-end;
-  padding-top: 2px;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-basis: 100%;
+  width: 100%;
+  padding-top: 8px;
 }
-.ifcCopyBtn {
+.ifcMdActionBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 24px;
-  padding: 0 10px;
-  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.12));
+  width: 26px;
+  height: 26px;
   border-radius: 6px;
+  border: none;
   background: transparent;
   color: var(--text-2, #9aa3b2);
-  font-size: 12px;
   cursor: pointer;
   transition: 0.15s;
+  flex-shrink: 0;
 }
-.ifcCopyBtn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); color: var(--text, #e6e8eb); }
-.ifcCopyBtn:disabled { opacity: 0.4; cursor: default; }
+.ifcMdActionBtn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); color: var(--text, #e6e8eb); }
+.ifcMdActionBtn:disabled { opacity: 0.4; cursor: default; }
 .ifcStatus { color: var(--text-3, #6b7280); font-size: 12.5px; padding: 6px 0; }
 
 /* md 放大全屏遮罩（portal 到 body） */
@@ -711,6 +714,8 @@
   border-radius: 10px;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
   overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .ifcZoomHead {
   display: flex;
@@ -730,8 +735,31 @@
   font-weight: 500;
   color: var(--text, #e6e8eb);
 }
-.ifcZoomClose {
+.ifcZoomActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   flex-shrink: 0;
+}
+.ifcZoomCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2, #9aa3b2);
+  cursor: pointer;
+  transition: 0.15s;
+}
+.ifcZoomCopyBtn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); color: var(--text, #e6e8eb); }
+.ifcZoomCopyBtn:disabled { opacity: 0.4; cursor: default; }
+.ifcZoomClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 28px;
   height: 28px;
   border: none;
@@ -754,6 +782,8 @@
   color: #d5d8de;
   white-space: pre-wrap;
   word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* 想预览但文件找不到/读失败：退化为纯文本（行内链接在段落里不突兀）。 */
