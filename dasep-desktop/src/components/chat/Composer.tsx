@@ -11,7 +11,7 @@ import type { SandboxMode } from "./PermissionPicker";
 import { detectSlashTrigger, filterSlashGroups } from "./slash-menu.model";
 import type { SlashItem } from "../../hooks/useSlashCommands";
 import { useComposerPaste } from "../../hooks/useComposerPaste";
-import { useSessionPermission } from "../../hooks/useSessionPermission";
+import { useSessionPermission, PERMISSION_LABELS } from "../../hooks/useSessionPermission";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { ICONS, IconCollapse, IconExpand } from "../icons";
 import { useSlashCommands } from "../../hooks/useSlashCommands";
@@ -181,7 +181,7 @@ export default function Composer({
             rows={3}
             ref={inputRef}
             value={text}
-            placeholder="描述你要执行的业务任务，如：汇总本月采购对账单…"
+            placeholder="我们一起工作吧！  # 引用业务系统表单，/ 调用指令与技能，@ 引用工作空间下文件"
             onChange={(e) => {
               onText(e.target.value);
               // 组字中间态不算数，等 compositionend 再判定
@@ -287,13 +287,8 @@ export default function Composer({
           >
             <span className={home.wsIc}>{ICONS["shield"]}</span>
             <span className={home.wsLabel} style={{ fontWeight: 600 }}>
-              {permMode === "read-only"
-                ? "只读"
-                : permMode === "danger-full-access"
-                  ? "完全控制"
-                  : permMode === "workspace-write"
-                    ? "可写"
-                    : "权限"}
+              {/* 短名与设置页「默认操作权限」共用一份（PERMISSION_LABELS），别再各写一遍三元 */}
+              {PERMISSION_LABELS[permMode] ?? "权限"}
             </span>
           </div>
           <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} />

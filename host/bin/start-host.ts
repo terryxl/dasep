@@ -21,7 +21,8 @@ import { readFileSync } from 'node:fs'
 import { MiniContext } from '../context.ts'
 import { startDasep } from '../start.ts'
 import { initSession } from '../init.ts'
-import { initDefaultLogger } from '../../dasep-common'
+import { startCloudLinkPublisher } from '../cloud-link.ts'
+import { initDefaultLogger } from 'dasep-common'
 import { resolveConfigDir } from '../../dasep-storage/src/config/factory.ts'
 import { setDocScanEnabled, loadConfig } from '../../dasep-plugins/ai-capability/dasep-doc-pipeline/src/index.ts'
 import { isScopeScanning } from '../../dasep-plugins/ai-capability/dasep-doc-pipeline/src/service/scheduler.ts'
@@ -89,6 +90,13 @@ async function main(): Promise<void> {
     })
     hostLogger.info('商户全局配置已暴露（ctx.dasepMerchantConfig：get/refresh）')
 
+    // 云链接状态公告板：把「连上 SaaS 了吗」写成一份只读快照（+ 注册 ctx.dasepCloudLink）。
+    // 真源是**本进程**的登录态单例 + 全局 HTTP 客户端，而界面由另一个进程（DSH，18818）托管，
+    // 桥读不到这里的内存 —— 故由本进程周期重写公告板，DSH 侧桥按 TTL 读它。
+    // 见 host/cloud-link.ts（写侧）与 dasep-desktop/host/dasep-cloud.ts（读侧）。
+    const cloudLink = startCloudLinkPublisher(ctx, { configDir })
+    hostLogger.info('云链接公告板已启动（每 10s 重写；判定结果见后续「云链接状态」日志）')
+
     // 初始化编排（单机自动 skip 云端步骤）
     const init = await initSession(ctx)
     hostLogger.info(`初始化编排完成：${init.steps.join(', ')}`)
@@ -119,6 +127,11 @@ async function main(): Promise<void> {
             exiting = true
             console.log(`[host] 收到 ${signal}，优雅退出…`)
             void (async () => {
+                try {
+                    cloudLink.stop()
+                } catch (error) {
+                    hostLogger.error('cloudLink.stop 失败', { error })
+                }
                 try {
                     await ctx.stop()
                 } catch (error) {

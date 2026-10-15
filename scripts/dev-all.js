@@ -138,6 +138,12 @@ const DASEP_HOST_PLUGINS = [
   // 薄桥（host/dasep-connector-bridge.ts）re-export connector-core 的 apply；host MiniContext 无
   // ctx.tools → 安全 no-op，工具注册只在 DSH 发生。见 dasep-connector-core/src/tool-bridge.ts。
   { id: 'dasep-connector-bridge', file: 'dasep-connector-bridge.ts' },
+  // 云链接状态只读桥：/api/dasep-cloud/*（channel=dasep-cloud，方法 status）。
+  // 「连上 SaaS 了吗」的真源在 **dasep-host 进程**（登录态 + 全局 HTTP 客户端），
+  // 而本 DSH 进程读不到那边内存 → 由 dasep-host 周期写公告板（host/cloud-link.ts →
+  // ~/.dasep/storage/cloud-link.json），本桥读它并按 TTL 判新鲜度（过期即「未连云」）。
+  // 见 dasep-desktop/host/dasep-cloud.ts。
+  { id: 'dasep-cloud', file: 'dasep-cloud.ts' },
 ]
 
 /** 默认「首页设置模型」行 —— 仅当既有 profile 尚无该行时使用；已有则原样保留用户选择。 */

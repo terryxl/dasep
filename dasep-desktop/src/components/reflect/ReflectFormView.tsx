@@ -29,6 +29,8 @@ import SchemaDetail from '../../schema-form/SchemaDetail.tsx'
 import SchemaForm from '../../schema-form/SchemaForm.tsx'
 import ViewActions from '../data-view/ViewActions.tsx'
 import type { QueryPatch, ViewActionContext } from '../data-view/types.ts'
+// 「引用提问」交接载荷（统一信封 + 分支内容，见 store/quoteAsk.ts）
+import type { QuoteAskPayload } from '../../store/quoteAsk'
 import { resolveActionIntent } from '../../schema-form/intent.ts'
 import { ICONS } from '../icons'
 import { uiLogger } from '../../services/log.ts'
@@ -105,12 +107,16 @@ function asId(value: unknown): string | number | undefined {
 
 // ──────────────────────────────────────────────────────────── CSV 导出（下载）
 
-/** 单元格 → CSV 文本：枚举出 label（如 记→记账凭证），其余原样字符串化。 */
-function csvCell(column: ResolvedColumn, value: unknown): string {
+/** 单元格 → 纯文本：枚举出 label（如 记→记账凭证），其余原样字符串化。 */
+function cellText(column: ResolvedColumn, value: unknown): string {
     if (value === null || value === undefined) return ''
     const option = column.spec.enum?.find((o) => String(o.value) === String(value))
-    const text = option !== undefined ? (option.label ?? String(value)) : String(value)
-    // RFC 4180：含逗号 / 引号 / 换行时用引号包裹，内部引号翻倍
+    return option !== undefined ? (option.label ?? String(value)) : String(value)
+}
+
+/** CSV 单元：在 {@link cellText} 基础上按 RFC 4180 加引号（含逗号 / 引号 / 换行时包裹，内部引号翻倍）。 */
+function csvCell(column: ResolvedColumn, value: unknown): string {
+    const text = cellText(column, value)
     if (/[",\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`
     return text
 }
@@ -198,6 +204,7 @@ export default function ReflectFormView({
     title,
     icon = 'filetext',
     headerExtra,
+    onQuoteAsk,
 }: {
     fixture: RfFormFixture
     /** 顶部标题（缺省取编译出的视图标题） */
@@ -206,6 +213,11 @@ export default function ReflectFormView({
     icon?: string
     /** 顶部工具栏右侧的附加内容（如将来的「列表 / 详情 / 表单」切换） */
     headerExtra?: ReactNode
+    /**
+     * 批量「引用提问」：把勾选的行交接给新建会话（登记 + 跳转由 `Reflect` 页统一做，
+     * 见 `store/quoteAsk.ts`）。缺省时该动作只记一条日志。
+     */
+    onQuoteAsk?: (payload: QuoteAskPayload) => void
 }) {
     // 编译链：全部纯函数、零 IO，结果只随 fixture 变
     const compiled = useMemo(() => {
@@ -332,6 +344,37 @@ export default function ReflectFormView({
         exportRowsCsv(pageModel.title, pageModel.columns, filtered, log)
     }
 
+    /**
+     * 批量「引用提问」：把勾选的行渲染成「一行一条」的文本，交接给新建会话。
+     *
+     * 行内键值**在这里**转成显示文案 —— 只有本件认识列定义与枚举（见 `cellText`）；
+     * 交接载荷只带渲染结果，接收侧（聊天页）不必认识 schema（见 `store/quoteAsk.ts`）。
+     */
+    const quoteSelection = (context: ViewActionContext) => {
+        const ids = context.selection ?? state.selection
+        if (ids.length === 0) return
+        const keys = new Set(ids.map(String))
+        // 按**表格当前顺序**取行（不是勾选顺序）：与用户看到的列表一致
+        const picked = rows.filter((row) => keys.has(String(row[primaryKey] ?? '')))
+        const lines = picked.map((row, index) => {
+            const cells = pageModel.columns
+                .map((column) => `${column.label}：${cellText(column, row[column.name]).replace(/\s*\n\s*/g, ' ')}`)
+                .join('；')
+            return `${index + 1}. ${cells}`
+        })
+        log.info('引用提问（选中行 → 新建会话）', {
+            op: 'quote-ask',
+            where: 'ReflectFormView#quoteSelection',
+            fields: { businessId: fixture.businessId, selected: ids.length, rendered: lines.length },
+        })
+        onQuoteAsk?.({
+            source: 'reflect',
+            kind: 'records',
+            ref: { businessId: fixture.businessId },
+            data: { title: title ?? pageModel.title, lines },
+        })
+    }
+
     const handleIntent = (intent: UiIntent, context: ViewActionContext) => {
         log.debug('reflect 意图', {
             op: 'intent',
@@ -396,6 +439,11 @@ export default function ReflectFormView({
             case 'custom': {
                 if (intent.actionId === 'export') {
                     exportRows()
+                    break
+                }
+                // 批量条「引用提问」：选中行 → 新建会话（引用条）
+                if (intent.actionId === 'quote') {
+                    quoteSelection(context)
                     break
                 }
                 log.debug('reflect 该自定义动作暂无对应实现', {

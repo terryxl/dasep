@@ -20,6 +20,13 @@ import {
   GATE_LIMIT_MAX,
 } from "../../store/gateConfigStore";
 import type { TaskGateConfigInput } from "../../services/types";
+import {
+  getDefaultPermission,
+  setDefaultPermission,
+  PERMISSION_MODES,
+  PERMISSION_LABELS,
+  type SandboxMode,
+} from "../../hooks/useSessionPermission";
 import type { ThemeChoice } from "../../store/themeStore";
 import { ICONS } from "../../components/icons";
 import styles from "../../styles/model-settings.module.scss";
@@ -45,6 +52,12 @@ const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
  * 与聊天发送前过闸时读的是同一份（host 侧按 mtime 热重载）。
  * 词面口径：UI 上一律叫「任务并发阀门」（限的是**任务**数，不是"会话数"）——
  * 底层仍按会话持槽位（一个会话同时只跑一个任务），所以两者数值等价。
+ *
+ * 「默认操作权限」（工作空间卡片第一行，2026-10-15 加）= 聊天输入框下方「授权」的**初始档位**。
+ * 存储同样是 config.yml 的顶层键（`defaultPermission`），但**读写入口不在 store 目录**：
+ * 它落在 `hooks/useSessionPermission.ts` —— 那个模块本来就是聊天侧读/切档位的唯一来源，
+ * 设置页与聊天侧共用一份，避免同一配置出现两个来源。
+ * 语义：进会话时取本值；聊天窗里临时切档只对**本次打开**生效，下次进来仍取本值。
  */
 export default function GeneralSettings() {
   const { choice, set: setTheme } = useTheme();
@@ -64,6 +77,22 @@ export default function GeneralSettings() {
   useEffect(() => {
     void loadGateConfig();
   }, []);
+
+  // ── 默认操作权限（读一次 + 写回；同「任务并发阀门」：设置页不需要轮询）──
+  // 真源 = config.yml 的 `defaultPermission`，**与聊天侧（hooks/useSessionPermission）
+  // 读的是同一份**：那个模块既是聊天输入框「授权」的来源，也是这里的读写入口，不另开 store。
+  // null = 还没读到（读配置是异步的），读到才渲染分段控件 —— 避免先显示一个错的档位。
+  const [permDefault, setPermDefault] = useState<SandboxMode | null>(null);
+  const [permFailed, setPermFailed] = useState(false);
+
+  useEffect(() => {
+    void getDefaultPermission().then(setPermDefault);
+  }, []);
+
+  const applyDefaultPermission = (next: SandboxMode): void => {
+    setPermDefault(next); // 乐观更新：控件立刻跟手（写失败再补「未保存」提示）
+    void setDefaultPermission(next).then((ok) => setPermFailed(!ok));
+  };
 
   const applyGate = (input: TaskGateConfigInput): void => {
     if (gateBusy) return;
@@ -100,7 +129,7 @@ export default function GeneralSettings() {
 
   return (
     <>
-      <SettingsHeader title="通用" subtitle="基础显示与默认工作空间" />
+      <SettingsHeader title="通用" subtitle="基础显示、默认工作空间与操作权限" />
 
       <div className={styles.body}>
         <section className={styles.card}>
@@ -245,6 +274,40 @@ export default function GeneralSettings() {
 
         <section className={styles.card}>
           <div className={styles.gt}>工作空间</div>
+          {/* 默认操作权限：**卡片第一行**。新建窗口 / 打开已有对话时，输入框下方「授权」的初始档位。
+              聊天窗内切档只活到「本次打开」（不写这里），下次进来仍取本值 —— 见 hooks/useSessionPermission。 */}
+          <div className={styles.row}>
+            <div className={styles.rowMain}>
+              <div className={styles.lb}>默认操作权限</div>
+              <div className={styles.ds}>
+                新建窗口或打开已有对话时，输入框下方「授权」的初始档位；在聊天窗里临时切换只对本次打开生效，下次进来仍取这里。
+              </div>
+            </div>
+            <div className={styles.val}>
+              {permDefault === null ? (
+                <span className={styles.hint}>读取中…</span>
+              ) : (
+                <>
+                  <Segmented
+                    options={PERMISSION_MODES.map((m) => PERMISSION_LABELS[m])}
+                    value={PERMISSION_LABELS[permDefault]}
+                    onChange={(label) => {
+                      const next = PERMISSION_MODES.find((m) => PERMISSION_LABELS[m] === label);
+                      if (next) applyDefaultPermission(next);
+                    }}
+                  />
+                  {permFailed ? (
+                    <span
+                      className={styles.gateErr}
+                      title="写入失败：本次改动未生效（原因见 app.log 的 dasep-ui.permission 记录）"
+                    >
+                      未保存
+                    </span>
+                  ) : null}
+                </>
+              )}
+            </div>
+          </div>
           <div className={styles.row}>
             <div className={styles.rowMain}>
               <div className={styles.lb}>默认工作空间</div>

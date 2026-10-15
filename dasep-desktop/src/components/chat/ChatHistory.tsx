@@ -1248,12 +1248,16 @@ const MessageRow = memo(function MessageRow({
   const renderText = (text: string): ReactNode =>
     text ? <BodyWithMore text={text} live={isStreaming || !!active} /> : null;
   const quote = parsed.quote;
+  // 外部引用（全域数映「引用提问」带过来的选中行）**不在本会话历史里**，
+  // 没有 seq 可跳、也没有「你的提问 / 模型回复」之分 —— 抬头直接用来源名。
   const quoteTitle =
     quote === null
       ? ""
-      : "引用 · " +
-        (quote.role === "user" ? "你的提问" : "模型回复") +
-        (quote.seq === null ? "" : " · 上文第 " + quote.seq + " 条");
+      : quote.from === "external"
+        ? "引用 · " + (quote.sourceLabel ?? "外部数据")
+        : "引用 · " +
+          (quote.role === "user" ? "你的提问" : "模型回复") +
+          (quote.seq === null ? "" : " · 上文第 " + quote.seq + " 条");
 
   if (msg.role === "user") {
     return (
@@ -1272,7 +1276,9 @@ const MessageRow = memo(function MessageRow({
               </span>
               <span className={chat.quoteCardBody}>{quote.excerpt}</span>
               {quote.truncated && (
-                <span className={chat.quoteCardMore}>原消息较长，此处仅保留首尾摘要</span>
+                <span className={chat.quoteCardMore}>
+                  {quote.from === "external" ? "引用内容较长，此处仅保留首尾摘要" : "原消息较长，此处仅保留首尾摘要"}
+                </span>
               )}
             </button>
           )}

@@ -38,6 +38,7 @@ import type { SessionMetaRow, MessageMetaRow } from 'dasep-common'
 import type { ApprovalAskView, ApprovalRespondResult } from 'dasep-common'
 // 任务中心线上契约（与 host/task-center/dasep-job-bridge.ts 字符串镜像，见 types.ts 末段）。
 import type {
+  CloudLinkStatus,
   TaskFollowValue,
   TaskGateAcquireValue,
   TaskGateConfigInput,
@@ -203,6 +204,12 @@ const CREDENTIALS_CHANNEL = 'credentials'
 const DASEP_WORKSPACES_CHANNEL = 'dasep-workspaces'
 /** dasep-config 桥通道（host/dasep-config.ts，桌面端自身偏好配置，独立 yml 存储）。 */
 const DASEP_CONFIG_CHANNEL = 'dasep-config'
+/**
+ * dasep-cloud 桥（云链接状态**只读**，/api/dasep-cloud/*）。
+ * 真源在 **dasep-host 进程**（登录态 + 全局 HTTP 客户端），本桥读它写的公告板快照并按 TTL
+ * 判新鲜度（过期即「未连云」）—— 见 dasep-desktop/host/dasep-cloud.ts 与 host/cloud-link.ts。
+ */
+const DASEP_CLOUD_CHANNEL = 'dasep-cloud'
 /** dasep-meta 桥（会话/消息元数据读写，/api/dasep-meta/*）。 */
 const DASEP_META_CHANNEL = 'dasep-meta'
 /** dasep-session-delete 桥（会话真删除，/api/dasep-session/*）。 */
@@ -464,6 +471,15 @@ export interface DasepClient {
    * @param patch - 要合并进配置的顶层键值（如 `{ defaultWorkspace: {...} }`）。
    */
   setDesktopConfig(patch: Record<string, unknown>): Promise<Record<string, unknown>>
+  /**
+   * 读**云链接状态**（有没有连上 SaaS 管控面），供顶部/侧栏那颗状态胶囊显示。
+   *
+   * ⚠️ 这是**跨进程只读快照**，不是真源：真源在 dasep-host 进程的登录态单例
+   * （`dasep-common/src/session/cloud-link.ts#getCloudLink`）。桥侧按 TTL 判新鲜度，
+   * **过期 / 文件缺失 / 坏文件一律返回 `disconnected`** —— 消费方只要看 `state`，
+   * 别自己再判一遍。UI 口径：`connected` = 青色「已连云」，其余一律灰「未连云」。
+   */
+  getCloudLink(): Promise<CloudLinkStatus>
   /**
    * 在**宿主机文件管理器**里定位一个路径（侧栏工作空间「…」→「打开所在文件夹」）。
    *
@@ -756,6 +772,9 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/get`, { args: {} }),
     setDesktopConfig: (patch: Record<string, unknown>) =>
       caller.call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/set`, { args: { patch } }),
+    // 云链接状态：只读快照（跨进程公告板 + TTL 保鲜），见 host/dasep-cloud.ts。
+    getCloudLink: () =>
+      caller.call<CloudLinkStatus>(`${DASEP_CLOUD_CHANNEL}/status`, { args: {} }),
     revealPath: (path: string) =>
       caller.call<RevealPathResult>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.revealPath}`,

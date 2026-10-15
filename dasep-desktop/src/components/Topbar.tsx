@@ -28,15 +28,14 @@ function TopbarNav({ onOpenHome, onOpenReflect }: { onOpenHome: () => void; onOp
   );
 }
 
-/** 顶部右侧：云端管控·已连接 / 待审批3 / 设置 */
+/**
+ * 顶部右侧：待审批3 / 设置。
+ * ★ 「云端管控 · 已连接」2026-10-15 挪到侧栏品牌行右端（`components/CloudStatus.tsx`）——
+ *   顶栏右端只留高频操作入口。
+ */
 function TopbarStatus({ onOpenSettings }: { onOpenSettings: () => void }) {
   return (
     <div className={shell.tbRight}>
-      <div className={`${shell.stPill} ${shell.cyan} ${shell.hideSm}`} title="云端管控">
-        <span className={shell.ic}>{ICONS["wifi"]}</span>
-        <span className={shell.sub}>云端管控</span>
-        <span className={shell.lbl}>已连接</span>
-      </div>
       <div className={`${shell.stPill} ${shell.red}`} title="待审批">
         <span className={shell.ic}>{ICONS["bell"]}</span>
         <b>{pendingApprovals}</b>

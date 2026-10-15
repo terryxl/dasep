@@ -1,5 +1,6 @@
 import { brand } from "../../data/home";
 import shell from "../styles/layout.module.scss";
+import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";
 import AiSidebarApprovals from "./AiSidebarApprovals";
 import AiSidebarTasks from "./AiSidebarTasks";
@@ -36,10 +37,12 @@ export default function Sidebar({
     <aside className={shell.sidebar}>
       <div className={shell.brand}>
         <div className={shell.brandLogo}>{brand.logo}</div>
-        <div>
+        <div className={shell.brandInfo}>
           <div className={shell.brandName}>{brand.name}</div>
           <div className={shell.brandSub}>{brand.dept}</div>
         </div>
+        {/* 云端连接状态：同行右端（原在顶栏右侧，见 CloudStatus 文件头）。 */}
+        <CloudStatus />
       </div>
       <nav className={shell.nav}>
         <div className={shell.navCard}>

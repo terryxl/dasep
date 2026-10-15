@@ -1,29 +1,168 @@
 /**
- * useSessionPermission —— 读/切当前会话的沙箱权限档。
+ * useSessionPermission —— 聊天输入框下方「授权」档位的**唯一来源**（全局默认 + 本次打开生效档）。
  *
- * 读：`session/projections` 基线里的 `permissions` 投影（permission-presets 注册，
- * state = {preset, sandbox, approval, seeded}），取 `sandbox`。读不到时回退 null，
- * 由按钮显示通用标签，不阻塞交互。
+ * ## 三档 = DSH sandbox mode
+ * `read-only`（只读）/ `workspace-write`（可写）/ `danger-full-access`（完全控制），
+ * 与 permission-presets 的预设名一一对应（见 base bundle cordis.patch.yml）。
  *
- * 写：`commands/execute(agentId, '/permission <preset>')`——permission-presets 的
- * 预设名恰好就是三档 mode 名（read-only / workspace-write / danger-full-access），
- * 见 base bundle cordis.patch.yml。该 RPC 不把命令发给模型，切档即落 session 事件、
- * 可回放、持久化。
+ * ## 档位从哪来：全局默认起步，窗内切换只活到本次打开（2026-10-15 改）
+ * - **进入会话**（新建窗口 / 打开已有对话）→ 读「设置 · 通用 · 工作空间 → 默认操作权限」，
+ *   以它作按钮当前档。真源 = `~/.dasep/dasep-desktop/config.yml` 的 `defaultPermission`，
+ *   与「任务并发阀门 taskGate / 默认工作空间 defaultWorkspace」**同一条 dasep-config 桥**
+ *   （读 `getDesktopConfig` / 写 `setDesktopConfig`；host 侧顶层浅合并 + 原子落盘）。
+ * - **窗内点选** → 只切**本次打开**的档（同时下发给 DSH），**不写全局默认**；
+ * - **下次再进来** → 又是全局默认。模块级 {@link activeMode} 不落盘，天然满足这一条。
+ *
+ * ★ 所以**不再拿会话投影里的 `permissions.sandbox` 当显示值**：那是「上次在这个会话里切过的档」，
+ *   按需求它不该盖过全局默认。投影只用来判断「会话上的旧档与默认不一致 → 要不要纠回来」——
+ *   这样既保证进来就是默认，又不会每次打开都白发一条 `/permission` 事件。
+ *
+ * ## 写档要两条腿（都要走）
+ * 1. `setSandboxMode(mode)`：推给 Node 侧，dasep-skill-guard 的 `tools/pre-execute`
+ *    按此档归一化 escalation 参数；
+ * 2. `commands/execute(sid, '/permission <preset>')`：真正的会话沙箱策略，落 session 事件、
+ *    可回放、持久化（**该 RPC 不把命令发给模型**）。
+ *
+ * ## 与「首条提问」的配合
+ * 新建窗口时还没有 sessionId（会话延迟到首次发送才创建），此时只能显示、下发不了。
+ * 故 `useChatSession#submit` 在 `createSessionOnce()` 之后、`prompt()` 之前
+ * `await syncPermissionToSession(sid)`（与模型同步同一手法）—— 保证第一条提问就用对档位。
+ *
+ * 日志：scope `dasep-ui.permission`。
+ * 落点：本模块同时是**设置页**读写的入口（`getDefaultPermission` / `setDefaultPermission`），
+ * 不再另开 store —— 聊天侧与设置侧共用这一份，避免同一配置出现两个来源。
  */
 
 import { useCallback, useEffect, useState } from 'react'
 import { createRpcClient } from '../services/client.ts'
 import type { SandboxMode } from '../components/chat/PermissionPicker.tsx'
+import { errorFields, uiLogger } from '../services/log.ts'
 
-const MODES: readonly SandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access']
-/** 部署默认档（preset-dasep.yml sandbox-policy.mode）：新会话无 override 时即此档。 */
-const DEFAULT_MODE: SandboxMode = 'workspace-write'
+/** 调用方（设置页 / Composer）统一从本模块取档位类型，不必再去够聊天组件。 */
+export type { SandboxMode }
+
+/** ★ 惰性取：模块顶层零副作用（log.ts 自己也会走 RPC，避免任何加载期环）。 */
+const log = () => uiLogger('dasep-ui.permission')
+const WHERE = 'hooks/useSessionPermission.ts'
+
+/** 三档（顺序即界面顺序）。 */
+export const PERMISSION_MODES: readonly SandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access']
+
+/**
+ * 三档在界面上的短名 —— **Composer 按钮与设置页分段共用这一份**，别再各写一份三元表达式。
+ * （浮层里的长名「只读模式 / 工作空间写入 / 完全访问」+ 能力描述在 `PermissionPicker.tsx`
+ * 的 OPTIONS 里，那是解释行为的另一套口径，不要合并。）
+ */
+export const PERMISSION_LABELS: Record<SandboxMode, string> = {
+  'read-only': '只读',
+  'workspace-write': '可写',
+  'danger-full-access': '完全控制',
+}
+
+/**
+ * 兜底档 = 部署档（`preset-dasep.yml` 的 `sandbox-policy.mode`）。
+ * 只在「config.yml 读不到 / 取值非法」时用 —— 正常情况档位来自用户的「默认操作权限」。
+ */
+export const DEFAULT_PERMISSION_MODE: SandboxMode = 'workspace-write'
+
+/** config.yml 顶层键（与 `taskGate` / `defaultWorkspace` 同文件、同一条桥）。 */
+const CONFIG_KEY = 'defaultPermission'
+
+function isMode(value: unknown): value is SandboxMode {
+  return typeof value === 'string' && (PERMISSION_MODES as readonly string[]).includes(value)
+}
+
+/**
+ * 读「默认操作权限」（设置 · 通用 · 工作空间）。
+ * 桥不可用 / 值非法 → 回落 {@link DEFAULT_PERMISSION_MODE}。
+ * ★ 不抛：这是「打开聊天窗」路径上的调用，读失败只该降级成部署档，不该把聊天卡住。
+ */
+export async function getDefaultPermission(): Promise<SandboxMode> {
+  try {
+    const config = (await createRpcClient().getDesktopConfig()) as Record<string, unknown>
+    const value = config[CONFIG_KEY]
+    if (isMode(value)) return value
+    if (value !== undefined) {
+      // 手改 yml 写成脏值：预期内降级，但要留痕 —— 否则用户会以为「设置没生效」。
+      log().warn('默认操作权限取值非法，按部署档处理', {
+        op: 'read',
+        where: `${WHERE}#getDefaultPermission`,
+        fields: { value: String(value), fallback: DEFAULT_PERMISSION_MODE },
+      })
+    }
+    return DEFAULT_PERMISSION_MODE
+  } catch (error: unknown) {
+    log().warn('读取默认操作权限失败，按部署档处理', {
+      op: 'read',
+      where: `${WHERE}#getDefaultPermission`,
+      fields: errorFields(error),
+    })
+    return DEFAULT_PERMISSION_MODE
+  }
+}
+
+/**
+ * 写「默认操作权限」（设置页用；顶层键整体替换，与 `workspaceStore#setDefaultWorkspace` 同款）。
+ * @returns true = 已落盘；false = 写入失败（本次未生效，设置页应提示「未保存」）。
+ */
+export async function setDefaultPermission(mode: SandboxMode): Promise<boolean> {
+  try {
+    await createRpcClient().setDesktopConfig({ [CONFIG_KEY]: mode })
+    log().info('默认操作权限已保存到 config.yml（来自设置 · 通用 · 工作空间）', {
+      op: 'config',
+      where: `${WHERE}#setDefaultPermission`,
+      fields: { mode },
+    })
+    return true
+  } catch (error: unknown) {
+    // 用户动作失败 = 业务失败：error 级（含 stack），别让它只体现在「点了没反应」。
+    log().error('默认操作权限保存失败', {
+      op: 'config',
+      where: `${WHERE}#setDefaultPermission`,
+      fields: errorFields(error, { mode }),
+    })
+    return false
+  }
+}
+
+/**
+ * 本次聊天窗打开期间生效的档位（模块级，**不落盘**）。
+ * Composer 的 hook 每次落档都写这里；`useChatSession#submit` 建会话后按它下发 ——
+ * 它不写 config.yml，所以「下次进来」自然重新从全局默认起算。
+ */
+let activeMode: SandboxMode = DEFAULT_PERMISSION_MODE
+
+/** 当前生效档（供 submit 在 prompt 前下发）。 */
+export function getActivePermission(): SandboxMode {
+  return activeMode
+}
+
+/**
+ * 把档位下发到某个会话（两条腿都走）。
+ * ★ 必须在 `prompt()` 之前 await —— 新会话的沙箱策略由 DSH 预设决定，晚一步首页提问就用错档。
+ * 自身不抛：失败只记 warn（界面选中态照旧，留待 DSH 补挂）。
+ */
+export async function syncPermissionToSession(sid: string, mode: SandboxMode = activeMode): Promise<void> {
+  const rpc = createRpcClient()
+  // 先推 Node 侧再发命令，保证下一次工具调用就是新档（命令本身也会落投影）。
+  rpc.setSandboxMode(mode).catch(() => {})
+  try {
+    await rpc.executeCommand(sid, `/permission ${mode}`)
+  } catch (error: unknown) {
+    // 命令未挂载 / 会话未就绪：预期内降级（Node 侧提示已推，界面选中态不变）。
+    log().warn('下发权限档到会话失败（界面选中态不变）', {
+      op: 'apply',
+      where: `${WHERE}#syncPermissionToSession`,
+      fields: errorFields(error, { sessionId: sid, mode }),
+    })
+  }
+}
 
 /** 在一段未知投影 JSON 里递归找一个合法的 sandbox 档字符串。 */
 function findSandbox(value: unknown, depth = 0): SandboxMode | null {
   if (depth > 6 || value === null || typeof value !== 'object') return null
   const rec = value as Record<string, unknown>
-  if (typeof rec.sandbox === 'string' && (MODES as readonly string[]).includes(rec.sandbox)) {
+  if (typeof rec.sandbox === 'string' && (PERMISSION_MODES as readonly string[]).includes(rec.sandbox)) {
     return rec.sandbox as SandboxMode
   }
   for (const v of Object.values(rec)) {
@@ -34,26 +173,33 @@ function findSandbox(value: unknown, depth = 0): SandboxMode | null {
 }
 
 export function useSessionPermission(sessionId?: string | null) {
-  // 默认即部署档「可写」：新会话/读不到 override 时按钮就显示可写。
-  const [mode, setModeState] = useState<SandboxMode>(DEFAULT_MODE)
+  // 初值先给部署档（读 config 是异步的），读到用户默认后立刻纠正；不做「闪一下旧值」。
+  const [mode, setModeState] = useState<SandboxMode>(DEFAULT_PERMISSION_MODE)
   const [switching, setSwitching] = useState(false)
 
+  /**
+   * 进入会话：显示值取**全局默认**（不管会话投影里存的是什么）。
+   * 投影只在「会话上的旧档 ≠ 默认」时用来决定要不要纠回去 —— 既保证进来就是默认，
+   * 又不会每次打开都白发一条 /permission 事件；投影读不到时按「需要对齐」处理。
+   */
   const refresh = useCallback(async () => {
-    if (!sessionId) {
-      setModeState(DEFAULT_MODE)
-      return
-    }
+    const fallback = await getDefaultPermission()
+    activeMode = fallback
+    setModeState(fallback)
+    if (!sessionId) return // 新窗口还没会话：只显示，下发留给 submit
+    let sessionMode: SandboxMode | null = null
     try {
-      const rpc = createRpcClient()
-      const proj = await rpc.projections({ sessionId })
-      // 投影里没有显式 sandbox（新会话还没切过档）= 走部署默认「可写」。
-      const m = findSandbox(proj) ?? DEFAULT_MODE
-      setModeState(m)
-      // 推到 Node 侧：skill-guard 的 tools/pre-execute 瀑布按此档归一化 escalation 参数。
-      rpc.setSandboxMode(m).catch(() => {})
-    } catch {
-      // 读档失败不打断用户：按钮停在上次/默认显示
+      const proj = await createRpcClient().projections({ sessionId })
+      sessionMode = findSandbox(proj)
+    } catch (error: unknown) {
+      // 投影读不到 ⇒ sessionMode 保持 null（≠ fallback）⇒ 走下面的对齐下发，安全的偏保守。
+      log().debug('读取会话权限投影失败（按「需要对齐默认档」处理）', {
+        op: 'read',
+        where: `${WHERE}#refresh`,
+        fields: errorFields(error, { sessionId }),
+      })
     }
+    if (sessionMode !== fallback) await syncPermissionToSession(sessionId, fallback)
   }, [sessionId])
 
   useEffect(() => {
@@ -64,16 +210,13 @@ export function useSessionPermission(sessionId?: string | null) {
     async (next: SandboxMode) => {
       if (switching) return
       // 乐观更新：先把选中态切过来（浮层不关，用户能看到单选已落到该项）。
+      activeMode = next
       setModeState(next)
       if (!sessionId) return
       setSwitching(true)
       try {
-        const rpc = createRpcClient()
-        // 先推 Node 侧再发命令，保证下一次工具调用就是新档（命令本身也会落投影）。
-        rpc.setSandboxMode(next).catch(() => {})
-        await rpc.executeCommand(sessionId, `/permission ${next}`)
-      } catch {
-        // 切档 RPC 失败（如 /permission 命令未挂载）：本地选中已生效，留待后端补挂。
+        // 只改本次打开的档 —— 不碰 config.yml，所以离开再进来仍是全局默认。
+        await syncPermissionToSession(sessionId, next)
       } finally {
         setSwitching(false)
       }

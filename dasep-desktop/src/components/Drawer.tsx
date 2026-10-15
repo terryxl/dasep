@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { brand } from "../../data/home";
 import shell from "../styles/layout.module.scss";
+import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";
 import AiSidebarApprovals from "./AiSidebarApprovals";
 import AiSidebarWorkspaces from "./AiSidebarWorkspaces";
@@ -61,10 +62,12 @@ export default function Drawer({
         <>
           <div className={shell.brand}>
             <div className={shell.brandLogo}>{brand.logo}</div>
-            <div>
+            <div className={shell.brandInfo}>
               <div className={shell.brandName}>{brand.name}</div>
               <div className={shell.brandSub}>{brand.dept}</div>
             </div>
+            {/* 与桌面侧栏同款：云端状态贴在品牌行右端。 */}
+            <CloudStatus />
           </div>
           <nav className={shell.nav}>
             <div className={shell.navCard}>

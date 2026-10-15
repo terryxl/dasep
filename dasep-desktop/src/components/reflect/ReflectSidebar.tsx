@@ -1,6 +1,7 @@
 import { ICONS } from "../icons";
 import styles from "../../styles/library.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
+import type { QuoteAskPayload } from "../../store/quoteAsk";
 import {
   REFLECT_COUNTS,
   REFLECT_SYSTEMS,
@@ -51,6 +52,9 @@ function filterSystems(kw: string): FilteredSys[] {
  *
  * 结构：头部卡片 → 搜索 → 三级树：业务系统 → 业务模块 → 业务（表单）。
  * 默认展开第一级；仅「业务（表单）」这一叶子节点可点击（选中），系统 / 模块只提供展开箭头。
+ *
+ * 叶子上的 ⟲ 是「引用提问」：**不选中、不切走本页视图**，只上报载荷（见 `onQuoteAsk`），
+ * 由 `Reflect` 页统一登记 + 跳到新建会话（`store/quoteAsk.ts`）。
  */
 export default function ReflectSidebar({
   active,
@@ -59,6 +63,7 @@ export default function ReflectSidebar({
   onSearch,
   collapsed,
   onToggle,
+  onQuoteAsk,
 }: {
   active: RfActive;
   onSelect: (a: RfActive) => void;
@@ -66,6 +71,8 @@ export default function ReflectSidebar({
   onSearch: (v: string) => void;
   collapsed: Record<string, boolean>;
   onToggle: (id: string) => void;
+  /** 引用提问：把该业务（表单）交接给新建会话（只带表单名，不含数据）。 */
+  onQuoteAsk: (payload: QuoteAskPayload) => void;
 }) {
   const kw = search.trim().toLowerCase();
   const systems = filterSystems(kw);
@@ -177,7 +184,16 @@ export default function ReflectSidebar({
                                         className={styles.lbDots}
                                         title="引用提问"
                                         aria-label="引用提问"
-                                        onClick={(e) => e.stopPropagation()}
+                                        onClick={(e) => {
+                                          // 只交接，不改选区（叶子本身的 onClick 负责选中）
+                                          e.stopPropagation();
+                                          onQuoteAsk({
+                                            source: "reflect",
+                                            kind: "form",
+                                            ref: { systemId: sys.id, moduleId: mod.id, businessId: b.id },
+                                            form: { title: b.name },
+                                          });
+                                        }}
                                       >
                                         {ICONS["reply"]}
                                       </button>
@@ -209,7 +225,16 @@ export default function ReflectSidebar({
                               className={styles.lbDots}
                               title="引用提问"
                               aria-label="引用提问"
-                              onClick={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                // 无模块系统：ref 里就没有 moduleId
+                                e.stopPropagation();
+                                onQuoteAsk({
+                                  source: "reflect",
+                                  kind: "form",
+                                  ref: { systemId: sys.id, businessId: b.id },
+                                  form: { title: b.name },
+                                });
+                              }}
                             >
                               {ICONS["reply"]}
                             </button>

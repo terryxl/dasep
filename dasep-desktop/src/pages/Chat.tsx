@@ -9,6 +9,8 @@ import { ChatDropZone } from "../components/chat/ChatDropZone";
 import { ComposerAttachments } from "../components/chat/ComposerAttachments";
 import { useChatSession } from "../components/chat/useChatSession";
 import { encodeQuote, type QuoteRef } from "../components/chat/quoteCodec";
+// 「引用提问」跨页交接（全域数映 → 新建会话）：表单名进输入框 / 选中行进引用条。
+import { consumeQuoteAsk, quoteAskLabel, quoteAskText, useQuoteAskRequest } from "../store/quoteAsk";
 import SessionTitleBar from "../components/chat/SessionTitleBar";
 import { useChatAttachments } from "../hooks/useChatAttachments";
 import { useMessageSelection, type SelectionMode } from "../components/chat/message-selection/useMessageSelection";
@@ -26,9 +28,17 @@ import { errorFields, uiLogger } from "../services/log";
 
 const log = uiLogger("dasep-ui.chat-view");
 
-/** 引用条的预览文案：压掉换行（横条只有一行），超长交给 CSS 省略号。 */
+/**
+ * 引用条的预览文案：压掉换行（横条只有一行），超长交给 CSS 省略号。
+ *
+ * 两种来源抬头不同：本会话历史给「上文第 N 条」；外部引用（全域数映带过来的选中行）
+ * 给来源名 —— 它没有 seq，写「上文」会误导。
+ */
 function quotePreview(q: QuoteRef): string {
   const one = q.text.replace(/\s+/g, " ").trim();
+  if (q.from === "external") {
+    return (q.sourceLabel ? q.sourceLabel + " · " : "") + one;
+  }
   return (q.seq === null ? "" : "上文第 " + q.seq + " 条 · ") + one;
 }
 
@@ -185,6 +195,36 @@ export default function Chat({
     inputRef.current?.focus();
     consumeRerun();
   }, [pendingRerun, sessionId]);
+
+  /**
+   * 「引用提问」交接（全域数映 → 本页）：按载荷 `kind` 分流到**两个不同的落点** ——
+   *  - `form`（左栏业务叶子）→ **输入框**：只把表单名填进去，用户接着写问题；
+   *  - `records`（右栏勾选行）→ **引用条**：与消息「引用回复」同一条 UI（`quote` state），
+   *    发送时由 `encodeQuote` 以 `from="external"` 编码，随正文一起提交。
+   *
+   * 与 T10 重跑（store/taskRerun.ts）同取舍：**只预置、不自动发送** —— 交接过来的只是
+   * 「引用了什么」，提问本身还得人来写。消费一次即清，避免切页回来重复灌。
+   */
+  const pendingQuoteAsk = useQuoteAskRequest();
+  useEffect(() => {
+    if (pendingQuoteAsk === null) return;
+    if (pendingQuoteAsk.kind === "form") {
+      setText(quoteAskText(pendingQuoteAsk));
+    } else {
+      setQuote({
+        // 外部引用：没有 messageId / seq，也不属于「你的提问 / 模型回复」——
+        // 抬头走 sourceLabel（见 ChatHistory 的引用卡片与 Composer 的引用条）。
+        messageId: null,
+        seq: null,
+        role: "ai",
+        from: "external",
+        sourceLabel: quoteAskLabel(pendingQuoteAsk),
+        text: quoteAskText(pendingQuoteAsk),
+      });
+    }
+    inputRef.current?.focus();
+    consumeQuoteAsk();
+  }, [pendingQuoteAsk]);
 
   // 引用回复：把该条消息作为下一条提问的引用上下文 —— 先在上边框的引用条里展示，
   // 发送时由 encodeQuote 编码成 <quote> 文本块随正文一起提交（DSH 只接受 text 片，

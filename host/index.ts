@@ -1,4 +1,5 @@
 export * from './bootstrap.ts'
+export * from './cloud-link.ts'
 export * from './errors.ts'
 export * from './init.ts'
 export * from './loader.ts'

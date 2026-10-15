@@ -4,6 +4,7 @@ import styles from "../../styles/library.module.scss";
 import { REFLECT_SYSTEMS, type RfActive } from "../../../data/reflect";
 import ReflectSidebar from "../../components/reflect/ReflectSidebar";
 import ReflectMain from "../../components/reflect/ReflectMain";
+import { requestQuoteAsk, type QuoteAskPayload } from "../../store/quoteAsk";
 
 /** 收起状态表：展开第一级（业务系统），模块与叶子默认收起。 */
 function defaultCollapsed(expandAll: boolean): Record<string, boolean> {
@@ -20,8 +21,12 @@ function defaultCollapsed(expandAll: boolean): Record<string, boolean> {
  *
  * 两栏：左侧是菜单组件（ReflectSidebar：头部卡片 / 搜索 / 业务系统 → 业务模块 → 业务 三级树），
  * 右侧是工作区组件（ReflectMain）。视觉与「资料库」页面保持一致。
+ *
+ * **「引用提问」的唯一交接点在本页**：左栏业务叶子上的 ⟲ 与右栏列表勾选后的批量动作
+ * 都只上报一份载荷（`QuoteAskPayload`），由本页统一做「登记 → 跳新建会话」——
+ * 登记必须**早于**跳转，聊天页挂载时才取得到（见 `store/quoteAsk.ts`）。
  */
-export default function Reflect() {
+export default function Reflect({ onOpenChat }: { onOpenChat: () => void }) {
   const [active, setActive] = useState<RfActive>({});
   const [search, setSearch] = useState("");
   // 默认展开第一级（业务系统），模块与叶子默认收起
@@ -34,6 +39,17 @@ export default function Reflect() {
 
   const onSelect = (a: RfActive) => setActive(a);
 
+  /**
+   * 引用提问：登记载荷 → 切到**新建会话窗口**（无参跳转 = App 把 session 置 null）。
+   *
+   * 内容落在哪由载荷的 `kind` 决定（消费侧见 `pages/Chat.tsx`）：
+   * `form` 进输入框、`records` 进输入框上方的引用条。**不自动发送**。
+   */
+  const onQuoteAsk = (payload: QuoteAskPayload) => {
+    requestQuoteAsk(payload);
+    onOpenChat();
+  };
+
   return (
     <div className={`${shell.page} ${styles.library}`}>
       <ReflectSidebar
@@ -43,8 +59,9 @@ export default function Reflect() {
         onSearch={setSearch}
         collapsed={collapsed}
         onToggle={(id) => setCollapsed((c) => ({ ...c, [id]: !c[id] }))}
+        onQuoteAsk={onQuoteAsk}
       />
-      <ReflectMain active={active} />
+      <ReflectMain active={active} onQuoteAsk={onQuoteAsk} />
     </div>
   );
 }

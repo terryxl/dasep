@@ -28,6 +28,7 @@ import { describeRpcError } from "../../services/rpcMessages.ts";
 import { getModelSelection } from "../../store/modelStore";
 import { collectChainEnabled } from "../../store/thinkingChainStore";
 import { acquireSlot, releaseSlot, startLeaseRenewal } from "../../store/gateAdmission";
+import { syncPermissionToSession } from "../../hooks/useSessionPermission";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import type { ProjectionEvent } from "./projection/chatProjection";
 
@@ -1446,6 +1447,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 「会话就绪」effect 的补同步是 fire-and-forget，可能晚于 prompt 才到达 → 首条消息
         // 会落到 DSH 默认模型。这里先 await 同步完成，保证第一条提问就用用户选中的模型。
         await syncModelToSession(sid);
+        // 权限档同理（顺序同模型：先 await 再 prompt）：DSH 新建会话时按预设档建，
+        // 若本次打开选的不是那一档，必须在下发 prompt 之前落到会话上 —— 否则首条提问会
+        // 按预设档执行（用户把默认设成「只读」，这一轮却拿到了写权限）。
+        await syncPermissionToSession(sid);
       }
       // ── T5 并发闸门：先过闸再发 ────────────────────────────────────────────
       // 超额是**排队**（不是拒绝）。这里可能挂住数十秒，直到被补位；用户点「取消排队」→

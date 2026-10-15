@@ -4,6 +4,7 @@ import rf from "../../styles/reflect-view.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import { reflectTitle, type RfActive } from "../../../data/reflect";
 import { reflectFormOf } from "../../../data/reflect-forms/index.ts";
+import type { QuoteAskPayload } from "../../store/quoteAsk";
 import ReflectFormView from "./ReflectFormView.tsx";
 
 /**
@@ -15,8 +16,16 @@ import ReflectFormView from "./ReflectFormView.tsx";
  *    此时**顶部长条由 `ReflectFormView` 自带**（因为工具栏按钮要长在那一行、靠右），
  *    本件不重复渲染；
  *  - 其余选区 → 顶部长条 + 占位提示。
+ *
+ * `onQuoteAsk` 原样透传给列表页（列表勾选后的批量「引用提问」走它），本件不参与交接。
  */
-export default function ReflectMain({ active }: { active: RfActive }) {
+export default function ReflectMain({
+  active,
+  onQuoteAsk,
+}: {
+  active: RfActive;
+  onQuoteAsk: (payload: QuoteAskPayload) => void;
+}) {
   const title = reflectTitle(active);
   const ic = active.businessId ? "filetext" : active.moduleId ? "layers" : active.systemId ? "db" : "book";
   const sbRef = useAutoScrollbar<HTMLElement>();
@@ -26,7 +35,13 @@ export default function ReflectMain({ active }: { active: RfActive }) {
     <section className={`${styles.lbMain} ${styles.lbMainAuto}`} ref={sbRef}>
       {fixture ? (
         // 列表页：顶部「凭证管理」长条 + 工具栏（导出 / 刷新 / 新建）由 ReflectFormView 自带
-        <ReflectFormView key={fixture.businessId} fixture={fixture} title={title} icon={ic} />
+        <ReflectFormView
+          key={fixture.businessId}
+          fixture={fixture}
+          title={title}
+          icon={ic}
+          onQuoteAsk={onQuoteAsk}
+        />
       ) : (
         <>
           <div className={styles.lbTopCard}>

@@ -1,27 +1,36 @@
-import { useRef, useState } from "react";
+// 【聊天卡片·暂时注释】首页下方的聊天输入卡片（Composer）整体下线。
+// 恢复方式：搜索「聊天卡片·暂时注释」，把带该标记的行取消注释即可。
+// import { useRef, useState } from "react";
 import home from "../styles/home.module.scss";
 import shell from "../styles/layout.module.scss";
 import Overview from "../components/Overview";
 import ApprovalCenter from "../components/ApprovalCenter";
-import Composer from "../components/chat/Composer";
+// 【聊天卡片·暂时注释】import Composer from "../components/chat/Composer";
 import { useWorkspace } from "../hooks/useWorkspace";
 
-/** 首页页面：概览 + 审批中心 + 聊天窗口（页面内容，壳由 Layout 提供） */
+/** 首页页面：概览 + 审批中心（聊天卡片当前已注释下线） */
 export default function Home({ onOpenSettings }: { onOpenSettings: (page?: string) => void }) {
   // 首页标签显示「默认工作空间」（设置·通用指定），首次进入即反映，不必等点击「新建会话」。
   const { defaultLabel } = useWorkspace();
-  const [text, setText] = useState("");
-  const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  const pickQuick = (value: string) => {
-    setText(value);
-    inputRef.current?.focus();
-  };
+  // 【聊天卡片·暂时注释】卡片下线后 onOpenSettings 暂无使用方（noUnusedParameters 会报错），恢复时删掉下一行。
+  void onOpenSettings;
+
+  // 【聊天卡片·暂时注释 start】
+  // const [text, setText] = useState("");
+  // const inputRef = useRef<HTMLTextAreaElement>(null);
+  //
+  // const pickQuick = (value: string) => {
+  //   setText(value);
+  //   inputRef.current?.focus();
+  // };
+  // 【聊天卡片·暂时注释 end】
 
   return (
     <div className={shell.page}>
       <Overview wsName={defaultLabel} />
       <ApprovalCenter />
+      {/* 【聊天卡片·暂时注释 start】
       <div className={`${home.homeMid} ${home.anim} ${home.anim3}`}>
         <Composer
           text={text}
@@ -31,6 +40,7 @@ export default function Home({ onOpenSettings }: { onOpenSettings: (page?: strin
           onOpenSettings={onOpenSettings}
         />
       </div>
+      【聊天卡片·暂时注释 end】 */}
       <footer className={home.pageFoot}>
         <span>
           <a onClick={(e) => e.preventDefault()}>操作手册</a>{" "}

@@ -45,6 +45,14 @@ export const UI_KIND = {
     NETWORK_OFFLINE: 'network.offline',
     /** 联网恢复（网络统一检测状态变化上抛）。 */
     NETWORK_ONLINE: 'network.online',
+    /**
+     * 云链接状态（连上 / 断开 SaaS 管控面，`channel: 'system'`）。
+     *
+     * 与 `network.*` **不是一回事**：那是网卡通不通，这是登录态 + 全局 HTTP 客户端是否就位
+     * （判据见 `session/cloud-link.ts`）。单机未配 `saas.baseUrl` 时网络照样 online，
+     * 但永远不会「连云」。
+     */
+    CLOUD_LINK: 'cloud.link',
     /** 内部 error（ErrorReporter 分级上抛，见 log/sanitize 脱敏）。 */
     SYSTEM_ERROR: 'system.error',
 } as const

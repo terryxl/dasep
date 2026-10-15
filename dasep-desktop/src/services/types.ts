@@ -573,3 +573,49 @@ export interface TaskGateReorderValue {
   readonly moved: boolean
   readonly status: TaskGateStatus
 }
+
+// ---------------------------------------------------------------------------
+// 云链接状态（dasep-cloud 桥）
+// ---------------------------------------------------------------------------
+/**
+ * 云链接三态。**故意抄一份**而不 import `dasep-common`（同 `MARKER_PREFIX` 的理由：
+ * 那是 Node 侧包，只为几个字面量把它拉进浏览器 bundle 不划算）。
+ * 契约源：`dasep-common/src/session/cloud-link.ts` 的 `CloudLinkState`，改一处必须同步另一处。
+ *
+ * ⚠️ 与 `NetworkStatus`（网络在线/离线）**不是一回事**：单机未配 `saas.baseUrl` 时网络照样
+ * 在线，但永远「未连云」。
+ */
+export type CloudLinkState =
+  /** 未配置管控面地址（`saas.baseUrl` 为空）：本地单机，本来就不连云。 */
+  | "unconfigured"
+  /** 配了地址，但登录态 / 全局 HTTP 客户端未就位 = 「该连没连」。 */
+  | "disconnected"
+  /** 已登录且全局 HTTP 客户端已建 = 云能力可用。 */
+  | "connected"
+
+/**
+ * `/api/dasep-cloud/status` 的响应（`host/dasep-cloud.ts` 返回值的镜像）。
+ *
+ * 这份快照来自 **dasep-host 进程**写的公告板文件（`host/cloud-link.ts` →
+ * `~/.dasep/storage/cloud-link.json`），桥只做搬运 + TTL 保鲜（过期即按未连云返回）。
+ */
+export interface CloudLinkStatus {
+  readonly state: CloudLinkState
+  /** 管控面地址（空串 = 未配置）。 */
+  readonly baseUrl: string
+  /** 展示用身份（已登录时才有）。 */
+  readonly merchantId?: string
+  readonly companyName?: string
+  readonly userName?: string
+  /** 云端 WebSocket 状态（可选诊断字段，宿主取不到时缺省）。 */
+  readonly wsState?: string
+  /** 快照采样时刻（epoch ms）；文件缺失 / 损坏时为 null。 */
+  readonly at: number | null
+  /** 快照年龄（ms）；文件缺失时为 null。 */
+  readonly ageMs: number | null
+  /**
+   * 判定来源（诊断用，**UI 只认 state**）：
+   * `ok` 新鲜 / `missing` 文件不存在 / `stale` 已过期（写侧可能已停）/ `invalid` 坏文件。
+   */
+  readonly reason: "ok" | "missing" | "stale" | "invalid"
+}
