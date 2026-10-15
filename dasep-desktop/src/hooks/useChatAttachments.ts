@@ -1,10 +1,16 @@
 /**
  * useChatAttachments —— 聊天「发送前」的附件暂存与序列化（唯一状态来源）。
  *
+ * 同一根横条（ComposerAttachments）里有两类条目，样式一致（都是「文件名 chip」）：
+ * - **本地文件**（拖拽 / `+` 选择 / 粘贴进来）：只「暂存」本地预览（图片生成 blob URL），
+ *   **不上传**；真正的上传发生在发送时（serialize），此时会话必然已创建，可拿到合法 sessionId。
+ * - **工作区文件引用**（输入框 `@` 选中的文件）：宿主机上本来就有这个文件，**不上传**
+ *   （用 `hostPath` 标记）；发送时由聊天页把它的**路径原样**作为 `@路径` 写进提示词，
+ *   模型自己用 read 工具去读（官方 FILE_REFERENCE_PROMPT 的口径）。
+ *
  * 设计原则（与聊天窗口解耦）：
  * - 本 hook 持有全部附件状态与上传逻辑；聊天窗口 Composer 只接收 items / onRemove，不持状态。
- * - 拖拽进来只「暂存」本地预览（图片生成 blob URL），**不上传**；
- *   真正的上传发生在发送时（serialize），此时会话必然已创建，可拿到合法 sessionId。
+ * - 同一路径只留一枚（重复 `@` 同一个文件不该长出两张卡片）。
  * - 任一上传失败会标记该附件 error 并抛出，阻止本次发送，由用户手动移除重试。
  */
 
@@ -25,6 +31,11 @@ export interface StagedAttachment {
   previewUrl?: string;
   status: "staged" | "error";
   error?: string;
+  /**
+   * 工作区文件的**宿主机路径**（`@` 引用进来的条目才有）。
+   * 有它 = 「引用」类条目：**不上传**，发送时路径直接进提示词；没有 = 常规附件。
+   */
+  hostPath?: string;
 }
 
 export function useChatAttachments() {
@@ -59,6 +70,39 @@ export function useChatAttachments() {
     [sync],
   );
 
+  /**
+   * 加一枚「工作区文件引用」（输入框 `@` 选中的文件）。
+   *
+   * 不上传、无预览、无大小：横条里它就是一枚文件名 chip（样式见 chat.module.scss
+   * .attachCard），完整路径挂在 title 上、并在发送时原样写进提示词。
+   * 同一路径重复加入只保留一枚（用户来回 `@` 同一个文件是常态）。
+   *
+   * @param path - 宿主机绝对路径（取不到工作区根时可能是相对路径，同样原样发出）。
+   * @param name - 展示名（路径末段）。
+   */
+  const addPathRef = useCallback(
+    (path: string, name: string) => {
+      if (itemsRef.current.some((x) => x.hostPath === path)) return;
+      sync([
+        ...itemsRef.current,
+        {
+          id: crypto.randomUUID(),
+          name,
+          size: 0,
+          mediaType: "",
+          status: "staged" as const,
+          hostPath: path,
+        },
+      ]);
+      log.debug("引用工作区文件", {
+        op: "add",
+        where: "useChatAttachments.ts#addPathRef",
+        fields: { path },
+      });
+    },
+    [sync],
+  );
+
   /** 移除一枚（顺带 revoke 其预览 URL）。 */
   const remove = useCallback(
     (id: string) => {
@@ -80,6 +124,9 @@ export function useChatAttachments() {
   /**
    * 发送时调用：逐文件上传拿 receiptId，转成 DSH prompt content part。
    * 空列表直接返回 []；任一上传失败会标记 error 并抛出。
+   *
+   * 「工作区文件引用」条目在这里**自然被跳过**（它没有对应的 File，见 addPathRef）：
+   * 它的贡献是提示词里的 `@路径`，由聊天页 {@link fileRefs} 拼进去，不走上传。
    */
   const serialize = useCallback(
     async (sessionId: string): Promise<readonly DshPromptContentPart[]> => {
@@ -111,5 +158,10 @@ export function useChatAttachments() {
     [sync],
   );
 
-  return { items, addFiles, remove, clear, serialize };
+  /** 已引用的工作区文件路径（按加入顺序）：聊天页把它们作为 `@路径` 拼进提示词。 */
+  const fileRefs = useCallback((): readonly string[] => {
+    return itemsRef.current.filter((x) => x.hostPath !== undefined).map((x) => x.hostPath as string);
+  }, []);
+
+  return { items, addFiles, addPathRef, fileRefs, remove, clear, serialize };
 }

@@ -27,6 +27,9 @@ import type { ApprovalAskView } from "dasep-common";
 import { getModelSelection } from "../../store/modelStore.ts";
 import { errorFields, uiLogger } from "../../services/log.ts";
 import { splitQuote, type QuoteInfo, type QuoteRef } from "./quoteCodec";
+// `@路径` 引用行 = 「附件」形态（`@` + 可访问的文件）：展示时从正文里拆出来，
+// 与上传附件同排显示（见下方的 UserAttachmentList），不再铺成正文文字。
+import { splitFileRefs } from "./at-menu.model";
 import { useProcessDisplayMode, type ProcessDisplayMode } from "../../store/thinkingChainStore";
 import { toast } from "../../store/toastStore";
 import { getSessionListSnapshot, subscribeSessionList } from "../../store/sessionListStore";
@@ -1244,9 +1247,17 @@ const MessageRow = memo(function MessageRow({
   // 引用回复：引用关系编码在消息文本里（DSH 只接受 text 片，见 quoteCodec），
   // 渲染前把它拆出来单独成卡，正文保持原样。
   const parsed = useMemo(() => splitQuote(msg.text), [msg.text]);
+  // 用户提问里的 `@路径` 引用行（`@` + 可访问的文件）= 附件形态：拆出来交给下方附件排渲染，
+  // 正文只留用户自己写的内容（正文本身仍不做任何路径转化，见 MarkdownText 的 linkFiles）。
+  // 只作用于提问侧；模型回复侧原样（引用语法是提问侧产物）。
+  const userRefs = useMemo(
+    () => (msg.role === "user" ? splitFileRefs(parsed.body) : null),
+    [msg.role, parsed.body],
+  );
   // 正文渲染（P1-3）：超长正文按条截断 + 「展开全文」；流式 / 执行中不截断，避免切掉正在输出的尾部。
-  const renderText = (text: string): ReactNode =>
-    text ? <BodyWithMore text={text} live={isStreaming || !!active} /> : null;
+  // linkFiles：用户提问正文**不把本地路径转文档卡片**（保持原样文字，见 MarkdownText 注释）。
+  const renderText = (text: string, linkFiles = true): ReactNode =>
+    text ? <BodyWithMore text={text} live={isStreaming || !!active} linkFiles={linkFiles} /> : null;
   const quote = parsed.quote;
   // 外部引用（全域数映「引用提问」带过来的选中行）**不在本会话历史里**，
   // 没有 seq 可跳、也没有「你的提问 / 模型回复」之分 —— 抬头直接用来源名。
@@ -1282,8 +1293,11 @@ const MessageRow = memo(function MessageRow({
               )}
             </button>
           )}
-          <div className={chat.bubble}>{renderText(parsed.body)}</div>
-          <UserAttachmentList attachments={msg.attachments} />
+          {/* 正文为空 = 用户只发了引用（「看下这个文件」）：不留一个空气泡。 */}
+          {userRefs !== null && userRefs.body.trim() !== "" && (
+            <div className={chat.bubble}>{renderText(userRefs.body, false)}</div>
+          )}
+          <UserAttachmentList attachments={msg.attachments} refs={userRefs?.refs} />
           <div className={`${chat.meta} ${chat.meMeta}`}>
             <span className={chat.time}>{fmtTime(msg.at)}</span>
             {!selectionActive && (
@@ -1589,13 +1603,13 @@ function cutAtLine(text: string, limit: number): string {
  * - `live`（流式/执行中）时不截断：避免正在输出的长回复被切掉尾部、或展开态来回跳。
  * - 截断只发生在历史（已定稿）消息上，与 `ExecutionBlock` 的老轮折叠互补（后者折思考/工具链）。
  */
-function BodyWithMore({ text, live }: { text: string; live?: boolean }) {
+function BodyWithMore({ text, live, linkFiles = true }: { text: string; live?: boolean; linkFiles?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const long = text.length > BODY_MORE_CHARS;
   const cut = long && !live && !expanded;
   return (
     <>
-      <MarkdownText text={cut ? cutAtLine(text, BODY_MORE_CHARS) : text} />
+      <MarkdownText text={cut ? cutAtLine(text, BODY_MORE_CHARS) : text} linkFiles={linkFiles} />
       {long && !live && (
         <button
           type="button"

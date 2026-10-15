@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { StagedAttachment } from "../../hooks/useChatAttachments";
-import { FileTypeIcon } from "./markdown/FileTypeIcon";
+import { fileFrontIcon } from "./markdown/fileIcons";
 import chat from "../../styles/chat.module.scss";
 
 function fmtSize(n: number): string {
@@ -119,16 +119,21 @@ export function ComposerAttachments({
     <div className={chat.attachRail} ref={attachRail}>
       <div className={chat.attachStrip} ref={stripRef} onScroll={syncArrows}>
         {items.map((it) => (
-          <div key={it.id} className={chat.attachCard} data-error={it.status === "error" || undefined}>
+          <div
+            key={it.id}
+            className={chat.attachCard}
+            data-error={it.status === "error" || undefined}
+            // 「工作区文件引用」条目（`@` 选中的文件）：与常规附件同一张 chip，只是不上传
+            data-path={it.hostPath !== undefined || undefined}
+          >
             {it.previewUrl ? (
               <img className={chat.attachThumb} src={it.previewUrl} alt={it.name} loading="lazy" decoding="async" />
             ) : (
-              <span className={chat.attachIc}>
-                <FileTypeIcon name={it.name} size={20} />
-              </span>
+              <span className={chat.attachIc}>{fileFrontIcon(it.name)}</span>
             )}
             <span className={chat.attachInfo}>
-              <span className={chat.attachName} title={it.name}>
+              {/* 卡片上只显示文件名；引用的工作区文件把**完整路径**挂在 title 上 */}
+              <span className={chat.attachName} title={it.hostPath ?? it.name}>
                 {it.name}
               </span>
               <span className={chat.attachSize}>{it.status === "error" ? (it.error ?? "上传失败") : fmtSize(it.size)}</span>

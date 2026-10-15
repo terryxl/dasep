@@ -21,6 +21,12 @@ import {
 } from "../../store/gateConfigStore";
 import type { TaskGateConfigInput } from "../../services/types";
 import {
+  useChatDocDisplay,
+  setChatDocDisplay,
+  CHAT_DOC_DISPLAY_MODES,
+  type ChatDocDisplayMode,
+} from "../../store/docPreviewStore";
+import {
   getDefaultPermission,
   setDefaultPermission,
   PERMISSION_MODES,
@@ -58,6 +64,13 @@ const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
  * 它落在 `hooks/useSessionPermission.ts` —— 那个模块本来就是聊天侧读/切档位的唯一来源，
  * 设置页与聊天侧共用一份，避免同一配置出现两个来源。
  * 语义：进会话时取本值；聊天窗里临时切档只对**本次打开**生效，下次进来仍取本值。
+ *
+ * 「聊天历史文档展示模式」（显示卡片第 4 行，2026-10-15 加）= 模型回复里本地文档的
+ * 呈现方式：预览模式为文档卡片（图片 / Markdown 可展开），文本模式为原始路径文字。
+ * 存储同样是 config.yml 顶层键（`chatDocDisplay`，字符串档位 preview / text），
+ * 读写入口在 store/docPreviewStore.ts；渲染侧在
+ * components/chat/markdown/MarkdownText.tsx（订阅 store，不从聊天页透传 prop）
+ * —— 切换后历史消息即时重渲染。
  */
 export default function GeneralSettings() {
   const { choice, set: setTheme } = useTheme();
@@ -77,6 +90,18 @@ export default function GeneralSettings() {
   useEffect(() => {
     void loadGateConfig();
   }, []);
+
+  // ── 聊天历史文档展示模式（两档 tab，乐观更新 + 一次写回）──
+  // 真源 = config.yml 的 `chatDocDisplay`（与「工作步骤展示 / 模型调用链」同桥同文件）；
+  // 启动时已由 main.tsx 的 initChatDocDisplay() 读入 store，这里直接订阅即可，不另读一次。
+  // 渲染侧消费在 components/chat/markdown/MarkdownText.tsx（store 订阅，非透传 prop），
+  // 所以切换后已渲染的聊天历史立刻跟着变，无需重进会话。
+  const docDisplay = useChatDocDisplay();
+  const [docDisplayFailed, setDocDisplayFailed] = useState(false);
+
+  const applyDocDisplay = (next: ChatDocDisplayMode): void => {
+    void setChatDocDisplay(next).then((ok) => setDocDisplayFailed(!ok));
+  };
 
   // ── 默认操作权限（读一次 + 写回；同「任务并发阀门」：设置页不需要轮询）──
   // 真源 = config.yml 的 `defaultPermission`，**与聊天侧（hooks/useSessionPermission）
@@ -179,6 +204,39 @@ export default function GeneralSettings() {
                   if (next) void setProcessDisplayMode(next.value as ProcessDisplayMode);
                 }}
               />
+            </div>
+          </div>
+
+          {/* 聊天历史文档展示模式：控制模型回复里本地文档的呈现方式 ——
+              预览模式（路径渲染成文档卡片，图片 / Markdown 可展开预览）/
+              文本模式（所有可打开的路径地址保持原始文字，不做卡片与缩略图）。
+              ★ 只影响**展示**：不改消息内容、也不改变文件本身（文本模式下路径
+                退回纯文本，自然就没有「打开文件」按钮了）。真源 = config.yml 的
+                `chatDocDisplay`；渲染侧见 components/chat/markdown/MarkdownText.tsx。 */}
+          <div className={styles.row}>
+            <div className={styles.rowMain}>
+              <div className={styles.lb}>聊天历史文档展示模式</div>
+              <div className={styles.ds}>
+                控制模型回复里本地文档的呈现方式：预览模式把路径渲染成文档卡片，图片与 Markdown 可直接展开查看；文本模式让所有可打开的路径地址保持原始文字，不做卡片与缩略图。
+              </div>
+            </div>
+            <div className={styles.val}>
+              <Segmented
+                options={CHAT_DOC_DISPLAY_MODES.map((o) => o.label)}
+                value={CHAT_DOC_DISPLAY_MODES.find((o) => o.value === docDisplay)?.label ?? "预览模式"}
+                onChange={(label) => {
+                  const next = CHAT_DOC_DISPLAY_MODES.find((o) => o.label === label);
+                  if (next) applyDocDisplay(next.value);
+                }}
+              />
+              {docDisplayFailed ? (
+                <span
+                  className={styles.gateErr}
+                  title="写入失败：本次改动未生效（原因见 app.log 的 dasep-ui.docDisplay 记录）"
+                >
+                  未保存
+                </span>
+              ) : null}
             </div>
           </div>
 

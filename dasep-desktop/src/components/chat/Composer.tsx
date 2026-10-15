@@ -11,9 +11,12 @@ const AtMenu = lazy(() => import("./AtMenu"));
 import type { SandboxMode } from "./PermissionPicker";
 import { detectSlashTrigger, filterSlashGroups } from "./slash-menu.model";
 import {
+  absolutePath,
   activeAtToken,
+  baseNameOf,
   formatFileMention,
   mentionPath,
+  removeToken,
   replaceToken,
   type ActiveAtToken,
   type AtCandidate,
@@ -58,6 +61,7 @@ export default function Composer({
   sessionId,
   onSend,
   onAddFiles,
+  onAddFileRef,
   busy = false,
   onStop,
   askBar,
@@ -77,6 +81,13 @@ export default function Composer({
   onSend?: (text: string) => void;
   /** 「+」弹层「上传文件或图片」选好文件后回调（交给聊天页暂存为待发送附件）。 */
   onAddFiles?: (files: File[]) => void;
+  /**
+   * 输入框 `@` 引用工作区文件后的回调：把该文件投进聊天页的**待发送附件横条**
+   * （与 `onAddFiles` 同一条链路、同一张 chip），发送时由聊天页把 `path` 原样作为
+   * `@路径` 写进提示词。
+   * 缺省（如首页那份 Composer）= 没有附件通路 → 退回官方形态，把路径当文本写进草稿。
+   */
+  onAddFileRef?: (ref: { path: string; name: string }) => void;
   /** 生成中：发送键切换为「停止」。为 true 时按钮不置灰、点击走 onStop。 */
   busy?: boolean;
   /** 点击「停止」：中断当前模型输出。 */
@@ -125,9 +136,11 @@ export default function Composer({
   // memo 住：悬停换高亮会重渲染，别因此重新过滤 / 换掉 groups 引用（会让列表重滚）
   const slashModel = useMemo(() => filterSlashGroups(slashGroups, slash?.query ?? ""), [slashGroups, slash?.query]);
   const slashItems = slashModel.items;
-  // `@` 候选：同样只在弹层打开时才去拉（active = at !== null），query 跟着 token 走
+  // `@` 候选：同样只在弹层打开时才去拉（active = at !== null），query 跟着 token 走。
+  // `root` = 这批候选所属的工作区根（绝对路径）：文件选定后要拼成绝对路径再交给模型。
   const {
     items: atItems,
+    root: atRoot,
     status: atStatus,
     error: atError,
     reload: atReload,
@@ -206,10 +219,27 @@ export default function Composer({
    */
   const pickAt = (candidate: AtCandidate, action: "select" | "drill") => {
     if (at === null) return;
-    const mention = formatFileMention(candidate, at.quoted);
+    const token: ActiveAtToken = { start: at.start, end: at.end, query: at.query, quoted: at.quoted };
+    // 文件统一走**绝对路径**：交给模型的路径要自带位置信息（工作区根 + 候选相对路径）。
+    // 目录保持相对形态 —— 下钻要靠草稿里的 `@dir/` token 一层层走，路径不是最终产物。
+    const path = candidate.kind === "file" ? absolutePath(candidate.path, atRoot) : candidate.path;
+    // **文件**：草稿里不落路径（一长串绝对路径挤在正文里没法看），改投进「待发送附件」
+    // 横条 —— 与拖拽 / `+` 选进来的文件同一根横条、同一张 chip、同一个 ✕。
+    // 它**不上传**（宿主机上本来就有这个文件），发送时把路径原样作为 `@路径` 写进提示词，
+    // 模型据此自己用 read 工具去读。
+    if (action === "select" && candidate.kind === "file" && onAddFileRef !== undefined) {
+      const removed = removeToken(text, token);
+      onText(removed.text);
+      onAddFileRef({ path, name: baseNameOf(candidate.path) });
+      pendingCaretRef.current = removed.caret;
+      atInsertedRef.current = removed;
+      setAt(null);
+      return;
+    }
+    // 没有附件通路（如首页那份 Composer）→ 退回官方形态：把路径当文本写进草稿
+    const mention = formatFileMention({ ...candidate, path }, at.quoted);
     // 路径含引号 / 控制字符时无法安全落进草稿，宁可什么都不做
     if (mention === undefined) return;
-    const token: ActiveAtToken = { start: at.start, end: at.end, query: at.query, quoted: at.quoted };
     const next = replaceToken(text, token, mention);
     onText(next.text);
     pendingCaretRef.current = next.caret;

@@ -32,7 +32,11 @@ pub fn reveal_path(path: String) -> Result<String, String> {
     {
         let is_dir = target.is_dir();
         // 目录 → 直接进入；文件 → 在所在目录中选中（`/select,` 必须与目标同一 argv）。
-        let arg = if is_dir { path.clone() } else { format!("/select,{path}") };
+        // ⚠️ 目标必须是**原生反斜杠**路径：Explorer 把 `/` 当开关前缀，`/select,E:/x/y.txt`
+        //    会被读成「对象 = `E:`」→ 用户看到的是打开了 E 盘根目录（与 dasep-core 的坑同源，
+        //    前端 `@` 引用写出的就是 `/` 形态路径）。
+        let native = path.replace('/', "\\");
+        let arg = if is_dir { native } else { format!("/select,{native}") };
         Command::new("explorer.exe")
             .arg(&arg)
             .spawn()

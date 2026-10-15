@@ -2,18 +2,16 @@ import { memo } from "react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import md from "./markdown.module.scss";
+// 文件类型图标与图片扩展名清单抽到了 fileIcons（输入框的附件 chip 同用一套，别再各画一份）；
+// 「打开文件 / 打开所在文件夹」两枚动作图标也收在那里 —— 回复卡片与用户消息附件 chip 同源。
+import { fileFrontIcon, IconFolderOpen, IconOpenFile, IMAGE_EXTS } from "./fileIcons";
+// 「打开文件 / 打开所在目录」的实际动作（RPC + 日志）与用户消息侧附件 chip 共用同一份实现
+import { chatRpc, openLocalFile, revealLocalPath } from "./fileActions";
 import { useWorkspace } from "../../../hooks/useWorkspace";
-import { createRpcClient } from "../../../services/client.ts";
 import { uiLogger } from "../../../services/log.ts";
 import type { ReadLocalFileResult } from "dasep-common";
 
 const log = uiLogger("dasep-ui.chat-file-link");
-
-let clientSingleton: ReturnType<typeof createRpcClient> | null = null;
-function client(): ReturnType<typeof createRpcClient> {
-  if (!clientSingleton) clientSingleton = createRpcClient();
-  return clientSingleton;
-}
 
 /** 模块级缓存：同一路径不重复发 RPC（缩略图 / 文本 base64 可能较大）。 */
 const readCache = new Map<string, ReadLocalFileResult>();
@@ -24,7 +22,7 @@ async function readLocalCached(abs: string): Promise<ReadLocalFileResult> {
   if (hit) return hit;
   const inflight = READ_INFLIGHT.get(abs);
   if (inflight) return inflight;
-  const p = client()
+  const p = chatRpc()
     .readLocalFile(abs)
     .then((res) => {
       // 错误结果不缓存（路径可能刚被创建）；成功/超限结果缓存。
@@ -86,9 +84,6 @@ function parseLine(href: string): { path: string; line?: number } {
   if (!m) return { path };
   return { path, line: Number(m[1]) };
 }
-
-/** 图片扩展名（与后端 IMAGE_EXTS 对齐）。 */
-const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "svg"]);
 
 function extOf(name: string): string {
   const i = name.lastIndexOf(".");
@@ -158,13 +153,11 @@ function FileLink({ href }: { href: string }) {
     return () => { alive = false; };
   }, [abs, canPreview]);
 
+  /** 在文件管理器里打开所在目录（动作实现与用户消息侧附件 chip 共用，见 fileActions）。 */
   const onReveal = async () => {
     setRevealed(true);
     try {
-      await client().revealPath(abs);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      log.error("打开所在目录失败", { op: "reveal", where: "chat/markdown/FileLink.tsx#onReveal", fields: { path: abs, error: msg } });
+      await revealLocalPath(abs, "chat/markdown/FileLink.tsx#onReveal");
     } finally {
       setRevealed(false);
     }
@@ -172,22 +165,12 @@ function FileLink({ href }: { href: string }) {
 
   /** 系统默认应用打开（不传 line → 后端跳过 VS Code 优先，直接 start）。 */
   const onOpenDefault = async () => {
-    try {
-      await client().openFileAtLine(abs);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      log.error("默认应用打开文件失败", { op: "open-default", where: "chat/markdown/FileLink.tsx#onOpenDefault", fields: { path: abs, error: msg } });
-    }
+    await openLocalFile(abs, undefined, "chat/markdown/FileLink.tsx#onOpenDefault");
   };
 
   /** 文本类型：优先尝试带行号打开（VS Code --goto）。 */
   const onOpenText = async () => {
-    try {
-      await client().openFileAtLine(abs, parsed.line);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      log.error("打开本地文件链接失败", { op: "open", where: "chat/markdown/FileLink.tsx#onOpenText", fields: { path: abs, error: msg } });
-    }
+    await openLocalFile(abs, parsed.line, "chat/markdown/FileLink.tsx#onOpenText");
   };
 
   // 派生预览内容
@@ -265,7 +248,7 @@ function FileLink({ href }: { href: string }) {
             title="打开文件"
             aria-label="打开文件"
           >
-            <IconOpen />
+            <IconOpenFile size={15} />
           </button>
           <button
             type="button"
@@ -275,7 +258,7 @@ function FileLink({ href }: { href: string }) {
             title={`打开所在目录：${abs}`}
             aria-label="打开所在目录"
           >
-            <FolderIcon />
+            <IconFolderOpen size={15} />
           </button>
         </span>
       </span>
@@ -391,104 +374,6 @@ function FileLink({ href }: { href: string }) {
   );
 }
 
-/** 按扩展名挑最合适的文件类型图标。 */
-function fileFrontIcon(name: string) {
-  const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
-  if (IMAGE_EXTS.has(ext)) return <IconImage />;
-  if (ext === "md" || ext === "markdown") return <IconDoc />;
-  if (ext === "pdf") return <IconPdf />;
-  if (["xls", "xlsx", "csv"].includes(ext)) return <IconSheet />;
-  if (["zip", "rar", "7z", "tar", "gz", "bz2"].includes(ext)) return <IconZip />;
-  if (["ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "jsonc", "css", "scss", "sass", "less", "html", "htm", "py", "go", "rs", "java", "kt", "swift", "c", "cpp", "h", "hpp", "cs", "sh", "sql", "yml", "yaml", "toml"].includes(ext)) {
-    return <IconCode />;
-  }
-  if (["doc", "docx", "txt", "rtf", "wps", "log", "ini", "conf", "xml"].includes(ext)) return <IconDoc />;
-  return <IconFile />;
-}
-
-/** 图片专用图标。 */
-function IconImage({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
-      <rect x="3" y="5" width="18" height="14" rx="2.5" stroke="currentColor" strokeWidth="1.7" />
-      <circle cx="8.5" cy="10" r="1.7" fill="currentColor" />
-      <path d="M4 17l4.5-4.5a1.5 1.5 0 0 1 2.1 0L15 16l1.9-1.9a1.5 1.5 0 0 1 2.1 0L21 16.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-/** 文档 / .md 专用图标。 */
-function IconDoc({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M6 3h8l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-      <path d="M13 3v5h5" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-      <path d="M8.5 12.5h7M8.5 15.5h7M8.5 9h2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-/** PDF 专用图标。 */
-function IconPdf({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M6 3h8l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-      <path d="M13 3v5h5" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-      <path d="M8.5 13h2M8.5 16h3.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-/** 表格（xlsx/csv）专用图标。 */
-function IconSheet({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
-      <rect x="4" y="4" width="16" height="16" rx="2" stroke="currentColor" strokeWidth="1.7" />
-      <path d="M4 9.3h16M4 14.6h16M9.3 4v16M14.6 4v16" stroke="currentColor" strokeWidth="1.15" />
-    </svg>
-  );
-}
-
-/** 压缩包（zip/rar/7z...）专用图标。 */
-function IconZip({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M4.5 7.5l7.5-3 7.5 3v9l-7.5 3-7.5-3V7.5Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-      <path d="M4.5 7.5l7.5 3 7.5-3M12 10.5V19.5" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-/** 代码 / 脚本（ts/js/py/json...）专用图标。 */
-function IconCode({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M9 8l-4 4 4 4M15 8l4 4-4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-/** 通用文件图标。 */
-function IconFile({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M7 3h7l4 4v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-      <path d="M13 3v5h5" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-/** 打开文件（外部启动）图标。 */
-function IconOpen({ size = 15 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M14 4h6v6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M20 4l-8 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
 /** 复制图标。 */
 function IconCopy({ size = 14 }: { size?: number }) {
   return (
@@ -524,15 +409,6 @@ function Chevron({ expanded }: { expanded: boolean }) {
     </svg>
   );
 }
-
-function FolderIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="currentColor" opacity="0.9" />
-    </svg>
-  );
-}
-
 
 const FileLinkMemo = memo(FileLink);
 export { FileLinkMemo as FileLink };

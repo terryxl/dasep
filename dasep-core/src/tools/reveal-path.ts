@@ -24,6 +24,9 @@
  *   - darwin：目录 `open <路径>`；文件 `open -R <文件>`。
  *   - linux ：`xdg-open <目录>`（无选中语义；文件则开其父目录）。
  *
+ * ⚠️ 目标路径必须先转成原生分隔符（`toWindowsPath`）：前端给过来的路径可能是 `E:/x/y.txt`
+ * 这种 `/` 形态，而 Explorer 把 `/` 当开关前缀 —— 直接拼会退化成「打开 E 盘根目录」。
+ *
  * 前置（窗口到最前）：由桌面壳的 Tauri 命令 `reveal_path` 负责（见 dasep-desktop/src-tauri）。
  * 本方法只保证「开出来」，不保证抢到前台 —— 后台进程发起的 GUI 子进程受 Windows
  * 前台锁定（Foreground Lock）限制，只能闪任务栏。
@@ -63,6 +66,21 @@ function runNative(
     })
 }
 
+/**
+ * 送进 Explorer 命令行前把路径统一成 **Windows 原生分隔符**（`/` → `\`）。
+ *
+ * 踩坑记录：Explorer 的 argv 解析器把 `/` 当**开关前缀**。前端 `@` 引用写出的路径是
+ * `E:/dasepWorkSpace/111.txt`（见 at-menu.model 的 `absolutePath`），拼出
+ * `/select,E:/dasepWorkSpace/111.txt` 后 Explorer 读到的是「对象 = `E:`」+ 一枚它不认识的
+ * `/dasepWorkSpace/111.txt` 开关 —— 表现就是**打开 E 盘根目录**（用户口径「打开的是 E 盘」）。
+ * 目录形态同样受影响（`explorer.exe E:/x` 会退回打开 E 盘）。
+ *
+ * Windows 路径里 `/` 永远只是分隔符（文件名不允许含 `/`），所以整串替换是安全的。
+ */
+function toWindowsPath(path: string): string {
+    return path.replace(/\//gu, '\\')
+}
+
 /** 组装「打开/定位」的目标命令（按平台 + 目标类型分流；其它平台返回 null）。 */
 function revealCommand(
     path: string,
@@ -73,7 +91,9 @@ function revealCommand(
         // 目录 → 进入该目录；文件 → 在所在目录中选中（单 argv，逗号后紧跟目标）。
         // 走 `cmd /c start "" explorer.exe ...`：start 会强制新窗口抢到前台，
         // 直接调 explorer.exe 后台进程起的窗口会被 Windows 前台锁定挡在后面（只闪任务栏）。
-        const target = isDirectory ? path : `/select,${path}`
+        // ⚠️ 目标必须是**原生反斜杠**路径（见 toWindowsPath），否则 `/` 会被当成开关。
+        const native = toWindowsPath(path)
+        const target = isDirectory ? native : `/select,${native}`
         return { command: 'cmd.exe', args: ['/c', 'start', '', 'explorer.exe', target] }
     }
     if (platform === 'darwin') return { command: 'open', args: isDirectory ? [path] : ['-R', path] }
@@ -106,7 +126,8 @@ export async function revealPath(path: string): Promise<RevealPathResult> {
     if (plan === null) {
         return { ok: false, opened: false, path: trimmed, error: `不支持的平台：${process.platform}` }
     }
-    const shown = `${plan.command} ${plan.args[0] ?? ''}`.trim()
+    // 记**整条**命令行（含目标）：出问题时日志里能一眼看到送进 Explorer 的到底是什么。
+    const shown = `${plan.command} ${plan.args.join(' ')}`.trim()
     try {
         const { code, stderr, timedOut } = await runNative(plan.command, plan.args)
         if (timedOut) {

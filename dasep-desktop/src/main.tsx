@@ -5,6 +5,7 @@ import { setupDesktopBehaviors } from "./services/desktop-behaviors";
 import { initTheme } from "./store/themeStore";
 import { initModelChain } from "./store/modelChainStore";
 import { initProcessDisplay } from "./store/thinkingChainStore";
+import { initChatDocDisplay } from "./store/docPreviewStore";
 import { initUiLogLevel, installUiErrorHandlers, uiLogger } from "./services/log";
 import "./styles/variables.scss";
 import "./styles/base.scss";
@@ -14,6 +15,8 @@ initTheme();
 void initModelChain();
 // 读取「工作步骤展示」模式（异步：config 桥读不到时保持代码默认标准）。
 void initProcessDisplay();
+// 读取「聊天历史文档展示」模式（异步：config 桥读不到时保持代码默认 = 预览模式）。
+void initChatDocDisplay();
 // 拉一次后端生效的全局日志级别（config/app.json logging.level），低于阈值的 debug 只打 console 不入队。
 initUiLogLevel();
 setupDesktopBehaviors();

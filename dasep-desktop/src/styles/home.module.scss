@@ -245,7 +245,8 @@
 .composer {
   width: 100%;
   background: var(--bg); // 聊天窗口底色 = RGB(20,20,20)
-  border: 1px solid var(--line);
+  // 边框颜色与底色同值：保留 1px 占位（盒模型尺寸不变），视觉上等于无边框
+  border: 1px solid var(--bg);
   // 上两角半径可被 --composer-tr 覆盖：待发送附件横条贴在上沿时置 0，
   // 由横条提供顶角圆角，两者拼成「连体」（见 chat.module.scss .attachRail）。
   border-radius: var(--composer-tr, 18px) var(--composer-tr, 18px) 18px 18px;
@@ -476,13 +477,19 @@
   outline: none;
   color: var(--text);
   font-size: 14.5px;
+  // 字距在全局基准（--ls-text = 0.5px，variables.scss）上**再加一档**：输入框原来就
+  // 单独有 0.5px，全局统一后它等于没变，用户反馈「还是挤」—— 14.5px 小字号 + 单行
+  // 长句比 17px 气泡更显挤，这里 +0.3px ≈ 0.8px（约 5.5%），打字时呼吸感明显。
+  letter-spacing: calc(var(--ls-text) + 0.3px);
   resize: none;
   font-family: inherit;
   line-height: 1.6;
-  // 固定三行高度，超出内容出现内滚动条
-  height: 78px;
+  // 固定三行高度，超出内容出现内滚动条；
+  // 上内边距给足呼吸感（4px 时首行文字几乎贴着上沿，视觉发挤），
+  // 高度随之上调：10 + 6（上下 padding）+ 3 × 23.2（行高）≈ 86，仍正好三行不滚条。
+  height: 86px;
   overflow-y: auto;
-  padding: 4px 2px;
+  padding: 10px 2px 6px;
 }
 .c-input::placeholder {
   color: var(--text-3);
@@ -610,11 +617,11 @@
   align-items: center;
   flex: 0 0 auto;
 }
-// 文字 = 当前项目名（没选时是「工作空间」）。宽度**正好放下「工作空间」四个字**
-// （1em = 一个汉字宽），更长的项目名直接被裁掉，既不撑开工具条也不留省略号。
+// 文字 = 当前项目名（没选时是「工作空间」）。宽度上限**6 个汉字**（1em = 一个汉字宽），
+// 更长的项目名直接被裁掉，既不撑开工具条也不留省略号。
 .tool.ws-tool .ws-label {
   display: block;
-  max-width: 4em;
+  max-width: 6em;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: clip;

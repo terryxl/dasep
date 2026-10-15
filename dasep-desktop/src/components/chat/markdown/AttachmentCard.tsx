@@ -1,19 +1,25 @@
-import { memo } from "react";
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import type { ReadAttachmentResult } from "dasep-common";
 import type { MessageAttachment } from "../useChatSession";
+import { baseNameOf } from "../at-menu.model";
 import md from "./markdown.module.scss";
 import { FileTypeIcon, fileKind } from "./FileTypeIcon";
-import { createRpcClient } from "../../../services/client.ts";
+// 类型图标与「打开文件 / 打开所在文件夹」两个动作图标都走 fileIcons（与 FileLink、输入框 chip 同源）
+import { fileFrontIcon, IconFolderOpen, IconOpenFile } from "./fileIcons";
+// 两个动作的 RPC + 日志与模型回复侧的 FileLink 卡片共用同一份实现（不要再各写一份）
+import { chatRpc, openLocalFile, revealLocalPath } from "./fileActions";
 import { uiLogger } from "../../../services/log.ts";
+// 「聊天历史文档展示模式」（设置 · 通用）：文本模式下附件卡片退成**纯文件名一行**，
+// 且**不读附件**（不挂 AttachmentItem ⇒ 连 readAttachment RPC 都不发）。
+// 与 MarkdownText 里正文路径退回原文是同一个档位、同一份语义，走 store 订阅而非透传 prop
+// —— 卡片在聊天历史里实例很多，切换档位后要立刻整片重渲染。
+import { useChatDocDisplay } from "../../../store/docPreviewStore";
 
 const log = uiLogger("dasep-ui.chat-attachment");
 
-let clientSingleton: ReturnType<typeof createRpcClient> | null = null;
-function client(): ReturnType<typeof createRpcClient> {
-  if (!clientSingleton) clientSingleton = createRpcClient();
-  return clientSingleton;
-}
+/** 用户消息附件 chip 的调用点标识（日志定位三件套的 where）。 */
+const WHERE = "chat/markdown/AttachmentCard.tsx#UserAttachmentChip";
 
 /** base64 → UTF-8 文本（文本/代码预览）。 */
 function b64ToUtf8(b64: string): string {
@@ -61,7 +67,7 @@ function AttachmentItem({ att }: { att: MessageAttachment }) {
     setState("loading");
     setPreview("icon");
     setText("");
-    client()
+    chatRpc()
       .readAttachment(att.attachmentId)
       .then((res) => {
         if (!alive) return;
@@ -104,9 +110,7 @@ function AttachmentItem({ att }: { att: MessageAttachment }) {
     if (!data?.path) return;
     setRevealed(true);
     try {
-      await client().revealPath(data.path);
-    } catch (e) {
-      log.error("打开附件所在目录失败", { op: "reveal", where: "chat/markdown/AttachmentCard.tsx#AttachmentItem", fields: { path: data.path, error: e instanceof Error ? e.message : String(e) } });
+      await revealLocalPath(data.path, "chat/markdown/AttachmentCard.tsx#AttachmentItem");
     } finally {
       setRevealed(false);
     }
@@ -163,7 +167,7 @@ function AttachmentItem({ att }: { att: MessageAttachment }) {
           disabled={!data?.path || revealed}
           onClick={() => void onReveal()}
         >
-          <FolderIcon />
+          <IconFolderOpen />
         </button>
       </div>
       {zoom && imageSrc && (
@@ -176,18 +180,17 @@ function AttachmentItem({ att }: { att: MessageAttachment }) {
   );
 }
 
-function FolderIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="currentColor" opacity="0.9" />
-    </svg>
-  );
-}
-
 /** 附件/产物卡片列表：渲染消息 content 的 file/image 块为完整预览卡片。
- * 组件独立；数据经 `dasep/fs/readAttachment` RPC 从后端 resolve 真实文件。 */
+ * 组件独立；数据经 `dasep/fs/readAttachment` RPC 从后端 resolve 真实文件。
+ *
+ * 「聊天历史文档展示模式 = 文本模式」时退成 {@link AttachmentTextList}（纯文件名一行）：
+ * 附件卡片按 `attachmentId` 取文件，本身**没有**可直接退回的「原始路径文字」，
+ * 所以退回的是它唯一的原始信息 —— 文件名；同时因为不挂 AttachmentItem，
+ * 也就不会再去读附件（文本模式下不再有任何 readAttachment 请求）。 */
 function AttachmentCard({ attachments }: { attachments: readonly MessageAttachment[] }) {
+  const mode = useChatDocDisplay();
   if (!attachments || attachments.length === 0) return null;
+  if (mode === "text") return <AttachmentTextList attachments={attachments} />;
   return (
     <div className={md.attachmentList}>
       {attachments.map((a, i) => (
@@ -197,26 +200,120 @@ function AttachmentCard({ attachments }: { attachments: readonly MessageAttachme
   );
 }
 
-/** 通用「附件」图标（回形针）——用户消息附件统一用它做前置标签。 */
-function PaperclipIcon() {
+/** 文本模式下的附件：每个附件一行纯文件名（挂完整名做 title），不预览、不读文件。
+ * 样式刻意保持"原始文字"观感 —— 无边框、无底色、无图标，与正文里的路径原文一致。 */
+function AttachmentTextList({ attachments }: { attachments: readonly MessageAttachment[] }) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-    </svg>
+    <div className={md.attachmentTextList}>
+      {attachments.map((a, i) => (
+        <div key={i} className={md.attachmentTextRow} title={a.name}>
+          {a.name}
+        </div>
+      ))}
+    </div>
   );
 }
 
-/** 用户消息里的附件：**不预览**，仅展示「回形针 + 文件名」（最多 120px，超出省略号隐藏）。
- * 完整预览卡片（AttachmentCard）只用于模型回复侧；用户侧只留名字 + 通用附件标签，避免气泡被撑大。 */
-function UserAttachmentList({ attachments }: { attachments: readonly MessageAttachment[] }) {
-  if (!attachments || attachments.length === 0) return null;
+/** 用户消息里的附件 chip：外观与输入框「待发送附件」的 chip 同款（描边 + 浅底 + 类型图标 + 文件名），
+ * 只是**没有 ✕**；鼠标悬停盖一层蒙层，给出「打开文件 / 打开文件所在文件夹」两个图标按钮。
+ *
+ * 与模型回复侧的完整预览卡片（AttachmentCard）不同：用户侧**不预览、不读文件**，
+ * 不把气泡撑大；`@` 引用条目自带绝对路径，上传附件只有 attachmentId ——
+ * 真实路径要等用户**真点了按钮**才去 readAttachment resolve（悬停本身不出网）。
+ */
+function UserAttachmentChip({
+  name,
+  path,
+  attachmentId,
+}: {
+  name: string;
+  path?: string;
+  attachmentId?: string | null;
+}) {
+  const [busy, setBusy] = useState(false);
+  // resolve 过的路径缓存进 ref：同一枚 chip 反复点不再重复发 RPC。
+  const pathRef = useRef<string | null>(path ?? null);
+  const resolved = pathRef.current;
+
+  const act = useCallback(
+    async (what: "open" | "reveal", e: ReactMouseEvent) => {
+      // 气泡外层可能挂着「多选 / 引用」等点击行为，点按钮不该顺带触发它们。
+      e.stopPropagation();
+      setBusy(true);
+      try {
+        // 上传附件只有 attachmentId：**真点了按钮**才去换真实路径（悬停本身不出网），换到即缓存。
+        if (pathRef.current === null && attachmentId) {
+          const res = await chatRpc().readAttachment(attachmentId);
+          if (!res.ok || !res.path) throw new Error(res.error || "取不到文件路径");
+          pathRef.current = res.path;
+        }
+        const target = pathRef.current;
+        if (target === null) throw new Error("取不到文件路径");
+        // 动作本身与模型回复侧（FileLink / 附件卡片）共用同一份实现，这里只管按钮态。
+        if (what === "open") await openLocalFile(target, undefined, WHERE);
+        else await revealLocalPath(target, WHERE);
+      } catch (err) {
+        log.error("取不到附件路径", {
+          op: what,
+          where: WHERE,
+          fields: { name, path: pathRef.current, error: err instanceof Error ? err.message : String(err) },
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [attachmentId, name],
+  );
+
+  return (
+    <span className={md.userAttachmentItem} title={resolved ?? name}>
+      <span className={md.userAttachmentIcon}>{fileFrontIcon(name)}</span>
+      <span className={md.userAttachmentName}>{name}</span>
+      {/* 悬停蒙层（常态隐藏）：两个动作按钮居中 */}
+      <span className={md.userAttachmentMask}>
+        <button
+          type="button"
+          className={md.userAttachmentAct}
+          title="打开文件"
+          aria-label="打开文件"
+          disabled={busy}
+          onClick={(e) => void act("open", e)}
+        >
+          <IconOpenFile />
+        </button>
+        <button
+          type="button"
+          className={md.userAttachmentAct}
+          title="打开文件所在文件夹"
+          aria-label="打开文件所在文件夹"
+          disabled={busy}
+          onClick={(e) => void act("reveal", e)}
+        >
+          <IconFolderOpen />
+        </button>
+      </span>
+    </span>
+  );
+}
+
+/** 用户消息的附件排（正文下面那一排）：上传附件与正文 `@路径` 引用行（splitFileRefs 拆出来的）
+ * **同排显示**。两者都只是「类型图标 + 文件名」的 chip，点了才去碰文件。 */
+function UserAttachmentList({
+  attachments,
+  refs,
+}: {
+  attachments: readonly MessageAttachment[];
+  refs?: readonly string[];
+}) {
+  const links = refs ?? [];
+  if ((!attachments || attachments.length === 0) && links.length === 0) return null;
   return (
     <div className={md.userAttachmentList}>
       {attachments.map((a, i) => (
-        <span key={i} className={md.userAttachmentItem} title={a.name}>
-          <span className={md.userAttachmentIcon}><PaperclipIcon /></span>
-          <span className={md.userAttachmentName}>{a.name}</span>
-        </span>
+        <UserAttachmentChip key={`a${i}`} name={a.name} attachmentId={a.attachmentId} />
+      ))}
+      {links.map((p, i) => (
+        <UserAttachmentChip key={`r${i}`} name={baseNameOf(p)} path={p} />
       ))}
     </div>
   );

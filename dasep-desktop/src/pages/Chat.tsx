@@ -9,6 +9,9 @@ import { ChatDropZone } from "../components/chat/ChatDropZone";
 import { ComposerAttachments } from "../components/chat/ComposerAttachments";
 import { useChatSession } from "../components/chat/useChatSession";
 import { encodeQuote, type QuoteRef } from "../components/chat/quoteCodec";
+// `@` 引用工作区文件：发送时把文件名 chip 对应的**绝对路径**拼成 `@路径` 交给模型
+// （拼法见 composeFileRefs：含空白的路径按官方 grammar 写成 `@"…"`）。
+import { composeFileRefs } from "../components/chat/at-menu.model";
 // 「引用提问」跨页交接（全域数映 → 新建会话）：表单名进输入框 / 选中行进引用条。
 import { consumeQuoteAsk, quoteAskLabel, quoteAskText, useQuoteAskRequest } from "../store/quoteAsk";
 import SessionTitleBar from "../components/chat/SessionTitleBar";
@@ -470,8 +473,13 @@ export default function Chat({
             onSend={(t) => {
               const body = t.trim();
               if (!body) return;
+              // 已引用的工作区文件（输入框 `@` 选中 → 待发送附件横条里的条目）：
+              // **路径原样**写进提示词，由模型自己用 read 工具去读 —— 它们**不上传**
+              // （宿主机上本来就有这个文件），所以只在正文前拼引用行。
+              const refs = attachments.fileRefs();
+              const withRefs = composeFileRefs(refs, body);
               // 引用块与正文一起提交；发完即清引用，否则引用条会残留到下一次提问。
-              const payload = quote ? encodeQuote(quote, body) : body;
+              const payload = quote ? encodeQuote(quote, withRefs) : withRefs;
               setQuote(null);
               log.info(quote ? "发送（带引用）" : "发送", {
                 op: "send",
@@ -479,6 +487,7 @@ export default function Chat({
                 fields: {
                   sessionId: session.sessionId,
                   quoteSeq: quote?.seq ?? null,
+                  refFiles: refs.length,
                   chars: payload.length,
                 },
               });
@@ -508,6 +517,8 @@ export default function Chat({
                 : undefined
             }
             onAddFiles={attachments.addFiles}
+            // 输入框 `@` 选中文件 → 投进同一根待发送附件横条（只带路径、不上传）
+            onAddFileRef={(ref) => attachments.addPathRef(ref.path, ref.name)}
           />
         </div>
       )}

@@ -338,7 +338,7 @@
 .brand-name {
   font-size: 14px; // 原 16px 略大，压缩到 14px。
   font-weight: 700;
-  letter-spacing: 0.3px;
+  letter-spacing: var(--ls-text);
   // 品牌名过长时省略，别把右端胶囊挤出行外。
   white-space: nowrap;
   overflow: hidden;
@@ -660,7 +660,7 @@
   flex-direction: column;
   gap: 2px;
   padding: 2px 0 4px;
-  letter-spacing: 0.3px; // 列表文字间距统一。
+  letter-spacing: var(--ls-text); // 列表文字间距统一（全局令牌）。
 }
 // 工作空间区块标题（不可点），与 nav-item 区分。
 .nav-item.ws-root {
@@ -1037,7 +1037,7 @@
   max-height: 180px;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  letter-spacing: 0.3px; // 列表文字间距统一。
+  letter-spacing: var(--ls-text); // 列表文字间距统一（全局令牌）。
 }
 // 应用 / 工作空间滚动条：透明，悬浮时（data-sb=on）显示 3px 细条。
 // 卡片区域底色用 var(--bg)，与侧栏 #111215 一致。

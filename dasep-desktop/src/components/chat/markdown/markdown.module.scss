@@ -13,8 +13,8 @@
 
 /* 标题（首块不留顶部间距，避免正文开头空一截） */
 .h { font-weight: 700; margin: 12px 0 6px; font-size: 15px; }
-.h1 { font-weight: 700; margin: 18px 0 8px; font-size: 18px; letter-spacing: 0.2px; }
-.h2 { font-weight: 700; margin: 15px 0 7px; font-size: 16px; letter-spacing: 0.2px; }
+.h1 { font-weight: 700; margin: 18px 0 8px; font-size: 18px; letter-spacing: var(--ls-text); }
+.h2 { font-weight: 700; margin: 15px 0 7px; font-size: 16px; letter-spacing: var(--ls-text); }
 .h3 { font-weight: 700; margin: 12px 0 6px; font-size: 15px; }
 .markdown > :first-child { margin-top: 0; }
 
@@ -390,7 +390,7 @@
 .fileLinkPlain:hover { border-color: var(--line-soft, rgba(255, 255, 255, 0.09)); background: rgba(255, 255, 255, 0.04); }
 .fileLinkPlain .fileLinkAction { display: none; }
 
-/* ============ 用户消息附件：回形针 + 文件名（不预览） ============ */
+/* ============ 用户消息附件：与输入框「待发送附件」chip 同款（无 ✕）+ 悬停蒙层 ============ */
 .userAttachmentList {
   display: flex;
   flex-wrap: wrap;
@@ -399,40 +399,105 @@
   max-width: 100%;
   justify-content: flex-end;
 }
+/* chip 本体：对齐 chat.module.scss 的 .attachCard（描边 + 浅底 + 类型图标 + 文件名），少了 ✕。
+   最小宽度要放得下悬停蒙层里的两个图标按钮（2×20 + 12 间隙 + 两侧留白），否则按钮会挤到边界上；
+   最大宽度按输入框 chip 的名宽（.attachName 的 8em ≈ 100px）+ 图标 + 内边距推算，两者最宽时齐宽。 */
 .userAttachmentItem {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 120px;
-  padding: 4px 10px 4px 8px;
-  border-radius: 999px;
-  /* 常态即采用（原 hover）观感：鼠标移上去不再变化 */
-  border: 1px solid var(--line-hi, rgba(255, 255, 255, 0.16));
-  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
-  color: var(--text, #e6e8eb);
+  min-width: 104px;
+  max-width: 168px;
+  padding: 3px 8px;
+  border: 1px solid var(--surface-line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-2);
   font-size: 12.5px;
-  line-height: 1.4;
+  line-height: 1.6;
+  overflow: hidden; /* 蒙层跟着圆角裁 */
 }
 .userAttachmentIcon {
   display: inline-flex;
   flex-shrink: 0;
-  color: var(--brand, #6d7bff);
-  opacity: 0.9;
+  color: var(--text-3);
 }
 .userAttachmentIcon svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   display: block;
 }
 .userAttachmentName {
   min-width: 0;
+  /* 与输入框 chip 的 .attachName 同值：最宽 8 个中文，超出省略号 */
+  max-width: 8em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 悬停蒙层：盖满整枚 chip，中央两个动作按钮（打开文件 / 打开所在文件夹）。
+   蒙层色比全局 --scrim 更重（chip 只有 20px 高，浅蒙层根本压不住底下的图标与文件名，
+   两个按钮会看着糊在上面）；按钮文字走 --on-accent（两套主题都是白）。 */
+.userAttachmentMask {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: rgba(0, 0, 0, 0.72);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+/* 浅色主题：用深墨底（与 variables.scss 的浅色蒙层同色系，只是更重） */
+html[data-theme="light"] .userAttachmentMask {
+  background: rgba(18, 26, 44, 0.66);
+}
+.userAttachmentItem:hover .userAttachmentMask,
+.userAttachmentItem:focus-within .userAttachmentMask {
+  opacity: 1;
+  pointer-events: auto;
+}
+.userAttachmentAct {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--on-accent, #fff);
+  cursor: pointer;
+  transition: 0.15s;
+}
+.userAttachmentAct svg {
+  display: block;
+}
+.userAttachmentAct:hover {
+  background: var(--white-18);
+}
+.userAttachmentAct:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 
 /* ============ 附件 / 产物卡片 ============ */
 .attachmentList { display: flex; flex-direction: column; gap: 8px; margin: 4px 0; max-width: 100%; }
+/* 文本模式（聊天历史文档展示模式 = 文本）下的附件：纯文件名一行，无边框/底色/缩略图。
+   刻意贴近"原始文字"—— 与正文里退回的文字路径观感一致。 */
+.attachmentTextList { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; max-width: 100%; }
+.attachmentTextRow {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-2, #9aa3b2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .attachmentCard {
   border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.09));
   border-radius: 10px;

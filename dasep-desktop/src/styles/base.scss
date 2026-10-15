@@ -15,11 +15,23 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei",
+    -apple-system, BlinkMacSystemFont, "HarmonyOS Sans SC", "Segoe UI", "PingFang SC", "Microsoft YaHei",
     sans-serif;
   font-size: 14px;
   line-height: 1.5;
+  // 全局字间距（--ls-text，variables.scss）：letter-spacing 会继承，聊天气泡 / 输入框 /
+  // 侧栏列表等全部正文一次到位。等宽文字（代码 / pre / kbd）在下面回 normal ——
+  // 代码挤宽了既难看又破坏等宽对齐。
+  letter-spacing: var(--ls-text, 0.5px);
   -webkit-font-smoothing: antialiased;
+}
+
+// 等宽 / 代码类文字不吃全局字间距：等宽字体加间距 = 对齐被破坏（列排版、表格、diff）。
+code,
+pre,
+kbd,
+samp {
+  letter-spacing: normal;
 }
 
 // 全局禁止选中（左侧栏 / 顶栏 / 页面等一律不可选择），仅输入控件与 [data-selectable] 例外

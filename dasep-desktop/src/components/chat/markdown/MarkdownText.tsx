@@ -5,6 +5,9 @@ import { ImageBlock } from "./ImageBlock";
 import { FileLink } from "./FileLink";
 import { MathBlock } from "./MathBlock";
 import { JsonTree, tryParseJson } from "./JsonTree";
+// 「聊天历史文档展示模式」（设置 · 通用）：文本模式 —— 正文里所有可打开的本地路径
+// 一律保持原始文字，不升级成 FileLink 文档卡片（全局渲染偏好，走 store 而不透传 prop）。
+import { useChatDocDisplay } from "../../../store/docPreviewStore";
 import md from "./markdown.module.scss";
 
 /* ============ 行内（inline）解析 ============ */
@@ -35,7 +38,7 @@ function looksLikeLocalPath(s: string): boolean {
   return true;
 }
 
-function inlineParse(text: string): ReactNode[] {
+function inlineParse(text: string, linkFiles = true): ReactNode[] {
   const out: ReactNode[] = [];
   let rest = text;
   let key = 0;
@@ -65,9 +68,12 @@ function inlineParse(text: string): ReactNode[] {
     } else if (winPath !== undefined) {
       // 裸 Windows 路径（模型直接写 E:\xxx\y.md，无反引号/粗体）：尾部标点剥离后校验，
       // 像「E:\xxx」这种没有扩展名/含非法字符的匹配退回普通文本，不误伤。
+      // linkFiles=false（用户提问正文）时**一律不转**：裸路径保持原样文字；
+      // 附件（`@路径` 引用行）在更上游就被拆走了（at-menu.model 的 splitFileRefs），
+      // 不会出现在这里，也不会被转成卡片。
       const trimmed = winPath.replace(/[.,;:!?)\]}>）】」、，。；：！？]+$/, "");
       const tail = winPath.slice(trimmed.length);
-      if (looksLikeLocalPath(trimmed)) {
+      if (linkFiles && looksLikeLocalPath(trimmed)) {
         out.push(<FileLink key={key++} href={trimmed} />);
       } else {
         out.push(winPath);
@@ -76,35 +82,46 @@ function inlineParse(text: string): ReactNode[] {
     } else if (imgUrl !== undefined) {
       // 网络图片（http/https）→ ImageBlock（带 lightbox）；
       // 其他协议 / 本地路径 → 走 FileLink（图片类型会自动升级为缩略图卡片）。
+      // linkFiles=false 时本地路径保持原样文字（网络图片仍渲染）。
       if (/^https?:\/\//i.test(imgUrl)) {
         out.push(<ImageBlock key={key++} src={imgUrl} alt={alt ?? ""} />);
-      } else {
+      } else if (linkFiles) {
         out.push(<FileLink key={key++} href={imgUrl} />);
+      } else {
+        out.push(full);
       }
     } else if (linkUrl !== undefined) {
       // 外链（http/https/mailto）→ 新窗口；其余（本地/相对路径）→ 本地文件链接（FileLink，点击打开）。
+      // linkFiles=false 时本地路径保持原样文字（外链仍可点击）。
       out.push(
         /^(https?:|mailto:)/i.test(linkUrl)
           ? (
               <a key={key++} className={md.link} href={linkUrl} target="_blank" rel="noreferrer">
-                {inlineParse(ltext)}
+                {inlineParse(ltext, linkFiles)}
               </a>
             )
-          : <FileLink key={key++} href={linkUrl} />,
+          : linkFiles
+            ? <FileLink key={key++} href={linkUrl} />
+            : full,
       );
     } else if (bold !== undefined) {
       // 粗体内容整段是本地路径（模型爱写 **E:\xxx\y.md**）→ 升级 FileLink，不套 strong。
+      // linkFiles=false 时保持粗体样式（不转卡片）。
       if (looksLikeLocalPath(bold)) {
-        out.push(<FileLink key={key++} href={bold.trim()} />);
+        out.push(
+          linkFiles
+            ? <FileLink key={key++} href={bold.trim()} />
+            : <strong key={key++}>{bold.trim()}</strong>,
+        );
       } else {
-        out.push(<strong key={key++}>{inlineParse(bold)}</strong>);
+        out.push(<strong key={key++}>{inlineParse(bold, linkFiles)}</strong>);
       }
     } else if (strike !== undefined) {
-      out.push(<del key={key++}>{inlineParse(strike)}</del>);
+      out.push(<del key={key++}>{inlineParse(strike, linkFiles)}</del>);
     } else if (math !== undefined) {
       out.push(<MathBlock key={key++} source={math} display={false} />);
     } else {
-      out.push(<em key={key++}>{inlineParse(ital ?? ital2)}</em>);
+      out.push(<em key={key++}>{inlineParse(ital ?? ital2, linkFiles)}</em>);
     }
     rest = rest.slice(m.index + full.length);
   }
@@ -304,17 +321,17 @@ function parseBlocks(text: string): Block[] {
 
 /* ============ 渲染 ============ */
 
-function renderBlocks(bs: Block[]): ReactNode[] {
+function renderBlocks(bs: Block[], linkFiles = true): ReactNode[] {
   return bs.map((b, idx) => {
     switch (b.t) {
       case "heading": {
         const cls = b.level === 1 ? md.h1 : b.level === 2 ? md.h2 : b.level === 3 ? md.h3 : md.h;
-        return <div key={idx} className={cls}>{inlineParse(b.text)}</div>;
+        return <div key={idx} className={cls}>{inlineParse(b.text, linkFiles)}</div>;
       }
       case "paragraph":
         return (
           <p key={idx} className={md.para}>
-            {inlineParse(b.text)}
+            {inlineParse(b.text, linkFiles)}
           </p>
         );
       case "list": {
@@ -323,10 +340,10 @@ function renderBlocks(bs: Block[]): ReactNode[] {
           const head = tm ? (
             <>
               <input type="checkbox" checked={tm[1] !== " "} readOnly className={md.taskCheck} />
-              <span className={md.taskText}>{inlineParse(tm[2])}</span>
+              <span className={md.taskText}>{inlineParse(tm[2], linkFiles)}</span>
             </>
           ) : (
-            inlineParse(it.text)
+            inlineParse(it.text, linkFiles)
           );
           return (
             <li
@@ -336,7 +353,7 @@ function renderBlocks(bs: Block[]): ReactNode[] {
             >
               {head}
               {it.children.length > 0 && (
-                <div className={md.liChildren}>{renderBlocks(it.children)}</div>
+                <div className={md.liChildren}>{renderBlocks(it.children, linkFiles)}</div>
               )}
             </li>
           );
@@ -351,7 +368,7 @@ function renderBlocks(bs: Block[]): ReactNode[] {
         return (
           <blockquote key={idx} className={md.quote}>
             {b.lines.map((l, j) => (
-              <div key={j} className={md.quoteLine}>{inlineParse(l)}</div>
+              <div key={j} className={md.quoteLine}>{inlineParse(l, linkFiles)}</div>
             ))}
           </blockquote>
         );
@@ -368,12 +385,12 @@ function renderBlocks(bs: Block[]): ReactNode[] {
           <div key={idx} className={md.tableWrap}>
             <table className={md.table}>
               <thead>
-                <tr>{b.header.map((c, j) => <th key={j} className={md.th}>{inlineParse(c)}</th>)}</tr>
+                <tr>{b.header.map((c, j) => <th key={j} className={md.th}>{inlineParse(c, linkFiles)}</th>)}</tr>
               </thead>
               <tbody>
                 {b.rows.map((r, i2) => (
                   <tr key={i2}>
-                    {r.map((c, j) => <td key={j} className={md.td}>{inlineParse(c)}</td>)}
+                    {r.map((c, j) => <td key={j} className={md.td}>{inlineParse(c, linkFiles)}</td>)}
                   </tr>
                 ))}
               </tbody>
@@ -386,12 +403,30 @@ function renderBlocks(bs: Block[]): ReactNode[] {
   });
 }
 
-/** 对外主组件：将 assistant/user 消息文本渲染为 GFM 子集。 */
-function MarkdownText({ text }: { text: string }) {
+/**
+ * 对外主组件：将 assistant/user 消息文本渲染为 GFM 子集。
+ *
+ * `linkFiles`（默认 true）：是否把正文里的本地文件路径升级成 FileLink 文档卡片。
+ * **用户提问侧传 false** —— 用户输入的正文**不做任何路径转化**：裸路径（含粗体、行内代码、
+ * `[]()` 本地目标）一律保持原样文字。`@路径` 引用行（= 附件形态）更早就被 ChatHistory
+ * 用 splitFileRefs 从正文里拆出去、交给消息下方的附件排（UserAttachmentList）渲染；
+ * 模型回复侧保持默认 true，路径卡片（含图片预览）照旧。
+ *
+ * ★ 「聊天历史文档展示模式」（设置 · 通用）在这里**与**上去：只有
+ * `linkFiles && mode === "preview"` 时才升级卡片。切到文本模式 —— 正文里
+ * 所有可打开的路径地址（裸路径 / 粗体路径 / `![]()` 与 `[]()` 的本地目标）
+ * 一律退回原始文字，也不再发任何读文件 RPC（FileLink 一挂载就会读文件）。
+ * 网络图片（http/https）不受影响 —— 它不依赖这个档位，也不产生文档卡片。
+ * 走 store 订阅而不是透传 prop：MarkdownText 在聊天历史里实例很多，
+ * 且 ToolCard（工具结果里的 diff / 输出）也复用同一套渲染。
+ */
+function MarkdownText({ text, linkFiles = true }: { text: string; linkFiles?: boolean }) {
+  const docDisplay = useChatDocDisplay();
+  const allowFiles = linkFiles && docDisplay === "preview";
   const node = useMemo(() => {
     const bs = parseBlocks(text);
-    return <div className={md.markdown}>{renderBlocks(bs)}</div>;
-  }, [text]);
+    return <div className={md.markdown}>{renderBlocks(bs, allowFiles)}</div>;
+  }, [text, allowFiles]);
   return node;
 }
 

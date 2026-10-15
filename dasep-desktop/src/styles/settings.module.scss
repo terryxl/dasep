@@ -140,7 +140,7 @@
     font-size: 11.5px;
     font-weight: 700;
     color: var(--text-3);
-    letter-spacing: 0.5px;
+    letter-spacing: var(--ls-text);
     margin-bottom: 12px;
   }
 
@@ -333,7 +333,7 @@
     font-size: 11px;
     font-weight: 700;
     color: var(--amber);
-    letter-spacing: 0.4px;
+    letter-spacing: var(--ls-text);
     margin-bottom: 8px;
   }
   .failure {
