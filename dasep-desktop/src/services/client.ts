@@ -175,11 +175,25 @@ export interface DirectoryListing {
   truncated: boolean
 }
 
+/**
+ * `@` 引用的一枚候选（vendor packages/context/file-reference/src/types.ts）。
+ * 路径是**工作区相对路径**（宿主机绝对路径也允许），语义见 FILE_REFERENCE_PROMPT：
+ * 尾斜杠 = 目录（内容有意义时该去列它），其余 = 文件（该用 read 工具读）。
+ */
+export interface FileReferenceCandidate {
+  /** 用户可读、可直接写进提示词的路径。 */
+  path: string
+  /** 目录保持补全打开；文件用它收尾那次 mention。 */
+  kind: 'file' | 'directory'
+}
+
 /** DSH 官方控制器通道前缀（与官方客户端一致）。 */
 const CHANNEL = 'session'
 /** 工作空间 / 目录选择器 控制器通道（DSH @Remote 端点）。 */
 const WORKSPACE_CHANNEL = 'workspace'
 const DIRECTORY_PICKER_CHANNEL = 'directoryPicker'
+/** `@` 引用发现通道（vendor session-controller 的 SessionFileReferences，namespace `fileReferences`）。 */
+const FILE_REFERENCES_CHANNEL = 'fileReferences'
 /** 命令注册表通道（vendor packages/interaction/commands，服务名 `commands`）。 */
 const COMMANDS_CHANNEL = 'commands'
 /** Skill 目录通道（vendor session-controller 的 `sessionSkillCatalog` 服务，命名空间 `skills`）。 */
@@ -286,6 +300,17 @@ export interface DshClient {
    * 需要 **browse** 后端（见 patch：只挂 directory-picker-browse）。
    */
   listDirectory(path?: string): Promise<DirectoryListing>
+  /**
+   * `@` 引用候选发现（vendor `api/session-controller/src/file-references.ts`，
+   * Remote namespace `fileReferences`，wire 形参名是 `agentId` = sessionId）。
+   *
+   * query 语义由 Host 侧 provider（`dsh-file-reference-local`，工作区文件索引）定义：
+   * 目录前缀（`src/`）列该目录**实时**内容；其余走工作区模糊索引。**返回已按相关度
+   * 排好序**（默认上限 20 条），调用方不要再过滤 —— 前端另写一套匹配算法只会漏项。
+   * @param sessionId - 目标会话（决定工作目录边界）；该会话不存在时端点报错。
+   * @param query - `@` 之后（或 `@"` 之内）的路径文本，可为空串（= 列工作区根部）。
+   */
+  listFileReferences(sessionId: string, query: string): Promise<readonly FileReferenceCandidate[]>
   /**
    * 在某个已存在的父目录下新建一个子目录，返回新目录的绝对路径。
    * `name` 必须是单个路径段（不含分隔符、不是 `.`/`..`）；已存在报 `directory-picker/exists`。
@@ -658,6 +683,13 @@ export function createDshClient(
     // path 省略时序列化会丢掉该 key，等于「列家目录」（后端默认）。
     listDirectory: (path?: string) =>
       caller.call<DirectoryListing>(`${DIRECTORY_PICKER_CHANNEL}/list`, { args: { path } }),
+    // `@` 引用发现：形参名对齐 @Remote 签名 list(agent, query, signal) 的**线侧**名字
+    // （typert 描述符里就叫 agentId，见 api/session-controller/lib/typert.remote-client.d.ts）。
+    // 宿主未装配 provider 时该端点回 gateway/service-unavailable（弹层按错误态提示）。
+    listFileReferences: (sessionId: string, query: string) =>
+      caller.call<readonly FileReferenceCandidate[]>(`${FILE_REFERENCES_CHANNEL}/list`, {
+        args: { agentId: sessionId, query },
+      }),
     createDirectory: (path: string, name: string) =>
       caller.call<string>(`${DIRECTORY_PICKER_CHANNEL}/createDirectory`, { args: { path, name } }),
     async createWorkspace(path: string, title?: string) {

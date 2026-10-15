@@ -1,8 +1,11 @@
 /**
  * TaskCenterPanel —— 任务中心面板（T3，只读投影 + 停止/展开输出两个动作）。
  *
- * 挂载点：AiSidebarTasks（侧栏卡片，默认折叠）—— 由后者 **懒加载** 本组件
- * （`lazy(() => import("./TaskCenterPanel.tsx"))`），任务中心代码不进程首屏 bundle。
+ * 挂载点：**只此一个** —— 顶栏「任务中心」按钮的弹层（`components/TaskCenterPopover.tsx`），
+ * 由后者 **懒加载** 本组件（`lazy(() => import("./TaskCenterPanel.tsx"))`），
+ * 任务中心代码不进首屏 bundle。
+ * ★ 2026-10-15：原侧栏折叠卡片（`AiSidebarTasks.tsx`）已删除 —— 入口统一到顶栏按钮，
+ *   那一份只是折叠壳（面板/store 都不依赖它）。
  *
  * 设计要点（concurrency-and-tasks.zh.md §4.6）：
  *  - **三桶并列**：运行中（job 按会话分组，无主 job 归「系统任务」；带 T6 卡住段位）/ 等待中

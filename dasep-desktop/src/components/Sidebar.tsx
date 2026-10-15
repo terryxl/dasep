@@ -3,7 +3,6 @@ import shell from "../styles/layout.module.scss";
 import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";
 import AiSidebarApprovals from "./AiSidebarApprovals";
-import AiSidebarTasks from "./AiSidebarTasks";
 import AiSidebarWorkspaces from "./AiSidebarWorkspaces";
 import AiSidebarUser from "./AiSidebarUser";
 
@@ -59,10 +58,8 @@ export default function Sidebar({
         <div className={`${shell.navCard} ${shell.apprCard}`}>
           <AiSidebarApprovals />
         </div>
-        {/* 任务中心（T3）：全局后台任务台账 / 等待审批 / 孤儿任务，默认折叠。 */}
-        <div className={shell.navCard}>
-          <AiSidebarTasks onOpenChat={onOpenChat} />
-        </div>
+        {/* 任务中心 2026-10-15 从侧栏摘掉：入口统一到顶栏那颗按钮（弹层见
+            components/TaskCenterPopover.tsx）—— 侧栏不再有第二份折叠卡片。 */}
         <div className={`${shell.navCard} ${shell.grow}`}>
           <AiSidebarWorkspaces
             onOpenChat={onOpenChat}

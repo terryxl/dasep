@@ -1,0 +1,133 @@
+/* AtMenu —— 聊天输入框 `@` 唤起的「引用工作区文件」弹层。
+   只放行样式与面包屑；面板外壳（底色/描边/投影/z-index/限宽滚动）在 mention-panel.module.scss。 */
+
+/* 下钻后的面包屑：从工作区根到当前正在列的那一层，粘在列表顶部 */
+.crumb {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1px;
+  padding: 8px 11px 5px;
+  background: var(--work-bg);
+  font-size: 12px;
+  color: var(--popup-text-4);
+}
+
+.crumbBtn {
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.crumbBtn:hover {
+  background: var(--surface-hover);
+  color: var(--popup-text);
+}
+
+.crumbCur {
+  padding: 1px 4px;
+  color: var(--popup-text-4);
+}
+
+.crumbSep {
+  color: var(--popup-text-4);
+  opacity: 0.65;
+}
+
+/* 分组标题：与 slash 弹层同一套观感 */
+.groupHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 11px 5px;
+  font-size: 12px;
+  color: var(--popup-text-4);
+}
+
+.groupIcon {
+  display: inline-flex;
+  color: var(--popup-text-4);
+}
+
+.groupIcon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 11px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.rowOn {
+  background: var(--surface-hover);
+}
+
+.rowIcon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--popup-text-4);
+}
+
+.rowIcon svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* 名字：目录带尾斜杠。留出上限，长名字省略而不是把父路径挤没 */
+.name {
+  flex: 0 1 auto;
+  max-width: 52%;
+  font-size: 13.5px;
+  color: var(--popup-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 所在目录：占满剩余宽度，超长省略 */
+.parent {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--popup-text-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 下钻按钮（只有目录行有）：点击进入该目录，菜单不关 */
+.chev {
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-left: 2px;
+  padding: 3px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--popup-text-4);
+  cursor: pointer;
+}
+
+.chev:hover {
+  background: var(--white-08);
+  color: var(--popup-text);
+}
+
+.chev svg {
+  width: 13px;
+  height: 13px;
+}

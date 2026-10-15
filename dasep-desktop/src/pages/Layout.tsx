@@ -68,6 +68,7 @@ export default function Layout({
           onOpenSettings={onOpenSettings}
           onOpenHome={onOpenHome}
           onOpenReflect={onOpenReflect}
+          onOpenChat={onOpenChat}
         />
         {children}
       </div>

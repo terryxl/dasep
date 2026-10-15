@@ -7,10 +7,20 @@ const ModelPicker = lazy(() => import("./ModelPicker"));
 const WorkspaceFlow = lazy(() => import("./WorkspaceFlow"));
 const PermissionPicker = lazy(() => import("./PermissionPicker"));
 const SlashMenu = lazy(() => import("./SlashMenu"));
+const AtMenu = lazy(() => import("./AtMenu"));
 import type { SandboxMode } from "./PermissionPicker";
 import { detectSlashTrigger, filterSlashGroups } from "./slash-menu.model";
+import {
+  activeAtToken,
+  formatFileMention,
+  mentionPath,
+  replaceToken,
+  type ActiveAtToken,
+  type AtCandidate,
+} from "./at-menu.model";
 import type { SlashItem } from "../../hooks/useSlashCommands";
 import { useComposerPaste } from "../../hooks/useComposerPaste";
+import { useFileReferences } from "../../hooks/useFileReferences";
 import { useSessionPermission, PERMISSION_LABELS } from "../../hooks/useSessionPermission";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { ICONS, IconCollapse, IconExpand } from "../icons";
@@ -26,6 +36,14 @@ interface SlashState {
   query: string;
   /** 高亮项在过滤后拍平行里的下标。 */
   index: number;
+}
+
+/** 输入框里一枚还活着的 `@` token + 当前高亮项。 */
+interface AtState extends ActiveAtToken {
+  /** 高亮项在候选里的下标。 */
+  index: number;
+  /** 这份候选是不是「下钻」得来的（只有下钻才显示面包屑）。 */
+  drilled: boolean;
 }
 
 /** 聊天窗口：textarea 输入 + 右侧「放大/收起 + 发送」竖排按钮 + 工具条（+号/工作空间/快捷键提示）+ 放大遮罩 */
@@ -70,6 +88,27 @@ export default function Composer({
   const [wsOpen, setWsOpen] = useState(false);
   const [permOpen, setPermOpen] = useState(false);
   const [slash, setSlash] = useState<SlashState | null>(null);
+  // 输入框里打 `@`：引用工作区文件（候选来自 DSH 的 fileReferences，见 useFileReferences）
+  const [at, setAt] = useState<AtState | null>(null);
+  /** 「上一步是下钻」标志：下钻插入后由 onSelect → syncAt 消费一次，用来保住面包屑。 */
+  const atDrillRef = useRef(false);
+  /** 刚由「选定」写入的文本 + 光标：紧跟着那一次 sync 要跳过，否则菜单会自己又弹回来。 */
+  const atInsertedRef = useRef<{ text: string; caret: number } | null>(null);
+  /**
+   * 待落的光标位置。**必须等受控 value 更新之后**再 `setSelectionRange`：
+   * 插入瞬间 textarea 的 value 还是旧文本，这时设光标会被浏览器夹回旧长度，
+   * 下钻（要靠新光标位重算 `@` token）就会退回上一层。
+   */
+  const pendingCaretRef = useRef<number | null>(null);
+  useEffect(() => {
+    const caret = pendingCaretRef.current;
+    if (caret === null) return;
+    pendingCaretRef.current = null;
+    const el = inputRef.current;
+    if (el === null) return;
+    el.focus();
+    el.setSelectionRange(caret, caret);
+  }, [text, inputRef]);
   const wsBtnRef = useRef<HTMLDivElement>(null);
   const permBtnRef = useRef<HTMLDivElement>(null);
   const { mode: permMode, setMode: setPermMode } = useSessionPermission(sessionId);
@@ -86,8 +125,15 @@ export default function Composer({
   // memo 住：悬停换高亮会重渲染，别因此重新过滤 / 换掉 groups 引用（会让列表重滚）
   const slashModel = useMemo(() => filterSlashGroups(slashGroups, slash?.query ?? ""), [slashGroups, slash?.query]);
   const slashItems = slashModel.items;
+  // `@` 候选：同样只在弹层打开时才去拉（active = at !== null），query 跟着 token 走
+  const {
+    items: atItems,
+    status: atStatus,
+    error: atError,
+    reload: atReload,
+  } = useFileReferences(at !== null, sessionId, at?.query ?? "");
   // 供 window 上的 Esc 监听判断「菜单开着」——菜单开着时 Esc 归菜单，别顺手把放大窗也收了
-  const menuOpen = slash !== null;
+  const menuOpen = slash !== null || at !== null;
   const menuOpenRef = useRef(false);
   menuOpenRef.current = menuOpen;
   // 输入法组字中：此时不能判定触发符、也不能抢 Enter/方向键（否则会把「确认候选词」
@@ -100,6 +146,8 @@ export default function Composer({
    */
   const syncSlash = (draft: string, caret: number) => {
     const hit = detectSlashTrigger(draft, caret);
+    // 两个触发符弹层互斥：这一处命中了就把 `@` 那个收掉（同一光标只可能属于一个 token）
+    if (hit !== null) setAt(null);
     setSlash((prev) => {
       if (hit === null) return null;
       if (prev !== null && prev.start === hit.start && prev.query === hit.query) return prev;
@@ -115,12 +163,77 @@ export default function Composer({
     const inserted = `/${item.name} `;
     onText(text.slice(0, slash.start) + inserted + text.slice(caret));
     setSlash(null);
-    const at = slash.start + inserted.length;
-    // 受控组件下一帧才落上新值，这里等一帧再放光标
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(at, at);
+    // 受控组件：等 value 落定后由上面的 effect 放光标（在这里直接放会被夹回旧长度）
+    pendingCaretRef.current = slash.start + inserted.length;
+  };
+
+  /**
+   * 同步 `@` token 状态。光标移动（点选 / 方向键）也会调，所以「token 区间 + query」
+   * 都没变时保留原有高亮下标，免得按一下 ↑ 就被重置回第一行（与 {@link syncSlash} 同理）。
+   */
+  const syncAt = (draft: string, caret: number) => {
+    // 刚由「选定」写进去的那一次：菜单是我们主动收的，别让它跟着自己又弹回来
+    const inserted = atInsertedRef.current;
+    if (inserted !== null && inserted.text === draft && inserted.caret === caret) {
+      atInsertedRef.current = null;
+      return;
+    }
+    const hit = activeAtToken(draft, caret);
+    // 与 slash 弹层互斥：这一处命中了就把 `/` 那个收掉
+    if (hit !== null) setSlash(null);
+    const drilled = atDrillRef.current;
+    atDrillRef.current = false;
+    setAt((prev) => {
+      if (hit === null) return null;
+      if (prev !== null && prev.start === hit.start && prev.query === hit.query) return prev;
+      // 同一个 token 往下钻（位置不变、路径变深）时留住面包屑；手敲路径一律不带
+      const keepDrilled = drilled || (prev !== null && prev.start === hit.start ? prev.drilled : false);
+      return { ...hit, index: 0, drilled: keepDrilled };
     });
+  };
+
+  /** 一次同步两个触发符弹层（`/` 命令技能、`@` 引用文件）—— 输入/组字结束/光标移动都走它。 */
+  const syncMenus = (draft: string, caret: number) => {
+    syncAt(draft, caret);
+    syncSlash(draft, caret);
+  };
+
+  /**
+   * 选中一枚 `@` 候选。
+   * @param candidate - 选中的文件 / 目录。
+   * @param action - `select` 写入 mention 并收起菜单；`drill` 只把草稿里的路径写深一层，
+   *   菜单留在原地继续列出子目录（行尾箭头 / Tab 走这个）。
+   */
+  const pickAt = (candidate: AtCandidate, action: "select" | "drill") => {
+    if (at === null) return;
+    const mention = formatFileMention(candidate, at.quoted);
+    // 路径含引号 / 控制字符时无法安全落进草稿，宁可什么都不做
+    if (mention === undefined) return;
+    const token: ActiveAtToken = { start: at.start, end: at.end, query: at.query, quoted: at.quoted };
+    const next = replaceToken(text, token, mention);
+    onText(next.text);
+    pendingCaretRef.current = next.caret;
+    if (action === "drill") {
+      // 下钻：菜单不关，**直接按新路径更新 token**——别指望 onSelect 重算：受控 value 落定
+      // 前后光标都对不上（见 pendingCaretRef）。之后 onSelect 若真重算一次，结果与此一致。
+      atDrillRef.current = true;
+      setAt({ ...token, end: next.caret, ...mentionPath(mention), index: 0, drilled: true });
+    } else {
+      // 选定：把这次写入记下来，紧跟着的那次 sync 要跳过（否则菜单跟着自己又弹回来）
+      atInsertedRef.current = next;
+      setAt(null);
+    }
+  };
+
+  /** 点面包屑回退：把该层的 mention 写回草稿，菜单保持打开（= 从那一层重新列）。 */
+  const applyAtCrumb = (mention: string) => {
+    if (at === null) return;
+    const token: ActiveAtToken = { start: at.start, end: at.end, query: at.query, quoted: at.quoted };
+    const next = replaceToken(text, token, mention);
+    onText(next.text);
+    pendingCaretRef.current = next.caret;
+    atDrillRef.current = true;
+    setAt({ ...token, end: next.caret, ...mentionPath(mention), index: 0, drilled: true });
   };
 
   // Esc：收起放大 / 关闭工作空间浮层。slash 菜单开着时不抢——那一层由输入框自己收
@@ -186,7 +299,7 @@ export default function Composer({
               onText(e.target.value);
               // 组字中间态不算数，等 compositionend 再判定
               if (composingRef.current) return;
-              syncSlash(e.target.value, e.target.selectionStart ?? e.target.value.length);
+              syncMenus(e.target.value, e.target.selectionStart ?? e.target.value.length);
             }}
             // 组字结束：此时 value 已经是落定后的文本，这里才是 `、` 真正的判定点
             onCompositionStart={() => {
@@ -194,22 +307,55 @@ export default function Composer({
             }}
             onCompositionEnd={(e) => {
               composingRef.current = false;
-              syncSlash(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+              syncMenus(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length);
             }}
             // 光标移动（点选 / 方向键）也要重新判定触发符：可能已滑出 token
             onSelect={(e) => {
               if (composingRef.current) return;
               const el = e.currentTarget;
-              syncSlash(el.value, el.selectionStart ?? el.value.length);
+              syncMenus(el.value, el.selectionStart ?? el.value.length);
             }}
             onKeyDown={(e) => {
               // 组字中一律让给输入法
               if (e.nativeEvent.isComposing) return;
               // 菜单开着时 Esc 只收菜单（含「没有匹配」的空态），不动放大窗
-              if (slash !== null && e.key === "Escape") {
-                e.preventDefault();
-                setSlash(null);
-                return;
+              if (e.key === "Escape") {
+                if (at !== null) {
+                  e.preventDefault();
+                  setAt(null);
+                  return;
+                }
+                if (slash !== null) {
+                  e.preventDefault();
+                  setSlash(null);
+                  return;
+                }
+              }
+              // `@` 弹层打开且有候选：上下移动 / Enter 选定 / Tab 下钻（焦点始终在 textarea）
+              if (at !== null && atItems.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setAt((s) => (s === null ? s : { ...s, index: (s.index + 1) % atItems.length }));
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setAt((s) =>
+                    s === null ? s : { ...s, index: (s.index - 1 + atItems.length) % atItems.length },
+                  );
+                  return;
+                }
+                const active = atItems[at.index] ?? atItems[0];
+                if (e.key === "Tab" && !e.shiftKey && active !== undefined && active.kind === "directory") {
+                  e.preventDefault();
+                  pickAt(active, "drill");
+                  return;
+                }
+                if (e.key === "Enter" && !e.shiftKey && active !== undefined) {
+                  e.preventDefault();
+                  pickAt(active, "select");
+                  return;
+                }
               }
               // slash 菜单打开且有候选时接管上下/确认键（焦点始终在 textarea，所以键在这里处理）
               if (slash !== null && slashItems.length > 0) {
@@ -270,20 +416,30 @@ export default function Composer({
             </button>
           </div>
         </div>
+        {/* ⚠ 懒加载项一律「就地」包自己的 Suspense 边界（本仓其余懒加载都这么写）。
+            只靠最外层那个大边界的话，React 回退时是给**整棵子树**加 display:none，
+            表现就是首次点开任一弹层时「整张聊天卡片先隐藏再显示」（chunk 只有第一次要等）。
+            fallback 一律 null：弹层/扩展项没加载完时本来就什么都不该显示。 */}
         <div className={home.cTools}>
-          <ComposerPlus onPickFiles={onAddFiles} />
+          <Suspense fallback={null}>
+            <ComposerPlus onPickFiles={onAddFiles} />
+          </Suspense>
           <div className={`${home.tool} ${home.wsTool}`} id="wsTool" ref={wsBtnRef} title={`点击选择工作空间 · 当前：${wsName}`} onClick={() => setWsOpen((v) => !v)}>
             <span className={home.wsIc}>{ICONS["folder"]}</span>
             <span className={home.wsLabel}>{wsLabel}</span>
           </div>
-          <WorkspaceFlow anchor={wsBtnRef.current} open={wsOpen} onOpenChange={setWsOpen} />
-          {/* 权限档位：三选一（只读 / 工作目录写入 / 完全访问），作用于本会话 */}
+          <Suspense fallback={null}>
+            <WorkspaceFlow anchor={wsBtnRef.current} open={wsOpen} onOpenChange={setWsOpen} />
+          </Suspense>
+          {/* 权限档位：三选一（只读 / 工作目录写入 / 完全访问），作用于本会话。
+              悬停即预热浮层 chunk（仍是独立 chunk，lazy 不变），首次点击不必干等一次往返。 */}
           <div
             className={`${home.tool} ${home.wsTool}`}
             ref={permBtnRef}
             title="本会话权限范围：只读 / 工作目录写入 / 完全访问"
             style={{ padding: "0 14px" }}
             onClick={() => setPermOpen((v) => !v)}
+            onPointerEnter={() => void import("./PermissionPicker").catch(() => {})}
           >
             <span className={home.wsIc}>{ICONS["shield"]}</span>
             <span className={home.wsLabel} style={{ fontWeight: 600 }}>
@@ -291,38 +447,65 @@ export default function Composer({
               {PERMISSION_LABELS[permMode] ?? "权限"}
             </span>
           </div>
-          <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} />
+          <Suspense fallback={null}>
+            <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} />
+          </Suspense>
         </div>
       </div>
       {max && <div className={`${shell.mask} ${shell.show}`} onClick={() => setMax(false)} />}
       {/* 权限档位三选一浮层（独立 portal 组件，定位在权限按钮正上方） */}
       {permOpen && (
-        <PermissionPicker
-          anchor={permBtnRef.current}
-          current={permMode}
-          onClose={() => setPermOpen(false)}
-          onSelect={(m: SandboxMode) => {
-            // 选完不自动关层：让用户看到选中态已切过来，可再改/手动点外部或 Esc 关。
-            void setPermMode(m)
-          }}
-        />
+        <Suspense fallback={null}>
+          <PermissionPicker
+            anchor={permBtnRef.current}
+            current={permMode}
+            onClose={() => setPermOpen(false)}
+            onSelect={(m: SandboxMode) => {
+              // 选完不自动关层：让用户看到选中态已切过来，可再改/手动点外部或 Esc 关。
+              void setPermMode(m)
+            }}
+          />
+        </Suspense>
       )}
       {/* 输入框里打了 `/` 或 `、`：在聊天窗口左上方弹出 DSH 命令/技能目录。
           数据来自 useSlashCommands（commands/list + skills/list），过滤与键盘由本组件驱动。 */}
       {slash !== null && (
-        <SlashMenu
-          anchor={composerRef.current}
-          groups={slashModel.groups}
-          activeIndex={slash.index}
-          status={slashStatus}
-          error={slashError}
-          onPick={pickSlash}
-          onHover={(index) =>
-            // 同下标返回原对象：鼠标在行内移动时不必重渲染
-            setSlash((s) => (s === null || s.index === index ? s : { ...s, index }))
-          }
-          onReload={slashReload}
-        />
+        <Suspense fallback={null}>
+          <SlashMenu
+            anchor={composerRef.current}
+            groups={slashModel.groups}
+            activeIndex={slash.index}
+            status={slashStatus}
+            error={slashError}
+            onPick={pickSlash}
+            onHover={(index) =>
+              // 同下标返回原对象：鼠标在行内移动时不必重渲染
+              setSlash((s) => (s === null || s.index === index ? s : { ...s, index }))
+            }
+            onReload={slashReload}
+          />
+        </Suspense>
+      )}
+      {/* 输入框里打了 `@`：在聊天窗口左上方弹出「引用工作区文件」。
+          候选来自 DSH 的 fileReferences/list（见 useFileReferences），行渲染与插入由本组件驱动。 */}
+      {at !== null && (
+        <Suspense fallback={null}>
+          <AtMenu
+            anchor={composerRef.current}
+            items={atItems}
+            activeIndex={at.index}
+            status={atStatus}
+            error={atError}
+            drilled={at.drilled}
+            query={at.query}
+            quoted={at.quoted}
+            onPick={(candidate) => pickAt(candidate, "select")}
+            onDrill={(candidate) => pickAt(candidate, "drill")}
+            onCrumb={applyAtCrumb}
+            onHover={(index) => setAt((s) => (s === null || s.index === index ? s : { ...s, index }))}
+            onReload={atReload}
+          />
+        </Suspense>
       )}
       </>
       </Suspense>
