@@ -14,9 +14,33 @@
 import { useEffect, useState } from "react";
 import type { ApprovalAskView } from "dasep-common";
 import type { RpcClient } from "../services/client";
+import { uiLogger } from "../services/log.ts";
 
 /** 轮询间隔（ms）。 */
 const POLL_MS = 1000;
+
+/** 本模块 scope（前端日志经 `dasep/log/write` 落盘）。 */
+const log = () => uiLogger("dasep-ui.approval");
+
+/**
+ * 拉取失败日志限频（ms）：1s 一拍的轮询，桥不可用时会连续失败 —— 逐条记会刷屏。
+ * 同一条错误在窗口内只记一次，错误内容变了立刻记。
+ */
+const FAIL_LOG_WINDOW_MS = 30_000;
+let lastFailMsg = "";
+let lastFailAt = 0;
+function logPollFail(error: unknown, sessionId: string): void {
+  const msg = error instanceof Error ? error.message : String(error);
+  const now = Date.now();
+  if (msg === lastFailMsg && now - lastFailAt < FAIL_LOG_WINDOW_MS) return;
+  lastFailMsg = msg;
+  lastFailAt = now;
+  log().warn("挂起审批拉取失败（保持现状，下一轮再试）", {
+    op: "approvalPending",
+    where: "store/approvalPendings.ts#poll",
+    fields: { sessionId, error: msg },
+  });
+}
 
 /**
  * @param rpc - 组合 RPC 客户端（与 metaRpc 同源；调用方传入稳定实例）。
@@ -46,8 +70,9 @@ export function useApprovalPendings(
           }
           return list;
         });
-      } catch {
-        // 通道瞬断：保持现状，下一轮再试。
+      } catch (error: unknown) {
+        // 通道瞬断：保持现状，下一轮再试（限频记日志，避免 1s 一拍刷屏）。
+        logPollFail(error, sessionId);
       }
     };
     void poll();

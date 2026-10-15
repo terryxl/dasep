@@ -568,7 +568,11 @@ export interface DasepClient {
   taskGateRelease(ticket: string, reason?: 'done' | 'cancelled'): Promise<TaskGateReleaseValue>
   /** 闸门状态（面板「排队」桶 + 开关/上限）。 */
   taskGateStatus(): Promise<TaskGateStatus>
-  /** 开关闸门 / 改并发上限（`limit: null` = 回到按 CPU 自动）。 */
+  /**
+   * 开关闸门 / 改并发上限（`limit: null` = 回到按 CPU 自动）。
+   * ★ 设置页已改走**通用 config 桥**（`setDesktopConfig({ taskGate })`，见
+   * `store/gateConfigStore.ts`）；本方法保留同语义入口，落盘的也是同一个 `taskGate` 键。
+   */
   taskGateConfig(input: TaskGateConfigInput): Promise<TaskGateStatus>
   /**
    * T11：调整**排队位次**（`delta` 负数 = 往前，正数 = 往后；自动 clamp 到队列范围）。

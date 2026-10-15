@@ -15,8 +15,8 @@
 
 import { useSyncExternalStore } from "react";
 import { createRpcClient, type RpcClient } from "../services/client.ts";
+import { uiLogger, uiLogError } from "../services/log.ts";
 import type {
-  TaskGateConfigInput,
   TaskGateStatus,
   TaskJobView,
   TaskListValue,
@@ -24,6 +24,12 @@ import type {
   TaskUsageView,
 } from "../services/types.ts";
 import type { ApprovalAskView } from "dasep-common";
+
+/**
+ * 本模块 scope（前端日志经 `dasep/log/write` 落盘，scope 决定归属 —— 见 docs/dasep/log.zh.md §7.2）。
+ * ★ 惰性构造：模块顶层零副作用（log.ts 自己也会走 RPC，避免任何加载期环）。
+ */
+const log = () => uiLogger("dasep-ui.taskCenter");
 
 /** 轮询间隔（ms）。 */
 const POLL_MS = 3000;
@@ -66,6 +72,8 @@ let pendingApprovals: ApprovalAskView[] = [];
 let gate: TaskGateStatus | null = null;
 let usage: TaskUsageView | null = null;
 let lastError: string | null = null;
+/** 审批通道上一次的错误消息（**仅用于限频**：内容变化才记日志，不进快照）。 */
+let lastApprovalError: string | null = null;
 let revision = 0;
 let snapshot: TaskCenterSnapshot = {
   revision,
@@ -147,8 +155,15 @@ async function pollOnce(): Promise<void> {
   } catch (error: unknown) {
     if (seq !== pollSeq) return;
     const msg = error instanceof Error ? error.message : String(error);
+    // 只在**错误内容变化**时记日志：轮询 3s 一拍，桥未挂载 / DSH 未重启时会持续失败，
+    // 这个 `lastError !== msg` 判断天然就是限频器（与 UI 上的降级提示同时收敛）。
     if (lastError !== msg) {
       lastError = msg;
+      log().warn("任务台账轮询失败（桥未挂载 / DSH 未重启时属预期降级）", {
+        op: "taskList",
+        where: "store/taskCenterStore.ts#pollOnce",
+        fields: { error: msg, available },
+      });
       emit();
     }
     return;
@@ -156,12 +171,23 @@ async function pollOnce(): Promise<void> {
   try {
     const asks = await c.approvalPending();
     if (seq !== pollSeq) return;
+    lastApprovalError = null; // 通道恢复：下次失败要能再记一条（限频键重置）
     if (changed(pendingApprovals, asks, askKey)) {
       pendingApprovals = [...asks];
       emit();
     }
-  } catch {
-    // 审批通道瞬断：保持现状（运行中桶的数据已足够本拍展示）。
+  } catch (error: unknown) {
+    // 审批通道瞬断：保持现状（运行中桶的数据已足够本拍展示）。低频限频 —— 与台账
+    // 同样的「内容变化才记」策略，避免连不上时刷屏。
+    const msg = error instanceof Error ? error.message : String(error);
+    if (lastApprovalError !== msg) {
+      lastApprovalError = msg;
+      log().warn("全局挂起审批拉取失败（等待中桶暂不刷新）", {
+        op: "approvalPending",
+        where: "store/taskCenterStore.ts#pollOnce",
+        fields: { error: msg, keptCount: pendingApprovals.length },
+      });
+    }
   }
 }
 
@@ -182,8 +208,18 @@ function syncPolling(): void {
 export async function requestTaskKill(jobId: string): Promise<void> {
   try {
     await client().taskKill(jobId);
+    log().info("请求停止任务", {
+      op: "taskKill",
+      where: "store/taskCenterStore.ts#requestTaskKill",
+      fields: { jobId },
+    });
   } catch (error: unknown) {
     lastError = error instanceof Error ? error.message : String(error);
+    uiLogError("dasep-ui.taskCenter", "停止任务失败", error, {
+      op: "taskKill",
+      where: "store/taskCenterStore.ts#requestTaskKill",
+      fields: { jobId },
+    });
     emit();
   }
 }
@@ -193,28 +229,31 @@ export function refreshTaskCenter(): void {
   if (polling) void pollOnce();
 }
 
-/**
- * T5：改闸门配置（开关 / 并发上限；`limit: null` = 回到按 CPU 自动）。
- * 改完不等下一拍 —— host 端返回的状态直接落到快照（用户点一下就要有反馈）。
+/*
+ * ★ 闸门配置的**写入**不在这里（2026-10-15 挪走）：闸门开关/上限的 UI 从任务中心面板搬到了
+ *   「设置 · 通用 · 任务并发阀门」，写入实现见 `store/gateConfigStore.ts#setGateConfig`
+ *   （走**通用 config 桥** `setDesktopConfig`，落盘 `config.yml` 的 `taskGate` —— 与
+ *   「默认工作空间」同一条路，见 workspaceStore.ts）。
+ *   本 store 只管**只读**的台账 + 排队桶快照 —— 别在这里加回第二个写入口。
  */
-export async function setTaskGateConfig(input: TaskGateConfigInput): Promise<void> {
-  try {
-    const next = await client().taskGateConfig(input);
-    gate = next;
-    emit();
-  } catch (error: unknown) {
-    lastError = error instanceof Error ? error.message : String(error);
-    emit();
-  }
-}
 
 /** T5：取消一个**排队中**的票据（不是停止在跑的回合 —— 那是 requestTaskKill / session.cancel）。 */
 export async function cancelTaskGateTicket(ticket: string): Promise<void> {
   try {
     await client().taskGateRelease(ticket, "cancelled");
+    log().info("取消排队票据", {
+      op: "gateCancel",
+      where: "store/taskCenterStore.ts#cancelTaskGateTicket",
+      fields: { ticket },
+    });
     refreshTaskCenter();
   } catch (error: unknown) {
     lastError = error instanceof Error ? error.message : String(error);
+    uiLogError("dasep-ui.taskCenter", "取消排队票据失败", error, {
+      op: "gateCancel",
+      where: "store/taskCenterStore.ts#cancelTaskGateTicket",
+      fields: { ticket },
+    });
     emit();
   }
 }
@@ -228,9 +267,20 @@ export async function moveTaskGateTicket(ticket: string, delta: number): Promise
   try {
     const res = await client().taskGateReorder(ticket, delta);
     gate = res.status;
+    // `moved:false` 不是错误（票刚被补位 / 已取消），但值得留痕 —— 否则「点了没反应」无从排查。
+    log().info(res.moved ? "排队位次已调整" : "排队位次未变（票已不在队列）", {
+      op: "gateReorder",
+      where: "store/taskCenterStore.ts#moveTaskGateTicket",
+      fields: { ticket, delta, moved: res.moved },
+    });
     emit();
   } catch (error: unknown) {
     lastError = error instanceof Error ? error.message : String(error);
+    uiLogError("dasep-ui.taskCenter", "调整排队位次失败", error, {
+      op: "gateReorder",
+      where: "store/taskCenterStore.ts#moveTaskGateTicket",
+      fields: { ticket, delta },
+    });
     emit();
   }
 }

@@ -17,7 +17,8 @@
  *
  * 桥本身只 re-export connector-core 的 `name` + `apply`；proof-of-life action 与 T1/T7/T8
  * 接线全在 connector-core 的 `tool-bridge.ts`（单一机制层）。桥 import 的是 connector-core 的
- * **已构建** `dist/index.js`（与 `host/dasep-approval.ts` 引 `../../dasep-common/dist` 同款），
- * 避免 DSH 去 type-strip connector-core 的 TS 模块图。
+ * **已构建** `dist/index.js` —— 这里**必须**用相对路径：connector-core 是仓库内目录（不是
+ * `node_modules` 依赖，无法用包名），且它是要构建的 TS 包，用 dist 可避免 DSH 去 type-strip
+ * 它的整张 TS 模块图。
  */
-export { apply, name } from '../../dasep-plugins/connectors/dasep-connector-core/dist/index.js'
+export { apply, name } from '../../dasep-plugins/connectors/dasep-connector-core'

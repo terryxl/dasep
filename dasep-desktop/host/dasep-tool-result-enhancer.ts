@@ -42,7 +42,7 @@
  * 改动本文件后需重启 DSH（该 overlay 不在 dsh-hmr 监听列表）。
  */
 
-import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
+import { getDefaultLogger, logCatch } from 'dasep-common'
 
 export const name = 'dasep-tool-result-enhancer'
 

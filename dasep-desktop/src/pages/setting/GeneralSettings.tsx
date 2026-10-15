@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import Segmented from "../../components/setting/Segmented";
+import Toggle from "../../components/setting/Toggle";
 import WorkspaceFlow from "../../components/chat/WorkspaceFlow";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { useTheme } from "../../hooks/useTheme";
@@ -11,6 +12,14 @@ import {
   PROCESS_DISPLAY_MODES,
   type ProcessDisplayMode,
 } from "../../store/thinkingChainStore";
+import {
+  useGateConfig,
+  loadGateConfig,
+  setGateConfig,
+  GATE_LIMIT_MIN,
+  GATE_LIMIT_MAX,
+} from "../../store/gateConfigStore";
+import type { TaskGateConfigInput } from "../../services/types";
 import type { ThemeChoice } from "../../store/themeStore";
 import { ICONS } from "../../components/icons";
 import styles from "../../styles/model-settings.module.scss";
@@ -24,11 +33,18 @@ const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
 
 /**
  * 设置 · 通用
- * 参考 design/settings.html「通用」区块：显示 + 工作空间（默认数据域已去掉）。
+ * 参考 design/settings.html「通用」区块：显示（含任务并发阀门）+ 工作空间（默认数据域已去掉）。
  * 默认工作空间复用聊天窗的整套 WorkspaceFlow（历史列表 / 创建项目 / 目录浏览器，
  * 同一份 useWorkspace 单例）；按钮只做锚点 + 浮层开关。
- * 默认工作空间的持久化走 DSH settings（dasep-models.defaultWorkspace），见
- * src/store/workspaceStore.ts —— 与聊天窗创建/登记的工作空间同一份 DSH 存储。
+ * 默认工作空间的持久化走桌面端自身偏好配置（`~/.dasep/dasep-desktop/config.yml`），见
+ * src/store/workspaceStore.ts —— 与聊天窗创建/登记的工作空间同一份。
+ *
+ * 「任务并发阀门」原在任务中心面板里（`components/TaskGateQueue.tsx`），现挪到这里 ——
+ * 它是**配置**不是任务视图。**存储 = config.yml 的 `taskGate` 键**，读写与「默认工作空间」
+ * 同一条桥（`getDesktopConfig` / `setDesktopConfig`），见 store/gateConfigStore.ts ——
+ * 与聊天发送前过闸时读的是同一份（host 侧按 mtime 热重载）。
+ * 词面口径：UI 上一律叫「任务并发阀门」（限的是**任务**数，不是"会话数"）——
+ * 底层仍按会话持槽位（一个会话同时只跑一个任务），所以两者数值等价。
  */
 export default function GeneralSettings() {
   const { choice, set: setTheme } = useTheme();
@@ -37,6 +53,29 @@ export default function GeneralSettings() {
   const { default: defaultWs, defaultPath } = useWorkspace();
   const [wsOpen, setWsOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
+
+  // ── 任务并发阀门（读一次 + 写回；不是轮询 —— 设置页不需要实时刷新）──
+  // 配置值真源 = config.yml 的 `taskGate`（与「默认工作空间 / 工作步骤展示」同桥同文件）；
+  // runtime 是顺带取的运行时信息（CPU 核数 / 在飞 / 排队），取不到照样显示配置值。
+  const { values: gate, runtime: gateRuntime, error: gateError } = useGateConfig();
+  const [gateBusy, setGateBusy] = useState(false);
+  const [gateFailed, setGateFailed] = useState(false);
+
+  useEffect(() => {
+    void loadGateConfig();
+  }, []);
+
+  const applyGate = (input: TaskGateConfigInput): void => {
+    if (gateBusy) return;
+    setGateBusy(true);
+    void setGateConfig(input)
+      .then((ok) => setGateFailed(!ok))
+      .finally(() => setGateBusy(false));
+  };
+
+  /** 生效上限：`limit === null`（按 CPU 自动）时用 host 算好的默认值展示。 */
+  const gateLimit =
+    gate === null ? GATE_LIMIT_MIN : (gate.limit ?? gateRuntime?.defaultLimit ?? GATE_LIMIT_MIN);
 
   const workspaceLabel =
     defaultWs?.name ??
@@ -103,21 +142,103 @@ export default function GeneralSettings() {
               <div className={styles.ds}>控制模型思考、工具调用、工具结果与中间输出的呈现密度：简洁（仅摘要）/ 标准（卡片折叠）/ 详细（卡片展开）/ 完全展开（含内部明细）</div>
             </div>
             <div className={styles.val}>
-              <select
-                className={styles.wsBtn}
+              <Segmented
+                options={PROCESS_DISPLAY_MODES.map((o) => o.label)}
                 value={currentLabel}
-                onChange={(e) => {
-                  const next = PROCESS_DISPLAY_MODES.find((o) => o.label === e.target.value);
+                onChange={(label) => {
+                  const next = PROCESS_DISPLAY_MODES.find((o) => o.label === label);
                   if (next) void setProcessDisplayMode(next.value as ProcessDisplayMode);
                 }}
-                title="选择工作步骤展示密度"
-              >
-                {PROCESS_DISPLAY_MODES.map((o) => (
-                  <option key={o.value} value={o.label}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
+              />
+            </div>
+          </div>
+
+          {/* 任务并发阀门：同一时刻允许多少个**任务**在跑（一个会话同时只跑一个任务）。
+              超额「排队不拒绝」，空出槽位即补位；关掉它 = 不再排队（并发不受控）—— 文案别写反。
+              控件顺序：恢复默认 / 自动提示 → 上限步进器 → 最后是开关（步进器紧挨开关）。
+              ★ 开启时落的是**具体数字**（host 按 CPU 算的默认值），所以 config.yml 里
+                看到的是 `limit: 8` 而不是 `null`；`null`（按 CPU 自动）只会出现在
+                「从没配过」或用户手改的文件里 —— 见 store/gateConfigRules.ts#mergeGateValues。 */}
+          <div className={styles.row}>
+            <div className={styles.rowMain}>
+              <div className={styles.lb}>任务并发阀门</div>
+              <div className={styles.ds}>
+                控制同一时刻最多允许多少个任务并行执行（一个会话同时只跑一个任务）；超出的任务排队等槽位，一空出就自动开始。关闭后任务不再排队，并发不受控，可能拖垮机器。
+              </div>
+            </div>
+            <div className={styles.val}>
+              {gate === null ? (
+                <span className={styles.hint}>
+                  {gateError === null ? "读取中…" : "读取失败（config.yml 不可读）"}
+                </span>
+              ) : (
+                <>
+                  {gate.enabled ? (
+                    <>
+                      {gate.limit === null ? (
+                        <span className={styles.hint}>
+                          {gateRuntime === null
+                            ? "按 CPU 自动"
+                            : `按 CPU 自动（${gateRuntime.cpuCount} 核）`}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={styles.linkBtn}
+                          disabled={gateBusy}
+                          title={
+                            gateRuntime === null
+                              ? "恢复为按 CPU 算出的默认上限"
+                              : `恢复为默认上限 ${gateRuntime.defaultLimit}（按 ${gateRuntime.cpuCount} 核算出）`
+                          }
+                          onClick={() => applyGate({ limit: null })}
+                        >
+                          恢复默认
+                        </button>
+                      )}
+                      <div
+                        className={styles.stepper}
+                        {...(gateRuntime === null
+                          ? {}
+                          : {
+                              title: `当前在跑 ${gateRuntime.active} 个会话 · 排队 ${gateRuntime.queue}`,
+                            })}
+                      >
+                        <button
+                          type="button"
+                          className={styles.stepBtn}
+                          disabled={gateBusy || gateLimit <= GATE_LIMIT_MIN}
+                          title="减少同时运行的会话数"
+                          onClick={() => applyGate({ limit: Math.max(GATE_LIMIT_MIN, gateLimit - 1) })}
+                        >
+                          −
+                        </button>
+                        <span className={styles.stepVal}>{gateLimit}</span>
+                        <button
+                          type="button"
+                          className={styles.stepBtn}
+                          disabled={gateBusy || gateLimit >= GATE_LIMIT_MAX}
+                          title="增加同时运行的会话数（越多越吃配额与机器性能）"
+                          onClick={() => applyGate({ limit: Math.min(GATE_LIMIT_MAX, gateLimit + 1) })}
+                        >
+                          ＋
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <span className={styles.hint}>不限制并发</span>
+                  )}
+                  {gateFailed ? (
+                    <span
+                      className={styles.gateErr}
+                      title="写入失败：本次改动未生效（原因见 app.log 的 dasep-ui.gateConfig 记录）"
+                    >
+                      未保存
+                    </span>
+                  ) : null}
+                  <Toggle on={gate.enabled} onChange={(on) => applyGate({ enabled: on })} />
+                </>
+              )}
             </div>
           </div>
         </section>

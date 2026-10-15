@@ -24,6 +24,7 @@ import { autoTitleFromFirstQuestion } from "../../store/sessionTitleAuto";
 import { errorFields, uiLogger } from "../../services/log.ts";
 import { refreshSessionList } from "../../store/sessionListStore";
 import { friendlyModelError } from "../../services/modelProfile";
+import { describeRpcError } from "../../services/rpcMessages.ts";
 import { getModelSelection } from "../../store/modelStore";
 import { collectChainEnabled } from "../../store/thinkingChainStore";
 import { acquireSlot, releaseSlot, startLeaseRenewal } from "../../store/gateAdmission";
@@ -1336,7 +1337,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             where: "useChatSession.ts#createSessionOnce",
             fields: errorFields(e, { cwd: currentPathRef.current ?? null }),
           });
-          setError(e instanceof Error ? e.message : String(e));
+          // 新建会话失败：先认 RPC 错误码（多进程冲突等，见 rpcMessages.ts），否则透出原文。
+          setError(describeRpcError(e) ?? (e instanceof Error ? e.message : String(e)));
           setErrorKind("error");
           setStatus("error");
         }
@@ -1562,8 +1564,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           gateTicketRef.current = "";
           void releaseSlot(gateTicket);
         }
-        // 提交失败多为终态（会话不存在 / 参数错误等）→ 稳定中文文案（复用模型探测的友好错误映射）。
-        setError(friendlyModelError(e));
+        // 提交失败多为终态（会话不存在 / 参数错误等）→ 稳定中文文案：先认 RPC 错误码
+        // （多开 DSH 的 session/writer-held / agent-busy 等，见 rpcMessages.ts），
+        // 未命中再复用模型探测的友好错误映射。
+        setError(describeRpcError(e) ?? friendlyModelError(e));
         setErrorKind("error");
         // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
         flush();

@@ -49,7 +49,9 @@
  *
  * ## 依赖口径
  *
- * 只 import dasep-common（仓库根 node_modules 软链可达），不 import 任何
+ * 只 import dasep-common，**以包名引用**（`dasep-desktop` 的直接依赖；其 `exports`
+ * 指向 `dist/*.js`，Node 在 `file://` 加载下经 `node_modules` 软链解析 —— 已实测可行），
+ * 不写 `../../dasep-common/dist/index.js` 这类相对产物路径。不 import 任何
  * @deepseek-ai 运行时包；`approval/request` 瀑布的 listener 签名按最小结构化断言
  * 取用，不依赖 vendor 类型。
  *
@@ -60,7 +62,7 @@
  * 已决，均带 `scope`），与前端 `dasep-ui.permission-ask`、后端 `dasep-tools` 的日志串成
  * 完整链条：「发起询问 → 收到请求 → 弹出授权条 → 用户点击 → 回应落库 → 已决 outcome」。
  */
-import { askForApproval, getDefaultLogger, takePolicyAsk } from '../../dasep-common/dist/index.js'
+import { askForApproval, getDefaultLogger, takePolicyAsk } from 'dasep-common'
 
 export const name = 'dasep-approval'
 

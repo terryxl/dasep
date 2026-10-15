@@ -34,6 +34,7 @@
 
 import type { DasepContext } from 'dasep-common'
 import type { ConnectorCoreConfig } from './index.ts'
+import { resolveConnectorLogger } from './log.ts'
 // T1 超时：推导 + 校验（断言闸门放在注册出口）。
 import { DEFAULT_HTTP_TIMEOUT_MS, assertToolTimeoutMs } from './tool-timeout.ts'
 import type { ActionTimingSpec, RetryBudgetSpec } from './tool-timeout.ts'
@@ -141,7 +142,7 @@ export function registerConnectorTools(
   const registry = (ctx as unknown as { tools?: ConnectorToolRegistry }).tools
   if (registry === undefined || typeof registry.register !== 'function') {
     // host MiniContext（dasep.patch.yml）无 ctx.tools：桥不生效，但不报错 —— 工具注册只在 DSH 发生。
-    ctx.dasepLogger?.info?.('tool bridge: ctx.tools 不可用（非 DSH 进程），跳过工具注册', {
+    resolveConnectorLogger(ctx).info('tool bridge: ctx.tools 不可用（非 DSH 进程），跳过工具注册', {
       where: 'dasep-connector-core/tool-bridge',
       actionCount: actions.length,
     })
@@ -196,7 +197,7 @@ export function registerConnectorTools(
     registered += 1
   }
 
-  ctx.dasepLogger?.info?.('tool bridge: 已注册连接器工具', {
+  resolveConnectorLogger(ctx).info('tool bridge: 已注册连接器工具', {
     where: 'dasep-connector-core/tool-bridge',
     registered,
     total: actions.length,

@@ -18,7 +18,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
+import { getDefaultLogger, logCatch } from 'dasep-common'
 
 export const name = 'dasep-workspaces'
 

@@ -31,13 +31,13 @@
  *
  * 只 import skill-guard 的 **src**（`.{ts}` 显式后缀，node 22 直接 strip 类型加载，
  * 与 dasep-host 的 loader「dist 优先、src 回退」同源；src 恒存在，dist 是 gitignore 的
- * 构建产物）。`dasep-common` 经仓库根 `node_modules` 软链可达（与 `dasep-models` 引
- * `@deepseek-ai/schemastery` 同理），不留任何相对路径假设。
+ * 构建产物）。`dasep-common` 走**包名**（`dasep-desktop` 直接依赖，`exports` → `dist`，
+ * 由 `node_modules` 软链解析）—— 两者都**不留相对产物路径假设**。
  */
 import { installSkillGuard } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts'
 import { installToolHiding } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/tool-hiding.ts'
 import { installTurnGrants } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/turn-grants.ts'
-import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
+import { getDefaultLogger, logCatch } from 'dasep-common'
 
 export const name = 'dasep-skill-guard'
 

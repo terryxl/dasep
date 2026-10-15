@@ -32,6 +32,7 @@ import type {
 } from '../services/types.ts'
 import { getModelSelection, setModelSelection } from '../store/modelStore.ts'
 import { errorFields, uiLogger } from '../services/log.ts'
+import { describeRpcError } from '../services/rpcMessages.ts'
 import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups } from '../components/chat/catalogView.ts'
 
 const client: RpcClient = createRpcClient()
@@ -115,6 +116,10 @@ function loadView(force: boolean): Promise<CatalogView> {
 
 /** 取出错误码（`DshRpcError` 才有）——用于把 `gateway/*` 这类码也显出来。 */
 function errorText(error: unknown): string {
+  // 已知并发/多进程冲突码优先转中文（session/writer-held 等，见 rpcMessages.ts）；
+  // 否则保留 `code：message` 原文，便于排查未知码。
+  const known = describeRpcError(error)
+  if (known !== null) return known
   const message = error instanceof Error ? error.message : String(error)
   const code = (error as { code?: unknown }).code
   return typeof code === 'string' && code !== '' ? `${code}：${message}` : message

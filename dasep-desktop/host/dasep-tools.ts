@@ -28,8 +28,8 @@
  */
 
 import { createDasepToolsController } from '../../dasep-core/dist/index.js'
-import { DASEP_TOOLS_CHANNEL, getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
-import type { DshToolsRequestEnvelope, DshToolsResponseEnvelope } from '../../dasep-common/dist/index.js'
+import { DASEP_TOOLS_CHANNEL, getDefaultLogger, logCatch } from 'dasep-common'
+import type { DshToolsRequestEnvelope, DshToolsResponseEnvelope } from 'dasep-common'
 
 export const name = 'dasep-tools'
 

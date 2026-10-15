@@ -25,10 +25,9 @@
  * 手改文件不必重启 DSH 即生效）。`declarationFor()` 保持**同步**（看门狗采样是同步路径）。
  */
 
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
 import { readFile, stat } from 'node:fs/promises'
-import { getDefaultLogger } from '../../../dasep-common/dist/index.js'
+import { getDefaultLogger, errText } from 'dasep-common'
+import { taskCenterFilePath } from './paths.ts'
 
 /** 声明文件版本（结构不兼容时 +1，读侧按版本丢弃旧数据）。 */
 const HEARTBEAT_VERSION = 1
@@ -86,11 +85,9 @@ let cacheMtimeMs = -1
 let lastCheckAt = 0
 const RECHECK_MS = 30_000
 
-/** 声明文件路径：`<dasep home>/dasep-task-heartbeats.json`（与投影/闸门同目录）。 */
+/** 声明文件路径：`<dasep home>/dasep-task-heartbeats.json`（与投影/闸门同目录，home 口径见 paths.ts）。 */
 export function heartbeatPath(): string {
-  const env = process.env.DASEP_DSH_HOME?.trim() || process.env.DSH_HOME?.trim()
-  const dshHome = env || join(homedir(), '.dasep', 'dsh')
-  return join(dirname(dshHome), 'dasep-task-heartbeats.json')
+  return taskCenterFilePath('dasep-task-heartbeats.json')
 }
 
 /** 把声明值收敛到合法区间（NaN / 非数字 / 越界一律丢弃）。 */
@@ -159,10 +156,11 @@ export async function refreshDeclarations(force = false): Promise<void> {
     })
   } catch (error: unknown) {
     const code = (error as { code?: unknown }).code
+    // ENOENT = 用户还没写声明文件（完全正常，走全局默认档）；其余必须留痕。
     if (code === 'ENOENT') return
-    log().warn('心跳声明读取失败（按空表处理）', {
+    log().warn('心跳声明读取失败（按空表处理，看门狗将退回全局默认阈值）', {
       where: 'heartbeat.ts#refreshDeclarations',
-      fields: { path, error: error instanceof Error ? error.message : String(error) },
+      fields: { path, error: errText(error), code: String(code ?? '') },
     })
   }
 }

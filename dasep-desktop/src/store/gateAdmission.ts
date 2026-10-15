@@ -15,13 +15,48 @@
  */
 
 import { createRpcClient, type RpcClient } from "../services/client.ts";
+import { uiLogger, uiLogError } from "../services/log.ts";
 import type { TaskGateTicket } from "../services/types.ts";
+
+/** 前端日志 scope（经 `dasep/log/write` 落盘；与后端的 `dasep-task-gate` 区分开）。 */
+const log = () => uiLogger("dasep-ui.taskGate");
 
 /** 排队轮询间隔（ms）：小到用户察觉不到延迟，大到不给本机 RPC 添压力。 */
 const POLL_MS = 1500;
 
 /** 在飞租约续期间隔（ms）：必须远小于 host 端 `GATE_LEASE_MS`（120s），容忍多次丢拍。 */
 const RENEW_MS = 30_000;
+
+/**
+ * 闸门 RPC 失败日志的限频窗口（ms）。
+ *
+ * ★ 为什么必须限频：闸门未挂载（DSH 没重启）时 `gate/acquire` 会**每次发送都失败**，
+ *   排队路径还会 1.5s 一拍轮询 —— 逐条记 error 会把 app.log 刷爆，反而淹没真问题。
+ *   同一条消息在窗口内只记一次；消息变了（换了错因）立刻记。
+ */
+const FAIL_LOG_WINDOW_MS = 30_000;
+let lastFailMsg = "";
+let lastFailAt = 0;
+
+/**
+ * 记录一次闸门 RPC 失败（**限频**）。
+ *
+ * 语义：闸门是产品策略不是内核强制，任何失败都**按「已放行」降级**（约束 1）——
+ * 所以这里既不是「聊天失败」也不是「用户操作失败」，而是**限流护栏本身失效**。
+ * 用 error 级暴露，但消息里写明降级动作，避免排查时误判成发送失败。
+ */
+function logGateFail(op: string, where: string, error: unknown): void {
+  const msg = error instanceof Error ? error.message : String(error);
+  const now = Date.now();
+  if (msg === lastFailMsg && now - lastFailAt < FAIL_LOG_WINDOW_MS) return;
+  lastFailMsg = msg;
+  lastFailAt = now;
+  uiLogError("dasep-ui.taskGate", "闸门 RPC 失败（已按「放行」降级，不阻塞聊天）", error, {
+    op,
+    where,
+    fields: { degraded: "pass-through", scopeNote: "限流护栏失效，非发送失败" },
+  });
+}
 
 let rpc: RpcClient | null = null;
 function client(): RpcClient {
@@ -51,8 +86,14 @@ async function cancelQueued(ticket: string): Promise<void> {
   if (ticket === "") return;
   try {
     await client().taskGateRelease(ticket, "cancelled");
-  } catch {
-    // 退队失败不影响"用户不再等待"这个事实；host 侧队列会在下次 restart/回收时收敛。
+    log().info("已退出排队（用户取消）", {
+      op: "gateCancelQueue",
+      where: "store/gateAdmission.ts#cancelQueued",
+      fields: { ticket },
+    });
+  } catch (error: unknown) {
+    // 退队失败不影响「用户不再等待」这个事实；host 侧队列会在租约回收 / 重启时收敛。
+    logGateFail("gateRelease", "store/gateAdmission.ts#cancelQueued", error);
   }
 }
 
@@ -73,17 +114,30 @@ export async function acquireSlot(
   const ask = async (): Promise<TaskGateTicket | null> => {
     try {
       return await c.taskGateAcquire({ sessionId, ...(label ? { label } : {}) });
-    } catch {
+    } catch (error: unknown) {
+      logGateFail("gateAcquire", "store/gateAdmission.ts#acquireSlot.ask", error);
       return null; // 约束 1：闸门不可用 → 放行
     }
   };
 
   const first = await ask();
   if (first === null) return { ticket: "", granted: true };
-  if (first.state === "granted") return { ticket: first.ticket, granted: true };
+  if (first.state === "granted") {
+    log().info("过闸：直接放行（未排队）", {
+      op: "gateAcquire",
+      where: "store/gateAdmission.ts#acquireSlot",
+      fields: { sessionId, ticket: first.ticket, limit: first.limit },
+    });
+    return { ticket: first.ticket, granted: true };
+  }
   if (first.state === "gone") return { ticket: "", granted: true };
 
   let ticket = first.ticket;
+  log().info("过闸：并发已满，进入排队等待", {
+    op: "gateAcquire",
+    where: "store/gateAdmission.ts#acquireSlot",
+    fields: { sessionId, ticket, position: first.position ?? 1, limit: first.limit },
+  });
   opts.onPosition?.(first.position ?? 1);
 
   for (;;) {
@@ -99,12 +153,26 @@ export async function acquireSlot(
     let view: TaskGateTicket;
     try {
       view = await c.taskGateRenew(ticket);
-    } catch {
-      continue; // 抖动：下一拍再试（排队状态在 host 侧，不会因此丢失）
+    } catch (error: unknown) {
+      // 抖动：下一拍再试（排队状态在 host 侧，不会因此丢失）。同样限频记日志。
+      logGateFail("gateRenew", "store/gateAdmission.ts#acquireSlot.renew", error);
+      continue;
     }
-    if (view.state === "granted") return { ticket, granted: true };
+    if (view.state === "granted") {
+      log().info("排队结束：已被补位，拿到槽位", {
+        op: "gateRenew",
+        where: "store/gateAdmission.ts#acquireSlot",
+        fields: { ticket, waitedMs: Date.now() - first.enqueuedAt },
+      });
+      return { ticket, granted: true };
+    }
     if (view.state === "gone") {
       // 票被回收（多半是 DSH 重启）：换一张新票继续排（幂等，同会话会复用）。
+      log().warn("排队票据已失效（DSH 重启 / 租约回收），换新票继续排队", {
+        op: "gateRenew",
+        where: "store/gateAdmission.ts#acquireSlot",
+        fields: { ticket },
+      });
       const again = await ask();
       if (again === null) return { ticket: "", granted: true };
       if (again.state === "granted") return { ticket: again.ticket, granted: true };
@@ -121,8 +189,14 @@ export async function releaseSlot(ticket: string, reason: "done" | "cancelled" =
   if (ticket === "") return;
   try {
     await client().taskGateRelease(ticket, reason);
-  } catch {
-    // 释放失败：租约 120s 后自动回收，不阻塞用户。
+    log().debug("已释放闸门槽位", {
+      op: "gateRelease",
+      where: "store/gateAdmission.ts#releaseSlot",
+      fields: { ticket, reason },
+    });
+  } catch (error: unknown) {
+    // 释放失败：租约 120s 后 host 端自动回收并补位，不阻塞用户。
+    logGateFail("gateRelease", "store/gateAdmission.ts#releaseSlot", error);
   }
 }
 
@@ -134,7 +208,10 @@ export function startLeaseRenewal(ticket: string): () => void {
   if (ticket === "") return () => undefined;
   const c = client();
   const timer = window.setInterval(() => {
-    void c.taskGateRenew(ticket).catch(() => undefined);
+    void c.taskGateRenew(ticket).catch((error: unknown) => {
+      // 续租失败：不能静默 —— 连续失败会让 host 端租约到期、槽位被回收（表现为「跑一半排队了」）。
+      logGateFail("gateRenew", "store/gateAdmission.ts#startLeaseRenewal", error);
+    });
   }, RENEW_MS);
   return () => window.clearInterval(timer);
 }

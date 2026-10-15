@@ -29,8 +29,8 @@ import {
     createSessionMetaStore,
     createMessageMetaStore,
 } from '../../dasep-storage/dist/index.js'
-import type { ISessionMetaStore, IMessageMetaStore } from '../../dasep-common/dist/index.js'
-import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
+import type { ISessionMetaStore, IMessageMetaStore } from 'dasep-common'
+import { getDefaultLogger, logCatch } from 'dasep-common'
 
 export const name = 'dasep-meta'
 

@@ -555,7 +555,10 @@ export interface TaskGateReleaseValue {
   readonly promoted: string | null
 }
 
-/** `gate/config` 的入参：`limit: null` = 回到按 CPU 自动。 */
+/**
+ * 闸门配置入参：`limit: null` = 回到按 CPU 自动。
+ * 设置页的 `setGateConfig` 与 `dasep-task/gate/config` 共用这个形状。
+ */
 export interface TaskGateConfigInput {
   readonly enabled?: boolean
   readonly limit?: number | null

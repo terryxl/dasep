@@ -16,6 +16,11 @@
  * 拿不到就用 `ctx.inject(['jobs'], cb)` 排队；jobs 服务缺席**不得**让整桥 pending。
  */
 
+import { getDefaultLogger } from 'dasep-common'
+
+/** 本模块 scope（探测失败只到 debug —— 见下方 catch 注释）。 */
+const log = () => getDefaultLogger('dasep-task-jobs')
+
 /** JobView 的结构子集（vendor jobs/view.ts；只声明我们消费的字段）。 */
 export interface JobViewLike {
   readonly id: string
@@ -75,9 +80,14 @@ export function resolveJobsRegistry(scoped: unknown): JobsRegistryLike | undefin
     try {
       const value = read()
       if (isJobsRegistry(value)) return value
-    } catch {
-      // 预期失败（未 inject / 跨隔离域）：静默试下一条 —— 带栈的 error 日志会把正常
-      // 启动时序呈现成启动报错（同 dasep-meta / dasep-session-delete 的结论）。
+    } catch (error: unknown) {
+      // ★ 刻意**不记 error**（同 dasep-meta / dasep-session-delete 的结论）：未 inject 时
+      //   直读属性抛错是**正常装配时序**，记成 error 会把每次启动都渲染成"启动报错"。
+      //   退到 debug —— 默认 info 阈值下不落盘，排查时把 level 调 debug 才看得到。
+      log().debug('jobs 服务本次探测未命中（未 inject / 跨隔离域），继续试下一条读法', {
+        where: 'job-source.ts#resolveJobsRegistry',
+        fields: { error: error instanceof Error ? error.message : String(error) },
+      })
     }
   }
   return undefined

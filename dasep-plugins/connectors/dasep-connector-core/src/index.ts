@@ -1,5 +1,5 @@
 import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { resolveConnectorLogger } from './log.ts'
 // T1 约定（唯一真源，见文件头）：action → Agent 工具注册出口必须经
 // resolveToolTimeoutMs 推导 + assertToolTimeoutMs 校验，未声明 = 5min 兜底。
 import { DEFAULT_HTTP_TIMEOUT_MS, resolveToolTimeoutMs } from './tool-timeout.ts'
@@ -136,29 +136,55 @@ const PROOF_CONNECTOR_ACTIONS: ConnectorAction[] = [
   },
 ]
 
-export function apply(ctx: DasepContext, config: ConnectorCoreConfig = {}) {
-  ctx.dasepLogger?.info('已加载')
-
-  onStart(ctx, () => {
-    // 按 plugin.zh.md §4 第 26 项实现能力；功能清单见本目录 README.md
-    // 韧性机制（T1 超时约定 + T7 幂等键 + T8 自动重试）已在 resilience/ 就绪，
-    // 经 tool-bridge 对每个 action 工具调 withToolResilience + resolveConnectorToolTimeoutMs。
-    const policy = resolveConnectorRetryPolicy(config)
-    ctx.dasepLogger?.info('韧性策略已就绪', {
-      maxRetries: policy.maxRetries,
-      maxBackoffMs: policy.maxBackoffMs,
-      totalBudgetMs: policy.totalBudgetMs,
-      toolBridge: config.enable_tool_bridge !== false,
+/**
+ * 把「连接器 action → DSH Agent 工具」挂上（**只在 DSH 进程生效**）。
+ *
+ * ★ 两条真机踩过的坑（2026-10-15）：
+ *  1. **不能**直接读 `ctx.tools` 探测就绪 —— cordis 的 ctx 是 Proxy，未 `inject` 时读取会抛
+ *     `cannot get property "tools" without inject`；**也不能**写 `export const inject = ['tools']`
+ *     —— 那会让整个插件等 `tools` 才激活，host MiniContext 侧会永不激活
+ *     （同款判断与理由见 `host/dasep-skill-guard.ts#mountToolHiding` 注释）。
+ *  2. **不能**包在 `onStart()` 里 —— `onStart` 监听 `ready`/`start`，而真 cordis（DSH）只发
+ *     `ready`/`dispose` 且 ready 早于本插件加载，回调**一次都不会跑**
+ *     （见 `dasep-common/src/utils/lifecycle.ts` 文件头）。故装配一律在 `apply` 内直接执行。
+ *
+ * 姿势照抄 `mountToolHiding`：有 `ctx.inject` 就等 `tools` 就绪（patch insert 早于 base
+ * bundle，服务晚就绪）；否则（host MiniContext 无 `inject`）直接试 —— `registerConnectorTools`
+ * 内部因 `ctx.tools` 缺失而安全 no-op。
+ */
+function mountToolBridge(ctx: DasepContext, config: ConnectorCoreConfig): void {
+  const c = ctx as { inject?: (deps: string[], cb: (scoped: unknown) => void) => void }
+  if (typeof c.inject === 'function') {
+    c.inject(['tools'], (scoped) => {
+      registerConnectorTools(scoped as DasepContext, PROOF_CONNECTOR_ACTIONS, config)
     })
+    return
+  }
+  // 兜底：host MiniContext（无 ctx.inject，也无 ctx.tools）→ no-op 并记一条日志。
+  registerConnectorTools(ctx, PROOF_CONNECTOR_ACTIONS, config)
+}
 
-    // T13 / tool bridge（关键前置）：把连接器 action 桥接成 DSH Agent 工具。
-    // 仅在 DSH 进程生效（ctx.tools 存在）；host MiniContext 无 ctx.tools → 安全 no-op。
-    if (config.enable_tool_bridge !== false) {
-      registerConnectorTools(ctx, PROOF_CONNECTOR_ACTIONS, config)
-    }
+export function apply(ctx: DasepContext, config: ConnectorCoreConfig = {}) {
+  // 安全取日志器：DSH 进程里 `ctx.dasepLogger` 未被 provide，直读会抛「without inject」
+  // 并让 apply **整体失败**（= 桥不激活、工具不注册）。真机踩过，见 log.ts。
+  const logger = resolveConnectorLogger(ctx)
+  logger.info('已加载')
+
+  // 按 plugin.zh.md §4 第 26 项实现能力；功能清单见本目录 README.md
+  // 韧性机制（T1 超时约定 + T7 幂等键 + T8 自动重试）已在 resilience/ 就绪，
+  // 经 tool-bridge 对每个 action 工具调 withToolResilience + resolveConnectorToolTimeoutMs。
+  // ⚠️ 一律在 apply 内**直接**执行，不包 `onStart`：真 cordis（DSH）只发 `ready`/`dispose`
+  // 且 ready 早于本插件加载 → onStart 回调一次都不会跑（见 dasep-common/src/utils/lifecycle.ts 头）。
+  const policy = resolveConnectorRetryPolicy(config)
+  logger.info('韧性策略已就绪', {
+    maxRetries: policy.maxRetries,
+    maxBackoffMs: policy.maxBackoffMs,
+    totalBudgetMs: policy.totalBudgetMs,
+    toolBridge: config.enable_tool_bridge !== false,
   })
 
-  onStop(ctx, () => {
-    // 卸载时清理，不得残留副作用（C-6 / R1）
-  })
+  // T13 / tool bridge（关键前置）：把连接器 action 桥接成 DSH Agent 工具。
+  if (config.enable_tool_bridge !== false) {
+    mountToolBridge(ctx, config)
+  }
 }

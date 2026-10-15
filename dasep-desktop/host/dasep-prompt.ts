@@ -18,7 +18,7 @@
  * DSH loader 以任意路径加载。
  */
 
-import { getSandboxMode, type SandboxMode } from '../../dasep-common/dist/index.js'
+import { getSandboxMode, type SandboxMode } from 'dasep-common'
 
 export const name = 'dasep-prompt'
 

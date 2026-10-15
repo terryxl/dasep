@@ -30,12 +30,9 @@
  * （顶层解析会缓存住 console 兜底）。落盘由 dasep-logging 绑定的 FileLogStore 负责。
  */
 
-import { writeFileSync, renameSync, mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { dump } from 'js-yaml'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
-import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
+import { patchConfigFile, readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
+import { getDefaultLogger, logCatch } from 'dasep-common'
 
 export const name = 'dasep-config'
 
@@ -61,16 +58,11 @@ const log = () => getDefaultLogger('dasep-config')
 
 /**
  * 浅合并顶层键后原子落盘，返回合并后的整份配置。
- * 先写 tmp 再 rename，避免进程在写一半时被杀留下半截文件。
+ * 实现已收敛到 {@link patchConfigFile}（与闸门 `task-center/gate.ts` 共用同一份
+ * 「读-合并-原子写」逻辑，避免两条写路径把 yml 写坏）。
  */
 function writeConfig(path: string, patch: Record<string, unknown>): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...readConfigFile(path), ...patch }
-  const dir = dirname(path)
-  mkdirSync(dir, { recursive: true })
-  const tmp = `${path}.${process.pid}.tmp`
-  writeFileSync(tmp, dump(next, { indent: 2 }), 'utf8')
-  renameSync(tmp, path)
-  return next
+  return patchConfigFile(path, patch)
 }
 
 /** 读取请求 body（JSON 信封；非 JSON / 超大限流返回 null）。 */

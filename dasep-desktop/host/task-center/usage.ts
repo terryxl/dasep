@@ -39,10 +39,9 @@
  *   两份分开的理由：数据文件是程序高频写的，若与配置同文件，手改的阈值会被下一次写盘覆盖。
  */
 
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { getDefaultLogger, logCatch } from '../../../dasep-common/dist/index.js'
+import { readFile, stat } from 'node:fs/promises'
+import { getDefaultLogger, logCatch, errText } from 'dasep-common'
+import { taskCenterFilePath, writeTextFile } from './paths.ts'
 
 /** 数据文件版本（结构不兼容时 +1，读侧按版本丢弃旧数据）。 */
 const USAGE_VERSION = 1
@@ -63,20 +62,14 @@ const log = () => getDefaultLogger('dasep-task-usage')
 
 const WHERE = { file: 'dasep-desktop/host/task-center/usage.ts' }
 
-/** DSH home 解析：`DASEP_DSH_HOME` 优先（与 dasep-meta / dasep-session-delete 同口径），再 `DSH_HOME`，最后默认。 */
-function dshHome(): string {
-  const env = process.env.DASEP_DSH_HOME?.trim() || process.env.DSH_HOME?.trim()
-  return env || join(homedir(), '.dasep', 'dsh')
-}
-
-/** 用量数据文件：`<dasep home>/dasep-token-usage.json`（dasep home = DSH home 的上一级）。 */
+/** 用量数据文件：`<dasep home>/dasep-token-usage.json`（home 口径见 paths.ts）。 */
 function usagePath(): string {
-  return join(dirname(dshHome()), 'dasep-token-usage.json')
+  return taskCenterFilePath('dasep-token-usage.json')
 }
 
 /** 用量配置文件：`<dasep home>/dasep-task-usage.json`（手改即生效）。 */
 function usageConfigPath(): string {
-  return join(dirname(dshHome()), 'dasep-task-usage.json')
+  return taskCenterFilePath('dasep-task-usage.json')
 }
 
 /**
@@ -325,8 +318,7 @@ export class UsageMeter {
   private async persistNow(): Promise<void> {
     const path = usagePath()
     try {
-      await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, JSON.stringify(this.file, null, 2), 'utf8')
+      await writeTextFile(path, JSON.stringify(this.file, null, 2))
     } catch (error: unknown) {
       // 写盘失败只告警：内存账本仍然正确，下一笔会再试。
       logCatch(log(), { ...WHERE, fn: 'persistNow' }, error, { path })

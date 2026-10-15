@@ -22,15 +22,23 @@
  *   超时不续 = 槽位自动回收并补位。这是唯一能自愈的设计。
  *
  * ★ 排队**不拒绝**：超额进 FIFO 队列，槽位一释放就补位（§4.2 原话）。队列可取消、**可调顺序**
- *   （T11：`move`，只在队列内部换位，动不了在飞租约）。队列与配置落盘
- *   （`<dasep home>/dasep-task-gate.json`）—— DSH 重启后队列不丢（T15 底子）；
- *   但**在飞租约不跨重启保留**（重启后那些 turn 其实已经不存在了，续租自然过期）。
+ *   （T11：`move`，只在队列内部换位，动不了在飞租约）。
+ *   ★ 落盘**拆成两份、各管一段**（2026-10-15 调整，别再把两件事混进一个文件）：
+ *     - **配置**（`enabled` / `limit`）→ 桌面端偏好 `~/.dasep/dasep-desktop/config.yml` 的
+ *       `taskGate` 键，与「工作步骤展示 / 模型调用链」同文件、可手改、**mtime 热重载**
+ *       （见本文件 `gateConfig()`）。理由：闸门是桌面端的产品策略，配置就该跟其它偏好一起走
+ *       `dasep-config` 那套（`src/store/gateConfigStore.ts` 也读同一个键）。
+ *     - **运行时状态**（在飞票 / 队列 / 统计）→ `<dasep home>/dasep-task-gate.json`
+ *       —— DSH 重启后队列不丢（T15 底子）；
+ *       但**在飞租约不跨重启保留**（重启后那些 turn 其实已经不存在了，续租自然过期）。
  */
 
-import { cpus, homedir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { getDefaultLogger } from '../../../dasep-common/dist/index.js'
+import { cpus } from 'node:os'
+import { statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { getDefaultLogger, errText, logCatch } from 'dasep-common'
+import { patchConfigFile, readConfigFile, resolveConfigPath } from '../dasep-config-file.ts'
+import { taskCenterFilePath, writeTextFile } from './paths.ts'
 
 /** 闸门文件版本。 */
 const GATE_VERSION = 1
@@ -107,11 +115,9 @@ interface StoredTicket {
   leaseExpiresAt?: number
 }
 
+/** 闸门的**运行时状态**文件（在飞票 / 队列 / 统计；不含开关与上限 —— 那两个在 config.yml）。 */
 interface GateFile {
   version: number
-  enabled: boolean
-  /** null = 用 defaultLimit()（auto）。 */
-  limit: number | null
   active: StoredTicket[]
   queue: StoredTicket[]
   stats: GateStats
@@ -119,11 +125,76 @@ interface GateFile {
 
 const EMPTY_STATS: GateStats = { grantedTotal: 0, queuedTotal: 0, cancelledTotal: 0, expiredTotal: 0 }
 
-/** 闸门文件路径：`<dasep home>/dasep-task-gate.json`。 */
+// ───────────────────────────────────────────────────────────────────────────
+// 配置：`~/.dasep/dasep-desktop/config.yml` 的 `taskGate` 键（热重载）
+// ───────────────────────────────────────────────────────────────────────────
+
+/** 闸门配置（用户可见的两个旋钮）。`limit: null` = 按 CPU 自动。 */
+export interface GateConfig {
+  enabled: boolean
+  limit: number | null
+}
+
+/** 代码默认（config.yml 缺 `taskGate` 键时用）：开启 + 按 CPU 自动。 */
+const DEFAULT_GATE_CONFIG: GateConfig = { enabled: true, limit: null }
+
+/** 配置缓存：只有 `config.yml` 的 mtime 变了才真的重读（手改 yml 即生效，不必重启 DSH）。 */
+let cfgCache: { mtimeMs: number; cfg: GateConfig } | undefined = undefined
+
+/** 上限 clamp（手改 yml / 前端传参都不能把闸门关死或开到失控）。 */
+function clampLimit(n: number): number {
+  return Math.min(GATE_LIMIT_MAX, Math.max(GATE_LIMIT_MIN, Math.round(n)))
+}
+
+/** 校验 config.yml 里的 `taskGate` 片段（两键都合法才认，否则整体判无效、回落默认）。 */
+function parseGateConfig(raw: unknown): GateConfig | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (o.enabled !== true && o.enabled !== false) return null
+  const rawLimit = o.limit
+  if (rawLimit !== null && !(typeof rawLimit === 'number' && Number.isFinite(rawLimit))) return null
+  return { enabled: o.enabled, limit: rawLimit === null ? null : clampLimit(rawLimit) }
+}
+
+/**
+ * 当前配置（每次调用都看一眼 mtime）。
+ *
+ * ★ 为什么按 mtime 热重载、而不是"写的时候顺手更新内存"：`config.yml` 有**多个写入口** ——
+ *   本桥的 `gate/config`、通用的 `dasep-config` 桥（其它设置项）、以及用户手改文件。
+ *   mtime 是唯一能同时覆盖三者、又不需要跨模块事件总线的做法。
+ *   代价：每次调用一次 `statSync`（微秒级；且只有 mtime 变了才真读盘）。
+ */
+export function gateConfig(): GateConfig {
+  const path = resolveConfigPath()
+  let mtimeMs = 0
+  try {
+    mtimeMs = statSync(path).mtimeMs
+  } catch {
+    // 文件不存在（首次启动 / 被删）：mtime = 0 ⇒ 用默认；文件一出现就自动重载。
+    mtimeMs = 0
+  }
+  if (cfgCache !== undefined && cfgCache.mtimeMs === mtimeMs) return cfgCache.cfg
+  const prev = cfgCache?.cfg
+  const cfg =
+    mtimeMs === 0 ? DEFAULT_GATE_CONFIG : (parseGateConfig(readConfigFile(path).taskGate) ?? DEFAULT_GATE_CONFIG)
+  cfgCache = { mtimeMs, cfg }
+  if (prev !== undefined && (prev.enabled !== cfg.enabled || prev.limit !== cfg.limit)) {
+    log().info('闸门配置热重载（config.yml 的 taskGate 变了）', {
+      where: 'gate.ts#gateConfig',
+      fields: { path, enabled: cfg.enabled, limit: cfg.limit ?? 'auto' },
+    })
+  }
+  return cfg
+}
+
+/** 写完配置立刻失效缓存：下一次 `gateConfig()` 必须读到刚落盘的值。 */
+function invalidateGateConfig(): void {
+  cfgCache = undefined
+}
+
+/** 闸门文件路径：`<dasep home>/dasep-task-gate.json`（home 口径见 paths.ts）。 */
 export function gatePath(): string {
-  const env = process.env.DASEP_DSH_HOME?.trim() || process.env.DSH_HOME?.trim()
-  const dshHome = env || join(homedir(), '.dasep', 'dsh')
-  return join(dirname(dshHome), 'dasep-task-gate.json')
+  return taskCenterFilePath('dasep-task-gate.json')
 }
 
 let ticketSeq = 0
@@ -141,14 +212,23 @@ function mintTicket(): string {
 export class Gate {
   private file: GateFile | undefined = undefined
   private persistQueue: Promise<void> = Promise.resolve()
+  /** 最近一次热读到的配置（每个对外方法开头 `syncConfig()` 刷新）。 */
+  private cfg: GateConfig = DEFAULT_GATE_CONFIG
 
-  /** 惰性加载（幂等）。坏文件 / 版本不符 = 回到默认配置（闸门不能因为配置文件坏了就永久堵死）。 */
+  /**
+   * 每个对外方法**开头**都调：看一眼 `config.yml` 有没有变（mtime 变了才真读盘）。
+   * 放在方法入口而不是各分支里 —— 保证「设置页刚改完 → 下一次 acquire/status」立刻生效。
+   */
+  private syncConfig(): GateConfig {
+    this.cfg = gateConfig()
+    return this.cfg
+  }
+
+  /** 惰性加载（幂等）。坏文件 / 版本不符 = 回到空状态（闸门不能因为文件坏了就永久堵死）。 */
   private async ensureLoaded(): Promise<GateFile> {
     if (this.file !== undefined) return this.file
     let next: GateFile = {
       version: GATE_VERSION,
-      enabled: true,
-      limit: null,
       active: [],
       queue: [],
       stats: { ...EMPTY_STATS },
@@ -158,14 +238,8 @@ export class Gate {
       if (parsed !== null && typeof parsed === 'object') {
         const p = parsed as Partial<GateFile>
         if (p.version === GATE_VERSION) {
-          const limit =
-            typeof p.limit === 'number' && Number.isFinite(p.limit)
-              ? Math.min(GATE_LIMIT_MAX, Math.max(GATE_LIMIT_MIN, Math.round(p.limit)))
-              : null
           next = {
             version: GATE_VERSION,
-            enabled: p.enabled !== false,
-            limit,
             active: sanitizeTickets(p.active),
             queue: sanitizeTickets(p.queue),
             stats: { ...EMPTY_STATS, ...(p.stats ?? {}) },
@@ -189,9 +263,10 @@ export class Gate {
     } catch (error: unknown) {
       const code = (error as { code?: unknown }).code
       if (code !== 'ENOENT') {
+        // 坏文件 / 权限 / 编码问题都算「闸门配置没读到」——按默认配置继续，但必须留痕（含 stack）。
         log().warn('闸门文件读取失败（按默认配置处理）', {
           where: 'gate.ts#ensureLoaded',
-          fields: { path: gatePath(), error: error instanceof Error ? error.message : String(error) },
+          fields: { path: gatePath(), error: errText(error), code: String(code ?? '') },
         })
       }
     }
@@ -199,7 +274,7 @@ export class Gate {
     return next
   }
 
-  /** 落盘（串行链；失败只告警）。 */
+  /** 落盘（串行链；失败只告警 —— 闸门状态丢一拍不影响在飞任务）。 */
   private persist(): void {
     const file = this.file
     if (file === undefined) return
@@ -207,24 +282,24 @@ export class Gate {
     this.persistQueue = this.persistQueue.then(async () => {
       const path = gatePath()
       try {
-        await mkdir(dirname(path), { recursive: true })
-        await writeFile(path, snapshot, 'utf8')
+        await writeTextFile(path, snapshot)
       } catch (error: unknown) {
-        log().warn('闸门文件写入失败', {
+        log().warn('闸门文件写入失败（队列/配置不跨重启保留，本拍内存态仍生效）', {
           where: 'gate.ts#persist',
-          fields: { path, error: error instanceof Error ? error.message : String(error) },
+          fields: { path, error: errText(error) },
         })
       }
     })
   }
 
-  private limitOf(file: GateFile): number {
-    return file.limit ?? defaultGateLimit()
+  /** 生效上限（配置 `limit` 为 null = 按 CPU 自动）。读 `this.cfg` —— 调用方已 syncConfig。 */
+  private limitOf(): number {
+    return this.cfg.limit ?? defaultGateLimit()
   }
 
   /**
    * 回收过期租约 + 补位。**每个对外方法开头都调**（幂等，纯内存判定）——
-   * 这样即使没有 ticker 也不会堵死。
+   * 这样即使没有 ticker 也不会堵死。上限取 `this.cfg`（闸门关闭 = 不限，全部立即补位）。
    */
   private sweep(file: GateFile, now: number): boolean {
     let changed = false
@@ -243,7 +318,7 @@ export class Gate {
     }
     if (changed) file.active = kept
 
-    const limit = file.enabled ? this.limitOf(file) : Number.POSITIVE_INFINITY
+    const limit = this.cfg.enabled ? this.limitOf() : Number.POSITIVE_INFINITY
     while (file.queue.length > 0 && file.active.length < limit) {
       const head = file.queue.shift() as StoredTicket
       file.active.push({ ...head, grantedAt: now, leaseExpiresAt: now + GATE_LEASE_MS })
@@ -259,8 +334,7 @@ export class Gate {
   }
 
   private toView(t: StoredTicket, state: 'granted' | 'queued', position?: number): GateTicketView {
-    const file = this.file
-    const limit = file === undefined || !file.enabled ? Number.POSITIVE_INFINITY : this.limitOf(file)
+    const limit = this.cfg.enabled ? this.limitOf() : Number.POSITIVE_INFINITY
     return {
       ticket: t.ticket,
       sessionId: t.sessionId,
@@ -283,16 +357,17 @@ export class Gate {
     return idx < 0 ? 0 : idx + 1
   }
 
-  /** 状态快照（面板「排队」桶 + 闸门开关/上限显示）。 */
+  /** 状态快照（面板「排队」桶 + 设置页「任务并发阀门」的开关/上限）。 */
   async status(): Promise<GateStatusView> {
     const file = await this.ensureLoaded()
+    const cfg = this.syncConfig()
     const now = Date.now()
     if (this.sweep(file, now)) this.persist()
-    const limit = this.limitOf(file)
+    const limit = this.limitOf()
     return {
-      enabled: file.enabled,
-      limit: file.enabled ? limit : Number.POSITIVE_INFINITY,
-      auto: file.limit === null,
+      enabled: cfg.enabled,
+      limit: cfg.enabled ? limit : Number.POSITIVE_INFINITY,
+      auto: cfg.limit === null,
       defaultLimit: defaultGateLimit(),
       cpuCount: cpus().length,
       active: file.active.map((t) => this.toView(t, 'granted')),
@@ -310,8 +385,9 @@ export class Gate {
    */
   async acquire(sessionId: string, label?: string): Promise<GateTicketView> {
     const file = await this.ensureLoaded()
+    const cfg = this.syncConfig()
     const now = Date.now()
-    if (!file.enabled) {
+    if (!cfg.enabled) {
       // 闸门关闭：直接放行，不占位、不排队（票为空串，release 是 no-op）。
       return { ticket: '', sessionId, state: 'granted', enqueuedAt: now, grantedAt: now, limit: Number.POSITIVE_INFINITY }
     }
@@ -330,11 +406,15 @@ export class Gate {
 
     const ticket = mintTicket()
     const base: StoredTicket = { ticket, sessionId, ...(label !== undefined ? { label } : {}), enqueuedAt: now }
-    if (file.active.length < this.limitOf(file)) {
+    if (file.active.length < this.limitOf()) {
       const granted: StoredTicket = { ...base, grantedAt: now, leaseExpiresAt: now + GATE_LEASE_MS }
       file.active.push(granted)
       file.stats.grantedTotal += 1
       this.persist()
+      log().info('闸门放行：直接拿到槽位', {
+        where: 'gate.ts#acquire',
+        fields: { sessionId, ticket, active: file.active.length, limit: this.limitOf() },
+      })
       return this.toView(granted, 'granted')
     }
 
@@ -358,6 +438,7 @@ export class Gate {
    */
   async renew(ticket: string): Promise<GateTicketView> {
     const file = await this.ensureLoaded()
+    this.syncConfig()
     const now = Date.now()
     if (ticket === '') {
       return { ticket: '', sessionId: '', state: 'granted', enqueuedAt: now, grantedAt: now, limit: Number.POSITIVE_INFINITY }
@@ -372,7 +453,13 @@ export class Gate {
     if (queued !== undefined) {
       return this.toView(queued, 'queued', this.queuePosition(file, ticket))
     }
-    return { ticket, sessionId: '', state: 'gone', enqueuedAt: now, limit: this.limitOf(file) }
+    // 票既不在在飞也不在队列：被 sweep 回收（租约超时）或 DSH 重启丢了在飞。
+    // 不是错误（前端会重新 acquire 幂等拿新票），但值得留痕 —— 这是「本客户端崩过 / 断过」的信号。
+    log().warn('闸门票已失效（租约过期或进程重启），调用方应重新 acquire', {
+      where: 'gate.ts#renew',
+      fields: { ticket, active: file.active.length, queue: file.queue.length },
+    })
+    return { ticket, sessionId: '', state: 'gone', enqueuedAt: now, limit: this.limitOf() }
   }
 
   /**
@@ -381,6 +468,7 @@ export class Gate {
    */
   async release(ticket: string, reason: 'done' | 'cancelled' = 'done'): Promise<{ ok: boolean; promoted: string | null }> {
     const file = await this.ensureLoaded()
+    this.syncConfig()
     if (ticket === '') return { ok: true, promoted: null }
     const now = Date.now()
     const activeIdx = file.active.findIndex((t) => t.ticket === ticket)
@@ -432,6 +520,7 @@ export class Gate {
    */
   async move(ticket: string, delta: number): Promise<{ moved: boolean; status: GateStatusView }> {
     const file = await this.ensureLoaded()
+    this.syncConfig()
     this.sweep(file, Date.now())
     const idx = file.queue.findIndex((t) => t.ticket === ticket)
     // 票不在队列里（已补位/已取消/已过期）：不是错误，如实回 moved:false。
@@ -452,23 +541,46 @@ export class Gate {
     return { moved: target !== idx, status: await this.status() }
   }
 
-  /** 改配置：`enabled`（开关）/ `limit`（上限，null = 回到 auto）。 */
+  /**
+   * 改配置：`enabled`（开关）/ `limit`（上限，null = 回到 auto）。
+   *
+   * ★ 落盘到 **`config.yml` 的 `taskGate` 键**（不是闸门 json）—— 与设置页读的是同一份；
+   *   手改那个 yml 同样生效（mtime 热重载）。
+   *   写失败**抛出**（前面已记 error + stack）：前端据此显示「未保存」，
+   *   绝不能出现"看着改了、实际没写进去"。
+   * ★ 收紧上限后可能超额：不杀在飞的，只是不再补位（自然收敛）；放宽则立即补位。
+   */
   async configure(input: { enabled?: boolean; limit?: number | null }): Promise<GateStatusView> {
     const file = await this.ensureLoaded()
-    if (input.enabled !== undefined) file.enabled = input.enabled
-    if (input.limit !== undefined) {
-      if (input.limit === null) {
-        file.limit = null
-      } else if (typeof input.limit === 'number' && Number.isFinite(input.limit)) {
-        file.limit = Math.min(GATE_LIMIT_MAX, Math.max(GATE_LIMIT_MIN, Math.round(input.limit)))
-      }
+    const current = this.syncConfig()
+    // 非法 limit（非数字）**忽略该字段**（保持原值）—— 不能因为一个坏入参把闸门改坏。
+    const limit: number | null =
+      input.limit === undefined
+        ? current.limit
+        : input.limit === null
+          ? null
+          : typeof input.limit === 'number' && Number.isFinite(input.limit)
+            ? clampLimit(input.limit)
+            : current.limit
+    const next: GateConfig = { enabled: input.enabled ?? current.enabled, limit }
+    const path = resolveConfigPath()
+    try {
+      patchConfigFile(path, { taskGate: next })
+    } catch (error: unknown) {
+      logCatch(log(), { file: 'dasep-desktop/host/task-center/gate.ts', fn: 'configure' }, error, {
+        path,
+        input,
+      })
+      throw error
     }
-    // 收紧上限后可能超额：不杀在飞的，只是不再补位（自然收敛）；放宽则立即补位。
+    invalidateGateConfig()
+    // 立刻按新值收敛（放宽 → 立即补位；收紧 → 不再补位），不等下一次请求。
+    this.syncConfig()
     this.sweep(file, Date.now())
     this.persist()
-    log().info('闸门配置更新', {
+    log().info('闸门配置已写入 config.yml', {
       where: 'gate.ts#configure',
-      fields: { enabled: file.enabled, limit: file.limit ?? 'auto' },
+      fields: { path, enabled: next.enabled, limit: next.limit ?? 'auto' },
     })
     return this.status()
   }
@@ -476,6 +588,7 @@ export class Gate {
   /** ticker 用：回收过期租约 + 补位（没有前端请求也要推进队列）。 */
   async tick(): Promise<void> {
     const file = await this.ensureLoaded()
+    this.syncConfig()
     if (this.sweep(file, Date.now())) this.persist()
   }
 }

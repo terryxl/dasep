@@ -35,7 +35,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { getDefaultLogger, logCatch } from '../../../dasep-common/dist/index.js'
+import { getDefaultLogger, logCatch } from 'dasep-common'
 import {
   argOffset,
   argString,
@@ -113,7 +113,7 @@ export function apply(ctx: unknown): void {
   }
   const dasepConnection = c.connection
 
-  /** T6 看门狗（纯内存轨道）；T5 闸门（落盘 `dasep-task-gate.json`）。 */
+  /** T6 看门狗（纯内存轨道）；T5 闸门（运行时状态落 `dasep-task-gate.json`，配置落 config.yml 的 `taskGate` 键）。 */
   const watchdog = new Watchdog()
   const gate = new Gate()
 
@@ -172,6 +172,11 @@ export function apply(ctx: unknown): void {
     const usageStatus = await usage.status()
     if (registry === undefined) {
       // 服务不可用：仍返回孤儿投影（磁盘上的事实不因服务缺席而消失）。
+      // ★ 只到 debug：list 是 3s 一拍的轮询，info/warn 会把「DSH 没重启」刷成满屏日志。
+      //   降级态本身由响应里的 `available:false` 表达，UI 有专门提示。
+      log().debug('list：jobs 服务不可用，本拍按降级态返回（仅孤儿投影）', {
+        where: `${WHERE.file}#handleList`,
+      })
       return {
         available: false,
         jobs: [],
@@ -211,6 +216,11 @@ export function apply(ctx: unknown): void {
     const found = readOutput(registry, jobId, from)
     if (found === undefined) {
       // job 消失（重启/被清/不存在）：按幂等「已消失」返回，不抛错（前端收尾）。
+      // 低频且语义明确（典型的「面板还开着、DSH 重启过」），记 info 便于把界面对齐到日志。
+      log().info('follow：job 已不存在（进程重启 / 已被清理），按「已消失」返回', {
+        where: `${WHERE.file}#handleFollow`,
+        fields: { jobId, from },
+      })
       return { jobId, gone: true, chunks: [], next: from, lossy: false, status: 'failed', settled: true }
     }
     const { job, read } = found
@@ -236,7 +246,14 @@ export function apply(ctx: unknown): void {
     const jobId = argString(args, 'jobId')
     const reason = typeof args.reason === 'string' && args.reason.length > 0 ? args.reason : 'user-requested'
     const result = killJob(registry, jobId, reason)
-    if (result === undefined) return { jobId, result: 'gone' }
+    if (result === undefined) {
+      // 幂等：job 不存在（已结算并被清 / 从未存在）也记一条，便于区分「用户点了但没生效」与「没点」。
+      log().info('任务停止请求：job 不存在（按幂等成功处理）', {
+        where: `${WHERE.file}#handleKill`,
+        fields: { jobId, reason },
+      })
+      return { jobId, result: 'gone' }
+    }
     log().info('收到任务停止请求', {
       where: `${WHERE.file}#handleKill`,
       fields: { jobId, result, reason },

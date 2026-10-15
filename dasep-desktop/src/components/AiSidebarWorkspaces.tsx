@@ -11,6 +11,7 @@ import SessionRow, { type SessionRowItem } from "./SessionRow";
 import MoreMenu from "./MoreMenu";
 import ConfirmDialog from "./ConfirmDialog";
 import { errorFields, uiLogger } from "../services/log.ts";
+import { describeRpcError } from "../services/rpcMessages.ts";
 import {
   useSessionList,
   markSessionDeleted,
@@ -83,6 +84,9 @@ function archiveFriendlyError(e: unknown): string {
     if (code === "session/not-found") return "删除失败：会话不存在或已被删除";
     if (code === "INVALID_SESSION_ID") return "删除失败：会话标识非法";
     if (code === "DASEP_SESSION_DELETE_ERROR") return "删除失败：会话未能完整清理";
+    // 并发/多进程冲突类（session/writer-held 等）——转可读中文，别把底层码透给用户。
+    const known = describeRpcError(e);
+    if (known !== null) return `删除失败：${known}`;
   }
   const raw = e instanceof Error ? e.message : String(e);
   return raw.startsWith("dsh rpc") ? `删除失败：${raw}` : raw;

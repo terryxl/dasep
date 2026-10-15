@@ -37,7 +37,7 @@
  */
 
 import type { ILogger } from 'dasep-common'
-import { getDefaultLogger } from 'dasep-common'
+import { errText, getDefaultLogger } from 'dasep-common'
 import { resolveRetryAwareTimeoutMs } from '../tool-timeout.ts'
 import { classifyError } from './error-classify.ts'
 import { deriveIdempotencyKey, IdempotencyRegistry, type IdempotencyKey } from './idempotency.ts'
@@ -222,30 +222,41 @@ export function withToolResilience<T extends ResiliableTool>(tool: T, options: T
                     policy,
                 })
                 if (giveUpReason !== undefined) {
-                    // 只在「本来能重试却被放弃」时补一条日志；否则失败原因由上层/模型呈现，不啰嗦。
-                    if (classified.retryable && canRetry) {
-                        logger.info('放弃重试', logFields(tool.name, key, { attempt, reason: giveUpReason, code: classified.code ?? '' }))
-                    }
+                    // ★ throw 之前**必须**落一条 error（含 stack）：这是工具调用**最终失败**的出口，
+                    //   上层（模型 / 前端）只会看到一句失败消息，真实错因只能从日志还原。
+                    logger.error('工具调用最终失败（放弃重试）', logFields(tool.name, key, {
+                        attempt,
+                        reason: giveUpReason,
+                        errorClass: classified.class,
+                        code: classified.code ?? '',
+                        status: classified.status ?? 0,
+                        error: errText(error),
+                    }))
                     throw error
                 }
                 const decision = decideBackoffMs(policy, attempt, classified.retryAfterMs)
                 if (decision.abandon) {
-                    logger.info('放弃重试：服务端 Retry-After 超出退避上限', logFields(tool.name, key, {
+                    // 服务端给了超出退避上限的 Retry-After —— 继续等没意义，直接失败（throw 前落 error）。
+                    logger.error('工具调用最终失败（Retry-After 超出退避上限）', logFields(tool.name, key, {
                         attempt,
                         retryAfterMs: decision.delayMs,
                         maxBackoffMs: policy.maxBackoffMs,
+                        error: errText(error),
                     }))
                     throw error
                 }
                 if (Date.now() - startedAt + decision.delayMs > policy.totalBudgetMs) {
-                    logger.info('放弃重试：总时长预算不足', logFields(tool.name, key, {
+                    // 重试风暴护栏：总时长预算不够再等一轮，放弃（throw 前落 error）。
+                    logger.error('工具调用最终失败（重试总时长预算不足）', logFields(tool.name, key, {
                         attempt,
                         elapsedMs: Date.now() - startedAt,
                         totalBudgetMs: policy.totalBudgetMs,
+                        error: errText(error),
                     }))
                     throw error
                 }
-                logger.info('工具调用失败，按错误矩阵重试', logFields(tool.name, key, {
+                // 单次尝试失败但**会重试**：warn（不是 error —— 最终结果未定，error 留给放弃时的出口）。
+                logger.warn('工具调用失败，按错误矩阵重试', logFields(tool.name, key, {
                     attempt: attempt + 1,
                     maxRetries: policy.maxRetries,
                     errorClass: classified.class,
@@ -253,6 +264,7 @@ export function withToolResilience<T extends ResiliableTool>(tool: T, options: T
                     status: classified.status ?? 0,
                     delayMs: decision.delayMs,
                     backoffSource: decision.source,
+                    error: errText(error),
                 }))
                 await sleepAbortable(decision.delayMs, exec?.signal)
                 attempt += 1

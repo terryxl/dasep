@@ -17,10 +17,13 @@
  *  - 孤儿条目保留 7 天后清理；条目总量上限 200（超限先丢最旧的孤儿/终态）。
  */
 
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
+import { getDefaultLogger, errText } from 'dasep-common'
+import { taskCenterFilePath, writeTextFile } from './paths.ts'
 import type { JobViewLike } from './job-source.ts'
+
+/** 本模块 scope（与其它 task-center 模块同为 `dasep-task-*`，便于按 scope 过滤整条链路）。 */
+const log = () => getDefaultLogger('dasep-task-projection')
 
 /** 投影文件版本（结构不兼容时 +1，读侧按版本丢弃旧数据）。 */
 const PROJECTION_VERSION = 1
@@ -71,11 +74,9 @@ export interface ReconcileResult {
   pruned: string[]
 }
 
-/** 投影文件路径：`<dasep home>/dasep-task-projection.json`。 */
+/** 投影文件路径：`<dasep home>/dasep-task-projection.json`（home 口径见 paths.ts）。 */
 function projectionPath(): string {
-  const env = process.env.DASEP_DSH_HOME?.trim() || process.env.DSH_HOME?.trim()
-  const dshHome = env || join(homedir(), '.dasep', 'dsh')
-  return join(dirname(dshHome), 'dasep-task-projection.json')
+  return taskCenterFilePath('dasep-task-projection.json')
 }
 
 /** 从磁盘加载（幂等；文件不存在 / 坏 JSON / 版本不符都视为空表）。 */
@@ -102,8 +103,13 @@ async function ensureLoaded(): Promise<ProjectionFile> {
     }
   } catch (error: unknown) {
     const code = (error as { code?: unknown }).code
+    // ENOENT = 首次运行（还没写过投影），预期；其余（坏 JSON / 权限 / 编码）必须留痕 ——
+    // 静默按空表处理会让「磁盘上的孤儿记录凭空消失」而无人知晓。
     if (code !== 'ENOENT') {
-      console.warn(`[dasep-task] 投影文件读取失败（按空表处理）：${projectionPath()}`, error)
+      log().warn('投影文件读取失败（按空表处理，重启对账将看不到历史孤儿）', {
+        where: 'projection.ts#ensureLoaded',
+        fields: { path: projectionPath(), error: errText(error), code: String(code ?? '') },
+      })
     }
   }
   cache = file
@@ -116,10 +122,13 @@ function persist(): void {
   persistQueue = persistQueue.then(async () => {
     const path = projectionPath()
     try {
-      await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, JSON.stringify(snapshot, null, 2), 'utf8')
+      await writeTextFile(path, JSON.stringify(snapshot, null, 2))
     } catch (error: unknown) {
-      console.warn(`[dasep-task] 投影文件写入失败：${path}`, error)
+      // 写失败只告警：投影是「重启对账」的辅助，不阻断 list 响应（内存里的 live 台账仍准）。
+      log().warn('投影文件写入失败（本拍展示不受影响，重启后对账会缺这段历史）', {
+        where: 'projection.ts#persist',
+        fields: { path, error: errText(error) },
+      })
     }
   })
 }

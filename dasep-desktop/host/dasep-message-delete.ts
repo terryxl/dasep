@@ -40,7 +40,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { getDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
+import { getDefaultLogger, logCatch } from 'dasep-common'
 import { getMessageMetaStore } from './dasep-meta.ts'
 
 export const name = 'dasep-message-delete'

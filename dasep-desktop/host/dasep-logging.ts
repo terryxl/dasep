@@ -25,15 +25,16 @@
  * 所以：**先同步**用 `DEFAULT_LOG_CONFIG` 建 store 并立即绑定，**再异步**读 app.json
  * 用 `store.setConfig()` 热更（`FileLogStore` 支持热更，无需重建句柄）。
  *
- * 依赖：仅 node 标准库 + `dasep-common/dist` + `dasep-storage/dist`（编译产物，
- * 与 dasep-tools 桥同款可被 DSH loader 以 file:// 直接加载）。不 import 任何
- * `@deepseek-ai/*` 运行时包。
+ * 依赖：`dasep-common`（**包名**，直接依赖，exports → dist）+ `dasep-storage/dist/*`
+ * （**必须相对**：dasep-storage 不是 dasep-desktop 的直接依赖，pnpm 严格 node_modules
+ * 下用包名会 MODULE_NOT_FOUND）。两者都可被 DSH loader 以 file:// 直接加载。不 import
+ * 任何 `@deepseek-ai/*` 运行时包。
  *
  * 挂载：见 dasep-desktop/host/dasep-frontend.patch.yml 的 `dasep-logging` 行，
  * 位置在 `dasep-tools` 之前（保证绑定早于其它桥的 logger 缓存）。
  */
 
-import { createLogger, getLogRoot, initDefaultLogger, logCatch } from '../../dasep-common/dist/index.js'
+import { createLogger, getLogRoot, initDefaultLogger, logCatch } from 'dasep-common'
 import { createFileLogStore, loadLogConfig } from '../../dasep-storage/dist/log/factory.js'
 import { createConfigService } from '../../dasep-storage/dist/config/factory.js'
 

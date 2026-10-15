@@ -27,7 +27,7 @@
  * 采样是**纯内存比对**，开销可忽略。终态 / 消失的 job 立即丢轨道（不会泄漏）。
  */
 
-import { getDefaultLogger } from '../../../dasep-common/dist/index.js'
+import { getDefaultLogger } from 'dasep-common'
 import { declarationFor, resolveThresholds } from './heartbeat.ts'
 import { isTerminal, type JobViewLike } from './job-source.ts'
 

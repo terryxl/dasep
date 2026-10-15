@@ -146,6 +146,9 @@
   font-size: 11.5px;
   color: var(--text-3);
   margin-top: 2px;
+  /* 说明文字**定宽**：不限宽时会一路撑到右侧控件跟前（行内 gap 只有 14px），
+     留出稳定空白带比"能塞多少塞多少"更好读。要调宽窄只动这一个值。 */
+  max-width: 520px;
 }
 .val {
   flex-shrink: 0;
@@ -647,4 +650,74 @@
   left: 16px;
   background: var(--on-accent);
   box-shadow: 0 0 8px var(--brand-60);
+}
+
+/* ── 并发闸门（设置 · 通用）：上限步进器 + 提示 ──
+   闸门本体是任务中心的运行时状态（面板里只剩「排队桶」），这里用最小控件表达
+   「开关 + 上限」两个值 —— 开关复用公共 Toggle，上限用 .stepper。 */
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.stepBtn {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.stepBtn:hover:not(:disabled) {
+  border-color: var(--line-hi);
+  color: var(--text-strong);
+}
+.stepBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.stepVal {
+  min-width: 20px;
+  text-align: center;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+/* 「恢复自动」是次要动作：文字按钮，不做实底（避免和主操作抢视觉）。 */
+.linkBtn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--brand);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.linkBtn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.linkBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.hint {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+/* 写入失败标记：就地提示，不弹 toast（设置页里打断感太强）。 */
+.gateErr {
+  padding: 1px 6px;
+  border: 1px solid var(--red-border);
+  border-radius: 6px;
+  background: var(--red-bg);
+  color: var(--red);
+  font-size: 11px;
 }

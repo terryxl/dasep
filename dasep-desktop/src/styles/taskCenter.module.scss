@@ -358,56 +358,20 @@
   }
 }
 
-/* ── T5 闸门：控制行 + 排队桶 ──
-   「排队」不是拒绝：超额只是等槽位，所以这一节默认就该看得见（有排队才显示）。 */
-.gateRow {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 2px 4px;
-  min-width: 0;
-  color: var(--text-dim, #8a8f98);
-  font-size: 11px;
-}
-
-.gateLabel {
-  font-weight: 600;
-  color: var(--text, #e6e6e6);
-}
-
-.gateToggle,
-.gateBtn {
-  border: 1px solid var(--line-soft, rgba(128, 128, 128, 0.3));
-  background: transparent;
-  color: var(--text, #e6e6e6);
-  font-size: 11px;
-  padding: 1px 8px;
-  border-radius: 6px;
-  cursor: pointer;
-
-  &:hover:not(:disabled) {
-    background: var(--hover, rgba(128, 128, 128, 0.15));
-  }
-
-  &:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
-}
-
-/* 闸门关闭：整行降调，避免用户误以为还在限流。 */
-.gateToggleOff {
-  color: var(--text-dim, #8a8f98);
-}
-
-.gateLimit {
-  font-variant-numeric: tabular-nums;
-  color: var(--text, #e6e6e6);
-}
-
+/* ── T5 闸门：排队桶 ──
+   「排队」不是拒绝：超额只是等槽位，所以这一节按需显示（有排队才渲染）。
+   ★ 闸门的**开关/上限控制已挪到「设置 · 通用」**（见 components/TaskGateQueue.tsx 文件头），
+     这里的 .gateRow/.gateToggle/.gateBtn/.gateLimit 等控制行样式随之删除 —— 别再加回来。
+     面板里只留只读信息（.gateHint 的上限后缀 + 关闭时的 .gateOffHint）。 */
 .gateHint {
   color: var(--text-dim, #8a8f98);
+}
+
+/* 闸门关闭、且没人排队时的一行只读提示（面板上看不出「为什么不排队了」会误以为闸门挂了）。 */
+.gateOffHint {
+  padding: 2px 4px;
+  color: var(--text-dim, #8a8f98);
+  font-size: 11px;
 }
 
 .queueRow {
