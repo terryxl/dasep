@@ -333,7 +333,7 @@ function cleanTitle(raw: string, maxChars = 20): string {
  *
  * 占位名不是真标题：若它被落库（改名路径的历史脏数据），不能让 `autoTitle` 把它判成
  * 「已有标题」而永远走 cached 分支 —— 否则该会话的自动标题永久失效。
- * ⚠️ 规则须与前端 `dasep-desktop/src/data/sessionTitle.ts#isPlaceholderTitle` 完全一致。
+ * ⚠️ 规则须与前端 `dasep-desktop/src/store/sessionTitle.ts#isPlaceholderTitle` 完全一致。
  */
 function isPlaceholderTitle(sessionId: string, title: string): boolean {
     const t = title.trim()

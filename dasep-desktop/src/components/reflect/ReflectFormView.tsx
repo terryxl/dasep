@@ -31,7 +31,7 @@ import ViewActions from '../data-view/ViewActions.tsx'
 import type { QueryPatch, ViewActionContext } from '../data-view/types.ts'
 import { resolveActionIntent } from '../../schema-form/intent.ts'
 import { ICONS } from '../icons'
-import { uiLogger } from '../../dsh/log.ts'
+import { uiLogger } from '../../services/log.ts'
 import lb from '../../styles/library.module.scss'
 import styles from '../../styles/reflect-view.module.scss'
 

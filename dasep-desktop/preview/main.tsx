@@ -12,7 +12,7 @@
 
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import SchemaPreview from '../src/pages/schema-form/SchemaPreview.tsx'
+import SchemaPreview from '../src/pages/schema-preview/SchemaPreview.tsx'
 import Reflect from '../src/pages/reflect/Reflect.tsx'
 import '../src/styles/variables.scss'
 import '../src/styles/base.scss'

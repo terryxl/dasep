@@ -7,7 +7,7 @@
  */
 
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { errorFields, uiLogger } from '../dsh/log.ts'
+import { errorFields, uiLogger } from '../services/log.ts'
 
 export interface FilePickerFilter {
   name: string

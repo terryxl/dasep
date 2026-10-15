@@ -322,11 +322,11 @@ DSH 不是"纯单进程" —— 它已经在**三个地方**用了真正的进�
 
 | 项 | 位置 | 状态 |
 |---|---|---|
-| 多会话列表 / 切换 | `src/data/sessionListStore.ts`、`src/pages/Chat.tsx` | ✅ 有 |
-| 会话状态（running/working） | `src/dsh/client.ts`、`useChatSession.ts` | ✅ 有（单会话视角） |
-| 停止会话活动 | `src/dsh/client.ts:539` `stopActivity` | ✅ 有（注释已提 "agent turn / job"） |
+| 多会话列表 / 切换 | `src/store/sessionListStore.ts`、`src/pages/Chat.tsx` | ✅ 有 |
+| 会话状态（running/working） | `src/services/client.ts`、`useChatSession.ts` | ✅ 有（单会话视角） |
+| 停止会话活动 | `src/services/client.ts:539` `stopActivity` | ✅ 有（注释已提 "agent turn / job"） |
 | 前端静默卡死兜底 | `useChatSession.ts` 看门狗（90s / 15min 放宽） | ✅ 有 |
-| 流重连 | `src/dsh/stream.ts#reconnectNow` | ✅ 有 |
+| 流重连 | `src/services/stream.ts#reconnectNow` | ✅ 有 |
 | host 桥 | `host/dasep-*.ts` 14 个 | ✅ 有 |
 | 插件位 | `dasep-plugins/`（8 大类） | ✅ 有 |
 
@@ -725,10 +725,10 @@ DASEP 侧建议：
 
 | 主题 | 路径 |
 |---|---|
-| 会话列表 / 状态 | `dasep-desktop/src/data/sessionListStore.ts` |
+| 会话列表 / 状态 | `dasep-desktop/src/store/sessionListStore.ts` |
 | 会话页 / 并发补拉 | `dasep-desktop/src/pages/Chat.tsx`、`src/components/chat/useChatSession.ts` |
-| 停止会话活动 | `dasep-desktop/src/dsh/client.ts:539`（`stopActivity`） |
-| 流重连 | `dasep-desktop/src/dsh/stream.ts`（`reconnectNow`） |
+| 停止会话活动 | `dasep-desktop/src/services/client.ts:539`（`stopActivity`） |
+| 流重连 | `dasep-desktop/src/services/stream.ts`（`reconnectNow`） |
 | 前端看门狗 | `useChatSession.ts`（`TURN_IDLE_TIMEOUT_MS` / `MODEL_RESPONSE_TIMEOUT_MS`） |
 | host 桥样板 | `dasep-desktop/host/dasep-session-delete.ts`（路由 + 墓碑，可作 T2/T4 模板） |
 | 会话删除墓碑 | `host/dasep-session-delete.ts` + `<dasep home>/session-tombstones.json` |

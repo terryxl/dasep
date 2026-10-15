@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import shell from "../../styles/layout.module.scss";
 import chat from "../../styles/chat.module.scss";
 import { ICONS } from "../icons";
-import { tagColorVar, type ChatTag } from "../../data/chatTags";
+import { tagColorVar, type ChatTag } from "../../store/chatTags";
 
 /** 弹出层与触发按钮 / 视口边缘之间的间隙（px）。 */
 const GAP = 4;

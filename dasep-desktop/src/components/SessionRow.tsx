@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { isPlaceholderTitle } from "../data/sessionTitle";
+import { isPlaceholderTitle } from "../store/sessionTitle";
 import { IconPencil, IconArchive, IconUnarchive, ICONS } from "./icons";
 import shell from "../styles/layout.module.scss";
 import SessionActions from "./SessionActions";
@@ -18,7 +18,7 @@ export interface SessionRowItem {
    *  - `running`：会话正在执行且**不是当前会话** → 绿色转圈（时间整块隐藏）；
    *  - `unread`：后台跑完但用户还没看 → 绿色圆点（替代时间）；
    *  - 缺省：正常显示相对时间。
-   * 由 `data/sessionActivityStore` 统一裁决，行组件只负责画。
+   * 由 `store/sessionActivityStore` 统一裁决，行组件只负责画。
    */
   state?: "running" | "unread";
   /** 原始更新时间戳（ms）；仅用于排序（侧栏按「旗下最新会话」给工作空间排序），展示仍用 time。 */
@@ -89,7 +89,7 @@ export default function SessionRow({
     // 占位显示名（未命名会话的「会话 <id 短片段>」/「新会话」）**不得落库**：
     // 草稿是拿显示名预填的，而显示名可能在编辑期间被自动标题改写 → 只比对「当前显示名」
     // 会把预填的占位名当成新名字写进 user_title，此后该会话的自动标题永久失效
-    // （host autoTitle 判定「已有标题」→ cached=true）。见 data/sessionTitle.ts#isPlaceholderTitle。
+    // （host autoTitle 判定「已有标题」→ cached=true）。见 store/sessionTitle.ts#isPlaceholderTitle。
     if (v && v !== session.title && !isPlaceholderTitle(session.id, v)) onRename(v);
     setEditing(false);
   };

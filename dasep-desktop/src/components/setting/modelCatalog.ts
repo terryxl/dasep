@@ -6,7 +6,7 @@
  * 保留仅为历史对照 —— 新代码不要再读它。
  */
 
-import type { ModelSource } from "../../dsh/types";
+import type { ModelSource } from "../../services/types";
 
 export type ModelKind = "cloud" | "local";
 

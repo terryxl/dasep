@@ -3,7 +3,7 @@ import { ICONS, IconDots } from "../icons";
 import Toggle from "../setting/Toggle";
 import { useAnchoredPopup } from "../automation/useAnchoredPopup";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
-import { uiLogger } from "../../dsh/log.ts";
+import { uiLogger } from "../../services/log.ts";
 import {
   LIB_GROUPS,
   LIB_ITEMS,

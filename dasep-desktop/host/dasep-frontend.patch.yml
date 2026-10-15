@@ -112,6 +112,14 @@
     - id: dasep-session-delete
       name: '{{DESKTOP_URL}}/host/dasep-session-delete.ts'
 
+    # 任务中心桥：/api/dasep-task/*（channel=dasep-task，方法 list/follow/kill）。
+    # 全局后台任务台账（T2a：host 桥直读 ctx.jobs.list() 不传 caller = 全量，Remote 面
+    # 按会话围栏拿不到）+ 单 job 输出流/停止（T2b：readAt 非消耗式、kill 带 owner 围栏）
+    # + 任务投影持久化与启动对账（T4：重启后孤儿标记，见 host/task-center/projection.ts）。
+    # 后续 T5/T6（并发闸门 / 三段式看门狗）也放 host/task-center/ 目录内。
+    - id: dasep-task-bridge
+      name: '{{DESKTOP_URL}}/host/task-center/dasep-job-bridge.ts'
+
     # 会话内消息批量删除桥：/api/dasep-message/*（channel=dasep-message，方法 removeMany）。
     # DSH 没有消息级删除端点，本桥在不改 DSH 源码的前提下，按官方 surface replace
     # 协议（compaction/prune + 空 system/message 替换，与 compaction-tool-result-pruner

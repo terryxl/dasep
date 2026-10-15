@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { getToastSnapshot, subscribeToasts, type ToastItem } from "../data/toastStore";
+import { getToastSnapshot, subscribeToasts, type ToastItem } from "../store/toastStore";
 
 /**
  * 订阅全局提示列表（toastStore 单例）。

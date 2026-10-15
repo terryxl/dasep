@@ -372,7 +372,7 @@ ExecutionBlock / ToolCard / TurnFooter
 | 链日志（过渡期工具详情） | `dasep-desktop/src/components/chat/ChainLog.tsx` |
 | 消息渲染 / 轮次布局 | `dasep-desktop/src/components/chat/ChatHistory.tsx` |
 | 虚拟列表 + 轨道 | `dasep-desktop/src/components/chat/VirtualTurnList.tsx`、`MessageScrubber.tsx` |
-| 会话活动三态 | `dasep-desktop/src/data/sessionActivityStore.ts` |
+| 会话活动三态 | `dasep-desktop/src/store/sessionActivityStore.ts` |
 | 授权弹条 | `dasep-desktop/src/components/chat/PermissionAskBar.tsx` |
 | **新增目标** | `dasep-desktop/src/components/chat/projection/chatProjection.ts`（投影层，P0-A） |
 | **新增目标** | `dasep-desktop/src/components/chat/turn/ToolCard.tsx`（工具卡片，P0-B） |

@@ -35,7 +35,7 @@
  *     满足前提。会话未打开 → 返回 SESSION_NOT_FOUND（前端引导重开）。
  *
  * 挂载见 dasep-frontend.patch.yml 的 `dasep-message-delete` 行；前端只见
- * `client.removeMessages(sessionId, messageIds)`（src/dsh/client.ts），
+ * `client.removeMessages(sessionId, messageIds)`（src/services/client.ts），
  * channel 常量两端各自维护（与 dasep-session-delete 同款：字符串镜像）。
  */
 

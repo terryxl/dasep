@@ -18,8 +18,8 @@
  *
  * 失败一律不抛：标题是锦上添花，绝不能影响聊天主链路（调用方也是 fire-and-forget）。
  */
-import { createRpcClient } from "../dsh/client.ts";
-import { errorFields, uiLogger } from "../dsh/log.ts";
+import { createRpcClient } from "../services/client.ts";
+import { errorFields, uiLogger } from "../services/log.ts";
 import { getModelSelection } from "./modelStore";
 import { getSessionListSnapshot, setSessionLocallyTitle } from "./sessionListStore";
 import { isPlaceholderTitle } from "./sessionTitle";
@@ -55,7 +55,7 @@ export async function autoTitleFromFirstQuestion(sessionId: string, rawQuestion:
   if (text === "") return;
   // 已有自定义标题（用户改过名 / 上次已生成）→ 不覆盖，也不再调模型。
   // 占位显示名例外：它只是「没标题」的回退显示值，历史脏数据里可能被误落库，
-  // 不能因为它的存在就让这个会话的自动标题永久失效（见 data/sessionTitle.ts#isPlaceholderTitle）。
+  // 不能因为它的存在就让这个会话的自动标题永久失效（见 store/sessionTitle.ts#isPlaceholderTitle）。
   const titled = getSessionListSnapshot().metaRows.some(
     (m) =>
       m.session_id === sessionId &&
@@ -75,14 +75,14 @@ export async function autoTitleFromFirstQuestion(sessionId: string, rawQuestion:
     } catch (err) {
       log.warn("自动标题落库失败（短提问直接用原提问）", {
         op: "title",
-        where: "data/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
+        where: "store/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
         fields: errorFields(err, { sessionId, via: "direct" }),
       });
       return;
     }
     log.debug("自动生成会话标题", {
       op: "title",
-      where: "data/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
+      where: "store/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
       fields: { sessionId, via: "direct", chars, titleChars: chars },
     });
     return;
@@ -99,7 +99,7 @@ export async function autoTitleFromFirstQuestion(sessionId: string, rawQuestion:
     setSessionLocallyTitle(sessionId, r.title);
     log.debug("自动生成会话标题", {
       op: "title",
-      where: "data/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
+      where: "store/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
       fields: { sessionId, via: "model", cached: r.cached, chars, titleChars: [...r.title].length },
     });
   } catch (err) {
@@ -107,7 +107,7 @@ export async function autoTitleFromFirstQuestion(sessionId: string, rawQuestion:
     const fallback = clampChars(text, FALLBACK_MAX_CHARS);
     log.warn("自动标题：模型生成失败，回退为提问前 15 字", {
       op: "title",
-      where: "data/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
+      where: "store/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
       fields: errorFields(err, { sessionId, chars }),
     });
     setSessionLocallyTitle(sessionId, fallback);
@@ -116,7 +116,7 @@ export async function autoTitleFromFirstQuestion(sessionId: string, rawQuestion:
     } catch (err2) {
       log.warn("自动标题落库失败（兜底标题）", {
         op: "title",
-        where: "data/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
+        where: "store/sessionTitleAuto.ts#autoTitleFromFirstQuestion",
         fields: errorFields(err2, { sessionId, via: "fallback" }),
       });
     }

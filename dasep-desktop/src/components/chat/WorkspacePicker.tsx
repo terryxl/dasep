@@ -18,7 +18,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ICONS } from '../icons'
-import { workspacePathKey, type WorkspaceView } from '../../dsh/client.ts'
+import { workspacePathKey, type WorkspaceView } from '../../services/client.ts'
 import { useAutoScrollbar } from '../../hooks/useAutoScrollbar'
 import styles from '../../styles/workspace-picker.module.scss'
 

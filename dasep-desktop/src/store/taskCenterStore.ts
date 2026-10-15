@@ -1,0 +1,237 @@
+/**
+ * taskCenterStore —— 任务中心全局 store（模块级单例 + 订阅，与 sessionActivityStore 同款）。
+ *
+ * 数据来源与桶划分（三桶并列，不是统一状态机 —— 见 concurrency-and-tasks.zh.md §4.6）：
+ *  - 「运行中」：dasep-task/list（host 桥直读 ctx.jobs.list() 全量）—— 按 owner 会话分组，
+ *    无主 job 归「系统任务」桶；终态 job（completed/killed/failed）保留展示（10 分钟内）。
+ *  - 「等待中」：dasep/approval/pending **不传 sessionId**（= 全局挂起审批）。
+ *  - 「排队」：T5 全局并发闸门（dasep-task/gate/*）—— 超额的会话在此等槽位，可取消。
+ *  - 「孤儿」：T4 对账产物（重启丢失的任务），只读展示。
+ *
+ * 轮询策略：**有订阅者才轮询**（面板挂载即订，卸载即停），3s 一拍 —— 面板本来就是用户主动
+ * 展开看的，开销是两个轻量本地查询，可忽略。轮询失败（桥未挂载 / DSH 未重启）静默降级，
+ * 在快照里给 `available:false` / `lastError`，由 UI 表达，不弹错误。
+ */
+
+import { useSyncExternalStore } from "react";
+import { createRpcClient, type RpcClient } from "../services/client.ts";
+import type {
+  TaskGateConfigInput,
+  TaskGateStatus,
+  TaskJobView,
+  TaskListValue,
+  TaskOrphanedEntry,
+} from "../services/types.ts";
+import type { ApprovalAskView } from "dasep-common";
+
+/** 轮询间隔（ms）。 */
+const POLL_MS = 3000;
+
+/** 终态 job 在列表里保留的时长：结算后还展示 10 分钟（供「完成了/失败了」一眼回看）。 */
+const TERMINAL_RETAIN_MS = 10 * 60 * 1000;
+
+export interface TaskCenterSnapshot {
+  /** 每次 emit +1（useSyncExternalStore 的重渲染触发器）。 */
+  revision: number;
+  /** jobs 服务是否就绪（false = 桥降级：DSH 没重启 / 桥未挂载）。 */
+  available: boolean;
+  /** 全量 job（已按 startedAt 降序；终态条目按保留窗口过滤）。每个 job 带 T6 看门狗段位。 */
+  jobs: readonly TaskJobView[];
+  /** 孤儿任务（重启丢失）。 */
+  orphaned: readonly TaskOrphanedEntry[];
+  /** 全局挂起审批（等待中桶）。 */
+  pendingApprovals: readonly ApprovalAskView[];
+  /** T5 闸门状态（排队桶 + 开关/上限）；null = 尚未拿到（首拍前 / 桥降级）。 */
+  gate: TaskGateStatus | null;
+  /** 最近一次轮询错误（空 = 一切正常）。 */
+  lastError: string | null;
+}
+
+let rpc: RpcClient | null = null;
+function client(): RpcClient {
+  if (rpc === null) rpc = createRpcClient();
+  return rpc;
+}
+
+let available = false;
+let jobs: TaskJobView[] = [];
+let orphaned: TaskOrphanedEntry[] = [];
+let pendingApprovals: ApprovalAskView[] = [];
+let gate: TaskGateStatus | null = null;
+let lastError: string | null = null;
+let revision = 0;
+let snapshot: TaskCenterSnapshot = {
+  revision,
+  available,
+  jobs,
+  orphaned,
+  pendingApprovals,
+  gate,
+  lastError,
+};
+
+const listeners = new Set<() => void>();
+
+function emit(): void {
+  revision += 1;
+  snapshot = { revision, available, jobs, orphaned, pendingApprovals, gate, lastError };
+  listeners.forEach((l) => l());
+}
+
+/** 引用仅在内容变化时更新（下游 memo / 渲染开销控制）。 */
+function changed<T>(a: readonly T[], b: readonly T[], keyOf: (x: T) => string): boolean {
+  if (a.length !== b.length) return true;
+  for (let i = 0; i < a.length; i += 1) {
+    if (keyOf(a[i] as T) !== keyOf(b[i] as T)) return true;
+  }
+  return false;
+}
+
+const jobKey = (j: TaskJobView): string =>
+  `${j.id}|${j.status}|${j.progress ?? ""}|${j.detail ?? ""}|${j.finishedAt ?? ""}|${j.output.total}|${j.watch?.level ?? ""}`;
+const orphanKey = (o: TaskOrphanedEntry): string => `${o.id}|${o.status}|${o.detail ?? ""}`;
+const askKey = (a: ApprovalAskView): string => `${a.id}`;
+/** 闸门指纹：在跑会话 + 排队（含位次）+ 开关/上限 —— 任一变就重渲染。 */
+const gateKey = (g: TaskGateStatus | null): string =>
+  g === null
+    ? "null"
+    : `${g.enabled}|${g.limit}|${g.active.map((t) => t.sessionId).join(",")}|${g.queue
+        .map((t) => `${t.sessionId}#${t.position}`)
+        .join(",")}`;
+
+let polling = false;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollSeq = 0;
+
+/** 一拍轮询：台账 + 全局审批。任何一失败都只记 lastError，不清数据（抖动不让列表闪空）。 */
+async function pollOnce(): Promise<void> {
+  const seq = ++pollSeq;
+  const c = client();
+  try {
+    const list: TaskListValue = await c.taskList();
+    if (seq !== pollSeq) return;
+    available = list.available;
+    orphaned = [...list.orphaned];
+    const now = Date.now();
+    const visible = list.jobs.filter((j) => {
+      if (j.status === "running" || j.status === "stopping") return true;
+      // 终态：按保留窗口过滤（finishedAt 缺失时保守保留）。
+      return j.finishedAt === undefined || now - j.finishedAt < TERMINAL_RETAIN_MS;
+    });
+    const jobsChanged = changed(jobs, visible, jobKey);
+    const orphanChanged = changed(orphaned, list.orphaned, orphanKey);
+    const gateChanged = gateKey(gate) !== gateKey(list.gate);
+    if (jobsChanged) jobs = visible;
+    if (orphanChanged) orphaned = [...list.orphaned];
+    if (gateChanged) gate = list.gate;
+    lastError = null;
+    // `!available` 也 emit：降级提示的出现/消失都要反映到 UI。
+    if (jobsChanged || orphanChanged || gateChanged || !available) emit();
+  } catch (error: unknown) {
+    if (seq !== pollSeq) return;
+    const msg = error instanceof Error ? error.message : String(error);
+    if (lastError !== msg) {
+      lastError = msg;
+      emit();
+    }
+    return;
+  }
+  try {
+    const asks = await c.approvalPending();
+    if (seq !== pollSeq) return;
+    if (changed(pendingApprovals, asks, askKey)) {
+      pendingApprovals = [...asks];
+      emit();
+    }
+  } catch {
+    // 审批通道瞬断：保持现状（运行中桶的数据已足够本拍展示）。
+  }
+}
+
+function syncPolling(): void {
+  const need = listeners.size > 0;
+  if (need && pollTimer === null) {
+    polling = true;
+    void pollOnce();
+    pollTimer = setInterval(() => void pollOnce(), POLL_MS);
+  } else if (!need && pollTimer !== null) {
+    polling = false;
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+/** 请求停止一个 job。⚠️ 不乐观更新 UI —— 下一拍轮询看到终态帧后列表自动收敛。 */
+export async function requestTaskKill(jobId: string): Promise<void> {
+  try {
+    await client().taskKill(jobId);
+  } catch (error: unknown) {
+    lastError = error instanceof Error ? error.message : String(error);
+    emit();
+  }
+}
+
+/** 手动触发一拍（面板展开输出流 / 用户刷新时用）。 */
+export function refreshTaskCenter(): void {
+  if (polling) void pollOnce();
+}
+
+/**
+ * T5：改闸门配置（开关 / 并发上限；`limit: null` = 回到按 CPU 自动）。
+ * 改完不等下一拍 —— host 端返回的状态直接落到快照（用户点一下就要有反馈）。
+ */
+export async function setTaskGateConfig(input: TaskGateConfigInput): Promise<void> {
+  try {
+    const next = await client().taskGateConfig(input);
+    gate = next;
+    emit();
+  } catch (error: unknown) {
+    lastError = error instanceof Error ? error.message : String(error);
+    emit();
+  }
+}
+
+/** T5：取消一个**排队中**的票据（不是停止在跑的回合 —— 那是 requestTaskKill / session.cancel）。 */
+export async function cancelTaskGateTicket(ticket: string): Promise<void> {
+  try {
+    await client().taskGateRelease(ticket, "cancelled");
+    refreshTaskCenter();
+  } catch (error: unknown) {
+    lastError = error instanceof Error ? error.message : String(error);
+    emit();
+  }
+}
+
+/**
+ * T11：调整排队位次（`delta` 负数 = 前移，正数 = 后移）。
+ * 与 kill/config 同一纪律：**不做乐观排序** —— 落 host 返回的完整状态再看结果；
+ * 票已不存在时（刚被补位 / 已取消）`moved:false` 静默忽略，下一拍轮询自然把行收走。
+ */
+export async function moveTaskGateTicket(ticket: string, delta: number): Promise<void> {
+  try {
+    const res = await client().taskGateReorder(ticket, delta);
+    gate = res.status;
+    emit();
+  } catch (error: unknown) {
+    lastError = error instanceof Error ? error.message : String(error);
+    emit();
+  }
+}
+
+function subscribe(onChange: () => void): () => void {
+  listeners.add(onChange);
+  syncPolling();
+  return () => {
+    listeners.delete(onChange);
+    syncPolling();
+  };
+}
+
+function getSnapshot(): TaskCenterSnapshot {
+  return snapshot;
+}
+
+/** Hook：订阅任务中心快照（有订阅者才轮询）。 */
+export function useTaskCenter(): TaskCenterSnapshot {
+  return useSyncExternalStore(subscribe, getSnapshot);
+}

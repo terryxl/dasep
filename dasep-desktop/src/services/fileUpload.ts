@@ -45,7 +45,7 @@ export async function uploadFile(sessionId: string, file: File): Promise<Uploade
   } catch (e) {
     log.error("文件上传网络失败", {
       op: "upload",
-      where: "dsh/fileUpload.ts#uploadFile",
+      where: "services/fileUpload.ts#uploadFile",
       fields: { sessionId, name: file.name, error: e instanceof Error ? e.message : String(e) },
     });
     throw new Error("文件上传失败：网络错误");

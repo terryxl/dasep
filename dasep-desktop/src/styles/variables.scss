@@ -205,7 +205,7 @@
 // ============ 浅色色系（外观切换 = 改 <html data-theme="light">）============
 // 与深色共用同一套语义令牌；这里只翻数值：
 //   灰阶底换成亮底，白透明阶换成深墨透明阶（悬停/描边），阴影减淡，「强文字」变深墨；
-//   品牌/状态主色加深一号保证白底可读。切换机制见 src/data/themeStore.ts。
+//   品牌/状态主色加深一号保证白底可读。切换机制见 src/store/themeStore.ts。
 html[data-theme="light"] {
   color-scheme: light;
 

@@ -12,7 +12,7 @@
 > 本文为调研结论 + 实现方案 + 改动点清单，供开发落地与评审使用。
 > 关联代码路径：
 >
-> `dasep-desktop/src/dsh/`
+> `dasep-desktop/src/services/`
 >
 > 、
 >
@@ -168,7 +168,7 @@ DSH 运行时可被 DASEP 插件（`host/dasep-*.ts`，经 profile patch 挂载�
 | - | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ----------- |
 | 1 | `dasep-desktop/host/dasep-session-delete.ts`                   | **新增**插件：`dasep-session/delete` 端点，编排 ①→⑥ 各步（参照 `dasep-meta.ts` 的 `apply/effect/webServer.register` 模板）；另提供 `listDeleted` / `clearDeleted`（全局删除墓碑读写，见 §5.4） | 新增（DASEP 侧） |
 | 2 | `dasep-desktop/host/dasep-frontend.patch.yml`                  | 在 overlay insert 块注册新插件行（`dasep-session-delete`，本地 URL 加载，无需 web-pkgs 清单）                           | 修改（DASEP 侧） |
-| 3 | `dasep-desktop/src/dsh/client.ts`                              | `DasepClient` 加 `deleteSession(sessionId)` / `listDeletedSessions()` / `clearDeletedSessions(ids)`（返回内联，无需改 types.ts）                  | 修改（DASEP 侧） |
+| 3 | `dasep-desktop/src/services/client.ts`                              | `DasepClient` 加 `deleteSession(sessionId)` / `listDeletedSessions()` / `clearDeletedSessions(ids)`（返回内联，无需改 types.ts）                  | 修改（DASEP 侧） |
 | 4 | `dasep-desktop/src/components/AiSidebarWorkspaces.tsx`         | 会话行新增「删除」确认弹窗（复用 `ConfirmDialog`）→ `deleteSession` → 本地移除；删除当前打开的会话后**跳回首页**（不再自动新建会话）；**归档 / 撤销归档流程原样保留**                    | 修改（DASEP 侧） |
 | 5 | `dasep-desktop/src/components/SessionRow.tsx` / `workspace/WorkspaceExplorer.tsx` | 会话行菜单新增「删除」（danger + 垃圾桶图标，二次确认）；「归档」「撤销归档」菜单项保留                                  | 修改（DASEP 侧） |
 | 6 | `dasep-storage/src/db/meta-store.ts`                          | `ISessionMetaStore.remove` 从「兼容空操作」改为真删行（`DELETE FROM dasep_session_meta`）；归档流程不调用它，行保留供撤销恢复       | 修改（DASEP 侧） |

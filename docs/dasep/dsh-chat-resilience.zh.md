@@ -38,7 +38,7 @@ DSH 把"打开历史 → 实时跟随 → 向前翻页 → 错误 → 重试 →
 - 30s 等待模型首次回复超时兜底（`MODEL_RESPONSE_TIMEOUT_MS`）+ 通用中文提示。
 - 乐观对账（requestId）。
 - RPC 401 自动重试（`rpc.ts`）。
-- WS 断线**自动重连**（`src/dsh/stream.ts`：close → 稍后重连 → 重发所有活动 `open`）。
+- WS 断线**自动重连**（`src/services/stream.ts`：close → 稍后重连 → 重发所有活动 `open`）。
 
 **差距**（对 DSH）：
 
@@ -56,7 +56,7 @@ DSH 把"打开历史 → 实时跟随 → 向前翻页 → 错误 → 重试 →
 
 ### A. 流 cursor 续传 + gap 自动补齐
 
-- `src/dsh/stream.ts` / `useChatSession.ts` 记录 follow 打开的 `cursor`（`seq`）；重连后比对帧 `cursor` 与已应用的最后 `seq`。
+- `src/services/stream.ts` / `useChatSession.ts` 记录 follow 打开的 `cursor`（`seq`）；重连后比对帧 `cursor` 与已应用的最后 `seq`。
 - 事件帧 `seq` **跳号**（非 `lastSeq+1`）→ 自动用 `client.page` 重拉缺口历史页，`prepend` 式补齐后再继续接收，避免丢中间。
 - 语义对齐 DSH `RemoteJournalStream`：打开快照 + 游标续传 + 缺口补齐 + 连续性断言（页内连续、范围不倒置，违例即终态错误）。
 
@@ -85,7 +85,7 @@ DSH 把"打开历史 → 实时跟随 → 向前翻页 → 错误 → 重试 →
 
 | 方案 | 主要改动文件 |
 |---|---|
-| A | `dasep-desktop/src/dsh/stream.ts`、`dasep-desktop/src/components/chat/useChatSession.ts` |
+| A | `dasep-desktop/src/services/stream.ts`、`dasep-desktop/src/components/chat/useChatSession.ts` |
 | B | `useChatSession.ts`、聊天消息组件（重试本消息）、`modelProfile.friendlyModelError` 复用 |
 | C | `useChatSession.ts`、`components/chat/ChatHistory`（loading/error/空态） |
 | D | `useChatSession.ts#loadMore`（带 turnWindow） |
@@ -104,7 +104,7 @@ DSH 把"打开历史 → 实时跟随 → 向前翻页 → 错误 → 重试 →
 - 首帧之后若模型中途挂住（上游 provider 断流不出帧 / 工具调用卡死 / TCP 半开），
   `working` 永远是 `true` → 执行块永久停在「思考执行」扫描态。截图里的 1m7s 早过 30s，
   说明定时器已被首帧清掉、随后链路静默 —— 正好落在这个盲区。
-- `src/dsh/stream.ts` 的自动重连**只挂在 `close` 事件**上：休眠 / 切网 / 页面冻结后的半开
+- `src/services/stream.ts` 的自动重连**只挂在 `close` 事件**上：休眠 / 切网 / 页面冻结后的半开
   socket，`readyState` 仍是 `OPEN` 且 `close` 永不到来 → 永不重连。
 
 **F. 帧级「链路静默」看门狗**（`useChatSession.ts`）
@@ -118,7 +118,7 @@ DSH 把"打开历史 → 实时跟随 → 向前翻页 → 错误 → 重试 →
 - 判死后的出口与 30s 超时一致：`cancel` 后端 → `reviveStreams()` 强断重连 → 清 `working`/`streaming`
   → 中文错误 + 「重试本消息」（已产生的部分文本保留在视图里，不清空）。
 
-**G. 半开连接强断重连**（`src/dsh/stream.ts`、`src/dsh/client.ts`）
+**G. 半开连接强断重连**（`src/services/stream.ts`、`src/services/client.ts`）
 
 - `DshStreamClient.reconnectNow()`：摘掉旧 socket → 立刻新建 → `open` 时重发全部活动流；
   旧 socket 的 `message`/`close` 回调按 socket 身份守卫，不参与重连调度、不重复交付缓冲帧。

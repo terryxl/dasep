@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ICONS } from '../icons'
 import Overlay from '../Overlay'
-import type { DirectoryListing } from '../../dsh/client.ts'
+import type { DirectoryListing } from '../../services/client.ts'
 import styles from '../../styles/directory-browser.module.scss'
 
 interface Props {

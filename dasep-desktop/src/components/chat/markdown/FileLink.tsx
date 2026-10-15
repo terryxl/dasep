@@ -3,8 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import md from "./markdown.module.scss";
 import { useWorkspace } from "../../../hooks/useWorkspace";
-import { createRpcClient } from "../../../dsh/client.ts";
-import { uiLogger } from "../../../dsh/log.ts";
+import { createRpcClient } from "../../../services/client.ts";
+import { uiLogger } from "../../../services/log.ts";
 import type { ReadLocalFileResult } from "dasep-common";
 
 const log = uiLogger("dasep-ui.chat-file-link");

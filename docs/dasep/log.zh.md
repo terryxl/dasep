@@ -250,11 +250,11 @@ WebView 业务代码                        DSH 进程（node）                
 | 契约 | `dasep-common/src/types/dsh-tools.types.ts` | `DASEP_TOOLS_METHODS.writeLog` + `DasepLogEntry/Args/Result`；前端常量走 `dasep-common/dsh-tools` 子路径 |
 | DSH 进程绑定 | `dasep-desktop/host/dasep-logging.ts`（patch `dasep-logging` 行） | **补齐 DSH 进程的 `initDefaultLogger`**——此前只有 host/dev-all 进程绑过，DSH 里 `getDefaultLogger` 全是 console 兜底。**同步建 store 绑定、异步读 app.json 热更配置**（晚绑定会被先跑的桥缓存住 console 兜底）；**必须排在 `dasep-tools` 之前** |
 | 控制器方法 | `dasep-core/src/tools/dasep-tools-controller.ts` | `log/write` 逐条按 `scope` 惰性派生 logger；`op`/`where`/`clientTs` 并入结构化字段；脏数据跳过不炸整批；失败不抛 |
-| 前端模块 | `dasep-desktop/src/dsh/log.ts` | `uiLogger(scope)` / `uiLogError` / `loggedThrowUi` / `errorFields` / `installUiErrorHandlers`（onerror+unhandledrejection）；批量节流（250ms / 每批 ≤100 条）；**pagehide/visibilitychange 用 `navigator.sendBeacon` 兜底**；任何失败只降级 console 并限频告警，绝不影响业务 |
+| 前端模块 | `dasep-desktop/src/services/log.ts` | `uiLogger(scope)` / `uiLogError` / `loggedThrowUi` / `errorFields` / `installUiErrorHandlers`（onerror+unhandledrejection）；批量节流（250ms / 每批 ≤100 条）；**pagehide/visibilitychange 用 `navigator.sendBeacon` 兜底**；任何失败只降级 console 并限频告警，绝不影响业务 |
 
 **入口装配**：`src/main.tsx` 在 React 挂载前 `installUiErrorHandlers()` + 记一条 `startup`。
 
-**防递归铁律**：`src/dsh/rpc.ts` 与 `src/dsh/log.ts` 内部**禁止**调 uiLogger（logger 自身走 RPC，会成环）；
+**防递归铁律**：`src/services/rpc.ts` 与 `src/services/log.ts` 内部**禁止**调 uiLogger（logger 自身走 RPC，会成环）；
 log.ts 对自身 RPC 失败只 `console.warn` 限频提示。
 
 **等级与字段约定**：

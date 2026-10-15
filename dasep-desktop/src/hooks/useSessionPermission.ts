@@ -12,7 +12,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import { createRpcClient } from '../dsh/client.ts'
+import { createRpcClient } from '../services/client.ts'
 import type { SandboxMode } from '../components/chat/PermissionPicker.tsx'
 
 const MODES: readonly SandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access']

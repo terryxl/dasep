@@ -327,9 +327,9 @@ patch 里**不启用** `frontend-static`，改挂我们自己的 `dasep-frontend
 
 | 文件 | 职责 |
 |---|---|
-| `dasep-desktop/src/dsh/types.ts` | 镜像 DSH `session-controller/types.ts` 数据契约（ModelSelection / ModelCatalog / SessionCreate / SessionSelectModel…），不 import 任何 DSH 前端 |
-| `dasep-desktop/src/dsh/rpc.ts` | 标准 unary RPC 传输：`POST /api/<endpoint>`，信封复刻 `client/connection/src/client/rpc.ts` |
-| `dasep-desktop/src/dsh/client.ts` | 语义化方法：`createDshClient`（官方 modelCatalog / createSession / selectModel / listSessions）+ `createDasepClient`（工具 API，channel=dasep），对外统一 `createRpcClient`；端点名 + args 包装集中管理 = **后续所有功能调后端的唯一入口** |
+| `dasep-desktop/src/services/types.ts` | 镜像 DSH `session-controller/types.ts` 数据契约（ModelSelection / ModelCatalog / SessionCreate / SessionSelectModel…），不 import 任何 DSH 前端 |
+| `dasep-desktop/src/services/rpc.ts` | 标准 unary RPC 传输：`POST /api/<endpoint>`，信封复刻 `client/connection/src/client/rpc.ts` |
+| `dasep-desktop/src/services/client.ts` | 语义化方法：`createDshClient`（官方 modelCatalog / createSession / selectModel / listSessions）+ `createDasepClient`（工具 API，channel=dasep），对外统一 `createRpcClient`；端点名 + args 包装集中管理 = **后续所有功能调后端的唯一入口** |
 | `dasep-desktop/src/App.tsx` + `styles.css` | 首页「设置模型」UI：状态横幅、默认模型卡片、分组目录、失败 provider、RPC 链路日志面板（风格沿用 `design/settings.html`） |
 | `dasep-desktop/host/dasep-frontend.ts` | cordis 插件：占 webserver fallback 座位 + `/` 走 `authorizeIndex`（token→cookie 交换）+ 静态直出（MIME 表 + 路径越界 403；**静态缺失静默 404、不落日志**）+ 启动打印 URL（自定义 profile 无 web-runtime，token 唯一出口） |
 | `dasep-desktop/host/dasep-frontend.patch.yml` | overlay：webserver(**18818**，被占用时由 dev-all 顺延探测) + workspace + session-controller + file-upload + connection + dasep-frontend |
@@ -439,7 +439,7 @@ dist 未 build 时仍落 error 告警。
 ## 11. 标准 DSH 调用范式（后续功能照抄）
 
 ```
-页面（App.tsx）                src/dsh/client.ts            src/dsh/rpc.ts            DSH
+页面（App.tsx）                src/services/client.ts       src/services/rpc.ts       DSH
   仅依赖语义方法  ──────►  端点名 + args 包装集中管理  ──►  信封（type/rpcId/method/payload）  ──►  POST /api/<endpoint>
   （不碰线格式）              上游变更只改这一层              校验 rpcId 回显              同源 + cookie
 ```

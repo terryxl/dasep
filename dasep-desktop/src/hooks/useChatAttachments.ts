@@ -10,8 +10,8 @@
 
 import { useCallback, useRef, useState } from "react";
 import type { DshPromptContentPart } from "dasep-common";
-import { uploadFile } from "../dsh/fileUpload.ts";
-import { uiLogger } from "../dsh/log.ts";
+import { uploadFile } from "../services/fileUpload.ts";
+import { uiLogger } from "../services/log.ts";
 
 const log = uiLogger("dasep-ui.chat-attachments");
 

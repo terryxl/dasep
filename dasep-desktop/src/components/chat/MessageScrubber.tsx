@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 import type { RefObject } from "react";
 import chat from "../../styles/chat.module.scss";
-import { tagColorVar, type ChatTag } from "../../data/chatTags";
+import { tagColorVar, type ChatTag } from "../../store/chatTags";
 import type { ChatMessage } from "./useChatSession";
 
 /**

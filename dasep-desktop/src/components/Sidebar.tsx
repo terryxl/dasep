@@ -2,6 +2,7 @@ import { brand } from "../../data/home";
 import shell from "../styles/layout.module.scss";
 import AiSidebarNav from "./AiSidebarNav";
 import AiSidebarApprovals from "./AiSidebarApprovals";
+import AiSidebarTasks from "./AiSidebarTasks";
 import AiSidebarWorkspaces from "./AiSidebarWorkspaces";
 import AiSidebarUser from "./AiSidebarUser";
 
@@ -54,6 +55,10 @@ export default function Sidebar({
         </div>
         <div className={`${shell.navCard} ${shell.apprCard}`}>
           <AiSidebarApprovals />
+        </div>
+        {/* 任务中心（T3）：全局后台任务台账 / 等待审批 / 孤儿任务，默认折叠。 */}
+        <div className={shell.navCard}>
+          <AiSidebarTasks onOpenChat={onOpenChat} />
         </div>
         <div className={`${shell.navCard} ${shell.grow}`}>
           <AiSidebarWorkspaces

@@ -124,6 +124,8 @@ export function apply(ctx: unknown): void {
           sessionId,
           toolName,
           reason,
+          // ⚠️ 关键透传（B0）：callId 让前端/任务中心能把授权条精确锚定到对应 ToolCard。
+          ...(typeof req?.callId === 'string' ? { callId: req.callId } : {}),
           ...(displayReason === undefined ? {} : { displayReason }),
           scope,
           ...(policyAsk === undefined ? {} : { grantKey: policyAsk.grantKey }),

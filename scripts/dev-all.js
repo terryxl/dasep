@@ -134,6 +134,10 @@ const DASEP_HOST_PLUGINS = [
   // 只读档授权问答 answerer（`approval/request` 瀑布 → approval-store pending → 前端授权条）。
   // 与 skill-guard 同进程（carrier 是 agent scope），见 dasep-desktop/host/dasep-approval.ts。
   { id: 'dasep-approval', file: 'dasep-approval.ts' },
+  // 连接器 tool bridge：把 connector-core 的「action → DSH Agent 工具」挂进 DSH（T1/T7/T8 落地点）。
+  // 薄桥（host/dasep-connector-bridge.ts）re-export connector-core 的 apply；host MiniContext 无
+  // ctx.tools → 安全 no-op，工具注册只在 DSH 发生。见 dasep-connector-core/src/tool-bridge.ts。
+  { id: 'dasep-connector-bridge', file: 'dasep-connector-bridge.ts' },
 ]
 
 /** 默认「首页设置模型」行 —— 仅当既有 profile 尚无该行时使用；已有则原样保留用户选择。 */

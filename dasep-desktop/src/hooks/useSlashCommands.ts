@@ -16,13 +16,13 @@
  * 这两个端点无从调用。解析结果与目录都模块级缓存（新鲜期 {@link FRESH_MS}），
  * 多个组件共享、单飞。
  *
- * 端点与类型都在 `src/dsh/client.ts` / `types.ts` 收口，本文件不新增 RPC。
+ * 端点与类型都在 `src/services/client.ts` / `types.ts` 收口，本文件不新增 RPC。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createRpcClient, type RpcClient } from '../dsh/client.ts'
-import type { CommandDescriptor, SkillEntry } from '../dsh/types.ts'
-import { errorFields, uiLogger } from '../dsh/log.ts'
+import { createRpcClient, type RpcClient } from '../services/client.ts'
+import type { CommandDescriptor, SkillEntry } from '../services/types.ts'
+import { errorFields, uiLogger } from '../services/log.ts'
 
 const client: RpcClient = createRpcClient()
 const log = uiLogger('dasep-ui.slash-commands')

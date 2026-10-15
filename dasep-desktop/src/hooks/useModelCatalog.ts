@@ -22,16 +22,16 @@
  * 多个组件同时挂载时共享同一份数据。设置页增删模型后调用
  * {@link invalidateModelCatalog} 立刻作废缓存并叫醒在挂的消费方重取。
  *
- * 端点与类型都已在 `src/dsh/client.ts` / `types.ts` 收口，本文件不新增 RPC。
+ * 端点与类型都已在 `src/services/client.ts` / `types.ts` 收口，本文件不新增 RPC。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createRpcClient, type RpcClient } from '../dsh/client.ts'
+import { createRpcClient, type RpcClient } from '../services/client.ts'
 import type {
   ModelCatalog, ModelCatalogFailure, ModelProviderGroup, ModelSelection,
-} from '../dsh/types.ts'
-import { getModelSelection, setModelSelection } from '../data/modelStore.ts'
-import { errorFields, uiLogger } from '../dsh/log.ts'
+} from '../services/types.ts'
+import { getModelSelection, setModelSelection } from '../store/modelStore.ts'
+import { errorFields, uiLogger } from '../services/log.ts'
 import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups } from '../components/chat/catalogView.ts'
 
 const client: RpcClient = createRpcClient()

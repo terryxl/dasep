@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { createRpcClient } from "../dsh/client.ts";
-import { forkSessionWithTitle } from "../dsh/forkSession.ts";
-import type { SessionListItem } from "../dsh/types.ts";
+import { createRpcClient } from "../services/client.ts";
+import { forkSessionWithTitle } from "../services/forkSession.ts";
+import type { SessionListItem } from "../services/types.ts";
 import { useAutoScrollbar } from "../hooks/useAutoScrollbar";
 import { useWorkspace } from "../hooks/useWorkspace";
 import { ICONS, IconCaret, IconDots, IconPin } from "./icons";
@@ -10,7 +10,7 @@ import shell from "../styles/layout.module.scss";
 import SessionRow, { type SessionRowItem } from "./SessionRow";
 import MoreMenu from "./MoreMenu";
 import ConfirmDialog from "./ConfirmDialog";
-import { errorFields, uiLogger } from "../dsh/log.ts";
+import { errorFields, uiLogger } from "../services/log.ts";
 import {
   useSessionList,
   markSessionDeleted,
@@ -19,10 +19,10 @@ import {
   setSessionLocallyPinned,
   setSessionLocallyTitle,
   refreshSessionList,
-} from "../data/sessionListStore";
-import { sessionDisplayTitle } from "../data/sessionTitle";
-import { resolveSessionRowState, useSessionActivity } from "../data/sessionActivityStore";
-import { toast } from "../data/toastStore";
+} from "../store/sessionListStore";
+import { sessionDisplayTitle } from "../store/sessionTitle";
+import { resolveSessionRowState, useSessionActivity } from "../store/sessionActivityStore";
+import { toast } from "../store/toastStore";
 
 /**
  * 左侧菜单第三卡片：工作空间模块（「置顶任务」+ 真实工作空间列表）。

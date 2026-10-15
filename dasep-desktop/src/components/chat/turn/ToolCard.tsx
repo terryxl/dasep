@@ -26,8 +26,9 @@ import type { ToolCallNode } from "../projection/chatProjection";
 import { summarizeToolArgs, toolCategory, type ToolCategory } from "../projection/processGroups";
 import { JsonTree, tryParseJson } from "../markdown/JsonTree";
 import { MarkdownText } from "../markdown/MarkdownText";
-import type { ProcessDisplayMode } from "../../../data/thinkingChainStore";
+import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
 import type { ApprovalAskView } from "dasep-common";
+import { usePendingFocusCallId, clearFocusTool } from "../../../store/toolFocusStore";
 
 /** 摘要截断上限（字素簇；末尾「…」计入上限，对齐 DSH 160）。 */
 const SUMMARY_MAX_CLUSTERS = 160;
@@ -164,8 +165,35 @@ function ToolCard({ tool, mode, active = false, ask, onRespond, showApproval = t
     onRespond?.(ask.id, allow);
   };
 
+  // T13 / 点任务行→定位 ToolCard：本卡片 callId 命中一次性焦点请求时，滚动进视口 + 高亮 2.5s。
+  const rootRef = useRef<HTMLDivElement>(null);
+  const focusCallId = usePendingFocusCallId();
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    if (focusCallId === null || focusCallId !== tool.callId) return;
+    const el = rootRef.current;
+    if (el === null) return;
+    // 等一帧确保刚切换的会话已完成布局，再平滑滚动到卡片中部。
+    const raf = requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    setFocused(true);
+    const t = window.setTimeout(() => {
+      setFocused(false);
+      clearFocusTool();
+    }, 2500);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [focusCallId, tool.callId]);
+
   return (
-    <div className={`${chat.toolCard} ${chat[getCLs("toolCard", phase.cls)]}`}>
+    <div
+      ref={rootRef}
+      className={`${chat.toolCard} ${chat[getCLs("toolCard", phase.cls)]}${focused ? ` ${chat.toolCardFocused}` : ""}`}
+      data-tool-callid={tool.callId}
+    >
       <div
         className={chat.toolCardHead}
         role="button"

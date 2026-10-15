@@ -1,5 +1,5 @@
 import { useToasts } from "../hooks/useToasts";
-import { dismissToast, type ToastKind } from "../data/toastStore";
+import { dismissToast, type ToastKind } from "../store/toastStore";
 import { ICONS } from "./icons";
 import styles from "../styles/toast.module.scss";
 

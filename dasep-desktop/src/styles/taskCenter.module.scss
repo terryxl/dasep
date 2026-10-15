@@ -1,0 +1,454 @@
+/* 任务中心面板（components/TaskCenterPanel.tsx）—— 跟随侧栏卡片的紧凑样式。
+   不复用 layout.module.scss（那是壳布局的类名空间），独立模块避免耦合。 */
+
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.title {
+  font-weight: 600;
+}
+
+.counts {
+  color: var(--text-dim, #8a8f98);
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.refreshBtn {
+  border: none;
+  background: transparent;
+  color: var(--text-dim, #8a8f98);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+
+  &:hover {
+    background: var(--hover, rgba(128, 128, 128, 0.15));
+  }
+}
+
+.degraded {
+  color: var(--warn, #d97706);
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(217, 119, 6, 0.12);
+}
+
+.errLine {
+  color: var(--text-dim, #8a8f98);
+  font-size: 11px;
+  margin-top: 2px;
+  word-break: break-all;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sectionTitle {
+  color: var(--text-dim, #8a8f98);
+  font-size: 11px;
+  margin-top: 4px;
+}
+
+.empty {
+  color: var(--text-dim, #8a8f98);
+  padding: 6px 4px;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.groupTitle {
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text, #e6e6e6);
+  font-weight: 600;
+  padding: 4px 4px 2px;
+  cursor: pointer;
+  border-radius: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  &:hover {
+    background: var(--hover, rgba(128, 128, 128, 0.15));
+  }
+}
+
+.jobRow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 0 2px 10px;
+  min-width: 0;
+}
+
+.jobLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-dim, #8a8f98);
+
+  &.running {
+    background: #22c55e;
+    box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+  }
+
+  &.stopping {
+    background: #eab308;
+  }
+
+  &.completed {
+    background: #22c55e;
+  }
+
+  &.killed {
+    background: #8a8f98;
+  }
+
+  &.failed {
+    background: #ef4444;
+  }
+
+  &.waiting {
+    background: #eab308;
+    box-shadow: 0 0 0 3px rgba(234, 179, 8, 0.18);
+  }
+}
+
+.jobLabel {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text, #e6e6e6);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  &:hover {
+    background: var(--hover, rgba(128, 128, 128, 0.15));
+  }
+}
+
+.progress {
+  color: var(--accent, #3b82f6);
+  flex: none;
+}
+
+.elapsed {
+  color: var(--text-dim, #8a8f98);
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge {
+  flex: none;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+
+  &.completed {
+    color: #22c55e;
+    background: rgba(34, 197, 94, 0.12);
+  }
+
+  &.killed {
+    color: var(--text-dim, #8a8f98);
+    background: rgba(128, 128, 128, 0.12);
+  }
+
+  &.failed {
+    color: #ef4444;
+    background: rgba(239, 68, 68, 0.12);
+  }
+}
+
+.stopBtn {
+  flex: none;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  background: transparent;
+  color: #ef4444;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.12);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+.outputBox {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  background: var(--code-bg, rgba(128, 128, 128, 0.08));
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text, #e6e6e6);
+}
+
+.outputLossy {
+  color: var(--warn, #d97706);
+  margin-bottom: 4px;
+}
+
+.outputGone {
+  color: var(--text-dim, #8a8f98);
+}
+
+.pendingRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text, #e6e6e6);
+  padding: 3px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  min-width: 0;
+  text-align: left;
+
+  &:hover {
+    background: var(--hover, rgba(128, 128, 128, 0.15));
+  }
+}
+
+.pendingTool {
+  font-weight: 600;
+  flex: none;
+}
+
+.pendingSession {
+  color: var(--text-dim, #8a8f98);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.orphanRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 2px 10px;
+  min-width: 0;
+}
+
+.orphanNote {
+  color: var(--text-dim, #8a8f98);
+  flex: none;
+  font-size: 11px;
+}
+
+/* ── T6 看门狗：卡住段位（② stale 黄 / ③ overdue 红）──
+   配色复用 stopBtn 的红、stopping dot 的黄，保持面板里只有这两种警示色。 */
+.badge {
+  &.stale {
+    color: #eab308;
+    background: rgba(234, 179, 8, 0.14);
+  }
+
+  &.overdue {
+    color: #ef4444;
+    background: rgba(239, 68, 68, 0.14);
+  }
+}
+
+/* job 行的段位点：把「可能卡住」也反映到圆点上（列表扫一眼就能发现）。 */
+.dot {
+  &.stale {
+    background: #eab308;
+    box-shadow: 0 0 0 3px rgba(234, 179, 8, 0.18);
+  }
+
+  &.overdue {
+    background: #ef4444;
+    box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18);
+  }
+}
+
+/* ── T5 闸门：控制行 + 排队桶 ──
+   「排队」不是拒绝：超额只是等槽位，所以这一节默认就该看得见（有排队才显示）。 */
+.gateRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 4px;
+  min-width: 0;
+  color: var(--text-dim, #8a8f98);
+  font-size: 11px;
+}
+
+.gateLabel {
+  font-weight: 600;
+  color: var(--text, #e6e6e6);
+}
+
+.gateToggle,
+.gateBtn {
+  border: 1px solid var(--line-soft, rgba(128, 128, 128, 0.3));
+  background: transparent;
+  color: var(--text, #e6e6e6);
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--hover, rgba(128, 128, 128, 0.15));
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+}
+
+/* 闸门关闭：整行降调，避免用户误以为还在限流。 */
+.gateToggleOff {
+  color: var(--text-dim, #8a8f98);
+}
+
+.gateLimit {
+  font-variant-numeric: tabular-nums;
+  color: var(--text, #e6e6e6);
+}
+
+.gateHint {
+  color: var(--text-dim, #8a8f98);
+}
+
+.queueRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 2px 10px;
+  min-width: 0;
+}
+
+.queuePos {
+  flex: none;
+  min-width: 18px;
+  color: var(--text-dim, #8a8f98);
+  font-variant-numeric: tabular-nums;
+}
+
+.queueTitle {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text, #e6e6e6);
+  text-align: left;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  &:hover {
+    background: var(--hover, rgba(128, 128, 128, 0.15));
+  }
+}
+
+// ── T11 排队排序：位次上/下挪一格 ──
+// 中性的描边按钮（与 stopBtn 的红色危险语义区分开）：排序是「无害调整」，不是破坏性动作。
+.moveBtn {
+  flex: none;
+  width: 20px;
+  padding: 1px 0;
+  border: 1px solid var(--line-soft, rgba(128, 128, 128, 0.3));
+  background: transparent;
+  color: var(--text-2, #b6b6b6);
+  font-size: 11px;
+  line-height: 1.4;
+  border-radius: 6px;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--hover, rgba(128, 128, 128, 0.15));
+    color: var(--text, #e6e6e6);
+  }
+
+  &:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+}
+
+// ── T10 失败重跑：中性按钮 → 确认态转警示色 ──
+// 「重跑」不是破坏性操作（它只是把请求填进输入框，不自动发送），所以常态用中性描边；
+// 只有进入确认态才用琥珀色提示"再点一次就真的交接了"。
+.rerunBtn {
+  flex: none;
+  border: 1px solid var(--line-soft, rgba(128, 128, 128, 0.3));
+  background: transparent;
+  color: var(--text-2, #b6b6b6);
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+
+  &:hover {
+    background: var(--hover, rgba(128, 128, 128, 0.15));
+    color: var(--text, #e6e6e6);
+  }
+}
+
+.rerunConfirm {
+  border-color: rgba(239, 159, 39, 0.55);
+  color: #ef9f27;
+
+  &:hover {
+    background: rgba(239, 159, 39, 0.14);
+    color: #ef9f27;
+  }
+}

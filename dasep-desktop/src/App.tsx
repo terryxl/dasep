@@ -2,13 +2,13 @@ import { Suspense, lazy, useEffect, useState } from "react";
 import Layout from "./pages/Layout";
 import Home from "./pages/Home";
 import Chat from "./pages/Chat";
-import SchemaPreview from "./pages/schema-form/SchemaPreview";
+import SchemaPreview from "./pages/schema-preview/SchemaPreview";
 import WorkspaceExplorer from "./components/workspace/WorkspaceExplorer";
 import SettingsModal from "./components/setting/SettingsModal";
 import Toaster from "./components/Toaster";
 import { settingsMenu } from "./components/setting/settingsMenu";
-import { setActiveSession } from "./data/sessionActivityStore";
-import { uiLogger } from "./dsh/log";
+import { setActiveSession } from "./store/sessionActivityStore";
+import { uiLogger } from "./services/log";
 
 // 主页面懒加载：只在切到对应页面时才加载代码 chunk。
 const Market = lazy(() => import("./pages/market/Market"));

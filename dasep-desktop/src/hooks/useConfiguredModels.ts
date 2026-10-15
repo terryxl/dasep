@@ -14,7 +14,7 @@
  * - Embedding / Rerank ← 命名空间 `dasep-models` 的 `models`（dasep 自建，见
  *                         dasep-desktop/host/dasep-models.ts），按 `kind` 分流。
  *
- * ## 写入（照搬原生页的存储语义，见 src/dsh/modelProfile.ts 的逐条对照）
+ * ## 写入（照搬原生页的存储语义，见 src/services/modelProfile.ts 的逐条对照）
  * 1. **一律走 `settings/mutate` 的 path ops**（原生页 `operations.writeSettings` 的唯一形态）：
  *    基准是**存储中的用户段**，只命名看得见的字段 —— 不是从一份部分可见的视图重建整段。
  * 2. **API Key 单独走 `credentials/set`**，引用名 `deriveKeyRef(route)` = `<ROUTE>_API_KEY`。
@@ -34,8 +34,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { createRpcClient, type LlmConfigurableProvider, type RpcClient } from '../dsh/client.ts'
-import { errorFields, uiLogger } from '../dsh/log.ts'
+import { createRpcClient, type LlmConfigurableProvider, type RpcClient } from '../services/client.ts'
+import { errorFields, uiLogger } from '../services/log.ts'
 import {
   SETTINGS_NS,
   type CredentialInfo,
@@ -43,7 +43,7 @@ import {
   type LlmDiscoveredModel,
   type SettingsDescribeValue,
   type SettingsNamespaceView,
-} from '../dsh/types.ts'
+} from '../services/types.ts'
 import {
   DEFAULT_PROTOCOL,
   apiKeyFailure,
@@ -56,7 +56,7 @@ import {
   pathOps,
   profilePath,
   stringAt,
-} from '../dsh/modelProfile.ts'
+} from '../services/modelProfile.ts'
 import {
   buildOrgModels,
   buildPools,
@@ -131,7 +131,7 @@ function messageOf(reason: unknown): string {
 /**
  * 给用户看的探测失败原因：剥掉 dsh RPC 客户端加的那层前缀。
  *
- * 客户端抛的是 `dsh rpc <endpoint>: <宿主原话>`（见 src/dsh/rpc.ts），直接展示会变成
+ * 客户端抛的是 `dsh rpc <endpoint>: <宿主原话>`（见 src/services/rpc.ts），直接展示会变成
  * 「dsh rpc llm/discoverModels: http://…/models answered 401; check the API key」——
  * 前缀对用户毫无意义，宿主那句话才是他要看的。
  */

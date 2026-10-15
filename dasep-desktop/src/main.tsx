@@ -1,11 +1,11 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import { setupDesktopBehaviors } from "./desktop";
-import { initTheme } from "./data/themeStore";
-import { initModelChain } from "./data/modelChainStore";
-import { initProcessDisplay } from "./data/thinkingChainStore";
-import { initUiLogLevel, installUiErrorHandlers, uiLogger } from "./dsh/log";
+import { setupDesktopBehaviors } from "./services/desktop-behaviors";
+import { initTheme } from "./store/themeStore";
+import { initModelChain } from "./store/modelChainStore";
+import { initProcessDisplay } from "./store/thinkingChainStore";
+import { initUiLogLevel, installUiErrorHandlers, uiLogger } from "./services/log";
 import "./styles/variables.scss";
 import "./styles/base.scss";
 

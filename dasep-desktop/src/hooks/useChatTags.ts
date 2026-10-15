@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
-import { getChatTags } from '../data/chatTagsStore'
-import type { ChatTag } from '../data/chatTags'
+import { getChatTags } from '../store/chatTagsStore'
+import type { ChatTag } from '../store/chatTags'
 
 /**
  * 加载聊天标签（真实数据）：config 桥 → `~/.dasep/dasep-desktop/config.yml` 的
- * `chatTags`；缺失回落内置默认（见 src/data/chatTagsStore.ts）。
+ * `chatTags`；缺失回落内置默认（见 src/store/chatTagsStore.ts）。
  * 挂载时拉一次；组件卸载后不再 setState。
  */
 export function useChatTags(): ChatTag[] {

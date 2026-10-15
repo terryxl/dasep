@@ -14,8 +14,8 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { extractClipboardFiles } from "../lib/clipboardFiles.ts";
 import { canReadLocalFiles, filesFromPaths } from "../lib/nativeFilePicker.ts";
-import { errorFields, uiLogger } from "../dsh/log.ts";
-import { toast } from "../data/toastStore.ts";
+import { errorFields, uiLogger } from "../services/log.ts";
+import { toast } from "../store/toastStore.ts";
 
 const log = uiLogger("dasep-ui.composer-paste");
 

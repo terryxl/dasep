@@ -8,8 +8,8 @@ import {
   DEFAULT_CHAT_TAGS,
   tagColorVar,
   type ChatTag,
-} from "../../data/chatTags";
-import { getChatTags, setChatTags } from "../../data/chatTagsStore";
+} from "../../store/chatTags";
+import { getChatTags, setChatTags } from "../../store/chatTagsStore";
 import styles from "../../styles/param-settings.module.scss";
 
 /** 系统配置左侧子菜单：聊天标签 + 缓存管理（后者为占位空页）。 */

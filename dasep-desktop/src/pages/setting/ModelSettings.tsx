@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { errorFields, uiLogger } from "../../dsh/log.ts";
+import { errorFields, uiLogger } from "../../services/log.ts";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import DefaultModels from "../../components/setting/DefaultModels";
 import ModelList from "../../components/setting/ModelList";
@@ -13,8 +13,8 @@ import {
   type SettingProvider,
 } from "../../components/setting/modelCatalog";
 import { useConfiguredModels } from "../../hooks/useConfiguredModels";
-import { getDefaultModels, setDefaultModels, type ModelPicks } from "../../data/modelPicksStore";
-import { friendlyModelError } from "../../dsh/modelProfile.ts";
+import { getDefaultModels, setDefaultModels, type ModelPicks } from "../../store/modelPicksStore";
+import { friendlyModelError } from "../../services/modelProfile.ts";
 import styles from "../../styles/model-settings.module.scss";
 
 /**
@@ -32,7 +32,7 @@ import styles from "../../styles/model-settings.module.scss";
  * 新增 / 编辑 / 删除会写回同一份 settings（落盘即时生效，无需重启 DSH）。
  *
  * 「三个默认模型下拉」的当前选择（用户开会话时实际默认使用的模型）落在桌面端偏好
- * config.yml（`~/.dasep/dasep-desktop/config.yml` 的 `defaultModels`，见 data/modelPicksStore.ts），
+ * config.yml（`~/.dasep/dasep-desktop/config.yml` 的 `defaultModels`，见 store/modelPicksStore.ts），
  * 与「默认工作空间」同桥、重启不丢。每个选择带 `source`(cloud/local) 与 `cap` 元数据，
  * 供打开设置页时与云端对齐（cloud 以企业默认覆盖、local 保留）。全量模型本体仍在 DSH，
  * 这里只存轻量选择，不重复存云端模型。

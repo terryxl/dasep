@@ -24,7 +24,7 @@ import {
 import type { ResourceSpec, SortSpec, UiIntent, ViewConfig } from 'dasep-common/schema'
 import SchemaView from '../../schema-form/SchemaView.tsx'
 import type { ViewActionContext } from '../../schema-form/types.ts'
-import { uiLogger } from '../../dsh/log.ts'
+import { uiLogger } from '../../services/log.ts'
 import styles from '../../styles/schema-preview.module.scss'
 
 const log = uiLogger('dasep-ui.schema-preview')

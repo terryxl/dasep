@@ -1,15 +1,15 @@
 import { useRef, useState } from "react";
 import chat from "../../styles/chat.module.scss";
 import { IconPencil } from "../icons";
-import { createRpcClient } from "../../dsh/client.ts";
-import { errorFields, uiLogger } from "../../dsh/log.ts";
+import { createRpcClient } from "../../services/client.ts";
+import { errorFields, uiLogger } from "../../services/log.ts";
 import {
   refreshSessionList,
   setSessionLocallyTitle,
   useSessionList,
-} from "../../data/sessionListStore";
-import { isPlaceholderTitle, sessionDisplayTitle } from "../../data/sessionTitle";
-import { toast } from "../../data/toastStore";
+} from "../../store/sessionListStore";
+import { isPlaceholderTitle, sessionDisplayTitle } from "../../store/sessionTitle";
+import { toast } from "../../store/toastStore";
 
 const log = uiLogger("dasep-ui.session-title-bar");
 
@@ -50,7 +50,7 @@ export default function SessionTitleBar({ sessionId }: { sessionId: string | nul
     const persisted = (userTitle ?? "").trim();
     // 与「已落库标题」比对，而不是与显示名比对：显示名可能本来就是占位名，
     // 也可能在编辑期间被自动标题改写（那时早先预填的草稿就不是用户想改的名字了）。
-    // 占位名一律拒收 —— 见 data/sessionTitle.ts#isPlaceholderTitle。
+    // 占位名一律拒收 —— 见 store/sessionTitle.ts#isPlaceholderTitle。
     if (!sessionId || !next || next === persisted || isPlaceholderTitle(sessionId, next)) return;
     setSessionLocallyTitle(sessionId, next);
     try {

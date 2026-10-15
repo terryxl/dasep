@@ -8,7 +8,7 @@ import {
   type LibActive,
   type LibItem,
 } from "../../../data/library";
-import { uiLogger } from "../../dsh/log.ts";
+import { uiLogger } from "../../services/log.ts";
 import styles from "../../styles/library.module.scss";
 
 const log = uiLogger("dasep-ui.library");

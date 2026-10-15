@@ -23,12 +23,12 @@
  */
 
 import { useSyncExternalStore } from "react";
-import { createRpcClient } from "../dsh/client.ts";
-import { errorFields, uiLogger } from "../dsh/log.ts";
+import { createRpcClient } from "../services/client.ts";
+import { errorFields, uiLogger } from "../services/log.ts";
 
 const client = createRpcClient();
 const log = uiLogger("dasep-ui.process-display");
-const WHERE = "data/thinkingChainStore.ts";
+const WHERE = "store/thinkingChainStore.ts";
 
 /** 四档展示模式。 */
 export type ProcessDisplayMode = "compact" | "standard" | "detailed" | "verbose";

@@ -19,13 +19,13 @@
  * 日志：所有 catch 分支落 app.log（scope `dasep-ui.chat-tags`，带 op / where / stack）。
  */
 
-import { createRpcClient } from '../dsh/client.ts'
-import { errorFields, uiLogger } from '../dsh/log.ts'
+import { createRpcClient } from '../services/client.ts'
+import { errorFields, uiLogger } from '../services/log.ts'
 import { DEFAULT_CHAT_TAGS, type ChatTag } from './chatTags'
 
 const client = createRpcClient()
 const log = uiLogger('dasep-ui.chat-tags')
-const WHERE = 'data/chatTagsStore.ts'
+const WHERE = 'store/chatTagsStore.ts'
 
 /** config.yml 顶层键。 */
 const CONFIG_KEY = 'chatTags'

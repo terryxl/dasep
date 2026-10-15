@@ -23,12 +23,12 @@
  * `hooks/useConfiguredModels.ts` 只负责取数、写入与 React 状态。
  */
 
-import { SETTINGS_NS, isCloudManagedRef } from '../../dsh/types.ts'
+import { SETTINGS_NS, isCloudManagedRef } from '../../services/types.ts'
 import type {
   CredentialInfo, DasepModelEntry, ModelProviderGroup, ModelSource,
   SettingsDescribeValue, SettingsNamespaceView,
-} from '../../dsh/types.ts'
-import { getPath, hasPath } from '../../dsh/modelProfile.ts'
+} from '../../services/types.ts'
+import { getPath, hasPath } from '../../services/modelProfile.ts'
 import type { ModelCapability, ModelKind, OrgModels, SettingModel, SettingProvider } from './modelCatalog'
 
 /** provider 头像底色（按 id 稳定取色，避免每次渲染跳动）。 */

@@ -32,7 +32,7 @@
  * 挂载见 dasep-frontend.patch.yml 的 `dasep-session-delete` 行。
  *
  * 前端只见 `client.deleteSession(sessionId)` / `listDeletedSessions()` / `clearDeletedSessions(ids)`
- * （src/dsh/client.ts）；channel 常量两端各自维护（与 dasep-workspaces 同款：字符串镜像）。
+ * （src/services/client.ts）；channel 常量两端各自维护（与 dasep-workspaces 同款：字符串镜像）。
  */
 
 import { homedir } from 'node:os'
@@ -111,7 +111,7 @@ function dshHome(): string {
  * 所以「删过」这件事必须由我们自己记住，并在 `session/list` 结果里过滤掉。记录点有两个：
  *   1. 前端 localStorage（即时、但当次页面内有效，且 **1420 / 18818 / Tauri 三个 origin 各一份**）；
  *   2. 这里 —— 落盘到 `<dasep home>/session-tombstones.json`，跨 origin / 跨浏览器 / 清缓存都还在。
- * 前端 union 两者后过滤（见 src/data/sessionListStore.ts）。
+ * 前端 union 两者后过滤（见 src/store/sessionListStore.ts）。
  *
  * 过期（prune）判据由**前端**给：某 id 已不再出现在 `session/list` ⇒ 它真的没了 ⇒
  * 前端调 `clearDeleted` 让这里删掉该条（DSH 重启后活会话消失即触发）。

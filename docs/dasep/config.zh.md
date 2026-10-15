@@ -300,7 +300,7 @@ cfg.schema                                     // 供设置页渲染表单
 
 `dasep-desktop/host/dasep-config.ts`：一个宿主桥，**与 `dasep-workspaces` 同款**——逻辑直接
 放宿主插件内、channel 字符串镜像（`channel = 'dasep-config'`）、**不引任何 DSH 运行时服务**
-（只依赖 node 标准库 + `js-yaml`）。前端经 `src/dsh/client.ts` 的
+（只依赖 node 标准库 + `js-yaml`）。前端经 `src/services/client.ts` 的
 `getDesktopConfig()` / `setDesktopConfig()` 调用（信封风格与 `dasep-tools` 一致）：
 
 - `get` → 返回整份配置对象（缺文件 / 损坏回落 `{}`）；
@@ -332,14 +332,14 @@ overlay 注册在 `dasep-desktop/host/dasep-frontend.patch.yml` 的 `insert`（�
 
 | 键 | 类型 | 说明 |
 | --- | --- | --- |
-| `defaultWorkspace` | `{ path, name?, workspaceId? }` | 默认 / 当前工作空间指针（`src/data/workspaceStore.ts`） |
-| `defaultModels` | `{ llm?, embedding?, rerank? }`，每项 `{ id, source: 'cloud'|'local', cap }` | 三个模型下拉的当前选择；**键缺省 = 跟随企业默认**（`src/data/modelPicksStore.ts`）。`source` 供打开设置页时云端对齐：cloud 以企业默认覆盖、local 保留 |
+| `defaultWorkspace` | `{ path, name?, workspaceId? }` | 默认 / 当前工作空间指针（`src/store/workspaceStore.ts`） |
+| `defaultModels` | `{ llm?, embedding?, rerank? }`，每项 `{ id, source: 'cloud'|'local', cap }` | 三个模型下拉的当前选择；**键缺省 = 跟随企业默认**（`src/store/modelPicksStore.ts`）。`source` 供打开设置页时云端对齐：cloud 以企业默认覆盖、local 保留 |
 
 ### 8.7 调用点（目录指向自检）
 
-- `src/data/workspaceStore.ts`：默认工作空间读写（真源 = `getDesktopConfig().defaultWorkspace`，
+- `src/store/workspaceStore.ts`：默认工作空间读写（真源 = `getDesktopConfig().defaultWorkspace`，
   localStorage 仅作镜像 / 兜底）。
-- `src/data/modelPicksStore.ts` + `src/pages/setting/ModelSettings.tsx`：三个模型下拉，
+- `src/store/modelPicksStore.ts` + `src/pages/setting/ModelSettings.tsx`：三个模型下拉，
   `onChange` **即时 `setDesktopConfig({ defaultModels })`**，落盘即生效、重启不丢。
 
 > 本桥不读 `app.json`、与 `resolveConfigDir()` 无耦合；它只认自身 `config.yml` 路径。所有
@@ -348,7 +348,7 @@ overlay 注册在 `dasep-desktop/host/dasep-frontend.patch.yml` 的 `insert`（�
 
 ### 8.8 与 profile patch（`cordis.patch.yml`）的边界 —— 为什么 `dev-all` 不再整体重写
 
-**存入位置**：DSH 原生「设置 → 模型」页与我们前端（`src/dsh/modelProfile.ts`，原生逻辑逐条移植）
+**存入位置**：DSH 原生「设置 → 模型」页与我们前端（`src/services/modelProfile.ts`，原生逻辑逐条移植）
 写的是**同一处** —— settings 服务 → `configEditor` → `profileContext.patchPath`，即
 `~/.dasep/dsh/profiles/dasep/cordis.patch.yml`。**我们与 DSH 原生完全一致，没有另存一份。**
 

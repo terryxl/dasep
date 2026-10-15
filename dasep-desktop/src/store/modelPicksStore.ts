@@ -22,14 +22,14 @@
  * 日志：所有 catch 分支落 app.log（scope `dasep-ui.model-picks`，带 op / where / stack）。
  */
 
-import { createRpcClient } from '../dsh/client.ts'
-import { errorFields, uiLogger } from '../dsh/log.ts'
+import { createRpcClient } from '../services/client.ts'
+import { errorFields, uiLogger } from '../services/log.ts'
 import type { ModelCapability } from '../components/setting/modelCatalog'
-import type { ModelSource } from '../dsh/types.ts'
+import type { ModelSource } from '../services/types.ts'
 
 const client = createRpcClient()
 const log = uiLogger('dasep-ui.model-picks')
-const WHERE = 'data/modelPicksStore.ts'
+const WHERE = 'store/modelPicksStore.ts'
 
 /** localStorage 镜像键（只读兜底 / 写前同步）。 */
 const MIRROR_KEY = 'dasep.defaultModels'

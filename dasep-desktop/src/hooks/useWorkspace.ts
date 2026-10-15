@@ -3,12 +3,12 @@
  *
  * 数据来源（全部走 DSH 接口）：
  * - **历史列表** = 「已登记的 N 个工作空间」：DSH 工作空间注册表（host 桥
- *   `dasep-workspaces` → `ctx.workspaceRegistry.list()`，见 src/dsh/client.ts 的
+ *   `dasep-workspaces` → `ctx.workspaceRegistry.list()`，见 src/services/client.ts 的
  *   `listWorkspaces`）。只有当 `workspace/create` **创建/登记过**的目录才在列
  *   （display order 新登记在前）。旧口径（会话 cwd 反推）只认「开过会话」，
  *   会话攒出来的目录（如 dev 环境被 `process.cwd()` 挂上会话的仓库目录）不算工作空间。
  * - **当前/默认工作空间** = DSH settings 文档里的指针（`dasep-models.defaultWorkspace`，
- *   见 src/data/workspaceStore.ts；localStorage 只作镜像兜底）。创建会话时把
+ *   见 src/store/workspaceStore.ts；localStorage 只作镜像兜底）。创建会话时把
  *   它作为 `cwd` 传下去，会话就会归到该工作空间下。
  * - **登记** = 新选目录时调 `workspace/create`，工作空间本体由 DSH storageDomain 落库。
  *
@@ -30,15 +30,15 @@
  */
 
 import { useEffect, useSyncExternalStore } from 'react'
-import { createRpcClient, workspacePathKey } from '../dsh/client.ts'
-import type { DirectoryListing, WorkspaceView } from '../dsh/client.ts'
+import { createRpcClient, workspacePathKey } from '../services/client.ts'
+import type { DirectoryListing, WorkspaceView } from '../services/client.ts'
 import {
   getDefaultWorkspace,
   setDefaultWorkspace,
   type CurrentWorkspace,
-} from '../data/workspaceStore.ts'
+} from '../store/workspaceStore.ts'
 import { pickFolderNative } from '../lib/nativeFolderPicker.ts'
-import { errorFields, uiLogger } from '../dsh/log.ts'
+import { errorFields, uiLogger } from '../services/log.ts'
 
 /**
  * 目录浏览器的用途：

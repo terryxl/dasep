@@ -28,7 +28,7 @@ import {
   refreshSessionList,
   subscribeSessionList,
 } from "./sessionListStore";
-import type { SessionListItem } from "../dsh/types.ts";
+import type { SessionListItem } from "../services/types.ts";
 
 /** localStorage 键：会话 id → 已读水位（updatedAt）。 */
 const LS_KEY = "dasep.session-last-read";

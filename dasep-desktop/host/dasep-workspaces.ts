@@ -13,7 +13,7 @@
  * `process.cwd()` 带上会话的仓库目录）不入列 —— 这正是「只要创建了就展示出来」
  * 与旧「只要用过（开过会话）才显示」的差别所在。
  *
- * 前端只见 `client.listWorkspaces()`（src/dsh/client.ts）；channel 常量两端各自
+ * 前端只见 `client.listWorkspaces()`（src/services/client.ts）；channel 常量两端各自
  * 维护（与 SETTINGS_CHANNEL 同款：字符串镜像，不引 common 包）。
  */
 

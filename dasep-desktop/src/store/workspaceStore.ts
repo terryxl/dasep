@@ -18,12 +18,12 @@
  * 写失败与桥失败是「配置没保存住」的信号，记 warn。
  */
 
-import { createRpcClient } from '../dsh/client.ts'
-import { errorFields, uiLogger } from '../dsh/log.ts'
+import { createRpcClient } from '../services/client.ts'
+import { errorFields, uiLogger } from '../services/log.ts'
 
 const client = createRpcClient()
 const log = uiLogger('dasep-ui.workspace')
-const WHERE = 'data/workspaceStore.ts'
+const WHERE = 'store/workspaceStore.ts'
 
 /** localStorage 镜像键（只读兜底 / 写前同步）。 */
 const MIRROR_KEY = "dasep.currentWorkspace"

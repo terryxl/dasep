@@ -17,7 +17,11 @@ config:
   max_backoff_ms:
     type: number
     default: 30000
-    description: 退避上限
+    description: 退避上限（T8：单次退避等待的硬上限；Retry-After 超过它即放弃重试）
+  retry_total_budget_ms:
+    type: number
+    default: 180000
+    description: 重试总时长预算（T8 护栏：超出即放弃剩余重试，防重试风暴）
   per_instance_qps:
     type: number
     default: 5

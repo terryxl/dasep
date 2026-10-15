@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useModelCatalog } from "../../hooks/useModelCatalog";
 import { ICONS, IconCaret } from "../icons";
 import home from "../../styles/home.module.scss";
-import { friendlyModelError } from "../../dsh/modelProfile.ts";
+import { friendlyModelError } from "../../services/modelProfile.ts";
 
 /**
  * 模型选择：工具条最右。

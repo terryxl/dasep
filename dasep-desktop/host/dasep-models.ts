@@ -277,7 +277,7 @@ export const Config = z.object({
    * 设置·通用 → 默认工作空间（与聊天窗共用同一个「当前工作空间」指针）。
    *
    * 放这里与 `models` 同落 settings.yaml（DSH 存储，写即生效、无需重启）；
-   * navigator 侧 localStorage 只作读取兜底 / 写入镜像，见 src/data/workspaceStore.ts。
+   * navigator 侧 localStorage 只作读取兜底 / 写入镜像，见 src/store/workspaceStore.ts。
    * 工作空间**本体**仍由 `workspace/create` 在 DSH 侧登记，这里只持久化「当前选谁」。
    */
   defaultWorkspace: z.object({

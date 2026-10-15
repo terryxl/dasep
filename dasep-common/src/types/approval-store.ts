@@ -52,6 +52,12 @@ export interface ApprovalAskView {
     sessionId: string
     /** 被拦工具名（write / edit / str_replace_editor / pwsh / bash / web_fetch …）。 */
     toolName: string
+    /**
+     * 本次工具调用的 callId（`ToolCallNode.callId`，来自模型工具的 `exec.callId`）。
+     * 前端用它把授权条**精确锚定**到会话里对应的 ToolCard（而非退而求其次按 `toolName`
+     * 近似匹配最近的同工具卡片）。沙箱提权等无工具运行时上下文的来源可能没有此值，故可选。
+     */
+    callId?: string
     /** 模型侧原因（skill-guard 的询问文案 / 围栏提权的 justification）。 */
     reason: string
     /** 展示文案（zh/en；前端优先取 zh）。 */
@@ -186,6 +192,8 @@ function prunePolicyAsks(): void {
 export function askForApproval(ask: {
     sessionId: string
     toolName: string
+    /** 本次工具调用的 callId（B0：前端精确锚定 ToolCard 用）。无则忽略。 */
+    callId?: string
     reason: string
     displayReason?: { readonly en: string; readonly [locale: string]: string }
     /** 作用域；给 `'turn'` 时必须同时给 `grantKey`，否则按 `'once'` 处理。 */
@@ -203,6 +211,7 @@ export function askForApproval(ask: {
         id,
         sessionId: ask.sessionId,
         toolName: ask.toolName,
+        ...(ask.callId === undefined ? {} : { callId: ask.callId }),
         reason: ask.reason,
         ...(ask.displayReason === undefined ? {} : { displayReason: ask.displayReason }),
         askedAt: Date.now(),

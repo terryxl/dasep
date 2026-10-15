@@ -38,7 +38,7 @@ import StepRow from "./StepRow";
 import ToolCard from "./ToolCard";
 import type { ProcessGroup, ProcessMember } from "../projection/processGroups";
 import type { ProjectionUsage } from "../projection/chatProjection";
-import type { ProcessDisplayMode } from "../../../data/thinkingChainStore";
+import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
 import type { ApprovalAskView } from "dasep-common";
 
 interface ExecutionBlockProps {
@@ -172,7 +172,12 @@ const GroupMember = memo(function GroupMember({
   onRespondApproval: ExecutionBlockProps["onRespondApproval"];
 }) {
   if (member.kind === "tool") {
-    const ask = approvalAsk?.find((a) => a.toolName === member.tool.name) ?? null;
+    // B0：优先按 callId 精确匹配（授权条锚定到具体 ToolCard）；
+    // 兜底按 toolName（callId 缺失的旧来源 / 沙箱提权等无运行时上下文时使用）。
+    const ask =
+      approvalAsk?.find((a) => a.callId !== undefined && a.callId === member.tool.callId) ??
+      approvalAsk?.find((a) => a.toolName === member.tool.name) ??
+      null;
     return (
       <ToolCard
         tool={member.tool}

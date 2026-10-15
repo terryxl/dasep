@@ -12,7 +12,7 @@
  */
 
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { errorFields, uiLogger } from '../dsh/log.ts'
+import { errorFields, uiLogger } from '../services/log.ts'
 
 /**
  * 打开系统文件夹选择器。

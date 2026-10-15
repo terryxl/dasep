@@ -15,12 +15,14 @@ import { useMessageSelection, type SelectionMode } from "../components/chat/mess
 import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
 import PermissionAskBar from "../components/chat/PermissionAskBar";
 import ConfirmDialog from "../components/ConfirmDialog";
-import { toast } from "../data/toastStore";
-import { useModelChainEnabled } from "../data/modelChainStore";
-import { refreshSessionList } from "../data/sessionListStore";
-import { createRpcClient } from "../dsh/client.ts";
+import { toast } from "../store/toastStore";
+import { useModelChainEnabled } from "../store/modelChainStore";
+import { refreshSessionList } from "../store/sessionListStore";
+import { createRpcClient } from "../services/client.ts";
+// T10：任务中心「重跑」交接过来的待填文本（一次性通道，见 store/taskRerun.ts）。
+import { consumeRerun, useRerunRequest } from "../store/taskRerun.ts";
 import type { MessageMetaRow } from "dasep-common";
-import { errorFields, uiLogger } from "../dsh/log";
+import { errorFields, uiLogger } from "../services/log";
 
 const log = uiLogger("dasep-ui.chat-view");
 
@@ -167,6 +169,22 @@ export default function Chat({
     setText(value);
     inputRef.current?.focus();
   };
+
+  /**
+   * T10：任务中心点「重跑」后把请求交接过来 —— **切到该会话 + 填进输入框 + 聚焦**。
+   *
+   * ⚠️ 刻意**不自动发送**：重跑会消耗 token，且可能重复副作用（T7 的幂等键在工具层，
+   * job 层判不了），所以由用户过目/修改后自己回车 —— 见 store/taskRerun.ts 文件头。
+   * 若交接的目标不是当前会话（App 正在切），本 effect 静默跳过，等 sessionId 到位再消费。
+   */
+  const pendingRerun = useRerunRequest();
+  useEffect(() => {
+    if (pendingRerun === null || sessionId === null) return;
+    if (pendingRerun.sessionId !== sessionId) return;
+    setText(pendingRerun.text);
+    inputRef.current?.focus();
+    consumeRerun();
+  }, [pendingRerun, sessionId]);
 
   // 引用回复：把该条消息作为下一条提问的引用上下文 —— 先在上边框的引用条里展示，
   // 发送时由 encodeQuote 编码成 <quote> 文本块随正文一起提交（DSH 只接受 text 片，
@@ -388,7 +406,23 @@ export default function Chat({
             inputRef={inputRef}
             onPickQuick={pickQuick}
             hideQuickbar
-            askBar={<PermissionAskBar rpc={rpc} sessionId={session.sessionId} />}
+            askBar={
+              <>
+                {/* T5 并发闸门：排队中显示位次 + 取消入口（「排队」不是拒绝，空出槽位即自动发送）。 */}
+                {session.gateQueue ? (
+                  <div className={chat.queueBar}>
+                    <span className={chat.queueSpinner} aria-hidden />
+                    <span className={chat.queueText}>
+                      排队中 · 前面还有 {session.gateQueue.position} 个任务在跑（全局并发已满，空出槽位即自动发送）
+                    </span>
+                    <button type="button" className={chat.queueCancel} onClick={session.cancelGate}>
+                      取消排队
+                    </button>
+                  </div>
+                ) : null}
+                <PermissionAskBar rpc={rpc} sessionId={session.sessionId} />
+              </>
+            }
             onOpenSettings={onOpenSettings}
             sessionId={session.sessionId}
             busy={session.streaming || session.working}
@@ -408,7 +442,11 @@ export default function Chat({
                   chars: payload.length,
                 },
               });
-              void session.submit(payload);
+              // 提交失败（含排队被用户取消）→ 把正文还给输入框：Composer 在 onSend 后已立刻清空，
+              // 不还原就等于用户白打一遍（与 onRegenerate 的 false 语义一致：false = 未能提交）。
+              void session.submit(payload).then((ok) => {
+                if (!ok) setText(payload);
+              });
             }}
             quote={
               quote

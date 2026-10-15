@@ -4,14 +4,14 @@ import Segmented from "../../components/setting/Segmented";
 import WorkspaceFlow from "../../components/chat/WorkspaceFlow";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { useTheme } from "../../hooks/useTheme";
-import { useModelChainEnabled, setModelChainEnabled } from "../../data/modelChainStore";
+import { useModelChainEnabled, setModelChainEnabled } from "../../store/modelChainStore";
 import {
   useProcessDisplayMode,
   setProcessDisplayMode,
   PROCESS_DISPLAY_MODES,
   type ProcessDisplayMode,
-} from "../../data/thinkingChainStore";
-import type { ThemeChoice } from "../../data/themeStore";
+} from "../../store/thinkingChainStore";
+import type { ThemeChoice } from "../../store/themeStore";
 import { ICONS } from "../../components/icons";
 import styles from "../../styles/model-settings.module.scss";
 
@@ -28,7 +28,7 @@ const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
  * 默认工作空间复用聊天窗的整套 WorkspaceFlow（历史列表 / 创建项目 / 目录浏览器，
  * 同一份 useWorkspace 单例）；按钮只做锚点 + 浮层开关。
  * 默认工作空间的持久化走 DSH settings（dasep-models.defaultWorkspace），见
- * src/data/workspaceStore.ts —— 与聊天窗创建/登记的工作空间同一份 DSH 存储。
+ * src/store/workspaceStore.ts —— 与聊天窗创建/登记的工作空间同一份 DSH 存储。
  */
 export default function GeneralSettings() {
   const { choice, set: setTheme } = useTheme();

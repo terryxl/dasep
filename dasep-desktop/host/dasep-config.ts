@@ -7,7 +7,7 @@
  * 不该绕道 DSH，于是落到**独立 yml 文件**，由本宿主桥读写。
  *
  * 机制与 dasep-workspaces 同款：逻辑直接放 host 插件内、channel 字符串镜像、不引任何
- * DSH 运行时服务（只依赖 node 标准库 + yaml）。前端经 src/dsh/client.ts 的
+ * DSH 运行时服务（只依赖 node 标准库 + yaml）。前端经 src/services/client.ts 的
  * getDesktopConfig() / setDesktopConfig() 调用（信封风格与 dasep-tools 一致）。
  *
  * 落盘位置（刻意避开 DSH 管理的 profiles 目录，dev-all 不会重写，重启不丢）：

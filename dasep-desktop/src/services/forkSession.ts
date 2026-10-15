@@ -67,14 +67,14 @@ export async function forkSessionWithTitle(
       await rpc.setSessionTitle(childId, `${title}${FORK_TITLE_SUFFIX}`);
       log.debug('fork 新会话已派生标题', {
         op: 'fork',
-        where: 'dsh/forkSession.ts#forkSessionWithTitle',
+        where: 'services/forkSession.ts#forkSessionWithTitle',
         fields: { sessionId, childId, title: `${title}${FORK_TITLE_SUFFIX}` },
       });
     }
   } catch (err: unknown) {
     log.warn('fork 标题派生失败（不影响 fork 结果）', {
       op: 'fork',
-      where: 'dsh/forkSession.ts#forkSessionWithTitle',
+      where: 'services/forkSession.ts#forkSessionWithTitle',
       fields: { sessionId, childId, error: err instanceof Error ? err.message : String(err) },
     });
   }

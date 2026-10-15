@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createRpcClient } from "../../dsh/client.ts";
+import { createRpcClient } from "../../services/client.ts";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import { ICONS } from "../icons";
 import ConfirmDialog from "../ConfirmDialog";
-import { errorFields, uiLogger } from "../../dsh/log.ts";
+import { errorFields, uiLogger } from "../../services/log.ts";
 import SessionRow, { type SessionRowItem } from "../SessionRow";
 import styles from "../../styles/workspace-explorer.module.scss";
 import {
@@ -14,10 +14,10 @@ import {
   setSessionLocallyPinned,
   setSessionLocallyTitle,
   refreshSessionList,
-} from "../../data/sessionListStore";
-import { sessionDisplayTitle } from "../../data/sessionTitle";
-import { resolveSessionRowState, useSessionActivity } from "../../data/sessionActivityStore";
-import { toast } from "../../data/toastStore";
+} from "../../store/sessionListStore";
+import { sessionDisplayTitle } from "../../store/sessionTitle";
+import { resolveSessionRowState, useSessionActivity } from "../../store/sessionActivityStore";
+import { toast } from "../../store/toastStore";
 
 const log = uiLogger("dasep-ui.workspace-explorer");
 

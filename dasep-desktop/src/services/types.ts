@@ -353,3 +353,194 @@ export interface LlmDiscoveredModel {
   /** 可接受的输入类型（探测到时为 `input` 字段的值）。 */
   readonly inputModalities?: readonly string[]
 }
+
+// ---------------------------------------------------------------------------
+// 任务中心（dasep-task 桥）线上契约
+// ---------------------------------------------------------------------------
+/**
+ * 与 `host/task-center/dasep-job-bridge.ts` 的响应体**字符串镜像**（同 dasep-workspaces
+ * 的 channel 常量约定：两端各自维护、改名必须同步）。消费方：store/taskCenterStore.ts。
+ */
+
+/** JobView 平铺视图（host 端 toClientJob）：owner 平铺为 ownerId。 */
+export interface TaskJobView {
+  readonly id: string
+  readonly kind: string
+  readonly label: string
+  /** 拥有者会话全键（`session-<uuid>`）；无主 job（系统任务）缺省。 */
+  readonly ownerId?: string
+  readonly status: 'running' | 'stopping' | 'completed' | 'killed' | 'failed'
+  readonly progress?: string
+  readonly detail?: string
+  readonly startedAt: number
+  readonly finishedAt?: number
+  readonly output: { readonly total: number; readonly earliest: number }
+  /** T6 看门狗段位（host/task-center/watchdog.ts 的 JobWatchView）；终态 job 不带。 */
+  readonly watch?: TaskWatchView
+}
+
+/**
+ * 三段式看门狗的单 job 视图。
+ * ⚠️ `overdue` 只是**建议**（`suggestKill`）——看门狗**从不自动杀**（长任务合法静默与真卡死
+ * 外部不可区分，误杀不可逆）。
+ */
+export interface TaskWatchView {
+  readonly level: 'ok' | 'stale' | 'overdue'
+  /** 人话原因（直接显示，别自己拼）。 */
+  readonly reason: string
+  readonly outputIdleMs: number
+  readonly progressIdleMs: number
+  readonly elapsedMs: number
+  readonly outputStallMs: number
+  readonly progressStallMs: number
+  readonly deadlineMs: number
+  /** true = 阈值来自心跳声明（T14），而非全局默认。 */
+  readonly declared: boolean
+  readonly suggestKill: boolean
+}
+
+/** 看门狗本拍摘要（list 响应）。 */
+export interface TaskWatchdogSummary {
+  readonly checkedAt: number
+  readonly intervalMs: number
+  readonly staleCount: number
+  readonly overdueCount: number
+  readonly byJob: Readonly<Record<string, TaskWatchView>>
+}
+
+/**
+ * T5 闸门票据（host/task-center/gate.ts 的 GateTicketView）。
+ * `state`：`granted` 已持槽 | `queued` 排队中（看 `position`）| `gone` 票已失效（重启/被回收）。
+ */
+export interface TaskGateTicket {
+  readonly ticket: string
+  readonly sessionId: string
+  readonly label?: string
+  readonly state: 'granted' | 'queued' | 'gone'
+  /** 排队位次（1 = 队首）。 */
+  readonly position?: number
+  readonly enqueuedAt: number
+  readonly grantedAt?: number
+  /** 租约到期时刻：**前端必须在此之前 renew**（默认 120s），否则槽位被回收。 */
+  readonly leaseExpiresAt?: number
+  /**
+   * 当前并发上限。⚠️ `null` = 闸门已关闭（不限制）—— host 端内部是 `Infinity`，但 JSON
+   * 序列化会把 `Infinity` 变 `null`，所以这里如实标注，别按 number 直接用。
+   */
+  readonly limit: number | null
+}
+
+/** T5 闸门状态（面板「排队」桶 + 开关/上限显示）。 */
+export interface TaskGateStatus {
+  readonly enabled: boolean
+  /** 生效上限；`null` = 闸门关闭（不限制）—— JSON 里 `Infinity` 会变 `null`。 */
+  readonly limit: number | null
+  /** true = 上限未显式设置（按 CPU 自动）。 */
+  readonly auto: boolean
+  readonly defaultLimit: number
+  readonly cpuCount: number
+  readonly active: readonly TaskGateTicket[]
+  readonly queue: readonly TaskGateTicket[]
+  readonly stats: {
+    readonly grantedTotal: number
+    readonly queuedTotal: number
+    readonly cancelledTotal: number
+    readonly expiredTotal: number
+  }
+}
+
+/** T4 孤儿投影条目（host/task-center/projection.ts 的 TaskProjectionEntry）。 */
+export interface TaskOrphanedEntry {
+  id: string
+  kind: string
+  label: string
+  ownerId?: string
+  startedAt: number
+  status: TaskJobView['status'] | 'orphaned'
+  lastSeenAt: number
+  progress?: string
+  detail?: string
+  finishedAt?: number
+  orphanedAt?: number
+}
+
+/** `dasep-task/list` 的响应。 */
+export interface TaskListValue {
+  /** jobs 服务是否就绪（false = 桥降级运行）。 */
+  readonly available: boolean
+  readonly jobs: readonly TaskJobView[]
+  readonly orphaned: readonly TaskOrphanedEntry[]
+  /** T6 看门狗本拍摘要（每个 job 的段位在 job.watch 上）。 */
+  readonly watchdog: TaskWatchdogSummary
+  /** T5 闸门状态。 */
+  readonly gate: TaskGateStatus
+  readonly generatedAt: number
+}
+
+/** 输出环的一个 chunk（绝对偏移 + 文本；`gapBefore` = 前面有字节被保留策略裁掉）。 */
+export interface TaskChunkView {
+  readonly at: number
+  readonly text: string
+  readonly channel?: 'stdout' | 'stderr' | 'log'
+  readonly gapBefore?: true
+}
+
+/** `dasep-task/follow` 的响应（非消耗式读；`gone` = job 已消失，按收尾处理）。 */
+export interface TaskFollowValue {
+  readonly jobId: string
+  readonly gone: boolean
+  readonly chunks: readonly TaskChunkView[]
+  /** 下一次读取的绝对偏移（ring 的 total）。 */
+  readonly next: number
+  /** true = from 落在保留窗口之前，前面有字节丢失（UI 要提示「部分输出已丢弃」）。 */
+  readonly lossy: boolean
+  readonly status: TaskJobView['status']
+  readonly settled: boolean
+  readonly detail?: string
+  readonly progress?: string
+  readonly outputTotal?: number
+  readonly outputEarliest?: number
+}
+
+/** `dasep-task/kill` 的响应。⚠️ 三种结果都**不等于**「已停止」——等 list/follow 终态帧。 */
+export interface TaskKillValue {
+  readonly jobId: string
+  /** `requested` 已请求取消 | `already-finished` 早已终态 | `gone` 任务已不存在（幂等成功）。 */
+  readonly result: 'requested' | 'already-finished' | 'gone'
+}
+
+// ---------------------------------------------------------------------------
+// 任务中心（T5 并发闸门）线上契约
+// ---------------------------------------------------------------------------
+/**
+ * `dasep-task/gate/*` 的响应。⚠️ 闸门是**产品策略**、不是 DSH 内核强制：它靠本客户端在
+ * 「发送提问前过闸」生效（`/api` 的 RPC 拦截器被 api-gateway 独占，DASEP 拿不到 RPC 接缝）。
+ */
+
+/** `gate/acquire` 的响应（= TaskGateTicket；`granted` 放行，`queued` 等 renew 被补位）。 */
+export type TaskGateAcquireValue = TaskGateTicket
+
+/** `gate/renew` 的响应（在飞续租 + 排队者轮询补位，同一个方法）。 */
+export type TaskGateRenewValue = TaskGateTicket
+
+/** `gate/release` 的响应。`promoted` = 本次释放后被补位的票（诊断用）。 */
+export interface TaskGateReleaseValue {
+  readonly ok: boolean
+  readonly promoted: string | null
+}
+
+/** `gate/config` 的入参：`limit: null` = 回到按 CPU 自动。 */
+export interface TaskGateConfigInput {
+  readonly enabled?: boolean
+  readonly limit?: number | null
+}
+
+/**
+ * `gate/reorder` 的响应（T11 排队排序）。
+ * `moved:false` 不是错误 —— 票可能已被补位/已取消（那行已经从队列里消失），或已在边界。
+ * `status` 是**变更后的完整状态**，前端直接落快照，不做乐观排序。
+ */
+export interface TaskGateReorderValue {
+  readonly moved: boolean
+  readonly status: TaskGateStatus
+}

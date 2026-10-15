@@ -18,14 +18,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DshFollowFrame, DshJsonValue, DshPromptContentPart } from "dasep-common";
-import { createRpcClient, type RpcClient } from "../../dsh/client.ts";
-import { forkSessionWithTitle } from "../../dsh/forkSession.ts";
-import { autoTitleFromFirstQuestion } from "../../data/sessionTitleAuto";
-import { errorFields, uiLogger } from "../../dsh/log.ts";
-import { refreshSessionList } from "../../data/sessionListStore";
-import { friendlyModelError } from "../../dsh/modelProfile";
-import { getModelSelection } from "../../data/modelStore";
-import { collectChainEnabled } from "../../data/thinkingChainStore";
+import { createRpcClient, type RpcClient } from "../../services/client.ts";
+import { forkSessionWithTitle } from "../../services/forkSession.ts";
+import { autoTitleFromFirstQuestion } from "../../store/sessionTitleAuto";
+import { errorFields, uiLogger } from "../../services/log.ts";
+import { refreshSessionList } from "../../store/sessionListStore";
+import { friendlyModelError } from "../../services/modelProfile";
+import { getModelSelection } from "../../store/modelStore";
+import { collectChainEnabled } from "../../store/thinkingChainStore";
+import { acquireSlot, releaseSlot, startLeaseRenewal } from "../../store/gateAdmission";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import type { ProjectionEvent } from "./projection/chatProjection";
 
@@ -134,6 +135,13 @@ export interface ChatSession {
   retryOpen(): void;
   /** 重试本消息：把最近一次提交的用户文本重新 submit。 */
   retryLastMessage(): Promise<boolean>;
+  /**
+   * T5 并发闸门：当前提交是否在**排队等槽位**（null = 没在排队）。
+   * 非空时 Composer 上方显示「排队中 · 前面还有 N 个任务在跑」+ 取消入口。
+   */
+  gateQueue: { position: number } | null;
+  /** 取消排队（仅排队中有效）：等待被中断，`submit` 返回 false，正文由 Chat.tsx 放回输入框。 */
+  cancelGate(): void;
   /**
    * 新建（或 fork 派生）会话并切换。
    * @param opts.atSeq - 消息级「新会话中继续」：从当前会话 fork 到该消息为止；
@@ -453,6 +461,17 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const [loadingMore, setLoadingMore] = useState(false);
   // 最近一次成功提交、等待回复中/超时未产出的用户文本：供「重试本消息」条件渲染与重发。
   const [retryableText, setRetryableText] = useState<string | null>(null);
+  // ── T5 并发闸门（详见 store/gateAdmission.ts）──
+  // 排队位次（null = 没在排队）：非空时 Composer 上方显示「排队中」条 + 取消入口。
+  const [gateQueue, setGateQueue] = useState<{ position: number } | null>(null);
+  /** 本会话当前持有的槽位票（空串 = 闸门关闭/未过闸）。 */
+  const gateTicketRef = useRef<string>("");
+  /** true = 本轮已经真的开始（prompt 受理）。用来区分「回合结束该释放」与「还没发过」。 */
+  const gateArmedRef = useRef(false);
+  /** 租约续期的停止函数（在飞每 30s 续一次；不续则 host 端 120s 后回收槽位）。 */
+  const gateLeaseStopRef = useRef<(() => void) | null>(null);
+  /** 排队等待的取消信号（用户点「取消排队」→ abort）。 */
+  const gateAbortRef = useRef<AbortController | null>(null);
   // 当前真正 follow 的 sessionId（侧栏选中 / 本地新建统一收敛到这一个）。
   const [activeId, setActiveId] = useState<string | null>(sessionId);
   const activeIdRef = useRef<string | null>(activeId);
@@ -1120,6 +1139,41 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   }, [working, checkIdle]);
 
   /**
+   * T5 闸门：本轮结束（`working` 由 true → false）即停续租并释放槽位。
+   *
+   * ⚠️ 必须用 `gateArmedRef` 区分「本轮真的开始过」与「还没发过消息」——
+   *    否则首次渲染（working=false）就会把刚拿到的票释放掉。
+   * 这条 effect 覆盖**所有**结束路径（正常 turn/end、用户停止、30s 首帧超时、
+   * 90s/15min 静默看门狗强断、提交异常），所以不必在每个 setWorking(false) 处各写一次。
+   */
+  useEffect(() => {
+    if (!gateArmedRef.current) return;
+    if (working) return;
+    gateArmedRef.current = false;
+    gateLeaseStopRef.current?.();
+    gateLeaseStopRef.current = null;
+    const ticket = gateTicketRef.current;
+    gateTicketRef.current = "";
+    if (ticket !== "") void releaseSlot(ticket);
+  }, [working]);
+
+  /**
+   * 卸载（离开聊天页 / 关窗）：只**停续租**，不主动释放。
+   *
+   * 为什么不释放：切走页面时 DSH 里的回合**仍在跑**，释放会低估在飞并发（给别人多放一个槽）。
+   * 不释放也不会泄漏 —— 停续租后 host 端 120s 租约到期自动回收并补位（这就是用租约的原因）。
+   */
+  useEffect(
+    () => () => {
+      gateAbortRef.current?.abort();
+      gateAbortRef.current = null;
+      gateLeaseStopRef.current?.();
+      gateLeaseStopRef.current = null;
+    },
+    [],
+  );
+
+  /**
    * 建立会话实时流（首开 / 断流重连共用）。
    *
    *  - `clearView` 为 true（首开 / 手动重试）：先清空视图状态再开流；
@@ -1391,6 +1445,35 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 会落到 DSH 默认模型。这里先 await 同步完成，保证第一条提问就用用户选中的模型。
         await syncModelToSession(sid);
       }
+      // ── T5 并发闸门：先过闸再发 ────────────────────────────────────────────
+      // 超额是**排队**（不是拒绝）。这里可能挂住数十秒，直到被补位；用户点「取消排队」→
+      // acquireSlot 返回 null → 本函数返回 false → Chat.tsx 把正文放回输入框。
+      // ⚠️ 闸门不可用（桥未挂载 / DSH 未重启 / 网络抖动）时 acquireSlot **直接放行** ——
+      //    限流是产品策略，绝不能因为它挂了就把聊天堵死。
+      // ⚠️ 幂等：同一会话已持票（本轮在跑时又发一条）时后端复用原票，不会重复占位。
+      gateAbortRef.current?.abort();
+      const gateAbort = new AbortController();
+      gateAbortRef.current = gateAbort;
+      let gateTicket = "";
+      try {
+        const admission = await acquireSlot(sid, trimmed, {
+          signal: gateAbort.signal,
+          onPosition: (position) => setGateQueue({ position }),
+        });
+        if (admission === null) {
+          log.info("用户取消排队", {
+            op: "gate",
+            where: "useChatSession.ts#submit",
+            fields: { sessionId: sid },
+          });
+          return false;
+        }
+        gateTicket = admission.ticket;
+        gateTicketRef.current = gateTicket;
+      } finally {
+        if (gateAbortRef.current === gateAbort) gateAbortRef.current = null;
+        setGateQueue(null);
+      }
       const requestId = crypto.randomUUID();
       log.info("发起聊天", {
         op: "send",
@@ -1411,6 +1494,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           mode: "queue",
           content: [{ type: "text", text: trimmed }, ...extra],
         });
+        // T5：本轮已受理 —— 标记 armed（回合结束时才释放）+ 开续租（槽位靠租约保活）。
+        gateArmedRef.current = true;
+        if (gateLeaseStopRef.current === null) gateLeaseStopRef.current = startLeaseRenewal(gateTicket);
         // 发送成功 → 清空附件暂存（失败路径不清除，便于用户移除后重试）。
         onConsumedRef.current?.();
         // 首条提问 → 自动给会话命名：<10 字直接用提问，≥10 字借模型压成 10–15 字。
@@ -1470,6 +1556,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           fields: errorFields(e, { sessionId: sid, requestId }),
         });
         optimisticRef.current = optimisticRef.current.filter((x) => x.id !== optimistic.id);
+        // T5：提交失败且**本轮没真的开始**（没 armed）→ 立刻还槽位（否则要等 120s 租约过期）。
+        // 若本轮已在跑（armed），票属于那个回合，交给回合结束的统一释放，别在这里重复释放。
+        if (gateTicket !== "" && !gateArmedRef.current) {
+          gateTicketRef.current = "";
+          void releaseSlot(gateTicket);
+        }
         // 提交失败多为终态（会话不存在 / 参数错误等）→ 稳定中文文案（复用模型探测的友好错误映射）。
         setError(friendlyModelError(e));
         setErrorKind("error");
@@ -1493,6 +1585,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       log.warn("取消运行失败", { op: "cancel", where: "useChatSession#cancel", fields: errorFields(e) });
     });
   }, [activeId, clearPending]);
+
+  /** T5：取消排队（仅排队中有效）。abort 等待 → acquireSlot 返回 null → submit 返回 false。 */
+  const cancelGate = useCallback(() => {
+    gateAbortRef.current?.abort();
+  }, []);
 
   /** 重试打开会话历史流：错误/断流后重新 follow（对齐 DSH openState 的 error → retry 入口）。 */
   const retryOpen = useCallback(() => {
@@ -1676,6 +1773,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     retryableText,
     submit,
     cancel,
+    /** T5 闸门：排队位次（Composer 上方的「排队中」条）。 */
+    gateQueue,
+    cancelGate,
     loadMore,
     retryOpen,
     retryLastMessage,

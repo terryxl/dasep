@@ -14,9 +14,9 @@
  *    驱逐会话的远端 API，进程内的活会话对象会让 `session/list` 在重启前持续把它返回来。
  */
 import { useEffect, useSyncExternalStore } from "react";
-import { createRpcClient } from "../dsh/client.ts";
-import { createDshStreamClient } from "../dsh/stream.ts";
-import type { SessionListItem } from "../dsh/types.ts";
+import { createRpcClient } from "../services/client.ts";
+import { createDshStreamClient } from "../services/stream.ts";
+import type { SessionListItem } from "../services/types.ts";
 
 /** dasep_session_meta 一行的前端视图（后端 SQLite 列：session_id/pinned/user_title/updated_at/version）。 */
 export interface SessionMetaRow {

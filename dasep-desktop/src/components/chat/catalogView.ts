@@ -31,11 +31,11 @@
  * 独立成文件是为了能脱离浏览器直接断言（见 `.workbuddy/verify-chat-catalog.mjs`）。
  */
 
-import { SETTINGS_NS } from '../../dsh/types.ts'
-import { getPath } from '../../dsh/modelProfile.ts'
+import { SETTINGS_NS } from '../../services/types.ts'
+import { getPath } from '../../services/modelProfile.ts'
 import type {
   ModelCatalogFailure, ModelProviderGroup, SettingsDescribeValue,
-} from '../../dsh/types.ts'
+} from '../../services/types.ts'
 
 /**
  * 从 `settings/describe` 取出用户声明过的 LLM 路由（`llm-pi-ai.providers` 的 key）。

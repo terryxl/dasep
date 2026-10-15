@@ -5,8 +5,8 @@ import {
   type SettingProvider,
 } from "./modelCatalog";
 import styles from "../../styles/model-settings.module.scss";
-import { errorFields, uiLogger } from "../../dsh/log.ts";
-import { friendlyModelError } from "../../dsh/modelProfile.ts";
+import { errorFields, uiLogger } from "../../services/log.ts";
+import { friendlyModelError } from "../../services/modelProfile.ts";
 import ConfirmDialog from "../ConfirmDialog";
 
 /**

@@ -23,7 +23,7 @@
 > `dasep-frontend.patch.yml`
 >
 > 、
-> `dasep-desktop/src/dsh/client.ts`
+> `dasep-desktop/src/services/client.ts`
 >
 > 、
 >
@@ -221,7 +221,7 @@ if (op && asStr(op.op) === "replace") {
 
 ```
 Chat.tsx bulkDelete（多选确认框）
-  └─ rpc.removeMessages(sessionId, messageIds)          # src/dsh/client.ts（channel=dasep-message）
+  └─ rpc.removeMessages(sessionId, messageIds)          # src/services/client.ts（channel=dasep-message）
        └─ POST /api/dasep-message/removeMany            # host/dasep-message-delete.ts（DSH 插件）
             ├─ ctx.sessions.get(sessionId)              # live Session（服务名 'sessions'）
             ├─ 遍历 session.surface.nodes → eventAt(seq) → 按 messageId 定位目标节点
@@ -266,7 +266,7 @@ Chat.tsx bulkDelete（多选确认框）
 
 
 
-* `src/dsh/client.ts`：`removeMessages(sessionId, messageIds)` →
+* `src/services/client.ts`：`removeMessages(sessionId, messageIds)` →
 
   `dasep-message/removeMany`（channel 常量镜像 `DASEP_MESSAGE_DELETE_CHANNEL`）。
 
@@ -297,7 +297,7 @@ Chat.tsx bulkDelete（多选确认框）
 | --------------------------------------------------- | --------------------------------------------------------------- |
 | `dasep-desktop/host/dasep-message-delete.ts`        | **新增**：DSH 插件（removeMany，surface replace 协议）                    |
 | `dasep-desktop/host/dasep-frontend.patch.yml`       | 注册 `dasep-message-delete` 插件行                                   |
-| `dasep-desktop/src/dsh/client.ts`                   | `removeMessages` 方法 + channel 常量                                |
+| `dasep-desktop/src/services/client.ts`                   | `removeMessages` 方法 + channel 常量                                |
 | `dasep-desktop/src/pages/Chat.tsx`                  | `bulkDelete` 改调 `removeMessages`；恢复删除 action + ConfirmDialog 接线 |
 | `dasep-desktop/src/components/chat/ChatHistory.tsx` | 恢复消息行删除按钮 + 菜单「删除」项                                             |
 | `docs/dasep/message-batch-delete.zh.md`             | 本方案文档                                                           |

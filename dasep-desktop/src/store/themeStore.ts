@@ -14,7 +14,7 @@
  * 日志：localStorage 读/写失败分别落 debug / warn（scope `dasep-ui.theme`）。
  */
 
-import { errorFields, uiLogger } from '../dsh/log.ts'
+import { errorFields, uiLogger } from '../services/log.ts'
 
 export type ThemeChoice = "dark" | "light" | "system"
 
@@ -22,7 +22,7 @@ export type ThemeChoice = "dark" | "light" | "system"
 export type ResolvedTheme = "dark" | "light"
 
 const log = uiLogger('dasep-ui.theme')
-const WHERE = 'data/themeStore.ts'
+const WHERE = 'store/themeStore.ts'
 
 const THEME_KEY = "dasep.theme"
 const DEFAULT_THEME: ThemeChoice = "dark"

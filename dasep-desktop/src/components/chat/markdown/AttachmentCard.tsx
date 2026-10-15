@@ -4,8 +4,8 @@ import type { ReadAttachmentResult } from "dasep-common";
 import type { MessageAttachment } from "../useChatSession";
 import md from "./markdown.module.scss";
 import { FileTypeIcon, fileKind } from "./FileTypeIcon";
-import { createRpcClient } from "../../../dsh/client.ts";
-import { uiLogger } from "../../../dsh/log.ts";
+import { createRpcClient } from "../../../services/client.ts";
+import { uiLogger } from "../../../services/log.ts";
 
 const log = uiLogger("dasep-ui.chat-attachment");
 

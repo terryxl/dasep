@@ -2,17 +2,18 @@
  * useApprovalPendings —— 当前会话挂起的授权问答（P1-C）。
  *
  * 与 PermissionAskBar 的职责区分：PermissionAskBar 负责「输入框上方兜底弹条」（自带轮询 +
- * 日志），本 hook 只供**工具卡片内嵌审批按钮**消费（同工具名匹配卡片）——两者读同一 RPC、
- * 幂等，双轮询成本低（approvalPending 是轻量 list 调用）。
+ * 日志），本 hook 只供**工具卡片内嵌审批按钮**消费（callId 优先精确匹配、toolName 兜底）
+ * ——两者读同一 RPC、幂等，双轮询成本低（approvalPending 是轻量 list 调用）。
  *
- * 语义：与 DSH 的 ApprovalRequest.callId 不同，我们的 ApprovalAskView 没有 callId
- * （后端透传暂未落地，见 docs/dasep/model-output-presentation-gap.zh.md P1-C），
- * 前端按 `toolName` 近似匹配最近的同工具 running 卡片；PermissionAskBar 兜底保证
- * 卡片不在视口时审批仍可达。
+ * 语义：B0 已落地，`ApprovalAskView.callId` 由 `host/dasep-approval.ts` 从 `approval/request`
+ * 的 `req.callId` 透传并写入 pending（`dasep-common/src/types/approval-store.ts`）。卡片内审批
+ * 因此能**精确锚定**到对应 ToolCard（`ExecutionBlock` 按 callId 匹配，ToolCard 带
+ * `data-tool-callid`）；callId 缺失的旧来源 / 沙箱提权退而求其次按 `toolName` 近似匹配。
+ * PermissionAskBar 兜底保证卡片不在视口时审批仍可达。
  */
 import { useEffect, useState } from "react";
 import type { ApprovalAskView } from "dasep-common";
-import type { RpcClient } from "../dsh/client";
+import type { RpcClient } from "../services/client";
 
 /** 轮询间隔（ms）。 */
 const POLL_MS = 1000;

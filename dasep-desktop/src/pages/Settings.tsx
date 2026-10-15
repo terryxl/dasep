@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createRpcClient, type RpcClient } from "../dsh/client.ts";
-import { errorFields, uiLogger } from "../dsh/log.ts";
-import type { ModelCatalog, ModelSelection } from "../dsh/types.ts";
+import { createRpcClient, type RpcClient } from "../services/client.ts";
+import { errorFields, uiLogger } from "../services/log.ts";
+import type { ModelCatalog, ModelSelection } from "../services/types.ts";
 import type { UploadDayLogsResult } from "dasep-common";
 import s from "../styles/settings.module.scss";
 

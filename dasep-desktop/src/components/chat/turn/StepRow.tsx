@@ -9,7 +9,7 @@ import { memo, useEffect, useState, type ReactNode } from "react";
 import chat from "../../../styles/chat.module.scss";
 import { ICONS } from "../../icons";
 import type { TurnStep } from "./useTurns";
-import type { ProcessDisplayMode } from "../../../data/thinkingChainStore";
+import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
 
 const KIND_META: Record<TurnStep["kind"] | "thinking", { label: string; icon: ReactNode }> = {
   thinking: { label: "思考过程", icon: ICONS["sparkles"] },

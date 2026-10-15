@@ -111,9 +111,9 @@
 | 产生 `ask` | `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts` | ✅ 读 `config/permission-matrix.json` → `tools/pre-execute` 返回 `allow / deny / ask`；ask 前登记 `registerPolicyAsk(callId, sessionId, grantKey)` |
 | 进程内 store | `dasep-common/src/types/approval-store.ts` | ✅ pending 表 + settle 回调 + 120s 超时（超时=rejected，fail-closed）+ 回合级授权记忆（`noteTurn` / `hasTurnGrant`） |
 | 回答器（answerer） | `dasep-desktop/host/dasep-approval.ts` | ✅ 订阅 `approval/request` 瀑布（`prepend`），`takePolicyAsk(callId)` 分辨「策略询问（turn）」vs「沙箱提权（once）」，调 `askForApproval` 挂 pending |
-| RPC 通道 | `host/dasep-tools.ts` + `src/dsh/client.ts` | ✅ `dasep/approval/pending` / `dasep/approval/respond` |
+| RPC 通道 | `host/dasep-tools.ts` + `src/services/client.ts` | ✅ `dasep/approval/pending` / `dasep/approval/respond` |
 | 对话页 UI | `src/components/chat/PermissionAskBar.tsx` | ✅ 输入框**上方**兜底弹条（轮询 800ms），按 scope 渲染「本回合允许 / 仅本次允许 / 禁止操作」+ 说明行 |
-| 工具卡片内嵌 | `src/components/chat/turn/ToolCard.tsx` L263–278 + `src/data/approvalPendings.ts` | ✅ 同工具名匹配到 pending 时，卡片内渲染「允许 / 拒绝」（P1-C 已落地） |
+| 工具卡片内嵌 | `src/components/chat/turn/ToolCard.tsx` L263–278 + `src/store/approvalPendings.ts` | ✅ 同工具名匹配到 pending 时，卡片内渲染「允许 / 拒绝」（P1-C 已落地） |
 | 审核中心插件 | `dasep-plugins/execution-collaboration/dasep-approval/` | ⬜ **占位**：只有 `cordis.yml`（配置项齐全）+ `ws-inbound.ts`（云端下行消息 → UI 上抛，业务处理待填充） |
 | 审核中心页面 | `src/components/ApprovalCenter.tsx` | ⬜ **纯本地演示**（`data/home.ts` 的假数据 + `useState`），无后端 |
 | 业务策略引擎（四层规则） | — | ⬜ **完全未做** |
@@ -1081,10 +1081,10 @@ approvers:
 | 系统权限闸门（产 `ask`） | `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts` |
 | 进程内 pending / 回合授权 / 策略询问登记 | `dasep-common/src/types/approval-store.ts` |
 | DSH 进程 answerer | `dasep-desktop/host/dasep-approval.ts` |
-| RPC 端点（pending / respond） | `dasep-desktop/host/dasep-tools.ts` + `dasep-desktop/src/dsh/client.ts` |
+| RPC 端点（pending / respond） | `dasep-desktop/host/dasep-tools.ts` + `dasep-desktop/src/services/client.ts` |
 | 输入框上方授权条 | `dasep-desktop/src/components/chat/PermissionAskBar.tsx` |
 | 工具卡片内嵌审批 | `dasep-desktop/src/components/chat/turn/ToolCard.tsx`（L263–278） |
-| pending 轮询 hook | `dasep-desktop/src/data/approvalPendings.ts` |
+| pending 轮询 hook | `dasep-desktop/src/store/approvalPendings.ts` |
 | 审核中心页（待接真数据） | `dasep-desktop/src/components/ApprovalCenter.tsx` |
 | 审核中心插件（占位） | `dasep-plugins/execution-collaboration/dasep-approval/` |
 | 工具调用投影（phase: running） | `dasep-desktop/src/components/chat/projection/chatProjection.ts` |

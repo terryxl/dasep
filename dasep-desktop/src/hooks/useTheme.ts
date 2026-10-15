@@ -1,5 +1,5 @@
 /**
- * useTheme —— 订阅全局主题选择（配合 src/data/themeStore.ts）。
+ * useTheme —— 订阅全局主题选择（配合 src/store/themeStore.ts）。
  *
  * 挂 <html data-theme> 后所有 CSS 令牌即时换肤，颜色计算不在组件里；
  * 这里只供 UI（设置·外观）回显当前选择。
@@ -12,7 +12,7 @@ import {
   subscribeTheme,
   type ResolvedTheme,
   type ThemeChoice,
-} from "../data/themeStore.ts";
+} from "../store/themeStore.ts";
 
 export function useTheme(): {
   /** 用户选择：dark | light | system。 */

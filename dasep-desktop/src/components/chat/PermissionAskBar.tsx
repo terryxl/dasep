@@ -35,10 +35,10 @@
  */
 import { useEffect, useRef, useState } from "react";
 import chat from "../../styles/chat.module.scss";
-import { toast } from "../../data/toastStore";
-import { errorFields, uiLogger } from "../../dsh/log";
+import { toast } from "../../store/toastStore";
+import { errorFields, uiLogger } from "../../services/log";
 import type { ApprovalAskView } from "dasep-common";
-import type { RpcClient } from "../../dsh/client";
+import type { RpcClient } from "../../services/client";
 
 const log = uiLogger("dasep-ui.permission-ask");
 

@@ -18,12 +18,12 @@
  */
 
 import { useSyncExternalStore } from "react";
-import { createRpcClient } from "../dsh/client.ts";
-import { errorFields, uiLogger } from "../dsh/log.ts";
+import { createRpcClient } from "../services/client.ts";
+import { errorFields, uiLogger } from "../services/log.ts";
 
 const client = createRpcClient();
 const log = uiLogger("dasep-ui.model-chain");
-const WHERE = "data/modelChainStore.ts";
+const WHERE = "store/modelChainStore.ts";
 
 /** config.yml 顶层键。 */
 const CONFIG_KEY = "modelChainEnabled";

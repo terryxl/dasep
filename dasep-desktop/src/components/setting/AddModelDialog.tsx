@@ -7,9 +7,9 @@ import {
   type ModelCapability,
   type ModelKind,
 } from "./modelCatalog";
-import { ROUTE_PATTERN, apiKeyFailure, deriveKeyRef, friendlyModelError } from "../../dsh/modelProfile.ts";
+import { ROUTE_PATTERN, apiKeyFailure, deriveKeyRef, friendlyModelError } from "../../services/modelProfile.ts";
 import styles from "../../styles/add-model-dialog.module.scss";
-import { errorFields, uiLogger } from "../../dsh/log.ts";
+import { errorFields, uiLogger } from "../../services/log.ts";
 
 const log = uiLogger("dasep-ui.add-model-dialog");
 

@@ -14,32 +14,32 @@
 - **风格与 DSH 统一**：信封格式与端点命名和官方一致——
   - 请求：`POST /api/dasep/<method>`，body `{ type:'client-request', rpcId, method:'dasep/<ns>/<method>', payload:{ args:{...} } }`
   - 响应：`{ type:'server-response', rpcId, result:{ ok:true, value } | { ok:false, error:{ code, message, details } } }`
-  - 因此页面侧**复用** `src/dsh/rpc.ts` 的解析逻辑，前端无需差异分支。
+  - 因此页面侧**复用** `src/services/rpc.ts` 的解析逻辑，前端无需差异分支。
 - **为什么独立**：DSH 是我们**承载宿主**（vendor 只读），不是我们的业务运行时；
   能力实现放在我们自己的 dasep-core，DSH 插件只做薄装配，未来可平移给 Tauri IPC 等其它宿主。
 
 ## 2. 架构分层（新增功能照此落地）
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│ 页面  dasep-desktop/src/App.tsx  （自研 React，按钮 + 输入 + 回显）  │
-│   │ 只调 src/dsh/client.ts（createRpcClient 统一适配层）            │
-│   ▼                                                                │
-│ src/dsh/client.ts —— createDshClient(官方) + createDasepClient(工具) │
-│   │ POST /api/dasep/<method>   （Vite dev 代理 / 生产同源 18818）    │
-│   ▼                                                                │
-│ DSH webserver（18818）→ prefix 路由 /api/dasep/*                     │
-│   │ ① 鉴权：connection.requestRejection(req)  → 403 栅栏 / 401 无 cookie │
-│   │ ② 由 dasep-tools 插件注册（dasep-desktop/host/dasep-tools.ts）   │
-│   ▼                                                                │
-│ 信封适配（解析 client-request → 分发 → 回 server-response）          │
-│   │                                                                │
-│   ▼                                                                │
-│ 能力实现  dasep-core/src/tools/dasep-tools-controller.ts            │
-│   │（channel/method 表，与宿主解耦；内部调 core 各能力模块）          │
-│   ▼                                                                │
-│ 业务能力  dasep-core/src/logs/upload.ts 等（契约在 dasep-common）     │
-└──────────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────┐
+│ 页面  dasep-desktop/src/App.tsx  （自研 React，按钮 + 输入 + 回显）       │
+│   │ 只调 src/services/client.ts（createRpcClient 统一适配层）             │
+│   ▼                                                                       │
+│ src/services/client.ts —— createDshClient(官方) + createDasepClient(工具) │
+│   │ POST /api/dasep/<method>   （Vite dev 代理 / 生产同源 18818）         │
+│   ▼                                                                       │
+│ DSH webserver（18818）→ prefix 路由 /api/dasep/*                          │
+│   │ ① 鉴权：connection.requestRejection(req)  → 403 栅栏 / 401 无 cookie  │
+│   │ ② 由 dasep-tools 插件注册（dasep-desktop/host/dasep-tools.ts）        │
+│   ▼                                                                       │
+│ 信封适配（解析 client-request → 分发 → 回 server-response）               │
+│   │                                                                       │
+│   ▼                                                                       │
+│ 能力实现  dasep-core/src/tools/dasep-tools-controller.ts                  │
+│   │（channel/method 表，与宿主解耦；内部调 core 各能力模块）              │
+│   ▼                                                                       │
+│ 业务能力  dasep-core/src/logs/upload.ts 等（契约在 dasep-common）         │
+└───────────────────────────────────────────────────────────────────────────┘
 ```
 
 | 层 | 位置 | 职责 |
@@ -48,7 +48,7 @@
 | 能力实现 | `dasep-core/src/tools/dasep-tools-controller.ts` | 方法表 + handler（调 core 能力模块，失败不抛、落日志带 stack） |
 | DSH 装配 | `dasep-desktop/host/dasep-tools.ts` | cordis 插件：`dasepWebServer.register({kind:'prefix', path:'/api/dasep'})`（DSH 官方注册名 `webServer` 经 cordis 注入，插件内 dasep 前缀别名消费）+ **`connection` 鉴权前置**（§4）+ 信封解析 |
 | 注册 | `dasep-desktop/host/dasep-frontend.patch.yml` | overlay 的 `dasep-tools` 行（insert 插件） |
-| 页面适配 | `dasep-desktop/src/dsh/client.ts` + `types.ts` | RpcClient（createRpcClient 组合：DshClient 官方 + DasepClient 工具；页面只碰这一层） |
+| 页面适配 | `dasep-desktop/src/services/client.ts` + `types.ts` | RpcClient（createRpcClient 组合：DshClient 官方 + DasepClient 工具；页面只碰这一层） |
 | 配置传递 | `scripts/dev-all.js` | DSH 子进程注入 `DASEP_CONFIG_DIR`（dev=仓库 config） |
 
 ## 3. 已定义方法
@@ -76,8 +76,8 @@
   - `ts?`：前端产生时刻（落盘行里带 `clientTs`）。
   - `op` / `where` / `clientTs` 会并入落盘行的结构化字段（检索「操作 + 所在文件方法」直接 grep）。
 - **响应 value**（`DasepLogWriteResult`）：`{ ok, written, error? }`——**不抛**；单条脏数据（null / 缺 message）静默跳过，不让整批失败。
-- **前端侧统一入口**：`dasep-desktop/src/dsh/log.ts` 的 `uiLogger(scope)`（批量节流 + console 镜像 + pagehide 时 `sendBeacon` 兜底 + `window.onerror`/`unhandledrejection` 全局拦截）。**业务代码不要直接拼 RPC**，一律 `uiLogger` / `uiLogError` / `loggedThrowUi`。
-- **注意（防递归）**：`src/dsh/rpc.ts` 与 `src/dsh/log.ts` 内部**禁止**再调 uiLogger——logger 自身走 RPC，会成环。
+- **前端侧统一入口**：`dasep-desktop/src/services/log.ts` 的 `uiLogger(scope)`（批量节流 + console 镜像 + pagehide 时 `sendBeacon` 兜底 + `window.onerror`/`unhandledrejection` 全局拦截）。**业务代码不要直接拼 RPC**，一律 `uiLogger` / `uiLogError` / `loggedThrowUi`。
+- **注意（防递归）**：`src/services/rpc.ts` 与 `src/services/log.ts` 内部**禁止**再调 uiLogger——logger 自身走 RPC，会成环。
 
 ## 4. 鉴权：自有路由如何接入 DSH 的 token / cookie 体系
 
@@ -145,7 +145,7 @@ cookie 由 `dasep-frontend` 的 fallback 座位在 `GET /?token=…` 时经 `con
 1. **契约**：`dasep-common/src/types/dsh-tools.types.ts` 加方法常量（`DASEP_TOOLS_METHODS`）+ 请求/响应 DTO；
 2. **能力实现**：`dasep-core/src/tools/dasep-tools-controller.ts` 方法表加一个 handler
    （调 core 已有能力模块；参数校验、失败不抛、落日志带 stack）；
-3. **页面适配**：`dasep-desktop/src/dsh/types.ts` 镜像 DTO → `client.ts` 加一个方法（标准信封一行）；
+3. **页面适配**：`dasep-desktop/src/services/types.ts` 镜像 DTO → `client.ts` 加一个方法（标准信封一行）；
 4. **UI**：`dasep-desktop/src/App.tsx` 加交互区块（参考「日志压缩上传」卡片）；
 5. **验证**：`pnpm dev:all` 后页面实测；或 Node 探针直连（见 §6）；
 6. **文档**：本文件 §3 补方法说明。

@@ -24,7 +24,7 @@
 | **契约 + 编译层** | IR 类型 + `derive-openapi.ts`、`derive-mcp.ts`、`widget-map.ts`（type→widget 默认映射）、`compose.ts`（合并纯函数） | `dasep-common/src/schema/` | 零 React、零 DOM、可序列化 |
 | **渲染层** | `SchemaTable` / `SchemaDetail` / `SchemaForm` / `FieldWidget` + `widgets/*` 原子控件 + `useResource` 取数 hook | `dasep-desktop/src/schema-form/` | 只读 `ResolvedView`，不发请求以外的事件 |
 | **取数/执行桥** | `/api/dasep-views/*`：把 spec 落到真实 tool / http 调用 | `dasep-desktop/host/dasep-views.ts`（新 cordis 插件） | 复用 §4 鉴权（inject `connection` + `requestRejection`） |
-| **前端 RPC 方法** | `listResource` / `getResource` / `invokeOp` / `describeResource` | `dasep-desktop/src/dsh/client.ts`（挂 `DasepClient`） | 相对路径，走 18818 |
+| **前端 RPC 方法** | `listResource` / `getResource` / `invokeOp` / `describeResource` | `dasep-desktop/src/services/client.ts`（挂 `DasepClient`） | 相对路径，走 18818 |
 | **ViewConfig 持久化** | `~/.dasep/dasep-desktop/views/<resourceId>.json` | 走 `dasep-config` 桥（同桌面偏好，避开 dev-all 重写） | 不落 DSH profile patch |
 | **页面挂载** | `pages/Resource.tsx`（列表/详情/表单三态） | `dasep-desktop/src/pages/` | 加进 `App.tsx` 的 page 联合类型 |
 
@@ -794,7 +794,7 @@ node .workbuddy/probe-view-compile.mjs api.json      # 喂真实 OpenAPI 文档
 
 ### 10.7 预览台与验收
 
-预览台 `pages/schema-form/SchemaPreview.tsx` 在一个页面里跑完整条链
+预览台 `pages/schema-preview/SchemaPreview.tsx` 在一个页面里跑完整条链
 （OpenAPI 文档 → `ResourceSpec` → `ResolvedView` → 三种 `PageModel` → `SchemaView`），
 数据是内存假数据，交互全在本地 `setState` 兑现。两个入口：
 

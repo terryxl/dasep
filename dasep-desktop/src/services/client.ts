@@ -36,6 +36,18 @@ import type { OpenFileAtLineResult } from 'dasep-common'
 import type { ReadLocalFileResult } from 'dasep-common'
 import type { SessionMetaRow, MessageMetaRow } from 'dasep-common'
 import type { ApprovalAskView, ApprovalRespondResult } from 'dasep-common'
+// 任务中心线上契约（与 host/task-center/dasep-job-bridge.ts 字符串镜像，见 types.ts 末段）。
+import type {
+  TaskFollowValue,
+  TaskGateAcquireValue,
+  TaskGateConfigInput,
+  TaskGateReleaseValue,
+  TaskGateRenewValue,
+  TaskGateReorderValue,
+  TaskGateStatus,
+  TaskKillValue,
+  TaskListValue,
+} from './types.ts'
 // DSH 聊天 / 实时流 契约（dasep-common 契约层，浏览器安全）。
 import type {
   DshCancelRequest,
@@ -197,6 +209,12 @@ const DASEP_META_CHANNEL = 'dasep-meta'
 const DASEP_SESSION_DELETE_CHANNEL = 'dasep-session'
 /** dasep-message-delete 桥（会话内消息批量删除，/api/dasep-message/*）。 */
 const DASEP_MESSAGE_DELETE_CHANNEL = 'dasep-message'
+/**
+ * dasep-task 桥（任务中心，/api/dasep-task/*）：全局后台任务台账（host 桥直读
+ * ctx.jobs.list() 不传 caller = 全量）+ 单 job 输出流（非消耗式）/ 停止（owner 围栏）。
+ * 线上契约见 src/services/types.ts 末段（与 host/task-center/dasep-job-bridge.ts 字符串镜像）。
+ */
+const DASEP_TASK_CHANNEL = 'dasep-task'
 /** LLM 注册表通道（vendor packages/llm/llm，服务名 `llm`）。 */
 const LLM_CHANNEL = 'llm'
 
@@ -460,7 +478,7 @@ export interface DasepClient {
   /**
    * 把前端操作 / 异常日志批量落盘（`dasep/log/write` → 工具控制器 → `ILogger` → `FileLogStore`）。
    *
-   * 前端（WebView）没有文件系统、没有 `ctx`，这是**唯一**的落盘通道。见 `src/dsh/log.ts`。
+   * 前端（WebView）没有文件系统、没有 `ctx`，这是**唯一**的落盘通道。见 `src/services/log.ts`。
    * @param entries - 日志条目（含 level/scope/message + op/where/fields 定位三件套）。
    * @returns 结果结构（不抛；`ok:false` 时 `error` 有原因）。
    */
@@ -532,6 +550,31 @@ export interface DasepClient {
    * @returns removed=实际移除条数；missing=请求但在当前 surface 找不到的 id（幂等跳过）。
    */
   removeMessages(sessionId: string, messageIds: string[]): Promise<{ removed: number; missing: string[] }>
+  // ----- 任务中心（dasep-task 桥，契约见 src/services/types.ts 末段）-----
+  /** 全局后台任务台账（全量 job + 孤儿投影）；`available:false` = jobs 服务未就绪。 */
+  taskList(): Promise<TaskListValue>
+  /** 非消耗式读一个 job 的输出环（绝对偏移，不影响模型面的消耗式游标）。 */
+  taskFollow(jobId: string, from?: number): Promise<TaskFollowValue>
+  /** 停止一个 job；返回值不是「已停止」，等 taskList 终态帧再更新 UI。 */
+  taskKill(jobId: string, reason?: string): Promise<TaskKillValue>
+  /**
+   * 申请一个全局并发槽位（T5）。`state==='granted'` 可放行；`'queued'` 需轮询
+   * {@link taskGateRenew} 等补位。⚠️ 闸门只对本客户端生效（RPC 层拦不到，见 gate.ts 文件头）。
+   */
+  taskGateAcquire(input: { sessionId: string; label?: string }): Promise<TaskGateAcquireValue>
+  /** 续租（在飞每 30s 一次；不续 = 120s 后槽位被回收）**兼**排队者轮询补位。 */
+  taskGateRenew(ticket: string): Promise<TaskGateRenewValue>
+  /** 释放槽位（回合结束）/ 退队；`reason:'cancelled'` 表示用户主动取消排队。 */
+  taskGateRelease(ticket: string, reason?: 'done' | 'cancelled'): Promise<TaskGateReleaseValue>
+  /** 闸门状态（面板「排队」桶 + 开关/上限）。 */
+  taskGateStatus(): Promise<TaskGateStatus>
+  /** 开关闸门 / 改并发上限（`limit: null` = 回到按 CPU 自动）。 */
+  taskGateConfig(input: TaskGateConfigInput): Promise<TaskGateStatus>
+  /**
+   * T11：调整**排队位次**（`delta` 负数 = 往前，正数 = 往后；自动 clamp 到队列范围）。
+   * 只换队列内部顺序 —— 在飞租约不受影响，也提不到"正在跑的会话前面"。
+   */
+  taskGateReorder(ticket: string, delta: number): Promise<TaskGateReorderValue>
   /** 归档一个会话（workspace 通道：会话从工作空间分组/列表消失）。 */
   /**
    * 归档一个会话（= 停止并归档，durable）。
@@ -799,6 +842,50 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<{ removed: number; missing: string[] }>(`${DASEP_MESSAGE_DELETE_CHANNEL}/removeMany`, {
         args: { sessionId, messageIds: [...messageIds] },
       }),
+    // ----- 任务中心（dasep-task 桥，UI 在 components/TaskCenterPanel.tsx + store/taskCenterStore.ts）-----
+    /**
+     * 全局后台任务台账（T2a）：host 桥直读 ctx.jobs.list()（不传 caller = 全量）+
+     * T4 对账（孤儿标记）。`available:false` = jobs 服务未就绪（桥降级运行）。
+     */
+    taskList: () =>
+      caller.call<TaskListValue>(`${DASEP_TASK_CHANNEL}/list`, { args: {} }),
+    /**
+     * 非消耗式读一个 job 的输出环（T2b）：从绝对偏移 `from` 起读，不影响模型面的
+     * 消耗式游标（人看输出不"吃掉"模型的内容）。`lossy` = 前面有字节被保留策略裁掉。
+     */
+    taskFollow: (jobId: string, from?: number) =>
+      caller.call<TaskFollowValue>(`${DASEP_TASK_CHANNEL}/follow`, { args: { jobId, ...(from !== undefined ? { from } : {}) } }),
+    /**
+     * 停止一个 job（T2b，owner 身份围栏在 host 端处理）。⚠️ 返回 `requested` /
+     * `already-finished` / `gone` 都**不是**「已停止」——等下一拍 taskList 的终态再更新 UI。
+     */
+    taskKill: (jobId: string, reason?: string) =>
+      caller.call<TaskKillValue>(`${DASEP_TASK_CHANNEL}/kill`, { args: { jobId, ...(reason ? { reason } : {}) } }),
+    /**
+     * 申请全局并发槽位（T5）。**幂等**：同一会话已持票时复用原票 —— 所以"回合进行中再发一条"
+     * 不会重复占位（DSH 自身在会话内排队，见 useChatSession 的 mode:'queue'）。
+     */
+    taskGateAcquire: (input: { sessionId: string; label?: string }) =>
+      caller.call<TaskGateAcquireValue>(`${DASEP_TASK_CHANNEL}/gate/acquire`, {
+        args: { sessionId: input.sessionId, ...(input.label ? { label: input.label } : {}) },
+      }),
+    /** 续租 / 排队补位轮询（同一个后端方法：在飞=延租约并回 granted，排队中=回位次）。 */
+    taskGateRenew: (ticket: string) =>
+      caller.call<TaskGateRenewValue>(`${DASEP_TASK_CHANNEL}/gate/renew`, { args: { ticket } }),
+    taskGateRelease: (ticket: string, reason?: 'done' | 'cancelled') =>
+      caller.call<TaskGateReleaseValue>(`${DASEP_TASK_CHANNEL}/gate/release`, {
+        args: { ticket, ...(reason ? { reason } : {}) },
+      }),
+    taskGateStatus: () => caller.call<TaskGateStatus>(`${DASEP_TASK_CHANNEL}/gate/status`, { args: {} }),
+    taskGateConfig: (input: TaskGateConfigInput) =>
+      caller.call<TaskGateStatus>(`${DASEP_TASK_CHANNEL}/gate/config`, {
+        args: {
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          ...(input.limit !== undefined ? { limit: input.limit } : {}),
+        },
+      }),
+    taskGateReorder: (ticket: string, delta: number) =>
+      caller.call<TaskGateReorderValue>(`${DASEP_TASK_CHANNEL}/gate/reorder`, { args: { ticket, delta } }),
     archiveSession: (sessionId: string, opts?: { stopActivity?: boolean }) =>
       caller.call<void>(`${WORKSPACE_CHANNEL}/archiveSession`, {
         args: {

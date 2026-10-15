@@ -12,7 +12,7 @@ import {
   type AutomationForm,
   type AutomationItem,
 } from "../../components/automation/automation.data";
-import { uiLogger } from "../../dsh/log.ts";
+import { uiLogger } from "../../services/log.ts";
 
 const log = uiLogger("dasep-ui.automation");
 

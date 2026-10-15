@@ -106,7 +106,7 @@ DAO 能力（`MetaStore`）：
 | `session` | `get` / `setTitle` / `setPinned` / `list` / `remove` | 会话标题 / 置顶 / 软删 / 列表（含置顶组） |
 | `message` | `get` / `listBySession` / `setTags` / `setFavorite` / `setInContext` / `setSummary` / `remove` / `removeBySession` | 消息标签 / 收藏 / 上下文 / 摘要 |
 
-前端经 `createDasepClient()`（`dasep-desktop/src/dsh/client.ts`）封装信封调用，方法挂进客户端对象，
+前端经 `createDasepClient()`（`dasep-desktop/src/services/client.ts`）封装信封调用，方法挂进客户端对象，
 业务层（左侧会话列表、聊天消息操作行）直接 `client.session.setTitle(...)` / `client.message.setTags(...)`。
 
 ---

@@ -7,7 +7,7 @@
  * 独立性（用户明确约束）：
  *  - 不复用 DSH 已有机制（官方 @Remote / ctx.http / connection 等）；
  *  - 信封格式与 DSH 一致（client-request / server-response + `<channel>/<method>` 斜杠命名），
- *    前端经 src/dsh/client.ts 统一调用（风格统一、机制独立）；
+ *    前端经 src/services/client.ts 统一调用（风格统一、机制独立）；
  *  - 本插件不 import 任何 @deepseek-ai 运行时包（只依赖 node 标准库 + webServer 路由注册），
  *    与 dasep-frontend 同款可被 DSH loader 以任意路径加载。
  *
@@ -144,7 +144,7 @@ export function apply(ctx: unknown, config: Config = {}): void {
         })
       }
       // 响应信封与官方完全一致：result = { ok:true, value } | { ok:false, error:{code,message,details} }
-      // （页面 src/dsh/rpc.ts 的 parseResponse 按此解析，前端无需差异分支）
+      // （页面 src/services/rpc.ts 的 parseResponse 按此解析，前端无需差异分支）
       const respond = (dto: DshToolsResponseEnvelope): void => {
         s.writeHead(200, { 'content-type': 'application/json' })
         s.end(JSON.stringify(dto))
