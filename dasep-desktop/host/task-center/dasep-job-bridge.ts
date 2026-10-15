@@ -14,6 +14,9 @@
  *  - T11 排队交互：`gate/reorder`（只换队列内部顺序，动不了在飞租约）。失败重跑（T10）
  *    **刻意不落在本桥** —— JobView 不带原始参数（只有 label），无法静默重放；重跑必须
  *    交回会话由模型/工具层走正常权限与幂等链路，见 src/store/taskRerun.ts。
+ *  - T9-lite 用量计量：订阅 `session/event` 的 `assistant/message.usage` 按日累计（见 usage.ts）。
+ *    ★ **只做可见指标** —— 不按钱（BYOM 下单价不可知）、不硬闸（不中断在飞任务）。
+ *    理由与取舍见 usage.ts 文件头，别再另起一套计量口径。
  *
  * 「等待中」桶（挂起审批）不在本桥：前端直接复用既有 `dasep/approval/pending`（不传
  * sessionId = 全局），任务中心把两者并列为两个桶 —— 并列的桶，不是统一状态机。
@@ -22,8 +25,8 @@
  *   ① `/api` 的 RPC 拦截器是单槽位（已被 api-gateway 占），DASEP 侧只能自建 HTTP 前缀；
  *   ② 三者共享同一套信封/鉴权/限流（http.ts）与同一个 jobs 服务句柄（一次 inject 排队）；
  *   ③ 前端一次轮询（list）就能拿到「台账 + 看门狗段位 + 闸门排队」三份数据，少两次往返。
- *   代码解耦靠**文件**（http / job-source / projection / heartbeat / watchdog / gate），
- *   不靠插件粒度 —— 后续 T9/T12 继续往本目录加文件即可。
+ *   代码解耦靠**文件**（http / job-source / projection / heartbeat / watchdog / gate / usage），
+ *   不靠插件粒度 —— 后续 T12 继续往本目录加文件即可。
  *
  * 与 dasep-session-delete 同形态：inject 写 webServer/connection，结构化类型访问
  * DSH 运行时服务（不 import @deepseek-ai 包）；jobs 服务用递进安全读 + inject 排队
@@ -56,6 +59,7 @@ import { listOrphaned, reconcile } from './projection.ts'
 import { refreshDeclarations } from './heartbeat.ts'
 import { Watchdog, WATCHDOG_INTERVAL_MS, type JobWatchView, type WatchdogSummaryView } from './watchdog.ts'
 import { Gate, type GateStatusView, type GateTicketView } from './gate.ts'
+import { UsageMeter, attachUsageSubscription, type UsageStatusView } from './usage.ts'
 
 export const name = 'dasep-task-bridge'
 
@@ -82,6 +86,8 @@ interface TaskListValue {
   watchdog: WatchdogSummaryView
   /** T5：闸门状态（面板「排队」桶 + 开关/上限显示）。 */
   gate: GateStatusView
+  /** T9-lite：今日 token 用量（**可见指标**，不拦任务 —— 形态取舍见 usage.ts 文件头）。 */
+  usage: UsageStatusView
   generatedAt: number
 }
 
@@ -110,6 +116,16 @@ export function apply(ctx: unknown): void {
   /** T6 看门狗（纯内存轨道）；T5 闸门（落盘 `dasep-task-gate.json`）。 */
   const watchdog = new Watchdog()
   const gate = new Gate()
+
+  // T9-lite：今日 token 用量账本（落盘 `dasep-token-usage.json` + 阈值配置 `dasep-task-usage.json`）。
+  // 订阅走 `session/event` 广播 —— **必须挂得上就挂**：挂不上只是 `available:false` 的降级态，
+  // 不得影响本桥其余能力（台账/闸门/看门狗照常）。
+  const usage = new UsageMeter()
+  if (!attachUsageSubscription(ctx, usage)) {
+    log().warn('token 用量计量未挂上（任务中心其余能力不受影响，用量显示为不可用）', {
+      where: `${WHERE.file}#apply`,
+    })
+  }
 
   // jobs 服务解析：先当场试（多数情况装配后期才就绪），没成就 ctx.inject 排队等它。
   // 拿不到也**不**影响路由注册 —— list 请求时还会再解析一次（兜底重取，同
@@ -152,6 +168,8 @@ export function apply(ctx: unknown): void {
     const registry = ensureJobs()
     const watch = sampleWatchdog()
     const gateStatus = await gate.status()
+    // T9-lite：用量与 jobs 服务是否就绪**无关**（账本独立落盘）⇒ 两个分支都返回它。
+    const usageStatus = await usage.status()
     if (registry === undefined) {
       // 服务不可用：仍返回孤儿投影（磁盘上的事实不因服务缺席而消失）。
       return {
@@ -160,6 +178,7 @@ export function apply(ctx: unknown): void {
         orphaned: await listOrphaned(),
         watchdog: watch,
         gate: gateStatus,
+        usage: usageStatus,
         generatedAt: Date.now(),
       }
     }
@@ -178,6 +197,7 @@ export function apply(ctx: unknown): void {
       orphaned: await listOrphaned(),
       watchdog: watch,
       gate: gateStatus,
+      usage: usageStatus,
       generatedAt: Date.now(),
     }
   }

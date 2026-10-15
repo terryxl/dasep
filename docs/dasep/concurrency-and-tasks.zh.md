@@ -30,7 +30,8 @@
    实测 8 线程比 4 线程更慢且失败率翻倍）。
 2. **同会话内绝对不能并行**（同一份 append-only 日志、单一写游标）。要"多任务并行"必须**多会话**或**子 agent**。
 3. **守卫有明确缺口**：DSH 有 LLM 流空闲超时（300s）、工具超时（需工具自声明）、模型重试（5 次 / 500ms 起 / 10s 上限 / 0.1 抖动）、
-   崩溃恢复（不自动续跑），但**没有全局 stall/heartbeat 看门狗、没有 token 预算/限流器、工具失败不自动重试**。
+   崩溃恢复（不自动续跑），但**没有全局 stall/heartbeat 看门狗、没有 token 预算/限流器、工具失败不自动重试**
+   （前两项 DASEP 已在宿主插件层补齐：看门狗 T6/T14、用量计量 T9-lite —— 但**只告警 / 只可见，不自动刹车**）。
    这正是 DASEP 该补的地方，且只需补在**宿主插件层**，不碰 vendor。
 4. **★ 全局任务台账的正确取数（初稿需纠正）**：`ctx.remote.job.list` **是按会话围栏的**（只看得到"该会话自己的 + 无主 job"），
    **没有全局 roster API**。全局台账要在 **host 桥直读 `ctx.jobs.list()`（不传 caller）** + `ctx.sessions.list()` 分组。
@@ -163,7 +164,7 @@ interface JobSpec {
 | 工具超时 | ⚠️ **需工具自己声明 `timeoutMs`**，未声明=无期限 | `guard/timeout-policy/src/index.ts:57-59` |
 | 工具失败自动重试 | ❌ **无**（失败即回模型，由模型决定重试） | — |
 | 全局 stall / heartbeat 看门狗 | ❌ **无跨会话、跨 job 的全局心跳监控** | — |
-| token 预算 / 限流器 | ❌ **无**（有 `outputLimitBytes` 是单 job 输出上限，不是成本闸门） | — |
+| token 用量计量 | ⚠️ **vendor 无成本闸门**（`outputLimitBytes` 是单 job 输出上限，不是成本闸门）；但有**供应商上报的 usage**（`assistant/message.usage`）与 `ctx.tokenMeter`（请求压力估算）⇒ DASEP 已据此做**用量计量**（T9-lite，`host/task-center/usage.ts`） | `packages/llm/token-meter/` |
 | AbortSignal 贯穿 | ✅ 请求/工具/流全程可取消 | `session-checkpoint-policy`、`tool-calls.ts` |
 | 重复工具调用提醒 | ✅ `guard/repeat-tool-reminder` | 包存在 |
 | 语义持久化检查点 | ✅ 模型请求前 / 工具派发前 / step 完成后 `flush` | `session/session-checkpoint-policy/src/index.ts` |
@@ -201,7 +202,7 @@ interface JobSpec {
 | 超额处理 | **排队**，槽位释放即跑 | jobs 侧拒绝启动 |
 | 文件隔离 | ⚠️ **worktree 必须显式开**（`isolation: worktree`），否则并行写会互相覆盖 | ✅ **`exclusive` 工具形成屏障**，天然串行化写 |
 | 监看 | `claude agents`（agent view）：Space 直接看输出/回答问题、`--json` 供脚本 | ⚠️ `ctx.remote.job.list/follow` 有，但 DASEP 界面未接 |
-| 成本现实 | 10 个并行 ≈ 10 倍配额消耗；官方建议 **3~5 个并行** | 无 token 计量闸门 |
+| 成本现实 | 10 个并行 ≈ 10 倍配额消耗；官方建议 **3~5 个并行** | 无闸门；但**有用量计量**（T9-lite —— BYOM 下只做可见指标，不做自动刹车） |
 | 后台存续 | 关终端仍活；**机器关机就停**；`CLAUDE_DISABLE_ADOPT=1` 可禁止接管在飞任务 | 进程退出即全停 |
 | 隔离陷阱 | 删 agent view 会话会**连 worktree 和未提交改动一起删** | — |
 
@@ -324,10 +325,10 @@ DSH 不是"纯单进程" —— 它已经在**三个地方**用了真正的进�
 |---|---|---|
 | 多会话列表 / 切换 | `src/store/sessionListStore.ts`、`src/pages/Chat.tsx` | ✅ 有 |
 | 会话状态（running/working） | `src/services/client.ts`、`useChatSession.ts` | ✅ 有（单会话视角） |
-| 停止会话活动 | `src/services/client.ts:539` `stopActivity` | ✅ 有（注释已提 "agent turn / job"） |
+| 停止会话活动 | `src/services/client.ts:585` `archiveSession(id, { stopActivity: true })` | ✅ 有（注释已提 "agent turn / job"） |
 | 前端静默卡死兜底 | `useChatSession.ts` 看门狗（90s / 15min 放宽） | ✅ 有 |
 | 流重连 | `src/services/stream.ts#reconnectNow` | ✅ 有 |
-| host 桥 | `host/dasep-*.ts` 14 个 | ✅ 有 |
+| host 桥 | `host/dasep-*.ts` 15 个（另有 `host/task-center/` 7 个） | ✅ 有 |
 | 插件位 | `dasep-plugins/`（8 大类） | ✅ 有 |
 
 ### 3.2 没有的（= 要做的）
@@ -337,7 +338,7 @@ DSH 不是"纯单进程" —— 它已经在**三个地方**用了真正的进�
 | **全局任务台账** | 前端只有"当前会话"，看不到"谁在后台跑" | 用户开 5 个对话，不知道哪个在跑、跑到哪 |
 | **`job.*` 界面接入** | DSH 有 `ctx.remote.job.list / follow / kill`，DASEP 未接线 | 后台任务的输出/停止能力白白浪费 |
 | **多对话并发视图** | 无"运行中会话"聚合面板 | 无法一眼掌握多任务状态 |
-| **成本/预算闸门** | 无 token 计量上限 | 10 个对话并行 = 10 倍消耗，无护栏 |
+| **用量可见性** | 原设计为「无 token 计量上限」 | ★ **已补**（T9-lite：`host/task-center/usage.ts` 按日累计 + 面板用量条）；**不做**自动刹车（见 §4.5） |
 | **长任务心跳/停滞检测** | 只有单会话前端看门狗 | 跨会话长任务卡住无人知 |
 | **工具超时强制约定** | `timeoutMs` 需工具声明 | 自研工具漏声明 = 永久挂起 |
 | **任务持久化** | `jobs-local` 是内存表 | 进程重启 = 后台任务全丢 |
@@ -354,18 +355,18 @@ DSH 不是"纯单进程" —— 它已经在**三个地方**用了真正的进�
 ┌───────────────────────────── DASEP 桌面壳 ─────────────────────────────┐
 │                                                                        │
 │  ┌── 任务中心（新） ──────────────────────────────────────────────┐    │
-│  │  运行中会话聚合 │ 后台 job 台账 │ 停滞告警 │ 预算条 │ 一键停止  │    │
+│  │  运行中会话聚合 │ 后台 job 台账 │ 停滞告警 │ 用量条 │ 一键停止  │    │
 │  └───────────▲────────────────────────────▲─────────────────────┘    │
 │              │ dasep-task/*               │ dsh:remote job.*          │
 ├──────────────┼────────────────────────────┼───────────────────────────┤
 │  host 桥（DASEP 侧，不动 vendor）          │                           │
 │  ┌───────────────────────┐  ┌────────────▼────────────────────────┐  │
-│  │ dasep-task-runtime     │  │ dasep-job-bridge                    │  │
+│  │ host/task-center       │  │ dasep-job-bridge                    │  │
 │  │ · 台账(持久)           │  │ · ★ ctx.jobs.list() 直读全局（无 caller）│
 │  │ · 并发闸门/排队        │  │ · ctx.sessions.list() 分组            │
 │  │ · 三段式 stall 看门狗  │  │ · job.follow/kill（带 owner sessionId）│
 │  │ · 重试/幂等策略        │  │ · 转 dasep 流                        │
-│  │ · 预算记账             │  └─────────────────────────────────────┘  │
+│  │ · 用量记账             │  └─────────────────────────────────────┘  │
 │  └───────────▲───────────┘                                          │
 ├──────────────┼──────────────────────────────────────────────────────┤
 │  DSH 进程（vendor，只读复用）                                        │
@@ -399,7 +400,7 @@ DSH 不是"纯单进程" —— 它已经在**三个地方**用了真正的进�
 
 ### 4.2 并发闸门：抄 Claude Code 的三重，落在 host 桥
 
-**位置**：`host/dasep-task-runtime.ts`（新桥）。原因：闸门必须**先于**会话创建生效，且要跨会话看到全局。
+**位置**：`host/task-center/`（新桥目录，入口 `dasep-job-bridge.ts`）。原因：闸门必须**先于**会话创建生效，且要跨会话看到全局。
 
 ```
 闸门一：全局在飞会话数      maxActiveSessions     默认 = clamp(CPU核数 × 1.5, 2, 8)
@@ -411,8 +412,15 @@ DSH 不是"纯单进程" —— 它已经在**三个地方**用了真正的进�
 > **实测支撑**：§2.4 的对照实验显示线程池 8 比 4 更慢、失败率翻倍。
 > 默认值取 `CPU × 1.5` 而不是"越大越好"，正是这条经验。
 > DSH 的 `maxConcurrentJobsPerOwner=10` 是**逐会话**的，与全局闸门**互补不冲突**。
+>
+> ★ **实现更正（2026-10-15）**：上面这个「三重闸门」**实际只有闸门一（全局在飞会话数）真实生效**。
+> 闸门二（`maxSubagentsPerSession`）/ 闸门三（`maxDepth`）**没有可用接缝** —— 子 agent 的 spawn 在 vendor
+> `agent-loop` 内部，DASEP 侧没有 hook 能拒绝它，故两者**只作为配置项记录 + 状态回显，不假装拦得住**。
+> 落点：`host/task-center/gate.ts`（闸门一用**租约**：前端 30s 续租、120s 不续自动回收并补位）。
+> 「防跑飞」的第三把锁（**用量的可见性**）见 §4.5 的 T9-lite；生命周期总量仍无实现。
 
-**别忘了**：闸门只管"同时跑几个"，不管"跑了多少" —— 生命周期总量和预算（§4.5）才是防跑飞的那把锁。
+**别忘了**：闸门只管"同时跑几个"，不管"跑了多少" —— 「跑了多少」靠的是**看得见**（§4.5 的用量条），
+而**不是**自动刹车：BYOM 下 DASEP 不替用户管控配额，只把用量摆到台面上。
 
 ### 4.3 守卫监控：补 DSH 缺的全局停顿检测
 
@@ -470,7 +478,7 @@ DSH 的守卫是**纵向**的（一条流内部的空闲超时），DASEP 要补
 
 #### (d) 检测项总表（在三级信号 + 三段式之下）
 
-**新增 `dasep-task-runtime.ts` 的看门狗**（每分钟一拍，`ctx.timer`）：
+**新增 `host/task-center/` 的看门狗**（每分钟一拍，`ctx.timer`）：
 
 | 检测项 | 判据（组合，非单一） | 段位与动作 |
 |---|---|---|
@@ -479,8 +487,13 @@ DSH 的守卫是**纵向**的（一条流内部的空闲超时），DASEP 要补
 | **job 超期** | 超过 `deadlineMs`（job 声明或默认 30min） | ③ → 建议 kill，**用户点** |
 | **输出断流** | 环 `total` 长时间不变但 job `running`（= S3 停，S2 未知） | ②仅告警（可能是合法静默，如"在等一个长 HTTP 响应"） |
 | **S1 消失但投影仍在** | 投影里有 `running`、`ctx.jobs.list()` 里没了 | ⇒ **重启/被清**，标 `orphaned`（进 §4.4 层 3） |
-| **预算逼近** | 当日 token 用量 > 80% 阈值 | 降级：闸门收紧到 1，提示用户 |
+| **用量逼近** | 当日 token 用量 ≥ 阈值（`dailyTokenThreshold`，默认 0 = 不判） | **仅面板着色提示**（T9-lite 已落地）；**不收紧闸门、不停任务** |
 
+> ★ **实现更正（2026-10-15）**：表中「**会话 turn 停滞**」一项**只由前端单会话看门狗覆盖**
+> （管当前打开的会话，见 `useChatSession.ts` 的 `TURN_IDLE_TIMEOUT_MS` / `MODEL_RESPONSE_TIMEOUT_MS`）；
+> 任务中心**未跨会话聚合**「某个后台会话 turn 停滞」，属**部分覆盖**。「**用量逼近**」一行**已落地为提示态**
+> （T9-lite，见 §4.5）—— 原文写的"降级：闸门收紧到 1"**不做**（BYOM 下没有理由因用量去收紧并发）。
+>
 > ⚠️ **看门狗只告警、不自动杀**。原因：长任务合法静默（等外部 API、等人工）与真卡死**在外部不可区分**。
 > 自动杀会误杀正常任务。这条与 `dsh-chat-resilience.zh.md` 里"刻意不做无差别静默强断"是同一哲学。
 
@@ -504,7 +517,7 @@ DSH 的守卫是**纵向**的（一条流内部的空闲超时），DASEP 要补
 | **不可判定** | 未知异常 / 内存溢出 / 崩溃 | ⚠️ **不自动重试**，标记 `failed` + 归因 | 未知原因重试可能放大故障 |
 
 **实现要点**：错误分类**优先看结构化 `error.code`**（`ToolExecutionResult` 支持），**文本匹配只作兜底**（脆）。
-分类逻辑放 `dasep-plugins/` 的一个 `tools/execute` wrapper，与 `guard/timeout-policy` 同款手法。
+分类逻辑落 `dasep-plugins/connectors/dasep-connector-core/src/resilience/error-classify.ts`，由 `tool-wrapper.ts` 在**工具自己的 `execute`** 内调用（**不是** `tools/execute` 瀑布 —— 原因见 §4.4(b) 实现更正）。
 
 #### (b) 四层容错（保留初稿结论，补充细节）
 
@@ -519,12 +532,18 @@ DSH 的守卫是**纵向**的（一条流内部的空闲超时），DASEP 要补
   - 不含（用业务单号）⇒ **跨回合也能去重** ⇒ 审批重放安全。
   - **⇒ 有业务单号时用业务单号；没有时用 `turn/step` 并在文档里注明"跨回合重放不安全"**。
 
-**层 2 —— 工具级自动重试（在 `tools/execute` 包一层）**
+**层 2 —— 工具级自动重试（★ 落「工具自身 `execute`」，不是 `tools/execute` 瀑布 —— 见下方更正）**
 
 - 只对 (a) 表里的**瞬态/限流**重试：最多 2 次，指数退避（1s / 3s）+ 抖动；429 服从 `Retry-After`。
 - **不要**对业务性失败（4xx、校验失败）重试 —— 那是 §2.3 说的"外部故障不该被熔断"的反面：**内部可判定的失败不该被无脑重试**。
-- 实现位置：`dasep-plugins/` 里的一个 `tools/execute` wrapper（与 `guard/timeout-policy` 同款手法）。
+- 实现位置：**工具自身的 `execute`**（`dasep-plugins/connectors/dasep-connector-core/src/resilience/tool-wrapper.ts` 的 `withToolResilience`）——**不是** `tools/execute` 瀑布（原因见下）。
 - **必须有的护栏**：重试要**幂等**（层 1 没做就别开重试）；重试次数与总时长都要有上限（避免"重试风暴"）。
+
+> ★ **实现更正（2026-10-15）**：本节原写「在 `tools/execute` 包一层」**不成立** —— ① cordis waterfall 的
+> `next()` 用 `cbs.shift()` 消耗监听器列表，重调是「往内层跳」而非「重跑工具体」；② 工具超时由**外层**
+> `guard/timeout-policy` 替换结果判死，内层重试循环走不完。**⇒ 重试（与错误分类）改落「工具自己的 `execute`」**：
+> 分类在 `resilience/error-classify.ts`，包装在 `resilience/tool-wrapper.ts`（`withToolResilience`）；
+> 工具 `timeoutMs` 按重试预算放大，否则外层会在重试中途砍掉整轮。详见该文件头。
 
 **层 3 —— 崩溃对账（进程重启后）**
 
@@ -543,16 +562,37 @@ DSH 的守卫是**纵向**的（一条流内部的空闲超时），DASEP 要补
   用 DASEP 的 L3 任务单记录"第 N 步已完成"，重启后**从任务单的断点重新发起**（而不是 replay 会话）。
 - ⚠️ 别试图 replay 会话日志来续跑 —— 那不是 DSH 支持的语义，且 `interruptedTurnClosers` 会把开放轮次关掉。
 
-### 4.5 成本与预算（业界最痛的现实）
+### 4.5 用量与配额护栏（★ 原始设计被 BYOM 前提推翻，已按实现更正）
 
 Claude Code 官方直言：**10 个并行 ≈ 10 倍配额**，建议 **3~5 个并行**。
 
-DASEP 侧建议：
+★ **本节的前提变了**：DASEP **不提供模型**，模型由**用户自带**（智谱 / 通义 / 硅基流动 / 火山方舟 /
+Ollama / LM Studio / vLLM，见 `src/services/modelProfile.ts`）。这推翻了原始设计的两个要点：
 
-- **计量**：`token-meter` 包在 DSH 里有（`docs/subsystems/token-meter.zh.md`），host 桥订阅其事件累计。
-- **预算**：日/单任务两级上限；超限 ⇒ 闸门降到 1 + 提示，**不硬中断在飞任务**（避免半成品）。
-- **降级路由**：机械性任务（分类、抽取、格式化）走小模型；DASEP 已有 `useModelCatalog` / `dasep-models` 桥。
-- **默认并发保守**：宁可让用户显式调高，也不要默认全开。
+- **❌「按钱的日预算」不做**。单价只有用户自己知道（本地 Ollama 免费、订阅制不算增量、按量计费各不同），
+  vendor 侧**全仓无货币定价** —— `packages/llm/token-meter` 里的 "pricing" 是**请求压力 / 表层 token 定价**
+  （服务的是上下文压缩），不是账单。硬做只能让用户手填单价：门槛高、易错，且**用户自己就是付款人**，
+  DASEP 替他"管钱包"既不准也没立场。
+- **✅ 只做「token 数」的用量计量 + 可见指标**（T9-lite）。阈值（`dailyTokenThreshold`，默认 `0` = 不设）
+  **仅用于提示**：超了把面板上的数字标成警示色，**不拦任何任务、不中断在飞回合**。
+
+实现（`host/task-center/usage.ts`）：
+
+- **数据源**：`ctx.on('session/event')` 广播的 `assistant/message.usage` —— **供应商上报的精确值**。
+  与前端 `chatProjection.usageOf` 同一份数据，区别是**这里收全部会话**（含没被打开过的后台会话）；
+  前端只在渲染某个会话时才看得到它的 usage。这正是本模块必须落在 host 侧的原因。
+- **累计**：按**本地日**切桶（`YYYY-MM-DD`），幂等键 `<sessionId>#<seq>`（重复投递 / 重放不重复计数）。
+- **落盘**：`<dasep home>/dasep-token-usage.json`（**数据**，保留 31 天）；
+  `<dasep home>/dasep-task-usage.json`（**配置**，手改即生效）。
+- **不回溯**桥启用前的历史：会话日志是**多帧 zstd**（`zstdDecompressSync` 只解得出第一帧），逐帧遍历脆弱 ——
+  **宁可少算启动前的量，也不做不可靠的补数**（落盘已保证"桥跑过之后的累计不丢"）。
+
+**仍然保留的原则**：
+
+- **默认并发保守**：宁可让用户显式调高，也不要默认全开（§4.2）。
+- **降级路由（T12）另立**：机械性任务（分类、抽取、格式化）走小模型 —— 但理由**不是省钱**，
+  而是"别让机械活占用高质量模型"（省延迟 / 保质量 / 省配额）。它**不依赖 T9**，只依赖已有的
+  `useModelCatalog` / `dasep-models`。
 
 ### 4.6 长任务执行过程监督：可观测面（前端）
 
@@ -583,8 +623,8 @@ DASEP 侧建议：
 | **无主 job** | 同上，`owner === undefined` 的那批 | 归「系统任务」桶 |
 | **某 job 的输出流（展开）** | `ctx.remote.job.follow`，**必须带该 job 的 owner `sessionId`** | 非消耗式读，不影响模型（§1.2.2） |
 | **停止某 job** | `ctx.remote.job.kill`，**用该 job 的 owner `sessionId`** | 返回只有 `requested`，**等终态帧**再更新 UI |
-| **排队队列** | **DASEP 自研**（`dasep-task-runtime` 的持久化队列） | DSH 没有排队概念（它是"拒绝启动"或"超额不启动"） |
-| **预算条** | host 桥订阅 `token-meter` 事件累计 | §4.5 |
+| **排队队列** | **DASEP 自研**（`host/task-center/` 的持久化队列） | DSH 没有排队概念（它是"拒绝启动"或"超额不启动"） |
+| **今日用量条** | host 桥订阅 `session/event` 的 `assistant/message.usage` 按日累计（`usage.ts`，随 `dasep-task/list` 一拍返回） | §4.5；**只提示、不拦任务** |
 
 **关键交互**：
 
@@ -612,21 +652,35 @@ DASEP 侧建议：
 | **T2b** | `ctx.remote.job.follow/kill` 转 DASEP 流（**按 owner sessionId 围栏**） | host 桥 | **P0** | T2a |
 | T3 | 任务中心面板（运行中会话 + job 台账，只读；**含「等待中」审批桶**） | 前端 | **P0** | T2a/T2b |
 | T4 | 任务投影持久化 + 启动对账（`orphaned` 标记） | host 桥 | **P0** | T2a |
-| T5 | 全局并发闸门 + 排队（三重闸门，默认 CPU×1.5） | host 桥 | **P1** | 无 |
+| T5 | 全局并发闸门 + 排队（★ 三重**设计**、实际**仅闸门一**生效，默认 CPU×1.5；见 §4.2） | host 桥 | **P1** | 无 |
 | T6 | 三段式 stall 看门狗（容忍/告警/劝退，**不自动杀**）+ 超期建议 kill | host 桥 | **P1** | T2a |
 | T7 | 幂等键约定（有副作用工具；★ 与审批 `idempotencyKey` 统一） | plugins | **P1** | 无 |
 | T8 | 工具级自动重试（**按 §4.4(a) 错误矩阵**，仅瞬态/限流，2 次） | plugins | **P1** | T1、T7 |
-| T9 | token 计量 + 日预算 + 闸门联动 | host 桥 | **P1** | T5 |
+| **T9-lite** | ★ **用量计量**（按日累计 + 面板用量条）；**已落地**。★ **不做**"按钱的日预算"与"超限收紧闸门"（BYOM 前提推翻，见 §4.5） | host 桥 | **P1** | T5 |
 | T10 | 失败任务一键重跑（幂等） | 前端 | **P2** | T7 |
 | T11 | 队列排序/取消交互 | 前端 | **P2** | T5 |
-| T12 | 降级路由（机械任务走小模型） | host 桥 | **P2** | T9 |
-| T13 | L3 业务任务单（跨小时/跨天 + 人工） | plugins + host | **P2** | `business-approval.zh.md` §3.3 |
+| T12 | 降级路由（机械任务走小模型）；★ **不依赖 T9**，理由改为省延迟 / 保质量（见 §4.5） | host 桥 | **P2** | 无（只需 `dasep-models`） |
+| T13 | L3 业务任务单（跨小时/跨天 + 人工）；★ **轻量版已做**（等待中桶可导航），全字段未做 | plugins + host | **P2** | `business-approval.zh.md` §3.3 |
 | **T14** | ★ **心跳协议**：`expectedCadenceMs` / `expectedStallToleranceMs` 声明约定（job/工具元数据） | plugins | **P1** | T6 |
 | **T15** | **队列持久化**：排队任务落盘（重启后队列不丢） | host 桥 | **P2** | T4、T5 |
 | **T16** | **任务中心 ↔ 审批收件箱 统一视图**（三个桶：运行中/等待中/排队） | 前端 | **P2** | T3、`business-approval.zh.md` B5a |
 
+> ★ **落地状态（2026-10-15 复核）**
+>
+> - **已落地并验证**：T1 / T2a / T2b / T3 / T4 / T5 / T6 / T7 / T8 / T10 / T11 / T14 / T15 / T16。
+> - **已落地（形态更正）**：**T9 → T9-lite**（`host/task-center/usage.ts`：订阅 `session/event` 的
+>   `assistant/message.usage`，按本地日累计 + 幂等键 `<sessionId>#<seq>`，落盘 `dasep-token-usage.json`、
+>   阈值配置 `dasep-task-usage.json`；面板头部用量条）。**"按钱的日预算"与"超限收紧闸门"刻意不做**（见 §4.5）。
+> - **未做**：**T12**（降级路由）—— ★ **不再依赖 T9**，只依赖 `dasep-models`。
+> - **部分**：**T13** 仅**轻量版**（等待中桶可导航定位 + `callId` 精确挂卡片）；`BusinessApprovalTask` 全字段扩展
+>   （`taskKind` / `business` / `amount` / `risk` / `matchedRule` / …）与跨小时/跨天人工流转**未做**。
+> - **降级实现**：T5 的「三重闸门」**只有闸门一真实生效**（见 §4.2 实现更正）；T8 重试**落工具自身 `execute`**
+>   而非 `tools/execute`（见 §4.4 实现更正）。
+> - **路径同步**：文档旧称 `dasep-task-runtime.ts` → 实际为 **`host/task-center/`**
+>   （`dasep-job-bridge.ts` + `gate.ts` / `watchdog.ts` / `heartbeat.ts` / `projection.ts` / `usage.ts` / `http.ts` / `job-source.ts`）。
+
 **建议实施顺序**：
-`T1 + T2a + T2b + T3`（看得见）→ `T4 + T6`（管得住）→ `T5 + T7 + T8 + T14`（扛得住）→ `T9 + T15 + T16` → 其余。
+`T1 + T2a + T2b + T3`（看得见）→ `T4 + T6`（管得住）→ `T5 + T7 + T8 + T14`（扛得住）→ `T9-lite + T15 + T16` → 其余。
 
 > ★ **T2a 与 T2b 必须分开**（初稿把它们合成一个 T2，会做错）：**全局台账走宿主面**（`ctx.jobs.list()` 无 caller），
 > **单 job 的流/停止走 Remote 面**（需 owner `sessionId` 围栏）。混在一起会得到"要么看不到全部，要么停不了别人的 job"。
@@ -644,7 +698,8 @@ DASEP 侧建议：
 5. **崩溃恢复不续跑**。别把它当 Temporal。要续跑只能靠 L3 任务单 + 重入，**不要试图 replay 会话续跑**。
 6. **看门狗自动杀会误杀**。长任务合法静默（等外部 API / 等人工审批）与真卡死在外部不可区分 ⇒ **只告警**。
 7. **并发不是越大越好**（§2.4 实测）：8 线程比 4 线程更慢、失败率翻倍。默认值要保守。
-8. **成本线性放大**。10 个并行 ≈ 10 倍消耗。没有预算闸门 = 账单失控。
+8. **成本线性放大**。10 个并行 ≈ 10 倍消耗。★ DASEP **刻意不做"预算刹车"**（BYOM：配额是用户自己掏的、
+   单价不可知）—— 只把用量摆到台面上（T9-lite）。**别把"没有自动刹车"误读成"没做"**：做的是可见性，不是管控。
 9. **共享上下文并发写会互相覆盖**。若多个子 agent 共享同一上下文窗口，需要独立 buffer 或读写锁。
 10. **子 agent 的审批被钉死 `never`**（见 `business-approval.zh.md`）⇒ 后台子 agent 涉及业务审核时，
     必须在**父级 spawn 处**审，或走单据。**别指望 ask 冒泡**。
@@ -671,7 +726,8 @@ DASEP 侧建议：
 
 1. **全局闸门的默认并发数**取 `CPU × 1.5` 还是固定 3？后者更稳但浪费；前者要实测。建议先固定 **4**，用埋点调。
 2. **任务中心是独立页面还是侧栏浮层**？考虑"多对话并发"是常态还是偶发 —— 偶发则浮层足够。
-3. **预算闸门超限时**：降级到 1 还是硬停？建议降级 + 提示，避免半成品。
+3. ~~**预算闸门超限时**：降级到 1 还是硬停？~~ ★ **已定案（2026-10-15）**：**两个都不做** —— BYOM 下没有
+   "因用量收紧并发"的理由 ⇒ 超阈值**只提示**（T9-lite）。见 §4.5。
 4. **是否需要"任务优先级"**？比如用户手动发的对话优先于批量后台任务。
 5. **T4 的对账记录放哪**？`dasep_*` 元数据表还是独立 sqlite 域？影响跨 origin 可见性。
 6. **子 agent 的并发是否也纳入全局闸门**？Claude Code 是分开算的（subagent cap 独立）。
@@ -706,7 +762,7 @@ DASEP 侧建议：
 | 工具并发调度 | `packages/core/agent-loop/src/tool-calls.ts:122-230`（`runGroup` / `fillPool`；**非并行工具中途成屏障**：`fillPool` L199-206） |
 | 工具并发上限 | `packages/core/agent-loop/src/constants.ts:5`（`DEFAULT_MAX_PARALLEL_TOOL_CALLS=10`）、`src/index.ts:297,334-335` |
 | 并发安全判据 | `packages/core/tools/src/index.ts:1303-1312`（`executionMode`） |
-| token 计量 | `packages/llm/token-meter/` |
+| token 计量（**请求压力 / 表层定价，非账单**） | `packages/llm/token-meter/src/{index,types,turn-usage,route-pricing}.ts`（★ `TurnTokenUsage` 是**供应商上报的精确值**；`LlmImageRequestPricing` 只出 token 数，**全仓无货币定价**） |
 | 工具超时守卫 | `packages/guard/timeout-policy/src/index.ts` |
 | 重复调用提醒 | `packages/guard/repeat-tool-reminder/src/index.ts` |
 | LLM 空闲超时 | `packages/llm/llm-deepseek/src/defaults.ts:4`（`DEFAULT_STREAM_IDLE_TIMEOUT_MS=300_000`）、`src/adapter.ts:54-63` |
@@ -727,13 +783,18 @@ DASEP 侧建议：
 |---|---|
 | 会话列表 / 状态 | `dasep-desktop/src/store/sessionListStore.ts` |
 | 会话页 / 并发补拉 | `dasep-desktop/src/pages/Chat.tsx`、`src/components/chat/useChatSession.ts` |
-| 停止会话活动 | `dasep-desktop/src/services/client.ts:539`（`stopActivity`） |
+| 停止会话活动 | `dasep-desktop/src/services/client.ts:585`（`archiveSession(id, { stopActivity: true })` → RPC `workspace/archiveSession`） |
 | 流重连 | `dasep-desktop/src/services/stream.ts`（`reconnectNow`） |
 | 前端看门狗 | `useChatSession.ts`（`TURN_IDLE_TIMEOUT_MS` / `MODEL_RESPONSE_TIMEOUT_MS`） |
 | host 桥样板 | `dasep-desktop/host/dasep-session-delete.ts`（路由 + 墓碑，可作 T2/T4 模板） |
 | 会话删除墓碑 | `host/dasep-session-delete.ts` + `<dasep home>/session-tombstones.json` |
 | 插件目录 | `dasep-plugins/{ai-capability,asset-authorization,connectors,control-security,execution-collaboration,foundation,observability,persistence}/` |
 | 审批链路 | 见 `docs/dasep/business-approval.zh.md` |
+
+> ★ **已核对（2026-10-15）**：上表路径均存在；「停止会话活动」的现行语义是 `archiveSession(id, { stopActivity: true })`
+> （`src/services/client.ts:585`，底层 RPC `workspace/archiveSession`）—— 原写的独立 `stopActivity` 方法已不存。
+> 插件 8 大目录（`ai-capability` / `asset-authorization` / `connectors` / `control-security` / `execution-collaboration` /
+> `foundation` / `observability` / `persistence`）均存在。
 
 ## 附录 C：外部来源
 

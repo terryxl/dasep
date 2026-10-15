@@ -41,6 +41,52 @@
   }
 }
 
+/* T9-lite 今日用量行（可见指标）。★ 超阈值只换警示色，不做任何拦截。 */
+.usageLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-dim, #8a8f98);
+  min-width: 0;
+}
+
+.usageLabel {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usageExceeded {
+  color: var(--warn, #d97706);
+  font-weight: 600;
+}
+
+.usageBar {
+  flex: 1;
+  min-width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--hover, rgba(128, 128, 128, 0.18));
+  overflow: hidden;
+}
+
+.usageBarFill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--brand, #6d7bff);
+}
+
+.usageBarFillOver {
+  background: var(--warn, #d97706);
+}
+
+.usagePct {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .degraded {
   color: var(--warn, #d97706);
   padding: 4px 6px;

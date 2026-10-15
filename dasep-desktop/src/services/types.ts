@@ -464,6 +464,30 @@ export interface TaskOrphanedEntry {
   orphanedAt?: number
 }
 
+/**
+ * T9-lite 今日 token 用量（host/task-center/usage.ts 的 UsageStatusView）。
+ *
+ * ★ 这是**可见指标**，不是账单也不是闸门：DASEP 不提供模型（用户自带），单价不可知，
+ *   所以只计 token 数。`threshold` 超了只把 `exceeded` 翻成 true 供 UI 着色，
+ *   **不会拦任何任务、不中断在飞回合**。
+ */
+export interface TaskUsageView {
+  /** 本地日（YYYY-MM-DD）。 */
+  readonly date: string
+  readonly input: number
+  readonly output: number
+  readonly total: number
+  /** 按会话分解（total 降序；面板「今日用量」展开用）。 */
+  readonly bySession: readonly { readonly sessionId: string; readonly total: number }[]
+  /** 日阈值（token 数）；0 = 未设（UI 不显示占比条）。 */
+  readonly threshold: number
+  /** `total >= threshold`（仅提示）。 */
+  readonly exceeded: boolean
+  /** false = 计量降级（订阅未挂上）—— UI 显示「不可用」而不是 0。 */
+  readonly available: boolean
+  readonly generatedAt: number
+}
+
 /** `dasep-task/list` 的响应。 */
 export interface TaskListValue {
   /** jobs 服务是否就绪（false = 桥降级运行）。 */
@@ -474,6 +498,8 @@ export interface TaskListValue {
   readonly watchdog: TaskWatchdogSummary
   /** T5 闸门状态。 */
   readonly gate: TaskGateStatus
+  /** T9-lite 今日 token 用量（可见指标；与 jobs 服务是否就绪无关）。 */
+  readonly usage: TaskUsageView
   readonly generatedAt: number
 }
 

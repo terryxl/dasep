@@ -21,6 +21,7 @@ import type {
   TaskJobView,
   TaskListValue,
   TaskOrphanedEntry,
+  TaskUsageView,
 } from "../services/types.ts";
 import type { ApprovalAskView } from "dasep-common";
 
@@ -43,6 +44,11 @@ export interface TaskCenterSnapshot {
   pendingApprovals: readonly ApprovalAskView[];
   /** T5 闸门状态（排队桶 + 开关/上限）；null = 尚未拿到（首拍前 / 桥降级）。 */
   gate: TaskGateStatus | null;
+  /**
+   * T9-lite 今日 token 用量（可见指标）；null = 尚未拿到（首拍前 / 桥降级）。
+   * ★ 它是**指标**不是闸门 —— 超阈值只体现为 `exceeded` 着色，不拦任何任务。
+   */
+  usage: TaskUsageView | null;
   /** 最近一次轮询错误（空 = 一切正常）。 */
   lastError: string | null;
 }
@@ -58,6 +64,7 @@ let jobs: TaskJobView[] = [];
 let orphaned: TaskOrphanedEntry[] = [];
 let pendingApprovals: ApprovalAskView[] = [];
 let gate: TaskGateStatus | null = null;
+let usage: TaskUsageView | null = null;
 let lastError: string | null = null;
 let revision = 0;
 let snapshot: TaskCenterSnapshot = {
@@ -67,6 +74,7 @@ let snapshot: TaskCenterSnapshot = {
   orphaned,
   pendingApprovals,
   gate,
+  usage,
   lastError,
 };
 
@@ -74,7 +82,7 @@ const listeners = new Set<() => void>();
 
 function emit(): void {
   revision += 1;
-  snapshot = { revision, available, jobs, orphaned, pendingApprovals, gate, lastError };
+  snapshot = { revision, available, jobs, orphaned, pendingApprovals, gate, usage, lastError };
   listeners.forEach((l) => l());
 }
 
@@ -98,6 +106,13 @@ const gateKey = (g: TaskGateStatus | null): string =>
     : `${g.enabled}|${g.limit}|${g.active.map((t) => t.sessionId).join(",")}|${g.queue
         .map((t) => `${t.sessionId}#${t.position}`)
         .join(",")}`;
+/**
+ * 用量指纹：日期 + 三项计数 + 阈值 + 超限标志 + 可用性 —— 任一变就重渲染。
+ * ★ 签名收 `undefined`：**未重启 DSH 时旧桥不返回 `usage` 字段**（新前端 + 旧桥的窗口期），
+ * 此时按「无数据」处理 —— 绝不能在指纹函数里抛错，那会连带让整拍 list 失败。
+ */
+const usageKey = (u: TaskUsageView | null | undefined): string =>
+  u == null ? "null" : `${u.date}|${u.input}|${u.output}|${u.total}|${u.threshold}|${u.exceeded}|${u.available}`;
 
 let polling = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -121,12 +136,14 @@ async function pollOnce(): Promise<void> {
     const jobsChanged = changed(jobs, visible, jobKey);
     const orphanChanged = changed(orphaned, list.orphaned, orphanKey);
     const gateChanged = gateKey(gate) !== gateKey(list.gate);
+    const usageChanged = usageKey(usage) !== usageKey(list.usage);
     if (jobsChanged) jobs = visible;
     if (orphanChanged) orphaned = [...list.orphaned];
     if (gateChanged) gate = list.gate;
+    if (usageChanged) usage = list.usage ?? null;
     lastError = null;
     // `!available` 也 emit：降级提示的出现/消失都要反映到 UI。
-    if (jobsChanged || orphanChanged || gateChanged || !available) emit();
+    if (jobsChanged || orphanChanged || gateChanged || usageChanged || !available) emit();
   } catch (error: unknown) {
     if (seq !== pollSeq) return;
     const msg = error instanceof Error ? error.message : String(error);

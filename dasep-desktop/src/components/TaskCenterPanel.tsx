@@ -56,6 +56,13 @@ function elapsed(startedAt: number, endedAt?: number): string {
   return `${m}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** token 数的紧凑显示（1.2k / 3.4M）—— 面板在窄侧栏里，塞六位数会把头部挤爆。 */
+function compactTokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
 /**
  * T10「重跑」按钮（**两步确认**）。
  *
@@ -302,6 +309,13 @@ export default function TaskCenterPanel({
     [titleByOwner],
   );
   const queuedCount = snap.gate?.queue.length ?? 0;
+  // T9-lite：今日 token 用量（**可见指标**，不是闸门 —— 超阈值只着色，不拦任何任务）。
+  // 数据来自 host 桥（收全部会话，含没打开过的后台会话），见 host/task-center/usage.ts。
+  const usage = snap.usage;
+  const usagePct =
+    usage !== null && usage.threshold > 0
+      ? Math.min(100, Math.round((usage.total / usage.threshold) * 100))
+      : 0;
 
   return (
     <div className={styles.root}>
@@ -317,6 +331,34 @@ export default function TaskCenterPanel({
           ⟳
         </button>
       </div>
+
+      {/* T9-lite：今日用量（**可见指标**）。★ 它不是预算、也不是闸门 —— 超阈值不会停止任何任务，
+          只把数字标成警示色。阈值写 <dasep home>/dasep-task-usage.json 的 dailyTokenThreshold。 */}
+      {usage !== null ? (
+        <div
+          className={styles.usageLine}
+          title={
+            usage.available
+              ? `输入 ${usage.input} · 输出 ${usage.output}（${usage.date}）。这是用量指标、不是预算：超阈值不会停止任何任务。阈值见 <dasep home>/dasep-task-usage.json`
+              : "计量未挂上（DSH 未重启或桥未加载）—— 用量暂不可见，不影响任务本身。"
+          }
+        >
+          <span className={`${styles.usageLabel} ${usage.exceeded ? styles.usageExceeded : ""}`}>
+            {usage.available ? `今日用量 ${compactTokens(usage.total)} tok` : "今日用量 不可用"}
+          </span>
+          {usage.available && usage.threshold > 0 ? (
+            <>
+              <span className={styles.usageBar} aria-hidden>
+                <span
+                  className={`${styles.usageBarFill} ${usage.exceeded ? styles.usageBarFillOver : ""}`}
+                  style={{ width: `${usagePct}%` }}
+                />
+              </span>
+              <span className={styles.usagePct}>{usagePct}%</span>
+            </>
+          ) : null}
+        </div>
+      ) : null}
 
       {!snap.available ? (
         <div className={styles.degraded}>
