@@ -1,5 +1,5 @@
 /**
- * 资产授权（skill / connector / prompt / agent-pack）的契约层。
+ * 资产授权（prompt / skill / agent-pack / connector / **operation**）的契约层。
  *
  * 口径：plugin.zh.md §4 第 8 项（`dasep-rbac` 是授权判定唯一 owner）、第 14 项
  * （`dasep-skill-guard` 是 skill/连接器使用强制点）。登录 / 打开系统时主动拉取
@@ -17,13 +17,50 @@
  * ## 授权 ≠ 额度 ≠ 审核 ≠ 护栏（L-7）
  *
  * 本文件只处理「这个用户能不能用这个资产」（授权）。配额（entitlement）、审核
- * （approval）、护栏（guardrail）是另外三层，四者取交集，任一不过即拦截。
+ * （approval，见 `approval-policy.types.ts`）、护栏（guardrail）是另外三层，
+ * 四者取交集，任一不过即拦截。
+ *
+ * ## ★ kind 收敛为五类（§6.2 裁决，2026-10-15）
+ *
+ * **可授权 kind 就 5 种**：`prompt` / `skill` / `agent-pack` / `connector` / `operation`。
+ * `module`（系统模块）与 `view`（表单）**降为纯目录**（`asset-catalog.types.ts`）——
+ * 它们回答「这是什么、归在哪」，**不产生 `AuthorizationEntry`**。
+ *
+ * | 层 | 是授权对象吗 | 作用 |
+ * |---|---|---|
+ * | `connector` | ✅（**容器**级：整个系统可用 / 不可用） | 「这个员工完全用不了飞书」 |
+ * | `operation` | ✅（**最小粒度** = 一个 MCP 工具） | **主战场** —— 逐工具授权 |
+ * | `module` / `view` | ❌（分类 / 分组） | 树二级分组、批量勾选的 UI 分组、审核卡标题的一段 |
+ *
+ * **为什么不给 `module` / `view` 授权对象身份**（都指向「单一真源」）：
+ * ① 会造出第二条表达同一件事的路（`yonyou-erp-prod.gl` 授权 ≡ 其下 operation 逐个授权），
+ * 两条路并存就得再定「谁优先」，而这套规则没有任何业务场景在要它；
+ * ② 「批量勾选」是 **UI 交互**，不是数据模型（勾完仍逐条 `operation` 落库）；
+ * ③ 「只准用总账」照样表达得出来 —— `gl.*` 那几条置 `allow`、其余置 `deny`（`deny` 已有优先级）。
+ *
+ * **授权粒度是两级**：`connector` → `operation`，判定时**回落到最具体的一条**
+ * （动作 → 连接器；`deny` 优先、`mandatory` 不可解）。
+ * ⚠️ 这是**资产维度内的粒度回落**，与 §2.2 的**主体四层求解**是两回事，别混。
+ *
+ * 口径：`docs/dasep/unified-permission-rbac.zh.md` §6.2。
  */
 
 import type { AuthorizedAssetsDto } from '../dtos/authorization.dto.ts'
+import type { MaskKind } from '../schema/view.types.ts'
 
-/** 资产授权类型。当前清单覆盖：skill / connector / prompt / agent-pack（知识库不需要，模型经拉取即过滤）。 */
-export type AuthorizedAssetKind = 'skill' | 'connector' | 'prompt' | 'agent-pack'
+/**
+ * 资产授权类型。★ 共 **5 种**（§6.2）。
+ *
+ * `module` / `view` **不在此列** —— 它们是目录（`asset-catalog.types.ts`），不是授权对象。
+ * ⚠️ 与 `ApprovalSubject.kind`（被审对象）**不是同一套词表**：那个含技能 / 提示词包 /
+ * 连接器 / 模型产出等语义类别，是「审什么」；这里是「授权什么」。
+ */
+export type AuthorizedAssetKind =
+    | 'prompt' // 提示词 / 提示词包（商户自创，§4.1）
+    | 'skill' // 技能（本地 / 市场 / 本地导入，§4.2）
+    | 'agent-pack' // 预设技能包（= 一组 skill/prompt 的命名集合，内部资产经 includes 展开）
+    | 'connector' // 连接器实例（★ 容器：整个系统可用 / 不可用，§4.5）
+    | 'operation' // ★ 容器内的可授权动作 = 一个业务系统 MCP 工具（最小粒度，主战场）
 
 /** 授权清单覆盖的全部资产类型，顺序即约定顺序。 */
 export const AUTHORIZED_ASSET_KINDS: readonly AuthorizedAssetKind[] = [
@@ -31,7 +68,53 @@ export const AUTHORIZED_ASSET_KINDS: readonly AuthorizedAssetKind[] = [
     'connector',
     'prompt',
     'agent-pack',
+    'operation',
 ] as const
+
+/* ── §6.2 新增的取值类型：归属 / 来源 / 安装态 / 数据范围 / 字段策略 ─────────────── */
+
+/**
+ * 这条授权**来自哪一层**（§2.2 的四层求解顺序）。
+ * 供 UI 解释「为什么我能用」（如授权台展示「来自部门：销售部」）。
+ */
+export interface SubjectRef {
+    kind: 'merchant' | 'department' | 'team' | 'user'
+    id: string
+}
+
+/** 资产来源（§4.4）。 */
+export type AssetOrigin = 'official' | 'market' | 'cloud-aggregated' | 'local-import'
+
+/** 安装态（资产维度）。⚠️ 冗余一份便于 UI，**真源不在此表**（§3.2 G6）。 */
+export type InstallState = 'discovered' | 'pending' | 'granted' | 'installed' | 'revoked' | 'rejected'
+
+/**
+ * ★ **行级**数据范围（§4.3）。
+ *
+ * 仅业务系统类（`connector` / `operation`）有意义 —— 技能 / 提示词没有「行」。
+ * 真值来自 `OperationDescriptor.defaultDataScope`（资产侧默认），
+ * 本条授权可覆盖它（`AuthorizationEntry.dataScope`）。
+ */
+export type DataScope =
+    | { readonly kind: 'all' } // 全部（无行级限制）
+    | { readonly kind: 'self' } // 仅本人
+    | { readonly kind: 'dept'; readonly includeSubtree?: boolean } // 本部门（可选含下级部门）
+    | { readonly kind: 'named'; readonly tag: string } // 命名范围标签（如 'region:cn-east'），语义由上游解释
+
+/**
+ * ★ **列级**可见性 —— reflect 的表单字段权限的归口（与 `dataScope` 并列，§6.3.4）。
+ *
+ * 分工：**契约侧声明「哪些字段敏感」，授权侧定「这个人看不看得到」**。
+ * 三条分别落到 `ResolvedView` 的不同位置（见 `schema/resolved.types.ts`）。
+ */
+export interface FieldPolicy {
+    /** → `ResolvedField.readOnly` */
+    readonly?: readonly string[]
+    /** → `ResolvedColumn.hidden` / 表单不出现 */
+    hidden?: readonly string[]
+    /** → `ResolvedDetail.mask`（`MaskKind` 见 `schema/view.types.ts`） */
+    masked?: Readonly<Record<string, MaskKind>>
+}
 
 /** 内存中授权清单的 set/get key（与 `ctx.dasepSecrets` 配合使用）。 */
 export const AUTHORIZED_ASSETS_KEY = 'dasep.authorizedAssets'
@@ -41,6 +124,7 @@ export const AUTHORIZED_ASSETS_KEY = 'dasep.authorizedAssets'
  * 不含明文机密。`expiresAt` 命中的临时授权在判定时按当前时间过滤，过期即不可用。
  */
 export interface AuthorizationEntry {
+    // ── 既有字段：**一个都不改**（向后兼容，旧报文可原样解析）──────────────────
     /** 稳定标识（安装 id / 资产 id）。判定按它寻址 */
     assetId: string
     kind: AuthorizedAssetKind
@@ -54,6 +138,30 @@ export interface AuthorizationEntry {
     actions?: readonly string[]
     /** agent-pack 特有的内部资产 id 展开（skill/prompt）；授权 agent-pack 视同授权其内部资产 */
     includes?: readonly string[]
+
+    // ── §6.2 新增（RB1）：归属 / 覆盖 / 范围 ──────────────────────────────────
+    /** 这条来自哪一层（UI 解释「为什么我能用」） */
+    subject?: SubjectRef
+    /**
+     * 允许 / 拒绝。缺省 `'allow'`（兼容旧报文 —— 旧清单里的条目一律是授权）。
+     *
+     * ⚠️ **`deny` 有优先级**：求值判定用（`deny` 压过 `allow`），
+     * 且 `mandatory` 的 `deny` **下层不可解**（§2.2 规则 2）——
+     * 这正是「删除订单」会得到 `block` 而不是 `ask` 的原因（它**根本到不了审批**）。
+     */
+    effect?: 'allow' | 'deny'
+    /** 上层（merchant / department）标记，**下层不可解**（§2.2 规则 2） */
+    mandatory?: boolean
+    /** ★ **行级**：数据范围标签（§4.3；仅业务系统类有意义） */
+    dataScope?: DataScope
+    /** ★ **列级**：表单字段可见性（与 `dataScope` 并列，§6.3.4） */
+    fieldPolicy?: FieldPolicy
+    /** 来源（§4.4） */
+    origin?: AssetOrigin
+    /** 安装态（资产维度；**冗余一份便于 UI，真源不在此表** §3.2 G6） */
+    installState?: InstallState
+    /** 高危（写 / 导出 / 凭据）—— 决定 UI 配色与默认动作 */
+    highRisk?: boolean
 }
 
 /**

@@ -27,7 +27,7 @@
 }
 
 .crumbBtn:hover {
-  background: var(--surface-hover);
+  background: var(--white-07);
   color: var(--popup-text);
 }
 
@@ -73,7 +73,7 @@
 }
 
 .rowOn {
-  background: var(--surface-hover);
+  background: var(--white-07);
 }
 
 .rowIcon {
@@ -109,11 +109,14 @@
   text-overflow: ellipsis;
 }
 
-/* 下钻按钮（只有目录行有）：点击进入该目录，菜单不关 */
+/* 下钻按钮（只有目录行有）：点击进入该目录，菜单不关。
+   margin-left:auto 顶到行尾 —— 行内没有 .parent（父目录就是当前目录）时，
+   .name 不占剩余空间，原先会被挤在名字右边；有 .parent 时它已吃满剩余宽度，
+   此时 auto margin 为 0，位置不变。 */
 .chev {
   display: inline-flex;
   flex: 0 0 auto;
-  margin-left: 2px;
+  margin-left: auto;
   padding: 3px;
   border: 0;
   border-radius: 5px;

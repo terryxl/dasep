@@ -2,46 +2,53 @@ import { ICONS } from "../icons";
 import styles from "../../styles/library.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import type { QuoteAskPayload } from "../../store/quoteAsk";
-import {
-  REFLECT_COUNTS,
-  REFLECT_SYSTEMS,
-  type RfActive,
-  type RfBusiness,
-  type RfModule,
-  type RfSystem,
-} from "../../../data/reflect";
+import type { ReflectModuleNode, ReflectSystemNode, ReflectViewNode } from "dasep-common";
+import { capabilityLabel, REFLECT_COUNTS, iconOf, type RfActive } from "../../../data/reflect";
 
 interface FilteredSys {
-  sys: RfSystem;
+  sys: ReflectSystemNode;
   /** 有模块时的模块列表（已按搜索过滤）；无模块系统为 null。 */
-  mods: RfModule[] | null;
-  /** 无模块系统时的直挂业务（已按搜索过滤）。 */
-  bizs: RfBusiness[] | null;
+  mods: readonly ReflectModuleNode[] | null;
+  /** 无模块系统时的直挂表单（已按搜索过滤）。 */
+  bizs: readonly ReflectViewNode[] | null;
 }
 
-/** 按搜索词过滤系统树：命中系统名→整棵保留；命中模块名→保留该模块全部业务；否则按业务名过滤。 */
-function filterSystems(kw: string): FilteredSys[] {
+/**
+ * 按搜索词过滤系统树：命中系统名→整棵保留；命中模块名→保留该模块全部表单；否则按表单名过滤。
+ *
+ * ⚠️ 字段名一律用 **DTO 原名**（`instanceName` / `moduleId` / `title`）—— 页面不再有
+ * `RfSystem` 那层「改名投影」（`id` / `name`），见 `data/reflect.ts` 文件头。
+ */
+function filterSystems(systems: readonly ReflectSystemNode[], kw: string): FilteredSys[] {
   if (!kw) {
-    return REFLECT_SYSTEMS.map((sys) => ({ sys, mods: sys.modules ?? null, bizs: sys.businesses ?? null }));
+    return systems.map((sys) => ({
+      sys,
+      mods: sys.modules.length > 0 ? sys.modules : null,
+      bizs: sys.modules.length > 0 ? null : (sys.views ?? []),
+    }));
   }
   const out: FilteredSys[] = [];
-  for (const sys of REFLECT_SYSTEMS) {
-    if (sys.name.toLowerCase().includes(kw)) {
-      out.push({ sys, mods: sys.modules ?? null, bizs: sys.businesses ?? null });
+  for (const sys of systems) {
+    if (sys.instanceName.toLowerCase().includes(kw)) {
+      out.push({
+        sys,
+        mods: sys.modules.length > 0 ? sys.modules : null,
+        bizs: sys.modules.length > 0 ? null : (sys.views ?? []),
+      });
       continue;
     }
-    if (sys.modules) {
+    if (sys.modules.length > 0) {
       const mods = sys.modules
         .map((m) =>
           m.name.toLowerCase().includes(kw)
             ? m
-            : { ...m, businesses: m.businesses.filter((b) => b.name.toLowerCase().includes(kw)) },
+            : { ...m, views: m.views.filter((v) => v.title.toLowerCase().includes(kw)) },
         )
-        .filter((m) => m.businesses.length > 0);
+        .filter((m) => m.views.length > 0);
       if (mods.length > 0) out.push({ sys, mods, bizs: null });
       continue;
     }
-    const bizs = (sys.businesses ?? []).filter((b) => b.name.toLowerCase().includes(kw));
+    const bizs = (sys.views ?? []).filter((v) => v.title.toLowerCase().includes(kw));
     if (bizs.length > 0) out.push({ sys, mods: null, bizs });
   }
   return out;
@@ -50,13 +57,17 @@ function filterSystems(kw: string): FilteredSys[] {
 /**
  * 全域数映 · 左菜单（独立组件，视觉与「资料库」左栏一致）。
  *
- * 结构：头部卡片 → 搜索 → 三级树：业务系统 → 业务模块 → 业务（表单）。
- * 默认展开第一级；仅「业务（表单）」这一叶子节点可点击（选中），系统 / 模块只提供展开箭头。
+ * 结构：头部卡片 → 搜索 → 三级树：业务系统 → 业务模块 → 表单。
+ * 默认展开第一级；仅「表单」这一叶子节点可点击（选中），系统 / 模块只提供展开箭头。
+ *
+ * ★ 吃的是 `dasep-common` 的 `ReflectSystemNode[]`（= 云端 `business-tree` 端点的形状），
+ * **组件内不做任何字段改名** —— 上一版那层 `RfBusiness.name` 之类的投影已删除。
  *
  * 叶子上的 ⟲ 是「引用提问」：**不选中、不切走本页视图**，只上报载荷（见 `onQuoteAsk`），
  * 由 `Reflect` 页统一登记 + 跳到新建会话（`store/quoteAsk.ts`）。
  */
 export default function ReflectSidebar({
+  systems,
   active,
   onSelect,
   search,
@@ -65,17 +76,19 @@ export default function ReflectSidebar({
   onToggle,
   onQuoteAsk,
 }: {
+  /** ★ 左树数据源（DTO 原样，通常来自 `data/reflect.ts#REFLECT_SYSTEMS`） */
+  systems: readonly ReflectSystemNode[];
   active: RfActive;
   onSelect: (a: RfActive) => void;
   search: string;
   onSearch: (v: string) => void;
   collapsed: Record<string, boolean>;
   onToggle: (id: string) => void;
-  /** 引用提问：把该业务（表单）交接给新建会话（只带表单名，不含数据）。 */
+  /** 引用提问：把该表单交接给新建会话（只带表单名，不含数据）。 */
   onQuoteAsk: (payload: QuoteAskPayload) => void;
 }) {
   const kw = search.trim().toLowerCase();
-  const systems = filterSystems(kw);
+  const visible = filterSystems(systems, kw);
   const sbRef = useAutoScrollbar<HTMLDivElement>();
 
   return (
@@ -113,22 +126,22 @@ export default function ReflectSidebar({
         </label>
       </div>
 
-      {/* 三级树：业务系统 → 业务模块 → 业务（表单） */}
+      {/* 三级树：业务系统 → 业务模块 → 表单 */}
       <div className={styles.lbTreeScroll} ref={sbRef}>
         <div className={styles.lbNav}>
-        {systems.map(({ sys, mods, bizs }) => {
-          const col = collapsed[sys.id] ?? false;
+        {visible.map(({ sys, mods, bizs }) => {
+          const col = collapsed[sys.connectorId] ?? false;
           return (
-            <div key={sys.id} className={styles.lbGroup}>
+            <div key={sys.connectorId} className={styles.lbGroup}>
               <div
                 className={[styles.lbGroupRow, col ? styles.lbGroupCol : ""].filter(Boolean).join(" ")}
                 style={{ cursor: "pointer" }}
-                onClick={() => onToggle(sys.id)}
+                onClick={() => onToggle(sys.connectorId)}
               >
                 <div className={styles.lbGroupToggle}>
-                  <span className={styles.lbNavIc}>{ICONS[sys.icon]}</span>
-                  <span className={styles.lbNavText} title={sys.name}>
-                    {sys.name}
+                  <span className={styles.lbNavIc}>{ICONS[iconOf(sys.systemCode)]}</span>
+                  <span className={styles.lbNavText} title={sys.instanceName}>
+                    {sys.instanceName}
                   </span>
                 </div>
                 <span className={styles.lbGroupCaretBtn} aria-hidden="true">
@@ -140,15 +153,15 @@ export default function ReflectSidebar({
                 <div className={styles.lbGroupBody}>
                   {mods
                     ? mods.map((mod) => {
-                        const modCol = collapsed[mod.id] ?? false;
+                        const modCol = collapsed[mod.moduleId] ?? false;
                         return (
-                          <div key={mod.id}>
+                          <div key={mod.moduleId}>
                             <div
                               className={[styles.lbSpaceRow, modCol ? styles.lbSpaceCol : ""]
                                 .filter(Boolean)
                                 .join(" ")}
                               style={{ cursor: "pointer" }}
-                              onClick={() => onToggle(mod.id)}
+                              onClick={() => onToggle(mod.moduleId)}
                             >
                               <div className={styles.lbSpaceSel}>
                                 <span className={styles.lbSpaceIc}>{ICONS["layers"]}</span>
@@ -162,22 +175,23 @@ export default function ReflectSidebar({
                             </div>
                             {!modCol && (
                               <div className={styles.lbSpaceBody}>
-                                {mod.businesses.map((b) => {
-                                  const bizOn = active.businessId === b.id;
+                                {mod.views.map((leaf) => {
+                                  const leafOn = active.viewId === leaf.viewId;
                                   return (
                                     <div
-                                      key={b.id}
-                                      className={[styles.lbSpaceFile, bizOn ? styles.lbSpaceOn : ""]
+                                      key={leaf.viewId}
+                                      className={[styles.lbSpaceFile, leafOn ? styles.lbSpaceOn : ""]
                                         .filter(Boolean)
                                         .join(" ")}
                                       style={{ cursor: "pointer" }}
-                                      onClick={() =>
-                                        onSelect({ systemId: sys.id, moduleId: mod.id, businessId: b.id })
-                                      }
+                                      onClick={() => onSelect({ viewId: leaf.viewId })}
                                     >
                                       <span className={styles.lbSpaceFileIc}>{ICONS["filetext"]}</span>
-                                      <span className={styles.lbSpaceFileName} title={b.name}>
-                                        {b.name}
+                                      <span
+                                        className={styles.lbSpaceFileName}
+                                        title={`${leaf.title}｜可用能力：${leaf.capabilities.map(capabilityLabel).join(' / ')}`}
+                                      >
+                                        {leaf.title}
                                       </span>
                                       <button
                                         type="button"
@@ -190,8 +204,12 @@ export default function ReflectSidebar({
                                           onQuoteAsk({
                                             source: "reflect",
                                             kind: "form",
-                                            ref: { systemId: sys.id, moduleId: mod.id, businessId: b.id },
-                                            form: { title: b.name },
+                                            ref: {
+                                              systemId: sys.connectorId,
+                                              moduleId: mod.moduleId,
+                                              businessId: leaf.viewId,
+                                            },
+                                            form: { title: leaf.title },
                                           });
                                         }}
                                       >
@@ -205,20 +223,23 @@ export default function ReflectSidebar({
                           </div>
                         );
                       })
-                    : (bizs ?? []).map((b) => {
-                        const bizOn = active.businessId === b.id;
+                    : (bizs ?? []).map((leaf) => {
+                        const leafOn = active.viewId === leaf.viewId;
                         return (
                           <div
-                            key={b.id}
-                            className={[styles.lbSpaceFile, bizOn ? styles.lbSpaceOn : ""]
+                            key={leaf.viewId}
+                            className={[styles.lbSpaceFile, leafOn ? styles.lbSpaceOn : ""]
                               .filter(Boolean)
                               .join(" ")}
                             style={{ cursor: "pointer" }}
-                            onClick={() => onSelect({ systemId: sys.id, businessId: b.id })}
+                            onClick={() => onSelect({ viewId: leaf.viewId })}
                           >
                             <span className={styles.lbSpaceFileIc}>{ICONS["filetext"]}</span>
-                            <span className={styles.lbSpaceFileName} title={b.name}>
-                              {b.name}
+                            <span
+                              className={styles.lbSpaceFileName}
+                              title={`${leaf.title}｜可用能力：${leaf.capabilities.map(capabilityLabel).join(' / ')}`}
+                            >
+                              {leaf.title}
                             </span>
                             <button
                               type="button"
@@ -231,8 +252,8 @@ export default function ReflectSidebar({
                                 onQuoteAsk({
                                   source: "reflect",
                                   kind: "form",
-                                  ref: { systemId: sys.id, businessId: b.id },
-                                  form: { title: b.name },
+                                  ref: { systemId: sys.connectorId, businessId: leaf.viewId },
+                                  form: { title: leaf.title },
                                 });
                               }}
                             >
@@ -246,7 +267,7 @@ export default function ReflectSidebar({
             </div>
           );
         })}
-        {systems.length === 0 && <div className={styles.lbEmpty}>没有匹配的业务系统</div>}
+        {visible.length === 0 && <div className={styles.lbEmpty}>没有匹配的业务系统</div>}
         </div>
       </div>
     </aside>

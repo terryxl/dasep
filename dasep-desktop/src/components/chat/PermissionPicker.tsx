@@ -19,12 +19,14 @@ import styles from '../../styles/permission-picker.module.scss'
 
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
 
+/** 档位的风险色调：只读=品牌蓝（不传）、工作空间写入=琥珀黄、完全访问=红。 */
+type Tone = 'warn' | 'danger'
+
 interface Option {
   value: SandboxMode
   name: string
   desc: string
-  /** 标题红色：可写（工作目录写入）与完全访问。 */
-  warn?: boolean
+  tone?: Tone
 }
 
 const OPTIONS: readonly Option[] = [
@@ -37,13 +39,13 @@ const OPTIONS: readonly Option[] = [
     value: 'workspace-write',
     name: '工作空间写入',
     desc: '当前工作目录内可直接读写；越界写入、危险或联网命令、联网抓取与受保护配置需你确认。',
-    warn: true,
+    tone: 'warn',
   },
   {
     value: 'danger-full-access',
     name: '完全访问',
     desc: '不限制文件修改与命令执行（自行承担风险）；仅 dasep 自身配置等受保护路径仍需确认。',
-    warn: true,
+    tone: 'danger',
   },
 ]
 
@@ -120,7 +122,9 @@ export default function PermissionPicker({ anchor, current, zIndex, onClose, onS
         {OPTIONS.map((o) => (
           <div
             key={o.value}
-            className={`${styles.option} ${current === o.value ? styles.optionActive : ''} ${o.warn ? styles.warn : ''}`}
+            className={`${styles.option} ${current === o.value ? styles.optionActive : ''} ${
+              o.tone === 'warn' ? styles.warn : o.tone === 'danger' ? styles.danger : ''
+            }`}
             onMouseDown={(e) => {
               // 抢在 document 的「点外部关闭」之前选中，并阻止冒泡，避免被那层监听器误关。
               e.preventDefault()

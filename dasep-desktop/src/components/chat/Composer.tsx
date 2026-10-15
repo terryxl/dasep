@@ -26,10 +26,9 @@ import { useComposerPaste } from "../../hooks/useComposerPaste";
 import { useFileReferences } from "../../hooks/useFileReferences";
 import { useSessionPermission, PERMISSION_LABELS } from "../../hooks/useSessionPermission";
 import { useWorkspace } from "../../hooks/useWorkspace";
-import { ICONS, IconCollapse, IconExpand } from "../icons";
+import { ICONS } from "../icons";
 import { useSlashCommands } from "../../hooks/useSlashCommands";
 import home from "../../styles/home.module.scss";
-import shell from "../../styles/layout.module.scss";
 
 /** 输入框里一枚还活着的 slash 触发符（`/` 或 `、`）+ 当前高亮项。 */
 interface SlashState {
@@ -49,7 +48,7 @@ interface AtState extends ActiveAtToken {
   drilled: boolean;
 }
 
-/** 聊天窗口：textarea 输入 + 右侧「放大/收起 + 发送」竖排按钮 + 工具条（+号/工作空间/快捷键提示）+ 放大遮罩 */
+/** 聊天窗口：textarea 输入 + 底部工具条（+号 / 工作空间 / 权限 / 模型选择）+ 右下角圆形发送键 */
 export default function Composer({
   text,
   onText,
@@ -95,7 +94,6 @@ export default function Composer({
   /** 输入框盒内顶部插槽（首行）：只读档授权提示条等「附着在输入框上方、与之连体」的横条。 */
   askBar?: ReactNode;
 }) {
-  const [max, setMax] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
   const [permOpen, setPermOpen] = useState(false);
   const [slash, setSlash] = useState<SlashState | null>(null);
@@ -266,12 +264,11 @@ export default function Composer({
     setAt({ ...token, end: next.caret, ...mentionPath(mention), index: 0, drilled: true });
   };
 
-  // Esc：收起放大 / 关闭工作空间浮层。slash 菜单开着时不抢——那一层由输入框自己收
+  // Esc：关闭工作空间 / 权限浮层。slash 菜单开着时不抢——那一层由输入框自己收
   // （用 ref 读，避免把 slash 放进依赖导致监听反复重挂）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !menuOpenRef.current) {
-        setMax(false);
         setWsOpen(false);
         setPermOpen(false);
       }
@@ -288,7 +285,7 @@ export default function Composer({
   return (
     <Suspense fallback={null}>
       <>
-      <div className={max ? `${home.composer} ${home.max}` : home.composer} ref={composerRef}>
+      <div className={home.composer} ref={composerRef}>
         {askBar}
         {quote && (
           <div className={home.quoteBar}>
@@ -418,33 +415,6 @@ export default function Composer({
               }
             }}
           />
-          <div className={home.cSide}>
-            <button
-              className={home.maxBtn}
-              aria-label="放大聊天窗口"
-              title={max ? "收起" : "放大"}
-              onClick={() => setMax((v) => !v)}
-            >
-              {max ? <IconCollapse /> : <IconExpand />}
-            </button>
-            <button
-              className={busy ? `${home.sendBtn} ${home.stop}` : home.sendBtn}
-              disabled={!busy && !text.trim()}
-              aria-label={busy ? "停止生成" : "发送"}
-              title={busy ? "停止生成" : "发送"}
-              onClick={() => {
-                if (busy) {
-                  onStop?.();
-                  return;
-                }
-                if (!text.trim()) return;
-                if (onSend) onSend(text);
-                clear();
-              }}
-            >
-              {busy ? ICONS["stop"] : ICONS["send"]}
-            </button>
-          </div>
         </div>
         {/* ⚠ 懒加载项一律「就地」包自己的 Suspense 边界（本仓其余懒加载都这么写）。
             只靠最外层那个大边界的话，React 回退时是给**整棵子树**加 display:none，
@@ -480,9 +450,27 @@ export default function Composer({
           <Suspense fallback={null}>
             <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} />
           </Suspense>
+          {/* 发送键：工具条最右下角（模型选择器右侧），圆形包裹。
+              生成中切换为「停止」——不置灰，点击走 onStop 中断输出。 */}
+          <button
+            className={busy ? `${home.sendBtn} ${home.stop}` : home.sendBtn}
+            disabled={!busy && !text.trim()}
+            aria-label={busy ? "停止生成" : "发送"}
+            title={busy ? "停止生成" : "发送"}
+            onClick={() => {
+              if (busy) {
+                onStop?.();
+                return;
+              }
+              if (!text.trim()) return;
+              if (onSend) onSend(text);
+              clear();
+            }}
+          >
+            {busy ? ICONS["stop"] : ICONS["send"]}
+          </button>
         </div>
       </div>
-      {max && <div className={`${shell.mask} ${shell.show}`} onClick={() => setMax(false)} />}
       {/* 权限档位三选一浮层（独立 portal 组件，定位在权限按钮正上方） */}
       {permOpen && (
         <Suspense fallback={null}>

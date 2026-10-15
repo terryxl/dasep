@@ -494,10 +494,13 @@
 .c-input::placeholder {
   color: var(--text-3);
 }
+// 发送键：工具条右下角（模型选择器右侧），实心品牌渐变圆形（原样式，仅圆形化 + 与模型选择器拉开）。
+// 靠右由 .model-tool（margin-left:auto）统一完成；margin-left 是在 .c-tools 的 gap 之上再加一档。
 .send-btn {
-  width: 42px;
-  height: 42px;
-  border-radius: 13px;
+  margin-left: 16px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
   background: var(--brand-grad);
   color: var(--on-accent);
   display: flex;
@@ -518,8 +521,8 @@
   cursor: not-allowed;
 }
 .send-btn svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 
 // 生成中：发送键切换为「停止」（中性底 + 悬停转红），点击中断当前输出
@@ -536,35 +539,6 @@
   color: var(--red);
 }
 
-// 聊天框右侧竖排：放大/收起 + 发送（放大按钮在发送按钮上面）
-.c-side {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.max-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-3);
-  cursor: pointer;
-  transition: 0.15s;
-  line-height: 0;
-}
-.max-btn:hover {
-  color: var(--text);
-  background: var(--white-05);
-}
-.max-btn svg {
-  width: 15px;
-  height: 15px;
-}
-
 .c-tools {
   display: flex;
   align-items: center;
@@ -573,22 +547,25 @@
   flex-wrap: wrap;
   margin-top: 3px;
 }
+// 工具条 chip（工作空间 / 权限 / 模型选择）：**一律无底色**，只留图标 + 文字，
+// 悬停给一层主题自适应的淡底（--white-06）表示可点。
+// 底色去掉后文字不能再跟原来的硬编码白（浅色主题下会看不见），统一走 var(--text)。
 .tool {
   display: flex;
   align-items: center;
   gap: 6px;
   border: none;
-  background: #24282e;
+  background: transparent;
   padding: 5px 10px;
   border-radius: 999px;
   font-size: 12.5px;
-  color: #ffffff;
+  color: var(--text);
   cursor: pointer;
   transition: 0.15s;
 }
 .tool:hover {
-  background: rgba(255,255,255,0.06);
-  color: #ffffff;
+  background: var(--white-06);
+  color: var(--text);
 }
 .tool svg {
   width: 13px;
@@ -669,13 +646,24 @@
   margin: 4px 6px;
   background: var(--surface-line);
 }
-// 模型选择：工具条最右（原「Enter 发送」位置）
+// 模型选择：工具条最右（挨着发送键，两者一起贴右下角）。
+// margin-left:auto 吃掉前面所有 chip 之后的剩余空间，把这组「模型 + 发送」顶到行尾。
+// **无底色**：去掉 .tool 那层药丸底（只留图标 + 名称 + ▾），鼠标悬停才给一层淡底提示可点。
 .model-tool {
+  margin-left: auto;
+  background: transparent;
+  color: var(--text);
   font-size: 11.5px;
   line-height: 1;
   height: 27px;
   padding: 0 8px 0 9px;
   flex-shrink: 0;
+}
+// 悬停淡底走 --white-06（主题自适应），文字色别跟 .tool:hover 的硬编码白走——
+// 浅色主题下白字会消失。
+.model-tool:hover {
+  background: var(--white-06);
+  color: var(--text);
 }
 // 模型名称：最多 4 个字的宽度，超出隐藏
 .model-name {
@@ -745,9 +733,11 @@
   height: 14px;
   flex-shrink: 0;
 }
+// 选中项：**只留行尾对号（.mi-check）**作为选中标识 —— 不铺底色、也不改文字色。
+// 显式 transparent 必须排在 .mi:hover 之后（同特异性、后者胜），把「弹层贴光标弹出、
+// 选中项正好落在指针下」时那层悬停底色也一并压掉，否则看着仍像选中项自带背景。
 .model-pop .mi.on {
-  color: var(--brand);
-  background: var(--brand-16);
+  background: transparent;
 }
 .model-pop .mi-name {
   flex: 1;
@@ -787,10 +777,6 @@
   flex-shrink: 0;
   font-size: 10.5px;
   color: var(--text-3);
-}
-.model-pop .mi.on .mi-meta {
-  color: var(--brand);
-  opacity: 0.85;
 }
 // 当前模型的对号
 .model-pop .mi-check {
@@ -892,33 +878,6 @@
   text-decoration: underline;
 }
 
-.composer.max {
-  position: fixed;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 60;
-  width: min(980px, calc(100vw - 32px));
-  height: calc(100vh - 96px);
-  max-height: none;
-  display: flex;
-  flex-direction: column;
-  // 放大态脱离原位置（附件横条不随之移动），故恢复四角圆角，不用「连体」那套
-  border-radius: 18px;
-}
-.composer.max .c-area {
-  flex: 1;
-  align-items: stretch;
-}
-.composer.max .c-side {
-  align-self: flex-end;
-}
-.composer.max .c-input {
-  min-height: 0;
-  height: 100%;
-  max-height: none;
-}
-
 .page-foot {
   display: flex;
   align-items: center;
@@ -958,24 +917,23 @@
 .anim-5 {
   animation-delay: 0.28s;
 }
-// 加号工具按钮：圆形（聊天/首页输入区共用）
+// 加号工具按钮：圆形（聊天/首页输入区共用）。
+// 尺寸与右侧「工作空间 / 权限」chip 同高（27px），一排控件视觉等重。
+// **无底色**（与三枚 chip 一致），悬停才给淡底。
 .toolPlus {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 27px;
+  height: 27px;
   border: none;
-  background: #24282e;
+  background: transparent;
   border-radius: 50%;
-  color: #ffffff;
+  color: var(--text);
   cursor: pointer;
   font-size: 13px;
   transition: 0.15s;
   flex-shrink: 0;
 }
-.toolPlus:hover { background: #2a2e36; color: #ffffff; }
-.toolPlus svg { width: 16px; height: 16px; }
-
-// 模型选择器：推到工具条最右
-.modelTool { margin-left: auto; }
+.toolPlus:hover { background: var(--white-06); color: var(--text); }
+.toolPlus svg { width: 17px; height: 17px; }

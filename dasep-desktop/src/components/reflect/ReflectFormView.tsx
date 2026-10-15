@@ -3,7 +3,7 @@
  *
  * 把一个 `RfFormFixture`（mock OpenAPI + 权限元数据 + 展示布局 + 假数据）编译成可渲染的列表页：
  *
- *   fixture.openapi ─derive→ ResourceSpec ─compose(+权限/布局)→ ResolvedView ─build*View→ PageModel
+ *   SPECS[viewId] ─compose(+授权 ∩ 本地布局)→ ResolvedView ─build*View→ PageModel
  *                                                                                        ↓
  *                                                             列表 / 详情 / 表单（Schema*）
  *
@@ -21,9 +21,10 @@
 import { useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { buildDetailView, buildFormView, buildListView, compose, deriveFromOpenApiDocument } from 'dasep-common/schema'
+import { buildDetailView, buildFormView, buildListView, compose } from 'dasep-common/schema'
 import type { ResolvedColumn, SortSpec, UiActionModel, UiIntent } from 'dasep-common/schema'
 import { fixtureToViewConfig, type RfFormFixture } from '../../../data/reflect-forms/index.ts'
+import { businessAccess, scopeLabel, specOfViewId } from '../../../data/reflect.ts'
 import DataListView from '../data-view/DataListView.tsx'
 import SchemaDetail from '../../schema-form/SchemaDetail.tsx'
 import SchemaForm from '../../schema-form/SchemaForm.tsx'
@@ -201,12 +202,15 @@ function defaultsOf(view: {
 
 export default function ReflectFormView({
     fixture,
+    viewId,
     title,
     icon = 'filetext',
     headerExtra,
     onQuoteAsk,
 }: {
     fixture: RfFormFixture
+    /** ★ 树叶子 id（= `ViewDescriptor.viewId`）—— 授权求值的键 */
+    viewId: string
     /** 顶部标题（缺省取编译出的视图标题） */
     title?: string
     /** 顶部标题图标（取 `ICONS` 的键） */
@@ -219,12 +223,26 @@ export default function ReflectFormView({
      */
     onQuoteAsk?: (payload: QuoteAskPayload) => void
 }) {
-    // 编译链：全部纯函数、零 IO，结果只随 fixture 变
+    /**
+     * ★ **授权读面**（与左树**同源同版**）：能力闸门 / 字段级策略 / 数据范围都从这儿来。
+     *
+     * 见 `dasep-common` 的 `viewAccess()`；`data/reflect.ts#businessAccess()` 已按当前清单求值。
+     * 按钮亮不亮看 `capabilities`，字段能不能改 / 可见 / 是否脱敏看 `fieldPolicy`。
+     */
+    const access = useMemo(() => businessAccess(viewId), [viewId])
+
+    /**
+     * 编译链：`ResourceSpec`（目录里的契约）→ `compose(+ 授权 ∩ 本地布局)` → `ResolvedView`。
+     *
+     * ★ `spec` 取自目录的 `specOfViewId(viewId)` —— **本组件不碰 openapi、也不自己调编译器**：
+     * 契约是「云端 / 连接器侧」给的数据（§6.9.3），页面只负责把它和授权合起来。
+     * 全部纯函数、零 IO，结果只随 viewId / 授权变。
+     */
     const compiled = useMemo(() => {
-        const spec = deriveFromOpenApiDocument(fixture.openapi, { serverId: fixture.businessId })[0]
-        if (!spec) return undefined
-        return { spec, view: compose(spec, fixtureToViewConfig(fixture, spec.id)) }
-    }, [fixture])
+        const spec = specOfViewId(viewId)
+        if (spec === undefined) return undefined
+        return { spec, view: compose(spec, fixtureToViewConfig(fixture, spec.id, access)) }
+    }, [fixture, viewId, access])
 
     const [rows, setRows] = useState<readonly Readonly<Record<string, unknown>>[]>(() => fixture.rows)
     /** 非空 = 正在看这条记录的「查看页」，空 = 回到列表。 */
@@ -274,12 +292,24 @@ export default function ReflectFormView({
         })
     }, [compiled, form])
 
+    // ★ 授权里没有 `list` 闸门 ⇒ 不渲染列表页（正常情况这种表单根本不出现在左树里）
+    if (!access.capabilities.includes('list')) {
+        return (
+            <div className={styles.empty}>
+                <span className={styles.emptyTitle}>没有查询权限</span>
+                <span className={styles.emptyHint}>
+                    「{title ?? viewId}」未授权「查询」能力（或被显式拒绝），右侧不渲染列表页。
+                </span>
+            </div>
+        )
+    }
+
     if (!compiled || !pageModel) {
         return (
             <div className={styles.empty}>
-                <span className={styles.emptyTitle}>这份契约还没编译出视图</span>
+                <span className={styles.emptyTitle}>这份契约还没备好</span>
                 <span className={styles.emptyHint}>
-                    业务 {fixture.businessId} 的 mock OpenAPI 没有产出资源（检查是否含 paths）。
+                    目录里找不到 {viewId} 的 ResourceSpec（检查 data/permission-catalog.ts 是否备了带 fixture 的种子）。
                 </span>
             </div>
         )
@@ -374,6 +404,9 @@ export default function ReflectFormView({
             data: { title: title ?? pageModel.title, lines },
         })
     }
+
+    /** 数据范围人话（缺省不显示：目录没给 / 未授权都算「未声明」）。 */
+    const scope = scopeLabel(access.dataScope)
 
     const handleIntent = (intent: UiIntent, context: ViewActionContext) => {
         log.debug('reflect 意图', {
@@ -512,6 +545,12 @@ export default function ReflectFormView({
                             <span className={lb.lbNameText}>{title ?? pageModel.title}</span>
                         </div>
                         <span className={styles.topActions}>
+                            {/* 授权侧的数据范围（人话）—— 让「我看到的为什么只有这些」可见 */}
+                            {scope !== undefined && (
+                                <span className={styles.scopeChip} title="数据范围（授权 dataScope）">
+                                    {scope}
+                                </span>
+                            )}
                             <ViewActions actions={pageModel.toolbar} onAction={fireHead} />
                             {headerExtra}
                         </span>

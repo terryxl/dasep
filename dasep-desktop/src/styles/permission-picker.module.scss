@@ -42,13 +42,16 @@
   border: 1px solid transparent;
 }
 
+/* 悬停底 / 选中底：与左侧「+」弹出层（home.module.scss .plus-pop .pi:hover）统一 ——
+   半透明叠加 --white-07，而不是实心表面色 --surface-hover；主题自适应（深色=白 7%，浅色=深墨 7%）。 */
 .option:hover {
-  background: var(--surface-hover);
+  background: var(--white-07);
 }
 
+/* 选中态（默认档 = 只读）：品牌蓝描边 + 半透明底，样式维持原样。 */
 .optionActive {
   border-color: var(--btn-primary);
-  background: var(--surface-hover);
+  background: var(--white-07);
 }
 
 /* 单选圆圈 */
@@ -75,6 +78,39 @@
   background: var(--btn-primary);
 }
 
+/* ── 三档各自的「色系」──
+   只读 = 品牌蓝（就是上面的默认态，不需要额外类）；
+   工作空间写入 = 琥珀黄（.warn）；完全访问 = 红（.danger）。
+   未选中时只有标题着色（风险提示）；选中时描边 / 单选圆点 / 底色一起换成该色系。
+   这两个类的复合选择器特异性高于 .optionActive，能稳定覆盖。 */
+.warn .name {
+  color: var(--amber);
+}
+.warn.optionActive {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+}
+.warn.optionActive .radio {
+  border-color: var(--amber);
+}
+.warn.optionActive .radio::after {
+  background: var(--amber);
+}
+
+.danger .name {
+  color: var(--red);
+}
+.danger.optionActive {
+  border-color: var(--red);
+  background: var(--red-soft);
+}
+.danger.optionActive .radio {
+  border-color: var(--red);
+}
+.danger.optionActive .radio::after {
+  background: var(--red);
+}
+
 .body {
   flex: 1;
   min-width: 0;
@@ -97,12 +133,6 @@
   font-weight: 400;
   line-height: 1.5;
   color: var(--popup-text-3);
-}
-
-/* 可写（工作目录写入）与完全访问：标题红色提示 */
-.warn .name,
-.danger .name {
-  color: var(--danger, #e5534b);
 }
 
 /* 底部当前档摘要 */

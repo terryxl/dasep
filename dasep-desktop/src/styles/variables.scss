@@ -211,13 +211,13 @@ html[data-theme="light"] {
   color-scheme: light;
 
   // ── 基色 ──
-  --bg: #f2f3f6;
+  --bg: #dcdde1;
   --work-bg: #ffffff;
   --card: #ffffff;
   --card-2: #eef0f4;
   --sel-bg: rgba(28, 36, 54, 0.065);          // 会话行「当前打开」选中底（浅色系底色是白 ⇒ 用深墨淡染，视觉上仍是「比底淡一档」）
   --sel-bg-hover: rgba(28, 36, 54, 0.1);      // 选中行再 hover：比 --sel-bg 再重一档
-  --surface: #f0f2f6;
+  --surface: #d1d1d1;
   --surface-line: #e1e4eb;
   --surface-hover: #e6e9f0;
   --surface-hover-2: #dde1ea;

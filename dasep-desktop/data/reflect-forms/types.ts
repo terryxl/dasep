@@ -1,104 +1,59 @@
 /**
  * 全域数映（reflect）· 业务的表单 mock 件 —— 类型。
  *
- * 一个「业务」（见 `data/reflect.ts` 的 `RfBusiness`）对应一份本结构：
- * 它是**声明式视图三件套**的输入打包 ——
+ * ★★ **本文件只描述「将来云端 / 取数桥会给的东西」**（2026-10-15 收紧，用户拍板）：
+ * mock 里**只有数据**，类型一律按 `dasep-common` 的契约走 —— 接云端时只换数据来源，不动类型。
+ *
+ * 一个「业务」（= 一张表单）对应一份本结构，它是**声明式视图三件套的输入打包**：
  *
  *   mock OpenAPI 文档 ─derive→ ResourceSpec ─┐
  *                                             ├─compose→ ResolvedView ─build*View→ PageModel → 渲染
- *   展示布局 layout ────────────────────────┘
- *   权限元数据 permissions ─────────────────┘
+ *   展示布局 layout ────────────────────────┤
+ *   授权（目录 + assets）───────────────────┘
  *
- * 三块刻意分开：
- *  - `openapi`     「数据本来长什么样」（可机械重算，来自真实系统的接口契约）
- *  - `permissions` 「让不让做」（操作闸门 / 字段级访问 / 脱敏口径）
- *  - `layout`      「想怎么摆」（列 / 筛选 / 分组 / 排序 / 分页 / 文案）
+ * 两块刻意分开：
+ *  - `openapi`  「数据本来长什么样」（上游接口契约的**原料**，将来由连接器提供）
+ *  - `layout`   「想怎么摆」（**本地意图**，见下）
+ *
+ * ## 两条「不在本结构里」的铁律
+ *
+ * 1. **权限不在这里**：操作闸门（`capabilities`）与字段策略（`readOnly` / `hidden` / `mask`）
+ *    一律来自**授权求值** —— 目录在 `data/permission-catalog.ts#VIEWS`，当前用户授权在同文件
+ *    `#ASSETS`，由 `dasep-common` 的 `viewAccess()` 求值后交给 `fixtureToViewConfig()`。
+ *    原先写在这儿的 `permissions` 块已删除 —— 它是**第二条真源**，必与云端下发的授权漂移。
+ * 2. **归属信息不在这里**：`system` / `module` / `title` 四个字段已删除（2026-10-15）——
+ *    它们与目录（`ConnectorDescriptor.instanceName` / `ConnectorModule.name` / `ViewDescriptor.title`）
+ *    是同一件事的第二份写法，**且已经漂移过**（fixture 写「用友 ERP」、目录写「用友 ERP（生产）」）。
+ *    归属一律从 `ReflectTreeDto` 取（见 `data/reflect.ts#locateView()`）。
  *
  * 本文件只放类型与纯数据，**不引 React、不取数**；真实取数在 P1 的宿主取数桥（`host/dasep-views.ts`）。
  */
 
-import type {
-    ActionConfig,
-    CapabilityKind,
-    ColumnConfig,
-    FilterConfig,
-    FieldGroup,
-    MaskKind,
-    OpenApiDocument,
-    SortSpec,
-    ViewTexts,
-} from 'dasep-common/schema'
+import type { OpenApiDocument, ViewConfig } from 'dasep-common/schema'
 
 /**
- * 权限元数据 —— 对该业务各操作与字段的授权口径。
+ * 展示布局 —— 「想怎么摆」的部分，**本地展示意图**（`docs/dasep/unified-permission-rbac.zh.md` §6.9.3：
+ * 不下发、不进授权模型，接云端后依然留在本地）。
  *
- * 落点是 `ViewConfig.capabilities` + `ViewConfig.fieldAccess` + `ViewConfig.detail.mask`，
- * 由 `fixtureToViewConfig()` 合并进展示配置。
+ * ★ **类型就是 `ViewConfig` 挖掉三个「求值产物」字段**（`resourceId` / `capabilities` / `fieldAccess`）——
+ * 不再自造一套平行结构（原先的 `RfFormLayout` 已删）：平行结构必然与 `ViewConfig` 漂移。
+ * 合并动作见 `data/reflect-forms/index.ts#fixtureToViewConfig()`：布局打底、授权覆盖。
  */
-export interface RfFormPermissions {
-    /** 允许的操作（缺省按 OpenAPI 里实际存在的 op 推导） */
-    ops: Partial<Record<CapabilityKind, boolean>>
-    /** 只读字段（能看不能改，如审核人） */
-    readOnlyFields?: readonly string[]
-    /** 完全不可见字段（如服务端注入的内部 id） */
-    hiddenFields?: readonly string[]
-    /** 脱敏字段 → 掩码口径（详情页展示时遮蔽） */
-    maskedFields?: Readonly<Record<string, MaskKind>>
-}
-
-/** 展示布局 —— 「想怎么摆」的部分。 */
-export interface RfFormLayout {
-    /** 列表列（数组顺序即列顺序） */
-    columns: readonly ColumnConfig[]
-    /** 顶部搜索框命中字段 */
-    searchable?: readonly string[]
-    /** 常驻筛选条 */
-    filters?: readonly FilterConfig[]
-    /** 行多选 */
-    selectable?: boolean
-    /** 批量动作（勾选后出现在列表下方） */
-    batchActions?: readonly ActionConfig[]
-    /** 每页条数（含档位） */
-    pageSize?: number
-    pageSizeOptions?: readonly number[]
-    /** 默认排序 */
-    defaultSort?: SortSpec
-    /** 表单分组（新建 / 编辑共用） */
-    groups?: readonly FieldGroup[]
-    /** 表单栅格列数 */
-    formColumns?: 1 | 2 | 3
-    /** 详情分组 */
-    sections?: readonly FieldGroup[]
-    /** 文案覆盖 */
-    texts?: ViewTexts
-}
+export type RfFormLayout = Omit<ViewConfig, 'resourceId' | 'capabilities' | 'fieldAccess'>
 
 /** 一个业务的完整 mock 件。 */
 export interface RfFormFixture {
     /**
-     * 对应 `data/reflect.ts` 的 `RfBusiness.id`。
+     * 编译 `ResourceSpec` 时的 `serverId`（= 旧 `data/reflect.ts` 的业务 id）。
      *
-     * 同时作为 `deriveFromOpenApiDocument` 的 `serverId`，所以编译出的 `ResourceSpec.id`
-     * 形如 `openapi:yonyou-gl-1/vouchers` —— 溯源可读（哪个系统 / 哪个模块的哪份契约）。
+     * 编译产物 `spec.id` 即页面用的 `viewId`（形如 `openapi:yonyou-gl-1_vouchers`）。
+     * ⚠️ 本字段**只在 mock 装配期**用（把 openapi 编译成 `ResourceSpec`）；
+     * 页面侧一律用 `ViewDescriptor.viewId`，不认识它。
      */
     businessId: string
-    /** 展示用：所属系统 / 模块（面包屑用） */
-    system: string
-    module: string
-    /**
-     * 业务（表单）名，如「凭证管理」。
-     *
-     * ⚠️ **列表页标题取的是编译出的 `ResourceSpec.title`**（= mock OpenAPI 的**单一 tag**，
-     * 见 `derive-openapi.ts`），本字段只用于文档/面包屑 —— 两者必须写一致，
-     * 否则左树名与右侧标题会对不上。
-     */
-    title: string
-    description?: string
     /** mock OpenAPI 3.0 文档（已解析好的 JS 对象，非字符串 / 非 URL） */
     openapi: OpenApiDocument
-    /** 权限元数据 */
-    permissions: RfFormPermissions
-    /** 展示布局 */
+    /** 展示布局（本地意图） */
     layout: RfFormLayout
     /** 内存假数据行（P1 由取数桥替换） */
     rows: readonly Readonly<Record<string, unknown>>[]

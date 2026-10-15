@@ -431,30 +431,6 @@ export function IconUser() {
   );
 }
 
-/** 展开（放大）箭头：默认（窗口未最大化）显示。 */
-export function IconExpand() {
-  return (
-    <Svg>
-      <path d="M15 3h6v6" />
-      <path d="M9 21H3v-6" />
-      <path d="M21 3l-7 7" />
-      <path d="M3 21l7-7" />
-    </Svg>
-  );
-}
-
-/** 收起箭头：窗口最大化时显示。 */
-export function IconCollapse() {
-  return (
-    <Svg>
-      <path d="M4 14h6v6" />
-      <path d="M20 10h-6V4" />
-      <path d="M14 10l7-7" />
-      <path d="M3 21l7-7" />
-    </Svg>
-  );
-}
-
 /** 工作空间折叠箭头（2.5 描边，CSS 通过 .caret 控制尺寸）。 */
 export function IconCaret() {
   return (

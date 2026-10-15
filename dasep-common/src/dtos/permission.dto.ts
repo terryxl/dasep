@@ -4,10 +4,12 @@
  * 约定与 `model-config.dto.ts` / `authorization.dto.ts` 同：**所有与云端 SaaS 往返的
  * 报文一律放 `dasep-common/src/dtos/`**。这里是「拉取当前用户全部系统级权限」的线上报文。
  *
- * 口径见 `docs/dasep/rag-ingest.zh.md`（知识库维护权限）+ `docs/dasep/plugin.zh.md`。
+ * 口径见 `docs/dasep/rag-ingest.zh.md`（知识库维护权限）、`docs/dasep/plugin.zh.md`、
+ * `docs/dasep/unified-permission-rbac.zh.md` §6.1 / §6.8（头部纳入共用信封）。
  */
 
 import type { PermissionKind } from '../types/permission.types.ts'
+import type { PermissionScope, RevisionStamp } from '../permission-approval/permission-scope.types.ts'
 
 /**
  * `GET /api/v1/permissions` 响应中的单条权限。
@@ -52,17 +54,14 @@ export interface PagePermissionDto {
 /**
  * `GET /api/v1/permissions` 响应（整包）。
  *
- * 按**当前用户**拉取，故头部带商户 / 部门 / 用户三 id（与 DasepHttpClient 的 scope
- * 头一致，云端可直接落库）；`revision` 是幂等依据，未变整包丢弃。
+ * 按**当前用户**拉取，故头部带商户 / 部门 / 用户三 id（**与 `DasepHttpClient` 的 scope
+ * 头一致**，云端可直接落库）；`revision` 是幂等依据，未变整包丢弃。
+ *
+ * ★ 头部改为复用共用信封 `PermissionScope` + `RevisionStamp`（§6.1）——
+ * **扁平展开**，既有五个头部字段**名与位置都不变** ⇒ 完全向后兼容；
+ * `departmentPath` / `roles` / `teamIds` / `policyRevision` 为新增可选项。
  */
-export interface GetPermissionsDto {
-    merchantId: string
-    departmentId: string
-    userId: string
-    /** 清单版本（幂等） */
-    revision: string
-    /** 拉取时间（ISO 8601） */
-    fetchedAt: string
+export interface GetPermissionsDto extends PermissionScope, RevisionStamp {
     /** 权限清单（当前：维护私人/企业知识库；后续权限并入） */
     permissions: readonly PermissionDto[]
     /**

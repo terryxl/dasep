@@ -185,6 +185,13 @@
 | **A4c** | **会话内锚点** | 会话里留一条「已提交审核 · 单号 X」提示行 / 卡片（**让用户知道发生了什么**） | `src/components/chat/turn/ExecutionBlock.tsx` + `ToolCard.tsx` | ✏️ 按钮已有，改渲染内容 |
 | **A5** | **就绪态** | 单据处于 `pending`，字段自洽可序列化 ⇒ **这正是"上行 payload"，不需要另造一份** | — | 🆕 |
 
+> **★ 契约来源（2026-10-15 补）**：A2-data 那张名单**不是自创格式** —— 它是
+> [`unified-permission-rbac.zh.md`](./unified-permission-rbac.zh.md) **§6.4 `ApprovalPolicyDto` 的退化子集**：
+> 一期只用到 `rules[].match.layer = 'L1' | 'L2'` 与 `rules[].action = 'approve' | 'pass'`，
+> `params` / `verb` / `sensitiveFields`（L3/L4）留空即可。
+> **字段名一律照 §6.4，别在这里另起一套**；接云时把"名单"换成云端下发的 `ApprovalPolicyDto`，**闸门代码不用改**。
+> ⇒ mock 载荷的完整样例（资产授权 + 操作目录 + 审批策略三段，用友订单系统）见 **§6.7.2**。
+
 ### ★ 策略真源：为什么 v3 读本地文件（与 `plugin.zh.md` §1.8 的差异要讲明）
 
 `plugin.zh.md` §1.8 说策略存**管控面元数据域**（`dasep-control-plane` 的 `approvalPolicy()`）。

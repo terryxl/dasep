@@ -74,8 +74,9 @@
   border: 1px solid transparent;
 }
 
+/* 悬停底：与「+」弹出层（home.module.scss .plus-pop .pi:hover）统一 —— 半透明叠加 --white-07 */
 .item:hover {
-  background: var(--surface-hover);
+  background: var(--white-07);
 }
 
 .icon {
@@ -148,8 +149,9 @@
   color: var(--popup-text);
 }
 
+/* 底部动作行的悬停底：与列表项 / 「+」弹出层同一套（--white-07） */
 .action:hover {
-  background: var(--surface-hover);
+  background: var(--white-07);
 }
 
 .actionIcon {

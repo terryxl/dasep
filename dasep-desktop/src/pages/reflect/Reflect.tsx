@@ -10,8 +10,8 @@ import { requestQuoteAsk, type QuoteAskPayload } from "../../store/quoteAsk";
 function defaultCollapsed(expandAll: boolean): Record<string, boolean> {
   const c: Record<string, boolean> = {};
   for (const sys of REFLECT_SYSTEMS) {
-    c[sys.id] = false;
-    for (const mod of sys.modules ?? []) c[mod.id] = expandAll ? false : true;
+    c[sys.connectorId] = false;
+    for (const mod of sys.modules) c[mod.moduleId] = expandAll ? false : true;
   }
   return c;
 }
@@ -19,8 +19,11 @@ function defaultCollapsed(expandAll: boolean): Record<string, boolean> {
 /**
  * 全域数映页面（右侧工作区，非弹窗）。
  *
- * 两栏：左侧是菜单组件（ReflectSidebar：头部卡片 / 搜索 / 业务系统 → 业务模块 → 业务 三级树），
+ * 两栏：左侧是菜单组件（ReflectSidebar：头部卡片 / 搜索 / 业务系统 → 业务模块 → 表单 三级树），
  * 右侧是工作区组件（ReflectMain）。视觉与「资料库」页面保持一致。
+ *
+ * ★ 左树数据源就是 `dasep-common` 的 `ReflectSystemNode[]`（`data/reflect.ts` 原样转发
+ * 云端 `business-tree` 端点的形状）—— 本页**不做任何投影**，接云端只改 `data/reflect.ts`。
  *
  * **「引用提问」的唯一交接点在本页**：左栏业务叶子上的 ⟲ 与右栏列表勾选后的批量动作
  * 都只上报一份载荷（`QuoteAskPayload`），由本页统一做「登记 → 跳新建会话」——
@@ -53,6 +56,7 @@ export default function Reflect({ onOpenChat }: { onOpenChat: () => void }) {
   return (
     <div className={`${shell.page} ${styles.library}`}>
       <ReflectSidebar
+        systems={REFLECT_SYSTEMS}
         active={active}
         onSelect={onSelect}
         search={search}

@@ -19,9 +19,16 @@ export * from './session/index.ts'
 // ---------- 配置体系：契约 + 纯函数（口径见 docs/dasep/config.zh.md）----------
 export * from './config/index.ts'
 
-// ---------- 权限体系：三档矩阵契约 + 加载器 + 纯判定引擎
+// ---------- 沙箱策略（本机执行纪律）：三档矩阵契约 + 加载器 + 纯判定引擎
+//            ★ 目录原名 `permission/`，2026-10-15 改名 —— 它管「这台机器上的 agent 能做什么」
+//              （工具分组 / 命令分类 / 保护路径），**不是**「谁有什么权限」
 //            （口径见 docs/dasep/permission-model.zh.md；真源 config/permission-matrix.json）----------
-export * from './permission/index.ts'
+export * from './sandbox-policy/index.ts'
+
+// ---------- 权限 + 审批对象模型：云端下发的「当前用户权限对象模型」（资产授权 / 资产目录 /
+//            审批策略 / 审核单 / 全域数映树）
+//            （口径见 docs/dasep/unified-permission-rbac.zh.md §六）----------
+export * from './permission-approval/index.ts'
 
 // ---------- 日志体系：契约 + 纯函数 + ILogger 实现（口径见 docs/dasep/log.zh.md）----------
 export * from './log/index.ts'

@@ -32,7 +32,8 @@
 
 .row {
   display: flex;
-  align-items: baseline;
+  /* 垂直居中：原来是 baseline（按基线对齐，中文命令名 + 说明行会整体偏上） */
+  align-items: center;
   gap: 10px;
   height: 36px;
   box-sizing: border-box;
@@ -41,8 +42,11 @@
   cursor: pointer;
 }
 
+/* 键盘 / 鼠标共用同一套高亮：鼠标移入由 onMouseMove 回写 activeIndex，所以这里就是「悬停底」。
+   底色对齐左下「+」弹出层（home.module.scss .plus-pop .pi:hover）—— 半透明叠加 --white-07
+   （深色=白 7%，浅色=深墨 7%，主题自适应），不再用实心表面色。 */
 .rowOn {
-  background: var(--surface-hover);
+  background: var(--white-07);
 }
 
 /* 命令名：等宽，与后面的说明拉开层次（略小于输入框的 14.5px） */

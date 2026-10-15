@@ -1,229 +1,149 @@
 /**
- * 全域数映（reflect）数据与类型 —— 纯数据，无 React。
+ * 全域数映（reflect）—— **取数入口**（ⓘ 接云端时，只改本文件）。
  *
- * 三级结构：业务系统 → 业务模块 → 业务。
- * 部分系统没有「模块」这一层，二级直接就是业务（businesses 直接挂在 system 下）。
+ * ★★ 页面**只消费 `dasep-common` 的契约类型**，本文件不做任何「投影」：
+ *
+ * | 导出 | 类型（全部来自 common） | 云端对应端点（§6.9.3） |
+ * |---|---|---|
+ * | `REFLECT_TREE` | `ReflectTreeDto` | `GET /api/v1/authorization/business-tree` |
+ * | `REFLECT_SYSTEMS` | `readonly ReflectSystemNode[]` | 同上（`REFLECT_TREE.systems` 原样转发） |
+ * | `businessAccess(viewId)` | `ViewAccess` | `AuthorizedAssetsDto` + 目录，本地求值 |
+ * | `specOfViewId(viewId)` | `ResourceSpec` | 表单契约目录 |
+ *
+ * ⚠️ 上一版那层 `RfSystem` / `RfModule` / `RfBusiness` 投影**已删除**（2026-10-15，用户拍板）：
+ * 它把 `ReflectViewNode.title` 改名成 `name`、`connectorId` 改名成 `id`，纯粹是自造平行结构 ——
+ * 接云端时反而是负担。现在左树组件**直接吃 `ReflectSystemNode[]`**。
+ *
+ * ⚠️ **本地只剩两类东西，都不是数据**：
+ *  1. `iconOf()` / `scopeLabel()` —— 产品线图标映射与中文文案（展示层的事）；
+ *  2. `RfActive` —— 页面选中态。
+ *
+ * ⚠️ 本文件目前**同步返回 mock**；接云端时把它改成 async 取数（`REFLECT_TREE` / `SPECS` /
+ * `ASSETS` / `CURRENT_SCOPE` 各对应一个端点），组件侧只在挂载处加一次 loading —— 形状不变。
  */
 
-/** 业务（最小单元）。 */
-export interface RfBusiness {
-  id: string;
-  name: string;
-}
+import {
+    buildReflectTree,
+    countTree,
+    evalAssets,
+    locateView,
+    viewAccess,
+    type DataScope,
+    type LocatedView,
+    type ReflectSystemNode,
+    type ReflectTreeDto,
+    type ReflectTreeInput,
+    type ViewAccess,
+} from 'dasep-common/permission-approval'
+import {
+    ASSETS,
+    ASSETS_REVISION,
+    businessOfViewId,
+    CONNECTORS,
+    VIEWS,
+} from './permission-catalog.ts'
+import { fixtureOfBusiness, type RfFormFixture } from './reflect-forms/index.ts'
 
-/** 业务模块（系统的下一级）。 */
-export interface RfModule {
-  id: string;
-  name: string;
-  businesses: RfBusiness[];
-}
+/** 能力闸门的展示文案（左树提示 / 按钮标题共用）—— 从目录透出，组件不必直接依赖 catalog。 */
+export { capabilityLabel } from './permission-catalog.ts'
 
-/** 业务系统（第一级）。 */
-export interface RfSystem {
-  id: string;
-  name: string;
-  /** 对应 components/icons.tsx 的 ICONS 键。 */
-  icon: string;
-  /** 有模块时列出模块；无模块时二级直接是业务（见 businesses）。 */
-  modules?: RfModule[];
-  /** 无模块系统：二级即为业务。 */
-  businesses?: RfBusiness[];
-}
+/** `viewId` → 该表单的 `ResourceSpec`（右侧渲染的唯一契约来源）。 */
+export { specOfViewId } from './permission-catalog.ts'
 
-/** 当前选中的层级位置。 */
+/** 页面选中态 —— **只认 `viewId`**（系统 / 模块只负责展开，不产生选中态）。 */
 export interface RfActive {
-  systemId?: string;
-  moduleId?: string;
-  businessId?: string;
+    /** = `ReflectViewNode.viewId` */
+    viewId?: string
 }
 
-export const REFLECT_SYSTEMS: RfSystem[] = [
-  {
-    id: "yonyou",
-    name: "用友 ERP",
-    icon: "db",
-    modules: [
-      {
-        id: "yonyou-gl",
-        name: "总账",
-        businesses: [
-          { id: "yonyou-gl-1", name: "凭证管理" },
-          { id: "yonyou-gl-2", name: "科目余额表" },
-          { id: "yonyou-gl-3", name: "期末结账" },
-        ],
-      },
-      {
-        id: "yonyou-rpt",
-        name: "报表",
-        businesses: [
-          { id: "yonyou-rpt-1", name: "财务报表" },
-          { id: "yonyou-rpt-2", name: "自定义报表" },
-        ],
-      },
-      {
-        id: "yonyou-fa",
-        name: "固定资产",
-        businesses: [
-          { id: "yonyou-fa-1", name: "资产卡片" },
-          { id: "yonyou-fa-2", name: "折旧计提" },
-        ],
-      },
-    ],
-  },
-  {
-    id: "oa",
-    name: "泛微 OA",
-    icon: "filetext",
-    modules: [
-      {
-        id: "oa-flow",
-        name: "流程审批",
-        businesses: [
-          { id: "oa-flow-1", name: "请假申请" },
-          { id: "oa-flow-2", name: "报销申请" },
-          { id: "oa-flow-3", name: "用印申请" },
-        ],
-      },
-      {
-        id: "oa-doc",
-        name: "公文管理",
-        businesses: [
-          { id: "oa-doc-1", name: "发文登记" },
-          { id: "oa-doc-2", name: "收文登记" },
-        ],
-      },
-    ],
-  },
-  {
-    id: "feishu",
-    name: "飞书",
-    icon: "chat",
-    businesses: [
-      { id: "feishu-1", name: "即时消息" },
-      { id: "feishu-2", name: "云文档" },
-      { id: "feishu-3", name: "视频会议" },
-      { id: "feishu-4", name: "多维表格" },
-    ],
-  },
-  {
-    id: "dingtalk",
-    name: "钉钉",
-    icon: "bell",
-    businesses: [
-      { id: "dingtalk-1", name: "考勤打卡" },
-      { id: "dingtalk-2", name: "审批中心" },
-      { id: "dingtalk-3", name: "智能人事" },
-    ],
-  },
-  {
-    id: "kingdee",
-    name: "金蝶 ERP",
-    icon: "chart",
-    modules: [
-      {
-        id: "kingdee-fin",
-        name: "财务",
-        businesses: [
-          { id: "kingdee-fin-1", name: "总账" },
-          { id: "kingdee-fin-2", name: "应收应付" },
-        ],
-      },
-      {
-        id: "kingdee-sc",
-        name: "供应链",
-        businesses: [
-          { id: "kingdee-sc-1", name: "采购管理" },
-          { id: "kingdee-sc-2", name: "销售管理" },
-          { id: "kingdee-sc-3", name: "库存管理" },
-        ],
-      },
-    ],
-  },
-  {
-    id: "wecom",
-    name: "企业微信",
-    icon: "merge",
-    businesses: [
-      { id: "wecom-1", name: "客户联系" },
-      { id: "wecom-2", name: "日程会议" },
-      { id: "wecom-3", name: "应用管理" },
-    ],
-  },
-];
-
-/** 命中的业务行（含其所属系统 / 模块名），供右侧表格使用。 */
-export interface RfBusinessRow {
-  id: string;
-  business: string;
-  system: string;
-  module: string;
+/** 树的全部输入（一处给全，页面 / 测试共用）—— ★ 这就是「云端那几份数据」的汇合点。 */
+export const REFLECT_INPUT: ReflectTreeInput = {
+    connectors: CONNECTORS,
+    views: VIEWS,
+    assets: ASSETS,
+    revision: ASSETS_REVISION,
 }
 
-/** 把系统树按选区（可选搜索词）拍平成业务行。 */
-export function reflectRows(active: RfActive, search: string): RfBusinessRow[] {
-  const kw = search.trim().toLowerCase();
-  const rows: RfBusinessRow[] = [];
+/** ★ 一次求值：树与右侧共用（§6.9.4「同一 revision」）。 */
+const EVALUATED = evalAssets(ASSETS)
 
-  for (const sys of REFLECT_SYSTEMS) {
-    if (active.systemId && sys.id !== active.systemId) continue;
-    if (sys.modules) {
-      for (const mod of sys.modules) {
-        if (active.moduleId && mod.id !== active.moduleId) continue;
-        for (const b of mod.businesses) {
-          if (active.businessId && b.id !== active.businessId) continue;
-          const text = `${sys.name} ${mod.name} ${b.name}`.toLowerCase();
-          if (kw && !text.includes(kw)) continue;
-          rows.push({ id: b.id, business: b.name, system: sys.name, module: mod.name });
-        }
-      }
-    } else {
-      for (const b of sys.businesses ?? []) {
-        if (active.businessId && b.id !== active.businessId) continue;
-        const text = `${sys.name} ${b.name}`.toLowerCase();
-        if (kw && !text.includes(kw)) continue;
-        rows.push({ id: b.id, business: b.name, system: sys.name, module: "—" });
-      }
+/**
+ * ★ 派生出的授权树 —— **页面只认它**。
+ *
+ * 形状与云端 `GET /api/v1/authorization/business-tree` 的响应**完全一致**：
+ * 云端直接下发树时，本常量换成那次 fetch 的结果即可，组件一行不改。
+ */
+export const REFLECT_TREE: ReflectTreeDto = buildReflectTree(REFLECT_INPUT)
+
+/** 左树数据源 —— `ReflectTreeDto.systems` **原样转发**，不投影、不改名。 */
+export const REFLECT_SYSTEMS: readonly ReflectSystemNode[] = REFLECT_TREE.systems
+
+/** 系统 / 模块 / 业务总数（左栏头部卡片副标题）—— **只数可见的**（= 授权的投影）。 */
+const TREE_COUNTS = countTree(REFLECT_TREE)
+
+/** 左栏头部卡片用（「N 个系统 · M 个业务」；业务 = 一张表单 = 一个树叶子）。 */
+export const REFLECT_COUNTS = {
+    systems: TREE_COUNTS.systems,
+    modules: TREE_COUNTS.modules,
+    businesses: TREE_COUNTS.views,
+} as const
+
+/** 产品线（`systemCode`）→ 图标（`ICONS` 的键）。★ 本地展示映射，**不是数据**。 */
+const ICON_BY_SYSTEM: Readonly<Record<string, string>> = {
+    yonyou: 'db',
+    oa: 'filetext',
+    feishu: 'chat',
+    dingtalk: 'bell',
+    kingdee: 'chart',
+    wecom: 'merge',
+}
+
+/** 取某系统在图上的图标键（认不出的产品线回落 `db`）。 */
+export function iconOf(systemCode: string): string {
+    return ICON_BY_SYSTEM[systemCode] ?? 'db'
+}
+
+/** 数据范围的人话（页面顶栏提示用）。★ 本地文案，**不属于契约**。 */
+export function scopeLabel(scope: DataScope | undefined): string | undefined {
+    if (scope === undefined) return undefined
+    switch (scope.kind) {
+        case 'all':
+            return '全部数据'
+        case 'self':
+            return '仅本人'
+        case 'dept':
+            return scope.includeSubtree === true ? '本部门及下级' : '本部门'
+        case 'named':
+            return `范围：${scope.tag}`
     }
-  }
-  return rows;
+}
+
+/**
+ * 按 `viewId` 在树里定位（标题 / 面包屑 / 引用载荷补全都用它）—— 找不到返回 `undefined`。
+ *
+ * 直接复用 common 的 `locateView()`，页面不必自己遍历树。
+ */
+export function findView(viewId: string | undefined): LocatedView | undefined {
+    return locateView(REFLECT_TREE, viewId)
 }
 
 /** 当前选区标题（右侧顶部长条）。 */
-export function reflectTitle(active: RfActive): string {
-  if (active.businessId) {
-    for (const sys of REFLECT_SYSTEMS) {
-      if (sys.modules) {
-        for (const m of sys.modules) {
-          const b = m.businesses.find((x) => x.id === active.businessId);
-          if (b) return b.name;
-        }
-      } else {
-        const b = sys.businesses?.find((x) => x.id === active.businessId);
-        if (b) return b.name;
-      }
-    }
-  }
-  if (active.moduleId) {
-    for (const sys of REFLECT_SYSTEMS) {
-      const m = sys.modules?.find((x) => x.id === active.moduleId);
-      if (m) return m.name;
-    }
-  }
-  if (active.systemId) {
-    return REFLECT_SYSTEMS.find((x) => x.id === active.systemId)?.name ?? "全域数映";
-  }
-  return "全域数映";
+export function reflectTitle(viewId: string | undefined): string {
+    return findView(viewId)?.view.title ?? '全域数映'
 }
 
-/** 系统 / 模块 / 业务总数（头部卡片副标题）。 */
-export const REFLECT_COUNTS = (() => {
-  let modules = 0;
-  let businesses = 0;
-  for (const sys of REFLECT_SYSTEMS) {
-    modules += sys.modules?.length ?? 0;
-    businesses += sys.modules
-      ? sys.modules.reduce((n, m) => n + m.businesses.length, 0)
-      : sys.businesses?.length ?? 0;
-  }
-  return { systems: REFLECT_SYSTEMS.length, modules, businesses };
-})();
+/**
+ * 树叶子（`viewId`）→ mock 契约件。
+ *
+ * ⚠️ 这一层归一只在本文件做：`reflect-forms/index.ts` **不认识** `viewId`（它按 businessId 索引），
+ * 而 `viewId` 由目录侧的 `deriveFromOpenApiDocument` 产出 —— 两边的桥就是 `businessOfViewId()`。
+ * 放在这里还顺手避免了 `reflect-forms` 反向 import `permission-catalog` 造成的循环依赖。
+ */
+export function reflectFormOf(viewId: string | undefined): RfFormFixture | undefined {
+    return viewId === undefined ? undefined : fixtureOfBusiness(businessOfViewId(viewId))
+}
+
+/** 某张表单的授权读面（右侧渲染按钮 / 字段策略用）—— 与左树同源同版。 */
+export function businessAccess(viewId: string | undefined): ViewAccess {
+    return viewAccess(viewId ?? '', VIEWS, EVALUATED)
+}

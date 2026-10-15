@@ -4,8 +4,9 @@
  * 对应 `data/reflect.ts` 里 `yonyou-gl-2`。
  *
  * 与「凭证管理」刻意做成**两种权限形态**：这是一张**只读报表** ——
- * OpenAPI 只有 `GET`（列表 + 单条），权限元数据只开 `list` + `export`，于是工具栏里不会有「新建 / 编辑 / 删除」；
- * 行内保留「查看」（`get` 能力由单条 `GET` 推出）。行多选与批量动作走平台通用默认（见 `index.ts`）。
+ * OpenAPI 只有 `GET`（列表 + 单条），**目录侧的能力只有 `list` / `get` / `export`**
+ * （见 `data/permission-catalog.ts#SYSTEM_SEEDS`），于是工具栏里不会有「新建 / 编辑 / 删除」；
+ * 授权侧另有 `org` 字段不可见（`fieldPolicy`）。行多选与批量动作走平台通用默认（见 `index.ts`）。
  */
 
 import type { OpenApiDocument } from 'dasep-common/schema'
@@ -126,47 +127,41 @@ const rows: Readonly<Record<string, unknown>>[] = [
 
 export const BALANCE_FIXTURE: RfFormFixture = {
     businessId: 'yonyou-gl-2',
-    system: '用友 ERP',
-    module: '总账',
-    title: '科目余额表',
-    description: '各科目期初 / 本期发生 / 期末余额（只读报表）',
     openapi,
-    permissions: {
-        // 只读报表：只有查询与导出，没有增删改
-        ops: { list: true, export: true },
-        // 服务端注入的内部字段不外露
-        hiddenFields: ['org'],
-    },
     layout: {
-        columns: [
-            { field: 'id', width: 110 },
-            { field: 'subjectName', minWidth: 160 },
-            { field: 'level', align: 'center', width: 70 },
-            {
-                field: 'direction',
-                renderer: 'tag',
-                width: 90,
-                props: { tones: { 借: 'blue', 贷: 'violet' } },
-            },
-            { field: 'currency', renderer: 'tag', width: 90 },
-            { field: 'beginDebit', align: 'right', format: 'currency:CNY', width: 130 },
-            { field: 'beginCredit', align: 'right', format: 'currency:CNY', width: 130 },
-            { field: 'currentDebit', align: 'right', format: 'currency:CNY', width: 130 },
-            { field: 'currentCredit', align: 'right', format: 'currency:CNY', width: 130 },
-            { field: 'endDebit', align: 'right', format: 'currency:CNY', width: 130 },
-            { field: 'endCredit', align: 'right', format: 'currency:CNY', width: 130 },
-        ],
-        searchable: ['subjectName', 'id'],
-        filters: [{ field: 'direction' }, { field: 'level' }, { field: 'currency' }],
-        pageSize: 10,
-        pageSizeOptions: [10, 20, 50],
-        defaultSort: { field: 'id', dir: 'asc' },
-        sections: [
-            { title: '科目', fields: ['id', 'subjectName', 'level', 'direction', 'currency'] },
-            { title: '期初余额', fields: ['beginDebit', 'beginCredit'] },
-            { title: '本期发生', fields: ['currentDebit', 'currentCredit'] },
-            { title: '期末余额', fields: ['endDebit', 'endCredit'] },
-        ],
+        list: {
+            columns: [
+                { field: 'id', width: 110 },
+                { field: 'subjectName', minWidth: 160 },
+                { field: 'level', align: 'center', width: 70 },
+                {
+                    field: 'direction',
+                    renderer: 'tag',
+                    width: 90,
+                    props: { tones: { 借: 'blue', 贷: 'violet' } },
+                },
+                { field: 'currency', renderer: 'tag', width: 90 },
+                { field: 'beginDebit', align: 'right', format: 'currency:CNY', width: 130 },
+                { field: 'beginCredit', align: 'right', format: 'currency:CNY', width: 130 },
+                { field: 'currentDebit', align: 'right', format: 'currency:CNY', width: 130 },
+                { field: 'currentCredit', align: 'right', format: 'currency:CNY', width: 130 },
+                { field: 'endDebit', align: 'right', format: 'currency:CNY', width: 130 },
+                { field: 'endCredit', align: 'right', format: 'currency:CNY', width: 130 },
+            ],
+            searchable: ['subjectName', 'id'],
+            filters: [{ field: 'direction' }, { field: 'level' }, { field: 'currency' }],
+            pageSize: 10,
+            pageSizeOptions: [10, 20, 50],
+            defaultSort: { field: 'id', dir: 'asc' },
+        },
+        detail: {
+            sections: [
+                { title: '科目', fields: ['id', 'subjectName', 'level', 'direction', 'currency'] },
+                { title: '期初余额', fields: ['beginDebit', 'beginCredit'] },
+                { title: '本期发生', fields: ['currentDebit', 'currentCredit'] },
+                { title: '期末余额', fields: ['endDebit', 'endCredit'] },
+            ],
+        },
         texts: {},
     },
     rows,

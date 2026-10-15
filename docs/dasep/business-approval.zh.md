@@ -236,6 +236,11 @@ approvalPolicy:
 
 上面所有规则都要能**按租户/商户、按级别**配 —— 详见 **§3.14**（`租户 → 部门 → 用户` 多级策略与审核人解析）。**商户维度是 O1–O4 全部对象的作用域**，不是并列的第五类。
 
+> **⭐ O1–O4 的字段级契约已落地到文档**：`unified-permission-rbac.zh.md` **§6.5.1 `ApprovalSubject`**
+> 给四类对象定了统一的 `kind`（`operation` / `skill` / `connector` / `prompt-pack` / `agent-reply` / `policy-change`），
+> **§6.5.2 `ApprovalTask`** 给审核单定了跨天所需的字段（`idempotencyKey` / 绝对 `expiresAt` / `consumedAt` / `tenantId`）。
+> ⚠️ 关键结论：**`kind` 只是语义归类，不是四个接缝** —— 三类被审对象（工具 / 技能 / 连接器动作）**物理上都落在同一个 `tools/pre-execute`**。
+
 ---
 
 ## 二、业界主流 harness 客户端怎么做（横向对比）

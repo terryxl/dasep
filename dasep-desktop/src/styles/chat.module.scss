@@ -904,8 +904,8 @@
   word-break: break-all;
   overflow-wrap: anywhere;
 }
-// 按类型着色左侧竖条
-.chain-prompt { border-left-color: #10b981; }
+// 按类型着色左侧竖条（历史遗留：prompt 那条与上面的 .chainPrompt 撞同一个导出键，
+// 会把整块 .chainPrompt 样式屏蔽掉，故移除；其余几条暂无组件使用，保留备查）
 .chain-attempt { border-left-color: #8b5cf6; }
 .chain-reply { border-left-color: #0ea5e9; }
 .chain-tool { border-left-color: #f59e0b; }

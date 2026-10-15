@@ -1,83 +1,102 @@
 /**
- * 全域数映 · 业务表单 mock 件 —— 汇总与「权限 + 布局 → ViewConfig」的合并。
+ * 全域数映 · 业务表单 mock 件 —— 汇总与「**本地布局 + 授权 → ViewConfig**」的合并。
  *
- * 用法（两行把 mock 件编译成可渲染的视图）：
+ * 用法（把 mock 件编译成可渲染的视图）：
  *
- *   const specs = deriveFromOpenApiDocument(fixture.openapi, { serverId: fixture.businessId })
- *   const view  = compose(specs[0], fixtureToViewConfig(fixture, specs[0].id))
+ *   const spec   = deriveFromOpenApiDocument(fixture.openapi, { serverId: fixture.businessId })[0]
+ *   const access = businessAccess(viewId)                       // data/reflect.ts
+ *   const view   = compose(spec, fixtureToViewConfig(fixture, spec.id, access))
+ *
+ * ⚠️ **权限不写在 fixture 里**（2026-10-15 改）：操作闸门与字段策略一律由**授权**求值得到
+ * （目录 `data/permission-catalog.ts#VIEWS` + 授权 `#ASSETS` → `dasep-common` 的 `viewAccess()`）。
+ * 本模块只负责「**本地展示意图 + 授权结果** → `ViewConfig`」这一步合并 —— 而本地意图那份
+ * （`layout`）的类型**就是 `ViewConfig` 本身**（见 `types.ts#RfFormLayout`），不是平行结构。
  *
  * 本模块**不引 React、不取数**；真实取数是 P1 的宿主取数桥（`host/dasep-views.ts`）。
  */
 
-import type { ActionConfig, FieldAccess, ViewConfig } from 'dasep-common/schema'
+import type { ActionConfig, FieldAccess, MaskKind, ViewConfig } from 'dasep-common/schema'
+import type { FieldPolicy, ViewAccess } from 'dasep-common'
 import type { RfFormFixture } from './types.ts'
 import { VOUCHER_FIXTURE } from './voucher.ts'
 import { BALANCE_FIXTURE } from './balance.ts'
 
-export type { RfFormFixture, RfFormLayout, RfFormPermissions } from './types.ts'
+export type { RfFormFixture, RfFormLayout } from './types.ts'
 export { VOUCHER_FIXTURE } from './voucher.ts'
 export { BALANCE_FIXTURE } from './balance.ts'
 
-/** 已备好 mock 件的业务（按 `data/reflect.ts` 的 `RfBusiness.id` 关联）。 */
+/** 已备好 mock 件的业务（按 `RfFormFixture.businessId` 关联目录里的表单种子）。 */
 export const REFLECT_FORMS: readonly RfFormFixture[] = [VOUCHER_FIXTURE, BALANCE_FIXTURE]
 
 const BY_BUSINESS = new Map(REFLECT_FORMS.map((fixture) => [fixture.businessId, fixture]))
 
-/** 按业务 id 取 mock 件；没备好的业务返回 `undefined`（页面据此决定是否出列表）。 */
-export function reflectFormOf(businessId: string | undefined): RfFormFixture | undefined {
+/**
+ * 按**业务 id** 取 mock 件；没备好的业务返回 `undefined`（页面据此决定是否出列表）。
+ *
+ * ⚠️ 参数是业务 id（如 `'yonyou-gl-1'`），**不是 `viewId`** —— 树叶子拿的是 `viewId`，
+ * 由 `data/reflect.ts#reflectFormOf()` 做这一层归一（那里才有 `viewId → businessId` 的表）。
+ */
+export function fixtureOfBusiness(businessId: string | undefined): RfFormFixture | undefined {
     return businessId === undefined ? undefined : BY_BUSINESS.get(businessId)
 }
 
 /**
  * 列表「通用默认」——所有动态生成的列表都自带，业务布局可显式覆盖。
- * 多选 + 「引用提问」是平台级能力，不写在具体业务里。
+ * 多选 + 「引用提问」是平台级能力，不写在具体业务里，也**不受表单能力闸门约束**。
  */
 const DEFAULT_BATCH_ACTIONS: readonly ActionConfig[] = [
     { id: 'quote', label: '引用提问', kind: 'call', icon: 'reply' },
 ]
 
+/** 授权侧的字段策略 → `ViewConfig.fieldAccess`（只读 / 不可见）。 */
+function toFieldAccess(policy: FieldPolicy | undefined): Record<string, FieldAccess> {
+    const access: Record<string, FieldAccess> = {}
+    for (const name of policy?.readonly ?? []) access[name] = { ...access[name], readOnly: true }
+    for (const name of policy?.hidden ?? []) access[name] = { ...access[name], visible: false }
+    return access
+}
+
+/** 授权侧的脱敏口径 → `ViewConfig.detail.mask`。 */
+function toMask(policy: FieldPolicy | undefined): Readonly<Record<string, MaskKind>> | undefined {
+    const masked = policy?.masked
+    return masked === undefined || Object.keys(masked).length === 0 ? undefined : masked
+}
+
 /**
- * 权限元数据 + 展示布局 → `ViewConfig`。
+ * **本地展示意图 + 授权求值结果** → `ViewConfig`（`compose()` 的唯一输入）。
  *
  * `resourceId` 由调用方传入（= `deriveFromOpenApiDocument` 产出的 `spec.id`）—— 本函数不自己编译，
  * 免得数据层沾上编译链。
+ *
+ * 两处「谁说了算」：**能力闸门**取 `access.capabilityFlags`（授权结果，`false` 即按钮不出现）；
+ * **字段可见性 / 只读 / 脱敏**取 `access.fieldPolicy`。
+ * 其余（列 / 筛选 / 分组 / 文案 / 批量动作默认）全是**本地意图**，云端不下发。
  */
-export function fixtureToViewConfig(fixture: RfFormFixture, resourceId: string): ViewConfig {
-    const { permissions: perm, layout } = fixture
+export function fixtureToViewConfig(fixture: RfFormFixture, resourceId: string, access: ViewAccess): ViewConfig {
+    const { layout } = fixture
 
-    // 字段级权限：只读 / 不可见（同一个字段两条都命中时取后者）
-    const fieldAccess: Record<string, FieldAccess> = {}
-    for (const name of perm.readOnlyFields ?? []) {
-        fieldAccess[name] = { ...fieldAccess[name], readOnly: true }
-    }
-    for (const name of perm.hiddenFields ?? []) {
-        fieldAccess[name] = { ...fieldAccess[name], visible: false }
-    }
-
+    // 布局打底（`layout` 就是 ViewConfig 去掉求值产物后的形状）……
     const config: ViewConfig = {
+        ...layout,
         resourceId,
-        capabilities: perm.ops,
-        list: {
-            columns: layout.columns,
-            searchable: layout.searchable,
-            filters: layout.filters,
-            // 通用默认：所有列表都可多选、都有「引用提问」（业务可显式关闭 / 覆盖）
-            selectable: layout.selectable ?? true,
-            batchActions: layout.batchActions ?? DEFAULT_BATCH_ACTIONS,
-            pageSize: layout.pageSize,
-            pageSizeOptions: layout.pageSizeOptions,
-            defaultSort: layout.defaultSort,
-        },
+        // ……授权覆盖：缺省能力为 false（目录没声明 / 没授权都不给按钮）
+        capabilities: access.capabilityFlags,
     }
 
+    // 列表的「平台级默认」（多选 + 引用提问）只在业务没显式给时补，属本地意图
+    if (layout.list !== undefined) {
+        config.list = {
+            ...layout.list,
+            selectable: layout.list.selectable ?? true,
+            batchActions: layout.list.batchActions ?? DEFAULT_BATCH_ACTIONS,
+        }
+    }
+
+    const fieldAccess = toFieldAccess(access.fieldPolicy)
     if (Object.keys(fieldAccess).length > 0) config.fieldAccess = fieldAccess
-    if (layout.groups && layout.groups.length > 0) {
-        config.form = { groups: layout.groups, columns: layout.formColumns }
-    }
-    if (layout.sections && layout.sections.length > 0) {
-        config.detail = { sections: layout.sections, mask: perm.maskedFields }
-    }
-    if (layout.texts) config.texts = layout.texts
+
+    const mask = toMask(access.fieldPolicy)
+    if (mask !== undefined) config.detail = { ...layout.detail, mask }
 
     return config
 }

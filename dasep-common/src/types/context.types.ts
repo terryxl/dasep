@@ -4,7 +4,7 @@ import type { DasepModelConfigSdk, DasepModelRegistry } from './model.types.ts';
 import type { DasepTelemetrySdk } from './telemetry.types.ts';
 import type { DasepLogUploadSdk } from './log-upload.types.ts';
 import type { DasepErrorReporter } from './error-reporter.types.ts';
-import type { DasepAuthorizationSdk, DasepRbacService, IAuthorizationSnapshotStore } from './authorization.types.ts';
+import type { DasepAuthorizationSdk, DasepRbacService, IAuthorizationSnapshotStore } from '../permission-approval/authorization.types.ts';
 import type { DasepPermissionSdk } from './permission.types.ts';
 import type { DasepKnowledgeIngest, IDocIngestStateStore, DasepKnowledgeIndexStore } from '../doc/pipeline.types.ts';
 import type { DasepRag } from '../doc/rag.types.ts';

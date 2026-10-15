@@ -46,3 +46,14 @@
   line-height: 1.7;
   max-width: 320px;
 }
+
+/* 顶栏右侧的「数据范围」小标签（授权 dataScope 的人话） */
+.scope-chip {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
