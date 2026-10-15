@@ -10,3 +10,6 @@ src-tauri/gen/schemas/
 .DS_Store
 Thumbs.db
 *.local
+
+.workbuddy
+.playwright-cli
