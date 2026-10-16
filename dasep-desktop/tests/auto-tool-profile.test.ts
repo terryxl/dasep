@@ -161,11 +161,11 @@ test('filterAssemblyTools: light 档裁掉核心集外工具，保留文件五�
   assert.deepEqual(
     kept.map((t) => t.name).sort(),
     // 2026-10-16 办公场景：light 核心集 = 文件五件套 + read_image / web_search / web_fetch /
-    // todo_write / ask_user_question / present（见 src/lib/tool-profile.ts）。
+    // ask_user_question / present（todo_write 已从保留集移除，见 src/lib/tool-profile.ts）。
     [
       'edit', 'glob', 'grep', 'read', 'write',
       'read_image', 'web_search', 'web_fetch',
-      'todo_write', 'ask_user_question', 'present',
+      'ask_user_question', 'present',
     ].sort(),
   )
 })

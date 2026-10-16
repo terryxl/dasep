@@ -49,6 +49,10 @@ interface ExecutionBlockProps {
   active: boolean;
   /** 本轮思考+执行共用时（ms）；由上层按消息时间差传入，缺省回退组成员时间戳跨度。 */
   totalMs?: number;
+  /** 本轮开始时间（ms 时间戳，通常 = 最后一条用户消息 at）：视图切换（聊天↔调用链）导致
+   *  组件重挂载时，计时基准用外部 startTs 而不是组件内部 Date.now()，避免「从 0 重新起跳」
+   *  （2026-10-16 用户反馈：切到调用链再回来，时间又从 0 开始）。缺省回退组件内部起跳。 */
+  startTs?: number;
   /** 无过程内容（纯文本回复）也强制渲染头行 + 虚线：该轮有真实用户提问时为 true（欢迎语等无主轮为 false）。 */
   alwaysShow?: boolean;
   /** 用户展开此块时触发：按需加载历史 chain（snapshot 时不构建）。 */
@@ -177,6 +181,7 @@ function ExecutionBlock({
   finalAnswer,
   active,
   totalMs,
+  startTs,
   alwaysShow,
   onExpand,
   mode,
@@ -191,7 +196,8 @@ function ExecutionBlock({
   // 思考中（active 且 !finalAnswer）：本地 1s 节流计时，避免「已用时」跟着流式 aiMsg.at 每个 token 抖动重算。
   const thinking = active && !finalAnswer;
   const [liveMs, setLiveMs] = useState<number | undefined>(undefined);
-  const startRef = useRef<number | null>(null);
+  // 计时基准：优先外部 startTs（视图切换/重挂载不归零），否则组件内部首次 thinking 时起跳。
+  const startRef = useRef<number | null>(typeof startTs === "number" ? startTs : null);
   useEffect(() => {
     if (thinking) {
       if (startRef.current === null) startRef.current = Date.now();
@@ -201,9 +207,9 @@ function ExecutionBlock({
       }, 1000);
       return () => clearInterval(id);
     }
-    startRef.current = null;
+    startRef.current = typeof startTs === "number" ? startTs : null;
     setLiveMs(undefined);
-  }, [thinking]);
+  }, [thinking, startTs]);
 
   // 自动折叠（由 active「该轮正在执行」+ finalAnswer「已开始输出最终正文」驱动）：
   //  - 本轮结束 / 历史（!active）：折叠一级（标题收起为一行，点击可展开）；
@@ -276,6 +282,11 @@ function ExecutionBlock({
 
   const headTitle = titleParts.join("  ·  ");
 
+  // 「准备上下文」占位：发起提问后、还没任何过程组时（active 且无内容），body 显示过渡态
+  // 而不是一片空白 —— 用户反馈（2026-10-16）：发起后应明确看到「准备上下文」，真正开始
+  // （思考/工具）后 body 才出现真实内容。纯文本轮（无过程）不显示占位（避免误导）。
+  const showPreparing = thinking && !hasContent;
+
   return (
     <div className={chat.execBlock}>
       <div
@@ -292,6 +303,9 @@ function ExecutionBlock({
       </div>
       {bodyOpen && (
         <div className={chat.execBody}>
+          {showPreparing && (
+            <div className={`${chat.execPreparing} ${chat.execTitleScan}`}>准备上下文…</div>
+          )}
           {groups.map((g, i) => (
             <ToolGroup
               key={g.key}

@@ -3,7 +3,12 @@
 > 主题：产品口径要求「**默认 Auto，按用户输入自动选低/中/高档；高级面板可手动覆盖**」。
 > 本文先回答前置问题——**DSH 官方内核到底支不支持这件事**——再给我们的落点与改动清单。
 > 方法：逐条读 `vendor/deepseek-harness` 源码（只读，不改 vendor），2026-10-16。
-> 状态：**调研已定论；实现未落地**（方案与清单见 §三/§四；落地前必须先验 §五 的两条前置条件）。
+> 状态：**调研已定论；实现已落地（2026-10-16，待重启 DSH 实测验证）** —— 判定层
+> `src/lib/reasoning-effort.ts`、host 薄壳 `host/dasep-effort-router.ts`（已挂 dev-all
+> `DASEP_HOST_PLUGINS`）、UI Auto 选项（ModelPicker 思考强度子菜单首项）、config 键
+> `reasoningEffortMode` / `reasoningEffortManual`（缺省 auto）。落地前必须验的两条前置
+> 见 §五（agent/request 收件路径已实现为「per-agent ctx 优先 + root 兜底」，首次命中
+> 会打 payload 形状 info 日志，重启后核对）。
 > 相关：运行时上下文文案见 [`runtime-context.zh.md`](./runtime-context.zh.md)；模型档案/设置见 [`config.zh.md`](./config.zh.md)。
 
 ---
@@ -301,8 +306,13 @@ pickEffort(input: { text: string; hints?: { attachmentCount?: number; referenced
 注：此前若已用该入口声明过档位，档案里的 `reasoningEfforts` **不受还原影响**（读取端
 `capabilityFields` 是既有逻辑），只是没法再从 UI 增改。
 
-① 仍未落地。**Auto 档仍未实现**：无 host 判定路由，UI 也无 Auto 选项 ——
-按 §四.3 的口径，`'auto'` 不能进 `selectModel`，做了 host 路由后再单独加。）
+① 已落地（2026-10-16）：**Auto 档已实现** —— host 判定路由
+`host/dasep-effort-router.ts`（`agent/pre-step` 存文本 + `agent/request` 改写 effort，
+仅 `reasoningEffortMode=auto` 生效；判定纯函数 `src/lib/reasoning-effort.ts`，`max→high`
+保守夹取）；UI 的 ModelPicker「思考强度」子菜单首项「自动」（点它写 config auto 并对模型
+重发 selectModel 不带 effort，DSH 留 defaultEffort 底值）；config 缺省 auto。改动清单
+见 §六；单测 `tests/reasoning-effort.test.ts`（14 例，46/46 全绿）。待重启 DSH 后按
+§五.1 的 payload 形状日志核对 agent/request 走 per-agent 还是 root 兜底路径。）
 
 **与工具档的关系（现状 = 解耦）**：工具档由 `mode`（缺失即 auto）+ `selectToolProfile(text)`
 决定，与 effort **互不影响**。用户期望的语义（未设置 / low → auto 过滤；high → 全量不过滤）

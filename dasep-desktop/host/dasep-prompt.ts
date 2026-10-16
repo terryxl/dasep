@@ -73,6 +73,7 @@ function buildRuntimeContextText(): string {
     '5. Read-only session: all file-write / command executions blocked. Do not retry; prompt user to switch permission mode.',
     '6. send_message/interrupt_agent/list_agents are for Agent-to-Agent communication only, never for human users. Without subagents, reply directly with plain text; do not use agent messaging tools.',
     '7. Deliver answers in your reply text. Do NOT write result files (extracted_info.txt, notes.md, ...) unless the user explicitly asks to save or export to a file.',
+    '8. Do NOT use todo / task-tracking tools (todo_write, update_goal, etc.) to plan, track progress, or stash extracted data. A normal question is answered directly in one pass; only use tracking tools when the user explicitly asks for a task list or progress tracking.',
   ].join('\n')
 }
 

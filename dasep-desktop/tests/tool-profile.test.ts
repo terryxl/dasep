@@ -39,15 +39,19 @@ test('命令行 / shell 信号 → 强力档', () => {
     }
 })
 
-test('联网 / 外部数据信号 → 强力档', () => {
+test('联网 / 外部数据信号 → 轻量档（web 检索已入 light 保留集，不再升级）', () => {
+    // 2026-10-16 修正：web_search / web_fetch 已纳入 LIGHT_TOOL_IDS，「访问网站 / 爬取网页 /
+    // 调接口拿数据」light 档即可完成（web_fetch 可调性由权限矩阵管），不再触发 strong 升级
+    // （实测旧行为：『帮我访问网站…』首轮 light、pre-step 判 strong 后第二轮变 24 工具）。
     for (const t of [
         '联网查一下最新的汇率',
         '调用这个 api 拿数据',
         '用 curl 请求接口',
         '爬取这个网页的标题',
+        '帮我访问网站这个网站，把标题，关键字，描述，拿出来',
         '通过 websocket 订阅推送',
     ]) {
-        assert.deepEqual(selectToolProfile(t), STRONG_PROFILE, `应判 strong: ${t}`)
+        assert.deepEqual(selectToolProfile(t), LIGHT_PROFILE, `应判 light: ${t}`)
     }
 })
 
@@ -77,16 +81,18 @@ test('编排 / 多 agent / 调度信号 → 强力档', () => {
 test('大小写不敏感', () => {
     assert.deepEqual(selectToolProfile('NPM RUN BUILD'), STRONG_PROFILE)
     assert.deepEqual(selectToolProfile('Run a Bash script'), STRONG_PROFILE)
-    assert.deepEqual(selectToolProfile('CALL THE API'), STRONG_PROFILE)
+    // 'CALL THE API'：api 属已移除的联网族 → light（web_fetch 可完成，不再升级）
+    assert.deepEqual(selectToolProfile('CALL THE API'), LIGHT_PROFILE)
 })
 
 test('词边界：避免 ASCII 子串误中', () => {
-    // 'api' 不在 'capability' 里触发
+    // 'api' 不在 'capability' 里触发（且 api 已属移除的联网族 → light）
     assert.deepEqual(selectToolProfile('这个 capability 的语义是什么'), LIGHT_PROFILE)
     // 'git' 不在 'github' 里触发
     assert.deepEqual(selectToolProfile('把代码推到 github'), LIGHT_PROFILE)
-    // 但独立出现的 'api' / 'git' 要触发
-    assert.deepEqual(selectToolProfile('调用 api 接口'), STRONG_PROFILE)
+    // 'api' 独立出现：联网族已移除 → light（web_fetch 可完成）
+    assert.deepEqual(selectToolProfile('调用 api 接口'), LIGHT_PROFILE)
+    // 'git' 独立出现：命令行族保留 → strong
     assert.deepEqual(selectToolProfile('用 git 提交'), STRONG_PROFILE)
 })
 
@@ -104,9 +110,10 @@ test('toolsToHide：light 摘除「全部 − 核心集」，且排序、只留�
     assert.deepEqual([...hidden].sort(), ['pwsh', 'subagent_fork', 'unknownTool', 'websearch'].sort())
 })
 
-test('toolsToHide：办公高频新成员保留（web 检索 / 看图 / 交互规划不被摘）', () => {
-    // 2026-10-16 办公场景调整：read_image / web_search / web_fetch / todo_write /
-    // ask_user_question / present 纳入 light 核心集，不应被摘除。
+test('toolsToHide：办公高频新成员保留（web 检索 / 看图 / 交互保留，todo_write 已移除）', () => {
+    // 2026-10-16 办公场景调整：read_image / web_search / web_fetch /
+    // ask_user_question / present 纳入 light 核心集，不应被摘除；
+    // todo_write 2026-10-16 从保留集移除（模型看到它就会自作主张写待办）→ 应被摘除。
     // ⚠️ 输入不含 run_code：它不在 LIGHT_TOOL_IDS，toolsToHide 会摘它；「绝不裁 run_code」
     // 是 filterAssemblyTools 层的特判（ptc 模式唯一工具），不是本函数职责。
     const names = [
@@ -116,7 +123,7 @@ test('toolsToHide：办公高频新成员保留（web 检索 / 看图 / 交互�
         'workflow', 'subagent', 'pwsh',
     ]
     const hidden = toolsToHide(names, 'light')
-    assert.deepEqual([...hidden].sort(), ['pwsh', 'subagent', 'workflow'].sort())
+    assert.deepEqual([...hidden].sort(), ['pwsh', 'subagent', 'todo_write', 'workflow'].sort())
 })
 
 test('toolsToHide：未知工具名也会被摘（交集在调用方，不在本函数）', () => {
@@ -131,11 +138,11 @@ test('档位 id 与 effort 取值正确', () => {
     assert.equal(LIGHT_PROFILE.effort, 'low')
     assert.equal(STRONG_PROFILE.id, 'strong')
     assert.equal(STRONG_PROFILE.effort, 'high')
-    // 2026-10-16 办公场景：light 核心集 = 文件五件套 + 办公高频六件（看图/web 检索/交互规划）。
+    // 2026-10-16 办公场景：light 核心集 = 文件五件套 + 办公高频（看图/web 检索/交互，todo 已移除）。
     assert.deepEqual([...LIGHT_TOOL_IDS], [
         'read', 'write', 'edit', 'glob', 'grep',
         'read_image', 'web_search', 'web_fetch',
-        'todo_write', 'ask_user_question', 'present',
+        'ask_user_question', 'present',
     ])
 })
 

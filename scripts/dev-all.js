@@ -147,6 +147,10 @@ const DASEP_HOST_PLUGINS = [
   // ~/.dasep/storage/cloud-link.json），本桥读它并按 TTL 判新鲜度（过期即「未连云」）。
   // 见 dasep-desktop/host/dasep-cloud.ts。
   { id: 'dasep-cloud', file: 'dasep-cloud.ts' },
+  // Auto 推理档位路由：agent/pre-step 存用户文本 + agent/request 每请求改写 reasoningEffort
+  // （仅 config.yml reasoningEffortMode=auto 生效；判定纯函数 src/lib/reasoning-effort.ts）。
+  // 与 dasep-auto-tool-profile 的「工具档」mode 是两条独立轴。见 docs/dasep/auto-reasoning-effort.zh.md §四。
+  { id: 'dasep-effort-router', file: 'dasep-effort-router.ts' },
 ]
 
 /** 默认「首页设置模型」行 —— 仅当既有 profile 尚无该行时使用；已有则原样保留用户选择。 */

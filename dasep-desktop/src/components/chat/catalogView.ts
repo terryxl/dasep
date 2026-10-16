@@ -120,6 +120,25 @@ export function effortOptions(model: { readonly reasoning?: { readonly efforts: 
 }
 
 /**
+ * Auto 档的 UI 哨兵 id（**只存在于前端 UI 层**，绝不进 `ModelSelection` / `selectModel` ——
+ * DSH 对 `'auto'` 会抛 `UNSUPPORTED_REASONING_EFFORT`，见 `auto-reasoning-effort.zh.md` §三）。
+ * Auto 表达在 `config.yml` 的 `reasoningEffortMode`，DSH 侧永远保留一个合法底值档位，
+ * 由 host 薄壳（`dasep-effort-router`）每请求覆盖。
+ */
+export const EFFORT_AUTO_ID = 'auto'
+
+/**
+ * 弹层「思考强度」子菜单的完整选项：**Auto（固定首项）** + 模型实际声明的档位。
+ * Auto 是全局模式（config 的 reasoningEffortMode），不依赖模型是否声明档位——
+ * `efforts` 为空（模型不支持档位）时子菜单只有「自动」一项，Auto 恒可选。
+ */
+export function autoEffortOptions(
+  efforts: readonly EffortOption[],
+): readonly EffortOption[] {
+  return [{ id: EFFORT_AUTO_ID, name: '自动' }, ...efforts]
+}
+
+/**
  * 当前**实际生效**的档位 id（打对号用）。
  *
  * vendor 的取值链是 `options.reasoningEffort ?? profile.reasoning`（`llm-pi-ai/src/adapter.ts`）：

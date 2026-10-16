@@ -432,6 +432,12 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
 
     // 无档 / strong → 不隐藏：先 lift 旧限制（切回全工具），清状态。
     if (profileId === null || profileId === 'strong') {
+      // ⚠️ strong 幂等 + 切换日志（2026-10-16 事故可观测性）：之前 light 预建/生效时
+      // strong 切换是静默的（无日志），导致「首轮 light 9 工具 → pre-step 判 strong →
+      // 第二轮 assemble 不裁 → 24 工具」无从排查。现在仅在「确实从 light 切回全量」时
+      // 打一条 info；已是 strong/null 且无残留隐藏 → 幂等直接返回，避免每轮噪音。
+      const wasLight = state.profileId === 'light' && (state.disposer !== null || state.hiddenByUs.size > 0)
+      if (profileId === state.profileId && !wasLight) return
       if (state.disposer !== null) {
         try {
           state.disposer()
@@ -445,6 +451,12 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
       state.availableByUs = []
       state.consecutiveNotFound = 0
       state.hardStopUntil = null
+      if (wasLight) {
+        log().info('auto 工具档=strong：已从 light 恢复全量工具（外部能力信号升级）', {
+          where: 'dasep-auto-tool-profile/applyProfile',
+          fields: { previous: 'light' },
+        })
+      }
       return
     }
     // light 且已是 light → 幂等跳过（避免每个 step 重复 lift+restrict）。

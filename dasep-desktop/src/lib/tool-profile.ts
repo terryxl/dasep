@@ -46,7 +46,10 @@ export const LIGHT_TOOL_IDS = [
     'read', 'write', 'edit', 'glob', 'grep', // 文件操作五件套
     'read_image', // 看图 / 读截图（办公高频）
     'web_search', 'web_fetch', // web 检索类（办公高频）
-    'todo_write', 'ask_user_question', 'present', // 交互规划类（todo / 提问 / 展示）
+    // ⚠️ 2026-10-16 从保留集移除 todo_write：模型看到它就会自作主张「写待办/保存结果」，
+    // 而办公任务（检索/整理）不需要它；移除后模型从源头看不到该工具，不再出现
+    // 「为什么又调用 todo_write」。not-found 兜底仍在（幻觉调用会被拦 + 按轮计数）。
+    'ask_user_question', 'present', // 交互类（提问 / 展示）
 ] as const
 export type LightToolId = (typeof LIGHT_TOOL_IDS)[number]
 /** 轻量档（默认）：5 核心工具 + low。 */
@@ -55,7 +58,14 @@ export const LIGHT_PROFILE: ToolProfile = { id: 'light', effort: 'low' }
 export const STRONG_PROFILE: ToolProfile = { id: 'strong', effort: 'high' }
 
 /**
- * 「外部能力」信号族——命中任一 ⇒ 强力档。四类：命令行 / 联网 / 并行 / 编排。
+ * 「外部能力」信号族——命中任一 ⇒ 强力档。三类：命令行 / 并行 / 编排。
+ * - ⚠️ 2026-10-16 修正：**「联网 / 外部数据」信号已从本族移除**。web 检索类（web_search /
+ *   web_fetch）已纳入 light 保留集（见 LIGHT_TOOL_IDS，办公高频），「访问网站 / 爬取网页 /
+ *   调接口拿数据」这类任务 light 档即可完成（web_fetch 的可调性由权限矩阵管：只读 deny /
+ *   可写 ask / 完全访问 allow），再触发升级只会把工具集撑到 24 个全量、白烧 token
+ *   （实测：『帮我访问网站…』首轮 light 9 工具、pre-step 判 strong 后第二轮变 24 工具）。
+ *   真正需要完整工具集的升级信号只有：命令行/shell（shell/pwsh 等工具仅 strong 可见）、
+ *   并行/批量（full 集才够）、编排/多 agent（delegate/workflow 等仅 strong 可见）。
  * - ASCII 英文关键词：使用单词边界 \b，防止子串误匹配（api 不会误匹配 capability、git 不会误匹配 github）。
  * - 中文关键词：**按「原样包含」匹配（用户口径），不做词边界**。自然语言里关键词左右必为中文，
  *   若强行加边界断言会把「用命令行跑」里的「命令行」整个拒掉（实测所有中文信号因此落空）。
@@ -63,17 +73,14 @@ export const STRONG_PROFILE: ToolProfile = { id: 'strong', effort: 'high' }
  *   不改写模型结果，且会话级策略会再夹紧。
  */
 const SIGNAL_RAW_KEYWORDS: readonly string[] = [
-    // 命令行 / shell
+    // 命令行 / shell（对应 shell / pwsh / codeExec 等仅 strong 可见的工具）
     '命令行', '终端', '运行命令', '执行命令',
     'terminal', 'shell', 'bash', 'powershell', 'pwsh', 'cmd',
     'npm', 'pnpm', 'yarn', 'git', 'docker', 'kubectl', '脚本执行',
-    // 联网 / 外部数据
-    '联网', '上网', '接口', '调用接口', '请求数据', '下载网页', '访问网站',
-    'fetch', 'http', 'curl', 'wget', 'api', 'websocket', 'scrape', '爬虫', '爬取',
-    // 并行 / 批量
+    // 并行 / 批量（需要完整工具集配合）
     '并行', '并发', '同时', '批量', '循环处理', '逐一处理', '遍历',
     'parallel', 'concurrent',
-    // 编排 / 多 agent / 调度
+    // 编排 / 多 agent / 调度（delegate / workflow / cron 等仅 strong 可见）
     '编排', '子代理', '多智能体', '多agent', '工作流', '定时', '调度', '部署', '发布',
     'subagent', 'workflow', 'cron', 'pipeline',
 ]

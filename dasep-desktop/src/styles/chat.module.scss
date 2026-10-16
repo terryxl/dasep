@@ -1074,6 +1074,13 @@
   width: 100%;
   align-items: stretch;
   text-align: left;
+  /* 发起提问后、尚无过程内容时的「准备上下文」过渡占位：文案复用 execTitleScan 的
+     手电筒扫描高光（与「思考执行 · 共用时」一致的渐变扫光，不再用呼吸淡入淡出）。 */
+  .execPreparing {
+    font-size: 12px;
+    font-weight: 500;
+    padding: 2px 0 4px;
+  }
   .chainRow {
     display: flex;
     align-items: flex-start;

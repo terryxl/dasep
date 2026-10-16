@@ -40,7 +40,7 @@ pub fn init(app: &App) -> tauri::Result<()> {
         tauri::Error::AssetNotFound(e)
     })?;
 
-    TrayIconBuilder::with_id("dasep-main-tray")
+    let tray = TrayIconBuilder::with_id("dasep-main-tray")
         .icon(icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -60,6 +60,11 @@ pub fn init(app: &App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+
+    // ⚠️ Tauri 2：TrayIcon 句柄被 drop 时会从系统托盘移除该图标（Windows 上表现为
+    // 「创建后立即销毁」→ 右下角托盘不显示）。必须把句柄保存在 App state 中保持存活
+    // （仅保活，之后不再访问它）。2026-10-16 用户反馈「启动后托盘不显示」的根因。
+    app.manage(tray);
 
     eprintln!("[desktop] 托盘初始化成功");
     Ok(())

@@ -500,6 +500,7 @@ export default function ChatHistory({
                       ? turn.aiMsg.at.getTime() - turn.userMsg.at.getTime()
                       : undefined
                   }
+                  startTs={turn.userMsg?.at.getTime()}
                   // 纯文本轮（无工具/无中间输出）也强制显示「思考执行」头行；欢迎语轮（无用户提问）不显示。
                   alwaysShow={turn.userMsg != null}
                   onLoadChain={onLoadChain}
@@ -818,6 +819,7 @@ const MessageRow = memo(function MessageRow({
   stopped,
   hardStopped,
   totalMs,
+  startTs,
   alwaysShow,
   onLoadChain,
   metaEpoch,
@@ -863,6 +865,8 @@ const MessageRow = memo(function MessageRow({
   hardStopped?: boolean;
   /** 本轮思考+执行共用时（ms）：由外层按「AI 回复时间 - 用户提问时间」传入。 */
   totalMs?: number;
+  /** 本轮开始时间（ms 时间戳，= 该轮用户消息 at）：视图切换重挂载时计时不归零。 */
+  startTs?: number;
   /** 无过程内容也强制显示「思考执行」头行（纯文本轮只渲染标题+虚线）：该轮有真实用户提问时为 true。 */
   alwaysShow?: boolean;
   /** 展开执行过程块时触发：按需加载历史 chain。 */
@@ -1412,6 +1416,7 @@ const MessageRow = memo(function MessageRow({
           finalAnswer={finalAnswer ?? false}
           active={active ?? false}
           totalMs={totalMs}
+          startTs={startTs}
           alwaysShow={alwaysShow ?? false}
           onExpand={onLoadChain}
           mode={processMode ?? "standard"}
