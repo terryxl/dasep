@@ -74,6 +74,7 @@ function turnOf(nodes: ChatNode[], status: TurnProjection['status'] = 'completed
     endMessage: null,
     nodes,
     toolCount: nodes.filter((n) => n.kind === 'tool-call').length,
+    usage: null,
     signature: 'x',
   }
 }

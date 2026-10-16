@@ -175,101 +175,13 @@ interface Entry {
   attachments: MessageAttachment[];
 }
 
-/** 调用链单条记录（供「调用链」tab 展示每次模型交互 / 工具调用）。 */
-export interface ChainEntry {
-  /** 聚合类型：prompt=用户提问；attempt=模型调用（失败/重试/取消）；reply=模型回复产出；tool=工具调用；toolResult=工具结果。 */
-  kind: "prompt" | "attempt" | "reply" | "tool" | "toolResult";
-  type: string;
-  seq: number;
-  at: number;
-  title: string;
-  detail: string;
-  /** 工具调用 id（tool/call 与 tool/result 配对用）。 */
-  callId: string | null;
-  /** 该次模型调用发送给模型的对话上下文（从会话事件重构的"提示词"；DSH 不持久化完整 provider 请求）。 */
-  prompt?: string;
-}
-
-/** WireEvent → 调用链记录（不关心的事件返回 null）。 */
-function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | null {
-  const type = asStr(rec.type);
-  const seq = asNum(rec.seq);
-  const time = asNum(rec.time) ?? Date.now();
-  const data = asRecord(rec.data);
-  if (!type || seq === undefined) return null;
-  switch (type) {
-    case "user/message": {
-      const content = asArr(data?.content) ?? [];
-      const text = textOfContent(content);
-      if (!text) return null;
-      return { kind: "prompt", type, seq, at: time, title: text, detail: text, callId: null };
-    }
-    case "assistant/attempt": {
-      const msg = asRecord(data?.message);
-      const content = (msg && asArr(msg.content)) ?? [];
-      return { kind: "attempt", type, seq, at: time, title: "模型调用", detail: textOfContent(content) || "(无文本，可能重试/取消)", callId: null };
-    }
-    case "assistant/message": {
-      const msg = asRecord(data?.message);
-      const content = (msg && asArr(msg.content)) ?? [];
-      const text = textOfContent(content);
-      return { kind: "reply", type, seq, at: time, title: "模型回复", detail: text, callId: null };
-    }
-    case "tool/call": {
-      const name = asStr(data?.name) ?? "工具";
-      const args = asRecord(data?.arguments) ?? (typeof data?.arguments === "string" ? { raw: data.arguments } : null);
-      let detail = "";
-      try {
-        detail = args ? JSON.stringify(args) : "";
-      } catch {
-        detail = "";
-      }
-      return { kind: "tool", type, seq, at: time, title: name, detail, callId: asStr(data?.callId) ?? null };
-    }
-    case "tool/result": {
-      const msg = asRecord(data?.message);
-      const content = (msg && asArr(msg.content)) ?? [];
-      const text = textOfContent(content);
-      return { kind: "toolResult", type, seq, at: time, title: "工具结果", detail: text || "(空结果)", callId: asStr(data?.callId) ?? null };
-    }
-    default:
-      return null;
-  }
-}
-
-/** 发送给模型的上下文条目（重构的"提示词"）。 */
-interface CtxItem {
-  role: string;
-  text: string;
-}
-
-/** 上下文 → 可读的"提示词"文本。 */
-function formatCtx(ctx: readonly CtxItem[]): string {
-  return ctx.map((c) => `【${c.role}】\n${c.text}`).join("\n\n");
-}
-
-/**
- * 把一条事件转成调用链记录，并维护"发送给模型的对话上下文"：
- *  - user/message → 追加用户消息；
- *  - assistant/attempt|assistant/message → 把调用前的上下文快照作为该调用的 prompt（提示词），成功回复再追加模型消息；
- *  - tool/call → 追加工具调用（含参数）；tool/result → 追加工具结果。
- * DSH 不持久化发给 provider 的完整请求（系统提示 / 工具 schema），这里是会话层面可重构的最接近"真实提示词"的数据。
- */
-function toChainWithContext(rec: Record<string, DshJsonValue>, ctx: CtxItem[]): ChainEntry | null {
-  const entry = toChainEntry(rec);
-  if (!entry) return null;
-  if (entry.type === "user/message") {
-    ctx.push({ role: "用户", text: entry.title });
-  } else if (entry.type === "assistant/attempt" || entry.type === "assistant/message") {
-    entry.prompt = formatCtx(ctx);
-    if (entry.type === "assistant/message") ctx.push({ role: "模型", text: entry.title });
-  } else if (entry.type === "tool/call") {
-    ctx.push({ role: "工具调用", text: `${entry.title}${entry.detail ? `\n${entry.detail}` : ""}` });
-  } else if (entry.type === "tool/result") {
-    ctx.push({ role: "工具结果", text: entry.detail });
-  }
-  return entry;
-}
+/* 调用链事件 → 条目（含「请求底座」：系统提示 / 工具定义）的转换逻辑全部在
+ * ./chain/chainEntries.ts —— 那里零 runtime import，可直接用 node 对真实会话日志冒烟
+ * （.workbuddy/scratch/chain-request-smoke.mjs）。此处只做引入与类型转出，保持既有
+ * 导入路径（ChainLog / ChatHistory / useTurns 都从本文件取 ChainEntry）。 */
+import type { ChainEntry, CtxItem } from "./chain/chainEntries";
+import { toChainWithContext } from "./chain/chainEntries";
+export type { ChainEntry, ChainToolInfo } from "./chain/chainEntries";
 
 /* ── DshJsonValue 窄化助手 ── */
 

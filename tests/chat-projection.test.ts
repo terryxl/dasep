@@ -310,6 +310,111 @@ describe('usage 与 interrupted 标记', () => {
   })
 })
 
+describe('轮次累计用量（TurnProjection.usage）', () => {
+  it('一轮内多次模型调用 → **累加**各步 usage（不能只取末步）', () => {
+    // 真实形态：读文件一轮 = 3 次调用，每次都带全量上下文（首步小、后续步递增）。
+    const events = [
+      turnStart(1),
+      userMsg('把文件内容读出来'),
+      assistantMsg([{ type: 'reasoning', text: '先 glob' }], {
+        step: 1,
+        usage: { inputTokens: 9828, outputTokens: 361, totalTokens: 10189 },
+      }),
+      toolCall('c1', 'glob', { pattern: '*.txt' }, 1, 1),
+      toolResult('c1', '带读取文件列表.txt'),
+      assistantMsg([{ type: 'reasoning', text: '再 read' }], {
+        step: 2,
+        usage: { inputTokens: 10211, outputTokens: 246, totalTokens: 10457 },
+      }),
+      toolCall('c2', 'read', { file_path: 'x.txt' }, 1, 2),
+      toolResult('c2', '1. 员工信息'),
+      assistantMsg([{ type: 'reasoning', text: '汇报' }, { type: 'text', text: '已读取' }], {
+        step: 3,
+        usage: { inputTokens: 10660, outputTokens: 424, totalTokens: 11084 },
+      }),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    const u = p.turns[0].usage
+    // 取末步会得到 10660（低报 2/3）；累计口径 = 30699。
+    assert.deepEqual(u, {
+      inputTokens: 30699,
+      outputTokens: 1031,
+      totalTokens: 31730,
+      reasoningTokens: 0,
+    })
+    assert.notEqual(u?.inputTokens, 10660)
+  })
+
+  it('缺项按 0 计、非数字忽略；任一步有 usage 即返回对象', () => {
+    const events = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'text', text: '答' }], { usage: { inputTokens: 7 } }),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.deepEqual(p.turns[0].usage, {
+      inputTokens: 7,
+      outputTokens: 0,
+      totalTokens: 0,
+      reasoningTokens: 0,
+    })
+  })
+
+  it('本轮没有任何 usage（旧数据 / provider 未上报）→ null（调用方隐藏用量）', () => {
+    const events = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'text', text: '答' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.turns[0].usage, null)
+  })
+
+  it('只有 assistant-step 参与累计；工具 / 工具结果节点不加量', () => {
+    const events = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'reasoning', text: '先读' }, { type: 'tool-call', callId: 'c1', name: 'read', arguments: '{}' }], {
+        usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
+      }),
+      toolCall('c1', 'read', { file_path: 'x' }, 1, 1),
+      toolResult('c1', '结果'),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.deepEqual(p.turns[0].usage, {
+      inputTokens: 100,
+      outputTokens: 10,
+      totalTokens: 110,
+      reasoningTokens: 0,
+    })
+  })
+
+  it('正文与思考皆空的纯 tool-call 步：不投影成节点，但 usage **照样计入**本轮累计', () => {
+    const events = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'tool-call', callId: 'c1', name: 'read', arguments: '{}' }], {
+        usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
+      }),
+      toolCall('c1', 'read', { file_path: 'x' }, 1, 1),
+      toolResult('c1', '结果'),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(nodesOf(p.turns[0], 'assistant-step').length, 0)
+    assert.deepEqual(p.turns[0].usage, {
+      inputTokens: 100,
+      outputTokens: 10,
+      totalTokens: 110,
+      reasoningTokens: 0,
+    })
+  })
+})
+
 describe('对象复用签名（引用稳定）', () => {
   it('同输入 + prev：已完成轮对象引用不变', () => {
     const events = [
@@ -411,5 +516,51 @@ describe('杂项', () => {
     assert.equal(p.turns[1].turn, 2)
     assert.equal(p.turns[1].status, 'max-tokens')
     assert.equal(nodesOf(p.turns[1], 'user')[0].turn, 2)
+  })
+})
+
+describe('累计用量与对象复用（引用稳定性）', () => {
+  it('仅用量变化的不可见步骤到达 → 复用失效，用量更新（不能停在旧值）', () => {
+    const first = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'reasoning', text: '想' }], {
+        usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
+      }),
+    ]
+    const p1 = projectChat(first)
+    assert.equal(p1.turns[0].usage?.inputTokens, 100)
+
+    // 追加一个「正文/思考皆空」的纯 tool-call 步：节点数、段长都不变，只有 usage 变。
+    const tail = [
+      ...first,
+      assistantMsg([{ type: 'tool-call', callId: 'c1', name: 'read', arguments: '{}' }], {
+        step: 2,
+        usage: { inputTokens: 200, outputTokens: 20, totalTokens: 220 },
+      }),
+      toolCall('c1', 'read', { file_path: 'x' }, 1, 2),
+      toolResult('c1', '结果'),
+    ]
+    const p2 = projectChat(tail, p1.turns)
+    assert.notEqual(p2.turns[0], p1.turns[0])
+    assert.deepEqual(p2.turns[0].usage, {
+      inputTokens: 300,
+      outputTokens: 30,
+      totalTokens: 330,
+      reasoningTokens: 0,
+    })
+  })
+
+  it('事件未变 → 用量轮对象引用稳定（memo 有效）', () => {
+    const events = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'text', text: '答' }], { usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } }),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p1 = projectChat(events)
+    const p2 = projectChat(events, p1.turns)
+    assert.equal(p2.turns[0], p1.turns[0])
+    assert.equal(p2.turns[0].usage?.inputTokens, 5)
   })
 })

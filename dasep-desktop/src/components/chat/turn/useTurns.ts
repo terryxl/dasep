@@ -131,7 +131,10 @@ export function useTurns(
     //    chain 的 prompt（含注入上下文）不参与切分，只作为噪声跳过。
     if (userAnchors.length > 0) {
       for (const e of chain) {
-        if (e.kind === "attempt" || e.kind === "prompt") continue;
+        // 白名单：只有 reply / tool / toolResult 是「执行步骤」。prompt（提问）、inject
+        // （注入上下文）、request（系统提示 / 工具定义底座）、attempt（失败重试）都是描述
+        // 「请求怎么发出去的」元信息，进执行块只会变成噪声。
+        if (e.kind !== "reply" && e.kind !== "tool" && e.kind !== "toolResult") continue;
         // 找 e.seq 归属：第一个 user.seq > e.seq 的轮次的前一轮；超出所有 user.seq 归最后一轮。
         let idx = userAnchors.length - 1;
         for (let k = 0; k < userAnchors.length; k++) {

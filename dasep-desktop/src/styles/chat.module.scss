@@ -911,12 +911,54 @@
   word-break: break-all;
   overflow-wrap: anywhere;
 }
-// 按类型着色左侧竖条（历史遗留：prompt 那条与上面的 .chainPrompt 撞同一个导出键，
-// 会把整块 .chainPrompt 样式屏蔽掉，故移除；其余几条暂无组件使用，保留备查）
-.chain-attempt { border-left-color: #8b5cf6; }
-.chain-reply { border-left-color: #0ea5e9; }
-.chain-tool { border-left-color: #f59e0b; }
-.chain-toolResult { border-left-color: #64748b; }
+// 工具清单：逐工具定义的体积（字符数 + 估算 token），对齐 chainRow 的第 2~3 列。
+.chainToolsTitle {
+  grid-column: 2 / -1;
+  margin: 6px 0 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.chainTools {
+  grid-column: 2 / -1;
+  margin-top: 2px;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--white-07);
+  border-radius: 6px;
+}
+.chainToolRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 68px 80px;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.chainToolName {
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chainToolNum {
+  color: var(--text-3);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+// 按类型着色左侧竖条。
+// ⚠️ 类名用 `chainAccent*` 而不是 `chain-*`：vite 是 `localsConvention: camelCaseOnly`，
+// `.chain-prompt` 与上面存在的 `.chainPrompt`（提示词 pre 块）会落到**同一个导出键**，
+// 互相覆盖（历史遗留注释记录过这个坑）。加 Accent 段彻底避开撞键。
+// 同理，取类名一律走 `chat.chainAccentXxx`，`chat["chain-xxx"]` 恒为 undefined。
+.chainAccentPrompt { border-left-color: var(--text-3); }
+.chainAccentInject { border-left-color: #64748b; }
+.chainAccentRequest { border-left-color: #14b8a6; }
+.chainAccentAttempt { border-left-color: #8b5cf6; }
+.chainAccentReply { border-left-color: #0ea5e9; }
+.chainAccentTool { border-left-color: #f59e0b; }
+.chainAccentToolResult { border-left-color: #94a3b8; }
 
 /* 轮次分组：用户提问 + 执行过程 + AI 回复 */
 .turn {

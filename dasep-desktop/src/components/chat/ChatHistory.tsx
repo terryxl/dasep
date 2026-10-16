@@ -15,7 +15,7 @@ import type { ChatMessage, ChainEntry } from "./useChatSession";
 import VirtualTurnList, { type VirtualTurnListHandle } from "./VirtualTurnList";
 import { useTurns, type Turn } from "./turn/useTurns";
 import { useChatProjection } from "./projection/useChatProjection";
-import type { ProjectionEvent, ProjectionUsage, TurnProjection } from "./projection/chatProjection";
+import type { ProjectionEvent, TurnProjection } from "./projection/chatProjection";
 import { groupTurn, type ProcessGroup, type ProcessMember } from "./projection/processGroups";
 import { useApprovalPendings } from "../../store/approvalPendings";
 import { MarkdownText } from "./markdown/MarkdownText";
@@ -953,27 +953,11 @@ const MessageRow = memo(function MessageRow({
     }
     return base;
   }, [pt, processMode, isStreaming, msg.reasoning]);
-  // 轮次 token 用量：对齐 vendor ui-trajectory 的 addUsage 口径 —— 把本轮**所有**
-  // assistant-step（每次模型调用各带一份 usage，来自该次请求的原始上报）累加。
-  // 之前只取最后一步 = 只显示末次调用的用量，标「共消耗」名不副实：一轮内每次工具调用
-  // 后都会再发一次全量上下文的请求，真实输入消耗是各次之和（可为末次数倍）。
-  const usage = useMemo<ProjectionUsage | null>(() => {
-    if (!pt) return null;
-    let input = 0;
-    let output = 0;
-    let total = 0;
-    let reasoning = 0;
-    let any = false;
-    for (const n of pt.nodes) {
-      if (n.kind !== "assistant-step" || !n.usage) continue;
-      any = true;
-      input += n.usage.inputTokens ?? 0;
-      output += n.usage.outputTokens ?? 0;
-      total += n.usage.totalTokens ?? 0;
-      reasoning += n.usage.reasoningTokens ?? 0;
-    }
-    return any ? { inputTokens: input, outputTokens: output, totalTokens: total, reasoningTokens: reasoning } : null;
-  }, [pt]);
+  // 轮次 token 用量：直接取投影层轮次对象上的**累计** usage（口径与单测见 chatProjection
+  // `TurnProjection.usage`：本轮每次模型调用各计一份，不取末步）。早期实现取「最后一步的
+  // usage」= 末次调用用量，一轮内每次工具调用都会带全量上下文再请求一次 ⇒ 大幅低报
+  // （实测同一轮 3 次调用 9.8k/10.2k/10.7k：末步 10.7k vs 累计 30.7k）。
+  const usage = pt ? pt.usage : null;
   const interruptedBody = useMemo<boolean>(() => {
     if (!pt) return false;
     if (pt.status === "aborted" || pt.status === "interrupted") return true;

@@ -129,6 +129,21 @@ export interface TurnProjection {
   /** 本轮工具调用总数（含未完成）。 */
   toolCount: number;
   /**
+   * 本轮 token 用量（**累计口径**，渲染层直接消费）。
+   *
+   * 为什么按轮累计而不是取某一步：一次 assistant/message 的 usage 是**该次请求**的原始上报
+   * （vendor llm/assembler.ts `_usage = chunk.usage`，非累计）。一轮里每发起一次工具调用，
+   * 模型都会带着全量上下文再请求一次 ⇒ 每次调用各计一份输入，只取末步会大幅低报
+   * （实测同一轮 3 次调用 9.8k / 10.2k / 10.7k：末步 10.7k ≠ 累计 30.7k）。
+   * 对齐 vendor `ui-trajectory` 的 `addUsage`（对同一节点的每个 usage chunk 累加）。
+   *
+   * **在投影层累加、而不是渲染层扫可见节点**：正文与思考皆空的纯 tool-call 步骤不投影成节点
+   * （由 tool/call 事件表达），但它的 usage 是真实花掉的；放在这里才不会漏。
+   *
+   * 本轮无任何带 usage 的步骤时为 null（调用方据此隐藏用量展示）。
+   */
+  usage: ProjectionUsage | null;
+  /**
    * 复用签名（内部机制，渲染层勿依赖）：事件 append-only ⇒ 轮内容变化必然改变签名五元组。
    * prev 中签名相同的轮直接复用旧对象，保证引用稳定。
    */
@@ -205,6 +220,30 @@ function usageOf(v: DshJsonValue | undefined): ProjectionUsage | null {
   };
 }
 
+/**
+ * 用量累加器（内部）：把一次请求的 usage 并入本轮累计。
+ * 口径与理由见 {@link TurnProjection.usage}（累计，不是取末步）。
+ *
+ * 各项语义不同，不做「取最大 / 取非空」混合：
+ *  - inputTokens → 计费口径的输入总量（每步各计一份）；
+ *  - outputTokens → 各步新生成 token 之和；
+ *  - totalTokens → 各步 input+output 之和；
+ *  - reasoningTokens → 各步思考 token 之和（provider 未上报时保持 0）。
+ * 缺失项按 0 计（不同 provider 上报字段不齐）。
+ *
+ * @param acc - 此前累计值（null = 尚未有步骤上报）。
+ * @param u - 本次请求的用量。
+ * @returns 并入后的累计值。
+ */
+function addUsage(acc: ProjectionUsage | null, u: ProjectionUsage): ProjectionUsage {
+  return {
+    inputTokens: (acc?.inputTokens ?? 0) + (u.inputTokens ?? 0),
+    outputTokens: (acc?.outputTokens ?? 0) + (u.outputTokens ?? 0),
+    totalTokens: (acc?.totalTokens ?? 0) + (u.totalTokens ?? 0),
+    reasoningTokens: (acc?.reasoningTokens ?? 0) + (u.reasoningTokens ?? 0),
+  };
+}
+
 /** reason.kind → TurnStatus（未知回落 completed：轮已闭合是事实，语义未知按正常处理）。 */
 function statusOfReason(kind: string): TurnStatus {
   switch (kind) {
@@ -233,6 +272,8 @@ interface TurnBuilder {
   endMessage: string | null;
   nodes: ChatNode[];
   toolCount: number;
+  /** 本轮累计用量（每次 assistant/message 上报即并入；含不投影成节点的纯 tool-call 步）。 */
+  usage: ProjectionUsage | null;
   /** 本轮最后一个已应用事件的 seq（复用签名组分）。 */
   lastSeq: number;
   /** 本轮事件段长（从轮首事件到末事件的事件条数；gap 补拉插队会使其变化）。 */
@@ -253,6 +294,7 @@ function makeBuilder(turn: number, key: string, startSeq: number, startAt: numbe
     endMessage: null,
     nodes: [],
     toolCount: 0,
+    usage: null,
     lastSeq: startSeq,
     segLen: 0,
     runningTools: new Set(),
@@ -376,9 +418,15 @@ export function projectChat(
         const content = (msg && asArr(msg.content)) ?? [];
         const text = textOfContent(content);
         const reasoning = reasoningOfContent(content);
-        // 正文与思考皆空 → 不投影（纯工具调用步骤由 tool/call 事件表达；对齐 vendor blockIsVisible）。
-        if (!text && !reasoning) break;
+        const usage = usageOf(data.usage);
+        // 完全无信息（正文/思考皆空且无 usage）→ 不投影、不建轮（保持原语义：空步骤不是轮的开端）。
+        if (!text && !reasoning && !usage) break;
         const b = ensureCurrent(seq, time);
+        // 先并入用量，再判可见性：纯 tool-call 步骤不投影成节点（由 tool/call 事件表达），
+        // 但它的 usage 是真实花掉的，漏掉会让本轮累计偏低（非推理模型尤其明显）。
+        if (usage) b.usage = addUsage(b.usage, usage);
+        // 正文与思考皆空 → 不投影（对齐 vendor blockIsVisible）。
+        if (!text && !reasoning) break;
         b.nodes.push({
           kind: "assistant-step",
           key: `a:${seq}`,
@@ -390,7 +438,7 @@ export function projectChat(
           reasoning,
           hasToolCalls: hasToolCallBlock(content),
           interrupted: data.interrupted === true,
-          usage: usageOf(data.usage),
+          usage,
         });
         b.segLen += 1;
         b.lastSeq = seq;
@@ -474,7 +522,12 @@ export function projectChat(
   for (const b of builders) {
     const alive = b.status === "running" || b.nodes.length > 0;
     if (!alive) continue;
-    const signature = `${b.status}|${b.nodes.length}|${b.lastSeq}|${b.segLen}|${replaceEpoch}`;
+    // 复用签名纳入累计用量：不可见的纯 tool-call 步骤**只改 usage 不改节点数/段长**，
+    // 若签名不含用量，这类事件到达时会错误复用旧轮对象（用量停在旧值）。
+    const usageKey = b.usage === null
+      ? "-"
+      : `${b.usage.inputTokens ?? 0}:${b.usage.outputTokens ?? 0}:${b.usage.totalTokens ?? 0}:${b.usage.reasoningTokens ?? 0}`;
+    const signature = `${b.status}|${b.nodes.length}|${b.lastSeq}|${b.segLen}|${replaceEpoch}|${usageKey}`;
     const prevTurn = prevByKey.get(b.key);
     if (
       prevTurn !== undefined &&
@@ -495,6 +548,7 @@ export function projectChat(
         endMessage: b.endMessage,
         nodes: b.nodes,
         toolCount: b.toolCount,
+        usage: b.usage,
         signature,
       });
     }

@@ -1,0 +1,290 @@
+/**
+ * chainEntries —— 「会话事件 → 调用链条目」纯转换层（零 runtime import）。
+ *
+ * 职责：把 DSH 会话事件（follow snapshot records / 增量 durable 事件）转成「调用链」tab 的
+ * 展示条目，并维护「发送给模型的上下文」重构（每次模型调用前的 prompt 快照）。
+ *
+ * 为什么独立成模块：这段逻辑要能拿**真实会话日志**冒烟（`node` 直接跑，见
+ * `.workbuddy/scratch/chain-request-smoke.mjs`）。留在 `useChatSession.ts` 里做不到 ——
+ * 那个文件带 react / store / services 的 runtime import，node 加载不了。本模块只允许
+ * `import type`，与 `projection/chatProjection.ts` 同一约束。
+ *
+ * 口径要点（「请求底座」可见化）：
+ *  - `request/header` = 本次请求携带的**完整工具定义** + provider 配置。agent-loop 在
+ *    「工具集 / 配置变化」或另起请求序列时落一条；模型每被调用一次，这份 schema 就随
+ *    全量上下文重发一遍 —— 它是「一轮为什么几万 token」的主因，必须能在调用链里看到。
+ *  - `system/message` = 系统提示全文，同样是每次请求的固定底座（第二大头）。
+ *  - `user/message` 分两类：`source.kind === "user"` 才是用户提问；其余（runtime-context
+ *    快照、折叠前缀等）是平台注入的上下文，标 `inject`，不参与轮次切分。
+ */
+import type { DshJsonValue } from "dasep-common";
+
+/** 一次请求携带的单个工具定义体积（用于调用链面板展示「固定底座」构成）。 */
+export interface ChainToolInfo {
+  /** 工具名（wire 上即 header.tools[i].name）。 */
+  name: string;
+  /** 该工具定义序列化后的字符数。 */
+  chars: number;
+  /** 字符数折算的估算 token（≈，见 CHARS_PER_TOKEN）。 */
+  tokens: number;
+}
+
+/** 调用链单条记录（供「调用链」tab 展示每次模型交互 / 工具调用 / 请求底座）。 */
+export interface ChainEntry {
+  /**
+   * 聚合类型：
+   *  - prompt=用户提问；inject=注入上下文（runtime-context 快照等非用户来源的 user/message）；
+   *  - request=请求底座（system/message 系统提示、request/header 工具定义 + provider 配置）；
+   *  - attempt=模型调用（失败/重试/取消）；reply=模型回复产出；tool=工具调用；toolResult=工具结果。
+   */
+  kind: "prompt" | "inject" | "request" | "attempt" | "reply" | "tool" | "toolResult";
+  type: string;
+  seq: number;
+  at: number;
+  title: string;
+  detail: string;
+  /** 工具调用 id（tool/call 与 tool/result 配对用）。 */
+  callId: string | null;
+  /** 该次模型调用发送给模型的对话上下文（从会话事件重构的"提示词"）。 */
+  prompt?: string;
+  /**
+   * 仅 `request/header`：本次请求携带的工具定义清单，按字符数降序。
+   * 每次模型调用都会把整份工具定义重发一遍，这就是每轮「固定底座」的大头（实测 24 个 ≈ 5.4k tok）。
+   */
+  tools?: ChainToolInfo[];
+}
+
+/** 发送给模型的上下文条目（重构的"提示词"）。 */
+export interface CtxItem {
+  role: string;
+  text: string;
+}
+
+/**
+ * 字符 → token 的估算比（英文 JSON）。
+ *
+ * 来源：本机实测校准，不是通用常数。单轮「你好」请求（工具定义 19444 字符 + 系统提示
+ * 3051 + 运行时上下文 1276 + 正文 2）上报 inputTokens=6559，反解出 ≈3.6 字符/token
+ * （比常见的 4:1 略差）。只用于调用链面板给量级，**不是计费口径** —— 真实用量一律以
+ * `assistant/message.data.usage` 上报值为准。
+ */
+const CHARS_PER_TOKEN = 3.6;
+
+/** 字符数 → 估算 token（≈）。 */
+function estimateTokens(chars: number): number {
+  return Math.round(chars / CHARS_PER_TOKEN);
+}
+
+/** token 数量紧凑格式化：≥1000 → `X.Xk`。 */
+function fmtTok(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`;
+}
+
+/** JSON 值的序列化字符数（工具定义体积口径；序列化失败按 0 计）。 */
+function jsonChars(v: DshJsonValue): number {
+  try {
+    return JSON.stringify(v)?.length ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+/* ── 窄化助手（与 useChatSession.ts 内同名助手语义一致；那边服务于消息/DOM 层，此处只服务
+ *    chain 转换，保持本模块零 runtime import 故不跨文件引用） ── */
+
+function asRecord(v: DshJsonValue | undefined | null): Record<string, DshJsonValue> | null {
+  if (typeof v === "object" && v !== null && !Array.isArray(v)) {
+    return v as Record<string, DshJsonValue>;
+  }
+  return null;
+}
+function asStr(v: DshJsonValue | undefined): string | undefined {
+  return typeof v === "string" ? v : undefined;
+}
+function asNum(v: DshJsonValue | undefined): number | undefined {
+  return typeof v === "number" ? v : undefined;
+}
+function asArr(v: DshJsonValue | undefined): readonly DshJsonValue[] | null {
+  return Array.isArray(v) ? v : null;
+}
+
+/** ContentBlock[] → 正式展示文本：仅取 text 块按序 join '\n'。 */
+function textOfContent(content: readonly DshJsonValue[]): string {
+  const out: string[] = [];
+  for (const block of content) {
+    const b = asRecord(block);
+    if (!b) continue;
+    if (asStr(b.type) === "text" && typeof b.text === "string") out.push(b.text);
+  }
+  return out.join("\n");
+}
+
+/** WireEvent → 调用链记录（不关心的事件返回 null）。 */
+export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | null {
+  const type = asStr(rec.type);
+  const seq = asNum(rec.seq);
+  const time = asNum(rec.time) ?? Date.now();
+  const data = asRecord(rec.data);
+  if (!type || seq === undefined) return null;
+  switch (type) {
+    case "user/message": {
+      const content = asArr(data?.content) ?? [];
+      const text = textOfContent(content);
+      if (!text) return null;
+      const source = asRecord(data?.source);
+      const sourceKind = asStr(source?.kind);
+      // 非 user 来源（runtime-context 快照、折叠前缀等）不是用户提问：标「上下文注入」，
+      // 不参与「提问」标签与轮次切分，但仍然会真的发给模型（提示词重构里照样计入）。
+      if (sourceKind !== "user") {
+        const sections = asArr(source?.sections) ?? [];
+        const names = sections
+          .map((sec) => asStr(asRecord(sec)?.name))
+          .filter((n): n is string => n !== undefined);
+        const label = names.length > 0 ? names.join("、") : (sourceKind ?? "未命名");
+        return {
+          kind: "inject",
+          type,
+          seq,
+          at: time,
+          title: `注入上下文 · ${label} · ${text.length} 字 ≈ ${fmtTok(estimateTokens(text.length))} tok`,
+          detail: text,
+          callId: null,
+        };
+      }
+      return { kind: "prompt", type, seq, at: time, title: text, detail: text, callId: null };
+    }
+    case "system/message": {
+      // 系统提示：每次请求都整份重发（底座第二大头，实测 3051 字符 ≈ 848 tok）。
+      const msg = asRecord(data?.message) ?? data;
+      const content = (msg && asArr(msg.content)) ?? [];
+      const text = textOfContent(content);
+      if (!text) return null;
+      return {
+        kind: "request",
+        type,
+        seq,
+        at: time,
+        title: `请求底座 · 系统提示 · ${text.length} 字 ≈ ${fmtTok(estimateTokens(text.length))} tok`,
+        detail: text,
+        callId: null,
+      };
+    }
+    case "request/header": {
+      // 请求头：agent-loop 在每次「工具集/配置变化」或开新序列时落的一条快照，含 provider
+      // 配置 + **完整工具定义**。它是最能说明「一次请求到底带了什么」的事件 —— 每轮里模型
+      // 每被调用一次，这整份工具 schema 就随全量上下文重发一遍。
+      const header = asRecord(data?.header) ?? {};
+      const cfg = asRecord(header.config) ?? {};
+      const rawTools = asArr(header.tools) ?? [];
+      const tools: ChainToolInfo[] = rawTools
+        .map((t) => {
+          const rec = asRecord(t);
+          const chars = jsonChars(t);
+          return { name: asStr(rec?.name) ?? "(未命名)", chars, tokens: estimateTokens(chars) };
+        })
+        .sort((a, b) => b.chars - a.chars);
+      const toolChars = tools.reduce((sum, t) => sum + t.chars, 0);
+      const provider = asStr(cfg.provider);
+      const model = asStr(cfg.model);
+      const reason = asStr(data?.reason);
+      const series = data?.startsSeries === true;
+      const detail = [
+        `provider / model：${provider ?? "-"} / ${model ?? "-"}`,
+        `事件原因：${reason ?? "-"}${series ? "（另起请求序列 → 前缀缓存起点，不复用上一序列）" : ""}`,
+        "沿用：工具集与 provider 配置不变时不再落新事件 —— 该 header 在此后各轮沿用，且每轮模型调用都会重发这份定义（不会因为「没有新事件」就少付）。",        `工具定义：${tools.length} 个 · ${toolChars} 字符 ≈ ${estimateTokens(toolChars)} tok`,
+        "",
+        ...tools.map((t) => `${t.name} — ${t.chars} 字 ≈ ${t.tokens} tok`),
+      ].join("\n");
+      return {
+        kind: "request",
+        type,
+        seq,
+        at: time,
+        title: `请求底座 · 工具 ${tools.length} 个 · 定义 ≈ ${fmtTok(estimateTokens(toolChars))} tok`,
+        detail,
+        callId: null,
+        tools,
+      };
+    }
+    case "assistant/attempt": {
+      const msg = asRecord(data?.message);
+      const content = (msg && asArr(msg.content)) ?? [];
+      return { kind: "attempt", type, seq, at: time, title: "模型调用", detail: textOfContent(content) || "(无文本，可能重试/取消)", callId: null };
+    }
+    case "assistant/message": {
+      const msg = asRecord(data?.message);
+      const content = (msg && asArr(msg.content)) ?? [];
+      const text = textOfContent(content);
+      return { kind: "reply", type, seq, at: time, title: "模型回复", detail: text, callId: null };
+    }
+    case "tool/call": {
+      const name = asStr(data?.name) ?? "工具";
+      const args = asRecord(data?.arguments) ?? (typeof data?.arguments === "string" ? { raw: data.arguments } : null);
+      let detail = "";
+      try {
+        detail = args ? JSON.stringify(args) : "";
+      } catch {
+        detail = "";
+      }
+      return { kind: "tool", type, seq, at: time, title: name, detail, callId: asStr(data?.callId) ?? null };
+    }
+    case "tool/result": {
+      const msg = asRecord(data?.message);
+      const content = (msg && asArr(msg.content)) ?? [];
+      const text = textOfContent(content);
+      return { kind: "toolResult", type, seq, at: time, title: "工具结果", detail: text || "(空结果)", callId: asStr(data?.callId) ?? null };
+    }
+    default:
+      return null;
+  }
+}
+
+/** 上下文 → 可读的"提示词"文本。 */
+function formatCtx(ctx: readonly CtxItem[]): string {
+  return ctx.map((c) => `【${c.role}】\n${c.text}`).join("\n\n");
+}
+
+/**
+ * 把一条事件转成调用链记录，并维护"发送给模型的对话上下文"：
+ *  - user/message（source.kind=user）→ 追加用户消息；非 user 来源 → 追加注入上下文；
+ *  - system/message → 追加系统提示；request/header → 追加工具定义一行摘要；
+ *  - assistant/attempt|assistant/message → 把调用前的上下文快照作为该调用的 prompt（提示词），成功回复再追加模型消息；
+ *  - tool/call → 追加工具调用（含参数）；tool/result → 追加工具结果。
+ * 重构口径：系统提示与注入上下文都有对应事件（system/message、user/message.source），可如实计入；
+ * 唯一缺的是工具 schema 全文（只在 request/header 里，体积太大），此处以一行摘要代替。
+ *
+ * @param rec - 一条 wire 事件 record。
+ * @param ctx - 可变上下文累加器（跨事件保持，调用方负责在快照 / 断流重置时清空）。
+ * @returns 调用链条目；不关心的事件返回 null。
+ */
+export function toChainWithContext(rec: Record<string, DshJsonValue>, ctx: CtxItem[]): ChainEntry | null {
+  const entry = toChainEntry(rec);
+  if (!entry) return null;
+  if (entry.type === "user/message") {
+    // 注入上下文与用户提问都真的发给模型，都要进重构，只是角色不同。
+    if (entry.kind === "inject") {
+      ctx.push({ role: "上下文", text: entry.detail });
+    } else {
+      ctx.push({ role: "用户", text: entry.title });
+    }
+  } else if (entry.type === "system/message") {
+    ctx.push({ role: "系统", text: entry.detail });
+  } else if (entry.type === "request/header") {
+    // 工具定义只放一行摘要进重构：整份 schema（约 2 万字）会随每次模型调用重复一遍，
+    // 全量塞进「提示词」会把面板冲爆；逐工具体积见该条目自己的清单。
+    const toolCount = entry.tools?.length ?? 0;
+    const toolChars = (entry.tools ?? []).reduce((sum, t) => sum + t.chars, 0);
+    ctx.push({
+      role: "工具定义",
+      text: `共 ${toolCount} 个 · ${toolChars} 字符 ≈ ${estimateTokens(toolChars)} tok（明细见「请求底座 · 工具」条目）`,
+    });
+  } else if (entry.type === "assistant/attempt" || entry.type === "assistant/message") {
+    entry.prompt = formatCtx(ctx);
+    if (entry.type === "assistant/message") ctx.push({ role: "模型", text: entry.title });
+  } else if (entry.type === "tool/call") {
+    ctx.push({ role: "工具调用", text: `${entry.title}${entry.detail ? `\n${entry.detail}` : ""}` });
+  } else if (entry.type === "tool/result") {
+    ctx.push({ role: "工具结果", text: entry.detail });
+  }
+  return entry;
+}

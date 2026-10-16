@@ -123,9 +123,10 @@ function collectOfficialInsertIds() {
 const DASEP_HOST_PLUGINS = [
   // 三类模型中 Embedding / Rerank 的 settings 命名空间（LLM 走 llm-pi-ai.providers）。
   { id: 'dasep-models', file: 'dasep-models.ts' },
-  // 把 DSH 默认注入的 runtime-context 快照整体替换成 DASEP 文本：**按当前沙箱档位在代码里动态
-  // 生成**（+ 三档共用的 agent 通信约束），不落 config.yml。见 dasep-desktop/host/dasep-prompt.ts
-  // 的 `buildRuntimeContextText()`。
+  // 把 DSH 默认注入的 runtime-context 快照整体替换成一段「DASEP Runtime Permissions」：
+  // **三档（read-only / workspace-write / danger-full-access）共用同一段**，其中两个动态位在生成时
+  // 替换 —— 档位名取 getSandboxMode()，工作区路径用 DSH 提示变量 {{cwd}}（装配时插值成会话 cwd）；
+  // 文本不落 config.yml。见 dasep-desktop/host/dasep-prompt.ts 的 `buildRuntimeContextText()`。
   { id: 'dasep-prompt', file: 'dasep-prompt.ts' },
   // 只读档工具拦截（DSH `tools/pre-execute` 瀑布）。**必须**与 agent 循环同进程（DSH）：
   // dasep.patch.yml 里那份挂在 dasep-host（MiniContext，既无 agent 也无 waterfall，emit 还

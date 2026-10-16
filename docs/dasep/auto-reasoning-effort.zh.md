@@ -1,0 +1,240 @@
+# 自动推理档位（Auto reasoning_effort）：内核能力调研 · 落地方案 · 改动清单
+
+> 主题：产品口径要求「**默认 Auto，按用户输入自动选低/中/高档；高级面板可手动覆盖**」。
+> 本文先回答前置问题——**DSH 官方内核到底支不支持这件事**——再给我们的落点与改动清单。
+> 方法：逐条读 `vendor/deepseek-harness` 源码（只读，不改 vendor），2026-10-16。
+> 状态：**调研已定论；实现未落地**（方案与清单见 §三/§四；落地前必须先验 §五 的两条前置条件）。
+> 相关：运行时上下文文案见 [`runtime-context.zh.md`](./runtime-context.zh.md)；模型档案/设置见 [`config.zh.md`](./config.zh.md)。
+
+---
+
+## 〇、一句话结论
+
+**内核原生没有「按用户输入自动选 reasoning_effort / 自动换模型」的能力。** 它只做两件事：
+把 effort 当普通参数**透传**，以及在 `prepareCall` 里校验「该模型是否支持这个档位」。
+**没有任何一行代码读 prompt 文本去决定档位。**
+
+我们的落点不是改内核，而是挂两个官方水瀑：**`agent/pre-step`**（拿本轮用户文本）
++ **`agent/request`**（改写本次请求的 `reasoningEffort`）。判定逻辑我们自研（方案 1 规则引擎优先）。
+
+---
+
+## 一、核验：DSH 是否原生支持自动选 effort —— **不支持**（证据链）
+
+### 1.1 参数的完整链路（配置值 → 线上字段）
+
+| # | 环节 | 位置 | 事实 |
+|---|---|---|---|
+| 1 | agent 级配置 | `packages/core/agent/src/runtime-types.ts:32` | `reasoningEffort?: ReasoningEffortId` |
+| 2 | 品牌类型 | `packages/llm/llm/src/brand.ts:67,74` | `ReasoningEffortId` 是**品牌字符串**，无枚举约束（任意字符串都能构造） |
+| 3 | 取值（含持久化回落） | `packages/core/agent-loop/src/agent.ts:547` | `this.options.reasoningEffort ?? persistedReasoningEffort` |
+| 4 | 请求前水瀑 | `packages/core/agent-loop/src/agent.ts:559-562` | `dispatch.waterfall('agent/request', {turn, step, signal}, () => seedConfig)`；**payload 不含用户文本** |
+| 5 | 校验 / 默认填充 | `packages/llm/llm/src/index.ts:900-920`（`resolveCallWithInfo`） | 只做「模型是否支持该 effort，否则抛 `UNSUPPORTED_REASONING_EFFORT`；未传则填 profile 默认」。**无内容判定** |
+| 6 | 适配器 → 线上字段 | `packages/llm/llm-pi-ai/src/adapter.ts:346` → `resolveReasoningLevel`(158-169) → `profileOptions`(115-132) | `options.reasoningEffort ?? profile.reasoning` 塞进 pi-ai SDK 的 `reasoning` 选项 → 线上 `reasoning_effort`（`adapter.spec.ts:164` 断言请求体为 `{ reasoning_effort: 'high' }`） |
+
+### 1.2 「没有自动逻辑」的搜索范围与反证
+
+搜过的关键词：`auto` / `route` / `router` / `classify` / `complexity` / `difficulty` / `tier` /
+`thinking-effort` / `thinking_effort` / `autoSelectEffort`。命中项**全部无关**：
+
+- `classify` 只出现在 `boot/plugin-manager` 的**插件安装失败分类**；
+- `auto-review` 是 code review 的 reasoning 块**格式**校验；
+- `hooks-claude-code` 里的 "best-effort" 是**日志措辞**。
+
+最贴近的 `packages/core/agent/src/model-selection.ts` 只做「把**用户已选定的** provider/model/effort
+应用到本次请求」，不读 prompt。
+
+### 1.3 `agent-default-model` 的 effort 是「每 agent 读一次」，不是每请求
+
+`packages/core/agent-default-model/src/index.ts:54,68`：config 每次读，但经 AgentOptions 在
+**agent 创建时注入一次**（`agent.ts:547` 用 `this.options.reasoningEffort`）。
+⇒ 想做 per-request 自动选，**必须挂 `agent/request` 水瀑**，改这个插件没用。
+
+### 1.4 参考文献：官方唯一可抄的写法
+
+`packages/core/agent/src/model-selection.ts:96-126` 是官方范例，两个水瀑都用到了：
+
+```ts
+agentCtx.on('agent/request', async (_payload, next): Promise<LlmCallConfig> => {
+  const resolved = await next()
+  const { reasoningEffort: _inherited, ...rest } = resolved
+  return { ...rest, provider, model, ...effort === undefined ? {} : { reasoningEffort: effort } }
+})
+agentCtx.on('agent/pre-step', async ({ agent, messages, signal, step }, next) => { … }, { prepend: true })
+```
+
+仓库里**没有**任何 `delegate-router` / `thinking-effort` 类可比插件（`experimental/` 17 个包、
+`extensions/`、`llm/*`、`core/agent*` 都查过）。网上说的社区插件不是官方内置，生产要自测。
+
+---
+
+## 二、⚠️ 必须修正的一个流传前提：`medium → high` 在我们这条链路上**不成立**
+
+同事给的前提里写「DeepSeek API 把 `medium` 映射成 `high`，所以 UI 可以给 Medium」。
+**本仓库查不到任何这样的映射**：
+
+- `resolveReasoningLevel`（`llm-pi-ai/src/adapter.ts:158-169`）**只做成员校验，不做归一/夹取**：
+  ```ts
+  const supported = getSupportedThinkingLevels(model)
+  if (supported.some(level => level === effort)) return effort as ModelThinkingLevel
+  throw new LlmError(`… does not support reasoning effort "${effort}"`, 'UNSUPPORTED_REASONING_EFFORT')
+  ```
+  ⇒ 传了模型不支持的档位是**直接报错、请求失败**，不是静默降级成 high。
+- 档位词表真源 = pi-ai 的 **7 档**：`off / minimal / low / medium / high / xhigh / max`
+  （`llm-pi-ai/src/catalog.ts:69-85` 的 `THINKING_LEVEL_GATE`，它本身是个 **drift gate**：
+  升级 pi-ai 若增删档位会**编译失败**，不会静默收窄）。
+- **某模型实际支持哪些档位**由 profile 声明决定：`reasoningEfforts` 字典（level → wire 值，
+  `catalog.ts:600-607`）叠加安装目录的 `thinkingLevelMap`；唯一判据是
+  `getSupportedThinkingLevels(model)`（`llm-pi-ai/src/models.ts:59`）。
+- 前端**已经**在走正确路径：`src/services/types.ts:32-35` 的
+  `ModelCatalogModel.reasoning.{efforts:[{id,name}], defaultEffort?}` 直接来自 DSH `modelCatalog`。
+
+**结论（产品口径）**：
+1. UI **不能写死**「Auto / Low / Medium / High / Max」五个按钮，必须**按该模型实际支持的档位动态渲染**
+   （否则用户点了一个上游不认的档位 = 报错）；这正好是现有 `modelCatalog.reasoning.efforts` 的用法。
+2. 「medium 会被映射成 high」要么发生在 DeepSeek 服务端（**无法从本仓库证实**），要么是别的客户端行为。
+   **不要靠它做设计**——真要给 Medium，前提是该模型 profile 的 `efforts` 里确实声明了 `medium`，
+   且我们接受「服务端可能当 high 用」的语义不精确。建议一期**只暴露模型声明的档位**，
+   中文档位名直接用 `efforts[].name`，不自造。
+
+---
+
+## 三、我们的现状（dasep 侧盘点）
+
+| 项 | 现状 | 位置 |
+|---|---|---|
+| 档位真源 | DSH 持久化的模型选择；patch 默认 `provider=deepseek-official / model=deepseek-v4-pro / reasoningEffort=high`（仅当 profile 缺该行时写入） | `scripts/dev-all.js:151-156`（`DEFAULT_AGENT_MODEL_ROW`）；`buildCordisPatch` 保留用户行（L228-264）、`readUnmanagedRows`（L200-226） |
+| 写入口 | `session/selectModel` RPC，**会话级** | 前端 `src/hooks/useModelCatalog.ts:258-273`、`src/pages/Settings.tsx:97`、`src/components/chat/ModelPicker.tsx:153-155`；会话就绪后同步 `src/components/chat/useChatSession.ts:1496-1506` |
+| 前端消费 | 只把该模型的 `defaultEffort` 带上下发；**没有独立的档位选择器** | `src/services/types.ts:21-25,32-35,76-78`；`src/store/modelStore.ts:23-27` |
+| Auto 概念 | **不存在**（全仓无对应实现或先例） | — |
+| `dasep-common` | 无 effort 类型 / 枚举（档位词表真源只在 DSH `modelCatalog`） | `dasep-common/dist/types/model.types.d.ts` |
+| `host/dasep-models.ts` | 只管 Embedding / Rerank（无 effort 字段）；LLM 走 `llm-pi-ai.providers` | `host/dasep-models.ts:5-9,247-291` |
+
+⚠️ 关键约束：**`'auto'` 不能塞进 `selectModel`**（DSH 会抛 `UNSUPPORTED_REASONING_EFFORT`）。
+⇒ Auto 必须表达在**我们自己的偏好配置**里，DSH 侧永远保留一个合法档位，由我们在每请求覆盖。
+
+---
+
+## 四、实现方案（方案 1：规则引擎 + Auto 默认 + 手动覆盖）
+
+### 4.1 判定层：纯函数放 `dasep-common`（与 `permission-approval` 同款）
+
+新增子模块 `dasep-common/src/reasoning-effort/`（`effort-policy.ts` + `index.ts`），
+**只放纯逻辑、不带 IO**，云端「下发判定」与本地「就地判定」两条路可同产物：
+
+```ts
+pickEffort(input: { text: string; hints?: { attachmentCount?: number; referencedFiles?: number; } })
+  : { effort: 'low' | 'high' | 'max'; reason: string }
+```
+
+判据优先级（同事给的规则，落地成确定顺序）：
+1. **能力需求面**（最高）：需要多工具 / 多文件 / 跨文档交叉 → `max`；
+2. **文本长度**：很短（< ~200 token）→ 倾向 `low`；
+3. **关键词**：`合同/比对/验算/推演/多文件/交叉校验/风险审查` → 升档；`摘要/润色/邮件/改写/翻译/清单` → `low`；
+4. **兜底 `high`**（宁可保守，不猜）。
+
+⚠️ 值导入必须走子路径 `dasep-common/reasoning-effort`（走主 barrel 会把 Node-only 模块拖进浏览器构建，
+`permission-approval` 已经踩过这个坑）；`package.json` 的 `exports` 照那份加一条。
+
+### 4.2 挂载层：新增 host 薄壳 `host/dasep-effort-router.ts`（DSH 进程）
+
+与 `host/dasep-approval.ts` 完全同款的口径：只 `import { … } from 'dasep-common'`、不 import 任何
+`@deepseek-ai` 运行时包、listener 用最小结构化断言、`apply()` 里 `ctx.on(...)`、日志走
+`getDefaultLogger('dasep-effort-router')`（惰性取用）。两个水瀑：
+
+- **`agent/pre-step`**（`agent.ts:277`）：payload `{ agent, messages, signal, step }`，`messages` 即本轮
+  用户消息 ⇒ 过滤出 user 文本，按 `agent.id` 存进模块级 Map（**按 turn 覆盖、消费后清理**，避免串轮）。
+- **`agent/request`**（`agent.ts:559`）：`await next()` 拿到 `LlmCallConfig`，**仅在 Auto 生效时**改写
+  `reasoningEffort`；手动档一律放行 DSH 的值。
+
+装配：写进 `scripts/dev-all.js` 的 `DASEP_HOST_PLUGINS`（`file://` 直载 `.ts`，`--ensure-dsh-env`
+即热重载）——**不要**塞进 `dasep-frontend.patch.yml`（那个 overlay 不在 dsh-hmr 监听列表里）。
+
+### 4.3 优先级与开关
+
+- 偏好真源：`~/.dasep/dasep-desktop/config.yml` 新增 `reasoningEffortMode: auto | manual`
+  （缺省视为 `auto`，代码兜底，不吃 config 也能跑）+ 可选 `reasoningEffortManual: <档位id>`。
+- 优先级：**用户手动 > Auto 判定**（产品口径）；手动档下 host 薄壳**完全不介入**，
+  保证「高级面板选了什么就是什么」，也让 DSH 的持久化选择语义不被污染。
+- 前端：`ModelPicker` / 设置里加「推理档位」选择器 = `Auto` + **该模型实际支持的档位**（动态渲染），
+  Auto 默认；Auto 时 `useChatSession` **不下发** effort（或下发一个合法底值），由 host 覆盖。
+
+### 4.4 夹取（必须，否则请求会失败）
+
+判定结果必须落在该模型支持的档位里：
+- 前端侧有 `modelCatalog.reasoning.efforts` 可用；
+- host 侧若拿不到（见 §五.2），**一律回落 `high`**（绝大多数推理模型都声明了 high），
+  宁可「没省到钱」也不能把请求打挂。
+
+---
+
+## 五、落地前必须先验的两条前置条件
+
+1. **我们的 host 插件能否在 root ctx 收到 agent-scope 的 `agent/pre-step` / `agent/request` 水瀑？**
+   已有先例：`system-prompt/assemble`（`dasep-prompt` 在跑）、`tools/pre-execute`（`dasep-skill-guard`）、
+   `approval/request`（`dasep-approval`）都是 root 侧监听并生效。但这两条是 `agent.ts` 的
+   `dispatch.waterfall`，**必须实测**（先加一条 info 日志看 listener 是否被调用）。
+   若不进：退路 = 通过 agent 服务/事件拿到 `agentCtx`，在 **agent scope 内**挂载（官方写法见 §1.4）。
+2. **host 侧能否拿到「该模型支持的档位清单」**（供 §4.4 夹取）？拿不到就固定 `high` 兜底。
+
+---
+
+## 六、改动清单（文件级）
+
+| # | 文件 | 动作 |
+|---|---|---|
+| 1 | `dasep-common/src/reasoning-effort/{effort-policy.ts,index.ts}` | **新增**判定纯函数（含 `reason` 回传便于日志/调试） |
+| 2 | `dasep-common/package.json` | `exports` 加子路径 `./reasoning-effort`（照 `./permission-approval`） |
+| 3 | `tests/reasoning-effort.test.ts`（仓库根 `E:\Project\dasep\tests\`，与 `permission-object-model.test.ts` / `reflect-tree.test.ts` 同级） | **新增**单测：三档判定边界、兜底 high、关键词双向用例 |
+| 4 | `dasep-desktop/host/dasep-effort-router.ts` | **新增** host 薄壳（两个水瀑 + 偏好读取 + 日志） |
+| 5 | `scripts/dev-all.js` | `DASEP_HOST_PLUGINS` 加 `{ id: 'dasep-effort-router', file: 'dasep-effort-router.ts' }` + 注释说明 |
+| 6 | `~/.dasep/dasep-desktop/config.yml` 读写方（`host/dasep-config.ts` / `src/store`） | 加键 `reasoningEffortMode`（默认 auto）、可选 `reasoningEffortManual` |
+| 7 | `src/components/chat/ModelPicker.tsx`、`src/pages/Settings.tsx` | 加档位选择器：`Auto` + 模型实际档位；默认 Auto |
+| 8 | `src/components/chat/useChatSession.ts` | Auto 时不下发 effort（手动时才 `selectModel`） |
+| 9 | `src/services/types.ts` | 如需「Auto」哨兵类型，在此声明（沿用现有 `ModelSelection`） |
+
+---
+
+## 七、风险与坑
+
+- **一轮多步**：`agent/request` 每步都跑（一轮 N 步 = N 次请求），文本 Map 必须**按 turn 清理**，
+  否则把上一轮的判定带到下一轮；同一轮内也不建议逐 step 重判（档位抖动 + 前缀缓存失效）。
+- **文本提取**：`messages` 里有多模态块、工具结果、系统注入（我们的 `dasep:runtime-context` 段也是
+  user-role 消息）——只取**真正的用户输入**，别把注入段算进长度，否则永远判 `max`。
+- **子代理**：`agent/pre-step` 子代理也会触发，判定规则可复用；注意别拿父会话的文本。
+- **成本**：规则引擎零额外 token（推荐）；若后续上「小模型分类器」，每轮多一次调用，
+  延迟与费用都要算进产品口径（P2 再议）。
+- **UI 与真实档位不一致**：Auto 时 DSH 侧仍存着一个合法档位（如 high），
+  **UI 不能把它显示成「当前选择」**，否则用户以为自己在用 high 而实际是 Auto。
+- **DeepSeek 服务端语义未证实**：见 §二，文案不要承诺「Medium = 介于 low 与 high 之间」这类精确语义。
+
+---
+
+## 八、与「上下文成本 / 工具集」的联动（**两处修正**）
+
+> 完整证据链见 [`token-cost-and-tool-profile.zh.md`](./token-cost-and-tool-profile.zh.md)。
+
+有过一版方案是「Auto / low → 轻量工具集；high / max → 加载完整工具集」。**这条不能照做**，两处要改：
+
+1. **不能按轮或按 effort 切工具集。** DSH 把「工具目录保持不变」当作缓存前提 ——
+   `scripts/preset-dasep.yml:57` 的 plan-mode 文案原文："The tool catalog stays the same across modes
+   **for request-cache stability**."；工具声明位于请求**最前段**，一变则前缀缓存整段失效
+   ⇒ 省下的约 2k token 会换来丢掉几万 token 的缓存命中。**切换只能发生在「新会话开始前」**
+   （preset 注册表支持按 agent `select`，见新文档 §四末）。
+2. **低档 effort 省不到「底座」。** `reasoningEffort` 影响**输出 / 思考** token；
+   单轮「你好」的 6.6k 是**输入底座**（system + tools + history），与 effort 无关。
+   省底座只有三条路：裁工具、砍 system / context、吃前缀缓存。
+
+**正确形态**：工具集用**单 preset 静态裁剪**；「能力升降」交给已有的 `tools/pre-execute` 闸门
+（`dasep-skill-guard` / 审批）做「禁调用」——**不改变工具目录** ⇒ 不破缓存；effort 只当
+**输出成本 / 质量**旋钮，即本文 §四 那套。
+
+---
+
+## 九、相关文档
+
+- 每轮 token 成本 / 工具集档案（底座拆解 · deferLoading 判定 · 缓存）：[`token-cost-and-tool-profile.zh.md`](./token-cost-and-tool-profile.zh.md)
+- 运行时上下文替换（`dasep-prompt`）：[`runtime-context.zh.md`](./runtime-context.zh.md)
+- host 插件挂载 / insert 块：`plugin.zh.md`、`dsh-skill-scanning.zh.md`（§三装配链）
+- 偏好配置真源与设置项四件套：`config.zh.md`
+- 模型档案 / 模型目录：`config.zh.md`、`dasep-api.zh.md`
