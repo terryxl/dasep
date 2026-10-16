@@ -16,10 +16,10 @@ export const NOT_FOUND_SENTINEL = '[dasep:tool-not-found]'
 export const USER_BANNER_TEXT = '当前能力有限，无法执行此操作。你可以开启「高级推理」模式后重试。'
 
 /**
- * 连续「调用不可用本地工具」达到该次数后弹出用户 banner（前端侧）。
+ * 连续「调用不可用本地工具」**超过**该次数（即第 MAX+1 次）后弹出用户 banner（前端侧）。
  *
- * host 侧 `dasep-auto-tool-profile` 在达到上限时会改用语气更强的合成结果要求模型直接自然语言回答；
- * 前端在达到上限时弹 banner。两者共用本常量（达到即弹）。
+ * host 侧 `dasep-auto-tool-profile` 在同一阈值（> MAX）改用语气更强的合成结果要求模型直接自然语言回答；
+ * 前端在超过上限时弹 banner。两者共用本常量、同一触发点（`> MAX`，两侧语义一致，2026-10-16 统一）。
  *
  * ⚠️ 与 `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/loop-breaker.ts`
  * 的 `TURN_CALL_LIMIT`(=50) **不是一回事、也不共用实例**：
@@ -51,10 +51,10 @@ export function stripSentinel(text: string): string {
 export class ToolNotFoundCounter {
   private count = 0
 
-  /** 记录一次 not-found，返回是否已达上限（用于触发 banner）。 */
+  /** 记录一次 not-found，返回是否已**超过**上限（第 MAX+1 次起触发 banner；与 host 侧 `> MAX` 语义一致）。 */
   hit(): boolean {
     this.count += 1
-    return this.count >= MAX_CONSECUTIVE_NOT_FOUND
+    return this.count > MAX_CONSECUTIVE_NOT_FOUND
   }
 
   /** 成功工具调用 / 新用户轮次 → 归零（连续语义）。 */

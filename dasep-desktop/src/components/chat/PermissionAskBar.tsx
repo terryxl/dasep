@@ -36,6 +36,7 @@
 import { useEffect, useRef, useState } from "react";
 import chat from "../../styles/chat.module.scss";
 import { toast } from "../../store/toastStore";
+import { requestFocusTool } from "../../store/toolFocusStore";
 import { errorFields, uiLogger } from "../../services/log";
 import type { ApprovalAskView } from "dasep-common";
 import type { RpcClient } from "../../services/client";
@@ -58,6 +59,8 @@ interface PermissionAskBarProps {
 
 export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarProps) {
   const [ask, setAsk] = useState<ApprovalAskView | null>(null);
+  // 当前回合挂起的 ask 总数（≥1 时弹条；>1 时在说明行提示还有几个待授权，依次询问）。
+  const [pendingCount, setPendingCount] = useState(0);
   // 回应挂起中：期间不轮询拉新、不重复弹（连点防抖）。
   const answeringRef = useRef(false);
   // 已记过「弹出授权条」的 id：同一 id 反复轮询只记一条；
@@ -77,6 +80,7 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
         const list = await rpc.approvalPending(sessionId);
         if (!alive) return;
         const first = list.find((a) => a.sessionId === sessionId) ?? null;
+        setPendingCount(list.length);
         if (first !== null && loggedAskIdRef.current !== first.id) {
           loggedAskIdRef.current = first.id;
           log.info("弹出授权条", {
@@ -91,6 +95,10 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
               pendingCount: list.length,
             },
           });
+          // 锚定到对应工具卡：新 ask 带 callId 时，复用任务中心同款 focus 机制（toolFocusStore）
+          // 把对应 ToolCard 滚动进视口并高亮，方便用户对照目标操作；callId 缺失的旧来源 /
+          // 沙箱提权（仅凭 toolName 无法精确锚定）跳过，仅靠文字提示区分。同 id 轮询不重复触发。
+          if (first.callId) requestFocusTool(first.callId);
         }
         // 同 id 保持现状（避免每次轮询重建 DOM/闪烁）。
         setAsk((prev) => (prev?.id === first?.id ? prev : first));
@@ -150,12 +158,20 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
   const text = ask.displayReason?.zh ?? ask.reason;
   // 作用域决定按钮文案：策略询问可记整回合；围栏提权（vendor 只认本次）不能许诺。
   const turnScoped = ask.scope === "turn";
+  // 排队提示：并发安全工具（如 web_fetch 同批多个调用）会同时挂多个 ask，授权条一次只显示
+  // 第一条，其余在 120s 超时前依次询问 —— 显式告知剩余数量，避免用户误以为只有一条。
+  const queueHint = pendingCount > 1 ? ` · 还有 ${pendingCount - 1} 个待授权，将依次询问` : "";
   return (
     <div className={chat.permissionAsk} role="alert">
       <span className={chat.permissionAskIcon} aria-hidden="true" />
       <div className={chat.permissionAskText}>
-        <span className={chat.permissionAskReason}>{text}</span>
-        <span className={chat.permissionAskHint}>{turnScoped ? HINT_TURN : HINT_ONCE}</span>
+        <span className={chat.permissionAskReason}>
+          工具 {ask.toolName}：{text}
+        </span>
+        <span className={chat.permissionAskHint}>
+          {turnScoped ? HINT_TURN : HINT_ONCE}
+          {queueHint}
+        </span>
       </div>
       <div className={chat.permissionAskActions}>
         <button type="button" className={chat.permissionAskAllow} onClick={() => void respond(true)}>

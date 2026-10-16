@@ -27,7 +27,6 @@ import { summarizeToolArgs, toolCategory, type ToolCategory } from "../projectio
 import { JsonTree, tryParseJson } from "../markdown/JsonTree";
 import { MarkdownText } from "../markdown/MarkdownText";
 import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
-import type { ApprovalAskView } from "dasep-common";
 import { usePendingFocusCallId, clearFocusTool } from "../../../store/toolFocusStore";
 import { stripSentinel } from "../../../lib/toolNotFound";
 
@@ -98,14 +97,6 @@ export interface ToolCardProps {
   mode: ProcessDisplayMode;
   /** 是否正在执行这一步（true=展开；false=已完成，默认折叠）。 */
   active?: boolean;
-  /** P1-C：命中本卡片的 pending 审批（同工具名）；null = 无。
-   *  ⚠️ 卡片内嵌审批按钮已移除（用户口径：与 PermissionAskBar 双重提示）；
-   *  字段保留仅为调用方兼容，卡片不再渲染审批 UI。 */
-  ask?: ApprovalAskView | null;
-  /** P1-C：回应审批（allow=true 放行 / false 拒绝）。同上，已不消费。 */
-  onRespond?: (askId: string, allow: boolean) => void;
-  /** 是否在工具行内渲染审批按钮（已废弃，不再消费）。 */
-  showApproval?: boolean;
 }
 
 function ToolCard({ tool, mode, active = false }: ToolCardProps) {

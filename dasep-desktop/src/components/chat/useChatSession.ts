@@ -617,7 +617,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           .join("\n");
         if (isToolNotFoundResult(ttext)) {
           const reached = notFoundRef.current.hit();
-          const m = ttext.match(/工具\s+(\S+?)\s+不存在/);
+          const m = ttext.match(/工具\s+(\S+?)\s+(?:不存在|未启用)/);
           log.warn("模型调用了当前会话不可用的工具（auto 档 not-found 兜底）", {
             op: "tool-not-found",
             where: "useChatSession.ts#applyEvent",

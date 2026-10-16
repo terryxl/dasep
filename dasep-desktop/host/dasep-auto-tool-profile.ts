@@ -68,6 +68,9 @@ export {
 /** 进程内配置路径（与 gate / dasep-config 同文件；mode 字段由 UI / 手改 yml 写入）。 */
 let configPath = ''
 
+/** pre-step payload 形状的一次性 info 日志（首次见到 pre-step 打一次，确认 turn 序号来源）。 */
+let turnShapeLogged = false
+
 /** mode 读取缓存（每 250ms 最多落盘读一次，避免高频 step 反复同步读小文件）。 */
 let cachedMode: 'auto' | 'manual' = 'auto'
 let cachedAt = 0
@@ -159,11 +162,11 @@ export function buildNotFoundReason(name: string, available: readonly string[], 
   const avail = available.join(', ')
   if (hitCap) {
     return (
-      `${NOT_FOUND_SENTINEL} 你已多次尝试调用当前会话不可用的工具。请停止调用工具，` +
+      `${NOT_FOUND_SENTINEL} 你已多次尝试调用当前会话未启用的工具。请停止调用工具，` +
       `直接用自然语言回答用户的问题。当前可用工具：${avail}。`
     )
   }
-  return `${NOT_FOUND_SENTINEL} 工具 ${name} 不存在，当前会话可用工具：${avail}`
+  return `${NOT_FOUND_SENTINEL} 工具 ${name} 在当前会话未启用（轻量模式下隐藏），当前可用工具：${avail}`
 }
 
 /** PTC 模式下唯一的呈现传输工具：wire schemas 在 ptc 模式下只剩它，绝不能裁（裁了 = 工具集为空）。 */
@@ -348,16 +351,49 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           return typeof next === 'function' ? next() : undefined
         }
 
-        const text = lastUserText((payload as { messages?: unknown } | undefined)?.messages)
-        const profile = selectToolProfile(text)
-        applyProfile(agent, profile.id)
-        // 轮次边界：vendor preStep 派发的 payload 带 position（{turn, step}）。新 turn →
-        // not-found 计数归零（按轮累计语义，见 ProfileState.consecutiveNotFound 注释）。
-        const turnNum = (payload as { turn?: unknown }).turn
+        // 轮次边界：vendor preStep 派发的 payload——注释曾写 position: {turn, step}，实测需确认
+        // 是顶层 turn 还是 position.turn。这里两层兼容读取；两处都拿不到 → not-found 计数跨轮
+        // 累计（更保守，不会复发死循环，但「按轮归零」语义失效）。首次 pre-step 打一条 info
+        // 日志记录实际 payload 形状，供上线后核对（2026-10-16 遗留确认项）。
+        const rawPayload = payload as { turn?: unknown; position?: { turn?: unknown } }
+        const turnNum =
+          typeof rawPayload.turn === 'number'
+            ? rawPayload.turn
+            : typeof rawPayload.position?.turn === 'number'
+              ? rawPayload.position.turn
+              : undefined
+        if (!turnShapeLogged) {
+          turnShapeLogged = true
+          log().info('pre-step payload 形状核对', {
+            where: 'dasep-auto-tool-profile/agent-pre-step',
+            fields: {
+              topLevelTurn: rawPayload.turn,
+              positionTurn: rawPayload.position?.turn,
+              payloadKeys: Object.keys(payload as object),
+            },
+          })
+        }
         const st = states.get(agent)
-        if (st !== undefined && typeof turnNum === 'number' && st.lastTurn !== turnNum) {
+        // turn 边界：仅当 state 尚未建立（首步）或 turn 号变化时，才据「用户最新输入」重算档位；
+        // 同一 turn 内其余 step 沿用本 turn 首步算出的档位，绝不重算。
+        // 否则回合中途注入的 user 消息（审批恢复 / 合并提示）会被当成「最新用户输入」→
+        // strong 误降 light → 请求工具 24→5 → 模型调第一步可见的 todo_write 被判 not-found →
+        // 反复重试磨到 loop-breaker（对应现象 #1 / #4 / #5）。
+        const isNewTurn =
+          st !== undefined && typeof turnNum === 'number' && st.lastTurn !== turnNum
+        if (isNewTurn) {
           st.lastTurn = turnNum
           st.consecutiveNotFound = 0
+        }
+        if (st === undefined || isNewTurn) {
+          const text = lastUserText((payload as { messages?: unknown } | undefined)?.messages)
+          const profile = selectToolProfile(text)
+          applyProfile(agent, profile.id)
+          // 首步建立 state：把 lastTurn 对齐当前 turn，避免同 turn 后续 step 误判为新 turn 而重算。
+          if (st === undefined && typeof turnNum === 'number') {
+            const fresh = states.get(agent)
+            if (fresh !== undefined) fresh.lastTurn = turnNum
+          }
         }
       } catch (err) {
         // pre-step 出错绝不能打断回合装配。
@@ -456,8 +492,18 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         try {
           if (currentMode() !== 'auto') return result
           if (result === null || typeof result !== 'object' || !Array.isArray(result.tools)) return result
-          const state = lastAgent === undefined ? undefined : states.get(lastAgent)
-          if (state?.profileId === 'strong') return result
+          // 档位来源（fail-open）：优先从 assemble 上下文解析「当前 agent」（个别 vendor 版本
+          // 会带 agent / ctx.agent —— 能拿到就用它，比全局 lastAgent 精确）；拿不到再回退
+          // 全局 lastAgent。**两者都拿不到就不裁**：错裁（把 strong 任务的请求裁成 5 工具）
+          // 比多带几个工具定义更伤体验；同时避免换会话/多会话并发时，用上一个会话/agent
+          // 残留的档位误裁本轮请求（2026-10-16 遗留确认项：pre-step 的「payload 形状核对」
+          // info 日志可进一步确认 assemble 上下文是否携带 agent；若 vendor 恒不带，本处即为
+          // lastAgent 回退路径，fail-open 兜住取不到的情况）。
+          const ctxRec = (_context ?? {}) as { agent?: unknown; ctx?: { agent?: unknown } }
+          const ctxAgent = ctxRec.agent ?? ctxRec.ctx?.agent
+          const agentForAssemble = (ctxAgent ?? lastAgent) as object | undefined
+          const state = agentForAssemble === undefined ? undefined : states.get(agentForAssemble)
+          if (state?.profileId !== 'light') return result
           // 从装配结果自身的工具名算该摘哪些（不依赖 agent 对象，规避 scope→agent 映射）。
           const before = result.tools.length
           const allNames = result.tools.map(toolNameOf).filter((n): n is string => n !== undefined)
@@ -479,7 +525,13 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           // 用 info 级：default logger 的 debug 不落文件，之前用它导致「补刀是否生效」无法从日志验证。
           log().info('assemble 补刀：已按档裁剪本轮请求的工具清单与工具用法段落', {
             where: 'dasep-auto-tool-profile/system-prompt-assemble',
-            fields: { before, after: kept.length, sectionsBefore, sectionsAfter },
+            fields: {
+              before,
+              after: kept.length,
+              sectionsBefore,
+              sectionsAfter,
+              agentSource: ctxAgent !== undefined ? 'ctx' : 'lastAgent',
+            },
           })
         } catch {
           /* 裁剪失败不影响装配结果 */

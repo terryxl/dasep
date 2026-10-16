@@ -17,13 +17,11 @@ import { useTurns, type Turn } from "./turn/useTurns";
 import { useChatProjection } from "./projection/useChatProjection";
 import type { ProjectionEvent, TurnProjection } from "./projection/chatProjection";
 import { groupTurn, type ProcessGroup, type ProcessMember } from "./projection/processGroups";
-import { useApprovalPendings } from "../../store/approvalPendings";
 import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
 import { createRpcClient } from "../../services/client.ts";
 import { MessageErrorBoundary } from "./MessageErrorBoundary";
 import type { MessageMetaRow } from "dasep-common";
-import type { ApprovalAskView } from "dasep-common";
 import { getModelSelection } from "../../store/modelStore.ts";
 import { errorFields, uiLogger } from "../../services/log.ts";
 import { splitQuote, type QuoteInfo, type QuoteRef } from "./quoteCodec";
@@ -437,26 +435,6 @@ export default function ChatHistory({
   const projectTurnOf = (t: Turn): TurnProjection | undefined =>
     t.userMsg?.seq != null ? projByUserSeq.get(t.userMsg.seq) : undefined;
 
-  // ── P1-C：挂起审批（供工具卡片内嵌「允许 / 拒绝」按钮；PermissionAskBar 兜底保留）──
-  const pendingAsks = useApprovalPendings(metaRpc, sessionId);
-  const respondApproval = useCallback(
-    (askId: string, allow: boolean) => {
-      log.info(allow ? "卡片允许" : "卡片拒绝", {
-        op: allow ? "grant" : "reject",
-        where: "components/chat/ChatHistory.tsx#respondApproval",
-        fields: { sessionId, id: askId },
-      });
-      void metaRpc.approvalRespond(askId, allow).catch((err: unknown) => {
-        log.warn("卡片回应授权失败", {
-          op: "respond",
-          where: "components/chat/ChatHistory.tsx#respondApproval",
-          fields: errorFields(err, { sessionId, id: askId }),
-        });
-      });
-    },
-    [sessionId],
-  );
-
   // P1-3：不再做「整轮收起」——老轮的思考/工具链由 ExecutionBlock 按轮默认折叠（只留一行标题），
   // 超长**正文**改由 MessageRow 的「展开全文」按条截断渲染（答案始终可见，同时省 DOM）。
 
@@ -510,8 +488,6 @@ export default function ChatHistory({
                   // 传投影轮引用（稳定）→ MessageRow 内部惰性计算 groups/usage/interrupted，memo 有效。
                   projectTurn={projectTurnOf(turn)}
                   processMode={processMode}
-                  approvalAsks={pendingAsks}
-                  onRespondApproval={respondApproval}
                   finalAnswer={turn.finalAnswer}
                   active={turn.active}
                   stopped={stopped === true && turn === turns[turns.length - 1]}
@@ -833,8 +809,6 @@ const MessageRow = memo(function MessageRow({
   onRequestSelect,
   projectTurn,
   processMode,
-  approvalAsks,
-  onRespondApproval,
   finalAnswer,
   active,
   stopped,
@@ -874,10 +848,6 @@ const MessageRow = memo(function MessageRow({
   projectTurn?: TurnProjection | null;
   /** 展示模式（P1-B）。 */
   processMode?: ProcessDisplayMode;
-  /** 当前会话挂起审批（P1-C：卡片内嵌允许/拒绝）。 */
-  approvalAsks?: readonly ApprovalAskView[] | null;
-  /** 回应审批（P1-C）。 */
-  onRespondApproval?: (askId: string, allow: boolean) => void;
   /** 模型是否正在输出最终答案（非思考/工具阶段；仅 AI 消息传入）。 */
   finalAnswer?: boolean;
   /** 该轮是否正在执行（当前活跃轮次；仅 AI 消息传入）。 */
@@ -1439,8 +1409,6 @@ const MessageRow = memo(function MessageRow({
           onExpand={onLoadChain}
           mode={processMode ?? "standard"}
           usage={usage}
-          approvalAsk={approvalAsks}
-          onRespondApproval={onRespondApproval}
         />
         <div className={chat.bubble}>{renderText(showTrans && translation !== null ? translation : parsed.body)}</div>
         {/* P1-D：中断语义完整化——正文「说到一半」明确标记，而不只是操作行的「已停止」。 */}

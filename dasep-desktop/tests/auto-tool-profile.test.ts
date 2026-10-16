@@ -9,11 +9,13 @@ import {
   USER_BANNER_TEXT,
 } from '../host/dasep-auto-tool-profile.ts'
 
-test('buildNotFoundReason: 未达上限 → 提示工具不存在 + 可用工具清单', () => {
+test('buildNotFoundReason: 未达上限 → 提示工具未启用（轻量隐藏）+ 可用工具清单', () => {
   const r = buildNotFoundReason('shell', ['read', 'write', 'edit', 'glob', 'grep'], false)
-  assert.equal(r.includes('工具 shell 不存在'), true)
+  assert.equal(r.includes('工具 shell 在当前会话未启用'), true)
   assert.equal(r.includes('read, write, edit, glob, grep'), true)
   assert.equal(r.startsWith(NOT_FOUND_SENTINEL), true)
+  // 旧文案「工具 X 不存在」已废弃：工具本身存在，只是被 light 档隐藏——避免误导
+  assert.equal(r.includes('工具 shell 不存在'), false)
 })
 
 test('buildNotFoundReason: 达到上限 → 要求直接自然语言回答，仍是哨兵前缀', () => {

@@ -39,7 +39,6 @@ import ToolCard from "./ToolCard";
 import type { ProcessGroup, ProcessMember } from "../projection/processGroups";
 import type { ProjectionUsage } from "../projection/chatProjection";
 import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
-import type { ApprovalAskView } from "dasep-common";
 
 interface ExecutionBlockProps {
   /** 过程分组（P1-A）：工具 / 推理 / 中间回复，按组渲染。 */
@@ -58,10 +57,6 @@ interface ExecutionBlockProps {
   mode: ProcessDisplayMode;
   /** 本轮 token 用量（P2-C 页脚；来自投影层最后一个 assistant-step）。 */
   usage?: ProjectionUsage | null;
-  /** P1-C：本轮正在等待审批的 ask（同工具名匹配卡片时显示允许/拒绝）。 */
-  approvalAsk?: readonly ApprovalAskView[] | null;
-  /** P1-C：回应审批。 */
-  onRespondApproval?: (askId: string, allow: boolean) => void;
 }
 
 /** 耗时格式化（分秒）：<60s → `Xs`；否则 `XmYs`。 */
@@ -109,14 +104,10 @@ function useMinTitle(title: string | null, minMs = 150): string | null {
 export function ToolGroup({
   group,
   mode,
-  approvalAsks,
-  onRespondApproval,
   lastMemberActive,
 }: {
   group: ProcessGroup;
   mode: ProcessDisplayMode;
-  approvalAsks: ExecutionBlockProps["approvalAsk"];
-  onRespondApproval: ExecutionBlockProps["onRespondApproval"];
   /** 是否最后一步正在执行（组内最后一个成员是活跃轮的最后一步 → 默认展开）。 */
   lastMemberActive: boolean;
 }) {
@@ -143,8 +134,6 @@ export function ToolGroup({
             member={m}
             mode={mode}
             active={lastMemberActive && i === group.members.length - 1}
-            approvalAsk={approvalAsks}
-            onRespondApproval={onRespondApproval}
           />
         ))}
       </div>
@@ -162,32 +151,13 @@ const GroupMember = memo(function GroupMember({
   member,
   mode,
   active,
-  approvalAsk,
-  onRespondApproval,
 }: {
   member: ProcessMember;
   mode: ProcessDisplayMode;
   active: boolean;
-  approvalAsk: ExecutionBlockProps["approvalAsk"];
-  onRespondApproval: ExecutionBlockProps["onRespondApproval"];
 }) {
   if (member.kind === "tool") {
-    // B0：优先按 callId 精确匹配（授权条锚定到具体 ToolCard）；
-    // 兜底按 toolName（callId 缺失的旧来源 / 沙箱提权等无运行时上下文时使用）。
-    const ask =
-      approvalAsk?.find((a) => a.callId !== undefined && a.callId === member.tool.callId) ??
-      approvalAsk?.find((a) => a.toolName === member.tool.name) ??
-      null;
-    return (
-      <ToolCard
-        tool={member.tool}
-        mode={mode}
-        active={active}
-        ask={ask}
-        onRespond={onRespondApproval ? (id, allow) => onRespondApproval(id, allow) : undefined}
-        showApproval={mode !== "compact"}
-      />
-    );
+    return <ToolCard tool={member.tool} mode={mode} active={active} />;
   }
   // 推理 / 中间回复：StepRow 行（标题固定「思考过程」/「模型回复」）。展开态由 mode 控制（标准折叠 / 详细·完全展开展开）。
   const kind = member.kind === "reasoning" ? "thinking" : "reply";
@@ -211,8 +181,6 @@ function ExecutionBlock({
   onExpand,
   mode,
   usage,
-  approvalAsk,
-  onRespondApproval,
 }: ExecutionBlockProps) {
   // 一级：块标题展开态（箭头方向 + execHeadOpen 样式）。
   // 初始展开态 = active（当前执行轮首帧即显示过程区，避免闪烁；折叠由下方 effect 接管）。
@@ -329,8 +297,6 @@ function ExecutionBlock({
               key={g.key}
               group={g}
               mode={mode}
-              approvalAsks={approvalAsk}
-              onRespondApproval={onRespondApproval}
               lastMemberActive={active && !finalAnswer && i === groups.length - 1}
             />
           ))}
