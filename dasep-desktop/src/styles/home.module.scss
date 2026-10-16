@@ -712,7 +712,11 @@
   background: var(--surface-line);
   border-radius: 3px;
 }
-.model-pop .mi {
+// 行基础样式：主弹层与档位子菜单（.model-effort-pop 是独立 Portal 节点，不在
+// .model-pop 子树里）共用同一套 .mi 行 —— 必须写成选择器列表，否则子菜单的行
+// 没有 flex 布局，行尾对号 SVG 会独占一行被拉满宽（巨型对号 + 行堆叠溢出）。
+.model-pop .mi,
+.model-effort-pop .mi {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -724,11 +728,13 @@
   transition: 0.12s;
   flex-shrink: 0;
 }
-.model-pop .mi:hover {
+.model-pop .mi:hover,
+.model-effort-pop .mi:hover {
   background: var(--white-07);
   color: var(--text-strong);
 }
-.model-pop .mi svg {
+.model-pop .mi svg,
+.model-effort-pop .mi svg {
   width: 14px;
   height: 14px;
   flex-shrink: 0;
@@ -736,10 +742,12 @@
 // 选中项：**只留行尾对号（.mi-check）**作为选中标识 —— 不铺底色、也不改文字色。
 // 显式 transparent 必须排在 .mi:hover 之后（同特异性、后者胜），把「弹层贴光标弹出、
 // 选中项正好落在指针下」时那层悬停底色也一并压掉，否则看着仍像选中项自带背景。
-.model-pop .mi.on {
+.model-pop .mi.on,
+.model-effort-pop .mi.on {
   background: transparent;
 }
-.model-pop .mi-name {
+.model-pop .mi-name,
+.model-effort-pop .mi-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -779,7 +787,8 @@
   color: var(--text-3);
 }
 // 当前模型的对号
-.model-pop .mi-check {
+.model-pop .mi-check,
+.model-effort-pop .mi-check {
   display: inline-flex;
   flex-shrink: 0;
   color: var(--brand);
@@ -872,6 +881,16 @@
   background: var(--white-07);
   color: var(--text-strong);
 }
+// 模型无档位声明 → 思考强度行禁用：置灰、去手型、hover 不高亮（不可点、无下拉箭头）
+.model-detail-row-disabled {
+  cursor: default;
+  color: var(--text-3);
+  opacity: 0.55;
+  &:hover {
+    background: transparent;
+    color: var(--text-3);
+  }
+}
 .model-detail-val {
   display: inline-flex;
   align-items: center;
@@ -889,6 +908,15 @@
   border-radius: 12px;
   box-shadow: var(--shadow);
   padding: 5px;
+  // 档位多时防溢出屏幕底部：与 .model-list 同款内部滚动
+  max-height: 196px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
+}
+.model-effort-pop::-webkit-scrollbar {
+  width: 6px;
 }
 // 底部固定项：配置自定义
 .model-cfg {

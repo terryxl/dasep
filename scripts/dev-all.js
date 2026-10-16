@@ -147,14 +147,17 @@ const DASEP_HOST_PLUGINS = [
   // ~/.dasep/storage/cloud-link.json），本桥读它并按 TTL 判新鲜度（过期即「未连云」）。
   // 见 dasep-desktop/host/dasep-cloud.ts。
   { id: 'dasep-cloud', file: 'dasep-cloud.ts' },
-  // Auto 推理档位路由：agent/pre-step 存用户文本 + agent/request 每请求改写 reasoningEffort
-  // （仅 config.yml reasoningEffortMode=auto 生效；判定纯函数 src/lib/reasoning-effort.ts）。
-  // 与 dasep-auto-tool-profile 的「工具档」mode 是两条独立轴。见 docs/dasep/auto-reasoning-effort.zh.md §四。
+  // 推理档路由（per-model）：agent/pre-step 存用户文本 + 当前模型路由（agent.options），
+  // agent/request 按 config reasoningEffortByModel 查表改写 reasoningEffort（auto=按文本判定、
+  // 档位=手动、没写=放行目录 defaultEffort；2026-10-17 去掉全局 reasoningEffortMode）。
+  // 判定纯函数 src/lib/reasoning-effort.ts。与 dasep-auto-tool-profile 的「工具档」mode 是两条独立轴。
+  // 见 docs/dasep/auto-reasoning-effort.zh.md §四。
   { id: 'dasep-effort-router', file: 'dasep-effort-router.ts' },
   // 副作用门（执行前意图校验）：tools/pre-execute 瀑布里对写类工具（write/edit）校验
   // 「用户本轮消息是否有保存/写文件意图」——用户没提任何保存/文件意图、且目标是默认产物名
   // （extracted_info.txt 等）→ 静默 deny（不弹窗、reason 回给模型改为直接回复结果）。
-  // 词表在 config.yml `toolIntentGate`（可配），判定纯函数 src/lib/tool-intent.ts。
+  // 词表在 ~/.dasep/config/tool-intent.json（本文件 ensureRuntimeConfig 从仓库 config/ 播种；
+  // 不进 config.yml，避免被前端全量保存冲掉），判定纯函数 src/lib/tool-intent.ts。
   // 业界对标：Claude PreToolUse hooks / Cursor Auto-review 分类器（docs/dasep/tool-intent-gate.zh.md）。
   { id: 'dasep-tool-intent-guard', file: 'dasep-tool-intent-guard.ts' },
 ]
@@ -427,6 +430,8 @@ const RUNTIME_CONFIG_DIR = join(homedir(), '.dasep', 'config')
  *   - `config/app.json` —— 平台全局只读配置（saas.baseUrl 等）
  *   - `config/permission-matrix.json` —— 三档权限能力边界矩阵（平台策略，非插件私有；
  *     消费方是 DSH 进程内的 dasep-skill-guard 与 dasep-prompt，故不挂在任何插件 cordis.yml 下）
+ *   - `config/tool-intent.json` —— 副作用门词表（dasep-tool-intent-guard 读运行期目录；
+ *     用户可改运行期副本，改代码缺省时经本播种合并补入新键）
  *   - `config/plugins/*.json` —— 插件稀疏覆盖（运行时 writePluginOverride 写入此处）
  *
  * 排除项：
@@ -439,6 +444,8 @@ const RUNTIME_CONFIG_DIR = join(homedir(), '.dasep', 'config')
  *   - 目标已存在 → 用 `mergeConfigDefaults` **深合并**（用户/运行期已有值优先、新增默认键补入），
  *     有变化才写回。这样重装 / 升级既能补进新配置项，又不会吃掉已有改动；
  *   - JSON 解析失败 / 非对象 → 跳过不碰（读取侧本就有降级）。
+ * ⚠️ 例外：`tool-intent.json` 用**纯播种**（`seedOnce`：已存在 → 完全不动）。词表是用户地盘，
+ *     仓库模板只是首次安装的默认值，升级/重装不得触碰用户改过的运行期副本。
  * 注意：prod 侧由安装器做同样拷贝（同一 `mergeConfigDefaults`）；库侧 `ensureConfigFiles()`
  * 亦采用同一合并语义，两处口径一致。
  */
@@ -477,12 +484,33 @@ function ensureRuntimeConfig() {
       unchanged++ // 任一文件非 JSON / 不可读 → 保持原样，交给读取侧降级
     }
   }
+  /**
+   * 纯播种：目标不存在 → 写入模板；**已存在 → 完全不动**（不合并、不补键、不覆盖）。
+   * 用户改过的运行期副本就是权威，仓库模板升级不触碰用户文件
+   * （2026-10-17 用户明确要求：这些文件只要存在了就不要覆盖）。
+   */
+  const seedOnce = (rel) => {
+    const src = join(srcRoot, rel)
+    const dst = join(RUNTIME_CONFIG_DIR, rel)
+    if (!existsSync(src)) return
+    try {
+      if (existsSync(dst)) { unchanged++; return }
+      writeFileSync(dst, readFileSync(src, 'utf8'), 'utf8')
+      seeded++
+    } catch {
+      unchanged++
+    }
+  }
 
   // app.json：平台全局只读配置（saas.baseUrl 等）
   seed('app.json')
 
   // permission-matrix.json：三档权限能力边界矩阵（平台策略）
   seed('permission-matrix.json')
+
+  // tool-intent.json：副作用门词表（写类工具意图拦截，dasep-tool-intent-guard 读运行期副本）。
+  // 纯播种：已存在绝不覆盖（用户改词表 = 改这份运行期副本，仓库模板只是首次安装的默认值）。
+  seedOnce('tool-intent.json')
 
   // plugins/*.json：插件稀疏覆盖（运行时 writePluginOverride 写入目标目录）
   const pluginsSrc = join(srcRoot, 'plugins')

@@ -51,6 +51,22 @@ export interface EffortOption {
 }
 
 /**
+ * 档位显示名中文化映射（2026-10-17 用户要求「UI 全中文，配置/下发值保持英文不变」）。
+ *
+ * 覆盖 pi-ai 的标准档位 id（off/low/medium/high/max 全集，含可能的 medium）；
+ * **只换显示名，id 原样**——id 就是 config `reasoningEffortByModel` 的值 / selectModel 下发值，
+ * 必须保持英文，否则 DSH 会抛 `UNSUPPORTED_REASONING_EFFORT`。
+ * 档案声明的非标准 id（自定义档位）不在表里 → 保留声明名兜底。
+ */
+const EFFORT_NAME_ZH: Readonly<Record<string, string>> = {
+  off: '关闭',
+  low: '低',
+  medium: '中',
+  high: '高',
+  max: '最高',
+}
+
+/**
  * 从 `settings/describe` 取出用户声明过的 LLM 路由（`llm-pi-ai.providers` 的 key）。
  *
  * 取**生效值**（`view.value`，base 与 user 合并后）而不是只取 `user` 层：
@@ -110,27 +126,34 @@ export function visibleCatalogFailures(
  * 铁律（`auto-reasoning-effort.zh.md` §二/§八.1）：UI 不写死档位词表，
  * 只渲染模型 profile 声明的档位；`reasoning` 缺席或 `efforts` 为空 = 不支持，
  * 返回空数组，调用方（`ModelPicker`）据此整块隐藏 —— 不造默认值、不做运行时兜底。
+ *
+ * 显示名中文化（2026-10-17 用户要求「UI 全中文，配置/下发值保持英文不变」）：
+ * 模型档案声明的 name 可能是英文（Off/High/Max）——映射成中文显示名；
+ * **id 原样透传**（id = config `reasoningEffortByModel` 的值 / selectModel 下发值，保持英文）。
  * @param model - 目录里的模型条目；`null` / `undefined` 视作不支持。
  */
 export function effortOptions(model: { readonly reasoning?: { readonly efforts: readonly { readonly id: string; readonly name: string }[] } } | null | undefined): readonly EffortOption[] {
   const efforts = model?.reasoning?.efforts
   if (!Array.isArray(efforts)) return []
   // 只留 id 非空的完整行（目录脏数据不该变成一个能点坏一整轮请求的选项）
-  return efforts.filter((e) => typeof e?.id === 'string' && e.id !== '')
+  return efforts
+    .filter((e) => typeof e?.id === 'string' && e.id !== '')
+    .map((e) => ({ id: e.id, name: EFFORT_NAME_ZH[e.id.toLowerCase()] ?? e.name }))
 }
 
 /**
  * Auto 档的 UI 哨兵 id（**只存在于前端 UI 层**，绝不进 `ModelSelection` / `selectModel` ——
  * DSH 对 `'auto'` 会抛 `UNSUPPORTED_REASONING_EFFORT`，见 `auto-reasoning-effort.zh.md` §三）。
- * Auto 表达在 `config.yml` 的 `reasoningEffortMode`，DSH 侧永远保留一个合法底值档位，
- * 由 host 薄壳（`dasep-effort-router`）每请求覆盖。
+ * Auto 表达在 `config.yml` 的 `reasoningEffortByModel[<provider>:<model>] = 'auto'`（per-model，
+ * 2026-10-17 去掉全局 reasoningEffortMode），DSH 侧永远保留一个合法底值档位，
+ * 由 host 薄壳（`dasep-effort-router`）每请求按该模型查表覆盖。
  */
 export const EFFORT_AUTO_ID = 'auto'
 
 /**
  * 弹层「思考强度」子菜单的完整选项：**Auto（固定首项）** + 模型实际声明的档位。
- * Auto 是全局模式（config 的 reasoningEffortMode），不依赖模型是否声明档位——
- * `efforts` 为空（模型不支持档位）时子菜单只有「自动」一项，Auto 恒可选。
+ * Auto 是**该模型自己的策略**（config reasoningEffortByModel 值 = 'auto'），不依赖模型是否
+ * 声明档位——`efforts` 为空（模型不支持档位）时子菜单只有「自动」一项，Auto 恒可选。
  */
 export function autoEffortOptions(
   efforts: readonly EffortOption[],

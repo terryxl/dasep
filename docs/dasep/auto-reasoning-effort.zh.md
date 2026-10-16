@@ -6,7 +6,9 @@
 > 状态：**调研已定论；实现已落地（2026-10-16，待重启 DSH 实测验证）** —— 判定层
 > `src/lib/reasoning-effort.ts`、host 薄壳 `host/dasep-effort-router.ts`（已挂 dev-all
 > `DASEP_HOST_PLUGINS`）、UI Auto 选项（ModelPicker 思考强度子菜单首项）、config 键
-> `reasoningEffortMode` / `reasoningEffortManual`（缺省 auto）。落地前必须验的两条前置
+> `reasoningEffortByModel`（**per-model 档位策略**：值 = `auto` 或具体档位，没写 = 目录默认；
+> 2026-10-17 从全局 `reasoningEffortMode: auto|manual` 改为 per-model——全局开关会让
+> 「给模型 A 设 auto → 所有模型都被自动覆盖」）。落地前必须验的两条前置
 > 见 §五（agent/request 收件路径已实现为「per-agent ctx 优先 + root 兜底」，首次命中
 > 会打 payload 形状 info 日志，重启后核对）。
 > 相关：运行时上下文文案见 [`runtime-context.zh.md`](./runtime-context.zh.md)；模型档案/设置见 [`config.zh.md`](./config.zh.md)。
@@ -164,14 +166,20 @@ pickEffort(input: { text: string; hints?: { attachmentCount?: number; referenced
   `config.zh.md` §8 —— 刻意**不绕 DSH settings**：早期「默认工作空间」误走 DSH 命名空间被
   `dev-all` 重启整体重写导致设置丢失，决策走宿主 `dasep-config` 桥独立 YAML；`config.yml`
   当前已含 `defaultWorkspace` / `defaultModels`，本功能键与之同源、同样即时生效无需重启）。
-  新增：`reasoningEffortMode: auto | manual`（**缺省视为 auto**，代码兜底，不吃 config 也能跑）
-  + 可选 `reasoningEffortManual: <档位id>`。
+  **`reasoningEffortByModel: { "<provider>:<model>": "auto" | <档位id>, ... }`**（per-model 档位策略，
+  2026-10-17 从全局 `reasoningEffortMode: auto|manual` 改为按模型记——全局一个 mode 会让
+  「给模型 A 设 auto → 所有模型都被自动覆盖」）：
+  - 值 `auto` → 该模型走 host 自动判定（effort-router 按用户文本选档）；
+  - 值 = 具体档位 id（`off/low/high/max` 等）→ 手动档，effort-router 直接改写为它；
+  - **模型没写 / 空 → 放行目录 `defaultEffort`，不干预**。
 - 读写方：宿主桥 `host/dasep-config.ts`（`getDesktopConfig()` / `setDesktopConfig()`，浅合并顶层键
   原子落盘）——与现有 `defaultWorkspace` 同一入口，**不新增存储机制**。
-- 优先级：**用户手动 > Auto 判定**（产品口径）；手动档下 host 薄壳**完全不介入**，
+- 优先级：**模型表里的策略 > 目录 defaultEffort**（产品口径）；模型没写时 host 薄壳**完全不介入**，
   保证「高级面板选了什么就是什么」，也让 DSH 的持久化选择语义不被污染。
-- 前端：`ModelPicker` / 设置里加「推理档位」选择器 = `Auto` + **该模型实际支持的档位**（动态渲染），
-  Auto 默认；Auto 时 `useChatSession` **不下发** effort（或下发一个合法底值），由 host 覆盖。
+- 前端：`ModelPicker` 「推理档位」选择器 = `Auto` + **该模型实际支持的档位**（动态渲染）；
+  Auto 时 `useChatSession` **不下发** effort（或下发一个合法底值），由 host 覆盖。
+- UI 显示名全中文（2026-10-17 用户要求：自动/关闭/低/高/最高），**config 与下发值保持英文
+  id 不变**（`auto/off/low/high/max`）——映射在 `catalogView.ts` `EFFORT_NAME_ZH`，只换名不改 id。
 
 ### 4.4 夹取（必须，否则请求会失败）
 
@@ -208,7 +216,7 @@ pickEffort(input: { text: string; hints?: { attachmentCount?: number; referenced
 | 2 | `dasep-desktop/tests/reasoning-effort.test.ts` | **新增**单测：三档判定边界、兜底 high、关键词双向用例（与既有 tests 同级） |
 | 3 | `dasep-desktop/host/dasep-effort-router.ts` | **新增** host 薄壳（`agent/pre-step` 存文本 + `agent/request` 改 effort；口径同 `dasep-approval`） |
 | 4 | `scripts/dev-all.js` | `DASEP_HOST_PLUGINS` 加 `{ id: 'dasep-effort-router', file: 'dasep-effort-router.ts' }` + 注释说明 |
-| 5 | `host/dasep-config.ts` + `~/.dasep/dasep-desktop/config.yml` | 加键 `reasoningEffortMode`（默认 auto）、可选 `reasoningEffortManual`；走既有 dasep-config 桥（浅合并原子落盘），**不新增存储机制** |
+| 5 | `host/dasep-config.ts` + `~/.dasep/dasep-desktop/config.yml` | 加键 `reasoningEffortByModel`（per-model 档位策略表：值 `auto`\|档位 id，key=`provider:model`；2026-10-17 从全局 `reasoningEffortMode`+`reasoningEffortManualByModel` 合并简化而来）；走既有 dasep-config 桥（浅合并原子落盘），**不新增存储机制** |
 | 6 | `src/components/chat/ModelPicker.tsx`、`src/pages/Settings.tsx` | 加档位选择器：`Auto` + 模型实际档位；默认 Auto。**UI 形态参考豆包客户端**（模型详情面板内「思考强度」行 → 左弹档位子菜单，动态渲染 `reasoning.efforts`，见 §八.1 与参考截图） |
 | 7 | `src/components/chat/useChatSession.ts` | Auto 时不下发 effort（手动时才 `selectModel`） |
 | 8 | `src/services/types.ts` | 如需「Auto」哨兵类型，在此声明（沿用现有 `ModelSelection`） |
@@ -307,12 +315,15 @@ pickEffort(input: { text: string; hints?: { attachmentCount?: number; referenced
 `capabilityFields` 是既有逻辑），只是没法再从 UI 增改。
 
 ① 已落地（2026-10-16）：**Auto 档已实现** —— host 判定路由
-`host/dasep-effort-router.ts`（`agent/pre-step` 存文本 + `agent/request` 改写 effort，
-仅 `reasoningEffortMode=auto` 生效；判定纯函数 `src/lib/reasoning-effort.ts`，`max→high`
-保守夹取）；UI 的 ModelPicker「思考强度」子菜单首项「自动」（点它写 config auto 并对模型
-重发 selectModel 不带 effort，DSH 留 defaultEffort 底值）；config 缺省 auto。改动清单
-见 §六；单测 `tests/reasoning-effort.test.ts`（14 例，46/46 全绿）。待重启 DSH 后按
-§五.1 的 payload 形状日志核对 agent/request 走 per-agent 还是 root 兜底路径。）
+`host/dasep-effort-router.ts`（`agent/pre-step` 存文本 + 当前模型路由（agent.options）、
+`agent/request` 按 config `reasoningEffortByModel` 查表改写 effort：`auto`=按文本判定、
+档位=手动改写、没写=放行目录默认；2026-10-17 去掉全局 `reasoningEffortMode`；
+判定纯函数 `src/lib/reasoning-effort.ts`，`max→high` 保守夹取）；UI 的 ModelPicker
+「思考强度」子菜单首项「自动」（点它写该模型 `auto` 并对模型重发 selectModel 不带 effort，
+DSH 留 defaultEffort 底值）；档位显示名中文化（`catalogView.ts` `EFFORT_NAME_ZH`），
+config/下发值保持英文 id。改动清单见 §六；单测 `tests/reasoning-effort.test.ts`
+（14 例，46/46 全绿）。待重启 DSH 后按 §五.1 的 payload 形状日志核对 agent/request
+走 per-agent 还是 root 兜底路径。）
 
 **与工具档的关系（现状 = 解耦）**：工具档由 `mode`（缺失即 auto）+ `selectToolProfile(text)`
 决定，与 effort **互不影响**。用户期望的语义（未设置 / low → auto 过滤；high → 全量不过滤）

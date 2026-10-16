@@ -22,9 +22,12 @@
  * payload.agent 对象上取 `id` 存文本；pre-execute 里用 exec.agent.id 取回。取不到文本
  * → 放行 + warn（失败方向见 tool-intent.ts 文件头）。
  *
- * ## 词表（config.yml `toolIntentGate`）
- * 读同一份 `~/.dasep/dasep-desktop/config.yml`（dasep-config-file），键形态见
- * `ToolIntentConfig`；缺省词表在代码兜底。每 250ms 最多落盘读一次（同 effort-router）。
+ * ## 词表（~/.dasep/config/tool-intent.json）
+ * 读运行期配置目录的 `tool-intent.json`（`getConfigRoot()`，dev 由 `scripts/dev-all.js` 的
+ * `ensureRuntimeConfig()` 从仓库 `config/tool-intent.json` 幂等播种/合并，装机由安装器拷贝）。
+ * **按 mtime 缓存**：用户手改运行期副本立即生效，不需要重启 DSH。缺文件 / 坏 JSON /
+ * 结构不符 → 降级到代码缺省词表（DEFAULT_TOOL_INTENT）+ warn，**绝不抛异常**。
+ * 词表不进 config.yml（config.yml 会被前端全量保存，见 tool-intent.ts 文件头）。
  *
  * ## 装配
  * 由 `scripts/dev-all.js` 的 `DASEP_HOST_PLUGINS` 挂进 profile（cordis.patch.yml insert），
@@ -32,8 +35,9 @@
  * 不 import 任何 @deepseek-ai 运行时包；listener 最小结构化断言。
  */
 
-import { getDefaultLogger, requestsSandboxEscalation } from 'dasep-common'
-import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
+import { getDefaultLogger, getConfigRoot, requestsSandboxEscalation } from 'dasep-common'
+import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   pickSideEffectVerdict,
   type ToolIntentConfig,
@@ -47,30 +51,50 @@ const WHERE = { file: 'dasep-desktop/host/dasep-tool-intent-guard.ts', fn: 'appl
 /** 进程级默认 logger（惰性取用，同 dasep-approval / dasep-effort-router）。 */
 const log = () => getDefaultLogger('dasep-tool-intent-guard')
 
-/** 进程内配置路径（与 dasep-config / dasep-effort-router 同文件）。 */
-let configPath = ''
+/** 词表文件名（运行期配置目录 ~/.dasep/config 下的名字）。 */
+const TOOL_INTENT_FILE = 'tool-intent.json'
 
-/** 策略读取缓存（每 250ms 最多落盘读一次，避免高频 step 反复同步读小文件）。 */
-let cachedGate: { cfg: ToolIntentConfig | undefined; at: number } = { cfg: undefined, at: 0 }
+/** 词表文件绝对路径（~/.dasep/config/tool-intent.json；禁止硬编码路径段，走 getConfigRoot）。 */
+function toolIntentPath(): string {
+  return join(getConfigRoot(), TOOL_INTENT_FILE)
+}
+
+/** 策略读取缓存（mtime 变化才重读；读失败 → undefined → 代码缺省词表兜底）。 */
+let cachedGate: { file: string; mtimeMs: number; cfg: ToolIntentConfig | undefined } | null = null
 
 /** 只拦写类工具（fsWrite 组；其余副作用类如 bash 后续按类别扩展）。 */
 const SIDE_EFFECT_TOOLS = new Set(['write', 'edit', 'str_replace_editor'])
 
-/** 读当前意图门配置：config.yml 的 `toolIntentGate`；缺失/损坏 → undefined（用缺省词表）。 */
+/** 读当前意图门词表：~/.dasep/config/tool-intent.json；缺文件 / 坏 JSON / 结构不符 → undefined。
+ *  永不抛异常（拦截器抛异常会让工具调用失败、模型反复重试）。 */
 function currentGate(): ToolIntentConfig | undefined {
-  const now = Date.now()
-  if (now - cachedGate.at < 250) return cachedGate.cfg
+  const file = toolIntentPath()
   try {
-    const cfg = readConfigFile(configPath)
-    const raw = cfg.toolIntentGate
+    const mtimeMs = statSync(file).mtimeMs
+    if (cachedGate !== null && cachedGate.file === file && cachedGate.mtimeMs === mtimeMs) {
+      return cachedGate.cfg
+    }
+    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'))
     const gate =
       raw !== null && typeof raw === 'object' && !Array.isArray(raw)
         ? (raw as ToolIntentConfig)
         : undefined
-    cachedGate = { cfg: gate, at: now }
+    if (gate === undefined) {
+      log().warn('意图门词表结构不符，用代码缺省词表', {
+        where: 'dasep-tool-intent-guard/currentGate',
+        fields: { file },
+      })
+    }
+    cachedGate = { file, mtimeMs, cfg: gate }
     return gate
   } catch {
-    cachedGate = { cfg: undefined, at: now }
+    if (cachedGate === null || cachedGate.file !== file) {
+      log().warn('意图门词表读取失败（缺文件/坏 JSON），用代码缺省词表', {
+        where: 'dasep-tool-intent-guard/currentGate',
+        fields: { file },
+      })
+    }
+    cachedGate = { file, mtimeMs: 0, cfg: undefined }
     return undefined
   }
 }
@@ -113,7 +137,6 @@ export function apply(ctx: unknown): void {
       options?: { prepend?: boolean },
     ): () => void
   }
-  configPath = resolveConfigPath()
 
   /** per-sessionId 的用户文本快照（本轮最后一条 user 消息）。 */
   const texts = new Map<string, string>()

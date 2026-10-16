@@ -76,10 +76,14 @@ export default function ModelPicker({
   const { groups, failures, current, currentRow, status, error, reload, select, applying, applyError } =
     useModelCatalog();
 
-  /** 推理档模式（config.yml reasoningEffortMode，缺省 auto）。 */
-  const [effortMode, setEffortMode] = useState<"auto" | "manual">("auto");
-  /** 手动档 id（config.yml reasoningEffortManual）。 */
-  const [manualEffort, setManualEffort] = useState<string | undefined>(undefined);
+  /** 每个模型各自的档位策略（key = `provider:model`，与 config defaultModels.llm.id 同格式）。
+   *  值 = `auto`（该模型走自动判定）| 具体档位（手动）；**模型没写 = 用目录 defaultEffort，不干预**。
+   *  没有全局 mode（2026-10-17 去掉 reasoningEffortMode：全局开关会让「给 A 设 auto → 全部被覆盖」）。 */
+  const [effortByModel, setEffortByModel] = useState<Record<string, string>>({});
+
+  /** 模型在 config 里的键（provider:model）。 */
+  const modelKey = (row: { provider: string; model: { id: string } }) =>
+    `${row.provider}:${row.model.id}`;
 
   // 挂载时读一次当前策略（弹层打开期间不会有人改 yml，读一次足够；改动经本弹窗写入）。
   useEffect(() => {
@@ -88,13 +92,15 @@ export default function ModelPicker({
       .getDesktopConfig()
       .then((cfg) => {
         if (!alive) return;
-        const mode = cfg.reasoningEffortMode === "manual" ? "manual" : "auto";
-        const manualRaw = cfg.reasoningEffortManual;
-        setEffortMode(mode);
-        setManualEffort(typeof manualRaw === "string" && manualRaw !== "" ? manualRaw : undefined);
+        const byModel = cfg.reasoningEffortByModel;
+        setEffortByModel(
+          byModel !== null && typeof byModel === "object" && !Array.isArray(byModel)
+            ? (byModel as Record<string, string>)
+            : {},
+        );
       })
       .catch(() => {
-        /* 读不到配置按 auto 兜底（与 host 口径一致），不弹错 */
+        /* 读不到配置按空表兜底（模型没设 = 目录默认，与 host 口径一致），不弹错 */
       });
     return () => {
       alive = false;
@@ -168,11 +174,17 @@ export default function ModelPicker({
       ? undefined
       : (effortOptions(currentRow?.model).find((e) => e.id === activeEffort)?.name ?? activeEffort);
   const effortTip =
-    effortMode === "auto"
-      ? " · 推理 自动"
-      : effortLabel === undefined
-        ? ""
-        : ` · 推理 ${effortLabel}`;
+    (() => {
+      if (currentRow === undefined || currentRow === null) return "";
+      const entry = effortByModel[modelKey(currentRow)];
+      if (entry === EFFORT_AUTO_ID) return " · 推理 自动";
+      if (entry !== undefined && entry !== "") {
+        const n = effortOptions(currentRow.model).find((e) => e.id === entry)?.name;
+        return n === undefined ? ` · 推理 ${entry}` : ` · 推理 ${n}`;
+      }
+      // 没在表里：会话/目录生效档位（模型不支持档位时 activeEffort 为 null → 不显示）
+      return effortLabel === undefined ? "" : ` · 推理 ${effortLabel}`;
+    })();
   const empty = groups.length === 0;
 
   // 详情面板里那行的生效档位：正在看的就是当前模型 → 用显式选择；否则按目录默认值展示
@@ -188,19 +200,23 @@ export default function ModelPicker({
   const detailEfforts = effortOptions(detailRow?.model);
   // 子菜单 = Auto（固定首项）+ 模型实际声明档位（模型不支持档位时整行隐藏，不造默认）。
   const menuEfforts = autoEffortOptions(detailEfforts);
-  // 思考强度行上显示的名字：Auto 模式显示「自动」；手动模式用目录显示名（优先），
-  // 生效档位 = config 手动档（manualEffort，策略真源）?? 会话显式选择 ?? 目录默认
+  // 思考强度行上显示的名字：该模型在表里的策略（effortByModel[key]）——
+  // 'auto' → 「自动」；具体档位 → 档位名；**没写 → 回落会话/目录生效档位（detailActiveEffort）**。
+  // 防御：空值/非法值按「没设」处理，绝不把 'auto' 当档位下发给 DSH（会 UNSUPPORTED_REASONING_EFFORT）。
+  const rawByModel = detailRow === null ? undefined : effortByModel[modelKey(detailRow)];
   const detailEffortName =
-    effortMode === "auto"
+    rawByModel === EFFORT_AUTO_ID
       ? "自动"
-      : (manualEffort ?? detailActiveEffort) === null
-        ? undefined
-        : (detailEfforts.find((e) => e.id === (manualEffort ?? detailActiveEffort))?.name ??
-          (manualEffort ?? detailActiveEffort));
+      : rawByModel !== undefined && rawByModel !== ""
+        ? (detailEfforts.find((e) => e.id === rawByModel)?.name ?? rawByModel)
+        : detailActiveEffort === null
+          ? undefined
+          : (detailEfforts.find((e) => e.id === detailActiveEffort)?.name ?? detailActiveEffort);
 
   /** 悬停模型行：把详情面板定位到主弹层左侧、与该行齐顶（弹层贴屏幕右缘，只能向左弹）。
-   *  面板恒弹（模型名 + 描述 + 思考强度行）：思考强度是**全局模式**（config 的 auto/manual），
-   *  不是模型能力声明——模型没声明档位时子菜单只有「自动」一项，Auto 恒可选。 */
+   *  面板恒弹（模型名 + 描述 + 思考强度行）：思考强度是**每个模型自己的策略**（config
+   *  reasoningEffortByModel，值 auto/档位/没写=目录默认），不是全局模式——模型没声明档位时
+   *  子菜单只有「自动」一项。 */
   const hoverRow = (row: CatalogModelRow, el: HTMLElement) => {
     cancelCloseDetail();
     const pop = popRef.current?.getBoundingClientRect();
@@ -214,25 +230,25 @@ export default function ModelPicker({
     });
   };
 
-  /** 点档位：手动档 → 下发 selectModel + 写 config manual；Auto → 只写 config auto、
-      并对该模型重发 selectModel（**不带 effort**，DSH 落 defaultEffort 底值，host 每请求覆盖）。 */
+  /** 点档位：写**该模型自己的策略**（reasoningEffortByModel 合并写整表，不覆盖别的模型）。
+   *  自动 → 该模型走 host 自动判定（effort-router 查表='auto' 时按文本选档）——
+   *      select **不带 effort**（DSH 用目录 defaultEffort 作合法底值，由 host 每请求覆盖）；
+   *  具体档位 → 手动档，select 带 effort 落 DSH 会话（host 查表=档位时同样覆盖，双保险）。 */
   const pickEffort = (effortId: string) => {
     if (detailRow === null || applying) return;
+    const key = modelKey(detailRow);
+    // 合并写 per-model 表（patchConfigFile 是浅合并，必须带上完整表，否则清掉别的模型档位）
+    const nextByModel = { ...effortByModel, [key]: effortId };
+    setEffortByModel(nextByModel);
+    void client
+      .setDesktopConfig({ reasoningEffortByModel: nextByModel })
+      .catch(() => { /* 写失败不阻断切换 */ });
     if (effortId === EFFORT_AUTO_ID) {
-      setEffortMode("auto");
-      void client
-        .setDesktopConfig({ reasoningEffortMode: "auto" })
-        .catch(() => { /* 写失败不阻断切换：host 缺省即 auto，语义一致 */ });
-      // Auto 不进 selectModel（DSH 会抛 UNSUPPORTED_REASONING_EFFORT）：下发模型本身即可，
-      // 不带 reasoningEffort → DSH 用目录 defaultEffort 作合法底值，由 host 每请求覆盖。
+      // 自动不进 selectModel（DSH 会抛 UNSUPPORTED_REASONING_EFFORT）：下发模型本身即可，
+      // 不带 reasoningEffort → DSH 用目录 defaultEffort 作合法底值，由 host 每请求自动判定覆盖。
       void select({ provider: detailRow.provider, model: detailRow.model.id }, sessionId ?? undefined);
       return;
     }
-    setEffortMode("manual");
-    setManualEffort(effortId);
-    void client
-      .setDesktopConfig({ reasoningEffortMode: "manual", reasoningEffortManual: effortId })
-      .catch(() => { /* 写失败不阻断切换 */ });
     void select(
       { provider: detailRow.provider, model: detailRow.model.id, reasoningEffort: effortId },
       sessionId ?? undefined,
@@ -305,13 +321,26 @@ export default function ModelPicker({
                             key={model.id}
                             onMouseEnter={(e) => hoverRow({ provider: group.id, providerName: group.name, model }, e.currentTarget)}
                             onClick={() => {
+                              // 切模型：带该模型自己的策略——'auto' → 不带 effort（host 自动判定，
+                              // DSH 用 defaultEffort 作合法底值）；具体档位 → 带；没写 → 目录 defaultEffort。
+                              // 各模型各用各的档位策略，互不串。
+                              const entry = effortByModel[`${group.id}:${model.id}`];
+                              const effort =
+                                entry !== undefined &&
+                                entry !== "" &&
+                                entry !== EFFORT_AUTO_ID
+                                  ? entry
+                                  : undefined;
+                              const defaultEffort = model.reasoning?.defaultEffort;
                               void select(
                                 {
                                   provider: group.id,
                                   model: model.id,
-                                  ...(model.reasoning?.defaultEffort === undefined
-                                    ? {}
-                                    : { reasoningEffort: model.reasoning.defaultEffort }),
+                                  ...(effort !== undefined
+                                    ? { reasoningEffort: effort }
+                                    : defaultEffort === undefined
+                                      ? {}
+                                      : { reasoningEffort: defaultEffort }),
                                 },
                                 sessionId ?? undefined,
                               );
@@ -362,8 +391,9 @@ export default function ModelPicker({
             </div>
 
                 {/* 悬停详情面板：主弹层左侧（fixed 独立定位），内容 = 模型名 / 描述 / 思考强度入口。
-                    思考强度行恒显示（Auto 是全局模式，恒可选）；模型**声明了**档位时子菜单才
-                    追加具体档位（读不到 = 只有自动，见 catalogView.ts#autoEffortOptions）。 */}
+                    思考强度行：**模型声明了档位**才可点（点开档位子菜单）；模型无档位声明
+                    （intern-s1 等）→ 整行禁用（无下拉箭头、点击无反应、置灰）——Auto 是全局
+                    模式仍生效（host 每请求判定），但手动选档位对该模型没有意义，不给误导性入口。 */}
             {detail !== null && detailRow !== null && (
               <div
                 ref={detailRef}
@@ -377,17 +407,27 @@ export default function ModelPicker({
                   <div className={home.modelDetailDesc}>{detailRow.model.description}</div>
                 )}
                 <div
-                  className={home.modelDetailRow}
-                  title="选择该模型的推理档位"
-                  onClick={(e) => {
-                    const r = e.currentTarget.getBoundingClientRect();
-                    setEffortTop((v) => (v === null ? Math.max(8, r.top - 6) : null));
-                  }}
+                  className={`${home.modelDetailRow}${
+                    detailEfforts.length === 0 ? ` ${home.modelDetailRowDisabled}` : ""
+                  }`}
+                  title={
+                    detailEfforts.length === 0
+                      ? "该模型不支持推理档位，按自动档运行"
+                      : "选择该模型的推理档位"
+                  }
+                  onClick={
+                    detailEfforts.length === 0
+                      ? undefined
+                      : (e) => {
+                          const r = e.currentTarget.getBoundingClientRect();
+                          setEffortTop((v) => (v === null ? Math.max(8, r.top - 6) : null));
+                        }
+                  }
                 >
                   <span>思考强度</span>
                   <span className={home.modelDetailVal}>
                     {detailEffortName ?? "自动"}
-                    <IconCaret />
+                    {detailEfforts.length > 0 && <IconCaret />}
                   </span>
                 </div>
               </div>
@@ -404,12 +444,15 @@ export default function ModelPicker({
                 onMouseLeave={scheduleCloseDetail}
               >
                 {menuEfforts.map((effort) => {
-                  // 高亮：Auto 模式只勾「自动」；手动模式勾当前生效档位（activeEffortId，
-                  // 点手动档会经 select 写进 ModelSelection.reasoningEffort，故两者一致）。
+                  // 高亮：勾「该模型自己的策略」——'auto' 勾「自动」；具体档位勾对应档位；
+                  // 没写回落会话/目录生效档位（detailActiveEffort）。各模型独立，互不串。
+                  const entry = effortByModel[modelKey(detailRow)];
                   const on =
-                    effortMode === "auto"
+                    entry === EFFORT_AUTO_ID
                       ? effort.id === EFFORT_AUTO_ID
-                      : (manualEffort ?? detailActiveEffort) === effort.id;
+                      : entry !== undefined && entry !== ""
+                        ? entry === effort.id
+                        : detailActiveEffort === effort.id;
                   return (
                     <div
                       className={on ? `${home.mi} ${home.on}` : home.mi}

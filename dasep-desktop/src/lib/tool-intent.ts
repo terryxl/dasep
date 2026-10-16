@@ -32,7 +32,10 @@
  *
  * ## 为什么是启发式而不是语义判断
  * 见 docs/dasep/auto-reasoning-effort.zh.md 同款口径：host 侧不跑模型、不弹窗。
- * 词表全部来自 config.yml 的 `toolIntentGate`（可配可调），代码里只保留**缺省兜底**。
+ * 词表来自运行期配置 `~/.dasep/config/tool-intent.json`（dev 由 scripts/dev-all.js 的
+ * `ensureRuntimeConfig()` 从仓库 `config/tool-intent.json` 幂等播种/合并，装机由安装器拷贝；
+ * 用户可改运行期副本立即生效），代码里保留**缺省兜底**。**词表不进 config.yml**——
+ * 前端 `setDesktopConfig` 保存配置是整文件重写，会冲掉 config.yml 里前端不管理的键。
  * 用户明确要求保存时，几乎必然命中 A 或 C（要么说动词、要么说文件名/格式/路径）；
  * 三条件全满足的只剩「用户一个字没提文件 + 模型写了个默认名」——基本可以确定是
  * 模型擅动。边界诚实：模型写「自定义名」（非 artifacts 清单）拦不到，靠词表扩展
@@ -44,7 +47,7 @@
  * 漏拦的代价（模型写了个默认文件）远低于误拦的代价（用户让 AI 写文件被拒、任务卡住）。
  */
 
-/** config.yml `toolIntentGate` 键的形态（host 插件从 readConfigFile 读，本层只消费）。 */
+/** `~/.dasep/config/tool-intent.json` 的形态（host 插件读运行期文件，本层只消费）。 */
 export interface ToolIntentConfig {
   /** 总开关：false 时一律放行（插件仍挂载、仅跳过判定）。 */
   enabled: boolean
@@ -56,7 +59,7 @@ export interface ToolIntentConfig {
   mentions: string[]
 }
 
-/** 缺省词表（config.yml 未配置 / 配置不全时兜底；用户可覆盖或清空）。 */
+/** 缺省词表（运行期 tool-intent.json 缺失 / 损坏 / 未配置时兜底；用户可覆盖或清空）。 */
 export const DEFAULT_TOOL_INTENT: ToolIntentConfig = {
   enabled: true,
   keywords: [
@@ -159,7 +162,7 @@ export function pickSideEffectVerdict(input: {
   userText: string
   /** write 类工具的 file_path 参数（未知 → 放行）。 */
   filePath: unknown
-  /** 覆盖/部分覆盖缺省词表（host 插件从 config.yml 读后传入；空数组可清空对应词表）。 */
+  /** 覆盖/部分覆盖缺省词表（host 插件从运行期 tool-intent.json 读后传入；空数组可清空对应词表）。 */
   config?: Partial<ToolIntentConfig>
 }): SideEffectJudgeResult {
   const cfg = mergeConfig(input.config)
