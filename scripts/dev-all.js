@@ -151,6 +151,12 @@ const DASEP_HOST_PLUGINS = [
   // （仅 config.yml reasoningEffortMode=auto 生效；判定纯函数 src/lib/reasoning-effort.ts）。
   // 与 dasep-auto-tool-profile 的「工具档」mode 是两条独立轴。见 docs/dasep/auto-reasoning-effort.zh.md §四。
   { id: 'dasep-effort-router', file: 'dasep-effort-router.ts' },
+  // 副作用门（执行前意图校验）：tools/pre-execute 瀑布里对写类工具（write/edit）校验
+  // 「用户本轮消息是否有保存/写文件意图」——用户没提任何保存/文件意图、且目标是默认产物名
+  // （extracted_info.txt 等）→ 静默 deny（不弹窗、reason 回给模型改为直接回复结果）。
+  // 词表在 config.yml `toolIntentGate`（可配），判定纯函数 src/lib/tool-intent.ts。
+  // 业界对标：Claude PreToolUse hooks / Cursor Auto-review 分类器（docs/dasep/tool-intent-gate.zh.md）。
+  { id: 'dasep-tool-intent-guard', file: 'dasep-tool-intent-guard.ts' },
 ]
 
 /** 默认「首页设置模型」行 —— 仅当既有 profile 尚无该行时使用；已有则原样保留用户选择。 */
