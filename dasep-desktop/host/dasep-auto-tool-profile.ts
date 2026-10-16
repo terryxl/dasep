@@ -244,6 +244,96 @@ export function filterAssemblySections(
 }
 
 /**
+ * schema 文案瘦身（2026-10-16 办公场景 · token 成本优化）。
+ *
+ * 模型每轮都看到 wire 工具定义（name + description + parameters JSON Schema），vendor 的
+ * description / 参数说明写得较细（用法、边界、示例），是每轮固定成本的一部分。这里做
+ * **字段级改写**：只压缩说明性文案，**不动字段结构**（工具名 / 参数名 / 类型 / required /
+ * 约束 pattern / enum 等），保证模型对工具形状的理解不损失，仅省 token。
+ *
+ * 压缩规则：
+ *  - 文案超阈值才压（短文案原样，不画蛇添足）；
+ *  - 取首句（首个句子终止符或换行前）保留核心语义；首句仍超长再硬截断加省略号；
+ *  - 核心工具（read/write/edit/glob/grep/read_image）阈值放宽（模型必须理解得准），
+ *    其余工具（web_fetch/web_search/todo_write/ask_user_question/present 等胖参数工具）收紧；
+ *  - 非对象 / 无 name / 解析失败的项原样保留；整体失败由调用方 catch（不打断装配）。
+ *
+ * 为什么不用「静态瘦身副本」：vendor schema 会升级，硬编码一份新版 schema 会漂移；
+ * 字段级改写规则对 vendor 文案变化鲁棒（只认结构、不认内容）。
+ */
+const CORE_SCHEMA_TOOLS = new Set(['read', 'write', 'edit', 'glob', 'grep', 'read_image'])
+const CORE_TOOL_DESC_MAX = 240 // 核心工具：工具 description 超过才压
+const CORE_PROP_DESC_MAX = 120 // 核心工具：参数说明超过才压
+const OTHER_TOOL_DESC_MAX = 140 // 其余工具：description 超过就压
+const OTHER_PROP_DESC_MAX = 64 // 其余工具：参数说明超过就压
+
+/** 文案压缩：超阈值 → 取首句；首句仍超 → 硬截断 + 省略号（保留核心语义，切断只影响文案）。 */
+function slimText(text: string, max: number): string {
+  if (text.length <= max) return text
+  const idx = text.search(/[。！？.!?\n]/)
+  if (idx === -1) return text.slice(0, max - 1).trimEnd() + '…'
+  const first = text.slice(0, idx + 1).trim()
+  if (first.length <= max) return first
+  return first.slice(0, max - 1).trimEnd() + '…'
+}
+
+function isRecordValue(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+
+/** 压缩单个工具的 parameters.properties 里各字段的 description（只改文案，不动结构）。 */
+function slimParameters(params: unknown, propMax: number): unknown {
+  if (!isRecordValue(params)) return params
+  const props = params.properties
+  if (!isRecordValue(props)) return params
+  let changed = false
+  const nextProps: Record<string, unknown> = {}
+  for (const [key, prop] of Object.entries(props)) {
+    if (!isRecordValue(prop)) {
+      nextProps[key] = prop
+      continue
+    }
+    const desc = prop.description
+    if (typeof desc === 'string' && desc.length > propMax) {
+      nextProps[key] = { ...prop, description: slimText(desc, propMax) }
+      changed = true
+    } else {
+      nextProps[key] = prop
+    }
+  }
+  if (!changed) return params
+  return { ...params, properties: nextProps }
+}
+
+/**
+ * 对 wire 工具清单做 schema 文案瘦身（返回新数组 + 发生改动的工具数，供调用方记日志；
+ * 入参不被修改，未改动时也可安全丢弃返回值）。
+ */
+export function slimSchemas(tools: readonly unknown[]): { tools: unknown[]; changed: number } {
+  let changed = 0
+  const out = tools.map((t) => {
+    if (!isRecordValue(t)) return t
+    const name = t.name
+    if (typeof name !== 'string') return t
+    const isCore = CORE_SCHEMA_TOOLS.has(name)
+    const toolMax = isCore ? CORE_TOOL_DESC_MAX : OTHER_TOOL_DESC_MAX
+    const propMax = isCore ? CORE_PROP_DESC_MAX : OTHER_PROP_DESC_MAX
+    let slimmed = t
+    if (typeof t.description === 'string' && t.description.length > toolMax) {
+      slimmed = { ...slimmed, description: slimText(t.description, toolMax) }
+      changed += 1
+    }
+    const params = slimParameters(slimmed.parameters, propMax)
+    if (params !== slimmed.parameters) {
+      slimmed = { ...slimmed, parameters: params }
+      changed += 1
+    }
+    return slimmed
+  })
+  return { tools: out, changed }
+}
+
+/**
  * 工具集一致性运行时断言（2026-10-16 第二批增强）。
  *
  * 每次请求装配后，对**最终 wire 清单**（实际发给模型的工具）逐个做「该档下是否可调」判定：
@@ -319,7 +409,6 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
    * 用它做「档位状态」的兜底映射；桌面端同一时刻基本只有主会话在装配，够用）。
    */
   let lastAgent: object | undefined
-
   /** 该 agent 当前档应当摘除的本地工具名（与真实注册名求交集，未注册名不摘）。 */
   const denyFor = (agent: object, profileId: ToolProfileId): string[] => {
     const tools = c.tools
@@ -457,31 +546,39 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         // turn 边界：仅当 state 尚未建立（首步）或 turn 号变化时，才据「用户最新输入」重算档位；
         // 同一 turn 内其余 step 沿用本 turn 首步算出的档位，绝不重算。
         // 否则回合中途注入的 user 消息（审批恢复 / 合并提示）会被当成「最新用户输入」→
-        // strong 误降 light → 请求工具 24→5 → 模型调第一步可见的 todo_write 被判 not-found →
-        // 反复重试磨到 loop-breaker（对应现象 #1 / #4 / #5）。
+        // strong 误降 light → 请求工具全量→核心集 → 模型调第一步可见的 core 外工具被判 not-found →
+        // 反复重试磨到 loop-breaker（对应 2026-10-16 现象 #1 / #4 / #5；todo_write 当时在
+        // 核心集外，2026-10-16 办公场景调整后已纳入，见 src/lib/tool-profile.ts）。
         // ⚠️ 轮次边界判定必须兜底「turn 取不到」：若 payload.turn 和 position.turn 都不是数字
         // （vendor 形状未确认），`typeof turnNum === 'number'` 恒 false → isNewTurn 恒 false →
         // state 建立后永不重算档 → **强任务第二轮仍停在 light**（比首请求 24 更隐蔽的回归）。
         // 兜底：turn 拿不到时视为「恒为新轮」，每步都重算档（applyProfile 幂等短路，开销仅一次
         // 文本判定；同 turn 注入 user 消息导致误降的场景只发生在 turn 缺失的保守路径，可接受）。
-        const isNewTurn =
-          st !== undefined &&
-          (typeof turnNum === 'number'
-            ? st.lastTurn !== turnNum
-            : true /* turn 取不到 → 每步重算，防止档位被首步锁死整场 */)
-        if (isNewTurn) {
-          // turn 取不到时保持 lastTurn 不变（每步都重算档，见上方注释）；取到才推进回合号。
-          if (typeof turnNum === 'number') st.lastTurn = turnNum
+        // ⚠️ 2026-10-16 清单 F：把「档位重算边界」与「计数/硬停归零边界」拆成两个概念。
+        // 原实现 isNewTurn 在 turn 取不到时恒 true → 每个 step 都清 consecutiveNotFound +
+        // 清 hardStopUntil → 连续 not-found 永远达不到上限、硬停永不触发（虽然当时 payload
+        // 实测顶层 turn=1 未踩中，但 vendor 形状一变就复发死循环）。现在：
+        //  - shouldRecomputeProfile：state 未建 / turn 不可得（保守每步重算，防档位被首步
+        //    锁死整场）/ 新轮 —— 只管档位，不管计数；
+        //  - isNewTurnForCounters：仅 turn 可取且变化时归零计数并清硬停窗口；turn 不可得时
+        //    **不清零**（保守跨轮累计，与 loop-breaker 口径一致，宁可多拦不可漏拦）。
+        const turnKnown = typeof turnNum === 'number'
+        const shouldRecomputeProfile =
+          st === undefined || !turnKnown || st.lastTurn !== turnNum
+        const isNewTurnForCounters =
+          turnKnown && st !== undefined && st.lastTurn !== turnNum
+        if (isNewTurnForCounters) {
+          st.lastTurn = turnNum
           st.consecutiveNotFound = 0
           // 轮次边界：清除上一轮的硬停窗口（新轮次恢复正常工具可用）。
           st.hardStopUntil = null
         }
-        if (st === undefined || isNewTurn) {
+        if (shouldRecomputeProfile) {
           const text = lastUserText((payload as { messages?: unknown } | undefined)?.messages)
           const profile = selectToolProfile(text)
           applyProfile(agent, profile.id)
           // 首步建立 state：把 lastTurn 对齐当前 turn，避免同 turn 后续 step 误判为新 turn 而重算。
-          if (st === undefined && typeof turnNum === 'number') {
+          if (st === undefined && turnKnown) {
             const fresh = states.get(agent)
             if (fresh !== undefined) fresh.lastTurn = turnNum
           }
@@ -528,7 +625,9 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           // （包括可用工具），模型无工具可调 → 只能走最终答案通道输出当前结论（优雅收尾）。
           // 窗口过期（时间窗逃生）/ 新 turn（pre-step 清除）后恢复正常。
           if (st !== undefined && st.hardStopUntil !== null && Date.now() < st.hardStopUntil) {
-            log().debug('硬停窗口内拒绝工具调用（模型应输出最终答案）', {
+            // ⚠️ info 级（default logger 的 debug 不落盘）：硬停窗口命中是「本轮已终结」的
+            // 关键事件，debug 会让排查时看不到窗口是否生效（2026-10-16 已踩过同类坑）。
+            log().info('硬停窗口内拒绝工具调用（模型应输出最终答案）', {
               where: 'dasep-auto-tool-profile/pre-execute',
               fields: { name, until: st.hardStopUntil },
             })
@@ -613,20 +712,22 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           // 档位来源（fail-open）：assemble 上下文的 agent 在 `context.scope`（vendor
           // AssembleContext 只有 { scope?, signal? }，scope = agent；2026-10-16 复核确认
           // `context.agent` / `context.ctx.agent` 恒为 undefined —— 只读那两处是死代码）。
-          // 这里按「scope → agent → ctx.agent → 全局 lastAgent」四级回退；全部拿不到就不裁
-          // （fail-open：错裁 strong 任务的请求比多带工具定义更伤体验；也避免换会话/多会话
-          // 并发时用上一个会话残留的档位误裁本轮请求）。
+          // 这里按「scope → agent → ctx.agent」取；**全部拿不到就 fail-open 不裁**：
+          // ⚠️ 2026-10-16 清单 #7 多会话并发修复 —— 原来还回退到全局 lastAgent，而 lastAgent
+          // 是单值、会被其它会话的 pre-step 覆盖，并发时拿到的 state 是**上一个会话**的
+          // 档位 → 误裁当前请求（注释声称 fail-open 实际没有）。删掉 lastAgent 兜底后：
+          // 取不到 agent 就保持全工具（比错裁强任务更安全），预建默认档也不触发。
           const ctxRec = (_context ?? {}) as {
             scope?: unknown
             agent?: unknown
             ctx?: { agent?: unknown }
           }
           const ctxAgent = ctxRec.scope ?? ctxRec.agent ?? ctxRec.ctx?.agent
-          const agentForAssemble = (ctxAgent ?? lastAgent) as object | undefined
+          const agentForAssemble = ctxAgent as object | undefined
           let state = agentForAssemble === undefined ? undefined : states.get(agentForAssemble)
-          // ⚠️ 首请求预建默认档（现象 #1 的根治）：assemble 先于 agent/pre-step 触发，首请求时
-          // state 必然未建 → 之前直接 fail-open 放全量 24 工具 → 模型幻觉调被裁的 todo_write →
-          // not-found 兜底 → 反复重试。这里在 auto 模式下、能拿到 agent 时**预建默认 light 档**
+          // ⚠️ 首请求预建默认档（2026-10-16 现象 #1 的根治）：assemble 先于 agent/pre-step 触发，首请求时
+          // state 必然未建 → 之前直接 fail-open 放全量工具 → 模型幻觉调核心集外的工具（当时为
+          // todo_write）→ not-found 兜底 → 反复重试。这里在 auto 模式下、能拿到 agent 时**预建默认 light 档**
           // （auto 未声明即 light 是既定默认语义），首请求即按 5 工具裁剪；pre-step 随后按真实
           // 用户输入重算覆盖（strong 任务第二步即恢复全工具）。
           // 预建只写档位、不做 restrict —— restrict 依赖 agent.ctx.tools（scope→agent 映射），
@@ -644,7 +745,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
             states.set(agentForAssemble, state)
             log().info('assemble 预建默认档（首请求）：auto 默认 light，待 pre-step 精算覆盖', {
               where: 'dasep-auto-tool-profile/system-prompt-assemble',
-              fields: { agentSource: ctxAgent !== undefined ? 'scope' : 'lastAgent' },
+              fields: { agentSource: ctxAgent !== undefined ? 'scope' : 'none（fail-open 不裁）' },
             })
           }
           // 补刀：仅 light 档裁 wire tools + 工具用法段落（strong 原样放行）。
@@ -675,8 +776,21 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
                 after: kept.length,
                 sectionsBefore,
                 sectionsAfter,
-                agentSource: ctxAgent !== undefined ? 'scope' : 'lastAgent',
+                agentSource: ctxAgent !== undefined ? 'scope' : 'none（fail-open 不裁）',
               },
+            })
+          }
+          // schema 文案瘦身（2026-10-16 token 成本优化）：所有档都做（light 已裁完、
+          // strong 24 个同样受益）。只压说明性文案、不动字段结构；失败不影响装配。
+          // ⚠️ 同样不能直接传 result.tools：补刀分支对其赋值后 TS 属性窄化丢失，需断言回数组。
+          const { tools: slimmedTools, changed: slimChanged } = slimSchemas(
+            result.tools as readonly unknown[],
+          )
+          if (slimChanged > 0) {
+            result.tools = slimmedTools
+            log().info('assemble schema 瘦身：已压缩工具说明文案（省 token）', {
+              where: 'dasep-auto-tool-profile/system-prompt-assemble/slim',
+              fields: { tools: slimmedTools.length, changed: slimChanged },
             })
           }
           // ⚠️ 一致性断言在所有档下都跑（治理层，不随 auto/manual 或档位开关）：

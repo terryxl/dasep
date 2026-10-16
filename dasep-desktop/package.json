@@ -13,7 +13,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.host.json",
     "test": "node --test tests/*.test.ts",
     "dsh:setup": "cd ../vendor/deepseek-harness && set \"DSH_HOME=%USERPROFILE%\\.dasep\\dsh\" && pnpm dsh plugin --profile dasep version-exemptions",
-    "dsh:host": "pnpm build:web && node ../scripts/make-overlay.mjs && cd ../vendor/deepseek-harness && set \"DSH_HOME=%USERPROFILE%\\.dasep\\dsh\" && pnpm dsh --profile dasep --patch %USERPROFILE%\\.dasep\\dsh\\runtime\\dasep-frontend.patch.yml"
+    "dsh:host": "node ../scripts/patch-pi-ai-replay.mjs && node ../scripts/patch-pi-ai-effort.mjs && pnpm build:web && node ../scripts/make-overlay.mjs && cd ../vendor/deepseek-harness && set \"DSH_HOME=%USERPROFILE%\\.dasep\\dsh\" && pnpm dsh --profile dasep --patch %USERPROFILE%\\.dasep\\dsh\\runtime\\dasep-frontend.patch.yml"
   },
   "dependencies": {
     "@shikijs/engine-javascript": "^4.5.0",

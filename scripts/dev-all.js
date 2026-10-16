@@ -28,6 +28,8 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createLogger, getLogRoot, initDefaultLogger } from 'dasep-common'
 import { createFileLogStore, mergeConfigDefaults } from 'dasep-storage'
+import { patchPiAiReplay } from './patch-pi-ai-replay.mjs'
+import { patchPiAiEffort } from './patch-pi-ai-effort.mjs'
 import { ProcessGuard } from '../dasep-core/dist/process/index.js'
 import { load, dump } from 'js-yaml'
 
@@ -678,6 +680,18 @@ async function main() {
 
   // 2) DSH 环境装配（profile 重建 + session 三包链接，幂等）→ 再启动 DSH 托管进程
   ensureDshEnvironment()
+
+  // 2.4) pi-ai thinking 回传剥离补丁（token 成本优化 · 方案 3）：
+  //      在 DSH 进程启动前对 vendor 编译产物（llm-pi-ai/lib/index.js）做幂等文本补丁，
+  //      让历史 reasoning 不再作为 thinking 回传计费。失配 fail-open（warn 不阻塞），
+  //      开关 DASEP_STRIP_THINKING=0 跳过。复用已有 DSH 实例时对已加载进程无效，
+  //      但下次重启自动生效 —— 统一在这里执行，不分支。
+  patchPiAiReplay()
+
+  // 2.45) pi-ai reasoning effort 不支持降级补丁（2026-10-16 · intern-s1 UNSUPPORTED_REASONING_EFFORT）：
+  //      模型不支持某档时不再抛错，去掉 effort 正常调用（支持的档仍原样传递）。幂等、fail-open，
+  //      开关 DASEP_EFFORT_FALLBACK=0 跳过。与 thinking 剥离同批执行，重启 DSH 生效。
+  patchPiAiEffort()
 
   // 2.5) DSH 托管进程（带守卫，崩溃自动重启）
   //      端口：首选 18818；被占用则顺延探测空闲端口。已有可复用实例（首选端口在监听 且

@@ -935,11 +935,26 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           }
           const text = agg.text();
           const reasoning = agg.reasoningText();
-          if (text || reasoning) {
-            streamRef.current = { id: `stream:${openingId}`, messageId: null, role: "ai", text, reasoning, at: Date.now(), seq: null, attachments: [] };
-            aggRef.current = agg;
-            setStreaming(true);
-          }
+          // ⚠️ 2026-10-16 切走再回来修复：attempt 存在**即恢复「执行中」UI**（即使尚无产出）。
+          // 原条件 `text || reasoning` 在「attempt 已启动、还没任何 chunk」时（模型慢 / 上游
+          // 网关无产出，如 intern-s1 29s 无帧）不重建 → 切回后回合明明还在 DSH 跑，界面却是
+          // 空白、毫无进行中提示，用户误以为消息丢了。现在只要有 activeAttempt 就重建流式块
+          // （空文本也渲染「思考执行 · 共用时 N」头行），streaming=true 驱动 active 轮展示。
+          // 计时基准：用本轮提问时间（重建 durable 里最后一条 user 消息的 at）而不是 Date.now()
+          // —— 否则切回重建后「共用时」从切回时刻重新从 0 起跳（用户反馈的归零现象）。
+          const lastUserAt = [...durable].reverse().find((e) => e.role === "user")?.at;
+          streamRef.current = {
+            id: `stream:${openingId}`,
+            messageId: null,
+            role: "ai",
+            text,
+            reasoning,
+            at: lastUserAt ?? Date.now(),
+            seq: null,
+            attachments: [],
+          };
+          aggRef.current = agg;
+          setStreaming(true);
         } else if (workingRef.current) {
           // 前端自认「本轮执行中」、但后端快照里没有任何进行中的尝试 → 上游那一轮已随
           // 进程 / 连接终止（turn/end 永不会再来）。这里只记诊断日志、**不**就地清执行态：
@@ -1192,10 +1207,17 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             if (gen !== followGenRef.current) return;
             // 诊断：确认 follow 是否连上（首帧 snapshot）与收到的事件类型
             if (frame.type === "snapshot") {
-              log.debug("follow 首帧 snapshot", {
+              log.info("follow 首帧 snapshot", {
                 op: "follow",
                 where: "useChatSession.ts#openFollowStream",
-                fields: { sessionId: sid, cursor: frame.cursor, records: frame.records.length, hasMore: frame.hasMore },
+                fields: {
+                  sessionId: sid,
+                  cursor: frame.cursor,
+                  records: frame.records.length,
+                  userMessages: frame.records.filter((r) => asStr(asRecord(asRecord(r)?.event)?.type) === "user/message").length,
+                  hasMore: frame.hasMore,
+                  activeAttempt: asStr(asRecord(asRecord(frame.assistantStream)?.activeAttempt)?.attemptId) ?? null,
+                },
               });
             } else if (frame.type === "event") {
               const ev = asRecord(frame.event);

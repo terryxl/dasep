@@ -529,6 +529,10 @@ export default function Chat({
         </div>
       )}
       {!selection.active && <div className={chat.disclaimer}>内容由 AI 生成，请核实重要信息</div>}
+      {/* 选择模式下输入框区域整体隐藏（composerWrap 不渲染）→ PermissionAskBar 随之下树、
+          轮询停止、store 冻结（清单 A 洞 3）。这里在选择模式独立挂一根条：轮询不断、
+          新 ask 仍可见可回应；非选择模式由输入框内的条负责（同一时间只渲染一根，无双条）。 */}
+      {selection.active && <PermissionAskBar rpc={rpc} sessionId={session.sessionId} />}
       {selection.active && (
         <MessageSelectionBar
           count={selection.count}

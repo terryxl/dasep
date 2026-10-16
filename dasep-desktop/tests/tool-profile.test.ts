@@ -95,16 +95,32 @@ test('toolsToHide：strong 不摘任何工具', () => {
     assert.deepEqual(toolsToHide(names, 'strong'), [])
 })
 
-test('toolsToHide：light 摘除「全部 − 5 核心」，且排序、只留已注册名', () => {
+test('toolsToHide：light 摘除「全部 − 核心集」，且排序、只留已注册名', () => {
     const names = ['websearch', 'read', 'pwsh', 'write', 'edit', 'glob', 'grep', 'subagent_fork', 'unknownTool']
-    // 5 核心全保留；其余（含未在 LIGHT_TOOL_IDS 里的 unknownTool）摘除
+    // 核心集（文件五件套 + 办公高频）全保留；其余（含未在 LIGHT_TOOL_IDS 里的 unknownTool）摘除。
+    // 注意输入里是 'websearch'（无下划线）≠ 'web_search'，不在核心集 → 仍摘除。
     const hidden = toolsToHide(names, 'light')
     // 顺序无业务意义（实现刻意不排序以减少开销），按集合比较
     assert.deepEqual([...hidden].sort(), ['pwsh', 'subagent_fork', 'unknownTool', 'websearch'].sort())
 })
 
+test('toolsToHide：办公高频新成员保留（web 检索 / 看图 / 交互规划不被摘）', () => {
+    // 2026-10-16 办公场景调整：read_image / web_search / web_fetch / todo_write /
+    // ask_user_question / present 纳入 light 核心集，不应被摘除。
+    // ⚠️ 输入不含 run_code：它不在 LIGHT_TOOL_IDS，toolsToHide 会摘它；「绝不裁 run_code」
+    // 是 filterAssemblyTools 层的特判（ptc 模式唯一工具），不是本函数职责。
+    const names = [
+        'read', 'write', 'edit', 'glob', 'grep',
+        'read_image', 'web_search', 'web_fetch',
+        'todo_write', 'ask_user_question', 'present',
+        'workflow', 'subagent', 'pwsh',
+    ]
+    const hidden = toolsToHide(names, 'light')
+    assert.deepEqual([...hidden].sort(), ['pwsh', 'subagent', 'workflow'].sort())
+})
+
 test('toolsToHide：未知工具名也会被摘（交集在调用方，不在本函数）', () => {
-    // 本函数只按「是否在 5 核心」过滤，调用方负责与真实注册名求交集——
+    // 本函数只按「是否在核心集」过滤，调用方负责与真实注册名求交集——
     // 这里验证「非核心即摘」的行为，确保 host 端 intersect 前集合正确。
     const hidden = toolsToHide(['read', 'write', 'edit', 'glob', 'grep', 'someFutureTool'], 'light')
     assert.deepEqual(hidden, ['someFutureTool'])
@@ -115,7 +131,12 @@ test('档位 id 与 effort 取值正确', () => {
     assert.equal(LIGHT_PROFILE.effort, 'low')
     assert.equal(STRONG_PROFILE.id, 'strong')
     assert.equal(STRONG_PROFILE.effort, 'high')
-    assert.deepEqual([...LIGHT_TOOL_IDS], ['read', 'write', 'edit', 'glob', 'grep'])
+    // 2026-10-16 办公场景：light 核心集 = 文件五件套 + 办公高频六件（看图/web 检索/交互规划）。
+    assert.deepEqual([...LIGHT_TOOL_IDS], [
+        'read', 'write', 'edit', 'glob', 'grep',
+        'read_image', 'web_search', 'web_fetch',
+        'todo_write', 'ask_user_question', 'present',
+    ])
 })
 
 test('返回对象是稳定的两个常量（便于调用方引用比较）', () => {

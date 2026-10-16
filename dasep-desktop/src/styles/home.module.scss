@@ -828,6 +828,68 @@
 .model-fail-bad {
   color: var(--red);
 }
+// 悬停详情面板：模型行的左侧飞出（弹层贴屏幕右缘，向右没有空间）。
+// fixed 独立定位（top/left 由 JS 按行矩形算），内容 = 模型名 / 描述 / 思考强度入口。
+.model-detail {
+  position: fixed;
+  z-index: 121;
+  width: 216px;
+  background: var(--surface);
+  border: 1px solid var(--surface-line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  padding: 10px 0 4px;
+}
+.model-detail-name {
+  padding: 0 12px 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.model-detail-desc {
+  padding: 0 12px 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+  word-break: break-word;
+}
+// 「思考强度」入口行：整行可点（点开左侧的档位子菜单）
+.model-detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 2px 6px 0;
+  padding: 8px 8px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: 0.12s;
+}
+.model-detail-row:hover {
+  background: var(--white-07);
+  color: var(--text-strong);
+}
+.model-detail-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+// 档位子菜单：详情面板再往左一级（行复用 .model-pop .mi）
+.model-effort-pop {
+  position: fixed;
+  z-index: 122;
+  width: 148px;
+  background: var(--surface);
+  border: 1px solid var(--surface-line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  padding: 5px;
+}
 // 底部固定项：配置自定义
 .model-cfg {
   display: flex;

@@ -7,8 +7,8 @@
  *  - 展开：参数（JSON 树）+ 结果（默认收起、错误默认展开、限高 + 「展开全部」+ 复制）；
  *  - 写操作类（write / edit）：结果若为 diff 文本 → 复用 ```diff 着色渲染；
  *  - 失败红 / 中断灰 +「已中断」（不再永远转圈）；
- *  - P1-C：命中 pending 审批（同工具名）时，卡片内渲染「允许 / 拒绝」按钮（输入框上方
- *    的 PermissionAskBar 保留为兜底，防止卡片不在视口）。
+ *  - ⚠️ 2026-10-16 用户诉求：授权提示统一在「输入框上方紧挨着的条」（PermissionAskBar）
+ *    显示，卡片**不再内嵌**审批按钮（原 P1-C 内嵌块已移除，避免双显与条被 callId 过滤）。
  *
  * 展示模式（P1-B）：
  *  - standard：卡片折叠（仅头行），可点击展开；
@@ -28,7 +28,6 @@ import { JsonTree, tryParseJson } from "../markdown/JsonTree";
 import { MarkdownText } from "../markdown/MarkdownText";
 import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
 import { usePendingFocusCallId, clearFocusTool } from "../../../store/toolFocusStore";
-import { useAskByCallId, respondApproval } from "../../../store/approvalPendingStore";
 import { stripSentinel } from "../../../lib/toolNotFound";
 
 /** 摘要截断上限（字素簇；末尾「…」计入上限，对齐 DSH 160）。 */
@@ -101,18 +100,8 @@ export interface ToolCardProps {
 }
 
 function ToolCard({ tool, mode, active = false }: ToolCardProps) {
-  // C / 审批锚回工具卡：本卡片 callId 命中 pending 审批时，直接在卡片内渲染允许/禁止按钮。
-  const approvalAsk = useAskByCallId(tool.callId);
-  const [approvalAnswering, setApprovalAnswering] = useState(false);
-  const onApprove = async (allow: boolean) => {
-    if (!approvalAsk || approvalAnswering) return;
-    setApprovalAnswering(true);
-    try {
-      await respondApproval(approvalAsk.id, allow);
-    } finally {
-      setApprovalAnswering(false);
-    }
-  };
+  // ⚠️ 2026-10-16 用户诉求：授权提示统一在「输入框上方紧挨着的条」（PermissionAskBar）显示，
+  // 卡片不再内嵌审批按钮（原 useAskByCallId / onApprove / 强制展开逻辑已随内嵌块一并移除）。
   const cat = toolCategory(tool.name);
   const phase = PHASE_META[tool.phase];
   const summary = toolSummary(tool.argsRaw);
@@ -288,55 +277,6 @@ function ToolCard({ tool, mode, active = false }: ToolCardProps) {
                 )}
               </div>
             )
-          )}
-
-          {/* C / 审批锚回工具卡：本卡片 callId 命中 pending 审批时，直接在这里渲染允许/禁止按钮；
-              输入框上方的 PermissionAskBar 仅兜底「无 callId 无法锚定」的 ask。 */}
-          {approvalAsk && (
-            <div className={chat.toolCardSection}>
-              <div className={chat.toolCardSectionTitle}>
-                需要授权 · {approvalAsk.toolName}
-                {approvalAsk.escalation && (
-                  <span className={chat.permissionAskEscalation}>提权到完全访问</span>
-                )}
-              </div>
-              <div className={chat.permissionAskReason}>
-                {approvalAsk.displayReason?.zh ?? approvalAsk.reason}
-              </div>
-              {approvalAsk.escalation && (
-                <div className={chat.permissionAskEscalationHint}>
-                  ⚠️ 这不是普通「授权写入」，而是把沙箱临时提升到「完全访问」，仅本次生效
-                </div>
-              )}
-              <div className={chat.permissionAskActions}>
-                <button
-                  type="button"
-                  className={chat.permissionAskAllow}
-                  disabled={approvalAnswering}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void onApprove(true);
-                  }}
-                >
-                  {approvalAsk.escalation
-                    ? "提权·仅本次允许"
-                    : approvalAsk.scope === "turn"
-                      ? "本回合允许"
-                      : "仅本次允许"}
-                </button>
-                <button
-                  type="button"
-                  className={chat.permissionAskDeny}
-                  disabled={approvalAnswering}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void onApprove(false);
-                  }}
-                >
-                  禁止操作
-                </button>
-              </div>
-            </div>
           )}
         </div>
       )}

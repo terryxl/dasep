@@ -117,10 +117,12 @@ agentCtx.on('agent/pre-step', async ({ agent, messages, signal, step }, next) =>
 
 ## 四、实现方案（方案 1：规则引擎 + Auto 默认 + 手动覆盖）
 
-### 4.1 判定层：纯函数放 `dasep-common`（与 `permission-approval` 同款）
+### 4.1 判定层：纯函数放 `dasep-desktop`（**纯客户端，不进 dasep-common**）
 
-新增子模块 `dasep-common/src/reasoning-effort/`（`effort-policy.ts` + `index.ts`），
-**只放纯逻辑、不带 IO**，云端「下发判定」与本地「就地判定」两条路可同产物：
+新增 `dasep-desktop/src/lib/reasoning-effort.ts`，**只放纯逻辑、不带 IO**。
+（2026-10-16 用户口径：dasep-common 是云端 / 公共层，桌面端功能一律落 `dasep-desktop`；
+本判定仅本地使用、无云端下发诉求，**不需要**进 dasep-common，也就不存在子路径 / barrel
+拖 Node-only 模块进浏览器构建的问题。）
 
 ```ts
 pickEffort(input: { text: string; hints?: { attachmentCount?: number; referencedFiles?: number; } })
@@ -133,13 +135,14 @@ pickEffort(input: { text: string; hints?: { attachmentCount?: number; referenced
 3. **关键词**：`合同/比对/验算/推演/多文件/交叉校验/风险审查` → 升档；`摘要/润色/邮件/改写/翻译/清单` → `low`；
 4. **兜底 `high`**（宁可保守，不猜）。
 
-⚠️ 值导入必须走子路径 `dasep-common/reasoning-effort`（走主 barrel 会把 Node-only 模块拖进浏览器构建，
-`permission-approval` 已经踩过这个坑）；`package.json` 的 `exports` 照那份加一条。
+⚠️ 值导入：前端若在浏览器侧 import 该纯函数，**不要**走 `dasep-common` 主 barrel；
+本函数在 `dasep-desktop` 内，正常相对路径引用即可（无 dasep-common 的 Node-only 依赖问题）。
 
 ### 4.2 挂载层：新增 host 薄壳 `host/dasep-effort-router.ts`（DSH 进程）
 
-与 `host/dasep-approval.ts` 完全同款的口径：只 `import { … } from 'dasep-common'`、不 import 任何
-`@deepseek-ai` 运行时包、listener 用最小结构化断言、`apply()` 里 `ctx.on(...)`、日志走
+与 `host/dasep-approval.ts` 完全同款的口径：**只 import 本地 `src/lib/reasoning-effort.ts` 与
+`dasep-config` 桥**（不 import 任何 `@deepseek-ai` 运行时包；判定层在 dasep-desktop 内，
+无 dasep-common 依赖）、listener 用最小结构化断言、`apply()` 里 `ctx.on(...)`、日志走
 `getDefaultLogger('dasep-effort-router')`（惰性取用）。两个水瀑：
 
 - **`agent/pre-step`**（`agent.ts:277`）：payload `{ agent, messages, signal, step }`，`messages` 即本轮
@@ -152,8 +155,14 @@ pickEffort(input: { text: string; hints?: { attachmentCount?: number; referenced
 
 ### 4.3 优先级与开关
 
-- 偏好真源：`~/.dasep/dasep-desktop/config.yml` 新增 `reasoningEffortMode: auto | manual`
-  （缺省视为 `auto`，代码兜底，不吃 config 也能跑）+ 可选 `reasoningEffortManual: <档位id>`。
+- 偏好真源：**`~/.dasep/dasep-desktop/config.yml`**（桌面端偏好统一存放，见
+  `config.zh.md` §8 —— 刻意**不绕 DSH settings**：早期「默认工作空间」误走 DSH 命名空间被
+  `dev-all` 重启整体重写导致设置丢失，决策走宿主 `dasep-config` 桥独立 YAML；`config.yml`
+  当前已含 `defaultWorkspace` / `defaultModels`，本功能键与之同源、同样即时生效无需重启）。
+  新增：`reasoningEffortMode: auto | manual`（**缺省视为 auto**，代码兜底，不吃 config 也能跑）
+  + 可选 `reasoningEffortManual: <档位id>`。
+- 读写方：宿主桥 `host/dasep-config.ts`（`getDesktopConfig()` / `setDesktopConfig()`，浅合并顶层键
+  原子落盘）——与现有 `defaultWorkspace` 同一入口，**不新增存储机制**。
 - 优先级：**用户手动 > Auto 判定**（产品口径）；手动档下 host 薄壳**完全不介入**，
   保证「高级面板选了什么就是什么」，也让 DSH 的持久化选择语义不被污染。
 - 前端：`ModelPicker` / 设置里加「推理档位」选择器 = `Auto` + **该模型实际支持的档位**（动态渲染），
@@ -165,6 +174,10 @@ pickEffort(input: { text: string; hints?: { attachmentCount?: number; referenced
 - 前端侧有 `modelCatalog.reasoning.efforts` 可用；
 - host 侧若拿不到（见 §五.2），**一律回落 `high`**（绝大多数推理模型都声明了 high），
   宁可「没省到钱」也不能把请求打挂。
+- ⚠️ 与 2026-10-16 effort 降级补丁的关系：vendor `llm-pi-ai` 已被 `scripts/patch-pi-ai-effort.mjs`
+  改为「模型不支持某档 → 去 effort 正常调用（不再抛 `UNSUPPORTED_REASONING_EFFORT`）」。补丁
+  只保证**请求不失败**；夹取仍要做——否则判成 `max` 而模型不支持时，实际走的是「无 effort」
+  （默认档），与用户预期 / Auto 语义不符（见 §七「UI 与真实档位不一致」）。
 
 ---
 
@@ -181,17 +194,19 @@ pickEffort(input: { text: string; hints?: { attachmentCount?: number; referenced
 
 ## 六、改动清单（文件级）
 
+> 2026-10-16 用户口径修订：**全部落 `dasep-desktop`**（判定层不进 dasep-common；
+> 配置统一 `~/.dasep/dasep-desktop/config.yml`）。
+
 | # | 文件 | 动作 |
 |---|---|---|
-| 1 | `dasep-common/src/reasoning-effort/{effort-policy.ts,index.ts}` | **新增**判定纯函数（含 `reason` 回传便于日志/调试） |
-| 2 | `dasep-common/package.json` | `exports` 加子路径 `./reasoning-effort`（照 `./permission-approval`） |
-| 3 | `tests/reasoning-effort.test.ts`（仓库根 `E:\Project\dasep\tests\`，与 `permission-object-model.test.ts` / `reflect-tree.test.ts` 同级） | **新增**单测：三档判定边界、兜底 high、关键词双向用例 |
-| 4 | `dasep-desktop/host/dasep-effort-router.ts` | **新增** host 薄壳（两个水瀑 + 偏好读取 + 日志） |
-| 5 | `scripts/dev-all.js` | `DASEP_HOST_PLUGINS` 加 `{ id: 'dasep-effort-router', file: 'dasep-effort-router.ts' }` + 注释说明 |
-| 6 | `~/.dasep/dasep-desktop/config.yml` 读写方（`host/dasep-config.ts` / `src/store`） | 加键 `reasoningEffortMode`（默认 auto）、可选 `reasoningEffortManual` |
-| 7 | `src/components/chat/ModelPicker.tsx`、`src/pages/Settings.tsx` | 加档位选择器：`Auto` + 模型实际档位；默认 Auto |
-| 8 | `src/components/chat/useChatSession.ts` | Auto 时不下发 effort（手动时才 `selectModel`） |
-| 9 | `src/services/types.ts` | 如需「Auto」哨兵类型，在此声明（沿用现有 `ModelSelection`） |
+| 1 | `dasep-desktop/src/lib/reasoning-effort.ts` | **新增**判定纯函数 `pickEffort`（含 `reason` 回传便于日志/调试）；仅本地使用，不进 dasep-common |
+| 2 | `dasep-desktop/tests/reasoning-effort.test.ts` | **新增**单测：三档判定边界、兜底 high、关键词双向用例（与既有 tests 同级） |
+| 3 | `dasep-desktop/host/dasep-effort-router.ts` | **新增** host 薄壳（`agent/pre-step` 存文本 + `agent/request` 改 effort；口径同 `dasep-approval`） |
+| 4 | `scripts/dev-all.js` | `DASEP_HOST_PLUGINS` 加 `{ id: 'dasep-effort-router', file: 'dasep-effort-router.ts' }` + 注释说明 |
+| 5 | `host/dasep-config.ts` + `~/.dasep/dasep-desktop/config.yml` | 加键 `reasoningEffortMode`（默认 auto）、可选 `reasoningEffortManual`；走既有 dasep-config 桥（浅合并原子落盘），**不新增存储机制** |
+| 6 | `src/components/chat/ModelPicker.tsx`、`src/pages/Settings.tsx` | 加档位选择器：`Auto` + 模型实际档位；默认 Auto。**UI 形态参考豆包客户端**（模型详情面板内「思考强度」行 → 左弹档位子菜单，动态渲染 `reasoning.efforts`，见 §八.1 与参考截图） |
+| 7 | `src/components/chat/useChatSession.ts` | Auto 时不下发 effort（手动时才 `selectModel`） |
+| 8 | `src/services/types.ts` | 如需「Auto」哨兵类型，在此声明（沿用现有 `ModelSelection`） |
 
 ---
 
@@ -263,6 +278,31 @@ pickEffort(input: { text: string; hints?: { attachmentCount?: number; referenced
 ⚠️ **两条「没有 UI 写入」的事实**（排查时确认）：① `config.yml` 无 `mode` 键，且前端无任何
 地方写它 ⇒ host `currentMode()` 恒为 auto；② **没有手动 effort 选择器**（只有选模型时自动带
 `defaultEffort`）。⇒ 「设置 low / high」目前只能靠手改 yml 或由模型声明驱动。
+（**2026-10-16 更新**：② 的**选择侧**已落地 —— 对话页 `ModelPicker` 弹层悬停模型行向左飞出
+详情面板（弹层贴屏幕右缘，向右无空间），面板内「思考强度」行再向左弹一级档位子菜单，
+动态渲染 `reasoning.efforts`，点档位对该模型重发 `session/selectModel`；纯函数在
+`catalogView.ts#effortOptions` / `activeEffortId`。
+
+**UI 参考（截图方式）**：形态照豆包客户端「模型详情」弹窗 —— 详情面板内一行
+「思考强度」+ 当前档位（如「高」），悬停 / 点击**向左弹子菜单**列出档位（低 / 中 / 高…），
+选中即高亮；同一布局语言复用于我们已落地的 ModelPicker 详情面板。
+参考截图：`docs/dasep/ref-ui-thinking-intensity.png`（豆包客户端 2026-10-16 实拍：
+模型详情 = 消耗速度 / 思考强度 / 上下文窗口 三行 + 左侧模型档位列表；Auto 档在其「快速 /
+均衡 / 极致」档位语义中体现 —— dasep 侧对应 `Auto + 模型实际档位`，Auto 默认）。
+
+**声明侧已按用户要求撤回（同日）**：曾给 `AddModelDialog` 加过「推理档位」声明区
+（`EFFORT_LEVELS` = pi-ai 7 档去掉 `off`、wire 值恒等映射，写 `reasoningEfforts` + route 级
+`reasoning`，显式「不支持」写 `false` 并连带 `delete next.reasoning`），配套的还有
+`SettingModel` 能力字段、`providerFromRoute` 经 `capabilityFields` 携带、
+`ModelSettings#openEdit` 回填 —— **五个文件已 `git checkout` 全部还原**。用户口径：
+「模型编辑弹窗保持原来的样子」。
+⇒ **现状**：只有目录自带推理能力的模型（pi-ai 安装目录里声明了 `reasoning` 的，或企业档案
+下发过的）才会出现「思考强度」；手动添加的模型没有声明入口，按「读不到 = 不支持」整块隐藏。
+注：此前若已用该入口声明过档位，档案里的 `reasoningEfforts` **不受还原影响**（读取端
+`capabilityFields` 是既有逻辑），只是没法再从 UI 增改。
+
+① 仍未落地。**Auto 档仍未实现**：无 host 判定路由，UI 也无 Auto 选项 ——
+按 §四.3 的口径，`'auto'` 不能进 `selectModel`，做了 host 路由后再单独加。）
 
 **与工具档的关系（现状 = 解耦）**：工具档由 `mode`（缺失即 auto）+ `selectToolProfile(text)`
 决定，与 effort **互不影响**。用户期望的语义（未设置 / low → auto 过滤；high → 全量不过滤）

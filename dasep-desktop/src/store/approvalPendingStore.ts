@@ -18,11 +18,19 @@ import { useSyncExternalStore } from "react";
 import type { ApprovalAskView } from "dasep-common";
 import type { RpcClient } from "../services/client";
 import { errorFields, uiLogger } from "../services/log";
+import { toast } from "./toastStore";
 
 const log = uiLogger("dasep-ui.approval-pending");
 
 let pendingAsks: readonly ApprovalAskView[] = [];
+/** 按会话分组存储（2026-10-16 清单 #7 多会话并发修复）：双/多会话同时执行时，
+ *  各会话的 PermissionAskBar 各自轮询 —— 若整表覆盖，后轮询的会话会把前一会话的 ask
+ *  从共享 store 里挤掉 → 前一会话的 ToolCard 审批按钮消失。改为按 sessionId 分组合并，
+ *  轮询只更新本会话分组，其它会话的 ask 保留。 */
+const pendingBySession = new Map<string, readonly ApprovalAskView[]>();
 let rpcRef: RpcClient | null = null;
+/** 最近回应过的 ask id（C：轮询侧区分「已回应消失」与「超时消失」，避免超时 toast 误报）。 */
+const respondedIds = new Set<string>();
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -48,15 +56,21 @@ export function setApprovalRpc(rpc: RpcClient | null): void {
   rpcRef = rpc;
 }
 
-/** 写入最新 pending 列表（由 PermissionAskBar 轮询后调用）。 */
-export function setPendingAsks(list: readonly ApprovalAskView[]): void {
-  pendingAsks = list;
+/** 写入某会话的最新 pending 列表（由 PermissionAskBar 轮询后调用；只更新本会话分组）。 */
+export function setPendingAsks(sessionId: string, list: readonly ApprovalAskView[]): void {
+  pendingBySession.set(sessionId, list);
+  pendingAsks = [...pendingBySession.values()].flat();
   emit();
 }
 
-/** 读取当前 pending 列表（快照）。 */
+/** 读取当前 pending 列表（快照，全部会话合并）。 */
 export function getPendingAsks(): readonly ApprovalAskView[] {
   return pendingAsks;
+}
+
+/** 该 ask id 是否已被（本进程任一入口）回应过 —— 超时 toast 用它排除「已回应消失」。 */
+export function hasRespondedApproval(id: string): boolean {
+  return respondedIds.has(id);
 }
 
 /**
@@ -74,6 +88,7 @@ export async function respondApproval(
   allow: boolean,
 ): Promise<{ ok?: boolean; consumed?: boolean; error?: string } | null> {
   if (!rpcRef) return null;
+  respondedIds.add(id);
   log.info(allow ? "卡片内点击「允许」" : "卡片内点击「禁止操作」", {
     op: allow ? "grant" : "reject",
     where: "store/approvalPendingStore#respondApproval",
@@ -81,18 +96,32 @@ export async function respondApproval(
   });
   try {
     const res = await rpcRef.approvalRespond(id, allow);
-    log.info(allow ? "允许回应已提交" : "禁止回应已提交", {
-      op: "respond-done",
-      where: "store/approvalPendingStore#respondApproval",
-      fields: { id, allow, ok: res?.ok, consumed: res?.consumed },
-    });
+    // ⚠️ 2026-10-16 卡片路径 consumed 静默修复：consumed=false / ok=false 表示该 ask 已超时、
+    // 已回应或从未存在 —— 后端未 settle（模型仍在等授权）。ToolCard 的 onApprove 曾直接丢弃
+    // 返回值，「点了没反应」完全无感。现在把「失效提示」下沉进统一出口：卡片与兜底条两条
+    // 路径共用，任一路点下去都 toast + warn 留痕（PermissionAskBar 自己的 toast 已移除防双弹）。
+    if (res?.consumed === false || res?.ok === false) {
+      log.warn(allow ? "授权允许未生效（ask 已失效/超时）" : "授权禁止未生效（ask 已失效/超时）", {
+        op: "respond-stale",
+        where: "store/approvalPendingStore#respondApproval",
+        fields: { id, allow, ok: res?.ok, consumed: res?.consumed, ...(res?.error !== undefined ? { error: res.error } : {}) },
+      });
+      toast(res?.error ?? "该授权请求已失效（可能已超时），请重新发起操作", { kind: "error" });
+    } else {
+      log.info(allow ? "允许回应已提交" : "禁止回应已提交", {
+        op: "respond-done",
+        where: "store/approvalPendingStore#respondApproval",
+        fields: { id, allow, ok: res?.ok, consumed: res?.consumed },
+      });
+    }
     return res;
   } catch (err) {
-    log.warn("卡片内回应授权失败", {
+    log.warn("回应授权失败", {
       op: "respond",
       where: "store/approvalPendingStore#respondApproval",
       fields: errorFields(err, { id }),
     });
+    toast("授权回应失败，请重试", { kind: "error" });
     return null;
   }
 }

@@ -28,9 +28,26 @@ export interface ToolProfile {
 /**
  * 轻量档保留的核心工具（DSH 稳定工具 id）。其余工具皆为强力档专属，
  * 在 light 下经 `toolsToHide` 从模型可见清单摘除。
- * 真源：docs/dasep/token-cost-and-tool-profile.zh.md §七.2 映射表（read/write/edit/glob/grep 五件套）。
+ *
+ * 2026-10-16 办公场景调整（原只读五件套 → 办公高频十一件套）：在文件操作
+ * read/write/edit/glob/grep 之上，纳入办公高频的 web 检索类与交互规划类：
+ *  - read_image（看图/读截图）、web_search（资料检索）：权限矩阵三档全 allow，安全；
+ *  - web_fetch（抓网页，用户「访问网站拿标题/关键词/描述」的原始场景）：可见性由本表给、
+ *    可调性由权限档管——只读档 deny（有明确 reason「只读模式禁止抓取」，不会进 not-found
+ *    循环）、可写档 ask（弹授权条）、完全访问 allow；
+ *  - todo_write / ask_user_question / present（任务规划/提问/结果展示）：interactive 组
+ *    三档全 allow，安全。
+ * 未纳入（delegate 委派 / workflow 编排 / jobs 任务 / goal 目标 / shell / codeExec /
+ * pluginAdmin）仍归 strong —— 这些是「外部能力」信号才升级的强力档专属。
+ * 本文件是 light 核心集的真源（原 docs/dasep/token-cost-and-tool-profile.zh.md §七.2
+ * 映射表已不存在，勿再引用）。
  */
-export const LIGHT_TOOL_IDS = ['read', 'write', 'edit', 'glob', 'grep'] as const
+export const LIGHT_TOOL_IDS = [
+    'read', 'write', 'edit', 'glob', 'grep', // 文件操作五件套
+    'read_image', // 看图 / 读截图（办公高频）
+    'web_search', 'web_fetch', // web 检索类（办公高频）
+    'todo_write', 'ask_user_question', 'present', // 交互规划类（todo / 提问 / 展示）
+] as const
 export type LightToolId = (typeof LIGHT_TOOL_IDS)[number]
 /** 轻量档（默认）：5 核心工具 + low。 */
 export const LIGHT_PROFILE: ToolProfile = { id: 'light', effort: 'low' }

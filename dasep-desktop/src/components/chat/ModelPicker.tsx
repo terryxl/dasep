@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useModelCatalog } from "../../hooks/useModelCatalog";
+import { useModelCatalog, type CatalogModelRow } from "../../hooks/useModelCatalog";
+import { activeEffortId, effortOptions } from "./catalogView.ts";
 import { ICONS, IconCaret } from "../icons";
 import home from "../../styles/home.module.scss";
 import { friendlyModelError } from "../../services/modelProfile.ts";
@@ -12,6 +13,13 @@ import { friendlyModelError } from "../../services/modelProfile.ts";
  * 点击在右上方弹出 DSH 真实模型目录：按 provider 分组列出可用模型，
  * 底部固定「配置自定义模型」。弹层用 Portal 挂到 body 并 fixed 定位，
  * 绕开 .composer 的 overflow:hidden 裁剪。
+ *
+ * **悬停详情面板**（参照 DeepSeek 官方客户端的交互）：悬停模型行 → 在弹层**左侧**
+ * 弹出详情面板（弹层贴屏幕右缘，向右没有空间），含模型名 / 描述；模型**声明了
+ * 推理档位**时再有「思考强度」行，点击向左再弹一级档位子菜单（动态渲染
+ * `reasoning.efforts`，读不到 = 不支持 = 不出现该行，见 `catalogView.ts#effortOptions`）。
+ * 点档位 = 对该模型下发 `session/selectModel`（模型不同则连模型一起切）。
+ * 两级面板与主弹层之间留 180ms 桥接计时器，鼠标跨缝不闪断。
  *
  * 列表不是前端写死的：`useModelCatalog()` 走 DSH `session/modelCatalog`，
  * 即用户配好凭据的 provider 与其真实可用模型（含 reasoning 档位）。
@@ -28,6 +36,18 @@ const MODEL_MENU_ID = "model";
 /** 空态里给用户的下一步指引（设置弹窗的菜单名）。 */
 const SETTINGS_LABEL = "设置 → 模型与智能";
 
+/** 悬停详情面板宽度（与 .model-detail 的 width 同步改）。 */
+const DETAIL_W = 216;
+
+/** 档位子菜单宽度（与 .model-effort-pop 的 width 同步改）。 */
+const EFFORT_W = 148;
+
+/** 面板间距（与 scss 里的偏移一致）。 */
+const PANEL_GAP = 8;
+
+/** 鼠标从模型行 / 面板移出后，多久才收起详情（跨缝桥接）。 */
+const DETAIL_LEAVE_MS = 180;
+
 export default function ModelPicker({
   onOpenSettings,
   sessionId,
@@ -40,9 +60,38 @@ export default function ModelPicker({
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   const btnRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
+  // 悬停详情面板 + 档位子菜单（都是 Portal 里的兄弟节点，outside-click 要单独判）
+  const detailRef = useRef<HTMLDivElement>(null);
+  const effortRef = useRef<HTMLDivElement>(null);
+  const leaveTimer = useRef<number | null>(null);
+  const [detail, setDetail] = useState<{ top: number; left: number } | null>(null);
+  const [detailRow, setDetailRow] = useState<CatalogModelRow | null>(null);
+  /** 档位子菜单的 top（与「思考强度」行齐顶）；`null` = 收起。 */
+  const [effortTop, setEffortTop] = useState<number | null>(null);
 
   const { groups, failures, current, currentRow, status, error, reload, select, applying, applyError } =
     useModelCatalog();
+
+  const closeDetail = () => {
+    setDetail(null);
+    setDetailRow(null);
+    setEffortTop(null);
+  };
+
+  const scheduleCloseDetail = () => {
+    if (leaveTimer.current !== null) window.clearTimeout(leaveTimer.current);
+    leaveTimer.current = window.setTimeout(closeDetail, DETAIL_LEAVE_MS);
+  };
+
+  const cancelCloseDetail = () => {
+    if (leaveTimer.current !== null) {
+      window.clearTimeout(leaveTimer.current);
+      leaveTimer.current = null;
+    }
+  };
+
+  // 卸载时兜底清计时器
+  useEffect(() => cancelCloseDetail, []);
 
   // 打开期间：点击外部 / Esc 关闭
   useEffect(() => {
@@ -50,8 +99,10 @@ export default function ModelPicker({
     const onDoc = (e: MouseEvent) => {
       const target = e.target as Node;
       if (btnRef.current?.contains(target)) return;
-      // 弹层是 Portal 到 body 的，不在触发按钮子树里，得单独判
+      // 弹层与两块悬停面板都是 Portal 到 body 的，不在触发按钮子树里，得逐个判
       if (popRef.current?.contains(target)) return;
+      if (detailRef.current?.contains(target)) return;
+      if (effortRef.current?.contains(target)) return;
       setOpen(false);
     };
     const onEsc = (e: KeyboardEvent) => {
@@ -73,14 +124,68 @@ export default function ModelPicker({
     const r = btnRef.current?.getBoundingClientRect();
     if (r) setPos({ top: r.top, right: window.innerWidth - r.right });
     setOpen(true);
+    closeDetail();
   };
 
   // 按钮文字：目录里的显示名 → 回落 provider/model → 什么都没读到时给个占位
   const label =
     currentRow?.model.name ??
     (current !== null ? `${current.provider}/${current.model}` : status === "loading" ? "读取中…" : "选择模型");
-  const effortTip = current?.reasoningEffort === undefined ? "" : ` · 推理 ${current.reasoningEffort}`;
+  // tooltip 里的档位：优先用目录声明的显示名（如「高」），声明里找不到再亮原 id
+  const activeEffort = activeEffortId(current, currentRow?.model);
+  const effortLabel =
+    activeEffort === null
+      ? undefined
+      : (effortOptions(currentRow?.model).find((e) => e.id === activeEffort)?.name ?? activeEffort);
+  const effortTip = effortLabel === undefined ? "" : ` · 推理 ${effortLabel}`;
   const empty = groups.length === 0;
+
+  // 详情面板里那行的生效档位：正在看的就是当前模型 → 用显式选择；否则按目录默认值展示
+  const detailActiveEffort =
+    detailRow === null
+      ? null
+      : activeEffortId(
+          current !== null && current.provider === detailRow.provider && current.model === detailRow.model.id
+            ? current
+            : null,
+          detailRow.model,
+        );
+  const detailEfforts = effortOptions(detailRow?.model);
+  // 思考强度行上显示的名字（目录显示名优先）
+  const detailEffortName =
+    detailActiveEffort === null
+      ? undefined
+      : (detailEfforts.find((e) => e.id === detailActiveEffort)?.name ?? detailActiveEffort);
+
+  /** 悬停模型行：把详情面板定位到主弹层左侧、与该行齐顶（弹层贴屏幕右缘，只能向左弹）。 */
+  const hoverRow = (row: CatalogModelRow, el: HTMLElement) => {
+    cancelCloseDetail();
+    const pop = popRef.current?.getBoundingClientRect();
+    if (pop === undefined) return;
+    const r = el.getBoundingClientRect();
+    const informative =
+      row.model.description !== undefined || effortOptions(row.model).length > 0;
+    if (!informative) {
+      // 没描述也没档位的行：不弹空面板（保持「悬停即详情」的语义纯粹）
+      closeDetail();
+      return;
+    }
+    setDetailRow(row);
+    setEffortTop(null);
+    setDetail({
+      top: Math.max(8, r.top - 6),
+      left: pop.left - DETAIL_W - PANEL_GAP,
+    });
+  };
+
+  /** 点档位：对该模型下发 selectModel（模型不同就连模型一起切）；面板不关，看对号移动。 */
+  const pickEffort = (effortId: string) => {
+    if (detailRow === null || applying) return;
+    void select(
+      { provider: detailRow.provider, model: detailRow.model.id, reasoningEffort: effortId },
+      sessionId ?? undefined,
+    );
+  };
 
   return (
     <>
@@ -100,107 +205,170 @@ export default function ModelPicker({
       {open &&
         pos &&
         createPortal(
-          <div
-            ref={popRef}
-            className={home.modelPop}
-            style={{ top: pos.top, right: pos.right }}
-          >
-            {empty ? (
-              <div className={home.modelNote}>
-                {status === "loading" ? (
-                  "正在读取 DSH 模型目录…"
-                ) : error !== null ? (
-                  <>
-                    <span className={home.modelNoteBad}>读取失败</span>
-                    <span className={home.modelNoteMsg} title={friendlyModelError(error)}>
-                      {friendlyModelError(error)}
+          <>
+            <div
+              ref={popRef}
+              className={home.modelPop}
+              style={{ top: pos.top, right: pos.right }}
+              onMouseLeave={scheduleCloseDetail}
+            >
+              {empty ? (
+                <div className={home.modelNote}>
+                  {status === "loading" ? (
+                    "正在读取 DSH 模型目录…"
+                  ) : error !== null ? (
+                    <>
+                      <span className={home.modelNoteBad}>读取失败</span>
+                      <span className={home.modelNoteMsg} title={friendlyModelError(error)}>
+                        {friendlyModelError(error)}
+                      </span>
+                      <button className={home.modelRetry} onClick={reload}>
+                        重试
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span className={home.modelNoteBad}>还没配置模型</span>
+                      <span className={home.modelNoteMsg}>
+                        在「{SETTINGS_LABEL}」里添加一个模型，它就会出现在这里
+                      </span>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className={home.modelList}>
+                  {groups.map((group) => (
+                    <div className={home.modelGroup} key={group.id}>
+                      <div
+                        className={home.modelGroupHead}
+                        title={`provider 路由 ${group.id}`}
+                      >
+                        {group.name}
+                      </div>
+                      {group.models.map((model) => {
+                        const on = current !== null && current.provider === group.id && current.model === model.id;
+                        return (
+                          <div
+                            className={on ? `${home.mi} ${home.on}` : home.mi}
+                            key={model.id}
+                            onMouseEnter={(e) => hoverRow({ provider: group.id, providerName: group.name, model }, e.currentTarget)}
+                            onClick={() => {
+                              void select(
+                                {
+                                  provider: group.id,
+                                  model: model.id,
+                                  ...(model.reasoning?.defaultEffort === undefined
+                                    ? {}
+                                    : { reasoningEffort: model.reasoning.defaultEffort }),
+                                },
+                                sessionId ?? undefined,
+                              );
+                              setOpen(false);
+                            }}
+                          >
+                            {ICONS["sparkles"]}
+                            <span className={home.miName}>{model.name}</span>
+                            {on && activeEffort !== null && (
+                              <span className={home.miMeta}>{effortLabel}</span>
+                            )}
+                            {on && <span className={home.miCheck}>{ICONS["check"]}</span>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* 读目录时的局部失败（如某个 provider 缺 Key）——不挡用，提示一下 */}
+              {failures.length > 0 && (
+                <div
+                  className={home.modelFail}
+                  title={failures.map((f) => `${f.name}（${f.id}）：${friendlyModelError(f.message)}`).join("\n")}
+                >
+                  {failures.length} 个 provider 取不到模型
+                </div>
+              )}
+              {/* 同步给 DSH 的状态（当前对话页还没有真实会话，通常不出现） */}
+              {applying && <div className={home.modelFail}>正在同步到 DSH…</div>}
+              {applyError !== null && (
+                <div className={`${home.modelFail} ${home.modelFailBad}`} title={friendlyModelError(applyError)}>
+                  同步失败：{friendlyModelError(applyError)}
+                </div>
+              )}
+
+              <div
+                className={home.modelCfg}
+                onClick={() => {
+                  setOpen(false);
+                  onOpenSettings(MODEL_MENU_ID);
+                }}
+              >
+                {ICONS["gear"]}
+                <span>配置自定义模型</span>
+              </div>
+            </div>
+
+            {/* 悬停详情面板：主弹层左侧（fixed 独立定位），内容 = 模型名 / 描述 / 思考强度入口。
+                思考强度行只在模型**声明了** reasoning.efforts 时出现（读不到 = 不支持）。 */}
+            {detail !== null && detailRow !== null && (
+              <div
+                ref={detailRef}
+                className={home.modelDetail}
+                style={{ top: detail.top, left: detail.left }}
+                onMouseEnter={cancelCloseDetail}
+                onMouseLeave={scheduleCloseDetail}
+              >
+                <div className={home.modelDetailName}>{detailRow.model.name}</div>
+                {detailRow.model.description !== undefined && (
+                  <div className={home.modelDetailDesc}>{detailRow.model.description}</div>
+                )}
+                {detailEfforts.length > 0 && (
+                  <div
+                    className={home.modelDetailRow}
+                    title="选择该模型的推理档位"
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setEffortTop((v) => (v === null ? Math.max(8, r.top - 6) : null));
+                    }}
+                  >
+                    <span>思考强度</span>
+                    <span className={home.modelDetailVal}>
+                      {detailEffortName}
+                      <IconCaret />
                     </span>
-                    <button className={home.modelRetry} onClick={reload}>
-                      重试
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <span className={home.modelNoteBad}>还没配置模型</span>
-                    <span className={home.modelNoteMsg}>
-                      在「{SETTINGS_LABEL}」里添加一个模型，它就会出现在这里
-                    </span>
-                  </>
+                  </div>
                 )}
               </div>
-            ) : (
-              <div className={home.modelList}>
-                {groups.map((group) => (
-                  <div className={home.modelGroup} key={group.id}>
-                    <div
-                      className={home.modelGroupHead}
-                      title={`provider 路由 ${group.id}`}
-                    >
-                      {group.name}
-                    </div>
-                    {group.models.map((model) => {
-                      const on = current !== null && current.provider === group.id && current.model === model.id;
-                      return (
-                        <div
-                          className={on ? `${home.mi} ${home.on}` : home.mi}
-                          key={model.id}
-                          title={model.description === undefined ? model.name : `${model.name} · ${model.description}`}
-                          onClick={() => {
-                            void select(
-                              {
-                                provider: group.id,
-                                model: model.id,
-                                ...(model.reasoning?.defaultEffort === undefined
-                                  ? {}
-                                  : { reasoningEffort: model.reasoning.defaultEffort }),
-                              },
-                              sessionId ?? undefined,
-                            );
-                            setOpen(false);
-                          }}
-                        >
-                          {ICONS["sparkles"]}
-                          <span className={home.miName}>{model.name}</span>
-                          {on && current?.reasoningEffort !== undefined && (
-                            <span className={home.miMeta}>{current.reasoningEffort}</span>
-                          )}
-                          {on && <span className={home.miCheck}>{ICONS["check"]}</span>}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
             )}
 
-            {/* 读目录时的局部失败（如某个 provider 缺 Key）——不挡用，提示一下 */}
-            {failures.length > 0 && (
+            {/* 档位子菜单：详情面板再往左一级、与「思考强度」行齐顶；点档位对该模型重发
+                selectModel（面板不关，看对号移动）。 */}
+            {effortTop !== null && detail !== null && detailRow !== null && (
               <div
-                className={home.modelFail}
-                title={failures.map((f) => `${f.name}（${f.id}）：${friendlyModelError(f.message)}`).join("\n")}
+                ref={effortRef}
+                className={home.modelEffortPop}
+                style={{ top: effortTop, left: detail.left - EFFORT_W - PANEL_GAP }}
+                onMouseEnter={cancelCloseDetail}
+                onMouseLeave={scheduleCloseDetail}
               >
-                {failures.length} 个 provider 取不到模型
+                {detailEfforts.map((effort) => {
+                  const on = detailActiveEffort === effort.id;
+                  return (
+                    <div
+                      className={on ? `${home.mi} ${home.on}` : home.mi}
+                      key={effort.id}
+                      title={effort.name === effort.id ? effort.id : `${effort.name}（${effort.id}）`}
+                      onClick={() => pickEffort(effort.id)}
+                    >
+                      <span className={home.miName}>{effort.name}</span>
+                      {on && <span className={home.miCheck}>{ICONS["check"]}</span>}
+                    </div>
+                  );
+                })}
               </div>
             )}
-            {/* 同步给 DSH 的状态（当前对话页还没有真实会话，通常不出现） */}
-            {applying && <div className={home.modelFail}>正在同步到 DSH…</div>}
-            {applyError !== null && (
-              <div className={`${home.modelFail} ${home.modelFailBad}`} title={friendlyModelError(applyError)}>
-                同步失败：{friendlyModelError(applyError)}
-              </div>
-            )}
-
-            <div
-              className={home.modelCfg}
-              onClick={() => {
-                setOpen(false);
-                onOpenSettings(MODEL_MENU_ID);
-              }}
-            >
-              {ICONS["gear"]}
-              <span>配置自定义模型</span>
-            </div>
-          </div>,
+          </>,
           document.body,
         )}
     </>

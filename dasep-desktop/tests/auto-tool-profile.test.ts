@@ -6,6 +6,7 @@ import {
   filterAssemblyTools,
   MAX_CONSECUTIVE_NOT_FOUND,
   NOT_FOUND_SENTINEL,
+  slimSchemas,
   USER_BANNER_TEXT,
 } from '../host/dasep-auto-tool-profile.ts'
 
@@ -62,15 +63,110 @@ function tool(name: string): { name: string; description: string; parameters: ob
   return { name, description: `${name} desc`, parameters: {} }
 }
 
-test('filterAssemblyTools: light 档裁掉非核心工具，保留 read/write/edit/glob/grep', () => {
+/* ── slimSchemas：schema 文案瘦身（2026-10-16 token 成本优化） ───────────────── */
+
+/** 非核心工具（如 web_fetch）：长 description 压到阈值内，保留首句核心语义。 */
+test('slimSchemas: 非核心工具长 description 压缩且保留首句', () => {
+  const desc = 'Fetch a URL and return its content. Supports http and https schemes. ' +
+    'Returns the page text with optional extraction rules. Best used for retrieving ' +
+    'public web pages; do not use for authenticated services.'
+  const r = slimSchemas([{ name: 'web_fetch', description: desc, parameters: { type: 'object' } }])
+  assert.equal(r.changed, 1)
+  const t = r.tools[0] as { name: string; description: string }
+  assert.equal(t.name, 'web_fetch')
+  assert.ok(t.description.length < desc.length)
+  assert.equal(t.description.startsWith('Fetch a URL and return its content.'), true)
+})
+
+/** 核心工具（read）：超核心阈值（240）才压，压后仍保留首句。 */
+test('slimSchemas: 核心工具 description 阈值放宽（240），超限也压缩', () => {
+  const desc = 'Read a file from the filesystem and return its contents. ' +
+    'Supports text and binary files, optional offset/limit pagination, line numbers, ' +
+    'and thumbnail rendering for images. Use this for any file reading task before ' +
+    'considering grep or glob. Handles large files by streaming in chunks.'.repeat(2)
+  const r = slimSchemas([{ name: 'read', description: desc, parameters: {} }])
+  assert.equal(r.changed, 1)
+  const t = r.tools[0] as { description: string }
+  assert.ok(t.description.length <= 240, `核心工具压到 ${t.description.length} ≤ 240`)
+  assert.equal(t.description.startsWith('Read a file from the filesystem'), true)
+})
+
+/** 参数 description 压缩：字段名 / 类型 / required / 其它结构全部保留。 */
+test('slimSchemas: 参数说明压缩但字段结构不动', () => {
+  const schema = {
+    name: 'todo_write',
+    description: 'Create a todo item in the current session and return the created todo ' +
+      'with its id and status for later reference. Supports due dates, priorities, ' +
+      'and project grouping when the corresponding fields are provided; updates and ' +
+      'completions should be routed through the dedicated todo management tools.',
+    parameters: {
+      type: 'object',
+      required: ['title'],
+      properties: {
+        title: {
+          type: 'string',
+          description: 'The title of the todo item to create. Must be concise ' +
+            'and actionable, phrased as an imperative sentence for clarity.',
+        },
+        due: { type: 'string', description: '可选截止时间' },
+      },
+    },
+  }
+  const r = slimSchemas([schema])
+  assert.equal(r.changed, 2) // 工具 description + title 字段说明各计一次
+  const t = r.tools[0] as typeof schema & {
+    description: string
+    parameters: { required: string[]; properties: Record<string, { description?: string }> }
+  }
+  assert.equal(t.name, 'todo_write')
+  assert.equal(t.parameters.required[0], 'title') // required 不动
+  assert.equal(t.parameters.properties.title.type, 'string') // 类型不动
+  assert.ok((t.parameters.properties.title.description ?? '').length <= 64)
+  assert.equal(t.parameters.properties.due.description, '可选截止时间') // 短文案原样
+  assert.ok(t.parameters.properties.title.description?.startsWith('The title of the todo') === true)
+})
+
+/** 短文案 / 无 name / 非对象项：原样保留，changed 不误计。 */
+test('slimSchemas: 短文案与非工具项原样保留', () => {
+  const short = { name: 'glob', description: 'Find files by pattern.', parameters: {} }
+  const noName = { description: 'x'.repeat(500), parameters: {} }
+  const notObj = 'not-an-object'
+  const r = slimSchemas([short, noName, notObj])
+  assert.equal(r.changed, 0)
+  assert.equal(r.tools[0], short)
+  assert.equal(r.tools[1], noName)
+  assert.equal(r.tools[2], notObj)
+})
+
+/** 入参不被修改（不改原 schema）。 */
+test('slimSchemas: 入参不被修改', () => {
+  const schema = {
+    name: 'web_fetch',
+    description: 'Long description that definitely exceeds the non-core threshold of ' +
+      'one hundred and forty characters for the other tools category here.',
+    parameters: {},
+  }
+  const before = JSON.stringify(schema)
+  slimSchemas([schema])
+  assert.equal(JSON.stringify(schema), before)
+})
+
+test('filterAssemblyTools: light 档裁掉核心集外工具，保留文件五件套 + 办公高频', () => {
   const all = [
     'workflow', 'pwsh', 'edit', 'subagent_fork', 'update_goal', 'todo_write', 'write',
-    'glob', 'grep', 'list_agents', 'read_image', 'read', 'web_search',
+    'glob', 'grep', 'list_agents', 'read_image', 'read', 'web_search', 'web_fetch',
+    'ask_user_question', 'present', 'job_list', 'get_goal', 'bash', 'plugin_manager',
   ].map(tool)
   const kept = filterAssemblyTools(all, 'light') as { name: string }[]
   assert.deepEqual(
     kept.map((t) => t.name).sort(),
-    ['edit', 'glob', 'grep', 'read', 'write'].sort(),
+    // 2026-10-16 办公场景：light 核心集 = 文件五件套 + read_image / web_search / web_fetch /
+    // todo_write / ask_user_question / present（见 src/lib/tool-profile.ts）。
+    [
+      'edit', 'glob', 'grep', 'read', 'write',
+      'read_image', 'web_search', 'web_fetch',
+      'todo_write', 'ask_user_question', 'present',
+    ].sort(),
   )
 })
 

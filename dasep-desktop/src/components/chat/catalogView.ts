@@ -34,8 +34,21 @@
 import { SETTINGS_NS } from '../../services/types.ts'
 import { getPath } from '../../services/modelProfile.ts'
 import type {
-  ModelCatalogFailure, ModelProviderGroup, SettingsDescribeValue,
+  ModelCatalogFailure, ModelProviderGroup, ModelSelection, SettingsDescribeValue,
 } from '../../services/types.ts'
+
+/**
+ * 一个可选的推理档位（弹层「思考强度」区的一行）。
+ *
+ * **只透出目录声明的**：`efforts` 是模型 profile 落盘的档位字典
+ * （vendor `llm-pi-ai` 的 `getSupportedThinkingLevels` 同源），
+ * 传一个没声明的档位上去会被 vendor 硬抛 `UNSUPPORTED_REASONING_EFFORT`（整轮失败），
+ * 所以这里没有任何兜底 —— 读不到（字段缺席 / 空数组）就是不支持，调用方据此整块隐藏。
+ */
+export interface EffortOption {
+  readonly id: string
+  readonly name: string
+}
 
 /**
  * 从 `settings/describe` 取出用户声明过的 LLM 路由（`llm-pi-ai.providers` 的 key）。
@@ -89,4 +102,38 @@ export function visibleCatalogFailures(
   if (routes.length === 0) return []
   const allowed = new Set(routes)
   return failures.filter((failure) => allowed.has(failure.id))
+}
+
+/**
+ * 该模型**实际声明**的推理档位（弹层「思考强度」区的选项清单）。
+ *
+ * 铁律（`auto-reasoning-effort.zh.md` §二/§八.1）：UI 不写死档位词表，
+ * 只渲染模型 profile 声明的档位；`reasoning` 缺席或 `efforts` 为空 = 不支持，
+ * 返回空数组，调用方（`ModelPicker`）据此整块隐藏 —— 不造默认值、不做运行时兜底。
+ * @param model - 目录里的模型条目；`null` / `undefined` 视作不支持。
+ */
+export function effortOptions(model: { readonly reasoning?: { readonly efforts: readonly { readonly id: string; readonly name: string }[] } } | null | undefined): readonly EffortOption[] {
+  const efforts = model?.reasoning?.efforts
+  if (!Array.isArray(efforts)) return []
+  // 只留 id 非空的完整行（目录脏数据不该变成一个能点坏一整轮请求的选项）
+  return efforts.filter((e) => typeof e?.id === 'string' && e.id !== '')
+}
+
+/**
+ * 当前**实际生效**的档位 id（打对号用）。
+ *
+ * vendor 的取值链是 `options.reasoningEffort ?? profile.reasoning`（`llm-pi-ai/src/adapter.ts`）：
+ * 前者 = 用户显式选择的（`ModelSelection.reasoningEffort`，经 `session/selectModel` 落到会话），
+ * 后者 = 目录里的 `reasoning.defaultEffort`。所以「没有显式选择」时打勾的应是
+ * `defaultEffort` —— 那确实是这次请求会带出去的值，不是编出来的展示态。
+ *
+ * @returns 生效档位 id；两者都拿不到（模型不支持 / 目录没给默认）返回 `null`，一行都不勾。
+ */
+export function activeEffortId(
+  current: Pick<ModelSelection, 'reasoningEffort'> | null | undefined,
+  model: { readonly reasoning?: { readonly defaultEffort?: string } } | null | undefined,
+): string | null {
+  if (current?.reasoningEffort !== undefined && current.reasoningEffort !== '') return current.reasoningEffort
+  const fallback = model?.reasoning?.defaultEffort
+  return typeof fallback === 'string' && fallback !== '' ? fallback : null
 }

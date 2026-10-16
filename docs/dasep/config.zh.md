@@ -334,6 +334,7 @@ overlay 注册在 `dasep-desktop/host/dasep-frontend.patch.yml` 的 `insert`（�
 | --- | --- | --- |
 | `defaultWorkspace` | `{ path, name?, workspaceId? }` | 默认 / 当前工作空间指针（`src/store/workspaceStore.ts`） |
 | `defaultModels` | `{ llm?, embedding?, rerank? }`，每项 `{ id, source: 'cloud'|'local', cap }` | 三个模型下拉的当前选择；**键缺省 = 跟随企业默认**（`src/store/modelPicksStore.ts`）。`source` 供打开设置页时云端对齐：cloud 以企业默认覆盖、local 保留 |
+| `reasoningEffortMode` / `reasoningEffortManual` | `'auto'\|'manual'` / `<档位id>` | **Auto 推理档位开关**（2026-10-16 规划，见 `auto-reasoning-effort.zh.md` §4.3）：`mode` 缺省 = auto；手动档 + 可选 `reasoningEffortManual` 指定档位。读写方 = host `dasep-effort-router`（Auto 判定）与前端档位选择器 |
 
 ### 8.7 调用点（目录指向自检）
 
