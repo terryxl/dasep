@@ -7,9 +7,11 @@ import shell from "../styles/layout.module.scss";
 /** 任务中心弹层：点开才加载（弹层 + 面板都不进首屏 chunk）。 */
 const TaskCenterPopover = lazy(() => import("./TaskCenterPopover.tsx"));
 
-/** 顶部导航（居中分段胶囊）：首页 / 全域数映 / … / 我的授权；点击「首页」跳首页、「全域数映」跳全域数映页 */
-function TopbarNav({ onOpenHome, onOpenReflect }: { onOpenHome: () => void; onOpenReflect: () => void }) {
-  const [active, setActive] = useState(topNav[0].id);
+/** 顶部导航（居中分段胶囊）：业务页签；点击「全域数映」跳全域数映页。
+ *  2026-10-16 去掉「首页」项（侧栏/抽屉已有「首页」行）；默认不高亮任何页签
+ *  （用户停在首页时这些业务页签都不是当前页）。 */
+function TopbarNav({ onOpenReflect }: { onOpenReflect: () => void }) {
+  const [active, setActive] = useState("");
   return (
     <div className={shell.tbCenter}>
       <nav className={shell.tbTabs}>
@@ -19,7 +21,6 @@ function TopbarNav({ onOpenHome, onOpenReflect }: { onOpenHome: () => void; onOp
             className={active === item.id ? `${shell.tbTab} ${shell.on}` : shell.tbTab}
             onClick={() => {
               setActive(item.id);
-              if (item.id === "home") onOpenHome();
               if (item.id === "favorites") onOpenReflect();
             }}
           >
@@ -101,13 +102,11 @@ function TopbarStatus({
 export default function Topbar({
   onMenu,
   onOpenSettings,
-  onOpenHome,
   onOpenReflect,
   onOpenChat,
 }: {
   onMenu: () => void;
   onOpenSettings: () => void;
-  onOpenHome: () => void;
   onOpenReflect: () => void;
   onOpenChat: (sessionId: string) => void;
 }) {
@@ -116,7 +115,7 @@ export default function Topbar({
       <button className={shell.menuBtn} aria-label="菜单" onClick={onMenu}>
         <IconMenu />
       </button>
-      <TopbarNav onOpenHome={onOpenHome} onOpenReflect={onOpenReflect} />
+      <TopbarNav onOpenReflect={onOpenReflect} />
       <TopbarStatus onOpenSettings={onOpenSettings} onOpenChat={onOpenChat} />
     </header>
   );

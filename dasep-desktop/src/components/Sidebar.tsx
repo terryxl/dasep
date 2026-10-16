@@ -2,7 +2,7 @@ import { brand } from "../../data/home";
 import shell from "../styles/layout.module.scss";
 import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";
-import AiSidebarApprovals from "./AiSidebarApprovals";
+import AiSidebarPinned from "./AiSidebarPinned";
 import AiSidebarWorkspaces from "./AiSidebarWorkspaces";
 import AiSidebarUser from "./AiSidebarUser";
 
@@ -55,8 +55,15 @@ export default function Sidebar({
             libraryActive={libraryActive}
           />
         </div>
-        <div className={`${shell.navCard} ${shell.apprCard}`}>
-          <AiSidebarApprovals />
+        {/* 置顶任务（2026-10-16 顶掉原「业务审批」卡片：审批待办走顶栏 + 首页审批中心，
+            侧栏不再重复一份；置顶任务从「工作空间」卡片里挪到这里，见 AiSidebarPinned）。 */}
+        <div className={shell.navCard}>
+          <AiSidebarPinned
+            onOpenChat={onOpenChat}
+            onOpenHome={onOpenHome}
+            currentSessionId={currentSessionId}
+            onOpenNewSession={onOpenNewSession}
+          />
         </div>
         {/* 任务中心 2026-10-15 从侧栏摘掉：入口统一到顶栏那颗按钮（弹层见
             components/TaskCenterPopover.tsx）—— 侧栏不再有第二份折叠卡片。 */}

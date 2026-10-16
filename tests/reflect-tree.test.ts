@@ -9,7 +9,8 @@
  *  ① 表单要**含 `list`** 才进树（期末结账没有列表页 ⇒ 不进）；
  *  ② **空模块不展示**（用友「报表」两条都没授权 ⇒ 整模块消失）；
  *  ③ **`deny` 一票否决**（企业微信连接器级 deny ⇒ 整系统消失；飞书多维表格 deny ⇒ 该叶子消失）；
- *  ④ 树的 `capabilities` 与右侧 `viewAccess()` **同一 revision / 同一次求值**。
+ *  ④ 树的 `capabilities` 与右侧 `viewAccess()` **同一 revision / 同一次求值**；
+ *  ⑤ **检索范围 = 树的范围**（`searchViews` 是左树过滤与聊天框 `#` 检索共用的唯一方法）。
  *
  * ⚠️ mock 数据在 `dasep-desktop/data/`；本测试**只读**、不改任何东西。
  */
@@ -18,7 +19,14 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 
 // ★ 派生逻辑（纯函数）在 dasep-common —— 云端也可直接下发同一形状的树（§6.9.3 两条路）
-import { buildReflectTree, countTree, evalAssets, viewAccess } from '../dasep-common/src/permission-approval/asset-eval.ts'
+import {
+    buildReflectTree,
+    countTree,
+    evalAssets,
+    flattenViews,
+    searchViews,
+    viewAccess,
+} from '../dasep-common/src/permission-approval/asset-eval.ts'
 import {
     ASSETS,
     ASSETS_REVISION,
@@ -226,4 +234,61 @@ test('页面数据源 = DTO 本身（零投影）：左树原样转发、契约�
     assert.ok(SPECS.some((row) => row.id === voucherId))
     // ③ 当前只有两张表单备了契约（其余待补）
     assert.equal(SPECS.length, 2)
+})
+
+/**
+ * ★ 检索口径 —— 「全域数映」左树过滤 与 聊天输入框 `#` 检索**共用同一个方法**
+ * （`searchViews`）。这个测试同时是两者的行为契约：改这里 = 同时改两处。
+ */
+test('检索共用方法：searchViews 三层匹配（系统 / 模块 / 表单），命中上层整棵保留', () => {
+    const systems = REFLECT_SYSTEMS
+    const all = flattenViews(systems)
+
+    // ① 空 / 空白关键词 = 不筛（`#` 单打一个 `#` 时列全部）
+    assert.equal(searchViews(systems, '').length, all.length)
+    assert.equal(searchViews(systems, '   ').length, all.length, '空白词按「不筛」处理')
+
+    // ② 命中系统实例名 ⇒ 该系统**全部**可见表单（用友：总账 2 + 固定资产 2）
+    const bySystem = searchViews(systems, '用友')
+    assert.equal(bySystem.length, 4)
+    assert.ok(
+        bySystem.every((hit) => hit.system.connectorId === 'yonyou-prod'),
+        '命中系统名时不该漏进别的系统',
+    )
+
+    // ③ 命中模块名 ⇒ 该模块**全部**表单
+    const byModule = searchViews(systems, '固定资产')
+    assert.deepEqual(byModule.map((hit) => hit.module?.moduleId), ['yonyou-fa', 'yonyou-fa'])
+    assert.deepEqual(byModule.map((hit) => hit.view.title), ['资产卡片', '折旧计提'])
+
+    // ③′ 同一个词可能同时命中「模块名」与「表单名」：用友·总账模块 2 条 + 金蝶·财务下名为「总账」的表单 1 条
+    assert.equal(searchViews(systems, '总账').length, 3)
+
+    // ④ 命中表单名 ⇒ 只有它，且**带完整归属**（弹层就靠这个显示「模块 · 系统」）
+    const byView = searchViews(systems, '凭证')
+    assert.equal(byView.length, 1)
+    assert.equal(byView[0]?.view.title, '凭证管理')
+    assert.equal(byView[0]?.module?.name, '总账')
+    assert.equal(byView[0]?.system.instanceName, '用友 ERP（生产）')
+
+    // ⑤ 无模块层的系统照样带归属（飞书没有模块，`module` 就该是 undefined）
+    const feishu = searchViews(systems, '云文档')
+    assert.equal(feishu.length, 1)
+    assert.equal(feishu[0]?.module, undefined)
+    assert.equal(feishu[0]?.system.instanceName, '飞书（生产）')
+
+    // ⑥ 检索范围 = 树的范围：被 deny 的表单检不到；结果里没有树外的东西
+    assert.equal(searchViews(systems, '多维表格').length, 0, '被 deny 的表单不该被检索到（与左树同源）')
+    for (const hit of all) {
+        assert.ok(TREE_VIEW_IDS.has(hit.view.viewId), `${hit.view.viewId} 不在树里，不该被检索到`)
+        assert.ok(hit.view.capabilities.includes('list'), '能进树的表单必须含 list')
+    }
+    // ⑦ 顺序 = 树序（左树自上而下），不另排序 —— 用户才认得出列表
+    const treeOrder: string[] = []
+    for (const sys of systems) {
+        for (const mod of sys.modules) for (const leaf of mod.views) treeOrder.push(leaf.viewId)
+        for (const leaf of sys.views ?? []) treeOrder.push(leaf.viewId)
+    }
+    assert.deepEqual(all.map((hit) => hit.view.viewId), treeOrder)
+    assert.equal(all[0]?.view.title, '凭证管理', '第一片叶子应是左树第一个可见表单')
 })

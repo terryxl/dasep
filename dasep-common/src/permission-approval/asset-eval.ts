@@ -254,3 +254,62 @@ export function locateView(tree: ReflectTreeDto, viewId: string | undefined): Lo
     }
     return undefined
 }
+
+/* ------------------------------------------------------------------ */
+/* 表单检索：左树过滤 与 聊天框 `#` 检索 **共用的唯一一个方法**。      */
+/* ------------------------------------------------------------------ */
+
+/** 一个系统下的全部叶子（按「模块 → 表单」的显示顺序；无模块层系统直挂 `views`）。 */
+function leavesOf(system: ReflectSystemNode): LocatedView[] {
+    const out: LocatedView[] = []
+    for (const mod of system.modules) for (const view of mod.views) out.push({ system, module: mod, view })
+    for (const view of system.views ?? []) out.push({ system, view })
+    return out
+}
+
+/**
+ * 摊平树的全部叶子（= 全部可见表单），顺序与左树自上而下一致。
+ *
+ * ⚠️ 只摊「已经进树的」叶子 —— 没授权的表单本来就不在树里（`buildReflectTree` 的产物），
+ * 这里不会把它们变出来。授权是上游的事，本函数只做遍历。
+ */
+export function flattenViews(systems: readonly ReflectSystemNode[]): readonly LocatedView[] {
+    return systems.flatMap(leavesOf)
+}
+
+/**
+ * ★★ **按关键词检索表单** —— 「全域数映」左树过滤与聊天输入框 `#` 检索**共用这一个方法**。
+ *
+ * 为什么必须共用：两处各写一套匹配，迟早会分叉（「左树搜得到、`#` 搜不到」这类鬼故事），
+ * 而且「能被检索到」本身就是一种可见性 —— 它必须跟树同源，不能是第二个真源。
+ *
+ * 匹配规则（**命中上层则整棵保留**，与左树过滤口径一致）：
+ * 1. 系统实例名（`instanceName`）命中 ⇒ 该系统下**全部**表单；
+ * 2. 否则模块名（`name`）命中 ⇒ 该模块下**全部**表单；
+ * 3. 否则表单名（`title`）命中。
+ *
+ * 大小写不敏感；`keyword` 为空白 ⇒ 等同于 {@link flattenViews}（列全部）。
+ * 排序沿用树序（不另排序）—— 与左树看到的顺序一致，用户才认得出来。
+ */
+export function searchViews(systems: readonly ReflectSystemNode[], keyword: string): readonly LocatedView[] {
+    const kw = keyword.trim().toLowerCase()
+    if (kw === '') return flattenViews(systems)
+
+    const out: LocatedView[] = []
+    for (const system of systems) {
+        if (system.instanceName.toLowerCase().includes(kw)) {
+            out.push(...leavesOf(system))
+            continue
+        }
+        for (const mod of system.modules) {
+            const wholeModule = mod.name.toLowerCase().includes(kw)
+            for (const view of mod.views) {
+                if (wholeModule || view.title.toLowerCase().includes(kw)) out.push({ system, module: mod, view })
+            }
+        }
+        for (const view of system.views ?? []) {
+            if (view.title.toLowerCase().includes(kw)) out.push({ system, view })
+        }
+    }
+    return out
+}

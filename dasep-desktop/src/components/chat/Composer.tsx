@@ -8,6 +8,7 @@ const WorkspaceFlow = lazy(() => import("./WorkspaceFlow"));
 const PermissionPicker = lazy(() => import("./PermissionPicker"));
 const SlashMenu = lazy(() => import("./SlashMenu"));
 const AtMenu = lazy(() => import("./AtMenu"));
+const HashMenu = lazy(() => import("./HashMenu"));
 import type { SandboxMode } from "./PermissionPicker";
 import { detectSlashTrigger, filterSlashGroups } from "./slash-menu.model";
 import {
@@ -21,9 +22,13 @@ import {
   type ActiveAtToken,
   type AtCandidate,
 } from "./at-menu.model";
+// `#` 检索业务系统表单：触发识别与引用文本（数据源见 hooks/useBusinessForms）
+import { activeHashToken, formatViewRef, type ActiveHashToken } from "./hash-menu.model";
+import type { LocatedView } from "dasep-common/permission-approval";
 import type { SlashItem } from "../../hooks/useSlashCommands";
 import { useComposerPaste } from "../../hooks/useComposerPaste";
 import { useFileReferences } from "../../hooks/useFileReferences";
+import { useBusinessForms } from "../../hooks/useBusinessForms";
 import { useSessionPermission, PERMISSION_LABELS } from "../../hooks/useSessionPermission";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { ICONS } from "../icons";
@@ -46,6 +51,12 @@ interface AtState extends ActiveAtToken {
   index: number;
   /** 这份候选是不是「下钻」得来的（只有下钻才显示面包屑）。 */
   drilled: boolean;
+}
+
+/** 输入框里一枚还活着的 `#` token + 当前高亮项（`#` 没有下钻，故没有 drilled）。 */
+interface HashState extends ActiveHashToken {
+  /** 高亮项在候选里的下标。 */
+  index: number;
 }
 
 /** 聊天窗口：textarea 输入 + 底部工具条（+号 / 工作空间 / 权限 / 模型选择）+ 右下角圆形发送键 */
@@ -104,6 +115,13 @@ export default function Composer({
   /** 刚由「选定」写入的文本 + 光标：紧跟着那一次 sync 要跳过，否则菜单会自己又弹回来。 */
   const atInsertedRef = useRef<{ text: string; caret: number } | null>(null);
   /**
+   * 输入框里打 `#`：检索业务系统表单（= 连接器 / MCP 入口，即「全域数映」左树的叶子）。
+   * 数据来源与左树**共用同一个方法**，见 hooks/useBusinessForms。
+   */
+  const [hash, setHash] = useState<HashState | null>(null);
+  /** 与 atInsertedRef 同理：选定 `#` 写入后那一次 sync 要跳过。 */
+  const hashInsertedRef = useRef<{ text: string; caret: number } | null>(null);
+  /**
    * 待落的光标位置。**必须等受控 value 更新之后**再 `setSelectionRange`：
    * 插入瞬间 textarea 的 value 还是旧文本，这时设光标会被浏览器夹回旧长度，
    * 下钻（要靠新光标位重算 `@` token）就会退回上一层。
@@ -143,8 +161,15 @@ export default function Composer({
     error: atError,
     reload: atReload,
   } = useFileReferences(at !== null, sessionId, at?.query ?? "");
+  // `#` 候选：同样只在弹层打开时才去拉（active = hash !== null）；数据源由 hook 动态加载
+  const {
+    items: hashItems,
+    status: hashStatus,
+    error: hashError,
+    reload: hashReload,
+  } = useBusinessForms(hash !== null, hash?.query ?? "");
   // 供 window 上的 Esc 监听判断「菜单开着」——菜单开着时 Esc 归菜单，别顺手把放大窗也收了
-  const menuOpen = slash !== null || at !== null;
+  const menuOpen = slash !== null || at !== null || hash !== null;
   const menuOpenRef = useRef(false);
   menuOpenRef.current = menuOpen;
   // 输入法组字中：此时不能判定触发符、也不能抢 Enter/方向键（否则会把「确认候选词」
@@ -157,8 +182,11 @@ export default function Composer({
    */
   const syncSlash = (draft: string, caret: number) => {
     const hit = detectSlashTrigger(draft, caret);
-    // 两个触发符弹层互斥：这一处命中了就把 `@` 那个收掉（同一光标只可能属于一个 token）
-    if (hit !== null) setAt(null);
+    // 三个触发符弹层互斥：这一处命中了就把另两个收掉（同一光标只可能属于一个 token）
+    if (hit !== null) {
+      setAt(null);
+      setHash(null);
+    }
     setSlash((prev) => {
       if (hit === null) return null;
       if (prev !== null && prev.start === hit.start && prev.query === hit.query) return prev;
@@ -190,8 +218,11 @@ export default function Composer({
       return;
     }
     const hit = activeAtToken(draft, caret);
-    // 与 slash 弹层互斥：这一处命中了就把 `/` 那个收掉
-    if (hit !== null) setSlash(null);
+    // 与另两个弹层互斥：这一处命中了就把 `/`、`#` 那两个收掉
+    if (hit !== null) {
+      setSlash(null);
+      setHash(null);
+    }
     const drilled = atDrillRef.current;
     atDrillRef.current = false;
     setAt((prev) => {
@@ -203,10 +234,37 @@ export default function Composer({
     });
   };
 
-  /** 一次同步两个触发符弹层（`/` 命令技能、`@` 引用文件）—— 输入/组字结束/光标移动都走它。 */
+  /**
+   * 同步 `#` token 状态（检索业务系统表单）。
+   *
+   * 比 `@` 简单：**没有下钻、没有引号、没有面包屑** —— 表单是平的，只有「选中」一个动作。
+   * 光标移动时同样保留原有高亮下标（同 {@link syncAt} 的理由）。
+   */
+  const syncHash = (draft: string, caret: number) => {
+    // 刚由「选定」写进去的那一次：菜单是我们主动收的，别让它跟着自己又弹回来
+    const inserted = hashInsertedRef.current;
+    if (inserted !== null && inserted.text === draft && inserted.caret === caret) {
+      hashInsertedRef.current = null;
+      return;
+    }
+    const hit = activeHashToken(draft, caret);
+    // 与另两个弹层互斥：这一处命中了就把 `/`、`@` 那两个收掉
+    if (hit !== null) {
+      setSlash(null);
+      setAt(null);
+    }
+    setHash((prev) => {
+      if (hit === null) return null;
+      if (prev !== null && prev.start === hit.start && prev.query === hit.query) return prev;
+      return { ...hit, index: 0 };
+    });
+  };
+
+  /** 一次同步三个触发符弹层（`/` 命令技能、`@` 引用文件、`#` 业务系统表单）—— 输入/组字结束/光标移动都走它。 */
   const syncMenus = (draft: string, caret: number) => {
     syncAt(draft, caret);
     syncSlash(draft, caret);
+    syncHash(draft, caret);
   };
 
   /**
@@ -262,6 +320,26 @@ export default function Composer({
     pendingCaretRef.current = next.caret;
     atDrillRef.current = true;
     setAt({ ...token, end: next.caret, ...mentionPath(mention), index: 0, drilled: true });
+  };
+
+  /**
+   * 选中一份表单：把 `#检索词` 换成 `#表单名 `（名字后带一个空格，方便接着写）。
+   *
+   * ⚠️ 只写**表单名**，不写系统 / 模块路径 —— 归属已经在弹层里显示给用户看过了，
+   * 写进正文的应该是人话（`#凭证管理`），而不是一串 id 或路径。
+   * 表单名含空白时写成 `#"…"`（见 `formatViewRef`），免得 token 被空格截断后又弹一次层。
+   */
+  const pickHash = (hit: LocatedView | undefined) => {
+    if (hit === undefined || hash === null) return;
+    const inserted = `${formatViewRef(hit.view.title)} `;
+    const token: ActiveAtToken = { start: hash.start, end: hash.end, query: hash.query, quoted: false };
+    const next = replaceToken(text, token, inserted);
+    onText(next.text);
+    setHash(null);
+    // 受控组件：等 value 落定后由上面的 effect 放光标（在这里直接放会被夹回旧长度）
+    pendingCaretRef.current = next.caret;
+    // 记下这次写入：紧跟着的那次 sync 要跳过，否则菜单跟着自己又弹回来
+    hashInsertedRef.current = next;
   };
 
   // Esc：关闭工作空间 / 权限浮层。slash 菜单开着时不抢——那一层由输入框自己收
@@ -347,6 +425,11 @@ export default function Composer({
               if (e.nativeEvent.isComposing) return;
               // 菜单开着时 Esc 只收菜单（含「没有匹配」的空态），不动放大窗
               if (e.key === "Escape") {
+                if (hash !== null) {
+                  e.preventDefault();
+                  setHash(null);
+                  return;
+                }
                 if (at !== null) {
                   e.preventDefault();
                   setAt(null);
@@ -355,6 +438,26 @@ export default function Composer({
                 if (slash !== null) {
                   e.preventDefault();
                   setSlash(null);
+                  return;
+                }
+              }
+              // `#` 弹层打开且有候选：上下移动 / Enter 选定（焦点始终在 textarea；`#` 没有下钻）
+              if (hash !== null && hashItems.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setHash((s) => (s === null ? s : { ...s, index: (s.index + 1) % hashItems.length }));
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setHash((s) =>
+                    s === null ? s : { ...s, index: (s.index - 1 + hashItems.length) % hashItems.length },
+                  );
+                  return;
+                }
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  pickHash(hashItems[hash.index] ?? hashItems[0]);
                   return;
                 }
               }
@@ -501,6 +604,23 @@ export default function Composer({
               setSlash((s) => (s === null || s.index === index ? s : { ...s, index }))
             }
             onReload={slashReload}
+          />
+        </Suspense>
+      )}
+      {/* 输入框里打了 `#`：在聊天窗口左上方弹出「业务系统表单」（= 连接器 / MCP 的入口）。
+          检索方法与「全域数映」左树**共用同一个**（data/reflect.ts#searchViews，见 useBusinessForms），
+          外壳与 `@` 共用 MentionPanel，行渲染由 HashMenu 自己负责。 */}
+      {hash !== null && (
+        <Suspense fallback={null}>
+          <HashMenu
+            anchor={composerRef.current}
+            items={hashItems}
+            activeIndex={hash.index}
+            status={hashStatus}
+            error={hashError}
+            onPick={pickHash}
+            onHover={(index) => setHash((s) => (s === null || s.index === index ? s : { ...s, index }))}
+            onReload={hashReload}
           />
         </Suspense>
       )}

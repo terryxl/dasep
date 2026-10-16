@@ -1,5 +1,7 @@
-/* AtMenu —— 聊天输入框 `@` 唤起的「引用工作区文件」弹层。
-   只放行样式与面包屑；面板外壳（底色/描边/投影/z-index/限宽滚动）在 mention-panel.module.scss。 */
+/* 聊天输入框触发符弹层的行样式 —— `@`（AtMenu，引用工作区文件）与
+   `#`（HashMenu，检索业务系统表单）**共用**：两者都是「名字 + 弱化尾注」的同一读法，
+   只有 `.crumb*`（`@` 的下钻面包屑）是 `@` 独有的。
+   面板外壳（底色/描边/投影/z-index/限宽滚动）在 mention-panel.module.scss。 */
 
 /* 下钻后的面包屑：从工作区根到当前正在列的那一层，粘在列表顶部 */
 .crumb {
@@ -76,15 +78,22 @@
   background: var(--white-07);
 }
 
+/* 行图标：`#` 弹层放**产品线图标**（用友 / 金蝶 / 飞书…），`@` 弹层放文件与目录。
+   `--popup-text-3` 正是变量表里"图标 / 路径"那一档（原先用 -4 是分组小标题的档位）。 */
 .rowIcon {
   display: inline-flex;
   flex: 0 0 auto;
-  color: var(--popup-text-4);
+  color: var(--popup-text-3);
 }
 
 .rowIcon svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
+}
+
+/* 高亮行：图标跟着提亮 —— 平铺列表里它是"这张表属于哪个系统"的主要线索，选中时不该被压暗。 */
+.rowOn .rowIcon {
+  color: var(--popup-text);
 }
 
 /* 名字：目录带尾斜杠。留出上限，长名字省略而不是把父路径挤没 */

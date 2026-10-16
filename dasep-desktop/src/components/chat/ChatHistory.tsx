@@ -953,13 +953,26 @@ const MessageRow = memo(function MessageRow({
     }
     return base;
   }, [pt, processMode, isStreaming, msg.reasoning]);
+  // 轮次 token 用量：对齐 vendor ui-trajectory 的 addUsage 口径 —— 把本轮**所有**
+  // assistant-step（每次模型调用各带一份 usage，来自该次请求的原始上报）累加。
+  // 之前只取最后一步 = 只显示末次调用的用量，标「共消耗」名不副实：一轮内每次工具调用
+  // 后都会再发一次全量上下文的请求，真实输入消耗是各次之和（可为末次数倍）。
   const usage = useMemo<ProjectionUsage | null>(() => {
     if (!pt) return null;
-    let u: ProjectionUsage | null = null;
+    let input = 0;
+    let output = 0;
+    let total = 0;
+    let reasoning = 0;
+    let any = false;
     for (const n of pt.nodes) {
-      if (n.kind === "assistant-step" && n.usage) u = n.usage;
+      if (n.kind !== "assistant-step" || !n.usage) continue;
+      any = true;
+      input += n.usage.inputTokens ?? 0;
+      output += n.usage.outputTokens ?? 0;
+      total += n.usage.totalTokens ?? 0;
+      reasoning += n.usage.reasoningTokens ?? 0;
     }
-    return u;
+    return any ? { inputTokens: input, outputTokens: output, totalTokens: total, reasoningTokens: reasoning } : null;
   }, [pt]);
   const interruptedBody = useMemo<boolean>(() => {
     if (!pt) return false;

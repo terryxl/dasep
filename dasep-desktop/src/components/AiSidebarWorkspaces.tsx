@@ -1,96 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { createRpcClient } from "../services/client.ts";
-import { forkSessionWithTitle } from "../services/forkSession.ts";
-import type { SessionListItem } from "../services/types.ts";
 import { useAutoScrollbar } from "../hooks/useAutoScrollbar";
 import { useWorkspace } from "../hooks/useWorkspace";
-import { ICONS, IconCaret, IconDots, IconPin } from "./icons";
+import { canonicalPath, useSidebarSessions } from "../hooks/useSidebarSessions";
+import { ICONS, IconCaret, IconDots } from "./icons";
 import shell from "../styles/layout.module.scss";
-import SessionRow, { type SessionRowItem } from "./SessionRow";
+import SessionRow from "./SessionRow";
 import MoreMenu from "./MoreMenu";
 import ConfirmDialog from "./ConfirmDialog";
 import { errorFields, uiLogger } from "../services/log.ts";
-import { describeRpcError } from "../services/rpcMessages.ts";
-import {
-  useSessionList,
-  markSessionDeleted,
-  markSessionLocallyDeleted,
-  markSessionLocallyRestored,
-  setSessionLocallyPinned,
-  setSessionLocallyTitle,
-  refreshSessionList,
-} from "../store/sessionListStore";
-import { sessionDisplayTitle } from "../store/sessionTitle";
-import { resolveSessionRowState, useSessionActivity } from "../store/sessionActivityStore";
-import { toast } from "../store/toastStore";
 
 /**
- * 左侧菜单第三卡片：工作空间模块（「置顶任务」+ 真实工作空间列表）。
+ * 左侧菜单第三卡片：工作空间模块（真实工作空间列表 + 各空间下的会话行）。
  *
  * 工作空间来自 DSH 注册表（`useWorkspace().workspaces` → `dasep-workspaces/list`）；
  * 每个工作空间下是该目录的真实会话（`session/list` 按 `canonical(cwd) === path` 归属）；
  * 工作空间按**旗下最新会话的更新时间倒序**排列（最近聊过的排最前），首个默认展开、其余默认折叠。
- * 会话行悬浮可置顶 / 改名 / 删除：置顶与改名**持久化到 dasep_session_meta**（dasep-meta 桥，
- * 显示名优先自定义标题，置顶的会话进「置顶任务」组），删除 = **真删除**（host/dasep-session-delete
+ * 会话行悬浮可置顶 / 改名 / 删除：数据与动作统一来自 `useSidebarSessions`（与「置顶任务」
+ * 卡片共用一份实现，见 hooks/useSidebarSessions.ts）；删除 = **真删除**（host/dasep-session-delete
  * 桥：DSH 停止并归档 → 删会话磁盘文件 → 清投影缓存 → 清元数据，二次确认后不可恢复）；
  * 工作空间行悬浮显示「创建会话」与「…」：创建会话 = 设为当前并跳转聊天页；
  * 「…」= 打开所在文件夹（桌面壳走 Tauri `reveal_path`、浏览器回退 `dasep/fs/revealPath`；见 revealWorkspace 注释）/ 移除空间（`workspace/delete`）。
+ *
+ * ⚠️ 「置顶任务」分组 2026-10-16 从本卡片挪到独立卡片（components/AiSidebarPinned.tsx）——
+ * 它顶上的是原「业务审批」卡片的位置，本卡片只管工作空间与会话。
  */
-
-/** Windows/POSIX 路径统一（尾斜杠、大小写）后比较，对齐 DSH 的 canonical(cwd) 判定。 */
-function canonicalPath(p: string): string {
-  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-}
-
-/** 距 updatedAt 的友好相对时间。 */
-function relativeTime(updatedAt: number): string {
-  const min = Math.floor((Date.now() - updatedAt) / 60000);
-  if (min < 1) return "刚刚";
-  if (min < 60) return `${min} 分钟前`;
-  const hour = Math.floor(min / 60);
-  if (hour < 24) return `${hour} 小时前`;
-  const day = Math.floor(hour / 24);
-  return `${day} 天前`;
-}
-
-/**
- * 把一条 DSH 会话摘要映射为会话行。DSH 列表不含标题：空白会话显示「新会话」，
- * 其余用占位「会话 <id 短片段>」；若该会话有**自定义标题**（dasep_session_meta.user_title，
- * 侧栏改名写入），优先显示自定义标题。
- */
-function rowOf(
-  s: SessionListItem,
-  userTitle: string | null,
-): SessionRowItem & { cwd?: string } {
-  return {
-    id: s.sessionId,
-    cwd: s.cwd,
-    title: sessionDisplayTitle(s.sessionId, { userTitle, blank: s.blank }),
-    time: relativeTime(s.updatedAt),
-    updatedAt: s.updatedAt,
-    // 右侧状态位（运行中转圈 / 未读绿点 / 正常时间）：由活动状态 store 统一裁决。
-    state: resolveSessionRowState(s.sessionId, s.updatedAt, s.running),
-  };
-}
 
 const log = uiLogger("dasep-ui.workspace-sidebar");
-
-/** 删除/归档失败文案：已知错误码转稳定中文，其余透出（含后端 message 便于排查）。 */
-function archiveFriendlyError(e: unknown): string {
-  if (typeof e === "object" && e !== null && "code" in e) {
-    const code = (e as { code?: string }).code;
-    if (code === "workspace/session-active") return "该会话正在运行，无法删除（请先停止后再试）";
-    if (code === "session/not-found") return "删除失败：会话不存在或已被删除";
-    if (code === "INVALID_SESSION_ID") return "删除失败：会话标识非法";
-    if (code === "DASEP_SESSION_DELETE_ERROR") return "删除失败：会话未能完整清理";
-    // 并发/多进程冲突类（session/writer-held 等）——转可读中文，别把底层码透给用户。
-    const known = describeRpcError(e);
-    if (known !== null) return `删除失败：${known}`;
-  }
-  const raw = e instanceof Error ? e.message : String(e);
-  return raw.startsWith("dsh rpc") ? `删除失败：${raw}` : raw;
-}
 
 export default function AiSidebarWorkspaces({
   onOpenChat,
@@ -112,27 +49,16 @@ export default function AiSidebarWorkspaces({
   const { workspaces, selectPath, default: defaultWs } = useWorkspace();
   const rpc = createRpcClient();
 
-  // 会话列表来自共享 store（侧栏 / 浮层同一份数据，删除/置顶/改名后两边一起刷新）。
-  const { sessions: rawSessions, metaRows, archivedIds } = useSessionList();
-  // 会话活动状态（谁在跑 / 谁跑完没看）：revision 变化时重算每行的状态位。
-  const activity = useSessionActivity();
-  const metaBy = useMemo(() => new Map(metaRows.map((m) => [m.session_id, m])), [metaRows]);
-  // 过滤 DSH 已归档会话（删除 = 归档，重启后以 workspace/follow 的归档集合为准，不重现）。
-  const archivedSet = useMemo(() => new Set(archivedIds), [archivedIds]);
-  const sessions = useMemo(
-    () => {
-      // activity.revision 只是「重算触发器」：已读水位 / 当前会话变化时，每行状态位要跟着重算。
-      void activity.revision;
-      return rawSessions
-        .filter((s) => !archivedSet.has(s.sessionId))
-        .map((s) => rowOf(s, metaBy.get(s.sessionId)?.user_title ?? null));
-    },
-    [rawSessions, archivedSet, metaBy, activity.revision],
-  );
-  const pinned = useMemo(() => metaRows.filter((m) => m.pinned === 1).map((m) => m.session_id), [metaRows]);
+  // 会话列表 + 动作（置顶/改名/归档/删除/继续）统一来自共享 hook。
+  const s = useSidebarSessions({
+    where: "components/AiSidebarWorkspaces.tsx",
+    currentSessionId,
+    onOpenChat,
+    onOpenHome,
+    onOpenNewSession,
+  });
+  const { byWorkspace, pinned } = s;
 
-  // 「置顶任务」组恒在最上面，默认**折叠**（展开与否是用户自己的选择）。
-  const [pinnedCollapsed, setPinnedCollapsed] = useState(true);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [menuFor, setMenuFor] = useState<string | null>(null);
   // 「…」浮层的定位锚点（被点的那个按钮）：侧栏是 overflow 滚动容器，
@@ -142,29 +68,9 @@ export default function AiSidebarWorkspaces({
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   // 待确认移除的工作空间 id：非空时弹出确认框。
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
-  // 待确认删除的会话 id：非空时弹出删除确认框（真删除，不可恢复）。
-  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
   // 工作空间默认全部折叠，只展开排序第一的（即最近有会话的那个）；仅首次到达时初始化一次，
   // 之后顺序变化不复位（不打断用户当前的展开状态）。
   const collapsedSeeded = useRef(false);
-
-  const byWorkspace = useMemo(() => {
-    const map = new Map<string, (SessionRowItem & { cwd?: string })[]>();
-    for (const s of sessions) {
-      if (!s.cwd) continue;
-      const key = canonicalPath(s.cwd);
-      const list = map.get(key);
-      if (list) list.push(s);
-      else map.set(key, [s]);
-    }
-    return map;
-  }, [sessions]);
-
-  const byId = useMemo(() => {
-    const map = new Map<string, SessionRowItem & { cwd?: string }>();
-    for (const s of sessions) map.set(s.id, s);
-    return map;
-  }, [sessions]);
 
   /** 侧栏实际展示的工作空间（排除本次已移除的）。 */
   const visibleWorkspaces = useMemo(
@@ -210,14 +116,8 @@ export default function AiSidebarWorkspaces({
   useEffect(() => {
     if (collapsedSeeded.current || workspaceWithSessions.length === 0) return;
     collapsedSeeded.current = true;
-    setCollapsed(
-      Object.fromEntries(workspaceWithSessions.map((w, i) => [w.workspaceId, i !== 0])),
-    );
+    setCollapsed(Object.fromEntries(workspaceWithSessions.map((w, i) => [w.workspaceId, i !== 0])));
   }, [workspaceWithSessions]);
-
-  const pinnedSessions = pinned
-    .map((id) => byId.get(id))
-    .filter((s): s is SessionRowItem & { cwd?: string } => s !== undefined);
 
   const findWorkspace = (workspaceId: string) =>
     workspaces.find((w) => w.workspaceId === workspaceId);
@@ -230,199 +130,12 @@ export default function AiSidebarWorkspaces({
   const hasSessions = (ws: { path: string }) =>
     (byWorkspace.get(canonicalPath(ws.path))?.length ?? 0) > 0;
 
-  const togglePin = (id: string) => {
-    const next = !pinned.includes(id);
-    log.debug(next ? "置顶会话" : "取消置顶会话", {
-      op: "update",
-      where: "components/AiSidebarWorkspaces.tsx#togglePin",
-      fields: { sessionId: id },
-    });
-    // 乐观更新共享 store（侧栏/浮层同时生效），持久化到 dasep_session_meta；失败回滚。
-    setSessionLocallyPinned(id, next);
-    rpc
-      .setSessionPinned(id, next)
-      .catch((err: unknown) => {
-        log.error("置顶持久化失败，回滚本地状态", { op: "update", where: "components/AiSidebarWorkspaces.tsx#togglePin", fields: errorFields(err, { sessionId: id }) });
-        setSessionLocallyPinned(id, !next);
-      });
-  };
-
-  const renameSession = (id: string, title: string) => {
-    log.debug("重命名会话", {
-      op: "update",
-      where: "components/AiSidebarWorkspaces.tsx#renameSession",
-      fields: { sessionId: id, title },
-    });
-    // 乐观更新显示名，持久化到 dasep_session_meta.user_title；失败重新拉取。
-    setSessionLocallyTitle(id, title);
-    rpc
-      .setSessionTitle(id, title)
-      .catch((err: unknown) => {
-        log.error("重命名持久化失败，重新拉取", { op: "update", where: "components/AiSidebarWorkspaces.tsx#renameSession", fields: errorFields(err, { sessionId: id }) });
-        void refreshSessionList();
-      });
-  };
-
-  /**
-   * 打开会话对应的聊天：先把它所在的工作空间设为当前（selectPath，仅内存指针），
-   * 并展开侧栏该工作空间组，再打开聊天页由 useChatSession follow 加载历史。
-   */
+  /** 打开会话：切工作空间 + 跳聊天页（hook），并**展开侧栏该工作空间组**。 */
   const openChatIn = (sid?: string) => {
-    if (sid) {
-      const s = byId.get(sid);
-      if (s?.cwd) {
-        selectPath(s.cwd);
-        const ws = workspaces.find((w) => canonicalPath(w.path) === canonicalPath(s.cwd!));
-        if (ws) setCollapsed((c) => ({ ...c, [ws.workspaceId]: false }));
-        log.debug("打开会话（切换工作空间）", {
-          op: "open",
-          where: "components/AiSidebarWorkspaces.tsx#openChatIn",
-          fields: { sessionId: sid, cwd: s.cwd },
-        });
-      }
-    }
-    onOpenChat(sid);
-  };
-
-  /** 删除会话（侧栏）：二次确认后真删（不可恢复）。 */
-  /** 归档会话（侧栏）：去掉二次确认，直接归档并弹「可撤销」提示（撤销归档保留）。 */
-  const archiveSession = (id: string) => {
-    setMenuFor(null);
-    void doArchiveSession(id);
-  };
-
-  /** 删除会话（侧栏）：二次确认后真删（不可恢复）。 */
-  const removeSession = (id: string) => {
-    setMenuFor(null);
-    setConfirmDeleteSessionId(id);
-    log.info("请求删除会话（待二次确认）", {
-      op: "delete",
-      where: "components/AiSidebarWorkspaces.tsx#removeSession",
-      fields: { sessionId: id, title: byId.get(id)?.title ?? null },
-    });
-  };
-
-  /**
-   * 会话级「新会话中继续」：把整个会话 fork 到新会话并打开。
-   *
-   * 与聊天窗消息级入口共用 fork 领域模块（`forkSessionWithTitle`），
-   * 这里不传 atSeq → 继承源会话最近完成回合前缀（整个会话语义）；
-   * 新会话继承源 cwd（同一工作空间、列表排最前），标题按「原标题（分支）」派生。
-   */
-  const continueSession = (id: string) => {
-    setMenuFor(null);
-    void doContinueSession(id);
-  };
-
-  const doContinueSession = async (id: string) => {
-    const target = sessions.find((s) => s.id === id);
-    log.debug("新会话中继续（会话级）", {
-      op: "fork",
-      where: "components/AiSidebarWorkspaces.tsx#doContinueSession",
-      fields: { sessionId: id, cwd: target?.cwd ?? null },
-    });
-    try {
-      const childId = await forkSessionWithTitle(rpc, id);
-      void refreshSessionList();
-      onOpenChat(childId);
-      toast("已在新会话中继续", { kind: "success" });
-    } catch (e) {
-      log.warn("新会话中继续失败（会话级）", {
-        op: "fork",
-        where: "components/AiSidebarWorkspaces.tsx#doContinueSession",
-        fields: errorFields(e, { sessionId: id }),
-      });
-      toast("新会话中继续失败，请重试", { kind: "error" });
-    }
-  };
-
-  /** 归档会话：先 workspace/archiveSession 成功（stopActivity 停止其运行工作）→ 再本地移除；
-   *  失败时列表不动 + 带错误码提示，绝不「假成功」（否则重启后会话复活）。 */
-  const doArchiveSession = async (id: string) => {
-    const target = sessions.find((s) => s.id === id);
-    log.debug("归档会话", {
-      op: "archive",
-      where: "components/AiSidebarWorkspaces.tsx#doArchiveSession",
-      fields: { sessionId: id, cwd: target?.cwd ?? null, stopActivity: true },
-    });
-    try {
-      // stopActivity: true = 归档即停止其运行工作（对齐官方「停止并归档」语义），
-      // 运行中的会话不再被 workspace/session-active 拒绝。
-      await rpc.archiveSession(id, { stopActivity: true });
-      // 后端已 durable 落盘，本地再从共享 store 移除并登记进归档集合（侧栏/浮层同时消失）。
-      markSessionLocallyDeleted(id);
-      // 归档的是当前打开的会话 → 跳回新建会话页（App 把 session 置 null，聊天页据此新建）。
-      if (id === currentSessionId) onOpenNewSession();
-      toast("已归档，你可以撤销", {
-        kind: "success",
-        action: {
-          label: "撤销",
-          onClick: () => {
-            rpc.unarchiveSession(id)
-              .then(() => {
-                // 本地先从归档集合移除（对称于 markSessionLocallyDeleted），
-                // 不依赖 workspace/follow 帧；再刷新列表兜底。
-                markSessionLocallyRestored(id);
-                void refreshSessionList();
-              })
-              .catch((err: unknown) => {
-                log.warn("撤销归档失败", { op: "unarchive", where: "components/AiSidebarWorkspaces.tsx", fields: errorFields(err, { sessionId: id }) });
-                toast("撤销归档失败", { kind: "error" });
-              });
-          },
-        },
-      });
-    } catch (err: unknown) {
-      log.warn("归档会话失败", {
-        op: "archive",
-        where: "components/AiSidebarWorkspaces.tsx#doArchiveSession",
-        fields: errorFields(err, { sessionId: id }),
-      });
-      toast(archiveFriendlyError(err), { kind: "error" });
-    }
-  };
-
-  /** 真删除会话：host/dasep-session-delete 桥编排（DSH 停止并归档 → 删磁盘文件 → 清缓存 → 清元数据）；
-   *  成功 → 本地移除（登记进归档集合，与 DSH 归档集合一致，重启不重现）；失败 → 列表不动 + 带错误码提示。 */
-  const doRemoveSession = async (id: string) => {
-    const target = sessions.find((s) => s.id === id);
-    const startedAt = Date.now();
-    log.info("删除会话：开始（已二次确认，走宿主编排桥）", {
-      op: "delete",
-      where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
-      fields: {
-        sessionId: id,
-        cwd: target?.cwd ?? null,
-        isCurrent: id === currentSessionId,
-        channel: "dasep-session/delete",
-      },
-    });
-    try {
-      // 宿主编排：stopActivity 停止运行工作 + 归档 + 删文件 + 清缓存 + 清元数据（幂等）。
-      await rpc.deleteSession(id);
-      log.info("删除会话：宿主桥返回成功", {
-        op: "delete",
-        where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
-        fields: { sessionId: id, elapsedMs: Date.now() - startedAt },
-      });
-      // 后端已 durable 落盘，本地再从共享 store 移除并记墓碑（侧栏/浮层同时消失；
-      // 墓碑防 DSH 重启前的僵尸记录经 refresh 复活 —— 见 sessionListStore.markSessionDeleted）。
-      markSessionDeleted(id);
-      // 删除的是当前打开的会话 → 跳回首页（不再自动新建会话）。
-      if (id === currentSessionId) onOpenHome();
-      log.info("删除会话：完成（本地列表已移除）", {
-        op: "delete",
-        where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
-        fields: { sessionId: id, jumpedHome: id === currentSessionId, elapsedMs: Date.now() - startedAt },
-      });
-      toast("已删除对话", { kind: "success" });
-    } catch (err: unknown) {
-      log.warn("删除会话失败", {
-        op: "delete",
-        where: "components/AiSidebarWorkspaces.tsx#doRemoveSession",
-        fields: errorFields(err, { sessionId: id, elapsedMs: Date.now() - startedAt }),
-      });
-      toast(archiveFriendlyError(err), { kind: "error" });
+    const row = s.openChatIn(sid);
+    if (row?.cwd) {
+      const ws = workspaces.find((w) => canonicalPath(w.path) === canonicalPath(row.cwd!));
+      if (ws) setCollapsed((c) => ({ ...c, [ws.workspaceId]: false }));
     }
   };
 
@@ -532,41 +245,6 @@ export default function AiSidebarWorkspaces({
         </button>
       </div>
       <div ref={wsWrapRef} className={shell.wsWrap}>
-        <div className={shell.wsGroup}>
-          <div
-            className={pinnedCollapsed ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
-            onClick={() => setPinnedCollapsed((v) => !v)}
-          >
-            <span className={shell.wsIc}>
-              <IconPin />
-            </span>
-            <span className={shell.wsN}>置顶任务</span>
-            <IconCaret />
-          </div>
-          {!pinnedCollapsed && (
-            <div className={shell.wsBody}>
-              {pinnedSessions.length === 0 ? (
-                <div className={shell.wsEmpty}>暂无置顶任务</div>
-              ) : (
-                pinnedSessions.map((s) => (
-                  <SessionRow
-                    key={s.id}
-                    session={s}
-                    pinned
-                    active={currentSessionId === s.id}
-                    onOpenChat={openChatIn}
-                    onTogglePin={() => togglePin(s.id)}
-                    onRename={(t) => renameSession(s.id, t)}
-                    onArchive={() => archiveSession(s.id)}
-                    onDelete={() => removeSession(s.id)}
-                    onContinue={() => continueSession(s.id)}
-                  />
-                ))
-              )}
-            </div>
-          )}
-        </div>
-
         {workspaceWithSessions.map((ws) => (
           <div className={shell.wsGroup} key={ws.workspaceId}>
             <div
@@ -633,18 +311,18 @@ export default function AiSidebarWorkspaces({
             </div>
             {!collapsed[ws.workspaceId] && (
               <div className={shell.wsBody}>
-                {(byWorkspace.get(canonicalPath(ws.path)) ?? []).map((s) => (
+                {(byWorkspace.get(canonicalPath(ws.path)) ?? []).map((row) => (
                   <SessionRow
-                    key={s.id}
-                    session={s}
-                    pinned={pinned.includes(s.id)}
-                    active={currentSessionId === s.id}
+                    key={row.id}
+                    session={row}
+                    pinned={pinned.includes(row.id)}
+                    active={currentSessionId === row.id}
                     onOpenChat={openChatIn}
-                    onTogglePin={() => togglePin(s.id)}
-                    onRename={(t) => renameSession(s.id, t)}
-                    onArchive={() => archiveSession(s.id)}
-                    onDelete={() => removeSession(s.id)}
-                    onContinue={() => continueSession(s.id)}
+                    onTogglePin={() => s.togglePin(row.id)}
+                    onRename={(t) => s.renameSession(row.id, t)}
+                    onArchive={() => s.archiveSession(row.id)}
+                    onDelete={() => s.requestDelete(row.id)}
+                    onContinue={() => s.continueSession(row.id)}
                   />
                 ))}
               </div>
@@ -673,24 +351,20 @@ export default function AiSidebarWorkspaces({
         />
       )}
 
-      {confirmDeleteSessionId && (
+      {s.deleteTargetId !== null && (
         <ConfirmDialog
           title="删除对话"
           description={
             <>
               确定要删除对话「
-              <strong>{byId.get(confirmDeleteSessionId)?.title ?? ""}</strong>
+              <strong>{s.deleteTarget?.title ?? ""}</strong>
               」吗？删除后该对话的本地记录将不可恢复。
             </>
           }
           confirmText="删除"
           danger
-          onConfirm={() => {
-            const id = confirmDeleteSessionId;
-            setConfirmDeleteSessionId(null);
-            void doRemoveSession(id);
-          }}
-          onCancel={() => setConfirmDeleteSessionId(null)}
+          onConfirm={s.confirmDelete}
+          onCancel={s.cancelDelete}
         />
       )}
     </>

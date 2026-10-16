@@ -1,9 +1,11 @@
 import { ICONS } from "../icons";
+// 产品线图标（`systemCode` → 矢量图标）在展示层：见该文件头「为什么单独一个文件」
+import { systemIcon } from "../systemIcons";
 import styles from "../../styles/library.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import type { QuoteAskPayload } from "../../store/quoteAsk";
-import type { ReflectModuleNode, ReflectSystemNode, ReflectViewNode } from "dasep-common";
-import { capabilityLabel, REFLECT_COUNTS, iconOf, type RfActive } from "../../../data/reflect";
+import type { LocatedView, ReflectModuleNode, ReflectSystemNode, ReflectViewNode } from "dasep-common";
+import { capabilityLabel, REFLECT_COUNTS, searchViews, type RfActive } from "../../../data/reflect";
 
 interface FilteredSys {
   sys: ReflectSystemNode;
@@ -14,42 +16,33 @@ interface FilteredSys {
 }
 
 /**
- * 按搜索词过滤系统树：命中系统名→整棵保留；命中模块名→保留该模块全部表单；否则按表单名过滤。
+ * 把「命中的表单」按系统 / 模块分回三级结构（左树要的是树，`searchViews` 给的是拍平行）。
+ *
+ * ★ **匹配规则不在这里** —— 一律交给 `data/reflect.ts#searchViews()`（= `dasep-common` 的
+ * `searchViews`），与聊天输入框 `#` 检索**共用同一个方法**；本函数只负责**分组**，
+ * 免得「左树搜得到、`#` 搜不到」这种口径分叉。
  *
  * ⚠️ 字段名一律用 **DTO 原名**（`instanceName` / `moduleId` / `title`）—— 页面不再有
  * `RfSystem` 那层「改名投影」（`id` / `name`），见 `data/reflect.ts` 文件头。
  */
-function filterSystems(systems: readonly ReflectSystemNode[], kw: string): FilteredSys[] {
-  if (!kw) {
-    return systems.map((sys) => ({
-      sys,
-      mods: sys.modules.length > 0 ? sys.modules : null,
-      bizs: sys.modules.length > 0 ? null : (sys.views ?? []),
-    }));
-  }
+function groupHits(systems: readonly ReflectSystemNode[], hits: readonly LocatedView[]): FilteredSys[] {
   const out: FilteredSys[] = [];
   for (const sys of systems) {
-    if (sys.instanceName.toLowerCase().includes(kw)) {
-      out.push({
-        sys,
-        mods: sys.modules.length > 0 ? sys.modules : null,
-        bizs: sys.modules.length > 0 ? null : (sys.views ?? []),
-      });
-      continue;
-    }
+    // 命中项按系统归拢；树序不变（`searchViews` 保持树里的顺序）
+    const own = hits.filter((h) => h.system.connectorId === sys.connectorId);
+    if (own.length === 0) continue;
     if (sys.modules.length > 0) {
-      const mods = sys.modules
-        .map((m) =>
-          m.name.toLowerCase().includes(kw)
-            ? m
-            : { ...m, views: m.views.filter((v) => v.title.toLowerCase().includes(kw)) },
-        )
-        .filter((m) => m.views.length > 0);
-      if (mods.length > 0) out.push({ sys, mods, bizs: null });
+      const mods: ReflectModuleNode[] = [];
+      for (const mod of sys.modules) {
+        const views = own.filter((h) => h.module?.moduleId === mod.moduleId).map((h) => h.view);
+        if (views.length > 0) mods.push({ moduleId: mod.moduleId, name: mod.name, views });
+      }
+      // 命中系统名时整棵都在；否则模块可能被过滤空 ⇒ 空模块不展示（与树的口径一致）
+      if (mods.length === 0) continue;
+      out.push({ sys, mods, bizs: null });
       continue;
     }
-    const bizs = (sys.views ?? []).filter((v) => v.title.toLowerCase().includes(kw));
-    if (bizs.length > 0) out.push({ sys, mods: null, bizs });
+    out.push({ sys, mods: null, bizs: own.map((h) => h.view) });
   }
   return out;
 }
@@ -87,8 +80,8 @@ export default function ReflectSidebar({
   /** 引用提问：把该表单交接给新建会话（只带表单名，不含数据）。 */
   onQuoteAsk: (payload: QuoteAskPayload) => void;
 }) {
-  const kw = search.trim().toLowerCase();
-  const visible = filterSystems(systems, kw);
+  // ★ 匹配交给共用方法（`data/reflect.ts#searchViews`），本件只把结果分回三级结构
+  const visible = groupHits(systems, searchViews(systems, search));
   const sbRef = useAutoScrollbar<HTMLDivElement>();
 
   return (
@@ -139,7 +132,7 @@ export default function ReflectSidebar({
                 onClick={() => onToggle(sys.connectorId)}
               >
                 <div className={styles.lbGroupToggle}>
-                  <span className={styles.lbNavIc}>{ICONS[iconOf(sys.systemCode)]}</span>
+                  <span className={styles.lbNavIc}>{systemIcon(sys.systemCode)}</span>
                   <span className={styles.lbNavText} title={sys.instanceName}>
                     {sys.instanceName}
                   </span>

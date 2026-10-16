@@ -491,6 +491,13 @@
 // （描边在两侧自然接续，之间由输入框自身的上边框充当分隔线，同「引用回复」条的处理）。
 .page.page[data-attach] {
   --composer-tr: 0px;
+
+  // 附件横条是悬浮的（绝对定位、不占布局高度），原样会盖住历史区底部最后一条消息。
+  // 给 .composer-wrap 顶出与横条等高的外边距 → 上方 .zone（历史区）被压矮，历史内容整体上移。
+  // 横条底边贴输入框上沿、顶边比 wrap 的边框顶沿还高出 (railH - composer-pt)，故外边距取这个差值。
+  .composer-wrap {
+    margin-top: calc(var(--attach-rail-h) - var(--composer-pt, 12px));
+  }
 }
 
 .disclaimer {

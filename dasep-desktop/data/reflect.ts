@@ -9,14 +9,18 @@
  * | `REFLECT_SYSTEMS` | `readonly ReflectSystemNode[]` | 同上（`REFLECT_TREE.systems` 原样转发） |
  * | `businessAccess(viewId)` | `ViewAccess` | `AuthorizedAssetsDto` + 目录，本地求值 |
  * | `specOfViewId(viewId)` | `ResourceSpec` | 表单契约目录 |
+ * | `searchViews(systems, kw)` | `readonly LocatedView[]` | **左树过滤 / 聊天 `#` 检索共用**（转出 common） |
  *
  * ⚠️ 上一版那层 `RfSystem` / `RfModule` / `RfBusiness` 投影**已删除**（2026-10-15，用户拍板）：
  * 它把 `ReflectViewNode.title` 改名成 `name`、`connectorId` 改名成 `id`，纯粹是自造平行结构 ——
  * 接云端时反而是负担。现在左树组件**直接吃 `ReflectSystemNode[]`**。
  *
  * ⚠️ **本地只剩两类东西，都不是数据**：
- *  1. `iconOf()` / `scopeLabel()` —— 产品线图标映射与中文文案（展示层的事）；
+ *  1. `scopeLabel()` —— 数据范围的中文文案；
  *  2. `RfActive` —— 页面选中态。
+ *
+ * ⚠️ 产品线图标映射（原 `iconOf()`）**已搬到 `src/components/systemIcons.tsx`** ——
+ * 它是纯展示层的事，而且 `chat/HashMenu` 要用却**不能**引本文件（会拖 mock 进聊天主包）。
  *
  * ⚠️ 本文件目前**同步返回 mock**；接云端时把它改成 async 取数（`REFLECT_TREE` / `SPECS` /
  * `ASSETS` / `CURRENT_SCOPE` 各对应一个端点），组件侧只在挂载处加一次 loading —— 形状不变。
@@ -49,6 +53,24 @@ export { capabilityLabel } from './permission-catalog.ts'
 
 /** `viewId` → 该表单的 `ResourceSpec`（右侧渲染的唯一契约来源）。 */
 export { specOfViewId } from './permission-catalog.ts'
+
+/**
+ * ★★ **表单检索** —— 「全域数映」左树过滤 与 聊天输入框 `#` 检索**共用的唯一方法**。
+ *
+ * 就是 `dasep-common` 的 `searchViews()`，此处只做**转出**：两处都从这个名字取，
+ * 入口只有一个，不会出现「各写一套匹配、规则悄悄分叉」。
+ *
+ * 匹配口径：命中 `instanceName`（系统）/ `name`（模块）/ `title`（表单）任一层都算，
+ * **命中上层则整棵保留**；空关键词 = 列全部。返回的是**树里的叶子**（带完整归属），
+ * 所以「检不到 = 没授权」—— 与左树看到的范围完全一致。
+ *
+ * ```ts
+ * searchViews(REFLECT_SYSTEMS, '用友')   // 整系统
+ * searchViews(REFLECT_SYSTEMS, '总账')   // 命中模块名 ⇒ 该模块全部表单
+ * searchViews(REFLECT_SYSTEMS, '凭证')   // 命中表单名
+ * ```
+ */
+export { searchViews } from 'dasep-common/permission-approval'
 
 /** 页面选中态 —— **只认 `viewId`**（系统 / 模块只负责展开，不产生选中态）。 */
 export interface RfActive {
@@ -87,21 +109,6 @@ export const REFLECT_COUNTS = {
     modules: TREE_COUNTS.modules,
     businesses: TREE_COUNTS.views,
 } as const
-
-/** 产品线（`systemCode`）→ 图标（`ICONS` 的键）。★ 本地展示映射，**不是数据**。 */
-const ICON_BY_SYSTEM: Readonly<Record<string, string>> = {
-    yonyou: 'db',
-    oa: 'filetext',
-    feishu: 'chat',
-    dingtalk: 'bell',
-    kingdee: 'chart',
-    wecom: 'merge',
-}
-
-/** 取某系统在图上的图标键（认不出的产品线回落 `db`）。 */
-export function iconOf(systemCode: string): string {
-    return ICON_BY_SYSTEM[systemCode] ?? 'db'
-}
 
 /** 数据范围的人话（页面顶栏提示用）。★ 本地文案，**不属于契约**。 */
 export function scopeLabel(scope: DataScope | undefined): string | undefined {

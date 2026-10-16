@@ -66,7 +66,6 @@ export default function Layout({
         <Topbar
           onMenu={() => setDrawerOpen(true)}
           onOpenSettings={onOpenSettings}
-          onOpenHome={onOpenHome}
           onOpenReflect={onOpenReflect}
           onOpenChat={onOpenChat}
         />

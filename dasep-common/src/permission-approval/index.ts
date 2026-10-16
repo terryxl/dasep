@@ -12,7 +12,7 @@
  * | `approval-task.types.ts` | `ApprovalSubject` / `ApprovalTask` | **审的是什么、单据长什么样**（跨天落盘） |
  * | `approval-policy.dto.ts` | `ApprovalPolicyDto` | 审批策略的 wire 报文 |
  * | `reflect-tree.dto.ts` | `ReflectTreeDto` | 全域数映左树（**派生视图**） |
- * | `asset-eval.ts` | `evalAssets` / `viewAccess` / `buildReflectTree` / `locateView` | **把上面几份数据算成树与读面**（纯函数；云端下发树时用不到） |
+ * | `asset-eval.ts` | `evalAssets` / `viewAccess` / `buildReflectTree` / `locateView` / **`searchViews`** | **把上面几份数据算成树与读面**（纯函数；云端下发树时用不到） |
  *
  * ## ★ 与 `src/permission/` 不是一回事（别合）
  *

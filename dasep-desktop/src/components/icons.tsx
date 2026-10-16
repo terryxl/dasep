@@ -1,7 +1,11 @@
 import type { ReactNode } from "react";
 
-/** 统一 SVG 封装：24 视口描边图标，尺寸由宿主 CSS 控制（如 .nav-item svg / .icon-btn svg）。 */
-function Svg({ children, sw = 2 }: { children: ReactNode; sw?: number }) {
+/**
+ * 统一 SVG 封装：24 视口描边图标，尺寸由宿主 CSS 控制（如 .nav-item svg / .icon-btn svg）。
+ *
+ * 导出是为了让**专题图标文件**复用同一套观感 —— 目前只有 `systemIcons.tsx`（三方产品线图标）。
+ */
+export function Svg({ children, sw = 2 }: { children: ReactNode; sw?: number }) {
   return (
     <svg
       viewBox="0 0 24 24"

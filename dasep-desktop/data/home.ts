@@ -8,9 +8,10 @@ export interface TopNavItem {
   icon: string;
 }
 
-/** 顶部主导航（9 项），icon 对应 components/icons.tsx 的 ICONS 键。 */
+/** 顶部主导航（8 项），icon 对应 components/icons.tsx 的 ICONS 键。
+ *  2026-10-16 去掉「首页」项：桌面侧栏与移动端抽屉都已有「首页」导航行，
+ *  顶栏这一段只留业务页签（默认不高亮任何一项）。 */
 export const topNav: TopNavItem[] = [
-  { id: "home", label: "首页", icon: "house" },
   { id: "favorites", label: "全域数映", icon: "bookmark" },
   { id: "approval", label: "业务审批", icon: "shield" },
   { id: "form", label: "业务辅助填报", icon: "filetext" },
@@ -88,26 +89,6 @@ export const approvalOut: ApprovalItem[] = [
     status: "doing",
   },
 ];
-
-/** 侧栏 · 业务审批卡片（7 条） */
-export interface ApprSideItem {
-  title: string;
-  tag: string;
-  type: TagType;
-}
-
-export const sidebarApprovals: ApprSideItem[] = [
-  { title: "起草供应商催款函", tag: "写操作", type: "write" },
-  { title: "删除过期库存记录 236 条", tag: "写操作", type: "write" },
-  { title: "批量更新供应商主数据", tag: "连接器", type: "conn" },
-  { title: "导出《9 月费用明细》", tag: "导出", type: "export" },
-  { title: "调整客户信用额度上限", tag: "写操作", type: "write" },
-  { title: "同步跨境电商订单至总账", tag: "连接器", type: "conn" },
-  { title: "重置成员数据访问范围", tag: "写操作", type: "write" },
-];
-
-/** 侧栏 · 徽章数字 */
-export const approvalSideCount = 5;
 
 /** 快捷指令行（chips） */
 export const quickCommands: string[] = [

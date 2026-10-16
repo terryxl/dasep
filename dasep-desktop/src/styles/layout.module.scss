@@ -382,23 +382,14 @@
   border: none;
   padding: 0; // 卡片自带的内边距去掉，交给内部滚动区。
 }
-// 应用卡片同款，去边框圆角融入侧栏。
-.nav-card.appr-card {
-  margin: 0;
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  padding: 0;
-}
 .card-t1 {
   font-size: 13.5px; // 与导航项字号一致。
-  color: var(--text-strong); // 标题用更强对比色。
-  // 标题行带上下分隔线，与工作空间 .ws-root 一致。
+  color: var(--nav-text); // 与「自动化 / 资料库」等导航行同色（2026-10-16 用户要求，原 --text-strong 偏亮）。
+  // 无底色、无上下分隔线（2026-10-16 用户要求）：标题行与侧栏底融成一片，
+  // 只靠字号/字重拉开层级（与下方列表的滚动区之间也不再画线）。
   width: 100%;
   border-radius: 0;
-  background: var(--strip-bg);
-  border-top: 1px solid var(--line-soft);
-  border-bottom: 1px solid var(--line-soft);
+  background: transparent;
   padding: 9px 10px;
   letter-spacing: 0;
   display: flex;
@@ -435,13 +426,15 @@
   color: var(--text);
 }
 .nav-item.active {
-  background: var(--card);
+  // 选中态**不铺底色**（2026-10-16 用户要求）：靠强对比文字 + 左侧品牌竖条指示，
+  // 与「置顶任务 / 工作空间」标题行的无底色口径一致。
+  background: transparent;
   color: var(--text-strong);
   font-weight: 600;
 }
-// 激活项 hover 换底色。
+// 激活项 hover：与普通项同一档淡底（选中项自身不铺底色）。
 .nav-item.active:hover {
-  background: var(--nav-active-hover);
+  background: var(--white-04);
 }
 // 激活左侧品牌色竖条指示。
 .nav-item.active::before {
@@ -458,33 +451,6 @@
   width: 17px;
   height: 17px;
   flex-shrink: 0;
-}
-// 新建会话按钮（右侧胶囊）。
-.nav-new-chat {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-  padding: 4px 10px;
-  border-radius: 20px;
-  border: none;
-  background: var(--brand-grad);
-  color: var(--on-accent);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  cursor: pointer;
-  transition: filter 0.15s, box-shadow 0.15s;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
-}
-.nav-new-chat svg {
-  width: 13px;
-  height: 13px;
-}
-.nav-new-chat:hover {
-  filter: brightness(1.12);
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
 }
 // 右侧数字角标（如未读计数）。
 .nav-badge {
@@ -666,10 +632,10 @@
 .nav-item.ws-root {
   width: 100%;
   border-radius: 0;
-  color: var(--text-strong); // 标题用强对比色。
-  background: var(--strip-bg);
-  border-top: 1px solid var(--line-soft);
-  border-bottom: 1px solid var(--line-soft);
+  // 与「自动化 / 资料库」等导航行同色（2026-10-16 用户要求）。
+  color: var(--nav-text);
+  // 无底色、无上下分隔线（2026-10-16 用户要求，与「置顶任务」标题行一致）。
+  background: transparent;
   cursor: default; // 标题不可点。
 }
 /* 「工作空间」标题右侧朝右箭头：可点 → 打开聊天窗口 */
@@ -1027,74 +993,75 @@
   padding: 5px 8px;
   text-align: center;
 }
-// 应用列表滚动区：5 项 × 19 + gap2 + 下 6 = 180 封顶，超出滚动。
-// 与工作空间列表同风格，缩进对齐。
-.appr-wrap {
+// ============ 置顶任务卡片（2026-10-16 从「工作空间」卡片里挪出，顶上原「业务审批」卡片的位置） ============
+// 标题行复用 .card-t1（与其它卡片标题同款：strip 底 + 上下分隔线），这里只加折叠交互与箭头。
+.pin-head {
+  cursor: pointer;
+}
+// 标题名吃掉剩余宽度 → 条数角标与折叠箭头一起贴到行尾（无置顶时箭头也在最右）。
+.pin-head .card-t1-name {
+  flex: 1;
+}
+.pin-head:hover {
+  color: var(--text);
+}
+// 折叠箭头：展开朝下、折叠转 90° 朝右（与 .ws-head.collapsed 同规则）。
+// 放在 .card-t1 svg（17px）之后覆盖尺寸，避免箭头被放大。
+.pin-head :global(.caret) {
+  width: 13px;
+  height: 13px;
+  color: var(--text-3);
+}
+.pin-head.collapsed :global(.caret) {
+  transform: rotate(-90deg);
+}
+// 置顶条数（复用 .nav-badge 的角标样式，只在标题行里贴右）。
+.pin-head .nav-badge {
+  margin-left: auto;
+}
+// 置顶任务滚动区：**最多显示 5 条**，超出在卡片内滚动。
+// 5 行（会话行 ~34px）+ 4 × 2px 间距 + 上下留白 6px ≈ 180，与工作空间列表同风格。
+.pin-wrap {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 2px 0 4px 14px; // 与工作空间列表对齐缩进。
+  padding: 2px 2px 4px;
   max-height: 180px;
   overflow-y: auto;
   scrollbar-gutter: stable;
   letter-spacing: var(--ls-text); // 列表文字间距统一（全局令牌）。
 }
-// 应用 / 工作空间滚动条：透明，悬浮时（data-sb=on）显示 3px 细条。
+// 置顶 / 工作空间滚动条：透明，悬浮时（data-sb=on）显示 3px 细条。
 // 卡片区域底色用 var(--bg)，与侧栏 #111215 一致。
-.appr-wrap,
+.pin-wrap,
 .ws-wrap {
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
 }
-.appr-wrap[data-sb="on"],
+.pin-wrap[data-sb="on"],
 .ws-wrap[data-sb="on"] {
   scrollbar-color: var(--sb-thumb-side) transparent;
 }
-.appr-wrap::-webkit-scrollbar,
+.pin-wrap::-webkit-scrollbar,
 .ws-wrap::-webkit-scrollbar {
   width: 3px;
 }
-.appr-wrap::-webkit-scrollbar-track,
+.pin-wrap::-webkit-scrollbar-track,
 .ws-wrap::-webkit-scrollbar-track {
   background: transparent;
 }
-.appr-wrap::-webkit-scrollbar-thumb,
+.pin-wrap::-webkit-scrollbar-thumb,
 .ws-wrap::-webkit-scrollbar-thumb {
   background: var(--sb-thumb-side);
   border-radius: 2px;
   opacity: 0;
   transition: opacity 0.2s ease;
 }
-.appr-wrap[data-sb="on"]::-webkit-scrollbar-thumb,
+.pin-wrap[data-sb="on"]::-webkit-scrollbar-thumb,
 .ws-wrap[data-sb="on"]::-webkit-scrollbar-thumb {
   opacity: 1;
 }
-// 单个应用行。
-.appr {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 8px;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: 0.12s;
-}
-.appr:hover {
-  background: var(--white-04);
-}
-.appr .a-title {
-  flex: 1;
-  font-size: 13.5px; // 原 12.5px 上调。
-  color: var(--nav-text); // 默认弱化文字。
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.appr .a-sub {
-  font-size: 12px; // 原 11px 微调。
-  color: var(--text-3);
-}
-// 应用类型角标。
+// 应用类型角标（首页审批中心仍在用）。
 .a-tag {
   font-size: 10.5px;
   padding: 1px 6px;

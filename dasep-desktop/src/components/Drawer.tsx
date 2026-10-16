@@ -3,7 +3,7 @@ import { brand } from "../../data/home";
 import shell from "../styles/layout.module.scss";
 import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";
-import AiSidebarApprovals from "./AiSidebarApprovals";
+import AiSidebarPinned from "./AiSidebarPinned";
 import AiSidebarWorkspaces from "./AiSidebarWorkspaces";
 import AiSidebarUser from "./AiSidebarUser";
 
@@ -81,8 +81,14 @@ export default function Drawer({
                 libraryActive={libraryActive}
               />
             </div>
-            <div className={`${shell.navCard} ${shell.apprCard}`}>
-              <AiSidebarApprovals />
+            {/* 置顶任务（原「业务审批」卡片位置；与桌面侧栏同一份组件与数据）。 */}
+            <div className={shell.navCard}>
+              <AiSidebarPinned
+                onOpenChat={onOpenChat}
+                onOpenHome={onOpenHome}
+                currentSessionId={currentSessionId}
+                onOpenNewSession={onOpenNewSession}
+              />
             </div>
             <div className={`${shell.navCard} ${shell.grow}`}>
               <AiSidebarWorkspaces

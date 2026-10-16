@@ -42,6 +42,15 @@
   --on-accent: #ffffff;        // 品牌/红/渐变实底之上的文字（两个主题都保持白色）
   --on-amber: #0b0d11;         // 琥珀警示实底之上的文字（深色主题琥珀偏亮 → 深墨）
   --brand-light: #a8b3ff;      // 品牌色的浅亮变体（选中 tab 图标）
+
+  // ── 三方业务系统品牌色（只给「全域数映」/ `#` 弹层里的产品线图标描边用）──
+  // 深浅两套取同一批色相：深底提亮、浅底压深 —— 见 html[data-theme="light"]
+  --brand-yonyou: #f2636b;
+  --brand-kingdee: #5b9df0;
+  --brand-feishu: #5b8cff;
+  --brand-dingtalk: #3aa6ff;
+  --brand-wecom: #2ed47a;
+  --brand-oa: #9b86f0;
   --nav-text: #c3cbdd;         // 侧栏 / 顶栏 tabs 常规文字
   --nav-icon: #9aa5bd;         // 顶栏 tab 图标
   --sep-text: #334155;         // 弱化分隔符文字（快捷键分隔 ·）
@@ -242,6 +251,14 @@ html[data-theme="light"] {
   --text-strong: #202a3c;      // 活动/悬停项高对比文字 → 浅色主题用深墨
   --on-accent: #ffffff;        // 品牌实底之上仍保持白
   --brand-light: #5b6cff;
+
+  // ── 三方业务系统品牌色（只给「全域数映」/ `#` 弹层里的产品线图标描边用）──
+  --brand-yonyou: #d9363e;
+  --brand-kingdee: #2b7ce0;
+  --brand-feishu: #3370ff;
+  --brand-dingtalk: #0089ff;
+  --brand-wecom: #07c160;
+  --brand-oa: #6e56cf;
   --nav-text: #3a4762;
   --nav-icon: #7c88a1;
   --sep-text: #c9cfda;
