@@ -87,6 +87,7 @@ export default function ChatHistory({
   streaming,
   working,
   stopped,
+  hardStopped,
   onLoadChain,
   sessionId,
   status,
@@ -117,6 +118,8 @@ export default function ChatHistory({
   working: boolean;
   /** 最近一轮是否以「用户停止」结束（turn/end 的 reason.kind==='aborted'）；供该轮显示「已停止」。 */
   stopped?: boolean;
+  /** 最近一轮是否被 host 硬停（连续调用未启用工具达上限 → 强制输出当前结论）；供该轮显示「已停止 · 能力受限」。 */
+  hardStopped?: boolean;
   /** 用户展开执行过程块时触发：按需加载历史 chain（snapshot 时不构建）。 */
   onLoadChain?: () => void;
   /** 当前会话 id（消息级元数据 dasep_message_meta 的复合键之一）。 */
@@ -491,6 +494,7 @@ export default function ChatHistory({
                   finalAnswer={turn.finalAnswer}
                   active={turn.active}
                   stopped={stopped === true && turn === turns[turns.length - 1]}
+                  hardStopped={hardStopped === true && turn === turns[turns.length - 1]}
                   totalMs={
                     turn.userMsg && turn.aiMsg
                       ? turn.aiMsg.at.getTime() - turn.userMsg.at.getTime()
@@ -812,6 +816,7 @@ const MessageRow = memo(function MessageRow({
   finalAnswer,
   active,
   stopped,
+  hardStopped,
   totalMs,
   alwaysShow,
   onLoadChain,
@@ -854,6 +859,8 @@ const MessageRow = memo(function MessageRow({
   active?: boolean;
   /** 该轮是否以「用户停止」结束（仅 AI 消息传入）——操作行显示「已停止」标记。 */
   stopped?: boolean;
+  /** 该轮是否被 host 硬停（连续调用未启用工具达上限，仅 AI 消息传入）——操作行显示「已停止 · 能力受限」标记。 */
+  hardStopped?: boolean;
   /** 本轮思考+执行共用时（ms）：由外层按「AI 回复时间 - 用户提问时间」传入。 */
   totalMs?: number;
   /** 无过程内容也强制显示「思考执行」头行（纯文本轮只渲染标题+虚线）：该轮有真实用户提问时为 true。 */
@@ -1428,6 +1435,18 @@ const MessageRow = memo(function MessageRow({
               {stopped && (
                 <span className={chat.stoppedTag} aria-label="已停止" title="本轮已被停止">
                   {ICONS["stop"]}已停止
+                </span>
+              )}
+              {/* 本轮被 host 硬停（连续调用未启用工具达上限，已强制模型输出当前结论）：
+                  显示「已停止 · 能力受限」，与用户停止互斥（stopped 优先）。优雅收尾的一部分——
+                  用户看到明确结束标记 + 模型给出的半成品结论，而不是一轮无限转圈。 */}
+              {!stopped && hardStopped && (
+                <span
+                  className={chat.stoppedTag}
+                  aria-label="已停止"
+                  title="多次尝试调用当前会话未启用的工具，本轮已停止；以上为模型基于已获取信息给出的结论"
+                >
+                  {ICONS["stop"]}已停止 · 能力受限
                 </span>
               )}
               {!selectionActive && (

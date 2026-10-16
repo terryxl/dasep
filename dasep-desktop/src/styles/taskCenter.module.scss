@@ -309,6 +309,17 @@
   flex: none;
 }
 
+.pendingEscalation {
+  margin-left: 2px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.6;
+  color: #ffd9d9;
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+}
+
 .pendingSession {
   color: var(--text-dim, #8a8f98);
   min-width: 0;

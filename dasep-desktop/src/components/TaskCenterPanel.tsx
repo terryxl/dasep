@@ -415,6 +415,7 @@ export default function TaskCenterPanel({
             >
               <span className={`${styles.dot} ${styles.waiting}`} aria-hidden />
               <span className={styles.pendingTool}>{a.toolName}</span>
+              {a.escalation && <span className={styles.pendingEscalation}>提权</span>}
               <span className={styles.pendingSession}>
                 {titleByOwner.get(a.sessionId) ?? sessionDisplayTitle(a.sessionId)}
               </span>

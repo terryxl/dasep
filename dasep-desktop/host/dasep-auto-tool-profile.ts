@@ -45,7 +45,7 @@
  * 由 host/dasep-frontend.patch.yml 的 insert 块挂载（与 dasep-prompt / dasep-skill-guard 同款）。
  */
 
-import { getDefaultLogger } from 'dasep-common'
+import { getDefaultLogger, getSandboxMode, loadPermissionMatrix, decideToolCall, type SandboxMode } from 'dasep-common'
 import { selectToolProfile, toolsToHide, type ToolProfileId } from '../src/lib/tool-profile.ts'
 import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
 // 哨兵 / banner 文案 / 阈值：host 与前端唯一真源见 src/lib/toolNotFound.ts（避免两端各写一份漂移）。
@@ -103,7 +103,16 @@ interface ProfileState {
   consecutiveNotFound: number
   /** 上次见到 pre-step 的 turn 序号（检测新轮次用；-1 = 尚未见过）。 */
   lastTurn: number
+  /** 硬停窗口截止（epoch ms）：本轮连续 not-found 达上限后置位，窗口内拒绝**一切**工具调用
+   *  （含可用工具），强制模型走最终答案通道输出「当前结论」，实现优雅收尾而非磨到 50 步硬顶。
+   *  null = 未硬停。新 turn（pre-step 边界）与窗口过期（时间窗逃生，防 turn 拿不到时锁死
+   *  后续轮次）都会清除。 */
+  hardStopUntil: number | null
 }
+
+/** 硬停窗口长度（ms）：命中上限后拒绝工具调用的时长。60s 足够模型组织并输出最终答案；
+ *  窗口过期自动恢复，防「旧 vendor 拿不到 turn 号」时硬停永久锁死后续轮次。 */
+const HARD_STOP_WINDOW_MS = 60_000
 
 /** 只用到的面（结构化断言，不依赖 vendor 类型）。 */
 interface MinimalCtx {
@@ -169,6 +178,21 @@ export function buildNotFoundReason(name: string, available: readonly string[], 
   return `${NOT_FOUND_SENTINEL} 工具 ${name} 在当前会话未启用（轻量模式下隐藏），当前可用工具：${avail}`
 }
 
+/**
+ * 硬停终止消息：连续 not-found 达上限后，host 拒绝本回合内**一切**工具调用（含可用工具）——
+ * 模型没有任何工具可调 → 只能走最终答案通道输出「当前结论」。消息明确引导模型把已获取的
+ * 半成品结果（如标题 / 关键词 / 描述）回给用户，未获取到的如实说明——这是「优雅收尾」的载体，
+ * 不依赖 vendor abort 接口、不吞最终答案（避免硬断后用户只看到一片思考转圈）。
+ * ⚠️ 刻意**不列**可用工具清单：硬停后继续提示可用工具会诱发模型再试，违背「abort 本轮」语义。
+ */
+export function buildHardStopReason(): string {
+  return (
+    `${NOT_FOUND_SENTINEL} 已达最大失败次数：你多次尝试调用当前会话未启用的工具。` +
+    `请停止调用任何工具，直接基于你已经获取到的信息给出当前结论（已拿到的部分如实写出，` +
+    `未获取到的部分明确说明「未能获取」）。`
+  )
+}
+
 /** PTC 模式下唯一的呈现传输工具：wire schemas 在 ptc 模式下只剩它，绝不能裁（裁了 = 工具集为空）。 */
 const RUN_CODE_NAME = 'run_code'
 
@@ -220,6 +244,59 @@ export function filterAssemblySections(
 }
 
 /**
+ * 工具集一致性运行时断言（2026-10-16 第二批增强）。
+ *
+ * 每次请求装配后，对**最终 wire 清单**（实际发给模型的工具）逐个做「该档下是否可调」判定：
+ *   - wire 里出现 auto 档 light 隐藏的工具（`state.hiddenByUs`）→ assemble 补刀失效；
+ *   - wire 里出现按当前权限档判定为 `hide` / `deny` 的工具（覆盖 skill-guard 的只读隐藏轴）
+ *     → 「模型能看见但不能调」。
+ * 任一命中即打 warn（带工具名 + 原因 + 档位），把「可见 ⊈ 可调」的回归暴露出来
+ * （如 assemble 补刀没挂上 → 请求又带全量 24 工具，模型反复试被 deny 的工具）。
+ *
+ * 为什么不用「两套隐藏集合并集」比较：auto-tool-profile 与 skill-guard 是两个插件、事件
+ * 时序不同，集合同步式断言会误报；逐工具判定最可靠，且只依赖 wire 清单自身 + 判定引擎。
+ * 纯读、不阻断（失败口径同全文：warn 退化，绝不打断装配）。
+ */
+function assertWireConsistency(
+  wireTools: readonly unknown[],
+  state: ProfileState | undefined,
+  mode: SandboxMode,
+): void {
+  try {
+    const matrix = loadPermissionMatrix()
+    const inconsistent: { name: string; why: string }[] = []
+    for (const t of wireTools) {
+      const n = toolNameOf(t)
+      if (n === undefined) continue
+      if (state?.hiddenByUs.has(n)) {
+        inconsistent.push({ name: n, why: 'auto-light 隐藏未裁净（assemble 补刀失效）' })
+      }
+      const v = decideToolCall(matrix, { name: n, args: undefined, mode })
+      if (v.decision === 'hide' || v.decision === 'deny') {
+        inconsistent.push({ name: n, why: `${v.source} → ${v.decision}` })
+      }
+    }
+    if (inconsistent.length > 0) {
+      log().warn('工具集一致性校验失败：模型可见工具包含当前会话不可调用的工具（可见 ≠ 可调）', {
+        where: 'dasep-auto-tool-profile/system-prompt-assemble/consistency',
+        fields: {
+          mode,
+          profile: state?.profileId ?? '(unknown)',
+          count: inconsistent.length,
+          tools: inconsistent.map((x) => `${x.name}(${x.why})`),
+        },
+      })
+    }
+  } catch (err) {
+    // 断言自身失败只记日志，绝不因此打断装配（同全文失败口径）。
+    log().warn('工具集一致性校验自身失败（跳过本轮校验）', {
+      where: 'dasep-auto-tool-profile/system-prompt-assemble/consistency',
+      fields: { error: String(err) },
+    })
+  }
+}
+
+/**
  * 装配 auto 工具档逻辑。ctx 应已就绪 `tools` 服务（由 apply 的 inject 保证；若走兜底直接装，
  * 内部会对 tools 缺失 warn 降级）。pluginCtx = 插件自身 ctx：`system-prompt/assemble` 监听
  * **必须**挂在这里（见 apply 内注释——挂在服务 scoped ctx 上收不到该事件）。
@@ -260,6 +337,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
       availableByUs: [],
       consecutiveNotFound: 0,
       lastTurn: -1,
+      hardStopUntil: null,
     }
     states.set(agent, state)
 
@@ -277,6 +355,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
       state.hiddenByUs.clear()
       state.availableByUs = []
       state.consecutiveNotFound = 0
+      state.hardStopUntil = null
       return
     }
     // light 且已是 light → 幂等跳过（避免每个 step 重复 lift+restrict）。
@@ -299,6 +378,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
       state.hiddenByUs.clear()
       state.availableByUs = []
       state.consecutiveNotFound = 0
+      state.hardStopUntil = null
       return
     }
 
@@ -379,11 +459,22 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         // 否则回合中途注入的 user 消息（审批恢复 / 合并提示）会被当成「最新用户输入」→
         // strong 误降 light → 请求工具 24→5 → 模型调第一步可见的 todo_write 被判 not-found →
         // 反复重试磨到 loop-breaker（对应现象 #1 / #4 / #5）。
+        // ⚠️ 轮次边界判定必须兜底「turn 取不到」：若 payload.turn 和 position.turn 都不是数字
+        // （vendor 形状未确认），`typeof turnNum === 'number'` 恒 false → isNewTurn 恒 false →
+        // state 建立后永不重算档 → **强任务第二轮仍停在 light**（比首请求 24 更隐蔽的回归）。
+        // 兜底：turn 拿不到时视为「恒为新轮」，每步都重算档（applyProfile 幂等短路，开销仅一次
+        // 文本判定；同 turn 注入 user 消息导致误降的场景只发生在 turn 缺失的保守路径，可接受）。
         const isNewTurn =
-          st !== undefined && typeof turnNum === 'number' && st.lastTurn !== turnNum
+          st !== undefined &&
+          (typeof turnNum === 'number'
+            ? st.lastTurn !== turnNum
+            : true /* turn 取不到 → 每步重算，防止档位被首步锁死整场 */)
         if (isNewTurn) {
-          st.lastTurn = turnNum
+          // turn 取不到时保持 lastTurn 不变（每步都重算档，见上方注释）；取到才推进回合号。
+          if (typeof turnNum === 'number') st.lastTurn = turnNum
           st.consecutiveNotFound = 0
+          // 轮次边界：清除上一轮的硬停窗口（新轮次恢复正常工具可用）。
+          st.hardStopUntil = null
         }
         if (st === undefined || isNewTurn) {
           const text = lastUserText((payload as { messages?: unknown } | undefined)?.messages)
@@ -407,13 +498,16 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
   )
 
   /**
-   * tools/pre-execute：light 档「本地工具不存在」保守兜底。
+   * tools/pre-execute：light 档「本地工具不存在」保守兜底 + 命中上限的**硬停终结**。
    * - mode=auto 且当前为 light 档，且被调工具名 ∈ hiddenByUs（我们自己藏掉的本地工具）才拦；
    * - 其余一律 next() 放行（含未来云端 MCP 工具——它们永远不在 hiddenByUs）。
    * - 命中：consecutiveNotFound++（**按轮累计**，新 turn 归零），回灌合成结果「工具 X 不存在，
    *   当前会话可用工具：…」，模型重新思考、只用现有工具继续；**不自动扩容到 strong**。
-   * - 本轮累计达到 MAX_CONSECUTIVE_NOT_FOUND：改为要求模型直接自然语言回答（终止工具循环幻觉），
-   *   前端据哨兵累计弹出 banner。
+   * - 本轮累计达到 MAX_CONSECUTIVE_NOT_FOUND：**硬停本轮**——置 hardStopUntil 窗口，返回终止
+   *   消息（buildHardStopReason：停止调用任何工具、直接给出已获取的当前结论）；窗口内后续
+   *   一切工具调用（含可用工具）都拒绝，模型无工具可调 → 只能走最终答案通道输出半成品结果
+   *   （优雅收尾，不再磨到 loop-breaker 的 50 步硬顶）。新 turn / 窗口过期自动恢复。
+   *   前端据哨兵累计弹出 banner，并据 hardStopped 标记本轮「已停止」。
    */
   c.on(
     'tools/pre-execute',
@@ -430,6 +524,16 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         const st = states.get(agent)
         // 只在 light 档、且被调工具是「我们藏掉的本地工具」时才拦；否则放行（含云端 MCP）。
         if (st === undefined || st.profileId !== 'light' || !st.hiddenByUs.has(name)) {
+          // ⚠️ 硬停窗口例外：本轮已因连续 not-found 达上限而硬停——此时**任何工具都拒绝**
+          // （包括可用工具），模型无工具可调 → 只能走最终答案通道输出当前结论（优雅收尾）。
+          // 窗口过期（时间窗逃生）/ 新 turn（pre-step 清除）后恢复正常。
+          if (st !== undefined && st.hardStopUntil !== null && Date.now() < st.hardStopUntil) {
+            log().debug('硬停窗口内拒绝工具调用（模型应输出最终答案）', {
+              where: 'dasep-auto-tool-profile/pre-execute',
+              fields: { name, until: st.hardStopUntil },
+            })
+            return { kind: 'deny', reason: buildHardStopReason() }
+          }
           return typeof next === 'function' ? next() : undefined
         }
         // 模型调用了当前会话不可用的本地工具 → 保守拦截，不执行，回灌合成结果。
@@ -440,7 +544,21 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           where: 'dasep-auto-tool-profile/pre-execute',
           fields: { name, consecutive: st.consecutiveNotFound, hitCap },
         })
-        const reason = buildNotFoundReason(name, st.availableByUs, hitCap)
+        if (hitCap) {
+          // ⚠️ hitCap 主动终结（2026-10-16 增强）：不再是「换个更强语气求模型别调」——
+          // 置硬停窗口 + 返回终止消息，拒绝本回合内后续一切工具调用，强制模型输出当前结论。
+          // 这比干磨到 loop-breaker 的 50 步硬顶早收住，且终止消息带引导 → 半成品结果回给用户。
+          // 窗口只在首次命中时置位（后续命中沿用原窗口，不延长——避免坏模型反复调用把逃生窗口无限刷新）。
+          if (st.hardStopUntil === null) {
+            st.hardStopUntil = Date.now() + HARD_STOP_WINDOW_MS
+            log().info('已达连续 not-found 上限：硬停本轮（拒绝后续工具调用，强制模型输出当前结论）', {
+              where: 'dasep-auto-tool-profile/pre-execute',
+              fields: { name, consecutive: st.consecutiveNotFound, windowMs: HARD_STOP_WINDOW_MS },
+            })
+          }
+          return { kind: 'deny', reason: buildHardStopReason() }
+        }
+        const reason = buildNotFoundReason(name, st.availableByUs, false)
         return { kind: 'deny', reason }
       } catch (err) {
         // 兜底失败绝不阻断回合：放行本次，交由既有策略裁决。
@@ -492,47 +610,80 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         try {
           if (currentMode() !== 'auto') return result
           if (result === null || typeof result !== 'object' || !Array.isArray(result.tools)) return result
-          // 档位来源（fail-open）：优先从 assemble 上下文解析「当前 agent」（个别 vendor 版本
-          // 会带 agent / ctx.agent —— 能拿到就用它，比全局 lastAgent 精确）；拿不到再回退
-          // 全局 lastAgent。**两者都拿不到就不裁**：错裁（把 strong 任务的请求裁成 5 工具）
-          // 比多带几个工具定义更伤体验；同时避免换会话/多会话并发时，用上一个会话/agent
-          // 残留的档位误裁本轮请求（2026-10-16 遗留确认项：pre-step 的「payload 形状核对」
-          // info 日志可进一步确认 assemble 上下文是否携带 agent；若 vendor 恒不带，本处即为
-          // lastAgent 回退路径，fail-open 兜住取不到的情况）。
-          const ctxRec = (_context ?? {}) as { agent?: unknown; ctx?: { agent?: unknown } }
-          const ctxAgent = ctxRec.agent ?? ctxRec.ctx?.agent
-          const agentForAssemble = (ctxAgent ?? lastAgent) as object | undefined
-          const state = agentForAssemble === undefined ? undefined : states.get(agentForAssemble)
-          if (state?.profileId !== 'light') return result
-          // 从装配结果自身的工具名算该摘哪些（不依赖 agent 对象，规避 scope→agent 映射）。
-          const before = result.tools.length
-          const allNames = result.tools.map(toolNameOf).filter((n): n is string => n !== undefined)
-          const kept = filterAssemblyTools(result.tools, 'light')
-          result.tools = kept
-          // 顺带裁掉被隐藏工具自带的提示词段落（section 名 `tool:<工具名>`）——
-          // 否则提示词仍在教模型用 workflow / lsp 这类已被裁掉的工具。
-          let sectionsBefore = 0
-          let sectionsAfter = 0
-          const rawSections = result.sections
-          if (Array.isArray(rawSections)) {
-            const keptNames = new Set(kept.map(toolNameOf).filter((n): n is string => n !== undefined))
-            const hiddenNames = new Set(allNames.filter((n) => !keptNames.has(n)))
-            const nextSections = filterAssemblySections(rawSections, hiddenNames)
-            result.sections = nextSections
-            sectionsBefore = rawSections.length
-            sectionsAfter = nextSections.length
+          // 档位来源（fail-open）：assemble 上下文的 agent 在 `context.scope`（vendor
+          // AssembleContext 只有 { scope?, signal? }，scope = agent；2026-10-16 复核确认
+          // `context.agent` / `context.ctx.agent` 恒为 undefined —— 只读那两处是死代码）。
+          // 这里按「scope → agent → ctx.agent → 全局 lastAgent」四级回退；全部拿不到就不裁
+          // （fail-open：错裁 strong 任务的请求比多带工具定义更伤体验；也避免换会话/多会话
+          // 并发时用上一个会话残留的档位误裁本轮请求）。
+          const ctxRec = (_context ?? {}) as {
+            scope?: unknown
+            agent?: unknown
+            ctx?: { agent?: unknown }
           }
-          // 用 info 级：default logger 的 debug 不落文件，之前用它导致「补刀是否生效」无法从日志验证。
-          log().info('assemble 补刀：已按档裁剪本轮请求的工具清单与工具用法段落', {
-            where: 'dasep-auto-tool-profile/system-prompt-assemble',
-            fields: {
-              before,
-              after: kept.length,
-              sectionsBefore,
-              sectionsAfter,
-              agentSource: ctxAgent !== undefined ? 'ctx' : 'lastAgent',
-            },
-          })
+          const ctxAgent = ctxRec.scope ?? ctxRec.agent ?? ctxRec.ctx?.agent
+          const agentForAssemble = (ctxAgent ?? lastAgent) as object | undefined
+          let state = agentForAssemble === undefined ? undefined : states.get(agentForAssemble)
+          // ⚠️ 首请求预建默认档（现象 #1 的根治）：assemble 先于 agent/pre-step 触发，首请求时
+          // state 必然未建 → 之前直接 fail-open 放全量 24 工具 → 模型幻觉调被裁的 todo_write →
+          // not-found 兜底 → 反复重试。这里在 auto 模式下、能拿到 agent 时**预建默认 light 档**
+          // （auto 未声明即 light 是既定默认语义），首请求即按 5 工具裁剪；pre-step 随后按真实
+          // 用户输入重算覆盖（strong 任务第二步即恢复全工具）。
+          // 预建只写档位、不做 restrict —— restrict 依赖 agent.ctx.tools（scope→agent 映射），
+          // 留给 pre-step 的 applyProfile 统一做；hiddenByUs 为空时补刀仍按静态 light 集裁剪。
+          if (state === undefined && agentForAssemble !== undefined && currentMode() === 'auto') {
+            state = {
+              disposer: null,
+              profileId: 'light',
+              hiddenByUs: new Set<string>(),
+              availableByUs: [],
+              consecutiveNotFound: 0,
+              lastTurn: -1,
+              hardStopUntil: null,
+            }
+            states.set(agentForAssemble, state)
+            log().info('assemble 预建默认档（首请求）：auto 默认 light，待 pre-step 精算覆盖', {
+              where: 'dasep-auto-tool-profile/system-prompt-assemble',
+              fields: { agentSource: ctxAgent !== undefined ? 'scope' : 'lastAgent' },
+            })
+          }
+          // 补刀：仅 light 档裁 wire tools + 工具用法段落（strong 原样放行）。
+          if (state?.profileId === 'light') {
+            // 从装配结果自身的工具名算该摘哪些（不依赖 agent 对象，规避 scope→agent 映射）。
+            const before = result.tools.length
+            const allNames = result.tools.map(toolNameOf).filter((n): n is string => n !== undefined)
+            const kept = filterAssemblyTools(result.tools, 'light')
+            result.tools = kept
+            // 顺带裁掉被隐藏工具自带的提示词段落（section 名 `tool:<工具名>`）——
+            // 否则提示词仍在教模型用 workflow / lsp 这类已被裁掉的工具。
+            let sectionsBefore = 0
+            let sectionsAfter = 0
+            const rawSections = result.sections
+            if (Array.isArray(rawSections)) {
+              const keptNames = new Set(kept.map(toolNameOf).filter((n): n is string => n !== undefined))
+              const hiddenNames = new Set(allNames.filter((n) => !keptNames.has(n)))
+              const nextSections = filterAssemblySections(rawSections, hiddenNames)
+              result.sections = nextSections
+              sectionsBefore = rawSections.length
+              sectionsAfter = nextSections.length
+            }
+            // 用 info 级：default logger 的 debug 不落文件，之前用它导致「补刀是否生效」无法从日志验证。
+            log().info('assemble 补刀：已按档裁剪本轮请求的工具清单与工具用法段落', {
+              where: 'dasep-auto-tool-profile/system-prompt-assemble',
+              fields: {
+                before,
+                after: kept.length,
+                sectionsBefore,
+                sectionsAfter,
+                agentSource: ctxAgent !== undefined ? 'scope' : 'lastAgent',
+              },
+            })
+          }
+          // ⚠️ 一致性断言在所有档下都跑（治理层，不随 auto/manual 或档位开关）：
+          // 凡 wire 里出现当前会话不可调用的工具（判定 hide/deny 或 light 隐藏未裁净）→ warn。
+          // ⚠️ 不能直接传 result.tools：上面补刀分支对它赋值后，TS 属性窄化丢失
+          // （unknown[] | unknown = unknown），需显式断言回数组类型。
+          assertWireConsistency(result.tools as readonly unknown[], state, getSandboxMode())
         } catch {
           /* 裁剪失败不影响装配结果 */
         }
@@ -600,6 +751,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           availableByUs: [],
           consecutiveNotFound: 0,
           lastTurn: -1,
+          hardStopUntil: null,
         })
       }
     }

@@ -50,6 +50,15 @@ const RUNTIME_CONTEXT_ENABLED = true
  * 生成「DASEP Runtime Permissions」段。三档共用同一段，只有两处动态位：
  *  - 当前档位（`getSandboxMode()`），本函数内插值；
  *  - 工作区路径 `{{cwd}}`，**留给 DSH 装配时插值**（不在这里算，也不写死路径）。
+ *
+ * ⚠️ **刻意不给「提权操作姿势」**（2026-10-16 实测）：可写档下模型对工作区内 edit 直接带
+ * `sandbox_permissions: "danger-full-access"` + justification —— 诱导源就是旧文案第 2 条
+ * 「越界写 → 带该参数 + 一句话理由」的**模板**，模型照抄（justification 还是它自写的）。
+ * 因此这里：
+ *   - 不出现 `danger-full-access` / `sandbox_permissions` 的参数值与理由格式；
+ *   - 把「需要更高权限」的动作收敛到**用户侧**：模型停止并请用户切换档位，
+ *     不再由模型自行申请提权（提权审批通道仍在，只是不再被提示词主动教给模型）。
+ * 文案用英文（与既有格式一致）。
  */
 function buildRuntimeContextText(): string {
   const mode: SandboxMode = getSandboxMode()
@@ -57,9 +66,9 @@ function buildRuntimeContextText(): string {
   return [
     'DASEP Runtime Permissions',
     `Current permission: ${mode}`,
-    '1. Read access everywhere; create/edit/delete files ONLY within workspace {{cwd}} and system temp directory. Writes inside this boundary need NO approval and NO escalation. Writes outside this boundary are forbidden.',
-    '2. Web tools (web_fetch / web_search) and ALL workspace-internal file operations are already covered by the current permission — NEVER request sandbox_permissions escalation for them, and never invent a justification to escalate.',
-    '3. Request sandbox_permissions: "danger-full-access" ONLY when the task mandatorily requires writing OUTSIDE the workspace and temp directory: at most once per turn, with a one-sentence factual justification; wait for user approval; stop & explain if rejected. Do not bypass restrictions.',
+    '1. Read access everywhere; create/edit/delete files ONLY within workspace {{cwd}} and system temp directory. Writes inside this boundary need NO approval and NO escalation.',
+    '2. Web tools (web_fetch / web_search) and ALL workspace-internal file operations are already covered by the current permission. Do NOT add a sandbox_permissions parameter to your tool calls, and do NOT attempt to escalate privileges by yourself.',
+    '3. If a task truly requires writing OUTSIDE the workspace / temp directory, or needs capabilities beyond the current permission, STOP and ask the user to switch the permission mode. Never request privilege escalation by yourself.',
     '4. These operations require per-call approval: destructive edits (rm -rf, Remove-Item -Recurse, git reset --hard, etc.), network commands via shell (curl/pip/npm/git push etc.), plugin installation, modifying protected DASEP config (~/.dasep/**, .git/). One approval applies to one call only. Pause pending decision; stop if rejected.',
     '5. Read-only session: all file-write / command executions blocked. Do not retry; prompt user to switch permission mode.',
     '6. send_message/interrupt_agent/list_agents are for Agent-to-Agent communication only, never for human users. Without subagents, reply directly with plain text; do not use agent messaging tools.',

@@ -130,6 +130,8 @@ export function apply(ctx: unknown): void {
           ...(typeof req?.callId === 'string' ? { callId: req.callId } : {}),
           ...(displayReason === undefined ? {} : { displayReason }),
           scope,
+          // escalation=true 即「沙箱提权到完全访问」：takePolicyAsk 取不到（非策略询问）。
+          escalation: policyAsk === undefined,
           ...(policyAsk === undefined ? {} : { grantKey: policyAsk.grantKey }),
         })
         // outcome 即最终裁决：allowed-once=用户允许 / rejected=禁止或 120s 超时。

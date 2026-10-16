@@ -12,8 +12,9 @@
 /** 合成结果前缀哨兵：模型可见（无害），前端据此识别并剥离。 */
 export const NOT_FOUND_SENTINEL = '[dasep:tool-not-found]'
 
-/** 用户侧 banner 文案（顶部 Toaster，默认 5 秒关闭）——已润色。 */
-export const USER_BANNER_TEXT = '当前能力有限，无法执行此操作。你可以开启「高级推理」模式后重试。'
+/** 用户侧 banner 文案（顶部 Toaster，默认 5 秒关闭）——不指向不存在的「高级推理」控件，
+ *  改指真实可操作项（权限档 / 模型）。 */
+export const USER_BANNER_TEXT = '当前能力有限，无法执行此操作。可切换权限档（如可写 / 完全访问）或更换模型后重试。'
 
 /**
  * 连续「调用不可用本地工具」**超过**该次数（即第 MAX+1 次）后弹出用户 banner（前端侧）。
@@ -36,12 +37,15 @@ export function isToolNotFoundResult(text: string): boolean {
   return text.includes(NOT_FOUND_SENTINEL)
 }
 
-/** 剥离哨兵前缀（用于聊天卡片展示，避免把内部标记暴露给普通用户）。 */
+/** 剥离哨兵前缀（用于聊天卡片展示，避免把内部标记暴露给普通用户）。
+ *  ⚠️ 不能只认「哨兵在开头」：合成结果文本可能被宿主/模型包一层前缀（实测见过
+ *  「Error: [dasep:tool-not-found] …」、带「执行失败！」前缀的转述），`startsWith` 剥不掉、
+ *  哨兵会泄漏进用户视野。这里定位**首次出现位置**，剥掉「哨兵之前的一切 + 哨兵 + 紧跟空白」，
+ *  只保留哨兵后的正文。 */
 export function stripSentinel(text: string): string {
-  if (text.startsWith(NOT_FOUND_SENTINEL)) {
-    return text.slice(NOT_FOUND_SENTINEL.length).replace(/^\s+/, '')
-  }
-  return text
+  const idx = text.indexOf(NOT_FOUND_SENTINEL)
+  if (idx === -1) return text
+  return text.slice(idx + NOT_FOUND_SENTINEL.length).replace(/^\s+/, '')
 }
 
 /**

@@ -35,6 +35,7 @@
  * 由 `node_modules` 软链解析）—— 两者都**不留相对产物路径假设**。
  */
 import { installSkillGuard } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts'
+import { installLoopBreaker } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/loop-breaker.ts'
 import { installToolHiding } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/tool-hiding.ts'
 import { installTurnGrants } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/turn-grants.ts'
 import { getDefaultLogger, logCatch } from 'dasep-common'
@@ -81,16 +82,23 @@ function mountToolHiding(ctx: unknown): void {
 }
 
 /**
- * cordis 装配入口：三条强制手段同进程装配——
+ * cordis 装配入口：四条强制手段同进程装配——
  *   ① `tools/pre-execute` 瀑布（allow / ask / deny 的单次调用决策，见 guards.ts）；
- *   ② `agent/created` + 档位订阅（`hide` 的真隐藏，见 tool-hiding.ts）；
- *   ③ `agent/pre-step` + `agent/disposed`（回合边界 → 回合级授权记忆的重置，见 turn-grants.ts）。
- * 三者都按 `config/permission-matrix.json` 的当前档策略工作；`hide` 失败时回落 ① 的硬拒。
- * ③ 与 ① 必须同进程：它们共享 `approval-store`（回合记忆）这个模块单例。
+ *   ② `agent/pre-step` + `agent/disposed`（循环护栏：回合边界重置 + 会话清理，见 loop-breaker.ts）；
+ *   ③ `agent/created` + 档位订阅（`hide` 的真隐藏，见 tool-hiding.ts）；
+ *   ④ `agent/pre-step` + `agent/disposed`（回合边界 → 回合级授权记忆的重置，见 turn-grants.ts）。
+ * ① 内部（guards.ts）已内联调用 `checkLoop` 做周期检测与单回合硬顶，但**回合边界的记录
+ * 与清理只由 loop-breaker 段负责**——此前装配漏掉了它，导致 `latestTurn` 恒为空、
+ * `turn !== st.turn` 永不触发：计数变成**会话级累计**（50 次硬顶过早触发）、周期检测
+ * 跨回合误判、`states` Map 随会话无界增长。2026-10-16 补装：`installLoopBreaker` 与 ③ ④
+ * 同进程、复用同一实现，不碰云端仓库代码。
+ * ②③④ 都按 `config/permission-matrix.json` 的当前档策略工作；`hide` 失败时回落 ① 的硬拒。
+ * ① 与 ④ 必须同进程：它们共享 `approval-store`（回合记忆）这个模块单例。
  * `ctx` 是 DSH 注入的 cordis Context，结构化断言仅取用到的面。
  */
 export function apply(ctx: unknown): void {
   installSkillGuard(ctx as never)
+  installLoopBreaker(ctx)
   installTurnGrants(ctx)
   mountToolHiding(ctx)
 }

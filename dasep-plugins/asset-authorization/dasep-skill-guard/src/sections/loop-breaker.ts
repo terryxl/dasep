@@ -45,6 +45,11 @@ interface LoopState {
 const states = new Map<string, LoopState>()
 const latestTurn = new Map<string, number>()
 
+/** pre-step payload 形状是否已核对过（只打一次，避免每个 step 刷屏）。 */
+let turnShapeLogged = false
+/** 放行分支（sessionId 缺失）是否已警告过（限频：只留痕一次）。 */
+let noSessionWarned = false
+
 const log = () => getDefaultLogger('dasep-skill-guard')
 
 /** 把任意参数归一化为可比较、与 key 顺序无关的稳定字符串。 */
@@ -70,14 +75,29 @@ function sortObjectKeys(value: unknown): unknown {
     return value
 }
 
-/** 从 agent/pre-step 载荷里取会话 id 与回合号（与 turn-grants.ts 同口径：agent.id = SessionId）。 */
+/**
+ * 从 agent/pre-step 载荷里取会话 id 与回合号（与 turn-grants.ts 同口径：agent.id = SessionId）。
+ *
+ * ⚠️ turn 两层兼容：vendor 的 preStep payload 形状实测不确定（auto-tool-profile 同处必须写
+ * `payload.turn ?? payload.position.turn` 并专加日志核对），这里同样兼容顶层与 position 两层；
+ * 两处都拿不到 → 回合边界无法记录（保守：turn 恒 null → 本回合历史不重置、跨回合累计，
+ * 周期检测更敏感而非失效；不误伤正常调用）。
+ */
 function sessionAndTurn(payload: unknown): { sessionId?: string; turn?: number } {
-    const agent = (payload as { agent?: unknown } | undefined)?.agent
+    const raw = payload as { agent?: unknown; turn?: unknown; position?: { turn?: unknown } } | undefined
+    const agent = raw?.agent
     const id = (agent as { id?: unknown } | undefined)?.id
-    const turn = (payload as { turn?: unknown } | undefined)?.turn
+    const topTurn = raw?.turn
+    const positionTurn = raw?.position?.turn
+    const turn =
+        typeof topTurn === 'number' && Number.isFinite(topTurn)
+            ? topTurn
+            : typeof positionTurn === 'number' && Number.isFinite(positionTurn)
+              ? positionTurn
+              : undefined
     return {
         sessionId: typeof id === 'string' && id !== '' ? id : undefined,
-        turn: typeof turn === 'number' && Number.isFinite(turn) ? turn : undefined,
+        turn,
     }
 }
 
@@ -104,7 +124,19 @@ export interface LoopCheck {
  * 同时会**推进内部计数状态**（history / turnCalls），调用方无需关心状态维护。
  */
 export function checkLoop(sessionId: string | undefined, name: string, args: unknown): LoopCheck {
-    if (!sessionId) return { blocked: false } // 无法区分会话 → 放行
+    if (!sessionId) {
+        // 2026-10-16 诊断：取不到会话 id（exec.agent.id 缺失）→ 周期检测对本会话失效。
+        // 历史上这里静默放行、没有任何日志，是「write→read 循环 9 分钟不拦」的疑点路径之一。
+        // 限频留痕一次（高频调用不刷屏），配合 pre-step 的 turn 形状日志可区分两条失效路径。
+        if (!noSessionWarned) {
+            noSessionWarned = true
+            log().warn('循环护栏放行：取不到会话 id（exec.agent.id 缺失），周期检测对该会话失效', {
+                where: 'dasep-skill-guard/loop-breaker#checkLoop',
+                fields: { tool: name },
+            })
+        }
+        return { blocked: false } // 无法区分会话 → 放行
+    }
 
     let st = states.get(sessionId)
     const turn = latestTurn.get(sessionId) ?? null
@@ -178,6 +210,20 @@ export function installLoopBreaker(ctx: unknown): void {
     c.on('agent/pre-step', (async (payload: unknown, next?: () => Promise<unknown>) => {
         try {
             const { sessionId, turn } = sessionAndTurn(payload)
+            // 2026-10-16 诊断：周期检测依赖 sessionId/turn 能取到；两条静默失效路径
+            // （exec.agent.id 取不到 / turn 形状不是顶层数字）都会让累积历史异常。
+            // 这里打一次 payload 形状核对（区分「agent 取不全」还是「turn 形状不对」）。
+            if (!turnShapeLogged) {
+                turnShapeLogged = true
+                log().info('循环护栏 pre-step payload 形状核对', {
+                    where: 'dasep-skill-guard/loop-breaker#agent-pre-step',
+                    fields: {
+                        sessionId,
+                        turn,
+                        payloadKeys: Object.keys(payload as object),
+                    },
+                })
+            }
             noteLoopTurn(sessionId, turn)
         } catch (err) {
             // 记录失败绝不影响回合装配。

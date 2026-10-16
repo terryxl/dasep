@@ -69,6 +69,16 @@ export interface ApprovalAskView {
      * 默认 `'once'` —— 认不出来源时**绝不**许诺「本回合不再问」（fail-safe 方向）。
      */
     scope: ApprovalScope
+    /**
+     * 是否「沙箱提权到完全访问」—— 区分「授权写入」与「完全控制」的关键标记。
+     * - `true`  = 沙箱围栏拦下的越界写 / 越权操作，经 vendor `approveEscalation` 发起；
+     *   本质是临时把沙箱升到「完全访问」，**仅本次**生效，不写本回合授权记忆。
+     * - `false` = 矩阵决策为 `ask` 的策略询问（web_fetch / 受保护路径 / 危险命令等）；
+     *   用户授权的是「本次操作」，本回合内同类不再问。
+     * 来源：answerer 调 `takePolicyAsk(callId)` 取不到（=沙箱提权）即 `true`。
+     * 默认 `true`（fail-safe：认不出宁可当「提权」高亮，也不悄悄许诺「本回合免问」）。
+     */
+    escalation: boolean
     /** 同格判定的键（矩阵 `source`，如 `tools.webFetch`）；仅 `scope === 'turn'` 时存在。 */
     grantKey?: string
 }
@@ -198,6 +208,8 @@ export function askForApproval(ask: {
     displayReason?: { readonly en: string; readonly [locale: string]: string }
     /** 作用域；给 `'turn'` 时必须同时给 `grantKey`，否则按 `'once'` 处理。 */
     scope?: ApprovalScope
+    /** 是否沙箱提权到完全访问（true=提权；false=策略授权）；缺省按 `scope` 推断。 */
+    escalation?: boolean
     /** 同格键（矩阵 source）。 */
     grantKey?: string
 }): Promise<ApprovalOutcome> {
@@ -216,6 +228,7 @@ export function askForApproval(ask: {
         ...(ask.displayReason === undefined ? {} : { displayReason: ask.displayReason }),
         askedAt: Date.now(),
         scope: turnScoped ? 'turn' : 'once',
+        escalation: ask.escalation ?? !turnScoped,
         ...(turnScoped ? { grantKey: ask.grantKey } : {}),
     }
     return new Promise<ApprovalOutcome>((resolve) => {

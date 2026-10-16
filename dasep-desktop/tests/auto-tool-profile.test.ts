@@ -38,10 +38,15 @@ test('MAX_CONSECUTIVE_NOT_FOUND 阈值常量合理', () => {
   assert.ok(MAX_CONSECUTIVE_NOT_FOUND >= 1, '阈值至少为 1')
 })
 
-test('USER_BANNER_TEXT 已润色且非空', () => {
+test('USER_BANNER_TEXT 已润色且非空，不指向不存在的「高级推理」控件', () => {
   assert.equal(typeof USER_BANNER_TEXT, 'string')
   assert.ok(USER_BANNER_TEXT.length > 0)
-  assert.equal(USER_BANNER_TEXT.includes('高级推理'), true)
+  // #5 修复：旧文案指向不存在的「高级推理」控件（死胡同），已改为真实可操作项（权限档 / 模型）。
+  assert.equal(USER_BANNER_TEXT.includes('高级推理'), false)
+  assert.ok(
+    USER_BANNER_TEXT.includes('权限') || USER_BANNER_TEXT.includes('模型'),
+    '文案应指向真实操作（权限档 / 模型），不能指向不存在的控件',
+  )
 })
 
 test('NOT_FOUND_SENTINEL 稳定且可被前端剥离', () => {

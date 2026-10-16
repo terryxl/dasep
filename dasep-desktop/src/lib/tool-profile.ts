@@ -17,7 +17,10 @@
 export type ToolProfileId = 'light' | 'strong'
 /** auto 路径只会下发这两个具体 effort；手动路径可下任何模型支持的档（见 §七.2.1 映射表）。 */
 export type ToolEffort = 'low' | 'high'
-/** 一个档位的判定结果：档 id + 该档默认 effort（host 落 `agent/request` 前会按模型支持度夹紧）。 */
+/** 一个档位的判定结果：档 id + 该档默认 effort。
+ *  ⚠️ 当前 auto 路径**不消费** effort 字段：host 已不再往 `agent/request` 写 reasoningEffort
+ *  （原 light=low / strong=high 下发已删除，见 host/dasep-auto-tool-profile.ts 装配处说明）。
+ *  字段作为档位语义保留（测试锁定其值），供手动路径 / 未来恢复下发使用 —— 文档口径以本注释为准。 */
 export interface ToolProfile {
     readonly id: ToolProfileId
     readonly effort: ToolEffort

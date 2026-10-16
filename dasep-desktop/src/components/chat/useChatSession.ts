@@ -122,6 +122,9 @@ export interface ChatSession {
   working: boolean;
   /** 最近一轮是否以「用户停止」结束（turn/end 的 reason.kind==='aborted'）；新一轮开始复位。 */
   stopped: boolean;
+  /** 最近一轮是否被 host 硬停（连续调用未启用工具达上限 → host 拒绝后续工具调用，强制输出当前结论）；
+   *  新一轮开始 / 轮次结束复位。供该轮显示「已停止 · 能力受限」标记（优雅收尾，不再无限转圈）。 */
+  hardStopped: boolean;
   hasMore: boolean;
   loadingMore: boolean;
   /** 会话调用链（每次模型交互 + 工具调用记录，按 seq 升序）。 */
@@ -369,6 +372,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   // 最近一轮是否以「用户停止」结束：DSH 中断时 turn/end 的 reason.kind === 'aborted'。
   // 供 UI 在该轮显示「已停止」（如头行/消息尾标记）；新一轮开始即复位。
   const [stopped, setStopped] = useState(false);
+  // 最近一轮是否被 host 硬停：连续调用未启用工具达上限 → host 拒绝本回合后续工具调用、
+  // 强制模型输出当前结论（优雅收尾）。供 UI 在该轮显示「已停止 · 能力受限」；新一轮开始即复位。
+  const [hardStopped, setHardStopped] = useState(false);
   // 调用链（每次模型交互 + 工具调用），随 follow 事件追加。
   const [chain, setChain] = useState<ChainEntry[]>([]);
   // 原始事件流（投影层输入）：与 chain 分离，不受「思考执行链」开关控制。
@@ -623,9 +629,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             where: "useChatSession.ts#applyEvent",
             fields: { attempted: m ? m[1] : "(unknown)", seq },
           });
-          // 每轮只弹一次 banner（避免每次重试都弹）。
+          // 每轮只弹一次 banner（避免每次重试都弹）；同时标记本轮被 host 硬停
+          // （host 在达上限后拒绝后续工具调用、强制模型输出当前结论）——UI 据此显示
+          // 「已停止 · 能力受限」，而不是让用户看到一轮无限转圈（2026-10-16 增强）。
           if (reached && !notFoundWarnedRef.current) {
             notFoundWarnedRef.current = true;
+            setHardStopped(true);
             toast(USER_BANNER_TEXT, { kind: "info" });
           }
         }
@@ -638,6 +647,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         notFoundRef.current.reset();
         notFoundWarnedRef.current = false;
         setWorking(false);
+        // ⚠️ 此处**不复位** hardStopped：其显示条件是「本轮已结束（!active）且被硬停」——
+        // turn/end 后正是标记该出现的时机；复位交给新一轮开始（submit / user/message）。
         // 本轮是否为「用户手动停止」：DSH 收敛中断时把 reason 记为
         // {kind:'aborted', reason:{kind:'user'}}；正常结束/报错不是 aborted。
         const endReason = asRecord(asRecord(rec.data)?.reason);
@@ -704,6 +715,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 用户新轮次 → not-found 连续计数归零（避免上一轮失败串影响本轮阈值判定）。
         notFoundRef.current.reset();
         notFoundWarnedRef.current = false;
+        // 用户新轮次 → hardStopped 复位（新一轮不再显示上一轮的「已停止」标记）。
+        setHardStopped(false);
         const source = asRecord(asRecord(rec.data)?.source);
         const rpcId = asStr(source?.rpcId);
         if (rpcId) {
@@ -1000,6 +1013,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     // 表现为新会话一进来就停在「思考执行」扫描态、无法交互。
     setWorking(false);
     setStopped(false);
+    setHardStopped(false);
     // 看门狗状态同步复位：换会话后不许拿上一会话的静默时长 / 工具计数继续判。
     pendingToolsRef.current = 0;
     lastActivityAtRef.current = Date.now();
@@ -1068,6 +1082,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     client.reviveStreams();
     setWorking(false);
     setStopped(false);
+    setHardStopped(false);
     // 流式块不再算「进行中」（已产生的部分文本保留在视图里，不清空）。
     setStreaming(false);
     setError(`本轮已超过 ${String(Math.round(timeout / 1000))} 秒没有任何模型输出，已自动停止：可能是模型服务卡住或网络中断。可点击重试本消息`);
@@ -1150,6 +1165,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           // 否则 ExecutionBlock 会永久停在「思考执行」扫描态、Composer 卡在停止按钮无法重试。
           setWorking(false);
           setStopped(false);
+          setHardStopped(false);
           // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
           return;
         }
@@ -1478,6 +1494,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 本轮开始执行：标记 working，供折叠块展示执行步骤；新一轮开始即清掉上一轮的「已停止」。
         setWorking(true);
         setStopped(false);
+        setHardStopped(false);
         // 记录本次成功提交的用户文本：超时后供「重试本消息」重新 submit。
         lastUserTextRef.current = trimmed;
         setRetryableText(trimmed);
@@ -1503,6 +1520,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           // Composer 也卡在停止按钮、无法发送/重试。主动清零执行态，让卡片折叠、恢复可交互。
           setWorking(false);
           setStopped(false);
+          setHardStopped(false);
           // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
         }, MODEL_RESPONSE_TIMEOUT_MS);
         pendingRef.current = { requestId, timer, fired: false };
@@ -1726,6 +1744,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     streaming,
     working,
     stopped,
+    hardStopped,
     hasMore,
     loadingMore,
     chain,

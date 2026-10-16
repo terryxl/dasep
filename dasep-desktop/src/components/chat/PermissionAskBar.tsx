@@ -40,6 +40,7 @@ import { requestFocusTool } from "../../store/toolFocusStore";
 import { errorFields, uiLogger } from "../../services/log";
 import type { ApprovalAskView } from "dasep-common";
 import type { RpcClient } from "../../services/client";
+import { setPendingAsks, respondApproval } from "../../store/approvalPendingStore";
 
 const log = uiLogger("dasep-ui.permission-ask");
 
@@ -58,9 +59,12 @@ interface PermissionAskBarProps {
 }
 
 export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarProps) {
-  const [ask, setAsk] = useState<ApprovalAskView | null>(null);
-  // 当前回合挂起的 ask 总数（≥1 时弹条；>1 时在说明行提示还有几个待授权，依次询问）。
-  const [pendingCount, setPendingCount] = useState(0);
+  // 轮询到的 pending 列表（本地副本，用于派生兜底 ask；同时写入共享 store 供 ToolCard 锚定）。
+  const [list, setList] = useState<readonly ApprovalAskView[]>([]);
+  // 降级兜底：只显示「无 callId、无法锚定到卡片」的 ask；带 callId 的由对应 ToolCard 显示。
+  const fallback = list.filter((a) => a.sessionId === sessionId && !a.callId);
+  const ask = fallback[0] ?? null;
+  const pendingCount = fallback.length;
   // 回应挂起中：期间不轮询拉新、不重复弹（连点防抖）。
   const answeringRef = useRef(false);
   // 已记过「弹出授权条」的 id：同一 id 反复轮询只记一条；
@@ -69,7 +73,9 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
 
   useEffect(() => {
     if (!sessionId) {
-      setAsk(null);
+      // 会话切走：清空本地兜底列表与共享 store（ToolCard 由 store 驱动，避免残留旧会话 ask）。
+      setList([]);
+      setPendingAsks([]);
       return;
     }
     let alive = true;
@@ -77,13 +83,18 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
     const poll = async () => {
       if (!alive || answeringRef.current) return;
       try {
-        const list = await rpc.approvalPending(sessionId);
+        const fetched = await rpc.approvalPending(sessionId);
         if (!alive) return;
-        const first = list.find((a) => a.sessionId === sessionId) ?? null;
-        setPendingCount(list.length);
-        if (first !== null && loggedAskIdRef.current !== first.id) {
+        // 写入共享 store：供 ToolCard 按 callId 锚定渲染审批按钮（C / 审批锚回工具卡）。
+        setPendingAsks(fetched);
+        setList(fetched);
+        // 锚定到对应工具卡：新 ask 带 callId 时，复用任务中心同款 focus 机制（toolFocusStore）
+        // 把对应 ToolCard 滚动进视口并高亮，方便用户对照目标操作；callId 缺失的旧来源 /
+        // 沙箱提权（仅凭 toolName 无法精确锚定）跳过，仅靠文字提示区分。同 id 轮询不重复触发。
+        const first = fetched.find((a) => a.sessionId === sessionId) ?? null;
+        if (first !== null && first.callId && loggedAskIdRef.current !== first.id) {
           loggedAskIdRef.current = first.id;
-          log.info("弹出授权条", {
+          log.info("弹出授权条（兜底）", {
             op: "ask",
             where: "components/chat/PermissionAskBar.tsx#poll",
             fields: {
@@ -92,16 +103,12 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
               toolName: first.toolName,
               scope: first.scope,
               reason: first.reason,
-              pendingCount: list.length,
+              callId: first.callId,
+              total: fetched.length,
             },
           });
-          // 锚定到对应工具卡：新 ask 带 callId 时，复用任务中心同款 focus 机制（toolFocusStore）
-          // 把对应 ToolCard 滚动进视口并高亮，方便用户对照目标操作；callId 缺失的旧来源 /
-          // 沙箱提权（仅凭 toolName 无法精确锚定）跳过，仅靠文字提示区分。同 id 轮询不重复触发。
-          if (first.callId) requestFocusTool(first.callId);
+          requestFocusTool(first.callId);
         }
-        // 同 id 保持现状（避免每次轮询重建 DOM/闪烁）。
-        setAsk((prev) => (prev?.id === first?.id ? prev : first));
       } catch {
         // 通道瞬断/服务未就绪：保持现状，下一轮再试（不弹错误打断用户）。
       }
@@ -117,30 +124,49 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
   const respond = async (allow: boolean) => {
     if (!ask || answeringRef.current) return;
     answeringRef.current = true;
-    // 快照当前 ask：await 期间 setAsk(null) 不影响本条日志的字段。
+    // 快照当前 ask：await 期间 list 更新不影响本条日志的字段。
     const target = ask;
-    log.info(allow ? "用户点击「允许」" : "用户点击「禁止操作」", {
+    log.info(allow ? "用户点击「允许」（兜底条）" : "用户点击「禁止操作」（兜底条）", {
       op: allow ? "grant" : "reject",
       where: "components/chat/PermissionAskBar.tsx#respond",
       fields: { sessionId, id: target.id, toolName: target.toolName, scope: target.scope },
     });
     try {
-      const res = await rpc.approvalRespond(target.id, allow);
-      // consumed=false 表示该 ask 已超时/已回应/从未存在 —— 条会消失但后端未 settle，
-      // 是「点了允许、模型仍说没权限」最常见的静默失败，必须留痕。
-      log.info(allow ? "允许回应已提交" : "禁止回应已提交", {
-        op: "respond-done",
-        where: "components/chat/PermissionAskBar.tsx#respond",
-        fields: {
-          sessionId,
-          id: target.id,
-          toolName: target.toolName,
-          scope: target.scope,
-          ok: res?.ok,
-          consumed: res?.consumed,
-          ...(res?.error !== undefined ? { error: res.error } : {}),
-        },
-      });
+      const res = await respondApproval(target.id, allow);
+      // consumed=false 表示该 ask 已超时/已回应/从未存在 —— 后端未 settle（模型仍在等授权），
+      // 条虽然会消失（乐观移除），但「点了没反应」不能让用户无感：必须 toast + warn 留痕，
+      // 让用户知道要重新发起操作，而不是以为授权已生效。
+      if (res?.consumed === false || res?.ok === false) {
+        log.warn(allow ? "授权允许未生效（ask 已失效/超时）" : "授权禁止未生效（ask 已失效/超时）", {
+          op: "respond-stale",
+          where: "components/chat/PermissionAskBar.tsx#respond",
+          fields: {
+            sessionId,
+            id: target.id,
+            toolName: target.toolName,
+            ok: res?.ok,
+            consumed: res?.consumed,
+            ...(res?.error !== undefined ? { error: res.error } : {}),
+          },
+        });
+        toast(res?.error ?? "该授权请求已失效（可能已超时），请重新发起操作", { kind: "error" });
+      } else {
+        log.info(allow ? "允许回应已提交" : "禁止回应已提交", {
+          op: "respond-done",
+          where: "components/chat/PermissionAskBar.tsx#respond",
+          fields: {
+            sessionId,
+            id: target.id,
+            toolName: target.toolName,
+            scope: target.scope,
+            ok: res?.ok,
+            consumed: res?.consumed,
+            ...(res?.error !== undefined ? { error: res.error } : {}),
+          },
+        });
+      }
+      // 乐观移除：点击后立即从兜底条消失（store 下一轮轮询也会校正）。
+      setList((prev) => prev.filter((a) => a.id !== target.id));
     } catch (err) {
       log.warn("回应授权失败", {
         op: "respond",
@@ -149,7 +175,6 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
       });
       toast("操作失败，请重试", { kind: "error" });
     } finally {
-      setAsk(null);
       answeringRef.current = false;
     }
   };
@@ -167,15 +192,21 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
       <div className={chat.permissionAskText}>
         <span className={chat.permissionAskReason}>
           工具 {ask.toolName}：{text}
+          {ask.escalation && (
+            <span className={chat.permissionAskEscalation}> · 提权到完全访问</span>
+          )}
         </span>
         <span className={chat.permissionAskHint}>
           {turnScoped ? HINT_TURN : HINT_ONCE}
+          {ask.escalation && (
+            <span className={chat.permissionAskEscalationHint}>⚠️ 临时完全访问，仅本次</span>
+          )}
           {queueHint}
         </span>
       </div>
       <div className={chat.permissionAskActions}>
         <button type="button" className={chat.permissionAskAllow} onClick={() => void respond(true)}>
-          {turnScoped ? "本回合允许" : "仅本次允许"}
+          {ask.escalation ? "提权·仅本次允许" : turnScoped ? "本回合允许" : "仅本次允许"}
         </button>
         <button type="button" className={chat.permissionAskDeny} onClick={() => void respond(false)}>
           禁止操作

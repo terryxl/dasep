@@ -24,6 +24,7 @@ import { toast } from "../store/toastStore";
 import { useModelChainEnabled } from "../store/modelChainStore";
 import { refreshSessionList } from "../store/sessionListStore";
 import { createRpcClient } from "../services/client.ts";
+import { setApprovalRpc } from "../store/approvalPendingStore";
 // T10：任务中心「重跑」交接过来的待填文本（一次性通道，见 store/taskRerun.ts）。
 import { consumeRerun, useRerunRequest } from "../store/taskRerun.ts";
 import type { MessageMetaRow } from "dasep-common";
@@ -105,6 +106,10 @@ export default function Chat({
   // 「批量删除」二次确认（删除不可撤销，先弹确认框）。
   const [confirmDelete, setConfirmDelete] = useState(false);
   const rpc = useMemo(() => createRpcClient(), []);
+  // C / 审批锚回工具卡：把 RPC 注入共享 approvalPendingStore，供 ToolCard 卡片内「允许/禁止」按钮发起授权回应。
+  useEffect(() => {
+    setApprovalRpc(rpc);
+  }, [rpc]);
 
   // 当前会话**全部**消息元数据缓存（dasep_message_meta，键 = DSH MessageId）：
   // 打开会话 / metaEpoch 变化时一次性整批拉取。供消息级回显（MessageRow 按 messageId 查）、
@@ -406,6 +411,7 @@ export default function Chat({
           streaming={session.streaming}
           working={session.working}
           stopped={session.stopped}
+          hardStopped={session.hardStopped}
           onLoadChain={handleLoadChain}
           sessionId={session.sessionId}
           status={session.status}

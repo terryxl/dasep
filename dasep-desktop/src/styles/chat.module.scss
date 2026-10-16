@@ -1878,6 +1878,24 @@
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+/* 提权警示（escalation=true）：把沙箱临时升到「完全访问」时高亮，区别于普通授权写入。 */
+.permissionAskEscalation {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: #ffd9d9;
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+}
+.permissionAskEscalationHint {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #ffb4b4;
+}
 .toolCardPre {
   margin: 0;
   padding: 6px 8px;

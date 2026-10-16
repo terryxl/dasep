@@ -211,15 +211,25 @@ export function installToolHiding(ctx: unknown): void {
     })
 
     // 启动兜底：插件晚于已有 agent 载入时补挂一次。
+    // ⚠️ `ctx.agents` 需要 cordis `inject('agents')` 才能读；装配入口（host/dasep-skill-guard.ts）
+    // 只注入了 tools。未注入时 cordis Proxy 读取会抛 `cannot get property "agents" without inject`
+    // —— 这是**正常降级**（既有会话靠 tools/change 补挂、新会话走 agent/created），不再是异常：
+    // 降为 debug 级，消除每次 DSH 启动都打 warn 的噪音（2026-10-16）。
     try {
-        for (const agent of c.agents?.list() ?? []) {
+        let existing: readonly unknown[] = []
+        try {
+            existing = (c as { agents?: { list(): readonly unknown[] } }).agents?.list() ?? []
+        } catch {
+            existing = []
+        }
+        for (const agent of existing) {
             if (agent !== null && typeof agent === 'object') {
                 states.set(agent, { disposer: null, applied: [] })
             }
         }
         syncAll()
     } catch (err) {
-        log().warn('枚举既有 agent 失败（hide 对新会话仍生效）', {
+        log().debug?.('枚举既有 agent 失败（hide 对新会话仍生效）', {
             where: 'dasep-skill-guard/tool-hiding#install',
             fields: { error: String(err) },
         })
