@@ -229,6 +229,46 @@ pickEffort(input: { text: string; hints?: { attachmentCount?: number; referenced
 （`dasep-skill-guard` / 审批）做「禁调用」——**不改变工具目录** ⇒ 不破缓存；effort 只当
 **输出成本 / 质量**旋钮，即本文 §四 那套。
 
+### 八.1 2026-10-16 实测定稿：能力字段落盘 + 「读不到即不支持」
+
+> 用户口径（铁律）：**支持的才下发，没有获取到支持就认为不支持**；**不写运行时反查兜底**。
+> 能力字段 `defaultEffort` 等**在添加模型时就保存起来，用的时候直接读**；
+> **云端拉取的企业模型也要有同样字段**。
+
+**能力字段契约（存 = `writeLlmModel`，读 = `capabilityFields`）：**
+
+| 层 | 字段 | 说明 |
+|---|---|---|
+| `LlmModelProfile` | `input?` / `reasoningEfforts?: false \| Record<string,string>`（原有 `contextWindow` / `maxTokens`） | 模型级能力 |
+| `LlmRouteProfile` | `reasoning?: string` | 目录 `reasoning.defaultEffort` 的真源（vendor `adapter.ts`：`options.reasoningEffort ?? profile.reasoning`） |
+| `OrgModelView`（企业模型） | 同名字段 | 云端下发什么就带什么 |
+
+铁律实现：`capabilityFields()` 里 `defaultEffort` **只在档位字典非空时才带**；
+`draftSupportsReasoning()` 判定「`false` / 空 / 缺席 = 不支持」。
+
+**保存链路（原先能力在半路被丢，已修）：** `testModel` 返回的 `LlmDiscoveredModel[]`，
+在 `ModelSettings#testDraft` 被 `.map(m => m.id)` 削成 `string[]` ⇒ 改成**原样传**；
+`TestOutcome.models` 类型改 `readonly LlmDiscoveredModel[]`；弹窗 `discovered` state 存完整条目；
+新增 `capabilityFromDiscovered()`，**只带探测真读到的** `contextWindow` / `maxTokens` /
+`inputModalities`，**`reasoningEfforts` 永远不从探测带** —— vendor `LlmDiscoveredModel`
+（`llm/src/types.ts`）没有 reasoning 字段，`catalog.ts` 原注释也写明
+「no listing endpoint reports a model's reasoning」。
+
+**host 侧不再下发 effort（与 §4.2 原方案不同）：** `host/dasep-auto-tool-profile.ts` 里
+原「light→low / strong→high」整段、以及曾加过的 `ctx.get('llm').resolveModelInfo` 反查 +
+60s 缓存 + `pickEffort` 猜值，**全部删除**（那些正是用户说的「兜底」）。host 拿不到已保存的
+能力 ⇒ 按不支持 ⇒ 一个字都不发。理由：vendor `resolveCallWithInfo` 对「传了不支持的 effort」
+**硬抛** `UNSUPPORTED_REASONING_EFFORT`（整轮失败，非降级）。
+
+⚠️ **两条「没有 UI 写入」的事实**（排查时确认）：① `config.yml` 无 `mode` 键，且前端无任何
+地方写它 ⇒ host `currentMode()` 恒为 auto；② **没有手动 effort 选择器**（只有选模型时自动带
+`defaultEffort`）。⇒ 「设置 low / high」目前只能靠手改 yml 或由模型声明驱动。
+
+**与工具档的关系（现状 = 解耦）**：工具档由 `mode`（缺失即 auto）+ `selectToolProfile(text)`
+决定，与 effort **互不影响**。用户期望的语义（未设置 / low → auto 过滤；high → 全量不过滤）
+**尚未实现**；若要打通，需一个可落盘、host 可读的统一档位开关（写 `config.yml`），
+且 effort 下发仍独立按「模型是否声明支持」判定 —— 两条轴不互相绑架。
+
 ---
 
 ## 九、相关文档

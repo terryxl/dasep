@@ -1,0 +1,115 @@
+/**
+ * tool-profile —— 任务复杂度 → 工具档 + 思考强度的**自动判定**（桌面侧运行时用，云端不消费）。
+ *
+ * 纯函数、无副作用、无 DOM/Node 依赖 → 可在 host 桥（DSH 进程）与前端共用，便于单测。
+ *
+ * 两档（口径见 docs/dasep/token-cost-and-tool-profile.zh.md §七.2 / §七.2.1）：
+ *  - light（轻量档）：保留 5 个核心工具 + `low` effort。**默认档**。
+ *  - strong（强力档）：完整工具集 + `high` effort。命中「外部能力」信号时升级。
+ *
+ * ⚠️ 本模块只做「单条消息 → 档位」的**分类**。会话级「只升不降 / 锁定」是调用方的策略
+ * （§七.1 的 S 会话固定 / D 单调升级 / P 每轮重算），由 host 在 `agent/request` 套用，
+ * 不在纯函数里——这样 `selectToolProfile` 才能保持纯、可单测、不依赖任何运行时状态。
+ *
+ * ✅ 负向否定规则：命中否定短语，即使匹配到升级关键词，也不升级到 strong。
+ */
+/** 工具档 id。 */
+export type ToolProfileId = 'light' | 'strong'
+/** auto 路径只会下发这两个具体 effort；手动路径可下任何模型支持的档（见 §七.2.1 映射表）。 */
+export type ToolEffort = 'low' | 'high'
+/** 一个档位的判定结果：档 id + 该档默认 effort（host 落 `agent/request` 前会按模型支持度夹紧）。 */
+export interface ToolProfile {
+    readonly id: ToolProfileId
+    readonly effort: ToolEffort
+}
+/**
+ * 轻量档保留的核心工具（DSH 稳定工具 id）。其余工具皆为强力档专属，
+ * 在 light 下经 `toolsToHide` 从模型可见清单摘除。
+ * 真源：docs/dasep/token-cost-and-tool-profile.zh.md §七.2 映射表（read/write/edit/glob/grep 五件套）。
+ */
+export const LIGHT_TOOL_IDS = ['read', 'write', 'edit', 'glob', 'grep'] as const
+export type LightToolId = (typeof LIGHT_TOOL_IDS)[number]
+/** 轻量档（默认）：5 核心工具 + low。 */
+export const LIGHT_PROFILE: ToolProfile = { id: 'light', effort: 'low' }
+/** 强力档：完整工具集 + high。 */
+export const STRONG_PROFILE: ToolProfile = { id: 'strong', effort: 'high' }
+
+/**
+ * 「外部能力」信号族——命中任一 ⇒ 强力档。四类：命令行 / 联网 / 并行 / 编排。
+ * - ASCII 英文关键词：使用单词边界 \b，防止子串误匹配（api 不会误匹配 capability、git 不会误匹配 github）。
+ * - 中文关键词：**按「原样包含」匹配（用户口径），不做词边界**。自然语言里关键词左右必为中文，
+ *   若强行加边界断言会把「用命令行跑」里的「命令行」整个拒掉（实测所有中文信号因此落空）。
+ *   中文子串偶发误命中（如「接口」命中「接口图」）在动态工具档场景可接受——只影响 effort/工具档，
+ *   不改写模型结果，且会话级策略会再夹紧。
+ */
+const SIGNAL_RAW_KEYWORDS: readonly string[] = [
+    // 命令行 / shell
+    '命令行', '终端', '运行命令', '执行命令',
+    'terminal', 'shell', 'bash', 'powershell', 'pwsh', 'cmd',
+    'npm', 'pnpm', 'yarn', 'git', 'docker', 'kubectl', '脚本执行',
+    // 联网 / 外部数据
+    '联网', '上网', '接口', '调用接口', '请求数据', '下载网页', '访问网站',
+    'fetch', 'http', 'curl', 'wget', 'api', 'websocket', 'scrape', '爬虫', '爬取',
+    // 并行 / 批量
+    '并行', '并发', '同时', '批量', '循环处理', '逐一处理', '遍历',
+    'parallel', 'concurrent',
+    // 编排 / 多 agent / 调度
+    '编排', '子代理', '多智能体', '多agent', '工作流', '定时', '调度', '部署', '发布',
+    'subagent', 'workflow', 'cron', 'pipeline',
+]
+
+/**
+ * 【否定词列表】命中这些短语 → 不升级，即使有上面的信号关键词
+ * 典型场景：用户明确说不要执行外部能力，仅做本地文件操作
+ */
+const NEGATE_RAW_KEYWORDS: readonly string[] = [
+    '不要执行', '不用执行', '不要运行', '不要调用',
+    '不用调用', '不要联网', '不用联网',
+    '仅读取', '只读取', '仅查看', '只看',
+    '仅本地', '只本地',
+]
+
+/**
+ * 预编译全部关键词正则，一次性构建，运行时单轮扫描。
+ * ASCII 英文：单词边界 \b，忽略大小写；中文：原样包含（见上方信号族注释）。
+ */
+const buildRegexList = (keywords: readonly string[]): readonly RegExp[] => {
+    return keywords.map((kw) => {
+        const isAscii = /^[\x00-\x7F]+$/.test(kw)
+        const escapedKw = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        if (isAscii) {
+            return new RegExp(`\\b${escapedKw}\\b`, 'i')
+        }
+        // 中文关键词：原样包含（用户口径）。
+        return new RegExp(`${escapedKw}`, 'i')
+    })
+}
+
+const SIGNAL_REGEXES: readonly RegExp[] = buildRegexList(SIGNAL_RAW_KEYWORDS)
+const NEGATE_REGEXES: readonly RegExp[] = buildRegexList(NEGATE_RAW_KEYWORDS)
+
+/** 单条用户文本 → 档位（纯分类，不查会话历史、不读任何外部状态）。 */
+export function selectToolProfile(text: string): ToolProfile {
+    if (!text || !text.trim()) return LIGHT_PROFILE
+
+    const hasSignal = SIGNAL_REGEXES.some((re) => re.test(text))
+    const hasNegate = NEGATE_REGEXES.some((re) => re.test(text))
+
+    // ✅ 核心规则：必须命中信号，**并且没有命中否定词**，才升级为 strong
+    return (hasSignal && !hasNegate) ? STRONG_PROFILE : LIGHT_PROFILE
+}
+
+/**
+ * 把某档解析成「需从模型可见清单摘除的工具名」。与真实注册名求交集——
+ * 未注册名不摘，避免 `ctx.tools.restrict` 对未知名抛异常（口径同 sandbox-policy 的 hiddenToolNames）。
+ *
+ * @param allToolNames 当前 agent 实际注册的工具名（`ctx.tools.schemas(agent).map(s => s.name)`）
+ * @param profile     目标档；`strong` 返回空（不摘任何工具）
+ * @returns 待摘除名列表（light = 全部 − 5 核心工具）。顺序无业务意义（不排序以减少开销）。
+ */
+export function toolsToHide(allToolNames: readonly string[], profile: ToolProfileId): string[] {
+    if (profile === 'strong') return []
+    const keep = new Set<string>(LIGHT_TOOL_IDS)
+    // 摘除顺序无业务意义，不排序以减少开销
+    return allToolNames.filter((n) => !keep.has(n))
+}

@@ -29,7 +29,14 @@ import type {
   SettingsDescribeValue, SettingsNamespaceView,
 } from '../../services/types.ts'
 import { getPath, hasPath } from '../../services/modelProfile.ts'
-import type { ModelCapability, ModelKind, OrgModels, SettingModel, SettingProvider } from './modelCatalog'
+import type {
+  ModelCapability,
+  ModelKind,
+  OrgModelView,
+  OrgModels,
+  SettingModel,
+  SettingProvider,
+} from './modelCatalog'
 
 /** provider 头像底色（按 id 稳定取色，避免每次渲染跳动）。 */
 const PALETTE = ['#4d6bfe', '#10a37f', '#d97757', '#3b5bdb', '#0ea5e9', '#a78bfa', '#f59e0b', '#ec4899']
@@ -57,6 +64,14 @@ export interface LlmRouteProfile {
   baseURL?: string
   api?: string
   apiKeyEnv?: string
+  /**
+   * route 级默认推理档位 —— 目录派生的 `reasoning.defaultEffort` 就是它
+   * （vendor `llm-pi-ai/src/adapter.ts`：`options.reasoningEffort ?? profile.reasoning`）。
+   *
+   * ⚠️ 只有在模型**真的声明了** `reasoningEfforts` 时它才是个合法值；模型没声明推理
+   * 档位时读到的 defaultEffort 一律视为「不支持」，不拿来下发。
+   */
+  reasoning?: string
   models?: LlmModelProfile[]
 }
 
@@ -67,6 +82,23 @@ export interface LlmModelProfile {
   description?: string
   contextWindow?: number
   maxTokens?: number
+  /**
+   * 该模型接受的输入模态（`text` / `image`）。
+   *
+   * **未声明即 `undefined`** —— 读不到配置就是「不知道」，不替它编一个默认值
+   * （vendor 对缺席的处理是沿用目录/route 默认，那是 vendor 的事，不是我们猜的）。
+   */
+  input?: string[]
+  /**
+   * 该模型支持的推理强度档位：档位名（`off/minimal/low/medium/high/xhigh/max`）
+   * → 该档在线上的 wire 拼写。
+   *
+   * - `false` = **明确不支持**推理（pi-ai 用它把推理能力从目录模型上摘掉）；
+   * - `undefined`（缺席）= **没读到配置 → 按不支持处理**，绝不当它支持、也绝不
+   *   拿 `defaultEffort` 兜底（vendor `resolveCallWithInfo` 对「传了 effort 但模型
+   *   不支持」是硬抛 `UNSUPPORTED_REASONING_EFFORT`，整轮直接失败）。
+   */
+  reasoningEfforts?: false | Record<string, string>
 }
 
 /** `dasep-models` 条目的稳定 id（编辑 / 删除定位与下拉框取值共用）。 */
@@ -77,6 +109,37 @@ export function dasepModelId(entry: DasepModelEntry): string {
 /** LLM 模型在 UI 上的 id：`<route>:<modelId>`。 */
 export function llmModelId(route: string, modelId: string): string {
   return `${route}:${modelId}`
+}
+
+/**
+ * 从一条模型档案里取「能力字段」——**读不到就是 undefined，一个都不编**。
+ *
+ * 关键在 `defaultEffort`：它只在模型**真的声明了**推理档位时才带出去。
+ * 模型没声明 `reasoningEfforts`（或显式 `false`）时，即便 route 级写了 `reasoning`，
+ * 那也是个「模型不认的值」——带出去会被 vendor 硬抛 `UNSUPPORTED_REASONING_EFFORT`
+ * （`llm/src/index.ts#resolveCallWithInfo`），整轮对话直接失败。
+ *
+ * 用户口径：**没有获取到支持，就认为不支持**；不拿 defaultEffort 兜底。
+ * @param model - 模型档案条目；`undefined` 表示连模型都没读到。
+ * @param routeReasoning - route 级默认档位（目录里 `reasoning.defaultEffort` 的来源）。
+ * @returns 可直接展开进 `OrgModelView` 的能力字段。
+ */
+export function capabilityFields(
+  model: LlmModelProfile | undefined,
+  routeReasoning: string | undefined,
+): Pick<OrgModelView, 'contextWindow' | 'maxTokens' | 'input' | 'reasoningEfforts' | 'defaultEffort'> {
+  if (model === undefined) return {}
+  const efforts = model.reasoningEfforts
+  // 只有「档位字典非空」才算真的支持推理（false / 空字典 / 缺席一律按不支持）。
+  const supportsReasoning =
+    efforts !== undefined && efforts !== false && Object.keys(efforts).length > 0
+  return {
+    ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+    ...(model.maxTokens === undefined ? {} : { maxTokens: model.maxTokens }),
+    ...(model.input === undefined ? {} : { input: model.input }),
+    ...(efforts === undefined ? {} : { reasoningEfforts: efforts }),
+    ...(supportsReasoning && routeReasoning !== undefined ? { defaultEffort: routeReasoning } : {}),
+  }
 }
 
 function joinNote(parts: (string | number | undefined)[]): string {
@@ -303,6 +366,8 @@ export function buildOrgModels(describe: SettingsDescribeValue): OrgModels {
       provider: providerName,
       initial: initialFor(providerName),
       color: colorFor(route),
+      // 云端下发的模型同样带能力字段（读不到就不带，绝不编默认值）。
+      ...capabilityFields(model, profile.reasoning),
     }
     break
   }

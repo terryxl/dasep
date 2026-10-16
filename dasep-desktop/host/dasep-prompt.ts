@@ -57,11 +57,13 @@ function buildRuntimeContextText(): string {
   return [
     'DASEP Runtime Permissions',
     `Current permission: ${mode}`,
-    '1. Read access everywhere; create/edit/delete files ONLY within workspace {{cwd}} and system temp directory. No sandbox_permissions or justification required here. Writes outside this boundary are forbidden.',
-    '2. If write outside workspace is mandatory: retry ONCE only, supply both sandbox_permissions: "danger-full-access" AND one-sentence justification (both required). Wait for user approval. Stop & explain if rejected; do not bypass restrictions.',
-    '3. These operations INSIDE workspace require per-call approval: destructive edits (rm -rf, Remove-Item -Recurse, git reset --hard, etc.), network commands (curl/pip/npm/git push etc.), web_fetch, plugin installation, modifying protected DASEP config (~/.dasep/**, .git/). One approval applies to one call only. Pause pending decision; stop if rejected.',
-    '4. Read-only session: all file-write / command executions blocked. Do not retry; prompt user to switch permission mode.',
-    '5. send_message/interrupt_agent/list_agents are for Agent-to-Agent communication only, never for human users. Without subagents, reply directly with plain text; do not use agent messaging tools.',
+    '1. Read access everywhere; create/edit/delete files ONLY within workspace {{cwd}} and system temp directory. Writes inside this boundary need NO approval and NO escalation. Writes outside this boundary are forbidden.',
+    '2. Web tools (web_fetch / web_search) and ALL workspace-internal file operations are already covered by the current permission — NEVER request sandbox_permissions escalation for them, and never invent a justification to escalate.',
+    '3. Request sandbox_permissions: "danger-full-access" ONLY when the task mandatorily requires writing OUTSIDE the workspace and temp directory: at most once per turn, with a one-sentence factual justification; wait for user approval; stop & explain if rejected. Do not bypass restrictions.',
+    '4. These operations require per-call approval: destructive edits (rm -rf, Remove-Item -Recurse, git reset --hard, etc.), network commands via shell (curl/pip/npm/git push etc.), plugin installation, modifying protected DASEP config (~/.dasep/**, .git/). One approval applies to one call only. Pause pending decision; stop if rejected.',
+    '5. Read-only session: all file-write / command executions blocked. Do not retry; prompt user to switch permission mode.',
+    '6. send_message/interrupt_agent/list_agents are for Agent-to-Agent communication only, never for human users. Without subagents, reply directly with plain text; do not use agent messaging tools.',
+    '7. Deliver answers in your reply text. Do NOT write result files (extracted_info.txt, notes.md, ...) unless the user explicitly asks to save or export to a file.',
   ].join('\n')
 }
 

@@ -221,8 +221,10 @@ export default function ModelSettings() {
       ? {
           ok: true,
           count: outcome.models.length,
-          // 把端点自报的清单原样交给弹窗 —— 它会并入模型下拉框、并在用户没填模型名时默认取第一个。
-          models: outcome.models.map((m) => m.id),
+          // 把端点自报的清单**完整**交给弹窗（含 contextWindow / maxTokens / inputModalities）：
+          // 它会并入模型下拉框、在用户没填模型名时默认取第一个，并在保存时把能力落进档案。
+          // ⚠️ 别再 `.map((m) => m.id)` —— 那样能力字段就丢了，「添加时保存」无从谈起。
+          models: outcome.models,
         }
       : { ok: false, message: outcome.message };
   };

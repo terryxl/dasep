@@ -363,6 +363,30 @@ function requireValidKey(draft: CustomModelDraft): string {
  * @param editId - 编辑的模型 id（`<route>:<modelId>`），`null` 表示新增。
  * @param catalogRoutes - pi-ai 目录里已有的 route id。
  */
+/**
+ * 草稿里的能力字段 → 写进档案的那一份（**没有值就不写**）。
+ *
+ * 与 `configuredModels.model.ts#capabilityFields` 是同一口径的两端：那边是「读」，这边是「存」。
+ * 铁律照旧：**读不到配置就是不支持**，不编默认值、不拿 `defaultEffort` 兜底。
+ */
+function draftCapabilities(draft: CustomModelDraft): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (draft.contextWindow !== undefined) out.contextWindow = draft.contextWindow
+  if (draft.maxTokens !== undefined) out.maxTokens = draft.maxTokens
+  if (draft.input !== undefined) out.input = draft.input
+  if (draft.reasoningEfforts !== undefined) out.reasoningEfforts = draft.reasoningEfforts
+  return out
+}
+
+/**
+ * 该草稿是否**真的**支持推理 —— 只有档位字典非空才算。
+ * `false` / 空字典 / 缺席一律按不支持（没拿到支持证据 = 不支持）。
+ */
+export function draftSupportsReasoning(draft: CustomModelDraft): boolean {
+  const efforts = draft.reasoningEfforts
+  return efforts !== undefined && efforts !== false && Object.keys(efforts).length > 0
+}
+
 export async function writeLlmModel(
   client: RpcClient,
   describe: SettingsDescribeValue,
@@ -397,16 +421,23 @@ export async function writeLlmModel(
   const models = Array.isArray(before.models)
     ? [...(before.models as { id: string; name?: string }[])]
     : []
-  const nextModel = { id: draft.modelName, name: draft.modelName }
+  // 能力字段随模型条目一起落盘（「添加时保存，用时直接读」）；草稿里没有值就一个都不写。
+  const caps = draftCapabilities(draft)
+  const nextModel = { id: draft.modelName, name: draft.modelName, ...caps }
   if (editId !== null) {
     const oldId = editId.slice(editId.indexOf(':') + 1)
     const index = models.findIndex((m) => m.id === oldId)
-    if (index >= 0) models[index] = { ...models[index], id: draft.modelName, name: draft.modelName }
+    if (index >= 0) models[index] = { ...models[index], id: draft.modelName, name: draft.modelName, ...caps }
     else if (!models.some((m) => m.id === draft.modelName)) models.push(nextModel)
   } else if (!models.some((m) => m.id === draft.modelName)) {
     models.push(nextModel)
   }
   next.models = models
+
+  // route 级默认推理档位（目录里 `reasoning.defaultEffort` 的来源）：
+  // **只有模型真的支持推理时才写** —— 否则它就是个模型不认的值，带出去会被 vendor
+  // 硬抛 UNSUPPORTED_REASONING_EFFORT（llm/src/index.ts#resolveCallWithInfo），整轮失败。
+  if (draft.reasoning !== undefined && draftSupportsReasoning(draft)) next.reasoning = draft.reasoning
 
   // Key：引用名沿用档案已有的，否则按约定派生。
   const keyValue = requireValidKey(draft)

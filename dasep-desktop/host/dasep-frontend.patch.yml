@@ -135,6 +135,12 @@
     - id: dasep-tool-result-enhancer
       name: '{{DESKTOP_URL}}/host/dasep-tool-result-enhancer.ts'
 
+    # auto 模式下按用户输入动态选工具档 + 思考强度：light（5 核心工具 + low）/ strong（全工具 +
+    # high）。pre-step 算档并 restrict 工具，request 瀑布覆盖 reasoningEffort。manual 档不干预。
+    # 见 host/dasep-auto-tool-profile.ts。
+    - id: dasep-auto-tool-profile
+      name: '{{DESKTOP_URL}}/host/dasep-auto-tool-profile.ts'
+
     # 本地凭据服务（ctx.credentials）：读 $DSH_HOME/.credentials.yaml，按 CredentialRef
     # 逐请求解析 provider 的 apiKeyEnv（如 INTERN_API_KEY）。不装配则 llm-pi-ai 的
     # auth 拿不到 key → 模型调用无 key → 静默失败（前端表现"等待模型回复超时"）。

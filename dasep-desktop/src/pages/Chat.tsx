@@ -165,14 +165,14 @@ export default function Chat({
   // 模型调用链开关（默认关闭）：关闭时不显示「调用链」tab。
   const chainEnabled = useModelChainEnabled();
 
-  // 会话错误 → 页面上方全局提示（常驻，用户手动关闭）。去重：同一条错误只弹一次。
+  // 会话错误 → 页面上方全局提示（5 秒后自动消失；用户也可点 ✕ 手动关）。去重：同一条错误只弹一次。
   // errorKind 区分提示类型：max-tokens（输出被截断，非失败）用 info 黄，其余错误用 error 红。
   const lastErrorRef = useRef<string | null>(null);
   useEffect(() => {
     if (session.error && session.error !== lastErrorRef.current) {
       toast(session.error, {
         kind: session.errorKind === "max-tokens" ? "info" : "error",
-        duration: 0,
+        duration: 5000,
       });
     }
     lastErrorRef.current = session.error;

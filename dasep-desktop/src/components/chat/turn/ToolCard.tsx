@@ -29,6 +29,7 @@ import { MarkdownText } from "../markdown/MarkdownText";
 import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
 import type { ApprovalAskView } from "dasep-common";
 import { usePendingFocusCallId, clearFocusTool } from "../../../store/toolFocusStore";
+import { stripSentinel } from "../../../lib/toolNotFound";
 
 /** 摘要截断上限（字素簇；末尾「…」计入上限，对齐 DSH 160）。 */
 const SUMMARY_MAX_CLUSTERS = 160;
@@ -97,18 +98,22 @@ export interface ToolCardProps {
   mode: ProcessDisplayMode;
   /** 是否正在执行这一步（true=展开；false=已完成，默认折叠）。 */
   active?: boolean;
-  /** P1-C：命中本卡片的 pending 审批（同工具名）；null = 无。 */
+  /** P1-C：命中本卡片的 pending 审批（同工具名）；null = 无。
+   *  ⚠️ 卡片内嵌审批按钮已移除（用户口径：与 PermissionAskBar 双重提示）；
+   *  字段保留仅为调用方兼容，卡片不再渲染审批 UI。 */
   ask?: ApprovalAskView | null;
-  /** P1-C：回应审批（allow=true 放行 / false 拒绝）。 */
+  /** P1-C：回应审批（allow=true 放行 / false 拒绝）。同上，已不消费。 */
   onRespond?: (askId: string, allow: boolean) => void;
-  /** 是否在工具行内渲染审批按钮（默认 true；compact 不渲染）。 */
+  /** 是否在工具行内渲染审批按钮（已废弃，不再消费）。 */
   showApproval?: boolean;
 }
 
-function ToolCard({ tool, mode, active = false, ask, onRespond, showApproval = true }: ToolCardProps) {
+function ToolCard({ tool, mode, active = false }: ToolCardProps) {
   const cat = toolCategory(tool.name);
   const phase = PHASE_META[tool.phase];
   const summary = toolSummary(tool.argsRaw);
+  // auto 档 not-found 兜底结果带哨兵前缀（内部标记），展示时剥离，避免把内部标记暴露给普通用户。
+  const toolResultText = stripSentinel(tool.resultText);
   // 初始展开：verbose 恒展开；正在执行（active）展开；已完成默认折叠。
   const [open, setOpen] = useState(mode === "verbose" || active);
   // verbose 恒展开；active 变化时同步（执行中展开，完成后折叠）。
@@ -121,8 +126,8 @@ function ToolCard({ tool, mode, active = false, ask, onRespond, showApproval = t
   }, [mode, active]);
 
   // 结果统计（行数 / KB）。
-  const resultLines = tool.resultText ? tool.resultText.split("\n").length : 0;
-  const resultKB = tool.resultText ? Math.ceil(tool.resultText.length / 1024) : 0;
+  const resultLines = toolResultText ? toolResultText.split("\n").length : 0;
+  const resultKB = toolResultText ? Math.ceil(toolResultText.length / 1024) : 0;
   const resultBig = resultLines > RESULT_MAX_LINES || resultKB > RESULT_MAX_KB;
   const [resultExpanded, setResultExpanded] = useState(false);
   // 错误结果默认展开（用户必须看到失败原因）。
@@ -135,11 +140,11 @@ function ToolCard({ tool, mode, active = false, ask, onRespond, showApproval = t
   const argValue = tryParseJson(tool.argsRaw);
   // 写类工具 + 结果像 diff → diff 渲染（复用 MarkdownText 的 ```diff 着色）。
   const isWriteEdit = cat === "write" || cat === "edit";
-  const showDiff = isWriteEdit && looksLikeDiff(tool.resultText);
+  const showDiff = isWriteEdit && looksLikeDiff(toolResultText);
 
   const copyResult = () => {
-    if (!tool.resultText) return;
-    navigator.clipboard?.writeText(tool.resultText).then(
+    if (!toolResultText) return;
+    navigator.clipboard?.writeText(toolResultText).then(
       () => {
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1400);
@@ -157,13 +162,6 @@ function ToolCard({ tool, mode, active = false, ask, onRespond, showApproval = t
     const clsKey = top + cls.charAt(0).toUpperCase() + cls.slice(1);
     return clsKey;
   }
-
-  const responding = useRef(false);
-  const respond = (allow: boolean) => {
-    if (!ask || responding.current) return;
-    responding.current = true;
-    onRespond?.(ask.id, allow);
-  };
 
   // T13 / 点任务行→定位 ToolCard：本卡片 callId 命中一次性焦点请求时，滚动进视口 + 高亮 2.5s。
   const rootRef = useRef<HTMLDivElement>(null);
@@ -240,7 +238,7 @@ function ToolCard({ tool, mode, active = false, ask, onRespond, showApproval = t
               等待工具返回…
             </div>
           ) : (
-            tool.resultText !== "" && (
+            toolResultText !== "" && (
               <div className={`${chat.toolCardResult} ${chat[getCLs("toolCardResult", phase.cls)]}`}>
                 <div className={chat.toolCardResultHead}>
                   <span className={chat.toolCardSectionTitle}>
@@ -273,9 +271,9 @@ function ToolCard({ tool, mode, active = false, ask, onRespond, showApproval = t
                 </div>
                 <div className={resultBig && !resultExpanded ? chat.toolCardResultScroll : undefined}>
                   {showDiff ? (
-                    <MarkdownText text={"```diff\n" + tool.resultText + "\n```"} />
+                    <MarkdownText text={"```diff\n" + toolResultText + "\n```"} />
                   ) : (
-                    <pre className={chat.toolCardPre}>{tool.resultText}</pre>
+                    <pre className={chat.toolCardPre}>{toolResultText}</pre>
                   )}
                 </div>
                 {tool.resultIsError && tool.resultCode && (
@@ -288,22 +286,8 @@ function ToolCard({ tool, mode, active = false, ask, onRespond, showApproval = t
             )
           )}
 
-          {/* P1-C：审批按钮（同工具名的 pending ask） */}
-          {showApproval && ask && tool.phase === "running" && (
-            <div className={chat.toolCardApproval}>
-              <span className={chat.toolCardApprovalReason}>
-                {ask.displayReason?.zh ?? ask.reason}
-              </span>
-              <span className={chat.toolCardApprovalActions}>
-                <button type="button" className={chat.toolCardAllow} onClick={() => respond(true)}>
-                  允许
-                </button>
-                <button type="button" className={chat.toolCardDeny} onClick={() => respond(false)}>
-                  拒绝
-                </button>
-              </span>
-            </div>
-          )}
+          {/* P1-C 内嵌审批按钮已移除（2026-10-16 用户口径：与 PermissionAskBar 双重提示，去掉
+              卡片内这个）——审批统一走输入框上方的 PermissionAskBar，审批可达性不依赖卡片在视口。 */}
         </div>
       )}
     </div>

@@ -31,6 +31,8 @@ import { acquireSlot, releaseSlot, startLeaseRenewal } from "../../store/gateAdm
 import { syncPermissionToSession } from "../../hooks/useSessionPermission";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import type { ProjectionEvent } from "./projection/chatProjection";
+import { toast } from "../../store/toastStore";
+import { isToolNotFoundResult, ToolNotFoundCounter, USER_BANNER_TEXT } from "../../lib/toolNotFound";
 
 const log = uiLogger("dasep-ui.chat-session");
 const client: RpcClient = createRpcClient();
@@ -426,6 +428,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const lastActivityAtRef = useRef(0);
   /** 已发出但尚未回收的 tool/call 数（>0 = 工具在跑或等审批 → 用放宽阈值）。 */
   const pendingToolsRef = useRef(0);
+  // auto 档 light 模式「模型调用了当前会话不可用本地工具」的连续计数：达上限 → 顶部弹 banner；
+  // 成功工具调用 / 新用户轮次 → 归零（见 applyEvent）。warnedRef 保证同一连续失败串只弹一次。
+  const notFoundRef = useRef(new ToolNotFoundCounter());
+  const notFoundWarnedRef = useRef(false);
   /** 看门狗巡检定时器（working 期间存在）。 */
   const idleTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // snapshot 原始事件记录（延迟构建 chain 用：历史加载时不遍历构建执行过程，展开时才构建）。
@@ -597,10 +603,40 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       // 工具调用计数（供静默看门狗：有未回收的 tool/call 时用放宽阈值，长命令 / 等审批不算卡死）。
       if (type === "tool/call") pendingToolsRef.current += 1;
       else if (type === "tool/result") pendingToolsRef.current = Math.max(0, pendingToolsRef.current - 1);
+      // auto 档 light 模式「模型调用了当前会话不可用工具」的兜底计数：host 侧已在 tools/pre-execute
+      // 拦截为合成工具结果，并在文本前缀打上 NOT_FOUND_SENTINEL。这里据此识别、**按轮累计**
+      // （成功工具调用不归零——实测模型会交替「todo_write 失败 / write 成功」，成功归零导致
+      // 永远到不了上限、死循环到 loop-breaker 硬顶才停），达上限 → 顶部弹 banner 提示开启
+      // 「高级推理」；新轮次（user/message / turn/end）归零。
+      if (type === "tool/result") {
+        const tmsg = asRecord(asRecord(rec.data)?.message);
+        const tcontent = asArr(tmsg?.content) ?? [];
+        const ttext = tcontent
+          .map((c) => asStr(asRecord(c)?.text) ?? "")
+          .filter((t) => t.length > 0)
+          .join("\n");
+        if (isToolNotFoundResult(ttext)) {
+          const reached = notFoundRef.current.hit();
+          const m = ttext.match(/工具\s+(\S+?)\s+不存在/);
+          log.warn("模型调用了当前会话不可用的工具（auto 档 not-found 兜底）", {
+            op: "tool-not-found",
+            where: "useChatSession.ts#applyEvent",
+            fields: { attempted: m ? m[1] : "(unknown)", seq },
+          });
+          // 每轮只弹一次 banner（避免每次重试都弹）。
+          if (reached && !notFoundWarnedRef.current) {
+            notFoundWarnedRef.current = true;
+            toast(USER_BANNER_TEXT, { kind: "info" });
+          }
+        }
+      }
       // turn/end：一个 turn（用户提问的完整处理，含最终回复）结束 → 本轮不再执行，结束 working。
       if (type === "turn/end") {
         // 轮次边界：工具计数归零（异常路径下可能有 call 未配 result，别让它长期抬高阈值）。
         pendingToolsRef.current = 0;
+        // 轮次边界：not-found 计数归零（按轮累计语义，与 host 侧 turn 边界检测一致）。
+        notFoundRef.current.reset();
+        notFoundWarnedRef.current = false;
         setWorking(false);
         // 本轮是否为「用户手动停止」：DSH 收敛中断时把 reason 记为
         // {kind:'aborted', reason:{kind:'user'}}；正常结束/报错不是 aborted。
@@ -665,6 +701,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       }
       // 乐观用户消息对账：到达的 user/message 带 rpcId → 撤掉对应乐观消息。
       if (type === "user/message") {
+        // 用户新轮次 → not-found 连续计数归零（避免上一轮失败串影响本轮阈值判定）。
+        notFoundRef.current.reset();
+        notFoundWarnedRef.current = false;
         const source = asRecord(asRecord(rec.data)?.source);
         const rpcId = asStr(source?.rpcId);
         if (rpcId) {

@@ -263,8 +263,11 @@ tools schema**」。**后半句是错的** —— LLM 协议是无状态的，**
   - 新增触发源 **`agent/pre-step`**（拿本轮用户文本 → 判定 → 单调合并进 agent 状态 → `sync`）；
   - agent 状态里加 `profile`，**只升不降**（新会话才重置）。
 - ⚠️ 三个坑（**都必须先验/兜住**）：
-  1. **`agent/pre-step` 与 assembly 的先后**：`restrict` 必须赶在**本轮 assembly 定稿前**生效。
-     顺序不保证 ⇒ **退回 S 形态**（会话级）。
+  1. **`agent/pre-step` 与 assembly 的先后**（⚠️ **2026-10-16 实测已推翻原假设，见 §七.2.2**）：
+     原判「顺序不保证 ⇒ 退回 S 形态」**过于悲观**。实测顺序是**确定的**：`preStep()` 里
+     `systemPrompt.assemble()`（此刻经 tools provider 采集 wireSchemas）**先于**
+     `agent/pre-step` 瀑布执行 ⇒ restrict 必然赶不上本轮装配。但结论不是退回 S，
+     而是**补一层 `system-prompt/assemble` 裁剪**（§七.2.2），D 形态照样成立。
   2. **`hide` 是不可发现（模型看不见 ⇒ 不会去尝试）** ⇒ 藏太狠会「静默缺能力」。所以
      **「可能临时需要」的用 `deny` + 升级提示**（保留可发现性），只有「确定整场不用」的才 `hide`。
      升级信号可复用已有的 **deny + resume 注入**形态（批「已升级，请重发」）。
@@ -324,6 +327,102 @@ tools schema**」。**后半句是错的** —— LLM 协议是无状态的，**
 （例：GLM-5.3-Flash 只有 低/高/极致 ⇒ 低→轻量、高/极致→强力。词表真源 =
 `services/types.ts:32-35` 的 `reasoning.efforts`，子菜单**只渲染该模型声明了的档**；
 模型没有 `reasoning` ⇒ 不显示子菜单，也就永远走动态。）
+
+### 七.2.2 裁剪落点与实现现状（2026-10-16 实测）
+
+**裁剪必须双落点，缺一必漏裁：**
+
+| 落点 | 作用 | 生效范围 |
+|---|---|---|
+| `agent/pre-step` → `agent.ctx.tools.restrict({ deny })` | 持久隐藏（vendor 规范做法，影响 `view().visible` 的所有消费方） | 从**下一步 / 下一轮**起 |
+| `system-prompt/assemble` → 改写 `assembly.tools` | 改掉本轮请求的 wire 工具清单（**补 restrict 赶不上的那一步**） | **本步立即** |
+
+**为什么必须补第二刀**：`core/agent-loop/src/agent.ts#preStep` 的顺序是
+`inbox.claim → systemPrompt.assemble()`（此刻经 `ctx.systemPrompt.tools(...)` 采集 wireSchemas）
+**→ 才派发 `agent/pre-step` 瀑布**；请求用的是 `assembly.tools` 这份快照
+（`step()` 里 `buildRequest(config, preparedCall, assembly.tools, …)`）。
+⇒ **档位刚生效的那一步**（会话第一轮、light↔strong 切换轮）请求**仍带全量工具**。
+「你好」这类单步回合 = 整回合只有那一步 ⇒ 实测看到「工具 24 个、定义 5.4k tok」。
+
+**⚠️ 只做第一刀的后果（实测踩过）**：请求里看得见 24 个、执行时 19 个被 deny
+⇒ 模型被矛盾清单骗进死循环（反复试被拒的 `pwsh` / `web_search` / `workflow`），
+一直到 `loop-breaker` 的 `TURN_CALL_LIMIT=50` 硬上限才停（表现：转很久才停）。
+**铁律：看得见的工具集 == 能调用的工具集。**
+
+**三个不裁 / 不碰：**
+
+1. `run_code`（PTC 呈现传输）：vendor 的 `restrict()` 也**禁止点名**它；且 `ptc` 模式下
+   wire schemas **只有它一个**（`core/tools/src/index.ts#wireSchemas`）⇒ 裁掉 = 空工具集；
+2. 云端 MCP 工具：永远不在 `hiddenByUs` 里，权限走 `dasep-skill-guard` / 审批，与本逻辑正交；
+3. 没有 `name` 的项：原样保留，不误删。
+
+**not-found 兜底契约**（host 与前端共引 `src/lib/toolNotFound.ts`）：
+`NOT_FOUND_SENTINEL` / `USER_BANNER_TEXT` / `MAX_CONSECUTIVE_NOT_FOUND = 3` /
+`stripSentinel` / `isToolNotFoundResult` / `ToolNotFoundCounter`。
+连续 3 次命中 ⇒ host 改用「停止调工具、直接自然语言回答」语气；前端顶部 Toaster 弹一次
+banner（5s 自动关），底层 `log.debug` 记模型试图调用的不可用工具名。
+⚠️ 与 `dasep-plugins/.../dasep-skill-guard/src/sections/loop-breaker.ts` **职责正交**：
+后者在 host 进程做「通用循环断路」（周期循环检测 + 单回合 50 次硬上限，**不弹 banner**）；
+我们的前端计数器只是它的**窄镜像**（只盯 not-found 哨兵、只驱动 banner，阈值 3 ≪ 50）。
+
+**部署注意**：`dasep-auto-tool-profile` 挂在 `host/dasep-frontend.patch.yml` 的 insert 块，
+**不在 dsh-hmr 监听列表** ⇒ 改完**必须重启 DSH** 才生效（热更新不会重载它）。
+
+**⚠️ 与 §七.2.1.1 的差距（用户 2026-10-16 口径，实现以此为准）：**
+§七.2.1.1 写的「auto 时由 host 在 `agent/request` 覆盖 effort」**已作废** —— effort
+是否下发、发哪一档，**只认「添加模型时落盘的能力」**，由前端读目录后随请求下发；
+**host 侧一律不下发 effort**（拿不到已保存能力 = 不支持 = 一个字都不发）。
+⇒ 今天 effort 与工具档是**两条独立轴**（§七.2.1 的「effort id → 工具档」映射**尚未实现**，
+`config.yml` 无 `mode` 键且前端无写入口 ⇒ host 恒为 auto）。
+
+### 七.2.2 裁剪落点与实现现状（2026-10-16 实测）
+
+**裁剪必须双落点，缺一必漏裁：**
+
+| 落点 | 作用 | 生效范围 |
+|---|---|---|
+| `agent/pre-step` → `agent.ctx.tools.restrict({ deny })` | 持久隐藏（vendor 规范做法，影响 `view().visible` 的所有消费方） | 从**下一步 / 下一轮**起 |
+| `system-prompt/assemble` → 改写 `assembly.tools` | 改掉本轮请求的 wire 工具清单（**补 restrict 赶不上的那一步**） | **本步立即** |
+
+**为什么必须补第二刀**：`core/agent-loop/src/agent.ts#preStep` 的顺序是
+`inbox.claim → systemPrompt.assemble()`（此刻经 `ctx.systemPrompt.tools(...)` 采集 wireSchemas）
+**→ 才派发 `agent/pre-step` 瀑布**；请求用的是 `assembly.tools` 这份快照
+（`step()` 里 `buildRequest(config, preparedCall, assembly.tools, …)`）。
+⇒ **档位刚生效的那一步**（会话第一轮、light↔strong 切换轮）请求**仍带全量工具**。
+「你好」这类单步回合 = 整回合只有那一步 ⇒ 实测看到「工具 24 个」。
+
+**⚠️ 只做第一刀的后果（实测踩过）**：请求里看得见 24 个、执行时 19 个被 deny
+⇒ 模型被矛盾清单骗进死循环（反复试被拒的 `pwsh` / `web_search` / `workflow`），
+一直到 `loop-breaker` 的 `TURN_CALL_LIMIT=50` 硬上限才停（表现：转很久才停）。
+**铁律：看得见的工具集 == 能调用的工具集。**
+
+**三个不裁 / 不碰：**
+
+1. `run_code`（PTC 呈现传输）：vendor 的 `restrict()` 也**禁止点名**它；且 `ptc` 模式下
+   wire schemas **只有它一个**（`core/tools/src/index.ts#wireSchemas`）⇒ 裁掉 = 空工具集；
+2. 云端 MCP 工具：永远不在 `hiddenByUs` 里，权限走 `dasep-skill-guard` / 审批，与本逻辑正交；
+3. 没有 `name` 的项：原样保留，不误删。
+
+**not-found 兜底契约**（host 与前端共引 `src/lib/toolNotFound.ts`）：
+`NOT_FOUND_SENTINEL` / `USER_BANNER_TEXT` / `MAX_CONSECUTIVE_NOT_FOUND = 3` /
+`stripSentinel` / `isToolNotFoundResult` / `ToolNotFoundCounter`。
+连续 3 次命中 ⇒ host 改用「停止调工具、直接自然语言回答」语气；前端顶部 Toaster 弹一次
+banner（5s 自动关），底层 `log.debug` 记模型试图调用的不可用工具名。
+⚠️ 与 `dasep-plugins/.../dasep-skill-guard/src/sections/loop-breaker.ts` **职责正交**：
+后者在 host 进程做「通用循环断路」（周期循环检测 + 单回合 50 次硬上限，**不弹 banner**）；
+我们的前端计数器只是它的**窄镜像**（只盯 not-found 哨兵、只驱动 banner，阈值 3 ≪ 50）。
+
+**部署注意**：`dasep-auto-tool-profile` 挂在 `host/dasep-frontend.patch.yml` 的 insert 块，
+**不在 dsh-hmr 监听列表** ⇒ 改完**必须重启 DSH** 才生效（热更新不会重载它）。
+
+**⚠️ 与 §七.2.1.1 的差距（用户 2026-10-16 口径，实现以此为准）：**
+§七.2.1.1 写的「auto 时由 host 在 `agent/request` 覆盖 effort」**已作废**——
+effort 是否下发、发哪一档，**只认「添加模型时落盘的能力」**（`reasoningEfforts` /
+route 级 `reasoning`=defaultEffort），由前端读目录后随请求下发；
+**host 侧一律不下发 effort**（拿不到已保存能力 = 不支持 = 一个字都不发）。
+理由：vendor `llm/src/index.ts#resolveCallWithInfo` 对「传了不支持的 effort」是
+**硬抛** `UNSUPPORTED_REASONING_EFFORT`（整轮失败，不是降级）⇒ 宁可不发，不能猜。
+⇒ 今天 effort 与工具档是**两条独立轴**（§七.2.1 的「effort id → 工具档」映射**尚未实现**）。
 
 **三个实现要点（都是现状缺口，不是现成的）：**
 

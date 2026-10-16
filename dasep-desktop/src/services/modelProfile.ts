@@ -211,6 +211,13 @@ export function friendlyModelError(raw: unknown): string {
   const s = raw instanceof Error ? raw.message : String(raw ?? '')
   const t = s.toLowerCase()
   if (t === '') return '连接失败，请检查接口地址与 API Key 后重试'
+  // 推理强度不被该模型支持（vendor: UNSUPPORTED_REASONING_EFFORT）—— 与「地址/Key 不对」是两回事，
+  // 别再落进兜底文案把人往 Key 上带偏。
+  if (
+    t.includes('unsupported_reasoning_effort') ||
+    t.includes('does not support reasoning effort')
+  )
+    return '当前模型不支持所选推理强度（reasoning effort），请换一个强度或改用其他模型'
   if (t.includes('401') || t.includes('unauthorized') || t.includes('api key') || t.includes('invalid key') || t.includes('authentication'))
     return 'API Key 无效或未配置，请检查后重试'
   if (t.includes('404') || t.includes('not found')) return '接口地址不存在（404），请检查 Base URL'

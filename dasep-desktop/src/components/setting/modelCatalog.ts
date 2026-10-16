@@ -167,6 +167,23 @@ export interface OrgModelView {
   initial: string;
   /** 供应商头像底色。 */
   color: string;
+  /**
+   * 模型能力（与自定义模型**同一套字段**，云端下发什么就带什么）。
+   *
+   * 铁律：**读不到就是 `undefined`，一个都不编**。尤其 `defaultEffort` —— 它只在
+   * 档案里真的声明了推理档位时才会有值；没读到配置即「不支持推理」，绝不拿它兜底
+   * 给请求塞一个模型不认的 effort（vendor 会硬抛 UNSUPPORTED_REASONING_EFFORT）。
+   */
+  /** 上下文窗口（token）。 */
+  contextWindow?: number;
+  /** 最大输出 token。 */
+  maxTokens?: number;
+  /** 接受的输入模态。 */
+  input?: string[];
+  /** 支持的推理档位；`false` = 明确不支持；`undefined` = 没读到（按不支持处理）。 */
+  reasoningEfforts?: false | Record<string, string>;
+  /** 默认推理档位（route 级 `reasoning`）—— 仅在上面档位真的存在时才有意义。 */
+  defaultEffort?: string;
 }
 
 /** 三类能力各自的企业统管模型；无则为 `null`。 */

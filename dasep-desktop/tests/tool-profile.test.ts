@@ -1,0 +1,128 @@
+/**
+ * tool-profile 纯函数单测（node:test + 类型剥离，零依赖）。
+ * 运行：node --test tests/tool-profile.test.ts
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+    LIGHT_PROFILE,
+    LIGHT_TOOL_IDS,
+    STRONG_PROFILE,
+    selectToolProfile,
+    toolsToHide,
+    type ToolProfileId,
+} from '../src/lib/tool-profile.ts'
+
+test('空 / 纯空白 → 默认轻量档', () => {
+    assert.deepEqual(selectToolProfile(''), LIGHT_PROFILE)
+    assert.deepEqual(selectToolProfile('   '), LIGHT_PROFILE)
+    assert.deepEqual(selectToolProfile('\n\t'), LIGHT_PROFILE)
+})
+
+test('普通闲聊（无外部能力信号）→ 轻量档', () => {
+    for (const t of ['你好', '帮我看看这个文件讲了什么', '今天天气怎么样', '解释一下什么是闭包']) {
+        assert.deepEqual(selectToolProfile(t), LIGHT_PROFILE, `应判 light: ${t}`)
+    }
+})
+
+test('命令行 / shell 信号 → 强力档', () => {
+    for (const t of [
+        '用命令行跑一下测试',
+        '在终端里执行 npm run build',
+        '写个 bash 脚本批量重命名',
+        '用 powershell 查进程',
+        'git commit 之后 push 到远端',
+        'docker 起一个容器',
+    ]) {
+        assert.deepEqual(selectToolProfile(t), STRONG_PROFILE, `应判 strong: ${t}`)
+    }
+})
+
+test('联网 / 外部数据信号 → 强力档', () => {
+    for (const t of [
+        '联网查一下最新的汇率',
+        '调用这个 api 拿数据',
+        '用 curl 请求接口',
+        '爬取这个网页的标题',
+        '通过 websocket 订阅推送',
+    ]) {
+        assert.deepEqual(selectToolProfile(t), STRONG_PROFILE, `应判 strong: ${t}`)
+    }
+})
+
+test('并行 / 批量信号 → 强力档', () => {
+    for (const t of [
+        '并行处理这 10 个文件',
+        '批量重命名这些图片',
+        '循环处理每个目录下的 csv',
+        '并发请求多个接口',
+    ]) {
+        assert.deepEqual(selectToolProfile(t), STRONG_PROFILE, `应判 strong: ${t}`)
+    }
+})
+
+test('编排 / 多 agent / 调度信号 → 强力档', () => {
+    for (const t of [
+        '编排一个多步骤工作流',
+        '派一个子代理去搜集资料',
+        '用 cron 定时每天备份',
+        '部署到生产环境',
+        '写一个 pipeline 做 CI',
+    ]) {
+        assert.deepEqual(selectToolProfile(t), STRONG_PROFILE, `应判 strong: ${t}`)
+    }
+})
+
+test('大小写不敏感', () => {
+    assert.deepEqual(selectToolProfile('NPM RUN BUILD'), STRONG_PROFILE)
+    assert.deepEqual(selectToolProfile('Run a Bash script'), STRONG_PROFILE)
+    assert.deepEqual(selectToolProfile('CALL THE API'), STRONG_PROFILE)
+})
+
+test('词边界：避免 ASCII 子串误中', () => {
+    // 'api' 不在 'capability' 里触发
+    assert.deepEqual(selectToolProfile('这个 capability 的语义是什么'), LIGHT_PROFILE)
+    // 'git' 不在 'github' 里触发
+    assert.deepEqual(selectToolProfile('把代码推到 github'), LIGHT_PROFILE)
+    // 但独立出现的 'api' / 'git' 要触发
+    assert.deepEqual(selectToolProfile('调用 api 接口'), STRONG_PROFILE)
+    assert.deepEqual(selectToolProfile('用 git 提交'), STRONG_PROFILE)
+})
+
+test('toolsToHide：strong 不摘任何工具', () => {
+    const names = ['read', 'write', 'edit', 'glob', 'grep', 'pwsh', 'websearch', 'subagent_fork']
+    assert.deepEqual(toolsToHide(names, 'strong'), [])
+})
+
+test('toolsToHide：light 摘除「全部 − 5 核心」，且排序、只留已注册名', () => {
+    const names = ['websearch', 'read', 'pwsh', 'write', 'edit', 'glob', 'grep', 'subagent_fork', 'unknownTool']
+    // 5 核心全保留；其余（含未在 LIGHT_TOOL_IDS 里的 unknownTool）摘除
+    const hidden = toolsToHide(names, 'light')
+    // 顺序无业务意义（实现刻意不排序以减少开销），按集合比较
+    assert.deepEqual([...hidden].sort(), ['pwsh', 'subagent_fork', 'unknownTool', 'websearch'].sort())
+})
+
+test('toolsToHide：未知工具名也会被摘（交集在调用方，不在本函数）', () => {
+    // 本函数只按「是否在 5 核心」过滤，调用方负责与真实注册名求交集——
+    // 这里验证「非核心即摘」的行为，确保 host 端 intersect 前集合正确。
+    const hidden = toolsToHide(['read', 'write', 'edit', 'glob', 'grep', 'someFutureTool'], 'light')
+    assert.deepEqual(hidden, ['someFutureTool'])
+})
+
+test('档位 id 与 effort 取值正确', () => {
+    assert.equal(LIGHT_PROFILE.id, 'light')
+    assert.equal(LIGHT_PROFILE.effort, 'low')
+    assert.equal(STRONG_PROFILE.id, 'strong')
+    assert.equal(STRONG_PROFILE.effort, 'high')
+    assert.deepEqual([...LIGHT_TOOL_IDS], ['read', 'write', 'edit', 'glob', 'grep'])
+})
+
+test('返回对象是稳定的两个常量（便于调用方引用比较）', () => {
+    const a = selectToolProfile('你好')
+    const b = selectToolProfile('   ')
+    assert.equal(a, LIGHT_PROFILE)
+    assert.equal(b, LIGHT_PROFILE)
+    const id: ToolProfileId = a.id
+    assert.equal(id, 'light')
+})

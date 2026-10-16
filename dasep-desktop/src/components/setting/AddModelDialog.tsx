@@ -8,6 +8,7 @@ import {
   type ModelKind,
 } from "./modelCatalog";
 import { ROUTE_PATTERN, apiKeyFailure, deriveKeyRef, friendlyModelError } from "../../services/modelProfile.ts";
+import type { LlmDiscoveredModel } from "../../services/types.ts";
 import styles from "../../styles/add-model-dialog.module.scss";
 import { errorFields, uiLogger } from "../../services/log.ts";
 
@@ -96,6 +97,30 @@ export interface CustomModelDraft {
    * 落库走 DSH 的 `credentials/set`，引用名由 route 派生；这里从不回读明文。
    */
   apiKey?: string;
+  /**
+   * 能力字段 —— **「添加模型时保存，用的时候直接读」的那一份**。
+   *
+   * 铁律（用户口径）：**读不到配置就是不支持，一个都不编**。
+   * 只有探测真的读到、或用户显式声明过的字段才会有值；没有值就**不写进档案**，
+   * 于是目录里也就没有对应能力 → 请求侧自然不会带上模型不认的 reasoningEffort
+   * （vendor 对「传了不支持的 effort」是硬抛 UNSUPPORTED_REASONING_EFFORT，整轮失败）。
+   */
+  /** 上下文窗口（token）；`undefined` = 没读到 → 不写。 */
+  contextWindow?: number;
+  /** 最大输出 token；`undefined` = 没读到 → 不写。 */
+  maxTokens?: number;
+  /** 接受的输入模态（`text` / `image`）；`undefined` = 没读到 → 不写。 */
+  input?: string[];
+  /**
+   * 支持的推理档位：档位名 → 线上 wire 值。`false` = 明确不支持；
+   * `undefined` = 没读到 → **按不支持**处理，不写。
+   */
+  reasoningEfforts?: false | Record<string, string>;
+  /**
+   * route 级默认推理档位（目录里 `reasoning.defaultEffort` 的来源）。
+   * ⚠️ 只有在 `reasoningEfforts` 非空时它才是合法值，否则一律不下发。
+   */
+  reasoning?: string;
 }
 
 /** 一次「测试连接」的结果（由调用方接 DSH 的模型发现能力）。 */
@@ -106,13 +131,40 @@ export interface TestOutcome {
   /** 成功时端点自报的模型数。 */
   count?: number;
   /**
-   * 成功时端点自报的**模型 id 列表**（顺序即端点给出的顺序）。
+   * 成功时端点自报的**模型清单**（顺序即端点给出的顺序）。
    *
    * 与 `count` 同源、不重复用途：`count` 只做文案，本字段供弹窗把读到的清单
    * **并入模型下拉框**（见 {@link AddModelDialog} 的 `discovered`）。
    * 允许为空数组 —— 端点可用但没报出任何模型。
+   *
+   * ⚠️ 传的是**完整条目**（`LlmDiscoveredModel`，含 `contextWindow` / `maxTokens` /
+   * `inputModalities`），不是 id 字符串数组 —— 能力字段要在这里一路带到保存，
+   * 「添加模型时保存、用时直接读」才有源可存。**读不到就是没有，不编默认值。**
    */
-  models?: readonly string[];
+  models?: readonly LlmDiscoveredModel[];
+}
+
+/**
+ * 从探测结果里取某模型的能力字段 —— **读不到就是空对象**（= 不写、= 不支持）。
+ *
+ * 只带探测**真的报出来**的三项：`contextWindow` / `maxTokens` / `inputModalities`
+ * （字段名对齐 pi-ai 档案的 `input`）。
+ *
+ * ⚠️ `reasoningEfforts` **永远不从探测里带**：vendor `LlmDiscoveredModel` 压根没有
+ * 这个字段（OpenAI 的 `/models` 不报推理能力），拿不到支持证据就是**不支持** ——
+ * 这正是用户口径「没有获取到支持，就认为不支持」，绝不拿 `defaultEffort` 兜底。
+ */
+function capabilityFromDiscovered(
+  discovered: readonly LlmDiscoveredModel[],
+  modelId: string,
+): Pick<CustomModelDraft, "contextWindow" | "maxTokens" | "input"> {
+  const hit = discovered.find((m) => m.id === modelId);
+  if (hit === undefined) return {};
+  return {
+    ...(hit.contextWindow === undefined ? {} : { contextWindow: hit.contextWindow }),
+    ...(hit.maxTokens === undefined ? {} : { maxTokens: hit.maxTokens }),
+    ...(hit.inputModalities === undefined ? {} : { input: [...hit.inputModalities] }),
+  };
 }
 
 type TestState = "idle" | "testing" | "ok" | "error";
@@ -199,7 +251,11 @@ export default function AddModelDialog({
    * 那几个才是他要选的，不该被几十条可能不存在于该端点的内置条目压在下面。
    * 换服务商 / 换类型 / 换端点会清空（那份清单只对当时的端点成立）。
    */
-  const [discovered, setDiscovered] = useState<readonly string[]>([]);
+  /**
+   * 存**完整条目**（含能力字段），不是只存 id —— 保存时要从这里把
+   * `contextWindow` / `maxTokens` / `inputModalities` 写进档案。
+   */
+  const [discovered, setDiscovered] = useState<readonly LlmDiscoveredModel[]>([]);
   const [comboOpen, setComboOpen] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number } | null>(null);
@@ -294,8 +350,8 @@ export default function AddModelDialog({
    */
   const candidates = (() => {
     if (discovered.length === 0) return builtinCandidates;
-    const seen = new Set(discovered);
-    return [...discovered, ...builtinCandidates.filter((m) => !seen.has(m))];
+    const seen = new Set(discovered.map((m) => m.id));
+    return [...discovered.map((m) => m.id), ...builtinCandidates.filter((m) => !seen.has(m))];
   })();
   const suggestions = candidates.filter(
     (m) => m.toLowerCase().includes(modelName.trim().toLowerCase()) && m !== modelName,
@@ -309,11 +365,18 @@ export default function AddModelDialog({
     color: provider.color,
     kind,
     // 目录路由未被动过的端点不写（让目录自己供）；动过或非目录路由才作为配置写下去。
-    endpoint: isCatalogRoute && !endpointTouched ? "" : endpoint.trim(),
+    // 「自定义」路由除外：listConfigurableProviders 返回的是「目录路由 + 用户已声明的路由」，
+    // 用户自建路由保存后也会出现在 catalogRoutes 里，但 pi-ai 目录并**不**供它的端点 ——
+    // 那份端点从头到尾都是用户自己的数据，丢掉它会让「测试连接」拿不到 baseURL（实测：
+    // 编辑既有自定义模型 → 直接点测试 → vendor 抛 "pi-ai ships no catalog … set a baseURL"）。
+    // 编辑态回填的正是存储值，原样写回经 pathOps 比对等值跳过，不会产生多余 op。
+    endpoint: isCatalogRoute && !isCustom && !endpointTouched ? "" : endpoint.trim(),
     modelName: modelName.trim(),
     cap,
     // 只有真的输入了 Key 才带上；留空或掩码占位 = 不改动已存的（编辑）或不用 Key（新建）。
     ...(apiKey.trim() === "" || apiKey === KEY_MASK ? {} : { apiKey: apiKey.trim() }),
+    // 能力字段：探测读到的才带，读不到就不写（目录里没有 → 请求侧不会带模型不认的 effort）。
+    ...capabilityFromDiscovered(discovered, modelName.trim()),
   });
 
   /**
@@ -359,7 +422,7 @@ export default function AddModelDialog({
         if (found.length > 0) {
           setDiscovered(found);
           // 未填模型名 ⇒ 默认第一个（已填则不动，见上方说明）。
-          if (modelName.trim() === "") setModelName(found[0]);
+          if (modelName.trim() === "") setModelName(found[0].id);
         }
       } else {
         setTest("error");
