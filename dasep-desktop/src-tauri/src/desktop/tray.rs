@@ -12,20 +12,35 @@ use tauri::{
 
 const MAIN_WINDOW: &str = "main";
 
-/// 加载托盘图标。
+/// 加载托盘图标（两级回退 + 尺寸日志）：
 ///
-/// Windows 上优先用「应用内嵌 ICO 资源」（`from_app_icon_resource` 经 `LoadImageW`
-/// 直接拿到 HICON），绕开 RGBA→HICON 转换的 alpha 坑；取不到再回退默认窗口图标。
+/// 1. **默认窗口图标**（`default_window_icon`）——与主窗口同源、确定可见：2026-10-16
+///    实测 `from_app_icon_resource` 在 dev 构建下返回的 HICON「尺寸 32x32 但内容可能
+///    默认/空白」，且 set_icon(NIM_MODIFY) 报「拒绝访问 (os error 5)」——换用与窗口
+///    一致的图标源排除这一环。
+/// 2. 应用内嵌 ICO 资源（`from_app_icon_resource` 经 `LoadImageW` 直接拿 HICON）。
+///
+/// ⚠️ 曾尝试第三级 `include_bytes!` PNG 兜底，但 tauri 2.12.1 的 `Image` 只有
+/// `new`/`new_owned`/`from_app_icon_resource`/`from_icon_resource`，**没有 `from_bytes`**
+/// （编译失败导致 tauri dev 重编译中断、壳闪退）——已撤掉。
 fn load_tray_icon(app: &App) -> Result<tauri::image::Image<'_>, String> {
-    if let Ok(icon) = tauri::image::Image::from_app_icon_resource(32) {
-        eprintln!("[desktop] 托盘图标：取自应用内嵌 ICO 资源");
-        return Ok(icon);
-    }
     if let Some(icon) = app.default_window_icon() {
-        eprintln!("[desktop] 托盘图标：取自默认窗口图标");
+        eprintln!(
+            "[desktop] 托盘图标：取自默认窗口图标（{}x{}）",
+            icon.width(),
+            icon.height()
+        );
         return Ok(icon.clone());
     }
-    Err("无法获取任何托盘图标（ICO 资源与默认窗口图标均为空）".into())
+    if let Ok(icon) = tauri::image::Image::from_app_icon_resource(32) {
+        eprintln!(
+            "[desktop] 托盘图标：取自应用内嵌 ICO 资源（{}x{}）",
+            icon.width(),
+            icon.height()
+        );
+        return Ok(icon);
+    }
+    Err("无法获取任何托盘图标（窗口图标与 ICO 资源均为空）".into())
 }
 
 /// 建托盘图标与右键菜单。
@@ -40,7 +55,13 @@ pub fn init(app: &App) -> tauri::Result<()> {
         tauri::Error::AssetNotFound(e)
     })?;
 
-    let tray = TrayIconBuilder::with_id("dasep-main-tray")
+    // ⚠️ 2026-10-16 教训：**不要** `let tray = …build()?` 后 app.manage / set_icon。
+    // git 历史证明「以前一直正常」的版本（10-08 48963aa）就是 build 后**直接丢弃句柄**；
+    // 10-16 加的 app.manage(tray) 与 set_icon(NIM_MODIFY) 反而导致不显示——日志里
+    // set_icon 每次报「拒绝访问 (os error 5)」，Tauri 2 Windows 的 set_icon 实现若内部
+    // 先删后加、删除成功后添加被拒 → 已创建的图标被删掉 → 托盘消失。故恢复原样：
+    // build 即注册（Tauri 内部 registry 持有），句柄 drop 不影响图标，不再画蛇添足。
+    TrayIconBuilder::with_id("dasep-main-tray")
         .icon(icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -61,10 +82,11 @@ pub fn init(app: &App) -> tauri::Result<()> {
         })
         .build(app)?;
 
-    // ⚠️ Tauri 2：TrayIcon 句柄被 drop 时会从系统托盘移除该图标（Windows 上表现为
-    // 「创建后立即销毁」→ 右下角托盘不显示）。必须把句柄保存在 App state 中保持存活
-    // （仅保活，之后不再访问它）。2026-10-16 用户反馈「启动后托盘不显示」的根因。
-    app.manage(tray);
+    // 自检（仅诊断，不改行为）：build 后图标应已注册到 App manager。
+    match app.tray_by_id("dasep-main-tray") {
+        Some(_) => eprintln!("[desktop] 托盘句柄已注册（tray_by_id 命中）"),
+        None => eprintln!("[desktop] ⚠️ 托盘句柄未注册（tray_by_id 未命中）"),
+    }
 
     eprintln!("[desktop] 托盘初始化成功");
     Ok(())

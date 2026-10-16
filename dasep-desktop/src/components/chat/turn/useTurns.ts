@@ -180,18 +180,21 @@ export function useTurns(
     }
     // 5. 标记「最终答案已开始输出」（用于折叠一级）：
     //    - 流式轮次且 AI 消息已出现最终正文文本（思考阶段文本为空 → false）；
-    //    - 且仅当本轮没有任何工具调用步骤时才在「最终答案开始」即折叠一级——
-    //      有工具调用的轮次无法在流式阶段区分「中间输出」与「最终答案」（两者都是正在输出文本，
-    //      只有后面跟不跟工具才不同，流式当时无法预判），故这类轮次整轮保持展开，
-    //      仅在本轮结束（active=false）时折叠一级，避免中间步骤输出把整块误收起。
+    //    - 判据 = 正文文本出现 且 该轮最后一个步骤不是「调用中的工具」：
+    //      2026-10-16 用户诉求：模型开始输出正文时，把「工具执行」卡片与「思考执行·共用时」
+    //      标题一起折叠、给正文让位——此前仅无工具轮折叠（有工具轮整轮保持展开，正文阶段
+    //      执行区仍占满屏）。放宽后：工具结果已回来（最后一步是 toolResult / 无步骤）时正文
+    //      即最终答案 → 折叠；若模型在正文后又调工具（步骤尾部再出现 tool），finalAnswer
+    //      回 false，ExecutionBlock 的 active/finalAnswer effect 会重新展开，不会卡死。
     if (streaming && turns.length > 0) {
       const last = turns[turns.length - 1];
-      const hasTool = last.steps.some((s) => s.kind === "tool" || s.kind === "toolResult");
+      const steps = last.steps;
+      const lastStep = steps[steps.length - 1];
       last.finalAnswer =
-        !hasTool &&
         !!last.aiMsg &&
         typeof last.aiMsg.text === "string" &&
-        last.aiMsg.text.length > 0;
+        last.aiMsg.text.length > 0 &&
+        (steps.length === 0 || lastStep.kind !== "tool");
     }
 
     // 6. 轮次对象复用（局部渲染）：chain 未变化时，userMsg/aiMsg 引用均相同的轮次
