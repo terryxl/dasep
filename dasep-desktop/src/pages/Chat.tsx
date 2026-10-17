@@ -9,11 +9,16 @@ import { ChatDropZone } from "../components/chat/ChatDropZone";
 import { ComposerAttachments } from "../components/chat/ComposerAttachments";
 import { useChatSession } from "../components/chat/useChatSession";
 import { encodeQuote, type QuoteRef } from "../components/chat/quoteCodec";
+// 输入框 `#表单名` 的表单引用：提交前编码成 `<mcp>` 块（DSH 只接受 text 片，见 formRef.ts）。
+import { encodeFormRefs } from "../components/chat/formRef";
 // `@` 引用工作区文件：发送时把文件名 chip 对应的**绝对路径**拼成 `@路径` 交给模型
 // （拼法见 composeFileRefs：含空白的路径按官方 grammar 写成 `@"…"`）。
 import { composeFileRefs } from "../components/chat/at-menu.model";
 // 「引用提问」跨页交接（全域数映 → 新建会话）：表单名进输入框 / 选中行进引用条。
 import { consumeQuoteAsk, quoteAskLabel, quoteAskText, useQuoteAskRequest } from "../store/quoteAsk";
+// 「引用提问」落进输入框的是 `#表单名`：先把「标题 → 引用元数据」登记表预热好（与 `#` 弹层同一个 loader），
+// 否则标签画不出来、发送时也不会编码成 `<mcp>`。
+import { ensureFormRefs } from "../hooks/useBusinessForms";
 import SessionTitleBar from "../components/chat/SessionTitleBar";
 import { useChatAttachments } from "../hooks/useChatAttachments";
 import { useMessageSelection, type SelectionMode } from "../components/chat/message-selection/useMessageSelection";
@@ -206,7 +211,7 @@ export default function Chat({
 
   /**
    * 「引用提问」交接（全域数映 → 本页）：按载荷 `kind` 分流到**两个不同的落点** ——
-   *  - `form`（左栏业务叶子）→ **输入框**：只把表单名填进去，用户接着写问题；
+   *  - `form`（左栏业务叶子）→ **输入框**：落 `#表单名` 一枚标签，用户接着写问题；
    *  - `records`（右栏勾选行）→ **引用条**：与消息「引用回复」同一条 UI（`quote` state），
    *    发送时由 `encodeQuote` 以 `from="external"` 编码，随正文一起提交。
    *
@@ -217,19 +222,32 @@ export default function Chat({
   useEffect(() => {
     if (pendingQuoteAsk === null) return;
     if (pendingQuoteAsk.kind === "form") {
-      setText(quoteAskText(pendingQuoteAsk));
-    } else {
-      setQuote({
-        // 外部引用：没有 messageId / seq，也不属于「你的提问 / 模型回复」——
-        // 抬头走 sourceLabel（见 ChatHistory 的引用卡片与 Composer 的引用条）。
-        messageId: null,
-        seq: null,
-        role: "ai",
-        from: "external",
-        sourceLabel: quoteAskLabel(pendingQuoteAsk),
-        text: quoteAskText(pendingQuoteAsk),
-      });
+      const nextText = quoteAskText(pendingQuoteAsk);
+      // 先消费：下面要等登记表就绪（异步），不先清掉的话 `pendingQuoteAsk` 变 null 会重跑本 effect。
+      consumeQuoteAsk();
+      // 登记表就绪后再落文本：`#表单名` 要按登记表才能画成标签 / 发送时编码成 `<mcp>`。
+      // 通常这里已经缓存命中（用户刚在全域数映页待过），实际是同一个 microtask 内完成；
+      // 万一加载失败也照常落普通文本 —— 退化成「用户手打了一个 #」，不挡提问。
+      void ensureFormRefs()
+        .catch(() => undefined)
+        .then(() => {
+          setText(nextText);
+          inputRef.current?.focus();
+        });
+      return;
     }
+    setQuote({
+      // 外部引用：没有 messageId / seq，也不属于「你的提问 / 模型回复」——
+      // 抬头走 sourceLabel（见 ChatHistory 的引用卡片与 Composer 的引用条）；
+      // 结构化定位（业务系统 / 类别 / 模块 / 表单 / 主键 ids）随 ref.data 编码进 <quote data>。
+      messageId: null,
+      seq: null,
+      role: "ai",
+      from: "external",
+      sourceLabel: quoteAskLabel(pendingQuoteAsk),
+      text: quoteAskText(pendingQuoteAsk),
+      data: pendingQuoteAsk.ref.data,
+    });
     inputRef.current?.focus();
     consumeQuoteAsk();
   }, [pendingQuoteAsk]);
@@ -484,8 +502,11 @@ export default function Chat({
               // （宿主机上本来就有这个文件），所以只在正文前拼引用行。
               const refs = attachments.fileRefs();
               const withRefs = composeFileRefs(refs, body);
+              // 输入框里 `#表单名` 选的业务系统表单 → `<mcp>` 块（`#` 那串从正文里摘掉）。
+              // 未登记过的 `#xxx` 原样保留，不会被误当成引用。
+              const withForms = encodeFormRefs(withRefs);
               // 引用块与正文一起提交；发完即清引用，否则引用条会残留到下一次提问。
-              const payload = quote ? encodeQuote(quote, withRefs) : withRefs;
+              const payload = quote ? encodeQuote(quote, withForms) : withForms;
               setQuote(null);
               log.info(quote ? "发送（带引用）" : "发送", {
                 op: "send",

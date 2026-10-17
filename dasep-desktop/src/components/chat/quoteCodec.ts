@@ -49,6 +49,17 @@ export interface QuoteRef {
     from?: QuoteFrom
     /** 外部引用的来源抬头（如「全域数映 · 凭证管理」），仅 `from === 'external'` 时有意义。 */
     sourceLabel?: string
+    /**
+     * 结构化定位元数据（**仅外部引用**携带，如全域数映选中行的
+     * 业务系统 code / 类别 / 模块 code / 表单 code / 主键 ids）。
+     *
+     * 编码进 `<quote data='{json}'>` 属性（JSON 序列化 + **单引号定界**，见 {@link escapeDataAttr}），
+     * 供模型 / 审批归一识别「这是哪个业务系统哪张表单哪些主键」；
+     * 历史引用（`from: 'history'`）恒为 undefined —— 会话内消息没有业务定位。
+     * 类型取最宽的 `Readonly<object>`：发起侧（store/quoteAsk 的 `QuoteAskRefData`）是
+     * 结构化接口（无 index signature），不必强转成 Record。
+     */
+    data?: Readonly<object>
 }
 
 /** 从消息文本里解析出来的引用块。 */
@@ -64,6 +75,8 @@ export interface QuoteInfo {
     excerpt: string
     /** 是否因过长被截断。 */
     truncated: boolean
+    /** 结构化定位元数据（外部引用从 `data` 属性 JSON 解析；缺失 / 损坏 = null）。 */
+    data: Readonly<Record<string, unknown>> | null
 }
 
 /** ≤ 此长度整段内联；超过则收成首尾片段。 */
@@ -126,16 +139,73 @@ function excerptOf(text: string, max: number): { excerpt: string; truncated: boo
     }
 }
 
-/** 属性值里的引号 / 换行会破坏标签结构，先做轻量转义。 */
-function escapeAttr(value: string): string {
+/* ------------------------------------------------------------------ */
+/* 属性转义 / 解析                                                     */
+/*                                                                     */
+/* 下面这几个是**两个编解码器共用**的：`<quote>`（本文件）与 `<mcp>`    */
+/* （formRef.ts）。标签写出来必须是同一种口味，别各写一份。            */
+/* ------------------------------------------------------------------ */
+
+/** 属性值里的引号 / 换行会破坏标签结构，先做轻量转义（`mid` / `src` 这类短值用）。 */
+export function escapeAttr(value: string): string {
     return value.replace(/"/g, '&quot;').replace(/[\r\n]+/g, ' ')
 }
 
+/** 属性值还原（`escapeAttr` 的逆）：`&quot;` → `"`。 */
+function decodeAttr(value: string): string {
+    return value.replace(/&quot;/g, '"')
+}
+
+/**
+ * `data` 属性值转义 —— **单引号定界**。
+ *
+ * JSON 序列化产物里全是双引号，若沿用双引号定界就得把每个引号写成 `&quot;`，
+ * 模型一旦回显原样标签、用户看到的就是一串转义实体。改用单引号定界后**零 `&quot;`**；
+ * 值内只需处理单引号、`>`（{@link QUOTE_RE} 按属性段 `[^>]*` 截取）与换行。
+ */
+export function escapeDataAttr(value: string): string {
+    return value.replace(/'/g, '&#39;').replace(/>/g, '&gt;').replace(/[\r\n]+/g, ' ')
+}
+
+/** `data` 属性值还原（`escapeDataAttr` 的逆）。 */
+function decodeDataAttr(value: string): string {
+    return value.replace(/&#39;/g, "'").replace(/&gt;/g, '>')
+}
+
 /** 读标签属性；缺省或空串都算「没有」。 */
-function attrOf(attrs: string, name: string): string | null {
+export function attrOf(attrs: string, name: string): string | null {
     const m = new RegExp(`\\b${name}="([^"]*)"`).exec(attrs)
     const value = m?.[1]
     return value === undefined || value === '' ? null : value
+}
+
+/**
+ * 读 `data` 属性并还原成 JSON 文本。
+ *
+ * 新格式单引号定界（`data='{json}'`）优先；老消息的双引号 + `&quot;` 兼容读取。
+ * 两者都没有 / 空串 → null（无 data）。
+ */
+export function dataAttrOf(attrs: string): string | null {
+    const single = /\bdata='([^']*)'/.exec(attrs)
+    if (single?.[1] !== undefined && single[1] !== '') return decodeDataAttr(single[1])
+    const legacy = /\bdata="([^"]*)"/.exec(attrs)
+    return legacy?.[1] !== undefined && legacy[1] !== '' ? decodeAttr(legacy[1]) : null
+}
+
+/**
+ * 解析 `data` 属性：JSON 还原（属性转义先解码）。损坏 / 非对象一律 null
+ * （读路径容错：老引用没有 `data` 属性，外部引用的编码也保证是本模块产出的合法 JSON）。
+ */
+export function parseDataAttr(raw: string | null): Readonly<Record<string, unknown>> | null {
+    if (raw === null) return null
+    try {
+        const value = JSON.parse(raw) as unknown
+        return value !== null && typeof value === 'object' && !Array.isArray(value)
+            ? (value as Readonly<Record<string, unknown>>)
+            : null
+    } catch {
+        return null
+    }
 }
 
 /** 属性里的 seq 可能是空串（源消息未定稿）→ 统一成 null。 */
@@ -161,6 +231,13 @@ export function encodeQuote(ref: QuoteRef, body: string): string {
     if (external && ref.sourceLabel !== undefined && ref.sourceLabel !== '') {
         attrs.push(`src="${escapeAttr(ref.sourceLabel)}"`)
     }
+    // 结构化定位元数据：整个对象序列化成一个 `data='{json}'` 属性（**单引号定界** ——
+    // JSON 内部全是双引号，单引号包裹后零 `&quot;`，标签回显时保持可读；
+    // 解析时 {@link dataAttrOf} 还原，老消息的旧格式兼容读取）。
+    // 比拆多个业务属性干净，后续加字段只动 JSON 内部。
+    if (external && ref.data !== undefined && Object.keys(ref.data).length > 0) {
+        attrs.push(`data='${escapeDataAttr(JSON.stringify(ref.data))}'`)
+    }
     if (truncated) attrs.push('truncated="true"')
     const hint = external
         ? `(引用自${ref.sourceLabel ?? '外部数据'}，内容随本条提问一并给出，不在本会话历史里)`
@@ -185,6 +262,7 @@ export function splitQuote(text: string): { quote: QuoteInfo | null; body: strin
         sourceLabel: attrOf(attrs, 'src'),
         excerpt: inner,
         truncated: attrOf(attrs, 'truncated') === 'true',
+        data: parseDataAttr(dataAttrOf(attrs)),
     }
     return { quote, body: rest }
 }

@@ -25,6 +25,8 @@ import type { MessageMetaRow } from "dasep-common";
 import { getModelSelection } from "../../store/modelStore.ts";
 import { errorFields, uiLogger } from "../../services/log.ts";
 import { splitQuote, type QuoteInfo, type QuoteRef } from "./quoteCodec";
+// 输入框 `#` 选中的业务系统表单：提交时编码成 `<mcp>` 块，这里拆出来渲染成一枚标签。
+import { splitFormRefs, stripFormRefs } from "./formRef";
 // `@路径` 引用行 = 「附件」形态（`@` + 可访问的文件）：展示时从正文里拆出来，
 // 与上传附件同排显示（见下方的 UserAttachmentList），不再铺成正文文字。
 import { splitFileRefs } from "./at-menu.model";
@@ -1032,8 +1034,8 @@ const MessageRow = memo(function MessageRow({
   const copy = () => {
     // 复制「当前显示的那一份」——看译文时复制译文，看原文时复制原文。
     const showingTrans = showTrans && translation !== null ? "translation" : "original";
-    // 原文取「剥离引用块后的正文」：引用卡是单独渲染的，复制不该带上编码标签。
-    const text = showingTrans === "translation" && translation !== null ? translation : parsed.body;
+    // 原文取「剥离引用块 / 表单引用块后的正文」：两者都是单独渲染的，复制不该带上编码标签。
+    const text = showingTrans === "translation" && translation !== null ? translation : stripFormRefs(parsed.body);
     navigator.clipboard?.writeText(text).then(
       () => {
         setCopied(true);
@@ -1225,12 +1227,15 @@ const MessageRow = memo(function MessageRow({
   // 引用回复：引用关系编码在消息文本里（DSH 只接受 text 片，见 quoteCodec），
   // 渲染前把它拆出来单独成卡，正文保持原样。
   const parsed = useMemo(() => splitQuote(msg.text), [msg.text]);
+  // 表单引用（输入框 `#` 选中 → `<mcp>` 块）：同样从正文里拆出来，正文只留用户自己写的文字。
+  // 与引用块是两件事：`<quote>` 是「引用了哪段内容」，`<mcp>` 是「这次提问针对哪张表单」。
+  const formRef = useMemo(() => splitFormRefs(parsed.body), [parsed.body]);
   // 用户提问里的 `@路径` 引用行（`@` + 可访问的文件）= 附件形态：拆出来交给下方附件排渲染，
   // 正文只留用户自己写的内容（正文本身仍不做任何路径转化，见 MarkdownText 的 linkFiles）。
   // 只作用于提问侧；模型回复侧原样（引用语法是提问侧产物）。
   const userRefs = useMemo(
-    () => (msg.role === "user" ? splitFileRefs(parsed.body) : null),
-    [msg.role, parsed.body],
+    () => (msg.role === "user" ? splitFileRefs(formRef.body) : null),
+    [msg.role, formRef.body],
   );
   // 正文渲染（P1-3）：超长正文按条截断 + 「展开全文」；流式 / 执行中不截断，避免切掉正在输出的尾部。
   // linkFiles：用户提问正文**不把本地路径转文档卡片**（保持原样文字，见 MarkdownText 注释）。
@@ -1270,6 +1275,21 @@ const MessageRow = memo(function MessageRow({
                 </span>
               )}
             </button>
+          )}
+          {/* 这次提问针对的业务系统表单（输入框 `#` 选中）：与输入框里同一副样子，一枚标签。 */}
+          {formRef.refs.length > 0 && (
+            <div className={chat.formRefRow}>
+              {formRef.refs.map((ref, i) => (
+                <span
+                  key={`${ref.title ?? ""}-${i}`}
+                  className={chat.formRefChip}
+                  data-tip={ref.sourceLabel ?? undefined}
+                >
+                  {ICONS["db"]}
+                  {ref.title}
+                </span>
+              ))}
+            </div>
           )}
           {/* 正文为空 = 用户只发了引用（「看下这个文件」）：不留一个空气泡。 */}
           {userRefs !== null && userRefs.body.trim() !== "" && (
@@ -1360,12 +1380,13 @@ const MessageRow = memo(function MessageRow({
       icon: ICONS["reply"],
       onClick: () => {
         setAnchor(null);
-        // 只交出正文：本条若自己也是引用回复，嵌套引用没有意义（引用块只是定位线索）。
+        // 只交出正文：本条若自己也是引用回复，嵌套引用没有意义（引用块只是定位线索）；
+        // 表单引用块（`<mcp>`）同理，别把它当正文塞进引用的摘录里。
         onQuote?.({
           messageId: msg.messageId,
           seq: msg.seq,
           role: msg.role === "user" ? "user" : "ai",
-          text: parsed.body,
+          text: stripFormRefs(parsed.body),
         });
       },
     },

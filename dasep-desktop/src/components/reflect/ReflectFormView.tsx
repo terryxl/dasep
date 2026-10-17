@@ -25,13 +25,14 @@ import { buildDetailView, buildFormView, buildListView, compose } from 'dasep-co
 import type { ResolvedColumn, SortSpec, UiActionModel, UiIntent } from 'dasep-common/schema'
 import { fixtureToViewConfig, type RfFormFixture } from '../../../data/reflect-forms/index.ts'
 import { businessAccess, scopeLabel, specOfViewId } from '../../../data/reflect.ts'
+import { viewOfBusiness } from '../../../data/permission-catalog.ts'
 import DataListView from '../data-view/DataListView.tsx'
 import SchemaDetail from '../../schema-form/SchemaDetail.tsx'
 import SchemaForm from '../../schema-form/SchemaForm.tsx'
 import ViewActions from '../data-view/ViewActions.tsx'
 import type { QueryPatch, ViewActionContext } from '../data-view/types.ts'
 // 「引用提问」交接载荷（统一信封 + 分支内容，见 store/quoteAsk.ts）
-import type { QuoteAskPayload } from '../../store/quoteAsk'
+import type { QuoteAskPayload, QuoteAskRefData } from '../../store/quoteAsk'
 import { resolveActionIntent } from '../../schema-form/intent.ts'
 import { ICONS } from '../icons'
 import { uiLogger } from '../../services/log.ts'
@@ -375,10 +376,11 @@ export default function ReflectFormView({
     }
 
     /**
-     * 批量「引用提问」：把勾选的行渲染成「一行一条」的文本，交接给新建会话。
+     * 批量「引用提问」：把勾选的行渲染成「一行一条」的文本，交接给聊天页。
      *
      * 行内键值**在这里**转成显示文案 —— 只有本件认识列定义与枚举（见 `cellText`）；
-     * 交接载荷只带渲染结果，接收侧（聊天页）不必认识 schema（见 `store/quoteAsk.ts`）。
+     * 交接载荷只带渲染结果 + **结构化定位**（`ref.data`：业务系统 code / 类别 / 模块 code /
+     * 表单 code / 主键 ids），接收侧（聊天页 / 模型 / 审批归一）不必认识 schema。
      */
     const quoteSelection = (context: ViewActionContext) => {
         const ids = context.selection ?? state.selection
@@ -392,6 +394,16 @@ export default function ReflectFormView({
                 .join('；')
             return `${index + 1}. ${cells}`
         })
+        // 结构化定位与权限目录同源（`viewOfBusiness` → connectorId / moduleId / entity），
+        // 接云端时换成连接器目录查询；类别固定 `operation`（MCP 操作）。
+        const meta = viewOfBusiness(fixture.businessId)
+        const refData: QuoteAskRefData = {
+            system: meta?.connectorId ?? fixture.businessId,
+            kind: 'operation',
+            module: meta?.moduleId ?? '',
+            form: meta?.entity ?? meta?.businessId ?? fixture.businessId,
+            ids: ids.map(String),
+        }
         log.info('引用提问（选中行 → 新建会话）', {
             op: 'quote-ask',
             where: 'ReflectFormView#quoteSelection',
@@ -400,7 +412,7 @@ export default function ReflectFormView({
         onQuoteAsk?.({
             source: 'reflect',
             kind: 'records',
-            ref: { businessId: fixture.businessId },
+            ref: { businessId: fixture.businessId, data: refData },
             data: { title: title ?? pageModel.title, lines },
         })
     }

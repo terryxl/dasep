@@ -133,8 +133,8 @@ export default function App() {
           ) : page === "library" ? (
             <Library />
           ) : page === "reflect" ? (
-            // 「引用提问」要从全域数映跳到**新建会话窗口**：无参 openChat = session 置 null。
-            <Reflect onOpenChat={() => openChat()} />
+            // 「引用提问」→ 新建会话窗口（无参 openChat），由 Reflect 页登记后跳转。
+            <Reflect onOpenChat={openChat} />
           ) : (
             <Home onOpenSettings={openSettings} />
           )}

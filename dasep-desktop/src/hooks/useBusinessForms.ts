@@ -15,6 +15,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LocatedView } from 'dasep-common/permission-approval'
+import { registerFormRefs } from '../components/chat/formRef'
 import { errorFields, uiLogger } from '../services/log.ts'
 
 const log = uiLogger('dasep-ui.business-forms')
@@ -34,6 +35,10 @@ function loadSearch(): Promise<Search> {
   if (loader === null) {
     loader = import('../../data/reflect.ts').then((mod) => {
       const systems = mod.REFLECT_SYSTEMS
+      // 顺手把「表单标题 → 引用元数据」登记进内存表：输入框要把 `#表单名` 画成标签、
+      // 发送时要把同一串编码成 `<mcp>` 块 —— 两处都按标题查这张表（纯内存，不多加载任何东西）。
+      // 放在这里而不是 Composer 里：候选来源只有这一个，登记点也就只有这一个。
+      registerFormRefs(mod.formRefs())
       // 绑定在这里而不在调用方：数据源只能有一个（左树那棵树），免得两处各绑一份
       return (keyword: string): readonly LocatedView[] => mod.searchViews(systems, keyword)
     })
@@ -43,6 +48,20 @@ function loadSearch(): Promise<Search> {
     })
   }
   return loader
+}
+
+/**
+ * 确保「表单标题 → 引用元数据」登记表已就绪（不关心检索函数本身）。
+ *
+ * 给**不经过 `#` 弹层**的入口用：从「全域数映」左树点「引用提问」跳进聊天页时，输入框里
+ * 直接被写进 `#表单名`，但登记表是随弹层首次拉候选才灌的 —— 不预热的话，标签画不出来
+ * （`findFormRefSpans` 查不到就当普通文本），发送时也不会编码成 `<mcp>`。
+ *
+ * 与 `useBusinessForms` 共用同一个模块级 `loader`：已经加载过就直接命中（一个 microtask），
+ * 失败时清缓存，下次（重试 / 再点一次引用提问）会重新 import。
+ */
+export function ensureFormRefs(): Promise<void> {
+  return loadSearch().then(() => undefined)
 }
 
 export interface UseBusinessForms {

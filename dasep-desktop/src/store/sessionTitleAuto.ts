@@ -24,6 +24,7 @@ import { getModelSelection } from "./modelStore";
 import { getSessionListSnapshot, setSessionLocallyTitle } from "./sessionListStore";
 import { isPlaceholderTitle } from "./sessionTitle";
 import { stripQuote } from "../components/chat/quoteCodec";
+import { stripFormRefs } from "../components/chat/formRef";
 
 const log = uiLogger("dasep-ui.session-title-auto");
 
@@ -35,9 +36,9 @@ const FALLBACK_MAX_CHARS = 15;
 /** 已处理过的会话：同一进程内去重（StrictMode 双跑 / 快速重试不重复调模型）。 */
 const handled = new Set<string>();
 
-/** 归一化：剥掉引用块（`<quote …>` 由 quoteCodec 生成）→ 压掉换行与多余空白。 */
+/** 归一化：剥掉引用块（`<quote …>` / `<mcp …>` 分别由 quoteCodec / formRef 生成）→ 压掉换行与多余空白。 */
 function normalizeQuestion(raw: string): string {
-  return stripQuote(raw).replace(/\s+/g, " ").trim();
+  return stripFormRefs(stripQuote(raw)).replace(/\s+/g, " ").trim();
 }
 
 /** 按「字」截断（Unicode 码位，emoji / 代理对安全）。 */

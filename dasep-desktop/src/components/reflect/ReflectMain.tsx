@@ -60,7 +60,7 @@ export default function ReflectMain({
             </span>
             <span className={rf.emptyHint}>
               {active.viewId
-                ? "左树只列你有权查看的表单（树 = 授权的投影）。目前只为「凭证管理」「科目余额表」备了契约件（见 dasep-desktop/data/reflect-forms/），点进去能出列表页；其余业务待补。"
+                ? "左树只列你有权查看的表单（树 = 授权的投影）。目前只为「凭证管理」「科目余额表」「资产卡片」备了契约件（见 dasep-desktop/data/reflect-forms/），点进去能出列表页；其余业务待补。"
                 : "在左侧三级树里点开「业务系统 → 业务模块 → 业务」，右侧会渲染该业务的表单列表页。"}
             </span>
           </div>

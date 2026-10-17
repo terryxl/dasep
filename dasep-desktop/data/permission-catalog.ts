@@ -50,7 +50,7 @@ import type {
 } from 'dasep-common'
 import type { ResourceSpec } from 'dasep-common/schema'
 import { deriveFromOpenApiDocument } from 'dasep-common/schema'
-import { BALANCE_FIXTURE, VOUCHER_FIXTURE } from './reflect-forms/index.ts'
+import { BALANCE_FIXTURE, VOUCHER_FIXTURE, ASSET_CARD_FIXTURE } from './reflect-forms/index.ts'
 import type { RfFormFixture } from './reflect-forms/types.ts'
 
 /** 授权清单 + 树的版本戳（两者必须同一版，§6.9.4 硬约束）。 */
@@ -180,7 +180,7 @@ const SYSTEM_SEEDS: readonly SystemSeed[] = [
                 moduleId: 'yonyou-fa',
                 name: '固定资产',
                 views: [
-                    { businessId: 'yonyou-fa-1', title: '资产卡片', entity: 'asset-card', capabilities: ['list', 'get', 'create', 'update'] },
+                    { businessId: 'yonyou-fa-1', title: '资产卡片', entity: 'asset-card', fixture: ASSET_CARD_FIXTURE, capabilities: ['list', 'get', 'create', 'update'] },
                     { businessId: 'yonyou-fa-2', title: '折旧计提', entity: 'depreciation', risk: 'high', capabilities: ['list', 'get'] },
                 ],
             },
@@ -276,7 +276,7 @@ const SYSTEM_SEEDS: readonly SystemSeed[] = [
 /* ──────────────────────────────────────────────────────────── ② 目录：连接器 / 表单 / 操作 */
 
 /** 摊平后的表单种子（加了归属）。 */
-interface FlatView extends ViewSeed {
+export interface FlatView extends ViewSeed {
     connectorId: string
     moduleId?: string
 }
@@ -295,6 +295,17 @@ const SEED_BY_BUSINESS = new Map(FLAT_VIEWS.map((view) => [view.businessId, view
  */
 export function connectorOfBusiness(businessId: string): string | undefined {
     return SEED_BY_BUSINESS.get(businessId)?.connectorId
+}
+
+/**
+ * 业务 id → 摊平后的表单种子（含 `connectorId` / `moduleId` / `entity`）。
+ *
+ * 「引用提问 / 引用回复」的 `<quote data>` 结构化定位从这里取：业务系统 code = `connectorId`、
+ * 模块 code = `moduleId`、表单 code = `entity ?? businessId` —— 与权限目录 / 工具名三段同源，
+ * 接云端时换成连接器目录查询即可。
+ */
+export function viewOfBusiness(businessId: string): FlatView | undefined {
+    return SEED_BY_BUSINESS.get(businessId)
 }
 
 /** 业务 id → 编译好的 `ResourceSpec`（每个业务**只编译一次**，供 `viewId` / `SPECS` 共用）。 */

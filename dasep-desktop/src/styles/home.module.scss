@@ -469,6 +469,8 @@
   gap: 10px;
   padding: 12px;
   margin: 2px 12px 0;
+  // 标签底色镜像层（.c-mirror）的定位基准：它是 .c-input 的兄弟，绝对定位对齐内容盒
+  position: relative;
 }
 .c-input {
   flex: 1;
@@ -476,6 +478,10 @@
   border: none;
   outline: none;
   color: var(--text);
+  // 压在标签底色镜像层之上（.c-mirror 是绝对定位，默认会盖住静态元素）：文字与光标在
+  // textarea 里画，底色在它下面透出来
+  position: relative;
+  z-index: 1;
   font-size: 14.5px;
   // 字距在全局基准（--ls-text = 0.5px，variables.scss）上**再加一档**：输入框原来就
   // 单独有 0.5px，全局统一后它等于没变，用户反馈「还是挤」—— 14.5px 小字号 + 单行
@@ -493,6 +499,41 @@
 }
 .c-input::placeholder {
   color: var(--text-3);
+}
+
+// 标签底色的镜像层：与 .c-input **逐像素同排版**（字号 / 字距 / 行高 / 内边距 / 折行规则
+// 一个都不能差），文字透明 —— 只把 `#表单名` 的 chips 底色画在 textarea 文字的下方。
+// 四边各让开 .c-area 的 12px padding，正好是 textarea 的盒子。
+// --sb 是滚动条宽度（Composer 量出来后写在 .c-area 上）：textarea 出现竖滚动条时内容区
+// 会窄掉一条，这里必须让开同样的宽度，否则折行位置不同、底色会飘到别的字上。
+.c-mirror {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  left: 12px;
+  padding: 10px calc(2px + var(--sb, 0px)) 6px 2px;
+  font-size: 14.5px;
+  font-family: inherit;
+  letter-spacing: calc(var(--ls-text) + 0.3px);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  // ⚠️ 不要写 word-break: break-word：那是 overflow-wrap: anywhere 的效果，长英文串会被
+  // 切得比 textarea 早，折行位置一错下面对齐就全废
+  color: transparent;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+// 一枚已选表单的底色：只画背景，**不加横向 padding / margin**（行内占位一变宽，
+// textarea 里的字就与镜像层错位）。上下 1px 是行内盒的内边距，**不参与行框高度计算**，
+// 所以能加；左右留白用 box-shadow 外扩拿到，同样不参与布局。
+.c-ref {
+  padding: 1px 0;
+  border-radius: 5px;
+  background: var(--brand-15);
+  box-shadow: 0 0 0 2px var(--brand-15);
 }
 // 发送键：工具条右下角（模型选择器右侧），实心品牌渐变圆形（原样式，仅圆形化 + 与模型选择器拉开）。
 // 靠右由 .model-tool（margin-left:auto）统一完成；margin-left 是在 .c-tools 的 gap 之上再加一档。

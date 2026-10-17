@@ -20,13 +20,15 @@ import type { FieldPolicy, ViewAccess } from 'dasep-common'
 import type { RfFormFixture } from './types.ts'
 import { VOUCHER_FIXTURE } from './voucher.ts'
 import { BALANCE_FIXTURE } from './balance.ts'
+import { ASSET_CARD_FIXTURE } from './asset-card.ts'
 
 export type { RfFormFixture, RfFormLayout } from './types.ts'
 export { VOUCHER_FIXTURE } from './voucher.ts'
 export { BALANCE_FIXTURE } from './balance.ts'
+export { ASSET_CARD_FIXTURE } from './asset-card.ts'
 
 /** 已备好 mock 件的业务（按 `RfFormFixture.businessId` 关联目录里的表单种子）。 */
-export const REFLECT_FORMS: readonly RfFormFixture[] = [VOUCHER_FIXTURE, BALANCE_FIXTURE]
+export const REFLECT_FORMS: readonly RfFormFixture[] = [VOUCHER_FIXTURE, BALANCE_FIXTURE, ASSET_CARD_FIXTURE]
 
 const BY_BUSINESS = new Map(REFLECT_FORMS.map((fixture) => [fixture.businessId, fixture]))
 
@@ -42,7 +44,8 @@ export function fixtureOfBusiness(businessId: string | undefined): RfFormFixture
 
 /**
  * 列表「通用默认」——所有动态生成的列表都自带，业务布局可显式覆盖。
- * 多选 + 「引用提问」是平台级能力，不写在具体业务里，也**不受表单能力闸门约束**。
+ * 多选 + 「引用提问 / 引用回复」是平台级能力，不写在具体业务里，也**不受表单能力闸门约束**。
+ * 「引用提问」→ 新建会话窗口；「引用回复」→ 当前激活会话（见 store/quoteAsk.ts 的 `target`）。
  */
 const DEFAULT_BATCH_ACTIONS: readonly ActionConfig[] = [
     { id: 'quote', label: '引用提问', kind: 'call', icon: 'reply' },

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import QuickChips from "./QuickChips";
 // 弹层 / 扩展类组件懒加载：独立 chunk，首屏不进主包（P1 性能优化）。
@@ -24,6 +24,8 @@ import {
 } from "./at-menu.model";
 // `#` 检索业务系统表单：触发识别与引用文本（数据源见 hooks/useBusinessForms）
 import { activeHashToken, formatViewRef, type ActiveHashToken } from "./hash-menu.model";
+// 已选中的 `#表单名` → 输入框里的标签底色（发送时同一份区间交给 pages/Chat 编码成 `<mcp>`）
+import { findFormRefSpans } from "./formRef";
 import type { LocatedView } from "dasep-common/permission-approval";
 import type { SlashItem } from "../../hooks/useSlashCommands";
 import { useComposerPaste } from "../../hooks/useComposerPaste";
@@ -138,6 +140,50 @@ export default function Composer({
   }, [text, inputRef]);
   const wsBtnRef = useRef<HTMLDivElement>(null);
   const permBtnRef = useRef<HTMLDivElement>(null);
+  /**
+   * 草稿里**已登记**的 `#表单名` 区间：输入框据它给整段上底色，让「#凭证管理」看起来
+   * 是一枚标签而不是一串普通文字（发送时同一份区间在 `pages/Chat` 被编码成 `<mcp>` 块）。
+   *
+   * ⚠️ 只画**底色**（镜像层文字透明），草稿本身仍是纯文本 —— textarea 的光标 / 撤销 /
+   * 输入法一概不受影响。前提是镜像层与 textarea 逐像素同排版（见 home.module.scss#.c-mirror）。
+   */
+  const refSpans = useMemo(() => findFormRefSpans(text), [text]);
+  /**
+   * 镜像层的内容：普通文本原样，已登记的 `#表单名` 包一层标签底色。
+   *
+   * 镜像层**文字透明**，只负责画底色 —— 真正被看见的字仍由 textarea 渲染，所以这里
+   * 一个字符都不能多也不能少（末尾补一个零宽字符，免得结尾换行在块级容器里被吞掉，
+   * 导致最后一行的高度与 textarea 差一行）。
+   */
+  const refMarks = useMemo(() => {
+    if (refSpans.length === 0) return text === "" ? null : [text];
+    const out: (string | ReactNode)[] = [];
+    let cursor = 0;
+    refSpans.forEach((span, i) => {
+      if (span.start > cursor) out.push(text.slice(cursor, span.start));
+      out.push(
+        <span key={i} className={home.cRef}>
+          {text.slice(span.start, span.end)}
+        </span>,
+      );
+      cursor = span.end;
+    });
+    if (cursor < text.length) out.push(text.slice(cursor));
+    out.push("\u200b");
+    return out;
+  }, [text, refSpans]);
+  const mirrorRef = useRef<HTMLDivElement>(null);
+  /**
+   * 把滚动条宽度量给镜像层：textarea 出现竖滚动条后内容区窄掉一条，镜像层不跟着窄就会
+   * 折行错位、标签底色飘到别的字上。`offsetWidth - clientWidth` = 边框 + 滚动条，本件无边框
+   * ⇒ 就是滚动条宽度。随文本重量（滚动条来去只由内容高度决定）。
+   */
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    // 变量落在 .c-area 上（textarea 的父节点）：镜像层是它的兄弟，只能从这里继承到
+    if (el === null || el.parentElement === null) return;
+    el.parentElement.style.setProperty("--sb", `${el.offsetWidth - el.clientWidth}px`);
+  }, [text, inputRef]);
   const { mode: permMode, setMode: setPermMode } = useSessionPermission(sessionId);
   const { wsName, wsLabel } = useWorkspace();
   // 弹层左边缘要对齐「聊天窗口」（即 .composer 本身），拿它的 rect 定位
@@ -393,6 +439,13 @@ export default function Composer({
           </div>
         )}
         <div className={home.cArea}>
+          {/* 标签底色镜像层：`.c-area` 的内容盒就是 textarea 的盒子（它是唯一的**在流**子节点，
+              镜像层是绝对定位、不参与排版），所以四边各让开 padding 即可逐像素对齐。
+              文字透明 ⇒ 只画 `#表单名` 的 chips 底色，字仍由下面那个 textarea 画
+              （编辑语义完全不变）。 */}
+          <div className={home.cMirror} ref={mirrorRef} aria-hidden="true">
+            {refMarks}
+          </div>
           <textarea
             className={home.cInput}
             id="cInput"
@@ -516,6 +569,11 @@ export default function Composer({
                 if (onSend) onSend(text);
                 clear();
               }
+            }}
+            // 内滚动时镜像层跟着滚，否则超过三行后标签底色会停在原处
+            onScroll={(e) => {
+              const mirror = mirrorRef.current;
+              if (mirror !== null) mirror.scrollTop = e.currentTarget.scrollTop;
             }}
           />
         </div>

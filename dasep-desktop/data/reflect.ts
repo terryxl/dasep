@@ -37,6 +37,7 @@ import {
     type ReflectSystemNode,
     type ReflectTreeDto,
     type ReflectTreeInput,
+    type ReflectViewNode,
     type ViewAccess,
 } from 'dasep-common/permission-approval'
 import {
@@ -45,6 +46,7 @@ import {
     businessOfViewId,
     CONNECTORS,
     VIEWS,
+    viewOfBusiness,
 } from './permission-catalog.ts'
 import { fixtureOfBusiness, type RfFormFixture } from './reflect-forms/index.ts'
 
@@ -153,4 +155,51 @@ export function reflectFormOf(viewId: string | undefined): RfFormFixture | undef
 /** 某张表单的授权读面（右侧渲染按钮 / 字段策略用）—— 与左树同源同版。 */
 export function businessAccess(viewId: string | undefined): ViewAccess {
     return viewAccess(viewId ?? '', VIEWS, EVALUATED)
+}
+
+/**
+ * 聊天输入框 `#` 表单引用所需的元数据（标题 + 来源抬头 + `<mcp data>` 三段码）。
+ *
+ * 形状与 `src/components/chat/formRef.ts` 的 `FormRef` **结构一致**（那边只做文本编解码，
+ * 不 import 数据层，免得把整份 mock 目录拖进聊天主包）。字段口径与权限目录 / 工具名同源：
+ * `system` = `connectorId`、`module` = `moduleId`、`form` = `entity ?? businessId`。
+ *
+ * 从**树叶子**出发而不是直接遍历 `SYSTEM_SEEDS`：`#` 检索的就是这棵树（= 授权的投影），
+ * 引用范围必须与「左树 / 检索结果」逐字一致 —— 没授权的表单不该能被引用进提示词。
+ */
+export interface ReflectFormRef {
+    readonly title: string
+    readonly sourceLabel: string
+    readonly data: {
+        readonly system: string
+        readonly kind: 'mcp'
+        readonly module?: string
+        readonly form: string
+    }
+}
+
+/** 全部可引用的表单（按树的显示顺序）。 */
+export function formRefs(): readonly ReflectFormRef[] {
+    const out: ReflectFormRef[] = []
+    const push = (view: ReflectViewNode): void => {
+        const businessId = businessOfViewId(view.viewId)
+        const seed = businessId === undefined ? undefined : viewOfBusiness(businessId)
+        if (seed === undefined) return
+        out.push({
+            title: view.title,
+            sourceLabel: `全域数映·${view.title}`,
+            data: {
+                system: seed.connectorId,
+                kind: 'mcp',
+                ...(seed.moduleId === undefined ? {} : { module: seed.moduleId }),
+                form: seed.entity ?? seed.businessId,
+            },
+        })
+    }
+    for (const system of REFLECT_SYSTEMS) {
+        for (const mod of system.modules) for (const view of mod.views) push(view)
+        // 无模块层的系统（飞书 / 钉钉 / 企业微信）：叶子直挂系统
+        for (const view of system.views ?? []) push(view)
+    }
+    return out
 }

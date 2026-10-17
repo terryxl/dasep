@@ -6,6 +6,41 @@ import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import type { QuoteAskPayload } from "../../store/quoteAsk";
 import type { LocatedView, ReflectModuleNode, ReflectSystemNode, ReflectViewNode } from "dasep-common";
 import { capabilityLabel, REFLECT_COUNTS, searchViews, type RfActive } from "../../../data/reflect";
+import { businessOfViewId, viewOfBusiness } from "../../../data/permission-catalog";
+
+/**
+ * 叶子（表单）引用载荷：`form` 分支（只带表单名）+ **结构化定位**（`ref.data`）。
+ *
+ * - `businessId` 用**真实业务 id**（`businessOfViewId` 从 `viewId` 归一；无契约/查不到时兜底 viewId）；
+ * - `data` 与权限目录同源（`viewOfBusiness` → connectorId / moduleId / entity）：无契约的表单
+ *   （如资产卡片 `mcp:yonyou-fa-1`）也能带出 system / module / form —— 接云端时换成连接器目录查询；
+ * - `ids` 缺省（`form` 分支没有选中行，主键在 `records` 分支才出现）。
+ */
+function leafQuotePayload(
+  leaf: ReflectViewNode,
+  sys: ReflectSystemNode,
+  mod: ReflectModuleNode | undefined,
+): QuoteAskPayload {
+  const businessId = businessOfViewId(leaf.viewId) ?? leaf.viewId;
+  const meta = viewOfBusiness(businessId);
+  const data = {
+    system: sys.connectorId,
+    kind: "operation" as const,
+    module: mod?.moduleId ?? meta?.moduleId ?? "",
+    form: meta?.entity ?? businessId,
+  };
+  return {
+    source: "reflect",
+    kind: "form",
+    ref: {
+      systemId: sys.connectorId,
+      ...(mod !== undefined ? { moduleId: mod.moduleId } : {}),
+      businessId,
+      data,
+    },
+    form: { title: leaf.title },
+  };
+}
 
 interface FilteredSys {
   sys: ReflectSystemNode;
@@ -56,8 +91,8 @@ function groupHits(systems: readonly ReflectSystemNode[], hits: readonly Located
  * ★ 吃的是 `dasep-common` 的 `ReflectSystemNode[]`（= 云端 `business-tree` 端点的形状），
  * **组件内不做任何字段改名** —— 上一版那层 `RfBusiness.name` 之类的投影已删除。
  *
- * 叶子上的 ⟲ 是「引用提问」：**不选中、不切走本页视图**，只上报载荷（见 `onQuoteAsk`），
- * 由 `Reflect` 页统一登记 + 跳到新建会话（`store/quoteAsk.ts`）。
+ * 叶子上的 ⟲ 按钮是「引用提问」：**不选中、不切走本页视图**，只上报载荷
+ * （见 `onQuoteAsk`），由 `Reflect` 页统一登记 + 跳转新建会话（`store/quoteAsk.ts`）。
  */
 export default function ReflectSidebar({
   systems,
@@ -77,7 +112,7 @@ export default function ReflectSidebar({
   onSearch: (v: string) => void;
   collapsed: Record<string, boolean>;
   onToggle: (id: string) => void;
-  /** 引用提问：把该表单交接给新建会话（只带表单名，不含数据）。 */
+  /** 引用提问：把该表单交接给聊天页（只带表单名 + 结构化定位，不含数据行）。 */
   onQuoteAsk: (payload: QuoteAskPayload) => void;
 }) {
   // ★ 匹配交给共用方法（`data/reflect.ts#searchViews`），本件只把结果分回三级结构
@@ -180,30 +215,18 @@ export default function ReflectSidebar({
                                       onClick={() => onSelect({ viewId: leaf.viewId })}
                                     >
                                       <span className={styles.lbSpaceFileIc}>{ICONS["filetext"]}</span>
-                                      <span
-                                        className={styles.lbSpaceFileName}
-                                        title={`${leaf.title}｜可用能力：${leaf.capabilities.map(capabilityLabel).join(' / ')}`}
-                                      >
+                                      <span className={styles.lbSpaceFileName} title={`${leaf.title}｜可用能力：${leaf.capabilities.map(capabilityLabel).join(' / ')}`}>
                                         {leaf.title}
                                       </span>
                                       <button
                                         type="button"
                                         className={styles.lbDots}
-                                        title="引用提问"
-                                        aria-label="引用提问"
+                                        title="引用提问（新建会话）"
+                                        aria-label="引用提问（新建会话）"
                                         onClick={(e) => {
                                           // 只交接，不改选区（叶子本身的 onClick 负责选中）
                                           e.stopPropagation();
-                                          onQuoteAsk({
-                                            source: "reflect",
-                                            kind: "form",
-                                            ref: {
-                                              systemId: sys.connectorId,
-                                              moduleId: mod.moduleId,
-                                              businessId: leaf.viewId,
-                                            },
-                                            form: { title: leaf.title },
-                                          });
+                                          onQuoteAsk(leafQuotePayload(leaf, sys, mod));
                                         }}
                                       >
                                         {ICONS["reply"]}
@@ -237,17 +260,12 @@ export default function ReflectSidebar({
                             <button
                               type="button"
                               className={styles.lbDots}
-                              title="引用提问"
-                              aria-label="引用提问"
+                              title="引用提问（新建会话）"
+                              aria-label="引用提问（新建会话）"
                               onClick={(e) => {
-                                // 无模块系统：ref 里就没有 moduleId
+                                // 无模块系统：ref 里就没有 moduleId（leafQuotePayload 已处理）
                                 e.stopPropagation();
-                                onQuoteAsk({
-                                  source: "reflect",
-                                  kind: "form",
-                                  ref: { systemId: sys.connectorId, businessId: leaf.viewId },
-                                  form: { title: leaf.title },
-                                });
+                                onQuoteAsk(leafQuotePayload(leaf, sys, undefined));
                               }}
                             >
                               {ICONS["reply"]}

@@ -2,9 +2,10 @@
  * quoteAsk —— 「引用提问」跨页交接通道（全域数映 → 新建会话）。
  *
  * ## 两个入口共用一条通道
- *  ① **左栏「业务（表单）」叶子**上的 ⟲：只把**表单名**带进聊天输入框，用户接着写问题；
+ *  ① **左栏「业务（表单）」叶子**上的 ⟲：把 **`#表单名`** 带进聊天输入框（输入框据此画成
+ *     标签、发送时编码成 `<mcp>` 块，与用户自己打 `#` 选表单的产物逐字相同）；
  *  ② **右栏列表勾选后**批量条上的「引用提问」：把**选中行内容**带进输入框上方的引用条
- *     （与消息「引用回复」同一条 UI，编码/展示见 `components/chat/quoteCodec.ts`）。
+ *     （与消息「引用」同一条 UI，编码/展示见 `components/chat/quoteCodec.ts`）。
  *
  * 两者都是「打开新建会话 + 预置内容」，**不自动发送** —— 与 `store/taskRerun.ts` 同一取舍：
  * 预置只是省去用户复述，提问本身仍由人来写，避免一按按钮就消耗 token / 触发生成。
@@ -44,6 +45,10 @@ import { useSyncExternalStore } from "react";
 // 带 `.ts` 后缀：与 gateConfigStore / themeStore 等同款，顺带让本模块可被 Node 直接冒烟
 // （见 .workbuddy/scratch/quote-ask-smoke.mjs —— 纯渲染函数是这条链路里最容易静默写错的部分）。
 import { uiLogger } from "../services/log.ts";
+// 表单分支落进输入框的文本必须与 `#` 弹层插入的**同形**（含空白的标题走 `#"…"`）：
+// 输入框靠这条语法把表单名画成标签，发送时靠它编码成 `<mcp>` 块（见 components/chat/formRef.ts）。
+// 这里复用同一个格式化函数，而不是各写一遍 `#${title}` —— 两处语法一旦分叉就只剩一边认得出。
+import { formatViewRef } from "../components/chat/hash-menu.model.ts";
 
 const log = uiLogger("dasep-ui.quote-ask");
 
@@ -58,8 +63,30 @@ const SOURCE_LABEL: Record<QuoteAskSource, string> = {
   reflect: "全域数映",
 };
 
+/** 引用对象的类别（**四个之一**，与审批被审对象对齐：见 dasep-common `ApprovalSubjectKind`）。 */
+export type QuoteAskRefDataKind = "prompt-pack" | "skill" | "connector" | "operation";
+
 /**
- * 引用对象的定位信息 —— **只有 id 链，不含名称**。
+ * 引用对象的结构化定位元数据 —— 进 `<quote data="{json}">`（见 components/chat/quoteCodec.ts）。
+ *
+ * 模型 / 审批归一靠它识别「这是哪个业务系统哪张表单哪些主键」；接云端时与权限目录
+ * （`connectorId` / `entity` / 工具名三段）同源，mock 阶段由目录直接查出（见 `ReflectFormView`）。
+ */
+export interface QuoteAskRefData {
+  /** 业务系统（连接器实例）code，如 `yonyou-prod`。 */
+  system: string;
+  /** 类别（四个之一）：prompt-pack / skill / connector / operation（MCP 操作）。 */
+  kind: QuoteAskRefDataKind;
+  /** 业务模块 code，如 `gl`（总账）。 */
+  module: string;
+  /** 表单 code，如 `subject-balance`。 */
+  form: string;
+  /** 主键 ids（数组），如 `["1001"]`。 */
+  ids?: readonly string[];
+}
+
+/**
+ * 引用对象的定位信息 —— **只有 id 链 + 结构化定位，不含名称**。
  *
  * 名称（表单名）属于「内容」，按契约放在 `form.title` / `data.title` 分支里。
  */
@@ -70,11 +97,13 @@ export interface QuoteAskRef {
   moduleId?: string;
   /** 业务（表单）id（如 `yonyou-gl-1`）。 */
   businessId?: string;
+  /** 结构化定位元数据（业务系统 code / 类别 / 模块 code / 表单 code / 主键 ids）。 */
+  data?: QuoteAskRefData;
 }
 
-/** 分支①：左栏「业务（表单）」引用 —— 只把表单名带进输入框。 */
+/** 分支①：左栏「业务（表单）」引用 —— 把 `#表单名` 带进输入框（落成标签）。 */
 export interface QuoteAskFormBody {
-  /** 表单（业务）名，如「凭证管理」。 */
+  /** 表单（业务）名，如「凭证管理」（`#` 前缀由 `quoteAskText` 加，不放在这里）。 */
   title: string;
 }
 
@@ -95,7 +124,7 @@ export interface QuoteAskRecordsBody {
 export interface QuoteAskEnvelope {
   /** 从哪来。 */
   source: QuoteAskSource;
-  /** 引用了谁（id 链）。 */
+  /** 引用了谁（id 链 + 结构化定位）。 */
   ref: QuoteAskRef;
   /**
    * 预留扩展位：同一类引用的**附加数据**加这里（如选中范围、来源系统名、页码…）。
@@ -185,11 +214,15 @@ export function useQuoteAskRequest(): QuoteAskPayload | null {
 /**
  * 载荷 → 消费侧文本（纯函数，可单测）。
  *
- *  - `form`：只回表单名 —— **进输入框**，用户接着把问题写在后面；
+ *  - `form`：`#表单名 ` —— **进输入框**，用户接着把问题写在后面。带上 `#` 是**故意的**：
+ *    输入框按这条语法把表单名画成标签（`components/chat/formRef.ts` 的 `findFormRefSpans`），
+ *    发送时再编码成 `<mcp>` 块 —— 与用户自己打 `#` 选表单**得到完全一样的产物**，
+ *    模型侧不必区分「左树引用」和「手打引用」两条来源。名字后留一个空格（同 `pickHash`）：
+ *    不留的话用户直接接着敲，token 会被粘成一个新词，标签当场消失。
  *  - `records`：表单名（带行数）+ 逐行内容 —— **进引用条**，随正文一起提交。
  */
 export function quoteAskText(payload: QuoteAskPayload): string {
-  if (payload.kind === "form") return payload.form.title.trim();
+  if (payload.kind === "form") return `${formatViewRef(payload.form.title.trim())} `;
   const head = payload.data.title.trim();
   const lines = payload.data.lines.map((line) => line.trim()).filter((line) => line !== "");
   return [lines.length > 0 ? `${head}（已选 ${lines.length} 行）` : head, ...lines].join("\n");
