@@ -37,6 +37,8 @@ import {
   agentOfAssembleContext,
   CHAT_ONLY_NOTICE,
   resolveTurnCapability,
+  sessionIdOf,
+  TASK_MODE_RESTORED_NOTICE,
 } from './dasep-capability.ts'
 import { getSandboxMode, type SandboxMode } from 'dasep-common'
 
@@ -50,6 +52,22 @@ const CONTEXT_NAME = 'dasep:runtime-context'
 
 /** 运行时上下文段是否启用（关闭则恢复 DSH 默认的 sandbox/approval 快照）。 */
 const RUNTIME_CONTEXT_ENABLED = true
+
+/**
+ * 每会话「上一次在提示词里宣告的模式」（进程内，不落盘）。
+ *
+ * 解决「来回切模式后模型复读旧口径」（2026-10-17 22:13 实测）：仅聊天轮的
+ * {@link CHAT_ONLY_NOTICE} 会随答复进入会话历史；切回任务模式后历史里那句话还在，
+ * 弱模型会照着它继续说「当前处于仅聊天模式」——尽管本轮提示词与工具都已恢复。
+ * 这里记住上次宣告的模式：检测到 chat → task 的切换，就在本轮 contexts 前面**加插一条
+ * 「旧说明作废」**（{@link TASK_MODE_RESTORED_NOTICE}），只插切换后第一轮。
+ *
+ * 反方向（task → chat）不需要：CHAT_ONLY_NOTICE 本身就是完整、自洽的说明。
+ * 上限保护：Map 只进不出会随会话数无界增长，超过 {@link ADVERTISED_MAP_MAX} 直接清空
+ * （清空的代价只是多插一次修正说明，无正确性影响）。
+ */
+const ADVERTISED_MAP_MAX = 64
+const lastAdvertisedMode = new Map<string, 'chat' | 'task'>()
 
 /**
  * 生成「DASEP Runtime Permissions」段。三档共用同一段，只有两处动态位：
@@ -122,13 +140,29 @@ export function apply(ctx: unknown): void {
           if (!RUNTIME_CONTEXT_ENABLED) return out
           // ⭐ 能力判定走唯一入口（dasep-capability）：与 dasep-auto-tool-profile 的
           // 工具决策同源。仅聊天 → 注入「你没有工具」说明（不再宣示写权限）；
-          // 任务 → 原有 DASEP Runtime Permissions 段。
+          // 任务 → 原有 DASEP Runtime Permissions 段；chat→task 切换后的首轮再前置一条
+          // 「旧说明作废」（见 lastAdvertisedMode 注释——治「模型复读仅聊天口径」）。
           const agent = agentOfAssembleContext(_context)
           const cap = resolveTurnCapability(agent)
-          out.contexts =
-            cap.chatMode === 'chat'
-              ? [{ name: 'dasep:chat-only-mode', text: CHAT_ONLY_NOTICE }]
-              : [{ name: CONTEXT_NAME, text: buildRuntimeContextText() }]
+          const sid = sessionIdOf(agent)
+          let contexts: { name: string; text: string }[]
+          if (cap.chatMode === 'chat') {
+            contexts = [{ name: 'dasep:chat-only-mode', text: CHAT_ONLY_NOTICE }]
+          } else {
+            const prev = sid === '' ? undefined : lastAdvertisedMode.get(sid)
+            const runtime: { name: string; text: string }[] = [
+              { name: CONTEXT_NAME, text: buildRuntimeContextText() },
+            ]
+            contexts =
+              prev === 'chat'
+                ? [{ name: 'dasep:mode-restored', text: TASK_MODE_RESTORED_NOTICE }, ...runtime]
+                : runtime
+          }
+          if (sid !== '') {
+            if (lastAdvertisedMode.size >= ADVERTISED_MAP_MAX) lastAdvertisedMode.clear()
+            lastAdvertisedMode.set(sid, cap.chatMode)
+          }
+          out.contexts = contexts
           return out
         },
         { prepend: true },
