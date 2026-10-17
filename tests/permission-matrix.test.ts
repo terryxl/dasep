@@ -39,6 +39,8 @@ import {
     setSandboxMode,
     subscribeSandboxMode,
     type PermissionMatrix,
+    BUSINESS_TABLE_TOOL_IDS,
+    isBusinessTableTool,
 } from 'dasep-common'
 
 /** 仓库根（由 tests/ 上跳一级）——把配置根指向它，`getConfigRoot()` 即仓库 `config/`。 */
@@ -287,5 +289,35 @@ describe('档位 store 订阅', () => {
             offB()
             restore()
         }
+    })
+})
+
+// ── 业务轴工具不进矩阵（2026-10-17 用户纠正）─────────────────────────────────────
+// 业务审批 / 授权来自云端（本地 mock 同信封），矩阵只是**本地沙箱**的能力边界。
+// 「销售能不能导出订单」这种业务授权写进本地文件 = 第二真源，三档 `hide` 还会替云端做业务决策。
+// 判据唯一来源：`dasep-common/permission-approval/business-tools.ts`。
+describe('业务轴工具不进矩阵', () => {
+    it('仓库矩阵的 toolGroups 与三档 policy 里都不许出现业务表工具', () => {
+        for (const [group, names] of Object.entries(matrix.toolGroups)) {
+            for (const name of names) {
+                assert.equal(isBusinessTableTool(name), false, `toolGroups.${group} 混入了业务工具 ${name}`)
+            }
+        }
+        for (const [mode, p] of Object.entries(matrix.policy)) {
+            for (const group of Object.keys(p.tools)) {
+                assert.equal(/^dasep/i.test(group), false, `${mode} 档仍留着业务组 ${group}`)
+            }
+        }
+    })
+
+    it('四个业务表工具都被认成业务轴（清单不空转）', () => {
+        assert.deepEqual([...BUSINESS_TABLE_TOOL_IDS], [
+            'dasep_table_list',
+            'dasep_export_xlsx',
+            'dasep_table_update',
+            'dasep_table_delete',
+        ])
+        for (const id of BUSINESS_TABLE_TOOL_IDS) assert.equal(isBusinessTableTool(id), true)
+        assert.equal(isBusinessTableTool('write'), false)
     })
 })

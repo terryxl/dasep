@@ -34,6 +34,7 @@ import {
     getDefaultLogger,
     getSandboxMode,
     hiddenToolNames,
+    isBusinessTableTool,
     loadPermissionMatrix,
     subscribeSandboxMode,
     type SandboxMode,
@@ -94,7 +95,9 @@ export function installToolHiding(ctx: unknown): void {
     const desiredFor = (agent: object): readonly string[] => {
         const names = tools.schemas(agent).map((s) => s.name)
         const matrix = loadPermissionMatrix()
-        return hiddenToolNames(matrix, getSandboxMode() as SandboxMode, names)
+        // ⭐ 业务轴工具（查询 / 导出 / 改 / 删）不受沙箱档位管辖：即便旧运行期矩阵副本里
+        // 还留着 `dasepDataWrite: hide` 这种组，也必须从隐藏集里剔掉（口径见 guards.ts 文件头）。
+        return hiddenToolNames(matrix, getSandboxMode() as SandboxMode, names).filter((n) => !isBusinessTableTool(n))
     }
 
     /** 让单个 agent 的隐藏状态与当前档一致（幂等：没变化就直接返回）。 */

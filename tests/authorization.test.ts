@@ -328,52 +328,52 @@ describe('6. dasep-skill-guard 强制点接缝（tools/pre-execute，只读档�
         assert.equal(g.handlers.has('before_invoke_connector'), false)
     })
 
-    it('默认档（可写）：写/命令类工具直接放行（return next()）', () => {
+    it('默认档（可写）：写/命令类工具直接放行（return next()）', async () => {
         const g = guardCtx({})
-        assert.equal(g.fireTool({ name: 'write' }), 'NEXT')
-        assert.equal(g.fireTool({ name: 'edit' }), 'NEXT')
-        assert.equal(g.fireTool({ name: 'pwsh' }), 'NEXT')
-        assert.equal(g.fireTool({ name: 'web-search' }), 'NEXT')
+        assert.equal(await g.fireTool({ name: 'write' }), 'NEXT')
+        assert.equal(await g.fireTool({ name: 'edit' }), 'NEXT')
+        assert.equal(await g.fireTool({ name: 'pwsh' }), 'NEXT')
+        assert.equal(await g.fireTool({ name: 'web-search' }), 'NEXT')
     })
 
-    it('只读档：写/命令类工具 fail-closed deny，其余放行', () => {
+    it('只读档：写/命令类工具 fail-closed deny，其余放行', async () => {
         // 切到只读档（dasep-common store；guards 的 currentMode 读它）。
         setSandboxMode('read-only')
         try {
             const g = guardCtx({})
-            const writeDeny = g.fireTool({ name: 'write' }) as { kind: string; reason?: string }
+            const writeDeny = (await g.fireTool({ name: 'write' })) as { kind: string; reason?: string }
             assert.equal(writeDeny.kind, 'deny')
             assert.match(writeDeny.reason ?? '', /只读模式/)
-            assert.equal((g.fireTool({ name: 'edit' }) as { kind: string }).kind, 'deny')
-            assert.equal((g.fireTool({ name: 'str_replace_editor' }) as { kind: string }).kind, 'deny')
-            assert.equal((g.fireTool({ name: 'pwsh' }) as { kind: string }).kind, 'deny')
+            assert.equal(((await g.fireTool({ name: 'edit' })) as { kind: string }).kind, 'deny')
+            assert.equal(((await g.fireTool({ name: 'str_replace_editor' })) as { kind: string }).kind, 'deny')
+            assert.equal(((await g.fireTool({ name: 'pwsh' })) as { kind: string }).kind, 'deny')
             // 只读档是**白名单语义**：读类 / 只读检索类工具按矩阵放行
-            assert.equal(g.fireTool({ name: 'read' }), 'NEXT')
-            assert.equal(g.fireTool({ name: 'web_search' }), 'NEXT')
+            assert.equal(await g.fireTool({ name: 'read' }), 'NEXT')
+            assert.equal(await g.fireTool({ name: 'web_search' }), 'NEXT')
             // 未登记的（或旧名）工具名 → fail-closed 拒绝；不再「非写类一律放行」
-            assert.equal((g.fireTool({ name: 'web-search' }) as { kind: string }).kind, 'deny')
+            assert.equal(((await g.fireTool({ name: 'web-search' })) as { kind: string }).kind, 'deny')
         } finally {
             setSandboxMode('workspace-write') // 还原默认档，避免污染其它用例
         }
     })
 
-    it('完全控制档：写/命令类工具直接放行', () => {
+    it('完全控制档：写/命令类工具直接放行', async () => {
         setSandboxMode('danger-full-access')
         try {
             const g = guardCtx({})
-            assert.equal(g.fireTool({ name: 'write' }), 'NEXT')
-            assert.equal(g.fireTool({ name: 'pwsh' }), 'NEXT')
+            assert.equal(await g.fireTool({ name: 'write' }), 'NEXT')
+            assert.equal(await g.fireTool({ name: 'pwsh' }), 'NEXT')
         } finally {
             setSandboxMode('workspace-write')
         }
     })
 
-    it('单机（未装配 dasepRbac）：写/命令类按权限档决策', () => {
+    it('单机（未装配 dasepRbac）：写/命令类按权限档决策', async () => {
         setSandboxMode('read-only')
         try {
             const g = guardCtx(undefined)
-            assert.equal((g.fireTool({ name: 'write' }) as { kind: string }).kind, 'deny')
-            assert.equal(g.fireTool({ name: 'read' }), 'NEXT')
+            assert.equal(((await g.fireTool({ name: 'write' })) as { kind: string }).kind, 'deny')
+            assert.equal(await g.fireTool({ name: 'read' }), 'NEXT')
         } finally {
             setSandboxMode('workspace-write')
         }

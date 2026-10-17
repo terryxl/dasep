@@ -25,6 +25,20 @@
  * 用户手改矩阵**立即生效**，不用重启 DSH；文件不可用则降级到内置兜底表（只读档仍会拦写/命令），
  * **绝不抛异常**——拦截器抛异常会让工具调用失败、模型反复重试（2026-10-13 线上事故根因）。
  *
+ * ## ⭐ 业务工具不进矩阵（2026-10-17 用户纠正）
+ *
+ * 业务表工具（`dasep_table_list` / `dasep_export_xlsx` / `dasep_table_update` /
+ * `dasep_table_delete`，判据 `dasep-common` 的 `isBusinessTableTool`）**不属于本地沙箱**：
+ * 「能不能查这张表 / 能不能改这一行」是**业务授权 + 审批**问题，真源在云端 RBAC + 审批策略
+ * （本地 mock 走同一信封），**不能**写进 `config/permission-matrix.json` 的 `toolGroups`
+ * ——否则沙箱档位（尤其只读档的 `hide`）就成了业务决策的第二真源。
+ *
+ * 因此本文件对它们**直接跳过矩阵判定**，只走业务审批门（{@link applyApprovalGate}）：
+ * 工具名是平台级通用名，真实 toolId 在工具内部按 `table` 入参算（`${system}.${form}.${capability}`），
+ * 那里再用 `decideToolExecution` 判 `unauthorized / approve / pass`。
+ * 沙箱档位对业务工具**不参评**；「导出落盘」这种本地写盘动作若要受档位约束，
+ * 由导出实现自己检查档位，不靠矩阵列工具名。
+ *
  * ## 三档行为（v1，2026-10-13）
  *
  * | 档 | 工具层 | 命令层 | 保护路径 |
@@ -68,11 +82,14 @@
  *   靠前端同时推，可能不同步（P6）。
  */
 import {
+    CHAT_MODE_DENY_REASON,
     decideToolCall,
     describeVerdict,
     getDefaultLogger,
     getSandboxMode,
+    getSessionChatMode,
     hasTurnGrant,
+    isBusinessTableTool,
     loadPermissionMatrix,
     registerPolicyAsk,
     requestsSandboxEscalation,
@@ -384,6 +401,16 @@ export function installSkillGuard(
         if (facts.name === '') return next()
 
         try {
+            // ⭐ 仅聊天模式：**任何**工具调用一律硬拒，且**不进授权 / 审批**（不弹任何确认）。
+            // 放在最前面（先于循环护栏 / 矩阵 / 业务审批门）：本模式承诺「什么工具都不带、
+            // 也不弹窗」，任何一条判定路径跑在它前面都可能把 ask 发出去。
+            if (getSessionChatMode(facts.sessionId) === 'chat') {
+                getDefaultLogger('dasep-skill-guard').info('仅聊天模式：拒绝工具调用（不进授权流程）', {
+                    where: 'dasep-skill-guard/guards',
+                    fields: { name: facts.name, sessionId: facts.sessionId ?? '' },
+                })
+                return { kind: 'deny', reason: CHAT_MODE_DENY_REASON }
+            }
             // 循环护栏（健壮性兜底，独立于权限）：命中重复/超额即拒绝，把提示回给模型跳出循环。
             const loop = checkLoop(facts.sessionId, facts.name, facts.args)
             if (loop.blocked) {
@@ -395,6 +422,15 @@ export function installSkillGuard(
             }
             const mode = currentMode()
             const input: ToolCallInput = { name: facts.name, args: facts.args, mode }
+            // ⭐ 业务轴工具：授权 / 审批只认业务快照（云端 RBAC + 审批策略），
+            // 沙箱档位与 permission-matrix.json 完全不参评（见文件头「业务工具不进矩阵」）。
+            if (isBusinessTableTool(facts.name)) {
+                getDefaultLogger('dasep-skill-guard').debug?.('业务工具跳过沙箱矩阵，只走业务授权/审批', {
+                    where: 'dasep-skill-guard/guards',
+                    fields: { name: facts.name, mode, sessionId: facts.sessionId ?? '' },
+                })
+                return applyApprovalGate(input, facts, deps, next)
+            }
             const matrix = loadPermissionMatrix() // 永不抛：读不到就降级兜底
             const verdict = decideToolCall(matrix, input)
             return applyVerdict(input, verdict, facts, next, deps)

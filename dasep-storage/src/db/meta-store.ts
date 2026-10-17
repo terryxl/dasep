@@ -34,6 +34,7 @@ interface RawSessionRow {
     session_id: string
     user_title: string | null
     pinned: number
+    chat_mode: string
     extra: string
     version: number
     created_at: number
@@ -45,6 +46,9 @@ function toSessionRow(r: RawSessionRow): SessionMetaRow {
         session_id: r.session_id,
         user_title: r.user_title,
         pinned: r.pinned,
+        // 脏值归一（手改库 / 空串 / NULL / 大小写 / 前后空白）：调用方只需认 'chat' | 'task'。
+        // 与 dasep-common#normalizeChatMode 同口径 —— 库里读出来的脏值一律按任务模式处理。
+        chat_mode: typeof r.chat_mode === 'string' && r.chat_mode.trim().toLowerCase() === 'chat' ? 'chat' : 'task',
         extra: r.extra,
         version: r.version,
         created_at: r.created_at,
@@ -66,19 +70,25 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
 
     async function upsert(
         sessionId: string,
-        patch: { user_title?: string | null; pinned?: number },
+        patch: { user_title?: string | null; pinned?: number; chat_mode?: string },
     ): Promise<SessionMetaRow> {
         const prev = await read(sessionId)
         const userTitle = patch.user_title !== undefined ? patch.user_title : (prev?.user_title ?? null)
         const pinned = patch.pinned !== undefined ? patch.pinned : (prev?.pinned ?? 0)
+        // 会话模式：只有 patch 显式给了才覆盖；建行 / 脏值时回落 'task'（与 DB 默认一致）。
+        // 归一口径与 toSessionRow / dasep-common#normalizeChatMode 一致（trim + 小写）。
+        const chatMode =
+            patch.chat_mode !== undefined
+                ? (patch.chat_mode.trim().toLowerCase() === 'chat' ? 'chat' : 'task')
+                : (prev?.chat_mode ?? 'task')
         await db.exec(
-            `INSERT INTO dasep_session_meta (session_id, user_title, pinned, extra, version, created_at, updated_at)
-             VALUES (?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
+            `INSERT INTO dasep_session_meta (session_id, user_title, pinned, chat_mode, extra, version, created_at, updated_at)
+             VALUES (?, ?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
              ON CONFLICT(session_id) DO UPDATE SET
-               user_title=excluded.user_title, pinned=excluded.pinned,
+               user_title=excluded.user_title, pinned=excluded.pinned, chat_mode=excluded.chat_mode,
                version=dasep_session_meta.version+1,
                updated_at=strftime('%s','now')*1000`,
-            [sessionId, userTitle, pinned],
+            [sessionId, userTitle, pinned, chatMode],
         )
         const row = (await db.query<RawSessionRow>(SESSION_SELECT, [sessionId]))[0]
         return toSessionRow(row)
@@ -88,6 +98,7 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
         get: (sessionId) => read(sessionId),
         setTitle: (sessionId, userTitle) => upsert(sessionId, { user_title: userTitle }),
         setPinned: (sessionId, pinned) => upsert(sessionId, { pinned: pinned ? 1 : 0 }),
+        setChatMode: (sessionId, mode) => upsert(sessionId, { chat_mode: mode === 'chat' ? 'chat' : 'task' }),
         list: async (opts) => {
             if (opts?.pinnedOnly) {
                 const rows = await db.query<RawSessionRow>(

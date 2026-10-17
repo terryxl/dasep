@@ -33,6 +33,11 @@
  * 目录恒定，把「什么时候不该用」的判断推给了模型，故在提示词里兜一层。
  */
 
+import {
+  agentOfAssembleContext,
+  CHAT_ONLY_NOTICE,
+  resolveTurnCapability,
+} from './dasep-capability.ts'
 import { getSandboxMode, type SandboxMode } from 'dasep-common'
 
 export const name = 'dasep-prompt'
@@ -114,9 +119,16 @@ export function apply(ctx: unknown): void {
         'system-prompt/assemble',
         async (_assembly, _context, next) => {
           const out = (await next()) as { contexts?: { name: string; text: string }[] }
-          if (RUNTIME_CONTEXT_ENABLED) {
-            out.contexts = [{ name: CONTEXT_NAME, text: buildRuntimeContextText() }]
-          }
+          if (!RUNTIME_CONTEXT_ENABLED) return out
+          // ⭐ 能力判定走唯一入口（dasep-capability）：与 dasep-auto-tool-profile 的
+          // 工具决策同源。仅聊天 → 注入「你没有工具」说明（不再宣示写权限）；
+          // 任务 → 原有 DASEP Runtime Permissions 段。
+          const agent = agentOfAssembleContext(_context)
+          const cap = resolveTurnCapability(agent)
+          out.contexts =
+            cap.chatMode === 'chat'
+              ? [{ name: 'dasep:chat-only-mode', text: CHAT_ONLY_NOTICE }]
+              : [{ name: CONTEXT_NAME, text: buildRuntimeContextText() }]
           return out
         },
         { prepend: true },

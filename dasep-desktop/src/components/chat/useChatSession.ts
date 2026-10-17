@@ -29,6 +29,7 @@ import { getModelSelection } from "../../store/modelStore";
 import { collectChainEnabled } from "../../store/thinkingChainStore";
 import { acquireSlot, releaseSlot, startLeaseRenewal } from "../../store/gateAdmission";
 import { pushPermissionMode, syncPermissionToSession } from "../../hooks/useSessionPermission";
+import { syncChatModeToSession } from "../../hooks/useSessionChatMode";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import type { ProjectionEvent } from "./projection/chatProjection";
 import { toast } from "../../store/toastStore";
@@ -1445,6 +1446,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 若本次打开选的不是那一档，必须在下发 prompt 之前落到会话上 —— 否则首条提问会
         // 按预设档执行（用户把默认设成「只读」，这一轮却拿到了写权限）。
         await syncPermissionToSession(sid);
+        // 会话模式（仅聊天 / 任务）也在这里落：新会话在库里还没有行，用户可能在建会话之前
+        // 就把模式切成了「仅聊天」—— 不落的话首条提问仍会带全套工具。
+        await syncChatModeToSession(sid);
       }
       // ── T5 并发闸门：先过闸再发 ────────────────────────────────────────────
       // 超额是**排队**（不是拒绝）。这里可能挂住数十秒，直到被补位；用户点「取消排队」→

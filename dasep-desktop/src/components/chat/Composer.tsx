@@ -32,6 +32,7 @@ import { useComposerPaste } from "../../hooks/useComposerPaste";
 import { useFileReferences } from "../../hooks/useFileReferences";
 import { useBusinessForms } from "../../hooks/useBusinessForms";
 import { useSessionPermission, PERMISSION_LABELS } from "../../hooks/useSessionPermission";
+import { useSessionChatMode } from "../../hooks/useSessionChatMode";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import { ICONS } from "../icons";
 import { useSlashCommands } from "../../hooks/useSlashCommands";
@@ -185,6 +186,9 @@ export default function Composer({
     el.parentElement.style.setProperty("--sb", `${el.offsetWidth - el.clientWidth}px`);
   }, [text, inputRef]);
   const { mode: permMode, setMode: setPermMode } = useSessionPermission(sessionId);
+  // 会话模式（仅聊天 / 任务）：仅聊天时工具条上的授权档位换成不可点的「仅聊天」。
+  const { mode: chatMode, setMode: setChatMode } = useSessionChatMode(sessionId);
+  const chatOnly = chatMode === "chat";
   const { wsName, wsLabel } = useWorkspace();
   // 弹层左边缘要对齐「聊天窗口」（即 .composer 本身），拿它的 rect 定位
   const composerRef = useRef<HTMLDivElement>(null);
@@ -583,7 +587,7 @@ export default function Composer({
             fallback 一律 null：弹层/扩展项没加载完时本来就什么都不该显示。 */}
         <div className={home.cTools}>
           <Suspense fallback={null}>
-            <ComposerPlus onPickFiles={onAddFiles} />
+            <ComposerPlus onPickFiles={onAddFiles} chatMode={chatMode} onChatModeChange={(m) => void setChatMode(m)} />
           </Suspense>
           <div className={`${home.tool} ${home.wsTool}`} id="wsTool" ref={wsBtnRef} title={`点击选择工作空间 · 当前：${wsName}`} onClick={() => setWsOpen((v) => !v)}>
             <span className={home.wsIc}>{ICONS["folder"]}</span>
@@ -592,22 +596,35 @@ export default function Composer({
           <Suspense fallback={null}>
             <WorkspaceFlow anchor={wsBtnRef.current} open={wsOpen} onOpenChange={setWsOpen} />
           </Suspense>
-          {/* 权限档位：三选一（只读 / 工作目录写入 / 完全访问），作用于本会话。
-              悬停即预热浮层 chunk（仍是独立 chunk，lazy 不变），首次点击不必干等一次往返。 */}
-          <div
-            className={`${home.tool} ${home.wsTool}`}
-            ref={permBtnRef}
-            title="本会话权限范围：只读 / 工作目录写入 / 完全访问"
-            style={{ padding: "0 14px" }}
-            onClick={() => setPermOpen((v) => !v)}
-            onPointerEnter={() => void import("./PermissionPicker").catch(() => {})}
-          >
-            <span className={home.wsIc}>{ICONS["shield"]}</span>
-            <span className={home.wsLabel} style={{ fontWeight: 600 }}>
-              {/* 短名与设置页「默认操作权限」共用一份（PERMISSION_LABELS），别再各写一遍三元 */}
-              {PERMISSION_LABELS[permMode] ?? "权限"}
-            </span>
-          </div>
+          {/* 仅聊天：授权档位没有意义（一个工具都不带），此处只显示结果、不可点。
+              切回「任务模式」后恢复成三选一浮层，默认仍是「工作目录写入」。 */}
+          {chatOnly ? (
+            <div
+              className={`${home.tool} ${home.wsTool}`}
+              title="仅聊天模式：不调用任何工具，也没有授权确认。点左上「+ → 模式」可切回任务模式。"
+              style={{ padding: "0 14px", cursor: "default" }}
+            >
+              <span className={home.wsIc}>{ICONS["shield"]}</span>
+              <span className={home.wsLabel} style={{ fontWeight: 600 }}>
+                仅聊天
+              </span>
+            </div>
+          ) : (
+            <div
+              className={`${home.tool} ${home.wsTool}`}
+              ref={permBtnRef}
+              title="本会话权限范围：只读 / 工作目录写入 / 完全访问"
+              style={{ padding: "0 14px" }}
+              onClick={() => setPermOpen((v) => !v)}
+              onPointerEnter={() => void import("./PermissionPicker").catch(() => {})}
+            >
+              <span className={home.wsIc}>{ICONS["shield"]}</span>
+              <span className={home.wsLabel} style={{ fontWeight: 600 }}>
+                {/* 短名与设置页「默认操作权限」共用一份（PERMISSION_LABELS），别再各写一遍三元 */}
+                {PERMISSION_LABELS[permMode] ?? "权限"}
+              </span>
+            </div>
+          )}
           <Suspense fallback={null}>
             <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} />
           </Suspense>
@@ -632,8 +649,9 @@ export default function Composer({
           </button>
         </div>
       </div>
-      {/* 权限档位三选一浮层（独立 portal 组件，定位在权限按钮正上方） */}
-      {permOpen && (
+      {/* 权限档位三选一浮层（独立 portal 组件，定位在权限按钮正上方）。
+          仅聊天时不渲染：那一刻按钮已换成不可点的「仅聊天」，留着浮层只会误导。 */}
+      {permOpen && !chatOnly && (
         <Suspense fallback={null}>
           <PermissionPicker
             anchor={permBtnRef.current}

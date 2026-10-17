@@ -22,11 +22,13 @@
  * 判定口径与格子含义见 `docs/dasep/permission-model.zh.md` §1.3 / §8。
  */
 
-/** 三个档位（与 `PermissionPicker` / vendor sandbox mode 同名）。 */
-export type PermissionTestMode = "read-only" | "workspace-write" | "danger-full-access";
+import type { PermissionDecisionKind, SandboxMode } from "dasep-common";
 
-/** 决策词表（与矩阵 `decisions` 节点一致，只有这 5 个值）。 */
-export type PermissionTestDecision = "allow" | "ask" | "deny" | "hide" | "sandbox";
+/** 三个档位（= `dasep-common` 的 `SandboxMode`，与 `PermissionPicker` / vendor sandbox mode 同名）。 */
+export type PermissionTestMode = SandboxMode;
+
+/** 决策词表（= `dasep-common` 的 `PermissionDecisionKind`，只有这 5 个值）。 */
+export type PermissionTestDecision = PermissionDecisionKind;
 
 /** 一次能触发该格子的代表性工具调用（仅用于引擎复算）。 */
 export interface PermissionProbe {

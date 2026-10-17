@@ -29,6 +29,12 @@
 （`toolGroups` 工具名分组、`commandClasses` 命令分类、`protectedPaths`）与**策略**
 （`policy.<mode>.{tools,commands,paths}`）——三档共用同一份分类，改分类不必改三处。
 
+- ⭐ **业务表工具不登记在本表**：`dasep_table_list` / `dasep_export_xlsx` / `dasep_table_update` /
+  `dasep_table_delete` 的「能不能查这张表 / 能不能改这一行」来自**云端授权 + 审批策略**
+  （本地 mock 同一信封），沙箱档位不参评。清单与判据见
+  `dasep-common/src/permission-approval/business-tools.ts`（`isBusinessTableTool`）；
+  拦截层命中即**跳过本表**（`dasep-skill-guard/src/sections/guards.ts`），
+  导出「只读档不许落盘」写在工具实现里（`host/dasep-mock-connector.ts`）。
 - 决策词表只有 5 个值：`allow` / `ask` / `deny` / `hide` / `sandbox`（含义见文件内 `decisions`）。
 - **`approvalScope` 说明 `ask` 批准后的作用域**（文档性字段，代码不读）：`grantScope = turn`，
   键是**本表判定出来的格子**（`tools.<组>` / `commands.<类>` / `paths.protected`）——

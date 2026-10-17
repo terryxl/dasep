@@ -11,6 +11,7 @@ export const META_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_session_meta (
     session_id  TEXT    NOT NULL,
     user_title  TEXT,
     pinned      INTEGER NOT NULL DEFAULT 0,
+    chat_mode   TEXT    NOT NULL DEFAULT 'task',
     extra       TEXT    NOT NULL DEFAULT '{}',
     version     INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
@@ -48,6 +49,7 @@ export async function ensureMetaSchema(db: IAppDb): Promise<boolean> {
     )
     if (rows.length === 2) {
         // 已有表：做增量列迁移（幂等，只补缺失的列）。删除改走 DSH 归档，dasep_session_meta 只留置顶/改名。
+        await ensureSessionMetaColumns(db)
         await ensureMessageMetaColumns(db)
         return false
     }
@@ -56,11 +58,28 @@ export async function ensureMetaSchema(db: IAppDb): Promise<boolean> {
 }
 
 /** 建表语句之外「后加」的列（存量库迁移用）：[列名, 列定义]。新增列往这里加一行即可。 */
+const SESSION_META_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+    // 会话模式（仅聊天 / 任务）：2026-10-17 加。存量行按 DB 默认值视为「任务模式」——
+    // 与改动前的行为一致（以前没有这个开关，等于一直任务模式），不需要数据回填。
+    ['chat_mode', "TEXT NOT NULL DEFAULT 'task'"],
+]
+
 const MESSAGE_META_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
     ['liked', 'INTEGER NOT NULL DEFAULT 0'],
     ['disliked', 'INTEGER NOT NULL DEFAULT 0'],
     ['hidden', 'INTEGER NOT NULL DEFAULT 0'],
 ]
+
+/** 幂等补齐 dasep_session_meta 的后加列（列清单对不上 → ALTER TABLE ADD COLUMN）。 */
+async function ensureSessionMetaColumns(db: IAppDb): Promise<void> {
+    const cols = await db.query<{ name: string }>("SELECT name FROM pragma_table_info('dasep_session_meta')")
+    const have = new Set(cols.map((c) => c.name))
+    for (const [col, ddl] of SESSION_META_ADDED_COLUMNS) {
+        if (!have.has(col)) {
+            await db.exec(`ALTER TABLE dasep_session_meta ADD COLUMN ${col} ${ddl}`)
+        }
+    }
+}
 
 /** 幂等补齐 dasep_message_meta 的后加列（列清单对不上 → ALTER TABLE ADD COLUMN）。 */
 async function ensureMessageMetaColumns(db: IAppDb): Promise<void> {

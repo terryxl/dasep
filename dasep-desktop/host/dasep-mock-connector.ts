@@ -1,5 +1,5 @@
 /**
- * dasep-mock-connector —— 业务表的**两个平台级工具**（查询 / 导出）的宿主侧装配。
+ * dasep-mock-connector —— 业务表**四个平台级工具**（查询 / 导出 / 改 / 删）的宿主侧装配。
  *
  * ## 为什么是「两个工具」而不是「一表一工具」
  *
@@ -36,6 +36,11 @@
  * 「导出/下载」动作，有自己的授权条目与审批规则（r3/r4）。本工具不碰它 ——
  * 它只做「把你有权读到的行，写成本地文件」。
  *
+ * ⚠️ **只读档拦导出**：写盘属本地沙箱，但业务工具**不进** `permission-matrix.json`
+ * （业务审批/授权的真源在云端，见 `dasep-common/permission-approval/business-tools.ts`），
+ * 所以这条档位约束写在 `execute` 里（`getSandboxMode() === 'read-only'` → 抛
+ * `[sandbox_readonly]`），不靠矩阵列工具名。
+ *
  * ## 与云端的切换点（**零代码改动**）
  *
  * 本文件只有一处 import 涉及数据来源：`queryTable`（`data/table-query.ts`）。
@@ -61,7 +66,7 @@ import { join } from 'node:path'
 // 去 type-strip 它的整张 TS 模块图（同款理由见 `host/dasep-connector-bridge.ts` 文件头）。
 import { registerConnectorTools } from '../../dasep-plugins/connectors/dasep-connector-core/dist/index.js'
 import type { ConnectorAction, JsonSchemaNode } from '../../dasep-plugins/connectors/dasep-connector-core/dist/index.js'
-import { buildApprovalIdempotencyKey, buildArgsSummary, createApprovalTask } from 'dasep-common'
+import { buildApprovalIdempotencyKey, buildArgsSummary, createApprovalTask, getSandboxMode } from 'dasep-common'
 import {
     TableQueryError,
     deleteRow,
@@ -440,6 +445,15 @@ const EXPORT_ACTION: ConnectorAction = {
     execute: async (args) => {
         const a = args as { table?: unknown; fileName?: unknown } & Parameters<typeof toQuery>[0]
         const table = typeof a.table === 'string' ? a.table : ''
+        // 只读档不许写盘：这是**本地沙箱**的事，不属业务授权 —— 业务工具已不进
+        // `permission-matrix.json`（见 `dasep-common/permission-approval/business-tools.ts`），
+        // 因此档位约束在实现里判，不靠矩阵列工具名。
+        if (getSandboxMode() === 'read-only') {
+            throw new Error(
+                '[sandbox_readonly] 当前会话为只读档，导出需要写本地文件（exports/），已被沙箱档位拦下。'
+                + '请让用户把输入框下方的权限切到「工作空间写入」或「完全访问」后重试；请勿重复调用本工具。',
+            )
+        }
         let result: TableQueryResult
         try {
             result = queryTable(table, toQuery(a))

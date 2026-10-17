@@ -287,18 +287,19 @@ test('回合级授权：本回合内同格不再询问；换回合后重新询�
     applyDshSkillGuard(ctx)
     noteTurn('s1', 1) // 模拟 agent/pre-step 记录回合号
 
-    const first = await fireAs(listeners, 'workspace-write', { name: 'web_fetch', sessionId: 's1', callId: 'c1' })
+    const first = await fireAs(listeners, 'workspace-write', { name: 'web_fetch', args: { url: 'https://e.com/1' }, sessionId: 's1', callId: 'c1' })
     assert.equal(first.kind, 'ask')
     // skill-guard 必须登记过这次询问，answerer 才知道它是「策略询问」（可记忆）
     assert.equal(takePolicyAsk('c1')?.grantKey, 'tools.webFetch')
     respondViaChannel('s1', 'tools.webFetch', 'c2', true)
 
     // 同回合、同格（tools.webFetch）→ 直接放行，不再弹条
-    assert.equal((await fireAs(listeners, 'workspace-write', { name: 'web_fetch', sessionId: 's1', callId: 'c3' })).kind, 'allow')
+    // （url 各不相同：同一会话内 3 次「同名 + 同参数」会先被循环护栏拦下，与本例无关）
+    assert.equal((await fireAs(listeners, 'workspace-write', { name: 'web_fetch', args: { url: 'https://e.com/2' }, sessionId: 's1', callId: 'c3' })).kind, 'allow')
 
     // 新回合 → 记忆清空，重新询问
     noteTurn('s1', 2)
-    assert.equal((await fireAs(listeners, 'workspace-write', { name: 'web_fetch', sessionId: 's1', callId: 'c4' })).kind, 'ask')
+    assert.equal((await fireAs(listeners, 'workspace-write', { name: 'web_fetch', args: { url: 'https://e.com/3' }, sessionId: 's1', callId: 'c4' })).kind, 'ask')
 
     resetTurnGrants()
 })
@@ -405,4 +406,56 @@ test('turn-grants：装配 pre-step/disposed；pre-step 原样返回 next；换�
     assert.doesNotThrow(() => installTurnGrants({}))
 
     resetTurnGrants()
+})
+
+// ── 业务轴工具不进沙箱矩阵（2026-10-17 用户纠正）────────────────────────────────
+// 业务表工具（查询 / 导出 / 改 / 删）的「能不能做」来自**云端授权 + 审批策略**（本地 mock 同一信封），
+// 不是沙箱档位。故：① 仓库矩阵 `toolGroups` 里一个都不许出现（见 permission-matrix.test.ts）；
+// ② 拦截层对它们跳过矩阵、直接进业务审批门（真实 toolId 在工具内部按 `${table}.${op}` 求值）；
+// ③ 即便旧运行期矩阵副本残留 `dasepDataWrite: hide`，hide 执行段也必须把它们剔出隐藏集。
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+
+test('dasep-skill-guard：业务表工具不走沙箱矩阵（只读档也交给业务授权/审批）', async () => {
+    const { ctx, listeners } = makeFakeCtx()
+    applyDshSkillGuard(ctx)
+    for (const name of ['dasep_table_list', 'dasep_export_xlsx', 'dasep_table_update', 'dasep_table_delete']) {
+        const r = await fire(listeners, 'read-only', name, { table: 'yonyou-prod.subject-balance', id: '1' })
+        assert.equal(r.kind, 'allow', `${name} 不应被沙箱档位拦（业务授权/审批在工具内部判）`)
+    }
+    // 同一档位下系统工具照旧被拒 —— 证明不是整体放开
+    assert.equal((await fire(listeners, 'read-only', 'write', { file_path: 'src/a.ts' })).kind, 'deny')
+})
+
+test('hide：业务轴工具永不被沙箱档位隐藏（旧运行期矩阵残留 dasepDataWrite: hide 也不藏）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dasep-matrix-biz-'))
+    try {
+        // 造一份「旧模板」：业务工具仍被登记成 hide 组 —— 模拟用户机器上未重新播种的运行期副本
+        mkdirSync(join(dir, 'config'), { recursive: true })
+        const custom = JSON.parse(readFileSync(join(REPO, 'config', 'permission-matrix.json'), 'utf8')) as {
+            toolGroups: Record<string, string[]>
+            policy: Record<string, { tools: Record<string, string> }>
+        }
+        custom.toolGroups['dasepDataWrite'] = ['dasep_table_update', 'dasep_table_delete']
+        for (const mode of Object.keys(custom.policy)) custom.policy[mode]!.tools['dasepDataWrite'] = 'hide'
+        writeFileSync(join(dir, 'config', 'permission-matrix.json'), JSON.stringify(custom), 'utf8')
+        configureRoots({ dataRoot: dir })
+        resetPermissionMatrixCache()
+
+        const h = makeHidingCtx(['read', 'write', 'dasep_table_update', 'dasep_table_delete'])
+        try {
+            setSandboxMode('read-only')
+            installToolHiding(h.ctx)
+            h.fireCreated()
+            // 只藏 write（fsWrite）；业务工具即使被矩阵标 hide 也不进隐藏集
+            assert.deepEqual(h.calls[0]?.deny ?? [], ['write'])
+        } finally {
+            for (const fn of h.cleanups) fn()
+        }
+    } finally {
+        configureRoots({ dataRoot: REPO })
+        resetPermissionMatrixCache()
+        setSandboxMode('workspace-write')
+        rmSync(dir, { recursive: true, force: true })
+    }
 })

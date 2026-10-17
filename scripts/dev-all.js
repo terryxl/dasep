@@ -800,6 +800,11 @@ async function main() {
   //    DSH 已监听 + last-url.txt 已捕获到新 token 才算就绪。
   const ready = await waitForDshReady({ timeoutMs: 90_000 })
   if (!ready.ok) logError(`等待 DSH 就绪超时${ready.reason !== '' ? `（${ready.reason}）` : ''}——仍启动桌面壳，若 /api 502 请检查 DSH 状态后刷新`)
+  // 启动前清残留：上一次 tauri dev 若非正常退出（典型是 vite/beforeDevCommand 报错），
+  // cargo 起的 dasep-desktop.exe 会变成孤儿继续跑，新实例被 tauri-plugin-single-instance
+  // 直接顶掉（立刻 exit 0）→ dev-all 以为「壳退出」→ 连坐停掉 host + DSH。
+  // 症状就是「启动后窗口闪一下/没反应，整套又全停了」。
+  killResidualDesktopApp('启动桌面壳前')
   log('启动 dasep-desktop 壳（pnpm dev：Vite + Tauri 窗口）…')
   const desktop = new ProcessGuard({
     name: 'dasep-desktop',
@@ -815,6 +820,9 @@ async function main() {
   desktop.on('exit', async () => {
     log('桌面壳已退出，正在停止其余子进程 …')
     await stopAll()
+    // stopAll 只按「pnpm 的 pid + 进程树」杀：tauri dev 自己退出（beforeDevCommand 失败）时
+    // 树已断，cargo 起的 exe 杀不到 → 再按镜像名补一刀，避免留下孤儿窗口挡住下次启动。
+    killResidualDesktopApp('桌面壳退出后')
     log('全部子进程已停止（host / DSH / 桌面壳）。')
     process.exit(0)
   })
@@ -861,6 +869,33 @@ function consoleMirror(name, logger, { stripProgress = false } = {}) {
             }
         }
     }
+}
+
+/**
+ * 结束残留的桌面壳进程（仅 Windows，按镜像名 `dasep-desktop.exe` + 进程树 /F）。
+ *
+ * 为什么需要：`tauri dev` 的 Rust 窗口是 `cargo run` 起的子进程，**不在** pnpm 的进程树里
+ * 长期存活 —— 一旦 tauri dev 自己退出（最常见：`beforeDevCommand` 里的 vite 挂掉，
+ * 报 `The "beforeDevCommand" terminated with a non-zero status code`），exe 就变孤儿：
+ * 窗口还开着、单实例锁还占着。下次 `pnpm dev:all` 起的新壳会被 single-instance 插件
+ * 立刻顶掉（exit 0），dev-all 判定「桌面壳已退出」→ 连坐停掉 host 与 DSH。
+ *
+ * 只按名字杀：这是开发脚本，target/debug 的壳本来就该由 dev-all 独占。
+ * @returns 实际结束的进程数（0 = 本来就没有）
+ */
+function killResidualDesktopApp(reason) {
+  if (process.platform !== 'win32') return 0
+  const list = spawnSync('tasklist', ['/FI', 'IMAGENAME eq dasep-desktop.exe', '/FO', 'CSV', '/NH'], {
+    encoding: 'utf8',
+    windowsHide: true,
+  })
+  const count = String(list.stdout ?? '')
+    .split(/\r?\n/)
+    .filter((line) => line.toLowerCase().includes('dasep-desktop.exe')).length
+  if (count === 0) return 0
+  spawnSync('taskkill', ['/IM', 'dasep-desktop.exe', '/T', '/F'], { windowsHide: true })
+  log(`${reason}：已结束 ${count} 个残留的 dasep-desktop.exe（tauri dev 异常退出留下的孤儿）`)
+  return count
 }
 
 let stopAllStarted = false

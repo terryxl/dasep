@@ -34,7 +34,7 @@ import type { DasepLogEntry, DasepLogWriteResult, GetLogLevelResult, RevealPathR
 import type { ReadAttachmentResult } from 'dasep-common'
 import type { OpenFileAtLineResult } from 'dasep-common'
 import type { ReadLocalFileResult } from 'dasep-common'
-import type { SessionMetaRow, MessageMetaRow } from 'dasep-common'
+import type { SessionMetaRow, MessageMetaRow, SessionChatMode } from 'dasep-common'
 import type { ApprovalAskView, ApprovalRespondResult, ApprovalTicketListResult, ApprovalTicketRespondResult } from 'dasep-common'
 // 只取类型：`data/table-query.ts` 的返回形状即契约（type-only 不把 fixture 拖进 bundle）
 import type { TableQuery, TableQueryResult } from '../../data/table-query.ts'
@@ -537,6 +537,8 @@ export interface DasepClient {
   autoSessionTitle(sessionId: string, text: string, provider: string, model: string): Promise<{ title: string; cached: boolean }>
   /** 置顶 / 取消置顶。 */
   setSessionPinned(sessionId: string, pinned: boolean): Promise<SessionMetaRow>
+  /** 会话模式（仅聊天 / 任务）：落 dasep_session_meta.chat_mode，并喂 DSH 进程内镜像。 */
+  setSessionChatMode(sessionId: string, mode: SessionChatMode): Promise<SessionMetaRow>
   /** 会话元数据列表；pinnedOnly=true 只取已置顶。 */
   listSessionMeta(opts?: { pinnedOnly?: boolean }): Promise<SessionMetaRow[]>
   /** 读一条消息元数据（标签/收藏/上下文/摘要）；无记录返回 undefined。 */
@@ -846,6 +848,8 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<{ title: string; cached: boolean }>(`${DASEP_META_CHANNEL}/sessionMeta/autoTitle`, { args: { sessionId, text, provider, model } }),
     setSessionPinned: (sessionId: string, pinned: boolean) =>
       caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setPinned`, { args: { sessionId, pinned } }),
+    setSessionChatMode: (sessionId: string, mode: SessionChatMode) =>
+      caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setChatMode`, { args: { sessionId, mode } }),
     listSessionMeta: (opts?: { pinnedOnly?: boolean }) =>
       caller.call<SessionMetaRow[]>(`${DASEP_META_CHANNEL}/sessionMeta/list`, { args: { pinnedOnly: !!opts?.pinnedOnly } }),
     getMessageMeta: (sessionId: string, messageId: string) =>

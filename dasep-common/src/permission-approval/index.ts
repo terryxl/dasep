@@ -13,6 +13,7 @@
  * | `approval-policy.dto.ts` | `ApprovalPolicyDto` | 审批策略的 wire 报文 |
  * | `reflect-tree.dto.ts` | `ReflectTreeDto` | 全域数映左树（**派生视图**） |
  * | `asset-eval.ts` | `evalAssets` / `viewAccess` / `buildReflectTree` / `locateView` / **`searchViews`** | **把上面几份数据算成树与读面**（纯函数；云端下发树时用不到） |
+ * | `business-tools.ts` | `BUSINESS_TABLE_TOOL_IDS` / `isBusinessTableTool` | **哪些工具属业务轴**（⇒ 一律不进 `permission-matrix.json`） |
  *
  * ## ★ 与 `src/permission/` 不是一回事（别合）
  *
@@ -27,6 +28,10 @@
  * 两者只在 `tools/pre-execute` 的「五源 meet」**交汇**（任一不过即拦）—— **交汇 ≠ 同源**：
  * 前者的心智是「**这台机器的操作纪律**」（只读档不许写盘），
  * 后者是「**这个员工的公司授权 + 审批规则**」（销售能导出订单，但要主管批）。
+ *
+ * ⭐ 业务表工具（`dasep_table_list` / `dasep_export_xlsx` / `dasep_table_update` /
+ * `dasep_table_delete`）**只走本目录这条轴**，因此**一个都不许写进 `permission-matrix.json`
+ * 的 `toolGroups`** —— 清单与判据见 `business-tools.ts`（沙箱档位不参评业务授权）。
  *
  * ## 落点说明
  *
@@ -51,3 +56,4 @@ export * from './approval-eval.ts'
 export * from './execution-eval.ts'
 export * from './approval-task-builder.ts'
 export * from './effect-runner.ts'
+export * from './business-tools.ts'

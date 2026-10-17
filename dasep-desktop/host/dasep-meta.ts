@@ -10,7 +10,9 @@
  *   createAppDbAt → open → ensureMetaSchema → createSessionMetaStore / createMessageMetaStore。
  *
  * RPC 方法（method = `dasep-meta/<store>/<fn>`）：
- *   sessionMeta:  get | setTitle | setPinned | list | autoTitle
+ *   sessionMeta:  get | setTitle | setPinned | setChatMode | list | autoTitle
+ *                 （setChatMode = 会话模式「仅聊天 / 任务」，落 dasep_session_meta.chat_mode；
+ *                   get 会顺带把该模式喂进进程内镜像 chat-mode-store，供工具裁剪 / 拦截读）
  *   messageMeta:  get | listBySession | setTags | setFavorite | setInContext | setVote | setSummary | remove | translate | summarize
  *                 （translate = 借 DSH llm 服务做一次性翻译，不落库；summarize = 生成摘要并落库到 summary 列）
  *                 （sessionMeta/autoTitle = 首个提问 → 压成 10–15 字标题并落库到 user_title；已有标题则不覆盖）
@@ -30,7 +32,13 @@ import {
     createMessageMetaStore,
 } from '../../dasep-storage/dist/index.js'
 import type { ISessionMetaStore, IMessageMetaStore } from 'dasep-common'
-import { getDefaultLogger, logCatch } from 'dasep-common'
+import {
+    getDefaultLogger,
+    logCatch,
+    forgetSessionChatMode,
+    normalizeChatMode,
+    setSessionChatMode,
+} from 'dasep-common'
 import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
 
 export const name = 'dasep-meta'
@@ -276,13 +284,39 @@ function currentTranslateTarget(): string {
 }
 
 /**
- * 翻译指令：**双向** —— 主要是中文 → 设置里的外语；否则 → 简体中文。
+ * 判定源文本是不是中文（决定翻译方向）。
+ *
+ * **必须在宿主侧判死，不能交给模型**：日语和中文共享汉字，弱模型面对
+ * 「If it is mainly Chinese…」这类条件式指令会把日语判成中文（2026-10-17 实测：
+ * 日语消息被译成了设置的语言而不是中文）。字符脚本判定是确定性的：
+ *
+ * 优先级：假名（かな/カナ）→ 日语；谚文 → 韩语；剩下含汉字 → 中文；都没有 → 外语。
+ * 已知误差：通篇汉字、无假名的日语（古文/正式文体）会被当作中文 —— 罕见，
+ * 用这点误差换「方向永远由宿主决定、模型只执行」的确定性，值得。
+ *
+ * 导出纯函数：同 resolveTranslateTarget，方便脱离 DSH 冒烟。
+ */
+export function isChineseSource(text: string): boolean {
+    // 假名（平假名 U+3040–309F / 片假名 U+30A0–30FF 及其扩展）：出现即日语。
+    if (/[\u3040-\u30ff\u31f0-\u31ff]/.test(text)) return false
+    // 谚文（Hangul 音节 + 初声组合）：出现即韩语。
+    if (/[\uac00-\ud7af\u1100-\u11ff]/.test(text)) return false
+    // 汉字（CJK 统一表意 + 扩展 A）：走到这里说明没有假名/谚文 → 中文。
+    if (/[\u4e00-\u9fff\u3400-\u4dbf]/.test(text)) return true
+    // 拉丁 / 西里尔 / 阿拉伯文等：一律按外语 → 译成中文。
+    return false
+}
+
+/**
+ * 翻译指令：**单向**，目标语言由宿主判定后直接给定（见 {@link isChineseSource}），
+ * 模型不再做任何「源语言是什么」的判断 —— 判断权收走，模型只管译。
  * 只出译文，代码原样保留。
  */
 export function buildTranslateSystem(target: string): string {
     return [
-        'You are a translation engine. Translate the input text.',
-        `If it is mainly Chinese, translate into ${target}; otherwise translate into Simplified Chinese.`,
+        'You are a translation engine.',
+        `Translate the ENTIRE input text into ${target}.`,
+        'The target language is fixed — never output in any other language.',
         'Keep Markdown structure, code blocks and inline code exactly as-is (never translate code).',
         'Output ONLY the translation — no quotes, no explanations, no extra headings.',
     ].join(' ')
@@ -323,13 +357,15 @@ async function translateText(args: Record<string, unknown>): Promise<{ text: str
     const model = argString(args, 'model')
     if (text.trim() === '') throw new Error('没有可翻译的内容')
     if (llmStream === null) throw new Error('LLM 服务尚未就绪，请稍后重试')
-    // 目标语言每次现读（设置 · 通用 · 翻译语言）：中文 → 该语言，其它语言 → 简体中文。
-    const target = currentTranslateTarget()
-    // info 级（不是 debug）：debug 不落 app.log，而「翻译成了哪门语言」是用户能直接感知、
-    // 排查时第一个要看的字段 —— 一次翻译一条，量级可忽略。
+    // 方向宿主判死：中文 → 设置里的外语；其它任何语言（含日语/韩语）→ 简体中文。
+    // 模型只拿一个单向指令，不做源语言判断（判断权收走的原因见 isChineseSource 注释）。
+    const chinese = isChineseSource(text)
+    const target = chinese ? currentTranslateTarget() : 'Simplified Chinese'
+    // info 级（不是 debug）：debug 不落 app.log，而「译成哪门语言」是排查第一字段。
     log().info('[dasep-meta] 翻译', {
         ...WHERE,
         fn: 'translateText',
+        source: chinese ? 'zh' : 'other',
         target,
         chars: text.length,
     })
@@ -476,8 +512,28 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
         if (!sessionMeta) throw new Error('会话元数据 DAO 未初始化')
         const s = sessionMeta
         switch (fn) {
-            case 'get':
-                return s.get(argString(args, 'sessionId'))
+            case 'get': {
+                const sessionId = argString(args, 'sessionId')
+                const row = await s.get(sessionId)
+                // 读库顺带喂进程内模式镜像（dasep-common#chat-mode-store）：前端每次进会话都会调
+                // `get`，这一步保证「一进来就设置好」——工具裁剪 / 拦截在 DSH 侧无需再查库。
+                const mode = normalizeChatMode(row?.chat_mode)
+                setSessionChatMode(sessionId, mode)
+                return row
+            }
+            case 'setChatMode': {
+                const sessionId = argString(args, 'sessionId')
+                const mode = normalizeChatMode(args.mode)
+                const row = await s.setChatMode(sessionId, mode)
+                // 落库 + 喂镜像，两件事必须一起（镜像不更新 = 下一轮工具集不跟着变）。
+                setSessionChatMode(sessionId, mode)
+                log().info('会话模式已切换', {
+                    ...WHERE,
+                    fn: 'sessionMeta/setChatMode',
+                    fields: { sessionId, mode },
+                })
+                return row
+            }
             case 'setTitle': {
                 const title = args.userTitle
                 return s.setTitle(argString(args, 'sessionId'), title === null ? null : argString({ userTitle: title }, 'userTitle'))
@@ -491,6 +547,8 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 return autoTitle(args)
             case 'remove':
                 await s.remove(argString(args, 'sessionId'))
+                // 模式镜像同步清掉（会话真删除；归档不调这里，撤销归档后模式仍在）。
+                forgetSessionChatMode(argString(args, 'sessionId'))
                 return undefined
             default:
                 throw new Error(`未知会话元数据方法：${fn}`)

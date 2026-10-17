@@ -1,0 +1,70 @@
+/**
+ * dasep-capability —— **会话能力的唯一判定入口**（工具面 × 提示词面共用）。
+ *
+ * ## 为什么要有这个文件（2026-10-17 用户口径：「工具与提示词绑定在一起，一个入口」）
+ *
+ * 之前工具和提示词是**两条独立决策链**，各查各的真源，必然漂移：
+ *  - 工具面：`dasep-auto-tool-profile`（会话模式镜像 + light/strong 自动档 + 矩阵 hide）
+ *  - 提示词面：`dasep-prompt`（只读 `getSandboxMode()`，**不知道会话模式**）
+ *    → 实测事故：仅聊天下工具已清零，提示词仍说「Current permission: workspace-write、
+ *      可直接写文件」——模型被自相矛盾的输入教成「说存了其实没存」。
+ *
+ * 现在的分工（**判定只有一份，消费各有各的落点**）：
+ *  - `resolveTurnCapability(agent)`：一次算出 `{ chatMode, permission }` —— 本轮模型
+ *    **实际拥有**的能力边界。dasep-prompt（提示词段落）与 dasep-auto-tool-profile
+ *    （wire 工具 / restrict / pre-execute 拒绝）都从这一份判定出发。
+ *  - `sessionIdOf`：agent → SessionId 的唯一取法（vendor `Agent.id` 即 SessionId，
+ *    兼容 `session.id` 兜底）。
+ *  - `CHAT_ONLY_NOTICE`：仅聊天的提示词文案唯一真源（dasep-prompt 消费；别处不再复制）。
+ *
+ * 约束：本文件**不做任何 IO / restrict / 装配改写**——那是消费方的事。判定是纯读，
+ * 两个消费方在同一轮里各调一次，输入相同则结果相同（镜像 + 档位 store 都是进程级单例）。
+ */
+
+import { getSandboxMode, getSessionChatMode, type SandboxMode } from 'dasep-common'
+
+/** agent → DSH 会话 id（`dasep_session_meta.session_id` 同值）；取不到返回 ''。 */
+export function sessionIdOf(agent: unknown): string {
+  if (agent === null || typeof agent !== 'object') return ''
+  const a = agent as { id?: unknown; session?: { id?: unknown } }
+  if (typeof a.id === 'string' && a.id !== '') return a.id
+  return typeof a.session?.id === 'string' ? a.session.id : ''
+}
+
+/** 从 assemble 瀑布的 context 里取 agent（vendor `AssembleContext.scope` = agent）。 */
+export function agentOfAssembleContext(context: unknown): object | undefined {
+  const c = (context ?? {}) as { scope?: unknown; agent?: unknown; ctx?: { agent?: unknown } }
+  const a = c.scope ?? c.agent ?? c.ctx?.agent
+  return a !== null && typeof a === 'object' ? (a as object) : undefined
+}
+
+/** 一轮请求里模型实际拥有的能力边界（提示词与工具清单都以它为准）。 */
+export interface TurnCapability {
+  /** 会话模式：仅聊天 = 零工具 + 不弹审批；任务 = 受权限档约束。 */
+  chatMode: 'chat' | 'task'
+  /** 本地沙箱权限档（仅 task 模式下有意义；chat 模式照常返回，提示词不消费）。 */
+  permission: SandboxMode
+}
+
+/**
+ * 判定一轮请求的能力。**同轮同参同果**：两个消费方各自调用也得到一致结论。
+ * agent 取不到时按「任务模式 + 当前权限档」处理（保守方向是给能力，不是没收）。
+ */
+export function resolveTurnCapability(agent: unknown): TurnCapability {
+  return {
+    chatMode: getSessionChatMode(sessionIdOf(agent)),
+    permission: getSandboxMode(),
+  }
+}
+
+/**
+ * 「仅聊天」提示词（唯一真源，dasep-prompt 作为 context 注入）。
+ * 中文、直接、给出口：告诉模型它没有工具、不许谎称已执行、让用户去哪切回来。
+ */
+export const CHAT_ONLY_NOTICE = [
+  '【当前会话为「仅聊天」模式】你没有可用工具：不能读写文件、不能执行命令、不能访问业务表单或网络。',
+  '因此：',
+  '- 绝不要说「我将保存/写入/创建/执行…」之类的话，也不要给出文件路径暗示操作会或已经发生——你无法执行任何操作。',
+  '- 若用户的请求需要实际操作（如保存文件），直接说明：当前处于「仅聊天」模式，无法执行操作；如需执行，请点击输入框左侧「+」→「模式」→「任务模式」，然后重新提出。',
+  '- 除上述说明外，只用文字回答问题。',
+].join('\n')

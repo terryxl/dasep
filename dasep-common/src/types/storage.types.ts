@@ -74,6 +74,11 @@ export interface SessionMetaRow {
     user_title: string | null
     /** 是否置顶：0 否 / 1 是 */
     pinned: number
+    /**
+     * 会话模式：`chat` 仅聊天 / `task` 任务模式（见 `chat-mode-store.ts`）。
+     * 存量行由 DB 默认值补 `task`；DAO 归一化脏值为 `task`。
+     */
+    chat_mode: string
     /** 扩展 JSON 字符串 */
     extra: string
     /** 乐观锁版本 */
@@ -125,6 +130,8 @@ export interface ISessionMetaStore {
     setTitle(sessionId: string, userTitle: string | null): Promise<SessionMetaRow>
     /** 置顶 / 取消置顶；upsert */
     setPinned(sessionId: string, pinned: boolean): Promise<SessionMetaRow>
+    /** 设置会话模式（仅聊天 / 任务）；upsert。合法值由调用方（RPC 层）校验后传入 */
+    setChatMode(sessionId: string, mode: string): Promise<SessionMetaRow>
     /** 会话元数据列表；pinnedOnly=true 只取已置顶（按 created_at 升序） */
     list(opts?: { pinnedOnly?: boolean }): Promise<SessionMetaRow[]>
     /** 删除该会话的元数据行（会话被真删除时同步清理；删除不存在的行为空，幂等） */

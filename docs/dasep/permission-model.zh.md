@@ -115,6 +115,20 @@ dev 由 `dev-all` 的 `ensureRuntimeConfig()` 播种/合并）。它是三档能
 
 决策词表只有 5 个值：`allow` / `ask` / `deny` / `hide`（`restrict` 摘除 schema + 硬拒兜底）/ `sandbox`（交给围栏）。
 
+> ⭐ **`toolGroups` 只登记「本机工具」**（fs / shell / 网络 / 委派 / 插件管理）。
+> 业务表工具（`dasep_table_list` / `dasep_export_xlsx` / `dasep_table_update` /
+> `dasep_table_delete`）**一个都不登记** —— 「能不能查这张表 / 能不能改这一行」是
+> **业务授权 + 审批**（云端 A 类，本地 mock 同一信封），沙箱档位不参评。
+>
+> 落法：清单与判据放 `dasep-common/src/permission-approval/business-tools.ts`
+> （`isBusinessTableTool`）；拦截层命中即**跳过矩阵**、直接进业务审批门
+> （`dasep-skill-guard/src/sections/guards.ts`）；`hide` 执行段也把业务工具剔出隐藏集
+> （`tool-hiding.ts`）。导出「落本地文件」的**只读档约束**写在工具实现里
+> （`host/dasep-mock-connector.ts` 的 `execute` → `[sandbox_readonly]`），不靠矩阵列工具名。
+>
+> 反例（2026-10-17 用户纠正）：曾把三者登记成 `dasepData` / `dasepExport` / `dasepDataWrite`
+> 组 —— 等于把业务授权写成本地文件（第二真源），且只读档的 `hide` 会**替云端做业务决策**。
+
 #### 机制映射（每档该挂哪条机制）
 
 | 机制 | 作用 | 层级约束 | 能否 `ask` | 用在哪档 |

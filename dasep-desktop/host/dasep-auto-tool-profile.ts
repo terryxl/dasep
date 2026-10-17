@@ -45,7 +45,8 @@
  * 由 host/dasep-frontend.patch.yml 的 insert 块挂载（与 dasep-prompt / dasep-skill-guard 同款）。
  */
 
-import { getDefaultLogger, getSandboxMode, loadPermissionMatrix, decideToolCall, type SandboxMode } from 'dasep-common'
+import { getDefaultLogger, getSandboxMode, getSessionChatMode, loadPermissionMatrix, decideToolCall, type SandboxMode } from 'dasep-common'
+import { CHAT_MODE_DENY_REASON } from 'dasep-common'
 import { selectToolProfile, toolsToHide, type ToolProfileId } from '../src/lib/tool-profile.ts'
 import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
 // 哨兵 / banner 文案 / 阈值：host 与前端唯一真源见 src/lib/toolNotFound.ts（避免两端各写一份漂移）。
@@ -65,10 +66,17 @@ export {
   MAX_CONSECUTIVE_NOT_FOUND,
 } from '../src/lib/toolNotFound.ts'
 
-/** 进程内配置路径（与 gate / dasep-config 同文件；mode 字段由 UI / 手改 yml 写入）。 */
-let configPath = ''
+/**
+ * 生效档 = 任务复杂度两档（light / strong）+ **仅聊天**（chat，零工具）。
+ *
+ * `chat` 不来自 `selectToolProfile`（那是「这条消息多复杂」的分类），而来自**会话模式**
+ * （`dasep_session_meta.chat_mode`，经 `dasep-common#chat-mode-store` 的进程内镜像读到）。
+ * 会话模式优先：只要会话是「仅聊天」，无论消息多复杂都不给任何工具。
+ */
+type ActiveProfile = ToolProfileId | 'chat'
 
-/** pre-step payload 形状的一次性 info 日志（首次见到 pre-step 打一次，确认 turn 序号来源）。 */
+/** 进程内配置路径（与 gate / dasep-config 同文件；mode 字段由 UI / 手改 yml 写入）。 */
+let configPath = ''/** pre-step payload 形状的一次性 info 日志（首次见到 pre-step 打一次，确认 turn 序号来源）。 */
 let turnShapeLogged = false
 
 /** mode 读取缓存（每 250ms 最多落盘读一次，避免高频 step 反复同步读小文件）。 */
@@ -92,7 +100,7 @@ function currentMode(): 'auto' | 'manual' {
 /** agent 级状态：已生效的隐藏 disposer + 当前档 + 我们藏掉的本地工具集合 + 连续 not-found 计数。 */
 interface ProfileState {
   disposer: (() => void) | null
-  profileId: ToolProfileId | null
+  profileId: ActiveProfile | null
   /** 当前 light 档被我们 restrict 摘掉的本地工具名（not-found 兜底只对这里面的名字生效）。 */
   hiddenByUs: Set<string>
   /** 当前 light 档保留给模型的本地工具名（用于合成结果文案）。 */
@@ -162,6 +170,16 @@ function lastUserText(messages: unknown): string {
 }
 
 /**
+ * 取 agent 对应的 DSH 会话 id（与 `dasep_session_meta.session_id` 同值）。
+ *
+ * vendor `Agent.id` 的类型就是 `SessionId`（agent-loop/src/agent.ts: `public readonly id: SessionId`），
+ * 与 `agent.session.id` 同值；两处都读一遍是为了抗 vendor 形状变化。
+ * 取不到时返回 '' —— 调用方按「未登记 → 默认任务模式」处理：
+ * 保守方向必须是「给工具」，绝不能因为读不到 id 就把工具全摘了。
+ */
+// sessionIdOf 已收敛到 dasep-capability（唯一取法），本文件经顶部 import 使用。
+
+/**
  * 纯函数：构造「工具不存在」的合成结果文案。
  * @param name 模型尝试调用但不可用的工具名
  * @param available 当前会话可用工具名列表（用于提示）
@@ -195,6 +213,48 @@ export function buildHardStopReason(): string {
 
 /** PTC 模式下唯一的呈现传输工具：wire schemas 在 ptc 模式下只剩它，绝不能裁（裁了 = 工具集为空）。 */
 const RUN_CODE_NAME = 'run_code'
+
+/**
+ * 仅聊天模式下注入 system prompt 的行为说明。
+ *
+ * 背景（2026-10-17 截图实测）：chat 档清空了工具，但模型不知道自己「没工具」，
+ * 仍按任务模式的口吻回复「我将把文本保存到 E:\...\greeting_ja.txt」+ 贴出内容 + 问
+ * 「是否需要我执行」——实际上什么都没写（也没能力写），用户看起来就是「说存了但没存」。
+ * 工具是每请求裁的，说明必须跟着每请求注入（挂在 assemble 的 chat 分支里）。
+ */
+import { agentOfAssembleContext, sessionIdOf } from './dasep-capability.ts'
+
+/**
+ * 在 assemble 产物上执行「仅聊天」补刀（幂等，每请求一次）：
+ *  1) 清空 wire tools —— 连 PTC 的 `run_code` 一起（restrict 被 vendor 拒收该名字），
+ *     只能在这一层（真正决定 wire 的地方）抹掉；
+ *  2) 裁掉 `tool:*` 提示词段落；
+ *  3) 注入 {@link CHAT_ONLY_NOTICE} section —— 只清工具不说明，模型仍按任务模式口吻
+ *     回复「我将保存到 xxx」（实际什么都没做，2026-10-17 截图实测）；
+ *  4) **顶掉 contexts** —— dasep-prompt 注入的「DASEP Runtime Permissions」声称
+ *     「Current permission: workspace-write / 写入无需审批」，在零工具下自相矛盾，
+ *     正是模型幻觉「我能写文件」的另一来源。
+ */
+function applyChatAssembly(result: { tools?: unknown; sections?: unknown; contexts?: unknown }): void {
+  const before = Array.isArray(result.tools) ? result.tools.length : 0
+  result.tools = []
+  let sectionsBefore = 0
+  const rawSections = result.sections
+  const kept = Array.isArray(rawSections)
+    ? rawSections.filter((s) => {
+        const n = s !== null && typeof s === 'object' ? (s as { name?: unknown }).name : undefined
+        return !(typeof n === 'string' && n.startsWith('tool:'))
+      })
+    : []
+  if (Array.isArray(rawSections)) sectionsBefore = rawSections.length
+  // ⚠️ contexts / 「仅聊天」说明**不在这里写**：提示词由 dasep-prompt 经 dasep-capability
+  // 统一注入（2026-10-17 收口「工具与提示词一个入口」）。这里只管工具面，双写会两份说明。
+  result.sections = kept
+  log().info('assemble 补刀：仅聊天模式，工具已清空（说明段由 dasep-prompt 注入）', {
+    where: 'dasep-auto-tool-profile/system-prompt-assemble',
+    fields: { toolsBefore: before, sectionsBefore, sectionsAfter: kept.length },
+  })
+}
 
 /** 工具 schema / section 的 `name` 都在顶层；取不到就当无名（不参与裁剪）。 */
 function toolNameOf(t: unknown): string | undefined {
@@ -418,7 +478,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
   }
 
   /** 让单 agent 的隐藏集合与给定档一致（幂等：档没变就不动）。 */
-  const applyProfile = (agent: object, profileId: ToolProfileId | null): void => {
+  const applyProfile = (agent: object, profileId: ActiveProfile | null): void => {
     const state = states.get(agent) ?? {
       disposer: null,
       profileId: null,
@@ -430,14 +490,67 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
     }
     states.set(agent, state)
 
+    /**
+     * 「仅聊天」→ 摘掉**全部**工具（唯一不让模型看见任何工具的档）。
+     *
+     * 与 light/strong 的差别：
+     *  - deny 取「当前注册的全部工具名」，而不是某个固定子集；
+     *  - 必须剔除 `run_code`（PTC 呈现传输）：vendor `restrict()` 明确拒收该名字并抛错，
+     *    带上它会让整条 restrict 失败 → 工具一个都摘不掉（比不裁更糟）；
+     *  - 恢复（chat → task）走下面的 null/strong 分支，与 light 同款 lift。
+     */
+    if (profileId === 'chat') {
+      const already = state.profileId === 'chat' && state.disposer !== null
+      if (state.disposer !== null) {
+        try {
+          state.disposer()
+        } catch {
+          /* ignore */
+        }
+        state.disposer = null
+      }
+      state.profileId = 'chat'
+      state.consecutiveNotFound = 0
+      state.hardStopUntil = null
+      const all = (c.tools?.schemas(agent) ?? []).map((s) => s.name).filter((n) => n !== RUN_CODE_NAME)
+      state.availableByUs = []
+      state.hiddenByUs = new Set(all)
+      if (already) return
+      const agentTools = (agent as AgentLike).ctx?.tools
+      const restrict = agentTools?.restrict
+      if (agentTools === undefined || typeof restrict !== 'function' || all.length === 0) {
+        // restrict 不可用 / 还没注册工具：assemble 补刀（tools → []）仍是兜底，不放弃。
+        log().info('仅聊天模式：restrict 不可用或工具尚未注册，改由 assemble 清空工具清单', {
+          where: 'dasep-auto-tool-profile/applyProfile',
+          fields: { names: all.length },
+        })
+        return
+      }
+      try {
+        state.disposer = restrict.call(agentTools, { deny: all })
+        log().info('会话模式=仅聊天：已摘除全部工具（模型将看不到任何工具）', {
+          where: 'dasep-auto-tool-profile/applyProfile',
+          fields: { count: all.length, tools: all },
+        })
+      } catch (err) {
+        log().warn('仅聊天模式摘除工具失败（改由 assemble + pre-execute 双重兜底）', {
+          where: 'dasep-auto-tool-profile/applyProfile',
+          fields: { wanted: all, error: String(err) },
+        })
+      }
+      return
+    }
+
     // 无档 / strong → 不隐藏：先 lift 旧限制（切回全工具），清状态。
     if (profileId === null || profileId === 'strong') {
       // ⚠️ strong 幂等 + 切换日志（2026-10-16 事故可观测性）：之前 light 预建/生效时
       // strong 切换是静默的（无日志），导致「首轮 light 9 工具 → pre-step 判 strong →
       // 第二轮 assemble 不裁 → 24 工具」无从排查。现在仅在「确实从 light 切回全量」时
       // 打一条 info；已是 strong/null 且无残留隐藏 → 幂等直接返回，避免每轮噪音。
-      const wasLight = state.profileId === 'light' && (state.disposer !== null || state.hiddenByUs.size > 0)
-      if (profileId === state.profileId && !wasLight) return
+      const wasRestricted =
+        (state.profileId === 'light' || state.profileId === 'chat') &&
+        (state.disposer !== null || state.hiddenByUs.size > 0)
+      if (profileId === state.profileId && !wasRestricted) return
       if (state.disposer !== null) {
         try {
           state.disposer()
@@ -451,10 +564,10 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
       state.availableByUs = []
       state.consecutiveNotFound = 0
       state.hardStopUntil = null
-      if (wasLight) {
-        log().info('auto 工具档=strong：已从 light 恢复全量工具（外部能力信号升级）', {
+      if (wasRestricted) {
+        log().info('工具档已放开：恢复全量工具（离开仅聊天 / 轻量档）', {
           where: 'dasep-auto-tool-profile/applyProfile',
-          fields: { previous: 'light' },
+          fields: { previous: 'restricted', next: profileId ?? 'null' },
         })
       }
       return
@@ -472,6 +585,12 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
       state.disposer = null
       state.profileId = null
     }
+    // ⚠️ lift 后必须清旧隐藏集：chat 档在这里留下的是「全部工具」，若 restrict 失败走
+    // 下面的降级分支（profileId='light' 但 hiddenByUs 原样），pre-execute 会按这份陈旧
+    // 集合把模型**看得见**的工具也 deny 掉（2026-10-17「可写却全拒」的潜在源）。成功路径
+    // 会立刻覆写这两个字段，清空没有副作用。
+    state.hiddenByUs.clear()
+    state.availableByUs = []
 
     const deny = denyFor(agent, 'light')
     if (deny.length === 0) {
@@ -525,10 +644,17 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         if (agent === undefined || agent === null) return typeof next === 'function' ? next() : undefined
         lastAgent = agent
 
+        // ⭐ 会话模式优先于一切（包括 auto/manual）：仅聊天 → 零工具，直接收工。
+        // 放在 manual 分支之前 —— 否则手动档会整段跳过，仅聊天就失效了。
+        if (getSessionChatMode(sessionIdOf(agent)) === 'chat') {
+          applyProfile(agent, 'chat')
+          return typeof next === 'function' ? next() : undefined
+        }
+
         if (currentMode() === 'manual') {
-          // 手动档不自动判定；若之前 auto 残留了 light 隐藏，这里恢复全工具。
+          // 手动档不自动判定；若之前 auto / 仅聊天 残留了隐藏，这里恢复全工具。
           const st = states.get(agent)
-          if (st && st.profileId === 'light') applyProfile(agent, null)
+          if (st && st.profileId !== null) applyProfile(agent, null)
           return typeof next === 'function' ? next() : undefined
         }
 
@@ -622,7 +748,6 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
     'tools/pre-execute',
     (async (execRaw: unknown, next?: () => Promise<unknown>) => {
       try {
-        if (currentMode() !== 'auto') return typeof next === 'function' ? next() : undefined
         const agent = (execRaw as { agent?: object } | undefined)?.agent
         const name = typeof (execRaw as { name?: unknown })?.name === 'string'
           ? ((execRaw as { name: string }).name)
@@ -630,6 +755,17 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         if (agent === undefined || agent === null || name === '') {
           return typeof next === 'function' ? next() : undefined
         }
+        // ⭐ 仅聊天：**任何**工具调用一律硬拒（不理 auto/manual，也不进授权流程）。
+        // 模型正常情况下看不到任何工具（assemble 已清空），走到这里只可能是幻觉调用 ——
+        // 直接回一句「本会话不执行工具」，让它改用自然语言作答，绝不弹审批。
+        if (getSessionChatMode(sessionIdOf(agent)) === 'chat') {
+          log().info('仅聊天模式：拒绝工具调用', {
+            where: 'dasep-auto-tool-profile/pre-execute',
+            fields: { name },
+          })
+          return { kind: 'deny', reason: CHAT_MODE_DENY_REASON }
+        }
+        if (currentMode() !== 'auto') return typeof next === 'function' ? next() : undefined
         const st = states.get(agent)
         // 只在 light 档、且被调工具是「我们藏掉的本地工具」时才拦；否则放行（含云端 MCP）。
         if (st === undefined || st.profileId !== 'light' || !st.hiddenByUs.has(name)) {
@@ -717,10 +853,36 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
     assembleHookCtx.on(
       'system-prompt/assemble',
       (async (_assembly: unknown, _context: unknown, next: () => Promise<unknown>) => {
+        // ⭐ 在 next()（**枚举工具 schema**）之前把档位落到 agent 上。assemble 先于
+        // pre-step，而 wire 清单在 next() 返回时就已定死：若枚举时 chat 的 28 连拔还挂着
+        // （chat→task 切换后首轮），枚出来就是 0 个（2026-10-17 20:52 实测「工具 0 个」）；
+        // 反向（task→chat）同理会先枚出全量再补刀。两个方向都必须先动 restrict 再枚举。
+        // 能力判定走唯一入口 dasep-capability（与 dasep-prompt 的提示词同源）。
+        const preAgent = agentOfAssembleContext(_context)
+        if (preAgent !== undefined) {
+          const mirrorChat = getSessionChatMode(sessionIdOf(preAgent)) === 'chat'
+          const preState = states.get(preAgent)
+          if (mirrorChat) {
+            if (preState?.profileId !== 'chat') applyProfile(preAgent, 'chat')
+          } else if (preState?.profileId === 'chat') {
+            // 残留 chat 视同 light（既定「auto 默认 light、pre-step 精算覆盖」语义）：
+            // 立即重算 restrict + state，本轮 wire 随后由下面的补刀静态裁剪。
+            applyProfile(preAgent, 'light')
+          }
+        }
         const result = (await next()) as { tools?: unknown; sections?: unknown } | null | undefined
         try {
-          if (currentMode() !== 'auto') return result
           if (result === null || typeof result !== 'object' || !Array.isArray(result.tools)) return result
+          // ⭐ 会话模式优先于一切（与 pre-step 顺序一致，**含 manual 档**）：仅聊天 →
+          // 零工具 + 提示词交由 dasep-prompt 注入。放在 currentMode 检查之前 ——
+          // 否则手动权限档下 assemble 整段跳过，模型看到全量工具 schema + 「你有写权限」。
+          // （agent 提取走 dasep-capability 的唯一实现。）
+          const agentEarly = agentOfAssembleContext(_context)
+          if (agentEarly !== undefined && getSessionChatMode(sessionIdOf(agentEarly)) === 'chat') {
+            applyChatAssembly(result)
+            return result
+          }
+          if (currentMode() !== 'auto') return result
           // 档位来源（fail-open）：assemble 上下文的 agent 在 `context.scope`（vendor
           // AssembleContext 只有 { scope?, signal? }，scope = agent；2026-10-16 复核确认
           // `context.agent` / `context.ctx.agent` 恒为 undefined —— 只读那两处是死代码）。
@@ -729,13 +891,8 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           // 是单值、会被其它会话的 pre-step 覆盖，并发时拿到的 state 是**上一个会话**的
           // 档位 → 误裁当前请求（注释声称 fail-open 实际没有）。删掉 lastAgent 兜底后：
           // 取不到 agent 就保持全工具（比错裁强任务更安全），预建默认档也不触发。
-          const ctxRec = (_context ?? {}) as {
-            scope?: unknown
-            agent?: unknown
-            ctx?: { agent?: unknown }
-          }
-          const ctxAgent = ctxRec.scope ?? ctxRec.agent ?? ctxRec.ctx?.agent
-          const agentForAssemble = ctxAgent as object | undefined
+          const agentForAssemble = agentOfAssembleContext(_context)
+          const ctxAgent = agentForAssemble
           let state = agentForAssemble === undefined ? undefined : states.get(agentForAssemble)
           // ⚠️ 首请求预建默认档（2026-10-16 现象 #1 的根治）：assemble 先于 agent/pre-step 触发，首请求时
           // state 必然未建 → 之前直接 fail-open 放全量工具 → 模型幻觉调核心集外的工具（当时为
@@ -745,9 +902,11 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           // 预建只写档位、不做 restrict —— restrict 依赖 agent.ctx.tools（scope→agent 映射），
           // 留给 pre-step 的 applyProfile 统一做；hiddenByUs 为空时补刀仍按静态 light 集裁剪。
           if (state === undefined && agentForAssemble !== undefined && currentMode() === 'auto') {
+            // 首请求也要认会话模式：仅聊天 → 预建 chat（下面补刀会清空工具），不能预建 light。
+            const presetChat = getSessionChatMode(sessionIdOf(agentForAssemble)) === 'chat'
             state = {
               disposer: null,
-              profileId: 'light',
+              profileId: presetChat ? 'chat' : 'light',
               hiddenByUs: new Set<string>(),
               availableByUs: [],
               consecutiveNotFound: 0,
@@ -755,12 +914,19 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
               hardStopUntil: null,
             }
             states.set(agentForAssemble, state)
-            log().info('assemble 预建默认档（首请求）：auto 默认 light，待 pre-step 精算覆盖', {
+            log().info('assemble 预建默认档（首请求）', {
               where: 'dasep-auto-tool-profile/system-prompt-assemble',
-              fields: { agentSource: ctxAgent !== undefined ? 'scope' : 'none（fail-open 不裁）' },
+              fields: {
+                preset: presetChat ? 'chat（仅聊天）' : 'light（auto 默认）',
+                agentSource: ctxAgent !== undefined ? 'scope' : 'none（fail-open 不裁）',
+              },
             })
           }
-          // 补刀：仅 light 档裁 wire tools + 工具用法段落（strong 原样放行）。
+          // 补刀：light → 按核心集裁；strong 原样放行。
+          // ⚠️ 「仅聊天」**不在 state 里判** —— state 会残留：assemble 先于 pre-step 触发，
+          // chat→task 切换后第一轮 state.profileId 还是 'chat'，按它判会把本轮 wire tools
+          // 再清空一次（2026-10-17 实测「切回任务模式工具仍为 0」的直接原因）。
+          // 会话模式只认镜像（getSessionChatMode），监听入口的 pre-next 归一已处理残留。
           if (state?.profileId === 'light') {
             // 从装配结果自身的工具名算该摘哪些（不依赖 agent 对象，规避 scope→agent 映射）。
             const before = result.tools.length
@@ -858,7 +1024,15 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
       syncing = true
       try {
         for (const [agent, st] of states) {
-          if (st.profileId !== null) applyProfile(agent, st.profileId)
+          if (st.profileId === null) continue
+          // ⚠️ 重放前复核镜像：state 只是缓存。chat→task 切换后若这里按残留的
+          // st.profileId='chat' 重放，会把 chat restrict 重新挂上 → 工具仍为 0
+          // （2026-10-17 实测的第二处残留源）。镜像说不是 chat → 恢复全量。
+          if (st.profileId === 'chat' && getSessionChatMode(sessionIdOf(agent)) !== 'chat') {
+            applyProfile(agent, null)
+            continue
+          }
+          applyProfile(agent, st.profileId)
         }
       } finally {
         syncing = false

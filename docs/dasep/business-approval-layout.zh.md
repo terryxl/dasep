@@ -34,7 +34,7 @@
 |---|---|---|---|---|
 | 1 | **契约**：审核单类型、策略类型、事件名、服务接口、`AssetRef` | `dasep-common/src/types/` + `src/permission/` | 顶层库（无副作用） | ✅ 已有 `approval-store.ts`（DSH 侧内存 pending）；策略类型**未落** |
 | 2 | **核心能力拦截**（`tools/pre-execute` 接缝） | `dasep-desktop/host/dasep-skill-guard.ts`（薄壳）+ `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts`（逻辑） | **DSH** | ✅ 接缝已迁、判定待补（当前临时放行） |
-| 3 | **授权判定**（`canUse`） | `dasep-plugins/control-security/dasep-rbac` | L1 / **dasep-host** | ⚠️ 一期已实装，但**与 DSH 不同进程**（现存断点，见 §三） |
+| 3 | **授权判定**（`canUse`） | `dasep-plugins/control-security/dasep-rbac` | L1 / **dasep-host** | ⚠️ 一期已实装，但**与 DSH 不同进程**（现存断点，见 §三）；**DSH 闸门当前读本地 mock 快照**（见 §五·★「权限真源现状」） |
 | 4 | **发起审核 / 裁决** | `dasep-plugins/execution-collaboration/dasep-approval` | L4 / dasep-host | ⬜ 占位（`ws-inbound.ts`） |
 | 5 | **审核单表** `approval_task` | `dasep-plugins/persistence/dasep-store-sql` | L7 / dasep-host | ⚠️ 表名已在清单里，表未建 |
 | 6 | **审核阻塞点**（answerer） | `dasep-desktop/host/dasep-approval.ts` | **DSH** | ✅ 已工作（`approval/request` 瀑布） |
@@ -77,6 +77,8 @@
         ├─ dasep-skill-guard（DSH 薄壳 → 插件 sections/guards.ts）
         │     ① 循环护栏 checkLoop
         │     ② 系统权限矩阵 decideToolCall（config/permission-matrix.json）
+        │        └─ 业务表工具（dasep_table_list / export_xlsx / update / delete）跳过本步：
+        │           沙箱档位不参评业务授权（判据 isBusinessTableTool）
         │     ③ 业务审核判定 ←★ 本链新增分支
         │     ④ 合流为【单决策】applyVerdict（历史事故：两源各自 ask → 永久挂起）
         │
@@ -92,6 +94,7 @@
 | 单决策合流（`hide > deny > ask > allow`） | 同上（`applyVerdict` 已是唯一出口） | ❌ 不让系统权限与业务审核**各自**返回 ask |
 | **授权判定**（能不能用这个资产） | `dasep-rbac` → `ctx.dasepRbac.canUse` | ❌ 不在 skill-guard 里写判定（其 README「明确不做：不做权限判定」） |
 | **策略判定**（这次要不要人批） | `dasep-approval`（策略引擎） | ❌ 不把业务策略写进 `permission-matrix.json`（A 类不落本地文件） |
+| 业务表工具的归属（`dasep_table_list` / `dasep_export_xlsx` / `dasep_table_update` / `dasep_table_delete`） | 清单在 `dasep-common/src/permission-approval/business-tools.ts`；判定在工具内部（`judgeTableWrite` → `decideToolExecution`） | ❌ **不登记进矩阵 `toolGroups`**：沙箱档位不参评业务授权；只读档「不许落盘」写在导出实现里（`[sandbox_readonly]`） |
 | 工具白名单（Skill 的 `allow_tools`） | `dasep-skill-guard` | ❌ 连接器不自己做白名单 |
 
 ### ★ 现存断点（必须先解决，否则拦截拿不到授权数据）
@@ -206,6 +209,49 @@
 - 云端 `approvalPolicy` 未下发 → **一期读本地文件**（形状同 §1.8「本地模式存本机」）；control-plane 下发后只换"读哪里"；
 - 领导审批通道未接 → `registerAnswerer` 只注册**桌面端**这一个 answerer，IM/OA 的回答器**等云端/连接器就绪再注册**，现在**不写**。
 
+### ★ 权限真源现状（2026-10-17）：全在 mock，但有 3 处旁路会绕过节流
+
+> 这一节回答「闸门现在到底从哪拿权限」以及「接云时哪些地方必须一起改」。
+> 与 §三 的「判定数据从哪来：`ctx.dasepRbac.canUse`」**不一样** —— 那是设计意图，不是当前实现（跨进程断点未解决，见 §三）。
+
+**当前实现（DSH 侧）**：闸门读 `dasep-desktop/data/permission-snapshot.ts#fetchUserPermissionSnapshot()`，纯本地 mock，**不经过 `dasep-rbac`**。
+
+| mock 文件 | 内容（条数按 2026-10-17） | 类型锚点 |
+|---|---|---|
+| `data/permission-catalog.ts` | 授权清单 98 条（operation 94）、连接器 6、表单 27、操作目录 101、`CURRENT_SCOPE` | 显式标注 / `as const satisfies PermissionScope` |
+| `data/approval-policy.ts` | 审批策略 8 条规则 + `POLICY_REVISION` | `as const satisfies ApprovalPolicyDto` |
+| `data/permission-snapshot.ts` | 上面两份按整包汇合（`UserPermissionSnapshot`） | 字段全部来自 common，无自造字段 |
+
+字段集已逐条对齐 `dasep-common/src/permission-approval` 的对象模型（`AuthorizationEntry` / `ConnectorDescriptor` / `ViewDescriptor` / `OperationDescriptor` / `ApprovalPolicyDto` / `ApprovalRule` / `ApproverSpec` / `PermissionScope` / `RevisionStamp`）：**无自造字段、必填齐全**。目录自洽：98 条授权里的 operation 全部能在操作目录找到，视图绑定双向闭环，写类操作一律 `risk=high`（r5 兜底的前提）。
+
+**但「唯一取数点」只是名义上的** —— 有三处直接 import mock 常量，接云时只换 `permission-snapshot.ts` 会漏：
+
+| 旁路 | 读了什么 | 接云时必须改成 |
+|---|---|---|
+| `data/table-query.ts` | 模块级 `EVALUATED = evalAssets(ASSETS)`、`AUTH = createAuthorizationAccess(...)`；写判定传 `policy: APPROVAL_POLICY` | 从快照取（改为惰性 / 按 revision 重算，别在模块加载时定格） |
+| `data/reflect.ts` | 模块级 `REFLECT_INPUT`（connectors / views / assets / revision）、`EVALUATED` | 同上 |
+| `host/dasep-mock-connector.ts` | 建审批单时取 `APPROVAL_POLICY.merchantId / userId / departmentId` | 取快照的 `scope`（`PermissionScope`） |
+
+**云端现状（截至 2026-10-17）**：
+
+| 面 | 端点 | 状态 |
+|---|---|---|
+| 资产授权清单 | `GET /api/v1/authorization/assets` | ✅ 已有：`dasep-remote-client#AuthorizationSdk`（MAC 签名 + 租户 scope 头）→ `dasep-rbac#refreshAuthorizations`（内存 + `AuthorizationSnapshotStore` 落盘兜底） |
+| 审批策略 | `GET /api/v1/approval/policy` | ❌ 无端点（只有 DTO 里的建议） |
+| 全域数映树 | `GET /api/v1/authorization/business-tree` | ❌ 无端点 |
+| 操作目录 | 随树 / 表单契约下发 | ❌ 无端点 |
+| 整包快照 | `GET /api/v1/permission-snapshot` | ❌ 文档仍标「待拍板」（`unified-permission-rbac.zh.md` §6.0） |
+
+⇒ **接云不是「改一个函数」，而是「补齐 3 个端点（或收成 1 个整包）+ 收敛 3 处旁路 + 解决 DSH 跨进程取数」**。用户 2026-10-17 口径：本期不接云端，先把 mock 做对（见 §八）。
+
+接云时的执行顺序（等拍板后照此走）：
+
+1. 云端把 3 个面补齐，或收成一个整包端点（二选一，见 `unified-permission-rbac.zh.md` §6.0 的「待拍板」）；
+2. dasep-host 侧拉取并落**整包**快照（在现有 `AuthorizationSnapshotStore` 上扩展，或新增整包 store）；
+3. DSH 侧读快照（同 `host/cloud-link.ts` 的公告板式 + TTL），替换 `fetchUserPermissionSnapshot` 的实现；
+4. 收敛上表 3 处旁路，改为从快照取；
+5. `data/` 里的 mock 常量降级为 `local` provider 的种子（或直接删），业务判定与引擎一行不动。
+
 ---
 
 ## 六、链路 D · 前端与 RPC
@@ -246,6 +292,8 @@
 4. **策略真源放置**：§1.8 说「存管控面元数据域 #10；本地模式存本机」⇒ 即 `approvalPolicy()` 域 + control-plane local 实现。
    → **v3 修正**：★ **一期读本地文件，形状按 `approvalPolicy()` 契约设计。** 理由：**control-plane 在 dasep-host，闸门在 DSH** ⇒ 与第 1 条是**同源的跨进程断点**（见 §三）；一期不能为了"读策略"再开一条跨进程链。所谓"本地模式存本机"正好支持这个读法；接云时改的是"读哪里"，闸门与引擎不动。
 5. **MCP 进场方式**：MCP 连接器是 Go 独立进程（stdio），是否统一经 `dasep-connector-mcp` 聚合再交 connector-core 注册？（我建议是 —— 否则工具命名空间与权限映射要各写一遍。）**未裁决**（属 P3，不影响本期）。
+6. **权限真源接云的收敛范围**（§五·★「权限真源现状」）：只换 `permission-snapshot.ts` **不够** —— `data/table-query.ts` / `data/reflect.ts` / `host/dasep-mock-connector.ts` 三处旁路要一起收敛；云端还缺 approval policy / business-tree / 操作目录三个端点。
+   → **待拍板**：整包端点 vs 多端点合并（同 `unified-permission-rbac.zh.md` §6.0）。拍板前**不动代码**（用户 2026-10-17 口径：现在不考虑云端）。
 
 ---
 
@@ -258,5 +306,5 @@
 | 在 `dasep-approval` 里 import 具体连接器 | 违反 R2 与「注册式」设计 |
 | 另起 `config/business-approval-policy.json` | 与 §1.8「策略存管控面元数据域」冲突 |
 | 新写桌面端收件箱页面 | §1.8 是注册式通道；云端是另一个 answerer |
-| 接 `dasep-remote-client` / 云端上行 | 用户口径：先做桌面端核心能力 |
+| 接 `dasep-remote-client` / 云端上行 | 用户口径：先做桌面端核心能力；**权限真源本期保持本地 mock**（三条链路都从 `data/` 取，见 §五·★） |
 | 在 dasep-host 侧挂拦截 | MiniContext 无 agent / 无 waterfall / 丢弃返回值 ⇒ 拦不到 |
