@@ -23,7 +23,7 @@
 | `plugins/dasep-janitor.example.json` | 插件覆盖示例（稀疏，只写变更 key） | 否 | 否 |
 
 ### `permission-matrix.json`
-
+只控制本地沙箱权限，云端禁止在此配置
 三档权限（`read-only` / `workspace-write` / `danger-full-access`）的**能力边界唯一真源**：把
 `docs/dasep/permission-model.zh.md` §1.3 的决策矩阵落成机器可读的表。分两半——**分类**
 （`toolGroups` 工具名分组、`commandClasses` 命令分类、`protectedPaths`）与**策略**

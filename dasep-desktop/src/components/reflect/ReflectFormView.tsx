@@ -18,14 +18,14 @@
  * 由 `ReflectMain` 以 `key={businessId}` 挂载，切换业务时本地状态自然重建。
  */
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { buildDetailView, buildFormView, buildListView, compose } from 'dasep-common/schema'
 import type { ResolvedColumn, SortSpec, UiActionModel, UiIntent } from 'dasep-common/schema'
 import { fixtureToViewConfig, type RfFormFixture } from '../../../data/reflect-forms/index.ts'
 import { businessAccess, scopeLabel, specOfViewId } from '../../../data/reflect.ts'
-import { viewOfBusiness } from '../../../data/permission-catalog.ts'
+import { connectorDisplayNameOf, viewOfBusiness } from '../../../data/permission-catalog.ts'
 import DataListView from '../data-view/DataListView.tsx'
 import SchemaDetail from '../../schema-form/SchemaDetail.tsx'
 import SchemaForm from '../../schema-form/SchemaForm.tsx'
@@ -34,12 +34,22 @@ import type { QueryPatch, ViewActionContext } from '../data-view/types.ts'
 // 「引用提问」交接载荷（统一信封 + 分支内容，见 store/quoteAsk.ts）
 import type { QuoteAskPayload, QuoteAskRefData } from '../../store/quoteAsk'
 import { resolveActionIntent } from '../../schema-form/intent.ts'
+import { createRpcClient } from '../../services/client.ts'
+import { useTableDataVersion } from '../../store/tableData.ts'
 import { ICONS } from '../icons'
 import { uiLogger } from '../../services/log.ts'
 import lb from '../../styles/library.module.scss'
 import styles from '../../styles/reflect-view.module.scss'
 
 const log = uiLogger('dasep-ui.reflect')
+
+/**
+ * RPC 单例（**模块级**，不在组件体内新建 —— 每次新建会连带建一条流客户端）。
+ *
+ * 列表行必须经它取：工具 / 审批的写操作发生在 **DSH 进程**，浏览器这份 fixture 是另一个内存，
+ * 直接读 fixture 就会出现「审批通过了但列表没变」。
+ */
+const client = createRpcClient()
 
 /** 本地列表状态（**替代取数**：真实场景由宿主取数桥维护）。 */
 interface ListState {
@@ -246,6 +256,39 @@ export default function ReflectFormView({
     }, [fixture, viewId, access])
 
     const [rows, setRows] = useState<readonly Readonly<Record<string, unknown>>[]>(() => fixture.rows)
+
+    /** 本表单的 table 坐标（`<connectorId>.<entity>`）—— 与工具 / 授权用的是同一个 id。 */
+    const table = useMemo(() => {
+        const meta = viewOfBusiness(fixture.businessId)
+        return meta === undefined ? undefined : `${meta.connectorId}.${meta.entity ?? meta.businessId}`
+    }, [fixture.businessId])
+
+    /**
+     * 行数据以 **DSH 进程**为准（fixture 只作首帧占位，避免闪空白）。
+     *
+     * 两个重拉条件：切表单（`table` 变）、业务数据版本变（审批通过自动执行 / 其它写入后
+     * `bumpTableData()`）。取不到就保留当前行 —— 取数失败不该让页面白屏。
+     */
+    const dataVersion = useTableDataVersion()
+    useEffect(() => {
+        if (table === undefined) return
+        let alive = true
+        void (async () => {
+            try {
+                const result = await client.tableQuery(table, { limit: 200 })
+                if (alive) setRows(result.rows)
+            } catch (error) {
+                log.debug('列表取数失败，保留本地行', {
+                    op: 'tableQuery',
+                    where: 'components/reflect/ReflectFormView.tsx#useEffect',
+                    fields: { table, error: error instanceof Error ? error.message : String(error) },
+                })
+            }
+        })()
+        return () => {
+            alive = false
+        }
+    }, [table, dataVersion])
     /** 非空 = 正在看这条记录的「查看页」，空 = 回到列表。 */
     const [viewing, setViewing] = useState<Readonly<Record<string, unknown>> | null>(null)
     /** 非空 = 正在「新建 / 编辑」的表单页；提交 / 取消后置空回到列表（编辑可退回查看页）。 */
@@ -414,6 +457,9 @@ export default function ReflectFormView({
             kind: 'records',
             ref: { businessId: fixture.businessId, data: refData },
             data: { title: title ?? pageModel.title, lines },
+            // 抬头中间那段「三方系统名」= 左树显示名（instanceName，如「用友 ERP（生产）」），
+            // 从目录字段反查、不另起名：同一张表单在多个系统里都有，只写表单名看不出数据来源
+            extra: { systemName: connectorDisplayNameOf(refData.system) },
         })
     }
 

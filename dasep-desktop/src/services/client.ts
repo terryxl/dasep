@@ -35,7 +35,9 @@ import type { ReadAttachmentResult } from 'dasep-common'
 import type { OpenFileAtLineResult } from 'dasep-common'
 import type { ReadLocalFileResult } from 'dasep-common'
 import type { SessionMetaRow, MessageMetaRow } from 'dasep-common'
-import type { ApprovalAskView, ApprovalRespondResult, ApprovalTicketListResult } from 'dasep-common'
+import type { ApprovalAskView, ApprovalRespondResult, ApprovalTicketListResult, ApprovalTicketRespondResult } from 'dasep-common'
+// 只取类型：`data/table-query.ts` 的返回形状即契约（type-only 不把 fixture 拖进 bundle）
+import type { TableQuery, TableQueryResult } from '../../data/table-query.ts'
 // 任务中心线上契约（与 host/task-center/dasep-job-bridge.ts 字符串镜像，见 types.ts 末段）。
 import type {
   CloudLinkStatus,
@@ -638,6 +640,15 @@ export interface DasepClient {
   approvalRespond(id: string, allow: boolean): Promise<ApprovalRespondResult>
   /** 查询业务审核单（跨天落盘；省略 sessionId = 全部待审，任务中心汇总）。 */
   approvalTicketList(sessionId?: string): Promise<ApprovalTicketListResult>
+  /** 裁决一张业务审核单（通过 / 驳回）。**通过时会自动执行**该单据，结果在 `effect` 里。 */
+  approvalTicketRespond(taskId: string, approve: boolean, comment?: string): Promise<ApprovalTicketRespondResult>
+  /**
+   * 按 table 坐标取行（全域数映表格页）。
+   *
+   * ⚠️ 必须走这里而不是直接读本地 fixture：工具的写操作发生在 DSH 进程，
+   * 而浏览器内存是另一份；两边分叉就出现「审批通过了但列表没变」。
+   */
+  tableQuery(table: string, query?: Omit<TableQuery, 'fields'>): Promise<TableQueryResult>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -973,6 +984,16 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<ApprovalTicketListResult>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalTicketList}`,
         { args: { ...(sessionId ? { sessionId } : {}) } },
+      ),
+    approvalTicketRespond: (taskId: string, approve: boolean, comment?: string) =>
+      caller.call<ApprovalTicketRespondResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalTicketRespond}`,
+        { args: { taskId, approve, ...(comment ? { comment } : {}) } },
+      ),
+    tableQuery: (table: string, query?: Omit<TableQuery, 'fields'>) =>
+      caller.call<TableQueryResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.tableQuery}`,
+        { args: { table, ...(query ?? {}) } },
       ),
   }
 }

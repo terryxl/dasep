@@ -364,6 +364,18 @@ export function businessOfViewId(viewId: string): string | undefined {
     return BUSINESS_BY_VIEW_ID.get(viewId)
 }
 
+/**
+ * 连接器 id → 产品线显示名（`'用友 ERP'` / `'泛微 OA'`）—— 引用卡抬头的中间那一段。
+ *
+/**
+ * 连接器的**展示名** —— 与左树完全同源：就是 `instanceName`（「用友 ERP（生产）」），
+ * 不另起名。名字本身是动态的（目录数据给什么显示什么），这里只做 id → 名字的反查。
+ */
+export function connectorDisplayNameOf(connectorId: string | undefined): string | undefined {
+    if (connectorId === undefined) return undefined
+    return SYSTEM_SEEDS.find((seed) => seed.connectorId === connectorId)?.instanceName
+}
+
 /** ★ 业务系统（= 连接器实例）。`systemCode` 是产品线，`instanceName` 是实例。 */
 export const CONNECTORS: readonly ConnectorDescriptor[] = SYSTEM_SEEDS.map((seed) => ({
     connectorId: seed.connectorId,

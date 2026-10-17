@@ -24,7 +24,7 @@ import { MessageErrorBoundary } from "./MessageErrorBoundary";
 import type { MessageMetaRow } from "dasep-common";
 import { getModelSelection } from "../../store/modelStore.ts";
 import { errorFields, uiLogger } from "../../services/log.ts";
-import { splitQuote, type QuoteInfo, type QuoteRef } from "./quoteCodec";
+import { quoteDisplayLabel, splitQuote, type QuoteInfo, type QuoteRef } from "./quoteCodec";
 // 输入框 `#` 选中的业务系统表单：提交时编码成 `<mcp>` 块，这里拆出来渲染成一枚标签。
 import { splitFormRefs, stripFormRefs } from "./formRef";
 // 复制时把表单标签还原成人话 `#表单名`（与输入框草稿同语法；含空白的标题要带引号）
@@ -34,6 +34,8 @@ import { formatViewRef } from "./hash-menu.model";
 import { splitFileRefs } from "./at-menu.model";
 import { useProcessDisplayMode, type ProcessDisplayMode } from "../../store/thinkingChainStore";
 import { toast } from "../../store/toastStore";
+// 外部引用卡「回到数据源头」：只要从 `<quote data>` 里能解出定位码就把卡片做成可点的
+import { locateRequestOf } from "../../store/reflectLocate";
 import { getSessionListSnapshot, subscribeSessionList } from "../../store/sessionListStore";
 import type { MessageSelection, SelectionMode } from "./message-selection/useMessageSelection";
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
@@ -69,7 +71,8 @@ const metaRpc = createRpcClient();
  *  用户消息 = 悬停后在气泡下方靠右显示 时间 + 复制；
  *  AI 消息 = 恒显，头行显示「Dasep」，气泡下方靠左显示
  *    复制/点赞/点踩/收藏/「…」更多（摘要/重新生成/引用回复/翻译/新会话中继续，图标+文字）/时间；
- *    「翻译」= 借模型生成译文，操作条日期右侧出现「翻译中…」/「原文 · 译文」切换（不落库）；复制随当前显示内容复制原文或译文。
+ *    「翻译」= 借模型生成译文（**双向**：中文 → 设置·通用·翻译语言选定的外语，其它语言 → 简体中文），
+ *    操作条日期右侧出现「翻译中…」/「原文 · 译文」切换（不落库）；复制随当前显示内容复制原文或译文。
  *    「摘要」= 借模型生成要点，弹窗展示并落库到 message_meta.summary（有则秒出）。
  *    「重新生成」= 软替换最后一条回复：先提交同一提问（DSH 无替换接口 → 只能追加），
  *    提交成功后把旧轮（提问 + 旧回复）标记 hidden 并从视图隐藏 → 视觉上即原地替换。
@@ -102,6 +105,7 @@ export default function ChatHistory({
   onRetryOpen,
   // onDelete, // 暂时禁用删除（删除功能整体下线）
   onQuote,
+  onLocateReflect,
   onNewSession,
   selection,
   metaEpoch,
@@ -144,6 +148,8 @@ export default function ChatHistory({
   // onDelete: (id: string) => void; // 暂时禁用删除
   /** 引用回复：把源消息交给页面，作为下一条提问的引用上下文（含 messageId/seq/role）。 */
   onQuote?: (q: QuoteRef) => void;
+  /** 外部引用卡「回到数据源头」：带 `<quote data>` 交给页面（切页 + 定位由页面负责）。 */
+  onLocateReflect?: (data: Readonly<Record<string, unknown>>) => void;
   /** 新会话中继续：传区间 `{ fromSeq, atSeq }` = 从当前会话 fork 继承该区间（该轮提问+回复）；省略 = 空白新会话。 */
   onNewSession?: (opts?: { fromSeq?: number; atSeq?: number }) => void;
   /** 消息多选状态（由聊天页持有，多选时隐藏输入框、底部钉动作条）。 */
@@ -461,6 +467,7 @@ export default function ChatHistory({
                   tagOptions={tagOptions}
                   onQuote={onQuote}
                   onJumpQuote={jumpToQuote}
+                  onLocateReflect={onLocateReflect}
                   onNewSession={onNewSession}
                   forkFromSeq={turn.userMsg.seq}
                   // onDelete={onDelete} // 暂时禁用删除
@@ -482,6 +489,7 @@ export default function ChatHistory({
                   tagOptions={tagOptions}
                   onQuote={onQuote}
                   onJumpQuote={jumpToQuote}
+                  onLocateReflect={onLocateReflect}
                   onNewSession={onNewSession}
                   forkFromSeq={turn.userMsg?.seq ?? null}
                   // onDelete={onDelete} // 暂时禁用删除
@@ -806,6 +814,7 @@ const MessageRow = memo(function MessageRow({
   tagOptions,
   onQuote,
   onJumpQuote,
+  onLocateReflect,
   onNewSession,
   forkFromSeq,
   onTagsChange,
@@ -837,6 +846,8 @@ const MessageRow = memo(function MessageRow({
   onQuote?: (q: QuoteRef) => void;
   /** 点引用卡：跳转并高亮被引用的原消息（滚动容器在父级）。 */
   onJumpQuote?: (q: QuoteInfo) => void;
+  /** 外部引用卡（没有原消息可跳）：带着 `<quote data>` 回数据源头定位（详情页在聊天页之外）。 */
+  onLocateReflect?: (data: Readonly<Record<string, unknown>>) => void;
   /** 新会话中继续：传区间 `{ fromSeq, atSeq }` = 从当前会话 fork 继承该区间（该轮提问+回复）；省略 = 空白新会话。 */
   onNewSession?: (opts?: { fromSeq?: number; atSeq?: number }) => void;
   /** 消息级 fork 的继承区间起点（事件 seq）：user 消息 = 自身；ai 消息 = 该轮提问的 seq。 */
@@ -1249,13 +1260,18 @@ const MessageRow = memo(function MessageRow({
   const renderText = (text: string, linkFiles = true): ReactNode =>
     text ? <BodyWithMore text={text} live={isStreaming || !!active} linkFiles={linkFiles} /> : null;
   const quote = parsed.quote;
+  // 外部引用可不可以「回到数据源头」：`<quote data>` 里至少得有一段能定位的码
+  // （system / form / businessId 任一）。老消息 / 手写标签可能只带了摘录 —— 那就没有落点，
+  // 卡片不装成可点的（见下方渲染分支）。
+  const quoteLocate = quote !== null && quote.seq === null ? locateRequestOf(quote.data) : null;
   // 外部引用（全域数映「引用提问」带过来的选中行）**不在本会话历史里**，
   // 没有 seq 可跳、也没有「你的提问 / 模型回复」之分 —— 抬头直接用来源名。
   const quoteTitle =
     quote === null
       ? ""
       : quote.from === "external"
-        ? "引用 · " + (quote.sourceLabel ?? "外部数据")
+        ? // 外部引用：src 里存的是紧凑写法「全域数映·用友 ERP·凭证管理」，展示时拉开展示
+          "引用 · " + quoteDisplayLabel(quote.sourceLabel ?? "外部数据")
         : "引用 · " +
           (quote.role === "user" ? "你的提问" : "模型回复") +
           (quote.seq === null ? "" : " · 上文第 " + quote.seq + " 条");
@@ -1264,10 +1280,44 @@ const MessageRow = memo(function MessageRow({
     return (
       <div className={chat.me} data-mid={msg.id}>
         <div className={chat.col}>
-          {quote && (
+          {quote && quoteLocate !== null && (
+            // 外部引用且带得回定位码 → 点它回「全域数映」并打开那张表的**列表页**
+            // （只定位到表单，不预选引用时的那些行 —— 用户明确「回到列表就行」）。
+            // 会话里没有「原消息」，所以走的不是 jumpToQuote 那套 seq 定位。
             <button
               className={chat.quoteCard}
-              data-tip={quote.seq === null ? undefined : "跳转到被引用的消息"}
+              data-tip="回到全域数映定位"
+              aria-label="回到全域数映定位"
+              onClick={() => onLocateReflect?.(quote.data ?? {})}
+            >
+              <span className={chat.quoteCardHead}>
+                {ICONS["reply"]}
+                {quoteTitle}
+              </span>
+              <span className={chat.quoteCardBody}>{quote.excerpt}</span>
+              {quote.truncated && (
+                <span className={chat.quoteCardMore}>引用内容较长，此处仅保留首尾摘要</span>
+              )}
+            </button>
+          )}
+          {quote && quoteLocate === null && quote.seq === null && (
+            // 外部引用但没有定位码（老消息）：静态卡片，不伪装成可点按钮
+            // （之前点它会弹「没有位置信息」的错误提示，那是给「有位置但找不到」准备的）。
+            <div className={`${chat.quoteCard} ${chat.quoteCardStatic}`}>
+              <span className={chat.quoteCardHead}>
+                {ICONS["reply"]}
+                {quoteTitle}
+              </span>
+              <span className={chat.quoteCardBody}>{quote.excerpt}</span>
+              {quote.truncated && (
+                <span className={chat.quoteCardMore}>引用内容较长，此处仅保留首尾摘要</span>
+              )}
+            </div>
+          )}
+          {quote && quote.seq !== null && (
+            <button
+              className={chat.quoteCard}
+              data-tip="跳转到被引用的消息"
               aria-label="跳转到被引用的消息"
               onClick={() => onJumpQuote?.(quote)}
             >
@@ -1277,9 +1327,7 @@ const MessageRow = memo(function MessageRow({
               </span>
               <span className={chat.quoteCardBody}>{quote.excerpt}</span>
               {quote.truncated && (
-                <span className={chat.quoteCardMore}>
-                  {quote.from === "external" ? "引用内容较长，此处仅保留首尾摘要" : "原消息较长，此处仅保留首尾摘要"}
-                </span>
+                <span className={chat.quoteCardMore}>原消息较长，此处仅保留首尾摘要</span>
               )}
             </button>
           )}
@@ -1290,7 +1338,7 @@ const MessageRow = memo(function MessageRow({
                 <span
                   key={`${ref.title ?? ""}-${i}`}
                   className={chat.formRefChip}
-                  data-tip={ref.sourceLabel ?? undefined}
+                  data-tip={ref.sourceLabel !== null ? quoteDisplayLabel(ref.sourceLabel) : undefined}
                 >
                   {ICONS["db"]}
                   {ref.title}

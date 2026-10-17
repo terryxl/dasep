@@ -34,7 +34,8 @@ export const APPROVAL_TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_approv
     business_json     TEXT,                                                 -- 业务实体块（单据号/标题）
     amount_json       TEXT,                                                 -- 金额（导出/提交类）
     risk              TEXT    NOT NULL,                                     -- 风险等级 low/medium/high
-    args_summary      TEXT,                                                 -- 入参摘要（脱敏后）
+    args_summary      TEXT,                                                 -- 入参摘要（脱敏后，只供展示）
+    args_json         TEXT,                                                 -- 完整入参（批准后自动执行的重放依据）
     diff_json         TEXT,                                                 -- 变更前后差异（修改类）
     preview_json      TEXT,                                                 -- 预览（导出类前 N 行）
     status            TEXT    NOT NULL DEFAULT 'pending',                   -- pending/approved/rejected/transferred/expired
@@ -82,6 +83,11 @@ export async function ensureApprovalTaskSchema(db: IAppDb): Promise<boolean> {
     }
     if (!names.has('department_id')) {
         await db.exec("ALTER TABLE dasep_approval_task ADD COLUMN department_id TEXT NOT NULL DEFAULT ''")
+        changed = true
+    }
+    // 2026-10-17：批准后自动执行需要完整入参（argsSummary 有 500 字截断，不可重放）
+    if (!names.has('args_json')) {
+        await db.exec('ALTER TABLE dasep_approval_task ADD COLUMN args_json TEXT')
         changed = true
     }
     return changed

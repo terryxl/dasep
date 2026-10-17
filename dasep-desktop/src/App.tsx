@@ -125,6 +125,7 @@ export default function App() {
               sessionId={session}
               onOpenSettings={openSettings}
               onSessionChange={setSession}
+              onOpenReflect={openReflect}
             />
           ) : page === "market" ? (
             <Market />

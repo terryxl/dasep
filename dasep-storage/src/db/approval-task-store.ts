@@ -29,6 +29,7 @@ interface RawApprovalTaskRow {
     amount_json: string | null
     risk: string
     args_summary: string | null
+    args_json: string | null
     diff_json: string | null
     preview_json: string | null
     status: string
@@ -76,9 +77,12 @@ function toApprovalTask(r: RawApprovalTaskRow): ApprovalTask | undefined {
         ...(r.amount_json !== null ? { amount: parseJson(r.amount_json) } : {}),
         risk: r.risk as ApprovalTask['risk'],
         ...(r.args_summary !== null ? { argsSummary: r.args_summary } : {}),
+        ...(r.args_json !== null ? { args: parseJson(r.args_json) } : {}),
         ...(r.diff_json !== null ? { diff: parseJson(r.diff_json) } : {}),
         ...(r.preview_json !== null ? { preview: parseJson(r.preview_json) } : {}),
         status: r.status as ApprovalTaskStatus,
+        // 乐观锁版本号：`updateStatus` 的 expectedRevision 就取这个值（审批中心 get() → 裁决）
+        revision: r.revision,
         approver,
         ...(r.decision_json !== null ? { decision: parseJson(r.decision_json) } : {}),
         idempotencyKey: r.idempotency_key,
@@ -90,7 +94,7 @@ function toApprovalTask(r: RawApprovalTaskRow): ApprovalTask | undefined {
 
 const SELECT_COLS = `
     task_id, ticket_code, tenant_id, user_id, department_id, subject_json, matched_rule_json, session_id, turn_id, call_id,
-    tool_name, asked_at, task_kind, business_json, amount_json, risk, args_summary,
+    tool_name, asked_at, task_kind, business_json, amount_json, risk, args_summary, args_json,
     diff_json, preview_json, status, approver_json, decision_json, idempotency_key,
     expires_at, consumed_at, decision_source, revision
 `
@@ -124,10 +128,10 @@ export function createApprovalTaskStore(db: IAppDb): IApprovalTaskStore {
             await db.exec(
                 `INSERT INTO dasep_approval_task (
                     task_id, ticket_code, tenant_id, user_id, department_id, subject_json, matched_rule_json, session_id, turn_id, call_id,
-                    tool_name, asked_at, task_kind, business_json, amount_json, risk, args_summary,
+                    tool_name, asked_at, task_kind, business_json, amount_json, risk, args_summary, args_json,
                     diff_json, preview_json, status, approver_json, decision_json, idempotency_key,
                     expires_at, consumed_at, decision_source, revision
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, 0)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     task.taskId,
                     task.ticketCode,
@@ -146,6 +150,7 @@ export function createApprovalTaskStore(db: IAppDb): IApprovalTaskStore {
                     task.amount === undefined ? null : JSON.stringify(task.amount),
                     task.risk,
                     task.argsSummary ?? null,
+                    task.args === undefined ? null : JSON.stringify(task.args),
                     task.diff === undefined ? null : JSON.stringify(task.diff),
                     task.preview === undefined ? null : JSON.stringify(task.preview),
                     JSON.stringify(task.approver),
@@ -154,6 +159,7 @@ export function createApprovalTaskStore(db: IAppDb): IApprovalTaskStore {
                     task.expiresAt,
                     task.consumedAt ?? null,
                     task.decisionSource ?? null,
+                    task.revision,
                 ],
             )
             return { ok: true }

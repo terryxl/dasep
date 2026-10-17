@@ -229,11 +229,24 @@ export function quoteAskText(payload: QuoteAskPayload): string {
 }
 
 /**
- * 引用条 / 引用卡片的来源抬头，如「全域数映 · 凭证管理」。
+ * 引用条 / 引用卡片的来源抬头，如「全域数映·用友 ERP（生产）·凭证管理」。
+ *
+ * 中间那段是**三方系统名**（`extra.systemName`）—— 值 = 左树显示名（连接器的
+ * `instanceName`），由发起侧在引用那一刻从目录字段取，**不另起名、不硬编码**；
+ * 目录数据给什么就写什么（后续接真实系统时名字是动态的）。
+ * 同一张「凭证管理」在多个 ERP 里都有，只写「全域数映·凭证管理」看不出数据从哪个系统来。
+ * 分隔符与 `#` 表单引用的 `<mcp src>`（`data/reflect.ts#formRefs` 的 `sourceLabel`）
+ * **用同一种紧凑写法** —— 两条链路写出去的都是同一个抬头，模型侧不必区分来源。
+ * 老载荷没带 `systemName` ⇒ 退回两段式（不补占位，免得出现「全域数映··凭证管理」）。
  *
  * 与 `quoteAskText` 分开：抬头要跟条目一起**显示在有界的一行里**，正文可以不显示。
+ * 展示层要「加点呼吸」时自己拆（见 `components/chat/ChatHistory` 的 `quoteHead`），
+ * 别把展示口径写进落库文本。
  */
 export function quoteAskLabel(payload: QuoteAskPayload): string {
-  const name = payload.kind === "form" ? payload.form.title : payload.data.title;
-  return `${SOURCE_LABEL[payload.source]} · ${name.trim()}`;
+  const name = (payload.kind === "form" ? payload.form.title : payload.data.title).trim();
+  const rawSystem = payload.extra?.["systemName"];
+  const system = typeof rawSystem === "string" ? rawSystem.trim() : "";
+  const tail = system === "" ? name : `${system}·${name}`;
+  return `${SOURCE_LABEL[payload.source]}·${tail}`;
 }

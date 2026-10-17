@@ -253,7 +253,7 @@ function ToolCard({ tool, mode, active = false }: ToolCardProps) {
               <div className={chat.toolCardApprovalBanner}>
                 <span className={chat.toolCardApprovalIcon}>{ICONS["shield"]}</span>
                 <span>
-                  已提交审核 · 单号 <b>{approvalHold.ticketCode}</b> · 等待审批
+                  已提交审核 · 单号 <b>{approvalHold.ticketCode}</b> · 等待审批（通过后自动执行）
                 </span>
               </div>
               {toolResultText !== "" && (

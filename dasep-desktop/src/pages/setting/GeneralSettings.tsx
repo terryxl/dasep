@@ -26,6 +26,7 @@ import {
   CHAT_DOC_DISPLAY_MODES,
   type ChatDocDisplayMode,
 } from "../../store/docPreviewStore";
+import { useTranslateLang, setTranslateLang, TRANSLATE_LANGS } from "../../store/translateLangStore";
 import {
   getDefaultPermission,
   setDefaultPermission,
@@ -102,6 +103,17 @@ export default function GeneralSettings() {
 
   const applyDocDisplay = (next: ChatDocDisplayMode): void => {
     void setChatDocDisplay(next).then((ok) => setDocDisplayFailed(!ok));
+  };
+
+  // ── 翻译语言（下拉框，乐观更新 + 一次写回）──
+  // 真源 = config.yml 的 `translateLang`（ISO 639-1 代码）；store 由 main.tsx 启动时初始化。
+  // 消费在 host 进程（host/dasep-meta.ts#translateText 自己读同一份 config.yml，
+  // 所以这里改完下一次翻译就生效，不必重启 DSH，也不用把值透传给聊天页）。
+  const translateLang = useTranslateLang();
+  const [translateFailed, setTranslateFailed] = useState(false);
+
+  const applyTranslateLang = (next: string): void => {
+    void setTranslateLang(next).then((ok) => setTranslateFailed(!ok));
   };
 
   // ── 默认操作权限（读一次 + 写回；同「任务并发阀门」：设置页不需要轮询）──
@@ -241,6 +253,41 @@ export default function GeneralSettings() {
             </div>
           </div>
 
+          {/* 翻译语言：聊天消息「翻译」的**外语一侧** —— 中文 → 本项语言，其它语言 → 简体中文。
+              真源 = config.yml 的 `translateLang`（ISO 639-1 代码，默认 en）；
+              消费在 host 进程（host/dasep-meta.ts#translateText，自己读 config.yml）。
+              ★ 加了语言要同步 host 的 TRANSLATE_LANG_NAMES，否则模型侧会按英文兜底。 */}
+          <div className={styles.row}>
+            <div className={styles.rowMain}>
+              <div className={styles.lb}>翻译语言</div>
+              <div className={styles.ds}>
+                聊天里点「翻译」时使用的语言：中文内容译成该语言，其他语言内容译成简体中文。默认英语。
+              </div>
+            </div>
+            <div className={styles.val}>
+              <select
+                className={styles.select}
+                value={translateLang}
+                onChange={(e) => applyTranslateLang(e.target.value)}
+                aria-label="翻译语言"
+              >
+                {TRANSLATE_LANGS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+              {translateFailed ? (
+                <span
+                  className={styles.gateErr}
+                  title="写入失败：本次改动未生效（原因见 app.log 的 dasep-ui.translateLang 记录）"
+                >
+                  未保存
+                </span>
+              ) : null}
+            </div>
+          </div>
+
           {/* 任务并发阀门：同一时刻允许多少个**任务**在跑（一个会话同时只跑一个任务）。
               超额「排队不拒绝」，空出槽位即补位；关掉它 = 不再排队（并发不受控）—— 文案别写反。
               控件顺序：恢复默认 / 自动提示 → 上限步进器 → 最后是开关（步进器紧挨开关）。
@@ -340,7 +387,7 @@ export default function GeneralSettings() {
             <div className={styles.rowMain}>
               <div className={styles.lb}>默认操作权限</div>
               <div className={styles.ds}>
-                新建窗口时，输入框下方「授权」的初始档位。在聊天窗里切换不会写回这里，但本次运行内每次提问都以聊天窗显示的档为准；重开应用后回到本值。
+                新建聊天窗口时，输入框下方「授权」的初始档位，默认是可写当前工作目录。在聊天窗里切换不会写回这里，但本次运行内每次提问都以聊天窗显示的档为准；重开应用后回到本值。
               </div>
             </div>
             <div className={styles.val}>

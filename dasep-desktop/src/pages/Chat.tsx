@@ -8,7 +8,7 @@ const ChainLog = lazy(() => import("../components/chat/ChainLog"));
 import { ChatDropZone } from "../components/chat/ChatDropZone";
 import { ComposerAttachments } from "../components/chat/ComposerAttachments";
 import { useChatSession } from "../components/chat/useChatSession";
-import { encodeQuote, type QuoteRef } from "../components/chat/quoteCodec";
+import { encodeQuote, quoteDisplayLabel, type QuoteRef } from "../components/chat/quoteCodec";
 // 输入框 `#表单名` 的表单引用：提交前编码成 `<mcp>` 块（DSH 只接受 text 片，见 formRef.ts）。
 import { encodeFormRefs } from "../components/chat/formRef";
 // `@` 引用工作区文件：发送时把文件名 chip 对应的**绝对路径**拼成 `@路径` 交给模型
@@ -16,6 +16,8 @@ import { encodeFormRefs } from "../components/chat/formRef";
 import { composeFileRefs } from "../components/chat/at-menu.model";
 // 「引用提问」跨页交接（全域数映 → 新建会话）：表单名进输入框 / 选中行进引用条。
 import { consumeQuoteAsk, quoteAskLabel, quoteAskText, useQuoteAskRequest } from "../store/quoteAsk";
+// 外部引用卡「回到数据源头」：登记定位载荷（换页由 App 的 onOpenReflect 负责）
+import { locateRequestOf, requestReflectLocate } from "../store/reflectLocate";
 // 「引用提问」落进输入框的是 `#表单名`：先把「标题 → 引用元数据」登记表预热好（与 `#` 弹层同一个 loader），
 // 否则标签画不出来、发送时也不会编码成 `<mcp>`。
 import { ensureFormRefs } from "../hooks/useBusinessForms";
@@ -46,7 +48,7 @@ const log = uiLogger("dasep-ui.chat-view");
 function quotePreview(q: QuoteRef): string {
   const one = q.text.replace(/\s+/g, " ").trim();
   if (q.from === "external") {
-    return (q.sourceLabel ? q.sourceLabel + " · " : "") + one;
+    return (q.sourceLabel ? quoteDisplayLabel(q.sourceLabel) + " · " : "") + one;
   }
   return (q.seq === null ? "" : "上文第 " + q.seq + " 条 · ") + one;
 }
@@ -56,6 +58,7 @@ export default function Chat({
   sessionId,
   onOpenSettings,
   onSessionChange,
+  onOpenReflect,
 }: {
   sessionId: string | null;
   onOpenSettings: (page?: string) => void;
@@ -64,6 +67,11 @@ export default function Chat({
    * App 用它同步 `session`，使侧栏高亮（currentSessionId）与右侧一致。
    */
   onSessionChange?: (sessionId: string | null) => void;
+  /**
+   * 切到「全域数映」页（外部引用卡「回到数据源头」用）。
+   * 定位载荷不走 props —— 先登记到 `store/reflectLocate` 再调本方法（同 quoteAsk 的分工）。
+   */
+  onOpenReflect?: () => void;
 }) {
   const [text, setText] = useState("");
   const [quote, setQuote] = useState<QuoteRef | null>(null);
@@ -446,6 +454,16 @@ export default function Chat({
           }}
           // onDelete={(id) => session.removeMessage(id)} // 暂时禁用删除
           onQuote={onQuote}
+          // 外部引用卡（全域数映带过来的选中行）→ 回数据源头定位：先登记载荷再换页
+          //（换页由 App 的 onOpenReflect 负责，见 store/reflectLocate.ts 的分工）
+          onLocateReflect={(data) => {
+            // 没有换页能力（宿主没给 onOpenReflect）就什么也别登记，免得留下一个永不过期的载荷
+            if (onOpenReflect === undefined) return;
+            const req = locateRequestOf(data);
+            if (req === null) return;
+            requestReflectLocate(req);
+            onOpenReflect();
+          }}
           jumpTo={quoteJump}
           // 消费制：跳转触发一次后立刻清掉，避免切会话重挂时用旧 token 再跳一次
           //（旧会话的 seq 在新会话里必然找不到 → 弹「不在当前视图里」假报错）。

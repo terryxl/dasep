@@ -68,6 +68,36 @@ const openapi: OpenApiDocument = {
                     },
                 },
             },
+            // 本表**唯一**的写操作：只改级次。其余字段由总账记账自动生成，契约里就是
+            // `readOnly`（⇒ 即便有 `update` 能力也改不动，见 `data/table-query.ts#updateRow`
+            // 的 `field_readonly` 判据）。云端真实接口同形状（PATCH 语义用 PUT 表达，只带一个字段）。
+            put: {
+                tags: ['科目余额表'],
+                summary: '修改科目级次',
+                description: '只允许修改 level（级次 1–5），其余字段只读。',
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                requestBody: {
+                    required: true,
+                    content: {
+                        'application/json': {
+                            schema: {
+                                type: 'object',
+                                properties: {
+                                    level: { type: 'integer', minimum: 1, maximum: 5, title: '级次' },
+                                },
+                                required: ['level'],
+                            },
+                        },
+                    },
+                },
+                responses: {
+                    '200': {
+                        content: {
+                            'application/json': { schema: { $ref: '#/components/schemas/SubjectBalance' } },
+                        },
+                    },
+                },
+            },
         },
     },
     components: {
@@ -77,7 +107,13 @@ const openapi: OpenApiDocument = {
                 properties: {
                     id: { type: 'string', readOnly: true, title: '科目编码' },
                     subjectName: { type: 'string', readOnly: true, title: '科目名称' },
-                    level: { type: 'integer', readOnly: true, title: '级次', minimum: 1, maximum: 5 },
+                    level: {
+                        type: 'integer',
+                        title: '级次',
+                        minimum: 1,
+                        maximum: 5,
+                        description: '科目级次（1–5），本表唯一可维护字段',
+                    },
                     direction: {
                         type: 'string',
                         readOnly: true,

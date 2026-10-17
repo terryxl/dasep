@@ -23,7 +23,8 @@ import type {
   TaskOrphanedEntry,
   TaskUsageView,
 } from "../services/types.ts";
-import type { ApprovalAskView, ApprovalTask } from "dasep-common";
+import type { ApprovalAskView, ApprovalEffectResult, ApprovalTask } from "dasep-common";
+import { bumpTableData } from "./tableData.ts";
 
 /**
  * 本模块 scope（前端日志经 `dasep/log/write` 落盘，scope 决定归属 —— 见 docs/dasep/log.zh.md §7.2）。
@@ -233,6 +234,53 @@ function syncPolling(): void {
     polling = false;
     clearInterval(pollTimer);
     pollTimer = null;
+  }
+}
+
+/**
+ * 裁决一张业务审核单（通过 / 驳回）。
+ *
+ * ★ **通过 = 立刻执行**：`approval/ticket-respond` 在改完单据状态后，会由 DSH 进程
+ * 自动执行该单据（`dasep-common/effect-runner` + 本地执行器），结果在 `res.effect` 里。
+ * 用户**不需要**再回会话发一次指令（2026-10-17 用户口径）。
+ *
+ * 执行真的发生时立即 `bumpTableData()` —— 全域数映的列表要重拉，否则看到的还是旧行
+ * （浏览器内存与 DSH 进程不是同一份，见 store/tableData.ts）。
+ *
+ * 与 `requestTaskKill` 同一取舍：不乐观更新 —— 裁决成功后立刻重拉一拍，列表自然收敛。
+ *
+ * @returns `effect` 是自动执行结果（`executed=false` 时 `message` 说明原因，必须提示给用户）。
+ */
+export async function respondApprovalTicket(
+  taskId: string,
+  approve: boolean,
+  comment?: string,
+): Promise<{ ok: boolean; error?: string; effect?: ApprovalEffectResult }> {
+  try {
+    const res = await client().approvalTicketRespond(taskId, approve, comment);
+    log().info("裁决业务审核单", {
+      op: "approvalTicketRespond",
+      where: "store/taskCenterStore.ts#respondApprovalTicket",
+      fields: {
+        taskId,
+        approve,
+        ok: res.ok,
+        status: res.status ?? "",
+        error: res.error ?? "",
+        executed: res.effect?.executed ?? false,
+      },
+    });
+    if (!res.ok) return { ok: false, error: res.error ?? "裁决失败" };
+    if (res.effect?.executed === true) bumpTableData();
+    void pollOnce();
+    return { ok: true, effect: res.effect };
+  } catch (error: unknown) {
+    uiLogError("dasep-ui.taskCenter", "裁决业务审核单失败", error, {
+      op: "approvalTicketRespond",
+      where: "store/taskCenterStore.ts#respondApprovalTicket",
+      fields: { taskId, approve },
+    });
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 

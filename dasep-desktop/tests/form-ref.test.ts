@@ -32,12 +32,13 @@ const BALANCE = {
 
 registerFormRefs([VOUCHER, BALANCE])
 
-test('编码结果与产品给的模板逐字一致（data 单引号、零 &quot;）', () => {
+test('编码结果与产品给的模板逐字一致（data 单引号、零 &quot;、table 可直接喂工具）', () => {
     const text = encodeFormRefs('#凭证管理 帮我看下这期还有多少张未审核')
     assert.equal(
         text,
         [
-            '<mcp from="external" src="全域数映·凭证管理" data=\'{"system":"yonyou-prod","kind":"mcp","module":"yonyou-gl","form":"voucher"}\'>',
+            // `table` = `${system}.${form}`，就是 `dasep_table_list` 的入参（模型不必自己拼）
+            '<mcp from="external" src="全域数映·凭证管理" table="yonyou-prod.voucher" data=\'{"system":"yonyou-prod","kind":"mcp","module":"yonyou-gl","form":"voucher"}\'>',
             '凭证管理',
             '</mcp>',
             '(引用自全域数映·凭证管理，内容随本条提问一并给出，不在本会话历史里)',

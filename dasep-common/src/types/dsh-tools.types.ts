@@ -13,6 +13,7 @@
  */
 
 import type { ApprovalTask } from '../permission-approval/approval-task.types.ts'
+import type { ApprovalEffectResult } from '../permission-approval/effect-runner.ts'
 
 /** 工具 API 的 channel 命名空间（独立于官方 session/workspace/settings 等）。 */
 export const DASEP_TOOLS_CHANNEL = 'dasep' as const
@@ -66,6 +67,22 @@ export const DASEP_TOOLS_METHODS = {
     approvalRespond: 'approval/respond',
     /** 查询业务审核单（跨天落盘，`ApprovalTask`；前端任务展示 / 等待轮询用）。 */
     approvalTicketList: 'approval/ticket-list',
+    /**
+     * 裁决一张业务审核单（本地审批中心「通过 / 驳回」）。
+     *
+     * 与 `approval/respond`（回合内内存授权条）**不是一回事**：那个是 120s 内存 pending，
+     * 这个是落盘单据的状态推进（乐观锁 + 一次性消费）。
+     */
+    approvalTicketRespond: 'approval/ticket-respond',
+    /**
+     * 按 table 坐标取业务表的数据行（全域数映表格页用）。
+     *
+     * ⚠️ 实现**不在** dasep-core（core 与业务数据层解耦），而是 `dasep-desktop/host/dasep-tools.ts`
+     * 的本地扩展方法：与 `dasep_table_list` 工具**同进程、同一份 `queryTable`**。
+     * 前端若直接读自己那份 fixture，会与「审批通过后自动执行」写的数据分叉
+     * （浏览器内存 ≠ DSH 进程内存），故列表行一律走这里。
+     */
+    tableQuery: 'table/query',
 } as const
 
 /** logs/uploadDay 请求参数（信封 payload.args）。日期支持 2026-10-07 / 2026-10-7 / 2026/10/7。 */
@@ -214,6 +231,38 @@ export interface ApprovalTicketListArgs {
 export interface ApprovalTicketListResult {
     /** 单据列表（按 `askedAt` 倒序；含已裁决 / 已过期，前端按状态渲染）。 */
     tickets: readonly ApprovalTask[]
+}
+
+/* ── approval/ticket-respond：裁决一张业务审核单 ───────────────────────────── */
+
+/** approval/ticket-respond 请求参数。 */
+export interface ApprovalTicketRespondArgs {
+    /** 单据 id（`ApprovalTask.taskId`，不是人读单号）。 */
+    taskId: string
+    /** `true` = 通过；`false` = 驳回。 */
+    approve: boolean
+    /** 审核意见（可选，写进 `decision.comment`）。 */
+    comment?: string
+    /** 审核人 userId（本地无登录态可省略 ⇒ `'local'`）。 */
+    by?: string
+}
+
+/** approval/ticket-respond 结果。 */
+export interface ApprovalTicketRespondResult {
+    /** 是否裁决成功（乐观锁失败 / 单据已非 pending ⇒ false）。 */
+    ok: boolean
+    /** 裁决后的状态（`ok=false` 时给当前状态，前端据此提示「已被处理 / 已过期」）。 */
+    status?: ApprovalTask['status']
+    /** 失败原因（人话，可直接展示）。 */
+    error?: string
+    /**
+     * ★ 批准后**自动执行**的结果（`approve=true` 且 `ok=true` 时给）。
+     *
+     * 「通过」与「执行」是同一次请求里的两步（见 `host/dasep-tools.ts#attachApprovalEffect`）：
+     * 用户不需要再回会话发一次指令。`executed=false` 表示没有执行（已执行过 / 该单不可自动执行 /
+     * 执行失败），`message` 里是原因 —— 前端必须展示出来，不能让审批人以为改过了。
+     */
+    effect?: ApprovalEffectResult
 }
 
 /* ── fs/readAttachment：读取 DSH 附件内容（附件卡片预览 / 打开所在目录） ───────── */

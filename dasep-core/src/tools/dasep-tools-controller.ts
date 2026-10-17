@@ -13,6 +13,8 @@ import type {
     ApprovalRespondResult,
     ApprovalTicketListArgs,
     ApprovalTicketListResult,
+    ApprovalTicketRespondArgs,
+    ApprovalTicketRespondResult,
     DasepLogEntry,
     DasepLogWriteArgs,
     DasepLogWriteResult,
@@ -68,6 +70,7 @@ export interface DasepToolsController {
         [DASEP_TOOLS_METHODS.approvalPending]: (args: ApprovalPendingArgs) => Promise<readonly ApprovalAskView[]>
         [DASEP_TOOLS_METHODS.approvalRespond]: (args: ApprovalRespondArgs) => Promise<ApprovalRespondResult>
         [DASEP_TOOLS_METHODS.approvalTicketList]: (args: ApprovalTicketListArgs) => Promise<ApprovalTicketListResult>
+        [DASEP_TOOLS_METHODS.approvalTicketRespond]: (args: ApprovalTicketRespondArgs) => Promise<ApprovalTicketRespondResult>
     }
 }
 
@@ -207,6 +210,47 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
               const tickets = sessionId === undefined ? await store.listPending() : await store.listBySession(sessionId)
               logger.debug(`[dasep-tools] approval/ticket-list 返回 ${tickets.length} 条（session=${sessionId ?? '*'})`)
               return { tickets }
+            },
+            /**
+             * 裁决一张业务审核单（本地审批中心「通过 / 驳回」）。
+             *
+             * 三步，缺一不可：
+             * 1. `get(taskId)` 拿**当前** `revision`（乐观锁期望值 —— 领域对象上已透出）；
+             * 2. 只允许裁决 `pending`（已批 / 已拒 / 已过期 ⇒ 报当前状态，不覆盖历史裁决）；
+             * 3. `updateStatus` 带 revision：并发裁决只胜一次，失败即「请刷新」。
+             *
+             * ⚠️ 本方法**只改单据状态**：批准后的自动执行不在这里 —— core 与业务数据层解耦，
+             * 执行器由宿主注入（本地 = `dasep-desktop/host/dasep-approval-runner.ts`，
+             * 逻辑在 `dasep-common/effect-runner`）。宿主在 `approval/ticket-respond` 响应前
+             * 串行调用 runner，把执行结果并入同一响应 ⇒ 用户**不需要**再发一次指令。
+             * C3d 短路（`findLive`）仍保留为兜底：两条路靠 `consumedAt` 收口，不会重复执行。
+             */
+            [DASEP_TOOLS_METHODS.approvalTicketRespond]: async (args) => {
+              const store = opts.getApprovalTaskStore?.()
+              if (store === null || store === undefined) {
+                throw new Error('[dasep-tools] 审批单存储未初始化（dasep-approval-store 未就绪）')
+              }
+              const taskId = typeof args?.taskId === 'string' ? args.taskId.trim() : ''
+              if (taskId === '') return { ok: false, error: '缺少 taskId' }
+              const task = await store.get(taskId)
+              if (task === undefined) return { ok: false, error: '审核单不存在（可能已被清理）' }
+              if (task.status !== 'pending') {
+                return { ok: false, status: task.status, error: `该单已是「${task.status}」状态，无需再次处理` }
+              }
+              const status = args.approve === true ? 'approved' : 'rejected'
+              const by = typeof args.by === 'string' && args.by !== '' ? args.by : 'local'
+              const decision = {
+                by,
+                at: new Date().toISOString(),
+                outcome: args.approve === true ? ('approved' as const) : ('rejected' as const),
+                source: 'local',
+                ...(typeof args.comment === 'string' && args.comment !== '' ? { comment: args.comment } : {}),
+              }
+              const ok = await store.updateStatus(taskId, { status, decision, decisionSource: 'local' }, task.revision)
+              logger.info(
+                `[dasep-tools] approval/ticket-respond ${task.ticketCode} → ${ok ? status : 'conflict'}（by=${by}）`,
+              )
+              return ok ? { ok: true, status } : { ok: false, status: task.status, error: '单据已被其他人处理，请刷新' }
             },
             /**
              * 前端日志落盘（WebView 唯一的落盘通道）。

@@ -28,6 +28,7 @@ import type { TaskFollowValue, TaskJobView } from "../services/types.ts";
 import {
   refreshTaskCenter,
   requestTaskKill,
+  respondApprovalTicket,
   useTaskCenter,
 } from "../store/taskCenterStore.ts";
 import { buildRerunText, requestRerun, type RerunSource } from "../store/taskRerun.ts";
@@ -268,6 +269,32 @@ export default function TaskCenterPanel({
   const snap = useTaskCenter();
   const { metaRows } = useSessionList();
 
+  /**
+   * 正在裁决的审核单 id（按钮禁用 + 文案切换）。
+   * 单张单的裁决是「读 revision → 更新状态」，成功即重拉一拍；不乐观改列表。
+   */
+  const [ticketBusy, setTicketBusy] = useState<string | null>(null);
+  const [ticketError, setTicketError] = useState<string | null>(null);
+  /** 最近一次「通过」的自动执行结果（改成了什么 / 为什么没执行）。 */
+  const [ticketEffect, setTicketEffect] = useState<{ ok: boolean; message: string } | null>(null);
+  const decideTicket = useCallback(async (taskId: string, approve: boolean) => {
+    if (ticketBusy !== null) return;
+    setTicketBusy(taskId);
+    setTicketError(null);
+    setTicketEffect(null);
+    const r = await respondApprovalTicket(taskId, approve);
+    setTicketBusy(null);
+    if (!r.ok) {
+      setTicketError(r.error ?? "裁决失败");
+      return;
+    }
+    // ★ 通过 = 已经自动执行完了（不用回会话重发）。结果必须显示：
+    //   executed=false（旧单缺入参 / 执行失败）时审批人更要看到，否则会以为已经改过了。
+    if (r.effect !== undefined) {
+      setTicketEffect({ ok: r.effect.ok && r.effect.executed, message: r.effect.message });
+    }
+  }, [ticketBusy]);
+
   // owner 会话标题：meta 的 user_title → 占位名（会话 <id 前8位>）。
   const titleByOwner = useMemo(() => {
     const map = new Map<string, string>();
@@ -430,21 +457,59 @@ export default function TaskCenterPanel({
         <div className={styles.section}>
           <div className={styles.sectionTitle}>业务审批（等待审核）</div>
           {snap.approvalTickets.map((t: ApprovalTask) => (
-            <button
-              key={t.taskId}
-              type="button"
-              className={styles.pendingRow}
-              onClick={() => {
-                if (t.callId !== undefined) requestFocusTool(t.callId)
-                onOpenChat(t.sessionId)
-              }}
-              title={t.argsSummary ?? t.toolName}
-            >
-              <span className={`${styles.dot} ${styles.waiting}`} aria-hidden />
-              <span className={styles.pendingTool}>{t.ticketCode}</span>
-              <span className={styles.pendingSession}>{t.toolName}</span>
-            </button>
+            <div key={t.taskId} className={styles.ticketItem}>
+              <div className={styles.ticketRow}>
+                <button
+                  type="button"
+                  className={styles.pendingRow}
+                  onClick={() => {
+                    if (t.callId !== undefined) requestFocusTool(t.callId)
+                    onOpenChat(t.sessionId)
+                  }}
+                  title={t.argsSummary ?? t.toolName}
+                >
+                  <span className={`${styles.dot} ${styles.waiting}`} aria-hidden />
+                  <span className={styles.pendingTool}>{t.ticketCode}</span>
+                  <span className={styles.pendingSession}>{t.business?.title ?? t.toolName}</span>
+                </button>
+                <span className={styles.ticketActions}>
+                  <button
+                    type="button"
+                    className={styles.ticketApprove}
+                    disabled={ticketBusy !== null}
+                    onClick={() => void decideTicket(t.taskId, true)}
+                  >
+                    {ticketBusy === t.taskId ? "处理中" : "通过"}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.ticketReject}
+                    disabled={ticketBusy !== null}
+                    onClick={() => void decideTicket(t.taskId, false)}
+                  >
+                    驳回
+                  </button>
+                </span>
+              </div>
+              {/* 「会改成什么」——审批人不用去猜 patch（diff 由闸门在建单时算好） */}
+              {t.diff !== undefined ? (
+                <div className={styles.ticketDiff}>
+                  <span className={styles.ticketDiffBefore}>{t.diff.before}</span>
+                  <span className={styles.ticketDiffArrow}>→</span>
+                  <span className={styles.ticketDiffAfter}>{t.diff.after}</span>
+                </div>
+              ) : null}
+            </div>
           ))}
+          {ticketError !== null ? <div className={styles.ticketError}>{ticketError}</div> : null}
+          {ticketEffect !== null ? (
+            <div className={ticketEffect.ok ? styles.ticketEffect : styles.ticketError}>
+              {ticketEffect.message}
+            </div>
+          ) : null}
+          <div className={styles.ticketHint}>
+            通过后系统会立即执行该操作并标记单据已处理（一次性，不会重复执行）；执行结果会显示在上方。
+          </div>
         </div>
       ) : null}
 

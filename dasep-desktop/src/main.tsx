@@ -6,6 +6,7 @@ import { initTheme } from "./store/themeStore";
 import { initModelChain } from "./store/modelChainStore";
 import { initProcessDisplay } from "./store/thinkingChainStore";
 import { initChatDocDisplay } from "./store/docPreviewStore";
+import { initTranslateLang } from "./store/translateLangStore";
 import { initUiLogLevel, installUiErrorHandlers, uiLogger } from "./services/log";
 import "./styles/variables.scss";
 import "./styles/base.scss";
@@ -17,6 +18,8 @@ void initModelChain();
 void initProcessDisplay();
 // 读取「聊天历史文档展示」模式（异步：config 桥读不到时保持代码默认 = 预览模式）。
 void initChatDocDisplay();
+// 读取「翻译语言」（异步：config 桥读不到时保持代码默认 = 英语）。
+void initTranslateLang();
 // 拉一次后端生效的全局日志级别（config/app.json logging.level），低于阈值的 debug 只打 console 不入队。
 initUiLogLevel();
 setupDesktopBehaviors();

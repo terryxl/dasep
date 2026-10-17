@@ -142,6 +142,46 @@ export function reflectTitle(viewId: string | undefined): string {
 }
 
 /**
+ * 结构化定位（`<quote data>` 三段码 / 引用卡的 `data`）→ 树叶子 `viewId`
+ * —— `findView()` 的反向：**从数据源头跳回全域数映**时用（见 `store/reflectLocate.ts`）。
+ *
+ * 匹配口径与 `formRefs()` 写出去的那份**逐字对齐**：`system` = `connectorId`、
+ * `module` = `moduleId`、`form` = `entity ?? businessId`。三个键都可缺省
+ * （老消息可能只带了其中一两个），缺省即不参与过滤；多个叶子同时命中取第一个。
+ *
+ * ★ 只在**树**里找 ⇒ 找得到就意味着「你有权看这张表」；找不到 = 没授权 / 数据源头不在这套 mock 里，
+ * 调用方据此给「定位不到」的提示，而不是把用户丢到一个空白页。
+ */
+export function viewIdOfRef(ref: {
+    readonly system?: string
+    readonly module?: string
+    readonly form?: string
+    readonly businessId?: string
+}): string | undefined {
+    for (const sys of REFLECT_SYSTEMS) {
+        if (ref.system !== undefined && sys.connectorId !== ref.system) continue
+        const leaves: { leaf: ReflectViewNode; moduleId: string | undefined }[] = [
+            ...sys.modules.flatMap((mod) => mod.views.map((leaf) => ({ leaf, moduleId: mod.moduleId }))),
+            // 无模块层的系统（飞书 / 钉钉 / 企业微信）：叶子直挂在系统上
+            ...(sys.views ?? []).map((leaf) => ({ leaf, moduleId: undefined })),
+        ]
+        for (const { leaf, moduleId } of leaves) {
+            if (ref.module !== undefined && ref.module !== '' && (moduleId ?? '') !== ref.module) continue
+            const businessId = businessOfViewId(leaf.viewId)
+            if (ref.businessId !== undefined && businessId !== ref.businessId) continue
+            if (ref.form !== undefined) {
+                const meta = businessId === undefined ? undefined : viewOfBusiness(businessId)
+                // 与写出去的口径同一条：`entity ?? businessId`
+                const code = meta?.entity ?? businessId
+                if (code !== ref.form) continue
+            }
+            return leaf.viewId
+        }
+    }
+    return undefined
+}
+
+/**
  * 树叶子（`viewId`）→ mock 契约件。
  *
  * ⚠️ 这一层归一只在本文件做：`reflect-forms/index.ts` **不认识** `viewId`（它按 businessId 索引），
@@ -181,13 +221,16 @@ export interface ReflectFormRef {
 /** 全部可引用的表单（按树的显示顺序）。 */
 export function formRefs(): readonly ReflectFormRef[] {
     const out: ReflectFormRef[] = []
-    const push = (view: ReflectViewNode): void => {
+    const push = (view: ReflectViewNode, systemDisplay: string): void => {
         const businessId = businessOfViewId(view.viewId)
         const seed = businessId === undefined ? undefined : viewOfBusiness(businessId)
         if (seed === undefined) return
         out.push({
             title: view.title,
-            sourceLabel: `全域数映·${view.title}`,
+            // 抬头是「来源页·三方系统·表单」：同一张「凭证管理」在多个 ERP 里都有，
+            // 只写「全域数映·凭证管理」看不出数据从哪个系统来（`<mcp src>` 直接用它）。
+            // 三方系统段 = 左树显示名（`instanceName`），名字动态取自树节点，不另起名。
+            sourceLabel: `全域数映·${systemDisplay}·${view.title}`,
             data: {
                 system: seed.connectorId,
                 kind: 'mcp',
@@ -197,9 +240,9 @@ export function formRefs(): readonly ReflectFormRef[] {
         })
     }
     for (const system of REFLECT_SYSTEMS) {
-        for (const mod of system.modules) for (const view of mod.views) push(view)
+        for (const mod of system.modules) for (const view of mod.views) push(view, system.instanceName)
         // 无模块层的系统（飞书 / 钉钉 / 企业微信）：叶子直挂系统
-        for (const view of system.views ?? []) push(view)
+        for (const view of system.views ?? []) push(view, system.instanceName)
     }
     return out
 }

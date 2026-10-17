@@ -31,6 +31,7 @@ import {
 } from '../../dasep-storage/dist/index.js'
 import type { ISessionMetaStore, IMessageMetaStore } from 'dasep-common'
 import { getDefaultLogger, logCatch } from 'dasep-common'
+import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
 
 export const name = 'dasep-meta'
 
@@ -213,13 +214,79 @@ function llmService(ctx: Ctx): LlmLike | undefined {
     return undefined
 }
 
-/** 翻译指令：主要是中文 → 英文，否则 → 简体中文；只出译文，代码原样保留。 */
-const TRANSLATE_SYSTEM = [
-    'You are a translation engine. Translate the input text.',
-    'If it is mainly Chinese, translate into English; otherwise translate into Simplified Chinese.',
-    'Keep Markdown structure, code blocks and inline code exactly as-is (never translate code).',
-    'Output ONLY the translation — no quotes, no explanations, no extra headings.',
-].join(' ')
+/**
+ * 「翻译语言」的 code → 英文语言名（提示词真源）。
+ *
+ * 为什么不在提示词里直接写语言代码：模型对 `ja` 这类代码的把握远不如 `Japanese`，
+ * 写代码偶尔会译回英文。UI 侧的另一份（中文名 + 顺序）在
+ * `dasep-desktop/src/store/translateLangStore.ts#TRANSLATE_LANGS` —— **加语言必须两处一起加**，
+ * 这里缺省会回落 'en'（宁可译成英文，也不要让翻译整个失败）。
+ *
+ * 配置真源：`~/.dasep/dasep-desktop/config.yml` 的 `translateLang`（设置 · 通用 · 翻译语言）。
+ */
+const TRANSLATE_LANG_NAMES: Record<string, string> = {
+    en: 'English', es: 'Spanish', fr: 'French', de: 'German', ja: 'Japanese',
+    ko: 'Korean', ru: 'Russian', pt: 'Portuguese', it: 'Italian', ar: 'Arabic',
+    hi: 'Hindi', th: 'Thai', vi: 'Vietnamese', id: 'Indonesian', tr: 'Turkish',
+    nl: 'Dutch', pl: 'Polish', uk: 'Ukrainian', fa: 'Persian', he: 'Hebrew',
+}
+
+/** 代码默认翻译语言（config.yml 缺键 / 脏值时用）：英语。 */
+const DEFAULT_TRANSLATE_LANG = 'en'
+
+/**
+ * 把 config.yml 里的 `translateLang` 原始值解析成提示词用的英文语言名。
+ * 缺省 / 非法 / 已下线语言 → 英语（{@link DEFAULT_TRANSLATE_LANG}）。
+ *
+ * 抽成纯函数（导出）是为了能脱离 DSH 直接冒烟：语言表拼错、大小写、脏值都在这层挡住。
+ */
+export function resolveTranslateTarget(raw: unknown): string {
+    const code = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+    const name = TRANSLATE_LANG_NAMES[code]
+    if (name !== undefined) return name
+    if (code !== '' && code !== DEFAULT_TRANSLATE_LANG) {
+        // 手改 yml 写了未支持的语言：预期内降级，但要留痕（否则用户会以为设置没生效）。
+        log().warn('[dasep-meta] 翻译语言取值不受支持，按英语处理', {
+            ...WHERE,
+            fn: 'resolveTranslateTarget',
+            code,
+        })
+    }
+    return TRANSLATE_LANG_NAMES[DEFAULT_TRANSLATE_LANG]
+}
+
+/**
+ * 读当前翻译语言（英文语言名）。
+ *
+ * 每次翻译现读一次 config.yml：翻译是低频的人工动作，几 KB 的文件同步读完全够用；
+ * 换来的是「改设置 → 下一次翻译立刻生效」，也不需要和渲染进程的 store 对时序。
+ */
+function currentTranslateTarget(): string {
+    try {
+        return resolveTranslateTarget(readConfigFile(resolveConfigPath()).translateLang)
+    } catch (error) {
+        // 读配置失败只是降级（回落英语），不该按业务错误记 —— 这是「读路径」上的预期兜底。
+        log().warn('[dasep-meta] 读取翻译语言失败，按英语处理', {
+            ...WHERE,
+            fn: 'currentTranslateTarget',
+            error: error instanceof Error ? error.message : String(error),
+        })
+    }
+    return TRANSLATE_LANG_NAMES[DEFAULT_TRANSLATE_LANG]
+}
+
+/**
+ * 翻译指令：**双向** —— 主要是中文 → 设置里的外语；否则 → 简体中文。
+ * 只出译文，代码原样保留。
+ */
+export function buildTranslateSystem(target: string): string {
+    return [
+        'You are a translation engine. Translate the input text.',
+        `If it is mainly Chinese, translate into ${target}; otherwise translate into Simplified Chinese.`,
+        'Keep Markdown structure, code blocks and inline code exactly as-is (never translate code).',
+        'Output ONLY the translation — no quotes, no explanations, no extra headings.',
+    ].join(' ')
+}
 
 /**
  * 消费一次流式生成，收齐 text-delta。what = 用于报错的产物名。
@@ -256,10 +323,20 @@ async function translateText(args: Record<string, unknown>): Promise<{ text: str
     const model = argString(args, 'model')
     if (text.trim() === '') throw new Error('没有可翻译的内容')
     if (llmStream === null) throw new Error('LLM 服务尚未就绪，请稍后重试')
+    // 目标语言每次现读（设置 · 通用 · 翻译语言）：中文 → 该语言，其它语言 → 简体中文。
+    const target = currentTranslateTarget()
+    // info 级（不是 debug）：debug 不落 app.log，而「翻译成了哪门语言」是用户能直接感知、
+    // 排查时第一个要看的字段 —— 一次翻译一条，量级可忽略。
+    log().info('[dasep-meta] 翻译', {
+        ...WHERE,
+        fn: 'translateText',
+        target,
+        chars: text.length,
+    })
     const stream = llmStream({
         provider,
         model,
-        system: TRANSLATE_SYSTEM,
+        system: buildTranslateSystem(target),
         messages: [{ role: 'user', content: [{ type: 'text', text }] }],
         maxTokens: 4096,
         signal: AbortSignal.timeout(120_000),

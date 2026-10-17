@@ -28,8 +28,11 @@
  */
 
 import { createDasepToolsController } from '../../dasep-core/dist/index.js'
-import { DASEP_TOOLS_CHANNEL, getDefaultLogger, logCatch } from 'dasep-common'
+import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, logCatch } from 'dasep-common'
 import type { DshToolsRequestEnvelope, DshToolsResponseEnvelope } from 'dasep-common'
+import { TableQueryError, queryTable } from '../data/table-query.ts'
+import type { TableQuery, TableQueryResult } from '../data/table-query.ts'
+import { executeApprovedTicket } from './dasep-approval-runner.ts'
 import { getApprovalTaskStore } from './dasep-approval-store.ts'
 
 export const name = 'dasep-tools'
@@ -56,6 +59,68 @@ const WHERE = { file: 'dasep-desktop/host/dasep-tools.ts', fn: 'apply' }
 
 /** 进程级默认 logger（⚠️ 惰性取用，理由见文件头「日志口径」）。 */
 const log = () => getDefaultLogger('dasep-tools')
+
+/* ── 本地扩展方法（不属于 dasep-core 的通用能力）────────────────────────────
+ *
+ * 为什么需要：全域数映的表格页（浏览器 realm）**没有**数据层，而工具的写操作发生在
+ * DSH 进程（`host/dasep-mock-connector.ts` 的 `STORE`）。若前端仍读自己那份 `fixture.rows`，
+ * 「审批通过后自动执行」写的是另一个进程的内存 ⇒ 用户回列表看不到变化。
+ *
+ * 故前端一律经本方法取行：与工具**同一个进程、同一份 `queryTable`、同一套授权/字段策略**。
+ * 接云端后这里换成上游查询，前端调用点不动。
+ * -------------------------------------------------------------------------- */
+
+const LOCAL_METHODS: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {
+  /** `table/query`：按 table 坐标取行（前端列表用；入参同 `dasep_table_list` 的查询部分）。 */
+  'table/query': async (args) => {
+    const table = typeof args.table === 'string' ? args.table : ''
+    const query: TableQuery = {
+      ...(Array.isArray(args.filter) ? { filter: args.filter as TableQuery['filter'] } : {}),
+      ...(args.orderBy !== undefined && args.orderBy !== null ? { orderBy: args.orderBy as TableQuery['orderBy'] } : {}),
+      ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+      ...(typeof args.offset === 'number' ? { offset: args.offset } : {}),
+    }
+    try {
+      return queryTable(table, query) satisfies TableQueryResult
+    } catch (error) {
+      if (error instanceof TableQueryError) throw new Error(`[${error.code}] ${error.message}`)
+      throw error
+    }
+  },
+}
+
+/**
+ * 裁决「通过」之后**立刻执行**该单据，把结果并进响应。
+ *
+ * 这是「审批通过后不用用户再发一次」的落点：`ticket-respond` 只改单据状态，
+ * 执行由 `effect-runner`（common）+ 本地执行器（runner）完成。
+ *
+ * 失败**不影响裁决结果**（单据已经是 approved）—— 只把失败原因作为 `effect` 回给前端。
+ */
+async function attachApprovalEffect(
+  result: unknown,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  const record = result !== null && typeof result === 'object' ? (result as Record<string, unknown>) : null
+  // 只处理「通过」：驳回不该有执行动作（runner 也会拒绝，但不必白跑一趟）
+  if (record === null || record.ok !== true || args.approve !== true) return result
+  const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : ''
+  if (taskId === '') return result
+  try {
+    const effect = await executeApprovedTicket(taskId)
+    return effect === undefined ? result : { ...record, effect }
+  } catch (error) {
+    logCatch(log(), { ...WHERE, fn: 'apply.attachApprovalEffect' }, error, { taskId })
+    return {
+      ...record,
+      effect: {
+        executed: false,
+        ok: false,
+        message: `审批已通过，但自动执行出错：${error instanceof Error ? error.message : String(error)}`,
+      },
+    }
+  }
+}
 
 /** 读取请求 body（JSON 信封；非 JSON / 超大限流返回 null）。 */
 function readBody(req: import('node:http').IncomingMessage): Promise<string | null> {
@@ -158,14 +223,20 @@ export function apply(ctx: unknown, config: Config = {}): void {
       const { rpcId, method, payload } = envelope
       // 信封 method 形如 `dasep/logs/uploadDay`；controller 方法表用 namespace 键 `logs/uploadDay`（不带 channel）
       const key = method.startsWith(`${TOOLS_CHANNEL}/`) ? method.slice(`${TOOLS_CHANNEL}/`.length) : method
-      const handler = (tools.methods as Record<string, unknown>)[key]
+      // 本地扩展优先（`table/query` 等需要 dasep-desktop 数据层的能力），其余交给 core 控制器
+      const handler = LOCAL_METHODS[key] ?? (tools.methods as Record<string, unknown>)[key]
       if (typeof handler !== 'function') {
         respond({ type: 'server-response', rpcId, result: { ok: false, error: { code: 'UNKNOWN_METHOD', message: `未知方法：${TOOLS_CHANNEL}/${key}`, details: {} } } })
         return
       }
       try {
         const result = await (handler as (args: Record<string, unknown>) => Promise<unknown>)(payload.args)
-        respond({ type: 'server-response', rpcId, result: { ok: true, value: result } })
+        // 审批「通过」后**立刻执行**该单据（不用用户再发一次）—— 结果并入同一响应
+        const value =
+          key === DASEP_TOOLS_METHODS.approvalTicketRespond
+            ? await attachApprovalEffect(result, payload.args)
+            : result
+        respond({ type: 'server-response', rpcId, result: { ok: true, value } })
       } catch (error) {
         // 能力实现已不抛；这里兜底（信封解析等外层异常）——落标准日志（error 级，自带调用栈 + 入参）
         logCatch(log(), { ...WHERE, fn: `apply.handler.${key}` }, error, {

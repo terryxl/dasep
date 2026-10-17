@@ -213,9 +213,13 @@ export function createApprovalTask(input: CreateApprovalTaskInput): CreatedAppro
         ...(input.amount === undefined ? {} : { amount: input.amount }),
         risk: input.risk,
         ...(argsSummary === undefined ? {} : { argsSummary }),
+        // ★ 完整入参（执行依据，不脱敏/不截断）—— 批准后由 runner 重放，见 ApprovalTask.args 注释
+        ...(input.args === undefined ? {} : { args: input.args }),
         ...(input.diff === undefined ? {} : { diff: input.diff }),
         ...(input.preview === undefined ? {} : { preview: input.preview }),
         status: 'pending',
+        // 新建单的乐观锁版本号（落库同值；`updateStatus` 要拿它做期望值）
+        revision: 0,
         approver: { resolved, spec },
         idempotencyKey,
         expiresAt,

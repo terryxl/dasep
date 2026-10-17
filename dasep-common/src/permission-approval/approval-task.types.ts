@@ -146,8 +146,19 @@ export interface ApprovalTask {
     business?: ApprovalTaskBusiness
     amount?: { value: number; currency: string }
     risk: RiskLevel
-    /** 入参摘要（**脱敏后**；敏感参数按 L4 处理） */
+    /** 入参摘要（**脱敏后**；敏感参数按 L4 处理）—— 只给审核卡展示，**不可用于重放** */
     argsSummary?: string
+    /**
+     * ★ 原始入参（**完整、未截断**）—— 审核通过后**自动执行**被拦动作的唯一依据。
+     *
+     * 为什么不复用 `argsSummary`：它按 `DEFAULT_ARGS_SUMMARY_LIMIT` 截断（500 字），
+     * 截断后的 JSON 解析不出来；而重放要求逐字还原入参。
+     *
+     * ⚠️ 与 `argsSummary` 的脱敏口径**故意相反**：本字段是执行依据，脱敏就执行不了。
+     * 故调用方只应对「可安全重放」的动作提供它（入参含凭据类字段时不要提供，
+     * 执行侧会退化成「需人工在原系统执行」，见 `host/dasep-approval-runner.ts`）。
+     */
+    args?: unknown
     /** 变更前后差异（修改类） */
     diff?: { before: string; after: string }
     /** 预览（导出类：前 N 行 / 文件摘要） */
@@ -155,6 +166,17 @@ export interface ApprovalTask {
 
     /* ── ④ ★ 跨天 + 幂等 + 裁决（本模型新增的部分）──────────────────────────── */
     status: ApprovalTaskStatus
+    /**
+     * ★ 乐观锁版本号（落库列 `revision`；每次状态推进 / 消费 `+1`）。
+     *
+     * `IApprovalTaskStore.updateStatus(taskId, patch, expectedRevision)` 的第三个参数
+     * 就是它 —— **审批中心必须先 `get()` 拿到当前值再裁决**，否则恒返回 `false`
+     * （并发裁决只胜一次）。
+     *
+     * 2026-10-17 补：此前该列只存在于表结构、没在领域对象上透出 ⇒ 调用方拿不到
+     * `expectedRevision`，`updateStatus` 实际上**无法被正确调用**（审批通过动作死路）。
+     */
+    revision: number
     /**
      * 解析后的审核人（`ApproverSpec` 求值结果）。
      * ⚠️ **`resolved` 为空数组 ⇒ 未配置审核人 ⇒ fail-closed + 高优提示管理员**

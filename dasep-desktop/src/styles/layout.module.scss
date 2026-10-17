@@ -1025,7 +1025,9 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 2px 2px 4px;
+  // 左内边距对齐工作空间会话行（.ws-body = margin-left 14 + padding-left 8），
+  // 否则置顶会话贴着卡片左缘，与下面工作空间里的对话不在一条竖线上。
+  padding: 2px 2px 4px 22px;
   max-height: 180px;
   overflow-y: auto;
   scrollbar-gutter: stable;

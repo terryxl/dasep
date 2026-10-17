@@ -145,6 +145,11 @@ const DASEP_HOST_PLUGINS = [
   // 薄桥（host/dasep-connector-bridge.ts）re-export connector-core 的 apply；host MiniContext 无
   // ctx.tools → 安全 no-op，工具注册只在 DSH 发生。见 dasep-connector-core/src/tool-bridge.ts。
   { id: 'dasep-connector-bridge', file: 'dasep-connector-bridge.ts' },
+  // 业务表两级工具（查询 / 导出）：`#表单名` 引用之后模型唯一的取数出口。
+  // 工具面刻意只有两个（一表一工具会撑爆上下文），授权由工具内部按 `${table}.list` 求值。
+  // 数据源在 data/table-query.ts（mock 假数据）；接云端只换那里的取数，工具定义不变。
+  // 见 dasep-desktop/host/dasep-mock-connector.ts。
+  { id: 'dasep-mock-connector', file: 'dasep-mock-connector.ts' },
   // 云链接状态只读桥：/api/dasep-cloud/*（channel=dasep-cloud，方法 status）。
   // 「连上 SaaS 了吗」的真源在 **dasep-host 进程**（登录态 + 全局 HTTP 客户端），
   // 而本 DSH 进程读不到那边内存 → 由 dasep-host 周期写公告板（host/cloud-link.ts →

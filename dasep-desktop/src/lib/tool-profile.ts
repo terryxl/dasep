@@ -13,6 +13,8 @@
  *
  * ✅ 负向否定规则：命中否定短语，即使匹配到升级关键词，也不升级到 strong。
  */
+import { DATA_TOOL_IDS } from './dasep-table-tools.ts'
+
 /** 工具档 id。 */
 export type ToolProfileId = 'light' | 'strong'
 /** auto 路径只会下发这两个具体 effort；手动路径可下任何模型支持的档（见 §七.2.1 映射表）。 */
@@ -50,6 +52,10 @@ export const LIGHT_TOOL_IDS = [
     // 而办公任务（检索/整理）不需要它；移除后模型从源头看不到该工具，不再出现
     // 「为什么又调用 todo_write」。not-found 兜底仍在（幻觉调用会被拦 + 按轮计数）。
     'ask_user_question', 'present', // 交互类（提问 / 展示）
+    // 业务表两级工具（2026-10-17）：`#表单名` 引用之后的**唯一**取数 / 落盘出口。
+    // 必须留在 light：引用提问是最高频路径，模型看不到工具就等于引用无效
+    // （症状：收到 <mcp> 块却只能回「我无法访问这张表」）。见 `lib/dasep-table-tools.ts`。
+    ...DATA_TOOL_IDS,
 ] as const
 export type LightToolId = (typeof LIGHT_TOOL_IDS)[number]
 /** 轻量档（默认）：5 核心工具 + low。 */

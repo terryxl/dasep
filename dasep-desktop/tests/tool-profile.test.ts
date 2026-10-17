@@ -139,10 +139,16 @@ test('档位 id 与 effort 取值正确', () => {
     assert.equal(STRONG_PROFILE.id, 'strong')
     assert.equal(STRONG_PROFILE.effort, 'high')
     // 2026-10-16 办公场景：light 核心集 = 文件五件套 + 办公高频（看图/web 检索/交互，todo 已移除）。
+    // 2026-10-17 追加业务表四个工具：读（list）/ 落盘（export）/ 写（update / delete）。
+    // 引用提问是最高频路径，两读必须常驻；**写两个也必须在** —— 引用一条数据后最常见的
+    // 追问就是「改一下 / 删掉」，模型看不见工具就只能回「我无法操作」，链路在提示词前断掉。
+    // 可见即可调（一致性铁律）：矩阵里 light 档没配 deny，写操作的管控在业务审批（建单）。
     assert.deepEqual([...LIGHT_TOOL_IDS], [
         'read', 'write', 'edit', 'glob', 'grep',
         'read_image', 'web_search', 'web_fetch',
         'ask_user_question', 'present',
+        'dasep_table_list', 'dasep_export_xlsx',
+        'dasep_table_update', 'dasep_table_delete',
     ])
 })
 

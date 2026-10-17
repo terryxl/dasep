@@ -278,9 +278,7 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--surface-line) transparent;
-  // 短消息（「你好」两个字的气泡）上下留白偏大：压一压纵向 padding 与行高，
-  // 横向不动（左右呼吸感保留）。长正文靠 max-height + 滚动兜底，不受影响。
-  padding: 5px 12px;
+  padding: 6px 12px 0px 12px;
   line-height: 1.5;
 }
 
@@ -1508,6 +1506,32 @@
   height: 12px;
   flex-shrink: 0;
 }
+// tip 气泡：data-tip 是逐选择器写的（见 .quoteCard[data-tip] 同款），没有这条就什么都不显示
+.formRefChip {
+  position: relative; // 气泡的定位基准
+}
+.formRefChip[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 30;
+}
+.formRefChip[data-tip]:hover::after {
+  opacity: 1;
+}
 
 // ---- 引用回复：用户消息上方的引用卡（点击跳回被引用的原消息）----
 // 引用关系编码在消息文本里（DSH 无原生引用片，见 components/chat/quoteCodec.ts），
@@ -1530,6 +1554,15 @@
 .quoteCard:hover {
   border-left-color: var(--text-3);
   background: var(--surface-hover);
+}
+// 外部引用的静态卡（全域数映带过来的选中行）：没有「跳回原消息」这个动作，
+// 不给手型光标、不吃 hover —— 视觉上就和可跳转的引用卡区分开。
+.quoteCardStatic {
+  cursor: default;
+  &:hover {
+    border-left-color: var(--surface-line);
+    background: var(--surface);
+  }
 }
 .quoteCardHead {
   display: inline-flex;

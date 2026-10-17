@@ -271,3 +271,16 @@ export function splitQuote(text: string): { quote: QuoteInfo | null; body: strin
 export function stripQuote(text: string): string {
     return splitQuote(text).body
 }
+
+/**
+ * 来源抬头的**展示形态**：落库 / 写进 `src` 的是紧凑写法
+ * `全域数映·用友 ERP·凭证管理`（与 `<mcp src>` 同一种），界面上一行里读起来太挤 ⇒
+ * 展示层把分隔符换成「 · 」并去掉空段。**只影响显示**，改不到已落库的文本。
+ */
+export function quoteDisplayLabel(label: string): string {
+    return label
+        .split('·')
+        .map((part) => part.trim())
+        .filter((part) => part !== '')
+        .join(' · ')
+}

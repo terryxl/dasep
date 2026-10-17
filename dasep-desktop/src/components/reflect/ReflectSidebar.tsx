@@ -39,6 +39,8 @@ function leafQuotePayload(
       data,
     },
     form: { title: leaf.title },
+    // 引用抬头中间那段「三方系统名」（树节点自带，无需再查目录）
+    extra: { systemName: sys.instanceName },
   };
 }
 

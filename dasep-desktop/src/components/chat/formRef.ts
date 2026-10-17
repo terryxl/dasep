@@ -13,13 +13,16 @@
  * DSH 的 `session/prompt` 只接受 `text` / `image` / `file` 三种片，**没有「引用了哪张表单」**
  * 这种片 ⇒ 引用关系只能随文本一起提交。格式（产品指定，别随手改）：
  *
- *     <mcp from="external" src="全域数映·凭证管理" data='{"system":"yonyou-prod","kind":"mcp","module":"yonyou-gl","form":"voucher"}'>
+ *     <mcp from="external" src="全域数映·凭证管理" table="yonyou-prod.voucher" data='{"system":"yonyou-prod","kind":"mcp","module":"yonyou-gl","form":"voucher"}'>
  *     凭证管理
  *     </mcp>
  *     (引用自全域数映·凭证管理，内容随本条提问一并给出，不在本会话历史里)
  *
  * `data` 的三段码与权限目录 / 工具名同源：`system` = `connectorId`、`module` = `moduleId`、
  * `form` = `entity ?? businessId`（由数据层 `data/reflect.ts#formRefs()` 产出）。
+ * `table` 属性 = `${system}.${form}` —— 它是 `dasep_table_list` / `dasep_export_xlsx` 的
+ * `table` 入参（= `OperationDescriptor.toolId` 去掉 `.list`）。**块里直接给坐标**，
+ * 模型不用自己拼、也不会拼错（2026-10-17 加）。
  * 属性转义复用 `quoteCodec.ts` 那一套 —— 两条链路（`<quote>` / `<mcp>`）写出来的标签
  * 必须是同一种口味，别各写一份。
  *
@@ -144,9 +147,14 @@ function hintOf(sourceLabel: string): string {
 /** 一枚引用的完整提交形态（块 + 提示行）。 */
 function blockOf(ref: FormRef): string {
     const src = escapeAttr(ref.sourceLabel)
+    // ★ `table` = `${system}.${form}` = `OperationDescriptor.toolId` 去掉 `.list`
+    //   （见 `permission-catalog.ts#toolIdOf`）。它就是 `dasep_table_list` 的 `table` 入参 ——
+    //   **模型不必自己拼、也不必猜**：块里给什么，工具就吃什么。
+    //   刻意不加新字段到 `data` 里（同一条信息写两遍必漂移），这里由三段码直接推出。
+    const table = escapeAttr(`${ref.data.system}.${ref.data.form}`)
     // `data` 单引号定界：JSON 内部全是双引号，这样编码结果零 `&quot;`（见 quoteCodec 同名字段）
     const data = escapeDataAttr(JSON.stringify(ref.data))
-    return `<mcp from="external" src="${src}" data='${data}'>\n${ref.title}\n</mcp>\n${hintOf(ref.sourceLabel)}`
+    return `<mcp from="external" src="${src}" table="${table}" data='${data}'>\n${ref.title}\n</mcp>\n${hintOf(ref.sourceLabel)}`
 }
 
 /**

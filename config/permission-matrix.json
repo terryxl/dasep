@@ -48,7 +48,10 @@
     "jobs": ["job_output", "job_list", "job_kill"],
     "goal": ["get_goal", "create_goal", "update_goal"],
     "interactive": ["ask_user_question", "todo_write", "present", "skill"],
-    "pluginAdmin": ["plugin_manager"]
+    "pluginAdmin": ["plugin_manager"],
+    "dasepData": ["dasep_table_list"],
+    "dasepExport": ["dasep_export_xlsx"],
+    "dasepDataWrite": ["dasep_table_update", "dasep_table_delete"]
   },
 
   "commandClasses": {
@@ -126,7 +129,10 @@
         "jobs": "allow",
         "goal": "allow",
         "interactive": "allow",
-        "pluginAdmin": "deny"
+        "pluginAdmin": "deny",
+        "dasepData": "allow",
+        "dasepExport": "hide",
+        "dasepDataWrite": "hide"
       },
       "commands": {
         "default": "deny",
@@ -159,7 +165,10 @@
         "jobs": "allow",
         "goal": "allow",
         "interactive": "allow",
-        "pluginAdmin": "ask"
+        "pluginAdmin": "ask",
+        "dasepData": "allow",
+        "dasepExport": "allow",
+        "dasepDataWrite": "allow"
       },
       "commands": {
         "default": "allow",
@@ -192,7 +201,10 @@
         "jobs": "allow",
         "goal": "allow",
         "interactive": "allow",
-        "pluginAdmin": "ask"
+        "pluginAdmin": "ask",
+        "dasepData": "allow",
+        "dasepExport": "allow",
+        "dasepDataWrite": "allow"
       },
       "commands": {
         "default": "allow",
