@@ -44,8 +44,8 @@ export function fixtureOfBusiness(businessId: string | undefined): RfFormFixture
 
 /**
  * 列表「通用默认」——所有动态生成的列表都自带，业务布局可显式覆盖。
- * 多选 + 「引用提问 / 引用回复」是平台级能力，不写在具体业务里，也**不受表单能力闸门约束**。
- * 「引用提问」→ 新建会话窗口；「引用回复」→ 当前激活会话（见 store/quoteAsk.ts 的 `target`）。
+ * 多选 + 「引用提问」是平台级能力，不写在具体业务里，也**不受表单能力闸门约束**。
+ * 「引用提问」→ 新建会话窗口（`store/quoteAsk.ts`；「引用回复」已移除）。
  */
 const DEFAULT_BATCH_ACTIONS: readonly ActionConfig[] = [
     { id: 'quote', label: '引用提问', kind: 'call', icon: 'reply' },

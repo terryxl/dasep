@@ -27,6 +27,8 @@ import { errorFields, uiLogger } from "../../services/log.ts";
 import { splitQuote, type QuoteInfo, type QuoteRef } from "./quoteCodec";
 // 输入框 `#` 选中的业务系统表单：提交时编码成 `<mcp>` 块，这里拆出来渲染成一枚标签。
 import { splitFormRefs, stripFormRefs } from "./formRef";
+// 复制时把表单标签还原成人话 `#表单名`（与输入框草稿同语法；含空白的标题要带引号）
+import { formatViewRef } from "./hash-menu.model";
 // `@路径` 引用行 = 「附件」形态（`@` + 可访问的文件）：展示时从正文里拆出来，
 // 与上传附件同排显示（见下方的 UserAttachmentList），不再铺成正文文字。
 import { splitFileRefs } from "./at-menu.model";
@@ -1034,8 +1036,13 @@ const MessageRow = memo(function MessageRow({
   const copy = () => {
     // 复制「当前显示的那一份」——看译文时复制译文，看原文时复制原文。
     const showingTrans = showTrans && translation !== null ? "translation" : "original";
-    // 原文取「剥离引用块 / 表单引用块后的正文」：两者都是单独渲染的，复制不该带上编码标签。
-    const text = showingTrans === "translation" && translation !== null ? translation : stripFormRefs(parsed.body);
+    // 原文取「剥离引用块后的正文」：引用卡是单独渲染的，复制不该带上编码标签。
+    // 但**表单标签不能整个丢**（它也是单独渲染的）：先还原成人话 `#表单名` 前置
+    // （与输入框草稿同形态），否则带标签的提问复制出来只剩正文，引用关系就没了。
+    const raw = showingTrans === "translation" && translation !== null ? translation : parsed.body;
+    const body = stripFormRefs(raw);
+    const tokens = formRef.refs.map((r) => formatViewRef(r.title));
+    const text = tokens.length > 0 ? `${tokens.join(" ")} ${body}` : body;
     navigator.clipboard?.writeText(text).then(
       () => {
         setCopied(true);

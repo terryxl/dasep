@@ -278,6 +278,10 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--surface-line) transparent;
+  // 短消息（「你好」两个字的气泡）上下留白偏大：压一压纵向 padding 与行高，
+  // 横向不动（左右呼吸感保留）。长正文靠 max-height + 滚动兜底，不受影响。
+  padding: 5px 12px;
+  line-height: 1.5;
 }
 
 // 思考过程块：灰色斜体、可折叠（details），位于正式回复上方
