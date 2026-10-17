@@ -11,10 +11,13 @@ import type {
     ApprovalPendingArgs,
     ApprovalRespondArgs,
     ApprovalRespondResult,
+    ApprovalTicketListArgs,
+    ApprovalTicketListResult,
     DasepLogEntry,
     DasepLogWriteArgs,
     DasepLogWriteResult,
     GetLogLevelResult,
+    IApprovalTaskStore,
     ILogger,
     OpenFileAtLineArgs,
     OpenFileAtLineResult,
@@ -41,6 +44,12 @@ export interface DasepToolsControllerOptions {
     configDir?: string
     /** 日志器（未提供回落 console）。 */
     logger?: ILogger
+    /**
+     * 业务审核单 DAO 取用器（**惰性**：每次调用时读，未就绪返回 null）。
+     * 由 dasep-desktop/host/dasep-tools.ts 装配时传入 `getApprovalTaskStore`；
+     * 未提供 = approval/ticket-list 报「未初始化」（不挂死其它方法）。
+     */
+    getApprovalTaskStore?: () => IApprovalTaskStore | null
 }
 
 export interface DasepToolsController {
@@ -58,6 +67,7 @@ export interface DasepToolsController {
         [DASEP_TOOLS_METHODS.setSandboxMode]: (args: { mode: string }) => Promise<{ ok: boolean; mode: string }>
         [DASEP_TOOLS_METHODS.approvalPending]: (args: ApprovalPendingArgs) => Promise<readonly ApprovalAskView[]>
         [DASEP_TOOLS_METHODS.approvalRespond]: (args: ApprovalRespondArgs) => Promise<ApprovalRespondResult>
+        [DASEP_TOOLS_METHODS.approvalTicketList]: (args: ApprovalTicketListArgs) => Promise<ApprovalTicketListResult>
     }
 }
 
@@ -183,6 +193,20 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                 return { ok: false, consumed: false, error: '该授权请求已超时或已回应' }
               }
               return { ok: true, consumed: true }
+            },
+            // 查询业务审核单（跨天落盘，ApprovalTask；前端任务展示 / 等待轮询）。
+            // 能力在 dasep_approval_task 表（host/dasep-approval-store 持有的 DAO）；
+            // 省略 sessionId = 全部待审（任务中心汇总）。惰性过期由 DAO 读时完成。
+            [DASEP_TOOLS_METHODS.approvalTicketList]: async (args) => {
+              const store = opts.getApprovalTaskStore?.()
+              if (store === null || store === undefined) {
+                // 审批单存储未就绪：明确报错（前端显示「审批服务未就绪」），不静默返回空表。
+                throw new Error('[dasep-tools] 审批单存储未初始化（dasep-approval-store 未就绪）')
+              }
+              const sessionId = typeof args?.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
+              const tickets = sessionId === undefined ? await store.listPending() : await store.listBySession(sessionId)
+              logger.debug(`[dasep-tools] approval/ticket-list 返回 ${tickets.length} 条（session=${sessionId ?? '*'})`)
+              return { tickets }
             },
             /**
              * 前端日志落盘（WebView 唯一的落盘通道）。

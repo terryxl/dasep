@@ -508,4 +508,6 @@ export const CURRENT_SCOPE = {
     departmentPath: ['dept-hq', 'dept-finance'],
     userId: 'user-chenwei',
     userName: '陈伟',
+    roles: ['finance-operator'],
+    teamIds: ['team-finance'],
 } as const satisfies PermissionScope

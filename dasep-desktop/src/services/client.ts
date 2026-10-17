@@ -35,7 +35,7 @@ import type { ReadAttachmentResult } from 'dasep-common'
 import type { OpenFileAtLineResult } from 'dasep-common'
 import type { ReadLocalFileResult } from 'dasep-common'
 import type { SessionMetaRow, MessageMetaRow } from 'dasep-common'
-import type { ApprovalAskView, ApprovalRespondResult } from 'dasep-common'
+import type { ApprovalAskView, ApprovalRespondResult, ApprovalTicketListResult } from 'dasep-common'
 // 任务中心线上契约（与 host/task-center/dasep-job-bridge.ts 字符串镜像，见 types.ts 末段）。
 import type {
   CloudLinkStatus,
@@ -636,6 +636,8 @@ export interface DasepClient {
   approvalPending(sessionId?: string): Promise<readonly ApprovalAskView[]>
   /** 回应一次授权问答：授权（true）→ 本回合写/命令放行；禁止（false）→ 本回合停止询问。 */
   approvalRespond(id: string, allow: boolean): Promise<ApprovalRespondResult>
+  /** 查询业务审核单（跨天落盘；省略 sessionId = 全部待审，任务中心汇总）。 */
+  approvalTicketList(sessionId?: string): Promise<ApprovalTicketListResult>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -966,6 +968,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<ApprovalRespondResult>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalRespond}`,
         { args: { id, allow } },
+      ),
+    approvalTicketList: (sessionId?: string) =>
+      caller.call<ApprovalTicketListResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalTicketList}`,
+        { args: { ...(sessionId ? { sessionId } : {}) } },
       ),
   }
 }

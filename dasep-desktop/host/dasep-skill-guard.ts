@@ -39,6 +39,8 @@ import { installLoopBreaker } from '../../dasep-plugins/asset-authorization/dase
 import { installToolHiding } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/tool-hiding.ts'
 import { installTurnGrants } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/turn-grants.ts'
 import { getDefaultLogger, logCatch } from 'dasep-common'
+import { fetchUserPermissionSnapshot } from '../data/permission-snapshot.ts'
+import { getApprovalTaskStore } from './dasep-approval-store.ts'
 
 export const name = 'dasep-skill-guard'
 
@@ -97,7 +99,12 @@ function mountToolHiding(ctx: unknown): void {
  * `ctx` 是 DSH 注入的 cordis Context，结构化断言仅取用到的面。
  */
 export function apply(ctx: unknown): void {
-  installSkillGuard(ctx as never)
+  // 业务审批门依赖注入：mock 快照（data/permission-snapshot.ts）+ 审批单 DAO
+  // （dasep-approval-store 单例；两者均惰性取用，启动时序无关）。
+  installSkillGuard(ctx as never, {
+    fetchPermissionSnapshot: () => fetchUserPermissionSnapshot(),
+    getApprovalTaskStore,
+  })
   installLoopBreaker(ctx)
   installTurnGrants(ctx)
   mountToolHiding(ctx)

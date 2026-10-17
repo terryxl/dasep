@@ -63,7 +63,8 @@ const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
  * 存储同样是 config.yml 的顶层键（`defaultPermission`），但**读写入口不在 store 目录**：
  * 它落在 `hooks/useSessionPermission.ts` —— 那个模块本来就是聊天侧读/切档位的唯一来源，
  * 设置页与聊天侧共用一份，避免同一配置出现两个来源。
- * 语义：进会话时取本值；聊天窗里临时切档只对**本次打开**生效，下次进来仍取本值。
+ * 语义：新建窗口时取本值作初始档；聊天窗里切档不写回本值，但在**本次运行内**该手选值
+ * 优先于本值（每次提问都按聊天窗显示的档下发），重开应用后才重新从本值起步。
  *
  * 「聊天历史文档展示模式」（显示卡片第 4 行，2026-10-15 加）= 模型回复里本地文档的
  * 呈现方式：预览模式为文档卡片（图片 / Markdown 可展开），文本模式为原始路径文字。
@@ -332,13 +333,14 @@ export default function GeneralSettings() {
 
         <section className={styles.card}>
           <div className={styles.gt}>工作空间</div>
-          {/* 默认操作权限：**卡片第一行**。新建窗口 / 打开已有对话时，输入框下方「授权」的初始档位。
-              聊天窗内切档只活到「本次打开」（不写这里），下次进来仍取本值 —— 见 hooks/useSessionPermission。 */}
+          {/* 默认操作权限：**卡片第一行**。新建窗口时输入框下方「授权」的初始档位。
+              聊天窗内切档只活到「本次运行」（不写这里）—— 但一旦在聊天窗切过，之后每次提问
+              都以那里显示的档为准（重开应用才回到本值），见 hooks/useSessionPermission 的「档位优先级」。 */}
           <div className={styles.row}>
             <div className={styles.rowMain}>
               <div className={styles.lb}>默认操作权限</div>
               <div className={styles.ds}>
-                新建窗口或打开已有对话时，输入框下方「授权」的初始档位；在聊天窗里临时切换只对本次打开生效，下次进来仍取这里。
+                新建窗口时，输入框下方「授权」的初始档位。在聊天窗里切换不会写回这里，但本次运行内每次提问都以聊天窗显示的档为准；重开应用后回到本值。
               </div>
             </div>
             <div className={styles.val}>

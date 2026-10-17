@@ -1853,6 +1853,37 @@
 .toolCardHead .toolCardPhase-interrupted {
   color: #94a3b8;
 }
+/* 业务审批拦截（HITL）：待审批态 —— 琥珀色，区别于红色失败 */
+.toolCardHead .toolCardPhase-approval {
+  color: #b45309;
+}
+.toolCard-approval {
+  border-left-color: #f59e0b;
+}
+.toolCardResult-approval {
+  border-left-color: #f59e0b;
+}
+.toolCardApprovalBanner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #b45309;
+  font-size: 12px;
+}
+.toolCardApprovalIcon {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.toolCardApprovalReason {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
 .toolCardCaret {
   flex-shrink: 0;
   display: inline-flex;

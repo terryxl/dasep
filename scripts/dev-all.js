@@ -137,6 +137,10 @@ const DASEP_HOST_PLUGINS = [
   // 只读档授权问答 answerer（`approval/request` 瀑布 → approval-store pending → 前端授权条）。
   // 与 skill-guard 同进程（carrier 是 agent scope），见 dasep-desktop/host/dasep-approval.ts。
   { id: 'dasep-approval', file: 'dasep-approval.ts' },
+  // 业务审核单存储（dasep_approval_task 表 + DAO 单例）：与 dasep-meta 同库（~/.dasep/dsh/
+  // storages/sqlite/main.db），只建 dasep_ 前缀表。不挂 RPC —— dasep-tools（frontend overlay）
+  // 经 approval/ticket-list 惰性读它（getApprovalTaskStore()，每次调用时取，不依赖激活顺序）。
+  { id: 'dasep-approval-store', file: 'dasep-approval-store.ts' },
   // 连接器 tool bridge：把 connector-core 的「action → DSH Agent 工具」挂进 DSH（T1/T7/T8 落地点）。
   // 薄桥（host/dasep-connector-bridge.ts）re-export connector-core 的 apply；host MiniContext 无
   // ctx.tools → 安全 no-op，工具注册只在 DSH 发生。见 dasep-connector-core/src/tool-bridge.ts。

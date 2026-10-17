@@ -28,7 +28,7 @@ import { describeRpcError } from "../../services/rpcMessages.ts";
 import { getModelSelection } from "../../store/modelStore";
 import { collectChainEnabled } from "../../store/thinkingChainStore";
 import { acquireSlot, releaseSlot, startLeaseRenewal } from "../../store/gateAdmission";
-import { syncPermissionToSession } from "../../hooks/useSessionPermission";
+import { pushPermissionMode, syncPermissionToSession } from "../../hooks/useSessionPermission";
 import { useWorkspace } from "../../hooks/useWorkspace";
 import type { ProjectionEvent } from "./projection/chatProjection";
 import { toast } from "../../store/toastStore";
@@ -1428,6 +1428,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       const snapshotApplied = cursorRef.current >= 0;
       const isFirstQuestion = createdNow || (snapshotApplied && durableRef.current.length === 0);
       let sid = activeId;
+      // ★ 每次提问前都按「输入框下面选定的档」重推一次 Node 侧 store。
+      // 提示词里的 `Current permission:` 与 skill-guard 的拦截都读这个**进程级单例**，
+      // 别的窗口/会话切档、DSH 重启都会让它漂移；只在建会话时推一次不够 —— 那种做法会让
+      // 第二问开始又用回别的值。这里每轮推一次，口径统一成「屏幕上显示什么，就用什么」。
+      await pushPermissionMode();
       if (!sid) {
         sid = await createSessionOnce();
         if (!sid) return false;

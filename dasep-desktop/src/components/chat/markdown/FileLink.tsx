@@ -116,6 +116,8 @@ type LoadState = "idle" | "loading" | "ready" | "error" | "tooLarge";
  * - 图片：展开后直接显示图片，点击图片即用系统应用打开（无蒙层 / lightbox）；
  * - md：展开后显示文本内容，标题仍可点击收起，保留「打开文件」与「打开所在目录」；
  * - 其他类型（pdf/zip/xlsx/pptx/...）：不可预览，仅图标 + 名称 + 打开/打开目录；
+ * - ★ **先探存在再渲染**（所有类型）：读不到（不存在/不是文件）一律回退纯文本路径，
+ *   不存在的文件绝不出卡片 —— 模型会幻觉出不存在的路径，卡片必须是「文件真在」的承诺；
  * - 读取失败 / 超限时卡片内展示状态，不污染正文。
  */
 function FileLink({ href }: { href: string }) {
@@ -137,9 +139,11 @@ function FileLink({ href }: { href: string }) {
   }, [ext]);
   const canPreview = kind === "image" || kind === "md";
 
-  // 仅可预览类型需要拉取内容；其他类型只展示静态卡片，不发 RPC。
+  // ★ 所有类型都要先探一次文件（2026-10-17 修）：以前 other 类型（txt/pdf/zip/...）不发 RPC、
+  //   直接渲染卡片 —— 模型提到一个不存在的路径也会变成可点击卡片，点「打开」必然失败。
+  //   现在一律 readLocalFile：ok=false（不存在/不是文件/读失败）→ 整卡回退成纯文本路径；
+  //   ok=true 才显示卡片（other 类型后端不回 base64，成本只是一次 stat 级 RPC + 结果缓存）。
   useEffect(() => {
-    if (!canPreview) return;
     let alive = true;
     setState("loading");
     setFile(null);
@@ -151,7 +155,7 @@ function FileLink({ href }: { href: string }) {
       setState("ready");
     });
     return () => { alive = false; };
-  }, [abs, canPreview]);
+  }, [abs]);
 
   /** 在文件管理器里打开所在目录（动作实现与用户消息侧附件 chip 共用，见 fileActions）。 */
   const onReveal = async () => {
@@ -211,8 +215,9 @@ function FileLink({ href }: { href: string }) {
 
   const frontIcon = fileFrontIcon(name);
 
-  // 文件不存在或读取失败：直接回退为普通字符串，不显示卡片。
-  if (canPreview && state === "error") {
+  // 文件不存在 / 不是文件 / 读取失败：任何类型都直接回退为普通字符串，不显示卡片
+  // （★ 不再限定 canPreview —— other 类型此前漏检，不存在的路径也会渲染成卡片）。
+  if (state === "error") {
     return <span>{parsed.path}</span>;
   }
 
@@ -266,11 +271,6 @@ function FileLink({ href }: { href: string }) {
       {kind === "image" && !collapsed && (
         <span className={md.ifcBody}>
           {state === "loading" && <span className={md.ifcStatus}>加载中…</span>}
-          {state === "error" && (
-            <span className={md.ifcStatus} title={file?.error ?? ""}>
-              读取失败{file?.error ? `（${file.error.slice(0, 60)}）` : ""}
-            </span>
-          )}
           {state === "tooLarge" && <span className={md.ifcStatus}>文件过大，请点击「打开文件」</span>}
           {state === "ready" && imageSrc && (
             <img
@@ -291,11 +291,6 @@ function FileLink({ href }: { href: string }) {
       {kind === "md" && !collapsed && (
         <span className={md.ifcBody}>
           {state === "loading" && <span className={md.ifcStatus}>加载中…</span>}
-          {state === "error" && (
-            <span className={md.ifcStatus} title={file?.error ?? ""}>
-              读取失败{file?.error ? `（${file.error.slice(0, 60)}）` : ""}
-            </span>
-          )}
           {state === "tooLarge" && <span className={md.ifcStatus}>文件过大，请点击「打开文件」</span>}
           {state === "ready" && textPreview && (
             <div className={md.ifcTextWrap}>

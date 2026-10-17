@@ -12,6 +12,8 @@
  *  3. DSH 插件薄装配（已存在，无需改）；页面 client.ts 加方法。
  */
 
+import type { ApprovalTask } from '../permission-approval/approval-task.types.ts'
+
 /** 工具 API 的 channel 命名空间（独立于官方 session/workspace/settings 等）。 */
 export const DASEP_TOOLS_CHANNEL = 'dasep' as const
 
@@ -62,6 +64,8 @@ export const DASEP_TOOLS_METHODS = {
     approvalPending: 'approval/pending',
     /** 回应一次授权问答（前端点「授权 / 禁止操作」）。 */
     approvalRespond: 'approval/respond',
+    /** 查询业务审核单（跨天落盘，`ApprovalTask`；前端任务展示 / 等待轮询用）。 */
+    approvalTicketList: 'approval/ticket-list',
 } as const
 
 /** logs/uploadDay 请求参数（信封 payload.args）。日期支持 2026-10-07 / 2026-10-7 / 2026/10/7。 */
@@ -192,6 +196,24 @@ export interface ApprovalRespondResult {
     consumed: boolean
     /** 未消费原因（仅 ok=false 时给）。 */
     error?: string
+}
+
+/* ── approval/ticket-list：业务审核单（跨天落盘，§6.5 ApprovalTask）───────────
+ * 闸门判定为 approve → 建单落盘（dasep_approval_task）→ 回合正常结束 →
+ * 前端轮询本方法取到单据 → 任务展示 / 等待审批（pending 持续可见）。
+ * 与 approval/pending（回合内内存授权条）**是两回事**：共用 UI，模型不合并。
+ * ------------------------------------------------------------------------- */
+
+/** approval/ticket-list 请求参数（可只取某会话；省略 = 全部待审，任务中心汇总）。 */
+export interface ApprovalTicketListArgs {
+    /** 只查该会话的单据；省略 = 全部待审。 */
+    sessionId?: string
+}
+
+/** approval/ticket-list 结果。 */
+export interface ApprovalTicketListResult {
+    /** 单据列表（按 `askedAt` 倒序；含已裁决 / 已过期，前端按状态渲染）。 */
+    tickets: readonly ApprovalTask[]
 }
 
 /* ── fs/readAttachment：读取 DSH 附件内容（附件卡片预览 / 打开所在目录） ───────── */

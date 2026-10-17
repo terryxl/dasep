@@ -68,6 +68,23 @@ function truncateClusters(text: string, max: number): string {
   return clusters.slice(0, max - 1).join("") + "…";
 }
 
+/**
+ * 业务审批拦截识别：闸门判定为 approve 时返回 `{ kind:'deny', reason:'已提交人工审核
+ * （单号 AP-…）…' }` —— 工具节点表现为 error，但语义是「已挂起等审批」，不是失败。
+ * 解析结果文本里的单号 → 卡片显示「待审批」状态（琥珀色横幅）而非红色失败。
+ */
+const APPROVAL_HOLD_RE = /已提交人工审核（单号 (AP-\d{8}-\d{4})）/;
+
+export interface ApprovalHoldInfo {
+  ticketCode: string;
+}
+
+export function parseApprovalHold(resultText: string): ApprovalHoldInfo | null {
+  if (!resultText) return null;
+  const m = APPROVAL_HOLD_RE.exec(resultText);
+  return m === null ? null : { ticketCode: m[1] as string };
+}
+
 /** 人话摘要：按字段优先级取 + 空白合并 + 160 字素簇截断。 */
 export function toolSummary(argsRaw: string): string {
   const s = summarizeToolArgs(argsRaw);
@@ -107,6 +124,11 @@ function ToolCard({ tool, mode, active = false }: ToolCardProps) {
   const summary = toolSummary(tool.argsRaw);
   // auto 档 not-found 兜底结果带哨兵前缀（内部标记），展示时剥离，避免把内部标记暴露给普通用户。
   const toolResultText = stripSentinel(tool.resultText);
+  // 业务审批拦截（HITL）：工具被挂起等人工审核 → 状态显示「待审批」而非红色失败。
+  const approvalHold = parseApprovalHold(toolResultText);
+  const shownPhase = approvalHold
+    ? { label: "待审批", icon: ICONS["shield"], cls: "approval", live: false }
+    : phase;
   // 初始展开：verbose 恒展开；正在执行（active）展开；已完成默认折叠。
   const [open, setOpen] = useState(mode === "verbose" || active);
   // verbose 恒展开；active 变化时同步（执行中展开，完成后折叠）。
@@ -182,7 +204,7 @@ function ToolCard({ tool, mode, active = false }: ToolCardProps) {
   return (
     <div
       ref={rootRef}
-      className={`${chat.toolCard} ${chat[getCLs("toolCard", phase.cls)]}${focused ? ` ${chat.toolCardFocused}` : ""}`}
+      className={`${chat.toolCard} ${chat[getCLs("toolCard", shownPhase.cls)]}${focused ? ` ${chat.toolCardFocused}` : ""}`}
       data-tool-callid={tool.callId}
     >
       <div
@@ -193,7 +215,7 @@ function ToolCard({ tool, mode, active = false }: ToolCardProps) {
         onKeyDown={(e) => e.key === "Enter" && toggle()}
         title={summary || tool.name}
       >
-        <span className={`${chat.toolCardIcon} ${phase.live ? chat.toolCardIconLive : ""}`}>
+        <span className={`${chat.toolCardIcon} ${shownPhase.live ? chat.toolCardIconLive : ""}`}>
           {CATEGORY_ICON[cat]}
         </span>
         <span className={chat.toolCardLabel}>工具执行</span>
@@ -201,9 +223,9 @@ function ToolCard({ tool, mode, active = false }: ToolCardProps) {
           {tool.name}
         </span>
         {summary && <span className={chat.toolCardSummary}>{summary}</span>}
-        <span className={`${chat.toolCardPhase} ${chat[getCLs("toolCardPhase", phase.cls)]}`}>
-          {phase.icon}
-          {phase.label}
+        <span className={`${chat.toolCardPhase} ${chat[getCLs("toolCardPhase", shownPhase.cls)]}`}>
+          {shownPhase.icon}
+          {shownPhase.label}
         </span>
         {mode !== "verbose" && (
           <span className={`${chat.toolCardCaret} ${open ? chat.caretOpen : ""}`}>
@@ -224,8 +246,25 @@ function ToolCard({ tool, mode, active = false }: ToolCardProps) {
             )}
           </div>
 
-          {/* 结果：有结果才渲染；运行中显示等待态 */}
-          {tool.phase === "running" ? (
+          {/* 业务审批拦截：琥珀横幅「已提交审核 · 单号 AP-xxx · 等待审批」+ 审批说明全文。
+              这不是普通失败 —— 工具被 HITL 挂起（回合已正常结束），不套红色错误样式。 */}
+          {approvalHold ? (
+            <div className={`${chat.toolCardResult} ${chat.toolCardResultApproval}`}>
+              <div className={chat.toolCardApprovalBanner}>
+                <span className={chat.toolCardApprovalIcon}>{ICONS["shield"]}</span>
+                <span>
+                  已提交审核 · 单号 <b>{approvalHold.ticketCode}</b> · 等待审批
+                </span>
+              </div>
+              {toolResultText !== "" && (
+                <div className={chat.toolCardApprovalReason}>
+                  <div className={chat.toolCardSectionTitle}>审批说明</div>
+                  <pre className={chat.toolCardPre}>{toolResultText}</pre>
+                </div>
+              )}
+            </div>
+          ) : /* 结果：有结果才渲染；运行中显示等待态 */
+          tool.phase === "running" ? (
             <div className={`${chat.toolCardResult} ${chat.toolCardResultWaiting}`}>
               <span className={chat.toolCardIconLive}>{ICONS["activity"]}</span>
               等待工具返回…

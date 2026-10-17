@@ -30,6 +30,7 @@
 import { createDasepToolsController } from '../../dasep-core/dist/index.js'
 import { DASEP_TOOLS_CHANNEL, getDefaultLogger, logCatch } from 'dasep-common'
 import type { DshToolsRequestEnvelope, DshToolsResponseEnvelope } from 'dasep-common'
+import { getApprovalTaskStore } from './dasep-approval-store.ts'
 
 export const name = 'dasep-tools'
 
@@ -93,7 +94,8 @@ export function apply(ctx: unknown, config: Config = {}): void {
   const dasepWebServer = c.webServer
   const dasepConnection = c.connection
   const configDir = config.configDir ?? (typeof process.env.DASEP_CONFIG_DIR === 'string' ? process.env.DASEP_CONFIG_DIR : undefined)
-  const tools = createDasepToolsController({ configDir })
+  // 业务审核单 DAO 惰性取用（dasep-approval-store 可能尚未就绪；ticket-list 调用时再取）
+  const tools = createDasepToolsController({ configDir, getApprovalTaskStore })
 
   c.effect(() => dasepWebServer.register({
     kind: 'prefix',

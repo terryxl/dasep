@@ -23,7 +23,7 @@ import type {
   TaskOrphanedEntry,
   TaskUsageView,
 } from "../services/types.ts";
-import type { ApprovalAskView } from "dasep-common";
+import type { ApprovalAskView, ApprovalTask } from "dasep-common";
 
 /**
  * 本模块 scope（前端日志经 `dasep/log/write` 落盘，scope 决定归属 —— 见 docs/dasep/log.zh.md §7.2）。
@@ -48,6 +48,12 @@ export interface TaskCenterSnapshot {
   orphaned: readonly TaskOrphanedEntry[];
   /** 全局挂起审批（等待中桶）。 */
   pendingApprovals: readonly ApprovalAskView[];
+  /**
+   * 业务审核单（等待中桶 · 业务 HITL）：闸门判定 approve 时建单挂起的单据
+   * （`approval/ticket-list` 全部待审，按 askedAt 倒序）。与 `pendingApprovals`
+   * （回合内授权条）**是两回事**：这里跨天落盘，展示「单号 AP-xxx · 等待审批」。
+   */
+  approvalTickets: readonly ApprovalTask[];
   /** T5 闸门状态（排队桶 + 开关/上限）；null = 尚未拿到（首拍前 / 桥降级）。 */
   gate: TaskGateStatus | null;
   /**
@@ -69,11 +75,14 @@ let available = false;
 let jobs: TaskJobView[] = [];
 let orphaned: TaskOrphanedEntry[] = [];
 let pendingApprovals: ApprovalAskView[] = [];
+let approvalTickets: ApprovalTask[] = [];
 let gate: TaskGateStatus | null = null;
 let usage: TaskUsageView | null = null;
 let lastError: string | null = null;
 /** 审批通道上一次的错误消息（**仅用于限频**：内容变化才记日志，不进快照）。 */
 let lastApprovalError: string | null = null;
+/** 业务审核单通道上一次的错误消息（限频同款）。 */
+let lastTicketError: string | null = null;
 let revision = 0;
 let snapshot: TaskCenterSnapshot = {
   revision,
@@ -81,6 +90,7 @@ let snapshot: TaskCenterSnapshot = {
   jobs,
   orphaned,
   pendingApprovals,
+  approvalTickets,
   gate,
   usage,
   lastError,
@@ -90,7 +100,7 @@ const listeners = new Set<() => void>();
 
 function emit(): void {
   revision += 1;
-  snapshot = { revision, available, jobs, orphaned, pendingApprovals, gate, usage, lastError };
+  snapshot = { revision, available, jobs, orphaned, pendingApprovals, approvalTickets, gate, usage, lastError };
   listeners.forEach((l) => l());
 }
 
@@ -107,6 +117,7 @@ const jobKey = (j: TaskJobView): string =>
   `${j.id}|${j.status}|${j.progress ?? ""}|${j.detail ?? ""}|${j.finishedAt ?? ""}|${j.output.total}|${j.watch?.level ?? ""}`;
 const orphanKey = (o: TaskOrphanedEntry): string => `${o.id}|${o.status}|${o.detail ?? ""}`;
 const askKey = (a: ApprovalAskView): string => `${a.id}`;
+const ticketKey = (t: ApprovalTask): string => `${t.taskId}|${t.status}|${t.consumedAt ?? ""}`;
 /** 闸门指纹：在跑会话 + 排队（含位次）+ 开关/上限 —— 任一变就重渲染。 */
 const gateKey = (g: TaskGateStatus | null): string =>
   g === null
@@ -186,6 +197,27 @@ async function pollOnce(): Promise<void> {
         op: "approvalPending",
         where: "store/taskCenterStore.ts#pollOnce",
         fields: { error: msg, keptCount: pendingApprovals.length },
+      });
+    }
+  }
+  try {
+    // 业务审核单（跨天落盘）：全部待审（惰性过期由 DAO 读时完成）。与 approvalPending
+    // 是两回事 —— 这里展示「单号 AP-xxx · 等待审批」的 HITL 单据。
+    const res = await c.approvalTicketList();
+    if (seq !== pollSeq) return;
+    lastTicketError = null;
+    if (changed(approvalTickets, res.tickets, ticketKey)) {
+      approvalTickets = [...res.tickets];
+      emit();
+    }
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (lastTicketError !== msg) {
+      lastTicketError = msg;
+      log().warn("业务审核单拉取失败（等待中桶业务 HITL 暂不刷新）", {
+        op: "approvalTicketList",
+        where: "store/taskCenterStore.ts#pollOnce",
+        fields: { error: msg, keptCount: approvalTickets.length },
       });
     }
   }

@@ -20,7 +20,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ApprovalAskView } from "dasep-common";
+import type { ApprovalAskView, ApprovalTask } from "dasep-common";
 import { sessionDisplayTitle } from "../store/sessionTitle.ts";
 import { useSessionList } from "../store/sessionListStore.ts";
 import { createRpcClient } from "../services/client.ts";
@@ -419,6 +419,30 @@ export default function TaskCenterPanel({
               <span className={styles.pendingSession}>
                 {titleByOwner.get(a.sessionId) ?? sessionDisplayTitle(a.sessionId)}
               </span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {/* 桶二·业务 HITL：跨天业务审核单（approval/ticket-list，单号 AP-xxx · 等待审批）。
+          与上面的 approvalPending（回合内授权条）是两回事：单据已落盘，跨天可见。 */}
+      {snap.approvalTickets.length > 0 ? (
+        <div className={styles.section}>
+          <div className={styles.sectionTitle}>业务审批（等待审核）</div>
+          {snap.approvalTickets.map((t: ApprovalTask) => (
+            <button
+              key={t.taskId}
+              type="button"
+              className={styles.pendingRow}
+              onClick={() => {
+                if (t.callId !== undefined) requestFocusTool(t.callId)
+                onOpenChat(t.sessionId)
+              }}
+              title={t.argsSummary ?? t.toolName}
+            >
+              <span className={`${styles.dot} ${styles.waiting}`} aria-hidden />
+              <span className={styles.pendingTool}>{t.ticketCode}</span>
+              <span className={styles.pendingSession}>{t.toolName}</span>
             </button>
           ))}
         </div>

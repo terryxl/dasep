@@ -115,6 +115,8 @@ export interface ApprovalTaskBusiness {
 export interface ApprovalTask {
     /* ── ① 身份与隔离（§3.14(d)：跨租户永不可见；本地模式 `tenantId = 'local'`）────── */
     taskId: string
+    /** ★ 人读单号（`AP-YYYYMMDD-####`，进程内当日递增；唯一键仍是 `taskId`，单号不做跨进程唯一承诺） */
+    ticketCode: string
     /** 租户 id；★ 本地模式 = `'local'`（§6.7.1 云占位字段） */
     tenantId: string
     /** ★ 审什么（见 `ApprovalSubject`） */
