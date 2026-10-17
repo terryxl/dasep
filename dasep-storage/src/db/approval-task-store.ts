@@ -15,6 +15,8 @@ interface RawApprovalTaskRow {
     task_id: string
     ticket_code: string
     tenant_id: string
+    user_id: string | null
+    department_id: string | null
     subject_json: string
     matched_rule_json: string | null
     session_id: string
@@ -60,6 +62,8 @@ function toApprovalTask(r: RawApprovalTaskRow): ApprovalTask | undefined {
         taskId: r.task_id,
         ticketCode: r.ticket_code,
         tenantId: r.tenant_id,
+        ...(r.user_id !== null && r.user_id !== '' ? { userId: r.user_id } : {}),
+        ...(r.department_id !== null && r.department_id !== '' ? { departmentId: r.department_id } : {}),
         subject,
         ...(r.matched_rule_json !== null ? { matchedRule: parseJson(r.matched_rule_json) } : {}),
         sessionId: r.session_id,
@@ -85,7 +89,7 @@ function toApprovalTask(r: RawApprovalTaskRow): ApprovalTask | undefined {
 }
 
 const SELECT_COLS = `
-    task_id, ticket_code, tenant_id, subject_json, matched_rule_json, session_id, turn_id, call_id,
+    task_id, ticket_code, tenant_id, user_id, department_id, subject_json, matched_rule_json, session_id, turn_id, call_id,
     tool_name, asked_at, task_kind, business_json, amount_json, risk, args_summary,
     diff_json, preview_json, status, approver_json, decision_json, idempotency_key,
     expires_at, consumed_at, decision_source, revision
@@ -119,15 +123,17 @@ export function createApprovalTaskStore(db: IAppDb): IApprovalTaskStore {
         try {
             await db.exec(
                 `INSERT INTO dasep_approval_task (
-                    task_id, ticket_code, tenant_id, subject_json, matched_rule_json, session_id, turn_id, call_id,
+                    task_id, ticket_code, tenant_id, user_id, department_id, subject_json, matched_rule_json, session_id, turn_id, call_id,
                     tool_name, asked_at, task_kind, business_json, amount_json, risk, args_summary,
                     diff_json, preview_json, status, approver_json, decision_json, idempotency_key,
                     expires_at, consumed_at, decision_source, revision
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, 0)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, 0)`,
                 [
                     task.taskId,
                     task.ticketCode,
                     task.tenantId,
+                    task.userId ?? '',
+                    task.departmentId ?? '',
                     JSON.stringify(task.subject),
                     task.matchedRule === undefined ? null : JSON.stringify(task.matchedRule),
                     task.sessionId,

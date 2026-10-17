@@ -49,6 +49,12 @@ export interface CreateApprovalTaskInput {
     /** `'operation.invoke'` / `'skill.activate'` / … */
     taskKind: string
     risk: RiskLevel
+    /** 租户（商户）id；缺省 `'local'`（单机/无登录态兜底）—— 云端由快照 `scope.merchantId` 注入 */
+    tenantId?: string
+    /** 发起人用户 id（快照 `scope.userId` 注入；无登录态 = 空串兜底） */
+    userId?: string
+    /** 发起人部门 id（快照 `scope.departmentId` 注入；无登录态 = 空串兜底） */
+    departmentId?: string
     /** 原始入参（生成脱敏 `argsSummary`；缺省 = 无摘要） */
     args?: unknown
     /** 显式入参摘要（优先于从 `args` 生成） */
@@ -192,7 +198,9 @@ export function createApprovalTask(input: CreateApprovalTaskInput): CreatedAppro
     const task: ApprovalTask = {
         taskId: makeId(),
         ticketCode: nextTicketCode(now),
-        tenantId: 'local',
+        tenantId: input.tenantId ?? 'local',
+        userId: input.userId ?? '',
+        departmentId: input.departmentId ?? '',
         subject: input.subject,
         ...(input.matchedRule !== undefined ? { matchedRule: input.matchedRule } : {}),
         sessionId: input.sessionId,

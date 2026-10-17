@@ -3,10 +3,13 @@
  *
  * 对应 `data/reflect.ts` 里 `yonyou-gl-2`。
  *
- * 与「凭证管理」刻意做成**两种权限形态**：这是一张**只读报表** ——
- * OpenAPI 只有 `GET`（列表 + 单条），**目录侧的能力只有 `list` / `get` / `export`**
- * （见 `data/permission-catalog.ts#SYSTEM_SEEDS`），于是工具栏里不会有「新建 / 编辑 / 删除」；
- * 授权侧另有 `org` 字段不可见（`fieldPolicy`）。行多选与批量动作走平台通用默认（见 `index.ts`）。
+ * 与「凭证管理」刻意做成**两种权限形态**：这是一张**只读 + 可编辑需审核**的报表 ——
+ * OpenAPI 只有 `GET`（列表 + 单条），**目录侧的能力只有 `list` / `get` / `update`**
+ * （见 `data/permission-catalog.ts#SYSTEM_SEEDS`）：`list` / `get` 直接放行；
+ * `update` 是写类 ⇒ 自动落 risk='high' ⇒ r5（L4 高危写 approve）命中 ⇒ **可操作但需审核**
+ * （聊天窗口发起修改 → 建单挂起，页面出现「编辑」按钮）；导出能力未配置（「不可下载」=
+ * 无授权 → 闸门直接拒绝）。授权侧另有 `org` 字段不可见（`fieldPolicy`）。
+ * 行多选与批量动作走平台通用默认（见 `index.ts`）。
  */
 
 import type { OpenApiDocument } from 'dasep-common/schema'

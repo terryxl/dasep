@@ -117,8 +117,12 @@ export interface ApprovalTask {
     taskId: string
     /** ★ 人读单号（`AP-YYYYMMDD-####`，进程内当日递增；唯一键仍是 `taskId`，单号不做跨进程唯一承诺） */
     ticketCode: string
-    /** 租户 id；★ 本地模式 = `'local'`（§6.7.1 云占位字段） */
+    /** 租户（商户）id；★ 本地模式 = `'local'`（§6.7.1 云占位字段）；真实运行时取 `snap.scope.merchantId` */
     tenantId: string
+    /** 发起人用户 id（审核卡「谁发起的」；真实运行时取 `snap.scope.userId`，无登录态 = 空串兜底） */
+    userId?: string
+    /** 发起人部门 id（审核卡「哪个部门」；真实运行时取 `snap.scope.departmentId`，无登录态 = 空串兜底） */
+    departmentId?: string
     /** ★ 审什么（见 `ApprovalSubject`） */
     subject: ApprovalSubject
     /** 命中的规则摘要（「为什么问我」）；未命中任何规则时为 `undefined` */

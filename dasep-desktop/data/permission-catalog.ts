@@ -54,7 +54,7 @@ import { BALANCE_FIXTURE, VOUCHER_FIXTURE } from './reflect-forms/index.ts'
 import type { RfFormFixture } from './reflect-forms/types.ts'
 
 /** 授权清单 + 树的版本戳（两者必须同一版，§6.9.4 硬约束）。 */
-export const ASSETS_REVISION = 'rev-2026-10-15-01'
+export const ASSETS_REVISION = 'rev-2026-10-17-02'
 
 /** 能力的展示文案（页面 / 审核卡共用）。 */
 export const CAPABILITY_LABELS: Readonly<Record<CapabilityKind, string>> = {
@@ -150,8 +150,10 @@ const SYSTEM_SEEDS: readonly SystemSeed[] = [
                         title: '科目余额表',
                         entity: 'subject-balance',
                         fixture: BALANCE_FIXTURE,
-                        risk: 'low',
-                        capabilities: ['list', 'get', 'export'],
+                        // ⚠️ 不写 seed.risk：写类能力（update）自动落 risk='high'（OPERATIONS 展开规则），
+                        // 使 r5（L4 高危写 approve）命中 → 「可操作但需审核」；list/get 仍为 low 直接放行。
+                        // 能力 = 授权可见（按钮出现）× 审批（update → r5 建单挂起 / list·get 放行）。
+                        capabilities: ['list', 'get', 'update'],
                         // 服务端注入的内部字段不外露
                         fieldPolicy: { hidden: ['org'] },
                     },
@@ -469,6 +471,46 @@ const EXPLICIT_DENY: readonly AuthorizationEntry[] = [
 /** 未授权的表单（**fail-closed**：不写 = 不可用）。用友「报表」两条都在这 ⇒ 整模块消失。 */
 const UNAUTHORIZED = new Set(['yonyou-rpt-1', 'yonyou-rpt-2'])
 
+/**
+ * 四类被审对象各自的「可见性」授权条目（§6.7：每个按钮 = 是否可见 × 是否需审核）。
+ *
+ * - `kingdee-prod`（连接器 allow）：裸连接器调用（name === connectorId）可见；
+ * - `finance-voucher-skill`（技能 allow）：技能激活按钮可见，配合 r7（approve）→ 可操作但需审核；
+ * - `finance-period-close`（提示词包 allow）：注入按钮可见，配合 r8（approve，物理接缝本期未接）。
+ *
+ * ⚠️ 这些条目在页面树求值（`evalAssets`）里被忽略（它只吃 operation + 连接器 deny），
+ * 所以不会改变树 —— 只服务执行闸门的授权判定（deny 优先 + fail-closed）。
+ */
+const EXTRA_ALLOW: readonly AuthorizationEntry[] = [
+    {
+        assetId: 'kingdee-prod',
+        kind: 'connector',
+        name: '金蝶 ERP（生产）',
+        effect: 'allow',
+        subject: SUBJECT,
+        origin: 'official',
+        installState: 'granted',
+    },
+    {
+        assetId: 'finance-voucher-skill',
+        kind: 'skill',
+        name: '财务凭证处理技能',
+        effect: 'allow',
+        subject: SUBJECT,
+        origin: 'market',
+        installState: 'granted',
+    },
+    {
+        assetId: 'finance-period-close',
+        kind: 'prompt',
+        name: '期末结账提示词包',
+        effect: 'allow',
+        subject: SUBJECT,
+        origin: 'local-import',
+        installState: 'granted',
+    },
+]
+
 /** 该表单是否被放行（mock 口径：只有报表那两条不在清单里）。 */
 function isGranted(seed: FlatView): boolean {
     return !UNAUTHORIZED.has(seed.businessId)
@@ -498,8 +540,8 @@ const ALLOW_ENTRIES: readonly AuthorizationEntry[] = FLAT_VIEWS.flatMap((seed) =
     })
 })
 
-/** ★ 当前用户的授权清单 = 放行 + 显式拒绝。 */
-export const ASSETS: readonly AuthorizationEntry[] = [...ALLOW_ENTRIES, ...EXPLICIT_DENY]
+/** ★ 当前用户的授权清单 = 放行 + 显式拒绝 + 四类被审对象可见性条目。 */
+export const ASSETS: readonly AuthorizationEntry[] = [...ALLOW_ENTRIES, ...EXPLICIT_DENY, ...EXTRA_ALLOW]
 
 /** 页面头部展示用：这份清单是给谁的（`PermissionScope` 目前在页面上只用到用户名）。 */
 export const CURRENT_SCOPE = {

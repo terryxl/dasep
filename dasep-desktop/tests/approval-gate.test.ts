@@ -81,13 +81,16 @@ test('approve：技能门槛式（r7）→ 建单挂起 deny，reason 带单号�
     const reason = result.reason as string
     assert.match(reason, /已提交人工审核（单号 AP-\d{8}-\d{4}）/)
 
-    // 单据真实落库：pending + approver=ADMIN + subject=skill
+    // 单据真实落库：pending + approver=ADMIN + subject=skill + 身份来自快照 scope
     const tickets = await store.listBySession('sess-gate')
     assert.equal(tickets.length, 1)
     assert.equal(tickets[0].status, 'pending')
     assert.equal(tickets[0].subject.kind, 'skill')
     assert.equal(tickets[0].approver?.resolved[0], 'role:admin')
     assert.equal(tickets[0].matchedRule?.ruleId, 'r7-skill-finance-voucher-approve')
+    assert.equal(tickets[0].tenantId, 'merchant-demo')
+    assert.equal(tickets[0].userId, 'user-chenwei')
+    assert.equal(tickets[0].departmentId, 'dept-finance')
     await db.close()
     cleanup(dir)
 })
@@ -138,7 +141,8 @@ test('approve：连接器级（r1 kingdee）→ 建单；L4 高危写（r5）→
     const store = createApprovalTaskStore(db)
     const { deps, dir } = await makeDeps(store)
 
-    const kingdee = await runGate(deps, 'kingdee-prod.voucher.create', { no: 'KD-1' }, 'sess-a')
+    // kingdee 下实体是 gl（总账），gl.create 有授权 → 命中 r1 连接器级 approve
+    const kingdee = await runGate(deps, 'kingdee-prod.gl.create', { no: 'KD-1' }, 'sess-a')
     assert.equal(kingdee.result.kind, 'deny')
     assert.equal(kingdee.nextCalled, false)
     const kt = (await store.listBySession('sess-a'))[0]
@@ -186,4 +190,117 @@ test('快照缺失 → 业务门不开启（放行）；存储未就绪 → fail
     assert.equal(blocked.result.kind, 'deny')
     assert.match(blocked.result.reason as string, /审批服务未就绪/)
     cleanup(dir2)
+})
+
+/* ─────────────────────────────────────────────── 授权 × 审批联合判定（§6.7，2026-10-17） */
+
+test('无权限（未配置）：科目余额表 delete 没配置 → 直接拒绝，不建单（A2）', async () => {
+    const db = createAppDbAt(join(mkdtempSync(join(tmpdir(), 'dasep-gate-')), 't.db'))
+    await db.open()
+    await ensureApprovalTaskSchema(db)
+    const store = createApprovalTaskStore(db)
+    const { deps, dir } = await makeDeps(store)
+
+    // 幻觉调用目录里不存在的 delete（用户语义：没配置 = 直接拒绝）
+    const { result, nextCalled } = await runGate(deps, 'yonyou-prod.subject-balance.delete', { id: '1001' })
+    assert.equal(nextCalled, false)
+    assert.equal(result.kind, 'deny')
+    assert.match(result.reason as string, /没有权限/)
+    const tickets = await store.listBySession('sess-gate')
+    assert.equal(tickets.length, 0) // 拒绝不建单
+    await db.close()
+    cleanup(dir)
+})
+
+test('无权限（能力已移除）：科目余额表 export 不可下载 → 直接拒绝，不建单（B1）', async () => {
+    const db = createAppDbAt(join(mkdtempSync(join(tmpdir(), 'dasep-gate-')), 't.db'))
+    await db.open()
+    await ensureApprovalTaskSchema(db)
+    const store = createApprovalTaskStore(db)
+    const { deps, dir } = await makeDeps(store)
+
+    // 「前十条存 excel」→ export 调用：能力已从目录移除（无授权条目）→ 拒绝；
+    // 即便 rows=10 未达 r4 阈值也到不了审批层（授权先拦）
+    const { result, nextCalled } = await runGate(deps, 'yonyou-prod.subject-balance.export', { rows: 10 })
+    assert.equal(nextCalled, false)
+    assert.equal(result.kind, 'deny')
+    assert.match(result.reason as string, /没有权限/)
+    const tickets = await store.listBySession('sess-gate')
+    assert.equal(tickets.length, 0)
+    await db.close()
+    cleanup(dir)
+})
+
+test('无权限（未配置）：科目余额表 update 有配置 → 可操作但需审核（r5 建单）（A1 改造后）', async () => {
+    const db = createAppDbAt(join(mkdtempSync(join(tmpdir(), 'dasep-gate-')), 't.db'))
+    await db.open()
+    await ensureApprovalTaskSchema(db)
+    const store = createApprovalTaskStore(db)
+    const { deps, dir } = await makeDeps(store)
+
+    // 「把这条数据的级次改成 2」→ update 调用：已授权（按钮可见）+ r5（写类高危）→ 建单挂起
+    const { result, nextCalled } = await runGate(deps, 'yonyou-prod.subject-balance.update', { id: '1001', level: 2 })
+    assert.equal(nextCalled, false)
+    assert.equal(result.kind, 'deny')
+    assert.match(result.reason as string, /已提交人工审核（单号 AP-\d{8}-\d{4}）/)
+    const tickets = await store.listBySession('sess-gate')
+    assert.equal(tickets.length, 1)
+    assert.equal(tickets[0].status, 'pending')
+    assert.equal(tickets[0].matchedRule?.ruleId, 'r5-high-risk-write-approve')
+    assert.equal(tickets[0].tenantId, 'merchant-demo')
+    assert.equal(tickets[0].userId, 'user-chenwei')
+    assert.equal(tickets[0].departmentId, 'dept-finance')
+    await db.close()
+    cleanup(dir)
+})
+
+test('有权限直接放行：科目余额表 list（可查看检索）→ 不建单（B2）', async () => {
+    const db = createAppDbAt(join(mkdtempSync(join(tmpdir(), 'dasep-gate-')), 't.db'))
+    await db.open()
+    await ensureApprovalTaskSchema(db)
+    const store = createApprovalTaskStore(db)
+    const { deps, dir } = await makeDeps(store)
+
+    const { result, nextCalled } = await runGate(deps, 'yonyou-prod.subject-balance.list', { page: 1, pageSize: 10 })
+    assert.equal(nextCalled, true)
+    assert.equal(result, 'NEXT')
+    const tickets = await store.listBySession('sess-gate')
+    assert.equal(tickets.length, 0)
+    await db.close()
+    cleanup(dir)
+})
+
+test('显式 deny 拦截（越权修复）：feishu 多维表格 list 被 deny → 直接拒绝不建单', async () => {
+    const db = createAppDbAt(join(mkdtempSync(join(tmpdir(), 'dasep-gate-')), 't.db'))
+    await db.open()
+    await ensureApprovalTaskSchema(db)
+    const store = createApprovalTaskStore(db)
+    const { deps, dir } = await makeDeps(store)
+
+    // 页面隐藏了按钮（deny 条目），模型若幻觉调用 → 闸门直接拒（原先会 pass 放行 = 越权）
+    const { result, nextCalled } = await runGate(deps, 'feishu-prod.bitable.list', { page: 1 })
+    assert.equal(nextCalled, false)
+    assert.equal(result.kind, 'deny')
+    assert.match(result.reason as string, /没有权限/)
+    const tickets = await store.listBySession('sess-gate')
+    assert.equal(tickets.length, 0)
+    await db.close()
+    cleanup(dir)
+})
+
+test('连接器级 deny 一票否决：企业微信 → 直接拒绝不建单', async () => {
+    const db = createAppDbAt(join(mkdtempSync(join(tmpdir(), 'dasep-gate-')), 't.db'))
+    await db.open()
+    await ensureApprovalTaskSchema(db)
+    const store = createApprovalTaskStore(db)
+    const { deps, dir } = await makeDeps(store)
+
+    const { result, nextCalled } = await runGate(deps, 'wecom-prod', {}, 'sess-gate')
+    assert.equal(nextCalled, false)
+    assert.equal(result.kind, 'deny')
+    assert.match(result.reason as string, /没有权限/)
+    const tickets = await store.listBySession('sess-gate')
+    assert.equal(tickets.length, 0)
+    await db.close()
+    cleanup(dir)
 })

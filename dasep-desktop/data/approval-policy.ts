@@ -135,6 +135,8 @@ export const APPROVAL_POLICY = {
 
         // ── L3 参数级（同 action 不同参数不同命运：小行数放行，超阈值要批）─────────────
         {
+            // ⚠️ 目录侧 subject-balance 的 export 能力已移除（「不可下载」= 无授权 → 闸门直接拒绝），
+            // 本规则暂不命中；保留为策略位 —— 若日后恢复导出能力，>1 万行自动回到「需审核」。
             ruleId: 'r4-subject-balance-large-export-approve',
             level: 'tenant',
             match: {

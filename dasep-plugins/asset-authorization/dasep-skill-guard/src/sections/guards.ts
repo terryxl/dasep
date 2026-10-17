@@ -79,10 +79,12 @@ import {
     buildApprovalIdempotencyKey,
     buildArgsSummary,
     createApprovalTask,
-    decideApproval,
+    createAuthorizationAccess,
+    decideToolExecution,
     type ApprovalCatalogLookup,
     type ApprovalPolicyDto,
     type ApprovalSubject,
+    type AuthorizationEntry,
     type IApprovalTaskStore,
     type OperationVerb,
     type PermissionVerdict,
@@ -155,12 +157,14 @@ export interface ApprovalGateDeps {
  */
 export interface ApprovalGateSnapshot {
     approvalPolicy: ApprovalPolicyDto
+    /** 主体范围（建单身份：merchantId / departmentId / userId；缺省 = 本地兜底） */
+    scope?: { merchantId?: string; departmentId?: string; userId?: string }
     /** 操作目录（`lookupOperation` 反查 verb / risk 用） */
     operations?: readonly { toolId: string; connectorId: string; action: string; verb: OperationVerb; risk: RiskLevel }[]
     /** 连接器实例（connectorId 前缀识别用） */
     connectors?: readonly { connectorId: string }[]
-    /** 授权清单（connector 类 assetId 兜底） */
-    assets?: readonly { kind: string; assetId?: string }[]
+    /** ★ 授权清单（`AuthorizationEntry` 全量：allow / deny / 无条目 → 有没有权限，§6.7） */
+    assets?: readonly AuthorizationEntry[]
 }
 
 /** 目录反查（由快照构建；与 `ApprovalCatalogLookup` 同构，判定器不碰 IO）。 */
@@ -219,9 +223,10 @@ function riskFor(subject: ApprovalSubject, catalog: ApprovalCatalogLookup): Risk
 }
 
 /**
- * 业务审批门：系统矩阵放行后的最后一道合流。
+ * 业务审批门：系统矩阵放行后的最后一道合流（**授权 × 审批联合判定**，§6.7）。
  *
- * 决策（`decideApproval` 五动作）：
+ * 决策（`decideToolExecution`）：
+ * - `unauthorized` → deny（**无权限 / 没配置 / 显式 deny → 直接拒绝，不建单**）；
  * - `block` → deny（业务策略禁止，绝不弹审批）；
  * - `approve` → **建单挂起**：`createApprovalTask` + `store.insert`（幂等复用单号）→
  *   返回 `{ kind:'deny', reason:'已提交人工审核（单号 AP-…）…' }` —— 回合**正常结束**、
@@ -249,7 +254,32 @@ export async function applyApprovalGate(
         return next()
     }
     const catalog = snapshotCatalog(snap)
-    const verdict = decideApproval(snap.approvalPolicy, { subject, args: input.args, catalog })
+    // ★ 授权 × 审批联合判定：先查「有没有权限」（deny / 无条目 → 直接拒绝），再判「要不要批」
+    const auth = createAuthorizationAccess(snap.assets ?? [])
+    const verdict = decideToolExecution({
+        policy: snap.approvalPolicy,
+        auth,
+        entries: snap.assets ?? [],
+        subject,
+        args: input.args,
+        catalog,
+    })
+
+    if (verdict.action === 'unauthorized') {
+        log.info('业务授权拦截：无权限 / 未授权，直接拒绝（不建单）', {
+            where: 'dasep-skill-guard/guards',
+            fields: {
+                kind: subject.kind,
+                name: input.name,
+                sessionId: facts.sessionId ?? '',
+                reason: verdict.reason ?? '',
+            },
+        })
+        return {
+            kind: 'deny',
+            reason: verdict.reason ?? '当前账号对该操作没有权限，已直接拒绝。请勿重试。',
+        }
+    }
 
     if (verdict.action === 'block') {
         log.info('业务审批拦截：block 拒绝本次调用', {
@@ -292,8 +322,12 @@ export async function applyApprovalGate(
                 }
             }
             // 建单（幂等：insert 唯一冲突返回 existing → 复用单号，不重复建）
+            // 身份来自快照 scope（mock = CURRENT_SCOPE；云端同信封），无登录态兜底 'local'/空串
             const created = createApprovalTask({
                 subject,
+                tenantId: snap.scope?.merchantId ?? 'local',
+                userId: snap.scope?.userId ?? '',
+                departmentId: snap.scope?.departmentId ?? '',
                 sessionId: facts.sessionId ?? '',
                 callId: facts.callId,
                 toolName: input.name,
