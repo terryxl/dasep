@@ -163,28 +163,11 @@ function resolveDefaultModel(ctx: PluginContext): { provider: string; model: str
 }
 
 /** 把全部 office 工具注册进 ctx.tools；registry 缺失时安全 no-op。 */
-export function apply(ctx?: PluginContext): void {
-  // LLM 注入先行：无论工具注册是否可用，先把 llm 服务喂给内容型工具。
-  if (ctx !== undefined) {
-    const llm = resolveLlmService(ctx)
-    if (llm !== undefined) {
-      const { provider, model } = resolveDefaultModel(ctx)
-      configureLlm({ call: { stream: llm.stream }, defaultProvider: provider, defaultModel: model })
-      log().info('office tools: 已注入 LLM 服务' + (provider ? `（默认模型 ${provider}/${model}）` : '（未解析到默认模型，内容型工具需参数显式传 provider/model）'), {
-        where: `${WHERE.file}#apply`,
-      })
-    } else {
-      log().warn('office tools: 未解析到 llm 服务，内容型工具（summary/write/translate/minutes）调用会报错', {
-        where: `${WHERE.file}#apply`,
-      })
-    }
-  }
-
-  if (ctx === undefined) return
+function registerAll(ctx: PluginContext): void {
   const registry = ctx.tools
   if (registry === undefined || typeof registry.register !== 'function') {
     log().warn('office tools: ctx.tools 不可用（非 DSH 进程），跳过工具注册', {
-      where: `${WHERE.file}#apply`,
+      where: `${WHERE.file}#registerAll`,
     })
     return
   }
@@ -199,8 +182,57 @@ export function apply(ctx?: PluginContext): void {
     }
   }
   log().info(`office tools: 已注册 ${registered}/${tools.length} 个基础办公工具`, {
-    where: `${WHERE.file}#apply`,
+    where: `${WHERE.file}#registerAll`,
   })
+}
+
+/**
+ * cordis 装配入口。
+ *
+ * ⚠️ **不能在 apply 顶层直接读 `ctx.tools`**：cordis 是 Proxy，未 inject 时读 service 会直接抛
+ * `cannot get property "tools" without inject`（与 dasep-skill-guard 踩过的坑同源）——apply 一旦
+ * 抛错，cordis 整个跳过本插件，42 个工具一个都注册不上（2026-10-18 /doc-write 只见 8 个 base
+ * 工具、模型退回去调 base write 的根因）。
+ *
+ * 与 skill-guard 同款懒注入：用 `ctx.inject(['tools'], cb)` 等 tools 服务就绪后再注册；不在顶层
+ * `export const inject = ['tools']`（那样若本文件被误挂到 host MiniContext 会永不激活，且让
+ * LLM 注入段也跟着等）。LLM 注入走 `ctx.get('llm')`（不读 service 属性，安全）先做，工具注册
+ * 段单独等 tools。
+ */
+export function apply(ctx?: PluginContext): void {
+  if (ctx === undefined) return
+
+  // LLM 注入先行：无论工具注册是否可用，先把 llm 服务喂给内容型工具（用 ctx.get，不读 service 属性）。
+  const llm = resolveLlmService(ctx)
+  if (llm !== undefined) {
+    const { provider, model } = resolveDefaultModel(ctx)
+    configureLlm({ call: { stream: llm.stream }, defaultProvider: provider, defaultModel: model })
+    log().info('office tools: 已注入 LLM 服务' + (provider ? `（默认模型 ${provider}/${model}）` : '（未解析到默认模型，内容型工具需参数显式传 provider/model）'), {
+      where: `${WHERE.file}#apply`,
+    })
+  } else {
+    log().warn('office tools: 未解析到 llm 服务，内容型工具（summary/write/translate/minutes）调用会报错', {
+      where: `${WHERE.file}#apply`,
+    })
+  }
+
+  // 懒注入 tools：等服务就绪再注册；inject 不可用时兜底直读（DSH base 可能已 provide）。
+  const c = ctx as { inject?: (deps: string[], cb: (scoped: PluginContext) => void) => void }
+  if (typeof c.inject === 'function') {
+    c.inject(['tools'], (scoped) => {
+      try { registerAll(scoped) } catch (error) {
+        logCatch(log(), { ...WHERE, fn: 'inject.registerAll' }, error)
+      }
+    })
+    return
+  }
+  try {
+    registerAll(ctx)
+  } catch (error) {
+    logCatch(log(), { ...WHERE, fn: 'apply.fallback' }, error, {
+      reason: '兜底直读 ctx.tools 失败，工具未注册',
+    })
+  }
 }
 
 // 供外部冒烟/测试断言 llm 注入状态。
