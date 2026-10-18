@@ -4,6 +4,7 @@ import {
   buildNotFoundReason,
   filterAssemblySections,
   filterAssemblyTools,
+  filterBusinessTools,
   MAX_CONSECUTIVE_NOT_FOUND,
   NOT_FOUND_SENTINEL,
   slimSchemas,
@@ -215,4 +216,25 @@ test('filterAssemblyTools: 全是核心工具时返回等价副本（不改动�
   const kept = filterAssemblyTools(all, 'light')
   assert.equal(kept.length, 2)
   assert.notEqual(kept, all)
+})
+
+// ── 业务表工具按「本轮是否引用全域数映表单」裁剪（2026-10-17）──────────────────
+
+test('filterBusinessTools: 摘掉四个业务表工具，本地工具原样保留', () => {
+  const all = ['read', 'write', 'dasep_table_list', 'dasep_export_xlsx', 'dasep_table_update', 'dasep_table_delete'].map(tool)
+  const kept = filterBusinessTools(all)
+  const names = kept.map((t) => (t as { name: string }).name)
+  assert.deepEqual(names, ['read', 'write'])
+})
+
+test('filterBusinessTools: 无业务工具时返回等价副本（不改动入参）', () => {
+  const all = ['read', 'pwsh'].map(tool)
+  const kept = filterBusinessTools(all)
+  assert.equal(kept.length, 2)
+  assert.notEqual(kept, all)
+})
+
+test('filterBusinessTools: 缺 name / 非 object 的项不误删', () => {
+  const weird = [tool('dasep_table_list'), { nope: 1 }, null, 42] as unknown[]
+  assert.equal(filterBusinessTools(weird).length, 3)
 })

@@ -1,0 +1,187 @@
+{
+  "pack": "basic-office",
+  "version": "0.1.0",
+  "invocation": {
+    "modelInvocable": false,
+    "userInvocable": true
+  },
+  "skills": [
+    {
+      "id": "doc-summary",
+      "version": "0.1.0",
+      "risk": "low",
+      "permission": "read-only",
+      "write_ops": false,
+      "slash": [
+        "/summary"
+      ],
+      "tools": [
+        "summarize_documents",
+        "extract_conclusions",
+        "extract_risks",
+        "quote_passage"
+      ],
+      "source": "bundled",
+      "modelInvocable": false,
+      "userInvocable": true
+    },
+    {
+      "id": "doc-write",
+      "version": "0.1.0",
+      "risk": "medium",
+      "permission": "workspace-write",
+      "write_ops": true,
+      "slash": [
+        "/draft"
+      ],
+      "tools": [
+        "draft_document",
+        "rewrite",
+        "polish",
+        "tone_apply",
+        "compliance_check"
+      ],
+      "source": "bundled",
+      "modelInvocable": false,
+      "userInvocable": true
+    },
+    {
+      "id": "docx",
+      "version": "0.1.0",
+      "risk": "medium",
+      "permission": "workspace-write",
+      "write_ops": true,
+      "slash": [
+        "/docx"
+      ],
+      "tools": [
+        "word_create",
+        "word_read",
+        "word_batch_replace",
+        "word_template_fill",
+        "word_toc_generate",
+        "word_revision_compare",
+        "word_export"
+      ],
+      "source": "bundled",
+      "modelInvocable": false,
+      "userInvocable": true
+    },
+    {
+      "id": "kb-qa",
+      "version": "0.1.0",
+      "risk": "low",
+      "permission": "read-only",
+      "write_ops": false,
+      "slash": [
+        "/kb"
+      ],
+      "tools": [
+        "kb_search",
+        "kb_filter_by_permission"
+      ],
+      "source": "bundled",
+      "modelInvocable": false,
+      "userInvocable": true
+    },
+    {
+      "id": "meeting-minutes",
+      "version": "0.1.0",
+      "risk": "low",
+      "permission": "read-only",
+      "write_ops": false,
+      "slash": [
+        "/minutes"
+      ],
+      "tools": [
+        "transcribe_audio",
+        "minutes_structure",
+        "email_draft"
+      ],
+      "source": "bundled",
+      "modelInvocable": false,
+      "userInvocable": true
+    },
+    {
+      "id": "office-translate",
+      "version": "0.1.0",
+      "risk": "low",
+      "permission": "read-only",
+      "write_ops": false,
+      "slash": [
+        "/translate"
+      ],
+      "tools": [
+        "translate_doc",
+        "batch_translate",
+        "term_align",
+        "preserve_table"
+      ],
+      "source": "bundled",
+      "modelInvocable": false,
+      "userInvocable": true
+    },
+    {
+      "id": "pdf-tool",
+      "version": "0.1.0",
+      "risk": "medium",
+      "permission": "workspace-write",
+      "write_ops": true,
+      "slash": [
+        "/pdf"
+      ],
+      "tools": [
+        "pdf_parse_ocr",
+        "pdf_split",
+        "pdf_merge",
+        "pdf_extract_table",
+        "pdf_extract_text",
+        "pdf_page_rotate",
+        "pdf_extract_image"
+      ],
+      "source": "bundled",
+      "modelInvocable": false,
+      "userInvocable": true
+    },
+    {
+      "id": "ppt-maker",
+      "version": "0.1.0",
+      "risk": "medium",
+      "permission": "workspace-write",
+      "write_ops": true,
+      "slash": [
+        "/ppt"
+      ],
+      "tools": [
+        "ppt_outline",
+        "ppt_slides",
+        "ppt_notes",
+        "extract_ppt_points"
+      ],
+      "source": "bundled",
+      "modelInvocable": false,
+      "userInvocable": true
+    },
+    {
+      "id": "xlsx-analyze",
+      "version": "0.1.0",
+      "risk": "low",
+      "permission": "read-only",
+      "write_ops": false,
+      "slash": [
+        "/table"
+      ],
+      "tools": [
+        "sheet_read",
+        "sheet_query",
+        "sheet_clean",
+        "sheet_formula",
+        "sheet_chart_desc",
+        "sheet_merge_compare"
+      ],
+      "source": "bundled",
+      "modelInvocable": false,
+      "userInvocable": true
+    }
+  ]
+}

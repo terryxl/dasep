@@ -10,9 +10,11 @@
  *   createAppDbAt → open → ensureMetaSchema → createSessionMetaStore / createMessageMetaStore。
  *
  * RPC 方法（method = `dasep-meta/<store>/<fn>`）：
- *   sessionMeta:  get | setTitle | setPinned | setChatMode | list | autoTitle
+ *   sessionMeta:  get | setTitle | setPinned | setChatMode | setFormRef | list | autoTitle
  *                 （setChatMode = 会话模式「仅聊天 / 任务」，落 dasep_session_meta.chat_mode；
  *                   get 会顺带把该模式喂进进程内镜像 chat-mode-store，供工具裁剪 / 拦截读）
+ *                 （setFormRef = 「本轮是否引用了全域数映表单」，**只喂镜像不落库**；
+ *                   业务表四工具与 `dasep:business-forms` 说明段共用这个开关）
  *   messageMeta:  get | listBySession | setTags | setFavorite | setInContext | setVote | setSummary | remove | translate | summarize
  *                 （translate = 借 DSH llm 服务做一次性翻译，不落库；summarize = 生成摘要并落库到 summary 列）
  *                 （sessionMeta/autoTitle = 首个提问 → 压成 10–15 字标题并落库到 user_title；已有标题则不覆盖）
@@ -36,8 +38,10 @@ import {
     getDefaultLogger,
     logCatch,
     forgetSessionChatMode,
+    forgetSessionFormRef,
     normalizeChatMode,
     setSessionChatMode,
+    setSessionFormRef,
 } from 'dasep-common'
 import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
 
@@ -534,6 +538,27 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 })
                 return row
             }
+            /**
+             * 「本轮是否引用了全域数映表单」——**只写进程内镜像、不落库**。
+             *
+             * 这是**每轮**的状态（不是会话持久属性）：前端在 `submit` 里按本轮真正要发的
+             * 文本算一次，prompt 之前写进来；工具面（assemble 裁 wire tools）与提示面
+             * （`dasep:business-forms` 说明段）都读同一份镜像。
+             *
+             * 不落库的理由：它是「这条消息里有没有 `<mcp>` 块」的派生值，重放历史消息即可
+             * 重新算出；落库反而会引入「库里的值与本轮消息不一致」的第三真源。
+             */
+            case 'setFormRef': {
+                const sessionId = argString(args, 'sessionId')
+                const active = args.active === true
+                setSessionFormRef(sessionId, active)
+                log().info('业务表单引用状态已更新', {
+                    ...WHERE,
+                    fn: 'sessionMeta/setFormRef',
+                    fields: { sessionId, active },
+                })
+                return { sessionId, active }
+            }
             case 'setTitle': {
                 const title = args.userTitle
                 return s.setTitle(argString(args, 'sessionId'), title === null ? null : argString({ userTitle: title }, 'userTitle'))
@@ -549,6 +574,7 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 await s.remove(argString(args, 'sessionId'))
                 // 模式镜像同步清掉（会话真删除；归档不调这里，撤销归档后模式仍在）。
                 forgetSessionChatMode(argString(args, 'sessionId'))
+                forgetSessionFormRef(argString(args, 'sessionId'))
                 return undefined
             default:
                 throw new Error(`未知会话元数据方法：${fn}`)

@@ -21,7 +21,7 @@
  * 两个消费方在同一轮里各调一次，输入相同则结果相同（镜像 + 档位 store 都是进程级单例）。
  */
 
-import { getSandboxMode, getSessionChatMode, type SandboxMode } from 'dasep-common'
+import { getSandboxMode, getSessionChatMode, getSessionFormRef, type SandboxMode } from 'dasep-common'
 
 /** agent → DSH 会话 id（`dasep_session_meta.session_id` 同值）；取不到返回 ''。 */
 export function sessionIdOf(agent: unknown): string {
@@ -44,6 +44,19 @@ export interface TurnCapability {
   chatMode: 'chat' | 'task'
   /** 本地沙箱权限档（仅 task 模式下有意义；chat 模式照常返回，提示词不消费）。 */
   permission: SandboxMode
+  /**
+   * 本轮是否引用了全域数映表单（`<mcp>` / 带 form 的 `<quote>` 块）。
+   *
+   * 业务表四工具与提示词里的业务表说明段**共用这一个开关**（用户 2026-10-17 口径：
+   * 「只有引用了全域数映，才加相关的工具与提示词」）——工具面由
+   * dasep-auto-tool-profile 裁 wire tools、提示面由 dasep-prompt 追加说明段，
+   * 两处都从这里取，不允许各自嗅探（否则又与工具清单漂移）。
+   *
+   * 值来自前端每次提交前写入的进程内镜像 `dasep-common#form-ref-store`：
+   * assemble 拿不到本轮消息（`AssembleContext` 只有 scope/signal），且它先于
+   * `agent/pre-step` 触发 —— 宿主侧嗅探必然慢半拍。
+   */
+  formRef: boolean
 }
 
 /**
@@ -51,9 +64,11 @@ export interface TurnCapability {
  * agent 取不到时按「任务模式 + 当前权限档」处理（保守方向是给能力，不是没收）。
  */
 export function resolveTurnCapability(agent: unknown): TurnCapability {
+  const sessionId = sessionIdOf(agent)
   return {
-    chatMode: getSessionChatMode(sessionIdOf(agent)),
+    chatMode: getSessionChatMode(sessionId),
     permission: getSandboxMode(),
+    formRef: getSessionFormRef(sessionId),
   }
 }
 
@@ -82,3 +97,13 @@ export const TASK_MODE_RESTORED_NOTICE = [
   '本会话现在是任务模式：你有可用工具，可以按当前权限档执行文件读写、命令执行等操作。',
   '请以本条为准，不要复述之前「仅聊天」的说法；也不要要求用户「切换到任务模式」——已经切换完成。',
 ].join('\n')
+
+/**
+ * 本轮未引用业务表单时，业务表工具被拒的统一话术（pre-execute 兜底）。
+ *
+ * 与工具面一致：没引用表单 ⇒ 四个 `dasep_table_*` 根本不在 wire 里（assemble 已裁），
+ * 走到这里只可能是模型幻觉调用 —— 明确告诉它「表名只能来自引用块」，别让它猜。
+ */
+export const NO_FORM_REF_DENY_REASON =
+  '本轮没有引用业务表单（全域数映）：dasep_table_* 工具本轮不可用。' +
+  '请让用户先用「#表单名」引用具体表单（或从全域数映左侧树「引用提问」），不要凭正文猜表名，也不要重试。'

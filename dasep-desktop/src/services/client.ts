@@ -539,6 +539,13 @@ export interface DasepClient {
   setSessionPinned(sessionId: string, pinned: boolean): Promise<SessionMetaRow>
   /** 会话模式（仅聊天 / 任务）：落 dasep_session_meta.chat_mode，并喂 DSH 进程内镜像。 */
   setSessionChatMode(sessionId: string, mode: SessionChatMode): Promise<SessionMetaRow>
+  /**
+   * 声明「本轮是否引用了全域数映表单」——只写 DSH 进程内镜像（不落库）。
+   *
+   * 业务表四工具与 `dasep:business-forms` 提示段共用这个开关：`active=false` 时
+   * assemble 会把 `dasep_table_*` 从 wire 里摘掉。必须在 `prompt()` **之前** await。
+   */
+  setSessionFormRef(sessionId: string, active: boolean): Promise<{ sessionId: string; active: boolean }>
   /** 会话元数据列表；pinnedOnly=true 只取已置顶。 */
   listSessionMeta(opts?: { pinnedOnly?: boolean }): Promise<SessionMetaRow[]>
   /** 读一条消息元数据（标签/收藏/上下文/摘要）；无记录返回 undefined。 */
@@ -850,6 +857,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setPinned`, { args: { sessionId, pinned } }),
     setSessionChatMode: (sessionId: string, mode: SessionChatMode) =>
       caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setChatMode`, { args: { sessionId, mode } }),
+    setSessionFormRef: (sessionId: string, active: boolean) =>
+      caller.call<{ sessionId: string; active: boolean }>(
+        `${DASEP_META_CHANNEL}/sessionMeta/setFormRef`,
+        { args: { sessionId, active } },
+      ),
     listSessionMeta: (opts?: { pinnedOnly?: boolean }) =>
       caller.call<SessionMetaRow[]>(`${DASEP_META_CHANNEL}/sessionMeta/list`, { args: { pinnedOnly: !!opts?.pinnedOnly } }),
     getMessageMeta: (sessionId: string, messageId: string) =>

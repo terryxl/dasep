@@ -45,8 +45,13 @@
  * 由 host/dasep-frontend.patch.yml 的 insert 块挂载（与 dasep-prompt / dasep-skill-guard 同款）。
  */
 
-import { getDefaultLogger, getSandboxMode, getSessionChatMode, loadPermissionMatrix, decideToolCall, type SandboxMode } from 'dasep-common'
+import { getDefaultLogger, getSandboxMode, getSessionChatMode, getSessionFormRef, isBusinessTableTool, loadPermissionMatrix, decideToolCall, type SandboxMode } from 'dasep-common'
 import { CHAT_MODE_DENY_REASON } from 'dasep-common'
+import {
+  agentOfAssembleContext,
+  NO_FORM_REF_DENY_REASON,
+  sessionIdOf,
+} from './dasep-capability.ts'
 import { selectToolProfile, toolsToHide, type ToolProfileId } from '../src/lib/tool-profile.ts'
 import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
 // 哨兵 / banner 文案 / 阈值：host 与前端唯一真源见 src/lib/toolNotFound.ts（避免两端各写一份漂移）。
@@ -222,7 +227,6 @@ const RUN_CODE_NAME = 'run_code'
  * 「是否需要我执行」——实际上什么都没写（也没能力写），用户看起来就是「说存了但没存」。
  * 工具是每请求裁的，说明必须跟着每请求注入（挂在 assemble 的 chat 分支里）。
  */
-import { agentOfAssembleContext, sessionIdOf } from './dasep-capability.ts'
 
 /**
  * 在 assemble 产物上执行「仅聊天」补刀（幂等，每请求一次）：
@@ -279,6 +283,26 @@ export function filterAssemblyTools(tools: readonly unknown[], profileId: ToolPr
   return tools.filter((t) => {
     const n = toolNameOf(t)
     return n === undefined || !hidden.has(n)
+  })
+}
+
+/**
+ * 纯函数：本轮**没有**引用全域数映表单时，把四个业务表工具从 wire 里摘掉。
+ *
+ * 与提示词面同一个开关（`dasep-capability#TurnCapability.formRef`）：
+ *  - 引用时（前端提交前声明）→ 工具保留 + `dasep:business-forms` 说明段注入；
+ *  - 没引用 → 工具摘掉 + 说明段不注入。
+ *
+ * 为什么必须成对：`table` 参数只能取自 `<mcp>` 块的 `table` 属性（提示词自己写着
+ * 「禁止从正文推断」）。没有引用时这四个工具**不可能用对**，留着只会诱导模型瞎猜表名 ——
+ * 用户 2026-10-17 口径：「只有引用了全域数映，才加相关的工具与提示词」。
+ *
+ * 无 name 的项原样保留（同 {@link filterAssemblyTools}，不误删）。
+ */
+export function filterBusinessTools(tools: readonly unknown[]): unknown[] {
+  return tools.filter((t) => {
+    const n = toolNameOf(t)
+    return n === undefined || !isBusinessTableTool(n)
   })
 }
 
@@ -765,6 +789,15 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           })
           return { kind: 'deny', reason: CHAT_MODE_DENY_REASON }
         }
+        // ⭐ 未引用业务表单：业务表四工具本轮不可用（assemble 已把它们摘出 wire；
+        // 走到这里是模型幻觉调用 —— 回一句「表名只能来自引用块」，不让它猜、也不弹审批）。
+        if (isBusinessTableTool(name) && !getSessionFormRef(sessionIdOf(agent))) {
+          log().info('本轮未引用业务表单：拒绝业务表工具调用', {
+            where: 'dasep-auto-tool-profile/pre-execute',
+            fields: { name },
+          })
+          return { kind: 'deny', reason: NO_FORM_REF_DENY_REASON }
+        }
         if (currentMode() !== 'auto') return typeof next === 'function' ? next() : undefined
         const st = states.get(agent)
         // 只在 light 档、且被调工具是「我们藏掉的本地工具」时才拦；否则放行（含云端 MCP）。
@@ -873,6 +906,10 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         const result = (await next()) as { tools?: unknown; sections?: unknown } | null | undefined
         try {
           if (result === null || typeof result !== 'object' || !Array.isArray(result.tools)) return result
+          // 局部别名：把 `result.tools` 收窄成数组后固定住 —— 中途把 `result` 传给
+          // `applyChatAssembly` / filter 之类后，TS 会因「对象可能被外部改写」丢掉属性收窄
+          // （TS18046）。所有读写都走 `wire`，改完再回写 `result.tools`。
+          let wire: unknown[] = result.tools as unknown[]
           // ⭐ 会话模式优先于一切（与 pre-step 顺序一致，**含 manual 档**）：仅聊天 →
           // 零工具 + 提示词交由 dasep-prompt 注入。放在 currentMode 检查之前 ——
           // 否则手动权限档下 assemble 整段跳过，模型看到全量工具 schema + 「你有写权限」。
@@ -881,6 +918,22 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           if (agentEarly !== undefined && getSessionChatMode(sessionIdOf(agentEarly)) === 'chat') {
             applyChatAssembly(result)
             return result
+          }
+          // ⭐ 业务表四工具按「本轮是否引用全域数映表单」裁（**不受 auto/manual 影响**：
+          // 这是能力面判定，不是 token 档位判定）。与 dasep-prompt 的 `dasep:business-forms`
+          // 说明段同一个开关（TurnCapability.formRef），两处必须同进同退。
+          // agent 取不到 → fail-open 不裁（与下面 light 档同口径：宁可多给工具）。
+          if (agentEarly !== undefined && !getSessionFormRef(sessionIdOf(agentEarly))) {
+            const beforeBiz = wire.length
+            wire = filterBusinessTools(wire)
+            result.tools = wire
+            const removed = beforeBiz - wire.length
+            if (removed > 0) {
+              log().info('assemble 裁掉业务表工具：本轮未引用全域数映表单', {
+                where: 'dasep-auto-tool-profile/system-prompt-assemble/business',
+                fields: { before: beforeBiz, after: wire.length, removed },
+              })
+            }
           }
           if (currentMode() !== 'auto') return result
           // 档位来源（fail-open）：assemble 上下文的 agent 在 `context.scope`（vendor
@@ -929,9 +982,10 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           // 会话模式只认镜像（getSessionChatMode），监听入口的 pre-next 归一已处理残留。
           if (state?.profileId === 'light') {
             // 从装配结果自身的工具名算该摘哪些（不依赖 agent 对象，规避 scope→agent 映射）。
-            const before = result.tools.length
-            const allNames = result.tools.map(toolNameOf).filter((n): n is string => n !== undefined)
-            const kept = filterAssemblyTools(result.tools, 'light')
+            const before = wire.length
+            const allNames = wire.map(toolNameOf).filter((n): n is string => n !== undefined)
+            const kept = filterAssemblyTools(wire, 'light')
+            wire = kept
             result.tools = kept
             // 顺带裁掉被隐藏工具自带的提示词段落（section 名 `tool:<工具名>`）——
             // 否则提示词仍在教模型用 workflow / lsp 这类已被裁掉的工具。
@@ -960,11 +1014,9 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           }
           // schema 文案瘦身（2026-10-16 token 成本优化）：所有档都做（light 已裁完、
           // strong 24 个同样受益）。只压说明性文案、不动字段结构；失败不影响装配。
-          // ⚠️ 同样不能直接传 result.tools：补刀分支对其赋值后 TS 属性窄化丢失，需断言回数组。
-          const { tools: slimmedTools, changed: slimChanged } = slimSchemas(
-            result.tools as readonly unknown[],
-          )
+          const { tools: slimmedTools, changed: slimChanged } = slimSchemas(wire)
           if (slimChanged > 0) {
+            wire = slimmedTools
             result.tools = slimmedTools
             log().info('assemble schema 瘦身：已压缩工具说明文案（省 token）', {
               where: 'dasep-auto-tool-profile/system-prompt-assemble/slim',
@@ -973,9 +1025,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           }
           // ⚠️ 一致性断言在所有档下都跑（治理层，不随 auto/manual 或档位开关）：
           // 凡 wire 里出现当前会话不可调用的工具（判定 hide/deny 或 light 隐藏未裁净）→ warn。
-          // ⚠️ 不能直接传 result.tools：上面补刀分支对它赋值后，TS 属性窄化丢失
-          // （unknown[] | unknown = unknown），需显式断言回数组类型。
-          assertWireConsistency(result.tools as readonly unknown[], state, getSandboxMode())
+          assertWireConsistency(wire, state, getSandboxMode())
         } catch {
           /* 裁剪失败不影响装配结果 */
         }

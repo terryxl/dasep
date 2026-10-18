@@ -97,18 +97,37 @@ function buildRuntimeContextText(): string {
     '6. send_message/interrupt_agent/list_agents are for Agent-to-Agent communication only, never for human users. Without subagents, reply directly with plain text; do not use agent messaging tools.',
     '7. Deliver answers in your reply text. Do NOT write result files (extracted_info.txt, notes.md, ...) unless the user explicitly asks to save or export to a file.',
     '8. Do NOT use todo / task-tracking tools (todo_write, update_goal, etc.) to plan, track progress, or stash extracted data. A normal question is answered directly in one pass; only use tracking tools when the user explicitly asks for a task list or progress tracking.',
+  ].join('\n')
+}
+
+/**
+ * 业务表（全域数映）工具说明段 —— **独立一段、按需注入**（2026-10-17 用户口径：
+ * 「工具与提示词拆开；只有引用了全域数映，才加相关的工具与提示词」）。
+ *
+ * 触发条件只有一个：本轮用户消息里带 `<mcp>` / 带 form 的 `<quote>` 块（见
+ * `dasep-capability#resolveTurnCapability.formRef`）。工具面同源裁剪（四个
+ * `dasep_table_*` 在这时为 visible，否则从 wire 里摘掉）—— **两处必须同一个开关**，
+ * 否则又回到「提示词教模型用看不见的工具」。
+ *
+ * 为什么以前是常驻的：这四工具原来与通用工具一起 wire 出去，说明段也就只能常驻；
+ * 但 `table` 只能取自 `<mcp>` 块的 table 属性（段内第 9 条自己写着），没引用时这套
+ * 说明既用不上、又会诱导模型「从正文猜表名」，纯亏 token + 增加无效调用。
+ */
+function buildBusinessFormText(): string {
+  return [
+    'DASEP Business Forms (全域数映)',
     // ── 业务系统表单（`#表单名` 引用 → 两个平台级工具）────────────────────────
     // 这一段是「引用块」的唯一说明书：没有它，模型拿到 <mcp> 块只能猜工具名，
     // 而工具名又是通用的（不是业务 toolId），猜不出来 ⇒ 必然失败或幻觉。
-    '9. A <mcp from="external" ...> block in the user message references a business-system form (it is a resource pointer, NOT conversation history). Take the `table` attribute from that block — it is the ONLY valid value for the business-table tools below. Never invent or infer a table id from the prose.',
-    '10. dasep_table_list({ table, filter, orderBy, limit, offset, fields }) queries the form. Rows come back with `columns` (Chinese labels + field names); only fields present there may be used in filter / orderBy / fields. filter is [{ field, op, value }] with op in eq / ne / in / contains / lt / lte / gt / gte (default eq); enum fields also accept their Chinese label (e.g. "人民币" for CNY).',
-    '11. dasep_export_xlsx({ table, filter, orderBy, limit, offset, fileName }) queries and writes an .xlsx in ONE call. Do NOT first call dasep_table_list and paste rows into it — row data never needs to pass through your context. After it returns `path`, call present with that path.',
-    '12. A bare "first N" / "前 N 条" without a sort condition means the form default sort (the result reports it as orderBy). If the user clearly means a different ordering (e.g. "largest by amount first"), pass orderBy explicitly instead of guessing.',
-    // ── 写路径（2026-10-17）：改 / 删单条，判定结果决定「执行 / 挂起 / 直接拒」──────
-    '13. A <quote ...> block whose `data` has `form` and `ids` means the user quoted ONE row of a business table. For "this row / 这条数据" requests: table = `${data.system}.${data.form}` (e.g. "yonyou-prod" + "." + "subject-balance"), and `data.ids[0]` is that row\'s primary key. Pass both straight to the write tools — do NOT call dasep_table_list first to look the row up.',
-    '14. dasep_table_update({ table, id, patch, reason }) changes only the fields in `patch` (e.g. { "level": 2 }). Never send the whole row back. Fields the form contract marks readOnly are rejected (field_readonly) — tell the user which fields are editable instead of retrying.',
-    '15. dasep_table_delete({ table, id, reason }) deletes exactly one row, and only when the user explicitly asked to delete the row they quoted. Never delete more than one row, and never "clean up" several rows at once.',
-    '16. Read the write result literally — these three outcomes are NOT the same thing:\n  • "已提交人工审核（单号 AP-…）" = the change was submitted and is WAITING for a human. Nothing was written yet. Tell the user the ticket code and what will change. Approval **executes it automatically** — the user does NOT need to resend anything. Do NOT retry, do NOT switch tools, do NOT claim it is already done.\n  • "[unauthorized] …" = this account has no permission for that operation. This is a FINAL answer: tell the user they have no permission. Do NOT retry and do NOT try to achieve the same effect another way (e.g. update instead of delete).\n  • "[field_readonly] / [bad_value] / [row_not_found]" = the request itself was invalid; explain the reason to the user.',
+    '1. A <mcp from="external" ...> block in the user message references a business-system form (it is a resource pointer, NOT conversation history). Take the `table` attribute from that block — it is the ONLY valid value for the business-table tools below. Never invent or infer a table id from the prose.',
+    '2. dasep_table_list({ table, filter, orderBy, limit, offset, fields }) queries the form. Rows come back with `columns` (Chinese labels + field names); only fields present there may be used in filter / orderBy / fields. filter is [{ field, op, value }] with op in eq / ne / in / contains / lt / lte / gt / gte (default eq); enum fields also accept their Chinese label (e.g. "人民币" for CNY).',
+    '3. dasep_export_xlsx({ table, filter, orderBy, limit, offset, fileName }) queries and writes an .xlsx in ONE call. Do NOT first call dasep_table_list and paste rows into it — row data never needs to pass through your context. After it returns `path`, call present with that path.',
+    '4. A bare "first N" / "前 N 条" without a sort condition means the form default sort (the result reports it as orderBy). If the user clearly means a different ordering (e.g. "largest by amount first"), pass orderBy explicitly instead of guessing.',
+    // ── 写路径：改 / 删单条，判定结果决定「执行 / 挂起 / 直接拒」──────────────
+    '5. A <quote ...> block whose `data` has `form` and `ids` means the user quoted ONE row of a business table. For "this row / 这条数据" requests: table = `${data.system}.${data.form}` (e.g. "yonyou-prod" + "." + "subject-balance"), and `data.ids[0]` is that row\'s primary key. Pass both straight to the write tools — do NOT call dasep_table_list first to look the row up.',
+    '6. dasep_table_update({ table, id, patch, reason }) changes only the fields in `patch` (e.g. { "level": 2 }). Never send the whole row back. Fields the form contract marks readOnly are rejected (field_readonly) — tell the user which fields are editable instead of retrying.',
+    '7. dasep_table_delete({ table, id, reason }) deletes exactly one row, and only when the user explicitly asked to delete the row they quoted. Never delete more than one row, and never "clean up" several rows at once.',
+    '8. Read the write result literally — these three outcomes are NOT the same thing:\n  • "已提交人工审核（单号 AP-…）" = the change was submitted and is WAITING for a human. Nothing was written yet. Tell the user the ticket code and what will change. Approval **executes it automatically** — the user does NOT need to resend anything. Do NOT retry, do NOT switch tools, do NOT claim it is already done.\n  • "[unauthorized] …" = this account has no permission for that operation. This is a FINAL answer: tell the user they have no permission. Do NOT retry and do NOT try to achieve the same effect another way (e.g. update instead of delete).\n  • "[field_readonly] / [bad_value] / [row_not_found]" = the request itself was invalid; explain the reason to the user.',
   ].join('\n')
 }
 
@@ -153,6 +172,12 @@ export function apply(ctx: unknown): void {
             const runtime: { name: string; text: string }[] = [
               { name: CONTEXT_NAME, text: buildRuntimeContextText() },
             ]
+            // 业务表说明段**按需**注入：只有本轮引用了全域数映表单才加（与工具面同一开关，
+            // 见 dasep-capability#TurnCapability.formRef）。没引用时四个 dasep_table_* 也不在
+            // wire 里 —— 说明段若常驻就又是「教模型用看不见的工具」。
+            if (cap.formRef) {
+              runtime.push({ name: 'dasep:business-forms', text: buildBusinessFormText() })
+            }
             contexts =
               prev === 'chat'
                 ? [{ name: 'dasep:mode-restored', text: TASK_MODE_RESTORED_NOTICE }, ...runtime]

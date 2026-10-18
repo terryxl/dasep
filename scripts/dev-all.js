@@ -134,6 +134,16 @@ const DASEP_HOST_PLUGINS = [
   // dasep.patch.yml 里那份挂在 dasep-host（MiniContext，既无 agent 也无 waterfall，emit 还
   // 直接丢弃返回值），拦不到 agent 在 DSH 里执行的写操作。见 dasep-desktop/host/dasep-skill-guard.ts。
   { id: 'dasep-skill-guard', file: 'dasep-skill-guard.ts' },
+  // 基础办公技能包（9 技能）skill provider：把 dasep-desktop/assets 里的 SKILL.md 注册进 DSH 的
+  // `ctx.skills`。**必须**与 skill 注册表同进程（DSH）——dasep.patch.yml 那份挂在 dasep-host
+  // （MiniContext 无 skills 服务），注册不到。统一 modelInvocable=false / userInvocable=true
+  // （默认不注入，仅用户 /xxx 引用才加载）。见 dasep-desktop/host/dasep-skill-pack.ts。
+  { id: 'dasep-skill-pack', file: 'dasep-skill-pack.ts' },
+  // 基础办公技能包的工具后端（9 技能 → 45 个 DSH Agent 工具，tools/office/*）。**必须**与
+  // ctx.tools 同进程（DSH）；dasep.patch.yml 那份在 dasep-host（MiniContext 无 ctx.tools）会
+  // 安全 no-op。工具名与各技能 SKILL.md 的 allow_tools 一一对应，供 skill-guard 过滤。
+  // 见 dasep-desktop/tools/office/ + dasep-desktop/host/dasep-office-tools.ts。
+  { id: 'dasep-office-tools', file: 'dasep-office-tools.ts' },
   // 只读档授权问答 answerer（`approval/request` 瀑布 → approval-store pending → 前端授权条）。
   // 与 skill-guard 同进程（carrier 是 agent scope），见 dasep-desktop/host/dasep-approval.ts。
   { id: 'dasep-approval', file: 'dasep-approval.ts' },

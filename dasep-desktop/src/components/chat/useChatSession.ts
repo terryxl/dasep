@@ -34,9 +34,37 @@ import { useWorkspace } from "../../hooks/useWorkspace";
 import type { ProjectionEvent } from "./projection/chatProjection";
 import { toast } from "../../store/toastStore";
 import { isToolNotFoundResult, ToolNotFoundCounter, USER_BANNER_TEXT } from "../../lib/toolNotFound";
+import { hasFormReference } from "../../lib/formRefDetect";
 
 const log = uiLogger("dasep-ui.chat-session");
 const client: RpcClient = createRpcClient();
+
+/**
+ * 把「本轮消息是否引用了全域数映表单」下发到 DSH 进程内镜像（`sessionMeta/setFormRef`）。
+ *
+ * 为什么必须在 `prompt()` 之前 await：业务表四工具（`dasep_table_*`）与提示词里的
+ * `dasep:business-forms` 说明段共用这个开关，而 wire 工具清单在请求装配时就被定死 ——
+ * 晚一步这一轮就按上一轮的状态走（引用表单却没工具 / 没引用却带四个工具）。
+ *
+ * 失败只记 warn、不阻断发送（`false`/残留都只是「少给工具」，不会误伤其它能力）。
+ */
+async function syncFormRefToSession(sid: string, text: string): Promise<void> {
+  const active = hasFormReference(text);
+  try {
+    await client.setSessionFormRef(sid, active);
+    log.debug("业务表单引用状态已下发", {
+      op: "apply",
+      where: "useChatSession.ts#syncFormRefToSession",
+      fields: { sessionId: sid, active },
+    });
+  } catch (error: unknown) {
+    log.warn("业务表单引用状态下发失败（本轮业务表工具可能沿用上一轮）", {
+      op: "apply",
+      where: "useChatSession.ts#syncFormRefToSession",
+      fields: errorFields(error, { sessionId: sid, active }),
+    });
+  }
+}
 
 /** 发起聊天后等待模型首次回复的超时（ms）：超时未收到任何 assistant 帧/事件 → 前端兜底提示，
  * 避免模型配置异常 / 网络不可用时界面静默无反应。 */
@@ -1450,6 +1478,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 就把模式切成了「仅聊天」—— 不落的话首条提问仍会带全套工具。
         await syncChatModeToSession(sid);
       }
+      // ★ 业务表单引用状态（每轮都推，不只是新会话）：本轮文本里有没有 `<mcp>` / 带 form 的
+      // `<quote>` 块，决定业务表四工具与 `dasep:business-forms` 说明段进不进场。
+      // 必须在 prompt() 之前完成（wire 工具在装配时定死）。
+      await syncFormRefToSession(sid, trimmed);
       // ── T5 并发闸门：先过闸再发 ────────────────────────────────────────────
       // 超额是**排队**（不是拒绝）。这里可能挂住数十秒，直到被补位；用户点「取消排队」→
       // acquireSlot 返回 null → 本函数返回 false → Chat.tsx 把正文放回输入框。

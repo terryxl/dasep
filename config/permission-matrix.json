@@ -48,7 +48,24 @@
     "jobs": ["job_output", "job_list", "job_kill"],
     "goal": ["get_goal", "create_goal", "update_goal"],
     "interactive": ["ask_user_question", "todo_write", "present", "skill"],
-    "pluginAdmin": ["plugin_manager"]
+    "pluginAdmin": ["plugin_manager"],
+
+    "officeRead": [
+      "word_read", "word_revision_compare",
+      "pdf_parse_ocr", "pdf_extract_text", "pdf_extract_table",
+      "sheet_read", "sheet_query", "sheet_clean", "sheet_formula", "sheet_chart_desc", "sheet_merge_compare",
+      "summarize_documents", "extract_conclusions", "extract_risks", "quote_passage",
+      "transcribe_audio", "minutes_structure", "email_draft",
+      "kb_search", "kb_filter_by_permission",
+      "translate_doc", "batch_translate", "term_align", "preserve_table",
+      "compliance_check", "ppt_outline", "ppt_notes", "extract_ppt_points"
+    ],
+    "officeWrite": [
+      "word_create", "word_batch_replace", "word_template_fill", "word_toc_generate", "word_export",
+      "pdf_split", "pdf_merge", "pdf_page_rotate", "pdf_extract_image",
+      "draft_document", "rewrite", "polish", "tone_apply",
+      "ppt_slides"
+    ]
   },
 
   "commandClasses": {
@@ -126,6 +143,8 @@
         "jobs": "allow",
         "goal": "allow",
         "interactive": "allow",
+        "officeRead": "allow",
+        "officeWrite": "deny",
         "pluginAdmin": "deny"
       },
       "commands": {
@@ -159,6 +178,8 @@
         "jobs": "allow",
         "goal": "allow",
         "interactive": "allow",
+        "officeRead": "allow",
+        "officeWrite": "allow",
         "pluginAdmin": "ask"
       },
       "commands": {
@@ -192,6 +213,8 @@
         "jobs": "allow",
         "goal": "allow",
         "interactive": "allow",
+        "officeRead": "allow",
+        "officeWrite": "allow",
         "pluginAdmin": "ask"
       },
       "commands": {
