@@ -10,7 +10,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { encodeQuote, splitQuote, stripQuote, type QuoteRef } from '../src/components/chat/quoteCodec.ts'
+import { encodeQuote, encodeQuotes, splitQuote, splitQuotes, stripQuote, type QuoteRef } from '../src/components/chat/quoteCodec.ts'
 
 function externalRef(overrides: Partial<QuoteRef> = {}): QuoteRef {
     return {
@@ -110,4 +110,52 @@ test('stripQuote 只留正文（复制 / 翻译 / 摘要入参不受 data 影响
         '帮我查借方余额',
     )
     assert.equal(stripQuote(text), '帮我查借方余额')
+})
+
+// ── 多引用混排（2026-10-18）：引用条支持多条（聊天回复 + 全域数映行混合）──────────
+
+test('encodeQuotes + splitQuotes：多条混排往返一致（history + external 各一条）', () => {
+    const history: QuoteRef = { messageId: 'm:7', seq: 7, role: 'ai', text: '模型回复正文' }
+    const external = externalRef({
+        data: { system: 'yonyou-prod', kind: 'operation', module: 'gl', form: 'subject-balance', ids: ['1001'] },
+    })
+    const text = encodeQuotes([history, external], '两条一起看')
+    const { quotes, body } = splitQuotes(text)
+    assert.equal(quotes.length, 2)
+    assert.equal(quotes[0]?.from, 'history')
+    assert.equal(quotes[0]?.seq, 7)
+    assert.equal(quotes[1]?.from, 'external')
+    assert.deepEqual(quotes[1]?.data, external.data)
+    assert.equal(body, '两条一起看')
+})
+
+test('encodeQuotes：空数组 = 纯正文（不加引用块也不加空行）', () => {
+    assert.equal(encodeQuotes([], '正文'), '正文')
+})
+
+test('splitQuote（兼容入口）：多条时取第一条，body 剥掉全部引用块', () => {
+    const a: QuoteRef = { messageId: 'm:1', seq: 1, role: 'user', text: '第一条' }
+    const b: QuoteRef = { messageId: 'm:2', seq: 2, role: 'ai', text: '第二条' }
+    const text = encodeQuotes([a, b], '正文')
+    const { quote, body } = splitQuote(text)
+    assert.equal(quote?.seq, 1)
+    assert.equal(body, '正文')
+    assert.equal(stripQuote(text), '正文')
+})
+
+test('全域数映多行选中 = 一枚引用（不拆条）：多行文本整体进同一个块，解析回来还是一条', () => {
+    // ReflectFormView#quoteSelection 把 N 行渲染成一个字符串（标题 + 逐行内容），
+    // 消费侧只造一枚 QuoteRef —— 这里锁死「不按行拆成 N 个引用条」。
+    const external = externalRef({
+        data: { system: 'yonyou-prod', kind: 'operation', module: 'gl', form: 'voucher', ids: ['V1', 'V2'] },
+        text: ['凭证管理（已选 2 行）', '1. 凭证号：记-0001；摘要：采购付款', '2. 凭证号：记-0002；摘要：收到货款'].join('\n'),
+    })
+    const history: QuoteRef = { messageId: 'm:20', seq: 20, role: 'ai', text: '历史回复' }
+    const text = encodeQuotes([history, external], '对比一下')
+    const { quotes, body } = splitQuotes(text)
+    assert.equal(quotes.length, 2)
+    assert.equal(quotes[1]?.from, 'external')
+    // 多行摘录原样保留（换行不丢 → 引用卡/发送内容都不缺行）
+    assert.ok(quotes[1]?.excerpt.includes('2. 凭证号：记-0002'))
+    assert.equal(body, '对比一下')
 })

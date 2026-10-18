@@ -25,7 +25,7 @@ import {
 // `#` 检索业务系统表单：触发识别与引用文本（数据源见 hooks/useBusinessForms）
 import { activeHashToken, formatViewRef, type ActiveHashToken } from "./hash-menu.model";
 // 已选中的 `#表单名` → 输入框里的标签底色（发送时同一份区间交给 pages/Chat 编码成 `<mcp>`）
-import { findFormRefSpans } from "./formRef";
+import { findFormRefSpans, findSlashSpans } from "./formRef";
 import type { LocatedView } from "dasep-common/permission-approval";
 import type { SlashItem } from "../../hooks/useSlashCommands";
 import { useComposerPaste } from "../../hooks/useComposerPaste";
@@ -78,6 +78,7 @@ export default function Composer({
   busy = false,
   onStop,
   askBar,
+  onLocateView,
 }: {
   text: string;
   onText: (v: string) => void;
@@ -85,7 +86,7 @@ export default function Composer({
   onPickQuick: (v: string) => void;
   hideQuickbar?: boolean;
   /** 引用回复上下文条：附着在聊天窗口上边框；点条目可定位回被引用的原消息。 */
-  quote?: { text: string; onClose: () => void; onJump?: () => void };
+  quote?: readonly { key: string; text: string; onClose: () => void; onJump?: () => void }[];
   /** 打开设置弹窗并定位到指定页（如模型选择器「配置自定义模型」→ model 页）。 */
   onOpenSettings: (page?: string) => void;
   /** 当前真实会话 id：透传给模型选择器，使 selectModel 同步到该会话（缺省 = 首页，不绑定会话）。 */
@@ -107,6 +108,8 @@ export default function Composer({
   onStop?: () => void;
   /** 输入框盒内顶部插槽（首行）：只读档授权提示条等「附着在输入框上方、与之连体」的横条。 */
   askBar?: ReactNode;
+  /** `#` 弹层行尾「数据引用」图标：跳全域数映对应表单页（缺省 = 首页那份 Composer 不出图标）。 */
+  onLocateView?: (hit: LocatedView) => void;
 }) {
   const [wsOpen, setWsOpen] = useState(false);
   const [permOpen, setPermOpen] = useState(false);
@@ -149,30 +152,38 @@ export default function Composer({
    * 输入法一概不受影响。前提是镜像层与 textarea 逐像素同排版（见 home.module.scss#.c-mirror）。
    */
   const refSpans = useMemo(() => findFormRefSpans(text), [text]);
+  /** slash 命令区间（/doc-write 这类）：镜像层给它画与 `#表单名` 同款胶囊底。 */
+  const slashSpans = useMemo(() => findSlashSpans(text), [text]);
   /**
-   * 镜像层的内容：普通文本原样，已登记的 `#表单名` 包一层标签底色。
+   * 镜像层的内容：普通文本原样，已登记的 `#表单名` / slash 命令包一层标签底色。
    *
    * 镜像层**文字透明**，只负责画底色 —— 真正被看见的字仍由 textarea 渲染，所以这里
    * 一个字符都不能多也不能少（末尾补一个零宽字符，免得结尾换行在块级容器里被吞掉，
    * 导致最后一行的高度与 textarea 差一行）。
    */
   const refMarks = useMemo(() => {
-    if (refSpans.length === 0) return text === "" ? null : [text];
+    // 两类区间合并（表单引用用 .c-ref，slash 命令用 .c-slash），按起点排序、互不重叠。
+    const marks = [
+      ...refSpans.map((s) => ({ start: s.start, end: s.end, cls: home.cRef })),
+      ...slashSpans.map((s) => ({ start: s.start, end: s.end, cls: home.cSlash })),
+    ].sort((a, b) => a.start - b.start);
+    if (marks.length === 0) return text === "" ? null : [text];
     const out: (string | ReactNode)[] = [];
     let cursor = 0;
-    refSpans.forEach((span, i) => {
-      if (span.start > cursor) out.push(text.slice(cursor, span.start));
+    for (const m of marks) {
+      if (m.start < cursor) continue; // 重叠跳过（表单引用优先）
+      if (m.start > cursor) out.push(text.slice(cursor, m.start));
       out.push(
-        <span key={i} className={home.cRef}>
-          {text.slice(span.start, span.end)}
+        <span key={m.start} className={m.cls}>
+          {text.slice(m.start, m.end)}
         </span>,
       );
-      cursor = span.end;
-    });
+      cursor = m.end;
+    }
     if (cursor < text.length) out.push(text.slice(cursor));
     out.push("\u200b");
     return out;
-  }, [text, refSpans]);
+  }, [text, refSpans, slashSpans]);
   const mirrorRef = useRef<HTMLDivElement>(null);
   /**
    * 把滚动条宽度量给镜像层：textarea 出现竖滚动条后内容区窄掉一条，镜像层不跟着窄就会
@@ -415,26 +426,31 @@ export default function Composer({
       <>
       <div className={home.composer} ref={composerRef}>
         {askBar}
-        {quote && (
+        {/* 引用条：一条 = 原样式整行；多条 = 同一行平分宽度，每格独立跳转 + 独立 ✕。 */}
+        {quote !== undefined && quote.length > 0 && (
           <div className={home.quoteBar}>
-            {/* 整条可点：定位回被引用的原消息（不取消引用）；✕ 仍只负责取消。 */}
-            <button
-              type="button"
-              className={home.quoteJump}
-              onClick={() => quote.onJump?.()}
-              disabled={!quote.onJump}
-              title={quote.onJump ? "定位到被引用的原消息" : undefined}
-            >
-              <span className={home.quoteText}>{quote.text}</span>
-            </button>
-            <button
-              className={home.quoteClose}
-              aria-label="取消引用"
-              title="取消引用"
-              onClick={quote.onClose}
-            >
-              {ICONS["close"]}
-            </button>
+            {quote.map((it) => (
+              <div key={it.key} className={home.quoteItem}>
+                {/* 整格可点：定位回被引用的原消息（不取消引用）；✕ 只负责移除这一条。 */}
+                <button
+                  type="button"
+                  className={home.quoteJump}
+                  onClick={() => it.onJump?.()}
+                  disabled={!it.onJump}
+                  title={it.onJump ? "定位到被引用的原消息" : undefined}
+                >
+                  <span className={home.quoteText}>{it.text}</span>
+                </button>
+                <button
+                  className={home.quoteClose}
+                  aria-label="取消引用"
+                  title="取消引用"
+                  onClick={it.onClose}
+                >
+                  {ICONS["close"]}
+                </button>
+              </div>
+            ))}
           </div>
         )}
         {!hideQuickbar && (
@@ -695,6 +711,7 @@ export default function Composer({
             status={hashStatus}
             error={hashError}
             onPick={pickHash}
+            onLocateView={onLocateView}
             onHover={(index) => setHash((s) => (s === null || s.index === index ? s : { ...s, index }))}
             onReload={hashReload}
           />

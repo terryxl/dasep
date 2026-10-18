@@ -7,6 +7,8 @@ permission: read-only
 risk: low
 write_ops: false
 output_format: 译文（保留表格结构）+ 术语对齐说明
+disable-model-invocation: true
+
 ---
 
 # 多语言翻译

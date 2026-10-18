@@ -134,8 +134,10 @@ export default function App() {
           ) : page === "library" ? (
             <Library />
           ) : page === "reflect" ? (
-            // 「引用提问」→ 新建会话窗口（无参 openChat），由 Reflect 页登记后跳转。
-            <Reflect onOpenChat={openChat} />
+            // 「引用提问」的落点：**优先回当前聊天窗口**（`currentChatSession` = App 记着的那个
+            // 会话；`null` = 本来就是新建会话窗口）。从聊天里的「数据引用」图标跳过来的那次
+            // 由 Reflect 自己用定位载荷里的来源会话覆盖（见 store/reflectLocate.ts）。
+            <Reflect onOpenChat={openChat} currentChatSession={session} />
           ) : (
             <Home onOpenSettings={openSettings} />
           )}

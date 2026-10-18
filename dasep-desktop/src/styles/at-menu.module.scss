@@ -118,6 +118,40 @@
   text-overflow: ellipsis;
 }
 
+/* `#` 弹层行尾「数据引用」（仅 HashMenu 有）：悬停行时出现，点击跳全域数映对应表单页。
+   .parent 已吃满剩余宽度 ⇒ 图标自然贴行尾，不需要 margin-left:auto。 */
+.rowJump {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--popup-text-3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.rowJump svg {
+  width: 13px;
+  height: 13px;
+}
+
+.row:hover .rowJump,
+.rowOn .rowJump {
+  opacity: 1;
+}
+
+.rowJump:hover {
+  background: var(--white-07);
+  color: var(--popup-text);
+}
+
 /* 下钻按钮（只有目录行有）：点击进入该目录，菜单不关。
    margin-left:auto 顶到行尾 —— 行内没有 .parent（父目录就是当前目录）时，
    .name 不占剩余空间，原先会被挤在名字右边；有 .parent 时它已吃满剩余宽度，

@@ -7,6 +7,8 @@ permission: workspace-write
 risk: medium
 write_ops: true
 output_format: 成稿（可导出 Word）+ 语气/合规检查结果
+disable-model-invocation: true
+
 ---
 
 # 文档写作 & 润色

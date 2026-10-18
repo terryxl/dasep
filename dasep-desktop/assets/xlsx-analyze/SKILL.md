@@ -7,6 +7,8 @@ permission: read-only
 risk: low
 write_ops: false
 output_format: 查询结果 / 清洗建议 / 公式 / 图表描述 / 对比结论
+disable-model-invocation: true
+
 ---
 
 # Excel / 表格分析

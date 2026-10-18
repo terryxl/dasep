@@ -216,14 +216,12 @@ function seqOf(raw: string | null): number | null {
 }
 
 /**
- * 组装「引用块 + 正文」的最终提交文本。
+ * 组装单条引用的 `<quote>` 块 + 紧随的提示行（**结尾带一个换行**，正文由调用方拼）。
  *
- * @param ref  源消息（`text` 请传**已剥离引用块的正文**，避免嵌套引用）。
- * @param body 用户本次输入。
+ * 外部引用（`from: 'external'`，如全域数映「引用提问」的选中数据行）内容**不在会话
+ * 历史里** —— 摘录就是它的唯一载体，所以：① 上限放宽；② 提示行改口径，别让模型去找「上文」。
  */
-export function encodeQuote(ref: QuoteRef, body: string): string {
-    // 外部引用（`from: 'external'`，如全域数映「引用提问」的选中数据行）内容**不在会话
-    // 历史里** —— 摘录就是它的唯一载体，所以：① 上限放宽；② 提示行改口径，别让模型去找「上文」。
+function encodeQuoteBlock(ref: QuoteRef): string {
     const external = ref.from === 'external'
     const { excerpt, truncated } = excerptOf(ref.text, external ? QUOTE_INLINE_MAX_EXTERNAL : QUOTE_INLINE_MAX)
     const attrs = [`seq="${ref.seq ?? ''}"`, `role="${ref.role}"`, `from="${external ? 'external' : 'history'}"`]
@@ -242,18 +240,26 @@ export function encodeQuote(ref: QuoteRef, body: string): string {
     const hint = external
         ? `(引用自${ref.sourceLabel ?? '外部数据'}，内容随本条提问一并给出，不在本会话历史里)`
         : HINT
-    return `<quote ${attrs.join(' ')}>\n${excerpt}\n</quote>\n${hint}\n\n${body}`
+    return `<quote ${attrs.join(' ')}>\n${excerpt}\n</quote>\n${hint}\n`
 }
 
-/** 拆出引用块与正文；文本里没有引用块时 `quote = null`、`body` 为原文。 */
-export function splitQuote(text: string): { quote: QuoteInfo | null; body: string } {
-    const m = QUOTE_RE.exec(text)
-    if (m === null) return { quote: null, body: text }
-    const attrs = m[1] ?? ''
-    const inner = (m[2] ?? '').replace(/^\n+/, '').replace(/\n+$/, '')
-    // 提示行 + 编码时插入的空行都从正文里剥掉
-    const rest = text.slice(m[0].length).replace(HINT_RE, '').replace(/^[ \t]*\n/, '')
-    const quote: QuoteInfo = {
+/** @param ref 源消息（`text` 请传**已剥离引用块的正文**，避免嵌套引用）。 */
+export function encodeQuote(ref: QuoteRef, body: string): string {
+    return encodeQuoteBlock(ref) + '\n' + body
+}
+
+/**
+ * 多条引用 + 正文：每条各成一个 `<quote>` 块（**首尾相接**，中间不空行 —— 解析端
+ * {@link splitQuotes} 按开头连续块逐个收），最后一条的提示行后空一行接正文。
+ * 引用条支持多引用（聊天回复 + 全域数映行混合）后，发送侧统一走它。
+ */
+export function encodeQuotes(refs: readonly QuoteRef[], body: string): string {
+    if (refs.length === 0) return body
+    return refs.map(encodeQuoteBlock).join('') + '\n' + body
+}
+
+function parseQuoteBlock(attrs: string, inner: string): QuoteInfo {
+    return {
         messageId: attrOf(attrs, 'mid'),
         seq: seqOf(attrOf(attrs, 'seq')),
         role: attrOf(attrs, 'role') === 'user' ? 'user' : 'ai',
@@ -264,7 +270,30 @@ export function splitQuote(text: string): { quote: QuoteInfo | null; body: strin
         truncated: attrOf(attrs, 'truncated') === 'true',
         data: parseDataAttr(dataAttrOf(attrs)),
     }
-    return { quote, body: rest }
+}
+
+/**
+ * 拆出文本开头**连续**的所有引用块与正文（多引用：聊天回复 + 全域数映行可混排并存）。
+ * 文本里没有引用块时 `quotes = []`、`body` 为原文。
+ */
+export function splitQuotes(text: string): { quotes: QuoteInfo[]; body: string } {
+    const quotes: QuoteInfo[] = []
+    let rest = text
+    for (;;) {
+        const m = QUOTE_RE.exec(rest)
+        if (m === null) break
+        const inner = (m[2] ?? '').replace(/^\n+/, '').replace(/\n+$/, '')
+        quotes.push(parseQuoteBlock(m[1] ?? '', inner))
+        // 提示行 + 编码时插入的空行都从正文里剥掉
+        rest = rest.slice(m[0].length).replace(HINT_RE, '').replace(/^[ \t]*\n/, '')
+    }
+    return { quotes, body: rest }
+}
+
+/** 拆出**第一条**引用块与正文（老调用点兼容；正文已剥掉全部开头引用块）。 */
+export function splitQuote(text: string): { quote: QuoteInfo | null; body: string } {
+    const { quotes, body } = splitQuotes(text)
+    return { quote: quotes[0] ?? null, body }
 }
 
 /** 只要正文（复制 / 翻译 / 摘要的入参统一走它，别把编码标签喂给模型或剪贴板）。 */

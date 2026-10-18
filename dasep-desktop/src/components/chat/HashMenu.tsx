@@ -36,12 +36,14 @@ interface Props {
   error: string | null
   /** 选定一行：把 `#表单名` 写进草稿，菜单收起。 */
   onPick: (hit: LocatedView) => void
+  /** 悬停行尾「数据引用」图标：跳全域数映对应表单页（不选中该行、菜单不关）。（2026-10-18） */
+  onLocateView?: (hit: LocatedView) => void
   /** 鼠标移到某行 → 回写高亮下标。 */
   onHover: (index: number) => void
   onReload: () => void
 }
 
-export default function HashMenu({ anchor, items, activeIndex, status, error, onPick, onHover, onReload }: Props) {
+export default function HashMenu({ anchor, items, activeIndex, status, error, onPick, onLocateView, onHover, onReload }: Props) {
   const empty = items.length === 0
   const loading = status === 'loading' && empty
 
@@ -87,6 +89,23 @@ export default function HashMenu({ anchor, items, activeIndex, status, error, on
                 <span className={styles.rowIcon}>{systemIcon(hit.system.systemCode)}</span>
                 <span className={styles.name}>{name}</span>
                 <span className={styles.parent}>{path}</span>
+                {/* 行尾「数据引用」：悬停才出现；点击跳全域数映那张表的列表页 —— 与聊天里
+                    外部引用卡「回到数据源头」同一条通道（store/reflectLocate.ts），不触发选中。 */}
+                {onLocateView !== undefined && (
+                  <button
+                    type="button"
+                    className={styles.rowJump}
+                    title="数据引用 · 到全域数映查看"
+                    aria-label={`数据引用：到全域数映查看${name}`}
+                    onClick={(e) => {
+                      // 不让冒泡到行：行点击 = 选中表单写进草稿，两个动作互不干扰。
+                      e.stopPropagation();
+                      onLocateView(hit);
+                    }}
+                  >
+                    {ICONS['link']}
+                  </button>
+                )}
               </div>
             )
           })}

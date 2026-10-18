@@ -1,4 +1,4 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { CodeBlock } from "./CodeBlock";
 import { ImageBlock } from "./ImageBlock";
@@ -9,6 +9,8 @@ import { JsonTree, tryParseJson } from "./JsonTree";
 // 一律保持原始文字，不升级成 FileLink 文档卡片（全局渲染偏好，走 store 而不透传 prop）。
 import { useChatDocDisplay } from "../../../store/docPreviewStore";
 import md from "./markdown.module.scss";
+// 块级解析抽成纯 TS 模块（无 JSX）—— node --test 可直接对 parseBlocks 断言。
+import { parseBlocks, type Block } from "./blockParser";
 
 /* ============ 行内（inline）解析 ============ */
 
@@ -128,195 +130,95 @@ function inlineParse(text: string, linkFiles = true): ReactNode[] {
   return out;
 }
 
-/* ============ 块级（block）解析 ============ */
 
-type ListItem = { text: string; num?: number; children: Block[] };
+/* ============ 表格块（悬停复制） ============ */
 
-type Block =
-  | { t: "heading"; level: number; text: string }
-  | { t: "paragraph"; text: string }
-  | { t: "list"; ordered: boolean; items: ListItem[] }
-  | { t: "quote"; lines: string[] }
-  | { t: "code"; lang: string; code: string }
-  | { t: "table"; header: string[]; rows: string[][] }
-  | { t: "math"; source: string }
-  | { t: "hr" };
-
-function parseRow(s: string): string[] {
-  return s
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((x) => x.trim());
+/** 表格块还原成 Markdown 管道表（复制用；单元格内 | 与换行转义）。 */
+function tableToMarkdown(b: Extract<Block, { t: "table" }>): string {
+  const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const line = (cells: string[]) => `| ${cells.map(esc).join(" | ")} |`;
+  return [
+    line(b.header),
+    `|${b.header.map(() => "---").join("|")}|`,
+    ...b.rows.map((r) => line(b.header.map((_, i) => r[i] ?? ""))),
+  ].join("\n");
 }
 
-/** 行首空白宽度（tab 记 4）。 */
-function indentOf(line: string): number {
-  let n = 0;
-  for (const ch of line) {
-    if (ch === " ") n += 1;
-    else if (ch === "\t") n += 4;
-    else break;
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // 降级：clipboard API 在部分 webview 下不可用 → 隐藏 textarea + execCommand
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
   }
-  return n;
 }
 
-/** 识别一行是否为列表项标记；返回编号（有序）、正文起始列与正文文本。 */
-function listItemMarker(line: string): { ordered: boolean; num: number | undefined; contentCol: number; text: string } | null {
-  const raw = line.slice(indentOf(line));
-  const m = /^([-*+]|\d+[.)])(\s+)(.*)$/.exec(raw);
-  if (!m) return null;
-  const ordered = /^\d/.test(m[1]);
-  const ind = indentOf(line);
-  return {
-    ordered,
-    num: ordered ? parseInt(m[1], 10) : undefined,
-    contentCol: ind + m[1].length + m[2].length,
-    text: m[3],
+function CopyIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="5.2" y="5.2" width="8.6" height="8.6" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M11 2.8H3.8A1.3 1.3 0 0 0 2.5 4.1v7.1" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** 表格块：容器悬停时表头左上浮出复制图标，点击复制整张表的 Markdown。 */
+function TableBlock({ b, linkFiles }: { b: Extract<Block, { t: "table" }>; linkFiles: boolean }) {
+  const [copied, setCopied] = useState(false);
+  const onCopy = () => {
+    void copyText(tableToMarkdown(b)).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    });
   };
-}
-
-/** 去掉一组行的公共缩进（按非空行的最小缩进）。 */
-function dedentLines(lines: string[]): string {
-  let min = Infinity;
-  for (const l of lines) {
-    if (l.trim() === "") continue;
-    min = Math.min(min, indentOf(l));
-  }
-  if (!Number.isFinite(min)) min = 0;
-  return lines.map((l) => l.slice(Math.min(indentOf(l), min))).join("\n");
-}
-
-function parseBlocks(text: string): Block[] {
-  const lines = text.split("\n");
-  const out: Block[] = [];
-  let para: string[] = [];
-  const flush = () => {
-    if (para.length > 0) {
-      out.push({ t: "paragraph", text: para.join("\n") });
-      para = [];
-    }
-  };
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    const t = line.trim();
-    if (t === "") {
-      flush();
-      i++;
-      continue;
-    }
-    const fence = /^```(\w*)\s*$/.exec(t);
-    if (fence) {
-      flush();
-      const lang = fence[1];
-      const buf: string[] = [];
-      i++;
-      while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) {
-        buf.push(lines[i]);
-        i++;
-      }
-      i++; // 跳过闭合围栏
-      out.push({ t: "code", lang, code: buf.join("\n") });
-      continue;
-    }
-    const mathFence = /^\$\$\s*$/.exec(t);
-    if (mathFence) {
-      flush();
-      const buf: string[] = [];
-      i++;
-      while (i < lines.length && !/^\$\$\s*$/.test(lines[i].trim())) {
-        buf.push(lines[i]);
-        i++;
-      }
-      i++; // 跳过闭合 $$
-      out.push({ t: "math", source: buf.join("\n") });
-      continue;
-    }
-    const h = /^(#{1,6})\s+(.+)$/.exec(t);
-    if (h) {
-      flush();
-      out.push({ t: "heading", level: h[1].length, text: h[2] });
-      i++;
-      continue;
-    }
-    if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) {
-      flush();
-      out.push({ t: "hr" });
-      i++;
-      continue;
-    }
-    if (t.startsWith(">")) {
-      flush();
-      const q: string[] = [];
-      while (i < lines.length && lines[i].trimStart().startsWith(">")) {
-        q.push(lines[i].trim().replace(/^>\s?/, ""));
-        i++;
-      }
-      out.push({ t: "quote", lines: q });
-      continue;
-    }
-    if (/^\|.*\|$/.test(t) && i + 1 < lines.length && /^\|[\s:\-|]+\|$/.test(lines[i + 1].trim()) && lines[i + 1].includes("-")) {
-      flush();
-      const header = parseRow(t);
-      const rows: string[][] = [];
-      i += 2;
-      while (i < lines.length && /^\|.*\|$/.test(lines[i].trim())) {
-        rows.push(parseRow(lines[i].trim()));
-        i++;
-      }
-      out.push({ t: "table", header, rows });
-      continue;
-    }
-    const first = listItemMarker(line);
-    if (first) {
-      flush();
-      const ind0 = indentOf(line);
-      const ordered = first.ordered;
-      const items: ListItem[] = [];
-      while (i < lines.length) {
-        const mk = listItemMarker(lines[i]);
-        if (!mk || mk.ordered !== ordered || indentOf(lines[i]) !== ind0) break;
-        const contentCol = mk.contentCol;
-        const body: string[] = [];
-        i++;
-        // 收集本项的缩进正文：缩进更深的内容行 / 懒续行；空行按「下一个非空行归属」决定去留。
-        while (i < lines.length) {
-          const ln = lines[i];
-          if (ln.trim() === "") {
-            let j = i + 1;
-            while (j < lines.length && lines[j].trim() === "") j++;
-            if (j >= lines.length) break;
-            const nind = indentOf(lines[j]);
-            const nIsItem = listItemMarker(lines[j]) !== null && nind === ind0;
-            if (nind > ind0 || nIsItem) {
-              body.push("");
-              i++;
-              continue;
-            }
-            break;
-          }
-          const ind = indentOf(ln);
-          if (ind >= contentCol || ind > ind0) {
-            body.push(ln);
-            i++;
-            continue;
-          }
-          break;
-        }
-        // 正文递归解析成子块（嵌套列表 / 段落 / 代码围栏…），纯空正文跳过。
-        const children = body.some((l) => l.trim() !== "") ? parseBlocks(dedentLines(body)) : [];
-        items.push({ text: mk.text, num: mk.num, children });
-      }
-      out.push({ t: "list", ordered, items });
-      continue;
-    }
-    para.push(line);
-    i++;
-  }
-  flush();
-  return out;
+  return (
+    <div className={md.tableBox}>
+      <button
+        type="button"
+        className={copied ? `${md.tableCopyBtn} ${md.tableCopied}` : md.tableCopyBtn}
+        title="复制表格（Markdown）"
+        onClick={onCopy}
+      >
+        {copied ? <CheckIcon /> : <CopyIcon />}
+      </button>
+      <div className={md.tableWrap}>
+        <table className={md.table}>
+          <thead>
+            <tr>{b.header.map((c, j) => <th key={j} className={md.th}>{inlineParse(c, linkFiles)}</th>)}</tr>
+          </thead>
+          <tbody>
+            {b.rows.map((r, i2) => (
+              <tr key={i2}>
+                {r.map((c, j) => <td key={j} className={md.td}>{inlineParse(c, linkFiles)}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 }
 
 /* ============ 渲染 ============ */
@@ -381,22 +283,7 @@ function renderBlocks(bs: Block[], linkFiles = true): ReactNode[] {
       case "math":
         return <MathBlock key={idx} source={b.source} display />;
       case "table":
-        return (
-          <div key={idx} className={md.tableWrap}>
-            <table className={md.table}>
-              <thead>
-                <tr>{b.header.map((c, j) => <th key={j} className={md.th}>{inlineParse(c, linkFiles)}</th>)}</tr>
-              </thead>
-              <tbody>
-                {b.rows.map((r, i2) => (
-                  <tr key={i2}>
-                    {r.map((c, j) => <td key={j} className={md.td}>{inlineParse(c, linkFiles)}</td>)}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
+        return <TableBlock key={idx} b={b} linkFiles={linkFiles} />;
       case "hr":
         return <hr key={idx} className={md.hr} />;
     }

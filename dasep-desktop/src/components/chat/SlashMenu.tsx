@@ -30,7 +30,7 @@ const GROUP_ICON: Record<SlashGroup['kind'], string> = {
 interface Props {
   /** 锚点：聊天窗口元素；弹层左边缘与它对齐，底边贴在它上方 8px。 */
   anchor: HTMLElement | null
-  /** 已过滤的分组（命令在前、技能在后）。 */
+  /** 已过滤的分组（技能在前、命令在后）。 */
   groups: readonly SlashGroup[]
   /** 当前高亮项在拍平行里的下标（-1 = 无）。 */
   activeIndex: number
@@ -101,7 +101,7 @@ export default function SlashMenu({
                 role="option"
                 aria-selected={index === activeIndex}
               >
-                <span className={styles.name}>/{item.name}</span>
+                <span className={styles.name}>/{item.label ?? item.name}</span>
                 <span className={styles.desc}>
                   {item.userOnly && <span className={styles.tag}>仅人工</span>}
                   {item.description}

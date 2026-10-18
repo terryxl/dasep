@@ -88,8 +88,17 @@ export interface SlashFiltered {
   readonly items: readonly SlashItem[]
 }
 
+/** 一行的综合匹配分：英文名和中文显示名都算，取最好成绩（-1 = 都不匹配）。 */
+function itemScore(item: SlashItem, query: string): number {
+  const s1 = slashMatchScore(item.name, query)
+  const s2 = item.label ? slashMatchScore(item.label, query) : -1
+  if (s1 < 0) return s2
+  if (s2 < 0) return s1
+  return Math.min(s1, s2)
+}
+
 /**
- * 按 query 过滤并排序：组内按分数、同分按名字；组顺序保持「命令 → 技能」。
+ * 按 query 过滤并排序：组内按分数、同分按名字；组顺序保持「技能 → 命令」。
  * 空组直接丢掉，因此界面上不会出现空标题。
  * @param groups - 全量分组（来自 `useSlashCommands`）。
  * @param query - 触发符之后的文本。
@@ -99,7 +108,7 @@ export function filterSlashGroups(groups: readonly SlashGroup[], query: string):
   const kept: SlashGroup[] = []
   for (const group of groups) {
     const hits = group.items
-      .map((item) => ({ item, score: slashMatchScore(item.name, q) }))
+      .map((item) => ({ item, score: itemScore(item, q) }))
       .filter((row) => row.score >= 0)
       .sort((a, b) => a.score - b.score || (a.item.name < b.item.name ? -1 : a.item.name > b.item.name ? 1 : 0))
       .map((row) => row.item)

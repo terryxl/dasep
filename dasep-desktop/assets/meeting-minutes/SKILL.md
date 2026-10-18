@@ -7,6 +7,8 @@ permission: read-only
 risk: low
 write_ops: false
 output_format: 结构化纪要（结论 / 待办 / 责任人 / 截止时间）+ 邮件草稿
+disable-model-invocation: true
+
 ---
 
 # 会议纪要智能提取

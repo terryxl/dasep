@@ -39,7 +39,7 @@ export type SlashKind = 'command' | 'skill'
 /** 拍平成一行（弹层直接渲染它，不关心来源差异）。 */
 export interface SlashItem {
   readonly kind: SlashKind
-  /** 命令/技能名，**不含**前导斜杠。 */
+  /** 命令/技能名，**不含**前导斜杠；DSH 派发用的 kebab-case 英文标识。 */
   readonly name: string
   /** 一句话说明。 */
   readonly description: string
@@ -47,6 +47,27 @@ export interface SlashItem {
   readonly hint?: string
   /** 仅人工可调（对应 Skill 的 `modelInvocable === false`）。 */
   readonly userOnly?: boolean
+  /** 中文显示名：菜单里 `/` 后面展示它；选中后仍按 {@link name} 插入输入框。 */
+  readonly label?: string
+}
+
+/**
+ * 内置办公技能的中文显示名。
+ *
+ * DSH 的 skill `name` 必须是 kebab-case 英文（`skills/list` 直接把它当 `/name`），
+ * 派发也按英文名查；但给中文用户看的菜单希望 `/` 后面是中文。这里只做「显示层」映射：
+ * 菜单展示 label，选中后 pickSlash 仍插入英文 name，DSH 照常识别。
+ */
+const SKILL_LABELS: Readonly<Record<string, string>> = {
+  'doc-summary': '文档摘要',
+  'doc-write': '文档写作',
+  'docx': 'Word文档',
+  'pdf-tool': 'PDF工具',
+  'xlsx-analyze': '表格分析',
+  'ppt-maker': 'PPT制作',
+  'meeting-minutes': '会议纪要',
+  'kb-qa': '知识库问答',
+  'office-translate': '文档翻译',
 }
 
 /** 一个分组（弹层里的分节）。 */
@@ -214,6 +235,20 @@ export function useSlashCommands(active = true): UseSlashCommands {
   const groups = useMemo<SlashGroup[]>(() => {
     if (catalog === null) return []
     const out: SlashGroup[] = []
+    // 技能在前、命令在后（用户高频用技能）。
+    if (catalog.skills.length > 0) {
+      out.push({
+        kind: 'skill',
+        title: '技能',
+        items: catalog.skills.map((skill) => ({
+          kind: 'skill',
+          name: skill.name,
+          description: skill.description,
+          ...(SKILL_LABELS[skill.name] ? { label: SKILL_LABELS[skill.name] } : {}),
+          ...(skill.modelInvocable ? {} : { userOnly: true }),
+        })),
+      })
+    }
     if (catalog.commands.length > 0) {
       out.push({
         kind: 'command',
@@ -223,18 +258,6 @@ export function useSlashCommands(active = true): UseSlashCommands {
           name: command.name,
           description: command.description,
           ...(command.input === undefined ? {} : { hint: command.input.hint }),
-        })),
-      })
-    }
-    if (catalog.skills.length > 0) {
-      out.push({
-        kind: 'skill',
-        title: '技能',
-        items: catalog.skills.map((skill) => ({
-          kind: 'skill',
-          name: skill.name,
-          description: skill.description,
-          ...(skill.modelInvocable ? {} : { userOnly: true }),
         })),
       })
     }

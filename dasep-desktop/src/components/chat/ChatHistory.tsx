@@ -24,7 +24,7 @@ import { MessageErrorBoundary } from "./MessageErrorBoundary";
 import type { MessageMetaRow } from "dasep-common";
 import { getModelSelection } from "../../store/modelStore.ts";
 import { errorFields, uiLogger } from "../../services/log.ts";
-import { quoteDisplayLabel, splitQuote, type QuoteInfo, type QuoteRef } from "./quoteCodec";
+import { quoteDisplayLabel, splitQuotes, type QuoteInfo, type QuoteRef } from "./quoteCodec";
 // 输入框 `#` 选中的业务系统表单：提交时编码成 `<mcp>` 块，这里拆出来渲染成一枚标签。
 import { splitFormRefs, stripFormRefs } from "./formRef";
 // 复制时把表单标签还原成人话 `#表单名`（与输入框草稿同语法；含空白的标题要带引号）
@@ -1244,7 +1244,7 @@ const MessageRow = memo(function MessageRow({
 
   // 引用回复：引用关系编码在消息文本里（DSH 只接受 text 片，见 quoteCodec），
   // 渲染前把它拆出来单独成卡，正文保持原样。
-  const parsed = useMemo(() => splitQuote(msg.text), [msg.text]);
+  const parsed = useMemo(() => splitQuotes(msg.text), [msg.text]);
   // 表单引用（输入框 `#` 选中 → `<mcp>` 块）：同样从正文里拆出来，正文只留用户自己写的文字。
   // 与引用块是两件事：`<quote>` 是「引用了哪段内容」，`<mcp>` 是「这次提问针对哪张表单」。
   const formRef = useMemo(() => splitFormRefs(parsed.body), [parsed.body]);
@@ -1259,78 +1259,75 @@ const MessageRow = memo(function MessageRow({
   // linkFiles：用户提问正文**不把本地路径转文档卡片**（保持原样文字，见 MarkdownText 注释）。
   const renderText = (text: string, linkFiles = true): ReactNode =>
     text ? <BodyWithMore text={text} live={isStreaming || !!active} linkFiles={linkFiles} /> : null;
-  const quote = parsed.quote;
-  // 外部引用可不可以「回到数据源头」：`<quote data>` 里至少得有一段能定位的码
-  // （system / form / businessId 任一）。老消息 / 手写标签可能只带了摘录 —— 那就没有落点，
-  // 卡片不装成可点的（见下方渲染分支）。
-  const quoteLocate = quote !== null && quote.seq === null ? locateRequestOf(quote.data) : null;
-  // 外部引用（全域数映「引用提问」带过来的选中行）**不在本会话历史里**，
-  // 没有 seq 可跳、也没有「你的提问 / 模型回复」之分 —— 抬头直接用来源名。
-  const quoteTitle =
-    quote === null
-      ? ""
-      : quote.from === "external"
+  // 多条引用（输入框引用条可同时挂「模型回复」与全域数映行，混合）：每条按自己的属性
+  // 独立算抬头与落点 —— 有 seq 跳原消息；外部引用带定位码回全域数映；都没有 → 静态卡。
+  const quoteCardOf = (q: QuoteInfo, key: number): ReactNode => {
+    // 外部引用可不可以「回到数据源头」：`<quote data>` 里至少得有一段能定位的码
+    // （system / form / businessId 任一）。老消息 / 手写标签可能只带了摘录 —— 那就没有落点，
+    // 卡片不装成可点的（见下方渲染分支）。
+    const locate = q.seq === null ? locateRequestOf(q.data) : null;
+    // 外部引用（全域数映「引用提问」带过来的选中行）**不在本会话历史里**，
+    // 没有 seq 可跳、也没有「你的提问 / 模型回复」之分 —— 抬头直接用来源名。
+    // 历史引用抬头只区分「你的提问 / 模型回复」，不带「上文第 N 条」（用户 2026-10-18：去掉）。
+    const title =
+      q.from === "external"
         ? // 外部引用：src 里存的是紧凑写法「全域数映·用友 ERP·凭证管理」，展示时拉开展示
-          "引用 · " + quoteDisplayLabel(quote.sourceLabel ?? "外部数据")
-        : "引用 · " +
-          (quote.role === "user" ? "你的提问" : "模型回复") +
-          (quote.seq === null ? "" : " · 上文第 " + quote.seq + " 条");
+          "引用 · " + quoteDisplayLabel(q.sourceLabel ?? "外部数据")
+        : "引用 · " + (q.role === "user" ? "你的提问" : "模型回复");
+    const body = (
+      <>
+        <span className={chat.quoteCardHead}>
+          {ICONS["reply"]}
+          {title}
+        </span>
+        <span className={chat.quoteCardBody}>{q.excerpt}</span>
+        {q.truncated && (
+          <span className={chat.quoteCardMore}>
+            {q.from === "external" ? "引用内容较长，此处仅保留首尾摘要" : "原消息较长，此处仅保留首尾摘要"}
+          </span>
+        )}
+      </>
+    );
+    if (q.seq !== null) {
+      return (
+        <button
+          key={key}
+          className={chat.quoteCard}
+          data-tip="跳转到被引用的消息"
+          aria-label="跳转到被引用的消息"
+          onClick={() => onJumpQuote?.(q)}
+        >
+          {body}
+        </button>
+      );
+    }
+    if (locate !== null) {
+      // 外部引用且带得回定位码 → 点它回「全域数映」并打开那张表的**列表页**
+      // （只定位到表单，不预选引用时的那些行 —— 用户明确「回到列表就行」）。
+      // 会话里没有「原消息」，所以走的不是 jumpToQuote 那套 seq 定位。
+      return (
+        <button
+          key={key}
+          className={chat.quoteCard}
+          data-tip="回到全域数映定位"
+          aria-label="回到全域数映定位"
+          onClick={() => onLocateReflect?.(q.data ?? {})}
+        >
+          {body}
+        </button>
+      );
+    }
+    // 外部引用但没有定位码（老消息）：静态卡片，不伪装成可点按钮
+    // （之前点它会弹「没有位置信息」的错误提示，那是给「有位置但找不到」准备的）。
+    return <div key={key} className={`${chat.quoteCard} ${chat.quoteCardStatic}`}>{body}</div>;
+  };
 
   if (msg.role === "user") {
     return (
       <div className={chat.me} data-mid={msg.id}>
         <div className={chat.col}>
-          {quote && quoteLocate !== null && (
-            // 外部引用且带得回定位码 → 点它回「全域数映」并打开那张表的**列表页**
-            // （只定位到表单，不预选引用时的那些行 —— 用户明确「回到列表就行」）。
-            // 会话里没有「原消息」，所以走的不是 jumpToQuote 那套 seq 定位。
-            <button
-              className={chat.quoteCard}
-              data-tip="回到全域数映定位"
-              aria-label="回到全域数映定位"
-              onClick={() => onLocateReflect?.(quote.data ?? {})}
-            >
-              <span className={chat.quoteCardHead}>
-                {ICONS["reply"]}
-                {quoteTitle}
-              </span>
-              <span className={chat.quoteCardBody}>{quote.excerpt}</span>
-              {quote.truncated && (
-                <span className={chat.quoteCardMore}>引用内容较长，此处仅保留首尾摘要</span>
-              )}
-            </button>
-          )}
-          {quote && quoteLocate === null && quote.seq === null && (
-            // 外部引用但没有定位码（老消息）：静态卡片，不伪装成可点按钮
-            // （之前点它会弹「没有位置信息」的错误提示，那是给「有位置但找不到」准备的）。
-            <div className={`${chat.quoteCard} ${chat.quoteCardStatic}`}>
-              <span className={chat.quoteCardHead}>
-                {ICONS["reply"]}
-                {quoteTitle}
-              </span>
-              <span className={chat.quoteCardBody}>{quote.excerpt}</span>
-              {quote.truncated && (
-                <span className={chat.quoteCardMore}>引用内容较长，此处仅保留首尾摘要</span>
-              )}
-            </div>
-          )}
-          {quote && quote.seq !== null && (
-            <button
-              className={chat.quoteCard}
-              data-tip="跳转到被引用的消息"
-              aria-label="跳转到被引用的消息"
-              onClick={() => onJumpQuote?.(quote)}
-            >
-              <span className={chat.quoteCardHead}>
-                {ICONS["reply"]}
-                {quoteTitle}
-              </span>
-              <span className={chat.quoteCardBody}>{quote.excerpt}</span>
-              {quote.truncated && (
-                <span className={chat.quoteCardMore}>原消息较长，此处仅保留首尾摘要</span>
-              )}
-            </button>
-          )}
+          {/* 引用卡（可多条混排：模型回复引用 + 全域数映引用各自独立成卡） */}
+          {parsed.quotes.map((q, i) => quoteCardOf(q, i))}
           {/* 这次提问针对的业务系统表单（输入框 `#` 选中）：与输入框里同一副样子，一枚标签。 */}
           {formRef.refs.length > 0 && (
             <div className={chat.formRefRow}>

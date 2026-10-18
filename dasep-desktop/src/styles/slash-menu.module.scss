@@ -80,6 +80,13 @@
   font-size: 11.5px;
 }
 
+/* 选中行（.rowOn）里的「仅人工」：对齐 composer 里 `#表单名` 那枚 periwinkle 实心胶囊
+   （--brand 蓝紫底 + 白字；参考 #请假申请 选中标签，主题自适应）。 */
+.rowOn .tag {
+  background: var(--brand);
+  color: #fff;
+}
+
 /* 命令的输入提示（如 [off|message]）：靠右侧、弱化 */
 .hint {
   flex: 0 1 auto;

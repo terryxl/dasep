@@ -31,9 +31,7 @@
             name: '@deepseek-ai/dsh-skill-filesystem'
             config:
               includeDefaultRoots: false
-              customSkillDirs:
-                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:os').homedir(), '.dasep', 'dsh', 'skills')
-                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
+              customSkillDirs: !!js (() => { const p=process.getBuiltinModule('node:path'),o=process.getBuiltinModule('node:os'),d=[p.join(o.homedir(),'.dasep','dsh','skills')]; if(process.env.DASEP_SKILL_PACK_DIR)d.push(process.env.DASEP_SKILL_PACK_DIR); return d })()
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
           - id: command-goal
@@ -158,8 +156,11 @@
   name: '@deepseek-ai/dsh-skill-filesystem'
   config:
     includeDefaultRoots: false
-    customSkillDirs:
-      - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:os').homedir(), '.dasep', 'dsh', 'skills')
+    # 两个扫描源：① 用户自定义技能 ~/.dasep/dsh/skills；② 内置基础办公技能包
+    # dasep-desktop/assets（路径由 dev-all 经 DASEP_SKILL_PACK_DIR 注入 DSH 进程环境）。
+    # 内置技能走文件系统 provider 才能被「live agent 的 preset 作用域」catalog 列出 ——
+    # 根 ctx 的运行时 provider（dasep-skill-pack）只在 cold session 被读，聊天时 / 菜单看不到。
+    customSkillDirs: !!js (() => { const p=process.getBuiltinModule('node:path'),o=process.getBuiltinModule('node:os'),d=[p.join(o.homedir(),'.dasep','dsh','skills')]; if(process.env.DASEP_SKILL_PACK_DIR)d.push(process.env.DASEP_SKILL_PACK_DIR); return d })()
 
 # ── 顶层覆盖沙箱默认档（不改 vendor）──
 # base bundle 默认 mode = DSH_PERMISSION_MODE ?? 'workspace-write'。

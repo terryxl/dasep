@@ -7,6 +7,8 @@ permission: workspace-write
 risk: medium
 write_ops: true
 output_format: PPT 文件 + 每页要点 / 备注
+disable-model-invocation: true
+
 ---
 
 # PPT 生成与提炼

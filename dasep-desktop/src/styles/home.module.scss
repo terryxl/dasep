@@ -250,7 +250,8 @@
   // 上两角半径可被 --composer-tr 覆盖：待发送附件横条贴在上沿时置 0，
   // 由横条提供顶角圆角，两者拼成「连体」（见 chat.module.scss .attachRail）。
   border-radius: var(--composer-tr, 18px) var(--composer-tr, 18px) 18px 18px;
-  box-shadow: var(--shadow);
+  // 不加 box-shadow：底色近黑（--bg）+ 30px 大扩散黑影会在深色页面背景上晕出
+  // 一圈很宽的灰边（用户实测反馈），输入框靠圆角和底色差异区分就够。
   transition: 0.15s;
   overflow: hidden;
 }
@@ -286,6 +287,18 @@
   background: var(--surface);
   color: var(--text-2);
   font-size: 12.5px;
+}
+// 引用条里的一格：单条时撑满整行（= 旧版整条外观）；多条时 flex-basis 0 平分宽度。
+.quote-item {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.quote-item + .quote-item {
+  border-left: 1px solid var(--line-soft);
+  padding-left: 8px;
 }
 .quote-jump {
   flex: 1;
@@ -530,6 +543,14 @@
 // textarea 里的字就与镜像层错位）。上下 1px 是行内盒的内边距，**不参与行框高度计算**，
 // 所以能加；左右留白用 box-shadow 外扩拿到，同样不参与布局。
 .c-ref {
+  padding: 1px 0;
+  border-radius: 5px;
+  background: var(--brand-15);
+  box-shadow: 0 0 0 2px var(--brand-15);
+}
+// 输入框里 slash 命令（/doc-write 这类）的底色：与 #表单名 同款品牌色胶囊，
+// 同样只画背景、左右靠 box-shadow 外扩（不加横向 padding，免得镜像层与 textarea 错位）。
+.c-slash {
   padding: 1px 0;
   border-radius: 5px;
   background: var(--brand-15);

@@ -45,6 +45,17 @@ export interface ReflectLocateRequest {
   readonly form?: string;
   /** 业务 id（有的引用载荷带它，带了就多一道校验）。 */
   readonly businessId?: string;
+  /**
+   * 树叶子 `viewId` 直达（`#` 弹层跳转用）：调用方手里就是 `LocatedView`，不必反推
+   * `system/module/form` 三段码再让接收侧反查一遍。带它就优先用它。
+   */
+  readonly viewId?: string;
+  /**
+   * 来源会话（2026-10-18）：从聊天表格行跳过来时带上 —— 全域数映里「引用提问」
+   * 据此**回到原会话**而不是新建（`Reflect.tsx` 的 `onQuoteAsk` 消费）。
+   * 普通侧栏进来的定位没有此字段 → 保持「新建会话」的老行为。
+   */
+  readonly sessionId?: string;
 }
 
 interface Pending {
@@ -87,13 +98,17 @@ export function locateRequestOf(data: Readonly<Record<string, unknown>> | null |
   const module = str("module");
   const form = str("form");
   const businessId = str("businessId");
+  const sessionId = str("sessionId");
+  const viewId = str("viewId");
   // 至少要有一个能定位的键（system 单独存在也可能定位到系统；form 单独存在可全树找）
-  if (system === undefined && form === undefined && businessId === undefined) return null;
+  if (system === undefined && form === undefined && businessId === undefined && viewId === undefined) return null;
   return {
     ...(system !== undefined ? { system } : {}),
     ...(module !== undefined ? { module } : {}),
     ...(form !== undefined ? { form } : {}),
     ...(businessId !== undefined ? { businessId } : {}),
+    ...(viewId !== undefined ? { viewId } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
   };
 }
 

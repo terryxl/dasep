@@ -33,8 +33,18 @@ function defaultCollapsed(expandAll: boolean): Record<string, boolean> {
  */
 export default function Reflect({
   onOpenChat,
+  currentChatSession = null,
 }: {
   onOpenChat: (sessionId?: string) => void;
+  /**
+   * App 记着的当前聊天窗口（`null` = 当前就是「新建会话」窗口）。
+   *
+   * 「引用提问」的落点：**回这个窗口**，而不是永远新开一个 —— 否则用户先挂的历史消息引用
+   * 留在原会话的草稿里，全域数映这条落在另一个窗口，看起来就是「两者不能并存」。
+   * 从聊天里的「数据引用」图标跳过来的那一次，来源会话更精确（定位载荷里带着），
+   * 在 `originSession` 里，优先于本 prop。
+   */
+  currentChatSession?: string | null;
 }) {
   const [active, setActive] = useState<RfActive>({});
   const [search, setSearch] = useState("");
@@ -66,10 +76,15 @@ export default function Reflect({
    * 展开祖先与选中是两件事：选中只认 `viewId`（树不因选中而展开）。
    */
   const locate = useReflectLocateRequest();
+  // 来源会话（聊天表格行跳过来时带上）：「引用提问」据此回原会话而不是新建。
+  // 在 consume 前捕获 —— locate 是一次性载荷，消费就没了；捕获后随组件态存活，不受 60s TTL 限制。
+  const [originSession, setOriginSession] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (locate === null) return;
+    if (locate.sessionId !== undefined) setOriginSession(locate.sessionId);
     consumeReflectLocate();
-    const viewId = viewIdOfRef(locate);
+    // `viewId` 直达（`#` 弹层的「数据引用」手里就是 LocatedView）；其余载荷走三段码反查。
+    const viewId = locate.viewId ?? viewIdOfRef(locate);
     if (viewId === undefined) {
       toast("这条引用指向的表单不在你的授权范围内，无法定位", { kind: "error" });
       return;
@@ -92,14 +107,22 @@ export default function Reflect({
   const onSelect = (a: RfActive) => setActive(a);
 
   /**
-   * 引用提问：登记载荷 → 跳**新建会话窗口**（无参跳转 = App 把 session 置 null）。
+   * 引用提问：登记载荷 → 跳聊天窗口。
    *
    * 内容落在哪由载荷的 `kind` 决定（消费侧见 `pages/Chat.tsx`）：
    * `form` 进输入框、`records` 进输入框上方的引用条。**不自动发送**。
+   *
+   * 落到哪个会话（2026-10-18）：**回用户刚才那个聊天窗口**，两条来源按精度取——
+   * - 从聊天里的「数据引用」图标跳过来的：来源会话在定位请求里（`originSession`，consume 前
+   *   已捕获，不受 60s TTL 限制）；
+   * - 自己从顶部导航 / 侧栏切过来的：用 App 记着的当前会话（`currentChatSession`）。
+   *
+   * 都不明确才新建会话窗口。不这么做的话，先挂的历史引用和全域数映这条会落在两个窗口里，
+   * 用户看到的就是「引用不能并存」。
    */
   const onQuoteAsk = (payload: QuoteAskPayload) => {
     requestQuoteAsk(payload);
-    onOpenChat();
+    onOpenChat(originSession ?? currentChatSession ?? undefined);
   };
 
   return (

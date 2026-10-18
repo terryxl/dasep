@@ -7,6 +7,8 @@ permission: read-only
 risk: low
 write_ops: false
 output_format: 答案 + 原文引用（来源 / 片段）
+disable-model-invocation: true
+
 ---
 
 # 企业知识库问答

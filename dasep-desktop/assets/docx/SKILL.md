@@ -7,6 +7,8 @@ permission: workspace-write
 risk: medium
 write_ops: true
 output_format: 处理后的 Word 文件 + 处理说明
+disable-model-invocation: true
+
 ---
 
 # Word 文档处理

@@ -316,6 +316,32 @@
 
 /* ============ 表格 ============ */
 /* 表格按内容宽度自然撑开，单元格不折行；超出内容区时由 .tableWrap 出横向滚动条。 */
+.tableBox {
+  position: relative;
+  /* 给悬浮复制按钮预留 22px 条带（按钮 absolute 在 top:-22px），不悬停也不遮任何内容。 */
+  margin-top: 22px;
+}
+.tableCopyBtn {
+  position: absolute;
+  top: -20px;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.09));
+  border-radius: 4px;
+  background: var(--surface-2, rgba(255, 255, 255, 0.05));
+  color: var(--text-dim, #9aa0a6);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.tableBox:hover .tableCopyBtn { opacity: 1; }
+.tableCopyBtn:hover { color: var(--text, #e6e8eb); background: rgba(255, 255, 255, 0.1); }
+.tableCopied { color: #4ade80; border-color: rgba(74, 222, 128, 0.4); }
 .tableWrap {
   margin: 8px 0;
   width: 100%;

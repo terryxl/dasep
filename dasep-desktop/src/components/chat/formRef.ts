@@ -139,6 +139,42 @@ export function findFormRefSpans(text: string): readonly FormRefSpan[] {
     return out
 }
 
+/** 已知 slash 命令名（`/` 后那串）：9 个内置办公技能 + DSH 内建命令。
+ *  镜像层只给「真命令」画胶囊，随手打的 `/foo` 不上色。 */
+const KNOWN_SLASH_CMDS = new Set([
+    'doc-summary', 'doc-write', 'docx', 'pdf-tool', 'xlsx-analyze',
+    'ppt-maker', 'meeting-minutes', 'kb-qa', 'office-translate',
+    'compact', 'feedback', 'goal', 'permission', 'plan',
+])
+
+/** slash token：行首 / 空白后的 `/name`（name = kebab-case）。 */
+const SLASH_TOKEN_RE = /(^|\s)\/([a-z][a-z0-9-]*)/gu
+
+/** 草稿里一枚 slash 命令区间（`start` 指向 `/`，`end` 指向命令名末尾）。 */
+export interface SlashSpan {
+    readonly start: number
+    readonly end: number
+}
+
+/**
+ * 扫出草稿里**已知 slash 命令**的区间（输入框镜像层给它画胶囊底，与 `#表单名` 同款）。
+ *
+ * - `/` 必须落在行首或空白之后（与 `detectSlashTrigger` 同口径，正文里的 `/` 不误伤）；
+ * - 命令名必须命中 {@link KNOWN_SLASH_CMDS}，否则不上色。
+ */
+export function findSlashSpans(text: string): readonly SlashSpan[] {
+    const out: SlashSpan[] = []
+    SLASH_TOKEN_RE.lastIndex = 0
+    for (let m = SLASH_TOKEN_RE.exec(text); m !== null; m = SLASH_TOKEN_RE.exec(text)) {
+        const name = m[2] ?? ''
+        if (!KNOWN_SLASH_CMDS.has(name)) continue
+        const lead = m[1] ?? ''
+        const start = m.index + lead.length
+        out.push({ start, end: start + 1 + name.length })
+    }
+    return out
+}
+
 /** 紧随 `<mcp>` 块的提示行（与 `<quote>` 的外部引用同口径：告诉模型这段不是历史）。 */
 function hintOf(sourceLabel: string): string {
     return `(引用自${sourceLabel}，内容随本条提问一并给出，不在本会话历史里)`

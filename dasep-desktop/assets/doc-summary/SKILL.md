@@ -7,6 +7,8 @@ permission: read-only
 risk: low
 write_ops: false
 output_format: 摘要（≤300 字）+ 要点列表 + 结论 + 风险 + 原文引用
+disable-model-invocation: true
+
 ---
 
 # 文档摘要 & 精读

@@ -8,7 +8,7 @@ const ChainLog = lazy(() => import("../components/chat/ChainLog"));
 import { ChatDropZone } from "../components/chat/ChatDropZone";
 import { ComposerAttachments } from "../components/chat/ComposerAttachments";
 import { useChatSession } from "../components/chat/useChatSession";
-import { encodeQuote, quoteDisplayLabel, type QuoteRef } from "../components/chat/quoteCodec";
+import { encodeQuotes, quoteDisplayLabel, type QuoteRef } from "../components/chat/quoteCodec";
 // 输入框 `#表单名` 的表单引用：提交前编码成 `<mcp>` 块（DSH 只接受 text 片，见 formRef.ts）。
 import { encodeFormRefs } from "../components/chat/formRef";
 // `@` 引用工作区文件：发送时把文件名 chip 对应的**绝对路径**拼成 `@路径` 交给模型
@@ -16,6 +16,15 @@ import { encodeFormRefs } from "../components/chat/formRef";
 import { composeFileRefs } from "../components/chat/at-menu.model";
 // 「引用提问」跨页交接（全域数映 → 新建会话）：表单名进输入框 / 选中行进引用条。
 import { consumeQuoteAsk, quoteAskLabel, quoteAskText, useQuoteAskRequest } from "../store/quoteAsk";
+// 输入框草稿（文本 / 引用 / 附件）：按聊天窗口分桶存**进程内**，切会话各看各的、切页面回来还在
+//（App 三元渲染会让 Chat 卸载，组件 state 撑不住；重启进程即丢，不落盘）。
+import {
+  moveDraft,
+  setDraftQuotes,
+  setDraftText,
+  updateDraftQuotes,
+  useComposerDraft,
+} from "../store/composerDraft";
 // 外部引用卡「回到数据源头」：登记定位载荷（换页由 App 的 onOpenReflect 负责）
 import { locateRequestOf, requestReflectLocate } from "../store/reflectLocate";
 // 「引用提问」落进输入框的是 `#表单名`：先把「标题 → 引用元数据」登记表预热好（与 `#` 弹层同一个 loader），
@@ -42,15 +51,51 @@ const log = uiLogger("dasep-ui.chat-view");
 /**
  * 引用条的预览文案：压掉换行（横条只有一行），超长交给 CSS 省略号。
  *
- * 两种来源抬头不同：本会话历史给「上文第 N 条」；外部引用（全域数映带过来的选中行）
- * 给来源名 —— 它没有 seq，写「上文」会误导。
+ * 本会话历史直接给正文摘录；外部引用（全域数映带过来的选中行）前缀来源名，
+ * 便于和混排的其他引用区分出处。
  */
 function quotePreview(q: QuoteRef): string {
   const one = q.text.replace(/\s+/g, " ").trim();
   if (q.from === "external") {
     return (q.sourceLabel ? quoteDisplayLabel(q.sourceLabel) + " · " : "") + one;
   }
-  return (q.seq === null ? "" : "上文第 " + q.seq + " 条 · ") + one;
+  return one;
+}
+
+/** 引用条最多同时挂几条：纯防手滑堆一排压扁每格，超限时最旧的先出去。 */
+const MAX_QUOTES = 6;
+
+/** 一条引用的去重键：历史引用按 seq（同一条消息重复引用只算一条）；外部引用按来源+内容。 */
+function quoteKeyOf(q: QuoteRef): string {
+  return q.from === "external"
+    ? `e|${q.sourceLabel ?? ""}|${q.text}`
+    : `h|${q.seq ?? q.messageId ?? ""}`;
+}
+
+/**
+ * 草稿桶键：当前聊天窗口的稳定身份（会话 id；`""` = 还没落库的新会话窗口）。
+ *
+ * 两个来源会「先后脚」变化、方向还相反：
+ *  - 侧栏切会话：`sessionId` prop 立刻变，`session.sessionId`（activeId）要等一拍 effect；
+ *  - Chat 内部新建 / fork：activeId 先变，prop 经 `onSessionChange` 回灌晚一帧。
+ *
+ * 谁这一帧变了就听谁 —— 否则会先闪一帧上一个窗口的草稿（更糟：那一下打字会写进错的桶）。
+ * 渲染期只做「变化检测」，相同输入重复渲染结果一致（可重入），不触发额外渲染。
+ */
+function useDraftKey(propId: string | null, activeId: string | null): string {
+  const seen = useRef<{ prop: string | null; active: string | null; key: string } | null>(null);
+  const prev = seen.current;
+  if (prev === null) {
+    const key = propId ?? "";
+    seen.current = { prop: propId, active: activeId, key };
+    return key;
+  }
+  if (prev.prop === propId && prev.active === activeId) return prev.key;
+  // prop 变了 = 用户在显式切窗（「新建会话」是切到 null）→ 听 prop；
+  // 否则是 Chat 内部新建 / fork 改了 activeId → 听 activeId（prop 下一帧才追平）。
+  const key = prev.prop !== propId ? (propId ?? "") : (activeId ?? "");
+  seen.current = { prop: propId, active: activeId, key };
+  return key;
 }
 
 /** 聊天页面：顶部 tab（聊天 | 调用链）；聊天视图为历史 + Composer，调用链视图为模型调用记录 */
@@ -73,8 +118,6 @@ export default function Chat({
    */
   onOpenReflect?: () => void;
 }) {
-  const [text, setText] = useState("");
-  const [quote, setQuote] = useState<QuoteRef | null>(null);
   // 引用条「定位」请求：token 自增一次触发 ChatHistory 滚到被引用的原消息。
   const [quoteJump, setQuoteJump] = useState<
     { seq: number | null; messageId: string | null; token: number } | undefined
@@ -84,16 +127,47 @@ export default function Chat({
   // 进入聊天视图计数：作为 ChatHistory key 一部分，每次切回聊天都重挂并定位到底。
   const [enterTick, setEnterTick] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  // 聊天发送前的附件暂存（拖拽/选择进来）；全部状态与上传逻辑收敛在 hook 内。
-  const attachments = useChatAttachments();
   // 附件横条实测高度（由 ComposerAttachments.onHeight 上报）：横条悬浮、不占输入框高度，
   // 故把它下发给页面根（--attach-rail-h），让下方「回到底部」按钮同步上移，不被横条压住。
   const [railH, setRailH] = useState(0);
-  const hasAttach = attachments.items.length > 0;
+  // 附件动作（添加 / 移除 / 上传）：要按**当前窗口**读写草稿桶，而窗口身份得等 useChatSession
+  // 把 activeId 落定才知道 —— 先用 ref 桥一下（useChatSession 内部这两个回调本来就每帧从 ref
+  // 取最新值，包一层不会拿到旧闭包）。
+  const attachmentsRef = useRef<ReturnType<typeof useChatAttachments> | null>(null);
   const session = useChatSession(sessionId, {
-    attachmentParts: attachments.serialize,
-    onAttachmentsConsumed: attachments.clear,
+    attachmentParts: (sid) => attachmentsRef.current?.serialize(sid) ?? Promise.resolve([]),
+    onAttachmentsConsumed: () => attachmentsRef.current?.clear(),
   });
+  // ── 输入框草稿（文本 / 引用 / 附件）────────────────────────────────────────────
+  // 全部按**聊天窗口**分桶存进程内（store/composerDraft），组件只管读：
+  //  ① 切会话 → 换桶，各自读回自己的草稿（不再串窗）；
+  //  ② 切页面（Chat 卸载）→ 回挂后照样读回（正文、引用条、附件 chip 都在）；
+  //  ③ 进程退出即丢（不落盘，用户口径）。
+  const draftKey = useDraftKey(sessionId, session.sessionId);
+  const draft = useComposerDraft(draftKey);
+  const text = draft.text;
+  const quotes = draft.quotes;
+  const setText = useCallback((v: string) => setDraftText(draftKey, v), [draftKey]);
+  // 引用条挂着的多处引用（模型回复「引用回复」+ 全域数映「引用提问」可混排）。
+  // 与正文同一份草稿：接受「新数组」或「基于当前数组的更新函数」两种写法（老调用点不变）。
+  const setQuotes = useCallback(
+    (next: readonly QuoteRef[] | ((cur: readonly QuoteRef[]) => readonly QuoteRef[])) => {
+      if (typeof next === "function") updateDraftQuotes(draftKey, next);
+      else setDraftQuotes(draftKey, next);
+    },
+    [draftKey],
+  );
+  const attachments = useChatAttachments(draftKey);
+  attachmentsRef.current = attachments;
+  const hasAttach = attachments.items.length > 0;
+  // 新会话窗口（桶键 `""`）的真实 id 是**提交途中**才回来的：这中间用户又敲的字 / 又挂的引用
+  // 落在 `""` 桶里，id 一到位就没人再读它了 → 搬过去（发送本身清过的桶是空的，不会覆盖）。
+  const prevDraftKeyRef = useRef(draftKey);
+  useEffect(() => {
+    const prev = prevDraftKeyRef.current;
+    prevDraftKeyRef.current = draftKey;
+    if (prev === "" && draftKey !== "") moveDraft("", draftKey);
+  }, [draftKey]);
   // 本会话执行结束（working 落回 false）→ 延迟刷新一次侧栏会话列表，作用有两个：
   //  ① 让侧栏「正在执行」转圈及时收掉（不必等下一次轮询 / 窗口 focus）；
   //  ② 把本会话的**已读水位**推进到最终 updatedAt —— 否则「跑完刚看完就切走」会因水位
@@ -244,10 +318,10 @@ export default function Chat({
         });
       return;
     }
-    setQuote({
-      // 外部引用：没有 messageId / seq，也不属于「你的提问 / 模型回复」——
-      // 抬头走 sourceLabel（见 ChatHistory 的引用卡片与 Composer 的引用条）；
-      // 结构化定位（业务系统 / 类别 / 模块 / 表单 / 主键 ids）随 ref.data 编码进 <quote data>。
+    // 外部引用：没有 messageId / seq，也不属于「你的提问 / 模型回复」——
+    // 抬头走 sourceLabel（见 ChatHistory 的引用卡片与 Composer 的引用条）；
+    // 结构化定位（业务系统 / 类别 / 模块 / 表单 / 主键 ids）随 ref.data 编码进 <quote data>。
+    const next: QuoteRef = {
       messageId: null,
       seq: null,
       role: "ai",
@@ -255,19 +329,60 @@ export default function Chat({
       sourceLabel: quoteAskLabel(pendingQuoteAsk),
       text: quoteAskText(pendingQuoteAsk),
       data: pendingQuoteAsk.ref.data,
+    };
+    setQuotes((arr) => {
+      const key = quoteKeyOf(next);
+      const idx = arr.findIndex((x) => quoteKeyOf(x) === key);
+      if (idx === -1) return [...arr, next].slice(-MAX_QUOTES);
+      // 同源重复引用 → 原地更新内容（不重复追加、也不改变已有顺序）
+      const copy = [...arr];
+      copy[idx] = next;
+      return copy;
     });
     inputRef.current?.focus();
     consumeQuoteAsk();
-  }, [pendingQuoteAsk]);
+    // setQuotes 跟草稿桶走（切窗即换桶），必须进依赖，否则会把引用写进上一个窗口的桶
+  }, [pendingQuoteAsk, setQuotes]);
 
   // 引用回复：把该条消息作为下一条提问的引用上下文 —— 先在上边框的引用条里展示，
-  // 发送时由 encodeQuote 编码成 <quote> 文本块随正文一起提交（DSH 只接受 text 片，
+  // 发送时由 encodeQuotes 编码成 <quote> 文本块随正文一起提交（DSH 只接受 text 片，
   // 且被引用内容已在会话历史里 → 只带定位 + 有界摘录，见 components/chat/quoteCodec.ts）。
   // useCallback 稳定引用：消息组件 React.memo 靠它避免流式时全量重渲染。
   const onQuote = useCallback((q: QuoteRef) => {
-    setQuote(q);
+    setQuotes((arr) => {
+      const key = quoteKeyOf(q);
+      const idx = arr.findIndex((x) => quoteKeyOf(x) === key);
+      if (idx === -1) return [...arr, q].slice(-MAX_QUOTES);
+      const copy = [...arr];
+      copy[idx] = q;
+      return copy;
+    });
     inputRef.current?.focus();
-  }, []);
+    // 同上：setQuotes 绑定当前草稿桶，切窗后必须换新的
+  }, [setQuotes]);
+
+  /**
+   * 外部引用的「回到数据源头」跳转（聊天历史引用卡 onLocateReflect 与
+   * 输入框引用条的外部引用格共用同一套）：解析 `<quote data>` 定位码 →
+   * 登记定位载荷（带来源会话，全域数映里「引用提问」据此回本会话）→ 换页。
+   *
+   * 返回 undefined = 没有落点（宿主没给 onOpenReflect，或定位码解析不出）——
+   * 调用侧据此把那格渲染成不可点，而不是点了没反应。
+   */
+  const jumpExternal = useCallback(
+    (data: Readonly<object> | undefined): (() => void) | undefined => {
+      if (onOpenReflect === undefined) return undefined;
+      // QuoteRef.data 取最宽的 Readonly<object>，locateRequestOf 要键值可索引的形态 ——
+      // 两侧类型口径不同但数据同源（store/quoteAsk 的结构化接口），此处收窄一次即可。
+      const req = locateRequestOf(data as Readonly<Record<string, unknown>> | undefined);
+      if (req === null) return undefined;
+      return () => {
+        requestReflectLocate(sessionId !== null ? { ...req, sessionId } : req);
+        onOpenReflect();
+      };
+    },
+    [onOpenReflect, sessionId],
+  );
 
   /**
    * 重新生成：把该轮的用户提问原样重新提交一次。
@@ -454,16 +569,9 @@ export default function Chat({
           }}
           // onDelete={(id) => session.removeMessage(id)} // 暂时禁用删除
           onQuote={onQuote}
-          // 外部引用卡（全域数映带过来的选中行）→ 回数据源头定位：先登记载荷再换页
-          //（换页由 App 的 onOpenReflect 负责，见 store/reflectLocate.ts 的分工）
-          onLocateReflect={(data) => {
-            // 没有换页能力（宿主没给 onOpenReflect）就什么也别登记，免得留下一个永不过期的载荷
-            if (onOpenReflect === undefined) return;
-            const req = locateRequestOf(data);
-            if (req === null) return;
-            requestReflectLocate(req);
-            onOpenReflect();
-          }}
+          // 外部引用卡（全域数映带过来的选中行）→ 回数据源头定位：与输入框引用条的
+          // 外部引用格共用 jumpExternal（登记载荷 + 换页，见上方注释）。
+          onLocateReflect={(data) => jumpExternal(data)?.()}
           jumpTo={quoteJump}
           // 消费制：跳转触发一次后立刻清掉，避免切会话重挂时用旧 token 再跳一次
           //（旧会话的 seq 在新会话里必然找不到 → 弹「不在当前视图里」假报错）。
@@ -491,6 +599,19 @@ export default function Chat({
             inputRef={inputRef}
             onPickQuick={pickQuick}
             hideQuickbar
+            onLocateView={(hit) => {
+              // `#` 弹层行尾「数据引用」：跳全域数映那张表的列表页（载荷带 viewId 直达，
+              // 来源会话照带 —— 那边点「引用提问」回到本会话而不是新建，见 store/reflectLocate.ts）。
+              if (onOpenReflect === undefined) return;
+              const req = locateRequestOf({
+                viewId: hit.view.viewId,
+                system: hit.system.connectorId,
+                ...(hit.module !== undefined ? { module: hit.module.moduleId } : {}),
+              });
+              if (req === null) return;
+              requestReflectLocate(sessionId !== null ? { ...req, sessionId } : req);
+              onOpenReflect();
+            }}
             askBar={
               <>
                 {/* T5 并发闸门：排队中显示位次 + 取消入口（「排队」不是拒绝，空出槽位即自动发送）。 */}
@@ -524,14 +645,14 @@ export default function Chat({
               // 未登记过的 `#xxx` 原样保留，不会被误当成引用。
               const withForms = encodeFormRefs(withRefs);
               // 引用块与正文一起提交；发完即清引用，否则引用条会残留到下一次提问。
-              const payload = quote ? encodeQuote(quote, withForms) : withForms;
-              setQuote(null);
-              log.info(quote ? "发送（带引用）" : "发送", {
+              const payload = quotes.length > 0 ? encodeQuotes(quotes, withForms) : withForms;
+              setQuotes([]);
+              log.info(quotes.length > 0 ? "发送（带引用）" : "发送", {
                 op: "send",
                 where: "pages/Chat.tsx#send",
                 fields: {
                   sessionId: session.sessionId,
-                  quoteSeq: quote?.seq ?? null,
+                  quoteCount: quotes.length,
                   refFiles: refs.length,
                   chars: payload.length,
                 },
@@ -542,25 +663,23 @@ export default function Chat({
                 if (!ok) setText(payload);
               });
             }}
-            quote={
-              quote
-                ? {
-                    text: quotePreview(quote),
-                    onClose: () => setQuote(null),
-                    // 点引用条 → 定位回被引用的原消息（不取消引用）。
-                    onJump:
-                      quote.seq === null
-                        ? undefined
-                        : () => {
-                            setQuoteJump({
-                              seq: quote.seq,
-                              messageId: quote.messageId,
-                              token: Date.now(),
-                            });
-                          },
-                  }
-                : undefined
-            }
+            quote={quotes.map((q) => ({
+              key: quoteKeyOf(q),
+              text: quotePreview(q),
+              onClose: () => setQuotes((arr) => arr.filter((x) => x !== q)),
+              // 点引用项 → 与聊天历史引用卡同款：有 seq 定位回原消息；外部引用（seq 为空）
+              // 带定位码 → 回全域数映对应表单（jumpExternal 里登记载荷 + 换页）；都没落点不给跳。
+              onJump:
+                q.seq !== null
+                  ? () => {
+                      setQuoteJump({
+                        seq: q.seq,
+                        messageId: q.messageId,
+                        token: Date.now(),
+                      });
+                    }
+                  : jumpExternal(q.data),
+            }))}
             onAddFiles={attachments.addFiles}
             // 输入框 `@` 选中文件 → 投进同一根待发送附件横条（只带路径、不上传）
             onAddFileRef={(ref) => attachments.addPathRef(ref.path, ref.name)}
