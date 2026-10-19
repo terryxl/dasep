@@ -5,11 +5,13 @@ import {
   filterAssemblySections,
   filterAssemblyTools,
   filterBusinessTools,
+  filterSkillTools,
   MAX_CONSECUTIVE_NOT_FOUND,
   NOT_FOUND_SENTINEL,
   slimSchemas,
   USER_BANNER_TEXT,
 } from '../host/dasep-auto-tool-profile.ts'
+import { toolsToHide } from '../src/lib/tool-profile.ts'
 
 test('buildNotFoundReason: 未达上限 → 提示工具未启用（轻量隐藏）+ 可用工具清单', () => {
   const r = buildNotFoundReason('shell', ['read', 'write', 'edit', 'glob', 'grep'], false)
@@ -237,4 +239,65 @@ test('filterBusinessTools: 无业务工具时返回等价副本（不改动入�
 test('filterBusinessTools: 缺 name / 非 object 的项不误删', () => {
   const weird = [tool('dasep_table_list'), { nope: 1 }, null, 42] as unknown[]
   assert.equal(filterBusinessTools(weird).length, 3)
+})
+
+// ── 技能工具按「本会话已激活技能」裁剪（2026-10-19 用户口径：技能是关的，只有引用技能才出来）──
+
+const OFFICE = new Set(['summarize_documents', 'word_create', 'pdf_split', 'ppt_slides'])
+
+test('filterSkillTools: 未激活任何技能 → 技能工具全摘，核心工具原样保留', () => {
+  const all = ['read', 'skill', 'summarize_documents', 'ppt_slides'].map(tool)
+  const kept = filterSkillTools(all, OFFICE, new Set())
+  const names = kept.map((t) => (t as { name: string }).name)
+  assert.deepEqual(names, ['read', 'skill'])
+})
+
+test('filterSkillTools: 只保留已激活技能 allow_tools 并集内的工具', () => {
+  const all = ['read', 'skill', 'summarize_documents', 'word_create', 'pdf_split'].map(tool)
+  // 只激活了 doc-summary（summarize_documents）：word_create / pdf_split 仍摘。
+  const kept = filterSkillTools(all, OFFICE, new Set(['summarize_documents']))
+  const names = kept.map((t) => (t as { name: string }).name)
+  assert.deepEqual(names, ['read', 'skill', 'summarize_documents'])
+})
+
+test('filterSkillTools: 非技能工具不受影响；无 name 项不误删', () => {
+  const weird = [tool('pwsh'), tool('summarize_documents'), { nope: 1 }, null] as unknown[]
+  const kept = filterSkillTools(weird, OFFICE, new Set())
+  assert.equal(kept.length, 3)
+  assert.equal((kept[0] as { name: string }).name, 'pwsh')
+})
+
+test('filterSkillTools: officeNames 空集（无技能包）→ 原样返回等价副本（fail-open 口径）', () => {
+  const all = ['read', 'summarize_documents'].map(tool)
+  const kept = filterSkillTools(all, new Set(), new Set())
+  assert.equal(kept.length, 2)
+  assert.notEqual(kept, all)
+})
+
+// ── 任务档轴给技能轴让路（2026-10-19）：已激活技能的 allow_tools 必须从 light 摘除集豁免 ──
+// 否则「引用技能 → skill 激活成功 → 工具仍被 light 当非核心摘掉」= 引用白引。
+
+test('toolsToHide: light 档默认摘掉技能工具（历史行为，无豁免时）', () => {
+  const hidden = toolsToHide(['read', 'skill', 'summarize_documents', 'ppt_slides'], 'light')
+  assert.deepEqual(hidden, ['summarize_documents', 'ppt_slides'])
+})
+
+test('toolsToHide: extraKeep 内的技能工具不被 light 摘掉（引用了技能就用得上）', () => {
+  const hidden = toolsToHide(
+    ['read', 'skill', 'summarize_documents', 'ppt_slides'],
+    'light',
+    new Set(['summarize_documents']),
+  )
+  assert.deepEqual(hidden, ['ppt_slides'])
+})
+
+test('toolsToHide: strong 档一律不摘，extraKeep 无影响', () => {
+  assert.deepEqual(toolsToHide(['read', 'pwsh', 'summarize_documents'], 'strong', new Set()), [])
+})
+
+test('filterAssemblyTools: light 补刀豁免已激活技能的工具（两轴不打架）', () => {
+  const all = ['read', 'skill', 'summarize_documents', 'ppt_slides', 'pwsh'].map(tool)
+  const kept = filterAssemblyTools(all, 'light', new Set(['summarize_documents'])) as { name: string }[]
+  // read / skill 是核心集，summarize_documents 是豁免项；ppt_slides / pwsh 仍摘。
+  assert.deepEqual(kept.map((t) => t.name), ['read', 'skill', 'summarize_documents'])
 })

@@ -78,6 +78,40 @@ test('编排 / 多 agent / 调度信号 → 强力档', () => {
     }
 })
 
+test('删文件意图 → 强力档（fs 工具集没有 delete 工具，删文件只能走 shell）', () => {
+    // 2026-10-19：harness 的 fs 工具只有 read / read_image / write / edit，**没有 delete**，
+    // 唯一删除手段是 shell（win32=pwsh / POSIX=bash），而 shell 仅 strong 可见。
+    // 「帮我删除这个文件 E:\x\111.txt」停在 light 档 ⇒ 模型看不到任何删除手段
+    // （用户侧表现：切成完全控制也删不掉 —— 那是权限轴，管不到「shell 被 light 摘掉」）。
+    for (const t of [
+        '帮我删除这个文件E:\\dasepWorkSpace1\\111.txt',
+        '把这个 111.txt 删掉',
+        '删除 E:/tmp/old.log',
+        '删了 /tmp/a.txt',
+        'delete the file /tmp/a.txt',
+        'remove this file',
+        '把这个目录整个移除',
+    ]) {
+        assert.deepEqual(selectToolProfile(t), STRONG_PROFILE, `应判 strong: ${t}`)
+    }
+})
+
+test('删「数据 / 记录」不升级（业务表删除由 dasep_table_delete 在 light 完成）', () => {
+    // 动词命中但宾语不是文件/路径 → 不升档，避免把工具集撑到 24 个白烧 token。
+    for (const t of [
+        '删除这条数据',
+        '把这条记录删掉',
+        '删除这个科目余额行',
+        '删掉刚才那一条',
+    ]) {
+        assert.deepEqual(selectToolProfile(t), LIGHT_PROFILE, `应判 light: ${t}`)
+    }
+})
+
+test('删文件意图同样受否定词约束', () => {
+    assert.deepEqual(selectToolProfile('只读取，不要删除这个文件'), LIGHT_PROFILE)
+})
+
 test('大小写不敏感', () => {
     assert.deepEqual(selectToolProfile('NPM RUN BUILD'), STRONG_PROFILE)
     assert.deepEqual(selectToolProfile('Run a Bash script'), STRONG_PROFILE)
@@ -143,10 +177,13 @@ test('档位 id 与 effort 取值正确', () => {
     // 引用提问是最高频路径，两读必须常驻；**写两个也必须在** —— 引用一条数据后最常见的
     // 追问就是「改一下 / 删掉」，模型看不见工具就只能回「我无法操作」，链路在提示词前断掉。
     // 可见即可调（一致性铁律）：矩阵里 light 档没配 deny，写操作的管控在业务审批（建单）。
+    // 2026-10-19 追加 skill：技能激活唯一入口，slash 命令的 intercept 消息就是
+    // 「请调用技能 xxx」，light 下模型看不见它技能就永远激活不了。
     assert.deepEqual([...LIGHT_TOOL_IDS], [
         'read', 'write', 'edit', 'glob', 'grep',
         'read_image', 'web_search', 'web_fetch',
         'ask_user_question', 'present',
+        'skill',
         'dasep_table_list', 'dasep_export_xlsx',
         'dasep_table_update', 'dasep_table_delete',
     ])

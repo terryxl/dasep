@@ -36,6 +36,15 @@
     "disclaimer": "shell 图灵完备，本表只做降噪与审计，不是安全边界；安全边界由沙箱围栏负责"
   },
 
+  "toolProfile": {
+    "note": "工具集档位（可见性轴，与 policy 的可调性轴正交）：auto = 按本轮用户文本信号判定；light = 只保留核心工具；strong = 全量。harness 的 fs 工具集没有 delete 工具，删文件只能走 shell，而 shell 仅 strong 可见——所以完全控制档必须 pin 成 strong。",
+    "byMode": {
+      "read-only": "auto",
+      "workspace-write": "auto",
+      "danger-full-access": "strong"
+    }
+  },
+
   "toolGroups": {
     "fsRead": ["read", "read_image", "grep", "glob"],
     "fsWrite": ["write", "edit", "str_replace_editor"],

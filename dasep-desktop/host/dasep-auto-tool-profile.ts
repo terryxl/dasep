@@ -45,14 +45,18 @@
  * 由 host/dasep-frontend.patch.yml 的 insert 块挂载（与 dasep-prompt / dasep-skill-guard 同款）。
  */
 
-import { getDefaultLogger, getSandboxMode, getSessionChatMode, getSessionFormRef, isBusinessTableTool, loadPermissionMatrix, decideToolCall, type SandboxMode } from 'dasep-common'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { getDefaultLogger, getSandboxMode, getSessionChatMode, getSessionFormRef, getSessionSkillRefs, addSessionSkillRef, isBusinessTableTool, loadPermissionMatrix, decideToolCall, type SandboxMode } from 'dasep-common'
 import { CHAT_MODE_DENY_REASON } from 'dasep-common'
 import {
   agentOfAssembleContext,
   NO_FORM_REF_DENY_REASON,
+  NO_SKILL_REF_DENY_REASON,
   sessionIdOf,
 } from './dasep-capability.ts'
-import { selectToolProfile, toolsToHide, type ToolProfileId } from '../src/lib/tool-profile.ts'
+import { selectToolProfile, toolsToHide, LIGHT_PROFILE, STRONG_PROFILE, type ToolProfileId } from '../src/lib/tool-profile.ts'
 import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
 // 哨兵 / banner 文案 / 阈值：host 与前端唯一真源见 src/lib/toolNotFound.ts（避免两端各写一份漂移）。
 import { NOT_FOUND_SENTINEL, USER_BANNER_TEXT, MAX_CONSECUTIVE_NOT_FOUND } from '../src/lib/toolNotFound.ts'
@@ -275,9 +279,13 @@ function toolNameOf(t: unknown): string | undefined {
  * 且 `ptc` 模式下 wire schemas **只有它一个**，裁掉 = 模型拿到空工具集）与
  * `restrict` 管不到的保留项同理 —— 见调用处注释。
  */
-export function filterAssemblyTools(tools: readonly unknown[], profileId: ToolProfileId): unknown[] {
+export function filterAssemblyTools(
+  tools: readonly unknown[],
+  profileId: ToolProfileId,
+  extraKeep: ReadonlySet<string> = new Set(),
+): unknown[] {
   const names = tools.map(toolNameOf).filter((n): n is string => n !== undefined)
-  const hidden = new Set(toolsToHide(names, profileId))
+  const hidden = new Set(toolsToHide(names, profileId, extraKeep))
   hidden.delete(RUN_CODE_NAME)
   if (hidden.size === 0) return [...tools]
   return tools.filter((t) => {
@@ -303,6 +311,103 @@ export function filterBusinessTools(tools: readonly unknown[]): unknown[] {
   return tools.filter((t) => {
     const n = toolNameOf(t)
     return n === undefined || !isBusinessTableTool(n)
+  })
+}
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 技能工具轴（2026-10-19 用户口径：「技能是关的，只有引用技能才出来」）
+ *
+ * 基础办公技能包的 42 个工具注册在 `ctx.tools` 是全局的；完全控制档 pin 成 strong
+ * 后没有任何东西隐藏它们 → 66 个工具全量进 wire。预期语义：本会话激活了哪个技能
+ * （模型成功调用 `skill` 工具，由 tools/post-execute 登记进 skill-ref-store），
+ * 那个技能 `skill-pack.json#tools` 里的工具才上 wire；`skill` 工具本身常驻可见。
+ * 与业务表四工具同款：能力面判定，**不受 auto/manual 档影响**，assemble 裁 +
+ * pre-execute 兜底拒绝成对。
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/** 技能包映射缓存：skillId → allow_tools；all = 全部技能工具名（用于「是不是技能工具」判定）。 */
+interface SkillPackIndex {
+  map: Map<string, readonly string[]>
+  all: ReadonlySet<string>
+}
+
+let skillPackCache: SkillPackIndex | undefined
+
+/**
+ * 读技能包映射（`dasep-desktop/assets/skill-pack.json`，进程内只读一次）。
+ * 路径解析同 `dasep-skill-pack.ts`（env `DASEP_SKILL_PACK_DIR` 可覆盖资产根）。
+ * 读不到 / 结构不符 → `undefined`（消费方 fail-open 不裁，宁可多给工具）。
+ */
+function skillPack(): SkillPackIndex | undefined {
+  if (skillPackCache !== undefined) return skillPackCache
+  try {
+    const base = typeof process.env.DASEP_SKILL_PACK_DIR === 'string' && process.env.DASEP_SKILL_PACK_DIR !== ''
+      ? process.env.DASEP_SKILL_PACK_DIR
+      : join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
+    const raw: unknown = JSON.parse(readFileSync(join(base, 'skill-pack.json'), 'utf8'))
+    const skills = (raw as { skills?: unknown })?.skills
+    if (!Array.isArray(skills)) return undefined
+    const map = new Map<string, readonly string[]>()
+    const all = new Set<string>()
+    for (const s of skills) {
+      if (s === null || typeof s !== 'object') continue
+      const id = (s as { id?: unknown }).id
+      const tools = (s as { tools?: unknown }).tools
+      if (typeof id !== 'string' || id === '' || !Array.isArray(tools)) continue
+      const names = tools.filter((t): t is string => typeof t === 'string' && t !== '')
+      map.set(id, names)
+      for (const n of names) all.add(n)
+    }
+    if (map.size === 0) return undefined
+    skillPackCache = { map, all }
+    return skillPackCache
+  } catch {
+    return undefined
+  }
+}
+
+/** 该会话已激活技能的 allow_tools 并集（pack 读不到 → undefined = fail-open 不裁）。 */
+function allowedSkillTools(sessionId: string): ReadonlySet<string> | undefined {
+  const pack = skillPack()
+  if (pack === undefined) return undefined
+  const allowed = new Set<string>()
+  for (const id of getSessionSkillRefs(sessionId)) {
+    for (const t of pack.map.get(id) ?? []) allowed.add(t)
+  }
+  return allowed
+}
+
+/** 只读空集常量（豁免缺省值，避免每轮 new）。 */
+const NO_EXTRA_KEEP: ReadonlySet<string> = new Set()
+
+/**
+ * 「任务档轴」给技能轴让路的豁免集：本会话已激活技能的 allow_tools 并集。
+ *
+ * 为什么必须有：技能工具不在 `LIGHT_TOOL_IDS` 里，light 档的 `toolsToHide` 会把它们当
+ * 「非核心」全摘 —— 于是「引用技能 → `skill` 激活成功 → 但工具仍上不了 wire」，引用白引。
+ * 这条豁免让两条轴不再互相打架：技能轴裁「哪些技能」，任务档轴裁「非技能的非核心工具」。
+ * pack 读不到 / 未激活任何技能 → 空集（= 历史行为）。
+ */
+function skillKeepFor(sessionId: string): ReadonlySet<string> {
+  return allowedSkillTools(sessionId) ?? NO_EXTRA_KEEP
+}
+
+/**
+ * 纯函数：只保留「已激活技能 allow_tools 并集」内的技能工具；非技能工具一律原样保留。
+ *
+ * @param tools        wire 工具清单
+ * @param officeNames  全部技能工具名（skill-pack.json 全集；空集 = 无技能包，原样返回）
+ * @param allowed      本会话已激活技能的工具并集（空集 = 未激活任何技能 → 技能工具全摘）
+ */
+export function filterSkillTools(
+  tools: readonly unknown[],
+  officeNames: ReadonlySet<string>,
+  allowed: ReadonlySet<string>,
+): unknown[] {
+  if (officeNames.size === 0) return [...tools]
+  return tools.filter((t) => {
+    const n = toolNameOf(t)
+    return n === undefined || !officeNames.has(n) || allowed.has(n)
   })
 }
 
@@ -493,12 +598,45 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
    * 用它做「档位状态」的兜底映射；桌面端同一时刻基本只有主会话在装配，够用）。
    */
   let lastAgent: object | undefined
-  /** 该 agent 当前档应当摘除的本地工具名（与真实注册名求交集，未注册名不摘）。 */
-  const denyFor = (agent: object, profileId: ToolProfileId): string[] => {
+  /**
+   * 当前沙箱档位对应的工具集档位（**可见性轴**），真源 = `permission-matrix.json` 的
+   * `toolProfile.byMode`。缺键 / 值非法 / 矩阵读不到 → `auto`（按文本信号判定，历史行为）。
+   *
+   * ⚠️ 刻意不在此处写 `if (mode === 'danger-full-access')`：那是**平台策略**，属于矩阵。
+   * 矩阵按 mtime 缓存，改配置立即生效（不必重启 DSH）；用户也能自己改这一档的映射。
+   */
+  const profilePin = (): 'auto' | 'light' | 'strong' => {
+    try {
+      return loadPermissionMatrix().toolProfile?.byMode?.[getSandboxMode()] ?? 'auto'
+    } catch {
+      // 加载器本身永不抛（内部降级兜底）；这里只是双保险，读不到就按 auto。
+      return 'auto'
+    }
+  }
+
+  /**
+   * 文本 → 档位：先认矩阵里的档位 pin，未 pin（auto）才走文本信号判定。
+   *
+   * 背景：删文件只能走 shell（harness 的 fs 工具集没有 delete），而 shell 只在 strong 档
+   * 进模型可见清单。矩阵的 `policy.tools` 全 allow 也**不代表模型看得见**——两条轴是独立的。
+   * 把「完全控制档 → strong」写在矩阵里，既解决删不掉，也守住「策略不硬编码在代码里」。
+   */
+  const profileFor = (text: string): { id: ToolProfileId } => {
+    const pin = profilePin()
+    if (pin === 'strong') return STRONG_PROFILE
+    if (pin === 'light') return LIGHT_PROFILE
+    return selectToolProfile(text)
+  }
+
+  /**
+   * 该 agent 当前档应当摘除的本地工具名（与真实注册名求交集，未注册名不摘）。
+   * `extraKeep` = 已激活技能的 allow_tools（见 {@link skillKeepFor}）：light 档不得摘它们。
+   */
+  const denyFor = (agent: object, profileId: ToolProfileId, extraKeep: ReadonlySet<string> = NO_EXTRA_KEEP): string[] => {
     const tools = c.tools
     if (tools === undefined || typeof tools.schemas !== 'function') return []
     const names = tools.schemas(agent).map((s) => s.name)
-    return toolsToHide(names, profileId)
+    return toolsToHide(names, profileId, extraKeep)
   }
 
   /** 让单 agent 的隐藏集合与给定档一致（幂等：档没变就不动）。 */
@@ -616,7 +754,8 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
     state.hiddenByUs.clear()
     state.availableByUs = []
 
-    const deny = denyFor(agent, 'light')
+    // ⚠️ light 档不得摘「已激活技能」的工具（2026-10-19）：否则引用了技能也调不动。
+    const deny = denyFor(agent, 'light', skillKeepFor(sessionIdOf(agent)))
     if (deny.length === 0) {
       state.profileId = 'light'
       state.hiddenByUs.clear()
@@ -737,7 +876,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         }
         if (shouldRecomputeProfile) {
           const text = lastUserText((payload as { messages?: unknown } | undefined)?.messages)
-          const profile = selectToolProfile(text)
+          const profile = profileFor(text)
           applyProfile(agent, profile.id)
           // 首步建立 state：把 lastTurn 对齐当前 turn，避免同 turn 后续 step 误判为新 turn 而重算。
           if (st === undefined && turnKnown) {
@@ -798,6 +937,21 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           })
           return { kind: 'deny', reason: NO_FORM_REF_DENY_REASON }
         }
+        // ⭐ 技能未激活：技能工具不在 wire（assemble 已裁）→ 幻觉调用兜底拒绝。
+        // pack 读不到 → fail-open 放行（同 assemble 口径，兜底交给矩阵/授权层）。
+        {
+          const pack = skillPack()
+          if (pack !== undefined && pack.all.has(name)) {
+            const allowed = allowedSkillTools(sessionIdOf(agent))
+            if (allowed !== undefined && !allowed.has(name)) {
+              log().info('本会话未激活对应技能：拒绝技能工具调用', {
+                where: 'dasep-auto-tool-profile/pre-execute',
+                fields: { name, activated: getSessionSkillRefs(sessionIdOf(agent)) },
+              })
+              return { kind: 'deny', reason: NO_SKILL_REF_DENY_REASON }
+            }
+          }
+        }
         if (currentMode() !== 'auto') return typeof next === 'function' ? next() : undefined
         const st = states.get(agent)
         // 只在 light 档、且被调工具是「我们藏掉的本地工具」时才拦；否则放行（含云端 MCP）。
@@ -848,6 +1002,40 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         })
         return typeof next === 'function' ? next() : undefined
       }
+    }) as never,
+  )
+
+  /**
+   * tools/post-execute：技能激活登记（2026-10-19）。
+   *
+   * 只认内核 `skill` 工具（技能名在 `arguments.name`）且**真的执行到了 post-execute**
+   * ——被 deny / 审批拒绝 / 抛错的调用不会走到这里，所以登记必然代表「技能已激活、
+   * 正文已注入」（这正是选 post-execute 而不是 pre-execute 的原因：不能在用户拒绝
+   * 激活时留下登记）。
+   *
+   * 登记后模型的**下一次请求**重新走 assemble，该技能 allow_tools 才进 wire ——
+   * 同回合内即生效（每 step 都是新请求）。任何异常静默放行（登记失败只是「少工具」，
+   * 绝不影响工具结果回灌）。
+   */
+  c.on(
+    'tools/post-execute',
+    (async (execRaw: unknown, _result: unknown, next?: () => Promise<unknown>) => {
+      try {
+        const exec = (execRaw ?? {}) as { name?: unknown; arguments?: unknown; agent?: unknown }
+        if (exec.name === 'skill' && exec.agent !== undefined && exec.agent !== null) {
+          const skillId = (exec.arguments as Record<string, unknown> | null | undefined)?.['name']
+          if (typeof skillId === 'string' && skillId !== '') {
+            addSessionSkillRef(sessionIdOf(exec.agent), skillId)
+            log().info('技能已激活：登记进会话技能引用（下请求起其工具上 wire）', {
+              where: 'dasep-auto-tool-profile/post-execute',
+              fields: { skillId, sessionId: sessionIdOf(exec.agent) },
+            })
+          }
+        }
+      } catch {
+        /* 登记失败不影响工具结果，静默。 */
+      }
+      return typeof next === 'function' ? next() : undefined
     }) as never,
   )
 
@@ -935,6 +1123,25 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
               })
             }
           }
+          // ⭐ 技能工具按「本会话已激活技能的 allow_tools 并集」裁（**不受 auto/manual 档影响**，
+          // 能力面判定同上面的业务表轴）。用户 2026-10-19 口径：「技能是关的，只有引用技能才出来」。
+          // 激活 = 模型成功调用 `skill` 工具（tools/post-execute 登记）→ 下一请求起上 wire。
+          // pack 读不到 → fail-open 不裁（宁可多给工具，同业务表口径）。
+          if (agentEarly !== undefined) {
+            const pack = skillPack()
+            if (pack !== undefined) {
+              const beforeSkill = wire.length
+              wire = filterSkillTools(wire, pack.all, allowedSkillTools(sessionIdOf(agentEarly)) ?? new Set())
+              result.tools = wire
+              const removedSkill = beforeSkill - wire.length
+              if (removedSkill > 0) {
+                log().info('assemble 裁掉未激活技能的工具', {
+                  where: 'dasep-auto-tool-profile/system-prompt-assemble/skill',
+                  fields: { before: beforeSkill, after: wire.length, removed: removedSkill },
+                })
+              }
+            }
+          }
           if (currentMode() !== 'auto') return result
           // 档位来源（fail-open）：assemble 上下文的 agent 在 `context.scope`（vendor
           // AssembleContext 只有 { scope?, signal? }，scope = agent；2026-10-16 复核确认
@@ -957,9 +1164,14 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           if (state === undefined && agentForAssemble !== undefined && currentMode() === 'auto') {
             // 首请求也要认会话模式：仅聊天 → 预建 chat（下面补刀会清空工具），不能预建 light。
             const presetChat = getSessionChatMode(sessionIdOf(agentForAssemble)) === 'chat'
+            // ⭐ 首请求没有用户文本可判（assemble 只给 scope/signal），只能认矩阵 pin：
+            // `toolProfile.byMode[mode] === 'strong'` 才预建 strong，其余预建 light（历史默认）。
+            // 这一条很关键：assemble 先于 pre-step，首请求的 wire 就是这份预建档；若预建 light，
+            // 模型**第一句**就看不到 shell（删文件的唯一手段）→「切到完全控制还是删不了」。
+            const presetStrong = !presetChat && profilePin() === 'strong'
             state = {
               disposer: null,
-              profileId: presetChat ? 'chat' : 'light',
+              profileId: presetChat ? 'chat' : presetStrong ? 'strong' : 'light',
               hiddenByUs: new Set<string>(),
               availableByUs: [],
               consecutiveNotFound: 0,
@@ -970,7 +1182,11 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
             log().info('assemble 预建默认档（首请求）', {
               where: 'dasep-auto-tool-profile/system-prompt-assemble',
               fields: {
-                preset: presetChat ? 'chat（仅聊天）' : 'light（auto 默认）',
+                preset: presetChat
+                  ? 'chat（仅聊天）'
+                  : presetStrong
+                    ? 'strong（矩阵 toolProfile 指定 → 全量工具）'
+                    : 'light（auto 默认）',
                 agentSource: ctxAgent !== undefined ? 'scope' : 'none（fail-open 不裁）',
               },
             })
@@ -984,7 +1200,13 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
             // 从装配结果自身的工具名算该摘哪些（不依赖 agent 对象，规避 scope→agent 映射）。
             const before = wire.length
             const allNames = wire.map(toolNameOf).filter((n): n is string => n !== undefined)
-            const kept = filterAssemblyTools(wire, 'light')
+            // ⚠️ 同 applyProfile：light 补刀也必须豁免已激活技能的 allow_tools，
+            // 否则「技能轴刚放行、任务档轴立刻又裁掉」，引用技能的工具永不上 wire。
+            const kept = filterAssemblyTools(
+              wire,
+              'light',
+              agentForAssemble === undefined ? NO_EXTRA_KEEP : skillKeepFor(sessionIdOf(agentForAssemble)),
+            )
             wire = kept
             result.tools = kept
             // 顺带裁掉被隐藏工具自带的提示词段落（section 名 `tool:<工具名>`）——

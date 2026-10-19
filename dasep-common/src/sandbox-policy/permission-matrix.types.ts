@@ -55,6 +55,31 @@ export interface PermissionCommandClass {
     readonly patterns?: readonly string[]
 }
 
+/**
+ * 任务复杂度档（工具**可见性**轴，与 `policy` 的**可调性**轴正交）。
+ *
+ * - `auto`：按本轮用户文本信号判定（`dasep-desktop/src/lib/tool-profile.ts` 的
+ *   `selectToolProfile`）——现状默认；
+ * - `light`：强制轻度档（只保留核心工具，shell / 委派 / 编排全部不可见）；
+ * - `strong`：强制全量工具。
+ *
+ * ⚠️ 为什么这条策略要进矩阵：`policy.<mode>.tools` 只能表达 allow / ask / deny / **hide**，
+ * 它回答「能不能调」；而「这套工具集里压根没注册给模型看」是另一层（`toolsToHide`）。
+ * 删文件就是典型：harness 的 fs 工具集**没有 delete**（只有 read/read_image/write/edit），
+ * 删文件唯一手段是 shell，而 shell 只在 strong 档可见。于是「完全控制档仍删不掉」的真因
+ * 不在策略裁决，而在工具集档位——把「档位 → 工具集」映射放进矩阵，它才是三档边界的唯一真源，
+ * 不必在 host 代码里硬编码 `if (mode === 'danger-full-access')`。
+ */
+export type ToolProfilePin = 'auto' | 'light' | 'strong'
+
+/** 工具集档位策略（`toolProfile.byMode` 缺键 → `auto`）。 */
+export interface PermissionToolProfilePolicy {
+    /** 给人看的说明（代码不消费）。 */
+    readonly note?: string
+    /** 沙箱档位 → 工具集档位。缺键回落 `auto`。 */
+    readonly byMode?: Readonly<Partial<Record<SandboxMode, ToolProfilePin>>>
+}
+
 /** 命令匹配口径（随矩阵文件下发，消费方按此实现；本包实现见 `permission-decision.ts`）。 */
 export interface PermissionCommandMatching {
     readonly segment?: string
@@ -79,6 +104,8 @@ export interface PermissionMatrix {
      */
     readonly enforcement?: Readonly<Record<string, string>>
     readonly commandMatching?: PermissionCommandMatching
+    /** 工具集档位（可见性轴）：沙箱档位 → light / strong / auto。缺省全部 auto。 */
+    readonly toolProfile?: PermissionToolProfilePolicy
     /** 工具分组：组名 → 工具名清单（vendor 注册名）。 */
     readonly toolGroups: Readonly<Record<string, readonly string[]>>
     /** 命令分类：类名 → 匹配规则。 */

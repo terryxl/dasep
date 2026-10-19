@@ -40,7 +40,7 @@ import {
   sessionIdOf,
   TASK_MODE_RESTORED_NOTICE,
 } from './dasep-capability.ts'
-import { getSandboxMode, type SandboxMode } from 'dasep-common'
+import { getSandboxMode, loadPermissionMatrix, type SandboxMode } from 'dasep-common'
 
 export const name = 'dasep-prompt'
 
@@ -86,11 +86,41 @@ const lastAdvertisedMode = new Map<string, 'chat' | 'task'>()
 function buildRuntimeContextText(): string {
   const mode: SandboxMode = getSandboxMode()
 
+  /**
+   * 第 1 条按档位给**写/删边界**（2026-10-19）。
+   *
+   * 旧文案三档共用一句 "create/edit/delete files ONLY within workspace {{cwd}}" —— 于是即使
+   * 用户切到完全控制（矩阵里 writeOutsideWorkspace = allow、且 danger 档绕过围栏），提示词
+   * 仍告诉模型「只能在工作区内删」⇒ 模型对着工作区外的路径自我否决，表现为「切档也没用」。
+   *
+   * 文案**由矩阵的 `paths.writeOutsideWorkspace` 驱动**，不再 `if (mode === ...)` 硬编码：
+   *   allow → 任意路径；deny → 只读；其它（sandbox / 缺省）→ 工作区 + 临时目录。
+   * 这样「改矩阵 → 提示词跟着变」，不会出现配置与口径漂移。
+   *
+   * 另一半真因：fs 工具集**没有 delete 工具**，删文件只能走 shell（rm / Remove-Item），
+   * 这一点必须在提示词里点明，否则模型只会回「系统没提供删除工具」（它确实看不到）。
+   */
+  const outsideWrite = (() => {
+    try {
+      const v = loadPermissionMatrix().policy?.[mode]?.paths?.writeOutsideWorkspace
+      return typeof v === 'string' ? v : ''
+    } catch {
+      // 加载器本身永不抛；这里只是双保险 → 回落「按档位推断」的文案。
+      return ''
+    }
+  })()
+  const boundaryLine =
+    outsideWrite === 'allow'
+      ? '1. Read and write access everywhere: create / edit / DELETE files at ANY path (inside or outside the workspace). File deletion goes through shell (rm / Remove-Item) — the fs tools have no delete action. No approval and no escalation are needed for file operations; do not tell the user to switch the permission mode.'
+      : outsideWrite === 'deny'
+        ? '1. Read access everywhere. No file creation, edit, or deletion at ANY path — this session is read-only. Do not attempt or plan a write; if the task needs one, tell the user to switch the permission mode.'
+        : '1. Read access everywhere; create/edit/delete files ONLY within workspace {{cwd}} and system temp directory. File deletion goes through shell (rm / Remove-Item) — the fs tools have no delete action. Writes and deletes inside this boundary need NO approval and NO escalation.'
+
   return [
     'DASEP Runtime Permissions',
     `Current permission: ${mode}`,
-    '1. Read access everywhere; create/edit/delete files ONLY within workspace {{cwd}} and system temp directory. Writes inside this boundary need NO approval and NO escalation.',
-    '2. Web tools (web_fetch / web_search) and ALL workspace-internal file operations are already covered by the current permission. Do NOT add a sandbox_permissions parameter to your tool calls, and do NOT attempt to escalate privileges by yourself.',
+    boundaryLine,
+    '2. Web tools (web_fetch / web_search) and ALL workspace-internal file operations are already covered by the current permission. Do NOT add a sandbox_permissions or justification parameter to your tool calls (sending justification alone is rejected — it is only valid together with sandbox_permissions), and do NOT attempt to escalate privileges by yourself.',
     '3. If a task truly requires writing OUTSIDE the workspace / temp directory, or needs capabilities beyond the current permission, STOP and ask the user to switch the permission mode. Never request privilege escalation by yourself.',
     '4. These operations require per-call approval: destructive edits (rm -rf, Remove-Item -Recurse, git reset --hard, etc.), network commands via shell (curl/pip/npm/git push etc.), plugin installation, modifying protected DASEP config (~/.dasep/**, .git/). One approval applies to one call only. Pause pending decision; stop if rejected.',
     '5. Read-only session: all file-write / command executions blocked. Do not retry; prompt user to switch permission mode.',

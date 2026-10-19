@@ -33,6 +33,7 @@ import {
     matchProtectedPath,
     meetDecision,
     normalizePath,
+    normalizePermissionMatrix,
     permissionMatrixPath,
     requestsSandboxEscalation,
     resetPermissionMatrixCache,
@@ -289,6 +290,45 @@ describe('档位 store 订阅', () => {
             offB()
             restore()
         }
+    })
+})
+
+// ── 工具集档位轴（2026-10-19）───────────────────────────────────────────────────
+// 工具**可见性**（toolProfile：light / strong / auto）与**可调性**（policy.tools）是两条正交的轴。
+// 删文件只能走 shell，而 shell 只在 strong 可见 ⇒ 完全控制档必须 pin 成 strong，
+// 这条策略归矩阵、不进 host 代码。这里锁住「解析 + 缺省 + 非法值」三件事。
+describe('工具集档位轴（toolProfile）', () => {
+    it('仓库矩阵把完全控制档 pin 成 strong（其余档 auto）', () => {
+        assert.equal(matrix.toolProfile?.byMode?.['danger-full-access'], 'strong')
+        assert.equal(matrix.toolProfile?.byMode?.['workspace-write'], 'auto')
+        assert.equal(matrix.toolProfile?.byMode?.['read-only'], 'auto')
+    })
+
+    it('缺 toolProfile 段 → 不降级整表，byMode 为空（回落 auto）', () => {
+        const base = JSON.parse(JSON.stringify(matrix)) as Record<string, unknown>
+        delete base.toolProfile
+        const parsed = normalizePermissionMatrix(base)
+        assert.notEqual(parsed, null)
+        assert.deepEqual(parsed?.toolProfile?.byMode ?? {}, {})
+    })
+
+    it('非法档位值只为该键丢弃，不影响其它键', () => {
+        const base = JSON.parse(JSON.stringify(matrix)) as Record<string, unknown>
+        base.toolProfile = {
+            byMode: {
+                'read-only': 'god-mode',
+                'workspace-write': 'light',
+                'danger-full-access': 'strong',
+            },
+        }
+        const parsed = normalizePermissionMatrix(base)
+        assert.equal(parsed?.toolProfile?.byMode?.['read-only'], undefined)
+        assert.equal(parsed?.toolProfile?.byMode?.['workspace-write'], 'light')
+        assert.equal(parsed?.toolProfile?.byMode?.['danger-full-access'], 'strong')
+    })
+
+    it('降级兜底表仍保留「完全控制 → strong」（配置丢失不会让完全控制失效）', () => {
+        assert.equal(builtinPermissionMatrix().toolProfile?.byMode?.['danger-full-access'], 'strong')
     })
 })
 

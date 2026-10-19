@@ -24,7 +24,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { getConfigRoot } from '../paths/config.ts'
 import { getDefaultLogger } from '../log/index.ts'
-import type { PermissionMatrix } from './permission-matrix.types.ts'
+import type { PermissionMatrix, ToolProfilePin } from './permission-matrix.types.ts'
 import type { SandboxMode } from '../types/sandbox-mode-store.ts'
 
 /** 矩阵文件名（运行期配置目录下的名字）。 */
@@ -125,6 +125,26 @@ export function normalizePermissionMatrix(raw: unknown): PermissionMatrix | null
         ...isRecord(r.decisions) ? { decisions: r.decisions as Record<string, string> } : {},
         ...isRecord(r.enforcement) ? { enforcement: r.enforcement as Record<string, string> } : {},
         ...isRecord(r.commandMatching) ? { commandMatching: r.commandMatching } : {},
+        ...(() => {
+            // toolProfile 是**可选项**：缺省 = 三档全 auto（保持历史行为），不因缺段而降级整表。
+            // 非法档位名只为该键丢弃（回落 auto），不影响其它键。
+            if (!isRecord(r.toolProfile)) return {}
+            const byModeRaw = r.toolProfile.byMode
+            const byMode: Record<string, ToolProfilePin> = {}
+            if (isRecord(byModeRaw)) {
+                for (const mode of MODES) {
+                    const pin = byModeRaw[mode]
+                    if (pin === 'auto' || pin === 'light' || pin === 'strong') byMode[mode] = pin
+                }
+            }
+            const note = r.toolProfile.note
+            return {
+                toolProfile: {
+                    ...typeof note === 'string' ? { note } : {},
+                    byMode: byMode as Partial<Record<SandboxMode, ToolProfilePin>>,
+                },
+            }
+        })(),
         toolGroups,
         commandClasses: commandClasses as Record<string, { programs?: string[]; patterns?: string[] }>,
         protectedPaths: Array.isArray(r.protectedPaths) ? r.protectedPaths.filter((p) => typeof p === 'string') : [],
@@ -158,6 +178,13 @@ export function builtinPermissionMatrix(): PermissionMatrix {
         },
         commandClasses: {},
         protectedPaths: [],
+        // 降级表也带上工具集轴：完全控制档 → strong。理由同配置真源——该档的语义就是
+        // 「别再替我省工具」，而删文件唯一手段（shell）只在 strong 可见；配置丢失时若回落到
+        // auto，用户会再次遇到「切到完全控制还是删不掉」。只读档没必要 pin：policy 已把
+        // shell/写类判为 hide，两轴同时收紧不会更糟。
+        toolProfile: {
+            byMode: { 'danger-full-access': 'strong' },
+        },
         policy: {
             'read-only': {
                 approval: 'never',

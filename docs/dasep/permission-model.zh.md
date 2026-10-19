@@ -111,6 +111,7 @@ dev 由 `dev-all` 的 `ensureRuntimeConfig()` 播种/合并）。它是三档能
 | `commandClasses` | `readOnly` / `mutate` / `dangerous` / `network`，各含 `programs`（命令名精确比对）+ `patterns`（整串正则） | 匹配口径见 `commandMatching`；优先级 `dangerous > network > mutate > readOnly` |
 | `protectedPaths` | 6 条（`~/.dasep/config/**`、`profiles/**`、`credentials.yaml`、`**/cordis.patch.yml`、`**/dasep.patch.yml`、`${workspace}/.git/**`） | |
 | `policy.<mode>` | 每档的 `approval` + `tools` / `commands` / `paths` 决策 | `tools.default` 决定该档是**白名单语义**（只读档 = `deny`，fail-closed）还是**黑名单语义**（另两档 = `allow`） |
+| `toolProfile.byMode` | 沙箱档位 → 工具集档位（`auto` / `light` / `strong`） | ⭐ **可见性轴**，与 `policy.tools` 的**可调性轴**正交：`hide` 只是「不给你调」，`light` 是「压根不进 wire」。删文件只能走 shell（harness 的 fs 工具集**没有 delete**），而 shell 仅 `strong` 可见 ⇒ 完全控制档 pin 成 `strong`。缺键 / 非法值回落 `auto`（按文本信号判定，历史行为） |
 | `enforcement` | 声明**谁负责哪一层**：`tools` / `commands` / `protectedPaths` = 策略层，`paths` = **沙箱围栏** | ⭐ 关键：路径边界**不在**策略层重复判定，否则会与围栏的提权审批叠成二次审批（正是 2026-10-13 修掉的那个 bug） |
 
 决策词表只有 5 个值：`allow` / `ask` / `deny` / `hide`（`restrict` 摘除 schema + 硬拒兜底）/ `sandbox`（交给围栏）。

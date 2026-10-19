@@ -30,6 +30,7 @@ import { createLogger, getLogRoot, initDefaultLogger } from 'dasep-common'
 import { createFileLogStore, mergeConfigDefaults } from 'dasep-storage'
 import { patchPiAiReplay } from './patch-pi-ai-replay.mjs'
 import { patchPiAiEffort } from './patch-pi-ai-effort.mjs'
+import { patchShellTrash } from './patch-shell-trash.mjs'
 import { ProcessGuard } from '../dasep-core/dist/process/index.js'
 import { load, dump } from 'js-yaml'
 
@@ -750,6 +751,14 @@ async function main() {
   //      开关 DASEP_EFFORT_FALLBACK=0 跳过。与 thinking 剥离同批执行，重启 DSH 生效。
   patchPiAiEffort()
 
+  // 2.47) shell 删除改道回收站（2026-10-19）：
+  //      harness 的 fs 工具集没有 delete（只有 read/read_image/write/edit），删文件只能走 shell；
+  //      而 tools/pre-execute 的 arguments 是 readonly、改不了命令，插件层无法把 rm 变成回收站。
+  //      于是在 pwsh-local/lib/index.js 的 argv() 里注入一段 PowerShell preamble，用同名函数
+  //      覆盖 Remove-Item（别名 rm/del/erase/rd 一并命中），删除全部走 Recycle Bin。
+  //      幂等、fail-open，开关 DASEP_TRASH_PATCH=0 跳过。重启 DSH 生效。
+  patchShellTrash()
+
   // 2.5) DSH 托管进程（带守卫，崩溃自动重启）
   //      端口：首选 18818；被占用则顺延探测空闲端口。已有可复用实例（首选端口在监听 且
   //      last-url 指向它）时跳过守护，复用现有实例。
@@ -759,6 +768,10 @@ async function main() {
     const pid = findPidOnPort(DSH_PORT)
     if (pid !== null) externalPids.push(pid)
     log(`127.0.0.1:${DSH_PORT} 已有 DSH 在运行（pid=${String(pid)}）—— 跳过守护（使用现有实例；会话退出时会一并停止该实例）`)
+    // ⚠️ 复用 = 跑的是**旧进程**里的 vendor 代码。磁盘上的 patch-*.mjs 产物（shell 删除改道
+    // 回收站、pi-ai effort）只在进程启动时加载一次，对已运行的实例完全无效。
+    // 症状很隐蔽：「我明明重启了 dev:all，为什么行为没变」。要真正生效必须先结束该 pid。
+    log(`⚠️ 复用现有实例 ⇒ 本次启动的 vendor 补丁（patch-shell-trash / patch-pi-ai-effort）不会作用于它；需要生效请先结束进程 pid=${String(pid)} 再重跑 dev:all`)
   } else {
     DSH_PORT = await findFreePort(DSH_PORT_PREFERRED, DSH_PORT_PROBE_LIMIT)
     if (DSH_PORT !== DSH_PORT_PREFERRED) {

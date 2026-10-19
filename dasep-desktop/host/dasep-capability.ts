@@ -107,3 +107,15 @@ export const TASK_MODE_RESTORED_NOTICE = [
 export const NO_FORM_REF_DENY_REASON =
   '本轮没有引用业务表单（全域数映）：dasep_table_* 工具本轮不可用。' +
   '请让用户先用「#表单名」引用具体表单（或从全域数映左侧树「引用提问」），不要凭正文猜表名，也不要重试。'
+
+/**
+ * 本会话未激活对应技能时，技能工具被拒的统一话术（pre-execute 兜底）。
+ *
+ * 与工具面一致：技能工具只在「本会话已激活技能的 allow_tools 并集」内可见
+ * （assemble 已裁，见 skill-ref-store），走到这里只可能是模型幻觉调用 ——
+ * 引导它先走 `skill` 工具激活，不要凭空猜工具参数。
+ */
+export const NO_SKILL_REF_DENY_REASON =
+  '该工具属于某个办公技能，但本会话尚未激活对应技能。' +
+  '请先调用 skill 工具（name = 技能 id，如 doc-summary / ppt-maker）激活技能后再使用其工具；' +
+  '不要重试当前调用，也不要猜测其他技能工具的参数。'

@@ -298,6 +298,13 @@ tools schema**」。**后半句是错的** —— LLM 协议是无状态的，**
    命中「外部能力」信号（命令行 / 联网 / 并行 / 编排）⇒ 走 **强力档**，且**单调升级、同会话不降回**。
    用户**手动选档优先于** Auto 判定（手动入口 = 模型弹层「思考强度」子菜单，
    优先级链与映射表见 **§七.2.1**）。
+5. **沙箱档位 pin（2026-10-19）**：`config/permission-matrix.json` 的 `toolProfile.byMode`
+   可把某个沙箱档**钉死**成 `light` / `strong`，值 `auto` 才走文本信号判定。
+   当前配置：`danger-full-access → strong`，另两档 → `auto`。
+   ⚠️ 这不是锦上添花：**工具可见性（light/strong）与可调性（`policy.tools`）是两条正交的轴**——
+   矩阵里 `shell: allow` 只表示「允许调」，light 档却把 shell **从 wire 里摘掉了**。
+   删文件只能走 shell（harness 的 fs 工具集**没有 delete**），所以这条 pin 是「完全控制档能删文件」
+   的**必要条件**。策略归矩阵、不得在 host 代码里硬编码 `if (mode === 'danger-full-access')`。
 
 **入口与落点：**
 

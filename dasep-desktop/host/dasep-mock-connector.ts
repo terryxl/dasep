@@ -248,7 +248,7 @@ async function passWriteGate(input: WriteGateInput, exec: { agent?: unknown } | 
 
     if (verdict.action === 'unauthorized') {
         throw new Error(
-            `[unauthorized] ${verdict.reason ?? '当前账号没有该操作权限。'}（缺少授权条目：${decision.toolId}）`
+            `[unauthorized] ${verdict.reason ?? '当前账号没有该操作权限。'}`    //（缺少授权条目：${decision.toolId}）
             + '\n这是授权配置的结果，重试 / 换工具都不会通过。请直接告知用户「没有权限」，不要尝试其它途径。',
         )
     }

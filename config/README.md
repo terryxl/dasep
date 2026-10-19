@@ -36,6 +36,12 @@
   拦截层命中即**跳过本表**（`dasep-skill-guard/src/sections/guards.ts`），
   导出「只读档不许落盘」写在工具实现里（`host/dasep-mock-connector.ts`）。
 - 决策词表只有 5 个值：`allow` / `ask` / `deny` / `hide` / `sandbox`（含义见文件内 `decisions`）。
+- ⭐ **`toolProfile.byMode` 是「可见性轴」，与 `policy.tools` 的「可调性轴」正交**：`policy` 的
+  `hide` 表示「能看见但不许调」/ 摘除，`toolProfile` 决定**这套工具集档位**（`light` 只留核心工具、
+  `strong` 全量、`auto` 按本轮文本信号判定）。删文件是典型场景——harness 的 fs 工具集**没有 delete**
+  （只有 read / read_image / write / edit），删文件唯一手段是 shell，而 shell 仅 `strong` 可见；
+  所以 `danger-full-access` 必须 pin 成 `strong`，否则「完全控制档仍删不掉」。**这条映射归本表，
+  代码不得写 `if (mode === 'danger-full-access')`。** 缺键 / 非法值回落 `auto`（历史行为）。
 - **`approvalScope` 说明 `ask` 批准后的作用域**（文档性字段，代码不读）：`grantScope = turn`，
   键是**本表判定出来的格子**（`tools.<组>` / `commands.<类>` / `paths.protected`）——
   即「批准一类操作」，本回合内同格不再询问，下一条用户消息重置；**不记「已拒绝」**。

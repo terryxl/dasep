@@ -52,6 +52,11 @@ export const LIGHT_TOOL_IDS = [
     // 而办公任务（检索/整理）不需要它；移除后模型从源头看不到该工具，不再出现
     // 「为什么又调用 todo_write」。not-found 兜底仍在（幻觉调用会被拦 + 按轮计数）。
     'ask_user_question', 'present', // 交互类（提问 / 展示）
+    // 技能激活入口（2026-10-19）：slash 命令（/summary 等）intercept 后的消息就是
+    // 「请调用技能 xxx」，模型必须看得见 `skill` 才能激活技能 —— 技能工具（officeRead/
+    // officeWrite 组）的可见性由「本会话已激活技能」轴管（skill-ref-store + assemble 裁），
+    // 激活入口本身必须常驻所有任务档，否则默认档下技能永远激活不了。
+    'skill',
     // 业务表两级工具（2026-10-17）：`#表单名` 引用之后的**唯一**取数 / 落盘出口。
     // 必须留在 light：引用提问是最高频路径，模型看不到工具就等于引用无效
     // （症状：收到 <mcp> 块却只能回「我无法访问这张表」）。见 `lib/dasep-table-tools.ts`。
@@ -121,11 +126,56 @@ const buildRegexList = (keywords: readonly string[]): readonly RegExp[] => {
 const SIGNAL_REGEXES: readonly RegExp[] = buildRegexList(SIGNAL_RAW_KEYWORDS)
 const NEGATE_REGEXES: readonly RegExp[] = buildRegexList(NEGATE_RAW_KEYWORDS)
 
+/**
+ * 「删文件」意图的**动词面**（2026-10-19）。
+ *
+ * 为什么必须单独一族：harness 的 fs 工具集（`dasep-tool-fs`）只有 read / read_image /
+ * write / edit —— **没有 delete 工具**，`ctx.fs` 契约里也没有 unlink/remove（见
+ * vendor/deepseek-harness/packages/fs/fs/src/index.ts）。删文件的**唯一**手段是 shell
+ * （win32 = `pwsh` 的 Remove-Item / POSIX = `bash` 的 rm），而 shell 仅 strong 档可见。
+ * 于是「帮我删除这个文件」在 light 档 = **模型看不见任何删除手段**，只能回「没有删除工具」，
+ * 而用户侧的表现就是「切到完全控制也删不掉」（档位是权限轴，档位再高也不改变 light 摘掉了
+ * shell 这件事）。
+ *
+ * 判定要求**动词 + 文件类宾语同时命中**：业务表语境的「删除这条数据」由 `dasep_table_delete`
+ * 在 light 档就能完成，不该为此把工具集撑到 24 个白烧 token。
+ */
+const DELETE_VERB_KEYWORDS: readonly string[] = [
+    '删除', '删掉', '删了', '删去', '移除', '清掉', '干掉',
+    'delete', 'remove', 'unlink', 'rm',
+]
+
+/**
+ * 「删文件」意图的**宾语面**：命中任一即认为用户说的是「文件 / 路径」而不是「数据 / 记录」。
+ *
+ * 不用 `buildRegexList`：ASCII 词边界会把 `E:\`、`.txt`、`a/b` 这类路径片段全部拒掉
+ * （`\b` 要求两侧是单词字符，而路径分隔符与点号都不是）——路径必须单独写正则。
+ */
+const FILE_TARGET_REGEXES: readonly RegExp[] = [
+    /文件/, /路径/, /目录/, /文件夹/, /桌面/, /文档/, /磁盘/, /盘符/,
+    // 英文宾语（"remove this file" / "delete the folder"）
+    /\bfiles?\b/i, /\bfolders?\b/i, /\bdirector(?:y|ies)\b/i, /\bpaths?\b/i,
+    // 常见扩展名（用户说「把这个 .log 删了」这类）
+    /\.(?:txt|md|json|csv|ya?ml|log|xlsx?|docx?|pdf|pptx?|zip|rar|7z|bak|tmp|js|ts|html?|png|jpe?g|gif)\b/i,
+    // Windows 绝对路径（E:\… / E:/…）与 POSIX 绝对路径（/home/…、/tmp/…）
+    /[A-Za-z]:[\\/]/,
+    /(?:^|[\s"'（(【])[\\/](?:[\w.-]+[\\/])*[\w.-]+/,
+]
+
+const DELETE_VERB_REGEXES: readonly RegExp[] = buildRegexList(DELETE_VERB_KEYWORDS)
+
+/** 是否命中「删文件」意图：删除类动词 + 文件/路径类宾语（两者缺一不算）。 */
+function hasFileDeleteIntent(text: string): boolean {
+    if (!DELETE_VERB_REGEXES.some((re) => re.test(text))) return false
+    return FILE_TARGET_REGEXES.some((re) => re.test(text))
+}
+
 /** 单条用户文本 → 档位（纯分类，不查会话历史、不读任何外部状态）。 */
 export function selectToolProfile(text: string): ToolProfile {
     if (!text || !text.trim()) return LIGHT_PROFILE
 
-    const hasSignal = SIGNAL_REGEXES.some((re) => re.test(text))
+    // ⭐ 删文件意图与「外部能力」信号族等价：都需要 strong 才拿得到 shell。
+    const hasSignal = SIGNAL_REGEXES.some((re) => re.test(text)) || hasFileDeleteIntent(text)
     const hasNegate = NEGATE_REGEXES.some((re) => re.test(text))
 
     // ✅ 核心规则：必须命中信号，**并且没有命中否定词**，才升级为 strong
@@ -138,11 +188,22 @@ export function selectToolProfile(text: string): ToolProfile {
  *
  * @param allToolNames 当前 agent 实际注册的工具名（`ctx.tools.schemas(agent).map(s => s.name)`）
  * @param profile     目标档；`strong` 返回空（不摘任何工具）
- * @returns 待摘除名列表（light = 全部 − 5 核心工具）。顺序无业务意义（不排序以减少开销）。
+ * @param extraKeep   档外豁免名（见下方注释）；缺省空集 = 历史行为
+ * @returns 待摘除名列表（light = 全部 − 核心集 − extraKeep）。顺序无业务意义（不排序以减少开销）。
+ *
+ * ⚠️ **extraKeep 是「能力面轴」给任务档开的口子**（2026-10-19）：技能工具（officeRead/officeWrite
+ * 组）不在 {@link LIGHT_TOOL_IDS} 里，light 档会把它们当成「非核心」批量摘掉 —— 于是
+ * 「引用了技能 → 激活成功 → 但工具仍上不了 wire」，引用等于白引用。已激活技能的 allow_tools
+ * 必须同时从 light 的摘除集里豁免，否则「技能轴」与「任务档轴」互相打架（后者把前者裁没）。
  */
-export function toolsToHide(allToolNames: readonly string[], profile: ToolProfileId): string[] {
+export function toolsToHide(
+    allToolNames: readonly string[],
+    profile: ToolProfileId,
+    extraKeep: ReadonlySet<string> = new Set(),
+): string[] {
     if (profile === 'strong') return []
     const keep = new Set<string>(LIGHT_TOOL_IDS)
+    for (const n of extraKeep) keep.add(n)
     // 摘除顺序无业务意义，不排序以减少开销
     return allToolNames.filter((n) => !keep.has(n))
 }
