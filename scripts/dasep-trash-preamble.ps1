@@ -173,3 +173,19 @@ function Remove-Item {
 		}
 	}
 }
+
+# ── 诊断探针（2026-10-19，排障用，验证后可删）─────────────────────────────────
+# 证明「这段 preamble 文本真的在被 spawn 出来的 pwsh 里执行了」。
+# 现象回放：磁盘上的 vendor lib 已注入本 preamble、DSH 进程晚于补丁启动，但用户实测
+# 删除仍直删且无任何报错 —— 唯一解释是「执行的 -Command 里没有这段文本」。
+# 双端探针：JS 侧（patch-shell-trash.mjs 注入 argv() 的 trash-argv.log）+ 本 PS 侧
+# （trash-ps.log）。DASEP_TRASH_TRACE=1 时各追加一行；两者齐有且删除仍直删 ⇒ 问题在
+# preamble 内部（VB/回收站）；JS 有 PS 无 ⇒ -Command 文本没进 pwsh；JS 无 ⇒ argv() 没走补丁。
+if ($env:DASEP_TRASH_TRACE -eq '1') {
+	try {
+		[System.IO.File]::AppendAllText(
+			"$env:USERPROFILE\.dasep\logs\trash-ps.log",
+			"$(Get-Date -Format o) preamble-executed pid=$PID$([Environment]::NewLine)"
+		)
+	} catch {}
+}

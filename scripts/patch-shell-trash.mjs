@@ -90,44 +90,53 @@ export function patchShellTrash() {
   }
 
   const original = readFileSync(TARGET, 'utf8')
-  // ⭐ 已打过补丁时**不简单跳过**：preamble 内容可能已变更（修 bug / 补语义），
-  // 必须重注入，否则用户改了 .ps1 却发现运行时还是旧行为（2026-10-19 踩过：同进程验证
-  // 通过了、真实子进程缺程序集，改 .ps1 却因幂等跳过而没生效）。
+
+  // JS 侧诊断探针（2026-10-19，排障用，验证后可删）：argv() 每次被调用时（DASEP_TRASH_TRACE=1
+  // 才真正写盘）追加一行到 ~/.dasep/logs/trash-argv.log。与 ps1 尾部的 PS 侧探针（trash-ps.log）
+  // 配对定位「preamble 到底断在哪一层」：JS 有 PS 无 ⇒ -Command 文本没进 pwsh；JS 无 ⇒ argv()
+  // 没走补丁（进程没加载补丁后的模块）；两者齐有且删除仍直删 ⇒ 问题在 preamble 内部。
+  const TRACE_ANCHOR = 'argv(spec) {'
+  const TRACE_SNIPPET =
+    'try { if (process.env.DASEP_TRASH_TRACE === "1") process.getBuiltinModule("node:fs")' +
+    '.appendFileSync(process.env.USERPROFILE + "/.dasep/logs/trash-argv.log", ' +
+    'new Date().toISOString() + " argv pid=" + process.pid + " cmdLen=" + String(spec.command ?? "").length + "\\n"); } catch {}'
+  const withTrace = (text) => {
+    if (text.includes('trash-argv.log') || !text.includes(TRACE_ANCHOR)) return text
+    return text.replace(TRACE_ANCHOR, `${TRACE_ANCHOR}\n\t\t${TRACE_SNIPPET}`)
+  }
+
+  let next = original
   if (original.includes(USE_PATCHED)) {
+    // ⭐ 已打过补丁时**不简单跳过**：preamble 内容可能已变更（修 bug / 补语义），
+    // 必须重注入，否则用户改了 .ps1 却发现运行时还是旧行为（2026-10-19 踩过：同进程验证
+    // 通过了、真实子进程缺程序集，改 .ps1 却因幂等跳过而没生效）。
     const constRe = /const DASEP_TRASH_PREAMBLE = ("(?:[^"\\]|\\.)*");/
     const m = original.match(constRe)
     const current = m !== null ? JSON.parse(m[1]) : ''
-    if (current === preamble) {
-      console.log('[patch-shell-trash] 补丁已生效且内容与 preamble 一致（幂等跳过）')
-      return { applied: true, already: true }
+    if (current !== preamble) {
+      const refreshed = original.replace(constRe, `const DASEP_TRASH_PREAMBLE = ${JSON.stringify(preamble)};`)
+      if (refreshed === original) {
+        console.warn('[patch-shell-trash] preamble 已变更但常量替换失败；未写入')
+        return { applied: false, warn: true }
+      }
+      next = refreshed
     }
-    const refreshed = original.replace(constRe, `const DASEP_TRASH_PREAMBLE = ${JSON.stringify(preamble)};`)
-    if (refreshed === original) {
-      console.warn('[patch-shell-trash] preamble 已变更但常量替换失败；未写入')
+  } else {
+    if (!ENCODING_ANCHOR.test(original) || !original.includes(USE_ANCHOR)) {
+      console.warn(
+        `[patch-shell-trash] ${TARGET} 中未匹配到 ENCODING_PREAMBLE 锚点或 argv 使用点（vendor 可能已升级/被改）；未做任何修改，删除仍直删`,
+      )
       return { applied: false, warn: true }
     }
-    writeFileSync(TARGET, refreshed, 'utf8')
-    console.log(
-      `[patch-shell-trash] 已更新注入的 preamble（${current.length} → ${preamble.length} 字符）；重启 DSH 生效`,
-    )
-    return { applied: true, refreshed: true }
+    next = original
+      .replace(ENCODING_ANCHOR, `$1${MARKER}\nconst DASEP_TRASH_PREAMBLE = ${JSON.stringify(preamble)};\n`)
+      .replace(USE_ANCHOR, USE_PATCHED)
   }
 
-  if (!ENCODING_ANCHOR.test(original) || !original.includes(USE_ANCHOR)) {
-    console.warn(
-      `[patch-shell-trash] ${TARGET} 中未匹配到 ENCODING_PREAMBLE 锚点或 argv 使用点（vendor 可能已升级/被改）；未做任何修改，删除仍直删`,
-    )
-    return { applied: false, warn: true }
-  }
-
-  const withConst = original.replace(
-    ENCODING_ANCHOR,
-    `$1${MARKER}\nconst DASEP_TRASH_PREAMBLE = ${JSON.stringify(preamble)};\n`,
-  )
-  const next = withConst.replace(USE_ANCHOR, USE_PATCHED)
-  if (next === original || next === withConst) {
-    console.warn('[patch-shell-trash] 替换未产生变化（锚点可能被同名文本干扰）；未写入')
-    return { applied: false, warn: true }
+  next = withTrace(next)
+  if (next === original) {
+    console.log('[patch-shell-trash] 补丁已生效且内容与 preamble 一致（幂等跳过）')
+    return { applied: true, already: true }
   }
 
   writeFileSync(TARGET, next, 'utf8')

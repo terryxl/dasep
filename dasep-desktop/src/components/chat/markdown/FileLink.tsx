@@ -9,6 +9,8 @@ import { fileFrontIcon, IconFolderOpen, IconOpenFile, IMAGE_EXTS } from "./fileI
 import { chatRpc, openLocalFile, revealLocalPath } from "./fileActions";
 import { useWorkspace } from "../../../hooks/useWorkspace";
 import { uiLogger } from "../../../services/log.ts";
+// 桌面版本地方法契约（src 内；type-only）。statLocalFile 只属于桌面版，不进 dasep-common。
+import type { StatLocalFileResult } from "../../../services/stat-local-file.ts";
 import type { ReadLocalFileResult } from "dasep-common";
 
 const log = uiLogger("dasep-ui.chat-file-link");
@@ -17,9 +19,45 @@ const log = uiLogger("dasep-ui.chat-file-link");
 const readCache = new Map<string, ReadLocalFileResult>();
 const READ_INFLIGHT = new Map<string, Promise<ReadLocalFileResult>>();
 
+/** stat 级复核的在途去重（同一挂载风暴只发一次）。 */
+const STAT_INFLIGHT = new Map<string, Promise<StatLocalFileResult>>();
+
+/**
+ * stat 级存在性复核（stat 便宜、不读内容）。成功结果**不缓存**：文件随时可能被
+ * 删 / 移动（本会话里模型删掉刚预览过的文件是常规操作），每次挂载都要重新探。
+ */
+function statLocalFresh(abs: string): Promise<StatLocalFileResult> {
+  const inflight = STAT_INFLIGHT.get(abs);
+  if (inflight) return inflight;
+  const p = chatRpc()
+    .statLocalFile(abs)
+    .catch((e) => {
+      log.warn("stat 本地文件失败", {
+        op: "stat",
+        where: "chat/markdown/FileLink.tsx#statLocalFresh",
+        fields: { path: abs, error: e instanceof Error ? e.message : String(e) },
+      });
+      return { ok: false, path: abs, exists: false, size: 0, mtimeMs: 0, error: String(e) } satisfies StatLocalFileResult;
+    })
+    .finally(() => STAT_INFLIGHT.delete(abs));
+  STAT_INFLIGHT.set(abs, p);
+  return p;
+}
+
 async function readLocalCached(abs: string): Promise<ReadLocalFileResult> {
   const hit = readCache.get(abs);
-  if (hit) return hit;
+  if (hit) {
+    // ★ 缓存命中 ≠ 文件还在（2026-10-19 修）：文件可能在缓存有效期内被删 / 移动
+    //   （典型：模型刚把用户预览过的文件删了，回复里再提同一路径 → 命中旧缓存出卡片）。
+    //   挂载命中时用 stat 级 RPC 复核一次存在性，没了就淘汰缓存并按"读失败"处理，
+    //   卡片照承诺回退纯文本 —— 「不存在的文件绝不出卡片」优先于缓存省的那点流量。
+    const st = await statLocalFresh(abs);
+    if (!st.ok || !st.exists) {
+      readCache.delete(abs);
+      return { ok: false, path: abs, name: "", size: 0, mtimeMs: 0, mime: "", error: st.error || "文件不存在" };
+    }
+    return hit;
+  }
   const inflight = READ_INFLIGHT.get(abs);
   if (inflight) return inflight;
   const p = chatRpc()

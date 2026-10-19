@@ -34,6 +34,8 @@ import type { DasepLogEntry, DasepLogWriteResult, GetLogLevelResult, RevealPathR
 import type { ReadAttachmentResult } from 'dasep-common'
 import type { OpenFileAtLineResult } from 'dasep-common'
 import type { ReadLocalFileResult } from 'dasep-common'
+// 桌面版本地方法契约（src 内，vite 解析根内；含运行时常量，见文件头说明）。
+import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from './stat-local-file.ts'
 import type { SessionMetaRow, MessageMetaRow, SessionChatMode } from 'dasep-common'
 import type { ApprovalAskView, ApprovalRespondResult, ApprovalTicketListResult, ApprovalTicketRespondResult } from 'dasep-common'
 // 只取类型：`data/table-query.ts` 的返回形状即契约（type-only 不把 fixture 拖进 bundle）
@@ -576,6 +578,8 @@ export interface DasepClient {
   openFileAtLine(path: string, line?: number): Promise<OpenFileAtLineResult>
   /** 按宿主绝对路径读任意本地文件（消息里本地图片链接 → 缩略图卡片用）。 */
   readLocalFile(path: string): Promise<ReadLocalFileResult>
+  /** 按宿主绝对路径 stat 一个本地文件（不读内容，FileLink 缓存命中后复核存在性用；桌面版本地方法）。 */
+  statLocalFile(path: string): Promise<StatLocalFileResult>
   /** 删除一个会话的全部元数据（会话元数据 + 该会话全部消息元数据）；删除会话时同步清理。 */
   deleteSessionMeta(sessionId: string): Promise<void>
   /**
@@ -899,6 +903,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
     readLocalFile: (path: string) =>
       caller.call<ReadLocalFileResult>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.readLocalFile}`,
+        { args: { path } },
+      ),
+    statLocalFile: (path: string) =>
+      caller.call<StatLocalFileResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_LOCAL_METHOD_STAT_LOCAL_FILE}`,
         { args: { path } },
       ),
     deleteSessionMeta: async (sessionId: string) => {

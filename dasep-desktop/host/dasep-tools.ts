@@ -32,6 +32,8 @@ import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, logCatch } 
 import type { DshToolsRequestEnvelope, DshToolsResponseEnvelope } from 'dasep-common'
 import { TableQueryError, queryTable } from '../data/table-query.ts'
 import type { TableQuery, TableQueryResult } from '../data/table-query.ts'
+import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from '../src/services/stat-local-file.ts'
+import { stat } from 'node:fs/promises'
 import { executeApprovedTicket } from './dasep-approval-runner.ts'
 import { getApprovalTaskStore } from './dasep-approval-store.ts'
 
@@ -85,6 +87,33 @@ const LOCAL_METHODS: Record<string, (args: Record<string, unknown>) => Promise<u
     } catch (error) {
       if (error instanceof TableQueryError) throw new Error(`[${error.code}] ${error.message}`)
       throw error
+    }
+  },
+  /**
+   * `fs/statLocalFile`：stat 一个本地文件（**不读内容**）。
+   *
+   * 前端 FileLink 卡片对 `readLocalFile` 的成功结果做了模块级缓存，但文件可能在缓存
+   * 有效期内被删/移动 —— 缓存命中≠文件还在。卡片挂载命中缓存时用本方法便宜地复核
+   * 一次存在性，复核失败即淘汰缓存、卡片回退纯文本（「不存在的文件绝不出卡片」）。
+   * 桌面端专用，实现在这里（host）而不是 core 控制器。
+   */
+  [DASEP_LOCAL_METHOD_STAT_LOCAL_FILE]: async (args: Record<string, unknown>): Promise<StatLocalFileResult> => {
+    const path = typeof args?.path === 'string' ? args.path.trim() : ''
+    if (!path) {
+      return { ok: false, path, exists: false, size: 0, mtimeMs: 0, error: 'path 为空' }
+    }
+    try {
+      const st = await stat(path)
+      return { ok: true, path, exists: st.isFile(), size: st.size, mtimeMs: st.mtimeMs } satisfies StatLocalFileResult
+    } catch (error) {
+      return {
+        ok: false,
+        path,
+        exists: false,
+        size: 0,
+        mtimeMs: 0,
+        error: error instanceof Error ? error.message : String(error),
+      } satisfies StatLocalFileResult
     }
   },
 }

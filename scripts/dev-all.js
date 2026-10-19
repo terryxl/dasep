@@ -786,7 +786,9 @@ async function main() {
       cwd: DSH_ROOT,
       // DASEP_CONFIG_DIR：DSH 插件（dasep-tools 工具 API）读它定位 config/app.json（saas.baseUrl 等）。
       // 指向运行时拷贝目录 ~/.dasep/config（dev-all 已把仓库 config/ 幂等拷入），不读仓库目录。
-      env: { DSH_HOME, DASEP_CONFIG_DIR: RUNTIME_CONFIG_DIR, DASEP_SKILL_PACK_DIR: join(DESKTOP_DIR, 'assets') },
+      // DASEP_TRASH_TRACE=1：回收站补丁的双端探针开关（trash-argv.log / trash-ps.log），
+      // 排障期常开；定位完成后可去掉（patch-shell-trash.mjs / dasep-trash-preamble.ps1 尾部注释）。
+      env: { DSH_HOME, DASEP_CONFIG_DIR: RUNTIME_CONFIG_DIR, DASEP_SKILL_PACK_DIR: join(DESKTOP_DIR, 'assets'), DASEP_TRASH_TRACE: '1' },
       restart: { maxRestarts: 8, backoffMs: 1000 },
       logger: logger.child('dasep-dsh'),
       // 捕获 DSH 启动打印的 token URL（形如 `dasep-frontend: http://127.0.0.1:<port>/?token=...`，<port>
