@@ -5,27 +5,24 @@
  * `read-only`（只读）/ `workspace-write`（可写）/ `danger-full-access`（完全控制），
  * 与 permission-presets 的预设名一一对应（见 base bundle cordis.patch.yml）。
  *
- * ## 档位从哪来：全局默认起步，窗内切换只活到本次打开（2026-10-15 改）
- * - **进入会话**（新建窗口 / 打开已有对话）→ 读「设置 · 通用 · 工作空间 → 默认操作权限」，
- *   以它作按钮当前档。真源 = `~/.dasep/dasep-desktop/config.yml` 的 `defaultPermission`，
- *   与「任务并发阀门 taskGate / 默认工作空间 defaultWorkspace」**同一条 dasep-config 桥**
- *   （读 `getDesktopConfig` / 写 `setDesktopConfig`；host 侧顶层浅合并 + 原子落盘）。
- * - **窗内点选** → 只切**本次打开**的档（同时下发给 DSH），**不写全局默认**；
- * - **重开应用** → 又是全局默认。模块级 {@link activeMode} 不落盘，天然满足这一条。
+ * ## 档位从哪来：**对话级**（2026-10-20 改）——表有值用表值，无值走默认
+ * - **进入会话**（新建窗口 / 打开已有对话）→ 先读该会话的 `dasep_session_meta.permission`：
+ *   库里存了档（用户曾在该会话切过）就用它；没存 → 回落「设置 · 通用 · 默认操作权限」
+ *   （真源 = `~/.dasep/dasep-desktop/config.yml` 的 `defaultPermission`）。
+ * - **窗内点选** → 落库到**当前会话**（`sessionMeta/setPermission`）+ 两条腿下发，只影响本会话；
+ * - **重开应用 / 切换会话** → 各自读各自的库值，无值再走默认 —— 天然不影响其他对话。
+ *   模块级 {@link activeMode} 只作本次生效档的快照（提交前下发用），不作真源。
  *
- * ## ★ 档位优先级：用户手选 > 全局默认（2026-10-17 修）
- * 曾经的 bug：新窗口选「只读」→ 第一条提问正确（submit 在建会话后按 {@link activeMode} 下发），
- * 但 `setActiveId(sid)` 让 `sessionId` 从 null 变实值 → `refresh()` 重新跑 → 又把档位读回
- * config.yml 的全局默认（写入）并下发，于是**第二条提问**的提示词就变回「workspace-write」。
- *
- * 现在的规则只有一条：**本次 app 运行期间，只要用户手动点过档，`refresh` 一律以手选值为准，
- * 不再读全局默认**（{@link pickedMode}）。手选值不落盘，重开应用即回到全局默认 —— 既满足
- * 「每次提问优先用输入框下面那个设置」，又不把临时选择意外写进配置。
- * 会话投影仍只在「与会话实际档不一致」时触发一次 `/permission` 纠偏。
+ * ## ★ 档位优先级：对话级库值 > 全局默认（2026-10-17 起演进，10-20 定为对话级）
+ * 曾经的 bug：新窗口选「只读」→ 第一条提问正确，但 `setActiveId(sid)` 让 `sessionId` 从 null
+ * 变实值 → `refresh()` 重新跑 → 又把档位读回 config.yml 的全局默认并下发 → 第二条提问变回
+ * workspace-write。
+ * 现在的规则：**进入会话先读库，库有值用之、无值走默认**；窗内点选立即落库到该会话。
+ * 会话投影只在「与会话实际档不一致」时触发一次 `/permission` 纠偏。
  *
  * ★ 所以**不再拿会话投影里的 `permissions.sandbox` 当显示值**：那是「上次在这个会话里切过的档」，
- *   按需求它不该盖过全局默认。投影只用来判断「会话上的旧档与默认不一致 → 要不要纠回来」——
- *   这样既保证进来就是默认，又不会每次打开都白发一条 `/permission` 事件。
+ *   按需求它不该盖过库值/默认。投影只用来判断「会话上的旧档与目标档不一致 → 要不要纠回来」——
+ *   这样既保证进来就是库值或默认，又不会每次打开都白发一条 `/permission` 事件。
  *
  * ## 写档要两条腿（都要走）
  * 1. `setSandboxMode(mode)`：推给 Node 侧，dasep-skill-guard 的 `tools/pre-execute`
@@ -144,11 +141,12 @@ export async function setDefaultPermission(mode: SandboxMode): Promise<boolean> 
 let activeMode: SandboxMode = DEFAULT_PERMISSION_MODE
 
 /**
- * 用户在本次 app 运行期间**手动点过**的档（null = 从没点过）。
+ * 新会话（sessionId 为 null）未建时**暂存**的手选档（null = 从没点过）。
  *
- * ★ 这是「输入框下面那个设置」优先于「设置页全局默认」的唯一凭据：
- * `refresh()` 见到它就不再去读 config.yml。不落盘 ⇒ 重开应用后重新以全局默认起步。
- * 不用 React state：`refresh` 是异步的，用 ref/模块值才能读到**点选那一刻**的最新档。
+ * 只服务「首页 → 首条提问」这一个场景：会话还没建、没有可落库的 sessionId，
+ * 先存内存，submit 建会话后由 {@link syncPermissionToSession} 落到 dasep_session_meta。
+ * 已有会话一律以库为准（refresh 读库），**不再**用「本次运行手选过」去覆盖其他会话的默认。
+ * 不用 React state：`refresh` 是异步的，用模块值才能读到**点选那一刻**的最新档。
  */
 let pickedMode: SandboxMode | null = null
 
@@ -181,13 +179,27 @@ export async function pushPermissionMode(mode: SandboxMode = activeMode): Promis
 }
 
 /**
- * 把档位下发到某个会话（两条腿都走）。
+ * 把档位下发到某个会话（三条腿都走）：
+ *   1. 落库 `dasep_session_meta.permission`（对话级：表有值用值，只影响本会话）；
+ *   2. 推 Node 侧 store；
+ *   3. 发 `/permission <preset>` 会话命令。
  * ★ 必须在 `prompt()` 之前 await —— 新会话的沙箱策略由 DSH 预设决定，晚一步首页提问就用错档。
  * 自身不抛：失败只记 warn（界面选中态照旧，留待 DSH 补挂）。
  */
 export async function syncPermissionToSession(sid: string, mode: SandboxMode = activeMode): Promise<void> {
   const rpc = createRpcClient()
-  // 先推 Node 侧再发命令，保证下一次工具调用就是新档（命令本身也会落投影）。
+  // 先落库（对话级持久化）再下发 —— 保证「读库优先」在下次进入会话时能取到本次选择。
+  try {
+    await rpc.setSessionPermission(sid, mode)
+  } catch (error: unknown) {
+    // 落库失败只记 debug：下发继续（界面选中态不变），下次进入会话会以库里的旧值/默认回显。
+    log().debug('对话级权限落库失败（继续下发会话命令）', {
+      op: 'apply',
+      where: `${WHERE}#syncPermissionToSession`,
+      fields: errorFields(error, { sessionId: sid, mode }),
+    })
+  }
+  // 再推 Node 侧再发命令，保证下一次工具调用就是新档（命令本身也会落投影）。
   // ★ 这里 await 而不是 fire-and-forget：两条 RPC 走同一连接，await 才能确保「store 已写
   //   成新档」先于「/permission 命令落事件」，提示词与策略不会短暂错位。
   try {
@@ -225,23 +237,41 @@ function findSandbox(value: unknown, depth = 0): SandboxMode | null {
   return null
 }
 
+/** 读该会话的对话级权限（`dasep_session_meta.permission`；库无值/脏值返回 null → 走默认）。 */
+async function readSessionPermission(sessionId: string): Promise<SandboxMode | null> {
+  try {
+    const row = await createRpcClient().getSessionMeta(sessionId)
+    const saved = row?.permission
+    return saved !== null && saved !== undefined && isMode(saved) ? (saved as SandboxMode) : null
+  } catch (error: unknown) {
+    log().debug('读取对话级权限失败（按默认处理）', {
+      op: 'read',
+      where: `${WHERE}#readSessionPermission`,
+      fields: errorFields(error, { sessionId }),
+    })
+    return null
+  }
+}
+
 export function useSessionPermission(sessionId?: string | null) {
   // 初值先给部署档（读 config 是异步的），读到用户默认后立刻纠正；不做「闪一下旧值」。
   const [mode, setModeState] = useState<SandboxMode>(DEFAULT_PERMISSION_MODE)
   const [switching, setSwitching] = useState(false)
 
   /**
-   * 进入会话：显示值取**用户手选档**；本次运行从没手选过，才取全局默认。
+   * 进入会话：显示值取**对话级权限**——先读库（表有值用值），无值再回落默认
+   * （config.yml 的 defaultPermission）。
    *
-   * ★ 修复点（2026-10-17）：以前这里无条件读全局默认。新窗口手选「只读」发第一条后，
-   *   `setActiveId(sid)` 让 `sessionId` 从 null 变实值 → 本函数重跑 → 又把档盖回 config.yml
-   *   的写入值并下发，于是**第二条提问**的提示词就变回 workspace-write。
-   *   现在的优先级：手选 > 全局默认（见文件头「档位优先级」）。
-   *
+   * 新会话（sessionId 为 null）没会话可读：用手选暂存值（pickedMode），否则全局默认。
    * 投影只在「会话实际档 ≠ 目标档」时用来决定要不要纠一次；投影读不到时按「需要对齐」处理。
    */
   const refresh = useCallback(async () => {
-    const target = pickedMode ?? (await getDefaultPermission())
+    let target: SandboxMode
+    if (sessionId) {
+      target = (await readSessionPermission(sessionId)) ?? (await getDefaultPermission())
+    } else {
+      target = pickedMode ?? (await getDefaultPermission())
+    }
     activeMode = target
     setModeState(target)
     if (!sessionId) return // 新窗口还没会话：只显示，下发留给 submit
@@ -268,15 +298,16 @@ export function useSessionPermission(sessionId?: string | null) {
     async (next: SandboxMode) => {
       if (switching) return
       // 乐观更新：先把选中态切过来（浮层不关，用户能看到单选已落到该项）。
-      // ★ 同时记下「用户手选过」—— 之后任何一次 refresh（含新建会话导致的 sessionId 变化）
-      //   都以它为最高优先级，不会被 config.yml 的全局默认盖掉。
       activeMode = next
-      pickedMode = next
       setModeState(next)
-      if (!sessionId) return
+      if (!sessionId) {
+        // 新会话还没建：先暂存手选值，submit 建会话后由 syncPermissionToSession 落库+下发。
+        pickedMode = next
+        return
+      }
       setSwitching(true)
       try {
-        // 只改本次打开的档 —— 不碰 config.yml，所以离开再进来仍是全局默认。
+        // 对话级权限：落库 dasep_session_meta.permission + 两条腿下发（只影响本会话）。
         await syncPermissionToSession(sessionId, next)
       } finally {
         setSwitching(false)

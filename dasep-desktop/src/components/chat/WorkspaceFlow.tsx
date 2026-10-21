@@ -19,6 +19,8 @@ import { useEffect } from "react";
 interface Props {
   /** 锚点按钮（浮层定位于其正上方）。 */
   anchor: HTMLElement | null
+  /** 当前会话 id（聊天窗传入，用于会话级工作空间切换落库 dasep_session_meta；未传=首页/设置页）。 */
+  sessionId?: string | null
   /** 浮层开关。 */
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -36,7 +38,7 @@ interface Props {
   placement?: WorkspacePickerPlacement
 }
 
-export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "session", zIndex, placement }: Props) {
+export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "session", zIndex, placement, sessionId }: Props) {
   const {
     workspaces,
     current,
@@ -61,7 +63,7 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "ses
     closeBrowser,
     createFolder,
     confirmPath,
-  } = useWorkspace();
+  } = useWorkspace(sessionId);
 
   // 每次打开浮层都重新拉取最新工作空间列表（注册表可能已被别处增删，
   // 单例只在创建/选择后刷新，打开时若用缓存会显示过期数据）。

@@ -35,10 +35,18 @@ interface RawSessionRow {
     user_title: string | null
     pinned: number
     chat_mode: string
+    workspace: string | null
+    permission: string | null
+    model: string | null
     extra: string
     version: number
     created_at: number
     updated_at: number
+}
+
+/** 空串 / 空白按「未设置」处理（与列 NULL 同义）。 */
+function normNullable(value: string | null): string | null {
+    return value === null || value.trim() === '' ? null : value
 }
 
 function toSessionRow(r: RawSessionRow): SessionMetaRow {
@@ -49,6 +57,10 @@ function toSessionRow(r: RawSessionRow): SessionMetaRow {
         // 脏值归一（手改库 / 空串 / NULL / 大小写 / 前后空白）：调用方只需认 'chat' | 'task'。
         // 与 dasep-common#normalizeChatMode 同口径 —— 库里读出来的脏值一律按任务模式处理。
         chat_mode: typeof r.chat_mode === 'string' && r.chat_mode.trim().toLowerCase() === 'chat' ? 'chat' : 'task',
+        // 三个对话级设置：NULL / 空串统一为 null（未设置 → 走默认）；非空原样透传给前端解析。
+        workspace: normNullable(r.workspace),
+        permission: normNullable(r.permission),
+        model: normNullable(r.model),
         extra: r.extra,
         version: r.version,
         created_at: r.created_at,
@@ -70,7 +82,14 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
 
     async function upsert(
         sessionId: string,
-        patch: { user_title?: string | null; pinned?: number; chat_mode?: string },
+        patch: {
+            user_title?: string | null
+            pinned?: number
+            chat_mode?: string
+            workspace?: string | null
+            permission?: string | null
+            model?: string | null
+        },
     ): Promise<SessionMetaRow> {
         const prev = await read(sessionId)
         const userTitle = patch.user_title !== undefined ? patch.user_title : (prev?.user_title ?? null)
@@ -81,14 +100,21 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
             patch.chat_mode !== undefined
                 ? (patch.chat_mode.trim().toLowerCase() === 'chat' ? 'chat' : 'task')
                 : (prev?.chat_mode ?? 'task')
+        // 三个对话级设置：patch 显式给才覆盖；否则保留旧值；建行默认 null（未设置 → 走默认）。
+        // 空串一律视为「未设置」写 NULL（与 toSessionRow 的归一一致）。
+        const workspace = patch.workspace !== undefined ? normNullable(patch.workspace) : (prev?.workspace ?? null)
+        const permission = patch.permission !== undefined ? normNullable(patch.permission) : (prev?.permission ?? null)
+        const model = patch.model !== undefined ? normNullable(patch.model) : (prev?.model ?? null)
         await db.exec(
-            `INSERT INTO dasep_session_meta (session_id, user_title, pinned, chat_mode, extra, version, created_at, updated_at)
-             VALUES (?, ?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
+            `INSERT INTO dasep_session_meta
+               (session_id, user_title, pinned, chat_mode, workspace, permission, model, extra, version, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, '{}', 0, strftime('%s','now')*1000, strftime('%s','now')*1000)
              ON CONFLICT(session_id) DO UPDATE SET
                user_title=excluded.user_title, pinned=excluded.pinned, chat_mode=excluded.chat_mode,
+               workspace=excluded.workspace, permission=excluded.permission, model=excluded.model,
                version=dasep_session_meta.version+1,
                updated_at=strftime('%s','now')*1000`,
-            [sessionId, userTitle, pinned, chatMode],
+            [sessionId, userTitle, pinned, chatMode, workspace, permission, model],
         )
         const row = (await db.query<RawSessionRow>(SESSION_SELECT, [sessionId]))[0]
         return toSessionRow(row)
@@ -99,6 +125,9 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
         setTitle: (sessionId, userTitle) => upsert(sessionId, { user_title: userTitle }),
         setPinned: (sessionId, pinned) => upsert(sessionId, { pinned: pinned ? 1 : 0 }),
         setChatMode: (sessionId, mode) => upsert(sessionId, { chat_mode: mode === 'chat' ? 'chat' : 'task' }),
+        setWorkspace: (sessionId, workspace) => upsert(sessionId, { workspace }),
+        setPermission: (sessionId, permission) => upsert(sessionId, { permission }),
+        setModel: (sessionId, model) => upsert(sessionId, { model }),
         list: async (opts) => {
             if (opts?.pinnedOnly) {
                 const rows = await db.query<RawSessionRow>(

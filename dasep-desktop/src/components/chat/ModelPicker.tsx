@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useModelCatalog, type CatalogModelRow } from "../../hooks/useModelCatalog";
+import type { ModelSelection } from "../../services/types";
 import { activeEffortId, autoEffortOptions, EFFORT_AUTO_ID, effortOptions } from "./catalogView.ts";
 import { ICONS, IconCaret } from "../icons";
 import home from "../../styles/home.module.scss";
@@ -48,6 +49,27 @@ const EFFORT_W = 148;
 
 /** 面板间距（与 scss 里的偏移一致）。 */
 const PANEL_GAP = 8;
+
+/**
+ * 把 session_meta.model 列里的 JSON 字符串解析成 ModelSelection（脏值返回 null）。
+ * 校验 provider/model 非空；reasoningEffort 可选（非空字符串才收）。
+ */
+function parseSessionModel(raw: string): ModelSelection | null {
+  try {
+    const value: unknown = JSON.parse(raw)
+    if (typeof value !== 'object' || value === null) return null
+    const v = value as { provider?: unknown; model?: unknown; reasoningEffort?: unknown }
+    if (typeof v.provider !== 'string' || !v.provider) return null
+    if (typeof v.model !== 'string' || !v.model) return null
+    return {
+      provider: v.provider,
+      model: v.model,
+      ...(typeof v.reasoningEffort === 'string' && v.reasoningEffort !== '' ? { reasoningEffort: v.reasoningEffort } : {}),
+    }
+  } catch {
+    return null
+  }
+}
 
 /** 鼠标从模型行 / 面板移出后，多久才收起详情（跨缝桥接）。 */
 const DETAIL_LEAVE_MS = 180;
@@ -106,6 +128,28 @@ export default function ModelPicker({
       alive = false;
     };
   }, []);
+
+  // 对话级模型：进入会话读库回显（表有值用表值）——该会话存了模型选择就对齐到它。
+  // 对齐走 select：会 setPicked + setModelSelection + selectModel 下发 + 落库（幂等）。
+  useEffect(() => {
+    if (!sessionId) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const row = await client.getSessionMeta(sessionId);
+        const raw = row?.model;
+        if (!raw) return; // 无库值：用目录当前/默认，不干预
+        const parsed = parseSessionModel(raw);
+        if (!parsed || !alive) return;
+        await select(parsed, sessionId);
+      } catch (e) {
+        /* 读库失败不干预当前显示（目录当前/默认兜底），不弹错 */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [sessionId, select]);
 
 
   const closeDetail = () => {

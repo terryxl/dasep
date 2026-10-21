@@ -167,11 +167,76 @@ function ensureStarted(): void {
   })()
 }
 
+/* ---- 对话级工作空间：绑定会话 + 暂存（建会话前 select 的落库延时） ---- */
+
+/** 当前 useWorkspace 实例绑定的会话 id（null/undefined = 首页无会话）；select 落库用。 */
+let boundSessionId: string | null | undefined = undefined
+/** 会话未建（sessionId 尚为 null）时暂存的会话级工作空间，建会话后由 syncWorkspaceToSession 补落库。 */
+let pendingSessionWorkspace: CurrentWorkspace | null = null
+
+/** 把 session_meta.workspace 列里的 JSON 字符串解析成 CurrentWorkspace（脏值返回 null）。 */
+function parseCurrentWorkspace(raw: string): CurrentWorkspace | null {
+  try {
+    const value: unknown = JSON.parse(raw)
+    if (typeof value !== 'object' || value === null) return null
+    const doc = value as { path?: unknown; name?: unknown; workspaceId?: unknown }
+    if (typeof doc.path !== 'string' || !doc.path) return null
+    return {
+      path: doc.path,
+      ...(typeof doc.workspaceId === 'string' && doc.workspaceId ? { workspaceId: doc.workspaceId } : {}),
+      ...(typeof doc.name === 'string' && doc.name ? { name: doc.name } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
 /* ---------- 动作 ---------- */
 
-/** 选中某个目录为**当前会话**的工作空间（仅内存，不落盘；聊天窗内选择只作用于本次对话）。 */
+/**
+ * 会话内选中某目录为**当前会话**的工作空间：commit 内存 + 落库 dasep_session_meta.workspace。
+ * 对话级别：只影响本会话，不写 config.yml 的默认工作空间。
+ */
+function persistSessionWorkspace(ws: CurrentWorkspace): void {
+  commit({ current: ws })
+  const sid = boundSessionId
+  if (!sid) {
+    // 会话还没建（首页）：先存内存，submit 建会话后由 syncWorkspaceToSession 补落库。
+    pendingSessionWorkspace = ws
+    return
+  }
+  pendingSessionWorkspace = null
+  void rpc.setSessionWorkspace(sid, JSON.stringify(ws)).catch((e) => {
+    log.warn('保存对话级工作空间失败（重进会话会以库为准）', {
+      op: 'config',
+      where: 'hooks/useWorkspace.ts#persistSessionWorkspace',
+      fields: errorFields(e, { sessionId: sid, path: ws.path }),
+    })
+  })
+}
+
+/** 选中某个目录为**当前会话**的工作空间（对话级：落库，只影响本会话）。 */
 function selectPath(path: string): void {
-  commit({ current: { path } })
+  persistSessionWorkspace({ path })
+}
+
+/**
+ * 建会话后把「当前会话工作空间」补落库（供 useChatSession#submit 在 prompt 前调用）。
+ * 覆盖「首页时 select 过、但会话还没建」的延时落库。自身不抛（失败只记 warn）。
+ */
+export async function syncWorkspaceToSession(sid: string): Promise<void> {
+  const ws = pendingSessionWorkspace ?? state.current
+  if (!ws) return
+  pendingSessionWorkspace = null
+  try {
+    await rpc.setSessionWorkspace(sid, JSON.stringify(ws))
+  } catch (e) {
+    log.warn('同步对话级工作空间到会话失败', {
+      op: 'config',
+      where: 'hooks/useWorkspace.ts#syncWorkspaceToSession',
+      fields: errorFields(e, { sessionId: sid, path: ws.path }),
+    })
+  }
 }
 
 /** 设置**默认工作空间**（仅设置·通用调用；持久化到 config，供「首页 → 新建会话」使用）。 */
@@ -218,7 +283,8 @@ async function createAndSelect(path: string, name: string | undefined, scope: Wo
       commit({ default: next })
       await setDefaultWorkspace(next)
     } else {
-      commit({ current: next })
+      // 会话级：落库 dasep_session_meta.workspace（只影响本会话）。
+      persistSessionWorkspace(next)
     }
     return existing
   }
@@ -232,7 +298,8 @@ async function createAndSelect(path: string, name: string | undefined, scope: Wo
     commit({ default: next })
     await setDefaultWorkspace(next)
   } else {
-    commit({ current: next })
+    // 会话级：落库 dasep_session_meta.workspace（只影响本会话）。
+    persistSessionWorkspace(next)
   }
   await refresh()
   return view
@@ -410,11 +477,46 @@ async function submitCreate(scope: WorkspaceScope = 'session'): Promise<void> {
 /* Hook 面：返回快照 + 动作。身份每次提交后刷新（组件按订阅重渲染）。  */
 /* ------------------------------------------------------------------ */
 
-export function useWorkspace() {
+export function useWorkspace(sessionId?: string | null) {
   useSyncExternalStore(subscribe, getVersion, getVersion)
   useEffect(() => {
     ensureStarted()
   }, [])
+
+  // 对话级工作空间：进入会话读库回显（库有值用之，无值用默认工作空间）；并绑定 sessionId 供 select 落库。
+  useEffect(() => {
+    // 仅显式传入 sessionId 的实例才绑定 boundSessionId（undefined = 未指定，不覆盖）。
+    // 否则 WorkspaceFlow / 设置页等无会话实例挂载时会把聊天窗已绑定的会话覆盖成 undefined，
+    // 导致聊天窗内切换工作空间走 pendingSessionWorkspace（不立即落库 dasep_session_meta）。
+    if (sessionId !== undefined) {
+      boundSessionId = sessionId
+    }
+    if (!sessionId) {
+      void applyDefaultWorkspace()
+      return
+    }
+    let alive = true
+    void (async () => {
+      let saved: CurrentWorkspace | null = null
+      try {
+        const row = await rpc.getSessionMeta(sessionId)
+        const raw = row?.workspace
+        if (raw) saved = parseCurrentWorkspace(raw)
+      } catch (e) {
+        log.warn('读取对话级工作空间失败（按默认工作空间处理）', {
+          op: 'read',
+          where: 'hooks/useWorkspace.ts#useWorkspace',
+          fields: errorFields(e, { sessionId }),
+        })
+      }
+      if (!alive) return
+      if (saved) commit({ current: saved })
+      else await applyDefaultWorkspace()
+    })()
+    return () => {
+      alive = false
+    }
+  }, [sessionId])
 
   const current = state.current
   const currentPath = current?.path ?? null

@@ -79,6 +79,21 @@ export interface SessionMetaRow {
      * 存量行由 DB 默认值补 `task`；DAO 归一化脏值为 `task`。
      */
     chat_mode: string
+    /**
+     * 对话级「工作空间」选择：CurrentWorkspace 的 JSON 序列化字符串；null=未设置（走默认）。
+     * 只影响本会话，不写全局默认。
+     */
+    workspace: string | null
+    /**
+     * 对话级「权限设置」：SandboxMode 字符串（`read-only`/`workspace-write`/`danger-full-access`）；
+     * null=未设置（走默认）。
+     */
+    permission: string | null
+    /**
+     * 对话级「模型设置」：ModelSelection 的 JSON 序列化字符串；null=未设置（走默认）。
+     * 只影响本会话，不写全局默认。
+     */
+    model: string | null
     /** 扩展 JSON 字符串 */
     extra: string
     /** 乐观锁版本 */
@@ -132,6 +147,12 @@ export interface ISessionMetaStore {
     setPinned(sessionId: string, pinned: boolean): Promise<SessionMetaRow>
     /** 设置会话模式（仅聊天 / 任务）；upsert。合法值由调用方（RPC 层）校验后传入 */
     setChatMode(sessionId: string, mode: string): Promise<SessionMetaRow>
+    /** 设置对话级「工作空间」（CurrentWorkspace JSON 字符串；null=清除→走默认）；upsert */
+    setWorkspace(sessionId: string, workspace: string | null): Promise<SessionMetaRow>
+    /** 设置对话级「权限」（SandboxMode；null=清除→走默认）；upsert */
+    setPermission(sessionId: string, permission: string | null): Promise<SessionMetaRow>
+    /** 设置对话级「模型」（ModelSelection JSON 字符串；null=清除→走默认）；upsert */
+    setModel(sessionId: string, model: string | null): Promise<SessionMetaRow>
     /** 会话元数据列表；pinnedOnly=true 只取已置顶（按 created_at 升序） */
     list(opts?: { pinnedOnly?: boolean }): Promise<SessionMetaRow[]>
     /** 删除该会话的元数据行（会话被真删除时同步清理；删除不存在的行为空，幂等） */

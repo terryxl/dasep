@@ -200,7 +200,7 @@ export default function Composer({
   // 会话模式（仅聊天 / 任务）：仅聊天时工具条上的授权档位换成不可点的「仅聊天」。
   const { mode: chatMode, setMode: setChatMode } = useSessionChatMode(sessionId);
   const chatOnly = chatMode === "chat";
-  const { wsName, wsLabel } = useWorkspace();
+  const { wsName, wsLabel } = useWorkspace(sessionId);
   // 弹层左边缘要对齐「聊天窗口」（即 .composer 本身），拿它的 rect 定位
   const composerRef = useRef<HTMLDivElement>(null);
   // 粘贴图片/文件 → 待发送附件：实现全在 hook 里，本组件只交出容器 ref 与回调
@@ -610,7 +610,7 @@ export default function Composer({
             <span className={home.wsLabel}>{wsLabel}</span>
           </div>
           <Suspense fallback={null}>
-            <WorkspaceFlow anchor={wsBtnRef.current} open={wsOpen} onOpenChange={setWsOpen} />
+            <WorkspaceFlow anchor={wsBtnRef.current} open={wsOpen} onOpenChange={setWsOpen} sessionId={sessionId} />
           </Suspense>
           {/* 仅聊天：授权档位没有意义（一个工具都不带），此处只显示结果、不可点。
               切回「任务模式」后恢复成三选一浮层，默认仍是「工作目录写入」。 */}

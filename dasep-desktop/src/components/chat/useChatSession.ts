@@ -30,7 +30,7 @@ import { collectChainEnabled } from "../../store/thinkingChainStore";
 import { acquireSlot, releaseSlot, startLeaseRenewal } from "../../store/gateAdmission";
 import { pushPermissionMode, syncPermissionToSession } from "../../hooks/useSessionPermission";
 import { syncChatModeToSession } from "../../hooks/useSessionChatMode";
-import { useWorkspace } from "../../hooks/useWorkspace";
+import { useWorkspace, syncWorkspaceToSession } from "../../hooks/useWorkspace";
 import type { ProjectionEvent } from "./projection/chatProjection";
 import { toast } from "../../store/toastStore";
 import { isToolNotFoundResult, ToolNotFoundCounter, USER_BANNER_TEXT } from "../../lib/toolNotFound";
@@ -1383,13 +1383,23 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         model: sel.model,
         ...(sel.reasoningEffort === undefined ? {} : { reasoningEffort: sel.reasoningEffort }),
       })
-      .then(() =>
+      .then(async () => {
+        // 对话级模型：把会话模型选择也落库 dasep_session_meta.model（只影响本会话，不写全局默认）。
+        try {
+          await client.setSessionModel(sid, JSON.stringify(sel));
+        } catch (err: unknown) {
+          log.warn("同步对话级模型到会话落库失败", {
+            op: "apply",
+            where: "useChatSession.ts#syncModelToSession",
+            fields: errorFields(err, { sessionId: sid, provider: sel.provider, model: sel.model }),
+          });
+        }
         log.info("会话就绪，已同步当前模型到 DSH", {
           op: "apply",
           where: "useChatSession.ts#syncModelToSession",
           fields: { sessionId: sid, provider: sel.provider, model: sel.model },
-        }),
-      )
+        });
+      })
       .catch((err: unknown) =>
         log.warn("同步当前模型到会话失败", {
           op: "apply",
@@ -1477,6 +1487,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 会话模式（仅聊天 / 任务）也在这里落：新会话在库里还没有行，用户可能在建会话之前
         // 就把模式切成了「仅聊天」—— 不落的话首条提问仍会带全套工具。
         await syncChatModeToSession(sid);
+        // 对话级工作空间也在这里补落：首页时 select 过但会话还没建 → 落库只影响本会话。
+        await syncWorkspaceToSession(sid);
       }
       // ★ 业务表单引用状态（每轮都推，不只是新会话）：本轮文本里有没有 `<mcp>` / 带 form 的
       // `<quote>` 块，决定业务表四工具与 `dasep:business-forms` 说明段进不进场。

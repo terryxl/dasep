@@ -12,6 +12,9 @@ export const META_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_session_meta (
     user_title  TEXT,
     pinned      INTEGER NOT NULL DEFAULT 0,
     chat_mode   TEXT    NOT NULL DEFAULT 'task',
+    workspace   TEXT,
+    permission  TEXT,
+    model       TEXT,
     extra       TEXT    NOT NULL DEFAULT '{}',
     version     INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
@@ -62,6 +65,12 @@ const SESSION_META_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
     // 会话模式（仅聊天 / 任务）：2026-10-17 加。存量行按 DB 默认值视为「任务模式」——
     // 与改动前的行为一致（以前没有这个开关，等于一直任务模式），不需要数据回填。
     ['chat_mode', "TEXT NOT NULL DEFAULT 'task'"],
+    // 对话级「工作空间」（CurrentWorkspace JSON 字符串；NULL=未设置→走默认）：2026-10-20 加。
+    ['workspace', 'TEXT'],
+    // 对话级「权限」（SandboxMode；NULL=未设置→走默认）：2026-10-20 加。
+    ['permission', 'TEXT'],
+    // 对话级「模型」（ModelSelection JSON 字符串；NULL=未设置→走默认）：2026-10-20 加。
+    ['model', 'TEXT'],
 ]
 
 const MESSAGE_META_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [

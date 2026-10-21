@@ -16,6 +16,7 @@
     "dsh:host": "node ../scripts/patch-pi-ai-replay.mjs && node ../scripts/patch-pi-ai-effort.mjs && pnpm build:web && node ../scripts/make-overlay.mjs && cd ../vendor/deepseek-harness && set \"DSH_HOME=%USERPROFILE%\\.dasep\\dsh\" && pnpm dsh --profile dasep --patch %USERPROFILE%\\.dasep\\dsh\\runtime\\dasep-frontend.patch.yml"
   },
   "dependencies": {
+    "@mcp-ui/client": "^7.1.1",
     "@shikijs/engine-javascript": "^4.5.0",
     "@shikijs/langs": "^4.5.0",
     "@tanstack/react-virtual": "^3.14.17",

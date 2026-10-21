@@ -271,6 +271,16 @@ export function useModelCatalog(active = true): UseModelCatalog {
         model: selection.model,
         ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
       })
+      // 对话级模型：把会话模型选择也落库 dasep_session_meta.model（只影响本会话，不写全局默认）。
+      try {
+        await client.setSessionModel(sessionId, JSON.stringify(selection))
+      } catch (err: unknown) {
+        log.warn('同步对话级模型到会话落库失败', {
+          op: 'apply',
+          where: 'hooks/useModelCatalog.ts#select',
+          fields: errorFields(err, { sessionId, provider: selection.provider, model: selection.model }),
+        })
+      }
       log.debug('已把模型选择应用到会话', {
         op: 'apply',
         where: 'hooks/useModelCatalog.ts#select',

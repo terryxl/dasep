@@ -541,6 +541,12 @@ export interface DasepClient {
   setSessionPinned(sessionId: string, pinned: boolean): Promise<SessionMetaRow>
   /** 会话模式（仅聊天 / 任务）：落 dasep_session_meta.chat_mode，并喂 DSH 进程内镜像。 */
   setSessionChatMode(sessionId: string, mode: SessionChatMode): Promise<SessionMetaRow>
+  /** 对话级「工作空间」（CurrentWorkspace JSON 字符串；null=清除→走默认）。只影响本会话。 */
+  setSessionWorkspace(sessionId: string, workspace: string | null): Promise<SessionMetaRow>
+  /** 对话级「权限」（SandboxMode；null=清除→走默认）。只影响本会话。 */
+  setSessionPermission(sessionId: string, permission: string | null): Promise<SessionMetaRow>
+  /** 对话级「模型」（ModelSelection JSON 字符串；null=清除→走默认）。只影响本会话。 */
+  setSessionModel(sessionId: string, model: string | null): Promise<SessionMetaRow>
   /**
    * 声明「本轮是否引用了全域数映表单」——只写 DSH 进程内镜像（不落库）。
    *
@@ -861,6 +867,12 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setPinned`, { args: { sessionId, pinned } }),
     setSessionChatMode: (sessionId: string, mode: SessionChatMode) =>
       caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setChatMode`, { args: { sessionId, mode } }),
+    setSessionWorkspace: (sessionId: string, workspace: string | null) =>
+      caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setWorkspace`, { args: { sessionId, workspace } }),
+    setSessionPermission: (sessionId: string, permission: string | null) =>
+      caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setPermission`, { args: { sessionId, permission } }),
+    setSessionModel: (sessionId: string, model: string | null) =>
+      caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/setModel`, { args: { sessionId, model } }),
     setSessionFormRef: (sessionId: string, active: boolean) =>
       caller.call<{ sessionId: string; active: boolean }>(
         `${DASEP_META_CHANNEL}/sessionMeta/setFormRef`,

@@ -538,6 +538,43 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 })
                 return row
             }
+            // 对话级「工作空间」：落 dasep_session_meta.workspace（null=清除 → 走默认）。
+            // 只影响本会话，不写 config.yml 的 defaultWorkspace。
+            case 'setWorkspace': {
+                const sessionId = argString(args, 'sessionId')
+                const workspace = args.workspace === null ? null : argString(args, 'workspace')
+                const row = await s.setWorkspace(sessionId, workspace)
+                log().info('对话级工作空间已保存', {
+                    ...WHERE,
+                    fn: 'sessionMeta/setWorkspace',
+                    fields: { sessionId, workspace: workspace ?? null },
+                })
+                return row
+            }
+            // 对话级「权限」：落 dasep_session_meta.permission（null=清除 → 走默认）。
+            case 'setPermission': {
+                const sessionId = argString(args, 'sessionId')
+                const permission = args.permission === null ? null : argString(args, 'permission')
+                const row = await s.setPermission(sessionId, permission)
+                log().info('对话级权限已保存', {
+                    ...WHERE,
+                    fn: 'sessionMeta/setPermission',
+                    fields: { sessionId, permission: permission ?? null },
+                })
+                return row
+            }
+            // 对话级「模型」：落 dasep_session_meta.model（ModelSelection JSON；null=清除 → 走默认）。
+            case 'setModel': {
+                const sessionId = argString(args, 'sessionId')
+                const model = args.model === null ? null : argString(args, 'model')
+                const row = await s.setModel(sessionId, model)
+                log().info('对话级模型已保存', {
+                    ...WHERE,
+                    fn: 'sessionMeta/setModel',
+                    fields: { sessionId, model: model ?? null },
+                })
+                return row
+            }
             /**
              * 「本轮是否引用了全域数映表单」——**只写进程内镜像、不落库**。
              *

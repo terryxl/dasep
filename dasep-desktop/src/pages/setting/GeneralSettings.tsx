@@ -13,6 +13,12 @@ import {
   type ProcessDisplayMode,
 } from "../../store/thinkingChainStore";
 import {
+  useChatFormDisplayMode,
+  setChatFormDisplayMode,
+  CHAT_FORM_DISPLAY_MODES,
+  type ChatFormDisplayMode,
+} from "../../store/chatFormDisplayStore";
+import {
   useGateConfig,
   loadGateConfig,
   setGateConfig,
@@ -78,6 +84,7 @@ export default function GeneralSettings() {
   const { choice, set: setTheme } = useTheme();
   const chainEnabled = useModelChainEnabled();
   const processMode = useProcessDisplayMode();
+  const formMode = useChatFormDisplayMode();
   const { default: defaultWs, defaultPath } = useWorkspace();
   const [wsOpen, setWsOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -215,6 +222,23 @@ export default function GeneralSettings() {
                 onChange={(label) => {
                   const next = PROCESS_DISPLAY_MODES.find((o) => o.label === label);
                   if (next) void setProcessDisplayMode(next.value as ProcessDisplayMode);
+                }}
+              />
+            </div>
+          </div>
+
+          <div className={styles.row}>
+            <div className={styles.rowMain}>
+              <div className={styles.lb}>聊天页面表单展示模式</div>
+              <div className={styles.ds}>控制聊天页面里 MCP UI 表单/交互面板的默认展示状态：折叠（收起为占位条）/ 展开（直接展示完整交互 UI）</div>
+            </div>
+            <div className={styles.val}>
+              <Segmented
+                options={CHAT_FORM_DISPLAY_MODES.map((o) => o.label)}
+                value={CHAT_FORM_DISPLAY_MODES.find((o) => o.value === formMode)?.label ?? "折叠"}
+                onChange={(label) => {
+                  const next = CHAT_FORM_DISPLAY_MODES.find((o) => o.label === label);
+                  if (next) void setChatFormDisplayMode(next.value as ChatFormDisplayMode);
                 }}
               />
             </div>

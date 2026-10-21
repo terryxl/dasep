@@ -480,7 +480,7 @@
   display: flex;
   align-items: flex-end;
   gap: 10px;
-  padding: 12px;
+  padding: 12px 12px 6px; // 底部 padding 收窄：缩小输入框下边与工具条的间隔（与 .c-mirror bottom 同步）
   margin: 2px 12px 0;
   // 标签底色镜像层（.c-mirror）的定位基准：它是 .c-input 的兄弟，绝对定位对齐内容盒
   position: relative;
@@ -503,10 +503,10 @@
   resize: none;
   font-family: inherit;
   line-height: 1.6;
-  // 固定三行高度，超出内容出现内滚动条；
+  // 固定两行高度，超出内容出现内滚动条；
   // 上内边距给足呼吸感（4px 时首行文字几乎贴着上沿，视觉发挤），
-  // 高度随之上调：10 + 6（上下 padding）+ 3 × 23.2（行高）≈ 86，仍正好三行不滚条。
-  height: 86px;
+  // 高度：10 + 6（上下 padding）+ 2 × 23.2（行高）≈ 62，正好两行不滚条。
+  height: 62px;
   overflow-y: auto;
   padding: 10px 2px 6px;
 }
@@ -523,7 +523,7 @@
   position: absolute;
   top: 12px;
   right: 12px;
-  bottom: 12px;
+  bottom: 6px; // 与 .c-area 底部 padding 同步（12→6）
   left: 12px;
   padding: 10px calc(2px + var(--sb, 0px)) 6px 2px;
   font-size: 14.5px;
@@ -607,7 +607,7 @@
   gap: 14px;
   padding: 6px 14px;
   flex-wrap: wrap;
-  margin-top: 3px;
+  margin-top: 0;
 }
 // 工具条 chip（工作空间 / 权限 / 模型选择）：**一律无底色**，只留图标 + 文字，
 // 悬停给一层主题自适应的淡底（--white-06）表示可点。

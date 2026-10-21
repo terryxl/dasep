@@ -5,6 +5,7 @@ import { setupDesktopBehaviors } from "./services/desktop-behaviors";
 import { initTheme } from "./store/themeStore";
 import { initModelChain } from "./store/modelChainStore";
 import { initProcessDisplay } from "./store/thinkingChainStore";
+import { initChatFormDisplay } from "./store/chatFormDisplayStore";
 import { initChatDocDisplay } from "./store/docPreviewStore";
 import { initTranslateLang } from "./store/translateLangStore";
 import { initUiLogLevel, installUiErrorHandlers, uiLogger } from "./services/log";
@@ -16,6 +17,8 @@ initTheme();
 void initModelChain();
 // 读取「工作步骤展示」模式（异步：config 桥读不到时保持代码默认标准）。
 void initProcessDisplay();
+// 读取「聊天页面表单展示模式」（异步：config 桥读不到时保持代码默认折叠）。
+void initChatFormDisplay();
 // 读取「聊天历史文档展示」模式（异步：config 桥读不到时保持代码默认 = 预览模式）。
 void initChatDocDisplay();
 // 读取「翻译语言」（异步：config 桥读不到时保持代码默认 = 英语）。

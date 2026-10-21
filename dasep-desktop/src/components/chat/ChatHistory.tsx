@@ -41,6 +41,8 @@ import type { MessageSelection, SelectionMode } from "./message-selection/useMes
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
 import ExecutionBlock from "./turn/ExecutionBlock";
 import ConfirmDialog from "../ConfirmDialog";
+// MCP UI（mock 阶段）：解耦模块薄接口。模型输出正文后附加交互面板时使用。
+import { getMockUiForTool, McpUiRenderer, type MockUiDefinition } from "../mcp-ui";
 
 const log = uiLogger("dasep-ui.chat-message-meta");
 
@@ -954,6 +956,19 @@ const MessageRow = memo(function MessageRow({
   // usage」= 末次调用用量，一轮内每次工具调用都会带全量上下文再请求一次 ⇒ 大幅低报
   // （实测同一轮 3 次调用 9.8k/10.2k/10.7k：末步 10.7k vs 累计 30.7k）。
   const usage = pt ? pt.usage : null;
+  // MCP UI（mock 阶段）：本轮执行过命中 mock 注册表的工具时，在模型输出正文后附加交互面板。
+  // 依赖 processGroups（已惰性派生，含工具调用），工具名命中即渲染。user 消息的 processGroups 恒空。
+  const mockUiDef = useMemo<MockUiDefinition | null>(() => {
+    for (const g of processGroups ?? EMPTY_GROUPS) {
+      for (const m of g.members) {
+        if (m.kind === "tool") {
+          const hit = getMockUiForTool(m.tool.name);
+          if (hit) return hit;
+        }
+      }
+    }
+    return null;
+  }, [processGroups]);
   const interruptedBody = useMemo<boolean>(() => {
     if (!pt) return false;
     if (pt.status === "aborted" || pt.status === "interrupted") return true;
@@ -1496,6 +1511,17 @@ const MessageRow = memo(function MessageRow({
           usage={usage}
         />
         <div className={chat.bubble}>{renderText(showTrans && translation !== null ? translation : parsed.body)}</div>
+        {/* MCP UI（mock 阶段）：本轮命中 mock 注册表 → 在模型输出正文后附加交互面板（含悬停放大弹出）。
+            仅 AI 消息渲染（user 消息的 processGroups 恒空，此处不命中）。 */}
+        {mockUiDef && (
+          <div style={{ marginTop: 10 }}>
+            <McpUiRenderer
+              toolName={mockUiDef.toolName}
+              html={mockUiDef.html}
+              toolInput={mockUiDef.toolInput}
+            />
+          </div>
+        )}
         {/* P1-D：中断语义完整化——正文「说到一半」明确标记，而不只是操作行的「已停止」。 */}
         {interruptedBody && (
           <div className={chat.interruptedBody} aria-label="已中断" title="本轮输出被中断，保留已送达的内容">
