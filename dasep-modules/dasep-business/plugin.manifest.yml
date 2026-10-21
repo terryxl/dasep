@@ -1,0 +1,35 @@
+id: dasep-business
+name: 企业业务
+version: 0.1.0
+kind: module
+description: 全域数映 / 业务审批 / 业务辅助填报 / 交叉风控 / 单据预审 / 流程治理
+requires:
+  - dasep-connector-core
+  - dasep-session
+  - dasep-approval
+  - dasep-channel
+backend:
+  entry: backend/index.ts
+  refs:
+    - dasep-connector-core
+    - dasep-session
+    - dasep-approval
+    - dasep-channel
+frontend:
+  bundle: frontend/index.ts
+  component:
+    kind: builtin
+  workspaces:
+    - { id: biz.overview,     caption: 全域数映,     module: business }
+    - { id: biz.approval,     caption: 业务审批,     module: business }
+    - { id: biz.form-assist,  caption: 业务辅助填报, module: business }
+    - { id: biz.risk-control, caption: 交叉风控,     module: business }
+    - { id: biz.pre-audit,    caption: 单据预审,     module: business }
+    - { id: biz.process,      caption: 流程治理,     module: business }
+  views:
+    - { id: biz.menu, title: 企业业务, position: left }
+presets:
+  default: true
+  submodules:
+    risk-control: { default: true }
+    pre-audit:     { default: true }

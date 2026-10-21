@@ -1,0 +1,21 @@
+id: video-hub
+name: 内容素材库
+version: 0.1.0
+kind: module
+description: 全网爆款视频逆向拆解（截图/OCR/录音/转写/多平台提取）→ 摘要 + 可复用提示词素材库（源自 hot-prompt，独立外围模块，不带 dasep 前缀）
+requires: []
+backend:
+  kind: python           # 独立 Python 能力（sidecar）：采集链自带（Playwright/OCR/Whisper）
+  entry: backend/main.py
+  service: video-hub
+frontend:
+  bundle: frontend/index.ts
+  component:
+    kind: builtin
+  workspaces:
+    - { id: hub.materials, caption: 素材库,   module: video-hub }
+    - { id: hub.jobs,      caption: 采集任务, module: video-hub }
+  views:
+    - { id: hub.menu, title: 内容素材库, position: left }
+presets:
+  default: false         # 按需启用（行业可选）

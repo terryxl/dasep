@@ -1,0 +1,25 @@
+id: dasep-automation
+name: 自动化
+version: 0.1.0
+kind: module
+description: 自动化执行：触发 / 定时 / 规则 / 运行日志（跑在 workflow 引擎上）
+requires:
+  - dasep-workflow
+  - dasep-session
+  - dasep-notify
+backend:
+  entry: backend/index.ts
+  refs:
+    - dasep-workflow
+    - dasep-session
+    - dasep-notify
+frontend:
+  bundle: frontend/index.ts
+  component:
+    kind: builtin
+  workspaces:
+    - { id: auto.editor, caption: 自动化, module: automation }
+  views:
+    - { id: auto.menu, title: 自动化, position: left }
+presets:
+  default: true

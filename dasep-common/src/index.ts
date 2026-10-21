@@ -57,3 +57,6 @@ export * from './schema/index.ts'
 
 export * from './ui/index.ts'
 export * from './network/index.ts'
+
+// ---------- 功能模块插件契约：前后端一体化清单 / ModuleRegistry / 前端 Bundle ----------
+export * from './module/index.ts'

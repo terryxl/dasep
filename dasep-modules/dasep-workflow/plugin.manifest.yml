@@ -1,0 +1,23 @@
+id: dasep-workflow
+name: 工作流编排
+version: 0.1.0
+kind: module
+description: 流程定义 / 编排：画布、审批流、流程治理（≠ 自动化的执行层）
+requires:
+  - dasep-session
+  - dasep-connector-core
+backend:
+  entry: backend/index.ts
+  refs:
+    - dasep-session
+    - dasep-connector-core
+frontend:
+  bundle: frontend/index.ts
+  component:
+    kind: builtin
+  workspaces:
+    - { id: wf.editor, caption: 工作流编排, module: workflow }
+  views:
+    - { id: wf.menu, title: 工作流编排, position: left }
+presets:
+  default: true

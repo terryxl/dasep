@@ -1,0 +1,21 @@
+id: dasep-authority
+name: 我的授权
+version: 0.1.0
+kind: module
+description: 授权展示页（rbac 裁决在平台内核，不可卸载）
+requires:
+  - dasep-rbac
+backend:
+  entry: backend/index.ts
+  refs:
+    - dasep-rbac
+frontend:
+  bundle: frontend/index.ts
+  component:
+    kind: builtin
+  workspaces:
+    - { id: auth.page, caption: 我的授权, module: authority }
+  views:
+    - { id: auth.menu, title: 我的授权, position: left }
+presets:
+  default: true

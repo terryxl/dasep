@@ -1,0 +1,27 @@
+id: dasep-knowledge
+name: 资料库
+version: 0.1.0
+kind: module
+description: 知识库：文档摄取 / 检索增强 / 资料浏览
+requires:
+  - dasep-knowledge-ingest
+  - dasep-rag-bridge
+  - dasep-store-vector
+  - dasep-doc-pipeline
+backend:
+  entry: backend/index.ts
+  refs:
+    - dasep-knowledge-ingest
+    - dasep-rag-bridge
+    - dasep-store-vector
+    - dasep-doc-pipeline
+frontend:
+  bundle: frontend/index.ts
+  component:
+    kind: builtin
+  workspaces:
+    - { id: kb.search, caption: 资料库, module: knowledge }
+  views:
+    - { id: kb.menu, title: 资料库, position: left }
+presets:
+  default: true
