@@ -15,4 +15,4 @@
 # ── 执行与协同（前端工作区）─────────────────────────────
 - insert:
     - id: dasep.automation
-    - id: dasep.knowledge
+    # - id: dasep.knowledge

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import shell from "dasep-component/src/styles/layout.module.scss"
-import styles from "../../styles/library.module.scss";
 import { findView, REFLECT_SYSTEMS, viewIdOfRef, type RfActive } from "../../../data/reflect";
 import ReflectSidebar from "../../components/reflect/ReflectSidebar";
 import ReflectMain from "../../components/reflect/ReflectMain";
@@ -126,7 +125,7 @@ export default function Reflect({
   };
 
   return (
-    <div className={`${shell.page} ${styles.library}`}>
+    <div className={shell.page} style={{ maxWidth: "none", flexDirection: "row" }}>
       <ReflectSidebar
         systems={REFLECT_SYSTEMS}
         active={active}
