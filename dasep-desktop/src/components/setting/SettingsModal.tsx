@@ -28,7 +28,6 @@ const PAGES: Record<string, ComponentType> = {
   skill: lazy(() => import("../../pages/setting/SkillSettings")),
   connector: lazy(() => import("../../pages/setting/ConnectorSettings")),
   approval: lazy(() => import("../../pages/setting/ApprovalSettings")),
-  knowledge: lazy(() => import("../../pages/setting/KnowledgeSettings")),
   preference: lazy(() => import("../../pages/setting/PreferenceSettings")),
   params: lazy(() => import("../../pages/setting/ParameterSettings")),
   manage: lazy(() => import("../../pages/manage/ManageCenter")),
@@ -44,16 +43,20 @@ export default function SettingsModal({
   initial?: string;
 }) {
   // 模块插件贡献的设置页（registry 单例，App 装配后已填充）→ 合并菜单 + 页面映射。
+  // 「管理中心 / 关于」始终置底：桌面固定项去掉这两项，模块注入项排在它们之前。
   const { menu, pages } = useMemo(() => {
     const moduleSettings = registry.settings();
+    const coreItems = settingsMenu.filter((m) => m.id !== "manage" && m.id !== "about");
+    const tailItems = settingsMenu.filter((m) => m.id === "manage" || m.id === "about");
     const menuItems: SettingMenuItem[] = [
-      ...settingsMenu,
+      ...coreItems,
       ...moduleSettings.map((s) => ({
         id: s.id,
         label: s.label,
         subtitle: s.subtitle ?? "",
         icon: s.icon ?? "sliders",
       })),
+      ...tailItems,
     ];
     const pageMap: Record<string, ComponentType> = { ...PAGES };
     moduleSettings.forEach((s) => {

@@ -2,7 +2,7 @@ import { ICONS } from "dasep-component"
 // 产品线图标（`systemCode` → 矢量图标）在展示层：见该文件头「为什么单独一个文件」
 import { systemIcon } from "../systemIcons";
 import styles from "../../styles/library.module.scss";
-import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
+import { useAutoScrollbar } from "dasep-component";
 import type { QuoteAskPayload } from "../../store/quoteAsk";
 import type { LocatedView, ReflectModuleNode, ReflectSystemNode, ReflectViewNode } from "dasep-common";
 import { capabilityLabel, REFLECT_COUNTS, searchViews, type RfActive } from "../../../data/reflect";

@@ -7,6 +7,7 @@ import App from "./App";
 import { setupDesktopBehaviors } from "./services/desktop-behaviors";
 import { initTheme } from "./store/themeStore";
 import { initModelChain } from "./store/modelChainStore";
+import { initPreferenceSettings } from "./store/preferenceSettingsStore";
 import { initProcessDisplay } from "./store/thinkingChainStore";
 import { initChatFormDisplay } from "./store/chatFormDisplayStore";
 import { initChatDocDisplay } from "./store/docPreviewStore";
@@ -20,6 +21,8 @@ import "./styles/base.scss";
 initTheme();
 // 读取「模型调用链」开关（异步：config 桥读不到时保持代码默认关闭）。
 void initModelChain();
+// 读取「个人偏好」两个开关（启用/禁用、自动收集）：异步，config 桥读不到时保持代码默认开启。
+void initPreferenceSettings();
 // 读取「工作步骤展示」模式（异步：config 桥读不到时保持代码默认标准）。
 void initProcessDisplay();
 // 读取「聊天页面表单展示模式」（异步：config 桥读不到时保持代码默认折叠）。

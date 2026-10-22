@@ -19,7 +19,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ICONS } from "dasep-component"
 import { workspacePathKey, type WorkspaceView } from '../../services/client.ts'
-import { useAutoScrollbar } from '../../hooks/useAutoScrollbar'
+import { useAutoScrollbar } from 'dasep-component'
 import styles from '../../styles/workspace-picker.module.scss'
 
 /** 浮层定位方式：`above` = 左缘贴按钮、向右展开（聊天窗底栏）；`top-left` = 右缘贴按钮、向左展开（设置弹窗内防右侧出界）。 */

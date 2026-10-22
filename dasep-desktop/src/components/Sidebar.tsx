@@ -14,22 +14,18 @@ export default function Sidebar({
   onOpenExplorer,
   onOpenHome,
   onOpenMarket,
-  onOpenLibrary,
   moduleNav,
   currentSessionId,
   onOpenNewSession,
-  libraryActive = false,
 }: {
   onOpenSettings: () => void;
   onOpenChat: (sessionId?: string) => void;
   onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
-  onOpenLibrary: () => void;
   moduleNav: ModuleNavItem[];
   currentSessionId: string | null;
   onOpenNewSession: () => void;
-  libraryActive?: boolean;
 }) {
   return (
     <aside className={shell.sidebar}>
@@ -48,9 +44,7 @@ export default function Sidebar({
             onOpenHome={onOpenHome}
             onOpenChat={onOpenChat}
             onOpenMarket={onOpenMarket}
-            onOpenLibrary={onOpenLibrary}
             moduleNav={moduleNav}
-            libraryActive={libraryActive}
           />
         </div>
         {/* 置顶任务（2026-10-16 顶掉原「业务审批」卡片：审批待办走顶栏 + 首页审批中心，

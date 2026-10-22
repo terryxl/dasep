@@ -13,6 +13,13 @@ export * from './components/icons.tsx'
 export { default as ConfirmDialog } from './components/ConfirmDialog.tsx'
 export { default as Overlay, OVERLAY_Z } from './components/Overlay.tsx'
 
+// ── 通用悬浮菜单 / 三点菜单 ──
+export { default as MoreMenu } from './components/MoreMenu.tsx'
+export type { MoreMenuItem } from './components/MoreMenu.tsx'
+
+// ── 滚动条随滚动出现的通用 hook ──
+export { useAutoScrollbar } from './hooks/useAutoScrollbar.ts'
+
 // ── 锚点弹出层 hook ──
 export { useAnchoredPopup } from './components/automation/useAnchoredPopup.ts'
 export type { PopupDir, PopupAlign } from './components/automation/useAnchoredPopup.ts'

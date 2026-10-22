@@ -116,22 +116,6 @@ export default function AutomationRunDialog({
   /** 待删除确认的单条。 */
   const [deleting, setDeleting] = useState<AutomationRunWire | null>(null);
 
-  const load = () => {
-    setLoading(true);
-    rpc
-      .runList({ automationId })
-      .then((list) => setRuns(list))
-      .catch((err) =>
-        log.error("加载执行记录失败", {
-          op: "runList",
-          where: "components/AutomationRunDialog.tsx#load",
-          id: automationId,
-          error: err instanceof Error ? err.message : String(err),
-        }),
-      )
-      .finally(() => setLoading(false));
-  };
-
   useEffect(() => {
     let cancelled = false;
     setLoading(true);

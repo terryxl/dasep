@@ -3,7 +3,7 @@ import { isPlaceholderTitle } from "../store/sessionTitle";
 import { IconPencil, IconArchive, IconUnarchive, ICONS } from "dasep-component"
 import shell from "dasep-component/src/styles/layout.module.scss"
 import SessionActions from "./SessionActions";
-import MoreMenu, { type MoreMenuItem } from "./MoreMenu";
+import { MoreMenu, type MoreMenuItem } from "dasep-component";
 
 /**
  * 会话行展示所需的最小字段。侧栏会话数据来自 DSH 会话列表

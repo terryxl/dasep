@@ -6,17 +6,14 @@ const TABS = [
   { label: "首页", icon: "house" },
   { label: "会话", icon: "chat" },
   { label: "技能", icon: "sparkles" },
-  { label: "资料库", icon: "book" },
   { label: "我的", icon: "user" },
 ];
 
-/** 底栏（移动端 ≤719px 显示）；「首页 / 资料库」跳转对应页面 */
+/** 底栏（移动端 ≤719px 显示）；「首页」跳转对应页面（资料库等模块入口走抽屉内的模块菜单） */
 export default function MobileTabbar({
   onOpenHome,
-  onOpenLibrary,
 }: {
   onOpenHome: () => void;
-  onOpenLibrary: () => void;
 }) {
   const [active, setActive] = useState(TABS[0].label);
   return (
@@ -28,7 +25,6 @@ export default function MobileTabbar({
           onClick={() => {
             setActive(t.label);
             if (t.label === "首页") onOpenHome();
-            if (t.label === "资料库") onOpenLibrary();
           }}
         >
           {ICONS[t.icon]}

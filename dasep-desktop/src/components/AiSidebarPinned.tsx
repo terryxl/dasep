@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useAutoScrollbar } from "../hooks/useAutoScrollbar";
+import { useAutoScrollbar } from "dasep-component";
 import { useSidebarSessions } from "../hooks/useSidebarSessions";
 import { IconCaret, IconPin } from "dasep-component"
 import shell from "dasep-component/src/styles/layout.module.scss"

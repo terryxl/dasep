@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRpcClient } from "../../services/client.ts";
 import { useWorkspace } from "dasep-component"
-import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
+import { useAutoScrollbar } from "dasep-component";
 import { ICONS } from "dasep-component"
 import { ConfirmDialog } from "dasep-component"
 import { errorFields } from "../../services/log.ts"

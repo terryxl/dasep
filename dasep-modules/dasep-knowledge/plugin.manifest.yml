@@ -9,12 +9,23 @@ requires:
   - dasep-store-vector
   - dasep-doc-pipeline
 backend:
+  # 源码入口（声明用；实际加载编译产物，见 dist/entryFile）
   entry: backend/index.ts
+  # 后端产物：编译后 JS 产物目录 + 入口文件名（装配器 dasep-module-backend 只读取、不写死）
+  dist: backend/dist
+  entryFile: index.js
+  # 后端运行时：nodejs（装配器 import 编译产物并 apply(ctx)）
+  runtime: nodejs
   refs:
     - dasep-knowledge-ingest
     - dasep-rag-bridge
     - dasep-store-vector
     - dasep-doc-pipeline
+  rpc:
+    # 模块业务 RPC 通道（走 dasepRPC）：前端 createDshRpc().call('<channel>/knowledge/<method>')
+    # ↔ DSH 进程侧 registerModuleChannel 挂的 /api/<channel>/* 路由。channel 名与
+    # backend/src/knowledge-rpc.ts 的 KNOWLEDGE_CHANNEL 同源。
+    channel: dasep-knowledge
 frontend:
   bundle: frontend/index.ts
   dist: frontend/dist

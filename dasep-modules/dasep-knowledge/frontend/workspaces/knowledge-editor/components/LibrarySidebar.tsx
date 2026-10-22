@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { ICONS, IconDots } from "dasep-component"
 import { useAnchoredPopup } from "dasep-component"
-import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
+import { useAutoScrollbar } from "dasep-component";
 import { getDefaultLogger } from "dasep-common"
 import {
   LIB_GROUPS,
@@ -9,9 +9,9 @@ import {
   LIB_KINDS,
   LIB_NAV,
   type LibActive,
-} from "../../../data/library";
+} from "../data/library";
 import shell from "dasep-component/src/styles/layout.module.scss"
-import styles from "../../styles/library.module.scss";
+import styles from "../library.module.scss";
 
 const log = getDefaultLogger("dasep-ui.library");
 

@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { createRpcClient } from "../services/client.ts";
-import { useAutoScrollbar } from "../hooks/useAutoScrollbar";
+import { useAutoScrollbar } from "dasep-component";
 import { useWorkspace } from "dasep-component"
 import { canonicalPath, useSidebarSessions } from "../hooks/useSidebarSessions";
 import { ICONS, IconCaret, IconDots } from "dasep-component"
 import shell from "dasep-component/src/styles/layout.module.scss"
 import SessionRow from "./SessionRow";
-import MoreMenu from "./MoreMenu";
+import { MoreMenu } from "dasep-component";
 import { ConfirmDialog } from "dasep-component"
 import { errorFields } from "../services/log.ts"
 import { getDefaultLogger } from "dasep-common"

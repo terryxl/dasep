@@ -7,9 +7,12 @@
 # 说明：
 #   - 行顺序不承载加载语义；分组只为阅读。
 #   - 前端产物由 scripts/build-module-frontends.mjs 构建；未构建（dist 缺失）的模块会被跳过。
-#   - 后端能力插件由 ModuleRegistry / dasep.patch.yml 管理；本文件是前端装配清单。
+#   - 本清单是「前后端同源」统一装配源：前端 bundle（vite 插件推导产物 URL）与后端 backend
+#     （dasep-module-backend 装配器读同一 yml 的 id → plugin.manifest.yml 取 dist/entryFile）
+#     一起注入；没配该模块 id → 前后端都不注入。
 #   - 修改后重启 dev server（vite 插件实时重读，无需重编译 Rust）。
 
 # ── 执行与协同（前端工作区）─────────────────────────────
 - insert:
     - id: dasep.automation
+    - id: dasep.knowledge

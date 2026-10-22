@@ -1,13 +1,13 @@
 import { useState } from "react";
 import shell from "dasep-component/src/styles/layout.module.scss"
-import styles from "../../styles/library.module.scss";
+import styles from "./library.module.scss";
 import {
   LIB_GROUPS,
   groupOfSpace,
   type LibActive,
-} from "../../../data/library";
-import LibrarySidebar from "../../components/library/LibrarySidebar";
-import LibraryMain from "../../components/library/LibraryMain";
+} from "./data/library";
+import LibrarySidebar from "./components/LibrarySidebar";
+import LibraryMain from "./components/LibraryMain";
 
 /**
  * 资料库页面（右侧工作区，非弹窗）。

@@ -1,18 +1,24 @@
-import { useState } from "react";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import Toggle from "../../components/setting/Toggle";
 import { ICONS } from "dasep-component";
+import {
+  usePreferenceEnabled,
+  usePreferenceInjectPrompt,
+  setPreferenceEnabled,
+  setPreferenceInjectPrompt,
+} from "../../store/preferenceSettingsStore";
 
 /**
  * 设置 · 我的偏好
  *
  * 标题行右侧（靠右）两个开关：自动收集 / 启用·禁用。
- * 这两个开关原先散落在「资料库」侧栏「我的偏好」项的三点菜单里，现统一收口到
- * 设置页标题行，便于集中管理（沿用原有的本地开关状态）。
+ * 两个开关的状态持久化到桌面端偏好配置（dasep-config 桥 →
+ * `~/.dasep/dasep-desktop/config.yml` 的 `preferenceInjectPrompt` / `preferenceEnabled`），
+ * 默认开启（代码与 app.json 默认均为 true），用户设置覆盖默认。
  */
 export default function PreferenceSettings() {
-  const [autoCollect, setAutoCollect] = useState(true);
-  const [prefsEnabled, setPrefsEnabled] = useState(true);
+  const enabled = usePreferenceEnabled();
+  const injectPrompt = usePreferenceInjectPrompt();
 
   return (
     <SettingsHeader
@@ -31,7 +37,7 @@ export default function PreferenceSettings() {
           >
             {ICONS["refresh"]}
             <span>自动收集</span>
-            <Toggle on={autoCollect} onChange={setAutoCollect} />
+            <Toggle on={injectPrompt} onChange={(v) => { void setPreferenceInjectPrompt(v); }} />
           </span>
           <span
             style={{
@@ -43,8 +49,8 @@ export default function PreferenceSettings() {
             }}
           >
             {ICONS["shield"]}
-            <span>启用 / 禁用</span>
-            <Toggle on={prefsEnabled} onChange={setPrefsEnabled} />
+            <span>启用/禁用</span>
+            <Toggle on={enabled} onChange={(v) => { void setPreferenceEnabled(v); }} />
           </span>
         </div>
       }

@@ -16,7 +16,6 @@ import { getDefaultLogger } from "dasep-common"
 
 // 主页面懒加载：只在切到对应页面时才加载代码 chunk。
 const Market = lazy(() => import("./pages/market/Market"));
-const Library = lazy(() => import("./pages/library/Library"));
 const Reflect = lazy(() => import("./pages/reflect/Reflect"));
 
 const log = getDefaultLogger("dasep-ui.navigation");
@@ -131,8 +130,6 @@ export default function App() {
 
   const openMarket = () => setPage("market");
 
-  const openLibrary = () => setPage("library");
-
   const openReflect = () => setPage("reflect");
 
   // 打开设置弹窗；page 省略 = 默认页（通用）。模型选择器「配置自定义模型」传 "model"。
@@ -175,12 +172,10 @@ export default function App() {
         onOpenExplorer={toggleExplorer}
         onOpenHome={openHome}
         onOpenMarket={openMarket}
-        onOpenLibrary={openLibrary}
         onOpenReflect={openReflect}
         currentSessionId={session}
         onOpenNewSession={() => openChat()}
         moduleNav={moduleNav}
-        libraryActive={page === "library"}
       >
         <Suspense fallback={<div style={{ padding: 40, textAlign: "center", color: "#9aa3b2", fontSize: 13 }}>加载中…</div>}>
           {page === "chat" ? (
@@ -197,8 +192,6 @@ export default function App() {
             // 会话；`null` = 本来就是新建会话窗口）。从聊天里的「数据引用」图标跳过来的那次
             // 由 Reflect 自己用定位载荷里的来源会话覆盖（见 store/reflectLocate.ts）。
             <Reflect onOpenChat={openChat} currentChatSession={session} />
-          ) : page === "library" ? (
-            <Library />
           ) : moduleWs ? (
             <ModuleWorkspace ws={moduleWs} />
           ) : (

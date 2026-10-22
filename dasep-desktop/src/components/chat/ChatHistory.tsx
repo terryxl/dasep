@@ -1,10 +1,10 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import chat from "../../styles/chat.module.scss";
-import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
+import { useAutoScrollbar } from "dasep-component";
 import { useChatTags } from "../../hooks/useChatTags";
 import { ICONS, IconCaret, IconDots } from "dasep-component"
-import MoreMenu, { type MoreMenuItem } from "../MoreMenu";
+import { MoreMenu, type MoreMenuItem } from "dasep-component";
 import HistorySkeleton from "./HistorySkeleton";
 // 弹层类组件懒加载：不常开、独立 chunk，避免进聊天页就全量下载（P1 性能优化）。
 const TagPicker = lazy(() => import("./TagPicker"));

@@ -15,12 +15,10 @@ export default function Layout({
   onOpenExplorer,
   onOpenHome,
   onOpenMarket,
-  onOpenLibrary,
   onOpenReflect,
   moduleNav,
   currentSessionId,
   onOpenNewSession,
-  libraryActive = false,
 }: {
   children: ReactNode;
   onOpenSettings: () => void;
@@ -28,12 +26,10 @@ export default function Layout({
   onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
-  onOpenLibrary: () => void;
   onOpenReflect: () => void;
   moduleNav: ModuleNavItem[];
   currentSessionId: string | null;
   onOpenNewSession: () => void;
-  libraryActive?: boolean;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -54,11 +50,9 @@ export default function Layout({
         onOpenExplorer={onOpenExplorer}
         onOpenHome={onOpenHome}
         onOpenMarket={onOpenMarket}
-        onOpenLibrary={onOpenLibrary}
         moduleNav={moduleNav}
         currentSessionId={currentSessionId}
         onOpenNewSession={onOpenNewSession}
-        libraryActive={libraryActive}
       />
       <div className={shell.main}>
         <Topbar
@@ -69,7 +63,7 @@ export default function Layout({
         />
         {children}
       </div>
-      <MobileTabbar onOpenHome={onOpenHome} onOpenLibrary={onOpenLibrary} />
+      <MobileTabbar onOpenHome={onOpenHome} />
       {drawerOpen && <div className={`${shell.mask} ${shell.show}`} onClick={() => setDrawerOpen(false)} />}
       <Drawer
         show={drawerOpen}
@@ -78,11 +72,9 @@ export default function Layout({
         onOpenExplorer={onOpenExplorer}
         onOpenHome={onOpenHome}
         onOpenMarket={onOpenMarket}
-        onOpenLibrary={onOpenLibrary}
         moduleNav={moduleNav}
         currentSessionId={currentSessionId}
         onOpenNewSession={onOpenNewSession}
-        libraryActive={libraryActive}
       />
     </div>
   );

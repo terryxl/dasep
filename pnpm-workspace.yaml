@@ -7,9 +7,9 @@ packages:
   - "dasep-doc-engine"
   - "dasep-desktop"
   # 功能模块前端：可独立打包的 bundle（react/dasep-common 由壳提供运行时）
-  - "dasep-modules/dasep-automation/frontend"
+  - "dasep-modules/*/frontend"
   # 功能模块后台：DSH 进程侧装配（cordis 插件，消费 dasep-common/dasep-storage）
-  - "dasep-modules/dasep-automation/backend"
+  - "dasep-modules/*/backend"
   # 壳与插件共享的前端 UI 资源包（源码包，壳/模块直接消费 src；与 dasep-common 平级）
   - "dasep-component"
   # DASEP SaaS：api 下为 Node 微服务与共享库；saas 下为若依（Java）侧，不纳入 npm workspace

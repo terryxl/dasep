@@ -41,6 +41,10 @@ import { ErrorReporter } from '../dasep-core/src/error/ErrorReporter.ts'
 import { getMerchantGlobalConfig } from '../dasep-core/src/config/merchant-config.ts'
 import { FileErrorStore } from '../dasep-storage/src/error/file-error-store.ts'
 import { getSession, identityOf } from 'dasep-common'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { load } from 'js-yaml'
 
 /**
  * host —— 宿主装配层（非插件层，可依赖 `dasep-storage` 与各插件）。
@@ -383,10 +387,28 @@ export async function detectEmbeddingSource(cs: IConfigService): Promise<DasepEm
 }
 
 /**
- * 读 `preference.enabled`（启动级开关）。配置读不出来 / 无 configDir 一律视为启用
- * （不抛错、不静默禁用——配置写坏不拖垮个人偏好）。
+ * 读 `preference.enabled`（启动级开关）。优先级：
+ *   1. 桌面端设置覆盖——`~/.dasep/dasep-desktop/config.yml` 的 `preferenceEnabled`
+ *      （用户经「设置 · 我的偏好」写入，见 store/preferenceSettingsStore.ts）；
+ *   2. app.json 的 `preference.enabled`（默认 true，作为默认）；
+ *   3. 读不出 / 无 configDir 一律视为启用（不抛错、不静默禁用——
+ *      配置写坏不拖垮个人偏好）。
  */
 async function resolvePreferenceEnabled(configDir?: string): Promise<boolean> {
+    // 1) 桌面端设置覆盖（config.yml 的 preferenceEnabled 优先）
+    try {
+        const cfgPath = desktopConfigPath()
+        if (existsSync(cfgPath)) {
+            const parsed: unknown = load(readFileSync(cfgPath, 'utf8'))
+            if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                const v = (parsed as Record<string, unknown>).preferenceEnabled
+                if (typeof v === 'boolean') return v
+            }
+        }
+    } catch {
+        // 配置读不出：回落 app.json，不致命
+    }
+    // 2) 回落 app.json 的 preference.enabled（默认 true）
     if (!configDir) return true
     try {
         const cs = createConfigService({ configDir })
@@ -395,6 +417,13 @@ async function resolvePreferenceEnabled(configDir?: string): Promise<boolean> {
     } catch {
         return true
     }
+}
+
+/** 桌面端偏好配置 yml 的绝对路径（与 dasep-config-file#resolveConfigPath 同口径：env 优先）。 */
+function desktopConfigPath(): string {
+    const fromEnv = process.env.DASEP_DESKTOP_CONFIG
+    if (typeof fromEnv === 'string' && fromEnv.trim() !== '') return fromEnv.trim()
+    return join(homedir(), '.dasep', 'dasep-desktop', 'config.yml')
 }
 
 /** 日志用：把 DasepEmbeddingSource 或 'none' 描述成人话（不写 embedding 明文） */

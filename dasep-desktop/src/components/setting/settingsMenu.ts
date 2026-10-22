@@ -23,7 +23,6 @@ export const settingsMenu: SettingMenuItem[] = [
   { id: "skill", label: "我的技能", subtitle: "我的技能 · 技能运行与执行控制", icon: "bolt" },
   { id: "connector", label: "我的连接器", subtitle: "我的连接器 · 外部系统接入与授权", icon: "link" },
   { id: "approval", label: "业务审批", subtitle: "业务审批 · 待我审批与我发起的审批", icon: "bell" },
-  { id: "knowledge", label: "我的资料库", subtitle: "我的资料库 · 索引、检索引用与数据范围", icon: "book" },
   { id: "preference", label: "我的偏好", subtitle: "我的偏好配置（JSON 编辑）", icon: "user" },
   { id: "params", label: "系统管理", subtitle: "系统参数与运行配置", icon: "sliders" },
   { id: "manage", label: "管理中心", subtitle: "角色、数据域授权与系统设置", icon: "key" },

@@ -1,0 +1,20 @@
+{
+  "name": "@dasep/knowledge-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "资料库模块后台：空间/分组/文档 数据 + DAO + 装配入口",
+  "main": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*",
+    "dasep-storage": "workspace:*",
+    "dasep-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}

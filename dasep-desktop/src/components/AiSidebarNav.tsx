@@ -3,22 +3,18 @@ import shell from "dasep-component/src/styles/layout.module.scss"
 import { applyDefaultWorkspace } from "dasep-component"
 import type { ModuleNavItem } from "./moduleNav";
 
-/** 左侧菜单第一卡片：首页 / 新建任务 / 提示词·技能·连接器 / 【模块插件菜单】 / 资料库；
+/** 左侧菜单第一卡片：首页 / 新建任务 / 提示词·技能·连接器 / 【模块插件菜单】；
  * 模块菜单项来自 registry.views()（App 构建 moduleNav），点击打开关联模块页面。 */
 export default function AiSidebarNav({
   onOpenHome,
   onOpenChat,
   onOpenMarket,
-  onOpenLibrary,
   moduleNav,
-  libraryActive = false,
 }: {
   onOpenHome: () => void;
   onOpenChat: () => void;
   onOpenMarket: () => void;
-  onOpenLibrary: () => void;
   moduleNav: ModuleNavItem[];
-  libraryActive?: boolean;
 }) {
   /** 新建任务：固定使用「设置·通用」里的默认工作空间，再跳新建会话页。 */
   const newTask = () => {
@@ -59,12 +55,6 @@ export default function AiSidebarNav({
           {m.title}
         </div>
       ))}
-      <div
-        className={libraryActive ? `${shell.navItem} ${shell.active}` : shell.navItem}
-        onClick={onOpenLibrary}
-      >
-        {ICONS["book"]}资料库
-      </div>
     </>
   );
 }

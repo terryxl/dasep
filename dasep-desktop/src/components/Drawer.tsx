@@ -26,11 +26,9 @@ export default function Drawer({
   onOpenExplorer,
   onOpenHome,
   onOpenMarket,
-  onOpenLibrary,
   moduleNav,
   currentSessionId,
   onOpenNewSession,
-  libraryActive = false,
 }: {
   show: boolean;
   onOpenSettings: () => void;
@@ -38,11 +36,9 @@ export default function Drawer({
   onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
-  onOpenLibrary: () => void;
   moduleNav: ModuleNavItem[];
   currentSessionId: string | null;
   onOpenNewSession: () => void;
-  libraryActive?: boolean;
 }) {
   // 内容挂载位：`show` 置真立即挂载；置假延迟卸载（让滑出动画先跑完）。
   const [mounted, setMounted] = useState(show);
@@ -74,9 +70,7 @@ export default function Drawer({
                 onOpenHome={onOpenHome}
                 onOpenChat={onOpenChat}
                 onOpenMarket={onOpenMarket}
-                onOpenLibrary={onOpenLibrary}
                 moduleNav={moduleNav}
-                libraryActive={libraryActive}
               />
             </div>
             {/* 置顶任务（原「业务审批」卡片位置；与桌面侧栏同一份组件与数据）。 */}
