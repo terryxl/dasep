@@ -13,9 +13,9 @@
  * @module components/chat/markdown/fileActions
  */
 import { createRpcClient } from "../../../services/client.ts";
-import { uiLogger } from "../../../services/log.ts";
+import { getDefaultLogger } from "dasep-common"
 
-const log = uiLogger("dasep-ui.chat-file-action");
+const log = getDefaultLogger("dasep-ui.chat-file-action");
 
 let clientSingleton: ReturnType<typeof createRpcClient> | null = null;
 

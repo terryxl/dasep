@@ -7,7 +7,8 @@
  */
 
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 
 export interface FilePickerFilter {
   name: string
@@ -25,7 +26,7 @@ export async function pickFileNative(
   filters?: FilePickerFilter[],
 ): Promise<string | null | undefined> {
   if (!isTauri()) return undefined
-  const log = uiLogger('dasep-ui.native-file-picker')
+  const log = getDefaultLogger('dasep-ui.native-file-picker')
   try {
     const selected = await invoke<string | string[] | null>('plugin:dialog|open', {
       options: {
@@ -104,7 +105,7 @@ export async function pickFilesNative(
   defaultPath?: string | null,
 ): Promise<PickedFile[] | undefined> {
   if (!isTauri()) return undefined
-  const log = uiLogger('dasep-ui.native-file-picker')
+  const log = getDefaultLogger('dasep-ui.native-file-picker')
   try {
     const options: Record<string, unknown> = {
       directory: false,

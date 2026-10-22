@@ -16,10 +16,11 @@
 
 import { useSyncExternalStore } from "react";
 import { createRpcClient } from "../services/client.ts";
-import { errorFields, uiLogger } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 
 const client = createRpcClient();
-const log = uiLogger("dasep-ui.chat-form-display");
+const log = getDefaultLogger("dasep-ui.chat-form-display");
 const WHERE = "store/chatFormDisplayStore.ts";
 
 /** 聊天页面表单展示模式。 */

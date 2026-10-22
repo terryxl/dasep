@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
 import chat from "../../styles/chat.module.scss";
-import { IconPencil } from "../icons";
+import { IconPencil } from "dasep-component"
 import { createRpcClient } from "../../services/client.ts";
-import { errorFields, uiLogger } from "../../services/log.ts";
+import { errorFields } from "../../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import {
   refreshSessionList,
   setSessionLocallyTitle,
@@ -11,7 +12,7 @@ import {
 import { isPlaceholderTitle, sessionDisplayTitle } from "../../store/sessionTitle";
 import { toast } from "../../store/toastStore";
 
-const log = uiLogger("dasep-ui.session-title-bar");
+const log = getDefaultLogger("dasep-ui.session-title-bar");
 
 /**
  * 聊天页顶部「会话标题栏」：标题居中（粗体大号）+ 行尾编辑图标；点图标就地改名。

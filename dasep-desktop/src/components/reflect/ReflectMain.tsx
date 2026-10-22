@@ -1,4 +1,4 @@
-import { ICONS } from "../icons";
+import { ICONS } from "dasep-component"
 import styles from "../../styles/library.module.scss";
 import rf from "../../styles/reflect-view.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";

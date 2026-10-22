@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode, Ref } from "react";
 import chat from "../../styles/chat.module.scss";
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import { useChatTags } from "../../hooks/useChatTags";
-import { ICONS, IconCaret, IconDots } from "../icons";
+import { ICONS, IconCaret, IconDots } from "dasep-component"
 import MoreMenu, { type MoreMenuItem } from "../MoreMenu";
 import HistorySkeleton from "./HistorySkeleton";
 // 弹层类组件懒加载：不常开、独立 chunk，避免进聊天页就全量下载（P1 性能优化）。
@@ -23,7 +23,8 @@ import { createRpcClient } from "../../services/client.ts";
 import { MessageErrorBoundary } from "./MessageErrorBoundary";
 import type { MessageMetaRow } from "dasep-common";
 import { getModelSelection } from "../../store/modelStore.ts";
-import { errorFields, uiLogger } from "../../services/log.ts";
+import { errorFields } from "../../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import { quoteDisplayLabel, splitQuotes, type QuoteInfo, type QuoteRef } from "./quoteCodec";
 // 输入框 `#` 选中的业务系统表单：提交时编码成 `<mcp>` 块，这里拆出来渲染成一枚标签。
 import { splitFormRefs, stripFormRefs } from "./formRef";
@@ -40,11 +41,11 @@ import { getSessionListSnapshot, subscribeSessionList } from "../../store/sessio
 import type { MessageSelection, SelectionMode } from "./message-selection/useMessageSelection";
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
 import ExecutionBlock from "./turn/ExecutionBlock";
-import ConfirmDialog from "../ConfirmDialog";
+import { ConfirmDialog } from "dasep-component"
 // MCP UI（mock 阶段）：解耦模块薄接口。模型输出正文后附加交互面板时使用。
 import { getMockUiForTool, McpUiRenderer, type MockUiDefinition } from "../mcp-ui";
 
-const log = uiLogger("dasep-ui.chat-message-meta");
+const log = getDefaultLogger("dasep-ui.chat-message-meta");
 
 /**
  * 「重新生成」确认窗（毫秒）。

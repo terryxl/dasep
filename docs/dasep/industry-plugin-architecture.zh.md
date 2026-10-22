@@ -5,7 +5,7 @@
 >
 > **依据**：架构铁律以 [`plugin.zh.md`](./plugin.zh.md) 为准；本文所有「现状」结论均来自仓库源码实读，标注 `source:` 行号。
 > **与其他文档关系**：不改变 plugin.zh.md 的插件划分与铁律；本文是其在「行业商品化」维度上的实施设计。
-> **合并说明（2026-10-21）**：本文已并入 `E:\Project\hot-prompt\dasep-插件化落地方案.md` 的差异化章节 —— **§13 前端插件化与前后端一体化（参考 nsf Bundle 机制）**、**§14 动态安装端到端闭环与事务性增强**、**§15 对本文档的设计缺陷评审**。原 §0–§12 与附录保持不变；§13–§15 补充了官方方案在前端插件运行时、前后端状态联动、安装事务性方面的设计缺口。
+> **合并说明（2026-10-21）**：本文已并入 `E:\Project\hot-prompt\dasep-插件化落地方案.md` 的差异化章节 —— **§13 前端插件化与前后端一体化（参考 Bundle 装配机制）**、**§14 动态安装端到端闭环与事务性增强**、**§15 对本文档的设计缺陷评审**。原 §0–§12 与附录保持不变；§13–§15 补充了官方方案在前端插件运行时、前后端状态联动、安装事务性方面的设计缺口。
 
 ---
 
@@ -461,18 +461,18 @@ pages:
 
 ---
 
-## 13. 前端插件化与前后端一体化（参考 nsf Bundle 机制）
+## 13. 前端插件化与前后端一体化（参考 Bundle 装配机制）
 
-> 补强：官方 §6（UI 动态注入）只到「`pages.yml` 声明 + 动态 import + schema-form」，缺少**前端插件运行时**与**前后端状态联动**。本节参考 `E:\BeijingProjects\mes\nsf`（原 ns-ui）的 Bundle 装配机制补齐这两块。
+> 补强：官方 §6（UI 动态注入）只到「`pages.yml` 声明 + 动态 import + schema-form」，缺少**前端插件运行时**与**前后端状态联动**。本节参考一套成熟的 Bundle 装配机制补齐这两块。
 
-### 13.1 参考样板：nsf（原 ns-ui）前端 Bundle 机制
+### 13.1 参考样板：前端 Bundle 装配机制
 
 > 一句话模型：**一个可部署前端 = 「壳（app）」调「starter（装配者）」，把一串「bundle（贡献单元）」按顺序装起来。** 层不是代码概念，只体现为 bundle 来自哪个模块、在装配数组里的位置。
 
 ```ts
 // Bundle = 插件单元（公开入口只导出 defineBundle / bootstrap / 类型）
 export interface Bundle {
-  id: string;                 // `@scope/name` → `scope.name`，如 "ns.foundation" / "mom.wms"
+  id: string;                 // `@scope/name` → `scope.name`，如 "platform.foundation" / "wms.core"
   version: string;            // 必填，须与 package.json.version 一致（CI 校验）
   requires?: string[];        // 依赖的 bundle id：只校验，不自动解析
   activate?(ctx: BundleContext): void;
@@ -490,7 +490,7 @@ export function bootstrap({ bundles, brand?, footer? }): ComponentType;  // 装�
 
 **关键设计**（dasep 前端直接借鉴）：
 - **菜单不是特殊贡献类型**：就是 `activate` 里经 `ctx` 的一次普通注册（registerWorkspace/View/ActivityBar），没有独立的「菜单插件」。
-- **注册收口**：全局 `register*` 只在 `@ns/engine/internal`（仅引擎/单测可用）；业务包只能经 `BundleContext`。引擎因此记得住归属 → 冲突能指名道姓、装配清单页能显示来源。
+- **注册收口**：全局 `register*` 只在引擎内部模块（仅引擎/单测可用）；业务包只能经 `BundleContext`。引擎因此记得住归属 → 冲突能指名道姓、装配清单页能显示来源。
 - **两条严格校验**：①同 id 重复声明 → 抛错；②`requires` 不在清单里或排在后面 → 抛错。**装配顺序 = 优先级**（被依赖者在前，行业定制永远最后）。
 - **严格到底（ADR 8）**：装配/配置错误 → 整壳不可用 + **可读装配失败页**（出错 bundle + 完整清单），不裸白屏；数据加载错误走页面 error boundary。
 - **只读装配清单页**：展示各 bundle 的 id/version/git sha/装配顺序/requires —— 现场排障「这环境装了什么、谁改了谁」一眼可见。
@@ -512,7 +512,7 @@ export function bootstrap({ bundles, brand?, footer? }): ComponentType;  // 装�
 
 ### 13.3 前后端插件一体化（核心）
 
-> nsf 已论证前端「bundle 聚合清单 + createApp」与后端「依赖聚合清单 + 启动类」同构；dasep 更进一步——让**同一个插件**同时贡献前端页面与后端能力，前后端生命周期联动。
+> 成熟的 Bundle 装配机制已论证前端「bundle 聚合清单 + createApp」与后端「依赖聚合清单 + 启动类」同构；dasep 更进一步——让**同一个插件**同时贡献前端页面与后端能力，前后端生命周期联动。
 
 - **同源装配**：一条 `plugin.manifest.json` 的 `frontend` 段由前端 dasep-engine 消费（→ BundleContext 注册 workspaces/views），`backend` 段由后端 PluginRegistry（cordis）消费（→ `ctx.plugin(entry)`）。装配清单前后端各一份，但都源于 manifest 的 `id/version/requires`，避免两端配置漂移。
 - **生命周期联动**：后端 `dasep-plugin-registry` 为状态权威（存 `plugin_registry`），前端是**只读投影 + 操作入口**：
@@ -552,7 +552,7 @@ frontend:                                              # 前端页面 bundle（b
 presets: { default: true }                             # 制造/办公默认开，电商/门店可关
 ```
 
-- **前端代码位置**：同仓 `dasep-desktop/src/knowledge/frontend`（`builtin`，随主应用构建期编译），pack 用 `plugins.ref: [dasep-knowledge]` 引用，**不把前端代码拷进 pack**（对标 nsf：前端 bundle 同仓、壳只写装配清单）。
+- **前端代码位置**：同仓 `dasep-desktop/src/knowledge/frontend`（`builtin`，随主应用构建期编译），pack 用 `plugins.ref: [dasep-knowledge]` 引用，**不把前端代码拷进 pack**（前端 bundle 同仓、壳只写装配清单）。
 - **一体化联动**：`enable(dasep-knowledge)` → 后端 `ctx.plugin(knowledge-ingest)` 注册摄取/检索能力 + 广播 → 前端 `activate` 注册「资料库」页与菜单（§13.3 生命周期联动）。
 
 **示例 ② · 自动化插件（`dasep-automation`）**

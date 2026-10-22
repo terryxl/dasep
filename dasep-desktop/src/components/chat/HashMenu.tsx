@@ -16,7 +16,7 @@
  * @module components/chat/HashMenu
  */
 
-import { ICONS } from '../icons'
+import { ICONS } from "dasep-component"
 // 行图标 = **该表单所属系统**的产品线图标（用友 / 金蝶 / 飞书 / 钉钉 / 企业微信 / OA，认不出回落默认）
 import { systemIcon } from '../systemIcons'
 import MentionPanel, { PanelNote, PanelRetry, panelStyles } from './MentionPanel'

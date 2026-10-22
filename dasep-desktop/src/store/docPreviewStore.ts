@@ -30,10 +30,11 @@
 
 import { useSyncExternalStore } from "react";
 import { createRpcClient } from "../services/client.ts";
-import { errorFields, uiLogger } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 
 const client = createRpcClient();
-const log = uiLogger("dasep-ui.docDisplay");
+const log = getDefaultLogger("dasep-ui.docDisplay");
 const WHERE = "store/docPreviewStore.ts";
 
 /** 两档展示模式。 */

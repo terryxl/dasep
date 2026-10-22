@@ -15,11 +15,12 @@
  */
 
 import { createRpcClient, type RpcClient } from "../services/client.ts";
-import { uiLogger, uiLogError } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import type { TaskGateTicket } from "../services/types.ts";
 
 /** 前端日志 scope（经 `dasep/log/write` 落盘；与后端的 `dasep-task-gate` 区分开）。 */
-const log = () => uiLogger("dasep-ui.taskGate");
+const log = () => getDefaultLogger("dasep-ui.taskGate");
 
 /** 排队轮询间隔（ms）：小到用户察觉不到延迟，大到不给本机 RPC 添压力。 */
 const POLL_MS = 1500;
@@ -51,10 +52,10 @@ function logGateFail(op: string, where: string, error: unknown): void {
   if (msg === lastFailMsg && now - lastFailAt < FAIL_LOG_WINDOW_MS) return;
   lastFailMsg = msg;
   lastFailAt = now;
-  uiLogError("dasep-ui.taskGate", "闸门 RPC 失败（已按「放行」降级，不阻塞聊天）", error, {
+  getDefaultLogger("dasep-ui.taskGate").error(`闸门 RPC 失败（已按「放行」降级，不阻塞聊天）：${error instanceof Error ? error.message : String(error)}`, {
     op,
     where,
-    fields: { degraded: "pass-through", scopeNote: "限流护栏失效，非发送失败" },
+    fields: errorFields(error, { degraded: "pass-through", scopeNote: "限流护栏失效，非发送失败" }),
   });
 }
 

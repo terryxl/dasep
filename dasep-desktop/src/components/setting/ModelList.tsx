@@ -5,9 +5,10 @@ import {
   type SettingProvider,
 } from "./modelCatalog";
 import styles from "../../styles/model-settings.module.scss";
-import { errorFields, uiLogger } from "../../services/log.ts";
+import { errorFields } from "../../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import { friendlyModelError } from "../../services/modelProfile.ts";
-import ConfirmDialog from "../ConfirmDialog";
+import { ConfirmDialog } from "dasep-component"
 
 /**
  * 已配置的模型：按当前选中的能力 tab（主模型 / Embedding / Rerank）
@@ -44,7 +45,7 @@ export default function ModelList({
   // 待确认删除的模型 id：非空时弹出通用确认框。
   const [confirmId, setConfirmId] = useState<string | null>(null);
 
-  const log = uiLogger("dasep-ui.model-list");
+  const log = getDefaultLogger("dasep-ui.model-list");
 
   const runTest = async (g: SettingProvider, m: SettingModel) => {
     setTest((s) => ({ ...s, [m.id]: { state: "testing" } }));

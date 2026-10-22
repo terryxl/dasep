@@ -16,7 +16,7 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { AppRenderer, type AppRendererProps } from "@mcp-ui/client";
-import Overlay from "../Overlay";
+import { Overlay } from "dasep-component"
 import { useChatFormDisplayMode } from "../../store/chatFormDisplayStore";
 
 export interface McpUiRendererProps {

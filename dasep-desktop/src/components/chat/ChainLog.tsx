@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import chat from "../../styles/chat.module.scss";
-import { ICONS } from "../icons";
+import { ICONS } from "dasep-component"
 import type { ChainEntry } from "./useChatSession";
 
 /**

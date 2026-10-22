@@ -21,7 +21,8 @@ import type { DshFollowFrame, DshJsonValue, DshPromptContentPart } from "dasep-c
 import { createRpcClient, type RpcClient } from "../../services/client.ts";
 import { forkSessionWithTitle } from "../../services/forkSession.ts";
 import { autoTitleFromFirstQuestion } from "../../store/sessionTitleAuto";
-import { errorFields, uiLogger } from "../../services/log.ts";
+import { errorFields } from "../../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import { refreshSessionList } from "../../store/sessionListStore";
 import { friendlyModelError } from "../../services/modelProfile";
 import { describeRpcError } from "../../services/rpcMessages.ts";
@@ -30,13 +31,13 @@ import { collectChainEnabled } from "../../store/thinkingChainStore";
 import { acquireSlot, releaseSlot, startLeaseRenewal } from "../../store/gateAdmission";
 import { pushPermissionMode, syncPermissionToSession } from "../../hooks/useSessionPermission";
 import { syncChatModeToSession } from "../../hooks/useSessionChatMode";
-import { useWorkspace, syncWorkspaceToSession } from "../../hooks/useWorkspace";
+import { useWorkspace, syncWorkspaceToSession } from "dasep-component"
 import type { ProjectionEvent } from "./projection/chatProjection";
 import { toast } from "../../store/toastStore";
 import { isToolNotFoundResult, ToolNotFoundCounter, USER_BANNER_TEXT } from "../../lib/toolNotFound";
 import { hasFormReference } from "../../lib/formRefDetect";
 
-const log = uiLogger("dasep-ui.chat-session");
+const log = getDefaultLogger("dasep-ui.chat-session");
 const client: RpcClient = createRpcClient();
 
 /**

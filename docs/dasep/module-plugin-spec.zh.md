@@ -69,7 +69,7 @@ dasep-modules/                          ★ 功能模块插件根（前后端一
 └─ README.md                          功能模块插件总览与索引
 ```
 
-**命名规范**（对齐 plugin.zh.md §3.1）：目录纯英文 kebab-case，`dasep-<domain>`；前端 bundle id 用 `dasep.<moduleId>`（域名式）；事件前缀 `dasep/modules/<moduleId>/<动作>`。**例外**：非核心独立模块（外围能力，如 `video-hub`）允许不带 dasep 前缀，bundle id 相应为 `<ns>.<moduleId>`（如 `video.hub`），事件前缀 `<ns>/modules/<moduleId>/<动作>`。
+**命名规范**（对齐 plugin.zh.md §3.1）：目录纯英文 kebab-case，`dasep-<domain>`；前端 bundle id 用 `dasep.<moduleId>`（域名式）；事件前缀 `dasep/modules/<moduleId>/<动作>`。**例外**：非核心独立模块（外围能力，如 `video-hub`）允许不带 dasep 前缀，bundle id 相应为 `<namespace>.<moduleId>`（如 `video.hub`），事件前缀 `<namespace>/modules/<moduleId>/<动作>`。
 
 **与既有页面目录的关系（迁移方向）**：
 
@@ -222,7 +222,7 @@ export interface ModuleRegistry {
 
 ---
 
-## 7. 前端 Bundle 契约（对标 nsf，dasep-common / dasep-engine 落点）
+## 7. 前端 Bundle 契约（dasep-common / dasep-engine 落点）
 
 落点：`dasep-common/src/ui/bundle.types.ts` + `dasep-desktop/src/engine/bootstrap.tsx`。
 
@@ -252,7 +252,7 @@ export declare function defineBundle(b: Bundle): Bundle;
 ```ts
 // dasep-desktop/src/engine/bootstrap.tsx —— 装配（壳只写清单，不载业务）
 export function createApp(bundles: Bundle[]) {
-  // 校验：重复 id / requires 顺序（nsf bootstrap 两条）
+  // 校验：重复 id / requires 顺序（参考装配两条铁律）
   // 装配顺序 = 依赖优先级，行业定制最后
   // 失败 → 装配失败页（而非白屏）
 }

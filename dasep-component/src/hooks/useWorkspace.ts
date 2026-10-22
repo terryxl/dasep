@@ -30,15 +30,16 @@
  */
 
 import { useEffect, useSyncExternalStore } from 'react'
-import { createRpcClient, workspacePathKey } from '../services/client.ts'
-import type { DirectoryListing, WorkspaceView } from '../services/client.ts'
+import { getDefaultLogger } from 'dasep-common'
 import {
-  getDefaultWorkspace,
-  setDefaultWorkspace,
+  getWorkspaceHost,
+  workspacePathKey,
+  errorFields,
+  type WorkspaceHost,
   type CurrentWorkspace,
-} from '../store/workspaceStore.ts'
-import { pickFolderNative } from '../lib/nativeFolderPicker.ts'
-import { errorFields, uiLogger } from '../services/log.ts'
+  type DirectoryListing,
+  type WorkspaceView,
+} from './workspaceHost.ts'
 
 /**
  * 目录浏览器的用途：
@@ -107,8 +108,13 @@ interface WorkspaceState {
   error: string | null
 }
 
-const rpc = createRpcClient()
-const log = uiLogger('dasep-ui.workspace')
+// 宿主注入的 WorkspaceHost，见 workspaceHost.ts（壳启动时 registerWorkspaceHost() 注入）。
+// 注意：必须**每次调用时再解析**（不能模块级快照）——壳在 import 完成、启动流程里才
+// registerWorkspaceHost()，模块级 `const host = getWorkspaceHost()` 会拿到兜底实现快照。
+function getHost(): WorkspaceHost {
+  return getWorkspaceHost()
+}
+const log = getDefaultLogger('dasep-ui.workspace')
 
 const state: WorkspaceState = {
   workspaces: [],
@@ -148,7 +154,7 @@ function commit(patch: Partial<WorkspaceState>): void {
 /** 拉取「已登记的工作空间」（全部；可视区高度与滚动由浮层负责）。 */
 async function refresh(): Promise<void> {
   try {
-    commit({ workspaces: await rpc.listWorkspaces() })
+    commit({ workspaces: await getHost().rpc.listWorkspaces() })
   } catch (e) {
     commit({ error: messageOf(e) })
     log.warn('刷新工作空间列表失败', { op: 'read', where: 'hooks/useWorkspace.ts#refresh', fields: errorFields(e) })
@@ -161,7 +167,7 @@ function ensureStarted(): void {
   if (started) return
   started = true
   void (async () => {
-    const def = await getDefaultWorkspace()
+    const def = await getHost().getDefaultWorkspace()
     commit({ default: def, current: def })
     await refresh()
   })()
@@ -206,7 +212,7 @@ function persistSessionWorkspace(ws: CurrentWorkspace): void {
     return
   }
   pendingSessionWorkspace = null
-  void rpc.setSessionWorkspace(sid, JSON.stringify(ws)).catch((e) => {
+  void getHost().rpc.setSessionWorkspace(sid, JSON.stringify(ws)).catch((e) => {
     log.warn('保存对话级工作空间失败（重进会话会以库为准）', {
       op: 'config',
       where: 'hooks/useWorkspace.ts#persistSessionWorkspace',
@@ -229,7 +235,7 @@ export async function syncWorkspaceToSession(sid: string): Promise<void> {
   if (!ws) return
   pendingSessionWorkspace = null
   try {
-    await rpc.setSessionWorkspace(sid, JSON.stringify(ws))
+    await getHost().rpc.setSessionWorkspace(sid, JSON.stringify(ws))
   } catch (e) {
     log.warn('同步对话级工作空间到会话失败', {
       op: 'config',
@@ -243,7 +249,7 @@ export async function syncWorkspaceToSession(sid: string): Promise<void> {
 function setDefaultPath(path: string): void {
   const next: CurrentWorkspace = { path }
   commit({ default: next })
-  void setDefaultWorkspace(next)
+  void getHost().setDefaultWorkspace(next)
 }
 
 /**
@@ -251,7 +257,7 @@ function setDefaultPath(path: string): void {
  * 保证新会话总是落在设置里指定的默认目录，而不是上一次会话遗留的选择。
  */
 export async function applyDefaultWorkspace(): Promise<void> {
-  const def = state.default ?? (await getDefaultWorkspace())
+  const def = state.default ?? (await getHost().getDefaultWorkspace())
   commit({ current: def })
 }
 
@@ -281,14 +287,14 @@ async function createAndSelect(path: string, name: string | undefined, scope: Wo
     })
     if (scope === 'default') {
       commit({ default: next })
-      await setDefaultWorkspace(next)
+      await getHost().setDefaultWorkspace(next)
     } else {
       // 会话级：落库 dasep_session_meta.workspace（只影响本会话）。
       persistSessionWorkspace(next)
     }
     return existing
   }
-  const view = await rpc.createWorkspace(path, name)
+  const view = await getHost().rpc.createWorkspace(path, name)
   const next: CurrentWorkspace = {
     path: view.path || path,
     workspaceId: view.workspaceId,
@@ -296,7 +302,7 @@ async function createAndSelect(path: string, name: string | undefined, scope: Wo
   }
   if (scope === 'default') {
     commit({ default: next })
-    await setDefaultWorkspace(next)
+    await getHost().setDefaultWorkspace(next)
   } else {
     // 会话级：落库 dasep_session_meta.workspace（只影响本会话）。
     persistSessionWorkspace(next)
@@ -326,7 +332,7 @@ function closeBrowser(): void {
 async function fetchListing(path?: string): Promise<boolean> {
   commit({ busy: true, error: null })
   try {
-    commit({ listing: await rpc.listDirectory(path) })
+    commit({ listing: await getHost().rpc.listDirectory(path) })
     return true
   } catch (e) {
     commit({ error: messageOf(e) })
@@ -356,8 +362,8 @@ async function createFolder(name: string): Promise<string | null> {
   if (!state.listing) return null
   commit({ busy: true, error: null })
   try {
-    const created = await rpc.createDirectory(state.listing.path, name)
-    commit({ listing: await rpc.listDirectory(created) })
+    const created = await getHost().rpc.createDirectory(state.listing.path, name)
+    commit({ listing: await getHost().rpc.listDirectory(created) })
     log.debug('创建文件夹', {
       op: 'add',
       where: 'hooks/useWorkspace.ts#createFolder',
@@ -412,7 +418,7 @@ async function pickFolder(mode: BrowseMode = 'pick', scope: WorkspaceScope = 'se
   commit({ picking: true })
   let path: string | null | undefined
   try {
-    path = await pickFolderNative()
+    path = await getHost().pickFolderNative()
   } finally {
     // 先撤蒙层再决定后续：回退开目录浏览器时它自带 Overlay，别叠两层
     commit({ picking: false })
@@ -436,7 +442,7 @@ async function pickFolder(mode: BrowseMode = 'pick', scope: WorkspaceScope = 'se
  */
 async function mkdirProject(parent: string, name: string): Promise<string> {
   try {
-    return await rpc.createDirectory(parent, name)
+    return await getHost().rpc.createDirectory(parent, name)
   } catch (e) {
     if (rpcErrorCode(e) === 'directory-picker/exists') {
       const existing = rpcErrorDetail(e, 'path')
@@ -499,7 +505,7 @@ export function useWorkspace(sessionId?: string | null) {
     void (async () => {
       let saved: CurrentWorkspace | null = null
       try {
-        const row = await rpc.getSessionMeta(sessionId)
+        const row = await getHost().rpc.getSessionMeta(sessionId)
         const raw = row?.workspace
         if (raw) saved = parseCurrentWorkspace(raw)
       } catch (e) {

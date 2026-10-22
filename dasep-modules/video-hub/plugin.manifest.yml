@@ -10,6 +10,10 @@ backend:
   service: video-hub
 frontend:
   bundle: frontend/index.ts
+  dist: frontend/dist
+  entry: index.js
+  css: index.css
+  framework: react
   component:
     kind: builtin
   workspaces:

@@ -19,10 +19,11 @@
  */
 
 import { createRpcClient } from '../services/client.ts'
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 
 const client = createRpcClient()
-const log = uiLogger('dasep-ui.workspace')
+const log = getDefaultLogger('dasep-ui.workspace')
 const WHERE = 'store/workspaceStore.ts'
 
 /** localStorage 镜像键（只读兜底 / 写前同步）。 */

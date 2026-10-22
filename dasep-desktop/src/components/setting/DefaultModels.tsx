@@ -1,5 +1,5 @@
-import { ICONS } from "../icons";
-import { CAPABILITY_META, type OrgModels } from "./modelCatalog";
+import { ICONS } from "dasep-component"
+import { CAPABILITY_META, type OrgModels } from "./modelCatalog"
 import styles from "../../styles/model-settings.module.scss";
 
 /**

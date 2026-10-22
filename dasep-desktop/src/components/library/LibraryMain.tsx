@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ICONS, IconDots } from "../icons";
+import { ICONS, IconDots } from "dasep-component"
 import MoreMenu from "../MoreMenu";
 import {
   LIB_KINDS,
@@ -8,10 +8,10 @@ import {
   type LibActive,
   type LibItem,
 } from "../../../data/library";
-import { uiLogger } from "../../services/log.ts";
+import { getDefaultLogger } from "dasep-common"
 import styles from "../../styles/library.module.scss";
 
-const log = uiLogger("dasep-ui.library");
+const log = getDefaultLogger("dasep-ui.library");
 
 /**
  * 资料库 · 右侧工作区（独立组件）。

@@ -3,8 +3,9 @@ import { createRpcClient } from "../services/client.ts";
 import { forkSessionWithTitle } from "../services/forkSession.ts";
 import type { SessionListItem } from "../services/types.ts";
 import type { SessionRowItem } from "../components/SessionRow";
-import { useWorkspace } from "./useWorkspace";
-import { errorFields, uiLogger } from "../services/log.ts";
+import { useWorkspace } from "dasep-component"
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import { describeRpcError } from "../services/rpcMessages.ts";
 import {
   useSessionList,
@@ -34,7 +35,7 @@ import { toast } from "../store/toastStore";
  * （各卡片的确认框位置/文案一致，见 `ConfirmDialog`）。
  */
 
-const log = uiLogger("dasep-ui.sidebar-sessions");
+const log = getDefaultLogger("dasep-ui.sidebar-sessions");
 
 /** 会话行 + 归属工作空间路径（侧栏按 cwd 分组、切工作空间要用）。 */
 export type SidebarSessionRow = SessionRowItem & { cwd?: string };

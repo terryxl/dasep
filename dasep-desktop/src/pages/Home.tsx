@@ -2,11 +2,11 @@
 // 恢复方式：搜索「聊天卡片·暂时注释」，把带该标记的行取消注释即可。
 // import { useRef, useState } from "react";
 import home from "../styles/home.module.scss";
-import shell from "../styles/layout.module.scss";
+import shell from "dasep-component/src/styles/layout.module.scss"
 import Overview from "../components/Overview";
 import ApprovalCenter from "../components/ApprovalCenter";
 // 【聊天卡片·暂时注释】import Composer from "../components/chat/Composer";
-import { useWorkspace } from "../hooks/useWorkspace";
+import { useWorkspace } from "dasep-component"
 
 /** 首页页面：概览 + 审批中心（聊天卡片当前已注释下线） */
 export default function Home({ onOpenSettings }: { onOpenSettings: (page?: string) => void }) {

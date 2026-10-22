@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import Overlay from "../Overlay";
-import { ICONS } from "../icons";
+import { Overlay } from "dasep-component"
+import { ICONS } from "dasep-component"
 import {
   CAPABILITY_META,
   type ModelCapability,
@@ -10,9 +10,10 @@ import {
 import { ROUTE_PATTERN, apiKeyFailure, deriveKeyRef, friendlyModelError } from "../../services/modelProfile.ts";
 import type { LlmDiscoveredModel } from "../../services/types.ts";
 import styles from "../../styles/add-model-dialog.module.scss";
-import { errorFields, uiLogger } from "../../services/log.ts";
+import { errorFields } from "../../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 
-const log = uiLogger("dasep-ui.add-model-dialog");
+const log = getDefaultLogger("dasep-ui.add-model-dialog");
 
 /**
  * 编辑既有模型时 Key 输入框的**掩码占位**：DSH 的明文 Key 只进凭证库（前端从不回读），

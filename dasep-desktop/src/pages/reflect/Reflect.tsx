@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import shell from "../../styles/layout.module.scss";
+import shell from "dasep-component/src/styles/layout.module.scss"
 import styles from "../../styles/library.module.scss";
 import { findView, REFLECT_SYSTEMS, viewIdOfRef, type RfActive } from "../../../data/reflect";
 import ReflectSidebar from "../../components/reflect/ReflectSidebar";

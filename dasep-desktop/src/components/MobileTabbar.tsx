@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ICONS } from "./icons";
-import shell from "../styles/layout.module.scss";
+import { ICONS } from "dasep-component"
+import shell from "dasep-component/src/styles/layout.module.scss"
 
 const TABS = [
   { label: "首页", icon: "house" },

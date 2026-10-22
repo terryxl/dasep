@@ -28,7 +28,7 @@
  */
 
 import type { ReactNode } from 'react'
-import { Svg } from './icons'
+import { Svg } from "dasep-component"
 // 归类是纯逻辑（可单测），拆在 `.model.ts`：见该文件头
 import { BRAND_COLOR, systemIconKey, type SystemIconKey } from './systemIcons.model'
 

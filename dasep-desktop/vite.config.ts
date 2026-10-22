@@ -1,10 +1,79 @@
 import { defineConfig, type Plugin, type Logger, createLogger } from "vite";
 import react from "@vitejs/plugin-react";
 import os from "node:os";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { IncomingMessage } from "node:http";
 import net from "node:net";
+// 壳自身装配骨架（非模块产物名约定；产物名 / 技术栈由各模块 plugin.manifest.yml 声明，壳只读取）。
+// 这样「约定」回到模块自身 —— 某模块改用 Vue / 其他语言、产物不叫 index.js，只需在自己的 manifest 改，
+// 壳与 build 脚本无需改动，也不会假设所有模块都是 react。
+const MODULES_YML = "dasep.modules.yml"; // 启用清单文件名（仓库根下）
+const MODULES_DIR = "dasep-modules"; // 模块根目录（仓库根下）
+const MODULES_OUTPUT_DIR = "modules"; // 生产：模块产物被递归拷进壳 dist 的子目录名（也是清单 URL 前缀）
+
+/**
+ * 读取某模块的 plugin.manifest.yml，提取 frontend 装配所需字段。
+ * 约定全部声明在模块自身的 manifest 里（不写死在壳代码），壳只负责读取。
+ * 缺省值保持向后兼容（老 manifest 未写时仍按 react + frontend/dist + index.js 处理）。
+ */
+function readPluginManifest(ymlPath: string): {
+  dist: string;
+  entry: string;
+  css: string | null;
+  framework: string | null;
+} | null {
+  if (!existsSync(ymlPath)) return null;
+  const text = readFileSync(ymlPath, "utf8");
+  let inFrontend = false;
+  const fe: { dist: string; entry: string; css: string | null; framework: string | null } = {
+    dist: "frontend/dist",
+    entry: "index.js",
+    css: null,
+    framework: null,
+  };
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\r$/, "");
+    const indent = line.length - line.trimStart().length;
+    const content = line.trim();
+    if (indent === 0 && /^frontend\s*:/.test(content)) {
+      inFrontend = true;
+      continue;
+    }
+    if (indent === 0 && content && !content.startsWith("#")) {
+      inFrontend = false;
+      continue;
+    }
+    if (!inFrontend) continue;
+    if (indent === 2) {
+      if (content.startsWith("dist:")) fe.dist = content.slice(5).trim();
+      else if (content.startsWith("entry:")) fe.entry = content.slice(6).trim();
+      else if (content.startsWith("css:")) fe.css = content.slice(4).trim();
+      else if (content.startsWith("framework:")) fe.framework = content.slice(10).trim();
+    }
+  }
+  return fe;
+}
+
+/** 读取启用清单中每个模块声明的 framework（缺省 null 视作 react，向后兼容）。 */
+function readEnabledFrameworks(): (string | null)[] {
+  const desktopDir = fileURLToPath(new URL(".", import.meta.url));
+  const root = join(desktopDir, "..");
+  const ymlPath = join(root, MODULES_YML);
+  if (!existsSync(ymlPath)) return [];
+  const ids = readFileSync(ymlPath, "utf8")
+    .split("\n")
+    .map((l) => /- id:\s*(\S+)/.exec(l)?.[1])
+    .filter((x): x is string => Boolean(x));
+  const frameworks: (string | null)[] = [];
+  for (const id of ids) {
+    const slug = id.replace(".", "-");
+    const fe = readPluginManifest(join(root, MODULES_DIR, slug, "plugin.manifest.yml"));
+    frameworks.push(fe ? fe.framework : null);
+  }
+  return frameworks;
+}
 
 // Tauri 开发环境下由宿主提供的 host（如局域网真机调试）
 const host = process.env.TAURI_DEV_HOST;
@@ -280,6 +349,174 @@ function dshApiProxy(): Plugin {
 }
 
 /**
+ * 前端功能模块清单（配置驱动，运行时动态加载，全部放在前端侧）。
+ *
+ * 两层配置：
+ *   - `dasep.modules.yml`（启用清单）：只声明要装配哪些模块（`- id:`，支持分组缩进）。
+ *   - 每个模块的 `plugin.manifest.yml`：声明自身前端产物的 `dist` / `entry` / `css` /
+ *     `framework`（技术栈）。壳**只读取、不写死** —— 不同模块可用不同技术栈
+ *     （react / vue / 其他语言），改产物名只需动自己的 manifest。
+ * 本插件读取两者，推导每个模块的独立打包产物 URL（未构建则跳过），伺服为前端可 fetch 的
+ * `/frontend-modules.json`：
+ *   - dev：Vite middleware 实时伺服（改 yml / manifest / 重建产物后即时生效）；
+ *   - build：随壳产物 emit 进 dist（递归拷模块 dist，含 code-split chunk / assets）。
+ * 前端 loader 只 fetch 该 JSON 再动态加载产物，不依赖 Tauri invoke、不写死任何模块路径。
+ */
+// ── 模块装配约定：产物名 / 目录 / 技术栈由每个模块自己的 plugin.manifest.yml 声明 ──
+// 壳只读取，不写死（见顶部 readPluginManifest / MODULES_YML / MODULES_DIR / MODULES_OUTPUT_DIR）。
+// 这样不同模块可用不同技术栈（react / vue / 其他语言），改产物名只需动自己的 manifest。
+
+/**
+ * 递归把模块 dist 目录的全部文件作为 asset emit 进壳 dist 的 outBase 子目录，
+ * 保证动态 import 的子 chunk / assets 在生产静态伺服下不 404。
+ */
+function copyModuleDistToBundle(
+  ctx: { emitFile: (file: { type: "asset"; fileName: string; source: Buffer | string }) => void },
+  srcDir: string,
+  outBase: string,
+): void {
+  for (const name of readdirSync(srcDir)) {
+    const abs = join(srcDir, name);
+    if (statSync(abs).isDirectory()) {
+      copyModuleDistToBundle(ctx, abs, `${outBase}/${name}`);
+    } else {
+      ctx.emitFile({ type: "asset", fileName: `${outBase}/${name}`, source: readFileSync(abs) });
+    }
+  }
+}
+
+function frontendModulesManifest(): Plugin {
+  const desktopDir = fileURLToPath(new URL(".", import.meta.url)); // dasep-desktop/
+  const root = join(desktopDir, ".."); // 仓库根（由本配置文件位置反推，不写死绝对路径）
+
+  /**
+   * 读启用清单（dasep.modules.yml）+ 各模块 plugin.manifest.yml，推导每个已构建模块的产物。
+   * 产物名 / 目录 / 技术栈全部来自模块 manifest，壳不写死。
+   */
+  function resolveModules(): {
+    id: string;
+    dist: string;
+    entryFile: string;
+    cssFile: string | null;
+    framework: string | null;
+  }[] {
+    const ymlPath = join(root, MODULES_YML);
+    if (!existsSync(ymlPath)) return [];
+    // 支持分组格式（如 `- insert:` 下的缩进 `- id:`），不要求扁平。
+    const ids = readFileSync(ymlPath, "utf8")
+      .split("\n")
+      .map((l) => /^\s*-\s*id:\s*([\w.-]+)/.exec(l)?.[1])
+      .filter((x): x is string => Boolean(x));
+    const out: {
+      id: string;
+      dist: string;
+      entryFile: string;
+      cssFile: string | null;
+      framework: string | null;
+    }[] = [];
+    for (const id of ids) {
+      const slug = id.replace(".", "-");
+      const fe = readPluginManifest(join(root, MODULES_DIR, slug, "plugin.manifest.yml"));
+      if (!fe) continue;
+      const dist = join(root, MODULES_DIR, slug, fe.dist);
+      const entry = join(dist, fe.entry);
+      if (!existsSync(entry)) continue; // 未构建（dist 缺失）的模块跳过
+      const css = fe.css ? join(dist, fe.css) : null;
+      out.push({
+        id,
+        dist,
+        entryFile: fe.entry,
+        cssFile: css && existsSync(css) ? fe.css! : null,
+        framework: fe.framework,
+      });
+    }
+    return out;
+  }
+
+  /** 绝对路径 → 前端可访问的 URL（dev 下用 Vite 的 /@fs 前缀伺服）。 */
+  function toUrl(abs: string): string {
+    return "/@fs/" + abs.replace(/\\/g, "/");
+  }
+
+  /** 模块清单 → 前端 fetch 的 JSON（id + 产物 URL）。 */
+  function toManifest(modules: ReturnType<typeof resolveModules>) {
+    return modules.map((m) => ({
+      id: m.id,
+      entry: toUrl(join(m.dist, m.entryFile)),
+      css: m.cssFile ? toUrl(join(m.dist, m.cssFile)) : null,
+    }));
+  }
+
+  return {
+    name: "dasep:frontend-modules",
+    configureServer(server) {
+      server.middlewares.use("/frontend-modules.json", (_req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(toManifest(resolveModules())));
+      });
+    },
+    generateBundle() {
+      // 生产：把每个已构建模块的 dist 目录（含 code-split chunk、assets）递归拷进
+      // 壳 dist/modules/<slug>/，并落下指向 /modules/<slug>/... 的清单 URL。
+      // 产物名 / 目录来自模块 manifest（不写死），且不再写死 dev 专用的 /@fs/ 前缀。
+      const modules = resolveModules();
+      const manifest: { id: string; entry: string; css: string | null }[] = [];
+      for (const m of modules) {
+        const slug = m.id.replace(".", "-");
+        const outBase = `${MODULES_OUTPUT_DIR}/${slug}`;
+        copyModuleDistToBundle(this, m.dist, outBase);
+        manifest.push({
+          id: m.id,
+          entry: `/${outBase}/${m.entryFile}`,
+          css: m.cssFile ? `/${outBase}/${m.cssFile}` : null,
+        });
+      }
+      this.emitFile({
+        type: "asset",
+        fileName: "frontend-modules.json",
+        source: JSON.stringify(manifest),
+      });
+    },
+  };
+}
+
+/**
+ * 注入 import map：把动态加载的模块 external 的裸依赖（react / react-dom /
+ * react-dom/client / react/jsx-runtime / dasep-common）映射到壳单独打包的
+ * vendor-shim chunk。生产（静态伺服、无 Vite transform）下浏览器原生 ESM 才能解析
+ * 这些裸说明符，且共享壳的同一份 React / 装配核心单例。dev 不跑 generateBundle，
+ * 由 Vite transform 重写裸说明符，无需本插件。
+ */
+function importMapInjector(): Plugin {
+  return {
+    name: "dasep:import-map",
+    // 必须在 Vite 内置 html 插件之前注入，确保 import map 落在 <head> 最前、
+    // 早于任何 <script type="module">（否则浏览器忽略 import map）。
+    enforce: "pre",
+    transformIndexHtml(html) {
+      // 仅生产构建注入：dev 由 Vite transform 重写裸说明符，且不存在 vendor-shim.js。
+      if (process.env.NODE_ENV !== "production") return html;
+      // 仅当启用清单里存在 react 技术栈模块时才注入 react 系列映射：
+      // 共享壳的同一份 React / 装配核心单例（避免 hook 跨边界失效、契约多实例）。
+      // 非 react 模块（framework: vue / none …）不会触发 —— 真正支持多技术栈。
+      const needsReact = readEnabledFrameworks().some((f) => f === "react" || f === null);
+      if (!needsReact) return html;
+      const imports: Record<string, string> = {
+        react: "/vendor-shim.js",
+        "react-dom": "/vendor-shim.js",
+        "react-dom/client": "/vendor-shim.js",
+        "react/jsx-runtime": "/vendor-shim.js",
+        "dasep-common": "/vendor-shim.js",
+        "dasep-component": "/vendor-shim.js",
+      };
+      const mapScript = `<script type="importmap">${JSON.stringify({ imports })}</script>`;
+      // 注入到 <head> 之后（最前），保证早于 Vite 后注入的入口 module script。
+      return html.replace("<head>", `<head>\n${mapScript}`);
+    },
+  };
+}
+
+/**
  * 剥离 ANSI 颜色转义（SGR，`\x1b[<n>m`），避免带色日志在落盘 / 非 TTY 查看器里显示为乱码。
  */
 function stripAnsi(s: string): string {
@@ -319,7 +556,44 @@ export default defineConfig({
   customLogger: quietLogger(),
   // UI 源码目录（index.html 位于 src/ 下）
   root: "src",
-  plugins: [react(), dshApiProxy()],
+  plugins: [react(), dshApiProxy(), frontendModulesManifest(), importMapInjector()],
+
+  // 插件页面（dasep-modules/*/frontend）随壳构建时复用壳的 React 运行时：
+  // 模块文件位于 dasep-modules（包外），import react 无法从自身目录向上解析到
+  // pnpm 未提升到根的依赖，故经 alias 指回 dasep-desktop/node_modules。
+  // dasep-common 是全集库（含 node 端 paths/http/crypto 等）；壳与模块前端只在
+  // 浏览器里消费它的 UI 契约/装配部分，故把裸名 alias 到纯浏览器的 dist/ui 入口，
+  // 避免把 node 内置模块拉进浏览器 bundle（否则 vite 会 node 外部化报错）。
+  resolve: {
+    // 数组形式 + 精确正则，避免前缀误伤子路径（如 'dasep-common/dsh-tools'）。
+    alias: [
+      // 插件页面 / 模块产物在 dasep-modules（包外），import react 无法从自身目录向上
+      // 解析到 pnpm 未提升到根的依赖，故经 alias 指回 dasep-desktop/node_modules。
+      { find: /^react$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/react") },
+      {
+        find: /^react\/jsx-runtime$/,
+        replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/react/jsx-runtime.js"),
+      },
+      {
+        find: /^react-dom$/,
+        replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/react-dom"),
+      },
+      // dasep-common 是全集库（含 node 端 paths/http/crypto 等）；壳与模块前端只在
+      // 浏览器里消费它的 UI 契约/装配部分，故把裸名 alias 到纯浏览器的 dist/ui 入口，
+      // 避免把 node 内置模块拉进浏览器 bundle（否则 vite 会 node 外部化报错）。
+      {
+        find: /^dasep-common$/,
+        replacement: join(fileURLToPath(new URL(".", import.meta.url)), "../dasep-common/dist/ui/index.js"),
+      },
+      // dasep-component 是纯浏览器 UI 源码包（tsx + scss，无 node 依赖），直接指到源码入口，
+      // 壳与模块共享同一份实现；scss 子路径（dasep-component/src/styles/*.module.scss）不走本
+      // alias（精确正则不误伤），经 node_modules 的 exports 通配解析后由各消费方 vite 编译。
+      {
+        find: /^dasep-component$/,
+        replacement: join(fileURLToPath(new URL(".", import.meta.url)), "../dasep-component/src/index.ts"),
+      },
+    ],
+  },
 
   // CSS Modules：只导出 camelCase 键（.tb-brand → style.tbBrand）
   css: {
@@ -331,6 +605,11 @@ export default defineConfig({
   // 防止 Vite 清屏，保留 Tauri 编译日志
   clearScreen: false,
   server: {
+    // 放行 dev server 伺服包外文件：模块产物/源码位于 dasep-modules（仓库根下），
+    // Vite 默认只允许 root(src) 内，否则 dev 下懒加载模块 chunk 会 404、页面卡「加载中」。
+    fs: {
+      allow: [join(fileURLToPath(new URL(".", import.meta.url)), "..")],
+    },
     // 与 tauri.conf.json 中 devUrl 保持一致
     port: 1420,
     strictPort: true,
@@ -361,11 +640,25 @@ export default defineConfig({
         //  - shiki：**不再**在此静态列出 —— 它已整体搬进 highlightWorker（Web Worker），
         //    由 Vite 自动归入 Worker 独立 chunk，主线程首屏包完全不含 shiki。
         // dasep-common 为本地 workspace 源码，跟随调用方 chunk，不单独拆。
-        manualChunks: {
-          "react-vendor": ["react", "react-dom", "react-dom/client"],
-          "katex": ["katex"],
-          "tauri": ["@tauri-apps/api"],
+        // 共享运行时依赖（react 全家桶 + dasep-common）统一收进 vendor-shim chunk：
+        // 动态加载的模块 external 了这些裸依赖，生产下靠 import map 映射到 vendor-shim
+        // 共享单例（React 多实例会让 hook 跨边界失效，dasep-common 多实例会破坏装配契约）。
+        manualChunks(id) {
+          if (id.includes("vendor-shim")) return "vendor-shim";
+          if (
+            id.includes("node_modules/react/") ||
+            id.includes("node_modules/react-dom/") ||
+            id.includes("node_modules/scheduler/")
+          )
+            return "vendor-shim";
+          if (id.includes("dasep-common")) return "vendor-shim";
+          if (id.includes("node_modules/katex/")) return "katex";
+          if (id.includes("@tauri-apps/api")) return "tauri";
         },
+        // vendor-shim 固定文件名（不随 hash 漂移），供 import map 在 transformIndexHtml
+        // 里静态引用；其余 chunk 维持默认的 assets/[name]-[hash].js。
+        chunkFileNames: (chunkInfo) =>
+          chunkInfo.name === "vendor-shim" ? "vendor-shim.js" : "assets/[name]-[hash].js",
       },
     },
   },

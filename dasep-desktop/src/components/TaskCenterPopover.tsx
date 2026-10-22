@@ -12,7 +12,7 @@
 
 import { Suspense, lazy, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { useAnchoredPopup } from "./automation/useAnchoredPopup";
+import { useAnchoredPopup } from "dasep-component"
 import styles from "../styles/taskCenter.module.scss";
 
 /** 面板按需加载（点开顶栏按钮才拉）。 */

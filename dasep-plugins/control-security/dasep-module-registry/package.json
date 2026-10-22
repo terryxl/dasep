@@ -1,0 +1,21 @@
+{
+  "name": "@dasep-plugins/dasep-module-registry",
+  "version": "1.0.0",
+  "private": true,
+  "description": "功能模块插件注册表 — 扫描 dasep-modules/*/plugin.manifest.yml + 状态机 + 前后端联动事件（Step 1 骨架）",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "dasep-common": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

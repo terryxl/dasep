@@ -7,7 +7,7 @@
 
 import type { ViewActionsProps } from './types.ts'
 import { actionClass } from './helpers.ts'
-import { ICONS } from '../icons'
+import { ICONS } from "dasep-component"
 import styles from '../../styles/schema-view.module.scss'
 
 export default function ViewActions({ actions, disabled = false, onAction }: ViewActionsProps) {

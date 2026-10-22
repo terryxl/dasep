@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRpcClient, type RpcClient } from "../services/client.ts";
-import { errorFields, uiLogger } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import type { ModelCatalog, ModelSelection } from "../services/types.ts";
 import type { UploadDayLogsResult } from "dasep-common";
 import s from "../styles/settings.module.scss";
@@ -12,7 +13,7 @@ import s from "../styles/settings.module.scss";
  */
 
 const client: RpcClient = createRpcClient();
-const log = uiLogger("dasep-ui.settings");
+const log = getDefaultLogger("dasep-ui.settings");
 
 type Status =
   | { kind: "idle" }

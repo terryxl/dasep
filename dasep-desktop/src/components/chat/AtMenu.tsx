@@ -15,7 +15,7 @@
  */
 
 import { Fragment, useMemo } from 'react'
-import { ICONS } from '../icons'
+import { ICONS } from "dasep-component"
 import MentionPanel, { PanelNote, PanelRetry, panelStyles } from './MentionPanel'
 import { atCrumbs, splitCandidatePath, type AtCandidate } from './at-menu.model'
 import type { FileRefStatus } from '../../hooks/useFileReferences.ts'

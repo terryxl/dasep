@@ -14,14 +14,15 @@
  * 日志：localStorage 读/写失败分别落 debug / warn（scope `dasep-ui.theme`）。
  */
 
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 
 export type ThemeChoice = "dark" | "light" | "system"
 
 /** 实际生效的色系（`system` 时 = 跟随系统解析出的结果）。 */
 export type ResolvedTheme = "dark" | "light"
 
-const log = uiLogger('dasep-ui.theme')
+const log = getDefaultLogger('dasep-ui.theme')
 const WHERE = 'store/themeStore.ts'
 
 const THEME_KEY = "dasep.theme"

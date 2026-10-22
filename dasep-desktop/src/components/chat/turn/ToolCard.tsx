@@ -21,7 +21,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import chat from "../../../styles/chat.module.scss";
-import { ICONS } from "../../icons";
+import { ICONS } from "dasep-component"
 import type { ToolCallNode } from "../projection/chatProjection";
 import { summarizeToolArgs, toolCategory, type ToolCategory } from "../projection/processGroups";
 import { JsonTree, tryParseJson } from "../markdown/JsonTree";

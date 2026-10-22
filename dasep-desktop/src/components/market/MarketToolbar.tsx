@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ICONS } from "../icons";
+import { ICONS } from "dasep-component"
 import { MARKET_TABS, type CreateKind, type MarketTab } from "./market.data";
 import MarketAddMenu from "./MarketAddMenu";
 import styles from "../../styles/market.module.scss";

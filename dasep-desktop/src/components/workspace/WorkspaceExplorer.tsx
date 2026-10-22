@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRpcClient } from "../../services/client.ts";
-import { useWorkspace } from "../../hooks/useWorkspace";
+import { useWorkspace } from "dasep-component"
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
-import { ICONS } from "../icons";
-import ConfirmDialog from "../ConfirmDialog";
-import { errorFields, uiLogger } from "../../services/log.ts";
+import { ICONS } from "dasep-component"
+import { ConfirmDialog } from "dasep-component"
+import { errorFields } from "../../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import SessionRow, { type SessionRowItem } from "../SessionRow";
 import styles from "../../styles/workspace-explorer.module.scss";
 import {
@@ -19,7 +20,7 @@ import { sessionDisplayTitle } from "../../store/sessionTitle";
 import { resolveSessionRowState, useSessionActivity } from "../../store/sessionActivityStore";
 import { toast } from "../../store/toastStore";
 
-const log = uiLogger("dasep-ui.workspace-explorer");
+const log = getDefaultLogger("dasep-ui.workspace-explorer");
 
 /** Windows/POSIX 路径统一后比较，对齐 DSH 的 canonical(cwd) 判定。 */
 function canonical(p: string): string {

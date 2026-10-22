@@ -15,7 +15,8 @@
 
 import { useSyncExternalStore } from "react";
 import { createRpcClient, type RpcClient } from "../services/client.ts";
-import { uiLogger, uiLogError } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import type {
   TaskGateStatus,
   TaskJobView,
@@ -30,7 +31,7 @@ import { bumpTableData } from "./tableData.ts";
  * 本模块 scope（前端日志经 `dasep/log/write` 落盘，scope 决定归属 —— 见 docs/dasep/log.zh.md §7.2）。
  * ★ 惰性构造：模块顶层零副作用（log.ts 自己也会走 RPC，避免任何加载期环）。
  */
-const log = () => uiLogger("dasep-ui.taskCenter");
+const log = () => getDefaultLogger("dasep-ui.taskCenter");
 
 /** 轮询间隔（ms）。 */
 const POLL_MS = 3000;
@@ -275,10 +276,10 @@ export async function respondApprovalTicket(
     void pollOnce();
     return { ok: true, effect: res.effect };
   } catch (error: unknown) {
-    uiLogError("dasep-ui.taskCenter", "裁决业务审核单失败", error, {
+    getDefaultLogger("dasep-ui.taskCenter").error(`裁决业务审核单失败：${error instanceof Error ? error.message : String(error)}`, {
       op: "approvalTicketRespond",
       where: "store/taskCenterStore.ts#respondApprovalTicket",
-      fields: { taskId, approve },
+      fields: errorFields(error, { taskId, approve }),
     });
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -295,10 +296,10 @@ export async function requestTaskKill(jobId: string): Promise<void> {
     });
   } catch (error: unknown) {
     lastError = error instanceof Error ? error.message : String(error);
-    uiLogError("dasep-ui.taskCenter", "停止任务失败", error, {
+    getDefaultLogger("dasep-ui.taskCenter").error(`停止任务失败：${error instanceof Error ? error.message : String(error)}`, {
       op: "taskKill",
       where: "store/taskCenterStore.ts#requestTaskKill",
-      fields: { jobId },
+      fields: errorFields(error, { jobId }),
     });
     emit();
   }
@@ -329,10 +330,10 @@ export async function cancelTaskGateTicket(ticket: string): Promise<void> {
     refreshTaskCenter();
   } catch (error: unknown) {
     lastError = error instanceof Error ? error.message : String(error);
-    uiLogError("dasep-ui.taskCenter", "取消排队票据失败", error, {
+    getDefaultLogger("dasep-ui.taskCenter").error(`取消排队票据失败：${error instanceof Error ? error.message : String(error)}`, {
       op: "gateCancel",
       where: "store/taskCenterStore.ts#cancelTaskGateTicket",
-      fields: { ticket },
+      fields: errorFields(error, { ticket }),
     });
     emit();
   }
@@ -356,10 +357,10 @@ export async function moveTaskGateTicket(ticket: string, delta: number): Promise
     emit();
   } catch (error: unknown) {
     lastError = error instanceof Error ? error.message : String(error);
-    uiLogError("dasep-ui.taskCenter", "调整排队位次失败", error, {
+    getDefaultLogger("dasep-ui.taskCenter").error(`调整排队位次失败：${error instanceof Error ? error.message : String(error)}`, {
       op: "gateReorder",
       where: "store/taskCenterStore.ts#moveTaskGateTicket",
-      fields: { ticket, delta },
+      fields: errorFields(error, { ticket, delta }),
     });
     emit();
   }

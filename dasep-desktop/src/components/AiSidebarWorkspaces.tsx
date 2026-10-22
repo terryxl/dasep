@@ -2,14 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { createRpcClient } from "../services/client.ts";
 import { useAutoScrollbar } from "../hooks/useAutoScrollbar";
-import { useWorkspace } from "../hooks/useWorkspace";
+import { useWorkspace } from "dasep-component"
 import { canonicalPath, useSidebarSessions } from "../hooks/useSidebarSessions";
-import { ICONS, IconCaret, IconDots } from "./icons";
-import shell from "../styles/layout.module.scss";
+import { ICONS, IconCaret, IconDots } from "dasep-component"
+import shell from "dasep-component/src/styles/layout.module.scss"
 import SessionRow from "./SessionRow";
 import MoreMenu from "./MoreMenu";
-import ConfirmDialog from "./ConfirmDialog";
-import { errorFields, uiLogger } from "../services/log.ts";
+import { ConfirmDialog } from "dasep-component"
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 
 /**
  * 左侧菜单第三卡片：工作空间模块（真实工作空间列表 + 各空间下的会话行）。
@@ -27,7 +28,7 @@ import { errorFields, uiLogger } from "../services/log.ts";
  * 它顶上的是原「业务审批」卡片的位置，本卡片只管工作空间与会话。
  */
 
-const log = uiLogger("dasep-ui.workspace-sidebar");
+const log = getDefaultLogger("dasep-ui.workspace-sidebar");
 
 export default function AiSidebarWorkspaces({
   onOpenChat,

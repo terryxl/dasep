@@ -31,12 +31,13 @@ import type {
   ModelCatalog, ModelCatalogFailure, ModelProviderGroup, ModelSelection,
 } from '../services/types.ts'
 import { getModelSelection, setModelSelection } from '../store/modelStore.ts'
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 import { describeRpcError } from '../services/rpcMessages.ts'
 import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups } from '../components/chat/catalogView.ts'
 
 const client: RpcClient = createRpcClient()
-const log = uiLogger('dasep-ui.model-catalog')
+const log = getDefaultLogger('dasep-ui.model-catalog')
 
 /** 目录新鲜期：打开弹层时若缓存在此之内就直接用，不再打后端。 */
 const FRESH_MS = 60_000

@@ -6,6 +6,10 @@ packages:
   - "dasep-storage"
   - "dasep-doc-engine"
   - "dasep-desktop"
+  # 功能模块前端：可独立打包的 bundle（react/dasep-common 由壳提供运行时）
+  - "dasep-modules/dasep-automation/frontend"
+  # 壳与插件共享的前端 UI 资源包（源码包，壳/模块直接消费 src；与 dasep-common 平级）
+  - "dasep-component"
   # DASEP SaaS：api 下为 Node 微服务与共享库；saas 下为若依（Java）侧，不纳入 npm workspace
   - "dasep-saas/api/*"
 # 放行需要跑构建脚本的依赖（pnpm 11 默认屏蔽原生 build；better-sqlite3 已改用 node:sqlite，不再需要）

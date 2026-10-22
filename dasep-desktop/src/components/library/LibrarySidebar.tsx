@@ -1,9 +1,9 @@
 import { useRef, useState } from "react";
-import { ICONS, IconDots } from "../icons";
+import { ICONS, IconDots } from "dasep-component"
 import Toggle from "../setting/Toggle";
-import { useAnchoredPopup } from "../automation/useAnchoredPopup";
+import { useAnchoredPopup } from "dasep-component"
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
-import { uiLogger } from "../../services/log.ts";
+import { getDefaultLogger } from "dasep-common"
 import {
   LIB_GROUPS,
   LIB_ITEMS,
@@ -11,10 +11,10 @@ import {
   LIB_NAV,
   type LibActive,
 } from "../../../data/library";
-import shell from "../../styles/layout.module.scss";
+import shell from "dasep-component/src/styles/layout.module.scss"
 import styles from "../../styles/library.module.scss";
 
-const log = uiLogger("dasep-ui.library");
+const log = getDefaultLogger("dasep-ui.library");
 
 interface SideMenuItem {
   id: string;

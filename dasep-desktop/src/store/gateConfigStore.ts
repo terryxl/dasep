@@ -25,7 +25,8 @@
 import { useSyncExternalStore } from "react";
 import { createRpcClient } from "../services/client.ts";
 import type { TaskGateConfigInput } from "../services/types.ts";
-import { errorFields, uiLogError, uiLogger } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import {
   DEFAULT_GATE_VALUES,
   GATE_LIMIT_MAX,
@@ -41,7 +42,7 @@ export type { GateConfigValues };
 
 const client = createRpcClient();
 /** ★ 惰性构造：模块顶层零副作用（log.ts 自己也会走 RPC，避免任何加载期环）。 */
-const log = () => uiLogger("dasep-ui.gateConfig");
+const log = () => getDefaultLogger("dasep-ui.gateConfig");
 const WHERE = "store/gateConfigStore.ts";
 
 /** config.yml 顶层键（与 host `gate.ts` 同键同形）。 */
@@ -180,10 +181,10 @@ export async function setGateConfig(input: TaskGateConfigInput): Promise<boolean
   } catch (error: unknown) {
     // 用户动作失败 = 业务失败：error 级（含 stack）+ 入参，别让它只体现在"点了没反应"。
     // 快照不动（写入失败 ≠ 状态变了）；失败提示由调用方按返回值自己表达。
-    uiLogError("dasep-ui.gateConfig", "任务并发阀门配置保存失败", error, {
+    getDefaultLogger("dasep-ui.gateConfig").error(`任务并发阀门配置保存失败：${error instanceof Error ? error.message : String(error)}`, {
       op: "config",
       where: `${WHERE}#setGateConfig`,
-      fields: { input },
+      fields: errorFields(error, { input }),
     });
     emit();
     return false;

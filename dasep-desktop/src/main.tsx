@@ -1,4 +1,7 @@
 import React from "react";
+// 共享运行时依赖闸口：把 react / dasep-common 等收进独立 vendor-shim chunk，
+// 供动态加载的模块经 import map 共享同一份单例（见 vite.config importMapInjector）。
+import "./vendor-shim";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { setupDesktopBehaviors } from "./services/desktop-behaviors";
@@ -8,7 +11,9 @@ import { initProcessDisplay } from "./store/thinkingChainStore";
 import { initChatFormDisplay } from "./store/chatFormDisplayStore";
 import { initChatDocDisplay } from "./store/docPreviewStore";
 import { initTranslateLang } from "./store/translateLangStore";
-import { initUiLogLevel, installUiErrorHandlers, uiLogger } from "./services/log";
+import { initDesktopLogging, installUiErrorHandlers } from "./services/log";
+import { getDefaultLogger } from "dasep-common";
+import { installShellWorkspaceHost } from "./services/shellWorkspaceHost";
 import "./styles/variables.scss";
 import "./styles/base.scss";
 
@@ -23,13 +28,15 @@ void initChatFormDisplay();
 void initChatDocDisplay();
 // 读取「翻译语言」（异步：config 桥读不到时保持代码默认 = 英语）。
 void initTranslateLang();
-// 拉一次后端生效的全局日志级别（config/app.json logging.level），低于阈值的 debug 只打 console 不入队。
-initUiLogLevel();
+// 绑前端 RPC sink 为进程级默认 logger，并拉一次后端生效的全局日志级别。
+initDesktopLogging();
+// 注入壳侧 WorkspaceHost（client/workspaceStore/nativeFolderPicker）——必须早于任何组件渲染。
+installShellWorkspaceHost();
 setupDesktopBehaviors();
 // 全局前端错误拦截（window.onerror / unhandledrejection → 落 DSH 进程日志）。
 // 尽早安装：早于 React 挂载，首屏渲染期的异常也能收住。
 installUiErrorHandlers();
-uiLogger("dasep-ui").info("桌面端已启动", {
+getDefaultLogger("dasep-ui").info("桌面端已启动", {
   op: "startup",
   where: "main.tsx#bootstrap",
   fields: { href: location.href },

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { errorFields, uiLogger } from "../../services/log.ts";
+import { errorFields } from "../../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import DefaultModels from "../../components/setting/DefaultModels";
 import ModelList from "../../components/setting/ModelList";
 import AddModelDialog, { type CustomModelDraft } from "../../components/setting/AddModelDialog";
-import { ICONS } from "../../components/icons";
+import { ICONS } from "dasep-component"
 import {
   CAPABILITY_META,
   type ModelCapability,
@@ -40,7 +41,7 @@ import styles from "../../styles/model-settings.module.scss";
 
 type Tab = "org" | "mine";
 
-const log = uiLogger("dasep-ui.model-settings");
+const log = getDefaultLogger("dasep-ui.model-settings");
 
 /**
  * 与云端对齐一次（打开设置页、拿到 `orgModels` / `pools` 之后）：

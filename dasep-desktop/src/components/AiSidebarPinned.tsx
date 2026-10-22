@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { useAutoScrollbar } from "../hooks/useAutoScrollbar";
 import { useSidebarSessions } from "../hooks/useSidebarSessions";
-import { IconCaret, IconPin } from "./icons";
-import shell from "../styles/layout.module.scss";
+import { IconCaret, IconPin } from "dasep-component"
+import shell from "dasep-component/src/styles/layout.module.scss"
 import SessionRow from "./SessionRow";
-import ConfirmDialog from "./ConfirmDialog";
+import { ConfirmDialog } from "dasep-component"
 
 /**
  * 左侧菜单第二卡片：置顶任务。

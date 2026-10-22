@@ -28,9 +28,9 @@
 
 import { useSyncExternalStore } from "react";
 // 带 `.ts` 后缀：与 quoteAsk / gateConfigStore 同款，可被 node 直接冒烟
-import { uiLogger } from "../services/log.ts";
+import { getDefaultLogger } from "dasep-common"
 
-const log = uiLogger("dasep-ui.reflect-locate");
+const log = getDefaultLogger("dasep-ui.reflect-locate");
 
 /** 请求存活时长：超过就没收 —— 避免「很久以后切过去突然跳到一个莫名其妙的表单」。 */
 const TTL_MS = 60_000;

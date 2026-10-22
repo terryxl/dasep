@@ -14,10 +14,11 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { extractClipboardFiles } from "../lib/clipboardFiles.ts";
 import { canReadLocalFiles, filesFromPaths } from "../lib/nativeFilePicker.ts";
-import { errorFields, uiLogger } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import { toast } from "../store/toastStore.ts";
 
-const log = uiLogger("dasep-ui.composer-paste");
+const log = getDefaultLogger("dasep-ui.composer-paste");
 
 /** 焦点是否落在「可输入」元素上（输入框 / textarea / 富文本）。 */
 function isEditableTarget(el: Element | null): boolean {

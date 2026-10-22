@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ICONS } from "../icons";
-import { useAnchoredPopup } from "./useAnchoredPopup";
-import styles from "../../styles/automation.module.scss";
+import { ICONS } from "dasep-component";
+import { useAnchoredPopup } from "dasep-component";
+import styles from "../automation.module.scss";
 
 export interface PillOption {
   value: string;

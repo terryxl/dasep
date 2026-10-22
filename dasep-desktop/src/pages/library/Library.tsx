@@ -1,5 +1,5 @@
 import { useState } from "react";
-import shell from "../../styles/layout.module.scss";
+import shell from "dasep-component/src/styles/layout.module.scss"
 import styles from "../../styles/library.module.scss";
 import {
   LIB_GROUPS,

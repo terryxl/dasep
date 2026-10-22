@@ -9,14 +9,14 @@ import { FileTypeIcon, fileKind } from "./FileTypeIcon";
 import { fileFrontIcon, IconFolderOpen, IconOpenFile } from "./fileIcons";
 // 两个动作的 RPC + 日志与模型回复侧的 FileLink 卡片共用同一份实现（不要再各写一份）
 import { chatRpc, openLocalFile, revealLocalPath } from "./fileActions";
-import { uiLogger } from "../../../services/log.ts";
+import { getDefaultLogger } from "dasep-common"
 // 「聊天历史文档展示模式」（设置 · 通用）：文本模式下附件卡片退成**纯文件名一行**，
 // 且**不读附件**（不挂 AttachmentItem ⇒ 连 readAttachment RPC 都不发）。
 // 与 MarkdownText 里正文路径退回原文是同一个档位、同一份语义，走 store 订阅而非透传 prop
 // —— 卡片在聊天历史里实例很多，切换档位后要立刻整片重渲染。
 import { useChatDocDisplay } from "../../../store/docPreviewStore";
 
-const log = uiLogger("dasep-ui.chat-attachment");
+const log = getDefaultLogger("dasep-ui.chat-attachment");
 
 /** 用户消息附件 chip 的调用点标识（日志定位三件套的 where）。 */
 const WHERE = "chat/markdown/AttachmentCard.tsx#UserAttachmentChip";

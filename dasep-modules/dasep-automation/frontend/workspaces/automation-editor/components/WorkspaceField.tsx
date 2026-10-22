@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
-import { ICONS } from "../icons";
-import { useWorkspace } from "../../hooks/useWorkspace";
-import { useAnchoredPopup } from "./useAnchoredPopup";
-import styles from "../../styles/automation.module.scss";
+import { ICONS } from "dasep-component";
+import { useWorkspace } from "dasep-component";
+import { useAnchoredPopup } from "dasep-component";
+import styles from "../automation.module.scss";
 
 function baseName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;

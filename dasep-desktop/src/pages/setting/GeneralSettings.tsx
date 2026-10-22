@@ -3,7 +3,7 @@ import SettingsHeader from "../../components/setting/SettingsHeader";
 import Segmented from "../../components/setting/Segmented";
 import Toggle from "../../components/setting/Toggle";
 import WorkspaceFlow from "../../components/chat/WorkspaceFlow";
-import { useWorkspace } from "../../hooks/useWorkspace";
+import { useWorkspace } from "dasep-component"
 import { useTheme } from "../../hooks/useTheme";
 import { useModelChainEnabled, setModelChainEnabled } from "../../store/modelChainStore";
 import {
@@ -41,7 +41,7 @@ import {
   type SandboxMode,
 } from "../../hooks/useSessionPermission";
 import type { ThemeChoice } from "../../store/themeStore";
-import { ICONS } from "../../components/icons";
+import { ICONS } from "dasep-component"
 import styles from "../../styles/model-settings.module.scss";
 
 /** 外观分段：界面文案 → 主题取值。 */

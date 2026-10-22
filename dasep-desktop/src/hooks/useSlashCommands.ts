@@ -22,10 +22,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRpcClient, type RpcClient } from '../services/client.ts'
 import type { CommandDescriptor, SkillEntry } from '../services/types.ts'
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 
 const client: RpcClient = createRpcClient()
-const log = uiLogger('dasep-ui.slash-commands')
+const log = getDefaultLogger('dasep-ui.slash-commands')
 
 /** 目录新鲜期：打开菜单时若缓存在此之内就直接用，不再打后端。 */
 const FRESH_MS = 60_000

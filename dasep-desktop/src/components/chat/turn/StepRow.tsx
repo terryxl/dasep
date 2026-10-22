@@ -7,7 +7,7 @@
  */
 import { memo, useEffect, useState, type ReactNode } from "react";
 import chat from "../../../styles/chat.module.scss";
-import { ICONS } from "../../icons";
+import { ICONS } from "dasep-component"
 import type { TurnStep } from "./useTurns";
 import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
 

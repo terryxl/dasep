@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import SettingsHeader from "../../components/setting/SettingsHeader";
-import ConfirmDialog from "../../components/ConfirmDialog";
-import { ICONS } from "../../components/icons";
+import { ConfirmDialog } from "dasep-component"
+import { ICONS } from "dasep-component"
 import {
   CHAT_TAG_ICONS,
   CHAT_TAG_PALETTE,

@@ -12,9 +12,10 @@
  * 日志：localStorage 读/写失败分别落 debug / warn（scope `dasep-ui.model`）。
  */
 
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 
-const log = uiLogger('dasep-ui.model')
+const log = getDefaultLogger('dasep-ui.model')
 const WHERE = 'store/modelStore.ts'
 
 const SELECTION_KEY = 'dasep.currentModel'

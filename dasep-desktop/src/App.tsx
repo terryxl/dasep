@@ -1,4 +1,8 @@
 import { Suspense, lazy, useEffect, useState } from "react";
+import type { ComponentType } from "react";
+import type { Workspace } from "dasep-common";
+import { createApp, registry, loadModuleBundles } from "./engine";
+import type { ModuleNavItem } from "./components/moduleNav";
 import Layout from "./pages/Layout";
 import Home from "./pages/Home";
 import Chat from "./pages/Chat";
@@ -8,23 +12,70 @@ import SettingsModal from "./components/setting/SettingsModal";
 import Toaster from "./components/Toaster";
 import { settingsMenu } from "./components/setting/settingsMenu";
 import { setActiveSession } from "./store/sessionActivityStore";
-import { uiLogger } from "./services/log";
+import { getDefaultLogger } from "dasep-common"
 
 // 主页面懒加载：只在切到对应页面时才加载代码 chunk。
 const Market = lazy(() => import("./pages/market/Market"));
-const Automation = lazy(() => import("./pages/automation/Automation"));
 const Library = lazy(() => import("./pages/library/Library"));
 const Reflect = lazy(() => import("./pages/reflect/Reflect"));
 
-const log = uiLogger("dasep-ui.navigation");
+const log = getDefaultLogger("dasep-ui.navigation");
+
+// 模块插件页面：从 registry 的 workspace.load 懒加载组件渲染。
+function ModuleWorkspace({ ws }: { ws: Workspace }) {
+  const [Comp, setComp] = useState<ComponentType | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    ws.load?.()
+      .then((m) => {
+        if (alive) setComp(() => (m as { default: ComponentType }).default);
+      })
+      .catch((e: unknown) => {
+        if (alive) setLoadErr(e instanceof Error ? `${e.name}: ${e.message}` : String(e));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [ws]);
+  if (loadErr) {
+    return (
+      <div style={{ padding: 40, textAlign: "center", color: "#e5484d", fontSize: 13, whiteSpace: "pre-wrap" }}>
+        模块页面加载失败：
+        {loadErr}
+      </div>
+    );
+  }
+  return Comp ? <Comp /> : <div style={{ padding: 40, textAlign: "center", color: "#9aa3b2", fontSize: 13 }}>加载中…</div>;
+}
 
 export default function App() {
-  const [page, setPage] = useState<"home" | "chat" | "market" | "automation" | "library" | "reflect">("home");
+  const [page, setPage] = useState<string>("home");
   // 当前打开的真实会话 id（侧栏选中的 DSH 会话；null = 新建空白会话窗口，由聊天页自行 createSession）。
   const [session, setSession] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState(settingsMenu[0].id);
   const [explorerOpen, setExplorerOpen] = useState(false);
+
+  // 功能模块装配（正式生产方式）：启动时从模块产物异步加载 Bundle 并 createApp 装配，
+  // 装配完成前显示全局 loading。装配失败不阻断壳（module-loader 已隔离单模块失败）。
+  const [assembled, setAssembled] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void loadModuleBundles()
+      .then((bundles) => {
+        if (!alive) return;
+        createApp(bundles);
+        setAssembled(true);
+      })
+      .catch((error: unknown) => {
+        console.error("[App] 功能模块装配失败", error);
+        if (alive) setAssembled(true); // 失败也放行壳，模块区留空
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // 会话活动状态上报：侧栏据此判断「正在执行（转圈）」与「跑完未读（绿点）」。
   // session 为 null（新建会话窗口）时清空；Chat 内部新建/fork 后由 onSessionChange 回灌真实 id。
@@ -80,8 +131,6 @@ export default function App() {
 
   const openMarket = () => setPage("market");
 
-  const openAutomation = () => setPage("automation");
-
   const openLibrary = () => setPage("library");
 
   const openReflect = () => setPage("reflect");
@@ -100,8 +149,23 @@ export default function App() {
     });
   };
 
+  // 模块插件导航（registry.views() 的 left 菜单 → 打开关联 Workspace）
+  const moduleNav: ModuleNavItem[] = registry
+    .views()
+    .filter((v) => v.position === "left")
+    .map((v) => {
+      const ws = registry.workspaces().find((w) => w.module === (v.module ?? ""));
+      return { id: v.id, title: v.title, active: !!ws && page === ws.id, onClick: () => ws && setPage(ws.id) };
+    });
+  const moduleWs = registry.workspaces().find((w) => w.id === page);
+
   // 预览台：只渲染视图本体，不套 Layout（避免无关依赖，也便于单独静态化）
   if (hash === "#/schema-preview") return <SchemaPreview />;
+
+  // 功能模块尚未装配完成：显示全局 loading（避免导航/模块区读到空 registry）。
+  if (!assembled) {
+    return <div style={{ height: "100vh", display: "flex", alignItems: "center", justifyContent: "center", color: "#9aa3b2", fontSize: 13 }}>正在加载功能模块…</div>;
+  }
 
   return (
     <>
@@ -111,12 +175,11 @@ export default function App() {
         onOpenExplorer={toggleExplorer}
         onOpenHome={openHome}
         onOpenMarket={openMarket}
-        onOpenAutomation={openAutomation}
         onOpenLibrary={openLibrary}
         onOpenReflect={openReflect}
         currentSessionId={session}
         onOpenNewSession={() => openChat()}
-        automationActive={page === "automation"}
+        moduleNav={moduleNav}
         libraryActive={page === "library"}
       >
         <Suspense fallback={<div style={{ padding: 40, textAlign: "center", color: "#9aa3b2", fontSize: 13 }}>加载中…</div>}>
@@ -129,15 +192,15 @@ export default function App() {
             />
           ) : page === "market" ? (
             <Market />
-          ) : page === "automation" ? (
-            <Automation />
-          ) : page === "library" ? (
-            <Library />
           ) : page === "reflect" ? (
             // 「引用提问」的落点：**优先回当前聊天窗口**（`currentChatSession` = App 记着的那个
             // 会话；`null` = 本来就是新建会话窗口）。从聊天里的「数据引用」图标跳过来的那次
             // 由 Reflect 自己用定位载荷里的来源会话覆盖（见 store/reflectLocate.ts）。
             <Reflect onOpenChat={openChat} currentChatSession={session} />
+          ) : page === "library" ? (
+            <Library />
+          ) : moduleWs ? (
+            <ModuleWorkspace ws={moduleWs} />
           ) : (
             <Home onOpenSettings={openSettings} />
           )}

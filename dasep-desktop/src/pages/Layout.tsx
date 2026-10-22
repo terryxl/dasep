@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import shell from "../styles/layout.module.scss";
+import shell from "dasep-component/src/styles/layout.module.scss"
 import Sidebar from "../components/Sidebar";
 import Topbar from "../components/Topbar";
 import Drawer from "../components/Drawer";
 import MobileTabbar from "../components/MobileTabbar";
+import type { ModuleNavItem } from "../components/moduleNav";
 
 /** 公共布局：左侧侧栏 + 上面顶栏 + 移动端抽屉/底栏固定不变，只有右侧工作区（children）随页面切换 */
 export default function Layout({
@@ -14,12 +15,11 @@ export default function Layout({
   onOpenExplorer,
   onOpenHome,
   onOpenMarket,
-  onOpenAutomation,
   onOpenLibrary,
   onOpenReflect,
+  moduleNav,
   currentSessionId,
   onOpenNewSession,
-  automationActive = false,
   libraryActive = false,
 }: {
   children: ReactNode;
@@ -28,12 +28,11 @@ export default function Layout({
   onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
-  onOpenAutomation: () => void;
   onOpenLibrary: () => void;
   onOpenReflect: () => void;
+  moduleNav: ModuleNavItem[];
   currentSessionId: string | null;
   onOpenNewSession: () => void;
-  automationActive?: boolean;
   libraryActive?: boolean;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -55,11 +54,10 @@ export default function Layout({
         onOpenExplorer={onOpenExplorer}
         onOpenHome={onOpenHome}
         onOpenMarket={onOpenMarket}
-        onOpenAutomation={onOpenAutomation}
         onOpenLibrary={onOpenLibrary}
+        moduleNav={moduleNav}
         currentSessionId={currentSessionId}
         onOpenNewSession={onOpenNewSession}
-        automationActive={automationActive}
         libraryActive={libraryActive}
       />
       <div className={shell.main}>
@@ -80,11 +78,10 @@ export default function Layout({
         onOpenExplorer={onOpenExplorer}
         onOpenHome={onOpenHome}
         onOpenMarket={onOpenMarket}
-        onOpenAutomation={onOpenAutomation}
         onOpenLibrary={onOpenLibrary}
+        moduleNav={moduleNav}
         currentSessionId={currentSessionId}
         onOpenNewSession={onOpenNewSession}
-        automationActive={automationActive}
         libraryActive={libraryActive}
       />
     </div>

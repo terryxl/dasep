@@ -24,10 +24,11 @@
 
 import { useSyncExternalStore } from "react";
 import { createRpcClient } from "../services/client.ts";
-import { errorFields, uiLogger } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 
 const client = createRpcClient();
-const log = uiLogger("dasep-ui.process-display");
+const log = getDefaultLogger("dasep-ui.process-display");
 const WHERE = "store/thinkingChainStore.ts";
 
 /** 四档展示模式。 */

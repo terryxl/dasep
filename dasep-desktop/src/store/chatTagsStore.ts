@@ -20,11 +20,12 @@
  */
 
 import { createRpcClient } from '../services/client.ts'
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 import { DEFAULT_CHAT_TAGS, type ChatTag } from './chatTags'
 
 const client = createRpcClient()
-const log = uiLogger('dasep-ui.chat-tags')
+const log = getDefaultLogger('dasep-ui.chat-tags')
 const WHERE = 'store/chatTagsStore.ts'
 
 /** config.yml 顶层键。 */

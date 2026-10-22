@@ -27,7 +27,8 @@
 import { useSyncExternalStore } from "react";
 import { createRpcClient } from "../services/client.ts";
 import type { CloudLinkStatus } from "../services/types.ts";
-import { uiLogError } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 
 const client = createRpcClient();
 const WHERE = "store/cloudLinkStore.ts";
@@ -74,9 +75,10 @@ function logFailureThrottled(text: string, error: unknown): void {
   const now = Date.now();
   if (text === lastLoggedError.text && now - lastLoggedError.at < ERROR_LOG_WINDOW_MS) return;
   lastLoggedError = { at: now, text };
-  uiLogError("dasep-ui.cloud-link", "读取云链接状态失败（按未连云显示）", error, {
+  getDefaultLogger("dasep-ui.cloud-link").error(`读取云链接状态失败（按未连云显示）：${error instanceof Error ? error.message : String(error)}`, {
     op: "read",
     where: `${WHERE}#fetchOnce`,
+    fields: errorFields(error),
   });
 }
 

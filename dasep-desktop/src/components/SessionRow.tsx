@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { isPlaceholderTitle } from "../store/sessionTitle";
-import { IconPencil, IconArchive, IconUnarchive, ICONS } from "./icons";
-import shell from "../styles/layout.module.scss";
+import { IconPencil, IconArchive, IconUnarchive, ICONS } from "dasep-component"
+import shell from "dasep-component/src/styles/layout.module.scss"
 import SessionActions from "./SessionActions";
 import MoreMenu, { type MoreMenuItem } from "./MoreMenu";
 

@@ -33,8 +33,8 @@ import { useFileReferences } from "../../hooks/useFileReferences";
 import { useBusinessForms } from "../../hooks/useBusinessForms";
 import { useSessionPermission, PERMISSION_LABELS } from "../../hooks/useSessionPermission";
 import { useSessionChatMode } from "../../hooks/useSessionChatMode";
-import { useWorkspace } from "../../hooks/useWorkspace";
-import { ICONS } from "../icons";
+import { useWorkspace } from "dasep-component"
+import { ICONS } from "dasep-component"
 import { useSlashCommands } from "../../hooks/useSlashCommands";
 import home from "../../styles/home.module.scss";
 

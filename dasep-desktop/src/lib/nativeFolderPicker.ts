@@ -12,7 +12,8 @@
  */
 
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 
 /**
  * 打开系统文件夹选择器。
@@ -23,7 +24,7 @@ import { errorFields, uiLogger } from '../services/log.ts'
  */
 export async function pickFolderNative(): Promise<string | null | undefined> {
   if (!isTauri()) return undefined
-  const log = uiLogger('dasep-ui.native-folder-picker')
+  const log = getDefaultLogger('dasep-ui.native-folder-picker')
   try {
     // 直接发插件的 IPC 命令（`plugin:<name>|<command>`），不引 npm 侧的
     // `@tauri-apps/plugin-dialog` 包装包 —— 为一个小封装多一个依赖不值当。

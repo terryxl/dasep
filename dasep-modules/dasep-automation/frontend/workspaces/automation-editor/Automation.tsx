@@ -1,20 +1,19 @@
 import { useState } from "react";
-import shell from "../../styles/layout.module.scss";
-import styles from "../../styles/automation.module.scss";
-import { ICONS } from "../../components/icons";
-import ConfirmDialog from "../../components/ConfirmDialog";
-import AutomationEditDialog from "../../components/automation/AutomationEditDialog";
-import { AlarmClock, AlarmClock28, PauseIcon, PlayIcon } from "../../components/automation/automationIcons";
+import shell from "dasep-component/src/styles/layout.module.scss";
+import styles from "./automation.module.scss";
+import { ICONS, ConfirmDialog } from "dasep-component";
+import AutomationEditDialog from "./components/AutomationEditDialog";
+import { AlarmClock, AlarmClock28, PauseIcon, PlayIcon } from "./components/automationIcons";
 import {
   EMPTY_FEATURES,
   describeFrequency,
   describeValidity,
   type AutomationForm,
   type AutomationItem,
-} from "../../components/automation/automation.data";
-import { uiLogger } from "../../services/log.ts";
+} from "./components/automation.data";
+import { getDefaultLogger } from "dasep-common";
 
-const log = uiLogger("dasep-ui.automation");
+const log = getDefaultLogger("dasep-ui.automation");
 
 /**
  * 自动化页面（右侧工作区，非弹窗）。

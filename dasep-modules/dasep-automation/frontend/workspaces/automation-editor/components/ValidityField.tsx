@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
-import { ICONS } from "../icons";
+import { ICONS } from "dasep-component";
 import { describeValidity, type Validity } from "./automation.data";
-import { useAnchoredPopup } from "./useAnchoredPopup";
-import styles from "../../styles/automation.module.scss";
+import { useAnchoredPopup } from "dasep-component";
+import styles from "../automation.module.scss";
 
 /**
  * 有效期 —— 独立组件（按钮 + 弹出层）。

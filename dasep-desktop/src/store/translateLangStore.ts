@@ -23,10 +23,11 @@
 
 import { useSyncExternalStore } from "react";
 import { createRpcClient } from "../services/client.ts";
-import { errorFields, uiLogger } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 
 const client = createRpcClient();
-const log = uiLogger("dasep-ui.translateLang");
+const log = getDefaultLogger("dasep-ui.translateLang");
 const WHERE = "store/translateLangStore.ts";
 
 /** 一种可选外语（`value` = ISO 639-1 代码）。 */

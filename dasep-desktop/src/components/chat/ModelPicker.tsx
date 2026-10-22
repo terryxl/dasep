@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useModelCatalog, type CatalogModelRow } from "../../hooks/useModelCatalog";
+import { useModelCatalog, type CatalogModelRow } from "../../hooks/useModelCatalog"
 import type { ModelSelection } from "../../services/types";
 import { activeEffortId, autoEffortOptions, EFFORT_AUTO_ID, effortOptions } from "./catalogView.ts";
-import { ICONS, IconCaret } from "../icons";
+import { ICONS, IconCaret } from "dasep-component"
 import home from "../../styles/home.module.scss";
 import { friendlyModelError } from "../../services/modelProfile.ts";
 import { createRpcClient, type RpcClient } from "../../services/client.ts";

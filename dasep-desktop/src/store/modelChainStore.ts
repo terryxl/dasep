@@ -19,10 +19,11 @@
 
 import { useSyncExternalStore } from "react";
 import { createRpcClient } from "../services/client.ts";
-import { errorFields, uiLogger } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 
 const client = createRpcClient();
-const log = uiLogger("dasep-ui.model-chain");
+const log = getDefaultLogger("dasep-ui.model-chain");
 const WHERE = "store/modelChainStore.ts";
 
 /** config.yml 顶层键。 */

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import shell from "../styles/layout.module.scss";
+import shell from "dasep-component/src/styles/layout.module.scss"
 import chat from "../styles/chat.module.scss";
 import Composer from "../components/chat/Composer";
 import ChatHistory from "../components/chat/ChatHistory";
@@ -35,7 +35,7 @@ import { useChatAttachments } from "../hooks/useChatAttachments";
 import { useMessageSelection, type SelectionMode } from "../components/chat/message-selection/useMessageSelection";
 import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
 import PermissionAskBar from "../components/chat/PermissionAskBar";
-import ConfirmDialog from "../components/ConfirmDialog";
+import { ConfirmDialog } from "dasep-component"
 import { toast } from "../store/toastStore";
 import { useModelChainEnabled } from "../store/modelChainStore";
 import { refreshSessionList } from "../store/sessionListStore";
@@ -44,9 +44,10 @@ import { setApprovalRpc } from "../store/approvalPendingStore";
 // T10：任务中心「重跑」交接过来的待填文本（一次性通道，见 store/taskRerun.ts）。
 import { consumeRerun, useRerunRequest } from "../store/taskRerun.ts";
 import type { MessageMetaRow } from "dasep-common";
-import { errorFields, uiLogger } from "../services/log";
+import { errorFields } from "../services/log"
+import { getDefaultLogger } from "dasep-common"
 
-const log = uiLogger("dasep-ui.chat-view");
+const log = getDefaultLogger("dasep-ui.chat-view");
 
 /**
  * 引用条的预览文案：压掉换行（横条只有一行），超长交给 CSS 省略号。

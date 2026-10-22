@@ -11,9 +11,9 @@
  * DSH prompt content part 里 `{ type:'file', receiptId }` 的引用键。
  */
 
-import { uiLogger } from "./log.ts";
+import { getDefaultLogger } from "dasep-common"
 
-const log = uiLogger("dasep-ui.file-upload");
+const log = getDefaultLogger("dasep-ui.file-upload");
 
 /** 一次成功上传的回执。 */
 export interface UploadedFile {

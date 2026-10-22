@@ -8,12 +8,12 @@
  * zIndex：聊天窗里浮层默认 200 足够；设置在 Overlay（z=900）之上时传更高值（如 950）。
  */
 
-import Overlay from "../Overlay";
+import { Overlay } from "dasep-component"
 import WorkspacePicker from "./WorkspacePicker";
 import type { WorkspacePickerPlacement } from "./WorkspacePicker";
 import CreateProjectDialog from "./CreateProjectDialog";
 import DirectoryBrowser from "./DirectoryBrowser";
-import { useWorkspace, type WorkspaceScope } from "../../hooks/useWorkspace";
+import { useWorkspace, type WorkspaceScope } from "dasep-component"
 import { useEffect } from "react";
 
 interface Props {

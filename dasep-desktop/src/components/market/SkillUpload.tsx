@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import MarketCreateDialog from "./MarketCreateDialog";
-import { ICONS } from "../icons";
+import { ICONS } from "dasep-component"
 import { pickFileNative } from "../../lib/nativeFilePicker";
 import type { CreatedUpload } from "./market.data";
 import styles from "../../styles/market.module.scss";

@@ -21,7 +21,7 @@
 import { useCallback, useRef } from "react";
 import type { DshPromptContentPart } from "dasep-common";
 import { uploadFile } from "../services/fileUpload.ts";
-import { uiLogger } from "../services/log.ts";
+import { getDefaultLogger } from "dasep-common"
 import {
   addDraftAttachments,
   attachmentFileOf,
@@ -33,7 +33,7 @@ import {
   type StagedAttachment,
 } from "../store/composerDraft.ts";
 
-const log = uiLogger("dasep-ui.chat-attachments");
+const log = getDefaultLogger("dasep-ui.chat-attachments");
 
 export type { StagedAttachment };
 

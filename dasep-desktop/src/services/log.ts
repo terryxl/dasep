@@ -1,6 +1,11 @@
 /**
- * 前端日志桥（dasep-desktop / dsh）—— 把 UI 侧「操作 / 配置 / 异常」落到
- * `~/.dasep/logs/<日期>/app.log`。
+ * 前端日志桥（dasep-desktop / dsh）—— 实现 dasep-common 的 ILogSink（前端 RPC 桥）。
+ *
+ * 本文件**不再是 uiLogger 入口**：壳 / 插件前端统一从 `dasep-common` 取
+ * `getDefaultLogger()`。壳启动处 `initDesktopLogging()` 把本文件创建的 sink 注入
+ * 进程级默认 logger（与 Node 侧 `initDefaultLogger` 同源）：
+ *
+ *   initDefaultLogger(createLogger(createUiRpcLogSink(), 'dasep-ui'))
  *
  * ## 为什么必须经 RPC
  *
@@ -18,15 +23,24 @@
  *
  * 任何一层失败都**不影响业务**（绝不 throw），失败只降级到 console 并限频告警。
  *
- * ## 用法
+ * ## 用法（壳 / 插件前端）
  *
  * ```ts
- * const log = uiLogger('dasep-ui.settings')
+ * import { getDefaultLogger } from 'dasep-common'
+ * const log = getDefaultLogger('dasep-ui.settings')
  * log.info('打开模型设置', { op: 'open', where: 'settings/ModelSettings.tsx#open' })
- * try { await addModel() } catch (e) { log.error('添加模型失败', { op: 'add', where: '...#addModel', fields: errorFields(e) }) }
+ * try { await addModel() } catch (e) {
+ *   log.error('添加模型失败', { op: 'add', where: '...#addModel', fields: errorFields(e) })
+ * }
  * ```
+ *
+ * `ILogger` 第二参数是 `Record<string, unknown>`（fields）。旧调用点传的
+ * `{ op, where, fields }` 整体会进入 `entry.fields`；sink 负责把 `op` / `where`
+ * （值为字符串时）提到 `DasepLogEntry` 顶层、解开嵌套的 `fields` 子键，保持落盘形状
+ * 与迁移前一致。
  */
 
+import { createLogger, getDefaultLogger, initDefaultLogger, type ILogEntry, type ILogSink } from 'dasep-common'
 import { createRpcClient, type DasepClient } from './client.ts'
 import type { DasepLogEntry, DasepLogLevel } from 'dasep-common'
 
@@ -39,7 +53,10 @@ const FLUSH_DELAY_MS = 250
 /** 落盘失败告警的限频间隔。 */
 const WARN_THROTTLE_MS = 10_000
 
-/** 级别权重（与后端 dasep-common/log-level 的 RANK 对齐）。 */
+/**
+ * 级别权重（与后端 dasep-common/log-level 的 RANK 对齐；前端不收 trace，故 RANK 无 trace 键，
+ * trace 在 sink.write 里显式跳过、只打 console 不入队）。
+ */
 const RANK: Record<DasepLogLevel, number> = { debug: 1, info: 2, warn: 3, error: 4 }
 
 /**
@@ -52,27 +69,6 @@ const RANK: Record<DasepLogLevel, number> = { debug: 1, info: 2, warn: 3, error:
  */
 let minRank = RANK.info
 let levelInitStarted = false
-
-/** 一条日志的可选定位信息（用户要求「日志要含操作 + 所在文件类方法」）。 */
-export interface UiLogOptions {
-    /** 操作名（add / remove / update / config / open / click …）。 */
-    op?: string
-    /** 所在文件 / 类 / 方法（如 `settings/ModelSettings.tsx#addModel`）。 */
-    where?: string
-    /** 结构化字段（`Error` 建议先过 {@link errorFields}）。 */
-    fields?: Record<string, unknown>
-}
-
-/** 前端 logger（签名对齐 `ILogger`，额外带操作与定位）。 */
-export interface UiLogger {
-    readonly scope: string
-    debug(message: string, options?: UiLogOptions): void
-    info(message: string, options?: UiLogOptions): void
-    warn(message: string, options?: UiLogOptions): void
-    error(message: string, options?: UiLogOptions): void
-    /** 派生带子 scope 的 logger（`dasep-` 前缀视为绝对 scope）。 */
-    child(scope: string): UiLogger
-}
 
 /** 把任意抛出物展开成可序列化字段（含 stack，便于落盘后直接定位）。 */
 export function errorFields(error: unknown, extra?: Record<string, unknown>): Record<string, unknown> {
@@ -101,12 +97,12 @@ function scheduleFlush(): void {
     if (timer !== null) return
     timer = setTimeout(() => {
         timer = null
-        void flushUiLog()
+        void flushQueue()
     }, FLUSH_DELAY_MS)
 }
 
 /** 立即发送队列（不等待；重复调用安全）。 */
-export async function flushUiLog(): Promise<void> {
+async function flushQueue(): Promise<void> {
     if (sending || queue.length === 0) return
     sending = true
     try {
@@ -153,41 +149,96 @@ function beaconFlush(): void {
     if (queue.length > 0) scheduleFlush()
 }
 
-function consoleEmit(level: DasepLogLevel, line: string, fields?: Record<string, unknown>): void {
+function consoleEmit(level: ILogEntry['level'], line: string, fields?: Record<string, unknown>): void {
     const args: unknown[] = fields ? [line, fields] : [line]
     if (level === 'error') console.error(...args)
     else if (level === 'warn') console.warn(...args)
-    else if (level === 'debug') console.debug(...args)
+    else if (level === 'debug' || level === 'trace') console.debug(...args)
     else console.log(...args)
 }
 
 /**
- * 写一条前端日志（底层入口）。先镜像 console，再按全局阈值决定是否入队等 RPC 落盘。
- * @param level - 级别（trace 不收，前端用不到）。
- * @param scope - 归属 scope（建议 `dasep-ui.<模块>`）。
+ * 把 dasep-common 的 ILogEntry 转成后端落盘形状 DasepLogEntry。
+ *
+ * - 丢弃 `source`（DasepLogEntry 形状 = {level, scope, message, ts, fields?, op?, where?}）；
+ * - 从 `entry.fields` 提取 `op` / `where`（值为字符串时）到条目顶层，兼容旧
+ *   `{ op, where, fields }` 调用点；
+ * - 剩余键作为 `DasepLogEntry.fields`；旧调用点把结构化数据包在嵌套 `.fields` 子键下，
+ *   若剩余键仅有 `.fields`（且为对象）则解开它，保持落盘形状与迁移前一致。
  */
-export function uiLog(level: DasepLogLevel, scope: string, message: string, options: UiLogOptions = {}): void {
-    const s = scope.trim() || 'dasep-ui'
-    consoleEmit(level, `[${s}] ${message}`, options.fields)
-    // 级别过滤：低于全局阈值（config/app.json `logging.level`）不入队——后端同阈值兜底，
-    // 这里提前省 RPC；error 恒落盘（对齐后端 bypass）。
-    if (level !== 'error' && RANK[level] < minRank) return
-    const entry: DasepLogEntry = { level, scope: s, message, ts: Date.now() }
-    if (options.fields !== undefined) entry.fields = options.fields
-    if (options.op !== undefined) entry.op = options.op
-    if (options.where !== undefined) entry.where = options.where
-    if (queue.length >= QUEUE_CAP) {
-        queue.shift()
-        droppedTotal++
+function toDasepEntry(entry: ILogEntry): DasepLogEntry {
+    const src = entry.fields ?? {}
+    const op = typeof src.op === 'string' ? src.op : undefined
+    const where = typeof src.where === 'string' ? src.where : undefined
+
+    const rest: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(src)) {
+        if (k === 'op' || k === 'where') continue
+        rest[k] = v
     }
-    queue.push(entry)
-    scheduleFlush()
+
+    let fields: Record<string, unknown> | undefined
+    const restKeys = Object.keys(rest)
+    if (restKeys.length === 1 && restKeys[0] === 'fields' && typeof rest.fields === 'object' && rest.fields !== null && !Array.isArray(rest.fields)) {
+        // 旧调用点 { op, where, fields: inner }：解开嵌套，让落盘 fields = inner。
+        fields = rest.fields as Record<string, unknown>
+    } else if (restKeys.length > 0) {
+        fields = rest
+    }
+
+    // write() 已在入队前把 'trace' 挡掉，故此处 level 收窄为 DasepLogLevel（assert）。
+    const out: DasepLogEntry = { level: entry.level as DasepLogLevel, scope: entry.scope, message: entry.message, ts: entry.ts }
+    if (fields !== undefined) out.fields = fields
+    if (op !== undefined) out.op = op
+    if (where !== undefined) out.where = where
+    return out
+}
+
+/**
+ * 组装前端 RPC 日志 sink：把 dasep-common 的 ILogEntry 批量经 RPC 落盘到
+ * `~/.dasep/logs/<日期>/app.log`。WebView 无文件系统，这是唯一落盘通道。
+ *
+ * 进程内只会创建一个（{@link initDesktopLogging}），故队列 / timer 等状态挂在模块级。
+ */
+export function createUiRpcLogSink(): ILogSink {
+    return {
+        write(entry: ILogEntry): void {
+            // 1) console 镜像（任何后续过滤都不影响 DevTools 留痕）
+            consoleEmit(entry.level, `[${entry.scope}] ${entry.message}`, entry.fields)
+            // 2) 等级过滤：trace 只 console 不入队（前端用不到；RANK 无 trace 键需显式跳过）。
+            if (entry.level === 'trace') return
+            // error 恒入队（对齐后端 bypass）；其余低于全局阈值不入队。
+            if (entry.level !== 'error' && RANK[entry.level] < minRank) return
+            // 3) 转形状 + 入队
+            const out = toDasepEntry(entry)
+            if (queue.length >= QUEUE_CAP) {
+                queue.shift()
+                droppedTotal++
+            }
+            queue.push(out)
+            scheduleFlush()
+        },
+        writeSync(entry: ILogEntry): void {
+            // WebView 无同步 RPC（无法阻塞等响应），退化为异步 write。
+            this.write(entry)
+        },
+        flush(): Promise<void> {
+            return flushQueue()
+        },
+        async dispose(): Promise<void> {
+            if (timer !== null) {
+                clearTimeout(timer)
+                timer = null
+            }
+            // 尽力把队列里剩余条目送一次（flushQueue 成功即排干；失败也会清空 queue）。
+            await flushQueue()
+        },
+    }
 }
 
 /**
  * 启动时拉一次后端生效的全局日志级别（`config/app.json` `logging.level`），覆盖前端阈值。
  * 幂等：重复调用只发起一次；失败 / 未完成时保持默认 info（与后端默认一致）。
- * 前端入口（main）应尽早调用一次。
  */
 export function initUiLogLevel(): void {
     if (levelInitStarted) return
@@ -203,33 +254,13 @@ export function initUiLogLevel(): void {
         })
 }
 
-/** 取一个前端 logger（按模块 scope）。 */
-export function uiLogger(scope: string): UiLogger {
-    const s = scope.trim() || 'dasep-ui'
-    const make = (cur: string): UiLogger => ({
-        scope: cur,
-        debug: (m, o) => uiLog('debug', cur, m, o),
-        info: (m, o) => uiLog('info', cur, m, o),
-        warn: (m, o) => uiLog('warn', cur, m, o),
-        error: (m, o) => uiLog('error', cur, m, o),
-        child: (childScope) => make(childScope.startsWith('dasep-') ? childScope : `${cur}.${childScope}`),
-    })
-    return make(s)
-}
-
-/** 记录异常（自动展开 stack），供 catch 分支统一调用。 */
-export function uiLogError(scope: string, message: string, error: unknown, options: UiLogOptions = {}): void {
-    uiLog('error', scope, `${message}：${error instanceof Error ? error.message : String(error)}`, {
-        ...options,
-        fields: errorFields(error, options.fields),
-    })
-}
-
-/** **throw 之前先落日志**（含调用栈），再抛出。 */
-export function loggedThrowUi(scope: string, message: string, options: UiLogOptions = {}): never {
-    const error = new Error(message)
-    uiLog('error', scope, `抛错：${message}`, { ...options, fields: errorFields(error, options.fields) })
-    throw error
+/**
+ * 壳启动处调用：把前端 RPC sink 绑成进程级默认 logger，并拉一次全局日志级别。
+ * 幂等性由 {@link initUiLogLevel} 保证；`initDefaultLogger` 重复调用只是覆盖单例（无害）。
+ */
+export function initDesktopLogging(): void {
+    initDefaultLogger(createLogger(createUiRpcLogSink(), 'dasep-ui'))
+    initUiLogLevel()
 }
 
 /**
@@ -246,7 +277,7 @@ export function installUiErrorHandlers(): void {
     w.__dasepUiLogInstalled = true
 
     window.addEventListener('error', (event: ErrorEvent) => {
-        uiLog('error', 'dasep-ui', `未捕获错误：${event.message}`, {
+        getDefaultLogger('dasep-ui').error(`未捕获错误：${event.message}`, {
             where: `${event.filename || 'unknown'}:${event.lineno}:${event.colno}`,
             fields: errorFields(event.error ?? new Error(event.message)),
         })
@@ -254,7 +285,7 @@ export function installUiErrorHandlers(): void {
 
     window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => {
         const reason = (event as PromiseRejectionEvent).reason
-        uiLog('error', 'dasep-ui', `未处理的 Promise 拒绝：${reason instanceof Error ? reason.message : String(reason)}`, {
+        getDefaultLogger('dasep-ui').error(`未处理的 Promise 拒绝：${reason instanceof Error ? reason.message : String(reason)}`, {
             op: 'unhandledrejection',
             fields: errorFields(reason),
         })

@@ -36,12 +36,12 @@ import type { QuoteAskPayload, QuoteAskRefData } from '../../store/quoteAsk'
 import { resolveActionIntent } from '../../schema-form/intent.ts'
 import { createRpcClient } from '../../services/client.ts'
 import { useTableDataVersion } from '../../store/tableData.ts'
-import { ICONS } from '../icons'
-import { uiLogger } from '../../services/log.ts'
+import { ICONS } from "dasep-component"
+import { getDefaultLogger, type ILogger } from "dasep-common"
 import lb from '../../styles/library.module.scss'
 import styles from '../../styles/reflect-view.module.scss'
 
-const log = uiLogger('dasep-ui.reflect')
+const log = getDefaultLogger('dasep-ui.reflect')
 
 /**
  * RPC 单例（**模块级**，不在组件体内新建 —— 每次新建会连带建一条流客户端）。
@@ -156,7 +156,7 @@ function exportRowsCsv(
     title: string,
     columns: readonly ResolvedColumn[],
     rows: readonly Readonly<Record<string, unknown>>[],
-    log: ReturnType<typeof uiLogger>,
+    log: ILogger,
 ): void {
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
     const filename = `${title}-${stamp}.csv`

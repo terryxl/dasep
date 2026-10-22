@@ -1,0 +1,16 @@
+# dasep-module-registry — 功能模块插件注册表
+# 职责分层：L1 管控与安全　目录：dasep-plugins/control-security/dasep-module-registry/
+# 架构依据：docs/dasep/module-plugin-spec.zh.md §6；docs/dasep/plugin.zh.md §2.6
+id: dasep-module-registry
+name: 功能模块插件注册表
+description: 扫描 dasep-modules/*/plugin.manifest.yml；状态机（installed/enabled/disabled/errored）；前后端联动事件
+
+config:
+  modules_dir:
+    type: string
+    default: ""
+    description: 功能模块根目录（留空默认 <repoRoot>/dasep-modules）
+  persist_state:
+    type: boolean
+    default: false
+    description: 是否落盘状态（Step 2 接 storage 后置 true）

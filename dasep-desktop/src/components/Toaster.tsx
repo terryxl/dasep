@@ -1,6 +1,6 @@
 import { useToasts } from "../hooks/useToasts";
 import { dismissToast, type ToastKind } from "../store/toastStore";
-import { ICONS } from "./icons";
+import { ICONS } from "dasep-component"
 import styles from "../styles/toast.module.scss";
 
 /** 各类型对应的图标键（components/icons.tsx 的 ICONS）。 */

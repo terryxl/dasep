@@ -1,5 +1,5 @@
 import { useState } from "react";
-import shell from "../../styles/layout.module.scss";
+import shell from "dasep-component/src/styles/layout.module.scss"
 import styles from "../../styles/market.module.scss";
 import MarketToolbar from "../../components/market/MarketToolbar";
 import MarketFilters from "../../components/market/MarketFilters";

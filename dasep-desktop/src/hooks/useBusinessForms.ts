@@ -16,9 +16,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LocatedView } from 'dasep-common/permission-approval'
 import { registerFormRefs } from '../components/chat/formRef'
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 
-const log = uiLogger('dasep-ui.business-forms')
+const log = getDefaultLogger('dasep-ui.business-forms')
 
 export type FormRefStatus = 'idle' | 'loading' | 'ready' | 'error'
 

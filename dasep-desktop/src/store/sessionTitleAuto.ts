@@ -19,14 +19,15 @@
  * 失败一律不抛：标题是锦上添花，绝不能影响聊天主链路（调用方也是 fire-and-forget）。
  */
 import { createRpcClient } from "../services/client.ts";
-import { errorFields, uiLogger } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 import { getModelSelection } from "./modelStore";
 import { getSessionListSnapshot, setSessionLocallyTitle } from "./sessionListStore";
 import { isPlaceholderTitle } from "./sessionTitle";
 import { stripQuote } from "../components/chat/quoteCodec";
 import { stripFormRefs } from "../components/chat/formRef";
 
-const log = uiLogger("dasep-ui.session-title-auto");
+const log = getDefaultLogger("dasep-ui.session-title-auto");
 
 /** 短于该字数（按 Unicode 码位算，中文一个字算一个）直接用原提问，不调模型。 */
 const DIRECT_MAX_CHARS = 10;

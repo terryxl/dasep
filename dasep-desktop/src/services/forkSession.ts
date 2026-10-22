@@ -18,9 +18,9 @@
  */
 
 import type { RpcClient } from './client.ts'
-import { uiLogger } from './log.ts'
+import { getDefaultLogger } from "dasep-common"
 
-const log = uiLogger('dasep-ui.chat-session.fork');
+const log = getDefaultLogger('dasep-ui.chat-session.fork');
 
 /** 本模块需要的客户端能力子集（缩小耦合面，便于测试与替换）。 */
 export type ForkSessionClient = Pick<RpcClient, 'fork' | 'getSessionMeta' | 'setSessionTitle'>;

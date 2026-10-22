@@ -1,0 +1,9 @@
+{
+  "extends": "../../../dasep-desktop/tsconfig.json",
+  "include": [
+    "vite-env.d.ts",
+    "index.ts",
+    "workspaces",
+    "../../../dasep-desktop/src"
+  ]
+}

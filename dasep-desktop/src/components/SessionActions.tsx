@@ -1,5 +1,5 @@
-import { IconDots, IconPin } from "./icons";
-import shell from "../styles/layout.module.scss";
+import { IconDots, IconPin } from "dasep-component"
+import shell from "dasep-component/src/styles/layout.module.scss"
 
 /** 会话行悬浮操作：置顶/取消置顶 + 「…」更多（覆盖在时间上方，由 .sess-actions 定位） */
 export default function SessionActions({

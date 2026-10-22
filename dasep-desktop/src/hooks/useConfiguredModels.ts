@@ -35,7 +35,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRpcClient, type LlmConfigurableProvider, type RpcClient } from '../services/client.ts'
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 import {
   SETTINGS_NS,
   type CredentialInfo,
@@ -70,7 +71,7 @@ import { invalidateModelCatalog } from './useModelCatalog.ts'
 
 const sharedClient: RpcClient = createRpcClient()
 
-const log = uiLogger('dasep-ui.configured-models')
+const log = getDefaultLogger('dasep-ui.configured-models')
 
 /**
  * 一次「测试连接 / 拉取模型清单」的目标。

@@ -1,10 +1,11 @@
 import { brand } from "../../data/home";
-import shell from "../styles/layout.module.scss";
+import shell from "dasep-component/src/styles/layout.module.scss"
 import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";
 import AiSidebarPinned from "./AiSidebarPinned";
 import AiSidebarWorkspaces from "./AiSidebarWorkspaces";
 import AiSidebarUser from "./AiSidebarUser";
+import type { ModuleNavItem } from "./moduleNav";
 
 /** 桌面侧栏（≥1080px 显示） */
 export default function Sidebar({
@@ -13,11 +14,10 @@ export default function Sidebar({
   onOpenExplorer,
   onOpenHome,
   onOpenMarket,
-  onOpenAutomation,
   onOpenLibrary,
+  moduleNav,
   currentSessionId,
   onOpenNewSession,
-  automationActive = false,
   libraryActive = false,
 }: {
   onOpenSettings: () => void;
@@ -25,11 +25,10 @@ export default function Sidebar({
   onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
-  onOpenAutomation: () => void;
   onOpenLibrary: () => void;
+  moduleNav: ModuleNavItem[];
   currentSessionId: string | null;
   onOpenNewSession: () => void;
-  automationActive?: boolean;
   libraryActive?: boolean;
 }) {
   return (
@@ -49,9 +48,8 @@ export default function Sidebar({
             onOpenHome={onOpenHome}
             onOpenChat={onOpenChat}
             onOpenMarket={onOpenMarket}
-            onOpenAutomation={onOpenAutomation}
             onOpenLibrary={onOpenLibrary}
-            automationActive={automationActive}
+            moduleNav={moduleNav}
             libraryActive={libraryActive}
           />
         </div>

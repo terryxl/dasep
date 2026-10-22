@@ -37,6 +37,9 @@
     - id: dasep-entitlement
       name: './dasep-plugins/control-security/dasep-entitlement'
 
+    - id: dasep-module-registry
+      name: './dasep-plugins/control-security/dasep-module-registry'
+
 # ── 底座与本机治理 ─────────────────────────────────────────
 - insert:
     - id: dasep-manager

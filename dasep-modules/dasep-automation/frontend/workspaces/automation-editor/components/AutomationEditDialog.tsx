@@ -1,7 +1,5 @@
 import { useEffect, useState } from "react";
-import Overlay from "../Overlay";
-import { ICONS } from "../icons";
-import { useWorkspace } from "../../hooks/useWorkspace";
+import { Overlay, ICONS, useWorkspace } from "dasep-component";
 import FrequencyField from "./FrequencyField";
 import ValidityField from "./ValidityField";
 import WorkspaceField from "./WorkspaceField";
@@ -11,7 +9,7 @@ import {
   type AutomationForm,
   type AutomationItem,
 } from "./automation.data";
-import styles from "../../styles/automation.module.scss";
+import styles from "../automation.module.scss";
 
 /**
  * AutomationEditDialog —— 自动化「创建 / 编辑」弹层（两者共用）。

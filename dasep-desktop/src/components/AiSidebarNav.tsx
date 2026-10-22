@@ -1,27 +1,23 @@
-import { ICONS } from "./icons";
-import shell from "../styles/layout.module.scss";
-import { applyDefaultWorkspace } from "../hooks/useWorkspace";
+import { ICONS } from "dasep-component"
+import shell from "dasep-component/src/styles/layout.module.scss"
+import { applyDefaultWorkspace } from "dasep-component"
+import type { ModuleNavItem } from "./moduleNav";
 
-/** 左侧菜单第一卡片：首页 / 新建任务 / 提示词·技能·连接器 / 自动化 / 资料库；点击「首页」跳转首页，
- * 「新建任务」在默认工作空间下开一个新会话（原「首页」行右侧的「新建会话」胶囊移到这里），
- * 「提示词 · 技能 · 业务连接」跳转应用市场页面，「自动化」跳转自动化页面，「资料库」跳转资料库页面。 */
+/** 左侧菜单第一卡片：首页 / 新建任务 / 提示词·技能·连接器 / 【模块插件菜单】 / 资料库；
+ * 模块菜单项来自 registry.views()（App 构建 moduleNav），点击打开关联模块页面。 */
 export default function AiSidebarNav({
   onOpenHome,
   onOpenChat,
   onOpenMarket,
-  onOpenAutomation,
   onOpenLibrary,
-  automationActive = false,
+  moduleNav,
   libraryActive = false,
 }: {
   onOpenHome: () => void;
   onOpenChat: () => void;
   onOpenMarket: () => void;
-  onOpenAutomation: () => void;
   onOpenLibrary: () => void;
-  /** 当前是否停在自动化页面（用于菜单高亮，与其他菜单互斥）。 */
-  automationActive?: boolean;
-  /** 当前是否停在资料库页面（用于菜单高亮，与其他菜单互斥）。 */
+  moduleNav: ModuleNavItem[];
   libraryActive?: boolean;
 }) {
   /** 新建任务：固定使用「设置·通用」里的默认工作空间，再跳新建会话页。 */
@@ -33,7 +29,11 @@ export default function AiSidebarNav({
   return (
     <>
       <div className={shell.navSep} />
-      <div className={automationActive ? shell.navItem : `${shell.navItem} ${shell.active}`} onClick={onOpenHome}>
+      {/* 首页高亮：不在任何模块页面时默认高亮（与其它菜单互斥）。 */}
+      <div
+        className={moduleNav.some((m) => m.active) ? shell.navItem : `${shell.navItem} ${shell.active}`}
+        onClick={onOpenHome}
+      >
         {ICONS["house"]}首页
       </div>
       {/* 新建任务：原「首页」行右侧的「新建会话」胶囊改成一个独立导航行（2026-10-16）。
@@ -48,12 +48,17 @@ export default function AiSidebarNav({
         <span className={shell.dot} />
         业务连接
       </div>
-      <div
-        className={automationActive ? `${shell.navItem} ${shell.active}` : shell.navItem}
-        onClick={onOpenAutomation}
-      >
-        {ICONS["arrow"]}自动化
-      </div>
+      {/* 模块插件菜单（registry.views() 的 left 项） */}
+      {moduleNav.map((m) => (
+        <div
+          key={m.id}
+          className={m.active ? `${shell.navItem} ${shell.active}` : shell.navItem}
+          onClick={m.onClick}
+        >
+          {ICONS["arrow"]}
+          {m.title}
+        </div>
+      ))}
       <div
         className={libraryActive ? `${shell.navItem} ${shell.active}` : shell.navItem}
         onClick={onOpenLibrary}

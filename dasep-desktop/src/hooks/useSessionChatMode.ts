@@ -19,12 +19,13 @@
 import { useCallback, useEffect, useState } from "react";
 import type { SessionChatMode } from "dasep-common";
 import { createRpcClient } from "../services/client";
-import { errorFields, uiLogger } from "../services/log.ts";
+import { errorFields } from "../services/log.ts"
+import { getDefaultLogger } from "dasep-common"
 
 const WHERE = "hooks/useSessionChatMode.ts";
 
 /** 日志 scope 与其它会话级 UI 模块区分开，便于按 scope 过滤。 */
-const log = () => uiLogger("dasep-ui.chat-mode");
+const log = () => getDefaultLogger("dasep-ui.chat-mode");
 
 /** 代码默认：任务模式（DB 里没有该会话的行时也用它）。 */
 const DEFAULT_MODE: SessionChatMode = "task";

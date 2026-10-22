@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { brand } from "../../data/home";
-import shell from "../styles/layout.module.scss";
+import shell from "dasep-component/src/styles/layout.module.scss"
 import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";
 import AiSidebarPinned from "./AiSidebarPinned";
 import AiSidebarWorkspaces from "./AiSidebarWorkspaces";
 import AiSidebarUser from "./AiSidebarUser";
+import type { ModuleNavItem } from "./moduleNav";
 
 /**
  * 移动端抽屉（复用桌面侧栏的模块组件）。
@@ -25,11 +26,10 @@ export default function Drawer({
   onOpenExplorer,
   onOpenHome,
   onOpenMarket,
-  onOpenAutomation,
   onOpenLibrary,
+  moduleNav,
   currentSessionId,
   onOpenNewSession,
-  automationActive = false,
   libraryActive = false,
 }: {
   show: boolean;
@@ -38,11 +38,10 @@ export default function Drawer({
   onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
-  onOpenAutomation: () => void;
   onOpenLibrary: () => void;
+  moduleNav: ModuleNavItem[];
   currentSessionId: string | null;
   onOpenNewSession: () => void;
-  automationActive?: boolean;
   libraryActive?: boolean;
 }) {
   // 内容挂载位：`show` 置真立即挂载；置假延迟卸载（让滑出动画先跑完）。
@@ -75,9 +74,8 @@ export default function Drawer({
                 onOpenHome={onOpenHome}
                 onOpenChat={onOpenChat}
                 onOpenMarket={onOpenMarket}
-                onOpenAutomation={onOpenAutomation}
                 onOpenLibrary={onOpenLibrary}
-                automationActive={automationActive}
+                moduleNav={moduleNav}
                 libraryActive={libraryActive}
               />
             </div>

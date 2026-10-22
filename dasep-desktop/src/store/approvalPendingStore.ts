@@ -17,10 +17,11 @@
 import { useSyncExternalStore } from "react";
 import type { ApprovalAskView } from "dasep-common";
 import type { RpcClient } from "../services/client";
-import { errorFields, uiLogger } from "../services/log";
+import { errorFields } from "../services/log"
+import { getDefaultLogger } from "dasep-common"
 import { toast } from "./toastStore";
 
-const log = uiLogger("dasep-ui.approval-pending");
+const log = getDefaultLogger("dasep-ui.approval-pending");
 
 let pendingAsks: readonly ApprovalAskView[] = [];
 /** 按会话分组存储（2026-10-16 清单 #7 多会话并发修复）：双/多会话同时执行时，

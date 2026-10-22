@@ -16,7 +16,7 @@
  */
 
 import { useMemo } from 'react'
-import { ICONS } from '../icons'
+import { ICONS } from "dasep-component"
 import MentionPanel, { PanelNote, PanelRetry, panelStyles } from './MentionPanel'
 import type { SlashGroup, SlashItem, SlashStatus } from '../../hooks/useSlashCommands.ts'
 import styles from '../../styles/slash-menu.module.scss'

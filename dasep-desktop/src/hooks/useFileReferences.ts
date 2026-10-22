@@ -26,11 +26,12 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRpcClient, type RpcClient } from '../services/client.ts'
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 import type { AtCandidate } from '../components/chat/at-menu.model.ts'
 
 const client: RpcClient = createRpcClient()
-const log = uiLogger('dasep-ui.file-references')
+const log = getDefaultLogger('dasep-ui.file-references')
 
 /** 输入去抖：`@ab` 这种连续输入只打最后一次（首次打开立即打）。 */
 const DEBOUNCE_MS = 120

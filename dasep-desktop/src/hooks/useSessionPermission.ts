@@ -43,13 +43,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createRpcClient } from '../services/client.ts'
 import type { SandboxMode } from '../components/chat/PermissionPicker.tsx'
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 
 /** 调用方（设置页 / Composer）统一从本模块取档位类型，不必再去够聊天组件。 */
 export type { SandboxMode }
 
 /** ★ 惰性取：模块顶层零副作用（log.ts 自己也会走 RPC，避免任何加载期环）。 */
-const log = () => uiLogger('dasep-ui.permission')
+const log = () => getDefaultLogger('dasep-ui.permission')
 const WHERE = 'hooks/useSessionPermission.ts'
 
 /** 三档（顺序即界面顺序）。 */

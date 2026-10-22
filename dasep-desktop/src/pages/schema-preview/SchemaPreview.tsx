@@ -24,10 +24,10 @@ import {
 import type { ResourceSpec, SortSpec, UiIntent, ViewConfig } from 'dasep-common/schema'
 import SchemaView from '../../schema-form/SchemaView.tsx'
 import type { ViewActionContext } from '../../schema-form/types.ts'
-import { uiLogger } from '../../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 import styles from '../../styles/schema-preview.module.scss'
 
-const log = uiLogger('dasep-ui.schema-preview')
+const log = getDefaultLogger('dasep-ui.schema-preview')
 
 // ──────────────────────────────────────────────────────────── 演示用 OpenAPI 文档
 

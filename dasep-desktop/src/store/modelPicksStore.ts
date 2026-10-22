@@ -23,12 +23,13 @@
  */
 
 import { createRpcClient } from '../services/client.ts'
-import { errorFields, uiLogger } from '../services/log.ts'
+import { errorFields } from '../services/log.ts'
+import { getDefaultLogger } from "dasep-common"
 import type { ModelCapability } from '../components/setting/modelCatalog'
 import type { ModelSource } from '../services/types.ts'
 
 const client = createRpcClient()
-const log = uiLogger('dasep-ui.model-picks')
+const log = getDefaultLogger('dasep-ui.model-picks')
 const WHERE = 'store/modelPicksStore.ts'
 
 /** localStorage 镜像键（只读兜底 / 写前同步）。 */
