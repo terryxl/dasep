@@ -14,11 +14,20 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAppDbAt, ensureApprovalTaskSchema, createApprovalTaskStore } from '../../dasep-storage/dist/index.js'
-import { fetchUserPermissionSnapshot } from '../data/permission-snapshot.ts'
+import { APPROVAL_POLICY } from '../../dasep-modules/dasep-business/backend/src/approval/approval-policy.ts'
+import { BUSINESS_ASSETS, BUSINESS_CONNECTORS, BUSINESS_OPERATIONS, BUSINESS_VIEWS } from '../../dasep-modules/dasep-business/backend/src/approval/business-catalog.ts'
+import { userPermissionSnapshotOf } from '../data/permission-snapshot.ts'
 import { applyApprovalGate, toApprovalSubject } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts'
 import type { ApprovalGateDeps } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts'
 
-const SNAP = fetchUserPermissionSnapshot()
+// 从 backend 判定真源构造快照（不依赖审批中枢运行时；与生产 fetchUserPermissionSnapshot 同构）。
+const SNAP = userPermissionSnapshotOf({
+    assets: BUSINESS_ASSETS,
+    connectors: BUSINESS_CONNECTORS,
+    views: BUSINESS_VIEWS,
+    operations: BUSINESS_OPERATIONS,
+    policy: APPROVAL_POLICY,
+})
 
 function cleanup(dir: string): void {
     const nap = new Int32Array(new SharedArrayBuffer(4))

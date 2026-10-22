@@ -1,0 +1,89 @@
+/* 「…」弹出菜单浮层（MoreMenu 共享组件）。
+ * 自 layout.sess-menu 迁出：供 dasep-component 与所有功能模块共用，
+ * 组件不再依赖壳布局 layout.module.scss，避免模块打包内联整套壳布局污染全局。 */
+
+.sess-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 4px;
+  /* 传 anchor 时浮层 Portal 到 body，需与工作空间浮层(z-index:480)等同级竞争；
+     抬到 500：高于各浮层，低于弹窗(900)/提示(1000)。 */
+  z-index: 500;
+  min-width: 148px;
+  /* 底色 var(--work-bg)，与右侧工作区同色。 */
+  background: var(--work-bg);
+  /* 明亮描边 + 内侧上高光 / 下暗边 + 外投影：做出凸起的 3D 层次。 */
+  border: 1px solid var(--white-18);
+  border-radius: 10px;
+  box-shadow:
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 6px var(--black-35),
+    0 14px 34px var(--black-55);
+  padding: 5px;
+}
+.sess-menu-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: 0.12s;
+}
+.sess-menu-item:hover {
+  background: var(--card-2);
+  color: var(--text-strong);
+}
+.sess-menu-item svg {
+  width: 14px;
+  height: 14px;
+}
+.sess-menu-item.danger {
+  color: var(--red);
+}
+.sess-menu-item.danger:hover {
+  background: var(--red-soft);
+  color: var(--red);
+}
+/* 禁用条目（如默认工作空间的「移除空间」）：置灰、不可点。 */
+.sess-menu-item[data-disabled="true"] {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+.sess-menu-item[data-disabled="true"]:hover {
+  background: transparent;
+  color: var(--text-3);
+}
+/* 选中态（如「收藏」）：品牌色高亮。 */
+.sess-menu-item[data-active="true"] {
+  color: var(--brand);
+}
+.sess-menu-item[data-active="true"]:hover {
+  color: var(--brand);
+}
+/* 条目补充提示（如「新会话中继续」）：悬浮时显示在条目上方。 */
+.sess-menu-item[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 10px;
+  bottom: calc(100% + 6px);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 1;
+}
+.sess-menu-item[data-tip]:hover::after {
+  opacity: 1;
+}

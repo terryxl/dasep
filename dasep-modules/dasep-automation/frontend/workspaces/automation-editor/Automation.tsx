@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import shell from "dasep-component/src/styles/layout.module.scss";
 import styles from "./automation.module.scss";
 import { ICONS, ConfirmDialog } from "dasep-component";
 import AutomationEditDialog from "./components/AutomationEditDialog";
@@ -164,7 +163,7 @@ export default function Automation() {
   const statusText = (it: AutomationItem) => (!it.enabled ? "已暂停" : "运行中");
 
   return (
-    <div className={`${shell.page} ${styles.auPage}`}>
+    <div className={styles.auPage}>
       {items.length === 0 && !loading ? (
         /* ===== 空态：居中大闹钟 + 标题 + 本地话术 + 按钮 + 三条特性 ===== */
         <div className={styles.auEmpty}>

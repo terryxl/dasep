@@ -4,6 +4,9 @@
  * 装配实现位于 dasep-desktop/src/engine（bootstrap/createApp）。
  */
 
+import type { LocatedView } from '../permission-approval'
+import type { FormRef } from '../chat/formRef.ts'
+
 export interface Bundle {
   id: string;                 // "dasep.business"（域名式，moduleId 取 manifest.id 去掉 dasep- 前缀）
   version: string;
@@ -15,6 +18,8 @@ export interface Workspace {
   id: string;
   caption: string;
   module: string;
+  /** 顶部/菜单图标键（对应 dasep-component ICONS）；由模块注册时提供。 */
+  icon?: string;
   /** 懒加载页面组件（模块默认导出）；由壳在渲染时调用。 */
   load?: () => Promise<{ default: unknown }>;
 }
@@ -44,10 +49,28 @@ export interface Setting {
   load: () => Promise<{ default: unknown }>;
 }
 
+/**
+ * 聊天输入框 `#` 弹窗的**动态数据源**（模块装配时注入，壳合并展示）。
+ *
+ * 模块把「自己可被 `#` 引用的业务表单目录」封装成源注入；壳在 `#` 弹层打开时
+ * 加载全部注入的源并**合并**（多插件同 `#` 按注入顺序排列），不写死任何目录。
+ */
+export interface RefSource {
+  id: string;
+  /** 来源抬头前缀（如「全域数映」）；展示 / 引用 `src` 时用。 */
+  label: string;
+  /** 加载候选源：`search` 供 `#` 检索，`formRefs` 供 `#表单名` 引用编解码。 */
+  load: () => Promise<{
+    search: (keyword: string) => readonly LocatedView[];
+    formRefs: () => readonly FormRef[];
+  }>;
+}
+
 export interface BundleContext {
   registerWorkspace(w: Workspace): void;
   registerView(v: View): void;
   registerCommand(c: Command): void;
   registerSetting(s: Setting): void;
+  registerRefSource(s: RefSource): void;
   on(event: string, handler: (...args: unknown[]) => void): void;
 }

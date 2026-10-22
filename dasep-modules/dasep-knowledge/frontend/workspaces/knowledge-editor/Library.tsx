@@ -1,5 +1,4 @@
 import { useState } from "react";
-import shell from "dasep-component/src/styles/layout.module.scss"
 import styles from "./library.module.scss";
 import {
   LIB_GROUPS,
@@ -41,7 +40,7 @@ export default function Library() {
   };
 
   return (
-    <div className={`${shell.page} ${styles.library}`}>
+    <div className={styles.library}>
       <LibrarySidebar
         active={active}
         onSelect={onSelect}

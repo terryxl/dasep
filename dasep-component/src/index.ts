@@ -20,6 +20,45 @@ export type { MoreMenuItem } from './components/MoreMenu.tsx'
 // ── 滚动条随滚动出现的通用 hook ──
 export { useAutoScrollbar } from './hooks/useAutoScrollbar.ts'
 
+// ── Toast 全局提示层（store + hook + Toaster 挂载点）──
+export { toast, dismissToast, subscribeToasts, getToastSnapshot } from './store/toastStore.ts'
+export type { ToastKind, ToastAction, ToastItem, ToastOptions } from './store/toastStore.ts'
+export { useToasts } from './hooks/useToasts.ts'
+export { default as Toaster } from './components/Toaster.tsx'
+
+// ── 跨页交接通道（全域数映 ⇄ 聊天 / 业务表数据版本信号）──
+export {
+  requestQuoteAsk,
+  consumeQuoteAsk,
+  quoteAskText,
+  quoteAskLabel,
+  useQuoteAskRequest,
+  openChatWithQuote,
+} from './hooks/quoteAsk.ts'
+export type {
+  QuoteAskSource,
+  QuoteAskRefDataKind,
+  QuoteAskRefData,
+  QuoteAskRef,
+  QuoteAskFormBody,
+  QuoteAskRecordsBody,
+  QuoteAskEnvelope,
+  QuoteAskPayload,
+} from './hooks/quoteAsk.ts'
+export {
+  locateRequestOf,
+  requestReflectLocate,
+  consumeReflectLocate,
+  useReflectLocateRequest,
+} from './hooks/reflectLocate.ts'
+export type { ReflectLocateRequest } from './hooks/reflectLocate.ts'
+export {
+  bumpTableData,
+  tableDataVersion,
+  subscribeTableData,
+  useTableDataVersion,
+} from './hooks/tableData.ts'
+
 // ── 锚点弹出层 hook ──
 export { useAnchoredPopup } from './components/automation/useAnchoredPopup.ts'
 export type { PopupDir, PopupAlign } from './components/automation/useAnchoredPopup.ts'
@@ -47,3 +86,46 @@ export type {
   DirectoryListing,
   CurrentWorkspace,
 } from './hooks/workspaceHost.ts'
+
+// ── 声明式视图渲染层（schema-form）：SchemaView / SchemaTable / SchemaDetail / SchemaForm + 类型 + 纯函数 ──
+export * from './schema-form/index.ts'
+
+// ── 数据列表视图（data-view）：DataListView 组合器 + 独立构件 + helpers ──
+// 与 schema-form 共享的类型（CellRendererComponent / IntentHandler / ViewActionContext /
+// ViewTextsProps）已在 schema-form 导出，此处不再重复，避免同名冲突。
+export { default as DataListView } from './data-view/DataListView.tsx'
+export { default as ViewQuery } from './data-view/ViewQuery.tsx'
+export { default as ViewHeader } from './data-view/ViewHeader.tsx'
+export { default as ViewActions } from './data-view/ViewActions.tsx'
+export { default as ViewBatchBar } from './data-view/ViewBatchBar.tsx'
+export { default as ViewTable } from './data-view/ViewTable.tsx'
+export { default as ViewPager } from './data-view/ViewPager.tsx'
+export type {
+  DataListViewProps,
+  ListPageModel,
+  QueryPatch,
+  ResolvedColumn,
+  UiActionModel,
+  ViewActionsProps,
+  ViewBatchBarProps,
+  ViewHeaderProps,
+  ViewPagerProps,
+  ViewQueryProps,
+  ViewTableProps,
+} from './data-view/types.ts'
+export { actionClass, alignClass, columnStyle, filterValues, listIntent, pageCountOf, sortMark } from './data-view/helpers.ts'
+
+// ── 业务能力宿主注入接口（壳启动时 registerBusinessHost 注入真实实现；模块经
+//     getBusinessHost() 拿 openChat / currentSessionId / tableQuery，实现「模块 ↔ 聊天
+//     输入框互动」等通用能力）──
+export {
+  registerBusinessHost,
+  getBusinessHost,
+} from './hooks/businessHost.ts'
+export type {
+  BusinessRpc,
+  BusinessHost,
+} from './hooks/businessHost.ts'
+
+// ── 业务系统（三方产品线）图标：systemIcon(systemCode) + SYSTEM_ICONS 表 ──
+export { systemIcon, SYSTEM_ICONS } from './components/systemIcons.tsx'

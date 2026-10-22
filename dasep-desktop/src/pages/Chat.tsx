@@ -8,14 +8,14 @@ const ChainLog = lazy(() => import("../components/chat/ChainLog"));
 import { ChatDropZone } from "../components/chat/ChatDropZone";
 import { ComposerAttachments } from "../components/chat/ComposerAttachments";
 import { useChatSession } from "../components/chat/useChatSession";
-import { encodeQuotes, quoteDisplayLabel, type QuoteRef } from "../components/chat/quoteCodec";
+import { encodeQuotes, quoteDisplayLabel, type QuoteRef } from "dasep-common/chat";
 // 输入框 `#表单名` 的表单引用：提交前编码成 `<mcp>` 块（DSH 只接受 text 片，见 formRef.ts）。
-import { encodeFormRefs } from "../components/chat/formRef";
+import { encodeFormRefs } from "dasep-common/chat";
 // `@` 引用工作区文件：发送时把文件名 chip 对应的**绝对路径**拼成 `@路径` 交给模型
 // （拼法见 composeFileRefs：含空白的路径按官方 grammar 写成 `@"…"`）。
 import { composeFileRefs } from "../components/chat/at-menu.model";
 // 「引用提问」跨页交接（全域数映 → 新建会话）：表单名进输入框 / 选中行进引用条。
-import { consumeQuoteAsk, quoteAskLabel, quoteAskText, useQuoteAskRequest } from "../store/quoteAsk";
+import { consumeQuoteAsk, quoteAskLabel, quoteAskText, useQuoteAskRequest } from "dasep-component";
 // 输入框草稿（文本 / 引用 / 附件）：按聊天窗口分桶存**进程内**，切会话各看各的、切页面回来还在
 //（App 三元渲染会让 Chat 卸载，组件 state 撑不住；重启进程即丢，不落盘）。
 import {
@@ -26,7 +26,7 @@ import {
   useComposerDraft,
 } from "../store/composerDraft";
 // 外部引用卡「回到数据源头」：登记定位载荷（换页由 App 的 onOpenReflect 负责）
-import { locateRequestOf, requestReflectLocate } from "../store/reflectLocate";
+import { locateRequestOf, requestReflectLocate } from "dasep-component";
 // 「引用提问」落进输入框的是 `#表单名`：先把「标题 → 引用元数据」登记表预热好（与 `#` 弹层同一个 loader），
 // 否则标签画不出来、发送时也不会编码成 `<mcp>`。
 import { ensureFormRefs } from "../hooks/useBusinessForms";
@@ -36,7 +36,7 @@ import { useMessageSelection, type SelectionMode } from "../components/chat/mess
 import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
 import PermissionAskBar from "../components/chat/PermissionAskBar";
 import { ConfirmDialog } from "dasep-component"
-import { toast } from "../store/toastStore";
+import { toast } from "dasep-component";
 import { useModelChainEnabled } from "../store/modelChainStore";
 import { refreshSessionList } from "../store/sessionListStore";
 import { createRpcClient } from "../services/client.ts";

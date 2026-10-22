@@ -33,7 +33,7 @@ import { pushPermissionMode, syncPermissionToSession } from "../../hooks/useSess
 import { syncChatModeToSession } from "../../hooks/useSessionChatMode";
 import { useWorkspace, syncWorkspaceToSession } from "dasep-component"
 import type { ProjectionEvent } from "./projection/chatProjection";
-import { toast } from "../../store/toastStore";
+import { toast } from "dasep-component";
 import { isToolNotFoundResult, ToolNotFoundCounter, USER_BANNER_TEXT } from "../../lib/toolNotFound";
 import { hasFormReference } from "../../lib/formRefDetect";
 

@@ -3,11 +3,11 @@
  *
  * ## 职责
  *
- * 把「当前用户权限整包」从**数据来源层**取出来，喂给判定侧（F2 / F5）。
- * - 当前实现 = 同步返回 mock 常量（`permission-catalog.ts` 的授权 + 目录 +
- *   `approval-policy.ts` 的审批策略 + 共用信封）；
- * - 接云端时**只改这一个函数**（换成一次 `GET /api/v1/authorization/assets` +
- *   `GET /api/v1/approval/policy` 的 fetch + 合并），调用方与下游判定**零改动**。
+ * 把「当前用户权限整包」从**统一审批中枢**取出来，喂给判定侧（F2 / F5）。
+ * - 当前实现 = 从审批中枢注册表聚合判定整包（`data/business-approval-data.ts`）：
+ *   授权清单 + 目录四类 + 审批策略全部来自 backend 判定真源注册进中枢的声明；
+ * - 接云端时**只改 `businessDecisionData()` 的数据源**（换成云端 fetch / provider），
+ *   调用方与下游判定**零改动**。
  *
  * ## 形状（wire 即领域，§6.0 原则 3）
  *
@@ -16,10 +16,10 @@
  * 四类 + 审批策略。与 `AuthorizedAssetsDto` / `ApprovalPolicyDto` 的 wire 形状对齐，
  * 判定侧（`decideApproval`）按此入参。
  *
- * ## 为什么是"函数"而不是"常量"
+ * ## 未就绪语义（fail-closed）
  *
- * 语义上是**拉取动作**：未来要在这里做缓存 / revision 比对 / 快照落盘 / 失败降级，
- * 常量形态承载不了这些行为；现在先用纯同步 mock 把调用面定死。
+ * 中枢未就绪 / 判定数据未注册 ⇒ `businessDecisionData()` 抛 `[approval_unavailable]`，
+ * 拉取失败 —— 判定侧不静默放行。
  */
 
 import type {
@@ -31,8 +31,7 @@ import type {
     RevisionStamp,
     ViewDescriptor,
 } from 'dasep-common'
-import { APPROVAL_POLICY, POLICY_REVISION } from './approval-policy.ts'
-import { ASSETS, CONNECTORS, CURRENT_SCOPE, OPERATIONS, VIEWS } from './permission-catalog.ts'
+import { businessDecisionData } from './business-approval-data.ts'
 
 /** 当前用户权限整包（拉取入口的返回形状，云端同构）。 */
 export interface UserPermissionSnapshot {
@@ -52,20 +51,63 @@ export interface UserPermissionSnapshot {
     approvalPolicy: ApprovalPolicyDto
 }
 
+/** `businessDecisionData()` 的入参形状（与聚合整包同构）。 */
+export interface BusinessDecisionInput {
+    readonly assets: readonly AuthorizationEntry[]
+    readonly connectors: readonly ConnectorDescriptor[]
+    readonly views: readonly ViewDescriptor[]
+    readonly operations: readonly OperationDescriptor[]
+    readonly policy: ApprovalPolicyDto
+}
+
 /**
- * 拉取当前用户权限整包（mock 同步版）。
+ * 纯函数：把「判定整包」收敛成用户权限快照。
  *
- * ⚠️ 返回值是**同一份对象模型**的投影，不是独立的数据副本 —— 判定侧只读消费，
- * 不做原地修改（写操作请走各自的 store）。
+ * - `scope` / `revision` **从 policy 推导**（`ApprovalPolicyDto` 已 extends
+ *   `PermissionScope` + `RevisionStamp`：merchantId/departmentId/departmentPath/userId/
+ *   userName/roles/teamIds 与 revision/policyRevision/fetchedAt 一一取自 policy）；
+ * - 消费方（`host/dasep-skill-guard.ts`、`tools/office/kb.ts`）签名不变，零改动。
+ */
+export function userPermissionSnapshotOf(data: BusinessDecisionInput): UserPermissionSnapshot {
+    const policy = data.policy
+    const scope: PermissionScope = {
+        merchantId: policy.merchantId,
+        departmentId: policy.departmentId,
+        departmentPath: policy.departmentPath,
+        userId: policy.userId,
+        userName: policy.userName,
+        roles: policy.roles,
+        teamIds: policy.teamIds,
+    }
+    const revision: RevisionStamp = {
+        revision: policy.revision,
+        policyRevision: policy.policyRevision,
+        fetchedAt: policy.fetchedAt,
+    }
+    return {
+        scope,
+        revision,
+        assets: data.assets,
+        connectors: data.connectors,
+        views: data.views,
+        operations: data.operations,
+        approvalPolicy: policy,
+    }
+}
+
+/**
+ * 拉取当前用户权限整包。
+ *
+ * ⚠️ 中枢未就绪 / 判定数据未注册 ⇒ `businessDecisionData()` 抛错（fail-closed），
+ * 不返回半成品快照。
  */
 export function fetchUserPermissionSnapshot(): UserPermissionSnapshot {
-    return {
-        scope: CURRENT_SCOPE,
-        revision: POLICY_REVISION,
-        assets: ASSETS,
-        connectors: CONNECTORS,
-        views: VIEWS,
-        operations: OPERATIONS,
-        approvalPolicy: APPROVAL_POLICY,
-    }
+    const data = businessDecisionData()
+    return userPermissionSnapshotOf({
+        assets: data.assets,
+        connectors: data.connectors,
+        views: data.views,
+        operations: data.operations,
+        policy: data.policy,
+    })
 }

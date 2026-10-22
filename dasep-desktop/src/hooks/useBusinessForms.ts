@@ -15,7 +15,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LocatedView } from 'dasep-common/permission-approval'
-import { registerFormRefs } from '../components/chat/formRef'
+import { registerFormRefs } from 'dasep-common/chat'
+import { registry } from 'dasep-common/ui'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "dasep-common"
 
@@ -34,21 +35,25 @@ let loader: Promise<Search> | null = null
 
 function loadSearch(): Promise<Search> {
   if (loader === null) {
-    loader = import('../../data/reflect.ts').then((mod) => {
-      const systems = mod.REFLECT_SYSTEMS
-      // 顺手把「表单标题 → 引用元数据」登记进内存表：输入框要把 `#表单名` 画成标签、
-      // 发送时要把同一串编码成 `<mcp>` 块 —— 两处都按标题查这张表（纯内存，不多加载任何东西）。
-      // 放在这里而不是 Composer 里：候选来源只有这一个，登记点也就只有这一个。
-      registerFormRefs(mod.formRefs())
-      // 绑定在这里而不在调用方：数据源只能有一个（左树那棵树），免得两处各绑一份
-      return (keyword: string): readonly LocatedView[] => mod.searchViews(systems, keyword)
-    })
+    loader = loadSources()
     // 失败不留残骸：否则「重试」拿到的还是那个 rejected promise
     loader.catch(() => {
       loader = null
     })
   }
   return loader
+}
+
+/** 从所有注入的 `#` 候选源加载并**合并**（多插件同 `#` 按注入顺序拼接）。 */
+async function loadSources(): Promise<Search> {
+  // `#` 候选源全部由模块装配注入（如 dasep-business 注册 dasep.business.reflect）；
+  // 无注入源时列表为空（全域数映已随模块归位，桌面不再内置数据）。
+  const loaded = await Promise.all(registry.refSources().map((s) => s.load()))
+  // 把所有源的「表单标题 → 引用元数据」登记进内存表：输入框要把 `#表单名` 画成标签、
+  // 发送时要把同一串编码成 `<mcp>` 块 —— 两处都按标题查这张表（纯内存，不多加载任何东西）。
+  registerFormRefs(loaded.flatMap((m) => m.formRefs()))
+  // 检索 = 各源过滤结果的顺序拼接；绑定在这里而不在调用方：数据源由注入决定，免得各处各绑一份
+  return (keyword: string): readonly LocatedView[] => loaded.flatMap((m) => m.search(keyword))
 }
 
 /**

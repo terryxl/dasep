@@ -15,6 +15,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { TableQueryError, listTables, queryTable, resolveTable } from '../data/table-query.ts'
+import { installTestApprovalCenter } from './approval-harness.ts'
+
+// table-query 的判定数据（授权 / 目录）来自审批中枢注册表；装配测试中枢后再跑用例。
+installTestApprovalCenter()
 
 const BALANCE = 'yonyou-prod.subject-balance'
 

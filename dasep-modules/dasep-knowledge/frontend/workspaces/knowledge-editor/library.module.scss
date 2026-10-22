@@ -1,14 +1,16 @@
 /* 资料库页面（右侧工作区，非弹窗）—— 左菜单 + 右工作区 两栏。 */
 
-/* 覆盖 shell.page：占满工作区宽高，横向两栏不滚动、各自内部滚动 */
+/* 资料库页面容器（右侧工作区，非弹窗）—— 两栏，占满工作区，不再依赖壳 layout.module */
 .library {
-  max-width: none;
-  width: 100%;
+  flex: 1;
   min-height: 0;
+  box-sizing: border-box;
   display: flex;
   flex-direction: row;
-  overflow: hidden;
+  max-width: none;
+  width: 100%;
   padding: 0;
+  overflow: hidden;
 }
 
 /* ===== 左侧菜单 ===== */
@@ -366,6 +368,51 @@
   flex-direction: column;
   gap: 2px;
   padding: 2px 0 6px 10px;
+}
+
+/* 空间菜单弹出层（三点菜单）—— 自 layout.sess-menu 迁来，模块不再依赖壳 layout */
+.lb-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 4px;
+  z-index: 500;
+  min-width: 148px;
+  background: var(--work-bg);
+  border: 1px solid var(--white-18);
+  border-radius: 10px;
+  box-shadow:
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 6px var(--black-35),
+    0 14px 34px var(--black-55);
+  padding: 5px;
+}
+.lb-menu-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: 0.12s;
+}
+.lb-menu-item:hover {
+  background: var(--card-2);
+  color: var(--text-strong);
+}
+.lb-menu-item svg {
+  width: 14px;
+  height: 14px;
+}
+.lb-menu-danger {
+  color: var(--red);
+}
+.lb-menu-danger:hover {
+  background: var(--red-soft);
+  color: var(--red);
 }
 
 /* 空间菜单弹出层内条目（面板用左侧工作空间三个点弹层 sess-menu 样式） */

@@ -22,8 +22,8 @@ import {
     deriveFromOpenApiDocument,
 } from 'dasep-common/schema'
 import type { ResourceSpec, SortSpec, UiIntent, ViewConfig } from 'dasep-common/schema'
-import SchemaView from '../../schema-form/SchemaView.tsx'
-import type { ViewActionContext } from '../../schema-form/types.ts'
+import { SchemaView } from 'dasep-component'
+import type { ViewActionContext } from 'dasep-component'
 import { getDefaultLogger } from "dasep-common"
 import styles from '../../styles/schema-preview.module.scss'
 

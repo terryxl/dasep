@@ -1,5 +1,5 @@
 import { Suspense, lazy, useMemo, useRef, useState } from "react";
-import { pendingApprovals, topNav } from "../../data/home";
+import { pendingApprovals } from "../../data/home";
 import { useTaskCenter } from "../store/taskCenterStore.ts";
 import { ICONS, IconMenu } from "dasep-component"
 import shell from "dasep-component/src/styles/layout.module.scss"
@@ -7,25 +7,24 @@ import shell from "dasep-component/src/styles/layout.module.scss"
 /** 任务中心弹层：点开才加载（弹层 + 面板都不进首屏 chunk）。 */
 const TaskCenterPopover = lazy(() => import("./TaskCenterPopover.tsx"));
 
-/** 顶部导航（居中分段胶囊）：业务页签；点击「全域数映」跳全域数映页。
- *  2026-10-16 去掉「首页」项（侧栏/抽屉已有「首页」行）；默认不高亮任何页签
- *  （用户停在首页时这些业务页签都不是当前页）。 */
-function TopbarNav({ onOpenReflect }: { onOpenReflect: () => void }) {
+/** 顶部导航（居中分段胶囊）：业务页签，由 dasep-business 装配后经 registry 注入
+ *  （App 计算 businessNav = registry.workspaces() 的 biz.* workspace）。 */
+function TopbarNav({ businessNav }: { businessNav: { id: string; caption: string; icon?: string; onClick: () => void }[] }) {
   const [active, setActive] = useState("");
   return (
     <div className={shell.tbCenter}>
       <nav className={shell.tbTabs}>
-        {topNav.map((item) => (
+        {businessNav.map((item) => (
           <div
             key={item.id}
             className={active === item.id ? `${shell.tbTab} ${shell.on}` : shell.tbTab}
             onClick={() => {
               setActive(item.id);
-              if (item.id === "favorites") onOpenReflect();
+              item.onClick();
             }}
           >
-            {ICONS[item.icon]}
-            <span>{item.label}</span>
+            {item.icon ? ICONS[item.icon] : null}
+            <span>{item.caption}</span>
           </div>
         ))}
       </nav>
@@ -102,12 +101,12 @@ function TopbarStatus({
 export default function Topbar({
   onMenu,
   onOpenSettings,
-  onOpenReflect,
+  businessNav,
   onOpenChat,
 }: {
   onMenu: () => void;
   onOpenSettings: () => void;
-  onOpenReflect: () => void;
+  businessNav: { id: string; caption: string; icon?: string; onClick: () => void }[];
   onOpenChat: (sessionId: string) => void;
 }) {
   return (
@@ -115,7 +114,7 @@ export default function Topbar({
       <button className={shell.menuBtn} aria-label="菜单" onClick={onMenu}>
         <IconMenu />
       </button>
-      <TopbarNav onOpenReflect={onOpenReflect} />
+      <TopbarNav businessNav={businessNav} />
       <TopbarStatus onOpenSettings={onOpenSettings} onOpenChat={onOpenChat} />
     </header>
   );

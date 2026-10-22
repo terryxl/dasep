@@ -10,7 +10,7 @@ import {
   useSessionList,
 } from "../../store/sessionListStore";
 import { isPlaceholderTitle, sessionDisplayTitle } from "../../store/sessionTitle";
-import { toast } from "../../store/toastStore";
+import { toast } from "dasep-component";
 
 const log = getDefaultLogger("dasep-ui.session-title-bar");
 

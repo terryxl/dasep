@@ -4,7 +4,7 @@
  * 也便于 node 环境做链路验证。
  * 对应 docs/dasep/module-plugin-spec.zh.md §7；类型契约见 bundle.types.ts。
  */
-import type { Bundle, BundleContext, Command, Setting, View, Workspace } from './bundle.types.ts'
+import type { Bundle, BundleContext, Command, RefSource, Setting, View, Workspace } from './bundle.types.ts'
 
 export type EventHandler = (payload: unknown) => void
 
@@ -20,6 +20,7 @@ export class BundleRegistry {
   private _views = new Map<string, View>()
   private _commands = new Map<string, Command>()
   private _settings = new Map<string, Setting>()
+  private _refSources = new Map<string, RefSource>()
   private _listeners = new Map<string, Set<EventHandler>>()
 
   has(id: string): boolean {
@@ -59,6 +60,9 @@ export class BundleRegistry {
       registerSetting: (s: Setting) => {
         this._settings.set(s.id, s)
       },
+      registerRefSource: (s: RefSource) => {
+        this._refSources.set(s.id, s)
+      },
       on: (event: string, handler: (...args: unknown[]) => void) => {
         const set = this._listeners.get(event) ?? new Set<EventHandler>()
         set.add(handler as EventHandler)
@@ -83,6 +87,10 @@ export class BundleRegistry {
     return [...this._settings.values()]
   }
 
+  refSources(): RefSource[] {
+    return [...this._refSources.values()]
+  }
+
   emit(event: string, payload: unknown): void {
     this._listeners.get(event)?.forEach((h) => h(payload))
   }
@@ -92,6 +100,7 @@ export class BundleRegistry {
     this._views.clear()
     this._commands.clear()
     this._settings.clear()
+    this._refSources.clear()
     this._listeners.clear()
   }
 }

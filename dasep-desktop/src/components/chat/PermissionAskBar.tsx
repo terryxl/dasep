@@ -39,7 +39,7 @@ import { requestFocusTool } from "../../store/toolFocusStore";
 import { errorFields } from "../../services/log"
 import { getDefaultLogger } from "dasep-common"
 import type { ApprovalAskView } from "dasep-common";import type { RpcClient } from "../../services/client";
-import { toast } from "../../store/toastStore";
+import { toast } from "dasep-component";
 import {
   setPendingAsks,
   respondApproval,

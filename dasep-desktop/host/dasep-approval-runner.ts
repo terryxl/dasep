@@ -37,10 +37,12 @@ function text(value: unknown): string {
 /**
  * 本地执行器：改内存副本（mock 阶段的数据真源）。
  *
+ * 同时作为审批中枢 `createApprovalCenter` 的 `execute`（本地实现）；接云端只换这一个。
+ *
  * ⚠️ 不做授权/审批复判：能走到这里说明单据已经是 `approved`（审批就是那道闸门）。
  * 再做一次判定反而会出问题 —— 策略若在审批期间变严，会把「人已经批了」的单卡死。
  */
-async function executeLocal(intent: ApprovalWriteIntent): Promise<string> {
+export async function executeLocal(intent: ApprovalWriteIntent): Promise<string> {
     if (intent.op === 'update') {
         const result = updateRow(intent.table, intent.id, intent.patch)
         const lines = result.changed.map((c) => `${c.label} ${text(c.before)} → ${text(c.after)}`)

@@ -8,11 +8,21 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createApprovalTask, parseDuration, buildArgsSummary, hashString } from 'dasep-common'
 import { decideApproval } from 'dasep-common'
-import { APPROVAL_POLICY } from '../data/approval-policy.ts'
-import { fetchUserPermissionSnapshot } from '../data/permission-snapshot.ts'
+import { APPROVAL_POLICY } from '../../dasep-modules/dasep-business/backend/src/approval/approval-policy.ts'
+import { BUSINESS_ASSETS, BUSINESS_CONNECTORS, BUSINESS_OPERATIONS, BUSINESS_VIEWS } from '../../dasep-modules/dasep-business/backend/src/approval/business-catalog.ts'
+import { userPermissionSnapshotOf } from '../data/permission-snapshot.ts'
 import type { ApprovalSubject } from 'dasep-common'
 
 const NOW = Date.parse('2026-10-17T09:00:00.000Z')
+
+// 从 backend 判定真源构造快照（不依赖审批中枢运行时）。
+const SNAP = userPermissionSnapshotOf({
+    assets: BUSINESS_ASSETS,
+    connectors: BUSINESS_CONNECTORS,
+    views: BUSINESS_VIEWS,
+    operations: BUSINESS_OPERATIONS,
+    policy: APPROVAL_POLICY,
+})
 
 /** 判定 → 建单（复用真实 mock 策略，模拟闸门链路）。 */
 function buildFrom(subject: ApprovalSubject, args?: unknown, extra: Record<string, unknown> = {}) {
@@ -21,7 +31,7 @@ function buildFrom(subject: ApprovalSubject, args?: unknown, extra: Record<strin
         ...(args === undefined ? {} : { args }),
         catalog: {
             lookupOperation(toolId) {
-                const op = fetchUserPermissionSnapshot().operations.find((o) => o.toolId === toolId)
+                const op = SNAP.operations.find((o) => o.toolId === toolId)
                 return op === undefined ? undefined : { connectorId: op.connectorId, action: op.action, verb: op.verb, risk: op.risk }
             },
         },

@@ -79,7 +79,7 @@ import {
     writableFieldsOf,
 } from '../data/table-query.ts'
 import type { TableQuery, TableQueryResult, TableUpdateResult } from '../data/table-query.ts'
-import { APPROVAL_POLICY } from '../data/approval-policy.ts'
+import { businessDecisionData } from '../data/business-approval-data.ts'
 import {
     TABLE_DELETE_TOOL,
     TABLE_EXPORT_TOOL,
@@ -311,15 +311,18 @@ async function passWriteGate(input: WriteGateInput, exec: { agent?: unknown } | 
 
     let created
     try {
+        // 建单身份（tenantId/userId/departmentId）取自审批中枢注册声明的策略主体
+        // （不再引桌面 data/approval-policy；中枢未就绪则 fail-closed）。
+        const policy = businessDecisionData().policy
         created = createApprovalTask({
             subject,
             sessionId,
             toolName: decision.toolId,
             taskKind: 'operation.invoke',
             risk: decision.risk,
-            tenantId: APPROVAL_POLICY.merchantId,
-            userId: APPROVAL_POLICY.userId,
-            departmentId: APPROVAL_POLICY.departmentId,
+            tenantId: policy.merchantId,
+            userId: policy.userId,
+            departmentId: policy.departmentId,
             args,
             argsSummary: buildArgsSummary(args),
             business: { type: decision.table, id: input.id, title: decision.title },
@@ -350,9 +353,16 @@ async function passWriteGate(input: WriteGateInput, exec: { agent?: unknown } | 
 
 /** mock 阶段可查的表（写进 description，模型不用猜名字）。 */
 function tableCatalogue(): string {
-    return listTables()
-        .map((t) => `'${t.table}'（${t.title}）`)
-        .join('、')
+    try {
+        // 工具描述在模块加载期就求值：审批中枢此时多半未就绪（fail-closed 抛错）。
+        // 这里吞掉未就绪错误、降级为空目录串 —— 不因此让插件模块加载崩溃；
+        // 真正取数 / 判定时会按 fail-closed 正确报错。
+        return listTables()
+            .map((t) => `'${t.table}'（${t.title}）`)
+            .join('、')
+    } catch {
+        return ''
+    }
 }
 
 const LIST_ACTION: ConnectorAction = {
@@ -485,7 +495,14 @@ const EXPORT_ACTION: ConnectorAction = {
 /** 可写字段目录（只列真有可写字段的表；无契约的表写路径会报 `no_contract`）。 */
 function writableCatalogue(): string {
     const lines: string[] = []
-    for (const t of listTables()) {
+    let tables: readonly { table: string; title: string; system: string }[] = []
+    try {
+        // 同 tableCatalogue：模块加载期中枢未就绪时降级为空，不崩插件加载。
+        tables = listTables()
+    } catch {
+        tables = []
+    }
+    for (const t of tables) {
         try {
             const fields = writableFieldsOf(t.table)
             if (fields.length === 0) continue

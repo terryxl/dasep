@@ -9,12 +9,23 @@ requires:
   - dasep-approval
   - dasep-channel
 backend:
+  # 源码入口（声明用；实际加载编译产物，见 dist/entryFile）
   entry: backend/index.ts
+  # 后端产物：编译后 JS 产物目录 + 入口文件名（装配器 dasep-module-backend 只读取、不写死）
+  dist: backend/dist
+  entryFile: index.js
+  # 后端运行时：nodejs（装配器 import 编译产物并 apply(ctx)）
+  runtime: nodejs
   refs:
     - dasep-connector-core
     - dasep-session
     - dasep-approval
     - dasep-channel
+  rpc:
+    # 模块业务 RPC 通道（走 dasepRPC）：前端 createDshRpc().call('<channel>/business/<method>')
+    # ↔ DSH 进程侧 registerModuleChannel 挂的 /api/<channel>/* 路由。channel 名与
+    # backend/src/business-rpc.ts 的 BUSINESS_CHANNEL 同源。
+    channel: dasep-business
 frontend:
   bundle: frontend/index.ts
   dist: frontend/dist
@@ -30,8 +41,7 @@ frontend:
     - { id: biz.risk-control, caption: 交叉风控,     module: business }
     - { id: biz.pre-audit,    caption: 单据预审,     module: business }
     - { id: biz.process,      caption: 流程治理,     module: business }
-  views:
-    - { id: biz.menu, title: 企业业务, position: left }
+  # 业务入口由顶部导航（registry.workspaces() 的 biz.*）承载，不再注册侧栏 left 菜单（biz.menu 已删）。
 presets:
   default: true
   submodules:

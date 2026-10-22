@@ -84,7 +84,16 @@ export function registerModuleChannel(
   channel: string,
   methods: ModuleRpcMethods,
 ): () => void {
-  const log = () => ctx.dasepLogger ?? getDefaultLogger(`dasep-${channel}`)
+  // cordis 的 ctx 是 Proxy：未声明 `dasepLogger` 注入时，访问 `ctx.dasepLogger` 会抛
+  // "cannot get property ... without inject"，导致挂载直接崩（见审批中枢激活失败）。
+  // 这里兜底：拿不到就回退进程级默认 logger，不影响 RPC 挂载。
+  const log = () => {
+    try {
+      return ctx.dasepLogger ?? getDefaultLogger(`dasep-${channel}`)
+    } catch {
+      return getDefaultLogger(`dasep-${channel}`)
+    }
+  }
   const routePath = `/api/${channel}`
 
   // 响应信封与官方完全一致：result = { ok:true, value } | { ok:false, error:{code,message,details} }

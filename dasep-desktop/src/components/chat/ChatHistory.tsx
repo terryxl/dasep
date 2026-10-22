@@ -25,18 +25,18 @@ import type { MessageMetaRow } from "dasep-common";
 import { getModelSelection } from "../../store/modelStore.ts";
 import { errorFields } from "../../services/log.ts"
 import { getDefaultLogger } from "dasep-common"
-import { quoteDisplayLabel, splitQuotes, type QuoteInfo, type QuoteRef } from "./quoteCodec";
+import { quoteDisplayLabel, splitQuotes, type QuoteInfo, type QuoteRef } from "dasep-common/chat";
 // 输入框 `#` 选中的业务系统表单：提交时编码成 `<mcp>` 块，这里拆出来渲染成一枚标签。
-import { splitFormRefs, stripFormRefs } from "./formRef";
+import { splitFormRefs, stripFormRefs } from "dasep-common/chat";
 // 复制时把表单标签还原成人话 `#表单名`（与输入框草稿同语法；含空白的标题要带引号）
-import { formatViewRef } from "./hash-menu.model";
+import { formatViewRef } from "dasep-common/chat";
 // `@路径` 引用行 = 「附件」形态（`@` + 可访问的文件）：展示时从正文里拆出来，
 // 与上传附件同排显示（见下方的 UserAttachmentList），不再铺成正文文字。
 import { splitFileRefs } from "./at-menu.model";
 import { useProcessDisplayMode, type ProcessDisplayMode } from "../../store/thinkingChainStore";
-import { toast } from "../../store/toastStore";
+import { toast } from "dasep-component";
 // 外部引用卡「回到数据源头」：只要从 `<quote data>` 里能解出定位码就把卡片做成可点的
-import { locateRequestOf } from "../../store/reflectLocate";
+import { locateRequestOf } from "dasep-component";
 import { getSessionListSnapshot, subscribeSessionList } from "../../store/sessionListStore";
 import type { MessageSelection, SelectionMode } from "./message-selection/useMessageSelection";
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";

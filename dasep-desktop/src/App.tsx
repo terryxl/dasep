@@ -9,14 +9,13 @@ import Chat from "./pages/Chat";
 import SchemaPreview from "./pages/schema-preview/SchemaPreview";
 import WorkspaceExplorer from "./components/workspace/WorkspaceExplorer";
 import SettingsModal from "./components/setting/SettingsModal";
-import Toaster from "./components/Toaster";
+import { Toaster, registerBusinessHost } from "dasep-component";
 import { settingsMenu } from "./components/setting/settingsMenu";
 import { setActiveSession } from "./store/sessionActivityStore";
 import { getDefaultLogger } from "dasep-common"
 
 // 主页面懒加载：只在切到对应页面时才加载代码 chunk。
 const Market = lazy(() => import("./pages/market/Market"));
-const Reflect = lazy(() => import("./pages/reflect/Reflect"));
 
 const log = getDefaultLogger("dasep-ui.navigation");
 
@@ -101,6 +100,19 @@ export default function App() {
     });
   };
 
+  // 通用宿主桥注入：业务 / 三方模块（全域数映等）经 dasep-component `getBusinessHost()`
+  // 拿 openChat + currentSessionId，实现「模块 ↔ 聊天输入框互动」（引用提问 → 回当前会话 / 新建）。
+  // 会话切换时重注册（currentSessionId 读最新 session；注册幂等）。
+  useEffect(() => {
+    registerBusinessHost({
+      rpc: {
+        openChat,
+        currentSessionId: () => session,
+        tableQuery: async () => ({ rows: [] }), // 业务表 RPC 就绪后转发真实结果
+      },
+    });
+  }, [session, openChat]);
+
   // 点侧栏「工作空间」箭头：未打开时打开浮层；仅在「不在聊天窗口」时才跳转到新的聊天窗口。
   // 已经处于聊天窗口时不跳转（保留当前会话），只展开浮层。已打开时收起浮层。
   const toggleExplorer = () => {
@@ -130,7 +142,8 @@ export default function App() {
 
   const openMarket = () => setPage("market");
 
-  const openReflect = () => setPage("reflect");
+  // 全域数映由 dasep-business 的 biz.overview workspace 提供；跳转 = 打开该 workspace。
+  const openReflect = () => setPage("biz.overview");
 
   // 打开设置弹窗；page 省略 = 默认页（通用）。模型选择器「配置自定义模型」传 "model"。
   // 兜底：DOM onClick 若直接挂载本函数，会把 MouseEvent 当首个实参传进来；
@@ -156,6 +169,12 @@ export default function App() {
     });
   const moduleWs = registry.workspaces().find((w) => w.id === page);
 
+  // 顶部业务导航：dasep-business 装配后注入 6 个 biz.* workspace，顶栏动态渲染。
+  const businessNav: { id: string; caption: string; icon?: string; onClick: () => void }[] = registry
+    .workspaces()
+    .filter((w) => w.module === "business")
+    .map((w) => ({ id: w.id, caption: w.caption, icon: w.icon, onClick: () => setPage(w.id) }));
+
   // 预览台：只渲染视图本体，不套 Layout（避免无关依赖，也便于单独静态化）
   if (hash === "#/schema-preview") return <SchemaPreview />;
 
@@ -172,7 +191,7 @@ export default function App() {
         onOpenExplorer={toggleExplorer}
         onOpenHome={openHome}
         onOpenMarket={openMarket}
-        onOpenReflect={openReflect}
+        businessNav={businessNav}
         currentSessionId={session}
         onOpenNewSession={() => openChat()}
         moduleNav={moduleNav}
@@ -187,11 +206,6 @@ export default function App() {
             />
           ) : page === "market" ? (
             <Market />
-          ) : page === "reflect" ? (
-            // 「引用提问」的落点：**优先回当前聊天窗口**（`currentChatSession` = App 记着的那个
-            // 会话；`null` = 本来就是新建会话窗口）。从聊天里的「数据引用」图标跳过来的那次
-            // 由 Reflect 自己用定位载荷里的来源会话覆盖（见 store/reflectLocate.ts）。
-            <Reflect onOpenChat={openChat} currentChatSession={session} />
           ) : moduleWs ? (
             <ModuleWorkspace ws={moduleWs} />
           ) : (

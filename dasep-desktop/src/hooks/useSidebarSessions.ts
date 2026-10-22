@@ -18,7 +18,7 @@ import {
 } from "../store/sessionListStore";
 import { sessionDisplayTitle } from "../store/sessionTitle";
 import { resolveSessionRowState, useSessionActivity } from "../store/sessionActivityStore";
-import { toast } from "../store/toastStore";
+import { toast } from "dasep-component";
 
 /**
  * 侧栏会话（聊天窗口）的**数据 + 动作**共享层。

@@ -16,7 +16,7 @@ import { extractClipboardFiles } from "../lib/clipboardFiles.ts";
 import { canReadLocalFiles, filesFromPaths } from "../lib/nativeFilePicker.ts";
 import { errorFields } from "../services/log.ts"
 import { getDefaultLogger } from "dasep-common"
-import { toast } from "../store/toastStore.ts";
+import { toast } from "dasep-component";
 
 const log = getDefaultLogger("dasep-ui.composer-paste");
 

@@ -23,9 +23,9 @@ import {
   type AtCandidate,
 } from "./at-menu.model";
 // `#` 检索业务系统表单：触发识别与引用文本（数据源见 hooks/useBusinessForms）
-import { activeHashToken, formatViewRef, type ActiveHashToken } from "./hash-menu.model";
+import { activeHashToken, formatViewRef, type ActiveHashToken } from "dasep-common/chat";
 // 已选中的 `#表单名` → 输入框里的标签底色（发送时同一份区间交给 pages/Chat 编码成 `<mcp>`）
-import { findFormRefSpans, findSlashSpans } from "./formRef";
+import { findFormRefSpans, findSlashSpans } from "dasep-common/chat";
 import type { LocatedView } from "dasep-common/permission-approval";
 import type { SlashItem } from "../../hooks/useSlashCommands";
 import { useComposerPaste } from "../../hooks/useComposerPaste";

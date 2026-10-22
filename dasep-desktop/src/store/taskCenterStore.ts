@@ -25,7 +25,7 @@ import type {
   TaskUsageView,
 } from "../services/types.ts";
 import type { ApprovalAskView, ApprovalEffectResult, ApprovalTask } from "dasep-common";
-import { bumpTableData } from "./tableData.ts";
+import { bumpTableData } from "dasep-component";
 
 /**
  * 本模块 scope（前端日志经 `dasep/log/write` 落盘，scope 决定归属 —— 见 docs/dasep/log.zh.md §7.2）。

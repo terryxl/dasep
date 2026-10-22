@@ -2,25 +2,8 @@
 
 export type TagType = "write" | "conn" | "export" | "skill";
 
-export interface TopNavItem {
-  id: string;
-  label: string;
-  icon: string;
-}
-
-/** 顶部主导航（8 项），icon 对应 components/icons.tsx 的 ICONS 键。
- *  2026-10-16 去掉「首页」项：桌面侧栏与移动端抽屉都已有「首页」导航行，
- *  顶栏这一段只留业务页签（默认不高亮任何一项）。 */
-export const topNav: TopNavItem[] = [
-  { id: "favorites", label: "全域数映", icon: "bookmark" },
-  { id: "approval", label: "业务审批", icon: "shield" },
-  { id: "form", label: "业务辅助填报", icon: "filetext" },
-  { id: "risk", label: "交叉风控", icon: "activity" },
-  { id: "workflow", label: "工作流编排", icon: "merge" },
-  { id: "precheck", label: "单据预审", icon: "filecheck" },
-  { id: "governance", label: "流程治理", icon: "sliders" },
-  { id: "auth", label: "我的授权", icon: "key" },
-];
+// 顶部业务导航已迁 dasep-business：桌面顶栏从 registry.workspaces()（module=business）
+// 取 biz.* workspace 动态渲染，不再内置 topNav。
 
 /** 顶栏右侧杂项（mock 数字）。 */
 export const pendingApprovals = 3;

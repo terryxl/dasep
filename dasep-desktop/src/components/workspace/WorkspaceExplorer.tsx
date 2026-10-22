@@ -18,7 +18,7 @@ import {
 } from "../../store/sessionListStore";
 import { sessionDisplayTitle } from "../../store/sessionTitle";
 import { resolveSessionRowState, useSessionActivity } from "../../store/sessionActivityStore";
-import { toast } from "../../store/toastStore";
+import { toast } from "dasep-component";
 
 const log = getDefaultLogger("dasep-ui.workspace-explorer");
 

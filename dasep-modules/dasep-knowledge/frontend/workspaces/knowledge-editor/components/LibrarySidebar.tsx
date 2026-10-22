@@ -10,7 +10,6 @@ import {
   LIB_NAV,
   type LibActive,
 } from "../data/library";
-import shell from "dasep-component/src/styles/layout.module.scss"
 import styles from "../library.module.scss";
 
 const log = getDefaultLogger("dasep-ui.library");
@@ -107,7 +106,7 @@ function SideDotsMenu({
       {open && (
         <div
           ref={popupRef}
-          className={shell.sessMenu}
+          className={styles.lbMenu}
           style={{ width, ...popupStyle }}
           role="menu"
           aria-label={`${label} 菜单`}
@@ -117,9 +116,9 @@ function SideDotsMenu({
               key={it.id}
               role="menuitem"
               className={[
-                shell.sessMenuItem,
+                styles.lbMenuItem,
                 styles.lbMenuRow,
-                it.danger ? shell.danger : "",
+                it.danger ? styles.lbMenuDanger : "",
               ]
                 .filter(Boolean)
                 .join(" ")}
@@ -140,7 +139,7 @@ function SideDotsMenu({
                     <div
                       key={s.id}
                       role="menuitem"
-                      className={shell.sessMenuItem}
+                      className={styles.lbMenuItem}
                       onClick={(e) => {
                         e.stopPropagation();
                         act(s.id);

@@ -45,17 +45,12 @@ import type { ApprovalCatalogLookup, AuthorizationEntry, ToolExecutionVerdict } 
 import type { ViewDescriptor } from 'dasep-common'
 import { maskValue } from 'dasep-common/schema'
 import type { EnumOption, FieldSpec, FieldType, MaskKind, ResourceSpec } from 'dasep-common/schema'
-import {
-    ASSETS,
-    ASSETS_REVISION,
-    OPERATIONS,
-    businessOfViewId,
-    specOfViewId,
-    viewOfBusiness,
-    VIEWS,
-} from './permission-catalog.ts'
-import { APPROVAL_POLICY } from './approval-policy.ts'
-import type { FlatView } from './permission-catalog.ts'
+// 判定数据（授权 / 策略 / 目录）一律经统一审批中枢惰性取数（data/business-approval-data.ts）；
+// 结构反查（viewId ↔ 业务 ↔ 种子）来自结构投影（data/business-forms.ts）。
+import { businessDecisionData } from './business-approval-data.ts'
+import type { BusinessDecisionData } from './business-approval-data.ts'
+import { businessOfViewId, specOfViewId, viewOfBusiness } from './business-forms.ts'
+import type { FlatView } from './business-forms.ts'
 
 /** 一行的形状（字段名 → 值）。与上游 item 完全同构。 */
 export type TableRow = Readonly<Record<string, unknown>>
@@ -159,10 +154,7 @@ export class TableQueryError extends Error {
     }
 }
 
-/* ── 授权：一次求值，与页面共用同一份清单 ────────────────────────────────── */
-
-/** 与 `data/reflect.ts#EVALUATED` 同源同版（`ASSETS` 是当前用户的授权清单）。 */
-const EVALUATED = evalAssets(ASSETS)
+/* ── 授权：每次判定时惰性求值（中枢运行时才就绪，骨架期不缓存）───────────── */
 
 /**
  * 判「这张表的 list 能力能不能读」。
@@ -171,18 +163,20 @@ const EVALUATED = evalAssets(ASSETS)
  * - 与 `execution-eval.ts#authorizedFor` 的 fail-closed 口径一致（没配置就是拒）。
  *
  * 审批（要不要建单）**不在这里**：本模块只回答「有没有权限拿数」，
- * 「要不要人批」由宿主闸门按 `toolId` 走 `decideApproval`（见 `data/approval-policy.ts`）。
+ * 「要不要人批」由宿主闸门按 `toolId` 走 `decideApproval`（策略来自审批中枢）。
  */
-function authorizedOrThrow(toolId: string, connectorId: string): AuthorizationEntry {
-    if (EVALUATED.connectorDenied.has(connectorId)) {
+function authorizedOrThrow(located: LocatedView): AuthorizationEntry {
+    const toolId = `${located.table}.list`
+    const evaluated = evalAssets(located.data.assets)
+    if (evaluated.connectorDenied.has(located.connectorId)) {
         throw new TableQueryError(
             'connector_denied',
-            `业务系统「${connectorId}」已被停用（连接器级拒绝），无法查询。`,
+            `业务系统「${located.connectorId}」已被停用（连接器级拒绝），无法查询。`,
         )
     }
-    const entry = EVALUATED.entryOf.get(toolId)
-    const denied = EVALUATED.denied.has(toolId)
-    if (entry === undefined || denied || !EVALUATED.allowed.has(toolId)) {
+    const entry = evaluated.entryOf.get(toolId)
+    const denied = evaluated.denied.has(toolId)
+    if (entry === undefined || denied || !evaluated.allowed.has(toolId)) {
         throw new TableQueryError(
             'unauthorized',
             `当前账号没有「${toolId}」的读取授权（未配置或已拒绝），不能查询该表。`,
@@ -226,6 +220,8 @@ interface LocatedView {
     readonly connectorId: string
     readonly title: string
     readonly view: ViewDescriptor
+    /** 本次解析时从审批中枢取到的判定整包（未就绪则 locateView 已抛错 fail-closed）。 */
+    readonly data: BusinessDecisionData
 }
 
 function locateView(table: string): LocatedView {
@@ -233,19 +229,21 @@ function locateView(table: string): LocatedView {
     if (name === '') {
         throw new TableQueryError('unknown_table', 'table 参数为空。请从 <mcp> 块的 table 属性取值。')
     }
+    // 判定数据惰性取数：中枢未就绪则抛错（fail-closed），读路径同样失败（预期语义）。
+    const data = businessDecisionData()
     const toolId = `${name}.list`
-    const op = OPERATIONS.find((o) => o.toolId === toolId)
+    const op = data.operations.find((o) => o.toolId === toolId)
     if (op === undefined) {
         throw new TableQueryError(
             'unknown_table',
             `没有名为「${name}」的业务表。table 必须取自 <mcp> 块的 table 属性（形如 'yonyou-prod.subject-balance'），不要自己拼。`,
         )
     }
-    const view = VIEWS.find((v) => v.bindings.some((b) => b.toolId === toolId))
+    const view = data.views.find((v) => v.bindings.some((b) => b.toolId === toolId))
     if (view === undefined) {
         throw new TableQueryError('unknown_table', `业务表「${name}」没有 list 能力，不能查询。`)
     }
-    return { table: name, connectorId: op.connectorId, title: view.title, view }
+    return { table: name, connectorId: op.connectorId, title: view.title, view, data }
 }
 
 /** 取字段契约（**判权之后**才调用；没有契约就明确报 `no_contract`）。 */
@@ -274,7 +272,7 @@ export function resolveTable(table: string): ResolvedTable {
     const located = locateView(table)
     // ★ 授权先判、契约后取：未授权的表不该因为「有没有字段契约」给出不同错误
     //   （否则错误码本身就成了"这张表有没有契约"的探针）。
-    const entry = authorizedOrThrow(`${located.table}.list`, located.connectorId)
+    const entry = authorizedOrThrow(located)
     const { seed, spec } = contractOf(located)
     const hidden = new Set(seed.fieldPolicy?.hidden ?? [])
     const fields = spec.fields.filter((f) => isFlat(f) && !hidden.has(f.name))
@@ -559,8 +557,9 @@ export function queryTable(table: string, query: TableQuery = {}): TableQueryRes
  * 调用方（工具描述、提示词）不动。
  */
 export function listTables(): readonly { table: string; title: string; system: string }[] {
+    const data = businessDecisionData()
     const out: { table: string; title: string; system: string }[] = []
-    for (const view of VIEWS) {
+    for (const view of data.views) {
         if (specOfViewId(view.viewId) === undefined) continue
         const binding = view.bindings.find((b) => b.capability === 'list')
         if (binding === undefined) continue
@@ -574,28 +573,6 @@ export function listTables(): readonly { table: string; title: string; system: s
 /** 写操作类型。与 `CapabilityKind` 的写类子集同字面量（`toolId` 直接拼得上）。 */
 export type TableWriteOp = 'update' | 'delete'
 
-/** 授权读面（与页面 / 读路径同一份 `ASSETS`，只构造一次）。 */
-const AUTH = createAuthorizationAccess(ASSETS, ASSETS_REVISION)
-
-/**
- * operation 目录反查（L4 的 `verb` / `risk` 来源）。
- *
- * 就是 `permission-catalog.ts#OPERATIONS` 那一份 —— 不另建表：
- * 同一张表单的「读能不能过」与「写要不要批」必须看同一个目录，否则两套账必然漂移。
- */
-const CATALOG: ApprovalCatalogLookup = {
-    lookupOperation: (toolId) => {
-        const op = OPERATIONS.find((o) => o.toolId === toolId)
-        if (op === undefined) return undefined
-        return {
-            connectorId: op.connectorId,
-            action: op.toolId.slice(op.connectorId.length + 1),
-            verb: op.verb,
-            risk: op.risk,
-        }
-    },
-}
-
 /** 一次写操作的联合判定结果（「有没有权限」× 「要不要人批」）。 */
 export interface TableWriteDecision {
     readonly table: string
@@ -605,7 +582,7 @@ export interface TableWriteDecision {
     readonly title: string
     /**
      * 目录里这个动作的风险等级（建单要写进 `ApprovalTask.risk`）。
-     * 取值就是 `OPERATIONS` 的 `risk` —— 写类缺省 `'high'`，不在这里另立规则。
+     * 取值就是中枢注册声明的 `risk` —— 写类缺省 `'high'`，不在这里另立规则。
      */
     readonly risk: 'low' | 'medium' | 'high'
     readonly verdict: ToolExecutionVerdict
@@ -619,17 +596,21 @@ export interface TableWriteDecision {
  *    这正是「科目余额表没有 delete 能力 ⇒ 删除直接拒」的机制来源，不需要特判）；
  * 2. **要不要人批**：有权限才进审批判定（写类在目录里自动 `risk='high'` ⇒ r5 命中 `approve`）。
  *
+ * 判定数据（assets / operations / policy / revision）全部在调用时从审批中枢惰性取数。
+ *
  * 调用方（宿主工具）按返回值分派：`unauthorized` → 直接拒；`approve` → 建单挂起；
  * `pass` → 执行。**本函数绝不静默放行**。
  */
 export function judgeTableWrite(table: string, op: TableWriteOp): TableWriteDecision {
     const located = locateView(table)
+    const data = located.data
     const toolId = `${located.table}.${op}`
-    const risk = OPERATIONS.find((o) => o.toolId === toolId)?.risk ?? 'high'
+    const risk = data.operations.find((o) => o.toolId === toolId)?.risk ?? 'high'
 
     // 连接器级一票否决：与读路径同口径（`authorizedFor` 只看 operation 条目，
     // 连接器被停用这件事由清单的 `connectorDenied` 表达 —— 两条路径必须一致）。
-    if (EVALUATED.connectorDenied.has(located.connectorId)) {
+    const evaluated = evalAssets(data.assets)
+    if (evaluated.connectorDenied.has(located.connectorId)) {
         return {
             table: located.table,
             op,
@@ -644,14 +625,30 @@ export function judgeTableWrite(table: string, op: TableWriteOp): TableWriteDeci
         }
     }
 
+    // operation 目录反查（L4 的 verb / risk 来源）：同一张表单的「读能不能过」与
+    // 「写要不要批」必须看同一个目录（来自中枢注册声明），否则两套账必然漂移。
+    const auth = createAuthorizationAccess(data.assets, data.revision)
+    const catalog: ApprovalCatalogLookup = {
+        lookupOperation: (tid) => {
+            const found = data.operations.find((o) => o.toolId === tid)
+            if (found === undefined) return undefined
+            return {
+                connectorId: found.connectorId,
+                action: found.toolId.slice(found.connectorId.length + 1),
+                verb: found.verb,
+                risk: found.risk,
+            }
+        },
+    }
+
     const verdict = decideToolExecution({
-        policy: APPROVAL_POLICY,
-        auth: AUTH,
-        entries: ASSETS,
+        policy: data.policy,
+        auth,
+        entries: data.assets,
         subject: { kind: 'operation', toolId },
         // L3 参数级判据（如 `rows|gte:…`）用得到；这里给的是写操作的稳定入参形状
         args: { table: located.table, op },
-        catalog: CATALOG,
+        catalog,
     })
     return { table: located.table, op, toolId, title: located.title, risk, verdict }
 }

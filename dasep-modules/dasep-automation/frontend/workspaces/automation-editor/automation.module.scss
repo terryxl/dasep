@@ -1,11 +1,16 @@
 /* 自动化页面（右侧工作区，非弹窗）—— 空态 / 列表 / 编辑弹层。 */
 
-/* 覆盖 shell.page：占满工作区宽高，纵向滚动 */
+/* 自动化页面容器（右侧工作区，非弹窗）—— 全宽、纵向滚动；不再依赖壳 layout.module */
 .au-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
   max-width: none;
   width: 100%;
+  padding: 20px 24px 40px;
   overflow-y: auto;
-  min-height: 0;
 }
 
 /* ===== 空态：居中大闹钟 + 标题 + 话术 + 按钮 + 三条特性 ===== */
@@ -115,13 +120,15 @@
   color: var(--text-3);
 }
 
-/* ===== 列表态：头部 + 右上角创建按钮 ===== */
+/* ===== 列表态：头部 + 右上角创建按钮；底部横线与列表隔开 ===== */
 .au-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
 }
 .au-title {
   font-size: 15px;

@@ -22,6 +22,13 @@ export default function AiSidebarNav({
     onOpenChat();
   };
 
+  /** 模块菜单图标：按标题给常用业务模块配语义化图标，其余回落通用箭头。 */
+  const moduleIcon = (title: string) => {
+    if (title.includes("自动化")) return ICONS["db"];
+    if (title.includes("资料库")) return ICONS["book"];
+    return ICONS["arrow"];
+  };
+
   return (
     <>
       <div className={shell.navSep} />
@@ -51,7 +58,7 @@ export default function AiSidebarNav({
           className={m.active ? `${shell.navItem} ${shell.active}` : shell.navItem}
           onClick={m.onClick}
         >
-          {ICONS["arrow"]}
+          {moduleIcon(m.title)}
           {m.title}
         </div>
       ))}

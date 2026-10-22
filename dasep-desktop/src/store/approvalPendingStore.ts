@@ -19,7 +19,7 @@ import type { ApprovalAskView } from "dasep-common";
 import type { RpcClient } from "../services/client";
 import { errorFields } from "../services/log"
 import { getDefaultLogger } from "dasep-common"
-import { toast } from "./toastStore";
+import { toast } from "dasep-component";
 
 const log = getDefaultLogger("dasep-ui.approval-pending");
 

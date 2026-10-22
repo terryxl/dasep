@@ -15,7 +15,7 @@ export default function Layout({
   onOpenExplorer,
   onOpenHome,
   onOpenMarket,
-  onOpenReflect,
+  businessNav,
   moduleNav,
   currentSessionId,
   onOpenNewSession,
@@ -26,7 +26,7 @@ export default function Layout({
   onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
-  onOpenReflect: () => void;
+  businessNav: { id: string; caption: string; onClick: () => void }[];
   moduleNav: ModuleNavItem[];
   currentSessionId: string | null;
   onOpenNewSession: () => void;
@@ -58,7 +58,7 @@ export default function Layout({
         <Topbar
           onMenu={() => setDrawerOpen(true)}
           onOpenSettings={onOpenSettings}
-          onOpenReflect={onOpenReflect}
+          businessNav={businessNav}
           onOpenChat={onOpenChat}
         />
         {children}

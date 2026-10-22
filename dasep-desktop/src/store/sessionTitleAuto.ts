@@ -24,8 +24,8 @@ import { getDefaultLogger } from "dasep-common"
 import { getModelSelection } from "./modelStore";
 import { getSessionListSnapshot, setSessionLocallyTitle } from "./sessionListStore";
 import { isPlaceholderTitle } from "./sessionTitle";
-import { stripQuote } from "../components/chat/quoteCodec";
-import { stripFormRefs } from "../components/chat/formRef";
+import { stripQuote } from "dasep-common/chat";
+import { stripFormRefs } from "dasep-common/chat";
 
 const log = getDefaultLogger("dasep-ui.session-title-auto");
 

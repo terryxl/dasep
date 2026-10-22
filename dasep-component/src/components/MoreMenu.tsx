@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import shell from "../styles/layout.module.scss"
+import menu from "../styles/menu.module.scss"
 
 export interface MoreMenuItem {
   key: string;
@@ -112,7 +112,7 @@ export default function MoreMenu({
     createPortal(
       <div
         ref={menuRef}
-        className={[shell.sessMenu, className].filter(Boolean).join(" ")}
+        className={[menu.sessMenu, className].filter(Boolean).join(" ")}
         style={{ ...fixedStyle, ...style }}
         data-more-menu
         onClick={(e) => e.stopPropagation()}
@@ -120,7 +120,7 @@ export default function MoreMenu({
         {items.map((it) => (
           <div
             key={it.key}
-            className={it.danger ? `${shell.sessMenuItem} ${shell.danger}` : shell.sessMenuItem}
+            className={it.danger ? `${menu.sessMenuItem} ${menu.danger}` : menu.sessMenuItem}
             data-active={it.active ? "true" : undefined}
             data-disabled={it.disabled ? "true" : undefined}
             data-tip={it.tip || undefined}
@@ -136,7 +136,7 @@ export default function MoreMenu({
   ) : (
     <div
       ref={menuRef}
-      className={[shell.sessMenu, className].filter(Boolean).join(" ")}
+      className={[menu.sessMenu, className].filter(Boolean).join(" ")}
       style={style}
       data-more-menu
       onClick={(e) => e.stopPropagation()}
@@ -144,7 +144,7 @@ export default function MoreMenu({
       {items.map((it) => (
         <div
           key={it.key}
-          className={it.danger ? `${shell.sessMenuItem} ${shell.danger}` : shell.sessMenuItem}
+          className={it.danger ? `${menu.sessMenuItem} ${menu.danger}` : menu.sessMenuItem}
           data-active={it.active ? "true" : undefined}
           data-disabled={it.disabled ? "true" : undefined}
           data-tip={it.tip || undefined}

@@ -13,6 +13,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { TableQueryError, deleteRow, judgeTableWrite, queryTable, updateRow, writableFieldsOf } from '../data/table-query.ts'
+import { installTestApprovalCenter } from './approval-harness.ts'
+
+// judgeTableWrite 的判定数据（授权 / 策略 / 目录）来自审批中枢注册表；装配测试中枢后再跑用例。
+installTestApprovalCenter()
 
 const BAL = 'yonyou-prod.subject-balance'
 
