@@ -195,7 +195,7 @@
   height: 11px;
 }
 
-/* 顶层菜单项（最近 / 本地产物 / 我的偏好） */
+/* 顶层菜单项（最近 / 本地产物） */
 .lb-nav {
   display: flex;
   flex-direction: column;
@@ -248,54 +248,7 @@
   text-overflow: ellipsis;
 }
 
-/* 「我的偏好」行：主选择按钮 + 右侧三个点 */
-.lb-pref-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  border-radius: 9px;
-}
-.lb-pref-row:hover {
-  background: var(--white-07);
-}
-.lb-pref-row.lb-nav-item-on:hover {
-  background: var(--brand-16);
-}
-.lb-pref-sel {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 4px 8px 9px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-size: 12.5px;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.lb-pref-sel .lb-nav-ic {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-}
-.lb-pref-sel .lb-nav-ic svg {
-  width: 15px;
-  height: 15px;
-}
-.lb-pref-sel .lb-nav-text {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* 三个点（我的偏好常显、空间分组 hover 显示） */
+/* 三个点（空间分组 hover 显示） */
 .lb-dots {
   flex: 0 0 auto;
   display: inline-flex;
@@ -320,8 +273,6 @@
   width: 14px;
   height: 14px;
 }
-.lb-dots-visible,
-.lb-pref-row:hover .lb-dots,
 .lb-group-row:hover .lb-dots,
 .lb-space-row:hover .lb-dots,
 .lb-space-file:hover .lb-dots,

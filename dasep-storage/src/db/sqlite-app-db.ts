@@ -30,6 +30,9 @@ export class SqliteAppDb implements IAppDb {
         const db = new DatabaseSync(this.dbPath)
         db.exec('PRAGMA journal_mode = WAL')
         db.exec('PRAGMA foreign_keys = ON')
+        // 同库多连接（每插件一连接）并发写 WAL 时，写锁被别的连接暂占会抛 SQLITE_BUSY；
+        // busy_timeout 让写自动等待锁释放，而不是立即失败。单位 ms。
+        db.exec('PRAGMA busy_timeout = 5000')
         this.db = db
     }
 

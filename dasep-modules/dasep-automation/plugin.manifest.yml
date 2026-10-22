@@ -8,11 +8,25 @@ requires:
   - dasep-session
   - dasep-notify
 backend:
+  # 源码入口（声明用；实际加载编译产物，见 dist/entryFile）
   entry: backend/index.ts
+  # 后端产物（与 frontend.dist/entry 对称）：编译后 JS 产物目录 + 入口文件名。
+  # 产物路径由本清单声明，装配器（dasep-module-backend）只读取、不写死。
+  dist: backend/dist
+  entryFile: index.js
+  # 后端运行时：nodejs（装配器 import 编译产物并 apply(ctx)）。
+  # python 等其他运行时由各自的 sidecar 装配器处理，本装配器遇非 nodejs 跳过。
+  runtime: nodejs
   refs:
     - dasep-workflow
     - dasep-session
     - dasep-notify
+  rpc:
+    # ★ 模块业务 RPC 通道（走 dasepRPC，非 DSH 官方 @Remote）：前端
+    #   createDshRpc().call('<channel>/automation/<method>') ↔ DSH 进程侧
+    #   registerModuleChannel 挂的 /api/<channel>/* 路由。channel 名与
+    #   backend/src/automation-rpc.ts 的 AUTOMATION_CHANNEL 同源。
+    channel: dasep-automation
 frontend:
   bundle: frontend/index.ts
   dist: frontend/dist

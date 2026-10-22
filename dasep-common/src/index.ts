@@ -60,3 +60,6 @@ export * from './network/index.ts'
 
 // ---------- 功能模块插件契约：前后端一体化清单 / ModuleRegistry / 前端 Bundle ----------
 export * from './module/index.ts'
+
+// ---------- 通用 unary RPC 客户端（浏览器安全，任何 channel 通用）----------
+export * from './rpc/index.ts'

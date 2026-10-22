@@ -1,7 +1,7 @@
 /**
  * dasep-approval-store —— 业务审核单存储（DSH 进程侧装配，cordis 插件）。
  *
- * 职责：打开**应用业务库**（`~/.dasep/storage/vector.db`，与本地向量库**同文件**，
+ * 职责：打开**应用业务库**（`~/.dasep/storage/dasep.db`，与本地向量库**同文件**，
  * `dasep-common` 的 `getDbRoot()` 可随「全局数据根目录」设置移动），幂等建
  * `dasep_approval_task` 表，创建并持有 `IApprovalTaskStore` 单例 —— **不挂 RPC**
  * （查询/回应的入口走 dasep-tools 通道 `approval/ticket-list`，前端统一
@@ -39,11 +39,11 @@ const WHERE = { file: 'dasep-desktop/host/dasep-approval-store.ts', fn: 'apply' 
 const log = () => getDefaultLogger('dasep-approval-store')
 
 /**
- * 应用业务库路径：`~/.dasep/storage/vector.db`（与本地向量库同文件）。
+ * 应用业务库路径：`~/.dasep/storage/dasep.db`（与本地向量库同文件）。
  * 随「全局数据根目录」设置移动（`getDbRoot()` = `dirOf('db')`）。
  */
 function resolveDbPath(): string {
-    return join(getDbRoot(), 'vector.db')
+    return join(getDbRoot(), 'dasep.db')
 }
 
 /** 模块级 DAO 单例（连接由 IAppDb 维持；未初始化返回 null）。 */

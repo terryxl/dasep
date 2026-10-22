@@ -75,6 +75,12 @@
     - id: dasep-tools
       name: '{{DESKTOP_URL}}/host/dasep-tools.ts'
 
+    # 功能模块 backend 装配器：读仓库根 dasep.modules.yml（唯一启用清单），清单里配了
+    # `- id:` 就 import 对应模块的 backend 并 apply(ctx)，挂 `/api/<channel>/*` RPC；
+    # 清单里没有的模块 backend 一律不加载 —— 与前端注入同源，实现「配了前后端一起注入」。
+    - id: dasep-module-backend
+      name: '{{DESKTOP_URL}}/host/dasep-module-backend.ts'
+
     # 已登记工作空间列表桥：/api/dasep-workspaces/*（channel=dasep-workspaces）。
     # 有依赖官方运行时服务 workspaceRegistry 的插件（与机制独立的 dasep-tools 相反，
     # 目的就是要读 DSH 的注册表）。新增方法见 host/dasep-workspaces.ts。

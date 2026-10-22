@@ -8,7 +8,7 @@ import {
   DEFAULT_VALIDITY,
   type AutomationForm,
   type AutomationItem,
-} from "./automation.data";
+} from "../services/automation.data";
 import styles from "../automation.module.scss";
 
 /**

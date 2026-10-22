@@ -144,6 +144,8 @@ export interface AutomationItem {
   enabled: boolean;
   /** 最近一次运行 / 修改的时间文案。 */
   updated: string;
+  /** 乐观锁版本号（编辑 / 暂停 / 恢复时随请求回传，防并发覆盖）。 */
+  revision?: number;
 }
 
 /** 编辑弹层（创建 / 编辑共用）的表单值。 */

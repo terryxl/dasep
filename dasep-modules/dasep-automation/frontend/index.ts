@@ -17,12 +17,12 @@ export default defineBundle({
       load: () => import('./workspaces/automation-editor'),
     })
     ctx.registerView({ id: 'automation.menu', title: '自动化', position: 'left', module: 'automation' })
-    ctx.registerSetting({
-      id: 'automation.settings',
-      label: '自动化',
-      subtitle: '自动化 · 触发与运行配置',
-      icon: 'bolt',
-      load: () => import('./workspaces/automation-editor/settings'),
-    })
+    // ctx.registerSetting({
+    //   id: 'automation.settings',
+    //   label: '自动化',
+    //   subtitle: '自动化 · 触发与运行配置',
+    //   icon: 'bolt',
+    //   load: () => import('./workspaces/automation-editor/settings'),
+    // })
   },
 })

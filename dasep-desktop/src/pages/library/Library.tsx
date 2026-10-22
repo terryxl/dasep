@@ -12,7 +12,7 @@ import LibraryMain from "../../components/library/LibraryMain";
 /**
  * 资料库页面（右侧工作区，非弹窗）。
  *
- * 两栏：左侧是**菜单组件**（LibrarySidebar：头部卡片 / 搜索 / 最近·本地产物·我的偏好 /
+ * 两栏：左侧是**菜单组件**（LibrarySidebar：头部卡片 / 搜索 / 最近·本地产物 /
  * 我的空间·团队空间，图标+文字），右侧是**工作区组件**（LibraryMain），二者独立。
  * 通过左侧菜单「资料库」进入。
  */

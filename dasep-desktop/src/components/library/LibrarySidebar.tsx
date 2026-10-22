@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
 import { ICONS, IconDots } from "dasep-component"
-import Toggle from "../setting/Toggle";
 import { useAnchoredPopup } from "dasep-component"
 import { useAutoScrollbar } from "../../hooks/useAutoScrollbar";
 import { getDefaultLogger } from "dasep-common"
@@ -164,7 +163,7 @@ function SideDotsMenu({
 /**
  * 资料库 · 左菜单（独立组件）。
  *
- * 结构：头部卡片 → 搜索 → 最近 / 本地产物 / 我的偏好（图标+文字）→
+ * 结构：头部卡片 → 搜索 → 最近 / 本地产物（图标+文字）→
  * 我的空间 / 团队空间（可展开，展开显示空间列表）。
  */
 export default function LibrarySidebar({
@@ -182,17 +181,6 @@ export default function LibrarySidebar({
   collapsed: Record<string, boolean>;
   onToggle: (group: string) => void;
 }) {
-  // 「我的偏好」三个点 → 左下弹出层：自动收集 / 启用·禁用 两个图文开关
-  const dotsRef = useRef<HTMLButtonElement>(null);
-  const [dotsOpen, setDotsOpen] = useState(false);
-  const [autoCollect, setAutoCollect] = useState(true);
-  const [prefsEnabled, setPrefsEnabled] = useState(true);
-  const { popupRef, popupStyle } = useAnchoredPopup(
-    dotsOpen,
-    dotsRef,
-    () => setDotsOpen(false),
-    { dir: "down", align: "right" },
-  );
   const sbRef = useAutoScrollbar<HTMLDivElement>();
 
   return (
@@ -230,62 +218,10 @@ export default function LibrarySidebar({
 
       {/* 顶层菜单 + 空间分组（仅此区域滚动） */}
       <div className={styles.lbTreeScroll} ref={sbRef}>
-      {/* 顶层菜单：最近 / 本地产物 / 我的偏好 */}
+      {/* 顶层菜单：最近 / 本地产物 */}
       <div className={styles.lbNav}>
         {LIB_NAV.map((n) => {
           const on = active.zone === n.id;
-          const inner = (
-            <>
-              <span className={styles.lbNavIc}>{ICONS[n.icon]}</span>
-              <span className={styles.lbNavText}>{n.title}</span>
-            </>
-          );
-          if (n.id === "prefs") {
-            return (
-              <div
-                key={n.id}
-                className={on ? `${styles.lbPrefRow} ${styles.lbNavItemOn}` : styles.lbPrefRow}
-              >
-                <button
-                  type="button"
-                  className={styles.lbPrefSel}
-                  onClick={() => onSelect({ zone: n.id })}
-                >
-                  {inner}
-                </button>
-                <button
-                  ref={dotsRef}
-                  type="button"
-                  className={`${styles.lbDots} ${styles.lbDotsVisible}`}
-                  aria-label="偏好设置"
-                  aria-expanded={dotsOpen}
-                  onClick={() => setDotsOpen((v) => !v)}
-                >
-                  <IconDots />
-                </button>
-                {dotsOpen && (
-                  <div
-                    ref={popupRef}
-                    className={shell.sessMenu}
-                    style={{ width: 208, ...popupStyle }}
-                    role="dialog"
-                    aria-label="偏好设置"
-                  >
-                    <div className={shell.sessMenuItem}>
-                      {ICONS["refresh"]}
-                      <span className={styles.lbMenuLabel}>自动收集</span>
-                      <Toggle on={autoCollect} onChange={setAutoCollect} />
-                    </div>
-                    <div className={shell.sessMenuItem}>
-                      {ICONS["shield"]}
-                      <span className={styles.lbMenuLabel}>启用 / 禁用</span>
-                      <Toggle on={prefsEnabled} onChange={setPrefsEnabled} />
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          }
           return (
             <button
               key={n.id}
@@ -293,7 +229,8 @@ export default function LibrarySidebar({
               className={on ? `${styles.lbNavItem} ${styles.lbNavItemOn}` : styles.lbNavItem}
               onClick={() => onSelect({ zone: n.id })}
             >
-              {inner}
+              <span className={styles.lbNavIc}>{ICONS[n.icon]}</span>
+              <span className={styles.lbNavText}>{n.title}</span>
             </button>
           );
         })}

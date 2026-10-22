@@ -29,6 +29,10 @@
         "./dsh-rpc": {
             "types": "./dist/types/dsh-rpc.types.d.ts",
             "default": "./dist/types/dsh-rpc.types.js"
+        },
+        "./rpc": {
+            "types": "./dist/rpc/index.d.ts",
+            "default": "./dist/rpc/index.js"
         }
     },
     "files": [

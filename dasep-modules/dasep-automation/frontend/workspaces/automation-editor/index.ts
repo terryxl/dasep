@@ -5,5 +5,9 @@
  */
 import Automation from './Automation'
 
+// ★ 骨架阶段即随工作区产物一起导出模块 RPC 契约（channel/方法常量/hook/类型），
+//   供 Automation.tsx 及后续页面对接后端时 import；避免未消费的导出被 rollup 摇树丢出产物。
+export * from './services/automation.rpc'
+
 export { Automation }
 export default Automation

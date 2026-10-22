@@ -107,7 +107,7 @@ export interface VectorStoreFactoryOptions {
      * 省略则按环境自建：dev 读仓库 `config/`，prod 读 `~/.dasep/config`。
      */
     configService?: IConfigService
-    /** 本地 sqlite 落点。省略 → `~/.dasep/storage/vector.db` */
+    /** 本地 sqlite 落点。省略 → `~/.dasep/storage/dasep.db` */
     dbPath?: string
     /**
      * 云端配置，由 `dasep-saas-manager` 下发。
@@ -185,7 +185,7 @@ export class VectorStoreFactory {
         const store = await this.detectLocalBackend({
             collection: cfg.collection || DEFAULT_VECTOR_COLLECTION,
             dimensions: cfg.dimensions,
-            dbPath: this.opts.dbPath ?? join(getDbRoot(), 'vector.db'),
+            dbPath: this.opts.dbPath ?? join(getDbRoot(), 'dasep.db'),
             defaultLimit: cfg.defaultLimit,
             prefer: cfg.backend satisfies VectorBackendMode,
             ...(cfg.qdrantUrl
@@ -370,7 +370,7 @@ export interface CreateDasepVectorsConfig {
     onDetected?: (backend: string, detail: string) => void
     /** 配置服务。省略则按环境自建（dev 读仓库 `config/`，prod 读 `~/.dasep/config`） */
     configService?: IConfigService
-    /** 本地 sqlite 落点。省略 → `~/.dasep/storage/vector.db` */
+    /** 本地 sqlite 落点。省略 → `~/.dasep/storage/dasep.db` */
     dbPath?: string
 }
 
@@ -434,7 +434,7 @@ export async function createLocalVectorStoreFromConfig(
     const store = await f.detectLocalBackend({
         collection: cfg.collection || DEFAULT_VECTOR_COLLECTION,
         dimensions: cfg.dimensions,
-        dbPath: join(getDbRoot(), 'vector.db'),
+        dbPath: join(getDbRoot(), 'dasep.db'),
         defaultLimit: cfg.defaultLimit,
         prefer: cfg.backend satisfies VectorBackendMode,
         ...(cfg.qdrantUrl

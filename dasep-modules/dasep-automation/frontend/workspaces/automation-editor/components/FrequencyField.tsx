@@ -7,7 +7,7 @@ import {
   describeFrequency,
   type Frequency,
   type Weekday,
-} from "./automation.data";
+} from "../services/automation.data";
 import { useAnchoredPopup } from "dasep-component";
 import styles from "../automation.module.scss";
 

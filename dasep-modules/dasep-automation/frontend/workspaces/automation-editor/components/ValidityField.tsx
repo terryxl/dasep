@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { ICONS } from "dasep-component";
-import { describeValidity, type Validity } from "./automation.data";
+import { describeValidity, type Validity } from "../services/automation.data";
 import { useAnchoredPopup } from "dasep-component";
 import styles from "../automation.module.scss";
 

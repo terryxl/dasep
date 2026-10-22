@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import shell from "dasep-component/src/styles/layout.module.scss";
 import styles from "./automation.module.scss";
 import { ICONS, ConfirmDialog } from "dasep-component";
 import AutomationEditDialog from "./components/AutomationEditDialog";
+import AutomationRunDialog from "./components/AutomationRunDialog";
 import { AlarmClock, AlarmClock28, PauseIcon, PlayIcon } from "./components/automationIcons";
 import {
   EMPTY_FEATURES,
@@ -10,73 +11,161 @@ import {
   describeValidity,
   type AutomationForm,
   type AutomationItem,
-} from "./components/automation.data";
+} from "./services/automation.data";
 import { getDefaultLogger } from "dasep-common";
+import { useAutomationRpc, type AutomationWire } from "./services/automation.rpc";
 
 const log = getDefaultLogger("dasep-ui.automation");
+
+/** epoch ms → 相对时间文案（列表行摘要）。 */
+function formatUpdated(ts: number): string {
+  const diff = Date.now() - ts;
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return `${Math.floor(diff / 86_400_000)} 天前`;
+}
+
+/** 后端 wire 条目 → UI 条目（id 用 automationId，updated 取相对时间，透传 revision 供乐观锁）。 */
+function wireToItem(w: AutomationWire): AutomationItem {
+  return {
+    id: w.automationId,
+    name: w.name,
+    prompt: w.prompt,
+    workspace: w.workspace,
+    frequency: w.frequency,
+    validity: w.validity,
+    enabled: w.enabled,
+    updated: formatUpdated(w.updatedAt),
+    revision: w.revision,
+  };
+}
 
 /**
  * 自动化页面（右侧工作区，非弹窗）。
  *
- * 首次无条目：居中空态（大闹钟 + 标题 + 本地运行话术 + 创建按钮 + 三条特性）；
- * 有条目：头部右侧「创建」按钮 + 列表。每条点击弹出编辑弹层；
- * 行悬浮时右侧出现 暂停/恢复 与 删除 两个动作。
- * 通过左侧菜单「自动化」进入。
+ * 数据全部走后端 RPC（dasep-automation channel）：挂载拉列表，创建 / 编辑 / 删除 /
+ * 暂停恢复 分别调 create / update / remove / setEnabled。乐观锁 revision 随请求回传，
+ * 冲突（版本不一致）后端抛错 → 记日志并保留本地，不静默覆盖。
+ * 定时器执行（到点真正跑提示词）不在本阶段实现。
  */
 export default function Automation() {
+  const rpc = useAutomationRpc();
   const [items, setItems] = useState<AutomationItem[]>([]);
-  /** 编辑弹层：null = 关闭；{ item: null } = 创建；{ item } = 编辑该条。 */
+  /** 首屏拉列表中。 */
+  const [loading, setLoading] = useState(true);
+  /** 弹层：null = 关闭；{ item: null } = 创建；{ item } = 编辑该条。 */
   const [dialog, setDialog] = useState<{ item: AutomationItem | null } | null>(null);
   const [deleting, setDeleting] = useState<AutomationItem | null>(null);
+  /** 执行历史弹窗：非空 = 打开该自动化的执行记录。 */
+  const [history, setHistory] = useState<AutomationItem | null>(null);
 
-  const save = (form: AutomationForm) => {
-    if (dialog?.item) {
-      log.debug("更新自动化", {
-        op: "update",
-        where: "pages/automation/Automation.tsx#save",
-        fields: { id: dialog.item.id, name: form.name },
+  // 挂载时拉一次列表（取消竞态保护：卸载后不再 setState）
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    rpc
+      .list()
+      .then((list) => {
+        if (!cancelled) setItems(list.map(wireToItem));
+      })
+      .catch((err) => {
+        log.error("加载自动化列表失败", {
+          op: "list",
+          where: "pages/automation/Automation.tsx#useEffect",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
-      setItems((prev) =>
-        prev.map((it) => (it.id === dialog.item!.id ? { ...it, ...form } : it)),
-      );
-    } else {
-      const id = `au-${Date.now()}`;
-      log.debug("创建自动化", {
-        op: "add",
+    return () => {
+      cancelled = true;
+    };
+  }, [rpc]);
+
+  /** 保存（创建 / 编辑共用）。 */
+  const save = async (form: AutomationForm) => {
+    const editing = dialog?.item;
+    const patch = {
+      name: form.name,
+      prompt: form.prompt,
+      workspace: form.workspace,
+      frequency: form.frequency,
+      validity: form.validity,
+    };
+    try {
+      if (editing) {
+        // 编辑：带 revision 乐观锁
+        await rpc.update({
+          automationId: editing.id,
+          patch,
+          expectedRevision: editing.revision ?? 0,
+        });
+        const fresh = await rpc.get(editing.id);
+        setItems((prev) => prev.map((it) => (it.id === editing.id ? wireToItem(fresh) : it)));
+      } else {
+        // 创建
+        const created = await rpc.create(form);
+        setItems((prev) => [wireToItem(created), ...prev]);
+      }
+      setDialog(null);
+    } catch (err) {
+      log.error(editing ? "更新自动化失败" : "创建自动化失败", {
+        op: editing ? "update" : "create",
         where: "pages/automation/Automation.tsx#save",
-        fields: { id, name: form.name },
+        id: editing?.id,
+        error: err instanceof Error ? err.message : String(err),
       });
-      setItems((prev) => [
-        {
-          id,
-          ...form,
-          enabled: true,
-          updated: "刚刚",
-        },
-        ...prev,
-      ]);
     }
-    setDialog(null);
   };
 
-  const toggle = (item: AutomationItem) => {
-    log.debug(item.enabled ? "暂停自动化" : "恢复自动化", {
-      op: "update",
-      where: "pages/automation/Automation.tsx#toggle",
-      fields: { id: item.id, name: item.name },
-    });
-    setItems((prev) =>
-      prev.map((it) =>
-        it.id === item.id ? { ...it, enabled: !it.enabled, updated: "刚刚" } : it,
-      ),
-    );
+  /** 暂停 / 恢复：走 setEnabled（enabled 取反），revision 乐观锁。 */
+  const toggle = async (item: AutomationItem) => {
+    try {
+      await rpc.setEnabled({
+        automationId: item.id,
+        enabled: !item.enabled,
+        expectedRevision: item.revision ?? 0,
+      });
+      setItems((prev) =>
+        prev.map((it) =>
+          it.id === item.id
+            ? { ...it, enabled: !it.enabled, updated: "刚刚", revision: (it.revision ?? 0) + 1 }
+            : it,
+        ),
+      );
+    } catch (err) {
+      log.error(item.enabled ? "暂停自动化失败" : "恢复自动化失败", {
+        op: "setEnabled",
+        where: "pages/automation/Automation.tsx#toggle",
+        id: item.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  /** 删除：确认框回调。 */
+  const removeItem = async (item: AutomationItem) => {
+    try {
+      await rpc.remove(item.id);
+      setItems((prev) => prev.filter((it) => it.id !== item.id));
+      setDeleting(null);
+    } catch (err) {
+      log.error("删除自动化失败", {
+        op: "remove",
+        where: "pages/automation/Automation.tsx#removeItem",
+        id: item.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   };
 
   const statusText = (it: AutomationItem) => (!it.enabled ? "已暂停" : "运行中");
 
   return (
     <div className={`${shell.page} ${styles.auPage}`}>
-      {items.length === 0 ? (
+      {items.length === 0 && !loading ? (
         /* ===== 空态：居中大闹钟 + 标题 + 本地话术 + 按钮 + 三条特性 ===== */
         <div className={styles.auEmpty}>
           <div className={styles.auEmptyIcon}>
@@ -111,7 +200,9 @@ export default function Automation() {
           <div className={styles.auHead}>
             <div>
               <div className={styles.auTitle}>我的自动化</div>
-              <div className={styles.auCount}>共 {items.length} 条 · 均运行在本机</div>
+              <div className={styles.auCount}>
+                {loading ? "加载中…" : `共 ${items.length} 条 · 均运行在本机`}
+              </div>
             </div>
             <button
               type="button"
@@ -162,7 +253,17 @@ export default function Automation() {
                     }}
                   >
                     {it.enabled ? <PauseIcon /> : <PlayIcon />}
-                    {it.enabled ? "暂停" : "恢复"}
+                    {it.enabled ? "暂停" : "开始"}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.auHoverBtn}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setHistory(it);
+                    }}
+                  >
+                    执行记录
                   </button>
                   <button
                     type="button"
@@ -202,10 +303,17 @@ export default function Automation() {
               where: "pages/automation/Automation.tsx#delete",
               fields: { id: deleting.id, name: deleting.name },
             });
-            setItems((prev) => prev.filter((it) => it.id !== deleting.id));
-            setDeleting(null);
+            removeItem(deleting);
           }}
           onCancel={() => setDeleting(null)}
+        />
+      )}
+
+      {history !== null && (
+        <AutomationRunDialog
+          automationId={history.id}
+          automationName={history.name}
+          onClose={() => setHistory(null)}
         />
       )}
     </div>

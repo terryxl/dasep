@@ -804,7 +804,7 @@ describe('8. 未开通云端存储', () => {
     it('聚合面照样组装成功（单机版不该在这里失败）', async () => {
         const v = await createDasepVectors({
             collection: 'c',
-            // dbPath 必给：不给就落到 ~/.dasep/storage/vector.db——那是用户**真实**知识库，
+            // dbPath 必给：不给就落到 ~/.dasep/storage/dasep.db——那是用户**真实**知识库，
             // 测试写进去既污染用户数据，又让同批用例之间互相看见彼此的条目
             dbPath: dbPath(),
             embedding: EMB,
@@ -817,7 +817,7 @@ describe('8. 未开通云端存储', () => {
     it('云端句柄存在而非 undefined（调用方不必到处判空）', async () => {
         const v = await createDasepVectors({
             collection: 'c',
-            // dbPath 必给：不给就落到 ~/.dasep/storage/vector.db——那是用户**真实**知识库，
+            // dbPath 必给：不给就落到 ~/.dasep/storage/dasep.db——那是用户**真实**知识库，
             // 测试写进去既污染用户数据，又让同批用例之间互相看见彼此的条目
             dbPath: dbPath(),
             local: { backend: 'sqlite', dimensions: DIMS, collection: 'c', defaultLimit: 10 },
@@ -831,7 +831,7 @@ describe('8. 未开通云端存储', () => {
     it('云端 insert/update 不生效，且不算失败', async () => {
         const v = await createDasepVectors({
             collection: 'c',
-            // dbPath 必给：不给就落到 ~/.dasep/storage/vector.db——那是用户**真实**知识库，
+            // dbPath 必给：不给就落到 ~/.dasep/storage/dasep.db——那是用户**真实**知识库，
             // 测试写进去既污染用户数据，又让同批用例之间互相看见彼此的条目
             dbPath: dbPath(),
             local: { backend: 'sqlite', dimensions: DIMS, collection: 'c', defaultLimit: 10 },
@@ -848,7 +848,7 @@ describe('8. 未开通云端存储', () => {
     it('本地写入照常生效（未开通云端不影响本地）', async () => {
         const v = await createDasepVectors({
             collection: 'c',
-            // dbPath 必给：不给就落到 ~/.dasep/storage/vector.db——那是用户**真实**知识库，
+            // dbPath 必给：不给就落到 ~/.dasep/storage/dasep.db——那是用户**真实**知识库，
             // 测试写进去既污染用户数据，又让同批用例之间互相看见彼此的条目
             dbPath: dbPath(),
             embedding: EMB,
@@ -861,7 +861,7 @@ describe('8. 未开通云端存储', () => {
     it('聚合检索不会去请求未开通的云端', async () => {
         const v = await createDasepVectors({
             collection: 'c',
-            // dbPath 必给：不给就落到 ~/.dasep/storage/vector.db——那是用户**真实**知识库，
+            // dbPath 必给：不给就落到 ~/.dasep/storage/dasep.db——那是用户**真实**知识库，
             // 测试写进去既污染用户数据，又让同批用例之间互相看见彼此的条目
             dbPath: dbPath(),
             embedding: EMB,
@@ -876,7 +876,7 @@ describe('8. 未开通云端存储', () => {
     it('describeBackends 显式报出云端未开通（绝不静默降级）', async () => {
         const v = await createDasepVectors({
             collection: 'c',
-            // dbPath 必给：不给就落到 ~/.dasep/storage/vector.db——那是用户**真实**知识库，
+            // dbPath 必给：不给就落到 ~/.dasep/storage/dasep.db——那是用户**真实**知识库，
             // 测试写进去既污染用户数据，又让同批用例之间互相看见彼此的条目
             dbPath: dbPath(),
             local: { backend: 'sqlite', dimensions: DIMS, collection: 'c', defaultLimit: 10 },
@@ -890,7 +890,7 @@ describe('8. 未开通云端存储', () => {
     it('enabled:false 与不传 cloud 等价（显式关闭）', async () => {
         const v = await createDasepVectors({
             collection: 'c',
-            // dbPath 必给：不给就落到 ~/.dasep/storage/vector.db——那是用户**真实**知识库，
+            // dbPath 必给：不给就落到 ~/.dasep/storage/dasep.db——那是用户**真实**知识库，
             // 测试写进去既污染用户数据，又让同批用例之间互相看见彼此的条目
             dbPath: dbPath(),
             local: { backend: 'sqlite', dimensions: DIMS, collection: 'c', defaultLimit: 10 },
@@ -903,7 +903,7 @@ describe('8. 未开通云端存储', () => {
     it('开通云端时句柄是活的', async () => {
         const v = await createDasepVectors({
             collection: 'c',
-            // dbPath 必给：不给就落到 ~/.dasep/storage/vector.db——那是用户**真实**知识库，
+            // dbPath 必给：不给就落到 ~/.dasep/storage/dasep.db——那是用户**真实**知识库，
             // 测试写进去既污染用户数据，又让同批用例之间互相看见彼此的条目
             dbPath: dbPath(),
             local: { backend: 'sqlite', dimensions: DIMS, collection: 'c', defaultLimit: 10 },

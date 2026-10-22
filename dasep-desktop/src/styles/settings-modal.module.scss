@@ -162,6 +162,11 @@
   gap: 8px;
   flex-shrink: 0;
 }
+.wm-side svg {
+  width: 15px;
+  height: 15px;
+  color: var(--text-3);
+}
 .wm-reset {
   margin-left: auto;
   flex-shrink: 0;

@@ -109,15 +109,13 @@ export default function LibraryMain({
       ? "activity"
       : active.zone === "local"
         ? "db"
-        : active.zone === "prefs"
-          ? "sliders"
-          : "folder";
+        : "folder";
 
   const emptyText = search.trim() !== "" ? "没有匹配的内容" : "这里还没有内容";
 
   return (
     <section className={styles.lbMain}>
-      {/* 顶部长条：靠左文件名 / 文件夹名；仅空间级可点击改名，一级（最近/本地产物/我的偏好/我的空间/团队空间）不让改 */}
+      {/* 顶部长条：靠左文件名 / 文件夹名；仅空间级可点击改名，一级（最近/本地产物/我的空间/团队空间）不让改 */}
       <div className={styles.lbTopCard}>
         {!canRename ? (
           <div className={styles.lbNameStatic}>
