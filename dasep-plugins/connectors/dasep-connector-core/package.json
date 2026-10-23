@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-connector-core",
+  "name": "@dasep-plugins/connector-core",
   "version": "1.0.0",
   "private": true,
   "description": "连接器公共引擎 ★ — 所有连接器的唯一公共机制层，也是\"action 变成 Agent 工具\"的唯一地点",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

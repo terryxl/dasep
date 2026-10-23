@@ -23,18 +23,15 @@ import {
   type AtCandidate,
 } from "./at-menu.model";
 // `#` 检索业务系统表单：触发识别与引用文本（数据源见 hooks/useBusinessForms）
-import { activeHashToken, formatViewRef, type ActiveHashToken } from "dasep-common/chat";
+import { activeHashToken, formatViewRef, type ActiveHashToken, findFormRefSpans, findSlashSpans, type LocatedView } from '@dasep-ai/common';
 // 已选中的 `#表单名` → 输入框里的标签底色（发送时同一份区间交给 pages/Chat 编码成 `<mcp>`）
-import { findFormRefSpans, findSlashSpans } from "dasep-common/chat";
-import type { LocatedView } from "dasep-common/permission-approval";
 import type { SlashItem } from "../../hooks/useSlashCommands";
 import { useComposerPaste } from "../../hooks/useComposerPaste";
 import { useFileReferences } from "../../hooks/useFileReferences";
 import { useBusinessForms } from "../../hooks/useBusinessForms";
 import { useSessionPermission, PERMISSION_LABELS } from "../../hooks/useSessionPermission";
 import { useSessionChatMode } from "../../hooks/useSessionChatMode";
-import { useWorkspace } from "dasep-component"
-import { ICONS } from "dasep-component"
+import { useWorkspace, ICONS } from '@dasep-ai/component'
 import { useSlashCommands } from "../../hooks/useSlashCommands";
 import home from "../../styles/home.module.scss";
 

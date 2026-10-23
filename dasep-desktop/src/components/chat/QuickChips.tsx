@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { quickCommands } from "../../../data/home";
-import { IconPencil } from "dasep-component"
+import { IconPencil } from "@dasep-ai/component"
 import home from "../../styles/home.module.scss";
 
 /** 快捷指令行：「汇总本月采购对账单」等 chips + 编辑（删除/新增）

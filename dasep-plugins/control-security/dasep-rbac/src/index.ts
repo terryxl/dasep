@@ -6,8 +6,7 @@
  * `sections/service.ts`（`installRbac` / `uninstallRbac`）；授权清单拉取编排与判定服务
  * 构建在 `service/authorization.ts`。
  */
-import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { type DasepContext, onStart, onStop } from '@dasep-ai/common'
 import { installRbac, uninstallRbac } from './sections/service.ts'
 import type { RbacConfig } from './sections/config.ts'
 

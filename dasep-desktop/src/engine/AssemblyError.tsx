@@ -2,7 +2,7 @@
  * 装配失败页（React）：createApp 返回 failures 时由壳渲染；纯展示，不裸白屏。
  */
 import type { ReactElement } from 'react'
-import type { AssemblyFailure } from 'dasep-common'
+import type { AssemblyFailure } from '@dasep-ai/common'
 
 export function AssemblyError({ failures }: { failures: AssemblyFailure[] }): ReactElement {
   return (

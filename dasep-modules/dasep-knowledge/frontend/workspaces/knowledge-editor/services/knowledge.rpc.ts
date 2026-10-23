@@ -4,7 +4,7 @@
  * 类型与 backend knowledge.types.ts 对齐；方法常量与 backend knowledge-rpc.ts 同源。
  */
 import { useMemo } from "react";
-import { createDshRpc } from "dasep-common/rpc";
+import { createDshRpc } from "@dasep-ai/common";
 
 export const KNOWLEDGE_CHANNEL = "dasep-knowledge" as const;
 export const KNOWLEDGE_NS = "knowledge" as const;

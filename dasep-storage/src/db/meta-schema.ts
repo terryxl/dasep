@@ -4,7 +4,7 @@
  * 与 DSH 共用 SQLite（dasep_ 前缀避开 DSH 的 units / u_* 表，不碰其 user_version）。
  * 本模块只执行 DDL，连接/事务/查询复用 IAppDb（SqliteAppDb）能力，不直接操作 node:sqlite。
  */
-import type { IAppDb } from 'dasep-common'
+import type { IAppDb } from '@dasep-ai/common'
 
 /** 幂等建表/建索引（CREATE TABLE IF NOT EXISTS）；连接级 PRAGMA 由 SqliteAppDb.open 负责 */
 export const META_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_session_meta (

@@ -24,7 +24,7 @@
  * 发送时静默丢附件（比报错更糟）。
  */
 import { useEffect, useSyncExternalStore } from "react";
-import type { QuoteRef } from "dasep-common/chat";
+import type { QuoteRef } from "@dasep-ai/common";
 
 /**
  * 聊天输入框里一枚待发送附件（暂存在浏览器侧，发送时才上传拿 receiptId）。

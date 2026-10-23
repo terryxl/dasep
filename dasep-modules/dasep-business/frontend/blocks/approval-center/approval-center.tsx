@@ -4,9 +4,9 @@
  */
 import { useState } from "react";
 import { approvalIn, approvalOut, type ApprovalItem } from "./approval.data";
-import { ICONS } from "dasep-component"
+import { ICONS } from "@dasep-ai/component"
 import home from "./approval-center.module.scss";
-import shell from "dasep-component/src/styles/layout.module.scss"
+import shell from "@dasep-ai/component/src/styles/layout.module.scss"
 
 const STATUS_LABEL: Record<NonNullable<ApprovalItem["status"]>, string> = {
   wait: "待审批",

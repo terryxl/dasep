@@ -32,7 +32,7 @@ import type {
 } from '../services/types.ts'
 import { getModelSelection, setModelSelection } from '../store/modelStore.ts'
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 import { describeRpcError } from '../services/rpcMessages.ts'
 import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups } from '../components/chat/catalogView.ts'
 

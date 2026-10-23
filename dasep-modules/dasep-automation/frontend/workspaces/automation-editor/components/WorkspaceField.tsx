@@ -1,7 +1,5 @@
 import { useRef, useState } from "react";
-import { ICONS } from "dasep-component";
-import { useWorkspace } from "dasep-component";
-import { useAnchoredPopup } from "dasep-component";
+import { ICONS, useWorkspace, useAnchoredPopup } from '@dasep-ai/component';
 import styles from "../automation.module.scss";
 
 function baseName(path: string): string {

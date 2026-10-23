@@ -14,7 +14,7 @@
  *   （闸门同键命中即复用单号，§6.5 ④）。
  * - `idx_dasep_approval_scan`：`(status, expires_at)` —— 惰性过期扫描 + 待审列表。
  */
-import type { IAppDb } from 'dasep-common'
+import type { IAppDb } from '@dasep-ai/common'
 
 /** 幂等建表/建索引（CREATE TABLE IF NOT EXISTS）；连接级 PRAGMA 由 SqliteAppDb.open 负责。 */
 export const APPROVAL_TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_approval_task (

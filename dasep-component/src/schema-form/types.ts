@@ -26,7 +26,7 @@ import type {
     ResolvedFieldModel,
     ResolvedTexts,
     UiIntent,
-} from 'dasep-common/schema'
+} from '@dasep-ai/common'
 
 /**
  * 意图补齐上下文。

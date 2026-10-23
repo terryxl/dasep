@@ -32,7 +32,7 @@
  * `ctx.tools` 不存在时**安全 no-op**（仅日志），只在 DSH 进程真正注册工具。
  */
 
-import type { DasepContext } from 'dasep-common'
+import type { DasepContext } from '@dasep-ai/common'
 import type { ConnectorCoreConfig } from './index.ts'
 import { resolveConnectorLogger } from './log.ts'
 // T1 超时：推导 + 校验（断言闸门放在注册出口）。

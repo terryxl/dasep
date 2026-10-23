@@ -4,7 +4,7 @@
  * hook-router：订阅 DSH 内核原生事件 → 翻译 → 扇出 dasep 钩子（PLUGIN §4 第 1 项 ③）。
  * skill-guard 等订阅方在各自 apply 里 ctx.on('before_invoke_skill'|...) 挂载，扇出天然命中。
  */
-import type { DasepContext } from 'dasep-common'
+import type { DasepContext } from '@dasep-ai/common'
 import { createHookRouter } from '../service/hook-router.ts'
 import type { ManagerConfig } from './config.ts'
 

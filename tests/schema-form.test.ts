@@ -13,7 +13,8 @@
  */
 
 import { describe, it } from 'node:test'
-import * as dasepCommon from 'dasep-common'
+import * as dasepCommon from '@dasep-ai/common'
+import { type FieldSpec, type OpenApiDocument, type ResourceSpec, type ViewConfig } from '@dasep-ai/common'
 import assert from 'node:assert/strict'
 
 const {
@@ -28,14 +29,8 @@ const {
     resourceIdOf,
     resolveWidget,
     sanitizeIdPart,
-} = dasepCommon as typeof import('dasep-common')
+} = dasepCommon as typeof import('@dasep-ai/common')
 
-import type {
-    FieldSpec,
-    OpenApiDocument,
-    ResourceSpec,
-    ViewConfig,
-} from 'dasep-common'
 
 // ──────────────────────────────────────────────────────────── 脚手架
 

@@ -8,7 +8,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { apply } from '../dasep-plugins/ai-capability/dasep-input-gate/src/index.ts'
-import { DEFAULT_PREFERENCE_CONFIG, type DasepContext } from 'dasep-common'
+import { DEFAULT_PREFERENCE_CONFIG, type DasepContext } from '@dasep-ai/common'
 import { parseCommandInput, dispatchCommand } from '../dasep-plugins/ai-capability/dasep-input-gate/src/sections/commands.ts'
 
 const PREFERENCE_TEXT = '以后用中文回答 先给结论再解释'

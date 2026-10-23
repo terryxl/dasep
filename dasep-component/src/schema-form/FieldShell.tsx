@@ -6,7 +6,7 @@
  */
 
 import type { ReactNode } from 'react'
-import type { ResolvedFieldModel } from 'dasep-common/schema'
+import type { ResolvedFieldModel } from '@dasep-ai/common'
 import { widgetId } from './widgets/shared.ts'
 import styles from '../styles/schema-view.module.scss'
 

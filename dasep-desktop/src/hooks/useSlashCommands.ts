@@ -23,7 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRpcClient, type RpcClient } from '../services/client.ts'
 import type { CommandDescriptor, SkillEntry } from '../services/types.ts'
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 const client: RpcClient = createRpcClient()
 const log = getDefaultLogger('dasep-ui.slash-commands')

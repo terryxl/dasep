@@ -31,7 +31,7 @@ import {
     type ConfigValue,
     type IConfigService,
     type VectorStoreConfigValue,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /**
  * 从 `app.json` 的 `vector` 节点构造生效配置。

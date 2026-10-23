@@ -10,7 +10,7 @@
  * 官方代码消费 `ctx.credentials`，vendor 契约不可改名）；我们自己的消费统一走
  * `ctx.dasepCredentials`。deepseek-harness 源码一律不动。
  */
-import { DASE_EVENTS, type DasepContext } from 'dasep-common'
+import { DASE_EVENTS, type DasepContext } from '@dasep-ai/common'
 import { installModelCredentials, type InstallModelCredentialsResult } from './install.ts'
 import type { ModelRouterConfig } from './config.ts'
 

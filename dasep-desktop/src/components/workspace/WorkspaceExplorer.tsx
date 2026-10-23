@@ -1,11 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRpcClient } from "../../services/client.ts";
-import { useWorkspace } from "dasep-component"
-import { useAutoScrollbar } from "dasep-component";
-import { ICONS } from "dasep-component"
-import { ConfirmDialog } from "dasep-component"
+import { useWorkspace, useAutoScrollbar, ICONS, ConfirmDialog, toast } from '@dasep-ai/component'
 import { errorFields } from "../../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 import SessionRow, { type SessionRowItem } from "../SessionRow";
 import styles from "../../styles/workspace-explorer.module.scss";
 import {
@@ -18,7 +15,6 @@ import {
 } from "../../store/sessionListStore";
 import { sessionDisplayTitle } from "../../store/sessionTitle";
 import { resolveSessionRowState, useSessionActivity } from "../../store/sessionActivityStore";
-import { toast } from "dasep-component";
 
 const log = getDefaultLogger("dasep-ui.workspace-explorer");
 

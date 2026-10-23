@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-rag-bridge",
+  "name": "@dasep-plugins/rag-bridge",
   "version": "1.0.0",
   "private": true,
   "description": "检索桥接 — 上层 Agent 与检索世界之间唯一的门。所有 RAG 需求只依赖它",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

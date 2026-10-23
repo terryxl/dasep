@@ -1,5 +1,4 @@
-import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { type DasepContext, onStart, onStop } from '@dasep-ai/common'
 
 /** 插件 id，与 cordis.yml 的 id 保持一致 */
 export const name = 'dasep-connector-generic'

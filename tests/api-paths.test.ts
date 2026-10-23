@@ -11,7 +11,7 @@ import {
     PATH_MODEL_CONFIG,
     PATH_TENANT_DEK,
     endpointPath,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 describe('1. endpointPath 拼接', () => {
     it('首段自动补前导斜杠', () => {

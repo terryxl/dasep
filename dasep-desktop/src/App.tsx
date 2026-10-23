@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import type { ComponentType } from "react";
-import type { Workspace } from "dasep-common";
+import { type Workspace, getDefaultLogger } from '@dasep-ai/common';
 import { createApp, registry, loadModuleBundles } from "./engine";
 import type { ModuleNavItem } from "./components/moduleNav";
 import Layout from "./pages/Layout";
@@ -9,10 +9,9 @@ import Chat from "./pages/Chat";
 import SchemaPreview from "./pages/schema-preview/SchemaPreview";
 import WorkspaceExplorer from "./components/workspace/WorkspaceExplorer";
 import SettingsModal from "./components/setting/SettingsModal";
-import { Toaster, registerBusinessHost } from "dasep-component";
+import { Toaster, registerBusinessHost } from "@dasep-ai/component";
 import { settingsMenu } from "./components/setting/settingsMenu";
 import { setActiveSession } from "./store/sessionActivityStore";
-import { getDefaultLogger } from "dasep-common"
 
 // 主页面懒加载：只在切到对应页面时才加载代码 chunk。
 const Market = lazy(() => import("./pages/market/Market"));

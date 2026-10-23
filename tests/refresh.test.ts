@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { clearSession, DasepHttpClient, getSession, setSession, type DasepContext } from 'dasep-common'
+import { clearSession, DasepHttpClient, getSession, setSession, type DasepContext } from '@dasep-ai/common'
 import { createMemorySecretStore } from '../dasep-storage/src/secret/factory.ts'
 import {
     REFRESH_DEGRADED_KEY,

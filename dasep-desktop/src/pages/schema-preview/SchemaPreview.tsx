@@ -14,17 +14,8 @@
  */
 
 import { useMemo, useState } from 'react'
-import {
-    buildDetailView,
-    buildFormView,
-    buildListView,
-    compose,
-    deriveFromOpenApiDocument,
-} from 'dasep-common/schema'
-import type { ResourceSpec, SortSpec, UiIntent, ViewConfig } from 'dasep-common/schema'
-import { SchemaView } from 'dasep-component'
-import type { ViewActionContext } from 'dasep-component'
-import { getDefaultLogger } from "dasep-common"
+import { buildDetailView, buildFormView, buildListView, compose, deriveFromOpenApiDocument, type ResourceSpec, type SortSpec, type UiIntent, type ViewConfig, getDefaultLogger } from '@dasep-ai/common'
+import { SchemaView, type ViewActionContext } from '@dasep-ai/component'
 import styles from '../../styles/schema-preview.module.scss'
 
 const log = getDefaultLogger('dasep-ui.schema-preview')

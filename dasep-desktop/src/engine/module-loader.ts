@@ -11,8 +11,7 @@
  * - CSS 由本加载器注入：dev 下 fetch 内容内联 `<style>`（最可靠），非 dev 回落 `<link>`。
  * - 单个模块失败不阻断其余（隔离失败，记日志）。
  */
-import type { Bundle } from "dasep-common";
-import { getDefaultLogger } from "dasep-common"
+import { type Bundle, getDefaultLogger } from '@dasep-ai/common';
 
 const log = getDefaultLogger("dasep-ui.module-loader");
 

@@ -1,16 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { createRpcClient } from "../services/client.ts";
-import { useAutoScrollbar } from "dasep-component";
-import { useWorkspace } from "dasep-component"
+import { useAutoScrollbar, useWorkspace, ICONS, IconCaret, IconDots, MoreMenu, ConfirmDialog } from '@dasep-ai/component';
 import { canonicalPath, useSidebarSessions } from "../hooks/useSidebarSessions";
-import { ICONS, IconCaret, IconDots } from "dasep-component"
-import shell from "dasep-component/src/styles/layout.module.scss"
+import shell from "@dasep-ai/component/src/styles/layout.module.scss"
 import SessionRow from "./SessionRow";
-import { MoreMenu } from "dasep-component";
-import { ConfirmDialog } from "dasep-component"
 import { errorFields } from "../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 /**
  * 左侧菜单第三卡片：工作空间模块（真实工作空间列表 + 各空间下的会话行）。

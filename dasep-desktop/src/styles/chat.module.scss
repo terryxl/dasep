@@ -188,6 +188,7 @@
 // 单条消息：头像 + 正文列（头行/气泡/操作行）
 .he,
 .me {
+  position: relative; // 选中工具条 absolute 定位的锚点
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -407,6 +408,47 @@
 }
 .act[data-tip]:hover::after {
   opacity: 1;
+}
+
+// 选中消息正文文字后弹出的「复制 / 追问」工具条（fixed 定位到选区上方，见 ChatHistory selBar）
+.selBar {
+  position: absolute;
+  z-index: 2000;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--tool-bg, rgba(38, 38, 38, 0.96));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  transform: translate(-50%, calc(-100% - 10px));
+  user-select: none;
+  white-space: nowrap;
+}
+.selBar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #fff;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.selBar button svg {
+  width: 15px;
+  height: 15px;
+}
+.selBar button:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+.selBar button:active {
+  background: rgba(255, 255, 255, 0.22);
 }
 
 // 「…」更多：包裹触发按钮与弹出菜单（菜单样式复用左侧工作空间 .sess-menu，由 JS 定位到鼠标右下）

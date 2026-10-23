@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ICONS } from "dasep-component";
+import { ICONS, useAnchoredPopup } from '@dasep-ai/component';
 import PillSelect from "./PillSelect";
 import {
   CYCLE_KINDS,
@@ -8,7 +8,6 @@ import {
   type Frequency,
   type Weekday,
 } from "../services/automation.data";
-import { useAnchoredPopup } from "dasep-component";
 import styles from "../automation.module.scss";
 
 const WEEKDAYS: Weekday[] = [0, 1, 2, 3, 4, 5, 6];

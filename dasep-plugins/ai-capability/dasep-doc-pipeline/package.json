@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-doc-pipeline",
+  "name": "@dasep-plugins/doc-pipeline",
   "version": "1.0.0",
   "private": true,
   "description": "解析 / OCR / 切片 / Embedding — 纯产出层：把任意文档变成\"切片 + 向量 + 全文索引 + 溯源元数据\"四件套，不关心存哪",
@@ -13,8 +13,8 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*",
-    "dasep-doc-engine": "workspace:*"
+    "@dasep-ai/common": "workspace:*",
+    "@dasep-ai/doc-engine": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

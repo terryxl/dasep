@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-session",
+  "name": "@dasep-plugins/session",
   "version": "1.0.0",
   "private": true,
   "description": "会话与 Agent 编排接入 — 会话是\"用户 + 授权 + 资产 + 记忆 + 模型\"的装配现场。本插件负责装配时机与顺序",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

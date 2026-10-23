@@ -15,11 +15,10 @@
  * `useSyncExternalStore`。`rpc` 由 Chat 页面注入（setApprovalRpc），respond 经 store 统一出口。
  */
 import { useSyncExternalStore } from "react";
-import type { ApprovalAskView } from "dasep-common";
+import { type ApprovalAskView, getDefaultLogger } from '@dasep-ai/common';
 import type { RpcClient } from "../services/client";
 import { errorFields } from "../services/log"
-import { getDefaultLogger } from "dasep-common"
-import { toast } from "dasep-component";
+import { toast } from "@dasep-ai/component";
 
 const log = getDefaultLogger("dasep-ui.approval-pending");
 

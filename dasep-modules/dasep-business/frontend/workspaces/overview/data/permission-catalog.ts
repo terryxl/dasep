@@ -36,20 +36,7 @@
  * （见 `dasep-common` 的 `viewAccess()`）。
  */
 
-import type {
-    AuthorizationEntry,
-    CapabilityKind,
-    ConnectorDescriptor,
-    DataScope,
-    FieldPolicy,
-    OperationDescriptor,
-    OperationVerb,
-    PermissionScope,
-    ViewBinding,
-    ViewDescriptor,
-} from 'dasep-common'
-import type { ResourceSpec } from 'dasep-common/schema'
-import { deriveFromOpenApiDocument } from 'dasep-common/schema'
+import { type AuthorizationEntry, type CapabilityKind, type ConnectorDescriptor, type DataScope, type FieldPolicy, type OperationDescriptor, type OperationVerb, type PermissionScope, type ViewBinding, type ViewDescriptor, type ResourceSpec, deriveFromOpenApiDocument } from '@dasep-ai/common'
 import { BALANCE_FIXTURE, VOUCHER_FIXTURE, ASSET_CARD_FIXTURE } from './reflect-forms/index.ts'
 import type { RfFormFixture } from './reflect-forms/types.ts'
 

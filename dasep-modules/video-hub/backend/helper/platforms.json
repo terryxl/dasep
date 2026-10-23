@@ -1,0 +1,92 @@
+{
+  "douyin": {
+    "name": "抖音网页版",
+    "url": "https://www.douyin.com/video/7698622793140180662",
+    "regions": {
+      "author_info": {
+        "box": [0.70, 0.0, 0.95, 0.14],
+        "note": "作者区（右轨道顶部）：优先由 douyin.locate_region DOM 精确裁剪（昵称+粉丝+获赞，不受视口漂移/弹幕遮挡）；此框为 DOM 定位失败时的归一化兜底，keep 过滤只作用于兜底",
+        "keep": ["粉丝", "获赞"]
+      },
+      "bottom_data": {
+        "box": [0.03, 0.73, 0.48, 0.88],
+        "note": "下方（1920 宽视口）：标题、点赞/评论/收藏/转发、发布时间"
+      }
+    }
+  },
+  "xiaohongshu": {
+    "name": "小红书网页版",
+    "url": "https://www.xiaohongshu.com/explore/645126f10000000027011002?xsec_token=ABsuov8hTecpzUxS-e7Um734-Wzxq_sbkETeUGetiv6Gs=&xsec_source=pc_cfeed",
+    "regions": {
+      "author_info": {
+        "box": [0.62, 0.10, 0.95, 0.30],
+        "note": "作者卡片（右侧，昵称+头像+关注）：优先由 xiaohongshu.locate_region DOM 精确裁剪；此框为 DOM 失败时的归一化兜底，keep 过滤只作用于兜底",
+        "keep": []
+      },
+      "interact_data": {
+        "box": [0.62, 0.30, 0.95, 0.45],
+        "note": "右侧互动数据区（赞/收藏/评论/分享数字）：精确值取 meta.interact 字段；此为 OCR 兜底区域"
+      }
+    }
+  },
+  "kuaishou": {
+    "name": "快手网页版",
+    "url": "https://www.kuaishou.com/short-video/3xfkpzcarffbzna?authorId=3xdwbcudinzwdns&streamSource=samecity&area=homexxnearby",
+    "regions": {
+      "author_info": {
+        "box": [0.30, 0.04, 0.50, 0.14],
+        "note": "作者卡（右侧栏顶部，昵称+发帖时间+关注）：优先由 kuaishou.locate_region DOM 精确裁剪；此框为 DOM 失败时的归一化兜底",
+        "keep": []
+      },
+      "interact_data": {
+        "box": [0.30, 0.18, 0.52, 0.30],
+        "note": "右侧栏标题配文 + 互动行（点赞/分享）：精确值取 meta；此为 OCR 兜底区域"
+      }
+    }
+  },
+  "bilibili": {
+    "name": "哔哩哔哩",
+    "url": "https://www.bilibili.com/video/BV17Q7D6HErL/",
+    "regions": {
+      "author_info": {
+        "box": [0.08, 0.72, 0.40, 0.85],
+        "note": "作者区（视频下方 up 信息卡，头像+昵称+关注）：优先由 bilibili.locate_region DOM 精确裁剪；此框为归一化兜底",
+        "keep": []
+      },
+      "interact_data": {
+        "box": [0.40, 0.72, 0.62, 0.85],
+        "note": "互动行（点赞/投币/收藏/转发数字）：精确值取 meta.stat；此为 OCR 兜底区域"
+      }
+    }
+  },
+  "haokan": {
+    "name": "好看视频",
+    "url": "https://haokan.baidu.com/v?vid=1856361066775950993",
+    "regions": {
+      "author_info": {
+        "box": [0.05, 0.55, 0.50, 0.70],
+        "note": "作者+播放+发布时间信息区（视频下方左侧）：优先由 haokan.locate_region DOM 定位；此框为归一化兜底",
+        "keep": []
+      },
+      "interact_data": {
+        "box": [0.50, 0.55, 0.80, 0.70],
+        "note": "互动/评论区：精确值取 meta；此为 OCR 兜底区域"
+      }
+    }
+  },
+  "weibo": {
+    "name": "微博视频",
+    "url": "https://weibo.com/tv/show/1034:4266886045589329",
+    "regions": {
+      "author_info": {
+        "box": [0.05, 0.55, 0.50, 0.70],
+        "note": "信息区（观看数/标题/作者）：优先由 weibo.locate_region DOM 定位；此框为归一化兜底",
+        "keep": []
+      },
+      "interact_data": {
+        "box": [0.50, 0.55, 0.80, 0.70],
+        "note": "互动/评论区：精确值取 meta；此为 OCR 兜底区域"
+      }
+    }
+  }
+}

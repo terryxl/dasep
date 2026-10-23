@@ -8,7 +8,7 @@
  * 表：dasep_session_meta / dasep_message_meta（见 meta-schema.ts，需先 ensureMetaSchema）。
  * tags 在 DB 存 JSON 数组字符串，本层转成 string[] 对外。
  */
-import type { IAppDb, ISessionMetaStore, IMessageMetaStore, SessionMetaRow, MessageMetaRow } from 'dasep-common'
+import type { IAppDb, ISessionMetaStore, IMessageMetaStore, SessionMetaRow, MessageMetaRow } from '@dasep-ai/common'
 
 // ---------------------------------------------------------------------------
 // 工具：JSON 数组互转

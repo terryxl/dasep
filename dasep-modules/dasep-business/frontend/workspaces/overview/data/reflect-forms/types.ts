@@ -29,7 +29,7 @@
  * 本文件只放类型与纯数据，**不引 React、不取数**；真实取数在 P1 的宿主取数桥（`host/dasep-views.ts`）。
  */
 
-import type { OpenApiDocument, ViewConfig } from 'dasep-common/schema'
+import type { OpenApiDocument, ViewConfig } from '@dasep-ai/common'
 
 /**
  * 展示布局 —— 「想怎么摆」的部分，**本地展示意图**（`docs/dasep/unified-permission-rbac.zh.md` §6.9.3：

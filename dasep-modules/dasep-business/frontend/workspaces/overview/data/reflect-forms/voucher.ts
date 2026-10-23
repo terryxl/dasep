@@ -6,7 +6,7 @@
  * 权限元数据与展示布局按 ERP 凭证簿的习惯给。
  */
 
-import type { OpenApiDocument } from 'dasep-common/schema'
+import type { OpenApiDocument } from '@dasep-ai/common'
 import type { RfFormFixture } from './types.ts'
 
 // ──────────────────────────────────────────────────────────── mock OpenAPI

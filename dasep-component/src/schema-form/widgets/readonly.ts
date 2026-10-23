@@ -6,7 +6,7 @@
  * 因为控件是 `compose` 已经解析完的最终判据。
  */
 
-import type { ResolvedFieldModel } from 'dasep-common/schema'
+import type { ResolvedFieldModel } from '@dasep-ai/common'
 import {
     EMPTY_TEXT,
     displayBoolean,

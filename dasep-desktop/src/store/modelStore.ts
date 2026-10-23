@@ -13,7 +13,7 @@
  */
 
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 const log = getDefaultLogger('dasep-ui.model')
 const WHERE = 'store/modelStore.ts'

@@ -2,7 +2,7 @@
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
-import { compressDir, decompressArchive } from '../dasep-core/dist/index.js'
+import { compressDir, decompressArchive } from '@dasep-ai/core'
 
 const logDir = join(homedir(), '.dasep', 'logs', '2026-10-07')
 

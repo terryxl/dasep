@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-remote-client",
+  "name": "@dasep-plugins/remote-client",
   "version": "1.0.0",
   "private": true,
   "description": "远端管控面客户端 — control-plane 的一种远程实现。它是\"连管控面的管道\"，不是管控面本体",
@@ -13,9 +13,9 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*",
-    "dasep-core": "workspace:*",
-    "dasep-storage": "workspace:*"
+    "@dasep-ai/common": "workspace:*",
+    "@dasep-ai/core": "workspace:*",
+    "@dasep-ai/storage": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

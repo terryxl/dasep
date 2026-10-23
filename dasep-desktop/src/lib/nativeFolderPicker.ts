@@ -13,7 +13,7 @@
 
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 /**
  * 打开系统文件夹选择器。

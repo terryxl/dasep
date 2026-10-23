@@ -21,8 +21,8 @@ import {
     type CommandContext,
     type CommandDescriptor,
     type DasepContext,
-} from 'dasep-common'
-import { createPreferenceStore } from 'dasep-storage'
+} from '@dasep-ai/common'
+import { createPreferenceStore } from '@dasep-ai/storage'
 
 /** 每次独立临时目录，避免测试间互相污染 */
 function tempDir(): string {

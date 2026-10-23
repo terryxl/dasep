@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-connector-wiki",
+  "name": "@dasep-plugins/connector-wiki",
   "version": "1.0.0",
   "private": true,
   "description": "远程知识源 — 把已有的企业 Wiki 变成知识源。只做\"源适配\"，不进入知识管线之后",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

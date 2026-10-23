@@ -32,7 +32,7 @@ import {
     type VectorRecord,
     type VectorStoreCapabilities,
     type VectorUpsertResult,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 export interface InactiveVectorStoreOptions {
     collection: string

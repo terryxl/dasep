@@ -15,7 +15,7 @@ import type {
     WebSocketLifecycleEvent,
     WebSocketLifecycleState,
     WsEndpointDto,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /** `WsClient` 构造参数。 */
 export interface WsClientOptions {

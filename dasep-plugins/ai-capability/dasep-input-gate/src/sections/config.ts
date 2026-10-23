@@ -4,7 +4,7 @@
  * 骨架（index.ts）只消费这里的接口做装配，不感知具体注入源；每个注入源（preference.ts 等）
  * 各自实现 `PromptSectionProvider`——新注入源 = 新写一个 ts 文件并加入 `SECTION_PROVIDERS`。
  */
-import type { DasepContext } from 'dasep-common'
+import type { DasepContext } from '@dasep-ai/common'
 
 /** 一次注册所需的段信息（`prepare` 的产物；返回 `null` 表示跳过注册） */
 export interface PreparedSection {

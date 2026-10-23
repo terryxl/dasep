@@ -1,6 +1,5 @@
 import { useEffect, type ReactNode } from "react";
-import { Overlay } from "dasep-component"
-import { ICONS } from "dasep-component"
+import { Overlay, ICONS } from '@dasep-ai/component'
 import styles from "../../styles/market.module.scss";
 
 /**

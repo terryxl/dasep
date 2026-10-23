@@ -29,7 +29,7 @@
  *  - tool/ptc-dispatch 嵌套子调用暂不投影（我们的装配当前无 PTC run_code 场景）。
  */
 
-import type { DshJsonValue } from "dasep-common";
+import type { DshJsonValue } from "@dasep-ai/common";
 
 /** 原始 wire 事件 record（`{type, seq, time, data, surfaceOp?, ignorable?}`），投影唯一输入。 */
 export type ProjectionEvent = Record<string, DshJsonValue>;

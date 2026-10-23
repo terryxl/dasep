@@ -5,7 +5,7 @@
  */
 
 import { readFile } from 'node:fs/promises'
-import type { DocumentType } from 'dasep-common'
+import type { DocumentType } from '@dasep-ai/common'
 
 export async function parseText(filePath: string, type: DocumentType): Promise<string> {
     const raw = await readFile(filePath, 'utf-8')

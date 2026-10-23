@@ -5,8 +5,7 @@
  * `sections/config.ts`）、装配入口（`apply`）。hook-router 装配在 `sections/install.ts`
  * （`installHookRouter`）。
  */
-import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { type DasepContext, onStart, onStop } from '@dasep-ai/common'
 import { installHookRouter } from './sections/install.ts'
 import type { ManagerConfig } from './sections/config.ts'
 

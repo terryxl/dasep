@@ -38,7 +38,7 @@ dasep-common/src/
 
 - **运行时值（常量）**：走 **exports 子路径**，只 import 目标文件：
   ```ts
-  import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common/dsh-tools'
+  import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common'
   ```
   子路径在 `dasep-common/package.json` 的 `exports` 里登记（`./dsh-tools` → `dist/types/dsh-tools.types.*`）；
 - **类型**：`import type { ... } from 'dasep-common'`（编译期擦除，不产生 runtime，顶层即可）；

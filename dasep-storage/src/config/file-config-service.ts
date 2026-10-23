@@ -26,7 +26,7 @@ import {
     type IConfigStore,
     type IPluginConfigHandle,
     type IPluginConfigSchema,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { isPlainRecord, mergeConfigDefaults } from './merge-config.ts'
 
 /** 本机全局配置所在的 section（即 app.json） */

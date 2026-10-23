@@ -20,7 +20,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ApprovalAskView, ApprovalTask } from "dasep-common";
+import type { ApprovalAskView, ApprovalTask } from "@dasep-ai/common";
 import { sessionDisplayTitle } from "../store/sessionTitle.ts";
 import { useSessionList } from "../store/sessionListStore.ts";
 import { createRpcClient } from "../services/client.ts";

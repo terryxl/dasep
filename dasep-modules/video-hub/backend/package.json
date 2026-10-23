@@ -1,0 +1,19 @@
+{
+  "name": "@dasep/video-hub-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "内容素材库后台：slash 命令注册（/视频下载 /视频信息 /视频摘要）+ RPC + python sidecar 通讯",
+  "main": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@dasep-ai/common": "workspace:*",
+    "@dasep-ai/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}

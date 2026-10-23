@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { DasepContext } from 'dasep-common'
+import type { DasepContext } from '@dasep-ai/common'
 import { startDasep } from '../host/start.ts'
 
 function makeMockCtx(overrides: Record<string, unknown> = {}): DasepContext {

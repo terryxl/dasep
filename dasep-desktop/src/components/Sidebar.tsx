@@ -1,5 +1,5 @@
 import { brand } from "../../data/home";
-import shell from "dasep-component/src/styles/layout.module.scss"
+import shell from "@dasep-ai/component/src/styles/layout.module.scss"
 import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";
 import AiSidebarPinned from "./AiSidebarPinned";

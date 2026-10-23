@@ -50,7 +50,7 @@
  * dasep-approval 同款。不 import 任何 @deepseek-ai 运行时包；listener 最小结构化断言。
  */
 
-import { getDefaultLogger } from 'dasep-common'
+import { getDefaultLogger } from '@dasep-ai/common'
 import { pickEffort, type AutoEffort } from '../src/lib/reasoning-effort.ts'
 import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
 

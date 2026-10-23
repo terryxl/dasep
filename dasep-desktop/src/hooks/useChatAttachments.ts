@@ -19,9 +19,8 @@
  */
 
 import { useCallback, useRef } from "react";
-import type { DshPromptContentPart } from "dasep-common";
+import { type DshPromptContentPart, getDefaultLogger } from '@dasep-ai/common';
 import { uploadFile } from "../services/fileUpload.ts";
-import { getDefaultLogger } from "dasep-common"
 import {
   addDraftAttachments,
   attachmentFileOf,

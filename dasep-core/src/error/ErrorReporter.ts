@@ -17,24 +17,7 @@
  * Key / requestMacKey / mac 签名 / 敏感路径绝不上 UI、绝不出本机。上报自身失败只记内部日志
  * （不过 onError 递归），不阻塞、不重抛。
  */
-import type {
-    DasepErrorReporter,
-    DasepLogUploadSdk,
-    ErrorReportDto,
-    IErrorBufferStore,
-    ILogger,
-    ILoggerErrorEvent,
-    RequestIdentity,
-    UiMessageDto,
-} from 'dasep-common'
-import {
-    UI_KIND,
-    UI_CHANNELS,
-    sanitizeErrorText,
-    sanitizeFields,
-    DEFAULT_MAX_BATCH,
-    DEFAULT_UPLOAD_INTERVAL_MS,
-} from 'dasep-common'
+import { type DasepErrorReporter, type DasepLogUploadSdk, type ErrorReportDto, type IErrorBufferStore, type ILogger, type ILoggerErrorEvent, type RequestIdentity, type UiMessageDto, UI_KIND, UI_CHANNELS, sanitizeErrorText, sanitizeFields, DEFAULT_MAX_BATCH, DEFAULT_UPLOAD_INTERVAL_MS } from '@dasep-ai/common'
 
 export interface ErrorReporterOptions {
     /** 上抛 UI（host 接 `ctx.dasepUi.push`；未装配判空跳过）。 */

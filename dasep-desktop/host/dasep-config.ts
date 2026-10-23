@@ -32,7 +32,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { patchConfigFile, readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
-import { getDefaultLogger, logCatch } from 'dasep-common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 
 export const name = 'dasep-config'
 

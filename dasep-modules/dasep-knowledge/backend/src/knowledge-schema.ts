@@ -10,7 +10,7 @@
  * 首次（group 表为空）播种桌面现有 mock 数据（LIB_GROUPS / LIB_ITEMS 语义），
  * 让资料库插件开箱即有浏览内容；之后增删改全走 DAO。
  */
-import type { IAppDb } from 'dasep-common'
+import type { IAppDb } from '@dasep-ai/common'
 import type { KnowledgeGroupId, KnowledgeKind } from './knowledge.types.js'
 
 const NOW_OFFSET_HOURS = 1

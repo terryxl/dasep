@@ -21,7 +21,7 @@
 
 import { createRpcClient } from '../services/client.ts'
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 import { DEFAULT_CHAT_TAGS, type ChatTag } from './chatTags'
 
 const client = createRpcClient()

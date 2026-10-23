@@ -5,7 +5,7 @@
  * 任一变化 → 重解析。指纹随摄取状态落盘（`~/.dasep`），防重启全量重扫。
  */
 
-import type { DocIngestFingerprint } from 'dasep-common'
+import type { DocIngestFingerprint } from '@dasep-ai/common'
 
 /** 从 stat 结果计算指纹。 */
 export function computeFingerprint(stats: { mtimeMs: number; size: number }): DocIngestFingerprint {

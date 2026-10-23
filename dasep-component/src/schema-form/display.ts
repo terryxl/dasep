@@ -8,7 +8,7 @@
  * 所有函数对坏数据一律**降级成 `displayText`**，不抛异常 —— 渲染层崩一屏比显示 `-` 糟得多。
  */
 
-import type { EnumOption } from 'dasep-common/schema'
+import type { EnumOption } from '@dasep-ai/common'
 
 /** 默认空值占位。 */
 export const EMPTY_TEXT = '-'

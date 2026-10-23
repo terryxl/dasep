@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-asset-hub",
+  "name": "@dasep-plugins/asset-hub",
   "version": "1.0.0",
   "private": true,
   "description": "资产中心 — 6 类资产的本地生命周期中枢：注册、装卸、启用、版本、依赖、可见性",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

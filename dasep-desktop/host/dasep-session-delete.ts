@@ -40,7 +40,7 @@ import { dirname, join } from 'node:path'
 import { mkdir, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { getSessionMetaStore, getMessageMetaStore } from './dasep-meta.ts'
-import { getDefaultLogger, logCatch } from 'dasep-common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 
 export const name = 'dasep-session-delete'
 

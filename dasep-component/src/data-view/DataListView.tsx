@@ -10,7 +10,7 @@
  *  - **行内动作 `intent.id` 由本件补**（`bind: 'record'`），用当前行的 `rowKey` 取值。
  */
 
-import type { ResolvedColumn, UiActionModel } from 'dasep-common/schema'
+import type { ResolvedColumn, UiActionModel } from '@dasep-ai/common'
 import type { DataListViewProps, ViewActionContext } from './types.ts'
 import { resolveActionIntent } from '../schema-form/intent.ts'
 import { listIntent, pageCountOf } from './helpers.ts'

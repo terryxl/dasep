@@ -11,7 +11,7 @@
  * DSH prompt content part 里 `{ type:'file', receiptId }` 的引用键。
  */
 
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 const log = getDefaultLogger("dasep-ui.file-upload");
 

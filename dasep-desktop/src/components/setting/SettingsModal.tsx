@@ -1,7 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import type { ComponentType } from "react";
-import { Overlay } from "dasep-component"
-import { ICONS } from "dasep-component"
+import { Overlay, ICONS } from '@dasep-ai/component'
 import SettingsNav from "./SettingsNav";
 import { settingsMenu, type SettingMenuItem } from "./settingsMenu";
 import styles from "../../styles/settings-modal.module.scss";

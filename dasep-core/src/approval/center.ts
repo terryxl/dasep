@@ -16,8 +16,8 @@
  *
  * `dispose` 只卸载路由 + 停超时扫描，**不关 db**（db 由装配方持有 / 关闭，避免抢连接）。
  */
-import { createApprovalTaskStore, ensureApprovalTaskSchema, type IAppDb } from 'dasep-storage'
-import { getDefaultLogger, type ApprovalEffectExecutor, type ILogger, type IApprovalTaskStore } from 'dasep-common'
+import { createApprovalTaskStore, ensureApprovalTaskSchema, type IAppDb } from '@dasep-ai/storage'
+import { getDefaultLogger, type ApprovalEffectExecutor, type ILogger, type IApprovalTaskStore } from '@dasep-ai/common'
 import { registerModuleChannel, type ModuleRpcContext } from '../rpc/module-channel.ts'
 import { createApprovalToolRegistry, type ApprovalToolRegistryImpl } from './tool-registry.ts'
 import { createApprovalGate, type ApprovalGate } from './gate.ts'

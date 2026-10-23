@@ -28,7 +28,7 @@ import type {
   IApprovalTaskStore,
   OperationDescriptor,
   ViewDescriptor,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import type { ApprovalCenter } from './center.ts'
 
 /**

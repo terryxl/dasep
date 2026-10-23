@@ -8,8 +8,7 @@
  * - `sections/config.ts`：TelemetryConfig 契约。
  * - `sections/sink.ts`：SessionTelemetrySink 装配（上报 / 卸载；内部自建采集器并按开关决定是否装配）。
  */
-import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { type DasepContext, onStart, onStop } from '@dasep-ai/common'
 import { installTelemetrySink } from './sections/sink.ts'
 import type { TelemetryConfig } from './sections/config.ts'
 

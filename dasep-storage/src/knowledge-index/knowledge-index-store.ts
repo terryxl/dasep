@@ -14,7 +14,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { DasepKnowledgeIndexStore, KeywordHit } from 'dasep-common'
+import type { DasepKnowledgeIndexStore, KeywordHit } from '@dasep-ai/common'
 import { tokenize, bm25Score, type Bm25IndexSnapshot } from './bm25.ts'
 
 /** 索引文件名（相对 storageDir）。 */

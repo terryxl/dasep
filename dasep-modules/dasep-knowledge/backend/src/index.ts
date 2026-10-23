@@ -11,9 +11,9 @@
  */
 import { dirname, join } from 'node:path'
 import { mkdirSync } from 'node:fs'
-import { createAppDbAt } from 'dasep-storage'
-import { getDefaultLogger, getDbRoot } from 'dasep-common'
-import { registerModuleChannel, type ModuleRpcContext } from 'dasep-core'
+import { createAppDbAt } from '@dasep-ai/storage'
+import { getDefaultLogger, getDbRoot } from '@dasep-ai/common'
+import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { ensureKnowledgeSchema, seedKnowledgeIfEmpty } from './knowledge-schema.js'
 import { createKnowledgeStore, type KnowledgeStore } from './knowledge-store.js'
 import { KNOWLEDGE_CHANNEL, knowledgeChannelMethods } from './knowledge-rpc.js'

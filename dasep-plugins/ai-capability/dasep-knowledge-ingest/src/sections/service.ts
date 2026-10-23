@@ -6,7 +6,7 @@
  *  本地 BM25 关键词段 + 溯源映射（personal）。
  * 详见 `knowledge-ingest.ts` 与 docs/dasep/rag-ingest.zh.md §11。
  */
-import type { DasepContext } from 'dasep-common'
+import type { DasepContext } from '@dasep-ai/common'
 import { createKnowledgeIngest } from '../service/knowledge-ingest.ts'
 import type { KnowledgeIngestConfig } from './config.ts'
 

@@ -7,8 +7,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { ICONS } from "dasep-component"
-import { Overlay } from "dasep-component"
+import { ICONS, Overlay } from '@dasep-ai/component'
 import styles from "../../styles/summary-dialog.module.scss";
 
 interface Props {

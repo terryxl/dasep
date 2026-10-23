@@ -27,19 +27,24 @@
  */
 
 import { createDshRpc, type DshRpcCaller } from './rpc.ts'
-// 运行时值（channel/方法名常量）走子路径 `dasep-common/dsh-tools`（纯常量文件，无 node 依赖，
-// 不会把 common 顶层 index 链拖进浏览器 bundle）；类型走顶层（type-only，编译期擦除）。
-import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common/dsh-tools'
-import type { DasepLogEntry, DasepLogWriteResult, GetLogLevelResult, RevealPathResult, UploadDayLogsResult } from 'dasep-common'
-import type { ReadAttachmentResult } from 'dasep-common'
-import type { OpenFileAtLineResult } from 'dasep-common'
-import type { ReadLocalFileResult } from 'dasep-common'
+// 运行时值（channel/方法名常量）+ 类型同走裸包名 `dasep-common`：常量是纯浏览器安全文件
+// （经 vite alias 的 dist/ui 浏览器入口解析，不会把 common 顶层 index 链拖进 bundle）；
+// 类型 type-only 编译期擦除。
+import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest } from '@dasep-ai/common'
 // 桌面版本地方法契约（src 内，vite 解析根内；含运行时常量，见文件头说明）。
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from './stat-local-file.ts'
-import type { SessionMetaRow, MessageMetaRow, SessionChatMode } from 'dasep-common'
-import type { ApprovalAskView, ApprovalRespondResult, ApprovalTicketListResult, ApprovalTicketRespondResult } from 'dasep-common'
-// 只取类型：`data/table-query.ts` 的返回形状即契约（type-only 不把 fixture 拖进 bundle）
-import type { TableQuery, TableQueryResult } from '../../data/table-query.ts'
+/* ── 模块 channel 常量（第二步业务审批架构迁移）─────────────────────────────
+ *
+ * dasep-business 模块的 channel/方法常量**只在模块内**（backend/business-rpc.ts 与
+ * frontend 各一份，靠模块内约定对齐），不放进 dasep-common —— 企业业务是独立模块。
+ * 这里与 dasep-business 模块的 `backend/src/business-rpc.ts` 的 `BUSINESS_CHANNEL`
+ * 同源；模块审核 channel 与 backend apply() 里 `registry.register({ approvalChannel })`
+ * 同源。接云端后换上游常量，前端调用点不动。
+ * -------------------------------------------------------------------------- */
+/** 业务模块审核 channel（与 backend 注册表单例 approvalChannel='dasep.business.approval' 同源）。 */
+const BUSINESS_APPROVAL_CHANNEL = 'dasep.business.approval'
+/** 业务审核单裁决方法（模块 channel 的 ticket/respond；入参 taskId/approve/comment 语义不变）。 */
+const BUSINESS_APPROVAL_TICKET_RESPOND_METHOD = `${BUSINESS_APPROVAL_CHANNEL}/ticket/respond`
 // 任务中心线上契约（与 host/task-center/dasep-job-bridge.ts 字符串镜像，见 types.ts 末段）。
 import type {
   CloudLinkStatus,
@@ -54,18 +59,6 @@ import type {
   TaskListValue,
 } from './types.ts'
 // DSH 聊天 / 实时流 契约（dasep-common 契约层，浏览器安全）。
-import type {
-  DshCancelRequest,
-  DshCancelValue,
-  DshFollowFrame,
-  DshFollowRequest,
-  DshJsonValue,
-  DshPage,
-  DshPageRequest,
-  DshPromptRequest,
-  DshPromptValue,
-  DshProjectionsRequest,
-} from 'dasep-common'
 import { createDshStreamClient, type DshStreamClient, type DshStreamError } from './stream.ts'
 import type {
   CommandDescriptor,
@@ -661,13 +654,6 @@ export interface DasepClient {
   approvalTicketList(sessionId?: string): Promise<ApprovalTicketListResult>
   /** 裁决一张业务审核单（通过 / 驳回）。**通过时会自动执行**该单据，结果在 `effect` 里。 */
   approvalTicketRespond(taskId: string, approve: boolean, comment?: string): Promise<ApprovalTicketRespondResult>
-  /**
-   * 按 table 坐标取行（全域数映表格页）。
-   *
-   * ⚠️ 必须走这里而不是直接读本地 fixture：工具的写操作发生在 DSH 进程，
-   * 而浏览器内存是另一份；两边分叉就出现「审批通过了但列表没变」。
-   */
-  tableQuery(table: string, query?: Omit<TableQuery, 'fields'>): Promise<TableQueryResult>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -1024,13 +1010,8 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       ),
     approvalTicketRespond: (taskId: string, approve: boolean, comment?: string) =>
       caller.call<ApprovalTicketRespondResult>(
-        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalTicketRespond}`,
+        BUSINESS_APPROVAL_TICKET_RESPOND_METHOD,
         { args: { taskId, approve, ...(comment ? { comment } : {}) } },
-      ),
-    tableQuery: (table: string, query?: Omit<TableQuery, 'fields'>) =>
-      caller.call<TableQueryResult>(
-        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.tableQuery}`,
-        { args: { table, ...(query ?? {}) } },
       ),
   }
 }

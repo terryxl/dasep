@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-asset-market",
+  "name": "@dasep-plugins/asset-market",
   "version": "1.0.0",
   "private": true,
   "description": "资产市场客户端 — 资产发现与领用通道，只对接目录与分发，不管理本地安装生命周期",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

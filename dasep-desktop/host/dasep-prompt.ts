@@ -40,7 +40,7 @@ import {
   sessionIdOf,
   TASK_MODE_RESTORED_NOTICE,
 } from './dasep-capability.ts'
-import { getSandboxMode, loadPermissionMatrix, type SandboxMode } from 'dasep-common'
+import { getSandboxMode, loadPermissionMatrix, type SandboxMode } from '@dasep-ai/common'
 
 export const name = 'dasep-prompt'
 

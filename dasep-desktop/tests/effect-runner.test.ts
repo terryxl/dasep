@@ -8,8 +8,7 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseWriteToolName, runApprovedEffect, writeIntentOf } from 'dasep-common'
-import type { ApprovalTask, IApprovalTaskStore } from 'dasep-common'
+import { parseWriteToolName, runApprovedEffect, writeIntentOf, type ApprovalTask, type IApprovalTaskStore } from '@dasep-ai/common'
 import {
     APPROVAL_SCENARIO_ROW_ID,
     APPROVAL_SCENARIO_TABLE,

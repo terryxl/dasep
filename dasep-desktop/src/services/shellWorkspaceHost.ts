@@ -1,4 +1,4 @@
-import { registerWorkspaceHost } from 'dasep-component'
+import { registerWorkspaceHost } from '@dasep-ai/component'
 import { createRpcClient } from './client.ts'
 import { getDefaultWorkspace, setDefaultWorkspace } from '../store/workspaceStore.ts'
 import { pickFolderNative } from '../lib/nativeFolderPicker.ts'

@@ -30,7 +30,7 @@ import {
     type PreferenceText,
     type PreferenceWriteOptions,
     type PreferenceWriteResult,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { countChars, parsePreference, renderPreference, truncateChars } from './preference-md.ts'
 
 /** 构造入参 */

@@ -1,5 +1,4 @@
-import type { DasepContext, DshHookName, DshHookPayload } from 'dasep-common'
-import { DASE_EVENTS } from 'dasep-common'
+import { type DasepContext, type DshHookName, type DshHookPayload, DASE_EVENTS } from '@dasep-ai/common'
 
 /**
  * hook-router —— dasep 钩子的发射端（plugin.zh.md §4 第 1 项 ③、README.md 功能清单第 3 条）。

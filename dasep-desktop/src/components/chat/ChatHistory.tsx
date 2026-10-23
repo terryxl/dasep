@@ -1,10 +1,8 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import chat from "../../styles/chat.module.scss";
-import { useAutoScrollbar } from "dasep-component";
+import { useAutoScrollbar, ICONS, IconCaret, IconDots, MoreMenu, type MoreMenuItem, toast, locateRequestOf, ConfirmDialog } from '@dasep-ai/component';
 import { useChatTags } from "../../hooks/useChatTags";
-import { ICONS, IconCaret, IconDots } from "dasep-component"
-import { MoreMenu, type MoreMenuItem } from "dasep-component";
 import HistorySkeleton from "./HistorySkeleton";
 // 弹层类组件懒加载：不常开、独立 chunk，避免进聊天页就全量下载（P1 性能优化）。
 const TagPicker = lazy(() => import("./TagPicker"));
@@ -21,27 +19,20 @@ import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
 import { createRpcClient } from "../../services/client.ts";
 import { MessageErrorBoundary } from "./MessageErrorBoundary";
-import type { MessageMetaRow } from "dasep-common";
+import { type MessageMetaRow, getDefaultLogger, quoteDisplayLabel, splitQuotes, type QuoteInfo, type QuoteRef, splitFormRefs, stripFormRefs, formatViewRef } from '@dasep-ai/common';
 import { getModelSelection } from "../../store/modelStore.ts";
 import { errorFields } from "../../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
-import { quoteDisplayLabel, splitQuotes, type QuoteInfo, type QuoteRef } from "dasep-common/chat";
 // 输入框 `#` 选中的业务系统表单：提交时编码成 `<mcp>` 块，这里拆出来渲染成一枚标签。
-import { splitFormRefs, stripFormRefs } from "dasep-common/chat";
 // 复制时把表单标签还原成人话 `#表单名`（与输入框草稿同语法；含空白的标题要带引号）
-import { formatViewRef } from "dasep-common/chat";
 // `@路径` 引用行 = 「附件」形态（`@` + 可访问的文件）：展示时从正文里拆出来，
 // 与上传附件同排显示（见下方的 UserAttachmentList），不再铺成正文文字。
 import { splitFileRefs } from "./at-menu.model";
 import { useProcessDisplayMode, type ProcessDisplayMode } from "../../store/thinkingChainStore";
-import { toast } from "dasep-component";
 // 外部引用卡「回到数据源头」：只要从 `<quote data>` 里能解出定位码就把卡片做成可点的
-import { locateRequestOf } from "dasep-component";
 import { getSessionListSnapshot, subscribeSessionList } from "../../store/sessionListStore";
 import type { MessageSelection, SelectionMode } from "./message-selection/useMessageSelection";
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
 import ExecutionBlock from "./turn/ExecutionBlock";
-import { ConfirmDialog } from "dasep-component"
 // MCP UI（mock 阶段）：解耦模块薄接口。模型输出正文后附加交互面板时使用。
 import { getMockUiForTool, McpUiRenderer, type MockUiDefinition } from "../mcp-ui";
 
@@ -1060,6 +1051,85 @@ const MessageRow = memo(function MessageRow({
     };
   }, [anchor]);
 
+  // ── 选中正文文字 → 弹出「复制 / 追问」工具条（追问走现有引用回复链路，text = 选中片段）──
+  const [selBar, setSelBar] = useState<{ x: number; y: number; text: string } | null>(null);
+  const selBarRef = useRef<HTMLDivElement | null>(null);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  // 关闭：点工具条外 / Esc（工具条绝对定位相对消息行，随内容滚动自动跟随，故不监听滚动关闭）
+  useEffect(() => {
+    if (!selBar) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (selBarRef.current?.contains(t)) return;
+      setSelBar(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelBar(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [selBar]);
+
+  // 气泡内鼠标抬起：若产生有效选区（且锚点落在本条气泡内），在其上方弹出工具条
+  // mouseup 是拖动选择的终点，此时 selection 已建立 —— 同步读取最可靠，
+  // 也避免 setTimeout 里 currentTarget 被 React 置 null、或选区被后续事件清空。
+  const onBubbleMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
+    const bubble = e.currentTarget;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) { setSelBar(null); return; }
+    const text = sel.toString().trim();
+    if (!text) { setSelBar(null); return; }
+    const anchor = sel.anchorNode;
+    if (!(anchor instanceof Node) || !bubble.contains(anchor)) { setSelBar(null); return; }
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) { setSelBar(null); return; }
+    // 转成相对消息行的坐标：工具条 absolute 定位在行内，随内容滚动自动跟随，不依赖视口/缩放。
+    const row = rowRef.current;
+    if (!row) { setSelBar(null); return; }
+    const rowRect = row.getBoundingClientRect();
+    setSelBar({ x: rect.left - rowRect.left + rect.width / 2, y: rect.top - rowRect.top, text });
+  };
+
+  const selToolbar: ReactNode = selBar ? (
+    <div
+      ref={selBarRef}
+      className={chat.selBar}
+      style={{ left: selBar.x, top: selBar.y }}
+      role="toolbar"
+      aria-label="选中文字操作"
+    >
+      <button
+        type="button"
+        onClick={() => {
+          const t = selBar.text;
+          setSelBar(null);
+          navigator.clipboard?.writeText(t).catch(() => {});
+        }}
+      >
+        {ICONS["copy"]}复制
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const q: QuoteRef = {
+            messageId: msg.messageId,
+            seq: msg.seq,
+            role: msg.role === "user" ? "user" : "ai",
+            text: selBar.text,
+          };
+          setSelBar(null);
+          onQuote?.(q);
+        }}
+      >
+        {ICONS["reply"]}追问
+      </button>
+    </div>
+  ) : null;
+
   const copy = () => {
     // 复制「当前显示的那一份」——看译文时复制译文，看原文时复制原文。
     const showingTrans = showTrans && translation !== null ? "translation" : "original";
@@ -1340,7 +1410,7 @@ const MessageRow = memo(function MessageRow({
 
   if (msg.role === "user") {
     return (
-      <div className={chat.me} data-mid={msg.id}>
+      <div ref={rowRef} className={chat.me} data-mid={msg.id}>
         <div className={chat.col}>
           {/* 引用卡（可多条混排：模型回复引用 + 全域数映引用各自独立成卡） */}
           {parsed.quotes.map((q, i) => quoteCardOf(q, i))}
@@ -1361,7 +1431,7 @@ const MessageRow = memo(function MessageRow({
           )}
           {/* 正文为空 = 用户只发了引用（「看下这个文件」）：不留一个空气泡。 */}
           {userRefs !== null && userRefs.body.trim() !== "" && (
-            <div className={chat.bubble}>{renderText(userRefs.body, false)}</div>
+            <div className={chat.bubble} onMouseUp={onBubbleMouseUp}>{renderText(userRefs.body, false)}</div>
           )}
           <UserAttachmentList attachments={msg.attachments} refs={userRefs?.refs} />
           <div className={`${chat.meta} ${chat.meMeta}`}>
@@ -1414,6 +1484,7 @@ const MessageRow = memo(function MessageRow({
             />
           )}
         </div>
+        {selToolbar}
       </div>
     );
   }
@@ -1493,7 +1564,7 @@ const MessageRow = memo(function MessageRow({
   ];
 
   return (
-    <div className={chat.he} data-mid={msg.id}>
+    <div ref={rowRef} className={chat.he} data-mid={msg.id}>
       {showCheckbox && (
         <div className={chat.heSelect}>
           <MessageSelectCheckbox checked={!!selected} onToggle={() => onToggleSelect?.()} />
@@ -1511,7 +1582,7 @@ const MessageRow = memo(function MessageRow({
           mode={processMode ?? "standard"}
           usage={usage}
         />
-        <div className={chat.bubble}>{renderText(showTrans && translation !== null ? translation : parsed.body)}</div>
+        <div className={chat.bubble} onMouseUp={onBubbleMouseUp}>{renderText(showTrans && translation !== null ? translation : parsed.body)}</div>
         {/* MCP UI（mock 阶段）：本轮命中 mock 注册表 → 在模型输出正文后附加交互面板（含悬停放大弹出）。
             仅 AI 消息渲染（user 消息的 processGroups 恒空，此处不命中）。 */}
         {mockUiDef && (
@@ -1668,6 +1739,7 @@ const MessageRow = memo(function MessageRow({
           />
         )}
       </div>
+      {selToolbar}
     </div>
   );
 });

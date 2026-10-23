@@ -45,7 +45,7 @@ import {
     type ILogEntry,
     type ILogSink,
     type LogClock,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 export interface IFileLogStoreOptions {
     /** 日志根目录（getLogRoot() 或 getLogRoot(profileId)） */

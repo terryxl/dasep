@@ -4,7 +4,7 @@ import type {
     IGlobalOverrideConfig,
     IPluginControlState,
     ITelemetryEvent,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /**
  * dasepFacade —— dasep-manager 的门面实现（plugin.zh.md §4 第 1 项 ①、服务表 `dasepFacade | dasep-manager`）。

@@ -32,17 +32,8 @@ import {
     ensureMetaSchema,
     createSessionMetaStore,
     createMessageMetaStore,
-} from '../../dasep-storage/dist/index.js'
-import type { ISessionMetaStore, IMessageMetaStore } from 'dasep-common'
-import {
-    getDefaultLogger,
-    logCatch,
-    forgetSessionChatMode,
-    forgetSessionFormRef,
-    normalizeChatMode,
-    setSessionChatMode,
-    setSessionFormRef,
-} from 'dasep-common'
+} from '@dasep-ai/storage'
+import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, logCatch, forgetSessionChatMode, forgetSessionFormRef, normalizeChatMode, setSessionChatMode, setSessionFormRef } from '@dasep-ai/common'
 import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
 
 export const name = 'dasep-meta'

@@ -9,7 +9,7 @@
  * （读路径不因脏数据整体失败，写路径在装配侧已按契约序列化）。
  */
 import { randomUUID } from 'node:crypto'
-import type { IAppDb } from 'dasep-common'
+import type { IAppDb } from '@dasep-ai/common'
 import type {
     Automation,
     AutomationInput,

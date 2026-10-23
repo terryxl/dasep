@@ -5,8 +5,7 @@
  * `sections/config.ts`）、装配入口（`apply`）。内存凭据桥装配在 `sections/bridge.ts`
  * （`installModelBridge`）。
  */
-import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { type DasepContext, onStart, onStop } from '@dasep-ai/common'
 import { installModelBridge } from './sections/bridge.ts'
 import type { ModelRouterConfig } from './sections/config.ts'
 

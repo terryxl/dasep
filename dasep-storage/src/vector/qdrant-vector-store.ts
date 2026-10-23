@@ -29,7 +29,7 @@ import {
     type VectorRecord,
     type VectorStoreCapabilities,
     type VectorUpsertResult,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { assertDims } from './vector-util.ts'
 
 /** Qdrant `must` 条件。故意只映射等值与 IN——与 {@link VectorFilter} 的共同子集一致。 */

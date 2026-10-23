@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import shell from "dasep-component/src/styles/layout.module.scss"
+import shell from "@dasep-ai/component/src/styles/layout.module.scss"
 import Sidebar from "../components/Sidebar";
 import Topbar from "../components/Topbar";
 import Drawer from "../components/Drawer";

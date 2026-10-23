@@ -562,10 +562,11 @@ export default defineConfig({
   // 模块文件位于 dasep-modules（包外），import react 无法从自身目录向上解析到
   // pnpm 未提升到根的依赖，故经 alias 指回 dasep-desktop/node_modules。
   // dasep-common 是全集库（含 node 端 paths/http/crypto 等）；壳与模块前端只在
-  // 浏览器里消费它的 UI 契约/装配部分，故把裸名 alias 到纯浏览器的 dist/ui 入口，
+  // 浏览器里消费它的浏览器安全子集（chat/rpc/schema/permission-approval/dsh-tools/
+  // dsh-rpc/ui/log），故把裸名 alias 到纯浏览器的 dist/ui 入口（该入口再导出上述子域），
   // 避免把 node 内置模块拉进浏览器 bundle（否则 vite 会 node 外部化报错）。
   resolve: {
-    // 数组形式 + 精确正则，避免前缀误伤子路径（如 'dasep-common/dsh-tools'）。
+    // 数组形式 + 精确正则，避免前缀误伤；子路径 import 已全部收敛为根包名，alias 只命中裸名即可。
     alias: [
       // 插件页面 / 模块产物在 dasep-modules（包外），import react 无法从自身目录向上
       // 解析到 pnpm 未提升到根的依赖，故经 alias 指回 dasep-desktop/node_modules。
@@ -579,7 +580,8 @@ export default defineConfig({
         replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/react-dom"),
       },
       // dasep-common 是全集库（含 node 端 paths/http/crypto 等）；壳与模块前端只在
-      // 浏览器里消费它的 UI 契约/装配部分，故把裸名 alias 到纯浏览器的 dist/ui 入口，
+      // 浏览器里消费它的浏览器安全子集（chat/rpc/schema/permission-approval/dsh-tools/
+      // dsh-rpc/ui/log），故把裸名 alias 到纯浏览器的 dist/ui 入口（该入口再导出上述子域），
       // 避免把 node 内置模块拉进浏览器 bundle（否则 vite 会 node 外部化报错）。
       {
         find: /^dasep-common$/,

@@ -1,5 +1,5 @@
 {
-    "name": "dasep-doc-engine",
+    "name": "@dasep-ai/doc-engine",
     "version": "1.0.0",
     "description": "文档解析 Node 实现：统一 markdown 中间态 + 结构感知切片，注册到 dasep-common 解析器注册表（可整体替换 Python 增强）",
     "type": "module",
@@ -18,7 +18,7 @@
         "build": "tsc -p tsconfig.json"
     },
     "dependencies": {
-        "dasep-common": "workspace:*",
+        "@dasep-ai/common": "workspace:*",
         "cheerio": "^1.0.0",
         "mammoth": "^1.8.0",
         "exceljs": "^4.4.0",

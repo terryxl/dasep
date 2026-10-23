@@ -21,7 +21,7 @@
  * 两个消费方在同一轮里各调一次，输入相同则结果相同（镜像 + 档位 store 都是进程级单例）。
  */
 
-import { getSandboxMode, getSessionChatMode, getSessionFormRef, type SandboxMode } from 'dasep-common'
+import { getSandboxMode, getSessionChatMode, getSessionFormRef, type SandboxMode } from '@dasep-ai/common'
 
 /** agent → DSH 会话 id（`dasep_session_meta.session_id` 同值）；取不到返回 ''。 */
 export function sessionIdOf(agent: unknown): string {

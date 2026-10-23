@@ -9,7 +9,7 @@
 import {
     DasepHttpClient,
     type DasepContext,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { ModelKeysSdk } from '../sdk/model-keys-sdk.ts'
 import { readSaasConfig } from '../sdk/saas-config.ts'
 import { TelemetrySdk } from '../sdk/telemetry-sdk.ts'

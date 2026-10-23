@@ -7,11 +7,10 @@ import md from "./markdown.module.scss";
 import { fileFrontIcon, IconFolderOpen, IconOpenFile, IMAGE_EXTS } from "./fileIcons";
 // 「打开文件 / 打开所在目录」的实际动作（RPC + 日志）与用户消息侧附件 chip 共用同一份实现
 import { chatRpc, openLocalFile, revealLocalPath } from "./fileActions";
-import { useWorkspace } from "dasep-component"
-import { getDefaultLogger } from "dasep-common"
+import { useWorkspace } from "@dasep-ai/component"
+import { getDefaultLogger, type ReadLocalFileResult } from '@dasep-ai/common'
 // 桌面版本地方法契约（src 内；type-only）。statLocalFile 只属于桌面版，不进 dasep-common。
 import type { StatLocalFileResult } from "../../../services/stat-local-file.ts";
-import type { ReadLocalFileResult } from "dasep-common";
 
 const log = getDefaultLogger("dasep-ui.chat-file-link");
 

@@ -17,7 +17,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
-import { getDefaultLogger, logCatch } from 'dasep-common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 
 export const name = 'dasep-frontend'
 

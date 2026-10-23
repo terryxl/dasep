@@ -24,7 +24,7 @@
  *   secrets.clearAll()
  */
 
-import type { IKeychainRefreshTokenStore, IMemorySecretStore } from 'dasep-common'
+import type { IKeychainRefreshTokenStore, IMemorySecretStore } from '@dasep-ai/common'
 import { MemorySecretStore } from './memory-secret-store.ts'
 import {
     KeychainRefreshTokenStore,

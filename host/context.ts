@@ -1,5 +1,4 @@
-import type { DasepContext } from 'dasep-common'
-import { getDefaultLogger } from 'dasep-common'
+import { type DasepContext, getDefaultLogger } from '@dasep-ai/common'
 
 /**
  * host —— 最小 cordis 兼容 ctx（dev:all / 单机宿主用）。

@@ -1,5 +1,4 @@
-import { USER_PERMISSIONS_KEY, type DasepContext } from 'dasep-common'
-import { logCatch, logEnter, logExit } from 'dasep-common'
+import { USER_PERMISSIONS_KEY, type DasepContext, logCatch, logEnter, logExit } from '@dasep-ai/common'
 
 /**
  * host —— 权限清单初始化桥（登录 / 桌面版打开后的编排）。

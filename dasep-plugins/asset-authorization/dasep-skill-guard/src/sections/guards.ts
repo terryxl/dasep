@@ -108,7 +108,7 @@ import {
     type RiskLevel,
     type SandboxMode,
     type ToolCallInput,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { checkLoop } from './loop-breaker.ts'
 
 function currentMode(): SandboxMode {

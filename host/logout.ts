@@ -1,6 +1,4 @@
-import type { DasepContext } from 'dasep-common'
-import { logCatch, logEnter, logExit } from 'dasep-common'
-import { DasepHttpClient, clearSession } from 'dasep-common'
+import { type DasepContext, logCatch, logEnter, logExit, DasepHttpClient, clearSession } from '@dasep-ai/common'
 import { clearRefreshToken } from './refresh.ts'
 import { disposeModelCredentials } from '../dasep-plugins/ai-capability/dasep-model-router/src/sections/install.ts'
 

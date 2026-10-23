@@ -9,7 +9,7 @@ import {
     type DasepContext,
     type ParsedDocument,
     type DocPipelineConfig as DocPipelineAppConfig,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import type { DocPipelineConfig } from './config.ts'
 import {
     startScanning,

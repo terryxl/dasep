@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-skill-guard",
+  "name": "@dasep-plugins/skill-guard",
   "version": "1.0.0",
   "private": true,
   "description": "Skill 权限护栏 — 把 Skill 里声明的 allow_tools 真正变成运行时的工具过滤器，并对写类操作强制审核",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

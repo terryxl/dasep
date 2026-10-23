@@ -27,7 +27,7 @@
  * `noteTurn` 包在 try 里，任何异常都不影响 `next()`（授权记忆退化成「每次都问」，不会更松）。
  */
 
-import { clearTurnMarks, getDefaultLogger, noteTurn } from 'dasep-common'
+import { clearTurnMarks, getDefaultLogger, noteTurn } from '@dasep-ai/common'
 
 /** 只用到的面：事件订阅。结构化断言，不依赖 vendor 类型。 */
 interface MinimalCtx {

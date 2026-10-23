@@ -2,12 +2,27 @@ id: video-hub
 name: 内容素材库
 version: 0.1.0
 kind: module
-description: 全网爆款视频逆向拆解（截图/OCR/录音/转写/多平台提取）→ 摘要 + 可复用提示词素材库（源自 hot-prompt，独立外围模块，不带 dasep 前缀）
+description: 全网爆款视频逆向拆解（下载 / 互动信息 / 摘要提示词）→ 素材库（源自 hot-prompt，独立外围模块，不带 dasep 前缀）
 requires: []
 backend:
-  kind: python           # 独立 Python 能力（sidecar）：采集链自带（Playwright/OCR/Whisper）
-  entry: backend/main.py
-  service: video-hub
+  # nodejs 装配入口：注册三个 slash 命令 + 挂 RPC channel + 按需 spawn python sidecar
+  entry: backend/index.ts
+  dist: backend/dist
+  entryFile: index.js
+  runtime: nodejs
+  refs: []
+  # python sidecar 声明（helper 采集链；原始代码不动，去 prefect）。能力本体在本模块内，
+  # 由 nodejs 后端按需 spawn（backend/main.py + backend/helper）。
+  sidecar:
+    runtime: python
+    entry: backend/main.py
+    service: video-hub
+  rpc:
+    channel: dasep-video-hub
+  commands:
+    - { name: video-download, label: 视频下载, mode: action }
+    - { name: video-info,     label: 视频信息, mode: action }
+    - { name: video-summary,  label: 视频摘要, mode: intercept }
 frontend:
   bundle: frontend/index.ts
   dist: frontend/dist
@@ -18,8 +33,7 @@ frontend:
     kind: builtin
   workspaces:
     - { id: hub.materials, caption: 素材库,   module: video-hub }
-    - { id: hub.jobs,      caption: 采集任务, module: video-hub }
   views:
     - { id: hub.menu, title: 内容素材库, position: left }
 presets:
-  default: false         # 按需启用（行业可选）
+  default: false

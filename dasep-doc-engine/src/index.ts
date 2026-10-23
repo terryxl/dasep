@@ -9,7 +9,7 @@
  * 向量存储/检索 / embedding 向量化均不在本包。
  */
 
-import { registerDocumentParser } from 'dasep-common'
+import { registerDocumentParser } from '@dasep-ai/common'
 import { NodeDocumentParser } from './node-parser.ts'
 
 // 加载即注册 node 实现

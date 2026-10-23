@@ -18,23 +18,16 @@
  */
 
 import { describe, it, after } from 'node:test'
-import * as dasepCommon from 'dasep-common'
+import * as dasepCommon from '@dasep-ai/common'
+import { configureRoots, mergePluginConfig, normalizeLogConfig, validatePatch, type IConfigFieldSchema, type IPluginConfigSchema } from '@dasep-ai/common'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import {
-    configureRoots,
-    mergePluginConfig,
-    normalizeLogConfig,
-    validatePatch,
-    type IConfigFieldSchema,
-    type IPluginConfigSchema,
-} from 'dasep-common'
-import { JsonConfigStore, JsonConfigStoreAdapter, FileConfigService } from 'dasep-storage'
-import * as dasepStorage from 'dasep-storage'
+import * as dasepStorage from '@dasep-ai/storage'
+import { JsonConfigStore, JsonConfigStoreAdapter, FileConfigService } from '@dasep-ai/storage'
 
 // ── 测试脚手架 ────────────────────────────────────────────────
 
@@ -634,7 +627,7 @@ describe('7c. ensureConfigFiles 落盘 app.json', () => {
     it('seed 出的 app.json 能被 loadLogConfig 正常解析', async () => {
         const { service: svc } = service(mkRoot())
         await svc.ensureConfigFiles()
-        const { loadLogConfig } = await import('dasep-storage')
+        const { loadLogConfig } = await import('@dasep-ai/storage')
         const cfg = await loadLogConfig(svc)
         assert.equal(cfg.enabled, true)
         assert.equal(cfg.level, 'info')
@@ -652,7 +645,7 @@ describe('7c. ensureConfigFiles 落盘 app.json', () => {
         j.logging.retentionDays = 90
         writeFileSync(p, JSON.stringify(j, null, 2))
 
-        const { loadLogConfig } = await import('dasep-storage')
+        const { loadLogConfig } = await import('@dasep-ai/storage')
         const cfg = await loadLogConfig(svc)
         assert.equal(cfg.level, 'debug', '手改的 level 没生效')
         assert.equal(cfg.retentionDays, 90, '手改的 retentionDays 没生效')
@@ -662,7 +655,7 @@ describe('7c. ensureConfigFiles 落盘 app.json', () => {
         const root = mkRoot()
         const { service: svc } = service(root)
         writeFileSync(join(root, 'app.json'), '{{{ broken')
-        const { loadLogConfig } = await import('dasep-storage')
+        const { loadLogConfig } = await import('@dasep-ai/storage')
         const cfg = await loadLogConfig(svc)
         assert.equal(cfg.level, 'info')
         assert.equal(cfg.enabled, true)

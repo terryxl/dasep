@@ -6,8 +6,7 @@
  * `sections/service.ts`（`installRagBridge`）。
  */
 
-import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { type DasepContext, onStart, onStop } from '@dasep-ai/common'
 import { installRagBridge } from './sections/service.ts'
 import type { RagBridgeConfig } from './sections/config.ts'
 

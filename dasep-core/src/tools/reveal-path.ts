@@ -34,7 +34,7 @@
 import { execFile } from 'node:child_process'
 import { dirname } from 'node:path'
 import { existsSync, statSync } from 'node:fs'
-import type { RevealPathResult } from 'dasep-common'
+import type { RevealPathResult } from '@dasep-ai/common'
 
 /** Explorer 起窗后把请求交给已在运行的桌面进程会返回 1 —— 这是成功，不是失败。 */
 const EXPLORER_DELEGATE_EXIT = 1

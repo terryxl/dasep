@@ -42,7 +42,7 @@ import {
     type PermissionMatrix,
     BUSINESS_TABLE_TOOL_IDS,
     isBusinessTableTool,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /** 仓库根（由 tests/ 上跳一级）——把配置根指向它，`getConfigRoot()` 即仓库 `config/`。 */
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..')

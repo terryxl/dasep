@@ -55,7 +55,7 @@ import {
     type VectorBackendMode,
     type VectorStoreConfigValue,
     type DasepEmbeddingSource,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { createConfigService } from '../config/factory.ts'
 import { CloudVectorStore, type CloudVectorStoreOptions } from './cloud-vector-store.ts'
 import { DasepVectors } from './dasep-vectors.ts'

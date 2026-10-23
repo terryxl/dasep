@@ -9,8 +9,7 @@
  *
  * `ctx.on` 是 cordis effect：返回的 disposer 即注销函数，随 scope 清理自动生效。
  */
-import type { DasepContext } from 'dasep-common'
-import { PLATFORM_NOTICE_TYPE, WS_FALLBACK_EVENT, UI_KIND, UI_CHANNELS, type WsInboundEnvelope } from 'dasep-common'
+import { type DasepContext, PLATFORM_NOTICE_TYPE, WS_FALLBACK_EVENT, UI_KIND, UI_CHANNELS, type WsInboundEnvelope } from '@dasep-ai/common'
 
 /** 装配通知域下行接收：订阅平台通知 + 未知兜底事件，返回注销函数数组。 */
 export function installNotifyInbound(ctx: DasepContext): Array<() => void> {

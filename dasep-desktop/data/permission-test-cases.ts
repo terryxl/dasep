@@ -22,7 +22,7 @@
  * 判定口径与格子含义见 `docs/dasep/permission-model.zh.md` §1.3 / §8。
  */
 
-import type { PermissionDecisionKind, SandboxMode } from "dasep-common";
+import type { PermissionDecisionKind, SandboxMode } from "@dasep-ai/common";
 
 /** 三个档位（= `dasep-common` 的 `SandboxMode`，与 `PermissionPicker` / vendor sandbox mode 同名）。 */
 export type PermissionTestMode = SandboxMode;

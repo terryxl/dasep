@@ -63,3 +63,6 @@ export * from './module/index.ts'
 
 // ---------- 通用 unary RPC 客户端（浏览器安全，任何 channel 通用）----------
 export * from './rpc/index.ts'
+
+// ---------- 聊天引用编解码：`#` 表单引用 + `<quote>` 引用块 + 斜杠菜单模型（纯函数，浏览器安全）----------
+export * from './chat/index.ts'

@@ -1,6 +1,6 @@
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import Toggle from "../../components/setting/Toggle";
-import { ICONS } from "dasep-component";
+import { ICONS } from "@dasep-ai/component";
 import {
   usePreferenceEnabled,
   usePreferenceInjectPrompt,

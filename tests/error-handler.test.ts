@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { ILogEntry, ILogger, ILogSink } from 'dasep-common'
+import type { ILogEntry, ILogger, ILogSink } from '@dasep-ai/common'
 import { handleFatalError, installGlobalErrorHandler } from '../host/errors.ts'
 
 function makeSink(entries: ILogEntry[]): ILogSink {

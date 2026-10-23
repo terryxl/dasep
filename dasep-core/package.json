@@ -1,5 +1,5 @@
 {
-    "name": "dasep-core",
+    "name": "@dasep-ai/core",
     "version": "1.0.0",
     "description": "dasep 宿主核心实现层：WebSocket 生命周期、进程生命周期管理等通用运行时（消费 dasep-common 的契约，底层基于 ws 等运行时库）",
     "type": "module",
@@ -9,6 +9,14 @@
         ".": {
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
+        },
+        "./error/ErrorReporter": {
+            "types": "./dist/error/ErrorReporter.d.ts",
+            "default": "./dist/error/ErrorReporter.js"
+        },
+        "./process": {
+            "types": "./dist/process/index.d.ts",
+            "default": "./dist/process/index.js"
         }
     },
     "files": [
@@ -18,7 +26,7 @@
         "build": "tsc -p tsconfig.json"
     },
     "dependencies": {
-        "dasep-common": "workspace:*",
+        "@dasep-ai/common": "workspace:*",
         "ws": "^8.18.0"
     },
     "devDependencies": {

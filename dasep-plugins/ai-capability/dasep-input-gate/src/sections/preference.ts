@@ -6,11 +6,7 @@
  * `text` 为同步函数，每次组装系统提示词时现取 `renderSync`（去换行、截断；空偏好返回空文本，
  * 段在渲染时自动消失）。
  */
-import type { DasepContext, IPreferenceConfig } from 'dasep-common'
-import {
-    DEFAULT_PREFERENCE_CONFIG, normalizePreferenceConfig,
-    PREFERENCE_COMMAND_NAME, PREFERENCE_SECTION_NAME,
-} from 'dasep-common'
+import { type DasepContext, type IPreferenceConfig, DEFAULT_PREFERENCE_CONFIG, normalizePreferenceConfig, PREFERENCE_COMMAND_NAME, PREFERENCE_SECTION_NAME } from '@dasep-ai/common'
 import type { PreparedSection, PromptSectionProvider, ProviderConfig } from './config.ts'
 
 /** 插件 yml 中 preference 相关覆盖项（属性名与 yml key 对应；缺省回落 app.json / 默认） */

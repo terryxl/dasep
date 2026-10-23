@@ -9,9 +9,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "dasep-common": "workspace:*",
-    "dasep-storage": "workspace:*",
-    "dasep-core": "workspace:*"
+    "@dasep-ai/common": "workspace:*",
+    "@dasep-ai/storage": "workspace:*",
+    "@dasep-ai/core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

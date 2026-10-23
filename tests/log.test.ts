@@ -54,8 +54,8 @@ import {
     type ILogConfig,
     type ILogEntry,
     type ILogSink,
-} from 'dasep-common'
-import { FileLogStore, createFileLogStore, createPluginLogger, loadLogConfig } from 'dasep-storage'
+} from '@dasep-ai/common'
+import { FileLogStore, createFileLogStore, createPluginLogger, loadLogConfig } from '@dasep-ai/storage'
 
 // ── 测试脚手架 ────────────────────────────────────────────────
 

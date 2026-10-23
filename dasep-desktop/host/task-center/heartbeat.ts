@@ -26,7 +26,7 @@
  */
 
 import { readFile, stat } from 'node:fs/promises'
-import { getDefaultLogger, errText } from 'dasep-common'
+import { getDefaultLogger, errText } from '@dasep-ai/common'
 import { taskCenterFilePath } from './paths.ts'
 
 /** 声明文件版本（结构不兼容时 +1，读侧按版本丢弃旧数据）。 */

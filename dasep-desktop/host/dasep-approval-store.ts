@@ -18,14 +18,32 @@
  *
  * ⚠️ 装配顺序：本插件必须与 `dasep-tools` 同进程（DSH），且注入 `webServer` / `connection`
  * 挂审批 channel（与 dasep-tools 同款）。仍**惰性取用**（async apply 不保证先完成）。
+ *
+ * ## 第二步业务审批架构迁移（B 部分）
+ *
+ * - 业务执行器（原 `dasep-approval-runner.ts#executeLocal`）已迁入 `dasep-business/backend`，
+ *   作为模块审批注册表单例（`dasep-core` 的 `getModuleApprovalRegistry()`）里
+ *   `moduleId='dasep.business'` 条目的 `executeLocal` 字段。本文件不再直接 import 本地执行器，
+ *   改为 `createApprovalCenter.execute` 经模块注册表转发 —— 业务执行器由 backend 模块在
+ *   `apply()` 时 `registry.register(...)` 注入，Host 与模块共享同一张注册表单例。
+ * - 本文件 apply() 兜底建注册表单例（若 backend 尚未 apply），并挂 Host 结果接收点
+ *   `onNotice(...)`：模块裁决后经 `registry.publishResult(notice)` 下行推回这里落日志。
+ *   双向兜底消除 apply 顺序依赖。
  */
 import { dirname, join } from 'node:path'
 import { mkdirSync } from 'node:fs'
-import { createAppDbAt } from '../../dasep-storage/dist/index.js'
-import { createApprovalCenter, setApprovalCenter, type ApprovalCenter, type ApprovalGate, type ModuleRpcContext } from '../../dasep-core/dist/index.js'
-import type { IApprovalTaskStore } from 'dasep-common'
-import { getDefaultLogger, getDbRoot } from 'dasep-common'
-import { executeLocal } from './dasep-approval-runner.ts'
+import { createAppDbAt } from '@dasep-ai/storage'
+import {
+    createApprovalCenter,
+    setApprovalCenter,
+    createModuleApprovalRegistry,
+    getModuleApprovalRegistry,
+    setModuleApprovalRegistry,
+    type ApprovalCenter,
+    type ApprovalGate,
+    type ModuleRpcContext,
+} from '@dasep-ai/core'
+import { type IApprovalTaskStore, getDefaultLogger, getDbRoot } from '@dasep-ai/common'
 
 export const name = 'dasep-approval-store'
 
@@ -40,6 +58,9 @@ const log = () => getDefaultLogger('dasep-approval-store')
 
 /** 审批中枢 channel（前端 / 三方模块经 createDshRpc().call('dasep.approval/ticket/…')）。 */
 export const APPROVAL_CHANNEL = 'dasep.approval'
+
+/** 业务模块 id（与 dasep-business/backend 的 `registry.register({ moduleId: 'dasep.business' })` 同源）。 */
+const BUSINESS_MODULE_ID = 'dasep.business'
 
 /**
  * 应用业务库路径：`~/.dasep/storage/dasep.db`（与本地向量库同文件）。
@@ -77,9 +98,40 @@ export async function apply(ctx: unknown): Promise<void> {
     mkdirSync(dirname(dbPath), { recursive: true })
     const db = createAppDbAt(dbPath)
     await db.open()
+
+    // 模块审批注册表单例：若 backend 尚未 apply（未注册业务模块），这里兜底建一个；
+    // 后到的 backend apply() 会拿到同一个单例再 registry.register(...)。双向兜底消除顺序依赖。
+    const registry =
+        getModuleApprovalRegistry() ??
+        (setModuleApprovalRegistry(createModuleApprovalRegistry()), getModuleApprovalRegistry()!)
+
+    // Host 结果接收点：模块裁决 / 超时 / 撤回后经 registry.publishResult(notice) 下行推回这里。
+    // 这里只落日志（结果本身已落盘 dasep_approval_task；前端轮询 ticket-list 收敛）。
+    registry.onNotice((notice) => {
+        log().info(
+            `模块审核结果下行：${notice.moduleId} ${notice.taskId}(${notice.ticketCode ?? ''}) → ${notice.status}${notice.effect !== undefined ? `；effect=${JSON.stringify(notice.effect)}` : ''}`,
+            {
+                where: `${WHERE.file}#apply.onNotice`,
+                moduleId: notice.moduleId,
+                taskId: notice.taskId,
+                status: notice.status,
+            },
+        )
+    })
+
     approvalCenter = createApprovalCenter({
         db,
-        execute: executeLocal,
+        // execute 经模块审核注册表转发：业务执行器已由 backend 模块在 apply() 里
+        // registry.register({ moduleId: 'dasep.business', executeLocal }) 注入。
+        // 模块未就绪（executeLocal 缺省）→ 抛错，不静默绕过执行。
+        execute: async (intent) => {
+            const reg = registry.byModule(BUSINESS_MODULE_ID)
+            const exec = reg?.executeLocal
+            if (!exec) {
+                throw new Error('[approval_unavailable] 业务执行器未注册（模块审核注册表）')
+            }
+            return exec(intent)
+        },
         ctx: c,
         channel: APPROVAL_CHANNEL,
     })

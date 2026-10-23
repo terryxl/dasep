@@ -9,7 +9,7 @@ import {
     onStart,
     onStop,
     type DasepContext,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { startPipeline } from './sections/service.ts'
 import type { DocPipelineConfig } from './sections/config.ts'
 

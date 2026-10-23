@@ -62,7 +62,7 @@
  * 已决，均带 `scope`），与前端 `dasep-ui.permission-ask`、后端 `dasep-tools` 的日志串成
  * 完整链条：「发起询问 → 收到请求 → 弹出授权条 → 用户点击 → 回应落库 → 已决 outcome」。
  */
-import { askForApproval, getDefaultLogger, takePolicyAsk } from 'dasep-common'
+import { askForApproval, getDefaultLogger, takePolicyAsk } from '@dasep-ai/common'
 
 export const name = 'dasep-approval'
 

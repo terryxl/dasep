@@ -11,8 +11,7 @@
  */
 
 import { useEffect, useRef } from 'react'
-import { ICONS } from "dasep-component"
-import { Overlay } from "dasep-component"
+import { ICONS, Overlay } from '@dasep-ai/component'
 import styles from '../../styles/create-project-dialog.module.scss'
 
 interface Props {

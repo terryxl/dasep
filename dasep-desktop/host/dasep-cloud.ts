@@ -34,7 +34,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { errText, getDefaultLogger, logCatch, type CloudLinkState } from 'dasep-common'
+import { errText, getDefaultLogger, logCatch, type CloudLinkState } from '@dasep-ai/common'
 import { parseEnvelope, readBody, respond, respondError } from './task-center/http.ts'
 
 export const name = 'dasep-cloud'

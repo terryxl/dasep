@@ -8,8 +8,7 @@
  * - `sections/turn-grants.ts`：回合级授权记忆边界维护（`agent/pre-step`）。
  * - `sections/tool-hiding.ts`：按档位从模型可见清单摘除工具（挂 `agent/created` 等）。
  */
-import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { type DasepContext, onStart, onStop } from '@dasep-ai/common'
 import { installSkillGuard } from './sections/guards.ts'
 import { installLoopBreaker } from './sections/loop-breaker.ts'
 import type { SkillGuardConfig } from './sections/config.ts'
@@ -19,6 +18,17 @@ export const name = 'dasep-skill-guard'
 
 /** 重新导出契约类型（cordis / 外部消费方保持兼容）。 */
 export type { SkillGuardConfig } from './sections/config.ts'
+
+// ── sections 统一导出 ────────────────────────────────────────────────
+// 插件内部的所有导出统一经 index.ts；外部消费方一律
+//   `import { x } from '@dasep-plugins/skill-guard'`（包名，node_modules 软链解析到插件 dist 产物），
+// 禁止 `src/sections/*` 路径 import（路径引会绕过唯一出口约定，破坏打包入口与类型面）。
+export { applyApprovalGate, toApprovalSubject, installSkillGuard } from './sections/guards.ts'
+export type { ApprovalGateDeps, ApprovalGateSnapshot } from './sections/guards.ts'
+export { noteLoopTurn, clearLoopState, checkLoop, installLoopBreaker } from './sections/loop-breaker.ts'
+export type { LoopCheck } from './sections/loop-breaker.ts'
+export { installToolHiding } from './sections/tool-hiding.ts'
+export { installTurnGrants } from './sections/turn-grants.ts'
 
 /**
  * 装配入口：只做 name / config / apply 骨架（§3.1.1），业务逻辑全部在 `sections/`。

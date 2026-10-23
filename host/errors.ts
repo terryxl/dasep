@@ -1,5 +1,4 @@
-import type { ILogger, ILogSink } from 'dasep-common'
-import { writeCrash } from 'dasep-common'
+import { type ILogger, type ILogSink, writeCrash } from '@dasep-ai/common'
 
 /**
  * host —— 全局错误处理（log.zh.md §7「系统统一拦截」）。

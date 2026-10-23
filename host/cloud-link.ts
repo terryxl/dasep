@@ -51,7 +51,7 @@ import {
     type CloudLinkSnapshot,
     type DasepContext,
     type UiMessageBridge,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { createConfigService } from '../dasep-storage/src/config/factory.ts'
 
 /** 日志定位（LogWhere 同款：仓库相对路径 + 方法名），各处按 `{ ...WHERE, fn }` 细化。 */

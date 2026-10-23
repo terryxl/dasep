@@ -30,7 +30,7 @@
  */
 
 import { useEffect, useSyncExternalStore } from 'react'
-import { getDefaultLogger } from 'dasep-common'
+import { getDefaultLogger } from '@dasep-ai/common'
 import {
   getWorkspaceHost,
   workspacePathKey,

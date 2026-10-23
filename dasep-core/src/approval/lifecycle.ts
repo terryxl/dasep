@@ -8,7 +8,7 @@
  * 骨架期：每轮只调 `store.listPending()`（读时惰性过期，无需自写 UPDATE），
  * 后续如需「过期后回调通知发起方」再接 hook。
  */
-import type { IApprovalTaskStore } from 'dasep-common'
+import type { IApprovalTaskStore } from '@dasep-ai/common'
 
 export interface ApprovalExpireScannerOptions {
   /** 扫描间隔（ms）；缺省 60s。 */

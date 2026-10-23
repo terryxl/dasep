@@ -9,7 +9,7 @@
  * 约定对齐），**不放进 dasep-common**——自动化是完全独立的模块。recordRun 是运行期内部动作，
  * 不对外暴露（调度器在进程内直接调 store）。
  */
-import type { ModuleRpcMethods } from 'dasep-core'
+import type { ModuleRpcMethods } from '@dasep-ai/core'
 import type { Automation, AutomationInput } from './automation.types.js'
 import type { AutomationStore } from './automation-store.js'
 

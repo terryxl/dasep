@@ -21,4 +21,4 @@
  * `node_modules` 依赖，无法用包名），且它是要构建的 TS 包，用 dist 可避免 DSH 去 type-strip
  * 它的整张 TS 模块图。
  */
-export { apply, name } from '../../dasep-plugins/connectors/dasep-connector-core'
+export { apply, name } from '@dasep-plugins/connector-core'

@@ -20,12 +20,10 @@
  */
 import { createRpcClient } from "../services/client.ts";
 import { errorFields } from "../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger, stripQuote, stripFormRefs } from '@dasep-ai/common'
 import { getModelSelection } from "./modelStore";
 import { getSessionListSnapshot, setSessionLocallyTitle } from "./sessionListStore";
 import { isPlaceholderTitle } from "./sessionTitle";
-import { stripQuote } from "dasep-common/chat";
-import { stripFormRefs } from "dasep-common/chat";
 
 const log = getDefaultLogger("dasep-ui.session-title-auto");
 

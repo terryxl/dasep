@@ -20,7 +20,7 @@ import {
     tenantModelAad,
     type DasepModelKind,
     type DasepModelProfile,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 const dek = () => generateDek()
 

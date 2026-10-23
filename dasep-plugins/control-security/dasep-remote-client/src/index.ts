@@ -10,8 +10,7 @@
  * - `websocket/`：WebSocket 连接信息 SDK（加密取端点）+ `installWsClient`（建实例 / 挂
  *   `ctx.dasepWs` / 下行消息解析广播到 `dasep/ws/message`）+ `parseInbound`（envelope 解析）。
  */
-import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { type DasepContext, onStart, onStop } from '@dasep-ai/common'
 import type { RemoteClientConfig } from './sections/config.ts'
 import { installSdks, uninstallSdks } from './sections/sdks.ts'
 

@@ -1,4 +1,4 @@
-import { ICONS } from "dasep-component"
+import { ICONS } from "@dasep-ai/component"
 import styles from "../../styles/market.module.scss";
 
 /** 市场底部说明条。 */

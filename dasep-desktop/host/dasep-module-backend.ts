@@ -22,15 +22,17 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 // host/*.ts 由 DSH 以 file:// 直接加载，且本目录不参与包名解析 —— 与 dasep-tools 同约定，
 // import dasep 库统一走相对 dist 路径（编译产物），运行时 / 类型检查一致可解析。
-import { getDefaultLogger, type ILogger } from '../../dasep-common/dist/index.js'
-import type { ModuleRpcContext } from '../../dasep-core/dist/index.js'
+import { getDefaultLogger, type ILogger, type DasepCommandService } from '@dasep-ai/common'
+import type { ModuleRpcContext } from '@dasep-ai/core'
 
 export const name = 'dasep-module-backend'
 
 // 必须声明 inject：cordis 在「未声明的服务属性」访问时直接抛错（cannot get property X
 // without inject）。装配器要把 ctx 传给各模块 backend 的 apply，backend 用 ctx.webServer/
-// ctx.connection 挂路由，故本插件必须显式声明这两个服务（与 dasep-tools/cloud 同款）。
-export const inject = ['webServer', 'connection']
+// ctx.connection 挂路由，用 ctx.tools 注册 DSH Agent 工具面（模块 backend 的
+// registerConnectorTools 依赖 ctx.tools，见 dasep-business/backend/src/index.ts），
+// 故本插件必须显式声明这三个服务（与 dasep-tools/cloud 同款）。
+export const inject = ['webServer', 'connection', 'tools']
 
 /** 仓库根：本文件位于 <root>/dasep-desktop/host/dasep-module-backend.ts。 */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -87,7 +89,30 @@ export function apply(ctx: unknown): void {
   // 被调用，activeScope 不可靠，直接传 cordis ctx 会在 backend 访问 ctx.webServer 时抛
   // `cannot get property "webServer" without inject`。普通对象无代理、无此检查，彻底不依赖
   // activeScope 时序。
-  const backendCtx: ModuleRpcContext = { webServer: c.webServer, connection: c.connection }
+  const backendCtx: ModuleRpcContext & { tools?: unknown; dasepCommands?: DasepCommandService } = {
+    webServer: c.webServer,
+    connection: c.connection,
+    tools: (c as unknown as { tools?: unknown }).tools,
+  }
+  // 透传已装配的命令注册表，让模块 backend 能在 apply 里 `dasepCommands.register()` 自己的
+  // slash 命令（如 /视频下载）。两种读取姿势都试：① 属性直读（宿主/测试场景已注入；
+  // cordis Proxy 会拦未 inject 属性，try/catch 兜底）；② ctx.get 读 dasep-commands-dsh
+  // provide 的服务（DSH 运行环境）。拿不到则缺省为 undefined，模块侧自行判空，不阻断装配。
+  try {
+    backendCtx.dasepCommands = (c as unknown as { dasepCommands?: DasepCommandService }).dasepCommands
+  } catch {
+    // cordis Proxy 拦截或未注入：走 get 再试
+  }
+  if (backendCtx.dasepCommands === undefined) {
+    try {
+      const get = (c as unknown as { get?: (name: string) => unknown }).get
+      if (typeof get === 'function') {
+        backendCtx.dasepCommands = get.call(c, 'dasepCommands') as DasepCommandService | undefined
+      }
+    } catch {
+      // 服务未装配：缺省，不抛
+    }
+  }
 
   // sync 段注册清理（activeScope 可靠），闭包读后台填充的 disposers。
   c.effect(

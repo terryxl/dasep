@@ -9,7 +9,7 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { IAppDb } from 'dasep-common'
+import type { IAppDb } from '@dasep-ai/common'
 
 export class SqliteAppDb implements IAppDb {
     readonly dbPath: string

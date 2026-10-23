@@ -36,7 +36,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRpcClient, type LlmConfigurableProvider, type RpcClient } from '../services/client.ts'
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 import {
   SETTINGS_NS,
   type CredentialInfo,

@@ -20,7 +20,7 @@ import type {
     ResolvedTexts,
     UiActionModel,
     UiIntent,
-} from 'dasep-common/schema'
+} from '@dasep-ai/common'
 import type {
     CellRendererComponent,
     IntentHandler,

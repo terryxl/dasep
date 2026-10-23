@@ -8,7 +8,7 @@
 
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 export interface FilePickerFilter {
   name: string

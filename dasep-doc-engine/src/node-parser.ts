@@ -13,7 +13,7 @@ import {
     type DocumentParseResult,
     type DocumentType,
     type IDocumentParser,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { parseText } from './parsers/text.ts'
 import { parseHtml } from './parsers/html.ts'
 import { parseDocx } from './parsers/docx.ts'
@@ -65,4 +65,4 @@ export class NodeDocumentParser implements IDocumentParser {
 }
 
 /** 供依赖方直接拿到解析器类型（一般不直接用，走 `createDocumentParser`）。 */
-export type { DocumentParseResult, DocumentType } from 'dasep-common'
+export type { DocumentParseResult, DocumentType } from '@dasep-ai/common'

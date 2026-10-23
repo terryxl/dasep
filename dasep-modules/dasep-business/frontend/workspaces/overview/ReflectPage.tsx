@@ -2,9 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { findView, REFLECT_SYSTEMS, viewIdOfRef, type RfActive } from "./data/reflect";
 import ReflectSidebar from "./components/ReflectSidebar";
 import ReflectMain from "./components/ReflectMain";
-import { requestQuoteAsk, type QuoteAskPayload } from "dasep-component";
-import { consumeReflectLocate, useReflectLocateRequest } from "dasep-component";
-import { toast } from "dasep-component";
+import { requestQuoteAsk, type QuoteAskPayload, consumeReflectLocate, useReflectLocateRequest, toast } from '@dasep-ai/component';
 
 /** 收起状态表：展开第一级（业务系统），模块与叶子默认收起。 */
 function defaultCollapsed(expandAll: boolean): Record<string, boolean> {

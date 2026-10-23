@@ -20,20 +20,13 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { buildDetailView, buildFormView, buildListView, compose } from 'dasep-common/schema'
-import type { ResolvedColumn, SortSpec, UiActionModel, UiIntent } from 'dasep-common/schema'
+import { buildDetailView, buildFormView, buildListView, compose, type ResolvedColumn, type SortSpec, type UiActionModel, type UiIntent, getDefaultLogger, type ILogger } from '@dasep-ai/common'
 import { fixtureToViewConfig, type RfFormFixture } from '../data/reflect-forms/index.ts'
 import { businessAccess, scopeLabel, specOfViewId } from '../data/reflect.ts'
 import { connectorDisplayNameOf, viewOfBusiness } from '../data/permission-catalog.ts'
-import { DataListView, SchemaDetail, SchemaForm, ViewActions } from 'dasep-component'
-import type { QueryPatch, ViewActionContext } from 'dasep-component'
+import { DataListView, SchemaDetail, SchemaForm, ViewActions, type QueryPatch, type ViewActionContext, type QuoteAskPayload, type QuoteAskRefData, resolveActionIntent, useTableDataVersion, ICONS } from '@dasep-ai/component'
 // 「引用提问」交接载荷（统一信封 + 分支内容，见 store/quoteAsk.ts）
-import type { QuoteAskPayload, QuoteAskRefData } from 'dasep-component'
-import { resolveActionIntent } from 'dasep-component'
 import { createRpcClient } from '../services/client.ts'
-import { useTableDataVersion } from 'dasep-component'
-import { ICONS } from "dasep-component"
-import { getDefaultLogger, type ILogger } from "dasep-common"
 import lb from '../styles/library.module.scss'
 import styles from '../styles/reflect-view.module.scss'
 

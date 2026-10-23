@@ -25,7 +25,7 @@
  * - 全部纯内存，进程重启即清零；任意异常都按「放行」处理，绝不阻断正常工具调用。
  */
 
-import { getDefaultLogger } from 'dasep-common'
+import { getDefaultLogger } from '@dasep-ai/common'
 
 // ── 可调参数（常量，后续如需接 config 在此暴露） ──────────────────────────────
 const HISTORY_LIMIT = 24 // 本回合保留的最近调用序列长度

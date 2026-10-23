@@ -33,7 +33,7 @@
  */
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import chat from "../../../styles/chat.module.scss";
-import { ICONS } from "dasep-component"
+import { ICONS } from "@dasep-ai/component"
 import StepRow from "./StepRow";
 import ToolCard from "./ToolCard";
 import type { ProcessGroup, ProcessMember } from "../projection/processGroups";

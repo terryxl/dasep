@@ -1,0 +1,47 @@
+/**
+ * video-hub RPC 客户端（前端服务层）—— 与 backend/src/video-rpc.ts 的 channel/方法同契约。
+ * 走 dasepRPC：createDshRpc().call('<channel>/<ns>/<method>', { args }) 命中 DSH 进程侧
+ * registerModuleChannel 挂的 /api/dasep-video-hub/* 路由（信封解析 + 鉴权 + 分发）。
+ * 能力①②（下载/信息）直调 python sidecar，返回 sidecar 信封 {ok,value/error}。
+ */
+import { useMemo } from 'react'
+import { createDshRpc } from '@dasep-ai/common'
+
+export const VIDEO_CHANNEL = 'dasep-video-hub' as const
+const M = {
+  extract: `${VIDEO_CHANNEL}/video/extract`,
+  meta: `${VIDEO_CHANNEL}/video/meta`,
+  list: `${VIDEO_CHANNEL}/video/list`,
+  get: `${VIDEO_CHANNEL}/video/get`,
+} as const
+
+/** sidecar 结果信封（与 backend SidecarResult 对齐）。 */
+export interface VideoResult {
+  ok: boolean
+  value?: unknown
+  error?: { code?: string; message?: string; details?: unknown }
+}
+
+/** 历史列表轻量条目（backend HistoryEntry 对齐）。 */
+export interface VideoHistoryEntry {
+  dir: string
+  kind: 'extract' | 'meta'
+  url: string
+  title: string
+  platform: string
+  createdAt: number
+}
+
+/** video-hub RPC hook：singleton 调用器，暴露方法组。 */
+export function useVideoRpc() {
+  const rpc = useMemo(() => createDshRpc(), [])
+  return useMemo(
+    () => ({
+      extract: (url: string) => rpc.call<VideoResult>(M.extract, { args: { url } }),
+      meta: (url: string) => rpc.call<VideoResult>(M.meta, { args: { url } }),
+      list: (kind: 'extract' | 'meta') => rpc.call<VideoHistoryEntry[]>(M.list, { args: { kind } }),
+      get: (dir: string) => rpc.call<VideoResult>(M.get, { args: { dir } }),
+    }),
+    [rpc],
+  )
+}

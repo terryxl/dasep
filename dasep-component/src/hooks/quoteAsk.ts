@@ -44,11 +44,10 @@
 import { useSyncExternalStore } from "react";
 // 带 `.ts` 后缀：与 gateConfigStore / themeStore 等同款，顺带让本模块可被 Node 直接冒烟
 // （见 .workbuddy/scratch/quote-ask-smoke.mjs —— 纯渲染函数是这条链路里最容易静默写错的部分）。
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger, formatViewRef } from '@dasep-ai/common'
 // 表单分支落进输入框的文本必须与 `#` 弹层插入的**同形**（含空白的标题走 `#"…"`）：
 // 输入框靠这条语法把表单名画成标签，发送时靠它编码成 `<mcp>` 块（见 components/chat/formRef.ts）。
 // 这里复用同一个格式化函数，而不是各写一遍 `#${title}` —— 两处语法一旦分叉就只剩一边认得出。
-import { formatViewRef } from "dasep-common/chat";
 import { getBusinessHost } from "./businessHost.ts";
 
 const log = getDefaultLogger("dasep-ui.quote-ask");

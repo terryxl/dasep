@@ -16,7 +16,7 @@
 
 import { createRpcClient, type RpcClient } from "../services/client.ts";
 import { errorFields } from "../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 import type { TaskGateTicket } from "../services/types.ts";
 
 /** 前端日志 scope（经 `dasep/log/write` 落盘；与后端的 `dasep-task-gate` 区分开）。 */

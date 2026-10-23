@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
     checkLoop,
     noteLoopTurn,
-} from '../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/loop-breaker.ts'
+} from '@dasep-plugins/skill-guard'
 
 test('交替 write/read 重复 3 个周期（6 次）在第 6 次被拦截', () => {
     const S = 'LB-alt'

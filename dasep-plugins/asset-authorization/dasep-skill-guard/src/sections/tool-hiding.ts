@@ -38,7 +38,7 @@ import {
     loadPermissionMatrix,
     subscribeSandboxMode,
     type SandboxMode,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /** 只用到的面：工具服务 + 生命周期事件 + effect。结构化断言，不依赖 vendor 类型。 */
 interface MinimalCtx {

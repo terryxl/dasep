@@ -36,7 +36,7 @@
 import { cpus } from 'node:os'
 import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { getDefaultLogger, errText, logCatch } from 'dasep-common'
+import { getDefaultLogger, errText, logCatch } from '@dasep-ai/common'
 import { patchConfigFile, readConfigFile, resolveConfigPath } from '../dasep-config-file.ts'
 import { taskCenterFilePath, writeTextFile } from './paths.ts'
 

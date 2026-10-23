@@ -11,7 +11,7 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { resolveConfigDir } from 'dasep-storage'
+import { resolveConfigDir } from '@dasep-ai/storage'
 
 export interface SaasConfig {
     /** 云端管控面地址；空串表示未配置云端（本地单机） */

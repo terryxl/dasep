@@ -14,11 +14,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { LocatedView } from 'dasep-common/permission-approval'
-import { registerFormRefs } from 'dasep-common/chat'
-import { registry } from 'dasep-common/ui'
+import { type LocatedView, registerFormRefs, registry, getDefaultLogger } from '@dasep-ai/common'
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "dasep-common"
 
 const log = getDefaultLogger('dasep-ui.business-forms')
 

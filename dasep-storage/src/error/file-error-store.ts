@@ -6,8 +6,7 @@
  * 写用原子替换（临时文件 + rename），避免崩溃留下半截 JSON。
  */
 import { promises as fs } from 'node:fs'
-import type { ErrorReportDto, IErrorBufferStore } from 'dasep-common'
-import { MAX_ERROR_BUFFER, getLogRoot } from 'dasep-common'
+import { type ErrorReportDto, type IErrorBufferStore, MAX_ERROR_BUFFER, getLogRoot } from '@dasep-ai/common'
 
 export interface FileErrorStoreOptions {
     /** error.json 的完整路径（含文件名）；缺省 `~/.dasep/log/error.json`。 */

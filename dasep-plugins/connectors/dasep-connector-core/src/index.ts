@@ -1,4 +1,4 @@
-import type { DasepContext } from 'dasep-common'
+import type { DasepContext } from '@dasep-ai/common'
 import { resolveConnectorLogger } from './log.ts'
 // T1 约定（唯一真源，见文件头）：action → Agent 工具注册出口必须经
 // resolveToolTimeoutMs 推导 + assertToolTimeoutMs 校验，未声明 = 5min 兜底。

@@ -17,7 +17,7 @@
  *  - `user/message` 分两类：`source.kind === "user"` 才是用户提问；其余（runtime-context
  *    快照、折叠前缀等）是平台注入的上下文，标 `inject`，不参与轮次切分。
  */
-import type { DshJsonValue } from "dasep-common";
+import type { DshJsonValue } from "@dasep-ai/common";
 
 /** 一次请求携带的单个工具定义体积（用于调用链面板展示「固定底座」构成）。 */
 export interface ChainToolInfo {

@@ -14,8 +14,7 @@
  * 本类**不做任何 IO**：不读环境变量、不写文件、不设环境变量。
  */
 
-import { KEY_LEN, type IMemorySecretStore } from 'dasep-common'
-import { MEMORY_SECRET_KEYS } from 'dasep-common'
+import { KEY_LEN, type IMemorySecretStore, MEMORY_SECRET_KEYS } from '@dasep-ai/common'
 
 /** 已知的通用键名。防止调用方拼错 key 后静默存进去、再也读不出来。 */
 const KNOWN_KEYS: ReadonlySet<string> = new Set<string>(Object.values(MEMORY_SECRET_KEYS))

@@ -16,8 +16,7 @@
  * 悄悄改写成明文文件 = Codex issue #14704 那个坑（见 crypto.zh.md §6）。
  */
 
-import type { IKeychainBackend, IKeychainRefreshTokenStore } from 'dasep-common'
-import { APP_DATA_NAME, KeychainError } from 'dasep-common'
+import { type IKeychainBackend, type IKeychainRefreshTokenStore, APP_DATA_NAME, KeychainError } from '@dasep-ai/common'
 import { CliKeychainBackend, UNAVAILABLE_BACKEND_NAME } from './keychain-cli-backend.ts'
 
 /** 不可用时统一给用户的话。措辞要明确：拒绝服务，不降级 */

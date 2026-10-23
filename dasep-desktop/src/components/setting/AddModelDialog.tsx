@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Overlay } from "dasep-component"
-import { ICONS } from "dasep-component"
+import { Overlay, ICONS } from '@dasep-ai/component'
 import {
   CAPABILITY_META,
   type ModelCapability,
@@ -11,7 +10,7 @@ import { ROUTE_PATTERN, apiKeyFailure, deriveKeyRef, friendlyModelError } from "
 import type { LlmDiscoveredModel } from "../../services/types.ts";
 import styles from "../../styles/add-model-dialog.module.scss";
 import { errorFields } from "../../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 const log = getDefaultLogger("dasep-ui.add-model-dialog");
 

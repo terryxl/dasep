@@ -10,7 +10,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { ReadAttachmentArgs, ReadAttachmentResult } from 'dasep-common'
+import type { ReadAttachmentArgs, ReadAttachmentResult } from '@dasep-ai/common'
 
 /** DSH 附件引用格式：sha256:<64 位十六进制>。 */
 const ID_PATTERN = /^sha256:([0-9a-f]{64})$/

@@ -6,9 +6,9 @@ import {
 } from "./modelCatalog";
 import styles from "../../styles/model-settings.module.scss";
 import { errorFields } from "../../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 import { friendlyModelError } from "../../services/modelProfile.ts";
-import { ConfirmDialog } from "dasep-component"
+import { ConfirmDialog } from "@dasep-ai/component"
 
 /**
  * 已配置的模型：按当前选中的能力 tab（主模型 / Embedding / Rerank）

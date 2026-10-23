@@ -30,7 +30,7 @@ import {
     type IKeychainBackend,
     KeychainError,
     getDataRoot,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /** 钥匙串不可用时 isAvailable() 报的名字 */
 export const UNAVAILABLE_BACKEND_NAME = 'unavailable'

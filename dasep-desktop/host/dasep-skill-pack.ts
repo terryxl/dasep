@@ -18,7 +18,7 @@
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getDefaultLogger, logCatch } from 'dasep-common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 
 const NAME = 'dasep-skill-pack'
 /** cordis 插件 id，须与 scripts/dev-all.js 的 DASEP_HOST_PLUGINS 中该项 id 一致。 */

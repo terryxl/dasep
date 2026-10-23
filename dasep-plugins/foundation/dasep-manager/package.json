@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-manager",
+  "name": "@dasep-plugins/manager",
   "version": "1.0.0",
   "private": true,
   "description": "系统门面与事件总线 — 客户端的单一入口与胶水层：对外承接内核事件，对内广播 dasep 事件，并把全局覆写配置收口",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

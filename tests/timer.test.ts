@@ -7,8 +7,7 @@
 
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { everyInterval, onceAfter, throttled } from 'dasep-common'
-import type { DasepContext } from 'dasep-common'
+import { everyInterval, onceAfter, throttled, type DasepContext } from '@dasep-ai/common'
 
 /**
  * 最小 DasepContext 替身：只实现被测 helper 用到的成员。

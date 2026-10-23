@@ -22,8 +22,8 @@ export const USER_BANNER_TEXT = '当前能力有限，无法执行此操作。�
  * host 侧 `dasep-auto-tool-profile` 在同一阈值（> MAX）改用语气更强的合成结果要求模型直接自然语言回答；
  * 前端在超过上限时弹 banner。两者共用本常量、同一触发点（`> MAX`，两侧语义一致，2026-10-16 统一）。
  *
- * ⚠️ 与 `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/loop-breaker.ts`
- * 的 `TURN_CALL_LIMIT`(=50) **不是一回事、也不共用实例**：
+ * ⚠️ 与 `dasep-skill-guard` 包内 `loop-breaker` 的 `TURN_CALL_LIMIT`(=50)
+ * **不是一回事、也不共用实例**：
  *  - loop-breaker 跑在 **host 进程**，对所有工具做**通用**循环断路（周期循环检测 + 单回合 50 次硬上限），
  *    是防止 token 烧穿的兜底安全网；它不弹用户 banner，只把「检测到循环，请停止」作为结果回给模型。
  *  - 本计数器跑在 **前端进程**，只盯 not-found 哨兵这一种结果，且**只驱动 banner**（不拦截——

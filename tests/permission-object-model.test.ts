@@ -42,7 +42,7 @@ import {
     type OperationDescriptor,
     type ReflectTreeDto,
     type ViewDescriptor,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /* ══════════════════════════════════════════════════════════════════════════════
  * mock 载荷（§6.7.2 · 用友订单系统，覆盖用户点名的全部形态）

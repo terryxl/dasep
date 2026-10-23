@@ -3,9 +3,9 @@ import { createRpcClient } from "../services/client.ts";
 import { forkSessionWithTitle } from "../services/forkSession.ts";
 import type { SessionListItem } from "../services/types.ts";
 import type { SessionRowItem } from "../components/SessionRow";
-import { useWorkspace } from "dasep-component"
+import { useWorkspace, toast } from '@dasep-ai/component'
 import { errorFields } from "../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 import { describeRpcError } from "../services/rpcMessages.ts";
 import {
   useSessionList,
@@ -18,7 +18,6 @@ import {
 } from "../store/sessionListStore";
 import { sessionDisplayTitle } from "../store/sessionTitle";
 import { resolveSessionRowState, useSessionActivity } from "../store/sessionActivityStore";
-import { toast } from "dasep-component";
 
 /**
  * 侧栏会话（聊天窗口）的**数据 + 动作**共享层。

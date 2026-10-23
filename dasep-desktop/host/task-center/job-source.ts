@@ -16,7 +16,7 @@
  * 拿不到就用 `ctx.inject(['jobs'], cb)` 排队；jobs 服务缺席**不得**让整桥 pending。
  */
 
-import { getDefaultLogger } from 'dasep-common'
+import { getDefaultLogger } from '@dasep-ai/common'
 
 /** 本模块 scope（探测失败只到 debug —— 见下方 catch 注释）。 */
 const log = () => getDefaultLogger('dasep-task-jobs')

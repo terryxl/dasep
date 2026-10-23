@@ -5,7 +5,7 @@
  * （删除 / 后续分享等）。动作由外层通过 actions 注入，本组件不关心业务。
  */
 import styles from "./message-selection.module.scss";
-import { ICONS } from "dasep-component"
+import { ICONS } from "@dasep-ai/component"
 
 export interface SelectionAction {
   key: string;

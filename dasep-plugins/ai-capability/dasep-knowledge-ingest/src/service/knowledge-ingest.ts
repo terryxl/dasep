@@ -14,8 +14,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import type { DasepContext, DasepKnowledgeIngest, VectorRecord } from 'dasep-common'
-import { resolveEmbeddingClient } from 'dasep-common'
+import { type DasepContext, type DasepKnowledgeIngest, type VectorRecord, resolveEmbeddingClient } from '@dasep-ai/common'
 
 /** chunk 稳定 id（向量记录 id 与 BM25 docId 共用；覆盖式 upsert 的锚点）。 */
 export function chunkIdFor(sourcePath: string, index: number): string {

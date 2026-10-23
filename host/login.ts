@@ -1,5 +1,4 @@
-import type { DasepContext, LoginRequestDto, LoginResponseDto } from 'dasep-common'
-import { DasepHttpClient, logCatch, logEnter, logExit, setSession } from 'dasep-common'
+import { type DasepContext, type LoginRequestDto, type LoginResponseDto, DasepHttpClient, logCatch, logEnter, logExit, setSession } from '@dasep-ai/common'
 import { LoginSdk } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/login-sdk.ts'
 import { readSaasConfig } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/saas-config.ts'
 import {

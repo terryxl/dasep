@@ -25,7 +25,7 @@
 import { officeTools } from '../tools/office/index.ts'
 import type { OfficeToolDefinition } from '../tools/office/index.ts'
 import { configureLlm, llmReady, type LlmStreamCall } from '../tools/office/llm.ts'
-import { getDefaultLogger, logCatch } from 'dasep-common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'

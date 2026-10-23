@@ -1,8 +1,8 @@
 import { Suspense, lazy, useMemo, useRef, useState } from "react";
 import { pendingApprovals } from "../../data/home";
 import { useTaskCenter } from "../store/taskCenterStore.ts";
-import { ICONS, IconMenu } from "dasep-component"
-import shell from "dasep-component/src/styles/layout.module.scss"
+import { ICONS, IconMenu } from "@dasep-ai/component"
+import shell from "@dasep-ai/component/src/styles/layout.module.scss"
 
 /** 任务中心弹层：点开才加载（弹层 + 面板都不进首屏 chunk）。 */
 const TaskCenterPopover = lazy(() => import("./TaskCenterPopover.tsx"));

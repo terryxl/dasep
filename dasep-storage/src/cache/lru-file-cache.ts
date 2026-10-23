@@ -7,7 +7,7 @@
 import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import type { IFileCache } from 'dasep-common'
+import type { IFileCache } from '@dasep-ai/common'
 
 interface CacheMeta {
     key: string

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import styles from "./automation.module.scss";
-import { ICONS, ConfirmDialog } from "dasep-component";
+import { ICONS, ConfirmDialog } from "@dasep-ai/component";
 import AutomationEditDialog from "./components/AutomationEditDialog";
 import AutomationRunDialog from "./components/AutomationRunDialog";
 import { AlarmClock, AlarmClock28, PauseIcon, PlayIcon } from "./components/automationIcons";
@@ -11,7 +11,7 @@ import {
   type AutomationForm,
   type AutomationItem,
 } from "./services/automation.data";
-import { getDefaultLogger } from "dasep-common";
+import { getDefaultLogger } from "@dasep-ai/common";
 import { useAutomationRpc, type AutomationWire } from "./services/automation.rpc";
 
 const log = getDefaultLogger("dasep-ui.automation");

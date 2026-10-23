@@ -12,7 +12,7 @@ import {
     compressDir,
     decompressArchive,
     uploadDayLogsToSaaS,
-} from '../dasep-core/dist/index.js'
+} from '@dasep-ai/core'
 
 // 今天（本地时区）
 const now = new Date()

@@ -22,7 +22,7 @@ import {
     type VectorScope,
     type VectorStoreCapabilities,
     type VectorUpsertResult,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { assertDims, cosineSimilarity, matchFilter } from './vector-util.ts'
 
 export interface MemoryVectorStoreOptions {

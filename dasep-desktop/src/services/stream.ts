@@ -17,7 +17,7 @@ import {
   DSH_STREAM_MUX_PATH,
   type DshStreamClientMessage,
   type DshStreamServerMessage,
-} from 'dasep-common/dsh-rpc'
+} from '@dasep-ai/common'
 
 /** 一条流上交付的失败信息。 */
 export interface DshStreamError {

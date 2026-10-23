@@ -13,7 +13,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { basename } from 'node:path'
-import type { ReadLocalFileArgs, ReadLocalFileResult } from 'dasep-common'
+import type { ReadLocalFileArgs, ReadLocalFileResult } from '@dasep-ai/common'
 
 /** 图片类上限（字节）：超过则不回 base64。 */
 const IMAGE_MAX_BYTES = 10 * 1024 * 1024

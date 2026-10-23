@@ -35,7 +35,7 @@
  * 不 import 任何 @deepseek-ai 运行时包；listener 最小结构化断言。
  */
 
-import { getDefaultLogger, getConfigRoot, requestsSandboxEscalation } from 'dasep-common'
+import { getDefaultLogger, getConfigRoot, requestsSandboxEscalation } from '@dasep-ai/common'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {

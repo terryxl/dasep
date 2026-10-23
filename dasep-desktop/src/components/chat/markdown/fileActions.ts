@@ -13,7 +13,7 @@
  * @module components/chat/markdown/fileActions
  */
 import { createRpcClient } from "../../../services/client.ts";
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 const log = getDefaultLogger("dasep-ui.chat-file-action");
 

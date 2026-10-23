@@ -18,8 +18,8 @@ import {
     WS_FALLBACK_EVENT,
     type DasepContext,
     type WsInboundEnvelope,
-} from 'dasep-common'
-import { createWsLifecycle } from 'dasep-core'
+} from '@dasep-ai/common'
+import { createWsLifecycle } from '@dasep-ai/core'
 import { readSaasConfig } from '../sdk/saas-config.ts'
 import { WsEndpointSdk } from './ws-endpoint-sdk.ts'
 

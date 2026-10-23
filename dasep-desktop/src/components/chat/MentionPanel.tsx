@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useAutoScrollbar } from 'dasep-component'
+import { useAutoScrollbar } from '@dasep-ai/component'
 import styles from '../../styles/mention-panel.module.scss'
 
 interface Props {

@@ -26,7 +26,7 @@
  * ## 用法（壳 / 插件前端）
  *
  * ```ts
- * import { getDefaultLogger } from 'dasep-common'
+ * import { getDefaultLogger } from '@dasep-ai/common'
  * const log = getDefaultLogger('dasep-ui.settings')
  * log.info('打开模型设置', { op: 'open', where: 'settings/ModelSettings.tsx#open' })
  * try { await addModel() } catch (e) {
@@ -40,9 +40,8 @@
  * 与迁移前一致。
  */
 
-import { createLogger, getDefaultLogger, initDefaultLogger, type ILogEntry, type ILogSink } from 'dasep-common'
+import { createLogger, getDefaultLogger, initDefaultLogger, type ILogEntry, type ILogSink, type DasepLogEntry, type DasepLogLevel } from '@dasep-ai/common'
 import { createRpcClient, type DasepClient } from './client.ts'
-import type { DasepLogEntry, DasepLogLevel } from 'dasep-common'
 
 /** 队列上限（超过丢最旧，绝不无限吃内存）。 */
 const QUEUE_CAP = 500

@@ -4,7 +4,7 @@
  * 宿主启动时用这里组装「目录 → 快照 store」，内部模块不感知配置文件。
  */
 
-import { getDbRoot } from 'dasep-common'
+import { getDbRoot } from '@dasep-ai/common'
 import {
     AuthorizationSnapshotStore,
     type AuthorizationSnapshotStoreOptions,

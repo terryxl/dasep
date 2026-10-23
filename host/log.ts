@@ -1,4 +1,4 @@
-import type { IConfigService, ILogger, ILogSink, ILoggerErrorEvent } from 'dasep-common'
+import type { IConfigService, ILogger, ILogSink, ILoggerErrorEvent } from '@dasep-ai/common'
 import { bootstrapLogger, type LogFactoryOptions } from '../dasep-storage/src/log/factory.ts'
 import { createConfigService } from '../dasep-storage/src/config/factory.ts'
 

@@ -4,7 +4,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { IAppConfigStore } from 'dasep-common'
+import type { IAppConfigStore } from '@dasep-ai/common'
 
 function fileOf(configDir: string, section: string): string {
     return join(configDir, `${section}.json`)

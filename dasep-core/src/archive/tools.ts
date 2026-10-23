@@ -9,8 +9,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ArchiveToolInfo, ArchiveToolKind, ILogger } from 'dasep-common'
-import { getDefaultLogger } from 'dasep-common'
+import { type ArchiveToolInfo, type ArchiveToolKind, type ILogger, getDefaultLogger } from '@dasep-ai/common'
 
 const WIN = process.platform === 'win32'
 

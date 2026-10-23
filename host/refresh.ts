@@ -1,5 +1,4 @@
-import type { DasepContext } from 'dasep-common'
-import { DasepHttpClient, getSession, logCatch, logEnter, logExit, setSession } from 'dasep-common'
+import { type DasepContext, DasepHttpClient, getSession, logCatch, logEnter, logExit, setSession } from '@dasep-ai/common'
 import { LoginSdk } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/login-sdk.ts'
 import { readSaasConfig } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/saas-config.ts'
 import { createKeychainRefreshTokenStore } from '../dasep-storage/src/secret/factory.ts'

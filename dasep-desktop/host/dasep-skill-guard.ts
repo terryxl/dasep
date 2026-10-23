@@ -29,17 +29,12 @@
  *
  * ## 依赖口径
  *
- * 只 import skill-guard 的 **src**（`.{ts}` 显式后缀，node 22 直接 strip 类型加载，
- * 与 dasep-host 的 loader「dist 优先、src 回退」同源；src 恒存在，dist 是 gitignore 的
- * 构建产物）。`dasep-common` 走**包名**（`dasep-desktop` 直接依赖，`exports` → `dist`，
- * 由 `node_modules` 软链解析）—— 两者都**不留相对产物路径假设**。
+ * skill-guard 走**包名**（`@dasep-plugins/dasep-skill-guard`，node_modules 软链解析到插件 dist 产物）；
+ * `dasep-common` 走**包名**（`dasep-desktop` 直接依赖，`exports` → `dist`，
+ * 由 `node_modules` 软链解析）—— 都不留相对产物路径假设。
  */
-import { installSkillGuard } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts'
-import { installLoopBreaker } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/loop-breaker.ts'
-import { installToolHiding } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/tool-hiding.ts'
-import { installTurnGrants } from '../../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/turn-grants.ts'
-import { getDefaultLogger, logCatch } from 'dasep-common'
-import { fetchUserPermissionSnapshot } from '../data/permission-snapshot.ts'
+import { installSkillGuard, installLoopBreaker, installToolHiding, installTurnGrants } from '@dasep-plugins/skill-guard'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { getApprovalTaskStore } from './dasep-approval-store.ts'
 
 export const name = 'dasep-skill-guard'
@@ -99,10 +94,13 @@ function mountToolHiding(ctx: unknown): void {
  * `ctx` 是 DSH 注入的 cordis Context，结构化断言仅取用到的面。
  */
 export function apply(ctx: unknown): void {
-  // 业务审批门依赖注入：mock 快照（data/permission-snapshot.ts）+ 审批单 DAO
-  // （dasep-approval-store 单例；两者均惰性取用，启动时序无关）。
+  // 业务审批门依赖注入：审批单 DAO（dasep-approval-store 单例；惰性取用，启动时序无关）。
+  // 第二步业务审批架构迁移：业务审批门数据源（permission-snapshot）已随业务判定迁入
+  // dasep-business/backend；host 不再持有业务快照 —— fetchPermissionSnapshot 返回 null
+  // 即业务门不开启（瀑布放行业务工具），业务拦截改由模块审核注册表 dispatchForTool 承担。
+  // ⚠️ 本地沙箱轴（sandbox-policy / permission-matrix / tool-intent-guard）一行不改。
   installSkillGuard(ctx as never, {
-    fetchPermissionSnapshot: () => fetchUserPermissionSnapshot(),
+    fetchPermissionSnapshot: () => null,
     getApprovalTaskStore,
   })
   installLoopBreaker(ctx)

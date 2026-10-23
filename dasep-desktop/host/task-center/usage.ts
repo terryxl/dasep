@@ -40,7 +40,7 @@
  */
 
 import { readFile, stat } from 'node:fs/promises'
-import { getDefaultLogger, logCatch, errText } from 'dasep-common'
+import { getDefaultLogger, logCatch, errText } from '@dasep-ai/common'
 import { taskCenterFilePath, writeTextFile } from './paths.ts'
 
 /** 数据文件版本（结构不兼容时 +1，读侧按版本丢弃旧数据）。 */

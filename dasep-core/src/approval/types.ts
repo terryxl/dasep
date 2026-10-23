@@ -26,7 +26,7 @@ import type {
   ConnectorDescriptor,
   OperationDescriptor,
   ViewDescriptor,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /**
  * 工具声明 —— 模块（业务 / 三方）注册一个「需被审批中枢监管」的工具。

@@ -14,8 +14,7 @@
  * 任一环节不可用（无 embedding 源 / 无向量面 / 无 BM25 索引）→ 显式降级该段，不静默、不抛错。
  */
 
-import type { DasepContext, DasepRag, DasepRagHit, DasepRagQuery } from 'dasep-common'
-import { resolveEmbeddingClient, resolveRerankClient } from 'dasep-common'
+import { type DasepContext, type DasepRag, type DasepRagHit, type DasepRagQuery, resolveEmbeddingClient, resolveRerankClient } from '@dasep-ai/common'
 
 /** RRF 常数（经典 60）。 */
 const RRF_K = 60

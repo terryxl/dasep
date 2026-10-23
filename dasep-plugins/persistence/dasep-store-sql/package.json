@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-store-sql",
+  "name": "@dasep-plugins/store-sql",
   "version": "1.0.0",
   "private": true,
   "description": "业务域仓储 — 全系统唯一允许建业务表的地方。存储的\"业务面\"",
@@ -13,8 +13,8 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*",
-    "dasep-storage": "workspace:*"
+    "@dasep-ai/common": "workspace:*",
+    "@dasep-ai/storage": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

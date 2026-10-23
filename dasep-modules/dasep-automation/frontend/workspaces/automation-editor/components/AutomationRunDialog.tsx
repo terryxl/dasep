@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Overlay, ICONS, ConfirmDialog } from "dasep-component";
+import { Overlay, ICONS, ConfirmDialog } from "@dasep-ai/component";
 import styles from "../automation.module.scss";
-import { getDefaultLogger } from "dasep-common";
+import { getDefaultLogger } from "@dasep-ai/common";
 import {
   useAutomationRpc,
   type AutomationRunWire,

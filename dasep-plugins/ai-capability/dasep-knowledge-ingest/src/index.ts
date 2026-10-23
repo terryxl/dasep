@@ -6,8 +6,7 @@
  * `sections/service.ts`（`installKnowledgeIngest`）。
  */
 
-import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { type DasepContext, onStart, onStop } from '@dasep-ai/common'
 import { installKnowledgeIngest } from './sections/service.ts'
 import type { KnowledgeIngestConfig } from './sections/config.ts'
 

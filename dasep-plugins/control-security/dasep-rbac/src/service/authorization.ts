@@ -27,7 +27,7 @@ import {
     type DasepAuthorizationSdk,
     type DasepContext,
     type DasepRbacService,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /**
  * 拉取并装配当前用户授权清单。

@@ -12,7 +12,7 @@ import {
     type DasepHttpClient,
     type DasepLogUploadSdk,
     type ErrorReportDto,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 export interface LogSdkOptions {
     /** 控制面 HTTP 客户端（已带身份 + MAC 密钥）。 */

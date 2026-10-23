@@ -14,7 +14,7 @@
  */
 import { WebSocketServer, WebSocket } from 'ws'
 import { createServer, type Server } from 'node:http'
-import type { UiMessageDto } from 'dasep-common'
+import type { UiMessageDto } from '@dasep-ai/common'
 
 /** 本地 UI ws 默认端口（config/app.json `ui.localWsPort` 可覆盖）。 */
 export const DEFAULT_UI_WS_PORT = 3188

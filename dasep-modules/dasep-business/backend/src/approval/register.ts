@@ -18,16 +18,16 @@
  * `connectors` / `views` 是给桌面执行层（同进程）从中枢取数用的 —— 骨架期每条声明都带全量
  * 判定真源（冗余可接受，桌面聚合时按 toolId / revision 去重）。
  */
-import { getDefaultLogger } from 'dasep-common'
-import type { ApprovalCenter, ApprovalToolRegistration } from 'dasep-core'
-import { APPROVAL_POLICY } from './approval-policy.ts'
+import { getDefaultLogger } from '@dasep-ai/common'
+import type { ApprovalCenter, ApprovalToolRegistration } from '@dasep-ai/core'
+import { APPROVAL_POLICY } from '../data/approval-policy.ts'
 import {
     BUSINESS_ASSETS,
     BUSINESS_CATALOG,
     BUSINESS_CONNECTORS,
     BUSINESS_OPERATIONS,
     BUSINESS_VIEWS,
-} from './business-catalog.ts'
+} from '../data/business-catalog.ts'
 
 /** 日志定位（仓库相对路径 + 方法名）。 */
 const WHERE = { file: 'dasep-modules/dasep-business/backend/src/approval/register.ts' }

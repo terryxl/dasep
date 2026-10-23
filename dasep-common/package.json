@@ -1,5 +1,5 @@
 {
-    "name": "dasep-common",
+    "name": "@dasep-ai/common",
     "version": "1.0.0",
     "description": "dasep 基础工具、常量、抽象接口类型（契约层，零 runtime 依赖）",
     "type": "module",
@@ -8,6 +8,7 @@
     "exports": {
         ".": {
             "types": "./dist/index.d.ts",
+            "browser": "./dist/index.browser.js",
             "default": "./dist/index.js"
         },
         "./schema": {

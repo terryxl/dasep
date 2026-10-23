@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-vault",
+  "name": "@dasep-plugins/vault",
   "version": "1.0.0",
   "private": true,
   "description": "凭证保险箱 ★最高优先 — 唯一能拿到明文凭证的地方。整个系统里只有它在调用瞬间把明文注入内存",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

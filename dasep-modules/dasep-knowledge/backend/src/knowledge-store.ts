@@ -5,7 +5,7 @@
  * updated 存 epoch 毫秒，wire 直接返回；前端展示层换算相对时间文案。
  */
 import { randomUUID } from 'node:crypto'
-import type { IAppDb } from 'dasep-common'
+import type { IAppDb } from '@dasep-ai/common'
 import type {
   KnowledgeGroup,
   KnowledgeGroupId,

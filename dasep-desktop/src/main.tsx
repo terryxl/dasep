@@ -13,7 +13,7 @@ import { initChatFormDisplay } from "./store/chatFormDisplayStore";
 import { initChatDocDisplay } from "./store/docPreviewStore";
 import { initTranslateLang } from "./store/translateLangStore";
 import { initDesktopLogging, installUiErrorHandlers } from "./services/log";
-import { getDefaultLogger } from "dasep-common";
+import { getDefaultLogger } from "@dasep-ai/common";
 import { installShellWorkspaceHost } from "./services/shellWorkspaceHost";
 import "./styles/variables.scss";
 import "./styles/base.scss";

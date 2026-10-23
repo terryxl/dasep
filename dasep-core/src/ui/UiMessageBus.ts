@@ -5,8 +5,7 @@
  *  `push` 把消息 emit 到进程内事件 {@link UI_MESSAGE_EVENT}（供订阅方 / 日志），
  *  并调用可选 `transport`（本地 WS 等真实 UI 传输，接收端阶段接线，本轮为 null）。
  */
-import type { UiMessageBridge, UiMessageDto } from 'dasep-common'
-import { UI_MESSAGE_EVENT } from 'dasep-common'
+import { type UiMessageBridge, type UiMessageDto, UI_MESSAGE_EVENT } from '@dasep-ai/common'
 
 /** 真实 UI 传输函数（接收端阶段接线；本轮不启用，传 null）。 */
 export type UiTransport = (dto: UiMessageDto) => void

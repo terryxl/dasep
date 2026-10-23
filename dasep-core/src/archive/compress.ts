@@ -11,8 +11,7 @@ import { spawn } from 'node:child_process'
 import { constants as zlibConstants, deflateRawSync, inflateRawSync } from 'node:zlib'
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
-import type { ArchiveToolKind, CompressOptions, CompressResult, DecompressOptions, DecompressResult, ILogger } from 'dasep-common'
-import { getDefaultLogger } from 'dasep-common'
+import { type ArchiveToolKind, type CompressOptions, type CompressResult, type DecompressOptions, type DecompressResult, type ILogger, getDefaultLogger } from '@dasep-ai/common'
 import { detectArchiveTools } from './tools.ts'
 
 // ---------- 工具运行辅助 ----------

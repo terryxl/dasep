@@ -20,7 +20,7 @@
 
 import { createRpcClient } from '../services/client.ts'
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 const client = createRpcClient()
 const log = getDefaultLogger('dasep-ui.workspace')

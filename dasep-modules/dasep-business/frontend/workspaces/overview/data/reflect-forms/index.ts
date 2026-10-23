@@ -15,8 +15,7 @@
  * 本模块**不引 React、不取数**；真实取数是 P1 的宿主取数桥（`host/dasep-views.ts`）。
  */
 
-import type { ActionConfig, FieldAccess, MaskKind, ViewConfig } from 'dasep-common/schema'
-import type { FieldPolicy, ViewAccess } from 'dasep-common'
+import type { ActionConfig, FieldAccess, MaskKind, ViewConfig, FieldPolicy, ViewAccess } from '@dasep-ai/common'
 import type { RfFormFixture } from './types.ts'
 import { VOUCHER_FIXTURE } from './voucher.ts'
 import { BALANCE_FIXTURE } from './balance.ts'

@@ -35,6 +35,7 @@ dasep-saas/*.log
 
 .workbuddy/
 .opencode/
+.tmp/
 
 # IDE
 .vscode/*

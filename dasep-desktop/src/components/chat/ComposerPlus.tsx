@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { SessionChatMode } from "dasep-common";
-import { ICONS } from "dasep-component"
-import { useWorkspace } from "dasep-component"
+import type { SessionChatMode } from "@dasep-ai/common";
+import { ICONS, useWorkspace } from '@dasep-ai/component'
 import { pickFilesNative } from "../../lib/nativeFilePicker.ts";
 import home from "../../styles/home.module.scss";
 

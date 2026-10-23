@@ -34,9 +34,8 @@
  * 位置在 `dasep-tools` 之前（保证绑定早于其它桥的 logger 缓存）。
  */
 
-import { createLogger, getLogRoot, initDefaultLogger, logCatch } from 'dasep-common'
-import { createFileLogStore, loadLogConfig } from '../../dasep-storage/dist/log/factory.js'
-import { createConfigService } from '../../dasep-storage/dist/config/factory.js'
+import { createLogger, getLogRoot, initDefaultLogger, logCatch } from '@dasep-ai/common'
+import { createFileLogStore, loadLogConfig, createConfigService } from '@dasep-ai/storage'
 
 export const name = 'dasep-logging'
 

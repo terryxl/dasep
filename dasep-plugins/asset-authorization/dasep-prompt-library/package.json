@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-prompt-library",
+  "name": "@dasep-plugins/prompt-library",
   "version": "1.0.0",
   "private": true,
   "description": "提示词包 — 提示词资产的内容与渲染中枢：成套、模板化、参数化",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

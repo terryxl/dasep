@@ -44,7 +44,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { createRpcClient } from '../services/client.ts'
 import type { SandboxMode } from '../components/chat/PermissionPicker.tsx'
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 /** 调用方（设置页 / Composer）统一从本模块取档位类型，不必再去够聊天组件。 */
 export type { SandboxMode }

@@ -18,13 +18,11 @@
  * 无云端 SDK 时跳过上报（不静默丢错，本地单机天然无上报）。
  */
 
-import type { DasepContext } from 'dasep-common'
-import { getLogRoot, getDefaultLogger } from 'dasep-common'
+import { type DasepContext, getLogRoot, getDefaultLogger, type ConversationTelemetryDto, type TelemetryWindowAggregateDto } from '@dasep-ai/common'
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ConversationCollector, type SessionTelemetryRecord, type SessionTelemetrySink } from '../service/collector.ts'
 import type { TelemetryConfig } from './config.ts'
-import type { ConversationTelemetryDto, TelemetryWindowAggregateDto } from 'dasep-common'
 
 /** 卸载句柄：调用后 sink 进入终止态，后续重复调用幂等。 */
 export interface TelemetrySinkHandle {

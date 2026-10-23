@@ -29,7 +29,7 @@ import {
     type VectorRecord,
     type VectorStoreCapabilities,
     type VectorUpsertResult,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { assertDims, cosineSimilarity } from './vector-util.ts'
 
 /** `sqlite-vec` 扩展的最小面（只声明用到的，不 import 它的类型以免多一个依赖）。 */

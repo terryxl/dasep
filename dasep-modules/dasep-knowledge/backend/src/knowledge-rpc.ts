@@ -9,7 +9,7 @@
  * ⚠️ 契约归属：channel/方法常量与 DTO **只在本模块**（backend 与 frontend 各一份，靠模块内
  * 约定对齐），不放进 dasep-common——资料库是完全独立的模块。
  */
-import type { ModuleRpcMethods } from 'dasep-core'
+import type { ModuleRpcMethods } from '@dasep-ai/core'
 import type { KnowledgeItemInput, KnowledgeKind } from './knowledge.types.js'
 import type { KnowledgeStore } from './knowledge-store.js'
 

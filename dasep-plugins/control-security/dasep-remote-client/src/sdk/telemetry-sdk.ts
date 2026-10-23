@@ -13,7 +13,7 @@ import {
     type ConversationTelemetryDto,
     type DasepHttpClient,
     type DasepTelemetrySdk,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 export interface TelemetrySdkOptions {
     /** 控制面 HTTP 客户端（已带身份 + MAC 密钥）。 */

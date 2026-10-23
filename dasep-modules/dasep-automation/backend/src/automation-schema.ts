@@ -12,7 +12,7 @@
  * - `idx_dasep_automation_sched`：(enabled, next_run_at) —— 调度扫描（到点待跑的自动化）。
  * - `idx_dasep_automation_user`：(user_id, created_at) —— 按创建人拉列表。
  */
-import type { IAppDb } from 'dasep-common'
+import type { IAppDb } from '@dasep-ai/common'
 
 /** 幂等建表/建索引（CREATE TABLE IF NOT EXISTS）；连接级 PRAGMA 由 SqliteAppDb.open 负责。 */
 export const AUTOMATION_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_automation (

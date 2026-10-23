@@ -30,7 +30,7 @@
  */
 
 import z from '@deepseek-ai/schemastery'
-import { getDefaultLogger, logCatch } from 'dasep-common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 
 const NAME = 'dasep-models'
 

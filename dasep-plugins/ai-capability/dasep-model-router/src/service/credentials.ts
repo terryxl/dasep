@@ -29,7 +29,7 @@ import {
     type IMemorySecretStore,
     cloudKeyMarker,
     isCloudManagedRef,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /** 内存层源标记，供 describe() / resolve() 返回给配置面识别「这条来自云端统管」。 */
 export const MEMORY_SOURCE = 'dasep-memory'

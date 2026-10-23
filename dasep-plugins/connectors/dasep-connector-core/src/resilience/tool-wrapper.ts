@@ -36,8 +36,7 @@
  * 其余字段经泛型原样保留 ⇒ 产物可直接交给 `ctx.tools.register()`。
  */
 
-import type { ILogger } from 'dasep-common'
-import { errText, getDefaultLogger } from 'dasep-common'
+import { type ILogger, errText, getDefaultLogger } from '@dasep-ai/common'
 import { resolveRetryAwareTimeoutMs } from '../tool-timeout.ts'
 import { classifyError } from './error-classify.ts'
 import { deriveIdempotencyKey, IdempotencyRegistry, type IdempotencyKey } from './idempotency.ts'

@@ -17,7 +17,7 @@ import {
     isExempt,
     verifyMac,
     EXEMPT_API_PARTS,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 const KEY = randomBytes(32).toString('hex')
 

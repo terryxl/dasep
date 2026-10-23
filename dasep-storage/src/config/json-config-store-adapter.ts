@@ -8,7 +8,7 @@
 
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ConfigValue, IConfigStore } from 'dasep-common'
+import type { ConfigValue, IConfigStore } from '@dasep-ai/common'
 import type { JsonConfigStore } from './json-config-store.ts'
 
 export class JsonConfigStoreAdapter implements IConfigStore {

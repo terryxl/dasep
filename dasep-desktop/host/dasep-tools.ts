@@ -27,14 +27,10 @@
  * （顶层解析会缓存住 console 兜底）。落盘由 dasep-logging 绑定的 FileLogStore 负责。
  */
 
-import { createDasepToolsController } from '../../dasep-core/dist/index.js'
-import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, logCatch } from 'dasep-common'
-import type { DshToolsRequestEnvelope, DshToolsResponseEnvelope } from 'dasep-common'
-import { TableQueryError, queryTable } from '../data/table-query.ts'
-import type { TableQuery, TableQueryResult } from '../data/table-query.ts'
+import { createDasepToolsController } from '@dasep-ai/core'
+import { DASEP_TOOLS_CHANNEL, getDefaultLogger, logCatch, type DshToolsRequestEnvelope, type DshToolsResponseEnvelope } from '@dasep-ai/common'
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from '../src/services/stat-local-file.ts'
 import { stat } from 'node:fs/promises'
-import { executeApprovedTicket } from './dasep-approval-runner.ts'
 import { getApprovalTaskStore } from './dasep-approval-store.ts'
 
 export const name = 'dasep-tools'
@@ -64,31 +60,12 @@ const log = () => getDefaultLogger('dasep-tools')
 
 /* ── 本地扩展方法（不属于 dasep-core 的通用能力）────────────────────────────
  *
- * 为什么需要：全域数映的表格页（浏览器 realm）**没有**数据层，而工具的写操作发生在
- * DSH 进程（`host/dasep-mock-connector.ts` 的 `STORE`）。若前端仍读自己那份 `fixture.rows`，
- * 「审批通过后自动执行」写的是另一个进程的内存 ⇒ 用户回列表看不到变化。
- *
- * 故前端一律经本方法取行：与工具**同一个进程、同一份 `queryTable`、同一套授权/字段策略**。
- * 接云端后这里换成上游查询，前端调用点不动。
+ * 第二步业务审批架构迁移：原 `table/query` 本地方法已随业务取数内核迁入
+ * `dasep-business/backend`（前端改走模块 RPC `dasep-business/business/tableQuery`），
+ * 这里只保留桌面壳 UI 自有能力（fs/statLocalFile）。
  * -------------------------------------------------------------------------- */
 
 const LOCAL_METHODS: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {
-  /** `table/query`：按 table 坐标取行（前端列表用；入参同 `dasep_table_list` 的查询部分）。 */
-  'table/query': async (args) => {
-    const table = typeof args.table === 'string' ? args.table : ''
-    const query: TableQuery = {
-      ...(Array.isArray(args.filter) ? { filter: args.filter as TableQuery['filter'] } : {}),
-      ...(args.orderBy !== undefined && args.orderBy !== null ? { orderBy: args.orderBy as TableQuery['orderBy'] } : {}),
-      ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
-      ...(typeof args.offset === 'number' ? { offset: args.offset } : {}),
-    }
-    try {
-      return queryTable(table, query) satisfies TableQueryResult
-    } catch (error) {
-      if (error instanceof TableQueryError) throw new Error(`[${error.code}] ${error.message}`)
-      throw error
-    }
-  },
   /**
    * `fs/statLocalFile`：stat 一个本地文件（**不读内容**）。
    *
@@ -116,39 +93,6 @@ const LOCAL_METHODS: Record<string, (args: Record<string, unknown>) => Promise<u
       } satisfies StatLocalFileResult
     }
   },
-}
-
-/**
- * 裁决「通过」之后**立刻执行**该单据，把结果并进响应。
- *
- * 这是「审批通过后不用用户再发一次」的落点：`ticket-respond` 只改单据状态，
- * 执行由 `effect-runner`（common）+ 本地执行器（runner）完成。
- *
- * 失败**不影响裁决结果**（单据已经是 approved）—— 只把失败原因作为 `effect` 回给前端。
- */
-async function attachApprovalEffect(
-  result: unknown,
-  args: Record<string, unknown>,
-): Promise<unknown> {
-  const record = result !== null && typeof result === 'object' ? (result as Record<string, unknown>) : null
-  // 只处理「通过」：驳回不该有执行动作（runner 也会拒绝，但不必白跑一趟）
-  if (record === null || record.ok !== true || args.approve !== true) return result
-  const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : ''
-  if (taskId === '') return result
-  try {
-    const effect = await executeApprovedTicket(taskId)
-    return effect === undefined ? result : { ...record, effect }
-  } catch (error) {
-    logCatch(log(), { ...WHERE, fn: 'apply.attachApprovalEffect' }, error, { taskId })
-    return {
-      ...record,
-      effect: {
-        executed: false,
-        ok: false,
-        message: `审批已通过，但自动执行出错：${error instanceof Error ? error.message : String(error)}`,
-      },
-    }
-  }
 }
 
 /** 读取请求 body（JSON 信封；非 JSON / 超大限流返回 null）。 */
@@ -260,12 +204,10 @@ export function apply(ctx: unknown, config: Config = {}): void {
       }
       try {
         const result = await (handler as (args: Record<string, unknown>) => Promise<unknown>)(payload.args)
-        // 审批「通过」后**立刻执行**该单据（不用用户再发一次）—— 结果并入同一响应
-        const value =
-          key === DASEP_TOOLS_METHODS.approvalTicketRespond
-            ? await attachApprovalEffect(result, payload.args)
-            : result
-        respond({ type: 'server-response', rpcId, result: { ok: true, value } })
+        // 第二步业务审批架构迁移：裁决通过后的「自动执行」已归模块审核 channel
+        // （dasep.business.approval，由 dasep-business/backend 的 executeLocal 承担）；
+        // dasep.tools 的 respond 由 core 控制器处理，不再本地挂执行钩子。
+        respond({ type: 'server-response', rpcId, result: { ok: true, value: result } })
       } catch (error) {
         // 能力实现已不抛；这里兜底（信封解析等外层异常）——落标准日志（error 级，自带调用栈 + 入参）
         logCatch(log(), { ...WHERE, fn: `apply.handler.${key}` }, error, {

@@ -4,8 +4,7 @@
  * （errorUploadEnabled=false 进内存）→ ErrorReporter 动态开关（isUploadEnabled 控制是否落盘）。
  */
 import { createServer } from 'node:http'
-import { resolveSaasBaseUrl, refreshMerchantGlobalConfig, getMerchantGlobalConfig } from '../dasep-core/dist/index.js'
-import { ErrorReporter } from '../dasep-core/dist/error/ErrorReporter.js'
+import { resolveSaasBaseUrl, refreshMerchantGlobalConfig, getMerchantGlobalConfig, ErrorReporter } from '@dasep-ai/core'
 
 const CONFIG_DIR = new URL('../config', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
 

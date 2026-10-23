@@ -3,7 +3,7 @@
  */
 
 import { join } from 'node:path'
-import { getDataRoot, DIR_NAMES, type IAppDb } from 'dasep-common'
+import { getDataRoot, DIR_NAMES, type IAppDb } from '@dasep-ai/common'
 import { SqliteAppDb } from './sqlite-app-db.ts'
 
 export type { IAppDb }

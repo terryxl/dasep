@@ -15,7 +15,7 @@
  * （密码由 HTTPS 明文上行，云端存加盐哈希——客户端不传哈希/加密串）。
  */
 
-import { PATH_LOGIN, PATH_REFRESH, type LoginRequestDto, type LoginResponseDto, type RefreshResponseDto } from 'dasep-common'
+import { PATH_LOGIN, PATH_REFRESH, type LoginRequestDto, type LoginResponseDto, type RefreshResponseDto } from '@dasep-ai/common'
 import { readSaasConfig } from './saas-config.ts'
 
 export interface LoginSdkOptions {

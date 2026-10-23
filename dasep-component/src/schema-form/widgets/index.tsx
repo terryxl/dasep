@@ -8,7 +8,7 @@
  * 宿主换实现走 `SchemaFormProps.widgets` 覆盖单个键。
  */
 
-import type { WidgetKind } from 'dasep-common/schema'
+import type { WidgetKind } from '@dasep-ai/common'
 import type { WidgetComponent } from '../types.ts'
 import TextWidget from './TextWidget.tsx'
 import NumberWidget from './NumberWidget.tsx'

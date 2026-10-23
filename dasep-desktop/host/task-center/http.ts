@@ -7,7 +7,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { getDefaultLogger, errText } from 'dasep-common'
+import { getDefaultLogger, errText } from '@dasep-ai/common'
 
 /** 本模块 scope（信封层的问题要能在 app.log 里单独过滤出来）。 */
 const log = () => getDefaultLogger('dasep-task-http')

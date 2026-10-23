@@ -1,6 +1,5 @@
-import { ICONS } from "dasep-component"
-import shell from "dasep-component/src/styles/layout.module.scss"
-import { applyDefaultWorkspace } from "dasep-component"
+import { ICONS, applyDefaultWorkspace } from '@dasep-ai/component'
+import shell from "@dasep-ai/component/src/styles/layout.module.scss"
 import type { ModuleNavItem } from "./moduleNav";
 
 /** 左侧菜单第一卡片：首页 / 新建任务 / 提示词·技能·连接器 / 【模块插件菜单】；

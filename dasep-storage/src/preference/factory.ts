@@ -10,7 +10,7 @@ import {
     type ConfigValue,
     type IConfigService,
     type IPreferenceConfig,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { PreferenceStore, type PreferenceStoreOptions } from './preference-store.ts'
 
 export type { PreferenceStoreOptions }

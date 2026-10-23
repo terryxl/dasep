@@ -1,8 +1,6 @@
 import { useRef, useState } from "react";
-import { ICONS, IconDots } from "dasep-component"
-import { useAnchoredPopup } from "dasep-component"
-import { useAutoScrollbar } from "dasep-component";
-import { getDefaultLogger } from "dasep-common"
+import { ICONS, IconDots, useAnchoredPopup, useAutoScrollbar } from '@dasep-ai/component'
+import { getDefaultLogger } from "@dasep-ai/common"
 import {
   LIB_GROUPS,
   LIB_ITEMS,

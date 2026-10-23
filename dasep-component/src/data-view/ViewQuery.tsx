@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
-import type { FilterModel, ResolvedFieldModel } from 'dasep-common/schema'
+import type { FilterModel, ResolvedFieldModel } from '@dasep-ai/common'
 import { resolveWidgetComponent } from '../schema-form/widgets/index.tsx'
 import type { ViewQueryProps } from './types.ts'
 import { filterValues } from './helpers.ts'

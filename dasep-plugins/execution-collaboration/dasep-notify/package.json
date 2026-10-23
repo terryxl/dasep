@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-notify",
+  "name": "@dasep-plugins/notify",
   "version": "1.0.0",
   "private": true,
   "description": "消息触达 — 全系统唯一的对外发声口。任何需要\"告诉人\"的事都发事件给它",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

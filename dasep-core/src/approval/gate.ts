@@ -30,7 +30,7 @@ import {
   type ApprovalAction,
   type IApprovalTaskStore,
   type ApprovalSubject,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import type { ApprovalToolRegistryImpl } from './tool-registry.ts'
 import type { ApprovalGateCall, GateVerdict } from './types.ts'
 

@@ -8,7 +8,7 @@
  * ⚠️ 解析容错：JSON 列损坏 / 状态字面量非法 → 该行跳过（读路径不因脏数据整体失败，
  * 写路径在闸门侧已按契约序列化）。
  */
-import type { IAppDb, IApprovalTaskStore, ApprovalTask, ApprovalTaskUpdate, ApprovalTaskStatus, ApprovalTaskInsertResult } from 'dasep-common'
+import type { IAppDb, IApprovalTaskStore, ApprovalTask, ApprovalTaskUpdate, ApprovalTaskStatus, ApprovalTaskInsertResult } from '@dasep-ai/common'
 
 /** 原始行（snake_case 列 → 驼峰字段在 toApprovalTask 完成）。 */
 interface RawApprovalTaskRow {

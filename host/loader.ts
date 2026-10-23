@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { DasepContext, ILogSink, ILogger, ILoggerErrorEvent } from 'dasep-common'
-import { errText, getDefaultLogger } from 'dasep-common'
+import { type DasepContext, type ILogSink, type ILogger, type ILoggerErrorEvent, errText, getDefaultLogger } from '@dasep-ai/common'
 import { createPluginLogger } from '../dasep-storage/src/log/factory.ts'
 
 /**

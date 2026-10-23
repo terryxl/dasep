@@ -18,7 +18,7 @@
  */
 
 import type { RpcClient } from './client.ts'
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 const log = getDefaultLogger('dasep-ui.chat-session.fork');
 

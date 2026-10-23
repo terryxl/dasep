@@ -16,7 +16,7 @@
 import { useSyncExternalStore } from "react";
 import { createRpcClient, type RpcClient } from "../services/client.ts";
 import { errorFields } from "../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger, type ApprovalAskView, type ApprovalEffectResult, type ApprovalTask } from '@dasep-ai/common'
 import type {
   TaskGateStatus,
   TaskJobView,
@@ -24,8 +24,7 @@ import type {
   TaskOrphanedEntry,
   TaskUsageView,
 } from "../services/types.ts";
-import type { ApprovalAskView, ApprovalEffectResult, ApprovalTask } from "dasep-common";
-import { bumpTableData } from "dasep-component";
+import { bumpTableData } from "@dasep-ai/component";
 
 /**
  * 本模块 scope（前端日志经 `dasep/log/write` 落盘，scope 决定归属 —— 见 docs/dasep/log.zh.md §7.2）。

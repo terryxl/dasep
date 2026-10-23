@@ -1,4 +1,4 @@
-import { ICONS } from "dasep-component"
+import { ICONS } from "@dasep-ai/component"
 import styles from "../../styles/settings-modal.module.scss";
 import type { SettingMenuItem } from "./settingsMenu";
 

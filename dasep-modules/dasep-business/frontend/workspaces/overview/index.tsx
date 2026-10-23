@@ -11,7 +11,7 @@
  * - Tauri 导出另存（`@tauri-apps/api` invoke）—— 属宿主协议范畴。
  */
 import ReflectPage from './ReflectPage.tsx'
-import { getBusinessHost } from "dasep-component"
+import { getBusinessHost } from "@dasep-ai/component"
 
 export default function Overview() {
   // 模块 ↔ 聊天输入框互动：走通用宿主桥（桌面注入 openChat + currentSessionId）。

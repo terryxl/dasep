@@ -6,7 +6,7 @@ import {
     tenantModelAad,
     type DasepContext,
     type DasepModelConfigSdk,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { createMemorySecretStore } from '../dasep-storage/src/secret/factory.ts'
 import { initSession, classifyModelSyncError } from '../host/init.ts'
 

@@ -3,7 +3,7 @@
  *
  * 真源在 `dasep-common/src/permission-approval/business-tools.ts`（本文件只做转发）：
  * 拦截层必须能凭工具名判断「这是业务轴工具 ⇒ 不进 `config/permission-matrix.json`、
- * 沙箱档位不参评」（判据 `isBusinessTableTool`，见 `dasep-skill-guard/src/sections/guards.ts`）。
+ * 沙箱档位不参评」（判据 `isBusinessTableTool`，见 `dasep-skill-guard` 包内 `guards`）。
  * 清单放业务对象模型目录，才能让沙箱轴与业务轴保持零耦合。
  *
  * 为什么单独一个文件：`data/table-query.ts` 里带着整份 mock 目录，前端引它会把它拖进
@@ -23,7 +23,7 @@ import {
     BUSINESS_TABLE_LIST_TOOL,
     BUSINESS_TABLE_UPDATE_TOOL,
     BUSINESS_TABLE_TOOL_IDS,
-} from 'dasep-common/business-tools'
+} from '@dasep-ai/common'
 
 /** 查询业务表（筛选 / 排序 / 分页）。 */
 export const TABLE_LIST_TOOL = BUSINESS_TABLE_LIST_TOOL

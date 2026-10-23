@@ -31,13 +31,8 @@ import {
     cosineSimilarity,
     matchFilter,
     type IVectorStore,
-} from 'dasep-storage'
-import { DEFAULT_VECTOR_CONFIG, setSession } from 'dasep-common'
-import type {
-    DasepContext,
-    RequestIdentity,
-    VectorRecord,
-} from 'dasep-common'
+} from '@dasep-ai/storage'
+import { DEFAULT_VECTOR_CONFIG, setSession, type DasepContext, type RequestIdentity, type VectorRecord } from '@dasep-ai/common'
 
 // ── 测试夹具 ────────────────────────────────────────────────
 

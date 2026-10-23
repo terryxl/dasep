@@ -13,7 +13,7 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
-import { MemorySecretStore } from 'dasep-storage'
+import { MemorySecretStore } from '@dasep-ai/storage'
 import {
     DasepHttpClient,
     cloudKeyMarker,
@@ -23,7 +23,7 @@ import {
     tenantModelAad,
     type RequestIdentity,
     type CloudModelEntry,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { ModelKeysSdk } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/model-keys-sdk.ts'
 import {
     fetchRegistryFromSdk,

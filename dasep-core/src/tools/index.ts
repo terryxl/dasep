@@ -2,4 +2,4 @@
 export { createDasepToolsController } from './dasep-tools-controller.ts'
 export type { DasepToolsController, DasepToolsControllerOptions } from './dasep-tools-controller.ts'
 export { revealPath } from './reveal-path.ts'
-export type { UploadDayLogsArgs, RevealPathArgs, RevealPathResult } from 'dasep-common'
+export type { UploadDayLogsArgs, RevealPathArgs, RevealPathResult } from '@dasep-ai/common'

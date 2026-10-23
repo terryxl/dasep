@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-connector-generic",
+  "name": "@dasep-plugins/connector-generic",
   "version": "1.0.0",
   "private": true,
   "description": "动态通用连接器 — 运行时后台 UI 动态创建连接器实例，无需编译发布。长尾业务系统的接入方式",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

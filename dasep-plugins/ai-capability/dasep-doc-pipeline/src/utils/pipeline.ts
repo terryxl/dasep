@@ -10,7 +10,7 @@ import {
     createMarkdownChunker,
     type DocPipelineConfig,
     type ParsedDocument,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /** 解析 + 切片一个文件，产出 ParsedDocument（交给 knowledge-ingest 入库）。 */
 export async function parseAndChunk(

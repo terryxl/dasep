@@ -6,7 +6,7 @@
  * 宿主通常直接把 `ResolvedView.texts`（`compose` 已按 `ViewConfig.texts` 填满）透传进来覆盖。
  */
 
-import type { ResolvedTexts } from 'dasep-common/schema'
+import type { ResolvedTexts } from '@dasep-ai/common'
 
 /** 渲染层默认文案。 */
 export const DEFAULT_TEXTS: ResolvedTexts = {

@@ -7,7 +7,7 @@
 
 import { readdir, stat } from 'node:fs/promises'
 import { join, basename } from 'node:path'
-import { detectDocumentType } from 'dasep-common'
+import { detectDocumentType } from '@dasep-ai/common'
 
 /** 递归遍历时跳过的目录名（大小写不敏感）。 */
 const SKIP_DIRS = new Set([

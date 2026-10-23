@@ -1,16 +1,15 @@
 import { useRef, useState } from "react";
 import chat from "../../styles/chat.module.scss";
-import { IconPencil } from "dasep-component"
+import { IconPencil, toast } from '@dasep-ai/component'
 import { createRpcClient } from "../../services/client.ts";
 import { errorFields } from "../../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 import {
   refreshSessionList,
   setSessionLocallyTitle,
   useSessionList,
 } from "../../store/sessionListStore";
 import { isPlaceholderTitle, sessionDisplayTitle } from "../../store/sessionTitle";
-import { toast } from "dasep-component";
 
 const log = getDefaultLogger("dasep-ui.session-title-bar");
 

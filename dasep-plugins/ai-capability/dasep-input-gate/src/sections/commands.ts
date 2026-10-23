@@ -14,8 +14,7 @@
  * 未命中前缀 / 命令未注册 → `matched=false`、`triggerModel=true`：原样交给模型，不拦截。
  */
 
-import type { DasepContext } from 'dasep-common'
-import { getDefaultLogger, UI_CHANNELS } from 'dasep-common'
+import { type DasepContext, getDefaultLogger, UI_CHANNELS } from '@dasep-ai/common'
 
 /** 输入解析结果：命中的命令前缀 + 命令名 + 参数。未命中返回 null。 */
 export interface ParsedCommand {

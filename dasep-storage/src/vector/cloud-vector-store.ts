@@ -26,7 +26,7 @@ import {
     type VectorRecord,
     type VectorStoreCapabilities,
     type VectorUpsertResult,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { MemoryVectorStore } from './memory-vector-store.ts'
 
 /** 云端返回的命中。分数约定与本地一致：越大越像，0–1。 */

@@ -21,7 +21,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { DocIngestState, IDocIngestStateStore } from 'dasep-common'
+import type { DocIngestState, IDocIngestStateStore } from '@dasep-ai/common'
 
 /** 状态文件名前缀（按 scope 命名：`doc-ingest-state.<scope>.json`）。 */
 export const DOC_INGEST_STATE_FILENAME = 'doc-ingest-state'

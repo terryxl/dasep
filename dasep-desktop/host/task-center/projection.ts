@@ -18,7 +18,7 @@
  */
 
 import { readFile } from 'node:fs/promises'
-import { getDefaultLogger, errText } from 'dasep-common'
+import { getDefaultLogger, errText } from '@dasep-ai/common'
 import { taskCenterFilePath, writeTextFile } from './paths.ts'
 import type { JobViewLike } from './job-source.ts'
 

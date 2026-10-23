@@ -26,12 +26,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFil
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createLogger, getLogRoot, initDefaultLogger } from 'dasep-common'
-import { createFileLogStore, mergeConfigDefaults } from 'dasep-storage'
+import { createLogger, getLogRoot, initDefaultLogger } from '@dasep-ai/common'
+import { createFileLogStore, mergeConfigDefaults } from '@dasep-ai/storage'
 import { patchPiAiReplay } from './patch-pi-ai-replay.mjs'
 import { patchPiAiEffort } from './patch-pi-ai-effort.mjs'
 import { patchShellTrash } from './patch-shell-trash.mjs'
-import { ProcessGuard } from '../dasep-core/dist/process/index.js'
+import { ProcessGuard } from '@dasep-ai/core'
 import { load, dump } from 'js-yaml'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -140,6 +140,10 @@ const DASEP_HOST_PLUGINS = [
   // （MiniContext 无 skills 服务），注册不到。统一 modelInvocable=false / userInvocable=true
   // （默认不注入，仅用户 /xxx 引用才加载）。见 dasep-desktop/host/dasep-skill-pack.ts。
   { id: 'dasep-skill-pack', file: 'dasep-skill-pack.ts' },
+  // 模块技能 provider（通用）：把 dasep-modules/<id>/skills/*/SKILL.md 注册进 DSH ctx.skills，
+  // modelInvocable=true（供模型在执行 /视频摘要 等命令时调用）。未来任何模块往自己 skills 目录
+  // 放 SKILL.md 即自动可用，无需改桌面代码。见 dasep-desktop/host/dasep-module-skills.ts。
+  { id: 'dasep-module-skills', file: 'dasep-module-skills.ts' },
   // 基础办公技能包的工具后端（9 技能 → 45 个 DSH Agent 工具，tools/office/*）。**必须**与
   // ctx.tools 同进程（DSH）；dasep.patch.yml 那份在 dasep-host（MiniContext 无 ctx.tools）会
   // 安全 no-op。工具名与各技能 SKILL.md 的 allow_tools 一一对应，供 skill-guard 过滤。
@@ -156,11 +160,12 @@ const DASEP_HOST_PLUGINS = [
   // 薄桥（host/dasep-connector-bridge.ts）re-export connector-core 的 apply；host MiniContext 无
   // ctx.tools → 安全 no-op，工具注册只在 DSH 发生。见 dasep-connector-core/src/tool-bridge.ts。
   { id: 'dasep-connector-bridge', file: 'dasep-connector-bridge.ts' },
-  // 业务表两级工具（查询 / 导出）：`#表单名` 引用之后模型唯一的取数出口。
-  // 工具面刻意只有两个（一表一工具会撑爆上下文），授权由工具内部按 `${table}.list` 求值。
-  // 数据源在 data/table-query.ts（mock 假数据）；接云端只换那里的取数，工具定义不变。
-  // 见 dasep-desktop/host/dasep-mock-connector.ts。
-  { id: 'dasep-mock-connector', file: 'dasep-mock-connector.ts' },
+  // 业务表两级工具（查询 / 导出 / 修改 / 删除）：已随业务执行整体迁入
+  // dasep-modules/dasep-business/backend（apply 内 registerConnectorTools 注册工具面，
+  // 挂模块审核 channel dasep.business.approval，判定/执行/取数全在 backend；mock 真源在
+  // dasep-business/data/，接云端整目录丢弃）。前端取数走 dasep-business/business/tableQuery。
+  // 见 dasep-business 模块的 backend/src/tools/business-table-tools.ts。
+  // 桌面不再挂业务工具（dasep-mock-connector.ts 已随迁移删除）。
   // 云链接状态只读桥：/api/dasep-cloud/*（channel=dasep-cloud，方法 status）。
   // 「连上 SaaS 了吗」的真源在 **dasep-host 进程**（登录态 + 全局 HTTP 客户端），
   // 而本 DSH 进程读不到那边内存 → 由 dasep-host 周期写公告板（host/cloud-link.ts →

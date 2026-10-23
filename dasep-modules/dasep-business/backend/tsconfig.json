@@ -2,7 +2,7 @@
   "extends": "../../../dasep-storage/tsconfig.json",
   "compilerOptions": {
     "outDir": "dist",
-    "rootDir": "src"
+    "rootDir": "./src"
   },
   "include": ["src"]
 }

@@ -39,7 +39,7 @@ import {
     type ReflectTreeInput,
     type ReflectViewNode,
     type ViewAccess,
-} from 'dasep-common/permission-approval'
+} from '@dasep-ai/common'
 import {
     ASSETS,
     ASSETS_REVISION,
@@ -72,7 +72,7 @@ export { specOfViewId } from './permission-catalog.ts'
  * searchViews(REFLECT_SYSTEMS, '凭证')   // 命中表单名
  * ```
  */
-export { searchViews } from 'dasep-common/permission-approval'
+export { searchViews } from '@dasep-ai/common'
 
 /** 页面选中态 —— **只认 `viewId`**（系统 / 模块只负责展开，不产生选中态）。 */
 export interface RfActive {

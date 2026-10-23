@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { DasepContext, IDasepFacade } from 'dasep-common'
+import type { DasepContext, IDasepFacade } from '@dasep-ai/common'
 import { JsonConfigStore } from '../dasep-storage/src/config/json-config-store.ts'
 import { createFacade } from '../dasep-plugins/foundation/dasep-manager/src/service/facade.ts'
 

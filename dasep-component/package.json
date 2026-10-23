@@ -1,5 +1,5 @@
 {
-  "name": "dasep-component",
+  "name": "@dasep-ai/component",
   "version": "0.1.0",
   "description": "DASEP 壳与功能模块共享的前端 UI 资源（组件/样式/icons/hooks），源码包：壳与模块直接消费 TSX 源码与 scss，类型经 exports.types 指向源码",
   "private": true,

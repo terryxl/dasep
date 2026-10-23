@@ -6,7 +6,7 @@
  * 侧栏菜单由 biz.menu（position: left）承载：壳按 module=“business” 定位第一个 workspace
  * 打开（= biz.overview 全域数映）。
  */
-import { defineBundle } from 'dasep-common'
+import { defineBundle } from '@dasep-ai/common'
 
 export default defineBundle({
   id: 'dasep.business',

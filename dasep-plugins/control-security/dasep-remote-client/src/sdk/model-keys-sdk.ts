@@ -18,7 +18,7 @@ import {
     type DasepHttpClient,
     type DasepModelConfigSdk,
     type TenantDekDto,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 export interface ModelKeysSdkOptions {
     /** 控制面 HTTP 客户端（已带身份 + MAC 密钥）。 */

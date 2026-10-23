@@ -9,7 +9,7 @@
 
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { MemorySecretStore } from 'dasep-storage'
+import { MemorySecretStore } from '@dasep-ai/storage'
 import {
     cloudKeyMarker,
     createModelRegistry,
@@ -20,7 +20,7 @@ import {
     encryptSecretToBase64,
     generateDek,
     tenantModelAad,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import {
     MEMORY_SOURCE,
     MemoryFirstCredentialProvider,

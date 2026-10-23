@@ -28,7 +28,7 @@ import {
     createModelRegistry,
     decryptSecretFromBase64,
     tenantModelAad,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { MemoryFirstCredentialProvider } from '../service/credentials.ts'
 import {
     DEFAULT_DASEP_MODELS_NS,
@@ -65,7 +65,7 @@ export function installModelCredentials(
         /** 委托源；缺省取 `ctx.dasepCredentials`（DSH 官方 credentials 经 service-bridge 桥接）。 */
         delegate?: DshCredentialServiceLike
         /** 内存机密存储；缺省取 `ctx.dasepSecrets`。 */
-        memory?: import('dasep-common').IMemorySecretStore
+        memory?: import('@dasep-ai/common').IMemorySecretStore
         /** 初始登记表；缺省取 `ctx.dasepModels`。 */
         registry?: DasepModelRegistry
     } = {},
@@ -246,4 +246,4 @@ export async function fetchRegistryFromSdk(
 }
 
 /** 委托源的宽松类型：credentials-local 满足它（含可选的记录半）。 */
-type DshCredentialServiceLike = NonNullable<import('dasep-common').DasepContext['dasepCredentials']>
+type DshCredentialServiceLike = NonNullable<import('@dasep-ai/common').DasepContext['dasepCredentials']>

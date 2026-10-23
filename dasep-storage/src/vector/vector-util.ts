@@ -6,7 +6,7 @@
  */
 
 import assert from 'node:assert/strict'
-import type { VectorValue } from 'dasep-common'
+import type { VectorValue } from '@dasep-ai/common'
 
 /**
  * 余弦相似度，归一到 0–1 且**越大越像**。

@@ -16,7 +16,7 @@ import {
     type ILogConfig,
     type ILogSink,
     type ILoggerErrorEvent,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { FileLogStore, type IFileLogStoreOptions } from './file-log-store.ts'
 
 export type { IFileLogStoreOptions }

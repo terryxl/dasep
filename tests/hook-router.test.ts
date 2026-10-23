@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { DASE_EVENTS, type DasepContext } from 'dasep-common'
+import { DASE_EVENTS, type DasepContext } from '@dasep-ai/common'
 import { createHookRouter, translateNative } from '../dasep-plugins/foundation/dasep-manager/src/service/hook-router.ts'
 
 /** 构造一个 mitt 式的假 ctx：on/emit 共用同一 emitter，模拟真实 cordis 上下文。 */

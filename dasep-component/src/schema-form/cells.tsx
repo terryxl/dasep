@@ -8,7 +8,7 @@
  * 不会静默少一个渲染器。宿主想换实现，走 `SchemaTableProps.cellRenderers` 覆盖单个键。
  */
 
-import type { ColumnRenderer } from 'dasep-common/schema'
+import type { ColumnRenderer } from '@dasep-ai/common'
 import type { CellProps, CellRendererComponent } from './types.ts'
 import {
     EMPTY_TEXT,

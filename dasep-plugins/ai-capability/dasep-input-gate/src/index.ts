@@ -17,8 +17,7 @@
  * 判空降级：未挂 DSH（无 `ctx.dasepSystemPrompt`）→ 记 warn 跳过全部；某注入源依赖未装配 → 该源
  * `prepare` 返回 null（或抛错被 catch）→ 记 warn 跳过该段，不崩、不阻断其它注入源。
  */
-import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
+import { type DasepContext, onStart, onStop } from '@dasep-ai/common'
 import type { ProviderConfig } from './sections/config.ts'
 import { SECTION_PROVIDERS } from './sections/providers.ts'
 import { installCommandGate } from './sections/commands.ts'

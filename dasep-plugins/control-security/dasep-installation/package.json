@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-installation",
+  "name": "@dasep-plugins/installation",
   "version": "1.0.0",
   "private": true,
   "description": "实例身份与 Profile — 回答\"我是谁、我属于谁、我能自述什么能力\"，与 control-plane 的\"我能用啥\"严格分离",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

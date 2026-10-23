@@ -5,7 +5,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getConfigRoot, type IAppConfigStore, type IConfigService } from 'dasep-common'
+import { getConfigRoot, type IAppConfigStore, type IConfigService } from '@dasep-ai/common'
 import { JsonConfigStore } from './json-config-store.ts'
 import { JsonConfigStoreAdapter } from './json-config-store-adapter.ts'
 import { FileConfigService } from './file-config-service.ts'

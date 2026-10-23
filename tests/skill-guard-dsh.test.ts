@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { apply as applyDshSkillGuard, name as pluginName } from '../dasep-desktop/host/dasep-skill-guard.ts'
-import { configureRoots, resetPermissionMatrixCache, setSandboxMode } from 'dasep-common'
+import { configureRoots, resetPermissionMatrixCache, setSandboxMode, hasTurnGrant, listPendingApprovals, noteTurn, registerPolicyAsk, resetTurnGrants, respondApproval, takePolicyAsk, askForApproval } from '@dasep-ai/common'
 
 /**
  * DSH 进程侧 skill-guard 装配（dasep-desktop/host/dasep-skill-guard.ts）+ 配置驱动拦截回归测试。
@@ -136,7 +136,7 @@ test('dasep-skill-guard：完全访问档放行；仅保护路径与装插件仍
 // ── hide 决策的执行段：真隐藏（agent.ctx.tools.restrict）───────────────────────────
 // tool-hiding.ts 靠 agent/created + 档位订阅维护「对模型隐藏的工具集合」。
 // 这里用假 ctx 断言：挂限制的集合、切档时先 lift 再重挂、agent 销毁时清理、无 tools 服务时静默降级。
-import { installToolHiding } from '../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/tool-hiding.ts'
+import { installToolHiding, installTurnGrants } from '@dasep-plugins/skill-guard'
 
 interface RestrictCall {
     deny: string[]
@@ -238,17 +238,6 @@ test('hide：agent 销毁时解除限制；tools 服务缺失时静默降级不�
 // `commands.dangerous` / `paths.protected`）的后续 ask 由 guards 直接放行；
 // 新回合（`agent/pre-step` 报来新 turn 号 → `noteTurn`）清空；点「禁止」不写任何记忆。
 // ⚠️ `turns` 是模块级单例 → 每例前后必须 `resetTurnGrants()`，否则用例互相污染。
-import {
-    hasTurnGrant,
-    listPendingApprovals,
-    noteTurn,
-    registerPolicyAsk,
-    resetTurnGrants,
-    respondApproval,
-    takePolicyAsk,
-    askForApproval,
-} from 'dasep-common'
-import { installTurnGrants } from '../dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/turn-grants.ts'
 
 /** 触发一次判定，并把 agent（会话 id）与 callId 一并交给拦截器（回合记忆需要它们）。 */
 async function fireAs(

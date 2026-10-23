@@ -4,7 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { UiMessageBus } from '../dasep-core/src/ui/UiMessageBus.ts'
-import { UI_MESSAGE_EVENT } from 'dasep-common'
+import { UI_MESSAGE_EVENT } from '@dasep-ai/common'
 
 test('UiMessageBus.push：发进程内事件 + 调 transport，自动补 ts', () => {
   const emitted: Array<{ ev: string; dto: Record<string, unknown> }> = []

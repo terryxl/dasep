@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { DshSettingsService, DasepSettingsPathOp, DshDasepModelEntry, DshLlmProviderProfile } from 'dasep-common'
+import type { DshSettingsService, DasepSettingsPathOp, DshDasepModelEntry, DshLlmProviderProfile } from '@dasep-ai/common'
 import {
     DEFAULT_LLM_NS,
     DEFAULT_DASEP_MODELS_NS,

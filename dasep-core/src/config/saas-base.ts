@@ -8,7 +8,7 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { SAAS_API_BASE, getDefaultLogger } from 'dasep-common'
+import { SAAS_API_BASE, getDefaultLogger } from '@dasep-ai/common'
 
 /**
  * 解析 SaaS API 基址（去尾部斜杠）。

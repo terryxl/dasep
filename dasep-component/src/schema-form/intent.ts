@@ -5,8 +5,7 @@
  * 用当前上下文（行 / 选择集）补齐 id，再交给宿主的 `onIntent`。
  */
 
-import { DEFAULT_ID_FIELD, evaluateVisibleWhen } from 'dasep-common/schema'
-import type { UiActionModel, UiIntent } from 'dasep-common/schema'
+import { DEFAULT_ID_FIELD, evaluateVisibleWhen, type UiActionModel, type UiIntent } from '@dasep-ai/common'
 import type { ViewActionContext } from './types.ts'
 
 /** 默认主键字段名 —— 复用 `dasep-common` 的同名常量，避免重复导出撞车（TS2308）。 */

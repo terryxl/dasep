@@ -3,7 +3,7 @@
  * defineBundle 声明可装配单元；页面组件（workspaces/automation-editor）随模块归位，
  * 通过 workspace.load 懒加载，由桌面壳 createApp（dasep-common 装配核心）驱动渲染。
  */
-import { defineBundle } from 'dasep-common'
+import { defineBundle } from '@dasep-ai/common'
 
 export default defineBundle({
   id: 'dasep.automation',

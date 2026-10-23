@@ -20,7 +20,7 @@ import {
     generateDek,
     inspectEnvelope,
     tenantModelAad,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 const key = () => randomBytes(KEY_LEN)
 

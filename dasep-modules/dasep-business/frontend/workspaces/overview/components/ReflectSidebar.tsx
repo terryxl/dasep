@@ -1,8 +1,6 @@
-import { ICONS, systemIcon } from "dasep-component"
+import { ICONS, systemIcon, useAutoScrollbar, type QuoteAskPayload } from '@dasep-ai/component'
 import styles from "../styles/library.module.scss";
-import { useAutoScrollbar } from "dasep-component";
-import type { QuoteAskPayload } from "dasep-component";
-import type { LocatedView, ReflectModuleNode, ReflectSystemNode, ReflectViewNode } from "dasep-common";
+import type { LocatedView, ReflectModuleNode, ReflectSystemNode, ReflectViewNode } from "@dasep-ai/common";
 import { capabilityLabel, REFLECT_COUNTS, searchViews, type RfActive } from "../data/reflect";
 import { businessOfViewId, viewOfBusiness } from "../data/permission-catalog"
 

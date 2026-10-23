@@ -1,4 +1,4 @@
-import { ICONS } from "dasep-component"
+import { ICONS } from "@dasep-ai/component"
 import { CAPABILITY_META, type OrgModels } from "./modelCatalog"
 import styles from "../../styles/model-settings.module.scss";
 

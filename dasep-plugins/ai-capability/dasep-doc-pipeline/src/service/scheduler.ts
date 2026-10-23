@@ -30,7 +30,7 @@ import {
     type DocPipelineConfig,
     type DocSourceConfig,
     type GetPermissionsDto,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { watch } from 'node:fs'
 import { scanDirectory } from '../utils/scanner.ts'
 import { parseAndChunk } from '../utils/pipeline.ts'

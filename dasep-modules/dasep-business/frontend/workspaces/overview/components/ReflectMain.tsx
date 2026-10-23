@@ -1,9 +1,7 @@
-import { ICONS } from "dasep-component"
+import { ICONS, useAutoScrollbar, type QuoteAskPayload } from '@dasep-ai/component'
 import styles from "../styles/library.module.scss";
 import rf from "../styles/reflect-view.module.scss";
-import { useAutoScrollbar } from "dasep-component";
 import { findView, reflectFormOf, type RfActive } from "../data/reflect";
-import type { QuoteAskPayload } from "dasep-component";
 import ReflectFormView from "./ReflectFormView.tsx";
 
 /**

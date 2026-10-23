@@ -17,3 +17,7 @@
     - id: dasep.automation
     - id: dasep.knowledge
     - id: dasep.business
+
+# ── 独立外围模块（按需启用）──────────────────────────────
+- insert:
+    - id: video-hub

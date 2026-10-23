@@ -37,9 +37,9 @@ import { useEffect, useRef, useState } from "react";
 import chat from "../../styles/chat.module.scss";
 import { requestFocusTool } from "../../store/toolFocusStore";
 import { errorFields } from "../../services/log"
-import { getDefaultLogger } from "dasep-common"
-import type { ApprovalAskView } from "dasep-common";import type { RpcClient } from "../../services/client";
-import { toast } from "dasep-component";
+import { getDefaultLogger, type ApprovalAskView } from '@dasep-ai/common'
+import type { RpcClient } from "../../services/client";
+import { toast } from "@dasep-ai/component";
 import {
   setPendingAsks,
   respondApproval,

@@ -56,7 +56,7 @@ try {
   const autoBundle = (await import(feUrl)).default
   if (!autoBundle?.id) throw new Error('frontend/index.ts 未导出默认 bundle')
 
-  const { assembleBundles, registry } = await import('dasep-common')
+  const { assembleBundles, registry } = await import('@dasep-ai/common')
   const res = assembleBundles([autoBundle])
   if (!res.ok) throw new Error(`装配失败: ${JSON.stringify(res.failures)}`)
   if (!res.order.includes('dasep.automation')) throw new Error('装配顺序不含 dasep.automation')

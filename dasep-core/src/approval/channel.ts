@@ -27,7 +27,7 @@ import {
   runApprovedEffect,
   type ApprovalEffectExecutor,
   type IApprovalTaskStore,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import type { ApprovalToolRegistryImpl } from './tool-registry.ts'
 import type { ApprovalChannelPayloads } from './types.ts'
 
@@ -49,7 +49,7 @@ export type ApprovalChannelMethods = Record<
 >
 
 /** 发起审批单（幂等：同 session + 幂等键已存在 → 复用单号）。 */
-async function openTicket(deps: ApprovalChannelDeps, args: ApprovalChannelPayloads['create']): Promise<{ ok: boolean; task?: import('dasep-common').ApprovalTask; existing?: boolean; error?: string }> {
+async function openTicket(deps: ApprovalChannelDeps, args: ApprovalChannelPayloads['create']): Promise<{ ok: boolean; task?: import('@dasep-ai/common').ApprovalTask; existing?: boolean; error?: string }> {
   const { store } = deps
   const subject = args.subject
   if (subject === undefined || typeof subject !== 'object') {

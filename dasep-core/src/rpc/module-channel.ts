@@ -21,8 +21,7 @@
  * ⚠️ 依赖注入：cordis 插件（如自动化 backend）用 `inject: ['webServer', 'connection']` 拿
  * 这两个 DSH 服务后传入；本函数不依赖 DSH vendor 类型（窄接口 cast）。
  */
-import type { DshToolsRequestEnvelope, DshToolsResponseEnvelope, ILogger } from 'dasep-common'
-import { getDefaultLogger } from 'dasep-common'
+import { type DshToolsRequestEnvelope, type DshToolsResponseEnvelope, type DasepCommandService, type ILogger, getDefaultLogger } from '@dasep-ai/common'
 
 /** DSH webserver 的窄接口（cordis 注入面，运行时同源）。 */
 export interface ModuleRpcWebServer {
@@ -45,6 +44,11 @@ export interface ModuleRpcContext {
   connection: ModuleRpcConnection
   /** 已注入的日志器；缺省回退进程级默认 logger。 */
   dasepLogger?: ILogger
+  /**
+   * 已装配的命令注册表（dasep-common command），宿主把 `ctx.dasepCommands` 透传给模块，
+   * 模块 backend 可在 apply 里 `register()` 自己的 slash 命令（如 /视频下载）。缺省可空。
+   */
+  dasepCommands?: DasepCommandService
 }
 
 /** 一个 RPC handler：入参为信封 payload.args，返回任意 JSON 值。 */

@@ -38,5 +38,5 @@ export {
 export * from "react-dom";
 export * from "react-dom/client";
 export * from "react/jsx-runtime";
-export * from "dasep-common";
-export * from "dasep-component";
+export * from "@dasep-ai/common";
+export * from "@dasep-ai/component";

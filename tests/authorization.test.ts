@@ -24,11 +24,11 @@ import {
     type AuthorizedAssetsDto,
     type AuthorizedAssetKind,
     type RequestIdentity,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { AuthorizationSnapshotStore } from '../dasep-storage/src/authorization/authorization-snapshot-store.ts'
 import { AuthorizationSdk } from '../dasep-plugins/control-security/dasep-remote-client/src/sdk/authorization-sdk.ts'
 import { refreshAuthorizations, buildRbacService } from '../dasep-plugins/control-security/dasep-rbac/src/service/authorization.ts'
-import { apply as applySkillGuard } from '../dasep-plugins/asset-authorization/dasep-skill-guard/src/index.ts'
+import { apply as applySkillGuard } from '@dasep-plugins/skill-guard'
 
 const IDENTITY: RequestIdentity = { merchantId: 'm1', departmentId: 'd1', userId: 'u1' }
 

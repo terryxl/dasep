@@ -75,6 +75,13 @@
     - id: dasep-tools
       name: '{{DESKTOP_URL}}/host/dasep-tools.ts'
 
+    # DSH 进程命令注册表：host/bootstrap.ts 把 ctx.dasepCommands 装配在 dasep-host 进程，
+    # DSH（agent 侧）没有——input-gate 的 / 命令分发与模块 backend 命令注册都依赖它。
+    # 本插件在 DSH 装配同款注册表（createCommandService + BUILTIN_COMMANDS），置于
+    # dasep-module-backend 之前保证模块 apply 时命令服务已就绪。见 host/dasep-commands-dsh.ts。
+    - id: dasep-commands-dsh
+      name: '{{DESKTOP_URL}}/host/dasep-commands-dsh.ts'
+
     # 功能模块 backend 装配器：读仓库根 dasep.modules.yml（唯一启用清单），清单里配了
     # `- id:` 就 import 对应模块的 backend 并 apply(ctx)，挂 `/api/<channel>/*` RPC；
     # 清单里没有的模块 backend 一律不加载 —— 与前端注入同源，实现「配了前后端一起注入」。

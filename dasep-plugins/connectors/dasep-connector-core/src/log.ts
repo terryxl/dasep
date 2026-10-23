@@ -17,7 +17,7 @@
  *     host 已 `initDefaultLogger()` 则落盘，DSH 侧回落 console）。
  */
 
-import { getDefaultLogger, type DasepContext, type ILogger } from 'dasep-common'
+import { getDefaultLogger, type DasepContext, type ILogger } from '@dasep-ai/common'
 
 /** 日志 scope（与插件 id 对齐）。 */
 const SCOPE = 'dasep-connector-core'

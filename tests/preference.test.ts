@@ -21,13 +21,13 @@ import {
     normalizePreferenceConfig,
     type ConfigValue,
     type IConfigService,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import {
     countChars,
     createPreferenceStore,
     parsePreference,
     renderPreference,
-} from 'dasep-storage'
+} from '@dasep-ai/storage'
 
 /** 每次用独立临时目录，避免测试间互相污染 */
 function tempDir(): string {

@@ -13,7 +13,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { DasepHttpClient, type RequestIdentity } from 'dasep-common'
+import { DasepHttpClient, type RequestIdentity } from '@dasep-ai/common'
 import {
     ConversationCollector,
     type SessionTelemetryRecord,

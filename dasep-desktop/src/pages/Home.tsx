@@ -3,10 +3,10 @@
 // import { useRef, useState } from "react";
 import { lazy, Suspense } from "react";
 import home from "../styles/home.module.scss";
-import shell from "dasep-component/src/styles/layout.module.scss"
+import shell from "@dasep-ai/component/src/styles/layout.module.scss"
 import Overview from "../components/Overview";
 // 【聊天卡片·暂时注释】import Composer from "../components/chat/Composer";
-import { useWorkspace } from "dasep-component"
+import { useWorkspace } from "@dasep-ai/component"
 import { registry } from "../engine"
 
 /** 首页页面：概览 + 各模块注入的首页桌面块（审批中心等，按注册顺序渲染）。 */

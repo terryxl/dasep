@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-telemetry",
+  "name": "@dasep-plugins/telemetry",
   "version": "1.0.0",
   "private": true,
   "description": "统一观测 — 全系统唯一的\"跑得怎么样\"数据出口。硬约束：内容零载荷",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

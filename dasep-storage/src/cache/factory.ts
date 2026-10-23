@@ -2,7 +2,7 @@
  * 缓存工厂（dasep-storage / cache）
  */
 
-import { getCacheRoot, type IFileCache } from 'dasep-common'
+import { getCacheRoot, type IFileCache } from '@dasep-ai/common'
 import { LruFileCache } from './lru-file-cache.ts'
 
 export type { IFileCache }

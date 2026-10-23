@@ -15,8 +15,7 @@
  * 与子进程输出行都会写入；未注入时回落 console（单测 / 临时脚本可用）。
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import type { ILogger } from 'dasep-common'
-import { getDefaultLogger } from 'dasep-common'
+import { type ILogger, getDefaultLogger } from '@dasep-ai/common'
 
 /** 剥离 ANSI 颜色转义（SGR，`\x1b[<n>m`），避免子进程 CLI（Vite / cargo / pnpm）的有色输出在落盘 / 非 TTY 查看器里显示成不可读的乱码。 */
 function stripAnsi(s: string): string {

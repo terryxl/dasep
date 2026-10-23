@@ -8,7 +8,7 @@
  * 本文件是模块前端**服务层**（services），供各页面 / 组件调用；不属于组件目录。
  */
 import { useMemo } from "react";
-import { createDshRpc } from "dasep-common/rpc";
+import { createDshRpc } from "@dasep-ai/common";
 import type { Frequency, Validity } from "./automation.data";
 
 /** 自动化 RPC channel（与 backend AUTOMATION_CHANNEL 对齐）。 */

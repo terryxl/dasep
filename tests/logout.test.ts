@@ -6,7 +6,7 @@ import {
     getSession,
     setSession,
     type DasepContext,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 import { createMemorySecretStore } from '../dasep-storage/src/secret/factory.ts'
 import { logoutSession } from '../host/logout.ts'
 import { writeRefreshToken } from '../host/refresh.ts'

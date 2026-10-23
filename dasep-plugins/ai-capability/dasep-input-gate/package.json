@@ -1,5 +1,5 @@
 {
-  "name": "@dasep-plugins/dasep-input-gate",
+  "name": "@dasep-plugins/input-gate",
   "version": "1.0.0",
   "private": true,
   "description": "输入闸门 — 上下文插入（PREFERENCE.md 等注入源并入系统提示词）+ 命令拦截/分发（/ @ # 触发，按 mode 决定是否触发模型）",
@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dasep-common": "workspace:*"
+    "@dasep-ai/common": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

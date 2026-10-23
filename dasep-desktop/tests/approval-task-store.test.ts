@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 存储层集成测试：dasep_approval_task 建表 + DAO（insert 幂等 / 惰性过期 / 乐观锁 / 消费一次性）。
  *
  * 跑在**临时库**（os.tmpdir 下唯一目录），不碰真实 ~/.dasep/dsh/storages/sqlite/main.db。
@@ -10,9 +10,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createApprovalTask } from 'dasep-common'
-import type { ApprovalSubject, ApprovalTask } from 'dasep-common'
-import { createAppDbAt, ensureApprovalTaskSchema, createApprovalTaskStore } from '../../dasep-storage/dist/index.js'
+import { createApprovalTask, type ApprovalSubject, type ApprovalTask } from '@dasep-ai/common'
+import { createAppDbAt, ensureApprovalTaskSchema, createApprovalTaskStore } from '@dasep-ai/storage'
 
 const SKILL_SUBJECT: ApprovalSubject = {
     kind: 'skill',

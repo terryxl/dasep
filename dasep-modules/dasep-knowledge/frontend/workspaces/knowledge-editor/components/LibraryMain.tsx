@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ICONS, IconDots } from "dasep-component"
-import { MoreMenu } from "dasep-component";
+import { ICONS, IconDots, MoreMenu } from '@dasep-ai/component'
 import {
   LIB_KINDS,
   filterItems,
@@ -8,7 +7,7 @@ import {
   type LibActive,
   type LibItem,
 } from "../data/library";
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 import styles from "../library.module.scss";
 
 const log = getDefaultLogger("dasep-ui.library");

@@ -27,7 +27,7 @@ import {
     loadPermissionMatrix,
     resetPermissionMatrixCache,
     type PermissionMatrix,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 import {
     PERMISSION_BATCH_PROMPTS,

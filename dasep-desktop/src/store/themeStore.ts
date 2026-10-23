@@ -15,7 +15,7 @@
  */
 
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 export type ThemeChoice = "dark" | "light" | "system"
 

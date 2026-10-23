@@ -16,11 +16,10 @@
  * @module components/chat/HashMenu
  */
 
-import { ICONS, systemIcon } from "dasep-component"
+import { ICONS, systemIcon } from "@dasep-ai/component"
 // 行图标 = **该表单所属系统**的产品线图标（用友 / 金蝶 / 飞书 / 钉钉 / 企业微信 / OA，认不出回落默认）
 import MentionPanel, { PanelNote, PanelRetry, panelStyles } from './MentionPanel'
-import { splitViewHit } from 'dasep-common/chat'
-import type { LocatedView } from 'dasep-common/permission-approval'
+import { splitViewHit, type LocatedView } from '@dasep-ai/common'
 import type { FormRefStatus } from '../../hooks/useBusinessForms.ts'
 import styles from '../../styles/at-menu.module.scss'
 

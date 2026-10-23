@@ -11,9 +11,9 @@
  */
 import { dirname, join } from 'node:path'
 import { mkdirSync } from 'node:fs'
-import { createAppDbAt } from 'dasep-storage'
-import { getDefaultLogger, getDbRoot } from 'dasep-common'
-import { registerModuleChannel, type ModuleRpcContext } from 'dasep-core'
+import { createAppDbAt } from '@dasep-ai/storage'
+import { getDefaultLogger, getDbRoot } from '@dasep-ai/common'
+import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { ensureAutomationSchema } from './automation-schema.js'
 import { createAutomationStore, type AutomationStore } from './automation-store.js'
 import { AUTOMATION_CHANNEL, automationChannelMethods } from './automation-rpc.js'

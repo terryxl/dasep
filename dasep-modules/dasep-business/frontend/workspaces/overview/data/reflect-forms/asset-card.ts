@@ -10,7 +10,7 @@
  * 行多选与批量动作走平台通用默认（见 `index.ts`）。
  */
 
-import type { OpenApiDocument } from 'dasep-common/schema'
+import type { OpenApiDocument } from '@dasep-ai/common'
 import type { RfFormFixture } from './types.ts'
 
 // ──────────────────────────────────────────────────────────── mock OpenAPI

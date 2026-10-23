@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { dump, load } from 'js-yaml'
-import { getDefaultLogger, logCatch } from 'dasep-common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 
 /** 日志定位（LogWhere 同款：仓库相对路径 + 方法名）。 */
 const WHERE = { file: 'dasep-desktop/host/dasep-config-file.ts', fn: 'readConfigFile' }

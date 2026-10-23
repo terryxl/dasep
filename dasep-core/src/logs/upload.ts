@@ -12,8 +12,7 @@
 
 import { mkdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { PATH_LOG_BUNDLE_UPLOAD, getLogRoot, parseDateInput, getDefaultLogger } from 'dasep-common'
-import type { UploadDayLogsOptions, UploadDayLogsResult } from 'dasep-common'
+import { PATH_LOG_BUNDLE_UPLOAD, getLogRoot, parseDateInput, getDefaultLogger, type UploadDayLogsOptions, type UploadDayLogsResult } from '@dasep-ai/common'
 import { compressDir, archiveFileName } from '../archive/compress.ts'
 import { resolveSaasBaseUrl } from '../config/saas-base.ts'
 

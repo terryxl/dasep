@@ -8,7 +8,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { OpenFileAtLineArgs, OpenFileAtLineResult } from 'dasep-common'
+import type { OpenFileAtLineArgs, OpenFileAtLineResult } from '@dasep-ai/common'
 
 /** 运行一条命令并等退出，返回 stdout；非 0 退出 / spawn 错误 → reject。 */
 function runCmd(command: string, args: string[]): Promise<string> {

@@ -5,7 +5,7 @@
  */
 
 import type { CSSProperties } from 'react'
-import type { ListPageModel, ResolvedColumn, SortSpec, UiActionModel, UiIntent } from 'dasep-common/schema'
+import type { ListPageModel, ResolvedColumn, SortSpec, UiActionModel, UiIntent } from '@dasep-ai/common'
 import styles from '../styles/schema-view.module.scss'
 
 /** 动作按钮的类名（primary / danger / 默认）。 */

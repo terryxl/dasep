@@ -40,7 +40,7 @@ import {
     type DshSettingsService,
     cloudKeyMarker,
     isCloudManagedRef,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 /** 默认命名空间常量（与 `dasep-desktop/host/dasep-models.ts` 的插件 id 一致）。 */
 export const DEFAULT_LLM_NS = 'llm-pi-ai'

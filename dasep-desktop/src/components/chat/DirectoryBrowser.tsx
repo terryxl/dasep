@@ -13,8 +13,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
-import { ICONS } from "dasep-component"
-import { Overlay } from "dasep-component"
+import { ICONS, Overlay } from '@dasep-ai/component'
 import type { DirectoryListing } from '../../services/client.ts'
 import styles from '../../styles/directory-browser.module.scss'
 

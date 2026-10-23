@@ -16,7 +16,7 @@ import {
     type IVectorStore,
     type VectorHit,
     type VectorQuery,
-} from 'dasep-common'
+} from '@dasep-ai/common'
 
 export interface DasepVectorsOptions {
     local: IVectorStore

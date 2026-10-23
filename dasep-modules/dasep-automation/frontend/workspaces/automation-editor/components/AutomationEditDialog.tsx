@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Overlay, ICONS, useWorkspace } from "dasep-component";
+import { Overlay, ICONS, useWorkspace } from "@dasep-ai/component";
 import FrequencyField from "./FrequencyField";
 import ValidityField from "./ValidityField";
 import WorkspaceField from "./WorkspaceField";

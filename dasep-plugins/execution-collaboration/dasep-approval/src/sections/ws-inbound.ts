@@ -8,8 +8,7 @@
  *
  * `ctx.on` 是 cordis effect：返回的 disposer 即注销函数，随 scope 清理自动生效。
  */
-import type { DasepContext } from 'dasep-common'
-import { APPROVAL_PENDING_TYPE, APPROVAL_RESULT_TYPE, UI_KIND, UI_CHANNELS, type WsInboundEnvelope } from 'dasep-common'
+import { type DasepContext, APPROVAL_PENDING_TYPE, APPROVAL_RESULT_TYPE, UI_KIND, UI_CHANNELS, type WsInboundEnvelope } from '@dasep-ai/common'
 
 /** 装配审批域下行接收：订阅两个审批 type，返回注销函数数组。 */
 export function installApprovalInbound(ctx: DasepContext): Array<() => void> {

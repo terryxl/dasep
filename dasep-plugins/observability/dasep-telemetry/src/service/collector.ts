@@ -26,7 +26,7 @@
  * 事件字段命名对齐 vendored DSH `packages/core/session/src/types.ts` 的 `SessionEventMap`。
  */
 
-import type { ConversationTelemetryDto, ModelRequestTelemetryDto, ToolCallTelemetryDto, TokenUsageTelemetryDto, TurnTelemetryDto } from 'dasep-common'
+import type { ConversationTelemetryDto, ModelRequestTelemetryDto, ToolCallTelemetryDto, TokenUsageTelemetryDto, TurnTelemetryDto } from '@dasep-ai/common'
 
 /** DSH `SessionTelemetryRecord` 的最小结构化面（不自持 cordis 类型）。 */
 export interface SessionTelemetryRecord {

@@ -20,7 +20,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { AuthorizedAssetsDto, IAuthorizationSnapshotStore } from 'dasep-common'
+import type { AuthorizedAssetsDto, IAuthorizationSnapshotStore } from '@dasep-ai/common'
 
 /** 快照文件名（相对 storageDir）。 */
 export const AUTHORIZATION_SNAPSHOT_FILENAME = 'authorization-snapshot.json'

@@ -28,7 +28,7 @@
 
 import { useSyncExternalStore } from "react";
 // 带 `.ts` 后缀：与 quoteAsk / gateConfigStore 同款，可被 node 直接冒烟
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 
 const log = getDefaultLogger("dasep-ui.reflect-locate");
 

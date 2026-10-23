@@ -16,8 +16,8 @@ import {
     DEFAULT_VECTOR_DIMENSIONS,
     validateDimensions,
     type VectorStoreConfigValue,
-} from 'dasep-common'
-import { createLocalVectorStoreFromConfig } from 'dasep-storage'
+} from '@dasep-ai/common'
+import { createLocalVectorStoreFromConfig } from '@dasep-ai/storage'
 
 /** 造一份生效配置。默认值只在内存里写一份（与 app.json 的 vector 段默认一致）。 */
 function cfgOf(over: Partial<VectorStoreConfigValue> = {}): VectorStoreConfigValue {

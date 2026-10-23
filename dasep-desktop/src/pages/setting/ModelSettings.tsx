@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { errorFields } from "../../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
+import { getDefaultLogger } from "@dasep-ai/common"
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import DefaultModels from "../../components/setting/DefaultModels";
 import ModelList from "../../components/setting/ModelList";
 import AddModelDialog, { type CustomModelDraft } from "../../components/setting/AddModelDialog";
-import { ICONS } from "dasep-component"
+import { ICONS } from "@dasep-ai/component"
 import {
   CAPABILITY_META,
   type ModelCapability,

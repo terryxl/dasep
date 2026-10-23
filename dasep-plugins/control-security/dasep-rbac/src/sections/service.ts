@@ -5,7 +5,7 @@
  * 卸载时清空，不残留副作用。授权清单拉取本身由桌面版在登录 / 打开系统时调
  * `refreshAuthorizations`（见 CHECKLIST），装配路径上不做任何 IO。
  */
-import type { DasepContext } from 'dasep-common'
+import type { DasepContext } from '@dasep-ai/common'
 import { buildRbacService } from '../service/authorization.ts'
 
 /**

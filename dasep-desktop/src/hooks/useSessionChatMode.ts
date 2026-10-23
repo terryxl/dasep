@@ -17,10 +17,9 @@
  *    {@link syncChatModeToSession} 落库 —— 否则首条提问仍会按默认档带全套工具。
  */
 import { useCallback, useEffect, useState } from "react";
-import type { SessionChatMode } from "dasep-common";
+import { type SessionChatMode, getDefaultLogger } from '@dasep-ai/common';
 import { createRpcClient } from "../services/client";
 import { errorFields } from "../services/log.ts"
-import { getDefaultLogger } from "dasep-common"
 
 const WHERE = "hooks/useSessionChatMode.ts";
 

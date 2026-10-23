@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import type { ReadAttachmentResult } from "dasep-common";
+import { type ReadAttachmentResult, getDefaultLogger } from '@dasep-ai/common';
 import type { MessageAttachment } from "../useChatSession";
 import { baseNameOf } from "../at-menu.model";
 import md from "./markdown.module.scss";
@@ -9,7 +9,6 @@ import { FileTypeIcon, fileKind } from "./FileTypeIcon";
 import { fileFrontIcon, IconFolderOpen, IconOpenFile } from "./fileIcons";
 // 两个动作的 RPC + 日志与模型回复侧的 FileLink 卡片共用同一份实现（不要再各写一份）
 import { chatRpc, openLocalFile, revealLocalPath } from "./fileActions";
-import { getDefaultLogger } from "dasep-common"
 // 「聊天历史文档展示模式」（设置 · 通用）：文本模式下附件卡片退成**纯文件名一行**，
 // 且**不读附件**（不挂 AttachmentItem ⇒ 连 readAttachment RPC 都不发）。
 // 与 MarkdownText 里正文路径退回原文是同一个档位、同一份语义，走 store 订阅而非透传 prop

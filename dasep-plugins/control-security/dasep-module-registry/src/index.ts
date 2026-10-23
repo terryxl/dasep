@@ -8,9 +8,7 @@
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import type { DasepContext } from 'dasep-common'
-import { onStart, onStop } from 'dasep-common'
-import type { ModuleRegistry, ModuleState, ModuleEvent } from 'dasep-common'
+import { type DasepContext, onStart, onStop, type ModuleRegistry, type ModuleState, type ModuleEvent } from '@dasep-ai/common'
 
 /** 插件 id，与 cordis.yml 保持一致 */
 export const name = 'dasep-module-registry'

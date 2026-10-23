@@ -16,7 +16,7 @@
  * `isOnline()` 供 `DasepHttpClient.networkGuard` 注入（离线短路，不发起请求）。
  */
 import os from 'node:os'
-import type { DasepNetworkMonitor, NetworkStatus } from 'dasep-common'
+import type { DasepNetworkMonitor, NetworkStatus } from '@dasep-ai/common'
 
 export interface NetworkMonitorOptions {
     /** 云端 baseUrl（探测目标）；未提供则只做 OS 网卡判定。 */

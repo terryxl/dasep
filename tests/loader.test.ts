@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
-import type { DasepContext, ILogEntry, ILogSink } from 'dasep-common'
+import type { DasepContext, ILogEntry, ILogSink } from '@dasep-ai/common'
 import { loadPlugins, injectPluginLogger, parsePluginManifest, resolvePluginEntry } from '../host/loader.ts'
 
 const REPO = fileURLToPath(new URL('..', import.meta.url)) // E:\Project\dasep\

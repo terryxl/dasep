@@ -1,5 +1,4 @@
-import type { DasepContext, DasepPluginAdmin, ILoggerErrorEvent } from 'dasep-common'
-import { errText, initDefaultLogger, logEnter, logExit } from 'dasep-common'
+import { type DasepContext, type DasepPluginAdmin, type ILoggerErrorEvent, errText, initDefaultLogger, logEnter, logExit } from '@dasep-ai/common'
 import type { CreateDasepVectorsConfig } from '../dasep-storage/src/vector/factory.ts'
 import { setupHostLogging, type HostLogging } from './log.ts'
 import { bootstrapDasepContext, type BootstrapResult } from './bootstrap.ts'

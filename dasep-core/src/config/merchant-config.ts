@@ -7,8 +7,7 @@
  * 所有 catch 落日志（带 stack），拉取失败不阻断启动。
  */
 
-import { PATH_MERCHANT_GLOBAL_CONFIG, getDefaultLogger } from 'dasep-common'
-import type { ILogger, MerchantGlobalConfig } from 'dasep-common'
+import { PATH_MERCHANT_GLOBAL_CONFIG, getDefaultLogger, type ILogger, type MerchantGlobalConfig } from '@dasep-ai/common'
 import { resolveSaasBaseUrl } from './saas-base.ts'
 
 /** 模块级内存缓存（null = 未拉取 / 拉取失败）。 */
