@@ -4,7 +4,7 @@
  * 也便于 node 环境做链路验证。
  * 对应 docs/dasep/module-plugin-spec.zh.md §7；类型契约见 bundle.types.ts。
  */
-import type { Bundle, BundleContext, Command, RefSource, Setting, View, Workspace } from './bundle.types.ts'
+import type { Bundle, BundleContext, Command, HomeBlock, RefSource, Setting, View, Workspace } from './bundle.types.ts'
 
 export type EventHandler = (payload: unknown) => void
 
@@ -21,6 +21,7 @@ export class BundleRegistry {
   private _commands = new Map<string, Command>()
   private _settings = new Map<string, Setting>()
   private _refSources = new Map<string, RefSource>()
+  private _homeBlocks = new Map<string, HomeBlock>()
   private _listeners = new Map<string, Set<EventHandler>>()
 
   has(id: string): boolean {
@@ -63,6 +64,9 @@ export class BundleRegistry {
       registerRefSource: (s: RefSource) => {
         this._refSources.set(s.id, s)
       },
+      registerHomeBlock: (b: HomeBlock) => {
+        this._homeBlocks.set(b.id, b)
+      },
       on: (event: string, handler: (...args: unknown[]) => void) => {
         const set = this._listeners.get(event) ?? new Set<EventHandler>()
         set.add(handler as EventHandler)
@@ -91,6 +95,11 @@ export class BundleRegistry {
     return [...this._refSources.values()]
   }
 
+  /** 首页桌面块，按 `order` 升序（缺省保持注册序，稳定排序）。 */
+  homeBlocks(): HomeBlock[] {
+    return [...this._homeBlocks.values()].sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity))
+  }
+
   emit(event: string, payload: unknown): void {
     this._listeners.get(event)?.forEach((h) => h(payload))
   }
@@ -101,6 +110,7 @@ export class BundleRegistry {
     this._commands.clear()
     this._settings.clear()
     this._refSources.clear()
+    this._homeBlocks.clear()
     this._listeners.clear()
   }
 }

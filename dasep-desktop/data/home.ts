@@ -1,77 +1,12 @@
 /** DASEP 首页 mock 数据 —— 全部文案/结构对齐 design/home-v2.html，供 React 组件消费。 */
 
-export type TagType = "write" | "conn" | "export" | "skill";
-
 // 顶部业务导航已迁 dasep-business：桌面顶栏从 registry.workspaces()（module=business）
 // 取 biz.* workspace 动态渲染，不再内置 topNav。
+// 审批中心（首页桌面块）已迁 dasep-business：approvalIn/approvalOut/ApprovalItem 随块归位，
+// 由模块 registerHomeBlock 注入，壳在首页按注册顺序渲染。此处仅保留顶栏杂项角标 pendingApprovals。
 
 /** 顶栏右侧杂项（mock 数字）。 */
 export const pendingApprovals = 3;
-
-/** 审批中心 */
-export interface ApprovalItem {
-  key: string;
-  icon: string;
-  title: string;
-  who: string;
-  time?: string;
-  tag?: { text: string; type: TagType };
-  status?: "wait" | "doing";
-}
-
-export const approvalIn: ApprovalItem[] = [
-  {
-    key: "in1",
-    icon: "mail",
-    title: "起草供应商催款函",
-    who: "张伟 · 财务一部",
-    time: "09:30",
-    tag: { text: "写操作 · 发送邮件", type: "write" },
-  },
-  {
-    key: "in2",
-    icon: "trash",
-    title: "删除过期库存记录 236 条",
-    who: "李娜 · 生产一部",
-    time: "09:12",
-    tag: { text: "写操作 · 影响 4 个表", type: "write" },
-  },
-  {
-    key: "in3",
-    icon: "db",
-    title: "批量更新供应商主数据",
-    who: "王敏 · 财务一部",
-    time: "08:45",
-    tag: { text: "连接器 · 金蝶云星空", type: "conn" },
-  },
-  {
-    key: "in4",
-    icon: "download",
-    title: "导出《对账单一期》Excel",
-    who: "张伟 · 财务一部",
-    time: "08:20",
-    tag: { text: "导出 · 脱敏后交付", type: "export" },
-  },
-];
-
-export const approvalOut: ApprovalItem[] = [
-  {
-    key: "out1",
-    icon: "chart",
-    title: "周生产复盘报告 · 数据校验",
-    who: "张伟 · 06-30 09:05",
-    tag: { text: "发起 · Skill 生产复盘", type: "skill" },
-    status: "wait",
-  },
-  {
-    key: "out2",
-    icon: "swap",
-    title: "批量同步供应商账期",
-    who: "张伟 · 06-29 16:40",
-    tag: { text: "发起 · 金蝶云星空", type: "conn" },
-    status: "doing",
-  },
-];
 
 /** 快捷指令行（chips） */
 export const quickCommands: string[] = [

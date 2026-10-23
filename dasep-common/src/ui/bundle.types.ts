@@ -66,11 +66,28 @@ export interface RefSource {
   }>;
 }
 
+/**
+ * 首页桌面块（工作区卡片）—— 模块装配时注入，壳在首页按注册顺序纵向渲染。
+ *
+ * 任何模块都能注册（dasep-business 的「审批中心」、自动化/资料库的首页卡片…），
+ * 多插件注册同框时按 `order` 从小到大排列，缺省保持注册顺序。壳侧不写死任何首页块。
+ */
+export interface HomeBlock {
+  id: string;
+  /** 来源模块（moduleId，如 business）；展示 / 溯源用。 */
+  module?: string;
+  /** 排序：数字越小越靠上；缺省按注册顺序（稳定序）。 */
+  order?: number;
+  /** 懒加载首页块组件（模块默认导出）。 */
+  load: () => Promise<{ default: unknown }>;
+}
+
 export interface BundleContext {
   registerWorkspace(w: Workspace): void;
   registerView(v: View): void;
   registerCommand(c: Command): void;
   registerSetting(s: Setting): void;
   registerRefSource(s: RefSource): void;
+  registerHomeBlock(b: HomeBlock): void;
   on(event: string, handler: (...args: unknown[]) => void): void;
 }

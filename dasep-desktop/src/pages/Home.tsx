@@ -1,14 +1,15 @@
 // 【聊天卡片·暂时注释】首页下方的聊天输入卡片（Composer）整体下线。
 // 恢复方式：搜索「聊天卡片·暂时注释」，把带该标记的行取消注释即可。
 // import { useRef, useState } from "react";
+import { lazy, Suspense } from "react";
 import home from "../styles/home.module.scss";
 import shell from "dasep-component/src/styles/layout.module.scss"
 import Overview from "../components/Overview";
-import ApprovalCenter from "../components/ApprovalCenter";
 // 【聊天卡片·暂时注释】import Composer from "../components/chat/Composer";
 import { useWorkspace } from "dasep-component"
+import { registry } from "../engine"
 
-/** 首页页面：概览 + 审批中心（聊天卡片当前已注释下线） */
+/** 首页页面：概览 + 各模块注入的首页桌面块（审批中心等，按注册顺序渲染）。 */
 export default function Home({ onOpenSettings }: { onOpenSettings: (page?: string) => void }) {
   // 首页标签显示「默认工作空间」（设置·通用指定），首次进入即反映，不必等点击「新建会话」。
   const { defaultLabel } = useWorkspace();
@@ -29,7 +30,15 @@ export default function Home({ onOpenSettings }: { onOpenSettings: (page?: strin
   return (
     <div className={shell.page}>
       <Overview wsName={defaultLabel} />
-      <ApprovalCenter />
+      {/* 首页桌面块：模块经 registerHomeBlock 注入，壳按注册顺序（order 升序）纵向渲染 */}
+      {registry.homeBlocks().map((block) => {
+        const Component = lazy(block.load as () => Promise<{ default: React.ComponentType }>);
+        return (
+          <Suspense key={block.id} fallback={null}>
+            <Component />
+          </Suspense>
+        );
+      })}
       {/* 【聊天卡片·暂时注释 start】
       <div className={`${home.homeMid} ${home.anim} ${home.anim3}`}>
         <Composer

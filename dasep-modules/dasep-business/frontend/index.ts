@@ -32,6 +32,13 @@ export default defineBundle({
           formRefs: () => mod.formRefs(),
         })),
     })
+    // 首页桌面块：审批中心。任何模块都能注册 HomeBlock，壳按注册顺序（order 升序）纵向渲染。
+    ctx.registerHomeBlock({
+      id: 'biz.approval-center',
+      module: 'business',
+      order: 1,
+      load: () => import('./blocks/approval-center/approval-center'),
+    })
     // 以下 5 个为「建设中」空占位 workspace（各自独立文件，逻辑后续实现）。
     ctx.registerWorkspace({ id: 'biz.approval',     caption: '业务审批',     module: 'business', icon: 'filecheck', load: () => import('./workspaces/approval') })
     ctx.registerWorkspace({ id: 'biz.form-assist',  caption: '业务辅助填报', module: 'business', icon: 'filetext',  load: () => import('./workspaces/form-assist') })

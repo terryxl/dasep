@@ -1,7 +1,11 @@
+/**
+ * 审批中心 —— 首页桌面块（模块注入，壳按注册顺序渲染）。
+ * 原 dasep-desktop/src/components/ApprovalCenter.tsx 迁入；数据/mock 随块归位。
+ */
 import { useState } from "react";
-import { approvalIn, approvalOut, type ApprovalItem } from "../../data/home";
+import { approvalIn, approvalOut, type ApprovalItem } from "./approval.data";
 import { ICONS } from "dasep-component"
-import home from "../styles/home.module.scss";
+import home from "./approval-center.module.scss";
 import shell from "dasep-component/src/styles/layout.module.scss"
 
 const STATUS_LABEL: Record<NonNullable<ApprovalItem["status"]>, string> = {

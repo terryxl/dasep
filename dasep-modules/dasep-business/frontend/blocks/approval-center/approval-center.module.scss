@@ -1,0 +1,212 @@
+// 审批中心 · 首页桌面块样式（原 dasep-desktop/src/styles/home.module.scss 的审批块部分迁入）。
+
+// ── 待办 ──
+.section {
+  margin-top: 18px;
+}
+.sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.sec-title {
+  font-size: 15px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sec-title svg {
+  width: 16px;
+  height: 16px;
+  color: var(--brand);
+}
+.sec-more {
+  font-size: 12px;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.sec-more:hover {
+  color: var(--text);
+}
+.todo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 280px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sb-thumb-blue) transparent;
+  padding-right: 2px;
+}
+.todo-list::-webkit-scrollbar {
+  width: 6px;
+}
+.todo-list::-webkit-scrollbar-thumb {
+  background: var(--sb-thumb-blue);
+  border-radius: 3px;
+}
+.todo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 11px 14px;
+  transition: 0.15s;
+  flex-shrink: 0;
+}
+.todo:hover {
+  border-color: var(--line-hi);
+}
+.todo .t-ic {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--card-2);
+}
+.todo .t-ic svg {
+  width: 15px;
+  height: 15px;
+  color: var(--brand);
+}
+.todo .t-body {
+  flex: 1;
+  min-width: 0;
+}
+.todo .t-title {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.todo .t-sub {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: 1px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.todo .t-sub .who {
+  color: var(--text-2);
+}
+.todo .t-ops {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.btn {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 14px;
+  border-radius: 8px;
+  transition: 0.15s;
+}
+.btn.ok {
+  background: var(--green-soft);
+  color: var(--green);
+  border: 1px solid var(--green-border);
+}
+.btn.ok:hover {
+  background: var(--green-hover);
+}
+.btn.no {
+  background: var(--red-bg);
+  color: var(--red);
+  border: 1px solid var(--red-border);
+}
+.btn.no:hover {
+  background: var(--red-hover);
+}
+.btn.ok,
+.btn.no {
+  visibility: hidden;
+}
+.todo:hover .btn.ok,
+.todo:hover .btn.no {
+  visibility: visible;
+}
+.todo.done {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
+.apv-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 3px;
+  flex-shrink: 1;
+  flex-wrap: wrap;
+}
+.at-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-3);
+  padding: 4px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: 0.15s;
+  user-select: none;
+  white-space: nowrap;
+}
+.at-tab:hover {
+  color: var(--text);
+}
+.at-tab.on {
+  background: var(--card);
+  color: var(--text-strong);
+  font-weight: 600;
+  box-shadow: 0 1px 4px var(--black-25);
+}
+.at-tab .cnt {
+  min-width: 16px;
+  text-align: center;
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 20px;
+  background: var(--red-soft);
+  color: var(--red);
+  font-weight: 600;
+}
+.at-tab .cnt.cyan {
+  background: var(--cyan-soft);
+  color: var(--cyan);
+}
+.t-status {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 14px;
+  flex-shrink: 0;
+}
+.t-status.wait {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.t-status.doing {
+  background: var(--cyan-soft);
+  color: var(--cyan);
+}
+
+// ── 入场动画 ──
+.anim {
+  animation: fadeup 0.45s ease both;
+}
+.anim-2 {
+  animation-delay: 0.1s;
+}
