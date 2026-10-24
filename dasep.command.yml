@@ -1,0 +1,24 @@
+# DASEP 斜杠命令显示配置（聊天输入框 `/` 菜单）。
+#
+# 排除项 name 规范：直接用命令/技能的**原始名**（不加任何前缀）——
+#   内置办公技能 = 技能 SKILL.md 的 `name`：doc-summary / doc-write / docx / pdf-tool
+#       / xlsx-analyze / ppt-maker / meeting-minutes / kb-qa / office-translate / preference
+#   vendor 命令（DSH 官方）= 命令名：permission / plan / compact / goal / feedback
+# 出现在此 → 该项不显示（不加载）。
+# 模块注入的命令（如 video-hub 的 /视频下载 /视频信息 /视频摘要，pluginId 非内置）不受本文件控制。
+excludes:
+  - doc-summary
+  - doc-write
+  - docx
+  - pdf-tool
+  - xlsx-analyze
+  - ppt-maker
+  - meeting-minutes
+  - kb-qa
+  - office-translate
+  - preference
+  - permission
+  - plan
+  - compact
+  - goal
+  - feedback

@@ -6,18 +6,12 @@
 
 ---
 
-## 1. 两层插件模型
+## 1. 功能模块插件定位
 
-| 维度 | 能力插件（既有，36 个） | 功能模块插件（新增，5 个） |
-|---|---|---|
-| 代码形态 | 纯后端 cordis 插件（`index.ts` 装配入口 + `apply`） | 前端 bundle + 后端能力引用，前后端一体化 |
-| 目录 | `dasep-plugins/<layer>/<id>/` | `dasep-modules/<id>/` |
-| 清单 | `cordis.yml`（能力声明） | `plugin.manifest.yml`（前后端一体化声明） |
-| 职责 | 提供一项原子能力（决策/数据/能力唯一 owner，§2.4） | 组装一个**用户可见功能**（页面 + 能力编排） |
-| 生命周期 | 服务可用性驱动（§3.2） | 前后端联动（§8） |
-| 打包 | `dasep.patch.yml` 静态清单 | 行业 pack `plugins.ref` 引用（可构建期裁剪） |
+功能模块插件 = 「前端页面 + 后端能力」前后端一体化的产品功能单元（资料库 / 自动化 / 工作流编排 / 我的授权 / 企业业务 / 独立外围模块）。
+它是**上层编排单元**：引用若干底层**能力插件**（`dasep-plugins/`，能力插件规范与清单见 `plugin.zh.md`），并携带自身前端页面 bundle。
 
-> **不变量**：功能模块插件**不得**实现任何原子业务决策（授权/审核/护栏/额度/记忆各有唯一 owner，A-4）。它只**编排**能力插件与页面，规则仍归能力插件。违反即架构错误。
+> **不变量**：功能模块插件**不得**实现任何原子业务决策（授权/审核/护栏/额度/记忆各有唯一 owner）。它只**编排**能力插件与页面，规则仍归能力插件。违反即架构错误。
 
 ---
 
@@ -85,17 +79,14 @@ dasep-modules/                          ★ 功能模块插件根（前后端一
 
 ---
 
-## 3. 后端能力插件引用（plugins.ref）
+## 3. 后端能力插件引用（requires / refs）
 
-功能模块插件**不重新实现能力**，通过 `backend/` 声明引用底层能力插件（`dasep-plugins/` 内）。引用即「组装关系」，运行时由后端 ModuleRegistry 统一装配。
+功能模块插件**不重新实现能力**，通过 `backend/` 声明引用底层能力插件（`dasep-plugins/`，能力插件清单与职责见 `plugin.zh.md`）。引用即「组装关系」，运行时由后端 ModuleRegistry 统一装配。
 
-| 功能模块 | 引用的能力插件（既有） | 说明 |
-|---|---|---|
-| `dasep-knowledge` | `dasep-knowledge-ingest`、`dasep-rag-bridge`、`dasep-store-vector`、`dasep-doc-pipeline` | 资料库 = 摄取 + 检索 + 向量 + 解析 |
-| `dasep-automation` | `dasep-workflow`（执行）、`dasep-session`、`dasep-notify` | 自动化执行层 |
-| `dasep-workflow` | `dasep-session`、`dasep-connector-core` | 编排 / 流程定义（画布） |
-| `dasep-authority` | `dasep-rbac` | 授权展示页；裁决仍在内核 |
-| `dasep-business` | `dasep-connector-core`、`dasep-session`、`dasep-approval`、`dasep-channel` | 6 子能力编排 |
+| 字段 | 说明 |
+|---|---|
+| `requires` | 后端能力插件依赖（装配顺序 = 依赖优先级） |
+| `backend.refs` | 显式引用的能力插件集合 |
 
 ---
 
@@ -293,3 +284,140 @@ export function createApp(bundles: Bundle[]) {
 4. `dasep-authority` 卸载只摘授权页，**不摘** rbac 权限模型（裁决在内核）。
 5. 依赖无环（A-5）；任意模块禁用系统仍能启动（A-6）。
 6. 现有 36 能力插件 + desktop 功能在模块化后**不回归**（作为 Step 2 验收基线）。
+
+---
+
+## 11. 实际接入链路（当前落地）
+
+> §1-10 为规划规范与契约；本节讲清「把模块真正接入 DASEP」的当前落地链路，并补齐内置 UI 的 `builtin.excludes` 配置。以 `video-hub`（内容素材库，独立外围模块）为完整范例。
+
+### 11.1 接入总览
+
+DASEP 采用「前后端同源」装配：统一配置源 `dasep.modules.yml` 决定启用哪些模块，前端 bundle 与后端能力一起注入。接入一个模块需要四件事：
+
+1. 建模块目录 `dasep-modules/<id>/`（前端 + 后端 + `plugin.manifest.yml`）。
+2. 在 `dasep.modules.yml` 顶层 `- insert:` 下列出 `- id: <模块id>`（启用）。
+3. 构建前端产物（`scripts/build-module-frontends.mjs`）。
+4. 重启 dev server，由 vite 插件伺服模块清单 + 内置 UI 配置给前端。
+
+```
+dasep.modules.yml  ──►  vite 插件 dasep:frontend-modules
+        │                      ├─ /frontend-modules.json   （外部模块产物清单）
+        │                      └─ /frontend-config.json    （内置 UI 配置，含 excludes/startPage）
+        ▼
+  前端 fetch ──► 壳装配（createApp） ──► 注入模块页面/菜单
+        └─► dasep-module-backend 装配器（后端读同一 yml 的 id）
+```
+
+### 11.2 dasep.modules.yml 启用装配
+
+```yaml
+# ── 独立外围模块（按需启用）──────────────────────────────
+- insert:
+    #- id: dasep.automation
+    - id: video-hub
+```
+
+- 一行一个 `- id:`；前端产物由 `scripts/build-module-frontends.mjs` 构建，**未构建（dist 缺失）的模块会被跳过**。
+- 没配该模块 id → 前后端都不注入。
+- 修改后重启 dev server（vite 插件实时重读，无需重编译 Rust）。
+
+### 11.3 前端构建与伺服
+
+- **构建**：`scripts/build-module-frontends.mjs` 逐个构建 `dasep-modules/<id>/frontend` → `frontend/dist/{index.js, index.css}`。
+- **伺服**：`dasep-desktop/vite.config.ts` 的插件 `dasep:frontend-modules`：
+  - dev middleware 实时伺服两个 JSON：`/frontend-modules.json`（模块产物清单）、`/frontend-config.json`（内置 UI 配置）。
+  - 生产 build 的 `generateBundle` 同步 emit 这两个 JSON。
+- **前端读取**：`dasep-desktop/src/engine/frontendConfig.ts` 的 `getFrontendConfig()` 共享缓存读取 `/frontend-config.json`。
+
+### 11.4 内置 UI 配置（builtin.excludes + startPage）★
+
+内置页面（非模块）也纳入 `dasep.modules.yml` 的 `builtin` 区统一配置。**每个内置页面在自身组件里自声明 `export const name`**，yml 按 name 排除。
+
+**name 命名规范：**
+
+| 前缀 | 用途 | 示例 |
+|---|---|---|
+| `setting-` | 设置弹窗内的页面 | `setting-general` / `setting-preference` / `setting-about` |
+| `left-` | 左侧主菜单入口 | `left-home`（首页）/ `left-market`（提示词·技能·业务连接） |
+| `top-` | 右上角入口 | `top-task-center`（任务中心）/ `top-pending-approval`（待审批） |
+
+**页面自声明位置：**
+- 设置页：各 `dasep-desktop/src/pages/setting|manage/*.tsx` 组件里 `export const name = "setting-xxx";`。
+- 左侧 / 右上：`dasep-desktop/src/components/AiSidebarNav.tsx`（`left-*`）、`Topbar.tsx`（`top-*`）内的入口常量。
+
+**配置示例：**
+
+```yaml
+builtin:
+  excludes:
+    - setting-prompt
+    - setting-skill
+    - setting-connector
+    - setting-preference
+    - setting-manage
+    - left-market
+    - left-home
+    - top-task-center
+    - top-pending-approval
+  startPage: hub.materials
+```
+
+- `excludes`：统一排除列表，出现的 name → 该项不显示、不加载（代码仍在主包，运行时不用）；其余默认显示。
+- `startPage`：程序启动默认进入的页面（`home` 或任意 workspace id，如 `hub.materials` 内容素材库）。
+
+**装配产物** `/frontend-config.json`：
+
+```json
+{"excludes":["setting-prompt","setting-skill","setting-connector","setting-preference","setting-manage","left-market","left-home","top-task-center","top-pending-approval"],"startPage":"hub.materials"}
+```
+
+**前端按 name 过滤：** 设置弹窗（`SettingsModal.tsx`）按 `settingsMenu` 项的 `name`（=`setting-*`）；左侧（`AiSidebarNav.tsx`）按 `left-*`；右上（`Topbar.tsx`）按 `top-*`。
+
+### 11.5 实际模块 manifest 范例（video-hub）
+
+```yaml
+id: video-hub
+name: 内容素材库
+version: 0.1.0
+kind: module
+description: 全网爆款视频逆向拆解（下载 / 互动信息 / 摘要提示词）→ 素材库
+requires: []
+backend:
+  entry: backend/index.ts
+  dist: backend/dist
+  entryFile: index.js
+  runtime: nodejs
+  refs: []
+  sidecar:
+    runtime: python
+    entry: backend/main.py
+    service: video-hub
+  rpc:
+    channel: dasep-video-hub
+  commands:
+    - { name: video-download, label: 视频下载, mode: action }
+    - { name: video-info,     label: 视频信息, mode: action }
+    - { name: video-summary,  label: 视频摘要, mode: intercept }
+frontend:
+  bundle: frontend/index.ts
+  dist: frontend/dist
+  entry: index.js
+  css: index.css
+  framework: react
+  component:
+    kind: builtin
+  workspaces:
+    - { id: hub.materials, caption: 素材库, module: video-hub }
+  views:
+    - { id: hub.menu, title: 内容素材库, position: left }
+workplace: ""
+presets:
+  default: false
+```
+
+### 11.6 重启生效
+
+- 纯前端 / vite 改动：`kill 18818` → `node ./scripts/dev-all.js`（无需重编译 Rust）。
+- 涉及 Rust 壳改动（如窗口行为）：dev-all 会触发 Tauri 壳重新编译，耗时较长。
+

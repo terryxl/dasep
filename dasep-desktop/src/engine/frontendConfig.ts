@@ -2,16 +2,18 @@
  * 内置 UI 配置（层次一）：由 vite 插件从 dasep.modules.yml 的 builtin 区伺服
  * /frontend-config.json。模块级缓存，多个壳组件共享同一份，避免重复 fetch。
  *
- * 排除语义：excludes 里出现的 name → 该内置页面不显示、不加载（代码仍在主包，运行时不用）。
- *   name 规范：设置页 setting-、左侧 left-、右上 top-（见各页面组件 export const name）。
+ * 排除语义：
+ *   - excludes 里出现的 name → 该内置页面不显示、不加载（设置页 setting-、左侧 left-、右上 top-）。
+ *   - commandsExcludes 里出现的 `cmd-<name>` → 斜杠命令/技能不显示（来源 dasep.command.yml；模块注入命令不受控）。
  * startPage：程序启动默认进入的页面（home / 任意 workspace id）。
  */
 export interface FrontendConfig {
   excludes: string[];
+  commandsExcludes: string[];
   startPage: string | null;
 }
 
-const EMPTY: FrontendConfig = { excludes: [], startPage: null };
+const EMPTY: FrontendConfig = { excludes: [], commandsExcludes: [], startPage: null };
 
 let cache: FrontendConfig | null = null;
 let inflight: Promise<FrontendConfig> | null = null;
@@ -23,7 +25,11 @@ export function getFrontendConfig(): Promise<FrontendConfig> {
     inflight = fetch("/frontend-config.json")
       .then((r) => (r.ok ? r.json() : EMPTY))
       .then((cfg: Partial<FrontendConfig>) => {
-        cache = { excludes: cfg.excludes ?? [], startPage: cfg.startPage ?? null };
+        cache = {
+          excludes: cfg.excludes ?? [],
+          commandsExcludes: cfg.commandsExcludes ?? [],
+          startPage: cfg.startPage ?? null,
+        };
         return cache;
       })
       .catch(() => {

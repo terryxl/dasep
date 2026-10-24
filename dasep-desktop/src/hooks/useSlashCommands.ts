@@ -24,6 +24,7 @@ import { createRpcClient, type RpcClient } from '../services/client.ts'
 import type { CommandDescriptor, DasepCommandMeta, SkillEntry } from '../services/types.ts'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
+import { getFrontendConfig } from '../engine/frontendConfig'
 
 const client: RpcClient = createRpcClient()
 const log = getDefaultLogger('dasep-ui.slash-commands')
@@ -69,6 +70,37 @@ const SKILL_LABELS: Readonly<Record<string, string>> = {
   'meeting-minutes': '会议纪要',
   'kb-qa': '知识库问答',
   'office-translate': '文档翻译',
+}
+
+/**
+ * 内置 dasep 命令的 pluginId 来源（`dasep-common/src/command/config.ts` 的
+ * `BUILTIN_COMMANDS` 装配进 `ctx.dasepCommands`）。这些「内置」命令可按
+ * dasep.command.yml 的 `cmd-<name>` 排除；模块注入的命令（video-hub 等，
+ * 其他 pluginId）不受控。
+ */
+const BUILTIN_CMD_PLUGIN_IDS = new Set(['dasep-skill-pack', 'dasep-preference'])
+
+/**
+ * 内置命令短名 → 原始技能名（skillId）映射。
+ *
+ * `dasep-common/src/command/config.ts` 的 `skillCommand(skillId, name, ...)` 把命令
+ * 的短名（`pdf`/`ppt`/`table`…）注册进 `ctx.dasepCommands`，但命令的**原始名字**是
+ * `dasep-desktop/assets/<skill>/SKILL.md` 的 `name`（`pdf-tool`/`ppt-maker`…）。
+ * 前端 `/` 面板显示的是中文 label，输入框插入的是 `command.name`（短名）；而配置
+ * dasep.command.yml 用**原始名**（`cmd-ppt-maker`），这里把短名映射回原始名再匹配，
+ * 使两种写法都能排除。preference（action 命令）无技能包，映射同 key。
+ */
+const CMD_TO_SKILL: Readonly<Record<string, string>> = {
+  'summary': 'doc-summary',
+  'draft': 'doc-write',
+  'docx': 'docx',
+  'pdf': 'pdf-tool',
+  'table': 'xlsx-analyze',
+  'ppt': 'ppt-maker',
+  'minutes': 'meeting-minutes',
+  'kb': 'kb-qa',
+  'translate': 'office-translate',
+  'preference': 'preference',
 }
 
 /** 一个分组（弹层里的分节）。 */
@@ -202,6 +234,19 @@ export function useSlashCommands(active = true): UseSlashCommands {
   const [status, setStatus] = useState<SlashStatus>(cache === null ? 'idle' : 'ready')
   const [error, setError] = useState<string | null>(null)
 
+  // 内置命令/技能排除（dasep.command.yml 的 excludes，`cmd-<name>` 前缀；
+  // 模块注入的 dasepCommands 不受控制）。
+  const [commandsExcludes, setCommandsExcludes] = useState<readonly string[]>([])
+  useEffect(() => {
+    let on = true
+    void getFrontendConfig().then((cfg) => {
+      if (on) setCommandsExcludes(cfg.commandsExcludes)
+    })
+    return () => {
+      on = false
+    }
+  }, [])
+
   const alive = useRef(true)
   useEffect(() => {
     alive.current = true
@@ -247,12 +292,14 @@ export function useSlashCommands(active = true): UseSlashCommands {
   const groups = useMemo<SlashGroup[]>(() => {
     if (catalog === null) return []
     const out: SlashGroup[] = []
-    // 技能在前、命令在后（用户高频用技能）。
-    if (catalog.skills.length > 0) {
+    // 技能在前、命令在后（用户高频用技能）。内置项（技能 + vendor 命令）可按
+    // dasep.command.yml 的 `cmd-<name>` 排除；模块注入的 dasepCommands 不受控。
+    const visibleSkills = catalog.skills.filter((s) => !commandsExcludes.includes(s.name))
+    if (visibleSkills.length > 0) {
       out.push({
         kind: 'skill',
         title: '技能',
-        items: catalog.skills.map((skill) => ({
+        items: visibleSkills.map((skill) => ({
           kind: 'skill',
           name: skill.name,
           description: skill.description,
@@ -267,6 +314,7 @@ export function useSlashCommands(active = true): UseSlashCommands {
       const items: SlashItem[] = []
       for (const command of catalog.commands) {
         if (seen.has(command.name)) continue
+        if (commandsExcludes.includes(command.name)) continue // 内置 vendor 命令可排除
         seen.add(command.name)
         items.push({
           kind: 'command',
@@ -277,6 +325,10 @@ export function useSlashCommands(active = true): UseSlashCommands {
       }
       for (const command of catalog.dasepCommands) {
         if (seen.has(command.name)) continue
+        // 仅内置 dasep 命令（config.ts：dasep-skill-pack / dasep-preference）可按
+        // dasep.command.yml 的 `<原始名>` 排除；模块注入的命令（video-hub 等）不受控。
+        const cmdKey = CMD_TO_SKILL[command.name] ?? command.name
+        if (BUILTIN_CMD_PLUGIN_IDS.has(command.pluginId ?? '') && commandsExcludes.includes(cmdKey)) continue
         seen.add(command.name)
         items.push({
           kind: 'command',
@@ -289,7 +341,7 @@ export function useSlashCommands(active = true): UseSlashCommands {
       out.push({ kind: 'command', title: '命令', items })
     }
     return out
-  }, [catalog])
+  }, [catalog, commandsExcludes])
 
   const items = useMemo<SlashItem[]>(() => groups.flatMap((group) => group.items), [groups])
 

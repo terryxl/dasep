@@ -11,6 +11,7 @@ import net from "node:net";
 // 壳与 build 脚本无需改动，也不会假设所有模块都是 react。
 const MODULES_YML = "dasep.modules.yml"; // 启用清单文件名（仓库根下）
 const MODULES_DIR = "dasep-modules"; // 模块根目录（仓库根下）
+const COMMAND_YML = "dasep.command.yml"; // 斜杠命令显示配置（仓库根下）
 const MODULES_OUTPUT_DIR = "modules"; // 生产：模块产物被递归拷进壳 dist 的子目录名（也是清单 URL 前缀）
 
 /**
@@ -455,10 +456,24 @@ function frontendModulesManifest(): Plugin {
     return m ? m[1] : null;
   }
 
-  /** 内置 UI 配置（统一排除列表 + 启动默认页），统一伺服给前端（dev middleware / build emit 同源）。 */
+  /** 读取 dasep.command.yml 顶层的 excludes（斜杠命令/技能排除，`cmd-<name>`）。 */
+  function resolveCommandExcludes(): string[] {
+    const commandYml = join(root, COMMAND_YML);
+    if (!existsSync(commandYml)) return [];
+    const raw = readFileSync(commandYml, "utf8");
+    const sec = raw.match(/^\s*excludes\s*:\s*\n((?:[ \t]*-[^\n]*\n?)*)/m);
+    if (!sec) return [];
+    return sec[1]
+      .split("\n")
+      .map((l) => /^\s*-\s*([\w.-]+)/.exec(l)?.[1])
+      .filter((x): x is string => Boolean(x));
+  }
+
+  /** 内置 UI 配置（统一排除列表 + 命令排除 + 启动默认页），统一伺服给前端（dev middleware / build emit 同源）。 */
   function resolveBuiltinConfig(ymlPath: string) {
     return {
       excludes: resolveBuiltinList(ymlPath, "excludes"),
+      commandsExcludes: resolveCommandExcludes(),
       startPage: resolveBuiltinScalar(ymlPath, "startPage"),
     };
   }
