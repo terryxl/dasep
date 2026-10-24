@@ -52,12 +52,14 @@ export default function WorkspaceField({
         {ICONS["down"]}
       </button>
 
-      {/* 三处共用控件：列表 + 创建新项目 + 选择本地文件夹，纯选择模式回传 path。 */}
+      {/* 三处共用控件：列表 + 创建新项目 + 选择本地文件夹，纯选择模式回传 path。
+          自动化弹窗内按钮靠上，浮层向下展开（below）；zIndex 高于编辑弹窗蒙层（OVERLAY_Z=900）。 */}
       <WorkspaceFlow
         anchor={ctlRef.current}
         open={open}
         onOpenChange={setOpen}
-        placement="above"
+        placement="below"
+        zIndex={950}
         onSelectPath={(path) => {
           onChange(path);
           setOpen(false);

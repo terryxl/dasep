@@ -10,12 +10,12 @@
 
 import Overlay from '../components/Overlay.tsx'
 import { useWorkspace, type WorkspaceScope } from '../hooks/useWorkspace.ts'
-import { getWorkspaceHost } from '../hooks/workspaceHost.ts'
+import { getWorkspaceHost, workspacePathKey, type WorkspaceView } from '../hooks/workspaceHost.ts'
 import WorkspacePicker from "./WorkspacePicker";
 import type { WorkspacePickerPlacement } from "./WorkspacePicker";
 import CreateProjectDialog from "./CreateProjectDialog";
 import DirectoryBrowser from "./DirectoryBrowser";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 
 interface Props {
   /** 锚点按钮（浮层定位于其正上方）。 */
@@ -89,6 +89,27 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "ses
     if (open) void refresh();
   }, [open, refresh]);
 
+  // 列表 = DSH 注册表 + **设置·默认工作空间**（config.yml defaultWorkspace，可能未在注册表
+  // 登记过）。默认工作空间是用户显式配置的、应始终可见可选——否则会出现「明明配了默认
+  // 工作空间，浮层里却没有 / 显示未选择」。
+  const items = useMemo(() => {
+    const list: WorkspaceView[] = [];
+    const def = defaultWs;
+    if (def && !workspaces.some((w) => workspacePathKey(w.path) === workspacePathKey(def.path))) {
+      const name = def.path.split(/[\\/]/).filter(Boolean).pop() ?? def.path;
+      list.push({
+        workspaceId: def.workspaceId ?? "",
+        path: def.path,
+        title: def.name ?? name,
+        sessionIds: [],
+        createdAt: "",
+        updatedAt: "",
+      });
+    }
+    for (const w of workspaces) list.push(w);
+    return list;
+  }, [workspaces, defaultWs]);
+
   // 对号标记：纯选择模式由外部 currentPath 决定（自动化表单已选值）；否则按 scope 标指针。
   const markedPath =
     currentPath !== undefined
@@ -129,7 +150,7 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "ses
       {open && (
         <WorkspacePicker
           anchor={anchor}
-          items={workspaces}
+          items={items}
           currentPath={markedPath}
           zIndex={zIndex}
           placement={placement}

@@ -82,7 +82,13 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     rollupOptions: {
-      external: ["react", "react-dom", "react/jsx-runtime", "dasep-common", "dasep-component"],
+      // 外部化必须以**正式包名**（@dasep-ai/...）为键：模块源码与 dasep-component 内部
+      // 实际 import 的都是 '@dasep-ai/common' / '@dasep-ai/component'。若用裸名
+      // 'dasep-common'/'dasep-component' 则匹配不到 → 组件与装配核心被整体内联进产物，
+      // 模块实例与壳不同步（工作空间 host 单例拿不到 → 自动化创建弹窗列表为空）。
+      // 宿主（dasep-desktop）经壳 vite alias（dev）与 importmap→vendor-shim（生产）把
+      // 这两个 @ 包名收敛到壳的同一实例，实现跨壳/模块共享。
+      external: ["react", "react-dom", "react/jsx-runtime", "@dasep-ai/common", "@dasep-ai/component"],
     },
   },
 });

@@ -560,8 +560,8 @@ function importMapInjector(): Plugin {
         "react-dom": "/vendor-shim.js",
         "react-dom/client": "/vendor-shim.js",
         "react/jsx-runtime": "/vendor-shim.js",
-        "dasep-common": "/vendor-shim.js",
-        "dasep-component": "/vendor-shim.js",
+        "@dasep-ai/common": "/vendor-shim.js",
+        "@dasep-ai/component": "/vendor-shim.js",
       };
       const mapScript = `<script type="importmap">${JSON.stringify({ imports })}</script>`;
       // 注入到 <head> 之后（最前），保证早于 Vite 后注入的入口 module script。
@@ -638,14 +638,14 @@ export default defineConfig({
       // dsh-rpc/ui/log），故把裸名 alias 到纯浏览器的 dist/ui 入口（该入口再导出上述子域），
       // 避免把 node 内置模块拉进浏览器 bundle（否则 vite 会 node 外部化报错）。
       {
-        find: /^dasep-common$/,
+        find: /^@dasep-ai\/common$/,
         replacement: join(fileURLToPath(new URL(".", import.meta.url)), "../dasep-common/dist/ui/index.js"),
       },
       // dasep-component 是纯浏览器 UI 源码包（tsx + scss，无 node 依赖），直接指到源码入口，
       // 壳与模块共享同一份实现；scss 子路径（dasep-component/src/styles/*.module.scss）不走本
       // alias（精确正则不误伤），经 node_modules 的 exports 通配解析后由各消费方 vite 编译。
       {
-        find: /^dasep-component$/,
+        find: /^@dasep-ai\/component$/,
         replacement: join(fileURLToPath(new URL(".", import.meta.url)), "../dasep-component/src/index.ts"),
       },
     ],

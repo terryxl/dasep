@@ -1,6 +1,13 @@
 export * from './message.ts'
 export * from './bundle.types.ts'
 export * from './bundle-registry.ts'
+// 工作空间宿主单例（registerWorkspaceHost/getWorkspaceHost + 类型）：壳与模块前端分别打包
+// 时，dasep-component 可能是独立实例；把 host 单例放本浏览器子集（dist/ui 经壳 vite alias
+// 收敛为单一 URL），壳注册 / 模块读取都落到同一模块实例，实现跨壳/模块共享。
+export * from './workspace-host.ts'
+// 工作目录四级链纯解析（host 前端 useChatSession 等使用；纯字符串拼接、无 node 依赖，
+// 纳入浏览器子集，供壳经 '@dasep-ai/common' 取用）。
+export * from '../workspace/resolve.ts'
 // 浏览器端日志体系（契约 + 纯函数 + ILogger 实现）：module-loader / log 服务等库代码
 // 统一取用。全部浏览器安全（无 node 内置依赖），与 main 入口的 log 部分（src/log/index.ts）
 // 对齐，让壳与模块前端在浏览器里共享同一份日志 API 与进程级默认 logger 单例。

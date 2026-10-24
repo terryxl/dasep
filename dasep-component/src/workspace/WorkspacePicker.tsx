@@ -22,7 +22,7 @@ import { workspacePathKey, type WorkspaceView } from '../hooks/workspaceHost.ts'
 import styles from '../styles/workspace-picker.module.scss'
 
 /** 浮层定位方式：`above` = 左缘贴按钮、向右展开（聊天窗底栏）；`top-left` = 右缘贴按钮、向左展开（设置弹窗内防右侧出界）。 */
-export type WorkspacePickerPlacement = 'above' | 'top-left'
+export type WorkspacePickerPlacement = 'above' | 'below' | 'top-left'
 
 interface Props {
   /** 锚点按钮（「工作空间」按钮），浮层定位于其正上方。 */
@@ -61,17 +61,20 @@ export default function WorkspacePicker({
   const ref = useRef<HTMLDivElement>(null)
   // 列表滚动条：仅在滚动中出现（data-sb），与聊天历史区同一套行为
   const listRef = useAutoScrollbar<HTMLDivElement>()
-  const [pos, setPos] = useState<{ left?: number; right?: number; bottom: number } | null>(null)
+  const [pos, setPos] = useState<{ left?: number; right?: number; top?: number; bottom?: number } | null>(null)
 
-  // 定位：都浮在锚点按钮正上方 8px，差别在水平锚点——
-  // `above`     左缘贴按钮左缘（向右展开，聊天窗底栏用）；
-  // `top-left`  右缘贴按钮右缘（向左展开，设置弹窗里按钮靠右，避免顶出右侧出界）。
+  // 定位：`above` 浮在锚点按钮正上方 8px；`below` 浮在按钮正下方 8px（自动化弹窗里按钮靠上，
+  // 浮层向上会顶出弹窗/视口，需向下展开）；`top-left` 右缘贴按钮右缘向上展开（设置弹窗按钮靠右）。
   useLayoutEffect(() => {
     if (!anchor) return
     const update = () => {
       const r = anchor.getBoundingClientRect()
       if (placement === 'top-left') {
         setPos({ right: window.innerWidth - r.right, bottom: window.innerHeight - r.top + 8 })
+        return
+      }
+      if (placement === 'below') {
+        setPos({ left: r.left, top: r.bottom + 8 })
         return
       }
       setPos({ left: r.left, bottom: window.innerHeight - r.top + 8 })
@@ -108,6 +111,7 @@ export default function WorkspacePicker({
         position: 'fixed',
         left: pos.left,
         right: pos.right,
+        top: pos.top,
         bottom: pos.bottom,
         zIndex: zIndex ?? 200,
       }}
