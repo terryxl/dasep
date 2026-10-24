@@ -15,7 +15,7 @@
 import { ICONS } from "@dasep-ai/component"
 import { useCloudLink } from "../store/cloudLinkStore.ts";
 import type { CloudLinkStatus } from "../services/types.ts";
-import shell from "@dasep-ai/component/src/styles/layout.module.scss"
+import { shell } from "@dasep-ai/component"
 
 /** tooltip 文案：把「为什么灰」说清楚（四种非 ok 原因各不相同）。 */
 function tooltip(status: CloudLinkStatus | null, error: string | null): string {

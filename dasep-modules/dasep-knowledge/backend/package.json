@@ -6,12 +6,14 @@
   "description": "资料库模块后台：空间/分组/文档 数据 + DAO + 装配入口",
   "main": "./src/index.ts",
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@dasep-ai/common": "workspace:*",
     "@dasep-ai/storage": "workspace:*",
-    "@dasep-ai/core": "workspace:*"
+    "@dasep-ai/core": "workspace:*",
+    "@dasep-ai/doc-engine": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

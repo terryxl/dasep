@@ -1,6 +1,6 @@
 import { user } from "../../data/home";
 import { ICONS } from "@dasep-ai/component"
-import shell from "@dasep-ai/component/src/styles/layout.module.scss"
+import { shell } from "@dasep-ai/component"
 
 /** 左侧最下方：张三头像 + 部门身份 + 设置入口 */
 export default function AiSidebarUser({ onOpenSettings }: { onOpenSettings: () => void }) {

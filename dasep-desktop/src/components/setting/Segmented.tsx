@@ -1,4 +1,4 @@
-import styles from "../../styles/model-settings.module.scss";
+import { settingsStyles as styles } from "@dasep-ai/component";
 
 /** 分段选择（设置项右值），受控。 */
 export default function Segmented({

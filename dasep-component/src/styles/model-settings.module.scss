@@ -721,3 +721,53 @@
   color: var(--red);
   font-size: 11px;
 }
+
+/* ── 设置页顶栏（自 settings-modal.module.scss 并入，供插件设置页共用） ── */
+.wmHead {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 22px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.wmCenter {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+}
+.wmTitle {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+.wmSub {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: 1px;
+}
+
+/* 窄下拉（时间间隔等短选项）：宽度收紧，不占满 220px */
+.selectSm {
+  width: 132px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: inherit;
+  outline: none;
+  cursor: pointer;
+}
+.selectSm:hover {
+  border-color: var(--line-hi);
+}
+.selectSm:focus {
+  border-color: var(--brand);
+}
+

@@ -71,3 +71,6 @@ export * from './chat/index.ts'
 // ---------- 自动化领域契约：AutomationInput 类型 + JSON Schema + 校验/归一化 + 翻译 Prompt
 //            （几句话 → AutomationInput 转化链路的单一真源；口径见 docs/dasep/automation.zh.md）----------
 export * from './automation/index.ts'
+
+// ---------- 知识库领域契约：KnowledgeItem/Group/Space 类型（前后端共用，杜绝重复定义）----------
+export * from './knowledge/index.ts'

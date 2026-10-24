@@ -81,7 +81,7 @@ function groupHits(systems: readonly ReflectSystemNode[], hits: readonly Located
 }
 
 /**
- * 全域数映 · 左菜单（独立组件，视觉与「资料库」左栏一致）。
+ * 全域数映 · 左菜单（独立组件，视觉与「知识库」左栏一致）。
  *
  * 结构：头部卡片 → 搜索 → 三级树：业务系统 → 业务模块 → 表单。
  * 默认展开第一级；仅「表单」这一叶子节点可点击（选中），系统 / 模块只提供展开箭头。

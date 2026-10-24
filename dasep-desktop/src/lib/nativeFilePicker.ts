@@ -140,6 +140,40 @@ export function canReadLocalFiles(): boolean {
 }
 
 /**
+ * 打开系统文件选择器，**多选文件，只回绝对路径**（不读字节）。
+ *
+ * 用于「只要路径、要落盘到知识库本体目录」的场景（知识库手动上传：后端复制源文件 →
+ * `~/.dasep/storage/knowledge/local/` 再摄取）。与 {@link pickFilesNative}（读字节组装 File，
+ * 走附件上传链路）分工：此处路径即落盘来源，不走附件链路。
+ *
+ * @param defaultPath 对话框起始目录；缺省用系统默认。
+ * @returns 选中文件**绝对路径数组**（**空数组 = 用户取消**）；`undefined` = 环境不具备原生
+ *          选择能力（浏览器开发环境 / 壳未注册 dialog 插件），调用方应回退到 `<input type="file">`。
+ */
+export async function pickFilesPaths(defaultPath?: string | null): Promise<string[] | undefined> {
+  if (!isTauri()) return undefined
+  const log = getDefaultLogger('dasep-ui.native-file-picker')
+  try {
+    const options: Record<string, unknown> = {
+      directory: false,
+      multiple: true,
+      title: '选择文件',
+    }
+    if (defaultPath) options.defaultPath = defaultPath
+    const selected = await invoke<string | string[] | null>('plugin:dialog|open', { options })
+    if (selected === null) return [] // 用户取消
+    return Array.isArray(selected) ? selected : [selected]
+  } catch (err) {
+    log.warn('打开系统文件选择器失败（回退浏览器）', {
+      op: 'open',
+      where: 'lib/nativeFilePicker.ts#pickFilesPaths',
+      fields: errorFields(err),
+    })
+    return undefined
+  }
+}
+
+/**
  * 把一批**本地绝对路径**读成前端 `File`。
  *
  * 用于「只拿到路径、拿不到 File」的入口 —— 目前是粘贴 `file://` URI（资源管理器复制文件，

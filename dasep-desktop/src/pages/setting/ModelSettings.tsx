@@ -16,7 +16,7 @@ import {
 import { useConfiguredModels } from "../../hooks/useConfiguredModels";
 import { getDefaultModels, setDefaultModels, type ModelPicks } from "../../store/modelPicksStore";
 import { friendlyModelError } from "../../services/modelProfile.ts";
-import styles from "../../styles/model-settings.module.scss";
+import { settingsStyles as styles } from "@dasep-ai/component";
 
 export const name = "setting-model";
 /**

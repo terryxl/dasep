@@ -2,6 +2,7 @@ import { registerWorkspaceHost } from '@dasep-ai/component'
 import { createRpcClient } from './client.ts'
 import { getDefaultWorkspace, setDefaultWorkspace } from '../store/workspaceStore.ts'
 import { pickFolderNative } from '../lib/nativeFolderPicker.ts'
+import { pickFilesPaths } from '../lib/nativeFilePicker.ts'
 
 /**
  * 组装壳侧真实 WorkspaceHost（client.ts / workspaceStore.ts / nativeFolderPicker.ts）并注册。
@@ -27,5 +28,6 @@ export function installShellWorkspaceHost(): void {
     getDefaultWorkspace,
     setDefaultWorkspace,
     pickFolderNative,
+    pickFilesPaths,
   })
 }

@@ -2,10 +2,10 @@
  * 模块 frontend 独立打包配置（library mode）。
  *
  * 产物：dist/index.js（ESM bundle，自包含页面 + 壳共享 UI 资源）
- * 外部化：react / react-dom / react/jsx-runtime / dasep-common —— 由宿主（dasep-desktop）提供，
- *         壳构建期把各模块产物作为输入合并，避免每模块自带一份 React / 装配核心。
- * 说明：模块页面暂复用壳的共享 UI 资源（icons/ConfirmDialog/Overlay/useWorkspace/log/
- *       useAnchoredPopup），打包时内联进产物；待平台共享 UI 上移 dasep-common 后再外部化。
+ * 外部化：react / react-dom / react/jsx-runtime / @dasep-ai/common / @dasep-ai/component
+ *          —— 由宿主（dasep-desktop）提供；壳构建期把各模块产物作为输入合并，
+ *            共享 UI（component）与契约/工具（common）均外部化，避免每模块自带一份
+ *            React / 装配核心 / 组件实例。
  */
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -82,7 +82,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     rollupOptions: {
-      external: ["react", "react-dom", "react/jsx-runtime", "dasep-common", "dasep-component"],
+      external: ["react", "react-dom", "react/jsx-runtime", "@dasep-ai/common", "@dasep-ai/component"],
     },
   },
 });

@@ -18,7 +18,7 @@ function defaultCollapsed(expandAll: boolean): Record<string, boolean> {
  * 全域数映页面（右侧工作区，非弹窗）。
  *
  * 两栏：左侧是菜单组件（ReflectSidebar：头部卡片 / 搜索 / 业务系统 → 业务模块 → 表单 三级树），
- * 右侧是工作区组件（ReflectMain）。视觉与「资料库」页面保持一致。
+ * 右侧是工作区组件（ReflectMain）。视觉与「知识库」页面保持一致。
  *
  * ★ 左树数据源就是 `dasep-common` 的 `ReflectSystemNode[]`（`data/reflect.ts` 原样转发
  * 云端 `business-tree` 端点的形状）—— 本页**不做任何投影**，接云端只改 `data/reflect.ts`。

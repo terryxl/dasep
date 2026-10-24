@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import shell from "@dasep-ai/component/src/styles/layout.module.scss"
+import { shell } from "@dasep-ai/component"
 import chat from "../styles/chat.module.scss";
 import Composer from "../components/chat/Composer";
 import ChatHistory from "../components/chat/ChatHistory";

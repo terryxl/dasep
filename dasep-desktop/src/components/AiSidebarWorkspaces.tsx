@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { createRpcClient } from "../services/client.ts";
 import { useAutoScrollbar, useWorkspace, ICONS, IconCaret, IconDots, MoreMenu, ConfirmDialog } from '@dasep-ai/component';
 import { canonicalPath, useSidebarSessions } from "../hooks/useSidebarSessions";
-import shell from "@dasep-ai/component/src/styles/layout.module.scss"
+import { shell } from "@dasep-ai/component"
 import SessionRow from "./SessionRow";
 import { errorFields } from "../services/log.ts"
 import { getDefaultLogger } from "@dasep-ai/common"

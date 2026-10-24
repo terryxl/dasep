@@ -134,3 +134,7 @@ export type {
 
 // ── 业务系统（三方产品线）图标：systemIcon(systemCode) + SYSTEM_ICONS 表 ──
 export { systemIcon, SYSTEM_ICONS } from './components/systemIcons.tsx'
+
+// ── 共享样式 module（消费者经 named import 引用）──
+export { default as shell } from './styles/layout.module.scss'
+export { default as settingsStyles } from './styles/model-settings.module.scss'

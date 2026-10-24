@@ -1,13 +1,8 @@
 id: dasep-knowledge
-name: 资料库
+name: 知识库
 version: 0.1.0
 kind: module
 description: 知识库：文档摄取 / 检索增强 / 资料浏览
-requires:
-  - dasep-knowledge-ingest
-  - dasep-rag-bridge
-  - dasep-store-vector
-  - dasep-doc-pipeline
 backend:
   # 源码入口（声明用；实际加载编译产物，见 dist/entryFile）
   entry: backend/index.ts
@@ -16,11 +11,6 @@ backend:
   entryFile: index.js
   # 后端运行时：nodejs（装配器 import 编译产物并 apply(ctx)）
   runtime: nodejs
-  refs:
-    - dasep-knowledge-ingest
-    - dasep-rag-bridge
-    - dasep-store-vector
-    - dasep-doc-pipeline
   rpc:
     # 模块业务 RPC 通道（走 dasepRPC）：前端 createDshRpc().call('<channel>/knowledge/<method>')
     # ↔ DSH 进程侧 registerModuleChannel 挂的 /api/<channel>/* 路由。channel 名与
@@ -35,9 +25,9 @@ frontend:
   component:
     kind: builtin
   workspaces:
-    - { id: kb.search, caption: 资料库, module: knowledge }
+    - { id: kb.search, caption: 知识库, module: knowledge }
   views:
-    - { id: kb.menu, title: 资料库, position: left }
+    - { id: kb.menu, title: 知识库, position: left }
 # 产物工作目录（仅当前模块，kind 同级顶层键）。设置了直接用；未设置则默认在程序安装根目录下创建 <模块名> 文件夹。
 workplace: ""
 presets:

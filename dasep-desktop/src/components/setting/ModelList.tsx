@@ -4,7 +4,7 @@ import {
   type SettingModel,
   type SettingProvider,
 } from "./modelCatalog";
-import styles from "../../styles/model-settings.module.scss";
+import { settingsStyles as styles } from "@dasep-ai/component";
 import { errorFields } from "../../services/log.ts"
 import { getDefaultLogger } from "@dasep-ai/common"
 import { friendlyModelError } from "../../services/modelProfile.ts";

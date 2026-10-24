@@ -1,9 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ICONS, IconDots, MoreMenu } from '@dasep-ai/component'
 import {
   LIB_KINDS,
-  filterItems,
-  libTitle,
   type LibActive,
   type LibItem,
 } from "../data/library";
@@ -13,37 +11,43 @@ import styles from "../library.module.scss";
 const log = getDefaultLogger("dasep-ui.library");
 
 /**
- * 资料库 · 右侧工作区（独立组件）。
+ * 知识库 · 右侧工作区（独立组件）。
  *
- * 顶部为长条：靠左显示文件名/文件夹名（点击变为输入框可改名字），下方一条分隔线。
- * 主体为居中 80% 宽的表格：表头「名称 / 更新人 / 更新时间」，行 hover 显示右侧三点，
- * 点击弹出「重命名 / 删除」。
+ * 顶部为长条：靠左显示当前选区标题（由 hook 按真实 groups 派生；空间改名无后端方法，
+ * 暂不做持久改名）。主体为居中 80% 宽的表格：表头「名称 / 更新人 / 更新时间」，
+ * 行 hover 显示右侧三点，点击弹出「重命名 / 删除」，均走后端 RPC。
  */
 export default function LibraryMain({
   active,
   search,
+  title,
+  list,
+  loading,
+  error,
+  onRename,
+  onRemove,
+  onUpload,
+  uploading,
 }: {
   active: LibActive;
   search: string;
+  title: string;
+  list: LibItem[];
+  loading: boolean;
+  error: string | null;
+  onRename: (itemId: string, title: string) => Promise<void>;
+  onRemove: (itemId: string) => Promise<void>;
+  /** 手动上传：选择文件 → 落盘 local/ + 摄取 + 写 file_path。 */
+  onUpload: () => Promise<void>;
+  uploading: boolean;
 }) {
-  // 顶部卡片名称：可点击进入修改（重命名当前文件夹）
-  const [name, setName] = useState(() => libTitle(active));
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
-  const cancelRef = useRef(false);
-
-  // 列表（支持重命名 / 删除）
-  const [list, setList] = useState<LibItem[]>(() => filterItems(active, search));
   const [menuId, setMenuId] = useState<string | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
 
-  // 切换选区 / 搜索时同步标题与列表
+  // 切换选区 / 搜索时复位弹层与行内编辑
   useEffect(() => {
-    setName(libTitle(active));
-    setEditing(false);
-    setList(filterItems(active, search));
     setMenuId(null);
     setEditId(null);
   }, [active.zone, active.spaceId, active.groupId, search]);
@@ -56,51 +60,26 @@ export default function LibraryMain({
     return () => document.removeEventListener("click", onDoc);
   }, [menuId]);
 
-  // 仅空间级（文件夹）可改名；顶层（最近/本地产物/我的偏好/我的空间/团队空间）不让改
-  const canRename = active.zone === "space" && !!active.spaceId;
-
-  const commit = () => {
-    if (!canRename) {
-      setEditing(false);
-      return;
-    }
-    if (cancelRef.current) {
-      cancelRef.current = false;
-      setEditing(false);
-      return;
-    }
-    const v = draft.trim();
-    if (v) {
-      setName(v);
-      log.debug("重命名资料", {
-        op: "rename",
-        where: "components/library/LibraryMain.tsx#rename",
-        fields: { from: name, to: v, zone: active.zone, spaceId: active.spaceId ?? "" },
-      });
-    }
-    setEditing(false);
-  };
-
-  const commitRow = (id: string) => {
+  const commitRow = async (id: string) => {
     const v = editDraft.trim();
-    if (v) {
-      setList((l) => l.map((x) => (x.id === id ? { ...x, title: v } : x)));
-      log.debug("重命名条目", {
-        op: "rename",
-        where: "components/library/LibraryMain.tsx#renameRow",
-        fields: { id, to: v },
-      });
+    if (!v) {
+      setEditId(null);
+      return;
+    }
+    try {
+      await onRename(id, v);
+    } catch (e) {
+      log.error("重命名条目失败", { op: "rename", fields: { id, to: v }, err: String(e) });
     }
     setEditId(null);
   };
 
-  const removeRow = (id: string) => {
-    setList((l) => l.filter((x) => x.id !== id));
-    log.debug("删除条目", {
-      op: "delete",
-      where: "components/library/LibraryMain.tsx#deleteRow",
-      fields: { id },
-    });
+  const removeRow = async (id: string) => {
+    try {
+      await onRemove(id);
+    } catch (e) {
+      log.error("删除条目失败", { op: "delete", fields: { id }, err: String(e) });
+    }
   };
 
   const nameIc =
@@ -114,45 +93,21 @@ export default function LibraryMain({
 
   return (
     <section className={styles.lbMain}>
-      {/* 顶部长条：靠左文件名 / 文件夹名；仅空间级可点击改名，一级（最近/本地产物/我的空间/团队空间）不让改 */}
+      {/* 顶部长条：靠左显示当前选区标题；右侧「上传文件」按钮（静态；空间改名后端暂无方法） */}
       <div className={styles.lbTopCard}>
-        {!canRename ? (
-          <div className={styles.lbNameStatic}>
-            <span className={styles.lbNameBtnIc}>{ICONS[nameIc]}</span>
-            <span className={styles.lbNameText}>{name}</span>
-          </div>
-        ) : editing ? (
-          <input
-            className={styles.lbNameInput}
-            value={draft}
-            autoFocus
-            spellCheck={false}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") commit();
-              if (e.key === "Escape") {
-                cancelRef.current = true;
-                setEditing(false);
-              }
-            }}
-            onBlur={commit}
-          />
-        ) : (
-          <button
-            type="button"
-            className={styles.lbNameBtn}
-            title="点击重命名"
-            onClick={() => {
-              cancelRef.current = false;
-              setDraft(name);
-              setEditing(true);
-            }}
-          >
-            <span className={styles.lbNameBtnIc}>{ICONS[nameIc]}</span>
-            <span className={styles.lbNameText}>{name}</span>
-            <span className={styles.lbNamePencil}>{ICONS["pencil"]}</span>
-          </button>
-        )}
+        <div className={styles.lbNameStatic}>
+          <span className={styles.lbNameBtnIc}>{ICONS[nameIc]}</span>
+          <span className={styles.lbNameText}>{title}</span>
+        </div>
+        <button
+          type="button"
+          className={styles.lbUpload}
+          disabled={uploading}
+          onClick={() => void onUpload()}
+        >
+          {ICONS["plus"]}
+          <span>{uploading ? "上传中…" : "上传文件"}</span>
+        </button>
       </div>
 
       {/* 居中 80% 表格 */}
@@ -178,10 +133,10 @@ export default function LibraryMain({
                     spellCheck={false}
                     onChange={(e) => setEditDraft(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") commitRow(it.id);
+                      if (e.key === "Enter") void commitRow(it.id);
                       if (e.key === "Escape") setEditId(null);
                     }}
-                    onBlur={() => commitRow(it.id)}
+                    onBlur={() => void commitRow(it.id)}
                   />
                 ) : (
                   <span className={styles.lbRowTitle} title={it.title}>
@@ -240,7 +195,7 @@ export default function LibraryMain({
                         danger: true,
                         onClick: () => {
                           setMenuId(null);
-                          removeRow(it.id);
+                          void removeRow(it.id);
                         },
                       },
                     ]}
@@ -251,7 +206,8 @@ export default function LibraryMain({
           );
         })}
 
-        {list.length === 0 && <div className={styles.lbEmpty}>{emptyText}</div>}
+        {error && list.length === 0 && <div className={styles.lbEmpty}>{error}</div>}
+        {!error && list.length === 0 && !loading && <div className={styles.lbEmpty}>{emptyText}</div>}
       </div>
     </section>
   );

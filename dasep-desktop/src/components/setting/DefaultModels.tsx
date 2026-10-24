@@ -1,6 +1,6 @@
 import { ICONS } from "@dasep-ai/component"
 import { CAPABILITY_META, type OrgModels } from "./modelCatalog"
-import styles from "../../styles/model-settings.module.scss";
+import { settingsStyles as styles } from "@dasep-ai/component";
 
 /**
  * 企业模型卡片：企业统一设置，成员只读。

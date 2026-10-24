@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import shell from "@dasep-ai/component/src/styles/layout.module.scss"
+import { shell } from "@dasep-ai/component"
 import chat from "../../styles/chat.module.scss";
 import { ICONS } from "@dasep-ai/component"
 import { tagColorVar, type ChatTag } from "../../store/chatTags";

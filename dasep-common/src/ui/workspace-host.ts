@@ -102,6 +102,11 @@ export interface WorkspaceHost {
   getDefaultWorkspace(): Promise<CurrentWorkspace | null>
   setDefaultWorkspace(value: CurrentWorkspace): Promise<void>
   pickFolderNative(): Promise<string | null | undefined>
+  /**
+   * 原生多选文件（返回**绝对路径数组**，不读字节）。`undefined` = 环境不具备原生选择能力
+   * （调用方应回退到 `<input type="file">`）；空数组 = 用户取消。知识库手动上传据此落盘。
+   */
+  pickFilesPaths?(): Promise<string[] | undefined>
 }
 
 let host: WorkspaceHost | null = null

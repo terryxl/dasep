@@ -1,5 +1,5 @@
 /**
- * 资料库模块 RPC channel（走 dasepRPC：自定义 channel，非 DSH 官方 @Remote）。
+ * 知识库模块 RPC channel（走 dasepRPC：自定义 channel，非 DSH 官方 @Remote）。
  *
  * channel 名 `dasep-knowledge` + 方法表 `<namespace>/<method>`（knowledge/groupList、
  * spaceList、itemListBySpace、itemListLocal、itemListRecent、itemGet、itemCreate、
@@ -7,13 +7,13 @@
  * `/api/dasep-knowledge/*`；前端用 dasep-common 的 `createDshRpc().call('dasep-knowledge/knowledge/…', …)`。
  *
  * ⚠️ 契约归属：channel/方法常量与 DTO **只在本模块**（backend 与 frontend 各一份，靠模块内
- * 约定对齐），不放进 dasep-common——资料库是完全独立的模块。
+ * 约定对齐），不放进 dasep-common——知识库是完全独立的模块。
  */
 import type { ModuleRpcMethods } from '@dasep-ai/core'
 import type { KnowledgeItemInput, KnowledgeKind } from './knowledge.types.js'
 import type { KnowledgeStore } from './knowledge-store.js'
 
-/** 资料库 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
+/** 知识库 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
 export const KNOWLEDGE_CHANNEL = 'dasep-knowledge' as const
 
 /** 方法命名空间（信封 method 形如 `<channel>/<namespace>/<method>`）。 */
@@ -42,8 +42,20 @@ function requireString(value: unknown, field: string): string {
   return value.trim()
 }
 
-/** 组装资料库方法表（注入 store）。 */
-export function knowledgeChannelMethods(store: KnowledgeStore): ModuleRpcMethods {
+/** 知识库 RPC 方法表依赖（装配时注入）。 */
+export interface KnowledgeRpcDeps {
+  /** 知识库摄取子进程句柄（转发手动上传摄取）。 */
+  ingestPersonal?: { ingestFile(filePath: string): Promise<unknown> }
+  /** 运行时启停控制：设置页开关/目录/间隔经 RPC 下发 → 立即启停摄取子进程（不重启 DSH）。 */
+  ingestControl?: {
+    setEnabled(role: 'personal' | 'scanner', enabled: boolean, restart?: boolean): Promise<unknown>
+  }
+  /** 手动上传落盘：复制源文件 → local/ 副本 + 摄取 + 写 file_path。 */
+  importFile?: (sourcePath: string) => Promise<unknown>
+}
+
+/** 组装知识库方法表（注入 store + 可选子进程句柄）。 */
+export function knowledgeChannelMethods(store: KnowledgeStore, deps: KnowledgeRpcDeps = {}): ModuleRpcMethods {
   return {
     'knowledge/groupList': async () => store.listGroups(),
     'knowledge/spaceList': async () => store.listSpaces(),
@@ -88,6 +100,29 @@ export function knowledgeChannelMethods(store: KnowledgeStore): ModuleRpcMethods
       const ok = await store.removeItem(itemId)
       if (!ok) throw new Error(`资料不存在：${itemId}`)
       return { ok: true }
+    },
+    // 手动上传摄取：转发给 ingest-personal 子进程（parse+chunk+向量/BM25/文本入库）
+    'ingest/ingestFile': async (args) => {
+      const filePath = requireString(args.filePath, 'filePath')
+      if (!deps.ingestPersonal) throw new Error('摄取进程未就绪（ingest-personal）')
+      return deps.ingestPersonal.ingestFile(filePath)
+    },
+    'ingest/status': async () => ({ available: Boolean(deps.ingestPersonal) }),
+    // 运行时启停：设置页开关/目录/间隔经 RPC 下发 → 立即启停对应摄取子进程（不轮询 config.yml）
+    'ingest/setEnabled': async (args) => {
+      const role: 'personal' | 'scanner' | null =
+        args.role === 'scanner' ? 'scanner' : args.role === 'personal' ? 'personal' : null
+      if (!role) throw new Error('role 必须为 personal 或 scanner')
+      if (typeof args.enabled !== 'boolean') throw new Error('enabled 必须为布尔值')
+      if (!deps.ingestControl) throw new Error('摄取进程控制未就绪')
+      const restart = args.restart === true
+      return deps.ingestControl.setEnabled(role, args.enabled, restart)
+    },
+    // 手动上传落盘：复制源文件 → local/ 副本 + 摄取 + 写 file_path（见 deps.importFile）
+    'ingest/importFile': async (args) => {
+      const sourcePath = requireString(args.sourcePath, 'sourcePath')
+      if (!deps.importFile) throw new Error('手动上传落盘未就绪')
+      return deps.importFile(sourcePath)
     },
   }
 }

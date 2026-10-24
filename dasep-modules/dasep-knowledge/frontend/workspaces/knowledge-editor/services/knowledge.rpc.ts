@@ -1,10 +1,17 @@
 /**
- * 资料库模块 RPC hook（dasep-knowledge channel）。
+ * 知识库模块 RPC hook（dasep-knowledge channel）。
  * 调用失败抛 DshRpcError（code/message/details），由 UI 层 catch 呈现。
  * 类型与 backend knowledge.types.ts 对齐；方法常量与 backend knowledge-rpc.ts 同源。
  */
 import { useMemo } from "react";
 import { createDshRpc } from "@dasep-ai/common";
+import type {
+  KnowledgeKind,
+  KnowledgeGroupId,
+  KnowledgeGroup,
+  KnowledgeSpace,
+  KnowledgeItemWire,
+} from "@dasep-ai/common";
 
 export const KNOWLEDGE_CHANNEL = "dasep-knowledge" as const;
 export const KNOWLEDGE_NS = "knowledge" as const;
@@ -20,34 +27,9 @@ export const KNOWLEDGE_METHODS = {
   itemCreate: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/itemCreate`,
   itemRename: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/itemRename`,
   itemRemove: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/itemRemove`,
+  ingestImportFile: `${KNOWLEDGE_CHANNEL}/ingest/importFile`,
 } as const;
 
-export type KnowledgeKind = "doc" | "sheet" | "skill" | "prompt";
-export type KnowledgeGroupId = "mine" | "team";
-
-/** wire 形状：分组 / 空间 / 条目（对齐 backend）。 */
-export interface KnowledgeGroupWire {
-  groupId: KnowledgeGroupId;
-  title: string;
-  icon: string;
-  sort: number;
-}
-export interface KnowledgeSpaceWire {
-  spaceId: string;
-  name: string;
-  groupId: KnowledgeGroupId;
-  sort: number;
-}
-export interface KnowledgeItemWire {
-  itemId: string;
-  title: string;
-  kind: KnowledgeKind;
-  spaceId: string;
-  local: boolean;
-  owner: string;
-  updated: number;
-  createdAt: number;
-}
 export interface RpcAck {
   ok: true;
 }
@@ -66,9 +48,9 @@ export function useKnowledgeRpc() {
   return useMemo(
     () => ({
       groupList: () =>
-        rpc.call<KnowledgeGroupWire[]>(KNOWLEDGE_METHODS.groupList, { args: {} }),
+        rpc.call<KnowledgeGroup[]>(KNOWLEDGE_METHODS.groupList, { args: {} }),
       spaceList: () =>
-        rpc.call<KnowledgeSpaceWire[]>(KNOWLEDGE_METHODS.spaceList, { args: {} }),
+        rpc.call<KnowledgeSpace[]>(KNOWLEDGE_METHODS.spaceList, { args: {} }),
       itemListBySpace: (spaceId: string) =>
         rpc.call<KnowledgeItemWire[]>(KNOWLEDGE_METHODS.itemListBySpace, { args: { spaceId } }),
       itemListLocal: () =>
@@ -81,6 +63,12 @@ export function useKnowledgeRpc() {
         rpc.call<RpcAck>(KNOWLEDGE_METHODS.itemRename, { args: { itemId, title } }),
       itemRemove: (itemId: string) =>
         rpc.call<RpcAck>(KNOWLEDGE_METHODS.itemRemove, { args: { itemId } }),
+      /** 手动上传落盘：复制源文件 → local/ 副本 + 摄取 + 写 file_path。 */
+      importFile: (sourcePath: string) =>
+        rpc.call<{ imported: boolean; dest: string; chunks: number; itemId: string | null }>(
+          KNOWLEDGE_METHODS.ingestImportFile,
+          { args: { sourcePath } },
+        ),
     }),
     [rpc],
   );

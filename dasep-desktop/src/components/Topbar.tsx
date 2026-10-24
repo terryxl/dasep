@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { pendingApprovals } from "../../data/home";
 import { useTaskCenter } from "../store/taskCenterStore.ts";
 import { ICONS, IconMenu } from "@dasep-ai/component"
-import shell from "@dasep-ai/component/src/styles/layout.module.scss"
+import { shell } from "@dasep-ai/component"
 import { getFrontendConfig } from "../engine/frontendConfig";
 
 /** 任务中心弹层：点开才加载（弹层 + 面板都不进首屏 chunk）。 */

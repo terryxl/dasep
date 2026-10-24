@@ -1,5 +1,5 @@
 /* 工作空间浏览浮层（独立于聊天窗口，点侧栏箭头按需出现）：
-   固定定位贴在全局侧栏右侧；宽度 / 背景 / 边框 与资料库左栏（.lb-side）保持一致。 */
+   固定定位贴在全局侧栏右侧；宽度 / 背景 / 边框 与知识库左栏（.lb-side）保持一致。 */
 .overlay {
   position: fixed;
   top: 0; /* 运行时对齐到顶栏下沿（工作区顶边），见组件内 useEffect */
@@ -23,7 +23,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 12px 6px; /* 左右内边距与全域数映/资料库一致（6px） */
+  padding: 12px 6px; /* 左右内边距与全域数映/知识库一致（6px） */
   overflow: hidden;
   box-sizing: border-box;
 }

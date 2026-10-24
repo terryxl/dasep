@@ -2,11 +2,11 @@ import { useRef, useState } from "react";
 import { ICONS, IconDots, useAnchoredPopup, useAutoScrollbar } from '@dasep-ai/component'
 import { getDefaultLogger } from "@dasep-ai/common"
 import {
-  LIB_GROUPS,
-  LIB_ITEMS,
   LIB_KINDS,
   LIB_NAV,
   type LibActive,
+  type LibGroup,
+  type LibItem,
 } from "../data/library";
 import styles from "../library.module.scss";
 
@@ -158,7 +158,7 @@ function SideDotsMenu({
 }
 
 /**
- * 资料库 · 左菜单（独立组件）。
+ * 知识库 · 左菜单（独立组件）。
  *
  * 结构：头部卡片 → 搜索 → 最近 / 本地产物（图标+文字）→
  * 我的空间 / 团队空间（可展开，展开显示空间列表）。
@@ -170,6 +170,10 @@ export default function LibrarySidebar({
   onSearch,
   collapsed,
   onToggle,
+  groups,
+  items,
+  total,
+  loading,
 }: {
   active: LibActive;
   onSelect: (a: LibActive) => void;
@@ -177,6 +181,10 @@ export default function LibrarySidebar({
   onSearch: (v: string) => void;
   collapsed: Record<string, boolean>;
   onToggle: (group: string) => void;
+  groups: LibGroup[];
+  items: LibItem[];
+  total: number;
+  loading: boolean;
 }) {
   const sbRef = useAutoScrollbar<HTMLDivElement>();
 
@@ -187,8 +195,8 @@ export default function LibrarySidebar({
         <div className={styles.lbHero}>
           <span className={styles.lbHeroIc}>{ICONS["book"]}</span>
           <span className={styles.lbHeroMain}>
-            <span className={styles.lbHeroTitle}>资料库</span>
-            <span className={styles.lbHeroSub}>共 {LIB_ITEMS.length} 项 · 本地运行</span>
+            <span className={styles.lbHeroTitle}>知识库</span>
+            <span className={styles.lbHeroSub}>共 {loading ? "…" : total} 项 · 本地运行</span>
           </span>
         </div>
 
@@ -197,7 +205,7 @@ export default function LibrarySidebar({
           {ICONS["search"]}
           <input
             value={search}
-            placeholder="搜索资料库"
+            placeholder="搜索知识库"
             onChange={(e) => onSearch(e.target.value)}
           />
           {search !== "" && (
@@ -234,7 +242,7 @@ export default function LibrarySidebar({
       </div>
 
       {/* 空间分组：我的空间 / 团队空间（点标题=选中并展开，箭头=收起；行无选中背景） */}
-      {LIB_GROUPS.map((g) => {
+      {groups.map((g) => {
         const col = collapsed[g.id] ?? false;
         const on = active.zone === "group" && active.groupId === g.id;
         return (
@@ -273,7 +281,7 @@ export default function LibrarySidebar({
                 {g.spaces.map((s) => {
                   const sCol = collapsed[s.id] ?? false;
                   const on = active.zone === "space" && active.spaceId === s.id;
-                  const files = LIB_ITEMS.filter((it) => it.spaceId === s.id);
+                  const files = items.filter((it) => it.spaceId === s.id);
                   return (
                     <div key={s.id} className={styles.lbSpaceBox}>
                       <div

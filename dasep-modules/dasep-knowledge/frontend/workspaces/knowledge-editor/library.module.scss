@@ -1,6 +1,6 @@
-/* 资料库页面（右侧工作区，非弹窗）—— 左菜单 + 右工作区 两栏。 */
+/* 知识库页面（右侧工作区，非弹窗）—— 左菜单 + 右工作区 两栏。 */
 
-/* 资料库页面容器（右侧工作区，非弹窗）—— 两栏，占满工作区，不再依赖壳 layout.module */
+/* 知识库页面容器（右侧工作区，非弹窗）—— 两栏，占满工作区，不再依赖壳 layout.module */
 .library {
   flex: 1;
   min-height: 0;
@@ -801,6 +801,36 @@
 .lb-row-dots svg {
   width: 14px;
   height: 14px;
+}
+/* 顶部长条右侧「上传文件」按钮 */
+.lb-upload {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--brand-40);
+  border-radius: 8px;
+  background: var(--brand-14);
+  color: var(--text-strong);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.lb-upload:hover {
+  background: var(--brand-24);
+  border-color: var(--brand);
+}
+.lb-upload svg {
+  width: 13px;
+  height: 13px;
+}
+.lb-upload:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .lb-empty {
   padding: 48px 16px;

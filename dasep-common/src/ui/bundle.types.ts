@@ -69,7 +69,7 @@ export interface RefSource {
 /**
  * 首页桌面块（工作区卡片）—— 模块装配时注入，壳在首页按注册顺序纵向渲染。
  *
- * 任何模块都能注册（dasep-business 的「审批中心」、自动化/资料库的首页卡片…），
+ * 任何模块都能注册（dasep-business 的「审批中心」、自动化/知识库的首页卡片…），
  * 多插件注册同框时按 `order` 从小到大排列，缺省保持注册顺序。壳侧不写死任何首页块。
  */
 export interface HomeBlock {

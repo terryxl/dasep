@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { brand } from "../../data/home";
-import shell from "@dasep-ai/component/src/styles/layout.module.scss"
+import { shell } from "@dasep-ai/component"
 import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";
 import AiSidebarPinned from "./AiSidebarPinned";

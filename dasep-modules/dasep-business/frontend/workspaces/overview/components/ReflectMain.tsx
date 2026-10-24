@@ -5,7 +5,7 @@ import { findView, reflectFormOf, type RfActive } from "../data/reflect";
 import ReflectFormView from "./ReflectFormView.tsx";
 
 /**
- * 全域数映 · 右侧工作区（独立组件，视觉与「资料库」右栏一致）。
+ * 全域数映 · 右侧工作区（独立组件，视觉与「知识库」右栏一致）。
  *
  * ★ 标题与归属**全部从 `ReflectTreeDto` 查**（`findView(viewId)`）—— 不再读 fixture 里那份
  * 冗余的系统 / 模块 / 标题（那三个字段已删，它们曾是第二份真源且已经漂移过）。

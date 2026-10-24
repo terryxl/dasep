@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ICONS } from "@dasep-ai/component"
-import shell from "@dasep-ai/component/src/styles/layout.module.scss"
+import { shell } from "@dasep-ai/component"
 
 const TABS = [
   { label: "首页", icon: "house" },
@@ -9,7 +9,7 @@ const TABS = [
   { label: "我的", icon: "user" },
 ];
 
-/** 底栏（移动端 ≤719px 显示）；「首页」跳转对应页面（资料库等模块入口走抽屉内的模块菜单） */
+/** 底栏（移动端 ≤719px 显示）；「首页」跳转对应页面（知识库等模块入口走抽屉内的模块菜单） */
 export default function MobileTabbar({
   onOpenHome,
 }: {

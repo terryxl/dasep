@@ -26,3 +26,6 @@ export * from '../schema/index.ts'
 export * from '../permission-approval/index.ts'
 export * from '../types/dsh-tools.types.ts'
 export * from '../types/dsh-rpc.types.ts'
+// 资料库领域契约（纯类型，浏览器安全）与时间展示工具（纯函数，浏览器安全）
+export * from '../knowledge/index.ts'
+export * from '../utils/format-time.ts'

@@ -40,7 +40,7 @@ import {
   type SandboxMode,
 } from "../../hooks/useSessionPermission";
 import type { ThemeChoice } from "../../store/themeStore";
-import styles from "../../styles/model-settings.module.scss";
+import { settingsStyles as styles } from "@dasep-ai/component";
 
 export const name = "setting-general";
 /** 外观分段：界面文案 → 主题取值。 */
@@ -293,6 +293,7 @@ export default function GeneralSettings() {
                 value={translateLang}
                 onChange={(e) => applyTranslateLang(e.target.value)}
                 aria-label="翻译语言"
+                style={{ height: 34, overflowY: "auto" }}
               >
                 {TRANSLATE_LANGS.map((o) => (
                   <option key={o.value} value={o.value}>

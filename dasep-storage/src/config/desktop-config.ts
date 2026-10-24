@@ -58,6 +58,16 @@ export interface DesktopModelPick {
     cap: string
 }
 
+/** 知识库目录摄取源（一个 scope 的开关 + 目录 + 间隔）。 */
+export interface DesktopKnowledgeSource {
+    /** 是否启用（设置·知识库 Tab 开关；开启才拉起对应摄取进程/启动扫描）。 */
+    enabled: boolean
+    /** 扫描目录；空 = 未配置（不启动扫描）。 */
+    dir: string
+    /** 固定间隔（秒）；默认 3600（1 小时）。 */
+    intervalSeconds: number
+}
+
 export interface DesktopConfig {
     /** 默认工作空间（设置·通用）。 */
     defaultWorkspace: DesktopDefaultWorkspace
@@ -87,6 +97,10 @@ export interface DesktopConfig {
     chatTags: unknown[]
     /** 工具档（auto / manual，dasep-auto-tool-profile 读）。 */
     mode: string
+    /** 知识库摄取（个人库，设置·知识库 Tab1）。 */
+    knowledgePersonal: DesktopKnowledgeSource
+    /** 定时批量摄取（设置·知识库 Tab2）。 */
+    knowledgeDirScan: DesktopKnowledgeSource
 }
 
 /* ------------------------------------------------------------------ */
@@ -118,6 +132,16 @@ export const DESKTOP_CONFIG_SCHEMA: IPluginConfigSchema = {
     preferenceEnabled: { type: 'boolean', default: true, description: '偏好：启用个人偏好系统（缺省默认开启，与原前端 preferenceSettingsStore DEFAULT=true 一致；config.yml 现值 false 为用户显式关闭）' },
     chatTags: { type: 'array', default: [], description: '聊天标签（缺省用内置默认）' },
     mode: { type: 'string', default: 'auto', description: '工具档（auto / manual）' },
+    knowledgePersonal: {
+        type: 'object',
+        default: { enabled: false, dir: '', intervalSeconds: 3600 },
+        description: '知识库摄取（个人库）：开关 / 目录 / 间隔（秒，默认 3600）',
+    },
+    knowledgeDirScan: {
+        type: 'object',
+        default: { enabled: false, dir: '', intervalSeconds: 3600 },
+        description: '定时批量摄取：开关 / 目录 / 间隔（秒，默认 3600）',
+    },
 }
 
 /* ------------------------------------------------------------------ */
