@@ -87,6 +87,11 @@ export type {
   CurrentWorkspace,
 } from './hooks/workspaceHost.ts'
 
+// ── 工作空间选择套件（浮层 + 创建项目 + 目录浏览器）：设置·默认工作空间 / 聊天窗 /
+//    自动化创建 三处共用同一控件（不再各写一套下拉） ──
+export { default as WorkspaceFlow } from './workspace/WorkspaceFlow.tsx'
+export type { WorkspacePickerPlacement } from './workspace/WorkspacePicker.tsx'
+
 // ── 声明式视图渲染层（schema-form）：SchemaView / SchemaTable / SchemaDetail / SchemaForm + 类型 + 纯函数 ──
 export * from './schema-form/index.ts'
 

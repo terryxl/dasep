@@ -12,7 +12,7 @@
 
 import { useEffect, useRef } from 'react'
 import { ICONS, Overlay } from '@dasep-ai/component'
-import styles from '../../styles/create-project-dialog.module.scss'
+import styles from '../styles/create-project-dialog.module.scss'
 
 interface Props {
   /** 项目名称（受控）。 */

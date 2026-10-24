@@ -8,7 +8,9 @@
  * zIndex：聊天窗里浮层默认 200 足够；设置在 Overlay（z=900）之上时传更高值（如 950）。
  */
 
-import { Overlay, useWorkspace, type WorkspaceScope } from '@dasep-ai/component'
+import Overlay from '../components/Overlay.tsx'
+import { useWorkspace, type WorkspaceScope } from '../hooks/useWorkspace.ts'
+import { getWorkspaceHost } from '../hooks/workspaceHost.ts'
 import WorkspacePicker from "./WorkspacePicker";
 import type { WorkspacePickerPlacement } from "./WorkspacePicker";
 import CreateProjectDialog from "./CreateProjectDialog";
@@ -26,6 +28,8 @@ interface Props {
   /**
    * 作用域：`session`（默认，聊天窗）= 只改当前会话的工作空间，不落盘、不影响默认；
    * `default`（设置·通用）= 改默认工作空间并持久化。
+   *
+   * 提供 `onSelectPath`（纯选择）时本字段被忽略——见下。
    */
   scope?: WorkspaceScope
   /** 浮层层级；聊天窗用默认，设置弹窗（蒙层 900）里传更高值。 */
@@ -35,9 +39,21 @@ interface Props {
    * @default 'above' —— 浮在锚点按钮正上方（聊天窗底栏）。
    */
   placement?: WorkspacePickerPlacement
+  /**
+   * 「纯选择」模式（自动化创建等工作空间表单字段用）：
+   * 提供时，历史项选择 / 新建项目 / 选本地文件夹 都**只把选中的目录路径回传**给此回调，
+   * 不落会话指针（session）、不持久化默认工作空间（default）——避免污染聊天窗/全局默认。
+   * 此时 `scope` 被忽略；浮层对号由 `currentPath` 控制（不传则标当前作用域值）。
+   */
+  onSelectPath?: (path: string) => void
+  /**
+   * 浮层列表里「当前项」的对号路径（纯选择模式下传入表单已选值）。
+   * 不传时按 scope 回落到 default/current 指针。
+   */
+  currentPath?: string | null
 }
 
-export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "session", zIndex, placement, sessionId }: Props) {
+export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "session", zIndex, placement, sessionId, onSelectPath, currentPath }: Props) {
   const {
     workspaces,
     current,
@@ -64,14 +80,49 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "ses
     confirmPath,
   } = useWorkspace(sessionId);
 
+  // 纯选择模式：回调提供时，所有选中/新建动作只回传 path，不动会话指针、不持久化默认。
+  const pure = typeof onSelectPath === "function";
+
   // 每次打开浮层都重新拉取最新工作空间列表（注册表可能已被别处增删，
   // 单例只在创建/选择后刷新，打开时若用缓存会显示过期数据）。
   useEffect(() => {
     if (open) void refresh();
   }, [open, refresh]);
 
-  // 对号标记跟随当前作用域：聊天窗看 current，设置页看 default。
-  const markedPath = scope === "default" ? (defaultWs?.path ?? null) : (current?.path ?? null);
+  // 对号标记：纯选择模式由外部 currentPath 决定（自动化表单已选值）；否则按 scope 标指针。
+  const markedPath =
+    currentPath !== undefined
+      ? currentPath
+      : scope === "default"
+        ? (defaultWs?.path ?? null)
+        : (current?.path ?? null);
+
+  // 纯选择：选本地文件夹 → 登记为工作空间（后端去重）并回传 path，不改指针。
+  async function handlePurePick(): Promise<void> {
+    const p = await getWorkspaceHost().pickFolderNative();
+    if (!p) return;
+    try {
+      const view = await getWorkspaceHost().rpc.createWorkspace(p);
+      onSelectPath!(view.path);
+    } catch (e) {
+      console.error("[dasep-component] WorkspaceFlow 登记工作空间失败", e);
+    }
+  }
+
+  // 纯选择：提交创建项目（在所选目录下 mkdir 同名子目录 → 登记）并回传新目录 path。
+  async function handlePureSubmit(): Promise<void> {
+    const name = createName.trim();
+    const parent = createPath;
+    if (!name || !parent || busy) return;
+    try {
+      const dir = await getWorkspaceHost().rpc.createDirectory(parent, name);
+      const view = await getWorkspaceHost().rpc.createWorkspace(dir, name);
+      onSelectPath!(view.path);
+      closeCreate();
+    } catch (e) {
+      console.error("[dasep-component] WorkspaceFlow 创建项目失败", e);
+    }
+  }
 
   return (
     <>
@@ -84,7 +135,8 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "ses
           placement={placement}
           onClose={() => onOpenChange(false)}
           onSelect={(path) => {
-            if (scope === "default") setDefaultPath(path);
+            if (pure) onSelectPath(path);
+            else if (scope === "default") setDefaultPath(path);
             else selectPath(path);
             onOpenChange(false);
           }}
@@ -94,7 +146,8 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "ses
           }}
           onCreatePick={() => {
             onOpenChange(false);
-            void pickFolder("pick", scope);
+            if (pure) void handlePurePick();
+            else void pickFolder("pick", scope);
           }}
         />
       )}
@@ -108,7 +161,10 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "ses
           error={error}
           onName={setCreateName}
           onPickFolder={() => void pickFolder("create", scope)}
-          onSubmit={() => void submitCreate(scope)}
+          onSubmit={() => {
+            if (pure) void handlePureSubmit();
+            else void submitCreate(scope);
+          }}
           onClose={closeCreate}
         />
       )}

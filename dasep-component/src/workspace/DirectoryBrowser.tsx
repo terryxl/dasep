@@ -14,8 +14,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { ICONS, Overlay } from '@dasep-ai/component'
-import type { DirectoryListing } from '../../services/client.ts'
-import styles from '../../styles/directory-browser.module.scss'
+import type { DirectoryListing } from '../hooks/workspaceHost.ts'
+import styles from '../styles/directory-browser.module.scss'
 
 interface Props {
   /** 当前浏览层；null 表示还在首次加载。 */

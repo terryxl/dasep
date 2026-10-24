@@ -4,7 +4,7 @@ import QuickChips from "./QuickChips";
 // 弹层 / 扩展类组件懒加载：独立 chunk，首屏不进主包（P1 性能优化）。
 const ComposerPlus = lazy(() => import("./ComposerPlus"));
 const ModelPicker = lazy(() => import("./ModelPicker"));
-const WorkspaceFlow = lazy(() => import("./WorkspaceFlow"));
+const WorkspaceFlow = lazy(() => import("@dasep-ai/component").then((m) => ({ default: m.WorkspaceFlow })));
 const PermissionPicker = lazy(() => import("./PermissionPicker"));
 const SlashMenu = lazy(() => import("./SlashMenu"));
 const AtMenu = lazy(() => import("./AtMenu"));

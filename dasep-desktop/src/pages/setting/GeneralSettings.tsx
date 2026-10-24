@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import Segmented from "../../components/setting/Segmented";
 import Toggle from "../../components/setting/Toggle";
-import WorkspaceFlow from "../../components/chat/WorkspaceFlow";
-import { useWorkspace, ICONS } from '@dasep-ai/component'
+import { useWorkspace, ICONS, WorkspaceFlow } from '@dasep-ai/component'
 import { useTheme } from "../../hooks/useTheme";
 import { useModelChainEnabled, setModelChainEnabled } from "../../store/modelChainStore";
 import {
