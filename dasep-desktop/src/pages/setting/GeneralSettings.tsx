@@ -43,6 +43,7 @@ import {
 import type { ThemeChoice } from "../../store/themeStore";
 import styles from "../../styles/model-settings.module.scss";
 
+export const name = "setting-general";
 /** 外观分段：界面文案 → 主题取值。 */
 const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
   { label: "深色", value: "dark" },

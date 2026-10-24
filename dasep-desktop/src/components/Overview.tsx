@@ -1,7 +1,7 @@
 import { overview } from "../../data/home";
 import home from "../styles/home.module.scss";
 
-/** 今日概览：您好，张伟 + 工作空间标签 + 日期 */
+/** 今日概览：您好，张三 + 工作空间标签 + 日期 */
 export default function Overview({ wsName }: { wsName: string }) {
   return (
     <div className={`${home.overview} ${home.anim} ${home.anim1}`}>

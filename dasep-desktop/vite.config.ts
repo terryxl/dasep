@@ -433,6 +433,36 @@ function frontendModulesManifest(): Plugin {
     return out;
   }
 
+  /** 读取 dasep.modules.yml 的 builtin.<key>（内置 UI 要排除的项 id，如 settingsDisabled/menuDisabled/topbarDisabled）。 */
+  function resolveBuiltinList(ymlPath: string, key: string): string[] {
+    if (!existsSync(ymlPath)) return [];
+    const raw = readFileSync(ymlPath, "utf8");
+    const blk = raw.match(/^builtin\s*:\s*\n((?:[ \t].*\n?)*)/m);
+    if (!blk) return [];
+    const sec = blk[1].match(new RegExp(`^\\s*${key}\\s*:\\s*\\n((?:[ \\t]*-[^\\n]*\\n?)*)`, "m"));
+    if (!sec) return [];
+    return sec[1]
+      .split("\n")
+      .map((l) => /^\s*-\s*([\w.-]+)/.exec(l)?.[1])
+      .filter((x): x is string => Boolean(x));
+  }
+
+  /** 读取 dasep.modules.yml 的 builtin.<key> 标量值（如 startPage: hub.materials）。 */
+  function resolveBuiltinScalar(ymlPath: string, key: string): string | null {
+    if (!existsSync(ymlPath)) return null;
+    const raw = readFileSync(ymlPath, "utf8");
+    const m = raw.match(new RegExp(`^\\s*${key}\\s*:\\s*([\\w.-]+)\\s*$`, "m"));
+    return m ? m[1] : null;
+  }
+
+  /** 内置 UI 配置（统一排除列表 + 启动默认页），统一伺服给前端（dev middleware / build emit 同源）。 */
+  function resolveBuiltinConfig(ymlPath: string) {
+    return {
+      excludes: resolveBuiltinList(ymlPath, "excludes"),
+      startPage: resolveBuiltinScalar(ymlPath, "startPage"),
+    };
+  }
+
   /** 绝对路径 → 前端可访问的 URL（dev 下用 Vite 的 /@fs 前缀伺服）。 */
   function toUrl(abs: string): string {
     return "/@fs/" + abs.replace(/\\/g, "/");
@@ -453,6 +483,10 @@ function frontendModulesManifest(): Plugin {
       server.middlewares.use("/frontend-modules.json", (_req, res) => {
         res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify(toManifest(resolveModules())));
+      });
+      server.middlewares.use("/frontend-config.json", (_req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(resolveBuiltinConfig(join(root, MODULES_YML))));
       });
     },
     generateBundle() {
@@ -475,6 +509,11 @@ function frontendModulesManifest(): Plugin {
         type: "asset",
         fileName: "frontend-modules.json",
         source: JSON.stringify(manifest),
+      });
+      this.emitFile({
+        type: "asset",
+        fileName: "frontend-config.json",
+        source: JSON.stringify(resolveBuiltinConfig(join(root, MODULES_YML))),
       });
     },
   };

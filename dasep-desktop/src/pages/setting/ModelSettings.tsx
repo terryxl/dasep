@@ -18,6 +18,7 @@ import { getDefaultModels, setDefaultModels, type ModelPicks } from "../../store
 import { friendlyModelError } from "../../services/modelProfile.ts";
 import styles from "../../styles/model-settings.module.scss";
 
+export const name = "setting-model";
 /**
  * 设置 · 模型与智能
  *

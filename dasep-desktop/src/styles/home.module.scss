@@ -1076,6 +1076,8 @@
   color: var(--text-3);
   font-size: 12px;
   padding: 14px 0 4px;
+  /* 首页底部：在 flex-column 的 .page 容器里贴到底部（内容不足时仍贴窗口底）。 */
+  margin-top: auto;
 }
 .page-foot a {
   color: var(--text-3);

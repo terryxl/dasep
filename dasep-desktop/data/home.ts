@@ -17,18 +17,18 @@ export const quickCommands: string[] = [
 ];
 
 /** 「工作空间」工具条循环切换序列 */
-export const wsCycle: string[] = ["财务一部", "生产一部"];
+export const wsCycle: string[] = ["市场一部", "生产一部"];
 
 // 模型清单不在前端写死：对话页「选择模型」弹层的数据来自 DSH 真实目录
 // （`session/modelCatalog` → 用户配好凭据的 provider 与其可用模型），
 // 见 src/hooks/useModelCatalog.ts 与 src/components/chat/ModelPicker.tsx。
 
 /** 企业/组织/用户（品牌与身份） */
-export const brand = { name: "宏图科技", dept: "财务一部", logo: "D" };
+export const brand = { name: "未来科技", dept: "市场一部", logo: "D" };
 
-export const user = { name: "张伟", role: "部门管理员 · 财务一部", avatar: "张" };
+export const user = { name: "Dasep", role: "部门员工 · 市场一部", avatar: "张" };
 
 export const overview = {
-  greeting: "张伟",
-  date: "今天 9月30日 周三 · 待办从这里开始，指令从这里发出",
+  greeting: "Dasep",
+  date: "待办从这里开始，指令从这里发出",
 };

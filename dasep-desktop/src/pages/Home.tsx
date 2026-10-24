@@ -9,11 +9,12 @@ import Overview from "../components/Overview";
 import { useWorkspace } from "@dasep-ai/component"
 import { registry } from "../engine"
 
+export const name = "left-home";
+
 /** 首页页面：概览 + 各模块注入的首页桌面块（审批中心等，按注册顺序渲染）。 */
 export default function Home({ onOpenSettings }: { onOpenSettings: (page?: string) => void }) {
   // 首页标签显示「默认工作空间」（设置·通用指定），首次进入即反映，不必等点击「新建会话」。
   const { defaultLabel } = useWorkspace();
-
   // 【聊天卡片·暂时注释】卡片下线后 onOpenSettings 暂无使用方（noUnusedParameters 会报错），恢复时删掉下一行。
   void onOpenSettings;
 
@@ -58,7 +59,7 @@ export default function Home({ onOpenSettings }: { onOpenSettings: (page?: strin
           <span className={home.sep}>·</span>{" "}
           <a onClick={(e) => e.preventDefault()}>数据安全白皮书</a>
         </span>
-        <span>DASEP 数字AI智能执行中枢 · v2.4 · 本地执行</span>
+        <span>DASEP 数字AI智能执行中枢 · v0.1.0 · 本地执行</span>
       </footer>
     </div>
   );

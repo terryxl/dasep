@@ -26,6 +26,7 @@ import {
   type MarketCardProps,
 } from "../../components/market/market.data";
 
+export const name = "left-market";
 /**
  * 应用市场页面（右侧工作区，非弹窗）。
  *

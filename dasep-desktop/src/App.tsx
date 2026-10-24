@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useState } from "react";
 import type { ComponentType } from "react";
 import { type Workspace, getDefaultLogger } from '@dasep-ai/common';
 import { createApp, registry, loadModuleBundles } from "./engine";
+import { getFrontendConfig } from "./engine/frontendConfig";
 import type { ModuleNavItem } from "./components/moduleNav";
 import Layout from "./pages/Layout";
 import Home from "./pages/Home";
@@ -57,6 +58,23 @@ export default function App() {
   // 功能模块装配（正式生产方式）：启动时从模块产物异步加载 Bundle 并 createApp 装配，
   // 装配完成前显示全局 loading。装配失败不阻断壳（module-loader 已隔离单模块失败）。
   const [assembled, setAssembled] = useState(false);
+  // 内置配置：程序启动默认进入的页面 id（dasep.modules.yml 的 builtin.startPage）。
+  const [startPage, setStartPage] = useState<string | null>(null);
+  useEffect(() => {
+    let on = true;
+    void getFrontendConfig().then((cfg) => {
+      if (on) setStartPage(cfg.startPage);
+    });
+    return () => {
+      on = false;
+    };
+  }, []);
+  // 模块装配完成后跳启动默认页（并选中对应侧栏菜单）；装配未完成 / 目标 workspace 不存在则回落首页。
+  useEffect(() => {
+    if (assembled && startPage && registry.workspaces().some((w) => w.id === startPage)) {
+      setPage(startPage);
+    }
+  }, [assembled, startPage]);
   useEffect(() => {
     let alive = true;
     void loadModuleBundles()

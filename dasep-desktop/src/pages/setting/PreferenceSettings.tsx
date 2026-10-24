@@ -8,6 +8,7 @@ import {
   setPreferenceInjectPrompt,
 } from "../../store/preferenceSettingsStore";
 
+export const name = "setting-preference";
 /**
  * 设置 · 我的偏好
  *

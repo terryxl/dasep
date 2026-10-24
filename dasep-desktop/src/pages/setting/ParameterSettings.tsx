@@ -11,6 +11,7 @@ import {
 import { getChatTags, setChatTags } from "../../store/chatTagsStore";
 import styles from "../../styles/param-settings.module.scss";
 
+export const name = "setting-params";
 /** 系统配置左侧子菜单：聊天标签 + 缓存管理（后者为占位空页）。 */
 const SUBMENU = [
   { id: "chat-tags", label: "聊天标签" },

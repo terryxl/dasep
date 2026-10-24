@@ -6,7 +6,8 @@
 pub mod reveal;
 pub mod tray;
 
-use tauri::{Window, WindowEvent};
+use tauri::{Manager, Window, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 /// 应用启动时挂载窗口级能力。
 ///
@@ -28,13 +29,21 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 窗口事件统一入口：右上角关闭 → 仅隐藏到托盘，不退出进程。
+/// 窗口事件统一入口：右上角关闭 → 弹「确认退出」，确认才真正退出进程。
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
-        // 只拦截主窗口：防止关闭，改为隐藏（进程常驻托盘，托盘「退出」才真正退出）
         if window.label() == "main" {
-            api.prevent_close();
-            let _ = window.hide();
+            let app = window.app_handle().clone();
+            let confirmed = app
+                .dialog()
+                .message("关闭窗口将退出 DASEP 程序，确定退出吗？")
+                .title("确认退出")
+                .buttons(MessageDialogButtons::OkCancelCustom("退出".to_string(), "取消".to_string()))
+                .blocking_show();
+            if !confirmed {
+                api.prevent_close();
+            }
+            // confirmed == true：允许关闭 → 真正退出进程
         }
     }
 }

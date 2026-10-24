@@ -1,0 +1,38 @@
+/**
+ * 内置 UI 配置（层次一）：由 vite 插件从 dasep.modules.yml 的 builtin 区伺服
+ * /frontend-config.json。模块级缓存，多个壳组件共享同一份，避免重复 fetch。
+ *
+ * 排除语义：excludes 里出现的 name → 该内置页面不显示、不加载（代码仍在主包，运行时不用）。
+ *   name 规范：设置页 setting-、左侧 left-、右上 top-（见各页面组件 export const name）。
+ * startPage：程序启动默认进入的页面（home / 任意 workspace id）。
+ */
+export interface FrontendConfig {
+  excludes: string[];
+  startPage: string | null;
+}
+
+const EMPTY: FrontendConfig = { excludes: [], startPage: null };
+
+let cache: FrontendConfig | null = null;
+let inflight: Promise<FrontendConfig> | null = null;
+
+/** 读取 /frontend-config.json（模块级缓存，失败回落空配置）。 */
+export function getFrontendConfig(): Promise<FrontendConfig> {
+  if (cache) return Promise.resolve(cache);
+  if (!inflight) {
+    inflight = fetch("/frontend-config.json")
+      .then((r) => (r.ok ? r.json() : EMPTY))
+      .then((cfg: Partial<FrontendConfig>) => {
+        cache = { excludes: cfg.excludes ?? [], startPage: cfg.startPage ?? null };
+        return cache;
+      })
+      .catch(() => {
+        cache = EMPTY;
+        return cache;
+      })
+      .finally(() => {
+        inflight = null;
+      });
+  }
+  return inflight;
+}

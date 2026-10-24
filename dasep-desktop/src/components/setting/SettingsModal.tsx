@@ -5,6 +5,7 @@ import SettingsNav from "./SettingsNav";
 import { settingsMenu, type SettingMenuItem } from "./settingsMenu";
 import styles from "../../styles/settings-modal.module.scss";
 import { registry } from "../../engine";
+import { getFrontendConfig } from "../../engine/frontendConfig";
 
 /**
  * SettingsModal —— 设置弹窗。
@@ -40,16 +41,31 @@ export default function SettingsModal({
   /** 初始定位的菜单页 id（settingsMenu 路由键，如 "model"）；缺省 = 第一项（通用）。 */
   initial?: string;
 }) {
+  // 内置菜单排除项（层次一：dasep.modules.yml 的 builtin.excludes，排除则该项不显示/不加载）。
+  const [excludes, setExcludes] = useState<readonly string[]>([]);
+  useEffect(() => {
+    let on = true;
+    void getFrontendConfig().then((cfg) => {
+      if (on) setExcludes(cfg.excludes);
+    });
+    return () => {
+      on = false;
+    };
+  }, []);
+
   // 模块插件贡献的设置页（registry 单例，App 装配后已填充）→ 合并菜单 + 页面映射。
-  // 「管理中心 / 关于」始终置底：桌面固定项去掉这两项，模块注入项排在它们之前。
+  // 「关于」始终置底；其余内置项按自声明 name（setting-*）受 builtin.excludes 控制（可配置排除）。
   const { menu, pages } = useMemo(() => {
     const moduleSettings = registry.settings();
-    const coreItems = settingsMenu.filter((m) => m.id !== "manage" && m.id !== "about");
-    const tailItems = settingsMenu.filter((m) => m.id === "manage" || m.id === "about");
+    const coreItems = settingsMenu.filter(
+      (m) => m.id !== "about" && !excludes.includes(m.name),
+    );
+    const tailItems = settingsMenu.filter((m) => m.id === "about");
     const menuItems: SettingMenuItem[] = [
       ...coreItems,
       ...moduleSettings.map((s) => ({
         id: s.id,
+        name: s.id,
         label: s.label,
         subtitle: s.subtitle ?? "",
         icon: s.icon ?? "sliders",
@@ -61,7 +77,7 @@ export default function SettingsModal({
       pageMap[s.id] = lazy(() => s.load() as Promise<{ default: ComponentType }>);
     });
     return { menu: menuItems, pages: pageMap };
-  }, []);
+  }, [excludes]);
 
   // initial 必须是存在页面的菜单键；任何非法值（含误传的 DOM 事件）都回落到第一项。
   const [active, setActive] = useState(
@@ -84,7 +100,7 @@ export default function SettingsModal({
         <div className={styles.winHead}>
           <div>
             <div className={styles.winTitle}>设置</div>
-            <div className={styles.winSub}>DASEP 数字AI智能执行中枢 · 财务一部</div>
+            <div className={styles.winSub}>DASEP 数字AI智能执行中枢 · 市场一部</div>
           </div>
           <button className={styles.winClose} aria-label="关闭" onClick={onClose}>
             {ICONS["close"]}

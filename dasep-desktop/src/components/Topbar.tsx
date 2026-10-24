@@ -1,8 +1,9 @@
-import { Suspense, lazy, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { pendingApprovals } from "../../data/home";
 import { useTaskCenter } from "../store/taskCenterStore.ts";
 import { ICONS, IconMenu } from "@dasep-ai/component"
 import shell from "@dasep-ai/component/src/styles/layout.module.scss"
+import { getFrontendConfig } from "../engine/frontendConfig";
 
 /** 任务中心弹层：点开才加载（弹层 + 面板都不进首屏 chunk）。 */
 const TaskCenterPopover = lazy(() => import("./TaskCenterPopover.tsx"));
@@ -54,6 +55,24 @@ function TopbarStatus({
   const taskBtnRef = useRef<HTMLButtonElement>(null);
   const snap = useTaskCenter();
 
+  /** 本组件入口自声明的 name（供 dasep.modules.yml 的 builtin.excludes 配置引用）。 */
+  const ENTRY_TASK_CENTER = "top-task-center";
+  const ENTRY_PENDING_APPROVAL = "top-pending-approval";
+
+  /** 右上角内置项排除（层次一：dasep.modules.yml 的 builtin.excludes）。
+   *  - top-task-center：任务中心
+   *  - top-pending-approval：待审批 */
+  const [excludes, setExcludes] = useState<readonly string[]>([]);
+  useEffect(() => {
+    let on = true;
+    void getFrontendConfig().then((cfg) => {
+      if (on) setExcludes(cfg.excludes);
+    });
+    return () => {
+      on = false;
+    };
+  }, []);
+
   /** 正在执行的任务数：running（在跑）+ stopping（已请求停止、尚未落终态）。 */
   const runningCount = useMemo(
     () => snap.jobs.filter((j) => j.status === "running" || j.status === "stopping").length,
@@ -63,19 +82,21 @@ function TopbarStatus({
 
   return (
     <div className={shell.tbRight}>
-      <button
-        ref={taskBtnRef}
-        type="button"
-        className={runningCount > 0 ? `${shell.iconBtn} ${shell.tc} ${shell.busy}` : `${shell.iconBtn} ${shell.tc}`}
-        aria-label={taskTip}
-        title={taskTip}
-        aria-haspopup="dialog"
-        aria-expanded={taskOpen}
-        onClick={() => setTaskOpen((v) => !v)}
-      >
-        {ICONS["filecheck"]}
-        {runningCount > 0 ? <span className={shell.dot}>{runningCount}</span> : null}
-      </button>
+      {!excludes.includes(ENTRY_TASK_CENTER) ? (
+        <button
+          ref={taskBtnRef}
+          type="button"
+          className={runningCount > 0 ? `${shell.iconBtn} ${shell.tc} ${shell.busy}` : `${shell.iconBtn} ${shell.tc}`}
+          aria-label={taskTip}
+          title={taskTip}
+          aria-haspopup="dialog"
+          aria-expanded={taskOpen}
+          onClick={() => setTaskOpen((v) => !v)}
+        >
+          {ICONS["filecheck"]}
+          {runningCount > 0 ? <span className={shell.dot}>{runningCount}</span> : null}
+        </button>
+      ) : null}
       {taskOpen ? (
         <Suspense fallback={null}>
           <TaskCenterPopover
@@ -85,10 +106,12 @@ function TopbarStatus({
           />
         </Suspense>
       ) : null}
-      <div className={`${shell.stPill} ${shell.red}`} title="待审批">
-        <span className={shell.ic}>{ICONS["bell"]}</span>
-        <b>{pendingApprovals}</b>
-      </div>
+      {!excludes.includes(ENTRY_PENDING_APPROVAL) && (
+        <div className={`${shell.stPill} ${shell.red}`} title="待审批">
+          <span className={shell.ic}>{ICONS["bell"]}</span>
+          <b>{pendingApprovals}</b>
+        </div>
+      )}
       {/* 同 AiSidebarUser：显式空参调用，避免 MouseEvent 被当作 page 实参。 */}
       <button className={shell.iconBtn} aria-label="设置" onClick={() => onOpenSettings()}>
         {ICONS["gear"]}
