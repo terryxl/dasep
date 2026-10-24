@@ -17,7 +17,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type DshFollowFrame, type DshJsonValue, type DshPromptContentPart, getDefaultLogger } from '@dasep-ai/common';
+import { type DshFollowFrame, type DshJsonValue, type DshPromptContentPart, getDefaultLogger, resolveWorkDirValue } from '@dasep-ai/common';
 import { createRpcClient, type RpcClient } from "../../services/client.ts";
 import { forkSessionWithTitle } from "../../services/forkSession.ts";
 import { autoTitleFromFirstQuestion } from "../../store/sessionTitleAuto";
@@ -526,9 +526,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setEvents(arr.slice());
   }, []);
 
-  const { currentPath } = useWorkspace();
+  const { currentPath, defaultPath } = useWorkspace();
   const currentPathRef = useRef(currentPath);
   currentPathRef.current = currentPath;
+  const defaultPathRef = useRef(defaultPath);
+  defaultPathRef.current = defaultPath;
 
   /** Entry → 渲染用 ChatMessage（带附件；乐观/流式消息 attachments 为空数组）。 */
   const toMessage = (e: Entry): ChatMessage => ({
@@ -1344,7 +1346,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     if (createPromiseRef.current) return createPromiseRef.current;
     createPromiseRef.current = (async () => {
       try {
-        const cwd = currentPathRef.current;
+        const cwd = resolveWorkDirValue({ workDir: currentPathRef.current ?? undefined, defaultWorkspace: defaultPathRef.current ?? undefined });
         const v = await client.createSession(cwd ? { cwd } : {});
         if (!aliveRef.current) return null;
         return v.sessionId;
@@ -1740,7 +1742,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           if (!sourceId) return;
           nextId = await forkSessionWithTitle(client, sourceId, opts);
         } else {
-          const cwd = currentPathRef.current;
+          const cwd = resolveWorkDirValue({ workDir: currentPathRef.current ?? undefined, defaultWorkspace: defaultPathRef.current ?? undefined });
           const v = await client.createSession(cwd ? { cwd } : {});
           nextId = v.sessionId;
         }

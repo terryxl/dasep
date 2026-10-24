@@ -45,5 +45,13 @@ export default defineBundle({
     ctx.registerWorkspace({ id: 'biz.risk-control', caption: '交叉风控',     module: 'business', icon: 'shield',    load: () => import('./workspaces/risk-control') })
     ctx.registerWorkspace({ id: 'biz.pre-audit',    caption: '单据预审',     module: 'business', icon: 'eye',       load: () => import('./workspaces/pre-audit') })
     ctx.registerWorkspace({ id: 'biz.process',      caption: '流程治理',     module: 'business', icon: 'merge',     load: () => import('./workspaces/process') })
+    // 设置弹窗「业务审批」页：由本模块经 registerSetting 贡献（壳不再内置写死）。
+    ctx.registerSetting({
+      id: 'approval',
+      label: '业务审批',
+      subtitle: '业务审批 · 待我审批与我发起的审批',
+      icon: 'bell',
+      load: () => import('./workspaces/approval/settings'),
+    })
   },
 })

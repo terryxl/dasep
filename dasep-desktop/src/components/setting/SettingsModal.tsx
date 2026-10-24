@@ -26,7 +26,6 @@ const PAGES: Record<string, ComponentType> = {
   prompt: lazy(() => import("../../pages/setting/PromptSettings")),
   skill: lazy(() => import("../../pages/setting/SkillSettings")),
   connector: lazy(() => import("../../pages/setting/ConnectorSettings")),
-  approval: lazy(() => import("../../pages/setting/ApprovalSettings")),
   preference: lazy(() => import("../../pages/setting/PreferenceSettings")),
   params: lazy(() => import("../../pages/setting/ParameterSettings")),
   manage: lazy(() => import("../../pages/manage/ManageCenter")),
