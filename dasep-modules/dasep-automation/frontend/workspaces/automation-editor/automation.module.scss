@@ -470,6 +470,35 @@
   padding: 6px 10px 8px;
   border-top: 1px solid var(--line-soft);
 }
+.au-dl-gen-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 2px 2px;
+}
+.au-dl-gen {
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card-2);
+  color: var(--brand);
+  font-size: 12.5px;
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.au-dl-gen:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+.au-dl-gen:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.au-dl-gen-msg {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.4;
+}
 .au-dl-row {
   display: flex;
   align-items: center;

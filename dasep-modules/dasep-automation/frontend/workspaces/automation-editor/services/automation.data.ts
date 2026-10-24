@@ -142,6 +142,8 @@ export interface AutomationItem {
   validity: Validity;
   /** 是否在运行；暂停后不再自动触发。 */
   enabled: boolean;
+  /** 运行态（idle/running/error，来自后端 Automation.status）。 */
+  status?: "idle" | "running" | "error";
   /** 最近一次运行 / 修改的时间文案。 */
   updated: string;
   /** 乐观锁版本号（编辑 / 暂停 / 恢复时随请求回传，防并发覆盖）。 */

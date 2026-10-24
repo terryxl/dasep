@@ -14,9 +14,9 @@
 
 # ── 独立外围模块（按需启用）──────────────────────────────
 - insert:
-    #- id: dasep.automation
-    #- id: dasep.knowledge
-    #- id: dasep.business
+    - id: dasep.automation
+    - id: dasep.knowledge
+    - id: dasep.business
 - insert:
     - id: video-hub
 
@@ -28,14 +28,14 @@
 #     右上   = top-    前缀（任务中心 top-task-center / 待审批 top-pending-approval）
 # startPage：程序启动默认进入的页面（home / 任意 workspace id，如 hub.materials 内容素材库）。
 builtin:
-  excludes:
-    - setting-prompt
-    - setting-skill
-    - setting-connector
-    - setting-preference
-    - setting-manage
-    - left-market
-    - left-home
-    - top-task-center
-    - top-pending-approval
-  startPage: hub.materials
+  # excludes:
+  #   - setting-prompt
+  #   - setting-skill
+  #   - setting-connector
+  #   - setting-preference
+  #   - setting-manage
+  #   - left-market
+  #   - left-home
+  #   - top-task-center
+  #   - top-pending-approval
+  # startPage: hub.materials

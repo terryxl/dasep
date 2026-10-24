@@ -18,6 +18,7 @@ import type {
     AutomationUpdate,
     Frequency,
     RunRecordInput,
+    RunStatus,
     Validity,
 } from './automation.types.js'
 
@@ -268,6 +269,19 @@ export function createAutomationStore(db: IAppDb) {
         return true
     }
 
+    /**
+     * 更新下次调度时刻（调度器独占 next_run_at，不动 run_count、不 bump revision，
+     * 避免干扰用户编辑/启停的乐观锁）。
+     * @param nextRunAt - epoch ms；null 表示不再调度（如单次已执行 / 停止调度）。
+     */
+    async function scheduleNext(automationId: string, nextRunAt: number | null): Promise<void> {
+        await db.exec(
+            `UPDATE dasep_automation SET next_run_at=?, updated_at=strftime('%s','now')*1000
+             WHERE automation_id=?`,
+            [nextRunAt, automationId],
+        )
+    }
+
     /** 删除一条；返回是否真的删除了。 */
     async function remove(automationId: string): Promise<boolean> {
         const rows = await db.query<{ automation_id: string }>(
@@ -383,6 +397,35 @@ export function createAutomationStore(db: IAppDb) {
         return true
     }
 
+    /** 更新一条执行记录（runner 开始后收尾：status/finishedAt/durationMs/output/error）。 */
+    async function updateRun(
+        runId: string,
+        patch: {
+            status?: RunStatus
+            finishedAt?: number
+            durationMs?: number
+            output?: string
+            error?: string
+        },
+    ): Promise<boolean> {
+        const rows = await db.query<{ run_id: string }>(
+            `SELECT run_id FROM dasep_automation_run WHERE run_id=?`,
+            [runId],
+        )
+        if (rows.length === 0) return false
+        const sets: string[] = []
+        const args: (string | number | null)[] = []
+        if (patch.status !== undefined) { sets.push('status=?'); args.push(patch.status) }
+        if (patch.finishedAt !== undefined) { sets.push('finished_at=?'); args.push(patch.finishedAt) }
+        if (patch.durationMs !== undefined) { sets.push('duration_ms=?'); args.push(patch.durationMs) }
+        if (patch.output !== undefined) { sets.push('output=?'); args.push(patch.output) }
+        if (patch.error !== undefined) { sets.push('error=?'); args.push(patch.error) }
+        if (sets.length === 0) return true
+        args.push(runId)
+        await db.exec(`UPDATE dasep_automation_run SET ${sets.join(', ')} WHERE run_id=?`, args)
+        return true
+    }
+
     return {
         create,
         list,
@@ -390,11 +433,13 @@ export function createAutomationStore(db: IAppDb) {
         update,
         setEnabled,
         remove,
+        scheduleNext,
         recordRun,
         createRun,
         listRuns,
         getRun,
         removeRun,
+        updateRun,
     }
 }
 

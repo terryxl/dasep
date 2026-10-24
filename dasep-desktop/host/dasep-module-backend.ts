@@ -32,7 +32,7 @@ export const name = 'dasep-module-backend'
 // ctx.connection 挂路由，用 ctx.tools 注册 DSH Agent 工具面（模块 backend 的
 // registerConnectorTools 依赖 ctx.tools，见 dasep-business/backend/src/index.ts），
 // 故本插件必须显式声明这三个服务（与 dasep-tools/cloud 同款）。
-export const inject = ['webServer', 'connection', 'tools']
+export const inject = ['webServer', 'connection', 'tools', 'llm']
 
 /** 仓库根：本文件位于 <root>/dasep-desktop/host/dasep-module-backend.ts。 */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -89,10 +89,12 @@ export function apply(ctx: unknown): void {
   // 被调用，activeScope 不可靠，直接传 cordis ctx 会在 backend 访问 ctx.webServer 时抛
   // `cannot get property "webServer" without inject`。普通对象无代理、无此检查，彻底不依赖
   // activeScope 时序。
-  const backendCtx: ModuleRpcContext & { tools?: unknown; dasepCommands?: DasepCommandService } = {
+  const backendCtx: ModuleRpcContext & { tools?: unknown; dasepCommands?: DasepCommandService; llm?: unknown; dasepModels?: unknown } = {
     webServer: c.webServer,
     connection: c.connection,
     tools: (c as unknown as { tools?: unknown }).tools,
+    // DSH llm 服务（官方 cordis 服务，已 inject）：供模块 backend 复用做 LLM 调用（如结构化抽取）。
+    llm: (c as unknown as { llm?: unknown }).llm,
   }
   // 透传已装配的命令注册表，让模块 backend 能在 apply 里 `dasepCommands.register()` 自己的
   // slash 命令（如 /视频下载）。两种读取姿势都试：① 属性直读（宿主/测试场景已注入；
@@ -108,6 +110,24 @@ export function apply(ctx: unknown): void {
       const get = (c as unknown as { get?: (name: string) => unknown }).get
       if (typeof get === 'function') {
         backendCtx.dasepCommands = get.call(c, 'dasepCommands') as DasepCommandService | undefined
+      }
+    } catch {
+      // 服务未装配：缺省，不抛
+    }
+  }
+
+  // DasepModelRegistry（模型权威副本，DSH 进程侧）——供模块后端取默认 LLM provider/model
+  //（如自动化翻译）。非注入面，属性直读 + ctx.get 兜底；拿不到缺省为 undefined，模块判空降级。
+  try {
+    backendCtx.dasepModels = (c as unknown as { dasepModels?: unknown }).dasepModels
+  } catch {
+    // cordis Proxy 拦截未注入属性：走 get 再试
+  }
+  if (backendCtx.dasepModels === undefined) {
+    try {
+      const get = (c as unknown as { get?: (name: string) => unknown }).get
+      if (typeof get === 'function') {
+        backendCtx.dasepModels = get.call(c, 'dasepModels') as unknown | undefined
       }
     } catch {
       // 服务未装配：缺省，不抛

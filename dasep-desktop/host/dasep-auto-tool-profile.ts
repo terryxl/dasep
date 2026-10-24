@@ -56,7 +56,7 @@ import {
   sessionIdOf,
 } from './dasep-capability.ts'
 import { selectToolProfile, toolsToHide, LIGHT_PROFILE, STRONG_PROFILE, type ToolProfileId } from '../src/lib/tool-profile.ts'
-import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
+import { readDesktopConfig, resolveDesktopConfigPath } from '@dasep-ai/storage'
 // 哨兵 / banner 文案 / 阈值：host 与前端唯一真源见 src/lib/toolNotFound.ts（避免两端各写一份漂移）。
 import { NOT_FOUND_SENTINEL, USER_BANNER_TEXT, MAX_CONSECUTIVE_NOT_FOUND } from '../src/lib/toolNotFound.ts'
 
@@ -97,7 +97,7 @@ function currentMode(): 'auto' | 'manual' {
   if (now - cachedAt < 250) return cachedMode
   cachedAt = now
   try {
-    const mode = readConfigFile(configPath).mode
+    const mode = readDesktopConfig(configPath).mode
     cachedMode = mode === 'manual' ? 'manual' : 'auto'
   } catch {
     cachedMode = 'auto'
@@ -587,7 +587,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
     })
     return
   }
-  configPath = resolveConfigPath()
+  configPath = resolveDesktopConfigPath()
 
   const states = new Map<object, ProfileState>()
   /** 正在同步中（restrict 会触发 tools/change，避免递归补挂）。 */

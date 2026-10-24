@@ -717,7 +717,13 @@ async function main() {
   // 0.5) 运行时配置拷贝（仓库 config/ → ~/.dasep/config，幂等），须在启动宿主/DSH 前完成
   ensureRuntimeConfig()
 
-  // 1) 先出最新前端产物（DSH 托管的是 dist，必须先 build:web）
+  // 0.75) 先刷新 dasep-modules 各模块的前端产物：壳 build:web 只是把模块「已编译的 dist」
+  //       递归拷进 dist/modules/，不编译模块源码；改模块前端（dasep-modules/*/frontend）后
+  //       必须重构建 dist，否则壳加载的是旧产物 —— 见 scripts/build-module-frontends.mjs。
+  log('构建各模块前端产物（build-module-frontends）…')
+  runSync('node', [join(ROOT, 'scripts', 'build-module-frontends.mjs')], { cwd: ROOT })
+
+  // 1) 再出最新前端产物（DSH 托管的是 dist，必须先 build:web）
   log('构建前端产物（build:web）…')
   runSync('pnpm', ['--dir', DESKTOP_DIR, 'build:web'])
 

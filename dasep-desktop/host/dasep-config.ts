@@ -31,7 +31,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { patchConfigFile, readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
+import { patchDesktopConfig, readDesktopConfig, resolveDesktopConfigPath } from '@dasep-ai/storage'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 
 export const name = 'dasep-config'
@@ -57,15 +57,8 @@ const WHERE = { file: 'dasep-desktop/host/dasep-config.ts', fn: 'apply' }
 const log = () => getDefaultLogger('dasep-config')
 
 /**
- * 浅合并顶层键后原子落盘，返回合并后的整份配置。
- * 实现已收敛到 {@link patchConfigFile}（与闸门 `task-center/gate.ts` 共用同一份
- * 「读-合并-原子写」逻辑，避免两条写路径把 yml 写坏）。
+ * 读取请求 body（JSON 信封；非 JSON / 超大限流返回 null）。
  */
-function writeConfig(path: string, patch: Record<string, unknown>): Record<string, unknown> {
-  return patchConfigFile(path, patch)
-}
-
-/** 读取请求 body（JSON 信封；非 JSON / 超大限流返回 null）。 */
 function readBody(req: IncomingMessage): Promise<string | null> {
   return new Promise((resolve) => {
     let size = 0
@@ -140,7 +133,7 @@ export function apply(ctx: unknown): void {
     res.end(JSON.stringify(envelope))
   }
 
-  const configPath = resolveConfigPath()
+  const configPath = resolveDesktopConfigPath()
   log().debug(`配置 yml：${configPath}`)
 
   c.effect(() => c.webServer.register({
@@ -174,7 +167,9 @@ export function apply(ctx: unknown): void {
       const key = envelope.method.startsWith(`${CHANNEL}/`) ? envelope.method.slice(`${CHANNEL}/`.length) : envelope.method
       try {
         if (key === 'get') {
-          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: readConfigFile(configPath) } })
+          // 返回「默认值叠加 + 类型校验」后的完整生效配置（统一走 storage desktop-config 的
+          // readDesktopConfig），前端各 store 直接读字段、保留各自业务兜底，不再各写读文件。
+          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: readDesktopConfig() } })
           return
         }
         if (key === 'set') {
@@ -183,8 +178,14 @@ export function apply(ctx: unknown): void {
             respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'INVALID_ARGS', message: 'patch 必须是对象', details: {} } } })
             return
           }
-          const next = writeConfig(configPath, patch as Record<string, unknown>)
-          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: next } })
+          // 写路径：统一走 storage desktop-config 的 patchDesktopConfig（schema 校验非法项
+          // 整体拒绝 + 深合并用户补丁 + 原子落盘），返回合并后的生效配置。
+          try {
+            const next = patchDesktopConfig(patch as Record<string, unknown>)
+            respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: next } })
+          } catch (error) {
+            respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'INVALID_PATCH', message: (error instanceof Error ? error.message : String(error)).slice(0, 800), details: {} } } })
+          }
           return
         }
         respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'UNKNOWN_METHOD', message: `未知方法：${CHANNEL}/${key}`, details: {} } } })

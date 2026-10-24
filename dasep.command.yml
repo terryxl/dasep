@@ -7,18 +7,18 @@
 # 出现在此 → 该项不显示（不加载）。
 # 模块注入的命令（如 video-hub 的 /视频下载 /视频信息 /视频摘要，pluginId 非内置）不受本文件控制。
 excludes:
-  - doc-summary
-  - doc-write
-  - docx
-  - pdf-tool
-  - xlsx-analyze
-  - ppt-maker
-  - meeting-minutes
-  - kb-qa
-  - office-translate
-  - preference
-  - permission
-  - plan
-  - compact
-  - goal
-  - feedback
+  # - doc-summary
+  # - doc-write
+  # - docx
+  # - pdf-tool
+  # - xlsx-analyze
+  # - ppt-maker
+  # - meeting-minutes
+  # - kb-qa
+  # - office-translate
+  # - preference
+  # - permission
+  # - plan
+  # - compact
+  # - goal
+  # - feedback

@@ -67,3 +67,7 @@ export * from './rpc/index.ts'
 
 // ---------- 聊天引用编解码：`#` 表单引用 + `<quote>` 引用块 + 斜杠菜单模型（纯函数，浏览器安全）----------
 export * from './chat/index.ts'
+
+// ---------- 自动化领域契约：AutomationInput 类型 + JSON Schema + 校验/归一化 + 翻译 Prompt
+//            （几句话 → AutomationInput 转化链路的单一真源；口径见 docs/dasep/automation.zh.md）----------
+export * from './automation/index.ts'

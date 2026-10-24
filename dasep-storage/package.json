@@ -26,7 +26,8 @@
         "build": "tsc -p tsconfig.json"
     },
     "dependencies": {
-        "@dasep-ai/common": "workspace:*"
+        "@dasep-ai/common": "workspace:*",
+        "js-yaml": "^4.1.0"
     },
     "devDependencies": {
         "typescript": "^5.6.0",

@@ -52,7 +52,7 @@
 
 import { getDefaultLogger } from '@dasep-ai/common'
 import { pickEffort, type AutoEffort } from '../src/lib/reasoning-effort.ts'
-import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
+import { readDesktopConfig, resolveDesktopConfigPath } from '@dasep-ai/storage'
 
 export const name = 'dasep-effort-router'
 
@@ -76,15 +76,9 @@ function currentByModel(): Record<string, string> {
   const now = Date.now()
   if (now - cachedByModel.at < 250) return cachedByModel.map
   try {
-    const cfg = readConfigFile(configPath)
-    const raw = cfg.reasoningEffortByModel
-    cachedByModel = {
-      map:
-        raw !== null && typeof raw === 'object' && !Array.isArray(raw)
-          ? (raw as Record<string, string>)
-          : {},
-      at: now,
-    }
+    // 统一走 storage readDesktopConfig：reasoningEffortByModel 已按 schema 叠加默认（{}），
+    // 非对象/缺失一律回落默认；此处保留 250ms 缓存（高频 step 不反复同步读盘）。
+    cachedByModel = { map: readDesktopConfig(configPath).reasoningEffortByModel, at: now }
   } catch {
     cachedByModel = { map: {}, at: now }
   }
@@ -152,7 +146,7 @@ export function apply(ctx: unknown): void {
       options?: { prepend?: boolean },
     ): () => void
   }
-  configPath = resolveConfigPath()
+  configPath = resolveDesktopConfigPath()
 
   const states = new Map<object, EffortState>()
   /** 已在该 agent 的 ctx 上挂过 request listener（防重复挂）。 */

@@ -10,8 +10,9 @@
  * 不对外暴露（调度器在进程内直接调 store）。
  */
 import type { ModuleRpcMethods } from '@dasep-ai/core'
-import type { Automation, AutomationInput } from './automation.types.js'
+import type { Automation, AutomationInput, AutomationRun } from './automation.types.js'
 import type { AutomationStore } from './automation-store.js'
+import { translateAutomationInput, type TranslationModelPort } from './automation-translator.js'
 
 /** 自动化 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
 export const AUTOMATION_CHANNEL = 'dasep-automation' as const
@@ -27,6 +28,11 @@ export const AUTOMATION_METHODS = {
   update: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/update`,
   setEnabled: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/setEnabled`,
   remove: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/remove`,
+  // 翻译：几句话 → AutomationInput（结构化抽取）
+  translate: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/translate`,
+  // 立即运行 / 停止
+  run: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/run`,
+  runCancel: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/runCancel`,
   // 执行历史（dasep_automation_run）
   runList: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/runList`,
   runGet: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/runGet`,
@@ -78,10 +84,20 @@ function requireRevision(value: unknown): number {
 }
 
 /**
- * 组装自动化方法表（注入 store）。
+ * 组装自动化方法表（注入 store 与翻译 port 工厂）。
  * handlers 全部为 RPC 信封里的 handler：入参 `payload.args`，返回任意 JSON 值。
+ *
+ * @param makeTranslatePort - 按请求里前端传入的 provider/model 构造翻译 port
+ *   （与聊天历史「翻译/摘要」一致：前端 `getModelSelection()` 取模型后随请求传入）。
  */
-export function automationChannelMethods(store: AutomationStore): ModuleRpcMethods {
+export function automationChannelMethods(
+    store: AutomationStore,
+    makeTranslatePort: (args: { provider?: unknown; model?: unknown }) => TranslationModelPort,
+    runnerService: {
+        run(automation: Automation, opts: { provider?: string; model?: string }): Promise<AutomationRun>
+        cancel(runId: string): boolean
+    },
+): ModuleRpcMethods {
   return {
     'automation/create': async (args) => {
       const name = requireString(args.name, 'name')
@@ -134,6 +150,26 @@ export function automationChannelMethods(store: AutomationStore): ModuleRpcMetho
       const ok = await store.remove(automationId)
       if (!ok) throw new Error(`自动化不存在：${automationId}`)
       return { ok: true }
+    },
+    // ---------- 翻译：几句话 → AutomationInput ----------
+    'automation/translate': async (args) => {
+      const text = requireString(args.text, 'text')
+      // provider/model 由前端 getModelSelection() 传入（与聊天历史翻译/摘要一致）；缺省后端回落默认。
+      return translateAutomationInput(makeTranslatePort(args), text)
+    },
+    // ---------- 立即运行 / 停止 ----------
+    'automation/run': async (args) => {
+      const automationId = requireAutomationId(args.automationId)
+      const automation = await store.get(automationId)
+      if (!automation) throw new Error(`自动化不存在：${automationId}`)
+      const provider = typeof args.provider === 'string' ? args.provider : undefined
+      const model = typeof args.model === 'string' ? args.model : undefined
+      return runnerService.run(automation, { provider, model })
+    },
+    'automation/runCancel': async (args) => {
+      const runId = requireString(args.runId, 'runId')
+      const cancelled = runnerService.cancel(runId)
+      return { ok: cancelled, cancelled }
     },
     // ---------- 执行历史（dasep_automation_run） ----------
     'automation/runList': async (args) => {

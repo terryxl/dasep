@@ -34,7 +34,7 @@ import {
     createMessageMetaStore,
 } from '@dasep-ai/storage'
 import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, logCatch, forgetSessionChatMode, forgetSessionFormRef, normalizeChatMode, setSessionChatMode, setSessionFormRef } from '@dasep-ai/common'
-import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
+import { readDesktopConfig } from '@dasep-ai/storage'
 
 export const name = 'dasep-meta'
 
@@ -266,7 +266,7 @@ export function resolveTranslateTarget(raw: unknown): string {
  */
 function currentTranslateTarget(): string {
     try {
-        return resolveTranslateTarget(readConfigFile(resolveConfigPath()).translateLang)
+        return resolveTranslateTarget(readDesktopConfig().translateLang)
     } catch (error) {
         // 读配置失败只是降级（回落英语），不该按业务错误记 —— 这是「读路径」上的预期兜底。
         log().warn('[dasep-meta] 读取翻译语言失败，按英语处理', {

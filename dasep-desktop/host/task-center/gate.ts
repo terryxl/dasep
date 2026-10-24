@@ -37,7 +37,7 @@ import { cpus } from 'node:os'
 import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { getDefaultLogger, errText, logCatch } from '@dasep-ai/common'
-import { patchConfigFile, readConfigFile, resolveConfigPath } from '../dasep-config-file.ts'
+import { patchDesktopConfig, readDesktopConfig, resolveDesktopConfigPath } from '@dasep-ai/storage'
 import { taskCenterFilePath, writeTextFile } from './paths.ts'
 
 /** 闸门文件版本。 */
@@ -165,7 +165,7 @@ function parseGateConfig(raw: unknown): GateConfig | null {
  *   代价：每次调用一次 `statSync`（微秒级；且只有 mtime 变了才真读盘）。
  */
 export function gateConfig(): GateConfig {
-  const path = resolveConfigPath()
+  const path = resolveDesktopConfigPath()
   let mtimeMs = 0
   try {
     mtimeMs = statSync(path).mtimeMs
@@ -176,7 +176,9 @@ export function gateConfig(): GateConfig {
   if (cfgCache !== undefined && cfgCache.mtimeMs === mtimeMs) return cfgCache.cfg
   const prev = cfgCache?.cfg
   const cfg =
-    mtimeMs === 0 ? DEFAULT_GATE_CONFIG : (parseGateConfig(readConfigFile(path).taskGate) ?? DEFAULT_GATE_CONFIG)
+    mtimeMs === 0
+      ? DEFAULT_GATE_CONFIG
+      : (parseGateConfig(readDesktopConfig(path).taskGate) ?? DEFAULT_GATE_CONFIG)
   cfgCache = { mtimeMs, cfg }
   if (prev !== undefined && (prev.enabled !== cfg.enabled || prev.limit !== cfg.limit)) {
     log().info('闸门配置热重载（config.yml 的 taskGate 变了）', {
@@ -563,12 +565,11 @@ export class Gate {
             ? clampLimit(input.limit)
             : current.limit
     const next: GateConfig = { enabled: input.enabled ?? current.enabled, limit }
-    const path = resolveConfigPath()
     try {
-      patchConfigFile(path, { taskGate: next })
+      patchDesktopConfig({ taskGate: next })
     } catch (error: unknown) {
       logCatch(log(), { file: 'dasep-desktop/host/task-center/gate.ts', fn: 'configure' }, error, {
-        path,
+        path: resolveDesktopConfigPath(),
         input,
       })
       throw error
@@ -580,7 +581,7 @@ export class Gate {
     this.persist()
     log().info('闸门配置已写入 config.yml', {
       where: 'gate.ts#configure',
-      fields: { path, enabled: next.enabled, limit: next.limit ?? 'auto' },
+      fields: { path: resolveDesktopConfigPath(), enabled: next.enabled, limit: next.limit ?? 'auto' },
     })
     return this.status()
   }

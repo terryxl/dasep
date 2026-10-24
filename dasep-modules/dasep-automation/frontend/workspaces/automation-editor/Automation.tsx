@@ -12,7 +12,7 @@ import {
   type AutomationItem,
 } from "./services/automation.data";
 import { getDefaultLogger } from "@dasep-ai/common";
-import { useAutomationRpc, type AutomationWire } from "./services/automation.rpc";
+import { useAutomationRpc, getModelSelection, type AutomationWire } from "./services/automation.rpc";
 
 const log = getDefaultLogger("dasep-ui.automation");
 
@@ -35,6 +35,7 @@ function wireToItem(w: AutomationWire): AutomationItem {
     frequency: w.frequency,
     validity: w.validity,
     enabled: w.enabled,
+    status: w.status,
     updated: formatUpdated(w.updatedAt),
     revision: w.revision,
   };
@@ -58,6 +59,8 @@ export default function Automation() {
   const [deleting, setDeleting] = useState<AutomationItem | null>(null);
   /** 执行历史弹窗：非空 = 打开该自动化的执行记录。 */
   const [history, setHistory] = useState<AutomationItem | null>(null);
+  /** 会话内「立即运行」中任务：automationId → runId（用于停止按钮）。 */
+  const [running, setRunning] = useState<ReadonlyMap<string, string>>(new Map());
 
   // 挂载时拉一次列表（取消竞态保护：卸载后不再 setState）
   useEffect(() => {
@@ -144,9 +147,65 @@ export default function Automation() {
     }
   };
 
-  /** 删除：确认框回调。 */
+  /** 立即运行：调 run（provider/model 与聊天历史翻译/摘要一致），记录 runId 以支持停止。 */
+  const runNow = async (item: AutomationItem) => {
+    try {
+      const sel = getModelSelection();
+      const run = await rpc.run({
+        automationId: item.id,
+        provider: sel?.provider,
+        model: sel?.model,
+      });
+      setRunning((prev) => new Map(prev).set(item.id, run.runId));
+      setItems((prev) =>
+        prev.map((it) => (it.id === item.id ? { ...it, status: "running", updated: "刚刚" } : it)),
+      );
+    } catch (err) {
+      log.error("立即运行失败", {
+        op: "run",
+        where: "pages/automation/Automation.tsx#runNow",
+        id: item.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  /** 停止：拿该条在跑的 runId → runCancel。 */
+  const stopRun = async (item: AutomationItem) => {
+    const runId = running.get(item.id);
+    if (!runId) return;
+    try {
+      await rpc.runCancel(runId);
+      setRunning((prev) => {
+        const next = new Map(prev);
+        next.delete(item.id);
+        return next;
+      });
+      setItems((prev) =>
+        prev.map((it) => (it.id === item.id ? { ...it, status: "idle", updated: "刚刚" } : it)),
+      );
+    } catch (err) {
+      log.error("停止运行失败", {
+        op: "runCancel",
+        where: "pages/automation/Automation.tsx#stopRun",
+        id: item.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  /** 删除：确认框回调。若该条正在执行，先停止本次运行，再删除。 */
   const removeItem = async (item: AutomationItem) => {
     try {
+      const runId = running.get(item.id);
+      if (runId) {
+        await rpc.runCancel(runId);
+        setRunning((prev) => {
+          const next = new Map(prev);
+          next.delete(item.id);
+          return next;
+        });
+      }
       await rpc.remove(item.id);
       setItems((prev) => prev.filter((it) => it.id !== item.id));
       setDeleting(null);
@@ -248,6 +307,17 @@ export default function Automation() {
                     className={styles.auHoverBtn}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (running.has(it.id) || it.status === "running") stopRun(it);
+                      else runNow(it);
+                    }}
+                  >
+                    {running.has(it.id) || it.status === "running" ? "停止" : "立即运行"}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.auHoverBtn}
+                    onClick={(e) => {
+                      e.stopPropagation();
                       toggle(it);
                     }}
                   >
@@ -293,7 +363,11 @@ export default function Automation() {
       {deleting !== null && (
         <ConfirmDialog
           title="删除自动化"
-          description={`确定删除「${deleting.name}」吗？删除后该条不再运行，此操作不可撤销。`}
+          description={
+            running.has(deleting.id) || deleting.status === "running"
+              ? `「${deleting.name}」正在执行。删除前将先停止本次运行，再移除该自动化，此操作不可撤销。`
+              : `确定删除「${deleting.name}」吗？删除后该条不再运行，此操作不可撤销。`
+          }
           confirmText="删除"
           danger
           onConfirm={() => {

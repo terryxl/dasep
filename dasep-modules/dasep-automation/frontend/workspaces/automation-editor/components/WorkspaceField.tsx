@@ -6,9 +6,20 @@ function baseName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
+/** 下拉里的一项（DSH 已登记 + 默认工作空间统一归一）。 */
+interface Row {
+  path: string;
+  label: string;
+  workspaceId: string;
+}
+
 /**
  * 选择工作空间（提示词下方）—— 控件 + 弹出列表。
- * 直接从 DSH 已登记工作空间里选，选中即记录目录路径。
+ *
+ * 列表来源 = DSH 已登记工作空间 + **设置·默认工作空间**（`config.yml` 的 defaultWorkspace，
+ * 经 useWorkspace().defaultPath 拿到）。默认工作空间可能未在 DSH 注册表登记过，但它是
+ * 「设置 → 默认工作空间」里配置的、创建自动化时应默认采用的目录——所以必须作为一项
+ * 展示，否则会出现「明明配了默认工作空间，这里却显示未选择 / 暂无工作空间」。
  */
 export default function WorkspaceField({
   value,
@@ -18,7 +29,7 @@ export default function WorkspaceField({
   value: string;
   onChange: (path: string) => void;
 }) {
-  const { workspaces } = useWorkspace();
+  const { workspaces, defaultPath, default: defaultWs } = useWorkspace();
   const ctlRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   // 下拉式（dir=down）+ 面板左缘贴胶囊左缘向右展开（align=left）：
@@ -30,8 +41,24 @@ export default function WorkspaceField({
     { dir: "down", align: "left" },
   );
 
-  const choosen = workspaces.find((w) => w.path === value);
-  const shown = choosen ? choosen.title || baseName(choosen.path) : "未选择工作空间";
+  // 合并默认工作空间（未登记则补为一项），保证它可见、可选、默认被选中。
+  const rows: Row[] = [];
+  if (defaultPath && !workspaces.some((w) => w.path === defaultPath)) {
+    rows.push({
+      path: defaultPath,
+      label: defaultWs?.name || baseName(defaultPath),
+      workspaceId: defaultWs?.workspaceId || "",
+    });
+  }
+  for (const w of workspaces) {
+    rows.push({ path: w.path, label: w.title || baseName(w.path), workspaceId: w.workspaceId });
+  }
+
+  // 选中项：匹配到 rows 用它；value 非空但不在 rows（如默认工作空间尚未登记）→ 按 value 显示目录名。
+  const choosen =
+    rows.find((r) => r.path === value) ??
+    (value ? { path: value, label: baseName(value), workspaceId: "" } : undefined);
+  const shown = choosen ? choosen.label : "未选择工作空间";
 
   return (
     <div className={styles.wsField}>
@@ -58,25 +85,24 @@ export default function WorkspaceField({
           role="listbox"
           aria-label="选择工作空间"
         >
-          {workspaces.length === 0 && (
-            <div className={styles.wsEmpty}>暂无工作空间，可在聊天窗「新建会话」处创建。</div>
+          {rows.length === 0 && (
+            <div className={styles.wsEmpty}>暂无工作空间，可在「设置 → 默认工作空间」处配置。</div>
           )}
-          {workspaces.map((w) => {
-            const label = w.title || baseName(w.path);
-            const sel = w.path === value;
+          {rows.map((r) => {
+            const sel = r.path === value;
             return (
               <div
-                key={w.workspaceId}
+                key={r.path}
                 className={styles.wsItem}
                 onClick={() => {
-                  onChange(w.path);
+                  onChange(r.path);
                   setOpen(false);
                 }}
               >
                 <span className={styles.wsItemIc}>{ICONS["folder"]}</span>
                 <span className={styles.wsItemMain}>
-                  <span className={styles.wsItemTitle}>{label}</span>
-                  <span className={styles.wsItemPath}>{w.path}</span>
+                  <span className={styles.wsItemTitle}>{r.label}</span>
+                  <span className={styles.wsItemPath}>{r.path}</span>
                 </span>
                 {sel && <span className={styles.wsCheck}>{ICONS["check"]}</span>}
               </div>

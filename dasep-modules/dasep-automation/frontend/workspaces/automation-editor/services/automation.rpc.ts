@@ -25,6 +25,11 @@ export const AUTOMATION_METHODS = {
   update: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/update`,
   setEnabled: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/setEnabled`,
   remove: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/remove`,
+  // 翻译：几句话 → AutomationInput（结构化抽取）
+  translate: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/translate`,
+  // 立即运行 / 停止
+  run: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/run`,
+  runCancel: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/runCancel`,
   // 执行历史（dasep_automation_run）
   runList: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/runList`,
   runGet: `${AUTOMATION_CHANNEL}/${AUTOMATION_NS}/runGet`,
@@ -102,6 +107,54 @@ export interface AutomationRunListArgs {
   limit?: number;
 }
 
+/** translate 入参：text + 模型（与聊天历史翻译/摘要一致，前端 getModelSelection 传入 provider/model）。 */
+export interface AutomationTranslateArgs {
+  text: string;
+  provider?: string;
+  model?: string;
+}
+
+/** translate 返回：ok=true 得到合法 AutomationCreateArgs；ok=false 可能带 kind/errors/draft 供预览微调。 */
+export interface TranslateResultWire {
+  ok: boolean;
+  value?: AutomationCreateArgs;
+  kind?: "model-unavailable" | "invalid-response";
+  errors?: string[];
+  draft?: AutomationCreateArgs;
+}
+
+/** run 入参：立即执行一条自动化。 */
+export interface AutomationRunArgs {
+  automationId: string;
+  provider?: string;
+  model?: string;
+}
+
+/** runCancel 返回。 */
+export interface RunCancelResultWire {
+  ok: boolean;
+  cancelled: boolean;
+}
+
+/**
+ * 读取「当前模型」选择（localStorage `dasep.currentModel`），与聊天历史翻译/摘要
+ * 用的 `dasep-desktop/src/store/modelStore.ts#getModelSelection` 同 key、同结构。
+ * 无选择或格式非法返回 null（走后端默认模型回落）。
+ */
+export function getModelSelection(): { provider: string; model: string } | null {
+  try {
+    const raw = globalThis.localStorage?.getItem("dasep.currentModel");
+    if (!raw) return null;
+    const value = JSON.parse(raw) as { provider?: unknown; model?: unknown };
+    if (typeof value.provider === "string" && typeof value.model === "string") {
+      return { provider: value.provider, model: value.model };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 自动化 RPC hook：每次挂载创建一个通用调用器（singleton），暴露模块方法组。
  * 调用失败抛 DshRpcError（code/message/details），由 UI 层 catch 呈现。
@@ -121,6 +174,14 @@ export function useAutomationRpc() {
         rpc.call<RpcAck>(AUTOMATION_METHODS.setEnabled, { args }),
       remove: (automationId: string) =>
         rpc.call<RpcAck>(AUTOMATION_METHODS.remove, { args: { automationId } }),
+      // ---------- 翻译：几句话 → AutomationInput ----------
+      translate: (args: AutomationTranslateArgs) =>
+        rpc.call<TranslateResultWire>(AUTOMATION_METHODS.translate, { args }),
+      // ---------- 立即运行 / 停止 ----------
+      run: (args: AutomationRunArgs) =>
+        rpc.call<AutomationRunWire>(AUTOMATION_METHODS.run, { args }),
+      runCancel: (runId: string) =>
+        rpc.call<RunCancelResultWire>(AUTOMATION_METHODS.runCancel, { args: { runId } }),
       // ---------- 执行历史 ----------
       runList: (args: AutomationRunListArgs) =>
         rpc.call<AutomationRunWire[]>(AUTOMATION_METHODS.runList, { args }),
