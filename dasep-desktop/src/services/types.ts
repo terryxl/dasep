@@ -152,6 +152,24 @@ export interface CommandDescriptor {
   }
 }
 
+/**
+ * dasep 命令注册表（`ctx.dasepCommands`，如 video-hub 三个 `/` 命令）的**元数据**。
+ *
+ * 与 vendor `commands/list` 的 CommandDescriptor 互补：多了中文 `label`（菜单里 `/` 后展示）、
+ * 去掉了 execute（只读展示，不传给 UI）。前端 `/` 面板把它与 vendor 命令合并显示。
+ */
+export interface DasepCommandMeta {
+  readonly name: string
+  /** 中文显示名（菜单里 `/` 后面展示它；选中后仍按 name 插入输入框）。 */
+  readonly label?: string
+  readonly group?: string
+  readonly pluginId?: string
+  readonly description: string
+  /** 命令的输入占位提示（`/视频下载 <视频地址 URL>` 的 `<视频地址 URL>`）。 */
+  readonly placeholder?: string
+  readonly mode?: 'action' | 'intercept'
+}
+
 /** `skills/list` 入参（vendor 侧为 `SkillListRequest`）。 */
 export interface SkillListRequest {
   readonly sessionId: string

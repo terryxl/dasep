@@ -32,6 +32,7 @@ MODULE_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 
 from helper.extract import extract_media, extract_meta  # noqa: E402
+from helper.asr import transcribe_file  # noqa: E402
 
 # URL → 平台名（按域名 / URL 特征推断；与 helper/platforms.json 的平台键一致）
 _PLATFORM_HOSTS: list[tuple[str, tuple[str, ...]]] = [
@@ -44,7 +45,7 @@ _PLATFORM_HOSTS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 # method → 默认产物子目录（用户约定：video-hub/<cmd>）
-_METHOD_DIR = {"extract": "video-download", "meta": "video-info"}
+_METHOD_DIR = {"extract": "video-download", "meta": "video-info", "local": "video-local", "image": "video-image"}
 
 # 响应信封里丢弃超过该阈值的字符串值（防 NDJSON 单行超 DSH 64KB body 上限）；
 # 大二进制（视频/音频/截图）只保留落盘路径，前端经路径拉取。
@@ -75,6 +76,121 @@ def _pick_out_dir(method: str, args: dict) -> str:
     return str(root / slug)
 
 
+def _pick_local_out_dir(args: dict) -> str:
+    """本地视频产物目录：<video-hub>/video-local/<文件名>_<路径hash8>。"""
+    path = (args.get("path") or "").strip()
+    name = re.sub(r"\W+", "_", pathlib.Path(path).stem) if path else "local"
+    h = hashlib.sha1(path.encode("utf-8")).hexdigest()[:8] if path else "x"
+    base = args.get("outDir") or str(MODULE_ROOT / "video-local")
+    return str(pathlib.Path(base) / f"{name}_{h}")
+
+
+def _local_video(args: dict, out_dir: str) -> dict:
+    """解析本地视频：直接读视频文件的音轨 → ASR 转写文字 + 带时间戳的分段。"""
+    path = (args.get("path") or "").strip()
+    if not path:
+        raise ValueError("[bad_request] 缺少本地视频路径 path")
+    p = pathlib.Path(path)
+    if not p.exists() or not p.is_file():
+        raise FileNotFoundError(f"[bad_request] 本地视频不存在: {path}")
+    out_dir_p = pathlib.Path(out_dir)
+    out_dir_p.mkdir(parents=True, exist_ok=True)
+    # transcribe_file 用 PyAV 直接解码视频音轨，无需单独提取音频文件；落盘 asr.json。
+    result = transcribe_file(
+        str(p),
+        out_dir_p,
+        model_size=args.get("model") or "base",
+        language=args.get("language") or "zh",
+    )
+    return {
+        "title": p.name,
+        "video": str(p),
+        "audio": str(p),
+        "transcript": result.get("text", ""),
+        "segments": result.get("segments", []),
+        "durationSec": result.get("duration_sec"),
+        "modelSize": result.get("model_size"),
+        "asrJson": result.get("_asr_json"),
+    }
+
+
+def _pick_image_out_dir(args: dict) -> str:
+    """多图 OCR 产物目录：<video-hub>/video-image/<首图名>_<hash8>。"""
+    raw = args.get("paths") or ""
+    first = ""
+    if isinstance(raw, str):
+        lines = [l.strip() for l in raw.splitlines() if l.strip()]
+        first = lines[0] if lines else ""
+    elif isinstance(raw, list):
+        first = str(raw[0]) if raw else ""
+    name = re.sub(r"\W+", "_", pathlib.Path(first).stem) if first else "images"
+    h = hashlib.sha1((first or "images").encode("utf-8")).hexdigest()[:8]
+    base = args.get("outDir") or str(MODULE_ROOT / "video-image")
+    return str(pathlib.Path(base) / f"{name}_{h}")
+
+
+def _ocr_image(path: str) -> list[dict]:
+    """用 RapidOCR（ONNX，中文好、轻量、兼容 py3.13）识别单张图片全部文字。
+    支持 dataURL（浏览器拖拽无本地路径时传入的内存图片内容）。"""
+    import base64 as _b64, os as _os, re as _re, tempfile as _tmp
+
+    from rapidocr_onnxruntime import RapidOCR
+
+    src: str = path
+    tmp = None
+    if isinstance(path, str) and path.startswith("data:"):
+        m = _re.match(r"data:[^;]*;base64,(.*)", path, _re.S)
+        if not m:
+            raise ValueError("非法 dataURL 图片")
+        raw = _b64.b64decode(m.group(1))
+        fd, tmp = _tmp.mkstemp(suffix=".png")
+        with _os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+        src = tmp
+    try:
+        engine = RapidOCR()
+        result, _ = engine(str(src))
+        if not result:
+            return []
+        return [{"text": str(line[1]), "score": round(float(line[2]), 4)} for line in result]
+    finally:
+        if tmp and _os.path.exists(tmp):
+            try:
+                _os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _run_images(args: dict, out_dir: str) -> dict:
+    """多图 OCR：读取多张本地图片，识别每张的全部文字（提取所有有用信息）。"""
+    raw = args.get("paths") or ""
+    if isinstance(raw, str):
+        paths = [p.strip() for p in raw.splitlines() if p.strip()]
+    else:
+        paths = [str(p) for p in (raw if isinstance(raw, list) else [])]
+    if not paths:
+        raise ValueError("[bad_request] 缺少图片路径 paths")
+    out_dir_p = pathlib.Path(out_dir)
+    out_dir_p.mkdir(parents=True, exist_ok=True)
+    images: list[dict] = []
+    for p in paths:
+        if not (p.startswith("data:") or pathlib.Path(p).exists()):
+            images.append({"path": p, "ok": False, "error": "文件不存在"})
+            continue
+        try:
+            lines = _ocr_image(p)
+            images.append({
+                "path": p,
+                "ok": True,
+                "text": "\n".join(l["text"] for l in lines),
+                "lines": lines,
+            })
+        except Exception as exc:
+            images.append({"path": p, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+    text = "\n\n".join(img.get("text", "") for img in images if img.get("ok"))
+    return {"title": "图片分析", "images": images, "transcript": text}
+
+
 def _compact(value, _depth: int = 0) -> object:
     """递归丢弃超大字符串值，保留结构（元数据 / 路径 / 文本 / 数字）。"""
     if isinstance(value, str):
@@ -87,6 +203,42 @@ def _compact(value, _depth: int = 0) -> object:
 
 
 def _run(method: str, args: dict) -> dict:
+    # 本地视频：无需 URL/平台，直接读文件做音轨转写与分段；单独落盘 result.json。
+    if method == "local":
+        out_dir = _pick_local_out_dir(args)
+        data = _local_video(args, out_dir)
+        out_dir_p = pathlib.Path(out_dir)
+        out_dir_p.mkdir(parents=True, exist_ok=True)
+        data.setdefault("_meta", {})
+        data["_meta"]["platform"] = "local"
+        data["_meta"]["outDir"] = str(out_dir_p)
+        data["_meta"]["kind"] = "local"
+        data["_meta"]["createdAt"] = int(time.time() * 1000)
+        data["_meta"]["url"] = args.get("path") or ""
+        result_file = out_dir_p / "result.json"
+        with open(result_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        data["_meta"]["resultFile"] = str(result_file)
+        return {"ok": True, "value": _compact(data)}
+
+    # 多图 OCR：读取多张本地图片 → 识别全部文字（提取所有有用信息）。
+    if method == "image":
+        out_dir = _pick_image_out_dir(args)
+        data = _run_images(args, out_dir)
+        out_dir_p = pathlib.Path(out_dir)
+        out_dir_p.mkdir(parents=True, exist_ok=True)
+        data.setdefault("_meta", {})
+        data["_meta"]["platform"] = "local"
+        data["_meta"]["outDir"] = str(out_dir_p)
+        data["_meta"]["kind"] = "image"
+        data["_meta"]["createdAt"] = int(time.time() * 1000)
+        data["_meta"]["url"] = (args.get("paths") or "") if isinstance(args.get("paths"), str) else (args.get("paths") or [])
+        result_file = out_dir_p / "result.json"
+        with open(result_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        data["_meta"]["resultFile"] = str(result_file)
+        return {"ok": True, "value": _compact(data)}
+
     url = args.get("url") or ""
     if not url:
         return {"ok": False, "error": {"code": "[bad_request]", "message": "缺少 url 参数"}}

@@ -6,19 +6,12 @@
  *   - video/get     → 详情（读某子目录的 result.json）
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import type { ModuleRpcHandler } from '@dasep-ai/core'
 import { callSidecar } from './sidecar.js'
+import { resolveWorkDir, workDirFor, KIND_DIRS } from './workdir.js'
 
 export const VIDEO_CHANNEL = 'dasep-video-hub'
-
-// backend/dist → video-hub/
-const HERE = dirname(fileURLToPath(import.meta.url))
-const MODULE_ROOT = join(HERE, '..', '..')
-
-/** 结果目录名（与 main.py _METHOD_DIR 一致）。 */
-const KIND_DIRS: Record<string, string> = { extract: 'video-download', meta: 'video-info' }
 
 interface HistoryEntry {
   dir: string
@@ -30,8 +23,9 @@ interface HistoryEntry {
 }
 
 /** 扫描某结果目录（kind: extract|meta）下各 URL 子目录的 result.json，倒序返回轻量条目。 */
-function listResults(kind: string): HistoryEntry[] {
-  const base = join(MODULE_ROOT, KIND_DIRS[kind] ?? kind)
+function listResults(kind: string, workDir?: string): HistoryEntry[] {
+  const root = resolveWorkDir(workDir ? { workDir } : undefined)
+  const base = join(root, KIND_DIRS[kind] ?? kind)
   if (!existsSync(base)) return []
   const entries: HistoryEntry[] = []
   for (const d of readdirSync(base, { withFileTypes: true })) {
@@ -57,8 +51,9 @@ function listResults(kind: string): HistoryEntry[] {
 }
 
 /** 读某结果目录（dir 形如 video-download/<slug>）的完整 result.json。 */
-function getResult(dir: string): { ok: boolean; value?: unknown; error?: { code: string; message: string } } {
-  const rf = join(MODULE_ROOT, dir, 'result.json')
+function getResult(dir: string, workDir?: string): { ok: boolean; value?: unknown; error?: { code: string; message: string } } {
+  const root = resolveWorkDir(workDir ? { workDir } : undefined)
+  const rf = join(root, dir, 'result.json')
   if (!existsSync(rf)) return { ok: false, error: { code: '[not_found]', message: `结果不存在：${dir}` } }
   try {
     return { ok: true, value: JSON.parse(readFileSync(rf, 'utf8')) }
@@ -69,9 +64,11 @@ function getResult(dir: string): { ok: boolean; value?: unknown; error?: { code:
 
 export function videoChannelMethods(): Record<string, ModuleRpcHandler> {
   return {
-    'video/extract': async (args) => callSidecar('extract', (args ?? {}) as Record<string, unknown>),
-    'video/meta': async (args) => callSidecar('meta', (args ?? {}) as Record<string, unknown>),
-    'video/list': async (args) => listResults(String((args as Record<string, unknown>)?.kind ?? 'extract')),
-    'video/get': async (args) => getResult(String((args as Record<string, unknown>)?.dir ?? '')),
+    'video/extract': async (args) => callSidecar('extract', { ...(args ?? {}), outDir: workDirFor('extract', args as { workDir?: string }) } as Record<string, unknown>),
+    'video/meta': async (args) => callSidecar('meta', { ...(args ?? {}), outDir: workDirFor('meta', args as { workDir?: string }) } as Record<string, unknown>),
+    'video/local': async (args) => callSidecar('local', { ...(args ?? {}), outDir: workDirFor('local', args as { workDir?: string }) } as Record<string, unknown>),
+    'video/image': async (args) => callSidecar('image', { ...(args ?? {}), outDir: workDirFor('image', args as { workDir?: string }) } as Record<string, unknown>),
+    'video/list': async (args) => listResults(String((args as Record<string, unknown>)?.kind ?? 'extract'), (args as Record<string, unknown>)?.workDir as string | undefined),
+    'video/get': async (args) => getResult(String((args as Record<string, unknown>)?.dir ?? ''), (args as Record<string, unknown>)?.workDir as string | undefined),
   }
 }

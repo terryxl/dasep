@@ -21,7 +21,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRpcClient, type RpcClient } from '../services/client.ts'
-import type { CommandDescriptor, SkillEntry } from '../services/types.ts'
+import type { CommandDescriptor, DasepCommandMeta, SkillEntry } from '../services/types.ts'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 
@@ -82,7 +82,10 @@ export interface SlashGroup {
 export interface SlashCatalog {
   /** 这批命令/技能挂在哪个会话上（= `commands/list` 的 agentId）。 */
   readonly agentId: string
+  /** vendor 命令（DSH 官方 `commands/list`）。 */
   readonly commands: readonly CommandDescriptor[]
+  /** dasep 命令（`ctx.dasepCommands`，如 video-hub 的 `/视频下载`）；经 dasep-tools `commands/list` 取。 */
+  readonly dasepCommands: readonly DasepCommandMeta[]
   readonly skills: readonly SkillEntry[]
   /** `skills/list` 单独失败时的原因；命令照常可用。 */
   readonly skillsError: string | null
@@ -137,10 +140,10 @@ function resolveAgentId(): Promise<string> {
   return request
 }
 
-/** 拉一次目录：命令必成功，技能失败只降级（不拖垮整个菜单）。 */
+/** 拉一次目录：命令必成功，技能失败只降级（不拖垮整个菜单）；dasep 命令失败同样降级。 */
 async function fetchCatalog(): Promise<SlashCatalog> {
   const id = await resolveAgentId()
-  const [commands, skills] = await Promise.all([
+  const [commands, skills, dasepCommands] = await Promise.all([
     client.listCommands(id),
     client.listSkills(id).then(
       (value) => ({ value, error: null as string | null }),
@@ -149,8 +152,16 @@ async function fetchCatalog(): Promise<SlashCatalog> {
         return { value: [] as readonly SkillEntry[], error: errorText(error) }
       },
     ),
+    client.listDasepCommands().then(
+      (value) => value,
+      (error: unknown) => {
+        // dasep 命令取不到只降级（vendor 命令仍可用），不拖垮整个 `/` 菜单。
+        log.warn('加载 dasep 命令失败（仅降级）', { op: 'read', where: 'hooks/useSlashCommands.ts#fetchCatalog', fields: errorFields(error) })
+        return [] as readonly DasepCommandMeta[]
+      },
+    ),
   ])
-  return { agentId: id, commands, skills: skills.value, skillsError: skills.error }
+  return { agentId: id, commands, dasepCommands, skills: skills.value, skillsError: skills.error }
 }
 
 function loadCatalog(force: boolean): Promise<SlashCatalog> {
@@ -250,17 +261,32 @@ export function useSlashCommands(active = true): UseSlashCommands {
         })),
       })
     }
-    if (catalog.commands.length > 0) {
-      out.push({
-        kind: 'command',
-        title: '命令',
-        items: catalog.commands.map((command) => ({
+    if (catalog.commands.length > 0 || catalog.dasepCommands.length > 0) {
+      // vendor 命令在前、dasep 命令在后，按 name 去重（同名以 vendor 优先）。
+      const seen = new Set<string>()
+      const items: SlashItem[] = []
+      for (const command of catalog.commands) {
+        if (seen.has(command.name)) continue
+        seen.add(command.name)
+        items.push({
           kind: 'command',
           name: command.name,
           description: command.description,
           ...(command.input === undefined ? {} : { hint: command.input.hint }),
-        })),
-      })
+        })
+      }
+      for (const command of catalog.dasepCommands) {
+        if (seen.has(command.name)) continue
+        seen.add(command.name)
+        items.push({
+          kind: 'command',
+          name: command.name,
+          description: command.description,
+          ...(command.label ? { label: command.label } : {}),
+          ...(command.placeholder ? { hint: command.placeholder } : {}),
+        })
+      }
+      out.push({ kind: 'command', title: '命令', items })
     }
     return out
   }, [catalog])

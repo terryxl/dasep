@@ -28,7 +28,7 @@
  */
 
 import { createDasepToolsController } from '@dasep-ai/core'
-import { DASEP_TOOLS_CHANNEL, getDefaultLogger, logCatch, type DshToolsRequestEnvelope, type DshToolsResponseEnvelope } from '@dasep-ai/common'
+import { DASEP_TOOLS_CHANNEL, getDefaultLogger, logCatch, type DasepCommandService, type DshToolsRequestEnvelope, type DshToolsResponseEnvelope } from '@dasep-ai/common'
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from '../src/services/stat-local-file.ts'
 import { stat } from 'node:fs/promises'
 import { getApprovalTaskStore } from './dasep-approval-store.ts'
@@ -62,10 +62,35 @@ const log = () => getDefaultLogger('dasep-tools')
  *
  * 第二步业务审批架构迁移：原 `table/query` 本地方法已随业务取数内核迁入
  * `dasep-business/backend`（前端改走模块 RPC `dasep-business/business/tableQuery`），
- * 这里只保留桌面壳 UI 自有能力（fs/statLocalFile）。
+ * 这里只保留桌面壳 UI 自有能力（fs/statLocalFile、commands/list）。
  * -------------------------------------------------------------------------- */
 
+/**
+ * DSH 进程的 dasep 命令注册表（`ctx.dasepCommands`，dasep-commands-dsh provide）。
+ * 在 apply 里惰性取用：给前端 `/` 面板的 `commands/list` 提供 video-hub 等模块命令。
+ * 单 DSH 进程单实例；DSH 重新启动时重新赋值。
+ */
+let dasepCommandsGetter: (() => DasepCommandService | undefined) | undefined = undefined
+
 const LOCAL_METHODS: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {
+  /**
+   * `commands/list`：列出 dasep 命令注册表里全部命令（**不含 execute 函数**，只回元数据）。
+   *
+   * 前端 `/` 面板默认只读 vendor `commands/list`（DSH 官方命令），看不到注册在
+   * `ctx.dasepCommands` 的模块命令（如 video-hub 的 `/视频下载 /视频信息 /视频摘要`）。
+   * 本方法供前端 useSlashCommands 合并显示：命令功能本就由 dasep-input-gate 的 `/` 分发
+   * 处理，这里只是把命令**元数据**暴露给 UI 面板。
+   */
+  'commands/list': async () =>
+    (dasepCommandsGetter?.()?.list() ?? []).map((d) => ({
+      name: d.name,
+      label: d.label,
+      group: d.group ?? 'DASEP',
+      pluginId: d.pluginId,
+      description: d.description,
+      placeholder: d.placeholder,
+      mode: d.mode,
+    })),
   /**
    * `fs/statLocalFile`：stat 一个本地文件（**不读内容**）。
    *
@@ -128,12 +153,24 @@ export function apply(ctx: unknown, config: Config = {}): void {
       /** 鉴权裁决：403 = Host/Origin 栅栏拒绝；401 = 无有效浏览器 cookie；undefined = 放行。 */
       requestRejection(request: unknown): 401 | 403 | undefined
     }
+    get?: (name: string, strict?: boolean) => unknown
   }
   const dasepWebServer = c.webServer
   const dasepConnection = c.connection
   const configDir = config.configDir ?? (typeof process.env.DASEP_CONFIG_DIR === 'string' ? process.env.DASEP_CONFIG_DIR : undefined)
   // 业务审核单 DAO 惰性取用（dasep-approval-store 可能尚未就绪；ticket-list 调用时再取）
   const tools = createDasepToolsController({ configDir, getApprovalTaskStore })
+  // 惰性 get：patch 顺序里 dasep-tools 在 dasep-commands-dsh **之前**，apply 此刻命令服务
+  // 尚未装配；改为「每次调用时动态取」，保证 `/` 面板拉取时能拿到 video-hub 等命令。
+  const self = c as unknown as { get?: (name: string, strict?: boolean) => unknown }
+  dasepCommandsGetter = () => {
+    if (typeof self.get !== 'function') return undefined
+    try {
+      return self.get.call(c, 'dasepCommands') as DasepCommandService | undefined
+    } catch {
+      return undefined
+    }
+  }
 
   c.effect(() => dasepWebServer.register({
     kind: 'prefix',

@@ -42,6 +42,8 @@ frontend:
     - { id: biz.pre-audit,    caption: 单据预审,     module: business }
     - { id: biz.process,      caption: 流程治理,     module: business }
   # 业务入口由顶部导航（registry.workspaces() 的 biz.*）承载，不再注册侧栏 left 菜单（biz.menu 已删）。
+# 产物工作目录（仅当前模块，kind 同级顶层键）。设置了直接用；未设置则默认在程序安装根目录下创建 <模块名> 文件夹。
+workplace: ""
 presets:
   default: true
   submodules:

@@ -115,21 +115,29 @@ def prepare_page(page: Page, viewport: tuple[int, int] | None = None) -> None:
 # 抽取视频结构化元数据（点赞/评论/收藏/转发/发布时间/封面/作者/团购等字段）。
 _FETCH_AWEME_META_JS = r"""
 (async () => {
-  const id = (location.pathname.match(/\/video\/(\d+)/) || [])[1] || '';
+  const id = (location.pathname.match(/\/video\/(\d+)/) || [])[1]
+    || new URLSearchParams(location.search).get('modal_id')
+    || '';
   let detail = null;
 
-  // 1) 深搜页面全局对象里的 aweme_detail（有 aweme_id + statistics 的对象）
+  // 1) 深搜页面全局对象里的 aweme_detail（有 aweme_id + statistics 的对象）。
+  //    精选页（/jingxuan?modal_id=…）列表里可能含多个视频，优先精确匹配目标 aweme_id。
   const found = [];
+  let exact = null;
   const deep = (node) => {
     if (!node || typeof node !== 'object') return;
-    if (node.aweme_id && node.statistics) found.push(node);
+    if (node.aweme_id && node.statistics) {
+      if (id && String(node.aweme_id) === id) exact = node;
+      else found.push(node);
+    }
     for (const k in node) {
       try { if (node[k] && typeof node[k] === 'object') deep(node[k]); } catch (e) {}
     }
   };
   try { deep(window.__INITIAL_STATE__, found); } catch (e) {}
   try { if (window._ROUTER_DATA) deep(window._ROUTER_DATA, found); } catch (e) {}
-  if (found.length) detail = found[0];
+  if (exact) detail = exact;
+  else if (found.length) detail = found[0];
 
   // 2) 页面里没有就调 detail 接口（偶发失败，重试几次）
   if (!detail && id) {
@@ -215,7 +223,9 @@ def fetch_meta_page(page: Page) -> dict[str, Any] | None:
 # 用 comment list 接口取视频评论（取前 count 条，含置顶 is_top / 点赞数 / 回复数）。
 _FETCH_COMMENTS_JS = r"""
 (async () => {
-  const id = (location.pathname.match(/\/video\/(\d+)/) || [])[1] || '';
+  const id = (location.pathname.match(/\/video\/(\d+)/) || [])[1]
+    || new URLSearchParams(location.search).get('modal_id')
+    || '';
   if (!id) return {ok:false, reason:'no video id'};
   try {
     const u = '/aweme/v1/web/comment/list/?aweme_id=' + id +

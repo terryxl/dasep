@@ -11,6 +11,8 @@ export const VIDEO_CHANNEL = 'dasep-video-hub' as const
 const M = {
   extract: `${VIDEO_CHANNEL}/video/extract`,
   meta: `${VIDEO_CHANNEL}/video/meta`,
+  local: `${VIDEO_CHANNEL}/video/local`,
+  image: `${VIDEO_CHANNEL}/video/image`,
   list: `${VIDEO_CHANNEL}/video/list`,
   get: `${VIDEO_CHANNEL}/video/get`,
 } as const
@@ -25,7 +27,7 @@ export interface VideoResult {
 /** 历史列表轻量条目（backend HistoryEntry 对齐）。 */
 export interface VideoHistoryEntry {
   dir: string
-  kind: 'extract' | 'meta'
+  kind: 'extract' | 'meta' | 'local' | 'image'
   url: string
   title: string
   platform: string
@@ -39,7 +41,10 @@ export function useVideoRpc() {
     () => ({
       extract: (url: string) => rpc.call<VideoResult>(M.extract, { args: { url } }),
       meta: (url: string) => rpc.call<VideoResult>(M.meta, { args: { url } }),
-      list: (kind: 'extract' | 'meta') => rpc.call<VideoHistoryEntry[]>(M.list, { args: { kind } }),
+      local: (path: string, opts?: { model?: string; language?: string }) =>
+        rpc.call<VideoResult>(M.local, { args: { path, ...(opts ?? {}) } }),
+      image: (paths: string[]) => rpc.call<VideoResult>(M.image, { args: { paths } }),
+      list: (kind: 'extract' | 'meta' | 'local' | 'image') => rpc.call<VideoHistoryEntry[]>(M.list, { args: { kind } }),
       get: (dir: string) => rpc.call<VideoResult>(M.get, { args: { dir } }),
     }),
     [rpc],

@@ -48,6 +48,7 @@ const BUSINESS_APPROVAL_TICKET_RESPOND_METHOD = `${BUSINESS_APPROVAL_CHANNEL}/ti
 // 任务中心线上契约（与 host/task-center/dasep-job-bridge.ts 字符串镜像，见 types.ts 末段）。
 import type {
   CloudLinkStatus,
+  DasepCommandMeta,
   TaskFollowValue,
   TaskGateAcquireValue,
   TaskGateConfigInput,
@@ -270,6 +271,12 @@ export interface DshClient {
    * @param agentId - 会话 id（即 `sessionId`）。
    */
   listCommands(agentId: string): Promise<readonly CommandDescriptor[]>
+  /**
+   * 列出 dasep 命令注册表（`ctx.dasepCommands`）的命令元数据（video-hub 等模块命令）。
+   * 与 vendor `commands/list` 互补：前端 `/` 面板把它合并进目录（命令功能本就由
+   * dasep-input-gate 的 `/` 分发处理，这里只补 UI 展示数据）。
+   */
+  listDasepCommands(): Promise<readonly DasepCommandMeta[]>
   /**
    * 直接执行一个已注册 slash 命令（`commands/execute`，agent-scoped），
    * **不把命令文本发给模型**。用于 UI 控件（如权限档位切换 `/permission <preset>`）
@@ -684,6 +691,8 @@ export function createDshClient(
       caller.call<SessionListValue>(`${CHANNEL}/list`, { args: { _request: {} } }).then((value) => value.items),
     listCommands: (agentId: string) =>
       caller.call<readonly CommandDescriptor[]>(`${COMMANDS_CHANNEL}/list`, { args: { agentId } }),
+    listDasepCommands: () =>
+      caller.call<readonly DasepCommandMeta[]>(`${DASEP_TOOLS_CHANNEL}/commands/list`, { args: {} }),
     // 直接执行 slash 命令（不发模型）：submittedAttachments 固定空数组（见
     // vendor commands remote-client 签名 execute(agentId, line, submittedAttachments, signal?)）。
     executeCommand: (agentId: string, line: string) =>

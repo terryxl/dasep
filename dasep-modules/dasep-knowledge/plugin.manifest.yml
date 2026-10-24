@@ -38,5 +38,7 @@ frontend:
     - { id: kb.search, caption: 资料库, module: knowledge }
   views:
     - { id: kb.menu, title: 资料库, position: left }
+# 产物工作目录（仅当前模块，kind 同级顶层键）。设置了直接用；未设置则默认在程序安装根目录下创建 <模块名> 文件夹。
+workplace: ""
 presets:
   default: true
