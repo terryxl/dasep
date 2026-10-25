@@ -251,6 +251,24 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
         ])
         .setup(|app| {
             desktop::setup(app)?;
+            // 窗口 visible=false 启动（tauri.conf.json）：前端首帧渲染好后调 show()。
+            // 这里加兜底：4s 内前端没起来（页面加载失败 / JS 崩溃）就强制显示，
+            // 避免「启动后窗口永远不出现」。前端先 show 时本兜底自动变成空操作。
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                if let Some(win) = handle.get_webview_window("main") {
+                    match win.is_visible() {
+                        Ok(false) => {
+                            eprintln!("[boot] 前端 4s 未触发显示，兜底 show 主窗口");
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                        Ok(true) => {} // 前端已显示，无需处理
+                        Err(e) => eprintln!("[boot] is_visible 查询失败（跳过兜底显示）：{e}"),
+                    }
+                }
+            });
             Ok(())
         })
         .on_window_event(desktop::on_window_event)

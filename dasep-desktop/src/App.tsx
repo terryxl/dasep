@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import type { ComponentType } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type Workspace, getDefaultLogger } from '@dasep-ai/common';
 import { createApp, registry, loadModuleBundles } from "./engine";
 import { getFrontendConfig } from "./engine/frontendConfig";
@@ -97,6 +98,25 @@ export default function App() {
   useEffect(() => {
     setActiveSession(session);
   }, [session]);
+
+  // 启动收尾（首帧渲染完成后触发一次）：
+  //   1. 显示主窗口 —— tauri.conf.json 里 visible=false，等首帧就绪再 show，
+  //      消灭「WebView2 默认白底 → 主题色」的启动白闪；纯浏览器 dev 下 show 会抛错，吞掉即可。
+  //   2. 淡出并移除 index.html 的静态启动屏 #boot（装配期间它一直盖在最上层，
+  //      取代原来黑底「正在加载功能模块…」的过渡）。
+  // Rust 侧另有 4s 兜底 show（lib.rs#setup），前端正常时它自动空操作。
+  useEffect(() => {
+    if (!assembled) return;
+    void getCurrentWindow()
+      .show()
+      .then(() => getCurrentWindow().setFocus())
+      .catch(() => { /* 非 Tauri 环境（纯浏览器 dev）忽略 */ });
+    const boot = document.getElementById("boot");
+    if (boot) {
+      boot.classList.add("boot-hide");
+      window.setTimeout(() => boot.remove(), 300);
+    }
+  }, [assembled]);
 
   // 主视图切换：进入任意页面都落日志（含从聊天离开/进入，带当前会话）。
   useEffect(() => {
