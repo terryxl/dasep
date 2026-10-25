@@ -44,7 +44,7 @@ export interface AutomationWire {
   name: string;
   prompt: string;
   workspace: string;
-  frequency: Frequency;
+  frequency: Frequency | null;
   validity: Validity;
   enabled: boolean;
   status: "idle" | "running" | "error";
@@ -57,19 +57,23 @@ export interface AutomationWire {
   updatedAt: number;
 }
 
-/** create 入参（对齐 backend AutomationCreateArgs）。 */
+/** create 入参（对齐 backend AutomationCreateArgs；未设置频率传 null，默认创建后停止）。 */
 export interface AutomationCreateArgs {
   name: string;
   prompt: string;
   workspace: string;
-  frequency: Frequency;
+  frequency: Frequency | null;
   validity: Validity;
+  /** 是否创建后直接开启；仅已有频率时传 true（否则保持停止等模型回填）。 */
+  enabled?: boolean;
 }
 
 /** update 入参（对齐 backend AutomationUpdateArgs；patch 只含可更新字段）。 */
 export interface AutomationUpdateArgs {
   automationId: string;
-  patch: Partial<Pick<AutomationCreateArgs, "name" | "prompt" | "workspace" | "frequency" | "validity">>;
+  patch: Partial<
+    Pick<AutomationCreateArgs, "name" | "prompt" | "workspace" | "frequency" | "validity" | "enabled">
+  >;
   expectedRevision: number;
 }
 
@@ -114,11 +118,13 @@ export interface AutomationTranslateArgs {
   model?: string;
 }
 
-/** translate 返回：ok=true 得到合法 AutomationCreateArgs；ok=false 可能带 kind/errors/draft 供预览微调。 */
+/** translate 返回：ok=true 得到合法 AutomationCreateArgs；ok=false 可能带 kind/error/draft 供预览微调。 */
 export interface TranslateResultWire {
   ok: boolean;
   value?: AutomationCreateArgs;
   kind?: "model-unavailable" | "invalid-response";
+  /** 后端真实错误文案（model-unavailable 时为「模型调用失败：…」等，UI 需展示便于排查）。 */
+  error?: string;
   errors?: string[];
   draft?: AutomationCreateArgs;
 }

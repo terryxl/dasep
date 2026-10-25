@@ -26,9 +26,12 @@ const numberOpts = (n: number, suffix: string) =>
 export default function FrequencyField({
   value,
   onChange,
+  unset = false,
 }: {
   value: Frequency;
   onChange: (v: Frequency) => void;
+  /** true = 创建态尚未设置（控件显示「未设置」，不展示占位默认值）。 */
+  unset?: boolean;
 }) {
   const ctlRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -51,7 +54,7 @@ export default function FrequencyField({
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className={styles.afCtlText}>{describeFrequency(value)}</span>
+        <span className={styles.afCtlText}>{unset ? "未设置" : describeFrequency(value)}</span>
         {ICONS["down"]}
       </button>
 
@@ -222,10 +225,15 @@ export default function FrequencyField({
                   <input
                     className={styles.afNum}
                     inputMode="numeric"
-                    value={value.intervalHours}
-                    onChange={(e) => patch({ intervalHours: e.target.value.replace(/\D/g, "") })}
+                    value={Math.max(1, Math.round((parseFloat(value.intervalHours || "0") || 0) * 60))}
+                    onChange={(e) => {
+                      const mins = parseInt(e.target.value.replace(/\D/g, ""), 10);
+                      if (!Number.isFinite(mins) || mins <= 0) return;
+                      // 分钟 → 小时（后端契约 intervalHours 存小时数）
+                      patch({ intervalHours: (mins / 60).toString() });
+                    }}
                   />
-                  <span className={styles.afStepperUnit}>小时执行 1 次</span>
+                  <span className={styles.afStepperUnit}>分钟执行 1 次</span>
                 </div>
               </div>
             </>

@@ -60,11 +60,13 @@ export interface LlmNarrow {
      * 按 provider/model 解析一次调用；返回绑定本次注册的流入口。
      * @param config - 仅 provider/model 必需；其它（maxTokens 等）可省略。
      */
-    prepareCall(config: { provider: string; model: string }): Promise<{
+    prepareCall(config: { provider: string; model: string; maxTokens?: number }): Promise<{
         stream(options: {
             provider: string
             model: string
+            system?: string
             messages: readonly unknown[]
+            maxTokens?: number
             signal?: AbortSignal
         }): AsyncIterable<LlmStreamChunk>
     }>
@@ -96,11 +98,38 @@ export function createLlmModelPort(
                 return { ok: false, error: '未配置可用的 LLM 模型' }
             }
             try {
-                const prepared = await llm.prepareCall({ provider: route.provider, model: route.model })
+                // 与 dasep-meta 翻译同构：system 提为顶层字段、user 用 content 数组、给 maxTokens。
+                // ⚠️ 关键：上游 buildAutomationTranslateMessages 把 few-shot 示例塞进了
+                // `role:'assistant'` 消息（system→assistant→user），intern-s1 等模型对
+                // 「assistant 开头/夹在中间」的消息序列返回空流。这里把 assistant 内容并入
+                // system（few-shot 是提示不是真实历史），最终只有 user 消息——与翻译/摘要一致。
+                const first = messages[0]
+                const systemParts: string[] = []
+                let rest = messages
+                if (first?.role === 'system') {
+                    systemParts.push(String(first.content))
+                    rest = rest.slice(1)
+                }
+                const assistantParts = rest.filter((m) => m.role === 'assistant').map((m) => String(m.content))
+                const userMsgs = rest.filter((m) => m.role === 'user')
+                if (userMsgs.length === 0) {
+                    return { ok: false, error: '请求消息缺少 user 消息' }
+                }
+                const system = [...systemParts, ...assistantParts].join('\n\n')
+                const conv = userMsgs.map((m) => ({ role: 'user', content: [{ type: 'text', text: String(m.content) }] }))
+                const prepared = await llm.prepareCall({
+                    provider: route.provider,
+                    model: route.model,
+                    // prepareCall 冻结 config 快照，dispatch 时 options 必须与之逐字段一致
+                    // （callConfigEquals 比较 maxTokens 等字段）——这里先定死，stream 同值。
+                    maxTokens: 4096,
+                })
                 const stream = prepared.stream({
                     provider: route.provider,
                     model: route.model,
-                    messages: messages as readonly unknown[],
+                    ...(system === '' ? {} : { system }),
+                    messages: conv as readonly unknown[],
+                    maxTokens: 4096,
                 })
                 let text = ''
                 for await (const chunk of stream) {

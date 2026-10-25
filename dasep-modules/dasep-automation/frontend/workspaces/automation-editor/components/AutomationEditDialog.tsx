@@ -3,7 +3,7 @@ import { Overlay, ICONS, useWorkspace } from "@dasep-ai/component";
 import FrequencyField from "./FrequencyField";
 import ValidityField from "./ValidityField";
 import WorkspaceField from "./WorkspaceField";
-import { useAutomationRpc, getModelSelection } from "../services/automation.rpc";
+import { useAutomationRpc } from "../services/automation.rpc";
 import {
   DEFAULT_FREQUENCY,
   DEFAULT_VALIDITY,
@@ -26,7 +26,10 @@ export default function AutomationEditDialog({
 }: {
   /** null = 创建；有值 = 编辑该条。 */
   initial: AutomationItem | null;
-  onSubmit: (form: AutomationForm) => void;
+  /**
+   * 提交表单。meta 标记创建态下频率/有效期是否被用户动过（没动 → 保存时由模型生成）。
+   */
+  onSubmit: (form: AutomationForm, meta: { frequencyTouched: boolean; validityTouched: boolean }) => void;
   onClose: () => void;
 }) {
   // 创建工作空间默认落「设置·通用」的默认工作空间；编辑沿用原值
@@ -42,7 +45,14 @@ export default function AutomationEditDialog({
   const [frequency, setFrequency] = useState(
     initial?.frequency ?? DEFAULT_FREQUENCY,
   );
+  /**
+   * 用户是否设置过执行频率：编辑态沿用任务已有频率（视为已设置）；
+   * 创建态默认 false —— 没动过的话，保存时由模型生成频率。
+   */
+  const [frequencyTouched, setFrequencyTouched] = useState(initial !== null);
   const [validity, setValidity] = useState(initial?.validity ?? DEFAULT_VALIDITY);
+  /** 同上：有效期是否用户设置过（创建态没动 → 保存时由模型生成）。 */
+  const [validityTouched, setValidityTouched] = useState(initial !== null);
 
   // 默认工作空间异步到位后回填（仅创建态、且用户没手动改过工作空间）。
   useEffect(() => {
@@ -50,53 +60,6 @@ export default function AutomationEditDialog({
       setWorkspace(defaultPath);
     }
   }, [defaultPath, initial, workspaceTouched]);
-
-  /** 「用一句话生成配置」：translate（provider/model 与聊天历史翻译/摘要一致）→ 回填表单。 */
-  const [generating, setGenerating] = useState(false);
-  const [genMsg, setGenMsg] = useState<string | null>(null);
-
-  const generateFromPrompt = async () => {
-    if (prompt.trim() === "") return;
-    setGenerating(true);
-    setGenMsg(null);
-    try {
-      const sel = getModelSelection();
-      const res = await rpc.translate({
-        text: prompt.trim(),
-        provider: sel?.provider,
-        model: sel?.model,
-      });
-      if (res.ok && res.value) {
-        const v = res.value;
-        setName(v.name);
-        setPrompt(v.prompt || prompt);
-        if (v.workspace) setWorkspace(v.workspace);
-        setFrequency(v.frequency);
-        setValidity(v.validity);
-        setGenMsg("已生成配置，请核对后保存");
-      } else if (res.draft) {
-        const d = res.draft;
-        if (d.name) setName(d.name);
-        if (d.prompt) setPrompt(d.prompt);
-        if (d.workspace) setWorkspace(d.workspace);
-        setFrequency(d.frequency);
-        setValidity(d.validity);
-        setGenMsg(
-          `已生成部分配置${res.errors?.length ? `（${res.errors.join("；")}）` : ""}，请补充后保存`,
-        );
-      } else {
-        setGenMsg(
-          res.kind === "model-unavailable"
-            ? "模型服务不可用，请检查模型配置"
-            : (res.errors?.join("；") ?? "无法从描述生成配置，请手动填写"),
-        );
-      }
-    } catch (err) {
-      setGenMsg("生成失败：" + (err instanceof Error ? err.message : String(err)));
-    } finally {
-      setGenerating(false);
-    }
-  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -142,20 +105,9 @@ export default function AutomationEditDialog({
               className={styles.auDlPrompt}
               value={prompt}
               rows={3}
-              placeholder="请输入你要执行的任务"
+              placeholder="你可以直接输入任务，譬如：每天上午9点帮我收集财经新闻存储起来"
               onChange={(e) => setPrompt(e.target.value)}
             />
-            <div className={styles.auDlGenRow}>
-              <button
-                type="button"
-                className={styles.auDlGen}
-                onClick={generateFromPrompt}
-                disabled={generating || prompt.trim() === ""}
-              >
-                {generating ? "生成中…" : "用一句话生成配置"}
-              </button>
-              {genMsg && <span className={styles.auDlGenMsg}>{genMsg}</span>}
-            </div>
             <div className={styles.auDlPromptFoot}>
               <WorkspaceField
                 value={workspace}
@@ -167,9 +119,23 @@ export default function AutomationEditDialog({
             </div>
           </div>
 
-          <FrequencyField value={frequency} onChange={setFrequency} />
+          <FrequencyField
+            value={frequency}
+            unset={!frequencyTouched}
+            onChange={(v) => {
+              setFrequency(v);
+              setFrequencyTouched(true);
+            }}
+          />
 
-          <ValidityField value={validity} onChange={setValidity} />
+          <ValidityField
+            value={validity}
+            unset={!validityTouched}
+            onChange={(v) => {
+              setValidity(v);
+              setValidityTouched(true);
+            }}
+          />
         </div>
 
         <div className={styles.auDlFoot}>
@@ -180,13 +146,16 @@ export default function AutomationEditDialog({
             className={styles.auDlPrimary}
             disabled={!canSubmit}
             onClick={() =>
-              onSubmit({
-                name: name.trim(),
-                prompt: prompt.trim(),
-                workspace,
-                frequency,
-                validity,
-              })
+              onSubmit(
+                {
+                  name: name.trim(),
+                  prompt: prompt.trim(),
+                  workspace,
+                  frequency,
+                  validity,
+                },
+                { frequencyTouched, validityTouched },
+              )
             }
           >
             {initial ? "保存修改" : "创建自动化"}

@@ -53,16 +53,21 @@ export interface Frequency {
   intervalHours: string;
 }
 
+/**
+ * 默认执行频率：间隔模式、每天、每 1 分钟执行 1 次。
+ * （不再默认「每天 09:00」；创建即每分钟跑一次，便于验证模型链路。
+ *  intervalHours 存小时数：1 分钟 = 1/60 小时。）
+ */
 export const DEFAULT_FREQUENCY: Frequency = {
-  mode: "cycle",
+  mode: "interval",
   kind: "daily",
   time: "09:00",
-  weekdays: [1],
+  weekdays: [0, 1, 2, 3, 4, 5, 6],
   monthlyDay: "1",
   month: "1",
   day: "1",
   onceAt: "",
-  intervalHours: "2",
+  intervalHours: "0.016666666666666666",
 };
 
 /** 星期列表 → 「周一、周三」。 */
@@ -75,12 +80,19 @@ export function describeWeekdays(days: Weekday[]): string {
     .join("、");
 }
 
-/** 执行频率 → 一句话描述（列表行 / 控件摘要）。 */
-export function describeFrequency(f: Frequency): string {
+/** 执行频率 → 一句话描述（列表行 / 控件摘要）；null = 未设置。 */
+export function describeFrequency(f: Frequency | null): string {
+  if (f === null) return "未设置";
   if (f.mode === "interval") {
-    const base = `每 ${f.intervalHours || "—"} 小时执行 1 次`;
+    // intervalHours 存小时数；< 1 小时按分钟展示（如默认的每 1 分钟）。
+    const hours = parseFloat(f.intervalHours || "0") || 0;
+    const mins = Math.round(hours * 60);
+    const base =
+      mins >= 60 && mins % 60 === 0
+        ? `每 ${mins / 60} 小时执行 1 次`
+        : `每 ${Math.max(1, mins)} 分钟执行 1 次`;
     const days = describeWeekdays(f.weekdays);
-    return days === "每天" || f.weekdays.length !== 7 ? `${base} · ${days}` : base;
+    return days === "每天" || f.weekdays.length === 7 ? base : `${base} · ${days}`;
   }
   switch (f.kind) {
     case "once":
@@ -138,24 +150,26 @@ export interface AutomationItem {
   prompt: string;
   /** 运行所在的工作空间（目录路径）。 */
   workspace: string;
-  frequency: Frequency;
+  frequency: Frequency | null;
   validity: Validity;
   /** 是否在运行；暂停后不再自动触发。 */
   enabled: boolean;
   /** 运行态（idle/running/error，来自后端 Automation.status）。 */
   status?: "idle" | "running" | "error";
+  /** 下次调度时刻（epoch ms；未启用 / 无法表达时缺省）。 */
+  nextRunAt?: number;
   /** 最近一次运行 / 修改的时间文案。 */
   updated: string;
   /** 乐观锁版本号（编辑 / 暂停 / 恢复时随请求回传，防并发覆盖）。 */
   revision?: number;
 }
 
-/** 编辑弹层（创建 / 编辑共用）的表单值。 */
+/** 编辑弹层（创建 / 编辑共用）的表单值。frequency 可为 null（创建时未设置，提交后由模型生成）。 */
 export interface AutomationForm {
   name: string;
   prompt: string;
   workspace: string;
-  frequency: Frequency;
+  frequency: Frequency | null;
   validity: Validity;
 }
 

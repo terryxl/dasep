@@ -10,9 +10,13 @@
  * 不对外暴露（调度器在进程内直接调 store）。
  */
 import type { ModuleRpcMethods } from '@dasep-ai/core'
+import { getDefaultLogger } from '@dasep-ai/common'
 import type { Automation, AutomationInput, AutomationRun } from './automation.types.js'
 import type { AutomationStore } from './automation-store.js'
 import { translateAutomationInput, type TranslationModelPort } from './automation-translator.js'
+
+/** 进程级默认 logger（模块 backend 无 cordis ctx logger）。 */
+const log = () => getDefaultLogger('dasep-automation')
 
 /** 自动化 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
 export const AUTOMATION_CHANNEL = 'dasep-automation' as const
@@ -103,16 +107,33 @@ export function automationChannelMethods(
       const name = requireString(args.name, 'name')
       const prompt = requireString(args.prompt, 'prompt')
       const workspace = requireString(args.workspace, 'workspace')
-      if (!args.frequency || typeof args.frequency !== 'object') throw new Error('frequency 缺失')
+      // frequency 可为 null（未设置：创建后由模型生成，生成前保持停止）；有值则须为对象
+      if (args.frequency !== null && args.frequency !== undefined) {
+        if (typeof args.frequency !== 'object') throw new Error('frequency 非法')
+      }
       if (!args.validity || typeof args.validity !== 'object') throw new Error('validity 缺失')
       const input: AutomationInput = {
         name,
         prompt,
         workspace,
-        frequency: args.frequency as Automation['frequency'],
+        frequency: (args.frequency as AutomationInput['frequency']) ?? null,
         validity: args.validity as Automation['validity'],
+        ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
       }
-      return store.create(input)
+      try {
+        const created = await store.create(input)
+        log().info('自动化创建成功', {
+          where: 'dasep-modules/dasep-automation/backend/src/automation-rpc.ts#create',
+          fields: { automationId: created.automationId, name: created.name, frequency: created.frequency },
+        })
+        return created
+      } catch (error) {
+        log().error('自动化创建失败', {
+          where: 'dasep-modules/dasep-automation/backend/src/automation-rpc.ts#create',
+          fields: { name: input.name, error: error instanceof Error ? error.message : String(error) },
+        })
+        throw error
+      }
     },
     'automation/list': async () => store.list(),
     'automation/get': async (args) => {
@@ -125,16 +146,21 @@ export function automationChannelMethods(
       const automationId = requireAutomationId(args.automationId)
       const expectedRevision = requireRevision(args.expectedRevision)
       const patch = (args.patch ?? {}) as Partial<AutomationInput>
-      // 只透传白名单可更新字段（name/prompt/workspace/frequency/validity），防注入
+      // 只透传白名单可更新字段（name/prompt/workspace/frequency/validity/enabled），防注入
       const clean: Partial<AutomationInput> = {}
       if (patch.name !== undefined) clean.name = requireString(patch.name, 'name')
       if (patch.prompt !== undefined) clean.prompt = requireString(patch.prompt, 'prompt')
       if (patch.workspace !== undefined) clean.workspace = requireString(patch.workspace, 'workspace')
       if (patch.frequency !== undefined) clean.frequency = patch.frequency
       if (patch.validity !== undefined) clean.validity = patch.validity
+      if (typeof patch.enabled === 'boolean') clean.enabled = patch.enabled
       if (Object.keys(clean).length === 0) throw new Error('无可更新字段')
       const ok = await store.update(automationId, clean, expectedRevision)
       if (!ok) throw new Error(`自动化不存在或版本冲突：${automationId}`)
+      log().info('自动化更新成功', {
+        where: 'dasep-modules/dasep-automation/backend/src/automation-rpc.ts#update',
+        fields: { automationId, updatedFields: Object.keys(clean) },
+      })
       return { ok: true }
     },
     'automation/setEnabled': async (args) => {
@@ -143,19 +169,44 @@ export function automationChannelMethods(
       const expectedRevision = requireRevision(args.expectedRevision)
       const ok = await store.setEnabled(automationId, enabled, expectedRevision)
       if (!ok) throw new Error(`自动化不存在或版本冲突：${automationId}`)
+      log().info('自动化启停成功', {
+        where: 'dasep-modules/dasep-automation/backend/src/automation-rpc.ts#setEnabled',
+        fields: { automationId, enabled, expectedRevision },
+      })
       return { ok: true }
     },
     'automation/remove': async (args) => {
       const automationId = requireAutomationId(args.automationId)
+      // 删除前取消该自动化所有运行中的 run（防止「已删除仍继续执行/显示运行中」）。
+      const runningRunIds = await store.listRunningRuns(automationId)
+      for (const runId of runningRunIds) runnerService.cancel(runId)
       const ok = await store.remove(automationId)
       if (!ok) throw new Error(`自动化不存在：${automationId}`)
+      log().info('自动化删除成功', {
+        where: 'dasep-modules/dasep-automation/backend/src/automation-rpc.ts#remove',
+        fields: { automationId, cancelledRuns: runningRunIds.length },
+      })
       return { ok: true }
     },
     // ---------- 翻译：几句话 → AutomationInput ----------
     'automation/translate': async (args) => {
       const text = requireString(args.text, 'text')
-      // provider/model 由前端 getModelSelection() 传入（与聊天历史翻译/摘要一致）；缺省后端回落默认。
-      return translateAutomationInput(makeTranslatePort(args), text)
+      // provider/model 由前端 getModelSelection() 传入（与聊天历史翻译/摘要一致）；缺省后端递进回落。
+      const result = await translateAutomationInput(makeTranslatePort(args), text)
+      if (!result.ok) {
+        // 失败必记日志：前端 UI 把真实 error 透传给用户，这里保留证据链（路由 + 错误）。
+        log().warn('automation/translate 失败', {
+          where: 'dasep-modules/dasep-automation/backend/src/automation-rpc.ts#translate',
+          fields: {
+            kind: result.kind,
+            error: result.error,
+            chars: text.length,
+            provider: typeof args.provider === 'string' ? args.provider : undefined,
+            model: typeof args.model === 'string' ? args.model : undefined,
+          },
+        })
+      }
+      return result
     },
     // ---------- 立即运行 / 停止 ----------
     'automation/run': async (args) => {

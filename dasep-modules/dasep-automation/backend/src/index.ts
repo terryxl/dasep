@@ -54,12 +54,36 @@ interface ModelRegistryNarrow {
     defaultFor(kind: string): { provider: string; model: string } | undefined
 }
 
+/** `ctx.agentDefaultModel` 的窄接口（DSH 官方默认模型选择；settings 驱动、与聊天同源）。 */
+interface AgentDefaultModelNarrow {
+    currentSelection(): { provider: string; model: string } | undefined
+}
+
+/**
+ * 递进解析默认 LLM 模型（三者取最先命中）：
+ *   1) `agentDefaultModel.currentSelection()` —— DSH 默认模型（聊天同源，settings 驱动）；
+ *   2) `dasepModels.defaultFor('llm')` —— 模型登记表 LLM 默认条目（三类模型权威副本）。
+ * 均无 → undefined（调用方判空降级）。
+ */
+function resolveDefaultLlm(c: {
+    agentDefaultModel?: AgentDefaultModelNarrow
+    dasepModels?: ModelRegistryNarrow
+}): { provider: string; model: string } | undefined {
+    const sel = c.agentDefaultModel?.currentSelection()
+    if (sel && typeof sel.provider === 'string' && sel.provider !== '' && typeof sel.model === 'string' && sel.model !== '') {
+        return { provider: sel.provider, model: sel.model }
+    }
+    const m = c.dasepModels?.defaultFor('llm')
+    return m === undefined ? undefined : { provider: m.provider, model: m.model }
+}
+
 /**
  * 装配翻译用 LLM port 的**工厂**。
  *
  * 与聊天历史「翻译 / 摘要」的模型读取逻辑**完全一致**：前端用 `getModelSelection()`
  * 取出 `{provider, model}`，随 `automation/translate` 请求传入；后端直接用它调用 llm，
- * 不自选模型。未传时回落 dasep 模型登记表的 LLM 默认条目（`ctx.dasepModels.defaultFor('llm')`）。
+ * 不自选模型。未传时递进回落 DSH 默认模型（`agentDefaultModel.currentSelection()`，
+ * 与聊天同一模型）→ 模型登记表 LLM 默认条目（`dasepModels.defaultFor('llm')`）。
  *
  * 任一关键服务缺失（host 未透传 `llm`）则降级为「模型服务未装配」port，
  * `automation/translate` 返回 model-unavailable，不阻断其余 RPC。
@@ -67,19 +91,15 @@ interface ModelRegistryNarrow {
 function buildTranslationPort(
     ctx: ModuleRpcContext,
 ): (args: { provider?: unknown; model?: unknown }) => TranslationModelPort {
-    const c = ctx as unknown as { llm?: unknown; dasepModels?: ModelRegistryNarrow }
+    const c = ctx as unknown as { llm?: unknown; dasepModels?: ModelRegistryNarrow; agentDefaultModel?: AgentDefaultModelNarrow }
     const llm = c.llm as LlmNarrow | undefined
-    const models = c.dasepModels
     return (args) => {
         const picked =
             typeof args.provider === 'string' && args.provider !== '' &&
             typeof args.model === 'string' && args.model !== ''
                 ? { provider: args.provider, model: args.model }
                 : undefined
-        const route = picked ?? (() => {
-            const m = models?.defaultFor('llm')
-            return m === undefined ? undefined : { provider: m.provider, model: m.model }
-        })()
+        const route = picked ?? resolveDefaultLlm(c)
         if (llm === undefined) {
             log().warn('host 未透传 DSH llm 服务，automation/translate 将降级为不可用', { where: `${WHERE.file}#buildTranslationPort()` })
             return createSimpleModelPort(async () => {
@@ -98,10 +118,11 @@ export interface AutomationRunnerService {
 
 /**
  * 装配执行器：复用 host 透传的 DSH `ctx.llm`（`llm.stream`，与翻译/摘要同源）跑 `automation.prompt`，
- * 落 `dasep_automation_run`；模型回落 `ctx.dasepModels.defaultFor('llm')`；进程内注册表支持停止。
+ * 落 `dasep_automation_run`；模型递进回落 `agentDefaultModel.currentSelection()` → `dasepModels.defaultFor('llm')`；
+ * 进程内注册表支持停止。
  */
 function buildRunnerService(store: AutomationStore, ctx: ModuleRpcContext): AutomationRunnerService {
-    const c = ctx as unknown as { llm?: unknown; dasepModels?: ModelRegistryNarrow }
+    const c = ctx as unknown as { llm?: unknown; dasepModels?: ModelRegistryNarrow; agentDefaultModel?: AgentDefaultModelNarrow }
     const llm = c.llm as LlmStreamLike | undefined
     const registry = createRunningRegistry()
     return {
@@ -111,10 +132,7 @@ function buildRunnerService(store: AutomationStore, ctx: ModuleRpcContext): Auto
                 {
                     store,
                     llm,
-                    resolveModel: () => {
-                        const m = c.dasepModels?.defaultFor('llm')
-                        return m === undefined ? undefined : { provider: m.provider, model: m.model }
-                    },
+                    resolveModel: () => resolveDefaultLlm(c),
                 },
                 automation,
                 { triggerType: opts.triggerType ?? 'manual', provider: opts.provider, model: opts.model, registry },

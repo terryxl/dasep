@@ -10,9 +10,12 @@
  * 并发防护：内存 inFlight 集合防止同一自动化在扫描间隙被重复触发。
  */
 
-import { nextCronRun } from '@dasep-ai/common'
+import { nextCronRun, getDefaultLogger } from '@dasep-ai/common'
 import type { AutomationStore } from './automation-store.js'
 import type { Automation, AutomationRun, RunTriggerType } from './automation.types.js'
+
+/** 进程级默认 logger（调度触发 / 补算 next_run_at 都要留痕，scope 独立）。 */
+const log = () => getDefaultLogger('dasep-automation-scheduler')
 
 /** 把 "HH:mm" → { min, hour }（cron 用：min=分、hour=时）；非法回落 {0,0}。 */
 function timeParts(time: string): { min: number; hour: number } {
@@ -46,9 +49,12 @@ function weekdayAllowed(weekdays: readonly number[], d: Date): boolean {
  */
 export function computeNextRun(a: Automation, from: Date): number | null {
     const f = a.frequency
+    // 无频率（创建后等模型生成）→ 不再调度，由模型回填频率后重新计算。
+    if (f === null) return null
     if (f.mode === 'interval') {
         const hours = Number(f.intervalHours)
-        const step = (hours > 0 ? hours : 1) * 3600000
+        // 整数毫秒：避免 1 分钟 = 1/60 小时这类浮点（59999.999…）导致的毫秒级漂移。
+        const step = Math.round((hours > 0 ? hours : 1) * 3600000)
         // 从上次执行时刻起算（没有则从现在），每次 +intervalHours，找第一个严格大于 from 且星期允许的时刻。
         const base = a.lastRunAt ?? from.getTime()
         let t = base + step
@@ -140,7 +146,11 @@ export function createAutomationScheduler(deps: SchedulerDeps): AutomationSchedu
                 }
                 continue
             }
-            if (!a.enabled || a.status === 'running') continue
+            // 停用 → 跳过。⚠️ 不按 status==='running' 拦：进程重启后可能残留 running，
+            // 拦了就再也不自动执行；同进程并发重入由 inFlight 防。
+            if (!a.enabled) continue
+            // 无频率（创建后等模型生成）→ 不调度，保持 next_run_at 空。
+            if (a.frequency === null) continue
             if (a.nextRunAt > now) continue
             if (!validityApplies(a, now)) {
                 try {
@@ -152,6 +162,10 @@ export function createAutomationScheduler(deps: SchedulerDeps): AutomationSchedu
             }
             // 到点：触发（schedule），防并发重复。
             inFlight.add(a.automationId)
+            log().info('自动化调度触发', {
+                where: 'dasep-modules/dasep-automation/backend/src/automation-scheduler.ts#tick',
+                fields: { automationId: a.automationId, name: a.name, dueAt: a.nextRunAt, now, mode: a.frequency.mode },
+            })
             void (async () => {
                 try {
                     await deps.run(a, { triggerType: 'schedule' })
@@ -175,6 +189,9 @@ export function createAutomationScheduler(deps: SchedulerDeps): AutomationSchedu
         start() {
             if (timer !== null) return
             stopped = false
+            // 进程重启后可能残留 status='running'（执行态未收尾），先清回 idle，
+            // 否则这些任务永远不会再被调度触发。
+            void deps.store.resetRunningStatus().catch(() => {})
             const loop = async () => {
                 await tick()
                 if (stopped) return

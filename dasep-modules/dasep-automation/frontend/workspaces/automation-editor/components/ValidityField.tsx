@@ -12,9 +12,12 @@ import styles from "../automation.module.scss";
 export default function ValidityField({
   value,
   onChange,
+  unset = false,
 }: {
   value: Validity;
   onChange: (v: Validity) => void;
+  /** true = 创建态尚未设置（控件显示「未设置」，不展示默认「长期有效」）。 */
+  unset?: boolean;
 }) {
   const ctlRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -33,7 +36,7 @@ export default function ValidityField({
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className={styles.afCtlText}>{describeValidity(value)}</span>
+        <span className={styles.afCtlText}>{unset ? "未设置" : describeValidity(value)}</span>
         {ICONS["down"]}
       </button>
 

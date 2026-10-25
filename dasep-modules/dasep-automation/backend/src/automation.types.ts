@@ -58,7 +58,8 @@ export interface Automation {
     prompt: string
     /** 运行所在的工作空间（目录路径）。 */
     workspace: string
-    frequency: Frequency
+    /** 执行频率；null = 未设置（创建后由模型生成，生成前不调度、不执行中）。 */
+    frequency: Frequency | null
     validity: Validity
     /** 是否启用（1 运行 / 0 暂停）。 */
     enabled: boolean
@@ -82,17 +83,22 @@ export interface AutomationInput {
     name: string
     prompt: string
     workspace: string
-    frequency: Frequency
+    /** 未设置频率时传 null（创建后由模型生成，生成前保持停止）。 */
+    frequency: Frequency | null
     validity: Validity
+    /** 是否直接开启执行；仅当已有频率时才允许 true（默认 false = 创建后停止）。 */
+    enabled?: boolean
 }
 
-/** 更新自动化的补丁（可选字段，合并覆盖）。 */
+/** 更新自动化的补丁（可选字段，合并覆盖；frequency 可为 null 清空频率）。 */
 export interface AutomationUpdate {
     name?: string
     prompt?: string
     workspace?: string
-    frequency?: Frequency
+    frequency?: Frequency | null
     validity?: Validity
+    /** 开启/停止（更新执行状态用）。 */
+    enabled?: boolean
 }
 
 // ---------- 执行历史（dasep_automation_run） ----------

@@ -89,50 +89,51 @@ export function apply(ctx: unknown): void {
   // 被调用，activeScope 不可靠，直接传 cordis ctx 会在 backend 访问 ctx.webServer 时抛
   // `cannot get property "webServer" without inject`。普通对象无代理、无此检查，彻底不依赖
   // activeScope 时序。
-  const backendCtx: ModuleRpcContext & { tools?: unknown; dasepCommands?: DasepCommandService; llm?: unknown; dasepModels?: unknown } = {
-    webServer: c.webServer,
-    connection: c.connection,
-    tools: (c as unknown as { tools?: unknown }).tools,
-    // DSH llm 服务（官方 cordis 服务，已 inject）：供模块 backend 复用做 LLM 调用（如结构化抽取）。
-    llm: (c as unknown as { llm?: unknown }).llm,
-  }
-  // 透传已装配的命令注册表，让模块 backend 能在 apply 里 `dasepCommands.register()` 自己的
-  // slash 命令（如 /视频下载）。两种读取姿势都试：① 属性直读（宿主/测试场景已注入；
-  // cordis Proxy 会拦未 inject 属性，try/catch 兜底）；② ctx.get 读 dasep-commands-dsh
-  // provide 的服务（DSH 运行环境）。拿不到则缺省为 undefined，模块侧自行判空，不阻断装配。
-  try {
-    backendCtx.dasepCommands = (c as unknown as { dasepCommands?: DasepCommandService }).dasepCommands
-  } catch {
-    // cordis Proxy 拦截或未注入：走 get 再试
-  }
-  if (backendCtx.dasepCommands === undefined) {
-    try {
-      const get = (c as unknown as { get?: (name: string) => unknown }).get
-      if (typeof get === 'function') {
-        backendCtx.dasepCommands = get.call(c, 'dasepCommands') as DasepCommandService | undefined
+
+  // 递进读法取 cordis 服务（同 dasep-meta / dasep-models 的 llmService）：惰性代理下属性
+  // 直读未 inject 必抛，所以按 get → 穿透隔离域 get(false) → root.get → 属性直读 的顺序试，
+  // 每步带 validate 校验；全部落空返回 undefined（不抛：模块不该被可选服务拖垮）。
+  const root = (c as unknown as { root?: { get?: (name: string, strict?: boolean) => unknown } }).root
+  const resolveService = <T>(name: string, validate: (v: unknown) => v is T): T | undefined => {
+    const reads: (() => unknown)[] = [
+      () => (c as unknown as { get?: (name: string, strict?: boolean) => unknown }).get?.(name),
+      () => (c as unknown as { get?: (name: string, strict?: boolean) => unknown }).get?.(name, false),
+      () => root?.get?.(name),
+      () => (c as unknown as Record<string, unknown>)[name],
+    ]
+    for (const read of reads) {
+      try {
+        const value = read()
+        if (validate(value)) return value
+      } catch {
+        // 该策略不可用（未 inject / 跨隔离域）——递进里的预期失败，静默试下一条。
       }
-    } catch {
-      // 服务未装配：缺省，不抛
     }
+    return undefined
   }
 
+  const backendCtx: ModuleRpcContext & { tools?: unknown; dasepCommands?: DasepCommandService; llm?: unknown; dasepModels?: unknown; agentDefaultModel?: unknown } = {
+    webServer: c.webServer,
+    connection: c.connection,
+    tools: resolveService('tools', (v): v is object => v !== null && typeof v === 'object'),
+    // DSH llm 服务（官方 cordis 服务，递进读取）：供模块 backend 复用做 LLM 调用（如结构化抽取）。
+    llm: resolveService('llm', (v): v is { stream?: unknown } =>
+      v !== null && typeof v === 'object' && typeof (v as { stream?: unknown }).stream === 'function'),
+  }
+  // 透传已装配的命令注册表，让模块 backend 能在 apply 里 `dasepCommands.register()` 自己的
+  // slash 命令（如 /视频下载）。递进读取；拿不到则缺省为 undefined，模块侧自行判空，不阻断装配。
+  backendCtx.dasepCommands = resolveService('dasepCommands', (v): v is DasepCommandService =>
+    v !== null && typeof v === 'object')
+
   // DasepModelRegistry（模型权威副本，DSH 进程侧）——供模块后端取默认 LLM provider/model
-  //（如自动化翻译）。非注入面，属性直读 + ctx.get 兜底；拿不到缺省为 undefined，模块判空降级。
-  try {
-    backendCtx.dasepModels = (c as unknown as { dasepModels?: unknown }).dasepModels
-  } catch {
-    // cordis Proxy 拦截未注入属性：走 get 再试
-  }
-  if (backendCtx.dasepModels === undefined) {
-    try {
-      const get = (c as unknown as { get?: (name: string) => unknown }).get
-      if (typeof get === 'function') {
-        backendCtx.dasepModels = get.call(c, 'dasepModels') as unknown | undefined
-      }
-    } catch {
-      // 服务未装配：缺省，不抛
-    }
-  }
+  //（如自动化翻译）。递进读取；拿不到缺省为 undefined，模块判空降级。
+  backendCtx.dasepModels = resolveService('dasepModels', (v): v is object => v !== null && typeof v === 'object')
+
+  // DSH 默认模型选择（`agentDefaultModel.currentSelection()`，settings 驱动、与聊天同源）——
+  // 供模块后端取默认 LLM provider/model（如自动化翻译/执行，与聊天使用同一模型）。
+  // 递进读取；拿不到缺省为 undefined，模块判空降级。
+  backendCtx.agentDefaultModel = resolveService('agentDefaultModel', (v): v is { currentSelection?: unknown } =>
+    v !== null && typeof v === 'object')
 
   // sync 段注册清理（activeScope 可靠），闭包读后台填充的 disposers。
   c.effect(
@@ -142,6 +143,13 @@ export function apply(ctx: unknown): void {
     },
     'dasep-module-backend cleanup',
   )
+
+  // 装配诊断：llm / dasepModels / agentDefaultModel 取到与否（自动化翻译/执行依赖它们）。
+  // 重启后从日志核验根因：取不到 → 模块 backend 的模型调用将报「模型服务不可用」。
+  log().info('[module-backend] 服务透传快照：' +
+    `llm=${backendCtx.llm ? 'ok' : 'MISSING'}, dasepModels=${backendCtx.dasepModels ? 'ok' : 'MISSING'}, ` +
+    `agentDefaultModel=${backendCtx.agentDefaultModel ? 'ok' : 'MISSING'}, ` +
+    `dasepCommands=${backendCtx.dasepCommands ? 'ok' : 'MISSING'}`)
 
   // 后台异步装配：读启用清单 → import 各模块 backend → apply → 收集 disposer。
   // 不阻塞插件装载；装配失败只记日志，不影响其余模块与壳。

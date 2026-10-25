@@ -108,7 +108,7 @@ function parseJson<T>(raw: string | null): T | undefined {
 
 /** 行 → 领域对象；JSON 损坏 / 状态非法 → undefined（读路径跳过脏行）。 */
 function toAutomation(r: RawAutomationRow): Automation | undefined {
-    const frequency = parseJson<Frequency>(r.frequency_json)
+    const frequency = parseJson<Frequency | null>(r.frequency_json)
     const validity = parseJson<Validity>(r.validity_json)
     if (frequency === undefined || validity === undefined) return undefined
     if (!STATUSES.includes(r.status as AutomationStatus)) return undefined
@@ -119,7 +119,7 @@ function toAutomation(r: RawAutomationRow): Automation | undefined {
         name: r.name,
         prompt: r.prompt,
         workspace: r.workspace,
-        frequency,
+        frequency: frequency ?? null,
         validity,
         enabled: r.enabled === 1,
         status: r.status as AutomationStatus,
@@ -157,11 +157,13 @@ export function createAutomationStore(db: IAppDb) {
     ): Promise<Automation> {
         const automationId = randomUUID()
         const now = Date.now()
+        const enabled = input.enabled ?? false // 默认停止：无频率不执行中，等模型回填后再开启
+        const freqJson = input.frequency === null ? 'null' : JSON.stringify(input.frequency)
         await db.exec(
             `INSERT INTO dasep_automation (
                 automation_id, tenant_id, user_id, name, prompt, workspace, frequency_json, validity_json,
                 enabled, status, run_count, last_run_at, next_run_at, last_error, revision, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', 0, NULL, NULL, NULL, 0, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', 0, NULL, NULL, NULL, 0, ?, ?)`,
             [
                 automationId,
                 ctx.tenantId ?? 'local',
@@ -169,8 +171,9 @@ export function createAutomationStore(db: IAppDb) {
                 input.name,
                 input.prompt,
                 input.workspace,
-                JSON.stringify(input.frequency),
+                freqJson,
                 JSON.stringify(input.validity),
+                enabled ? 1 : 0,
                 now,
                 now,
             ],
@@ -184,7 +187,7 @@ export function createAutomationStore(db: IAppDb) {
             workspace: input.workspace,
             frequency: input.frequency,
             validity: input.validity,
-            enabled: true,
+            enabled,
             status: 'idle',
             runCount: 0,
             revision: 0,
@@ -241,6 +244,10 @@ export function createAutomationStore(db: IAppDb) {
         if (patch.workspace !== undefined) put('workspace', patch.workspace)
         if (patch.frequency !== undefined) put('frequency_json', JSON.stringify(patch.frequency))
         if (patch.validity !== undefined) put('validity_json', JSON.stringify(patch.validity))
+        if (patch.enabled !== undefined) {
+            put('enabled', patch.enabled ? '1' : '0')
+            if (!patch.enabled) put('status', 'idle') // 停止时运行态归位
+        }
         args.push(automationId)
         await db.exec(
             `UPDATE dasep_automation SET ${sets.join(', ')} WHERE automation_id=?`,
@@ -270,6 +277,29 @@ export function createAutomationStore(db: IAppDb) {
     }
 
     /**
+     * 执行态流转：仅更新 status（不动 run_count / revision / next_run_at）。
+     * runner 开始执行时置 'running'，供前端轮询列表感知「执行中 → 显示停止」。
+     */
+    async function setStatus(automationId: string, status: AutomationStatus): Promise<void> {
+        await db.exec(
+            `UPDATE dasep_automation SET status=?, updated_at=strftime('%s','now')*1000
+             WHERE automation_id=?`,
+            [status, automationId],
+        )
+    }
+
+    /**
+     * 启动时清理残留 running（进程重启后遗留的执行态，run 记录已随进程丢失），
+     * 让任务恢复可被调度触发。
+     */
+    async function resetRunningStatus(): Promise<void> {
+        await db.exec(
+            `UPDATE dasep_automation SET status='idle', updated_at=strftime('%s','now')*1000
+             WHERE status='running'`,
+        )
+    }
+
+    /**
      * 更新下次调度时刻（调度器独占 next_run_at，不动 run_count、不 bump revision，
      * 避免干扰用户编辑/启停的乐观锁）。
      * @param nextRunAt - epoch ms；null 表示不再调度（如单次已执行 / 停止调度）。
@@ -282,7 +312,7 @@ export function createAutomationStore(db: IAppDb) {
         )
     }
 
-    /** 删除一条；返回是否真的删除了。 */
+    /** 删除一条（含级联删除执行历史）；返回是否真的删除了。 */
     async function remove(automationId: string): Promise<boolean> {
         const rows = await db.query<{ automation_id: string }>(
             `SELECT automation_id FROM dasep_automation WHERE automation_id=?`,
@@ -290,13 +320,30 @@ export function createAutomationStore(db: IAppDb) {
         )
         if (rows.length === 0) return false
         await db.exec(
+            `DELETE FROM dasep_automation_run WHERE automation_id=?`,
+            [automationId],
+        )
+        await db.exec(
             `DELETE FROM dasep_automation WHERE automation_id=?`,
             [automationId],
         )
         return true
     }
 
-    /** 记录一次运行：run_count+1，更新 last_run_at / next_run_at / status / last_error。 */
+    /** 删除前查运行中 run 的 id（供调用方取消执行）。 */
+    async function listRunningRuns(automationId: string): Promise<string[]> {
+        const rows = await db.query<{ run_id: string }>(
+            `SELECT run_id FROM dasep_automation_run WHERE automation_id=? AND status='running'`,
+            [automationId],
+        )
+        return rows.map(r => r.run_id)
+    }
+
+    /**
+     * 记录一次运行：run_count+1，更新 last_run_at / next_run_at / status / last_error。
+     * ⚠️ 不 bump revision：执行是后台行为，不应让用户编辑/启停的乐观锁版本号漂移
+     *   （曾导致「执行一次后，暂停/编辑全部版本冲突失败」）。
+     */
     async function recordRun(
         automationId: string,
         state: {
@@ -306,7 +353,7 @@ export function createAutomationStore(db: IAppDb) {
             lastError?: string
         } = {},
     ): Promise<void> {
-        const sets = ['run_count=run_count+1', 'updated_at=strftime(\'%s\',\'now\')*1000', 'revision=revision+1']
+        const sets = ['run_count=run_count+1', 'updated_at=strftime(\'%s\',\'now\')*1000']
         const args: (string | number)[] = []
         if (state.status !== undefined) { sets.push('status=?'); args.push(state.status) }
         if (state.lastRunAt !== undefined) { sets.push('last_run_at=?'); args.push(state.lastRunAt) }
@@ -432,7 +479,10 @@ export function createAutomationStore(db: IAppDb) {
         get,
         update,
         setEnabled,
+        setStatus,
+        resetRunningStatus,
         remove,
+        listRunningRuns,
         scheduleNext,
         recordRun,
         createRun,
