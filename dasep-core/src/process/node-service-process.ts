@@ -12,7 +12,7 @@
  *
  * ⚠️ 不关心子进程启动什么；入口路径 / 参数 / cwd / 环境都由调用方传入（同 ProcessGuard 约定）。
  */
-import { ProcessGuard, type ProcessGuardExitInfo, type ProcessGuardOptions } from './ProcessGuard.ts'
+import { ProcessGuard, stripAnsi, type ProcessGuardExitInfo, type ProcessGuardOptions } from './ProcessGuard.ts'
 import type { ILogger } from '@dasep-ai/common'
 
 /** 子进程 stdout 上的握手标记：`__DASEP_IPC__ <port>`（子进程启动后打印，供本类捕获）。 */
@@ -74,7 +74,15 @@ export class NodeServiceProcess {
                     this._port = Number(m[1])
                     this.baseUrl = `http://127.0.0.1:${this._port}`
                 }
-                options.onLine?.(stream, line)
+                // 行转发落日志：本类接管了 ProcessGuard 的 onLine（不再走其默认转发），
+                // 若在这里丢弃，子进程的 stdout/stderr（启动报错、cmd 截断报错、
+                // console-only 子进程的全部日志）就进了黑洞——排障时无从下手。
+                // stdout → info、stderr → warn，带 [name] 前缀与握手行照记不误。
+                if (this.logger) {
+                    const clean = stripAnsi(line)
+                    if (stream === 'stderr') this.logger.warn(`[${this.name}] ${clean}`)
+                    else this.logger.info(`[${this.name}] ${clean}`)
+                }
             },
             logger: options.logger,
         })

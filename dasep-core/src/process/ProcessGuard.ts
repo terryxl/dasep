@@ -18,7 +18,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { type ILogger, getDefaultLogger } from '@dasep-ai/common'
 
 /** 剥离 ANSI 颜色转义（SGR，`\x1b[<n>m`），避免子进程 CLI（Vite / cargo / pnpm）的有色输出在落盘 / 非 TTY 查看器里显示成不可读的乱码。 */
-function stripAnsi(s: string): string {
+export function stripAnsi(s: string): string {
     return s.replace(/\x1b\[[0-9;]*m/g, '')
 }
 
@@ -190,7 +190,12 @@ export class ProcessGuard {
     private spawnChild(): void {
         this.running = true
         this.pendingStart = true
-        const child = spawn(this.command, [...this.args], {
+        // Windows shell:true 下命令原样拼接，cmd 会从**第一个空格**截断 ——
+        // 命令路径带空格（如 nvm 的 "...\Author Software\...\node.exe"）时直接
+        // 「'C:\...\Author' 不是内部或外部命令」→ 静默 exit 1 → 握手必超时。
+        // 故 command 必须显式加引号（args 约定不含空格，现有调用方均满足）。
+        const spawnCommand = WINDOWS ? `"${this.command}"` : this.command
+        const child = spawn(spawnCommand, [...this.args], {
             cwd: this.cwd,
             env: { ...process.env, ...this.env },
             shell: WINDOWS, // Windows 下 pnpm 等是 .cmd 包装，需要 shell 解析
