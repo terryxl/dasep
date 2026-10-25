@@ -90,8 +90,11 @@ export class NodeServiceProcess {
         return this._port
     }
 
-    /** 启动子进程并等待端口握手。已在运行 / 已手动停止为空操作。 */
+    /** 启动子进程并等待端口握手。已就绪（运行中且已握手）为幂等空操作。 */
     async start(): Promise<void> {
+        // 幂等：已在运行且握过手 → 直接返回。否则重复启用会重置 _port，
+        // 而握手行早已被消费，waitForHandshake 必然 15s 超时误报「启动失败」。
+        if (this.guard.isRunning && this._port !== undefined) return
         this._port = undefined
         this.baseUrl = undefined
         this.guard.start()
@@ -152,6 +155,15 @@ export class NodeServiceProcess {
     /** 停止并等待退出（手动停止后不再自动重启）。 */
     stop(timeoutMs?: number): Promise<void> {
         return this.guard.stop(timeoutMs)
+    }
+
+    /**
+     * 标记「有意停止」：之后子进程退出不再被 ProcessGuard 自动重启。
+     * 供优雅停止协议使用（先标记再发 /stop，防主动退出被误判为崩溃而拉起）；
+     * 显式 start() 会自动清除该标记。
+     */
+    markManualStop(): void {
+        this.guard.markManualStop()
     }
 
     /** 订阅 ProcessGuard 生命周期事件。返回取消函数。 */

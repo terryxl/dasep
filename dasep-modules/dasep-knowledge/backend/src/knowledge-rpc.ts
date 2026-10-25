@@ -9,6 +9,7 @@
  * ⚠️ 契约归属：channel/方法常量与 DTO **只在本模块**（backend 与 frontend 各一份，靠模块内
  * 约定对齐），不放进 dasep-common——知识库是完全独立的模块。
  */
+import { getDefaultLogger } from '@dasep-ai/common'
 import type { ModuleRpcMethods } from '@dasep-ai/core'
 import type { KnowledgeItemInput, KnowledgeKind } from './knowledge.types.js'
 import type { KnowledgeStore } from './knowledge-store.js'
@@ -47,6 +48,9 @@ export const KNOWLEDGE_METHODS = {
 } as const
 
 const KIND_SET: ReadonlySet<string> = new Set(['doc', 'sheet', 'skill', 'prompt'])
+
+/** 模块级 logger（写回后重新摄取的失败要落日志，不能静默吞）。 */
+const log = () => getDefaultLogger('dasep-knowledge-rpc')
 
 function requireString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim() === '') {
@@ -153,7 +157,12 @@ export function knowledgeChannelMethods(store: KnowledgeStore, deps: KnowledgeRp
       const res = await deps.dir.writeFile(relPath, args.content)
       // 写回后重新摄取该文件，让检索索引反映最新内容（fire-and-forget，失败不阻断保存）。
       if (deps.ingestPersonal) {
-        void deps.ingestPersonal.ingestFile(res.hostPath).catch(() => { /* 摄取失败仅记日志，保存已成功 */ })
+        void deps.ingestPersonal.ingestFile(res.hostPath).catch((e) => {
+          log().warn(`写回后重新摄取失败（文件已保存，索引可能滞后）：${res.hostPath}（${String(e)}）`, {
+            op: 'dirWriteFile',
+            fields: { relPath, hostPath: res.hostPath },
+          })
+        })
       }
       return res
     },

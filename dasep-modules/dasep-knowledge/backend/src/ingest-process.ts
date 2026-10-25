@@ -165,7 +165,7 @@ async function main(): Promise<void> {
       }
       case '/scan-now': {
         if (!scanner) throw new Error('定时批量摄取未配置（knowledgeDirScan.dir 为空）')
-        return scanner.scanNow()
+        return scanner.scanNow('manual')
       }
       default:
         throw new Error(`未知方法：${pathname}`)
@@ -174,6 +174,7 @@ async function main(): Promise<void> {
 
   const dispatch = async (pathname: string, payload: Record<string, unknown>): Promise<unknown> => {
     if (pathname === '/stop') {
+      log().info(`收到停止请求：拒新任务，等待在途摄取完成（pending=${pending}）`, { op: 'stop', fields: { role, pending } })
       stopping = true
       scanner?.stop()
       if (pending === 0) void shutdown()

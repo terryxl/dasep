@@ -63,6 +63,9 @@ async function walk(dir: string, acc: string[] = []): Promise<string[]> {
   return acc
 }
 
+/** 扫描触发来源：进程启动首轮 / 定时器到期 / RPC 手动触发。 */
+export type ScanTrigger = 'startup' | 'interval' | 'manual'
+
 /** 组装扫描器：scanNow 立即扫一次；start 起 interval 调度；stop 停止。 */
 export function createKnowledgeScanner(deps: KnowledgeScannerDeps, cfg: KnowledgeScanConfig) {
   const scope = 'personal'
@@ -76,8 +79,8 @@ export function createKnowledgeScanner(deps: KnowledgeScannerDeps, cfg: Knowledg
   })
   let timer: ReturnType<typeof setInterval> | null = null
 
-  async function scanNow(): Promise<ScanResult> {
-    log().info(`开始扫描：目录=${cfg.dir}`, { op: 'scan', fields: { dir: cfg.dir } })
+  async function scanNow(trigger: ScanTrigger = 'interval'): Promise<ScanResult> {
+    log().info(`开始扫描（触发=${trigger}）：目录=${cfg.dir}`, { op: 'scan', fields: { dir: cfg.dir, trigger } })
     try {
       const state: DocIngestState =
         (await deps.state.load(scope)) ?? { fingerprints: {}, lastScan: 0 }
@@ -127,17 +130,17 @@ export function createKnowledgeScanner(deps: KnowledgeScannerDeps, cfg: Knowledg
       state.fingerprints = current
       state.lastScan = Date.now()
       await deps.state.save(scope, state)
-      log().info(`扫描完成：目录=${cfg.dir}，文件=${files.length}，新增/更新=${ingested}，未变=${unchanged}，移除=${removed}`, {
+      log().info(`扫描完成（触发=${trigger}）：目录=${cfg.dir}，文件=${files.length}，新增/更新=${ingested}，未变=${unchanged}，移除=${removed}`, {
         op: 'scan',
-        fields: { dir: cfg.dir, scanned: files.length, ingested, unchanged, removed },
+        fields: { dir: cfg.dir, trigger, scanned: files.length, ingested, unchanged, removed },
       })
       return { scanned: files.length, ingested, removed }
     } catch (e) {
       // 顶层兜底：目录不可读 / walk 失败等，记录并返回空结果，**不让调度循环抛错（unhandled rejection）**
-      log().error(`扫描失败：目录=${cfg.dir}（${String(e)}）`, {
+      log().error(`扫描失败（触发=${trigger}）：目录=${cfg.dir}（${String(e)}）`, {
         op: 'scan',
         error: e instanceof Error ? e : undefined,
-        fields: { dir: cfg.dir },
+        fields: { dir: cfg.dir, trigger },
       })
       return { scanned: 0, ingested: 0, removed: 0 }
     }
@@ -145,8 +148,8 @@ export function createKnowledgeScanner(deps: KnowledgeScannerDeps, cfg: Knowledg
 
   function start(): void {
     if (timer) return
-    void scanNow()
-    timer = setInterval(() => void scanNow(), Math.max(1, cfg.intervalSeconds) * 1000)
+    void scanNow('startup')
+    timer = setInterval(() => void scanNow('interval'), Math.max(1, cfg.intervalSeconds) * 1000)
     timer.unref?.()
     log().info(`目录扫描已启动：目录=${cfg.dir}，间隔=${cfg.intervalSeconds}s`, {
       op: 'scan',

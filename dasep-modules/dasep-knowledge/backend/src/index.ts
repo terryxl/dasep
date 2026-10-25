@@ -77,8 +77,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   const desktop = readDesktopConfig()
   const personal = new NodeServiceProcess({ name: 'ingest-personal', entry, args: ['personal'], logger: log() })
   const scanner = new NodeServiceProcess({ name: 'ingest-scanner', entry, args: ['scanner'], logger: log() })
-  // 生命周期日志：崩溃自动重启 / 退出 / 放弃重启（卡死处理的关键可追溯信息）
+  // 生命周期日志：启动 / 崩溃自动重启 / 退出 / 放弃重启（卡死处理的关键可追溯信息）
   const watchProc = (proc: NodeServiceProcess, label: string): void => {
+    proc.on('start', () => log().info(`摄取子进程 ${label} 已启动（pid 见 ProcessGuard 日志）`, { where: `${WHERE.file}#apply()` }))
     proc.on('restart', () => log().warn(`摄取子进程 ${label} 崩溃，已自动重启`, { where: `${WHERE.file}#apply()` }))
     proc.on('exit', (info) => log().info(`摄取子进程 ${label} 退出（code=${info.code ?? '?'}）`, { where: `${WHERE.file}#apply()` }))
     proc.on('giveup', (info) => log().error(`摄取子进程 ${label} 反复崩溃，放弃重启（code=${info.code ?? '?'}）`, { where: `${WHERE.file}#apply()` }))
@@ -230,12 +231,17 @@ async function startGraceful(proc: NodeServiceProcess, name: string): Promise<vo
 }
 
 /**
- * 优雅停止摄取子进程：先调 `/stop` 让其**拒新任务 + 等在途摄取（含 worker）完成后自然退出**；
- * 超时仍未退出（在途卡死 / 卡在 worker）则强杀兜底（Windows taskkill / Unix SIGTERM）。
- * 已停止（isRunning=false）为空操作。崩溃场景由 ProcessGuard 自动重启，不受本函数影响。
+ * 优雅停止摄取子进程：先标记「有意停止」（防 ProcessGuard 把主动退出误判为崩溃而自动拉起，
+ * 否则设置页「关闭」后 800ms 子进程又被拉回来），再调 `/stop` 让其**拒新任务 + 等在途摄取
+ * （含 worker）完成后自然退出**；超时仍未退出（在途卡死 / 卡在 worker）则强杀兜底
+ * （Windows taskkill / Unix SIGTERM）。已停止（isRunning=false）为空操作。
+ * 重启场景（restart=true）随后会调 start()，start 会自动清除该标记。
  */
 async function stopGraceful(proc: NodeServiceProcess, name: string, waitMs = 30_000): Promise<void> {
   if (!proc.isRunning) return
+  // 先标记再发 /stop：子进程可能在 RPC 响应返回前就 process.exit(0)，事后标记来不及。
+  proc.markManualStop()
+  log().info(`摄取子进程 ${name} 优雅停止：已标记有意停止，发送 /stop…`, { where: `${WHERE.file}#stopGraceful()` })
   try {
     await proc.call('/stop', {})
   } catch (e) {

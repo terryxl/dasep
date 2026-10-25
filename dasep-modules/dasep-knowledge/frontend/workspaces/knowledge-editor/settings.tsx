@@ -125,8 +125,11 @@ export default function KnowledgeSettings() {
         setDirscan(normalize(cfg.knowledgeDirScan));
       } catch {
         if (on) {
-          setPersonal(DEFAULT_SOURCE);
-          setDirscan(DEFAULT_SOURCE);
+          log.warn('设置·知识库 读取配置失败，回落默认值（enabled=false）', {
+            fields: { configKeys: 'knowledgePersonal,knowledgeDirScan' },
+          })
+          setPersonal(DEFAULT_SOURCE)
+          setDirscan(DEFAULT_SOURCE)
         }
       }
     })();
@@ -160,9 +163,12 @@ export default function KnowledgeSettings() {
       await persist(key, next);
       await setEnabled(tag === "personal" ? "personal" : "scanner", enabled, false);
       setMsg({ text: `${enabled ? "已启动" : "已停止"}摄取进程`, ok: true });
+      log.info(`设置·知识库 启停成功：role=${tag} enabled=${enabled}`, { fields: { role: tag, enabled, restart: false } });
     } catch (e) {
-      setMsg({ text: "启停失败，配置可能未保存", ok: false });
-      log.error(`设置·知识库 启停失败：role=${tag} enabled=${enabled}（${String(e)}）`, { error: e instanceof Error ? e : undefined });
+      // 配置已先落盘（persist 成功才会走到 setEnabled）：进程启停失败但配置不丢，
+      // DSH 重启后会按 config.yml 生效；失败文案要如实反映。
+      setMsg({ text: `${enabled ? "启动" : "停止"}失败（配置已保存，重启应用后生效）`, ok: false });
+      log.error(`设置·知识库 启停失败：role=${tag} enabled=${enabled}（${String(e)}；配置已保存）`, { error: e instanceof Error ? e : undefined });
     } finally {
       setBusy(null);
     }
@@ -205,6 +211,7 @@ export default function KnowledgeSettings() {
       await persist("knowledgeDirScan", next);
       if (restarting) await setEnabled("scanner", true, true);
       setMsg({ text: "已应用扫描目录", ok: true });
+      log.info(`设置·知识库 扫描目录已应用：${dir} restart=${restarting}`, { fields: { dir, restart: restarting } });
     } catch (e) {
       setMsg({ text: "保存失败", ok: false });
       log.error(`设置·知识库 保存目录失败（${String(e)}）`, { error: e instanceof Error ? e : undefined });

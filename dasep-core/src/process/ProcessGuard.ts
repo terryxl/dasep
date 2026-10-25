@@ -166,9 +166,28 @@ export class ProcessGuard {
         }
     }
 
-    /** 启动（或重启）子进程。已在运行 / 已手动停止时为空操作。 */
+    /**
+     * 标记「有意停止」：置位后子进程退出不触发自动重启。
+     * 供「优雅停止协议」使用 —— 主进程先调子进程 /stop 让其自行 exit(0)，
+     * 若不标记，这次主动退出会被 exit 处理器误判为崩溃而自动拉起（禁用变没禁）。
+     * 显式调用 start() 会自动清除本标记。
+     */
+    markManualStop(): void {
+        this.manualStop = true
+    }
+
+    /** 启动（或重启）子进程。已在运行时空操作；显式启动会覆盖手动停止标记并重置守护周期。 */
     start(): void {
-        if (this.running || this.manualStop) return
+        if (this.running) return
+        // 显式 start 视为重新启用：清除手动停止标记（否则强杀/优雅停止后开关永远开不起来），
+        // 并重置 restartCount（否则 giveup 后重新 start，再崩一次就立刻放弃、无自动重启）。
+        this.manualStop = false
+        this.restartCount = 0
+        this.spawnChild()
+    }
+
+    /** 内部拉起：只负责 spawn + 挂事件（自动重启走这里，不重置计数）。 */
+    private spawnChild(): void {
         this.running = true
         this.pendingStart = true
         const child = spawn(this.command, [...this.args], {
@@ -222,7 +241,8 @@ export class ProcessGuard {
                 this.backoffTimer = undefined
                 if (this.manualStop) return
                 this.emit('restart', info)
-                this.start()
+                // 自动重启走 spawnChild（不重置 restartCount，保退避与上限语义）
+                this.spawnChild()
             }, delay)
         })
     }
