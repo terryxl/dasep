@@ -1,11 +1,25 @@
 import { useState } from "react";
-import { getWorkspaceHost } from "@dasep-ai/component";
+import { getWorkspaceHost, toast } from "@dasep-ai/component";
 import styles from "./library.module.scss";
 import type { LibActive } from "./data/library";
 import { useKnowledgeLibrary } from "./services/knowledge-library";
 import { useKnowledgeRpc } from "./services/knowledge.rpc";
 import LibrarySidebar from "./components/LibrarySidebar";
 import LibraryMain from "./components/LibraryMain";
+
+/** 读 File 内容为 base64（拖拽落盘通道：浏览器拿不到源路径，只能传内容）。 */
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => {
+      const url = fr.result as string;
+      const i = url.indexOf(",");
+      resolve(i >= 0 ? url.slice(i + 1) : url);
+    };
+    fr.onerror = () => reject(fr.error ?? new Error("读取文件失败"));
+    fr.readAsDataURL(file);
+  });
+}
 
 /**
  * 知识库页面（右侧工作区，非弹窗）。
@@ -59,6 +73,27 @@ export default function Library() {
     }
   };
 
+  /** 右侧拖拽落盘：读文件内容 → 写入当前目录 + 摄取 → 刷新。 */
+  const onDropFiles = async (files: File[], targetRel: string): Promise<void> => {
+    if (uploading || files.length === 0) return;
+    setUploading(true);
+    let ok = 0;
+    try {
+      for (const f of files) {
+        const data = await fileToBase64(f);
+        await rpc.importBuffer(targetRel, f.name, data);
+        ok += 1;
+      }
+      await lib.refresh();
+      toast(targetRel ? `已复制 ${ok} 个文件到「${targetRel}」` : `已复制 ${ok} 个文件到知识库根目录`, { kind: "success" });
+    } catch (e) {
+      console.error("[dasep-ui.library] 拖拽落盘失败", e);
+      toast("拖拽落盘失败", { kind: "error" });
+    } finally {
+      setUploading(false);
+    }
+  };
+
   // 右侧列表（仅文件）的目录操作包装
   const onRenameFile = (relPath: string, title: string) => lib.rename(relPath, false, title);
   const onRemoveFile = (relPath: string) => lib.remove(relPath, false);
@@ -92,6 +127,7 @@ export default function Library() {
         onUpload={onUpload}
         uploading={uploading}
         onRefresh={lib.refresh}
+        onDropFiles={onDropFiles}
       />
     </div>
   );

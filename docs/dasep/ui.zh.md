@@ -2,7 +2,7 @@
 
 ## 1. 定位
 
-所有需要"往 UI 抛"的数据——**命令拦截结果**（如 `/preference` 的"已添加偏好：中文"）、
+所有需要"往 UI 抛"的数据——**命令拦截结果**（如 `/summary` 的执行结果）、
 **待审数据**、**审批结果**、**平台通知**，以及未来更多——统一成一个报文
 `UiMessageDto`（`dasep-common/src/ui/message.ts`）、经一条通道 `ctx.dasepUi.push(dto)`
 （`UiMessageBridge`）发出。UI 侧（自研 React，`dasep-desktop`）按 `kind` 渲染、按
@@ -10,7 +10,7 @@
 
 ## 2. 核心设计
 
-- **kind = 点分业务域**（如 `command.preference` / `approval.pending` / `approval.result` /
+- **kind = 点分业务域**（如 `command.summary` / `approval.pending` / `approval.result` /
   `notify.platform`），**不再设单独 type**（kind 已表达域 + 子类；与 ws 下行 type 统一）。
 - **channel 控展示位**：`chat`（聊天窗口系统/命令消息气泡）/ `notification`（通知中心）/
   `inbox`（待办收件箱）/ `system`（系统状态）。
@@ -22,10 +22,10 @@
 
 ```ts
 interface UiMessageDto {
-  kind: string        // 点分业务域：command.preference / approval.pending / notify.platform ...
+  kind: string        // 点分业务域：command.summary / approval.pending / notify.platform ...
   level?: 'info' | 'success' | 'warn' | 'error'
   title?: string      // 可选标题（如"会员即将到期"）
-  message?: string    // 展示文本（如"已添加偏好：中文"）
+  message?: string    // 展示文本（如"已执行 /summary"）
   data?: unknown      // 结构化 payload（待审列表 / 通知详情，结构由具体 kind 约束）
   channel?: 'chat' | 'notification' | 'inbox' | 'system'  // 展示位（可选，默认按 kind 映射）
   ts?: number         // 事件时间

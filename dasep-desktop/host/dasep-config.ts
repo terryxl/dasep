@@ -31,8 +31,11 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { patchDesktopConfig, readDesktopConfig, resolveDesktopConfigPath } from '@dasep-ai/storage'
-import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+import { getDefaultLogger, getDbRoot, logCatch, PREFERENCE_FILENAME } from '@dasep-ai/common'
 
 export const name = 'dasep-config'
 
@@ -75,6 +78,27 @@ function readBody(req: IncomingMessage): Promise<string | null> {
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
     req.on('error', () => resolve(null))
   })
+}
+
+/**
+ * 原子写：同目录写 tmp 再 rename（与 dasep-storage PreferenceStore.writeAtomic 同款）。
+ * 个人偏好是用户长期攒的数据，崩溃写坏一次等于白攒；tmp+rename 保证要么全成要么全不成。
+ */
+function writePreferenceAtomic(target: string, content: string): void {
+  const dirEnd = Math.max(target.lastIndexOf('\\'), target.lastIndexOf('/'))
+  mkdirSync(dirEnd <= 0 ? '.' : target.slice(0, dirEnd), { recursive: true })
+  const tmp = `${target}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(tmp, content, 'utf8')
+    renameSync(tmp, target)
+  } catch (err) {
+    try {
+      if (existsSync(tmp)) unlinkSync(tmp)
+    } catch {
+      /* 清不掉就算了，别让清理失败盖掉原始错误 */
+    }
+    throw err
+  }
 }
 
 interface RequestEnvelope {
@@ -186,6 +210,27 @@ export function apply(ctx: unknown): void {
           } catch (error) {
             respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'INVALID_PATCH', message: (error instanceof Error ? error.message : String(error)).slice(0, 800), details: {} } } })
           }
+          return
+        }
+        // 个人偏好（~/.dasep/storage/PREFERENCE.md）**原始文本**读写：设置页「我的偏好」用。
+        // 读 = 整份原文（文件不存在返回空串）；写 = 原文原样原子落盘（不做行解析 / 上限
+        // 截断——那是 PreferenceStore 喂模型用的语义，设置页直接编辑用户原始 markdown）。
+        if (key === 'readPreference') {
+          const prefPath = join(getDbRoot(), PREFERENCE_FILENAME)
+          const value = existsSync(prefPath) ? readFileSync(prefPath, 'utf8') : ''
+          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value } })
+          return
+        }
+        if (key === 'writePreference') {
+          const text = envelope.args.text
+          if (typeof text !== 'string') {
+            respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'INVALID_ARGS', message: 'text 必须是字符串', details: {} } } })
+            return
+          }
+          const prefPath = join(getDbRoot(), PREFERENCE_FILENAME)
+          writePreferenceAtomic(prefPath, text)
+          log().info(`保存个人偏好（${text.length} 字符）`, { where: { ...WHERE, fn: 'apply.handler.writePreference' }, fields: { path: prefPath, chars: text.length } })
+          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: { ok: true, chars: text.length } } })
           return
         }
         respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'UNKNOWN_METHOD', message: `未知方法：${CHANNEL}/${key}`, details: {} } } })

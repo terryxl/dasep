@@ -82,6 +82,19 @@
     - id: dasep-commands-dsh
       name: '{{DESKTOP_URL}}/host/dasep-commands-dsh.ts'
 
+    # 偏好注入桥（真实装配点）：input-gate 只跑在 dasep-host 进程（无 DSH 官方
+    # systemPrompt），ctx.dasepSystemPrompt 的 service-bridge 从未实现——注入段从未注册。
+    # 本插件在 DSH 进程经 ctx.get('systemPrompt') 取官方服务，注册 dasep:preference 段
+    # （热读 config.yml 总开关 + 直接读 ~/.dasep/storage/PREFERENCE.md）。见 host/dasep-preference-inject.ts。
+    - id: dasep-preference-inject
+      name: '{{DESKTOP_URL}}/host/dasep-preference-inject.ts'
+
+    # 偏好自动收集（真实触发链路）：原收集器挂在 host 进程 pre-step，从未触发。
+    # 本插件在 DSH 进程挂官方 agent/pre-step + 官方 llm/agentDefaultModel 提取，
+    # 写入同一 PREFERENCE.md。见 host/dasep-preference-collector.ts。
+    - id: dasep-preference-collector
+      name: '{{DESKTOP_URL}}/host/dasep-preference-collector.ts'
+
     # 功能模块 backend 装配器：读仓库根 dasep.modules.yml（唯一启用清单），清单里配了
     # `- id:` 就 import 对应模块的 backend 并 apply(ctx)，挂 `/api/<channel>/*` RPC；
     # 清单里没有的模块 backend 一律不加载 —— 与前端注入同源，实现「配了前后端一起注入」。

@@ -501,6 +501,17 @@ export interface DasepClient {
    */
   setDesktopConfig(patch: Record<string, unknown>): Promise<Record<string, unknown>>
   /**
+   * 读个人偏好 PREFERENCE.md 原文（`~/.dasep/storage/PREFERENCE.md`；不存在返回空串）。
+   * 设置页「我的偏好」的**原始文本**编辑用（不做行解析 / 截断，与喂模型的 render 语义无关）。
+   */
+  readPreference(): Promise<string>
+  /**
+   * 原样原子写个人偏好 PREFERENCE.md（同目录 tmp+rename，写坏不丢数据）。
+   * @param text - 编辑后的完整原文。
+   * @returns { ok, chars } —— chars 为写入的字符数。
+   */
+  writePreference(text: string): Promise<{ ok: boolean; chars: number }>
+  /**
    * 读**云链接状态**（有没有连上 SaaS 管控面），供顶部/侧栏那颗状态胶囊显示。
    *
    * ⚠️ 这是**跨进程只读快照**，不是真源：真源在 dasep-host 进程的登录态单例
@@ -831,6 +842,10 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/get`, { args: {} }),
     setDesktopConfig: (patch: Record<string, unknown>) =>
       caller.call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/set`, { args: { patch } }),
+    readPreference: () =>
+      caller.call<string>(`${DASEP_CONFIG_CHANNEL}/readPreference`, { args: {} }),
+    writePreference: (text: string) =>
+      caller.call<{ ok: boolean; chars: number }>(`${DASEP_CONFIG_CHANNEL}/writePreference`, { args: { text } }),
     // 云链接状态：只读快照（跨进程公告板 + TTL 保鲜），见 host/dasep-cloud.ts。
     getCloudLink: () =>
       caller.call<CloudLinkStatus>(`${DASEP_CLOUD_CHANNEL}/status`, { args: {} }),

@@ -65,6 +65,8 @@ export interface KnowledgeRpcDeps {
   }
   /** 手动上传落盘：复制源文件 → local/ 副本 + 摄取 + 写 file_path。 */
   importFile?: (sourcePath: string) => Promise<unknown>
+  /** 拖拽落盘：按内容写入 local/<parentRel>/ + 摄取 + 写 file_path（浏览器拖拽拿不到源路径）。 */
+  importBuffer?: (parentRel: string, name: string, data: string) => Promise<unknown>
   /** 目录驱动：真实 local 目录的扫描 / 新建 / 重命名 / 删除。 */
   dir?: KnowledgeDir
 }
@@ -187,6 +189,14 @@ export function knowledgeChannelMethods(store: KnowledgeStore, deps: KnowledgeRp
       const sourcePath = requireString(args.sourcePath, 'sourcePath')
       if (!deps.importFile) throw new Error('手动上传落盘未就绪')
       return deps.importFile(sourcePath)
+    },
+    // 拖拽落盘：按内容写入 local/<parentRel>/ + 摄取 + 写 file_path
+    'ingest/importBuffer': async (args) => {
+      const parentRel = typeof args.parentRel === 'string' ? args.parentRel : ''
+      const name = requireString(args.name, 'name')
+      const data = requireString(args.data, 'data')
+      if (!deps.importBuffer) throw new Error('拖拽落盘未就绪')
+      return deps.importBuffer(parentRel, name, data)
     },
   }
 }

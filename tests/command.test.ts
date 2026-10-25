@@ -6,7 +6,7 @@
  *   2. **必填校验 + 去重**——坏定义不注册，重名抛错；
  *   3. **统一执行结果**——成功/失败都回 CommandResult，执行器异常不裸抛；
  *   4. **拦截语义**——intercept 命令成功执行置 intercepted:true，action 命令不拦；
- *   5. **内置命令完整**——/preference 走真实 PreferenceStore 追加偏好。
+ *   5. **内置命令完整**——技能斜杠命令（summary 等）字段完整、无重名。
  */
 
 import { mkdtempSync } from 'node:fs'
@@ -86,34 +86,6 @@ describe('命令注册表：注册 / 查询', () => {
 })
 
 describe('命令执行', () => {
-    it('/preference 追加偏好到真实 store', async () => {
-        const s = createCommandService()
-        for (const d of BUILTIN_COMMANDS) s.register(d)
-        const c = makeCtx()
-        const r = await s.execute('preference', '以后用中文回答', c)
-        assert.equal(r.ok, true)
-        assert.match(r.message, /已添加偏好/)
-        assert.deepEqual(await c.ctx.dasepPreference!.read(), ['以后用中文回答'])
-    })
-
-    it('/preference 空参数 ok:false 且不写入', async () => {
-        const s = createCommandService()
-        for (const d of BUILTIN_COMMANDS) s.register(d)
-        const c = makeCtx()
-        const r = await s.execute('preference', '   ', c)
-        assert.equal(r.ok, false)
-        assert.match(r.message, /用法/)
-        assert.deepEqual(await c.ctx.dasepPreference!.read(), [])
-    })
-
-    it('/preference 未装配 store 时 ok:false 明确提示', async () => {
-        const s = createCommandService()
-        for (const d of BUILTIN_COMMANDS) s.register(d)
-        const r = await s.execute('preference', 'x', { ctx: {} as unknown as DasepContext })
-        assert.equal(r.ok, false)
-        assert.match(r.message, /未装配/)
-    })
-
     it('未注册命令执行抛错（调用方 bug，不吞）', async () => {
         const s = createCommandService()
         await assert.rejects(() => s.execute('nope', '', makeCtx()))
@@ -146,15 +118,14 @@ describe('命令执行', () => {
 })
 
 describe('内置命令定义', () => {
-    it('BUILTIN_COMMANDS 含 preference 且字段完整', () => {
-        const pref = BUILTIN_COMMANDS.find(c => c.name === 'preference')
-        assert.ok(pref)
-        assert.equal(pref.group, DASEP_GROUP)
-        assert.equal(pref.pluginId, 'dasep-preference')
-        assert.equal(pref.mode, 'action')
-        assert.ok(pref.description)
-        assert.equal(pref.placeholder, '<文本>')
-        assert.equal(typeof pref.execute, 'function')
+    it('BUILTIN_COMMANDS 含技能命令（summary）且字段完整', () => {
+        const summary = BUILTIN_COMMANDS.find(c => c.name === 'summary')
+        assert.ok(summary)
+        assert.equal(summary.group, DASEP_GROUP)
+        assert.equal(summary.pluginId, 'dasep-skill-pack')
+        assert.equal(summary.mode, 'intercept')
+        assert.ok(summary.description)
+        assert.equal(typeof summary.execute, 'function')
     })
 
     it('内置命令无重名', () => {

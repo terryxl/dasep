@@ -3,8 +3,8 @@
  *
  * 从聊天输入识别 `/ @ #` 前缀 → 查 `ctx.dasepCommands` → 分发执行 → 按命令 `mode`
  * 决定是否触发模型：
- *   - `action`：纯配置 / 快捷执行，**不触发模型**（如 `/preference <文本>` 把文本写进
- *     PREFERENCE.md，命令完成即结束）→ `triggerModel=false`；
+ *   - `action`：纯配置 / 快捷执行，**不触发模型**（命令把参数落到本机，命令完成即结束）
+ *     → `triggerModel=false`；
  *   - `intercept`：命令 + 用户问题 → **插入并执行大模型** → `triggerModel=true`。
  *
  * 本模块是**纯逻辑 / 契约层**（可单测），与 UI 解耦：聊天窗口菜单 / 输入触发是适配层

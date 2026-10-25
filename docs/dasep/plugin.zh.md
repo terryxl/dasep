@@ -721,7 +721,8 @@ interface AssetRef {
 #### 2. ~~`dasep-preference`~~ — 本地用户偏好与记忆（已移除）
 
 插件已删除（2026-10）：偏好职责已拆至 `dasep-storage`（PREFERENCE.md 存储 → `ctx.dasepPreference`）、
-`dasep-input-gate`（系统提示词注入）、`dasep-common/command`（/preference 命令），无独立插件必要。
+`dasep-input-gate`（系统提示词注入），无独立插件必要。注：原 `/preference` 聊天命令已一并移除
+（2026-10，偏好改由设置页「我的偏好」管理；`dasep-common/command` 现仅承载技能斜杠命令）。
 
 #### 3. `dasep-janitor` — 本机运维与缓存治理
 

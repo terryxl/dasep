@@ -37,6 +37,9 @@ export function apply(ctx: DasepContext, config: ProviderConfig = {}) {
             ctx.dasepLogger?.info('命令拦截已装配（agent/pre-step）')
         }
 
+        // 注：偏好自动收集已移至 DSH 进程侧（host/dasep-preference-collector.ts，挂真实
+        // agent/pre-step）；本插件不再装配收集器（host 进程无真实 step 流程）。
+
         // 职责①：提示词段注入（依赖 dasepSystemPrompt，DSH 官方 systemPrompt 经 service-bridge 桥接）
         if (!ctx.dasepSystemPrompt) {
             ctx.dasepLogger?.warn('未装配 DSH 系统提示词服务（ctx.dasepSystemPrompt），跳过全部提示词段注入')

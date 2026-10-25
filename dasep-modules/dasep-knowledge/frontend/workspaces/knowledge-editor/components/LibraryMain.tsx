@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { ICONS, IconDots, MoreMenu, ConfirmDialog, openChatWithAttachment, toast } from '@dasep-ai/component'
 import { useKnowledgeRpc } from "../services/knowledge.rpc";
 import {
@@ -10,6 +10,11 @@ import { getDefaultLogger } from "@dasep-ai/common"
 import styles from "../library.module.scss";
 
 const log = getDefaultLogger("dasep-ui.library");
+
+/** 仅响应文件拖拽（拖文字 / 链接不处理，与聊天输入框 ChatDropZone 同款判断）。 */
+function dragHasFiles(e: DragEvent): boolean {
+  return Array.from(e.dataTransfer?.types ?? []).includes("Files");
+}
 
 /**
  * 知识库 · 右侧工作区（独立组件）。
@@ -50,6 +55,8 @@ export default function LibraryMain({
   uploading: boolean;
   /** 保存后刷新列表（更新 mtime 等）。 */
   onRefresh?: () => void;
+  /** 拖拽落盘：files 拷入 targetRel（相对 local 根的目录；"" = 根目录）。 */
+  onDropFiles: (files: File[], targetRel: string) => Promise<void>;
 }) {
   const rpc = useKnowledgeRpc();
   const [menuId, setMenuId] = useState<string | null>(null);
@@ -57,6 +64,23 @@ export default function LibraryMain({
   const [editId, setEditId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [confirm, setConfirm] = useState<{ label: string; onOk: () => void } | null>(null);
+  // 拖拽高亮：dragenter/dragleave 在子元素间进出会抖动，用计数器稳定开关。
+  const [dragOver, setDragOver] = useState(false);
+  const dragDepth = useRef(0);
+  // 兜底：拖拽在窗口外结束 / 窗口失焦时复位高亮（与聊天 ChatDropZone 同款）。
+  useEffect(() => {
+    if (!dragOver) return;
+    const reset = () => {
+      dragDepth.current = 0;
+      setDragOver(false);
+    };
+    window.addEventListener("dragend", reset);
+    window.addEventListener("blur", reset);
+    return () => {
+      window.removeEventListener("dragend", reset);
+      window.removeEventListener("blur", reset);
+    };
+  }, [dragOver]);
 
   // 切换选区 / 搜索时复位弹层与行内编辑
   useEffect(() => {
@@ -135,7 +159,39 @@ export default function LibraryMain({
   const emptyText = search.trim() !== "" ? "没有匹配的内容" : "这里还没有内容";
 
   return (
-    <section className={styles.lbMain}>
+    <section
+      className={dragOver ? `${styles.lbMain} ${styles.lbDropOver}` : styles.lbMain}
+      onDragEnter={(e) => {
+        if (!dragHasFiles(e)) return;
+        e.preventDefault();
+        dragDepth.current += 1;
+        setDragOver(true);
+      }}
+      onDragOver={(e) => {
+        if (!dragHasFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }}
+      onDragLeave={(e) => {
+        if (!dragHasFiles(e)) return;
+        dragDepth.current -= 1;
+        if (dragDepth.current <= 0) {
+          dragDepth.current = 0;
+          setDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (!dragHasFiles(e)) return;
+        e.preventDefault();
+        dragDepth.current = 0;
+        setDragOver(false);
+        const files = Array.from(e.dataTransfer.files ?? []);
+        if (files.length > 0) {
+          const targetRel = active.zone === "space" ? (active.spaceId ?? "") : "";
+          void onDropFiles(files, targetRel);
+        }
+      }}
+    >
       {/* 顶部长条：靠左显示当前选区标题；右侧「上传文件」按钮 */}
       <div className={styles.lbTopCard}>
         <div className={styles.lbNameStatic}>
@@ -153,7 +209,7 @@ export default function LibraryMain({
         </button>
       </div>
 
-      {/* 居中 80% 表格 */}
+      {/* 居中 80% 表格（文件拖拽由整个右侧工作区接管，见 section 的 drag 事件） */}
       <div className={styles.lbTableView}>
         <div className={styles.lbTableHead}>
           <span>名称</span>

@@ -32,23 +32,7 @@ DSH 客户端 UI 层的输入触发器只认两个字符，硬编码为 `Trigger
 > 命令一律以 `/` 开头，经 `inputTriggers` 注册。**本文档是 dasep 命令的登记表**，
 > 会随实现持续扩充；下表列出的命令并非全部已实现（见各条「状态」）。
 
-### 2.1 `/preference <文本>`
-
-把 `<文本>` 直接追加为一条个人偏好。
-
-- **语义**：用户输入 `/preference 以后用中文回答` → 将「以后用中文回答」追加为一条
-  偏好（写入本机偏好文件，每行一条），后续注入大模型提示词时随偏好一起带上。
-- **定义位置**：`dasep-common/src/command/config.ts` 的 `BUILTIN_COMMANDS`
-  （`mode: 'action'`，纯配置/快捷执行，**不触发模型**）。宿主装配时注册进 `ctx.dasepCommands`。
-- **执行**：`ctx.dasepCommands.execute('preference', args, ctx)` → 经 `ctx.dasepPreference`
-  追加一条偏好，返回统一 `CommandResult`（空参数 / 偏好存储未装配 → `ok:false` + 原因）。
-- **偏好落点**：`~/.dasep/storage/PREFERENCE.md`（每行一条普通文本、无标题，由
-  `dasep-storage` 的 `PreferenceStore` 读写，原子写、超限默认抛错）。
-- **注入**：`dasep-input-gate` 每次组装系统提示词时现取并去换行
-  （`ctx.dasepSystemPrompt.section('dasep:preference')`）。
-- **状态**：**已实现**（契约 + 注册 + 执行链路；UI 适配层——聊天窗口菜单 / 输入拦截——见 §3，后置接入）。
-
-### 2.2 `/f [名称]`
+### 2.1 `/f [名称]`
 
 **列出系统中所有表单，供用户直接选择并引用该表单进行问答**（**规划中，未实现**）。
 
@@ -62,7 +46,7 @@ DSH 客户端 UI 层的输入触发器只认两个字符，硬编码为 `Trigger
   [schema-form.zh.md](./schema-form.zh.md) §10。
 - **引用注入**：选中后把该表单的 `ResolvedView`（字段、分组、控件、约束）注入问答上下文，
   **只带表单契约本身**；是否随带数据行由后续拍板（先只读契约，数据由模型按需走取数桥取）。
-- **形态**：与 `/preference` 不同，`/f` 的「选择」是**交互弹层**而非纯文本参数 → 必须有
+- **形态**：与纯文本参数命令不同，`/f` 的「选择」是**交互弹层**而非纯文本参数 → 必须有
   **UI 适配层**参与（DSH `inputTriggers` 注册一个 dasep slash 源，或自研 UI 的选择菜单）；
   命令侧可登记一条 `CommandDescriptor` 承载语义与命中判定。
 - **前置依赖**：① 表单/视图注册来源 `host/dasep-views.ts`（待建）；② `/` 触发器的 UI 适配层
@@ -96,7 +80,7 @@ DSH 客户端 UI 层的输入触发器只认两个字符，硬编码为 `Trigger
 | `name` | 唯一命令名（不含斜杠），重复注册抛错 |
 | `group` | 所属组，缺省 `DASEP`（dasep 内置组，适配层置顶展示） |
 | `pluginId` | 注册来源插件 id（溯源 / 后续权限 / 日志） |
-| `label` / `description` / `placeholder` / `hint` | 展示信息；`placeholder` 如 `<文本>` 渲染成 `/preference <文本>` |
+| `label` / `description` / `placeholder` / `hint` | 展示信息；`placeholder` 如 `<文档路径>` 渲染成 `/summary <文档路径>` |
 | `mode` | `intercept` = 命令+用户问题→插入并执行大模型；`action` = 纯配置/快捷执行，不触发模型（默认） |
 | `execute(ctx, args)` | 执行方法，返回统一 `CommandResult`；异常由执行器包成 `ok:false` |
 
@@ -105,8 +89,8 @@ DSH 客户端 UI 层的输入触发器只认两个字符，硬编码为 `Trigger
 - `execute(name, args, ctx)`：调 `execute`（异常包成 `ok:false`，不裸抛）；对
   `mode === 'intercept'` 且成功的命令统一置 `intercepted: true`——适配层据此**把命令参数
   插入并交给大模型执行**（触发模型），执行结果作为最终输出。
-- `mode === 'action'` 的命令**不触发模型**（如 `/preference` 是纯配置，把文本写进
-  PREFERENCE.md，命令完成即结束）——返回文本走**统一 UI 上抛通道**展示（`ctx.dasepUi.push`，
+- `mode === 'action'` 的命令**不触发模型**（纯配置 / 快捷执行，命令把参数落到本机，
+  命令完成即结束）——返回文本走**统一 UI 上抛通道**展示（`ctx.dasepUi.push`，
   kind=`command.<name>`、channel=chat，用户看到的同模型回复，内容是我们配置的文本），由
   `agent/pre-step` 的 `next()` 短路提供（拦截见 §3.4）。UI 渲染成系统/命令消息气泡，
   **不走模型回复链路**（不伪造 assistant 消息，见 [ui.zh.md](./ui.zh.md)）。

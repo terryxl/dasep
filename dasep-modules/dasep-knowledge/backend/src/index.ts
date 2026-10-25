@@ -12,9 +12,9 @@
  *
  * ⚠️ 摄取逻辑不在本进程：vectors/embedding/BM25/scan 全部在子进程内，本装配只做 DAO + RPC + 进程守护。
  */
-import { dirname, extname, join, basename } from 'node:path'
+import { dirname, extname, join, basename, resolve, sep } from 'node:path'
 import { mkdirSync } from 'node:fs'
-import { copyFile, access } from 'node:fs/promises'
+import { copyFile, access, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { createAppDbAt, readDesktopConfig } from '@dasep-ai/storage'
 import { getDataRoot, getDbRoot, getDefaultLogger } from '@dasep-ai/common'
@@ -147,6 +147,41 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           fields: { sourcePath, dest, chunks: res?.chunks ?? 0, itemId: item?.itemId ?? null },
         })
         return { imported: true, dest, chunks: res?.chunks ?? 0, itemId: item?.itemId ?? null }
+      },
+      // 拖拽落盘：按内容写入 local/<parentRel>/ + 摄取 + 写 file_path
+      // （浏览器 drag & drop 只能拿到 File 内容、拿不到源路径，故走 base64 内容通道；
+      //   与 importFile 共用 uniqueDest 重名加序号 + ingest 摄取管线）。
+      importBuffer: async (parentRel: string, name: string, data: string): Promise<unknown> => {
+        const localDir = resolveKnowledgeLocalDir()
+        const root = resolve(localDir)
+        const targetDir = parentRel ? resolve(join(localDir, parentRel)) : root
+        if (targetDir !== root && !targetDir.startsWith(root + sep)) {
+          throw new Error(`目标目录越界：${parentRel}`)
+        }
+        mkdirSync(targetDir, { recursive: true })
+        const clean = name.replace(/[\\/:*?"<>|]/g, '').trim()
+        if (clean === '') throw new Error('文件名为空')
+        const dest = await uniqueDest(targetDir, clean)
+        await writeFile(dest, Buffer.from(data, 'base64'))
+        // 摄取 fire-and-forget 语义：摄取子进程未就绪 / 摄取失败**不阻断落盘**
+        //（与 dirWriteFile 写回后摄取同策略）——文件已拷入目录即视为成功。
+        let chunks = 0
+        try {
+          const res = await personal.call<{ ingested: boolean; chunks: number }>('/ingest-file', { filePath: dest })
+          chunks = res?.chunks ?? 0
+        } catch {
+          log().warn(`拖拽落盘后摄取失败（文件已保存）：${dest}`, {
+            where: `${WHERE.file}#importBuffer()`,
+            fields: { dest },
+          })
+        }
+        const item = knowledgeStore ? await knowledgeStore.findItemBySource(dest) : undefined
+        if (item) await knowledgeStore!.updateFilePath(item.itemId, dest)
+        log().info(`拖拽落盘 + 摄取：${dest}（chunks=${chunks}）`, {
+          where: `${WHERE.file}#importBuffer()`,
+          fields: { parentRel, name: clean, dest, chunks, itemId: item?.itemId ?? null },
+        })
+        return { imported: true, dest, chunks, itemId: item?.itemId ?? null }
       },
     }),
   )

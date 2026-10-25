@@ -145,7 +145,7 @@ export interface IPreferenceStore {
 
     /**
      * 追加一条偏好。若该行已存在则不重复追加（去重），返回写盘结果。
-     * `/preference <文本>` 命令走这里。
+     * 设置页「我的偏好」编辑保存与自动收集（preference-collector）走这里。
      */
     add(line: string, opts?: PreferenceWriteOptions): Promise<PreferenceWriteResult>
 

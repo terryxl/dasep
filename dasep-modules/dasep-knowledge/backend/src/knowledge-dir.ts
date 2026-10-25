@@ -119,8 +119,10 @@ function revealWithSystem(abs: string): Promise<void> {
       cmd = 'explorer'
       // explorer 是 GUI 进程：spawn 成功即视为已发起（其退出码不可靠——
       // 复用已打开的资源管理器窗口时常返回非 0，不能据此判失败）。
-      // 参数带引号：兼容路径含空格 / 逗号的情况。
-      args = [`/select,"${abs}"`]
+      // ⚠️ 参数**不要**在内部加引号：Node spawn 在 Windows 会把参数内的
+      // 双引号转义成 \"，explorer 解析失败会静默退出、窗口不弹；
+      // 路径含空格时由 Node 自动包外层引号，explorer 可正常解析。
+      args = ['/select,' + abs]
     } else if (process.platform === 'darwin') {
       cmd = 'open'
       args = ['-R', abs]

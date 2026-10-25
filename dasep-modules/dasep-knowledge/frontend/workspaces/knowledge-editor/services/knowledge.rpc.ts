@@ -40,6 +40,8 @@ export const KNOWLEDGE_METHODS = {
   // 在系统文件管理器中定位文件（「打开所在文件夹」）
   dirRevealInFolder: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/dirRevealInFolder`,
   ingestImportFile: `${KNOWLEDGE_CHANNEL}/ingest/importFile`,
+  // 拖拽落盘：按内容写入 local/<parentRel>/ + 摄取 + 写 file_path
+  ingestImportBuffer: `${KNOWLEDGE_CHANNEL}/ingest/importBuffer`,
 } as const;
 
 /** 目录驱动 wire：文件条目（kind 已由后端推断）。 */
@@ -130,6 +132,12 @@ export function useKnowledgeRpc() {
         rpc.call<{ imported: boolean; dest: string; chunks: number; itemId: string | null }>(
           KNOWLEDGE_METHODS.ingestImportFile,
           { args: { sourcePath } },
+        ),
+      /** 拖拽落盘：按内容写入 local/<parentRel>/ + 摄取 + 写 file_path（data 为 base64）。 */
+      importBuffer: (parentRel: string, name: string, data: string) =>
+        rpc.call<{ imported: boolean; dest: string; chunks: number; itemId: string | null }>(
+          KNOWLEDGE_METHODS.ingestImportBuffer,
+          { args: { parentRel, name, data } },
         ),
     }),
     [rpc],
