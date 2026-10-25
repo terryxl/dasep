@@ -12,6 +12,7 @@
 import type { ModuleRpcMethods } from '@dasep-ai/core'
 import type { KnowledgeItemInput, KnowledgeKind } from './knowledge.types.js'
 import type { KnowledgeStore } from './knowledge-store.js'
+import type { KnowledgeDir } from './knowledge-dir.js'
 
 /** 知识库 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
 export const KNOWLEDGE_CHANNEL = 'dasep-knowledge' as const
@@ -31,6 +32,18 @@ export const KNOWLEDGE_METHODS = {
   itemCreate: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/itemCreate`,
   itemRename: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/itemRename`,
   itemRemove: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/itemRemove`,
+  // 目录驱动（真实 local 目录）：扫描 / 新建 / 重命名 / 删除
+  dirTree: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/dirTree`,
+  dirCreate: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/dirCreate`,
+  dirRename: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/dirRename`,
+  dirRemove: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/dirRemove`,
+  // 在线编辑（md）：读取 / 写回文件内容
+  dirReadFile: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/dirReadFile`,
+  dirWriteFile: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/dirWriteFile`,
+  // 用系统默认程序打开文件（点击列表标题）
+  dirOpenExternal: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/dirOpenExternal`,
+  // 在系统文件管理器中定位文件（「打开所在文件夹」）
+  dirRevealInFolder: `${KNOWLEDGE_CHANNEL}/${KNOWLEDGE_NS}/dirRevealInFolder`,
 } as const
 
 const KIND_SET: ReadonlySet<string> = new Set(['doc', 'sheet', 'skill', 'prompt'])
@@ -52,6 +65,8 @@ export interface KnowledgeRpcDeps {
   }
   /** 手动上传落盘：复制源文件 → local/ 副本 + 摄取 + 写 file_path。 */
   importFile?: (sourcePath: string) => Promise<unknown>
+  /** 目录驱动：真实 local 目录的扫描 / 新建 / 重命名 / 删除。 */
+  dir?: KnowledgeDir
 }
 
 /** 组装知识库方法表（注入 store + 可选子进程句柄）。 */
@@ -100,6 +115,55 @@ export function knowledgeChannelMethods(store: KnowledgeStore, deps: KnowledgeRp
       const ok = await store.removeItem(itemId)
       if (!ok) throw new Error(`资料不存在：${itemId}`)
       return { ok: true }
+    },
+    // 目录驱动（真实 local 目录）：扫描 / 新建 / 重命名 / 删除
+    'knowledge/dirTree': async () => {
+      if (!deps.dir) throw new Error('目录驱动未就绪（knowledge local）')
+      return deps.dir.tree()
+    },
+    'knowledge/dirCreate': async (args) => {
+      if (!deps.dir) throw new Error('目录驱动未就绪（knowledge local）')
+      const name = requireString(args.name, 'name')
+      const parentRel = typeof args.parentRel === 'string' ? args.parentRel : ''
+      const type = args.type === 'sheet' ? 'sheet' : args.type === 'folder' ? 'folder' : 'doc'
+      return deps.dir.create(parentRel, name, type)
+    },
+    'knowledge/dirRename': async (args) => {
+      if (!deps.dir) throw new Error('目录驱动未就绪（knowledge local）')
+      const relPath = requireString(args.relPath, 'relPath')
+      const newName = requireString(args.newName, 'newName')
+      return deps.dir.rename(relPath, args.isDir === true, newName)
+    },
+    'knowledge/dirRemove': async (args) => {
+      if (!deps.dir) throw new Error('目录驱动未就绪（knowledge local）')
+      const relPath = requireString(args.relPath, 'relPath')
+      return deps.dir.remove(relPath, args.isDir === true)
+    },
+    'knowledge/dirReadFile': async (args) => {
+      if (!deps.dir) throw new Error('目录驱动未就绪（knowledge local）')
+      const relPath = requireString(args.relPath, 'relPath')
+      return deps.dir.readFile(relPath)
+    },
+    'knowledge/dirWriteFile': async (args) => {
+      if (!deps.dir) throw new Error('目录驱动未就绪（knowledge local）')
+      const relPath = requireString(args.relPath, 'relPath')
+      if (typeof args.content !== 'string') throw new Error('content 必须为字符串')
+      const res = await deps.dir.writeFile(relPath, args.content)
+      // 写回后重新摄取该文件，让检索索引反映最新内容（fire-and-forget，失败不阻断保存）。
+      if (deps.ingestPersonal) {
+        void deps.ingestPersonal.ingestFile(res.hostPath).catch(() => { /* 摄取失败仅记日志，保存已成功 */ })
+      }
+      return res
+    },
+    'knowledge/dirOpenExternal': async (args) => {
+      if (!deps.dir) throw new Error('目录驱动未就绪（knowledge local）')
+      const relPath = requireString(args.relPath, 'relPath')
+      return deps.dir.openExternal(relPath)
+    },
+    'knowledge/dirRevealInFolder': async (args) => {
+      if (!deps.dir) throw new Error('目录驱动未就绪（knowledge local）')
+      const relPath = requireString(args.relPath, 'relPath')
+      return deps.dir.revealInFolder(relPath)
     },
     // 手动上传摄取：转发给 ingest-personal 子进程（parse+chunk+向量/BM25/文本入库）
     'ingest/ingestFile': async (args) => {

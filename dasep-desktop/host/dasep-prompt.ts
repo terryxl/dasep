@@ -83,6 +83,14 @@ const lastAdvertisedMode = new Map<string, 'chat' | 'task'>()
  *     不再由模型自行申请提权（提权审批通道仍在，只是不再被提示词主动教给模型）。
  * 文案用英文（与既有格式一致）。
  */
+/**
+ * 生成「DASEP Runtime Permissions」段。读放行是**三档共同前提**，必须每个分支都
+ * 显式声明（2026-10-25 实测：模型把规则 1 的「create/edit/delete ONLY within
+ * workspace」误读成「读也受限」，对工作区外文件自我否决——即使规则 1 已写
+ * "Read access everywhere"）。故：
+ *  - 三个分支统一以「读任意路径直接读、无需审批、无需切档」开头；
+ *  - 规则 3 只允许「写（create/edit/delete）越界」触发停止，读永不触发。
+ */
 function buildRuntimeContextText(): string {
   const mode: SandboxMode = getSandboxMode()
 
@@ -111,17 +119,17 @@ function buildRuntimeContextText(): string {
   })()
   const boundaryLine =
     outsideWrite === 'allow'
-      ? '1. Read and write access everywhere: create / edit / DELETE files at ANY path (inside or outside the workspace). File deletion goes through shell (rm / Remove-Item) — the fs tools have no delete action. No approval and no escalation are needed for file operations; do not tell the user to switch the permission mode.'
+      ? '1. Reading at ANY path (inside or outside the workspace) is allowed — read directly, no approval, no mode switch. Create / edit / DELETE files at ANY path are also allowed. File deletion goes through shell (rm / Remove-Item) — the fs tools have no delete action. No approval and no escalation are needed for file operations; do not tell the user to switch the permission mode.'
       : outsideWrite === 'deny'
-        ? '1. Read access everywhere. No file creation, edit, or deletion at ANY path — this session is read-only. Do not attempt or plan a write; if the task needs one, tell the user to switch the permission mode.'
-        : '1. Read access everywhere; create/edit/delete files ONLY within workspace {{cwd}} and system temp directory. File deletion goes through shell (rm / Remove-Item) — the fs tools have no delete action. Writes and deletes inside this boundary need NO approval and NO escalation.'
+        ? '1. Reading at ANY path (inside or outside the workspace) is allowed — read directly, no approval, no mode switch. No file creation, edit, or deletion at ANY path — this session is read-only. Do not attempt or plan a write; if the task needs one, tell the user to switch the permission mode.'
+        : '1. Reading at ANY path (inside or outside the workspace) is allowed — read directly, no approval, no mode switch. Create / edit / delete files ONLY within workspace {{cwd}} and system temp directory. File deletion goes through shell (rm / Remove-Item) — the fs tools have no delete action. Writes and deletes inside this boundary need NO approval and NO escalation.'
 
   return [
     'DASEP Runtime Permissions',
     `Current permission: ${mode}`,
     boundaryLine,
     '2. Web tools (web_fetch / web_search) and ALL workspace-internal file operations are already covered by the current permission. Do NOT add a sandbox_permissions or justification parameter to your tool calls (sending justification alone is rejected — it is only valid together with sandbox_permissions), and do NOT attempt to escalate privileges by yourself.',
-    '3. If a task truly requires writing OUTSIDE the workspace / temp directory, or needs capabilities beyond the current permission, STOP and ask the user to switch the permission mode. Never request privilege escalation by yourself.',
+    '3. The workspace / temp boundary restricts ONLY create / edit / delete. READING at any path is always allowed and never requires a mode switch. If a task truly requires a WRITE (create / edit / delete) OUTSIDE the workspace / temp directory, or needs capabilities beyond the current permission, STOP and ask the user to switch the permission mode. Never request privilege escalation by yourself.',
     '4. These operations require per-call approval: destructive edits (rm -rf, Remove-Item -Recurse, git reset --hard, etc.), network commands via shell (curl/pip/npm/git push etc.), plugin installation, modifying protected DASEP config (~/.dasep/**, .git/). One approval applies to one call only. Pause pending decision; stop if rejected.',
     '5. Read-only session: all file-write / command executions blocked. Do not retry; prompt user to switch permission mode.',
     '6. send_message/interrupt_agent/list_agents are for Agent-to-Agent communication only, never for human users. Without subagents, reply directly with plain text; do not use agent messaging tools.',

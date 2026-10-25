@@ -34,6 +34,7 @@ export {
   quoteAskLabel,
   useQuoteAskRequest,
   openChatWithQuote,
+  openChatWithAttachment,
 } from './hooks/quoteAsk.ts'
 export type {
   QuoteAskSource,
@@ -42,6 +43,7 @@ export type {
   QuoteAskRef,
   QuoteAskFormBody,
   QuoteAskRecordsBody,
+  QuoteAskAttachmentBody,
   QuoteAskEnvelope,
   QuoteAskPayload,
 } from './hooks/quoteAsk.ts'

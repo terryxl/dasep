@@ -10,6 +10,10 @@
  * 两者都是「打开新建会话 + 预置内容」，**不自动发送** —— 与 `store/taskRerun.ts` 同一取舍：
  * 预置只是省去用户复述，提问本身仍由人来写，避免一按按钮就消耗 token / 触发生成。
  *
+ * ③ **知识库「添加到任务」**（kind = "attachment"）：把一份知识文档作为**附件引用**
+ *    送进输入框 —— 复用 `openChatWithAttachment()`。与 `@` 引用工作区文件同一条
+ *    宿主路径通道（`hostPath` 条目不上传、发送时原样写进提示词）。
+ *
  * ## 载荷（JSON）：统一信封 + 分支内容 + 扩展位
  * 信封（`source` / `kind` / `ref` / `extra`）**不含标题与数据**；标题与数据按 `kind`
  * 落在 `form` / `data` 分支里。将来要加别的引用类型（引用一份报表 / 一条流程…）只加分支，
@@ -56,11 +60,12 @@ const log = getDefaultLogger("dasep-ui.quote-ask");
 const TTL_MS = 60_000;
 
 /** 载荷来源页面。**新增复用该通道的页面时在这里扩展**（顺带补 {@link SOURCE_LABEL}）。 */
-export type QuoteAskSource = "reflect";
+export type QuoteAskSource = "reflect" | "knowledge";
 
 /** 来源页面的显示名（引用条抬头 / 日志用）。 */
 const SOURCE_LABEL: Record<QuoteAskSource, string> = {
   reflect: "全域数映",
+  knowledge: "知识库",
 };
 
 /** 引用对象的类别（**四个之一**，与审批被审对象对齐：见 dasep-common `ApprovalSubjectKind`）。 */
@@ -120,6 +125,14 @@ export interface QuoteAskRecordsBody {
   lines: readonly string[];
 }
 
+/** 分支③：知识库「添加到任务」→ 把一份文档作为附件引用带进输入框。 */
+export interface QuoteAskAttachmentBody {
+  /** 文件名（含扩展名），输入框附件 chip 展示。 */
+  name: string;
+  /** 宿主机绝对路径（发送时原样写进提示词 `@路径`；不上传）。 */
+  hostPath: string;
+}
+
 /** 信封：两个分支共有的部分（不含标题与数据）。 */
 export interface QuoteAskEnvelope {
   /** 从哪来。 */
@@ -135,7 +148,11 @@ export interface QuoteAskEnvelope {
 
 /** 交接载荷（JSON）= 统一信封 + 按 `kind` 分支的内容。 */
 export type QuoteAskPayload = QuoteAskEnvelope &
-  ({ kind: "form"; form: QuoteAskFormBody } | { kind: "records"; data: QuoteAskRecordsBody });
+  (
+    | { kind: "form"; form: QuoteAskFormBody }
+    | { kind: "records"; data: QuoteAskRecordsBody }
+    | { kind: "attachment"; file: QuoteAskAttachmentBody }
+  );
 
 /** 挂在通道上的载荷（含发起时刻，惰性判 TTL）。 */
 interface PendingQuoteAsk {
@@ -226,6 +243,25 @@ export function openChatWithQuote(payload: QuoteAskPayload, sessionId?: string):
   rpc.openChat(sid ?? undefined);
 }
 
+/**
+ * 知识库「添加到任务」→ 把一份文档作为**附件引用**带进聊天输入框。
+ *
+ * 复用「登记载荷 + 打开会话」这条交接通道（kind = "attachment"）：载荷只带
+ * `name`（chip 展示）+ `hostPath`（宿主机绝对路径，发送时原样写进提示词）。
+ * 接收侧（聊天页）用 `addDraftAttachments` 落成一枚 `hostPath` 附件条目。
+ *
+ * 只预置、**不自动发送**（同 openChatWithQuote 的取舍）。
+ *
+ * @param file - 知识文档的附件引用（name + hostPath）。
+ * @param sessionId - 明确则跳到该会话；省略用宿主当前会话，无则新建会话窗口。
+ */
+export function openChatWithAttachment(file: QuoteAskAttachmentBody, sessionId?: string): void {
+  requestQuoteAsk({ source: "knowledge", kind: "attachment", ref: {}, file });
+  const rpc = getBusinessHost().rpc;
+  const sid = sessionId ?? (typeof rpc.currentSessionId === "function" ? rpc.currentSessionId() : null);
+  rpc.openChat(sid ?? undefined);
+}
+
 // ──────────────────────────────────────────────────────────── 纯渲染（消费侧文本）
 
 /**
@@ -240,6 +276,7 @@ export function openChatWithQuote(payload: QuoteAskPayload, sessionId?: string):
  */
 export function quoteAskText(payload: QuoteAskPayload): string {
   if (payload.kind === "form") return `${formatViewRef(payload.form.title.trim())} `;
+  if (payload.kind === "attachment") return "";
   const head = payload.data.title.trim();
   const lines = payload.data.lines.map((line) => line.trim()).filter((line) => line !== "");
   return [lines.length > 0 ? `${head}（已选 ${lines.length} 行）` : head, ...lines].join("\n");
@@ -261,6 +298,7 @@ export function quoteAskText(payload: QuoteAskPayload): string {
  * 别把展示口径写进落库文本。
  */
 export function quoteAskLabel(payload: QuoteAskPayload): string {
+  if (payload.kind === "attachment") return `${SOURCE_LABEL[payload.source]}·${payload.file.name.trim()}`;
   const name = (payload.kind === "form" ? payload.form.title : payload.data.title).trim();
   const rawSystem = payload.extra?.["systemName"];
   const system = typeof rawSystem === "string" ? rawSystem.trim() : "";

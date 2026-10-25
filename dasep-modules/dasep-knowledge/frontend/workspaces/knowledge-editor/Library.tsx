@@ -11,9 +11,9 @@ import LibraryMain from "./components/LibraryMain";
  * 知识库页面（右侧工作区，非弹窗）。
  *
  * 两栏：左侧是**菜单组件**（LibrarySidebar：头部卡片 / 搜索 / 最近·本地产物 /
- * 我的空间·团队空间，图标+文字），右侧是**工作区组件**（LibraryMain），二者独立。
- * 数据走后端 RPC（useKnowledgeLibrary）：groups/items 来自 groupList+spaceList+itemListAll，
- * 列表与标题由 listFor/titleFor 派生；重命名/删除调 itemRename/itemRemove。
+ * 我的空间·团队空间），右侧是**工作区组件**（LibraryMain）。
+ * 内容**目录驱动**（真实 `~/.dasep/storage/knowledge/local`）：dirs=我的空间下的空间，
+ * files=条目。新建/重命名/删除走目录 RPC（useKnowledgeLibrary）；删除由 UI 层弹确认。
  */
 export default function Library() {
   const lib = useKnowledgeLibrary();
@@ -21,7 +21,7 @@ export default function Library() {
   const [uploading, setUploading] = useState(false);
   const [active, setActive] = useState<LibActive>({ zone: "recent" });
   const [search, setSearch] = useState("");
-  // 折叠状态：分组 key（"mine"/"team"）与空间 key（空间 id）共用；
+  // 折叠状态：分组 key（"mine"/"team"）与空间 key（空间 id = 目录 relPath）共用；
   // 默认展开「我的空间」、收起「团队空间」；空间（文件夹）默认展开（未记录 = 展开）。
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => ({
     mine: false,
@@ -30,7 +30,6 @@ export default function Library() {
 
   const onSelect = (a: LibActive) => {
     setActive(a);
-    // 选中的分组/空间自动展开
     if (a.zone === "space" && a.spaceId) {
       setCollapsed((c) => ({ ...c, [a.spaceId as string]: false }));
       const group = lib.groups.find((g) => g.spaces.some((s) => s.id === a.spaceId))?.id;
@@ -44,7 +43,7 @@ export default function Library() {
   const list = lib.listFor(active, search);
   const title = lib.titleFor(active);
 
-  /** 手动上传：选本地文件（绝对路径）→ 逐个落盘 local/ + 摄取 + 写 file_path → 刷新列表。 */
+  /** 手动上传：选本地文件 → 复制进 local/ + 摄取 → 刷新。 */
   const onUpload = async (): Promise<void> => {
     if (uploading) return;
     const paths = await getWorkspaceHost().pickFilesPaths();
@@ -60,6 +59,10 @@ export default function Library() {
     }
   };
 
+  // 右侧列表（仅文件）的目录操作包装
+  const onRenameFile = (relPath: string, title: string) => lib.rename(relPath, false, title);
+  const onRemoveFile = (relPath: string) => lib.remove(relPath, false);
+
   return (
     <div className={styles.library}>
       <LibrarySidebar
@@ -73,6 +76,9 @@ export default function Library() {
         items={lib.items}
         total={lib.total}
         loading={lib.loading}
+        onCreate={lib.create}
+        onRename={lib.rename}
+        onRemove={lib.remove}
       />
       <LibraryMain
         active={active}
@@ -81,10 +87,11 @@ export default function Library() {
         list={list}
         loading={lib.loading}
         error={lib.error}
-        onRename={lib.rename}
-        onRemove={lib.remove}
+        onRename={onRenameFile}
+        onRemove={onRemoveFile}
         onUpload={onUpload}
         uploading={uploading}
+        onRefresh={lib.refresh}
       />
     </div>
   );

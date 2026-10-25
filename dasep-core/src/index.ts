@@ -25,6 +25,7 @@ export { refreshMerchantGlobalConfig, getMerchantGlobalConfig, getMerchantConfig
 export { resolveSaasBaseUrl } from './config/saas-base.ts'
 export { createDasepToolsController } from './tools/dasep-tools-controller.ts'
 export type { DasepToolsController, DasepToolsControllerOptions } from './tools/dasep-tools-controller.ts'
+export { resolveInside, readTextFile, writeTextFile, statOf } from './fs/text-file.ts'
 export { registerModuleChannel } from './rpc/module-channel.ts'
 export type { ModuleRpcContext, ModuleRpcMethods, ModuleRpcHandler, ModuleRpcWebServer, ModuleRpcConnection } from './rpc/module-channel.ts'
 export * from './approval/index.ts'

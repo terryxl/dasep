@@ -749,6 +749,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 可在线编辑（.md）的文件名：可点击进入编辑 */
+.lb-row-title-link {
+  cursor: pointer;
+}
+.lb-row-title-link:hover {
+  color: var(--brand);
+  text-decoration: underline;
+}
 .lb-row-input {
   flex: 1;
   min-width: 0;
@@ -837,4 +845,84 @@
   text-align: center;
   font-size: 12.5px;
   color: var(--text-3);
+}
+
+/* ===== 命名弹层（新建 / 重命名共用；居中，复用公共蒙层 Overlay）===== */
+.lb-prompt {
+  width: 320px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 6px 24px var(--scrim);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lb-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.lb-prompt-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+.lb-prompt-close {
+  border: none;
+  background: none;
+  padding: 2px;
+  cursor: pointer;
+  color: var(--text-3);
+  display: inline-flex;
+}
+.lb-prompt-close:hover {
+  color: var(--text);
+}
+.lb-prompt-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: inherit;
+  outline: none;
+  box-sizing: border-box;
+}
+.lb-prompt-input:focus {
+  border-color: var(--brand);
+}
+.lb-prompt-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.lb-prompt-ghost,
+.lb-prompt-primary {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.lb-prompt-ghost {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+}
+.lb-prompt-ghost:hover {
+  border-color: var(--line-hi);
+}
+.lb-prompt-primary {
+  border: none;
+  background: var(--brand);
+  color: #fff;
+}
+.lb-prompt-primary:hover {
+  filter: brightness(1.05);
 }

@@ -697,6 +697,13 @@ async function main() {
   runSync('node', ['node_modules/typescript/bin/tsc', '-p', 'dasep-storage/tsconfig.json'], { cwd: ROOT })
   runSync('node', ['node_modules/typescript/bin/tsc', '-p', 'dasep-core/tsconfig.json'], { cwd: ROOT })
 
+  // 0.25) 先刷新各模块后端产物：宿主（dasep-module-backend）import 的是**编译产物**
+  //       （plugin.manifest.yml 的 backend.dist/entryFile），改 backend 源码后不重新
+  //       tsc，运行时仍加载旧 dist —— 症状是「改了代码、重启 dev:all 行为却没变」。
+  //       见 scripts/build-module-backends.mjs（跳过无 backend 块 / 非 nodejs 的模块）。
+  log('构建各模块后端产物（build-module-backends）…')
+  runSync('node', [join(ROOT, 'scripts', 'build-module-backends.mjs')], { cwd: ROOT })
+
   // 日志：~/.dasep/logs/<日期>/app.log（scope=dev-all.*），控制台同步
   store = createFileLogStore({ logRoot: getLogRoot() })
   logger = createLogger(store, 'dev-all')

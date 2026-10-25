@@ -106,6 +106,8 @@ export interface KnowledgeStore {
   removeItem(itemId: string): Promise<boolean>
   /** 更新条目落盘路径（手动上传：local/ 副本；失败返回 false）。 */
   updateFilePath(itemId: string, filePath: string): Promise<boolean>
+  /** 更新条目源文件路径（目录驱动：文件重命名后同步 source_path）。 */
+  updateSourcePath(itemId: string, sourcePath: string): Promise<boolean>
   /** 写入一批切片（返回生成的 chunkId 列表，向量 id 与之对应）。 */
   insertChunks(itemId: string, chunks: KnowledgeChunkInput[]): Promise<{ chunkId: string; index: number }[]>
   /** 移除某条目的全部切片（重摄取/删除时清理）。 */
@@ -255,6 +257,19 @@ export function createKnowledgeStore(db: IAppDb): KnowledgeStore {
     return true
   }
 
+  async function updateSourcePath(itemId: string, sourcePath: string): Promise<boolean> {
+    const rows = await db.query<{ item_id: string }>(
+      'SELECT item_id FROM dasep_knowledge_item WHERE item_id=?',
+      [itemId],
+    )
+    if (rows.length === 0) return false
+    await db.exec(
+      'UPDATE dasep_knowledge_item SET source_path=?, file_path=?, updated=strftime(\'%s\',\'now\')*1000 WHERE item_id=?',
+      [sourcePath, sourcePath, itemId],
+    )
+    return true
+  }
+
   async function insertChunks(itemId: string, chunks: KnowledgeChunkInput[]): Promise<{ chunkId: string; index: number }[]> {
     const out: { chunkId: string; index: number }[] = []
     for (const c of chunks) {
@@ -293,6 +308,7 @@ export function createKnowledgeStore(db: IAppDb): KnowledgeStore {
     renameItem,
     removeItem,
     updateFilePath,
+    updateSourcePath,
     insertChunks,
     removeChunksByItem,
     chunksByItem,

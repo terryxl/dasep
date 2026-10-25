@@ -12,16 +12,16 @@
  *
  * ⚠️ 摄取逻辑不在本进程：vectors/embedding/BM25/scan 全部在子进程内，本装配只做 DAO + RPC + 进程守护。
  */
-import { dirname, extname, join } from 'node:path'
+import { dirname, extname, join, basename } from 'node:path'
 import { mkdirSync } from 'node:fs'
-import { copyFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { copyFile, access } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { createAppDbAt, readDesktopConfig } from '@dasep-ai/storage'
 import { getDataRoot, getDbRoot, getDefaultLogger } from '@dasep-ai/common'
 import { NodeServiceProcess, registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { ensureKnowledgeSchema, seedKnowledgeIfEmpty } from './knowledge-schema.js'
 import { createKnowledgeStore, type KnowledgeStore } from './knowledge-store.js'
+import { createKnowledgeDir } from './knowledge-dir.js'
 import { KNOWLEDGE_CHANNEL, knowledgeChannelMethods } from './knowledge-rpc.js'
 
 export const name = 'dasep-knowledge-store'
@@ -104,6 +104,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     ctx,
     KNOWLEDGE_CHANNEL,
     knowledgeChannelMethods(knowledgeStore, {
+      // 目录驱动：真实 local 目录（扫描/新建/重命名/删除，同步 sqlite 索引）
+      dir: createKnowledgeDir(knowledgeStore, resolveKnowledgeLocalDir()),
       ingestPersonal: {
         ingestFile: (filePath) => personal.call('/ingest-file', { filePath }),
       },
@@ -131,12 +133,11 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           return { role, enabled, restart, running: proc.isRunning, port: proc.port ?? null }
         },
       },
-      // 手动上传落盘：复制源文件 → local/ 副本 → 摄取（source_path=副本）→ 写 file_path
+      // 手动上传落盘：复制源文件 → local/ 副本（保留原文件名，重名加序号）→ 摄取 → 写 file_path
       importFile: async (sourcePath: string): Promise<unknown> => {
         const localDir = resolveKnowledgeLocalDir()
         mkdirSync(localDir, { recursive: true })
-        const ext = extname(sourcePath)
-        const dest = join(localDir, `${randomUUID()}${ext}`)
+        const dest = await uniqueDest(localDir, basename(sourcePath))
         await copyFile(sourcePath, dest)
         const res = await personal.call<{ ingested: boolean; chunks: number }>('/ingest-file', { filePath: dest })
         const item = knowledgeStore ? await knowledgeStore.findItemBySource(dest) : undefined
@@ -162,6 +163,23 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     await stopGraceful(scanner, 'ingest-scanner')
     await stopGraceful(personal, 'ingest-personal')
     await db.close()
+  }
+}
+
+/** 取目标目录内不冲突的文件名（重名追加 (n) 序号）。 */
+async function uniqueDest(dir: string, name: string): Promise<string> {
+  const ext = extname(name)
+  const base = ext ? name.slice(0, -ext.length) : name
+  let p = join(dir, name)
+  let i = 1
+  while (true) {
+    try {
+      await access(p)
+    } catch {
+      return p
+    }
+    p = join(dir, `${base} (${i})${ext}`)
+    i += 1
   }
 }
 

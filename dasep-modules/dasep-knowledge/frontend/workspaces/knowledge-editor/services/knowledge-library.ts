@@ -1,29 +1,33 @@
 /**
- * 资料库数据 hook（services）——RPC 驱动，替代原 mock（data/library.ts 的 LIB_* 已删）。
+ * 资料库数据 hook（services）——目录驱动（真实 local 目录），替代 sqlite 种子。
  *
  * 数据流：
- *   - 挂载/刷新时并行拉 groupList + spaceList + itemListAll（后端全部条目），前端组装。
- *   - groups = 分组（mine/team）→ 空间（含 count），由 groupList+spaceList 组装。
- *   - items = wire → UI（updated 换算相对时间），供选区过滤 / 侧栏计数。
+ *   - 挂载/刷新时拉 `dirTree`（后端扫 `~/.dasep/storage/knowledge/local`）：
+ *     dirs（一级子目录）→「我的空间」下的空间；files（全部文件）→ 条目。
+ *   - groups = mine（我的空间：dirs）+ team（团队空间：本地无 → 空）。
+ *   - items = DirFileWire → UI（title 去扩展名、kind 推断、updated=mtime 相对、owner=「我」）。
  *   - listFor(active, search) / titleFor(active) 为派生查询。
- *   - rename / remove 调 RPC 成功后刷新。
+ *   - create / rename / remove 调目录 RPC 成功后刷新（删除前由 UI 层弹确认）。
  */
 import { useCallback, useEffect, useState } from "react";
 import { formatRelativeTime } from "@dasep-ai/common";
-import type { KnowledgeItemWire } from "@dasep-ai/common";
-import { filterItems, libTitle, type LibActive, type LibGroup, type LibItem } from "../data/library";
-import { useKnowledgeRpc } from "./knowledge.rpc";
+import { dirOfRel, kindFromName, stripExt, filterItems, libTitle, type LibActive, type LibGroup, type LibItem } from "../data/library";
+import { useKnowledgeRpc, type DirFileWire } from "./knowledge.rpc";
 
-/** wire 条目 → UI 条目（updated 换算相对时间）。 */
-function wireToItem(w: KnowledgeItemWire): LibItem {
+/** DirFileWire → UI 条目。 */
+function dirFileToItem(f: DirFileWire): LibItem {
+  const spaceId = dirOfRel(f.relPath);
   return {
-    id: w.itemId,
-    title: w.title,
-    kind: w.kind,
-    spaceId: w.spaceId,
-    local: w.local,
-    owner: w.owner,
-    updated: formatRelativeTime(w.updated),
+    id: f.relPath,
+    name: f.name,
+    relPath: f.relPath,
+    title: stripExt(f.name),
+    kind: kindFromName(f.name),
+    spaceId,
+    local: spaceId === "",
+    owner: "我",
+    updated: formatRelativeTime(f.mtime),
+    hostPath: f.hostPath,
   };
 }
 
@@ -38,29 +42,26 @@ export function useKnowledgeLibrary() {
     try {
       setLoading(true);
       setError(null);
-      const [rawGroups, rawSpaces, allItems] = await Promise.all([
-        rpc.groupList(),
-        rpc.spaceList(),
-        rpc.itemListAll(),
-      ]);
+      const tree = await rpc.dirTree();
+      const all = tree.files.map(dirFileToItem);
 
       // 每空间条目计数（侧栏空间行显示）
       const countBySpace: Record<string, number> = {};
-      for (const it of allItems) {
+      for (const it of all) {
         if (it.spaceId) countBySpace[it.spaceId] = (countBySpace[it.spaceId] ?? 0) + 1;
       }
 
-      const g: LibGroup[] = rawGroups.map((gr) => ({
-        id: gr.groupId,
-        title: gr.title,
-        icon: gr.icon,
-        spaces: rawSpaces
-          .filter((s) => s.groupId === gr.groupId)
-          .map((s) => ({ id: s.spaceId, name: s.name, count: countBySpace[s.spaceId] ?? 0 })),
+      const mineSpaces = tree.dirs.map((d) => ({
+        id: d.relPath,
+        name: d.name,
+        count: countBySpace[d.relPath] ?? 0,
       }));
 
-      setGroups(g);
-      setItems(allItems.map(wireToItem));
+      setGroups([
+        { id: "mine", title: "我的空间", icon: "user", spaces: mineSpaces },
+        { id: "team", title: "团队空间", icon: "layers", spaces: [] },
+      ]);
+      setItems(all);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -83,19 +84,28 @@ export function useKnowledgeLibrary() {
   /** 选区 → 顶部标题。 */
   const titleFor = useCallback((active: LibActive) => libTitle(active, groups), [groups]);
 
-  /** 重命名条目：调 RPC 成功后刷新。 */
-  const rename = useCallback(
-    async (itemId: string, title: string) => {
-      await rpc.itemRename(itemId, title);
+  /** 新建文件/文件夹（目录驱动）。 */
+  const create = useCallback(
+    async (parentRel: string, name: string, type: "folder" | "doc" | "sheet") => {
+      await rpc.dirCreate(parentRel, name, type);
       await load();
     },
     [rpc, load],
   );
 
-  /** 删除条目：调 RPC 成功后刷新。 */
+  /** 重命名文件/文件夹（目录驱动）。 */
+  const rename = useCallback(
+    async (relPath: string, isDir: boolean, newName: string) => {
+      await rpc.dirRename(relPath, isDir, newName);
+      await load();
+    },
+    [rpc, load],
+  );
+
+  /** 删除文件/文件夹（目录驱动；UI 层先弹确认）。 */
   const remove = useCallback(
-    async (itemId: string) => {
-      await rpc.itemRemove(itemId);
+    async (relPath: string, isDir: boolean) => {
+      await rpc.dirRemove(relPath, isDir);
       await load();
     },
     [rpc, load],
@@ -110,6 +120,7 @@ export function useKnowledgeLibrary() {
     refresh,
     listFor,
     titleFor,
+    create,
     rename,
     remove,
   };

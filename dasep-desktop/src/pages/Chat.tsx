@@ -18,6 +18,7 @@ import { consumeQuoteAsk, quoteAskLabel, quoteAskText, useQuoteAskRequest, locat
 // 输入框草稿（文本 / 引用 / 附件）：按聊天窗口分桶存**进程内**，切会话各看各的、切页面回来还在
 //（App 三元渲染会让 Chat 卸载，组件 state 撑不住；重启进程即丢，不落盘）。
 import {
+  addDraftAttachments,
   moveDraft,
   setDraftQuotes,
   setDraftText,
@@ -313,6 +314,24 @@ export default function Chat({
         });
       return;
     }
+    // 知识库「添加到任务」→ 把该文档作为**附件引用**（hostPath）落进输入框：不上传，
+    // 发送时由 fileRefs 把路径原样拼进提示词（与输入框 `@` 引用工作区文件同一条通道）。
+    if (pendingQuoteAsk.kind === "attachment") {
+      const f = pendingQuoteAsk.file;
+      addDraftAttachments(draftKey, [
+        {
+          id: crypto.randomUUID(),
+          name: f.name,
+          size: 0,
+          mediaType: "",
+          status: "staged" as const,
+          hostPath: f.hostPath,
+        },
+      ]);
+      consumeQuoteAsk();
+      inputRef.current?.focus();
+      return;
+    }
     // 外部引用：没有 messageId / seq，也不属于「你的提问 / 模型回复」——
     // 抬头走 sourceLabel（见 ChatHistory 的引用卡片与 Composer 的引用条）；
     // 结构化定位（业务系统 / 类别 / 模块 / 表单 / 主键 ids）随 ref.data 编码进 <quote data>。
@@ -337,7 +356,7 @@ export default function Chat({
     inputRef.current?.focus();
     consumeQuoteAsk();
     // setQuotes 跟草稿桶走（切窗即换桶），必须进依赖，否则会把引用写进上一个窗口的桶
-  }, [pendingQuoteAsk, setQuotes]);
+  }, [pendingQuoteAsk, setQuotes, draftKey]);
 
   // 引用回复：把该条消息作为下一条提问的引用上下文 —— 先在上边框的引用条里展示，
   // 发送时由 encodeQuotes 编码成 <quote> 文本块随正文一起提交（DSH 只接受 text 片，
