@@ -21,7 +21,7 @@ import "./styles/base.scss";
 initTheme();
 // 读取「模型调用链」开关（异步：config 桥读不到时保持代码默认关闭）。
 void initModelChain();
-// 读取「个人偏好」两个开关（启用/禁用、自动收集）：异步，config 桥读不到时保持代码默认开启。
+// 读取「个人偏好」两个开关（启用/禁用、自动收集）：异步，config 桥读不到时保持代码默认关闭。
 void initPreferenceSettings();
 // 读取「工作步骤展示」模式（异步：config 桥读不到时保持代码默认标准）。
 void initProcessDisplay();

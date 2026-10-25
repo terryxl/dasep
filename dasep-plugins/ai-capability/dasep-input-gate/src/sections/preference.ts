@@ -41,7 +41,7 @@ function desktopConfigPath(): string {
 /**
  * 同步热读 config.yml 的两个顶层布尔开关（设置页「我的偏好」写入）。
  * 读不出 / 文件缺失 / 键缺失 → 对应项回落 undefined（调用方再用 cfg 默认）。
- * 不抛错——配置写坏不阻断注入（默认启用语义）。
+ * 不抛错——配置写坏不阻断注入（默认关闭语义，用户显式开启后生效）。
  */
 export function readDesktopSwitches(): { enabled?: boolean; injectPrompt?: boolean } {
     try {

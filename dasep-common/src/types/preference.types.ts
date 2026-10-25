@@ -43,16 +43,16 @@ export function emptyPreference(): DasepPreference {
 /** 偏好相关的可配置项（app.json 的 `preference` 节点） */
 export interface IPreferenceConfig {
     /**
-     * 启动级总开关（默认 `true`）。设 `false` 时**启动不装配**偏好存储
-     * （`ctx.dasepPreference` 不注入）、不注入偏好——整个偏好系统禁用；
-     * 与 `injectPrompt` 的区别：`injectPrompt=false` 只关「注入提示词」，存储仍可用可写。
+     * 启动级总开关（默认 `false`——偏好系统默认关闭，用户设置页显式开启后生效）。
+     * 设 `true` 时装配偏好存储（`ctx.dasepPreference`）并注入偏好；
+     * 与 `injectPrompt` 的区别：`injectPrompt=false` 只关「自动收集」，注入仍受 `enabled` 控制。
      */
     enabled: boolean
     /** 渲染后文本的总字符上限。超出即触发截断或报错，见 {@link PreferenceWriteOptions} */
     maxChars: number
     /**
-     * 是否把偏好注入每次大模型调用的系统提示词（`dasep-input-gate` 消费）。
-     * 关闭后偏好仍可读可写，只是不进 prompt。
+     * 是否自动收集偏好（`dasep-preference-collector` 消费）。
+     * 关闭后已存偏好仍正常注入（受 `enabled` 控制），只是不自动提取。
      */
     injectPrompt: boolean
     /** 系统提示词段的排序位（DSH `systemPrompt.section()` 的 `order`，越小越靠前） */
@@ -61,9 +61,9 @@ export interface IPreferenceConfig {
 
 /** 默认偏好配置。与 app.json 是「默认值 vs 生效值」的关系，不是两套参数。 */
 export const DEFAULT_PREFERENCE_CONFIG: IPreferenceConfig = {
-    enabled: true,
+    enabled: false,
     maxChars: DEFAULT_PREFERENCE_MAX_CHARS,
-    injectPrompt: true,
+    injectPrompt: false,
     promptOrder: 100,
 }
 

@@ -10,9 +10,9 @@
  *   - `preferenceInjectPrompt` ↔ 「自动收集」（app.json `preference.injectPrompt`，是否注入系统提示词）
  *
  * 语义（与用户约定一致）：
- *   - 默认 **开启**（代码写死 {@link DEFAULT} = true；config.yml 与 app.json 缺失该键时回落，
- *     app.json 默认也是 true，两者一致）。
- *   - 读：先从 config 桥取；config 里有该键（且为布尔）→ 用它；否则用代码默认 true。
+ *   - 默认 **关闭**（代码写死 {@link DEFAULT} = false；config.yml 与 app.json 缺失该键时回落，
+ *     app.json 默认也是 false，两者一致）。用户需要时在设置页显式开启。
+ *   - 读：先从 config 桥取；config 里有该键（且为布尔）→ 用它；否则用代码默认 false。
  *   - 写：布尔覆盖对应顶层键（浅合并 + 原子落盘），重启不丢。
  *
  * 日志：所有 catch 分支落 app.log（scope `dasep-ui.preference`，带 op / where）。
@@ -31,8 +31,8 @@ const WHERE = "store/preferenceSettingsStore.ts";
 export const PREF_ENABLED_KEY = "preferenceEnabled";
 /** config.yml 顶层键：自动收集 / 注入系统提示词（app.json `preference.injectPrompt`）。 */
 export const PREF_INJECT_KEY = "preferenceInjectPrompt";
-/** 代码写死的默认值（config.yml 缺失该键时使用）。 */
-const DEFAULT = true;
+/** 代码写死的默认值（config.yml 缺失该键时使用，默认关闭）。 */
+const DEFAULT = false;
 
 const listeners = new Set<() => void>();
 let enabled = DEFAULT;
@@ -71,7 +71,7 @@ export function usePreferenceInjectPrompt(): boolean {
   return useSyncExternalStore(subscribe, getPreferenceInjectPrompt, getPreferenceInjectPrompt);
 }
 
-/** 启动时调用一次：从 config 桥读取两个开关（异步），读不到用代码默认开启。 */
+/** 启动时调用一次：从 config 桥读取两个开关（异步），读不到用代码默认关闭。 */
 export async function initPreferenceSettings(): Promise<void> {
   if (inited) return;
   inited = true;
@@ -89,7 +89,7 @@ export async function initPreferenceSettings(): Promise<void> {
   } catch (err) {
     enabled = DEFAULT;
     injectPrompt = DEFAULT;
-    log.warn("读取个人偏好开关失败，用默认开启", {
+    log.warn("读取个人偏好开关失败，用默认关闭", {
       op: "read",
       where: `${WHERE}#initPreferenceSettings`,
       fields: errorFields(err),

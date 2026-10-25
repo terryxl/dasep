@@ -128,8 +128,8 @@ export const DESKTOP_CONFIG_SCHEMA: IPluginConfigSchema = {
     reasoningEffortByModel: { type: 'object', default: {}, description: '推理档位 per-model 表' },
     translateLang: { type: 'string', default: 'en', description: '翻译语言' },
     chatFormDisplayMode: { type: 'string', default: 'collapsed', description: '聊天页面表单展示模式' },
-    preferenceInjectPrompt: { type: 'boolean', default: true, description: '偏好：自动收集/注入系统提示词' },
-    preferenceEnabled: { type: 'boolean', default: true, description: '偏好：启用个人偏好系统（缺省默认开启，与原前端 preferenceSettingsStore DEFAULT=true 一致；config.yml 现值 false 为用户显式关闭）' },
+    preferenceInjectPrompt: { type: 'boolean', default: false, description: '偏好：自动收集（默认关闭，用户设置页显式开启）' },
+    preferenceEnabled: { type: 'boolean', default: false, description: '偏好：启用个人偏好系统（默认关闭，与原前端 preferenceSettingsStore DEFAULT=false 一致；config.yml 现值 true 为用户显式开启）' },
     chatTags: { type: 'array', default: [], description: '聊天标签（缺省用内置默认）' },
     mode: { type: 'string', default: 'auto', description: '工具档（auto / manual）' },
     knowledgePersonal: {

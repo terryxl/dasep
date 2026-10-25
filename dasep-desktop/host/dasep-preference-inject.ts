@@ -38,6 +38,16 @@ interface PluginContext {
   provide?: (name: string, value: unknown) => unknown
 }
 
+/** 取不到 systemPrompt 时的递增重试延迟（ms）：4 次覆盖约 4.9s，覆盖 DSH 核心服务装配窗口。 */
+const RETRY_DELAYS = [300, 700, 1400, 2500]
+/** 已成功注册注入段（防重试竞态重复注册）。 */
+let registered = false
+/** 已重试次数（进程生命周期内）。 */
+let retryCount = 0
+
+type GetFn = NonNullable<PluginContext['get']>
+type ProvideFn = NonNullable<PluginContext['provide']>
+
 export function apply(ctx?: PluginContext): void {
   if (ctx === undefined) return
   const self = ctx as unknown as PluginContext
@@ -48,6 +58,40 @@ export function apply(ctx?: PluginContext): void {
     return
   }
 
+  const dispose = tryAttach(ctx, get, provide)
+  if (dispose) {
+    if (typeof dispose === 'function') return void dispose
+    return
+  }
+  // apply 时未取到（插件装配顺序偶发早于 DSH 核心服务）→ 有限次递增延迟重试，不永久放弃。
+  scheduleRetry(ctx, get, provide)
+}
+
+/** 取不到 systemPrompt / 注册失败时递增延迟重试（每次重试重走 tryAttach，成功即停）。 */
+function scheduleRetry(ctx: PluginContext, get: GetFn, provide: ProvideFn | undefined): void {
+  const delay = RETRY_DELAYS[retryCount]
+  if (delay === undefined) {
+    log().warn(NAME + ': 多次重试仍未取到 DSH 官方 systemPrompt 服务，放弃本次启动注入（重启后自动重试）')
+    return
+  }
+  retryCount += 1
+  setTimeout(() => {
+    if (registered) return // 重试竞态：已成功注册则不再动作
+    const dispose = tryAttach(ctx, get, provide)
+    if (dispose) {
+      log().info(NAME + ': 重试成功——已装配 dasep:preference 注入段（DSH 官方 systemPrompt）')
+    } else {
+      scheduleRetry(ctx, get, provide)
+    }
+  }, delay)
+}
+
+/** 幂等装配偏好存储 + 注册注入段；失败返回 undefined（由调用方决定放弃或重试）。 */
+function tryAttach(
+  ctx: PluginContext,
+  get: GetFn,
+  provide: ProvideFn | undefined,
+): (() => void) | undefined {
   // 1) 取 DSH 官方系统提示词注册服务（官方注册名 systemPrompt）。
   let systemPrompt: { section?: (section: { name: string; order: number; text: string | (() => string); interpolate?: boolean; complete?: boolean }) => () => void } | undefined
   try {
@@ -60,7 +104,7 @@ export function apply(ctx?: PluginContext): void {
   }
   if (!systemPrompt) {
     log().warn(NAME + ': 未取到 DSH 官方 systemPrompt 服务，偏好注入不可用（不影响 DSH 其他能力）')
-    return
+    return undefined
   }
 
   // 2) 幂等装配 ctx.dasepPreference（同一 PREFERENCE.md，与桌面端设置页跨进程共享）。
@@ -76,14 +120,14 @@ export function apply(ctx?: PluginContext): void {
   if (!preference) {
     if (typeof provide !== 'function') {
       log().warn(NAME + ': ctx.provide 不可用，偏好存储未装配，注入不可用')
-      return
+      return undefined
     }
     try {
       preference = createPreferenceStore({})
       provide.call(ctx, 'dasepPreference', preference)
     } catch (error) {
-      log().warn(NAME + ': 偏好存储装配失败，注入不可用', { where: NAME + '#apply', error: String(error) })
-      return
+      log().warn(NAME + ': 偏好存储装配失败，注入不可用', { where: NAME + '#tryAttach', error: String(error) })
+      return undefined
     }
   }
 
@@ -94,7 +138,7 @@ export function apply(ctx?: PluginContext): void {
       order: SECTION_ORDER,
       text: () => {
         const sw = readDesktopSwitches()
-        const enabled = sw.enabled ?? true
+        const enabled = sw.enabled ?? false
         if (!enabled) return ''
         try {
           return preference!.renderSync({ maxChars: DEFAULT_MAX_CHARS }).text
@@ -103,13 +147,16 @@ export function apply(ctx?: PluginContext): void {
         }
       },
     })
+    registered = true
     // 记录装配事实，便于日志核验（与 host 侧 input-gate 的「跳过」日志区分）。
     log().info(NAME + ': 已装配 dasep:preference 注入段（DSH 官方 systemPrompt），偏好开关热读即时生效')
     if (typeof dispose === 'function') {
       // 返回注销函数：插件卸载时自动移除注入段（cordis 卸载时调用）。
-      return void dispose
+      return dispose
     }
+    return undefined
   } catch (error) {
-    log().warn(NAME + ': 注入段注册失败，偏好不可用', { where: NAME + '#apply', error: String(error) })
+    log().warn(NAME + ': 注入段注册失败，偏好不可用', { where: NAME + '#tryAttach', error: String(error) })
+    return undefined
   }
 }

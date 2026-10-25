@@ -192,6 +192,38 @@ async function collect(
   }
 }
 
+/**
+ * 触发时动态获取依赖（llm / agentDefaultModel / dasepPreference）。
+ * 依赖延迟到事件触发而非 apply 时获取：插件 apply 顺序无保证（本插件可能先于
+ * dasep-preference-inject 装配、甚至先于 DSH 核心服务注册），apply 时判空会误报
+ * 「不可用」并永久放弃；事件触发时核心服务与偏好存储均已就绪，天然免疫时序问题。
+ */
+function resolveDeps(
+  get: (name: string, strict?: boolean) => unknown,
+  owner: unknown,
+): { llm: { stream: (options: object) => AsyncIterable<unknown> }; selection: { provider: string; model: string }; preference: { add: (line: string) => Promise<unknown> } } | undefined {
+  try {
+    const foundLlm = get.call(owner, 'llm')
+    if (!foundLlm || typeof (foundLlm as { stream?: unknown }).stream !== 'function') return undefined
+    const foundModel = get.call(owner, 'agentDefaultModel')
+    const cur = typeof (foundModel as { currentSelection?: unknown })?.currentSelection === 'function'
+      ? (foundModel as { currentSelection: () => unknown }).currentSelection.call(foundModel)
+      : undefined
+    const p = (cur as { provider?: unknown })?.provider
+    const m = (cur as { model?: unknown })?.model
+    if (typeof p !== 'string' || p === '' || typeof m !== 'string' || m === '') return undefined
+    const foundPreference = get.call(owner, 'dasepPreference')
+    if (!foundPreference || typeof (foundPreference as { add?: unknown }).add !== 'function') return undefined
+    return {
+      llm: foundLlm as { stream: (options: object) => AsyncIterable<unknown> },
+      selection: { provider: p, model: m },
+      preference: foundPreference as { add: (line: string) => Promise<unknown> },
+    }
+  } catch {
+    return undefined
+  }
+}
+
 export function apply(ctx?: PluginContext): void {
   if (ctx === undefined) return
   const self = ctx as unknown as PluginContext
@@ -199,38 +231,6 @@ export function apply(ctx?: PluginContext): void {
   const on = self.on
   if (typeof get !== 'function' || typeof on !== 'function') {
     log().warn(NAME + ': ctx.get/on 不可用，跳过偏好自动收集（不影响 DSH 其他能力）')
-    return
-  }
-
-  // 依赖判空：LLM 服务 / 默认模型 / 偏好存储任一缺失 → 不装配，不崩。
-  let llm: { stream: (options: object) => AsyncIterable<unknown> } | undefined
-  let selection: { provider: string; model: string } | undefined
-  let preference: { add: (line: string) => Promise<unknown> } | undefined
-  try {
-    const foundLlm = get.call(ctx, 'llm')
-    if (foundLlm && typeof (foundLlm as { stream?: unknown }).stream === 'function') llm = foundLlm as typeof llm
-  } catch { llm = undefined }
-  try {
-    const foundModel = get.call(ctx, 'agentDefaultModel')
-    const cur = typeof (foundModel as { currentSelection?: unknown })?.currentSelection === 'function'
-      ? (foundModel as { currentSelection: () => unknown }).currentSelection.call(foundModel)
-      : undefined
-    const p = (cur as { provider?: unknown })?.provider
-    const m = (cur as { model?: unknown })?.model
-    if (typeof p === 'string' && p !== '' && typeof m === 'string' && m !== '') selection = { provider: p, model: m }
-  } catch { selection = undefined }
-  try {
-    const foundPreference = get.call(ctx, 'dasepPreference')
-    if (foundPreference && typeof (foundPreference as { add?: unknown }).add === 'function') {
-      preference = foundPreference as typeof preference
-    }
-  } catch { preference = undefined }
-
-  if (!llm || !selection || !preference) {
-    log().warn(NAME + ': 依赖未就绪（llm / agentDefaultModel / dasepPreference），偏好自动收集不可用', {
-      where: NAME + '#apply',
-      fields: { llm: !!llm, selection: !!selection, preference: !!preference },
-    })
     return
   }
 
@@ -245,8 +245,8 @@ export function apply(ctx?: PluginContext): void {
 
     // 热读开关（即时生效）：总开关或自动收集任一关闭 → 只积累不触发（开关回来继续）。
     const sw = readDesktopSwitches()
-    const enabled = sw.enabled ?? true
-    const injectPrompt = sw.injectPrompt ?? true
+    const enabled = sw.enabled ?? false
+    const injectPrompt = sw.injectPrompt ?? false
     const active = enabled && injectPrompt
 
     for (const t of texts) {
@@ -257,14 +257,20 @@ export function apply(ctx?: PluginContext): void {
 
     // 触发阈值看累计计数（截断只减内容、不减计数），避免「队列上限 < 阈值」永不触发。
     if (active && pendingCount >= COLLECT_EVERY && !collecting) {
+      // 依赖延迟到触发时取：apply 早于依赖装配也 OK；仍缺则本轮跳过（日志 debug），下轮继续。
+      const deps = resolveDeps(get, ctx)
+      if (!deps) {
+        log().debug(NAME + ': 提取依赖未就绪（本轮跳过，下轮继续积累）')
+        return next()
+      }
       collecting = true
-      void collect(ctx, llm, selection, preference).finally(() => {
+      void collect(ctx, deps.llm, deps.selection, deps.preference).finally(() => {
         collecting = false
       })
     }
     return next()
   })
 
-  log().info(NAME + ': 已装配（DSH agent/pre-step，每 ' + COLLECT_EVERY + ' 条用户消息触发提取；开关热读即时生效）')
+  log().info(NAME + ': 已装配（DSH agent/pre-step，每 ' + COLLECT_EVERY + ' 条用户消息触发提取；依赖延迟到触发时解析，开关热读即时生效）')
   if (typeof dispose === 'function') return void dispose
 }
