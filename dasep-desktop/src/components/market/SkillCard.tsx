@@ -24,7 +24,8 @@ export default function SkillCard({
           enabled={enabled}
           onToggleEnabled={onToggleEnabled}
           onEdit={onEdit !== undefined ? () => onEdit(item) : undefined}
-          onRemove={onRemove !== undefined ? () => onRemove(item) : undefined}
+          // 系统内置技能不允许卸载（卸载 = 删除），菜单不渲染「卸载」项
+          onRemove={onRemove !== undefined && item.canRemove !== false ? () => onRemove(item) : undefined}
           onUse={onUse !== undefined ? () => onUse(item) : undefined}
         />
       )}
@@ -40,7 +41,9 @@ export default function SkillCard({
         <span className={styles.rate}>★ {item.rate}</span>
         <span className={styles.installs}>{item.installs} 次安装</span>
         {installed ? (
-          <span className={`${styles.st} ${styles.stOk}`}>启用中</span>
+          <span className={`${styles.st} ${enabled === false ? styles.stOff : styles.stOk}`}>
+            {enabled === false ? "已停用" : "启用中"}
+          </span>
         ) : state === "update" ? (
           <span className={`${styles.st} ${styles.stWarn}`}>待更新</span>
         ) : (

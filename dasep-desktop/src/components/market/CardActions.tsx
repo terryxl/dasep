@@ -15,12 +15,18 @@ export default function CardActions({
   onEdit,
   onRemove,
   onUse,
+  useTitle = "使用：插入聊天输入框",
+  onAddItem,
 }: {
   enabled?: boolean;
   onToggleEnabled?: (enabled: boolean) => void;
   onEdit?: () => void;
   onRemove?: () => void;
   onUse?: () => void;
+  /** 「使用」图标的悬停说明（技能/提示词=插入聊天；连接器=打开详情）。 */
+  useTitle?: string;
+  /** ⋯ 菜单首项（如连接器卡片的「接入」；技能/提示词不传）。 */
+  onAddItem?: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -51,6 +57,8 @@ export default function CardActions({
   }, [menuOpen]);
 
   const canToggle = enabled !== undefined && onToggleEnabled !== undefined;
+  // ⋯ 按钮只要有任意菜单项（接入 / 停用·启用 / 编辑 / 卸载）就显示；未接入的连接器卡片至少含「接入」。
+  const hasMenu = onAddItem !== undefined || canToggle || onEdit !== undefined || onRemove !== undefined;
 
   return (
     <div
@@ -62,14 +70,14 @@ export default function CardActions({
         <button
           type="button"
           className={styles.cardUse}
-          title="使用：插入聊天输入框"
+          title={useTitle}
           aria-label="使用"
           onClick={() => onUse()}
         >
-          {ICONS["send"]}
+          {ICONS["reply"]}
         </button>
       )}
-      {canToggle && (
+      {hasMenu && (
         <div className={styles.dlMenuWrap}>
           <button
             type="button"
@@ -82,16 +90,30 @@ export default function CardActions({
           </button>
           {menuOpen && (
             <div className={styles.dlMenu} role="menu">
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onToggleEnabled(!enabled);
-                }}
-              >
-                {enabled ? "停用" : "启用"}
-              </button>
+              {onAddItem !== undefined && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onAddItem();
+                  }}
+                >
+                  接入
+                </button>
+              )}
+              {canToggle && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onToggleEnabled(!enabled);
+                  }}
+                >
+                  {enabled ? "停用" : "启用"}
+                </button>
+              )}
               {onEdit !== undefined && (
                 <button
                   type="button"

@@ -53,13 +53,13 @@ export function videoCommands(): CommandDescriptor[] {
       label: '视频摘要',
       group: GROUP,
       pluginId: PLUGIN,
-      description: '根据视频内容生成可复用的摘要提示词与分镜，供拷贝去生成视频/图文',
+      description: '根据视频内容生成原片分镜/创作剧本/深度拆解三份提示词，供拷贝去生成视频或学习复用',
       placeholder: '<视频地址 URL>',
       mode: 'intercept',
       execute: async (_ctx, args) => {
         if (!args) return { ok: false, message: '缺少视频地址，用法：/视频摘要 <视频地址 URL>' }
-        // intercept：命令参数随用户输入放行给大模型，由模型调 video.metrics + summarize-from-video 生成
-        return { ok: true, message: `正在为「${args.trim()}」生成摘要提示词与分镜…` }
+        // intercept：命令参数随用户输入放行给大模型，由模型调 video.metrics + summarize-from-video 生成三份提示词
+        return { ok: true, message: `正在为「${args.trim()}」生成原片分镜/创作剧本/深度拆解三份提示词…` }
       },
     },
   ]

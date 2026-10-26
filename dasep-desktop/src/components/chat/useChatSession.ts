@@ -1476,6 +1476,14 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       if (!sid) {
         sid = await createSessionOnce();
         if (!sid) return false;
+        // 会话模式（仅聊天 / 任务）必须先于 setActiveId 落库（DB + DSH 进程内镜像）。
+        // 不落的话首条提问的工具集仍按默认档带全套工具；更糟的是 —— setActiveId 一执行，
+        // useSessionChatMode 的读库 effect 就会带新 sessionId 发 getSessionMeta，与这里
+        // 稍后（等模型 / 权限同步完）才执行的 syncChatModeToSession 构成竞态：读先到时会
+        // 拿到尚未写 chat_mode 的行 → 归一化成任务模式，并把模块级 activeMode 一并改掉，
+        // 随后 syncChatModeToSession 落的就是 task —— 正是「新会话首问后模式跳回任务」的
+        // 根因（2026-10-26 实测）。先落库再 reveal 会话，读到的必然是用户选定的值。
+        await syncChatModeToSession(sid);
         setActiveId(sid);
         // 会话是本轮才创建的：把当前模型选择同步到它上面再 prompt。
         // 「会话就绪」effect 的补同步是 fire-and-forget，可能晚于 prompt 才到达 → 首条消息
@@ -1485,9 +1493,6 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 若本次打开选的不是那一档，必须在下发 prompt 之前落到会话上 —— 否则首条提问会
         // 按预设档执行（用户把默认设成「只读」，这一轮却拿到了写权限）。
         await syncPermissionToSession(sid);
-        // 会话模式（仅聊天 / 任务）也在这里落：新会话在库里还没有行，用户可能在建会话之前
-        // 就把模式切成了「仅聊天」—— 不落的话首条提问仍会带全套工具。
-        await syncChatModeToSession(sid);
         // 对话级工作空间也在这里补落：首页时 select 过但会话还没建 → 落库只影响本会话。
         await syncWorkspaceToSession(sid);
       }

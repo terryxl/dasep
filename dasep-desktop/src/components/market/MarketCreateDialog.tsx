@@ -19,6 +19,9 @@ export default function MarketCreateDialog({
   onSubmit,
   onClose,
   children,
+  showCancel = true,
+  extraButton,
+  wide = false,
 }: {
   title: string;
   /** 类型强调色（头部小点）。 */
@@ -30,6 +33,12 @@ export default function MarketCreateDialog({
   onSubmit: () => void;
   onClose: () => void;
   children: ReactNode;
+  /** 是否显示「取消」按钮（连接器表单隐藏，仅保留 ✕ 与测试/提交）。 */
+  showCancel?: boolean;
+  /** 主提交按钮前的额外按钮（如「测试连接」）。 */
+  extraButton?: ReactNode;
+  /** 加宽变体（连接器创建 / 编辑：更宽更高）。 */
+  wide?: boolean;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -44,7 +53,12 @@ export default function MarketCreateDialog({
 
   return (
     <Overlay>
-      <div className={styles.cdPanel} role="dialog" aria-modal="true" aria-label={title}>
+      <div
+        className={wide ? `${styles.cdPanel} ${styles.cdPanelConn}` : styles.cdPanel}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
         <div className={styles.cdHead}>
           <span className={styles.cdDot} style={{ background: color }} />
           <span className={styles.cdTitle}>{title}</span>
@@ -58,9 +72,12 @@ export default function MarketCreateDialog({
         {error && <div className={styles.cdError}>{error}</div>}
 
         <div className={styles.cdFoot}>
-          <button className={styles.cdGhost} disabled={busy} onClick={onClose}>
-            取消
-          </button>
+          {showCancel && (
+            <button className={styles.cdGhost} disabled={busy} onClick={onClose}>
+              取消
+            </button>
+          )}
+          {extraButton}
           <button className={styles.cdPrimary} disabled={!canSubmit || busy} onClick={onSubmit}>
             {busy ? "提交中…" : submitLabel}
           </button>

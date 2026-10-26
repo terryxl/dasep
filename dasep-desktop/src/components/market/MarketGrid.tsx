@@ -5,7 +5,9 @@ import PromptCard from "./PromptCard";
 import SkillCard from "./SkillCard";
 import ConnectorCard from "./ConnectorCard";
 
-/** 卡片网格：按一级 tab / 来源 / 关键词过滤 items 后，分发到三个卡片组件。 */
+/** 卡片网格：按一级 tab / 来源 / 关键词过滤 items 后，分发到三个卡片组件。
+ *  enabled / onToggleEnabled / onEdit / onRemove：已安装技能/提示词/连接器卡片的 ⋯ 菜单
+ * （停用/启用、编辑、卸载）；onAddItem：连接器卡片的「接入」菜单入口。 */
 export default function MarketGrid({
   items,
   tab,
@@ -15,6 +17,12 @@ export default function MarketGrid({
   onInstall,
   onDetail,
   onUse,
+  onConnect,
+  enabledOf,
+  onToggleEnabled,
+  onEdit,
+  onRemove,
+  onAddItem,
 }: {
   items: MarketItem[];
   tab: MarketTab;
@@ -24,6 +32,15 @@ export default function MarketGrid({
   onInstall: (id: string) => void;
   onDetail: (item: MarketItem) => void;
   onUse: (item: MarketItem) => void;
+  /** 连接器卡片「接入」：打开创建实例表单并落库（区别于 onInstall 的本地乐观翻转）。 */
+  onConnect?: (item: MarketItem) => void;
+  /** 已安装项启用状态（按 id 查，如 db-<name>；连接器/未安装不查）。 */
+  enabledOf?: (item: MarketItem) => boolean | undefined;
+  onToggleEnabled?: (item: MarketItem, enabled: boolean) => void;
+  onEdit?: (item: MarketItem) => void;
+  onRemove?: (item: MarketItem) => void;
+  /** ⋯ 菜单首项（连接器卡片「接入」）。 */
+  onAddItem?: (item: MarketItem) => void;
 }) {
   const kw = keyword.trim().toLowerCase();
   const visible = items.filter((item) => {
@@ -54,10 +71,16 @@ export default function MarketGrid({
           onInstall,
           onDetail,
           onUse,
+          enabled: enabledOf?.(item),
+          onToggleEnabled: onToggleEnabled !== undefined ? (enabled) => onToggleEnabled(item, enabled) : undefined,
+          // 技能不支持「编辑」（更新走重新上传覆盖），卡片 ⋯ 菜单只留 停用/启用 + 卸载
+          onEdit: item.kind === "skill" ? undefined : onEdit !== undefined ? () => onEdit(item) : undefined,
+          onRemove: onRemove !== undefined ? () => onRemove(item) : undefined,
+          onAddItem: onAddItem !== undefined ? () => onAddItem(item) : undefined,
         };
         if (item.kind === "prompt") return <PromptCard key={item.id} {...props} />;
         if (item.kind === "skill") return <SkillCard key={item.id} {...props} />;
-        return <ConnectorCard key={item.id} {...props} />;
+        return <ConnectorCard key={item.id} {...props} onConnect={onConnect} />;
       })}
     </div>
   );

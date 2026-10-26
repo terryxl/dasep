@@ -33,6 +33,7 @@ import {
     flatSkillName,
     sha256Hex,
     ensureModelNotInvocable,
+    relativeToLayoutRoot,
     SkillPackageError,
     type ZipEntry,
 } from '../src/lib/skill-package.ts'
@@ -206,7 +207,7 @@ async function performInstall(buffer: Buffer, nameHint: string | undefined, allo
     const store = skillStore
     if (store === null) throw new Error('[installer_unavailable] 技能存储未就绪')
 
-    const { name, entries, mainText, mainFile } = await resolvePackage(buffer, nameHint)
+    const { name, layoutRoot, entries, mainText, mainFile } = await resolvePackage(buffer, nameHint)
     const parsed = parseFrontmatter(mainText)
     const skillsRoot = resolveSkillsRoot()
     const skillDir = join(skillsRoot, name)
@@ -244,11 +245,14 @@ async function performInstall(buffer: Buffer, nameHint: string | undefined, allo
     // 见 ensureModelNotInvocable）；其余伴生文件原样。
     const modelSafeText = ensureModelNotInvocable(mainText)
 
-    // 落盘（先全部写内存条目，失败回滚新建目录）
+    // 落盘（先全部写内存条目，失败回滚新建目录）。路径剥离 zip 顶层 bundle 目录：
+    // 包内 `skill-creator/SKILL.md` → 技能目录内 `SKILL.md`（否则 skills/<name>/<顶层>/… 双层
+    // 嵌套，DSH 技能发现只认一层 SKILL.md，技能会"装上了却检索不到"）。
     mkdirSync(skillDir, { recursive: true })
     try {
         for (const e of entries) {
-            const dest = resolve(skillDir, e.path)
+            const rel = relativeToLayoutRoot(e.path, layoutRoot)
+            const dest = resolve(skillDir, rel)
             // 纵深防御：落盘路径必须仍在技能目录内（safeZipPath 已拦穿越，这里二次确认）
             if (dest !== skillDir && !dest.startsWith(skillDir + sep)) {
                 throw new SkillPackageError('unsafe-path', `落盘路径越界: ${e.path}`)

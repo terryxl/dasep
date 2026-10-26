@@ -262,34 +262,69 @@
   background: var(--amber-soft);
   color: var(--amber);
 }
+.st-off {
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+.st-fail {
+  background: var(--danger-12, rgba(255, 107, 107, 0.12));
+  color: var(--danger, #ff6b6b);
+}
 
-/* 卡片 hover 时右上角浮现的「使用」按钮（仅已安装条目渲染）；键盘聚焦时也现身（可访问性）。 */
-.useBtn {
+/* 卡片 hover 时右上角浮现的操作浮层（仅已安装技能/提示词渲染；键盘聚焦时也现身，可访问性）：
+   左侧「使用」图标 + 右侧 ⋯ 菜单（停用/启用、编辑、卸载）。 */
+.cardActions {
   position: absolute;
-  top: 10px;
-  right: 10px;
-  z-index: 2;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--on-accent);
-  background: var(--brand-grad);
-  border: none;
-  border-radius: 7px;
-  padding: 4px 10px;
-  cursor: pointer;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   opacity: 0;
   transform: translateY(-2px);
   transition: 0.15s;
   pointer-events: none;
 }
-.card:hover .useBtn,
-.useBtn:focus-visible {
+.card:hover .cardActions,
+.cardActions:focus-within {
   opacity: 1;
   transform: translateY(0);
   pointer-events: auto;
 }
-.useBtn:hover {
-  opacity: 0.9;
+.cardUse,
+.cardMore {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.cardUse {
+  background: transparent;
+  color: var(--text-3);
+}
+.cardUse:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.cardUse svg {
+  width: 15px;
+  height: 15px;
+}
+.cardMore {
+  background: transparent;
+  color: var(--text-3);
+  font-size: 16px;
+  line-height: 1;
+}
+.cardMore:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .empty {
@@ -315,6 +350,11 @@
     0 2px 8px var(--black-35),
     0 18px 44px var(--black-55);
   overflow: hidden;
+}
+/* 连接器详情：更宽（1.5×）+ 高度固定更高，内容超长时 dl-body 内部滚动 */
+.detail-conn {
+  width: min(840px, 94vw);
+  max-height: min(780px, 90vh);
 }
 .dl-head {
   display: flex;
@@ -502,7 +542,8 @@
 .dl-sec-b + .dl-sec-b {
   margin-top: 6px;
 }
-/* 原文展示（连接器 config / profile；原始文本，不做渲染；不限高 —— 由 dl-body 统一滚动） */
+/* 原文展示（连接器 config / profile；原始文本，不做渲染；不限高 —— 由 dl-body 统一滚动；
+   超宽内容在内容框内换行，不溢出弹窗宽度） */
 .dl-pre {
   margin: 8px 0 0;
   box-sizing: border-box;
@@ -514,8 +555,9 @@
   font-size: 12px;
   line-height: 1.6;
   font-family: var(--mono, ui-monospace, "Cascadia Code", Consolas, monospace);
-  white-space: pre;
+  white-space: pre-wrap;
   word-break: break-all;
+  overflow-wrap: anywhere;
 }
 .dl-code {
   font-family: var(--mono, ui-monospace, "Cascadia Code", Consolas, monospace);
@@ -752,6 +794,11 @@
     0 18px 44px var(--black-55);
   overflow: hidden;
 }
+/* 连接器创建 / 编辑：更宽（1.5×）+ 高度固定（不随「字段 / JSON」tab 内容切换而伸缩），内容超长时内部滚动 */
+.cd-panel--conn {
+  width: min(840px, 94vw);
+  height: min(760px, 90vh);
+}
 .cd-head {
   display: flex;
   align-items: center;
@@ -794,6 +841,8 @@
   height: 15px;
 }
 .cd-body {
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 8px 18px 6px;
   overflow-y: auto;
 }
@@ -915,6 +964,133 @@
   color: var(--error-text);
   line-height: 1.5;
 }
+/* 连接器创建：名称 + 输入框 + 传输类型 switch 一行横排（标签与控件同行） */
+.cf-one-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cf-one-row > input {
+  flex: 1;
+  min-width: 0;
+}
+.cf-one-row .cf-label {
+  padding: 0;
+  flex: none;
+}
+/* 「字段 / JSON」方式切换 tab —— 风格对齐「设置 · 模型与智能」的 pill 容器 + chip（含 tab 前彩色小点） */
+.cf-tabbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 14px 0 6px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card-2);
+  align-self: flex-start;
+}
+.cf-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 16px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.cf-tab:hover {
+  color: var(--text);
+}
+.cf-tab-on {
+  background: var(--card);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+/* tab 字前带颜色的小点（同「设置 · 模型与智能」tab 的 dot） */
+.cf-tab-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+/* 可增删行（参数 / 环境变量 / Headers） */
+.cf-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.cf-line > input {
+  flex: 1;
+  min-width: 0;
+}
+.cf-del {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.cf-del:hover {
+  background: var(--strip-bg);
+  color: var(--error-text);
+}
+.cf-add {
+  margin-top: 8px;
+  padding: 5px 14px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.cf-add:hover {
+  border-color: var(--brand);
+  color: var(--text);
+}
+/* 字段区标题行：标题与「＋ 添加」按钮同一行 */
+.cf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0 4px;
+}
+.cf-head .cf-label {
+  padding: 0;
+}
+.cf-add-inline {
+  padding: 3px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  flex: none;
+}
+.cf-add-inline:hover {
+  border-color: var(--brand);
+  color: var(--text);
+}
+/* JSON 配置输入框（更高 + 等宽字体） */
+.cf-json {
+  min-height: 230px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12.5px;
+  white-space: pre;
+}
 .cf-test {
   font-size: 12.5px;
   color: var(--brand);
@@ -931,8 +1107,27 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+/* 测试连接结果行 */
+.cf-test-msg {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  border: 1px solid var(--line);
+  background: var(--card-2);
+  color: var(--text-2);
+}
+.cf-test-msg[data-ok="1"] {
+  border-color: var(--ok, #2ecc71);
+  color: var(--ok, #2ecc71);
+}
+.cf-test-msg[data-ok="0"] {
+  border-color: var(--error-text);
+  color: var(--error-text);
+}
 
-/* ===== 上传技能：已选文件 / 拖拽选择区 ===== */
+/* ===== 创建技能：已选文件 / 拖拽选择区 ===== */
 .cf-file {
   display: flex;
   align-items: center;

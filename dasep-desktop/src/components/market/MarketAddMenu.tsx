@@ -24,15 +24,8 @@ const ITEMS: MenuItem[] = [
     icon: MARKET_ICONS["sparkle"],
   },
   {
-    kind: "skill",
-    title: "创建技能",
-    desc: "编排多步执行的自动化技能",
-    color: "#a78bfa",
-    icon: MARKET_ICONS["doclines"],
-  },
-  {
     kind: "upload",
-    title: "上传技能",
+    title: "创建技能",
     desc: "从本地安装包导入已有技能",
     color: "#a78bfa",
     icon: MARKET_ICONS["docdown"],

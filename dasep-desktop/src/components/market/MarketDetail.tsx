@@ -31,6 +31,8 @@ interface Props {
   onEdit?: () => void;
   /** ⋯ 菜单：卸载（删除；系统内置技能由调用方隐藏该项）。 */
   onRemove?: () => void;
+  /** 加宽变体（连接器详情：实例配置原文长，1.5× 宽 + 固定高，内容超长内部滚动）。 */
+  wide?: boolean;
 }
 
 export default function MarketDetail({
@@ -43,6 +45,7 @@ export default function MarketDetail({
   onToggleEnabled,
   onEdit,
   onRemove,
+  wide = false,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -114,7 +117,7 @@ export default function MarketDetail({
 
   return (
     <Overlay>
-      <div className={styles.detail} role="dialog" aria-modal="true" aria-label={item.name}>
+      <div className={wide ? `${styles.detail} ${styles.detailConn}` : styles.detail} role="dialog" aria-modal="true" aria-label={item.name}>
         <div className={styles.dlHead}>
           <div className={iconClass}>{MARKET_ICONS[item.icon]}</div>
           <div className={styles.dlTitles}>
@@ -205,10 +208,13 @@ export default function MarketDetail({
               <span>版本</span>
               <b>{version || "—"}</b>
             </div>
-            <div className={styles.dlCell}>
-              <span>评分</span>
-              <b className={styles.dlRate}>★ {item.rate}</b>
-            </div>
+            {/* 评分不展示（连接器）：rate 为 P0 写死的假数据，不在连接器详情露出。 */}
+            {!isConn && (
+              <div className={styles.dlCell}>
+                <span>评分</span>
+                <b className={styles.dlRate}>★ {item.rate}</b>
+              </div>
+            )}
             <div className={styles.dlCell}>
               <span>{isConn ? "接入" : "安装"}</span>
               <b>{item.installs} {isConn ? "次接入" : "次安装"}</b>

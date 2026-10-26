@@ -49,6 +49,13 @@ export function mcpBlockOf(inst: ConnectorInstance): string {
         '      config:',
         `        serverName: ${yamlScalar(inst.serverName)}`,
         `        transport: ${yamlScalar(inst.transport)}`,
+        // mcp-client 配置 schema 必填 reconnect（缺失 → cordis 以 undefined 传 config → apply 崩）；
+        // 取值满足 schema：enabled 布尔 / 1 ≤ initialDelayMs ≤ maxDelayMs / maxAttempts 正整数。
+        '        reconnect:',
+        '          enabled: true',
+        '          initialDelayMs: 1000',
+        '          maxDelayMs: 30000',
+        '          maxAttempts: 5',
     ]
     if (inst.transport === 'stdio') {
         lines.push(`        command: ${yamlScalar(cfg.command ?? '')}`)

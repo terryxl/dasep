@@ -434,18 +434,30 @@ function frontendModulesManifest(): Plugin {
     return out;
   }
 
-  /** 读取 dasep.modules.yml 的 builtin.<key>（内置 UI 要排除的项 id，如 settingsDisabled/menuDisabled/topbarDisabled）。 */
+  /** 读取 dasep.modules.yml 的 builtin.<key>（内置 UI 要排除的项 id，如 settingsDisabled/menuDisabled/topbarDisabled）。
+   *  逐行解析：`- 项` 收集；注释 / 空行跳过不中断；遇到其他内容段结束。 */
   function resolveBuiltinList(ymlPath: string, key: string): string[] {
     if (!existsSync(ymlPath)) return [];
     const raw = readFileSync(ymlPath, "utf8");
     const blk = raw.match(/^builtin\s*:\s*\n((?:[ \t].*\n?)*)/m);
     if (!blk) return [];
-    const sec = blk[1].match(new RegExp(`^\\s*${key}\\s*:\\s*\\n((?:[ \\t]*-[^\\n]*\\n?)*)`, "m"));
-    if (!sec) return [];
-    return sec[1]
-      .split("\n")
-      .map((l) => /^\s*-\s*([\w.-]+)/.exec(l)?.[1])
-      .filter((x): x is string => Boolean(x));
+    const out: string[] = [];
+    let inSec = false;
+    for (const line of blk[1].split(/\r?\n/)) {
+      if (new RegExp(`^\\s*${key}\\s*:\\s*$`).test(line)) {
+        inSec = true;
+        continue;
+      }
+      if (!inSec) continue;
+      const m = /^\s*-\s*([\w.-]+)\s*$/.exec(line);
+      if (m) {
+        out.push(m[1]);
+        continue;
+      }
+      if (/^\s*(#|$)/.test(line)) continue; // 注释 / 空行：跳过不中断
+      inSec = false; // 其他内容（下一 key / 缩进结束）→ 段结束
+    }
+    return out;
   }
 
   /** 读取 dasep.modules.yml 的 builtin.<key> 标量值（如 startPage: hub.materials）。 */
@@ -456,17 +468,29 @@ function frontendModulesManifest(): Plugin {
     return m ? m[1] : null;
   }
 
-  /** 读取 dasep.command.yml 顶层的 excludes（斜杠命令/技能排除，`cmd-<name>`）。 */
+  /** 读取 dasep.command.yml 顶层的 excludes（斜杠命令/技能排除，用原始名）。
+   *  逐行解析：`- 项` 收集；注释 / 空行跳过不中断（旧实现被 excludes 后的注释行打断、返回空）。 */
   function resolveCommandExcludes(): string[] {
     const commandYml = join(root, COMMAND_YML);
     if (!existsSync(commandYml)) return [];
     const raw = readFileSync(commandYml, "utf8");
-    const sec = raw.match(/^\s*excludes\s*:\s*\n((?:[ \t]*-[^\n]*\n?)*)/m);
-    if (!sec) return [];
-    return sec[1]
-      .split("\n")
-      .map((l) => /^\s*-\s*([\w.-]+)/.exec(l)?.[1])
-      .filter((x): x is string => Boolean(x));
+    const out: string[] = [];
+    let inSec = false;
+    for (const line of raw.split(/\r?\n/)) {
+      if (/^\s*excludes\s*:\s*$/.test(line)) {
+        inSec = true;
+        continue;
+      }
+      if (!inSec) continue;
+      const m = /^\s*-\s*([\w.-]+)\s*$/.exec(line);
+      if (m) {
+        out.push(m[1]);
+        continue;
+      }
+      if (/^\s*(#|$)/.test(line)) continue; // 注释 / 空行：跳过不中断
+      inSec = false; // 其他内容 → 段结束
+    }
+    return out;
   }
 
   /** 内置 UI 配置（统一排除列表 + 命令排除 + 启动默认页），统一伺服给前端（dev middleware / build emit 同源）。 */

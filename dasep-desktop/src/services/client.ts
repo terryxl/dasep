@@ -388,6 +388,16 @@ export interface DshClient {
    */
   removeConnectorInstance(serverName: string): Promise<boolean>
   /**
+   * 测试连接器连通性（dasep-connectors/test）：仅探测，不入库、不生成 patch。
+   * @returns { ok, message } —— stdio 拉起进程 / http 请求端点，best-effort 探测。
+   */
+  testConnectorInstance(input: { transport: string; config: ConnectorInstanceConfig }): Promise<{ ok: boolean; message: string }>
+  /**
+   * 更新连接器实例配置（dasep-connectors/update）：serverName（定位）+ name + transport + config；
+   * enabled 实例同步写入 cordis.patch.yml（HMR 生效）。
+   */
+  updateConnectorInstance(input: { serverName: string; name: string; transport: string; config: ConnectorInstanceConfig }): Promise<ConnectorInstance>
+  /**
    * 把宿主机上一个路径交给本机「文件管理器/默认应用」处理（`session/openWorkspacePath`）。   * `action: 'reveal'` 在文件管理器中显示该路径（打开所在文件夹）。
    * @param path - 宿主文件系统绝对路径。
    * @param action - 处理方式；省略 = 用默认应用打开，`reveal` = 文件管理器显示。
@@ -832,6 +842,10 @@ export function createDshClient(
       caller.call<ConnectorInstance>(`${DASEP_CONNECTORS_CHANNEL}/setState`, { args: { serverName, state } }),
     removeConnectorInstance: (serverName) =>
       caller.call<boolean>(`${DASEP_CONNECTORS_CHANNEL}/remove`, { args: { serverName } }),
+    testConnectorInstance: (input) =>
+      caller.call<{ ok: boolean; message: string }>(`${DASEP_CONNECTORS_CHANNEL}/test`, { args: { ...input } }),
+    updateConnectorInstance: (input) =>
+      caller.call<ConnectorInstance>(`${DASEP_CONNECTORS_CHANNEL}/update`, { args: { ...input } }),
     // 桌面路径动作：形参名对齐 @Remote 签名 openWorkspacePath(request, signal)，signal 省略由 gateway 补默认。
     openWorkspacePath: (path, action) =>
       caller.call<SessionOpenWorkspacePathValue>(`${CHANNEL}/openWorkspacePath`, {

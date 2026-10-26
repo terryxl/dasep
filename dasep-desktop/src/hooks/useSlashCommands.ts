@@ -25,7 +25,7 @@ import type { CommandDescriptor, DasepCommandMeta, SkillEntry } from '../service
 import type { PromptRecord, SkillRecord } from '@dasep-ai/common'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
-import { getFrontendConfig } from '../engine/frontendConfig'
+import { getFrontendConfig, invalidateFrontendConfig, type FrontendConfig } from '../engine/frontendConfig'
 
 const client: RpcClient = createRpcClient()
 const log = getDefaultLogger('dasep-ui.slash-commands')
@@ -124,6 +124,9 @@ export interface SlashCatalog {
   readonly skills: readonly SkillEntry[]
   /** dasep_skill 表里被「禁用」（详情 switch 关闭）的技能名：/ 目录不出现，但技能文件保留。 */
   readonly disabledSkillNames: readonly string[]
+  /** dasep.command.yml 的 excludes（原始名）：内置技能/vendor 命令/内置 dasep 命令按此隐藏。
+   *  每次目录重拉都会重读配置（invalidateFrontendConfig），改 yml 后下一次 `/` 即时生效。 */
+  readonly commandsExcludes: readonly string[]
   /** dasep_prompt 表（DB）的用户提示词；无执行层，选中即插入正文草稿。 */
   readonly prompts: readonly PromptRecord[]
   /** `skills/list` 单独失败时的原因；命令照常可用。 */
@@ -179,10 +182,13 @@ function resolveAgentId(): Promise<string> {
   return request
 }
 
-/** 拉一次目录：命令必成功，技能/提示词失败只降级（不拖垮整个菜单）；dasep 命令失败同样降级。 */
+/** 拉一次目录：命令必成功，技能/提示词失败只降级（不拖垮整个菜单）；dasep 命令失败同样降级。
+ *  每次调用都重读 dasep.command.yml 配置（invalidateFrontendConfig → 重新 fetch），
+ *  保证改 yml 后下一次目录加载即生效。 */
 async function fetchCatalog(): Promise<SlashCatalog> {
   const id = await resolveAgentId()
-  const [commands, skills, dasepCommands, prompts, installedSkills] = await Promise.all([
+  invalidateFrontendConfig()
+  const [commands, skills, dasepCommands, prompts, installedSkills, config] = await Promise.all([
     client.listCommands(id),
     client.listSkills(id).then(
       (value) => ({ value, error: null as string | null }),
@@ -215,9 +221,40 @@ async function fetchCatalog(): Promise<SlashCatalog> {
         return [] as readonly SkillRecord[]
       },
     ),
+    getFrontendConfig().then(
+      (value) => value,
+      (error: unknown) => {
+        // 前端配置（命令排除）取不到只降级：不按 excludes 过滤（全量显示），不拖垮菜单。
+        log.warn('加载命令排除配置失败（仅降级，/ 目录不按 excludes 过滤）', { op: 'read', where: 'hooks/useSlashCommands.ts#fetchCatalog', fields: errorFields(error) })
+        return { excludes: [], commandsExcludes: [], startPage: null } as FrontendConfig
+      },
+    ),
   ])
   const disabledSkillNames = installedSkills.filter((s) => !s.enabled).map((s) => s.name)
-  return { agentId: id, commands, dasepCommands, skills: skills.value, disabledSkillNames, skillsError: skills.error, prompts }
+  // 技能组以 DB（dasep_skill，enabled）为准：市场页「安装 / 卸载 / 停用 / 启用」全部写库并在
+  // 成功后 invalidateSlashCatalog，/ 目录随 DB 即时同步（不受 DSH 启动扫描/watch 延迟影响）。
+  // DSH `skills/list` 仅在 DB 取不到（降级为空）时兜底——正常路径 DB 永远有数据（内置技能
+  // bundled 记录常驻），因此已卸载技能不会再出现在 / 目录。
+  const dbEnabledSkills = installedSkills.filter((s) => s.enabled !== false)
+  const mergedSkills: readonly SkillEntry[] =
+    dbEnabledSkills.length > 0
+      ? dbEnabledSkills.map((s) => ({
+          name: s.name,
+          description: s.description || s.name,
+          // 用户安装技能一律 disable-model-invocation（仅 / 人工引用）；DB 记录为准
+          modelInvocable: (s.invocation?.modelInvocable ?? false) === true,
+        }))
+      : skills.value
+  return {
+    agentId: id,
+    commands,
+    dasepCommands,
+    skills: mergedSkills,
+    disabledSkillNames,
+    commandsExcludes: config.commandsExcludes,
+    skillsError: skills.error,
+    prompts,
+  }
 }
 
 function loadCatalog(force: boolean): Promise<SlashCatalog> {
@@ -227,7 +264,8 @@ function loadCatalog(force: boolean): Promise<SlashCatalog> {
   if (inflight !== null) return inflight
   const request = fetchCatalog()
     .then((value) => {
-      cache = { value, at: Date.now() }
+      // invalidate 后（inflight 已被置 null）不再写缓存：进行中的旧请求只回调用方，不污染新目录
+      if (inflight === request) cache = { value, at: Date.now() }
       return value
     })
     .finally(() => {
@@ -235,6 +273,16 @@ function loadCatalog(force: boolean): Promise<SlashCatalog> {
     })
   inflight = request
   return request
+}
+
+/**
+ * 使 `/` 目录缓存失效：市场页「安装 / 卸载 / 编辑覆盖 / 停用 / 启用」任一操作
+ * 成功落库后调用，下一次输入 `/` 立即按最新 DB 状态出目录（不再等 FRESH_MS 过期）。
+ * 进行中的拉取一并作废（不写缓存）。
+ */
+export function invalidateSlashCatalog(): void {
+  cache = null
+  inflight = null
 }
 
 export interface UseSlashCommands {
@@ -254,22 +302,11 @@ export interface UseSlashCommands {
  * @param active - 是否正在使用（弹层打开时传 true 才触发加载）。
  */
 export function useSlashCommands(active = true): UseSlashCommands {
+  // 命令/技能排除（dasep.command.yml 的 excludes）随目录一起拉取（catalog.commandsExcludes），
+  // 每次重拉目录都重读配置：改 yml 后下一次 `/` 打开即时生效。
   const [catalog, setCatalog] = useState<SlashCatalog | null>(cache?.value ?? null)
   const [status, setStatus] = useState<SlashStatus>(cache === null ? 'idle' : 'ready')
   const [error, setError] = useState<string | null>(null)
-
-  // 内置命令/技能排除（dasep.command.yml 的 excludes，`cmd-<name>` 前缀；
-  // 模块注入的 dasepCommands 不受控制）。
-  const [commandsExcludes, setCommandsExcludes] = useState<readonly string[]>([])
-  useEffect(() => {
-    let on = true
-    void getFrontendConfig().then((cfg) => {
-      if (on) setCommandsExcludes(cfg.commandsExcludes)
-    })
-    return () => {
-      on = false
-    }
-  }, [])
 
   const alive = useRef(true)
   useEffect(() => {
@@ -317,8 +354,10 @@ export function useSlashCommands(active = true): UseSlashCommands {
     if (catalog === null) return []
     const out: SlashGroup[] = []
     // 技能在前、提示词居中、命令在后（用户高频用技能；提示词是自建文本模板）。
-    // 内置项（技能 + vendor 命令）可按 dasep.command.yml 的 `cmd-<name>` 排除；
-    // 模块注入的 dasepCommands 不受控。
+    // 内置项（技能 + vendor 命令 + 内置 dasep 命令）可按 dasep.command.yml 的 excludes 排除；
+    // dasep-skill-pack 的 9 条技能命令不展示（技能组已是唯一入口）；模块注入的
+    // dasepCommands（video-hub 等）不受控。
+    const commandsExcludes = catalog.commandsExcludes ?? []
     const disabledSkillSet = new Set(catalog.disabledSkillNames ?? [])
     const visibleSkills = catalog.skills.filter((s) => !commandsExcludes.includes(s.name) && !disabledSkillSet.has(s.name))
     if (visibleSkills.length > 0) {
@@ -367,8 +406,12 @@ export function useSlashCommands(active = true): UseSlashCommands {
       }
       for (const command of catalog.dasepCommands) {
         if (seen.has(command.name)) continue
-        // 仅内置 dasep 命令（config.ts：dasep-skill-pack / dasep-preference）可按
-        // dasep.command.yml 的 `<原始名>` 排除；模块注入的命令（video-hub 等）不受控。
+        // 9 个内置办公技能只以「技能」形态出现，不再挂到命令组（同一批功能两套入口 → 去重：
+        // 技能组 doc-summary/docx/pdf-tool… 已是唯一入口；skillCommand 注册保留，直接输入
+        // /docx 等仍可执行，但不进 `/` 目录）。
+        if (command.pluginId === 'dasep-skill-pack') continue
+        // 内置 dasep 命令（如 dasep-preference）可按 dasep.command.yml 的 `<原始名>` 排除；
+        // 模块注入的命令（video-hub 等）不受控。
         const cmdKey = CMD_TO_SKILL[command.name] ?? command.name
         if (BUILTIN_CMD_PLUGIN_IDS.has(command.pluginId ?? '') && commandsExcludes.includes(cmdKey)) continue
         seen.add(command.name)
@@ -383,7 +426,7 @@ export function useSlashCommands(active = true): UseSlashCommands {
       out.push({ kind: 'command', title: '命令', items })
     }
     return out
-  }, [catalog, commandsExcludes])
+  }, [catalog])
 
   const items = useMemo<SlashItem[]>(() => groups.flatMap((group) => group.items), [groups])
 

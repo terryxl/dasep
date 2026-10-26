@@ -36,7 +36,7 @@ async function fileToBase64(file: File): Promise<string> {
 }
 
 /**
- * 上传技能表单：从本地选择安装包（.zip / .dsh）并安装。
+ * 创建技能表单：从本地选择安装包（.zip / .dsh）并安装。
  * - Tauri「点击选择」→ 拿本地绝对路径（主通道，宿主直接读文件）；
  * - 拖拽 / input file（浏览器回退）→ 读 File 为 base64（≤16MB）经 bytesB64 安装；
  * - 提交过程三态（busy / error）由 MarketCreateDialog 展示，错误展示宿主返回的具体原因。
@@ -135,7 +135,7 @@ export default function SkillUpload({
 
   return (
     <MarketCreateDialog
-      title={update ? "编辑技能（重新上传覆盖）" : "上传技能"}
+      title={update ? "编辑技能（重新上传覆盖）" : "创建技能"}
       color="#a78bfa"
       submitLabel={update ? "覆盖更新" : "上传并安装"}
       canSubmit={canSubmit}

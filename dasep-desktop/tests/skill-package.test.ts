@@ -12,6 +12,7 @@ import {
   extractZipEntries,
   locateSkillLayout,
   flatSkillName,
+  relativeToLayoutRoot,
   safeZipPath,
   ensureModelNotInvocable,
   SkillPackageError,
@@ -130,6 +131,22 @@ test('布局：目录 bundle（一层目录下 SKILL.md）', () => {
   assert.equal(layout?.mainFile, 'my-skill/SKILL.md')
 })
 
+test('布局：多层 bundle 兼容（GitHub 仓库 zip：repo/skill-creator/SKILL.md）', () => {
+  const layout = locateSkillLayout(
+    entriesOf(['anthropics-skills-main/skill-creator/SKILL.md', 'anthropics-skills-main/skill-creator/scripts/run.py', 'README.md']),
+  )
+  assert.equal(layout?.root, 'anthropics-skills-main/skill-creator')
+  assert.equal(layout?.mainFile, 'anthropics-skills-main/skill-creator/SKILL.md')
+})
+
+test('布局：同名两层 bundle 兼容（skill-creator/skill-creator/SKILL.md）', () => {
+  const layout = locateSkillLayout(entriesOf(['skill-creator/skill-creator/SKILL.md', 'skill-creator/skill-creator/scripts/a.py']))
+  assert.equal(layout?.root, 'skill-creator/skill-creator')
+  assert.equal(layout?.mainFile, 'skill-creator/skill-creator/SKILL.md')
+  // 落盘剥离 root 后应落在技能根一层：SKILL.md
+  assert.equal(relativeToLayoutRoot('skill-creator/skill-creator/SKILL.md', layout!.root), 'SKILL.md')
+})
+
 test('布局：包根 SKILL.md → root=""', () => {
   const layout = locateSkillLayout(entriesOf(['SKILL.md', 'assets/logo.png']))
   assert.equal(layout?.root, '')
@@ -199,4 +216,25 @@ test('ensureModelNotInvocable：CRLF 文件注入时保持行尾', () => {
   assert.ok(next.includes('disable-model-invocation: true\r\n'))
   assert.equal(parseFrontmatter(next)?.data['disable-model-invocation'], true)
   assert.equal(parseFrontmatter(next)?.body, '正文')
+})
+
+// ---------------------------------------------------------------------------
+// 落盘路径剥离（relativeToLayoutRoot）
+// ---------------------------------------------------------------------------
+
+test('relativeToLayoutRoot：剥离顶层 bundle 目录（skill-creator/SKILL.md → SKILL.md）', () => {
+  assert.equal(relativeToLayoutRoot('skill-creator/SKILL.md', 'skill-creator'), 'SKILL.md')
+  assert.equal(relativeToLayoutRoot('skill-creator/scripts/run.py', 'skill-creator'), 'scripts/run.py')
+  assert.equal(relativeToLayoutRoot('skill-creator/LICENSE.txt', 'skill-creator'), 'LICENSE.txt')
+})
+
+test('relativeToLayoutRoot：平铺包（root=""）原样返回', () => {
+  assert.equal(relativeToLayoutRoot('SKILL.md', ''), 'SKILL.md')
+  assert.equal(relativeToLayoutRoot('assets/logo.png', ''), 'assets/logo.png')
+  assert.equal(relativeToLayoutRoot('hello.md', ''), 'hello.md')
+})
+
+test('relativeToLayoutRoot：不在 bundle 根下的路径原样返回（防多根异常包）', () => {
+  assert.equal(relativeToLayoutRoot('other-dir/file.txt', 'skill-creator'), 'other-dir/file.txt')
+  assert.equal(relativeToLayoutRoot('skill-creatorx/SKILL.md', 'skill-creator'), 'skill-creatorx/SKILL.md')
 })

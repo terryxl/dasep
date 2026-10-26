@@ -291,11 +291,18 @@ function readUnmanagedRows(text) {
 /** active-packages 里**预期不在官方 insert 映射**的包：insert 块本就支持无映射新条目
  * （loader 对无 id 的 `- insert:` 直接 data.push），这类包按约定用「去 @deepseek-ai/dsh- 前缀」
  * 作 id，不打 error（只 warn）。当前只有连接器运行时：mcp-client 由 dasep-connector-market
- * 以专属 insert 块装配服务器条目，这里的 base insert 行只负责激活插件本体。 */
+ * 以专属 insert 块装配服务器条目（connector-mcp-<server>），**不写 base insert 行**——
+ * 其配置 schema 必填完整实例（serverName/transport/command|url/reconnect），空条目激活会让
+ * cordis 以 undefined 调用 apply → DSH 启动崩溃（Cannot read properties of undefined
+ * (reading 'reconnect')）；active-packages 保留它仅用于依赖 link + include 可解析。 */
 const NO_INSERT_ID_MAP_EXPECTED = new Set(['@deepseek-ai/dsh-mcp-client'])
+
+/** base insert 里需要整体跳过（不生成激活行）的包：目前只有 mcp-client（见上，无实例不激活）。 */
+const SKIP_BASE_INSERT_PKGS = new Set(['@deepseek-ai/dsh-mcp-client'])
 
 function buildCordisPatch(activePkgs, idMap, managed = { agentRow: null, preserved: [] }) {
   const rows = activePkgs
+    .filter((name) => !SKIP_BASE_INSERT_PKGS.has(name))
     .map((name) => {
       const id = idMap.get(name) ?? name.slice('@deepseek-ai/dsh-'.length)
       if (!idMap.has(name)) {

@@ -42,3 +42,10 @@ export function getFrontendConfig(): Promise<FrontendConfig> {
   }
   return inflight;
 }
+
+/** 使前端配置缓存失效：dasep.command.yml / dasep.modules.yml 被编辑后，
+ *  下一次 getFrontendConfig() 会重新 fetch（目录重拉时调用，保证改 yml 即时生效）。 */
+export function invalidateFrontendConfig(): void {
+  cache = null;
+  inflight = null;
+}

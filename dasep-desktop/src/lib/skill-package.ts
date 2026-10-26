@@ -181,18 +181,21 @@ export interface SkillPackageLayout {
 }
 
 /**
- * 在解压条目里定位技能布局，规则对齐 DSH skill-filesystem：
- * 1. `<任意一层目录>/SKILL.md`（取第一个）→ 目录 bundle；
+ * 在解压条目里定位技能布局，规则对齐 DSH skill-filesystem（兼容多层 bundle 目录）：
+ * 1. 任意深度第一个 `<…>/SKILL.md` → 目录 bundle，root = SKILL.md 的直接父目录
+ *    （兼容一层 `skill-creator/SKILL.md`、GitHub 仓库 zip `repo/skill-creator/SKILL.md`、
+ *    同名两层 `skill-creator/skill-creator/SKILL.md`；安装器落盘时按 root 剥离）；
  * 2. 包根 `SKILL.md` → root='' bundle；
  * 3. 包根平铺 `<name>.md`（name 非 kebab-case 校验在 installer 层结合 frontmatter 完成）→ flat。
- * 找不到 → no-skill-file。
+ * 找不到 → no-skill-file。多技能包只取第一个 SKILL.md（不递归展开）。
  */
 export function locateSkillLayout(entries: ZipEntry[]): SkillPackageLayout | undefined {
-    // 目录 bundle：找第一层目录下的 SKILL.md（只认一层，对齐 DSH 不递归）
+    // 目录 bundle：找任意深度第一个 `…/SKILL.md`，root = 其直接父目录
     for (const e of entries) {
         const seg = e.path.split('/')
-        if (seg.length === 2 && seg[1] === 'SKILL.md' && seg[0] !== '') {
-            return { root: seg[0], mainFile: e.path, mainText: e.data.toString('utf8') }
+        if (seg.length >= 2 && seg[seg.length - 1] === 'SKILL.md') {
+            const root = seg.slice(0, -1).join('/')
+            return { root, mainFile: e.path, mainText: e.data.toString('utf8') }
         }
     }
     // 包根 SKILL.md
@@ -211,6 +214,17 @@ export function locateSkillLayout(entries: ZipEntry[]): SkillPackageLayout | und
 /** 平铺 .md 时的技能名推断（去掉 .md 后缀；合法性由调用方校验）。 */
 export function flatSkillName(mainFile: string): string {
     return mainFile.replace(/\.md$/, '')
+}
+
+/**
+ * zip 内路径 → 技能目录内相对路径：剥离顶层 bundle 目录（如 `skill-creator/SKILL.md` → `SKILL.md`）。
+ * 平铺包（root=''）原样返回；不在 bundle 根下的路径原样返回（防多根异常包带进外层路径）。
+ * 安装器落盘用它，避免把 `skills/<name>/<顶层目录>/…` 双层嵌套（DSH 只认一层 SKILL.md）。
+ */
+export function relativeToLayoutRoot(path: string, root: string): string {
+    if (root === '' || root === '/') return path
+    const prefix = root.endsWith('/') ? root : `${root}/`
+    return path.startsWith(prefix) ? path.slice(prefix.length) : path
 }
 
 /**

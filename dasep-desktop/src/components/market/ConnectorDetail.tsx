@@ -77,6 +77,7 @@ export default function ConnectorDetail({
       state={state}
       onInstall={onInstall}
       onClose={onClose}
+      wide
       sections={
         <>
           <section className={styles.dlSec}>

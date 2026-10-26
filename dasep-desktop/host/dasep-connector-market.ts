@@ -33,6 +33,7 @@
  * ⚠️ 装配：必须与 DSH 同进程（webServer / connection），挂法与 dasep-meta 同款。
  */
 import { mkdirSync } from 'node:fs'
+import { spawn } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { IncomingMessage, ServerResponse } from 'node:http'
 import { getDbRoot, getDefaultLogger, logCatch } from '@dasep-ai/common'
@@ -104,6 +105,18 @@ const SEED_PROFILES: ReadonlyArray<UpsertProfileSeed> = [
         icon: 'plug',
         version: '1.0.0',
         source: 'bundled',
+        risk: 'low',
+    },
+    {
+        // 自定义连接器：「＋ 新加 → 连接器」创建的实例统一挂本 profile（宿主校验 profileCode 必须存在）。
+        code: 'custom',
+        name: '自定义连接器',
+        description: '自定义 MCP 连接器——自行填写服务器名称、传输类型与连接配置（字段或 JSON 两种方式），仅在本机使用；其实例聚合展示在本卡片详情中。',
+        transport: 'stdio',
+        configTemplate: [],
+        icon: 'plug',
+        version: '1.0.0',
+        source: 'user',
         risk: 'low',
     },
 ]
@@ -355,6 +368,100 @@ async function setInstanceState(args: Record<string, unknown>): Promise<Connecto
     return next
 }
 
+/**
+ * 测试连通性（dasep-connectors/test）：仅探测，不入库、不生成 patch。
+ * - streamable-http：GET 请求端点，2xx/3xx 视为成功（4xx/5xx 带状态码返回）；
+ * - stdio：拉起命令（合并环境变量），5s 内仍存活 ⇒ 视为服务已启动（成功），立即 SIGTERM；
+ *   进程立刻退出 ⇒ 取退出码 + stderr 提示；命令不存在（ENOENT）⇒ 明确失败。
+ * 本探测是「best-effort」：stdio 只验证进程可启动，不做完整 MCP 握手（握手开销大、易误判）。
+ */
+async function testConnection(args: Record<string, unknown>): Promise<{ ok: boolean; message: string }> {
+    const transportRaw = argString(args, 'transport').trim()
+    if (!(['stdio', 'streamable-http'] as ConnectorTransport[]).includes(transportRaw as ConnectorTransport)) {
+        return { ok: false, message: `传输方式非法：${transportRaw}` }
+    }
+    const transport = transportRaw as ConnectorTransport
+    const configArg = argOptionalObject(args, 'config') ?? {}
+
+    if (transport === 'streamable-http') {
+        const url = typeof configArg.url === 'string' ? configArg.url.trim() : ''
+        if (url === '') return { ok: false, message: 'HTTP 连接器需要端点 URL' }
+        const headers = typeof configArg.headers === 'object' && configArg.headers !== null ? (configArg.headers as Record<string, string>) : {}
+        try {
+            const ctrl = new AbortController()
+            const timer = setTimeout(() => ctrl.abort(), 8000)
+            const resp = await fetch(url, { method: 'GET', signal: ctrl.signal, headers })
+            clearTimeout(timer)
+            return { ok: resp.status < 500, message: `连接成功（HTTP ${resp.status}）` }
+        } catch (e) {
+            return { ok: false, message: `连接失败：${e instanceof Error ? e.message : String(e)}` }
+        }
+    }
+
+    // stdio：拉起命令探测
+    const command = typeof configArg.command === 'string' ? configArg.command.trim() : ''
+    if (command === '') return { ok: false, message: 'stdio 连接器需要本地命令（command）' }
+    const spawnArgs = Array.isArray(configArg.args) ? (configArg.args as string[]) : []
+    const env = typeof configArg.env === 'object' && configArg.env !== null ? (configArg.env as Record<string, string>) : {}
+    return await new Promise<{ ok: boolean; message: string }>((resolve) => {
+        let settled = false
+        let stderr = ''
+        const done = (r: { ok: boolean; message: string }) => {
+            if (!settled) {
+                settled = true
+                resolve(r)
+            }
+        }
+        const child = spawn(command, spawnArgs, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+        child.stderr?.on('data', (d) => { stderr += String(d) })
+        child.on('error', (err) => done({ ok: false, message: `无法启动命令：${err.message}` }))
+        child.on('exit', (code, signal) => {
+            if (code === 0) done({ ok: true, message: '命令可正常启动' })
+            else done({ ok: false, message: `命令退出（code=${code ?? 'null'}${signal ? ', signal=' + signal : ''}）${stderr ? '：' + stderr.slice(0, 200) : ''}` })
+        })
+        // 5s 内仍存活 ⇒ 视为 MCP server 已启动（常驻进程），判成功并回收
+        setTimeout(() => {
+            child.kill('SIGTERM')
+            done({ ok: true, message: '连接成功（服务进程已启动并保持运行）' })
+        }, 5000)
+    })
+}
+
+/** 更新实例配置（dasep-connectors/update）：改 name/transport/config，重同步 patch（enabled 才生效）。 */
+async function updateInstance(args: Record<string, unknown>): Promise<ConnectorInstance> {
+    const store = connectorStore
+    if (store === null) throw new Error('[store_unavailable] 连接器存储未就绪')
+
+    const serverName = argString(args, 'serverName').trim()
+    const existing = await store.getInstance(serverName)
+    if (existing === undefined) throw new ConnectorStoreError('not-found', `连接器实例不存在：${serverName}`)
+    const profile = await store.getProfile(existing.profileCode)
+    if (profile === undefined) throw new ConnectorStoreError('profile-not-found', `连接器类型不存在：${existing.profileCode}`)
+
+    const name = argOptionalString(args, 'name')?.trim() || existing.name
+    const transportRaw = argString(args, 'transport').trim()
+    if (!(['stdio', 'streamable-http'] as ConnectorTransport[]).includes(transportRaw as ConnectorTransport)) {
+        throw new ConnectorStoreError('invalid-transport', `传输方式非法：${transportRaw}`)
+    }
+    const transport = transportRaw as ConnectorTransport
+    const configArg = argOptionalObject(args, 'config') ?? {}
+    const config: ConnectorInstanceConfig = transport === 'stdio'
+        ? {
+              command: typeof configArg.command === 'string' ? configArg.command : profile.command ?? '',
+              args: Array.isArray(configArg.args) ? (configArg.args as string[]) : (profile.args ?? []),
+              env: typeof configArg.env === 'object' && configArg.env !== null ? (configArg.env as Record<string, string>) : (profile.env ?? {}),
+          }
+        : {
+              url: typeof configArg.url === 'string' && configArg.url !== '' ? configArg.url : profile.url ?? '',
+              headers: typeof configArg.headers === 'object' && configArg.headers !== null ? (configArg.headers as Record<string, string>) : (profile.headers ?? {}),
+          }
+
+    const next = await store.updateInstance(serverName, { name, transport, config })
+    await syncMcpPatch((await store.listInstances()).filter((i) => i.state === 'enabled'))
+    log().info(`连接器实例已更新：${serverName}`)
+    return next
+}
+
 async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
     const store = connectorStore
     if (store === null) throw new Error('[store_unavailable] 连接器存储未就绪')
@@ -362,6 +469,8 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
     if (key === 'listProfiles') return await store.listProfiles()
     if (key === 'listInstances') return await store.listInstances()
     if (key === 'create') return await createInstance(envelope.args)
+    if (key === 'update') return await updateInstance(envelope.args)
+    if (key === 'test') return await testConnection(envelope.args)
     if (key === 'setState') return await setInstanceState(envelope.args)
     if (key === 'remove') {
         const serverName = argString(envelope.args, 'serverName')

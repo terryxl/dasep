@@ -1,6 +1,5 @@
 import { useState } from "react";
 import MarketCreateDialog from "./MarketCreateDialog";
-import Segmented from "../setting/Segmented";
 import type { CreatedPrompt } from "./market.data";
 import type { PromptRecord } from "@dasep-ai/common";
 import styles from "../../styles/market.module.scss";
@@ -23,7 +22,6 @@ export default function PromptCreate({
   const [name, setName] = useState(initial?.name ?? "");
   const [desc, setDesc] = useState(initial?.description ?? "");
   const [body, setBody] = useState(initial?.content ?? "");
-  const [scope, setScope] = useState(initial?.scope ?? "团队");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,7 +32,7 @@ export default function PromptCreate({
     setBusy(true);
     setError(null);
     try {
-      await onSubmit({ name: name.trim(), desc: desc.trim(), body: body.trim(), scope, ...(editing ? { update: true } : {}) });
+      await onSubmit({ name: name.trim(), desc: desc.trim(), body: body.trim(), ...(editing ? { update: true } : {}) });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建失败，请稍后重试。");
@@ -81,11 +79,6 @@ export default function PromptCreate({
         placeholder="写下角色、输入、步骤与输出要求；可用 {{变量}} 占位。"
         onChange={(e) => setBody(e.target.value)}
       />
-
-      <div className={styles.cfRow}>
-        <span className={styles.cfLabelRow}>可见范围</span>
-        <Segmented options={["团队", "社区"]} value={scope} onChange={setScope} />
-      </div>
     </MarketCreateDialog>
   );
 }

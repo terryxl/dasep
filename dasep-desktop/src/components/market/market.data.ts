@@ -18,11 +18,11 @@ export type MarketKind = "prompt" | "skill" | "conn";
 /** 来源：官方 / 团队市场 / 社区市场。 */
 export type MarketSource = "官方" | "团队" | "社区";
 
-/** 安装状态：未安装 / 已安装（连接器为已连接）/ 待更新。 */
-export type MarketState = "not" | "installed" | "update";
+/** 安装状态：未安装 / 已安装 / 待更新 / 连接中（连接器创建后探测中）/ 连接失败 / 已停用。 */
+export type MarketState = "not" | "installed" | "update" | "connecting" | "failed" | "disabled";
 
 /** 「＋ 新加」弹出层的四种动作。 */
-export type CreateKind = "prompt" | "skill" | "upload" | "conn";
+export type CreateKind = "prompt" | "upload" | "conn";
 
 /** 一级 tab（内容类型）。 */
 export type MarketTab = MarketKind;
@@ -49,6 +49,8 @@ export interface MarketItem {
   icon: string;
   /** 社区提交、尚未审核上架的条目（供「待审核」筛选）。 */
   pending?: boolean;
+  /** 是否允许卸载（卸载 = 删除）。系统内置技能 false；其余默认 true。 */
+  canRemove?: boolean;
   /** 提示词模板正文（DB 驱动条目由 promptToMarketItem 带出，详情弹窗展示用）。 */
   content?: string;
 }
@@ -64,6 +66,9 @@ export interface MarketCardProps {
   /** 卡片「使用」：把提示词 / 技能交接到聊天输入框（与输入 `/` 选中效果一致）。
    *  仅已安装条目在卡片 hover 时浮现；连接器卡片不传。 */
   onUse?: (item: MarketItem) => void;
+  /** 连接器卡片「接入」：打开创建实例表单并落库（区别于 onInstall 的本地乐观翻转）。
+   *  仅 conn 卡片使用；其余卡片不传（走 onInstall）。 */
+  onConnect?: (item: MarketItem) => void;
   /** 已安装项的启用状态（卡片 ⋯ 菜单「停用 / 启用」；undefined = 不渲染菜单，如连接器）。 */
   enabled?: boolean;
   onToggleEnabled?: (enabled: boolean) => void;
@@ -71,6 +76,8 @@ export interface MarketCardProps {
   onEdit?: (item: MarketItem) => void;
   /** ⋯ 菜单「卸载」（父级统一确认弹窗；系统内置技能不传）。 */
   onRemove?: (item: MarketItem) => void;
+  /** ⋯ 菜单首项（连接器卡片的「接入」= 打开创建实例表单；技能/提示词不传）。 */
+  onAddItem?: (item: MarketItem) => void;
 }
 
 /** 详情弹窗（MarketDetail 壳）的共用 props：安装动作 + 右上 switch / ⋯ 菜单。
@@ -92,17 +99,8 @@ export interface CreatedPrompt {
   name: string;
   desc: string;
   body: string;
-  scope: string;
   /** 详情 ⋯ 菜单「编辑」= 覆盖更新同名提示词（host 允许同名 update；name 不变）。 */
   update?: boolean;
-}
-export interface CreatedSkill {
-  name: string;
-  desc: string;
-  slash: string;
-  steps: string;
-  useConn: boolean;
-  useFile: boolean;
 }
 export interface CreatedConn {
   /** 选中的连接器类型（dasep_connector_profile.code，如 mcp-memory）。 */
@@ -174,6 +172,7 @@ export function skillToMarketItem(rec: SkillRecord): MarketItem {
     rate: "5.0",
     installs: "0",
     icon: "docdown",
+    canRemove: rec.source !== "bundled",
     ...(rec.state === "pending" ? { pending: true } : {}),
   };
 }
@@ -205,14 +204,31 @@ export function promptToMarketItem(rec: PromptRecord): MarketItem {
  * 卡片状态由该类型下的实例决定：有实例（任意状态）→ installed，否则 not。
  * P0：DB 无评分 / 安装次数字段，rate 固定 5.0、installs 用实例数（后续展示从 DB 补字段）。
  */
+/** 连接器卡片市场态：按该类型下实例的真实连接态聚合（不再是「有实例即已连接」）——
+ *  enabled → 已连接；failed → 连接失败；created → 连接中…；disabled → 已停用；无实例 → 未接入。
+ *  profileToMarketItem（卡片条目）与 Market.refreshConnectors（states 覆盖表）共用，防止两处口径漂移。 */
+export function connMarketState(instances: readonly ConnectorInstance[], profileCode: string): MarketState {
+  const s = instances.filter((i) => i.profileCode === profileCode).map((i) => i.state);
+  return s.includes("enabled")
+    ? "installed"
+    : s.includes("failed")
+      ? "failed"
+      : s.includes("created")
+        ? "connecting"
+        : s.includes("disabled")
+          ? "disabled"
+          : "not";
+}
+
 export function profileToMarketItem(profile: ConnectorProfile, instances: readonly ConnectorInstance[]): MarketItem {
   const source = sourceLabel(profile.source);
   const mine = instances.filter((i) => i.profileCode === profile.code);
+  const state = connMarketState(instances, profile.code);
   return {
     id: `db-${profile.code}`,
     kind: "conn",
     source,
-    state: mine.length > 0 ? "installed" : "not",
+    state,
     name: profile.name,
     meta: `${source} · v${profile.version}`,
     desc: profile.description,
