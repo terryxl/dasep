@@ -175,6 +175,33 @@ export default function Materials() {
     }
   }, [localPath, rpc, refresh])
 
+  const parseLink = useCallback(async (pOverride?: string) => {
+    const u = (pOverride ?? url).trim()
+    if (!u) {
+      setError('请输入视频链接')
+      return
+    }
+    setParsing(true)
+    setError('')
+    try {
+      const res = await rpc.extract(u)
+      if (res?.ok) {
+        const v = (res.value ?? {}) as DataDict
+        await refresh()
+        setMode('detail')
+        setDetail(v)
+        setCopyText(buildSummaryPrompt(v))
+        setSelectedDir(String((v._meta?.outDir as string | undefined) ?? ''))
+      } else {
+        setError(res?.error?.message ?? '视频链接处理失败')
+      }
+    } catch (e) {
+      setError(`视频链接处理失败：${(e as Error).message}`)
+    } finally {
+      setParsing(false)
+    }
+  }, [url, rpc, refresh])
+
   const handleVideoDrop = useCallback((e: DragEvent) => {
     e.preventDefault()
     const f = Array.from(e.dataTransfer.files)[0]
@@ -342,8 +369,6 @@ export default function Materials() {
     )
   }
 
-  const todo = (msg: string) => setError(msg)
-
   return (
     <div className={styles.root}>
       <div className={styles.hero}>
@@ -415,9 +440,11 @@ export default function Materials() {
                 value={url}
                 placeholder="粘贴视频链接（抖音 / 小红书 / B站 / 快手…）"
                 onChange={(e) => setUrl(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') todo('视频链接处理功能开发中') }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !parsing) void parseLink() }}
               />
-              <button className={styles.btnPrimary} onClick={() => todo('视频链接处理功能开发中')}>提取</button>
+              <button className={styles.btnPrimary} disabled={parsing} onClick={() => void parseLink()}>
+                {parsing ? '提取中…' : '提取'}
+              </button>
             </div>
             <div className={styles.linkDesc}>自动下载视频 / 提取互动数据，生成可复用摘要提示词与分镜。</div>
 

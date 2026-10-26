@@ -18,6 +18,7 @@
         "height": 800,
         "resizable": true,
         "visible": false,
+        "maximized": true,
         "dragDropEnabled": false
       }
     ],
