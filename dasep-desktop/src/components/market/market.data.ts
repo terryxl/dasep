@@ -1,9 +1,16 @@
 /**
  * 应用市场（market）数据与类型 —— 纯数据，无 React、无浏览器 API。
  *
- * 当前为框架期的本地样例数据（对齐 design/market.html）；后续可替换为 DSH / 云端真实市场接口。
- * 三类内容：提示词（prompt）/ 技能（skill）/ 连接器（conn），各有独立卡片组件。
+ * 三个 tab 均为 **DB 驱动**（不再使用静态 mock）：
+ * - 提示词（prompt）tab：host/dasep-prompt-market 的 dasep_prompt 表（listPrompts），
+ *   {@link promptToMarketItem}；
+ * - 技能（skill）tab：host/dasep-skill-installer 的 dasep_skill 表（listInstalledSkills），
+ *   {@link skillToMarketItem}；
+ * - 连接器（conn）tab：host/dasep-connector-market 的 dasep_connector_profile（类型目录，
+ *   含预置 bundled）+ dasep_connector_instance（用户实例），{@link profileToMarketItem}。
  */
+
+import type { PromptRecord, SkillRecord, ConnectorProfile, ConnectorInstance } from "@dasep-ai/common";
 
 /** 内容类型。 */
 export type MarketKind = "prompt" | "skill" | "conn";
@@ -42,6 +49,8 @@ export interface MarketItem {
   icon: string;
   /** 社区提交、尚未审核上架的条目（供「待审核」筛选）。 */
   pending?: boolean;
+  /** 提示词模板正文（DB 驱动条目由 promptToMarketItem 带出，详情弹窗展示用）。 */
+  content?: string;
 }
 
 /** 三个卡片组件共用的 props。 */
@@ -70,15 +79,25 @@ export interface CreatedSkill {
   useFile: boolean;
 }
 export interface CreatedConn {
+  /** 选中的连接器类型（dasep_connector_profile.code，如 mcp-memory）。 */
+  profileCode: string;
+  /** MCP namespace（serverName，作用域内唯一）。 */
+  serverName: string;
+  /** 实例展示名。 */
   name: string;
-  type: string;
-  endpoint: string;
-  auth: string;
-  credential: string;
+  transport: "stdio" | "streamable-http";
+  /** 实际配置：stdio{command,args,env} / http{url,headers}。 */
+  config: Record<string, unknown>;
+  /** 凭据引用（P0 可空；secret 字段暂存 config 内）。 */
+  credentialRef?: string;
 }
 export interface CreatedUpload {
   name: string;
   file: string;
+  /** Tauri「点击选择」返回的本地绝对路径（宿主直接读文件，主通道）。 */
+  filePath?: string;
+  /** 浏览器回退（拖拽 / input file）：File 读出的 base64，≤16MB 才允许。 */
+  bytesB64?: string;
 }
 
 /** 一级 tab：字前带颜色小点，颜色沿用市场语义色（提示词=品牌蓝，技能=紫，连接器=青）。 */
@@ -98,28 +117,79 @@ export const MARKET_SOURCES: { id: MarketSourceFilter; label: string }[] = [
   { id: "pending", label: "待审核" },
 ];
 
-/** 市场内容样例数据（对齐 design/market.html）。 */
-export const MARKET_ITEMS: MarketItem[] = [
-  { id: "p-01", kind: "prompt", source: "官方", state: "installed", name: "销售话术生成", meta: "官方 · v1.3.0", desc: "按客户画像生成跟进话术，支持行业模板与语气切换。", rate: "4.8", installs: "1,240", icon: "sparkle" },
-  { id: "p-02", kind: "prompt", source: "官方", state: "installed", name: "供应商催款函", meta: "官方 · v1.1.2", desc: "按账期与往来记录一键起草催款函，附对账摘要。", rate: "4.6", installs: "986", icon: "tag" },
-  { id: "p-03", kind: "prompt", source: "团队", state: "not", name: "周报自动汇总", meta: "团队 · v2.0.1", desc: "聚合本周任务、审批与邮件生成结构化周报。", rate: "4.4", installs: "2,310", icon: "doclines" },
-  { id: "p-04", kind: "prompt", source: "团队", state: "not", name: "竞品分析报告", meta: "团队 · v1.0.4", desc: "扫描价格、功能与舆情输出竞品对比报告。", rate: "4.2", installs: "654", icon: "doc" },
-  { id: "p-05", kind: "prompt", source: "官方", state: "installed", name: "会议纪要整理", meta: "官方 · v1.5.0", desc: "转写后自动提炼待办、结论与责任人。", rate: "4.7", installs: "3,052", icon: "board" },
-  { id: "p-06", kind: "prompt", source: "社区", state: "not", name: "Excel 数据核查", meta: "社区 · v0.9.1", desc: "按规则批量核查表格口径与越界值。", rate: "4.0", installs: "388", icon: "grid" },
-  { id: "p-07", kind: "prompt", source: "团队", state: "update", name: "客户回访跟进", meta: "团队 · v1.2.3", desc: "结合 CRM 记录生成回访提纲并预约提醒。", rate: "4.5", installs: "1,102", icon: "sparkleplus" },
-  { id: "p-08", kind: "prompt", source: "社区", state: "not", name: "产品需求文档", meta: "社区 · v0.8.2", desc: "从对话纪要自动整理 PRD 结构与验收标准。", rate: "3.9", installs: "233", icon: "docdown" },
+/** 市场内容样例数据（对齐 design/market.html）—— 已全部 DB 驱动，此常量保留仅供类型示例参考，不再作为数据源。 */
+// 注：提示词/技能/连接器三 tab 数据源均为应用业务库（dasep.db）对应表，见文件头注释。
+// 不再维护静态 mock（c-* 业务系统连接器样例已移除 —— 连接器 = 用户客户端直连三方 MCP server，
+// 与 DSH 侧 @deepseek-ai/dsh-mcp-client 配置条目一一对应，见 host/dasep-connector-market.ts）。
 
-  { id: "s-01", kind: "skill", source: "官方", state: "installed", name: "Excel 报表专家", meta: "官方 · v2.3.0", desc: "透视汇总、公式校验与可视化报表编排。", rate: "4.9", installs: "5,421", icon: "doclines" },
-  { id: "s-02", kind: "skill", source: "官方", state: "installed", name: "数据清洗引擎", meta: "官方 · v1.7.2", desc: "去重、补全与口径统一，支持 40+ 清洗规则。", rate: "4.7", installs: "3,880", icon: "list" },
-  { id: "s-03", kind: "skill", source: "团队", state: "not", name: "邮件商务撰写", meta: "团队 · v1.2.0", desc: "语气适配中英文商务邮件，自动排版签名。", rate: "4.3", installs: "1,742", icon: "mail" },
-  { id: "s-04", kind: "skill", source: "团队", state: "not", name: "合同条款审查", meta: "团队 · v0.9.4", desc: "风险条款标注、变更差异与修改建议。", rate: "4.1", installs: "927", icon: "swap" },
-  { id: "s-05", kind: "skill", source: "社区", state: "update", name: "市场趋势分析", meta: "社区 · v1.0.2", desc: "销量、价格与舆情联动输出趋势研判。", rate: "4.4", installs: "1,513", icon: "chart" },
-  { id: "s-06", kind: "skill", source: "官方", state: "installed", name: "代码审查助手", meta: "官方 · v1.4.1", desc: "按规范检查提交差异，回归风险提示。", rate: "4.6", installs: "2,240", icon: "code" },
+/** DB 技能来源 → 市场来源标签（bundled=内置官方 / user=用户自装→团队；其余预留）。 */
+function sourceLabel(source: string): MarketSource {
+  if (source === "bundled" || source === "official") return "官方";
+  if (source === "user" || source === "team") return "团队";
+  return "社区";
+}
 
-  { id: "c-01", kind: "conn", source: "官方", state: "installed", name: "金蝶云星空", meta: "官方 · v3.1.0", desc: "账套、单据与库存双写，含权限隔离。", rate: "4.9", installs: "3,120", icon: "bag" },
-  { id: "c-02", kind: "conn", source: "团队", state: "installed", name: "本地 WMS", meta: "团队 · v2.2.1", desc: "出入库实时回传与库位状态同步。", rate: "4.5", installs: "1,846", icon: "globe" },
-  { id: "c-03", kind: "conn", source: "团队", state: "not", name: "CRM 销售云", meta: "团队 · v1.6.0", desc: "商机、跟进与漏斗数据双向同步。", rate: "4.2", installs: "990", icon: "clock" },
-  { id: "c-04", kind: "conn", source: "官方", state: "installed", name: "企业微信", meta: "官方 · v1.9.2", desc: "审批推送、告警提醒与机器人命令。", rate: "4.8", installs: "8,410", icon: "chat" },
-  { id: "c-05", kind: "conn", source: "社区", state: "not", name: "飞书开放平台", meta: "社区 · v1.0.1", desc: "多维表格与审批流对接，免代码搭建。", rate: "4.1", installs: "704", icon: "layers" },
-  { id: "c-06", kind: "conn", source: "官方", state: "installed", name: "邮件 SMTP", meta: "官方 · v1.2.4", desc: "定时摘要、审计副本与失败重发。", rate: "4.3", installs: "2,687", icon: "mail" },
-];
+/**
+ * dasep_skill 记录 → 市场卡片条目（技能 tab 的 DB 驱动映射）。
+ * P0：DB 无评分 / 安装次数字段，rate 固定 5.0、installs 用 0（后续展示从 DB 补字段）。
+ */
+export function skillToMarketItem(rec: SkillRecord): MarketItem {
+  const source = sourceLabel(rec.source);
+  return {
+    id: `db-${rec.name}`,
+    kind: "skill",
+    source,
+    state: rec.state === "installed" ? "installed" : rec.state === "update" ? "update" : "not",
+    name: rec.name,
+    meta: `${source} · v${rec.version}`,
+    desc: rec.description,
+    rate: "5.0",
+    installs: "0",
+    icon: "docdown",
+    ...(rec.state === "pending" ? { pending: true } : {}),
+  };
+}
+
+/**
+ * dasep_prompt 记录 → 市场卡片条目（提示词 tab 的 DB 驱动映射）。
+ * P0：DB 无评分 / 安装次数字段，rate 固定 5.0、installs 用 0（后续展示从 DB 补字段）。
+ */
+export function promptToMarketItem(rec: PromptRecord): MarketItem {
+  const source = sourceLabel(rec.source);
+  return {
+    id: `db-${rec.name}`,
+    kind: "prompt",
+    source,
+    state: rec.state === "pending" ? "not" : "installed",
+    name: rec.name,
+    meta: `${source} · v${rec.version}`,
+    desc: rec.description,
+    rate: "5.0",
+    installs: "0",
+    icon: "sparkle",
+    content: rec.content,
+    ...(rec.state === "pending" ? { pending: true } : {}),
+  };
+}
+
+/**
+ * dasep_connector_profile（类型目录）→ 市场卡片条目（连接器 tab 的 DB 驱动映射）。
+ * 卡片状态由该类型下的实例决定：有实例（任意状态）→ installed，否则 not。
+ * P0：DB 无评分 / 安装次数字段，rate 固定 5.0、installs 用实例数（后续展示从 DB 补字段）。
+ */
+export function profileToMarketItem(profile: ConnectorProfile, instances: readonly ConnectorInstance[]): MarketItem {
+  const source = sourceLabel(profile.source);
+  const mine = instances.filter((i) => i.profileCode === profile.code);
+  return {
+    id: `db-${profile.code}`,
+    kind: "conn",
+    source,
+    state: mine.length > 0 ? "installed" : "not",
+    name: profile.name,
+    meta: `${source} · v${profile.version}`,
+    desc: profile.description,
+    rate: "5.0",
+    installs: mine.length > 0 ? String(mine.length) : "0",
+    icon: profile.icon ?? "plug",
+  };
+}

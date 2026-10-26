@@ -1,39 +1,86 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import type { ConnectorProfile } from "@dasep-ai/common";
 import MarketCreateDialog from "./MarketCreateDialog";
-import Segmented from "../setting/Segmented";
 import type { CreatedConn } from "./market.data";
 import styles from "../../styles/market.module.scss";
 
-const TYPES = ["HTTP API", "数据库", "Webhook", "SMTP"];
-const AUTHS = ["无", "API Key", "账号密码"];
+const SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
-/** 创建连接器表单。 */
+/**
+ * 创建连接器实例表单。
+ *
+ * 连接器 = 用户客户端直连三方（MCP server）：先在「连接器」tab 点卡片 → 详情 → 「接入」，
+ * 打开本表单。表单按所选类型（dasep_connector_profile）的传输形态与模板出字段：
+ * - serverName（MCP namespace，`[A-Za-z0-9_-]{1,32}`，作用域内唯一；工具名前缀 mcp__server__tool）；
+ * - stdio：本地命令（预填 profile.command）+ 环境变量（可选 JSON，env）；
+ * - streamable-http：端点 URL（预填 profile.url）+ 请求头（可选 JSON，headers）。
+ * 提交走 dasep-connectors/create：入 dasep_connector_instance 库；「启用」在详情页完成。
+ */
 export default function ConnectorCreate({
+  profiles,
   onSubmit,
   onClose,
 }: {
-  onSubmit: (value: CreatedConn) => void;
+  /** 连接器类型目录（dasep_connector_profile，来自 DB）。 */
+  profiles: ConnectorProfile[];
+  onSubmit: (value: CreatedConn) => Promise<void>;
   onClose: () => void;
 }) {
+  const [profileCode, setProfileCode] = useState<string>(profiles[0]?.code ?? "");
+  const [serverName, setServerName] = useState("");
   const [name, setName] = useState("");
-  const [type, setType] = useState(TYPES[0]);
-  const [endpoint, setEndpoint] = useState("");
-  const [auth, setAuth] = useState(AUTHS[0]);
-  const [credential, setCredential] = useState("");
-  const [testing, setTesting] = useState(false);
-  const [tested, setTested] = useState<string | null>(null);
+  const [command, setCommand] = useState("");
+  const [env, setEnv] = useState("");
+  const [url, setUrl] = useState("");
+  const [headers, setHeaders] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const canSubmit = name.trim() !== "" && endpoint.trim() !== "";
+  const profile = useMemo(
+    () => profiles.find((p) => p.code === profileCode) ?? null,
+    [profiles, profileCode],
+  );
 
-  const test = () => {
-    if (endpoint.trim() === "" || testing) return;
-    setTesting(true);
-    setTested(null);
-    window.setTimeout(() => {
-      setTesting(false);
-      setTested("连接成功：已与目标建立握手（本地模拟）");
-    }, 900);
+  const isHttp = profile?.transport === "streamable-http";
+  const defaultCmd = isHttp ? profile?.url ?? "" : profile?.command ?? "";
+
+  const canSubmit =
+    profile !== null &&
+    serverName.trim() !== "" &&
+    SERVER_NAME_RE.test(serverName.trim()) &&
+    (isHttp ? url.trim() !== "" : command.trim() !== "");
+
+  const submit = async () => {
+    if (profile === null || !canSubmit || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      let envParsed: Record<string, string> | undefined;
+      let headersParsed: Record<string, string> | undefined;
+      if (!isHttp && env.trim() !== "") {
+        envParsed = JSON.parse(env) as Record<string, string>;
+        if (envParsed === null || typeof envParsed !== "object" || Array.isArray(envParsed)) throw new Error("环境变量必须是 JSON 对象");
+      }
+      if (isHttp && headers.trim() !== "") {
+        headersParsed = JSON.parse(headers) as Record<string, string>;
+        if (headersParsed === null || typeof headersParsed !== "object" || Array.isArray(headersParsed)) throw new Error("请求头必须是 JSON 对象");
+      }
+      await onSubmit({
+        profileCode: profile.code,
+        serverName: serverName.trim(),
+        name: name.trim() !== "" ? name.trim() : serverName.trim(),
+        transport: profile.transport,
+        config: isHttp
+          ? { url: url.trim(), ...(headersParsed !== undefined ? { headers: headersParsed } : {}) }
+          : { command: command.trim(), ...(envParsed !== undefined ? { env: envParsed } : {}) },
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setSubmitting(false);
+    }
   };
+
+  const serverNameValid = serverName.trim() !== "" && SERVER_NAME_RE.test(serverName.trim());
 
   return (
     <MarketCreateDialog
@@ -42,67 +89,86 @@ export default function ConnectorCreate({
       submitLabel="创建连接器"
       canSubmit={canSubmit}
       onClose={onClose}
-      onSubmit={() =>
-        onSubmit({
-          name: name.trim(),
-          type,
-          endpoint: endpoint.trim(),
-          auth,
-          credential: credential.trim(),
-        })
-      }
+      onSubmit={() => void submit()}
     >
-      <div className={styles.cfLabel}>名称</div>
+      {profiles.length > 1 && (
+        <>
+          <div className={styles.cfLabel}>连接器类型</div>
+          <select
+            className={styles.cfInput}
+            value={profileCode}
+            onChange={(e) => setProfileCode(e.target.value)}
+          >
+            {profiles.map((p) => (
+              <option key={p.code} value={p.code}>
+                {p.name}（{p.transport === "streamable-http" ? "HTTP" : "stdio"}）
+              </option>
+            ))}
+          </select>
+        </>
+      )}
+      {profile !== null && (
+        <p className={styles.cfHint}>
+          {profile.description}
+        </p>
+      )}
+
+      <div className={styles.cfLabel}>连接器名（MCP namespace）</div>
+      <input
+        className={styles.cfInput}
+        value={serverName}
+        placeholder="mcp-memory 等（字母数字下划线连字符，≤32）"
+        onChange={(e) => setServerName(e.target.value)}
+      />
+      {serverName.trim() !== "" && !serverNameValid && (
+        <p className={styles.cfErr}>仅允许 [A-Za-z0-9_-] 且不超过 32 字符（DSH MCP namespace 规则）</p>
+      )}
+
+      <div className={styles.cfLabel}>实例名称（可选，默认同连接器名）</div>
       <input
         className={styles.cfInput}
         value={name}
-        placeholder="例如：外部 API 网关"
+        placeholder="例如：本地记忆（测试）"
         onChange={(e) => setName(e.target.value)}
       />
 
-      <div className={styles.cfRow}>
-        <span className={styles.cfLabelRow}>类型</span>
-        <Segmented options={TYPES} value={type} onChange={setType} />
-      </div>
-
-      <div className={styles.cfLabel}>地址 / 端点</div>
-      <input
-        className={styles.cfInput}
-        value={endpoint}
-        placeholder="https://api.example.com 或 host:port"
-        onChange={(e) => setEndpoint(e.target.value)}
-      />
-
-      <div className={styles.cfRow}>
-        <span className={styles.cfLabelRow}>鉴权方式</span>
-        <Segmented options={AUTHS} value={auth} onChange={setAuth} />
-      </div>
-
-      {auth !== "无" && (
+      {isHttp ? (
         <>
-          <div className={styles.cfLabel}>{auth === "API Key" ? "API Key" : "用户名 / 密码"}</div>
+          <div className={styles.cfLabel}>端点 URL</div>
           <input
             className={styles.cfInput}
-            type={auth === "账号密码" ? "text" : "password"}
-            value={credential}
-            placeholder={auth === "API Key" ? "sk-…" : "用户名:密码"}
-            onChange={(e) => setCredential(e.target.value)}
+            value={url}
+            placeholder={defaultCmd || "https://api.example.com/mcp"}
+            onChange={(e) => setUrl(e.target.value)}
+          />
+          <div className={styles.cfLabel}>请求头（JSON，可选）</div>
+          <textarea
+            className={`${styles.cfInput} ${styles.cfTextarea}`}
+            value={headers}
+            placeholder='{"Authorization":"Bearer sk-…"}'
+            onChange={(e) => setHeaders(e.target.value)}
+          />
+        </>
+      ) : (
+        <>
+          <div className={styles.cfLabel}>本地命令</div>
+          <input
+            className={styles.cfInput}
+            value={command}
+            placeholder={defaultCmd || "mcp-server-xxx"}
+            onChange={(e) => setCommand(e.target.value)}
+          />
+          <div className={styles.cfLabel}>环境变量（JSON，可选）</div>
+          <textarea
+            className={`${styles.cfInput} ${styles.cfTextarea}`}
+            value={env}
+            placeholder='{"MEMORY_FILE_PATH":"D:/…"}'
+            onChange={(e) => setEnv(e.target.value)}
           />
         </>
       )}
 
-      <div className={styles.cfRow}>
-        <span className={styles.cfLabelRow}>连通性</span>
-        <button
-          type="button"
-          className={styles.cfTest}
-          disabled={endpoint.trim() === "" || testing}
-          onClick={test}
-        >
-          {testing ? "测试中…" : "测试连接"}
-        </button>
-      </div>
-      {tested && <div className={styles.cfHint}>{tested}</div>}
+      {error !== null && <p className={styles.cfErr}>{error}</p>}
     </MarketCreateDialog>
   );
 }

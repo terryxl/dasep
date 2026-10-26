@@ -140,6 +140,21 @@ const DASEP_HOST_PLUGINS = [
   // （MiniContext 无 skills 服务），注册不到。统一 modelInvocable=false / userInvocable=true
   // （默认不注入，仅用户 /xxx 引用才加载）。见 dasep-desktop/host/dasep-skill-pack.ts。
   { id: 'dasep-skill-pack', file: 'dasep-skill-pack.ts' },
+  // 技能安装/管理桥（dasep_skill 表 + dasep-skills RPC）：本地安装包安全解压 → frontmatter 校验 →
+  // 落盘用户技能根（DSH watch 自动发现）→ 写 DB（管理真相源）；内置技能 seed + 市场页 DB 列表。
+  // 库 = ~/.dasep/storage/dasep.db（与 dasep_approval_task 同库）。见
+  // dasep-desktop/host/dasep-skill-installer.ts。
+  { id: 'dasep-skill-installer', file: 'dasep-skill-installer.ts' },
+  // 提示词创建/管理桥（dasep_prompt 表 + dasep-prompts RPC）：创建/列表/删除提示词模板，
+  // DB 即唯一真相源（提示词无执行层，不落盘文件）。库 = ~/.dasep/storage/dasep.db
+  // （与 dasep_skill / dasep_approval_task 同库）。见 dasep-desktop/host/dasep-prompt-market.ts。
+  { id: 'dasep-prompt-market', file: 'dasep-prompt-market.ts' },
+  // 连接器管理桥（dasep_connector_profile/instance 表 + dasep-connectors RPC）：DSH MCP
+  // server 配置的可视化管理 —— enabled 实例生成 @deepseek-ai/dsh-mcp-client 条目写入
+  // profile cordis.patch.yml（HMR 生效），不自研连接器运行时。预置 seed：mcp-memory（记忆测试）。
+  // 库 = ~/.dasep/storage/dasep.db。SaaS 权限拦截预留（permission_policy），本期本地直接生效。
+  // 见 dasep-desktop/host/dasep-connector-market.ts。
+  { id: 'dasep-connector-market', file: 'dasep-connector-market.ts' },
   // 模块技能 provider（通用）：把 dasep-modules/<id>/skills/*/SKILL.md 注册进 DSH ctx.skills，
   // modelInvocable=true（供模型在执行 /视频摘要 等命令时调用）。未来任何模块往自己 skills 目录
   // 放 SKILL.md 即自动可用，无需改桌面代码。见 dasep-desktop/host/dasep-module-skills.ts。
@@ -242,7 +257,15 @@ function readUnmanagedRows(text) {
   const preserved = []
   for (const block of splitProfileRows(text)) {
     const head = block.split('\n', 1)[0]
-    if (/^-\s*insert:/.test(head)) continue
+    if (/^-\s*insert:/.test(head)) {
+      // 连接器管理桥（dasep-connector-market）的**专属 insert 块**（块内全是 connector-mcp-
+      // 子行）原样保留 —— 它是连接器实例 → DSH mcp-client 配置条目的落盘形态，DASEP 管理。
+      // dev-all 自己的 insert 块（按 active-packages 重生成）跳过。
+      if (block.split('\n').some((line) => /^\s+- id: connector-mcp-/.test(line))) {
+        preserved.push(block)
+      }
+      continue
+    }
     if (/^-\s*id:\s*agent-default-model\b/.test(head)) { agentRow = block; continue }
     // skill-filesystem / agent-preset-registry / sandbox-policy 由 presetRows /
     // registryDefaultRow 托管，旧 patch 里的残留（含历史上误写的 customSkillDirs:[]、
@@ -265,11 +288,21 @@ function readUnmanagedRows(text) {
   return { agentRow, preserved }
 }
 
+/** active-packages 里**预期不在官方 insert 映射**的包：insert 块本就支持无映射新条目
+ * （loader 对无 id 的 `- insert:` 直接 data.push），这类包按约定用「去 @deepseek-ai/dsh- 前缀」
+ * 作 id，不打 error（只 warn）。当前只有连接器运行时：mcp-client 由 dasep-connector-market
+ * 以专属 insert 块装配服务器条目，这里的 base insert 行只负责激活插件本体。 */
+const NO_INSERT_ID_MAP_EXPECTED = new Set(['@deepseek-ai/dsh-mcp-client'])
+
 function buildCordisPatch(activePkgs, idMap, managed = { agentRow: null, preserved: [] }) {
   const rows = activePkgs
     .map((name) => {
       const id = idMap.get(name) ?? name.slice('@deepseek-ai/dsh-'.length)
-      if (!idMap.has(name)) modError(`active-packages 中的 ${name} 未在官方 insert 映射中找到行 id，暂用 ${id}（若 DSH 启动报错请检查）`)
+      if (!idMap.has(name)) {
+        const message = `active-packages 中的 ${name} 未在官方 insert 映射中找到行 id，暂用 ${id}（若 DSH 启动报错请检查）`
+        if (NO_INSERT_ID_MAP_EXPECTED.has(name)) modWarn(message)
+        else modError(message)
+      }
       return `    - id: ${id}\n      name: "${name}"`
     })
     .join('\n')
@@ -556,6 +589,12 @@ const guards = []
 function modError(msg) {
   console.error(`[dev-all] ${msg}`)
   logger?.error(msg)
+}
+
+/** 模块级警告输出（预期内的装配提示，不视为失败）。 */
+function modWarn(msg) {
+  console.warn(`[dev-all] ${msg}`)
+  logger?.warn(msg)
 }
 
 function log(msg) {

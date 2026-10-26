@@ -4,20 +4,39 @@ import Segmented from "../setting/Segmented";
 import type { CreatedPrompt } from "./market.data";
 import styles from "../../styles/market.module.scss";
 
-/** 创建提示词表单。 */
+/**
+ * 创建提示词表单：提交走宿主 dasep-prompts/create（写 dasep_prompt 表，DB 即唯一真相源），
+ * 成功后由父级刷新列表并关闭；失败（重名 / 非法名称 / 必填缺失）在弹层内展示具体原因。
+ */
 export default function PromptCreate({
   onSubmit,
   onClose,
 }: {
-  onSubmit: (value: CreatedPrompt) => void;
+  onSubmit: (value: CreatedPrompt) => Promise<void> | void;
   onClose: () => void;
 }) {
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
   const [body, setBody] = useState("");
   const [scope, setScope] = useState("团队");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const canSubmit = name.trim() !== "" && body.trim() !== "";
+  const canSubmit = name.trim() !== "" && body.trim() !== "" && !busy;
+
+  const submit = async () => {
+    if (name.trim() === "" || body.trim() === "") return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onSubmit({ name: name.trim(), desc: desc.trim(), body: body.trim(), scope });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "创建失败，请稍后重试。");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <MarketCreateDialog
@@ -25,14 +44,16 @@ export default function PromptCreate({
       color="#6d7bff"
       submitLabel="创建提示词"
       canSubmit={canSubmit}
+      busy={busy}
+      error={error}
       onClose={onClose}
-      onSubmit={() => onSubmit({ name: name.trim(), desc: desc.trim(), body: body.trim(), scope })}
+      onSubmit={submit}
     >
       <div className={styles.cfLabel}>名称</div>
       <input
         className={styles.cfInput}
         value={name}
-        placeholder="例如：销售话术生成"
+        placeholder="kebab-case 命名，例如 sales-话术（字母/数字/连字符）"
         onChange={(e) => setName(e.target.value)}
       />
 

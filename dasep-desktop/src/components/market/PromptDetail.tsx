@@ -2,7 +2,10 @@ import type { MarketItem, MarketState } from "./market.data";
 import MarketDetail from "./MarketDetail";
 import styles from "../../styles/market.module.scss";
 
-/** 提示词详情弹窗。 */
+/**
+ * 提示词详情弹窗：展示元信息 + 模板正文（content 来自 dasep_prompt 表，
+ * 由 DB 驱动卡片带出；正文原样展示，供复制使用）。
+ */
 export default function PromptDetail({
   item,
   state,
@@ -25,6 +28,17 @@ export default function PromptDetail({
               支持在工作台直接调用与二次编辑。
             </p>
           </section>
+          {typeof item.content === "string" && item.content !== "" && (
+            <section className={styles.dlSec}>
+              <div className={styles.dlSecT}>模板正文</div>
+              <pre
+                className={styles.dlSecB}
+                style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 320, overflow: "auto", margin: 0 }}
+              >
+                {item.content}
+              </pre>
+            </section>
+          )}
           <section className={styles.dlSec}>
             <div className={styles.dlSecT}>使用说明</div>
             <p className={styles.dlSecB}>

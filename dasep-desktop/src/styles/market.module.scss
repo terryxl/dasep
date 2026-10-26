@@ -396,6 +396,128 @@
   line-height: 1.6;
   color: var(--text-2);
 }
+.dl-sec-b + .dl-sec-b {
+  margin-top: 6px;
+}
+/* 原文展示（连接器 config / profile；原始文本，不做渲染） */
+.dl-pre {
+  margin: 8px 0 0;
+  max-height: 220px;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--strip-bg);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.6;
+  font-family: var(--mono, ui-monospace, "Cascadia Code", Consolas, monospace);
+  white-space: pre;
+  word-break: break-all;
+}
+.dl-code {
+  font-family: var(--mono, ui-monospace, "Cascadia Code", Consolas, monospace);
+  font-size: 11.5px;
+  color: var(--brand);
+  background: var(--brand-14);
+  border-radius: 4px;
+  padding: 1px 5px;
+  word-break: break-all;
+}
+.dl-err {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--error-text);
+}
+/* 连接器实例块 */
+.conn-inst {
+  margin-top: 8px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--strip-bg);
+}
+.conn-inst-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.conn-inst-head b {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conn-inst-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.conn-inst-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.conn-disable {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  border: 1px solid var(--line);
+  background: var(--card-2);
+  border-radius: 8px;
+  padding: 5px 12px;
+  cursor: pointer;
+  transition: 0.15s;
+  white-space: nowrap;
+}
+.conn-disable:hover:not(:disabled) {
+  color: var(--text-strong);
+  border-color: var(--line-hi);
+}
+.conn-danger {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--danger-grad, linear-gradient(135deg, #ef4444, #dc2626));
+  border: none;
+  border-radius: 8px;
+  padding: 5px 12px;
+  cursor: pointer;
+  transition: 0.15s;
+  white-space: nowrap;
+}
+.conn-danger:hover:not(:disabled) {
+  opacity: 0.88;
+}
+.conn-ghost {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+  border: 1px solid var(--line);
+  background: transparent;
+  border-radius: 8px;
+  padding: 5px 12px;
+  cursor: pointer;
+  transition: 0.15s;
+  white-space: nowrap;
+}
+.conn-ghost:hover:not(:disabled) {
+  color: var(--error-text);
+  border-color: var(--line-hi);
+}
+.conn-inst-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .dl-foot {
   display: flex;
   align-items: center;
@@ -685,6 +807,12 @@
 .cf-hint strong {
   color: var(--text);
   font-weight: 600;
+}
+.cf-err {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--error-text);
+  line-height: 1.5;
 }
 .cf-test {
   font-size: 12.5px;

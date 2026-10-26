@@ -30,7 +30,7 @@ import { createDshRpc, type DshRpcCaller } from './rpc.ts'
 // 运行时值（channel/方法名常量）+ 类型同走裸包名 `dasep-common`：常量是纯浏览器安全文件
 // （经 vite alias 的 dist/ui 浏览器入口解析，不会把 common 顶层 index 链拖进 bundle）；
 // 类型 type-only 编译期擦除。
-import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest } from '@dasep-ai/common'
+import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest, type PromptRecord, type SkillRecord, type ConnectorProfile, type ConnectorInstance, type ConnectorInstanceConfig } from '@dasep-ai/common'
 // 桌面版本地方法契约（src 内，vite 解析根内；含运行时常量，见文件头说明）。
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from './stat-local-file.ts'
 /* ── 模块 channel 常量（第二步业务审批架构迁移）─────────────────────────────
@@ -224,6 +224,22 @@ const DASEP_CONFIG_CHANNEL = 'dasep-config'
 const DASEP_CLOUD_CHANNEL = 'dasep-cloud'
 /** dasep-meta 桥（会话/消息元数据读写，/api/dasep-meta/*）。 */
 const DASEP_META_CHANNEL = 'dasep-meta'
+/**
+ * dasep-skills 桥（技能安装/管理，/api/dasep-skills/*）：dasep_skill 表（~/.dasep/storage/dasep.db）
+ * 的安装与列表——见 host/dasep-skill-installer.ts。
+ */
+const DASEP_SKILLS_CHANNEL = 'dasep-skills'
+/**
+ * dasep-prompts 桥（提示词创建/管理，/api/dasep-prompts/*）：dasep_prompt 表
+ * （~/.dasep/storage/dasep.db）的创建/列表/删除——见 host/dasep-prompt-market.ts。
+ */
+const DASEP_PROMPTS_CHANNEL = 'dasep-prompts'
+const DASEP_CONNECTORS_CHANNEL = 'dasep-connectors'
+/** 技能安装结果（dasep-skills/install 成功负载）。 */
+export interface InstallSkillResult {
+  skill: SkillRecord
+  path: string
+}
 /** dasep-session-delete 桥（会话真删除，/api/dasep-session/*）。 */
 const DASEP_SESSION_DELETE_CHANNEL = 'dasep-session'
 /** dasep-message-delete 桥（会话内消息批量删除，/api/dasep-message/*）。 */
@@ -292,8 +308,70 @@ export interface DshClient {
    */
   listSkills(sessionId: string): Promise<readonly SkillEntry[]>
   /**
-   * 把宿主机上一个路径交给本机「文件管理器/默认应用」处理（`session/openWorkspacePath`）。
-   * `action: 'reveal'` 在文件管理器中显示该路径（打开所在文件夹）。
+   * 安装一个本地技能安装包（`.zip` / `.dsh`=zip 变体）：宿主安全解压 → frontmatter 校验 →
+   * 落盘用户技能根（DSH watch 自动发现）→ 写 dasep_skill 表。
+   * 校验失败抛 {@link DshRpcError}，error.code 为 invalid-package / unsafe-path / zip-bomb /
+   * no-skill-file / bad-frontmatter / duplicate-name / already-installed / io。
+   * @param packagePath - 宿主文件系统上的安装包绝对路径（Tauri 场景）。
+   * @param name - 技能名提示（zip 内无合法名称时兜底）。
+   */
+  installSkill(packagePath: string, name?: string): Promise<InstallSkillResult>
+  /**
+   * 同 {@link installSkill}，但安装包经 base64 字节传输（浏览器回退场景；≤16MB）。
+   */
+  installSkillBytes(bytesB64: string, name?: string): Promise<InstallSkillResult>
+  /**
+   * 技能管理列表（dasep_skill 表全量，含内置 bundled seed）——市场页「技能」tab 与
+   * 「我的技能」页的 DB 驱动数据源（替代静态 mock）。
+   */
+  listInstalledSkills(): Promise<SkillRecord[]>
+  /**
+   * 读一个已安装技能的 SKILL.md 原文（dasep-skills/readSkillDoc）：按 name 查 dasep_skill
+   * 的 install_path 读磁盘（不接受任意路径参数），供技能详情弹窗展示正文；
+   * 无正文文件返回 markdown=''。失败抛 {@link DshRpcError}。
+   * @param name - 已安装技能名（kebab-case）。
+   */
+  readSkillDoc(name: string): Promise<{ name: string; markdown: string }>
+  /**
+   * 提示词管理列表（dasep_prompt 表全量，含未来内置 bundled）——市场页「提示词」tab 的
+   * DB 驱动数据源（替代静态 mock）。
+   */
+  listPrompts(): Promise<PromptRecord[]>
+  /**
+   * 创建一条提示词模板（dasep-prompts/create）：kebab-case 名称 + 描述 + 正文入库，
+   * DB 即唯一真相源（提示词无执行层，不落盘文件）。重名 / 非法名称抛 {@link DshRpcError}，
+   * error.code 为 duplicate-name / invalid-name / missing-fields。
+   * @param input - { name, description, content, category?, tags?, version?, scope?, state? }。
+   */
+  createPrompt(input: { name: string; description: string; content: string; category?: string; tags?: string[]; version?: string; scope?: string; state?: string }): Promise<PromptRecord>
+  /**
+   * 连接器类型目录（dasep_connector_profile 全量，含预置 bundled）——市场页「连接器」tab 的
+   * DB 驱动数据源（替代静态 mock）。预置：mcp-memory（记忆测试，可测通连接→工具→写入→召回）。
+   */
+  listConnectorProfiles(): Promise<ConnectorProfile[]>
+  /**
+   * 用户已创建的连接器实例（dasep_connector_instance 全量）——实例状态/来源/传输形态等。
+   */
+  listConnectorInstances(): Promise<ConnectorInstance[]>
+  /**
+   * 创建连接器实例（dasep-connectors/create）：serverName（DSH MCP namespace，作用域内唯一）
+   * + profileCode + transport + config{command/url…} 入库；state=enabled 时同步写入
+   * profile cordis.patch.yml（HMR 生效）。失败抛 {@link DshRpcError}，error.code 为
+   * invalid-server-name / duplicate-server-name / profile-not-found / missing-fields。
+   * @param input - { serverName, profileCode, name, transport, config, credentialRef?, permissionPolicy?, state?, scope?, installedBy? }。
+   */
+  createConnectorInstance(input: { serverName: string; profileCode: string; name: string; transport: string; config: ConnectorInstanceConfig; credentialRef?: string; permissionPolicy?: string; state?: string; scope?: string; installedBy?: string }): Promise<ConnectorInstance>
+  /**
+   * 更新连接器实例状态（dasep-connectors/setState：created/enabled/disabled/failed）：
+   * 切换 enabled 时同步 cordis.patch.yml（HMR 生效），disabled/删除摘除对应 mcp 条目。
+   */
+  setConnectorInstanceState(serverName: string, state: string): Promise<ConnectorInstance>
+  /**
+   * 删除连接器实例（dasep-connectors/remove）：同时从 cordis.patch.yml 摘除其 mcp 条目。
+   */
+  removeConnectorInstance(serverName: string): Promise<boolean>
+  /**
+   * 把宿主机上一个路径交给本机「文件管理器/默认应用」处理（`session/openWorkspacePath`）。   * `action: 'reveal'` 在文件管理器中显示该路径（打开所在文件夹）。
    * @param path - 宿主文件系统绝对路径。
    * @param action - 处理方式；省略 = 用默认应用打开，`reveal` = 文件管理器显示。
    * @returns 宿主确认已接管。
@@ -712,6 +790,27 @@ export function createDshClient(
       caller.call<SkillListValue>(`${SKILLS_CHANNEL}/list`, {
         args: { request: { sessionId } },
       }).then((value) => value.skills),
+    installSkill: (packagePath, name) =>
+      caller.call<InstallSkillResult>(`${DASEP_SKILLS_CHANNEL}/install`, {
+        args: { packagePath, ...(name === undefined || name === '' ? {} : { name }) },
+      }),
+    installSkillBytes: (bytesB64, name) =>
+      caller.call<InstallSkillResult>(`${DASEP_SKILLS_CHANNEL}/install`, {
+        args: { bytesB64, ...(name === undefined || name === '' ? {} : { name }) },
+      }),
+    listInstalledSkills: () => caller.call<SkillRecord[]>(`${DASEP_SKILLS_CHANNEL}/list`, { args: {} }),
+    readSkillDoc: (name) => caller.call<{ name: string; markdown: string }>(`${DASEP_SKILLS_CHANNEL}/readSkillDoc`, { args: { name } }),
+    listPrompts: () => caller.call<PromptRecord[]>(`${DASEP_PROMPTS_CHANNEL}/list`, { args: {} }),
+    createPrompt: (input) =>
+      caller.call<PromptRecord>(`${DASEP_PROMPTS_CHANNEL}/create`, { args: { ...input } }),
+    listConnectorProfiles: () => caller.call<ConnectorProfile[]>(`${DASEP_CONNECTORS_CHANNEL}/listProfiles`, { args: {} }),
+    listConnectorInstances: () => caller.call<ConnectorInstance[]>(`${DASEP_CONNECTORS_CHANNEL}/listInstances`, { args: {} }),
+    createConnectorInstance: (input) =>
+      caller.call<ConnectorInstance>(`${DASEP_CONNECTORS_CHANNEL}/create`, { args: { ...input } }),
+    setConnectorInstanceState: (serverName, state) =>
+      caller.call<ConnectorInstance>(`${DASEP_CONNECTORS_CHANNEL}/setState`, { args: { serverName, state } }),
+    removeConnectorInstance: (serverName) =>
+      caller.call<boolean>(`${DASEP_CONNECTORS_CHANNEL}/remove`, { args: { serverName } }),
     // 桌面路径动作：形参名对齐 @Remote 签名 openWorkspacePath(request, signal)，signal 省略由 gateway 补默认。
     openWorkspacePath: (path, action) =>
       caller.call<SessionOpenWorkspacePathValue>(`${CHANNEL}/openWorkspacePath`, {

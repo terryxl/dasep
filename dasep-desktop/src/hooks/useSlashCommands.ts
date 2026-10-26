@@ -22,6 +22,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRpcClient, type RpcClient } from '../services/client.ts'
 import type { CommandDescriptor, DasepCommandMeta, SkillEntry } from '../services/types.ts'
+import type { PromptRecord } from '@dasep-ai/common'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import { getFrontendConfig } from '../engine/frontendConfig'
@@ -35,8 +36,8 @@ const FRESH_MS = 60_000
 /** 加载生命周期。 */
 export type SlashStatus = 'idle' | 'loading' | 'ready' | 'error'
 
-/** 一行的来源：Host 命令 / Skill。 */
-export type SlashKind = 'command' | 'skill'
+/** 一行的来源：Host 命令 / Skill / 提示词。 */
+export type SlashKind = 'command' | 'skill' | 'prompt'
 
 /** 拍平成一行（弹层直接渲染它，不关心来源差异）。 */
 export interface SlashItem {
@@ -51,6 +52,8 @@ export interface SlashItem {
   readonly userOnly?: boolean
   /** 中文显示名：菜单里 `/` 后面展示它；选中后仍按 {@link name} 插入输入框。 */
   readonly label?: string
+  /** 提示词正文（kind='prompt' 时携带）：选中后整段替换触发符前的草稿，光标落末尾。 */
+  readonly content?: string
 }
 
 /**
@@ -119,6 +122,8 @@ export interface SlashCatalog {
   /** dasep 命令（`ctx.dasepCommands`，如 video-hub 的 `/视频下载`）；经 dasep-tools `commands/list` 取。 */
   readonly dasepCommands: readonly DasepCommandMeta[]
   readonly skills: readonly SkillEntry[]
+  /** dasep_prompt 表（DB）的用户提示词；无执行层，选中即插入正文草稿。 */
+  readonly prompts: readonly PromptRecord[]
   /** `skills/list` 单独失败时的原因；命令照常可用。 */
   readonly skillsError: string | null
 }
@@ -172,10 +177,10 @@ function resolveAgentId(): Promise<string> {
   return request
 }
 
-/** 拉一次目录：命令必成功，技能失败只降级（不拖垮整个菜单）；dasep 命令失败同样降级。 */
+/** 拉一次目录：命令必成功，技能/提示词失败只降级（不拖垮整个菜单）；dasep 命令失败同样降级。 */
 async function fetchCatalog(): Promise<SlashCatalog> {
   const id = await resolveAgentId()
-  const [commands, skills, dasepCommands] = await Promise.all([
+  const [commands, skills, dasepCommands, prompts] = await Promise.all([
     client.listCommands(id),
     client.listSkills(id).then(
       (value) => ({ value, error: null as string | null }),
@@ -192,8 +197,16 @@ async function fetchCatalog(): Promise<SlashCatalog> {
         return [] as readonly DasepCommandMeta[]
       },
     ),
+    client.listPrompts().then(
+      (value) => value,
+      (error: unknown) => {
+        // 提示词（DB）取不到只降级（技能/命令仍可用），不拖垮整个 `/` 菜单。
+        log.warn('加载提示词目录失败（仅降级）', { op: 'read', where: 'hooks/useSlashCommands.ts#fetchCatalog', fields: errorFields(error) })
+        return [] as readonly PromptRecord[]
+      },
+    ),
   ])
-  return { agentId: id, commands, dasepCommands, skills: skills.value, skillsError: skills.error }
+  return { agentId: id, commands, dasepCommands, skills: skills.value, skillsError: skills.error, prompts }
 }
 
 function loadCatalog(force: boolean): Promise<SlashCatalog> {
@@ -292,8 +305,9 @@ export function useSlashCommands(active = true): UseSlashCommands {
   const groups = useMemo<SlashGroup[]>(() => {
     if (catalog === null) return []
     const out: SlashGroup[] = []
-    // 技能在前、命令在后（用户高频用技能）。内置项（技能 + vendor 命令）可按
-    // dasep.command.yml 的 `cmd-<name>` 排除；模块注入的 dasepCommands 不受控。
+    // 技能在前、提示词居中、命令在后（用户高频用技能；提示词是自建文本模板）。
+    // 内置项（技能 + vendor 命令）可按 dasep.command.yml 的 `cmd-<name>` 排除；
+    // 模块注入的 dasepCommands 不受控。
     const visibleSkills = catalog.skills.filter((s) => !commandsExcludes.includes(s.name))
     if (visibleSkills.length > 0) {
       out.push({
@@ -305,6 +319,22 @@ export function useSlashCommands(active = true): UseSlashCommands {
           description: skill.description,
           ...(SKILL_LABELS[skill.name] ? { label: SKILL_LABELS[skill.name] } : {}),
           ...(skill.modelInvocable ? {} : { userOnly: true }),
+        })),
+      })
+    }
+    // 提示词组：dasep_prompt 表（DB），选中后插入正文草稿（见 Composer pickSlash）。
+    // 只收 state=approved 的可用模板（与市场页「已安装」口径一致）；name 已是
+    // kebab-case，直接作为 `/` 引用名展示。
+    const visiblePrompts = catalog.prompts.filter((p) => p.state === 'approved' && p.content !== '')
+    if (visiblePrompts.length > 0) {
+      out.push({
+        kind: 'prompt',
+        title: '提示词',
+        items: visiblePrompts.map((prompt) => ({
+          kind: 'prompt',
+          name: prompt.name,
+          description: prompt.description,
+          content: prompt.content,
         })),
       })
     }

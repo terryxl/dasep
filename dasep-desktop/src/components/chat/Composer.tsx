@@ -25,6 +25,8 @@ import {
 // `#` 检索业务系统表单：触发识别与引用文本（数据源见 hooks/useBusinessForms）
 import { activeHashToken, formatViewRef, type ActiveHashToken, findFormRefSpans, findSlashSpans, type LocatedView } from '@dasep-ai/common';
 // 已选中的 `#表单名` → 输入框里的标签底色（发送时同一份区间交给 pages/Chat 编码成 `<mcp>`）
+// 提示词引用：`[[name]]` 短标记 → 输入框胶囊底色，发送时展开成模板正文（见 prompt-ref.model.ts）
+import { registerPromptRefs, findPromptRefSpans, expandPromptRefs } from './prompt-ref.model';
 import type { SlashItem } from "../../hooks/useSlashCommands";
 import { useComposerPaste } from "../../hooks/useComposerPaste";
 import { useFileReferences } from "../../hooks/useFileReferences";
@@ -151,6 +153,8 @@ export default function Composer({
   const refSpans = useMemo(() => findFormRefSpans(text), [text]);
   /** slash 命令区间（/doc-write 这类）：镜像层给它画与 `#表单名` 同款胶囊底。 */
   const slashSpans = useMemo(() => findSlashSpans(text), [text]);
+  /** 提示词引用区间（/name 同款语法）：只认已登记（选中过）的，发送前展开成正文。 */
+  const promptSpans = useMemo(() => findPromptRefSpans(text), [text]);
   /**
    * 镜像层的内容：普通文本原样，已登记的 `#表单名` / slash 命令包一层标签底色。
    *
@@ -159,10 +163,11 @@ export default function Composer({
    * 导致最后一行的高度与 textarea 差一行）。
    */
   const refMarks = useMemo(() => {
-    // 两类区间合并（表单引用用 .c-ref，slash 命令用 .c-slash），按起点排序、互不重叠。
+    // 三类区间合并（表单引用用 .c-ref，slash 命令与提示词引用用 .c-slash），按起点排序、互不重叠。
     const marks = [
       ...refSpans.map((s) => ({ start: s.start, end: s.end, cls: home.cRef })),
       ...slashSpans.map((s) => ({ start: s.start, end: s.end, cls: home.cSlash })),
+      ...promptSpans.map((s) => ({ start: s.start, end: s.end, cls: home.cSlash })),
     ].sort((a, b) => a.start - b.start);
     if (marks.length === 0) return text === "" ? null : [text];
     const out: (string | ReactNode)[] = [];
@@ -180,7 +185,7 @@ export default function Composer({
     if (cursor < text.length) out.push(text.slice(cursor));
     out.push("\u200b");
     return out;
-  }, [text, refSpans, slashSpans]);
+  }, [text, refSpans, slashSpans, promptSpans]);
   const mirrorRef = useRef<HTMLDivElement>(null);
   /**
    * 把滚动条宽度量给镜像层：textarea 出现竖滚动条后内容区窄掉一条，镜像层不跟着窄就会
@@ -252,12 +257,20 @@ export default function Composer({
     });
   };
 
-  /** 选中一条：把触发符起的那段换成 `/name `，光标落到名字之后（菜单随之收起）。 */
+  /** 选中一条：把触发符起的那段换成目标文本（菜单随之收起）。
+   *  - 提示词：登记正文 + 落下 `<prompt>标题</prompt>` 标签（输入框胶囊，发送时展开正文）；
+   *  - 技能/命令：替换为 `/name ` 引用，发送时由 DSH input-gate 分发注入。
+   */
   const pickSlash = (item: SlashItem | undefined) => {
     const el = inputRef.current;
     if (item === undefined || slash === null || el === null) return;
     const caret = el.selectionStart ?? text.length;
-    const inserted = `/${item.name} `;
+    const isPrompt = item.kind === 'prompt' && item.content !== undefined && item.content !== '';
+    if (isPrompt) {
+      // 登记 name → 正文：发送时 expandPromptRefs 会把标签展开成 `<prompt>` 块。
+      registerPromptRefs([{ name: item.name, content: item.content! }]);
+    }
+    const inserted = isPrompt ? `<prompt>${item.name}</prompt> ` : `/${item.name} `;
     onText(text.slice(0, slash.start) + inserted + text.slice(caret));
     setSlash(null);
     // 受控组件：等 value 落定后由上面的 effect 放光标（在这里直接放会被夹回旧长度）
@@ -583,7 +596,7 @@ export default function Composer({
               }
               if (e.key === "Enter" && !e.shiftKey && text.trim()) {
                 e.preventDefault();
-                if (onSend) onSend(text);
+                if (onSend) onSend(expandPromptRefs(text));
                 clear();
               }
             }}
@@ -654,7 +667,7 @@ export default function Composer({
                 return;
               }
               if (!text.trim()) return;
-              if (onSend) onSend(text);
+              if (onSend) onSend(expandPromptRefs(text));
               clear();
             }}
           >

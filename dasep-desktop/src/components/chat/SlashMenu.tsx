@@ -21,10 +21,11 @@ import MentionPanel, { PanelNote, PanelRetry, panelStyles } from './MentionPanel
 import type { SlashGroup, SlashItem, SlashStatus } from '../../hooks/useSlashCommands.ts'
 import styles from '../../styles/slash-menu.module.scss'
 
-/** 每组用哪个图标：命令 = 闪电，技能 = 星芒。 */
+/** 每组用哪个图标：命令 = 闪电，技能 = 星芒，提示词 = 铅笔（文字模板）。 */
 const GROUP_ICON: Record<SlashGroup['kind'], string> = {
   command: 'bolt',
   skill: 'sparkles',
+  prompt: 'pencil',
 }
 
 interface Props {
@@ -68,7 +69,7 @@ export default function SlashMenu({
   const loading = status === 'loading' && empty
 
   return (
-    <MentionPanel anchor={anchor} ariaLabel="命令与技能" activeIndex={activeIndex} scrollKey={groups}>
+    <MentionPanel anchor={anchor} ariaLabel="命令、技能与提示词" activeIndex={activeIndex} scrollKey={groups}>
       {loading && <PanelNote>正在读取 DSH 命令…</PanelNote>}
 
       {!loading && status === 'error' && (

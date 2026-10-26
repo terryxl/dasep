@@ -7,7 +7,9 @@
     "@deepseek-ai/dsh-client-file-upload",
     "@deepseek-ai/dsh-api-settings-controller",
     "@deepseek-ai/dsh-client-ui-conversation",
-    "@deepseek-ai/dsh-file-reference-local"
+    "@deepseek-ai/dsh-file-reference-local",
+    "@deepseek-ai/dsh-mcp-client",
+    "@deepseek-ai/dsh-mcp-resources"
   ],
   "all-packages": [
     "@deepseek-ai/dsh-workspace",
@@ -83,6 +85,8 @@
     "@deepseek-ai/dsh-shell-env",
     "@deepseek-ai/dsh-system-prompt",
     "@deepseek-ai/dsh-workflow-ptc",
+    "@deepseek-ai/dsh-mcp-client",
+    "@deepseek-ai/dsh-mcp-resources",
     "@deepseek-ai/schemastery"
   ]
 }
