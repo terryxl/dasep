@@ -25,7 +25,7 @@ import {
 // `#` 检索业务系统表单：触发识别与引用文本（数据源见 hooks/useBusinessForms）
 import { activeHashToken, formatViewRef, type ActiveHashToken, findFormRefSpans, findSlashSpans, type LocatedView } from '@dasep-ai/common';
 // 已选中的 `#表单名` → 输入框里的标签底色（发送时同一份区间交给 pages/Chat 编码成 `<mcp>`）
-// 提示词引用：`[[name]]` 短标记 → 输入框胶囊底色，发送时展开成模板正文（见 prompt-ref.model.ts）
+// 提示词引用：`/名称` 与技能同款胶囊（镜像层上色），发送时展开成模板正文（见 prompt-ref.model.ts）
 import { registerPromptRefs, findPromptRefSpans, expandPromptRefs } from './prompt-ref.model';
 import type { SlashItem } from "../../hooks/useSlashCommands";
 import { useComposerPaste } from "../../hooks/useComposerPaste";
@@ -258,7 +258,7 @@ export default function Composer({
   };
 
   /** 选中一条：把触发符起的那段换成目标文本（菜单随之收起）。
-   *  - 提示词：登记正文 + 落下 `<prompt>标题</prompt>` 标签（输入框胶囊，发送时展开正文）；
+   *  - 提示词：登记正文 + 落下 `/名称 ` 引用（与技能同款胶囊，发送时展开成模板正文块）；
    *  - 技能/命令：替换为 `/name ` 引用，发送时由 DSH input-gate 分发注入。
    */
   const pickSlash = (item: SlashItem | undefined) => {
@@ -267,10 +267,10 @@ export default function Composer({
     const caret = el.selectionStart ?? text.length;
     const isPrompt = item.kind === 'prompt' && item.content !== undefined && item.content !== '';
     if (isPrompt) {
-      // 登记 name → 正文：发送时 expandPromptRefs 会把标签展开成 `<prompt>` 块。
+      // 登记 name → 正文：发送时 expandPromptRefs 会把 `/名称` 展开成 `<prompt>` 块。
       registerPromptRefs([{ name: item.name, content: item.content! }]);
     }
-    const inserted = isPrompt ? `<prompt>${item.name}</prompt> ` : `/${item.name} `;
+    const inserted = `/${item.name} `;
     onText(text.slice(0, slash.start) + inserted + text.slice(caret));
     setSlash(null);
     // 受控组件：等 value 落定后由上面的 effect 放光标（在这里直接放会被夹回旧长度）

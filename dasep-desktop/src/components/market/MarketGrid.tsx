@@ -14,6 +14,7 @@ export default function MarketGrid({
   states,
   onInstall,
   onDetail,
+  onUse,
 }: {
   items: MarketItem[];
   tab: MarketTab;
@@ -22,6 +23,7 @@ export default function MarketGrid({
   states: Record<string, MarketState>;
   onInstall: (id: string) => void;
   onDetail: (item: MarketItem) => void;
+  onUse: (item: MarketItem) => void;
 }) {
   const kw = keyword.trim().toLowerCase();
   const visible = items.filter((item) => {
@@ -51,6 +53,7 @@ export default function MarketGrid({
           state: states[item.id] ?? item.state,
           onInstall,
           onDetail,
+          onUse,
         };
         if (item.kind === "prompt") return <PromptCard key={item.id} {...props} />;
         if (item.kind === "skill") return <SkillCard key={item.id} {...props} />;

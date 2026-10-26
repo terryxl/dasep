@@ -150,6 +150,12 @@ function argOptionalString(args: Record<string, unknown>, key: string): string |
     return v
 }
 
+function argBoolean(args: Record<string, unknown>, key: string): boolean {
+    const v = args[key]
+    if (typeof v !== 'boolean') throw new Error(`${key} 必须是布尔值`)
+    return v
+}
+
 // ---------------------------------------------------------------------------
 // 模块级 DAO 单例（连接由 IAppDb 维持）
 // ---------------------------------------------------------------------------
@@ -194,8 +200,9 @@ async function resolvePackage(buffer: Buffer, nameHint: string | undefined): Pro
     return { name, layoutRoot: layout.root, entries, mainText: layout.mainText, mainFile: layout.mainFile }
 }
 
-/** 安装（落盘 + 写 DB；失败回滚，不产生 DB/磁盘漂移）。 */
-async function performInstall(buffer: Buffer, nameHint: string | undefined): Promise<InstallSkillResult> {
+/** 安装（落盘 + 写 DB；失败回滚，不产生 DB/磁盘漂移）。allowUpdate=true 时同名技能执行
+ * 「覆盖更新」（详情 ⋯ 菜单「编辑」= 重新上传；只允许 user 来源，bundled 由调用方隐藏）。 */
+async function performInstall(buffer: Buffer, nameHint: string | undefined, allowUpdate = false): Promise<InstallSkillResult> {
     const store = skillStore
     if (store === null) throw new Error('[installer_unavailable] 技能存储未就绪')
 
@@ -206,12 +213,31 @@ async function performInstall(buffer: Buffer, nameHint: string | undefined): Pro
     const fileHash = sha256Hex(mainText)
 
     // 查重：同名 → duplicate-name；同内容（同 hash + 同 install_path 已存在）→ already-installed
+    // update=true（编辑覆盖）时：同名允许覆盖，但 bundled 内置技能一律拒绝（assets 目录只读）。
     const existing = await store.getByName(name)
     if (existing !== undefined) {
-        if (existing.fileHash === fileHash && existing.installPath === skillDir && existsSync(skillDir)) {
-            throw new SkillPackageError('already-installed', `技能 ${name} 已安装且内容一致`)
+        if (allowUpdate && existing.source === 'bundled') {
+            throw new SkillPackageError('bundled-not-editable', `系统内置技能不允许编辑：${name}`)
         }
-        throw new SkillPackageError('duplicate-name', `技能名 ${name} 已存在（如需更新请先卸载）`)
+        if (existing.fileHash === fileHash && existing.installPath === skillDir && existsSync(skillDir)) {
+            if (allowUpdate) {
+                // 同内容覆盖 = 幂等，走下方落盘（覆盖写）+ upsert 即可
+            } else {
+                throw new SkillPackageError('already-installed', `技能 ${name} 已安装且内容一致`)
+            }
+        } else if (allowUpdate) {
+            // 覆盖更新：先删旧目录（仅限用户技能根内），再落新
+            const dir = resolve(skillDir)
+            if (dir !== resolve(skillsRoot) && !dir.startsWith(resolve(skillsRoot) + sep)) {
+                throw new SkillPackageError('unsafe-path', `技能目录越界，拒绝覆盖：${skillDir}`)
+            }
+            if (existsSync(dir)) {
+                rmSync(dir, { recursive: true, force: true })
+            }
+            log().info(`技能覆盖更新：${name}（旧目录已清理）`)
+        } else {
+            throw new SkillPackageError('duplicate-name', `技能名 ${name} 已存在（如需更新请先卸载）`)
+        }
     }
 
     // 落盘前对主文件做「模型不可自动调用」改写（强制 disable-model-invocation: true，
@@ -390,7 +416,7 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
             if (b64 === undefined || b64 === '') throw new Error('bytesB64 为空')
             buffer = Buffer.from(b64, 'base64')
         }
-        return await performInstall(buffer, nameHint)
+        return await performInstall(buffer, nameHint, args.update === true)
     }
     if (key === 'list') {
         const store = skillStore
@@ -408,6 +434,41 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
         if (!existsSync(docFile) || !statSync(docFile).isFile()) return { name, markdown: '' }
         const markdown = readFileSync(docFile, 'utf8').slice(0, MAX_DOC_BYTES)
         return { name, markdown }
+    }
+    if (key === 'setEnabled') {
+        const store = skillStore
+        if (store === null) throw new Error('[installer_unavailable] 技能存储未就绪')
+        const name = argString(envelope.args, 'name')
+        const enabled = argBoolean(envelope.args, 'enabled')
+        const rec = await store.getByName(name)
+        if (rec === undefined) throw new SkillPackageError('not-found', `技能不存在：${name}`)
+        const next = await store.upsert({ ...rec, enabled })
+        log().info(`技能启用状态已更新：${name} → ${enabled ? '启用' : '禁用'}（模型仍不可自动调用，仅 / 目录可见性变化）`)
+        return next
+    }
+    if (key === 'remove') {
+        const store = skillStore
+        if (store === null) throw new Error('[installer_unavailable] 技能存储未就绪')
+        const name = argString(envelope.args, 'name')
+        const rec = await store.getByName(name)
+        if (rec === undefined) return false
+        // 系统内置技能（source=bundled，install_path 指向 assets 资产目录）不允许卸载。
+        if (rec.source === 'bundled') {
+            throw new SkillPackageError('bundled-not-removable', `系统内置技能不允许卸载：${name}`)
+        }
+        // 卸载 = 删除：先删磁盘技能目录（DSH skill-filesystem watch 感知后自动移除），再删 DB 记录。
+        // 只删落在用户技能根内的目录（防 install_path 被篡改后误删 assets / 其他路径）。
+        const skillsRoot = resolveSkillsRoot()
+        const dir = resolve(rec.installPath)
+        if (dir !== resolve(skillsRoot) && !dir.startsWith(resolve(skillsRoot) + sep)) {
+            throw new SkillPackageError('unsafe-path', `技能目录越界，拒绝卸载：${rec.installPath}`)
+        }
+        if (existsSync(dir)) {
+            rmSync(dir, { recursive: true, force: true })
+        }
+        const removed = await store.remove(name)
+        log().info(`技能已卸载：${name}（磁盘目录 + DB 记录已删除）`)
+        return removed
     }
     throw new Error(`未知方法：${CHANNEL}/${key}`)
 }

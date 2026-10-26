@@ -40,20 +40,26 @@ async function fileToBase64(file: File): Promise<string> {
  * - Tauri「点击选择」→ 拿本地绝对路径（主通道，宿主直接读文件）；
  * - 拖拽 / input file（浏览器回退）→ 读 File 为 base64（≤16MB）经 bytesB64 安装；
  * - 提交过程三态（busy / error）由 MarketCreateDialog 展示，错误展示宿主返回的具体原因。
+ * 编辑模式（update=true + nameHint）：详情 ⋯ 菜单「编辑」= 重新上传同名技能包覆盖更新，
+ * 名称锁定不可改（目录名 = 技能名，改了就是新装）。
  */
 export default function SkillUpload({
   onSubmit,
   onClose,
+  update = false,
+  nameHint,
 }: {
   onSubmit: (value: CreatedUpload) => Promise<void> | void;
   onClose: () => void;
+  update?: boolean;
+  nameHint?: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<string | null>(null);
   const [size, setSize] = useState<number | null>(null);
   const [filePath, setFilePath] = useState<string | null>(null);
   const [bytesB64, setBytesB64] = useState<string | null>(null);
-  const [name, setName] = useState("");
+  const [name, setName] = useState(nameHint ?? "");
   const [drag, setDrag] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +68,7 @@ export default function SkillUpload({
     setFile(fileName);
     setSize(fileSize);
     setError(null);
-    setName((prev) => prev || stripExt(fileName));
+    if (!update) setName((prev) => prev || stripExt(fileName));
   };
 
   const acceptBrowserFile = async (f: File) => {
@@ -117,6 +123,7 @@ export default function SkillUpload({
         file,
         ...(filePath !== null ? { filePath } : {}),
         ...(bytesB64 !== null ? { bytesB64 } : {}),
+        ...(update ? { update: true } : {}),
       });
       onClose();
     } catch (err) {
@@ -128,9 +135,9 @@ export default function SkillUpload({
 
   return (
     <MarketCreateDialog
-      title="上传技能"
+      title={update ? "编辑技能（重新上传覆盖）" : "上传技能"}
       color="#a78bfa"
-      submitLabel="上传并安装"
+      submitLabel={update ? "覆盖更新" : "上传并安装"}
       canSubmit={canSubmit}
       busy={busy}
       error={error}
@@ -186,8 +193,9 @@ export default function SkillUpload({
 
       {file && (
         <div className={styles.cfHint}>
-          安装后将读取其中的 <strong>SKILL.md</strong>（含 frontmatter 的 name / description）与伴生
-          scripts / references / assets，解压到用户技能根目录；校验失败会给出具体原因。
+          {update
+            ? `将用所选安装包覆盖同名技能「${name}」（旧内容替换、版本随包更新；系统内置技能不可编辑）。`
+            : "安装后将读取其中的 <strong>SKILL.md</strong>（含 frontmatter 的 name / description）与伴生 scripts / references / assets，解压到用户技能根目录；校验失败会给出具体原因。"}
         </div>
       )}
 
@@ -195,9 +203,13 @@ export default function SkillUpload({
       <input
         className={styles.cfInput}
         value={name}
+        disabled={update}
         placeholder="技能名（kebab-case，如 my-skill）"
         onChange={(e) => setName(e.target.value)}
       />
+      {update && (
+        <div className={styles.cfHint}>编辑模式名称锁定：技能目录名即技能名，改名请先卸载再安装。</div>
+      )}
     </MarketCreateDialog>
   );
 }

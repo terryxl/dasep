@@ -1,12 +1,33 @@
 import type { MarketCardProps } from "./market.data";
 import { MARKET_ICONS } from "./marketIcons";
+import CardActions from "./CardActions";
 import styles from "../../styles/market.module.scss";
 
-/** 技能卡片：安装 / 已安装 / 更新（图标青色渐变）；点击卡片打开详情。 */
-export default function SkillCard({ item, state, onInstall, onDetail }: MarketCardProps) {
+/** 技能卡片：安装 / 已安装 / 更新（图标青色渐变）；点击卡片打开详情；
+ *  已安装时 hover 右上角浮现「使用」图标 + ⋯ 菜单（停用/启用、编辑、卸载）。 */
+export default function SkillCard({
+  item,
+  state,
+  onInstall,
+  onDetail,
+  onUse,
+  enabled,
+  onToggleEnabled,
+  onEdit,
+  onRemove,
+}: MarketCardProps) {
   const installed = state === "installed";
   return (
     <div className={styles.card} onClick={() => onDetail(item)}>
+      {installed && (
+        <CardActions
+          enabled={enabled}
+          onToggleEnabled={onToggleEnabled}
+          onEdit={onEdit !== undefined ? () => onEdit(item) : undefined}
+          onRemove={onRemove !== undefined ? () => onRemove(item) : undefined}
+          onUse={onUse !== undefined ? () => onUse(item) : undefined}
+        />
+      )}
       <div className={styles.hd}>
         <div className={`${styles.ic} ${styles.icSkill}`}>{MARKET_ICONS[item.icon]}</div>
         <div className={styles.hdMain}>

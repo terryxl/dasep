@@ -29,7 +29,9 @@ export interface ZipEntry {
  * 解析/安装层错误码（前端稳定展示用）：
  * - invalid-package / unsafe-path / zip-bomb / no-skill-file：zip 解析层；
  * - bad-frontmatter：frontmatter 缺 name(非 kebab-case)/description；
- * - duplicate-name / already-installed：安装编排层查重（host/dasep-skill-installer 抛出）。
+ * - duplicate-name / already-installed：安装编排层查重（host/dasep-skill-installer 抛出）；
+ * - bundled-not-editable / bundled-not-removable：系统内置技能禁止编辑/卸载；
+ * - not-found：卸载 / 启停时技能记录不存在。
  */
 export class SkillPackageError extends Error {
   readonly code:
@@ -40,6 +42,9 @@ export class SkillPackageError extends Error {
     | 'bad-frontmatter'
     | 'duplicate-name'
     | 'already-installed'
+    | 'bundled-not-editable'
+    | 'bundled-not-removable'
+    | 'not-found'
 
   constructor(
     code:
@@ -49,7 +54,10 @@ export class SkillPackageError extends Error {
       | 'no-skill-file'
       | 'bad-frontmatter'
       | 'duplicate-name'
-      | 'already-installed',
+      | 'already-installed'
+      | 'bundled-not-editable'
+      | 'bundled-not-removable'
+      | 'not-found',
     message: string,
   ) {
     super(message)

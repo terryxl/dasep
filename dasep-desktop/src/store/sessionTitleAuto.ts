@@ -21,6 +21,7 @@
 import { createRpcClient } from "../services/client.ts";
 import { errorFields } from "../services/log.ts"
 import { getDefaultLogger, stripQuote, stripFormRefs } from '@dasep-ai/common'
+import { collapsePromptRefs } from "../components/chat/prompt-ref.model";
 import { getModelSelection } from "./modelStore";
 import { getSessionListSnapshot, setSessionLocallyTitle } from "./sessionListStore";
 import { isPlaceholderTitle } from "./sessionTitle";
@@ -35,9 +36,10 @@ const FALLBACK_MAX_CHARS = 15;
 /** 已处理过的会话：同一进程内去重（StrictMode 双跑 / 快速重试不重复调模型）。 */
 const handled = new Set<string>();
 
-/** 归一化：剥掉引用块（`<quote …>` / `<mcp …>` 分别由 quoteCodec / formRef 生成）→ 压掉换行与多余空白。 */
+/** 归一化：剥掉引用块（`<quote …>` / `<mcp …>` 分别由 quoteCodec / formRef 生成；
+ * 提示词块折叠回 `/名称`）→ 压掉换行与多余空白。 */
 function normalizeQuestion(raw: string): string {
-  return stripFormRefs(stripQuote(raw)).replace(/\s+/g, " ").trim();
+  return collapsePromptRefs(stripFormRefs(stripQuote(raw))).replace(/\s+/g, " ").trim();
 }
 
 /** 按「字」截断（Unicode 码位，emoji / 代理对安全）。 */

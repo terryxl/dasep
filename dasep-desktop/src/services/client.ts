@@ -315,16 +315,24 @@ export interface DshClient {
    * @param packagePath - 宿主文件系统上的安装包绝对路径（Tauri 场景）。
    * @param name - 技能名提示（zip 内无合法名称时兜底）。
    */
-  installSkill(packagePath: string, name?: string): Promise<InstallSkillResult>
+  installSkill(packagePath: string, name?: string, update?: boolean): Promise<InstallSkillResult>
   /**
    * 同 {@link installSkill}，但安装包经 base64 字节传输（浏览器回退场景；≤16MB）。
    */
-  installSkillBytes(bytesB64: string, name?: string): Promise<InstallSkillResult>
+  installSkillBytes(bytesB64: string, name?: string, update?: boolean): Promise<InstallSkillResult>
   /**
    * 技能管理列表（dasep_skill 表全量，含内置 bundled seed）——市场页「技能」tab 与
    * 「我的技能」页的 DB 驱动数据源（替代静态 mock）。
    */
   listInstalledSkills(): Promise<SkillRecord[]>
+  /**
+   * 技能启用开关（详情右上角 switch）：禁用后聊天 `/` 目录不出现（文件保留，可再启用）。
+   */
+  setSkillEnabled(name: string, enabled: boolean): Promise<SkillRecord>
+  /**
+   * 卸载技能 = 删除（删磁盘技能目录 + DB 记录；系统内置 bundled 拒绝卸载）。
+   */
+  removeSkill(name: string): Promise<boolean>
   /**
    * 读一个已安装技能的 SKILL.md 原文（dasep-skills/readSkillDoc）：按 name 查 dasep_skill
    * 的 install_path 读磁盘（不接受任意路径参数），供技能详情弹窗展示正文；
@@ -338,12 +346,21 @@ export interface DshClient {
    */
   listPrompts(): Promise<PromptRecord[]>
   /**
-   * 创建一条提示词模板（dasep-prompts/create）：kebab-case 名称 + 描述 + 正文入库，
+   * 创建 / 更新一条提示词模板（dasep-prompts/create）：kebab-case 名称 + 描述 + 正文入库，
    * DB 即唯一真相源（提示词无执行层，不落盘文件）。重名 / 非法名称抛 {@link DshRpcError}，
    * error.code 为 duplicate-name / invalid-name / missing-fields。
-   * @param input - { name, description, content, category?, tags?, version?, scope?, state? }。
+   * 详情「编辑」提交时带 update: true（同名覆盖更新，name 不可变）。
+   * @param input - { name, description, content, category?, tags?, version?, scope?, state?, update? }。
    */
-  createPrompt(input: { name: string; description: string; content: string; category?: string; tags?: string[]; version?: string; scope?: string; state?: string }): Promise<PromptRecord>
+  createPrompt(input: { name: string; description: string; content: string; category?: string; tags?: string[]; version?: string; scope?: string; state?: string; update?: boolean }): Promise<PromptRecord>
+  /**
+   * 提示词启用开关（详情右上角 switch）：禁用后聊天 `/` 目录不出现（记录保留，可再启用）。
+   */
+  setPromptEnabled(name: string, enabled: boolean): Promise<PromptRecord>
+  /**
+   * 删除一条提示词（详情 ⋯ 菜单「卸载」；真删除，不可恢复）。
+   */
+  removePrompt(name: string): Promise<boolean>
   /**
    * 连接器类型目录（dasep_connector_profile 全量，含预置 bundled）——市场页「连接器」tab 的
    * DB 驱动数据源（替代静态 mock）。预置：mcp-memory（记忆测试，可测通连接→工具→写入→召回）。
@@ -790,19 +807,23 @@ export function createDshClient(
       caller.call<SkillListValue>(`${SKILLS_CHANNEL}/list`, {
         args: { request: { sessionId } },
       }).then((value) => value.skills),
-    installSkill: (packagePath, name) =>
+    installSkill: (packagePath, name, update) =>
       caller.call<InstallSkillResult>(`${DASEP_SKILLS_CHANNEL}/install`, {
-        args: { packagePath, ...(name === undefined || name === '' ? {} : { name }) },
+        args: { packagePath, ...(name === undefined || name === '' ? {} : { name }), ...(update === true ? { update: true } : {}) },
       }),
-    installSkillBytes: (bytesB64, name) =>
+    installSkillBytes: (bytesB64, name, update) =>
       caller.call<InstallSkillResult>(`${DASEP_SKILLS_CHANNEL}/install`, {
-        args: { bytesB64, ...(name === undefined || name === '' ? {} : { name }) },
+        args: { bytesB64, ...(name === undefined || name === '' ? {} : { name }), ...(update === true ? { update: true } : {}) },
       }),
     listInstalledSkills: () => caller.call<SkillRecord[]>(`${DASEP_SKILLS_CHANNEL}/list`, { args: {} }),
     readSkillDoc: (name) => caller.call<{ name: string; markdown: string }>(`${DASEP_SKILLS_CHANNEL}/readSkillDoc`, { args: { name } }),
+    setSkillEnabled: (name, enabled) => caller.call<SkillRecord>(`${DASEP_SKILLS_CHANNEL}/setEnabled`, { args: { name, enabled } }),
+    removeSkill: (name) => caller.call<boolean>(`${DASEP_SKILLS_CHANNEL}/remove`, { args: { name } }),
     listPrompts: () => caller.call<PromptRecord[]>(`${DASEP_PROMPTS_CHANNEL}/list`, { args: {} }),
     createPrompt: (input) =>
       caller.call<PromptRecord>(`${DASEP_PROMPTS_CHANNEL}/create`, { args: { ...input } }),
+    setPromptEnabled: (name, enabled) => caller.call<PromptRecord>(`${DASEP_PROMPTS_CHANNEL}/setEnabled`, { args: { name, enabled } }),
+    removePrompt: (name) => caller.call<boolean>(`${DASEP_PROMPTS_CHANNEL}/remove`, { args: { name } }),
     listConnectorProfiles: () => caller.call<ConnectorProfile[]>(`${DASEP_CONNECTORS_CHANNEL}/listProfiles`, { args: {} }),
     listConnectorInstances: () => caller.call<ConnectorInstance[]>(`${DASEP_CONNECTORS_CHANNEL}/listInstances`, { args: {} }),
     createConnectorInstance: (input) =>

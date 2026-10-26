@@ -41,6 +41,8 @@ export interface SkillRecord {
   source: SkillSource
   scope: SkillScope
   state: SkillState
+  /** 启用开关（详情右上角 switch）：禁用后聊天 `/` 目录不出现，但技能文件保留（可再启用）。 */
+  enabled: boolean
   version: string
   /** 磁盘技能根下的绝对路径（执行面关联点；bundled 技能指向 assets 目录）。 */
   installPath: string
@@ -62,6 +64,7 @@ export interface SkillRecordInput {
   source?: SkillSource
   scope?: SkillScope
   state?: SkillState
+  enabled?: boolean
   version?: string
   installPath?: string
   fileHash?: string

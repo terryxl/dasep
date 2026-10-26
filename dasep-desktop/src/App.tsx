@@ -107,10 +107,16 @@ export default function App() {
   // Rust 侧另有 4s 兜底 show（lib.rs#setup），前端正常时它自动空操作。
   useEffect(() => {
     if (!assembled) return;
-    void getCurrentWindow()
-      .show()
-      .then(() => getCurrentWindow().setFocus())
-      .catch(() => { /* 非 Tauri 环境（纯浏览器 dev）忽略 */ });
+    // 纯浏览器 dev（直接访问 Vite dev server）没有注入 __TAURI_INTERNALS__，
+    // getCurrentWindow() 会同步抛错（读 undefined.metadata），且发生在 promise 链建立之前，
+    // 链上的 .catch() 接不住 —— 所以先判定环境，Tauri 环境下才调用窗口 API。
+    const isTauri = typeof (window as any).__TAURI_INTERNALS__ !== "undefined";
+    if (isTauri) {
+      void getCurrentWindow()
+        .show()
+        .then(() => getCurrentWindow().setFocus())
+        .catch(() => { /* 非 Tauri 环境（纯浏览器 dev）忽略 */ });
+    }
     const boot = document.getElementById("boot");
     if (boot) {
       boot.classList.add("boot-hide");
@@ -242,7 +248,7 @@ export default function App() {
               onOpenReflect={openReflect}
             />
           ) : page === "market" ? (
-            <Market />
+            <Market onOpenChat={openChat} currentSessionId={session} />
           ) : moduleWs ? (
             <ModuleWorkspace ws={moduleWs} />
           ) : (

@@ -22,7 +22,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRpcClient, type RpcClient } from '../services/client.ts'
 import type { CommandDescriptor, DasepCommandMeta, SkillEntry } from '../services/types.ts'
-import type { PromptRecord } from '@dasep-ai/common'
+import type { PromptRecord, SkillRecord } from '@dasep-ai/common'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import { getFrontendConfig } from '../engine/frontendConfig'
@@ -122,6 +122,8 @@ export interface SlashCatalog {
   /** dasep 命令（`ctx.dasepCommands`，如 video-hub 的 `/视频下载`）；经 dasep-tools `commands/list` 取。 */
   readonly dasepCommands: readonly DasepCommandMeta[]
   readonly skills: readonly SkillEntry[]
+  /** dasep_skill 表里被「禁用」（详情 switch 关闭）的技能名：/ 目录不出现，但技能文件保留。 */
+  readonly disabledSkillNames: readonly string[]
   /** dasep_prompt 表（DB）的用户提示词；无执行层，选中即插入正文草稿。 */
   readonly prompts: readonly PromptRecord[]
   /** `skills/list` 单独失败时的原因；命令照常可用。 */
@@ -180,7 +182,7 @@ function resolveAgentId(): Promise<string> {
 /** 拉一次目录：命令必成功，技能/提示词失败只降级（不拖垮整个菜单）；dasep 命令失败同样降级。 */
 async function fetchCatalog(): Promise<SlashCatalog> {
   const id = await resolveAgentId()
-  const [commands, skills, dasepCommands, prompts] = await Promise.all([
+  const [commands, skills, dasepCommands, prompts, installedSkills] = await Promise.all([
     client.listCommands(id),
     client.listSkills(id).then(
       (value) => ({ value, error: null as string | null }),
@@ -205,8 +207,17 @@ async function fetchCatalog(): Promise<SlashCatalog> {
         return [] as readonly PromptRecord[]
       },
     ),
+    client.listInstalledSkills().then(
+      (value) => value,
+      (error: unknown) => {
+        // 技能启用状态（DB）取不到只降级：不按 disabled 过滤（技能照常全量显示），不拖垮菜单。
+        log.warn('加载技能启用状态失败（仅降级，/ 目录不按禁用过滤）', { op: 'read', where: 'hooks/useSlashCommands.ts#fetchCatalog', fields: errorFields(error) })
+        return [] as readonly SkillRecord[]
+      },
+    ),
   ])
-  return { agentId: id, commands, dasepCommands, skills: skills.value, skillsError: skills.error, prompts }
+  const disabledSkillNames = installedSkills.filter((s) => !s.enabled).map((s) => s.name)
+  return { agentId: id, commands, dasepCommands, skills: skills.value, disabledSkillNames, skillsError: skills.error, prompts }
 }
 
 function loadCatalog(force: boolean): Promise<SlashCatalog> {
@@ -308,7 +319,8 @@ export function useSlashCommands(active = true): UseSlashCommands {
     // 技能在前、提示词居中、命令在后（用户高频用技能；提示词是自建文本模板）。
     // 内置项（技能 + vendor 命令）可按 dasep.command.yml 的 `cmd-<name>` 排除；
     // 模块注入的 dasepCommands 不受控。
-    const visibleSkills = catalog.skills.filter((s) => !commandsExcludes.includes(s.name))
+    const disabledSkillSet = new Set(catalog.disabledSkillNames ?? [])
+    const visibleSkills = catalog.skills.filter((s) => !commandsExcludes.includes(s.name) && !disabledSkillSet.has(s.name))
     if (visibleSkills.length > 0) {
       out.push({
         kind: 'skill',
@@ -323,9 +335,9 @@ export function useSlashCommands(active = true): UseSlashCommands {
       })
     }
     // 提示词组：dasep_prompt 表（DB），选中后插入正文草稿（见 Composer pickSlash）。
-    // 只收 state=approved 的可用模板（与市场页「已安装」口径一致）；name 已是
+    // 只收 state=approved 且 enabled 的可用模板（与市场页「已安装」口径一致）；name 已是
     // kebab-case，直接作为 `/` 引用名展示。
-    const visiblePrompts = catalog.prompts.filter((p) => p.state === 'approved' && p.content !== '')
+    const visiblePrompts = catalog.prompts.filter((p) => p.state === 'approved' && p.enabled !== false && p.content !== '')
     if (visiblePrompts.length > 0) {
       out.push({
         kind: 'prompt',

@@ -24,6 +24,7 @@ interface RawSkillRow {
     tags_json: string | null
     risk: string | null
     installed_by: string | null
+    enabled: number
     created_at: number
     updated_at: number
 }
@@ -63,13 +64,14 @@ function toSkillRecord(r: RawSkillRow): SkillRecord | undefined {
         ...(r.tags_json !== null ? { tags: parseJson<string[]>(r.tags_json) } : {}),
         risk: (r.risk ?? 'low') as SkillRisk,
         ...(r.installed_by !== null && r.installed_by !== '' ? { installedBy: r.installed_by } : {}),
+        enabled: r.enabled === 0 ? false : true,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
     }
 }
 
 const SELECT_COLS = `name, description, when_to_use, invocation_json, source, scope, state, version,
-    install_path, file_hash, tags_json, risk, installed_by, created_at, updated_at`
+    install_path, file_hash, tags_json, risk, installed_by, enabled, created_at, updated_at`
 
 /** 创建技能管理 DAO（宿主开库后调用一次，进程级单例）。 */
 export function createSkillStore(db: IAppDb): ISkillStore {
@@ -93,8 +95,8 @@ export function createSkillStore(db: IAppDb): ISkillStore {
             await db.exec(
                 `INSERT INTO dasep_skill (
                     name, description, when_to_use, invocation_json, source, scope, state, version,
-                    install_path, file_hash, tags_json, risk, installed_by
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    install_path, file_hash, tags_json, risk, installed_by, enabled
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(name) DO UPDATE SET
                     description    = excluded.description,
                     when_to_use    = excluded.when_to_use,
@@ -108,6 +110,7 @@ export function createSkillStore(db: IAppDb): ISkillStore {
                     tags_json      = excluded.tags_json,
                     risk           = excluded.risk,
                     installed_by   = excluded.installed_by,
+                    enabled        = excluded.enabled,
                     updated_at     = (strftime('%s','now') * 1000)`,
                 [
                     input.name,
@@ -123,6 +126,7 @@ export function createSkillStore(db: IAppDb): ISkillStore {
                     tagsJson,
                     input.risk ?? 'low',
                     input.installedBy ?? '',
+                    input.enabled === false ? 0 : 1,
                 ],
             )
             const rec = await this.getByName(input.name)

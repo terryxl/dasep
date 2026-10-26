@@ -19,7 +19,7 @@ import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
 import { createRpcClient } from "../../services/client.ts";
 import { MessageErrorBoundary } from "./MessageErrorBoundary";
-import { type MessageMetaRow, getDefaultLogger, quoteDisplayLabel, splitQuotes, type QuoteInfo, type QuoteRef, splitFormRefs, stripFormRefs, formatViewRef } from '@dasep-ai/common';
+import { type MessageMetaRow, getDefaultLogger, quoteDisplayLabel, splitQuotes, type QuoteInfo, type QuoteRef, splitFormRefs, stripFormRefs, formatViewRef, findSlashSpans } from '@dasep-ai/common';
 import { getModelSelection } from "../../store/modelStore.ts";
 import { errorFields } from "../../services/log.ts"
 // 输入框 `#` 选中的业务系统表单：提交时编码成 `<mcp>` 块，这里拆出来渲染成一枚标签。
@@ -27,6 +27,9 @@ import { errorFields } from "../../services/log.ts"
 // `@路径` 引用行 = 「附件」形态（`@` + 可访问的文件）：展示时从正文里拆出来，
 // 与上传附件同排显示（见下方的 UserAttachmentList），不再铺成正文文字。
 import { splitFileRefs } from "./at-menu.model";
+// 提示词引用块（`<prompt name=…>` 整块，发送时展开的形态）：user 消息渲染前折叠回
+// `/名称`（原位），与技能引用统一由 findSlashSpans 扫出、画成与输入框同款的小胶囊。
+import { collapsePromptRefs } from "./prompt-ref.model";
 import { useProcessDisplayMode, type ProcessDisplayMode } from "../../store/thinkingChainStore";
 // 外部引用卡「回到数据源头」：只要从 `<quote data>` 里能解出定位码就把卡片做成可点的
 import { getSessionListSnapshot, subscribeSessionList } from "../../store/sessionListStore";
@@ -1137,7 +1140,8 @@ const MessageRow = memo(function MessageRow({
     // 但**表单标签不能整个丢**（它也是单独渲染的）：先还原成人话 `#表单名` 前置
     // （与输入框草稿同形态），否则带标签的提问复制出来只剩正文，引用关系就没了。
     const raw = showingTrans === "translation" && translation !== null ? translation : parsed.body;
-    const body = stripFormRefs(raw);
+    // 表单标签还原 `#表单名`、提示词块折叠回 `/名称`：复制出来是可读人话，不带编码标签。
+    const body = collapsePromptRefs(stripFormRefs(raw));
     const tokens = formRef.refs.map((r) => formatViewRef(r.title));
     const text = tokens.length > 0 ? `${tokens.join(" ")} ${body}` : body;
     navigator.clipboard?.writeText(text).then(
@@ -1337,10 +1341,31 @@ const MessageRow = memo(function MessageRow({
   // 用户提问里的 `@路径` 引用行（`@` + 可访问的文件）= 附件形态：拆出来交给下方附件排渲染，
   // 正文只留用户自己写的内容（正文本身仍不做任何路径转化，见 MarkdownText 的 linkFiles）。
   // 只作用于提问侧；模型回复侧原样（引用语法是提问侧产物）。
-  const userRefs = useMemo(
-    () => (msg.role === "user" ? splitFileRefs(formRef.body) : null),
+  // 顺序：quote → mcp → **提示词块折叠回 /名称** → `@路径` → 技能/提示词 `/名称` 统一拆成胶囊。
+  const promptBody = useMemo(
+    () => (msg.role === "user" ? collapsePromptRefs(formRef.body) : formRef.body),
     [msg.role, formRef.body],
   );
+  const userRefs = useMemo(
+    () => (msg.role === "user" ? splitFileRefs(promptBody) : null),
+    [msg.role, promptBody],
+  );
+  const slashRefs = useMemo(() => {
+    const body = userRefs?.body ?? promptBody ?? formRef.body;
+    // 技能引用与提示词引用都是 `/kebab-name` 语法：统一扫出来，画成与输入框同款小胶囊。
+    const spans = findSlashSpans(body);
+    if (spans.length === 0) return { refs: [] as readonly string[], body };
+    const names: string[] = [];
+    let rest = "";
+    let cursor = 0;
+    for (const s of spans) {
+      names.push(body.slice(s.start + 1, s.end));
+      rest += body.slice(cursor, s.start);
+      cursor = s.end;
+    }
+    rest += body.slice(cursor);
+    return { refs: names, body: rest.replace(/[ \t]{2,}/g, " ").trim() };
+  }, [userRefs, promptBody, formRef.body]);
   // 正文渲染（P1-3）：超长正文按条截断 + 「展开全文」；流式 / 执行中不截断，避免切掉正在输出的尾部。
   // linkFiles：用户提问正文**不把本地路径转文档卡片**（保持原样文字，见 MarkdownText 注释）。
   const renderText = (text: string, linkFiles = true): ReactNode =>
@@ -1429,9 +1454,19 @@ const MessageRow = memo(function MessageRow({
               ))}
             </div>
           )}
+          {/* 技能 / 提示词引用（与输入框同款小胶囊：`/名称`，发送后仍可辨识引用关系）。 */}
+          {slashRefs.refs.length > 0 && (
+            <div className={chat.formRefRow}>
+              {slashRefs.refs.map((name, i) => (
+                <span key={`slash-${name}-${i}`} className={chat.slashChip}>
+                  /{name}
+                </span>
+              ))}
+            </div>
+          )}
           {/* 正文为空 = 用户只发了引用（「看下这个文件」）：不留一个空气泡。 */}
-          {userRefs !== null && userRefs.body.trim() !== "" && (
-            <div className={chat.bubble} onMouseUp={onBubbleMouseUp}>{renderText(userRefs.body, false)}</div>
+          {userRefs !== null && slashRefs.body.trim() !== "" && (
+            <div className={chat.bubble} onMouseUp={onBubbleMouseUp}>{renderText(slashRefs.body, false)}</div>
           )}
           <UserAttachmentList attachments={msg.attachments} refs={userRefs?.refs} />
           <div className={`${chat.meta} ${chat.meMeta}`}>

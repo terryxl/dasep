@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { MarketItem, MarketState } from "./market.data";
+import type { MarketDetailProps, MarketItem } from "./market.data";
 import MarketDetail from "./MarketDetail";
 import { createRpcClient } from "../../services/client.ts";
 import styles from "../../styles/market.module.scss";
@@ -7,18 +7,13 @@ import styles from "../../styles/market.module.scss";
 /**
  * 技能详情弹窗：展示元信息 + SKILL.md 正文（经 dasep-skills/readSkillDoc 按 name 读
  * 磁盘技能根的 SKILL.md；无正文文件 / 读取失败显示空）。
+ * 右上角交互（已安装项）透传 MarketDetail 壳：启用 switch + ⋯ 菜单（关闭/编辑/卸载）。
  */
 export default function SkillDetail({
   item,
-  state,
-  onInstall,
   onClose,
-}: {
-  item: MarketItem;
-  state: MarketState;
-  onInstall: (id: string) => void;
-  onClose: () => void;
-}) {
+  ...detailProps
+}: MarketDetailProps & { item: MarketItem; onClose: () => void }) {
   const [markdown, setMarkdown] = useState<string | null>(null);
 
   useEffect(() => {
@@ -42,7 +37,7 @@ export default function SkillDetail({
   }, [item.id]);
 
   return (
-    <MarketDetail item={item} state={state} onInstall={onInstall} onClose={onClose}
+    <MarketDetail item={item} {...detailProps} onClose={onClose}
       sections={
         <>
           <section className={styles.dlSec}>
@@ -57,7 +52,7 @@ export default function SkillDetail({
               <div className={styles.dlSecT}>SKILL.md 内容</div>
               <pre
                 className={styles.dlSecB}
-                style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 320, overflow: "auto", margin: 0 }}
+                style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", margin: 0 }}
               >
                 {markdown}
               </pre>

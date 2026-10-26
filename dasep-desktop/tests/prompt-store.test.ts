@@ -47,6 +47,41 @@ test('schema：首次建表 true，重复调用 false（幂等）；表真实存
     }
 })
 
+test('schema 迁移：老表缺 enabled 列 → ensurePromptSchema 补列（历史版本升级路径）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dasep-prompt-migrate-'))
+    try {
+        const db = createAppDbAt(join(dir, 'test.db'))
+        await db.open()
+        // 模拟历史版本建的表（无 enabled 列）
+        await db.exec(`CREATE TABLE dasep_prompt (
+            name TEXT NOT NULL PRIMARY KEY,
+            description TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL DEFAULT '',
+            category TEXT,
+            tags_json TEXT DEFAULT '[]',
+            version TEXT NOT NULL DEFAULT '1.0.0',
+            source TEXT NOT NULL DEFAULT 'user',
+            scope TEXT NOT NULL DEFAULT 'user',
+            state TEXT NOT NULL DEFAULT 'approved',
+            installed_by TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+            updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000)
+        ) WITHOUT ROWID`)
+        const changed = await ensurePromptSchema(db)
+        assert.equal(changed, true)
+        const cols = await db.query<{ name: string }>('PRAGMA table_info(dasep_prompt)')
+        const names = new Set(cols.map((c) => c.name))
+        assert.ok(names.has('enabled'), 'enabled 列应被补上')
+        // 老数据默认启用（DEFAULT 1）
+        const store = createPromptStore(db)
+        const rec = await store.upsert({ name: 'legacy-p', description: 'd', content: 'c' })
+        assert.equal(rec.enabled, true)
+        await db.close()
+    } finally {
+        cleanup(dir)
+    }
+})
+
 test('create：默认值落库（source=user / scope=user / state=approved / version=1.0.0），list 返回记录', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dasep-prompt-create-'))
     try {
@@ -66,6 +101,7 @@ test('create：默认值落库（source=user / scope=user / state=approved / ver
         assert.equal(rec.scope, 'user')
         assert.equal(rec.state, 'approved')
         assert.equal(rec.version, '1.0.0')
+        assert.equal(rec.enabled, true) // 默认启用
         assert.ok(rec.createdAt > 0)
 
         const list = await store.list()
@@ -95,6 +131,28 @@ test('upsert 幂等更新：同名更新 description/content，created_at 不变
         assert.equal(second.createdAt, first.createdAt)
         assert.ok(second.updatedAt >= first.updatedAt)
         assert.equal(await store.count(), 1)
+        await db.close()
+    } finally {
+        cleanup(dir)
+    }
+})
+
+test('enabled：upsert 切换后 list/getByName 同步生效（详情 switch 的数据源）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dasep-prompt-enabled-'))
+    try {
+        const db = createAppDbAt(join(dir, 'test.db'))
+        await db.open()
+        await ensurePromptSchema(db)
+        const store = createPromptStore(db)
+        const first = await store.upsert({ name: 'daily-report', description: 'd', content: 'c' })
+        assert.equal(first.enabled, true)
+        const disabled = await store.upsert({ ...first, enabled: false })
+        assert.equal(disabled.enabled, false)
+        assert.equal((await store.getByName('daily-report'))?.enabled, false)
+        assert.equal((await store.list())[0]?.enabled, false)
+        // 再启用
+        const reEnabled = await store.upsert({ ...disabled, enabled: true })
+        assert.equal(reEnabled.enabled, true)
         await db.close()
     } finally {
         cleanup(dir)

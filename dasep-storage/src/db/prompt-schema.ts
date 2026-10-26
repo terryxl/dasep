@@ -28,6 +28,7 @@ export const PROMPT_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_prompt (
     scope        TEXT    NOT NULL DEFAULT 'user',                       -- user/project/merchant（预留）
     state        TEXT    NOT NULL DEFAULT 'approved',                   -- pending/approved/denied（审核预留）
     installed_by TEXT    NOT NULL DEFAULT '',                           -- 创建人（预留多用户）
+    enabled      INTEGER NOT NULL DEFAULT 1,                            -- 启用开关（0=禁用，聊天 / 不显示）
     created_at   INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at   INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000)
 ) WITHOUT ROWID;
@@ -53,8 +54,10 @@ export async function ensurePromptSchema(db: IAppDb): Promise<boolean> {
     const cols = await db.query<{ name: string }>('PRAGMA table_info(dasep_prompt)')
     const names = new Set(cols.map((c) => c.name))
     let changed = false
-    // 未来加列在此追加 (列名, DDL) 对；当前无历史版本缺列分支。
-    const missing: ReadonlyArray<readonly [string, string]> = []
+    // 未来加列在此追加 (列名, DDL) 对；历史版本缺列时幂等补列。
+    const missing: ReadonlyArray<readonly [string, string]> = [
+        ['enabled', 'enabled INTEGER NOT NULL DEFAULT 1'],
+    ]
     for (const [col, ddl] of missing) {
         if (!names.has(col)) {
             await db.exec(`ALTER TABLE dasep_prompt ADD COLUMN ${ddl}`)

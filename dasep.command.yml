@@ -16,8 +16,8 @@ excludes:
   # - meeting-minutes
   # - kb-qa
   # - office-translate
-  # - permission
-  # - plan
-  # - compact
-  # - goal
-  # - feedback
+  - permission
+  - plan
+  - compact
+  - goal
+  - feedback

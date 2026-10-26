@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { shell } from "@dasep-ai/component"
+import { shell, ConfirmDialog, toast } from "@dasep-ai/component"
 import type { PromptRecord, SkillRecord, ConnectorProfile, ConnectorInstance } from "@dasep-ai/common";
 import { createRpcClient } from "../../services/client.ts";
 import styles from "../../styles/market.module.scss";
@@ -23,12 +23,13 @@ import {
   type CreatedPrompt,
   type CreatedSkill,
   type CreatedUpload,
+  type MarketDetailProps,
   type MarketItem,
   type MarketSourceFilter,
   type MarketState,
   type MarketTab,
-  type MarketCardProps,
 } from "../../components/market/market.data";
+import { requestPromptUse } from "../../store/promptUse.ts";
 
 export const name = "left-market";
 /**
@@ -41,7 +42,13 @@ export const name = "left-market";
  * 技能（skill）tab 的数据源 = dasep_skill 表（host/dasep-skill-installer 的 listInstalledSkills），
  * 不再使用静态 mock；上传安装走 installSkill RPC（落盘用户技能根 + 写 DB）。
  */
-export default function Market() {
+export default function Market({
+  onOpenChat,
+  currentSessionId,
+}: {
+  onOpenChat: (id?: string) => void;
+  currentSessionId: string | null;
+}) {
   const client = createRpcClient();
   const [tab, setTab] = useState<MarketTab>("prompt");
   const [source, setSource] = useState<MarketSourceFilter>("all");
@@ -62,6 +69,11 @@ export default function Market() {
   const [creating, setCreating] = useState<CreateKind | null>(null);
   /** 通过「新加」创建 / 上传的新条目（置顶展示）。 */
   const [created, setCreated] = useState<MarketItem[]>([]);
+  /** 详情 ⋯ 菜单「编辑」：提示词（预填表单，update 覆盖）/ 技能（重新上传覆盖）。 */
+  const [editingPrompt, setEditingPrompt] = useState<PromptRecord | null>(null);
+  const [editingSkill, setEditingSkill] = useState<SkillRecord | null>(null);
+  /** 详情 ⋯ 菜单「卸载」确认（真删除：技能删磁盘+DB / 提示词删 DB）。 */
+  const [confirmRemove, setConfirmRemove] = useState<{ kind: "skill" | "prompt"; name: string; label: string } | null>(null);
 
   const refreshSkills = async () => {
     try {
@@ -127,25 +139,27 @@ export default function Market() {
     setCreating(null);
   };
 
-  /** 创建提示词：调宿主写 dasep_prompt 表（DB 即真相源）；成功置顶展示 + 刷新 DB 列表。 */
+  /**
+   * 卡片「使用」：把提示词 / 技能交接到聊天输入框（与输入 `/` 选中效果一致）。
+   * 跳哪个会话跟「引用提问」一致：当前有打开的会话就复用、没有就新开（由 App 的 onOpenChat 决定）。
+   */
+  const handleUse = (item: MarketItem) => {
+    // 提示词带正文登记（发送时展开成 <prompt> 块）；技能只落 /name 令牌，由 DSH 分发。
+    requestPromptUse(item.name, item.kind === "prompt" ? item.content : undefined);
+    onOpenChat(currentSessionId ?? undefined);
+  };
+
+  /**
+   * 创建提示词：调宿主写 dasep_prompt 表，成功即统一由 refreshPrompts 拉回（DB 即唯一真相源）。
+   * 注意：这里【不能】再手动 addItem —— created 是给「未落库的创建技能」用的乐观假条目；
+   * 提示词已落库并刷新，若再 addItem 会与 dbPrompts 的真条目一并渲染，造成列表里出现两条一样的内容。
+   */
   const submitPrompt = async (v: CreatedPrompt): Promise<void> => {
-    const rec = await client.createPrompt({
+    await client.createPrompt({
       name: v.name,
       description: v.desc || v.name,
       content: v.body,
-    });
-    addItem({
-      id: `u-p-${Date.now()}`,
-      kind: "prompt",
-      source: v.scope === "社区" ? "社区" : "团队",
-      state: "installed",
-      name: rec.name,
-      meta: `${v.scope === "社区" ? "社区" : "团队"} · v${rec.version}`,
-      desc: rec.description,
-      rate: "5.0",
-      installs: "0",
-      icon: "sparkle",
-      content: rec.content,
+      ...(v.update === true ? { update: true } : {}),
     });
     await refreshPrompts();
   };
@@ -170,22 +184,49 @@ export default function Market() {
     if (v.filePath === undefined && v.bytesB64 === undefined) {
       throw new Error("缺少安装包数据：请通过“点击选择”选取本地文件（或拖入 ≤16MB 的安装包）。");
     }
-    const result = v.filePath !== undefined
-      ? await client.installSkill(v.filePath, v.name)
-      : await client.installSkillBytes(v.bytesB64 as string, v.name);
-    addItem({
-      id: `u-s-${Date.now()}`,
-      kind: "skill",
-      source: "团队",
-      state: "installed",
-      name: result.skill.name,
-      meta: `团队 · v${result.skill.version}`,
-      desc: result.skill.description,
-      rate: "5.0",
-      installs: "0",
-      icon: "docdown",
-    });
+    // installSkill 写库后统一由 refreshSkills 拉回（DB 唯一真相源），
+    // 不再手动 addItem —— 否则会同时出现「假条目」+「db 真条目」两份，与提示词创建重复缺陷同源。
+    v.filePath !== undefined
+      ? await client.installSkill(v.filePath, v.name, v.update)
+      : await client.installSkillBytes(v.bytesB64 as string, v.name, v.update);
     await refreshSkills();
+  };
+
+  /** 详情 ⋯ 菜单「编辑」= 覆盖更新（提示词表单预填 / 技能重新上传）；提交成功刷新 + 关闭详情。 */
+  const savePromptEdit = async (v: CreatedPrompt): Promise<void> => {
+    await submitPrompt(v);
+    setEditingPrompt(null);
+    setDetail(null);
+  };
+  const saveSkillEdit = async (v: CreatedUpload): Promise<void> => {
+    await submitUpload(v);
+    setEditingSkill(null);
+    setDetail(null);
+  };
+
+  /** 详情 ⋯ 菜单「卸载」确认后的执行：技能删磁盘+DB / 提示词删 DB；成功刷新 + 关详情。 */
+  const doRemove = async (): Promise<void> => {
+    if (confirmRemove === null) return;
+    try {
+      if (confirmRemove.kind === "skill") {
+        await client.removeSkill(confirmRemove.name);
+        await refreshSkills();
+      } else {
+        await client.removePrompt(confirmRemove.name);
+        await refreshPrompts();
+      }
+      setConfirmRemove(null);
+      setDetail(null);
+    } catch (err) {
+      setConfirmRemove(null);
+      // 卸载失败：toast 暴露具体原因（bundled 拒绝 / 目录越界等），详情保持打开
+      const e = err as { code?: string; message?: string };
+      if (typeof e.message === "string") {
+        toast(e.message);
+      }
+      void refreshSkills();
+      void refreshPrompts();
+    }
   };
 
   /** 创建连接器实例：调宿主写 dasep_connector_instance（enabled 时同步 cordis.patch.yml）；
@@ -214,10 +255,39 @@ export default function Market() {
     await refreshConnectors();
   };
 
-  const detailProps = (): Omit<MarketCardProps, "item" | "onDetail"> => ({
-    state: detail !== null ? states[detail.id] ?? detail.state : "not",
-    onInstall: install,
-  });
+  const detailProps = (): MarketDetailProps => {
+    const id = detail?.id ?? "";
+    // 从 DB 实时取启用状态与来源（switch / ⋯ 菜单的依据；连接器没有这套交互）
+    const skillRec = id.startsWith("db-") ? dbSkills.find((s) => `db-${s.name}` === id) : undefined;
+    const promptRec = id.startsWith("db-") ? dbPrompts.find((p) => `db-${p.name}` === id) : undefined;
+    return {
+      state: detail !== null ? states[detail.id] ?? detail.state : "not",
+      onInstall: install,
+      ...(detail?.kind === "skill" && skillRec !== undefined
+        ? {
+            enabled: skillRec.enabled,
+            onToggleEnabled: async (enabled: boolean) => {
+              await client.setSkillEnabled(skillRec.name, enabled);
+              await refreshSkills();
+            },
+            // 系统内置技能不提供「卸载」（host 侧也拒绝 bundled-not-removable）
+            onEdit: () => setEditingSkill(skillRec),
+            onRemove: skillRec.source === "bundled" ? undefined : () => setConfirmRemove({ kind: "skill", name: skillRec.name, label: skillRec.name }),
+          }
+        : {}),
+      ...(detail?.kind === "prompt" && promptRec !== undefined
+        ? {
+            enabled: promptRec.enabled,
+            onToggleEnabled: async (enabled: boolean) => {
+              await client.setPromptEnabled(promptRec.name, enabled);
+              await refreshPrompts();
+            },
+            onEdit: () => setEditingPrompt(promptRec),
+            onRemove: () => setConfirmRemove({ kind: "prompt", name: promptRec.name, label: promptRec.name }),
+          }
+        : {}),
+    };
+  };
 
   // 技能 / 提示词 / 连接器 tab 均用 DB 数据（+ 本次创建/上传成功的 created 置顶仅技能/提示词）
   const skillItems = useMemo(() => dbSkills.map(skillToMarketItem), [dbSkills]);
@@ -247,6 +317,7 @@ export default function Market() {
         states={states}
         onInstall={install}
         onDetail={setDetail}
+        onUse={handleUse}
       />
       <MarketNote />
 
@@ -283,6 +354,35 @@ export default function Market() {
           profiles={dbProfiles}
           onSubmit={submitConn}
           onClose={() => setCreating(null)}
+        />
+      )}
+
+      {/* 详情 ⋯ 菜单「编辑」：提示词预填表单（update 覆盖）/ 技能重新上传（update 覆盖） */}
+      {editingPrompt !== null && (
+        <PromptCreate
+          initial={editingPrompt}
+          onSubmit={savePromptEdit}
+          onClose={() => setEditingPrompt(null)}
+        />
+      )}
+      {editingSkill !== null && (
+        <SkillUpload
+          update
+          nameHint={editingSkill.name}
+          onSubmit={saveSkillEdit}
+          onClose={() => setEditingSkill(null)}
+        />
+      )}
+
+      {/* 详情 ⋯ 菜单「卸载」确认：卸载 = 删除（技能删磁盘+DB / 提示词删 DB，不可恢复） */}
+      {confirmRemove !== null && (
+        <ConfirmDialog
+          title={`卸载${confirmRemove.kind === "skill" ? "技能" : "提示词"}`}
+          description={`确定卸载「${confirmRemove.label}」？卸载 = 删除，${confirmRemove.kind === "skill" ? "会同时移除技能文件与记录，该技能将从聊天 / 目录消失" : "该提示词将从聊天 / 目录消失"}，且不可恢复。`}
+          confirmText="卸载"
+          danger
+          onConfirm={() => void doRemove()}
+          onCancel={() => setConfirmRemove(null)}
         />
       )}
     </div>

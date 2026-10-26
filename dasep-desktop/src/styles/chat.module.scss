@@ -1548,6 +1548,25 @@
   height: 12px;
   flex-shrink: 0;
 }
+// 技能 / 提示词引用胶囊（发送后消息气泡里：技能 `/name` 原样、提示词折叠回 `/名称`）：
+// 视觉与聊天输入框的 slash 胶囊（home.module.scss#.c-slash）保持一致 —— brand-15 底色圆角。
+.slashChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--brand-15);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.slashChip svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
 // tip 气泡：data-tip 是逐选择器写的（见 .quoteCard[data-tip] 同款），没有这条就什么都不显示
 .formRefChip {
   position: relative; // 气泡的定位基准

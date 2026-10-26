@@ -40,6 +40,9 @@ import { createRpcClient } from "../services/client.ts";
 import { setApprovalRpc } from "../store/approvalPendingStore";
 // T10：任务中心「重跑」交接过来的待填文本（一次性通道，见 store/taskRerun.ts）。
 import { consumeRerun, useRerunRequest } from "../store/taskRerun.ts";
+// 市场页「使用」提示词 / 技能：跨页交接通道（store/promptUse.ts）+ 提示词正文登记表。
+import { consumePromptUse, usePromptUseRequest } from "../store/promptUse.ts";
+import { registerPromptRefs } from "../components/chat/prompt-ref.model";
 import { errorFields } from "../services/log"
 
 const log = getDefaultLogger("dasep-ui.chat-view");
@@ -286,6 +289,23 @@ export default function Chat({
     inputRef.current?.focus();
     consumeRerun();
   }, [pendingRerun, sessionId]);
+
+  /**
+   * 市场页「使用」提示词 / 技能 —— 跨页交接：跳到（当前 / 新建）会话后，把 `/名称`
+   * 预填进输入框。提示词同时登记 name→正文（与 `/` 菜单选中同款：发送时由 expandPromptRefs
+   * 展开成 <prompt> 块）；技能只落 `/名称`，由 DSH 分发。与 T10 重跑、引用提问同取舍：
+   * **只预置、不自动发送**。跳到哪个会话由 App 的 onOpenChat 决定，这里不判 sessionId
+   * （导航过去时 Chat 挂载的 sessionId 就是目标会话，含新开窗口的 null）。
+   */
+  const pendingPromptUse = usePromptUseRequest();
+  useEffect(() => {
+    if (pendingPromptUse === null) return;
+    const { name, content } = pendingPromptUse;
+    if (content) registerPromptRefs([{ name, content }]);
+    setText(`/${name} `);
+    inputRef.current?.focus();
+    consumePromptUse();
+  }, [pendingPromptUse, sessionId]);
 
   /**
    * 「引用提问」交接（全域数映 → 本页）：按载荷 `kind` 分流到**两个不同的落点** ——

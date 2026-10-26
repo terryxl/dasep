@@ -1,24 +1,19 @@
-import type { MarketItem, MarketState } from "./market.data";
+import type { MarketDetailProps, MarketItem } from "./market.data";
 import MarketDetail from "./MarketDetail";
 import styles from "../../styles/market.module.scss";
 
 /**
  * 提示词详情弹窗：展示元信息 + 模板正文（content 来自 dasep_prompt 表，
  * 由 DB 驱动卡片带出；正文原样展示，供复制使用）。
+ * 右上角交互（已安装项）透传 MarketDetail 壳：启用 switch + ⋯ 菜单（关闭/编辑/卸载）。
  */
 export default function PromptDetail({
   item,
-  state,
-  onInstall,
   onClose,
-}: {
-  item: MarketItem;
-  state: MarketState;
-  onInstall: (id: string) => void;
-  onClose: () => void;
-}) {
+  ...detailProps
+}: MarketDetailProps & { item: MarketItem; onClose: () => void }) {
   return (
-    <MarketDetail item={item} state={state} onInstall={onInstall} onClose={onClose}
+    <MarketDetail item={item} {...detailProps} onClose={onClose}
       sections={
         <>
           <section className={styles.dlSec}>
@@ -33,7 +28,7 @@ export default function PromptDetail({
               <div className={styles.dlSecT}>模板正文</div>
               <pre
                 className={styles.dlSecB}
-                style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 320, overflow: "auto", margin: 0 }}
+                style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", margin: 0 }}
               >
                 {item.content}
               </pre>

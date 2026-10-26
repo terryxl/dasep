@@ -1,5 +1,6 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Overlay, ICONS } from '@dasep-ai/component'
+import Toggle from "../setting/Toggle";
 import { MARKET_ICONS } from "./marketIcons";
 import { MARKET_TABS, type MarketItem, type MarketState } from "./market.data";
 import styles from "../../styles/market.module.scss";
@@ -7,9 +8,13 @@ import styles from "../../styles/market.module.scss";
 /**
  * MarketDetail —— 市场条目详情弹窗（公共蒙层 Overlay 底座）。
  *
- * 三类内容共用同一壳：头部（彩色图标 + 名称 + 元信息 + ✕）、信息网格、
- * 底部状态 + 安装动作；类型差异的说明正文由子组件以 `sections` 传入。
- * 关闭：右上角 ✕ 或 Esc（点遮罩不关闭，与 ConfirmDialog 一致）。
+ * 三类内容共用同一壳：头部（彩色图标 + 名称 + 元信息 + 右上「启用 switch + ⋯ 菜单 + ✕」）、
+ * 信息网格、底部状态 + 安装动作；类型差异的说明正文由子组件以 `sections` 传入。
+ *
+ * 右上角交互（已安装项，技能/提示词）：
+ * - switch：启用 / 禁用。禁用后聊天 `/` 目录不出现（记录/文件保留，可再启用）；
+ * - ⋯ 菜单：关闭 / 编辑 / 卸载。系统内置技能不提供「卸载」（host 侧也拒绝）。
+ * 连接器不用这套（连接器用实例启用/停用，见 ConnectorDetail）。
  */
 
 interface Props {
@@ -19,19 +24,52 @@ interface Props {
   sections: ReactNode;
   onInstall: (id: string) => void;
   onClose: () => void;
+  /** 已安装项的启用状态（undefined = 不显示 switch，如连接器）。 */
+  enabled?: boolean;
+  onToggleEnabled?: (enabled: boolean) => void;
+  /** ⋯ 菜单：编辑（打开编辑弹层）。 */
+  onEdit?: () => void;
+  /** ⋯ 菜单：卸载（删除；系统内置技能由调用方隐藏该项）。 */
+  onRemove?: () => void;
 }
 
-export default function MarketDetail({ item, state, sections, onInstall, onClose }: Props) {
+export default function MarketDetail({
+  item,
+  state,
+  sections,
+  onInstall,
+  onClose,
+  enabled,
+  onToggleEnabled,
+  onEdit,
+  onRemove,
+}: Props) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
+        setMenuOpen(false);
         onClose();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
+
+  // 点击 ⋯ 菜单外部 → 收起（菜单按钮自身的点击在 onClick 里已 toggle，不冲突）
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (menuRef.current !== null && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [menuOpen]);
 
   const isConn = item.kind === "conn";
   const installed = state === "installed";
@@ -71,6 +109,9 @@ export default function MarketDetail({ item, state, sections, onInstall, onClose
       ? styles.stWarn
       : styles.stCyan;
 
+  const showToggle = installed && enabled !== undefined && onToggleEnabled !== undefined;
+  const showMenu = installed && (onEdit !== undefined || onRemove !== undefined);
+
   return (
     <Overlay>
       <div className={styles.detail} role="dialog" aria-modal="true" aria-label={item.name}>
@@ -88,6 +129,65 @@ export default function MarketDetail({ item, state, sections, onInstall, onClose
             </div>
             <div className={styles.dlMeta}>{item.meta}</div>
           </div>
+
+          {showToggle && (
+            <span className={styles.dlToggleWrap} title={enabled ? "启用中：聊天 / 中可见" : "已禁用：聊天 / 中不显示"}>
+              <Toggle on={enabled} onChange={(on) => onToggleEnabled(on)} />
+            </span>
+          )}
+          {showMenu && (
+            <div ref={menuRef} className={styles.dlMenuWrap}>
+              <button
+                type="button"
+                className={styles.dlMore}
+                aria-label="更多操作"
+                aria-expanded={menuOpen}
+                onClick={() => setMenuOpen((v) => !v)}
+              >
+                {ICONS["more"] ?? "⋯"}
+              </button>
+              {menuOpen && (
+                <div className={styles.dlMenu} role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onClose();
+                    }}
+                  >
+                    关闭
+                  </button>
+                  {onEdit !== undefined && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onEdit();
+                      }}
+                    >
+                      编辑
+                    </button>
+                  )}
+                  {onRemove !== undefined && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.dlMenuDanger}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onRemove();
+                      }}
+                    >
+                      卸载
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <button className={styles.dlClose} aria-label="关闭" onClick={onClose}>
             {ICONS["x"]}
           </button>
@@ -124,7 +224,8 @@ export default function MarketDetail({ item, state, sections, onInstall, onClose
             type="button"
             className={installed ? `${styles.dlInstall} ${styles.dlInstalled}` : styles.dlInstall}
             onClick={() => onInstall(item.id)}
-            disabled={installed}
+            // 连接器不受「已连接」锁定：已有实例仍可继续「接入」添加同类型新实例（多实例）
+            disabled={installed && !isConn}
           >
             {actionText}
           </button>

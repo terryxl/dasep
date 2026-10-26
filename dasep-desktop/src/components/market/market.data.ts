@@ -61,6 +61,30 @@ export interface MarketCardProps {
   onInstall: (id: string) => void;
   /** 打开该条目的详情弹窗。 */
   onDetail: (item: MarketItem) => void;
+  /** 卡片「使用」：把提示词 / 技能交接到聊天输入框（与输入 `/` 选中效果一致）。
+   *  仅已安装条目在卡片 hover 时浮现；连接器卡片不传。 */
+  onUse?: (item: MarketItem) => void;
+  /** 已安装项的启用状态（卡片 ⋯ 菜单「停用 / 启用」；undefined = 不渲染菜单，如连接器）。 */
+  enabled?: boolean;
+  onToggleEnabled?: (enabled: boolean) => void;
+  /** ⋯ 菜单「编辑」（打开编辑弹层）。 */
+  onEdit?: (item: MarketItem) => void;
+  /** ⋯ 菜单「卸载」（父级统一确认弹窗；系统内置技能不传）。 */
+  onRemove?: (item: MarketItem) => void;
+}
+
+/** 详情弹窗（MarketDetail 壳）的共用 props：安装动作 + 右上 switch / ⋯ 菜单。
+ *  连接器不传 enabled/菜单（连接器用实例启用/停用，见 ConnectorDetail）。 */
+export interface MarketDetailProps {
+  state: MarketState;
+  onInstall: (id: string) => void;
+  /** 已安装项的启用状态（undefined = 不显示 switch）。 */
+  enabled?: boolean;
+  onToggleEnabled?: (enabled: boolean) => void;
+  /** ⋯ 菜单「编辑」（打开编辑弹层）。 */
+  onEdit?: () => void;
+  /** ⋯ 菜单「卸载」（删除；系统内置技能由调用方传 undefined 隐藏）。 */
+  onRemove?: () => void;
 }
 
 /** 「＋ 新加」创建 / 上传表单提交后的产出：把新条目加入市场列表。 */
@@ -69,6 +93,8 @@ export interface CreatedPrompt {
   desc: string;
   body: string;
   scope: string;
+  /** 详情 ⋯ 菜单「编辑」= 覆盖更新同名提示词（host 允许同名 update；name 不变）。 */
+  update?: boolean;
 }
 export interface CreatedSkill {
   name: string;
@@ -98,6 +124,8 @@ export interface CreatedUpload {
   filePath?: string;
   /** 浏览器回退（拖拽 / input file）：File 读出的 base64，≤16MB 才允许。 */
   bytesB64?: string;
+  /** 详情 ⋯ 菜单「编辑」= 覆盖更新同名技能（host 允许同名覆盖；bundled 拒绝）。 */
+  update?: boolean;
 }
 
 /** 一级 tab：字前带颜色小点，颜色沿用市场语义色（提示词=品牌蓝，技能=紫，连接器=青）。 */

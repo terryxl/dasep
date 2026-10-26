@@ -35,6 +35,8 @@ export interface PromptRecord {
   source: PromptSource
   scope: PromptScope
   state: PromptState
+  /** 启用开关（详情右上角 switch）：禁用后聊天 `/` 目录不出现，但记录保留（可再启用）。 */
+  enabled: boolean
   installedBy?: string
   createdAt: number
   updatedAt: number
@@ -51,6 +53,7 @@ export interface CreatePromptInput {
   source?: PromptSource
   scope?: PromptScope
   state?: PromptState
+  enabled?: boolean
   installedBy?: string
 }
 

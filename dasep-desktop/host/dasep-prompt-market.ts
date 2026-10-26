@@ -138,6 +138,12 @@ function argOptionalStringArray(args: Record<string, unknown>, key: string): str
     return v as string[]
 }
 
+function argBoolean(args: Record<string, unknown>, key: string): boolean {
+    const v = args[key]
+    if (typeof v !== 'boolean') throw new Error(`${key} 必须是布尔值`)
+    return v
+}
+
 // ---------------------------------------------------------------------------
 // 模块级 DAO 单例（连接由 IAppDb 维持）
 // ---------------------------------------------------------------------------
@@ -170,8 +176,11 @@ async function createPrompt(args: Record<string, unknown>): Promise<PromptRecord
 
     const existing = await store.getByName(input.name)
     if (existing !== undefined) {
-        // P0：重名直接拒绝（如需更新走 remove 后再建；后续版本提供 update 端点）
-        throw new PromptStoreError('duplicate-name', `提示词名 ${input.name} 已存在`)
+        // 同名：update=true（详情「编辑」提交）→ 覆盖更新；否则拒绝（创建路径重名）。
+        // 编辑只改 description/content 等，name 不可变（它是主键 / `/` 引用键）。
+        if (args.update !== true) {
+            throw new PromptStoreError('duplicate-name', `提示词名 ${input.name} 已存在`)
+        }
     }
 
     const scope = argOptionalString(args, 'scope')
@@ -212,6 +221,17 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
         if (store === null) throw new Error('[store_unavailable] 提示词存储未就绪')
         const name = argString(envelope.args, 'name')
         return await store.remove(name)
+    }
+    if (key === 'setEnabled') {
+        const store = promptStore
+        if (store === null) throw new Error('[store_unavailable] 提示词存储未就绪')
+        const name = argString(envelope.args, 'name')
+        const enabled = argBoolean(envelope.args, 'enabled')
+        const rec = await store.getByName(name)
+        if (rec === undefined) throw new PromptStoreError('not-found', `提示词不存在：${name}`)
+        const next = await store.upsert({ ...rec, enabled })
+        log().info(`提示词启用状态已更新：${name} → ${enabled ? '启用' : '禁用'}（/ 目录可见性变化）`)
+        return next
     }
     throw new Error(`未知方法：${CHANNEL}/${key}`)
 }

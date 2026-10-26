@@ -21,6 +21,7 @@ interface RawPromptRow {
     scope: string | null
     state: string | null
     installed_by: string | null
+    enabled: number
     created_at: number
     updated_at: number
 }
@@ -54,13 +55,14 @@ function toPromptRecord(r: RawPromptRow): PromptRecord | undefined {
         scope: (r.scope ?? 'user') as PromptScope,
         state: (r.state ?? 'approved') as PromptState,
         ...(r.installed_by !== null && r.installed_by !== '' ? { installedBy: r.installed_by } : {}),
+        enabled: r.enabled === 0 ? false : true,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
     }
 }
 
 const SELECT_COLS = `name, description, content, category, tags_json, version, source, scope, state,
-    installed_by, created_at, updated_at`
+    installed_by, enabled, created_at, updated_at`
 
 /** 创建提示词管理 DAO（宿主开库后调用一次，进程级单例）。 */
 export function createPromptStore(db: IAppDb): IPromptStore {
@@ -82,8 +84,8 @@ export function createPromptStore(db: IAppDb): IPromptStore {
             const tagsJson = input.tags !== undefined ? JSON.stringify(input.tags) : null
             await db.exec(
                 `INSERT INTO dasep_prompt (
-                    name, description, content, category, tags_json, version, source, scope, state, installed_by
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    name, description, content, category, tags_json, version, source, scope, state, installed_by, enabled
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(name) DO UPDATE SET
                     description  = excluded.description,
                     content      = excluded.content,
@@ -94,6 +96,7 @@ export function createPromptStore(db: IAppDb): IPromptStore {
                     scope        = excluded.scope,
                     state        = excluded.state,
                     installed_by = excluded.installed_by,
+                    enabled      = excluded.enabled,
                     updated_at   = (strftime('%s','now') * 1000)`,
                 [
                     input.name,
@@ -106,6 +109,7 @@ export function createPromptStore(db: IAppDb): IPromptStore {
                     input.scope ?? 'user',
                     input.state ?? 'approved',
                     input.installedBy ?? '',
+                    input.enabled === false ? 0 : 1,
                 ],
             )
             const rec = await this.getByName(input.name)
