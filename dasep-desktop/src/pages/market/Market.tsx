@@ -287,6 +287,19 @@ export default function Market({
     await refreshConnectors();
   };
 
+  /** 仅保存连接器实例：落库（state=created，不探测、不自动连接）；供创建态「保存」按钮，区别于 submitConn 的「接入」。 */
+  const saveConn = async (v: CreatedConn): Promise<void> => {
+    await client.createConnectorInstance({
+      serverName: v.serverName,
+      profileCode: v.profileCode,
+      name: v.name,
+      transport: v.transport,
+      config: v.config as ConnectorInstance["config"],
+      ...(v.credentialRef !== undefined && v.credentialRef !== "" ? { credentialRef: v.credentialRef } : {}),
+    });
+    await refreshConnectors();
+  };
+
   /** 切换实例状态（启用/停用）→ 同步 DSH patch（HMR 生效）；失败抛错由详情弹窗展示。 */
   const setConnState = async (serverName: string, state: string): Promise<void> => {
     await client.setConnectorInstanceState(serverName, state);
@@ -483,6 +496,7 @@ export default function Market({
           profiles={dbProfiles}
           initialProfileCode={creatingConnProfile ?? undefined}
           onSubmit={submitConn}
+          onSave={saveConn}
           onTest={(input) =>
             client.testConnectorInstance({
               transport: input.transport,

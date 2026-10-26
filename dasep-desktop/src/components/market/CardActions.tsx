@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ICONS } from "@dasep-ai/component";
+import { ICONS, MoreMenu, type MoreMenuItem } from "@dasep-ai/component";
 import styles from "../../styles/market.module.scss";
 
 /**
@@ -8,6 +8,9 @@ import styles from "../../styles/market.module.scss";
  * - 右侧 ⋯ 菜单：停用 / 启用（与详情页 switch 同一数据源 enabled，共用 RPC）、编辑、卸载。
  * 卸载一律由父级走确认弹窗（卸载 = 删除，不可恢复）；系统内置技能不传 onEdit / onRemove
  * （菜单只显示停用/启用）。
+ *
+ * ⋯ 菜单改用共享组件 `MoreMenu`（与首页工作空间/会话行、聊天历史操作行同一套），
+ * 背景与样式完全统一，且 fixed + Portal 定位抗滚动容器裁切。
  */
 export default function CardActions({
   enabled,
@@ -29,9 +32,24 @@ export default function CardActions({
   onAddItem?: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  // 「…」浮层定位锚点（被点的按钮）；卡片在滚动网格里，必须 fixed 定位（MoreMenu 内部处理）。
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
-  // Esc 收起菜单（不拦截其他层）
+  // 点击行外 / 其它卡片菜单 → 收起（与首页会话行菜单一致：MoreMenu Portal 到 body，按 [data-more-menu] 判定）
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (wrapRef.current?.contains(t)) return;
+      if (t instanceof Element && t.closest("[data-more-menu]")) return;
+      setMenuOpen(false);
+    };
+    document.addEventListener("click", onDoc);
+    return () => document.removeEventListener("click", onDoc);
+  }, [menuOpen]);
+
+  // Esc 收起菜单（不拦截其它层）
   useEffect(() => {
     if (!menuOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -44,21 +62,56 @@ export default function CardActions({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [menuOpen]);
 
-  // 点击菜单外部 → 收起
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDoc = (e: MouseEvent) => {
-      if (wrapRef.current !== null && !wrapRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, [menuOpen]);
-
   const canToggle = enabled !== undefined && onToggleEnabled !== undefined;
   // ⋯ 按钮只要有任意菜单项（接入 / 停用·启用 / 编辑 / 卸载）就显示；未接入的连接器卡片至少含「接入」。
   const hasMenu = onAddItem !== undefined || canToggle || onEdit !== undefined || onRemove !== undefined;
+
+  const items: MoreMenuItem[] = [];
+  if (onAddItem !== undefined) {
+    items.push({
+      key: "add",
+      label: "接入",
+      icon: ICONS["link"],
+      onClick: () => {
+        setMenuOpen(false);
+        onAddItem();
+      },
+    });
+  }
+  if (canToggle) {
+    items.push({
+      key: "toggle",
+      label: enabled ? "停用" : "启用",
+      icon: enabled ? ICONS["linkoff"] : ICONS["link"],
+      onClick: () => {
+        setMenuOpen(false);
+        onToggleEnabled(!enabled);
+      },
+    });
+  }
+  if (onEdit !== undefined) {
+    items.push({
+      key: "edit",
+      label: "编辑",
+      icon: ICONS["pencil"],
+      onClick: () => {
+        setMenuOpen(false);
+        onEdit();
+      },
+    });
+  }
+  if (onRemove !== undefined) {
+    items.push({
+      key: "remove",
+      label: "卸载",
+      icon: ICONS["trash"],
+      danger: true,
+      onClick: () => {
+        setMenuOpen(false);
+        onRemove();
+      },
+    });
+  }
 
   return (
     <div
@@ -78,70 +131,21 @@ export default function CardActions({
         </button>
       )}
       {hasMenu && (
-        <div className={styles.dlMenuWrap}>
-          <button
-            type="button"
-            className={styles.cardMore}
-            aria-label="更多操作"
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((v) => !v)}
-          >
-            {ICONS["more"] ?? "⋯"}
-          </button>
-          {menuOpen && (
-            <div className={styles.dlMenu} role="menu">
-              {onAddItem !== undefined && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onAddItem();
-                  }}
-                >
-                  接入
-                </button>
-              )}
-              {canToggle && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onToggleEnabled(!enabled);
-                  }}
-                >
-                  {enabled ? "停用" : "启用"}
-                </button>
-              )}
-              {onEdit !== undefined && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onEdit();
-                  }}
-                >
-                  编辑
-                </button>
-              )}
-              {onRemove !== undefined && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.dlMenuDanger}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onRemove();
-                  }}
-                >
-                  卸载
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+        <button
+          type="button"
+          className={styles.cardMore}
+          aria-label="更多操作"
+          aria-expanded={menuOpen}
+          onClick={(e) => {
+            setAnchor(e.currentTarget);
+            setMenuOpen((v) => !v);
+          }}
+        >
+          {ICONS["more"] ?? "⋯"}
+        </button>
+      )}
+      {menuOpen && anchor !== null && items.length > 0 && (
+        <MoreMenu anchor={anchor} items={items} align="right" />
       )}
     </div>
   );

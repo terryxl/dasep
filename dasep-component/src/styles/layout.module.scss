@@ -36,8 +36,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: calc(12px + var(--safe-top)) 16px 12px;
-  border-bottom: 1px solid var(--line-soft);
+  // padding: calc(12px + var(--safe-top)) 16px 12px;
+  padding: 6px 12px;
+  // border-bottom: 1px solid var(--line-soft);
   background: var(--bar-80);
   backdrop-filter: blur(14px);
   position: sticky;
@@ -299,8 +300,8 @@
   position: sticky;
   top: 0;
   height: 100vh;
-  padding: 16px 0 12px; // 底部留出 12px 呼吸空间，避免贴边。
-  border-right: 1px solid var(--line-soft);
+  padding: 6px 0px; // 底部留出 12px 呼吸空间，避免贴边。
+  // border-right: 1px solid var(--line-soft);
   background: var(--bg);
 }
 @media (min-width: 1080px) {
@@ -505,7 +506,7 @@
 }
 .nav-sep {
   height: 1px;
-  background: var(--line-soft);
+  // background: var(--line-soft);
   margin: 2px 0 8px; // 分隔线上下留白均衡。
 }
 /* 会话搜索框（P2-6）：固定在「工作空间」标题下方、列表滚动区之上。 */
@@ -1088,8 +1089,8 @@
   color: var(--violet);
 }
 .side-foot {
-  padding: 6px 4px 0; // 原 10px 收窄，给内容更多空间。
-  border-top: 1px solid var(--line-soft);
+  padding: 0px 4px 0; // 原 10px 收窄，给内容更多空间。
+  // border-top: 1px solid var(--line-soft);
 }
 .user-row {
   display: flex;
@@ -1160,7 +1161,7 @@
   z-index: 40;
   background: var(--bar-92);
   backdrop-filter: blur(16px);
-  border-top: 1px solid var(--line-soft);
+  // border-top: 1px solid var(--line-soft);
   padding: 8px 6px calc(8px + var(--safe-bot));
 }
 @media (min-width: 720px) {

@@ -21,7 +21,9 @@ export default function MarketCreateDialog({
   children,
   showCancel = true,
   extraButton,
+  trailingButton,
   wide = false,
+  plainSubmit = false,
 }: {
   title: string;
   /** 类型强调色（头部小点）。 */
@@ -37,8 +39,12 @@ export default function MarketCreateDialog({
   showCancel?: boolean;
   /** 主提交按钮前的额外按钮（如「测试连接」）。 */
   extraButton?: ReactNode;
+  /** 主提交按钮之后的末位按钮（如创建态「保存」放最右侧）。 */
+  trailingButton?: ReactNode;
   /** 加宽变体（连接器创建 / 编辑：更宽更高）。 */
   wide?: boolean;
+  /** 主提交按钮用朴素（cf-test）样式而非主色按钮（如连接器创建态「接入」与「测试连接」风格一致）。 */
+  plainSubmit?: boolean;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -78,9 +84,14 @@ export default function MarketCreateDialog({
             </button>
           )}
           {extraButton}
-          <button className={styles.cdPrimary} disabled={!canSubmit || busy} onClick={onSubmit}>
+          <button
+            className={plainSubmit ? styles.cfTest : styles.cdPrimary}
+            disabled={!canSubmit || busy}
+            onClick={onSubmit}
+          >
             {busy ? "提交中…" : submitLabel}
           </button>
+          {trailingButton}
         </div>
       </div>
     </Overlay>

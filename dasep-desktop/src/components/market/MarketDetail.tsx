@@ -208,17 +208,14 @@ export default function MarketDetail({
               <span>版本</span>
               <b>{version || "—"}</b>
             </div>
-            {/* 评分不展示（连接器）：rate 为 P0 写死的假数据，不在连接器详情露出。 */}
-            {!isConn && (
+            {/* 评分/安装数均为 P0 写死的假数据（rate 固定 5.0、技能/提示词 installs 固定 0），不展示。
+                仅连接器「接入」数为真实实例计数，保留。 */}
+            {isConn && (
               <div className={styles.dlCell}>
-                <span>评分</span>
-                <b className={styles.dlRate}>★ {item.rate}</b>
+                <span>接入</span>
+                <b>{item.installs} 次接入</b>
               </div>
             )}
-            <div className={styles.dlCell}>
-              <span>{isConn ? "接入" : "安装"}</span>
-              <b>{item.installs} {isConn ? "次接入" : "次安装"}</b>
-            </div>
           </div>
 
           {sections}

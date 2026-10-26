@@ -42,7 +42,8 @@ export default function ConnectorCard({
       <div className={styles.hd}>
         <div className={`${styles.ic} ${styles.icConn}`}>{MARKET_ICONS[item.icon]}</div>
         <div className={styles.hdMain}>
-          <div className={styles.name}>{item.name}</div>
+          {/* 恰好一个实例时显示实例名（与编辑弹窗「服务器名称」一致，避免「卡片叫 A、编辑里叫 B」的错位）。 */}
+          <div className={styles.name}>{item.instanceName ?? item.name}</div>
           <div className={styles.meta}>{item.meta}</div>
         </div>
       </div>

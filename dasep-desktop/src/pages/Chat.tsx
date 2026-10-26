@@ -29,7 +29,7 @@ import {
 // 「引用提问」落进输入框的是 `#表单名`：先把「标题 → 引用元数据」登记表预热好（与 `#` 弹层同一个 loader），
 // 否则标签画不出来、发送时也不会编码成 `<mcp>`。
 import { ensureFormRefs } from "../hooks/useBusinessForms";
-import SessionTitleBar from "../components/chat/SessionTitleBar";
+// import SessionTitleBar from "../components/chat/SessionTitleBar";
 import { useChatAttachments } from "../hooks/useChatAttachments";
 import { useMessageSelection, type SelectionMode } from "../components/chat/message-selection/useMessageSelection";
 import MessageSelectionBar from "../components/chat/message-selection/MessageSelectionBar";
@@ -556,7 +556,7 @@ export default function Chat({
       dataAttach={hasAttach}
       onAddFiles={attachments.addFiles}
     >
-      <SessionTitleBar sessionId={session.sessionId} />
+      {/* <SessionTitleBar sessionId={session.sessionId} /> */}
       {chainEnabled && (
         <div className={chat.tabs}>
           <button

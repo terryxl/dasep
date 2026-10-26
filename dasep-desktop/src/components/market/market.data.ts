@@ -41,9 +41,7 @@ export interface MarketItem {
   /** 「官方 · v1.3.0」这类元信息。 */
   meta: string;
   desc: string;
-  /** 评分（不含星号）。 */
-  rate: string;
-  /** 安装 / 接入次数（已格式化）。 */
+  /** 安装 / 接入次数（已格式化）。仅连接器为真实实例计数；技能/提示词暂无计数，UI 不展示。 */
   installs: string;
   /** marketIcons 图标键。 */
   icon: string;
@@ -53,6 +51,8 @@ export interface MarketItem {
   canRemove?: boolean;
   /** 提示词模板正文（DB 驱动条目由 promptToMarketItem 带出，详情弹窗展示用）。 */
   content?: string;
+  /** 连接器：该类型下唯一实例的显示名（卡片标题用它，与编辑弹窗里的名称保持一致）；无实例 / 多实例不填。 */
+  instanceName?: string;
 }
 
 /** 三个卡片组件共用的 props。 */
@@ -169,7 +169,6 @@ export function skillToMarketItem(rec: SkillRecord): MarketItem {
     name: rec.name,
     meta: `${source} · v${rec.version}`,
     desc: rec.description,
-    rate: "5.0",
     installs: "0",
     icon: "docdown",
     canRemove: rec.source !== "bundled",
@@ -191,7 +190,6 @@ export function promptToMarketItem(rec: PromptRecord): MarketItem {
     name: rec.name,
     meta: `${source} · v${rec.version}`,
     desc: rec.description,
-    rate: "5.0",
     installs: "0",
     icon: "sparkle",
     content: rec.content,
@@ -229,10 +227,12 @@ export function profileToMarketItem(profile: ConnectorProfile, instances: readon
     kind: "conn",
     source,
     state,
+    // 卡片标题：恰好一个实例时直接显示实例名（与「编辑连接器」弹窗里的名称一致）；
+    // 无实例 / 多实例显示类型名，多实例在 meta 里标注数量。
     name: profile.name,
-    meta: `${source} · v${profile.version}`,
+    instanceName: mine.length === 1 ? mine[0].name : undefined,
+    meta: mine.length > 1 ? `${source} · v${profile.version} · ${mine.length} 个实例` : `${source} · v${profile.version}`,
     desc: profile.description,
-    rate: "5.0",
     installs: mine.length > 0 ? String(mine.length) : "0",
     icon: profile.icon ?? "plug",
   };

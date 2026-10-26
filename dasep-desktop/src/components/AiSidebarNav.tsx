@@ -50,7 +50,6 @@ export default function AiSidebarNav({
 
   return (
     <>
-      <div className={shell.navSep} />
       {/* 首页：点击行为由 App 按 builtin.startPage 决定（可配成跳某 workspace）。 */}
       {!excludes.includes(ENTRY_HOME) && (
         <div

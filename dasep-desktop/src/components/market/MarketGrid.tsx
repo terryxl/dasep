@@ -54,7 +54,11 @@ export default function MarketGrid({
           : source === "pending"
             ? item.pending === true
             : item.source === source;
-    const okKw = kw === "" || item.name.toLowerCase().includes(kw);
+    const okKw =
+      kw === "" ||
+      item.name.toLowerCase().includes(kw) ||
+      (item.desc ?? "").toLowerCase().includes(kw) ||
+      (item.meta ?? "").toLowerCase().includes(kw);
     return okTab && okSrc && okKw;
   });
 

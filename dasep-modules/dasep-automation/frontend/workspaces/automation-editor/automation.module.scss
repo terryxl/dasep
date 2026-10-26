@@ -365,7 +365,8 @@
   max-height: min(680px, 90vh);
   display: flex;
   flex-direction: column;
-  background: var(--card);
+  // 创建/编辑弹层背景与「自动化首页」一致（首页 .au-page 无背景、继承页面 --bg）。
+  background: var(--bg);
   color: var(--text);
   border: 1px solid var(--white-18);
   border-radius: 14px;

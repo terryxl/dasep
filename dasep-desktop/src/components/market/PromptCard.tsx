@@ -37,8 +37,6 @@ export default function PromptCard({
       </div>
       <div className={styles.ds}>{item.desc}</div>
       <div className={styles.ft}>
-        <span className={styles.rate}>★ {item.rate}</span>
-        <span className={styles.installs}>{item.installs} 次安装</span>
         {installed ? (
           <span className={`${styles.st} ${enabled === false ? styles.stOff : styles.stOk}`}>
             {enabled === false ? "已停用" : "启用中"}

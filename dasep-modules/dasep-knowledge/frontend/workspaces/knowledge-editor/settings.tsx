@@ -37,9 +37,9 @@ interface SourceCfg {
 const DEFAULT_SOURCE: SourceCfg = { enabled: false, dir: "", intervalSeconds: 3600 };
 /** 间隔选项（秒）：分钟级 + 小时级。 */
 const INTERVALS = [
-  { s: 600, label: "10 分钟" },
-  { s: 1200, label: "20 分钟" },
-  { s: 2400, label: "40 分钟" },
+  // { s: 600, label: "10 分钟" },
+  // { s: 1200, label: "20 分钟" },
+  // { s: 2400, label: "40 分钟" },
   { s: 3600, label: "1 小时" },
   { s: 7200, label: "2 小时" },
   { s: 14400, label: "4 小时" },
@@ -47,6 +47,8 @@ const INTERVALS = [
   { s: 43200, label: "12 小时" },
   { s: 86400, label: "24 小时" },
 ];
+/** 定时批量摄取（dirScan）专用：最小 1 小时（外部目录大批量扫描，分钟级无意义）。 */
+const INTERVALS_DIRSCAN = INTERVALS.filter((it) => it.s >= 3600);
 
 /** 两个 tab（配色沿用模型页：企业蓝 / 个人紫）。 */
 const TABS = [
@@ -285,8 +287,12 @@ export default function KnowledgeSettings() {
             {dirLabel}
           </button>
         </Row>,
-        <Row key="int" label="时间间隔" desc="定时扫描目录的间隔">
-          <Select value={String(s.intervalSeconds)} onChange={(v) => applySeconds("dirscan", Number(v))} />
+        <Row key="int" label="时间间隔" desc="定时扫描目录的间隔（最小 1 小时）">
+          <Select
+            value={String(s.intervalSeconds)}
+            onChange={(v) => applySeconds("dirscan", Number(v))}
+            options={INTERVALS_DIRSCAN}
+          />
         </Row>,
       );
     }

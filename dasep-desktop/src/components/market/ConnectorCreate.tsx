@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ConnectorInstance, ConnectorInstanceConfig, ConnectorProfile } from "@dasep-ai/common";
 import MarketCreateDialog from "./MarketCreateDialog";
 import Segmented from "../setting/Segmented";
@@ -6,6 +6,15 @@ import type { CreatedConn } from "./market.data";
 import styles from "../../styles/market.module.scss";
 
 const SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** 由显示名派生合法 MCP namespace（serverName）：ASCII 合规直接用；含中文 / 特殊字符则清理，
+ *  清理后仍为空则回退到 `<profileCode>-<4位随机>`。显示名（中文等）与 namespace（DSH 规则）解耦。 */
+const deriveServerName = (raw: string, profileCode: string): string => {
+  const v = raw.trim();
+  if (SERVER_NAME_RE.test(v)) return v.slice(0, 32);
+  const cleaned = v.replace(/[^A-Za-z0-9_-]/g, "");
+  return (cleaned.length > 0 ? cleaned : `${profileCode}-${Math.random().toString(36).slice(2, 6)}`).slice(0, 32);
+};
 
 /** 「＋ 新加」自定义连接器挂靠的 profile（宿主 SEED_PROFILES 预置；宿主校验 profileCode 必须存在）。 */
 const CUSTOM_PROFILE_CODE = "custom";
@@ -73,6 +82,7 @@ export default function ConnectorCreate({
   editValue,
   onSubmit,
   onUpdate,
+  onSave,
   onTest,
   onClose,
 }: {
@@ -82,8 +92,10 @@ export default function ConnectorCreate({
   initialProfileCode?: string;
   /** 编辑态：传入已存在的实例（预填并走 /update）；缺省为创建态。 */
   editValue?: ConnectorInstance;
-  /** 创建态提交：走 dasep-connectors/create。 */
+  /** 创建态提交（接入）：走 dasep-connectors/create（落库 + 真探测 + 启用）。 */
   onSubmit?: (value: CreatedConn) => Promise<void>;
+  /** 创建态「保存」：仅落库（state=created，不探测、不自动连接），与 onSubmit 的「接入」区分。 */
+  onSave?: (value: CreatedConn) => Promise<void>;
   /** 编辑态提交：走 dasep-connectors/update。 */
   onUpdate?: (value: { serverName: string; name: string; transport: "stdio" | "streamable-http"; config: ConnectorInstanceConfig }) => Promise<void>;
   /** 测试连接：走 dasep-connectors/test，返回 { ok, message }。 */
@@ -170,11 +182,42 @@ export default function ConnectorCreate({
     );
   };
   const buildTemplate = (): string => templateFor(isHttp ? "http" : "stdio");
-  /** 字段 tab 任一输入变化 → 同步重生成 JSON 文本（保持 JSON 与下拉框、字段输入一致）。 */
-  const syncJsonFromFields = () => setJsonText(buildTemplate());
+  /** 字段 tab 任一输入变化 → 自动重生成 JSON 文本（保持 JSON 与下拉框、字段输入一致）。
+   *  用 useEffect 依赖最新 state，避免 onChange 内闭包旧值导致 JSON 不随字段更新（见需求反馈）。 */
+  useEffect(() => {
+    if (mode === "fields") setJsonText(buildTemplate());
+  }, [command, argsRows, envRows, url, headerRows, transportSel, mode]);
+
+  /** 由解析后的 JSON 回填字段（JSON tab → 字段 tab 双向联动）。仅在 JSON 合法时调用。 */
+  const applyParsedToFields = (p: ParsedJson) => {
+    setTransportSel(p.transport === "streamable-http" ? "http" : "stdio");
+    const cfg = p.config ?? {};
+    if (p.transport === "streamable-http") {
+      setUrl(typeof cfg.url === "string" ? cfg.url : "");
+      setHeaderRows(
+        cfg.headers !== undefined && typeof cfg.headers === "object" && cfg.headers !== null
+          ? Object.entries(cfg.headers as Record<string, string>).map(([k, v]) => ({ k, v }))
+          : [],
+      );
+    } else {
+      setCommand(typeof cfg.command === "string" ? cfg.command : "");
+      setArgsRows(Array.isArray(cfg.args) ? (cfg.args as unknown[]).map(String) : []);
+      setEnvRows(
+        cfg.env !== undefined && typeof cfg.env === "object" && cfg.env !== null
+          ? Object.entries(cfg.env as Record<string, string>).map(([k, v]) => ({ k, v }))
+          : [],
+      );
+    }
+  };
 
   const switchMode = (m: InputMode) => {
-    if (m === "json" && jsonText.trim() === "") setJsonText(buildTemplate());
+    if (m === "json") {
+      // 进入 JSON：若为空则按当前字段生成模板
+      if (jsonText.trim() === "") setJsonText(buildTemplate());
+    } else {
+      // 进入字段：若 JSON 合法则回填字段（双向联动）
+      if (parsedJson.ok && parsedJson.config !== undefined) applyParsedToFields(parsedJson);
+    }
     setMode(m);
   };
 
@@ -246,9 +289,9 @@ export default function ConnectorCreate({
   };
 
   // 创建态：输入值即 serverName，须过 MCP namespace 规则；编辑态：输入值只是实例名（非空即可）。
-  const serverNameValid = isEdit
-    ? nameDraft.trim() !== ""
-    : nameDraft.trim() !== "" && SERVER_NAME_RE.test(nameDraft.trim());
+  // 创建态：本字段即「显示名」，允许中文等任意字符（中文会被自动派生为合法 MCP namespace）；
+  // 仅校验非空。编辑态 serverName 固定（不可改），此处 nameDraft 仅作展示名。
+  const serverNameValid = nameDraft.trim() !== "";
   const canSubmit =
     serverNameValid &&
     !submitting &&
@@ -264,8 +307,8 @@ export default function ConnectorCreate({
   const submit = async () => {
     const payload = buildPayload();
     if (payload === null || submitting) return;
-    if (!isEdit && !serverNameValid) {
-      setError("服务器名称不合法（[A-Za-z0-9_-]，1–32 字符）");
+    if (!serverNameValid) {
+      setError("请输入名称（1–64 字符）");
       return;
     }
     setSubmitting(true);
@@ -281,7 +324,42 @@ export default function ConnectorCreate({
       } else if (onSubmit !== undefined) {
         await onSubmit({
           profileCode,
-          serverName: nameDraft.trim(),
+          // serverName：由显示名派生的合法 MCP namespace（中文等自动清理 / 回退）；
+          // name：用户输入的显示名（可含中文，卡片 / 实例列表以它展示）。
+          serverName: deriveServerName(nameDraft, profileCode),
+          name: nameDraft.trim(),
+          transport: payload.transport,
+          config: payload.config,
+        });
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setSubmitting(false);
+    }
+  };
+
+  /** 仅保存（不接入）：创建态走 onSave（落库、不探测、不自动连接）；编辑态走 onUpdate。 */
+  const save = async () => {
+    const payload = buildPayload();
+    if (payload === null || submitting) return;
+    if (!serverNameValid) {
+      setError("请输入名称（1–64 字符）");
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      if (isEdit && onUpdate !== undefined) {
+        await onUpdate({
+          serverName: editValue!.serverName,
+          name: nameDraft.trim(),
+          transport: payload.transport,
+          config: payload.config as ConnectorInstanceConfig,
+        });
+      } else if (onSave !== undefined) {
+        await onSave({
+          profileCode,
+          serverName: deriveServerName(nameDraft, profileCode),
           name: nameDraft.trim(),
           transport: payload.transport,
           config: payload.config,
@@ -310,13 +388,15 @@ export default function ConnectorCreate({
     }
   };
 
-  const transportInvalid = !isEdit && nameDraft.trim() !== "" && !serverNameValid;
+  // 名称即显示名，不再做 namespace 强校验（serverName 由 deriveServerName 派生，保证合法），该错误分支移除。
+  const transportInvalid = false;
 
   return (
     <MarketCreateDialog
       title={isEdit ? "编辑连接器" : (profile?.name ? `配置「${profile.name}」连接` : "配置连接器")}
       color="#22d3ee"
       submitLabel={isEdit ? "保存" : "接入"}
+      plainSubmit
       canSubmit={canSubmit}
       busy={submitting}
       error={error}
@@ -336,24 +416,33 @@ export default function ConnectorCreate({
           </button>
         ) : undefined
       }
+      trailingButton={
+        !isEdit && onSave !== undefined ? (
+          <button
+            type="button"
+            className={styles.cfTest}
+            disabled={!canSubmit || submitting}
+            onClick={() => void save()}
+          >
+            {submitting ? "保存中…" : "保存"}
+          </button>
+        ) : undefined
+      }
     >
       {!isEdit && <p className={styles.cfHint}>自定义连接器仅支持在本机电脑中使用</p>}
 
       <div className={styles.cfOneRow}>
-        {/* 编辑态：serverName（MCP namespace）不可改（update 以它为键），输入框改的是实例展示名。 */}
-        <span className={styles.cfLabel}>{isEdit ? "实例名称 *" : "服务器名称 *"}</span>
+        {/* 名称统一「服务器名称」（显示名，可中文）：编辑态仅改展示名，MCP namespace 创建时已定、
+            不可改但不再展示 chip（与创建态弹窗保持完全一致，避免两套观感）。 */}
+        <span className={styles.cfLabel}>服务器名称 *</span>
         <input
           className={styles.cfInput}
+          style={{ flex: "0 0 50%" }}
           value={nameDraft}
-          placeholder={isEdit ? "实例显示名称" : "请输入"}
+          placeholder={isEdit ? "实例显示名称" : "请输入（支持中文）"}
           onChange={(e) => setNameDraft(e.target.value)}
         />
-        {isEdit && (
-          <span className={styles.cfLabel} title="MCP namespace，创建后不可更改">
-            <code className={styles.dlCode}>mcp__{editValue!.serverName}__*</code>
-          </span>
-        )}
-        <span className={styles.cfLabel}>传输类型</span>
+        <span className={styles.cfLabel} style={{ marginLeft: 16 }}>传输类型</span>
         <Segmented
           options={["STDIO", "HTTP"]}
           value={transportSel === "http" ? "HTTP" : "STDIO"}
@@ -398,7 +487,6 @@ export default function ConnectorCreate({
               placeholder="https://mcp.example.com/mcp"
               onChange={(e) => {
                 setUrl(e.target.value);
-                syncJsonFromFields();
               }}
             />
             <div className={styles.cfHead}>
@@ -408,8 +496,7 @@ export default function ConnectorCreate({
                 className={styles.cfAddInline}
                 onClick={() => {
                   setHeaderRows((rows) => [...rows, emptyKv()]);
-                  syncJsonFromFields();
-                }}
+                  }}
               >
                 ＋ 添加
               </button>
@@ -422,8 +509,7 @@ export default function ConnectorCreate({
                   value={r.k}
                   onChange={(e) => {
                     setHeaderRows((rows) => rows.map((x, j) => (j === i ? { ...x, k: e.target.value } : x)));
-                    syncJsonFromFields();
-                  }}
+                      }}
                 />
                 <input
                   className={styles.cfInput}
@@ -431,8 +517,7 @@ export default function ConnectorCreate({
                   value={r.v}
                   onChange={(e) => {
                     setHeaderRows((rows) => rows.map((x, j) => (j === i ? { ...x, v: e.target.value } : x)));
-                    syncJsonFromFields();
-                  }}
+                      }}
                 />
                 <button
                   type="button"
@@ -440,8 +525,7 @@ export default function ConnectorCreate({
                   title="删除"
                   onClick={() => {
                     setHeaderRows((rows) => rows.filter((_, j) => j !== i));
-                    syncJsonFromFields();
-                  }}
+                      }}
                 >
                   ✕
                 </button>
@@ -457,7 +541,6 @@ export default function ConnectorCreate({
               placeholder="请输入命令，如 python、node 或 ./script.sh"
               onChange={(e) => {
                 setCommand(e.target.value);
-                syncJsonFromFields();
               }}
             />
             <div className={styles.cfHead}>
@@ -467,8 +550,7 @@ export default function ConnectorCreate({
                 className={styles.cfAddInline}
                 onClick={() => {
                   setArgsRows((rows) => [...rows, ""]);
-                  syncJsonFromFields();
-                }}
+                  }}
               >
                 ＋ 添加
               </button>
@@ -481,8 +563,7 @@ export default function ConnectorCreate({
                   value={a}
                   onChange={(e) => {
                     setArgsRows((rows) => rows.map((x, j) => (j === i ? e.target.value : x)));
-                    syncJsonFromFields();
-                  }}
+                      }}
                 />
                 <button
                   type="button"
@@ -490,8 +571,7 @@ export default function ConnectorCreate({
                   title="删除"
                   onClick={() => {
                     setArgsRows((rows) => rows.filter((_, j) => j !== i));
-                    syncJsonFromFields();
-                  }}
+                      }}
                 >
                   ✕
                 </button>
@@ -504,8 +584,7 @@ export default function ConnectorCreate({
                 className={styles.cfAddInline}
                 onClick={() => {
                   setEnvRows((rows) => [...rows, emptyKv()]);
-                  syncJsonFromFields();
-                }}
+                  }}
               >
                 ＋ 添加
               </button>
@@ -518,8 +597,7 @@ export default function ConnectorCreate({
                   value={r.k}
                   onChange={(e) => {
                     setEnvRows((rows) => rows.map((x, j) => (j === i ? { ...x, k: e.target.value } : x)));
-                    syncJsonFromFields();
-                  }}
+                      }}
                 />
                 <input
                   className={styles.cfInput}
@@ -527,8 +605,7 @@ export default function ConnectorCreate({
                   value={r.v}
                   onChange={(e) => {
                     setEnvRows((rows) => rows.map((x, j) => (j === i ? { ...x, v: e.target.value } : x)));
-                    syncJsonFromFields();
-                  }}
+                      }}
                 />
                 <button
                   type="button"
@@ -536,8 +613,7 @@ export default function ConnectorCreate({
                   title="删除"
                   onClick={() => {
                     setEnvRows((rows) => rows.filter((_, j) => j !== i));
-                    syncJsonFromFields();
-                  }}
+                      }}
                 >
                   ✕
                 </button>
