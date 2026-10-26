@@ -1,0 +1,175 @@
+/**
+ * 分析记录页样式：紧凑视频卡片（上封面 / 右下角时长角标 / 悬停右上角删除 / 下方标题+时间）。
+ * 全部跟随宿主主题令牌（--work-bg/--text/--text-2/--line/--brand），与页面背景保持一致；
+ * 页面骨架（hero / tabs / 错误 / 空态）沿用 Materials.module.scss。
+ */
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.card {
+  position: relative;
+  overflow: hidden;
+  background: var(--work-bg, #1a1a1a);
+  border: 1px solid var(--line, #232a38);
+  border-radius: 12px;
+  cursor: pointer;
+  transition: box-shadow 0.16s ease, transform 0.16s ease, border-color 0.16s ease;
+}
+
+.card:hover {
+  border-color: color-mix(in srgb, var(--brand, #6a5cff) 45%, transparent);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.18);
+  transform: translateY(-2px);
+}
+
+.coverWrap {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: color-mix(in srgb, var(--text, #e8ecf4) 5%, transparent);
+}
+
+.cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.coverPlaceholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2, #a9b2c4);
+}
+
+/* 封面右下角时长角标 */
+.duration {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 右上角删除：悬停显示 */
+.delete {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  border: 1px solid var(--line, #232a38);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--work-bg, #1a1a1a) 88%, transparent);
+  color: #ff6b70;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease, border-color 0.14s ease;
+  backdrop-filter: blur(4px);
+}
+
+.card:hover .delete {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.delete:hover {
+  border-color: #ff6b70;
+}
+
+/* 删除二次确认浮层 */
+.confirm {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border: 1px solid var(--line, #232a38);
+  border-radius: 9px;
+  background: var(--work-bg, #1a1a1a);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  font-size: 11px;
+  color: var(--text, #e8ecf4);
+}
+
+.confirmBtns {
+  display: flex;
+  gap: 5px;
+}
+
+.confirmBtns button {
+  flex: 1;
+  padding: 2px 0;
+  border-radius: 5px;
+  font-size: 11px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.confirmYes {
+  background: #e5484d;
+  color: #fff;
+}
+
+.confirmYes:hover {
+  background: #d63b40;
+}
+
+.confirmNo {
+  background: color-mix(in srgb, var(--text, #e8ecf4) 8%, transparent);
+  color: var(--text-2, #a9b2c4);
+  border-color: var(--line, #232a38) !important;
+}
+
+.confirmNo:hover {
+  background: color-mix(in srgb, var(--text, #e8ecf4) 12%, transparent);
+}
+
+.cardBody {
+  padding: 8px 10px 10px;
+}
+
+.cardTitle {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text, #e8ecf4);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+}
+
+.cardMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--text-2, #a9b2c4);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.metaItem {
+  flex: none;
+}

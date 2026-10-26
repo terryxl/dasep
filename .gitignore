@@ -9,9 +9,6 @@ dasep-plugins/*/*/dist/
 */dist/
 dasep-common/dist/
 dasep-storage/dist/
-**/video-image/
-**/video-local/
-video-hub/
 
 # src 内的编译产物（防御性忽略：产物应只落在 dist/，src 只放 .ts 源码）
 **/src/**/*.js

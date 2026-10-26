@@ -3,7 +3,6 @@ import { Overlay, ICONS, useWorkspace } from "@dasep-ai/component";
 import FrequencyField from "./FrequencyField";
 import ValidityField from "./ValidityField";
 import WorkspaceField from "./WorkspaceField";
-import { useAutomationRpc } from "../services/automation.rpc";
 import {
   DEFAULT_FREQUENCY,
   DEFAULT_VALIDITY,
@@ -34,7 +33,6 @@ export default function AutomationEditDialog({
 }) {
   // 创建工作空间默认落「设置·通用」的默认工作空间；编辑沿用原值
   const { defaultPath } = useWorkspace();
-  const rpc = useAutomationRpc();
 
   const [name, setName] = useState(initial?.name ?? "");
   const [prompt, setPrompt] = useState(initial?.prompt ?? "");

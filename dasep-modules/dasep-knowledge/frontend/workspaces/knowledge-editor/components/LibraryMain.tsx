@@ -39,6 +39,7 @@ export default function LibraryMain({
   onUpload,
   uploading,
   onRefresh,
+  onDropFiles,
 }: {
   active: LibActive;
   search: string;

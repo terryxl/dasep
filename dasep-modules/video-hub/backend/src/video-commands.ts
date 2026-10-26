@@ -8,6 +8,7 @@
  */
 import type { CommandDescriptor, CommandResult } from '@dasep-ai/common'
 import { callSidecar, type SidecarResult } from './sidecar.js'
+import { workDirFor } from './workdir.js'
 
 const GROUP = 'DASEP'
 const PLUGIN = 'video-hub'
@@ -32,7 +33,9 @@ export function videoCommands(): CommandDescriptor[] {
       mode: 'action',
       execute: async (_ctx, args) => {
         if (!args) return { ok: false, message: '缺少视频地址，用法：/视频下载 <视频地址 URL>' }
-        return actionResult(await callSidecar('extract', { url: args.trim() }))
+        // outDir 走公共工作目录四级链（设置·默认工作空间 → manifest workplace → 安装根），
+        // 与 RPC 路径一致，避免产物落到程序目录。
+        return actionResult(await callSidecar('extract', { url: args.trim(), outDir: workDirFor('extract') }))
       },
     },
     {
@@ -45,7 +48,7 @@ export function videoCommands(): CommandDescriptor[] {
       mode: 'action',
       execute: async (_ctx, args) => {
         if (!args) return { ok: false, message: '缺少视频地址，用法：/视频信息 <视频地址 URL>' }
-        return actionResult(await callSidecar('meta', { url: args.trim() }))
+        return actionResult(await callSidecar('meta', { url: args.trim(), outDir: workDirFor('meta') }))
       },
     },
     {

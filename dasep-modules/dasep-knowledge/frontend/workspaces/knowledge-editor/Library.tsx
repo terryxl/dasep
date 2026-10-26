@@ -60,7 +60,9 @@ export default function Library() {
   /** 手动上传：选本地文件 → 复制进 local/ + 摄取 → 刷新。 */
   const onUpload = async (): Promise<void> => {
     if (uploading) return;
-    const paths = await getWorkspaceHost().pickFilesPaths();
+    const host = getWorkspaceHost();
+    if (!host || !host.pickFilesPaths) return;
+    const paths = await host.pickFilesPaths();
     if (!paths || paths.length === 0) return;
     setUploading(true);
     try {
@@ -114,6 +116,7 @@ export default function Library() {
         onCreate={lib.create}
         onRename={lib.rename}
         onRemove={lib.remove}
+        onUpload={onUpload}
       />
       <LibraryMain
         active={active}

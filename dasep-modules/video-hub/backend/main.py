@@ -68,20 +68,67 @@ def _slug(url: str) -> str:
     return f"{host}_{hashlib.sha1(url.encode('utf-8')).hexdigest()[:10]}"
 
 
+def _manifest_workplace() -> str:
+    """读 plugin.manifest.yml 顶层 workplace（③）；未设置返回空串。"""
+    mf = MODULE_ROOT / "plugin.manifest.yml"
+    try:
+        for line in mf.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("workplace:"):
+                v = line.split(":", 1)[1].strip().strip('"').strip("'")
+                return v
+    except OSError:
+        pass
+    return ""
+
+
+def _default_workspace_path() -> str:
+    """读「设置·默认工作空间」（②）：~/.dasep/dasep-desktop/config.yml 的 defaultWorkspace.path。"""
+    cfg = pathlib.Path.home() / ".dasep" / "dasep-desktop" / "config.yml"
+    try:
+        raw = cfg.read_text(encoding="utf-8")
+        m = re.search(r"^\s*defaultWorkspace\s*:\s*\n((?:[ \t].*\n?)*)", raw, re.M)
+        if not m:
+            return ""
+        p = re.search(r"^\s*path\s*:\s*(.*)$", m.group(1), re.M)
+        if not p:
+            return ""
+        return p.group(1).strip().strip('"').strip("'")
+    except OSError:
+        return ""
+
+
+def _work_root() -> pathlib.Path:
+    """工作目录根（与 node 侧 resolveWorkDir 四级链对齐，作为缺省兜底）：
+    ① args.outDir 已含根（node 正常必传，见 _pick_out_dir）
+    ② 设置·默认工作空间 → <设置目录>/video-hub
+    ③ plugin.manifest.yml 顶层 workplace
+    ④ 程序安装根 → <安装根>/video-hub
+    """
+    default = _default_workspace_path()
+    if default:
+        return pathlib.Path(default) / "video-hub"
+    workplace = _manifest_workplace()
+    if workplace:
+        return pathlib.Path(workplace)
+    return MODULE_ROOT.parents[1] / "video-hub"
+
+
 def _pick_out_dir(method: str, args: dict) -> str:
-    """产物目录：<video-hub>/<cmd>/<slug>（每 URL 独立子目录，含落盘的 result.json）。"""
+    """产物目录：<工作根>/<cmd>/<slug>（每 URL 独立子目录，含落盘的 result.json）。
+    node 层正常必传 outDir（= 工作根/<cmd>，已按四级链解析）；此处兜底同样遵守链路。"""
     base = args.get("outDir")
-    root = pathlib.Path(base) if base else MODULE_ROOT / _METHOD_DIR.get(method, method)
+    root = pathlib.Path(base) if base else _work_root() / _METHOD_DIR.get(method, method)
     slug = _slug(args.get("url") or "")
     return str(root / slug)
 
 
 def _pick_local_out_dir(args: dict) -> str:
-    """本地视频产物目录：<video-hub>/video-local/<文件名>_<路径hash8>。"""
+    """本地视频产物目录：<工作根>/video-local/<文件名>_<路径hash8>。"""
     path = (args.get("path") or "").strip()
     name = re.sub(r"\W+", "_", pathlib.Path(path).stem) if path else "local"
     h = hashlib.sha1(path.encode("utf-8")).hexdigest()[:8] if path else "x"
-    base = args.get("outDir") or str(MODULE_ROOT / "video-local")
+    base = args.get("outDir") or str(_work_root() / "video-local")
     return str(pathlib.Path(base) / f"{name}_{h}")
 
 

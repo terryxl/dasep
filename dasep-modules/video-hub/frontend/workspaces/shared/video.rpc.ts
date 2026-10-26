@@ -15,6 +15,8 @@ const M = {
   image: `${VIDEO_CHANNEL}/video/image`,
   list: `${VIDEO_CHANNEL}/video/list`,
   get: `${VIDEO_CHANNEL}/video/get`,
+  cover: `${VIDEO_CHANNEL}/video/cover`,
+  del: `${VIDEO_CHANNEL}/video/delete`,
 } as const
 
 /** sidecar 结果信封（与 backend SidecarResult 对齐）。 */
@@ -32,6 +34,10 @@ export interface VideoHistoryEntry {
   title: string
   platform: string
   createdAt: number
+  /** 是否有封面/截图（cover.png 或 shot.png）。 */
+  cover: boolean
+  /** 视频时长（ms），0 表示未知。 */
+  duration: number
 }
 
 /** video-hub RPC hook：singleton 调用器，暴露方法组。 */
@@ -44,8 +50,10 @@ export function useVideoRpc() {
       local: (path: string, opts?: { model?: string; language?: string }) =>
         rpc.call<VideoResult>(M.local, { args: { path, ...(opts ?? {}) } }),
       image: (paths: string[]) => rpc.call<VideoResult>(M.image, { args: { paths } }),
-      list: (kind: 'extract' | 'meta' | 'local' | 'image') => rpc.call<VideoHistoryEntry[]>(M.list, { args: { kind } }),
+      list: (kind: 'all' | 'extract' | 'meta' | 'local' | 'image') => rpc.call<VideoHistoryEntry[]>(M.list, { args: { kind } }),
       get: (dir: string) => rpc.call<VideoResult>(M.get, { args: { dir } }),
+      cover: (dir: string) => rpc.call<VideoResult>(M.cover, { args: { dir } }),
+      del: (dir: string) => rpc.call<VideoResult>(M.del, { args: { dir } }),
     }),
     [rpc],
   )

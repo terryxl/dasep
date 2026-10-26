@@ -85,10 +85,10 @@ function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
 }
 
 /** 窄下拉（.selectSm）。 */
-function Select({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function Select({ value, onChange, options = INTERVALS }: { value: string; onChange: (v: string) => void; options?: { s: number; label: string }[] }) {
   return (
     <select className={styles.selectSm} value={value} onChange={(e) => onChange(e.target.value)}>
-      {INTERVALS.map((it) => (
+      {options.map((it) => (
         <option key={it.s} value={String(it.s)}>
           {it.label}
         </option>

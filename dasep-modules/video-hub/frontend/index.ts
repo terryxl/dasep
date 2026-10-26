@@ -16,6 +16,15 @@ export default defineBundle({
       module: 'video-hub',
       load: () => import('./workspaces/hub-materials'),
     })
+    // 「分析记录」独立页：壳按 view.module 绑定到同 module 的第一个 workspace，
+    // 故用独立 module 键 video-hub-history，让左侧「分析记录」菜单打开本页而非素材库主页。
+    ctx.registerWorkspace({
+      id: 'hub.history',
+      caption: '分析记录',
+      module: 'video-hub-history',
+      load: () => import('./workspaces/hub-history'),
+    })
     ctx.registerView({ id: 'hub.menu', title: '内容素材库', position: 'left', module: 'video-hub' })
+    ctx.registerView({ id: 'hub.history.menu', title: '分析记录', position: 'left', module: 'video-hub-history' })
   },
 })

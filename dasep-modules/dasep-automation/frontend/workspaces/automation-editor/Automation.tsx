@@ -140,7 +140,7 @@ export default function Automation() {
   ) => {
     const { frequencyTouched, validityTouched } = meta;
     const editing = dialog?.item;
-    const promptChanged = editing !== null && editing.prompt !== form.prompt;
+    const promptChanged = editing != null && editing.prompt !== form.prompt;
     const patch = {
       name: form.name,
       prompt: form.prompt,
@@ -163,27 +163,27 @@ export default function Automation() {
         setDialog(null);
         if (promptChanged) {
           flashMsg("已保存，正在重新生成执行频率…", "ok");
-          void backfillAndEnable(fresh.id, form.prompt, meta, "执行频率已更新，任务执行中");
+          void backfillAndEnable(fresh.automationId, form.prompt, meta, "执行频率已更新，任务执行中");
         } else if (fresh?.enabled) {
           // 只改频率：先停止再重启，让新频率立即生效
           try {
-            await rpc.setEnabled({ automationId: fresh.id, enabled: false, expectedRevision: fresh.revision ?? 0 });
-            const afterStop = await rpc.get(fresh.id);
+            await rpc.setEnabled({ automationId: fresh.automationId, enabled: false, expectedRevision: fresh.revision ?? 0 });
+            const afterStop = await rpc.get(fresh.automationId);
             await rpc.setEnabled({
-              automationId: fresh.id,
+              automationId: fresh.automationId,
               enabled: true,
               expectedRevision: afterStop?.revision ?? 0,
             });
-            const afterStart = await rpc.get(fresh.id);
+            const afterStart = await rpc.get(fresh.automationId);
             if (afterStart) {
-              setItems((prev) => prev.map((it) => (it.id === fresh.id ? wireToItem(afterStart) : it)));
+              setItems((prev) => prev.map((it) => (it.id === fresh.automationId ? wireToItem(afterStart) : it)));
             }
             flashMsg("已保存，任务已按新频率重启", "ok");
           } catch (err) {
             log.error("保存后重启任务失败（保持停止）", {
               op: "restart",
               where: "pages/automation/Automation.tsx#save",
-              id: fresh.id,
+              id: fresh.automationId,
               error: err instanceof Error ? err.message : String(err),
             });
             flashMsg(`保存成功，但任务重启失败：${err instanceof Error ? err.message : String(err)}`);
@@ -202,7 +202,7 @@ export default function Automation() {
         setDialog(null);
         if (!frequencyTouched || !validityTouched) {
           flashMsg("已创建，正在生成执行频率…", "ok");
-          void backfillAndEnable(created.id, form.prompt, meta, "执行频率已生成，任务执行中");
+          void backfillAndEnable(created.automationId, form.prompt, meta, "执行频率已生成，任务执行中");
         } else {
           flashMsg("已创建，执行中", "ok");
         }
