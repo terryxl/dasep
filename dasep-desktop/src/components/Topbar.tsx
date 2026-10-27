@@ -1,6 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { pendingApprovals } from "../../data/home";
 import { useTaskCenter } from "../store/taskCenterStore.ts";
 import { ICONS, IconMenu } from "@dasep-ai/component"
 import { shell } from "@dasep-ai/component"
@@ -8,6 +7,9 @@ import { getFrontendConfig } from "../engine/frontendConfig";
 
 /** 任务中心弹层：点开才加载（弹层 + 面板都不进首屏 chunk）。 */
 const TaskCenterPopover = lazy(() => import("./TaskCenterPopover.tsx"));
+
+// 顶部右侧「任务中心」入口：暂隐藏（保留全部逻辑与组件，后续置 true 即可恢复）。
+const SHOW_TASK_CENTER = false;
 
 // ───────────────── 窗口控制（无边框壳的最小化 / 最大化 / 关闭） ─────────────────
 // 壳已 decorations:false（tauri.conf.json），原生标题条没了，这三个按钮就是唯一出口；
@@ -87,21 +89,18 @@ function TopbarNav({ businessNav }: { businessNav: { id: string; caption: string
 }
 
 /**
- * 顶部右侧：任务中心 / 待审批3 / 设置。
+ * 顶部右侧：任务中心（暂隐藏）。
  *
- * 「任务中心」2026-10-15 加在待审批胶囊**左侧**：图标青色描边（在灰底顶栏里一眼可见），
- * 徽标数字是**正在执行的任务数**（running + stopping）—— 不含等待审批，那是右边红胶囊的语义。
- * 计数直接取 `store/taskCenterStore`（侧栏卡片已在订阅、共用同一个 3s 轮询，不额外加开销）。
- * 点击弹 `TaskCenterPopover`；Sidebar 折叠卡片与移动端抽屉里都没有的入口，这里补上。
+ * 「任务中心」2026-10-15 加在待审批胶囊左侧：图标青色描边，徽标数字是正在执行的
+ *   任务数（running + stopping）；点击弹 TaskCenterPopover。
+ * 计数直接取 store/taskCenterStore（侧栏卡片已在订阅、共用同一个 3s 轮询）。
  *
- * ★ 「云端管控 · 已连接」2026-10-15 挪到侧栏品牌行右端（`components/CloudStatus.tsx`）——
- *   顶栏右端只留高频操作入口。
+ * ★ 2026-10-27：按需求移除「待审批」红胶囊与「设置」齿轮（设置入口统一到顶栏左侧
+ *   菜单 MENU_ITEMS）；「任务中心」暂不显示（SHOW_TASK_CENTER=false），逻辑与组件保留。
  */
 function TopbarStatus({
-  onOpenSettings,
   onOpenChat,
 }: {
-  onOpenSettings: (targetPage?: string) => void;
   onOpenChat: (sessionId: string) => void;
 }) {
   const [taskOpen, setTaskOpen] = useState(false);
@@ -110,11 +109,8 @@ function TopbarStatus({
 
   /** 本组件入口自声明的 name（供 dasep.modules.yml 的 builtin.excludes 配置引用）。 */
   const ENTRY_TASK_CENTER = "top-task-center";
-  const ENTRY_PENDING_APPROVAL = "top-pending-approval";
 
-  /** 右上角内置项排除（层次一：dasep.modules.yml 的 builtin.excludes）。
-   *  - top-task-center：任务中心
-   *  - top-pending-approval：待审批 */
+  /** 右上角内置项排除（层次一：dasep.modules.yml 的 builtin.excludes）。 */
   const [excludes, setExcludes] = useState<readonly string[]>([]);
   useEffect(() => {
     let on = true;
@@ -135,7 +131,8 @@ function TopbarStatus({
 
   return (
     <div className={shell.tbRight} data-tauri-drag-region>
-      {!excludes.includes(ENTRY_TASK_CENTER) ? (
+      {/* 任务中心：暂隐藏（保留全部逻辑与组件，后续将 SHOW_TASK_CENTER 置 true 即恢复入口）。 */}
+      {SHOW_TASK_CENTER && !excludes.includes(ENTRY_TASK_CENTER) ? (
         <button
           ref={taskBtnRef}
           type="button"
@@ -150,7 +147,7 @@ function TopbarStatus({
           {runningCount > 0 ? <span className={shell.dot}>{runningCount}</span> : null}
         </button>
       ) : null}
-      {taskOpen ? (
+      {SHOW_TASK_CENTER && taskOpen ? (
         <Suspense fallback={null}>
           <TaskCenterPopover
             anchorRef={taskBtnRef}
@@ -159,16 +156,6 @@ function TopbarStatus({
           />
         </Suspense>
       ) : null}
-      {!excludes.includes(ENTRY_PENDING_APPROVAL) && (
-        <div className={`${shell.stPill} ${shell.red}`} title="待审批">
-          <span className={shell.ic}>{ICONS["bell"]}</span>
-          <b>{pendingApprovals}</b>
-        </div>
-      )}
-      {/* 同 AiSidebarUser：显式空参调用，避免 MouseEvent 被当作 page 实参。 */}
-      <button className={shell.iconBtn} aria-label="设置" onClick={() => onOpenSettings()}>
-        {ICONS["gear"]}
-      </button>
       {/* 无边框壳的窗口控制（浏览器 dev 下不渲染）。 */}
       <WindowControls />
     </div>
@@ -214,7 +201,7 @@ export default function Topbar({
         <IconMenu />
       </button>
       <TopbarNav businessNav={businessNav} />
-      <TopbarStatus onOpenSettings={onOpenSettings} onOpenChat={onOpenChat} />
+      <TopbarStatus onOpenChat={onOpenChat} />
     </header>
   );
 }

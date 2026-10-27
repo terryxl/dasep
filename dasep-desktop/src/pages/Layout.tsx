@@ -45,7 +45,6 @@ export default function Layout({
   return (
     <div className={shell.layout}>
       <Sidebar
-        onOpenSettings={onOpenSettings}
         onOpenChat={onOpenChat}
         onOpenExplorer={onOpenExplorer}
         onOpenHome={onOpenHome}
@@ -67,7 +66,6 @@ export default function Layout({
       {drawerOpen && <div className={`${shell.mask} ${shell.show}`} onClick={() => setDrawerOpen(false)} />}
       <Drawer
         show={drawerOpen}
-        onOpenSettings={onOpenSettings}
         onOpenChat={onOpenChat}
         onOpenExplorer={onOpenExplorer}
         onOpenHome={onOpenHome}

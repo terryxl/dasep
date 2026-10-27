@@ -31,6 +31,15 @@
 | `DASEP_STRIP_THINKING` | `0` | 关闭 thinking 标签剥离补丁（`patch-pi-ai-replay.mjs`） |
 | `DASEP_EFFORT_FALLBACK` | `0` | 关闭 effort fallback 补丁（`patch-pi-ai-effort.mjs`） |
 
+### 代码内硬编码开关（非 process.env）
+
+> 下列开关是写死在源码里的 `const`，**不是** env 变量，所以不会出现在运行时 `process.env` 扫描里。改动后需重新构建前端（vite 热更即可，无需重编 Rust 壳）。
+> 之所以单列，是因为它们和上面的 env 开关一样承担「运行时行为开关」职责，只是切换方式从「设环境变量」变成「改源码常量」。
+
+| 常量 | 默认值 | 所在文件:行 | 作用 |
+|---|---|---|---|
+| `SHOW_TASK_CENTER` | `false` | `dasep-desktop/src/components/Topbar.tsx:12` | 顶栏右端「任务中心」入口的总开关。当前 `false` = 隐藏入口，**全部逻辑、组件、弹层、excludes 判断均已保留，仅不渲染**；改为 `true` 即恢复入口（同时恢复其弹层）。用于「暂时下线入口而不删代码」。恢复方式：把该 `const` 改成 `true` 即可，无需改动其余逻辑。 |
+
 ## 3. 端口与网络（桌面端）
 
 | 变量 | 默认 | 作用 |

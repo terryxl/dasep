@@ -5,7 +5,6 @@ import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";
 import AiSidebarPinned from "./AiSidebarPinned";
 import AiSidebarWorkspaces from "./AiSidebarWorkspaces";
-import AiSidebarUser from "./AiSidebarUser";
 import type { ModuleNavItem } from "./moduleNav";
 
 /**
@@ -21,7 +20,6 @@ const DRAWER_EXIT_MS = 300;
 
 export default function Drawer({
   show,
-  onOpenSettings,
   onOpenChat,
   onOpenExplorer,
   onOpenHome,
@@ -31,7 +29,6 @@ export default function Drawer({
   onOpenNewSession,
 }: {
   show: boolean;
-  onOpenSettings: () => void;
   onOpenChat: (sessionId?: string) => void;
   onOpenExplorer: () => void;
   onOpenHome: () => void;
@@ -92,9 +89,6 @@ export default function Drawer({
               />
             </div>
           </nav>
-          <div className={shell.sideFoot}>
-            <AiSidebarUser onOpenSettings={onOpenSettings} />
-          </div>
         </>
       )}
     </aside>

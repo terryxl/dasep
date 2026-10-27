@@ -376,6 +376,47 @@ P5 产品化时可迁到 dasep 元数据存储（团队构建器 UI 直接管理
 真人（团队 owner）→ host RPC `team/interrupt`（仿 agent-team `interrupt`，仅 Lead 语义：只停当前 turn、
 不清 inbox、任务归属不变）或经任务中心「停止」+ 审批单据冻结。**不自动杀任务**（沿用 concurrency-and-tasks 三段式看门狗哲学）。
 
+### 5.6 员工列表 / 团队管理 / 单聊派单（产品 UI 与 RPC）
+
+用户入口是「员工列表」工作台（`dasep-employee` workspace），一个页面覆盖员工全生命周期管理：
+
+```
+┌─ 员工列表工作台 ──────────────────────────────────────────────────────────────┐
+│ 左栏：团队树                     │ 主区：员工卡片网格                          │
+│  ├─ 全部员工                     │  ┌──────────┐ ┌──────────┐ ┌──────────┐   │
+│  ├─ 市场团队 ▼                   │  │ 角色图标  │ │ 角色图标  │ │ 角色图标  │   │
+│  │   ├─ 线下推广专员 ●执行中      │  │ 线下推广  │ │ 互联网推广│ │ 新媒体   │   │
+│  │   └─ 互联网推广专员 ○空闲      │  │ 3 任务    │ │ 0 任务    │ │ 待审批   │   │
+│  ├─ 技术团队                     │  │ [单聊][派单]│ │ [单聊][派单]│ │ [单聊][派单]│ │
+│  └─ 停用员工                     │  └──────────┘ └──────────┘ └──────────┘   │
+│  [+ 新建员工]                    │  （筛选：状态/团队/Skill/能力）            │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **新建向导 5 步**（对齐 §4 schema）：① 基本信息（名称/角色描述/persona，可让 agent 生成文案）
+  ② **Skill 配置**（勾选 skill 市场已安装的 skill，加载期做**引用硬拒**——skill 未安装不允许保存）
+  ③ 能力白名单（按工具分组勾选，保存后服务端二次校验 ∩ permission-matrix 在册）
+  ④ 运行参数（模型 / credentialScope / sandboxMode / memoryScope / contextMode）
+  ⑤ 试聊（立即临时 spawn 会话验证 persona + skill 效果，走 F2 装配）
+- **单聊**：打开员工 = 打开该员工专属 DSH session（复用普通会话 UI，渲染链不变）；
+  会话输入框旁快捷操作：**派单**（任务描述 → TaskRouter）、加入会议、查看生效 skill 列表。
+- **团队管理**：成员列表（员工 + 真人，角色 Lead/成员）；**拉人进组** = 从员工列表勾选 → `team/addMember`，
+  真人从通讯录解析 `userId`；团队策略编辑（routingPolicy / meetingPolicy / quota / 权限档）。
+
+**RPC 清单（`rpc.channel: dasep-employee`）**
+
+| RPC | 说明 | 阶段 |
+|---|---|---|
+| `employee/list` · `employee/upsert` · `employee/delete` | 员工 CRUD（upsert 服务端二次校验，引用硬拒） | F1(S4) 列表 / S23 构建器 |
+| `employee/test` | 试聊（临时 spawn 会话） | F2 / S8 |
+| `skill/listInstalled` | 读 skill 市场已安装清单（供勾选） | F1 |
+| `team/list` · `team/upsert` · `team/addMember` · `team/removeMember` | 团队 CRUD + 拉人进组 | F3 / S9–S10 |
+| `chat/open` · `chat/send` | 单聊会话（员工 inbox） | F2 / S6 |
+| `task/dispatch` · `task/list` | 单员工派单（TaskRouter → dasep-workflow） | F6 / S15 |
+
+> **边界**：页面只收集意图与表单，**判定全在服务端**（引用硬拒 / 能力交集 / RBAC 权限）——模块不变量，
+> 前端不做任何越权判断。
+
 ---
 
 ## 6. 权限模型：数字员工如何融入 RBAC（不新增层级）
@@ -487,4 +528,5 @@ P5 产品化时可迁到 dasep 元数据存储（团队构建器 UI 直接管理
 - 消息装配约束：`docs/dasep/context-exclusion.zh.md`
 - 落库/元数据：`docs/dasep/dasep-metadata-storage.zh.md`
 - 审批/真人参与：`docs/dasep/business-approval.zh.md`、`docs/dasep/business-approval-layout.zh.md`
+- **IM 通道层（微信/QQ 机器人真人入口）**：`docs/dasep/im-gateway.zh.md`（`dasep-msg-gateway` 能力插件设计，照抄 Hermes 消息网关语义）
 - 前端模块机制：`dasep.modules.yml` + `plugin.manifest.yml`

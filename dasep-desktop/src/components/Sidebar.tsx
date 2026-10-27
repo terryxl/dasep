@@ -4,12 +4,10 @@ import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";
 import AiSidebarPinned from "./AiSidebarPinned";
 import AiSidebarWorkspaces from "./AiSidebarWorkspaces";
-import AiSidebarUser from "./AiSidebarUser";
 import type { ModuleNavItem } from "./moduleNav";
 
 /** 桌面侧栏（≥1080px 显示） */
 export default function Sidebar({
-  onOpenSettings,
   onOpenChat,
   onOpenExplorer,
   onOpenHome,
@@ -18,7 +16,6 @@ export default function Sidebar({
   currentSessionId,
   onOpenNewSession,
 }: {
-  onOpenSettings: () => void;
   onOpenChat: (sessionId?: string) => void;
   onOpenExplorer: () => void;
   onOpenHome: () => void;
@@ -72,9 +69,6 @@ export default function Sidebar({
           />
         </div>
       </nav>
-      <div className={shell.sideFoot}>
-        <AiSidebarUser onOpenSettings={onOpenSettings} />
-      </div>
     </aside>
   );
 }
