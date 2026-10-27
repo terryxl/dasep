@@ -19,7 +19,9 @@
         "resizable": true,
         "visible": false,
         "maximized": true,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "decorations": false,
+        "shadow": true
       }
     ],
     "security": {

@@ -33,10 +33,8 @@
  * `dasep-common` 走**包名**（`dasep-desktop` 直接依赖，`exports` → `dist`，
  * 由 `node_modules` 软链解析）—— 都不留相对产物路径假设。
  */
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { installSkillGuard, installLoopBreaker, installToolHiding, installTurnGrants } from '@dasep-plugins/skill-guard'
-import { getDbRoot, getDefaultLogger, logCatch } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { getApprovalTaskStore } from './dasep-approval-store.ts'
 import { buildGateSnapshot, setCloudLinked } from './asset-auth-store.ts'
 
@@ -104,28 +102,21 @@ function mountToolHiding(ctx: unknown): void {
  * 会话里的正常 skill/connector 全 fail-closed 拦掉（/mytest 之类不在 mock 白名单 → 卡死）。
  *
  * 所以 mock 闸门**只在显式开关下才开**：env `DASEP_ASSET_AUTH_MOCK=1`。
- * 设了开关才读 cloud-link 判新鲜度并返回白名单；其余一切返回 null（闸门关闭 = 现状自由使用）。
+ * 设了开关即视为「主动进入 mock 审核态」，直接返回白名单，不再叠 cloud-link 新鲜度判断
+ * （本地测试时根本没连云，叠那道检查会让闸门永远不激活）。
  * 云接通后：把这里换成读 asset-auth.json 公告板（真白名单），env 开关撤除。
  */
 function fetchAssetAuthSnapshot(): ReturnType<typeof buildGateSnapshot> | null {
-  if (process.env.DASEP_ASSET_AUTH_MOCK !== '1') {
+  const envVal = process.env.DASEP_ASSET_AUTH_MOCK
+  if (envVal !== '1') {
+    console.log(`[asset-auth-gate] env=DASEP_ASSET_AUTH_MOCK=${JSON.stringify(envVal)} → 闸门关闭，返回 null`)
     setCloudLinked(false)
     return null
   }
-  try {
-    const board = JSON.parse(
-      readFileSync(join(getDbRoot(), 'cloud-link.json'), 'utf8'),
-    ) as { state?: string; at?: number }
-    const fresh = typeof board.at === 'number' && Date.now() - board.at < 30_000
-    if (board.state === 'connected' && fresh) {
-      setCloudLinked(true)
-      return buildGateSnapshot()
-    }
-  } catch {
-    // 读不到 / 坏文件 = 未连云，按单机处理（null），不抛。
-  }
-  setCloudLinked(false)
-  return null
+  const snap = buildGateSnapshot()
+  console.log(`[asset-auth-gate] 闸门开启，返回快照：assets=${snap.assets.length} connectors=${snap.connectors.length}`)
+  setCloudLinked(true)
+  return snap
 }
 
 export function apply(ctx: unknown): void {

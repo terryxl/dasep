@@ -261,11 +261,13 @@ export async function applyApprovalGate(
 ): Promise<unknown> {
     const log = getDefaultLogger('dasep-skill-guard')
     const snap = deps.fetchPermissionSnapshot?.()
+    console.log(`[asset-auth-gate] applyApprovalGate: tool=${input.name} args=${JSON.stringify(input.args).slice(0,120)} snap=${snap ? '非空' : 'null'}`)
     if (snap === null || snap === undefined) {
         // 未接入审批数据源 → 业务门不开启（系统矩阵已放行）
         return next()
     }
     const subject = toApprovalSubject(input.name, input.args, snap)
+    console.log(`[asset-auth-gate] subject=${subject ? JSON.stringify(subject) : 'undefined（不审）'}`)
     if (subject === undefined) {
         // 非四类（或提示词包注入，本期不接）→ 业务门不追加拦截
         return next()
@@ -281,6 +283,7 @@ export async function applyApprovalGate(
         args: input.args,
         catalog,
     })
+    console.log(`[asset-auth-gate] verdict.action=${verdict.action} reason=${verdict.reason ?? ''}`)
 
     if (verdict.action === 'unauthorized') {
         log.info('业务授权拦截：无权限 / 未授权，直接拒绝（不建单）', {

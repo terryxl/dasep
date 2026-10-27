@@ -49,6 +49,8 @@ import type {
 } from '@dasep-ai/common'
 import { createAppDbAt, ensureConnectorSchema, createConnectorStore } from '@dasep-ai/storage'
 import { resolveProfilePatchPath, syncMcpPatchFile } from '../src/lib/connector-patch.ts'
+import { submitForReview } from './asset-auth-store.ts'
+import { MOCK_APPROVAL_EXEMPT } from '../data/asset-auth.mock.ts'
 export const name = 'dasep-connector-market'
 
 /** 注入 DSH 服务：webServer（挂路由）+ connection（鉴权裁决）—— 与 dasep-meta 同款。 */
@@ -350,6 +352,16 @@ async function createInstance(args: Record<string, unknown>): Promise<ConnectorI
     // enabled 实例立即同步 DSH 配置（HMR 生效）
     await syncMcpPatch((await store.listInstances()).filter((i) => i.state === 'enabled'))
     log().info(`连接器实例已创建：${serverName}（${profile.name}，state=${state}）`)
+    // 企业态需审：mock 闸门开 + 用户级 connector 不豁免 + 用户自建 → 自动建 pending 单。
+    // 单机态或免审用户 → 直接可用，不建单。
+    if (
+        process.env.DASEP_ASSET_AUTH_MOCK === '1' &&
+        (MOCK_APPROVAL_EXEMPT.connectorsApprovalExempt as boolean) === false &&
+        inst.source === 'user'
+    ) {
+        const view = submitForReview('connector', serverName)
+        log().info(`连接器已提交审核：${serverName}（状态=${view.state}）`)
+    }
     return inst
 }
 

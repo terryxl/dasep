@@ -37,6 +37,8 @@ import {
     SkillPackageError,
     type ZipEntry,
 } from '../src/lib/skill-package.ts'
+import { submitForReview } from './asset-auth-store.ts'
+import { MOCK_APPROVAL_EXEMPT } from '../data/asset-auth.mock.ts'
 
 export const name = 'dasep-skill-installer'
 
@@ -285,6 +287,16 @@ async function performInstall(buffer: Buffer, nameHint: string | undefined, allo
         risk: 'low',
     })
     log().info(`技能已安装：${name} → ${skillDir}（模型不可自动调用，用户 /${name} 引用可用）`)
+    // 企业态需审：mock 闸门开 + 用户级 skill 不豁免 + 用户自装 → 自动建 pending 单。
+    // 单机态（env 未设）或免审用户 → 直接可用，不建单。
+    const envOn = process.env.DASEP_ASSET_AUTH_MOCK === '1'
+    const exempt = MOCK_APPROVAL_EXEMPT.skillsApprovalExempt
+    const needReview = envOn && exempt === false && skill.source === 'user'
+    console.log(`[asset-auth-install] skill=${name} env=${envOn} exempt=${exempt} source=${skill.source} needReview=${needReview}`)
+    if (needReview) {
+        const view = submitForReview('skill', name)
+        console.log(`[asset-auth-install] 已建 pending 单：${name} state=${view.state}`)
+    }
     return { skill, path: skillDir }
 }
 

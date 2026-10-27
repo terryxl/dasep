@@ -194,7 +194,7 @@ function resolveAgentId(): Promise<string> {
 async function fetchCatalog(): Promise<SlashCatalog> {
   const id = await resolveAgentId()
   invalidateFrontendConfig()
-  const [commands, skills, dasepCommands, prompts, installedSkills, config] = await Promise.all([
+  const [commands, skills, dasepCommands, prompts, installedSkills, config, authResult] = await Promise.all([
     client.listCommands(id),
     client.listSkills(id).then(
       (value) => ({ value, error: null as string | null }),
@@ -235,8 +235,23 @@ async function fetchCatalog(): Promise<SlashCatalog> {
         return { excludes: [], commandsExcludes: [], startPage: null } as FrontendConfig
       },
     ),
+    client.listAssetAuth().then(
+      (value) => value,
+      (error: unknown) => {
+        // 白名单取不到只降级：不过滤（全量显示），不拖垮菜单。
+        log.warn('加载资产白名单失败（仅降级，/ 目录不按白名单过滤）', { op: 'read', where: 'hooks/useSlashCommands.ts#fetchCatalog', fields: errorFields(error) })
+        return { active: false, entries: [] as readonly { name: string; kind: string; state: string }[] }
+      },
+    ),
   ])
   const disabledSkillNames = installedSkills.filter((s) => !s.enabled).map((s) => s.name)
+  // 企业态白名单：active=true 时，只在 / 目录显示 granted 技能；pending/revoked/未配置一律不出。
+  // 单机态（active=false）不过滤，全量显示。
+  const grantedSkillNames = new Set(
+    authResult.active
+      ? authResult.entries.filter((e) => e.kind === 'skill' && e.state === 'granted').map((e) => e.name)
+      : [],
+  )
   // 技能组以 DB（dasep_skill，enabled）为准：市场页「安装 / 卸载 / 停用 / 启用」全部写库并在
   // 成功后 invalidateSlashCatalog，/ 目录随 DB 即时同步（不受 DSH 启动扫描/watch 延迟影响）。
   // DSH `skills/list` 仅在 DB 取不到（降级为空）时兜底——正常路径 DB 永远有数据（内置技能
@@ -255,22 +270,33 @@ async function fetchCatalog(): Promise<SlashCatalog> {
         }))
       : // DB 降级为空时按 skills/list 兜底，但 .agents 条目仍归本机组（口径不随降级漂移）
         skills.value.filter((s) => !isLocalAgentsPath(s.path))
+  // 企业态白名单：active=true 时，/ 目录只出 granted 技能；pending/revoked/未配置一律隐藏。
+  // 内置 bundled 技能（dasep-quickstart 等）默认不在白名单里也应放行——所以只过滤 user 安装的、
+  // 且白名单 active 时不在 granted 集合里的技能。
+  const filteredSkills = authResult.active
+    ? mergedSkills.filter((s) => grantedSkillNames.has(s.name) || installedSkills.find((r) => r.name === s.name && r.source === 'bundled'))
+    : mergedSkills
   // 本机技能（.agents 技能根）：只认 DSH skills/list 的原始条目（带 path）。DB（dasep_skill）
   // 不管这批 —— 它们不是「安装」进来的，是用户手动放在技能根下由 DSH watch 自动发现的；
   // 与技能组/禁用/排除按名字去重，避免同一行出两处。
   const dbEnabledSkillNames = new Set(mergedSkills.map((s) => s.name))
-  const localSkills = skills.value.filter(
+  const rawLocalSkills = skills.value.filter(
     (s) =>
       isLocalAgentsPath(s.path) &&
       !dbEnabledSkillNames.has(s.name) &&
       !disabledSkillNames.includes(s.name) &&
       !config.commandsExcludes.includes(s.name),
   )
+  // 企业态白名单：本机（.agents）技能也按白名单过滤——不在 granted 集合里的一律不出。
+  // 单机态不过滤。
+  const localSkills = authResult.active
+    ? rawLocalSkills.filter((s) => grantedSkillNames.has(s.name))
+    : rawLocalSkills
   return {
     agentId: id,
     commands,
     dasepCommands,
-    skills: mergedSkills,
+    skills: filteredSkills,
     disabledSkillNames,
     commandsExcludes: config.commandsExcludes,
     skillsError: skills.error,

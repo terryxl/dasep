@@ -14,7 +14,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { errText, getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { parseEnvelope, readBody, respond, respondError } from './task-center/http.ts'
-import { listStates, resolveAsset, submitForReview } from './asset-auth-store.ts'
+import { listStates, resolveAsset, submitForReview, isCloudLinked } from './asset-auth-store.ts'
 
 export const name = 'dasep-asset-auth'
 export const inject = ['webServer', 'connection'] as const
@@ -65,7 +65,10 @@ export function apply(ctx: unknown): void {
             try {
                 const args = (envelope.args ?? {}) as Record<string, unknown>
                 if (key === 'list') {
-                    respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: listStates() } })
+                    respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: {
+                        active: process.env.DASEP_ASSET_AUTH_MOCK === '1',
+                        entries: listStates(),
+                    } } })
                     return
                 }
                 if (key === 'resolve') {

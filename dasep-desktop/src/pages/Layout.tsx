@@ -21,7 +21,7 @@ export default function Layout({
   onOpenNewSession,
 }: {
   children: ReactNode;
-  onOpenSettings: () => void;
+  onOpenSettings: (targetPage?: string) => void;
   onOpenChat: (sessionId?: string) => void;
   onOpenExplorer: () => void;
   onOpenHome: () => void;

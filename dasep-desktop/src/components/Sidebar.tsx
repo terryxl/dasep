@@ -29,7 +29,10 @@ export default function Sidebar({
 }) {
   return (
     <aside className={shell.sidebar}>
-      <div className={shell.brand}>
+      {/* 无边框壳：品牌行也是标题栏一部分。"deep" = 行内任意处按住都拖窗口
+          （行内无按钮；CloudStatus 是纯展示 div，见 drag.js 的 clickable 判定），
+          侧栏顶部与右侧顶栏连成整条拖动区。 */}
+      <div className={shell.brand} data-tauri-drag-region="deep">
         <div className={shell.brandLogo}>{brand.logo}</div>
         <div className={shell.brandInfo}>
           <div className={shell.brandName}>{brand.name}</div>

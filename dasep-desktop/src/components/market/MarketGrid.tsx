@@ -23,6 +23,7 @@ export default function MarketGrid({
   onEdit,
   onRemove,
   onAddItem,
+  authStateOf,
 }: {
   items: MarketItem[];
   tab: MarketTab;
@@ -41,6 +42,8 @@ export default function MarketGrid({
   onRemove?: (item: MarketItem) => void;
   /** ⋯ 菜单首项（连接器卡片「接入」）。 */
   onAddItem?: (item: MarketItem) => void;
+  /** 企业态审核态（granted/pending/rejected/undefined）；undefined = 单机态不打标。 */
+  authStateOf?: (item: MarketItem) => "granted" | "pending" | "rejected" | undefined;
 }) {
   const kw = keyword.trim().toLowerCase();
   const visible = items.filter((item) => {
@@ -81,6 +84,7 @@ export default function MarketGrid({
           onEdit: item.kind === "skill" ? undefined : onEdit !== undefined ? () => onEdit(item) : undefined,
           onRemove: onRemove !== undefined ? () => onRemove(item) : undefined,
           onAddItem: onAddItem !== undefined ? () => onAddItem(item) : undefined,
+          authState: authStateOf?.(item),
         };
         if (item.kind === "prompt") return <PromptCard key={item.id} {...props} />;
         if (item.kind === "skill") return <SkillCard key={item.id} {...props} />;

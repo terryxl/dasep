@@ -47,6 +47,7 @@ const BUSINESS_APPROVAL_CHANNEL = 'dasep.business.approval'
 const BUSINESS_APPROVAL_TICKET_RESPOND_METHOD = `${BUSINESS_APPROVAL_CHANNEL}/ticket/respond`
 // 任务中心线上契约（与 host/task-center/dasep-job-bridge.ts 字符串镜像，见 types.ts 末段）。
 import type {
+  AssetAuthListResult,
   AssetAuthView,
   CloudLinkStatus,
   DasepCommandMeta,
@@ -628,8 +629,8 @@ export interface DasepClient {
    * 别自己再判一遍。UI 口径：`connected` = 青色「已连云」，其余一律灰「未连云」。
    */
   getCloudLink(): Promise<CloudLinkStatus>
-  /** 列出资产授权态（已连云态市场打标用；未连云时后端可能返回空）。 */
-  listAssetAuth(): Promise<AssetAuthView[]>
+  /** 列出资产授权态（已连云态市场打标用；active=false 时前端不按白名单过滤）。 */
+  listAssetAuth(): Promise<AssetAuthListResult>
   /** mock 裁决一条资产：approve=通过可用，reject=拒绝不可用。 */
   resolveAssetAuth(assetId: string, decision: "approve" | "reject"): Promise<AssetAuthView>
   /**
@@ -993,7 +994,7 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
     // 资产授权态（已连云态）：市场打标「审核中/可用」、mock 通过/拒审。
     // 见 host/dasep-asset-auth.ts 与 host/asset-auth-store.ts。
     listAssetAuth: () =>
-      caller.call<AssetAuthView[]>(`${DASEP_ASSET_AUTH_CHANNEL}/list`, { args: {} }),
+      caller.call<AssetAuthListResult>(`${DASEP_ASSET_AUTH_CHANNEL}/list`, { args: {} }),
     resolveAssetAuth: (assetId: string, decision: "approve" | "reject") =>
       caller.call<AssetAuthView>(`${DASEP_ASSET_AUTH_CHANNEL}/resolve`, { args: { assetId, decision } }),
     revealPath: (path: string) =>

@@ -78,6 +78,8 @@ export interface MarketCardProps {
   onRemove?: (item: MarketItem) => void;
   /** ⋯ 菜单首项（连接器卡片的「接入」= 打开创建实例表单；技能/提示词不传）。 */
   onAddItem?: (item: MarketItem) => void;
+  /** 企业态资产审核态：granted=可用；pending=审核中（卡片角标 + 不可用）；rejected=被拒。 */
+  authState?: "granted" | "pending" | "rejected";
 }
 
 /** 详情弹窗（MarketDetail 壳）的共用 props：安装动作 + 右上 switch / ⋯ 菜单。

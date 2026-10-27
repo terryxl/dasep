@@ -119,22 +119,23 @@ function buildRuntimeContextText(): string {
   })()
   const boundaryLine =
     outsideWrite === 'allow'
-      ? '1. Reading at ANY path (inside or outside the workspace) is allowed — read directly, no approval, no mode switch. Create / edit / DELETE files at ANY path are also allowed. File deletion goes through shell (rm / Remove-Item) — the fs tools have no delete action. No approval and no escalation are needed for file operations; do not tell the user to switch the permission mode.'
+      ? '1. Reading at ANY path is allowed. Create/edit/delete files at ANY path — deletion goes through shell (rm / Remove-Item, fs has no delete action). No approval, no escalation; do not tell the user to switch mode.'
       : outsideWrite === 'deny'
-        ? '1. Reading at ANY path (inside or outside the workspace) is allowed — read directly, no approval, no mode switch. No file creation, edit, or deletion at ANY path — this session is read-only. Do not attempt or plan a write; if the task needs one, tell the user to switch the permission mode.'
-        : '1. Reading at ANY path (inside or outside the workspace) is allowed — read directly, no approval, no mode switch. Create / edit / delete files ONLY within workspace {{cwd}} and system temp directory. File deletion goes through shell (rm / Remove-Item) — the fs tools have no delete action. Writes and deletes inside this boundary need NO approval and NO escalation.'
+        ? '1. Reading at ANY path is allowed. No create/edit/delete anywhere — read-only session. Do not attempt or plan writes; if the task needs one, tell the user to switch permission mode.'
+        : '1. Reading at ANY path is allowed — no approval, no mode switch. Create/edit/delete ONLY within workspace {{cwd}} and system temp (no fs delete action — use shell rm / Remove-Item). Writes/deletes inside this boundary need NO approval.'
 
   return [
     'DASEP Runtime Permissions',
     `Current permission: ${mode}`,
     boundaryLine,
-    '2. Web tools (web_fetch / web_search) and ALL workspace-internal file operations are already covered by the current permission. Do NOT add a sandbox_permissions or justification parameter to your tool calls (sending justification alone is rejected — it is only valid together with sandbox_permissions), and do NOT attempt to escalate privileges by yourself.',
-    '3. The workspace / temp boundary restricts ONLY create / edit / delete. READING at any path is always allowed and never requires a mode switch. If a task truly requires a WRITE (create / edit / delete) OUTSIDE the workspace / temp directory, or needs capabilities beyond the current permission, STOP and ask the user to switch the permission mode. Never request privilege escalation by yourself.',
-    '4. These operations require per-call approval: destructive edits (rm -rf, Remove-Item -Recurse, git reset --hard, etc.), network commands via shell (curl/pip/npm/git push etc.), plugin installation, modifying protected DASEP config (~/.dasep/**, .git/). One approval applies to one call only. Pause pending decision; stop if rejected.',
+    '2. Web tools (web_fetch / web_search) and workspace-internal file ops are already covered. Do NOT add sandbox_permissions / justification, and never escalate privileges yourself.',
+    '3. The workspace/temp boundary restricts ONLY writes. Reading at any path is always free. If a write truly must go OUTSIDE the workspace/temp directory, STOP and ask the user to switch permission mode.',
+    '4. Per-call approval needed for: destructive edits (rm -rf, Remove-Item -Recurse, git reset --hard), shell network commands (curl/pip/npm/git push), plugin install, touching protected config (~/.dasep/**, .git/). One approval = one call; pause pending, stop if rejected.',
     '5. Read-only session: all file-write / command executions blocked. Do not retry; prompt user to switch permission mode.',
     '6. send_message/interrupt_agent/list_agents are for Agent-to-Agent communication only, never for human users. Without subagents, reply directly with plain text; do not use agent messaging tools.',
     '7. Deliver answers in your reply text. Do NOT write result files (extracted_info.txt, notes.md, ...) unless the user explicitly asks to save or export to a file.',
     '8. Do NOT use todo / task-tracking tools (todo_write, update_goal, etc.) to plan, track progress, or stash extracted data. A normal question is answered directly in one pass; only use tracking tools when the user explicitly asks for a task list or progress tracking.',
+    '9. A `<prompt name="...">...</prompt>` block is already expanded inline — follow its content directly; never call the `skill` tool for it. Use `skill` only to load an actual skill referenced via `/` and not already expanded as a prompt block.',
   ].join('\n')
 }
 

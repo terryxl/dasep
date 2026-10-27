@@ -144,9 +144,10 @@ export default function Market({
   const [authMap, setAuthMap] = useState<Record<string, { state: "granted" | "pending" | "rejected"; assetId: string }>>({});
   const refreshAuth = async () => {
     try {
-      const list = await client.listAssetAuth();
+      const result = await client.listAssetAuth();
+      if (!result.active) { setAuthMap({}); return; }
       const m: typeof authMap = {};
-      for (const a of list) m[`${a.kind}:${a.name}`] = { state: a.state, assetId: a.assetId };
+      for (const a of result.entries) m[`${a.kind}:${a.name}`] = { state: a.state, assetId: a.assetId };
       setAuthMap(m);
     } catch {
       // 桥未挂载（未连云）：空 map = 不打标
@@ -246,6 +247,7 @@ export default function Market({
       ? await client.installSkill(v.filePath, v.name, v.update)
       : await client.installSkillBytes(v.bytesB64 as string, v.name, v.update);
     await refreshSkills();
+    await refreshAuth();
   };
 
   /** 详情 ⋯ 菜单「编辑」= 覆盖更新（提示词表单预填 / 技能重新上传）；提交成功刷新 + 关闭详情。 */
@@ -319,6 +321,7 @@ export default function Market({
     }
     if (!ok) toast(`连接器连接失败：${msg}`);
     await refreshConnectors();
+    await refreshAuth();
   };
 
   /** 仅保存连接器实例：落库（state=created，不探测、不自动连接）；供创建态「保存」按钮，区别于 submitConn 的「接入」。 */
@@ -332,6 +335,7 @@ export default function Market({
       ...(v.credentialRef !== undefined && v.credentialRef !== "" ? { credentialRef: v.credentialRef } : {}),
     });
     await refreshConnectors();
+    await refreshAuth();
   };
 
   /** 切换实例状态（启用/停用）→ 同步 DSH patch（HMR 生效）；失败抛错由详情弹窗展示。 */
@@ -494,6 +498,7 @@ export default function Market({
         onAddItem={(item) => {
           if (item.kind === "conn") handleConnect(item);
         }}
+        authStateOf={(item) => authOf(item)?.state}
       />
       <MarketNote />
 

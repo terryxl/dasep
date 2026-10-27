@@ -18,6 +18,7 @@ export default function ConnectorCard({
   onToggleEnabled,
   onEdit,
   onRemove,
+  authState,
 }: MarketCardProps) {
   const installed = state === "installed";
   // 菜单门禁改按「是否有实例」判断（state !== "not"），而非仅 enabled：
@@ -51,7 +52,11 @@ export default function ConnectorCard({
       <div className={styles.ft}>
         {/* 评分不展示：market.data 的 rate 是写死的 5.0（P0 假数据），连接器卡片不放假指标。 */}
         <span className={styles.installs}>{item.installs} 次接入</span>
-        {installed ? (
+        {authState === "pending" ? (
+          <span className={`${styles.st} ${styles.stWarn}`}>审核中</span>
+        ) : authState === "rejected" ? (
+          <span className={`${styles.st} ${styles.stOff}`}>未授权</span>
+        ) : installed ? (
           <span className={`${styles.st} ${styles.stOk}`}>已连接</span>
         ) : state === "connecting" ? (
           <span className={`${styles.st} ${styles.stWarn}`}>连接中…</span>

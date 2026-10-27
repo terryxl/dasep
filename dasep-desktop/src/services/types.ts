@@ -653,3 +653,9 @@ export interface AssetAuthView {
   /** effect='deny' 的置灰。 */
   readonly denied: boolean
 }
+
+/** `/api/dasep-asset-auth/list` 的返回信封。active=false = 单机态，前端不按白名单过滤。 */
+export interface AssetAuthListResult {
+  readonly active: boolean
+  readonly entries: readonly AssetAuthView[]
+}

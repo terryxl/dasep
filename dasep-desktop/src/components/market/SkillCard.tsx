@@ -15,6 +15,7 @@ export default function SkillCard({
   onToggleEnabled,
   onEdit,
   onRemove,
+  authState,
 }: MarketCardProps) {
   const installed = state === "installed";
   return (
@@ -38,7 +39,11 @@ export default function SkillCard({
       </div>
       <div className={styles.ds}>{item.desc}</div>
       <div className={styles.ft}>
-        {installed ? (
+        {authState === "pending" ? (
+          <span className={`${styles.st} ${styles.stWarn}`}>审核中</span>
+        ) : authState === "rejected" ? (
+          <span className={`${styles.st} ${styles.stOff}`}>未授权</span>
+        ) : installed ? (
           <span className={`${styles.st} ${enabled === false ? styles.stOff : styles.stOk}`}>
             {enabled === false ? "已停用" : "启用中"}
           </span>
