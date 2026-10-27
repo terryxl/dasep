@@ -56,6 +56,12 @@ export interface CommandDescriptor {
     readonly group?: CommandGroupId
     /** 注册来源插件 id（如 `dasep-model-router`），供溯源与后续权限 / 日志用。 */
     readonly pluginId: string
+    /**
+     * 展示组名（`/` 菜单分节标题）。模块命令由装配器（dasep-module-backend）从该模块
+     * `plugin.manifest.yml` 的顶层 `name` **动态读取**并回填（按 pluginId === 模块 id 匹配），
+     * 模块代码无需自己写；未回填的模块命令由前端兜底显示「来自自定义模块」。
+     */
+    readonly moduleName?: string
     /** 展示标题；缺省用 name。 */
     readonly label?: string
     /** 一句话描述（命令表登记 / 菜单展示）。 */

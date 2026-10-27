@@ -170,6 +170,24 @@ function ensureStarted(): void {
     const def = await getHost().getDefaultWorkspace()
     commit({ default: def, current: def })
     await refresh()
+    // 兜底：把「默认工作空间」登记进 DSH 工作空间注册表（幂等）。否则注册表为空（如清空
+    // .dasep 重建）时，落在默认工作空间下的会话因 cwd 匹配不上任何已登记工作空间而整体隐身。
+    // 登记失败（目录不存在 / 桥不可用）不阻塞界面 —— 会话仍可由「未分配工作空间」兜底组显示。
+    if (def?.path) {
+      const key = workspacePathKey(def.path)
+      if (!state.workspaces.some((w) => workspacePathKey(w.path) === key)) {
+        getHost()
+          .rpc.createWorkspace(def.path, def.name || undefined)
+          .then(() => void refresh())
+          .catch((e: unknown) =>
+            log.warn("自动登记默认工作空间失败（不影响会话显示）", {
+              op: "create",
+              where: "hooks/useWorkspace.ts#ensureStarted",
+              fields: errorFields(e, { path: def.path }),
+            }),
+          )
+      }
+    }
   })()
 }
 

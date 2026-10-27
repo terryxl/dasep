@@ -36,8 +36,8 @@ const FRESH_MS = 60_000
 /** 加载生命周期。 */
 export type SlashStatus = 'idle' | 'loading' | 'ready' | 'error'
 
-/** 一行的来源：Host 命令 / Skill / 提示词。 */
-export type SlashKind = 'command' | 'skill' | 'prompt'
+/** 一行的来源：Host 命令 / Skill / 提示词 / 本机（.agents 技能根）技能。 */
+export type SlashKind = 'command' | 'skill' | 'prompt' | 'local'
 
 /** 拍平成一行（弹层直接渲染它，不关心来源差异）。 */
 export interface SlashItem {
@@ -54,6 +54,8 @@ export interface SlashItem {
   readonly label?: string
   /** 提示词正文（kind='prompt' 时携带）：选中后整段替换触发符前的草稿，光标落末尾。 */
   readonly content?: string
+  /** 来自本机技能根（`~/.agents/skills` 等 .agents 目录）的技能：行尾渲染「本地」标记。 */
+  readonly local?: boolean
 }
 
 /**
@@ -129,6 +131,10 @@ export interface SlashCatalog {
   readonly commandsExcludes: readonly string[]
   /** dasep_prompt 表（DB）的用户提示词；无执行层，选中即插入正文草稿。 */
   readonly prompts: readonly PromptRecord[]
+  /** 本机技能：DSH `skills/list` 里来源为 .agents 技能根（user-agents = `~/.agents/skills`、
+   *  project-agents = `<项目>/.agents/skills`）的那批。靠 SkillEntry.path 识别（vendor
+   *  线格式不带 source，只有文件系统来源才有 path）。独立成组展示为「来自本机 (N)」。 */
+  readonly localSkills: readonly SkillEntry[]
   /** `skills/list` 单独失败时的原因；命令照常可用。 */
   readonly skillsError: string | null
 }
@@ -236,6 +242,9 @@ async function fetchCatalog(): Promise<SlashCatalog> {
   // DSH `skills/list` 仅在 DB 取不到（降级为空）时兜底——正常路径 DB 永远有数据（内置技能
   // bundled 记录常驻），因此已卸载技能不会再出现在 / 目录。
   const dbEnabledSkills = installedSkills.filter((s) => s.enabled !== false)
+  // .agents 技能根（本机技能）的判定：vendor 线格式不带 source，只有文件系统来源才带
+  // SKILL.md 绝对路径 —— user-agents = `~/.agents/skills/...`、project-agents = `<项目>/.agents/skills/...`。
+  const isLocalAgentsPath = (path: string | undefined): boolean => typeof path === 'string' && path.includes('.agents')
   const mergedSkills: readonly SkillEntry[] =
     dbEnabledSkills.length > 0
       ? dbEnabledSkills.map((s) => ({
@@ -244,7 +253,19 @@ async function fetchCatalog(): Promise<SlashCatalog> {
           // 用户安装技能一律 disable-model-invocation（仅 / 人工引用）；DB 记录为准
           modelInvocable: (s.invocation?.modelInvocable ?? false) === true,
         }))
-      : skills.value
+      : // DB 降级为空时按 skills/list 兜底，但 .agents 条目仍归本机组（口径不随降级漂移）
+        skills.value.filter((s) => !isLocalAgentsPath(s.path))
+  // 本机技能（.agents 技能根）：只认 DSH skills/list 的原始条目（带 path）。DB（dasep_skill）
+  // 不管这批 —— 它们不是「安装」进来的，是用户手动放在技能根下由 DSH watch 自动发现的；
+  // 与技能组/禁用/排除按名字去重，避免同一行出两处。
+  const dbEnabledSkillNames = new Set(mergedSkills.map((s) => s.name))
+  const localSkills = skills.value.filter(
+    (s) =>
+      isLocalAgentsPath(s.path) &&
+      !dbEnabledSkillNames.has(s.name) &&
+      !disabledSkillNames.includes(s.name) &&
+      !config.commandsExcludes.includes(s.name),
+  )
   return {
     agentId: id,
     commands,
@@ -254,6 +275,7 @@ async function fetchCatalog(): Promise<SlashCatalog> {
     commandsExcludes: config.commandsExcludes,
     skillsError: skills.error,
     prompts,
+    localSkills,
   }
 }
 
@@ -291,7 +313,7 @@ export interface UseSlashCommands {
   readonly error: string | null
   /** 强制重新拉取（忽略缓存）。 */
   readonly reload: () => void
-  /** 分节后的行（命令在前、技能在后；空组不出现）。 */
+  /** 分节后的行（技能 → 提示词 → 命令 → 来自本机；空组不出现）。 */
   readonly groups: readonly SlashGroup[]
   /** 拍平的全部候选（键盘上下键的顺序就是它）。 */
   readonly items: readonly SlashItem[]
@@ -353,7 +375,7 @@ export function useSlashCommands(active = true): UseSlashCommands {
   const groups = useMemo<SlashGroup[]>(() => {
     if (catalog === null) return []
     const out: SlashGroup[] = []
-    // 技能在前、提示词居中、命令在后（用户高频用技能；提示词是自建文本模板）。
+    // 技能在前、提示词居中、命令在后、本机技能垫底（用户高频用技能；提示词是自建文本模板）。
     // 内置项（技能 + vendor 命令 + 内置 dasep 命令）可按 dasep.command.yml 的 excludes 排除；
     // dasep-skill-pack 的 9 条技能命令不展示（技能组已是唯一入口）；模块注入的
     // dasepCommands（video-hub 等）不受控。
@@ -391,13 +413,17 @@ export function useSlashCommands(active = true): UseSlashCommands {
     }
     if (catalog.commands.length > 0 || catalog.dasepCommands.length > 0) {
       // vendor 命令在前、dasep 命令在后，按 name 去重（同名以 vendor 优先）。
+      // 分节规则：vendor 命令 + 内置 dasep 命令 → 「命令」组；模块注入命令 → 按装配器
+      // 从 plugin.manifest.yml 动态读的 moduleName 分组（如 video-hub → 「内容素材库」）；
+      // 模块没回填 moduleName → 合并进「来自自定义模块」兜底组。
       const seen = new Set<string>()
-      const items: SlashItem[] = []
+      const builtinItems: SlashItem[] = []
+      const moduleGroups = new Map<string, SlashItem[]>()
       for (const command of catalog.commands) {
         if (seen.has(command.name)) continue
         if (commandsExcludes.includes(command.name)) continue // 内置 vendor 命令可排除
         seen.add(command.name)
-        items.push({
+        builtinItems.push({
           kind: 'command',
           name: command.name,
           description: command.description,
@@ -415,15 +441,47 @@ export function useSlashCommands(active = true): UseSlashCommands {
         const cmdKey = CMD_TO_SKILL[command.name] ?? command.name
         if (BUILTIN_CMD_PLUGIN_IDS.has(command.pluginId ?? '') && commandsExcludes.includes(cmdKey)) continue
         seen.add(command.name)
-        items.push({
+        const item: SlashItem = {
           kind: 'command',
           name: command.name,
           description: command.description,
           ...(command.label ? { label: command.label } : {}),
           ...(command.placeholder ? { hint: command.placeholder } : {}),
-        })
+        }
+        if (command.moduleName) {
+          const bucket = moduleGroups.get(command.moduleName)
+          if (bucket) bucket.push(item)
+          else moduleGroups.set(command.moduleName, [item])
+        } else {
+          // 模块命令没带展示名（manifest 未设置 name / 装配器未回填）→ 兜底组。
+          const fallback = moduleGroups.get('来自自定义模块')
+          if (fallback) fallback.push(item)
+          else moduleGroups.set('来自自定义模块', [item])
+        }
       }
-      out.push({ kind: 'command', title: '命令', items })
+      if (builtinItems.length > 0) out.push({ kind: 'command', title: '命令', items: builtinItems })
+      for (const [title, items] of moduleGroups) {
+        out.push({ kind: 'command', title, items })
+      }
+    }
+    // 本机组：固定垫底（技能 → 提示词 → 命令 → 来自本机）。这批技能是用户手动放在
+    // .agents 技能根下的（DSH watch 自动发现），与「安装」进来的技能区分开；标题带
+    // 个数，行尾带「本地」标记（见 SlashMenu）。选中后的派发与普通技能一致（/name）。
+    // **仅人工（userOnly）：本机技能只允许用户在 `/` 菜单里主动引用，绝不自动注入
+    // 到用户问题 / 也不让模型自主派发**——对齐「只有引用时才用」的口径（无论 DSH
+    // skills/list 把 modelInvocable 标成什么，前端这一组一律按引用专用处理）。
+    if (catalog.localSkills.length > 0) {
+      out.push({
+        kind: 'local',
+        title: `来自本机 (${catalog.localSkills.length})`,
+        items: catalog.localSkills.map((skill) => ({
+          kind: 'local',
+          name: skill.name,
+          description: skill.description,
+          local: true,
+          userOnly: true,
+        })),
+      })
     }
     return out
   }, [catalog])

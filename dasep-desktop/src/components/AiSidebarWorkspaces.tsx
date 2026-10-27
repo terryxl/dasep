@@ -108,6 +108,16 @@ export default function AiSidebarWorkspaces({
     [orderedWorkspaces, byWorkspace],
   );
 
+  /**
+   * 兜底分组「未分配工作空间」：会话的 cwd 为空、或匹配不上任何已登记工作空间时，
+   * 会话在上面的 registered 分组里无处归属（旧逻辑直接隐身）。清空 .dasep 重建后注册表为空、
+   * 或会话落在未登记目录时都会触发 —— 这里把它们统一收进一个兜底组，保证**任何会话都不会看不见**。
+   */
+  const orphanRows = useMemo(() => {
+    const regKeys = new Set(orderedWorkspaces.map((w) => canonicalPath(w.path)));
+    return s.sessions.filter((r) => !r.cwd || !regKeys.has(canonicalPath(r.cwd)));
+  }, [s.sessions, orderedWorkspaces]);
+
   // 默认折叠所有工作空间，只展开排序第一的（按其下最新会话倒序后的第一个）；
   // 仅在列表首次到达时初始化一次。
   useEffect(() => {
@@ -326,6 +336,39 @@ export default function AiSidebarWorkspaces({
             )}
           </div>
         ))}
+
+        {/* 兜底：未分配工作空间（cwd 为空或匹配不上任何已登记工作空间）。 */}
+        {orphanRows.length > 0 && (
+          <div className={shell.wsGroup}>
+            <div
+              className={collapsed["__orphan__"] ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
+              onClick={() => setCollapsed((c) => ({ ...c, __orphan__: !c.__orphan__ }))}
+            >
+              <span className={shell.wsIc}>{ICONS["window"]}</span>
+              <span className={shell.wsN}>未分配工作空间</span>
+              <IconCaret />
+            </div>
+            {!collapsed["__orphan__"] && (
+              <div className={shell.wsBody}>
+                {orphanRows.map((row) => (
+                  <SessionRow
+                    key={row.id}
+                    session={row}
+                    pinned={pinned.includes(row.id)}
+                    active={currentSessionId === row.id}
+                    onOpenChat={openChatIn}
+                    onTogglePin={() => s.togglePin(row.id)}
+                    onRename={(t) => s.renameSession(row.id, t)}
+                    onArchive={() => s.archiveSession(row.id)}
+                    onDelete={() => s.requestDelete(row.id)}
+                    onContinue={() => s.continueSession(row.id)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
       </div>
 
       {confirmRemove && (

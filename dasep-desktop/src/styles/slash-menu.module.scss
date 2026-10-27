@@ -99,4 +99,21 @@
   text-overflow: ellipsis;
 }
 
+/* 「本地」标记：来自本机（.agents 技能根）分组独有，固定在行尾。
+   配色复用「仅人工」那套（.tag）——同一枚胶囊的两个用途，选中态同样翻 --brand。 */
+.tagLocal {
+  flex: 0 0 auto;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--white-08);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.rowOn .tagLocal {
+  background: var(--brand);
+  color: #fff;
+}
+
 /* 读取中 / 空 / 失败的占位样式在 mention-panel.module.scss（外壳共用）。 */

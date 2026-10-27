@@ -87,6 +87,8 @@ const LOCAL_METHODS: Record<string, (args: Record<string, unknown>) => Promise<u
       label: d.label,
       group: d.group ?? 'DASEP',
       pluginId: d.pluginId,
+      // 模块展示名（装配器从 plugin.manifest.yml 的 name 动态回填）；前端 / 菜单分节标题用。
+      moduleName: d.moduleName,
       description: d.description,
       placeholder: d.placeholder,
       mode: d.mode,

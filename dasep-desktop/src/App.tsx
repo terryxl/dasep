@@ -181,7 +181,15 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  const openHome = () => setPage("home");
+  // 删除当前会话后回到首页：优先跳 dasep.modules.yml 的 builtin.startPage
+  //（须是已注册的 workspace，否则视为无效）；未配置或无效则回落当前默认首页 "home"。
+  const openHome = () => {
+    if (startPage && registry.workspaces().some((w) => w.id === startPage)) {
+      setPage(startPage);
+    } else {
+      setPage("home");
+    }
+  };
 
   const openMarket = () => setPage("market");
 

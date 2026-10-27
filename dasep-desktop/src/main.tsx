@@ -12,6 +12,7 @@ import { initProcessDisplay } from "./store/thinkingChainStore";
 import { initChatFormDisplay } from "./store/chatFormDisplayStore";
 import { initChatDocDisplay } from "./store/docPreviewStore";
 import { initTranslateLang } from "./store/translateLangStore";
+import { initSkillAutoInvoke } from "./store/skillAutoInvokeStore";
 import { initDesktopLogging, installUiErrorHandlers } from "./services/log";
 import { getDefaultLogger } from "@dasep-ai/common";
 import { installShellWorkspaceHost } from "./services/shellWorkspaceHost";
@@ -31,6 +32,8 @@ void initChatFormDisplay();
 void initChatDocDisplay();
 // 读取「翻译语言」（异步：config 桥读不到时保持代码默认 = 英语）。
 void initTranslateLang();
+// 读取「技能自动调用」总开关（异步：config 桥读不到时保持代码默认关闭 = 仅 / 引用可用）。
+void initSkillAutoInvoke();
 // 绑前端 RPC sink 为进程级默认 logger，并拉一次后端生效的全局日志级别。
 initDesktopLogging();
 // 注入壳侧 WorkspaceHost（client/workspaceStore/nativeFolderPicker）——必须早于任何组件渲染。

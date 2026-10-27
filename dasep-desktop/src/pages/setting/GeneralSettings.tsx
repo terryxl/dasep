@@ -33,6 +33,10 @@ import {
 } from "../../store/docPreviewStore";
 import { useTranslateLang, setTranslateLang, TRANSLATE_LANGS } from "../../store/translateLangStore";
 import {
+  useSkillAutoInvoke,
+  setSkillAutoInvoke,
+} from "../../store/skillAutoInvokeStore";
+import {
   getDefaultPermission,
   setDefaultPermission,
   PERMISSION_MODES,
@@ -120,6 +124,17 @@ export default function GeneralSettings() {
 
   const applyTranslateLang = (next: string): void => {
     void setTranslateLang(next).then((ok) => setTranslateFailed(!ok));
+  };
+
+  // ── 技能自动调用总开关（两态 Toggle，乐观更新 + 一次写回）──
+  // 真源 = config.yml 的 `skillAutoInvoke`（默认 false = 关闭 = 禁止自动调用，仅 / 引用可用）；
+  // 启动时已由 main.tsx 的 initSkillAutoInvoke() 读入 store，这里直接订阅即可，不另读一次。
+  // 消费在 DSH 进程侧 host/dasep-skill-auto-invoke.ts（按 mtime 热读），切开关即时生效，不必重启 DSH。
+  const skillAutoInvoke = useSkillAutoInvoke();
+  const [skillAutoInvokeFailed, setSkillAutoInvokeFailed] = useState(false);
+
+  const applySkillAutoInvoke = (next: boolean): void => {
+    void setSkillAutoInvoke(next).then((ok) => setSkillAutoInvokeFailed(!ok));
   };
 
   // ── 默认操作权限（读一次 + 写回；同「任务并发阀门」：设置页不需要轮询）──
@@ -305,6 +320,35 @@ export default function GeneralSettings() {
                 <span
                   className={styles.gateErr}
                   title="写入失败：本次改动未生效（原因见 app.log 的 dasep-ui.translateLang 记录）"
+                >
+                  未保存
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          {/* 技能自动调用总开关：开启 = 走 DSH 默认逻辑（技能名 + 描述进 <available_skills>，
+              模型按匹配自动调用）；关闭 = 禁止任何自动使用（连名字/描述都不进上下文），仅用户
+              手敲 /foo 引用才加载。真源 = config.yml 的 `skillAutoInvoke`（默认 false）。
+              消费在 DSH 进程侧 host/dasep-skill-auto-invoke.ts（按 mtime 热读），切开关即时生效，
+              不必重启 DSH。注意：本开关不拦 / 引用（那是另一条代码路径，tool-skill 第一个
+              pre-step 监听器直接注入正文，不走 skill 工具）。 */}
+          <div className={styles.row}>
+            <div className={styles.rowMain}>
+              <div className={styles.lb}>技能自动调用</div>
+              <div className={styles.ds}>
+                开启时模型会按 DSH 默认逻辑自动调用技能（技能名称与描述进入上下文供模型匹配）；关闭后禁止任何自动使用，仅可在输入框手敲 /技能名 显式引用。默认关闭。
+              </div>
+            </div>
+            <div className={styles.val}>
+              <Toggle
+                on={skillAutoInvoke}
+                onChange={(on) => applySkillAutoInvoke(on)}
+              />
+              {skillAutoInvokeFailed ? (
+                <span
+                  className={styles.gateErr}
+                  title="写入失败：本次改动未生效（原因见 app.log 的 dasep-ui.skillAutoInvoke 记录）"
                 >
                   未保存
                 </span>

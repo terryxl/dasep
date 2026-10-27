@@ -164,6 +164,8 @@ export interface DasepCommandMeta {
   readonly label?: string
   readonly group?: string
   readonly pluginId?: string
+  /** 模块展示名（装配器从 plugin.manifest.yml 的 name 动态读）；缺省 → / 菜单显示「来自自定义模块」。 */
+  readonly moduleName?: string
   readonly description: string
   /** 命令的输入占位提示（`/视频下载 <视频地址 URL>` 的 `<视频地址 URL>`）。 */
   readonly placeholder?: string

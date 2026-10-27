@@ -30,7 +30,11 @@
           - id: skill-filesystem
             name: '@deepseek-ai/dsh-skill-filesystem'
             config:
-              includeDefaultRoots: false
+              # 重新放开默认根（含 ~/.agents/skills、项目 .agents/skills、~/.dsh/skills）：
+              # 让这些技能被「live agent 的 preset 作用域」catalog 列出 → / 菜单里可引用。
+              # 模型是否自动调用由「技能自动调用」开关（DSH 侧 dasep-skill-auto-invoke 插件）
+              # 控制，默认关（禁止自动加进上下文，仅 / 引用可用）。
+              includeDefaultRoots: true
               customSkillDirs: !!js (() => { const p=process.getBuiltinModule('node:path'),o=process.getBuiltinModule('node:os'),d=[p.join(o.homedir(),'.dasep','dsh','skills')]; if(process.env.DASEP_SKILL_PACK_DIR)d.push(process.env.DASEP_SKILL_PACK_DIR); return d })()
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
@@ -155,7 +159,10 @@
 - id: skill-filesystem
   name: '@deepseek-ai/dsh-skill-filesystem'
   config:
-    includeDefaultRoots: false
+    # 重新放开默认根（含 ~/.agents/skills、项目 .agents/skills、~/.dsh/skills、自动 bundled 根）：
+    # 让全局 ctx.skills 也能发现这些技能。模型是否自动调用由「技能自动调用」开关（DSH 侧
+    # dasep-skill-auto-invoke 插件）控制，默认关（禁止自动加进上下文，仅 / 引用可用）。
+    includeDefaultRoots: true
     # 两个扫描源：① 用户自定义技能 ~/.dasep/dsh/skills；② 内置基础办公技能包
     # dasep-desktop/assets（路径由 dev-all 经 DASEP_SKILL_PACK_DIR 注入 DSH 进程环境）。
     # 内置技能走文件系统 provider 才能被「live agent 的 preset 作用域」catalog 列出 ——

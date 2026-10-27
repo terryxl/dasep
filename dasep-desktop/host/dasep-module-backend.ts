@@ -60,7 +60,7 @@ function readEnabledIds(): string[] {
  * 加载路径。`runtime` 声明运行时：`nodejs` 走 import 编译产物并 apply(ctx)；其他运行时
  * （python 等 sidecar）由各自装配器处理，本装配器跳过。
  */
-function readBackendEntry(slug: string): { path: string; runtime: string } | null {
+function readBackendEntry(slug: string): { path: string; runtime: string; moduleName: string } | null {
   const mf = join(MODULES_DIR, slug, 'plugin.manifest.yml')
   if (!existsSync(mf)) return null
   const text = readFileSync(mf, 'utf8')
@@ -72,7 +72,10 @@ function readBackendEntry(slug: string): { path: string; runtime: string } | nul
   const entryFile = /^\s+entryFile:\s*(\S+)/m.exec(block)?.[1]
   const runtime = /^\s+runtime:\s*(\S+)/m.exec(block)?.[1] ?? 'nodejs'
   if (!dist || !entryFile) return null
-  return { path: join(MODULES_DIR, slug, dist, entryFile), runtime }
+  // 模块展示名：manifest 顶层的 `name:`（行首无缩进，块内缩进的 name:/命令字段不会误匹配）；
+  // 未设置回退模块 id。前端 / 菜单的分节标题用它（「动态获取 manifest 的 name」）。
+  const name = /^name:\s*(\S[^\r\n]*)/m.exec(text)?.[1]?.trim()
+  return { path: join(MODULES_DIR, slug, dist, entryFile), runtime, moduleName: name ? name : slug }
 }
 
 export function apply(ctx: unknown): void {
@@ -188,7 +191,18 @@ export function apply(ctx: unknown): void {
         }
         const dispose = await mod.apply(backendCtx)
         if (typeof dispose === 'function') disposers.set(slug, dispose)
-        log().info(`[module-backend] 模块后端已装配：${id}（产物=${info.path}）`, { id, slug, entry: info.path })
+        // 动态注入模块展示名：把 manifest 的 name 回填到该模块刚注册的命令上（按
+        // pluginId === 模块 id 匹配），前端 / 菜单据此把「命令」分节显示为模块名；
+        // 模块代码零改动（video-hub 等只管注册命令，不用自己读 manifest）。
+        // 未匹配/未回填的命令保持缺省 —— 前端兜底显示「来自自定义模块」。
+        if (backendCtx.dasepCommands) {
+          for (const d of backendCtx.dasepCommands.list()) {
+            if (d.pluginId === id && d.moduleName === undefined) {
+              ;(d as { moduleName?: string }).moduleName = info.moduleName
+            }
+          }
+        }
+        log().info(`[module-backend] 模块后端已装配：${id}（产物=${info.path}，展示名=${info.moduleName}）`, { id, slug, entry: info.path })
       } catch (error) {
         log().error(`[module-backend] 模块后端装配失败：${id}`, {
           id,

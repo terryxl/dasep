@@ -21,11 +21,12 @@ import MentionPanel, { PanelNote, PanelRetry, panelStyles } from './MentionPanel
 import type { SlashGroup, SlashItem, SlashStatus } from '../../hooks/useSlashCommands.ts'
 import styles from '../../styles/slash-menu.module.scss'
 
-/** 每组用哪个图标：命令 = 闪电，技能 = 星芒，提示词 = 铅笔（文字模板）。 */
+/** 每组用哪个图标：命令 = 闪电，技能 = 星芒，提示词 = 铅笔（文字模板），本机 = 房子。 */
 const GROUP_ICON: Record<SlashGroup['kind'], string> = {
   command: 'bolt',
   skill: 'sparkles',
   prompt: 'pencil',
+  local: 'house',
 }
 
 interface Props {
@@ -104,10 +105,11 @@ export default function SlashMenu({
               >
                 <span className={styles.name}>/{item.label ?? item.name}</span>
                 <span className={styles.desc}>
-                  {item.userOnly && <span className={styles.tag}>仅人工</span>}
+                  {item.userOnly && !item.local && <span className={styles.tag}>仅人工</span>}
                   {item.description}
                 </span>
                 {item.hint !== undefined && <span className={styles.hint}>{item.hint}</span>}
+                {item.local && <span className={styles.tagLocal}>本地</span>}
               </div>
             ))}
           </div>

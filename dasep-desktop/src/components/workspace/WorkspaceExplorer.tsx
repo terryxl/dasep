@@ -132,9 +132,22 @@ export default function WorkspaceExplorer({
 
   const kw = search.trim().toLowerCase();
 
+  /**
+   * 兜底任务：cwd 为空、或匹配不上任何已登记工作空间的会话。注册表为空（如清空 .dasep 重建）
+   * 或会话落在未登记目录时，这些会话在上面的 workspaces 分组里无处归属、会整体隐身 —— 统一收进
+   * 一个「未分配工作空间」兜底节点，保证任何会话都看得见。搜索时按标题过滤。
+   */
+  const orphanTasks = useMemo<Task[]>(() => {
+    const inWs = (t: Task) =>
+      !!t.cwd && workspaces.some((w) => canonical(t.cwd) === canonical(w.path));
+    const matched = tasks.filter((t) => !t.cwd || !inWs(t));
+    if (kw === "") return matched;
+    return matched.filter((t) => t.title.toLowerCase().includes(kw));
+  }, [tasks, workspaces, kw]);
+
   // 搜索过滤：命中工作空间名（列出其全部任务）或命中下级任务名。
   const rows = useMemo(() => {
-    return nodes
+    const base = nodes
       .map((w) => {
         const nameHit = kw !== "" && w.name.toLowerCase().includes(kw);
         const list =
@@ -143,7 +156,10 @@ export default function WorkspaceExplorer({
         return { ...w, tasks: list, hit };
       })
       .filter((r) => r.hit);
-  }, [nodes, kw]);
+    // 兜底节点「未分配工作空间」：始终参与列表（命中搜索时按其命中结果）；无兜底任务则不显示。
+    const orphanNode: WsNode = { id: "__orphan__", name: "未分配工作空间", path: "", tasks: orphanTasks };
+    return [...base, { ...orphanNode, hit: orphanTasks.length > 0 }].filter((r) => r.hit);
+  }, [nodes, kw, orphanTasks]);
 
   // 输入变化时全部展开（让命中结果直接可见）。
   useEffect(() => {

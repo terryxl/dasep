@@ -200,6 +200,11 @@ const DASEP_HOST_PLUGINS = [
   // 不进 config.yml，避免被前端全量保存冲掉），判定纯函数 src/lib/tool-intent.ts。
   // 业界对标：Claude PreToolUse hooks / Cursor Auto-review 分类器（docs/dasep/tool-intent-gate.zh.md）。
   { id: 'dasep-tool-intent-guard', file: 'dasep-tool-intent-guard.ts' },
+  // 技能自动调用总开关（设置·通用）：OFF = 禁止任何自动使用（剥掉 <available_skills> 目录 +
+  // deny skill 工具），仅 / 引用可用；ON = 走 DSH 默认逻辑。配置真源 config.yml 的
+  // skillAutoInvoke（默认 false），前端切开关经 dasep-config 桥写回、本插件按 mtime 热读。
+  // 两个监听器均 prepend，强制跑在 vendor tool-skill 之前。见 dasep-desktop/host/dasep-skill-auto-invoke.ts。
+  { id: 'dasep-skill-auto-invoke', file: 'dasep-skill-auto-invoke.ts' },
 ]
 
 /** 默认「首页设置模型」行 —— 仅当既有 profile 尚无该行时使用；已有则原样保留用户选择。 */

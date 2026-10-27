@@ -93,6 +93,8 @@ export interface DesktopConfig {
     preferenceInjectPrompt: boolean
     /** 偏好：启用 / 禁用个人偏好系统。 */
     preferenceEnabled: boolean
+    /** 技能自动调用总开关（设置·通用）：true = 模型按 DSH 默认逻辑自动调用技能；false = 禁止自动使用，仅 / 引用可用。 */
+    skillAutoInvoke: boolean
     /** 聊天标签（config 通常缺省 → 内置默认标签）。 */
     chatTags: unknown[]
     /** 工具档（auto / manual，dasep-auto-tool-profile 读）。 */
@@ -130,6 +132,7 @@ export const DESKTOP_CONFIG_SCHEMA: IPluginConfigSchema = {
     chatFormDisplayMode: { type: 'string', default: 'collapsed', description: '聊天页面表单展示模式' },
     preferenceInjectPrompt: { type: 'boolean', default: false, description: '偏好：自动收集（默认关闭，用户设置页显式开启）' },
     preferenceEnabled: { type: 'boolean', default: false, description: '偏好：启用个人偏好系统（默认关闭，与原前端 preferenceSettingsStore DEFAULT=false 一致；config.yml 现值 true 为用户显式开启）' },
+    skillAutoInvoke: { type: 'boolean', default: false, description: '技能自动调用总开关（true = 模型按 DSH 默认逻辑自动调用技能；false = 禁止自动使用，仅 / 引用可用）' },
     chatTags: { type: 'array', default: [], description: '聊天标签（缺省用内置默认）' },
     mode: { type: 'string', default: 'auto', description: '工具档（auto / manual）' },
     knowledgePersonal: {
