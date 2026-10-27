@@ -639,3 +639,17 @@ export interface CloudLinkStatus {
    */
   readonly reason: "ok" | "missing" | "stale" | "invalid"
 }
+
+/**
+ * `/api/dasep-asset-auth/list` 的单条资产授权态（host/asset-auth-store.ts 返回值的镜像）。
+ * 市场卡片 / 详情据此打标：granted=可用；pending=审核中；其余=不可用。
+ */
+export interface AssetAuthView {
+  readonly assetId: string
+  readonly kind: "skill" | "connector"
+  readonly name: string
+  /** granted=已授权可用；pending=审核中；rejected=被拒/收回。 */
+  readonly state: "granted" | "pending" | "rejected"
+  /** effect='deny' 的置灰。 */
+  readonly denied: boolean
+}

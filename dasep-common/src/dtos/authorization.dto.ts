@@ -70,7 +70,21 @@ export interface AuthorizedAssetDto {
  * **扁平展开**（不是嵌 `scope` 字段），既有 `merchantId` / `departmentId` / `userId` /
  * `revision` / `fetchedAt` **字段名与位置都不变** ⇒ 完全向后兼容；
  * 新增的 `departmentPath` / `roles` / `teamIds` / `policyRevision` 全部可选。
+ *
+ * ## 用户级「免审核」开关（2026-10-27）
+ *
+ * 这两个是**用户级**的总开关（不是单资产条目）：已连云登录后，决定该用户**自装**
+ * 技能 / 连接器时要不要发起审核：
+ * - `true` ⇒ **免审核**：自装直接 granted、直接可用、`/` 斜杠目录直接出，不建审核单；
+ * - 缺省 / `false` ⇒ **需审核**：自装即建 pending 单，未通过前不可用、不进 `/`。
+ *
+ * ⚠️ 仅在「已连云」语义下有意义。未连云（单机）时不看这两个字段，维持现状自由使用。
+ * 提示词（prompt）本期不接审核，故无 `promptsApprovalExempt` 字段。
  */
 export interface AuthorizedAssetsDto extends PermissionScope, RevisionStamp {
     assets: readonly AuthorizedAssetDto[]
+    /** 用户级：自装技能是否免审核（true=免审直接用；缺省/false=需审核）。 */
+    skillsApprovalExempt?: boolean
+    /** 用户级：自装连接器是否免审核（true=免审直接用；缺省/false=需审核）。 */
+    connectorsApprovalExempt?: boolean
 }

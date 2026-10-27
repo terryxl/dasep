@@ -148,7 +148,7 @@
   margin-top: 2px;
   /* 说明文字**定宽**：不限宽时会一路撑到右侧控件跟前（行内 gap 只有 14px），
      留出稳定空白带比"能塞多少塞多少"更好读。要调宽窄只动这一个值。 */
-  max-width: 520px;
+  max-width: 720px;
 }
 .val {
   flex-shrink: 0;

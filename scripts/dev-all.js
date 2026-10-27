@@ -187,6 +187,11 @@ const DASEP_HOST_PLUGINS = [
   // ~/.dasep/storage/cloud-link.json），本桥读它并按 TTL 判新鲜度（过期即「未连云」）。
   // 见 dasep-desktop/host/dasep-cloud.ts。
   { id: 'dasep-cloud', file: 'dasep-cloud.ts' },
+  // 资产授权态桥：/api/dasep-asset-auth/*（channel=dasep-asset-auth，list/resolve/submit）。
+  // 已连云态下给市场页打标「审核中/可用/不可用」、mock 一键通过/拒审、自装提交审核；
+  // 闸门（dasep-skill-guard）直接读同进程 asset-auth-store 内存仓。见
+  // dasep-desktop/host/dasep-asset-auth.ts 与 host/asset-auth-store.ts。
+  { id: 'dasep-asset-auth', file: 'dasep-asset-auth.ts' },
   // 推理档路由（per-model）：agent/pre-step 存用户文本 + 当前模型路由（agent.options），
   // agent/request 按 config reasoningEffortByModel 查表改写 reasoningEffort（auto=按文本判定、
   // 档位=手动、没写=放行目录 defaultEffort；2026-10-17 去掉全局 reasoningEffortMode）。

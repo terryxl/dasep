@@ -337,7 +337,7 @@ export default function GeneralSettings() {
             <div className={styles.rowMain}>
               <div className={styles.lb}>技能自动调用</div>
               <div className={styles.ds}>
-                开启时模型会按 DSH 默认逻辑自动调用技能（技能名称与描述进入上下文供模型匹配）；关闭后禁止任何自动使用，仅可在输入框手敲 /技能名 显式引用。默认关闭。
+                开启时模型会按默认逻辑自动扫描技能（技能名称与描述进入上下文供模型匹配）；关闭后禁止任何自动使用，仅可在输入框手敲 /技能名 显式引用。默认关闭。
               </div>
             </div>
             <div className={styles.val}>

@@ -29,13 +29,13 @@
 # startPage：程序启动默认进入的页面（home / 任意 workspace id，如 hub.materials 内容素材库）。
 builtin:
   excludes:
-    - setting-prompt
-    - setting-skill
-    - setting-connector
-    - setting-preference
-    - setting-manage
-    - left-market
-    - left-home
-    - top-task-center
-    - top-pending-approval
-  startPage: hub.materials
+  #   - setting-prompt
+  #   - setting-skill
+  #   - setting-connector
+  #   - setting-preference
+  #   - setting-manage
+  #   - left-market
+  #   - left-home
+  #   - top-task-center
+  #   - top-pending-approval
+  # startPage: hub.materials

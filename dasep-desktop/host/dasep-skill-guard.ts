@@ -33,9 +33,12 @@
  * `dasep-common` 走**包名**（`dasep-desktop` 直接依赖，`exports` → `dist`，
  * 由 `node_modules` 软链解析）—— 都不留相对产物路径假设。
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { installSkillGuard, installLoopBreaker, installToolHiding, installTurnGrants } from '@dasep-plugins/skill-guard'
-import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+import { getDbRoot, getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { getApprovalTaskStore } from './dasep-approval-store.ts'
+import { buildGateSnapshot, setCloudLinked } from './asset-auth-store.ts'
 
 export const name = 'dasep-skill-guard'
 
@@ -93,14 +96,45 @@ function mountToolHiding(ctx: unknown): void {
  * ① 与 ④ 必须同进程：它们共享 `approval-store`（回合记忆）这个模块单例。
  * `ctx` 是 DSH 注入的 cordis Context，结构化断言仅取用到的面。
  */
+/**
+ * 资产授权快照读取（本期 mock）。
+ *
+ * ⚠️ 故意不跟着「已连云」自动激活：用户平时就是已登录会话（cloud-link=connected），
+ * 但那不等于「企业审核态已配置」。如果一见 connected 就开 mock 白名单，会把用户真实
+ * 会话里的正常 skill/connector 全 fail-closed 拦掉（/mytest 之类不在 mock 白名单 → 卡死）。
+ *
+ * 所以 mock 闸门**只在显式开关下才开**：env `DASEP_ASSET_AUTH_MOCK=1`。
+ * 设了开关才读 cloud-link 判新鲜度并返回白名单；其余一切返回 null（闸门关闭 = 现状自由使用）。
+ * 云接通后：把这里换成读 asset-auth.json 公告板（真白名单），env 开关撤除。
+ */
+function fetchAssetAuthSnapshot(): ReturnType<typeof buildGateSnapshot> | null {
+  if (process.env.DASEP_ASSET_AUTH_MOCK !== '1') {
+    setCloudLinked(false)
+    return null
+  }
+  try {
+    const board = JSON.parse(
+      readFileSync(join(getDbRoot(), 'cloud-link.json'), 'utf8'),
+    ) as { state?: string; at?: number }
+    const fresh = typeof board.at === 'number' && Date.now() - board.at < 30_000
+    if (board.state === 'connected' && fresh) {
+      setCloudLinked(true)
+      return buildGateSnapshot()
+    }
+  } catch {
+    // 读不到 / 坏文件 = 未连云，按单机处理（null），不抛。
+  }
+  setCloudLinked(false)
+  return null
+}
+
 export function apply(ctx: unknown): void {
   // 业务审批门依赖注入：审批单 DAO（dasep-approval-store 单例；惰性取用，启动时序无关）。
-  // 第二步业务审批架构迁移：业务审批门数据源（permission-snapshot）已随业务判定迁入
-  // dasep-business/backend；host 不再持有业务快照 —— fetchPermissionSnapshot 返回 null
-  // 即业务门不开启（瀑布放行业务工具），业务拦截改由模块审核注册表 dispatchForTool 承担。
+  // 业务工具（dasep-*）的拦截仍由模块审核注册表 dispatchForTool 承担（模块未装/被替换不影响）。
+  // 资产授权门（skill / connector 白名单）：已连云时返回 mock 白名单，未连云返回 null（不拦）。
   // ⚠️ 本地沙箱轴（sandbox-policy / permission-matrix / tool-intent-guard）一行不改。
   installSkillGuard(ctx as never, {
-    fetchPermissionSnapshot: () => null,
+    fetchPermissionSnapshot: fetchAssetAuthSnapshot,
     getApprovalTaskStore,
   })
   installLoopBreaker(ctx)

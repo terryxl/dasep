@@ -132,8 +132,32 @@ export default function Market({
     void refreshSkills();
     void refreshPrompts();
     void refreshConnectors();
+    void refreshAuth();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /**
+   * 资产授权态（已连云态）：key=`${kind}:${name}`。
+   * 未连云 / 桥未就绪时后端返回空 —— 此时不打标、不拦（单机自由使用）。
+   * pending=审核中（不可用、/ 不出）；granted=可用；rejected=不可用。
+   */
+  const [authMap, setAuthMap] = useState<Record<string, { state: "granted" | "pending" | "rejected"; assetId: string }>>({});
+  const refreshAuth = async () => {
+    try {
+      const list = await client.listAssetAuth();
+      const m: typeof authMap = {};
+      for (const a of list) m[`${a.kind}:${a.name}`] = { state: a.state, assetId: a.assetId };
+      setAuthMap(m);
+    } catch {
+      // 桥未挂载（未连云）：空 map = 不打标
+    }
+  };
+  /** 该市场条目的授权态（仅 skill/conn 有；prompt 本期不接）。 */
+  const authOf = (item: MarketItem): { state: "granted" | "pending" | "rejected"; assetId: string } | undefined => {
+    const kind = item.kind === "conn" ? "connector" : item.kind;
+    if (kind !== "skill" && kind !== "connector") return undefined;
+    return authMap[`${kind}:${item.name}`];
+  };
 
   const install = (id: string) => {
     setStates((prev) => ({ ...prev, [id]: "installed" }));
@@ -145,6 +169,16 @@ export default function Market({
    * 跳哪个会话跟「引用提问」一致：当前有打开的会话就复用、没有就新开（由 App 的 onOpenChat 决定）。
    */
   const handleUse = (item: MarketItem) => {
+    // 企业态：审核中 / 被拒的 skill/connector 不允许「使用」（闸门侧也会拦模型调用）。
+    const auth = authOf(item);
+    if (auth?.state === "pending") {
+      toast("该内容审核中，通过后即可使用");
+      return;
+    }
+    if (auth?.state === "rejected") {
+      toast("该内容未获授权");
+      return;
+    }
     if (item.kind === "conn") {
       setDetail(item);
       return;
@@ -462,6 +496,35 @@ export default function Market({
         }}
       />
       <MarketNote />
+
+      {/* 已连云态：打开的 skill/connector 若审核中，给一行 mock 通过/拒审（替代真实审批收口）。 */}
+      {detail !== null && authOf(detail)?.state === "pending" && (
+        <div style={{ padding: "8px 12px", margin: "8px 0", borderRadius: 8, background: "rgba(255,193,7,0.12)", color: "#c77700", display: "flex", gap: 12, alignItems: "center" }}>
+          <span>审核中（mock 裁决）：{detail.name}</span>
+          <button
+            onClick={async () => {
+              const auth = authOf(detail);
+              if (!auth) return;
+              await client.resolveAssetAuth(auth.assetId, "approve");
+              toast("已通过授权");
+              await refreshAuth();
+            }}
+          >
+            通过
+          </button>
+          <button
+            onClick={async () => {
+              const auth = authOf(detail);
+              if (!auth) return;
+              await client.resolveAssetAuth(auth.assetId, "reject");
+              toast("已拒绝");
+              await refreshAuth();
+            }}
+          >
+            拒审
+          </button>
+        </div>
+      )}
 
       {detail !== null &&
         (detail.kind === "prompt" ? (
