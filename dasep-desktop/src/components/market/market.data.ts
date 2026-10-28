@@ -10,7 +10,7 @@
  *   含预置 bundled）+ dasep_connector_instance（用户实例），{@link profileToMarketItem}。
  */
 
-import type { PromptRecord, SkillRecord, ConnectorProfile, ConnectorInstance, MarketItemRecord } from "@dasep-ai/common";
+import type { PromptRecord, SkillRecord, ConnectorProfile, ConnectorInstance } from "@dasep-ai/common";
 
 /** 内容类型。employee = 模块插件注册的市场 tab（数字员工市场，S27）；plugins = 壳内置第 4 tab（S28，DSH 插件管理）。 */
 export type MarketKind = "prompt" | "skill" | "conn" | "employee" | "plugins";
@@ -242,22 +242,6 @@ export function profileToMarketItem(profile: ConnectorProfile, instances: readon
 }
 
 /**
- * 模块注册的市场商品（数字员工模板，S27）→ 市场卡片条目。
- * 采纳态（adopted）→ installed；未采纳 → not。id 直接用模板 UUID（模块 RPC 采纳入参）。
+ * 模块注册的市场商品（数字员工模板，S27）→ 由模块自带 card 组件直读 {@link MarketItemRecord} 渲染，
+ * 壳不再做 employeeToMarketItem 映射（模块市场 UI 随 registerMarket.components 注册，见 bundle.types.ts）。
  */
-export function employeeToMarketItem(rec: MarketItemRecord): MarketItem {
-  const source = rec.source === "cloud" ? "社区" : "官方";
-  return {
-    id: rec.id,
-    kind: "employee",
-    source,
-    state: rec.adopted ? "installed" : "not",
-    name: rec.name,
-    meta: `${source} · 模板${rec.model !== "" ? ` · ${rec.model}` : ""}`,
-    desc: rec.description ?? rec.role,
-    installs: rec.adoptedCount !== undefined && rec.adoptedCount > 0 ? String(rec.adoptedCount) : "0",
-    icon: "user",
-    // 采纳后员工归「数字员工」工作区管理；市场卡片不提供卸载/停用（避免双入口语义混乱）
-    canRemove: false,
-  };
-}

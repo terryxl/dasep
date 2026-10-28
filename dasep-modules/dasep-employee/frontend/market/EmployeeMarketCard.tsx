@@ -1,6 +1,6 @@
-import type { MarketCardProps } from "./market.data";
+import type { MarketCardContributionProps } from "@dasep-ai/common";
 import { employeeAvatar } from "./marketIcons";
-import styles from "../../styles/market.module.scss";
+import styles from "./market.module.scss";
 
 /** 数字员工市场卡片（S27）：模板商品，雇用 = 复制模板创建自己的数字员工。
  *  点击卡片打开详情；已雇用时右上角无 ⋯ 菜单（员工归「数字员工」工作区管理）。
@@ -8,12 +8,15 @@ import styles from "../../styles/market.module.scss";
 export default function EmployeeMarketCard({
   item,
   state,
-  onInstall,
+  onAdopt,
   onDetail,
   authState,
-}: MarketCardProps) {
+}: MarketCardContributionProps) {
   const adopted = state === "installed";
   const avatar = employeeAvatar(item.name);
+  const source = item.source === "cloud" ? "社区" : "官方";
+  const meta = `${source} · 模板${item.model !== "" ? ` · ${item.model}` : ""}`;
+  const desc = item.description ?? item.role;
   return (
     <div className={styles.card} onClick={() => onDetail(item)}>
       <div className={styles.hd}>
@@ -25,10 +28,10 @@ export default function EmployeeMarketCard({
         </div>
         <div className={styles.hdMain}>
           <div className={styles.name}>{item.name}</div>
-          <div className={styles.meta}>{item.meta}</div>
+          <div className={styles.meta}>{meta}</div>
         </div>
       </div>
-      <div className={styles.ds}>{item.desc}</div>
+      <div className={styles.ds}>{desc}</div>
       <div className={styles.ft}>
         {authState === "pending" ? (
           <span className={`${styles.st} ${styles.stWarn}`}>审核中</span>
@@ -44,7 +47,7 @@ export default function EmployeeMarketCard({
           className={adopted ? `${styles.btn} ${styles.btnInstalled}` : styles.btn}
           onClick={(e) => {
             e.stopPropagation();
-            onInstall(item.id);
+            onAdopt(item.id);
           }}
           disabled={adopted}
         >

@@ -1,22 +1,26 @@
 {
-  "extends": "../../../dasep-desktop/tsconfig.json",
   "compilerOptions": {
-    "paths": {
-      "react": ["../../../dasep-desktop/node_modules/@types/react/index.d.ts"],
-      "react/jsx-runtime": ["../../../dasep-desktop/node_modules/@types/react/jsx-runtime.d.ts"],
-      "react-dom": ["../../../dasep-desktop/node_modules/@types/react-dom/index.d.ts"],
-      "react-dom/client": ["../../../dasep-desktop/node_modules/@types/react-dom/client.d.ts"],
-      "katex": ["../../../dasep-desktop/node_modules/katex"],
-      "@tanstack/react-virtual": ["../../../dasep-desktop/node_modules/@tanstack/react-virtual"],
-      "@tauri-apps/api/core": ["../../../dasep-desktop/node_modules/@tauri-apps/api/core.d.ts"],
-      "@mcp-ui/client": ["../../../dasep-desktop/node_modules/@mcp-ui/client"]
-    }
+    "target": "ES2021",
+    "useDefineForClassFields": true,
+    "lib": ["ES2021", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "skipLibCheck": true
   },
   "include": [
     "vite-env.d.ts",
     "index.ts",
     "workspaces",
-    "chat-page",
-    "../../../dasep-desktop/src"
+    "chat-page"
   ]
 }

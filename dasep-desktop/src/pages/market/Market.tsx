@@ -8,11 +8,11 @@ import styles from "../../styles/market.module.scss";
 import MarketToolbar from "../../components/market/MarketToolbar";
 import MarketFilters from "../../components/market/MarketFilters";
 import MarketGrid from "../../components/market/MarketGrid";
+import ModuleMarketGrid from "../../components/market/ModuleMarketGrid";
 import MarketNote from "../../components/market/MarketNote";
 import PromptDetail from "../../components/market/PromptDetail";
 import SkillDetail from "../../components/market/SkillDetail";
 import ConnectorDetail from "../../components/market/ConnectorDetail";
-import EmployeeMarketDetail from "../../components/market/EmployeeMarketDetail";
 import PromptCreate from "../../components/market/PromptCreate";
 import SkillUpload from "../../components/market/SkillUpload";
 import ConnectorCreate from "../../components/market/ConnectorCreate";
@@ -24,7 +24,6 @@ import {
   profileToMarketItem,
   promptToMarketItem,
   skillToMarketItem,
-  employeeToMarketItem,
   MARKET_TABS,
   type CreateKind,
   type CreatedConn,
@@ -72,6 +71,10 @@ export default function Market({
   const [dbInstances, setDbInstances] = useState<ConnectorInstance[]>([]);
   /** S27 数字员工 tab：模块注册市场贡献（列表端点 + 采纳端点）。 */
   const marketContributions = useMemo(() => registry.markets(), []);
+  // S27：数字员工市场 UI 组件随模块注册（壳不再写死模块市场 UI）
+  const employeeContrib = marketContributions.find((m) => m.id === "employee");
+  const EmployeeCardComp = employeeContrib?.components?.card;
+  const EmployeeDetailComp = employeeContrib?.components?.detail;
   /** 数字员工 tab 的 DB 数据（模块 RPC listMarket 返回的模板商品）。 */
   const [dbEmployeeMarket, setDbEmployeeMarket] = useState<MarketItemRecord[]>([]);
   /** 当前打开的详情条目。 */
@@ -465,17 +468,12 @@ export default function Market({
   const skillItems = useMemo(() => dbSkills.map(skillToMarketItem), [dbSkills]);
   const promptItems = useMemo(() => dbPrompts.map(promptToMarketItem), [dbPrompts]);
   const connItems = useMemo(() => dbProfiles.map((p) => profileToMarketItem(p, dbInstances)), [dbProfiles, dbInstances]);
-  // S27：数字员工 tab = 模块注册市场商品（模板，采纳态由 DB 映射）
-  const employeeItems = useMemo(() => dbEmployeeMarket.map(employeeToMarketItem), [dbEmployeeMarket]);
+  // S27：数字员工 tab = 模块注册市场商品（模板 + 采纳态，record 直喂模块注册 card 组件）
   const items = tab === "skill"
     ? skillItems
     : tab === "prompt"
       ? promptItems
-      : tab === "employee"
-        ? employeeItems
-        : tab === "plugins"
-          ? []
-          : connItems;
+      : connItems;
   // 一级 tab：壳内置 3 个 + 模块插件注册扩展（数字员工市场，S27）
   const tabDefs = useMemo(
     () => [
@@ -500,6 +498,18 @@ export default function Market({
         <Suspense fallback={null}>
           <PluginMarketPanel keyword={keyword} />
         </Suspense>
+      ) : tab === "employee" && EmployeeCardComp !== undefined ? (
+        <ModuleMarketGrid
+          records={dbEmployeeMarket}
+          source={source}
+          keyword={keyword}
+          Card={EmployeeCardComp}
+          onAdopt={(id) => void handleAdopt(id)}
+          onDetail={(item) => {
+            setDetail(null);
+            setEmployeeDetail(item);
+          }}
+        />
       ) : (
         <MarketGrid
           items={items}
@@ -515,11 +525,6 @@ export default function Market({
             install(id);
           }}
           onDetail={(item) => {
-            if (item.kind === "employee") {
-              setDetail(null);
-              setEmployeeDetail(dbEmployeeMarket.find((r) => r.id === item.id) ?? null);
-              return;
-            }
             setEmployeeDetail(null);
             setDetail(item);
           }}
@@ -635,11 +640,11 @@ export default function Market({
           />
         ))}
 
-      {/* S27：数字员工市场详情（独立弹窗：角色/人设/能力白名单 + 采纳） */}
-      {employeeDetail !== null && (
-        <EmployeeMarketDetail
+      {/* S27：数字员工市场详情（模块注册 detail 组件；角色/人设/能力白名单 + 采纳走 adoptEndpoint） */}
+      {employeeDetail !== null && EmployeeDetailComp !== undefined && (
+        <EmployeeDetailComp
           record={employeeDetail}
-          adopted={(states[employeeDetail.id] ?? "not") === "installed"}
+          adopted={employeeDetail.adopted}
           onAdopt={(id) => void handleAdopt(id)}
           onClose={() => setEmployeeDetail(null)}
         />

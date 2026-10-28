@@ -75,7 +75,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     rollupOptions: {
-      external: ["react", "react-dom", "react/jsx-runtime", "dasep-common", "dasep-component"],
+      external: ["react", "react-dom", "react/jsx-runtime", "@dasep-ai/common", "@dasep-ai/component"],
     },
   },
 });

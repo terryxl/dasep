@@ -34,41 +34,12 @@ function readOwnManifest(): { entry: string; css: string } {
 }
 const ownManifest = readOwnManifest();
 
-// 仓库根：从本模块配置位置向上找 pnpm 工作区标记，避免写死层级。
-function findRepoRoot(start: string): string {
-  let dir = start;
-  while (true) {
-    if (existsSync(join(dir, "pnpm-workspace.yaml"))) return dir;
-    const parent = join(dir, "..");
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return join(here, "../../..");
-}
-const repoRoot = findRepoRoot(here);
-
-// 独立构建时借用壳的 React（pnpm 未提升到根）；产物仍外部化 react，由宿主运行时提供。
-const shellReact = join(repoRoot, "dasep-desktop/node_modules/react");
-// chat-view（共用 Chat 页下沉 @dasep-ai/component）依赖的浏览器包由壳 node_modules 提供
-// （pnpm 未提升到 dasep-component）；与壳 vite alias 语义一致。
-const shellNm = join(repoRoot, "dasep-desktop/node_modules");
-
 export default defineConfig({
   plugins: [react()],
   css: {
     modules: {
       localsConvention: "camelCase",
       generateScopedName: "[name]_[local]_[hash:5]",
-    },
-  },
-  resolve: {
-    alias: {
-      react: shellReact,
-      "react/jsx-runtime": join(shellReact, "jsx-runtime.js"),
-      katex: join(shellNm, "katex"),
-      "@tanstack/react-virtual": join(shellNm, "@tanstack/react-virtual"),
-      "@tauri-apps/api/core": join(shellNm, "@tauri-apps/api/core.js"),
-      "@mcp-ui/client": join(shellNm, "@mcp-ui/client"),
     },
   },
   build: {

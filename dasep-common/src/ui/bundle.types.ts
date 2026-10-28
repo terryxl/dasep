@@ -6,6 +6,28 @@
 
 import type { LocatedView } from '../permission-approval'
 import type { FormRef } from '../chat/formRef.ts'
+import type { ComponentType } from 'react'
+
+/** 模块市场卡片组件 props（壳网格直接把 listEndpoint 的 {@link MarketItemRecord} 喂给 card）。 */
+export interface MarketCardContributionProps {
+  item: MarketItemRecord;
+  /** not = 未采纳；installed = 已采纳。 */
+  state: 'not' | 'installed';
+  /** 采纳（调 adoptEndpoint）。 */
+  onAdopt: (id: string) => void;
+  /** 打开该条目的详情弹层。 */
+  onDetail: (item: MarketItemRecord) => void;
+  /** 企业态资产审核态（undefined = 单机态不打标）。 */
+  authState?: 'granted' | 'pending' | 'rejected';
+}
+
+/** 模块市场详情弹层组件 props。 */
+export interface MarketDetailContributionProps {
+  record: MarketItemRecord;
+  adopted: boolean;
+  onAdopt: (id: string) => void;
+  onClose: () => void;
+}
 
 export interface Bundle {
   id: string;                 // "dasep.business"（域名式，moduleId 取 manifest.id 去掉 dasep- 前缀）
@@ -104,6 +126,11 @@ export interface MarketContribution {
   listEndpoint: string;
   /** 采纳端点（dasepRPC 斜杠格式，输入 { id } → { ok, message?, assetId? }）。 */
   adoptEndpoint: string;
+  /** 模块自带的列表卡片 / 详情组件（可选）：壳市场页按注册渲染，壳不写死任何模块市场 UI。 */
+  components?: {
+    card?: ComponentType<MarketCardContributionProps>;
+    detail?: ComponentType<MarketDetailContributionProps>;
+  };
 }
 
 /** 模块市场商品记录（壳映射成市场卡片的最小契约；字段对齐 dasep_employee_market 表）。 */

@@ -1,8 +1,8 @@
 import { useEffect } from "react";
-import { Overlay, ICONS } from '@dasep-ai/component'
-import type { MarketItemRecord } from "@dasep-ai/common";
+import { Overlay, ICONS } from "@dasep-ai/component";
+import type { MarketDetailContributionProps } from "@dasep-ai/common";
 import { employeeAvatar } from "./marketIcons";
-import styles from "../../styles/market.module.scss";
+import styles from "./market.module.scss";
 
 /** 数字员工市场详情弹窗（S27）：模板商品 → 角色/人设/能力白名单 → 雇用（复制模板建员工）。
  *  雇用后归「数字员工」工作区管理（此处只展示雇用态，不提供停用/卸载，避免双入口语义混乱）。 */
@@ -11,12 +11,7 @@ export default function EmployeeMarketDetail({
   adopted,
   onAdopt,
   onClose,
-}: {
-  record: MarketItemRecord;
-  adopted: boolean;
-  onAdopt: (id: string) => void;
-  onClose: () => void;
-}) {
+}: MarketDetailContributionProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {

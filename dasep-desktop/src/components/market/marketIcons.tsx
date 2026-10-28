@@ -180,24 +180,3 @@ export const MARKET_ICONS: Record<string, ReactNode> = {
     </Svg>
   ),
 };
-
-/** 数字员工分色头像（参考飞书机器人图标：圆角方块 + 鲜艳渐变底 + 白职责图标）。
- *  键 = 内置模板名；未命中的（云来源 / 未来新模板）走默认头像（品牌蓝 + 人形，即第一张卡的样式）。 */
-export const EMPLOYEE_AVATARS: Record<string, { bg: string; icon: ReactNode }> = {
-  人事助理: { bg: "linear-gradient(135deg, #5b8cff, #3b5bdb)", icon: MARKET_ICONS["user"] },
-  内容运营: { bg: "linear-gradient(135deg, #ff8a5c, #f0435c)", icon: MARKET_ICONS["pen"] },
-  客服专员: { bg: "linear-gradient(135deg, #2dd4bf, #0e9db8)", icon: MARKET_ICONS["headset"] },
-  数据分析师: { bg: "linear-gradient(135deg, #b18cff, #7c5cff)", icon: MARKET_ICONS["bars"] },
-  网络推广: { bg: "linear-gradient(135deg, #f472b6, #d6338f)", icon: MARKET_ICONS["megaphone"] },
-  软件架构: { bg: "linear-gradient(135deg, #6d7bff, #4f46e5)", icon: MARKET_ICONS["layers"] },
-  软件集成运维: { bg: "linear-gradient(135deg, #4ade80, #0e9f6e)", icon: MARKET_ICONS["gear"] },
-  售前顾问: { bg: "linear-gradient(135deg, #fbbf24, #ef8a0c)", icon: MARKET_ICONS["briefcase"] },
-  项目经理: { bg: "linear-gradient(135deg, #38bdf8, #2563eb)", icon: MARKET_ICONS["board"] },
-};
-
-/** 取数字员工头像：命中模板名给分色渐变；否则默认（undefined = 沿用 .ic 原有品牌渐变）。 */
-export function employeeAvatar(name: string): { bg?: string; icon: ReactNode } {
-  const hit = EMPLOYEE_AVATARS[name];
-  if (hit) return hit;
-  return { icon: MARKET_ICONS["user"] };
-}
