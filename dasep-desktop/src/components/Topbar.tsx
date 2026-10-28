@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTaskCenter } from "../store/taskCenterStore.ts";
 import { ICONS, IconMenu } from "@dasep-ai/component"
 import { shell } from "@dasep-ai/component"
-import { getFrontendConfig } from "../engine/frontendConfig";
+import { getFrontendConfig } from "@dasep-ai/component/src/chat-view/engine/frontendConfig.ts";
 
 /** 任务中心弹层：点开才加载（弹层 + 面板都不进首屏 chunk）。 */
 const TaskCenterPopover = lazy(() => import("./TaskCenterPopover.tsx"));

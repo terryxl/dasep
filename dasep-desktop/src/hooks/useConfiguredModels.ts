@@ -33,9 +33,9 @@
  * 本文件只负责取数、写入与 React 状态。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { createRpcClient, type LlmConfigurableProvider, type RpcClient } from '../services/client.ts'
-import { errorFields } from '../services/log.ts'
+import {  useCallback, useEffect, useRef, useState } from 'react'
+import { createRpcClient, type LlmConfigurableProvider, type RpcClient } from "@dasep-ai/component"
+import { errorFields } from '@dasep-ai/component/src/chat-view/services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import {
   SETTINGS_NS,
@@ -44,7 +44,7 @@ import {
   type LlmDiscoveredModel,
   type SettingsDescribeValue,
   type SettingsNamespaceView,
-} from '../services/types.ts'
+} from '@dasep-ai/component/src/chat-view/services/types.ts'
 import {
   DEFAULT_PROTOCOL,
   apiKeyFailure,
@@ -57,7 +57,7 @@ import {
   pathOps,
   profilePath,
   stringAt,
-} from '../services/modelProfile.ts'
+} from '@dasep-ai/component/src/chat-view/services/modelProfile.ts'
 import {
   buildOrgModels,
   buildPools,
@@ -67,7 +67,7 @@ import {
 } from '../components/setting/configuredModels.model.ts'
 import type { ModelCapability, OrgModels, SettingModel, SettingProvider } from '../components/setting/modelCatalog'
 import type { CustomModelDraft } from '../components/setting/AddModelDialog'
-import { invalidateModelCatalog } from './useModelCatalog.ts'
+import { invalidateModelCatalog } from '@dasep-ai/component/src/chat-view/hooks/useModelCatalog.ts'
 
 const sharedClient: RpcClient = createRpcClient()
 

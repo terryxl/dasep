@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { createRpcClient, type RpcClient } from "../services/client.ts";
-import { errorFields } from "../services/log.ts"
+import {  useCallback, useEffect, useRef, useState } from "react";
+import { createRpcClient, type RpcClient } from "@dasep-ai/component";
+import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import { getDefaultLogger, type UploadDayLogsResult } from '@dasep-ai/common'
-import type { ModelCatalog, ModelSelection } from "../services/types.ts";
+import type { ModelCatalog, ModelSelection } from "@dasep-ai/component/src/chat-view/services/types.ts";
 import s from "../styles/settings.module.scss";
 
 /**

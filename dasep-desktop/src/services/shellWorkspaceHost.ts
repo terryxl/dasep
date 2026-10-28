@@ -1,9 +1,9 @@
 import { registerWorkspaceHost } from '@dasep-ai/component'
-import { createRpcClient } from './client.ts'
+import { createRpcClient } from "@dasep-ai/component"
 import { getDefaultWorkspace, setDefaultWorkspace } from '../store/workspaceStore.ts'
 import { pickFolderNative } from '../lib/nativeFolderPicker.ts'
-import { pickFilesPaths } from '../lib/nativeFilePicker.ts'
-import { refreshSessionList } from '../store/sessionListStore.ts'
+import { pickFilesPaths } from '@dasep-ai/component/src/chat-view/lib/nativeFilePicker.ts'
+import { refreshSessionList } from "@dasep-ai/component"
 
 /**
  * 组装壳侧真实 WorkspaceHost（client.ts / workspaceStore.ts / nativeFolderPicker.ts）并注册。

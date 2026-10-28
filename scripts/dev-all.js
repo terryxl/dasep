@@ -602,6 +602,19 @@ function ensureRuntimeConfig() {
     }
   }
 
+  // market/*.json：市场内置商品模板（dasep-employee 后端 seedMarketTemplatesFromConfig 读
+  // 运行时目录 ~/.dasep/config/market/digital-employees.json；生产由安装器做同样拷贝）。
+  // 不拷贝会静默跳过 seed，市场页「内置模板」一张卡都不显示。
+  const marketSrc = join(srcRoot, 'market')
+  if (existsSync(marketSrc)) {
+    mkdirSync(join(RUNTIME_CONFIG_DIR, 'market'), { recursive: true })
+    for (const name of readdirSync(marketSrc)) {
+      if (!name.endsWith('.json')) continue
+      if (name.endsWith('.example.json')) continue
+      seed(join('market', name))
+    }
+  }
+
   log(`运行时配置合并：新播种 ${seeded}、合并覆盖 ${merged}、无变化 ${unchanged} → ${RUNTIME_CONFIG_DIR}`)
 }
 

@@ -22,13 +22,13 @@
  *    → 正在看的会话永远不算未读；
  *  - 其余会话运行结束、updatedAt 超过水位 → 未读（绿点）。
  */
-import { useEffect, useSyncExternalStore } from "react";
+import {  useEffect, useSyncExternalStore } from "react";
 import {
   getSessionListSnapshot,
   refreshSessionList,
   subscribeSessionList,
-} from "./sessionListStore";
-import type { SessionListItem } from "../services/types.ts";
+} from "@dasep-ai/component";
+import type { SessionListItem } from "@dasep-ai/component/src/chat-view/services/types.ts";
 
 /** localStorage 键：会话 id → 已读水位（updatedAt）。 */
 const LS_KEY = "dasep.session-last-read";

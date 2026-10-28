@@ -1,0 +1,204 @@
+/* 多选下拉框（MultiSelectDropdown 共享组件）——主题变量自适应，面板 fixed 定位抗滚动裁切。 */
+
+.trigger {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--strip-bg);
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.trigger:hover:not(:disabled) {
+  border-color: var(--line-hi);
+}
+
+.trigger:focus-visible {
+  outline: none;
+  border-color: var(--brand);
+}
+
+.trigger[data-open="true"] {
+  border-color: var(--brand);
+  background: var(--strip-solid);
+}
+
+.trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--brand-14);
+  color: var(--brand);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.chipRemove {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 11px;
+  line-height: 1;
+  color: inherit;
+  cursor: pointer;
+}
+
+.chipRemove:hover {
+  color: var(--on-accent);
+}
+
+.placeholder {
+  color: var(--text-3);
+}
+
+.caret {
+  margin-left: auto;
+  flex: none;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+/* 弹出面板（fixed + portal 由调用方锚定；样式对齐壳菜单浮层） */
+.panel {
+  box-sizing: border-box;
+  min-width: 240px;
+  max-width: 340px;
+  max-height: 300px;
+  overflow-y: auto;
+  background: var(--work-bg);
+  border: 1px solid var(--white-18);
+  border-radius: 10px;
+  box-shadow:
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 6px var(--black-35),
+    0 14px 34px var(--black-55);
+  padding: 5px;
+  z-index: 500;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-2);
+  transition: 0.12s;
+}
+
+.row:hover {
+  background: var(--card-2);
+  color: var(--text-strong);
+}
+
+.rowOn {
+  color: var(--brand);
+}
+
+.box {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  border-radius: 4px;
+  border: 1px solid var(--line-hi);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  line-height: 1;
+}
+
+.rowOn .box {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--on-accent);
+}
+
+.rowLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowHint {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-3);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.empty {
+  padding: 10px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+/* 自定义新增行 */
+.custom {
+  display: flex;
+  gap: 6px;
+  padding: 6px 6px 4px;
+  border-top: 1px solid var(--white-12);
+  margin-top: 4px;
+}
+
+.customInput {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--text);
+  background: var(--strip-bg);
+}
+
+.customInput:focus {
+  outline: none;
+  border-color: var(--brand);
+}
+
+.customAdd {
+  flex: none;
+  border: 1px solid var(--brand);
+  border-radius: 7px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--on-accent);
+  background: var(--brand-grad);
+  cursor: pointer;
+}
+
+.customAdd:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

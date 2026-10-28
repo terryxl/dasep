@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import {  useEffect, useState } from "react";
 import type { MarketDetailProps, MarketItem } from "./market.data";
 import MarketDetail from "./MarketDetail";
-import { createRpcClient } from "../../services/client.ts";
+import { createRpcClient } from "@dasep-ai/component";
 import styles from "../../styles/market.module.scss";
 
 /**

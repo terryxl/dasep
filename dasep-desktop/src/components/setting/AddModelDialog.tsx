@@ -6,10 +6,10 @@ import {
   type ModelCapability,
   type ModelKind,
 } from "./modelCatalog";
-import { ROUTE_PATTERN, apiKeyFailure, deriveKeyRef, friendlyModelError } from "../../services/modelProfile.ts";
-import type { LlmDiscoveredModel } from "../../services/types.ts";
+import { ROUTE_PATTERN, apiKeyFailure, deriveKeyRef, friendlyModelError } from "@dasep-ai/component/src/chat-view/services/modelProfile.ts";
+import type { LlmDiscoveredModel } from "@dasep-ai/component/src/chat-view/services/types.ts";
 import styles from "../../styles/add-model-dialog.module.scss";
-import { errorFields } from "../../services/log.ts"
+import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import { getDefaultLogger } from "@dasep-ai/common"
 
 const log = getDefaultLogger("dasep-ui.add-model-dialog");

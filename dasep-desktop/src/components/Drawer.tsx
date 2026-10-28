@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { brand } from "../../data/home";
+import { brand } from "@dasep-ai/component/src/data/home.ts";
 import { shell } from "@dasep-ai/component"
 import CloudStatus from "./CloudStatus";
 import AiSidebarNav from "./AiSidebarNav";

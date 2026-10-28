@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { errorFields } from "../../services/log.ts"
+import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import { getDefaultLogger } from "@dasep-ai/common"
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import DefaultModels from "../../components/setting/DefaultModels";
@@ -15,7 +15,7 @@ import {
 } from "../../components/setting/modelCatalog";
 import { useConfiguredModels } from "../../hooks/useConfiguredModels";
 import { getDefaultModels, setDefaultModels, type ModelPicks } from "../../store/modelPicksStore";
-import { friendlyModelError } from "../../services/modelProfile.ts";
+import { friendlyModelError } from "@dasep-ai/component/src/chat-view/services/modelProfile.ts";
 import { settingsStyles as styles } from "@dasep-ai/component";
 
 export const name = "setting-model";

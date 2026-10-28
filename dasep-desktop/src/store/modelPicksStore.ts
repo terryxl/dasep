@@ -22,11 +22,11 @@
  * 日志：所有 catch 分支落 app.log（scope `dasep-ui.model-picks`，带 op / where / stack）。
  */
 
-import { createRpcClient } from '../services/client.ts'
-import { errorFields } from '../services/log.ts'
+import { createRpcClient } from "@dasep-ai/component"
+import { errorFields } from '@dasep-ai/component/src/chat-view/services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import type { ModelCapability } from '../components/setting/modelCatalog'
-import type { ModelSource } from '../services/types.ts'
+import type { ModelSource } from '@dasep-ai/component/src/chat-view/services/types.ts'
 
 const client = createRpcClient()
 const log = getDefaultLogger('dasep-ui.model-picks')

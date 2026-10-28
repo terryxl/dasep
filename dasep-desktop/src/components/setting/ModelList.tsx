@@ -5,9 +5,9 @@ import {
   type SettingProvider,
 } from "./modelCatalog";
 import { settingsStyles as styles } from "@dasep-ai/component";
-import { errorFields } from "../../services/log.ts"
+import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import { getDefaultLogger } from "@dasep-ai/common"
-import { friendlyModelError } from "../../services/modelProfile.ts";
+import { friendlyModelError } from "@dasep-ai/component/src/chat-view/services/modelProfile.ts";
 import { ConfirmDialog } from "@dasep-ai/component"
 
 /**

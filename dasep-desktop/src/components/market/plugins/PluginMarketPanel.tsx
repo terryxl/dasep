@@ -9,10 +9,10 @@
  * 懒加载：本组件由 Market.tsx 以 `React.lazy` 引入，点击「插件」tab 才加载渲染。
  * 样式复用市场页令牌（grid/card/st/ft 等，黑白灰 + 胶囊）。
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {  useCallback, useEffect, useMemo, useState } from "react";
 import { ConfirmDialog, ICONS, MoreMenu, Overlay, toast, type MoreMenuItem } from "@dasep-ai/component";
 import type { PluginBundleInfo } from "@dasep-ai/common";
-import { createRpcClient } from "../../../services/client";
+import { createRpcClient } from "@dasep-ai/component";
 import { MARKET_ICONS } from "../marketIcons";
 import QqBotBindDialog from "./QqBotBindDialog";
 import styles from "../../../styles/market.module.scss";

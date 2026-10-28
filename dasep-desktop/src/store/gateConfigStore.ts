@@ -23,9 +23,9 @@
  */
 
 import { useSyncExternalStore } from "react";
-import { createRpcClient } from "../services/client.ts";
-import type { TaskGateConfigInput } from "../services/types.ts";
-import { errorFields } from "../services/log.ts"
+import { createRpcClient } from "@dasep-ai/component";
+import type { TaskGateConfigInput } from "@dasep-ai/component/src/chat-view/services/types.ts";
+import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import { getDefaultLogger } from "@dasep-ai/common"
 import {
   DEFAULT_GATE_VALUES,

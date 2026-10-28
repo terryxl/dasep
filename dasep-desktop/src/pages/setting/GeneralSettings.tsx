@@ -1,22 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import {  useEffect, useRef, useState } from "react";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import Segmented from "../../components/setting/Segmented";
 import Toggle from "../../components/setting/Toggle";
 import { useWorkspace, ICONS, WorkspaceFlow } from '@dasep-ai/component'
 import { useTheme } from "../../hooks/useTheme";
-import { useModelChainEnabled, setModelChainEnabled } from "../../store/modelChainStore";
+import { useModelChainEnabled, setModelChainEnabled } from "@dasep-ai/component";
 import {
   useProcessDisplayMode,
   setProcessDisplayMode,
   PROCESS_DISPLAY_MODES,
   type ProcessDisplayMode,
-} from "../../store/thinkingChainStore";
+} from "@dasep-ai/component/src/chat-view/store/thinkingChainStore.ts";
 import {
   useChatFormDisplayMode,
   setChatFormDisplayMode,
   CHAT_FORM_DISPLAY_MODES,
   type ChatFormDisplayMode,
-} from "../../store/chatFormDisplayStore";
+} from "@dasep-ai/component/src/chat-view/store/chatFormDisplayStore.ts";
 import {
   useGateConfig,
   loadGateConfig,
@@ -24,13 +24,13 @@ import {
   GATE_LIMIT_MIN,
   GATE_LIMIT_MAX,
 } from "../../store/gateConfigStore";
-import type { TaskGateConfigInput } from "../../services/types";
+import type { TaskGateConfigInput } from "@dasep-ai/component/src/chat-view/services/types.ts";
 import {
   useChatDocDisplay,
   setChatDocDisplay,
   CHAT_DOC_DISPLAY_MODES,
   type ChatDocDisplayMode,
-} from "../../store/docPreviewStore";
+} from "@dasep-ai/component/src/chat-view/store/docPreviewStore.ts";
 import { useTranslateLang, setTranslateLang, TRANSLATE_LANGS } from "../../store/translateLangStore";
 import {
   useSkillAutoInvoke,
@@ -42,7 +42,7 @@ import {
   PERMISSION_MODES,
   PERMISSION_LABELS,
   type SandboxMode,
-} from "../../hooks/useSessionPermission";
+} from "@dasep-ai/component/src/chat-view/hooks/useSessionPermission.ts";
 import type { ThemeChoice } from "../../store/themeStore";
 import { settingsStyles as styles } from "@dasep-ai/component";
 

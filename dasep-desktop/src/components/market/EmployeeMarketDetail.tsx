@@ -1,11 +1,11 @@
 import { useEffect } from "react";
 import { Overlay, ICONS } from '@dasep-ai/component'
 import type { MarketItemRecord } from "@dasep-ai/common";
-import { MARKET_ICONS } from "./marketIcons";
+import { employeeAvatar } from "./marketIcons";
 import styles from "../../styles/market.module.scss";
 
-/** 数字员工市场详情弹窗（S27）：模板商品 → 角色/人设/能力白名单 → 采纳（复制模板建员工）。
- *  采纳后归「数字员工」工作区管理（此处只展示采纳态，不提供停用/卸载，避免双入口语义混乱）。 */
+/** 数字员工市场详情弹窗（S27）：模板商品 → 角色/人设/能力白名单 → 雇用（复制模板建员工）。
+ *  雇用后归「数字员工」工作区管理（此处只展示雇用态，不提供停用/卸载，避免双入口语义混乱）。 */
 export default function EmployeeMarketDetail({
   record,
   adopted,
@@ -30,12 +30,18 @@ export default function EmployeeMarketDetail({
 
   const source = record.source === "cloud" ? "社区" : "官方";
   const caps = record.capabilityAllowlist ?? [];
+  const avatar = employeeAvatar(record.name);
 
   return (
     <Overlay>
       <div className={styles.detail} role="dialog" aria-modal="true" aria-label={record.name}>
         <div className={styles.dlHead}>
-          <div className={`${styles.ic} ${styles.icSkill}`}>{MARKET_ICONS["user"]}</div>
+          <div
+            className={`${styles.ic} ${styles.icSkill}`}
+            style={avatar.bg ? { background: avatar.bg } : undefined}
+          >
+            {avatar.icon}
+          </div>
           <div className={styles.dlTitles}>
             <div className={styles.dlNameRow}>
               <span className={styles.dlName}>{record.name}</span>
@@ -64,7 +70,7 @@ export default function EmployeeMarketDetail({
             </div>
             {record.adoptedCount !== undefined && record.adoptedCount > 0 && (
               <div className={styles.dlCell}>
-                <span>采纳</span>
+                <span>雇用</span>
                 <b>{record.adoptedCount} 次</b>
               </div>
             )}
@@ -96,7 +102,7 @@ export default function EmployeeMarketDetail({
 
         <div className={styles.dlFoot}>
           <span className={`${styles.st} ${adopted ? styles.stOk : styles.stCyan}`}>
-            {adopted ? "已采纳" : "模板"}
+            {adopted ? "已雇用" : "模板"}
           </span>
           <button
             type="button"
@@ -104,7 +110,7 @@ export default function EmployeeMarketDetail({
             onClick={() => onAdopt(record.id)}
             disabled={adopted}
           >
-            {adopted ? "已采纳" : "采纳"}
+            {adopted ? "已雇用" : "雇用"}
           </button>
         </div>
       </div>

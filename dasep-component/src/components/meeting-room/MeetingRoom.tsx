@@ -7,7 +7,7 @@
  * 不绑定任何具体渠道；样式沿用胶囊 + 黑白灰（对照既有 team-chat）。
  */
 import { useMemo } from 'react'
-import { useMeetingRoom, type MeetingRoomTransport, type MeetingRoomHuman } from './useMeetingRoom'
+import { useMeetingRoom, type MeetingRoomTransport, type MeetingRoomHuman, type MeetingRoomTranscript } from './useMeetingRoom'
 import styles from './meeting-room.module.scss'
 
 export interface MeetingRoomProps {

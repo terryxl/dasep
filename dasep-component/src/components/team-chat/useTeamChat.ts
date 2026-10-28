@@ -35,7 +35,7 @@ export const TEAM_CHAT_PAGE = 50
 
 export function useTeamChat(
     teamId: string,
-    sender: TeamChatSender,
+    _sender: TeamChatSender,
     transport: TeamChatTransport,
 ) {
     const [messages, setMessages] = useState<TeamChatMessage[]>([])

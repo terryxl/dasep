@@ -21,7 +21,7 @@
  */
 
 import { useState } from "react";
-import type { TaskGateStatus } from "../services/types.ts";
+import type { TaskGateStatus } from "@dasep-ai/component/src/chat-view/services/types.ts";
 import { cancelTaskGateTicket, moveTaskGateTicket } from "../store/taskCenterStore.ts";
 import styles from "../styles/taskCenter.module.scss";
 

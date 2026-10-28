@@ -15,7 +15,7 @@
  *     之后一律**落具体数字**（见 {@link mergeGateValues}）。
  */
 
-import type { TaskGateConfigInput } from "../services/types.ts";
+import type { TaskGateConfigInput } from "@dasep-ai/component/src/chat-view/services/types.ts";
 
 /** 并发上限可调范围（与 host `GATE_LIMIT_MIN/MAX` 对齐）。 */
 export const GATE_LIMIT_MIN = 1;

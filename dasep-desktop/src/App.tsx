@@ -3,7 +3,7 @@ import type { ComponentType } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type Workspace, getDefaultLogger } from '@dasep-ai/common';
 import { createApp, registry, loadModuleBundles } from "./engine";
-import { getFrontendConfig } from "./engine/frontendConfig";
+import { getFrontendConfig } from "@dasep-ai/component/src/chat-view/engine/frontendConfig.ts";
 import type { ModuleNavItem } from "./components/moduleNav";
 import Layout from "./pages/Layout";
 import Home from "./pages/Home";

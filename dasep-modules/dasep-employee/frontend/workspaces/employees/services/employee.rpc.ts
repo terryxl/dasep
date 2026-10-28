@@ -8,7 +8,7 @@
  */
 import { useMemo } from 'react'
 import { createDshRpc } from '@dasep-ai/common'
-import type { EmployeeDetail, TeamDetail, RosterProjection, RosterTeam, ImBindingWire } from '@dasep-ai/common'
+import type { EmployeeDetail, TeamDetail, RosterProjection, ImBindingWire } from '@dasep-ai/common'
 
 /** 数字员工 RPC channel（与 backend EMPLOYEE_CHANNEL 对齐）。 */
 export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
@@ -31,6 +31,8 @@ export const EMPLOYEE_METHODS = {
   // S9 roster 投影 + 团队 CRUD + 员工启停
   roster: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/roster`,
   employeeSetStatus: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/setStatus`,
+  // 聊天窗口聚合（左侧「任务」tab：单聊 + 群聊按最近活跃排序）
+  conversations: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/conversations`,
   // S23 团队构建器：员工创建/编辑（upsert 服务端二次校验）/删除
   employeeUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/upsert`,
   employeeRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/remove`,
@@ -79,9 +81,6 @@ export const EMPLOYEE_METHODS = {
   imBindings: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBindings`,
   imBind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBind`,
   imUnbind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imUnbind`,
-  // 预留写方法（S23 构建器挂载后启用）
-  employeeUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/upsert`,
-  employeeRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/remove`,
 } as const
 
 /** 已安装 skill 清单 wire（对齐 backend InstalledSkillWire）。 */
@@ -89,6 +88,18 @@ export interface InstalledSkillWire {
   name: string
   description: string
   whenToUse: string | null
+}
+
+/** 聊天窗口聚合项（对齐 backend EmployeeConversation；左侧「任务」tab 数据源）。 */
+export interface EmployeeConversation {
+  kind: 'chat' | 'team'
+  /** chat = 员工 id；team = 团队 id */
+  id: string
+  title: string
+  lastActiveAt: number
+  lastMessage: string | null
+  /** chat = 员工启停状态；team = 'group' */
+  status: 'active' | 'disabled' | 'group'
 }
 
 /** RPC 返回（单条读）。 */
@@ -252,6 +263,8 @@ export function useEmployeeRpc() {
         rpc.call<EmployeeChatSendResult>(EMPLOYEE_METHODS.chatSend, { args: { employeeId, message } }),
       // S9 roster + 团队 CRUD + 员工启停
       roster: () => rpc.call<RosterProjection>(EMPLOYEE_METHODS.roster, { args: {} }),
+      // 聊天窗口聚合（左侧「任务」tab）
+      conversations: () => rpc.call<EmployeeConversation[]>(EMPLOYEE_METHODS.conversations, { args: {} }),
       employeeSetStatus: (id: string, status: 'active' | 'disabled') =>
         rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeSetStatus, { args: { id, status } }),
       // S23 团队构建器：upsert（新建不传 id / 编辑传 id 合并更新；服务端二次校验）/ remove
@@ -302,6 +315,11 @@ export function useEmployeeRpc() {
       // S16：记录进度/失败（CAS 保护；checkpoint 可 null 清空；failed 标失败+重试计数）
       taskProgress: (id: string, expectedRevision: number, patch: { checkpoint?: { note: string; stage?: string; at: number } | null; failed?: { reason: string } }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskProgress, { args: { id, expectedRevision, patch } }),
+      // S18 团队聊天室（协作消息落 SQLite；TeamChat 共享组件数据通道）
+      teamChatList: (teamId: string, opts?: { limit?: number; before?: string }) =>
+        rpc.call<TeamChatMessageWire[]>(EMPLOYEE_METHODS.teamChatList, { args: { teamId, ...opts } }),
+      teamChatSend: (teamId: string, content: string, senderKind: 'employee' | 'human', senderId: string, senderName: string) =>
+        rpc.call<TeamChatMessageWire>(EMPLOYEE_METHODS.teamChatSend, { args: { teamId, content, senderKind, senderId, senderName } }),
       // S18b：设置员工模型（'' = 清空 → 装配用「模型与智能」默认）
       setModel: (employeeId: string, model: string) =>
         rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeSetModel, { args: { employeeId, model } }),

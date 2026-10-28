@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { createRpcClient } from "../../services/client.ts";
+import {  useEffect, useMemo, useRef, useState } from "react";
+import { createRpcClient } from "@dasep-ai/component";
 import { useWorkspace, useAutoScrollbar, ICONS, ConfirmDialog, toast } from '@dasep-ai/component'
-import { errorFields } from "../../services/log.ts"
-import { getDefaultLogger } from "@dasep-ai/common"
+import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
+import {  getDefaultLogger } from "@dasep-ai/common"
 import SessionRow, { type SessionRowItem } from "../SessionRow";
 // 归组口径与侧栏共享（hooks/useSidebarSessions.ts）：canonical 比较 + meta 工作空间标签优先，
 // 避免两处各写一份慢慢漂移（浮层曾只按 cwd 严格分组，cwd 匹配不上注册表的会话全掉「未分配」）。
@@ -15,8 +15,8 @@ import {
   setSessionLocallyPinned,
   setSessionLocallyTitle,
   refreshSessionList,
-} from "../../store/sessionListStore";
-import { sessionDisplayTitle } from "../../store/sessionTitle";
+} from "@dasep-ai/component";
+import { sessionDisplayTitle } from "@dasep-ai/component/src/chat-view/store/sessionTitle.ts";
 import { resolveSessionRowState, useSessionActivity } from "../../store/sessionActivityStore";
 
 const log = getDefaultLogger("dasep-ui.workspace-explorer");

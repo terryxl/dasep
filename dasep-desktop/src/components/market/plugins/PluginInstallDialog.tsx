@@ -9,11 +9,11 @@
  *
  * 懒加载：由 Market.tsx 以 `React.lazy` 引入。样式复用市场页表单弹层令牌（cd-panel/cf-input）。
  */
-import { useState } from "react";
+import {  useState } from "react";
 import { Overlay, ICONS, toast } from "@dasep-ai/component";
 import type { PluginChangeResult, PluginSpecInspection } from "@dasep-ai/common";
 import { extractPluginSpec } from "@dasep-ai/common";
-import { createRpcClient } from "../../../services/client";
+import { createRpcClient } from "@dasep-ai/component";
 import styles from "../../../styles/market.module.scss";
 
 const PLUGIN_COLOR = "#10b981";

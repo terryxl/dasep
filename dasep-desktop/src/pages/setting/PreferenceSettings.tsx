@@ -1,15 +1,15 @@
-import { useEffect, useState } from "react";
+import {  useEffect, useState } from "react";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import Toggle from "../../components/setting/Toggle";
 import { ICONS, toast } from "@dasep-ai/component";
-import { createRpcClient } from "../../services/client.ts";
+import { createRpcClient } from "@dasep-ai/component";
 import {
   usePreferenceEnabled,
   usePreferenceInjectPrompt,
   setPreferenceEnabled,
   setPreferenceInjectPrompt,
 } from "../../store/preferenceSettingsStore";
-import { errorFields } from "../../services/log.ts";
+import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts";
 import { getDefaultLogger } from "@dasep-ai/common";
 import styles from "../../styles/preference-settings.module.scss";
 

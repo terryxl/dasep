@@ -1,5 +1,5 @@
-import { overview } from "../../data/home";
-import home from "../styles/home.module.scss";
+import { overview } from "@dasep-ai/component/src/data/home.ts";
+import home from "@dasep-ai/component/src/chat-view/styles/home.module.scss";
 
 /** 今日概览：您好，张三 + 工作空间标签 + 日期 */
 export default function Overview({ wsName }: { wsName: string }) {

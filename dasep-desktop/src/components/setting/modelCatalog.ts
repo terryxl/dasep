@@ -6,7 +6,7 @@
  * 保留仅为历史对照 —— 新代码不要再读它。
  */
 
-import type { ModelSource } from "../../services/types";
+import type { ModelSource } from "@dasep-ai/component/src/chat-view/services/types.ts";
 
 export type ModelKind = "cloud" | "local";
 

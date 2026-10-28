@@ -5,7 +5,7 @@ import SettingsNav from "./SettingsNav";
 import { settingsMenu, type SettingMenuItem } from "./settingsMenu";
 import styles from "../../styles/settings-modal.module.scss";
 import { registry } from "../../engine";
-import { getFrontendConfig } from "../../engine/frontendConfig";
+import { getFrontendConfig } from "@dasep-ai/component/src/chat-view/engine/frontendConfig.ts";
 
 /**
  * SettingsModal —— 设置弹窗。

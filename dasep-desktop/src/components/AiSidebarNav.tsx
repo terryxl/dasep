@@ -2,7 +2,7 @@ import { ICONS, applyDefaultWorkspace } from '@dasep-ai/component'
 import { shell } from "@dasep-ai/component"
 import { useEffect, useState } from "react";
 import type { ModuleNavItem } from "./moduleNav";
-import { getFrontendConfig } from "../engine/frontendConfig";
+import { getFrontendConfig } from "@dasep-ai/component/src/chat-view/engine/frontendConfig.ts";
 
 /** 左侧菜单第一卡片：首页 / 新建任务 / 市场 / 【模块插件菜单】；
  * 模块菜单项来自 registry.views()（App 构建 moduleNav），点击打开关联模块页面。 */

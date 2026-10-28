@@ -12,7 +12,7 @@
  */
 
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { errorFields } from '../services/log.ts'
+import { errorFields } from '@dasep-ai/component/src/chat-view/services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 
 /**

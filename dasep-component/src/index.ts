@@ -17,6 +17,10 @@ export { default as Overlay, OVERLAY_Z } from './components/Overlay.tsx'
 export { default as MoreMenu } from './components/MoreMenu.tsx'
 export type { MoreMenuItem } from './components/MoreMenu.tsx'
 
+// ── 通用多选下拉框（向导/表单多选字段压缩为一行）──
+export { default as MultiSelectDropdown } from './components/multi-select/MultiSelectDropdown.tsx'
+export type { MultiSelectOption, MultiSelectDropdownProps } from './components/multi-select/MultiSelectDropdown.tsx'
+
 // ── 滚动条随滚动出现的通用 hook ──
 export { useAutoScrollbar } from './hooks/useAutoScrollbar.ts'
 
@@ -166,3 +170,50 @@ export type {
   MeetingRoomTransport,
   MeetingRoomHuman,
 } from './components/meeting-room/useMeetingRoom.ts'
+
+// ── chat-view（壳 Chat 页共用下沉：聊天组件 / 会话 store / 编辑器部件；消费方经包根引用）──
+export { default as Composer } from './chat-view/components/chat/Composer.tsx'
+export { default as ChatHistory } from './chat-view/components/chat/ChatHistory.tsx'
+export { default as ChainLog } from './chat-view/components/chat/ChainLog.tsx'
+export { ChatDropZone } from './chat-view/components/chat/ChatDropZone.tsx'
+export { ComposerAttachments } from './chat-view/components/chat/ComposerAttachments.tsx'
+export { useChatSession } from './chat-view/components/chat/useChatSession.ts'
+export { composeFileRefs } from './chat-view/components/chat/at-menu.model.ts'
+export { registerPromptRefs } from './chat-view/components/chat/prompt-ref.model.ts'
+export { useMessageSelection } from './chat-view/components/chat/message-selection/useMessageSelection.ts'
+export type { SelectionMode } from './chat-view/components/chat/message-selection/useMessageSelection.ts'
+export { default as MessageSelectionBar } from './chat-view/components/chat/message-selection/MessageSelectionBar.tsx'
+export { default as PermissionAskBar } from './chat-view/components/chat/PermissionAskBar.tsx'
+export { useModelChainEnabled } from './chat-view/store/modelChainStore.ts'
+export { refreshSessionList } from './chat-view/store/sessionListStore.ts'
+export { setApprovalRpc } from './chat-view/store/approvalPendingStore.ts'
+export { consumeRerun, useRerunRequest } from './chat-view/store/taskRerun.ts'
+export { consumePromptUse, usePromptUseRequest } from './chat-view/store/promptUse.ts'
+export {
+  addDraftAttachments,
+  moveDraft,
+  setDraftQuotes,
+  setDraftText,
+  updateDraftQuotes,
+  useComposerDraft,
+} from './chat-view/store/composerDraft.ts'
+export { ensureFormRefs } from './chat-view/hooks/useBusinessForms.ts'
+export { useChatAttachments } from './chat-view/hooks/useChatAttachments.ts'
+export { createRpcClient } from './chat-view/services/client.ts'
+// 壳消费面扩展（Chat 页下沉后壳改走包根）：modelChain / sessionList / taskRerun /
+// promptUse 全量 + client 类型。
+export { initModelChain, setModelChainEnabled } from './chat-view/store/modelChainStore.ts'
+export {
+  useSessionList,
+  markSessionDeleted,
+  markSessionLocallyDeleted,
+  markSessionLocallyRestored,
+  setSessionLocallyPinned,
+  setSessionLocallyTitle,
+  subscribeSessionList,
+  getSessionListSnapshot,
+} from './chat-view/store/sessionListStore.ts'
+export { buildRerunText, requestRerun } from './chat-view/store/taskRerun.ts'
+export type { RerunSource } from './chat-view/store/taskRerun.ts'
+export { requestPromptUse } from './chat-view/store/promptUse.ts'
+export type { RpcClient, LlmConfigurableProvider } from './chat-view/services/client.ts'

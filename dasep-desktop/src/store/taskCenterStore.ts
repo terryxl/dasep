@@ -13,9 +13,9 @@
  * 在快照里给 `available:false` / `lastError`，由 UI 表达，不弹错误。
  */
 
-import { useSyncExternalStore } from "react";
-import { createRpcClient, type RpcClient } from "../services/client.ts";
-import { errorFields } from "../services/log.ts"
+import {  useSyncExternalStore } from "react";
+import { createRpcClient, type RpcClient } from "@dasep-ai/component";
+import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import { getDefaultLogger, type ApprovalAskView, type ApprovalEffectResult, type ApprovalTask } from '@dasep-ai/common'
 import type {
   TaskGateStatus,
@@ -23,7 +23,7 @@ import type {
   TaskListValue,
   TaskOrphanedEntry,
   TaskUsageView,
-} from "../services/types.ts";
+} from "@dasep-ai/component/src/chat-view/services/types.ts";
 import { bumpTableData } from "@dasep-ai/component";
 
 /**

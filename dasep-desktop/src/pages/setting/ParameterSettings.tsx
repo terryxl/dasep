@@ -7,8 +7,8 @@ import {
   DEFAULT_CHAT_TAGS,
   tagColorVar,
   type ChatTag,
-} from "../../store/chatTags";
-import { getChatTags, setChatTags } from "../../store/chatTagsStore";
+} from "@dasep-ai/component/src/chat-view/store/chatTags.ts";
+import { getChatTags, setChatTags } from "@dasep-ai/component/src/chat-view/store/chatTagsStore.ts";
 import styles from "../../styles/param-settings.module.scss";
 
 export const name = "setting-params";

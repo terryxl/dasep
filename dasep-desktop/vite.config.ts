@@ -675,6 +675,43 @@ export default defineConfig({
         find: /^@dasep-ai\/component$/,
         replacement: join(fileURLToPath(new URL(".", import.meta.url)), "../dasep-component/src/index.ts"),
       },
+      // chat-view（@dasep-ai/component 深路径，位于 dasep-component 包内）依赖的浏览器包：
+      // pnpm 未提升到 dasep-component，壳构建从该处解析不到 node_modules，故指回壳自己的
+      // node_modules（与模块前端 vite alias 同语义）。
+      { find: /^katex$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/katex") },
+      {
+        find: /^katex\/dist\/katex\.min\.css$/,
+        replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/katex/dist/katex.min.css"),
+      },
+      {
+        find: /^@tanstack\/react-virtual$/,
+        replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@tanstack/react-virtual"),
+      },
+      { find: /^@mcp-ui\/client$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@mcp-ui/client") },
+      { find: /^@tauri-apps\/api\/core$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@tauri-apps/api/core.js") },
+      // shiki（markdown 高亮 worker）：chat-view 位于 dasep-component（pnpm 未提升），
+      // 指回壳 node_modules 的 core / engine-javascript 入口。
+      { find: /^shiki\/core$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/shiki/dist/core.mjs") },
+      {
+        find: /^shiki\/engine\/javascript$/,
+        replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/shiki/dist/engine-javascript.mjs"),
+      },
+      // @shikijs/langs/<lang>（highlight.ts 语言包，dist 单文件入口）──逐个指回壳 node_modules：
+      { find: /^@shikijs\/langs\/typescript$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/typescript.mjs") },
+      { find: /^@shikijs\/langs\/shellscript$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/shellscript.mjs") },
+      { find: /^@shikijs\/langs\/json$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/json.mjs") },
+      { find: /^@shikijs\/langs\/python$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/python.mjs") },
+      { find: /^@shikijs\/langs\/go$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/go.mjs") },
+      { find: /^@shikijs\/langs\/rust$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/rust.mjs") },
+      { find: /^@shikijs\/langs\/yaml$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/yaml.mjs") },
+      { find: /^@shikijs\/langs\/html$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/html.mjs") },
+      { find: /^@shikijs\/langs\/css$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/css.mjs") },
+      { find: /^@shikijs\/langs\/sql$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/sql.mjs") },
+      { find: /^@shikijs\/langs\/markdown$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/markdown.mjs") },
+      { find: /^@shikijs\/langs\/diff$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/diff.mjs") },
+      { find: /^@shikijs\/langs\/java$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/java.mjs") },
+      { find: /^@shikijs\/langs\/cpp$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/cpp.mjs") },
+      { find: /^@shikijs\/langs\/c$/, replacement: join(fileURLToPath(new URL(".", import.meta.url)), "node_modules/@shikijs/langs/dist/c.mjs") },
     ],
   },
 

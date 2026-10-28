@@ -14,7 +14,7 @@
  * （S9 团队 CRUD / S23 构建器 upsert），不在本文件实现。
  */
 import type { ModuleRpcMethods } from '@dasep-ai/core'
-import type { IEmployeeStore, ITeamStore, ISkillStore, ITaskBoardStore, IChatMessageStore, IMeetingStore, IAuditStore, AuditEntry, AuditRecord, EmployeeInput, EmployeeDetail, TeamDetail, RosterProjection, RosterNameClaim, TeamTask, TeamTaskCheckpoint, ChatMessage, Meeting, MeetingTranscript, MeetingPolicy, MeetingSummary, ImBindingWire, ImChannelId, ImBindingTargetKind } from '@dasep-ai/common'
+import type { IEmployeeStore, ITeamStore, ISkillStore, ITaskBoardStore, IChatMessageStore, IMeetingStore, IAuditStore, AuditEntry, AuditRecord, EmployeeInput, EmployeeDetail, TeamDetail, RosterProjection, RosterNameClaim, TeamTask, TeamTaskCheckpoint, ChatMessage, Meeting, MeetingTranscript, MeetingPolicy, MeetingSummary, ImBindingWire, ImChannelId, ImBindingTargetKind, IEmployeeSessionStore } from '@dasep-ai/common'
 import type { IImBridgeStore } from '@dasep-ai/storage'
 import { projectRoster, planGoalTasks, listPendingApprovals, respondApproval, parseMentions } from '@dasep-ai/common'
 import type { ApprovalAskView, ApprovalOutcome } from '@dasep-ai/common'
@@ -42,6 +42,8 @@ export const EMPLOYEE_METHODS = {
   chatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatSend`,
   // ---------- S9 roster 投影 ----------
   roster: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/roster`,
+  // ---------- 聊天窗口聚合（左侧「任务」tab：单聊 + 群聊按最近活跃排序） ----------
+  conversations: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/conversations`,
   // ---------- S12 员工间消息（mailbox 转发路由） ----------
   mailboxSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxSend`,
   mailboxRecover: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxRecover`,
@@ -150,6 +152,18 @@ export interface InstalledSkillWire {
   whenToUse: string | null
 }
 
+/** 聊天窗口聚合项（左侧「任务」tab 数据源；kind=chat 单聊 / team 团队聊天室）。 */
+export interface EmployeeConversation {
+  kind: 'chat' | 'team'
+  /** chat = 员工 id；team = 团队 id */
+  id: string
+  title: string
+  lastActiveAt: number
+  lastMessage: string | null
+  /** chat = 员工启停状态；team = 'group'（群聊无启停） */
+  status: 'active' | 'disabled' | 'group'
+}
+
 /**
  * 组装数字员工方法表（注入员工/团队 store、skill store 与员工会话装配服务）。
  * handlers 全部为 RPC 信封里的 handler：入参 `payload.args`，返回任意 JSON 值。
@@ -158,6 +172,7 @@ export function employeeChannelMethods(
   employeeStore: IEmployeeStore,
   teamStore: ITeamStore,
   skillStore: ISkillStore,
+  sessionStore: IEmployeeSessionStore,
   sessionService: EmployeeSessionService,
   rosterLoader: () => Promise<RosterNameClaim[]>,
   mailboxService: EmployeeMailboxService,
@@ -238,6 +253,26 @@ export function employeeChannelMethods(
         rosterLoader(),
       ])
       return projectRoster(teams, employees, nameClaims)
+    },
+    // ---------- 聊天窗口聚合（左侧「任务」tab：单聊 + 群聊，按最近活跃倒序） ----------
+    // 单聊窗口 = 该员工存在 chat 维度会话（active 或 closed 都算，最近一条定时间）；
+    // 群聊窗口 = 团队聊天室至少有一条消息（最后一条消息时间定排序）。无会话/无消息的不展示。
+    'employee/conversations': async (): Promise<EmployeeConversation[]> => {
+      const [employees, teams] = await Promise.all([employeeStore.list(), teamStore.list()])
+      const out: EmployeeConversation[] = []
+      for (const emp of employees) {
+        const sessions = await sessionStore.listByEmployee(emp.id)
+        const chat = sessions.find((s) => s.chatKind === 'chat')
+        if (chat === undefined) continue
+        out.push({ kind: 'chat', id: emp.id, title: emp.name, lastActiveAt: chat.lastActiveAt, lastMessage: null, status: emp.status })
+      }
+      for (const team of teams) {
+        const msgs = await chatStore.listByTeam(team.id, { limit: 1 })
+        if (msgs.length === 0) continue
+        const last = msgs[msgs.length - 1]!
+        out.push({ kind: 'team', id: team.id, title: team.name, lastActiveAt: last.createdAt, lastMessage: last.content, status: 'group' })
+      }
+      return out.sort((a, b) => b.lastActiveAt - a.lastActiveAt)
     },
     // ---------- S12 员工间消息（mailbox 转发路由；兄弟间须经 mailbox，不直接 subagent 直连） ----------
     'employee/mailboxSend': async (args): Promise<EmployeeMailboxSendResult> => {

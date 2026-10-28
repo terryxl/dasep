@@ -1,9 +1,9 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import {  lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { shell, ConfirmDialog, toast } from "@dasep-ai/component"
 import type { PromptRecord, SkillRecord, ConnectorProfile, ConnectorInstance, MarketItemRecord } from "@dasep-ai/common";
-import { createRpcClient } from "../../services/client.ts";
+import { createRpcClient } from "@dasep-ai/component";
 import { createDshRpc, registry } from "@dasep-ai/common";
-import { invalidateSlashCatalog } from "../../hooks/useSlashCommands.ts";
+import { invalidateSlashCatalog } from "@dasep-ai/component/src/chat-view/hooks/useSlashCommands.ts";
 import styles from "../../styles/market.module.scss";
 import MarketToolbar from "../../components/market/MarketToolbar";
 import MarketFilters from "../../components/market/MarketFilters";
@@ -36,7 +36,7 @@ import {
   type MarketState,
   type MarketTab,
 } from "../../components/market/market.data";
-import { requestPromptUse } from "../../store/promptUse.ts";
+import { requestPromptUse } from "@dasep-ai/component";
 
 export const name = "left-market";
 /**

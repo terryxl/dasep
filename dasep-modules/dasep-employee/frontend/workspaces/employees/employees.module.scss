@@ -1,93 +1,370 @@
+/* 数字员工工作台 —— 样式对齐壳左侧工作空间（侧栏行/弹层）与 automation 创建弹层（对话框）。
+ * 全部使用壳全局设计令牌（--brand/--text/--strip-bg/--line…），随壳亮暗主题自适应。 */
+
 .wrap {
   display: flex;
   height: 100%;
   box-sizing: border-box;
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
-  background: #f7f8fa;
-  color: #24292f;
+  background: var(--bg);
+  color: var(--text);
+  letter-spacing: var(--ls-text, normal);
 }
 
-/* 左栏团队树 */
+/* ===== 左栏：任务 / 员工 双 tab ===== */
 .sidebar {
-  flex: 0 0 220px;
+  flex: 0 0 268px;
   box-sizing: border-box;
-  padding: 14px 10px;
-  background: #fff;
-  border-right: 1px solid #e5e7eb;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 10px;
+  background: var(--work-bg);
+  border-right: 1px solid var(--line-soft);
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
-.sideTitle {
-  font-size: 13px;
-  font-weight: 700;
-  color: #0969da;
-  margin-bottom: 8px;
+.sideTabs {
+  display: flex;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--strip-bg);
+  flex: none;
 }
 
-.tree {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.sideTab {
+  flex: 1;
+  height: 30px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: 0.12s;
 }
 
-.treeItem {
+.sideTab:hover {
+  color: var(--text);
+}
+
+.sideTabOn {
+  background: var(--card);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px var(--black-30);
+}
+
+/* —— 任务 tab：聊天窗口列表（单聊 + 群聊） —— */
+.convList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.convRow {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: 0.12s;
+  color: var(--nav-text);
+}
+
+.convRow:hover {
+  background: var(--white-04);
+  color: var(--text);
+}
+
+.convRowActive,
+.convRowActive:hover {
+  background: var(--sel-bg);
+  color: var(--text-strong);
+}
+
+.convRow1 {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 5px 8px;
-  border-radius: 6px;
-  cursor: default;
-  font-size: 13px;
-  color: #3f4a55;
+  gap: 7px;
 }
 
-.treeItem:hover {
-  background: #f0f4f8;
-}
-
-.treeItemActive {
-  background: #e8f1fc;
-}
-
-.treeNewTeam {
-  margin-top: 10px;
-  width: 100%;
-  box-sizing: border-box;
-  border: 1px dashed #c9d1d9;
-  border-radius: 6px;
-  padding: 5px 0;
+.convIcon {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: var(--card-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 12px;
-  color: #0969da;
-  background: #fff;
-  cursor: pointer;
 }
 
-.treeNewTeam:hover {
-  background: #f0f4f8;
-}
-
-.treeLabel {
+.convName {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.count {
+.convTime {
   flex: none;
-  font-size: 11px;
-  color: #57606a;
-  background: #eceff3;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.convRow2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 29px;
+}
+
+.convPreview {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* —— 员工 tab：数字员工微信式列表 —— */
+.empList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.empRow {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 7px 8px;
   border-radius: 8px;
-  padding: 0 6px;
+  cursor: pointer;
+  transition: 0.12s;
+  color: var(--nav-text);
+}
+
+.empRow:hover,
+.empRowHover {
+  background: var(--white-04);
+  color: var(--text);
+}
+
+.empRow1 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.empAvatar {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--brand-14);
+  color: var(--brand);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+}
+
+.empName {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 悬浮「…」三点按钮（右上角；hover 或弹层打开时显示） */
+.dotsBtn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text-3);
+  cursor: pointer;
+  transition: 0.12s;
+}
+
+.dotsBtn:hover {
+  border-color: var(--line-hi);
+  color: var(--text);
+}
+
+.dotsBtn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.empRow2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 31px;
+}
+
+.empTeam {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.empStatusOn {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--green);
+  background: var(--green-soft);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.empStatusOff {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-3);
+  background: var(--card-2);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+/* 侧栏底部快捷按钮 */
+.sideFoot {
+  display: flex;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+  flex: none;
+}
+
+.sideBtn {
+  flex: 1;
+  border: 1px dashed var(--line-hi);
+  border-radius: 8px;
+  padding: 6px 0;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--brand);
+  background: transparent;
+  cursor: pointer;
+  transition: 0.12s;
+}
+
+.sideBtn:hover {
+  background: var(--white-04);
 }
 
 .sideHint {
-  margin-top: 12px;
-  font-size: 11px;
-  color: #8b949e;
+  padding: 10px 8px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.5;
 }
 
-/* 主区 */
+/* —— 员工「…」弹层（对齐壳 MoreMenu 浮层） —— */
+.empMenu {
+  min-width: 172px;
+  box-sizing: border-box;
+  background: var(--work-bg);
+  border: 1px solid var(--white-18);
+  border-radius: 10px;
+  box-shadow:
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 6px var(--black-35),
+    0 14px 34px var(--black-55);
+  padding: 6px;
+  z-index: 500;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.empMenuTeam {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  padding: 7px 10px 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.empMenuRole {
+  font-size: 11.5px;
+  color: var(--text-3);
+  padding: 0 10px 6px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.empMenuDivider {
+  height: 1px;
+  margin: 2px 4px 4px;
+  background: var(--white-12);
+}
+
+.empMenuBtn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  font-family: inherit;
+  color: var(--text-2);
+  background: transparent;
+  cursor: pointer;
+  transition: 0.12s;
+}
+
+.empMenuBtn:hover {
+  background: var(--card-2);
+  color: var(--text-strong);
+}
+
+.empMenuDanger {
+  color: var(--red);
+}
+
+.empMenuDanger:hover {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+/* ===== 主区：员工卡片网格 ===== */
 .main {
   flex: 1;
   box-sizing: border-box;
@@ -110,34 +387,37 @@
 
 .subtitle {
   font-size: 12px;
-  color: #57606a;
+  color: var(--text-2);
 }
 
 .toolbarNewTeam {
   margin-left: auto;
   border: none;
-  border-radius: 6px;
-  padding: 5px 12px;
-  font-size: 12px;
-  color: #fff;
-  background: #0969da;
+  border-radius: 8px;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-family: inherit;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--brand-grad);
   cursor: pointer;
+  transition: 0.15s;
 }
 
 .toolbarNewTeam:hover {
-  background: #0550ae;
+  opacity: 0.9;
 }
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 10px;
 }
 
 .card {
-  background: #fff;
-  border: 1px solid #e0e4e8;
-  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -165,8 +445,8 @@
 
 .badgeActive {
   font-size: 11px;
-  color: #1a7f37;
-  background: #dcffe4;
+  color: var(--green);
+  background: var(--green-soft);
   border-radius: 8px;
   padding: 1px 8px;
   white-space: nowrap;
@@ -174,8 +454,8 @@
 
 .badgeDisabled {
   font-size: 11px;
-  color: #8b949e;
-  background: #eceff3;
+  color: var(--text-3);
+  background: var(--card-2);
   border-radius: 8px;
   padding: 1px 8px;
   white-space: nowrap;
@@ -184,8 +464,8 @@
 /* S14 任务板：已完成徽标（蓝） */
 .badgeTaskDone {
   font-size: 11px;
-  color: #0969da;
-  background: #ddf4ff;
+  color: var(--brand);
+  background: var(--brand-14);
   border-radius: 8px;
   padding: 1px 8px;
   white-space: nowrap;
@@ -193,7 +473,7 @@
 
 .role {
   font-size: 12px;
-  color: #57606a;
+  color: var(--text-2);
   line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -206,7 +486,7 @@
   display: flex;
   gap: 8px;
   font-size: 11px;
-  color: #57606a;
+  color: var(--text-2);
 }
 
 .teams {
@@ -217,41 +497,43 @@
 
 .teamTag {
   font-size: 11px;
-  color: #0969da;
-  background: #e8f1fc;
+  color: var(--brand);
+  background: var(--brand-14);
   border-radius: 6px;
   padding: 1px 8px;
 }
 
 .teamNone {
   font-size: 11px;
-  color: #8b949e;
+  color: var(--text-3);
 }
 
 .cardActions {
   display: flex;
   gap: 6px;
   margin-top: 2px;
+  flex-wrap: wrap;
 }
 
 .action {
   font-size: 11px;
-  color: #0969da;
-  background: #e8f1fc;
+  color: var(--brand);
+  background: var(--brand-14);
   border-radius: 6px;
   padding: 2px 8px;
   cursor: pointer;
 }
 
 .action:hover {
-  background: #d5e5f8;
+  background: var(--brand);
+  color: var(--on-accent);
 }
 
 /* 空态 */
 .empty {
-  background: #fff;
-  border: 1px dashed #c9d1d9;
-  border-radius: 10px;
+  background: var(--card);
+  border: 1px dashed var(--line-hi);
+  border-radius: 12px;
   padding: 32px 20px;
   text-align: center;
 }
@@ -264,12 +546,13 @@
 
 .emptyBody {
   font-size: 12px;
-  color: #57606a;
+  color: var(--text-2);
   line-height: 1.8;
+  margin-bottom: 12px;
 }
 
 .emptyBody code {
-  background: #f0f4f8;
+  background: var(--strip-bg);
   border-radius: 4px;
   padding: 1px 5px;
   font-size: 11px;
@@ -277,41 +560,79 @@
 
 .error {
   padding: 20px;
-  color: #cf222e;
+  color: var(--error-text);
   font-size: 13px;
 }
 
 .loading {
   padding: 20px;
-  color: #57606a;
+  color: var(--text-2);
   font-size: 13px;
 }
 
-/* 单聊面板（S8 冷恢复闭环） */
+/* ===== 右侧面板（单聊 / 群聊 / 审计页面视图，微信式聊天窗口占满剩余区域） ===== */
 .chatPanel {
-  flex: 0 0 320px;
+  flex: 1 1 auto;
+  min-width: 0;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  background: #fff;
-  border-left: 1px solid #e5e7eb;
+  background: var(--card);
+  border-left: 1px solid var(--line-soft);
   padding: 12px 14px;
   gap: 8px;
+  overflow-y: auto;
 }
 
 .chatHead {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: none;
+}
+
+/* 微信式头部头像 */
+.chatAvatar {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--brand-14);
+  color: var(--brand);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
 }
 
 .chatTitle {
   flex: 1;
-  font-size: 13px;
+  min-width: 0;
+  font-size: 13.5px;
   font-weight: 700;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow: hidden;
+}
+
+.chatTitle > :first-child {
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+/* 头部副标（单聊状态 / 群聊人数） */
+.chatSubOn {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--green);
+}
+
+.chatSubOff {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-3);
 }
 
 .chatClose {
@@ -320,22 +641,97 @@
   background: none;
   font-size: 16px;
   line-height: 1;
-  color: #57606a;
+  color: var(--text-3);
   cursor: pointer;
   padding: 2px 6px;
 }
 
 .chatClose:hover {
-  color: #cf222e;
+  color: var(--red);
+}
+
+/* 单聊消息气泡流（微信式：时间 + 气泡，右对齐自己） */
+.chatMsgList {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding: 4px 2px;
+  scrollbar-gutter: stable;
+}
+
+.chatEmptyHint {
+  margin: auto;
+  font-size: 11.5px;
+  color: var(--text-3);
+  text-align: center;
+  line-height: 1.6;
+}
+
+.chatMsgRow {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.chatMsgTime {
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.chatMsgBubble {
+  max-width: 82%;
+  box-sizing: border-box;
+  padding: 7px 11px;
+  border-radius: 10px 2px 10px 10px;
+  background: var(--brand-grad);
+  color: var(--on-accent);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 底部输入区（消息流下方固定） */
+.chatComposer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .chatSession {
   min-height: 18px;
+  flex: none;
 }
 
 .chatHint {
   font-size: 11px;
-  color: #8b949e;
+  color: var(--text-3);
+}
+
+/* 群管理折叠按钮（聊天窗口下方） */
+.chatManageBtn {
+  flex: none;
+  width: 100%;
+  border: 1px dashed var(--line-hi);
+  border-radius: 8px;
+  padding: 6px 0;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--text-2);
+  background: transparent;
+  cursor: pointer;
+  transition: 0.12s;
+}
+
+.chatManageBtn:hover,
+.chatManageBtnOn {
+  background: var(--white-04);
+  color: var(--text);
 }
 
 /* S26f：单聊给团队 Lead 派任务 → 拉数字员工进聊天室协作（胶囊按钮 + 黑白灰） */
@@ -346,25 +742,26 @@
   flex-wrap: wrap;
   margin-top: 6px;
   padding: 6px 10px;
-  background: #f6f8fa;
-  border: 1px solid #d0d7de;
+  background: var(--strip-bg);
+  border: 1px solid var(--line);
   border-radius: 10px;
 }
 
 .chatLeadHint {
   font-size: 11px;
-  color: #57606a;
+  color: var(--text-2);
   flex: 1;
   min-width: 140px;
 }
 
 .chatLeadBtn {
-  border: 1px solid #1f1f1f;
-  background: #1f1f1f;
-  color: #ffffff;
+  border: 1px solid var(--text);
+  background: var(--text);
+  color: var(--bg);
   border-radius: 999px;
   padding: 4px 12px;
   font-size: 12px;
+  font-family: inherit;
   cursor: pointer;
   transition: opacity 0.15s;
 }
@@ -375,8 +772,8 @@
 
 .chatError {
   font-size: 12px;
-  color: #cf222e;
-  background: #ffebe9;
+  color: var(--error-text);
+  background: var(--red-soft);
   border-radius: 6px;
   padding: 6px 8px;
   line-height: 1.5;
@@ -384,8 +781,8 @@
 
 .chatSent {
   font-size: 12px;
-  color: #1a7f37;
-  background: #dcffe4;
+  color: var(--green);
+  background: var(--green-soft);
   border-radius: 6px;
   padding: 6px 8px;
   line-height: 1.5;
@@ -402,19 +799,23 @@
   box-sizing: border-box;
   width: 100%;
   resize: vertical;
-  border: 1px solid #d0d7de;
+  border: 1px solid var(--line);
   border-radius: 8px;
   padding: 8px;
   font-size: 12px;
   font-family: inherit;
-  color: #24292f;
-  background: #fafbfc;
+  color: var(--text);
+  background: var(--strip-bg);
 }
 
 .chatInput:focus {
   outline: none;
-  border-color: #0969da;
-  background: #fff;
+  border-color: var(--brand);
+  background: var(--strip-solid);
+}
+
+.chatInput::placeholder {
+  color: var(--text-3);
 }
 
 .chatActions {
@@ -424,34 +825,47 @@
 
 .chatSend {
   flex: 1;
-  border: none;
-  border-radius: 6px;
+  border: 1px solid var(--brand);
+  border-radius: 8px;
   padding: 6px 0;
-  font-size: 12px;
-  color: #fff;
-  background: #0969da;
+  font-size: 12.5px;
+  font-family: inherit;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--brand-grad);
   cursor: pointer;
+  transition: 0.15s;
+}
+
+.chatSend:hover:not(:disabled) {
+  opacity: 0.9;
 }
 
 .chatSend:disabled {
-  opacity: 0.5;
-  cursor: default;
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .chatRebuild {
   flex: none;
-  border: 1px solid #d0d7de;
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
   padding: 5px 10px;
   font-size: 12px;
-  color: #57606a;
-  background: #fff;
+  font-family: inherit;
+  color: var(--text);
+  background: var(--card-2);
   cursor: pointer;
+  transition: 0.12s;
+}
+
+.chatRebuild:hover:not(:disabled) {
+  background: var(--surface-hover);
 }
 
 .chatRebuild:disabled {
-  opacity: 0.5;
-  cursor: default;
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* 团队详情面板（S9） */
@@ -465,12 +879,26 @@
 .teamSectionTitle {
   font-size: 12px;
   font-weight: 700;
-  color: #3f4a55;
+  color: var(--text-2);
+  margin-top: 4px;
 }
 
-/* S18 团队聊天室容器（共享 TeamChat 组件需要确定高度） */
+/* S18 团队聊天室容器（共享 TeamChat 组件需要确定高度；群聊窗口主体弹性占满） */
 .teamChatBox {
-  height: 260px;
+  flex: 1;
+  min-height: 320px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 向导小节标题（合并页内分段） */
+.wizardSectionTitle {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-2);
+  margin-top: 8px;
+  padding-bottom: 2px;
+  border-bottom: 1px dashed var(--line-soft);
 }
 
 /* S20 会议室：会议选择器 */
@@ -479,26 +907,31 @@
   align-items: center;
   gap: 6px;
   padding: 6px 12px;
-  border-bottom: 1px solid #e4e7ec;
-  background: #fff;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--card);
 }
 
 .meetingPickerLabel {
   font-size: 12px;
-  color: #57606a;
+  color: var(--text-2);
   white-space: nowrap;
 }
 
 .meetingPickerSelect {
   flex: 1;
   min-width: 0;
-  border: 1px solid #d0d7de;
+  border: 1px solid var(--line);
   border-radius: 8px;
   padding: 4px 8px;
   font-size: 12px;
-  color: #1f2329;
+  font-family: inherit;
+  color: var(--text);
   outline: none;
-  background: #fff;
+  background: var(--strip-bg);
+}
+
+.meetingPickerSelect:focus {
+  border-color: var(--brand);
 }
 
 /* S18b 员工模型选择行 */
@@ -511,24 +944,25 @@
 
 .modelLabel {
   font-size: 12px;
-  color: #57606a;
+  color: var(--text-2);
   white-space: nowrap;
 }
 
 .modelSelect {
   flex: 1;
   min-width: 0;
-  border: 1px solid #d0d7de;
+  border: 1px solid var(--line);
   border-radius: 6px;
   padding: 2px 6px;
   font-size: 12px;
-  color: #1f2329;
-  background: #fff;
+  font-family: inherit;
+  color: var(--text);
+  background: var(--strip-bg);
   outline: none;
 }
 
 .modelSelect:focus {
-  border-color: #57606a;
+  border-color: var(--brand);
 }
 
 .modelSelect:disabled {
@@ -549,9 +983,10 @@
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  border: 1px solid #e0e4e8;
+  border: 1px solid var(--line-soft);
   border-radius: 8px;
   padding: 6px 8px;
+  background: var(--card);
 }
 
 .teamMemberName {
@@ -566,8 +1001,8 @@
 
 .badgeHuman {
   font-size: 10px;
-  color: #8250df;
-  background: #f6eefc;
+  color: var(--brand);
+  background: var(--brand-14);
   border-radius: 8px;
   padding: 0 6px;
   white-space: nowrap;
@@ -576,7 +1011,7 @@
 .teamMemberRole {
   flex: 1;
   font-size: 11px;
-  color: #8b949e;
+  color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -584,17 +1019,24 @@
 
 .teamRemoveMember {
   flex: none;
-  border: 1px solid #d0d7de;
+  border: 1px solid var(--line);
   border-radius: 6px;
   padding: 2px 8px;
   font-size: 11px;
-  color: #cf222e;
-  background: #fff;
+  font-family: inherit;
+  color: var(--red);
+  background: var(--card);
   cursor: pointer;
+  transition: 0.12s;
 }
 
-.teamRemoveMember:hover {
-  background: #ffebe9;
+.teamRemoveMember:hover:not(:disabled) {
+  background: var(--red-soft);
+}
+
+.teamRemoveMember:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .teamAdd {
@@ -607,20 +1049,24 @@
 .teamAddInput {
   box-sizing: border-box;
   width: 100%;
-  border: 1px solid #d0d7de;
+  border: 1px solid var(--line);
   border-radius: 6px;
   padding: 5px 8px;
   font-size: 12px;
   font-family: inherit;
-  color: #24292f;
-  background: #fafbfc;
+  color: var(--text);
+  background: var(--strip-bg);
 }
 
 .teamAddSelect:focus,
 .teamAddInput:focus {
   outline: none;
-  border-color: #0969da;
-  background: #fff;
+  border-color: var(--brand);
+  background: var(--strip-solid);
+}
+
+.teamAddInput::placeholder {
+  color: var(--text-3);
 }
 
 .teamDanger {
@@ -630,96 +1076,198 @@
 .teamDelete {
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid #e0a4a4;
+  border: 1px solid var(--red);
   border-radius: 6px;
   padding: 5px 0;
   font-size: 12px;
-  color: #cf222e;
-  background: #fff;
+  font-family: inherit;
+  color: var(--red);
+  background: var(--card);
   cursor: pointer;
+  transition: 0.12s;
 }
 
-.teamDelete:hover {
-  background: #ffebe9;
+.teamDelete:hover:not(:disabled) {
+  background: var(--red-soft);
 }
 
 .teamDelete:disabled {
   opacity: 0.5;
-  cursor: default;
+  cursor: not-allowed;
 }
 
-/* 新建团队对话框（S9） */
+/* ===== 弹层（对齐 automation 创建弹层：au-dl-panel 风格） ===== */
 .dialogOverlay {
   position: fixed;
   inset: 0;
-  background: rgba(36, 41, 47, 0.4);
+  background: var(--black-55);
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
+  z-index: 900;
 }
 
 .dialog {
   box-sizing: border-box;
-  width: 360px;
-  background: #fff;
-  border-radius: 10px;
-  padding: 16px;
+  width: min(560px, 92vw);
+  max-height: min(680px, 90vh);
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--white-18);
+  border-radius: 14px;
+  box-shadow:
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 8px var(--black-35),
+    0 18px 44px var(--black-55);
+  padding: 16px 18px 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  box-shadow: 0 8px 24px rgba(36, 41, 47, 0.2);
+  gap: 4px;
+  overflow-y: auto;
+}
+
+/* 员工创建/编辑向导：加宽加大 + 固定高度（区别于通用弹窗） */
+.dialogWizard {
+  @extend .dialog;
+  width: min(680px, 94vw);
+  height: min(720px, 88vh);
+  max-height: none;
 }
 
 .dialogTitle {
-  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
   font-weight: 700;
+  color: var(--text);
+  padding-bottom: 6px;
+  flex: none;
+}
+
+/* 标题前的品牌色圆点（au-dl-dot 同款） */
+.dlgDot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--brand-grad);
+}
+
+.dlgTitleText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dlgClose {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.dlgClose:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .dialogLabel {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
-  color: #3f4a55;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  padding: 10px 0 4px;
 }
 
 .dialogInput {
   box-sizing: border-box;
   width: 100%;
-  border: 1px solid #d0d7de;
-  border-radius: 6px;
-  padding: 6px 8px;
-  font-size: 12px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 0 12px;
+  font-size: 13.5px;
   font-family: inherit;
-  color: #24292f;
-  background: #fafbfc;
+  color: var(--text);
+  background: var(--strip-bg);
 }
 
 .dialogInput:focus {
   outline: none;
-  border-color: #0969da;
-  background: #fff;
+  border-color: var(--brand);
+  background: var(--strip-solid);
+}
+
+.dialogInput::placeholder {
+  color: var(--text-3);
 }
 
 .dialogActions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
+  gap: 10px;
+  padding-top: 14px;
+  flex: none;
 }
 
-.dialogActions .chatSend {
-  flex: none;
-  padding: 5px 16px;
+/* 幽灵 / 主按钮（au-dl-ghost / au-dl-primary 同款） */
+.btnGhost,
+.btnPrimary {
+  padding: 8px 18px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.btnGhost {
+  border: 1px solid var(--line);
+  background: var(--card-2);
+  color: var(--text);
+}
+
+.btnGhost:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.btnPrimary {
+  border: 1px solid var(--brand);
+  background: var(--brand-grad);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.btnPrimary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.btnGhost:disabled,
+.btnPrimary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* ---------- S23 团队构建器向导 ---------- */
 .wizardStepHint {
-  float: right;
+  flex: none;
   font-size: 11px;
   font-weight: 400;
-  color: #6e7781;
+  color: var(--text-3);
 }
 
 .wizardSection {
@@ -730,15 +1278,15 @@
 
 .wizardHint {
   font-size: 11px;
-  color: #6e7781;
+  color: var(--text-3);
   line-height: 1.5;
 }
 
 .wizardSummary {
   font-size: 12px;
-  color: #24292f;
+  color: var(--text);
   padding: 3px 0;
-  border-bottom: 1px dashed #e5e7eb;
+  border-bottom: 1px dashed var(--line-soft);
 }
 
 .wizardTextarea {
@@ -746,19 +1294,56 @@
   width: 100%;
   min-height: 96px;
   resize: vertical;
-  border: 1px solid #d0d7de;
-  border-radius: 6px;
-  padding: 6px 8px;
-  font-size: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 8px 12px;
+  font-size: 13px;
   font-family: inherit;
-  color: #24292f;
-  background: #fafbfc;
+  color: var(--text);
+  background: var(--strip-bg);
 }
 
 .wizardTextarea:focus {
   outline: none;
-  border-color: #0969da;
-  background: #fff;
+  border-color: var(--brand);
+  background: var(--strip-solid);
+}
+
+.wizardTextarea::placeholder {
+  color: var(--text-3);
+}
+
+/* 编辑模式只读信息（ID / 创建时间 / 所属团队 / Skill） */
+.wizardMeta {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px dashed var(--line-hi);
+  border-radius: 9px;
+  background: var(--strip-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wizardMetaRow {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 11.5px;
+}
+
+.wizardMetaLabel {
+  flex: 0 0 64px;
+  color: var(--text-3);
+}
+
+.wizardMetaValue {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chipRow {
@@ -769,39 +1354,45 @@
 
 .chip,
 .chipOn {
-  border: 1px solid #d0d7de;
+  border: 1px solid var(--line);
   border-radius: 999px;
   padding: 3px 10px;
   font-size: 11px;
   font-family: inherit;
   cursor: pointer;
-  background: #fafbfc;
-  color: #3f4a55;
+  background: var(--strip-bg);
+  color: var(--text-2);
   transition: background 0.12s, border-color 0.12s;
 }
 
 .chip:hover {
-  border-color: #0969da;
+  border-color: var(--brand);
 }
 
 .chipOn {
-  background: #0969da;
-  border-color: #0969da;
-  color: #fff;
+  background: var(--brand-grad);
+  border-color: var(--brand);
+  color: var(--on-accent);
 }
 
 /* ---------- S24 审计报表 ---------- */
 .auditDialog {
   box-sizing: border-box;
-  width: 640px;
-  max-width: 92vw;
-  background: #fff;
-  border-radius: 10px;
-  padding: 16px;
+  width: min(680px, 94vw);
+  max-height: min(680px, 90vh);
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--white-18);
+  border-radius: 14px;
+  box-shadow:
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 8px var(--black-35),
+    0 18px 44px var(--black-55);
+  padding: 16px 18px 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  box-shadow: 0 8px 24px rgba(36, 41, 47, 0.2);
 }
 
 .auditFilters {
@@ -818,13 +1409,13 @@
 .auditList {
   max-height: 320px;
   overflow-y: auto;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line-soft);
   border-radius: 8px;
   padding: 6px 8px;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  background: #fafbfc;
+  background: var(--strip-bg);
 }
 
 .auditRow {
@@ -832,9 +1423,9 @@
   align-items: center;
   gap: 8px;
   font-size: 11px;
-  color: #3f4a55;
+  color: var(--text-2);
   padding: 3px 4px;
-  border-bottom: 1px dashed #e5e7eb;
+  border-bottom: 1px dashed var(--line-soft);
   flex-wrap: wrap;
 }
 
@@ -844,13 +1435,13 @@
 
 .auditTime {
   flex: 0 0 128px;
-  color: #6e7781;
+  color: var(--text-3);
 }
 
 .auditAction {
   flex: 0 0 110px;
   font-weight: 600;
-  color: #0969da;
+  color: var(--brand);
 }
 
 .auditTarget {
@@ -869,10 +1460,121 @@
 
 .auditUser {
   flex: 0 0 120px;
-  color: #6e7781;
+  color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* 任务 tab 团队区块（列在审计报告上方；行复用 convRow） */
+.teamSection {
+  margin-top: 6px;
+  border-top: 1px dashed var(--line-soft);
+  padding-top: 6px;
+}
 
+.teamSectionTitle {
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: 0.06em;
+}
+
+/* 任务 tab「审计报告」入口（列表末尾，同 convRow 风格 + 顶部分隔） */
+.auditEntry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-top: 6px;
+  border-top: 1px dashed var(--line-soft);
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-2);
+  transition: 0.12s;
+}
+
+.auditEntry:hover {
+  background: var(--card-2);
+  color: var(--text-strong);
+}
+
+.auditEntryArrow {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+/* 单聊窗口底部工具条（参考壳 Composer：工作空间 / 权限 / 模型 + 右下圆形发送，无 + 号） */
+.chatToolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  flex: none;
+}
+
+.chatToolGhost,
+.chatToolBtn {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-family: inherit;
+  color: var(--text-2);
+  background: var(--card-2);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: 0.12s;
+}
+
+.chatToolGhost:hover:not(:disabled),
+.chatToolBtn:hover {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+  border-color: var(--line-hi);
+}
+
+.chatToolGhost:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.chatToolSpacer {
+  flex: 1;
+}
+
+/* 右下圆形发送键（对齐壳 Composer 的圆形发送） */
+.chatSendRound {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--brand);
+  background: var(--brand-grad);
+  color: var(--on-accent);
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.chatSendRound:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.chatSendRound:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

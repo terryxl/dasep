@@ -14,7 +14,7 @@
  * 日志：localStorage 读/写失败分别落 debug / warn（scope `dasep-ui.theme`）。
  */
 
-import { errorFields } from '../services/log.ts'
+import { errorFields } from '@dasep-ai/component/src/chat-view/services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 
 export type ThemeChoice = "dark" | "light" | "system"

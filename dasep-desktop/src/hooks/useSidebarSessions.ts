@@ -1,13 +1,13 @@
-import { useCallback, useMemo, useRef, useState } from "react";
-import { createRpcClient } from "../services/client.ts";
-import { forkSessionWithTitle } from "../services/forkSession.ts";
-import type { SessionListItem } from "../services/types.ts";
+import {  useCallback, useMemo, useRef, useState } from "react";
+import { createRpcClient } from "@dasep-ai/component";
+import { forkSessionWithTitle } from "@dasep-ai/component/src/chat-view/services/forkSession.ts";
+import type { SessionListItem } from "@dasep-ai/component/src/chat-view/services/types.ts";
 import type { SessionRowItem } from "../components/SessionRow";
 import { useWorkspace, toast } from '@dasep-ai/component'
-import { errorFields } from "../services/log.ts"
+import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import { getDefaultLogger } from "@dasep-ai/common"
-import { describeRpcError } from "../services/rpcMessages.ts";
-import {
+import { describeRpcError } from "@dasep-ai/component/src/chat-view/services/rpcMessages.ts";
+import { 
   useSessionList,
   markSessionDeleted,
   markSessionLocallyDeleted,
@@ -15,8 +15,8 @@ import {
   setSessionLocallyPinned,
   setSessionLocallyTitle,
   refreshSessionList,
-} from "../store/sessionListStore";
-import { sessionDisplayTitle } from "../store/sessionTitle";
+} from "@dasep-ai/component";
+import { sessionDisplayTitle } from "@dasep-ai/component/src/chat-view/store/sessionTitle.ts";
 import { resolveSessionRowState, useSessionActivity } from "../store/sessionActivityStore";
 
 /**

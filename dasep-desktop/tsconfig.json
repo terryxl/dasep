@@ -20,7 +20,11 @@
       "react": ["./node_modules/@types/react/index.d.ts"],
       "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime.d.ts"],
       "react-dom": ["./node_modules/@types/react-dom/index.d.ts"],
-      "react-dom/client": ["./node_modules/@types/react-dom/client.d.ts"]
+      "react-dom/client": ["./node_modules/@types/react-dom/client.d.ts"],
+      "katex": ["./node_modules/katex"],
+      "@tanstack/react-virtual": ["./node_modules/@tanstack/react-virtual"],
+      "@mcp-ui/client": ["./node_modules/@mcp-ui/client"],
+      "@tauri-apps/api/core": ["./node_modules/@tauri-apps/api/core.d.ts"]
     }
   },
   "include": ["src", "data"]

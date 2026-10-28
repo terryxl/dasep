@@ -13,7 +13,7 @@
 import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync, existsSync } from 'node:fs'
 import { createAppDbAt, ensureDigitalEmployeeSchema, ensureSkillSchema, createEmployeeStore, createTeamStore, createSkillStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, type IEmployeeMarketStore, type MarketSeedItem } from '@dasep-ai/storage'
-import { getDefaultLogger, getDbRoot, type ImBridgeEmployeeApi, type ImBridgeTransportApi, parseMentions, planGoalTasks } from '@dasep-ai/common'
+import { getDefaultLogger, getDbRoot, getConfigRoot, type ImBridgeEmployeeApi, type ImBridgeTransportApi, parseMentions, planGoalTasks } from '@dasep-ai/common'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
 import { createEmployeeSessionService, getSessionsService } from './employee-session-service.js'
@@ -74,10 +74,16 @@ export function getLeadIntentStore() { return leadIntentStore }
 /** 取员工市场 DAO（未初始化返回 null；S27 装配）。 */
 export function getEmployeeMarketStore() { return employeeMarketStore }
 
-/** S27：读 config/market/digital-employees.json（正式配置）→ seed 差异插入内置模板。
- *  配置缺失/损坏不阻断装配（warn 跳过，市场页空列表可接受）。 */
+/** S27：读 market/digital-employees.json（正式配置）→ seed 差异插入内置模板。
+ *  配置缺失/损坏不阻断装配（warn 跳过，市场页空列表可接受）。
+ *  路径：优先运行时配置目录 `~/.dasep/config/market/`（生产安装器 / dev-all
+ *  ensureRuntimeConfig 统一拷贝；DSH 进程 cwd 在 vendor/deepseek-harness，
+ *  cwd 相对路径解析成 vendor 下必 miss —— 2026-10-28 修复），老 cwd 路径仅作兜底。 */
 export function seedMarketTemplatesFromConfig(store: IEmployeeMarketStore): Promise<number> {
-  const configPath = join(process.cwd(), 'config', 'market', 'digital-employees.json')
+  const runtimePath = join(getConfigRoot(), 'market', 'digital-employees.json')
+  const configPath = existsSync(runtimePath)
+    ? runtimePath
+    : join(process.cwd(), 'config', 'market', 'digital-employees.json')
   if (!existsSync(configPath)) {
     log().warn(`数字员工市场配置缺失，跳过内置模板：${configPath}`, { where: `${WHERE.file}#seedMarketTemplatesFromConfig()` })
     return Promise.resolve(0)
@@ -149,7 +155,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   const routeDispose = registerModuleChannel(
     ctx,
     EMPLOYEE_CHANNEL,
-    employeeChannelMethods(employeeStore, teamStore, skillStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore),
+    employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore),
   )
   // S25：把员工能力面挂到共享 backendCtx（dasep-im 模块同样挂 ctx.dasepImApi；
   // 装配器给所有模块传同一普通对象，两个模块都 apply 后即可组合出桥接）。

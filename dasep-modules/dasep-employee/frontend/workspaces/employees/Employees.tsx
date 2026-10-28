@@ -12,12 +12,126 @@
  * 空态：初始无员工 → 提示用「新建员工」（创建向导 S23 落地）。
  * 边界：本页只展示与投喂，不做任何判定（模块不变量）；员工创建/编辑随 S23 上线。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EmployeeDetail, TeamDetail, RosterProjection } from '@dasep-ai/common'
-import { TeamChat, type TeamChatTransport, MeetingRoom, type MeetingRoomTransport } from '@dasep-ai/component'
-import { useEmployeeRpc, type EmployeeChatOpenResult, type TeamTaskWire, type ModelCatalogWire, type MeetingWire } from './services/employee.rpc'
+import { TeamChat, type TeamChatTransport, MeetingRoom, type MeetingRoomTransport, IconDots, ConfirmDialog, MultiSelectDropdown, ICONS } from '@dasep-ai/component'
+import { createPortal } from 'react-dom'
+import {
+  useEmployeeRpc,
+  type EmployeeChatOpenResult,
+  type TeamTaskWire,
+  type ModelCatalogWire,
+  type MeetingWire,
+  type InstalledSkillWire,
+  type AuditRecordWire,
+  type EmployeeConversation,
+} from './services/employee.rpc'
 import { ImBindingPanel } from './ImBindingPanel'
 import styles from './employees.module.scss'
+
+/** 悬浮弹层与锚点、视口边缘的间隙（px，与壳 MoreMenu 同款）。 */
+const MENU_GAP = 4
+const MENU_EDGE = 8
+
+/** 按锚点算弹层坐标（视口坐标系，配 position: fixed 用；贴锚点右缘向左伸，放不下上翻，夹进视口）。 */
+function placeMenu(anchor: HTMLElement, menu: HTMLElement): { top: number; left: number } {
+  const a = anchor.getBoundingClientRect()
+  const w = menu.offsetWidth
+  const h = menu.offsetHeight
+  const roomBelow = window.innerHeight - a.bottom - MENU_GAP - MENU_EDGE
+  const roomAbove = a.top - MENU_GAP - MENU_EDGE
+  const flip = h > roomBelow && roomAbove > roomBelow
+  const rawTop = flip ? a.top - MENU_GAP - h : a.bottom + MENU_GAP
+  const top = Math.max(MENU_EDGE, Math.min(rawTop, window.innerHeight - MENU_EDGE - h))
+  const rawLeft = a.right - w
+  const left = Math.max(MENU_EDGE, Math.min(rawLeft, window.innerWidth - MENU_EDGE - w))
+  return { top, left }
+}
+
+/** 聊天窗口时间：今天 → HH:mm；更早 → MM-DD。 */
+function fmtTime(ts: number): string {
+  const d = new Date(ts)
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return d.toDateString() === now.toDateString()
+    ? `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    : `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+/**
+ * 员工行「…」弹层（需求：首行团队名、二行职责、随后每行一个操作按钮）。
+ * fixed 定位 + Portal 到 body（抗侧栏滚动容器裁切与 transform 祖先），滚动/缩放跟随锚点。
+ */
+function EmployeeMenu({
+  anchor,
+  emp,
+  teamNames,
+  onAction,
+}: {
+  anchor: HTMLElement | null
+  emp: EmployeeDetail
+  teamNames: string[]
+  onAction: (action: 'rename' | 'msg' | 'toggle' | 'delete' | 'settings') => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+
+  useLayoutEffect(() => {
+    if (!anchor) return
+    const update = () => {
+      const menu = ref.current
+      if (!menu) return
+      setPos(placeMenu(anchor, menu))
+    }
+    update()
+    // capture=true：内层滚动容器滚动也能收到（与壳 MoreMenu 同款）
+    window.addEventListener('scroll', update, true)
+    window.addEventListener('resize', update)
+    return () => {
+      window.removeEventListener('scroll', update, true)
+      window.removeEventListener('resize', update)
+    }
+  }, [anchor])
+
+  return createPortal(
+    <div
+      ref={ref}
+      className={styles.empMenu}
+      style={{
+        position: 'fixed',
+        right: 'auto',
+        bottom: 'auto',
+        top: pos ? pos.top : 0,
+        left: pos ? pos.left : 0,
+        visibility: pos ? 'visible' : 'hidden',
+      }}
+      data-emp-menu
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className={styles.empMenuTeam} title={teamNames.join('、')}>
+        {teamNames.length > 0 ? teamNames.join('、') : '未入组'}
+      </div>
+      <div className={styles.empMenuRole}>{emp.role ?? '（无角色描述）'}</div>
+      <div className={styles.empMenuDivider} />
+      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('rename')}>
+        重命名
+      </button>
+      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('msg')}>
+        发消息
+      </button>
+      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('toggle')}>
+        {emp.status === 'active' ? '禁用' : '启用'}
+      </button>
+      <button type="button" className={`${styles.empMenuBtn} ${styles.empMenuDanger}`} onClick={() => onAction('delete')}>
+        删除
+      </button>
+      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('settings')}>
+        设置
+      </button>
+    </div>,
+    document.body,
+  )
+}
 
 export default function Employees() {
   const rpc = useEmployeeRpc()
@@ -28,6 +142,8 @@ export default function Employees() {
   const [error, setError] = useState<string | null>(null)
   // 团队管理（S9）
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null)
+  // 群聊窗口：「群管理」（成员/会议/拉人/删除）折叠区开关（默认收起，聊天窗口优先）
+  const [showTeamMgmt, setShowTeamMgmt] = useState(false)
   const [teamDialogOpen, setTeamDialogOpen] = useState(false)
   const [teamName, setTeamName] = useState('')
   const [teamLead, setTeamLead] = useState('')
@@ -62,6 +178,13 @@ export default function Employees() {
   const [chatError, setChatError] = useState<string | null>(null)
   const [chatSent, setChatSent] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
+  // 单聊窗口消息气泡流（本地记录已发送消息；DSH 侧回复暂无法经 RPC 拉取，发送状态见 chatSent）
+  const [chatHistory, setChatHistory] = useState<{ id: string; text: string; at: number }[]>([])
+  // 单聊窗口底部工具条：修改员工运行设置（模型 / 权限 / 工作空间；创建时已默认，可改）
+  const [empSetting, setEmpSetting] = useState<null | { employeeId: string; name: string; field: 'model' | 'sandbox' | 'memory' }>(null)
+  const [empSettingVal, setEmpSettingVal] = useState('')
+  const [empSettingBusy, setEmpSettingBusy] = useState(false)
+  const [empSettingError, setEmpSettingError] = useState<string | null>(null)
   // 任务板（S14：团队详情面板内嵌；CAS 操作失败提示陈旧 revision 需刷新）
   const [tasks, setTasks] = useState<TeamTaskWire[] | null>(null)
   const [taskBusy, setTaskBusy] = useState(false)
@@ -93,6 +216,22 @@ export default function Employees() {
   const [wSandbox, setWSandbox] = useState('workspace-write')
   const [wMemory, setWMemory] = useState('')
   const [wContext, setWContext] = useState('fresh')
+  const [wStatus, setWStatus] = useState<'active' | 'disabled'>('active')
+  // 左侧双 tab：任务（聊天窗口列表）/ 员工（数字员工列表）
+  const [sideTab, setSideTab] = useState<'tasks' | 'employees'>('employees')
+  const [conversations, setConversations] = useState<EmployeeConversation[] | null>(null)
+  // 员工行「…」弹层（fixed 定位锚点 + 打开中的员工 id）
+  const [menuFor, setMenuFor] = useState<string | null>(null)
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
+  // 员工行悬浮（显示「…」三点按钮；弹层打开时保持显示）
+  const [hoverEmp, setHoverEmp] = useState<string | null>(null)
+  // 重命名对话框
+  const [renameFor, setRenameFor] = useState<EmployeeDetail | null>(null)
+  const [renameName, setRenameName] = useState('')
+  const [renameBusy, setRenameBusy] = useState(false)
+  const [renameError, setRenameError] = useState<string | null>(null)
+  // 删除员工确认（ConfirmDialog）
+  const [confirmDelete, setConfirmDelete] = useState<EmployeeDetail | null>(null)
 
   /** S18 团队聊天室数据通道（接 employee RPC；sender 当前为本地用户占位 user:local，真实 userId 归 S21）。 */
   const teamChatTransport = useMemo<TeamChatTransport>(
@@ -125,7 +264,6 @@ export default function Employees() {
 
   /** S18b 员工模型下拉：直读 DSH 模型目录（session/modelCatalog；失败降级为空 → 仅显示默认）。 */
   const [modelCatalog, setModelCatalog] = useState<ModelCatalogWire | null>(null)
-  const [modelBusy, setModelBusy] = useState(false)
   useEffect(() => {
     let alive = true
     rpc.modelCatalog()
@@ -145,26 +283,11 @@ export default function Employees() {
     return out
   }, [modelCatalog])
 
-  /** S18b 保存员工模型（空串 = 清空 → 装配用「模型与智能」默认）。 */
-  const saveEmployeeModel = async (emp: EmployeeDetail, model: string) => {
-    if (modelBusy) return
-    setModelBusy(true)
-    try {
-      await rpc.setModel(emp.id, model)
-      await reload()
-    } catch (err) {
-      // 失败不弹层：员工卡片下拉保持原值（下次 reload 对齐）
-      console.error('设置员工模型失败', err)
-    } finally {
-      setModelBusy(false)
-    }
-  }
-
   // ---------- S23 团队构建器：员工创建/编辑向导 ----------
   /** 常用能力白名单 chips（前端只收集，服务端装配 restrict 二次交集，不判定越权）。 */
   const COMMON_CAPS = ['write', 'edit', 'read', 'webFetch', 'tool-subagent'] as const
 
-  /** 打开向导：新建（null）或编辑（预填 EmployeeDetail）。 */
+  /** 打开向导：新建（null）或编辑（预填 EmployeeDetail，含状态；设置入口复用）。 */
   const openWizard = (emp: EmployeeDetail | null) => {
     setWizardEdit(emp)
     setWizardStep(0)
@@ -179,6 +302,7 @@ export default function Employees() {
     setWSandbox(emp?.sandboxMode ?? 'workspace-write')
     setWMemory(emp?.memoryScope ?? '')
     setWContext(emp?.contextMode ?? 'fresh')
+    setWStatus(emp?.status ?? 'active')
     setWizardOpen(true)
   }
 
@@ -198,7 +322,7 @@ export default function Employees() {
         sandboxMode: wSandbox,
         memoryScope: wMemory.trim() === '' ? null : wMemory.trim(),
         contextMode: wContext,
-        status: wizardEdit?.status ?? 'active',
+        status: wStatus,
         skills: wSkills,
         capabilityAllowlist: wCaps,
       })
@@ -213,9 +337,10 @@ export default function Employees() {
     }
   }
 
-  /** 删除员工（DAO 级联删关联表 + 团队成员行；lead 引用 SET NULL；名字登记永久不复用）。 */
+  /** 删除员工（DAO 级联删关联表 + 团队成员行；lead 引用 SET NULL；名字登记永久不复用）。
+   *  入口为左侧「…」弹层 → ConfirmDialog 二次确认。 */
   const removeEmployee = async (emp: EmployeeDetail) => {
-    if (!window.confirm(`删除员工「${emp.name}」？\n其 skill/能力关联与团队内成员行将级联清理，名字不再复用。`)) return
+    setConfirmDelete(null)
     try {
       await rpc.employeeRemove(emp.id)
       if (chatFor === emp.id) setChatFor(null)
@@ -225,13 +350,8 @@ export default function Employees() {
     }
   }
 
-  /** 能力白名单 chip 切换。 */
-  const toggleCap = (cap: string) => {
-    setWCaps((prev) => (prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap]))
-  }
-
-  /** 向导步骤文案（对齐文档 §3 新建向导 5 步）。 */
-  const WIZARD_STEPS = ['基本信息', 'Skill 配置', '能力白名单', '运行参数', '确认'] as const
+  /** 向导步骤文案（对齐文档 §3 新建向导 2 步：基本信息·Skill·能力 / 模型与运行参数）。 */
+  const WIZARD_STEPS = ['基本信息 · Skill · 能力', '模型与运行参数'] as const
 
   // ---------- S24 审计报表（employeeId 维度；audit/list 前端视图） ----------
   /** 打开审计报表：默认加载最近 50 条。 */
@@ -260,14 +380,15 @@ export default function Employees() {
     }
   }
 
-  /** 重载全部数据（写操作成功后调用，roster 同步刷新）。 */
+  /** 重载全部数据（写操作成功后调用，roster 同步刷新；聊天窗口列表一并刷新）。 */
   const reload = () => {
-    return Promise.all([rpc.employeeList(), rpc.teamList(), rpc.skillListInstalled(), rpc.roster()])
-      .then(([emp, team, skill, ros]) => {
+    return Promise.all([rpc.employeeList(), rpc.teamList(), rpc.skillListInstalled(), rpc.roster(), rpc.conversations()])
+      .then(([emp, team, skill, ros, conv]) => {
         setEmployees(emp)
         setTeams(team)
         setSkills(skill)
         setRoster(ros)
+        setConversations(conv)
       })
       .catch((err: unknown) => {
         setError(err instanceof Error ? err.message : String(err))
@@ -280,6 +401,58 @@ export default function Employees() {
     reload()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // ---------- 左侧员工行「…」弹层 / 重命名 ----------
+
+  /** 打开/切换员工「…」弹层（记录锚点按钮，弹层 fixed 贴锚点，抗侧栏滚动裁切）。 */
+  const toggleEmpMenu = (empId: string, anchor: HTMLElement) => {
+    setMenuAnchor(anchor)
+    setMenuFor((prev) => (prev === empId ? null : empId))
+  }
+
+  /** 点击弹层外关闭（与壳侧栏「…」同款）。 */
+  useEffect(() => {
+    if (!menuFor) return
+    const onDoc = () => setMenuFor(null)
+    document.addEventListener('click', onDoc)
+    return () => document.removeEventListener('click', onDoc)
+  }, [menuFor])
+
+  /** 打开重命名对话框（预填原名）。 */
+  const openRename = (emp: EmployeeDetail) => {
+    setMenuFor(null)
+    setRenameFor(emp)
+    setRenameName(emp.name)
+    setRenameError(null)
+  }
+
+  /** 保存重命名（employeeUpsert 合并更新：只传 id + name，其余字段保留）。 */
+  const saveRename = async () => {
+    if (renameFor === null || renameBusy) return
+    const name = renameName.trim()
+    if (name === '') return
+    setRenameBusy(true)
+    setRenameError(null)
+    try {
+      await rpc.employeeUpsert({ id: renameFor.id, name })
+      setRenameFor(null)
+      await reload()
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRenameBusy(false)
+    }
+  }
+
+  /** 弹层动作分发：重命名 / 发消息 / 禁用·启用 / 删除（确认框）/ 设置（编辑向导）。 */
+  const onEmpMenuAction = (emp: EmployeeDetail, action: 'rename' | 'msg' | 'toggle' | 'delete' | 'settings') => {
+    setMenuFor(null)
+    if (action === 'rename') openRename(emp)
+    else if (action === 'msg') openMsgDialog(emp.id)
+    else if (action === 'toggle') void toggleEmployeeStatus(emp)
+    else if (action === 'delete') setConfirmDelete(emp)
+    else if (action === 'settings') openWizard(emp)
+  }
 
   // S14：切换团队详情 → 加载该团队任务板（无选中团队清空）。
   useEffect(() => {
@@ -323,6 +496,7 @@ export default function Employees() {
     setChatError(null)
     setChatSent(null)
     setDraft('')
+    setChatHistory([])
     setChatBusy(true)
     try {
       const session = await rpc.chatOpen(employeeId)
@@ -343,7 +517,9 @@ export default function Employees() {
     const text = draft.trim()
     try {
       const out = await rpc.chatSend(chatFor, text)
-      setChatSent(`已受理（会话 ${out.sessionId}）——回复视图随 S16 聊天室上线`)
+      // 本地记录消息气泡（DSH 回复不落 SQLite，聊天窗口先展示已发送消息 + 受理状态）
+      setChatHistory((prev) => [...prev, { id: `${Date.now()}:${chatFor}`, text, at: Date.now() }])
+      setChatSent(`已受理（会话 ${out.sessionId}）`)
       setDraft('')
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -368,6 +544,40 @@ export default function Employees() {
       setChatError(err instanceof Error ? err.message : String(err))
     } finally {
       setChatBusy(false)
+    }
+  }
+
+  /** 打开员工运行设置编辑（工作空间 / 权限 / 模型；创建时默认，可改）。 */
+  const openEmpSetting = (emp: EmployeeDetail, field: 'model' | 'sandbox' | 'memory') => {
+    setEmpSetting({ employeeId: emp.id, name: emp.name, field })
+    setEmpSettingVal(
+      field === 'model' ? (emp.model ?? '')
+      : field === 'sandbox' ? emp.sandboxMode
+      : (emp.memoryScope ?? ''),
+    )
+    setEmpSettingError(null)
+  }
+
+  /** 保存员工运行设置：模型走 setModel，权限/工作空间走 employeeUpsert 增量合并。 */
+  const saveEmpSetting = async () => {
+    if (empSetting === null || empSettingBusy) return
+    setEmpSettingBusy(true)
+    setEmpSettingError(null)
+    const { employeeId, name, field } = empSetting
+    try {
+      if (field === 'model') {
+        await rpc.setModel(employeeId, empSettingVal.trim())
+      } else if (field === 'sandbox') {
+        await rpc.employeeUpsert({ id: employeeId, name, sandboxMode: empSettingVal as 'workspace-write' | 'read-only' | 'none' })
+      } else {
+        await rpc.employeeUpsert({ id: employeeId, name, memoryScope: empSettingVal.trim() === '' ? null : empSettingVal.trim() })
+      }
+      setEmpSetting(null)
+      await reload()
+    } catch (err) {
+      setEmpSettingError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setEmpSettingBusy(false)
     }
   }
 
@@ -467,17 +677,6 @@ export default function Employees() {
     if (chatFor === emp.id) setChatFor(null)
     try {
       await rpc.employeeSetStatus(emp.id, next)
-      await reload()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  /** S21 真人参与④：叫停/恢复员工当前轮（interrupt 写 interrupted_at；resume 清空）。 */
-  const interruptEmployee = async (employeeId: string, interrupt = true) => {
-    try {
-      if (interrupt) await rpc.interrupt(employeeId)
-      else await rpc.resume(employeeId)
       await reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -622,24 +821,24 @@ export default function Employees() {
     return map
   }, [teams])
 
-  const grouped = useMemo(() => {
-    const byTeam = new Map<string, EmployeeDetail[]>()
-    for (const team of teams ?? []) {
-      byTeam.set(team.id, [])
-    }
-    const noTeam: EmployeeDetail[] = []
-    for (const emp of employees ?? []) {
-      const teamIds = employeeTeamMap.get(emp.id) ?? []
-      if (teamIds.length === 0) noTeam.push(emp)
-      for (const team of teams ?? []) {
-        const list = byTeam.get(team.id) ?? []
-        if (team.members.some((m) => m.memberType === 'employee' && m.employeeId === emp.id)) {
-          list.push(emp)
-        }
-      }
-    }
-    return { byTeam, noTeam }
-  }, [employees, teams, employeeTeamMap])
+  /** 员工 tab 列表：任一团队 Lead 的员工置顶，其余按创建时间倒序。 */
+  const sortedEmployees = useMemo(() => {
+    const leadIds = new Set(
+      (roster?.teams ?? [])
+        .map((t) => t.lead)
+        .filter((lead): lead is NonNullable<typeof lead> => lead !== null)
+        .map((lead) => lead.id),
+    )
+    return [...(employees ?? [])]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .sort((a, b) => Number(leadIds.has(a.id)) - Number(leadIds.has(b.id)))
+  }, [employees, roster])
+
+  /** 单聊窗口当前员工（工具条读取创建时默认的工作空间 / 权限 / 模型）。 */
+  const chatEmp = useMemo(
+    () => (chatFor !== null ? (employees ?? []).find((e) => e.id === chatFor) ?? null : null),
+    [chatFor, employees],
+  )
 
   if (error) {
     return <div className={styles.error}>加载失败：{error}</div>
@@ -655,212 +854,186 @@ export default function Employees() {
 
   return (
     <div className={styles.wrap}>
-      {/* 左栏：团队树 */}
+      {/* 左栏：任务 / 员工 双 tab（样式参考左侧工作空间侧栏） */}
       <aside className={styles.sidebar}>
-        <div className={styles.sideTitle}>团队</div>
-        <ul className={styles.tree}>
-          <li className={styles.treeItem}>
-            <span className={styles.treeLabel}>全部员工</span>
-            <span className={styles.count}>{employees.length}</span>
-          </li>
-          {teams.map((team) => (
-            <li
-              key={team.id}
-              className={selectedTeamId === team.id ? `${styles.treeItem} ${styles.treeItemActive}` : styles.treeItem}
-              role="button"
-              tabIndex={0}
-              onClick={() => openTeamPanel(team.id)}
-              onKeyDown={(e) => { if (e.key === 'Enter') openTeamPanel(team.id) }}
-            >
-              <span className={styles.treeLabel}>{team.name}</span>
-              <span className={styles.count}>
-                {team.members.filter((m) => m.memberType === 'employee').length}
-              </span>
-            </li>
-          ))}
-        </ul>
-        <button
-          className={styles.treeNewTeam}
-          type="button"
-          onClick={() => { setTeamDialogOpen(true); setTeamError(null) }}
-        >
-          + 新建团队
-        </button>
-        <div className={styles.sideHint}>点击团队查看成员 / 拉人进组</div>
-      </aside>
-
-      {/* 主区：员工卡片网格 */}
-      <main className={styles.main}>
-        <div className={styles.toolbar}>
-          <span className={styles.title}>员工列表</span>
-          <span className={styles.subtitle}>
-            已安装 Skill：{skills.length} · 向导创建 / 编辑（S23）
-          </span>
+        <div className={styles.sideTabs}>
           <button
-            className={styles.toolbarNewTeam}
             type="button"
-            onClick={() => void openAudit()}
+            className={sideTab === 'tasks' ? `${styles.sideTab} ${styles.sideTabOn}` : styles.sideTab}
+            onClick={() => setSideTab('tasks')}
           >
-            审计报表
+            任务
           </button>
           <button
-            className={styles.toolbarNewTeam}
             type="button"
-            onClick={() => openWizard(null)}
+            className={sideTab === 'employees' ? `${styles.sideTab} ${styles.sideTabOn}` : styles.sideTab}
+            onClick={() => setSideTab('employees')}
           >
-            + 新建员工
-          </button>
-          <button
-            className={styles.toolbarNewTeam}
-            type="button"
-            onClick={() => { setTeamDialogOpen(true); setTeamError(null) }}
-          >
-            + 新建团队
+            员工
           </button>
         </div>
 
-        {employees.length === 0 ? (
-          <div className={styles.empty}>
-            <div className={styles.emptyTitle}>还没有数字员工</div>
-            <div className={styles.emptyBody}>
-              在「+ 新建员工」向导中从 0 创建：基本信息 → Skill 配置 → 能力白名单 → 运行参数 → 试聊。
-              测试数据可用 dev 命令差异插入：<code>node scripts/seed-digital-employees.mjs</code>
-            </div>
-            <button
-              className={styles.chatSend}
-              type="button"
-              onClick={() => openWizard(null)}
+        {sideTab === 'tasks' ? (
+          /* 任务 tab：单聊列表（时间倒序）+ 团队区块（放审计报告上方，点击打开团队聊天页）+ 审计报告 */
+          <div className={styles.convList}>
+            {conversations === null ? (
+              <div className={styles.sideHint}>加载中…</div>
+            ) : conversations.filter((c) => c.kind === 'chat').length === 0 ? (
+              <div className={styles.sideHint}>暂无单聊——点击员工发起单聊；团队见下方列表。</div>
+            ) : (
+              conversations
+                .filter((c) => c.kind === 'chat')
+                .map((c) => {
+                  const active = chatFor === c.id
+                  return (
+                    <div
+                      key={`chat:${c.id}`}
+                      className={active ? `${styles.convRow} ${styles.convRowActive}` : styles.convRow}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => void openChatPanel(c.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void openChatPanel(c.id)
+                      }}
+                    >
+                      <div className={styles.convRow1}>
+                        <span className={styles.convIcon} aria-hidden="true">👤</span>
+                        <span className={styles.convName}>{c.title}</span>
+                        <span className={styles.convTime}>{fmtTime(c.lastActiveAt)}</span>
+                      </div>
+                      <div className={styles.convRow2}>
+                        <span className={styles.convPreview}>
+                          {c.status === 'active' ? '执行中 · 可继续会话' : '已停用'}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                })
+            )}
+            {/* 团队：所有团队列在审计报告上方，点击本身打开团队聊天页 */}
+            {teams !== null && teams.length > 0 && (
+              <div className={styles.teamSection}>
+                <div className={styles.teamSectionTitle}>团队</div>
+                {teams.map((t) => {
+                  const active = selectedTeamId === t.id
+                  return (
+                    <div
+                      key={t.id}
+                      className={active ? `${styles.convRow} ${styles.convRowActive}` : styles.convRow}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openTeamPanel(t.id)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') openTeamPanel(t.id) }}
+                    >
+                      <div className={styles.convRow1}>
+                        <span className={styles.convIcon} aria-hidden="true">👥</span>
+                        <span className={styles.convName}>{t.name}</span>
+                        <span className={styles.convTime}>{t.members.length} 人</span>
+                      </div>
+                      <div className={styles.convRow2}>
+                        <span className={styles.convPreview}>
+                          {t.leadName ? `Lead ${t.leadName}` : '未设 Lead'} · 点此打开团队聊天
+                        </span>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+            {/* 审计报告：右侧页面视图（非弹窗） */}
+            <div
+              className={styles.auditEntry}
+              role="button"
+              tabIndex={0}
+              onClick={() => void openAudit()}
+              onKeyDown={(e) => { if (e.key === 'Enter') void openAudit() }}
             >
-              + 新建员工
-            </button>
+              <span className={styles.convIcon} aria-hidden="true">📋</span>
+              <span className={styles.convName}>审计报告</span>
+              <span className={styles.auditEntryArrow} aria-hidden="true">›</span>
+            </div>
           </div>
         ) : (
-          <div className={styles.grid}>
-            {employees.map((emp) => {
+          /* 员工 tab：全部数字员工（微信式列表：头像 + 名字 / 团队 + 状态），按创建时间倒序 */
+          <div className={styles.empList}>
+            {sortedEmployees.map((emp) => {
               const teamNames = employeeTeamMap.get(emp.id) ?? []
+              const showDots = hoverEmp === emp.id || menuFor === emp.id
               return (
-                <div key={emp.id} className={styles.card}>
-                  <div className={styles.cardHead}>
-                    <span className={styles.avatar} aria-hidden="true">👤</span>
-                    <span className={styles.name}>{emp.name}</span>
-                    <span className={emp.status === 'active' ? styles.badgeActive : styles.badgeDisabled}>
+                <div
+                  key={emp.id}
+                  className={showDots ? `${styles.empRow} ${styles.empRowHover}` : styles.empRow}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void openChatPanel(emp.id)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void openChatPanel(emp.id) }}
+                  onMouseEnter={() => setHoverEmp(emp.id)}
+                  onMouseLeave={() => setHoverEmp(null)}
+                >
+                  <div className={styles.empRow1}>
+                    <span className={styles.empAvatar} aria-hidden="true">👤</span>
+                    <span className={styles.empName}>{emp.name}</span>
+                    {showDots && (
+                      <button
+                        type="button"
+                        className={styles.dotsBtn}
+                        aria-label="更多操作"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          toggleEmpMenu(emp.id, e.currentTarget)
+                        }}
+                      >
+                        <IconDots />
+                      </button>
+                    )}
+                  </div>
+                  <div className={styles.empRow2}>
+                    <span className={styles.empTeam} title={teamNames.join('、')}>
+                      {teamNames.length > 0 ? teamNames.join('、') : '未入组'}
+                    </span>
+                    <span className={emp.status === 'active' ? styles.empStatusOn : styles.empStatusOff}>
                       {emp.status === 'active' ? '执行中' : '停用'}
                     </span>
                   </div>
-                  <div className={styles.role}>{emp.role ?? '（无角色描述）'}</div>
-                  <div className={styles.meta}>
-                    <span>{emp.skills.length > 0 ? `Skill ${emp.skills.length}` : '无 Skill'}</span>
-                    <span>{emp.capabilityAllowlist.length > 0 ? `能力 ${emp.capabilityAllowlist.length}` : '无能力白名单'}</span>
-                  </div>
-                  <div className={styles.modelRow}>
-                    <span className={styles.modelLabel}>模型</span>
-                    <select
-                      className={styles.modelSelect}
-                      value={emp.model ?? ''}
-                      disabled={modelBusy}
-                      onChange={(e) => void saveEmployeeModel(emp, e.target.value)}
-                    >
-                      <option value="">默认（跟随「模型与智能」设置）</option>
-                      {modelOptions.map((o) => (
-                        <option key={o.key} value={o.key}>{o.label}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className={styles.teams}>
-                    {teamNames.length > 0
-                      ? teamNames.map((t) => (
-                          <span key={t} className={styles.teamTag}>{t}</span>
-                        ))
-                      : <span className={styles.teamNone}>未入组</span>}
-                  </div>
-                  <div className={styles.cardActions}>
-                    <span
-                      className={styles.action}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => void openChatPanel(emp.id)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') void openChatPanel(emp.id) }}
-                    >
-                      单聊
-                    </span>
-                    <span
-                      className={styles.action}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => openMsgDialog(emp.id)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') openMsgDialog(emp.id) }}
-                    >
-                      发消息
-                    </span>
-                    <span className={styles.action}>派单（S15）</span>
-                    <span
-                      className={styles.action}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => openWizard(emp)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') openWizard(emp) }}
-                    >
-                      编辑
-                    </span>
-                    <span
-                      className={styles.action}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => void removeEmployee(emp)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') void removeEmployee(emp) }}
-                    >
-                      删除
-                    </span>
-                    <span
-                      className={styles.action}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => void interruptEmployee(emp.id)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') void interruptEmployee(emp.id) }}
-                    >
-                      叫停
-                    </span>
-                    <span
-                      className={styles.action}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => void interruptEmployee(emp.id, false)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') void interruptEmployee(emp.id, false) }}
-                    >
-                      恢复
-                    </span>
-                    <span
-                      className={styles.action}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => void toggleEmployeeStatus(emp)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') void toggleEmployeeStatus(emp) }}
-                    >
-                      {emp.status === 'active' ? '停用' : '启用'}
-                    </span>
-                    <span
-                      className={styles.action}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setBindingEmpId(emp.id)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') setBindingEmpId(emp.id) }}
-                    >
-                      绑定
-                    </span>
-                  </div>
+                  {menuFor === emp.id && (
+                    <EmployeeMenu
+                      anchor={menuAnchor}
+                      emp={emp}
+                      teamNames={teamNames}
+                      onAction={(action) => onEmpMenuAction(emp, action)}
+                    />
+                  )}
                 </div>
               )
             })}
+            {/* 新建员工 / 新建团队（员工 tab 内列表末尾） */}
+            <div className={styles.sideFoot}>
+              <button type="button" className={styles.sideBtn} onClick={() => openWizard(null)}>
+                + 新建员工
+              </button>
+              <button
+                type="button"
+                className={styles.sideBtn}
+                onClick={() => { setTeamDialogOpen(true); setTeamError(null) }}
+              >
+                + 新建团队
+              </button>
+            </div>
           </div>
         )}
-      </main>
+      </aside>
 
-      {/* 单聊面板（S8 冷恢复闭环）：chatOpen 幂等 + chatSend 投喂 + 失效重建 */}
+
+      {/* 单聊窗口（微信式：头像+名字 头部 / 消息气泡流 / 底部输入框） */}
       {chatFor !== null && (
         <aside className={styles.chatPanel}>
           <div className={styles.chatHead}>
+            <span className={styles.chatAvatar} aria-hidden="true">👤</span>
             <span className={styles.chatTitle}>
-              单聊 · {employees?.find((e) => e.id === chatFor)?.name ?? chatFor}
+              {employees?.find((e) => e.id === chatFor)?.name ?? chatFor}
+              <span className={employees?.find((e) => e.id === chatFor)?.status === 'active' ? styles.chatSubOn : styles.chatSubOff}>
+                {employees?.find((e) => e.id === chatFor)?.status === 'active' ? '执行中' : '已停用'}
+              </span>
             </span>
             <button
               className={styles.chatClose}
@@ -898,9 +1071,21 @@ export default function Employees() {
               </span>
             )}
           </div>
+          <div className={styles.chatMsgList}>
+            {chatHistory.length === 0 ? (
+              <div className={styles.chatEmptyHint}>开始对话吧——给员工派活儿，persona 与能力白名单已注入该会话。</div>
+            ) : (
+              chatHistory.map((m) => (
+                <div key={m.id} className={styles.chatMsgRow}>
+                  <span className={styles.chatMsgTime}>{fmtTime(m.at)}</span>
+                  <span className={styles.chatMsgBubble}>{m.text}</span>
+                </div>
+              ))
+            )}
+          </div>
           {chatError !== null && <div className={styles.chatError}>{chatError}</div>}
           {chatSent !== null && <div className={styles.chatSent}>{chatSent}</div>}
-          <div className={styles.chatBody}>
+          <div className={styles.chatComposer}>
             <textarea
               className={styles.chatInput}
               value={draft}
@@ -914,153 +1099,201 @@ export default function Employees() {
                 }
               }}
             />
-            <div className={styles.chatActions}>
-              <button className={styles.chatSend} type="button" disabled={chatBusy || draft.trim() === ''} onClick={() => void sendMessage()}>
-                发送
+            {/* 底部工具条（参考壳「新建任务/聊天」Composer 布局，无 + 号）：工作空间 / 权限 / 模型 = 创建员工时默认，可改；右下圆形发送 */}
+            <div className={styles.chatToolbar}>
+              <button className={styles.chatToolGhost} type="button" disabled={chatBusy} onClick={() => void rebuildChat()}>
+                {ICONS['rebuild'] ?? '⟳'} 重建会话
               </button>
-              <button className={styles.chatRebuild} type="button" disabled={chatBusy} onClick={() => void rebuildChat()}>
-                重建会话
+              <span className={styles.chatToolSpacer} />
+              <button
+                className={styles.chatToolBtn}
+                type="button"
+                title="工作空间（Memory Scope，创建时默认，可修改）"
+                onClick={() => chatEmp !== null && openEmpSetting(chatEmp, 'memory')}
+              >
+                {ICONS['folder'] ?? '📁'}
+                {chatEmp?.memoryScope ? chatEmp.memoryScope : '工作空间'}
+              </button>
+              <button
+                className={styles.chatToolBtn}
+                type="button"
+                title="权限（Sandbox，创建时默认，可修改）"
+                onClick={() => chatEmp !== null && openEmpSetting(chatEmp, 'sandbox')}
+              >
+                {ICONS['shield'] ?? '🛡'}
+                {chatEmp
+                  ? chatEmp.sandboxMode === 'workspace-write' ? '权限:写入'
+                    : chatEmp.sandboxMode === 'read-only' ? '权限:只读'
+                    : chatEmp.sandboxMode === 'none' ? '权限:无'
+                    : chatEmp.sandboxMode
+                  : '权限'}
+              </button>
+              <button
+                className={styles.chatToolBtn}
+                type="button"
+                title="模型（创建时默认，可修改）"
+                onClick={() => chatEmp !== null && openEmpSetting(chatEmp, 'model')}
+              >
+                {chatEmp?.model ? chatEmp.model : '模型'}
+              </button>
+              <button
+                className={styles.chatSendRound}
+                type="button"
+                aria-label="发送"
+                disabled={chatBusy || draft.trim() === ''}
+                onClick={() => void sendMessage()}
+              >
+                {ICONS['send'] ?? '➤'}
               </button>
             </div>
           </div>
         </aside>
       )}
 
-      {/* 团队详情面板（S9：roster 成员 + 拉人/移出 + 删除） */}
+      {/* 群聊窗口（微信式：群名头部 + 成员数 + 消息流 TeamChat；「群管理」折叠展开成员/会议/拉人/删除） */}
       {selectedTeam !== null && (
         <aside className={styles.chatPanel}>
           <div className={styles.chatHead}>
-            <span className={styles.chatTitle}>团队 · {selectedTeam.name}</span>
+            <span className={styles.chatAvatar} aria-hidden="true">👥</span>
+            <span className={styles.chatTitle}>
+              {selectedTeam.name}
+              <span className={styles.chatSubOn}>群聊 · {selectedTeam.members.length} 人</span>
+            </span>
             <button
               className={styles.chatClose}
               type="button"
-              aria-label="关闭团队详情"
+              aria-label="关闭群聊"
               onClick={() => setSelectedTeamId(null)}
             >
               ×
             </button>
           </div>
           <div className={styles.chatSession}>
-            {selectedTeam.lead !== null ? (
-              <span className={styles.chatHint}>Lead：{selectedTeam.lead.name}</span>
-            ) : (
-              <span className={styles.chatHint}>未设置 Lead（编辑随 S23 上线）</span>
-            )}
+            <span className={styles.chatHint}>
+              {selectedTeam.lead !== null ? `Lead：${selectedTeam.lead.name}` : '未设置 Lead'}
+            </span>
           </div>
           {teamError !== null && <div className={styles.chatError}>{teamError}</div>}
-          <div className={styles.teamBody}>
-            {/* S18 团队聊天室（共享组件，消息落 SQLite；员工侧拉取参与归 S19+） */}
-            <div className={styles.teamSectionTitle}>聊天室</div>
-            <div className={styles.teamChatBox}>
-              <TeamChat
-                teamId={selectedTeam.id}
-                sender={{ kind: 'human', id: 'user:local', name: '我' }}
-                transport={teamChatTransport}
-              />
-            </div>
-            {/* S20 会议室（共享组件：多轮讨论 + 真人发言 + 推进轮次 + 收会纪要；员工发言由执行方回写） */}
-            <div className={styles.teamSectionTitle}>会议室</div>
-            <div className={styles.teamChatBox}>
-              {meetings !== null && meetings.length > 0 && (
-                <div className={styles.meetingPicker}>
-                  <span className={styles.meetingPickerLabel}>会议</span>
-                  <select
-                    className={styles.meetingPickerSelect}
-                    value={meetingId ?? ''}
-                    onChange={(e) => setMeetingId(e.target.value === '' ? null : e.target.value)}
-                  >
-                    {meetings.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.title}（{m.status === 'open' ? `进行中·第${m.round}轮` : '已结束'}）
-                      </option>
-                    ))}
-                    <option value="">发起新会议…</option>
-                  </select>
-                </div>
-              )}
-              <MeetingRoom
-                teamId={selectedTeam.id}
-                human={{ id: 'user:local', name: '我' }}
-                transport={meetingTransport}
-                meetingId={meetingId}
-              />
-            </div>
-            <div className={styles.teamSectionTitle}>成员（{selectedTeam.members.length}）</div>
-            {selectedTeam.members.length === 0 ? (
-              <div className={styles.chatHint}>暂无成员，拉人进组后成员可参与讨论/会议。</div>
-            ) : (
-              <ul className={styles.teamMembers}>
-                {selectedTeam.members.map((m) => (
-                  <li key={`${m.kind}:${m.id}`} className={styles.teamMember}>
-                    <span className={styles.teamMemberName}>
-                      {m.name}
-                      <span className={m.kind === 'employee' ? styles.badgeActive : styles.badgeHuman}>
-                        {m.kind === 'employee' ? '员工' : '真人'}
-                      </span>
-                    </span>
-                    <span className={styles.teamMemberRole}>{m.role ?? '（无角色名）'}</span>
-                    <button
-                      className={styles.teamRemoveMember}
-                      type="button"
-                      disabled={teamBusy}
-                      onClick={() => void removeMember(selectedTeam.id, m.kind, m.id)}
+          {/* 聊天窗口主体：团队聊天室（共享组件，消息落 SQLite；员工侧拉取参与归 S19+） */}
+          <div className={styles.teamChatBox}>
+            <TeamChat
+              teamId={selectedTeam.id}
+              sender={{ kind: 'human', id: 'user:local', name: '我' }}
+              transport={teamChatTransport}
+            />
+          </div>
+          <button
+            type="button"
+            className={showTeamMgmt ? `${styles.chatManageBtn} ${styles.chatManageBtnOn}` : styles.chatManageBtn}
+            onClick={() => setShowTeamMgmt((v) => !v)}
+          >
+            {showTeamMgmt ? '收起群管理' : `群管理 · 成员 ${selectedTeam.members.length} · 会议室`}
+          </button>
+          {showTeamMgmt && (
+            <div className={styles.teamBody}>
+              {/* S20 会议室（共享组件：多轮讨论 + 真人发言 + 推进轮次 + 收会纪要；员工发言由执行方回写） */}
+              <div className={styles.teamSectionTitle}>会议室</div>
+              <div className={styles.teamChatBox}>
+                {meetings !== null && meetings.length > 0 && (
+                  <div className={styles.meetingPicker}>
+                    <span className={styles.meetingPickerLabel}>会议</span>
+                    <select
+                      className={styles.meetingPickerSelect}
+                      value={meetingId ?? ''}
+                      onChange={(e) => setMeetingId(e.target.value === '' ? null : e.target.value)}
                     >
-                      移出
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+                      {meetings.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.title}（{m.status === 'open' ? `进行中·第${m.round}轮` : '已结束'}）
+                        </option>
+                      ))}
+                      <option value="">发起新会议…</option>
+                    </select>
+                  </div>
+                )}
+                <MeetingRoom
+                  teamId={selectedTeam.id}
+                  human={{ id: 'user:local', name: '我' }}
+                  transport={meetingTransport}
+                  meetingId={meetingId}
+                />
+              </div>
+              <div className={styles.teamSectionTitle}>成员（{selectedTeam.members.length}）</div>
+              {selectedTeam.members.length === 0 ? (
+                <div className={styles.chatHint}>暂无成员，拉人进组后成员可参与讨论/会议。</div>
+              ) : (
+                <ul className={styles.teamMembers}>
+                  {selectedTeam.members.map((m) => (
+                    <li key={`${m.kind}:${m.id}`} className={styles.teamMember}>
+                      <span className={styles.teamMemberName}>
+                        {m.name}
+                        <span className={m.kind === 'employee' ? styles.badgeActive : styles.badgeHuman}>
+                          {m.kind === 'employee' ? '员工' : '真人'}
+                        </span>
+                      </span>
+                      <span className={styles.teamMemberRole}>{m.role ?? '（无角色名）'}</span>
+                      <button
+                        className={styles.teamRemoveMember}
+                        type="button"
+                        disabled={teamBusy}
+                        onClick={() => void removeMember(selectedTeam.id, m.kind, m.id)}
+                      >
+                        移出
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
 
-            <div className={styles.teamSectionTitle}>拉人进组</div>            <div className={styles.teamAdd}>
-              <select
-                className={styles.teamAddSelect}
-                value={addKind}
-                onChange={(e) => setAddKind(e.target.value as 'employee' | 'human')}
-              >
-                <option value="employee">数字员工</option>
-                <option value="human">真人（userId）</option>
-              </select>
-              {addKind === 'employee' ? (
+              <div className={styles.teamSectionTitle}>拉人进组</div>            <div className={styles.teamAdd}>
                 <select
                   className={styles.teamAddSelect}
-                  value={addEmployeeId}
-                  onChange={(e) => setAddEmployeeId(e.target.value)}
+                  value={addKind}
+                  onChange={(e) => setAddKind(e.target.value as 'employee' | 'human')}
                 >
-                  <option value="">选择员工…</option>
-                  {employees
-                    .filter((e) => !selectedTeam.members.some((m) => m.kind === 'employee' && m.id === e.id))
-                    .map((e) => (
-                      <option key={e.id} value={e.id}>{e.name}（{e.id}）</option>
-                    ))}
+                  <option value="employee">数字员工</option>
+                  <option value="human">真人（userId）</option>
                 </select>
-              ) : (
+                {addKind === 'employee' ? (
+                  <select
+                    className={styles.teamAddSelect}
+                    value={addEmployeeId}
+                    onChange={(e) => setAddEmployeeId(e.target.value)}
+                  >
+                    <option value="">选择员工…</option>
+                    {employees
+                      .filter((e) => !selectedTeam.members.some((m) => m.kind === 'employee' && m.id === e.id))
+                      .map((e) => (
+                        <option key={e.id} value={e.id}>{e.name}（{e.id}）</option>
+                      ))}
+                  </select>
+                ) : (
+                  <input
+                    className={styles.teamAddInput}
+                    value={addUserId}
+                    placeholder="真人 userId（通讯录解析随 S23）"
+                    onChange={(e) => setAddUserId(e.target.value)}
+                  />
+                )}
                 <input
                   className={styles.teamAddInput}
-                  value={addUserId}
-                  placeholder="真人 userId（通讯录解析随 S23）"
-                  onChange={(e) => setAddUserId(e.target.value)}
+                  value={addRole}
+                  placeholder="团队内角色名（可选）"
+                  onChange={(e) => setAddRole(e.target.value)}
                 />
-              )}
-              <input
-                className={styles.teamAddInput}
-                value={addRole}
-                placeholder="团队内角色名（可选）"
-                onChange={(e) => setAddRole(e.target.value)}
-              />
-              <button
-                className={styles.chatSend}
-                type="button"
-                disabled={
-                  teamBusy ||
-                  (addKind === 'employee' && addEmployeeId === '') ||
-                  (addKind === 'human' && addUserId.trim() === '')
-                }
-                onClick={() => void addMember(selectedTeam.id)}
-              >
-                加入
-              </button>
-            </div>
+                <button
+                  className={styles.chatSend}
+                  type="button"
+                  disabled={
+                    teamBusy ||
+                    (addKind === 'employee' && addEmployeeId === '') ||
+                    (addKind === 'human' && addUserId.trim() === '')
+                  }
+                  onClick={() => void addMember(selectedTeam.id)}
+                >
+                  加入
+                </button>
+              </div>
 
             <div className={styles.teamSectionTitle}>IM 绑定（S25）</div>
             <ImBindingPanel rpc={rpc} targetKind="team" targetId={selectedTeam.id} targetName={selectedTeam.name} />
@@ -1222,7 +1455,8 @@ export default function Employees() {
                 删除团队（名字永久不复用）
               </button>
             </div>
-          </div>
+            </div>
+          )}
         </aside>
       )}
 
@@ -1251,102 +1485,179 @@ export default function Employees() {
         )
       })()}
 
-      {/* S24 审计报表（employeeId 维度；audit/list 前端视图） */}
+      {/* S24 审计报告页面（右侧区域视图；任务 tab「审计报告」/ 主区「审计报表」入口） */}
       {auditOpen && (
-        <div className={styles.dialogOverlay} role="presentation">
-          <div className={styles.auditDialog} role="dialog" aria-modal="true" aria-label="审计报表">
-            <div className={styles.dialogTitle}>
-              审计报表
-              <span className={styles.wizardStepHint}>员工动作双记 employeeId + 发起人 userId · 只记元信息</span>
-            </div>
-            <div className={styles.auditFilters}>
-              <label className={styles.dialogLabel}>
-                员工维度
-                <select
-                  className={styles.dialogInput}
-                  value={auditEmp}
-                  onChange={(e) => setAuditEmp(e.target.value)}
-                >
-                  <option value="">全部（含真人动作）</option>
-                  {employees.map((e) => (
-                    <option key={e.id} value={e.id}>{e.name}（{e.id}）</option>
-                  ))}
-                </select>
-              </label>
-              <label className={styles.dialogLabel}>
-                动作
-                <select
-                  className={styles.dialogInput}
-                  value={auditAction}
-                  onChange={(e) => setAuditAction(e.target.value)}
-                >
-                  <option value="">全部动作</option>
-                  {['chat/send', 'mailbox/send', 'task/create', 'task/claim', 'task/complete', 'task/progress', 'task/dispatch', 'teamChat/send', 'meeting/create', 'meeting/respond', 'meeting/vote', 'meeting/round', 'meeting/close', 'interrupt', 'resume', 'approval/respond'].map((a) => (
-                    <option key={a} value={a}>{a}</option>
-                  ))}
-                </select>
-              </label>
-              <button
-                className={styles.chatSend}
-                type="button"
-                disabled={auditBusy}
-                onClick={() => { setAuditRows(null); setAuditBefore(null); void loadAudit(null) }}
+        <aside className={styles.chatPanel}>
+          <div className={styles.chatHead}>
+            <span className={styles.chatAvatar} aria-hidden="true">📋</span>
+            <span className={styles.chatTitle}>审计报告</span>
+            <button
+              className={styles.chatClose}
+              type="button"
+              aria-label="关闭审计报告"
+              onClick={() => setAuditOpen(false)}
+            >
+              ×
+            </button>
+          </div>
+          <div className={styles.chatSession}>
+            <span className={styles.chatHint}>员工动作双记 employeeId + 发起人 userId · 只记元信息</span>
+          </div>
+          <div className={styles.auditFilters}>
+            <label className={styles.dialogLabel}>
+              员工维度
+              <select
+                className={styles.dialogInput}
+                value={auditEmp}
+                onChange={(e) => setAuditEmp(e.target.value)}
               >
-                查询
-              </button>
-            </div>
-            {auditError !== null && <div className={styles.chatError}>{auditError}</div>}
-            <div className={styles.auditList}>
-              {auditRows === null ? (
-                <div className={styles.chatHint}>加载中…</div>
-              ) : auditRows.length === 0 ? (
-                <div className={styles.chatHint}>无审计记录。</div>
-              ) : (
-                auditRows.map((r) => (
-                  <div key={r.id} className={styles.auditRow}>
-                    <span className={styles.auditTime}>{new Date(r.created_at).toLocaleString()}</span>
-                    <span className={styles.auditAction}>{r.action}</span>
-                    <span className={styles.auditTarget}>{r.target ?? '—'}</span>
-                    <span className={styles.auditActor}>
-                      {r.actorKind === 'employee' ? `员工 ${r.employeeId}` : '真人'}
-                    </span>
-                    <span className={styles.auditUser}>{r.userId}</span>
-                  </div>
-                ))
-              )}
-            </div>
-            {auditRows !== null && auditRows.length > 0 && (
-              <button
-                className={styles.chatRebuild}
-                type="button"
-                disabled={auditBusy || auditBefore === null}
-                onClick={() => void loadAudit(auditBefore)}
+                <option value="">全部（含真人动作）</option>
+                {employees.map((e) => (
+                  <option key={e.id} value={e.id}>{e.name}（{e.id}）</option>
+                ))}
+              </select>
+            </label>
+            <label className={styles.dialogLabel}>
+              动作
+              <select
+                className={styles.dialogInput}
+                value={auditAction}
+                onChange={(e) => setAuditAction(e.target.value)}
               >
-                加载更早
-              </button>
+                <option value="">全部动作</option>
+                {['chat/send', 'mailbox/send', 'task/create', 'task/claim', 'task/complete', 'task/progress', 'task/dispatch', 'teamChat/send', 'meeting/create', 'meeting/respond', 'meeting/vote', 'meeting/round', 'meeting/close', 'interrupt', 'resume', 'approval/respond'].map((a) => (
+                  <option key={a} value={a}>{a}</option>
+                ))}
+              </select>
+            </label>
+            <button
+              className={styles.chatSend}
+              type="button"
+              disabled={auditBusy}
+              onClick={() => { setAuditRows(null); setAuditBefore(null); void loadAudit(null) }}
+            >
+              查询
+            </button>
+          </div>
+          {auditError !== null && <div className={styles.chatError}>{auditError}</div>}
+          <div className={styles.auditList}>
+            {auditRows === null ? (
+              <div className={styles.chatHint}>加载中…</div>
+            ) : auditRows.length === 0 ? (
+              <div className={styles.chatHint}>无审计记录。</div>
+            ) : (
+              auditRows.map((r) => (
+                <div key={r.id} className={styles.auditRow}>
+                  <span className={styles.auditTime}>{new Date(r.created_at).toLocaleString()}</span>
+                  <span className={styles.auditAction}>{r.action}</span>
+                  <span className={styles.auditTarget}>{r.target ?? '—'}</span>
+                  <span className={styles.auditActor}>
+                    {r.actorKind === 'employee' ? `员工 ${r.employeeId}` : '真人'}
+                  </span>
+                  <span className={styles.auditUser}>{r.userId}</span>
+                </div>
+              ))
             )}
-            <div className={styles.dialogActions}>
+          </div>
+          {auditRows !== null && auditRows.length > 0 && (
+            <button
+              className={styles.chatRebuild}
+              type="button"
+              disabled={auditBusy || auditBefore === null}
+              onClick={() => void loadAudit(auditBefore)}
+            >
+              加载更早
+            </button>
+          )}
+        </aside>
+      )}
+
+      {/* 单聊工具条：修改员工运行设置（模型 / 权限 / 工作空间） */}
+      {empSetting !== null && (
+        <div className={styles.dialogOverlay} role="presentation">
+          <div className={styles.dialog} role="dialog" aria-modal="true" aria-label="修改员工设置">
+            <div className={styles.dialogTitle}>
+              <span className={styles.dlgDot} />
+              <span className={styles.dlgTitleText}>
+                {empSetting.field === 'model' ? '修改模型' : empSetting.field === 'sandbox' ? '修改权限（Sandbox）' : '修改工作空间（Memory Scope）'}
+              </span>
               <button
-                className={styles.chatRebuild}
+                className={styles.dlgClose}
                 type="button"
-                onClick={() => setAuditOpen(false)}
+                aria-label="关闭"
+                onClick={() => setEmpSetting(null)}
               >
-                关闭
+                ✕
+              </button>
+            </div>
+            <label className={styles.dialogLabel}>
+              {empSetting.field === 'model' ? '模型（留空 = 默认，跟随全局设置）'
+                : empSetting.field === 'sandbox' ? '权限模式（创建员工时已默认，可改）'
+                : 'Memory Scope（创建员工时已默认，可改；空 = 不限定）'}
+              {empSetting.field === 'model' ? (
+                <select
+                  className={styles.dialogInput}
+                  value={empSettingVal}
+                  onChange={(e) => setEmpSettingVal(e.target.value)}
+                >
+                  <option value="">默认（跟随设置）</option>
+                  {modelOptions.map((o) => (
+                    <option key={o.key} value={o.key}>{o.label}</option>
+                  ))}
+                </select>
+              ) : empSetting.field === 'sandbox' ? (
+                <select
+                  className={styles.dialogInput}
+                  value={empSettingVal}
+                  onChange={(e) => setEmpSettingVal(e.target.value)}
+                >
+                  <option value="workspace-write">workspace-write（可写工作目录）</option>
+                  <option value="read-only">read-only（只读）</option>
+                  <option value="none">none（无权限）</option>
+                </select>
+              ) : (
+                <input
+                  className={styles.dialogInput}
+                  value={empSettingVal}
+                  placeholder="如：team-marketing（可留空）"
+                  onChange={(e) => setEmpSettingVal(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void saveEmpSetting()
+                  }}
+                />
+              )}
+            </label>
+            {empSettingError !== null && <div className={styles.chatError}>{empSettingError}</div>}
+            <div className={styles.dialogActions}>
+              <button className={styles.btnGhost} type="button" disabled={empSettingBusy} onClick={() => setEmpSetting(null)}>
+                取消
+              </button>
+              <button className={styles.btnPrimary} type="button" disabled={empSettingBusy} onClick={() => void saveEmpSetting()}>
+                {empSettingBusy ? '保存中…' : '保存'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* S23 团队构建器：员工创建/编辑向导（5 步） */}
+      {/* S23 团队构建器：员工创建/编辑向导（2 步：基本信息 / Skill·能力·运行参数；固定大窗） */}
       {wizardOpen && (
         <div className={styles.dialogOverlay} role="presentation">
-          <div className={styles.dialog} role="dialog" aria-modal="true" aria-label={wizardEdit === null ? '新建数字员工' : '编辑数字员工'}>
+          <div className={styles.dialogWizard} role="dialog" aria-modal="true" aria-label={wizardEdit === null ? '新建数字员工' : '编辑数字员工'}>
             <div className={styles.dialogTitle}>
-              {wizardEdit === null ? '新建数字员工' : `编辑 · ${wizardEdit.name}`}
+              <span className={styles.dlgDot} />
+              <span className={styles.dlgTitleText}>{wizardEdit === null ? '新建数字员工' : `编辑 · ${wizardEdit.name}`}</span>
               <span className={styles.wizardStepHint}>
                 {wizardStep + 1}/{WIZARD_STEPS.length} · {WIZARD_STEPS[wizardStep]}
               </span>
+              <button
+                type="button"
+                className={styles.dlgClose}
+                aria-label="关闭"
+                onClick={() => setWizardOpen(false)}
+              >
+                ✕
+              </button>
             </div>
 
             {wizardStep === 0 && (
@@ -1368,63 +1679,47 @@ export default function Employees() {
                     onChange={(e) => setWPersona(e.target.value)}
                   />
                 </label>
+                <label className={styles.dialogLabel}>
+                  状态
+                  <select className={styles.dialogInput} value={wStatus} onChange={(e) => setWStatus(e.target.value as 'active' | 'disabled')}>
+                    <option value="active">执行中（可被注入/派单/开会）</option>
+                    <option value="disabled">停用（不再参与执行，chatOpen 拒绝）</option>
+                  </select>
+                </label>
+                {wizardEdit !== null && (
+                  <div className={styles.wizardMeta}>
+                    <div className={styles.wizardMetaRow}><span className={styles.wizardMetaLabel}>ID</span><span className={styles.wizardMetaValue}>{wizardEdit.id}</span></div>
+                    <div className={styles.wizardMetaRow}><span className={styles.wizardMetaLabel}>创建时间</span><span className={styles.wizardMetaValue}>{new Date(wizardEdit.createdAt).toLocaleString()}</span></div>
+                    <div className={styles.wizardMetaRow}><span className={styles.wizardMetaLabel}>所属团队</span><span className={styles.wizardMetaValue}>{(employeeTeamMap.get(wizardEdit.id) ?? []).join('、') || '未入组'}</span></div>
+                    <div className={styles.wizardMetaRow}><span className={styles.wizardMetaLabel}>Skill</span><span className={styles.wizardMetaValue}>{wizardEdit.skills.length > 0 ? wizardEdit.skills.join('、') : '（无）'}</span></div>
+                  </div>
+                )}
+                {/* Skill / 能力白名单：多选下拉（dasep-component 共享组件），随基本信息一页填完 */}
+                <div className={styles.wizardSectionTitle}>Skill（勾选「Skill 市场」已安装项；未安装/未启用的引用会被服务端硬拒）</div>
+                {skills.length === 0 ? (
+                  <div className={styles.chatHint}>暂无已安装 Skill——先到 Skill 市场安装（选空可继续）。</div>
+                ) : (
+                  <MultiSelectDropdown
+                    options={skills.map((s) => ({ value: s.name }))}
+                    value={wSkills}
+                    onChange={setWSkills}
+                    placeholder="点选已安装 Skill…"
+                  />
+                )}
+                <div className={styles.wizardSectionTitle}>能力白名单（工具名；装配时与权限矩阵二次交集，只收窄不放宽）</div>
+                <MultiSelectDropdown
+                  options={COMMON_CAPS.map((c) => ({ value: c }))}
+                  value={wCaps}
+                  onChange={setWCaps}
+                  placeholder="点选常用能力，或输入自定义工具名…"
+                  allowCustom
+                />
               </>
             )}
 
             {wizardStep === 1 && (
               <div className={styles.wizardSection}>
-                <div className={styles.wizardHint}>勾选「Skill 市场」已安装的 skill；未安装/未启用的引用会被服务端硬拒。</div>
-                {skills.length === 0 ? (
-                  <div className={styles.chatHint}>暂无已安装 Skill——先到 Skill 市场安装（勾选为空可继续）。</div>
-                ) : (
-                  <div className={styles.chipRow}>
-                    {skills.map((s) => (
-                      <button
-                        key={s.name}
-                        type="button"
-                        className={wSkills.includes(s.name) ? styles.chipOn : styles.chip}
-                        onClick={() => setWSkills((prev) => (prev.includes(s.name) ? prev.filter((x) => x !== s.name) : [...prev, s.name]))}
-                      >
-                        {s.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {wizardStep === 2 && (
-              <div className={styles.wizardSection}>
-                <div className={styles.wizardHint}>能力白名单（工具名；前端只收集，装配时 restrict 与权限矩阵二次交集，只收窄不放宽）。</div>
-                <div className={styles.chipRow}>
-                  {COMMON_CAPS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      className={wCaps.includes(c) ? styles.chipOn : styles.chip}
-                      onClick={() => toggleCap(c)}
-                    >
-                      {c}
-                    </button>
-                  ))}
-                </div>
-                <label className={styles.dialogLabel}>
-                  自定义能力（逗号/空格分隔，如 write, read）
-                  <input
-                    className={styles.dialogInput}
-                    value={wCaps.filter((c) => !COMMON_CAPS.includes(c as (typeof COMMON_CAPS)[number])).join(', ')}
-                    placeholder="补充其他工具名"
-                    onChange={(e) => {
-                      const custom = e.target.value.split(/[,，\s]+/).map((x) => x.trim()).filter((x) => x !== '')
-                      setWCaps([...COMMON_CAPS.filter((c) => wCaps.includes(c)), ...custom])
-                    }}
-                  />
-                </label>
-              </div>
-            )}
-
-            {wizardStep === 3 && (
-              <>
+                <div className={styles.wizardSectionTitle}>模型与运行参数</div>
                 <label className={styles.dialogLabel}>
                   模型（空 = 默认，跟随「模型与智能 · 个人自定义模型」）
                   <select className={styles.dialogInput} value={wModel} onChange={(e) => setWModel(e.target.value)}>
@@ -1458,33 +1753,24 @@ export default function Employees() {
                     <option value="full">full</option>
                   </select>
                 </label>
-              </>
-            )}
-
-            {wizardStep === 4 && (
-              <div className={styles.wizardSection}>
-                <div className={styles.wizardSummary}>名称：{wName.trim() || '（未填）'}</div>
-                <div className={styles.wizardSummary}>角色：{wRole.trim() || '（无）'}</div>
-                <div className={styles.wizardSummary}>Skill：{wSkills.length > 0 ? wSkills.join('、') : '（无）'}</div>
-                <div className={styles.wizardSummary}>能力白名单：{wCaps.length > 0 ? wCaps.join(', ') : '（无，装配用默认）'}</div>
-                <div className={styles.wizardSummary}>模型：{wModel === '' ? '默认（跟随设置）' : wModel}</div>
-                <div className={styles.wizardHint}>保存后服务端二次校验（skill 引用硬拒 / 名字复用 / model 格式）；「保存并试聊」立即打开单聊验证 persona + 能力装配。</div>
               </div>
             )}
 
             {wizardError !== null && <div className={styles.chatError}>{wizardError}</div>}
             <div className={styles.dialogActions}>
-              <button
-                className={styles.chatRebuild}
-                type="button"
-                disabled={wizardBusy}
-                onClick={() => { if (wizardStep === 0) setWizardOpen(false); else setWizardStep(wizardStep - 1) }}
-              >
-                {wizardStep === 0 ? '取消' : '上一步'}
-              </button>
+              {wizardStep > 0 && (
+                <button
+                  className={styles.btnGhost}
+                  type="button"
+                  disabled={wizardBusy}
+                  onClick={() => setWizardStep(wizardStep - 1)}
+                >
+                  上一步
+                </button>
+              )}
               {wizardStep < WIZARD_STEPS.length - 1 ? (
                 <button
-                  className={styles.chatSend}
+                  className={styles.btnPrimary}
                   type="button"
                   disabled={wizardStep === 0 && wName.trim() === ''}
                   onClick={() => setWizardStep(wizardStep + 1)}
@@ -1492,24 +1778,14 @@ export default function Employees() {
                   下一步
                 </button>
               ) : (
-                <>
-                  <button
-                    className={styles.chatSend}
-                    type="button"
-                    disabled={wizardBusy}
-                    onClick={() => void saveWizard(false)}
-                  >
-                    保存
-                  </button>
-                  <button
-                    className={styles.chatSend}
-                    type="button"
-                    disabled={wizardBusy}
-                    onClick={() => void saveWizard(true)}
-                  >
-                    保存并试聊
-                  </button>
-                </>
+                <button
+                  className={styles.btnPrimary}
+                  type="button"
+                  disabled={wizardBusy}
+                  onClick={() => void saveWizard(false)}
+                >
+                  保存
+                </button>
               )}
             </div>
           </div>
@@ -1627,6 +1903,74 @@ export default function Employees() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* 重命名对话框（自动化创建弹层风格） */}
+      {renameFor !== null && (
+        <div className={styles.dialogOverlay} role="presentation">
+          <div className={styles.dialog} role="dialog" aria-modal="true" aria-label="重命名数字员工">
+            <div className={styles.dialogTitle}>
+              <span className={styles.dlgDot} />
+              <span className={styles.dlgTitleText}>重命名 · {renameFor.name}</span>
+              <button
+                type="button"
+                className={styles.dlgClose}
+                aria-label="关闭"
+                onClick={() => setRenameFor(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <label className={styles.dialogLabel}>
+              新名称（团队/员工共用命名空间，删除后不复用）
+              <input
+                className={styles.dialogInput}
+                value={renameName}
+                placeholder="如：线下推广专员"
+                autoFocus
+                onChange={(e) => setRenameName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') void saveRename() }}
+              />
+            </label>
+            {renameError !== null && <div className={styles.chatError}>{renameError}</div>}
+            <div className={styles.dialogActions}>
+              <button
+                className={styles.btnGhost}
+                type="button"
+                disabled={renameBusy}
+                onClick={() => setRenameFor(null)}
+              >
+                取消
+              </button>
+              <button
+                className={styles.btnPrimary}
+                type="button"
+                disabled={renameBusy || renameName.trim() === ''}
+                onClick={() => void saveRename()}
+              >
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 删除员工二次确认（壳 ConfirmDialog 风格） */}
+      {confirmDelete !== null && (
+        <ConfirmDialog
+          title="删除数字员工"
+          description={
+            <>
+              确定要删除员工「
+              <strong>{confirmDelete.name}</strong>
+              」吗？其 skill / 能力关联与团队内成员行将级联清理，名字登记后不再复用。
+            </>
+          }
+          confirmText="删除"
+          danger
+          onConfirm={() => void removeEmployee(confirmDelete)}
+          onCancel={() => setConfirmDelete(null)}
+        />
       )}
     </div>
   )
