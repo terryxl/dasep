@@ -21,7 +21,6 @@ const DRAWER_EXIT_MS = 300;
 export default function Drawer({
   show,
   onOpenChat,
-  onOpenExplorer,
   onOpenHome,
   onOpenMarket,
   moduleNav,
@@ -30,7 +29,6 @@ export default function Drawer({
 }: {
   show: boolean;
   onOpenChat: (sessionId?: string) => void;
-  onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
   moduleNav: ModuleNavItem[];
@@ -82,7 +80,6 @@ export default function Drawer({
             <div className={`${shell.navCard} ${shell.grow}`}>
               <AiSidebarWorkspaces
                 onOpenChat={onOpenChat}
-                onOpenExplorer={onOpenExplorer}
                 onOpenHome={onOpenHome}
                 currentSessionId={currentSessionId}
                 onOpenNewSession={onOpenNewSession}

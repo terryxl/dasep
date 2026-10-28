@@ -36,13 +36,11 @@ const log = getDefaultLogger("dasep-ui.workspace-sidebar");
 
 export default function AiSidebarWorkspaces({
   onOpenChat,
-  onOpenExplorer,
   onOpenHome,
   currentSessionId,
   onOpenNewSession,
 }: {
   onOpenChat: (sessionId?: string) => void;
-  onOpenExplorer: () => void;
   /** 跳回首页（App.openHome）：删除当前会话后不再新建会话，直接回首页。 */
   onOpenHome: () => void;
   /** 当前打开的会话 id（App 的 session 状态；用于删除当前会话后跳回首页）。 */
@@ -259,20 +257,6 @@ export default function AiSidebarWorkspaces({
 
   return (
     <>
-      <div className={shell.navItem + " " + shell.wsRoot}>
-        {ICONS["folder"]}
-        <span>工作空间</span>
-        <button
-          type="button"
-          className={shell.wsRootArrow}
-          title="打开工作空间"
-          aria-label="打开工作空间"
-          data-ws-trigger
-          onClick={() => onOpenExplorer()}
-        >
-          {ICONS["arrow"]}
-        </button>
-      </div>
       <div ref={wsWrapRef} className={shell.wsWrap}>
         {workspaceWithSessions.map((ws) => (
           <div className={shell.wsGroup} key={ws.workspaceId}>
@@ -280,7 +264,7 @@ export default function AiSidebarWorkspaces({
               className={collapsed[ws.workspaceId] ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
               onClick={() => setCollapsed((c) => ({ ...c, [ws.workspaceId]: !c[ws.workspaceId] }))}
             >
-              <span className={shell.wsIc}>{ICONS["window"]}</span>
+              <span className={shell.wsIc}>{ICONS["folderround"]}</span>
               <span className={shell.wsN}>{ws.title}</span>
               <div className={shell.wsActions} data-ws-actions>
                 <button
@@ -366,7 +350,7 @@ export default function AiSidebarWorkspaces({
               className={collapsed["__orphan__"] ? `${shell.wsHead} ${shell.collapsed}` : shell.wsHead}
               onClick={() => setCollapsed((c) => ({ ...c, __orphan__: !c.__orphan__ }))}
             >
-              <span className={shell.wsIc}>{ICONS["window"]}</span>
+              <span className={shell.wsIc}>{ICONS["folderround"]}</span>
               <span className={shell.wsN}>未分配工作空间</span>
               <IconCaret />
             </div>

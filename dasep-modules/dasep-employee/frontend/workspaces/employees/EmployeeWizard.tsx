@@ -72,11 +72,10 @@ const ALL_CAPABILITIES: { value: string; label: string }[] = [
 /** 向导步骤文案（对齐文档 §3 新建向导 2 步：基本信息·Skill·能力 / 模型与运行参数）。 */
 const WIZARD_STEPS = ['基本信息 · Skill · 能力', '模型与运行参数'] as const
 
-export default function EmployeeWizard({ editEmp, rpc, onClose, onSaved }: {
+export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   /** null = 新建；否则为编辑目标（预填表单）。 */
   editEmp: EmployeeDetail | null
   rpc: EmployeeRpc
-  onClose: () => void
   /** 保存成功（upsert 已落库）；tryChat=true 表示「保存后立即试聊」，父级负责开单聊。 */
   onSaved: (emp: EmployeeDetail, tryChat: boolean) => void
 }) {
@@ -96,7 +95,7 @@ export default function EmployeeWizard({ editEmp, rpc, onClose, onSaved }: {
   const [wStatus, setWStatus] = useState<'active' | 'disabled'>(editEmp?.status ?? 'active')
 
   // S18b 模型选项：弹窗挂载时才直读 DSH 模型目录（失败降级为空 → 仅显示默认）。
-  const modelOptions = useModelOptions(rpc)
+  const modelOptions = useModelOptions()
 
   // Skill 候选：与聊天输入框「/」弹出层**完全同源** —— 走 dasep-component 的共享 hook，
   // 共用同一份 fetchCatalog 与模块级缓存，因此 DB（dasep_skill 已启用）+ 本机 .agents 技能
@@ -131,24 +130,20 @@ export default function EmployeeWizard({ editEmp, rpc, onClose, onSaved }: {
     }
   }
 
+  // 页面载体（非弹窗）：右侧区域常驻，头部只留标题 + 步骤，关闭靠「取消」按钮。
   return (
-    <div className={styles.dialogOverlay} role="presentation">
-      <div className={styles.dialogWizard} role="dialog" aria-modal="true" aria-label={editEmp === null ? '新建数字员工' : '编辑数字员工'}>
-        <div className={styles.dialogTitle}>
-          <span className={styles.dlgDot} />
-          <span className={styles.dlgTitleText}>{editEmp === null ? '新建数字员工' : `编辑 · ${editEmp.name}`}</span>
-          <span className={styles.wizardStepHint}>
+    <aside className={styles.chatPanel} aria-label={editEmp === null ? '新建数字员工' : '编辑数字员工'}>
+      <div className={styles.chatHead}>
+        <span className={styles.chatAvatar} aria-hidden="true">🧑</span>
+        <span className={styles.chatTitle}>
+          {editEmp === null ? '新建数字员工' : `编辑 · ${editEmp.name}`}
+          <span className={styles.chatSubOn}>
             {wizardStep + 1}/{WIZARD_STEPS.length} · {WIZARD_STEPS[wizardStep]}
           </span>
-          <button
-            type="button"
-            className={styles.dlgClose}
-            aria-label="关闭"
-            onClick={onClose}
-          >
-            ✕
-          </button>
-        </div>
+        </span>
+      </div>
+      {/* 表单主体：可滚动（步骤内容较长，页面高度不足时不裁掉底部按钮） */}
+      <div className={styles.pageForm}>
 
         {wizardStep === 0 && (
           <>
@@ -250,9 +245,11 @@ export default function EmployeeWizard({ editEmp, rpc, onClose, onSaved }: {
           </div>
         )}
 
-        {wizardError !== null && <div className={styles.chatError}>{wizardError}</div>}
-        <div className={styles.dialogActions}>
-          {wizardStep > 0 && (
+      </div>
+
+      {wizardError !== null && <div className={styles.chatError}>{wizardError}</div>}
+      <div className={styles.dialogActions}>
+        {wizardStep > 0 && (
             <button
               className={styles.btnGhost}
               type="button"
@@ -281,8 +278,7 @@ export default function EmployeeWizard({ editEmp, rpc, onClose, onSaved }: {
               保存
             </button>
           )}
-        </div>
       </div>
-    </div>
+    </aside>
   )
 }

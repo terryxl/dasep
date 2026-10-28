@@ -1,9 +1,12 @@
 /**
  * 左栏（任务 / 员工 双 tab，样式参考左侧工作空间侧栏）—— 从 Employees.tsx 拆出的独立组件。
  *
- * 任务 tab：单聊会话列表（时间倒序）+ 团队区块 + 审计报告入口；
- * 员工 tab：全部数字员工微信式列表（头像+名字/团队+状态），行悬浮出「…」弹层（EmployeeMenu），
- *           列表末尾「新建员工 / 新建团队」按钮。
+ * 任务 tab：单聊会话列表（时间倒序）+ 团队区块 + 快捷入口（新建员工 / 创建团队 /
+ *           会议室 / IM绑定 / 任务板）+ 审计报告；
+ * 员工 tab：全部数字员工微信式列表（头像+名字/团队+状态），行悬浮出「…」弹层（EmployeeMenu）。
+ *
+ * ⚠️ 网页形态下右侧页面是常驻的，左栏入口只负责「切到哪个视图」，因此列表末尾的
+ * 「新建员工 / 新建团队」按钮与页面右上角的 × 都已移除——新建统一走任务 tab 的快捷入口。
  *
  * 自持状态：当前 tab、行悬浮、行弹层（锚点 + 打开中的员工 id）；
  * 数据与动作全部由父级（Employees.tsx）下发，本组件不做 RPC。
@@ -19,6 +22,25 @@ import styles from './employees.module.scss'
 
 export type SideTab = 'tasks' | 'employees'
 
+/**
+ * 任务 tab 的快捷入口（排在「审计报告」上方）—— **全部**打开右侧独立页面（不弹窗）：
+ *   - newEmployee 新建员工：EmployeeWizard（页面载体；编辑走员工行「…」→ 设置，同一组件）；
+ *   - newTeam    创建团队：TeamCreatePanel（与弹窗版共用 TeamCreateForm）；
+ *   - meeting / im / board：右侧独立视图，页面顶部选团队（IM 绑定还可切员工维度）。
+ *
+ * activeEntry = 右侧当前正在显示的入口（该行高亮，与会话行选中态同款底色），
+ * 由父级编排层下发——本组件不持有「哪个页面开着」的判断。
+ */
+export type SideEntry = 'newEmployee' | 'newTeam' | 'meeting' | 'im' | 'board' | 'audit'
+
+const QUICK_ENTRIES = [
+  { key: 'newEmployee', icon: '🧑', label: '新建员工', action: 'newEmployee' },
+  { key: 'newTeam', icon: '👥', label: '创建团队', action: 'newTeam' },
+  { key: 'meeting', icon: '🏛', label: '会议室', action: 'meeting' },
+  { key: 'im', icon: '💬', label: 'IM绑定', action: 'im' },
+  { key: 'board', icon: '📌', label: '任务板', action: 'board' },
+] as const
+
 export default function Sidebar({
   sideTab,
   onSwitchTab,
@@ -31,9 +53,15 @@ export default function Sidebar({
   onOpenChat,
   onOpenTeam,
   onOpenAudit,
-  onNewEmployee,
-  onNewTeam,
+  // 快捷入口（审计报告上方）：各自打开右侧独立页面
+  onOpenNewEmployee,
+  onOpenNewTeam,
+  onOpenMeeting,
+  onOpenIm,
+  onOpenTaskBoard,
   onEmpMenuAction,
+  /** 右侧当前显示的入口（高亮对应行）；null = 显示的是单聊/群聊或什么都没有。 */
+  activeEntry,
 }: {
   sideTab: SideTab
   onSwitchTab: (tab: SideTab) => void
@@ -48,9 +76,19 @@ export default function Sidebar({
   onOpenChat: (employeeId: string) => void
   onOpenTeam: (teamId: string) => void
   onOpenAudit: () => void
-  onNewEmployee: () => void
-  onNewTeam: () => void
+  /** 新建员工页（右侧独立视图；编辑复用同一组件，由父级决定 editEmp）。 */
+  onOpenNewEmployee: () => void
+  /** 创建团队页（右侧独立视图；与弹窗版共用 TeamCreateForm）。 */
+  onOpenNewTeam: () => void
+  /** 会议室页（右侧独立视图；顶部选团队后查看/发起会议）。 */
+  onOpenMeeting: () => void
+  /** IM 绑定页（右侧独立视图；顶部选团队/员工后管绑定）。 */
+  onOpenIm: () => void
+  /** 任务板页（右侧独立视图；顶部选团队后管任务）。 */
+  onOpenTaskBoard: () => void
   onEmpMenuAction: (emp: EmployeeDetail, action: EmployeeMenuAction) => void
+  /** 右侧当前显示的入口（高亮对应行）；null = 显示的是单聊/群聊或什么都没有。 */
+  activeEntry: SideEntry | null
 }) {
   // 员工行「…」弹层（fixed 定位锚点 + 打开中的员工 id）
   const [menuFor, setMenuFor] = useState<string | null>(null)
@@ -92,7 +130,7 @@ export default function Sidebar({
       </div>
 
       {sideTab === 'tasks' ? (
-        /* 任务 tab：单聊列表（时间倒序）+ 团队区块（放审计报告上方，点击打开团队聊天页）+ 审计报告 */
+        /* 任务 tab：单聊列表（时间倒序）+ 团队区块 + 快捷入口 + 审计报告 */
         <div className={styles.convList}>
           {conversations === null ? (
             <div className={styles.sideHint}>加载中…</div>
@@ -128,7 +166,7 @@ export default function Sidebar({
                 )
               })
           )}
-          {/* 团队：所有团队列在审计报告上方，点击本身打开团队聊天页 */}
+          {/* 团队：所有团队列在快捷入口上方，点击本身打开团队聊天页 */}
           {teams.length > 0 && (
             <div className={styles.teamSection}>
               <div className={styles.teamSectionTitle}>团队</div>
@@ -158,10 +196,46 @@ export default function Sidebar({
               })}
             </div>
           )}
+          {/* 快捷入口：新建员工 / 创建团队 / 会议室 / IM绑定 / 任务板 —— 各自打开右侧独立页面。
+              行样式与「审计报告」同款（图标 + 名称 + 尾部 ›）。 */}
+          {QUICK_ENTRIES.map((e) => {
+            const onClick =
+              e.action === 'newEmployee' ? onOpenNewEmployee
+                : e.action === 'newTeam' ? onOpenNewTeam
+                  : e.action === 'meeting' ? onOpenMeeting
+                    : e.action === 'im' ? onOpenIm
+                      : onOpenTaskBoard
+            // 选中态：右侧正显示该入口对应的页面 → 该行高亮（与会话行同款底色）
+            const active = activeEntry === e.action
+            return (
+              <div
+                key={e.key}
+                className={
+                  active
+                    ? `${styles.auditEntry} ${styles.auditEntryActive}`
+                    : styles.auditEntry
+                }
+                role="button"
+                aria-current={active ? 'true' : undefined}
+                tabIndex={0}
+                onClick={onClick}
+                onKeyDown={(ev) => { if (ev.key === 'Enter') onClick() }}
+              >
+                <span className={styles.convIcon} aria-hidden="true">{e.icon}</span>
+                <span className={styles.convName}>{e.label}</span>
+                <span className={styles.auditEntryArrow} aria-hidden="true">›</span>
+              </div>
+            )
+          })}
           {/* 审计报告：右侧页面视图（非弹窗） */}
           <div
-            className={styles.auditEntry}
+            className={
+              activeEntry === 'audit'
+                ? `${styles.auditEntry} ${styles.auditEntryActive}`
+                : styles.auditEntry
+            }
             role="button"
+            aria-current={activeEntry === 'audit' ? 'true' : undefined}
             tabIndex={0}
             onClick={onOpenAudit}
             onKeyDown={(e) => { if (e.key === 'Enter') onOpenAudit() }}
@@ -233,15 +307,6 @@ export default function Sidebar({
               </div>
             )
           })}
-          {/* 新建员工 / 新建团队（员工 tab 内列表末尾） */}
-          <div className={styles.sideFoot}>
-            <button type="button" className={styles.sideBtn} onClick={onNewEmployee}>
-              + 新建员工
-            </button>
-            <button type="button" className={styles.sideBtn} onClick={onNewTeam}>
-              + 新建团队
-            </button>
-          </div>
         </div>
       )}
     </aside>

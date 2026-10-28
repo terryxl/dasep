@@ -1,7 +1,14 @@
 import React from "react";
 // 该文件会被注入 react / dasep-common 等模块的 vendor-shim chunk
 // 在老版本浏览器 import map 同一单文件（vite.config importMapInjector）
-import "./vendor-shim";
+//
+// ⚠️ 必须「持有命名空间」而非副作用导入：vendor-shim 的具名导出（useState / ChatHistory /
+// createDshRpc 等）在构建期**没有直接消费者**（动态加载的模块 bundle 经运行时 import map 取它们），
+// 纯副作用 `import "./vendor-shim"` 下 Rollup tree-shaking 会把未引用导出整组摇掉，`minifyInternalExports:false`
+// 只保住名字、挡不住摇除 → 生产下模块 bundle 取不到符号。改为 `import * as ns` 并挂到 globalThis，
+// 命名空间的整体使用会让 Rollup 保留全部导出（见 vite.config 的 manualChunks: vendor-shim）。
+import * as vendorShim from "./vendor-shim";
+(globalThis as Record<string, unknown>).__dasepVendorShim = vendorShim;
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { setupDesktopBehaviors } from "./services/desktop-behaviors";

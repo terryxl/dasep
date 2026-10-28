@@ -753,7 +753,25 @@ export default defineConfig({
     outDir: "../dist",
     emptyOutDir: true,
     rollupOptions: {
+      /**
+       * **为什么不用 `input entry`**：试过把 vendor-shim 提为 rollup entry —— 但它的消费者是
+       * **运行时 import map**（构建期不可见），Vite 对非 html 入口默认不保留导出签名，产物只剩
+       * `import"./vendor-shim2.js";`（62 字节，零导出）。
+       *
+       * **采用的办法**：保持它作为 manualChunks 归拢的普通 chunk，由壳入口 `main.tsx`
+       * **显式持有它的命名空间对象**（`import * as ns from "./vendor-shim"` 并挂到 globalThis）——
+       * 命名空间的"整体使用"会阻止 rollup 摇掉任何具名导出，且不影响 chunk 划分与单例共享。
+       * 二者缺一不可：`minifyInternalExports:false` 保住**名字**，命名空间持有保住**符号存在**。
+       */
       output: {
+        /**
+         * 必须关。默认值 true 会把「没有其它 chunk 引用」的导出名压成短名 —— 包括本 shim 这类
+         * **只被运行时（import map）消费**的入口导出（rollup 眼里它没有消费者）。
+         * 关掉后导出名保留原样，浏览器原生 ESM 才能按字面名取到 react / common / component 的符号。
+         * 代价：壳内部 chunk 间的导出名也不再压缩，实测体积增量可忽略（<1%）。
+         * ⚠️ 只关它还不够 —— 没有构建期消费者的符号仍会被 tree-shake 掉，见 main.tsx 的命名空间持有。
+         */
+        minifyInternalExports: false,
         // P1/P2 性能优化：把体积大头依赖拆成独立 chunk，浏览器并行加载。
         //  - react-vendor / tauri：首屏常驻，单独拆以便缓存复用；
         //  - katex：MathBlock 已改为动态 import，仅含数学块的消息才按需加载此 chunk；
@@ -772,11 +790,14 @@ export default defineConfig({
           )
             return "vendor-shim";
           if (id.includes("dasep-common")) return "vendor-shim";
+          // dasep-component 同样进 shim：模块 bundle 把它 external 了，生产只能从 /vendor-shim.js
+          // 取 —— 必须与壳共用同一份 UI / store 单例（多实例会让 hook 跨边界失效、store 状态分裂）。
+          // 两条命中覆盖「workspace 源码路径」与「经 node_modules/@dasep-ai/component 软链解析」两种写法。
+          if (id.includes("dasep-component") || id.includes("@dasep-ai/component")) return "vendor-shim";
           if (id.includes("node_modules/katex/")) return "katex";
           if (id.includes("@tauri-apps/api")) return "tauri";
         },
-        // vendor-shim 固定文件名（不随 hash 漂移），供 import map 在 transformIndexHtml
-        // 里静态引用；其余 chunk 维持默认的 assets/[name]-[hash].js。
+        // vendor-shim 固定文件名（不随 hash 漂移），供 import map 在 transformIndexHtml 里静态引用。
         chunkFileNames: (chunkInfo) =>
           chunkInfo.name === "vendor-shim" ? "vendor-shim.js" : "assets/[name]-[hash].js",
       },

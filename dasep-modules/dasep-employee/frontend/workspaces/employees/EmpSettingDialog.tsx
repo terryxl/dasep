@@ -19,7 +19,7 @@ export default function EmpSettingDialog({ setting, rpc, onClose, onSaved }: {
   const [error, setError] = useState<string | null>(null)
 
   // 模型下拉选项：弹窗挂载时才直读 DSH 模型目录（失败降级为空 → 仅显示默认）。
-  const modelOptions = useModelOptions(rpc)
+  const modelOptions = useModelOptions()
 
   const title =
     setting.field === 'model' ? '修改模型' : setting.field === 'sandbox' ? '修改权限（Sandbox）' : '修改工作空间（Memory Scope）'

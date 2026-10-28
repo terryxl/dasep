@@ -1,11 +1,21 @@
 /**
- * 员工工作台拆分后的共享小工具：时间格式化 / 员工→团队映射 / 模型目录下拉选项。
+ * 员工工作台拆分后的共享小工具：时间格式化 / 员工→团队映射 / 运行设置目标。
  *
  * 都是纯函数或轻量 hook，供 Sidebar / ChatPanel / EmployeeWizard / EmpSettingDialog
  * 等拆分组件复用；不放 dasep-component（仅本工作区使用）。
+ *
+ * 模型下拉的**投影规则**在 `@dasep-ai/common/digital-employee` 的
+ * `buildConfiguredLlmOptions()`（纯逻辑，契约层）；本文件只负责取数 + React 状态。
  */
 import { useEffect, useState } from 'react'
-import type { TeamDetail } from '@dasep-ai/common'
+import {
+  createDshRpc,
+  buildConfiguredLlmOptions,
+  type ConfiguredLlmOption,
+  type ModelCatalogGroupsWire,
+  type SettingsDescribeWire,
+  type TeamDetail,
+} from '@dasep-ai/common'
 import type { useEmployeeRpc } from './services/employee.rpc'
 
 /** 员工 RPC 调用器类型（拆分组件统一用它标注 props，避免各自重复推导）。 */
@@ -36,11 +46,6 @@ export function buildEmployeeTeamMap(teams: TeamDetail[]): Map<string, string[]>
   return map
 }
 
-export interface ModelOption {
-  key: string
-  label: string
-}
-
 /** 单聊工具条「修改员工运行设置」弹窗的目标（模型 / 权限 / 工作空间三选一）。 */
 export interface EmpSettingTarget {
   employeeId: string
@@ -49,26 +54,40 @@ export interface EmpSettingTarget {
 }
 
 /**
- * S18b 模型下拉选项：直读 DSH 模型目录（session/modelCatalog；失败降级为空 → 仅显示默认）。
- * `<provider>:<modelId>` → 显示名。只在弹窗/向导挂载时拉一次（懒加载弹窗 = 用到才请求）。
+ * S18b 模型下拉选项：**只列用户在「设置 → 模型与智能」里真实配置过的 LLM**。
+ *
+ * 真源是 `settings/describe` 的 `llm-pi-ai.providers`；`session/modelCatalog`
+ * 只作补全（给没显式列模型的 route 补清单 / 显示名），**不新增** route ——
+ * 否则 DSH 内置适配器自带的那两条默认 DeepSeek（`deepseek-official`）会混进下拉，
+ * 而用户既没创建过、也删不掉。
+ *
+ * 只在向导 / 弹窗挂载时拉一次（懒加载 = 用到才请求）。
  */
-export function useModelOptions(rpc: EmployeeRpc): ModelOption[] {
-  const [options, setOptions] = useState<ModelOption[]>([])
+export function useModelOptions(): ConfiguredLlmOption[] {
+  const [options, setOptions] = useState<ConfiguredLlmOption[]>([])
   useEffect(() => {
     let alive = true
-    rpc.modelCatalog()
-      .then((c) => {
-        if (!alive) return
-        const out: ModelOption[] = []
-        for (const g of c.groups) {
-          for (const m of g.models) {
-            out.push({ key: `${g.id}:${m.id}`, label: `${m.name}（${g.name}）` })
-          }
-        }
-        setOptions(out)
-      })
-      .catch(() => { /* 模型目录不可用：下拉只保留「默认」项 */ })
-    return () => { alive = false }
-  }, [rpc])
+    const rpc = createDshRpc()
+    void (async () => {
+      let describe: SettingsDescribeWire
+      try {
+        describe = await rpc.call<SettingsDescribeWire>('settings/describe', { args: {} })
+      } catch {
+        // 读不到设置文档 = 无从判断用户配了什么，保持空（不回退到内置目录，那是噪音源）
+        return
+      }
+      let catalog: ModelCatalogGroupsWire | null = null
+      try {
+        catalog = await rpc.call<ModelCatalogGroupsWire>('session/modelCatalog', { args: {} })
+      } catch {
+        catalog = null
+      }
+      if (!alive) return
+      setOptions(buildConfiguredLlmOptions(describe, catalog))
+    })()
+    return () => {
+      alive = false
+    }
+  }, [])
   return options
 }

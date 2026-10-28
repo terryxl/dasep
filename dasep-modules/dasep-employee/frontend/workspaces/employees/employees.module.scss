@@ -602,7 +602,19 @@
   // 中间 .chatMsgList 是 flex:1 + min-height:0，多出来的 12px 由它让出，输入框自然上移、板面不溢出。
   padding: 8px 0px 24px 0px;
   gap: 8px;
-  overflow-y: auto;
+  // 面板自身不滚动：中间区（.chatHistoryWrap / .chatChainWrap）是 flex:1 + min-height:0 的滚动容器。
+  // 若这里再留 auto，中间区拿不到确定高度 → 虚拟列表测高失效、贴底与「加载更早」都会失准。
+  overflow: hidden;
+}
+
+/* 消息流容器：ChatHistory 内部自带滚动（.zone 是 flex:1 + min-height:0），
+   这里只负责把它按进「头部与输入框之间的剩余高度」，自身不滚动，避免双层滚动条。 */
+.chatHistoryWrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .chatHead {
@@ -656,21 +668,6 @@
   font-size: 11px;
   font-weight: 400;
   color: var(--text-3);
-}
-
-.chatClose {
-  flex: none;
-  border: none;
-  background: none;
-  font-size: 16px;
-  line-height: 1;
-  color: var(--text-3);
-  cursor: pointer;
-  padding: 2px 6px;
-}
-
-.chatClose:hover {
-  color: var(--red);
 }
 
 /* 单聊消息气泡流（微信式：时间 + 气泡，右对齐自己） */
@@ -1652,4 +1649,72 @@
   margin-left: auto;
   font-size: 13px;
   color: var(--text-3);
+}
+
+/* ── 单聊窗口：模型调用链 tab（与新建任务聊天窗口同款两档切换）──
+   开关 = 设置 · 通用 · 模型调用链（ChatPanel.tsx 里 useModelChainEnabled 订阅）；
+   关闭时整块不渲染。样式口径对齐壳的 .tabs/.tab/.tabActive（chat.module.scss），
+   但落在本模块自己的 scss 里 —— 模块前端不引用 dasep-desktop 的样式。 */
+.chatTabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: var(--white-07);
+  border-radius: 10px;
+  width: max-content;
+  // 头部下方水平居中（壳里是整页顶部居中，这里面板顶部已有员工名头部）
+  margin: 0 auto;
+}
+
+.chatTab {
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  padding: 4px 14px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.chatTab:hover {
+  color: var(--text);
+  background: var(--white-10);
+}
+
+.chatTabActive {
+  color: var(--text);
+  background: var(--surface, #fff);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  font-weight: 600;
+}
+
+/* 调用链面板容器：给 ChainLog 一个高度确定的 flex 容器（它内部 .chain 是
+   flex:1 + overflow-y:auto），否则内容会把面板撑开、滚动条跑到外层 。 */
+.chatChainWrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── 左栏快捷入口（创建团队/会议室/IM绑定/任务板/审计报告）的选中态 ──
+   与会话行 .convRowActive 同一套语义（选中底色 + 强调文字），点击后右侧
+   正显示对应页面时高亮，一眼看得出「当前在看哪个」。 */
+.auditEntryActive,
+.auditEntryActive:hover {
+  background: var(--sel-bg);
+  color: var(--text-strong);
+}
+
+/* 右侧独立页里的表单容器（创建团队页用）：纵向排布 + 自身可滚动，
+   页面高度不足时表单能滚，不会被裁掉「创建」按钮。 */
+.pageForm {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 2px 14px 8px;
 }

@@ -48,7 +48,6 @@ export default function Layout({
     <div className={shell.layout}>
       <Sidebar
         onOpenChat={onOpenChat}
-        onOpenExplorer={onOpenExplorer}
         onOpenHome={onOpenHome}
         onOpenMarket={onOpenMarket}
         moduleNav={moduleNav}
@@ -61,6 +60,7 @@ export default function Layout({
           onMenu={() => setDrawerOpen(true)}
           onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
           onOpenSettings={onOpenSettings}
+          onOpenExplorer={onOpenExplorer}
           businessNav={businessNav}
           onOpenChat={onOpenChat}
         />
@@ -71,7 +71,6 @@ export default function Layout({
       <Drawer
         show={drawerOpen}
         onOpenChat={onOpenChat}
-        onOpenExplorer={onOpenExplorer}
         onOpenHome={onOpenHome}
         onOpenMarket={onOpenMarket}
         moduleNav={moduleNav}

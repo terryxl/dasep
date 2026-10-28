@@ -772,20 +772,21 @@
   background: var(--white-04);
   color: var(--text);
 }
+// 分组头图标：裸图标（无底板块），与标题同色、略淡——2026-10-29 依用户截图改版。
+// 旧版是 19px 圆角方块底 + 11px 品牌色图标，视觉上像个「按钮」，与右侧文字不成一体。
 .ws-head .ws-ic {
   width: 19px;
   height: 19px;
-  border-radius: 6px;
-  background: var(--brand-16);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  color: inherit;
+  opacity: 0.85; // 比标题（600 粗体）弱一档，和截图里灰色描边一致。
 }
 .ws-head .ws-ic svg {
-  width: 11px;
-  height: 11px;
-  color: var(--brand);
+  width: 18px;
+  height: 18px;
 }
 .ws-head .ws-n {
   flex: 1;

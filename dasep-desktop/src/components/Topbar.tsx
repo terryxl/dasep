@@ -162,7 +162,8 @@ function TopbarStatus({
 }
 
 /** 顶栏左侧系统菜单（无边框壳：顶栏即标题栏）。「先显示两个」，后续往数组里加即可；
- *  onOpenSettings 省参 = 默认页；传 "about" = 设置·关于（settingsMenu 既有页签）。 */
+ *  onOpenSettings 省参 = 默认页；传 "about" = 设置·关于（settingsMenu 既有页签）。
+ *  「工作空间」单独一个按钮：动作与左侧栏「工作空间」箭头完全一致（onOpenExplorer）。 */
 const MENU_ITEMS: { id: string; label: string; settingsPage?: string }[] = [
   { id: "settings", label: "设置" },
   { id: "about", label: "关于", settingsPage: "about" },
@@ -175,6 +176,7 @@ export default function Topbar({
   onMenu,
   onToggleSidebar,
   onOpenSettings,
+  onOpenExplorer,
   businessNav,
   onOpenChat,
 }: {
@@ -182,6 +184,8 @@ export default function Topbar({
   /** 折叠/展开左侧栏（Layout 持有状态，Sidebar 以 data-collapsed 隐藏）。 */
   onToggleSidebar: () => void;
   onOpenSettings: (targetPage?: string) => void;
+  /** 打开工作空间搜索页（与左侧栏「工作空间」箭头同一个动作）。 */
+  onOpenExplorer: () => void;
   businessNav: { id: string; caption: string; icon?: string; onClick: () => void }[];
   onOpenChat: (sessionId: string) => void;
 }) {
@@ -200,6 +204,17 @@ export default function Topbar({
             <rect x="2.75" y="3.25" width="10.5" height="9.5" rx="1.75" stroke="currentColor" strokeWidth="1.3" />
             <path d="M6.5 3.5v9" stroke="currentColor" strokeWidth="1.3" />
           </svg>
+        </button>
+        {/* 工作空间：与左侧栏「工作空间」箭头同一动作，打开工作空间搜索页。 */}
+        <button
+          type="button"
+          className={shell.menuItem}
+          onClick={onOpenExplorer}
+          title="工作空间"
+          aria-label="工作空间"
+          data-ws-trigger
+        >
+          工作空间
         </button>
         {MENU_ITEMS.map((item) => (
           <button

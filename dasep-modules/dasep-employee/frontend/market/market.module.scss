@@ -16,20 +16,24 @@
   padding: 7px 14px;
   transition: 0.15s;
 }
+
 .gbtn:hover {
   color: var(--text-strong);
   border-color: var(--line-hi);
 }
+
 .gbtn-primary {
   color: var(--on-accent);
   background: var(--brand-grad);
   border: none;
   box-shadow: 0 6px 14px var(--brand-35);
 }
+
 .gbtn-primary:hover {
   color: var(--on-accent);
   opacity: 0.9;
 }
+
 .card {
   background: var(--strip-bg);
   border: 1px solid var(--line);
@@ -45,18 +49,22 @@
   position: relative;
   transition: 0.15s;
 }
+
 .card:hover {
   border-color: var(--line-hi);
   transform: translateY(-1px);
 }
+
 .hd {
   display: flex;
   align-items: flex-start;
   gap: 10px;
 }
+
 .hd-main {
   min-width: 0;
 }
+
 .ic {
   width: 40px;
   height: 40px;
@@ -68,16 +76,20 @@
   color: var(--on-accent);
   flex-shrink: 0;
 }
+
 .ic svg {
   width: 20px;
   height: 20px;
 }
+
 .ic-skill {
   background: var(--skill-grad);
 }
+
 .ic-conn {
   background: var(--conn-grad);
 }
+
 .name {
   font-size: 13px;
   font-weight: 700;
@@ -88,11 +100,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
 .meta {
   font-size: 11px;
   color: var(--text-3);
   margin-top: 2px;
 }
+
 .ds {
   font-size: 11.5px;
   color: var(--text-3);
@@ -108,12 +122,14 @@
   -webkit-line-clamp: 4;
   overflow-wrap: anywhere;
 }
+
 .ft {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: auto;
 }
+
 .btn {
   margin-left: auto;
   font-size: 12px;
@@ -125,9 +141,11 @@
   transition: 0.15s;
   white-space: nowrap;
 }
+
 .btn:hover {
   opacity: 0.88;
 }
+
 .btn-installed {
   background: transparent;
   color: var(--text-2);
@@ -135,6 +153,7 @@
   /* 「已启用」卡片的「停用」按钮是可点的（点了停用），要显示手型；别用 default 指针。 */
   cursor: pointer;
 }
+
 .st {
   font-size: 11px;
   font-weight: 600;
@@ -142,26 +161,32 @@
   border-radius: 12px;
   flex-shrink: 0;
 }
+
 .st-ok {
   background: var(--green-soft);
   color: var(--green);
 }
+
 .st-cyan {
   background: var(--cyan-soft);
   color: var(--cyan);
 }
+
 .st-warn {
   background: var(--amber-soft);
   color: var(--amber);
 }
+
 .st-off {
   background: var(--surface-2);
   color: var(--text-3);
 }
+
 .st-fail {
   background: var(--danger-12, rgba(255, 107, 107, 0.12));
   color: var(--danger, #ff6b6b);
 }
+
 /* 卡片 hover 时右上角浮现的操作浮层（仅已安装技能/提示词渲染；键盘聚焦时也现身，可访问性）：
    左侧「使用」图标 + 右侧 ⋯ 菜单（停用/启用、编辑、卸载）。 */
 .cardActions {
@@ -177,12 +202,14 @@
   transition: 0.15s;
   pointer-events: none;
 }
+
 .card:hover .cardActions,
 .cardActions:focus-within {
   opacity: 1;
   transform: translateY(0);
   pointer-events: auto;
 }
+
 .cardUse,
 .cardMore {
   display: inline-flex;
@@ -195,6 +222,7 @@
   border-radius: 8px;
   cursor: pointer;
 }
+
 .cardMore {
   /* 卡片 hover 三点浮现时，按钮底色就与 hover 态一致（surface-hover），不要先透明、
      等鼠标再压到按钮上才出现底色——否则浮现出来那一下跟 hover 过的样子不一致。 */
@@ -204,10 +232,12 @@
   font-size: 16px;
   line-height: 1;
 }
+
 .cardMore:hover {
   background: var(--surface-hover);
   color: var(--text);
 }
+
 /* ===== 详情弹窗（Overlay 居中；底部 / 字体与卡片同语义）===== */
 .detail {
   width: min(560px, 92vw);
@@ -225,22 +255,26 @@
     0 18px 44px var(--black-55);
   overflow: hidden;
 }
+
 .dl-head {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 16px 18px 0;
 }
+
 .dl-titles {
   flex: 1;
   min-width: 0;
 }
+
 .dl-name-row {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
+
 .dl-name {
   font-size: 15px;
   font-weight: 700;
@@ -249,6 +283,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
 .dl-kind {
   flex-shrink: 0;
   font-size: 10.5px;
@@ -258,11 +293,13 @@
   border-radius: 12px;
   background: transparent;
 }
+
 .dl-meta {
   font-size: 12px;
   color: var(--text-3);
   margin-top: 2px;
 }
+
 .dl-close {
   flex: 0 0 auto;
   display: inline-flex;
@@ -277,14 +314,17 @@
   color: var(--text-3);
   cursor: pointer;
 }
+
 .dl-close:hover {
   background: var(--surface-hover);
   color: var(--text);
 }
+
 .dl-close svg {
   width: 15px;
   height: 15px;
 }
+
 .dl-body {
   /* 内容区伸缩填满头/尾之间的全部空间：内容少时弹窗自适应高度、内容多时
      由 dl-body 统一滚动（壳不滚、子块不滚 —— 消除多层滚动条） */
@@ -293,11 +333,13 @@
   padding: 14px 18px 6px;
   overflow-y: auto;
 }
+
 .dl-desc {
   font-size: 13px;
   line-height: 1.6;
   color: var(--text-2);
 }
+
 .dl-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -307,23 +349,28 @@
   border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
 }
+
 .dl-cell {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
+
 .dl-cell span {
   font-size: 11px;
   color: var(--text-3);
 }
+
 .dl-cell b {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text);
 }
+
 .dl-sec {
   margin-top: 14px;
 }
+
 .dl-sec-t {
   font-size: 11.5px;
   font-weight: 700;
@@ -331,14 +378,17 @@
   letter-spacing: var(--ls-text);
   margin-bottom: 4px;
 }
+
 .dl-sec-b {
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--text-2);
 }
+
 .dl-sec-b + .dl-sec-b {
   margin-top: 6px;
 }
+
 /* 数字员工详情：能力白名单 chips（S27，胶囊 + 黑白灰） */
 .dl-sec-chips {
   display: flex;
@@ -346,6 +396,7 @@
   gap: 6px;
   margin-top: 2px;
 }
+
 .dl-chip {
   font-size: 11px;
   line-height: 1;
@@ -356,6 +407,7 @@
   color: var(--text-2);
   white-space: nowrap;
 }
+
 .dl-foot {
   display: flex;
   align-items: center;
@@ -363,6 +415,7 @@
   padding: 14px 18px 18px;
   border-top: 1px solid var(--line-soft);
 }
+
 .dl-install {
   margin-left: auto;
   font-size: 12.5px;
@@ -374,15 +427,18 @@
   transition: 0.15s;
   white-space: nowrap;
 }
+
 .dl-install:hover {
   opacity: 0.88;
 }
+
 .dl-installed {
   background: transparent;
   color: var(--text-2);
   border: 1px solid var(--line);
   cursor: default;
 }
+
 /* ===== 创建 / 上传表单弹层（MarketCreateDialog 底座）===== */
 .cd-panel {
   width: min(560px, 92vw);
@@ -400,18 +456,21 @@
     0 18px 44px var(--black-55);
   overflow: hidden;
 }
+
 .cd-head {
   display: flex;
   align-items: center;
   gap: 9px;
   padding: 16px 18px 4px;
 }
+
 .cd-dot {
   flex: 0 0 auto;
   width: 9px;
   height: 9px;
   border-radius: 50%;
 }
+
 .cd-title {
   flex: 1;
   min-width: 0;
@@ -419,6 +478,7 @@
   font-weight: 700;
   color: var(--text);
 }
+
 .cd-close {
   flex: 0 0 auto;
   display: inline-flex;
@@ -433,31 +493,37 @@
   color: var(--text-3);
   cursor: pointer;
 }
+
 .cd-close:hover {
   background: var(--surface-hover);
   color: var(--text);
 }
+
 .cd-close svg {
   width: 15px;
   height: 15px;
 }
+
 .cd-body {
   flex: 1 1 auto;
   min-height: 0;
   padding: 8px 18px 6px;
   overflow-y: auto;
 }
+
 .cd-error {
   padding: 8px 18px 0;
   font-size: 12px;
   color: var(--error-text);
 }
+
 /* ===== 表单字段 ===== */
 .cf-label {
   padding: 12px 0 7px;
   font-size: 12.5px;
   color: var(--text-2);
 }
+
 .cf-input {
   width: 100%;
   height: 40px;
@@ -470,17 +536,21 @@
   font-size: 13.5px;
   font-family: inherit;
 }
+
 .cf-input:focus {
   outline: none;
   border-color: var(--brand);
 }
+
 .cf-input::placeholder {
   color: var(--text-3);
 }
+
 .cf-one-row .cf-label {
   padding: 0;
   flex: none;
 }
+
 /* 可增删行（参数 / 环境变量 / Headers） */
 .cf-line {
   display: flex;
@@ -488,24 +558,29 @@
   gap: 8px;
   margin-top: 8px;
 }
+
 .cf-line > input {
   flex: 1;
   min-width: 0;
 }
+
 .cf-head .cf-label {
   padding: 0;
 }
+
 /* 安装弹窗：加宽变体（spec 输入 + 检查结果 + 日志） */
 .cd-panel--plugin {
   width: min(680px, 94vw);
   max-height: min(760px, 90vh);
 }
+
 .modal-hint {
   font-size: 11.5px;
   line-height: 1.6;
   color: var(--text-3);
   margin: 2px 0 10px;
 }
+
 /* 检查 / 结果面板（安装弹窗内） */
 .preview-box {
   margin-top: 10px;
@@ -517,6 +592,7 @@
   flex-direction: column;
   gap: 6px;
 }
+
 .preview-line {
   display: flex;
   align-items: baseline;
@@ -525,20 +601,24 @@
   line-height: 1.5;
   flex-wrap: wrap;
 }
+
 .preview-key {
   flex: 0 0 auto;
   color: var(--text-3);
   font-weight: 500;
 }
+
 .preview-val {
   color: var(--text);
   word-break: break-all;
 }
+
 .preview-sub {
   color: var(--text-3);
   font-size: 11.5px;
   margin-left: 4px;
 }
+
 /* 安装日志（等宽 + 内滚） */
 .install-log {
   margin: 4px 0 0;

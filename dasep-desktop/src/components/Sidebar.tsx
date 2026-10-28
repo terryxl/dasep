@@ -9,7 +9,6 @@ import type { ModuleNavItem } from "./moduleNav";
 /** 桌面侧栏（≥1080px 显示；collapsed=顶栏面板按钮的折叠态，display:none 由属性选择器压过媒体查询） */
 export default function Sidebar({
   onOpenChat,
-  onOpenExplorer,
   onOpenHome,
   onOpenMarket,
   moduleNav,
@@ -18,7 +17,6 @@ export default function Sidebar({
   collapsed,
 }: {
   onOpenChat: (sessionId?: string) => void;
-  onOpenExplorer: () => void;
   onOpenHome: () => void;
   onOpenMarket: () => void;
   moduleNav: ModuleNavItem[];
@@ -64,7 +62,6 @@ export default function Sidebar({
         <div className={`${shell.navCard} ${shell.grow}`}>
           <AiSidebarWorkspaces
             onOpenChat={onOpenChat}
-            onOpenExplorer={onOpenExplorer}
             onOpenHome={onOpenHome}
             currentSessionId={currentSessionId}
             onOpenNewSession={onOpenNewSession}

@@ -140,6 +140,20 @@ export function IconFolder() {
   );
 }
 
+/**
+ * 圆角窄版文件夹（近方比例、大圆角、细描边）——侧栏工作空间分组头专用。
+ *
+ * 与 IconFolder（宽版、小圆角、肚子里的 tab 拉满左侧）刻意区分：这里 tab 很短、
+ * 主体接近正方，描边更细，单独摆在文字左侧时不抢视觉（见 `.ws-head .ws-ic svg`）。
+ */
+export function IconFolderRound() {
+  return (
+    <Svg sw={1.7}>
+      <path d="M3 17.88V6.24a2.4 2.4 0 0 1 2.4-2.4h3.36a1.68 1.68 0 0 1 1.32.54l.9.9a1.68 1.68 0 0 0 1.32.48H18.6a2.4 2.4 0 0 1 2.4 2.4v9.72a2.4 2.4 0 0 1-2.4 2.4H5.4a2.4 2.4 0 0 1-2.4-2.4z" />
+    </Svg>
+  );
+}
+
 /** 关闭（✕）——弹层右上角。 */
 export function IconX() {
   return (
@@ -664,6 +678,7 @@ export const ICONS: Record<string, ReactNode> = {
   arrow: <IconArrow />,
   book: <IconBook />,
   folder: <IconFolder />,
+  folderround: <IconFolderRound />,
   folderplus: <IconFolderPlus />,
   x: <IconX />,
   check: <IconCheck />,

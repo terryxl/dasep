@@ -3,20 +3,24 @@
  *
  * 本页已按功能块拆分为独立组件（全部位于本目录，随 `React.lazy` 懒加载，用到才拉取分包）：
  *   - Sidebar            左栏（任务/员工双 tab + 员工行「…」弹层 EmployeeMenu）
- *   - ChatPanel          单聊窗口（S8 冷恢复闭环 + 附件通路）
- *   - TeamPanel          群聊窗口（TeamChat / 会议室 / 成员 / 拉人 / IM 绑定 / 删除团队；
- *                         任务板内嵌 TaskBoard）
- *   - AuditPanel         审计报告（S24 右侧区域视图）
- *   - EmployeeWizard     员工创建/编辑向导（S23）
+ *   - ChatPanel          单聊窗口（S8 冷恢复闭环 + 附件通路 + 模型调用链 tab）
+ *   - TeamPanel          群聊窗口（仅团队聊天 TeamChat；会议室/成员/IM绑定/任务板均已拆为独立页）
+ *   - AuditPanel         审计报告（右侧区域视图）
+ *   - TeamCreatePanel    创建团队（右侧独立页；复用 TeamCreateForm）
+ *   - MeetingRoomPanel   会议室（右侧独立页；顶部选团队）
+ *   - ImBindingPage      IM 绑定（右侧独立页；顶部选团队/员工）
+ *   - TaskBoardPanel     任务板（右侧独立页；顶部选团队）
+ *   - EmployeeWizard     员工创建/编辑向导（右侧独立页，非弹窗）
  *   - EmpSettingDialog   单聊工具条：运行设置弹窗（模型/权限/工作空间）
- *   - TeamCreateDialog   新建团队对话框（S9）
- *   - MsgDialog          发消息对话框（S12 mailbox 转发）
+ *   - MsgDialog          发消息对话框（mailbox 转发）
  *   - RenameDialog       重命名对话框
  *   - ImBindingDialog    员工 IM 绑定弹窗（S25）
  * 删除员工二次确认复用 dasep-component 共享的 ConfirmDialog（模块内无自研确认框）。
  *
- * 本组件只负责：数据加载（employee/list + team/list + skill/listInstalled + roster +
- * conversations，写操作成功后 reload）与各组件/弹窗的开关编排，不做任何 UI 细节。
+ * 右侧区域同一时刻只占一个视图：单聊 / 群聊 / 审计 / 新建员工 / 会议室 / IM绑定 / 任务板（互斥）。
+ *
+ * 本组件只负责：数据加载（employee/list + team/list + roster + conversations，
+ * 写操作成功后 reload）与各组件/弹窗的开关编排，不做任何 UI 细节。
  */
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { ConfirmDialog } from '@dasep-ai/component'
@@ -26,6 +30,7 @@ import {
   type EmployeeConversation,
 } from './services/employee.rpc'
 import type { EmployeeMenuAction } from './EmployeeMenu'
+import type { SideEntry } from './Sidebar'
 import { buildEmployeeTeamMap, type EmpSettingTarget } from './shared'
 import styles from './employees.module.scss'
 
@@ -34,17 +39,23 @@ const Sidebar = lazy(() => import('./Sidebar'))
 const ChatPanel = lazy(() => import('./ChatPanel'))
 const TeamPanel = lazy(() => import('./TeamPanel'))
 const AuditPanel = lazy(() => import('./AuditPanel'))
+const TeamCreatePanel = lazy(() => import('./TeamCreatePanel'))
+const MeetingRoomPanel = lazy(() => import('./MeetingRoomPanel'))
+const ImBindingPage = lazy(() => import('./ImBindingPage'))
+const TaskBoardPanel = lazy(() => import('./TaskBoardPanel'))
 const EmployeeWizard = lazy(() => import('./EmployeeWizard'))
 const EmpSettingDialog = lazy(() => import('./EmpSettingDialog'))
-const TeamCreateDialog = lazy(() => import('./TeamCreateDialog'))
 const MsgDialog = lazy(() => import('./MsgDialog'))
 const RenameDialog = lazy(() => import('./RenameDialog'))
 const ImBindingDialog = lazy(() => import('./ImBindingDialog'))
 
-/** 主区面板（单聊/群聊/审计）加载中的占位（与页面初始加载同一文案）。 */
+/** 主区面板（单聊/群聊/审计/会议室/IM绑定/任务板）加载中的占位（与页面初始加载同一文案）。 */
 function panelFallback() {
   return <div className={styles.loading}>加载中…</div>
 }
+
+/** 右侧区域独立页（左栏任务 tab 快捷入口打开：新建员工 / 创建团队 / 会议室 / IM绑定 / 任务板）。 */
+type SidePage = 'newTeam' | 'meeting' | 'im' | 'board' | 'newEmployee'
 
 export default function Employees() {
   const rpc = useEmployeeRpc()
@@ -60,8 +71,9 @@ export default function Employees() {
   const [chatFor, setChatFor] = useState<string | null>(null)
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null)
   const [auditOpen, setAuditOpen] = useState(false)
+  /** 右侧独立页（会议室 / IM绑定 / 任务板；null = 不占右侧区域）。 */
+  const [page, setPage] = useState<SidePage | null>(null)
   // 弹窗开关（全部懒加载，关闭即卸载）
-  const [teamDialogOpen, setTeamDialogOpen] = useState(false)
   const [msgDialogFor, setMsgDialogFor] = useState<string | null>(null)
   const [renameFor, setRenameFor] = useState<EmployeeDetail | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<EmployeeDetail | null>(null)
@@ -69,8 +81,7 @@ export default function Employees() {
   const [bindingEmpId, setBindingEmpId] = useState<string | null>(null)
   /** 单聊工具条：修改员工运行设置（模型 / 权限 / 工作空间）。 */
   const [empSetting, setEmpSetting] = useState<EmpSettingTarget | null>(null)
-  /** S23 向导：wizardOpen 开关 + 编辑目标（null = 新建）。 */
-  const [wizardOpen, setWizardOpen] = useState(false)
+  /** S23 向导：以右侧独立页呈现（page='newEmployee'）；wizardEdit 为编辑目标（null = 新建）。 */
   const [wizardEdit, setWizardEdit] = useState<EmployeeDetail | null>(null)
 
   /** 重载全部数据（写操作成功后调用，roster 同步刷新；聊天窗口列表一并刷新）。 */
@@ -100,6 +111,7 @@ export default function Employees() {
   const openChatPanel = (employeeId: string) => {
     setAuditOpen(false)
     setSelectedTeamId(null)
+    setPage(null)
     setChatFor(employeeId)
   }
 
@@ -107,7 +119,16 @@ export default function Employees() {
   const openTeamPanel = (teamId: string) => {
     setChatFor(null)
     setAuditOpen(false)
+    setPage(null)
     setSelectedTeamId(teamId)
+  }
+
+  /** 打开右侧独立页（会议室 / IM绑定 / 任务板）：与单聊 / 群聊 / 审计互斥。 */
+  const openPage = (next: SidePage) => {
+    setChatFor(null)
+    setSelectedTeamId(null)
+    setAuditOpen(false)
+    setPage(next)
   }
 
   /** 员工启停切换（S9：disabled 员工不再被注入/派单，chatOpen 拒绝）。 */
@@ -135,10 +156,13 @@ export default function Employees() {
     }
   }
 
-  /** 打开向导：新建（null）或编辑（预填 EmployeeDetail，含状态；设置入口复用）。 */
-  const openWizard = (emp: EmployeeDetail | null) => {
+  /** 打开向导（右侧独立页）：新建（null）或编辑（预填 EmployeeDetail；设置入口复用）。 */
+  const openNewEmployee = (emp: EmployeeDetail | null) => {
+    setChatFor(null)
+    setSelectedTeamId(null)
+    setAuditOpen(false)
+    setPage('newEmployee')
     setWizardEdit(emp)
-    setWizardOpen(true)
   }
 
   /** 弹层动作分发：重命名 / 发消息 / 禁用·启用 / 删除（确认框）/ 设置（编辑向导）。 */
@@ -147,7 +171,7 @@ export default function Employees() {
     else if (action === 'msg') setMsgDialogFor(emp.id)
     else if (action === 'toggle') void toggleEmployeeStatus(emp)
     else if (action === 'delete') setConfirmDelete(emp)
-    else if (action === 'settings') openWizard(emp)
+    else if (action === 'settings') openNewEmployee(emp)
   }
 
   // 员工 → 团队映射（展示徽章 / 向导「所属团队」用）
@@ -179,6 +203,8 @@ export default function Employees() {
 
   const selectedTeam = roster.teams.find((t) => t.id === selectedTeamId) ?? null
   const chatEmp = chatFor !== null ? (employees.find((e) => e.id === chatFor) ?? null) : null
+  /** 左栏快捷入口高亮项：右侧独立页优先，其次审计报告；单聊/群聊/空态都不高亮。 */
+  const activeEntry: SideEntry | null = page ?? (auditOpen ? 'audit' : null)
 
   return (
     <div className={styles.wrap}>
@@ -195,10 +221,14 @@ export default function Employees() {
           selectedTeamId={selectedTeamId}
           onOpenChat={openChatPanel}
           onOpenTeam={openTeamPanel}
-          onOpenAudit={() => { setChatFor(null); setSelectedTeamId(null); setAuditOpen(true) }}
-          onNewEmployee={() => openWizard(null)}
-          onNewTeam={() => setTeamDialogOpen(true)}
+          onOpenAudit={() => { setChatFor(null); setSelectedTeamId(null); setPage(null); setAuditOpen(true) }}
+          onOpenNewTeam={() => openPage('newTeam')}
+          onOpenMeeting={() => openPage('meeting')}
+          onOpenIm={() => openPage('im')}
+          onOpenTaskBoard={() => openPage('board')}
+          onOpenNewEmployee={() => openNewEmployee(null)}
           onEmpMenuAction={onEmpMenuAction}
+          activeEntry={activeEntry}
         />
       </Suspense>
 
@@ -209,15 +239,13 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* 群聊窗口（懒加载；含会议室/成员/拉人/IM 绑定/任务板/删除团队） */}
+      {/* 群聊窗口（懒加载；仅团队聊天 TeamChat） */}
       {selectedTeam !== null && (
         <Suspense fallback={panelFallback()}>
           <TeamPanel
             team={selectedTeam}
             employees={employees}
             rpc={rpc}
-            onChanged={() => void reload()}
-            onClosed={() => { setSelectedTeamId(null); void reload() }}
           />
         </Suspense>
       )}
@@ -225,7 +253,49 @@ export default function Employees() {
       {/* S24 审计报告（懒加载；右侧区域视图） */}
       {auditOpen && (
         <Suspense fallback={panelFallback()}>
-          <AuditPanel employees={employees} rpc={rpc} onClose={() => setAuditOpen(false)} />
+          <AuditPanel employees={employees} rpc={rpc} />
+        </Suspense>
+      )}
+
+      {/* 创建团队（懒加载；右侧独立页——与弹窗版共用 TeamCreateForm，不再弹窗） */}
+      {page === 'newTeam' && (
+        <Suspense fallback={panelFallback()}>
+          <TeamCreatePanel
+            employees={employees}
+            rpc={rpc}
+            onCreated={() => { setPage(null); void reload() }}
+          />
+        </Suspense>
+      )}
+
+      {/* 会议室（懒加载；右侧独立页——顶部选团队后查看/发起会议，不必先开群聊页） */}
+      {page === 'meeting' && (
+        <Suspense fallback={panelFallback()}>
+          <MeetingRoomPanel teams={teams} rpc={rpc} />
+        </Suspense>
+      )}
+
+      {/* IM 绑定（懒加载；右侧独立页——顶部选团队/员工后管绑定） */}
+      {page === 'im' && (
+        <Suspense fallback={panelFallback()}>
+          <ImBindingPage
+            teams={teams}
+            employees={employees}
+            rpc={rpc}
+            onClose={() => setPage(null)}
+          />
+        </Suspense>
+      )}
+
+      {/* 任务板（懒加载；右侧独立页——顶部选团队后管任务） */}
+      {page === 'board' && (
+        <Suspense fallback={panelFallback()}>
+          <TaskBoardPanel
+            teams={teams}
+            employees={employees}
+            rpc={rpc}
+            onClose={() => setPage(null)}
+          />
         </Suspense>
       )}
 
@@ -253,31 +323,18 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* S23 团队构建器：员工创建/编辑向导（懒加载；保存后 reload，试聊则立即开单聊） */}
-      {wizardOpen && (
+      {/* S23 团队构建器：员工创建/编辑向导（右侧独立页；保存后 reload，试聊则立即开单聊） */}
+      {page === 'newEmployee' && (
         <Suspense fallback={null}>
           <EmployeeWizard
             editEmp={wizardEdit}
             rpc={rpc}
-            onClose={() => setWizardOpen(false)}
             onSaved={(emp, tryChat) => {
-              setWizardOpen(false)
+              setPage(null)
               void reload()
               // 试聊：立即打开该员工单聊（chatOpen 幂等新建会话 → 装配 persona/能力）
               if (tryChat) openChatPanel(emp.id)
             }}
-          />
-        </Suspense>
-      )}
-
-      {/* 新建团队对话框（S9，懒加载） */}
-      {teamDialogOpen && (
-        <Suspense fallback={null}>
-          <TeamCreateDialog
-            employees={employees}
-            rpc={rpc}
-            onClose={() => setTeamDialogOpen(false)}
-            onCreated={() => { setTeamDialogOpen(false); void reload() }}
           />
         </Suspense>
       )}

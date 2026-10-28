@@ -17,10 +17,9 @@ const AUDIT_ACTIONS = [
   'meeting/round', 'meeting/close', 'interrupt', 'resume', 'approval/respond',
 ] as const
 
-export default function AuditPanel({ employees, rpc, onClose }: {
+export default function AuditPanel({ employees, rpc }: {
   employees: EmployeeDetail[]
   rpc: EmployeeRpc
-  onClose: () => void
 }) {
   const [auditRows, setAuditRows] = useState<AuditRecordWire[] | null>(null)
   const [auditEmp, setAuditEmp] = useState('') // 空 = 全部员工（真人动作含 user:local）
@@ -59,14 +58,6 @@ export default function AuditPanel({ employees, rpc, onClose }: {
       <div className={styles.chatHead}>
         <span className={styles.chatAvatar} aria-hidden="true">📋</span>
         <span className={styles.chatTitle}>审计报告</span>
-        <button
-          className={styles.chatClose}
-          type="button"
-          aria-label="关闭审计报告"
-          onClick={onClose}
-        >
-          ×
-        </button>
       </div>
       <div className={styles.chatSession}>
         <span className={styles.chatHint}>员工动作双记 employeeId + 发起人 userId · 只记元信息</span>
