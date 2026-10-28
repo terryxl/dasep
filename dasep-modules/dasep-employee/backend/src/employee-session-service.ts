@@ -5,8 +5,9 @@
  *   openChat(employeeId)：员工须存在且 active；
  *     1) 幂等取该员工 chat 维度 active 会话（dasep_employee_session）→ 存在则**原样复用**
  *        （可继续：DSH 会话持久化，同一 sessionId 继续对话；冷恢复 S8 天然满足）；
- *     2) 无 → 调 DSH 进程内 SessionService（窄化 `ctx.sessions`，同 automation 访问
- *        `ctx.llm` 的纪律）create 新会话 → 成功后才写映射（先建后记，绝不记悬空 id）。
+ *     2) 无 → 调 DSH 进程内 sessionController（Host API 服务，命名空间 `session`：create /
+ *        prompt / selectModel，同 automation 访问 `ctx.llm` 的纪律）create 新会话 →
+ *        成功后才写映射（先建后记，绝不记悬空 id）。
  *
  * 装配边界（模块不变量）：本服务只负责**建会话 + 映射 + 发消息**；persona / 能力白名单注入
  * 归 S7 的 host 插件 dasep-employee-assembly（assemble 追加 persona 段 + restrict 白名单外工具），
@@ -49,7 +50,17 @@ export function normalizeAttachments(value: unknown): readonly DshPromptContentP
   return out
 }
 
-/** DSH 进程内 `sessions` 服务的窄接口（只声明本服务用到的面；运行时同源，见 dasep-session-delete 的 ctx.sessions.list()）。 */
+/**
+ * DSH 进程内 **`sessionController`** 服务的窄接口（只声明本服务用到的面）。
+ *
+ * 它由 vendor `@deepseek-ai/dsh-api-session-controller` 提供：
+ * `super(ctx, 'sessionController', { namespace: 'session' })`，以 `@Remote('create' | 'prompt' | 'selectModel')`
+ * 暴露 Host API，形状对齐 `session/create`、`session/prompt`、`session/selectModel` 三个 RPC 端点。
+ *
+ * ⚠️ **不要**误用 `ctx.sessions`——那是 core 的 `SessionStore`（`create(id?, options?)` 同步返回
+ * `Session` 实例）。把 `create({})` 的请求对象当会话 id 传进去会直接炸 session header 校验
+ * （`session header id "[object Object]" does not match session id "[object Object]"`）。
+ */
 export interface SessionsServiceNarrow {
     /**
      * 创建会话。契约对齐 DSH 官方 session/create 端点（vendor session-controller）：
@@ -64,8 +75,10 @@ export interface SessionsServiceNarrow {
     /**
      * 向已建会话提交提示词（chat/send）。契约对齐 DSH 官方 session/prompt 端点：
      * requestId 由调用方铸造（幂等标识）；mode=steer = 直接投喂一条用户消息。
+     * `signal` 与 RPC 层一致（controller 实现里首行即 `signal.throwIfAborted()`，
+     * 进程内直调必须显式给一个未中止的 signal）。
      */
-    prompt?(request: DshPromptRequest): Promise<{ accepted: true }>
+    prompt?(request: DshPromptRequest, signal: AbortSignal): Promise<{ accepted: true }>
     /**
      * 为会话安装模型选择（S18b）。契约对齐 DSH 官方 session/selectModel：
      * Session-local（只影响该会话下一次请求）；DSH 会顺带把选择持久化为新全局默认
@@ -74,13 +87,19 @@ export interface SessionsServiceNarrow {
     selectModel?(request: { sessionId: string; provider: string; model: string }): Promise<{ selected: { provider: string; model: string } }>
 }
 
-/** DSH 会话服务取用器：ctx 是完整 cordis 上下文（模块装配器透传），服务缺失返回 undefined。 */
+/**
+ * DSH 会话服务取用器：ctx 是完整 cordis 上下文（模块装配器透传），服务缺失返回 undefined。
+ *
+ * 取的是 `ctx.sessionController`（Host API，#session 命名空间），**不是** `ctx.sessions`
+ * （core SessionStore，签名与返回都不同，见上）。模块未被 `inject` 声明也不影响读取——
+ * cordis 的 service 读访问不受 inject 约束；inject 只决定 fiber 就绪时机。
+ */
 export function getSessionsService(ctx: unknown): SessionsServiceNarrow | undefined {
-    const c = ctx as { sessions?: unknown }
-    const sessions = c.sessions as SessionsServiceNarrow | undefined
-    if (sessions === undefined) return undefined
+    const c = ctx as { sessionController?: unknown }
+    const service = c.sessionController as SessionsServiceNarrow | undefined
+    if (service === undefined) return undefined
     // 运行时防御：create 必须可调用，否则按未装配处理（避免签名漂移静默炸）。
-    return typeof (sessions as { create?: unknown }).create === 'function' ? sessions : undefined
+    return typeof (service as { create?: unknown }).create === 'function' ? service : undefined
 }
 
 /** chat/open 返回值（wire 形状）。 */
@@ -95,7 +114,7 @@ export interface EmployeeChatOpenResult {
     existing: boolean
 }
 
-/** 会话装配服务（注入员工/会话 store + DSH sessions 窄服务）。 */
+/** 会话装配服务（注入员工/会话 store + DSH sessionController 窄服务）。 */
 export interface EmployeeSessionService {
     openChat(employeeId: string): Promise<EmployeeChatOpenResult>
     getChat(employeeId: string): Promise<EmployeeChatOpenResult | undefined>
@@ -126,8 +145,12 @@ export function createEmployeeSessionService(deps: {
         get(id: string): Promise<EmployeeDetail | undefined>
     }
     sessions: IEmployeeSessionStore
-    /** DSH 会话服务（可能未装配 → openChat 报「会话服务未装配」） */
-    dshSessions: SessionsServiceNarrow | undefined
+    /**
+     * DSH sessionController 窄服务取用器（惰性）。
+     * DSH 服务可能「晚到」（装配了 entry ≠ apply 时就绪），故此处存 getter、调用时才解析；
+     * 未装配 → undefined，openChat 报「会话服务未装配」。
+     */
+    getDshSessions: () => SessionsServiceNarrow | undefined
 }): EmployeeSessionService {
     function toResult(s: EmployeeSession, existing: boolean): EmployeeChatOpenResult {
         return {
@@ -153,10 +176,11 @@ export function createEmployeeSessionService(deps: {
         const employee = await requireActiveEmployee(employeeId)
         const existing = await deps.sessions.getActive(employeeId, 'chat')
         if (existing !== undefined) return toResult(existing, true)
-        if (deps.dshSessions === undefined) {
-            throw new Error('DSH 会话服务未装配（ctx.sessions 缺失），无法为员工建立会话')
+        const dsh = deps.getDshSessions()
+        if (dsh === undefined) {
+            throw new Error('DSH 会话服务未装配（ctx.sessionController 缺失），无法为员工建立会话')
         }
-        const created = await deps.dshSessions.create({})
+        const created = await dsh.create({})
         if (typeof created.sessionId !== 'string' || created.sessionId === '') {
             throw new Error(`DSH 会话创建失败（返回无 sessionId）: ${JSON.stringify(created)}`)
         }
@@ -181,12 +205,13 @@ export function createEmployeeSessionService(deps: {
         }
         const provider = ref.slice(0, sep)
         const model = ref.slice(sep + 1)
-        if (deps.dshSessions === undefined || typeof deps.dshSessions.selectModel !== 'function') {
+        const dsh = deps.getDshSessions()
+        if (dsh === undefined || typeof dsh.selectModel !== 'function') {
             log().warn('DSH 会话服务未装配 session/selectModel，员工模型装配跳过（会话用默认模型）', { sessionId })
             return
         }
         try {
-            await deps.dshSessions.selectModel({ sessionId, provider, model })
+            await dsh.selectModel({ sessionId, provider, model })
         } catch (err) {
             log().warn('员工模型装配失败（会话继续用默认模型）', {
                 sessionId,
@@ -241,19 +266,22 @@ export function createEmployeeSessionService(deps: {
             if (text === '' && parts.length === 0) throw new Error('消息不能为空')
             // 幂等 open：无会话先建（先建后记；员工须 active——openChatImpl 内已校验）。
             const opened = await openChatImpl(employeeId)
-            if (deps.dshSessions === undefined || typeof deps.dshSessions.prompt !== 'function') {
-                throw new Error('DSH 会话服务未装配（ctx.sessions.prompt 缺失），无法发送消息')
+            const dsh = deps.getDshSessions()
+            if (dsh === undefined || typeof dsh.prompt !== 'function') {
+                throw new Error('DSH 会话服务未装配（sessionController.prompt 缺失），无法发送消息')
             }
             // 正文 + 附件片一起提交：附件先经 DSH 上传端点拿 receiptId（见前端
             // useChatAttachments#serialize），这里只做引用，不搬运字节。
             const content: DshPromptContentPart[] = text === '' ? [...parts] : [{ type: 'text', text }, ...parts]
             const requestId = `employee-chat-${randomUUID()}`
-            const accepted = await deps.dshSessions.prompt({
+            // session/prompt 的 controller 实现首行即 signal.throwIfAborted()，
+            // 进程内直调必须给一个未中止的 signal（RPC 层由传输层注入）。
+            const accepted = await dsh.prompt({
                 requestId,
                 sessionId: opened.sessionId,
                 mode: 'steer',
                 content,
-            })
+            }, new AbortController().signal)
             if (!accepted.accepted) throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
             return { accepted: true, employeeId, sessionId: opened.sessionId }
         },

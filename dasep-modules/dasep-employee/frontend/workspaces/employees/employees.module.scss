@@ -146,11 +146,14 @@
   gap: 2px;
 }
 
+/* 员工行：两列网格 —— 左列头像纵跨两行，右列上「名字」下「团队/状态」 */
 .empRow {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 9px;
+  row-gap: 1px;
+  align-items: center;
   padding: 7px 8px;
   border-radius: 8px;
   cursor: pointer;
@@ -168,19 +171,34 @@
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
 }
 
+/* 头像：与市场「数字员工」卡片同源，占满两行高度 */
 .empAvatar {
-  flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
-  border-radius: 8px;
+  grid-row: span 2;
+  align-self: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   background: var(--brand-14);
   color: var(--brand);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 13px;
+  flex: 0 0 auto;
+  overflow: hidden;
+}
+
+/* 命中内置模板（渐变底）时，图标转白，与市场卡片观感一致 */
+.empAvatarSolid {
+  color: var(--on-accent);
+}
+
+.empAvatar svg {
+  width: 19px;
+  height: 19px;
 }
 
 .empName {
@@ -220,11 +238,12 @@
   height: 13px;
 }
 
+/* 第二行：头像已占左列，此处不再缩进（min-width:0 保证团队名 ellipsis） */
 .empRow2 {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding-left: 31px;
+  min-width: 0;
 }
 
 .empTeam {
@@ -581,7 +600,7 @@
   border-left: 1px solid var(--line-soft);
   // 底部 24px（原 12px × 2）：输入框下边框与系统底边拉开一档。
   // 中间 .chatMsgList 是 flex:1 + min-height:0，多出来的 12px 由它让出，输入框自然上移、板面不溢出。
-  padding: 12px 14px 24px;
+  padding: 8px 0px 24px 0px;
   gap: 8px;
   overflow-y: auto;
 }
@@ -591,6 +610,8 @@
   align-items: center;
   gap: 8px;
   flex: none;
+  border-bottom: solid 1px #333;
+  padding: 0px 8px 8px 8px;
 }
 
 /* 微信式头部头像 */
@@ -723,6 +744,7 @@
   // 横条贴齐输入盒：左右同宽（--chat-pad 归零）/ 底边贴上沿（--composer-pt 归零）
   --chat-pad: 0px;
   --composer-pt: 0px;
+  padding: 0px 10px;
 }
 
 .chatComposer {
@@ -1255,8 +1277,8 @@
 /* 员工创建/编辑向导：加宽加大 + 固定高度（区别于通用弹窗） */
 .dialogWizard {
   @extend .dialog;
-  width: min(680px, 94vw);
-  height: min(720px, 88vh);
+  width: min(780px, 94vw);
+  height: min(690px, 88vh);
   max-height: none;
 }
 

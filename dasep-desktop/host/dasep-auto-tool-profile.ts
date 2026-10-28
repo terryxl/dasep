@@ -57,8 +57,10 @@ import {
 } from './dasep-capability.ts'
 import { selectToolProfile, toolsToHide, LIGHT_PROFILE, STRONG_PROFILE, type ToolProfileId } from '../src/lib/tool-profile.ts'
 import { readDesktopConfig, resolveDesktopConfigPath } from '@dasep-ai/storage'
-// 哨兵 / banner 文案 / 阈值：host 与前端唯一真源见 src/lib/toolNotFound.ts（避免两端各写一份漂移）。
-import { NOT_FOUND_SENTINEL, USER_BANNER_TEXT, MAX_CONSECUTIVE_NOT_FOUND } from '../src/lib/toolNotFound.ts'
+// 哨兵 / banner 文案 / 阈值：host 与前端唯一真源 → **dasep-component** `src/chat-view/lib/toolNotFound.ts`
+// （2026-10-28 重构从 `dasep-desktop/src/lib/` 搬过去，避免两端各写一份漂移）。
+// 跨包相对路径的原因同 host/dasep-tools.ts：component 未列为 dasep-desktop 依赖，DSH 以 file:// 直读源码。
+import { NOT_FOUND_SENTINEL, USER_BANNER_TEXT, MAX_CONSECUTIVE_NOT_FOUND } from '../../dasep-component/src/chat-view/lib/toolNotFound.ts'
 
 export const name = 'dasep-auto-tool-profile'
 
@@ -72,7 +74,7 @@ export {
   NOT_FOUND_SENTINEL,
   USER_BANNER_TEXT,
   MAX_CONSECUTIVE_NOT_FOUND,
-} from '../src/lib/toolNotFound.ts'
+} from '../../dasep-component/src/chat-view/lib/toolNotFound.ts'
 
 /**
  * 生效档 = 任务复杂度两档（light / strong）+ **仅聊天**（chat，零工具）。

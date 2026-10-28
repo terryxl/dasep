@@ -94,6 +94,10 @@ export interface InstalledSkillWire {
   name: string
   description: string
   whenToUse: string | null
+  /** 是否允许模型自主派发；false = 仅人工在「/」引用（聊天弹出层同款「仅人工」标记）。 */
+  modelInvocable: boolean
+  /** 来源：bundled / official / team / community / user（内置技能标「内置」）。 */
+  source: string | null
 }
 
 /** 聊天窗口聚合项（对齐 backend EmployeeConversation；左侧「任务」tab 数据源）。 */

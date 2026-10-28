@@ -182,6 +182,10 @@ export interface InstalledSkillWire {
   name: string
   description: string
   whenToUse: string | null
+  /** 是否允许模型自主派发；false = 仅人工在「/」引用（与聊天弹出层同款「仅人工」标记）。 */
+  modelInvocable: boolean
+  /** 来源：bundled / official / team / community / user（内置技能标「内置」）。 */
+  source: string | null
 }
 
 /** 聊天窗口聚合项（左侧「任务」tab 数据源；kind=chat 单聊 / team 团队聊天室）。 */
@@ -273,9 +277,15 @@ export function employeeChannelMethods(
     },
     'employee/skillListInstalled': async (): Promise<InstalledSkillWire[]> => {
       const skills = await skillStore.list()
-      return skills
-        .filter((s) => s.enabled)
-        .map((s) => ({ name: s.name, description: s.description, whenToUse: s.whenToUse ?? null }))
+      // 返回全部已登记技能（不再按 enabled 过滤），与聊天输入框「/」弹出层口径对齐：
+      // 员工向导里应能看到并可勾选所有技能；引用时的硬拒（enabled=0 视为缺失）由装配层负责。
+      return skills.map((s) => ({
+        name: s.name,
+        description: s.description,
+        whenToUse: s.whenToUse ?? null,
+        modelInvocable: s.invocation?.modelInvocable !== false,
+        source: s.source,
+      }))
     },
     // ---------- S9 roster 投影（Lead/teammate/human + 名字占用；roster 视图数据源） ----------
     'employee/roster': async (): Promise<RosterProjection> => {

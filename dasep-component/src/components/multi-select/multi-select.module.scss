@@ -107,6 +107,15 @@
   transition: 0.12s;
 }
 
+/* 行主体：名称 + 第二行说明（中文描述），与聊天 / 弹出层一致的「名称·说明」两行布局 */
+.rowMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .row:hover {
   background: var(--card-2);
   color: var(--text-strong);
@@ -136,11 +145,21 @@
 }
 
 .rowLabel {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 第二行中文描述：弱提示、最多两行截断 */
+.rowDesc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-3);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .rowHint {
@@ -159,46 +178,34 @@
   color: var(--text-3);
 }
 
-/* 自定义新增行 */
-.custom {
-  display: flex;
-  gap: 6px;
-  padding: 6px 6px 4px;
-  border-top: 1px solid var(--white-12);
-  margin-top: 4px;
+/* 面板顶部搜索框：sticky 吸顶，输入即过滤（名称 + 说明），不带按钮 */
+
+.search {
+  position: sticky;
+  /* 抵消 .panel 的 5px padding，滚动时真正贴住面板上沿、不露行残影 */
+  top: -5px;
+  z-index: 1;
+  padding: 0 0 6px;
+  background: var(--work-bg);
 }
 
-.customInput {
-  flex: 1;
-  min-width: 0;
+.searchInput {
   box-sizing: border-box;
+  width: 100%;
   border: 1px solid var(--line);
   border-radius: 7px;
-  padding: 5px 8px;
+  padding: 6px 9px;
   font-size: 12px;
   font-family: inherit;
   color: var(--text);
   background: var(--strip-bg);
 }
 
-.customInput:focus {
+.searchInput::placeholder {
+  color: var(--text-3);
+}
+
+.searchInput:focus {
   outline: none;
   border-color: var(--brand);
-}
-
-.customAdd {
-  flex: none;
-  border: 1px solid var(--brand);
-  border-radius: 7px;
-  padding: 5px 12px;
-  font-size: 12px;
-  font-family: inherit;
-  color: var(--on-accent);
-  background: var(--brand-grad);
-  cursor: pointer;
-}
-
-.customAdd:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }

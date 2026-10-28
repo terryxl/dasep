@@ -159,7 +159,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   const sessionService = createEmployeeSessionService({
     employees: employeeStore,
     sessions: sessionStore,
-    dshSessions: getSessionsService(ctx),
+    getDshSessions: () => getSessionsService(ctx),
   })
   // S12 员工间消息：mailbox 转发路由（enqueue 落盘 + 投递进员工会话 + 崩溃恢复）。
   const mailboxService = createEmployeeMailboxService({
@@ -329,7 +329,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     })()
   }, 2000)
   log().info('Lead 意图消费者已启动（2s 轮询，聊天室无 @ 消息 → Lead 分析 → 指派/讨论）', { where: `${WHERE.file}#apply()` })
-  log().debug(`数字员工库就绪：${dbPath}（${employeeCreated ? '已建表' : '表已存在，跳过'}）；RPC channel=${EMPLOYEE_CHANNEL}；员工会话装配 ${getSessionsService(ctx) === undefined ? '未发现 DSH sessions 服务（chat/open 将报错）' : '就绪'}`, {
+  log().debug(`数字员工库就绪：${dbPath}（${employeeCreated ? '已建表' : '表已存在，跳过'}）；RPC channel=${EMPLOYEE_CHANNEL}；员工会话装配 ${getSessionsService(ctx) === undefined ? 'apply 时未探测到 ctx.sessionController（惰性，openChat 调用时才解析，若终未装配则报错）' : 'apply 时已就绪'}`, {
     where: `${WHERE.file}#apply()`,
     dbPath,
     employeeCreated,

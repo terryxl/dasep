@@ -50,9 +50,9 @@ export function useAnchoredPopup(
   open: boolean,
   anchorRef: RefObject<HTMLElement | null>,
   onClose: () => void,
-  opts: { dir?: PopupDir; align?: PopupAlign } = {},
+  opts: { dir?: PopupDir; align?: PopupAlign; matchAnchorWidth?: boolean } = {},
 ) {
-  const { dir = "up", align = "right" } = opts;
+  const { dir = "up", align = "right", matchAnchorWidth = false } = opts;
   const popupRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
 
@@ -98,11 +98,21 @@ export function useAnchoredPopup(
     };
   }, [open, anchorRef, onClose]);
 
+  // 面板宽度对齐触发器（matchAnchorWidth）：下拉层与下拉框同宽。
+  // 用触发器实时宽度给面板定宽，并覆盖 .panel 的 min/max-width，保证精确一致。
+  const anchorEl = anchorRef.current;
+  const matchW =
+    matchAnchorWidth && anchorEl && anchorEl.offsetWidth > 0
+      ? anchorEl.offsetWidth
+      : undefined;
   const popupStyle: CSSProperties = {
     position: "fixed",
     top: pos ? pos.top : 0,
     left: pos ? pos.left : 0,
     visibility: pos ? "visible" : "hidden",
+    ...(matchW !== undefined
+      ? { width: matchW, minWidth: matchW, maxWidth: matchW }
+      : {}),
   };
 
   return { popupRef, popupStyle };

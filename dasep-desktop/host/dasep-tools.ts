@@ -29,7 +29,12 @@
 
 import { createDasepToolsController } from '@dasep-ai/core'
 import { DASEP_TOOLS_CHANNEL, getDefaultLogger, logCatch, type DasepCommandService, type DshToolsRequestEnvelope, type DshToolsResponseEnvelope } from '@dasep-ai/common'
-import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from '../src/services/stat-local-file.ts'
+// ★ 这份契约的真源已随 17:14 那次重构搬到 **dasep-component**（`src/chat-view/services/`），
+//   本文件（Node 侧）跨包相对引过去 —— 保证前后端同一个方法 key 与类型，不再各写一份。
+//   为什么用相对路径而不是包名：`@dasep-ai/component` 未列为 dasep-desktop 的依赖（node_modules
+//   里没有软链），而 DSH 以 file:// 直读源码，包内 `../src/...` 与跨包 `../../dasep-component/...`
+//   同样可解析（同 host/dasep-auto-tool-profile.ts 的写法）。
+import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from '../../dasep-component/src/chat-view/services/stat-local-file.ts'
 import { stat } from 'node:fs/promises'
 import { getApprovalTaskStore } from './dasep-approval-store.ts'
 

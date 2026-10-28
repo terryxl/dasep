@@ -1,7 +1,7 @@
 /**
  * 员工会话装配服务测试（S6）：openChat 幂等可继续语义 + DSH 服务缺失降级。
  *
- * employees 与 sessions 都用**真 DAO**（临时库，FK 约束真实生效）；dshSessions 用 mock
+ * employees 与 sessions 都用**真 DAO**（临时库，FK 约束真实生效）；getDshSessions（惰性 getter）用 mock
  * （记录 create 调用次数）。import 指向 backend 源码（Node 22 strip-types；
  * employee-session-service.ts 只 import 类型，运行时零依赖）。
  * 跑法：`node --test dasep-desktop/tests/employee-session-service.test.ts`（需先 build:storage）
@@ -77,7 +77,7 @@ test('openChat：员工不存在 / 已停用 → 拒绝，不建会话', async (
     const service = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: makeDshSessions(['session-a']),
+      getDshSessions: () => makeDshSessions(['session-a']),
     })
     await assert.rejects(service.openChat('nobody'), /员工不存在: nobody/)
     // 停用：单独建一个 disabled 员工
@@ -86,7 +86,7 @@ test('openChat：员工不存在 / 已停用 → 拒绝，不建会话', async (
     const disabledService = createEmployeeSessionService({
       employees: d2.employeeStore,
       sessions: disabledStore,
-      dshSessions: makeDshSessions(['session-b']),
+      getDshSessions: () => makeDshSessions(['session-b']),
     })
     await assert.rejects(disabledService.openChat('44444444-4444-4444-8444-444444444444'), /员工已停用/)
     assert.equal((await sessionStore.listByEmployee('44444444-4444-4444-8444-444444444444')).length, 0)
@@ -104,7 +104,7 @@ test('openChat：DSH 会话服务未装配 → 明确报错且不写映射', asy
     const service = createEmployeeSessionService({
       employees: { get: async (id: string) => ({ id, name: 'E1', status: 'active' as const, capabilityAllowlist: [] as string[], skills: [] as string[] }) },
       sessions: sessionStore,
-      dshSessions: undefined,
+      getDshSessions: () => undefined,
     })
     await assert.rejects(service.openChat('44444444-4444-4444-8444-444444444444'), /DSH 会话服务未装配/)
     assert.equal((await sessionStore.listByEmployee('44444444-4444-4444-8444-444444444444')).length, 0)
@@ -121,7 +121,7 @@ test('openChat：首次新建 existing=false；再开幂等复用 existing=true�
     const service = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: dsh,
+      getDshSessions: () => dsh,
     })
     const first = await service.openChat('44444444-4444-4444-8444-444444444444')
     assert.equal(first.existing, false)
@@ -149,7 +149,7 @@ test('openChat：close 后再开 → 新建新会话（换会话显式两步）'
     const service = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: dsh,
+      getDshSessions: () => dsh,
     })
     await service.openChat('44444444-4444-4444-8444-444444444444')
     const closed = await service.closeChat('44444444-4444-4444-8444-444444444444')
@@ -172,7 +172,7 @@ test('getChat：无会话返回 undefined', async () => {
     const service = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: makeDshSessions([]),
+      getDshSessions: () => makeDshSessions([]),
     })
     assert.equal(await service.getChat('44444444-4444-4444-8444-444444444444'), undefined)
   } finally {
@@ -190,7 +190,7 @@ test('sendChat：无会话先自动建会话，prompt 参数正确（requestId/m
     const service = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: dsh,
+      getDshSessions: () => dsh,
     })
     const out = await service.sendChat('44444444-4444-4444-8444-444444444444', '帮我整理今天的推广数据')
     assert.equal(out.accepted, true)
@@ -217,7 +217,7 @@ test('sendChat：已有 active 会话 → 复用（不再 create），消息投�
     const service = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: dsh,
+      getDshSessions: () => dsh,
     })
     await service.sendChat('44444444-4444-4444-8444-444444444444', '第一条')
     const second = await service.sendChat('44444444-4444-4444-8444-444444444444', '第二条')
@@ -238,7 +238,7 @@ test('sendChat：员工停用 → 拒绝且不发消息', async () => {
     const service = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: dsh,
+      getDshSessions: () => dsh,
     })
     await assert.rejects(service.sendChat('44444444-4444-4444-8444-444444444444', '你好'), /员工已停用/)
     assert.equal(dsh.prompts.length, 0)
@@ -255,7 +255,7 @@ test('sendChat：空白消息拒绝；prompt 面缺失报「未装配」；DSH �
     const service = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: dsh,
+      getDshSessions: () => dsh,
     })
     await assert.rejects(service.sendChat('44444444-4444-4444-8444-444444444444', '   '), /消息不能为空/)
 
@@ -264,7 +264,7 @@ test('sendChat：空白消息拒绝；prompt 面缺失报「未装配」；DSH �
     const svcNoPrompt = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: noPrompt,
+      getDshSessions: () => noPrompt,
     })
     await assert.rejects(svcNoPrompt.sendChat('44444444-4444-4444-8444-444444444444', '你好'), /DSH 会话服务未装配.*prompt/)
 
@@ -273,7 +273,7 @@ test('sendChat：空白消息拒绝；prompt 面缺失报「未装配」；DSH �
     const svcReject = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: dshReject,
+      getDshSessions: () => dshReject,
     })
     await assert.rejects(svcReject.sendChat('44444444-4444-4444-8444-444444444444', '你好'), /拒绝受理/)
   } finally {
@@ -292,7 +292,7 @@ test('冷恢复：DSH 重启（同一库新 service 实例）→ chat/open 复�
     const svc1 = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: dsh1,
+      getDshSessions: () => dsh1,
     })
     const first = await svc1.openChat('44444444-4444-4444-8444-444444444444')
     assert.equal(first.sessionId, 'session-persist')
@@ -302,7 +302,7 @@ test('冷恢复：DSH 重启（同一库新 service 实例）→ chat/open 复�
     const svc2 = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: dsh2,
+      getDshSessions: () => dsh2,
     })
     const recovered = await svc2.openChat('44444444-4444-4444-8444-444444444444')
     // 复用旧映射（DSH 会话持久化在磁盘，重启后同一 sessionId 仍可继续）
@@ -323,7 +323,7 @@ test('冷恢复：映射会话已失效（DSH prompt 失败）→ 错误透传�
     const svc1 = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: dsh1,
+      getDshSessions: () => dsh1,
     })
     await svc1.openChat('44444444-4444-4444-8444-444444444444')
 
@@ -333,7 +333,7 @@ test('冷恢复：映射会话已失效（DSH prompt 失败）→ 错误透传�
     const svc2 = createEmployeeSessionService({
       employees: employeeStore,
       sessions: sessionStore,
-      dshSessions: dsh2,
+      getDshSessions: () => dsh2,
     })
     await assert.rejects(svc2.sendChat('44444444-4444-4444-8444-444444444444', '还在吗'), /session not found/)
     // 不自动 close / 不自动重建：消息不重发；映射仍 active，由前端引导「重建会话」（close→open）
@@ -364,7 +364,7 @@ test('S12 mailboxSend：员工 A → 员工 B 经 mailbox 投递进 B 的会话'
   ])
   try {
     const dsh = makeDshSessions(['session-b1'])
-    const sessions = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, dshSessions: dsh })
+    const sessions = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, getDshSessions: () => dsh })
     const mailbox = createMailboxStore(db)
     const service = createEmployeeMailboxService({ mailbox, employees: employeeStore, sessions })
 
@@ -394,7 +394,7 @@ test('S12 mailboxSend：from===to / 收件停用 / 发件不存在 → 拒绝且
     { id: '66666666-6666-4666-8666-666666666666', name: '停用员工', status: 'disabled' },
   ])
   try {
-    const sessions = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, dshSessions: makeDshSessions([]) })
+    const sessions = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, getDshSessions: () => makeDshSessions([]) })
     const mailbox = createMailboxStore(db)
     const service = createEmployeeMailboxService({ mailbox, employees: employeeStore, sessions })
 
@@ -415,7 +415,7 @@ test('S12 崩溃恢复：DSH 未装配时入队留 queued，重启后 recoverPen
   ])
   try {
     // 第一次运行：DSH 未装配（模拟不可达）→ enqueue 成功但投递失败，留 queued（不丢）
-    const sessionsA = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, dshSessions: undefined })
+    const sessionsA = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, getDshSessions: () => undefined })
     const mailboxA = createMailboxStore(db)
     const svcA = createEmployeeMailboxService({ mailbox: mailboxA, employees: employeeStore, sessions: sessionsA })
     const out = await svcA.send('99999999-9999-4999-8999-999999999999', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '重启后要送达的消息')
@@ -425,7 +425,7 @@ test('S12 崩溃恢复：DSH 未装配时入队留 queued，重启后 recoverPen
 
     // 第二次运行（模拟重启，同库新 service）：DSH 已装配 → recoverPending 重投并标记
     const dsh = makeDshSessions(['session-b2'])
-    const sessionsB = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, dshSessions: dsh })
+    const sessionsB = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, getDshSessions: () => dsh })
     const mailboxB = createMailboxStore(db)
     const svcB = createEmployeeMailboxService({ mailbox: mailboxB, employees: employeeStore, sessions: sessionsB })
     const recovered = await svcB.recoverPending()
@@ -450,7 +450,7 @@ test('S15b dispatchTask：任务派发经 mailbox kind=task 投递进收件员�
   ])
   try {
     const dsh = makeDshSessions(['session-b1'])
-    const sessions = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, dshSessions: dsh })
+    const sessions = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, getDshSessions: () => dsh })
     const mailbox = createMailboxStore(db)
     const service = createEmployeeMailboxService({ mailbox, employees: employeeStore, sessions })
 
@@ -484,7 +484,7 @@ test('S15b dispatchTask：DSH 未装配 → 留 queued 不丢（崩溃恢复候�
     { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'B员工' },
   ])
   try {
-    const sessions = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, dshSessions: undefined })
+    const sessions = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, getDshSessions: () => undefined })
     const mailbox = createMailboxStore(db)
     const service = createEmployeeMailboxService({ mailbox, employees: employeeStore, sessions })
 
@@ -519,7 +519,7 @@ test('S18b openChat：员工显式模型 → 新建会话后 selectModel 装配�
     await employeeStore.upsert({ id: 'bbbb2222-2222-4222-8222-222222222222', name: '默认员工', capabilityAllowlist: [] })
 
     const dsh = makeDshSessions(['session-m1', 'session-m2'])
-    const service = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, dshSessions: dsh })
+    const service = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, getDshSessions: () => dsh })
 
     // 显式模型 → 新建后 selectModel 装配
     const opened = await service.openChat('aaaa1111-1111-4111-8111-111111111111')
@@ -551,7 +551,7 @@ test('S18b openChat：selectModel 缺失或拒绝 → warn 降级，会话照常
     // selectModel 缺失（老 DSH 无该方法）→ 会话仍建（selectModel 是可选面）
     const dshNoSelect = makeDshSessions(['session-n1'])
     delete (dshNoSelect as { selectModel?: unknown }).selectModel
-    const svc1 = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, dshSessions: dshNoSelect })
+    const svc1 = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, getDshSessions: () => dshNoSelect })
     const ok1 = await svc1.openChat('aaaa1111-1111-4111-8111-111111111111')
     assert.equal(ok1.existing, false)
     assert.equal(ok1.sessionId, 'session-n1')
@@ -562,7 +562,7 @@ test('S18b openChat：selectModel 缺失或拒绝 → warn 降级，会话照常
       undefined,
       async () => { throw new Error('model unavailable') },
     )
-    const svc2 = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, dshSessions: dshReject })
+    const svc2 = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, getDshSessions: () => dshReject })
     const ok2 = await svc2.openChat('bbbb2222-2222-4222-8222-222222222222')
     assert.equal(ok2.existing, false)
     assert.equal(ok2.sessionId, 'session-r1')
@@ -584,7 +584,7 @@ test('S21 interrupt：叫停员工当前轮（写标记）；resume 恢复；int
   const { dir, db, employeeStore, sessionStore } = await setup([{ id: 'aaaa1111-1111-4111-8111-111111111111', name: '员工A' }])
   try {
     const dsh = makeDshSessions(['session-i1'])
-    const service = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, dshSessions: dsh })
+    const service = createEmployeeSessionService({ employees: employeeStore, sessions: sessionStore, getDshSessions: () => dsh })
 
     // 未建会话 → 叫停拒绝
     await assert.rejects(service.interrupt('aaaa1111-1111-4111-8111-111111111111'), /会话不存在/)
@@ -608,7 +608,7 @@ test('S21 interrupt：叫停员工当前轮（写标记）；resume 恢复；int
     // 停用员工叫停被拒
     const disabledStore = createEmployeeSessionStore(db)
     const d2 = await setup([{ id: '44444444-4444-4444-8444-444444444444', name: '停用员工', status: 'disabled' }])
-    const svc2 = createEmployeeSessionService({ employees: d2.employeeStore, sessions: disabledStore, dshSessions: dsh })
+    const svc2 = createEmployeeSessionService({ employees: d2.employeeStore, sessions: disabledStore, getDshSessions: () => dsh })
     await assert.rejects(svc2.interrupt('44444444-4444-4444-8444-444444444444'), /员工已停用/)
     await d2.db.close()
     cleanup(d2.dir)

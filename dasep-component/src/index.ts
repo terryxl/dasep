@@ -199,6 +199,17 @@ export {
 } from './chat-view/store/composerDraft.ts'
 export { ensureFormRefs } from './chat-view/hooks/useBusinessForms.ts'
 export { useChatAttachments } from './chat-view/hooks/useChatAttachments.ts'
+// 技能目录（与聊天 `/` 弹出层同源、同过滤）：数字员工向导等外部消费面复用，
+// 两端共用同一份 fetchCatalog 与模块级缓存，避免「员工向导技能比聊天少」的数据源漂移。
+export {
+  useSlashSkills,
+  invalidateSlashCatalog,
+} from './chat-view/hooks/useSlashCommands.ts'
+export type {
+  SlashSkillItem,
+  UseSlashSkills,
+  SlashStatus,
+} from './chat-view/hooks/useSlashCommands.ts'
 export { createRpcClient } from './chat-view/services/client.ts'
 // 壳消费面扩展（Chat 页下沉后壳改走包根）：modelChain / sessionList / taskRerun /
 // promptUse 全量 + client 类型。

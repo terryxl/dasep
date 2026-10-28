@@ -332,6 +332,38 @@ export function invalidateSlashCatalog(): void {
   inflight = null
 }
 
+/**
+ * 「技能」组的行 —— 与 `/` 菜单**逐条同源**：已应用禁用（dasep_skill enabled）
+ * 与 dasep.command.yml excludes 过滤（白名单过滤在 fetchCatalog 里已做）。
+ *
+ * 抽成纯函数是为了让 `/` 菜单与**外部消费面**（数字员工向导的 Skill 下拉）共用同一份
+ * 取数 + 过滤逻辑：单一真源，两处不会漂移。
+ */
+function skillItemsOf(catalog: SlashCatalog): SlashItem[] {
+  const commandsExcludes = catalog.commandsExcludes ?? []
+  const disabledSkillSet = new Set(catalog.disabledSkillNames ?? [])
+  return catalog.skills
+    .filter((s) => !commandsExcludes.includes(s.name) && !disabledSkillSet.has(s.name))
+    .map((skill) => ({
+      kind: 'skill' as const,
+      name: skill.name,
+      description: skill.description,
+      ...(SKILL_LABELS[skill.name] ? { label: SKILL_LABELS[skill.name] } : {}),
+      ...(skill.modelInvocable ? {} : { userOnly: true }),
+    }))
+}
+
+/** 「来自本机」组（.agents 技能根）的行：一律仅人工引用（userOnly）。同样被向导共用。 */
+function localSkillItemsOf(catalog: SlashCatalog): SlashItem[] {
+  return catalog.localSkills.map((skill) => ({
+    kind: 'local' as const,
+    name: skill.name,
+    description: skill.description,
+    local: true,
+    userOnly: true,
+  }))
+}
+
 export interface UseSlashCommands {
   readonly catalog: SlashCatalog | null
   readonly status: SlashStatus
@@ -405,20 +437,9 @@ export function useSlashCommands(active = true): UseSlashCommands {
     // dasep-skill-pack 的 9 条技能命令不展示（技能组已是唯一入口）；模块注入的
     // dasepCommands（video-hub 等）不受控。
     const commandsExcludes = catalog.commandsExcludes ?? []
-    const disabledSkillSet = new Set(catalog.disabledSkillNames ?? [])
-    const visibleSkills = catalog.skills.filter((s) => !commandsExcludes.includes(s.name) && !disabledSkillSet.has(s.name))
+    const visibleSkills = skillItemsOf(catalog)
     if (visibleSkills.length > 0) {
-      out.push({
-        kind: 'skill',
-        title: '技能',
-        items: visibleSkills.map((skill) => ({
-          kind: 'skill',
-          name: skill.name,
-          description: skill.description,
-          ...(SKILL_LABELS[skill.name] ? { label: SKILL_LABELS[skill.name] } : {}),
-          ...(skill.modelInvocable ? {} : { userOnly: true }),
-        })),
-      })
+      out.push({ kind: 'skill', title: '技能', items: visibleSkills })
     }
     // 提示词组：dasep_prompt 表（DB），选中后插入正文草稿（见 Composer pickSlash）。
     // 只收 state=approved 且 enabled 的可用模板（与市场页「已安装」口径一致）；name 已是
@@ -499,13 +520,7 @@ export function useSlashCommands(active = true): UseSlashCommands {
       out.push({
         kind: 'local',
         title: `来自本机 (${catalog.localSkills.length})`,
-        items: catalog.localSkills.map((skill) => ({
-          kind: 'local',
-          name: skill.name,
-          description: skill.description,
-          local: true,
-          userOnly: true,
-        })),
+        items: localSkillItemsOf(catalog),
       })
     }
     return out
@@ -514,4 +529,51 @@ export function useSlashCommands(active = true): UseSlashCommands {
   const items = useMemo<SlashItem[]>(() => groups.flatMap((group) => group.items), [groups])
 
   return { catalog, status, error, reload, groups, items }
+}
+
+/** 一条技能（外部消费面用）—— 与聊天 `/` 技能组同源、同过滤。 */
+export interface SlashSkillItem {
+  /** 技能名（kebab-case，DSH 派发用的英文标识；写进员工配置的就是它）。 */
+  readonly name: string
+  /** 一句话说明（中文描述）。 */
+  readonly description: string
+  /** 中文显示名（内置办公技能）；无则 undefined。 */
+  readonly label?: string
+  /** 仅人工可调（模型不可自主派发）。 */
+  readonly userOnly: boolean
+  /** 来自本机 .agents 技能根（用户手动放置、DSH watch 自动发现）。 */
+  readonly local: boolean
+}
+
+export interface UseSlashSkills {
+  readonly items: readonly SlashSkillItem[]
+  readonly status: SlashStatus
+  readonly error: string | null
+  /** 强制重新拉取（忽略缓存）。 */
+  readonly reload: () => void
+}
+
+/**
+ * 订阅与聊天 `/` 目录**完全同源、同过滤**的技能清单（数字员工向导等外部消费面用）。
+ *
+ * 与 `/` 菜单共用 `fetchCatalog` 与模块级缓存，因此数据源（DB `dasep_skill` 已启用技能
+ * + DSH `skills/list` 里 `.agents` 技能根的本机技能）与三层过滤（禁用 /
+ * dasep.command.yml excludes / 企业态白名单）**逐条一致**，两处不会漂移。
+ *
+ * ⚠️ 目录挂在会话上（`skills/list` 需要 agent）：无会话时会自动建一个空会话兜底，
+ * 与聊天输入框行为一致。
+ */
+export function useSlashSkills(active = true): UseSlashSkills {
+  const { catalog, status, error, reload } = useSlashCommands(active)
+  const items = useMemo<SlashSkillItem[]>(() => {
+    if (catalog === null) return []
+    return [...skillItemsOf(catalog), ...localSkillItemsOf(catalog)].map((item) => ({
+      name: item.name,
+      description: item.description,
+      ...(item.label === undefined ? {} : { label: item.label }),
+      userOnly: item.userOnly === true,
+      local: item.local === true,
+    }))
+  }, [catalog])
+  return { items, status, error, reload }
 }
