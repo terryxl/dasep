@@ -14,7 +14,7 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EmployeeDetail, TeamDetail, RosterProjection } from '@dasep-ai/common'
-import { TeamChat, type TeamChatTransport, MeetingRoom, type MeetingRoomTransport, IconDots, ConfirmDialog, MultiSelectDropdown, ICONS } from '@dasep-ai/component'
+import { TeamChat, type TeamChatTransport, MeetingRoom, type MeetingRoomTransport, IconDots, ConfirmDialog, MultiSelectDropdown } from '@dasep-ai/component'
 import { createPortal } from 'react-dom'
 import {
   useEmployeeRpc,
@@ -529,35 +529,6 @@ export default function Employees() {
     }
   }
 
-  /** 冷恢复自愈：显式 close 映射 → chatOpen 新建（S6 语义：close 后再开 = 换会话）。 */
-  const rebuildChat = async () => {
-    if (chatFor === null || chatBusy) return
-    setChatBusy(true)
-    setChatError(null)
-    setChatSent(null)
-    setChatSession(null)
-    try {
-      await rpc.chatClose(chatFor)
-      const session = await rpc.chatOpen(chatFor)
-      setChatSession(session)
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setChatBusy(false)
-    }
-  }
-
-  /** 打开员工运行设置编辑（工作空间 / 权限 / 模型；创建时默认，可改）。 */
-  const openEmpSetting = (emp: EmployeeDetail, field: 'model' | 'sandbox' | 'memory') => {
-    setEmpSetting({ employeeId: emp.id, name: emp.name, field })
-    setEmpSettingVal(
-      field === 'model' ? (emp.model ?? '')
-      : field === 'sandbox' ? emp.sandboxMode
-      : (emp.memoryScope ?? ''),
-    )
-    setEmpSettingError(null)
-  }
-
   /** 保存员工运行设置：模型走 setModel，权限/工作空间走 employeeUpsert 增量合并。 */
   const saveEmpSetting = async () => {
     if (empSetting === null || empSettingBusy) return
@@ -1035,41 +1006,6 @@ export default function Employees() {
                 {employees?.find((e) => e.id === chatFor)?.status === 'active' ? '执行中' : '已停用'}
               </span>
             </span>
-            <button
-              className={styles.chatClose}
-              type="button"
-              aria-label="关闭聊天"
-              onClick={() => setChatFor(null)}
-            >
-              ×
-            </button>
-          </div>
-          {/* S26f 方案甲：单聊给团队 Lead 派任务 → 窗口升级为多人聊天室（Lead 自动拉员工进群） */}
-          {chatLeadTeam !== null && (
-            <div className={styles.chatLeadBar}>
-              <span className={styles.chatLeadHint}>团队 Lead · 可拉数字员工进聊天室协作</span>
-              <button
-                className={styles.chatLeadBtn}
-                type="button"
-                onClick={() => {
-                  setChatFor(null)
-                  setSelectedTeamId(chatLeadTeam.id)
-                }}
-              >
-                进入团队聊天室 →
-              </button>
-            </div>
-          )}
-          <div className={styles.chatSession}>
-            {chatBusy && chatSession === null ? (
-              <span className={styles.chatHint}>正在建立会话…</span>
-            ) : chatSession === null ? (
-              <span className={styles.chatHint}>未建立会话</span>
-            ) : (
-              <span className={styles.chatHint}>
-                {chatSession.existing ? '复用可继续会话' : '新建会话'} · {chatSession.sessionId}
-              </span>
-            )}
           </div>
           <div className={styles.chatMsgList}>
             {chatHistory.length === 0 ? (
@@ -1099,53 +1035,6 @@ export default function Employees() {
                 }
               }}
             />
-            {/* 底部工具条（参考壳「新建任务/聊天」Composer 布局，无 + 号）：工作空间 / 权限 / 模型 = 创建员工时默认，可改；右下圆形发送 */}
-            <div className={styles.chatToolbar}>
-              <button className={styles.chatToolGhost} type="button" disabled={chatBusy} onClick={() => void rebuildChat()}>
-                {ICONS['rebuild'] ?? '⟳'} 重建会话
-              </button>
-              <span className={styles.chatToolSpacer} />
-              <button
-                className={styles.chatToolBtn}
-                type="button"
-                title="工作空间（Memory Scope，创建时默认，可修改）"
-                onClick={() => chatEmp !== null && openEmpSetting(chatEmp, 'memory')}
-              >
-                {ICONS['folder'] ?? '📁'}
-                {chatEmp?.memoryScope ? chatEmp.memoryScope : '工作空间'}
-              </button>
-              <button
-                className={styles.chatToolBtn}
-                type="button"
-                title="权限（Sandbox，创建时默认，可修改）"
-                onClick={() => chatEmp !== null && openEmpSetting(chatEmp, 'sandbox')}
-              >
-                {ICONS['shield'] ?? '🛡'}
-                {chatEmp
-                  ? chatEmp.sandboxMode === 'workspace-write' ? '权限:写入'
-                    : chatEmp.sandboxMode === 'read-only' ? '权限:只读'
-                    : chatEmp.sandboxMode === 'none' ? '权限:无'
-                    : chatEmp.sandboxMode
-                  : '权限'}
-              </button>
-              <button
-                className={styles.chatToolBtn}
-                type="button"
-                title="模型（创建时默认，可修改）"
-                onClick={() => chatEmp !== null && openEmpSetting(chatEmp, 'model')}
-              >
-                {chatEmp?.model ? chatEmp.model : '模型'}
-              </button>
-              <button
-                className={styles.chatSendRound}
-                type="button"
-                aria-label="发送"
-                disabled={chatBusy || draft.trim() === ''}
-                onClick={() => void sendMessage()}
-              >
-                {ICONS['send'] ?? '➤'}
-              </button>
-            </div>
           </div>
         </aside>
       )}
