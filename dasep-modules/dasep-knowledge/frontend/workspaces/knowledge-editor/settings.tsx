@@ -17,9 +17,8 @@
  */
 import { useEffect, useState } from "react";
 import { createDshRpc, getDefaultLogger } from "@dasep-ai/common";
-import { getWorkspaceHost } from "@dasep-ai/component";
 // 共用样式：逐字复用壳「模型与智能」页的 model-settings.module.scss（放于 @dasep-ai/component）
-import { settingsStyles as styles } from "@dasep-ai/component";
+import { getWorkspaceHost, settingsStyles as styles } from "@dasep-ai/component";
 
 const rpc = createDshRpc();
 const log = getDefaultLogger("dasep-ui.knowledge");

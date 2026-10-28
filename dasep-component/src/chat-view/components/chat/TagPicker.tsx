@@ -1,8 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { shell } from "@dasep-ai/component"
+import { shell, ICONS } from "@dasep-ai/component";
 import chat from "../../styles/chat.module.scss";
-import { ICONS } from "@dasep-ai/component"
 import { tagColorVar, type ChatTag } from "../../store/chatTags";
 
 /** 弹出层与触发按钮 / 视口边缘之间的间隙（px）。 */

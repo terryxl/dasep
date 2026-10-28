@@ -14,7 +14,7 @@
  */
 
 import {  useSyncExternalStore } from "react";
-import { createRpcClient, type RpcClient } from "@dasep-ai/component";
+import { createRpcClient, type RpcClient, bumpTableData } from "@dasep-ai/component";
 import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import { getDefaultLogger, type ApprovalAskView, type ApprovalEffectResult, type ApprovalTask } from '@dasep-ai/common'
 import type {
@@ -24,7 +24,6 @@ import type {
   TaskOrphanedEntry,
   TaskUsageView,
 } from "@dasep-ai/component/src/chat-view/services/types.ts";
-import { bumpTableData } from "@dasep-ai/component";
 
 /**
  * 本模块 scope（前端日志经 `dasep/log/write` 落盘，scope 决定归属 —— 见 docs/dasep/log.zh.md §7.2）。

@@ -695,12 +695,98 @@
   word-break: break-word;
 }
 
-/* 底部输入区（消息流下方固定） */
+/* 气泡里的附件行：正文之下一行一枚文件名（可换行，最多三行后省略） */
+.chatMsgFiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 4px;
+}
+
+.chatMsgFile {
+  font-size: 11px;
+  opacity: 0.9;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 底部输入区（消息流下方固定）
+   position:relative = 待发送附件横条（.attachRail，共享组件内部绝对定位）的定位上下文；
+   两个 CSS 变量把它归零贴齐：--chat-pad 归零 ⇒ 左右与输入框同宽，
+   --composer-pt 归零 ⇒ bottom:100% ⇒ 整条浮在输入框上沿之外，不挤占输入框高度。 */
 .chatComposer {
   flex: none;
+  position: relative;
+  --chat-pad: 0px;
+  --composer-pt: 0px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* 输入框下方工具行：左「添加附件」、右「发送」 */
+.chatComposerBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chatComposerHint {
+  flex: 1;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.chatAttachBtn {
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--text);
+  background: var(--card-2);
+  cursor: pointer;
+  transition: 0.12s;
+}
+
+.chatAttachBtn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.chatAttachBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 系统文件选择器本体隐藏，只由「添加附件」按钮代为点击 */
+.chatFileInput {
+  display: none;
+}
+
+.chatSendPill {
+  flex: none;
+  border: 1px solid var(--brand);
+  border-radius: 999px;
+  padding: 4px 16px;
+  font-size: 12.5px;
+  font-family: inherit;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--brand-grad);
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.chatSendPill:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.chatSendPill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .chatSession {

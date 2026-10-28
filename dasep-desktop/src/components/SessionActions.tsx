@@ -1,5 +1,4 @@
-import { IconDots, IconPin } from "@dasep-ai/component"
-import { shell } from "@dasep-ai/component"
+import { IconDots, IconPin, shell } from "@dasep-ai/component"
 
 /** 会话行悬浮操作：置顶/取消置顶 + 「…」更多（覆盖在时间上方，由 .sess-actions 定位） */
 export default function SessionActions({

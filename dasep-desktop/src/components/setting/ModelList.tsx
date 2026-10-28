@@ -4,11 +4,10 @@ import {
   type SettingModel,
   type SettingProvider,
 } from "./modelCatalog";
-import { settingsStyles as styles } from "@dasep-ai/component";
+import { settingsStyles as styles, ConfirmDialog } from "@dasep-ai/component";
 import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import { getDefaultLogger } from "@dasep-ai/common"
 import { friendlyModelError } from "@dasep-ai/component/src/chat-view/services/modelProfile.ts";
-import { ConfirmDialog } from "@dasep-ai/component"
 
 /**
  * 已配置的模型：按当前选中的能力 tab（主模型 / Embedding / Rerank）

@@ -7,8 +7,14 @@
  * 领域类型（EmployeeDetail / TeamDetail）来自 @dasep-ai/common/digital-employee（共享契约层）。
  */
 import { useMemo } from 'react'
-import { createDshRpc } from '@dasep-ai/common'
-import type { EmployeeDetail, TeamDetail, RosterProjection, ImBindingWire } from '@dasep-ai/common'
+import {
+  createDshRpc,
+  type EmployeeDetail,
+  type TeamDetail,
+  type RosterProjection,
+  type ImBindingWire,
+  type DshPromptContentPart,
+} from '@dasep-ai/common'
 
 /** 数字员工 RPC channel（与 backend EMPLOYEE_CHANNEL 对齐）。 */
 export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
@@ -124,6 +130,15 @@ export interface EmployeeChatSendResult {
   employeeId: string
   sessionId: string
 }
+
+/**
+ * 随消息一起提交的附件片 —— 与壳 Chat 页 `useChatAttachments#serialize` 的输出同型
+ * （DSH 上传端点签发的回执 id，见 dasep-component/src/chat-view/services/fileUpload.ts）。
+ *
+ * ⚠️ 前端只需原样透传：后端边界会清洗，只保留 `type:'file'` 的片（见 backend
+ * employee-session-service.ts#normalizeAttachments），其余静默丢弃。
+ */
+export type EmployeeAttachmentPart = DshPromptContentPart
 
 /** 员工间消息投递结果（对齐 backend mailboxSend 契约，S12）。 */
 export interface EmployeeMailboxSendResult {
@@ -259,8 +274,14 @@ export function useEmployeeRpc() {
       chatOpen: (employeeId: string) => rpc.call<EmployeeChatOpenResult>(EMPLOYEE_METHODS.chatOpen, { args: { employeeId } }),
       chatGet: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.chatGet, { args: { employeeId } }),
       chatClose: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.chatClose, { args: { employeeId } }),
-      chatSend: (employeeId: string, message: string) =>
-        rpc.call<EmployeeChatSendResult>(EMPLOYEE_METHODS.chatSend, { args: { employeeId, message } }),
+      /**
+       * 投喂一条消息（可带附件）。附件片由 `useChatAttachments#serialize` 在发送时上传得到，
+       * 这里只做透传 —— 后端把正文片与附件片拼进 `session/prompt` 的 content 数组。
+       */
+      chatSend: (employeeId: string, message: string, attachments?: readonly EmployeeAttachmentPart[]) =>
+        rpc.call<EmployeeChatSendResult>(EMPLOYEE_METHODS.chatSend, {
+          args: { employeeId, message, attachments: attachments ?? [] },
+        }),
       // S9 roster + 团队 CRUD + 员工启停
       roster: () => rpc.call<RosterProjection>(EMPLOYEE_METHODS.roster, { args: {} }),
       // 聊天窗口聚合（左侧「任务」tab）

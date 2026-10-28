@@ -1,6 +1,18 @@
 import {  useEffect, useMemo, useRef, useState } from "react";
-import { createRpcClient } from "@dasep-ai/component";
-import { useWorkspace, useAutoScrollbar, ICONS, ConfirmDialog, toast } from '@dasep-ai/component'
+import {
+  createRpcClient,
+  useSessionList,
+  markSessionDeleted,
+  markSessionLocallyDeleted,
+  setSessionLocallyPinned,
+  setSessionLocallyTitle,
+  refreshSessionList,
+  useWorkspace,
+  useAutoScrollbar,
+  ICONS,
+  ConfirmDialog,
+  toast,
+} from "@dasep-ai/component";
 import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import {  getDefaultLogger } from "@dasep-ai/common"
 import SessionRow, { type SessionRowItem } from "../SessionRow";
@@ -8,14 +20,6 @@ import SessionRow, { type SessionRowItem } from "../SessionRow";
 // 避免两处各写一份慢慢漂移（浮层曾只按 cwd 严格分组，cwd 匹配不上注册表的会话全掉「未分配」）。
 import { canonicalPath, sessionGroupPath } from "../../hooks/useSidebarSessions.ts";
 import styles from "../../styles/workspace-explorer.module.scss";
-import {
-  useSessionList,
-  markSessionDeleted,
-  markSessionLocallyDeleted,
-  setSessionLocallyPinned,
-  setSessionLocallyTitle,
-  refreshSessionList,
-} from "@dasep-ai/component";
 import { sessionDisplayTitle } from "@dasep-ai/component/src/chat-view/store/sessionTitle.ts";
 import { resolveSessionRowState, useSessionActivity } from "../../store/sessionActivityStore";
 

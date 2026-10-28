@@ -1,4 +1,8 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+// 输入框 `#表单名` 的表单引用：提交前编码成 `<mcp>` 块（DSH 只接受 text 片，见 formRef.ts）。
+// `@` 引用工作区文件：发送时把文件名 chip 对应的**绝对路径**拼成 `@路径` 交给模型
+// （拼法见 composeFileRefs：含空白的路径按官方 grammar 写成 `@"…"`）。
+// 「引用提问」跨页交接（全域数映 → 新建会话）：表单名进输入框 / 选中行进引用条。
 import {
   shell,
   Composer,
@@ -29,15 +33,18 @@ import {
   ensureFormRefs,
   useChatAttachments,
   createRpcClient,
+  consumeQuoteAsk,
+  quoteAskLabel,
+  quoteAskText,
+  useQuoteAskRequest,
+  locateRequestOf,
+  requestReflectLocate,
+  ConfirmDialog,
+  toast,
 } from "@dasep-ai/component";
 import chat from "@dasep-ai/component/src/chat-view/styles/chat.module.scss";
 import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts";
 import { encodeQuotes, quoteDisplayLabel, type QuoteRef, encodeFormRefs, type MessageMetaRow, getDefaultLogger } from '@dasep-ai/common';
-// 输入框 `#表单名` 的表单引用：提交前编码成 `<mcp>` 块（DSH 只接受 text 片，见 formRef.ts）。
-// `@` 引用工作区文件：发送时把文件名 chip 对应的**绝对路径**拼成 `@路径` 交给模型
-// （拼法见 composeFileRefs：含空白的路径按官方 grammar 写成 `@"…"`）。
-// 「引用提问」跨页交接（全域数映 → 新建会话）：表单名进输入框 / 选中行进引用条。
-import { consumeQuoteAsk, quoteAskLabel, quoteAskText, useQuoteAskRequest, locateRequestOf, requestReflectLocate, ConfirmDialog, toast } from '@dasep-ai/component';
 // 输入框草稿（文本 / 引用 / 附件）：按聊天窗口分桶存**进程内**，切会话各看各的、切页面回来还在
 //（App 三元渲染会让 Chat 卸载，组件 state 撑不住；重启进程即丢，不落盘）。
 // 外部引用卡「回到数据源头」：登记定位载荷（换页由 App 的 onOpenReflect 负责）

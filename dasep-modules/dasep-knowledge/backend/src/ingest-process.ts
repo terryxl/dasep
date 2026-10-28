@@ -27,8 +27,8 @@ import {
   readDesktopConfig,
   VectorStoreFactory,
 } from '@dasep-ai/storage'
-import type { IConfigService } from '@dasep-ai/common'
 import {
+  type IConfigService,
   getDataRoot,
   getDbRoot,
   getDefaultLogger,

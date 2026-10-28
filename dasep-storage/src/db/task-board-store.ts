@@ -12,8 +12,17 @@
  * 主键/外键全部 UUID（业务创建不传 id → 系统生成 randomUUID）。
  */
 import { randomUUID } from 'node:crypto'
-import type { IAppDb, ITaskBoardStore, TeamTask, TeamTaskPatch, TeamTaskProgressPatch, TeamTaskCheckpoint, TeamQuota } from '@dasep-ai/common'
-import { TEAM_TASK_STALE_REVISION, quotaViolations } from '@dasep-ai/common'
+import {
+  type IAppDb,
+  type ITaskBoardStore,
+  type TeamTask,
+  type TeamTaskPatch,
+  type TeamTaskProgressPatch,
+  type TeamTaskCheckpoint,
+  type TeamQuota,
+  TEAM_TASK_STALE_REVISION,
+  quotaViolations,
+} from '@dasep-ai/common'
 
 /** S24 团队配额 JSON 解析（脏配置防御：非对象回落空 quota）。 */
 function parseTeamQuota(raw: string | undefined): TeamQuota {

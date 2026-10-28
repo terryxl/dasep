@@ -2,9 +2,15 @@ import {  useEffect, useRef, useState } from "react";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import Segmented from "../../components/setting/Segmented";
 import Toggle from "../../components/setting/Toggle";
-import { useWorkspace, ICONS, WorkspaceFlow } from '@dasep-ai/component'
+import {
+  useWorkspace,
+  ICONS,
+  WorkspaceFlow,
+  useModelChainEnabled,
+  setModelChainEnabled,
+  settingsStyles as styles,
+} from '@dasep-ai/component';
 import { useTheme } from "../../hooks/useTheme";
-import { useModelChainEnabled, setModelChainEnabled } from "@dasep-ai/component";
 import {
   useProcessDisplayMode,
   setProcessDisplayMode,
@@ -44,7 +50,6 @@ import {
   type SandboxMode,
 } from "@dasep-ai/component/src/chat-view/hooks/useSessionPermission.ts";
 import type { ThemeChoice } from "../../store/themeStore";
-import { settingsStyles as styles } from "@dasep-ai/component";
 
 export const name = "setting-general";
 /** 外观分段：界面文案 → 主题取值。 */

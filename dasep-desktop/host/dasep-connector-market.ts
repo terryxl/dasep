@@ -36,16 +36,18 @@ import { mkdirSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { IncomingMessage, ServerResponse } from 'node:http'
-import { getDbRoot, getDefaultLogger, logCatch } from '@dasep-ai/common'
-import type {
-    ConnectorInstance,
-    ConnectorInstanceConfig,
-    ConnectorProfile,
-    ConnectorScope,
-    ConnectorState,
-    ConnectorTransport,
-    IAppDb,
-    IConnectorStore,
+import {
+  getDbRoot,
+  getDefaultLogger,
+  logCatch,
+  type ConnectorInstance,
+  type ConnectorInstanceConfig,
+  type ConnectorProfile,
+  type ConnectorScope,
+  type ConnectorState,
+  type ConnectorTransport,
+  type IAppDb,
+  type IConnectorStore,
 } from '@dasep-ai/common'
 import { createAppDbAt, ensureConnectorSchema, createConnectorStore } from '@dasep-ai/storage'
 import { resolveProfilePatchPath, syncMcpPatchFile } from '../src/lib/connector-patch.ts'

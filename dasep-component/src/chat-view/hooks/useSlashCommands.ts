@@ -22,9 +22,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRpcClient, type RpcClient } from '../services/client.ts'
 import type { CommandDescriptor, DasepCommandMeta, SkillEntry } from '../services/types.ts'
-import type { PromptRecord, SkillRecord } from '@dasep-ai/common'
+import { type PromptRecord, type SkillRecord, getDefaultLogger } from '@dasep-ai/common'
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "@dasep-ai/common"
 import { getFrontendConfig, invalidateFrontendConfig, type FrontendConfig } from '../engine/frontendConfig'
 
 const client: RpcClient = createRpcClient()

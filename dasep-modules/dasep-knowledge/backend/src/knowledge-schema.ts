@@ -16,8 +16,7 @@
  * 升级策略：逐条 `CREATE TABLE IF NOT EXISTS` + `PRAGMA table_info` 补列，
  * 兼容「已存在 group 表」的存量库（首次建表路径不重复执行全量 SQL）。
  */
-import type { IAppDb } from '@dasep-ai/common'
-import { getDefaultLogger } from '@dasep-ai/common'
+import { type IAppDb, getDefaultLogger } from '@dasep-ai/common'
 import type { KnowledgeGroupId } from './knowledge.types.js'
 
 const log = () => getDefaultLogger('dasep-knowledge-schema')

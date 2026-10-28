@@ -23,17 +23,18 @@
  */
 import { randomUUID } from 'node:crypto'
 import { IncomingMessage, ServerResponse } from 'node:http'
-import { getDefaultLogger, logCatch } from '@dasep-ai/common'
-import type {
-  PluginBundleInfo,
-  PluginChangeResult,
-  PluginInfo,
-  PluginInstallCancellation,
-  PluginInstallOptions,
-  PluginInstallOutcome,
-  PluginInspectOptions,
-  PluginRegistries,
-  PluginSpecInspection,
+import {
+  getDefaultLogger,
+  logCatch,
+  type PluginBundleInfo,
+  type PluginChangeResult,
+  type PluginInfo,
+  type PluginInstallCancellation,
+  type PluginInstallOptions,
+  type PluginInstallOutcome,
+  type PluginInspectOptions,
+  type PluginRegistries,
+  type PluginSpecInspection,
 } from '@dasep-ai/common'
 export const name = 'dasep-plugins'
 

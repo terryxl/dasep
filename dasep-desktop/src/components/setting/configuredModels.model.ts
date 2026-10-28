@@ -23,10 +23,15 @@
  * `hooks/useConfiguredModels.ts` 只负责取数、写入与 React 状态。
  */
 
-import { SETTINGS_NS, isCloudManagedRef } from '@dasep-ai/component/src/chat-view/services/types.ts'
-import type {
-  CredentialInfo, DasepModelEntry, ModelProviderGroup, ModelSource,
-  SettingsDescribeValue, SettingsNamespaceView,
+import {
+  SETTINGS_NS,
+  isCloudManagedRef,
+  type CredentialInfo,
+  type DasepModelEntry,
+  type ModelProviderGroup,
+  type ModelSource,
+  type SettingsDescribeValue,
+  type SettingsNamespaceView,
 } from '@dasep-ai/component/src/chat-view/services/types.ts'
 import { getPath, hasPath } from '@dasep-ai/component/src/chat-view/services/modelProfile.ts'
 import type {

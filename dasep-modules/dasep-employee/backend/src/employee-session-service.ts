@@ -13,10 +13,41 @@
  * 模块侧不需要也不允许碰 DSH 装配链（模块 ctx 是普通对象，无事件接口）。
  */
 import { randomUUID } from 'node:crypto'
-import type { EmployeeChatKind, EmployeeDetail, EmployeeSession, IEmployeeSessionStore, DshPromptRequest } from '@dasep-ai/common'
-import { getDefaultLogger } from '@dasep-ai/common'
+import {
+  type EmployeeChatKind,
+  type EmployeeDetail,
+  type EmployeeSession,
+  type IEmployeeSessionStore,
+  type DshPromptContentPart,
+  type DshPromptRequest,
+  getDefaultLogger,
+} from '@dasep-ai/common'
 
 const log = () => getDefaultLogger('dasep-employee.session')
+
+/** 一次发送最多挂几枚附件（防手滑拖一整个文件夹，也防提示词被撑爆）。 */
+const MAX_ATTACHMENTS = 10
+
+/**
+ * 清洗前端传上来的附件片：只认 `{ type:'file', receiptId }`（receiptId 必须是非空字符串，
+ * 它由 DSH 上传端点签发，前端伪造也过不了 DSH 的校验）；其余一律丢弃并截断到上限。
+ *
+ * ⚠️ 不接收 `text` / `image` 片：正文由 `message` 单独传，图片走文件上传拿 receiptId，
+ * 不在这里开口子（避免把整段文本塞进 content 绕过审计）。
+ */
+export function normalizeAttachments(value: unknown): readonly DshPromptContentPart[] {
+  if (!Array.isArray(value)) return []
+  const out: DshPromptContentPart[] = []
+  for (const raw of value) {
+    if (out.length >= MAX_ATTACHMENTS) break
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const item = raw as Record<string, unknown>
+    if (item.type !== 'file') continue
+    if (typeof item.receiptId !== 'string' || item.receiptId.trim() === '') continue
+    out.push({ type: 'file', receiptId: item.receiptId.trim() })
+  }
+  return out
+}
 
 /** DSH 进程内 `sessions` 服务的窄接口（只声明本服务用到的面；运行时同源，见 dasep-session-delete 的 ctx.sessions.list()）。 */
 export interface SessionsServiceNarrow {
@@ -78,8 +109,16 @@ export interface EmployeeSessionService {
     /**
      * 给员工单聊会话投喂一条消息（S7）：幂等 openChat（无会话先建）→ DSH session/prompt(steer)。
      * persona / 能力白名单由 host 插件 dasep-employee-assembly 在该会话的装配链上生效。
+     *
+     * @param attachments - 待随本次消息一起提交的附件片（DSH 上传回执 receiptId）。
+     *   与正文 `message` 是**并列**关系：正文在前、附件片紧随其后，一起进 content 数组。
+     *   只带附件不带正文也允许（比如「把这个文件给他」）。
      */
-    sendChat(employeeId: string, message: string): Promise<{ accepted: true; employeeId: string; sessionId: string }>
+    sendChat(
+        employeeId: string,
+        message: string,
+        attachments?: readonly DshPromptContentPart[],
+    ): Promise<{ accepted: true; employeeId: string; sessionId: string }>
 }
 
 export function createEmployeeSessionService(deps: {
@@ -196,20 +235,24 @@ export function createEmployeeSessionService(deps: {
             return s === undefined ? undefined : { employeeId, interrupted: s.interruptedAt !== null, interruptedAt: s.interruptedAt }
         },
 
-        async sendChat(employeeId, message): Promise<{ accepted: true; employeeId: string; sessionId: string }> {
+        async sendChat(employeeId, message, attachments): Promise<{ accepted: true; employeeId: string; sessionId: string }> {
             const text = typeof message === 'string' ? message.trim() : ''
-            if (text === '') throw new Error('消息不能为空')
+            const parts = normalizeAttachments(attachments)
+            if (text === '' && parts.length === 0) throw new Error('消息不能为空')
             // 幂等 open：无会话先建（先建后记；员工须 active——openChatImpl 内已校验）。
             const opened = await openChatImpl(employeeId)
             if (deps.dshSessions === undefined || typeof deps.dshSessions.prompt !== 'function') {
                 throw new Error('DSH 会话服务未装配（ctx.sessions.prompt 缺失），无法发送消息')
             }
+            // 正文 + 附件片一起提交：附件先经 DSH 上传端点拿 receiptId（见前端
+            // useChatAttachments#serialize），这里只做引用，不搬运字节。
+            const content: DshPromptContentPart[] = text === '' ? [...parts] : [{ type: 'text', text }, ...parts]
             const requestId = `employee-chat-${randomUUID()}`
             const accepted = await deps.dshSessions.prompt({
                 requestId,
                 sessionId: opened.sessionId,
                 mode: 'steer',
-                content: [{ type: 'text', text }],
+                content,
             })
             if (!accepted.accepted) throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
             return { accepted: true, employeeId, sessionId: opened.sessionId }

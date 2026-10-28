@@ -1,8 +1,7 @@
 import {  useEffect, useState } from "react";
 import SettingsHeader from "../../components/setting/SettingsHeader";
 import Toggle from "../../components/setting/Toggle";
-import { ICONS, toast } from "@dasep-ai/component";
-import { createRpcClient } from "@dasep-ai/component";
+import { ICONS, toast, createRpcClient } from "@dasep-ai/component";
 import {
   usePreferenceEnabled,
   usePreferenceInjectPrompt,

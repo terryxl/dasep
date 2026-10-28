@@ -3,10 +3,9 @@
 // import { useRef, useState } from "react";
 import { lazy, Suspense } from "react";
 import home from "@dasep-ai/component/src/chat-view/styles/home.module.scss";
-import { shell } from "@dasep-ai/component"
-import Overview from "../components/Overview";
 // 【聊天卡片·暂时注释】import Composer from "@dasep-ai/component";
-import { useWorkspace } from "@dasep-ai/component"
+import { shell, useWorkspace } from "@dasep-ai/component";
+import Overview from "../components/Overview";
 import { registry } from "../engine"
 
 export const name = "left-home";

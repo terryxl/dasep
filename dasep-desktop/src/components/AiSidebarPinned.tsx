@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { useAutoScrollbar, IconCaret, IconPin, ConfirmDialog } from '@dasep-ai/component';
+import { useAutoScrollbar, IconCaret, IconPin, ConfirmDialog, shell } from '@dasep-ai/component';
 import { useSidebarSessions } from "../hooks/useSidebarSessions";
-import { shell } from "@dasep-ai/component"
 import SessionRow from "./SessionRow";
 
 /**

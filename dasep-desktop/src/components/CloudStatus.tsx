@@ -12,10 +12,9 @@
  * 全称与失败原因放 `title`：胶囊位置窄（262px 侧栏一行），放不下副标题，
  * 但排查时最需要知道的恰好是「为什么是灰的」。
  */
-import { ICONS } from "@dasep-ai/component"
+import { ICONS, shell } from "@dasep-ai/component"
 import { useCloudLink } from "../store/cloudLinkStore.ts";
 import type { CloudLinkStatus } from "@dasep-ai/component/src/chat-view/services/types.ts";
-import { shell } from "@dasep-ai/component"
 
 /** tooltip 文案：把「为什么灰」说清楚（四种非 ok 原因各不相同）。 */
 function tooltip(status: CloudLinkStatus | null, error: string | null): string {

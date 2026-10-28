@@ -22,8 +22,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApprovalAskView, ApprovalTask } from "@dasep-ai/common";
 import { sessionDisplayTitle } from "@dasep-ai/component/src/chat-view/store/sessionTitle.ts";
-import { useSessionList } from "@dasep-ai/component";
-import { createRpcClient } from "@dasep-ai/component";
+import {
+  useSessionList,
+  createRpcClient,
+  buildRerunText,
+  requestRerun,
+  type RerunSource,
+} from "@dasep-ai/component";
 import type { TaskFollowValue, TaskJobView } from "@dasep-ai/component/src/chat-view/services/types.ts";
 import { 
   refreshTaskCenter,
@@ -31,7 +36,6 @@ import {
   respondApprovalTicket,
   useTaskCenter,
 } from "../store/taskCenterStore.ts";
-import { buildRerunText, requestRerun, type RerunSource } from "@dasep-ai/component";
 import { requestFocusTool } from "@dasep-ai/component/src/chat-view/store/toolFocusStore.ts";
 import TaskGateQueue from "./TaskGateQueue.tsx";
 import styles from "../styles/taskCenter.module.scss";

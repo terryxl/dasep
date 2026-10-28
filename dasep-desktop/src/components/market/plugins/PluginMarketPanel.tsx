@@ -10,9 +10,16 @@
  * 样式复用市场页令牌（grid/card/st/ft 等，黑白灰 + 胶囊）。
  */
 import {  useCallback, useEffect, useMemo, useState } from "react";
-import { ConfirmDialog, ICONS, MoreMenu, Overlay, toast, type MoreMenuItem } from "@dasep-ai/component";
+import {
+  ConfirmDialog,
+  ICONS,
+  MoreMenu,
+  Overlay,
+  toast,
+  type MoreMenuItem,
+  createRpcClient,
+} from "@dasep-ai/component";
 import type { PluginBundleInfo } from "@dasep-ai/common";
-import { createRpcClient } from "@dasep-ai/component";
 import { MARKET_ICONS } from "../marketIcons";
 import QqBotBindDialog from "./QqBotBindDialog";
 import styles from "../../../styles/market.module.scss";

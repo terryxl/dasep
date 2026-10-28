@@ -14,11 +14,43 @@
  * （S9 团队 CRUD / S23 构建器 upsert），不在本文件实现。
  */
 import type { ModuleRpcMethods } from '@dasep-ai/core'
-import type { IEmployeeStore, ITeamStore, ISkillStore, ITaskBoardStore, IChatMessageStore, IMeetingStore, IAuditStore, AuditEntry, AuditRecord, EmployeeInput, EmployeeDetail, TeamDetail, RosterProjection, RosterNameClaim, TeamTask, TeamTaskCheckpoint, ChatMessage, Meeting, MeetingTranscript, MeetingPolicy, MeetingSummary, ImBindingWire, ImChannelId, ImBindingTargetKind, IEmployeeSessionStore } from '@dasep-ai/common'
+import {
+  type IEmployeeStore,
+  type ITeamStore,
+  type ISkillStore,
+  type ITaskBoardStore,
+  type IChatMessageStore,
+  type IMeetingStore,
+  type IAuditStore,
+  type AuditEntry,
+  type AuditRecord,
+  type EmployeeInput,
+  type EmployeeDetail,
+  type TeamDetail,
+  type RosterProjection,
+  type RosterNameClaim,
+  type TeamTask,
+  type TeamTaskCheckpoint,
+  type ChatMessage,
+  type Meeting,
+  type MeetingTranscript,
+  type MeetingPolicy,
+  type MeetingSummary,
+  type ImBindingWire,
+  type ImChannelId,
+  type ImBindingTargetKind,
+  type IEmployeeSessionStore,
+  projectRoster,
+  planGoalTasks,
+  listPendingApprovals,
+  respondApproval,
+  parseMentions,
+  type ApprovalAskView,
+  type ApprovalOutcome,
+} from '@dasep-ai/common'
 import type { IImBridgeStore } from '@dasep-ai/storage'
-import { projectRoster, planGoalTasks, listPendingApprovals, respondApproval, parseMentions } from '@dasep-ai/common'
-import type { ApprovalAskView, ApprovalOutcome } from '@dasep-ai/common'
 import type { EmployeeSessionService, EmployeeChatOpenResult } from './employee-session-service.js'
+import { normalizeAttachments } from './employee-session-service.js'
 import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
 
 /** 数字员工 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
@@ -303,11 +335,15 @@ export function employeeChannelMethods(
     },
     'employee/chatSend': async (args): Promise<{ accepted: true; employeeId: string; sessionId: string }> => {
       const employeeId = requireString(args.employeeId, 'employeeId')
-      const message = requireString(args.message, 'message')
+      // 正文改成**非必填**：只带附件不打字也放行（「把这个文件给他」）。
+      // 空判定下沉到 sendChat（正文与附件全空才报「消息不能为空」）。
+      const message = typeof args.message === 'string' ? args.message : ''
+      // 附件片在边界就清洗干净（只收 file/receiptId，上限截断），脏数据不进服务层。
+      const attachments = normalizeAttachments(args.attachments)
       // S7：幂等 open（无会话先建）→ DSH session/prompt(steer)；persona/能力由 host 插件
       // dasep-employee-assembly 在该会话装配链上生效。
-      const result = await sessionService.sendChat(employeeId, message)
-      auditLog({ actorKind: 'employee', employeeId, userId: callerUserId(args), action: 'chat/send', target: result.sessionId, detailJson: JSON.stringify({ accepted: true, chars: message.length }) })
+      const result = await sessionService.sendChat(employeeId, message, attachments)
+      auditLog({ actorKind: 'employee', employeeId, userId: callerUserId(args), action: 'chat/send', target: result.sessionId, detailJson: JSON.stringify({ accepted: true, chars: message.trim().length, attachments: attachments.length }) })
       // S26f：真人单聊给 Lead 派任务（新项目）→ 登记 dm 意图（不重复投喂——chatSend 已投喂；
       // 只登记，等待 Lead 回复捕获器回填后由消费者拉员工进聊天室）。收件人是某团队 Lead 才登记。
       if (leadIntentStore !== undefined) {

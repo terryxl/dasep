@@ -11,12 +11,14 @@
  * 消息 id：mailbox-<uuid>（与 DSH session-<uuid> 同风格，路径安全）。
  */
 import { randomUUID } from 'node:crypto'
-import type { IAppDb, MailboxMessage, MailboxEnqueueInput } from '@dasep-ai/common'
 import {
-    MAILBOX_MAX_PENDING,
-    validateEnqueue,
-    normalizeMailboxKind,
-    countPending,
+  type IAppDb,
+  type MailboxMessage,
+  type MailboxEnqueueInput,
+  MAILBOX_MAX_PENDING,
+  validateEnqueue,
+  normalizeMailboxKind,
+  countPending,
 } from '@dasep-ai/common'
 
 interface RawMailboxRow {

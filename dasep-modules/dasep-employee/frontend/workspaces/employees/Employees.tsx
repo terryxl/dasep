@@ -14,7 +14,20 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EmployeeDetail, TeamDetail, RosterProjection } from '@dasep-ai/common'
-import { TeamChat, type TeamChatTransport, MeetingRoom, type MeetingRoomTransport, IconDots, ConfirmDialog, MultiSelectDropdown } from '@dasep-ai/component'
+import {
+  TeamChat,
+  type TeamChatTransport,
+  MeetingRoom,
+  type MeetingRoomTransport,
+  IconDots,
+  ConfirmDialog,
+  MultiSelectDropdown,
+  // 附件通路（与壳 Chat 页同源）：拖拽容器 + 待发送横条 + 暂存/上传动作
+  ChatDropZone,
+  ComposerAttachments,
+  useChatAttachments,
+  composeFileRefs,
+} from '@dasep-ai/component'
 import { createPortal } from 'react-dom'
 import {
   useEmployeeRpc,
@@ -179,7 +192,17 @@ export default function Employees() {
   const [chatSent, setChatSent] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   // 单聊窗口消息气泡流（本地记录已发送消息；DSH 侧回复暂无法经 RPC 拉取，发送状态见 chatSent）
-  const [chatHistory, setChatHistory] = useState<{ id: string; text: string; at: number }[]>([])
+  const [chatHistory, setChatHistory] = useState<{ id: string; text: string; at: number; files: string[] }[]>([])
+  /**
+   * 单聊输入框的「待发送附件」暂存桶（与壳 Chat 页同源的 store/composerDraft）。
+   *
+   * 桶键 = 当前单聊的员工 id —— 本页没有「会话窗口」概念，窗口身份就是员工：
+   * 切到另一个员工 → 换桶（各自看各自的附件，不串窗），切回来 → 还在（含预览缩略图）。
+   * 和壳里一样**发送时才上传**：那时 chatOpen 已经把真实 sessionId 拿回来了。
+   */
+  const attachments = useChatAttachments(chatFor ?? '')
+  /** 「添加附件」按钮背后那个隐藏的系统文件选择器。 */
+  const fileInputRef = useRef<HTMLInputElement>(null)
   // 单聊窗口底部工具条：修改员工运行设置（模型 / 权限 / 工作空间；创建时已默认，可改）
   const [empSetting, setEmpSetting] = useState<null | { employeeId: string; name: string; field: 'model' | 'sandbox' | 'memory' }>(null)
   const [empSettingVal, setEmpSettingVal] = useState('')
@@ -508,25 +531,63 @@ export default function Employees() {
     }
   }
 
-  /** 投喂一条消息（chat/send）：persona / 能力白名单在该会话装配链上生效。 */
+  /**
+   * 投喂一条消息（chat/send，可带附件）：persona / 能力白名单在该会话装配链上生效。
+   *
+   * 附件分两类，与壳 Chat 页完全同款：
+   *  - **工作区文件引用**（`hostPath`）：宿主机上本来就有，**不上传**，由
+   *    {@link composeFileRefs} 把路径原样拼成 `@路径` 加在正文前，模型自己用 read 去读；
+   *  - **本地文件**（拖拽 / 「+」选择 / 粘贴）：此刻才上传（会话 id 已就绪）→ receiptId，
+   *    作为 `file` 片与正文片一起进 content 数组。
+   *
+   * 上传失败不吞：serialize 会标记那一枚为 error 并抛出，这里把气泡留在输入框里让用户重试。
+   */
   const sendMessage = async () => {
-    if (chatFor === null || draft.trim() === '' || chatSession === null || chatBusy) return
+    if (chatFor === null || chatSession === null || chatBusy) return
+    const text = draft.trim()
+    // 允许「只发附件不打字」（正文可空），但正文与附件不能同时为空
+    if (text === '' && attachments.items.length === 0) return
     setChatBusy(true)
     setChatError(null)
     setChatSent(null)
-    const text = draft.trim()
     try {
-      const out = await rpc.chatSend(chatFor, text)
+      const body = composeFileRefs(attachments.fileRefs(), text)
+      const parts = await attachments.serialize(chatSession.sessionId)
+      const out = await rpc.chatSend(chatFor, body, parts)
       // 本地记录消息气泡（DSH 回复不落 SQLite，聊天窗口先展示已发送消息 + 受理状态）
-      setChatHistory((prev) => [...prev, { id: `${Date.now()}:${chatFor}`, text, at: Date.now() }])
-      setChatSent(`已受理（会话 ${out.sessionId}）`)
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}:${chatFor}`,
+          text: body,
+          at: Date.now(),
+          files: attachments.items.map((it) => it.name),
+        },
+      ])
+      setChatSent(
+        parts.length > 0
+          ? `已受理（会话 ${out.sessionId}）· 附件 ${parts.length} 个已上传`
+          : `已受理（会话 ${out.sessionId}）`,
+      )
       setDraft('')
+      attachments.clear()
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setChatError(`发送失败：${msg}。会话可能已失效，可点「重建会话」换新会话后重试。`)
     } finally {
       setChatBusy(false)
     }
+  }
+
+  /** 「添加附件」：弹系统文件选择器；选完投进待发送横条。 */
+  const pickFiles = () => fileInputRef.current?.click()
+
+  /** 粘贴文件/图片 → 待发送附件（与拖拽同一条通路）。纯文本粘贴不接管。 */
+  const onPasteFiles = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData?.files ?? [])
+    if (files.length === 0) return
+    e.preventDefault()
+    attachments.addFiles(files)
   }
 
   /** 保存员工运行设置：模型走 setModel，权限/工作空间走 employeeUpsert 增量合并。 */
@@ -874,7 +935,7 @@ export default function Employees() {
                       </div>
                       <div className={styles.convRow2}>
                         <span className={styles.convPreview}>
-                          {c.status === 'active' ? '执行中 · 可继续会话' : '已停用'}
+                          {c.status === 'active' ? '在线 · 可继续会话' : '已停用'}
                         </span>
                       </div>
                     </div>
@@ -963,7 +1024,7 @@ export default function Employees() {
                       {teamNames.length > 0 ? teamNames.join('、') : '未入组'}
                     </span>
                     <span className={emp.status === 'active' ? styles.empStatusOn : styles.empStatusOff}>
-                      {emp.status === 'active' ? '执行中' : '停用'}
+                      {emp.status === 'active' ? '在线' : '停用'}
                     </span>
                   </div>
                   {menuFor === emp.id && (
@@ -995,15 +1056,16 @@ export default function Employees() {
       </aside>
 
 
-      {/* 单聊窗口（微信式：头像+名字 头部 / 消息气泡流 / 底部输入框） */}
+      {/* 单聊窗口（微信式：头像+名字 头部 / 消息气泡流 / 底部输入框）
+          ChatDropZone = 拖拽落区（与壳 Chat 页同款组件，落下的文件直接进待发送横条）。 */}
       {chatFor !== null && (
-        <aside className={styles.chatPanel}>
+        <ChatDropZone className={styles.chatPanel} onAddFiles={attachments.addFiles}>
           <div className={styles.chatHead}>
             <span className={styles.chatAvatar} aria-hidden="true">👤</span>
             <span className={styles.chatTitle}>
               {employees?.find((e) => e.id === chatFor)?.name ?? chatFor}
               <span className={employees?.find((e) => e.id === chatFor)?.status === 'active' ? styles.chatSubOn : styles.chatSubOff}>
-                {employees?.find((e) => e.id === chatFor)?.status === 'active' ? '执行中' : '已停用'}
+                {employees?.find((e) => e.id === chatFor)?.status === 'active' ? '在线' : '已停用'}
               </span>
             </span>
           </div>
@@ -1014,7 +1076,20 @@ export default function Employees() {
               chatHistory.map((m) => (
                 <div key={m.id} className={styles.chatMsgRow}>
                   <span className={styles.chatMsgTime}>{fmtTime(m.at)}</span>
-                  <span className={styles.chatMsgBubble}>{m.text}</span>
+                  <span className={styles.chatMsgBubble}>
+                    {m.text}
+                    {/* 本条带的附件：气泡底下列文件名（图片走缩略图，非图片只列名字，
+                        与壳里待发送横条的 chip 语义保持一致）。 */}
+                    {m.files.length > 0 && (
+                      <span className={styles.chatMsgFiles}>
+                        {m.files.map((n) => (
+                          <span key={n} className={styles.chatMsgFile}>
+                            📎 {n}
+                          </span>
+                        ))}
+                      </span>
+                    )}
+                  </span>
                 </div>
               ))
             )}
@@ -1022,12 +1097,17 @@ export default function Employees() {
           {chatError !== null && <div className={styles.chatError}>{chatError}</div>}
           {chatSent !== null && <div className={styles.chatSent}>{chatSent}</div>}
           <div className={styles.chatComposer}>
+            {/* 待发送附件横条：悬浮在输入框上沿之外（横条自身绝对定位，见
+                chat.module.scss .attachRail）—— 这里只需给个 relative 定位上下文。 */}
+            <ComposerAttachments items={attachments.items} onRemove={attachments.remove} />
             <textarea
               className={styles.chatInput}
               value={draft}
-              placeholder="给员工派活儿…（persona / 能力白名单已注入该会话）"
+              placeholder="给员工派活儿…（可把文件拖到这里，或点「添加附件」）"
               rows={3}
               onChange={(e) => setDraft(e.target.value)}
+              // 粘贴图片/文件 → 直接变待发送附件（与拖拽同一条通路）
+              onPaste={onPasteFiles}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault()
@@ -1036,7 +1116,38 @@ export default function Employees() {
               }}
             />
           </div>
-        </aside>
+          <div className={styles.chatComposerBar}>
+            <button
+              type="button"
+              className={styles.chatAttachBtn}
+              disabled={chatBusy}
+              title="添加附件（也可把文件直接拖到窗口里）"
+              onClick={pickFiles}
+            >
+              📎 添加附件
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className={styles.chatFileInput}
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? [])
+                if (files.length > 0) attachments.addFiles(files)
+                e.target.value = '' // 复位，允许再次选择同一个文件
+              }}
+            />
+            <span className={styles.chatComposerHint}>Enter 发送 · Shift+Enter 换行</span>
+            <button
+              type="button"
+              className={styles.chatSendPill}
+              disabled={chatBusy || chatSession === null || (draft.trim() === '' && attachments.items.length === 0)}
+              onClick={() => void sendMessage()}
+            >
+              发送
+            </button>
+          </div>
+        </ChatDropZone>
       )}
 
       {/* 群聊窗口（微信式：群名头部 + 成员数 + 消息流 TeamChat；「群管理」折叠展开成员/会议/拉人/删除） */}
@@ -1571,7 +1682,7 @@ export default function Employees() {
                 <label className={styles.dialogLabel}>
                   状态
                   <select className={styles.dialogInput} value={wStatus} onChange={(e) => setWStatus(e.target.value as 'active' | 'disabled')}>
-                    <option value="active">执行中（可被注入/派单/开会）</option>
+                    <option value="active">在线（可被注入/派单/开会）</option>
                     <option value="disabled">停用（不再参与执行，chatOpen 拒绝）</option>
                   </select>
                 </label>

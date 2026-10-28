@@ -5,7 +5,7 @@ import SettingsHeader from "../../components/setting/SettingsHeader";
 import DefaultModels from "../../components/setting/DefaultModels";
 import ModelList from "../../components/setting/ModelList";
 import AddModelDialog, { type CustomModelDraft } from "../../components/setting/AddModelDialog";
-import { ICONS } from "@dasep-ai/component"
+import { ICONS, settingsStyles as styles } from "@dasep-ai/component";
 import {
   CAPABILITY_META,
   type ModelCapability,
@@ -16,7 +16,6 @@ import {
 import { useConfiguredModels } from "../../hooks/useConfiguredModels";
 import { getDefaultModels, setDefaultModels, type ModelPicks } from "../../store/modelPicksStore";
 import { friendlyModelError } from "@dasep-ai/component/src/chat-view/services/modelProfile.ts";
-import { settingsStyles as styles } from "@dasep-ai/component";
 
 export const name = "setting-model";
 /**

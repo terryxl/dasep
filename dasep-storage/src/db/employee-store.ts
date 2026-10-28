@@ -12,25 +12,27 @@
  * 脏值归一：status / member_type 字面量非法 → 该行按默认处理（active / 直接判非法跳过），
  * 读路径不因脏数据整体失败（与 skill-store 口径一致）。
  */
-import type {
-    IAppDb,
-    Employee,
-    EmployeeChatKind,
-    EmployeeDetail,
-    EmployeeInput,
-    EmployeeSession,
-    EmployeeSessionStatus,
-    EmployeeStatus,
-    IEmployeeSessionStore,
-    Team,
-    TeamDetail,
-    TeamInput,
-    TeamMember,
-    TeamMemberInput,
-    TeamMemberType,
+import {
+  type IAppDb,
+  type Employee,
+  type EmployeeChatKind,
+  type EmployeeDetail,
+  type EmployeeInput,
+  type EmployeeSession,
+  type EmployeeSessionStatus,
+  type EmployeeStatus,
+  type IEmployeeSessionStore,
+  type Team,
+  type TeamDetail,
+  type TeamInput,
+  type TeamMember,
+  type TeamMemberInput,
+  type TeamMemberType,
+  missingSkillReferences,
+  normalizeEmployeeStatus,
+  quotaViolations,
 } from '@dasep-ai/common'
 import { randomUUID } from 'node:crypto'
-import { missingSkillReferences, normalizeEmployeeStatus, quotaViolations } from '@dasep-ai/common'
 
 // ---------------------------------------------------------------------------
 // 行 → 领域对象（JSON 列反序列化 + 脏值归一）

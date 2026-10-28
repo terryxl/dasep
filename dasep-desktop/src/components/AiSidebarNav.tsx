@@ -1,5 +1,4 @@
-import { ICONS, applyDefaultWorkspace } from '@dasep-ai/component'
-import { shell } from "@dasep-ai/component"
+import { ICONS, applyDefaultWorkspace, shell } from '@dasep-ai/component'
 import { useEffect, useState } from "react";
 import type { ModuleNavItem } from "./moduleNav";
 import { getFrontendConfig } from "@dasep-ai/component/src/chat-view/engine/frontendConfig.ts";

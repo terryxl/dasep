@@ -35,8 +35,7 @@
  * 派发，挂 tools scoped ctx 收不到）——见 installEmployeeAssembly 的 pluginCtx 参数。
  */
 
-import { getDefaultLogger } from '@dasep-ai/common'
-import { employeeDenyTools, buildEmployeePersonaSection } from '@dasep-ai/common'
+import { getDefaultLogger, employeeDenyTools, buildEmployeePersonaSection } from '@dasep-ai/common'
 import { createAppDb, createEmployeeSessionStore, createEmployeeStore, createImBridgeStore, createLeadIntentStore, type IAppDb } from '@dasep-ai/storage'
 import { agentOfAssembleContext, sessionIdOf } from './dasep-capability.ts'
 

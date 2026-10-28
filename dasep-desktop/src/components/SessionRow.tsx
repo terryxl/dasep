@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { isPlaceholderTitle } from "@dasep-ai/component/src/chat-view/store/sessionTitle.ts";
-import { IconPencil, IconArchive, IconUnarchive, ICONS, MoreMenu, type MoreMenuItem } from '@dasep-ai/component'
-import { shell } from "@dasep-ai/component"
+import {
+  IconPencil,
+  IconArchive,
+  IconUnarchive,
+  ICONS,
+  MoreMenu,
+  type MoreMenuItem,
+  shell,
+} from '@dasep-ai/component';
 import SessionActions from "./SessionActions";
 
 /**

@@ -11,15 +11,15 @@
  * dasep-doc-engine（createDocumentParser）产出，embedding 由 common `EmbeddingClient`
  * 承担，向量库由 dasep-storage `SqliteVectorStore` 承担。
  */
-import type {
-  DasepKnowledgeIndexStore,
-  DasepKnowledgeIngest,
-  EmbeddingClient,
-  IVectorStore,
-  ParsedDocument,
+import {
+  type DasepKnowledgeIndexStore,
+  type DasepKnowledgeIngest,
+  type EmbeddingClient,
+  type IVectorStore,
+  type ParsedDocument,
+  type KnowledgeKind,
+  getDefaultLogger,
 } from '@dasep-ai/common'
-import type { KnowledgeKind } from '@dasep-ai/common'
-import { getDefaultLogger } from '@dasep-ai/common'
 import type { KnowledgeStore } from './knowledge-store.js'
 
 const log = () => getDefaultLogger('dasep-knowledge-ingest')

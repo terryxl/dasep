@@ -1,9 +1,17 @@
 import {  useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { createRpcClient } from "@dasep-ai/component";
-import { useAutoScrollbar, useWorkspace, ICONS, IconCaret, IconDots, MoreMenu, ConfirmDialog } from '@dasep-ai/component';
+import {
+  createRpcClient,
+  shell,
+  useAutoScrollbar,
+  useWorkspace,
+  ICONS,
+  IconCaret,
+  IconDots,
+  MoreMenu,
+  ConfirmDialog,
+} from "@dasep-ai/component";
 import { canonicalPath, useSidebarSessions } from "../hooks/useSidebarSessions";
-import { shell } from "@dasep-ai/component"
 import SessionRow from "./SessionRow";
 import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import { getDefaultLogger } from "@dasep-ai/common"
