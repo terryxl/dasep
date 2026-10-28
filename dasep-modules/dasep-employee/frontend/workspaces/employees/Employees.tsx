@@ -19,11 +19,7 @@ import { useEmployeeRpc, type EmployeeChatOpenResult, type TeamTaskWire, type Mo
 import { ImBindingPanel } from './ImBindingPanel'
 import styles from './employees.module.scss'
 
-interface WorkspaceProps {
-  active?: boolean
-}
-
-export default function Employees(props: WorkspaceProps) {
+export default function Employees() {
   const rpc = useEmployeeRpc()
   const [employees, setEmployees] = useState<EmployeeDetail[] | null>(null)
   const [teams, setTeams] = useState<TeamDetail[] | null>(null)
@@ -279,16 +275,11 @@ export default function Employees(props: WorkspaceProps) {
   }
 
   useEffect(() => {
-    if (!props.active) return
-    let cancelled = false
-    reload().then(() => {
-      // reload 内部已 setState；这里只负责清理标志
-      void cancelled
-    })
-    return () => {
-      cancelled = true
-    }    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.active])
+    // 壳层 ModuleWorkspace 渲染模块页面时不传 active prop（其它模块 workspace 均为
+    // 挂载即加载）；这里不设门控，挂载即拉取初始数据，避免页面永久停在「加载中…」。
+    reload()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // S14：切换团队详情 → 加载该团队任务板（无选中团队清空）。
   useEffect(() => {
