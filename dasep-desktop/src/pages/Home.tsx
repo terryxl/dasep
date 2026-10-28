@@ -1,23 +1,23 @@
-// 【聊天卡片·暂时注释】首页下方的聊天输入卡片（Composer）整体下线。
-// 恢复方式：搜索「聊天卡片·暂时注释」，把带该标记的行取消注释即可。
+// 主页组件，原页面下方Composer输入框暂时注释掉
+// 主页布局由 Overview + registry 注册的homeBlock模块组成
 // import { useRef, useState } from "react";
 import { lazy, Suspense } from "react";
-import home from "@dasep-ai/component/src/chat-view/styles/home.module.scss";
-// 【聊天卡片·暂时注释】import Composer from "@dasep-ai/component";
+import home from "@dasep-ai/component/chat-view/styles/home.module.scss";
+// 主页输入框组件 import Composer from "@dasep-ai/component";
 import { shell, useWorkspace } from "@dasep-ai/component";
 import Overview from "../components/Overview";
 import { registry } from "../engine"
 
 export const name = "left-home";
 
-/** 首页页面：概览 + 各模块注入的首页桌面块（审批中心等，按注册顺序渲染）。 */
+/** 左侧主页 + 动态加载registry注册的homeBlock模块 */
 export default function Home({ onOpenSettings }: { onOpenSettings: (page?: string) => void }) {
-  // 首页标签显示「默认工作空间」（设置·通用指定），首次进入即反映，不必等点击「新建会话」。
+  // 读取当前默认工作空间信息，传给Overview概览组件
   const { defaultLabel } = useWorkspace();
-  // 【聊天卡片·暂时注释】卡片下线后 onOpenSettings 暂无使用方（noUnusedParameters 会报错），恢复时删掉下一行。
+  // 临时保留，onOpenSettings参数保留用于后续，规避noUnusedParameters校验
   void onOpenSettings;
 
-  // 【聊天卡片·暂时注释 start】
+  // 输入框相关代码 开始
   // const [text, setText] = useState("");
   // const inputRef = useRef<HTMLTextAreaElement>(null);
   //
@@ -25,12 +25,11 @@ export default function Home({ onOpenSettings }: { onOpenSettings: (page?: strin
   //   setText(value);
   //   inputRef.current?.focus();
   // };
-  // 【聊天卡片·暂时注释 end】
-
+  // 输入框相关代码 结束
   return (
     <div className={shell.page}>
       <Overview wsName={defaultLabel} />
-      {/* 首页桌面块：模块经 registerHomeBlock 注入，壳按注册顺序（order 升序）纵向渲染 */}
+      {/* 遍历 registry 通过 registerHomeBlock 注册的模块，按order顺序渲染 */}
       {registry.homeBlocks().map((block) => {
         const Component = lazy(block.load as () => Promise<{ default: React.ComponentType }>);
         return (
@@ -39,7 +38,7 @@ export default function Home({ onOpenSettings }: { onOpenSettings: (page?: strin
           </Suspense>
         );
       })}
-      {/* 【聊天卡片·暂时注释 start】
+      {/* Composer输入框 开始
       <div className={`${home.homeMid} ${home.anim} ${home.anim3}`}>
         <Composer
           text={text}
@@ -49,16 +48,16 @@ export default function Home({ onOpenSettings }: { onOpenSettings: (page?: strin
           onOpenSettings={onOpenSettings}
         />
       </div>
-      【聊天卡片·暂时注释 end】 */}
+      Composer输入框 结束*/}
       <footer className={home.pageFoot}>
         <span>
-          <a onClick={(e) => e.preventDefault()}>操作手册</a>{" "}
+          <a onClick={(e) => e.preventDefault()}>隐私政策</a>{" "}
           <span className={home.sep}>·</span>{" "}
-          <a onClick={(e) => e.preventDefault()}>快捷键说明</a>{" "}
+          <a onClick={(e) => e.preventDefault()}>用户协议</a>{" "}
           <span className={home.sep}>·</span>{" "}
-          <a onClick={(e) => e.preventDefault()}>数据安全白皮书</a>
+          <a onClick={(e) => e.preventDefault()}>关于 DASEP</a>
         </span>
-        <span>DASEP 数字AI智能执行中枢 · v0.1.0 · 本地执行</span>
+        <span>DASEP 智能AI工作台 · v0.1.0 · 版权所有</span>
       </footer>
     </div>
   );

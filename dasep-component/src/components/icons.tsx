@@ -373,6 +373,15 @@ export function IconPlus() {
   );
 }
 
+/** 附件（回形针）——输入框右侧「上传文件」圆钮。 */
+export function IconPaperclip() {
+  return (
+    <Svg sw={1.6}>
+      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    </Svg>
+  );
+}
+
 export function IconPencil() {
   return (
     <Svg>
@@ -672,6 +681,7 @@ export const ICONS: Record<string, ReactNode> = {
   send: <IconSend />,
   stop: <IconStop />,
   plus: <IconPlus />,
+  paperclip: <IconPaperclip />,
   pencil: <IconPencil />,
   bolt: <IconBolt />,
   link: <IconLink />,

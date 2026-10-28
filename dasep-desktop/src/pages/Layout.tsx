@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import type { ReactNode } from "react";
+import { useEffect, useState, ReactNode } from "react";
+
 import { shell } from "@dasep-ai/component"
 import Sidebar from "../components/Sidebar";
 import Topbar from "../components/Topbar";

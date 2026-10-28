@@ -18,6 +18,7 @@ import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
 import { createEmployeeSessionService, getSessionsService } from './employee-session-service.js'
 import { createEmployeeMailboxService } from './employee-mailbox-service.js'
+import { pluginChannelMethods, type PluginManagerLike } from './plugin-market-rpc.js'
 
 export const name = 'dasep-employee-store'
 
@@ -106,6 +107,28 @@ export function seedMarketTemplatesFromConfig(store: IEmployeeMarketStore): Prom
   return store.seedTemplates(parsed.employees)
 }
 
+/**
+ * 订阅可选的 `pluginManager` 服务（插件市场的列表 / 启停用）。
+ *
+ * 为什么不放进顶层 `export const inject`：cordis 的 inject 只有 required 语义，缺服务会让
+ * 整个 fiber 停在 PENDING —— 数字员工的库都会起不来。这里用 `ctx.inject` 开内层 fiber：
+ * 服务就绪时回调；未就绪则静默（plugin/* 方法返回「未就绪」，不影响员工其它能力）。
+ */
+function subscribePluginManager(ctx: ModuleRpcContext, onReady: (m: PluginManagerLike) => void): void {
+  const injectFn = (ctx as unknown as {
+    inject?: (deps: readonly string[], callback: (child: unknown) => void) => unknown
+  }).inject
+  if (typeof injectFn !== 'function') return
+  try {
+    void injectFn.call(ctx, ['pluginManager'], (child: unknown) => {
+      const manager = (child as { pluginManager?: PluginManagerLike }).pluginManager
+      if (manager !== undefined) onReady(manager)
+    })
+  } catch (err) {
+    log().warn(`pluginManager 订阅失败，插件市场保持未就绪：${String(err)}`, { where: `${WHERE.file}#subscribePluginManager()` })
+  }
+}
+
 /** 装配：打开库 → 幂等建表 → 创建 DAO 单例 → 挂载 RPC channel。
  * @returns 卸载函数（卸路由 + 关连接 + 置空单例）。生命周期由装配器（dasep-module-backend
  *  host 插件）收集，不在 apply 内自行接入 cordis effect。 */
@@ -152,10 +175,18 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     )
     return rows.map((r) => ({ kind: r.kind, name: r.name, id: r.id }))
   }
+  // 插件市场（plugin/*）：DSH pluginManager 是**可选**、且**晚到**的服务（见下面
+  // subscribePluginManager）——不可写进顶层 inject，否则 fiber 卡 PENDING 连库都起不来。
+  // 真正「卸载」由本模块自己 exec pnpm（见 plugin-market-rpc.ts 文件头）。
+  const pluginManagerBox: { current: PluginManagerLike | null } = { current: null }
+  subscribePluginManager(ctx, (m) => { pluginManagerBox.current = m })
   const routeDispose = registerModuleChannel(
     ctx,
     EMPLOYEE_CHANNEL,
-    employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore),
+    {
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore),
+      ...pluginChannelMethods(() => pluginManagerBox.current),
+    },
   )
   // S25：把员工能力面挂到共享 backendCtx（dasep-im 模块同样挂 ctx.dasepImApi；
   // 装配器给所有模块传同一普通对象，两个模块都 apply 后即可组合出桥接）。

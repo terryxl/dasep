@@ -20,6 +20,8 @@
   "include": [
     "vite-env.d.ts",
     "index.ts",
+    "market",
+    "plugins",
     "workspaces",
     "chat-page"
   ]

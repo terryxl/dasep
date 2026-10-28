@@ -579,7 +579,9 @@
   flex-direction: column;
   background: var(--work-bg);
   border-left: 1px solid var(--line-soft);
-  padding: 12px 14px;
+  // 底部 24px（原 12px × 2）：输入框下边框与系统底边拉开一档。
+  // 中间 .chatMsgList 是 flex:1 + min-height:0，多出来的 12px 由它让出，输入框自然上移、板面不溢出。
+  padding: 12px 14px 24px;
   gap: 8px;
   overflow-y: auto;
 }
@@ -713,80 +715,114 @@
 }
 
 /* 底部输入区（消息流下方固定）
-   position:relative = 待发送附件横条（.attachRail，共享组件内部绝对定位）的定位上下文；
-   两个 CSS 变量把它归零贴齐：--chat-pad 归零 ⇒ 左右与输入框同宽，
-   --composer-pt 归零 ⇒ bottom:100% ⇒ 整条浮在输入框上沿之外，不挤占输入框高度。 */
-.chatComposer {
+   两层结构：外层 .chatComposerWrap 只给定位上下文（不裁剪），内层 .chatComposer
+   才是那个有圆角 + overflow:hidden 的输入盒。附件横条必须挂外层。 */
+.chatComposerWrap {
   flex: none;
   position: relative;
+  // 横条贴齐输入盒：左右同宽（--chat-pad 归零）/ 底边贴上沿（--composer-pt 归零）
   --chat-pad: 0px;
   --composer-pt: 0px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
-/* 输入框下方工具行：左「添加附件」、右「发送」 */
-.chatComposerBar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.chatComposerHint {
-  flex: 1;
-  font-size: 11px;
-  color: var(--text-3);
-}
-
-.chatAttachBtn {
-  flex: none;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 4px 12px;
-  font-size: 12px;
-  font-family: inherit;
-  color: var(--text);
-  background: var(--card-2);
-  cursor: pointer;
-  transition: 0.12s;
-}
-
-.chatAttachBtn:hover:not(:disabled) {
-  background: var(--surface-hover);
-}
-
-.chatAttachBtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-/* 系统文件选择器本体隐藏，只由「添加附件」按钮代为点击 */
-.chatFileInput {
-  display: none;
-}
-
-.chatSendPill {
-  flex: none;
-  border: 1px solid var(--brand);
-  border-radius: 999px;
-  padding: 4px 16px;
-  font-size: 12.5px;
-  font-family: inherit;
-  font-weight: 600;
-  color: var(--on-accent);
-  background: var(--brand-grad);
-  cursor: pointer;
+.chatComposer {
+  box-sizing: border-box;
+  width: 100%;
+  // 与壳 .composer 同款盒型：底色 --bg，边框取同色只留 1px 占位（视觉上等于无描边）
+  background: var(--bg);
+  border: 1px solid var(--bg);
+  border-radius: 18px;
+  overflow: hidden;
   transition: 0.15s;
 }
 
-.chatSendPill:hover:not(:disabled) {
-  opacity: 0.9;
+/* textarea 行：抄壳 .c-area 的排版（上下贴边、底部留窄）。
+   本页面板窄、输入区紧邻消息流，上下取值按本页观感微调：上 6px（壳 12px，本页偏挤易显空），
+   下 12px（壳 6px 的 2 倍 —— 文字与下边框要留够呼吸感，否则两行满时尾行贴边）。 */
+.chatInputArea {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 6px 12px 12px;
+  margin: 0 12px;
 }
 
-.chatSendPill:disabled {
+/* 输入框右侧竖排圆钮：上回形针（上传文件）、下发送（品牌渐变实心圆，尺寸与壳一致） */
+.chatSideActions {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+
+/* 回形针圆钮：中性底 + 细描边；与下面的发送键同径、同轴 */
+.chatPlusRound {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: 0.15s;
+  flex-shrink: 0;
+}
+
+.chatPlusRound:hover:not(:disabled) {
+  background: var(--white-06);
+}
+
+.chatPlusRound:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.chatPlusRound svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* 发送圆钮：与壳 .send-btn 同款 —— 实心品牌渐变圆 + 品牌光晕 */
+.chatSendRound {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: none;
+  background: var(--brand-grad);
+  color: var(--on-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: 0.15s;
+  flex-shrink: 0;
+  box-shadow: 0 6px 16px var(--brand-35);
+}
+
+.chatSendRound:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.chatSendRound:disabled {
+  background: var(--surface);
+  color: var(--text-3);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.chatSendRound svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* 系统文件选择器本体隐藏，只由回形针圆钮代为点击 */
+.chatFileInput {
+  display: none;
 }
 
 .chatSession {
@@ -881,23 +917,26 @@
   margin-top: 4px;
 }
 
+/* textarea 本体：抄壳 .c-input —— 透明底、无描边、固定两行高（超出内滚动） */
 .chatInput {
+  flex: 1;
+  min-width: 0;
   box-sizing: border-box;
-  width: 100%;
-  resize: vertical;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 8px;
-  font-size: 12px;
-  font-family: inherit;
-  color: var(--text);
-  background: var(--strip-bg);
-}
-
-.chatInput:focus {
+  background: transparent;
+  border: none;
   outline: none;
-  border-color: var(--brand);
-  background: var(--strip-solid);
+  color: var(--text);
+  font-size: 14.5px;
+  // 与壳同款字距：全局基准 --ls-text 之上再加 0.3px（小字号长句更需呼吸感）
+  letter-spacing: calc(var(--ls-text) + 0.3px);
+  line-height: 1.6;
+  resize: none;
+  font-family: inherit;
+  height: 62px;
+  overflow-y: auto;
+  // 上 4px / 下 12px：与外层 .chatInputArea 的上下 padding 同向叠加，
+  // 首行贴住上沿（收掉撑大的上边距）、尾行离下边框留足一档（6px → 12px）。
+  padding: 4px 2px 12px;
 }
 
 .chatInput::placeholder {
@@ -1591,76 +1630,4 @@
   margin-left: auto;
   font-size: 13px;
   color: var(--text-3);
-}
-
-/* 单聊窗口底部工具条（参考壳 Composer：工作空间 / 权限 / 模型 + 右下圆形发送，无 + 号） */
-.chatToolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-top: 8px;
-  flex: none;
-}
-
-.chatToolGhost,
-.chatToolBtn {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 4px 10px;
-  font-size: 11.5px;
-  font-family: inherit;
-  color: var(--text-2);
-  background: var(--card-2);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: 0.12s;
-}
-
-.chatToolGhost:hover:not(:disabled),
-.chatToolBtn:hover {
-  background: var(--surface-hover);
-  color: var(--text-strong);
-  border-color: var(--line-hi);
-}
-
-.chatToolGhost:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.chatToolSpacer {
-  flex: 1;
-}
-
-/* 右下圆形发送键（对齐壳 Composer 的圆形发送） */
-.chatSendRound {
-  flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  border: 1px solid var(--brand);
-  background: var(--brand-grad);
-  color: var(--on-accent);
-  font-size: 14px;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: 0.15s;
-}
-
-.chatSendRound:hover:not(:disabled) {
-  opacity: 0.9;
-}
-
-.chatSendRound:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }

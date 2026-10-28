@@ -6,6 +6,7 @@
 import { defineBundle } from '@dasep-ai/common'
 import EmployeeMarketCard from './market/EmployeeMarketCard'
 import EmployeeMarketDetail from './market/EmployeeMarketDetail'
+import PluginCard from './plugins/PluginCard'
 
 export default defineBundle({
   id: 'dasep.employee',
@@ -30,6 +31,24 @@ export default defineBundle({
       components: {
         card: EmployeeMarketCard,
         detail: EmployeeMarketDetail,
+      },
+    })
+    // 插件市场 tab（原壳内置 S28，整条链路迁进本模块）：
+    // 列表走 plugin/listMarket，启停走 plugin/setEnabled，**卸载走 plugin/remove** ——
+    // 最后这条由本模块后端自己 exec `pnpm remove`（DSH 的 removeBundle 会被 pnpm 大版本
+    // 升级留下的 virtual-store-dir-max-length 不一致拦死，见 backend/plugin-market-rpc.ts）。
+    // 详情 layer 由卡片自己弹（要带启停/卸载/扫码这些插件专有动作），故不注册 detail 组件。
+    ctx.registerMarket({
+      id: 'plugin',
+      label: '插件',
+      color: '#10b981',
+      module: 'employee',
+      listEndpoint: 'dasep-employee/plugin/listMarket',
+      // 契约里 adoptEndpoint 是必填；插件的「安装」不走壳的采纳按钮（由列表首位的
+      // 「安装插件」入口卡自己开弹窗），这里指到 install 仅占位，前端不用它。
+      adoptEndpoint: 'dasep-employee/plugin/install',
+      components: {
+        card: PluginCard,
       },
     })
   },

@@ -9,6 +9,7 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./*": "./src/*",
     "./src/*": "./src/*"
   },
   "files": [

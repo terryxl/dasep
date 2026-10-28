@@ -22,6 +22,7 @@ import {
   IconDots,
   ConfirmDialog,
   MultiSelectDropdown,
+  ICONS,
   // 附件通路（与壳 Chat 页同源）：拖拽容器 + 待发送横条 + 暂存/上传动作
   ChatDropZone,
   ComposerAttachments,
@@ -1096,36 +1097,55 @@ export default function Employees() {
           </div>
           {chatError !== null && <div className={styles.chatError}>{chatError}</div>}
           {chatSent !== null && <div className={styles.chatSent}>{chatSent}</div>}
-          <div className={styles.chatComposer}>
-            {/* 待发送附件横条：悬浮在输入框上沿之外（横条自身绝对定位，见
-                chat.module.scss .attachRail）—— 这里只需给个 relative 定位上下文。 */}
+          {/* 输入框盒：与壳 Chat 页同一个盒型（--bg 底 + 同色 1px 占位边 + 18px 圆角、
+                内部无描边）—— 左侧 textarea，右侧竖排两颗圆钮（上回形针上传 / 下发送）。 */}
+          <div className={styles.chatComposerWrap}>
+            {/* 待发送附件横条：悬浮在输入盒上沿之外（横条自身 absolute + bottom:100%）。
+                ⚠️ 必须与下面有 overflow:hidden 的 .chatComposer 平级、不能塞进去，
+                否则超出圆角盒的部分会被裁掉（壳里也是这个层级关系）。 */}
             <ComposerAttachments items={attachments.items} onRemove={attachments.remove} />
-            <textarea
-              className={styles.chatInput}
-              value={draft}
-              placeholder="给员工派活儿…（可把文件拖到这里，或点「添加附件」）"
-              rows={3}
-              onChange={(e) => setDraft(e.target.value)}
-              // 粘贴图片/文件 → 直接变待发送附件（与拖拽同一条通路）
-              onPaste={onPasteFiles}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  void sendMessage()
-                }
-              }}
-            />
-          </div>
-          <div className={styles.chatComposerBar}>
-            <button
-              type="button"
-              className={styles.chatAttachBtn}
-              disabled={chatBusy}
-              title="添加附件（也可把文件直接拖到窗口里）"
-              onClick={pickFiles}
-            >
-              📎 添加附件
-            </button>
+            <div className={styles.chatComposer}>
+              <div className={styles.chatInputArea}>
+                <textarea
+                  className={styles.chatInput}
+                  value={draft}
+                  placeholder="给员工派活儿…（可把文件拖到这里，或点右侧回形针上传）"
+                  onChange={(e) => setDraft(e.target.value)}
+                  // 粘贴图片/文件 → 直接变待发送附件（与拖拽同一条通路）
+                  onPaste={onPasteFiles}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      void sendMessage()
+                    }
+                  }}
+                />
+                {/* 右侧竖排圆钮：上回形针（= 上传文件）、下发送（品牌渐变实心圆，与壳同尺寸）。 */}
+                <div className={styles.chatSideActions}>
+                  <button
+                    type="button"
+                    className={styles.chatPlusRound}
+                    disabled={chatBusy}
+                    aria-label="上传文件"
+                    title="上传文件或图片（也可把文件直接拖到窗口里）"
+                    onClick={pickFiles}
+                  >
+                    {ICONS['paperclip']}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.chatSendRound}
+                    disabled={chatBusy || chatSession === null || (draft.trim() === '' && attachments.items.length === 0)}
+                    aria-label="发送"
+                    title="发送"
+                    onClick={() => void sendMessage()}
+                  >
+                    {ICONS['send']}
+                  </button>
+                </div>
+              </div>
+            </div>
+            {/* 系统文件选择器本体隐藏，只由回形针圆钮代为点击 */}
             <input
               ref={fileInputRef}
               type="file"
@@ -1137,15 +1157,6 @@ export default function Employees() {
                 e.target.value = '' // 复位，允许再次选择同一个文件
               }}
             />
-            <span className={styles.chatComposerHint}>Enter 发送 · Shift+Enter 换行</span>
-            <button
-              type="button"
-              className={styles.chatSendPill}
-              disabled={chatBusy || chatSession === null || (draft.trim() === '' && attachments.items.length === 0)}
-              onClick={() => void sendMessage()}
-            >
-              发送
-            </button>
           </div>
         </ChatDropZone>
       )}
