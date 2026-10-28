@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { createRpcClient } from "../services/client.ts";
 import { forkSessionWithTitle } from "../services/forkSession.ts";
 import type { SessionListItem } from "../services/types.ts";
@@ -42,6 +42,26 @@ export type SidebarSessionRow = SessionRowItem & { cwd?: string };
 /** Windows/POSIX 路径统一（尾斜杠、大小写）后比较，对齐 DSH 的 canonical(cwd) 判定。 */
 export function canonicalPath(p: string): string {
   return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+/** 解析 dasep_session_meta.workspace（JSON 字符串）为路径；空/脏值返回 null。 */
+function metaWorkspacePath(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as { path?: unknown };
+    return typeof v?.path === "string" && v.path ? v.path : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 会话在侧栏的归组路径（未 canonical）：
+ * **对话级工作空间标签（聊天框下手动选的）优先于真实 cwd** —— 否则选中工作空间后会话
+ * 仍按旧 cwd 分组、不挪窝。无标签才回落 cwd；都没有返回空串。
+ */
+export function sessionGroupPath(s: { cwd?: string }, metaRaw?: string | null): string {
+  return metaWorkspacePath(metaRaw) ?? s.cwd ?? "";
 }
 
 /** 距 updatedAt 的友好相对时间。 */
@@ -106,7 +126,7 @@ export function useSidebarSessions({
   onOpenNewSession: () => void;
 }) {
   const rpc = createRpcClient();
-  const { workspaces, selectPath } = useWorkspace();
+  const { workspaces, default: defaultWs } = useWorkspace();
   // 会话列表来自共享 store（侧栏 / 浮层同一份数据，删除/置顶/改名后两边一起刷新）。
   const { sessions: rawSessions, metaRows, archivedIds } = useSessionList();
   // 会话活动状态（谁在跑 / 谁跑完没看）：revision 变化时重算每行的状态位。
@@ -132,18 +152,48 @@ export function useSidebarSessions({
     for (const s of sessions) map.set(s.id, s);
     return map;
   }, [sessions]);
-  /** 按工作空间（canonical(cwd)）分组的会话行。 */
+  /** 每会话的归组 canonical key（meta 工作空间标签优先，否则 cwd）；供分组与"未分配"兜底共用。
+   *  ⚠️ 刷新会话列表时（打开会话 follow / setWorkspace 后），rawSessions/metaRows 可能短暂为空，
+   *  此时算出来的 key 会丢、会话临时掉进「未分配」再跳回原组——视觉上闪一下。
+   *  用 ref 缓存已知 key：新一拍算不出时沿用上一次归属，直到有新值覆盖。 */
+  const groupCache = useRef<Map<string, string>>(new Map());
+  const groupKeyById = useMemo(() => {
+    const map = new Map<string, string>();
+    // 已登记工作空间的 canonical key 集合：会话 cwd/meta 算出来的 key 不在里面时，
+    // （QQ bot 拉起来的会话 cwd 可能是 DSH 进程目录，不是任何已登记工作空间）
+    // 重映射到默认工作空间——否则这类会话全掉进"未分配"。
+    const regKeys = new Set(workspaces.map((w) => canonicalPath(w.path)));
+    const defaultKey = defaultWs ? canonicalPath(defaultWs.path) : undefined;
+    for (const s of sessions) {
+      const raw = metaBy.get(s.id)?.workspace;
+      let p = sessionGroupPath(s, raw);
+      let key = p ? canonicalPath(p) : undefined;
+      // 算出来的 key 匹配不上任何已登记工作空间 → 归到默认工作空间。
+      if (key !== undefined && defaultKey && !regKeys.has(key)) {
+        key = defaultKey;
+      }
+      // 连 key 都没有（无 cwd、无 meta、无默认工作空间）→ 沿用上一次归属。
+      if (key !== undefined) {
+        map.set(s.id, key);
+        groupCache.current.set(s.id, key);
+      } else if (groupCache.current.has(s.id)) {
+        map.set(s.id, groupCache.current.get(s.id)!);
+      }
+    }
+    return map;
+  }, [sessions, metaBy, workspaces, defaultWs?.path]);
+  /** 按归组路径（meta 工作空间优先，否则 canonical(cwd)）分组的会话行。 */
   const byWorkspace = useMemo(() => {
     const map = new Map<string, SidebarSessionRow[]>();
     for (const s of sessions) {
-      if (!s.cwd) continue;
-      const key = canonicalPath(s.cwd);
+      const key = groupKeyById.get(s.id);
+      if (!key) continue;
       const list = map.get(key);
       if (list) list.push(s);
       else map.set(key, [s]);
     }
     return map;
-  }, [sessions]);
+  }, [sessions, groupKeyById]);
   /** 置顶且**仍在列表里**的会话行（置顶了但会话已被归档/删除的不显示）。 */
   const pinnedSessions = useMemo(
     () => pinned.map((id) => byId.get(id)).filter((s): s is SidebarSessionRow => s !== undefined),
@@ -351,24 +401,24 @@ export function useSidebarSessions({
   );
 
   /**
-   * 打开会话对应的聊天：先把它所在的工作空间设为当前（selectPath，仅内存指针），
-   * 再打开聊天页由 useChatSession follow 加载历史。返回该行 → 调用方可按 cwd 展开侧栏分组。
+   * 打开会话对应的聊天：跳聊天页由 useChatSession follow 加载历史。
+   *
+   * ⚠️ 这里**不要**调 selectPath()：selectPath 会经 persistSessionWorkspace 把当前指针写进
+   * boundSessionId 的 dasep_session_meta.workspace——而此刻聊天页还没切到新会话，boundSessionId
+   * 还是上一个会话的 id，会把新会话的 cwd 错写进上一个会话的 meta，导致上一个会话被挪错组。
+   * 聊天页自己的 useWorkspace(sessionId) effect 会读该会话 meta 并正确设置 current 指针。
    */
   const openChatIn = useCallback(
     (sid?: string) => {
-      const row = sid ? byId.get(sid) : undefined;
-      if (row?.cwd) {
-        selectPath(row.cwd);
-        log.debug("打开会话（切换工作空间）", {
-          op: "open",
-          where: `${where}#openChatIn`,
-          fields: { sessionId: sid, cwd: row.cwd },
-        });
-      }
+      log.debug("打开会话", {
+        op: "open",
+        where: `${where}#openChatIn`,
+        fields: { sessionId: sid },
+      });
       onOpenChat(sid);
-      return row;
+      return sid ? byId.get(sid) : undefined;
     },
-    [byId, selectPath, onOpenChat, where],
+    [byId, onOpenChat, where],
   );
 
   return {
@@ -376,6 +426,8 @@ export function useSidebarSessions({
     sessions,
     byId,
     byWorkspace,
+    /** 每会话的归组 canonical key（meta 工作空间标签优先，否则 cwd）；"未分配"兜底组按它判定。 */
+    groupKeyById,
     /** 已置顶会话 id。 */
     pinned,
     /** 置顶且仍在列表里的行（置顶任务卡片直接渲染它）。 */

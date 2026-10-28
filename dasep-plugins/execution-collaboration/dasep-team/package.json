@@ -1,0 +1,21 @@
+{
+  "name": "@dasep-plugins/team",
+  "version": "1.0.0",
+  "private": true,
+  "description": "团队运行时能力插件 — roster（Lead/teammate/human + 名字永久不复用）+ 后续持久 mailbox / 共享任务板（P2）。S9 落地 roster 投影契约（纯函数在 @dasep-ai/common/digital-employee/roster.ts，IO 由 dasep-employee 模块 RPC 承担）",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@dasep-ai/common": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

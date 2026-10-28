@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { resolveWorkDirValue } from './resolve.ts'
+import { resolveWorkDirValue, defaultWorkspaceFallback } from './resolve.ts'
 
 /** 读取「设置·默认工作空间」（~/.dasep/dasep-desktop/config.yml 的 defaultWorkspace.path）；无则空串。 */
 export function readDefaultWorkspacePath(): string {
@@ -44,11 +44,43 @@ export function resolveWorkDir(opts: {
   installRoot?: string
 } = {}): string {
   const { workDir, moduleName, manifestPath, installRoot } = opts
+  // ② 默认工作空间：config.yml 没配 → 跨平台兜底（Windows 按 E→D→C 探测盘符，POSIX=~/dasepWorkSpace），
+  // 不再一路掉到安装根。用户一旦在「设置·通用」里显式指定，以 config 为准。
+  const configuredDefault = readDefaultWorkspacePath()
+  const effectiveDefault = configuredDefault || defaultWorkspaceFallbackPath()
   return resolveWorkDirValue({
     workDir,
     moduleName,
-    defaultWorkspace: readDefaultWorkspacePath(),
+    defaultWorkspace: effectiveDefault,
     manifestWorkplace: manifestPath ? readManifestWorkplace(manifestPath) : undefined,
     installRoot,
   })
+}
+
+/**
+ * Windows 盘符探测顺序：E: → D: → C:。选第一个真实存在的盘符根拼 `\dasepWorkSpace`；
+ * 一个都探测不到（极少见）兜底回 E:。目录本身不存在没关系——后续建会话时会按需创建。
+ */
+function winFallbackDriveRoot(): string {
+  for (const root of ['E:\\', 'D:\\', 'C:\\']) {
+    try {
+      if (existsSync(root)) return root
+    } catch {
+      /* 该盘符不可访问，试下一个 */
+    }
+  }
+  return 'E:\\'
+}
+
+/**
+ * Node 侧跨平台「默认工作空间」兜底路径（config.yml 未配置时用）。
+ * - Windows：探测 E: → D: → C:，取第一个存在的盘符根 + `\dasepWorkSpace`；
+ * - macOS / Linux：`<home>/dasepWorkSpace`。
+ *
+ * 与纯版 {@link defaultWorkspaceFallback} 的差别：本函数在 Windows 上**真探盘符**，
+ * 供需要落地真实默认路径的 Node 消费者（desktop-config schema 默认值 / resolveWorkDir）共用。
+ */
+export function defaultWorkspaceFallbackPath(): string {
+  if (process.platform === 'win32') return `${winFallbackDriveRoot()}dasepWorkSpace`
+  return defaultWorkspaceFallback(process.platform, homedir())
 }

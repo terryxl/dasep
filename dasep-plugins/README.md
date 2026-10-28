@@ -49,18 +49,19 @@ dasep-plugins/
 | 22 | [`dasep-approval`](./execution-collaboration/dasep-approval/) | L4 | `execution-collaboration/` | "这一次要不要人批"的唯一裁决者。核心设计是注册式回答器——它定义插槽，不知道谁会来填（2.3 无环依赖的关键） |
 | 23 | [`dasep-notify`](./execution-collaboration/dasep-notify/) | L4 | `execution-collaboration/` | 全系统唯一的对外发声口。任何需要"告诉人"的事都发事件给它 |
 | 24 | [`dasep-workflow`](./execution-collaboration/dasep-workflow/) | L4 | `execution-collaboration/` | 把"多步骤、需要人参与、可断点续跑"的流程从会话里拿出来，做成可复用的编排 |
-| 25 | [`dasep-connector-core`](./connectors/dasep-connector-core/) | L5 | `connectors/` | 所有连接器的唯一公共机制层，也是"action 变成 Agent 工具"的唯一地点 |
-| 26 | [`dasep-connector-generic`](./connectors/dasep-connector-generic/) | L5 | `connectors/` | 运行时后台 UI 动态创建连接器实例，无需编译发布。长尾业务系统的接入方式 |
-| 27 | [`dasep-connector-suite`](./connectors/dasep-connector-suite/) | L5 | `connectors/` | 把 8 大领域的企业系统适配做成"配置化 adapter 商品"。收敛"每厂商一个插件"的做法 |
-| 28 | [`dasep-connector-commerce`](./connectors/dasep-connector-commerce/) | L5 | `connectors/` | 电商店铺与客服两条强相关链路合并：订单源于客服会话，客服产生订单 |
-| 29 | [`dasep-connector-oa`](./connectors/dasep-connector-oa/) | L5 | `connectors/` | 两条通道合一：组织架构数据源（供 rbac / 本地 org 域）+ IM 交互通道（供 notify / channel） |
-| 30 | [`dasep-connector-mail`](./connectors/dasep-connector-mail/) | L5 | `connectors/` | 邮件的收发与解析。注意：它是 Agent 的输入源与输出审计对象，不是自动发信工具 |
-| 31 | [`dasep-connector-wiki`](./connectors/dasep-connector-wiki/) | L5 | `connectors/` | 把已有的企业 Wiki 变成知识源。只做"源适配"，不进入知识管线之后 |
-| 32 | [`dasep-connector-mcp`](./connectors/dasep-connector-mcp/) | L5 | `connectors/` | 让 DASEP 既能吃外部 MCP 工具，又能被外部 MCP 客户端使用，一次打通生态 |
-| 33 | [`dasep-telemetry`](./observability/dasep-telemetry/) | L6 | `observability/` | 全系统唯一的"跑得怎么样"数据出口。硬约束：内容零载荷 |
-| 34 | [`dasep-audit`](./observability/dasep-audit/) | L6 | `observability/` | 合规与追溯的落点。append-only + hash chain，不可篡改。与 telemetry 的区别是"可聚合 vs 不可篡改" |
-| 35 | [`dasep-store-sql`](./persistence/dasep-store-sql/) | L7 | `persistence/` | 全系统唯一允许建业务表的地方。存储的"业务面" |
-| 36 | [`dasep-store-vector`](./persistence/dasep-store-vector/) | L7 | `persistence/` | 向量的唯一读写通道，与 knowledge-ingest（决定写哪）和 rag-bridge（决定查什么）严格分离 |
+| 25 | [`dasep-team`](./execution-collaboration/dasep-team/) | L4 | `execution-collaboration/` | 团队运行时能力插件：roster（Lead/teammate/human + 名字永久不复用，S9 已落地契约）+ 持久 mailbox（S11 存储层 + S12 员工间消息运行时已落地）+ 共享任务板（S13 存储层已落地：DAG+CAS+owner）；照抄 DSH `agent-team` 语义自建（不 import），插件不直连 storage |
+| 26 | [`dasep-connector-core`](./connectors/dasep-connector-core/) | L5 | `connectors/` | 所有连接器的唯一公共机制层，也是"action 变成 Agent 工具"的唯一地点 |
+| 27 | [`dasep-connector-generic`](./connectors/dasep-connector-generic/) | L5 | `connectors/` | 运行时后台 UI 动态创建连接器实例，无需编译发布。长尾业务系统的接入方式 |
+| 28 | [`dasep-connector-suite`](./connectors/dasep-connector-suite/) | L5 | `connectors/` | 把 8 大领域的企业系统适配做成"配置化 adapter 商品"。收敛"每厂商一个插件"的做法 |
+| 29 | [`dasep-connector-commerce`](./connectors/dasep-connector-commerce/) | L5 | `connectors/` | 电商店铺与客服两条强相关链路合并：订单源于客服会话，客服产生订单 |
+| 30 | [`dasep-connector-oa`](./connectors/dasep-connector-oa/) | L5 | `connectors/` | 两条通道合一：组织架构数据源（供 rbac / 本地 org 域）+ IM 交互通道（供 notify / channel） |
+| 31 | [`dasep-connector-mail`](./connectors/dasep-connector-mail/) | L5 | `connectors/` | 邮件的收发与解析。注意：它是 Agent 的输入源与输出审计对象，不是自动发信工具 |
+| 32 | [`dasep-connector-wiki`](./connectors/dasep-connector-wiki/) | L5 | `connectors/` | 把已有的企业 Wiki 变成知识源。只做"源适配"，不进入知识管线之后 |
+| 33 | [`dasep-connector-mcp`](./connectors/dasep-connector-mcp/) | L5 | `connectors/` | 让 DASEP 既能吃外部 MCP 工具，又能被外部 MCP 客户端使用，一次打通生态 |
+| 34 | [`dasep-telemetry`](./observability/dasep-telemetry/) | L6 | `observability/` | 全系统唯一的"跑得怎么样"数据出口。硬约束：内容零载荷 |
+| 35 | [`dasep-audit`](./observability/dasep-audit/) | L6 | `observability/` | 合规与追溯的落点。append-only + hash chain，不可篡改。与 telemetry 的区别是"可聚合 vs 不可篡改" |
+| 36 | [`dasep-store-sql`](./persistence/dasep-store-sql/) | L7 | `persistence/` | 全系统唯一允许建业务表的地方。存储的"业务面" |
+| 37 | [`dasep-store-vector`](./persistence/dasep-store-vector/) | L7 | `persistence/` | 向量的唯一读写通道，与 knowledge-ingest（决定写哪）和 rag-bridge（决定查什么）严格分离 |
 
 ## 每个插件的目录内容
 

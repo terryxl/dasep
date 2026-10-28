@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { ModuleNavItem } from "./moduleNav";
 import { getFrontendConfig } from "../engine/frontendConfig";
 
-/** 左侧菜单第一卡片：首页 / 新建任务 / 提示词·技能·连接器 / 【模块插件菜单】；
+/** 左侧菜单第一卡片：首页 / 新建任务 / 市场 / 【模块插件菜单】；
  * 模块菜单项来自 registry.views()（App 构建 moduleNav），点击打开关联模块页面。 */
 export default function AiSidebarNav({
   onOpenHome,
@@ -29,7 +29,7 @@ export default function AiSidebarNav({
 
   /** 内置菜单排除项（层次一：dasep.modules.yml 的 builtin.excludes，排除则不显示）。
    *  - left-home：首页行（点击行为由 App 按 builtin.startPage 决定）
-   *  - left-market：「提示词·技能·业务连接」入口 */
+   *  - left-market：「市场」入口 */
   const [excludes, setExcludes] = useState<readonly string[]>([]);
   useEffect(() => {
     let on = true;
@@ -67,11 +67,7 @@ export default function AiSidebarNav({
       </div>
       {!excludes.includes(ENTRY_MARKET) && (
         <div className={shell.aiRow} onClick={onOpenMarket}>
-          {ICONS["sparkles"]}提示词
-          <span className={shell.dot} />
-          技能
-          <span className={shell.dot} />
-          业务连接
+          {ICONS["tag"]}市场
         </div>
       )}
       {/* 模块插件菜单（registry.views() 的 left 项） */}

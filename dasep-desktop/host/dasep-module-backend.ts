@@ -115,10 +115,14 @@ export function apply(ctx: unknown): void {
     return undefined
   }
 
-  const backendCtx: ModuleRpcContext & { tools?: unknown; dasepCommands?: DasepCommandService; llm?: unknown; dasepModels?: unknown; agentDefaultModel?: unknown } = {
+  const backendCtx: ModuleRpcContext & { tools?: unknown; dasepCommands?: DasepCommandService; llm?: unknown; dasepModels?: unknown; agentDefaultModel?: unknown; sessions?: unknown } = {
     webServer: c.webServer,
     connection: c.connection,
     tools: resolveService('tools', (v): v is object => v !== null && typeof v === 'object'),
+    // DSH 会话服务（官方 cordis 服务，递进读取）：供模块 backend 复用做员工会话装配与
+    // chat/send（session/prompt）。窄化契约见 dasep-employee backend 的 SessionsServiceNarrow；
+    // 拿不到缺省为 undefined，模块判空降级（chat/open 报「DSH 会话服务未装配」）。
+    sessions: resolveService('sessions', (v): v is object => v !== null && typeof v === 'object'),
     // DSH llm 服务（官方 cordis 服务，递进读取）：供模块 backend 复用做 LLM 调用（如结构化抽取）。
     llm: resolveService('llm', (v): v is { stream?: unknown } =>
       v !== null && typeof v === 'object' && typeof (v as { stream?: unknown }).stream === 'function'),
@@ -152,6 +156,7 @@ export function apply(ctx: unknown): void {
   log().info('[module-backend] 服务透传快照：' +
     `llm=${backendCtx.llm ? 'ok' : 'MISSING'}, dasepModels=${backendCtx.dasepModels ? 'ok' : 'MISSING'}, ` +
     `agentDefaultModel=${backendCtx.agentDefaultModel ? 'ok' : 'MISSING'}, ` +
+    `sessions=${backendCtx.sessions ? 'ok' : 'MISSING'}, ` +
     `dasepCommands=${backendCtx.dasepCommands ? 'ok' : 'MISSING'}`)
 
   // 后台异步装配：读启用清单 → import 各模块 backend → apply → 收集 disposer。

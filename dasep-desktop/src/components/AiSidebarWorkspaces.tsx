@@ -112,11 +112,25 @@ export default function AiSidebarWorkspaces({
    * 兜底分组「未分配工作空间」：会话的 cwd 为空、或匹配不上任何已登记工作空间时，
    * 会话在上面的 registered 分组里无处归属（旧逻辑直接隐身）。清空 .dasep 重建后注册表为空、
    * 或会话落在未登记目录时都会触发 —— 这里把它们统一收进一个兜底组，保证**任何会话都不会看不见**。
+   *
+   * ⚠️ 工作空间注册表（useWorkspace.workspaces）在打开会话 / 切空间时会瞬时重拉，那一两拍
+   * 数组为空 → regKeys 为空 → 所有会话都被判"未分配"闪一下。缓存上次的 regKeys，空时沿用。
    */
+  const regKeysCache = useRef<Set<string>>(new Set());
   const orphanRows = useMemo(() => {
-    const regKeys = new Set(orderedWorkspaces.map((w) => canonicalPath(w.path)));
-    return s.sessions.filter((r) => !r.cwd || !regKeys.has(canonicalPath(r.cwd)));
-  }, [s.sessions, orderedWorkspaces]);
+    let regKeys = new Set(orderedWorkspaces.map((w) => canonicalPath(w.path)));
+    if (regKeys.size === 0 && regKeysCache.current.size > 0) {
+      regKeys = regKeysCache.current;
+    } else if (regKeys.size > 0) {
+      regKeysCache.current = regKeys;
+    }
+    // 归组 key 与 byWorkspace 同源（对话级工作空间标签优先，否则 cwd）：被手动挪到某工作空间的
+    // 会话不再因真实 cwd 不匹配而掉进"未分配"。
+    return s.sessions.filter((r) => {
+      const k = s.groupKeyById.get(r.id);
+      return k === undefined || !regKeys.has(k);
+    });
+  }, [s.sessions, s.groupKeyById, orderedWorkspaces]);
 
   // 默认折叠所有工作空间，只展开排序第一的（按其下最新会话倒序后的第一个）；
   // 仅在列表首次到达时初始化一次。

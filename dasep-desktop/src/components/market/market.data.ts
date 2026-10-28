@@ -10,10 +10,10 @@
  *   含预置 bundled）+ dasep_connector_instance（用户实例），{@link profileToMarketItem}。
  */
 
-import type { PromptRecord, SkillRecord, ConnectorProfile, ConnectorInstance } from "@dasep-ai/common";
+import type { PromptRecord, SkillRecord, ConnectorProfile, ConnectorInstance, MarketItemRecord } from "@dasep-ai/common";
 
-/** 内容类型。 */
-export type MarketKind = "prompt" | "skill" | "conn";
+/** 内容类型。employee = 模块插件注册的市场 tab（数字员工市场，S27）；plugins = 壳内置第 4 tab（S28，DSH 插件管理）。 */
+export type MarketKind = "prompt" | "skill" | "conn" | "employee" | "plugins";
 
 /** 来源：官方 / 团队市场 / 社区市场。 */
 export type MarketSource = "官方" | "团队" | "社区";
@@ -21,8 +21,8 @@ export type MarketSource = "官方" | "团队" | "社区";
 /** 安装状态：未安装 / 已安装 / 待更新 / 连接中（连接器创建后探测中）/ 连接失败 / 已停用。 */
 export type MarketState = "not" | "installed" | "update" | "connecting" | "failed" | "disabled";
 
-/** 「＋ 新加」弹出层的四种动作。 */
-export type CreateKind = "prompt" | "upload" | "conn";
+/** 「＋ 新加」弹出层的五种动作（插件 = 打开安装弹窗，S28）。 */
+export type CreateKind = "prompt" | "upload" | "conn" | "plugin";
 
 /** 一级 tab（内容类型）。 */
 export type MarketTab = MarketKind;
@@ -128,11 +128,12 @@ export interface CreatedUpload {
   update?: boolean;
 }
 
-/** 一级 tab：字前带颜色小点，颜色沿用市场语义色（提示词=品牌蓝，技能=紫，连接器=青）。 */
+/** 一级 tab：字前带颜色小点，颜色沿用市场语义色（提示词=品牌蓝，技能=紫，连接器=青，插件=绿）。 */
 export const MARKET_TABS: { id: MarketTab; label: string; color: string }[] = [
   { id: "prompt", label: "提示词", color: "#6d7bff" },
   { id: "skill", label: "技能", color: "#a78bfa" },
   { id: "conn", label: "连接器", color: "#22d3ee" },
+  { id: "plugins", label: "插件", color: "#10b981" },
 ];
 
 /** 二级 tab（来源筛选）；「已安装」按安装状态筛，「待审核」为社区提交暂未上架的内容。 */
@@ -237,5 +238,26 @@ export function profileToMarketItem(profile: ConnectorProfile, instances: readon
     desc: profile.description,
     installs: mine.length > 0 ? String(mine.length) : "0",
     icon: profile.icon ?? "plug",
+  };
+}
+
+/**
+ * 模块注册的市场商品（数字员工模板，S27）→ 市场卡片条目。
+ * 采纳态（adopted）→ installed；未采纳 → not。id 直接用模板 UUID（模块 RPC 采纳入参）。
+ */
+export function employeeToMarketItem(rec: MarketItemRecord): MarketItem {
+  const source = rec.source === "cloud" ? "社区" : "官方";
+  return {
+    id: rec.id,
+    kind: "employee",
+    source,
+    state: rec.adopted ? "installed" : "not",
+    name: rec.name,
+    meta: `${source} · 模板${rec.model !== "" ? ` · ${rec.model}` : ""}`,
+    desc: rec.description ?? rec.role,
+    installs: rec.adoptedCount !== undefined && rec.adoptedCount > 0 ? String(rec.adoptedCount) : "0",
+    icon: "user",
+    // 采纳后员工归「数字员工」工作区管理；市场卡片不提供卸载/停用（避免双入口语义混乱）
+    canRemove: false,
   };
 }

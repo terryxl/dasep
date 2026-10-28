@@ -1,0 +1,685 @@
+/**
+ * 数字员工/团队 DAO —— `createEmployeeStore` / `createTeamStore`（复用 IAppDb/SqliteAppDb，
+ * 不直接操作 node:sqlite）。
+ *
+ * 表：dasep_employee / dasep_employee_skill / dasep_employee_capability / dasep_team /
+ * dasep_team_member（见 digital-employee-schema.ts，需先 ensureDigitalEmployeeSchema）。
+ * 库：应用业务库 ~/.dasep/storage/dasep.db（getDbRoot()，与 dasep_skill 同库）。
+ *
+ * 引用硬拒（本层执行，判定纯函数来自 @dasep-ai/common/digital-employee）：
+ *   - 员工 skill：引用的 skill 必须存在于 dasep_skill 且 enabled=1，否则抛错带缺失列表；
+ *   - 团队 lead / 成员（employee 型）：引用员工必须存在（不存在 → 抛错带 id）。
+ * 脏值归一：status / member_type 字面量非法 → 该行按默认处理（active / 直接判非法跳过），
+ * 读路径不因脏数据整体失败（与 skill-store 口径一致）。
+ */
+import type {
+    IAppDb,
+    Employee,
+    EmployeeChatKind,
+    EmployeeDetail,
+    EmployeeInput,
+    EmployeeSession,
+    EmployeeSessionStatus,
+    EmployeeStatus,
+    IEmployeeSessionStore,
+    Team,
+    TeamDetail,
+    TeamInput,
+    TeamMember,
+    TeamMemberInput,
+    TeamMemberType,
+} from '@dasep-ai/common'
+import { randomUUID } from 'node:crypto'
+import { missingSkillReferences, normalizeEmployeeStatus, quotaViolations } from '@dasep-ai/common'
+
+// ---------------------------------------------------------------------------
+// 行 → 领域对象（JSON 列反序列化 + 脏值归一）
+// ---------------------------------------------------------------------------
+
+interface RawEmployeeRow {
+    id: string
+    name: string
+    role: string | null
+    persona: string | null
+    model: string
+    credential_scope: string | null
+    sandbox_mode: string
+    memory_scope: string | null
+    context_mode: string
+    status: string
+    market_template_id: string | null
+    created_at: number
+    updated_at: number
+}
+
+function toEmployee(r: RawEmployeeRow): Employee {
+    return {
+        id: r.id,
+        name: r.name,
+        role: r.role,
+        persona: r.persona,
+        model: r.model,
+        credentialScope: r.credential_scope,
+        sandboxMode: r.sandbox_mode,
+        memoryScope: r.memory_scope,
+        contextMode: r.context_mode,
+        status: normalizeEmployeeStatus(r.status),
+        marketTemplateId: r.market_template_id,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+    }
+}
+
+interface RawTeamRow {
+    id: string
+    name: string
+    lead_employee_id: string | null
+    routing_policy: string
+    meeting_policy: string
+    quota: string
+    sandbox_mode: string | null
+    credential_scope: string | null
+    created_at: number
+    updated_at: number
+}
+
+interface RawTeamMemberRow {
+    team_id: string
+    member_type: string
+    employee_id: string | null
+    user_id: string | null
+    team_role: string | null
+}
+
+function parseJsonObject(raw: string, fallback: Record<string, unknown>): Record<string, unknown> {
+    try {
+        const parsed: unknown = JSON.parse(raw)
+        return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : fallback
+    } catch {
+        return fallback
+    }
+}
+
+function toTeam(r: RawTeamRow): Team {
+    return {
+        id: r.id,
+        name: r.name,
+        leadEmployeeId: r.lead_employee_id,
+        routingPolicy: parseJsonObject(r.routing_policy, {}),
+        meetingPolicy: parseJsonObject(r.meeting_policy, {}),
+        quota: parseJsonObject(r.quota, {}),
+        sandboxMode: r.sandbox_mode,
+        credentialScope: r.credential_scope,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+    }
+}
+
+/** 成员行 → 领域对象；member_type 非法 → undefined（读路径跳过脏行）。 */
+function toTeamMember(r: RawTeamMemberRow): TeamMember | undefined {
+    if (r.member_type !== 'employee' && r.member_type !== 'human') return undefined
+    return {
+        teamId: r.team_id,
+        memberType: r.member_type,
+        employeeId: r.employee_id,
+        userId: r.user_id,
+        teamRole: r.team_role,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 员工 store
+// ---------------------------------------------------------------------------
+
+const EMPLOYEE_SELECT = 'SELECT * FROM dasep_employee'
+const SKILLS_SELECT = 'SELECT skill_id FROM dasep_employee_skill WHERE employee_id = ? ORDER BY skill_id'
+const CAPS_SELECT = 'SELECT tool_name FROM dasep_employee_capability WHERE employee_id = ? ORDER BY tool_name'
+
+/** 批量读员工的 skill/能力白名单（一次查全部，避免 N+1；按 id/工具名排序，确定性输出）。 */
+async function loadAttachments(db: IAppDb, ids: string[]): Promise<{ skills: Map<string, string[]>; caps: Map<string, string[]> }> {
+    const skills = new Map<string, string[]>()
+    const caps = new Map<string, string[]>()
+    if (ids.length === 0) return { skills, caps }
+    const placeholders = ids.map(() => '?').join(',')
+    const skillRows = await db.query<{ employee_id: string; skill_id: string }>(
+        `SELECT employee_id, skill_id FROM dasep_employee_skill WHERE employee_id IN (${placeholders}) ORDER BY skill_id`,
+        ids,
+    )
+    const capRows = await db.query<{ employee_id: string; tool_name: string }>(
+        `SELECT employee_id, tool_name FROM dasep_employee_capability WHERE employee_id IN (${placeholders}) ORDER BY tool_name`,
+        ids,
+    )
+    for (const row of skillRows) {
+        const list = skills.get(row.employee_id) ?? []
+        list.push(row.skill_id)
+        skills.set(row.employee_id, list)
+    }
+    for (const row of capRows) {
+        const list = caps.get(row.employee_id) ?? []
+        list.push(row.tool_name)
+        caps.set(row.employee_id, list)
+    }
+    return { skills, caps }
+}
+
+/** 从 dasep_skill 取「已安装且启用」的 skill 名集合（引用硬拒判据）。
+ *  skill 表未建（宿主尚未 ensureSkillSchema）→ 视为无已安装 skill（引用硬拒全拒），不抛错。 */
+async function installedSkillNames(db: IAppDb): Promise<Set<string>> {
+    const tables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_skill'",
+    )
+    if (tables.length === 0) return new Set()
+    const rows = await db.query<{ name: string }>("SELECT name FROM dasep_skill WHERE enabled = 1")
+    return new Set(rows.map((r) => r.name))
+}
+
+/** 实体主键 UUID 校验（外键全经 UUID 关联；业务创建一律不传 id，由 DAO 生成）。 */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** 员工模型引用格式：<provider>:<modelId>（对齐 DSH ModelSelection，装配时 session/selectModel） */
+const MODEL_REF_RE = /^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$/
+
+function assertValidEmployeeId(id: string): void {
+    if (!UUID_RE.test(id)) {
+        throw new Error(`[dasep-storage] 员工 id 非法（主键/外键必须为 UUID）: ${id}`)
+    }
+}
+
+/** S9 名字永久不复用：占用表登记存在即拒（删除即占用，任何重建都不允许，含同 id）；
+ *  未删除的主体 upsert 不触占用（占用表只由 remove 写入），同名自身更新自然允许。
+ *  并发下由 PK(kind,name) 唯一约束兜底。 */
+async function assertNameClaimable(db: IAppDb, kind: 'employee' | 'team', name: string): Promise<void> {
+    const claim = (await db.query<{ id: string }>('SELECT id FROM dasep_roster_name WHERE kind = ? AND name = ?', [kind, name]))[0]
+    if (claim !== undefined) {
+        throw new Error(`[dasep-storage] 该名称「${name}」已被 ${kind === 'employee' ? '员工' : '团队'} 永久占用（删除后不复用），请更换名称`)
+    }
+}
+
+/** S9 删除后登记占用（INSERT OR IGNORE：首次登记生效，幂等）。 */
+async function claimRosterName(db: IAppDb, kind: 'employee' | 'team', name: string, ownerId: string): Promise<void> {
+    if (name === '') return
+    await db.exec('INSERT OR IGNORE INTO dasep_roster_name (kind, name, id) VALUES (?, ?, ?)', [kind, name, ownerId])
+}
+
+/** 创建员工 DAO（宿主/模块开库 + ensure 后调用一次，进程级单例）。 */
+export function createEmployeeStore(db: IAppDb): import('@dasep-ai/common').IEmployeeStore {
+    async function readDetail(id: string): Promise<EmployeeDetail | undefined> {
+        const rows = await db.query<RawEmployeeRow>(`${EMPLOYEE_SELECT} WHERE id = ?`, [id])
+        if (rows.length === 0) return undefined
+        return attach(rows[0])
+    }
+
+    async function attach(row: RawEmployeeRow): Promise<EmployeeDetail> {
+        const base = toEmployee(row)
+        const skillRows = await db.query<{ skill_id: string }>(SKILLS_SELECT, [row.id])
+        const capRows = await db.query<{ tool_name: string }>(CAPS_SELECT, [row.id])
+        return {
+            ...base,
+            skills: skillRows.map((r) => r.skill_id),
+            capabilityAllowlist: capRows.map((r) => r.tool_name),
+        }
+    }
+
+    return {
+        async upsert(input: EmployeeInput): Promise<EmployeeDetail> {
+            // 主键 UUID：业务创建不传 id → 系统生成（外键全经 UUID 关联）。
+            const id = input.id ?? randomUUID()
+            assertValidEmployeeId(id)
+            const name = input.name.trim()
+            if (name === '') throw new Error('[dasep-storage] 员工 name 不能为空')
+            // S9 名字永久不复用：删除过的名字不得重建（未删除的同名自身更新自然放行）。
+            await assertNameClaimable(db, 'employee', name)
+            // 合并更新语义（仿 meta-store upsert）：patch 显式给才覆盖，未传保留旧值/默认。
+            const prev = (await db.query<RawEmployeeRow>(`${EMPLOYEE_SELECT} WHERE id = ?`, [id]))[0]
+            const role = input.role !== undefined ? input.role : (prev?.role ?? null)
+            const persona = input.persona !== undefined ? input.persona : (prev?.persona ?? null)
+            // model：显式传（含 ''=未设置）覆盖；未传保留旧值；新员工默认 ''=未设置（装配用「模型与智能」默认模型）
+            const model = input.model !== undefined ? input.model : (prev?.model ?? '')
+            const credentialScope = input.credentialScope !== undefined ? input.credentialScope : (prev?.credential_scope ?? null)
+            const sandboxMode = input.sandboxMode !== undefined ? input.sandboxMode : (prev?.sandbox_mode ?? 'workspace-write')
+            const memoryScope = input.memoryScope !== undefined ? input.memoryScope : (prev?.memory_scope ?? null)
+            const contextMode = input.contextMode !== undefined ? input.contextMode : (prev?.context_mode ?? 'fresh')
+            const status = input.status !== undefined ? normalizeEmployeeStatus(input.status) : (prev ? normalizeEmployeeStatus(prev.status) : 'active')
+            // S27：采纳来源模板（显式传覆盖；未传保留旧值；新员工默认 null）
+            const marketTemplateId = input.marketTemplateId !== undefined ? (input.marketTemplateId ?? null) : (prev?.market_template_id ?? null)
+            // 关联表白名单替换：仅当显式传入 skills / capabilityAllowlist 时替换（未传 = 保留现有）
+            const skillsProvided = input.skills !== undefined
+            const capsProvided = input.capabilityAllowlist !== undefined
+            const skills = skillsProvided ? [...new Set(input.skills ?? [])] : []
+            const caps = capsProvided ? [...new Set(input.capabilityAllowlist ?? [])] : []
+            // 引用硬拒：skill 必须已安装且启用（纯函数判定，DAO 落 IO）
+            if (skillsProvided) {
+                const missing = missingSkillReferences(skills, await installedSkillNames(db))
+                if (missing.length > 0) {
+                    throw new Error(`[dasep-storage] skill 引用未安装或未启用: ${missing.join(', ')}`)
+                }
+            }
+            await db.transaction(async () => {
+                await db.exec(
+                    `INSERT INTO dasep_employee
+                       (id, name, role, persona, model, credential_scope, sandbox_mode, memory_scope, context_mode, status, market_template_id)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT(id) DO UPDATE SET
+                       name=excluded.name, role=excluded.role, persona=excluded.persona,
+                       model=excluded.model, credential_scope=excluded.credential_scope,
+                       sandbox_mode=excluded.sandbox_mode, memory_scope=excluded.memory_scope,
+                       context_mode=excluded.context_mode, status=excluded.status,
+                       market_template_id=excluded.market_template_id,
+                       updated_at=strftime('%s','now')*1000`,
+                    [id, name, role, persona, model, credentialScope, sandboxMode, memoryScope, contextMode, status, marketTemplateId],
+                )
+                if (skillsProvided) {
+                    await db.exec('DELETE FROM dasep_employee_skill WHERE employee_id = ?', [id])
+                    for (const skillId of skills) {
+                        await db.exec('INSERT INTO dasep_employee_skill (employee_id, skill_id) VALUES (?, ?)', [id, skillId])
+                    }
+                }
+                if (capsProvided) {
+                    await db.exec('DELETE FROM dasep_employee_capability WHERE employee_id = ?', [id])
+                    for (const tool of caps) {
+                        await db.exec('INSERT INTO dasep_employee_capability (employee_id, tool_name) VALUES (?, ?)', [id, tool])
+                    }
+                }
+            })
+            const detail = await readDetail(id)
+            if (detail === undefined) throw new Error(`[dasep-storage] 员工 upsert 后读取失败: ${id}`)
+            return detail
+        },
+
+        async get(id: string): Promise<EmployeeDetail | undefined> {
+            return readDetail(id)
+        },
+
+        async list(): Promise<EmployeeDetail[]> {
+            const rows = await db.query<RawEmployeeRow>(`${EMPLOYEE_SELECT} ORDER BY name`)
+            if (rows.length === 0) return []
+            const { skills, caps } = await loadAttachments(db, rows.map((r) => r.id))
+            return rows.map((r) => ({
+                ...toEmployee(r),
+                skills: skills.get(r.id) ?? [],
+                capabilityAllowlist: caps.get(r.id) ?? [],
+            }))
+        },
+
+        async remove(id: string): Promise<boolean> {
+            // FK 级联（foreign_keys=ON）：skill/capability 关联行与 team_member 成员行自动删；
+            // team.lead_employee_id 引用 ON DELETE SET NULL。
+            // S9：删除后登记名字占用（永久不复用，防历史消息/会话错配）。
+            const row = (await db.query<{ id: string; name: string }>('SELECT id, name FROM dasep_employee WHERE id = ?', [id]))[0]
+            if (row === undefined) return false
+            await db.transaction(async () => {
+                await db.exec('DELETE FROM dasep_employee WHERE id = ?', [id])
+                await claimRosterName(db, 'employee', row.name, id)
+            })
+            return true
+        },
+
+        async setStatus(id: string, status: EmployeeStatus): Promise<EmployeeDetail | undefined> {
+            const normalized = normalizeEmployeeStatus(status)
+            await db.exec(
+                "UPDATE dasep_employee SET status = ?, updated_at = strftime('%s','now')*1000 WHERE id = ?",
+                [normalized, id],
+            )
+            return readDetail(id)
+        },
+
+        async setModel(id: string, model: string): Promise<EmployeeDetail | undefined> {
+            assertValidEmployeeId(id)
+            // 空串 = 未设置（装配用默认）；非空须 `<provider>:<modelId>`（对齐 DSH ModelSelection）
+            const value = typeof model === 'string' ? model.trim() : ''
+            if (value !== '' && !MODEL_REF_RE.test(value)) {
+                throw new Error(`[dasep-storage] 员工模型须为 <provider>:<modelId> 或空串（未设置）: ${value}`)
+            }
+            await db.exec(
+                "UPDATE dasep_employee SET model = ?, updated_at = strftime('%s','now')*1000 WHERE id = ?",
+                [value, id],
+            )
+            return readDetail(id)
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 团队 store
+// ---------------------------------------------------------------------------
+
+const TEAM_SELECT = 'SELECT * FROM dasep_team'
+const MEMBERS_SELECT = 'SELECT * FROM dasep_team_member WHERE team_id = ?'
+
+function assertValidTeamId(id: string): void {
+    if (!UUID_RE.test(id)) {
+        throw new Error(`[dasep-storage] 团队 id 非法（主键/外键必须为 UUID）: ${id}`)
+    }
+}
+
+/** 创建团队 DAO（宿主/模块开库 + ensure 后调用一次，进程级单例）。 */
+export function createTeamStore(db: IAppDb): import('@dasep-ai/common').ITeamStore {
+    async function readMembers(teamId: string): Promise<TeamMember[]> {
+        const rows = await db.query<RawTeamMemberRow>(MEMBERS_SELECT, [teamId])
+        const out: TeamMember[] = []
+        for (const r of rows) {
+            const member = toTeamMember(r)
+            if (member !== undefined) out.push(member)
+        }
+        return out
+    }
+
+    async function readDetail(teamId: string): Promise<TeamDetail | undefined> {
+        const rows = await db.query<RawTeamRow>(`${TEAM_SELECT} WHERE id = ?`, [teamId])
+        if (rows.length === 0) return undefined
+        return attach(rows[0])
+    }
+
+    async function attach(row: RawTeamRow): Promise<TeamDetail> {
+        const base = toTeam(row)
+        const members = await readMembers(row.id)
+        let leadName: string | null = null
+        if (row.lead_employee_id !== null) {
+            const lead = await db.query<{ name: string }>('SELECT name FROM dasep_employee WHERE id = ?', [row.lead_employee_id])
+            leadName = lead.length > 0 ? lead[0].name : null
+        }
+        return { ...base, members, leadName }
+    }
+
+    /** 成员引用校验：employee 型须存在；human 型须有 userId。抛错带引用 id。 */
+    async function assertMemberRefs(members: TeamMemberInput[]): Promise<void> {
+        for (const m of members) {
+            if (m.memberType === 'employee') {
+                const empId = m.employeeId ?? ''
+                const rows = await db.query<{ id: string }>('SELECT id FROM dasep_employee WHERE id = ?', [empId])
+                if (rows.length === 0) throw new Error(`[dasep-storage] 团队成员引用的员工不存在: ${empId}`)
+            } else {
+                if (typeof m.userId !== 'string' || m.userId === '') {
+                    throw new Error('[dasep-storage] 真人成员必须提供 userId')
+                }
+            }
+        }
+    }
+
+    return {
+        async upsert(input: TeamInput): Promise<TeamDetail> {
+            // 主键 UUID：业务创建不传 id → 系统生成（外键全经 UUID 关联）。
+            const id = input.id ?? randomUUID()
+            assertValidTeamId(id)
+            const name = input.name.trim()
+            if (name === '') throw new Error('[dasep-storage] 团队 name 不能为空')
+            // S9 名字永久不复用：删除过的团队名不得重建。
+            await assertNameClaimable(db, 'team', name)
+            // lead 引用校验
+            if (input.leadEmployeeId !== null && input.leadEmployeeId !== undefined) {
+                const lead = await db.query<{ id: string }>('SELECT id FROM dasep_employee WHERE id = ?', [input.leadEmployeeId])
+                if (lead.length === 0) throw new Error(`[dasep-storage] 团队 lead 引用的员工不存在: ${input.leadEmployeeId}`)
+            }
+            const members = input.members ?? []
+            await assertMemberRefs(members)
+            // S24 团队配额：合并更新后的 quota（input 显式给覆盖，未传保留旧值）+ 全量替换后的成员计数。
+            const prevTeam = (await db.query<RawTeamRow>(`${TEAM_SELECT} WHERE id = ?`, [id]))[0]
+            const quota = input.quota ?? (prevTeam ? parseJsonObject(prevTeam.quota, {}) : {})
+            if (members.length > 0) {
+                const violations = quotaViolations(quota, {
+                    members: members.length,
+                    employees: members.filter((m) => m.memberType === 'employee').length,
+                })
+                if (violations.length > 0) {
+                    throw new Error(`[dasep-storage] 团队配额超限: ${violations.join('; ')}`)
+                }
+            }
+            await db.transaction(async () => {
+                await db.exec(
+                    `INSERT INTO dasep_team
+                       (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode, credential_scope)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT(id) DO UPDATE SET
+                       name=excluded.name, lead_employee_id=excluded.lead_employee_id,
+                       routing_policy=excluded.routing_policy, meeting_policy=excluded.meeting_policy,
+                       quota=excluded.quota, sandbox_mode=excluded.sandbox_mode,
+                       credential_scope=excluded.credential_scope,
+                       updated_at=strftime('%s','now')*1000`,
+                    [
+                        id,
+                        name,
+                        input.leadEmployeeId ?? null,
+                        JSON.stringify(input.routingPolicy ?? {}),
+                        JSON.stringify(input.meetingPolicy ?? {}),
+                        JSON.stringify(input.quota ?? {}),
+                        input.sandboxMode ?? null,
+                        input.credentialScope ?? null,
+                    ],
+                )
+                // members 显式传入才全量替换（白名单语义）；未传不清已有成员
+                if (members.length > 0) {
+                    await db.exec('DELETE FROM dasep_team_member WHERE team_id = ?', [id])
+                    for (const m of members) {
+                        await insertMember(db, id, m)
+                    }
+                }
+            })
+            const detail = await readDetail(id)
+            if (detail === undefined) throw new Error(`[dasep-storage] 团队 upsert 后读取失败: ${id}`)
+            return detail
+        },
+
+        async get(id: string): Promise<TeamDetail | undefined> {
+            return readDetail(id)
+        },
+
+        async list(): Promise<TeamDetail[]> {
+            const rows = await db.query<RawTeamRow>(`${TEAM_SELECT} ORDER BY name`)
+            if (rows.length === 0) return []
+            const memberRows = await db.query<RawTeamMemberRow>(
+                `SELECT * FROM dasep_team_member WHERE team_id IN (${rows.map(() => '?').join(',')})`,
+                rows.map((r) => r.id),
+            )
+            const byTeam = new Map<string, TeamMember[]>()
+            for (const r of memberRows) {
+                const member = toTeamMember(r)
+                if (member === undefined) continue
+                const list = byTeam.get(r.team_id) ?? []
+                list.push(member)
+                byTeam.set(r.team_id, list)
+            }
+            const leadIds = rows.map((r) => r.lead_employee_id).filter((x): x is string => x !== null)
+            const leadNames = new Map<string, string>()
+            if (leadIds.length > 0) {
+                const leadRows = await db.query<{ id: string; name: string }>(
+                    `SELECT id, name FROM dasep_employee WHERE id IN (${leadIds.map(() => '?').join(',')})`,
+                    leadIds,
+                )
+                for (const r of leadRows) leadNames.set(r.id, r.name)
+            }
+            return rows.map((r) => ({
+                ...toTeam(r),
+                members: byTeam.get(r.id) ?? [],
+                leadName: r.lead_employee_id !== null ? (leadNames.get(r.lead_employee_id) ?? null) : null,
+            }))
+        },
+
+        async remove(id: string): Promise<boolean> {
+            // S9：删除后登记名字占用（永久不复用）。
+            const row = (await db.query<{ id: string; name: string }>('SELECT id, name FROM dasep_team WHERE id = ?', [id]))[0]
+            if (row === undefined) return false
+            await db.transaction(async () => {
+                await db.exec('DELETE FROM dasep_team WHERE id = ?', [id])
+                await claimRosterName(db, 'team', row.name, id)
+            })
+            return true
+        },
+
+        async addMember(teamId: string, member: TeamMemberInput): Promise<TeamDetail> {
+            await assertMemberRefs([member])
+            const teamRow = (await db.query<RawTeamRow>(`${TEAM_SELECT} WHERE id = ?`, [teamId]))[0]
+            if (teamRow === undefined) throw new Error(`[dasep-storage] 团队不存在: ${teamId}`)
+            // S24 团队配额：addMember 前校验（成员总数 + 员工成员数），超限拒绝。
+            const detailBefore = await readDetail(teamId)
+            const usedMembers = (detailBefore?.members.length ?? 0) + 1
+            const usedEmployees =
+                (detailBefore?.members.filter((m) => m.memberType === 'employee').length ?? 0) + (member.memberType === 'employee' ? 1 : 0)
+            const violations = quotaViolations(parseJsonObject(teamRow.quota, {}), { members: usedMembers, employees: usedEmployees })
+            if (violations.length > 0) {
+                throw new Error(`[dasep-storage] 团队配额超限: ${violations.join('; ')}`)
+            }
+            await insertMember(db, teamId, member)
+            const detail = await readDetail(teamId)
+            if (detail === undefined) throw new Error(`[dasep-storage] 团队读取失败: ${teamId}`)
+            return detail
+        },
+
+        async removeMember(teamId: string, memberType: TeamMemberType, refId: string): Promise<TeamDetail> {
+            await db.exec(
+                memberType === 'employee'
+                    ? 'DELETE FROM dasep_team_member WHERE team_id = ? AND member_type = ? AND employee_id = ?'
+                    : 'DELETE FROM dasep_team_member WHERE team_id = ? AND member_type = ? AND user_id = ?',
+                [teamId, memberType, refId],
+            )
+            const detail = await readDetail(teamId)
+            if (detail === undefined) throw new Error(`[dasep-storage] 团队读取失败: ${teamId}`)
+            return detail
+        },
+    }
+}
+
+/** 插入单个成员行（调用方已做引用校验；human 型 userId 由本函数最后把关）。 */
+async function insertMember(db: IAppDb, teamId: string, m: TeamMemberInput): Promise<void> {
+    if (m.memberType === 'employee') {
+        await db.exec(
+            'INSERT INTO dasep_team_member (team_id, member_type, employee_id, user_id, team_role) VALUES (?, ?, ?, NULL, ?)',
+            [teamId, m.memberType, m.employeeId ?? '', m.teamRole ?? null],
+        )
+    } else {
+        await db.exec(
+            'INSERT INTO dasep_team_member (team_id, member_type, employee_id, user_id, team_role) VALUES (?, ?, NULL, ?, ?)',
+            [teamId, m.memberType, m.userId ?? '', m.teamRole ?? null],
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 员工会话映射 DAO（S6 装配 / S8 冷恢复）—— dasep_employee_session
+// ---------------------------------------------------------------------------
+
+interface RawEmployeeSessionRow {
+    employee_id: string
+    session_id: string
+    chat_kind: string
+    status: string
+    interrupted_at: number | null
+    created_at: number
+    last_active_at: number
+}
+
+/** 会话维度/状态脏值归一（字面量非法 → 回落默认，读路径不因脏数据整体失败）。 */
+function normalizeChatKind(v: string): EmployeeChatKind {
+    return v === 'test' || v === 'team' ? v : 'chat'
+}
+function normalizeSessionStatus(v: string): EmployeeSessionStatus {
+    return v === 'closed' ? 'closed' : 'active'
+}
+
+function toEmployeeSession(r: RawEmployeeSessionRow): EmployeeSession {
+    return {
+        employeeId: r.employee_id,
+        sessionId: r.session_id,
+        chatKind: normalizeChatKind(r.chat_kind),
+        status: normalizeSessionStatus(r.status),
+        interruptedAt: r.interrupted_at === null || r.interrupted_at === undefined ? null : Number(r.interrupted_at),
+        createdAt: r.created_at,
+        lastActiveAt: r.last_active_at,
+    }
+}
+
+/**
+ * 员工会话映射 DAO 工厂（表 dasep_employee_session，需先 ensureDigitalEmployeeSchema）。
+ *
+ * 幂等语义（可继续子代理的核心）：
+ *   - `getActive(employeeId, kind)`：同维度 active 会话存在 → 原样返回（复用同一 DSH session）；
+ *   - `record(...)`：把 sessionId 记为「该维度当前会话」——无行则插入；有行则**覆盖**
+ *     （session_id 替换 + status 置 active）。「不静默换会话」的防御在服务层：
+ *     openChat 先查 active（存在则根本不会 record），record 只会落到空槽或 closed 槽
+ *     （close = 显式释放槽位 → 允许换新会话）。
+ */
+export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
+    return {
+        async getActive(employeeId, chatKind = 'chat'): Promise<EmployeeSession | undefined> {
+            const rows = await db.query<RawEmployeeSessionRow>(
+                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ? AND status = ?',
+                [employeeId, chatKind, 'active'],
+            )
+            return rows[0] === undefined ? undefined : toEmployeeSession(rows[0])
+        },
+
+        async record(employeeId, sessionId, chatKind = 'chat'): Promise<EmployeeSession> {
+            if (sessionId === '' || !/^[\w-]{1,64}$/.test(sessionId)) {
+                throw new Error(`[dasep-storage] 会话 id 非法（须为 DSH 会话全键，1-64 位字母数字/下划线/连字符）: ${sessionId}`)
+            }
+            await db.exec(
+                `INSERT INTO dasep_employee_session (employee_id, session_id, chat_kind)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT(employee_id, chat_kind) DO UPDATE SET
+                   session_id = excluded.session_id,
+                   status = 'active',
+                   last_active_at = strftime('%s','now')*1000`,
+                [employeeId, sessionId, chatKind],
+            )
+            const rows = await db.query<RawEmployeeSessionRow>(
+                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ?',
+                [employeeId, chatKind],
+            )
+            const row = rows[0]
+            if (row === undefined) throw new Error(`[dasep-storage] 员工会话映射写入后读取失败: ${employeeId}/${chatKind}`)
+            return toEmployeeSession(row)
+        },
+
+        async close(employeeId, chatKind): Promise<EmployeeSession | undefined> {
+            await db.exec(
+                "UPDATE dasep_employee_session SET status='closed', last_active_at = strftime('%s','now')*1000 WHERE employee_id = ? AND chat_kind = ?",
+                [employeeId, chatKind],
+            )
+            const rows = await db.query<RawEmployeeSessionRow>(
+                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ?',
+                [employeeId, chatKind],
+            )
+            return rows[0] === undefined ? undefined : toEmployeeSession(rows[0])
+        },
+
+        /** S21 叫停/恢复：写 interrupted_at（null=恢复）。会话不存在或已 closed → 拒绝。 */
+        async setInterrupted(employeeId, chatKind, interruptedAt): Promise<EmployeeSession | undefined> {
+            const rows = await db.query<RawEmployeeSessionRow>(
+                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ?',
+                [employeeId, chatKind],
+            )
+            if (rows[0] === undefined) throw new Error(`[dasep-storage] 员工会话不存在（无法叫停/恢复）: ${employeeId}/${chatKind}`)
+            if (rows[0].status === 'closed') throw new Error(`[dasep-storage] 员工会话已关闭（无法叫停/恢复）: ${employeeId}/${chatKind}`)
+            if (interruptedAt === null) {
+                await db.exec(
+                    "UPDATE dasep_employee_session SET interrupted_at = NULL, last_active_at = strftime('%s','now')*1000 WHERE employee_id = ? AND chat_kind = ?",
+                    [employeeId, chatKind],
+                )
+            } else {
+                await db.exec(
+                    'UPDATE dasep_employee_session SET interrupted_at = ?, last_active_at = strftime(\'%s\',\'now\')*1000 WHERE employee_id = ? AND chat_kind = ?',
+                    [interruptedAt, employeeId, chatKind],
+                )
+            }
+            const after = await db.query<RawEmployeeSessionRow>(
+                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ?',
+                [employeeId, chatKind],
+            )
+            return after[0] === undefined ? undefined : toEmployeeSession(after[0])
+        },
+
+        async listByEmployee(employeeId): Promise<EmployeeSession[]> {
+            const rows = await db.query<RawEmployeeSessionRow>(
+                'SELECT * FROM dasep_employee_session WHERE employee_id = ? ORDER BY last_active_at DESC',
+                [employeeId],
+            )
+            return rows.map(toEmployeeSession)
+        },
+
+        async getBySession(sessionId): Promise<EmployeeSession | undefined> {
+            const rows = await db.query<RawEmployeeSessionRow>(
+                'SELECT * FROM dasep_employee_session WHERE session_id = ?',
+                [sessionId],
+            )
+            return rows[0] === undefined ? undefined : toEmployeeSession(rows[0])
+        },
+    }
+}

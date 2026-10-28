@@ -1,0 +1,23 @@
+{
+  "name": "@dasep/im-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "IM 助理模块前端：助理页（微信 / QQ 卡片 + 扫码）",
+  "main": "./index.ts",
+  "scripts": {
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@dasep-ai/common": "workspace:*",
+    "@dasep-ai/component": "workspace:*",
+    "buffer": "^6.0.3",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.5",
+    "@vitejs/plugin-react": "^4.0.0",
+    "typescript": "^5.6.0",
+    "vite": "^8.0.0"
+  }
+}

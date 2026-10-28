@@ -1,0 +1,20 @@
+{
+  "name": "@dasep/employee-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "数字员工模块后台：dasep_employee dasep.db + DAO + 装配入口（F1 只读）",
+  "main": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@dasep-ai/common": "workspace:*",
+    "@dasep-ai/storage": "workspace:*",
+    "@dasep-ai/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}

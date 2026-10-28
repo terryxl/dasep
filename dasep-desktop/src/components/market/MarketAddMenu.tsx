@@ -37,6 +37,13 @@ const ITEMS: MenuItem[] = [
     color: "#22d3ee",
     icon: MARKET_ICONS["globe"],
   },
+  {
+    kind: "plugin",
+    title: "安装插件",
+    desc: "复制安装命令或输入包名安装",
+    color: "#10b981",
+    icon: MARKET_ICONS["puzzle"],
+  },
 ];
 
 /**

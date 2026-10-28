@@ -4,13 +4,22 @@ import { MARKET_TABS, type CreateKind, type MarketTab } from "./market.data";
 import MarketAddMenu from "./MarketAddMenu";
 import styles from "../../styles/market.module.scss";
 
-/** 控制行：一级 tab（字前带颜色小点，无数量）+ 搜索 + 新加。 */
+/** 一级 tab 定义（壳内置 3 个 + 模块插件注册扩展，S27：数字员工市场）。 */
+export interface MarketTabDef {
+  id: MarketTab;
+  label: string;
+  color: string;
+}
+
+/** 控制行：一级 tab（字前带颜色小点，无数量）+ 搜索 + 新加。
+ *  tabs 可传插件扩展（默认壳内置 3 tab）；「新加」菜单仅内置类型（模块市场采纳走卡片按钮）。 */
 export default function MarketToolbar({
   tab,
   onTab,
   keyword,
   onKeyword,
   onCreate,
+  tabs,
 }: {
   tab: MarketTab;
   onTab: (tab: MarketTab) => void;
@@ -18,16 +27,19 @@ export default function MarketToolbar({
   onKeyword: (keyword: string) => void;
   /** 选中「新加」菜单里的动作：打开对应创建 / 上传表单。 */
   onCreate: (kind: CreateKind) => void;
+  /** 插件扩展 tab（缺省壳内置 3 个）。 */
+  tabs?: MarketTabDef[];
 }) {
   const addRef = useRef<HTMLButtonElement>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const tabList = tabs ?? MARKET_TABS;
 
   const toggleAdd = () => setAddOpen((v) => !v);
 
   return (
     <div className={styles.ctl}>
       <div className={styles.tabs}>
-        {MARKET_TABS.map((t) => (
+        {tabList.map((t) => (
           <button
             key={t.id}
             type="button"
@@ -44,7 +56,7 @@ export default function MarketToolbar({
         <input
           value={keyword}
           onChange={(e) => onKeyword(e.target.value)}
-          placeholder="搜索提示词 / 技能 / 连接器"
+          placeholder={tab === "plugins" ? "搜索插件" : tab === "employee" ? "搜索数字员工" : "搜索提示词 / 技能 / 连接器"}
         />
       </div>
       <button

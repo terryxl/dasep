@@ -1,0 +1,341 @@
+/**
+ * 数字员工 RPC 客户端（前端服务层）—— 与 backend/src/employee-rpc.ts 的 channel/方法/类型同契约。
+ *
+ * ⚠️ 契约归属：channel / 方法常量与 DTO **只在本模块**（backend 与 frontend 各一份，靠模块内
+ * 约定对齐），**不放进 dasep-common**。走 dasepRPC：`createDshRpc().call('<channel>/<namespace>/<method>', { args })`
+ * 命中 DSH 进程侧 `registerModuleChannel` 挂的 `/api/dasep-employee/*` 路由。
+ * 领域类型（EmployeeDetail / TeamDetail）来自 @dasep-ai/common/digital-employee（共享契约层）。
+ */
+import { useMemo } from 'react'
+import { createDshRpc } from '@dasep-ai/common'
+import type { EmployeeDetail, TeamDetail, RosterProjection, RosterTeam, ImBindingWire } from '@dasep-ai/common'
+
+/** 数字员工 RPC channel（与 backend EMPLOYEE_CHANNEL 对齐）。 */
+export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
+
+/** 方法命名空间（与 backend EMPLOYEE_NS 对齐）。 */
+export const EMPLOYEE_NS = 'employee' as const
+
+/** 方法常量（与 backend EMPLOYEE_METHODS 对齐）。 */
+export const EMPLOYEE_METHODS = {
+  employeeList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/list`,
+  employeeGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/get`,
+  teamList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamList`,
+  teamGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamGet`,
+  skillListInstalled: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/skillListInstalled`,
+  // S6 员工会话（chat/open 幂等可继续；send 随 S7 注入装配挂载）
+  chatOpen: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatOpen`,
+  chatGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatGet`,
+  chatClose: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatClose`,
+  chatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatSend`,
+  // S9 roster 投影 + 团队 CRUD + 员工启停
+  roster: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/roster`,
+  employeeSetStatus: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/setStatus`,
+  // S23 团队构建器：员工创建/编辑（upsert 服务端二次校验）/删除
+  employeeUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/upsert`,
+  employeeRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/remove`,
+  teamUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamUpsert`,
+  teamRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemove`,
+  teamAddMember: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamAddMember`,
+  teamRemoveMember: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemoveMember`,
+  // S12 员工间消息（mailbox 转发路由）
+  mailboxSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxSend`,
+  mailboxRecover: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxRecover`,
+  // S14 共享任务板（DAG + CAS + owner）
+  taskCreate: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskCreate`,
+  taskList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskList`,
+  taskUpdate: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskUpdate`,
+  taskClaim: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskClaim`,
+  taskRelease: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskRelease`,
+  taskComplete: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskComplete`,
+  taskRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskRemove`,
+  // S15 TaskRouter：目标解析 → 子任务 DAG 创建 + 派发
+  taskPlan: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPlan`,
+  taskDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatch`,
+  // S16 任务执行检查点（进度/失败，CAS 保护）
+  taskProgress: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskProgress`,
+  // S18 团队聊天室（协作消息落 SQLite）
+  teamChatList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatList`,
+  teamChatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatSend`,
+  // S18b 员工模型选择（空串 = 未设置 → 装配用「模型与智能」默认）
+  employeeSetModel: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/setModel`,
+  // S19 会议室：多轮 transcript → 共识判定 → 纪要 + 行动项
+  meetingCreate: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingCreate`,
+  meetingGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingGet`,
+  meetingListByTeam: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingListByTeam`,
+  meetingRespond: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingRespond`,
+  meetingRound: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingRound`,
+  meetingClose: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingClose`,
+  // S21 真人参与：会议投票 + 叫停/恢复 + 审批拦截（dasep-approval 挂起授权）
+  meetingVote: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingVote`,
+  employeeInterrupt: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/interrupt`,
+  employeeResume: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/resume`,
+  employeeInterruptState: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/interruptState`,
+  approvalPending: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/approvalPending`,
+  approvalRespond: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/approvalRespond`,
+  // S22 审计双记（employeeId + userId 留痕；S24 审计报表复用）
+  auditList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/auditList`,
+  // S25 IM 桥接绑定（外部会话键 ↔ 员工/团队；绑定管理在员工/团队详情）
+  imBindings: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBindings`,
+  imBind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBind`,
+  imUnbind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imUnbind`,
+  // 预留写方法（S23 构建器挂载后启用）
+  employeeUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/upsert`,
+  employeeRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/remove`,
+} as const
+
+/** 已安装 skill 清单 wire（对齐 backend InstalledSkillWire）。 */
+export interface InstalledSkillWire {
+  name: string
+  description: string
+  whenToUse: string | null
+}
+
+/** RPC 返回（单条读）。 */
+export interface EmployeeGetArgs { id: string }
+export interface TeamGetArgs { id: string }
+
+/** chat/open 返回值（对齐 backend EmployeeChatOpenResult）。 */
+export interface EmployeeChatOpenResult {
+  employeeId: string
+  sessionId: string
+  chatKind: 'chat' | 'test' | 'team'
+  status: 'active' | 'closed'
+  createdAt: number
+  lastActiveAt: number
+  /** true = 复用了既有会话（可继续）；false = 本次新建 */
+  existing: boolean
+}
+
+/** chat/send 返回值（对齐 backend sendChat 契约）。 */
+export interface EmployeeChatSendResult {
+  accepted: true
+  employeeId: string
+  sessionId: string
+}
+
+/** 员工间消息投递结果（对齐 backend mailboxSend 契约，S12）。 */
+export interface EmployeeMailboxSendResult {
+  accepted: true
+  messageId: string
+  delivered: boolean
+  queued: boolean
+}
+
+/** 团队任务 wire（对齐 backend TeamTask / @dasep-ai/common，S14）。 */
+export interface TeamTaskWire {
+  id: string
+  teamId: string
+  title: string
+  description: string | null
+  status: 'pending' | 'in_progress' | 'completed'
+  ownerId: string | null
+  blockedBy: string[]
+  writeScopes: string[]
+  revision: number
+  /** S16：执行检查点（断点续跑/进度；null=无） */
+  checkpoint: { note: string; stage?: string; at: number } | null
+  /** S16：失败重试计数 */
+  retryCount: number
+  /** S16：最近失败归因 */
+  lastError: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+/** taskPlan 结果（对齐 backend taskPlan 契约，S15）。 */
+export interface TaskPlanResult {
+  goal: string
+  created: TeamTaskWire[]
+  planCount: number
+}
+
+/** 团队聊天室消息 wire（对齐 backend ChatMessage / @dasep-ai/common，S18）。 */
+export interface TeamChatMessageWire {
+  id: string
+  teamId: string
+  senderKind: 'employee' | 'human'
+  senderId: string
+  senderName: string
+  content: string
+  createdAt: number
+}
+
+/** DSH session/modelCatalog 线格式（员工模型下拉用，S18b；镜像 session-controller types）。 */
+export interface ModelCatalogWire {
+  default: { provider: string; model: string; reasoningEffort?: string }
+  routableProviders: readonly string[]
+  groups: readonly {
+    id: string
+    name: string
+    models: readonly { id: string; name: string; description?: string }[]
+  }[]
+  failures: readonly { id: string; name: string; message: string }[]
+}
+
+/** S19 会议室 wire（对齐 @dasep-ai/common Meeting / MeetingTranscript / MeetingPolicy / MeetingSummary）。 */
+export interface MeetingWire {
+  id: string
+  teamId: string
+  title: string
+  agenda: string
+  status: 'open' | 'closed'
+  round: number
+  meetingPolicy: { maxRounds: number; minAgree: number; allowVote: boolean }
+  summary: { agenda: string; conclusion: string | null; actionItems: { owner: string | null; task: string }[] } | null
+  createdAt: number
+  closedAt: number | null
+}
+
+export interface MeetingTranscriptWire {
+  id: string
+  meetingId: string
+  seq: number
+  round: number
+  speakerKind: 'employee' | 'human'
+  speakerId: string
+  speakerName: string
+  content: string
+  createdAt: number
+}
+
+export interface MeetingDetailWire {
+  meeting: MeetingWire
+  transcript: MeetingTranscriptWire[]
+}
+
+export interface MeetingRoundResultWire {
+  meeting: MeetingWire
+  notified: number
+}
+
+/** 审批挂起授权 view（对齐 backend ApprovalAskView，S21②）。 */
+export interface ApprovalAskViewWire {
+  id: string
+  sessionId: string
+  toolName: string
+  reason: string
+  askedAt: number
+}
+
+/** S22 审计记录 wire（对齐 backend AuditRecord：employeeId + 发起人 userId 双记）。 */
+export interface AuditRecordWire {
+  id: string
+  actorKind: 'employee' | 'human'
+  employeeId: string | null
+  userId: string
+  teamId: string | null
+  action: string
+  target: string | null
+  detailJson: string | null
+  created_at: number
+}
+
+/**
+ * 数字员工 RPC hook：每次挂载创建一个通用调用器（singleton），暴露模块方法组。
+ * 调用失败抛 DshRpcError（code/message/details），由 UI 层 catch 呈现。
+ */
+export function useEmployeeRpc() {
+  const rpc = useMemo(() => createDshRpc(), [])
+  return useMemo(
+    () => ({
+      employeeList: () => rpc.call<EmployeeDetail[]>(EMPLOYEE_METHODS.employeeList, { args: {} }),
+      employeeGet: (id: string) => rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeGet, { args: { id } }),
+      teamList: () => rpc.call<TeamDetail[]>(EMPLOYEE_METHODS.teamList, { args: {} }),
+      teamGet: (id: string) => rpc.call<TeamDetail>(EMPLOYEE_METHODS.teamGet, { args: { id } }),
+      skillListInstalled: () => rpc.call<InstalledSkillWire[]>(EMPLOYEE_METHODS.skillListInstalled, { args: {} }),
+      // S6 员工会话
+      chatOpen: (employeeId: string) => rpc.call<EmployeeChatOpenResult>(EMPLOYEE_METHODS.chatOpen, { args: { employeeId } }),
+      chatGet: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.chatGet, { args: { employeeId } }),
+      chatClose: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.chatClose, { args: { employeeId } }),
+      chatSend: (employeeId: string, message: string) =>
+        rpc.call<EmployeeChatSendResult>(EMPLOYEE_METHODS.chatSend, { args: { employeeId, message } }),
+      // S9 roster + 团队 CRUD + 员工启停
+      roster: () => rpc.call<RosterProjection>(EMPLOYEE_METHODS.roster, { args: {} }),
+      employeeSetStatus: (id: string, status: 'active' | 'disabled') =>
+        rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeSetStatus, { args: { id, status } }),
+      // S23 团队构建器：upsert（新建不传 id / 编辑传 id 合并更新；服务端二次校验）/ remove
+      employeeUpsert: (input: {
+        id?: string
+        name: string
+        role?: string | null
+        persona?: string | null
+        model?: string
+        credentialScope?: string | null
+        sandboxMode?: string
+        memoryScope?: string | null
+        contextMode?: string
+        status?: 'active' | 'disabled'
+        skills?: string[]
+        capabilityAllowlist?: string[]
+      }) => rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeUpsert, { args: input }),
+      employeeRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.employeeRemove, { args: { id } }),
+      teamUpsert: (input: { id?: string; name: string; leadEmployeeId?: string | null; quota?: Record<string, number> }) =>
+        rpc.call<TeamDetail>(EMPLOYEE_METHODS.teamUpsert, { args: input }),
+      teamRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.teamRemove, { args: { id } }),
+      teamAddMember: (teamId: string, member: { memberType: 'employee' | 'human'; employeeId?: string; userId?: string; teamRole?: string }) =>
+        rpc.call<TeamDetail>(EMPLOYEE_METHODS.teamAddMember, { args: { teamId, member } }),
+      teamRemoveMember: (teamId: string, memberType: 'employee' | 'human', refId: string) =>
+        rpc.call<TeamDetail>(EMPLOYEE_METHODS.teamRemoveMember, { args: { teamId, memberType, refId } }),
+      // S12 员工间消息
+      mailboxSend: (from: string, to: string, message: string) =>
+        rpc.call<EmployeeMailboxSendResult>(EMPLOYEE_METHODS.mailboxSend, { args: { from, to, message } }),
+      mailboxRecover: () => rpc.call<{ recovered: number }>(EMPLOYEE_METHODS.mailboxRecover, { args: {} }),
+      // S14 共享任务板
+      taskCreate: (input: { teamId: string; title: string; description?: string | null; ownerId?: string | null; blockedBy?: string[] }) =>
+        rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskCreate, { args: input }),
+      taskList: (teamId: string) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { teamId } }),
+      taskUpdate: (id: string, expectedRevision: number, patch: { title?: string; description?: string | null; blockedBy?: string[] }) =>
+        rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskUpdate, { args: { id, expectedRevision, patch } }),
+      taskClaim: (id: string, expectedRevision: number, employeeId: string) =>
+        rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskClaim, { args: { id, expectedRevision, employeeId } }),
+      taskRelease: (id: string, expectedRevision: number) =>
+        rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskRelease, { args: { id, expectedRevision } }),
+      taskComplete: (id: string, expectedRevision: number) =>
+        rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskComplete, { args: { id, expectedRevision } }),
+      taskRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.taskRemove, { args: { id } }),
+      // S15 TaskRouter：目标 → 子任务 DAG 创建；派发 → 员工会话（from 默认团队 Lead）
+      taskPlan: (teamId: string, goal: string, assignTo?: string | null) =>
+        rpc.call<TaskPlanResult>(EMPLOYEE_METHODS.taskPlan, { args: { teamId, goal, assignTo: assignTo ?? null } }),
+      taskDispatch: (taskId: string, toEmployeeId: string) =>
+        rpc.call<EmployeeMailboxSendResult>(EMPLOYEE_METHODS.taskDispatch, { args: { taskId, toEmployeeId } }),
+      // S16：记录进度/失败（CAS 保护；checkpoint 可 null 清空；failed 标失败+重试计数）
+      taskProgress: (id: string, expectedRevision: number, patch: { checkpoint?: { note: string; stage?: string; at: number } | null; failed?: { reason: string } }) =>
+        rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskProgress, { args: { id, expectedRevision, patch } }),
+      // S18b：设置员工模型（'' = 清空 → 装配用「模型与智能」默认）
+      setModel: (employeeId: string, model: string) =>
+        rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeSetModel, { args: { employeeId, model } }),
+      // S18b：直读 DSH 模型目录（session/modelCatalog，只读自动重试）→ 员工模型下拉选项
+      modelCatalog: () => createDshRpc().call<ModelCatalogWire>('session/modelCatalog', { args: {} }),
+      // S19 会议室
+      meetingCreate: (input: { teamId: string; title: string; agenda: string; meetingPolicy?: { maxRounds?: number; minAgree?: number; allowVote?: boolean } }) =>
+        rpc.call<MeetingWire>(EMPLOYEE_METHODS.meetingCreate, { args: input }),
+      meetingGet: (meetingId: string) => rpc.call<MeetingDetailWire>(EMPLOYEE_METHODS.meetingGet, { args: { meetingId } }),
+      meetingListByTeam: (teamId: string) => rpc.call<MeetingWire[]>(EMPLOYEE_METHODS.meetingListByTeam, { args: { teamId } }),
+      meetingRespond: (input: { meetingId: string; speakerKind: 'employee' | 'human'; speakerId: string; speakerName?: string; content: string }) =>
+        rpc.call<MeetingTranscriptWire>(EMPLOYEE_METHODS.meetingRespond, { args: { ...input, speakerName: input.speakerName ?? '' } }),
+      meetingRound: (meetingId: string) => rpc.call<MeetingRoundResultWire>(EMPLOYEE_METHODS.meetingRound, { args: { meetingId } }),
+      meetingClose: (meetingId: string, summary?: { agenda: string; conclusion: string | null; actionItems: { owner: string | null; task: string }[] } | null) =>
+        rpc.call<MeetingWire>(EMPLOYEE_METHODS.meetingClose, { args: { meetingId, summary: summary ?? null } }),
+      meetingVote: (input: { meetingId: string; speakerKind: 'employee' | 'human'; speakerId: string; speakerName?: string; vote: 'agree' | 'disagree' | 'abstain' }) =>
+        rpc.call<MeetingTranscriptWire>(EMPLOYEE_METHODS.meetingVote, { args: { ...input, speakerName: input.speakerName ?? '' } }),
+      // S21 真人参与：叫停/恢复 + 审批
+      interrupt: (employeeId: string) => rpc.call<EmployeeChatOpenResult>(EMPLOYEE_METHODS.employeeInterrupt, { args: { employeeId } }),
+      resume: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.employeeResume, { args: { employeeId } }),
+      interruptState: (employeeId: string) =>
+        rpc.call<{ employeeId: string; interrupted: boolean; interruptedAt: number | null } | null>(EMPLOYEE_METHODS.employeeInterruptState, { args: { employeeId } }),
+      approvalPending: () => rpc.call<readonly { id: string; sessionId: string; toolName: string; reason: string; askedAt: number }[]>(EMPLOYEE_METHODS.approvalPending, { args: {} }),
+      approvalRespond: (id: string, allow: boolean) =>
+        rpc.call<{ consumed: boolean; outcome: 'allowed-once' | 'rejected' | null }>(EMPLOYEE_METHODS.approvalRespond, { args: { id, allow } }),
+      // S22 审计查询（employeeId/userId 双记维度过滤；before 游标降序分页）
+      auditList: (filter?: { employeeId?: string; userId?: string; teamId?: string; action?: string; limit?: number; before?: number }) =>
+        rpc.call<AuditRecordWire[]>(EMPLOYEE_METHODS.auditList, { args: filter ?? {} }),
+      // S25 IM 桥接绑定（对齐 backend imBindings/imBind/imUnbind；targetKind 用当前对象）
+      imBindings: () => rpc.call<ImBindingWire[]>(EMPLOYEE_METHODS.imBindings, { args: {} }),
+      imBind: (input: { channel: 'wechat' | 'qq'; externalKey: string; chatType: 'dm' | 'group'; targetKind: 'employee' | 'team'; targetId: string }) =>
+        rpc.call<ImBindingWire>(EMPLOYEE_METHODS.imBind, { args: input }),
+      imUnbind: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.imUnbind, { args: { id } }),
+    }),
+    [rpc],
+  )
+}

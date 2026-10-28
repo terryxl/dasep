@@ -174,11 +174,14 @@ const MENU_ITEMS: { id: string; label: string; settingsPage?: string }[] = [
  *  双击空白 = 最大化/还原（tauri drag.js 内置）。 */
 export default function Topbar({
   onMenu,
+  onToggleSidebar,
   onOpenSettings,
   businessNav,
   onOpenChat,
 }: {
   onMenu: () => void;
+  /** 折叠/展开左侧栏（Layout 持有状态，Sidebar 以 data-collapsed 隐藏）。 */
+  onToggleSidebar: () => void;
   onOpenSettings: (targetPage?: string) => void;
   businessNav: { id: string; caption: string; icon?: string; onClick: () => void }[];
   onOpenChat: (sessionId: string) => void;
@@ -186,6 +189,19 @@ export default function Topbar({
   return (
     <header className={shell.topbar} data-tauri-drag-region>
       <nav className={shell.menuRow} aria-label="系统菜单">
+        {/* 面板图标（参考 VS Code 侧栏开关）：收起/展开左侧菜单。 */}
+        <button
+          type="button"
+          className={shell.menuIconBtn}
+          aria-label="折叠/展开侧栏"
+          title="折叠/展开侧栏"
+          onClick={onToggleSidebar}
+        >
+          <svg viewBox="0 0 16 16" fill="none">
+            <rect x="2.75" y="3.25" width="10.5" height="9.5" rx="1.75" stroke="currentColor" strokeWidth="1.3" />
+            <path d="M6.5 3.5v9" stroke="currentColor" strokeWidth="1.3" />
+          </svg>
+        </button>
         {MENU_ITEMS.map((item) => (
           <button
             key={item.id}

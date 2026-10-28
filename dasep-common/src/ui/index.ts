@@ -29,3 +29,7 @@ export * from '../types/dsh-rpc.types.ts'
 // 资料库领域契约（纯类型，浏览器安全）与时间展示工具（纯函数，浏览器安全）
 export * from '../knowledge/index.ts'
 export * from '../utils/format-time.ts'
+// IM 通道共用契约（纯类型 + 常量，浏览器安全）：助理页与后端 RPC 同源。
+export * from '../im/index.ts'
+// 插件安装 spec 归一化（纯函数，浏览器安全）：市场「插件」tab 安装框命令文本 → DSH spec。
+export * from '../plugins/index.ts'

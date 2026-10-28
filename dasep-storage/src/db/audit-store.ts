@@ -1,0 +1,100 @@
+/**
+ * 审计双记 DAO —— `createAuditStore`（S22）。
+ *
+ * 语义：
+ *   - 员工动作留痕 `dasep_audit`：`employeeId` + 发起人 `userId` 双记（数字员工代表真人执行，
+ *     责任可追溯；对齐 host office-audit 的双通道审计——只记元信息，不落消息正文与敏感值）；
+ *   - record 写失败**不阻断业务**（调用方 catch 后 warn——审计是附带责任，不是业务依赖）；
+ *   - list 按 created_at 降序 + 过滤（employeeId/userId/teamId/action）+ before 游标分页；
+ *   - 不设 FK 级联：员工/团队删除后审计行保留（离职追溯/责任界定）；
+ *   - 主键 UUID（业务不传 id，系统生成 randomUUID）；created_at 显式毫秒（Date.now()）。
+ */
+import { randomUUID } from 'node:crypto'
+import type { IAppDb, IAuditStore, AuditEntry, AuditFilter, AuditRecord, AuditActorKind } from '@dasep-ai/common'
+
+const DEFAULT_LIMIT = 50
+const MAX_LIMIT = 200
+
+const AUDIT_COLS = 'id, actor_kind, employee_id, user_id, team_id, action, target, detail_json, created_at'
+
+function rowToAudit(r: Record<string, unknown>): AuditRecord {
+    return {
+        id: String(r.id),
+        actorKind: String(r.actor_kind) as AuditActorKind,
+        employeeId: r.employee_id === null || r.employee_id === undefined ? null : String(r.employee_id),
+        userId: String(r.user_id),
+        teamId: r.team_id === null || r.team_id === undefined ? null : String(r.team_id),
+        action: String(r.action),
+        target: r.target === null || r.target === undefined ? null : String(r.target),
+        detailJson: r.detail_json === null || r.detail_json === undefined ? null : String(r.detail_json),
+        created_at: Number(r.created_at),
+    }
+}
+
+/** 创建审计 DAO（宿主/模块开库 + ensure 后调用一次，进程级单例）。 */
+export function createAuditStore(db: IAppDb): IAuditStore {
+    async function record(input: AuditEntry): Promise<AuditRecord> {
+        const id = randomUUID()
+        const createdAt = Date.now()
+        await db.exec(
+            `INSERT INTO dasep_audit (id, actor_kind, employee_id, user_id, team_id, action, target, detail_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+                id,
+                input.actorKind,
+                input.employeeId ?? null,
+                input.userId,
+                input.teamId ?? null,
+                input.action,
+                input.target ?? null,
+                input.detailJson ?? null,
+                createdAt,
+            ],
+        )
+        return {
+            id,
+            actorKind: input.actorKind,
+            employeeId: input.employeeId ?? null,
+            userId: input.userId,
+            teamId: input.teamId ?? null,
+            action: input.action,
+            target: input.target ?? null,
+            detailJson: input.detailJson ?? null,
+            created_at: createdAt,
+        }
+    }
+
+    async function list(filter: AuditFilter = {}): Promise<AuditRecord[]> {
+        const where: string[] = []
+        const args: unknown[] = []
+        if (filter.employeeId !== undefined) {
+            where.push('employee_id = ?')
+            args.push(filter.employeeId)
+        }
+        if (filter.userId !== undefined) {
+            where.push('user_id = ?')
+            args.push(filter.userId)
+        }
+        if (filter.teamId !== undefined) {
+            where.push('team_id = ?')
+            args.push(filter.teamId)
+        }
+        if (filter.action !== undefined) {
+            where.push('action = ?')
+            args.push(filter.action)
+        }
+        if (filter.before !== undefined) {
+            // 严格更早（<）：before 本身属于上一页，不重复取回
+            where.push('created_at < ?')
+            args.push(filter.before)
+        }
+        const limit = Math.min(Math.max(filter.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT)
+        const sql = `SELECT ${AUDIT_COLS} FROM dasep_audit
+                     ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
+                     ORDER BY created_at DESC, id DESC LIMIT ?`
+        const rows = await db.query<Record<string, unknown>>(sql, [...args, limit])
+        return rows.map(rowToAudit)
+    }
+
+    return { record, list }
+}

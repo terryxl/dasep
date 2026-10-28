@@ -1,0 +1,38 @@
+id: dasep-employee
+name: 数字员工
+version: 0.1.0
+kind: module
+description: 数字员工与团队：员工列表/团队管理/单聊派单工作台（F1 骨架 + S6 员工会话装配）
+requires:
+  - dasep-session
+backend:
+  # 源码入口（声明用；实际加载编译产物，见 dist/entryFile）
+  entry: backend/index.ts
+  # 后端产物（与 frontend.dist/entry 对称）：编译后 JS 产物目录 + 入口文件名。
+  dist: backend/dist
+  entryFile: index.js
+  runtime: nodejs
+  refs:
+    - dasep-session
+  rpc:
+    # ★ 模块业务 RPC 通道（走 dasepRPC，非 DSH 官方 @Remote）：前端
+    #   createDshRpc().call('<channel>/employee/<method>') ↔ DSH 进程侧
+    #   registerModuleChannel 挂的 /api/<channel>/* 路由。channel 名与
+    #   backend/src/employee-rpc.ts 的 EMPLOYEE_CHANNEL 同源。
+    channel: dasep-employee
+frontend:
+  bundle: frontend/index.ts
+  dist: frontend/dist
+  entry: index.js
+  css: index.css
+  framework: react
+  component:
+    kind: builtin
+  workspaces:
+    - { id: employee.employees, caption: 数字员工, module: employee }
+  views:
+    - { id: employee.menu, title: 数字员工, position: left }
+# 产物工作目录（仅当前模块，kind 同级顶层键）。设置了直接用；未设置则默认在程序安装根目录下创建 <模块名> 文件夹。
+workplace: ""
+presets:
+  default: true

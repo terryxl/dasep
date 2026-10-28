@@ -43,3 +43,21 @@ export function resolveWorkDirValue(v: ResolveWorkDirValue): string {
   // ④ 安装根 → <安装根>/<模块名>
   return joinRel(installRoot, moduleName)
 }
+
+/**
+ * 「设置·默认工作空间」未配置（config 为空）时的跨平台兜底目录。
+ *
+ * - Windows：`E:\dasepWorkSpace`（用户约定的固定盘根）；
+ * - macOS / Linux：`<home>/dasepWorkSpace`（家目录下，无固定盘符）。
+ *
+ * 纯函数：平台与家目录由调用方注入（browser 端拿不到 process.platform / os.homedir），
+ * 保持本文件 browser/node 同构、零 runtime 依赖。
+ *
+ * @param platform `process.platform`（'win32' / 'darwin' / 'linux' …）
+ * @param homeDir  用户家目录（Windows 上形如 C:\Users\x，POSIX 上 /home/x）
+ */
+export function defaultWorkspaceFallback(platform: string, homeDir: string): string {
+  if (platform === 'win32') return 'E:\\dasepWorkSpace'
+  const home = (homeDir || '').replace(/[\\/]+$/, '')
+  return home ? `${home}/dasepWorkSpace` : '/dasepWorkSpace'
+}

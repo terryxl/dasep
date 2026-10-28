@@ -4,6 +4,9 @@ import { useWorkspace, useAutoScrollbar, ICONS, ConfirmDialog, toast } from '@da
 import { errorFields } from "../../services/log.ts"
 import { getDefaultLogger } from "@dasep-ai/common"
 import SessionRow, { type SessionRowItem } from "../SessionRow";
+// 归组口径与侧栏共享（hooks/useSidebarSessions.ts）：canonical 比较 + meta 工作空间标签优先，
+// 避免两处各写一份慢慢漂移（浮层曾只按 cwd 严格分组，cwd 匹配不上注册表的会话全掉「未分配」）。
+import { canonicalPath, sessionGroupPath } from "../../hooks/useSidebarSessions.ts";
 import styles from "../../styles/workspace-explorer.module.scss";
 import {
   useSessionList,
@@ -17,11 +20,6 @@ import { sessionDisplayTitle } from "../../store/sessionTitle";
 import { resolveSessionRowState, useSessionActivity } from "../../store/sessionActivityStore";
 
 const log = getDefaultLogger("dasep-ui.workspace-explorer");
-
-/** Windows/POSIX 路径统一后比较，对齐 DSH 的 canonical(cwd) 判定。 */
-function canonical(p: string): string {
-  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-}
 
 /** 取路径最后一段作为展示名。 */
 function baseName(path: string): string {
@@ -77,7 +75,7 @@ export default function WorkspaceExplorer({
   onOpenNewSession: () => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const { workspaces, selectPath } = useWorkspace();
+  const { workspaces, selectPath, default: defaultWs } = useWorkspace();
   const rpc = createRpcClient();
   const sbRef = useAutoScrollbar<HTMLDivElement>();
 
@@ -121,29 +119,49 @@ export default function WorkspaceExplorer({
   );
   const pinned = useMemo(() => metaRows.filter((m) => m.pinned === 1).map((m) => m.session_id), [metaRows]);
 
+  const groupKeyByTaskId = useMemo(() => {
+    // 归组口径与侧栏（useSidebarSessions.groupKeyById）一致：
+    // meta 对话级工作空间标签优先，否则 cwd；匹配不上任何已登记工作空间的 key
+    // （如 QQ bot 拉起的会话 cwd 是 DSH 进程目录）重映射到默认工作空间，
+    // 否则这类会话在浮层里掉进「未分配」、侧栏却在默认工作空间 —— 两边对不上。
+    const regKeys = new Set(workspaces.map((w) => canonicalPath(w.path)));
+    const defaultKey = defaultWs ? canonicalPath(defaultWs.path) : undefined;
+    const map = new Map<string, string>();
+    for (const t of tasks) {
+      const raw = metaBy.get(t.id)?.workspace;
+      const p = sessionGroupPath({ cwd: t.cwd }, raw);
+      let key = p ? canonicalPath(p) : undefined;
+      if (key !== undefined && defaultKey && !regKeys.has(key)) key = defaultKey;
+      if (key !== undefined) map.set(t.id, key);
+    }
+    return map;
+  }, [tasks, metaBy, workspaces, defaultWs?.path]);
+
   const nodes = useMemo<WsNode[]>(() => {
-    return workspaces.map((w) => ({
-      id: w.workspaceId,
-      name: w.title || baseName(w.path),
-      path: w.path,
-      tasks: tasks.filter((t) => t.cwd && canonical(t.cwd) === canonical(w.path)),
-    }));
-  }, [workspaces, tasks]);
+    return workspaces.map((w) => {
+      const key = canonicalPath(w.path);
+      return {
+        id: w.workspaceId,
+        name: w.title || baseName(w.path),
+        path: w.path,
+        tasks: tasks.filter((t) => groupKeyByTaskId.get(t.id) === key),
+      };
+    });
+  }, [workspaces, tasks, groupKeyByTaskId]);
 
   const kw = search.trim().toLowerCase();
 
   /**
-   * 兜底任务：cwd 为空、或匹配不上任何已登记工作空间的会话。注册表为空（如清空 .dasep 重建）
-   * 或会话落在未登记目录时，这些会话在上面的 workspaces 分组里无处归属、会整体隐身 —— 统一收进
-   * 一个「未分配工作空间」兜底节点，保证任何会话都看得见。搜索时按标题过滤。
+   * 兜底任务：归组 key 都算不出来的会话（无 cwd、无 meta 标签；或没有默认工作空间可承接
+   * 重映射）。注册表为空（如清空 .dasep 重建）时，落在默认工作空间下的会话已由上面的
+   * 重映射归入默认组，不会再整体涌进这里 —— 只有真正无处归属的会话才收进「未分配工作空间」。
+   * 搜索时按标题过滤。
    */
   const orphanTasks = useMemo<Task[]>(() => {
-    const inWs = (t: Task) =>
-      !!t.cwd && workspaces.some((w) => canonical(t.cwd) === canonical(w.path));
-    const matched = tasks.filter((t) => !t.cwd || !inWs(t));
+    const matched = tasks.filter((t) => !groupKeyByTaskId.has(t.id));
     if (kw === "") return matched;
     return matched.filter((t) => t.title.toLowerCase().includes(kw));
-  }, [tasks, workspaces, kw]);
+  }, [tasks, groupKeyByTaskId, kw]);
 
   // 搜索过滤：命中工作空间名（列出其全部任务）或命中下级任务名。
   const rows = useMemo(() => {

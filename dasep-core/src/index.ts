@@ -28,6 +28,7 @@ export type { DasepToolsController, DasepToolsControllerOptions } from './tools/
 export { resolveInside, readTextFile, writeTextFile, statOf } from './fs/text-file.ts'
 export { registerModuleChannel } from './rpc/module-channel.ts'
 export type { ModuleRpcContext, ModuleRpcMethods, ModuleRpcHandler, ModuleRpcWebServer, ModuleRpcConnection } from './rpc/module-channel.ts'
+export * from './im-bridge/index.ts'
 export * from './approval/index.ts'
 export type { RefreshMerchantConfigOptions, RefreshMerchantConfigResult } from './config/merchant-config.ts'
 export type { UploadDayLogsOptions, UploadDayLogsResult, ArchiveToolInfo, ArchiveToolKind, CompressOptions, CompressResult, DecompressOptions, DecompressResult, MerchantGlobalConfig } from '@dasep-ai/common'

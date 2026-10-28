@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { shell, ConfirmDialog, toast } from "@dasep-ai/component"
-import type { PromptRecord, SkillRecord, ConnectorProfile, ConnectorInstance } from "@dasep-ai/common";
+import type { PromptRecord, SkillRecord, ConnectorProfile, ConnectorInstance, MarketItemRecord } from "@dasep-ai/common";
 import { createRpcClient } from "../../services/client.ts";
+import { createDshRpc, registry } from "@dasep-ai/common";
 import { invalidateSlashCatalog } from "../../hooks/useSlashCommands.ts";
 import styles from "../../styles/market.module.scss";
 import MarketToolbar from "../../components/market/MarketToolbar";
@@ -11,14 +12,20 @@ import MarketNote from "../../components/market/MarketNote";
 import PromptDetail from "../../components/market/PromptDetail";
 import SkillDetail from "../../components/market/SkillDetail";
 import ConnectorDetail from "../../components/market/ConnectorDetail";
+import EmployeeMarketDetail from "../../components/market/EmployeeMarketDetail";
 import PromptCreate from "../../components/market/PromptCreate";
 import SkillUpload from "../../components/market/SkillUpload";
 import ConnectorCreate from "../../components/market/ConnectorCreate";
+// S28 插件 tab：懒加载 —— 点击「插件」tab 才加载渲染（与市场页整体 lazy 一致）
+const PluginMarketPanel = lazy(() => import("../../components/market/plugins/PluginMarketPanel"));
+const PluginInstallDialog = lazy(() => import("../../components/market/plugins/PluginInstallDialog"));
 import {
   connMarketState,
   profileToMarketItem,
   promptToMarketItem,
   skillToMarketItem,
+  employeeToMarketItem,
+  MARKET_TABS,
   type CreateKind,
   type CreatedConn,
   type CreatedPrompt,
@@ -63,8 +70,14 @@ export default function Market({
   const [dbProfiles, setDbProfiles] = useState<ConnectorProfile[]>([]);
   /** 连接器 tab 的 DB 数据：用户实例（dasep_connector_instance 全量）。 */
   const [dbInstances, setDbInstances] = useState<ConnectorInstance[]>([]);
+  /** S27 数字员工 tab：模块注册市场贡献（列表端点 + 采纳端点）。 */
+  const marketContributions = useMemo(() => registry.markets(), []);
+  /** 数字员工 tab 的 DB 数据（模块 RPC listMarket 返回的模板商品）。 */
+  const [dbEmployeeMarket, setDbEmployeeMarket] = useState<MarketItemRecord[]>([]);
   /** 当前打开的详情条目。 */
   const [detail, setDetail] = useState<MarketItem | null>(null);
+  /** S27：数字员工详情（独立弹窗，用模板原文展示人设/能力）。 */
+  const [employeeDetail, setEmployeeDetail] = useState<MarketItemRecord | null>(null);
   /** 当前打开的创建 / 上传表单。 */
   const [creating, setCreating] = useState<CreateKind | null>(null);
   /** 卡片「接入」打开连接器创建表单时预选的类型（db-<profileCode> 去掉前缀）。 */
@@ -127,11 +140,45 @@ export default function Market({
     }
   };
 
+  /** S27 数字员工市场：调模块注册的 listEndpoint 拉模板（模块桥未就绪 → 空列表，不阻断）。 */
+  const refreshEmployeeMarket = async () => {
+    const contrib = marketContributions.find((m) => m.id === "employee");
+    if (contrib === undefined) { setDbEmployeeMarket([]); return; }
+    try {
+      const list = await createDshRpc().call<MarketItemRecord[]>(contrib.listEndpoint, { args: {} });
+      setDbEmployeeMarket(list);
+      setStates((prev) => ({
+        ...prev,
+        ...Object.fromEntries(list.map((r) => [r.id, r.adopted ? ("installed" as MarketState) : ("not" as MarketState)])),
+      }));
+    } catch {
+      // 模块未装配 / 桥未挂载：空列表
+      setDbEmployeeMarket([]);
+    }
+  };
+
+  /** S27 采纳：调模块 adoptEndpoint → 复制模板建员工；成功刷新列表（已采纳态）。 */
+  const handleAdopt = async (id: string) => {
+    const contrib = marketContributions.find((m) => m.id === "employee");
+    if (contrib === undefined) { toast("数字员工市场未就绪"); return; }
+    try {
+      const res = await createDshRpc().call<{ ok: boolean; message?: string; name?: string }>(contrib.adoptEndpoint, { args: { id } });
+      if (res.ok !== true) throw new Error(res.message ?? "采纳失败");
+      toast(`已创建数字员工「${res.name ?? id}」`);
+      setEmployeeDetail(null);
+      await refreshEmployeeMarket();
+    } catch (err) {
+      const e = err as { message?: string };
+      toast(e.message ?? "采纳失败");
+    }
+  };
+
   // 首次进入页面加载技能 / 提示词 / 连接器 DB 列表（后续创建成功后主动刷新）
   useEffect(() => {
     void refreshSkills();
     void refreshPrompts();
     void refreshConnectors();
+    void refreshEmployeeMarket();
     void refreshAuth();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -418,11 +465,25 @@ export default function Market({
   const skillItems = useMemo(() => dbSkills.map(skillToMarketItem), [dbSkills]);
   const promptItems = useMemo(() => dbPrompts.map(promptToMarketItem), [dbPrompts]);
   const connItems = useMemo(() => dbProfiles.map((p) => profileToMarketItem(p, dbInstances)), [dbProfiles, dbInstances]);
+  // S27：数字员工 tab = 模块注册市场商品（模板，采纳态由 DB 映射）
+  const employeeItems = useMemo(() => dbEmployeeMarket.map(employeeToMarketItem), [dbEmployeeMarket]);
   const items = tab === "skill"
     ? skillItems
     : tab === "prompt"
       ? promptItems
-      : connItems;
+      : tab === "employee"
+        ? employeeItems
+        : tab === "plugins"
+          ? []
+          : connItems;
+  // 一级 tab：壳内置 3 个 + 模块插件注册扩展（数字员工市场，S27）
+  const tabDefs = useMemo(
+    () => [
+      ...MARKET_TABS,
+      ...marketContributions.map((m) => ({ id: m.id as MarketTab, label: m.label, color: m.color })),
+    ],
+    [marketContributions],
+  );
 
   return (
     <div className={`${shell.page} ${styles.market}`}>
@@ -432,75 +493,96 @@ export default function Market({
         keyword={keyword}
         onKeyword={setKeyword}
         onCreate={setCreating}
+        tabs={tabDefs}
       />
-      <MarketFilters source={source} onSource={setSource} />
-      <MarketGrid
-        items={items}
-        tab={tab}
-        source={source}
-        keyword={keyword}
-        states={states}
-        onInstall={install}
-        onDetail={setDetail}
-        onUse={handleUse}
-        onConnect={handleConnect}
-        enabledOf={(item) => {
-          const found = recOf(item.id);
-          if (found !== null) return found.rec.enabled;
-          // 连接器卡片：启用状态 = 该类型下最近实例的 state（有实例才显示 ⋯ 菜单的停用/启用）
-          if (item.kind === "conn") return latestInstOf(item)?.state === "enabled";
-          return undefined;
-        }}
-        onToggleEnabled={async (item, enabled) => {
-          const found = recOf(item.id);
-          if (found === null) {
-            const inst = item.kind === "conn" ? latestInstOf(item) : undefined;
-            if (inst === undefined) return;
-            await client.setConnectorInstanceState(inst.serverName, enabled ? "enabled" : "disabled");
-            await refreshConnectors();
-            return;
-          }
-          if (found.kind === "skill") {
-            await client.setSkillEnabled(found.rec.name, enabled);
-            await refreshSkills();
-          } else {
-            await client.setPromptEnabled(found.rec.name, enabled);
-            await refreshPrompts();
-          }
-        }}
-        onEdit={(item) => {
-          const found = recOf(item.id);
-          if (found === null) {
-            if (item.kind === "conn") {
-              // 已接入 → 编辑实例（预填表单走 /update）。未接入时卡片不再传 onEdit（⋯ 菜单只剩
-              // 「接入」，创建语义不再冒充编辑）；此分支仅作兜底，正常不会触达。
-              const inst = latestInstOf(item);
-              if (inst !== undefined) setEditingConn(inst);
-              else handleConnect(item);
+      {tab !== "plugins" && <MarketFilters source={source} onSource={setSource} />}
+      {tab === "plugins" ? (
+        <Suspense fallback={null}>
+          <PluginMarketPanel keyword={keyword} />
+        </Suspense>
+      ) : (
+        <MarketGrid
+          items={items}
+          tab={tab}
+          source={source}
+          keyword={keyword}
+          states={states}
+          onInstall={(id) => {
+            if (tab === "employee") {
+              void handleAdopt(id);
+              return;
             }
-            return;
-          }
-          if (found.kind === "prompt") setEditingPrompt(found.rec);
-        }}
-        onRemove={(item) => {
-          const found = recOf(item.id);
-          if (found === null) {
-            const inst = item.kind === "conn" ? latestInstOf(item) : undefined;
-            if (inst !== undefined) setConfirmRemove({ kind: "conn", name: inst.serverName, serverName: inst.serverName, label: inst.name });
-            return;
-          }
-          if (found.kind === "skill" && found.rec.source !== "bundled") {
-            setConfirmRemove({ kind: "skill", name: found.rec.name, label: found.rec.name });
-          } else if (found.kind === "prompt") {
-            setConfirmRemove({ kind: "prompt", name: found.rec.name, label: found.rec.name });
-          }
-        }}
-        onAddItem={(item) => {
-          if (item.kind === "conn") handleConnect(item);
-        }}
-        authStateOf={(item) => authOf(item)?.state}
-      />
-      <MarketNote />
+            install(id);
+          }}
+          onDetail={(item) => {
+            if (item.kind === "employee") {
+              setDetail(null);
+              setEmployeeDetail(dbEmployeeMarket.find((r) => r.id === item.id) ?? null);
+              return;
+            }
+            setEmployeeDetail(null);
+            setDetail(item);
+          }}
+          onUse={handleUse}
+          onConnect={handleConnect}
+          enabledOf={(item) => {
+            const found = recOf(item.id);
+            if (found !== null) return found.rec.enabled;
+            // 连接器卡片：启用状态 = 该类型下最近实例的 state（有实例才显示 ⋯ 菜单的停用/启用）
+            if (item.kind === "conn") return latestInstOf(item)?.state === "enabled";
+            return undefined;
+          }}
+          onToggleEnabled={async (item, enabled) => {
+            const found = recOf(item.id);
+            if (found === null) {
+              const inst = item.kind === "conn" ? latestInstOf(item) : undefined;
+              if (inst === undefined) return;
+              await client.setConnectorInstanceState(inst.serverName, enabled ? "enabled" : "disabled");
+              await refreshConnectors();
+              return;
+            }
+            if (found.kind === "skill") {
+              await client.setSkillEnabled(found.rec.name, enabled);
+              await refreshSkills();
+            } else {
+              await client.setPromptEnabled(found.rec.name, enabled);
+              await refreshPrompts();
+            }
+          }}
+          onEdit={(item) => {
+            const found = recOf(item.id);
+            if (found === null) {
+              if (item.kind === "conn") {
+                // 已接入 → 编辑实例（预填表单走 /update）。未接入时卡片不再传 onEdit（⋯ 菜单只剩
+                // 「接入」，创建语义不再冒充编辑）；此分支仅作兜底，正常不会触达。
+                const inst = latestInstOf(item);
+                if (inst !== undefined) setEditingConn(inst);
+                else handleConnect(item);
+              }
+              return;
+            }
+            if (found.kind === "prompt") setEditingPrompt(found.rec);
+          }}
+          onRemove={(item) => {
+            const found = recOf(item.id);
+            if (found === null) {
+              const inst = item.kind === "conn" ? latestInstOf(item) : undefined;
+              if (inst !== undefined) setConfirmRemove({ kind: "conn", name: inst.serverName, serverName: inst.serverName, label: inst.name });
+              return;
+            }
+            if (found.kind === "skill" && found.rec.source !== "bundled") {
+              setConfirmRemove({ kind: "skill", name: found.rec.name, label: found.rec.name });
+            } else if (found.kind === "prompt") {
+              setConfirmRemove({ kind: "prompt", name: found.rec.name, label: found.rec.name });
+            }
+          }}
+          onAddItem={(item) => {
+            if (item.kind === "conn") handleConnect(item);
+          }}
+          authStateOf={(item) => authOf(item)?.state}
+        />
+      )}
+      {tab !== "plugins" && <MarketNote />}
 
       {/* 已连云态：打开的 skill/connector 若审核中，给一行 mock 通过/拒审（替代真实审批收口）。 */}
       {detail !== null && authOf(detail)?.state === "pending" && (
@@ -553,6 +635,16 @@ export default function Market({
           />
         ))}
 
+      {/* S27：数字员工市场详情（独立弹窗：角色/人设/能力白名单 + 采纳） */}
+      {employeeDetail !== null && (
+        <EmployeeMarketDetail
+          record={employeeDetail}
+          adopted={(states[employeeDetail.id] ?? "not") === "installed"}
+          onAdopt={(id) => void handleAdopt(id)}
+          onClose={() => setEmployeeDetail(null)}
+        />
+      )}
+
       {creating === "prompt" && (
         <PromptCreate onSubmit={submitPrompt} onClose={() => setCreating(null)} />
       )}
@@ -576,6 +668,13 @@ export default function Market({
             setCreating(null);
           }}
         />
+      )}
+
+      {/* S28 插件安装弹窗（「＋ 新加 → 安装插件」；懒加载，安装/加载/启用走 DSH 闭环） */}
+      {creating === "plugin" && (
+        <Suspense fallback={null}>
+          <PluginInstallDialog onClose={() => setCreating(null)} />
+        </Suspense>
       )}
 
       {/* 详情 ⋯ 菜单「编辑」：提示词预填表单（update 覆盖）/ 技能重新上传（update 覆盖） */}

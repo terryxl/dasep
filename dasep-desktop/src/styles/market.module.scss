@@ -144,6 +144,8 @@
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  /* 卡片高度固定：行高统一，超出部分由 .ds 截断，避免描述长短把卡片撑得参差不齐 */
+  grid-auto-rows: 190px;
   gap: 12px;
 }
 .card {
@@ -151,6 +153,9 @@
   border: 1px solid var(--line);
   border-radius: 14px;
   padding: 14px;
+  /* 撑满 grid 行高（190px），内部再用 overflow 兜住任何溢出 */
+  height: 100%;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -196,6 +201,10 @@
   font-weight: 700;
   line-height: 1.3;
   color: var(--text);
+  /* 标题也单行截断：避免超长名字把卡片头撑高、挤压描述区 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .meta {
   font-size: 11px;
@@ -206,7 +215,16 @@
   font-size: 11.5px;
   color: var(--text-3);
   line-height: 1.55;
-  min-height: 34px;
+  /* 必须允许收缩：插件卡多一行 error 时，宁可让描述少几行，也不能把底部按钮挤出卡片 */
+  min-height: 0;
+  /* 描述区吃掉剩余高度；最多 4 行，超出直接省略截断 */
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow-wrap: anywhere;
 }
 .ft {
   display: flex;
@@ -243,7 +261,8 @@
   background: transparent;
   color: var(--text-2);
   border: 1px solid var(--line);
-  cursor: default;
+  /* 「已启用」卡片的「停用」按钮是可点的（点了停用），要显示手型；别用 default 指针。 */
+  cursor: pointer;
 }
 .st {
   font-size: 11px;
@@ -319,8 +338,11 @@
   height: 15px;
 }
 .cardMore {
-  background: transparent;
-  color: var(--text-3);
+  /* 卡片 hover 三点浮现时，按钮底色就与 hover 态一致（surface-hover），不要先透明、
+     等鼠标再压到按钮上才出现底色——否则浮现出来那一下跟 hover 过的样子不一致。 */
+  background: var(--surface-hover);
+  /* 文字色也与 :hover 一致，浮现即清晰。 */
+  color: var(--text);
   font-size: 16px;
   line-height: 1;
 }
@@ -543,6 +565,23 @@
 }
 .dl-sec-b + .dl-sec-b {
   margin-top: 6px;
+}
+/* 数字员工详情：能力白名单 chips（S27，胶囊 + 黑白灰） */
+.dl-sec-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.dl-chip {
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--strip-bg);
+  color: var(--text-2);
+  white-space: nowrap;
 }
 /* 原文展示（连接器 config / profile；原始文本，不做渲染；不限高 —— 由 dl-body 统一滚动；
    超宽内容在内容框内换行，不溢出弹窗宽度） */
@@ -1235,4 +1274,77 @@
   .grid {
     grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   }
+}
+
+/* ===== 插件 tab（S28）：空态说明 + 安装弹窗 ===== */
+.emptyTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+.emptyDesc {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+/* 安装弹窗：加宽变体（spec 输入 + 检查结果 + 日志） */
+.cd-panel--plugin {
+  width: min(680px, 94vw);
+  max-height: min(760px, 90vh);
+}
+.modal-hint {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+  margin: 2px 0 10px;
+}
+/* 检查 / 结果面板（安装弹窗内） */
+.preview-box {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card-2);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.preview-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  flex-wrap: wrap;
+}
+.preview-key {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-weight: 500;
+}
+.preview-val {
+  color: var(--text);
+  word-break: break-all;
+}
+.preview-sub {
+  color: var(--text-3);
+  font-size: 11.5px;
+  margin-left: 4px;
+}
+/* 安装日志（等宽 + 内滚） */
+.install-log {
+  margin: 4px 0 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2, rgba(0, 0, 0, 0.25));
+  color: var(--text-2);
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
 }

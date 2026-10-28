@@ -167,6 +167,12 @@
     - id: dasep-auto-tool-profile
       name: '{{DESKTOP_URL}}/host/dasep-auto-tool-profile.ts'
 
+    # 数字员工会话的角色/能力注入（S7）：assemble 追加 persona 段 + pre-step restrict 员工
+    # capabilityAllowlist + wire 补刀 + 白名单外调用 deny。只读 ~/.dasep/storage/dasep.db，
+    # 查询失败 fail-open（员工会话退化成普通会话）。见 host/dasep-employee-assembly.ts。
+    - id: dasep-employee-assembly
+      name: '{{DESKTOP_URL}}/host/dasep-employee-assembly.ts'
+
     # 本地凭据服务（ctx.credentials）：读 $DSH_HOME/.credentials.yaml，按 CredentialRef
     # 逐请求解析 provider 的 apiKeyEnv（如 INTERN_API_KEY）。不装配则 llm-pi-ai 的
     # auth 拿不到 key → 模型调用无 key → 静默失败（前端表现"等待模型回复超时"）。

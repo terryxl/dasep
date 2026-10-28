@@ -4,7 +4,7 @@
  * 也便于 node 环境做链路验证。
  * 对应 docs/dasep/module-plugin-spec.zh.md §7；类型契约见 bundle.types.ts。
  */
-import type { Bundle, BundleContext, Command, HomeBlock, RefSource, Setting, View, Workspace } from './bundle.types.ts'
+import type { Bundle, BundleContext, Command, HomeBlock, MarketContribution, RefSource, Setting, View, Workspace } from './bundle.types.ts'
 
 export type EventHandler = (payload: unknown) => void
 
@@ -22,6 +22,7 @@ export class BundleRegistry {
   private _settings = new Map<string, Setting>()
   private _refSources = new Map<string, RefSource>()
   private _homeBlocks = new Map<string, HomeBlock>()
+  private _markets = new Map<string, MarketContribution>()
   private _listeners = new Map<string, Set<EventHandler>>()
 
   has(id: string): boolean {
@@ -67,6 +68,9 @@ export class BundleRegistry {
       registerHomeBlock: (b: HomeBlock) => {
         this._homeBlocks.set(b.id, b)
       },
+      registerMarket: (m: MarketContribution) => {
+        this._markets.set(m.id, m)
+      },
       on: (event: string, handler: (...args: unknown[]) => void) => {
         const set = this._listeners.get(event) ?? new Set<EventHandler>()
         set.add(handler as EventHandler)
@@ -100,6 +104,11 @@ export class BundleRegistry {
     return [...this._homeBlocks.values()].sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity))
   }
 
+  /** 模块插件注册的市场 tab（壳市场页动态渲染用；固定 3 tab 之外的扩展）。 */
+  markets(): MarketContribution[] {
+    return [...this._markets.values()]
+  }
+
   emit(event: string, payload: unknown): void {
     this._listeners.get(event)?.forEach((h) => h(payload))
   }
@@ -111,6 +120,7 @@ export class BundleRegistry {
     this._settings.clear()
     this._refSources.clear()
     this._homeBlocks.clear()
+    this._markets.clear()
     this._listeners.clear()
   }
 }

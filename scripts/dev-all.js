@@ -155,6 +155,11 @@ const DASEP_HOST_PLUGINS = [
   // 库 = ~/.dasep/storage/dasep.db。SaaS 权限拦截预留（permission_policy），本期本地直接生效。
   // 见 dasep-desktop/host/dasep-connector-market.ts。
   { id: 'dasep-connector-market', file: 'dasep-connector-market.ts' },
+  // 插件管理桥（dasep-plugins RPC）：透传 DSH pluginManager（listBundles/listPlugins/inspect/
+  // install/setBundleEnabled/setPluginEnabled/remove/registries/cancelInstall），市场「插件」
+  // tab 数据源。安装/加载/启停/卸载全走 DSH 内置闭环（pnpm add → manifest → HMR）。
+  // 见 dasep-desktop/host/dasep-plugins.ts。
+  { id: 'dasep-plugins', file: 'dasep-plugins.ts' },
   // 模块技能 provider（通用）：把 dasep-modules/<id>/skills/*/SKILL.md 注册进 DSH ctx.skills，
   // modelInvocable=true（供模型在执行 /视频摘要 等命令时调用）。未来任何模块往自己 skills 目录
   // 放 SKILL.md 即自动可用，无需改桌面代码。见 dasep-desktop/host/dasep-module-skills.ts。
@@ -802,7 +807,9 @@ async function main() {
     // 风险大于收益；只在本进程精准抑制这一个警告。
     args: ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', join(ROOT, 'host', 'bin', 'start-host.ts')],
     cwd: ROOT,
-    env: { DASEP_ENV: 'dev' },
+    // 必须 spread process.env：否则 shell 里 `$env:DASEP_*` 这些开关（如 DASEP_SHOW_BUILTIN_PLUGINS）
+    // 传不进 host 子进程，host 端读 env 的功能（插件市场显示内置插件等）永远拿不到值。
+    env: { ...process.env, DASEP_ENV: 'dev' },
     restart: { maxRestarts: 3, backoffMs: 1000 },
     logger: logger.child('dasep-host'),
     onLine: consoleMirror('dasep-host', logger.child('dasep-host')),
@@ -869,6 +876,10 @@ async function main() {
       // 为本次实际端口），写入 ~/.dasep/dsh/last-url.txt，供 Vite 代理 / 脚本读取（页面与 DSH 同源该端口）。
       onLine: (stream, line) => {
         const clean = line.replace(/\x1b\[[0-9;]*m/g, '')
+        // qqbot 等插件会往 stdout 打 ASCII 二维码（Unicode 块元素 █▄▀…，约 25 行一块），
+        // 终端里糊成一大片还没法扫（真二维码走 UI 弹窗）。这里把这类「二维码美术行」整行
+        // 丢弃（不回显终端、不落日志）；保留下方提示文字和 https:// 链接行（用户可手动开浏览器扫码）。
+        if (/[█▄▀▌▐▖▗▘▝▙▚▛▜▞▟]/.test(clean)) return
         const prefixed = `[dasep-dsh] ${clean}`
         if (stream === 'stderr') console.error(prefixed)
         else console.log(prefixed)

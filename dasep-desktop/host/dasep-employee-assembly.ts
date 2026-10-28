@@ -1,0 +1,509 @@
+/**
+ * dasep-employee-assembly —— 数字员工会话的「角色 / 能力注入」（S7，docs/dasep/digital-employee.zh.md §7.1）。
+ *
+ * ## 它解决什么
+ * 员工会话（dasep_employee_session 里的 DSH sessionId）打开后，这个会话默认只是一个普通 DSH 会话：
+ * 模型不知道自己是「哪个员工」、也不知道自己能用什么工具。本插件在装配链上补三刀：
+ *   - **persona 注入**（`system-prompt/assemble`）：识别员工会话 → 向 assembly.sections 追加
+ *     「数字员工角色」段（role + persona + 能力白名单声明），让模型带着人设和边界工作；
+ *   - **能力 restrict**（`agent/pre-step` + assemble 补刀）：员工 capabilityAllowlist 之外的工具
+ *     从模型可见清单摘除（restrict + wire tools 过滤），模型只看得见白名单内的工具；
+ *   - **幻觉兜底**（`tools/pre-execute`）：模型调用白名单外工具（wire 里本已不可见，只可能幻觉）
+ *     → deny 并回灌「该工具不可用」合成结果，让它重新思考，不弹审批、不自动放行。
+ *
+ * ## 与既有插件的关系（⚠️ 关键边界）
+ * - dasep-auto-tool-profile：任务复杂度轴（light/strong/chat）。本插件是**员工能力轴**。
+ *   两者各自独立、最终都汇到 `agent.ctx.tools.restrict({ deny })`（vendor 合并语义，与
+ *   skill-guard 同款）。assemble 补刀也是两方各自过滤 wire tools → 员工会话的可见工具 =
+ *   白名单 ∩ 档位可见集（员工在 light 档下同样收缩，符合文档「能力 = 白名单 ∩ 可见集」）。
+ * - dasep-skill-guard：沙箱档位轴。本插件**不碰**沙箱权限 / 审批，白名单外的工具直接不
+ *   可见（不是拒绝后弹审批）；白名单内的工具走既有沙箱档位逻辑。
+ *
+ * ## 语义约定（common 纯函数 employeeDenyTools 的调用方侧）
+ * - `capabilityAllowlist` 为空 = 未配置 → **不裁**（员工继承会话默认工具集，fail-open）；
+ * - 非空 = 白名单，只保留名单内已注册工具。
+ * - 员工状态 active 才注入；disabled / 会话查不到员工 → 不注入（fail-open 全工具），
+ *   由停用流程负责 close 会话。
+ *
+ * ## 失败口径（与 dasep-auto-tool-profile / tool-hiding 同款）
+ * 任何一步失败不抛、不阻断装配，只 warn 并退化（注入不上 → 员工会话退化成普通会话，
+ * 模型仍可见全工具；查库失败同理 fail-open）。DB 只读、惰性打开、不建表。
+ *
+ * ## 加载
+ * 由 host/dasep-frontend.patch.yml 的 insert 块挂载（与 dasep-auto-tool-profile 同款）。
+ * ⚠️ `system-prompt/assemble` 监听必须挂在**插件自身 ctx**（事件由 system-prompt 服务的 ctx
+ * 派发，挂 tools scoped ctx 收不到）——见 installEmployeeAssembly 的 pluginCtx 参数。
+ */
+
+import { getDefaultLogger } from '@dasep-ai/common'
+import { employeeDenyTools, buildEmployeePersonaSection } from '@dasep-ai/common'
+import { createAppDb, createEmployeeSessionStore, createEmployeeStore, createImBridgeStore, createLeadIntentStore, type IAppDb } from '@dasep-ai/storage'
+import { agentOfAssembleContext, sessionIdOf } from './dasep-capability.ts'
+
+export const name = 'dasep-employee-assembly'
+
+/** 日志定位（LogWhere 同款：仓库相对路径 + 方法名）。 */
+const WHERE = { file: 'dasep-desktop/host/dasep-employee-assembly.ts', fn: 'install' }
+const log = () => getDefaultLogger('dasep-employee-assembly')
+
+/** vendor restrict() 明确拒收的名字（PTC 呈现传输）：deny 里带上它会让整条 restrict 失败。 */
+const RUN_CODE_NAME = 'run_code'
+
+/** 装配所需的最小 ctx 面（普通对象 / cordis 惰性代理都兼容）。 */
+interface MinimalCtx {
+  on?(event: string, listener: (...args: never[]) => unknown, options?: unknown): unknown
+  effect?(fn: () => () => void, label?: string): unknown
+  inject?(deps: string[], cb: (scoped: unknown) => void): void
+  tools?: { schemas(scope?: unknown): readonly { name: string }[] }
+}
+
+/** agent 作用域上的 tools.restrict（裸函数调用：restrict 内部用 this.ctx 解析作用域）。 */
+interface AgentLike {
+  ctx?: {
+    tools?: {
+      restrict(filter: { deny: readonly string[] }): () => void
+    }
+  }
+}
+
+/** 单 agent 的员工注入状态（restrict disposer + 已生效白名单，幂等判定用）。 */
+interface EmployeeState {
+  disposer: (() => void) | null
+  /** 最近一次生效的白名单（去重排序后 join；同集不再重复 restrict）。 */
+  allowKey: string
+  /** 白名单外、被我们藏掉的本地工具名（pre-execute 幻觉兜底只认这里）。 */
+  hiddenByUs: Set<string>
+  employeeId: string
+}
+
+/** 一次能力查询的结果（员工 active 才返回）。 */
+interface EmployeeCapability {
+  employeeId: string
+  allowlist: string[]
+  employee: { id: string; name: string; role: string | null; persona: string | null }
+}
+
+/** DB 只读句柄（惰性创建；查询异常 → 整个注入 fail-open）。 */
+let appDb: IAppDb | undefined
+let sessionStore: ReturnType<typeof createEmployeeSessionStore> | undefined
+let employeeStore: ReturnType<typeof createEmployeeStore> | undefined
+let imBridgeStore: ReturnType<typeof createImBridgeStore> | undefined
+let leadIntentStore: ReturnType<typeof createLeadIntentStore> | undefined
+
+/** 惰性打开应用业务库（~/.dasep/storage/dasep.db）。失败 warn 并置 undefined，调用方 fail-open。 */
+function ensureStores(): boolean {
+  if (sessionStore !== undefined && employeeStore !== undefined) return true
+  try {
+    appDb = createAppDb()
+    sessionStore = createEmployeeSessionStore(appDb)
+    employeeStore = createEmployeeStore(appDb)
+    imBridgeStore = createImBridgeStore(appDb)
+    leadIntentStore = createLeadIntentStore(appDb)
+    return true
+  } catch (err) {
+    log().warn('员工库打开失败，员工注入不可用（fail-open 全工具）', {
+      ...WHERE,
+      fields: { error: String(err) },
+    })
+    appDb = undefined
+    sessionStore = undefined
+    employeeStore = undefined
+    imBridgeStore = undefined
+    leadIntentStore = undefined
+    return false
+  }
+}
+
+/** sessionId → 员工能力（active 员工）。非员工会话 / disabled / 查库失败 → undefined（不注入）。 */
+async function employeeCapabilityFor(sessionId: string): Promise<EmployeeCapability | undefined> {
+  if (sessionId === '' || !ensureStores()) return undefined
+  try {
+    const sess = await sessionStore!.getBySession(sessionId)
+    if (sess === undefined) return undefined
+    const emp = await employeeStore!.get(sess.employeeId)
+    if (emp === undefined || emp.status !== 'active') return undefined
+    return {
+      employeeId: sess.employeeId,
+      allowlist: emp.capabilityAllowlist,
+      employee: emp,
+    }
+  } catch (err) {
+    log().warn('员工会话查询失败，本轮不注入（fail-open）', {
+      ...WHERE,
+      fields: { sessionId, error: String(err) },
+    })
+    return undefined
+  }
+}
+
+/**
+ * 安装员工注入逻辑（只注册监听，不判断 inject——inject 由 apply 负责）。
+ * ctx 应已就绪 `tools` 服务；pluginCtx = 插件自身 ctx：`system-prompt/assemble` 监听**必须**
+ * 挂在这里（挂在 tools scoped ctx 上收不到该事件）。
+ */
+export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void {
+  const c = ctx as MinimalCtx
+  if (typeof c.on !== 'function') {
+    log().warn('ctx 不支持事件订阅，员工注入不可用（员工会话退化成普通会话）', {
+      where: 'dasep-employee-assembly/install',
+    })
+    return
+  }
+
+  /** agent 级状态：restrict disposer + 已生效白名单（幂等）+ 隐藏工具集（兜底）。 */
+  const states = new Map<object, EmployeeState>()
+
+  /** 该 agent 当前应当摘除的本地工具名（白名单外 ∩ 已注册，剔除 run_code）。 */
+  const denyFor = (agent: object, allowlist: readonly string[]): string[] => {
+    const tools = c.tools
+    if (tools === undefined || typeof tools.schemas !== 'function') return []
+    const names = tools.schemas(agent).map((s) => s.name)
+    return employeeDenyTools(names, allowlist).filter((n) => n !== RUN_CODE_NAME)
+  }
+
+  /** 让单 agent 的隐藏集合与员工白名单一致（幂等：白名单没变就不动）。 */
+  const applyEmployeeProfile = (agent: object, cap: EmployeeCapability): void => {
+    const allowKey = [...new Set(cap.allowlist)].sort().join(',')
+    const st = states.get(agent) ?? {
+      disposer: null,
+      allowKey: '',
+      hiddenByUs: new Set<string>(),
+      employeeId: '',
+    }
+    states.set(agent, st)
+    // 员工换了（会话映射变化）→ 必须重建状态，不能用旧状态幂等短路。
+    if (st.employeeId !== cap.employeeId) {
+      if (st.disposer !== null) {
+        try {
+          st.disposer()
+        } catch {
+          /* ignore */
+        }
+        st.disposer = null
+      }
+      st.employeeId = cap.employeeId
+      st.allowKey = ''
+      st.hiddenByUs.clear()
+    }
+    // 白名单为空 = 未配置 → 不裁：摘掉可能残留的 disposer 与隐藏集，恢复全工具。
+    if (allowKey === '') {
+      if (st.disposer !== null) {
+        try {
+          st.disposer()
+        } catch {
+          /* ignore */
+        }
+        st.disposer = null
+      }
+      st.allowKey = ''
+      st.hiddenByUs.clear()
+      return
+    }
+    // 同白名单已生效 → 幂等跳过（避免每个 step 重复 restrict）。
+    if (st.disposer !== null && st.allowKey === allowKey) return
+
+    const deny = denyFor(agent, cap.allowlist)
+    const agentTools = (agent as AgentLike).ctx?.tools
+    const restrict = agentTools?.restrict
+    if (agentTools === undefined || typeof restrict !== 'function' || deny.length === 0) {
+      // restrict 不可用 / 白名单内已包含全部已注册工具：assemble 补刀仍会按 deny 过滤 wire，
+      // 这里清掉旧 disposer 防残留（deny=0 时无需 restrict）。
+      if (st.disposer !== null) {
+        try {
+          st.disposer()
+        } catch {
+          /* ignore */
+        }
+        st.disposer = null
+      }
+      st.allowKey = allowKey
+      st.hiddenByUs = new Set(deny)
+      return
+    }
+    try {
+      // 裸函数调用：restrict 内部用 this.ctx 解析作用域，解构会丢 this（同 tool-hiding）。
+      if (st.disposer !== null) {
+        try {
+          st.disposer()
+        } catch {
+          /* ignore */
+        }
+      }
+      const disposer = restrict.call(agentTools, { deny: [...deny] })
+      st.disposer = disposer
+      st.allowKey = allowKey
+      st.hiddenByUs = new Set(deny)
+      log().info('员工能力注入：已从模型可见清单摘除白名单外工具', {
+        ...WHERE,
+        fields: { employee: cap.employeeId, count: deny.length, deny },
+      })
+    } catch (err) {
+      log().warn('员工能力 restrict 失败（员工会话仍可见全工具，由 assemble 补刀兜底）', {
+        ...WHERE,
+        fields: { employee: cap.employeeId, deny, error: String(err) },
+      })
+      st.allowKey = allowKey
+      st.hiddenByUs = new Set(deny)
+    }
+  }
+
+  /** agent/pre-step：识别员工会话 → 算白名单 deny → restrict（每 step 一次，幂等）。 */
+  c.on(
+    'agent/pre-step',
+    (async (payload: unknown, next?: () => Promise<unknown>) => {
+      try {
+        const agent = (payload as { agent?: object } | undefined)?.agent
+        if (agent === undefined || agent === null) return typeof next === 'function' ? next() : undefined
+        const sessionId = sessionIdOf(agent)
+        if (sessionId === '') return typeof next === 'function' ? next() : undefined
+        const cap = await employeeCapabilityFor(sessionId)
+        if (cap !== undefined) applyEmployeeProfile(agent, cap)
+      } catch (err) {
+        // pre-step 出错绝不能打断回合装配（与 auto-tool-profile 同口径）。
+        log().warn('员工注入 pre-step 失败（本轮 fail-open）', {
+          ...WHERE,
+          fields: { error: String(err) },
+        })
+      }
+      return typeof next === 'function' ? next() : undefined
+    }) as never,
+  )
+
+  /**
+   * system-prompt/assemble：装配水瀑内补两刀。
+   *  - next() **之前**：把 restrict 落到 agent 上（assemble 先于 pre-step，wire 清单在 next()
+   *    返回时就已定死——先动 restrict 再枚举，否则首轮请求仍带全量快照）；
+   *  - next() **之后**：① 按员工 deny 过滤 `assembly.tools`（补刀，保证每次请求工具清单与白名单
+   *    一致）；② 向 `assembly.sections` 追加 persona 段（role + persona + 能力声明）。
+   * ⚠️ 注册位置：必须挂 pluginCtx（插件自身 ctx），事件由 system-prompt 服务的 ctx 派发。
+   */
+  const assembleHookCtx = (pluginCtx ?? c) as {
+    on(
+      event: string,
+      listener: (
+        assembly: unknown,
+        context: unknown,
+        next: () => Promise<unknown>,
+      ) => Promise<unknown>,
+      options?: { prepend?: boolean },
+    ): () => void
+    effect?(fn: () => () => void, label?: string): void
+  }
+  const registerAssembleHook = (): (() => void) =>
+    assembleHookCtx.on(
+      'system-prompt/assemble',
+      (async (_assembly: unknown, _context: unknown, next: () => Promise<unknown>) => {
+        try {
+          // ① next() 前 restrict 对齐（防首轮全量快照）。
+          const preAgent = agentOfAssembleContext(_context)
+          const preSessionId = preAgent === undefined ? '' : sessionIdOf(preAgent)
+          if (preAgent !== undefined && preSessionId !== '') {
+            const cap = await employeeCapabilityFor(preSessionId)
+            if (cap !== undefined) applyEmployeeProfile(preAgent, cap)
+          }
+          const result = (await next()) as { tools?: unknown; sections?: unknown } | null | undefined
+          // ② next() 后补刀：wire tools 过滤 + persona 段追加。
+          const agentEarly = agentOfAssembleContext(_context)
+          const sessionId = agentEarly === undefined ? '' : sessionIdOf(agentEarly)
+          if (agentEarly !== undefined && sessionId !== '') {
+            const cap = await employeeCapabilityFor(sessionId)
+            if (cap !== undefined && result !== null && typeof result === 'object') {
+              if (Array.isArray(result.tools)) {
+                const names = (result.tools as { name?: unknown }[])
+                  .map((t) => (typeof t === 'object' && t !== null ? t.name : undefined))
+                  .filter((n): n is string => typeof n === 'string' && n !== '' && n !== RUN_CODE_NAME)
+                const deny = new Set(employeeDenyTools(names, cap.allowlist))
+                if (deny.size > 0) {
+                  result.tools = (result.tools as { name?: unknown }[]).filter(
+                    (t) => typeof t !== 'object' || t === null || !deny.has(String((t as { name?: unknown }).name)),
+                  )
+                }
+              }
+              if (Array.isArray(result.sections)) {
+                result.sections.push(buildEmployeePersonaSection(cap.employee, cap.allowlist))
+              }
+            }
+          }
+          return result
+        } catch (err) {
+          // 失败绝不打断装配：至少返回 next() 的原装配结果。
+          log().warn('员工注入 assemble 补刀失败（本轮员工会话退化成普通会话）', {
+            ...WHERE,
+            fields: { error: String(err) },
+          })
+          return next()
+        }
+      }),
+      { prepend: true },
+    )
+
+  /**
+   * tools/pre-execute：员工会话的白名单外工具调用（wire 里本已不可见，只可能幻觉）→ deny。
+   * 与 auto-tool-profile 的 hiddenByUs 兜底同款：只在「白名单外且确实是我们藏掉的」才拦；
+   * 其余一律 next() 放行（含云端 MCP / 技能工具，它们不在 hiddenByUs）。
+   */
+  c.on(
+    'tools/pre-execute',
+    (async (execRaw: unknown, next?: () => Promise<unknown>) => {
+      try {
+        const agent = (execRaw as { agent?: object } | undefined)?.agent
+        const name = typeof (execRaw as { name?: unknown })?.name === 'string'
+          ? ((execRaw as { name: string }).name)
+          : ''
+        if (agent === undefined || agent === null || name === '') {
+          return typeof next === 'function' ? next() : undefined
+        }
+        const st = states.get(agent)
+        if (st === undefined || st.hiddenByUs.size === 0 || !st.hiddenByUs.has(name)) {
+          return typeof next === 'function' ? next() : undefined
+        }
+        log().info('员工能力白名单：拒绝白名单外工具调用', {
+          ...WHERE,
+          fields: { employee: st.employeeId, name },
+        })
+        return {
+          kind: 'deny',
+          reason:
+            `[数字员工能力边界] 工具「${name}」不在本员工的能力白名单内，当前会话不可用。` +
+            '不要尝试调用白名单外的工具；改用白名单内工具或直接说明做不到。',
+        }
+      } catch (err) {
+        log().warn('员工注入 pre-execute 失败（放行）', {
+          ...WHERE,
+          fields: { error: String(err) },
+        })
+        return typeof next === 'function' ? next() : undefined
+      }
+    }) as never,
+  )
+
+  // ⚠️ 事件监听已在上文全部注册（pre-step / pre-execute 挂 ctx，assemble 挂 pluginCtx）。
+  // 本函数到此结束——inject 判定在 apply 里做，避免 scoped ctx 上再次进入 install 造成递归。
+
+  // ---------- S25d 回复捕获器（员工回复 → IM 回发出站队列） ----------
+  // 挂 `agent/assistant-stream`（global:true，与 vendor history.ts 同款挂法，跨 scope 收帧）。
+  // 帧：start{attemptId,revision,turn,step} / chunk{index,chunk:StreamChunk} / end{index,outcome}。
+  // 按 (sessionId, turn) 聚合 text-delta 文本；end 帧 debounce 500ms（同 turn 多 step 的流都收齐）
+  // → 查 dasep_im_reply_route（S25 会话回发路由）→ 写 outbox（dasep-im 模块轮询回发外部）。
+  // 员工回复 = DSH 流的 text-delta；非 IM 会话（无路由）直接跳过；任何失败不抛。
+  type S25StreamFrame = {
+    type?: string
+    attemptId?: unknown
+    turn?: number
+    step?: number
+    index?: number
+    chunk?: { type?: string; text?: unknown }
+    outcome?: { kind?: string }
+  }
+  interface S25ReplyAgg {
+    text: string
+    timer: ReturnType<typeof setTimeout> | null
+    flushed: boolean
+  }
+  const replyAggs = new Map<string, S25ReplyAgg>()
+  const flushReply = (key: string, sessionId: string): void => {
+    const agg = replyAggs.get(key)
+    if (agg === undefined || agg.flushed) return
+    agg.flushed = true
+    if (agg.timer !== null) {
+      clearTimeout(agg.timer)
+      agg.timer = null
+    }
+    const text = agg.text.trim()
+    if (text === '') return
+    void (async () => {
+      try {
+        if (!ensureStores()) return
+        // S25 回发出站：有 IM 会话路由 → 入 outbox（dasep-im 模块轮询回发外部）。
+        const route = await imBridgeStore!.getReplyRoute(sessionId)
+        if (route !== undefined) {
+          await imBridgeStore!.enqueueOutbox({ channel: route.channel, chatType: route.chatType, externalKey: route.externalKey, text })
+          log().info('员工回复已入 IM 回发出站队列', {
+            ...WHERE,
+            fields: { sessionId, channel: route.channel, chatType: route.chatType, chars: text.length },
+          })
+        }
+        // S26b Lead 意图回填：该会话是团队 Lead 且有待判定的意图（awaiting）→ markReplied 补
+        // reply_text 并置 pending（employee 模块 2s 轮询解析 @ → 落板指派 / 讨论回发聊天室）。
+        const intent = await leadIntentStore!.getAwaitingBySession(sessionId)
+        if (intent !== undefined) {
+          await leadIntentStore!.markReplied(intent.id, text)
+          log().info('Lead 回复已回填意图（等待分派消费者处理）', {
+            ...WHERE,
+            fields: { sessionId, intentId: intent.id, chars: text.length },
+          })
+        }
+      } catch (err) {
+        log().warn('员工回复回发登记失败（跳过本次回发）', {
+          ...WHERE,
+          fields: { sessionId, error: String(err) },
+        })
+      }
+    })()
+    // 延迟清理聚合状态（1 分钟后释放；同 turn 不再复用）。
+    setTimeout(() => replyAggs.delete(key), 60_000)
+  }
+  c.on(
+    'agent/assistant-stream',
+    ((payload: unknown) => {
+      try {
+        const p = payload as { agent?: object; frame?: S25StreamFrame } | undefined
+        const agent = p?.agent
+        const frame = p?.frame
+        if (agent === undefined || agent === null || frame === undefined) return
+        const sessionId = sessionIdOf(agent)
+        if (sessionId === '' || typeof frame.turn !== 'number') return
+        const key = `${sessionId}:${frame.turn}`
+        if (frame.type === 'start') {
+          const agg = replyAggs.get(key)
+          if (agg === undefined) {
+            replyAggs.set(key, { text: '', timer: null, flushed: false })
+          } else if (agg.flushed) {
+            // 已 flush 的 turn 再次出现（罕见）：视为新一轮，清空重聚。
+            agg.text = ''
+            agg.flushed = false
+          }
+          return
+        }
+        if (frame.type === 'chunk') {
+          const agg = replyAggs.get(key)
+          const chunkText = frame.chunk?.type === 'text-delta' && typeof frame.chunk.text === 'string'
+            ? frame.chunk.text
+            : ''
+          if (agg !== undefined && chunkText !== '' && !agg.flushed) agg.text += chunkText
+          return
+        }
+        if (frame.type === 'end') {
+          const agg = replyAggs.get(key)
+          if (agg !== undefined) {
+            if (agg.timer !== null) clearTimeout(agg.timer)
+            agg.timer = setTimeout(() => flushReply(key, sessionId), 500)
+          }
+        }
+      } catch {
+        // 捕获器绝不抛：不影响装配链。
+      }
+    }) as never,
+    { global: true } as never,
+  )
+}
+
+/** 插件入口：tools 服务注入后装配（dasep-frontend.patch.yml insert 块调用）。 */
+export const apply = (ctx: unknown): unknown => {
+  const c = ctx as MinimalCtx
+  if (typeof c.inject === 'function') {
+    // ⚠️ 第二个参数 = 插件自身 ctx。`system-prompt/assemble` 由 system-prompt **服务**的 ctx 派发，
+    // 只有挂在插件层（与服务 ctx 同级/祖先）的监听才收得到——挂在 tools scoped ctx 上永远收不到。
+    c.inject(['tools'], (scoped) => installEmployeeAssembly(scoped, ctx))
+    return undefined
+  }
+  try {
+    installEmployeeAssembly(ctx, ctx)
+  } catch (err) {
+    log().warn('员工注入装配失败（员工会话退化成普通会话）', {
+      ...WHERE,
+      fields: { error: String(err) },
+    })
+  }
+  return undefined
+}

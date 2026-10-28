@@ -4,6 +4,7 @@ import styles from "../../styles/market.module.scss";
 import PromptCard from "./PromptCard";
 import SkillCard from "./SkillCard";
 import ConnectorCard from "./ConnectorCard";
+import EmployeeMarketCard from "./EmployeeMarketCard";
 
 /** 卡片网格：按一级 tab / 来源 / 关键词过滤 items 后，分发到三个卡片组件。
  *  enabled / onToggleEnabled / onEdit / onRemove：已安装技能/提示词/连接器卡片的 ⋯ 菜单
@@ -88,6 +89,7 @@ export default function MarketGrid({
         };
         if (item.kind === "prompt") return <PromptCard key={item.id} {...props} />;
         if (item.kind === "skill") return <SkillCard key={item.id} {...props} />;
+        if (item.kind === "employee") return <EmployeeMarketCard key={item.id} {...props} />;
         return <ConnectorCard key={item.id} {...props} onConnect={onConnect} />;
       })}
     </div>

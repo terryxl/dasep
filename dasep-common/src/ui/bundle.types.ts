@@ -82,6 +82,52 @@ export interface HomeBlock {
   load: () => Promise<{ default: unknown }>;
 }
 
+/**
+ * 市场页 tab 贡献（模块插件注册，壳市场页动态渲染）。
+ *
+ * 提示词 / 技能 / 连接器是壳内置 tab；模块插件（如 dasep-employee 的数字员工市场）
+ * 通过 `ctx.registerMarket` 注入新 tab。壳只消费两个 RPC 端点名：
+ * - `listEndpoint`（dasepRPC 斜杠格式）：返回 {@link MarketItemRecord}[]；
+ * - `adoptEndpoint`（输入 `{ id }`）：把市场商品采纳为自己的资产，返回 `{ ok, message? }`。
+ * 数据/采纳实现完全归模块，壳侧不写死任何模块市场内容。
+ */
+export interface MarketContribution {
+  /** tab id（如 'employee'）。 */
+  id: string;
+  /** tab 标题（如「数字员工」）。 */
+  label: string;
+  /** tab 圆点色（沿用市场语义色系）。 */
+  color: string;
+  /** 来源模块（moduleId，如 employee）；溯源展示用。 */
+  module: string;
+  /** 列表数据端点（dasepRPC 斜杠格式，如 dasep-employee/employee/listMarket）。 */
+  listEndpoint: string;
+  /** 采纳端点（dasepRPC 斜杠格式，输入 { id } → { ok, message?, assetId? }）。 */
+  adoptEndpoint: string;
+}
+
+/** 模块市场商品记录（壳映射成市场卡片的最小契约；字段对齐 dasep_employee_market 表）。 */
+export interface MarketItemRecord {
+  id: string;
+  name: string;
+  /** 角色职责一句话。 */
+  role: string;
+  /** 人设（persona）正文。 */
+  persona: string;
+  /** 模型（'' = 未指定，跟随装配默认）。 */
+  model: string;
+  /** 能力白名单。 */
+  capabilityAllowlist: string[];
+  /** 商品来源：内置 / 云端。 */
+  source: 'bundled' | 'cloud';
+  /** 是否已被采纳（是否已生成对应资产）。 */
+  adopted: boolean;
+  /** 卡片描述（无则回落 role）。 */
+  description?: string;
+  /** 采纳次数（展示用，可选）。 */
+  adoptedCount?: number;
+}
+
 export interface BundleContext {
   registerWorkspace(w: Workspace): void;
   registerView(v: View): void;
@@ -89,5 +135,6 @@ export interface BundleContext {
   registerSetting(s: Setting): void;
   registerRefSource(s: RefSource): void;
   registerHomeBlock(b: HomeBlock): void;
+  registerMarket(m: MarketContribution): void;
   on(event: string, handler: (...args: unknown[]) => void): void;
 }

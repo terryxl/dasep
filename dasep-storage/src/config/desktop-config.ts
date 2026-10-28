@@ -29,6 +29,7 @@ import { load, dump } from 'js-yaml'
 import {
     mergePluginConfig,
     validatePatch,
+    defaultWorkspaceFallbackPath,
     type ConfigValue,
     type IPluginConfigSchema,
 } from '@dasep-ai/common'
@@ -112,9 +113,10 @@ export interface DesktopConfig {
 export const DESKTOP_CONFIG_SCHEMA: IPluginConfigSchema = {
     defaultWorkspace: {
         type: 'object',
-        // 缺省默认 = 代码写死的默认工作空间（用户没在设置里改过时回落用；config.yml 现值若为
-        // 用户显式设置，mergePluginConfig 用户值优先仍以 config.yml 为准——二者当前同为 E:\dasepWorkSpace）。
-        default: { path: 'E:\\dasepWorkSpace', name: '', workspaceId: '' },
+        // 缺省默认 = 跨平台默认工作空间（用户没在设置里改过时回落）：
+        // Windows 按 E:→D:→C: 探测第一个存在的盘符 + \dasepWorkSpace；macOS/Linux = ~/dasepWorkSpace。
+        // config.yml 里的用户显式值经 mergePluginConfig 仍优先于此默认。
+        default: { path: defaultWorkspaceFallbackPath(), name: '', workspaceId: '' },
         description: '默认工作空间（设置·通用）',
     },
     modelChainEnabled: { type: 'boolean', default: false, description: '模型调用链开关' },

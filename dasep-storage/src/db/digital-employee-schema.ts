@@ -1,0 +1,537 @@
+/**
+ * 数字员工/团队 schema（dasep_employee / dasep_employee_skill / dasep_employee_capability /
+ * dasep_team / dasep_team_member）—— 幂等建表。
+ *
+ * 库：**应用业务库** `~/.dasep/storage/dasep.db`（getDbRoot()，与 dasep_skill / dasep_automation
+ * 同库，随「全局数据根目录」设置移动）—— 不是 DSH 的 main.db（那里只有 dasep_ 元数据表）。
+ * 员工 skill 引用 dasep_skill.name（同库），DAO 层做引用硬拒（skill 未安装/未启用 → 拒）；
+ * 不在 DDL 上设跨表 FK 到 dasep_skill，避免建表顺序依赖，运行时由 DAO 校验。
+ *
+ * 表内 FK（employee/team 之间）由本文件 DDL 承担（ON DELETE CASCADE / SET NULL），
+ * SqliteAppDb.open 已开 `PRAGMA foreign_keys = ON`，级联生效。
+ */
+import type { IAppDb } from '@dasep-ai/common'
+
+/** 幂等建表/建索引（CREATE TABLE IF NOT EXISTS）；连接级 PRAGMA 由 SqliteAppDb.open 负责。
+ *  主键 = UUID（TEXT 列，业务创建由 DAO 生成 randomUUID）；外键全经 UUID 关联
+ *  （employee_id / lead_employee_id / mailbox.sender 等均为员工 UUID；team_member.user_id 为真人 userId）。 */
+export const DIGITAL_EMPLOYEE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_employee (
+    id                TEXT    NOT NULL,                          -- UUID 主键（系统生成，不可改）
+    name              TEXT    NOT NULL,                          -- 展示名/业务唯一键（永久不复用，见 dasep_roster_name）
+    role              TEXT,                                      -- 角色描述
+    persona           TEXT,                                      -- 人设提示词
+    model             TEXT    NOT NULL DEFAULT '',               -- 员工模型 provider:modelId（对齐 DSH ModelSelection）；空=未设置→用「模型与智能」默认模型
+    credential_scope  TEXT,                                      -- 引用凭据 scope（最小权限）
+    sandbox_mode      TEXT    NOT NULL DEFAULT 'workspace-write',
+    memory_scope      TEXT,
+    context_mode      TEXT    NOT NULL DEFAULT 'fresh',
+    status            TEXT    NOT NULL DEFAULT 'active',         -- active / disabled
+    market_template_id TEXT,                                      -- S27：采纳来源模板（dasep_employee_market.id，可空；不设 FK 避免建表顺序依赖，DAO 校验）
+    created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS dasep_employee_skill (
+    employee_id  TEXT    NOT NULL REFERENCES dasep_employee(id) ON DELETE CASCADE,   -- 员工 UUID
+    skill_id     TEXT    NOT NULL,                               -- 引用 dasep_skill.name（同库）；DAO 引用硬拒
+    PRIMARY KEY (employee_id, skill_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS dasep_employee_capability (
+    employee_id  TEXT    NOT NULL REFERENCES dasep_employee(id) ON DELETE CASCADE,   -- 员工 UUID
+    tool_name    TEXT    NOT NULL,
+    PRIMARY KEY (employee_id, tool_name)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS dasep_team (
+    id               TEXT    NOT NULL,                           -- UUID 主键（系统生成，不可改）
+    name             TEXT    NOT NULL,                           -- 展示名/业务唯一键（永久不复用）
+    lead_employee_id TEXT    REFERENCES dasep_employee(id) ON DELETE SET NULL,       -- 员工 UUID
+    routing_policy   TEXT    NOT NULL DEFAULT '{}',              -- JSON
+    meeting_policy   TEXT    NOT NULL DEFAULT '{}',              -- JSON
+    quota            TEXT    NOT NULL DEFAULT '{}',              -- JSON
+    sandbox_mode     TEXT,                                       -- 团队默认档（只收窄）
+    credential_scope TEXT,
+    created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS dasep_team_member (
+    team_id     TEXT    NOT NULL REFERENCES dasep_team(id) ON DELETE CASCADE,         -- 团队 UUID
+    member_type TEXT    NOT NULL CHECK (member_type IN ('employee','human')),
+    employee_id TEXT    REFERENCES dasep_employee(id) ON DELETE CASCADE,             -- 员工 UUID
+    user_id     TEXT,                                            -- 真人 → dasep 通讯录 userId
+    team_role   TEXT,                                             -- 团队内角色名（线下推广/市场负责人…）
+    CHECK ((member_type = 'employee' AND employee_id IS NOT NULL AND user_id IS NULL)
+        OR (member_type = 'human'    AND user_id     IS NOT NULL AND employee_id IS NULL))
+);
+
+-- 成员唯一性用 partial unique index（普通 UNIQUE 含 NULL 列时对 NULL 互不冲突，拦不住同员工/同真人重复入组）
+CREATE UNIQUE INDEX IF NOT EXISTS ux_dasep_team_member_employee
+    ON dasep_team_member (team_id, employee_id) WHERE employee_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_dasep_team_member_human
+    ON dasep_team_member (team_id, user_id) WHERE user_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_emp_skill   ON dasep_employee_skill (skill_id);
+CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, member_type);
+`
+
+/**
+ * 数字员工市场（S27）：市场商品表（bundled 模板 / 未来 cloud 云端拉取）。
+ * 商品 ≠ 员工：商品是「模板」，客户采纳后复制模板字段创建自己的数字员工（dasep_employee，
+ * 记录 market_template_id 溯源）。主键 UUID；name 商品内唯一。
+ */
+export const EMPLOYEE_MARKET_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_employee_market (
+    id                   TEXT    NOT NULL,                          -- UUID 主键
+    name                 TEXT    NOT NULL,                          -- 商品名（如「网络推广」），采纳时作为员工名起点
+    role                 TEXT,                                      -- 角色职责
+    persona              TEXT,                                      -- 人设提示词（模板）
+    model                TEXT    NOT NULL DEFAULT '',               -- 模板默认模型（'' = 跟随装配默认）
+    capability_allowlist TEXT    NOT NULL DEFAULT '[]',             -- JSON 数组（能力白名单）
+    description          TEXT,
+    source               TEXT    NOT NULL DEFAULT 'bundled',        -- bundled（内置，config json）/ cloud（云端拉取，后续）
+    created_at           INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    updated_at           INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_dasep_employee_market_name ON dasep_employee_market (name);
+CREATE INDEX IF NOT EXISTS idx_dasep_employee_market_source ON dasep_employee_market (source);
+`
+
+/**
+ * 团队 roster 名字占用表（S9「名字永久不复用」，仿 agent-team roster）：
+ * employee / team 一经创建并删除，原名永久占用，同 kind 下同名不得重建
+ * （防历史消息/会话错配到新主体）。删除方登记，创建方校验。
+ */
+export const ROSTER_NAME_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_roster_name (
+    kind       TEXT    NOT NULL CHECK (kind IN ('employee','team')),
+    name       TEXT    NOT NULL,
+    id         TEXT    NOT NULL,                       -- 占用方 id（溯源；同名自身更新允许）
+    claimed_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    PRIMARY KEY (kind, name)
+) WITHOUT ROWID;
+`
+
+/**
+ * 持久 mailbox（S11 员工间消息，照 agent-team 0.1.7 语义自建）：
+ * queued 先落盘再投递（不丢）；queued − delivered = 待重投（崩溃恢复）；
+ * 投递幂等（不重）。单收件方粒度，无需 delivery 去重表——state 变迁即恢复判定。
+ */
+export const MAILBOX_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_mailbox (
+    id           TEXT    NOT NULL,                     -- 消息唯一 id（mailbox-<uuid>）
+    mailbox      TEXT    NOT NULL,                     -- 收件方（员工 id；团队 mailbox 用 team:<teamId> 预留）
+    sender       TEXT    NOT NULL,                     -- 发件方（员工 id；真人用 user:<userId>）
+    kind         TEXT    NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat','task','notice')),
+    payload      TEXT    NOT NULL,                     -- JSON 消息体（字节≤65536，DAO 校验）
+    state        TEXT    NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','delivered')),
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    delivered_at INTEGER,
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_mailbox_queue ON dasep_mailbox (mailbox, state, created_at);
+`
+
+/**
+ * 员工 ↔ DSH 会话映射表（S6 装配）：独立常量 —— 已建过五表的库升级时单独补建
+ * （ensure 主判定只看 dasep_employee，历史库不会重跑整段 DDL）。
+ * 可继续语义：chat/open 幂等复用同维度的 active 会话；closed 后重新 create。
+ */
+export const EMPLOYEE_SESSION_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_employee_session (
+    employee_id    TEXT    NOT NULL REFERENCES dasep_employee(id) ON DELETE CASCADE,
+    session_id     TEXT    NOT NULL,                                -- DSH 会话全键 session-<uuid>，唯一
+    chat_kind      TEXT    NOT NULL DEFAULT 'chat'                  -- chat 单聊 / test 试聊 / team 团队上下文
+                   CHECK (chat_kind IN ('chat','test','team')),
+    status         TEXT    NOT NULL DEFAULT 'active'                -- active / closed
+                   CHECK (status IN ('active','closed')),
+    interrupted_at INTEGER,                                         -- S21 叫停标记（NULL=未中断；时间戳=真人/Lead 叫停，执行方暂停当前轮）
+    created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    last_active_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    PRIMARY KEY (employee_id, chat_kind),
+    UNIQUE (session_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_emp_session_by_session ON dasep_employee_session (session_id);
+`
+
+/** S13 共享任务板（照 agent-team「共享任务板」语义：任务=完整版本化快照、blockedBy DAG、CAS revision）。
+ *  主键 = UUID（系统生成）；外键（team_id / owner_id）全 UUID 关联。 */
+export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
+    id            TEXT    NOT NULL,                          -- UUID 主键（系统生成，不可改）
+    team_id       TEXT    NOT NULL REFERENCES dasep_team(id) ON DELETE CASCADE,   -- 团队 UUID
+    title         TEXT    NOT NULL,                          -- 任务标题
+    description   TEXT,                                      -- 任务描述
+    status        TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','in_progress','completed')),
+    owner_id      TEXT    REFERENCES dasep_employee(id) ON DELETE SET NULL,       -- 员工 UUID（claim/Lead 分配后；completed 保留作完成记录）
+    blocked_by    TEXT    NOT NULL DEFAULT '[]',             -- JSON：前置任务 id（UUID）列表 → DAG
+    write_scopes  TEXT    NOT NULL DEFAULT '[]',             -- JSON：写作用域（重叠警告预留）
+    revision      INTEGER NOT NULL DEFAULT 1,                -- CAS 版本号（每次变更 +1）
+    checkpoint    TEXT,                                      -- S16 JSON：执行检查点（进度/断点续跑信息；null=无）
+    retry_count   INTEGER NOT NULL DEFAULT 0,                -- S16 失败重试计数（taskProgress failed 时 +1）
+    last_error    TEXT,                                      -- S16 最近一次失败归因（瞬态可重试 vs 业务失败不重试）
+    created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_task_team ON dasep_task (team_id, status);
+CREATE INDEX IF NOT EXISTS idx_dasep_task_owner ON dasep_task (owner_id);
+`
+
+/** S19 团队会议室：会议主表（transcript 分表承载；meetingPolicy 快照；close 产纪要）。 */
+export const MEETING_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_meeting (
+    id             TEXT    NOT NULL,                          -- UUID 主键（系统生成）
+    team_id        TEXT    NOT NULL REFERENCES dasep_team(id) ON DELETE CASCADE,   -- 团队 UUID
+    title          TEXT    NOT NULL,
+    agenda         TEXT    NOT NULL,
+    status         TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+    round          INTEGER NOT NULL DEFAULT 1,                -- 当前轮次（≥1；advanceRound +1）
+    meeting_policy TEXT    NOT NULL DEFAULT '{}',             -- JSON MeetingPolicy 快照
+    summary        TEXT,                                      -- JSON MeetingSummary（close 后产出）
+    created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    closed_at      INTEGER,
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_meeting_team ON dasep_meeting (team_id, status);
+`
+
+/** S19 会议发言 transcript（seq 单调；speaker 员工 UUID / 真人 user:<uuid>）。 */
+export const MEETING_TRANSCRIPT_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_meeting_transcript (
+    id           TEXT    NOT NULL,                            -- UUID 主键（系统生成）
+    meeting_id   TEXT    NOT NULL REFERENCES dasep_meeting(id) ON DELETE CASCADE,   -- 会议 UUID
+    seq          INTEGER NOT NULL,                            -- 发言序号（会议内单调，1 起）
+    round        INTEGER NOT NULL,                            -- 所在轮次
+    speaker_kind TEXT    NOT NULL CHECK (speaker_kind IN ('employee','human')),
+    speaker_id   TEXT    NOT NULL,                            -- 员工 UUID 或 user:<uuid>
+    speaker_name TEXT    NOT NULL,
+    content      TEXT    NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    PRIMARY KEY (id),
+    UNIQUE (meeting_id, seq)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_meeting_transcript ON dasep_meeting_transcript (meeting_id, seq);
+`
+export const CHAT_MESSAGE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_chat_message (
+    id          TEXT    NOT NULL,                          -- UUID 主键（系统生成）
+    team_id     TEXT    NOT NULL REFERENCES dasep_team(id) ON DELETE CASCADE,   -- 团队 UUID
+    sender_kind TEXT    NOT NULL CHECK (sender_kind IN ('employee','human')),  -- 发件人类型
+    sender_id   TEXT    NOT NULL,                          -- 员工 UUID 或 user:<uuid>（真人）
+    sender_name TEXT    NOT NULL,                          -- 发件人显示名快照
+    content     TEXT    NOT NULL,                          -- 正文（≤2000 字）
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_chat_team ON dasep_chat_message (team_id, created_at);
+`
+
+/**
+ * S22 审计双记：员工动作留痕表（employeeId + 发起人 userId 双记，责任可追溯）。
+ * - 不设 FK 级联：员工/团队删除后审计行**保留**（离职追溯/责任界定，对齐现有双通道审计）。
+ * - detail_json 只记非敏感元信息（动作名/目标/结果码），不落消息正文与敏感值。
+ * - created_at 显式毫秒（Date.now()）写入，保证 audit/list 降序稳定。
+ */
+export const AUDIT_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_audit (
+    id           TEXT    NOT NULL,                          -- UUID 主键（系统生成）
+    actor_kind   TEXT    NOT NULL CHECK (actor_kind IN ('employee','human')),  -- 动作主体：数字员工 / 真人
+    employee_id  TEXT,                                      -- 员工 UUID（actor_kind=employee 必填；human 为 NULL；无级联，员工删除后保留）
+    user_id      TEXT    NOT NULL,                          -- 发起真人 userId（未接真实身份时占位 user:local）
+    team_id      TEXT,                                      -- 动作所属团队 UUID（可空）
+    action       TEXT    NOT NULL,                          -- 动作名（chat/send、task/claim、meeting/vote、interrupt…）
+    target       TEXT,                                      -- 目标对象描述（sessionId / 任务标题 / 会议标题，可空）
+    detail_json  TEXT,                                      -- 非敏感元信息 JSON（结果码/参数键，不落正文与敏感值）
+    created_at   INTEGER NOT NULL,                          -- 显式毫秒（Date.now()）
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_audit_employee ON dasep_audit (employee_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_dasep_audit_user     ON dasep_audit (user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_dasep_audit_team     ON dasep_audit (team_id, created_at);
+`
+
+// ---------------------------------------------------------------------------
+// S25 IM 桥接映射表（外部平台用户/会话 ↔ dasep 员工/团队）
+// 外部真人身份与外部会话绑定分开两张表：
+//   - dasep_im_user：平台用户 → dasep 真人身份 user:<uuid>（首次消息自动注册；审计 userId 真源）；
+//   - dasep_im_binding：外部会话键（微信 from_user_id / room_id；QQ openid / channel_id）
+//     → dasep 目标（员工 UUID / 团队 UUID）。主键全 UUID；外键不设级联（外部绑定与
+//     员工/团队删除解耦——绑定残留由路由层按目标不存在回落，审计保留）。
+// ---------------------------------------------------------------------------
+export const IM_USER_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_im_user (
+    id              TEXT    NOT NULL,                          -- UUID 主键（系统生成）
+    channel         TEXT    NOT NULL CHECK (channel IN ('wechat','qq')),  -- 外部平台
+    platform_user_id TEXT   NOT NULL,                          -- 平台用户 id（微信 from_user_id / QQ openid）
+    dasep_user_id   TEXT    NOT NULL,                          -- dasep 真人身份 user:<uuid>
+    name            TEXT    NOT NULL,                          -- 显示名（平台昵称或占位）
+    created_at      INTEGER NOT NULL,                          -- 显式毫秒
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dasep_im_user_platform ON dasep_im_user (channel, platform_user_id);
+`
+
+export const IM_BINDING_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_im_binding (
+    id           TEXT    NOT NULL,                             -- UUID 主键（系统生成）
+    channel      TEXT    NOT NULL CHECK (channel IN ('wechat','qq')),
+    external_key TEXT    NOT NULL,                             -- dm=对端用户 id；group=群标识
+    chat_type    TEXT    NOT NULL CHECK (chat_type IN ('dm','group')),
+    target_kind  TEXT    NOT NULL CHECK (target_kind IN ('employee','team')),
+    target_id    TEXT    NOT NULL,                             -- 员工/团队 UUID
+    user_id      TEXT,                                         -- 绑定创建人 dasep 用户 id（可空）
+    created_at   INTEGER NOT NULL,                             -- 显式毫秒
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dasep_im_binding_key ON dasep_im_binding (channel, external_key);
+CREATE INDEX IF NOT EXISTS idx_dasep_im_binding_target ON dasep_im_binding (target_kind, target_id);
+`
+
+// 员工会话回复回发路由（S25d）：员工 chatSend 受理后由桥接登记「该 DSH 会话 → 外部回发目标」；
+// host 回复捕获器（agent/assistant-stream）按 sessionId 查此表，回复完成后回发外部并保留
+// （继续会话可复用）。会话关闭/员工删除时由桥接清理。
+export const IM_REPLY_ROUTE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_im_reply_route (
+    id           TEXT    NOT NULL,                             -- UUID 主键
+    session_id   TEXT    NOT NULL,                             -- DSH 会话 id（员工会话映射同源）
+    channel      TEXT    NOT NULL CHECK (channel IN ('wechat','qq')),
+    chat_type    TEXT    NOT NULL CHECK (chat_type IN ('dm','group')),
+    external_key TEXT    NOT NULL,                             -- 回发目标：dm=对端用户 id；group=群标识
+    created_at   INTEGER NOT NULL,
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dasep_im_reply_route_session ON dasep_im_reply_route (session_id);
+`
+
+// 回复回发出站队列（S25d）：host 回复捕获器（agent/assistant-stream）拿到员工回复后按
+// reply_route 写入本表（pending），dasep-im 模块后端轮询取 pending 并回发外部、标记 sent。
+// 持久化 = 进程崩溃不丢（重启后 pending 继续发）。每行一次发送（sent 后不再重发）。
+export const IM_OUTBOX_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_im_outbox (
+    id           TEXT    NOT NULL,                             -- UUID 主键
+    channel      TEXT    NOT NULL CHECK (channel IN ('wechat','qq')),
+    chat_type    TEXT    NOT NULL CHECK (chat_type IN ('dm','group')),
+    external_key TEXT    NOT NULL,                             -- 回发目标：dm=对端用户 id；group=群标识
+    text         TEXT    NOT NULL,
+    status       TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent')),
+    created_at   INTEGER NOT NULL,
+    sent_at      INTEGER,
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_im_outbox_pending ON dasep_im_outbox (status, created_at);
+`
+
+// Lead 意图表（S26b）：真人聊天室消息不含 @ → 投喂团队 Lead（kind='task-intent'）时登记
+// （status='awaiting'，带 original_text）；host 捕获器收到该 Lead 会话回复后补 reply_text 并置
+// status='pending'；employee 模块轮询处理（解析回复 @ → 落板指派 / 回发聊天室）后置 'done'。
+export const LEAD_INTENT_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_lead_intent (
+    id               TEXT    NOT NULL,                          -- UUID 主键
+    session_id       TEXT    NOT NULL,                          -- Lead 员工会话（投喂 task-intent 的 DSH 会话）
+    team_id          TEXT    NOT NULL,                          -- 来源团队（UUID 外键引用 dasep_team）
+    lead_employee_id TEXT    NOT NULL,                          -- Lead 员工 UUID
+    original_text    TEXT    NOT NULL,                          -- 真人原消息（落板任务/回发上下文）
+    sender_name      TEXT    NOT NULL DEFAULT '真人',           -- 真人显示名
+    source           TEXT    NOT NULL DEFAULT 'chat' CHECK (source IN ('chat','dm')),  -- chat=团队聊天室；dm=单聊 Lead
+    reply_text       TEXT,                                      -- Lead 回复（host 捕获器补写）
+    status           TEXT    NOT NULL DEFAULT 'awaiting' CHECK (status IN ('awaiting','pending','done')),
+    created_at       INTEGER NOT NULL,
+    replied_at       INTEGER,
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_lead_intent_status ON dasep_lead_intent (status, created_at);
+`
+
+/**
+ * 幂等建表（参照 skill-schema 三步语义，返回是否发生过**结构变更**）：
+ * 1. dasep_employee 不存在 → 执行完整 DDL → true；
+ * 2. 已存在但缺列（历史版本建的表）→ ALTER TABLE ADD COLUMN 幂等补列 → true；
+ * 3. 已存在且结构完整 → 跳过 → false；
+ *    （S6 起附加：dasep_employee_session 表缺失 → 独立补建 → true；
+ *      S9 起附加：dasep_roster_name 表缺失 → 独立补建 → true）
+ */
+export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> {
+    const rows = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_employee'",
+    )
+    if (rows.length === 0) {
+        await db.exec(DIGITAL_EMPLOYEE_SCHEMA_SQL)
+        await db.exec(EMPLOYEE_SESSION_SCHEMA_SQL)
+        await db.exec(ROSTER_NAME_SCHEMA_SQL)
+        await db.exec(MAILBOX_SCHEMA_SQL)
+        await db.exec(TASK_SCHEMA_SQL)
+        await db.exec(CHAT_MESSAGE_SCHEMA_SQL)
+        await db.exec(MEETING_SCHEMA_SQL)
+        await db.exec(MEETING_TRANSCRIPT_SCHEMA_SQL)
+        await db.exec(AUDIT_SCHEMA_SQL)
+        await db.exec(IM_USER_SCHEMA_SQL)
+        await db.exec(IM_BINDING_SCHEMA_SQL)
+        await db.exec(IM_REPLY_ROUTE_SCHEMA_SQL)
+        await db.exec(IM_OUTBOX_SCHEMA_SQL)
+        await db.exec(LEAD_INTENT_SCHEMA_SQL)
+        await db.exec(EMPLOYEE_MARKET_SCHEMA_SQL)
+        return true
+    }
+    const cols = await db.query<{ name: string }>('PRAGMA table_info(dasep_employee)')
+    const names = new Set(cols.map((c) => c.name))
+    let changed = false
+    // 未来加列在此追加 (列名, DDL) 对；历史版本缺列时幂等补列。
+    const missing: ReadonlyArray<readonly [string, string]> = [
+        // 示例：['context_mode', "TEXT NOT NULL DEFAULT 'fresh'"],
+    ]
+    for (const [col, ddl] of missing) {
+        if (!names.has(col)) {
+            await db.exec(`ALTER TABLE dasep_employee ADD COLUMN ${ddl}`)
+            changed = true
+        }
+    }
+    // S6：历史库升级补建员工会话映射表（独立幂等）。
+    const sessionTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_employee_session'",
+    )
+    if (sessionTables.length === 0) {
+        await db.exec(EMPLOYEE_SESSION_SCHEMA_SQL)
+        changed = true
+    } else {
+        // S21：历史库补列 interrupted_at（叫停标记；NULL=未中断）——已有表缺列时幂等 ALTER。
+        const sessionCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_employee_session)')
+        const sessionNames = new Set(sessionCols.map((c) => c.name))
+        if (!sessionNames.has('interrupted_at')) {
+            await db.exec('ALTER TABLE dasep_employee_session ADD COLUMN interrupted_at INTEGER')
+            changed = true
+        }
+    }
+    // S9：历史库升级补建 roster 名字占用表（独立幂等）。
+    const rosterTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_roster_name'",
+    )
+    if (rosterTables.length === 0) {
+        await db.exec(ROSTER_NAME_SCHEMA_SQL)
+        changed = true
+    }
+    // S11：历史库升级补建 mailbox 表（独立幂等）。
+    const mailboxTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_mailbox'",
+    )
+    if (mailboxTables.length === 0) {
+        await db.exec(MAILBOX_SCHEMA_SQL)
+        changed = true
+    }
+    // S13：历史库升级补建共享任务板表（独立幂等）。
+    const taskTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_task'",
+    )
+    if (taskTables.length === 0) {
+        await db.exec(TASK_SCHEMA_SQL)
+        changed = true
+    } else {
+        // S16：历史库补列（checkpoint / retry_count / last_error）——已有表缺列时幂等 ALTER。
+        const taskCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_task)')
+        const taskNames = new Set(taskCols.map((c) => c.name))
+        const taskMissing: ReadonlyArray<readonly [string, string]> = [
+            ['checkpoint', 'TEXT'],
+            ['retry_count', "INTEGER NOT NULL DEFAULT 0"],
+            ['last_error', 'TEXT'],
+        ]
+        for (const [col, ddl] of taskMissing) {
+            if (!taskNames.has(col)) {
+                await db.exec(`ALTER TABLE dasep_task ADD COLUMN ${col} ${ddl}`)
+                changed = true
+            }
+        }
+    }
+    // S26f：历史库补列（lead_intent.source chat/dm）——已有表缺列时幂等 ALTER。
+    const leadIntentTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_lead_intent'",
+    )
+    if (leadIntentTables.length > 0) {
+        const leadIntentCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_lead_intent)')
+        const leadIntentNames = new Set(leadIntentCols.map((c) => c.name))
+        if (!leadIntentNames.has('source')) {
+            await db.exec(`ALTER TABLE dasep_lead_intent ADD COLUMN source TEXT NOT NULL DEFAULT 'chat'`)
+            changed = true
+        }
+    }
+    // S27：历史库补列（dasep_employee.market_template_id）——已有表缺列时幂等 ALTER。
+    const empCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_employee)')
+    const empNames = new Set(empCols.map((c) => c.name))
+    if (!empNames.has('market_template_id')) {
+        await db.exec(`ALTER TABLE dasep_employee ADD COLUMN market_template_id TEXT`)
+        changed = true
+    }
+    // S27：历史库升级补建数字员工市场表（独立幂等）。
+    const marketTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_employee_market'",
+    )
+    if (marketTables.length === 0) {
+        await db.exec(EMPLOYEE_MARKET_SCHEMA_SQL)
+        changed = true
+    }
+    // S18：历史库升级补建团队聊天室消息表（独立幂等）。
+    const chatTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_chat_message'",
+    )
+    if (chatTables.length === 0) {
+        await db.exec(CHAT_MESSAGE_SCHEMA_SQL)
+        changed = true
+    }
+    // S19：历史库升级补建会议室主表 + transcript 表（独立幂等）。
+    const meetingTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_meeting'",
+    )
+    if (meetingTables.length === 0) {
+        await db.exec(MEETING_SCHEMA_SQL)
+        changed = true
+    }
+    const transcriptTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_meeting_transcript'",
+    )
+    if (transcriptTables.length === 0) {
+        await db.exec(MEETING_TRANSCRIPT_SCHEMA_SQL)
+        changed = true
+    }
+    // S22：历史库升级补建审计表（独立幂等；无历史列补建——新表即完整结构）。
+    const auditTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_audit'",
+    )
+    if (auditTables.length === 0) {
+        await db.exec(AUDIT_SCHEMA_SQL)
+        changed = true
+    }
+    // S25：历史库升级补建 IM 桥接映射表（外部用户身份 + 会话绑定；新表即完整结构）。
+    const imUserTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_im_user'",
+    )
+    if (imUserTables.length === 0) {
+        await db.exec(IM_USER_SCHEMA_SQL)
+        changed = true
+    }
+    const imBindingTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_im_binding'",
+    )
+    if (imBindingTables.length === 0) {
+        await db.exec(IM_BINDING_SCHEMA_SQL)
+        changed = true
+    }
+    // S25d：历史库升级补建回复回发路由表（员工会话 → 外部回发目标）。
+    const imReplyRouteTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_im_reply_route'",
+    )
+    if (imReplyRouteTables.length === 0) {
+        await db.exec(IM_REPLY_ROUTE_SCHEMA_SQL)
+        changed = true
+    }
+    // S25d：历史库升级补建回复回发出站队列表。
+    const imOutboxTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_im_outbox'",
+    )
+    if (imOutboxTables.length === 0) {
+        await db.exec(IM_OUTBOX_SCHEMA_SQL)
+        changed = true
+    }
+    return changed
+}

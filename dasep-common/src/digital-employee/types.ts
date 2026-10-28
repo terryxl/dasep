@@ -1,0 +1,490 @@
+/**
+ * 数字员工 / 团队领域类型与 DAO 契约（契约层，只写类型，无实现）。
+ *
+ * 表由 dasep-storage 创建（digital-employee-schema.ts：dasep_employee /
+ * dasep_employee_skill / dasep_employee_capability / dasep_team / dasep_team_member，
+ * 应用业务库 ~/.dasep/storage/dasep.db）；DAO 实现（复用 IAppDb/SqliteAppDb）在
+ * dasep-storage 注入（createEmployeeStore / createTeamStore）。
+ * 纯函数（intersectCapabilities / missingSkillReferences）见 ./capabilities.ts。
+ */
+
+/** 员工状态：active=启用可被调度；disabled=停用（不再装配/派单）。 */
+export type EmployeeStatus = 'active' | 'disabled'
+
+/** 团队成员类型：employee=数字员工；human=真人（dasep 通讯录 userId）。 */
+export type TeamMemberType = 'employee' | 'human'
+
+/** dasep_employee 行（领域对象） */
+export interface Employee {
+    id: string
+    name: string
+    role: string | null
+    persona: string | null
+    model: string
+    credentialScope: string | null
+    sandboxMode: string
+    memoryScope: string | null
+    contextMode: string
+    status: EmployeeStatus
+    /** S27：采纳来源模板（dasep_employee_market.id，可空）。 */
+    marketTemplateId: string | null
+    createdAt: number
+    updatedAt: number
+}
+
+/** 员工详情 = 员工 + skill 白名单 + 能力白名单（DAO JOIN 关联表的结果） */
+export interface EmployeeDetail extends Employee {
+    skills: string[]
+    capabilityAllowlist: string[]
+}
+
+/** 员工创建/更新入参（新建向导产物；skills / capabilityAllowlist 事务写入关联表）。
+ *  id 缺省/为空由调用方生成 slug（kebab-case，唯一不可改）；upsert 以 id 为准合并更新。 */
+export interface EmployeeInput {
+    id?: string
+    name: string
+    role?: string | null
+    persona?: string | null
+    model?: string
+    credentialScope?: string | null
+    sandboxMode?: string
+    memoryScope?: string | null
+    contextMode?: string
+    status?: EmployeeStatus
+    /** 引用 dasep_skill.name（同库）；DAO 引用硬拒：未安装/未启用 → 抛错带缺失列表 */
+    skills?: string[]
+    capabilityAllowlist?: string[]
+    /** S27：采纳来源模板（dasep_employee_market.id；新建向导不传，市场采纳由模块写入）。 */
+    marketTemplateId?: string | null
+}
+
+/** dasep_team 行（领域对象；策略列存 JSON 字符串，本层反序列化为对象） */
+export interface Team {
+    id: string
+    name: string
+    leadEmployeeId: string | null
+    routingPolicy: Record<string, unknown>
+    meetingPolicy: Record<string, unknown>
+    quota: Record<string, unknown>
+    sandboxMode: string | null
+    credentialScope: string | null
+    createdAt: number
+    updatedAt: number
+}
+
+/** 团队成员行（多态：memberType=employee → employeeId；human → userId） */
+export interface TeamMember {
+    teamId: string
+    memberType: TeamMemberType
+    employeeId: string | null
+    userId: string | null
+    teamRole: string | null
+}
+
+/** 团队成员入参（addMember / team upsert 内嵌） */
+export interface TeamMemberInput {
+    memberType: TeamMemberType
+    employeeId?: string | null
+    userId?: string | null
+    teamRole?: string | null
+}
+
+/** 团队详情 = 团队 + 成员列表 + lead 姓名（展示用；lead 被删/未设 → null） */
+export interface TeamDetail extends Team {
+    members: TeamMember[]
+    leadName: string | null
+}
+
+/** 团队创建/更新入参（id 缺省由调用方生成 slug；members 可选，空数组不清已有成员） */
+export interface TeamInput {
+    id?: string
+    name: string
+    leadEmployeeId?: string | null
+    routingPolicy?: Record<string, unknown>
+    meetingPolicy?: Record<string, unknown>
+    quota?: Record<string, unknown>
+    sandboxMode?: string | null
+    credentialScope?: string | null
+    members?: TeamMemberInput[]
+}
+
+/** 员工 DAO 契约（实现层 dasep-storage；宿主/模块经 createEmployeeStore(db) 取单例） */
+export interface IEmployeeStore {
+    /** 创建/更新员工：事务写 dasep_employee + skill/capability 关联表；skill 引用硬拒 */
+    upsert(input: EmployeeInput): Promise<EmployeeDetail>
+    /** 读员工详情（含 skill/能力 JOIN）；无记录返回 undefined */
+    get(id: string): Promise<EmployeeDetail | undefined>
+    /** 员工列表（含 skill/能力 JOIN），按 name 排序 */
+    list(): Promise<EmployeeDetail[]>
+    /** 删除员工（级联删关联表与团队内成员行；lead 引用 SET NULL） */
+    remove(id: string): Promise<boolean>
+    /** 启停员工（active/disabled）；返回更新后详情或 undefined */
+    setStatus(id: string, status: EmployeeStatus): Promise<EmployeeDetail | undefined>
+    /**
+     * 设置员工模型（可为空串 = 未设置，装配时用「模型与智能」个人自定义 tab 的默认模型）。
+     * 非空格式 `<provider>:<modelId>`（对齐 DSH ModelSelection；装配时 session/selectModel）。
+     */
+    setModel(id: string, model: string): Promise<EmployeeDetail | undefined>
+}
+
+/** 团队 DAO 契约（实现层 dasep-storage；createTeamStore(db)） */
+export interface ITeamStore {
+    /** 创建/更新团队：事务写 dasep_team + members；lead/成员引用校验（不存在 → 抛错） */
+    upsert(input: TeamInput): Promise<TeamDetail>
+    /** 读团队详情（含成员）；无记录返回 undefined */
+    get(id: string): Promise<TeamDetail | undefined>
+    /** 团队列表（含成员与 lead 名） */
+    list(): Promise<TeamDetail[]>
+    /** 删除团队（级联删成员行） */
+    remove(id: string): Promise<boolean>
+    /** 拉人进组：加一个成员（员工或真人）；引用校验 */
+    addMember(teamId: string, member: TeamMemberInput): Promise<TeamDetail>
+    /** 移出成员：refId = employeeId（memberType=employee）或 userId（human） */
+    removeMember(teamId: string, memberType: TeamMemberType, refId: string): Promise<TeamDetail>
+}
+
+/** 员工会话维度：chat=单聊 inbox；test=试聊（临时）；team=团队上下文（S11 起） */
+export type EmployeeChatKind = 'chat' | 'test' | 'team'
+
+/** 员工会话状态：active=可继续对话；closed=已关闭（不再复用） */
+export type EmployeeSessionStatus = 'active' | 'closed'
+
+/** dasep_employee_session 行（员工 ↔ DSH 会话映射；可继续 = 幂等复用同一 sessionId） */
+export interface EmployeeSession {
+    employeeId: string
+    /** DSH 会话全键（session-<uuid>）；employee 删时级联删 */
+    sessionId: string
+    chatKind: EmployeeChatKind
+    status: EmployeeSessionStatus
+    /** S21 叫停标记：NULL=未中断；时间戳=真人/Lead 叫停（执行方暂停当前轮，不删 inbox） */
+    interruptedAt: number | null
+    createdAt: number
+    lastActiveAt: number
+}
+
+/** 员工会话 DAO 契约（实现层 dasep-storage；createEmployeeSessionStore(db)）。
+ *  S6 装配：chat/open 幂等取/建会话 → 冷恢复（S8）经 getBySession 反查员工。 */
+export interface IEmployeeSessionStore {
+    /** 取某员工某维度的 active 会话（无 → undefined） */
+    getActive(employeeId: string, chatKind?: EmployeeChatKind): Promise<EmployeeSession | undefined>
+    /** 记录员工 ↔ DSH 会话映射（同维度重复记录 = 更新 lastActiveAt，不覆盖 sessionId） */
+    record(employeeId: string, sessionId: string, chatKind?: EmployeeChatKind): Promise<EmployeeSession>
+    /** 关闭会话（status → closed；不再被幂等复用） */
+    close(employeeId: string, chatKind: EmployeeChatKind): Promise<EmployeeSession | undefined>
+    /** S21 叫停/恢复：interruptedAt=时间戳 → 叫停；null → 恢复。会话不存在/已 closed → 拒绝。 */
+    setInterrupted(employeeId: string, chatKind: EmployeeChatKind, interruptedAt: number | null): Promise<EmployeeSession | undefined>
+    /** 某员工全部会话（按最近活跃倒序） */
+    listByEmployee(employeeId: string): Promise<EmployeeSession[]>
+    /** 反查：DSH 会话 id → 员工会话（冷恢复 S8 / mailbox 路由用） */
+    getBySession(sessionId: string): Promise<EmployeeSession | undefined>
+}
+
+// ---------------------------------------------------------------------------
+// S11 持久 mailbox（员工间消息，照 agent-team 0.1.7「持久 mailbox」语义自建）
+// ---------------------------------------------------------------------------
+
+/** 邮件类型：chat=普通消息；task=任务派发；notice=系统通知 */
+export type MailboxKind = 'chat' | 'task' | 'notice' | 'task-intent'
+
+/** 消息投递状态：queued=已落盘待投递；delivered=已投递（不再重投）。
+ *  「queued − delivered = 待重投」即崩溃恢复判定（重启后 queued 重投，delivered 不重投）。 */
+export type MailboxState = 'queued' | 'delivered'
+
+/** dasep_mailbox 行（收件方粒度单投递；投递幂等由 markDelivered 保证） */
+export interface MailboxMessage {
+    id: string
+    /** 收件方（员工 id；团队 mailbox 用 team:<teamId> 预留） */
+    mailbox: string
+    /** 发件方（员工 id；真人用 user:<userId>） */
+    sender: string
+    kind: MailboxKind
+    /** JSON 消息体（内容由业务方定；字节上限 65536） */
+    payload: string
+    state: MailboxState
+    createdAt: number
+    deliveredAt: number | null
+}
+
+/** 入队入参 */
+export interface MailboxEnqueueInput {
+    mailbox: string
+    sender: string
+    kind?: MailboxKind
+    payload: string
+}
+
+/** mailbox DAO 契约（实现层 dasep-storage；createMailboxStore(db)） */
+export interface IMailboxStore {
+    /** 入队：校验（收/发非空、payload JSON 可解析、字节≤65536、pending≤64）→ 事务落盘 queued → 返回 */
+    enqueue(input: MailboxEnqueueInput): Promise<MailboxMessage>
+    /** 取某收件方待投递消息（queued，按创建时间升序；= 崩溃恢复候选） */
+    listPending(mailbox: string): Promise<MailboxMessage[]>
+    /** 投递确认（幂等）：queued → delivered（返回 true=本次投递）；已 delivered → false（不重复投递） */
+    markDelivered(id: string): Promise<boolean>
+    /** 重启恢复候选：全部 queued 消息（崩溃时未投递的重新投递；已 delivered 自然排除） */
+    pendingAfterRestart(): Promise<MailboxMessage[]>
+    /** 某收件方消息历史（按创建时间倒序，limit 默认 100） */
+    listByMailbox(mailbox: string, limit?: number): Promise<MailboxMessage[]>
+    /** 某收件方当前 pending 数（≤64 上限校验用） */
+    countPending(mailbox: string): Promise<number>
+}
+
+// ---------------------------------------------------------------------------
+// S13 共享任务板（照 agent-team「共享任务板」语义：任务=完整版本化快照、
+// blockedBy DAG、CAS expectedRevision、owner claim/释放/Lead 分配）
+// ---------------------------------------------------------------------------
+
+/** CAS 陈旧副本错误码：expectedRevision 与库内 revision 不符（并发覆盖被拒）。 */
+export const TEAM_TASK_STALE_REVISION = 'TEAM_TASK_STALE_REVISION'
+
+/** 团队任务状态机：pending（未开始/已释放）→ in_progress（带 owner）→ completed */
+export type TeamTaskStatus = 'pending' | 'in_progress' | 'completed'
+
+/** 团队任务执行检查点（S16：断点续跑/进度记录载体；JSON 落 dasep_task.checkpoint） */
+export interface TeamTaskCheckpoint {
+    /** 执行进度说明（模型/员工回写，如「已产出 3/10 份物料清单」） */
+    note: string
+    /** 阶段标记（员工自定义，如 step:3 或 section:contract） */
+    stage?: string
+    /** 记录时刻（ms epoch） */
+    at: number
+}
+
+/** dasep_task 行（任务=完整版本化快照；owner 不自动释放，显式 release） */
+export interface TeamTask {
+    id: string                      // UUID 主键（系统生成）
+    teamId: string                  // 团队 UUID（外键）
+    title: string
+    description: string | null
+    status: TeamTaskStatus
+    ownerId: string | null          // 员工 UUID（claim/Lead 分配后；completed 保留作完成记录）
+    blockedBy: string[]             // 前置任务 id（UUID）列表 → DAG
+    writeScopes: string[]           // 写作用域（重叠警告预留，S15 TaskRouter 用）
+    revision: number                // CAS 版本号（每次变更 +1）
+    /** S16：执行检查点（进行中任务的断点续跑信息；null=无进度记录） */
+    checkpoint: TeamTaskCheckpoint | null
+    /** S16：失败重试计数（taskProgress failed 时 +1；重试/释放不清零） */
+    retryCount: number
+    /** S16：最近一次失败归因（瞬态可重试 vs 业务失败不重试；null=无失败记录） */
+    lastError: string | null
+    createdAt: number
+    updatedAt: number
+}
+
+/** 创建任务入参（创建即指定 team；ownerId 可空=待 claim） */
+export interface TeamTaskInput {
+    teamId: string
+    title: string
+    description?: string | null
+    /** Lead 分配/创建即指定 owner（可空=待 claim） */
+    ownerId?: string | null
+    /** 前置任务 id（必须存在且同团队） */
+    blockedBy?: string[]
+    writeScopes?: string[]
+}
+
+/** 更新补丁（CAS：只覆盖显式给的字段；不更新 status/owner——状态迁移走 claim/release/complete） */
+export interface TeamTaskPatch {
+    title?: string
+    description?: string | null
+    blockedBy?: string[]
+    writeScopes?: string[]
+}
+
+/** 进度/失败补丁（S16 taskProgress：CAS 保护，status 不变；只写 checkpoint/失败归因） */
+export interface TeamTaskProgressPatch {
+    /** 覆盖执行检查点（null 清空；undefined 不动） */
+    checkpoint?: TeamTaskCheckpoint | null
+    /** 标记失败：last_error=原因 + retry_count+1（status 不动，可继续重试/释放） */
+    failed?: { reason: string }
+}
+
+/** 团队聊天室消息（S18：协作消息进 SQLite dasep_chat_message，不走 DSH 会话双写；单聊仍走 DSH） */
+export interface ChatMessage {
+    id: string                       // UUID 主键（系统生成）
+    teamId: string                    // 团队 UUID（外键）
+    senderKind: 'employee' | 'human'  // 发件人类型
+    senderId: string                  // 员工 UUID 或 user:<uuid>（真人）
+    senderName: string                // 发件人显示名（快照，防员工改名后历史失真）
+    content: string                   // 正文（≤2000 字）
+    createdAt: number                 // ms epoch
+}
+
+/** 聊天室查询游标（before：以消息 id 为游标取更早消息；按 created_at 升序返回） */
+export interface ChatListOptions {
+    /** 取早于此消息 id 的更早消息（不含 itself；首屏不传=取最近） */
+    before?: string
+    /** 返回条数上限（默认 50；≤200） */
+    limit?: number
+}
+
+/** 团队聊天室 DAO 契约（实现层 dasep-storage；createChatStore(db)） */
+export interface IChatMessageStore {
+    /** 发送：校验 team 存在、content 非空 ≤2000、employee sender 须存在且 active（human 须 user:<uuid> 前缀） */
+    send(input: { teamId: string; senderKind: 'employee' | 'human'; senderId: string; senderName: string; content: string }): Promise<ChatMessage>
+    /** 团队消息（created_at 升序 = 聊天时间线；before 游标分页） */
+    listByTeam(teamId: string, options?: ChatListOptions): Promise<ChatMessage[]>
+}
+
+/** 会议发言者（员工 UUID 或真人 user:<uuid>；真人投票/发言同走 transcript）。 */
+export type MeetingSpeakerKind = 'employee' | 'human'
+
+/** 会议单条发言（transcript 元素，seq 单调递增）。 */
+export interface MeetingTranscript {
+    id: string                    // UUID
+    meetingId: string             // 会议 UUID
+    seq: number                   // 发言序号（1 起单调）
+    round: number                 // 发言所在轮次（≥1）
+    speakerKind: MeetingSpeakerKind
+    speakerId: string             // 员工 UUID 或 user:<uuid>
+    speakerName: string
+    content: string               // 发言正文
+    createdAt: number
+}
+
+/** 会议纪要（close 时产出；summary 主持人提供或纯函数确定性生成）。 */
+export interface MeetingSummary {
+    agenda: string                // 议题
+    conclusion: string | null     // 结论/共识（可空 = 未达成共识）
+    actionItems: MeetingActionItem[]
+}
+
+/** 行动项（从 transcript 确定性提取：标注「行动项/行动/TODO/Action」行；@成员名 归属）。 */
+export interface MeetingActionItem {
+    owner: string | null          // 归属（员工名/真人名；无标记为 null = 主持人分配）
+    task: string
+}
+
+/** 会议策略（创建时快照到 dasep_meeting.meeting_policy）。 */
+export interface MeetingPolicy {
+    maxRounds?: number            // 轮次上限（默认 3）
+    minAgree?: number             // 共识所需最少「同意/无异议」人数（默认 2）
+    allowVote?: boolean           // 是否允许表决（true 时「表决: 同意/反对」计数入共识判定）
+}
+
+/** 会议（团队会议室，S19）。 */
+export interface Meeting {
+    id: string                    // UUID
+    teamId: string                // 团队 UUID
+    title: string
+    agenda: string
+    status: 'open' | 'closed'
+    round: number                 // 当前轮次（respond 推进）
+    meetingPolicy: MeetingPolicy  // 策略快照
+    summary: MeetingSummary | null // close 后产出
+    createdAt: number
+    closedAt: number | null
+}
+
+/** 会议 DAO 契约（实现层 dasep-storage；createMeetingStore(db)）。 */
+export interface IMeetingStore {
+    /** 开会：校验 team 存在、title/agenda 非空；策略默认 { maxRounds:3, minAgree:2, allowVote:false } */
+    create(input: { teamId: string; title: string; agenda: string; meetingPolicy?: MeetingPolicy }): Promise<Meeting>
+    /** 会议详情（含 transcript 升序） */
+    get(id: string): Promise<{ meeting: Meeting; transcript: MeetingTranscript[] } | undefined>
+    /** 团队会议列表（createdAt 降序，新会在前；供会议室面板选择） */
+    listByTeam(teamId: string): Promise<Meeting[]>
+    /** 发言：校验会议 open、speaker 合法（employee 须 active 且是团队成员 / human 须 user:<uuid> 且是团队成员）；round 取会议当前轮 */
+    respond(input: {
+        meetingId: string
+        speakerKind: MeetingSpeakerKind
+        speakerId: string
+        speakerName: string
+        content: string
+    }): Promise<MeetingTranscript>
+    /** 推进轮次（round+1；须 open；round 已达 maxRounds → 拒绝，提示先 close） */
+    advanceRound(id: string): Promise<Meeting>
+    /**
+     * 表决（S21 真人参与③）：会议策略 allowVote=true 时成员投「同意/反对/弃权」，
+     * 自动写 transcript 表决行（`表决: <vote>`，round=当前轮）。须 open；非表决会 → 拒绝。
+     */
+    vote(input: {
+        meetingId: string
+        speakerKind: MeetingSpeakerKind
+        speakerId: string
+        speakerName: string
+        vote: 'agree' | 'disagree' | 'abstain'
+    }): Promise<MeetingTranscript>
+    /**
+     * 收会：open→closed；summary 缺省用确定性 buildMeetingSummary（结论 = 末轮「结论」行
+     * 或「表决」统计；行动项 = extractActionItems）。须 open；空 transcript 允许（纪要结论空）。
+     */
+    close(id: string, summary?: MeetingSummary | null): Promise<Meeting>
+}
+
+/** 任务板 DAO 契约（实现层 dasep-storage；createTaskBoardStore(db)） */
+export interface ITaskBoardStore {
+    /** 创建任务：校验 team 存在、owner 存在且 active、blockedBy 存在且同团队、maxTasks=256；revision=1 */
+    create(input: TeamTaskInput): Promise<TeamTask>
+    /** 读任务；无记录返回 undefined */
+    get(id: string): Promise<TeamTask | undefined>
+    /** 团队任务列表（按 created_at 升序；= 任务板投影） */
+    listByTeam(teamId: string): Promise<TeamTask[]>
+    /** 更新（CAS）：expectedRevision 不符 → 抛 TEAM_TASK_STALE_REVISION（陈旧副本被拒） */
+    update(id: string, expectedRevision: number, patch: TeamTaskPatch): Promise<TeamTask>
+    /** 认领（CAS）：pending → in_progress + ownerId（已被他人持有/completed → 抛状态机错误） */
+    claim(id: string, expectedRevision: number, employeeId: string): Promise<TeamTask>
+    /** 释放（CAS）：in_progress → pending + ownerId=null（owner 不自动释放，显式 release；检查点/失败归因保留作重试上下文） */
+    release(id: string, expectedRevision: number): Promise<TeamTask>
+    /** 完成（CAS）：pending 或 in_progress → completed（owner 保留作完成记录） */
+    complete(id: string, expectedRevision: number): Promise<TeamTask>
+    /** S16：进度/失败记录（CAS；status 不动，只写 checkpoint / last_error+retry_count；幂等=以 revision 保护） */
+    progress(id: string, expectedRevision: number, patch: TeamTaskProgressPatch): Promise<TeamTask>
+    /** 删除任务（级联 blockedBy 引用由调用方清理——本 DAO 不自动重写其他任务） */
+    remove(id: string): Promise<boolean>
+}
+
+// ---------------------------------------------------------------------------
+// S22 审计双记（employeeId + 发起人 userId 全链路留痕）
+// ---------------------------------------------------------------------------
+
+/** 审计动作主体：数字员工执行 / 真人直接操作。 */
+export type AuditActorKind = 'employee' | 'human'
+
+/**
+ * 审计条目（写入端）：`record` 只记元信息（动作/目标/结果码/参数键），
+ * 不落消息正文与敏感值（对齐 host office-audit 的 append-only 元信息语义）。
+ * - employee 动作：employeeId 必填 + 发起人 userId 双记（数字员工代表真人执行，责任可追溯）；
+ * - human 动作：employeeId 为空（真人自己的操作）。
+ */
+export interface AuditEntry {
+    actorKind: AuditActorKind
+    /** 员工 UUID（actorKind=employee 必填；human 为 null） */
+    employeeId: string | null
+    /** 发起真人 userId（未接真实身份时前端占位 user:local） */
+    userId: string
+    /** 动作所属团队 UUID（可空） */
+    teamId?: string | null
+    /** 动作名（chat/send、mailbox/send、task/claim、meeting/vote、interrupt、approval/respond…） */
+    action: string
+    /** 目标对象描述（sessionId / 任务标题 / 会议标题；可空） */
+    target?: string | null
+    /** 非敏感元信息 JSON 字符串（结果码/参数键；不落正文与敏感值） */
+    detailJson?: string | null
+}
+
+/** 审计查询过滤（audit/list，S24 审计报表复用）：全部可选，叠加 AND。 */
+export interface AuditFilter {
+    employeeId?: string
+    userId?: string
+    teamId?: string
+    action?: string
+    /** 上限（默认 50，最大 200） */
+    limit?: number
+    /** 游标：只取 created_at <= before 的更早记录（降序分页，before = 上一页最后一条 created_at） */
+    before?: number
+}
+
+/** 审计读取行（list 返回；含主键与时间戳）。 */
+export interface AuditRecord extends AuditEntry {
+    id: string
+    created_at: number
+}
+
+/** 审计 DAO 契约（实现层 dasep-storage；createAuditStore(db)）。 */
+export interface IAuditStore {
+    /** 落一条审计（写失败不阻断业务：调用方 catch 后 warn；幂等语义=每次调用一行） */
+    record(input: AuditEntry): Promise<AuditRecord>
+    /** 审计查询（createdAt 降序；支持过滤 + before 游标；员工/团队删除后历史行仍可查） */
+    list(filter?: AuditFilter): Promise<AuditRecord[]>
+}

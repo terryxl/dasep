@@ -140,3 +140,29 @@ export { systemIcon, SYSTEM_ICONS } from './components/systemIcons.tsx'
 // ── 共享样式 module（消费者经 named import 引用）──
 export { default as shell } from './styles/layout.module.scss'
 export { default as settingsStyles } from './styles/model-settings.module.scss'
+
+// ── 团队聊天室（S18）：TeamChat 组件 + useTeamChat hook + 消息/sender/transport 类型 ──
+export { TeamChat } from './components/team-chat/TeamChat.tsx'
+export { useTeamChat, TEAM_CHAT_PAGE } from './components/team-chat/useTeamChat.ts'
+export type {
+  TeamChatProps,
+} from './components/team-chat/TeamChat.tsx'
+export type {
+  TeamChatMessage,
+  TeamChatTransport,
+  TeamChatSender,
+} from './components/team-chat/useTeamChat.ts'
+
+// ── 团队会议室（S20）：MeetingRoom 组件 + useMeetingRoom hook + 会议/发言/transport 类型 ──
+export { MeetingRoom } from './components/meeting-room/MeetingRoom.tsx'
+export { useMeetingRoom } from './components/meeting-room/useMeetingRoom.ts'
+export type {
+  MeetingRoomProps,
+} from './components/meeting-room/MeetingRoom.tsx'
+export type {
+  MeetingRoomMeeting,
+  MeetingRoomTranscript,
+  MeetingRoomDetail,
+  MeetingRoomTransport,
+  MeetingRoomHuman,
+} from './components/meeting-room/useMeetingRoom.ts'

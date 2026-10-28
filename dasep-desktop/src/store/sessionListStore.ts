@@ -18,11 +18,13 @@ import { createRpcClient } from "../services/client.ts";
 import { createDshStreamClient } from "../services/stream.ts";
 import type { SessionListItem } from "../services/types.ts";
 
-/** dasep_session_meta 一行的前端视图（后端 SQLite 列：session_id/pinned/user_title/updated_at/version）。 */
+/** dasep_session_meta 一行的前端视图（后端 SQLite 列：session_id/pinned/user_title/workspace/updated_at/version）。 */
 export interface SessionMetaRow {
   session_id: string;
   pinned?: number;
   user_title?: string | null;
+  /** 对话级工作空间标签（JSON：{"path": "..."}；聊天框手动选择工作空间时写入）。 */
+  workspace?: string | null;
   updated_at?: number;
   version?: number;
 }

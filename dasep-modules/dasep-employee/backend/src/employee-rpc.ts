@@ -1,0 +1,792 @@
+/**
+ * 数字员工模块 RPC channel（走 dasepRPC：自定义 channel，非 DSH 官方 @Remote）。
+ *
+ * channel 名 `dasep-employee` + 方法表 `<namespace>/<method>`（employee/list、get、
+ * team/list、get、skill/listInstalled）。经 dasep-core 的 `registerModuleChannel` 挂到
+ * `/api/dasep-employee/*`；前端用 dasep-common 的 `createDshRpc().call('dasep-employee/employee/list', …)`。
+ *
+ * ⚠️ 契约归属：channel/方法常量与 DTO **只在本模块**（backend 与 frontend 各一份，靠模块内
+ * 约定对齐），**不放进 dasep-common**——数字员工是完全独立的模块。领域类型（Employee/Team）
+ * 在 @dasep-ai/common/digital-employee（共享层）。
+ *
+ * F1 阶段只暴露**只读**方法（员工/团队列表、已安装 skill 清单）；写方法（upsert/remove/
+ * addMember 等）方法常量已预留（前端契约同源），handlers 随对应阶段挂载
+ * （S9 团队 CRUD / S23 构建器 upsert），不在本文件实现。
+ */
+import type { ModuleRpcMethods } from '@dasep-ai/core'
+import type { IEmployeeStore, ITeamStore, ISkillStore, ITaskBoardStore, IChatMessageStore, IMeetingStore, IAuditStore, AuditEntry, AuditRecord, EmployeeInput, EmployeeDetail, TeamDetail, RosterProjection, RosterNameClaim, TeamTask, TeamTaskCheckpoint, ChatMessage, Meeting, MeetingTranscript, MeetingPolicy, MeetingSummary, ImBindingWire, ImChannelId, ImBindingTargetKind } from '@dasep-ai/common'
+import type { IImBridgeStore } from '@dasep-ai/storage'
+import { projectRoster, planGoalTasks, listPendingApprovals, respondApproval, parseMentions } from '@dasep-ai/common'
+import type { ApprovalAskView, ApprovalOutcome } from '@dasep-ai/common'
+import type { EmployeeSessionService, EmployeeChatOpenResult } from './employee-session-service.js'
+import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
+
+/** 数字员工 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
+export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
+
+/** 方法命名空间（信封 method 形如 `<channel>/<namespace>/<method>`）。 */
+export const EMPLOYEE_NS = 'employee' as const
+
+/** 方法常量（前端 `createDshRpc().call(\`${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/list\`, …)` 同源）。 */
+export const EMPLOYEE_METHODS = {
+  // ---------- F1 只读 ----------
+  employeeList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/list`,
+  employeeGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/get`,
+  teamList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamList`,
+  teamGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamGet`,
+  skillListInstalled: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/skillListInstalled`,
+  // ---------- S6 员工会话（chat/open 幂等可继续；send 随 S7 注入装配挂载） ----------
+  chatOpen: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatOpen`,
+  chatGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatGet`,
+  chatClose: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatClose`,
+  chatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatSend`,
+  // ---------- S9 roster 投影 ----------
+  roster: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/roster`,
+  // ---------- S12 员工间消息（mailbox 转发路由） ----------
+  mailboxSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxSend`,
+  mailboxRecover: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxRecover`,
+  // ---------- S14 共享任务板（DAG + CAS + owner；RPC 挂载，前端任务卡片数据源） ----------
+  taskCreate: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskCreate`,
+  taskList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskList`,
+  taskUpdate: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskUpdate`,
+  taskClaim: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskClaim`,
+  taskRelease: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskRelease`,
+  taskComplete: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskComplete`,
+  taskRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskRemove`,
+  // ---------- S16：任务执行检查点（进度/失败记录，CAS 保护；断点续跑/重试载体） ----------
+  taskProgress: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskProgress`,
+  // ---------- S18 团队聊天室（协作消息落 SQLite dasep_chat_message；单聊仍走 DSH） ----------
+  teamChatList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatList`,
+  teamChatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatSend`,
+  // ---------- S18b 员工模型选择（空串 = 未设置 → 装配用「模型与智能」默认；非空 = <provider>:<modelId>） ----------
+  employeeSetModel: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/setModel`,
+  // ---------- S19 会议室：多轮 transcript 注入成员会话 → 共识判定 → 纪要 + 行动项 ----------
+  meetingCreate: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingCreate`,
+  meetingGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingGet`,
+  meetingListByTeam: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingListByTeam`,
+  meetingRespond: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingRespond`,
+  meetingRound: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingRound`,
+  meetingClose: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingClose`,
+  // ---------- S21 真人参与四入口 ----------
+  // ① 叫停/恢复：真人/Lead interrupt 员工当前轮（不删 inbox）；resume 解除
+  employeeInterrupt: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/interrupt`,
+  employeeResume: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/resume`,
+  employeeInterruptState: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/interruptState`,
+  // ③ 会议投票（meetingPolicy.allowVote=true 时成员投 同意/反对/弃权，落 transcript 表决行）
+  meetingVote: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/meetingVote`,
+  // ② 审批拦截（对接 dasep-approval 进程内授权问答：员工会话写操作被 skill-guard 拦下的
+  //    pending 授权，真人经此处查看/回应；结果回员工执行 allowed-once/rejected）
+  approvalPending: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/approvalPending`,
+  approvalRespond: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/approvalRespond`,
+  // ---------- S22 审计双记 ----------
+  auditList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/auditList`,
+  // ---------- S25 IM 桥接绑定（外部会话键 ↔ 员工/团队；映射落 dasep_im_binding） ----------
+  imBindings: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBindings`,
+  imBind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBind`,
+  imUnbind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imUnbind`,
+  // ---------- S15 TaskRouter：目标解析 → 子任务 DAG 创建（派发随 S15b mailbox task 落） ----------
+  taskPlan: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPlan`,
+  taskDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatch`,
+  // ---------- 预留写方法（随阶段挂载；常量先定，前端契约同源） ----------
+  employeeUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/upsert`,
+  employeeRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/remove`,
+  employeeSetStatus: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/setStatus`,
+  teamUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamUpsert`,
+  teamRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemove`,
+  teamAddMember: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamAddMember`,
+  teamRemoveMember: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemoveMember`,
+} as const
+
+function requireString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(`${field} 必须为非空字符串`)
+  }
+  return value.trim()
+}
+
+function requireRevision(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new Error('expectedRevision 必须为正整数')
+  }
+  return value
+}
+
+function requirePatch(value: unknown): { title?: string; description?: string | null; blockedBy?: string[]; writeScopes?: string[] } {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('patch 必须为对象')
+  const p = value as Record<string, unknown>
+  const out: { title?: string; description?: string | null; blockedBy?: string[]; writeScopes?: string[] } = {}
+  if (p.title !== undefined) out.title = requireString(p.title, 'patch.title')
+  if (p.description !== undefined) {
+    if (p.description !== null && typeof p.description !== 'string') throw new Error('patch.description 必须为字符串或 null')
+    out.description = p.description
+  }
+  if (p.blockedBy !== undefined) {
+    if (!Array.isArray(p.blockedBy) || !p.blockedBy.every((x) => typeof x === 'string' && x.trim() !== '')) {
+      throw new Error('patch.blockedBy 必须为非空字符串数组')
+    }
+    out.blockedBy = p.blockedBy.map((x) => x.trim())
+  }
+  if (p.writeScopes !== undefined) {
+    if (!Array.isArray(p.writeScopes) || !p.writeScopes.every((x) => typeof x === 'string')) {
+      throw new Error('patch.writeScopes 必须为字符串数组')
+    }
+    out.writeScopes = p.writeScopes as string[]
+  }
+  return out
+}
+
+function requireStringArray(value: unknown, field: string): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || !value.every((x) => typeof x === 'string' && x.trim() !== '')) {
+    throw new Error(`${field} 必须为非空字符串数组`)
+  }
+  return value.map((x) => x.trim())
+}
+
+/** 已安装 skill 清单的 wire 形状（供前端勾选；不暴露 installPath 等内部字段）。 */
+export interface InstalledSkillWire {
+  name: string
+  description: string
+  whenToUse: string | null
+}
+
+/**
+ * 组装数字员工方法表（注入员工/团队 store、skill store 与员工会话装配服务）。
+ * handlers 全部为 RPC 信封里的 handler：入参 `payload.args`，返回任意 JSON 值。
+ */
+export function employeeChannelMethods(
+  employeeStore: IEmployeeStore,
+  teamStore: ITeamStore,
+  skillStore: ISkillStore,
+  sessionService: EmployeeSessionService,
+  rosterLoader: () => Promise<RosterNameClaim[]>,
+  mailboxService: EmployeeMailboxService,
+  taskBoardStore: ITaskBoardStore,
+  chatStore: IChatMessageStore,
+  meetingStore: IMeetingStore,
+  auditStore: IAuditStore,
+  imBridgeStore?: IImBridgeStore,
+  leadIntentStore?: import('@dasep-ai/storage').ILeadIntentStore,
+  employeeMarketStore?: import('@dasep-ai/storage').IEmployeeMarketStore,
+): ModuleRpcMethods {
+  /** S22 审计落库：写操作成功后记一条员工动作审计（双记 employeeId + 发起人 userId）。
+   *  审计失败不阻断业务（附带责任），仅 warn。detailJson 只记非敏感元信息。 */
+  const auditLog = (entry: AuditEntry): void => {
+    auditStore.record(entry).catch((err) => {
+      console.warn(`[dasep-employee.audit] 审计落库失败 ${entry.action}`, String(err))
+    })
+  }
+  /** S22 发起真人 userId：RPC 显式透传，缺省占位 user:local（真实 userId 由壳装配注入，S22 后）。 */
+  const callerUserId = (args: Record<string, unknown>): string =>
+    typeof args.userId === 'string' && args.userId.trim() !== '' ? args.userId.trim() : 'user:local'
+  return {
+    'employee/list': async (): Promise<EmployeeDetail[]> => employeeStore.list(),
+    // S27 数字员工市场：listMarket（模板商品 + 采纳态）；adoptFromMarket（采纳=复制模板建员工）
+    'employee/listMarket': async (): Promise<import('@dasep-ai/common').MarketItemRecord[]> => {
+      if (employeeMarketStore === undefined) throw new Error('数字员工市场未就绪')
+      return employeeMarketStore.listMarket()
+    },
+    'employee/adoptFromMarket': async (args): Promise<{ ok: true; employeeId: string; name: string }> => {
+      if (employeeMarketStore === undefined) throw new Error('数字员工市场未就绪')
+      const id = requireString(args.id, 'id')
+      const template = await employeeMarketStore.getMarket(id)
+      if (template === undefined) throw new Error(`市场模板不存在：${id}`)
+      // 员工名永久不复用：模板名冲突 → 自动加序号（网络推广 → 网络推广 2/3…）
+      const existing = await employeeStore.list()
+      const taken = new Set(existing.map((e) => e.name))
+      let name = template.name
+      let suffix = 2
+      while (taken.has(name)) {
+        name = `${template.name} ${suffix}`
+        suffix += 1
+      }
+      const created = await employeeStore.upsert({
+        name,
+        role: template.role,
+        persona: template.persona,
+        model: template.model === '' ? undefined : template.model,
+        capabilityAllowlist: template.capabilityAllowlist,
+        marketTemplateId: template.id,
+      })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/market-adopt', target: created.name, detailJson: JSON.stringify({ marketId: template.id, marketName: template.name }) })
+      return { ok: true, employeeId: created.id, name: created.name }
+    },
+    'employee/get': async (args): Promise<EmployeeDetail> => {
+      const id = requireString(args.id, 'id')
+      const item = await employeeStore.get(id)
+      if (!item) throw new Error(`员工不存在：${id}`)
+      return item
+    },
+    'employee/teamList': async (): Promise<TeamDetail[]> => teamStore.list(),
+    'employee/teamGet': async (args): Promise<TeamDetail> => {
+      const id = requireString(args.id, 'id')
+      const item = await teamStore.get(id)
+      if (!item) throw new Error(`团队不存在：${id}`)
+      return item
+    },
+    'employee/skillListInstalled': async (): Promise<InstalledSkillWire[]> => {
+      const skills = await skillStore.list()
+      return skills
+        .filter((s) => s.enabled)
+        .map((s) => ({ name: s.name, description: s.description, whenToUse: s.whenToUse ?? null }))
+    },
+    // ---------- S9 roster 投影（Lead/teammate/human + 名字占用；roster 视图数据源） ----------
+    'employee/roster': async (): Promise<RosterProjection> => {
+      const [teams, employees, nameClaims] = await Promise.all([
+        teamStore.list(),
+        employeeStore.list(),
+        rosterLoader(),
+      ])
+      return projectRoster(teams, employees, nameClaims)
+    },
+    // ---------- S12 员工间消息（mailbox 转发路由；兄弟间须经 mailbox，不直接 subagent 直连） ----------
+    'employee/mailboxSend': async (args): Promise<EmployeeMailboxSendResult> => {
+      const from = requireString(args.from, 'from')
+      const to = requireString(args.to, 'to')
+      const message = requireString(args.message, 'message')
+      const result = await mailboxService.send(from, to, message)
+      auditLog({ actorKind: 'employee', employeeId: from, userId: callerUserId(args), action: 'mailbox/send', target: to, detailJson: JSON.stringify({ accepted: result.accepted, chars: message.length }) })
+      return result
+    },
+    'employee/mailboxRecover': async (): Promise<{ recovered: number }> => {
+      return { recovered: await mailboxService.recoverPending() }
+    },
+    // ---------- S6 员工会话 ----------
+    'employee/chatOpen': async (args): Promise<EmployeeChatOpenResult> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      return sessionService.openChat(employeeId)
+    },
+    'employee/chatGet': async (args): Promise<EmployeeChatOpenResult | null> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const s = await sessionService.getChat(employeeId)
+      return s ?? null
+    },
+    'employee/chatClose': async (args): Promise<EmployeeChatOpenResult | null> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const s = await sessionService.closeChat(employeeId)
+      return s ?? null
+    },
+    'employee/chatSend': async (args): Promise<{ accepted: true; employeeId: string; sessionId: string }> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const message = requireString(args.message, 'message')
+      // S7：幂等 open（无会话先建）→ DSH session/prompt(steer)；persona/能力由 host 插件
+      // dasep-employee-assembly 在该会话装配链上生效。
+      const result = await sessionService.sendChat(employeeId, message)
+      auditLog({ actorKind: 'employee', employeeId, userId: callerUserId(args), action: 'chat/send', target: result.sessionId, detailJson: JSON.stringify({ accepted: true, chars: message.length }) })
+      // S26f：真人单聊给 Lead 派任务（新项目）→ 登记 dm 意图（不重复投喂——chatSend 已投喂；
+      // 只登记，等待 Lead 回复捕获器回填后由消费者拉员工进聊天室）。收件人是某团队 Lead 才登记。
+      if (leadIntentStore !== undefined) {
+        try {
+          const teams = await teamStore.list()
+          const leadTeam = teams.find((t) => t.leadEmployeeId === employeeId)
+          if (leadTeam !== undefined) {
+            await leadIntentStore.createAwaiting({
+              sessionId: result.sessionId,
+              teamId: leadTeam.id,
+              leadEmployeeId: employeeId,
+              originalText: message,
+              senderName: '我',
+              source: 'dm',
+            })
+            auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: leadTeam.id, action: 'chat/intent-dm', target: employeeId, detailJson: JSON.stringify({ chars: message.length, sessionId: result.sessionId }) })
+          }
+        } catch {
+          // 意图登记失败不阻断单聊发送（消息已投喂 Lead 会话）
+        }
+      }
+      return result
+    },
+    // ---------- S9 团队 CRUD + 员工启停（DAO 已就绪，此处挂 handler） ----------
+    'employee/setStatus': async (args): Promise<EmployeeDetail> => {
+      const id = requireString(args.id, 'id')
+      const status = args.status
+      if (status !== 'active' && status !== 'disabled') throw new Error('status 必须为 active 或 disabled')
+      const item = await employeeStore.setStatus(id, status)
+      if (!item) throw new Error(`员工不存在：${id}`)
+      return item
+    },
+    'employee/teamUpsert': async (args): Promise<TeamDetail> => {
+      const id = typeof args.id === 'string' && args.id.trim() !== '' ? args.id.trim() : undefined
+      const name = requireString(args.name, 'name')
+      const leadEmployeeId = args.leadEmployeeId === null || args.leadEmployeeId === undefined ? null : requireString(args.leadEmployeeId, 'leadEmployeeId')
+      const members = Array.isArray(args.members) ? args.members : undefined
+      // S24 团队配额：quota JSON 服务端二次校验（只收数值上限字段，脏字段静默丢弃）
+      let quota: Record<string, unknown> | undefined
+      if (args.quota !== undefined && args.quota !== null) {
+        if (typeof args.quota !== 'object') throw new Error('quota 必须为 JSON 对象')
+        const raw = args.quota as Record<string, unknown>
+        const clean: Record<string, unknown> = {}
+        for (const key of ['maxEmployees', 'maxMembers', 'maxTasks', 'maxMeetings'] as const) {
+          const v = raw[key]
+          if (typeof v === 'number' && Number.isInteger(v) && v >= 0) clean[key] = v
+        }
+        quota = clean
+      }
+      return teamStore.upsert({ id, name, leadEmployeeId, members, quota })
+    },
+    'employee/teamRemove': async (args): Promise<{ removed: boolean }> => {
+      const id = requireString(args.id, 'id')
+      return { removed: await teamStore.remove(id) }
+    },
+    'employee/teamAddMember': async (args): Promise<TeamDetail> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      const member = args.member
+      if (member === null || typeof member !== 'object') throw new Error('member 必须为对象')
+      const m = member as { memberType?: unknown; employeeId?: unknown; userId?: unknown; teamRole?: unknown }
+      if (m.memberType !== 'employee' && m.memberType !== 'human') throw new Error('memberType 必须为 employee 或 human')
+      if (m.memberType === 'employee') {
+        const employeeId = requireString(m.employeeId, 'member.employeeId')
+        return teamStore.addMember(teamId, { memberType: 'employee', employeeId, teamRole: typeof m.teamRole === 'string' ? m.teamRole : null })
+      }
+      const userId = requireString(m.userId, 'member.userId')
+      return teamStore.addMember(teamId, { memberType: 'human', userId, teamRole: typeof m.teamRole === 'string' ? m.teamRole : null })
+    },
+    'employee/teamRemoveMember': async (args): Promise<TeamDetail> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      const memberType = args.memberType
+      if (memberType !== 'employee' && memberType !== 'human') throw new Error('memberType 必须为 employee 或 human')
+      const refId = requireString(args.refId, 'refId')
+      return teamStore.removeMember(teamId, memberType, refId)
+    },
+    // ---------- S14 共享任务板（DAG + CAS + owner；前端任务卡片） ----------
+    'employee/taskCreate': async (args): Promise<TeamTask> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      const title = requireString(args.title, 'title')
+      const description = args.description === null || args.description === undefined ? undefined : requireString(args.description, 'description')
+      const ownerId = args.ownerId === null || args.ownerId === undefined ? undefined : requireString(args.ownerId, 'ownerId')
+      const task = await taskBoardStore.create({
+        teamId,
+        title,
+        description,
+        ownerId,
+        blockedBy: requireStringArray(args.blockedBy, 'blockedBy'),
+        writeScopes: requireStringArray(args.writeScopes, 'writeScopes'),
+      })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/create', target: title, detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId ?? null }) })
+      return task
+    },
+    'employee/taskList': async (args): Promise<TeamTask[]> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      return taskBoardStore.listByTeam(teamId)
+    },
+    'employee/taskUpdate': async (args): Promise<TeamTask> => {
+      const id = requireString(args.id, 'id')
+      const expectedRevision = requireRevision(args.expectedRevision)
+      const task = await taskBoardStore.update(id, expectedRevision, requirePatch(args.patch))
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task.teamId, action: 'task/update', target: id, detailJson: JSON.stringify({ revision: task.revision, title: task.title }) })
+      return task
+    },
+    'employee/taskClaim': async (args): Promise<TeamTask> => {
+      const id = requireString(args.id, 'id')
+      const expectedRevision = requireRevision(args.expectedRevision)
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const task = await taskBoardStore.claim(id, expectedRevision, employeeId)
+      auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), teamId: task.teamId, action: 'task/claim', target: id, detailJson: JSON.stringify({ title: task.title }) })
+      return task
+    },
+    'employee/taskRelease': async (args): Promise<TeamTask> => {
+      const id = requireString(args.id, 'id')
+      const expectedRevision = requireRevision(args.expectedRevision)
+      const task = await taskBoardStore.release(id, expectedRevision)
+      auditLog({ actorKind: 'human', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/release', target: id, detailJson: JSON.stringify({ title: task.title }) })
+      return task
+    },
+    'employee/taskComplete': async (args): Promise<TeamTask> => {
+      const id = requireString(args.id, 'id')
+      const expectedRevision = requireRevision(args.expectedRevision)
+      const task = await taskBoardStore.complete(id, expectedRevision)
+      // 员工动作：任务由 owner 员工执行完成（双记 owner 员工 + 发起真人）
+      auditLog({ actorKind: 'employee', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/complete', target: id, detailJson: JSON.stringify({ title: task.title, revision: task.revision }) })
+      return task
+    },
+    'employee/taskRemove': async (args): Promise<{ removed: boolean }> => {
+      const id = requireString(args.id, 'id')
+      const task = await taskBoardStore.get(id)
+      const removed = await taskBoardStore.remove(id)
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task?.teamId ?? null, action: 'task/remove', target: id, detailJson: JSON.stringify({ removed, title: task?.title ?? null }) })
+      return { removed }
+    },
+    // ---------- S16：任务执行进度/失败记录（CAS 保护；前端/执行方回写检查点） ----------
+    'employee/taskProgress': async (args): Promise<TeamTask> => {
+      const id = requireString(args.id, 'id')
+      const expectedRevision = requireRevision(args.expectedRevision)
+      const patch: { checkpoint?: TeamTaskCheckpoint | null; failed?: { reason: string } } = {}
+      if (args.checkpoint !== undefined && args.checkpoint !== null) {
+        const c = args.checkpoint as { note?: unknown; stage?: unknown; at?: unknown }
+        if (typeof c.note !== 'string' || c.note.trim() === '') throw new Error('checkpoint.note 不能为空')
+        if (typeof c.at !== 'number') throw new Error('checkpoint.at 必须为时间戳')
+        patch.checkpoint = {
+          note: c.note.trim(),
+          stage: typeof c.stage === 'string' && c.stage.trim() !== '' ? c.stage.trim() : undefined,
+          at: c.at,
+        }
+      } else if (args.checkpoint === null) {
+        patch.checkpoint = null // 显式清空检查点
+      }
+      if (args.failed !== undefined && args.failed !== null) {
+        const f = args.failed as { reason?: unknown }
+        if (typeof f.reason !== 'string' || f.reason.trim() === '') throw new Error('failed.reason 不能为空')
+        patch.failed = { reason: f.reason.trim() }
+      }
+      const task = await taskBoardStore.progress(id, expectedRevision, patch)
+      // 员工动作：执行方（owner 员工）回写进度/失败归因（双记 owner 员工 + 发起真人）
+      auditLog({ actorKind: 'employee', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/progress', target: id, detailJson: JSON.stringify({ checkpoint: patch.checkpoint?.stage ?? null, failed: patch.failed?.reason ?? null }) })
+      return task
+    },
+    // ---------- S18 团队聊天室 ----------
+    'employee/teamChatList': async (args): Promise<ChatMessage[]> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      let limit: number | undefined
+      if (args.limit !== undefined && args.limit !== null) {
+        if (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 200) {
+          throw new Error('limit 必须为 1–200 的整数')
+        }
+        limit = args.limit
+      }
+      return chatStore.listByTeam(teamId, {
+        before: args.before === null || args.before === undefined ? undefined : requireString(args.before, 'before'),
+        limit,
+      })
+    },
+    'employee/teamChatSend': async (args): Promise<ChatMessage> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      const content = requireString(args.content, 'content')
+      const senderKind = args.senderKind === 'employee' ? 'employee' : args.senderKind === 'human' ? 'human' : null
+      if (senderKind === null) throw new Error('senderKind 必须为 employee/human')
+      const senderId = requireString(args.senderId, 'senderId')
+      const senderName = args.senderName === null || args.senderName === undefined ? '' : requireString(args.senderName, 'senderName')
+      const msg = await chatStore.send({ teamId, senderKind, senderId, senderName, content })
+      // S26 聊天室协作任务（用户拍板规则）：
+      //   真人消息含 @员工名 → 定向指派：每个被@员工落板 1 任务（owner=被@）+ claim + 定向投喂
+      //   真人消息不含 @ → 投喂团队 Lead（kind='task-intent'，Lead 分析判定任务/讨论；回复 @ 则指派）
+      //   员工发言 → 只落库不触发分派（防循环）。防刷屏：仅投喂 ≤400 字消息。
+      if (senderKind === 'human' && content.length <= 400) {
+        const lead = await teamStore.get(teamId)
+        if (lead !== undefined) {
+          const roster: { name: string; id: string }[] = []
+          for (const member of lead.members) {
+            if (member.memberType !== 'employee' || member.employeeId === null) continue
+            const emp = await employeeStore.get(member.employeeId)
+            if (emp !== undefined) roster.push({ name: emp.name, id: emp.id })
+          }
+          const mentions = parseMentions(content, roster)
+          if (mentions.length > 0) {
+            // @ 定向：每个被@员工落板 1 任务（title=消息原文，保留点名上下文）+ claim（指派即认领）+ 定向投喂
+            for (const m of mentions) {
+              try {
+                const task = await taskBoardStore.create({ teamId, title: content, ownerId: m.employeeId })
+                const claimed = await taskBoardStore.claim(task.id, task.revision, m.employeeId)
+                const fromId = lead.leadEmployeeId ?? m.employeeId
+                await mailboxService.dispatchTask(m.employeeId, fromId, { id: claimed.id, title: claimed.title })
+                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/assign-chat', target: m.name, detailJson: JSON.stringify({ taskId: claimed.id, title: claimed.title, mention: m.name }) })
+              } catch {
+                // 单员工落板/投喂失败不阻断其余（消息已落 SQLite）
+              }
+            }
+          } else if (lead.leadEmployeeId !== null) {
+            // 无 @ → 投喂 Lead 分析（kind='task-intent'；失败不阻断发送）
+            try {
+              await mailboxService.notifyTaskIntent({ toLeadId: lead.leadEmployeeId, fromId: lead.leadEmployeeId, teamId, originalText: content, senderName })
+            } catch {
+              // 投喂失败不阻断聊天室发送（消息已落 SQLite）
+            }
+          }
+        }
+      }
+      // S22 审计：聊天室发言留痕（员工 = employeeId 双记；真人 = userId，employeeId 空）
+      auditLog({ actorKind: senderKind === 'employee' ? 'employee' : 'human', employeeId: senderKind === 'employee' ? senderId : null, userId: callerUserId(args), teamId, action: 'teamChat/send', target: senderName, detailJson: JSON.stringify({ chars: content.length }) })
+      return msg
+    },
+    // S18b 员工模型选择：空串 = 清空（未设置 → 装配用「模型与智能」默认模型）
+    'employee/setModel': async (args): Promise<EmployeeDetail> => {
+      const id = requireString(args.employeeId, 'employeeId')
+      const model = typeof args.model === 'string' ? args.model : ''
+      const updated = await employeeStore.setModel(id, model)
+      if (updated === undefined) throw new Error(`员工不存在: ${id}`)
+      return updated
+    },
+    // ---------- S15 TaskRouter：目标解析 → 子任务 DAG 创建 ----------
+    'employee/taskPlan': async (args): Promise<{ goal: string; created: TeamTask[]; planCount: number }> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      const goal = requireString(args.goal, 'goal')
+      const assignTo = args.assignTo === null || args.assignTo === undefined ? undefined : requireString(args.assignTo, 'assignTo')
+      const { tasks } = planGoalTasks(goal)
+      if (tasks.length === 0) throw new Error('目标未解析出任何子任务（检查分隔符）')
+      const created: TeamTask[] = []
+      let prevId: string | null = null
+      for (const item of tasks) {
+        // 串行 DAG：后一个任务 blockedBy 前一个（顺序即建议执行序）
+        const task = await taskBoardStore.create({
+          teamId,
+          title: item.title,
+          description: item.description ?? undefined,
+          ownerId: assignTo,
+          blockedBy: prevId !== null ? [prevId] : undefined,
+        })
+        created.push(task)
+        prevId = task.id
+      }
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/plan', target: goal, detailJson: JSON.stringify({ created: created.map((t) => t.id) }) })
+      return { goal, created, planCount: created.length }
+    },
+    // ---------- S15b：任务派发 → 员工会话（mailbox kind='task'；from 默认团队 Lead） ----------
+    'employee/taskDispatch': async (args): Promise<EmployeeMailboxSendResult> => {
+      const taskId = requireString(args.taskId, 'taskId')
+      const toEmployeeId = requireString(args.toEmployeeId, 'toEmployeeId')
+      const task = await taskBoardStore.get(taskId)
+      if (!task) throw new Error(`任务不存在: ${taskId}`)
+      let fromId = args.fromEmployeeId === null || args.fromEmployeeId === undefined ? null : requireString(args.fromEmployeeId, 'fromEmployeeId')
+      if (fromId === null) {
+        const team = await teamStore.get(task.teamId)
+        fromId = team?.leadEmployeeId ?? null
+        if (fromId === null) throw new Error('团队未设置 Lead，请显式指定派发发起方 fromEmployeeId')
+      }
+      const result = await mailboxService.dispatchTask(toEmployeeId, fromId, { id: task.id, title: task.title })
+      // 派发 = Lead/员工向目标员工投递任务（员工动作：发起方 fromId + 目标员工，双记发起真人）
+      auditLog({ actorKind: 'employee', employeeId: fromId, userId: callerUserId(args), teamId: task.teamId, action: 'task/dispatch', target: toEmployeeId, detailJson: JSON.stringify({ taskId: task.id, title: task.title, accepted: result.accepted }) })
+      return result
+    },
+    // F1 不实现写方法：员工创建/编辑（S23 构建器）挂载前调用即明确报错。
+    'employee/upsert': async (args): Promise<EmployeeDetail> => {
+      // S23 团队构建器：可视化配置 → upsert RPC；服务端二次校验（判定全在服务端）：
+      //   name 必填 / model 格式（provider:modelId）/ skill 引用硬拒（DAO）/ 名字永久不复用（DAO）。
+      const id = typeof args.id === 'string' && args.id.trim() !== '' ? args.id.trim() : undefined
+      const input: EmployeeInput = {
+        id,
+        name: requireString(args.name, 'name'),
+        role: args.role === null || args.role === undefined ? undefined : requireString(args.role, 'role'),
+        persona: args.persona === null || args.persona === undefined ? undefined : requireString(args.persona, 'persona'),
+        model: typeof args.model === 'string' ? args.model : undefined,
+        credentialScope: args.credentialScope === null || args.credentialScope === undefined ? undefined : requireString(args.credentialScope, 'credentialScope'),
+        sandboxMode: typeof args.sandboxMode === 'string' ? args.sandboxMode : undefined,
+        memoryScope: args.memoryScope === null || args.memoryScope === undefined ? undefined : requireString(args.memoryScope, 'memoryScope'),
+        contextMode: typeof args.contextMode === 'string' ? args.contextMode : undefined,
+        status: args.status === 'active' || args.status === 'disabled' ? args.status : undefined,
+        skills: requireStringArray(args.skills, 'skills'),
+        capabilityAllowlist: requireStringArray(args.capabilityAllowlist, 'capabilityAllowlist'),
+      }
+      if (input.model !== undefined && input.model !== '') {
+        // 模型格式服务端二次校验（对齐 S18b setModel 的 MODEL_REF_RE）
+        if (!/^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$/.test(input.model)) {
+          throw new Error('model 必须为 <provider>:<modelId> 格式（空串 = 未设置）')
+        }
+      }
+      return employeeStore.upsert(input)
+    },
+    'employee/remove': async (args): Promise<{ removed: boolean }> => {
+      const id = requireString(args.id, 'id')
+      // S23：删除员工（DAO 级联删 skill/capability/成员行；lead 引用 SET NULL；名字登记永久不复用）。
+      return { removed: await employeeStore.remove(id) }
+    },
+    // ---------- S19 会议室 ----------
+    'employee/meetingCreate': async (args): Promise<Meeting> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      const title = requireString(args.title, 'title')
+      const agenda = requireString(args.agenda, 'agenda')
+      const policyRaw = args.meetingPolicy === null || args.meetingPolicy === undefined ? undefined : args.meetingPolicy
+      let meetingPolicy: MeetingPolicy | undefined
+      if (policyRaw !== undefined) {
+        const p = policyRaw as Record<string, unknown>
+        if (p.maxRounds !== undefined && (typeof p.maxRounds !== 'number' || !Number.isInteger(p.maxRounds) || p.maxRounds < 1)) {
+          throw new Error('meetingPolicy.maxRounds 必须为 ≥1 的整数')
+        }
+        if (p.minAgree !== undefined && (typeof p.minAgree !== 'number' || !Number.isInteger(p.minAgree) || p.minAgree < 1)) {
+          throw new Error('meetingPolicy.minAgree 必须为 ≥1 的整数')
+        }
+        meetingPolicy = {
+          maxRounds: p.maxRounds as number | undefined,
+          minAgree: p.minAgree as number | undefined,
+          allowVote: p.allowVote === true,
+        }
+      }
+      const meeting = await meetingStore.create({ teamId, title, agenda, meetingPolicy })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'meeting/create', target: title, detailJson: JSON.stringify({ meetingId: meeting.id, allowVote: meeting.meetingPolicy.allowVote }) })
+      return meeting
+    },
+    'employee/meetingGet': async (args): Promise<{ meeting: Meeting; transcript: MeetingTranscript[] }> => {
+      const meetingId = requireString(args.meetingId, 'meetingId')
+      const got = await meetingStore.get(meetingId)
+      if (!got) throw new Error(`会议不存在: ${meetingId}`)
+      return got
+    },
+    'employee/meetingListByTeam': async (args): Promise<Meeting[]> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      return meetingStore.listByTeam(teamId)
+    },
+    'employee/meetingRespond': async (args): Promise<MeetingTranscript> => {
+      const meetingId = requireString(args.meetingId, 'meetingId')
+      const content = requireString(args.content, 'content')
+      const speakerKind = args.speakerKind === 'employee' ? 'employee' : args.speakerKind === 'human' ? 'human' : null
+      if (speakerKind === null) throw new Error('speakerKind 必须为 employee/human')
+      const speakerId = requireString(args.speakerId, 'speakerId')
+      const speakerName = args.speakerName === null || args.speakerName === undefined ? '' : requireString(args.speakerName, 'speakerName')
+      const row = await meetingStore.respond({
+        meetingId,
+        speakerKind,
+        speakerId,
+        speakerName,
+        content,
+      })
+      auditLog({ actorKind: speakerKind === 'employee' ? 'employee' : 'human', employeeId: speakerKind === 'employee' ? speakerId : null, userId: callerUserId(args), action: 'meeting/respond', target: meetingId, detailJson: JSON.stringify({ speaker: speakerName, chars: content.length }) })
+      return row
+    },
+    // S19 轮次推进 + 向团队 active 员工成员投喂会议提醒（mailbox kind='notice'，from=团队 Lead）。
+    'employee/meetingRound': async (args): Promise<{ meeting: Meeting; notified: number }> => {
+      const meetingId = requireString(args.meetingId, 'meetingId')
+      const got = await meetingStore.get(meetingId)
+      if (!got) throw new Error(`会议不存在: ${meetingId}`)
+      const meeting = await meetingStore.advanceRound(meetingId)
+      const team = await teamStore.get(got.meeting.teamId)
+      if (!team) throw new Error(`会议所属团队不存在: ${got.meeting.teamId}`)
+      const fromId = team.leadEmployeeId
+      if (fromId === null) throw new Error('团队未设置 Lead，无法投喂会议提醒')
+      let notified = 0
+      for (const member of team.members) {
+        if (member.memberType !== 'employee') continue
+        const toId = member.employeeId
+        if (toId === null) continue
+        const result = await mailboxService.notifyMeeting(toId, fromId, {
+          id: got.meeting.id,
+          title: got.meeting.title,
+          agenda: got.meeting.agenda,
+          round: meeting.round,
+        })
+        if (result.accepted) notified += 1
+      }
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: got.meeting.teamId, action: 'meeting/round', target: meetingId, detailJson: JSON.stringify({ round: meeting.round, notified }) })
+      return { meeting, notified }
+    },
+    'employee/meetingClose': async (args): Promise<Meeting> => {
+      const meetingId = requireString(args.meetingId, 'meetingId')
+      let summary: MeetingSummary | null | undefined
+      if (args.summary !== undefined && args.summary !== null) {
+        const s = args.summary as Record<string, unknown>
+        if (typeof s.agenda !== 'string') throw new Error('summary.agenda 必须为字符串')
+        summary = {
+          agenda: s.agenda,
+          conclusion: typeof s.conclusion === 'string' ? s.conclusion : null,
+          actionItems: Array.isArray(s.actionItems)
+            ? s.actionItems
+                .filter((a): a is { owner?: unknown; task?: unknown } => typeof a === 'object' && a !== null)
+                .map((a) => ({ owner: typeof a.owner === 'string' ? a.owner : null, task: String(a.task ?? '') }))
+            : [],
+        }
+      }
+      const meeting = await meetingStore.close(meetingId, summary)
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'meeting/close', target: meetingId, detailJson: JSON.stringify({ title: meeting.title, hasSummary: summary !== undefined && summary !== null }) })
+      return meeting
+    },
+    // ---------- S21 真人参与四入口 ----------
+    'employee/interrupt': async (args): Promise<EmployeeChatOpenResult> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const result = await sessionService.interrupt(employeeId)
+      auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), action: 'interrupt', target: result.sessionId })
+      return result
+    },
+    'employee/resume': async (args): Promise<EmployeeChatOpenResult | null> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const out = await sessionService.resume(employeeId)
+      if (out !== undefined && out !== null) {
+        auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), action: 'resume', target: out.sessionId })
+        return out
+      }
+      return null
+    },
+    'employee/interruptState': async (args): Promise<{ employeeId: string; interrupted: boolean; interruptedAt: number | null } | null> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const out = await sessionService.interruptState(employeeId)
+      return out ?? null
+    },
+    'employee/meetingVote': async (args): Promise<MeetingTranscript> => {
+      const meetingId = requireString(args.meetingId, 'meetingId')
+      const speakerKind = args.speakerKind === 'employee' ? 'employee' : args.speakerKind === 'human' ? 'human' : null
+      if (speakerKind === null) throw new Error('speakerKind 必须为 employee/human')
+      const vote = args.vote === 'agree' ? 'agree' : args.vote === 'disagree' ? 'disagree' : args.vote === 'abstain' ? 'abstain' : null
+      if (vote === null) throw new Error('vote 必须为 agree/disagree/abstain')
+      const speakerId = requireString(args.speakerId, 'speakerId')
+      const speakerName = args.speakerName === null || args.speakerName === undefined ? '' : requireString(args.speakerName, 'speakerName')
+      const row = await meetingStore.vote({
+        meetingId,
+        speakerKind,
+        speakerId,
+        speakerName,
+        vote,
+      })
+      auditLog({ actorKind: speakerKind === 'employee' ? 'employee' : 'human', employeeId: speakerKind === 'employee' ? speakerId : null, userId: callerUserId(args), action: 'meeting/vote', target: meetingId, detailJson: JSON.stringify({ vote, speaker: speakerName }) })
+      return row
+    },
+    'employee/approvalPending': async (): Promise<readonly ApprovalAskView[]> => {
+      return listPendingApprovals()
+    },
+    'employee/approvalRespond': async (args): Promise<{ consumed: boolean; outcome: ApprovalOutcome | null }> => {
+      const id = requireString(args.id, 'id')
+      const allow = args.allow === true
+      const consumed = respondApproval(id, allow)
+      if (consumed) {
+        auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'approval/respond', target: id, detailJson: JSON.stringify({ allow, outcome: allow ? 'allowed-once' : 'rejected' }) })
+      }
+      return { consumed, outcome: consumed ? (allow ? 'allowed-once' : 'rejected') : null }
+    },
+    // ---------- S22 审计查询（S24 审计报表复用；employeeId/userId 双记维度可过滤） ----------
+    'employee/auditList': async (args): Promise<AuditRecord[]> => {
+      const filter: { employeeId?: string; userId?: string; teamId?: string; action?: string; limit?: number; before?: number } = {}
+      if (typeof args.employeeId === 'string' && args.employeeId.trim() !== '') filter.employeeId = args.employeeId.trim()
+      if (typeof args.userId === 'string' && args.userId.trim() !== '') filter.userId = args.userId.trim()
+      if (typeof args.teamId === 'string' && args.teamId.trim() !== '') filter.teamId = args.teamId.trim()
+      if (typeof args.action === 'string' && args.action.trim() !== '') filter.action = args.action.trim()
+      if (args.limit !== undefined && args.limit !== null) {
+        if (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 200) {
+          throw new Error('limit 必须为 1–200 的整数')
+        }
+        filter.limit = args.limit
+      }
+      if (args.before !== undefined && args.before !== null) {
+        if (typeof args.before !== 'number') throw new Error('before 必须为时间戳')
+        filter.before = args.before
+      }
+      return auditStore.list(filter)
+    },
+    // ---------- S25 IM 桥接绑定管理（外部会话键 ↔ 员工/团队；无桥接 DAO → 明确报错） ----------
+    'employee/imBindings': async (): Promise<ImBindingWire[]> => {
+      if (imBridgeStore === undefined) throw new Error('IM 桥接未装配（dasep-im 模块未启用）')
+      return imBridgeStore.listBindings()
+    },
+    'employee/imBind': async (args): Promise<ImBindingWire> => {
+      if (imBridgeStore === undefined) throw new Error('IM 桥接未装配（dasep-im 模块未启用）')
+      const channel = requireString(args.channel, 'channel') as ImChannelId
+      if (channel !== 'wechat' && channel !== 'qq') throw new Error('channel 必须为 wechat 或 qq')
+      const externalKey = requireString(args.externalKey, 'externalKey')
+      const targetKind = requireString(args.targetKind, 'targetKind') as ImBindingTargetKind
+      if (targetKind !== 'employee' && targetKind !== 'team') throw new Error('targetKind 必须为 employee 或 team')
+      const targetId = requireString(args.targetId, 'targetId')
+      const chatType = args.chatType === 'group' ? 'group' : 'dm'
+      // 目标存在性校验：员工/团队必须真实存在（防绑定悬空目标）。
+      if (targetKind === 'employee') {
+        const emp = await employeeStore.get(targetId)
+        if (emp === undefined) throw new Error(`绑定目标员工不存在：${targetId}`)
+      } else {
+        const team = await teamStore.get(targetId)
+        if (team === undefined) throw new Error(`绑定目标团队不存在：${targetId}`)
+      }
+      const wire = await imBridgeStore.upsertBinding({
+        channel,
+        externalKey,
+        chatType,
+        targetKind,
+        targetId,
+        userId: callerUserId(args),
+      })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'im/bind', target: `${channel}:${externalKey}→${targetKind}:${targetId}`, detailJson: JSON.stringify({}) })
+      return wire
+    },
+    'employee/imUnbind': async (args): Promise<{ removed: boolean }> => {
+      if (imBridgeStore === undefined) throw new Error('IM 桥接未装配（dasep-im 模块未启用）')
+      const id = requireString(args.id, 'id')
+      const removed = await imBridgeStore.removeBinding(id)
+      if (removed) {
+        auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'im/unbind', target: id, detailJson: JSON.stringify({}) })
+      }
+      return { removed }
+    },
+  }
+}

@@ -74,3 +74,12 @@ export * from './automation/index.ts'
 
 // ---------- 知识库领域契约：KnowledgeItem/Group/Space 类型（前后端共用，杜绝重复定义）----------
 export * from './knowledge/index.ts'
+
+// ---------- 数字员工/团队领域契约与能力纯函数（契约层，无实现；DAO 在 dasep-storage）----------
+export * from './digital-employee/index.ts'
+
+// ---------- IM 通道（微信 / QQ）跨前后端共用契约：通道无关传输契约（无实现）----------
+export * from './im/index.ts'
+
+// ---------- 插件安装 spec 归一化（S28）：命令文本 → DSH spec 的纯提取函数（无实现）----------
+export * from './plugins/index.ts'

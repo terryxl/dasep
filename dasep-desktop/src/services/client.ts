@@ -30,7 +30,7 @@ import { createDshRpc, type DshRpcCaller } from './rpc.ts'
 // 运行时值（channel/方法名常量）+ 类型同走裸包名 `dasep-common`：常量是纯浏览器安全文件
 // （经 vite alias 的 dist/ui 浏览器入口解析，不会把 common 顶层 index 链拖进 bundle）；
 // 类型 type-only 编译期擦除。
-import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest, type PromptRecord, type SkillRecord, type ConnectorProfile, type ConnectorInstance, type ConnectorInstanceConfig } from '@dasep-ai/common'
+import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest, type PromptRecord, type SkillRecord, type ConnectorProfile, type ConnectorInstance, type ConnectorInstanceConfig, type PluginBundleInfo, type PluginInfo, type PluginRegistries, type PluginSpecInspection, type PluginInstallOutcome, type PluginChangeResult, type PluginInstallCancellation } from '@dasep-ai/common'
 // 桌面版本地方法契约（src 内，vite 解析根内；含运行时常量，见文件头说明）。
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from './stat-local-file.ts'
 /* ── 模块 channel 常量（第二步业务审批架构迁移）─────────────────────────────
@@ -239,6 +239,9 @@ const DASEP_SKILLS_CHANNEL = 'dasep-skills'
  */
 const DASEP_PROMPTS_CHANNEL = 'dasep-prompts'
 const DASEP_CONNECTORS_CHANNEL = 'dasep-connectors'
+/** dasep-plugins 桥（插件管理，/api/dasep-plugins/*）：透传 DSH pluginManager ——
+ * 安装/加载/启停/卸载全走 DSH 闭环，见 host/dasep-plugins.ts。 */
+const DASEP_PLUGINS_CHANNEL = 'dasep-plugins'
 /** 技能安装结果（dasep-skills/install 成功负载）。 */
 export interface InstallSkillResult {
   skill: SkillRecord
@@ -401,6 +404,28 @@ export interface DshClient {
    * enabled 实例同步写入 cordis.patch.yml（HMR 生效）。
    */
   updateConnectorInstance(input: { serverName: string; name: string; transport: string; config: ConnectorInstanceConfig }): Promise<ConnectorInstance>
+  /**
+   * 插件管理（dasep-plugins 桥，DSH pluginManager 透传 —— 安装/加载/启停/卸载全走 DSH 闭环）。
+   * 数据源见 host/dasep-plugins.ts；类型见 @dasep-ai/common 的 plugin-manager.types。
+   */
+  /** 列出 profile 已安装 / 安装包自带的 bundle（插件 tab 卡片数据源）。 */
+  listPluginBundles(): Promise<PluginBundleInfo[]>
+  /** 列出运行 profile 的插件条目（行粒度，含只读原因）。 */
+  listPlugins(): Promise<PluginInfo[]>
+  /** 可问询的 registry 列表（安装源探测）。 */
+  pluginRegistries(): Promise<PluginRegistries>
+  /** 安装前检查 spec 指向什么（名称/版本/是否 bundle）。 */
+  inspectPlugin(spec: string): Promise<PluginSpecInspection>
+  /** 安装插件（installBundle 已 await 到 settle；返回 requestId 供取消 + 完整日志）。 */
+  installPlugin(spec: string, options?: { enabled?: boolean; registry?: string | null }): Promise<PluginInstallOutcome>
+  /** 启用 / 停用一个 bundle（manifest 选中切换，HMR 生效）。 */
+  setPluginBundleEnabled(name: string, enabled: boolean): Promise<PluginChangeResult>
+  /** 启用 / 停用一个插件条目（entryId）。 */
+  setPluginEnabled(id: string, enabled: boolean): Promise<PluginChangeResult>
+  /** 卸载一个 bundle（移除依赖 + 摘除选中）。 */
+  removePluginBundle(name: string): Promise<PluginChangeResult>
+  /** 取消进行中的安装（too-late = 已在应用阶段）。 */
+  cancelPluginInstall(requestId: string): Promise<PluginInstallCancellation>
   /**
    * 把宿主机上一个路径交给本机「文件管理器/默认应用」处理（`session/openWorkspacePath`）。   * `action: 'reveal'` 在文件管理器中显示该路径（打开所在文件夹）。
    * @param path - 宿主文件系统绝对路径。
@@ -854,6 +879,19 @@ export function createDshClient(
       caller.call<{ ok: boolean; message: string }>(`${DASEP_CONNECTORS_CHANNEL}/test`, { args: { ...input } }),
     updateConnectorInstance: (input) =>
       caller.call<ConnectorInstance>(`${DASEP_CONNECTORS_CHANNEL}/update`, { args: { ...input } }),
+    // 插件管理（dasep-plugins 桥 → DSH pluginManager 透传）
+    listPluginBundles: () => caller.call<PluginBundleInfo[]>(`${DASEP_PLUGINS_CHANNEL}/listBundles`, { args: {} }),
+    listPlugins: () => caller.call<PluginInfo[]>(`${DASEP_PLUGINS_CHANNEL}/listPlugins`, { args: {} }),
+    pluginRegistries: () => caller.call<PluginRegistries>(`${DASEP_PLUGINS_CHANNEL}/registries`, { args: {} }),
+    inspectPlugin: (spec) => caller.call<PluginSpecInspection>(`${DASEP_PLUGINS_CHANNEL}/inspect`, { args: { spec } }),
+    installPlugin: (spec, options) =>
+      caller.call<PluginInstallOutcome>(`${DASEP_PLUGINS_CHANNEL}/install`, {
+        args: { spec, ...(options?.enabled === undefined ? {} : { enabled: options.enabled }), ...(options?.registry === undefined || options.registry === null ? {} : { registry: options.registry }) },
+      }),
+    setPluginBundleEnabled: (name, enabled) => caller.call<PluginChangeResult>(`${DASEP_PLUGINS_CHANNEL}/setBundleEnabled`, { args: { name, enabled } }),
+    setPluginEnabled: (id, enabled) => caller.call<PluginChangeResult>(`${DASEP_PLUGINS_CHANNEL}/setPluginEnabled`, { args: { id, enabled } }),
+    removePluginBundle: (name) => caller.call<PluginChangeResult>(`${DASEP_PLUGINS_CHANNEL}/remove`, { args: { name } }),
+    cancelPluginInstall: (requestId) => caller.call<PluginInstallCancellation>(`${DASEP_PLUGINS_CHANNEL}/cancelInstall`, { args: { requestId } }),
     // 桌面路径动作：形参名对齐 @Remote 签名 openWorkspacePath(request, signal)，signal 省略由 gateway 补默认。
     openWorkspacePath: (path, action) =>
       caller.call<SessionOpenWorkspacePathValue>(`${CHANNEL}/openWorkspacePath`, {

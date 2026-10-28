@@ -32,6 +32,8 @@ export default function Layout({
   onOpenNewSession: () => void;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // 顶栏面板按钮：折叠/展开左侧栏（桌面 ≥1080px 的 .sidebar）。
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   // 全局 Esc：关闭抽屉
   useEffect(() => {
@@ -52,10 +54,12 @@ export default function Layout({
         moduleNav={moduleNav}
         currentSessionId={currentSessionId}
         onOpenNewSession={onOpenNewSession}
+        collapsed={sidebarCollapsed}
       />
       <div className={shell.main}>
         <Topbar
           onMenu={() => setDrawerOpen(true)}
+          onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
           onOpenSettings={onOpenSettings}
           businessNav={businessNav}
           onOpenChat={onOpenChat}

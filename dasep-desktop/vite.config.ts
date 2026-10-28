@@ -222,7 +222,10 @@ function dshApiProxy(): Plugin {
     name: "dasep:dsh-api-proxy",
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        if (!req.url || !req.url.startsWith("/api/")) return next();
+        // /api/* = DSH RPC 与壳桥；/qqbot/* = 官方 dsh-qqbot 插件挂在 DSH webserver 上的
+        // 扫码绑定路由（插件自带，本壳只是透传）。生产态页面就挂在 18818 上、同源直连；
+        // 仅 dev（页面在 Vite 1420）需要这条代理，否则 /qqbot 会被 Vite SPA 兜底成 index.html。
+        if (!req.url || (!req.url.startsWith("/api/") && !req.url.startsWith("/qqbot/"))) return next();
         // 等就绪（并发安全）：所有首屏并发请求都排在同一次交换之后，不会有人空手转发。
         // 失败不立刻 502：ensureReadyWaiting 会带退避继续等（见上），后端起来后这批请求自然成功。
         const origin = await ensureReadyWaiting();

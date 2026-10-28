@@ -51,7 +51,7 @@
 
 | 字段 | 含义 | 在 dasep 的落点 |
 |---|---|---|
-| `id` / `name` | 员工唯一标识 / 展示名（**永久不可复用**，仿 agent-team roster） | 配置主键 |
+| `id` / `name` | 员工 UUID 主键（**系统生成，不可改**） / 展示名（**永久不可复用**，仿 agent-team roster；name 是业务唯一键） | 配置主键（UUID） |
 | `role` | 角色描述（市场/文案/研发…） | `system-prompt/assemble` 注入 |
 | `persona` / `systemPrompt` | 角色提示词（可模板） | 同上，DSH 侧瀑布注入 |
 | `model` | 使用的模型 | `llm-pi-ai` provider / `dasep-models` |
@@ -118,8 +118,8 @@
 |---|---|---|
 | 员工 = 可继续子代理 | DSH continuable subagent（持久化子 Session + 冷恢复 + 激活准入） | `vendor/deepseek-harness/docs/subsystems/subagent.zh.md` |
 | **团队运行时（roster/mailbox/task board）** | **能力插件 `dasep-team`**（`dasep-plugins/execution-collaboration/`）：照抄 DSH `experimental/agent-team` 语义自建（不 import） | `dasep-plugins/execution-collaboration/dasep-team/` + `vendor/.../packages/experimental/agent-team/`（只读参考） |
-| 角色/人设注入 | `system-prompt/assemble` 瀑布（DSH 侧发射） | `dasep-desktop/host/dasep-prompt.ts` |
-| 能力白名单（隐藏非白名单工具） | `ctx.tools.restrict({deny})` + `guard` 兜底，agent scope | `dasep-skill-guard/src/sections/tool-hiding.ts`、`guards.ts` |
+| 角色/人设注入 | `system-prompt/assemble` 瀑布（DSH 侧发射，prepend 挂插件自身 ctx） | `dasep-desktop/host/dasep-employee-assembly.ts`（S7 落地；persona 段追加 `assembly.sections`） |
+| 能力白名单（隐藏非白名单工具） | `ctx.tools.restrict({deny})`（裸函数调用）+ assemble 补刀 wire tools + pre-execute 兜底，agent scope | `dasep-employee-assembly.ts`（S7）+ `dasep-common/src/digital-employee/capabilities.ts`（`employeeDenyTools`） |
 | 密钥/身份隔离 | DSH `credentials`（key 只能在 DSH 内注入） | `dasep-model-router` |
 | 沙箱/权限档 | 三档 `sandboxMode`，confining 后端 | `config/permission-matrix.json` |
 | 员工委派/员工间消息 | `tool-subagent`（委派）+ mailbox 转发（**兄弟间须经 mailbox，不能直接用 subagent `send_message`**，见 §8 · 3） | `dsh-tool-subagent-control`、agent-team mailbox |
@@ -131,7 +131,7 @@
 | **功能模块插件（编排 + UI 主体）** | `dasep-modules/dasep-employee/`：团队构建器 / 聊天室会议室 / 任务板 UI + backend（TeamRegistry 装配、TaskRouter、MeetingRoom） | `dasep-modules/dasep-employee/`（照 `dasep-automation` 形态） |
 | **共享 UI 组件** | `dasep-component/src/`：聊天室等跨模块组件与 hooks | `dasep-component/` |
 | 共享类型/加载器/纯函数 | `dasep-common/src/digital-employee/`（能力插件与模块 backend 共同消费；判定方向不得反转） | `dasep-common/src/digital-employee/` |
-| 配置真源 | 仿 `permission-matrix.json`：仓库 `config/` → 运行期 `~/.dasep/config/`（**JSON**，用户地盘用 `seedOnce`） | `dev-all` 的 `ensureRuntimeConfig()` |
+| 配置真源 | 员工/团队实例落 **SQLite**：应用业务库 `~/.dasep/storage/dasep.db`（`getDbRoot()`，与 `dasep_skill`/`dasep_automation` 同文件；`dasep_` 前缀表，复用 `IAppDb`）；无预置数据 | `dasep-storage` 的 `IAppDb`（仿 `dasep-meta`） |
 
 > ⚠️ **模块化不变量**（`module-plugin-spec.zh.md` §1）：功能模块插件**不得实现任何原子业务决策**
 > （授权/审核/护栏/额度/记忆各有唯一 owner），只编排能力插件与页面——mailbox 投递语义、任务板 CAS、
@@ -236,7 +236,7 @@
 ┌────────────────────────────────▼──────────────────────────┐   ┌──────────────────────────────────────────────┐
 │  dasep-common/src/digital-employee（共享层，被能力插件与    │   │  真人入口（非 agent）：① 下达/发言 ② 审批     │
 │   模块 backend 共同消费）                                  │   │  ③ 投票 ④ 叫停（interrupt）                 │
-│   types · loadDigitalEmployees · intersectCapabilities     │   │  审计双记：employeeId + 发起人 userId        │
+│   types · intersectCapabilities（纯函数；读库/事务归 DAO）  │   │  审计双记：employeeId + 发起人 userId        │
 │  （另：dasep-component/src/components/team-chat 等共享 UI）│   └──────────────────────────────────────────────┘
 └────────────────────────────────────────────────────────────┘
 ```
@@ -272,63 +272,90 @@
 
 ---
 
-## 4. 配置格式草案（config/digital-employees.json）
+## 4. 数据库模型（员工 / 团队，SQLite 多表关联）
 
-真源走 `config/` → 运行期 `~/.dasep/config/`（仿 `permission-matrix.json` 的播种/合并与 mtime 缓存）；
-P5 产品化时可迁到 dasep 元数据存储（团队构建器 UI 直接管理，配置仍是投影）。
+**存储定位**：员工/团队是**有状态的实体**（状态、任务数、成员关系、多对多 skill/能力），
+落 **SQLite**——应用业务库 `~/.dasep/storage/dasep.db`（`getDbRoot()`，与 `dasep_skill`/
+`dasep_automation` 同文件；**不是** DSH 的 `~/.dasep/dsh/storages/sqlite/main.db`，会话库保持
+DSH 权威），复用 `dasep-storage` 的 `IAppDb` 持久连接（仿 `dasep-meta` 的
+`dasep_session_meta`/`dasep_message_meta`），表名 `dasep_` 前缀避开 DSH 的 `units`/`u_*`。
+**无预置数据**：幂等建表（仿 `ensureMetaSchema`），建表不插任何行，
+客户从 0 创建；测试员工经 dev-only diff-insert 注入（见 S3）。
 
-> **选 JSON 而非 YAML**：仓库 config 现有约定全是 JSON（`permission-matrix.json` / `tool-intent.json`），
-> 零新依赖；团队构建器 UI 生成/回写无需 YAML 序列化器；能力硬拒、mtime 缓存逻辑可与 `loadPermissionMatrix` 完全同构。
+> 权限策略（`permission-matrix.json` 等）仍是 JSON 不动——员工**能力交集**是查库结果 × 权限策略在册工具求交集，
+> 与"存储在哪里"解耦；`dasep-common/src/digital-employee/` 的纯函数保持与文件/库无关。
 
-```json
-{
-  "version": 1,
-  "employees": [
-    {
-      "id": "offline_promoter",
-      "name": "线下推广专员",
-      "role": "负责线下活动落地、地推物料、门店对接",
-      "persona": "你是市场团队里的线下推广专员，擅长把线上方案翻译成可落地的线下动作……",
-      "model": "deepseek-official",
-      "credentialScope": "marketing-creds",
-      "sandboxMode": "workspace-write",
-      "capabilityAllowlist": ["write", "edit", "read", "webFetch", "tool-subagent"],
-      "memoryScope": "team-marketing",
-      "contextMode": "fresh"
-    },
-    {
-      "id": "online_promoter",
-      "name": "互联网推广专员",
-      "role": "负责投放、内容分发、社媒运营",
-      "persona": "你是市场团队里的互联网推广专员，精通信息流投放与内容裂变……",
-      "model": "deepseek-account",
-      "credentialScope": "marketing-creds",
-      "sandboxMode": "workspace-write",
-      "capabilityAllowlist": ["write", "edit", "read", "webFetch", "webSearch", "tool-subagent"],
-      "memoryScope": "team-marketing",
-      "contextMode": "fresh"
-    }
-  ],
-  "teams": [
-    {
-      "id": "marketing_team",
-      "name": "市场团队",
-      "lead": "offline_promoter",
-      "members": [
-        { "employee": "offline_promoter", "teamRole": "线下推广" },
-        { "employee": "online_promoter", "teamRole": "互联网推广" }
-      ],
-      "humans": [
-        { "userId": "u_liu_market", "teamRole": "市场负责人" }
-      ],
-      "routingPolicy": { "strategy": "capability-match" },
-      "meetingPolicy": { "maxRounds": 3, "consensus": "majority", "allowVote": true },
-      "quota": { "maxConcurrentTasks": 2, "dailyTokenBudget": 1000000 },
-      "sandboxMode": "workspace-write",
-      "credentialScope": "marketing-creds"
-    }
-  ]
-}
+**Schema 的角色（辅助创建，而非预置数据）**：员工"长什么样"由共享层
+`dasep-common/src/digital-employee/types.ts`（TS 类型 + 校验规则）+ 前端表单配置定义，
+**驱动新建向导 5 步**（字段渲染、校验、枚举、必填），向导产物经 `employee/upsert` 事务写入。
+
+**表结构（`dasep-storage/src/db/digital-employee-schema.ts`）**：
+
+```sql
+CREATE TABLE IF NOT EXISTS dasep_employee (
+    id                TEXT    NOT NULL,           -- UUID 主键（系统生成，不可改）；外键全经 UUID 关联
+    name              TEXT    NOT NULL,           -- 展示名 / 业务唯一键（永久不复用）
+    role              TEXT,
+    persona           TEXT,
+    model             TEXT    NOT NULL DEFAULT 'deepseek-official',
+    credential_scope  TEXT,                       -- 引用凭据 scope（最小权限）
+    sandbox_mode      TEXT    NOT NULL DEFAULT 'workspace-write',
+    memory_scope      TEXT,
+    context_mode      TEXT    NOT NULL DEFAULT 'fresh',
+    status            TEXT    NOT NULL DEFAULT 'active',  -- active / disabled
+    created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS dasep_employee_skill (      -- 员工 ↔ skill 市场已安装 skill（多对多）
+    employee_id  TEXT NOT NULL REFERENCES dasep_employee(id) ON DELETE CASCADE,
+    skill_id     TEXT NOT NULL,                       -- 引用 skill 市场 registry；加载期引用硬拒
+    PRIMARY KEY (employee_id, skill_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS dasep_employee_capability ( -- 员工 ↔ 工具白名单（多对多）
+    employee_id  TEXT NOT NULL REFERENCES dasep_employee(id) ON DELETE CASCADE,
+    tool_name    TEXT NOT NULL,
+    PRIMARY KEY (employee_id, tool_name)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS dasep_team (
+    id               TEXT NOT NULL,
+    name             TEXT NOT NULL,
+    lead_employee_id TEXT REFERENCES dasep_employee(id) ON DELETE SET NULL,
+    routing_policy   TEXT NOT NULL DEFAULT '{}',      -- JSON
+    meeting_policy   TEXT NOT NULL DEFAULT '{}',      -- JSON
+    quota            TEXT NOT NULL DEFAULT '{}',      -- JSON
+    sandbox_mode     TEXT,                            -- 团队默认档（只收窄）
+    credential_scope TEXT,
+    created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS dasep_team_member (        -- 统一成员表：员工 或 真人（多态）
+    team_id     TEXT NOT NULL REFERENCES dasep_team(id) ON DELETE CASCADE,
+    member_type TEXT NOT NULL CHECK (member_type IN ('employee','human')),
+    employee_id TEXT REFERENCES dasep_employee(id) ON DELETE CASCADE,
+    user_id     TEXT,                                 -- 真人 → dasep 通讯录 userId
+    team_role   TEXT,                                 -- 团队内角色名（线下推广/市场负责人…）
+    CHECK ((member_type = 'employee' AND employee_id IS NOT NULL AND user_id IS NULL)
+        OR (member_type = 'human'    AND user_id     IS NOT NULL AND employee_id IS NULL)),
+    UNIQUE (team_id, member_type, employee_id, user_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_emp_skill   ON dasep_employee_skill (skill_id);
+CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, member_type);
+```
+
+**多表关联（客户诉求：后期可扩展）**：员工带 skill/能力/团队关系全部 JOIN 可得——
+`dasep_employee` ⋈ `dasep_employee_skill` ⋈ `dasep_employee_capability` ⋈ `dasep_team_member` ⋈ `dasep_team`；
+运行态（S11 mailbox、S13 任务板、S22 审计）后续表直接挂 `employee_id` / `team_id` 外键，同库不另开。
+
+**写入路径**：UI/RPC → DAO（`EmployeeStore` / `TeamStore`，仿 `MetaStore`，只经 `IAppDb`）→ SQLite；
+向导提交一个**事务**写员工 + skill + capability（或建团队 + 成员）。加载侧：Store 查询 + 进程内缓存（写后失效），
+能力硬拒/交集仍由纯函数判定（`intersectCapabilities` × 权限策略在册），与存储无关。
 ```
 
 ---
@@ -337,8 +364,8 @@ P5 产品化时可迁到 dasep 元数据存储（团队构建器 UI 直接管理
 
 ### 5.1 创建员工 / 团队
 1. 用户在「团队构建器」UI 填角色/能力/真人成员（前端只收集，不判定权限）。
-2. 提交 → host RPC `digital-employee/upsert` → 写入 `config/digital-employees.json` 运行期副本。
-3. Orchestrator 的 `TeamRegistry` 热加载（mtime 缓存，仿 `loadPermissionMatrix`）。
+2. 提交 → host RPC `digital-employee/upsert` → **事务写入 SQLite**（`dasep_employee` + skill/capability 关联表）。
+3. Orchestrator 的 `TeamRegistry` 从 `EmployeeStore`/`TeamStore` 读库（进程内缓存，写后失效）。
 4. **服务端二次校验**：能力白名单必须与 `permission-matrix` 在册工具名求交集（`hiddenToolNames` 逻辑），
    越权能力直接回落硬拒（绝不放开）；真人成员须在 dasep 通讯录/账号体系内解析为 `userId`。
 
@@ -454,9 +481,9 @@ P5 产品化时可迁到 dasep 元数据存储（团队构建器 UI 直接管理
 
 | 阶段 | 范围 | 落点（复用 / 新增） | 验收 |
 |---|---|---|---|
-| **P0 配置与加载** | `config/digital-employees.json`（**JSON**，非 yml）schema + 共享加载器（mtime 缓存、坏文件降级、引用硬拒）+ 模块骨架 | 新增 `config/digital-employees.json`、`dasep-common/src/digital-employee/`、`dasep-modules/dasep-employee/`（manifest + backend 只读 RPC + 只读列表页）；`dev-all` `seedOnce` | 改文件即生效；坏文件降级；团队引用不存在员工被拒；emp.employees 页可见列表 |
-| **P1 单员工执行面** | 员工 = DSH **可继续子代理**：`assemble` 注入角色 + `restrict`/`guard` 注入能力白名单（`intersectCapabilities` ∩ 可见集）+ 冷恢复验证 | 复用 `dasep-prompt.ts`、`tool-hiding.ts`、subagent；`dasep-employee` backend 装配 | 配出的员工只能看见被授权工具；重启后员工可恢复 |
-| **P2 团队运行时** | **能力插件 `dasep-team`**：roster（Lead/teammate）+ 持久 mailbox（queued→delivered 恢复）+ 任务板（DAG + CAS），照抄 agent-team 语义 | 新增 `dasep-plugins/execution-collaboration/dasep-team/`（参考实现已读）；`dasep-employee` requires 加 `dasep-team` | 消息不丢不重；任务板 CAS 防覆盖；roster 投影可见 |
+| **P0 配置与加载** | 员工/团队 **SQLite 模型**（`dasep_` 表 + 多对多关联 + 幂等建表，无预置数据）+ 共享纯函数 + DAO + 模块骨架 | 新增 `dasep-storage/src/db/digital-employee-schema.ts`、`dasep-common/src/digital-employee/`、`dasep-modules/dasep-employee/`（manifest + backend 只读 RPC + 只读列表页） | 首启空表；坏数据降级；团队引用不存在员工被拒；emp.employees 页可见列表 |
+| **P1 单员工执行面** | 员工 = DSH **可继续子代理**：`assemble` 注入角色 + `restrict` 注入能力白名单（`intersectCapabilities` ∩ 可见集）+ 冷恢复验证 | 新增 `dasep-desktop/host/dasep-employee-assembly.ts`（S6–S7 已落地）+ `dasep-common/src/digital-employee/capabilities.ts`；`dasep-employee` backend 装配会话 + chat/send | 配出的员工只能看见被授权工具（S7 验收已过，纯函数+service 31/31）；重启后员工可恢复（S8 冷恢复验证） |
+| **P2 团队运行时** | **能力插件 `dasep-team`**：roster（Lead/teammate/human + 名字永久不复用，S9 已落地契约）+ 持久 mailbox（queued→delivered 恢复）+ 任务板（DAG + CAS），照抄 agent-team 语义 | `dasep-plugins/execution-collaboration/dasep-team/`（S9 骨架 + roster 契约：投影纯函数在 `dasep-common/src/digital-employee/roster.ts`，IO 经 `employee/roster` RPC；mailbox/task board 随 P2）；`dasep-employee` requires 加 `dasep-team`（P2 起） | 消息不丢不重；任务板 CAS 防覆盖；roster 投影可见（S9 已过） |
 | **P3 编排复用** | TaskRouter 接到 **`dasep-workflow`**：任务 = workflow 定义（人工节点/分支/循环），断点续跑 + 重试 + 幂等；长任务落 `ctx.jobs` + 任务中心 | 复用 `dasep-workflow` + concurrency-and-tasks T 系列；`dasep-employee` backend 编排 | 「市场团队」示例端到端跑通并可从断点续跑 |
 | **P4 会议 + 真人参与** | MeetingRoom 多轮讨论/表决 + 聊天室（真人消息/投票）+ 审批联动 + 叫停 | 新增 `dasep-component/src/components/team-chat/`；复用投影 + `dasep-approval` | 真人与员工同框开会，产出纪要；员工写操作被真人审批拦截 |
 | **P5 产品化** | 团队构建器 UI（可视化配置 → upsert RPC）+ 团队配额/计费 + 审计报表（employeeId 维度） | `dasep-employee` frontend + `dasep-entitlement` | 客户自助创建并管理团队 |
@@ -469,31 +496,47 @@ P5 产品化时可迁到 dasep 元数据存储（团队构建器 UI 直接管理
 
 | 步骤 | 动作 | 落点文件 | 验证 |
 |---|---|---|---|
-| **S1** | 示例配置模板（市场团队 + 双员工 + 真人成员，`version:1`） | `config/digital-employees.json` | JSON 可解析，结构符合 schema |
-| **S2** | 共享层：类型 + 加载器 + 纯函数 | `dasep-common/src/digital-employee/{types,digital-employees,index}.ts` | mtime 缓存/降级/引用硬拒单测 |
-| **S3** | 播种接入 + 配置登记 | `scripts/dev-all.js`（`seedOnce('digital-employees.json')`）、`config/README.md` | 首次播种生成，已存在不动 |
+| **S1** | 库表 schema（DDL + 索引，`dasep_` 前缀，仿 meta-schema 幂等建表） | `dasep-storage/src/db/digital-employee-schema.ts` | 首启建表通过，**不插入任何员工/团队**（空表） |
+| **S2** | 共享层：类型 + 纯函数 + DAO | `dasep-common/src/digital-employee/{types,capabilities,index}.ts`、`dasep-storage/src/db/employee-store.ts`（`EmployeeStore`/`TeamStore` 仿 `MetaStore`） | 引用硬拒 / 交集单测；DAO 读写经 `IAppDb` |
+| **S3** | 建表接入（启动链 ensure，仿 meta-schema）+ **dev diff-insert** | 启动链 + `scripts/seed-digital-employees.mjs`（预设**内联**在脚本，仓库不存员工数据 JSON；员工不带 id（主键 UUID 系统生成），**diff 判据=name**，团队 lead/member 用 name 引用解析成 UUID；语义=存在跳过、缺失追加） | 首启空表；测试员工差异插入（缺失追加、存在跳过），**不覆盖客户数据** |
 | **S4** | 模块骨架：manifest + backend 只读 RPC + 只读列表页 | `dasep-modules/dasep-employee/{plugin.manifest.yml,backend/index.ts,backend/src/employee-rpc.ts,frontend/*}` | `emp.employees` 页列出员工/团队 |
-| **S5** | 共享层测试 + 端到端手工验证 | `tests/digital-employees.test.ts` | `npx vitest run tests/digital-employees.test.ts` 全绿；手改文件即时反映 |
-| **S6** | 员工会话装配：按配置 spawn 可继续子代理 | `dasep-employee/backend`（requires 加 `dasep-session`） | 员工 id → DSH session 建立 |
-| **S7** | 角色/能力注入：persona → assemble；白名单 ∩ 可见集 → restrict | 复用 `dasep-prompt.ts`、`tool-hiding.ts` | 员工只看见授权工具（含 light 档摘除） |
-| **S8** | 冷恢复验证 | `dasep-employee/backend` | 重启后员工可继续对话 |
-| **S9** | 能力插件 `dasep-team`：roster + spawnTeammate（名字永久不复用） | `dasep-plugins/execution-collaboration/dasep-team/` | 团队 CRUD + roster 投影 |
-| **S10** | 团队管理 RPC + 前端团队页 | `dasep-employee` backend/frontend（requires 加 `dasep-team`） | 建/改/删团队即时反映 |
-| **S11** | 持久 mailbox：queued→delivered 落盘 + 崩溃恢复 + 去重 | `dasep-team` 能力插件 | 消息不丢不重；重启恢复 |
-| **S12** | 员工间消息：兄弟经 mailbox 转发路由 | `dasep-team` + `dasep-employee` backend | 兄弟互发可达，父子直连不误用 |
-| **S13** | 共享任务板：DAG + blockedBy + CAS + owner claim/释放 | `dasep-team` 能力插件 | 陈旧副本被拒；owner 可释放 |
-| **S14** | 任务板投影 + 前端任务卡片 | `dasep-employee` frontend | 任务状态/owner 可见 |
-| **S15** | TaskRouter：任务解析 → workflow 定义（人工节点/分支/循环）→ 派发 | `dasep-employee` backend（requires 加 `dasep-workflow`） | 任务被正确分解派发 |
-| **S16** | 长任务落 `ctx.jobs` + 任务中心三桶 + 断点续跑/重试/幂等 | 复用 concurrency-and-tasks T 系列 | 中断后从检查点续跑 |
-| **S17** | 「市场团队」示例端到端 | 示例配置 + backend | 任务 → 员工执行 → 汇总交付 |
-| **S18** | 聊天室组件 + hooks | `dasep-component/src/components/team-chat/` | 组件可在模块与壳复用 |
+| **S5** | 共享层测试 + 端到端手工验证 | `tests/digital-employees.test.ts`、`dasep-desktop/tests/digital-employee-store.test.ts` | `node --test tests/digital-employees.test.ts`（纯函数）与 `node --test dasep-desktop/tests/digital-employee-store.test.ts`（DAO 临时库）全绿；`node scripts/seed-digital-employees.mjs --db <临时库>` 两轮验证差异插入（缺失追加、存在跳过） |
+| **S6** | 员工会话装配：按配置 spawn 可继续子代理 | `dasep-employee/backend`（requires 加 `dasep-session`）+ `dasep_employee_session` 表 + `createEmployeeSessionStore`（employee-store.ts）+ `backend/src/employee-session-service.ts`（窄化 `ctx.sessions`） | `node --test dasep-desktop/tests/employee-session-service.test.ts`（幂等复用/换会话/DSH 未装配降级）与 `node --test dasep-desktop/tests/digital-employee-store.test.ts`（映射 DAO）全绿；`chat/open` 返回 DSH sessionId（existing 区分复用/新建）；`chat/send` 预留、随 S7 注入装配挂载 |
+| **S7** | 角色/能力注入 + chat/send：persona → assemble；白名单 → restrict；单聊发消息 | `dasep-desktop/host/dasep-employee-assembly.ts`（S6 模块 ctx 是普通对象收不到 DSH 事件，注入上移到 host 插件）+ `dasep-common/src/digital-employee/capabilities.ts`（`employeeDenyTools`/`buildEmployeePersonaSection`）+ `dasep-module-backend.ts` 透传 `ctx.sessions`（修 S6 真实可用）+ `employee-session-service.ts#sendChat`（幂等 open + `session/prompt` steer） | `node --test tests/digital-employees.test.ts`（deny/persona 纯函数）与 `node --test dasep-desktop/tests/employee-session-service.test.ts`（sendChat 幂等/停用/未装配/拒受理）全绿；`chat/send` 已挂载（persona/白名单在装配链生效）；host typecheck 仅剩存量 `dasep-connector-market.ts(474)` 错误（非本功能引入） |
+| **S8** | 冷恢复验证 | `dasep-employee/frontend`（卡片「单聊」→ chatOpen 幂等复用/新建 + chatSend 投喂 + 失效「重建会话」= close→open 换新会话）+ `dasep-desktop/tests/employee-session-service.test.ts`（同库重启复用、失效透传不自动重发） | 重启后员工可继续对话（映射持久化 + 复用即继续）；会话失效由前端显式重建，不自动重发防消息重复；流式回复视图随 S16 |
+| **S9** | 团队 CRUD + roster 投影 + 名字永久不复用（S10 的团队管理 RPC/前端并至此） | `dasep-storage/src/db/digital-employee-schema.ts`（`dasep_roster_name` 占用表 + 老库补建）+ `dasep-storage/src/db/employee-store.ts`（upsert 校验 / remove 登记，`assertNameClaimable`/`claimRosterName`）+ `dasep-common/src/digital-employee/roster.ts`（`projectRoster` 纯函数）+ `dasep-employee/backend`（RPC `roster`/`setStatus`/`teamUpsert`/`teamRemove`/`teamAddMember`/`teamRemoveMember`）+ `dasep-plugins/execution-collaboration/dasep-team/`（能力插件骨架，roster 契约已落地，mailbox/task board 随 P2）+ `dasep-employee/frontend`（新建团队对话框、团队详情面板拉人/移出、员工启停） | `node --test tests/digital-employees.test.ts dasep-desktop/tests/digital-employee-store.test.ts dasep-desktop/tests/employee-session-service.test.ts`（38/38 全绿：共享层 13 + DAO 12 + service 13）；`pnpm --dir dasep-modules/dasep-employee/frontend build` 成功；删除过的员工/团队名重建被拒（含同 id），未删除同名自身更新允许；`employee/roster` 返回 Lead/teammate/human + 名字占用投影 |
+| **S10** | 团队管理 RPC + 前端团队页 | （S9 已并入：RPC `teamUpsert`/`teamRemove`/`teamAddMember`/`teamRemoveMember` + 前端团队详情/新建对话框已落地） | 建/改/删团队即时反映（S9 已验证） |
+| **S11** | 持久 mailbox：queued→delivered 落盘 + 崩溃恢复 + 去重（不丢不重） | `dasep-storage/src/db/digital-employee-schema.ts`（`dasep_mailbox` 表 + 老库补建）+ `dasep-storage/src/db/mailbox-store.ts`（`createMailboxStore`：enqueue 校验/落盘、markDelivered 幂等、pendingAfterRestart 恢复候选、countPending 上限）+ `dasep-common/src/digital-employee/mailbox.ts`（`selectUndelivered`/`nextPending`/`validateEnqueue` 纯函数，上限照抄 maxPending=64/maxBytes=65536）；运行时接入随 S12 | `node --test tests/digital-employees.test.ts dasep-desktop/tests/digital-employee-store.test.ts dasep-desktop/tests/employee-session-service.test.ts`（44/44 全绿：共享层 16 + DAO 15 + service 13）；重启恢复=queued 重投、delivered 排除（同库重开用例）；markDelivered 重复调用返回 false（不重投）；seed 真实库补建 mailbox 表 + diff-insert 幂等通过 |
+| **S12** | 员工间消息：兄弟经 mailbox 转发路由（员工 → 员工） | `dasep-modules/dasep-employee/backend/src/employee-mailbox-service.ts`（send=校验（存在且 active、from≠to）→ enqueue 落盘 → 复用会话服务 sendChat 投递进收件会话 → markDelivered；失败留 queued）+ `employee-rpc.ts`（`mailboxSend`/`mailboxRecover`）+ `backend/src/index.ts`（装配 mailbox store 单例 + 启动时 recoverPending）+ `frontend`（卡片「发消息」对话框：以谁的名义 → 发给谁 → 内容） | `node --test dasep-desktop/tests/employee-session-service.test.ts`（47/47 全绿含 S12 3 例：投递成功进 B 会话带 `[同事消息·A员工]` 前缀；from=to/停用/不存在拒绝且不入队；DSH 不可达留 queued → 重启同库 recoverPending 重投成功、再次恢复跳过不重投）；前端 build 成功 |
+| **S12b** | **主键/外键 UUID 化**：dasep_employee / dasep_team 主键 = UUID（DAO upsert 不传 id → randomUUID 系统生成，slug 显式传入被拒）；外键全经 UUID 关联（skill/capability/session/member/lead 引用、mailbox sender/收件方均 UUID 校验）；`dasep_roster_name` 复合键 (kind,name) 保留（名字唯一占用语义，UUID 无法表达）、mailbox.id 保持 `mailbox-<uuid>`；seed 改 name diff（员工不带 id、团队 lead/member 用 name 引用解析成 UUID）；name 为业务唯一键 | 测试全绿（48/48，含新增「无 id → 自动 UUID + slug 被拒」用例）；seed UUID 版 e2e 通过（员工/团队 UUID、幂等重跑 skipped）；**真实库已清理重灌**（清空 8 张 dasep_* 表 slug 行 → UUID 版 seed 重灌，主键/外键全 UUID 无残留） |
+| **S13** | 共享任务板：DAG + blockedBy + CAS + owner claim/释放 | `dasep-storage/src/db/digital-employee-schema.ts`（`dasep_task` 表：UUID 主键、team_id/owner_id 外键 UUID、blocked_by/write_scopes JSON、revision CAS 版本、status CHECK pending/in_progress/completed、索引 team+status/owner）+ `dasep-storage/src/db/task-board-store.ts`（`createTaskBoardStore`：create 校验 team/owner active/blockedBy 同团队/上限 256 → revision=1；update/claim/release/complete 全 CAS——`UPDATE ... WHERE revision=?` + `changes()` 判定，revision 不符抛 `TEAM_TASK_STALE_REVISION`（含 expected/actual）、revision 匹配但状态不满足抛状态机错误；claim=pending→in_progress 带 owner、release=in_progress→pending 清 owner、complete 保留 owner 作完成记录；owner 不自动释放）+ `dasep-common/src/digital-employee/types.ts`（`TeamTask`/`TeamTaskStatus`/`ITaskBoardStore`/`TEAM_TASK_STALE_REVISION`） | `node --test dasep-desktop/tests/task-board-store.test.ts`（**8/8 全绿**：创建 UUID+revision=1；title 空/团队不存在/停用 owner 拒；blockedBy 跨团队/不存在拒；陈旧 revision 更新被拒且报 expected/actual；claim 带 owner、已被持有/重复 claim 拒、release 清 owner；complete 保留 owner、completed 不可再 claim/release；上限 256 + remove 释放额度）；**全量 56/56 全绿**；真实库 ensure 补建 dasep_task 表成功（seed「已建表」） |
+| **S14** | 任务板投影 + 前端任务卡片 | `dasep-employee` backend（`employee-rpc.ts` 挂 `taskCreate/taskList/taskUpdate/taskClaim/taskRelease/taskComplete/taskRemove` + `index.ts` 装配 `taskBoardStore` 单例 + `getTaskBoardStore`）+ frontend（`employee.rpc.ts` 方法对齐 + `TeamTaskWire`；`Employees.tsx` 团队详情面板内嵌任务板：任务卡片（title + 状态徽标 待认领/进行中/已完成 + owner 名 + 依赖数 + revision）、pending→认领（行内选员工）、in_progress→完成/释放、删除、新建任务（title + owner 可选）） | 前端 build 成功；任务状态/owner 可见；CAS 陈旧 revision 错误直接呈现提示刷新 |
+| **S15** | TaskRouter：目标解析 → 子任务 DAG → 派发 | `dasep-common` `task-router.ts`（`planGoalTasks` 纯函数：编号/换行/分号/顿号拆分、去空去重、单段单任务）+ backend（`taskPlan` RPC：解析 → 串行 blockedBy 连成 DAG 创建 + 可选 assignTo；`taskDispatch` RPC：mailbox `kind='task'` 派发进收件员工会话，from 默认团队 Lead）+ frontend（任务板「规划任务」入口 + 任务卡片「派发」控件） | 目标被正确分解为子任务 DAG 并派发；mailbox 落盘不丢（DSH 未装配留 queued 恢复重投）；测试新增 planGoalTasks×4 + dispatchTask×2 |
+| **S16** | 任务执行检查点：断点续跑 / 重试归因 / 失败计数 | `dasep_task` 加 `checkpoint`（JSON 执行检查点）+ `retry_count` + `last_error`（ensure 历史库幂等补列）；DAO `progress`（CAS 保护：revision 递增、completed 任务拒绝记录、空补丁幂等）；RPC `taskProgress`；frontend（进行中任务行内「记录进度」+ 任务卡片展示 进度/失败归因/重试次数） | 中断后从检查点续跑（任务单即断点载体，不 replay 会话）；失败归因区分瞬态/业务失败；复用 concurrency-and-tasks T 系列机制（CAS 幂等、三桶状态、不自动杀） |
+| **S17** | 「市场团队」示例端到端 | `scripts/e2e-market-team.mjs`（内联 MARKET_TEAM 幂等 seed + 全链路演示：目标解析→串行 DAG→Lead 分配+mailbox 派发→员工执行回写（checkpoint/failed 归因/重试）→complete→汇总交付） | 一条命令跑通 任务→员工执行→汇总交付（3/3 完成率 + verdict 断言）；真实库与临时库均可跑 |
+| **S18** | 团队聊天室组件 | `dasep_chat_message` 表 + `chat-store` DAO + backend `teamChatList/teamChatSend` + `dasep-component/src/components/team-chat/`（TeamChat 组件 + useTeamChat hook + scss）+ 前端团队详情面板内嵌聊天室 | 团队群聊消息落 SQLite（S11 定案，不双写 DSH；单聊仍走 DSH）；游标分页（首屏最近 N 条 asc / before 取更早）；员工与真人（user:\<uuid\>）可发言；组件可复用（transport/sender 注入）；员工侧拉取参与归 S19+（防 N×R LLM 成本） |
+| **S18b** | 员工模型选择 | `dasep_employee.model`（空串=未设置）+ store `setModel`（`<provider>:<modelId>` 格式校验）+ RPC `employee/setModel` + 员工卡片模型下拉（直读 DSH `session/modelCatalog`）+ 会话装配 `session/selectModel`（新建员工会话后应用员工模型，失败 warn 降级） | 每个员工可选模型，不选 = 「模型与智能 · 个人自定义模型」默认（模型创建逻辑仍在设置页，员工侧只引用）；⚠️ DSH selectModel 会顺带持久化新全局默认（DSH 产品行为，聊天窗选模型同理），多员工场景互相覆盖默认属已知边界，后续可评估装配链覆写替代 |
 | **S19** | MeetingRoom：多轮 transcript 注入各成员 session → 共识判定 | `dasep-employee` backend | 按 meetingPolicy 出纪要 + 行动项 |
+| **S19✅** | 会议室（MeetingRoom）已落地 | `dasep_meeting` + `dasep_meeting_transcript`（UUID 主键/外键级联）+ `meeting-store` DAO + `meeting-summary` 纯函数（`actionItemOf`/`extractActionItems`/`tallyVotes`/`detectConsensus`/`buildMeetingSummary`）+ RPC `meetingCreate/Get/Respond/Round/Close` + mailbox `notifyMeeting`（kind='notice'，轮次推进时向团队 active 员工成员投喂会议提醒） | 发言者校验（员工 active 且成员 / 真人 user:\<uuid\> 且成员）；seq 单调；轮次上限（maxRounds）到达先 close；收会后封口；纪要缺省用确定性生成（结论行/表决统计/行动项提取），可显式传自定义纪要；真实 LLM 纪要归 S23 后（主持人会话生成，本组纯函数作校验/降级路径）；会议室 UI 归 S20 |
 | **S20** | 会议室 UI（复用投影/过程组渲染） | `dasep-employee` frontend + `dasep-component` | 多轮讨论可视化 |
+| **S20✅** | 会议室 UI 已落地 | `dasep-component/src/components/meeting-room/`（MeetingRoom 组件 + useMeetingRoom hook + scss，transport 注入复用 TeamChat 模式）+ `meetingListByTeam` RPC（团队会议按 createdAt 降序）+ 前端团队详情面板内嵌会议室（会议选择器 + 创建会议 + transcript 按轮次分组 + 真人发言 + 推进轮次邀请员工 + 收会出纪要/行动项） | 多轮讨论可视化（轮次徽标/员工标签/纪要行动项清单）；真人发言者当前占位 user:local（真实 userId 归 S21）；员工发言由执行方回写（UI 只读呈现）；会议选择器支持切换历史会议与发起新会议 |
 | **S21** | 真人参与四入口：下达/审批拦截/投票/叫停 | `dasep-employee` backend（requires 加 `dasep-approval`） | 写操作进审批；interrupt 只停当前 turn |
+| **S21✅** | 真人参与四入口已落地 | ① 下达/发言：真人聊天室消息 → mailbox `notifyTeamChat` 投喂团队成员员工（≤400 字防刷屏，from=Lead，失败不阻断落库）② 审批拦截：RPC `approvalPending/approvalRespond` 对接 `dasep-approval` 进程内授权问答（员工会话写操作被 skill-guard 拦下的挂起授权，真人批/拒结果回员工执行）③ 投票：`meetingStore.vote`（allowVote=true 才可投，落「表决: 同意/反对/弃权」transcript 行，收会后封口）+ 会议室 UI 投票按钮 ④ 叫停：`dasep_employee_session.interrupted_at`（ensure 幂等补列）+ `employee/interrupt`/`resume`/`interruptState` RPC + 员工卡片「叫停/恢复」按钮 | interrupt 只停当前轮（不删 inbox；真实 DSH turn 中断归 S23 后由执行方读标记暂停）；真人身份仍占位 user:local；审批面为薄封装（进程内 approval-store，前端授权条同源） |
 | **S22** | 审计双记 + 合规测试 | `dasep-employee` backend | `employeeId` + `userId` 全链路留痕 |
+| **S22✅** | 审计双记已落地 | `dasep_audit` 表（UUID 主键；actor_kind=employee/human；employee_id + user_id 双记；team_id/action/target/detail_json 元信息列；created_at 显式毫秒；employee/user/team 三索引）+ `audit-store` DAO（record 写失败不阻断业务 + list 过滤/严格更早游标/limit 1–200）+ 全链路埋点（chat/send、mailbox/send、task/create|update|claim|release|complete|progress|remove|plan|dispatch、teamChat/send、meeting/create|respond|round|close|vote、interrupt、resume、approval/respond——员工动作记 employeeId+userId 双记，真人动作记 userId 且 employeeId 空）+ RPC `employee/auditList` + 前端 rpc 方法 `auditList`（wire 对齐） | 只记元信息不落正文/敏感值（对齐 office-audit）；**不设 FK 级联**——员工/团队删除后审计行保留（离职追溯）；userId 默认占位 user:local（RPC args 可显式透传，真实 userId 由壳装配注入）；管理操作（upsert/setStatus/teamUpsert 等）不埋（配置管理非员工执行动作）；员工模型选择不埋 |
 | **S23** | 团队构建器 UI（可视化 → upsert RPC → 服务端二次校验） | `dasep-employee` frontend | 客户自助建团队，越权能力被拦 |
+| **S23✅** | 团队构建器已落地 | backend RPC `employee/upsert`（服务端二次校验：name 必填 / model `<provider>:<modelId>` 格式 / skill 引用硬拒 / 名字永久不复用——DAO 承担）+ `employee/remove`（级联删关联表 + 成员行；lead SET NULL）+ 前端「+ 新建员工」**5 步向导**（① 基本信息：名称/角色/persona ② Skill 配置：勾选已安装 skill ③ 能力白名单：常用 chips + 自定义输入，前端只收集判定在服务端 ④ 运行参数：模型下拉/credentialScope/sandboxMode/memoryScope/contextMode ⑤ 确认：汇总 + 保存 / 保存并试聊）+ 员工卡片「编辑」（向导预填）「删除」（confirm 后级联清理）+ 空态「+ 新建员工」入口 | 向导简化为单对话框内步骤切换（非分页跳转，语义对齐文档 §3 五步）；能力目录无现成分组 RPC——常用 chips（write/edit/read/webFetch/tool-subagent）+ 自定义文本，装配 restrict 二次交集生效；前端不做任何越权判定 |
 | **S24** | 团队配额/计费 + 审计报表 | 复用 `dasep-entitlement` | 超配额被拦；报表按员工可查 |
-| **S25** | `OrchestrationAdapter` 抽象（可选） | `dasep-employee` backend | 可插拔，不接管执行 |
+| **S24✅** | 团队配额 + 审计报表已落地 | 配额：共享层 `quota.ts`（`TeamQuota`/`quotaViolations` 纯函数：maxEmployees/maxMembers/maxTasks/maxMeetings，缺省不限制、脏配置回落）+ DAO 校验点（team upsert 全量替换成员超限拒、addMember 超限拒、task create 未完成任务超限拒（completed 释放额度）、meeting create 历史会议超限拒）+ backend `teamUpsert` 收 quota（服务端二次校验：只收 4 个整数上限字段，脏字段丢弃）+ 前端团队对话框「配额 JSON」输入；审计报表：前端「审计报表」按钮 → 对话框（员工维度下拉 + 动作过滤 + audit/list 降序列表 + 「加载更早」before 游标 + employeeId/真人 userId 双记展示） | 全局订阅配额（token/并发/资产类目）由 `dasep-entitlement` 承担——该插件目前仅骨架（apply 空实现、无运行时 API），本层只做团队产品级配额，接点留给 control-plane 拉订阅后对接（文档 S24 行「复用 dasep-entitlement」实际落地为团队级 quota，全局门未接）；报表为前端视图，无独立导出 |
+| **S25** | IM 接入：微信/QQ 通道 → 数字员工桥接（dasep-im 已开发完成的微信 iLink + QQ 官方 v2 接入数字员工/团队） | `dasep-core/src/im-bridge` + `dasep-employee` + `dasep-im` | 外部扫码连接后私聊路由员工、群聊路由团队聊天室、员工回复回发外部 |
+| **S25✅** | IM 桥接已落地 | ① 契约/表：`dasep-common/src/im/index.ts` 桥接 DTO（`ImBridgeInboundMessage`/`ImOutboundRequest`/`ImBindingWire`/`ImUserWire`/`ImBridgeEmployeeApi`/`ImBridgeTransportApi`）+ `digital-employee-schema.ts` 四张映射表（`dasep_im_user` 外部真人身份自动注册、`dasep_im_binding` 会话键↔员工/团队、`dasep_im_reply_route` 会话回发路由、`dasep_im_outbox` 回发出站队列；UUID 主键、历史库幂等补建）+ `im-bridge-store.ts` DAO（ensureUser/getUser/upsertBinding/getBinding/listBindings/removeBinding/setReplyRoute/getReplyRoute/clearReplyRoute/enqueueOutbox/takePendingOutbox/markOutboxSent）② 路由/装配：`dasep-core/src/im-bridge/`（`router.ts` 纯函数：回环保护 drop / 员工 dm / 团队 group / 无绑定 guidance；`bridge.ts` createImBridge 装配器）③ 模块增强：`dasep-im` backend 暴露 `imTransportApi()`（send + selfAccountIds）挂 `ctx.dasepImApi`、连接建立时带 send 闭包（微信仅 dm / QQ dm+group）；`dasep-employee` backend 挂 `ctx.dasepEmployeeApi`（chatSend/teamChatSend）+ `ctx.dasepImBridgeStore` + 2s 轮询 outbox 回发消费者 + RPC `imBindings/imBind/imUnbind`（目标存在性校验 + 审计 im/bind、im/unbind）④ 桥接装配：**im 模块 apply 检测 employee 两件套齐备后 createImBridge + setInboundHandler**（清单顺序无关，短轮询兜底）；**`dasep.modules.yml` 已启用 `dasep.employee`**（S1–S24 遗留缺口：员工 RPC 运行时从未挂载）⑤ host 回复捕获器（`dasep-employee-assembly.ts`）：挂 `agent/assistant-stream`（global）按 (sessionId, turn) 聚合 text-delta → 查 reply_route → 写 outbox ⑥ 前端：员工卡片「绑定」弹窗 + 团队详情「IM 绑定」面板（`ImBindingPanel.tsx`：绑定列表/新建/解绑） | 测试 15/15 新增（router 回环/路由/引导 ×7 + im-bridge-store 身份/绑定/路由/outbox ×8）+ **全量 106/106**；编译链 common→storage→core→im→employee 全绿；员工/团队前端 build 通过；**缺口**：微信群事件（iLink 仅私聊）降级为引导；绑定 externalKey 需用户提供（QQ 群 channel_id 可手填；微信对端 openid 需从微信端获取）；outbox 回发为 2s 轮询（≤2s 延迟）；回复捕获按 turn 聚合 debounce 500ms（长回复不碎）；DSH turn 中断回发不适用（agent/disposed 未处理，已知边界）；真实 userId 装配仍 user:local 占位 |
+| **S26✅** | 聊天室任务协作 + 单聊 Lead 拉员工进聊天室 | ① S26a 聊天室分派器：`employee/teamChatSend` 真人消息 ≤400 字才触发 → `parseMentions`（`dasep-common/src/digital-employee/chat-router.ts`：`(?<!@)@([\p{L}\p{N}_-]+)` + 最长前缀匹配防吞字）有 @ → 每个被@员工落板（taskBoardStore.create+claim+dispatchTask）+ 审计 `task/assign-chat`；无 @ 且有 Lead → `notifyTaskIntent` 投喂 Lead；员工发言不触发（防循环）② S26b Lead 分析回合：`dasep_lead_intent` 表（UUID 主键 + status 索引）+ `lead-intent-store.ts`（createAwaiting/markReplied/takePending/markDone/getAwaitingBySession）+ host 回复捕获器按 sessionId 回填 + employee backend 2s 轮询消费者：回复含 @ → `planGoalTasks` 拆子任务（串行 DAG）→ 指派首个被@员工 → claim + dispatchTask + 审计 `task/assign-lead`；回复无 @ → 判定讨论 → Lead 身份回发聊天室；`MailboxKind` 扩展 `'task-intent'` ③ S26f 单聊给 Lead 派新项目（方案甲：窗口升级多人聊天室）：`chatSend` 收件人是团队 Lead → 登记 dm 意图（`dasep_lead_intent.source='dm'`，不重复投喂）+ 审计 `chat/intent-dm`；消费者 chat/dm 统一行为——回复 @ 命中 → 被@员工不在团队**自动 addMember 拉入**（无提示）→ 落板 + 指派 + Lead 身份在团队聊天室发协作消息「已创建任务『原文』（N 个子任务）并指派 @XX，请在聊天室跟进讨论」；前端单聊面板检测 `chatLeadTeam`（chatFor 是某团队 Lead）→ 胶囊按钮「进入团队聊天室 →」（`chatLeadBar/chatLeadBtn`，黑白胶囊） | 新增测试 chat-router 6 用例 + lead-intent-store 6 用例（修复后待最终跑通确认）；编译链 common→storage→core→employee backend 全绿；host 仅剩既有错误 `dasep-connector-market.ts:474`（非本次改动）；前端 Employees.tsx + SCSS 已改；**未做**：S26c/d/e（SLA 看门狗、执行回发聊天室、前端 SLA 徽标）、S26g（单聊普通员工任务下发开关，方案已给待确认） |
+| **S27✅** | 数字员工市场页（第 4 tab，模块注册制） | ① 契约：`dasep-common/src/ui/bundle.types.ts` 新增 `MarketContribution`（id/label/color/module/listEndpoint/adoptEndpoint）+ `BundleContext.registerMarket`；`bundle-registry.ts` 收集 `markets()`；壳市场页不写死模块市场内容 ② 表/DAO：`dasep_employee_market` 商品表（UUID 主键、name 唯一、source bundled/cloud）+ `dasep_employee.market_template_id` 溯源列（历史库幂等补列）+ `employee-market-store.ts`（listMarket 含 adopted/adoptedCount、getMarket、seedTemplates 差异插入幂等）③ 内置模板：`config/market/digital-employees.json`（正式配置，9 个：网络推广/内容运营/数据分析师/客服专员/销售顾问/项目经理(可作 Lead)/人事助理/软件架构/软件集成运维；模块启动读配置差异插入）④ RPC：`employee/listMarket` + `employee/adoptFromMarket`（采纳=复制模板建员工，同名冲突自动加序号「网络推广 2」，员工名永久不复用规则不变；审计 `employee/market-adopt`）⑤ 模块注册：`dasep-employee/frontend/index.ts` `ctx.registerMarket({id:'employee',label:'数字员工',color:'#f59e0b',...})` ⑥ 壳市场页：`Market.tsx` 动态 tab（`MARKET_TABS + registry.markets()`）、`MarketToolbar` tabs prop、`MarketGrid` employee 分支、`EmployeeMarketCard`（采纳/已采纳）+ `EmployeeMarketDetail`（角色/人设/能力白名单 chips + 采纳）、`marketIcons.user` 新图标 | 新增测试 bundle-market 2 用例 + employee-market-store 3 用例（5/5 通过）；四层编译链全绿；desktop 前端 `build:web` 通过（483 modules）；host 仅剩既有错误 `dasep-connector-market.ts:474`；**缺口**：云端拉取（source='cloud'）数据源后续接；采纳后员工管理仍在员工工作区（市场卡片不提供停用/卸载，避免双入口）；form-ref.test.ts 修复 import 坏链（formRef/quoteAsk 已上移 common/component），其中 2 个依赖 .tsx 的用例暂 skip（node --test 不支持 tsx，覆盖归属 dasep-component 包测试） |
+| **S28✅** | QQ 机器人归属决策 + 市场第 4 tab「插件」（壳内置，DSH 闭环） | ① **决策**：不自研 QQ 协议层——官方插件 `@tencent-connect/dsh-qqbot`（腾讯×DSH 合作）能力全面（QQ v2 websocket 重连/心跳、端内「设置→QQ 机器人」扫码免重扫、私聊+群聊 requireMention、富媒体/视觉/文件、ask/approval 按钮、访问白名单、防循环 reply-limiter）；**客户使用时自己安装**，dasep 只打通安装后集成 ② **删除自研 QQ 段**：`dasep-im/backend/src/adapters/qq.ts`（+dist 4 文件）删除；`dasep-common/src/im/index.ts` 调整（`ImConnectMode='qr'|'external'`、QQ 通道 `connectMode='external'`+`externalHint`、删 `IM_METHODS.connect`、`ImQqCredentials` 保留注释弃用）；`im-rpc.ts`（import 去 QQ、`im/qrStart` qq 分支改 external 引导、删 `im/connect`、`im/connections` 仅 wechat）；前端 `Assistant.tsx`（删凭证表单 → external 引导文案）+ `im.rpc.ts`（删 connect）；修 S25 遗留签名不一致（`imChannelMethods(deps)` 与 index.ts 传参对齐） ③ **dasep-plugins 桥（壳内置，非模块）**：`dasep-desktop/host/dasep-plugins.ts`（cordis 插件，channel `dasep-plugins`，RPC 透传 DSH `ctx.pluginManager`：listBundles/listPlugins/inspect/install（随机 requestId 供取消）/setBundleEnabled/setPluginEnabled/remove/cancelInstall/registries；`ctx.pluginManager` 运行期判空 fail-open；注册进 `scripts/dev-all.js` DASEP_HOST_PLUGINS）④ **common 镜像契约**：`dasep-common/src/types/plugin-manager.types.ts`（`PluginBundleInfo`/`PluginInfo`/`PluginChangeResult`/`PluginSpecInspection`/`PluginRegistries`/`PluginInstallOutcome` 等，vendor plugin-manager types.ts 最小镜像）⑤ **前端第 4 tab「插件」**：`market.data.ts`（`MarketKind` 加 `plugins`、`MARKET_TABS` 加第 4 tab 绿点 #10b981、`CreateKind` 加 `plugin`）、`MarketAddMenu` 加「安装插件」项（puzzle 图标）、**懒加载**（`PluginMarketPanel` + `PluginInstallDialog` 均 `React.lazy`，点 tab 才渲染；构建产出独立 chunk）、`Market.tsx`（plugins 分支渲染面板、隐藏来源筛选/说明条）、`PluginMarketPanel.tsx`（bundle 卡片：版本/描述/启用徽标/启停/卸载 ConfirmDialog，复用市场卡片样式）、`PluginInstallDialog.tsx`（spec 输入 → inspect 预览名称/版本/是否 bundle → installBundle await 到 settle → 结果/失败原因/pnpm 日志/pendingBuilds，复用 cd-panel 弹层；**命令宽容输入**：`dasep-common/src/plugins/spec.ts` `extractPluginSpec` 纯函数把 npm/pnpm/yarn install/add、`dsh plugin [--profile x] add|update` 命令文本归一化为裸 spec（对齐 DSH Plugin Hub 自定义安装输入），单测 5/5，无法识别原样交由 DSH 报错）⑥ `client.ts` 加插件方法组（`DASEP_PLUGINS_CHANNEL`） | 编译链 common→host→im→employee backend 全绿（host 仅剩存量 `dasep-connector-market.ts:474`）；desktop `build:web` 通过（26.3s，PluginMarketPanel/PluginInstallDialog 独立 chunk 3.84/5.44 kB）；**待接（S28+ 主线）**：官方插件安装后与 dasep 的**集成桥接**——旁听 DSH `session/event`（识别 qqbot 会话 meta `qqbot:appId:scope:peerId`）+ `agent/assistant-stream`（global）→ 查 `dasep_im_binding`（channel='qq'）→ 写 chat_message/审计/任务板；QQ 群 ↔ 团队聊天室绑定（官方 agent 以 Lead preset 应答）；绑定键 `qqbot:appId:c2c:openid` / `qqbot:appId:group:groupOpenid`；微信保持现状（用户明说先不讨论） |
+
+> **S15 偏差说明（2026-10-27）**：原计划 S15 依赖 `dasep-workflow` 生成 workflow 定义（人工节点/分支/循环），但探查确认 `dasep-workflow`（`dasep-modules` + `dasep-plugins/execution-collaboration`）**目前只有骨架**（manifest + 空 apply，无 schema/执行器）。S15 落地为 **TaskRouter 核心**：确定性目标解析（`planGoalTasks`）→ 串行子任务 DAG（复用 S13 `dasep_task`）→ mailbox `kind='task'` 派发（复用 S12 不丢不重投递链）。workflow 定义（分支/循环/人工节点）与 `requires: dasep-workflow` 均**推迟到 dasep-workflow 能力落地后对接**（对接点在 §7.1 S16 断点续跑；不影响本轮任务分解/派发主链路）。
+>
+> **S16 对接说明（2026-10-27）**：原行「长任务落 `ctx.jobs` + 任务中心三桶」已由壳层 `concurrency-and-tasks` T 系列承接（`host/task-center/`：全局 job 台账 T2a、任务中心三桶 T3/T16、三段式看门狗 T6/T14、幂等 T7、工具重试 T8——均已落地）；数字员工侧 `dasep_task` 即该体系中的 **L3 业务任务单**。本轮增量 = **任务单执行检查点**（断点续跑载体 + 失败归因/重试计数），员工会话内跑长执行、job 化等形态归 S17 端到端。真实库 seed 曾因 ensure 补列 DDL 漏列名产生脏列 `TEXT`/`INTEGER`，已 DROP COLUMN 清理并复验幂等。
 
 ---
 
@@ -528,5 +571,5 @@ P5 产品化时可迁到 dasep 元数据存储（团队构建器 UI 直接管理
 - 消息装配约束：`docs/dasep/context-exclusion.zh.md`
 - 落库/元数据：`docs/dasep/dasep-metadata-storage.zh.md`
 - 审批/真人参与：`docs/dasep/business-approval.zh.md`、`docs/dasep/business-approval-layout.zh.md`
-- **IM 通道层（微信/QQ 机器人真人入口）**：`docs/dasep/im-gateway.zh.md`（`dasep-msg-gateway` 能力插件设计，照抄 Hermes 消息网关语义）
+- **IM 通道层（微信/QQ 机器人真人入口）**：`docs/dasep/im-gateway.zh.md`（`dasep-msg-gateway` 能力插件设计，**基于 OpenClaw 渠道代码移植**，Hermes 协议作企微细节补充）
 - 前端模块机制：`dasep.modules.yml` + `plugin.manifest.yml`

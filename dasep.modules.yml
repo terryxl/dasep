@@ -14,11 +14,13 @@
 
 # ── 独立外围模块（按需启用）──────────────────────────────
 - insert:
+    - id: dasep.im
+    - id: dasep.employee
     # - id: dasep.automation
     # - id: dasep.knowledge
     # - id: dasep.business
 - insert:
-    - id: video-hub
+    # - id: video-hub
 
 # ── 内置 UI 装配（层次一：排除则不显示 / 不加载）────────────
 # excludes：统一列出要排除的内置页面 name（其余默认全部显示）。
@@ -29,13 +31,13 @@
 # startPage：程序启动默认进入的页面（home / 任意 workspace id，如 hub.materials 内容素材库）。
 builtin:
   excludes:
-  #   - setting-prompt
-  #   - setting-skill
-  #   - setting-connector
-  #   - setting-preference
-  #   - setting-manage
-  #   - left-market
-  #   - left-home
-  #   - top-task-center
-  #   - top-pending-approval
+    - setting-prompt
+    - setting-skill
+    - setting-connector
+    - setting-preference
+    - setting-manage
+    # - left-market
+    # - left-home
+    - top-task-center
+    - top-pending-approval
   # startPage: hub.materials

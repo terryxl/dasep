@@ -1,0 +1,16 @@
+# dasep-team — 团队运行时能力插件
+# 职责分层：L4 执行与协同　目录：dasep-plugins/execution-collaboration/dasep-team/
+# 架构依据：docs/dasep/digital-employee.zh.md（S9 / P2）；docs/dasep/plugin.zh.md §2.6 依赖图
+id: dasep-team
+name: 团队运行时能力
+description: roster（Lead/teammate/human + 名字永久不复用）+ 持久 mailbox + 共享任务板；照抄 DSH agent-team 语义自建，插件不直连 storage
+
+config:
+  max_members:
+    type: number
+    default: 16
+    description: roster 成员上限（仿 agent-team maxMembers=16）
+  name_never_reuse:
+    type: boolean
+    default: true
+    description: 名字永久不复用（删除过的主体名不得重建）

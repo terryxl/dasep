@@ -127,4 +127,15 @@ export const MARKET_ICONS: Record<string, ReactNode> = {
       <path d="M3 16l9 5 9-5" />
     </Svg>
   ),
+  user: (
+    <Svg>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21c0-4 3.6-6 8-6s8 2 8 6" />
+    </Svg>
+  ),
+  puzzle: (
+    <Svg>
+      <path d="M9 3h6v2a2 2 0 0 0 4 0h1v5h-1a2 2 0 0 0 0 4h1v5h-1a2 2 0 0 0-4 0h-6v-2a2 2 0 0 0-4 0H3v-5h1a2 2 0 0 0 0-4H3V3h1a2 2 0 0 0 4 0z" />
+    </Svg>
+  ),
 };

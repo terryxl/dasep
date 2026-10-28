@@ -84,6 +84,27 @@
   color: var(--text-strong);
   background: var(--white-07);
 }
+// 顶栏左侧「折叠/展开侧栏」面板图标按钮（在「设置」左边）。
+.menu-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-right: 4px;
+  border-radius: 8px;
+  color: var(--nav-text);
+  cursor: pointer;
+  transition: 0.15s;
+}
+.menu-icon-btn:hover {
+  color: var(--text-strong);
+  background: var(--white-07);
+}
+.menu-icon-btn svg {
+  width: 17px;
+  height: 17px;
+}
 // 窗口控制（无边框壳的最小化 / 最大化 / 关闭；纯浏览器 dev 下整组隐藏）。
 .win-controls {
   display: flex;
@@ -361,6 +382,10 @@
   .sidebar {
     display: flex;
   }
+}
+// 折叠态：顶栏面板按钮收起侧栏（属性选择器特异性高于媒体查询里的单类选择器）。
+.sidebar[data-collapsed="true"] {
+  display: none;
 }
 .brand {
   display: flex;

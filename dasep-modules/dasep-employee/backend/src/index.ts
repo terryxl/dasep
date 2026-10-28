@@ -1,0 +1,319 @@
+/**
+ * 数字员工后台装配（DSH 进程侧，cordis 插件）—— 参考 dasep-automation 模块。
+ *
+ * 职责：打开**应用业务库**（`~/.dasep/storage/dasep.db`，getDbRoot()，与 dasep_skill /
+ * dasep_automation 同文件），幂等建 `dasep_employee` 等五张表（并确保 dasep_skill 存在——
+ * 员工 skill 引用硬拒依赖它），创建并持有 `EmployeeStore` / `TeamStore` / `SkillStore` 单例，
+ * 挂载模块 RPC channel `dasep-employee`（走 dasepRPC，前端经
+ * `createDshRpc().call('dasep-employee/employee/…')`）。
+ *
+ * F1 阶段只读：不装配 DSH agent scope（S6 起）、不实现任何业务决策（模块不变量：
+ * 能力交集/引用硬拒归 dasep-common 纯函数与 DAO，授权/审批归各自能力插件）。
+ */
+import { dirname, join } from 'node:path'
+import { mkdirSync, readFileSync, existsSync } from 'node:fs'
+import { createAppDbAt, ensureDigitalEmployeeSchema, ensureSkillSchema, createEmployeeStore, createTeamStore, createSkillStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, type IEmployeeMarketStore, type MarketSeedItem } from '@dasep-ai/storage'
+import { getDefaultLogger, getDbRoot, type ImBridgeEmployeeApi, type ImBridgeTransportApi, parseMentions, planGoalTasks } from '@dasep-ai/common'
+import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
+import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
+import { createEmployeeSessionService, getSessionsService } from './employee-session-service.js'
+import { createEmployeeMailboxService } from './employee-mailbox-service.js'
+
+export const name = 'dasep-employee-store'
+
+/** 注入 DSH 服务：webServer（挂路由）+ connection（鉴权裁决）。 */
+export const inject = ['webServer', 'connection']
+
+/** 日志定位（仓库相对路径 + 方法名）。 */
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/index.ts', fn: 'apply' }
+
+/** 进程级默认 logger（惰性取用）。 */
+const log = () => getDefaultLogger('dasep-employee-store')
+
+/** 应用业务库路径：`~/.dasep/storage/dasep.db`（与本地向量库/自动化/skill 同文件）。 */
+function resolveDbPath(): string {
+  return join(getDbRoot(), 'dasep.db')
+}
+
+/** 模块级 DAO 单例（连接由 IAppDb 维持；未初始化返回 null）。 */
+let employeeStore: ReturnType<typeof createEmployeeStore> | null = null
+let teamStore: ReturnType<typeof createTeamStore> | null = null
+let skillStore: ReturnType<typeof createSkillStore> | null = null
+let sessionStore: ReturnType<typeof createEmployeeSessionStore> | null = null
+let mailboxStore: ReturnType<typeof createMailboxStore> | null = null
+let taskBoardStore: ReturnType<typeof createTaskBoardStore> | null = null
+let chatStore: ReturnType<typeof createChatStore> | null = null
+let meetingStore: ReturnType<typeof createMeetingStore> | null = null
+let auditStore: ReturnType<typeof createAuditStore> | null = null
+let imBridgeStore: ReturnType<typeof createImBridgeStore> | null = null
+let leadIntentStore: ReturnType<typeof createLeadIntentStore> | null = null
+let employeeMarketStore: IEmployeeMarketStore | null = null
+
+/** 取员工 DAO（未初始化返回 null —— 调用方惰性处理，不抛）。 */
+export function getEmployeeStore() { return employeeStore }
+/** 取团队 DAO（未初始化返回 null）。 */
+export function getTeamStore() { return teamStore }
+/** 取 skill DAO（未初始化返回 null）。 */
+export function getSkillStore() { return skillStore }
+/** 取员工会话映射 DAO（未初始化返回 null；S6 装配）。 */
+export function getEmployeeSessionStore() { return sessionStore }
+/** 取 mailbox DAO（未初始化返回 null；S11 装配）。 */
+export function getMailboxStore() { return mailboxStore }
+/** 取共享任务板 DAO（未初始化返回 null；S14 装配）。 */
+export function getTaskBoardStore() { return taskBoardStore }
+/** 取团队聊天室 DAO（未初始化返回 null；S18 装配）。 */
+export function getChatStore() { return chatStore }
+/** 取会议室 DAO（未初始化返回 null；S19 装配）。 */
+export function getMeetingStore() { return meetingStore }
+/** 取审计 DAO（未初始化返回 null；S22 装配；employeeId + userId 双记留痕）。 */
+export function getAuditStore() { return auditStore }
+/** 取 IM 桥接映射 DAO（未初始化返回 null；S25 装配）。 */
+export function getImBridgeStore() { return imBridgeStore }
+/** 取 Lead 意图 DAO（未初始化返回 null；S26b 装配）。 */
+export function getLeadIntentStore() { return leadIntentStore }
+/** 取员工市场 DAO（未初始化返回 null；S27 装配）。 */
+export function getEmployeeMarketStore() { return employeeMarketStore }
+
+/** S27：读 config/market/digital-employees.json（正式配置）→ seed 差异插入内置模板。
+ *  配置缺失/损坏不阻断装配（warn 跳过，市场页空列表可接受）。 */
+export function seedMarketTemplatesFromConfig(store: IEmployeeMarketStore): Promise<number> {
+  const configPath = join(process.cwd(), 'config', 'market', 'digital-employees.json')
+  if (!existsSync(configPath)) {
+    log().warn(`数字员工市场配置缺失，跳过内置模板：${configPath}`, { where: `${WHERE.file}#seedMarketTemplatesFromConfig()` })
+    return Promise.resolve(0)
+  }
+  let raw: string
+  try {
+    raw = readFileSync(configPath, 'utf8')
+  } catch (err) {
+    log().warn(`数字员工市场配置读取失败：${String(err)}`, { where: `${WHERE.file}#seedMarketTemplatesFromConfig()` })
+    return Promise.resolve(0)
+  }
+  let parsed: { employees?: MarketSeedItem[] }
+  try {
+    parsed = JSON.parse(raw) as { employees?: MarketSeedItem[] }
+  } catch (err) {
+    log().warn(`数字员工市场配置 JSON 解析失败：${String(err)}`, { where: `${WHERE.file}#seedMarketTemplatesFromConfig()` })
+    return Promise.resolve(0)
+  }
+  if (!Array.isArray(parsed.employees) || parsed.employees.length === 0) return Promise.resolve(0)
+  return store.seedTemplates(parsed.employees)
+}
+
+/** 装配：打开库 → 幂等建表 → 创建 DAO 单例 → 挂载 RPC channel。
+ * @returns 卸载函数（卸路由 + 关连接 + 置空单例）。生命周期由装配器（dasep-module-backend
+ *  host 插件）收集，不在 apply 内自行接入 cordis effect。 */
+export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>> {
+  const dbPath = resolveDbPath()
+  mkdirSync(dirname(dbPath), { recursive: true })
+  const db = createAppDbAt(dbPath)
+  await db.open()
+  const employeeCreated = await ensureDigitalEmployeeSchema(db)
+  // 员工 skill 引用硬拒读 dasep_skill：确保表存在（幂等，宿主 skill 安装器已 ensure 过则跳过）。
+  await ensureSkillSchema(db)
+  employeeStore = createEmployeeStore(db)
+  teamStore = createTeamStore(db)
+  skillStore = createSkillStore(db)
+  sessionStore = createEmployeeSessionStore(db)
+  mailboxStore = createMailboxStore(db)
+  taskBoardStore = createTaskBoardStore(db)
+  chatStore = createChatStore(db)
+  meetingStore = createMeetingStore(db)
+  auditStore = createAuditStore(db)
+  imBridgeStore = createImBridgeStore(db)
+  leadIntentStore = createLeadIntentStore(db)
+  employeeMarketStore = createEmployeeMarketStore(db)
+  // S27：内置市场模板（config/market/digital-employees.json，差异插入幂等）
+  const seeded = await seedMarketTemplatesFromConfig(employeeMarketStore)
+  if (seeded > 0) log().info(`数字员工市场：内置 ${seeded} 个模板`, { where: `${WHERE.file}#apply()` })
+  // S6 员工会话装配：窄化 DSH 进程内 sessions 服务（未装配 → openChat 明确报错，不写悬空映射）。
+  const sessionService = createEmployeeSessionService({
+    employees: employeeStore,
+    sessions: sessionStore,
+    dshSessions: getSessionsService(ctx),
+  })
+  // S12 员工间消息：mailbox 转发路由（enqueue 落盘 + 投递进员工会话 + 崩溃恢复）。
+  const mailboxService = createEmployeeMailboxService({
+    mailbox: mailboxStore,
+    employees: employeeStore,
+    sessions: sessionService,
+    leadIntents: leadIntentStore,
+  })
+  // S9 roster：名字占用（dasep_roster_name）读库投影（员工/团队数据由 store 提供）。
+  const rosterLoader = async (): Promise<import('@dasep-ai/common').RosterNameClaim[]> => {
+    const rows = await db.query<{ kind: 'employee' | 'team'; name: string; id: string }>(
+      'SELECT kind, name, id FROM dasep_roster_name ORDER BY kind, name',
+    )
+    return rows.map((r) => ({ kind: r.kind, name: r.name, id: r.id }))
+  }
+  const routeDispose = registerModuleChannel(
+    ctx,
+    EMPLOYEE_CHANNEL,
+    employeeChannelMethods(employeeStore, teamStore, skillStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore),
+  )
+  // S25：把员工能力面挂到共享 backendCtx（dasep-im 模块同样挂 ctx.dasepImApi；
+  // 装配器给所有模块传同一普通对象，两个模块都 apply 后即可组合出桥接）。
+  const employeeApi: ImBridgeEmployeeApi = {
+    async chatSend(employeeId, message) {
+      const r = await sessionService.sendChat(employeeId, message)
+      return { sessionId: r.sessionId }
+    },
+    async teamChatSend(input) {
+      const m = await chatStore!.send({
+        teamId: input.teamId,
+        senderKind: 'human',
+        senderId: input.senderId,
+        senderName: input.senderName,
+        content: input.content,
+      })
+      return { id: m.id }
+    },
+  }
+  ;(ctx as unknown as { dasepEmployeeApi?: ImBridgeEmployeeApi }).dasepEmployeeApi = employeeApi
+  // S25 桥接装配（依赖归本模块：store + employee api；inbound 注册归 im 模块，它持有
+  // setInboundHandler——im 模块 apply 检测本模块挂出的两件套后创建桥接并注册）。
+  const shared = ctx as unknown as { dasepImApi?: ImBridgeTransportApi; dasepImBridgeStore?: ReturnType<typeof createImBridgeStore> }
+  shared.dasepImBridgeStore = imBridgeStore
+  // S25d 回复回发出站消费者：轮询 outbox pending → imApi.send 回发外部 → markSent。
+  // 持久化队列：进程崩溃不丢，重启续发。
+  // ⚠️ 时序：必须**无条件启动**、每 tick 惰性查 dasepImApi——im 模块可能晚于本模块 apply
+  // （apply 时一次性的 `if (shared.dasepImApi !== undefined)` 会漏启，回复永久滞留 pending）。
+  const outboxTimer: ReturnType<typeof setInterval> = setInterval(() => {
+    const imApi = shared.dasepImApi
+    if (imApi === undefined) return // im 模块尚未装配，本轮跳过
+    void (async () => {
+      try {
+        const items = await imBridgeStore!.takePendingOutbox(10)
+        for (const it of items) {
+          const ok = await imApi.send({ channel: it.channel, chatType: it.chatType, to: it.externalKey, text: it.text })
+          if (ok) await imBridgeStore!.markOutboxSent(it.id)
+        }
+      } catch {
+        // 单轮失败不阻断（下轮重试）；连接未建立时 send 返回 false，消息留在 pending。
+      }
+    })()
+  }, 2000)
+  log().info('IM 回复回发出站消费者已启动（2s 轮询 outbox；im 未装配时惰性等待）', { where: `${WHERE.file}#apply()` })
+  // S12 崩溃恢复：启动时把 queued 重投进员工会话（失败留 queued 下轮重试；不丢不重）。
+  void mailboxService.recoverPending().then((n) => {
+    if (n > 0) log().info(`mailbox 崩溃恢复：重投 ${n} 条待投递消息`, { where: `${WHERE.file}#apply()`, recovered: n })
+  })
+  // S26b Lead 意图消费者（2s 轮询，与 outbox 同款模式）：host 捕获器收到 Lead 会话回复
+  // （markReplied → pending）后，解析回复 @：命中 → 任务（taskPlan 拆真人原消息 → 子任务指派
+  // 给被@员工 + claim + 定向投喂）；未命中 → 判定为讨论 → 以 Lead 身份回发聊天室。完成 markDone。
+  let leadIntentTimer: ReturnType<typeof setInterval> | null = null
+  leadIntentTimer = setInterval(() => {
+    void (async () => {
+      try {
+        const intent = await leadIntentStore!.takePending()
+        if (intent === undefined) return
+        const lead = await teamStore!.get(intent.teamId)
+        const roster: { name: string; id: string }[] = []
+        if (lead !== undefined) {
+          for (const member of lead.members) {
+            if (member.memberType !== 'employee' || member.employeeId === null) continue
+            const emp = await employeeStore!.get(member.employeeId)
+            if (emp !== undefined) roster.push({ name: emp.name, id: emp.id })
+          }
+        }
+        const mentions = parseMentions(intent.replyText ?? '', roster)
+        if (mentions.length > 0) {
+          // Lead 回复含 @ → 判定为任务：拆真人原消息为子任务 DAG，全部指派给被@员工（首个）
+          const target = mentions[0]!
+          const { tasks } = planGoalTasks(intent.originalText)
+          if (tasks.length > 0) {
+            // S26f：被@员工不在团队 → 自动 addMember 拉入（「拉员工进聊天室」数据层动作）
+            if (lead !== undefined && !lead.members.some((m) => m.memberType === 'employee' && m.employeeId === target.employeeId)) {
+              await teamStore!.addMember(intent.teamId, { memberType: 'employee', employeeId: target.employeeId })
+            }
+            let prevId: string | null = null
+            let assigned = 0
+            for (const item of tasks) {
+              const task = await taskBoardStore!.create({
+                teamId: intent.teamId,
+                title: item.title,
+                description: item.description ?? undefined,
+                ownerId: target.employeeId,
+                blockedBy: prevId !== null ? [prevId] : undefined,
+              })
+              await taskBoardStore!.claim(task.id, task.revision, target.employeeId)
+              await mailboxService.dispatchTask(target.employeeId, intent.leadEmployeeId, { id: task.id, title: task.title })
+              prevId = task.id
+              assigned += 1
+            }
+            // 聊天室协作消息（以 Lead 身份发言）：拉人后把协作现场落到团队聊天室，全员可见可讨论。
+            const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
+            const collabText = `已创建任务「${intent.originalText}」（${assigned} 个子任务）并指派 @${target.name}，请在聊天室跟进讨论。`
+            await chatStore!.send({
+              teamId: intent.teamId,
+              senderKind: 'employee',
+              senderId: intent.leadEmployeeId,
+              senderName: leadEmp?.name ?? 'Lead',
+              content: collabText,
+            })
+            await auditStore!.record({
+              actorKind: 'employee',
+              employeeId: intent.leadEmployeeId,
+              userId: 'user:local',
+              teamId: intent.teamId,
+              action: 'task/assign-lead',
+              target: target.name,
+              detailJson: JSON.stringify({ intentId: intent.id, tasks: assigned, mention: target.name, source: intent.source, pulledIntoTeam: true }),
+            })
+            log().info(`Lead 意图已落板：${assigned} 个子任务 → ${target.name}（来源 ${intent.source}，已拉入聊天室）`, { where: `${WHERE.file}#apply()`, intentId: intent.id })
+          }
+        } else {
+          // 未命中 @ → Lead 判定为讨论：以 Lead 身份回发聊天室（讨论可见可续）
+          const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
+          const reply = intent.replyText ?? ''
+          if (reply !== '') {
+            await chatStore!.send({
+              teamId: intent.teamId,
+              senderKind: 'employee',
+              senderId: intent.leadEmployeeId,
+              senderName: leadEmp?.name ?? 'Lead',
+              content: reply,
+            })
+            await auditStore!.record({
+              actorKind: 'employee',
+              employeeId: intent.leadEmployeeId,
+              userId: 'user:local',
+              teamId: intent.teamId,
+              action: 'chat/lead-reply',
+              target: intent.senderName,
+              detailJson: JSON.stringify({ intentId: intent.id, chars: reply.length }),
+            })
+          }
+        }
+        await leadIntentStore!.markDone(intent.id)
+      } catch {
+        // 单条失败不阻断轮询（下轮重试）；异常导致 markDone 未执行 → 留在 pending
+      }
+    })()
+  }, 2000)
+  log().info('Lead 意图消费者已启动（2s 轮询，聊天室无 @ 消息 → Lead 分析 → 指派/讨论）', { where: `${WHERE.file}#apply()` })
+  log().debug(`数字员工库就绪：${dbPath}（${employeeCreated ? '已建表' : '表已存在，跳过'}）；RPC channel=${EMPLOYEE_CHANNEL}；员工会话装配 ${getSessionsService(ctx) === undefined ? '未发现 DSH sessions 服务（chat/open 将报错）' : '就绪'}`, {
+    where: `${WHERE.file}#apply()`,
+    dbPath,
+    employeeCreated,
+    channel: EMPLOYEE_CHANNEL,
+  })
+  return async () => {
+    clearInterval(outboxTimer)
+    if (leadIntentTimer !== null) clearInterval(leadIntentTimer)
+    employeeStore = null
+    teamStore = null
+    skillStore = null
+    sessionStore = null
+    mailboxStore = null
+    taskBoardStore = null
+    chatStore = null
+    meetingStore = null
+    auditStore = null
+    imBridgeStore = null
+    leadIntentStore = null
+    employeeMarketStore = null
+    routeDispose()
+    await db.close()
+  }
+}

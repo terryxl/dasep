@@ -30,6 +30,7 @@
 | `DASEP_TRASH_TRACE` | `1` | 打开回收站补丁的双端诊断日志（写到 `~/.dasep/logs/trash-*.log`） |
 | `DASEP_STRIP_THINKING` | `0` | 关闭 thinking 标签剥离补丁（`patch-pi-ai-replay.mjs`） |
 | `DASEP_EFFORT_FALLBACK` | `0` | 关闭 effort fallback 补丁（`patch-pi-ai-effort.mjs`） |
+| `DASEP_SHOW_BUILTIN_PLUGINS` | （不设=隐藏） | 插件市场是否显示 **DSH 安装包自带的内置 bundle**（`installed=false`，如 `@deepseek-ai/dsh-base` 等核心包）。默认隐藏，只列用户自己安装的插件（如 `@tencent-connect/dsh-qqbot`）；设为 `1`/`true`/`yes` 才全量显示（调试或启用内置可选 bundle 用）。在 host `host/dasep-plugins.ts` 的 `listBundles` 运行时读取，无需重编前端 |
 
 ### 代码内硬编码开关（非 process.env）
 

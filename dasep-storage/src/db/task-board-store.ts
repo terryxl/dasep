@@ -1,0 +1,272 @@
+/**
+ * 共享任务板 DAO —— `createTaskBoardStore`（复用 IAppDb/SqliteAppDb，不直接操作 node:sqlite）。
+ *
+ * 表：dasep_task（见 digital-employee-schema.ts，需先 ensureDigitalEmployeeSchema）。
+ * 语义照 agent-team「共享任务板」：
+ *   - 任务 = 完整版本化快照；`blockedBy` 构成 DAG；
+ *   - CAS：每次变更带 `expectedRevision`，`UPDATE ... WHERE revision = ?` + `changes()` 判定，
+ *     陈旧副本（revision 不符）抛 `TEAM_TASK_STALE_REVISION`，防并发覆盖；
+ *   - owner claim/释放/Lead 分配：pending → in_progress（带 owner）→ completed；owner 不自动释放，显式 release；
+ *   - maxTasks = 256（照抄 agent-team 限制）。
+ *
+ * 主键/外键全部 UUID（业务创建不传 id → 系统生成 randomUUID）。
+ */
+import { randomUUID } from 'node:crypto'
+import type { IAppDb, ITaskBoardStore, TeamTask, TeamTaskPatch, TeamTaskProgressPatch, TeamTaskCheckpoint, TeamQuota } from '@dasep-ai/common'
+import { TEAM_TASK_STALE_REVISION, quotaViolations } from '@dasep-ai/common'
+
+/** S24 团队配额 JSON 解析（脏配置防御：非对象回落空 quota）。 */
+function parseTeamQuota(raw: string | undefined): TeamQuota {
+    if (raw === undefined || raw === '') return {}
+    try {
+        const v: unknown = JSON.parse(raw)
+        return v !== null && typeof v === 'object' ? (v as TeamQuota) : {}
+    } catch {
+        return {}
+    }
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const TASK_LIMIT = 256
+
+/**
+ * 单调递增毫秒时间戳（同毫秒连续创建也要保持先后；时钟回拨用 lastTs+1 兜底）。
+ * created_at/updated_at 显式写入，不依赖 SQLite 秒级默认值（同秒顺序不稳会破坏 listByTeam 创建序）。
+ */
+let lastTs = 0
+function nextTs(): number {
+    const now = Date.now()
+    lastTs = Math.max(now, lastTs + 1)
+    return lastTs
+}
+
+const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, created_at, updated_at'
+
+function assertValidTaskId(id: string): void {
+    if (!UUID_RE.test(id)) throw new Error(`[dasep-storage] 任务 id 非法（主键/外键必须为 UUID）: ${id}`)
+}
+
+function parseJsonArray(raw: string | null): string[] {
+    if (!raw) return []
+    try {
+        const v = JSON.parse(raw)
+        return Array.isArray(v) ? v.map(String) : []
+    } catch {
+        return []
+    }
+}
+
+function parseCheckpoint(raw: string | null): TeamTaskCheckpoint | null {
+    if (!raw) return null
+    try {
+        const v = JSON.parse(raw) as Partial<TeamTaskCheckpoint>
+        if (typeof v.note !== 'string' || typeof v.at !== 'number') return null
+        return { note: v.note, stage: typeof v.stage === 'string' ? v.stage : undefined, at: v.at }
+    } catch {
+        return null
+    }
+}
+
+function rowToTask(r: Record<string, unknown>): TeamTask {
+    return {
+        id: String(r.id),
+        teamId: String(r.team_id),
+        title: String(r.title),
+        description: r.description == null ? null : String(r.description),
+        status: String(r.status) as TeamTask['status'],
+        ownerId: r.owner_id == null ? null : String(r.owner_id),
+        blockedBy: parseJsonArray(String(r.blocked_by ?? '[]')),
+        writeScopes: parseJsonArray(String(r.write_scopes ?? '[]')),
+        revision: Number(r.revision),
+        checkpoint: parseCheckpoint(r.checkpoint == null ? null : String(r.checkpoint)),
+        retryCount: Number(r.retry_count ?? 0),
+        lastError: r.last_error == null ? null : String(r.last_error),
+        createdAt: Number(r.created_at),
+        updatedAt: Number(r.updated_at),
+    }
+}
+
+function staleError(id: string, expected: number, actual: number): Error {
+    return new Error(`[dasep-storage] ${TEAM_TASK_STALE_REVISION}: 任务 ${id} 已被他人更新（expected revision ${expected}，actual ${actual}）`)
+}
+
+/** 创建共享任务板 DAO（宿主/模块开库 + ensure 后调用一次，进程级单例）。 */
+export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
+    async function assertTeamExists(teamId: string): Promise<void> {
+        const rows = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM dasep_team WHERE id = ?', [teamId])
+        if (rows.length === 0 || rows[0]!.n === 0) throw new Error(`[dasep-storage] 任务所属团队不存在: ${teamId}`)
+    }
+
+    async function assertOwnerClaimable(ownerId: string): Promise<void> {
+        const rows = await db.query<{ n: number }>("SELECT COUNT(*) AS n FROM dasep_employee WHERE id = ? AND status = 'active'", [ownerId])
+        if (rows.length === 0 || rows[0]!.n === 0) throw new Error(`[dasep-storage] 任务 owner 不存在或未启用: ${ownerId}`)
+    }
+
+    async function assertBlockedBySameTeam(teamId: string, blockedBy: string[]): Promise<void> {
+        for (const dep of blockedBy) {
+            assertValidTaskId(dep)
+            const rows = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM dasep_task WHERE id = ? AND team_id = ?', [dep, teamId])
+            if (rows.length === 0 || rows[0]!.n === 0) throw new Error(`[dasep-storage] blockedBy 任务不存在或跨团队: ${dep}`)
+        }
+    }
+
+    async function assertUnderLimit(teamId: string): Promise<void> {
+        const rows = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM dasep_task WHERE team_id = ?', [teamId])
+        if (rows.length > 0 && rows[0]!.n >= TASK_LIMIT) {
+            throw new Error(`[dasep-storage] 团队 ${teamId} 任务数已达上限 ${TASK_LIMIT}`)
+        }
+    }
+
+    async function get(id: string): Promise<TeamTask | undefined> {
+        assertValidTaskId(id)
+        const rows = await db.query<Record<string, unknown>>(`SELECT ${TASK_COLS} FROM dasep_task WHERE id = ?`, [id])
+        return rows.length > 0 ? rowToTask(rows[0]!) : undefined
+    }
+
+    /** CAS 更新核心：跑一条 UPDATE（带 revision 条件），返回 0 行时区分
+     *  stale（revision 不符，抛 TEAM_TASK_STALE_REVISION）与状态机拒绝（revision 匹配但状态不满足）。 */
+    async function casUpdate(id: string, expectedRevision: number, sql: string, params: unknown[], stateError?: string): Promise<TeamTask> {
+        await db.exec(sql, params)
+        const changed = await db.query<{ n: number }>('SELECT changes() AS n')
+        if (changed.length === 0 || changed[0]!.n === 0) {
+            const row = await db.query<{ r: number; s: string }>('SELECT revision AS r, status AS s FROM dasep_task WHERE id = ?', [id])
+            if (row.length > 0 && row[0]!.r === expectedRevision) {
+                throw new Error(`[dasep-storage] 任务 ${id} ${stateError ?? '状态不允许该操作'}（当前状态 ${row[0]!.s}）`)
+            }
+            throw staleError(id, expectedRevision, row.length > 0 ? row[0]!.r : -1)
+        }
+        const task = await get(id)
+        if (!task) throw new Error(`[dasep-storage] CAS 更新后任务消失: ${id}`)
+        return task
+    }
+
+    return {
+        async create(input) {
+            assertValidTaskId(input.teamId)
+            if (typeof input.title !== 'string' || input.title.trim() === '') {
+                throw new Error('[dasep-storage] 任务 title 不能为空')
+            }
+            await assertTeamExists(input.teamId)
+            const ownerId = input.ownerId ?? null
+            if (ownerId !== null) {
+                assertValidTaskId(ownerId)
+                await assertOwnerClaimable(ownerId)
+            }
+            const blockedBy = input.blockedBy ?? []
+            if (blockedBy.length > 0) await assertBlockedBySameTeam(input.teamId, blockedBy)
+            await assertUnderLimit(input.teamId)
+            // S24 团队配额：未完成任务上限（maxTasks；completed 释放额度）
+            const quotaRow = (await db.query<{ quota: string }>('SELECT quota FROM dasep_team WHERE id = ?', [input.teamId]))[0]
+            const quota = parseTeamQuota(quotaRow?.quota)
+            if (quota.maxTasks !== undefined) {
+                const open = (await db.query<{ n: number }>("SELECT COUNT(*) AS n FROM dasep_task WHERE team_id = ? AND status IN ('pending','in_progress')", [input.teamId]))[0]
+                const violations = quotaViolations(quota, { tasks: (open?.n ?? 0) + 1 })
+                if (violations.length > 0) {
+                    throw new Error(`[dasep-storage] 团队配额超限: ${violations.join('; ')}`)
+                }
+            }
+
+            const id = randomUUID()
+            const description = input.description ?? null
+            const createdAt = nextTs()
+            await db.exec(
+                `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?)`,
+                [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), createdAt, createdAt],
+            )
+            const task = await get(id)
+            if (!task) throw new Error(`[dasep-storage] 任务创建后读取失败: ${id}`)
+            return task
+        },
+
+        get,
+
+        async listByTeam(teamId) {
+            assertValidTaskId(teamId)
+            const rows = await db.query<Record<string, unknown>>(`SELECT ${TASK_COLS} FROM dasep_task WHERE team_id = ? ORDER BY created_at ASC, id ASC`, [teamId])
+            return rows.map(rowToTask)
+        },
+
+        async update(id, expectedRevision, patch) {
+            assertValidTaskId(id)
+            const sets: string[] = []
+            const params: unknown[] = []
+            if (patch.title !== undefined) {
+                if (typeof patch.title !== 'string' || patch.title.trim() === '') throw new Error('[dasep-storage] 任务 title 不能为空')
+                sets.push('title = ?')
+                params.push(patch.title.trim())
+            }
+            if (patch.description !== undefined) {
+                sets.push('description = ?')
+                params.push(patch.description)
+            }
+            if (patch.blockedBy !== undefined) {
+                await assertBlockedBySameTeam((await get(id))!.teamId, patch.blockedBy)
+                sets.push('blocked_by = ?')
+                params.push(JSON.stringify(patch.blockedBy))
+            }
+            if (patch.writeScopes !== undefined) {
+                sets.push('write_scopes = ?')
+                params.push(JSON.stringify(patch.writeScopes))
+            }
+            if (sets.length === 0) return (await get(id))! // 空补丁：幂等返回当前快照
+            sets.push('revision = revision + 1')
+            sets.push('updated_at = strftime(\'%s\',\'now\') * 1000')
+            params.push(id, expectedRevision)
+            return casUpdate(id, expectedRevision, `UPDATE dasep_task SET ${sets.join(', ')} WHERE id = ? AND revision = ?`, params)
+        },
+
+        async claim(id, expectedRevision, employeeId) {
+            assertValidTaskId(id)
+            assertValidTaskId(employeeId)
+            await assertOwnerClaimable(employeeId)
+            // 状态机：仅 pending 可 claim；CAS 在 UPDATE 条件里一起判
+            const sql = "UPDATE dasep_task SET status = 'in_progress', owner_id = ?, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'pending'"
+            return casUpdate(id, expectedRevision, sql, [employeeId, id, expectedRevision], '不允许认领（须 pending）')
+        },
+
+        async release(id, expectedRevision) {
+            assertValidTaskId(id)
+            const sql = "UPDATE dasep_task SET status = 'pending', owner_id = NULL, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'in_progress'"
+            return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许释放（须 in_progress）')
+        },
+
+        async complete(id, expectedRevision) {
+            assertValidTaskId(id)
+            const sql = "UPDATE dasep_task SET status = 'completed', revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status IN ('pending','in_progress')"
+            return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许完成（须 pending/in_progress）')
+        },
+
+        async progress(id, expectedRevision, patch) {
+            assertValidTaskId(id)
+            const sets: string[] = []
+            const params: unknown[] = []
+            if (patch.checkpoint !== undefined) {
+                sets.push('checkpoint = ?')
+                params.push(patch.checkpoint === null ? null : JSON.stringify(patch.checkpoint))
+            }
+            if (patch.failed !== undefined) {
+                if (typeof patch.failed.reason !== 'string' || patch.failed.reason.trim() === '') {
+                    throw new Error('[dasep-storage] failed.reason 不能为空')
+                }
+                sets.push('last_error = ?')
+                params.push(patch.failed.reason.trim())
+                sets.push('retry_count = retry_count + 1')
+            }
+            if (sets.length === 0) return (await get(id))! // 空补丁：幂等返回当前快照
+            sets.push('revision = revision + 1')
+            sets.push('updated_at = strftime(\'%s\',\'now\') * 1000')
+            // 只允许未结算任务记录进度（completed 任务 revision 匹配也拒绝 → 状态机错误）
+            const sql = `UPDATE dasep_task SET ${sets.join(', ')} WHERE id = ? AND revision = ? AND status IN ('pending','in_progress')`
+            params.push(id, expectedRevision)
+            return casUpdate(id, expectedRevision, sql, params, '任务已结算（completed/已删），不能再记录进度')
+        },
+
+        async remove(id) {
+            assertValidTaskId(id)
+            await db.exec('DELETE FROM dasep_task WHERE id = ?', [id])
+            const after = await db.query<{ n: number }>('SELECT changes() AS n')
+            return after.length > 0 && after[0]!.n > 0
+        },
+    }
+}

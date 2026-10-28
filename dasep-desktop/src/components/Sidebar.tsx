@@ -6,7 +6,7 @@ import AiSidebarPinned from "./AiSidebarPinned";
 import AiSidebarWorkspaces from "./AiSidebarWorkspaces";
 import type { ModuleNavItem } from "./moduleNav";
 
-/** 桌面侧栏（≥1080px 显示） */
+/** 桌面侧栏（≥1080px 显示；collapsed=顶栏面板按钮的折叠态，display:none 由属性选择器压过媒体查询） */
 export default function Sidebar({
   onOpenChat,
   onOpenExplorer,
@@ -15,6 +15,7 @@ export default function Sidebar({
   moduleNav,
   currentSessionId,
   onOpenNewSession,
+  collapsed,
 }: {
   onOpenChat: (sessionId?: string) => void;
   onOpenExplorer: () => void;
@@ -23,9 +24,10 @@ export default function Sidebar({
   moduleNav: ModuleNavItem[];
   currentSessionId: string | null;
   onOpenNewSession: () => void;
+  collapsed?: boolean;
 }) {
   return (
-    <aside className={shell.sidebar}>
+    <aside className={shell.sidebar} data-collapsed={collapsed ? "true" : undefined}>
       {/* 无边框壳：品牌行也是标题栏一部分。"deep" = 行内任意处按住都拖窗口
           （行内无按钮；CloudStatus 是纯展示 div，见 drag.js 的 clickable 判定），
           侧栏顶部与右侧顶栏连成整条拖动区。 */}
