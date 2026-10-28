@@ -80,7 +80,7 @@ export default function PluginInstallDialog({ onClose }: { onClose: () => void }
 
   const installingNow = installing;
   return (
-    <Overlay onClose={installingNow ? undefined : onClose}>
+    <Overlay onBackdropClick={installingNow ? undefined : onClose}>
       <div className={`${styles.cdPanel} ${styles.cdPanelPlugin}`} role="dialog" aria-modal="true" aria-label="安装插件">
         <div className={styles.cdHead}>
           <span className={styles.cdDot} style={{ background: PLUGIN_COLOR }} />

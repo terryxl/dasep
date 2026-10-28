@@ -11,7 +11,22 @@
  *   POST /qqbot/im-qqbot/bind/refresh  刷新二维码
  *   POST /qqbot/im-qqbot/bind/unbind   解绑
  *
- * 状态机（BindStateWire）：starting → waiting(带 qrSvg) → saving → bound(appId) / failed。
+ * ## 状态机（BindStateWire，插件 v0.5.3）
+ *
+ *   starting → waiting(带 qrSvg) → saving → (插件写凭据 + HMR 重载) → bound(appId)
+ *
+ * 协议本身带 bound：**已绑定 fiber** 的路由（boundAppId）优先返回
+ * `{phase:'bound', appId}`；**未绑定 fiber** 的 wireState() 只有
+ * starting/waiting/saving/failed——扫码成功后停在 saving（粘性），直到
+ * persistCredentials 写完 cordis.patch.yml 触发 HMR 重载，新 fiber 以凭据启动、
+ * 路由切换为 boundAppId 形态后才返回真 bound。因此前端不做任何 saving→bound 的
+ * 猜测转换，两个用户可见流程：
+ *
+ *   1. 未绑定：waiting 出二维码 → 扫码后 saving 显示「绑定中」页（写凭据/重载中）→
+ *      轮询等到真 bound → 已绑定页 + toast + 1.5s 自动关。
+ *   2. 已绑定：打开即返回 bound → 已绑定页**常驻展示**（不自动关、不 toast），
+ *      解绑 / 完成按钮始终可用。
+ *
  * 浏览器同源 fetch（dasep 页与 DSH webserver 同源），带不上 DSH 鉴权 cookie 也无妨——
  * 插件路由只做 Origin 同源校验（trusted()），不查 connection。
  *
@@ -59,12 +74,11 @@ export default function QqBotBindDialog({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
-  // 打开时的初始 phase：bound = 已绑定过（误点扫码连接），显示已绑定页再自动关。
+  // 打开弹窗时收到的第一个 phase：
+  //  - 'bound' = 早已绑定过（查看状态/误点）→ 已绑定页常驻，不自动关、不 toast；
+  //  - 其他    = 本次是真实绑定流程 → 走到 bound 时视为「刚绑定成功」，toast + 自动关。
+  //    （含打开即 saving 的残留窗口：上次扫码还在写凭据，等重载后的真 bound 收敛。）
   const initialPhase = useRef<string | null>(null);
-  // 这次弹窗里是否真的看到过 waiting（二维码已展示）。只有看过 waiting 之后再变 saving，
-  // 才算"用户刚扫完码"——立刻关弹窗。打开时直接就是 saving（上次扫码还在写凭据），
-  // 不能关，要正常显示"绑定中"页。
-  const sawWaiting = useRef(false);
 
   const stopPoll = useCallback(() => {
     if (timer.current !== null) {
@@ -73,62 +87,42 @@ export default function QqBotBindDialog({ onClose }: { onClose: () => void }) {
     }
   }, []);
 
-  const refresh = useCallback(async () => {
-    setError(null);
+  /**
+   * 拉一次状态并推进 UI。协议自带 bound（已绑定 fiber 的 boundAppId 路由优先），
+   * 前端不猜测：saving 就显示「绑定中」页继续轮询，等真 bound 再切已绑定页。
+   */
+  const pollTick = useCallback(async () => {
     try {
-      let s = await fetchState();
-      // 插件 wireState() 没有 bound 状态：扫码成功后 phase 永远停在 saving（粘性）。
-      // 打开弹窗时如果直接是 saving（本次没看过二维码），就是"已绑定过"，转成 bound 显示。
-      if (initialPhase.current === null && s.phase === "saving") {
-        s = { phase: "bound", appId: (s as { appId?: string }).appId ?? "" };
-      }
+      const s = await fetchState();
       if (initialPhase.current === null) initialPhase.current = s.phase;
-      if (s.phase === "waiting" || s.phase === "starting") sawWaiting.current = true;
+      setError(null);
       setState(s);
+      // bound / failed 是终态：停轮询（failed 由「重新生成二维码」按钮重试）。
+      if (s.phase === "bound" || s.phase === "failed") stopPoll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      // 首拉失败必须可见（插件未启用 / 路由不存在）；轮询中的偶发失败不打扰，下一拍再试。
+      if (initialPhase.current === null) setError(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [stopPoll]);
 
-  // 打开即拉一次；waiting / starting 期间每 1.5s 轮询推进状态机。
+  // 打开即拉一次；starting / waiting / saving 期间每 1.5s 轮询推进状态机。
   useEffect(() => {
-    void refresh();
-    timer.current = setInterval(() => {
-      void (async () => {
-        try {
-          const s = await fetchState();
-          if (s.phase === "waiting" || s.phase === "starting") sawWaiting.current = true;
-          // 本次弹窗里看过二维码后再变 saving = 用户刚扫完码 → 切成功页（bound），
-          // 由下面的 effect toast + 1.5s 自动关。
-          if (s.phase === "saving" && sawWaiting.current) {
-            setState({ phase: "bound", appId: (s as { appId?: string }).appId ?? "" });
-            stopPoll();
-            return;
-          }
-          // 轮询中遇到 saving（本次没看过 waiting = 插件重启后粘性 saving）→ 当 bound 处理。
-          if (s.phase === "saving" && !sawWaiting.current) {
-            setState({ phase: "bound", appId: (s as { appId?: string }).appId ?? "" });
-            stopPoll();
-            return;
-          }
-          setState(s);
-          if (s.phase === "bound" || s.phase === "failed") stopPoll();
-        } catch {
-          /* 轮询偶发失败不打扰用户，下一拍再试 */
-        }
-      })();
-    }, 1500);
+    void pollTick();
+    timer.current = setInterval(() => void pollTick(), 1500);
     return stopPoll;
-  }, [refresh, stopPoll, onClose]);
+  }, [pollTick, stopPoll]);
 
-  // 进入 bound 就 toast + 1.5s 自动关（无论扫码流程中刚成功，还是打开时已绑定）。
-  // 底部按钮（解绑/完成）保持不变，用户手快可在自动关前点解绑。
+  // bound 的窄化视图（null = 不在 bound 态）：状态机渲染与自动关 effect 共用。
+  const bound = state !== null && state.phase === "bound" ? state : null;
+
+  // 「刚绑定成功」（本次会话内走到 bound）→ toast + 1.5s 自动关；
+  // 打开时就已绑定（initialPhase === 'bound'）→ 已绑定页常驻展示，不自动关。
   useEffect(() => {
-    if (state?.phase !== "bound") return;
-    toast(state.appId ? `QQ 机器人已绑定（AppID ${state.appId}）` : "QQ 机器人绑定成功");
+    if (bound === null || initialPhase.current === "bound") return;
+    toast(bound.appId ? `QQ 机器人已绑定（AppID ${bound.appId}）` : "QQ 机器人绑定成功");
     const t = setTimeout(onClose, 1500);
     return () => clearTimeout(t);
-  }, [state?.phase, state?.appId, onClose]);
+  }, [bound, onClose]);
 
   const doRefreshQr = async () => {
     if (busy) return;
@@ -136,7 +130,7 @@ export default function QqBotBindDialog({ onClose }: { onClose: () => void }) {
     setError(null);
     try {
       await postAction("/bind/refresh");
-      await refresh();
+      await pollTick();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -175,13 +169,13 @@ export default function QqBotBindDialog({ onClose }: { onClose: () => void }) {
         <div className={styles.cdBody}>
           {error !== null && <p className={styles.cdError}>{error}</p>}
 
-          {phase === "bound" ? (
+          {bound !== null ? (
             <div style={{ padding: "18px 4px" }}>
               <div style={{ fontSize: 30, textAlign: "center" }}>✅</div>
               <div style={{ fontSize: 14, fontWeight: 600, textAlign: "center", marginTop: 8 }}>已绑定</div>
-              {state?.appId ? (
+              {bound.appId ? (
                 <div style={{ fontSize: 12.5, color: "var(--text-3)", textAlign: "center", marginTop: 6 }}>
-                  AppID {state.appId} · QQ 私聊与群聊已接入
+                  AppID {bound.appId} · QQ 私聊与群聊已接入
                 </div>
               ) : (
                 <div style={{ fontSize: 12.5, color: "var(--text-3)", textAlign: "center", marginTop: 6 }}>
@@ -232,9 +226,9 @@ export default function QqBotBindDialog({ onClose }: { onClose: () => void }) {
           ) : phase === "saving" ? (
             <div style={{ padding: "28px 4px", textAlign: "center" }}>
               <div style={{ fontSize: 28 }}>⏳</div>
-              <div style={{ fontSize: 13.5, marginTop: 10 }}>已扫码，插件正在写入凭据并连接…</div>
+              <div style={{ fontSize: 13.5, marginTop: 10 }}>已扫码，绑定中…</div>
               <div style={{ fontSize: 12, color: "var(--text-3)", marginTop: 8 }}>
-                首次绑定若停留在此页较久，可重启应用后重新打开本弹窗查看二维码。
+                正在写入凭据并重载插件，通常几秒内完成；完成后会自动显示已绑定页。
               </div>
             </div>
           ) : phase === "failed" ? (

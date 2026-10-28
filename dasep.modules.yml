@@ -14,7 +14,6 @@
 
 # ── 独立外围模块（按需启用）──────────────────────────────
 - insert:
-    - id: dasep.im
     - id: dasep.employee
     # - id: dasep.automation
     # - id: dasep.knowledge
