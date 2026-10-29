@@ -21,16 +21,39 @@ import {
   type EmployeeDetail,
   type EmployeeSession,
   type IEmployeeSessionStore,
+  type ITeamStore,
   type DshPromptContentPart,
   type DshPromptRequest,
+  type SandboxMode,
   getDbRoot,
   getDefaultLogger,
+  markHeadlessSession,
+  setSandboxMode,
 } from '@dasep-ai/common'
 
 const log = () => getDefaultLogger('dasep-employee.session')
 
 /** 一次发送最多挂几枚附件（防手滑拖一整个文件夹，也防提示词被撑爆）。 */
 const MAX_ATTACHMENTS = 10
+
+/** 权限宽度（数值越小越窄）：团队档「只收窄」的判定基准。 */
+const MODE_RANK: Record<SandboxMode, number> = {
+    'read-only': 0,
+    'workspace-write': 1,
+    'danger-full-access': 2,
+}
+
+/**
+ * 库里的字符串 → 合法档（脏值 → undefined，交由调用方回落默认档）。
+ *
+ * ⚠️ `'none'` 是员工设置弹窗里的「无权限」选项（历史遗留，DSH 只有三档）——
+ * 必须映射成**最窄档 read-only**。此前它被当成脏值丢掉 → 回落 workspace-write，
+ * 等于用户点了「无权限」反而给了写权限（2026-10-29 修）。
+ */
+function asSandboxMode(value: unknown): SandboxMode | undefined {
+    if (value === 'none') return 'read-only'
+    return value === 'read-only' || value === 'workspace-write' || value === 'danger-full-access' ? value : undefined
+}
 
 /**
  * 清洗前端传上来的附件片：只认 `{ type:'file', receiptId }`（receiptId 必须是非空字符串，
@@ -88,6 +111,13 @@ export interface SessionsServiceNarrow {
      * （DSH 产品行为，聊天窗选模型同理；员工会话装配沿用该端点，副作用在文档注明）。
      */
     selectModel?(request: { sessionId: string; provider: string; model: string }): Promise<{ selected: { provider: string; model: string } }>
+    /**
+     * 打断该会话**当前正在跑的一轮**（S21 叫停的真正执行侧，2026-10-29）。
+     * 契约对齐 DSH 官方 `session/cancel`（vendor session-controller `@Remote('cancel')`）：
+     * **同步**返回、`keepInbox: true`（不丢待处理消息）。会话没 attach（没在跑 / 进程重启后）
+     * 时 DSH 抛 `session/not-found` —— 调用方按「本来就没在跑」处理，不算失败。
+     */
+    cancel?(request: { sessionId: string }): unknown
 }
 
 /**
@@ -119,6 +149,18 @@ export interface EmployeeChatOpenResult {
     existing: boolean
 }
 
+/**
+ * 叫停结果 = 会话行 + 是否真的打断了一个正在跑的轮。
+ *
+ * `cancelledTurn=false` 有两种正常情况：① 该会话本来 idle（没有轮在跑）；② DSH 未装配
+ * `session/cancel`（版本漂移）。两种都不算失败——**标记已落库**，下次投喂就会被拦。
+ */
+export interface EmployeeInterruptResult extends EmployeeChatOpenResult {
+    cancelledTurn: boolean
+    /** 级联处理的 active 任务会话数（这些才是员工真正干活的地方）。 */
+    taskSessions: number
+}
+
 /** 会话装配服务（注入员工/会话 store + DSH sessionController 窄服务）。 */
 export interface EmployeeSessionService {
     openChat(employeeId: string): Promise<EmployeeChatOpenResult>
@@ -143,9 +185,24 @@ export interface EmployeeSessionService {
         attachments?: readonly DshPromptContentPart[],
     ): Promise<{ accepted: true; employeeId: string; sessionId: string }>
     /** S21 叫停：真人/Lead 叫停员工当前轮（interrupted_at 时间戳；不删 inbox；执行方暂停当前轮）。 */
-    interrupt(employeeId: string): Promise<EmployeeChatOpenResult>
+    interrupt(employeeId: string): Promise<EmployeeInterruptResult>
     /** S21 恢复：解除叫停（interrupted_at → null）。 */
     resume(employeeId: string): Promise<EmployeeChatOpenResult | undefined>
+    /**
+     * 任务维度叫停（2026-10-29）：置 `(employeeId, 'task', taskId)` 的 interrupted_at，
+     * 并**真的打断**该任务会话正在跑的那一轮（DSH session/cancel，keepInbox）。
+     *
+     * 与 chat 维度的 `interrupt` 互不影响：一个员工可以「主聊被叫停」而任务继续，
+     * 也可以「这条任务被叫停」而其它任务/主线照常。会话还没建 → 返回 undefined（没在跑，无需打断）。
+     */
+    interruptTaskChat(employeeId: string, taskId: string): Promise<EmployeeInterruptResult | undefined>
+    /** 任务维度恢复：清 interrupted_at（任务重新可投喂）。 */
+    resumeTaskChat(employeeId: string, taskId: string): Promise<EmployeeChatOpenResult | undefined>
+    /**
+     * 直接打断某个 DSH 会话的活跃轮（不写库标记）。给「按 taskId 找到会话」这类调用方兜底用：
+     * 返回 true = 确实递交了打断；false = 会话没 attach（没在跑）或 DSH 未提供 cancel。
+     */
+    cancelTurn(sessionId: string): boolean
     /** S21 叫停状态查询（无会话 → undefined）。 */
     interruptState(employeeId: string): Promise<{ employeeId: string; interrupted: boolean; interruptedAt: number | null } | undefined>
     /**
@@ -174,6 +231,11 @@ export function createEmployeeSessionService(deps: {
      * 未装配 → undefined，openChat 报「会话服务未装配」。
      */
     getDshSessions: () => SessionsServiceNarrow | undefined
+    /**
+     * 团队 DAO（可选）：员工会话落档时，团队 `sandbox_mode` 是「只收窄」的上限
+     * （团队设了只读，员工不能更宽）。未注入 → 只看员工自己的档。
+     */
+    teams?: ITeamStore
 }): EmployeeSessionService {
     function toResult(s: EmployeeSession, existing: boolean): EmployeeChatOpenResult {
         return {
@@ -208,6 +270,134 @@ export function createEmployeeSessionService(deps: {
     }
 
     /**
+     * 员工会话的最终沙箱档 = 员工档 ∩ 所属团队档（**取更窄者**）。
+     *
+     * 三条语义（2026-10-29 接通 per-employee 权限字段）：
+     *  - 团队 `sandbox_mode` 是「只收窄」的上限 —— 团队设只读，员工不能更宽；
+     *  - 员工自己的 `sandbox_mode` 是它的默认档（建员工时默认 workspace-write）；
+     *  - 两者都读不到合法值 → undefined = **不写**，会话回落默认档（不擅自放宽/收紧）。
+     */
+    async function resolveEmployeeSandboxMode(employee: EmployeeDetail): Promise<SandboxMode | undefined> {
+        const candidates: SandboxMode[] = []
+        const own = asSandboxMode(employee.sandboxMode)
+        if (own !== undefined) candidates.push(own)
+        if (deps.teams !== undefined) {
+            try {
+                const teams = await deps.teams.list()
+                for (const team of teams) {
+                    if (!team.members.some((m) => m.memberType === 'employee' && m.employeeId === employee.id)) continue
+                    const mode = asSandboxMode(team.sandboxMode)
+                    if (mode !== undefined) candidates.push(mode)
+                }
+            } catch {
+                // 团队读不到 → 只按员工档（不因团队查询失败而阻断建会话）。
+            }
+        }
+        if (candidates.length === 0) return undefined
+        return candidates.reduce((narrowest, next) => (MODE_RANK[next] < MODE_RANK[narrowest] ? next : narrowest))
+    }
+
+    /** 把员工档落到该会话（幂等：档没变时 store 不通知订阅者）。失败只 warn，不阻断建会话。 */
+    async function applySandboxMode(employee: EmployeeDetail, sessionId: string): Promise<void> {
+        try {
+            const mode = await resolveEmployeeSandboxMode(employee)
+            if (mode !== undefined) setSandboxMode(mode, sessionId)
+        } catch (err) {
+            log().warn('员工会话沙箱档落档失败（会话回落默认档）', {
+                sessionId,
+                employeeId: employee.id,
+                error: String(err),
+            })
+        }
+    }
+
+    /**
+     * 打断某个 DSH 会话的活跃轮（S21 叫停的**执行侧**，2026-10-29）。
+     *
+     * 此前「叫停」只写 `interrupted_at`，全仓零消费者 —— 模型照跑、工具照调，UI 上那个
+     * 「已叫停」徽标纯装饰。这里接 DSH `session/cancel`（内部 `agent.cancel({kind:'user'},
+     * {keepInbox:true})`）：打断当前轮但**保留待处理消息**，所以不丢活。
+     *
+     * 同步调用 + 同步 try/catch：cancel 是本地内存操作（abort controller），不值得异步化。
+     * 三种失败都返回 false 且**不阻断**标记落库：
+     *  - DSH 未装配 cancel（版本漂移）；
+     *  - `session/not-found`：会话没有 attach 的 Agent（本来就没在跑）→ 正常，不 warn；
+     *  - 其它异常 → warn（有诊断价值）。
+     */
+    function cancelTurnImpl(sessionId: string): boolean {
+        const dsh = deps.getDshSessions()
+        if (dsh === undefined || typeof dsh.cancel !== 'function') return false
+        try {
+            const out = dsh.cancel({ sessionId })
+            // 契约是同步返回；万一未来改成 Promise，吞掉 rejection（不能变成未处理拒绝）。
+            if (out !== null && typeof out === 'object' && typeof (out as { catch?: unknown }).catch === 'function') {
+                ;(out as Promise<unknown>).catch(() => undefined)
+            }
+            return true
+        } catch (err) {
+            const text = String(err)
+            if (!text.includes('session/not-found')) {
+                log().warn('打断员工会话活跃轮失败（叫停标记已落库，下次投喂仍会被拦）', { sessionId, error: text })
+            }
+            return false
+        }
+    }
+
+    /**
+     * 级联叫停 / 恢复该员工的 **active 任务会话**。
+     *
+     * 为什么必须级联：员工真正干活是在任务会话（`chatKind='task'`）里。群里那个「叫停」如果
+     * 只停 chat 维度，任务会话照跑 —— 人看到的「已叫停」就还是装饰。恢复同理级联，否则
+     * 任务会话会永远卡在 interrupted。
+     *
+     * 单条失败不阻断其余（一个会话查不到不该让整次叫停失败）。
+     */
+    async function cascadeTaskSessions(
+        employeeId: string,
+        at: number | null,
+    ): Promise<{ count: number; cancelledTurn: boolean }> {
+        let count = 0
+        let cancelledTurn = false
+        let rows: EmployeeSession[]
+        try {
+            rows = await deps.sessions.listByEmployee(employeeId, 'task')
+        } catch (err) {
+            log().warn('级联叫停：读取员工任务会话失败（只处理 chat 维度）', { employeeId, error: String(err) })
+            return { count, cancelledTurn }
+        }
+        for (const row of rows) {
+            if (row.status !== 'active') continue
+            try {
+                const after = await deps.sessions.setInterrupted(employeeId, 'task', at, row.sessionKey)
+                if (after === undefined) continue
+                count += 1
+                if (at !== null && cancelTurnImpl(after.sessionId)) cancelledTurn = true
+            } catch {
+                /* 单条失败不阻断其余 */
+            }
+        }
+        return { count, cancelledTurn }
+    }
+
+    /**
+     * 投喂闸门：会话被叫停 → 拒投。
+     *
+     * 消息**不会丢**：mailbox 侧投递失败会留 `queued`（`deliverTask` 返回 false），
+     * 恢复后 `recover()` 会重投；RPC 直投则直接把错误抛给人看。
+     * 这是「叫停」在**投喂侧**的消费者——不查这一下，叫停只挡得住 UI 文案。
+     */
+    async function assertNotInterrupted(employeeId: string, chatKind: EmployeeChatKind, sessionKey: string): Promise<void> {
+        const s = await deps.sessions.getActive(employeeId, chatKind, sessionKey)
+        if (s === undefined || s.interruptedAt === null) return
+        const at = new Date(s.interruptedAt).toLocaleString('zh-CN', { hour12: false })
+        throw new Error(
+            chatKind === 'task'
+                ? `该任务已于 ${at} 被叫停，消息未投递（任务恢复或重新派发后才会继续）。`
+                : `该员工会话已于 ${at} 被叫停，消息未投递（先恢复再发）。`,
+        )
+    }
+
+    /**
      * 幂等打开员工会话：可继续（复用 active 会话）或新建（DSH create 成功后落映射）。
      * 维度由入参决定：`chat` 主线（子键 ''）或 `task` 任务会话（子键 = taskId）。
      */
@@ -218,7 +408,11 @@ export function createEmployeeSessionService(deps: {
     ): Promise<EmployeeChatOpenResult> {
         const employee = await requireActiveEmployee(employeeId)
         const existing = await deps.sessions.getActive(employeeId, chatKind, sessionKey)
-        if (existing !== undefined) return toResult(existing, true)
+        if (existing !== undefined) {
+            // 复用既有会话也重落一次档：员工/团队改过档后，下次打开即生效（幂等，档没变不通知）。
+            await applySandboxMode(employee, existing.sessionId)
+            return toResult(existing, true)
+        }
         const dsh = deps.getDshSessions()
         if (dsh === undefined) {
             throw new Error('DSH 会话服务未装配（ctx.sessionController 缺失），无法为员工建立会话')
@@ -227,12 +421,18 @@ export function createEmployeeSessionService(deps: {
         if (typeof created.sessionId !== 'string' || created.sessionId === '') {
             throw new Error(`DSH 会话创建失败（返回无 sessionId）: ${JSON.stringify(created)}`)
         }
+        // 员工级沙箱档（2026-10-29）：不落这一步，员工会话就只能沿用「默认档」——
+        // 一个员工切档别的会话跟着变（旧 store 是进程级单值）。
+        await applySandboxMode(employee, created.sessionId)
         // S18b 员工模型装配：员工显式设置了模型（<provider>:<modelId>）→ 会话装该模型；
         // 未设置 → 不动，DSH 用「模型与智能」默认模型。失败只 warn 不阻断（会话仍可用默认）。
         if (typeof employee.model === 'string' && employee.model !== '') {
             await applyEmployeeModel(created.sessionId, employee.model)
         }
         const recorded = await deps.sessions.record(employeeId, created.sessionId, chatKind, sessionKey)
+        // 员工会话没有聊天窗 → 登记为「无 UI 会话」，授权请求改用 30 分钟窗口
+        // （默认 120s 会让任务板的轮询根本来不及看到就被判拒绝）。
+        markHeadlessSession(created.sessionId, true)
         return toResult(recorded, false)
     }
 
@@ -295,20 +495,55 @@ export function createEmployeeSessionService(deps: {
             return s === undefined ? undefined : toResult(s, false)
         },
 
-        /** S21 叫停：真人/Lead 叫停员工当前轮（写 interrupted_at；不删 inbox；执行方暂停当前轮）。 */
-        async interrupt(employeeId): Promise<EmployeeChatOpenResult> {
+        /**
+         * S21 叫停（chat 维度）：写 interrupted_at **并真的打断当前轮**。
+         * 顺序很重要：先落标记再 cancel —— 万一 cancel 之后模型还在收尾调用工具，
+         * 工具侧/投喂侧读到的已经是「已叫停」。
+         */
+        async interrupt(employeeId): Promise<EmployeeInterruptResult> {
             const employee = await deps.employees.get(employeeId)
             if (employee === undefined) throw new Error(`员工不存在: ${employeeId}`)
             if (employee.status !== 'active') throw new Error(`员工已停用: ${employeeId}`)
-            const s = await deps.sessions.setInterrupted(employeeId, 'chat', Date.now())
+            const at = Date.now()
+            const s = await deps.sessions.setInterrupted(employeeId, 'chat', at)
             if (s === undefined) throw new Error(`员工会话不存在（先 openChat 建会话）: ${employeeId}`)
+            let cancelledTurn = cancelTurnImpl(s.sessionId)
+            // 级联任务会话：「叫停这个员工」= 全停，不只是单聊主线。
+            const cascade = await cascadeTaskSessions(employeeId, at)
+            cancelledTurn = cancelledTurn || cascade.cancelledTurn
+            return { ...toResult(s, true), cancelledTurn, taskSessions: cascade.count }
+        },
+
+        /** S21 恢复：真人解除叫停（interrupted_at → null，同样级联任务会话）。 */
+        async resume(employeeId): Promise<EmployeeChatOpenResult | undefined> {
+            const s = await deps.sessions.setInterrupted(employeeId, 'chat', null)
+            if (s === undefined) return undefined
+            await cascadeTaskSessions(employeeId, null)
             return toResult(s, true)
         },
 
-        /** S21 恢复：真人解除叫停（interrupted_at → null）。 */
-        async resume(employeeId): Promise<EmployeeChatOpenResult | undefined> {
-            const s = await deps.sessions.setInterrupted(employeeId, 'chat', null)
+        /** 任务维度叫停：落标记 + 打断该任务会话的活跃轮（会话没建 → undefined，无需打断）。 */
+        async interruptTaskChat(employeeId, taskId): Promise<EmployeeInterruptResult | undefined> {
+            const key = requireTaskId(taskId)
+            const existing = await deps.sessions.getActive(employeeId, 'task', key)
+            if (existing === undefined) return undefined
+            const s = await deps.sessions.setInterrupted(employeeId, 'task', Date.now(), key)
+            if (s === undefined) return undefined
+            const cancelledTurn = cancelTurnImpl(s.sessionId)
+            return { ...toResult(s, true), cancelledTurn, taskSessions: 1 }
+        },
+
+        async resumeTaskChat(employeeId, taskId): Promise<EmployeeChatOpenResult | undefined> {
+            const key = requireTaskId(taskId)
+            const existing = await deps.sessions.getActive(employeeId, 'task', key)
+            if (existing === undefined) return undefined
+            const s = await deps.sessions.setInterrupted(employeeId, 'task', null, key)
             return s === undefined ? undefined : toResult(s, true)
+        },
+
+        cancelTurn(sessionId): boolean {
+            const id = typeof sessionId === 'string' ? sessionId.trim() : ''
+            return id === '' ? false : cancelTurnImpl(id)
         },
 
         /** S21 查询叫停状态（无会话 → undefined；中断 → interruptedAt 时间戳）。 */
@@ -324,6 +559,8 @@ export function createEmployeeSessionService(deps: {
             // 幂等 open：无会话先建（先建后记；员工须 active——openChatImpl 内已校验）。
             // S37 签名 (employeeId, chatKind, sessionKey)：单聊主线 = chat 维度 + 空子键。
             const opened = await openChatImpl(employeeId, 'chat', '')
+            // 叫停闸门（2026-10-29）：被叫停的会话不再接受投喂 —— 否则「叫停」只是 UI 文案。
+            await assertNotInterrupted(employeeId, 'chat', '')
             const dsh = deps.getDshSessions()
             if (dsh === undefined || typeof dsh.prompt !== 'function') {
                 throw new Error('DSH 会话服务未装配（sessionController.prompt 缺失），无法发送消息')
@@ -349,7 +586,10 @@ export function createEmployeeSessionService(deps: {
             const parts = normalizeAttachments(attachments)
             if (text === '' && parts.length === 0) throw new Error('消息不能为空')
             // 幂等 open：无任务会话先建（每任务独立会话，子键 = taskId；requireTaskId 校验同 sendChat）。
-            const opened = await openChatImpl(employeeId, 'task', requireTaskId(taskId))
+            const key = requireTaskId(taskId)
+            const opened = await openChatImpl(employeeId, 'task', key)
+            // 叫停闸门：任务被叫停后不再投喂（mailbox 侧会留 queued，恢复后重投）。
+            await assertNotInterrupted(employeeId, 'task', key)
             const dsh = deps.getDshSessions()
             if (dsh === undefined || typeof dsh.prompt !== 'function') {
                 throw new Error('DSH 会话服务未装配（sessionController.prompt 缺失），无法发送消息')

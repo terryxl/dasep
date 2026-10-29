@@ -11,7 +11,7 @@
  *   - recoverPending()：pendingAfterRestart（queued 全量）→ 逐个投递 → markDelivered；
  *       投递失败的留 queued 下轮重试；返回本次成功投递数。启动时调用一次。
  */
-import type { EmployeeDetail, IMailboxStore } from '@dasep-ai/common'
+import type { ChatMessage, EmployeeDetail, IChatMessageStore, IMailboxStore } from '@dasep-ai/common'
 import { getDefaultLogger } from '@dasep-ai/common'
 import type { EmployeeSessionService } from './employee-session-service.js'
 import type { ILeadIntentStore } from '@dasep-ai/storage'
@@ -31,7 +31,7 @@ export interface EmployeeMailboxSendResult {
 export interface EmployeeMailboxService {
     send(fromId: string, toId: string, message: string): Promise<EmployeeMailboxSendResult>
     /** S15b：任务派发 → 收件员工会话（kind='task'，payload 含任务信息）；from 须 active 员工 UUID（发起方，通常团队 Lead）。 */
-    dispatchTask(toId: string, fromId: string, task: { id: string; title: string }): Promise<EmployeeMailboxSendResult>
+    dispatchTask(toId: string, fromId: string, task: { id: string; title: string; teamId?: string }): Promise<EmployeeMailboxSendResult>
     /** S19：会议轮次提醒 → 收件员工会话（kind='notice'）；投递文案含议题与轮次。 */
     notifyMeeting(toId: string, fromId: string, meeting: { id: string; title: string; agenda: string; round: number }): Promise<EmployeeMailboxSendResult>
     /** S21：团队聊天室真人消息 → 团队成员员工（kind='notice'，提醒参与讨论；原文随 payload 落盘）。 */
@@ -56,12 +56,45 @@ export function createEmployeeMailboxService(deps: {
     }
     sessions: EmployeeSessionService
     leadIntents: ILeadIntentStore
+    /**
+     * 团队聊天室（可选注入）：投喂任务 / 意图时附一段「团队最近讨论」摘要。
+     *
+     * 为什么放在这里而不是让工具自己查：员工被 @ 进来时**没有机会先调工具**——
+     * 它拿到的第一条消息就是派发文案。此前这条文案只有任务标题，员工完全不知道群里
+     * 前文说了什么（`notifyTeamChat` 全仓零调用，群消息对员工是单向投喂口）。
+     * 摘要随消息落 payload，恢复重投时也能原样带上。未注入 → 退化为旧行为（无摘要）。
+     */
+    chat?: IChatMessageStore
 }): EmployeeMailboxService {
     async function requireActiveEmployee(employeeId: string): Promise<EmployeeDetail> {
         const employee = await deps.employees.get(employeeId)
         if (employee === undefined) throw new Error(`员工不存在: ${employeeId}`)
         if (employee.status !== 'active') throw new Error(`员工已停用，无法收发消息: ${employeeId}`)
         return employee
+    }
+
+    /**
+     * 团队最近讨论摘要（给被投喂方补前文）。失败/未注入 → 空串（投喂照旧，不因摘要失败而丢消息）。
+     *
+     * 只取最近 `limit` 条、每条截 200 字：摘要进的是模型提示词，不是存档——
+     * 完整原文员工可以自己用 `team_chat_read` 工具拉。
+     */
+    async function chatDigest(teamId: string | undefined, limit = 8): Promise<string> {
+        if (deps.chat === undefined || typeof teamId !== 'string' || teamId === '') return ''
+        try {
+            const msgs: ChatMessage[] = await deps.chat.listByTeam(teamId, { limit })
+            const lines = msgs.map((m) => {
+                const d = new Date(m.createdAt)
+                const hh = String(d.getHours()).padStart(2, '0')
+                const mm = String(d.getMinutes()).padStart(2, '0')
+                const text = m.content.length > 200 ? `${m.content.slice(0, 200)}…` : m.content
+                return `${hh}:${mm} ${m.senderName}：${text}`
+            })
+            return lines.join('\n')
+        } catch {
+            // 摘要失败不影响投喂（群消息读不到就退化成「无前文」）。
+            return ''
+        }
     }
 
     /** 单条投递：sendChat 投喂收件员工**主线**会话；成功 markDelivered，失败留 queued（不重投本次）。 */
@@ -110,16 +143,28 @@ export function createEmployeeMailboxService(deps: {
 
         async dispatchTask(toId, fromId, task): Promise<EmployeeMailboxSendResult> {
             const [from, to] = [await requireActiveEmployee(fromId), await requireActiveEmployee(toId)]
+            // 被 @ 的人拿到的第一条消息就是这条派发文案 —— 附上群最近讨论，它才知道前文。
+            const digest = await chatDigest(task.teamId)
+            const body = digest === ''
+                ? `[任务派发·${from.name}] ${task.title}`
+                : `[任务派发·${from.name}] ${task.title}\n\n[团队最近讨论，供你了解背景；需要全文用 team_chat_read]\n${digest}`
             // 落盘（不丢）：kind='task'，payload 携带任务信息（恢复投递时可用于重组消息）。
             const msg = await deps.mailbox.enqueue({
                 mailbox: to.id,
                 sender: from.id,
                 kind: 'task',
-                payload: JSON.stringify({ taskId: task.id, taskTitle: task.title, from: from.id, fromName: from.name }),
+                payload: JSON.stringify({
+                    taskId: task.id,
+                    taskTitle: task.title,
+                    teamId: task.teamId ?? null,
+                    digest,
+                    from: from.id,
+                    fromName: from.name,
+                }),
             })
             // S37：投递改走每任务独立会话（deliverTask → sendTaskChat，子键 = task.id），
             // 不再污染收件员工的单聊主线。
-            const delivered = await deliverTask(msg.id, to.id, task.id, `[任务派发·${from.name}] ${task.title}`)
+            const delivered = await deliverTask(msg.id, to.id, task.id, body)
             return { accepted: true, messageId: msg.id, delivered, queued: !delivered }
         },
 
@@ -157,7 +202,10 @@ export function createEmployeeMailboxService(deps: {
             if (text === '') throw new Error('投递消息不能为空')
             const [from, to] = [await requireActiveEmployee(fromId), await requireActiveEmployee(toLeadId)]
             const displayName = typeof senderName === 'string' && senderName.trim() !== '' ? senderName.trim() : '真人'
-            const body = `[任务意图·真人] 团队内收到一条消息，请分析判断是「任务」还是「讨论」：\n${text}\n\n若为任务：请回复执行方案并 @ 相应专家员工（如 @线下专员），系统会按你的分配创建任务并指派；若为讨论：直接回复观点即可。`
+            // Lead 判定「任务 / 讨论」需要前文：它自己的会话里没有群消息，只有这一条意图。
+            const digest = await chatDigest(teamId)
+            const digestBlock = digest === '' ? '' : `\n\n[团队最近讨论]\n${digest}`
+            const body = `[任务意图·真人] 团队内收到一条消息，请分析判断是「任务」还是「讨论」：\n${text}${digestBlock}\n\n若为任务：请回复执行方案并 @ 相应专家员工（如 @线下专员），系统会按你的分配创建任务并指派；若为讨论：直接回复观点即可。`
             const msg = await deps.mailbox.enqueue({
                 mailbox: to.id,
                 sender: from.id,
@@ -196,16 +244,21 @@ export function createEmployeeMailboxService(deps: {
                     let taskId: string | undefined
                     let taskTitle: string | undefined
                     let fromName: string | undefined
+                    let digest = ''
                     try {
-                        const payload = JSON.parse(m.payload) as { taskId?: unknown; taskTitle?: unknown; fromName?: unknown }
+                        const payload = JSON.parse(m.payload) as { taskId?: unknown; taskTitle?: unknown; fromName?: unknown; digest?: unknown }
                         taskId = typeof payload.taskId === 'string' ? payload.taskId : undefined
                         taskTitle = typeof payload.taskTitle === 'string' ? payload.taskTitle : undefined
                         fromName = typeof payload.fromName === 'string' ? payload.fromName : undefined
+                        digest = typeof payload.digest === 'string' ? payload.digest : ''
                     } catch {
                         taskId = undefined
                     }
                     if (taskId !== undefined) {
-                        const body = `[任务派发·${fromName ?? '系统'}] ${taskTitle ?? '（任务标题缺失）'}`
+                        const head = `[任务派发·${fromName ?? '系统'}] ${taskTitle ?? '（任务标题缺失）'}`
+                        const body = digest === ''
+                            ? head
+                            : `${head}\n\n[团队最近讨论，供你了解背景；需要全文用 team_chat_read]\n${digest}`
                         if (await deliverTask(m.id, m.mailbox, taskId, body)) delivered += 1
                     } else {
                         // taskId 解析失败：无法定位任务会话，但消息绝不能丢 —— 降级投主线并告警（便于取证）。

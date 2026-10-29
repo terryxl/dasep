@@ -25,6 +25,12 @@ export const EMPLOYEE_COLLAB_TOOL_IDS = [
     'task_list_mine',
     'teammate_message',
     'team_chat_say',
+    /**
+     * 读团队聊天室（2026-10-29 补）：此前员工只有 `team_chat_say`（写），没有读——
+     * 群消息对员工只是单向投喂口，被 @ 的人看不到前文、也不知道 Lead/同事已经说过什么。
+     * 与 `task_list_mine` 同款「只读、只看自己团队」，不引入越权面。
+     */
+    'team_chat_read',
 ] as const
 
 export type EmployeeCollabToolId = (typeof EMPLOYEE_COLLAB_TOOL_IDS)[number]
@@ -35,11 +41,29 @@ export const EMPLOYEE_COLLAB_TOOL_SET: ReadonlySet<string> = new Set<string>(EMP
 /**
  * Lead 专属协作工具（P4/S33）：只有 `kind='lead'` 的员工会话可见。
  *
- * 为什么不进 `EMPLOYEE_COLLAB_TOOL_IDS`：那 5 个是**每个员工都要有的协作必需面**，
- * 组群是 Lead 的能力 —— 普通员工看到却用不了（execute 会拒）只会污染它的动作空间。
+ * 为什么不进 `EMPLOYEE_COLLAB_TOOL_IDS`：那 6 个是**每个员工都要有的协作必需面**，
+ * 组群/派活/查全队/叫停是 Lead 的能力 —— 普通员工看到却用不了（execute 会拒）只会污染它的动作空间。
  * 可见性由装配层按 `kind` 摘除（非 Lead 会话不过 wire），execute 再兜一层身份校验。
+ *
+ * ## 为什么是这六件（2026-10-29 补，群聊十问的 Q3/Q4/Q5/Q6 共同解）
+ *
+ * 此前 Lead 只有 `team_form`（组群）：拿到「把 X 做了」之后它**没有任何动作能把活派下去**，
+ * 只能靠「回复里 @ 某人」→ 意图消费者只取 `mentions[0]`、且子任务来自 `planGoalTasks(真人原文)`，
+ * Lead 自己的分工方案被整个丢掉；问「任务什么状态」它更没有读全队的工具，只能编。
+ * 四个工具就是补上这段：派活（assign）/ 看板（status）/ 叫停（cancel）/ 组群（form）。
+ *
+ * 后两个（`team_pending_approvals` / `approval_decide`）是**审批代理**：员工卡在授权上时，
+ * Lead 是唯一在线的「管理者」——它不接手，那条请求就只能等 30 分钟超时被拒。
+ * 但代批有严格边界（只批低危写文件类），边界判定在 `employee-approvals.ts` 的 `policyOf`。
  */
-export const EMPLOYEE_LEAD_TOOL_IDS = ['team_form'] as const
+export const EMPLOYEE_LEAD_TOOL_IDS = [
+    'team_form',
+    'task_assign',
+    'team_task_status',
+    'task_cancel',
+    'team_pending_approvals',
+    'approval_decide',
+] as const
 
 /** Lead 专属工具集合。 */
 export const EMPLOYEE_LEAD_TOOL_SET: ReadonlySet<string> = new Set<string>(EMPLOYEE_LEAD_TOOL_IDS)
@@ -122,6 +146,19 @@ export function checkTeamChatSayArgs(args: Record<string, unknown>): CollabCheck
     return { ok: true, value: { content: content.value, teamName } }
 }
 
+/** team_chat_read 入参：teamName 可选（只属于一个团队时可省）；limit 可选（1..50）。 */
+export function checkTeamChatReadArgs(args: Record<string, unknown>): CollabCheck<{ teamName?: string; limit: number }> {
+    const teamName = typeof args.teamName === 'string' && args.teamName.trim() !== '' ? args.teamName.trim() : undefined
+    const raw = args.limit
+    let limit = 20
+    if (raw !== undefined && raw !== null && raw !== '') {
+        const n = typeof raw === 'number' ? raw : Number(raw)
+        if (!Number.isInteger(n) || n < 1 || n > 50) return { ok: false, error: '参数 limit 必须为 1-50 的整数（默认 20）。' }
+        limit = n
+    }
+    return { ok: true, value: { teamName, limit } }
+}
+
 /** team_form 入参（P4/S33）：目标文本必填；队名/人数上限可选。 */
 export interface TeamFormArgs {
     goal: string
@@ -145,12 +182,117 @@ export function checkTeamFormArgs(args: Record<string, unknown>): CollabCheck<Te
     return { ok: true, value: { goal: goal.value, teamName: teamNameRaw === '' ? undefined : teamNameRaw, maxMembers } }
 }
 
+/* ── Lead 专属工具入参（2026-10-29）────────────────────────────────────────────── */
+
+/** task_assign 单条指派（一条 = 一个员工 + 一个任务）。 */
+export interface TaskAssignItem {
+    assignee: string
+    title: string
+    description?: string
+    /** 前置任务 id（须同团队；用于「先调研再动笔」这类串行） */
+    after?: string
+}
+
+/** task_assign 入参：tasks 非空数组；teamName 可选（Lead 属多团队时必填）。 */
+export interface TaskAssignArgs {
+    teamName?: string
+    tasks: TaskAssignItem[]
+}
+
+/** 单次最多派几个任务（防一次调用把任务板刷满，也防 Lead 幻觉展开成几十条）。 */
+export const TASK_ASSIGN_MAX_ITEMS = 8
+
+/**
+ * task_assign 参数校验。
+ *
+ * 一次调用带上「谁 + 干什么」，只建**显式列出**的任务 —— 不再走 `planGoalTasks(真人原文)`
+ * 那种「按原文自动拆」的路径（那条路会把 Lead 自己的分工方案丢掉）。
+ */
+export function checkTaskAssignArgs(args: Record<string, unknown>): CollabCheck<TaskAssignArgs> {
+    const teamName = typeof args.teamName === 'string' && args.teamName.trim() !== '' ? args.teamName.trim() : undefined
+    const raw = args.tasks
+    if (!Array.isArray(raw) || raw.length === 0) {
+        return {
+            ok: false,
+            error: '参数 tasks 必须是非空数组，每项形如 {"assignee":"员工名","title":"任务标题","description":"可选细节"}。',
+        }
+    }
+    if (raw.length > TASK_ASSIGN_MAX_ITEMS) {
+        return { ok: false, error: `一次最多派 ${TASK_ASSIGN_MAX_ITEMS} 个任务（本次 ${raw.length} 个），请拆成多次调用。` }
+    }
+    const tasks: TaskAssignItem[] = []
+    for (const [index, item] of raw.entries()) {
+        if (item === null || typeof item !== 'object') return { ok: false, error: `tasks[${index}] 必须是对象。` }
+        const rec = item as Record<string, unknown>
+        const assignee = requireNonEmpty(rec.assignee, `tasks[${index}].assignee`, '填同队员工的准确名字（花名册上的名字）。')
+        if (!assignee.ok) return assignee
+        const title = requireNonEmpty(rec.title, `tasks[${index}].title`, '用一句话说清要交付什么。')
+        if (!title.ok) return title
+        const description = typeof rec.description === 'string' && rec.description.trim() !== '' ? rec.description.trim() : undefined
+        const after = typeof rec.after === 'string' && rec.after.trim() !== '' ? rec.after.trim() : undefined
+        tasks.push({ assignee: assignee.value, title: title.value, description, after })
+    }
+    return { ok: true, value: { teamName, tasks } }
+}
+
+/** team_task_status 入参：teamName 可选；includeCompleted 可选；limit 可选（1..80，默认 40）。 */
+export function checkTeamTaskStatusArgs(args: Record<string, unknown>): CollabCheck<{ teamName?: string; includeCompleted: boolean; limit: number }> {
+    const teamName = typeof args.teamName === 'string' && args.teamName.trim() !== '' ? args.teamName.trim() : undefined
+    const includeCompleted = args.includeCompleted === true
+    const raw = args.limit
+    let limit = 40
+    if (raw !== undefined && raw !== null && raw !== '') {
+        const n = typeof raw === 'number' ? raw : Number(raw)
+        if (!Number.isInteger(n) || n < 1 || n > 80) return { ok: false, error: '参数 limit 必须为 1-80 的整数（默认 40）。' }
+        limit = n
+    }
+    return { ok: true, value: { teamName, includeCompleted, limit } }
+}
+
+/** task_cancel 入参：taskId 必填；reason 可选（会写进任务检查点，员工能看到为什么停）。 */
+export function checkTaskCancelArgs(args: Record<string, unknown>): CollabCheck<{ taskId: string; reason?: string }> {
+    const taskId = requireNonEmpty(args.taskId, 'taskId', '用 team_task_status 查任务 id。')
+    if (!taskId.ok) return taskId
+    const reason = typeof args.reason === 'string' && args.reason.trim() !== '' ? args.reason.trim() : undefined
+    return { ok: true, value: { taskId: taskId.value, reason } }
+}
+
+/** team_pending_approvals 入参：teamName 可选（Lead 属多团队时必填）。只读。 */
+export function checkTeamPendingApprovalsArgs(args: Record<string, unknown>): CollabCheck<{ teamName?: string }> {
+    const teamName = typeof args.teamName === 'string' && args.teamName.trim() !== '' ? args.teamName.trim() : undefined
+    return { ok: true, value: { teamName } }
+}
+
+/** approval_decide 入参：askId 必填；allow 必填布尔；reason 可选（写进审计与聊天室播报）。 */
+export function checkApprovalDecideArgs(
+    args: Record<string, unknown>,
+): CollabCheck<{ askId: string; allow: boolean; reason?: string }> {
+    const askId = requireNonEmpty(args.askId, 'askId', '用 team_pending_approvals 查授权请求 id。')
+    if (!askId.ok) return askId
+    if (typeof args.allow !== 'boolean') {
+        return { ok: false, error: '参数 allow 必须为布尔值：true=允许这次操作，false=拒绝。' }
+    }
+    const reason = typeof args.reason === 'string' && args.reason.trim() !== '' ? args.reason.trim() : undefined
+    return { ok: true, value: { askId: askId.value, allow: args.allow, reason } }
+}
+
 /** 协作面（assembly 查库组装：所属团队 + 同队成员；M10 数据源）。 */
 export interface CollabInfo {
     /** 员工所属团队（名字列表；空 = 未加入任何团队 → 不追加协作段）。 */
     teams: readonly string[]
     /** 同队成员（数字员工与真人；用于点名与 @）。 */
     teammates: readonly { name: string; kind: 'employee' | 'human'; isLead: boolean }[]
+    /**
+     * 我自己是不是 Lead（2026-10-29）：true 时追加 Lead 专属协议段（派活/看板/叫停三件套）。
+     * 可选 —— host 不传按 false（退化成普通员工协议，不会误导模型去调它没有的工具）。
+     */
+    selfIsLead?: boolean
+    /**
+     * 最近授权处理记录（2026-10-29：回灌，防重复问/重复批）。
+     * host 从 audit 表查（approval/decide-tool + approval/respond），**预渲染成文本行** ——
+     * 契约层不认识 audit 形状。仅 selfIsLead=true 且非空时追加进协议段。
+     */
+    recentApprovalNotes?: readonly string[]
 }
 
 /** 协作协议 section 标题（assemble sections 里的稳定标识）。 */
@@ -170,6 +312,30 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
         ...empPeers.map((t) => (t.isLead ? `${t.name}（Lead）` : t.name)),
         ...humanPeers.map((t) => `${t.name}（真人）`),
     ].join('、')
+    /**
+     * Lead 专属段（2026-10-29）：不写这段，Lead 拿到「把 X 做了」只会**说话**不会**派活**
+     * —— 它此前唯一的动作是 team_form（组群），派活靠「回复里 @ 某人」被意图消费者猜。
+     * 这里明确「先看板再派、派完播报、别凭印象答进度」三条动作纪律。
+     */
+    const leadRules = info.selfIsLead === true
+        ? '【你是这个团队的 Lead，额外规则】' +
+          '①有人布置目标时：先用 team_task_status 看板上已有什么（避免重复派活），再用 task_assign 把活拆成具体任务派给**具体的人**（一次可派多个，每项写清 assignee 与可验收的 title）；' +
+          '②派完在团队聊天室（team_chat_say）用一段话播报分工，让真人看得见谁在做什么；' +
+          '③有人问进度/要叫停时：先 team_task_status 看真实状态再回答（不要凭印象编），要停就用 task_cancel 并写 reason；' +
+          '④团队里没有合适的人时用 team_form 组新群，或直接 task_assign 给不在群里的员工（系统会自动把他拉进来）；' +
+          '⑤你自己也可以接活（task_report / task_complete），但优先把执行分给专长员工；' +
+          '⑥成员卡在「需要授权」时（有人问「他怎么不动了」、或你在 team_task_status 看到进度停滞）：先用 team_pending_approvals 看挂起请求，' +
+          '低危的文件写入可用 approval_decide 放行/拒绝并写 reason；标了「必须真人确认」的（提权/命令/网络类）不要碰，在团队聊天室 @ 真人说明卡在哪。'
+        : ''
+    /**
+     * 授权处理回灌（2026-10-29 §13.8 第 2 条）：Lead 批/拒过的授权只进了聊天室播报，
+     * 下一轮 prompt 里没有记忆 → 容易重复问 / 重复批同一件事。这里把近几条处理记录
+     * 拼进协议段（「已经处理过、别再动」），空数组 = 没有记录，不追加（避免噪音）。
+     */
+    const approvalNotes =
+        info.selfIsLead === true && info.recentApprovalNotes !== undefined && info.recentApprovalNotes.length > 0
+            ? '【最近授权处理记录】这些请求**已经处理过**，不要再重复批准或拒绝：' + info.recentApprovalNotes.join('；')
+            : ''
     return {
         title: EMPLOYEE_COLLAB_SECTION_TITLE,
         text:
@@ -177,6 +343,9 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
             '协作规则：' +
             '①接到任务后用 task_report 汇报进展（重要节点必须报，失败带 error 原因），完成后用 task_complete 总结收尾——不回报 = 真人和 Lead 认为你没干活；' +
             '②需要同事配合时用 teammate_message 点名沟通；' +
-            '③要在团队里讨论、同步或提问时用 team_chat_say 在团队聊天室发言。',
+            '③要在团队里讨论、同步或提问时用 team_chat_say 在团队聊天室发言；' +
+            '④不确定前文/别人已经说过什么时，先用 team_chat_read 看团队聊天室最近的讨论，再动手。' +
+            leadRules +
+            approvalNotes,
     }
 }

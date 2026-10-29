@@ -40,7 +40,7 @@ export interface DasepToolsController {
         [DASEP_TOOLS_METHODS.readAttachment]: (args: ReadAttachmentArgs) => Promise<ReadAttachmentResult>
         [DASEP_TOOLS_METHODS.openFileAtLine]: (args: OpenFileAtLineArgs) => Promise<OpenFileAtLineResult>
         [DASEP_TOOLS_METHODS.readLocalFile]: (args: ReadLocalFileArgs) => Promise<ReadLocalFileResult>
-        [DASEP_TOOLS_METHODS.setSandboxMode]: (args: { mode: string }) => Promise<{ ok: boolean; mode: string }>
+        [DASEP_TOOLS_METHODS.setSandboxMode]: (args: { mode: string; sessionId?: string }) => Promise<{ ok: boolean; mode: string }>
         [DASEP_TOOLS_METHODS.approvalPending]: (args: ApprovalPendingArgs) => Promise<readonly ApprovalAskView[]>
         [DASEP_TOOLS_METHODS.approvalRespond]: (args: ApprovalRespondArgs) => Promise<ApprovalRespondResult>
         [DASEP_TOOLS_METHODS.approvalTicketList]: (args: ApprovalTicketListArgs) => Promise<ApprovalTicketListResult>
@@ -138,10 +138,13 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                 return result
             },
             // 推送当前会话沙箱档到 Node 侧（skill-guard escalation 归一化读此值）。
+            // sessionId 有值 = 只改这个会话（2026-10-29 起 store 按会话存，一档不再全放）；
+            // 不传 = 改默认档（首条提问前会话未建 / 设置页写默认）。
             [DASEP_TOOLS_METHODS.setSandboxMode]: async (args) => {
               const mode = typeof args?.mode === 'string' ? args.mode : ''
-              const applied = setSandboxMode(mode)
-              logger.debug(`[dasep-tools] sandbox/setMode → ${applied}`)
+              const sessionId = typeof args?.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
+              const applied = setSandboxMode(mode, sessionId)
+              logger.debug(`[dasep-tools] sandbox/setMode → ${applied}（session=${sessionId ?? '默认档'}）`)
               return { ok: true, mode: applied }
             },
             // 查询挂起的授权问答（只读档写/命令工具被拦后，前端轮询弹出授权条）。
@@ -155,19 +158,23 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
               return list
             },
             // 回应一次授权问答：授权 → 本回合写/命令放行；禁止 → 本回合不再询问（模型收到拒绝即停）。
-            // 能力在 approval-store；失败（已超时/已回应）不抛，回 ok:false。
+            // 能力在 approval-store；失败（已超时/已回应/归属不符）不抛，回 ok:false。
             [DASEP_TOOLS_METHODS.approvalRespond]: async (args) => {
               const id = typeof args?.id === 'string' ? args.id : ''
               const allow = args?.allow === true
+              // 归属校验（2026-10-29）：带 sessionId 时必须是这条 ask 的会话 —— 多会话/多员工
+              // 并发下，A 的授权条不能批掉 B 的请求。不带 = 全局汇总入口（任务中心）。
+              const sessionId = typeof args?.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
               if (id === '') {
                 return { ok: false, consumed: false, error: '缺少参数 id' }
               }
-              const consumed = respondApproval(id, allow)
-              // info（非 debug）：这是「用户点击授权 → 后端是否真的消费」的唯一后端证据，
-              // consumed=false 即静默失败（ask 已超时/已回应），必须落盘。
-              logger.info(`[dasep-tools] approval/respond id=${id} allow=${allow} consumed=${consumed}`)
-              if (!consumed) {
-                return { ok: false, consumed: false, error: '该授权请求已超时或已回应' }
+              const result = respondApproval(id, allow, sessionId)
+              // info（非 debug）：这是「用户点击授权 → 后端是否真的消费」的唯一后端证据。
+              logger.info(`[dasep-tools] approval/respond id=${id} allow=${allow} ok=${result.ok}${result.ok ? '' : ` reason=${result.reason}`}（session=${sessionId ?? '全局'}）`)
+              if (!result.ok) {
+                return result.reason === 'session-mismatch'
+                  ? { ok: false, consumed: false, reason: 'session-mismatch' as const, error: '该授权请求不属于当前会话，已忽略（请在该会话内操作）' }
+                  : { ok: false, consumed: false, reason: 'not-found' as const, error: '该授权请求已超时或已回应' }
               }
               return { ok: true, consumed: true }
             },

@@ -59,8 +59,10 @@ const ChatHistory = lazy(async () => ({
   default: (await import('@dasep-ai/component')).ChatHistory,
 }))
 
-/** 会话条目标题：员工会话表没有标题列，用「序号 + 时间戳」自造，够区分即可。 */
+/** 会话条目标题：优先 dasep.db 的员工会话标题（隔离落地 userTitle），无标题回落「序号 + 时间戳」。 */
 function sessionLabel(s: EmployeeSession, index: number): string {
+  const t = s.userTitle?.trim()
+  if (t !== undefined && t !== null && t !== '') return t
   const d = new Date(s.lastActiveAt || s.createdAt)
   const pad = (n: number) => String(n).padStart(2, '0')
   const stamp = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
@@ -139,6 +141,29 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
   const viewingSession = sessions.find((s) => s.sessionId === followSessionId) ?? null
   /** 只读：正在看一条已归档的历史会话（不能往里发消息）。 */
   const readOnly = viewingSession !== null && viewingSession.status === 'closed'
+  /**
+   * 叫停 / 恢复（2026-10-29）。
+   *
+   * 此前 RPC 有 `interrupt` / `resume`、UI 上也有「已叫停」副标题，但**没有任何按钮**
+   * —— 人只能看到自己被叫停，却既叫不停也恢复不了。叫停现在是真打断（DSH session/cancel
+   * + 级联任务会话 + 投喂闸门 + 工具闸门），所以必须给出入口与出口。
+   */
+  const [interruptBusy, setInterruptBusy] = useState(false)
+  const interrupted = viewingSession !== null && viewingSession.interruptedAt !== null
+  const toggleInterrupt = async (): Promise<void> => {
+    if (interruptBusy || viewingSession === null) return
+    setInterruptBusy(true)
+    setChatError(null)
+    try {
+      if (interrupted) await rpc.resume(employeeId)
+      else await rpc.interrupt(employeeId)
+      reloadSessions()
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setInterruptBusy(false)
+    }
+  }
 
   /**
    * 空会话的演示历史（mock）：主线会话已就绪（ready）但一条消息都没有时展示。
@@ -252,17 +277,22 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
           )
         })()}
         <span className={styles.chatTitle}>
-          {employee?.name ?? employeeId}
-        </span>
-        {/* 在线状态：与员工 tab 同款 pill 标签（在线=绿底 / 停用=灰底），放在头部右侧；
-            任务对话模式显示「任务对话」标记 */}
-        {taskId !== undefined ? (
-          <span className={styles.chatSubOn}>任务对话</span>
-        ) : (
-          <span className={employee?.status === 'active' ? styles.empStatusOn : styles.empStatusOff}>
-            {employee?.status === 'active' ? '在线' : '停用'}
+          {/* 第一行：名字 + 在线状态 pill（紧跟名字，留 6px 间距） */}
+          <span className={styles.chatNameRow}>
+            <span className={styles.chatName}>{employee?.name ?? employeeId}</span>
+            {taskId !== undefined ? (
+              <span className={styles.chatSubOn}>任务对话</span>
+            ) : (
+              <span className={employee?.status === 'active' ? styles.empStatusOn : styles.empStatusOff}>
+                {employee?.status === 'active' ? '在线' : '停用'}
+              </span>
+            )}
           </span>
-        )}
+          {/* 第二行：职责描述副标题（超长单行省略，悬浮看全文） */}
+          {employee?.role ? (
+            <span className={styles.chatRole} title={employee.role}>{employee.role}</span>
+          ) : null}
+        </span>
         {/* 会话控制区：任务模式每任务只有一条会话、无分叉，只给「返回」回到任务板；
             普通单聊才有「会话选择器 + ＋新建」分叉。 */}
         {taskId !== undefined ? (
@@ -293,6 +323,19 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
               onClick={() => void startNewSession()}
             >
               {forking ? '…' : '＋新建'}
+            </button>
+            <button
+              type="button"
+              className={styles.ssnBtn}
+              disabled={chatSession === null || interruptBusy || viewingSession === null || readOnly}
+              title={
+                interrupted
+                  ? '恢复：解除叫停，之后还能继续给他发消息'
+                  : '叫停：立即打断他正在跑的这一轮，并停掉他的全部任务会话（再发消息会被拒）'
+              }
+              onClick={() => void toggleInterrupt()}
+            >
+              {interruptBusy ? '…' : interrupted ? '恢复' : '叫停'}
             </button>
             {menuOpen && (
               <div className={styles.ssnMenu}>

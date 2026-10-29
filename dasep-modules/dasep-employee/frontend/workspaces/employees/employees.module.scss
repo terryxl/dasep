@@ -198,8 +198,12 @@
   overflow: hidden;
 }
 
-/* 命中内置模板（渐变底）时，图标转白，与市场卡片观感一致 */
-.empAvatarSolid {
+/* 命中内置模板（渐变底）时，图标转白，与市场卡片观感一致。
+   ⚠️ 用组合选择器提优先级：`.chatAvatar` 声明在文件更后面（line 735+），
+   单类 `.empAvatarSolid` 会被它的 `color: var(--brand)` 盖掉 —— 这正是
+   「聊天窗口头部图标不是白色、与员工 tab 不一致」的原因。 */
+.empAvatar.empAvatarSolid,
+.chatAvatar.empAvatarSolid {
   color: var(--on-accent);
 }
 
@@ -763,7 +767,34 @@
   text-overflow: ellipsis;
 }
 
-/* 头部副标（单聊状态 / 群聊人数） */
+/* 头部第一行：名字 + 状态 pill（横向排布，pill 紧跟名字留 6px 间距） */
+.chatNameRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.chatName {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 头部第二行：职责描述副标题（弱化色、单行省略，悬浮 title 看全文） */
+.chatRole {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 头部副标（任务对话标记） */
 .chatSubOn {
   font-size: 11px;
   font-weight: 400;
@@ -844,10 +875,15 @@
 .chatComposerWrap {
   flex: none;
   position: relative;
+  // 与消息列表（chat.module.scss .msgList）同一内容列：同宽 + 居中，
+  // 窄面板时左右边缘对齐消息区，宽面板时一起封顶 1180px 居中。
+  width: min(100%, var(--chat-col, 1180px));
+  margin: 0 auto;
   // 横条贴齐输入盒：左右同宽（--chat-pad 归零）/ 底边贴上沿（--composer-pt 归零）
   --chat-pad: 0px;
   --composer-pt: 0px;
-  padding: 0px 10px;
+  // 内边距对齐消息列表的 --chat-pad（16px），输入盒与消息左右边缘严格对齐
+  padding: 0px 16px;
 }
 
 .chatComposer {
@@ -2082,4 +2118,42 @@
 .taskAvatar svg {
   width: 13px;
   height: 13px;
+}
+
+/* 任务 tab 会话/团队行：与员工 tab empRow 同款 grid 版式（36px 头像跨两行） */
+.convRowGrid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 9px;
+  row-gap: 1px;
+  align-items: center;
+}
+
+/* 快捷入口/审计行图标：白色矢量线性图标（组件库 ICONS），比原 emoji 大一档 */
+.entryIcon {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-accent);
+}
+
+.entryIcon svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* 名字行里的状态 pill 不参与收缩（长名字省略，pill 保持完整） */
+.chatNameRow .empStatusOn,
+.chatNameRow .empStatusOff {
+  flex: 0 0 auto;
+}
+
+/* 名字行里的状态 pill 不参与收缩（长名字省略，pill 保持完整） */
+.chatNameRow .empStatusOn,
+.chatNameRow .empStatusOff {
+  flex: 0 0 auto;
 }

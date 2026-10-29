@@ -720,24 +720,33 @@ export default function ChatHistory({
   //   `scrollTop = scrollHeight` 用的是 estimateSize × count 的估算总高，真实高度更高的内容
   //   测量完成后实际底部更靠下 —— 故这里保持 nearBottomRef = true，由虚拟列表的 RO 持续补底。
   useLayoutEffect(() => {
-    if (status !== "ready" || messages.length === 0 || didInitRef.current) return;
-    didInitRef.current = true;
-    const el = boxRef.current;
-    if (!el) return;
-    nearBottomRef.current = true; // 贴底：后续流式消息 / 内容撑高继续自动跟随（setBox 首帧可能误判为不贴底）
-    el.scrollTop = el.scrollHeight; // 同步定位：首帧即底部
+    if (status !== "ready" || messages.length === 0) return;
+    if (!didInitRef.current) {
+      const el0 = boxRef.current;
+      if (!el0) return; // 容器未挂上：不消费初始化标记，等下一轮 deps 变化重试
+      didInitRef.current = true;
+      nearBottomRef.current = true; // 贴底：后续流式消息 / 内容撑高继续自动跟随（setBox 首帧可能误判为不贴底）
+      el0.scrollTop = el0.scrollHeight; // 同步定位：首帧即底部
+    } else if (initScrolled) {
+      return; // 已放行，不必再排定时器
+    }
     // 骨架屏快速放行：首帧位置已正确（绘制前同步定位），160ms 后即允许遮罩消失；
     // 后续异步内容（图片等）撑高高度时由 messages 跟随 effect / 虚拟列表 RO 补底，遮罩不必继续挡。
+    // ⚠️ 必须**每轮重排**：历史消息是分批 commit 的，160ms 窗口内本 effect 常会重跑，
+    //    cleanup 会清掉上一轮定时器 —— 若不重排，didInitRef 短路后定时器永久丢失 →
+    //    initScrolled 永远 false → 骨架屏卡死（表现：打开历史会话一直「加载中」，
+    //    切去别的 tab 再切回来（重挂）才恢复）。
     const done = window.setTimeout(() => setInitScrolled(true), 160);
     // 少量兜底滚动（不阻塞遮罩消失）。
     const tail = window.setTimeout(() => {
-      el.scrollTop = el.scrollHeight;
+      const el = boxRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
     }, 180);
     return () => {
       clearTimeout(done);
       clearTimeout(tail);
     };
-  }, [status, messages.length]);
+  }, [status, messages.length, initScrolled]);
 
   const toBottom = () => {
     const el = boxRef.current;

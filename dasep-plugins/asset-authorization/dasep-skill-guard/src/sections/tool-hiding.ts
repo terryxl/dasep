@@ -74,6 +74,19 @@ function sameSet(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
+ * agent → DSH SessionId（与 `dasep-capability#sessionIdOf` 同款判定）。
+ *
+ * 为什么本段自己要：档位自 2026-10-29 起**按会话**存，本段为每个 agent 算隐藏集时
+ * 必须知道它是哪个会话，否则又退回「全进程一个档」。
+ */
+function sessionIdOfAgent(agent: object): string | undefined {
+    const a = agent as { id?: unknown; session?: { id?: unknown } }
+    if (typeof a.id === 'string' && a.id !== '') return a.id
+    const nested = a.session?.id
+    return typeof nested === 'string' && nested !== '' ? nested : undefined
+}
+
+/**
  * 装配 `hide` 执行段。`ctx` 是 DSH 注入的 cordis Context（需已就绪 `tools` 服务，
  * 由装配入口的 `inject` 保证）。
  */
@@ -97,13 +110,16 @@ export function installToolHiding(ctx: unknown): void {
         const matrix = loadPermissionMatrix()
         // ⭐ 业务轴工具（查询 / 导出 / 改 / 删）不受沙箱档位管辖：即便旧运行期矩阵副本里
         // 还留着 `dasepDataWrite: hide` 这种组，也必须从隐藏集里剔掉（口径见 guards.ts 文件头）。
-        return hiddenToolNames(matrix, getSandboxMode() as SandboxMode, names).filter((n) => !isBusinessTableTool(n))
+        // ⭐ 档位按**会话**读（2026-10-29）：员工会话可以有自己独立的档。
+        return hiddenToolNames(matrix, getSandboxMode(sessionIdOfAgent(agent)) as SandboxMode, names).filter((n) => !isBusinessTableTool(n))
     }
 
     /** 让单个 agent 的隐藏状态与当前档一致（幂等：没变化就直接返回）。 */
     const sync = (agent: object): void => {
         const state = states.get(agent) ?? { disposer: null, applied: [] }
         states.set(agent, state)
+        // 日志里的档位必须是**这个会话**的档（per-session 后一格不再代表全部）。
+        const mode = getSandboxMode(sessionIdOfAgent(agent))
 
         let desired: readonly string[]
         try {
@@ -139,7 +155,7 @@ export function installToolHiding(ctx: unknown): void {
         if (agentTools === undefined || typeof restrict !== 'function') {
             log().warn('agent 作用域不可用（agent.ctx.tools.restrict 缺失），hide 降级为硬拒', {
                 where: 'dasep-skill-guard/tool-hiding#sync',
-                fields: { mode: getSandboxMode(), wanted: desired.length },
+                fields: { mode, wanted: desired.length },
             })
             return
         }
@@ -150,13 +166,13 @@ export function installToolHiding(ctx: unknown): void {
             state.applied = desired
             log().info('hide 生效：已从模型可见清单摘除工具', {
                 where: 'dasep-skill-guard/tool-hiding#sync',
-                fields: { mode: getSandboxMode(), count: desired.length, tools: desired },
+                fields: { mode, count: desired.length, tools: desired },
             })
         } catch (err) {
             // 未注册名 / 保留名等：回落到 guards.ts 的 deny（模型仍调不到）。
             log().warn('hide 失败：工具未能隐藏，已回落为硬拒', {
                 where: 'dasep-skill-guard/tool-hiding#sync',
-                fields: { mode: getSandboxMode(), wanted: desired, error: String(err) },
+                fields: { mode, wanted: desired, error: String(err) },
             })
         }
     }
@@ -205,10 +221,12 @@ export function installToolHiding(ctx: unknown): void {
     }) as never)
 
     // 切档：立刻让「隐藏集」跟着变（只读↔可写↔完全访问）。
-    const unsubscribe = subscribeSandboxMode((mode) => {
+    // 只重算该会话（sessionId 有值）或全部（默认档变了）——syncAll 是幂等的，成本可忽略，
+    // 但日志要能区分「谁切的档」。
+    const unsubscribe = subscribeSandboxMode((mode, sessionId) => {
         log().info('档位变化，重算工具隐藏集合', {
             where: 'dasep-skill-guard/tool-hiding#subscribeSandboxMode',
-            fields: { mode, agents: states.size },
+            fields: { mode, sessionId: sessionId ?? '（默认档）', agents: states.size },
         })
         syncAll()
     })

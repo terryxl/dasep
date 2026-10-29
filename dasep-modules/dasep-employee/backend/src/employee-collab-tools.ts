@@ -31,14 +31,25 @@ import type { IEmployeeSessionStore } from '@dasep-ai/common'
 import {
     EMPLOYEE_COLLAB_TOOL_IDS,
     EMPLOYEE_LEAD_TOOL_IDS,
+    checkApprovalDecideArgs,
+    checkTaskAssignArgs,
+    checkTaskCancelArgs,
     checkTaskCompleteArgs,
     checkTaskReportArgs,
     checkTeamChatSayArgs,
+    checkTeamChatReadArgs,
+    checkTeamPendingApprovalsArgs,
+    checkTeamTaskStatusArgs,
     checkTeammateMessageArgs,
     checkTeamFormArgs,
 } from './collab-contract.js'
 import type { EmployeeMailboxService } from './employee-mailbox-service.js'
+import type { EmployeeApprovalService } from './employee-approvals.js'
+import type { EmployeeSessionService } from './employee-session-service.js'
 import { matchEmployeesForGoal, type EmployeeMatcherDeps } from './employee-matcher.js'
+
+/** 团队行（`ITeamStore.list()` 元素；Lead 工具复用）。 */
+type TeamRow = Awaited<ReturnType<ITeamStore['list']>>[number]
 
 /** DSH `ctx.tools` 的最小注册面（同 dasep-office-tools 契约：register 即注册入口）。 */
 export interface CollabToolRegistry {
@@ -104,6 +115,13 @@ export interface EmployeeCollabToolsDeps {
     chat: IChatMessageStore
     mailbox: EmployeeMailboxService
     audit: IAuditStore
+    /** 员工授权聚合（Lead 代批 + 任务板共用同一份策略判定）。 */
+    approvals: EmployeeApprovalService
+    /**
+     * 会话服务（可选）：`task_cancel` 要**真的打断**负责人的活跃轮（只置任务状态 = 只到状态层，
+     * 模型还在跑）。未注入 → 叫停退化为「只置终态 + 通知」。
+     */
+    sessions?: EmployeeSessionService
     /** 审计发起真人占位（工具链路无 RPC userId，固定 user:local，与 Lead 意图消费者同口径）。 */
     callerUserId?: string
 }
@@ -128,6 +146,41 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         return emp
     }
 
+    /**
+     * 叫停闸门（2026-10-29）：本会话被叫停 → 返回拒执行文案；未叫停 → null。
+     *
+     * 这是 `interrupted_at` 的**执行侧**消费者。此前它只被 UI 读（画一个「已叫停」徽标），
+     * 模型该跑还是跑、工具该调还是调 —— 叫停是装饰。现在：被叫停的员工就算还在循环里，
+     * 调写类工具一律被挡回去，只能收尾。配合会话服务的 DSH `session/cancel`（打断活跃轮）
+     * 与投喂闸门，叫停才算真正生效。
+     *
+     * 只拦**写类**工具（见 `WRITE_TOOL_SET`）：`team_chat_read` / `team_task_status` /
+     * `team_pending_approvals` 是只读观察，被叫停的员工仍需要能看前文，拦了只会让它编。
+     */
+    async function interruptedBlock(exec: CollabToolExec): Promise<string | null> {
+        const sessionId = collabSessionIdOf(exec.agent)
+        if (sessionId === '') return null
+        const sess = await deps.sessionStore.getBySession(sessionId)
+        if (sess === undefined || sess.interruptedAt === null) return null
+        const at = new Date(sess.interruptedAt).toLocaleString('zh-CN', { hour12: false })
+        return `你的会话已于 ${at} 被叫停：本轮不再接受工具调用。请停止执行，用一句话说明当前进度（已做的事任务板会保留）。`
+    }
+
+    /**
+     * 写类工具（会改团队/任务/会话状态的那些）—— 只有这些被叫停拦。
+     * 新增协作工具时**必须**在这里登记，否则它就是「叫停之后还能用」的口子。
+     */
+    const WRITE_TOOL_SET: ReadonlySet<string> = new Set([
+        'task_report',
+        'task_complete',
+        'teammate_message',
+        'team_chat_say',
+        'task_assign',
+        'task_cancel',
+        'team_form',
+        'approval_decide',
+    ])
+
     /** 员工所属团队（员工型成员行）。 */
     async function teamsOf(employeeId: string): Promise<Awaited<ReturnType<ITeamStore['list']>>> {
         const all = await deps.teams.list()
@@ -138,6 +191,79 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
     async function resolveTeammate(name: string): Promise<EmployeeDetail | undefined> {
         const all = await deps.employees.list()
         return all.find((e) => e.name === name && e.status === 'active' && e.id !== undefined)
+    }
+
+    /**
+     * 从「我所属的团队」里选一个（team_chat_say / team_chat_read 共用）。
+     *
+     * 多团队时必须显式 teamName：默认挑第一个会让员工在 A 群的发言落到 B 群。
+     * 返回 `{ error }` 而非抛异常 —— 让模型收到可行动的中文提示（列出它实际所在的团队）。
+     */
+    async function pickTeam(
+        emp: EmployeeDetail,
+        teamName?: string,
+    ): Promise<{ team: Awaited<ReturnType<ITeamStore['list']>>[number] } | { error: string }> {
+        const myTeams = await teamsOf(emp.id)
+        if (myTeams.length === 0) {
+            return { error: '你还没有加入任何团队，无法使用团队聊天室。请联系真人把你加入团队。' }
+        }
+        if (teamName !== undefined) {
+            const hit = myTeams.find((t) => t.name === teamName)
+            if (hit === undefined) {
+                return { error: `你不属于团队「${teamName}」。你所在的团队：${myTeams.map((t) => t.name).join('、')}。` }
+            }
+            return { team: hit }
+        }
+        if (myTeams.length > 1) {
+            return { error: `你属于多个团队（${myTeams.map((t) => t.name).join('、')}），请用 teamName 指定要操作的团队。` }
+        }
+        return { team: myTeams[0]! }
+    }
+
+    /**
+     * Lead 身份闸门 + 选团队（task_assign / team_task_status / task_cancel 共用）。
+     *
+     * 两道关：
+     *  ① `kind === 'lead'` —— 装配层已按 kind 把工具从 wire 摘掉，这里兜底防幻觉调用；
+     *  ② 目标团队的 `leadEmployeeId` 必须是自己 —— 一个员工可能在 A 队是 Lead、在 B 队只是
+     *     成员（pickTeam 只看「我是成员」），B 队的活不许它派/停。
+     */
+    /**
+     * 我担任 Lead 的团队 —— **按 `leadEmployeeId` 判定，不看成员行**。
+     *
+     * ⚠️ `dasep_team.upsert` 不会把 Lead 自动写进 `members`（两处独立字段）。此前
+     * `leadTeamOf` 复用「我所属团队」（只看成员行），导致「我明明是这队的 Lead，工具却报
+     * 『你不属于任何团队』」—— Lead 的全部工具在真实数据下等于不可用（2026-10-29 修）。
+     */
+    async function myLeadTeamsOf(employeeId: string): Promise<Awaited<ReturnType<ITeamStore['list']>>> {
+        const all = await deps.teams.list()
+        return all.filter((t) => t.leadEmployeeId === employeeId)
+    }
+
+    /**
+     * Lead 身份闸门：必须是 lead，且必须是**目标团队**的 leadEmployeeId
+     * （一个人可以在 A 队是 Lead、在 B 队只是成员，B 队的活不许它派）。
+     */
+    async function leadTeamOf(emp: EmployeeDetail, teamName?: string): Promise<{ team: TeamRow } | { error: string }> {
+        if (emp.kind !== 'lead') {
+            return { error: '只有团队 Lead 可以使用这个工具。你是普通员工：需要派活/叫停请在团队聊天室 @ Lead 说明，或请真人调整。' }
+        }
+        const mine = await myLeadTeamsOf(emp.id)
+        if (mine.length === 0) {
+            return { error: '你现在不是任何团队的 Lead（Lead 身份由团队设置里的「负责人」决定）。请让真人把你设为某个团队的 Lead。' }
+        }
+        const wanted = typeof teamName === 'string' ? teamName.trim() : ''
+        if (wanted !== '') {
+            const hit = mine.find((t) => t.name === wanted)
+            if (hit === undefined) {
+                return { error: `你不是团队「${wanted}」的 Lead。你担任 Lead 的团队：${mine.map((t) => t.name).join('、')}。` }
+            }
+            return { team: hit }
+        }
+        if (mine.length > 1) {
+            return { error: `你担任多个团队的 Lead（${mine.map((t) => t.name).join('、')}），请用 teamName 指定。` }
+        }
+        return { team: mine[0]! }
     }
 
     /** 队名去重（roster 名字永久不复用）：已占用则加「 2」「 3」…。 */
@@ -159,9 +285,11 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         checkpoint: t.checkpoint ?? null,
         lastError: t.lastError ?? null,
         retryCount: t.retryCount,
+        // 叫停标记（status 仍是 completed，本字段区分「做完」与「被叫停」）。
+        cancelledAt: t.cancelledAt,
     })
 
-    return [
+    const defs: EmployeeCollabToolDefinition[] = [
         {
             name: 'task_report',
             description:
@@ -333,16 +461,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const parsed = checkTeamChatSayArgs((rawArgs ?? {}) as Record<string, unknown>)
                 if (!parsed.ok) return toolError(parsed.error)
                 const { content, teamName } = parsed.value
-                const myTeams = await teamsOf(emp.id)
-                if (myTeams.length === 0) return toolError('你还没有加入任何团队，无法在聊天室发言。请联系真人把你加入团队。')
-                let team = myTeams[0]!
-                if (teamName !== undefined) {
-                    const hit = myTeams.find((t) => t.name === teamName)
-                    if (hit === undefined) return toolError(`你不属于团队「${teamName}」。你所在的团队：${myTeams.map((t) => t.name).join('、')}。`)
-                    team = hit
-                } else if (myTeams.length > 1) {
-                    return toolError(`你属于多个团队（${myTeams.map((t) => t.name).join('、')}），请用 teamName 指定要发言的团队。`)
-                }
+                const picked = await pickTeam(emp, teamName)
+                if ('error' in picked) return toolError(picked.error)
+                const team = picked.team
                 const msg = await deps.chat.send({ teamId: team.id, senderKind: 'employee', senderId: emp.id, senderName: emp.name, content })
                 auditLog({
                     actorKind: 'employee',
@@ -354,6 +475,53 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     detailJson: JSON.stringify({ messageId: msg.id, chars: content.length }),
                 })
                 return `已在「${team.name}」聊天室发言。`
+            },
+        },
+        {
+            name: 'team_chat_read',
+            description:
+                '【协作必需】读团队聊天室最近的讨论（真人的指令、Lead 的分派、同事的发言都在这里）。' +
+                '被 @ 进来接手任务、不清楚前文、或要判断「这件事是不是已经有人在做」时，先读这里再动手。' +
+                '只读，且只能读你自己所属的团队。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    teamName: { type: 'string', description: '可选：团队名（只属于一个团队时可省）' },
+                    limit: { type: 'number', description: '可选：取最近多少条（1-50，默认 20）' },
+                },
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 30_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                const parsed = checkTeamChatReadArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                const { teamName, limit } = parsed.value
+                const picked = await pickTeam(emp, teamName)
+                if ('error' in picked) return toolError(picked.error)
+                const team = picked.team
+                // listByTeam 返回时间线升序（最近的在后）；limit 由 DAO 取「最近 N 条」。
+                const msgs = await deps.chat.listByTeam(team.id, { limit })
+                auditLog({
+                    actorKind: 'employee',
+                    employeeId: emp.id,
+                    userId,
+                    teamId: team.id,
+                    action: 'chat/employee-read',
+                    target: team.name,
+                    detailJson: JSON.stringify({ count: msgs.length, limit }),
+                })
+                if (msgs.length === 0) return `团队「${team.name}」聊天室还没有消息。`
+                const lines = msgs.map((m) => {
+                    const d = new Date(m.createdAt)
+                    const hh = String(d.getHours()).padStart(2, '0')
+                    const mm = String(d.getMinutes()).padStart(2, '0')
+                    const self = m.senderId === emp.id ? '（你）' : ''
+                    return `${hh}:${mm} ${m.senderName}${self}：${m.content}`
+                })
+                return `[团队「${team.name}」最近 ${msgs.length} 条]\n${lines.join('\n')}`
             },
         },
         {
@@ -416,7 +584,461 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 return `已组建团队「${name}」：${rosterText}。已在团队聊天室播报分工，可继续创建任务并派发。`
             },
         },
+        /* ── Lead 三件套（2026-10-29）：派活 / 看板 / 叫停 ──────────────────────────
+         * 共同点：① 只有 `kind='lead'` 且是该团队 leadEmployeeId 的人能用（两层校验）；
+         *        ② 全部按「我担任 Lead 的团队」边界，跨团队一律拒；
+         *        ③ 派活与叫停都落审计 + 聊天室播报，真人在群里看得见动作。
+         * ---------------------------------------------------------------------- */
+        {
+            name: 'task_assign',
+            description:
+                '【仅团队 Lead】把目标拆成具体任务、派给具体的人。一次可派多条，每条写清 assignee（员工名）与 title（可验收的交付物）。' +
+                '派发即落地：任务进任务板并置「进行中」，被指派员工在独立任务会话里收到派工消息（含团队最近讨论）。' +
+                '被指派人不在团队里 → 自动拉进来。派完请用 team_chat_say 在团队聊天室播报分工。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    tasks: {
+                        type: 'array',
+                        description: '要派的任务（1-8 条）',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                assignee: { type: 'string', description: '员工名（与花名册一致）' },
+                                title: { type: 'string', description: '任务标题（一句话说清交付什么）' },
+                                description: { type: 'string', description: '可选：细节 / 验收标准 / 参考资料' },
+                                after: { type: 'string', description: '可选：前置任务 id（须同团队），用于串行依赖' },
+                            },
+                            required: ['assignee', 'title'],
+                            additionalProperties: false,
+                        },
+                    },
+                    teamName: { type: 'string', description: '可选：团队名（你担任 Lead 的团队只有一个时可省）' },
+                },
+                required: ['tasks'],
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 60_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                const parsed = checkTaskAssignArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                const gate = await leadTeamOf(emp, parsed.value.teamName)
+                if ('error' in gate) return toolError(gate.error)
+                const team = gate.team
+                // 成员缓存：同一批里重复派给同一个人时不再重复 addMember。
+                const memberIds = new Set<string>(
+                    team.members.filter((m) => m.memberType === 'employee' && m.employeeId !== null).map((m) => m.employeeId as string),
+                )
+                const done: { id: string; title: string; assignee: string; notified: boolean }[] = []
+                const failures: { assignee: string; title: string; reason: string }[] = []
+                const pulled: string[] = []
+                for (const item of parsed.value.tasks) {
+                    const assignee = await resolveTeammate(item.assignee)
+                    if (assignee === undefined) {
+                        failures.push({ assignee: item.assignee, title: item.title, reason: `找不到名为「${item.assignee}」的在职员工` })
+                        continue
+                    }
+                    let blockedBy: string[] | undefined
+                    if (item.after !== undefined) {
+                        // get() 对非 UUID 直接抛（assertValidTaskId）→ 必须包起来，否则整个批次中断。
+                        let dep: TeamTask | undefined
+                        try {
+                            dep = await deps.taskBoard.get(item.after)
+                        } catch {
+                            failures.push({ assignee: assignee.name, title: item.title, reason: `前置任务 id 非法：${item.after}` })
+                            continue
+                        }
+                        if (dep === undefined) {
+                            failures.push({ assignee: assignee.name, title: item.title, reason: `前置任务不存在：${item.after}` })
+                            continue
+                        }
+                        if (dep.teamId !== team.id) {
+                            failures.push({ assignee: assignee.name, title: item.title, reason: `前置任务不属于团队「${team.name}」` })
+                            continue
+                        }
+                        blockedBy = [dep.id]
+                    }
+                    try {
+                        if (!memberIds.has(assignee.id)) {
+                            await deps.teams.addMember(team.id, { memberType: 'employee', employeeId: assignee.id })
+                            memberIds.add(assignee.id)
+                            pulled.push(assignee.name)
+                        }
+                        const task = await deps.taskBoard.create({
+                            teamId: team.id,
+                            title: item.title,
+                            description: item.description ?? undefined,
+                            ownerId: assignee.id,
+                            ...(blockedBy === undefined ? {} : { blockedBy }),
+                        })
+                        // create 带 ownerId 只落 pending+owner；claim 才进 in_progress（状态机口径）。
+                        const claimed = task.status === 'pending' ? await deps.taskBoard.claim(task.id, task.revision, assignee.id) : task
+                        // 投喂单独兜住：任务已经建好并 claim 了，DSH 会话建不出来（未重启/服务未就绪）
+                        // 不能把这条任务报成「派发失败」—— 那会诱导 Lead 重派，任务板上就多一条重复任务。
+                        let notified = true
+                        try {
+                            await deps.mailbox.dispatchTask(assignee.id, emp.id, { id: claimed.id, title: claimed.title, teamId: team.id })
+                        } catch {
+                            notified = false
+                        }
+                        auditLog({
+                            actorKind: 'employee',
+                            employeeId: emp.id,
+                            userId,
+                            teamId: team.id,
+                            action: 'task/assign-tool',
+                            target: claimed.id,
+                            detailJson: JSON.stringify({ title: claimed.title, assignee: assignee.name, after: item.after ?? null, notified }),
+                        })
+                        done.push({ id: claimed.id, title: claimed.title, assignee: assignee.name, notified })
+                    } catch (err) {
+                        failures.push({ assignee: assignee.name, title: item.title, reason: err instanceof Error ? err.message : String(err) })
+                    }
+                }
+                let chatNote = ''
+                if (done.length > 0) {
+                    const lines = done.map((t) => `「${t.title}」→ ${t.assignee}`).join('；')
+                    const pulledText = pulled.length > 0 ? `（已把 ${pulled.join('、')} 拉进团队）` : ''
+                    try {
+                        await deps.chat.send({
+                            teamId: team.id,
+                            senderKind: 'employee',
+                            senderId: emp.id,
+                            senderName: emp.name,
+                            content: `已派发 ${done.length} 个任务：${lines}${pulledText}。请各自用 task_report 回报进展。`,
+                        })
+                    } catch (err) {
+                        chatNote = `（聊天室播报失败：${err instanceof Error ? err.message : String(err)}）`
+                    }
+                }
+                const head = done.length > 0
+                    ? `已在团队「${team.name}」派发 ${done.length} 个任务：\n${done
+                        .map((t) => `- ${t.title} → ${t.assignee}（taskId ${t.id}${t.notified ? '' : '，⚠️ 任务会话投喂失败，对方可能没收到，可用 teammate_message 补一条'}）`)
+                        .join('\n')}${pulled.length > 0 ? `\n已拉进团队：${pulled.join('、')}` : ''}${chatNote}`
+                    : `没有任务被派发（团队「${team.name}」）。`
+                const failText = failures.length > 0
+                    ? `\n未派成功 ${failures.length} 条：${failures.map((f) => `${f.assignee}/${f.title}（${f.reason}）`).join('；')}`
+                    : ''
+                return head + failText
+            },
+        },
+        {
+            name: 'team_task_status',
+            description:
+                '【仅团队 Lead】查看团队任务板的真实状态：谁在做、进行到哪、失败原因、是否已叫停。只读，不改任何状态。' +
+                '有人问「任务怎么样了 / 谁在做 X / 完成了没」时先调它，不要凭印象回答。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    teamName: { type: 'string', description: '可选：团队名（你担任 Lead 的团队只有一个时可省）' },
+                    includeCompleted: { type: 'boolean', description: '可选：是否包含已结算任务（已完成/已叫停），默认 false' },
+                    limit: { type: 'number', description: '可选：最多返回多少条（1-80，默认 40）' },
+                },
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 30_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                const parsed = checkTeamTaskStatusArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                const { teamName, includeCompleted, limit } = parsed.value
+                const gate = await leadTeamOf(emp, teamName)
+                if ('error' in gate) return toolError(gate.error)
+                const team = gate.team
+                // 名字一次性取（任务最多 256 条，逐条 get 会打出一串查询）。
+                const nameById = new Map<string, string>()
+                for (const e of await deps.employees.list()) nameById.set(e.id, e.name)
+                const all = await deps.taskBoard.listByTeam(team.id)
+                const counts = { pending: 0, in_progress: 0, completed: 0, cancelled: 0 }
+                for (const t of all) {
+                    if (t.cancelledAt !== null) counts.cancelled += 1
+                    else if (t.status === 'completed') counts.completed += 1
+                    else counts[t.status] += 1
+                }
+                const rank = (t: TeamTask): number => (t.status === 'in_progress' ? 0 : t.status === 'pending' ? 1 : 2)
+                const pickedTasks = all
+                    .filter((t) => includeCompleted || t.status !== 'completed')
+                    .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt)
+                    .slice(0, limit)
+                    .map((t) => ({
+                        id: t.id,
+                        title: t.title,
+                        status: t.cancelledAt !== null ? 'cancelled' : t.status,
+                        owner: t.ownerId === null ? null : nameById.get(t.ownerId) ?? t.ownerId,
+                        progress: t.checkpoint === null ? null : t.checkpoint.note,
+                        stage: t.checkpoint?.stage ?? null,
+                        lastError: t.lastError,
+                        retryCount: t.retryCount,
+                        blockedBy: t.blockedBy,
+                        updatedAt: t.updatedAt,
+                    }))
+                if (pickedTasks.length === 0) {
+                    const scope = includeCompleted ? '' : '未结算的'
+                    return `团队「${team.name}」任务板上没有${scope}任务。可用 task_assign 派活。`
+                }
+                return JSON.stringify({ team: team.name, counts, total: pickedTasks.length, tasks: pickedTasks })
+            },
+        },
+        {
+            name: 'task_cancel',
+            description:
+                '【仅团队 Lead】叫停任务：置终态并标记「已叫停」，同时给负责人发停止通知（他下一条消息会看到）。' +
+                '已叫停/已完成的任务不会重复处理。叫停后请在团队聊天室说明原因，避免其他人继续按旧计划推进。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    taskId: { type: 'string', description: '任务 id（team_task_status 可查）' },
+                    reason: { type: 'string', description: '可选：叫停原因（写进任务检查点，负责人能看到）' },
+                },
+                required: ['taskId'],
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 30_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                const parsed = checkTaskCancelArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                if (emp.kind !== 'lead') {
+                    return toolError('只有团队 Lead 可以叫停任务。你是普通员工：请在团队聊天室 @ Lead 说明原因。')
+                }
+                const { taskId, reason } = parsed.value
+                let task: TeamTask | undefined
+                try {
+                    task = await deps.taskBoard.get(taskId)
+                } catch {
+                    return toolError(`任务 id 非法：${taskId}。用 team_task_status 查准确 id。`)
+                }
+                if (task === undefined) return toolError(`任务不存在：${taskId}。用 team_task_status 查准确 id。`)
+                // 只能叫停「我担任 Lead 的团队」里的任务（按 leadEmployeeId 判，不看成员行）。
+                const myLeadTeams = await myLeadTeamsOf(emp.id)
+                const team = myLeadTeams.find((t) => t.id === task.teamId)
+                if (team === undefined) {
+                    return toolError(`任务「${task.title}」不在你担任 Lead 的团队里，无权叫停。`)
+                }
+                if (task.cancelledAt !== null) return `任务「${task.title}」此前已叫停，无需重复处理。`
+                if (task.status === 'completed') return `任务「${task.title}」已完成，无需叫停。`
+                const cancelled = await deps.taskBoard.cancel(task.id, task.revision, reason)
+                // 通知负责人（他自己叫停自己的任务时不发，避免无意义消息）。
+                // ⚠️ 顺序不可倒：先把「为什么停」投进负责人的任务会话，再打断 —— 反过来的话
+                // 投喂会被叫停闸门拦成 queued，人永远看不到原因。
+                let notified = false
+                if (cancelled.ownerId !== null && cancelled.ownerId !== emp.id) {
+                    const notice = `[任务叫停·${emp.name}] 「${cancelled.title}」已叫停。${reason === undefined ? '' : `原因：${reason}。`}请停止执行；已完成的部分在任务板上写一句说明即可。`
+                    if (deps.sessions !== undefined) {
+                        // 优先投进**任务会话**（执行现场）—— 发到单聊主线只会另开一个话题。
+                        try {
+                            await deps.sessions.sendTaskChat(cancelled.ownerId, cancelled.id, notice)
+                            notified = true
+                        } catch {
+                            /* 任务会话没建过 / 服务未就绪 → 回落 mailbox */
+                        }
+                    }
+                    if (!notified) {
+                        try {
+                            await deps.mailbox.send(emp.id, cancelled.ownerId, notice)
+                            notified = true
+                        } catch {
+                            /* 负责人已停用/不可达 → 不阻断叫停（投递失败不影响终态） */
+                        }
+                    }
+                }
+                // 真的打断（2026-10-29）：只置终态是「状态层叫停」—— 负责人那条会话还在跑，
+                // 还会继续调工具。这里打断活跃轮 + 落 interrupted_at（后续投喂也会被拦）。
+                // 会话没建过（还没开始干）→ undefined，无需打断。
+                let cancelledTurn = false
+                if (cancelled.ownerId !== null && cancelled.ownerId !== emp.id && deps.sessions !== undefined) {
+                    try {
+                        const r = await deps.sessions.interruptTaskChat(cancelled.ownerId, cancelled.id)
+                        cancelledTurn = r?.cancelledTurn === true
+                    } catch {
+                        /* 打断失败不阻断叫停（终态已落，投喂闸门仍在） */
+                    }
+                }
+                try {
+                    await deps.chat.send({
+                        teamId: cancelled.teamId,
+                        senderKind: 'employee',
+                        senderId: emp.id,
+                        senderName: emp.name,
+                        content: `已叫停任务「${cancelled.title}」${reason === undefined ? '' : `（原因：${reason}）`}。相关工作停止推进。`,
+                    })
+                } catch {
+                    /* 播报失败不影响叫停 */
+                }
+                auditLog({
+                    actorKind: 'employee',
+                    employeeId: emp.id,
+                    userId,
+                    teamId: cancelled.teamId,
+                    action: 'task/cancel-tool',
+                    target: cancelled.id,
+                    detailJson: JSON.stringify({ title: cancelled.title, reason: reason ?? null, notified, cancelledTurn }),
+                })
+                const turnNote = cancelledTurn ? '，已打断他正在跑的这一轮' : notified ? '，已通知他停止执行' : ''
+                return `任务「${cancelled.title}」已叫停${reason === undefined ? '' : `（原因：${reason}）`}${turnNote}。`
+            },
+        },
+        {
+            name: 'team_pending_approvals',
+            description:
+                '【仅团队 Lead】查看团队成员**卡在「需要授权」上**的操作（工具被安全策略拦下、等人点头才能继续）。只读。' +
+                '成员长时间没动静、或有人问「他怎么不动了」时先调它：标「可代批」的你可以用 approval_decide 直接放行/拒绝；' +
+                '标「必须真人确认」的（提权/命令/网络类）不要碰，去聊天室 @ 真人。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    teamName: { type: 'string', description: '可选：团队名（你担任 Lead 的团队只有一个时可省）' },
+                },
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 30_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                const parsed = checkTeamPendingApprovalsArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                const gate = await leadTeamOf(emp, parsed.value.teamName)
+                if ('error' in gate) return toolError(gate.error)
+                const team = gate.team
+                const items = await deps.approvals.list({ teamId: team.id })
+                if (items.length === 0) {
+                    return `团队「${team.name}」当前没有待授权的操作。成员都在正常执行。`
+                }
+                const lines = items.map((it) => {
+                    const who = it.employeeName ?? '未知员工'
+                    const where = it.taskTitle === null ? '' : `，任务「${it.taskTitle}」`
+                    const badge = it.autoDecidable ? '✅可代批' : `⛔${it.blockedReason ?? '需真人'}`
+                    return `- [${it.id}] ${who} 想执行 ${it.toolName}${where}（已等 ${waitedText(Date.now() - it.askedAt)}，${badge}）原因：${it.reason}`
+                })
+                const decidable = items.filter((it) => it.autoDecidable).length
+                return (
+                    `团队「${team.name}」有 ${items.length} 条待授权（其中 ${decidable} 条你可代批）：\n${lines.join('\n')}\n` +
+                    '处理方式：approval_decide({askId, allow, reason})。不处理的会在 30 分钟后按「拒绝」自动结束。'
+                )
+            },
+        },
+        {
+            name: 'approval_decide',
+            description:
+                '【仅团队 Lead】对团队成员的授权请求做决定（true=允许这次操作，false=拒绝）。' +
+                '只能处理标「可代批」的低危文件写入；提权/命令/网络类会被拒绝并要求交真人——遇到这种请在聊天室 @ 真人说明卡点，不要反复尝试。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    askId: { type: 'string', description: '授权请求 id（team_pending_approvals 返回）' },
+                    allow: { type: 'boolean', description: 'true=允许这次操作；false=拒绝' },
+                    reason: { type: 'string', description: '可选：决定原因（写进审计并向团队播报，成员能看到）' },
+                },
+                required: ['askId', 'allow'],
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 30_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                const parsed = checkApprovalDecideArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                if (emp.kind !== 'lead') {
+                    return toolError('只有团队 Lead 可以代批授权请求。你是普通员工：卡住时请在团队聊天室 @ Lead 说明。')
+                }
+                const { askId, allow, reason } = parsed.value
+                const item = await deps.approvals.get(askId)
+                if (item === undefined) {
+                    return toolError('该授权请求已失效（已超时或已处理）。用 team_pending_approvals 看当前还挂着哪些。')
+                }
+                // 归属闸门：只能批「我担任 Lead 的团队」里的请求（不是成员也算，只要我是该队 Lead）。
+                const myLeadTeams = await myLeadTeamsOf(emp.id)
+                const team = item.teamId === null ? undefined : myLeadTeams.find((t) => t.id === item.teamId)
+                if (team === undefined) {
+                    return toolError('这条授权请求不属于你担任 Lead 的团队，无权处理。')
+                }
+                const res = await deps.approvals.decide({
+                    askId,
+                    allow,
+                    by: { kind: 'employee', employeeId: emp.id, employeeName: emp.name },
+                })
+                if (!res.ok) return toolError(res.error)
+                const target = res.item
+                const who = target.employeeName ?? '成员'
+                const where = target.taskTitle === null ? '' : `（任务「${target.taskTitle}」）`
+                auditLog({
+                    actorKind: 'employee',
+                    employeeId: emp.id,
+                    userId,
+                    teamId: team.id,
+                    action: 'approval/decide-tool',
+                    target: askId,
+                    detailJson: JSON.stringify({
+                        allow,
+                        reason: reason ?? null,
+                        subjectEmployeeId: target.employeeId,
+                        toolName: target.toolName,
+                    }),
+                })
+                try {
+                    await deps.chat.send({
+                        teamId: team.id,
+                        senderKind: 'employee',
+                        senderId: emp.id,
+                        senderName: emp.name,
+                        content:
+                            `${allow ? '已放行' : '已拒绝'}${who} 的 ${target.toolName} 操作${where}` +
+                            `${reason === undefined ? '。' : `（原因：${reason}）。`}`,
+                    })
+                } catch {
+                    /* 播报失败不影响决定 */
+                }
+                return (
+                    `已${allow ? '允许' : '拒绝'}${who} 的 ${target.toolName} 操作${where}` +
+                    `${reason === undefined ? '。' : `（原因：${reason}）`}。${allow ? '该成员会继续执行。' : '该成员会收到拒绝并调整做法。'}`
+                )
+            },
+        },
     ]
+
+    /**
+     * 统一挂叫停闸门（写类工具）。包在 `createEmployeeCollabTools` 内、而不是 index.ts 装配处：
+     * ① 闸门是业务规则，不是装配细节；② 测试可直接构造工具集验证「被叫停后写类被拒 /
+     * 读类仍可用」，不必起 DSH。
+     *
+     * 失败口径：闸门自己查库出错 → **放行**（fail-open）。叫停是「别继续乱动」的增强项，
+     * 不能因为它查不到会话就把员工的所有工具一并打死。
+     */
+    return defs.map((tool) => {
+        if (!WRITE_TOOL_SET.has(tool.name)) return tool
+        const inner = tool.execute
+        return {
+            ...tool,
+            execute: async (args: unknown, exec: CollabToolExec): Promise<unknown> => {
+                try {
+                    const blocked = await interruptedBlock(exec)
+                    if (blocked !== null) return toolError(blocked)
+                } catch {
+                    /* 查不到叫停状态 → 放行（fail-open，见上） */
+                }
+                return inner(args, exec)
+            },
+        }
+    })
+}
+
+/** 「已等 3 分钟 / 1 小时 2 分」—— 授权请求的等待时长。 */
+function waitedText(ms: number): string {
+    const sec = Math.max(0, Math.floor(ms / 1000))
+    if (sec < 60) return `${sec} 秒`
+    const min = Math.floor(sec / 60)
+    if (min < 60) return `${min} 分钟`
+    const hour = Math.floor(min / 60)
+    return `${hour} 小时 ${min % 60} 分`
 }
 
 /** 「MMDD」日期后缀（本地时区）。 */

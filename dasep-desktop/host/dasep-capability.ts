@@ -74,7 +74,8 @@ export function resolveTurnCapability(agent: unknown): TurnCapability {
   const sessionId = sessionIdOf(agent)
   return {
     chatMode: getSessionChatMode(sessionId),
-    permission: getSandboxMode(),
+    // 档位按**会话**读（2026-10-29）：不传 sessionId 时 getSandboxMode 回落到默认档。
+    permission: getSandboxMode(sessionId),
     formRef: getSessionFormRef(sessionId),
   }
 }

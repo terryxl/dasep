@@ -65,6 +65,12 @@ export interface ApprovalAskView {
     /** 发起时刻（epoch ms，前端可显示超时倒计时）。 */
     askedAt: number
     /**
+     * 这条 ask 的失效时刻（epoch ms）= askedAt + 实际超时窗口。
+     * 聊天窗 120s；**数字员工的无 UI 会话 30 分钟**（见 HEADLESS_APPROVAL_TIMEOUT_MS）。
+     * 前端据此算倒计时，不要自己写死 120s（否则员工会话的条会「显示已过期但其实还活着」）。
+     */
+    expiresAt: number
+    /**
      * 作用域（前端据此渲染按钮与说明）。
      * 默认 `'once'` —— 认不出来源时**绝不**许诺「本回合不再问」（fail-safe 方向）。
      */
@@ -96,7 +102,42 @@ interface PendingEntry {
 /** 未回应授权请求的默认存活时间（ms）：超时按「禁止操作」处理，不挂起模型。 */
 export const APPROVAL_ASK_TIMEOUT_MS = 120_000
 
+/**
+ * **无 UI 会话**（数字员工跑的任务会话）的授权存活时间（2026-10-29）。
+ *
+ * 为什么必须单独一套：员工会话没有聊天窗，`approval/request` 挂起后**没有人看得见** ——
+ * 120s 一到就静默按拒绝处理，员工的任务于是「莫名其妙失败」。任务板接上审批后，
+ * 人需要时间发现并处理，所以给这类会话 30 分钟窗口；超时仍然 fail-closed。
+ *
+ * 判定靠 `markHeadlessSession`（员工模块在 record / 启动预热时登记，进程内集合）。
+ */
+export const HEADLESS_APPROVAL_TIMEOUT_MS = 30 * 60_000
+
 const pending = new Map<string, PendingEntry>()
+
+/* ── 无 UI 会话登记表 ────────────────────────────────────────────────────────────
+ * sessionId 集合，由数字员工模块维护（建会话时登记、启动时按库预热）。
+ * 为什么不在这里查库：本模块必须保持同步、零 IO（挂在 approval 通道的关键路径上）。
+ * --------------------------------------------------------------------------- */
+
+const headlessSessions = new Set<string>()
+
+/** 登记/注销「这个会话没有 UI」（数字员工会话全部走这里）。 */
+export function markHeadlessSession(sessionId: string, on = true): void {
+    if (sessionId === '') return
+    if (on) headlessSessions.add(sessionId)
+    else headlessSessions.delete(sessionId)
+}
+
+/** 该会话是否无 UI（决定用长超时）。 */
+export function isHeadlessSession(sessionId: string): boolean {
+    return headlessSessions.has(sessionId)
+}
+
+/** 清空登记（测试用）。 */
+export function clearHeadlessSessions(): void {
+    headlessSessions.clear()
+}
 
 /* ── 回合级授权记忆 ──────────────────────────────────────────────────────────────
  * 键 = (sessionId, 矩阵 source)。回合号变化即整表失效（noteTurn）。
@@ -212,6 +253,11 @@ export function askForApproval(ask: {
     escalation?: boolean
     /** 同格键（矩阵 source）。 */
     grantKey?: string
+    /**
+     * 显式指定超时（ms）。不传 → 按会话类型选：无 UI 会话（数字员工）30 分钟，其余 120s。
+     * 调用方（answerer）通常不用传；留出口是给「我知道这次要等很久」的场景。
+     */
+    timeoutMs?: number
 }): Promise<ApprovalOutcome> {
     const id =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -219,6 +265,13 @@ export function askForApproval(ask: {
             : `ask-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     // 只有「策略询问 + 有格子键」才允许本回合记忆；其余一律 once（fail-safe）。
     const turnScoped = ask.scope === 'turn' && ask.grantKey !== undefined
+    const timeoutMs =
+        ask.timeoutMs !== undefined && ask.timeoutMs > 0
+            ? ask.timeoutMs
+            : isHeadlessSession(ask.sessionId)
+              ? HEADLESS_APPROVAL_TIMEOUT_MS
+              : APPROVAL_ASK_TIMEOUT_MS
+    const askedAt = Date.now()
     const view: ApprovalAskView = {
         id,
         sessionId: ask.sessionId,
@@ -226,20 +279,21 @@ export function askForApproval(ask: {
         ...(ask.callId === undefined ? {} : { callId: ask.callId }),
         reason: ask.reason,
         ...(ask.displayReason === undefined ? {} : { displayReason: ask.displayReason }),
-        askedAt: Date.now(),
+        askedAt,
+        expiresAt: askedAt + timeoutMs,
         scope: turnScoped ? 'turn' : 'once',
         escalation: ask.escalation ?? !turnScoped,
         ...(turnScoped ? { grantKey: ask.grantKey } : {}),
     }
     return new Promise<ApprovalOutcome>((resolve) => {
-        // 超时兜底：用户 120s 未操作 → 按「禁止」处理（fail-closed，模型收到拒绝即停）。
+        // 超时兜底：无人操作 → 按「禁止」处理（fail-closed，模型收到拒绝即停）。
         // 注意超时**不写**任何回合记忆 —— 没人表态就不该替用户放行，也不该替他封掉一整类操作。
         const timer = setTimeout(() => {
             const entry = pending.get(id)
             if (entry === undefined) return
             pending.delete(id)
             entry.settle('rejected')
-        }, APPROVAL_ASK_TIMEOUT_MS)
+        }, timeoutMs)
         pending.set(id, { view, settle: resolve, timer })
     })
 }
@@ -254,17 +308,30 @@ export function listPendingApprovals(sessionId?: string): readonly ApprovalAskVi
 }
 
 /**
- * 回应一次授权问答（前端点「允许/禁止」调）。
- * @returns true=已消费；false=该 id 不存在（已超时/已回应/从未存在）。
+ * 回应一次授权问答的归属校验结果（2026-10-29）。
+ *
+ * `session-mismatch` 是**不消费**的：那条 ask 仍挂在原会话上，等它自己的授权条回应
+ * （或 120s 超时按拒绝处理）。绝不因为「有人点错了」就把别的会话的请求放行/拒掉。
  */
-export function respondApproval(id: string, allow: boolean): boolean {
+export type ApprovalRespondOutcome = { ok: true } | { ok: false; reason: 'not-found' | 'session-mismatch' }
+
+/**
+ * 回应一次授权问答（前端点「允许/禁止」调）。
+ *
+ * @param sessionId 回应方所属会话（可选）。给了就必须与该 ask 的会话一致 —— 多会话/多员工
+ *   并发时，A 会话的授权条不能批掉 B 会话的请求（此前 `respondApproval(id)` 只认 id，
+ *   谁拿到 id 都能批）。省略 = 不做归属校验（任务中心的全局汇总入口）。
+ * @returns ok=true 已消费；`not-found` = 已超时/已回应/从未存在；`session-mismatch` = 归属不符。
+ */
+export function respondApproval(id: string, allow: boolean, sessionId?: string): ApprovalRespondOutcome {
     const entry = pending.get(id)
-    if (entry === undefined) return false
+    if (entry === undefined) return { ok: false, reason: 'not-found' }
+    if (sessionId !== undefined && sessionId !== '' && entry.view.sessionId !== sessionId) return { ok: false, reason: 'session-mismatch' }
     pending.delete(id)
     clearTimeout(entry.timer)
     if (allow && entry.view.scope === 'turn' && entry.view.grantKey !== undefined) {
         grantTurn(entry.view.sessionId, entry.view.grantKey)
     }
     entry.settle(allow ? 'allowed-once' : 'rejected')
-    return true
+    return { ok: true }
 }

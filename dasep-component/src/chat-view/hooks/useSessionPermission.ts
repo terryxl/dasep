@@ -167,9 +167,11 @@ export function getActivePermission(): SandboxMode {
  *
  * 失败只记 debug：DSH 未就绪时推不过去是预期内情况，界面选中态不变，留给下一轮重推。
  */
-export async function pushPermissionMode(mode: SandboxMode = activeMode): Promise<void> {
+export async function pushPermissionMode(sessionId?: string, mode: SandboxMode = activeMode): Promise<void> {
   try {
-    await createRpcClient().setSandboxMode(mode)
+    // 带 sessionId 时只改这个会话的档（2026-10-29：store 已 per-session，一档不再全放）；
+    // 不传（新会话还没建）→ 写默认档，等建会话后由 syncPermissionToSession 再逐会话落一次。
+    await createRpcClient().setSandboxMode(mode, sessionId)
   } catch (error: unknown) {
     log().debug('推送权限档到 Node 侧 store 失败（界面选中态不变）', {
       op: 'apply',
@@ -204,7 +206,7 @@ export async function syncPermissionToSession(sid: string, mode: SandboxMode = a
   // ★ 这里 await 而不是 fire-and-forget：两条 RPC 走同一连接，await 才能确保「store 已写
   //   成新档」先于「/permission 命令落事件」，提示词与策略不会短暂错位。
   try {
-    await rpc.setSandboxMode(mode)
+    await rpc.setSandboxMode(mode, sid)
   } catch (error: unknown) {
     log().debug('推送权限档到 Node 侧 store 失败（继续下发会话命令）', {
       op: 'apply',

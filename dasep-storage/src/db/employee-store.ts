@@ -202,8 +202,11 @@ async function installedSkillNames(db: IAppDb): Promise<Set<string>> {
 
 /** 实体主键 UUID 校验（外键全经 UUID 关联；业务创建一律不传 id，由 DAO 生成）。 */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-/** 员工模型引用格式：<provider>:<modelId>（对齐 DSH ModelSelection，装配时 session/selectModel） */
-const MODEL_REF_RE = /^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$/
+/** 员工模型引用格式：<provider>:<modelId>（对齐 DSH ModelSelection，装配时 session/selectModel）。
+ *  ⚠️ modelId 自身可含冒号（如 ollama 的 `qwen3:14b` → 完整 ref `ollama:qwen3:14b`），
+ *  所以只有**第一段**（provider）按严格字符集校验，其余（含冒号）都算 modelId；
+ *  与装配侧 applyEmployeeModel 的「按第一个冒号切分」同口径。 */
+const MODEL_REF_RE = /^[A-Za-z0-9_.-]+:[A-Za-z0-9_.:-]+$/
 
 function assertValidEmployeeId(id: string): void {
     if (!UUID_RE.test(id)) {
@@ -604,6 +607,7 @@ interface RawEmployeeSessionRow {
     interrupted_at: number | null
     created_at: number
     last_active_at: number
+    user_title?: string | null
 }
 
 /** 会话维度/状态脏值归一（字面量非法 → 回落默认，读路径不因脏数据整体失败）。 */
@@ -624,6 +628,7 @@ function toEmployeeSession(r: RawEmployeeSessionRow): EmployeeSession {
         interruptedAt: r.interrupted_at === null || r.interrupted_at === undefined ? null : Number(r.interrupted_at),
         createdAt: r.created_at,
         lastActiveAt: r.last_active_at,
+        userTitle: r.user_title ?? null,
     }
 }
 
@@ -736,6 +741,25 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
                 'SELECT DISTINCT session_id FROM dasep_employee_session',
             )
             return rows.map((r) => r.session_id)
+        },
+
+        /**
+         * 会话标题（隔离落地）：按 DSH 会话 id 写 user_title。空串/纯空白拒绝（防误清）。
+         * @returns false = sessionId 不在映射表（非员工会话），调用方回落原 main.db 路径。
+         */
+        async setTitleBySession(sessionId, title): Promise<boolean> {
+            const t = title.trim()
+            if (t === '') return false
+            const hit = await db.query<{ session_id: string }>(
+                'SELECT session_id FROM dasep_employee_session WHERE session_id = ?',
+                [sessionId],
+            )
+            if (hit.length === 0) return false
+            await db.exec(
+                'UPDATE dasep_employee_session SET user_title = ? WHERE session_id = ?',
+                [t, sessionId],
+            )
+            return true
         },
     }
 }

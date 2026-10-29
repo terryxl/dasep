@@ -263,6 +263,9 @@ export function groupAvatar(name: string): AvatarChoice {
   return AVATAR_CHOICES.find((a) => a.id === id) ?? AVATAR_CHOICES[0]!;
 }
 
+/** 多人群 glyph（白色线性风格），供「创建团队」等入口按钮复用（不占头像目录 id）。 */
+export const groupGlyph = group;
+
 /** 员工头像解析（侧栏员工行 / 聊天窗口头部 / 任务行**同一口径**）：自选 avatar → 同名模板 → 默认蓝人形。 */
 export function employeeAvatarOf(
   emp: { name: string; avatar?: string | null } | null | undefined,

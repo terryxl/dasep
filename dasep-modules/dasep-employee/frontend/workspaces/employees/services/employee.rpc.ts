@@ -63,6 +63,8 @@ export const EMPLOYEE_METHODS = {
   taskClaim: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskClaim`,
   taskRelease: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskRelease`,
   taskComplete: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskComplete`,
+  /** 真人叫停任务（2026-10-29）：置终态 + 通知负责人 + 打断他正在跑的那一轮。 */
+  taskCancel: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskCancel`,
   taskRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskRemove`,
   // S15 TaskRouter：目标解析 → 子任务 DAG 创建 + 派发
   taskPlan: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPlan`,
@@ -176,6 +178,12 @@ export interface TeamTaskWire {
   retryCount: number
   /** S16：最近失败归因 */
   lastError: string | null
+  /**
+   * 叫停时刻（2026-10-29；null = 未叫停）。
+   * 叫停的任务 `status` 仍是 `'completed'`（DB CHECK 只允许三态），靠本字段区分
+   * 「做完」与「被叫停」—— 渲染时优先看它。
+   */
+  cancelledAt: number | null
   createdAt: number
   updatedAt: number
 }
@@ -253,6 +261,34 @@ export interface ApprovalAskViewWire {
   toolName: string
   reason: string
   askedAt: number
+  /** 失效时刻（聊天窗 120s；员工无 UI 会话 30min）—— 倒计时用它，别写死 120s。 */
+  expiresAt: number
+}
+
+/**
+ * 员工授权请求（对齐 backend EmployeeApprovalItem，2026-10-29）。
+ *
+ * 任务板「等待授权」区块消费：员工会话没有聊天窗，**这里是真人唯一能看到并处理
+ * 员工卡在权限上的入口**（否则 30 分钟后按拒绝自动结束，员工任务无故失败）。
+ */
+export interface EmployeeApprovalWire {
+  id: string
+  sessionId: string
+  employeeId: string | null
+  employeeName: string | null
+  teamId: string | null
+  teamName: string | null
+  chatKind: 'chat' | 'test' | 'team' | 'task' | null
+  taskId: string | null
+  taskTitle: string | null
+  toolName: string
+  reason: string
+  askedAt: number
+  expiresAt: number
+  escalation: boolean
+  /** Lead 可代批（低危写文件类）；真人不受此限。 */
+  autoDecidable: boolean
+  blockedReason: string | null
 }
 
 /** S22 审计记录 wire（对齐 backend AuditRecord：employeeId + 发起人 userId 双记）。 */
@@ -350,6 +386,11 @@ export function useEmployeeRpc() {
       taskComplete: (id: string, expectedRevision: number) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskComplete, { args: { id, expectedRevision } }),
       taskRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.taskRemove, { args: { id } }),
+      /** 真人叫停任务：本次调用会打断负责人正在跑的那一轮（cancelledTurn=真的打断了）。 */
+      taskCancel: (id: string, expectedRevision: number, reason?: string) =>
+        rpc.call<{ task: TeamTaskWire; notified: boolean; cancelledTurn: boolean }>(EMPLOYEE_METHODS.taskCancel, {
+          args: { id, expectedRevision, ...(reason !== undefined && reason.trim() !== '' ? { reason } : {}) },
+        }),
       // S15 TaskRouter：目标 → 子任务 DAG 创建；派发 → 员工会话（from 默认团队 Lead）
       taskPlan: (teamId: string, goal: string, assignTo?: string | null) =>
         rpc.call<TaskPlanResult>(EMPLOYEE_METHODS.taskPlan, { args: { teamId, goal, assignTo: assignTo ?? null } }),
@@ -385,9 +426,13 @@ export function useEmployeeRpc() {
       resume: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.employeeResume, { args: { employeeId } }),
       interruptState: (employeeId: string) =>
         rpc.call<{ employeeId: string; interrupted: boolean; interruptedAt: number | null } | null>(EMPLOYEE_METHODS.employeeInterruptState, { args: { employeeId } }),
-      approvalPending: () => rpc.call<readonly { id: string; sessionId: string; toolName: string; reason: string; askedAt: number }[]>(EMPLOYEE_METHODS.approvalPending, { args: {} }),
-      approvalRespond: (id: string, allow: boolean) =>
-        rpc.call<{ consumed: boolean; outcome: 'allowed-once' | 'rejected' | null }>(EMPLOYEE_METHODS.approvalRespond, { args: { id, allow } }),
+      approvalPending: (filter?: { teamId?: string; employeeId?: string; sessionId?: string }) =>
+        rpc.call<readonly EmployeeApprovalWire[]>(EMPLOYEE_METHODS.approvalPending, { args: filter ?? {} }),
+      approvalRespond: (id: string, allow: boolean, sessionId?: string) =>
+        rpc.call<{ consumed: boolean; outcome: 'allowed-once' | 'rejected' | null; reason?: string; employeeId?: string | null; taskId?: string | null }>(
+          EMPLOYEE_METHODS.approvalRespond,
+          { args: { id, allow, ...(sessionId === undefined ? {} : { sessionId }) } },
+        ),
       // S22 审计查询（employeeId/userId 双记维度过滤；before 游标降序分页）
       auditList: (filter?: { employeeId?: string; userId?: string; teamId?: string; action?: string; limit?: number; before?: number }) =>
         rpc.call<AuditRecordWire[]>(EMPLOYEE_METHODS.auditList, { args: filter ?? {} }),

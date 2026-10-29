@@ -204,15 +204,23 @@ export interface ApprovalRespondArgs {
     id: string
     /** true=授权（允许本次操作，本回合后续写/命令放行）；false=禁止操作（本回合停止询问）。 */
     allow: boolean
+    /**
+     * 回应方所属会话（2026-10-29 归属校验）：给了就必须与该 ask 的 sessionId 一致，
+     * 不一致 → 不消费（防「A 会话的授权条批掉 B 会话的请求」这类串台）。
+     * 省略 = 不做归属校验（任务中心的全局汇总入口用；单会话 UI 必须带）。
+     */
+    sessionId?: string
 }
 
 /** approval/respond 结果（不抛：id 不存在时 ok=false）。 */
 export interface ApprovalRespondResult {
     ok: boolean
-    /** 是否已消费（false = 该请求已超时/已回应/从未存在）。 */
+    /** 是否已消费（false = 该请求已超时/已回应/从未存在/不属于该会话）。 */
     consumed: boolean
     /** 未消费原因（仅 ok=false 时给）。 */
     error?: string
+    /** 机器可读的未消费原因：not-found=已失效；session-mismatch=归属不符（该 ask 仍挂起）。 */
+    reason?: 'not-found' | 'session-mismatch'
 }
 
 /* ── approval/ticket-list：业务审核单（跨天落盘，§6.5 ApprovalTask）───────────

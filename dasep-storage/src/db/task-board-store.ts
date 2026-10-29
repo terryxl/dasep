@@ -49,7 +49,7 @@ function nextTs(): number {
     return lastTs
 }
 
-const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, created_at, updated_at'
+const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, created_at, updated_at'
 
 function assertValidTaskId(id: string): void {
     if (!UUID_RE.test(id)) throw new Error(`[dasep-storage] 任务 id 非法（主键/外键必须为 UUID）: ${id}`)
@@ -90,6 +90,8 @@ function rowToTask(r: Record<string, unknown>): TeamTask {
         checkpoint: parseCheckpoint(r.checkpoint == null ? null : String(r.checkpoint)),
         retryCount: Number(r.retry_count ?? 0),
         lastError: r.last_error == null ? null : String(r.last_error),
+        sourceKey: r.source_key == null ? null : String(r.source_key),
+        cancelledAt: r.cancelled_at == null ? null : Number(r.cancelled_at),
         createdAt: Number(r.created_at),
         updatedAt: Number(r.updated_at),
     }
@@ -155,6 +157,16 @@ export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
             if (typeof input.title !== 'string' || input.title.trim() === '') {
                 throw new Error('[dasep-storage] 任务 title 不能为空')
             }
+            // 幂等键（2026-10-29）：同团队同来源键只建一条 —— 可重试的消费者（Lead 意图）
+            // 中途失败重跑时不会把子任务翻倍。
+            const sourceKey = typeof input.sourceKey === 'string' && input.sourceKey.trim() !== '' ? input.sourceKey.trim() : null
+            if (sourceKey !== null) {
+                const hit = await db.query<Record<string, unknown>>(
+                    `SELECT ${TASK_COLS} FROM dasep_task WHERE team_id = ? AND source_key = ? LIMIT 1`,
+                    [input.teamId, sourceKey],
+                )
+                if (hit.length > 0) return rowToTask(hit[0]!)
+            }
             await assertTeamExists(input.teamId)
             const ownerId = input.ownerId ?? null
             if (ownerId !== null) {
@@ -178,14 +190,37 @@ export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
             const id = randomUUID()
             const description = input.description ?? null
             const createdAt = nextTs()
-            await db.exec(
-                `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?)`,
-                [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), createdAt, createdAt],
-            )
+            try {
+                await db.exec(
+                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?)`,
+                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, createdAt, createdAt],
+                )
+            } catch (err) {
+                // 并发撞唯一索引（两个人同时消费同一个意图）→ 回查当幂等命中，不当失败。
+                if (sourceKey !== null) {
+                    const again = await db.query<Record<string, unknown>>(
+                        `SELECT ${TASK_COLS} FROM dasep_task WHERE team_id = ? AND source_key = ? LIMIT 1`,
+                        [input.teamId, sourceKey],
+                    )
+                    if (again.length > 0) return rowToTask(again[0]!)
+                }
+                throw err
+            }
             const task = await get(id)
             if (!task) throw new Error(`[dasep-storage] 任务创建后读取失败: ${id}`)
             return task
+        },
+
+        async findBySourceKey(teamId, sourceKey) {
+            assertValidTaskId(teamId)
+            const key = typeof sourceKey === 'string' ? sourceKey.trim() : ''
+            if (key === '') return undefined
+            const rows = await db.query<Record<string, unknown>>(
+                `SELECT ${TASK_COLS} FROM dasep_task WHERE team_id = ? AND source_key = ? LIMIT 1`,
+                [teamId, key],
+            )
+            return rows.length > 0 ? rowToTask(rows[0]!) : undefined
         },
 
         get,
@@ -244,6 +279,18 @@ export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
             assertValidTaskId(id)
             const sql = "UPDATE dasep_task SET status = 'completed', revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status IN ('pending','in_progress')"
             return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许完成（须 pending/in_progress）')
+        },
+
+        async cancel(id, expectedRevision, reason) {
+            assertValidTaskId(id)
+            const at = nextTs()
+            const note = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : '已叫停'
+            const checkpoint: TeamTaskCheckpoint = { note, stage: 'cancelled', at }
+            // 终态复用 completed（CHECK 约束不能放宽，见 TeamTask.cancelledAt）：
+            // 叫停后既不可 claim（只收 pending）也不可 progress（只收 pending/in_progress）。
+            const sql =
+                "UPDATE dasep_task SET status = 'completed', cancelled_at = ?, checkpoint = ?, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status IN ('pending','in_progress')"
+            return casUpdate(id, expectedRevision, sql, [at, JSON.stringify(checkpoint), id, expectedRevision], '不允许叫停（任务已结算）')
         },
 
         async progress(id, expectedRevision, patch) {

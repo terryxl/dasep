@@ -88,7 +88,8 @@ interface EmployeeState {
 interface EmployeeCapability {
   employeeId: string
   allowlist: string[]
-  employee: { id: string; name: string; role: string | null; persona: string | null }
+  // kind 必填：P4/S33 的「Lead 专属工具摘除」读它（此前漏在窄类型里 → typecheck:host 报错）。
+  employee: { id: string; name: string; role: string | null; persona: string | null; kind: 'lead' | 'worker' }
 }
 
 /** DB 只读句柄（惰性创建；查询异常 → 整个注入 fail-open）。 */
@@ -162,10 +163,20 @@ const COLLAB_TOOL_SET: ReadonlySet<string> = new Set<string>([...EMPLOYEE_COLLAB
  * P2/M10：员工的协作面 —— 所属团队 + 同队成员名单（persona 协作段数据源）。
  * 查库失败 → undefined（persona 段退化为不带协作段，不影响其它注入）。
  */
-async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; teammates: { name: string; kind: 'employee' | 'human'; isLead: boolean }[] } | undefined> {
+/**
+ * P2/M10：员工的协作面 —— 所属团队 + 同队成员名单（persona 协作段数据源）。
+ * 查库失败 → undefined（persona 段退化为不带协作段，不影响其它注入）。
+ *
+ * 2026-10-29 追加「授权处理回灌」：若该员工担任某个团队的 Lead，则查 audit 表里
+ * 该团队最近几条授权处理记录（Lead 工具 approval/decide-tool + 真人任务板 approval/respond），
+ * 预渲染成文本行随 CollabInfo.recentApprovalNotes 注入协议段 —— 否则 Lead 批/拒完
+ * 下一轮 prompt 没有记忆，容易重复问/重复批同一件事。查库失败按无记录处理（fail-open）。
+ */
+async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; teammates: { name: string; kind: 'employee' | 'human'; isLead: boolean }[]; recentApprovalNotes?: string[] } | undefined> {
   if (!(await ensureStores()) || teamStore === undefined || employeeStore === undefined) return undefined
   try {
-    const teams = (await teamStore.list()).filter((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId))
+    const allTeams = await teamStore.list()
+    const teams = allTeams.filter((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId))
     if (teams.length === 0) return { teams: [], teammates: [] }
     const teammates: { name: string; kind: 'employee' | 'human'; isLead: boolean }[] = []
     for (const team of teams) {
@@ -183,7 +194,66 @@ async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; tea
         }
       }
     }
-    return { teams: teams.map((t) => t.name), teammates }
+    // Lead 授权回灌：只看我担任 Lead 的团队（成员行不含 Lead —— upsert 不自动写入，按 leadEmployeeId 判定）。
+    const myLeadTeams = allTeams.filter((t) => t.leadEmployeeId === employeeId)
+    let recentApprovalNotes: string[] | undefined
+    if (myLeadTeams.length > 0 && auditStore !== undefined) {
+      try {
+        const teamIds = new Set(myLeadTeams.map((t) => t.id))
+        const [decided, responded] = await Promise.all([
+          auditStore.list({ action: 'approval/decide-tool', limit: 20 }),
+          auditStore.list({ action: 'approval/respond', limit: 20 }),
+        ])
+        const seen = new Set<string>()
+        const rows = [...decided, ...responded]
+          .filter((r) => r.teamId !== null && r.teamId !== undefined && teamIds.has(r.teamId))
+          .filter((r) => {
+            const key = r.target ?? r.id
+            if (seen.has(key)) return false
+            seen.add(key)
+            return true
+          })
+          .sort((a, b) => b.created_at - a.created_at)
+          .slice(0, 5)
+        const notes: string[] = []
+        for (const r of rows) {
+          const time = new Date(r.created_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+          let allow = false
+          let subject = '成员'
+          let toolName: string | null = null
+          let reason: string | null = null
+          try {
+            const d = JSON.parse(r.detailJson ?? '{}') as Record<string, unknown>
+            allow = d.allow === true
+            if (typeof d.reason === 'string' && d.reason !== '') reason = d.reason
+            if (typeof d.toolName === 'string') toolName = d.toolName
+            // decide-tool 带 subjectEmployeeId；任务板 respond 带 sessionId（反查会话所属员工）。
+            if (typeof d.subjectEmployeeId === 'string') {
+              const subj = await employeeStore.get(d.subjectEmployeeId)
+              if (subj !== undefined) subject = subj.name
+            } else if (typeof d.sessionId === 'string' && sessionStore !== undefined) {
+              const sess = await sessionStore.getBySession(d.sessionId)
+              if (sess !== undefined) {
+                const subj = await employeeStore.get(sess.employeeId)
+                if (subj !== undefined) subject = subj.name
+              }
+            }
+          } catch {
+            /* 脏 detail 行按默认值渲染，不丢整条 */
+          }
+          const teamName = myLeadTeams.find((t) => t.id === r.teamId)?.name ?? ''
+          notes.push(
+            `${time}在「${teamName}」${allow ? '放行' : '拒绝'}了 ${subject}` +
+              (toolName === null ? '' : ` 的 ${toolName} 操作`) +
+              (reason === null ? '' : `（原因：${reason}）`),
+          )
+        }
+        if (notes.length > 0) recentApprovalNotes = notes
+      } catch (err) {
+        log().warn('授权回灌查询失败（协议段不带最近处理记录）', { ...WHERE, fields: { employeeId, error: String(err) } })
+      }
+    }
+    return { teams: teams.map((t) => t.name), teammates, recentApprovalNotes }
   } catch (err) {
     log().warn('协作面查询失败（persona 段不带协作协议）', { ...WHERE, fields: { employeeId, error: String(err) } })
     return undefined
@@ -416,7 +486,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               result.sections.push(buildEmployeePersonaSection(cap.employee, cap.allowlist))
               const collab = await collabInfoFor(cap.employeeId)
               if (collab !== undefined && collab.teams.length > 0) {
-                result.sections.push(buildCollabProtocolSection(collab as CollabInfo))
+                // selfIsLead 决定是否追加 Lead 专属协议段（派活/看板/叫停三件套的动作纪律）——
+                // 只有 kind='lead' 才有那批工具，写错会让普通员工去调它没有的工具。
+                result.sections.push(buildCollabProtocolSection({ ...(collab as CollabInfo), selfIsLead: cap.employee.kind === 'lead' }))
               }
               // ④ P1 状态 md 段（**摘要层**，不是对话流水——流水在 DSH session 里）：
               //    SELF.md（个人长期状态）+ 各团队 TEAM.md + 我在该团队的 md。

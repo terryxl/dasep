@@ -148,6 +148,9 @@ export { default as settingsStyles } from './styles/model-settings.module.scss'
 // ── chat-view（壳 Chat 页共用下沉：聊天组件 / 会话 store / 编辑器部件；消费方经包根引用）──
 export { default as Composer } from './chat-view/components/chat/Composer.tsx'
 export { default as ChatHistory } from './chat-view/components/chat/ChatHistory.tsx'
+// ⚠️ ChainLog 所在文件不许被任何消费方 `lazy(() => import(...))`（壳 Chat 页曾这么干过）：
+// rolldown 会为动态导入建 {default} 模块 facade 并把 facade 泄漏进这里的具名导出
+// （vendor-shim 实测 ChainLog 导出 {default:LA} 而非函数）→ 模块侧渲染 React #130 整树崩。
 export { default as ChainLog } from './chat-view/components/chat/ChainLog.tsx'
 export { ChatDropZone } from './chat-view/components/chat/ChatDropZone.tsx'
 export { ComposerAttachments } from './chat-view/components/chat/ComposerAttachments.tsx'

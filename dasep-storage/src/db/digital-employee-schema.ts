@@ -157,6 +157,8 @@ export const EMPLOYEE_SESSION_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_emp
     interrupted_at INTEGER,                                         -- S21 叫停标记（NULL=未中断；时间戳=真人/Lead 叫停，执行方暂停当前轮）
     created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     last_active_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    -- 会话标题（隔离落地：员工会话的 user_title 只存 dasep.db，host dasep-meta 按员工映射分流到此列）
+    user_title     TEXT,
     PRIMARY KEY (employee_id, chat_kind, session_key),
     UNIQUE (session_id)
 ) WITHOUT ROWID;
@@ -208,6 +210,8 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     checkpoint    TEXT,                                      -- S16 JSON：执行检查点（进度/断点续跑信息；null=无）
     retry_count   INTEGER NOT NULL DEFAULT 0,                -- S16 失败重试计数（taskProgress failed 时 +1）
     last_error    TEXT,                                      -- S16 最近一次失败归因（瞬态可重试 vs 业务失败不重试）
+    source_key    TEXT,                                      -- 幂等来源键（2026-10-29：(team_id, source_key) 唯一；NULL=无幂等键）
+    cancelled_at  INTEGER,                                   -- 叫停时刻（NULL=未叫停；status 仍落 completed，本列区分「叫停」与「完成」）
     created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     PRIMARY KEY (id)
@@ -215,6 +219,8 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
 
 CREATE INDEX IF NOT EXISTS idx_dasep_task_team ON dasep_task (team_id, status);
 CREATE INDEX IF NOT EXISTS idx_dasep_task_owner ON dasep_task (owner_id);
+-- 幂等建任务：同团队同来源键只允许一条（NULL 不参与唯一约束 → 人工任务可重名）。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_dasep_task_source ON dasep_task (team_id, source_key) WHERE source_key IS NOT NULL;
 `
 
 /** S19 团队会议室：会议主表（transcript 分表承载；meetingPolicy 快照；close 产纪要）。 */
@@ -474,6 +480,16 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 详见 EMPLOYEE_SESSION_MIGRATE_V2_SQL 注释；整段幂等，残表自愈。
         if (!sessionNames.has('session_key')) {
             await db.exec(EMPLOYEE_SESSION_MIGRATE_V2_SQL)
+            // V2 重建后的新表已自带 user_title（SCHEMA_SQL），刷新列快照避免下面重复 ALTER。
+            sessionNames.add('session_key')
+            sessionNames.add('user_title')
+            changed = true
+        }
+        // 会话标题隔离（2026-10-29）：历史库补列 user_title（员工会话标题只存 dasep.db，
+        // host dasep-meta 的 setTitle/autoTitle 按员工映射分流到此列，main.db 不再落行）。
+        // 幂等 ALTER：加列不动主键，无需重建表。新库由上面的 SCHEMA_SQL 直接带列。
+        if (!sessionNames.has('user_title')) {
+            await db.exec('ALTER TABLE dasep_employee_session ADD COLUMN user_title TEXT')
             changed = true
         }
     }
@@ -508,6 +524,10 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             ['checkpoint', 'TEXT'],
             ['retry_count', "INTEGER NOT NULL DEFAULT 0"],
             ['last_error', 'TEXT'],
+            // 2026-10-29：幂等建任务（Lead 意图重试不再重复落板）。
+            ['source_key', 'TEXT'],
+            // 2026-10-29：叫停（status 仍落 completed，本列区分「叫停」与「完成」）。
+            ['cancelled_at', 'INTEGER'],
         ]
         for (const [col, ddl] of taskMissing) {
             if (!taskNames.has(col)) {
@@ -515,6 +535,11 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
                 changed = true
             }
         }
+        // 唯一索引必须**无条件再跑一次**：ALTER 补列不会带索引，老库补完列后没有它，
+        // 幂等就只剩应用层的「先查后插」（并发下仍会放进来两条）。
+        await db.exec(
+            'CREATE UNIQUE INDEX IF NOT EXISTS uq_dasep_task_source ON dasep_task (team_id, source_key) WHERE source_key IS NOT NULL',
+        )
     }
     // S26f：历史库补列（lead_intent.source chat/dm）——已有表缺列时幂等 ALTER。
     const leadIntentTables = await db.query<{ name: string }>(

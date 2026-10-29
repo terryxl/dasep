@@ -137,9 +137,12 @@ export default function PermissionAskBar({ rpc, sessionId, working = true }: Per
         const curIds = new Set(fetched.map((a) => a.id));
         const nowMs = Date.now();
         for (const gone of list.filter((a) => !curIds.has(a.id))) {
+          // 失效时刻以后端给的 expiresAt 为准（数字员工的「无 UI 会话」是 30 分钟，
+          // 写死 120s 会把还活着的请求误报成超时）。老数据没有该字段时回落本地常量。
+          const deadline = gone.expiresAt ?? gone.askedAt + APPROVAL_ASK_TIMEOUT_MS;
           if (
             hasRespondedApproval(gone.id) === false &&
-            nowMs - gone.askedAt >= APPROVAL_ASK_TIMEOUT_MS
+            nowMs >= deadline
           ) {
             log.warn("授权请求超时（后端已按禁止处理）", {
               op: "ask-timeout",
@@ -214,7 +217,9 @@ export default function PermissionAskBar({ rpc, sessionId, working = true }: Per
       // ⚠️ consumed=false / ok=false 的「已失效」提示与 toast 已下沉到 store/approvalPendingStore
       // #respondApproval 统一出口（卡片与兜底条共用，见 2026-10-16 卡片静默修复）；这里不再
       // 各自 toast，避免同一次点击双弹。只保留日志与乐观移除。
-      const res = await respondApproval(target.id, allow);
+      // 带本方 sessionId 做归属校验（2026-10-29）：后端 session-mismatch 时**不消费**，
+      // 那条 ask 仍归它自己的会话 —— 防多会话并发下「A 的条批掉 B 的请求」。
+      const res = await respondApproval(target.id, allow, sessionId ?? undefined);
       log.info("授权回应已提交（兜底条）", {
         op: "respond-done",
         where: "components/chat/PermissionAskBar.tsx#respond",
@@ -263,9 +268,11 @@ export default function PermissionAskBar({ rpc, sessionId, working = true }: Per
           {ask.escalation && (
             <span className={chat.permissionAskEscalationHint}>⚠️ 临时完全访问，仅本次</span>
           )}
-          {/* C / 超时倒计时：剩余秒数（120s 静默超时会按禁止处理，让用户知道紧迫性）。 */}
+          {/* C / 超时倒计时：剩余秒数（静默超时会按禁止处理，让用户知道紧迫性）。
+              失效时刻取后端 expiresAt —— 聊天窗 120s、数字员工无 UI 会话 30min。 */}
           {(() => {
-            const remain = Math.ceil((ask.askedAt + APPROVAL_ASK_TIMEOUT_MS - nowTick) / 1000);
+            const deadline = ask.expiresAt ?? ask.askedAt + APPROVAL_ASK_TIMEOUT_MS;
+            const remain = Math.ceil((deadline - nowTick) / 1000);
             return remain > 0 ? ` · 剩余 ${remain}s 未回应将自动禁止` : ` · 即将超时（将自动禁止）`;
           })()}
           {queueHint}

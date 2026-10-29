@@ -36,6 +36,8 @@ dasep-saas/*.log
 .workbuddy/
 .opencode/
 .tmp/
+.playwright-cli/
+.wb-tmp/
 
 # IDE
 .vscode/*

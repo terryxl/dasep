@@ -800,12 +800,19 @@ export interface DasepClient {
   archiveSession(sessionId: string, opts?: { stopActivity?: boolean }): Promise<void>
   /** 撤销归档（幂等）。 */
   unarchiveSession(sessionId: string): Promise<void>
-  /** 把当前会话沙箱档推到 Node 侧（skill-guard escalation 归一化读此值）。 */
-  setSandboxMode(mode: 'read-only' | 'workspace-write' | 'danger-full-access'): Promise<{ ok: boolean; mode: string }>
+  /**
+   * 把沙箱档推到 Node 侧（skill-guard escalation / prompt / tool-profile 读此值）。
+   * @param sessionId 有值 = 只改这个会话；省略 = 改默认档（首条提问前会话未建 / 设置页写默认）。
+   */
+  setSandboxMode(mode: 'read-only' | 'workspace-write' | 'danger-full-access', sessionId?: string): Promise<{ ok: boolean; mode: string }>
   /** 查询当前挂起的授权问答（只读档写/命令工具被拦后，前端轮询弹出授权条）。 */
   approvalPending(sessionId?: string): Promise<readonly ApprovalAskView[]>
   /** 回应一次授权问答：授权（true）→ 本回合写/命令放行；禁止（false）→ 本回合停止询问。 */
-  approvalRespond(id: string, allow: boolean): Promise<ApprovalRespondResult>
+  /**
+   * 回应授权问答。`sessionId` = 回应方所属会话（归属校验：不一致后端不消费）。
+   * 单会话 UI（输入框授权条 / 工具卡按钮）**必须**带；任务中心的全局汇总入口可省。
+   */
+  approvalRespond(id: string, allow: boolean, sessionId?: string): Promise<ApprovalRespondResult>
   /** 查询业务审核单（跨天落盘；省略 sessionId = 全部待审，任务中心汇总）。 */
   approvalTicketList(sessionId?: string): Promise<ApprovalTicketListResult>
   /** 裁决一张业务审核单（通过 / 驳回）。**通过时会自动执行**该单据，结果在 `effect` 里。 */
@@ -1198,20 +1205,20 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       }),
     unarchiveSession: (sessionId: string) =>
       caller.call<void>(`${WORKSPACE_CHANNEL}/unarchiveSession`, { args: { request: { sessionId } } }),
-    setSandboxMode: (mode: 'read-only' | 'workspace-write' | 'danger-full-access') =>
+    setSandboxMode: (mode: 'read-only' | 'workspace-write' | 'danger-full-access', sessionId?: string) =>
       caller.call<{ ok: boolean; mode: string }>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.setSandboxMode}`,
-        { args: { mode } },
+        { args: { mode, ...(sessionId ? { sessionId } : {}) } },
       ),
     approvalPending: (sessionId?: string) =>
       caller.call<readonly ApprovalAskView[]>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalPending}`,
         { args: { ...(sessionId ? { sessionId } : {}) } },
       ),
-    approvalRespond: (id: string, allow: boolean) =>
+    approvalRespond: (id: string, allow: boolean, sessionId?: string) =>
       caller.call<ApprovalRespondResult>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalRespond}`,
-        { args: { id, allow } },
+        { args: { id, allow, ...(sessionId === undefined || sessionId === '' ? {} : { sessionId }) } },
       ),
     approvalTicketList: (sessionId?: string) =>
       caller.call<ApprovalTicketListResult>(

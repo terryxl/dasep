@@ -50,7 +50,7 @@ import {
   type ApprovalOutcome,
 } from '@dasep-ai/common'
 import type { IImBridgeStore } from '@dasep-ai/storage'
-import type { EmployeeSessionService, EmployeeChatOpenResult } from './employee-session-service.js'
+import type { EmployeeSessionService, EmployeeChatOpenResult, EmployeeInterruptResult } from './employee-session-service.js'
 import { normalizeAttachments } from './employee-session-service.js'
 import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
 import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matcher.js'
@@ -78,6 +78,8 @@ export const EMPLOYEE_METHODS = {
   sessionList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionList`,
   // ---------- 会话隔离：本库全部「员工↔DSH会话」的 sessionId（新建任务侧栏/浮层据此剔除） ----------
   employeeSessionIds: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionIds`,
+  /** 会话标题（隔离落地）：员工会话标题写 dasep.db，host dasep-meta 检出员工会话时也分流到这里 */
+  employeeSessionSetTitle: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionSetTitle`,
   chatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatSend`,
   // ---------- S9 roster 投影 ----------
   roster: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/roster`,
@@ -242,6 +244,8 @@ export function employeeChannelMethods(
   employeeMarketStore?: import('@dasep-ai/storage').IEmployeeMarketStore,
   /** P3/M6：个人任务（真人单聊普通员工派活） */
   personalTaskStore?: import('@dasep-ai/common').IPersonalTaskStore,
+  /** 员工授权聚合（任务板「等待授权」区块 / 归属 enrich；缺省时退回裸 pending 列表）。 */
+  approvalService?: import('./employee-approvals.js').EmployeeApprovalService,
 ): ModuleRpcMethods {
   /** S22 审计落库：写操作成功后记一条员工动作审计（双记 employeeId + 发起人 userId）。
    *  审计失败不阻断业务（附带责任），仅 warn。detailJson 只记非敏感元信息。 */
@@ -389,6 +393,16 @@ export function employeeChannelMethods(
      */
     'employee/sessionIds': async (): Promise<string[]> => {
       return sessionStore.listAllSessionIds()
+    },
+    /**
+     * 会话标题（隔离落地）：把员工会话标题写进本库 dasep_employee_session.user_title。
+     * 直接入口（员工前端改名）+ host dasep-meta 的 setTitle/autoTitle 分流共用。
+     * @returns false = 该 sessionId 不是员工会话（调用方自行回落 main.db 路径）。
+     */
+    'employee/sessionSetTitle': async (args): Promise<boolean> => {
+      const sessionId = requireString(args.sessionId, 'sessionId')
+      const title = requireString(args.title, 'title')
+      return sessionStore.setTitleBySession(sessionId, title)
     },
     /**
      * S37 任务会话：**每个任务一条独立会话**（子键 = taskId），与单聊主线隔离。
@@ -561,6 +575,51 @@ export function employeeChannelMethods(
       const task = await taskBoardStore.claim(id, expectedRevision, employeeId)
       auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), teamId: task.teamId, action: 'task/claim', target: id, detailJson: JSON.stringify({ title: task.title }) })
       return task
+    },
+    // ---------- 真人叫停任务（任务板按钮；2026-10-29） ----------
+    /**
+     * 叫停任务：CAS 置终态（completed + cancelled_at）→ 给负责人投喂「为什么停」→ **真的打断**
+     * 他正在跑的那一轮。
+     *
+     * 与 Lead 的 `task_cancel` 工具同一套语义，差别只在发起方（真人没有 from 员工身份，
+     * 所以不走 mailbox 而直接投喂任务会话）。顺序不可倒：先投喂再打断，否则投喂会被
+     * 叫停闸门拦成 queued，负责人永远不知道原因。
+     */
+    'employee/taskCancel': async (args): Promise<{ task: TeamTask; notified: boolean; cancelledTurn: boolean }> => {
+      const id = requireString(args.id, 'id')
+      const expectedRevision = requireRevision(args.expectedRevision)
+      const reason = typeof args.reason === 'string' && args.reason.trim() !== '' ? args.reason.trim() : undefined
+      const task = await taskBoardStore.cancel(id, expectedRevision, reason)
+      let notified = false
+      let cancelledTurn = false
+      if (task.ownerId !== null) {
+        try {
+          await sessionService.sendTaskChat(
+            task.ownerId,
+            task.id,
+            `[任务叫停·真人] 「${task.title}」已叫停。${reason === undefined ? '' : `原因：${reason}。`}请立即停止执行；已完成的部分在任务板上补一句说明即可。`,
+          )
+          notified = true
+        } catch {
+          /* 负责人可能已停用 / 会话服务未就绪 → 不阻断叫停（终态已落） */
+        }
+        try {
+          const r = await sessionService.interruptTaskChat(task.ownerId, task.id)
+          cancelledTurn = r?.cancelledTurn === true
+        } catch {
+          /* 打断失败不阻断叫停（投喂闸门仍在，后续消息会被拒） */
+        }
+      }
+      auditLog({
+        actorKind: 'human',
+        employeeId: task.ownerId,
+        userId: callerUserId(args),
+        teamId: task.teamId,
+        action: 'task/cancel',
+        target: id,
+        detailJson: JSON.stringify({ title: task.title, reason: reason ?? null, notified, cancelledTurn }),
+      })
+      return { task, notified, cancelledTurn }
     },
     'employee/taskRelease': async (args): Promise<TeamTask> => {
       const id = requireString(args.id, 'id')
@@ -830,9 +889,11 @@ export function employeeChannelMethods(
                 : undefined,
     }
       if (input.model !== undefined && input.model !== '') {
-        // 模型格式服务端二次校验（对齐 S18b setModel 的 MODEL_REF_RE）
-        if (!/^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$/.test(input.model)) {
-          throw new Error('model 必须为 <provider>:<modelId> 格式（空串 = 未设置）')
+        // 模型格式服务端二次校验（对齐 S18b setModel 的 MODEL_REF_RE）。
+        // ⚠️ modelId 可含冒号（如 ollama `qwen3:14b` → `ollama:qwen3:14b`）：
+        //    只有第一段 provider 按严格字符集校验，与装配侧「按第一个冒号切分」同口径。
+        if (!/^[A-Za-z0-9_.-]+:[A-Za-z0-9_.:-]+$/.test(input.model)) {
+          throw new Error('model 必须为 <provider>:<modelId> 格式（空串 = 未设置，跟随全局默认）')
         }
       }
       // P1(S29)：管理 RPC 不透传 kind/isBuiltin —— 普通链路不可伪造内置员工（capabilityTags 预留 P4 配置面）。
@@ -955,10 +1016,10 @@ export function employeeChannelMethods(
       return meeting
     },
     // ---------- S21 真人参与四入口 ----------
-    'employee/interrupt': async (args): Promise<EmployeeChatOpenResult> => {
+    'employee/interrupt': async (args): Promise<EmployeeInterruptResult> => {
       const employeeId = requireString(args.employeeId, 'employeeId')
       const result = await sessionService.interrupt(employeeId)
-      auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), action: 'interrupt', target: result.sessionId })
+      auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), action: 'interrupt', target: result.sessionId, detailJson: JSON.stringify({ cancelledTurn: result.cancelledTurn }) })
       return result
     },
     'employee/resume': async (args): Promise<EmployeeChatOpenResult | null> => {
@@ -993,17 +1054,64 @@ export function employeeChannelMethods(
       auditLog({ actorKind: speakerKind === 'employee' ? 'employee' : 'human', employeeId: speakerKind === 'employee' ? speakerId : null, userId: callerUserId(args), action: 'meeting/vote', target: meetingId, detailJson: JSON.stringify({ vote, speaker: speakerName }) })
       return row
     },
-    'employee/approvalPending': async (): Promise<readonly ApprovalAskView[]> => {
-      return listPendingApprovals()
+    'employee/approvalPending': async (
+      args,
+    ): Promise<readonly (ApprovalAskView | import('./employee-approvals.js').EmployeeApprovalItem)[]> => {
+      // 过滤维度（2026-10-29）：
+      //  - sessionId：某条会话自己的授权条（单聊窗口）；
+      //  - teamId：任务板「等待授权」区块（**员工跑在无 UI 会话里，人只能从这里看到并处理**）；
+      //  - employeeId：某员工全部挂起。
+      // 三者都可用；都不传 = 全量（管理台汇总视图）。
+      const sessionId = typeof args.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
+      const teamId = typeof args.teamId === 'string' && args.teamId !== '' ? args.teamId : undefined
+      const employeeId = typeof args.employeeId === 'string' && args.employeeId !== '' ? args.employeeId : undefined
+      if (approvalService !== undefined && (teamId !== undefined || employeeId !== undefined)) {
+        return approvalService.list({ teamId, employeeId })
+      }
+      if (approvalService !== undefined && sessionId === undefined) {
+        // 无过滤 → 全量（带归属，任务中心/汇总视图也能看出是谁）。
+        return approvalService.list()
+      }
+      return listPendingApprovals(sessionId)
     },
-    'employee/approvalRespond': async (args): Promise<{ consumed: boolean; outcome: ApprovalOutcome | null }> => {
+    'employee/approvalRespond': async (
+      args,
+    ): Promise<{ consumed: boolean; outcome: ApprovalOutcome | null; reason?: 'not-found' | 'session-mismatch' | 'forbidden'; employeeId?: string | null; taskId?: string | null }> => {
       const id = requireString(args.id, 'id')
       const allow = args.allow === true
-      const consumed = respondApproval(id, allow)
-      if (consumed) {
-        auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'approval/respond', target: id, detailJson: JSON.stringify({ allow, outcome: allow ? 'allowed-once' : 'rejected' }) })
+      const userId = callerUserId(args)
+      // 归属校验：带 sessionId 时必须是该 ask 的会话（不带 = 管理台/任务板代批，保持旧语义）。
+      const sessionId = typeof args.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
+      if (approvalService !== undefined) {
+        const decided = await approvalService.decide({ askId: id, allow, by: { kind: 'human', userId } })
+        if (!decided.ok) {
+          return { consumed: false, outcome: null, reason: decided.reason === 'forbidden' ? 'not-found' : decided.reason }
+        }
+        // 员工归属写进审计：这条决定影响了谁、为哪个任务放行 —— 事后追责的唯一线索。
+        auditLog({
+          actorKind: 'human',
+          employeeId: decided.item.employeeId,
+          userId,
+          teamId: decided.item.teamId,
+          action: 'approval/respond',
+          target: id,
+          detailJson: JSON.stringify({
+            allow,
+            outcome: decided.outcome,
+            toolName: decided.item.toolName,
+            taskId: decided.item.taskId,
+            sessionId: decided.item.sessionId,
+            autoDecidable: decided.item.autoDecidable,
+          }),
+        })
+        return { consumed: true, outcome: decided.outcome, employeeId: decided.item.employeeId, taskId: decided.item.taskId }
       }
-      return { consumed, outcome: consumed ? (allow ? 'allowed-once' : 'rejected') : null }
+      const res = respondApproval(id, allow, sessionId)
+      if (res.ok) {
+        auditLog({ actorKind: 'human', employeeId: null, userId, action: 'approval/respond', target: id, detailJson: JSON.stringify({ allow, outcome: allow ? 'allowed-once' : 'rejected', sessionId: sessionId ?? null }) })
+        return { consumed: true, outcome: allow ? 'allowed-once' : 'rejected' }
+      }
+      return { consumed: false, outcome: null, reason: res.reason }
     },
     // ---------- S22 审计查询（S24 审计报表复用；employeeId/userId 双记维度可过滤） ----------
     'employee/auditList': async (args): Promise<AuditRecord[]> => {

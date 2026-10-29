@@ -678,9 +678,10 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
    * ⚠️ 刻意不在此处写 `if (mode === 'danger-full-access')`：那是**平台策略**，属于矩阵。
    * 矩阵按 mtime 缓存，改配置立即生效（不必重启 DSH）；用户也能自己改这一档的映射。
    */
-  const profilePin = (): 'auto' | 'light' | 'strong' => {
+  const profilePin = (sessionId?: string): 'auto' | 'light' | 'strong' => {
     try {
-      return loadPermissionMatrix().toolProfile?.byMode?.[getSandboxMode()] ?? 'auto'
+      // 档位按**会话**读（2026-10-29：store 已 per-session）；不传 = 默认档。
+      return loadPermissionMatrix().toolProfile?.byMode?.[getSandboxMode(sessionId)] ?? 'auto'
     } catch {
       // 加载器本身永不抛（内部降级兜底）；这里只是双保险，读不到就按 auto。
       return 'auto'
@@ -694,8 +695,8 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
    * 进模型可见清单。矩阵的 `policy.tools` 全 allow 也**不代表模型看得见**——两条轴是独立的。
    * 把「完全控制档 → strong」写在矩阵里，既解决删不掉，也守住「策略不硬编码在代码里」。
    */
-  const profileFor = (text: string): { id: ToolProfileId } => {
-    const pin = profilePin()
+  const profileFor = (text: string, sessionId?: string): { id: ToolProfileId } => {
+    const pin = profilePin(sessionId)
     if (pin === 'strong') return STRONG_PROFILE
     if (pin === 'light') return LIGHT_PROFILE
     return selectToolProfile(text)
@@ -951,7 +952,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         }
         if (shouldRecomputeProfile) {
           const text = lastUserText((payload as { messages?: unknown } | undefined)?.messages)
-          const profile = profileFor(text)
+          const profile = profileFor(text, sessionIdOf(agent))
           // P2/S30：先预热员工会话缓存（async 查库回填），applyProfile 里的同步豁免读才必命中。
           try {
             await isActiveEmployeeSession(sessionIdOf(agent))
@@ -1249,7 +1250,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
             // `toolProfile.byMode[mode] === 'strong'` 才预建 strong，其余预建 light（历史默认）。
             // 这一条很关键：assemble 先于 pre-step，首请求的 wire 就是这份预建档；若预建 light，
             // 模型**第一句**就看不到 shell（删文件的唯一手段）→「切到完全控制还是删不了」。
-            const presetStrong = !presetChat && profilePin() === 'strong'
+            const presetStrong = !presetChat && profilePin(sessionIdOf(agentForAssemble)) === 'strong'
             state = {
               disposer: null,
               profileId: presetChat ? 'chat' : presetStrong ? 'strong' : 'light',
@@ -1339,7 +1340,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           }
           // ⚠️ 一致性断言在所有档下都跑（治理层，不随 auto/manual 或档位开关）：
           // 凡 wire 里出现当前会话不可调用的工具（判定 hide/deny 或 light 隐藏未裁净）→ warn。
-          assertWireConsistency(wire, state, getSandboxMode())
+          assertWireConsistency(wire, state, getSandboxMode(agentForAssemble === undefined ? undefined : sessionIdOf(agentForAssemble)))
         } catch {
           /* 裁剪失败不影响装配结果 */
         }

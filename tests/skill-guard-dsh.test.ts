@@ -267,7 +267,9 @@ function respondViaChannel(sessionId: string, grantKey: string, callId: string, 
     const pa = takePolicyAsk(callId)!
     void askForApproval({ sessionId, toolName: 'x', reason: 'test', scope: 'turn', grantKey: pa.grantKey })
     const view = listPendingApprovals(sessionId).at(-1)!
-    assert.equal(respondApproval(view.id, allow), true)
+    // 2026-10-29：归属校验返回 `{ok}`/`{ok:false,reason}`（不再是 boolean）。
+    // 这里带 sessionId 走「本会话回应」这条真实路径。
+    assert.deepEqual(respondApproval(view.id, allow, sessionId), { ok: true })
 }
 
 test('回合级授权：本回合内同格不再询问；换回合后重新询问', async () => {

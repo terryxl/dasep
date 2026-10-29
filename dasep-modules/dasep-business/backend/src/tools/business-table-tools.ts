@@ -308,11 +308,18 @@ const EXPORT_ACTION: ConnectorAction = {
     },
     // 本地写文件：同名覆盖是幂等的，允许重试
     effect: 'read',
-    execute: async (args) => {
+    execute: async (args, exec) => {
         const a = args as { table?: unknown; fileName?: unknown } & Parameters<typeof toQuery>[0]
         const table = typeof a.table === 'string' ? a.table : ''
         // 只读档不许写盘：本地沙箱的事，不属业务授权。
-        if (getSandboxMode() === 'read-only') {
+        // 档位按**会话**读（2026-10-29：store 已 per-session；拿不到会话 = 默认档）。
+        const agent = (exec as { agent?: { id?: unknown; session?: { id?: unknown } } } | undefined)?.agent
+        const toolSessionId = typeof agent?.id === 'string' && agent.id !== ''
+            ? agent.id
+            : typeof agent?.session?.id === 'string' && agent.session.id !== ''
+                ? agent.session.id
+                : undefined
+        if (getSandboxMode(toolSessionId) === 'read-only') {
             throw new Error(
                 '[sandbox_readonly] 当前会话为只读档，导出需要写本地文件（exports/），已被沙箱档位拦下。'
                 + '请让用户把输入框下方的权限切到「工作空间写入」或「完全访问」后重试；请勿重复调用本工具。',

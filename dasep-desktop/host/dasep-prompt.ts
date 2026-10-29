@@ -91,8 +91,9 @@ const lastAdvertisedMode = new Map<string, 'chat' | 'task'>()
  *  - 三个分支统一以「读任意路径直接读、无需审批、无需切档」开头；
  *  - 规则 3 只允许「写（create/edit/delete）越界」触发停止，读永不触发。
  */
-function buildRuntimeContextText(): string {
-  const mode: SandboxMode = getSandboxMode()
+function buildRuntimeContextText(sessionId?: string): string {
+  // 档位按会话读（2026-10-29：store 已 per-session）；无 sessionId → 默认档。
+  const mode: SandboxMode = getSandboxMode(sessionId)
 
   /**
    * 第 1 条按档位给**写/删边界**（2026-10-19）。
@@ -212,7 +213,7 @@ export function apply(ctx: unknown): void {
           } else {
             const prev = sid === '' ? undefined : lastAdvertisedMode.get(sid)
             const runtime: { name: string; text: string }[] = [
-              { name: CONTEXT_NAME, text: buildRuntimeContextText() },
+              { name: CONTEXT_NAME, text: buildRuntimeContextText(sid === '' ? undefined : sid) },
             ]
             // 业务表说明段**按需**注入：只有本轮引用了全域数映表单才加（与工具面同一开关，
             // 见 dasep-capability#TurnCapability.formRef）。没引用时四个 dasep_table_* 也不在

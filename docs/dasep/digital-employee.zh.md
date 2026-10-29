@@ -997,3 +997,330 @@ DSH 侧能力核对结论（都可直接接）：
 4. **`dasep_chat_message.content` 上限 2000**（`REPLY_MAX_CHARS`）；回写已截断，新加的结构化字段别按这个长度想当然。
 5. **`teamStore.list()` 顺序**是当前多处「取第一个」的隐含依赖（U14），改排序会连带改行为。
 6. 本机并行改动较多，改 `host/dasep-employee-assembly.ts` 或模块前端前先 `git status`。
+
+---
+
+## 11. 三个「最该先修的不健壮点」修复记录（2026-10-29 实做）
+
+§10 盘出 12 个缺口后，先落地了最伤的三条（其余仍在 §10.4 的清单里）。三条都是「静默失效」型——
+代码看着有，运行时等于没有。
+
+### 11.1 员工看不见群 → 补「读」的能力 + 投喂带前文
+
+**病灶**：`notifyTeamChat` 全仓零调用，员工侧只有 `team_chat_say`（写）没有读。被 @ 的员工拿到的
+第一条消息就是「[任务派发·Lead] 标题」，群里前面讨论过什么它完全不知道；Lead 那句
+「请在聊天室跟进讨论」对员工是空话。
+
+**改法**（两层，缺一层都不算修好）：
+
+| 层 | 落点 | 说明 |
+|---|---|---|
+| 拉（主动） | `team_chat_read` 工具 | `collab-contract.ts` 加进 `EMPLOYEE_COLLAB_TOOL_IDS`（自动享三轴豁免：能力轴 `keepCollabTools` / 轻档 `EMPLOYEE_COLLAB_TOOL_ALL` / 身份轴 `exec.agent` 反查）；`employee-collab-tools.ts` 实现，只读、只能读自己所属团队，默认 20 条可调 1–50 |
+| 推（被动） | `chatDigest()` | `dispatchTask` / `notifyTaskIntent` 投喂时附「团队最近讨论」（8 条 × 每条截 200 字）。摘要随 payload 落盘，`recoverPending` 重投时原样带上 |
+
+配套把 `team_chat_say` / `team_chat_read` 的选团队逻辑抽成 `pickTeam()`（多团队必须显式 `teamName`，
+避免 A 群的话落到 B 群）。协作协议 prompt 段加第 ④ 条：「不确定前文先用 `team_chat_read`」。
+
+**为什么不做「广播给全员」**：群消息广播会让 N 个员工同时被唤醒跑一轮（cost 爆炸），
+且「谁负责」的边界反而糊掉（被广播的人也会想回话）。读=按需，是更便宜的解法。
+
+### 11.2 沙箱档从「进程级单值」改成「按会话」
+
+**病灶**：`sandbox-mode-store` 只有一个 `current`，注释写「当前会话」，实际全进程一个值。
+一个窗口（或一个员工）切「完全控制」，所有会话一起放开；`dasep_employee.sandbox_mode` /
+`dasep_team.sandbox_mode` 两个字段**没有任何消费点**，因为 store 装不下「按员工」。
+
+**改法**：`defaultMode` + `Map<sessionId, SandboxMode>`，API 全部保留 sessionId 可选
+（不传 = 读/写默认档，兼容设置页 / 首条提问前会话未建 / assemble 拿不到 agent 三种场景）。
+
+| 消费点 | 改动 |
+|---|---|
+| `dasep-tools-controller` RPC | `sandbox/setMode` 收 `sessionId`；前端 `setSandboxMode(mode, sessionId)` |
+| `dasep-capability#resolveTurnCapability` | `getSandboxMode(sessionId)` |
+| `dasep-prompt#buildRuntimeContextText` | 加 sessionId 参，`Current permission` 按会话 |
+| `dasep-auto-tool-profile` | `profilePin(sessionId)`（矩阵 `toolProfile.byMode` 按会话取） |
+| `skill-guard/guards` | `currentMode(facts.sessionId)` |
+| `skill-guard/tool-hiding` | `desiredFor(agent)` 用 agent 的 sessionId；订阅回调带 sessionId 日志 |
+| `dasep-business` 导出工具 | 只读档判定按会话（否则「会话 A 只读」时导出仍放行） |
+| `employee-session-service` | 建/复用员工会话时 `setSandboxMode(员工档 ∩ 团队档, sessionId)` —— **per-employee 字段从此真正生效** |
+
+三条语义约束：
+1. **团队 `sandbox_mode` 是「只收窄」上限**：团队 read-only，员工配完全访问也只按 read-only。
+2. 员工/团队都读不到合法值 → **不写**，会话回落默认档（不擅自放宽或收紧）。
+3. `'none'`（员工设置弹窗的「无权限」历史选项）**映射成 `read-only`**。此前它按脏值丢掉 →
+   回落 workspace-write，等于「点了无权限反而给写权限」，这是顺手修掉的越权面。
+
+⚠️ 行为变化（预期内）：员工会话现在用**员工档**（建员工默认 `workspace-write`），
+不再跟随聊天窗口的「默认操作权限」。想给员工更宽/更窄，去员工设置里改，别指望切窗口。
+
+### 11.3 Lead 意图消费幂等（任务不再翻倍）
+
+**病灶**：消费者 `takePending → 建任务 → chat 播报 → markDone`，中途任何一步抛异常，
+`markDone` 就落不下；attempts<3 时下一轮整段重跑 → **同一批子任务被重复创建**（任务板翻倍、
+员工被重复派活、群里重复播报）。
+
+**改法**：`dasep_task` 加 `source_key`，`(team_id, source_key)` 唯一（partial index，NULL 不参与）；
+`TeamTaskInput.sourceKey` / `ITaskBoardStore.findBySourceKey`；消费者用
+`lead-intent:<intentId>:<子任务序号>` 作键：
+
+- 命中既有 → 跳过 `claim` + `dispatchTask`（上一轮已派过）；
+- 全部命中 → **不再播报**聊天室（避免刷屏）；
+- 并发撞唯一索引 → 回查当幂等命中，不当失败。
+
+人工/普通工具建任务不带 `sourceKey`（保持「允许同名」）。老库由
+`ensureDigitalEmployeeSchema` 幂等补列 + **无条件重建唯一索引**（ALTER 补列不会带索引）。
+
+### 11.4 验证
+
+- `tsc`：`dasep-common` / `dasep-storage` / `dasep-core` / `dasep-business` / `dasep-employee` /
+  `dasep-skill-guard` 全部通过；`dasep-desktop` 的 `tsconfig.json`（前端）与
+  `tsconfig.host.json`（host，此前从没被检查过）都干净 —— 顺手修了两个历史类型错：
+  `EmployeeCapability.employee` 缺 `kind`、`connector-market#updateInstance` 未判空。
+- 回归：`tests/employee-sandbox-and-idempotency.test.ts`（8 例）——档位隔离 / 回落 /
+  清档 / 空白 sid / 非法值 / 订阅签名 + 幂等建任务 / 不同键各一条。
+- 前端产物：`vite build` 重建 `dasep-desktop/dist`（**改完前端不重建 = 跑的还是旧包**）。
+- ⚠️ **生效还需重启 DSH**（`host/*.ts` 与模块 dist 都是启动时加载）。
+
+### 11.5 这三条修完后，仍然没做的（按性价比排序）
+
+1. **Lead 三工具**（`task_assign` / `team_task_status` / `task_cancel`）：Q3/Q4/Q5 的共同解，
+   也是「Lead 只能编状态」的唯一解。**下一步就做这个**——`team_task_status` 与前端面板共用
+   一个聚合函数，别各写一份。
+2. **审批归属校验**：`listPendingApprovals()` 仍无 sessionId 过滤（多员工审批串在一起）、
+   `respondApproval` 仍无归属校验。**前置已完成**（§11.2 的 per-session 档位），现在可以把
+   「pending 归属到会话 → 会话归属到员工」串起来了。
+3. **叫停落地**：`interrupted_at` 仍只有 UI 读者；至少要在 `pre-step` / `sendChat` 前检查一次。
+4. **工作空间**：`dasep_team.workspace_path` 仍未加，员工会话仍 `create({})`（cwd = DSH 进程 cwd）。
+   跨空间 = 员工 × workspace 多会话（`sessionKey` 加空间后缀），不是一条会话多根。
+
+## 12. Lead 三件套 + 审批归属校验（2026-10-29 实做，接 §11.5 的 1、2）
+
+§11.5 列的四条里，第 1、2 条已经做完。这两条是同一个问题的两半：**Lead 没有手（派活/看板/叫停），
+也没有嘴（拿不到、批不了员工卡在审批上的请求）**，所以它在群里的所有「我来安排」都只能变成一句话。
+
+### 12.1 Lead 三件套：`task_assign` / `team_task_status` / `task_cancel`
+
+**此前 Lead 的动作空间只有 `team_form`（组群）**。派活靠一条歪路：Lead 在回复里 @ 某人 →
+`leadIntentTimer` 取 `mentions[0]` → 用 `planGoalTasks(真人原文)` 拆子任务。三个后果：
+
+1. 只能派给**一个人**（`mentions[0]`），「@ 两个员工分工」直接丢掉后一个；
+2. 子任务来自**真人原话**的机械拆解，Lead 自己的分工方案（谁做哪块）**完全不入库**；
+3. 「问任务什么状态」→ Lead 手上没有任何读全队的工具（`task_list_mine` 只读自己名下）→ 只能编。
+
+**三个工具**（`EMPLOYEE_LEAD_TOOL_IDS`，装配层按 `kind !== 'lead'` 从 wire 摘除，execute 内再校验一层）：
+
+| 工具 | 入参 | 行为 |
+|---|---|---|
+| `task_assign` | `tasks[{assignee,title,description?,after?}]`（1–8 条）+ 可选 `teamName` | 按名字解析在职员工 → 不在团队则 `addMember` 拉进来 → 建任务（`ownerId`）→ `claim` 进 in_progress → `dispatchTask` 投喂该员工的任务会话（带团队最近讨论）→ 聊天室播报分工 + 审计。单条失败不影响同批其它条（返回逐条失败原因） |
+| `team_task_status` | 可选 `teamName` / `includeCompleted` / `limit`（1–80） | 只读：全队任务 + owner 名 + 进度 note/stage + 失败归因 + 是否已叫停，按「进行中 → 待认领 → 已结算」排序。**没有副作用**（旧路径下 Lead 回答里带 @ 会被当成派活再建一批任务，这条彻底堵掉） |
+| `task_cancel` | `taskId` + 可选 `reason` | CAS 置终态 + 标记叫停 + 写原因进 checkpoint → 给负责人发停止通知（`mailbox.send`）→ 聊天室播报 + 审计。已完成/已叫停不重复处理 |
+
+**两道身份闸门**（`leadTeamOf()`）：① `kind === 'lead'`；② 目标团队的 `leadEmployeeId` 必须是自己
+—— 一个员工可能在 A 队是 Lead、在 B 队只是成员，`pickTeam()` 只看「我是成员」，B 队的活不许它派。
+
+**「叫停」为什么复用 `completed` 而不是第四种 status**：`dasep_task.status` 带
+`CHECK (status IN ('pending','in_progress','completed'))`，SQLite 放宽 CHECK 必须重建表（有外键 + 两个索引），
+代价远大于收益。改法：加 `cancelled_at INTEGER` 列，`status='completed' AND cancelled_at IS NOT NULL`
+即「已叫停」。终态天然不可 claim（claim 只收 pending）、不可 progress（只收未结算），语义自洽；
+UI 与统计按 `cancelledAt` 渲染「已叫停」，不会把叫停伪装成完成。
+
+**为什么还要喂 prompt**：只加工具不加协议段，Lead 拿到「把 X 做了」照样可能只回一句话。
+`buildCollabProtocolSection()` 新增 `selfIsLead` 入参（host 从 `cap.employee.kind` 取），为 Lead 追加
+五条动作纪律：先看板再派 → 派完播报 → 问进度先查板 → 没人就组群/直接拉人 → 自己也能接活但优先分出去。
+普通员工的协议段一字不变（写了会让它去调自己没有的工具）。
+
+### 12.2 审批归属校验：`respondApproval(id, allow, sessionId?)`
+
+**病灶**：`respondApproval(id, allow)` 只认 id —— 谁拿到 id 都能批。多会话/多员工并发时，
+A 会话的授权条可以把 B 会话挂起的请求批掉（甚至批成「允许」）。`listPendingApprovals(sessionId?)`
+本来支持过滤，但**回应侧完全没有归属概念**，单靠列表过滤挡不住。
+
+**改法**：
+
+| 层 | 改动 |
+|---|---|
+| `approval-store` | `respondApproval` 返回 `ApprovalRespondOutcome`（`{ok:true}` / `{ok:false, reason:'not-found'\|'session-mismatch'}`）；带 `sessionId` 且不匹配 → **不消费**（ask 仍挂在原会话，等它自己的条或 120s 超时），绝不替别人放行/拒掉 |
+| `dasep-tools` RPC | `approval/respond` 收可选 `sessionId` 并透传；日志区分 `ok/reason`，`session-mismatch` 与「已失效」两种文案分开（否则排查多会话问题全是噪音） |
+| 前端 `approvalPendingStore` | `respondApproval(id, allow, sessionId?)`；`PermissionAskBar` 传**自己那条** sessionId。**刻意不从 pending 缓存反查归属**——那样「拿别人的 id 反查出别人的会话」等于没校验 |
+| `employee/approvalRespond` | 同样收可选 `sessionId`；不传 = 管理台代批（保持旧语义） |
+
+`employee/approvalPending` 也加了可选 `sessionId` 过滤（管理台默认仍是全量汇总视图）。
+任务中心的「等待中」桶继续走全局列表——它只展示、不回应（回应的是另一套业务审核单
+`approval/ticket-*`），不构成越权入口。
+
+### 12.3 验证与仍有边界
+
+- `tsc`：`dasep-common` / `dasep-storage` / `dasep-core` / `dasep-employee`(backend) /
+  `dasep-desktop`(前端 + `tsconfig.host.json`) / 员工模块前端 全部通过。
+- 新回归 `tests/employee-lead-tools-and-approval.test.ts`（8 例）：参数校验 3 例 + Lead 协议段 1 例 +
+  任务板叫停 2 例（pending/in_progress 两态叫停、`cancelledAt` 落地、已结算再叫停被拒、陈旧 revision 被拒）+
+  审批归属 2 例（不匹配不消费 / 匹配才 settle / 不带 sessionId 的全局入口仍可用）。
+- 前端产物：员工模块 `frontend/dist` 与 `dasep-desktop/dist` 都已 `vite build` 重建。
+
+**仍然没做**（顺序即性价比）：
+
+1. **员工会话的审批没人看得见**：员工跑在无 UI 的任务会话里，`approval/request` 挂起后 120s 静默按拒绝处理。
+   归属校验只是把「谁不能批」立住，**「谁能批」还空着**——下一步应给 Lead 加
+   `team_pending_approvals` + `approval_decide`（带策略评估：只自动放行「团队工作区内写」这类低危项，
+   越界/命令类仍上抛真人）。前置已完成（§11.2 的 per-session 档位 + 本节归属链）。
+2. **叫停只到状态层**：`task_cancel` 置终态 + 通知负责人，但**打不断正在跑的那一轮**
+   （`interrupted_at` 仍只有 UI 读者，且只管 chat 维度）。落点：`sendChat` 投喂前 + `pre-step` 各查一次，
+   并按 `taskId` 找到对应任务会话直接 cancel。
+3. **`task_assign` 无幂等键**：同一批反复派会重复建任务（Lead 自己决定要不要这么干，工具不拦）。
+   若要防抖，给 create 传 `sourceKey = manual:<leadId>:<hash>`——但会牺牲「同名重派」的合法场景，
+   暂不加。
+4. **工作空间**：`dasep_team.workspace_path` 仍未加，员工会话仍 `create({})`（cwd = DSH 进程 cwd）。
+   跨空间 = 员工 × workspace 多会话（`sessionKey` 加空间后缀），不是一条会话多根（§10.4）。
+
+## 13. 员工会话的审批：从「没人看得见」到「任务板可操作 + Lead 可代批」（2026-10-29）
+
+§12.3 的「仍然没做」第 1 条（员工会话的审批没人看得见）已落地。这条不改任何策略规则，
+补的是**归属与出口**——把一条只有 `{sessionId, toolName, reason}` 的裸 ask，
+变成「哪个员工、为哪个任务、在哪等着、还剩多久、谁能批」的可决策对象。
+
+### 13.1 三个断点（此前为什么形同不存在）
+
+| 断点 | 事实 |
+|---|---|
+| 看不见 | 员工跑在**无 UI 的任务会话**里，`approval/request` 挂起后只有聊天窗的 `PermissionAskBar` 会展示——而那个会话根本没有聊天窗 |
+| 等不及 | `APPROVAL_ASK_TIMEOUT_MS = 120s`，超时**静默按拒绝** settle；人就算立刻打开任务板，也来不及 |
+| 认不出 | 前端只拿到 `sessionId`，没有 `sessionId → 员工/任务` 的映射 ⇒ 即使列出来也只是 5 个 UUID |
+
+### 13.2 归属 enrich（`employee-approvals.ts`，新文件）
+
+`createEmployeeApprovalService({ sessions, employees, teams, taskBoard })` 一次性提供：
+
+- `list(filter?: {teamId?, employeeId?})` → `EmployeeApprovalItem[]`（等得最久的排前）；
+- `get(askId)`；
+- `decide({askId, allow, by})`。
+
+归属解析：`sessionId → dasep_employee_session`（`getBySession`）→ 员工 → **任务**（`chatKind='task'`
+时 `sessionKey` 就是 `taskId`）→ 团队。
+
+- 任务会话：`teamId = task.teamId`（**按任务归属，不按员工多团队猜**）；
+- 非任务会话：仅当员工只属于**一个**团队时才落 teamId，多团队一律 `null`——宁可任务板看不到，
+  也不把 A 团队的授权挂到 B 团队下。
+- 解析失败（库异常 / 会话未登记）→ 降级成「无归属」，**不让整个列表挂掉**。
+
+### 13.3 谁能批：`autoDecidable` 策略
+
+判定只看两个**结构化字段**，不看 `reason` 文案（模型写的自然语言不可靠）：
+
+```
+autoDecidable = !ask.escalation && toolName ∈ {write, edit, str_replace_editor, notebook_edit, apply_patch, multi_edit}
+```
+
+| 决策者 | 可批范围 | 说明 |
+|---|---|---|
+| 真人（任务板） | 全部 | 人是最终授权者；高危项只做红色提示，不拦人 |
+| Lead（`approval_decide` 工具） | 仅 `autoDecidable` | 越界提权 / 命令 / 网络类返回 `forbidden`，提示「交给真人」 |
+
+⚠️ **`escalation` 缺省是 `true`**（`askForApproval` 的 fail-safe：认不出来源就当提权）。
+所以任何「模拟策略询问」的调用/测试都必须显式传 `escalation: false`，否则一律被判成高危。
+
+### 13.4 任务板（人这一侧）
+
+`TaskBoard.tsx` 的「进行中」tab 新增**等待授权**区块：5s 轮询 `employee/approvalPending({teamId})`，
+每条显示「员工 · 工具 · 任务标题 · 原因 · 剩余时间」+ 允许/拒绝；任务行上同时标
+`⚠ 等待授权（工具名）`，把「任务停滞」和「在等权限」区分开。只在进行中 tab 轮询（历史是只读台账）。
+
+RPC 侧 `employee/approvalPending` 支持三种过滤（`sessionId` / `teamId` / `employeeId`，都不传 = 全量），
+有聚合服务时返回 enrich 形状，没有时回落裸 `listPendingApprovals`（向后兼容）。
+
+### 13.5 30 分钟窗口：`markHeadlessSession`
+
+`approval-store` 新增「无 UI 会话」登记表（进程内 `Set`，**同步、零 IO**，因为它在授权通道的关键路径上）：
+
+- `markHeadlessSession(sessionId, on)` —— 员工模块在**建会话成功后**登记；启动时按
+  `sessionStore.listAllSessionIds()` **预热**（否则重启后老任务会话仍按 120s 被拒）；
+- `HEADLESS_APPROVAL_TIMEOUT_MS = 30 * 60_000`；
+- `ApprovalAskView` 新增 `expiresAt`（= askedAt + 实际窗口），前端倒计时**必须读它**，
+  别再写死 120s（`PermissionAskBar` 已改为优先 `expiresAt`、缺失时回落本地常量）。
+
+超时语义仍是 fail-closed（30 分钟没人理 → 按拒绝）。`askForApproval` 另留 `timeoutMs` 出口给特殊场景。
+
+### 13.6 Lead 这一侧：两个新工具
+
+`EMPLOYEE_LEAD_TOOL_IDS` 现在**六个**：`team_form` / `task_assign` / `team_task_status` /
+`task_cancel` / `team_pending_approvals` / `approval_decide`。
+
+| 工具 | 入参 | 行为 |
+|---|---|---|
+| `team_pending_approvals` | `teamName?` | 只读：本队挂起的授权，逐条标「✅可代批」或「⛔必须真人 + 原因」，附已等时长 |
+| `approval_decide` | `askId` / `allow` / `reason?` | 先校验「这条请求属于我担任 Lead 的团队」（`item.teamId ∈ myLeadTeams`）→ 策略闸门 → `decide` → 审计 `approval/decide-tool` + 聊天室播报 |
+
+Lead 协议段新增第 ⑥ 条动作纪律（只写进 `selfIsLead=true` 的会话）：先看挂起 → 低危代批 →
+高危 @ 真人，别反复硬试。
+
+### 13.7 验证
+
+- `tsc`：`dasep-common` / `dasep-core` / `dasep-employee`(backend) / 员工模块前端 /
+  `dasep-desktop` 前端 + `tsconfig.host.json` 全部 EXIT=0。
+- 新回归 `tests/employee-approval-proxy.test.ts`（5 例）：参数契约 + Lead 工具清单 + 归属 enrich
+  与策略判定（含「别的团队看不到」）+ 决策三态（Lead 越界被拒且**不消费** / 真人批高危 / Lead 批低危 /
+  重复批 not-found）+ 30 分钟窗口（含 `timeoutMs` 出口）。
+- 旧回归全过：`employee-lead-tools-and-approval` 8/8、`employee-sandbox-and-idempotency` 8/8、
+  `skill-guard-dsh` 17/17、`authorization+permission-matrix+digital-employees` 69/69。
+- 前端产物：员工模块 `frontend/dist` 与 `dasep-desktop/dist`（含 `dist/modules/dasep-employee/`）均已重建。
+
+### 13.8 仍然没做
+
+1. **叫停仍打不断正在跑的那轮**：`task_cancel` 只到状态层；`interrupted_at` 仍只有 UI 读者。
+   落点：`sendChat` 投喂前 + `pre-step` 各查一次，并按 `taskId` 找到任务会话直接 cancel。
+2. **授权结果没有回灌 Lead**：Lead 批完只在聊天室播报一句，下一条 prompt 里没有「我刚批了什么」
+   的结构化记忆——它容易重复问/重复批。落点：把近 N 条 `approval/decide-tool` 审计拼进协作段。
+3. **`team_pending_approvals` 不区分「等了多久算异常」**：没有告警阈值（比如 >5 分钟在聊天室提醒一次）。
+4. **工作空间**（同 §12.3 第 4 条）：`dasep_team.workspace_path` 仍未加，员工会话仍 `create({})`，
+   沙箱可写边界 = DSH 进程 cwd。这条不做，「越界写」的判定基准本身就是错的。
+
+## 14. 叫停真正生效：从「UI 装饰」到「打断活跃轮 + 四道闸门」（2026-10-29）
+
+§12.3 / §13.8 反复出现的「`interrupted_at` 只有 UI 读者」已修。此前「叫停」的真实状况是：
+**RPC 存在、库里写字段、UI 画徽标 —— 但没有任何代码读它来做决定**，员工该跑照跑、工具照调、
+消息照投，甚至 UI 里连一个「叫停」按钮都没有（人既叫不停也恢复不了）。
+
+### 14.1 四道闸门（执行侧消费者）
+
+| 闸门 | 位置 | 行为 |
+|---|---|---|
+| ① 打断活跃轮 | `employee-session-service` → DSH `session/cancel` | 叫停时对每个被叫停的会话调 `cancel`（内部 `agent.cancel({kind:'user'}, {keepInbox:true})`），**打断正在跑的那一轮但不丢待处理消息**。`session/not-found`（没 attach / 没在跑）按正常情况处理，不算失败 |
+| ② 投喂闸门 | `assertNotInterrupted`（`sendChat` / `sendTaskChat`） | 被叫停的会话**拒收新消息**（报「已于 X 被叫停，消息未投递」）。mailbox 侧投递失败会留 `queued`，恢复后 `recover()` 重投 —— 消息不丢 |
+| ③ 工具闸门 | `createEmployeeCollabTools` 统一包装 | 被叫停后**写类工具**（task_report / task_complete / teammate_message / team_chat_say / task_assign / task_cancel / team_form / approval_decide）一律返回 `ok:false` + 人话理由，模型只能收尾。**读类工具放行**（team_chat_read / team_task_status / team_pending_approvals）—— 被叫停的员工仍需要能看前文，拦了只会让它编。闸门自身查库失败 → **放行**（fail-open，不能因查不到状态打死全部工具） |
+| ④ 级联任务会话 | `interrupt` / `resume` | 「叫停这个员工」= **全停**：chat 主线 + 该员工所有 active 任务会话（员工真正干活在任务会话里）。恢复同样级联，否则任务会话永久卡死 |
+
+### 14.2 入口（此前根本没有按钮）
+
+- **员工单聊面板（ChatPanel）**：头部新增「叫停 / 恢复」按钮（含 title 说明后果）。此前 UI 只有「已叫停」副标题，RPC 与按钮两头都缺。
+- **任务板（TaskBoard）**：任务行新增「叫停」（pending / in_progress 可见，confirm 二次确认）。走新 RPC `employee/taskCancel`：置终态 → 投「为什么停」进负责人的**任务会话** → 打断他的活跃轮。
+- **Lead 工具 `task_cancel`**：同一套语义（§12.1），现在补上了「真的打断」—— 此前它只到状态层。
+
+### 14.3 顺序约定（容易踩）
+
+「叫停」要**先通知后打断**：先把「为什么停」投进负责人会话，再落叫停标记 / 打断。
+反过来投喂会被 ② 拦成 queued，人永远看不到原因。`task_cancel` 与 `employee/taskCancel` 都按这个顺序。
+
+### 14.4 顺手修的真 bug：Lead 判定按「成员行」筛
+
+`dasep_team.upsert` **不会**把 Lead 自动写进 `members`（两处独立字段）。此前 `leadTeamOf` /
+`task_cancel` 从「我所属团队」（只看成员行）里筛 Lead → 真实数据下 Lead 大概率不在成员行里，
+**所有 Lead 工具都会报「你不属于任何团队」**。修为 `myLeadTeamsOf`：按 `leadEmployeeId === 我` 判定。
+
+### 14.5 已知边界
+
+1. **排队消息可能让员工「复活」**：DSH `cancel({keepInbox:true})` 保留 pending inbox，
+   且 keepInbox 时 `wakeRequested` 不清 —— 若叫停时队列里还有未处理消息，turn 结束后可能自动起一轮。
+   缓解：新起的轮里写类工具被 ③ 拦（只会输出文字/只读），且再点一次叫停即可（此时队列已空）。
+   彻底修需要 DSH 侧「按会话暂停」的语义，暂不做。
+2. **叫停不可逆**：任务叫停进终态（completed + cancelled_at），想继续只能重新派。
+   员工维度叫停可恢复（ChatPanel「恢复」按钮）。
+3. **任务模式的 ChatPanel 没有「叫停」按钮**：任务会话的叫停走任务板（能拿到 taskId 与终态语义）。
+4. DSH `session/cancel` 是**同步本地操作**；若未来 vendor 改成 Promise 返回，模块侧已做 fire-and-forget 兼容。
+
+### 14.6 验证
+
+- 新回归 `tests/employee-interrupt.test.ts`（7 例）：打断活跃轮 + `session/not-found` 容错 +
+  级联任务会话 + 投喂闸门（chat / task 两维度，恢复后可再投）+ 任务维度只停单条 +
+  会话没建不报错 + 工具闸门（写拦读不拦）+ `task_cancel` 全链（含「叫停文案要说明是否真的打断了」）。
+- 全部员工相关回归 45/45（含 Lead 工具 / 审批代理 / 沙箱幂等 / skill-guard 17 例）+ 权限组 69/69。
+- `tsc`：employee backend / 模块前端 / desktop host 全绿；模块 `frontend/dist` 与
+  `dasep-desktop/dist`（含 `dist/modules/dasep-employee/`）均已重建。

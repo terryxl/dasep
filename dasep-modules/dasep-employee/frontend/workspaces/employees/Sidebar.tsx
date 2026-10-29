@@ -12,11 +12,11 @@
  * 数据与动作全部由父级（Employees.tsx）下发，本组件不做 RPC。
  */
 import { useEffect, useState } from 'react'
-import { IconDots } from '@dasep-ai/component'
+import { IconDots, ICONS } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@dasep-ai/common'
 import type { EmployeeConversation } from './services/employee.rpc'
 import EmployeeMenu, { type EmployeeMenuAction } from './EmployeeMenu'
-import { employeeAvatar, avatarById, groupAvatar } from './market/employeeAvatars'
+import { employeeAvatar, avatarById, groupAvatar, employeeAvatarOf, groupGlyph } from './market/employeeAvatars'
 import { fmtTime } from './shared'
 import styles from './employees.module.scss'
 
@@ -33,12 +33,13 @@ export type SideTab = 'tasks' | 'employees'
  */
 export type SideEntry = 'newEmployee' | 'newTeam' | 'meeting' | 'im' | 'board' | 'audit'
 
+/* 快捷入口图标：白色矢量线性图标（组件库 ICONS + 群 glyph），替代原 emoji */
 const QUICK_ENTRIES = [
-  { key: 'newEmployee', icon: '🧑', label: '新建员工', action: 'newEmployee' },
-  { key: 'newTeam', icon: '👥', label: '创建团队', action: 'newTeam' },
-  { key: 'meeting', icon: '🏛', label: '会议室', action: 'meeting' },
-  { key: 'im', icon: '💬', label: 'IM绑定', action: 'im' },
-  { key: 'board', icon: '📌', label: '任务板', action: 'board' },
+  { key: 'newEmployee', icon: ICONS['user'], label: '新建员工', action: 'newEmployee' },
+  { key: 'newTeam', icon: groupGlyph, label: '创建团队', action: 'newTeam' },
+  { key: 'meeting', icon: ICONS['window'], label: '会议室', action: 'meeting' },
+  { key: 'im', icon: ICONS['link'], label: 'IM绑定', action: 'im' },
+  { key: 'board', icon: ICONS['layers'], label: '任务板', action: 'board' },
 ] as const
 
 export default function Sidebar({
@@ -141,10 +142,15 @@ export default function Sidebar({
               .filter((c) => c.kind === 'chat')
               .map((c) => {
                 const active = chatFor === c.id
+                // 会话头像 = 对应数字员工的头像（与员工 tab 完全同款 36px 方块）；员工已删除 → 默认人形
+                const avatar = employeeAvatarOf(sortedEmployees.find((e) => e.id === c.id))
                 return (
                   <div
                     key={`chat:${c.id}`}
-                    className={active ? `${styles.convRow} ${styles.convRowActive}` : styles.convRow}
+                    className={
+                      (active ? `${styles.convRow} ${styles.convRowActive}` : styles.convRow) +
+                      ` ${styles.convRowGrid}`
+                    }
                     role="button"
                     tabIndex={0}
                     onClick={() => onOpenChat(c.id)}
@@ -152,8 +158,15 @@ export default function Sidebar({
                       if (e.key === 'Enter') onOpenChat(c.id)
                     }}
                   >
+                    {/* 头像跨两行（grid 第一列，与员工 tab 的 empRow 同款版式） */}
+                    <span
+                      className={avatar.bg ? `${styles.empAvatar} ${styles.empAvatarSolid}` : styles.empAvatar}
+                      style={avatar.bg ? { background: avatar.bg } : undefined}
+                      aria-hidden="true"
+                    >
+                      {avatar.icon}
+                    </span>
                     <div className={styles.convRow1}>
-                      <span className={styles.convIcon} aria-hidden="true">👤</span>
                       <span className={styles.convName}>{c.title}</span>
                       <span className={styles.convTime}>{fmtTime(c.lastActiveAt)}</span>
                     </div>
@@ -177,21 +190,24 @@ export default function Sidebar({
                 return (
                   <div
                     key={t.id}
-                    className={active ? `${styles.convRow} ${styles.convRowActive}` : styles.convRow}
+                    className={
+                      (active ? `${styles.convRow} ${styles.convRowActive}` : styles.convRow) +
+                      ` ${styles.convRowGrid}`
+                    }
                     role="button"
                     tabIndex={0}
                     onClick={() => onOpenTeam(t.id)}
                     onKeyDown={(e) => { if (e.key === 'Enter') onOpenTeam(t.id) }}
                   >
+                    {/* 群头像（多人 glyph）：36px 与员工 tab 头像同尺寸，渐变底 + 白图标 */}
+                    <span
+                      className={`${styles.empAvatar} ${styles.empAvatarSolid}`}
+                      style={{ background: gAvatar.bg }}
+                      aria-hidden="true"
+                    >
+                      {gAvatar.icon}
+                    </span>
                     <div className={styles.convRow1}>
-                      {/* 群头像（多人 glyph）：替换原来的 👥 emoji，与员工头像同款渐变方块 */}
-                      <span
-                        className={`${styles.convIcon} ${styles.convIconSolid}`}
-                        style={{ background: gAvatar.bg }}
-                        aria-hidden="true"
-                      >
-                        {gAvatar.icon}
-                      </span>
                       <span className={styles.convName}>{t.name}</span>
                       <span className={styles.convTime}>{t.members.length} 人</span>
                     </div>
@@ -230,7 +246,7 @@ export default function Sidebar({
                 onClick={onClick}
                 onKeyDown={(ev) => { if (ev.key === 'Enter') onClick() }}
               >
-                <span className={styles.convIcon} aria-hidden="true">{e.icon}</span>
+                <span className={styles.entryIcon} aria-hidden="true">{e.icon}</span>
                 <span className={styles.convName}>{e.label}</span>
                 <span className={styles.auditEntryArrow} aria-hidden="true">›</span>
               </div>
@@ -249,7 +265,7 @@ export default function Sidebar({
             onClick={onOpenAudit}
             onKeyDown={(e) => { if (e.key === 'Enter') onOpenAudit() }}
           >
-            <span className={styles.convIcon} aria-hidden="true">📋</span>
+            <span className={styles.entryIcon} aria-hidden="true">{ICONS['shield']}</span>
             <span className={styles.convName}>审计报告</span>
             <span className={styles.auditEntryArrow} aria-hidden="true">›</span>
           </div>

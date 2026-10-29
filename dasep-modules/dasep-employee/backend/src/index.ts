@@ -13,11 +13,12 @@
 import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync, existsSync } from 'node:fs'
 import { createAppDbAt, ensureDigitalEmployeeSchema, ensureSkillSchema, createEmployeeStore, createTeamStore, createSkillStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createPersonalTaskStore, type IEmployeeMarketStore, type MarketSeedItem } from '@dasep-ai/storage'
-import { getDefaultLogger, getDbRoot, getConfigRoot, type ImBridgeEmployeeApi, type ImBridgeTransportApi, parseMentions, planGoalTasks } from '@dasep-ai/common'
+import { getDefaultLogger, getDbRoot, getConfigRoot, markHeadlessSession, type ImBridgeEmployeeApi, type ImBridgeTransportApi, parseMentions, planGoalTasks } from '@dasep-ai/common'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
 import { createEmployeeSessionService, getSessionsService } from './employee-session-service.js'
 import { createEmployeeMailboxService } from './employee-mailbox-service.js'
+import { createEmployeeApprovalService } from './employee-approvals.js'
 import { createEmployeeCollabTools, type CollabToolRegistry } from './employee-collab-tools.js'
 import { pluginChannelMethods, type PluginManagerLike } from './plugin-market-rpc.js'
 
@@ -257,13 +258,31 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     employees: employeeStore,
     sessions: sessionStore,
     getDshSessions: () => getSessionsService(ctx),
+    // 员工会话落沙箱档时要读团队档（「只收窄」上限）。
+    teams: teamStore,
   })
+  // 员工授权聚合（2026-10-29）：任务板「等待授权」区块 + Lead 代批共用同一套策略判定。
+  const approvalService = createEmployeeApprovalService({
+    sessions: sessionStore,
+    employees: employeeStore,
+    teams: teamStore,
+    taskBoard: taskBoardStore,
+  })
+  // 员工会话没有聊天窗 → 全部登记为「无 UI 会话」，授权请求存活 30 分钟而不是 120s
+  // （否则任务板还没轮询到就被静默判拒）。启动预热：库里已有的会话（含历史）一并登记。
+  try {
+    for (const sid of await sessionStore.listAllSessionIds()) markHeadlessSession(sid, true)
+  } catch (err) {
+    log().warn(`无 UI 会话预热失败（授权将按默认 120s 超时）：${String(err)}`, { where: `${WHERE.file}#apply()` })
+  }
   // S12 员工间消息：mailbox 转发路由（enqueue 落盘 + 投递进员工会话 + 崩溃恢复）。
   const mailboxService = createEmployeeMailboxService({
     mailbox: mailboxStore,
     employees: employeeStore,
     sessions: sessionService,
     leadIntents: leadIntentStore,
+    // 投喂任务/意图时附「团队最近讨论」摘要（员工被 @ 进来时唯一的前文来源）。
+    chat: chatStore,
   })
   // P1(S29)：内置 Lead 装配（幂等；失败不阻断，下次启动重试）。
   await ensureBuiltinLead(db, employeeStore)
@@ -276,6 +295,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     chat: chatStore,
     mailbox: mailboxService,
     audit: auditStore,
+    approvals: approvalService,
+    // `task_cancel` 要真的打断负责人的活跃轮（只置任务状态 = 只到状态层）。
+    sessions: sessionService,
   })
   // S9 roster：名字占用（dasep_roster_name）读库投影（员工/团队数据由 store 提供）。
   const rosterLoader = async (): Promise<import('@dasep-ai/common').RosterNameClaim[]> => {
@@ -293,7 +315,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     ctx,
     EMPLOYEE_CHANNEL,
     {
-      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore),
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService),
       ...pluginChannelMethods(() => pluginManagerBox.current),
     },
   )
@@ -403,29 +425,49 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             }
             let prevId: string | null = null
             let assigned = 0
-            for (const item of tasks) {
-              const task = await taskBoardStore!.create({
-                teamId: intent.teamId,
-                title: item.title,
-                description: item.description ?? undefined,
-                ownerId: target.employeeId,
-                blockedBy: prevId !== null ? [prevId] : undefined,
-              })
-              await taskBoardStore!.claim(task.id, task.revision, target.employeeId)
-              await mailboxService.dispatchTask(target.employeeId, intent.leadEmployeeId, { id: task.id, title: task.title })
+            // 幂等键：同一条意图的同一个子任务只建一次。消费者在 markDone 之前抛异常会整段
+            // 重跑（attempts<3），此前每跑一次就多一套子任务 → 任务板翻倍/重复派活。
+            for (const [index, item] of tasks.entries()) {
+              const sourceKey = `lead-intent:${intent.id}:${index}`
+              const existed = await taskBoardStore!.findBySourceKey(intent.teamId, sourceKey)
+              // 显式两步（不用 `existed ?? await create(...)`：TS 会因 create 的参数引用
+              // 循环推断成 any，TS7022）。
+              let task = existed
+              if (task === undefined) {
+                task = await taskBoardStore!.create({
+                  teamId: intent.teamId,
+                  title: item.title,
+                  description: item.description ?? undefined,
+                  ownerId: target.employeeId,
+                  blockedBy: prevId !== null ? [prevId] : undefined,
+                  sourceKey,
+                })
+              }
+              // 只有本次真的新建才 claim + 投喂（既有任务说明上一轮已经派过了）。
+              if (existed === undefined) {
+                await taskBoardStore!.claim(task.id, task.revision, target.employeeId)
+                await mailboxService.dispatchTask(target.employeeId, intent.leadEmployeeId, {
+                  id: task.id,
+                  title: task.title,
+                  teamId: intent.teamId,
+                })
+                assigned += 1
+              }
               prevId = task.id
-              assigned += 1
             }
             // 聊天室协作消息（以 Lead 身份发言）：拉人后把协作现场落到团队聊天室，全员可见可讨论。
-            const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
-            const collabText = `已创建任务「${intent.originalText}」（${assigned} 个子任务）并指派 @${target.name}，请在聊天室跟进讨论。`
-            await chatStore!.send({
-              teamId: intent.teamId,
-              senderKind: 'employee',
-              senderId: intent.leadEmployeeId,
-              senderName: leadEmp?.name ?? 'Lead',
-              content: collabText,
-            })
+            // 重试且全部命中既有任务时**不再播报**（否则同一批任务被重复刷屏）。
+            if (assigned > 0) {
+              const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
+              const collabText = `已创建任务「${intent.originalText}」（${assigned} 个子任务）并指派 @${target.name}，请在聊天室跟进讨论。`
+              await chatStore!.send({
+                teamId: intent.teamId,
+                senderKind: 'employee',
+                senderId: intent.leadEmployeeId,
+                senderName: leadEmp?.name ?? 'Lead',
+                content: collabText,
+              })
+            }
             await auditStore!.record({
               actorKind: 'employee',
               employeeId: intent.leadEmployeeId,

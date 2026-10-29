@@ -471,6 +471,8 @@ async function updateInstance(args: Record<string, unknown>): Promise<ConnectorI
           }
 
     const next = await store.updateInstance(serverName, { name, transport, config })
+    // updateInstance 可能返回 undefined（同名并发删除）—— 显式判空，否则类型与运行期都不安全。
+    if (next === undefined) throw new ConnectorStoreError('not-found', `连接器实例不存在：${serverName}`)
     await syncMcpPatch((await store.listInstances()).filter((i) => i.state === 'enabled'))
     log().info(`连接器实例已更新：${serverName}`)
     return next

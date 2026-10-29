@@ -30,11 +30,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   createAppDbAt,
   ensureMetaSchema,
+  ensureDigitalEmployeeSchema,
   createSessionMetaStore,
   createMessageMetaStore,
+  createEmployeeSessionStore,
   readDesktopConfig,
 } from '@dasep-ai/storage'
-import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, logCatch, forgetSessionChatMode, forgetSessionFormRef, normalizeChatMode, setSessionChatMode, setSessionFormRef } from '@dasep-ai/common'
+import { type ISessionMetaStore, type IMessageMetaStore, type IEmployeeSessionStore, type EmployeeSession, getDefaultLogger, getDbRoot, logCatch, forgetSessionChatMode, forgetSessionFormRef, normalizeChatMode, setSessionChatMode, setSessionFormRef } from '@dasep-ai/common'
 
 export const name = 'dasep-meta'
 
@@ -74,6 +76,90 @@ export function getSessionMetaStore(): ISessionMetaStore | null {
 /** 取消息元数据 DAO（未初始化返回 null）。 */
 export function getMessageMetaStore(): IMessageMetaStore | null {
     return messageMeta
+}
+
+// ---------------------------------------------------------------------------
+// 员工会话标题分流（隔离落地 2026-10-29）
+//
+// 员工聊天复用了共享 chat-view，其 setTitle/autoTitle 原本会把标题写进 main.db 的
+// dasep_session_meta —— 员工数据从此混进「新建任务」的库。分流原则：**写入口单点拦截**，
+// 共享前端零改动 —— 下面两个路由函数先查 dasep.db 的员工会话映射，命中 → 标题落
+// dasep_employee_session.user_title（main.db 不落行）；未命中 → 走原 main.db 路径。
+// ---------------------------------------------------------------------------
+
+/** 员工会话 DAO（dasep.db）；惰性打开一次，失败回落 null（= 全部走 main.db 原路径，行为同旧版）。 */
+let employeeSessionStore: IEmployeeSessionStore | null | undefined
+
+async function getEmployeeSessionStore(): Promise<IEmployeeSessionStore | null> {
+    if (employeeSessionStore !== undefined) return employeeSessionStore
+    try {
+        const dbPath = join(getDbRoot(), 'dasep.db')
+        mkdirSync(dirname(dbPath), { recursive: true })
+        const db = createAppDbAt(dbPath)
+        await db.open()
+        // 与员工模块后端同款：幂等建表（dasep-meta 的 apply 可能先于员工模块跑，首启也要能落列）
+        await ensureDigitalEmployeeSchema(db)
+        employeeSessionStore = createEmployeeSessionStore(db)
+    } catch (e) {
+        logCatch(log(), { ...WHERE, fn: 'getEmployeeSessionStore' }, e, { note: '员工会话 DAO 打开失败，标题回落 main.db 路径' })
+        employeeSessionStore = null
+    }
+    return employeeSessionStore
+}
+
+/** 查该会话是否员工会话（读映射；DAO 不可用 → false，回落原路径）。 */
+async function findEmployeeSession(sessionId: string): Promise<EmployeeSession | undefined> {
+    const store = await getEmployeeSessionStore()
+    if (store === null) return undefined
+    try {
+        return await store.getBySession(sessionId)
+    } catch (e) {
+        logCatch(log(), { ...WHERE, fn: 'findEmployeeSession' }, e, { note: '员工会话映射查询失败，按非员工处理' })
+        return undefined
+    }
+}
+
+/**
+ * 员工分支的「已有标题」读取：dasep.db 映射行的 user_title。
+ * 语义与 main.db 侧一致：非空且非占位名才算「已有标题」。
+ */
+async function employeeExistingTitle(sessionId: string): Promise<string | null> {
+    const row = await findEmployeeSession(sessionId)
+    const t = row?.userTitle?.trim()
+    if (t === undefined || t === null || t === '') return null
+    return isPlaceholderTitle(sessionId, t) ? null : t
+}
+
+/** 员工分支的标题写入：落 dasep.db；失败不抛（标题丢失无害，别挡聊天主流程）。 */
+async function employeeSetTitle(sessionId: string, title: string): Promise<void> {
+    const store = await getEmployeeSessionStore()
+    if (store === null) return
+    try {
+        await store.setTitleBySession(sessionId, title)
+    } catch (e) {
+        logCatch(log(), { ...WHERE, fn: 'employeeSetTitle' }, e, { note: '员工会话标题写入 dasep.db 失败（忽略）' })
+    }
+}
+
+/**
+ * 存量标题搬家（一次性、幂等）：把 main.db 里员工会话的既有 user_title 复制进
+ * dasep.db 的员工会话映射。dasep 侧已有标题则跳过（不覆盖用户在 dasep 侧改过的名）。
+ * main.db 的旧行只读保留、不再新增。失败静默（下次启动重试，标题丢失无害）。
+ */
+async function migrateEmployeeTitlesFromMain(): Promise<void> {
+    const store = await getEmployeeSessionStore()
+    if (store === null || sessionMeta === null) return
+    try {
+        for (const id of await store.listAllSessionIds()) {
+            const mainTitle = (await sessionMeta.get(id))?.user_title?.trim()
+            if (mainTitle === undefined || mainTitle === '') continue
+            const existing = (await store.getBySession(id))?.userTitle?.trim()
+            if (existing !== undefined && existing !== '') continue
+            await store.setTitleBySession(id, mainTitle)
+        }
+    } catch (e) {
+        logCatch(log(), { ...WHERE, fn: 'migrateEmployeeTitlesFromMain' }, e, { note: '员工标题存量迁移失败（下次启动重试）' })
+    }
 }
 
 /**
@@ -463,12 +549,29 @@ async function autoTitle(args: Record<string, unknown>): Promise<{ title: string
     if (!sessionMeta) throw new Error('会话元数据 DAO 未初始化')
     const store = sessionMeta
     const sessionId = argString(args, 'sessionId')
+    // 员工分支（隔离落地）：标题读/写全走 dasep.db 的员工会话映射，main.db 不落行。
+    // 语义与 main.db 侧完全一致（幂等：已有非空标题 → cached；生成 → 写入）。
+    const empRow = await findEmployeeSession(sessionId)
+    if (empRow !== undefined) {
+        const existing = await employeeExistingTitle(sessionId)
+        if (existing !== null) return { title: existing, cached: true }
+        const title = await generateTitle(args)
+        await employeeSetTitle(sessionId, title)
+        return { title, cached: false }
+    }
     const existing = (await store.get(sessionId))?.user_title
     // 已有非空标题 → 直接 cached（不调模型、不改写）。占位显示名除外：它只是「没标题」的
     // 回退显示值，历史脏数据里可能被误落库，不能让它把自动标题永久挡在 cached 分支上。
     if (typeof existing === 'string' && existing.trim() !== '' && !isPlaceholderTitle(sessionId, existing)) {
         return { title: existing.trim(), cached: true }
     }
+    const title = await generateTitle(args)
+    await store.setTitle(sessionId, title)
+    return { title, cached: false }
+}
+
+/** autoTitle 的标题生成段（员工/非员工共用）：调模型压成 10–15 字名词短语。 */
+async function generateTitle(args: Record<string, unknown>): Promise<string> {
     const text = argString(args, 'text')
     const provider = argString(args, 'provider')
     const model = argString(args, 'model')
@@ -487,8 +590,7 @@ async function autoTitle(args: Record<string, unknown>): Promise<{ title: string
     // 真被截断时也用已拿到的正文（cleanTitle 会再限长）——好过整条退回「前 15 字」。
     const title = cleanTitle(await collectText(stream, '标题', { allowTruncated: true }))
     if (title === '') throw new Error('模型没有返回有效的标题')
-    await store.setTitle(sessionId, title)
-    return { title, cached: false }
+    return title
 }
 
 
@@ -589,7 +691,14 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
             }
             case 'setTitle': {
                 const title = args.userTitle
-                return s.setTitle(argString(args, 'sessionId'), title === null ? null : argString({ userTitle: title }, 'userTitle'))
+                const sessionId = argString(args, 'sessionId')
+                // 员工分支（隔离落地）：标题写 dasep.db 的员工会话映射，main.db 不落行。
+                // null（清标题）对员工会话是无害 no-op；未命中映射 → 走原 main.db 路径。
+                if (await findEmployeeSession(sessionId) !== undefined) {
+                    if (typeof title === 'string') await employeeSetTitle(sessionId, argString({ userTitle: title }, 'userTitle'))
+                    return undefined
+                }
+                return s.setTitle(sessionId, title === null ? null : argString({ userTitle: title }, 'userTitle'))
             }
             case 'setPinned':
                 return s.setPinned(argString(args, 'sessionId'), !!args.pinned)
@@ -672,6 +781,11 @@ export async function apply(ctx: unknown): Promise<void> {
     sessionMeta = createSessionMetaStore(db)
     messageMeta = createMessageMetaStore(db)
     log().debug(`元数据库就绪：${dbPath}（${created ? '已建表' : '表已存在，跳过'}）`, { where: `${WHERE.file}#apply()`, dbPath, created })
+
+    // 存量标题搬家（一次性、幂等）：员工会话的旧标题若躺在 main.db 的 dasep_session_meta，
+    // 搬进 dasep.db 的员工会话映射（dasep 侧已有标题则跳过）。此后员工会话的标题只写 dasep.db，
+    // main.db 里的旧行成为只读历史（不再新增，无害保留）。
+    void migrateEmployeeTitlesFromMain()
 
     // 2) 挂 /api/dasep-meta 前缀 RPC
     const dasepConnection = c.connection

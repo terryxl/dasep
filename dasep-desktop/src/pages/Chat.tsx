@@ -1,7 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import chat from "@dasep-ai/component/chat-view/styles/chat.module.scss";
 // 链路日志组件，分包P1加载
-const ChainLog = lazy(() => import("@dasep-ai/component/chat-view/components/chat/ChainLog.tsx"));
+// ChainLog 静态导入（与包根一致）。曾用 lazy(() => import(".../ChainLog.tsx"))：
+// rolldown 会为该动态导入建 {default} 模块 facade，并把 facade 泄漏进组件包具名导出
+// （vendor-shim 实测 ChainLog 导出的是 {default:LA} 命名空间而非函数）→ 数字员工等模块
+// `import { ChainLog }` 渲染时 React #130（元素类型 object）整树崩。
 // 支持`#表单标记`语法，用于注入 `<mcp>` 内容，DSH后端会解析，实现在formRefs.ts
 // `@` 文件引用语法，在输入框chip展示 **`@文件名`** 提示
 // 辅助函数 composeFileRefs 负责拼接引用，grammar 定义 `@"..."` 语法规则
@@ -43,6 +46,7 @@ import {
   shell,
   Composer,
   ChatHistory,
+  ChainLog,
   consumeQuoteAsk,
   quoteAskLabel,
   quoteAskText,
@@ -457,6 +461,10 @@ export default function Chat({
   const switchView = (next: "chat" | "chain") => {
     setView(next);
     if (next === "chat") setEnterTick((t) => t + 1);
+    // 切到「推理链路」时补建历史链：loadChain 只构建一次（幂等），从 snapshot records
+    // 重建调用链。若不调用，直接切 tab 恒为空 —— 只有先展开消息里的「思考执行」块
+    // （onExpand → handleLoadChain）才触发构建，链路 tab 才有数据。
+    if (next === "chain") void session.loadChain();
   };
 
   /**

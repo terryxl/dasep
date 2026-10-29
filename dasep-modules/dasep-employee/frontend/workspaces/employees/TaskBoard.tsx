@@ -5,9 +5,9 @@
  * 派发 + 进度记录（CAS 操作失败提示陈旧 revision 需刷新）。
  * 自持全部任务态；teamId 变化即重载；写操作成功后自刷新任务列表。
  */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { EmployeeDetail } from '@dasep-ai/common'
-import type { TeamTaskWire } from './services/employee.rpc'
+import type { EmployeeApprovalWire, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import { employeeAvatarOf } from './market/employeeAvatars'
 import styles from './employees.module.scss'
@@ -58,6 +58,17 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, stat
   const [planAssign, setPlanAssign] = useState('')
   const [planBusy, setPlanBusy] = useState(false)
   const [planNotice, setPlanNotice] = useState<string | null>(null)
+  /**
+   * 等待授权的操作（2026-10-29）。
+   *
+   * 员工跑在**无 UI 的任务会话**里：工具被安全策略拦下 → 请求挂在进程内 approval-store，
+   * 没人处理就 30 分钟后按「拒绝」自动结束，员工的任务无故失败。
+   * 任务板是真人唯一能看见并处理它们的入口 —— 所以这里必须轮询（5s，仅「进行中」tab）。
+   */
+  const [approvals, setApprovals] = useState<EmployeeApprovalWire[]>([])
+  /** 正在处理的那条 ask id（防止连点两次）。 */
+  const [approvalBusy, setApprovalBusy] = useState<string | null>(null)
+  const [approvalNotice, setApprovalNotice] = useState<string | null>(null)
 
   /** 员工 id → 名字（任务 owner 显示）。 */
   const employeeName = (id: string): string =>
@@ -82,6 +93,65 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, stat
   }, [teamId, rpc, refreshKey])
 
   /**
+   * 拉本团队挂起的授权请求。
+   * 失败静默：后端未装配聚合服务时该 RPC 可能抛，不能因此把任务板整块打成错误态。
+   */
+  const loadApprovals = useCallback(async () => {
+    try {
+      setApprovals([...(await rpc.approvalPending({ teamId }))])
+    } catch {
+      /* 授权区块降级为空（不影响任务板其它操作） */
+    }
+  }, [rpc, teamId])
+
+  // 仅「进行中」tab 轮询：历史任务是只读台账，没有等人的操作。
+  useEffect(() => {
+    if (statusFilter !== 'active' || teamId === '') return
+    void loadApprovals()
+    const timer = setInterval(() => {
+      void loadApprovals()
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [loadApprovals, statusFilter, teamId])
+
+  /** 允许 / 拒绝一条授权（归属会话由后端从 ask 自身取，前端不需要也不应该传）。 */
+  const decideApproval = async (item: EmployeeApprovalWire, allow: boolean) => {
+    if (approvalBusy !== null) return
+    setApprovalBusy(item.id)
+    setApprovalNotice(null)
+    try {
+      const res = await rpc.approvalRespond(item.id, allow)
+      if (!res.consumed) {
+        setApprovalNotice(res.reason ?? '该请求已失效（可能已超时），刷新后重试')
+      } else {
+        setApprovalNotice(
+          `已${allow ? '允许' : '拒绝'}：${item.employeeName ?? '员工'} 的 ${item.toolName} 操作` +
+            `${item.taskTitle != null ? `（任务「${item.taskTitle}」）` : ''}`,
+        )
+      }
+      await loadApprovals()
+    } catch (err) {
+      setApprovalNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setApprovalBusy(null)
+    }
+  }
+
+  /** 剩余有效期（人话；>1h 显示「Xh Ym」）。缺 expiresAt（旧后端）按 120s 兜底。 */
+  const remainText = (expiresAt: number | undefined, askedAt: number): string => {
+    const deadline = expiresAt ?? askedAt + 120_000
+    const ms = deadline - Date.now()
+    if (ms <= 0) return '即将超时'
+    const min = Math.ceil(ms / 60_000)
+    if (min < 60) return `${min} 分钟`
+    return `${Math.floor(min / 60)} 小时 ${min % 60} 分`
+  }
+
+  /** 任务 id → 该任务上挂着的授权（任务行上标「待授权」，人一眼知道卡在哪条活）。 */
+  const approvalByTask = new Map<string, EmployeeApprovalWire>()
+  for (const a of approvals) if (a.taskId != null) approvalByTask.set(a.taskId, a)
+
+  /**
    * 当前 tab 可见任务：active = pending + in_progress；history = completed。
    * 全量列表一次拉回，前端过滤（量级小，不值得后端加过滤参数）。
    */
@@ -102,6 +172,24 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, stat
     } finally {
       setTaskBusy(false)
     }
+  }
+
+  /**
+   * 真人叫停任务（2026-10-29）：置终态 + 通知负责人 + **打断他正在跑的那一轮**。
+   *
+   * 二次确认是必须的：叫停不可逆（任务进终态，想继续只能新建）。
+   * 这里不用 `prompt` 收原因 —— Tauri webview 的原生 prompt 不可靠；原因可在聊天室补一句。
+   */
+  const cancelTask = async (t: TeamTaskWire) => {
+    if (!window.confirm(`确定叫停「${t.title}」？任务会进终态（不可恢复），并打断负责人正在跑的一轮。`)) return
+    await actTask(async () => {
+      const r = await rpc.taskCancel(t.id, t.revision)
+      setDispatchNotice(
+        `已叫停「${r.task.title}」` +
+          (r.cancelledTurn ? '，已打断负责人正在跑的这一轮' : r.notified ? '，已通知负责人停止' : '') +
+          '。',
+      )
+    })
   }
 
   const createTask = async () => {
@@ -187,6 +275,55 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, stat
       )}
       {statusFilter === 'active' && planNotice !== null && <div className={styles.chatHint}>{planNotice}</div>}
       {dispatchNotice !== null && <div className={styles.chatHint}>{dispatchNotice}</div>}
+      {/*
+        等待授权（2026-10-29）：员工在无 UI 的任务会话里被执行策略拦下时，请求只会挂在这里。
+        不处理 = 30 分钟后按拒绝自动结束（员工任务无故失败），所以这块要显眼、可操作。
+      */}
+      {statusFilter === 'active' && approvals.length > 0 && (
+        <div className={styles.teamSectionTitle}>⚠ 等待授权（{approvals.length}）</div>
+      )}
+      {statusFilter === 'active' && approvals.length > 0 && (
+        <ul className={styles.teamMembers}>
+          {approvals.map((a) => (
+            <li key={a.id} className={styles.teamMember}>
+              <span className={styles.teamMemberName}>
+                {a.employeeName ?? '未知员工'} · {a.toolName}
+                <span className={a.escalation ? styles.badgeDisabled : styles.badgeActive}>
+                  {a.escalation ? '提权·高危' : '待确认'}
+                </span>
+              </span>
+              <span className={styles.teamMemberRole}>
+                {/* 宽松判空：后端降级（无聚合服务）时这些字段是 undefined，不能渲染成 "undefined" */}
+                {a.taskTitle != null ? `任务「${a.taskTitle}」` : a.chatKind === 'chat' ? '单聊会话' : '员工会话'}
+                {' · '}
+                {a.reason.length > 120 ? `${a.reason.slice(0, 120)}…` : a.reason}
+                {a.blockedReason != null ? ` · ${a.blockedReason}` : ''}
+                {' · 剩余 '}
+                {remainText(a.expiresAt, a.askedAt)}
+              </span>
+              <button
+                className={styles.chatSend}
+                type="button"
+                disabled={approvalBusy !== null}
+                title={`放行这次 ${a.toolName} 操作（仅本次）`}
+                onClick={() => void decideApproval(a, true)}
+              >
+                {approvalBusy === a.id ? '处理中…' : '允许'}
+              </button>
+              <button
+                className={styles.teamRemoveMember}
+                type="button"
+                disabled={approvalBusy !== null}
+                title="拒绝这次操作（员工会收到拒绝并自行调整做法）"
+                onClick={() => void decideApproval(a, false)}
+              >
+                拒绝
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {approvalNotice !== null && <div className={styles.chatHint}>{approvalNotice}</div>}
       {tasks !== null && visibleTasks.length === 0 && (
         <div className={styles.chatHint}>
           {statusFilter === 'history' ? '暂无历史任务（已完成的任务会归档到这里）。' : '暂无任务，新建或从目标规划后员工可认领执行。'}
@@ -201,10 +338,12 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, stat
               {t.title}
               <span
                 className={
-                  t.status === 'pending' ? styles.badgeDisabled : t.status === 'in_progress' ? styles.badgeActive : styles.badgeTaskDone
+                  t.cancelledAt !== null || t.status === 'completed'
+                    ? styles.badgeTaskDone
+                    : t.status === 'pending' ? styles.badgeDisabled : styles.badgeActive
                 }
               >
-                {t.status === 'pending' ? '待认领' : t.status === 'in_progress' ? '进行中' : '已完成'}
+                {t.cancelledAt !== null ? '已叫停' : t.status === 'pending' ? '待认领' : t.status === 'in_progress' ? '进行中' : '已完成'}
               </span>
             </span>
             <span className={styles.teamMemberRole}>
@@ -212,6 +351,8 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, stat
               {t.checkpoint !== null ? ` · 进度：${t.checkpoint.note}` : ''}
               {t.lastError !== null ? ` · 失败：${t.lastError}（重试 ${t.retryCount}）` : t.retryCount > 0 ? ` · 曾失败 ${t.retryCount} 次` : ''}
               {t.blockedBy.length > 0 ? ` · 依赖 ${t.blockedBy.length}` : ''}
+              {/* 该任务上挂着等人授权的操作 —— 让「任务停滞」和「在等权限」区分开 */}
+              {approvalByTask.has(t.id) ? ` · ⚠ 等待授权（${approvalByTask.get(t.id)!.toolName}）` : ''}
               {' · rev '}
               {t.revision}
             </span>
@@ -299,6 +440,11 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, stat
                   释放
                 </button>
               </>
+            )}
+            {t.status !== 'completed' && (
+              <button className={styles.teamRemoveMember} type="button" disabled={taskBusy} onClick={() => void cancelTask(t)}>
+                叫停
+              </button>
             )}
             <button className={styles.teamRemoveMember} type="button" disabled={taskBusy} onClick={() => void actTask(() => rpc.taskRemove(t.id))}>
               删除

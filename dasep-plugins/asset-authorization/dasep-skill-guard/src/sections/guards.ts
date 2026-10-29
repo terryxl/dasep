@@ -111,9 +111,10 @@ import {
 } from '@dasep-ai/common'
 import { checkLoop } from './loop-breaker.ts'
 
-function currentMode(): SandboxMode {
+function currentMode(sessionId?: string): SandboxMode {
     try {
-        return getSandboxMode()
+        // 按会话读档（2026-10-29：store 已 per-session；不传 = 默认档）。
+        return getSandboxMode(sessionId)
     } catch {
         return 'workspace-write'
     }
@@ -423,7 +424,7 @@ export function installSkillGuard(
                 })
                 return { kind: 'deny', reason: loop.reason }
             }
-            const mode = currentMode()
+            const mode = currentMode(facts.sessionId)
             const input: ToolCallInput = { name: facts.name, args: facts.args, mode }
             // ⭐ 业务轴工具：授权 / 审批只认业务快照（云端 RBAC + 审批策略），
             // 沙箱档位与 permission-matrix.json 完全不参评（见文件头「业务工具不进矩阵」）。

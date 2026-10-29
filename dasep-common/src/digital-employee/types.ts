@@ -192,6 +192,12 @@ export interface EmployeeSession {
     interruptedAt: number | null
     createdAt: number
     lastActiveAt: number
+    /**
+     * 会话标题（隔离落地：员工会话的 user_title 只存 dasep.db，**不写 main.db 的
+     * dasep_session_meta**——host dasep-meta 的 setTitle/autoTitle 按员工映射分流到此列）。
+     * NULL/undefined = 未命名（选择器回落「#序号 · 时间戳」）。
+     */
+    userTitle?: string | null
 }
 
 /** 员工会话 DAO 契约（实现层 dasep-storage；createEmployeeSessionStore(db)）。
@@ -216,6 +222,12 @@ export interface IEmployeeSessionStore {
      * ⚠️ 只读、幂等、无参；失败由调用方兜底（取不到 → 不过滤，员工会话暂现，可接受降级）。
      */
     listAllSessionIds(): Promise<string[]>
+    /**
+     * 会话标题（隔离落地）：按 DSH 会话 id 写 user_title 到本库 dasep_employee_session。
+     * host dasep-meta 的 setTitle/autoTitle 检出员工会话时改道到这里，main.db 不落行。
+     * @returns false = 该 sessionId 不是员工会话（调用方回落原 main.db 路径）
+     */
+    setTitleBySession(sessionId: string, title: string): Promise<boolean>
 }
 
 // ---------------------------------------------------------------------------
@@ -306,6 +318,24 @@ export interface TeamTask {
     retryCount: number
     /** S16：最近一次失败归因（瞬态可重试 vs 业务失败不重试；null=无失败记录） */
     lastError: string | null
+    /**
+     * 幂等来源键（2026-10-29）：`(teamId, sourceKey)` 唯一。
+     *
+     * 用于「同一条 Lead 意图被重复消费时不重复建任务」—— 消费者在 `markDone` 之前抛异常
+     * 会整段重跑（attempts<3 时下轮重试），此前每跑一次就多一套子任务。
+     * null = 人工/普通工具创建的任务（无幂等键，允许同名）。
+     */
+    sourceKey: string | null
+    /**
+     * 叫停时刻（ms epoch；null = 未被叫停）。
+     *
+     * 为什么是「列」而不是第四种 status：`dasep_task.status` 有 `CHECK (status IN
+     * ('pending','in_progress','completed'))`，SQLite 放宽 CHECK 必须重建表（有外键 + 索引），
+     * 代价远大于收益。叫停语义上就是**终态**（不再被执行、不再计入未完成），与 completed 的
+     * 唯一区别是「谁结束的」→ 用一列区分：`status='completed' AND cancelled_at IS NOT NULL`
+     * 即「已叫停」。UI 与统计按此渲染，不会把叫停伪装成完成。
+     */
+    cancelledAt: number | null
     createdAt: number
     updatedAt: number
 }
@@ -320,6 +350,11 @@ export interface TeamTaskInput {
     /** 前置任务 id（必须存在且同团队） */
     blockedBy?: string[]
     writeScopes?: string[]
+    /**
+     * 幂等来源键（可选）：同团队内重复 create 同一个 sourceKey → **返回既有任务**，不新建。
+     * 供「可重试的自动化消费者」用（如 Lead 意图：`lead-intent:<intentId>:<序号>`）。
+     */
+    sourceKey?: string
 }
 
 /** 更新补丁（CAS：只覆盖显式给的字段；不更新 status/owner——状态迁移走 claim/release/complete） */
@@ -453,8 +488,13 @@ export interface IMeetingStore {
 
 /** 任务板 DAO 契约（实现层 dasep-storage；createTaskBoardStore(db)） */
 export interface ITaskBoardStore {
-    /** 创建任务：校验 team 存在、owner 存在且 active、blockedBy 存在且同团队、maxTasks=256；revision=1 */
+    /**
+     * 创建任务：校验 team 存在、owner 存在且 active、blockedBy 存在且同团队、maxTasks=256；revision=1。
+     * 带 `sourceKey` 时**幂等**：同团队已有该 sourceKey → 直接返回既有任务（不新建、不报错）。
+     */
     create(input: TeamTaskInput): Promise<TeamTask>
+    /** 按幂等键取任务（无则 undefined）。 */
+    findBySourceKey(teamId: string, sourceKey: string): Promise<TeamTask | undefined>
     /** 读任务；无记录返回 undefined */
     get(id: string): Promise<TeamTask | undefined>
     /** 团队任务列表（按 created_at 升序；= 任务板投影） */
@@ -467,6 +507,15 @@ export interface ITaskBoardStore {
     release(id: string, expectedRevision: number): Promise<TeamTask>
     /** 完成（CAS）：pending 或 in_progress → completed（owner 保留作完成记录） */
     complete(id: string, expectedRevision: number): Promise<TeamTask>
+    /**
+     * 叫停（CAS）：pending 或 in_progress → completed + `cancelled_at` 标记（reason 记入 checkpoint）。
+     *
+     * 为什么终态复用 completed：见 `TeamTask.cancelledAt` 注释（CHECK 约束不能放宽）。
+     * 与 `complete` 的区别：① 置 cancelled_at（UI/统计可区分「做完」与「被叫停」）；
+     * ② 不要求 owner 是调用者（Lead 叫停别人的任务）；③ 语义上**不该再被 claim**——
+     * 终态天然不可 claim（claim 只接受 pending）。
+     */
+    cancel(id: string, expectedRevision: number, reason?: string): Promise<TeamTask>
     /** S16：进度/失败记录（CAS；status 不动，只写 checkpoint / last_error+retry_count；幂等=以 revision 保护） */
     progress(id: string, expectedRevision: number, patch: TeamTaskProgressPatch): Promise<TeamTask>
     /** 删除任务（级联 blockedBy 引用由调用方清理——本 DAO 不自动重写其他任务） */

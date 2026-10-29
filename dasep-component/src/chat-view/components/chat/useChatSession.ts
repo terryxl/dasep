@@ -1472,7 +1472,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       // 提示词里的 `Current permission:` 与 skill-guard 的拦截都读这个**进程级单例**，
       // 别的窗口/会话切档、DSH 重启都会让它漂移；只在建会话时推一次不够 —— 那种做法会让
       // 第二问开始又用回别的值。这里每轮推一次，口径统一成「屏幕上显示什么，就用什么」。
-      await pushPermissionMode();
+      await pushPermissionMode(sid ?? undefined);
       if (!sid) {
         sid = await createSessionOnce();
         if (!sid) return false;
@@ -1795,11 +1795,14 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
    */
   const loadChain = useCallback(() => {
     if (chainLoadedRef.current) return;
-    chainLoadedRef.current = true;
     // 简洁模式：历史执行过程数据直接丢弃，不按需构建（省性能）。
+    // 不烧 guard：运行中切回「标准/详细」模式后再调仍可构建。
     if (!collectChainEnabled()) return;
     const records = snapshotRecordsRef.current;
+    // snapshot 未到（records 空）不烧 guard：否则首帧前调用一次（如手快先切链路 tab），
+    // 之后所有调用都被幂等守卫早退，链路永久为空 —— 等数据到了再构建。
     if (records.length === 0) return;
+    chainLoadedRef.current = true;
     ctxRef.current = [];
     const built: ChainEntry[] = [];
     for (const recJson of records) {

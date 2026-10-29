@@ -82,30 +82,45 @@ export function getAskByCallId(callId: string | null): ApprovalAskView | null {
   return pendingAsks.find((a) => a.callId === callId) ?? null;
 }
 
-/** 统一发起授权回应（允许/禁止）；rpc 未注入或失败返回 null。 */
+/**
+ * 统一发起授权回应（允许/禁止）；rpc 未注入或失败返回 null。
+ *
+ * @param sessionId 回应方所属会话（归属校验用）。单会话 UI 必须传自己那条 —— 与
+ *   `approval-store#respondApproval` 的归属校验配对，防止 A 会话的授权条批掉 B 会话的请求。
+ *   这里**不能**从 pending 缓存反查归属：那样「拿别人的 id 反查出别人的会话」等于没校验。
+ */
 export async function respondApproval(
   id: string,
   allow: boolean,
-): Promise<{ ok?: boolean; consumed?: boolean; error?: string } | null> {
+  sessionId?: string,
+): Promise<{ ok?: boolean; consumed?: boolean; error?: string; reason?: string } | null> {
   if (!rpcRef) return null;
   respondedIds.add(id);
   log.info(allow ? "卡片内点击「允许」" : "卡片内点击「禁止操作」", {
     op: allow ? "grant" : "reject",
     where: "store/approvalPendingStore#respondApproval",
-    fields: { id, allow },
+    fields: { id, allow, sessionId: sessionId ?? "" },
   });
   try {
-    const res = await rpcRef.approvalRespond(id, allow);
+    const res = await rpcRef.approvalRespond(id, allow, sessionId);
     // ⚠️ 2026-10-16 卡片路径 consumed 静默修复：consumed=false / ok=false 表示该 ask 已超时、
     // 已回应或从未存在 —— 后端未 settle（模型仍在等授权）。ToolCard 的 onApprove 曾直接丢弃
     // 返回值，「点了没反应」完全无感。现在把「失效提示」下沉进统一出口：卡片与兜底条两条
     // 路径共用，任一路点下去都 toast + warn 留痕（PermissionAskBar 自己的 toast 已移除防双弹）。
     if (res?.consumed === false || res?.ok === false) {
-      log.warn(allow ? "授权允许未生效（ask 已失效/超时）" : "授权禁止未生效（ask 已失效/超时）", {
-        op: "respond-stale",
-        where: "store/approvalPendingStore#respondApproval",
-        fields: { id, allow, ok: res?.ok, consumed: res?.consumed, ...(res?.error !== undefined ? { error: res.error } : {}) },
-      });
+      // 归属不符单独记一条：这不是「失效」，而是**串台**（该 ask 仍挂在别的会话上），
+      // 排查多会话授权问题时要能一眼分辨（否则会被当成超时噪音）。
+      const mismatch = res?.reason === 'session-mismatch';
+      log.warn(
+        mismatch
+          ? "授权回应被拒：该请求不属于当前会话"
+          : allow ? "授权允许未生效（ask 已失效/超时）" : "授权禁止未生效（ask 已失效/超时）",
+        {
+          op: mismatch ? "respond-session-mismatch" : "respond-stale",
+          where: "store/approvalPendingStore#respondApproval",
+          fields: { id, allow, sessionId: sessionId ?? "", ok: res?.ok, consumed: res?.consumed, ...(res?.error !== undefined ? { error: res.error } : {}) },
+        },
+      );
       toast(res?.error ?? "该授权请求已失效（可能已超时），请重新发起操作", { kind: "error" });
     } else {
       log.info(allow ? "允许回应已提交" : "禁止回应已提交", {
