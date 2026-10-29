@@ -75,11 +75,19 @@ export * from './automation/index.ts'
 // ---------- 知识库领域契约：KnowledgeItem/Group/Space 类型（前后端共用，杜绝重复定义）----------
 export * from './knowledge/index.ts'
 
-// ---------- 数字员工/团队领域契约与能力纯函数（契约层，无实现；DAO 在 dasep-storage）----------
-export * from './digital-employee/index.ts'
+// ---------- 数字员工不再在这里 ----------
+// 2026-10-29：数字员工是**可选模块**，其领域契约 / 能力纯函数 / DAO / schema / host 装配
+// 全部收回 `dasep-modules/dasep-employee`（`backend/src/domain`、`backend/src/db`）。
+// 公共包只保留「所有模块都要用」的东西 —— 装不装员工模块，客户端包体一样的部分才该在这里。
 
 // ---------- IM 通道（微信 / QQ）跨前后端共用契约：通道无关传输契约（无实现）----------
 export * from './im/index.ts'
 
 // ---------- 插件安装 spec 归一化（S28）：命令文本 → DSH spec 的纯提取函数（无实现）----------
 export * from './plugins/index.ts'
+
+// ---------- 看门狗「三段式」纯分类引擎（supervisor）：任务中心看门狗与数字员工 SLA 看门狗
+//            共用的判定核心（evaluateWatchLevel / WatchLevel / WatchThresholds / formatMs）。
+//            ★ 真正公共：装不装员工模块都要用（任务中心本就用它），故落 common。
+//            ★ 只分类不动作 —— release/改派/kill 等副作用由各调用方负责。----------
+export * from './supervisor/watchdog-core.ts'

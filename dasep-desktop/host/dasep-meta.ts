@@ -27,16 +27,10 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import {
-  createAppDbAt,
-  ensureMetaSchema,
-  ensureDigitalEmployeeSchema,
-  createSessionMetaStore,
-  createMessageMetaStore,
-  createEmployeeSessionStore,
-  readDesktopConfig,
-} from '@dasep-ai/storage'
-import { type ISessionMetaStore, type IMessageMetaStore, type IEmployeeSessionStore, type EmployeeSession, getDefaultLogger, getDbRoot, logCatch, forgetSessionChatMode, forgetSessionFormRef, normalizeChatMode, setSessionChatMode, setSessionFormRef } from '@dasep-ai/common'
+import { ensureDigitalEmployeeSchema, createEmployeeSessionStore } from '../../dasep-modules/dasep-employee/backend/src/db/index.ts'
+import { createAppDbAt, ensureMetaSchema, createSessionMetaStore, createMessageMetaStore, readDesktopConfig } from '@dasep-ai/storage'
+import { type IEmployeeSessionStore, type EmployeeSession } from '../../dasep-modules/dasep-employee/backend/src/domain/index.ts'
+import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, getDbRoot, logCatch, forgetSessionChatMode, forgetSessionFormRef, normalizeChatMode, setSessionChatMode, setSessionFormRef } from '@dasep-ai/common'
 
 export const name = 'dasep-meta'
 

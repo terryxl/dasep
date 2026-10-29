@@ -17,17 +17,8 @@
  * 模型不给 revision——陈旧冲突时回错误让它重试）；teammate_message → mailboxService.send；
  * team_chat_say → chatStore.send(senderKind='employee')。所有写入双记审计（S22 口径）。
  */
-import type {
-    EmployeeDetail,
-    IEmployeeStore,
-    ITeamStore,
-    ITaskBoardStore,
-    IChatMessageStore,
-    IAuditStore,
-    AuditEntry,
-    TeamTask,
-} from '@dasep-ai/common'
-import type { IEmployeeSessionStore } from '@dasep-ai/common'
+import type { EmployeeDetail, IEmployeeStore, ITeamStore, ITaskBoardStore, IChatMessageStore, IAuditStore, AuditEntry, TeamTask } from './domain/index.ts'
+import type { IEmployeeSessionStore } from './domain/index.ts'
 import {
     EMPLOYEE_COLLAB_TOOL_IDS,
     EMPLOYEE_LEAD_TOOL_IDS,

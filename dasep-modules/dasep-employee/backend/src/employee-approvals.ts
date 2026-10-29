@@ -27,18 +27,8 @@
  * 员工会话全部登记为「无 UI 会话」（`markHeadlessSession`），ask 存活 30 分钟而不是 120s
  * ——否则任务板还没来得及轮询到就已经被拒了。超时语义仍是 fail-closed。
  */
-import {
-    type ApprovalAskView,
-    type EmployeeChatKind,
-    type IEmployeeSessionStore,
-    type IEmployeeStore,
-    type ITaskBoardStore,
-    type ITeamStore,
-    type TeamTask,
-    getDefaultLogger,
-    listPendingApprovals,
-    respondApproval,
-} from '@dasep-ai/common'
+import { type EmployeeChatKind, type IEmployeeSessionStore, type IEmployeeStore, type ITaskBoardStore, type ITeamStore, type TeamTask } from './domain/index.ts'
+import { type ApprovalAskView, getDefaultLogger, listPendingApprovals, respondApproval } from '@dasep-ai/common'
 
 const log = () => getDefaultLogger()
 

@@ -4,7 +4,7 @@
  * markDelivered；失败留队列恢复重投）。发送人默认第一个其他 active 员工。
  */
 import { useState } from 'react'
-import type { EmployeeDetail } from '@dasep-ai/common'
+import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 

@@ -11,7 +11,8 @@
  *   - 无 revision：个人任务不会被多个员工争抢，不需要乐观锁。
  */
 import { randomUUID } from 'node:crypto'
-import type { IAppDb, IPersonalTaskStore, PersonalTask, PersonalTaskStatus } from '@dasep-ai/common'
+import type { IPersonalTaskStore, PersonalTask, PersonalTaskStatus } from '../domain/index.ts'
+import type { IAppDb } from '@dasep-ai/common'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const P_COLS = 'id, employee_id, title, description, status, checkpoint, retry_count, last_error, created_at, updated_at'

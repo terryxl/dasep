@@ -15,7 +15,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createAppDbAt, ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createAuditStore } from '@dasep-ai/storage'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createAuditStore } from '../../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt } from '@dasep-ai/storage'
 
 /** Windows 上 SQLite WAL 的 -wal/-shm 句柄在 db.close() 后可能延迟释放 → rmSync 偶发 EBUSY。 */
 function cleanup(dir: string): void {

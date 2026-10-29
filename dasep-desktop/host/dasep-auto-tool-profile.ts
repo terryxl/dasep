@@ -49,9 +49,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getDefaultLogger, getSandboxMode, getSessionChatMode, getSessionFormRef, getSessionSkillRefs, addSessionSkillRef, isBusinessTableTool, loadPermissionMatrix, decideToolCall, type SandboxMode, CHAT_MODE_DENY_REASON } from '@dasep-ai/common'
-// P2/S30 员工协作契约（工具名常量，零 import 纯文件）：员工的东西归 dasep-employee 模块，
-// 跨包相对路径直读源码（先例：../../dasep-component/.../toolNotFound.ts）。
-import { EMPLOYEE_COLLAB_TOOL_ALL } from '../../dasep-modules/dasep-employee/backend/src/collab-contract.ts'
+// 方案 B：员工协作工具名集不再静态 import 模块后端，改由模块 apply() 注册到 ctx
+// （ctx.dasepEmployeeCollabToolIds），host 从 ctx 取、undefined 降级（详见本文件后段）。
 import {
   agentOfAssembleContext,
   NO_FORM_REF_DENY_REASON,
@@ -59,7 +58,7 @@ import {
   sessionIdOf,
 } from './dasep-capability.ts'
 import { selectToolProfile, toolsToHide, LIGHT_PROFILE, STRONG_PROFILE, type ToolProfileId } from '../src/lib/tool-profile.ts'
-import { readDesktopConfig, resolveDesktopConfigPath, createAppDb, createEmployeeSessionStore, createEmployeeStore } from '@dasep-ai/storage'
+import { readDesktopConfig, resolveDesktopConfigPath } from '@dasep-ai/storage'
 // 哨兵 / banner 文案 / 阈值：host 与前端唯一真源 → **dasep-component** `src/chat-view/lib/toolNotFound.ts`
 // （2026-10-28 重构从 `dasep-desktop/src/lib/` 搬过去，避免两端各写一份漂移）。
 // 跨包相对路径的原因同 host/dasep-tools.ts：component 未列为 dasep-desktop 依赖，DSH 以 file:// 直读源码。
@@ -70,6 +69,22 @@ export const name = 'dasep-auto-tool-profile'
 /** 日志定位（LogWhere 同款：仓库相对路径 + 方法名）。 */
 const WHERE = { file: 'dasep-desktop/host/dasep-auto-tool-profile.ts', fn: 'apply' }
 const log = () => getDefaultLogger('dasep-auto-tool-profile')
+
+/**
+ * 员工模块在 apply() 时挂到 ctx 上的两个桥（方案 B：host 不再静态 import 员工模块后端源码）。
+ * 缓存 ctx **引用**（非值）：模块晚于本插件 apply 也能立即生效（规避「服务晚到」陷阱）。
+ * 客户端不装员工模块 → 这两个属性始终 undefined → 降级（协作豁免空集 + 员工判定 false）。
+ */
+let dasepEmployeeHostCtx: unknown = undefined
+function employeeExt(): {
+  collabToolIds: readonly string[]
+  sessionResolver?: (sid: string) => Promise<boolean>
+} {
+  const c = dasepEmployeeHostCtx as
+    | { dasepEmployeeCollabToolIds?: readonly string[]; dasepEmployeeSessionResolver?: (sid: string) => Promise<boolean> }
+    | undefined
+  return { collabToolIds: c?.dasepEmployeeCollabToolIds ?? [], sessionResolver: c?.dasepEmployeeSessionResolver }
+}
 
 // 哨兵 / banner 文案 / 阈值：host 与前端唯一真源在 src/lib/toolNotFound.ts。
 // 这里仅 re-export 供既有测试从 host 模块引用（实现逻辑见 buildNotFoundReason 仍在本文件）。
@@ -408,16 +423,12 @@ function skillKeepFor(sessionId: string): ReadonlySet<string> {
 // 再用 {@link employeeCollabKeepForSync} 同步取（denyFor/applyProfile 是同步函数）。
 // ---------------------------------------------------------------------------
 
-/** 协作工具名集合（进程级常量）。 */
-const COLLAB_KEEP: ReadonlySet<string> = new Set<string>(EMPLOYEE_COLLAB_TOOL_ALL)
-
-/** 员工会话判定缓存（sessionId → 结果 + 时间；15s TTL，防高频 step 反复查库）。 */
+/**
+ * 员工会话判定缓存（sessionId → 结果 + 时间；15s TTL，防高频 step 反复查库）。
+ * 探测走 ctx.dasepEmployeeSessionResolver（模块 apply 注册，DAO 不暴露 host）；模块未装 → undefined → false。
+ */
 const employeeSessionCache = new Map<string, { v: boolean; at: number }>()
 const EMPLOYEE_CACHE_TTL_MS = 15_000
-
-let employeeProbeDb: ReturnType<typeof createAppDb> | undefined
-let employeeSessionProbe: ReturnType<typeof createEmployeeSessionStore> | undefined
-let employeeStoreProbe: ReturnType<typeof createEmployeeStore> | undefined
 
 /** 该会话是否为「启用的数字员工会话」（async：await 后缓存必命中，同步读不再有首轮盲区）。 */
 async function isActiveEmployeeSession(sessionId: string): Promise<boolean> {
@@ -427,18 +438,10 @@ async function isActiveEmployeeSession(sessionId: string): Promise<boolean> {
   if (cached !== undefined && now - cached.at < EMPLOYEE_CACHE_TTL_MS) return cached.v
   let ok = false
   try {
-    if (employeeProbeDb === undefined || employeeSessionProbe === undefined || employeeStoreProbe === undefined) {
-      employeeProbeDb = createAppDb()
-      employeeSessionProbe = createEmployeeSessionStore(employeeProbeDb)
-      employeeStoreProbe = createEmployeeStore(employeeProbeDb)
-    }
-    const sess = await employeeSessionProbe.getBySession(sessionId)
-    if (sess !== undefined) {
-      const emp = await employeeStoreProbe!.get(sess.employeeId)
-      ok = emp !== undefined && emp.status === 'active'
-    }
+    const resolver = employeeExt().sessionResolver
+    if (resolver !== undefined) ok = await resolver(sessionId)
   } catch {
-    ok = false // 库打不开 → 非员工路径（fail-open：只是不豁免，不改变既有裁剪行为）
+    ok = false // 模块未就绪 / 库不可达 → 非员工路径（fail-open：只是不豁免，不改变既有裁剪行为）
   }
   // 缓存上限保护：超 500 条清最旧（员工会话量级远达不到，纯兜底）。
   if (employeeSessionCache.size > 500) {
@@ -453,7 +456,7 @@ async function isActiveEmployeeSession(sessionId: string): Promise<boolean> {
 function employeeCollabKeepForSync(sessionId: string): ReadonlySet<string> {
   const cached = employeeSessionCache.get(sessionId)
   const hit = cached !== undefined && Date.now() - cached.at < EMPLOYEE_CACHE_TTL_MS && cached.v
-  return hit ? COLLAB_KEEP : NO_EXTRA_KEEP
+  return hit ? new Set(employeeExt().collabToolIds) : NO_EXTRA_KEEP
 }
 
 /** 两个豁免集的并集（技能轴 × 员工协作轴可同时命中）。 */
@@ -655,6 +658,7 @@ function assertWireConsistency(
  */
 export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void {
   const c = ctx as MinimalCtx
+  dasepEmployeeHostCtx = ctx // 缓存 ctx 引用（方案 B）：模块 apply 后注册的 dasepEmployee* 立即可见
   if (typeof c.on !== 'function') {
     log().warn('ctx 不支持事件订阅，auto 工具档不可用（退化成 DSH 默认全工具）', {
       where: 'dasep-auto-tool-profile/install',

@@ -9,7 +9,8 @@
  *   - 主键 UUID（业务不传 id，系统生成 randomUUID）。
  */
 import { randomUUID } from 'node:crypto'
-import type { IAppDb, IChatMessageStore, ChatMessage, ChatListOptions } from '@dasep-ai/common'
+import type { IChatMessageStore, ChatMessage, ChatListOptions } from '../domain/index.ts'
+import type { IAppDb } from '@dasep-ai/common'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const USER_ID_RE = /^user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

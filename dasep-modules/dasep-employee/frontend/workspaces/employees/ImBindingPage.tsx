@@ -9,7 +9,7 @@
  *   - 员工维度：微信私聊 from_user_id → 员工（私聊绑定）。
  */
 import { useState } from 'react'
-import type { EmployeeDetail, TeamDetail } from '@dasep-ai/common'
+import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import { ImBindingPanel } from './ImBindingPanel'
 import styles from './employees.module.scss'

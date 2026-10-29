@@ -6,7 +6,7 @@
  * 自持全部任务态；teamId 变化即重载；写操作成功后自刷新任务列表。
  */
 import { useCallback, useEffect, useState } from 'react'
-import type { EmployeeDetail } from '@dasep-ai/common'
+import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeApprovalWire, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import { employeeAvatarOf } from './market/employeeAvatars'
@@ -192,8 +192,36 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, stat
     })
   }
 
-  const createTask = async () => {
-    if (taskBusy || taskTitle.trim() === '') return
+  /**
+   * 重开任务会话（2026-10-29）：关旧建新，新会话按**当前**团队工作空间建 cwd。
+   *
+   * 场景：团队改过工作空间（老会话还在旧目录，越界写判定因此不准）、或上下文跑偏需要清空。
+   * 代价是对话上下文丢失（任务卡片与文件产物不受影响），所以必须二次确认；
+   * 新会话会自动补投一条「这是什么任务 + 先看目录现状」的上下文（`bootstrapped`）。
+   */
+  const restartTaskSession = async (t: TeamTaskWire) => {
+    const ownerId = t.ownerId
+    if (ownerId === null) return
+    if (
+      !window.confirm(
+        `重开「${t.title}」的任务会话？\n\n旧的对话上下文会丢失（任务本身和已产出的文件不受影响）。\n新会话会按团队当前工作空间重建，并补投一条任务说明。`,
+      )
+    ) {
+      return
+    }
+    await actTask(async () => {
+      const r = await rpc.sessionRestart(ownerId, 'task', t.id)
+      setDispatchNotice(
+        `已重开「${t.title}」的任务会话` +
+          (r.session.cwd === null ? '（未配置团队工作空间，回落默认目录）' : `（工作目录：${r.session.cwd}）`) +
+          (r.cancelledTurn ? '，旧会话的活跃轮已打断' : '') +
+          (r.bootstrapped ? '，已补投任务上下文' : '') +
+          '。',
+      )
+    })
+  }
+
+  const createTask = async () => {    if (taskBusy || taskTitle.trim() === '') return
     setTaskBusy(true)
     setTaskError(null)
     try {
@@ -444,6 +472,17 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, stat
             {t.status !== 'completed' && (
               <button className={styles.teamRemoveMember} type="button" disabled={taskBusy} onClick={() => void cancelTask(t)}>
                 叫停
+              </button>
+            )}
+            {t.ownerId !== null && (
+              <button
+                className={styles.teamRemoveMember}
+                type="button"
+                disabled={taskBusy}
+                title="按团队当前工作空间重建这条任务的会话（会丢对话上下文）"
+                onClick={() => void restartTaskSession(t)}
+              >
+                重开会话
               </button>
             )}
             <button className={styles.teamRemoveMember} type="button" disabled={taskBusy} onClick={() => void actTask(() => rpc.taskRemove(t.id))}>

@@ -10,19 +10,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import {
-    createAppDbAt,
-    ensureDigitalEmployeeSchema,
-    createEmployeeStore,
-    createTeamStore,
-    createChatStore,
-    createAuditStore,
-    createEmployeeSessionStore,
-    createLeadIntentStore,
-    createPersonalTaskStore,
-    type IAppDb,
-} from '@dasep-ai/storage'
-import { flushEmployeeReplyToChat } from '../../dasep-modules/dasep-employee/backend/src/employee-reply.ts'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createChatStore, createAuditStore, createEmployeeSessionStore, createLeadIntentStore, createPersonalTaskStore } from '../../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt, type IAppDb } from '@dasep-ai/storage'
+import { flushEmployeeReplyToChat } from '../../dasep-modules/dasep-employee/backend/dist/employee-reply.js'
 
 /** 建临时库（每用例独立；用完关闭并删目录）。 */
 async function withDb(fn: (db: IAppDb) => Promise<void>): Promise<void> {

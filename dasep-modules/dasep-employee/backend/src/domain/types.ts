@@ -8,6 +8,8 @@
  * 纯函数（intersectCapabilities / missingSkillReferences）见 ./capabilities.ts。
  */
 
+import type { WatchLevel } from '@dasep-ai/common'
+
 /** 员工状态：active=启用可被调度；disabled=停用（不再装配/派单）。 */
 export type EmployeeStatus = 'active' | 'disabled'
 
@@ -198,6 +200,12 @@ export interface EmployeeSession {
     status: EmployeeSessionStatus
     /** S21 叫停标记：NULL=未中断；时间戳=真人/Lead 叫停（执行方暂停当前轮，不删 inbox） */
     interruptedAt: number | null
+    /**
+     * 建会话时实际使用的 cwd（2026-10-29）= DSH 沙箱的可写根 = 团队工作空间。
+     * NULL = 未知（历史行 / 建会话时解析不出工作空间，回落 DSH 进程 cwd）。
+     * 用途：判定「团队工作空间改过、这条会话还留在旧目录」→ 提示/触发重开会话。
+     */
+    cwd?: string | null
     createdAt: number
     lastActiveAt: number
     /**
@@ -213,8 +221,9 @@ export interface EmployeeSession {
 export interface IEmployeeSessionStore {
     /** 取某员工某维度（+子键）的 active 会话（无 → undefined）。sessionKey 省略 = 空串。 */
     getActive(employeeId: string, chatKind?: EmployeeChatKind, sessionKey?: string): Promise<EmployeeSession | undefined>
-    /** 记录员工 ↔ DSH 会话映射（同维度+子键重复记录 = 更新 lastActiveAt，不覆盖 sessionId） */
-    record(employeeId: string, sessionId: string, chatKind?: EmployeeChatKind, sessionKey?: string): Promise<EmployeeSession>
+    /** 记录员工 ↔ DSH 会话映射（同维度+子键重复记录 = 覆盖 sessionId，并清叫停标记；
+     *  `cwd` 为该会话的沙箱可写根，省略 = 未知） */
+    record(employeeId: string, sessionId: string, chatKind?: EmployeeChatKind, sessionKey?: string, cwd?: string | null): Promise<EmployeeSession>
     /** 关闭会话（status → closed；不再被幂等复用） */
     close(employeeId: string, chatKind: EmployeeChatKind, sessionKey?: string): Promise<EmployeeSession | undefined>
     /** S21 叫停/恢复：interruptedAt=时间戳 → 叫停；null → 恢复。会话不存在/已 closed → 拒绝。 */
@@ -344,6 +353,15 @@ export interface TeamTask {
      * 即「已叫停」。UI 与统计按此渲染，不会把叫停伪装成完成。
      */
     cancelledAt: number | null
+    /**
+     * S34 SLA 看门狗：进入 in_progress 的时刻（ms epoch；NULL=未认领/已释放）。
+     * 作为心跳起点（startedAt）；任何写操作都会刷新 updated_at（= lastProgressAt/lastOutputAt）。
+     */
+    claimedAt: number | null
+    /** S34：最近一次 SLA 评级（ok/stale/overdue；NULL=未评估/已结算）。 */
+    slaState: WatchLevel | null
+    /** S35 容错闭环：死信标记（1=重试耗尽/业务失败，需人工介入；0=否）。 */
+    deadLetter: number
     createdAt: number
     updatedAt: number
 }
@@ -528,6 +546,20 @@ export interface ITaskBoardStore {
     progress(id: string, expectedRevision: number, patch: TeamTaskProgressPatch): Promise<TeamTask>
     /** 删除任务（级联 blockedBy 引用由调用方清理——本 DAO 不自动重写其他任务） */
     remove(id: string): Promise<boolean>
+    /**
+     * S34 SLA 看门狗：列出需评估的 in_progress 任务（owner 非空），按 updated_at 升序（最久未动优先）。
+     * 看门狗每轮扫描此集合，对每个任务调 evaluateWatchLevel 分类。
+     */
+    listInProgressForSla(limit?: number): Promise<TeamTask[]>
+    /**
+     * S34 SLA 看门狗：写最近评级（不看 revision，看门狗独占该列；不刷新 updated_at 以免污染心跳信号）。
+     * 仅对未结算任务（pending/in_progress）生效。
+     */
+    setSlaState(id: string, state: WatchLevel): Promise<boolean>
+    /** S35 容错闭环：扫描待闭环任务（in_progress + 有 last_error + 未死信，按 updated_at 升序）。 */
+    listForFaultLoop(limit?: number): Promise<TeamTask[]>
+    /** S35 容错闭环：置死信（dead_letter=1，覆盖 last_error 为最终原因；仅未结算任务可写）。 */
+    markDeadLetter(id: string, reason: string): Promise<boolean>
 }
 
 // ---------------------------------------------------------------------------

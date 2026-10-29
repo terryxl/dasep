@@ -8,7 +8,7 @@
 import { useMemo } from 'react'
 import { TeamChat } from './team-chat/TeamChat'
 import type { TeamChatTransport } from './team-chat/useTeamChat'
-import type { RosterProjection } from '@dasep-ai/common'
+import type { RosterProjection } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 

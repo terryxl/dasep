@@ -5,7 +5,7 @@
  */
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { EmployeeDetail } from '@dasep-ai/common'
+import type { EmployeeDetail } from '@domain/index'
 import styles from './employees.module.scss'
 
 /** 悬浮弹层与锚点、视口边缘的间隙（px，与壳 MoreMenu 同款）。 */

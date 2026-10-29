@@ -726,6 +726,34 @@
   padding: 4px 12px 0;
 }
 
+/* 工作空间漂移提示条（2026-10-29）：团队改过工作空间，而这条会话还钉在旧 cwd。
+   用告警色而非错误红 —— 不是故障，是「需要人决定要不要重开（会丢上下文）」。 */
+.chatDriftBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 8px 0;
+  padding: 5px 8px 5px 10px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.chatDriftText {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chatDriftText code {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: normal;
+}
+
 .chatHead {
   display: flex;
   align-items: center;

@@ -11,15 +11,9 @@
  * 消息 id：mailbox-<uuid>（与 DSH session-<uuid> 同风格，路径安全）。
  */
 import { randomUUID } from 'node:crypto'
-import {
-  type IAppDb,
-  type MailboxMessage,
-  type MailboxEnqueueInput,
-  MAILBOX_MAX_PENDING,
-  validateEnqueue,
-  normalizeMailboxKind,
-  countPending,
-} from '@dasep-ai/common'
+import { MAILBOX_MAX_PENDING, validateEnqueue, normalizeMailboxKind, countPending } from '../domain/index.ts'
+import { type MailboxMessage, type MailboxEnqueueInput } from '../domain/index.ts'
+import { type IAppDb } from '@dasep-ai/common'
 
 interface RawMailboxRow {
     id: string
@@ -51,7 +45,7 @@ function toMessage(r: RawMailboxRow): MailboxMessage {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** 创建 mailbox DAO（宿主/模块开库 + ensure 后调用一次，进程级单例）。 */
-export function createMailboxStore(db: IAppDb): import('@dasep-ai/common').IMailboxStore {
+export function createMailboxStore(db: IAppDb): import('../domain/index.ts').IMailboxStore {
     return {
         async enqueue(input: MailboxEnqueueInput): Promise<MailboxMessage> {
             const err = validateEnqueue(input)

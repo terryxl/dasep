@@ -13,12 +13,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  createAppDbAt,
-  ensureDigitalEmployeeSchema,
-  createEmployeeStore,
-  createEmployeeSessionStore,
-} from '@dasep-ai/storage'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createEmployeeSessionStore } from '../../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt } from '@dasep-ai/storage'
 
 /** Windows 上 SQLite WAL 句柄延迟释放 → 同步重试，避免 rmSync 偶发 EBUSY 误报。 */
 function cleanup(dir: string): void {

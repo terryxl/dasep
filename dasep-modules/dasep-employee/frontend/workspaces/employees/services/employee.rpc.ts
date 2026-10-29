@@ -7,15 +7,8 @@
  * 领域类型（EmployeeDetail / TeamDetail）来自 @dasep-ai/common/digital-employee（共享契约层）。
  */
 import { useMemo } from 'react'
-import {
-  createDshRpc,
-  type EmployeeDetail,
-  type EmployeeSession,
-  type TeamDetail,
-  type RosterProjection,
-  type ImBindingWire,
-  type DshPromptContentPart,
-} from '@dasep-ai/common'
+import { type EmployeeDetail, type EmployeeSession, type TeamDetail, type RosterProjection } from '@domain/index'
+import { createDshRpc, type ImBindingWire, type DshPromptContentPart } from '@dasep-ai/common'
 
 /** 数字员工 RPC channel（与 backend EMPLOYEE_CHANNEL 对齐）。 */
 export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
@@ -88,6 +81,8 @@ export const EMPLOYEE_METHODS = {
   employeeInterrupt: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/interrupt`,
   employeeResume: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/resume`,
   employeeInterruptState: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/interruptState`,
+  /** 重开会话（2026-10-29）：关旧建新，新会话按当前团队工作空间建 cwd。 */
+  sessionRestart: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionRestart`,
   approvalPending: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/approvalPending`,
   approvalRespond: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/approvalRespond`,
   // S22 审计双记（employeeId + userId 留痕；S24 审计报表复用）
@@ -135,6 +130,23 @@ export interface EmployeeChatOpenResult {
   lastActiveAt: number
   /** true = 复用了既有会话（可继续）；false = 本次新建 */
   existing: boolean
+  /** 该会话建立时的 cwd（= 沙箱可写根）；null = 未知（历史行 / 未配团队工作空间） */
+  cwd: string | null
+  /** 团队当前工作空间；null = 未配置 */
+  expectedCwd: string | null
+  /** true = 会话仍在旧目录（团队空间改过了）→ 提示「重开会话」 */
+  workspaceDrifted: boolean
+}
+
+/** 重开会话返回值（对齐 backend EmployeeSessionRestartResult）。 */
+export interface EmployeeSessionRestartResult {
+  employeeId: string
+  chatKind: 'chat' | 'test' | 'team' | 'task'
+  sessionKey: string
+  previousSessionId: string | null
+  session: EmployeeChatOpenResult
+  cancelledTurn: boolean
+  bootstrapped: boolean
 }
 
 /** chat/send 返回值（对齐 backend sendChat 契约）。 */
@@ -426,6 +438,9 @@ export function useEmployeeRpc() {
       resume: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.employeeResume, { args: { employeeId } }),
       interruptState: (employeeId: string) =>
         rpc.call<{ employeeId: string; interrupted: boolean; interruptedAt: number | null } | null>(EMPLOYEE_METHODS.employeeInterruptState, { args: { employeeId } }),
+      /** 重开会话：关旧建新（新会话按当前团队工作空间建 cwd；任务会话会补投上下文）。 */
+      sessionRestart: (employeeId: string, chatKind: 'chat' | 'test' | 'team' | 'task', sessionKey?: string) =>
+        rpc.call<EmployeeSessionRestartResult>(EMPLOYEE_METHODS.sessionRestart, { args: { employeeId, chatKind, sessionKey: sessionKey ?? '' } }),
       approvalPending: (filter?: { teamId?: string; employeeId?: string; sessionId?: string }) =>
         rpc.call<readonly EmployeeApprovalWire[]>(EMPLOYEE_METHODS.approvalPending, { args: filter ?? {} }),
       approvalRespond: (id: string, allow: boolean, sessionId?: string) =>

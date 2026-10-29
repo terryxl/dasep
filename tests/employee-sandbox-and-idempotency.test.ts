@@ -25,13 +25,8 @@ import {
   setSandboxMode,
   subscribeSandboxMode,
 } from '@dasep-ai/common'
-import {
-  createAppDbAt,
-  createEmployeeStore,
-  createTaskBoardStore,
-  createTeamStore,
-  ensureDigitalEmployeeSchema,
-} from '@dasep-ai/storage'
+import { createEmployeeStore, createTaskBoardStore, createTeamStore, ensureDigitalEmployeeSchema } from '../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt } from '@dasep-ai/storage'
 
 // ---------------------------------------------------------------------------
 // 1. 沙箱档 per-session

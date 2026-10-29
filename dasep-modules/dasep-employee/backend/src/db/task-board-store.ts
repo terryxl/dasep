@@ -12,17 +12,9 @@
  * 主键/外键全部 UUID（业务创建不传 id → 系统生成 randomUUID）。
  */
 import { randomUUID } from 'node:crypto'
-import {
-  type IAppDb,
-  type ITaskBoardStore,
-  type TeamTask,
-  type TeamTaskPatch,
-  type TeamTaskProgressPatch,
-  type TeamTaskCheckpoint,
-  type TeamQuota,
-  TEAM_TASK_STALE_REVISION,
-  quotaViolations,
-} from '@dasep-ai/common'
+import { TEAM_TASK_STALE_REVISION, quotaViolations } from '../domain/index.ts'
+import { type ITaskBoardStore, type TeamTask, type TeamTaskPatch, type TeamTaskProgressPatch, type TeamTaskCheckpoint, type TeamQuota } from '../domain/index.ts'
+import { type IAppDb, type WatchLevel } from '@dasep-ai/common'
 
 /** S24 团队配额 JSON 解析（脏配置防御：非对象回落空 quota）。 */
 function parseTeamQuota(raw: string | undefined): TeamQuota {
@@ -49,7 +41,7 @@ function nextTs(): number {
     return lastTs
 }
 
-const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, created_at, updated_at'
+const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, created_at, updated_at'
 
 function assertValidTaskId(id: string): void {
     if (!UUID_RE.test(id)) throw new Error(`[dasep-storage] 任务 id 非法（主键/外键必须为 UUID）: ${id}`)
@@ -92,6 +84,8 @@ function rowToTask(r: Record<string, unknown>): TeamTask {
         lastError: r.last_error == null ? null : String(r.last_error),
         sourceKey: r.source_key == null ? null : String(r.source_key),
         cancelledAt: r.cancelled_at == null ? null : Number(r.cancelled_at),
+        claimedAt: r.claimed_at == null ? null : Number(r.claimed_at),
+        slaState: r.sla_state == null ? null : (String(r.sla_state) as WatchLevel),
         createdAt: Number(r.created_at),
         updatedAt: Number(r.updated_at),
     }
@@ -265,13 +259,13 @@ export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
             assertValidTaskId(employeeId)
             await assertOwnerClaimable(employeeId)
             // 状态机：仅 pending 可 claim；CAS 在 UPDATE 条件里一起判
-            const sql = "UPDATE dasep_task SET status = 'in_progress', owner_id = ?, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'pending'"
+            const sql = "UPDATE dasep_task SET status = 'in_progress', owner_id = ?, claimed_at = strftime('%s','now') * 1000, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'pending'"
             return casUpdate(id, expectedRevision, sql, [employeeId, id, expectedRevision], '不允许认领（须 pending）')
         },
 
         async release(id, expectedRevision) {
             assertValidTaskId(id)
-            const sql = "UPDATE dasep_task SET status = 'pending', owner_id = NULL, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'in_progress'"
+            const sql = "UPDATE dasep_task SET status = 'pending', owner_id = NULL, claimed_at = NULL, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'in_progress'"
             return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许释放（须 in_progress）')
         },
 
@@ -321,6 +315,25 @@ export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
         async remove(id) {
             assertValidTaskId(id)
             await db.exec('DELETE FROM dasep_task WHERE id = ?', [id])
+            const after = await db.query<{ n: number }>('SELECT changes() AS n')
+            return after.length > 0 && after[0]!.n > 0
+        },
+
+        async listInProgressForSla(limit = 50) {
+            const rows = await db.query<Record<string, unknown>>(
+                `SELECT ${TASK_COLS} FROM dasep_task WHERE status = 'in_progress' AND owner_id IS NOT NULL ORDER BY updated_at ASC LIMIT ?`,
+                [limit],
+            )
+            return rows.map(rowToTask)
+        },
+
+        async setSlaState(id, state) {
+            assertValidTaskId(id)
+            // 看门狗独占该列；不看 revision（避免与业务 CAS 打架），且不刷新 updated_at（否则会污染心跳信号）。
+            await db.exec(
+                "UPDATE dasep_task SET sla_state = ? WHERE id = ? AND status IN ('pending','in_progress')",
+                [state, id],
+            )
             const after = await db.query<{ n: number }>('SELECT changes() AS n')
             return after.length > 0 && after[0]!.n > 0
         },

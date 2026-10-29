@@ -9,7 +9,7 @@
  * 负载统计说明：`ITaskBoardStore` 无「按 owner 查」接口（只有 listByTeam），故遍历团队汇总。
  * 团队数有限（配额封顶），一次组群一次汇总可接受；P5/P6 若规模上量再补 DAO 聚合方法。
  */
-import type { IEmployeeStore, ITeamStore, ITaskBoardStore, EmployeeDetail } from '@dasep-ai/common'
+import type { IEmployeeStore, ITeamStore, ITaskBoardStore, EmployeeDetail } from './domain/index.ts'
 import { pickEmployees, policyOf, excludedByTags, type MatchCandidate, type MatchScore, type PickOptions } from './matching.js'
 
 /** 依赖（模块 apply 时注入现成单例，不新开库）。 */

@@ -18,15 +18,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  createAppDbAt,
-  createChatStore,
-  createEmployeeSessionStore,
-  createEmployeeStore,
-  createTaskBoardStore,
-  createTeamStore,
-  ensureDigitalEmployeeSchema,
-} from '@dasep-ai/storage'
+import { createChatStore, createEmployeeSessionStore, createEmployeeStore, createTaskBoardStore, createTeamStore, ensureDigitalEmployeeSchema } from '../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt } from '@dasep-ai/storage'
 import { createEmployeeSessionService } from '../dasep-modules/dasep-employee/backend/dist/employee-session-service.js'
 import { createEmployeeCollabTools } from '../dasep-modules/dasep-employee/backend/dist/employee-collab-tools.js'
 

@@ -36,6 +36,14 @@ const ownManifest = readOwnManifest();
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: {
+      // 模块领域层（前后端共享，纯类型/纯函数）：数字员工专属代码 2026-10-29 起不再放
+      // @dasep-ai/common —— 那是公共包，可选模块的代码不该进去。前端只取类型与纯函数，
+      // 走 alias 避免 ../../../backend/src/domain 这种脆路径。
+      '@domain': join(here, '..', 'backend', 'src', 'domain'),
+    },
+  },
   css: {
     modules: {
       localsConvention: "camelCase",

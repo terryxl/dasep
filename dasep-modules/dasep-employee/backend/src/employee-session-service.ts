@@ -16,21 +16,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
-import {
-  type EmployeeChatKind,
-  type EmployeeDetail,
-  type EmployeeSession,
-  type IEmployeeSessionStore,
-  type ITaskBoardStore,
-  type ITeamStore,
-  type DshPromptContentPart,
-  type DshPromptRequest,
-  type SandboxMode,
-  getDbRoot,
-  getDefaultLogger,
-  markHeadlessSession,
-  setSandboxMode,
-} from '@dasep-ai/common'
+import { type EmployeeChatKind, type EmployeeDetail, type EmployeeSession, type IEmployeeSessionStore, type ITaskBoardStore, type ITeamStore, type TeamTask } from './domain/index.ts'
+import { type DshPromptContentPart, type DshPromptRequest, type SandboxMode, getDbRoot, getDefaultLogger, markHeadlessSession, setSandboxMode } from '@dasep-ai/common'
 
 const log = () => getDefaultLogger('dasep-employee.session')
 
@@ -148,6 +135,27 @@ export interface EmployeeChatOpenResult {
     lastActiveAt: number
     /** true = 复用了既有会话（可继续）；false = 本次新建 */
     existing: boolean
+    /**
+     * 该会话建立时实际使用的 cwd（= 沙箱可写边界）。NULL = 未知（历史行 / 当时解析不出工作空间）。
+     * 2026-10-29 起落库，用于识别「团队工作空间改过、会话仍在旧目录」。
+     */
+    cwd: string | null
+    /** 团队当前工作空间（按会话维度解析出来的期望 cwd）；未配置 / 解析不出 = null */
+    expectedCwd: string | null
+    /** true = 会话 cwd 已知且与当前团队空间不一致 → UI 提示「重开会话」才生效 */
+    workspaceDrifted: boolean
+}
+
+/**
+ * 路径等价判定（工作空间漂移检测用）：忽略大小写（Windows/macOS 常见）与末尾分隔符，
+ * 分隔符统一成正斜杠。**不做 realpath**（不碰 fs；符号链接/大小写敏感盘会误判，
+ * 宁可漏报也不谎报「需要重开会话」）。
+ */
+export function sameWorkspace(a: string | null | undefined, b: string | null | undefined): boolean {
+    if (typeof a !== 'string' || typeof b !== 'string') return false
+    const norm = (p: string): string => p.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+    const na = norm(a)
+    return na !== '' && na === norm(b)
 }
 
 /**
@@ -160,6 +168,52 @@ export interface EmployeeInterruptResult extends EmployeeChatOpenResult {
     cancelledTurn: boolean
     /** 级联处理的 active 任务会话数（这些才是员工真正干活的地方）。 */
     taskSessions: number
+}
+
+/** 重开会话结果（2026-10-29）。 */
+export interface EmployeeSessionRestartResult {
+    employeeId: string
+    chatKind: EmployeeChatKind
+    sessionKey: string
+    /** 被丢弃的旧会话 id（此前没有会话 = null） */
+    previousSessionId: string | null
+    /** 新会话（含 cwd / expectedCwd / workspaceDrifted，重开后 drift 必为 false） */
+    session: EmployeeChatOpenResult
+    /** 是否真的打断了旧会话正在跑的那一轮 */
+    cancelledTurn: boolean
+    /** 是否补投了任务上下文（仅 task 维度且拿得到任务） */
+    bootstrapped: boolean
+}
+
+/**
+ * 重开会话后的「补课消息」（纯函数，便于单测）：新 DSH 会话没有旧对话历史，
+ * 任务会话必须把任务卡片重新说一遍，否则员工只能从零猜自己在干什么。
+ *
+ * 刻意**不复述进度总结**：进度真源是任务板 + `~/.dasep/employee/teams/<id>/` 的状态 md，
+ * 让员工自己先看目录现状（上一轮的产物还在原地），比塞一段可能过期的摘要更可靠。
+ */
+export function buildRestartBootstrap(input: {
+    task: Pick<TeamTask, 'id' | 'title' | 'description' | 'status'>
+    cwd: string | null
+    reason?: string
+}): string {
+    const { task, cwd } = input
+    const reason = typeof input.reason === 'string' && input.reason.trim() !== '' ? input.reason.trim() : '人工重开'
+    const desc = typeof task.description === 'string' && task.description.trim() !== ''
+        ? task.description.trim().slice(0, 800)
+        : '（无描述）'
+    const lines = [
+        `【任务会话已重建】这是任务「${task.title}」的**新会话**，旧会话已关闭。原因：${reason}。`,
+        `- 任务 ID：${task.id}（当前状态：${task.status}）`,
+        `- 工作目录（你的沙箱可写根）：${cwd === null ? '（未配置团队工作空间，回落默认目录）' : cwd}`,
+        `- 任务描述：${desc}`,
+        '',
+        '请这样继续：',
+        '1. 先看一眼工作目录里已有内容（`ls` 或列目录）——上一轮的产物通常在原地，**不要从头重做**；',
+        '2. 需要背景时读团队状态 md（TEAM.md 与你自己在团队里的 md），不要假设自己记得旧对话；',
+        '3. 继续推进任务，完成或遇到阻塞时按惯例更新任务板/上报。',
+    ]
+    return lines.join('\n')
 }
 
 /** 会话装配服务（注入员工/会话 store + DSH sessionController 窄服务）。 */
@@ -199,6 +253,18 @@ export interface EmployeeSessionService {
     interruptTaskChat(employeeId: string, taskId: string): Promise<EmployeeInterruptResult | undefined>
     /** 任务维度恢复：清 interrupted_at（任务重新可投喂）。 */
     resumeTaskChat(employeeId: string, taskId: string): Promise<EmployeeChatOpenResult | undefined>
+    /**
+     * 重开会话（2026-10-29）：丢掉当前会话，按**当前**团队工作空间建一条新的。
+     *
+     * 为什么需要：`workspace_path` 只影响新建会话——团队改了空间，已在跑的任务会话 cwd 已定，
+     * 于是「越界写」的判定基准依旧是旧目录，而人在 UI 上看不出任何异常（除非每次都对比 cwd）。
+     * 这条入口把「改空间 → 生效」补齐：旧会话关闭（先打断在跑的那轮，避免残留动作落到旧目录），
+     * 新会话按新空间建，任务会话补投一条「为什么重开 + 任务是什么」的上下文。
+     *
+     * **代价是上下文丢失**（新 DSH 会话没有旧对话历史），所以只由人/Lead 显式触发，
+     * 永远不自动重开。任务会话靠 `buildRestartBootstrap` 把任务卡片重新说一遍 + 指向状态 md。
+     */
+    restartSession(employeeId: string, chatKind: EmployeeChatKind, sessionKey?: string): Promise<EmployeeSessionRestartResult>
     /**
      * 直接打断某个 DSH 会话的活跃轮（不写库标记）。给「按 taskId 找到会话」这类调用方兜底用：
      * 返回 true = 确实递交了打断；false = 会话没 attach（没在跑）或 DSH 未提供 cancel。
@@ -241,11 +307,13 @@ export interface WorkspaceResolverDeps {
  * - 其它（chat/test/team）：员工所属/担任 Lead 的团队里，**去重后恰好一个**已配置空间才用；
  *   0 个 = 没配，多个 = 跨团队含糊 —— 一律 undefined（不猜，回落默认 cwd）。
  * - 目录不存在 → `mkdirSync(recursive)` 建出来；建不出/非绝对路径 → undefined（fail-open）。
+ * - `opts.ensureDir === false`：只解析不建目录。漂移检测（对比记录 cwd vs 当前团队空间）
+ *   会频繁调用，不该有 fs 副作用。
  */
 export function createWorkspaceResolver(
     deps: WorkspaceResolverDeps,
-): (employeeId: string, chatKind: EmployeeChatKind, sessionKey: string) => Promise<string | undefined> {
-    return async (employeeId, chatKind, sessionKey) => {
+): (employeeId: string, chatKind: EmployeeChatKind, sessionKey: string, opts?: { ensureDir?: boolean }) => Promise<string | undefined> {
+    return async (employeeId, chatKind, sessionKey, opts) => {
         try {
             let teamIds: string[]
             if (chatKind === 'task' && sessionKey !== '') {
@@ -271,9 +339,8 @@ export function createWorkspaceResolver(
                 log().warn('团队工作空间不是绝对路径，忽略（会话回落默认 cwd）', { employeeId, workspace: dir })
                 return undefined
             }
-            mkdirSync(dir, { recursive: true })
-            return dir
-        } catch (err) {
+            if (opts?.ensureDir !== false) mkdirSync(dir, { recursive: true })
+            return dir        } catch (err) {
             log().warn('工作空间解析失败（会话回落默认 cwd）', { employeeId, chatKind, sessionKey, error: String(err) })
             return undefined
         }
@@ -300,9 +367,45 @@ export function createEmployeeSessionService(deps: {
      * 未注入 / 解析不出 → `create({})`，行为同旧版（cwd = DSH 进程 cwd）。
      * 实现见 `createWorkspaceResolver`（index.ts 装配，测试可单测）。
      */
-    resolveWorkspaceCwd?: (employeeId: string, chatKind: EmployeeChatKind, sessionKey: string) => Promise<string | undefined>
+    resolveWorkspaceCwd?: (
+        employeeId: string,
+        chatKind: EmployeeChatKind,
+        sessionKey: string,
+        opts?: { ensureDir?: boolean },
+    ) => Promise<string | undefined>
+    /**
+     * 任务板（可选）：重开会话时读任务卡片，给新会话补投「这是什么任务」的上下文。
+     * 未注入 → 只重开会话、不补课（员工自行读任务板）。
+     */
+    taskBoard?: Pick<ITaskBoardStore, 'get'>
 }): EmployeeSessionService {
-    function toResult(s: EmployeeSession, existing: boolean): EmployeeChatOpenResult {
+    /**
+     * 团队当前工作空间（期望 cwd），**不建目录**（漂移检测会频繁调用）。
+     * 未注入 resolver / 解析不出 → null（= 无从判定，不谎报漂移）。
+     */
+    async function expectedCwdOf(employeeId: string, chatKind: EmployeeChatKind, sessionKey: string): Promise<string | null> {
+        if (deps.resolveWorkspaceCwd === undefined) return null
+        const p = await deps.resolveWorkspaceCwd(employeeId, chatKind, sessionKey, { ensureDir: false }).catch((err: unknown) => {
+            log().warn('工作空间解析异常（按未配置处理）', { employeeId, chatKind, sessionKey, error: String(err) })
+            return undefined
+        })
+        return typeof p === 'string' && p !== '' ? p : null
+    }
+
+    /**
+     * 建会话用的 cwd（**会建目录**）：团队配了工作空间就用它，否则 undefined（回落 DSH 进程 cwd）。
+     * 失败 fail-open：建不出会话比落错目录更糟。
+     */
+    async function resolveCwdForCreate(employeeId: string, chatKind: EmployeeChatKind, sessionKey: string): Promise<string | undefined> {
+        if (deps.resolveWorkspaceCwd === undefined) return undefined
+        return deps.resolveWorkspaceCwd(employeeId, chatKind, sessionKey).catch((err: unknown) => {
+            log().warn('工作空间解析异常（会话回落默认 cwd）', { employeeId, chatKind, sessionKey, error: String(err) })
+            return undefined
+        })
+    }
+
+    function toResult(s: EmployeeSession, existing: boolean, expectedCwd: string | null = null): EmployeeChatOpenResult {
+        const recorded = s.cwd === undefined || s.cwd === null || s.cwd === '' ? null : s.cwd
         return {
             employeeId: s.employeeId,
             sessionId: s.sessionId,
@@ -312,6 +415,11 @@ export function createEmployeeSessionService(deps: {
             createdAt: s.createdAt,
             lastActiveAt: s.lastActiveAt,
             existing,
+            cwd: recorded,
+            expectedCwd,
+            // 只有「记录的 cwd 已知」且「团队空间已配置」且「两者不等」才算漂移。
+            // 历史行 cwd=NULL（未知）→ 不判漂移：宁可少提示，也不要在老数据上诈唬人。
+            workspaceDrifted: recorded !== null && expectedCwd !== null && !sameWorkspace(recorded, expectedCwd),
         }
     }
 
@@ -409,6 +517,23 @@ export function createEmployeeSessionService(deps: {
     }
 
     /**
+     * 往指定会话投一条纯文本（`mode=steer`）。**不建会话、不走叫停闸门**：
+     * 重开会话后的「补课」必须能投进去，否则新会话等于空转。
+     * 失败只 warn（会话已建好，员工仍可读任务板/状态 md 自行恢复）。
+     */
+    async function deliverText(sessionId: string, requestId: string, text: string): Promise<boolean> {
+        const dsh = deps.getDshSessions()
+        if (dsh === undefined || typeof dsh.prompt !== 'function') return false
+        try {
+            const out = await dsh.prompt({ requestId, sessionId, mode: 'steer', content: [{ type: 'text', text }] }, new AbortController().signal)
+            return out.accepted === true
+        } catch (err) {
+            log().warn('会话补课投喂失败（会话已建好）', { sessionId, error: String(err) })
+            return false
+        }
+    }
+
+    /**
      * 级联叫停 / 恢复该员工的 **active 任务会话**。
      *
      * 为什么必须级联：员工真正干活是在任务会话（`chatKind='task'`）里。群里那个「叫停」如果
@@ -476,7 +601,8 @@ export function createEmployeeSessionService(deps: {
         if (existing !== undefined) {
             // 复用既有会话也重落一次档：员工/团队改过档后，下次打开即生效（幂等，档没变不通知）。
             await applySandboxMode(employee, existing.sessionId)
-            return toResult(existing, true)
+            // 团队工作空间可能在建会话之后改过 → 顺带把「期望 cwd」算出来，UI 据此提示重开会话。
+            return toResult(existing, true, await expectedCwdOf(employeeId, chatKind, sessionKey))
         }
         const dsh = deps.getDshSessions()
         if (dsh === undefined) {
@@ -484,14 +610,7 @@ export function createEmployeeSessionService(deps: {
         }
         // 工作空间（2026-10-29）：团队配了 workspace_path → 以它为 cwd 建会话（沙箱可写边界）。
         // 解析不出（没配 / 跨团队含糊 / 非绝对路径）→ 不传，行为同旧版（回落 DSH 进程 cwd）。
-        // 失败必须 fail-open：建不出会话比落错目录更糟。
-        let cwd: string | undefined
-        if (deps.resolveWorkspaceCwd !== undefined) {
-            cwd = await deps.resolveWorkspaceCwd(employeeId, chatKind, sessionKey).catch((err: unknown) => {
-                log().warn('工作空间解析异常（会话回落默认 cwd）', { employeeId, chatKind, sessionKey, error: String(err) })
-                return undefined
-            })
-        }
+        const cwd = await resolveCwdForCreate(employeeId, chatKind, sessionKey)
         const created = await dsh.create(cwd === undefined ? {} : { cwd })
         if (created === undefined || typeof created.sessionId !== 'string' || created.sessionId === '') {
             throw new Error(`DSH 会话创建失败（返回无 sessionId）: ${JSON.stringify(created)}`)
@@ -504,11 +623,13 @@ export function createEmployeeSessionService(deps: {
         if (typeof employee.model === 'string' && employee.model !== '') {
             await applyEmployeeModel(created.sessionId, employee.model)
         }
-        const recorded = await deps.sessions.record(employeeId, created.sessionId, chatKind, sessionKey)
+        // cwd 落库（2026-10-29）：记下这条会话的沙箱可写根。解析不出（团队没配空间）→ 传 null
+        // 显式记「未知」，而不是省略（省略=保持旧值，对新建槽位等价，但语义含糊）。
+        const recorded = await deps.sessions.record(employeeId, created.sessionId, chatKind, sessionKey, cwd ?? null)
         // 员工会话没有聊天窗 → 登记为「无 UI 会话」，授权请求改用 30 分钟窗口
         // （默认 120s 会让任务板的轮询根本来不及看到就被判拒绝）。
         markHeadlessSession(created.sessionId, true)
-        return toResult(recorded, false)
+        return toResult(recorded, false, cwd ?? null)
     }
 
     /**
@@ -548,7 +669,7 @@ export function createEmployeeSessionService(deps: {
 
         async getChat(employeeId): Promise<EmployeeChatOpenResult | undefined> {
             const s = await deps.sessions.getActive(employeeId, 'chat', '')
-            return s === undefined ? undefined : toResult(s, true)
+            return s === undefined ? undefined : toResult(s, true, await expectedCwdOf(employeeId, 'chat', ''))
         },
 
         async closeChat(employeeId): Promise<EmployeeChatOpenResult | undefined> {
@@ -561,13 +682,76 @@ export function createEmployeeSessionService(deps: {
         },
 
         async getTaskChat(employeeId, taskId): Promise<EmployeeChatOpenResult | undefined> {
-            const s = await deps.sessions.getActive(employeeId, 'task', requireTaskId(taskId))
-            return s === undefined ? undefined : toResult(s, true)
+            const key = requireTaskId(taskId)
+            const s = await deps.sessions.getActive(employeeId, 'task', key)
+            return s === undefined ? undefined : toResult(s, true, await expectedCwdOf(employeeId, 'task', key))
         },
 
         async closeTaskChat(employeeId, taskId): Promise<EmployeeChatOpenResult | undefined> {
             const s = await deps.sessions.close(employeeId, 'task', requireTaskId(taskId))
             return s === undefined ? undefined : toResult(s, false)
+        },
+
+        /**
+         * 重开会话（2026-10-29）：关旧建新，新会话按**当前**团队工作空间建。
+         *
+         * 顺序（每步都有理由）：
+         *  ① 先打断旧会话正在跑的轮 —— 不打断的话它还会往旧 cwd 写东西，
+         *     而「纠正 cwd」正是本操作的目的；
+         *  ② 再建新会话（此时 resolver 会确保目录存在）；
+         *  ③ 覆盖映射（同主键 UPSERT，旧 sessionId 脱离映射）；
+         *  ④ 任务维度补投一条「这是什么任务 + 先看目录现状」的上下文（新会话没有旧历史）。
+         *
+         * **不自动重开**：上下文会丢，必须由人/Lead 显式触发（UI 只在漂移时提示）。
+         */
+        async restartSession(employeeId, chatKind, sessionKey = ''): Promise<EmployeeSessionRestartResult> {
+            const key = chatKind === 'task' ? requireTaskId(sessionKey) : ''
+            const employee = await requireActiveEmployee(employeeId)
+            const dsh = deps.getDshSessions()
+            if (dsh === undefined) {
+                throw new Error('DSH 会话服务未装配（ctx.sessionController 缺失），无法重开会话')
+            }
+            const previous = await deps.sessions.getActive(employeeId, chatKind, key)
+            const cancelledTurn = previous === undefined ? false : cancelTurnImpl(previous.sessionId)
+
+            const cwd = await resolveCwdForCreate(employeeId, chatKind, key)
+            const created = await dsh.create(cwd === undefined ? {} : { cwd })
+            if (created === undefined || typeof created.sessionId !== 'string' || created.sessionId === '') {
+                throw new Error(`DSH 会话创建失败（返回无 sessionId）: ${JSON.stringify(created)}`)
+            }
+            await applySandboxMode(employee, created.sessionId)
+            if (typeof employee.model === 'string' && employee.model !== '') {
+                await applyEmployeeModel(created.sessionId, employee.model)
+            }
+            // 覆盖映射：session_id 换新、status=active、interrupted_at 清空（见 store.record 注释）。
+            const recorded = await deps.sessions.record(employeeId, created.sessionId, chatKind, key, cwd ?? null)
+            markHeadlessSession(created.sessionId, true)
+
+            // 任务会话补课：没有任务（或未注入任务板）就跳过，不阻断重开本身。
+            let bootstrapped = false
+            if (chatKind === 'task' && deps.taskBoard !== undefined) {
+                const task = await deps.taskBoard.get(key).catch((err: unknown) => {
+                    log().warn('重开会话时读任务失败（跳过补课投喂）', { employeeId, taskId: key, error: String(err) })
+                    return undefined
+                })
+                if (task !== undefined) {
+                    const text = buildRestartBootstrap({
+                        task,
+                        cwd: cwd ?? null,
+                        reason: previous === undefined ? '该任务此前没有建立过会话' : '工作空间/上下文已重开',
+                    })
+                    bootstrapped = await deliverText(created.sessionId, `employee-restart-${randomUUID()}`, text)
+                }
+            }
+            return {
+                employeeId,
+                chatKind,
+                sessionKey: key,
+                previousSessionId: previous === undefined ? null : previous.sessionId,
+                session: toResult(recorded, false, cwd ?? null),
+                cancelledTurn,
+                bootstrapped,
+            }
         },
 
         /**

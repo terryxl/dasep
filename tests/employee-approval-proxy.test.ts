@@ -25,14 +25,8 @@ import {
     markHeadlessSession,
     respondApproval,
 } from '@dasep-ai/common'
-import {
-    createAppDbAt,
-    createEmployeeSessionStore,
-    createEmployeeStore,
-    createTaskBoardStore,
-    createTeamStore,
-    ensureDigitalEmployeeSchema,
-} from '@dasep-ai/storage'
+import { createEmployeeSessionStore, createEmployeeStore, createTaskBoardStore, createTeamStore, ensureDigitalEmployeeSchema } from '../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt } from '@dasep-ai/storage'
 import { createEmployeeApprovalService } from '../dasep-modules/dasep-employee/backend/dist/employee-approvals.js'
 import {
     EMPLOYEE_LEAD_TOOL_IDS,

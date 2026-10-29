@@ -10,7 +10,8 @@
  *   - 主键 UUID（业务不传 id，系统生成 randomUUID）；created_at 显式毫秒（Date.now()）。
  */
 import { randomUUID } from 'node:crypto'
-import type { IAppDb, IAuditStore, AuditEntry, AuditFilter, AuditRecord, AuditActorKind } from '@dasep-ai/common'
+import type { IAuditStore, AuditEntry, AuditFilter, AuditRecord, AuditActorKind } from '../domain/index.ts'
+import type { IAppDb } from '@dasep-ai/common'
 
 const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 200

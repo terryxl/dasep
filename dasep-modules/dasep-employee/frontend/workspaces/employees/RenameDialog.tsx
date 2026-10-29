@@ -4,7 +4,7 @@
  * 保存成功后回调 onSaved（父级 reload 并关闭）。
  */
 import { useState } from 'react'
-import type { EmployeeDetail } from '@dasep-ai/common'
+import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 

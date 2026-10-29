@@ -13,21 +13,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  intersectCapabilities,
-  missingSkillReferences,
-  normalizeEmployeeStatus,
-  employeeDenyTools,
-  buildEmployeePersonaSection,
-  projectRoster,
-  selectUndelivered,
-  nextPending,
-  countPending,
-  payloadBytes,
-  validateEnqueue,
-  planGoalTasks,
-  type MailboxMessage,
-} from '@dasep-ai/common'
+import { intersectCapabilities, missingSkillReferences, normalizeEmployeeStatus, employeeDenyTools, buildEmployeePersonaSection, projectRoster, selectUndelivered, nextPending, countPending, payloadBytes, validateEnqueue, planGoalTasks } from '../dasep-modules/dasep-employee/backend/dist/domain/index.js'
+import { type MailboxMessage } from '../dasep-modules/dasep-employee/backend/src/domain/index.ts'
 
 test('intersectCapabilities：白名单 ∩ 可见集，保留白名单顺序', () => {
   const allowlist = ['write', 'edit', 'read', 'webFetch', 'tool-subagent']

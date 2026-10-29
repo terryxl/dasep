@@ -14,43 +14,11 @@
  * （S9 团队 CRUD / S23 构建器 upsert），不在本文件实现。
  */
 import type { ModuleRpcMethods } from '@dasep-ai/core'
-import {
-  type IEmployeeStore,
-  type ITeamStore,
-  type ISkillStore,
-  type ITaskBoardStore,
-  type IChatMessageStore,
-  type IMeetingStore,
-  type IAuditStore,
-  type AuditEntry,
-  type AuditRecord,
-  type EmployeeInput,
-  type EmployeeDetail,
-  type TeamDetail,
-  type RosterProjection,
-  type RosterNameClaim,
-  type TeamTask,
-  type TeamTaskCheckpoint,
-  type ChatMessage,
-  type Meeting,
-  type MeetingTranscript,
-  type MeetingPolicy,
-  type MeetingSummary,
-  type ImBindingWire,
-  type ImChannelId,
-  type ImBindingTargetKind,
-  type IEmployeeSessionStore,
-  type EmployeeSession,
-  projectRoster,
-  planGoalTasks,
-  listPendingApprovals,
-  respondApproval,
-  parseMentions,
-  type ApprovalAskView,
-  type ApprovalOutcome,
-} from '@dasep-ai/common'
-import type { IImBridgeStore } from '@dasep-ai/storage'
-import type { EmployeeSessionService, EmployeeChatOpenResult, EmployeeInterruptResult } from './employee-session-service.js'
+import { projectRoster, planGoalTasks, parseMentions } from './domain/index.ts'
+import { type IEmployeeStore, type ITeamStore, type ITaskBoardStore, type IChatMessageStore, type IMeetingStore, type IAuditStore, type AuditEntry, type AuditRecord, type EmployeeInput, type EmployeeDetail, type TeamDetail, type RosterProjection, type RosterNameClaim, type TeamTask, type TeamTaskCheckpoint, type ChatMessage, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type IEmployeeSessionStore, type EmployeeSession } from './domain/index.ts'
+import { type ISkillStore, type ImBindingWire, type ImChannelId, type ImBindingTargetKind, listPendingApprovals, respondApproval, type ApprovalAskView, type ApprovalOutcome } from '@dasep-ai/common'
+import type { IImBridgeStore } from './db/index.ts'
+import type { EmployeeSessionService, EmployeeChatOpenResult, EmployeeInterruptResult, EmployeeSessionRestartResult } from './employee-session-service.js'
 import { isAbsolutePath } from './collab-contract.js'
 import { normalizeAttachments } from './employee-session-service.js'
 import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
@@ -241,10 +209,10 @@ export function employeeChannelMethods(
   meetingStore: IMeetingStore,
   auditStore: IAuditStore,
   imBridgeStore?: IImBridgeStore,
-  leadIntentStore?: import('@dasep-ai/storage').ILeadIntentStore,
-  employeeMarketStore?: import('@dasep-ai/storage').IEmployeeMarketStore,
+  leadIntentStore?: import('./db/index.ts').ILeadIntentStore,
+  employeeMarketStore?: import('./db/index.ts').IEmployeeMarketStore,
   /** P3/M6：个人任务（真人单聊普通员工派活） */
-  personalTaskStore?: import('@dasep-ai/common').IPersonalTaskStore,
+  personalTaskStore?: import('./domain/index.ts').IPersonalTaskStore,
   /** 员工授权聚合（任务板「等待授权」区块 / 归属 enrich；缺省时退回裸 pending 列表）。 */
   approvalService?: import('./employee-approvals.js').EmployeeApprovalService,
 ): ModuleRpcMethods {
@@ -1047,6 +1015,40 @@ export function employeeChannelMethods(
       const employeeId = requireString(args.employeeId, 'employeeId')
       const out = await sessionService.interruptState(employeeId)
       return out ?? null
+    },
+    // ---------- 重开会话（工作空间变更生效 / 人工清空上下文；2026-10-29） ----------
+    /**
+     * 重开会话：关旧建新，新会话按**当前**团队工作空间建 cwd。
+     *
+     * 为什么需要入口：`workspace_path` 只影响新建会话 —— 团队改了空间/换人接手/上下文跑偏，
+     * 老会话仍钉在旧目录（越界写判定基准因此是错的）。这里让「改空间 → 生效」闭环。
+     * **代价是上下文丢失**，故只由人显式触发（UI 在检测到 cwd 漂移时才提示）。
+     */
+    'employee/sessionRestart': async (args): Promise<EmployeeSessionRestartResult> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const chatKind = args.chatKind === 'task' || args.chatKind === 'team' || args.chatKind === 'test' ? args.chatKind : 'chat'
+      const sessionKey = typeof args.sessionKey === 'string' ? args.sessionKey : ''
+      if (chatKind === 'task' && sessionKey.trim() === '') {
+        throw new Error('重开任务会话需要 sessionKey（= taskId）')
+      }
+      const result = await sessionService.restartSession(employeeId, chatKind, sessionKey)
+      auditLog({
+        actorKind: 'human',
+        employeeId,
+        userId: callerUserId(args),
+        action: 'session/restart',
+        target: result.session.sessionId,
+        detailJson: JSON.stringify({
+          chatKind,
+          sessionKey: result.sessionKey,
+          previousSessionId: result.previousSessionId,
+          cwd: result.session.cwd,
+          expectedCwd: result.session.expectedCwd,
+          cancelledTurn: result.cancelledTurn,
+          bootstrapped: result.bootstrapped,
+        }),
+      })
+      return result
     },
     'employee/meetingVote': async (args): Promise<MeetingTranscript> => {
       const meetingId = requireString(args.meetingId, 'meetingId')

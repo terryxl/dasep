@@ -6,7 +6,7 @@
  * 自持全部审计查询态；挂载即加载最近一页。
  */
 import { useEffect, useState } from 'react'
-import type { EmployeeDetail } from '@dasep-ai/common'
+import type { EmployeeDetail } from '@domain/index'
 import type { AuditRecordWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'

@@ -33,7 +33,7 @@ export * from '../utils/format-time.ts'
 export * from '../im/index.ts'
 // 插件安装 spec 归一化（纯函数，浏览器安全）：市场「插件」tab 安装框命令文本 → DSH spec。
 export * from '../plugins/index.ts'
-// 「用户已配置的 LLM」投影（纯函数 + 纯类型，浏览器安全）：数字员工向导模型下拉
-// 经 '@dasep-ai/common' 取用 —— 漏了这里，浏览器端会报
-// "does not provide an export named 'buildConfiguredLlmOptions'"（main 入口有、browser 子集没有）。
-export * from '../digital-employee/configuredLlm.ts'
+// ⚠️ 「用户已配置的 LLM」投影（原 digital-employee/configuredLlm）**不在这里**：
+// 那是数字员工向导专用的纯函数，2026-10-29 随整个员工领域层收回模块内
+// （`dasep-modules/dasep-employee/backend/src/domain/configuredLlm.ts`）。
+// 本包只放**所有模块都要用**的公共契约 —— 可选模块的代码不进公共包。

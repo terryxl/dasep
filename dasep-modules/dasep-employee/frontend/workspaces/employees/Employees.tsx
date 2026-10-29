@@ -24,7 +24,7 @@
  */
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { ConfirmDialog } from '@dasep-ai/component'
-import type { EmployeeDetail, TeamDetail, RosterProjection } from '@dasep-ai/common'
+import type { EmployeeDetail, TeamDetail, RosterProjection } from '@domain/index'
 import {
   useEmployeeRpc,
   type EmployeeConversation,

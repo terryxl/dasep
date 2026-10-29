@@ -6,7 +6,7 @@
  * 与「新建数字员工」页完全同款），无底部按钮行、无关闭按钮（切换视图走左栏入口）。
  */
 import { TeamCreateFields, useTeamCreate } from './TeamCreateForm'
-import type { EmployeeDetail } from '@dasep-ai/common'
+import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 

@@ -35,8 +35,10 @@
  * 派发，挂 tools scoped ctx 收不到）——见 installEmployeeAssembly 的 pluginCtx 参数。
  */
 
-import { getDefaultLogger, employeeDenyTools, buildEmployeePersonaSection } from '@dasep-ai/common'
-import { createAppDb, createEmployeeSessionStore, createEmployeeStore, createTeamStore, createChatStore, createAuditStore, createImBridgeStore, createLeadIntentStore, type IAppDb } from '@dasep-ai/storage'
+import { employeeDenyTools, buildEmployeePersonaSection } from '../../dasep-modules/dasep-employee/backend/src/domain/index.ts'
+import { getDefaultLogger } from '@dasep-ai/common'
+import { createEmployeeSessionStore, createEmployeeStore, createTeamStore, createChatStore, createAuditStore, createImBridgeStore, createLeadIntentStore } from '../../dasep-modules/dasep-employee/backend/src/db/index.ts'
+import { createAppDb, type IAppDb } from '@dasep-ai/storage'
 // P2/S30 员工协作契约（常量 + 协作协议段）：**零 import 纯文件**，跨包相对路径直读源码
 // （先例：../../dasep-component/.../toolNotFound.ts）。员工的东西归 dasep-employee 模块。
 import { EMPLOYEE_COLLAB_TOOL_SET, EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, keepCollabTools, buildCollabProtocolSection, type CollabInfo } from '../../dasep-modules/dasep-employee/backend/src/collab-contract.ts'

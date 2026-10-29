@@ -27,7 +27,7 @@
  * 采样是**纯内存比对**，开销可忽略。终态 / 消失的 job 立即丢轨道（不会泄漏）。
  */
 
-import { getDefaultLogger } from '@dasep-ai/common'
+import { getDefaultLogger, evaluateWatchLevel, formatMs, type WatchLevel, type WatchLevelResult } from '@dasep-ai/common'
 import { declarationFor, resolveThresholds } from './heartbeat.ts'
 import { isTerminal, type JobViewLike } from './job-source.ts'
 
@@ -36,8 +36,8 @@ export const WATCHDOG_INTERVAL_MS = 60_000
 
 const log = () => getDefaultLogger('dasep-task-watchdog')
 
-/** 三段式的段位。 */
-export type WatchLevel = 'ok' | 'stale' | 'overdue'
+/** 三段式的段位（再导出，保持公共 API 稳定；真源已迁 @dasep-ai/common/supervisor）。 */
+export type { WatchLevel } from '@dasep-ai/common'
 
 /** 单个 job 的看门狗视图（挂在 list 的每个 job 上，前端据此显示黄点/红点）。 */
 export interface JobWatchView {
@@ -82,14 +82,6 @@ interface Track {
   lastOutputAt: number
   /** 是否**曾经**见过 progress/detail（决定能否用 S2 判据）。 */
   hasProgress: boolean
-}
-
-function formatMs(ms: number): string {
-  const s = Math.round(ms / 1000)
-  if (s < 90) return `${s} 秒`
-  const m = Math.round(s / 60)
-  if (m < 90) return `${m} 分钟`
-  return `${(m / 60).toFixed(1)} 小时`
 }
 
 /** 看门狗实例（桥持有一个；不放在模块级单例，便于将来测试多实例）。 */
@@ -160,7 +152,8 @@ export class Watchdog {
     return this.summary()
   }
 
-  /** 单 job 判定（三段式的核心，§4.3(a) 的组合判据）。 */
+  /** 单 job 判定（三段式的核心，§4.3(a) 的组合判据）。分类委托给公共核心 evaluateWatchLevel，
+   *  本方法只负责把 job/track 适配成观测值、补回视图所需的原始 idle 数字、记告警日志。 */
   private judge(job: JobViewLike, track: Track, now: number): JobWatchView {
     const decl = declarationFor(job.kind, job.id)
     const th = resolveThresholds(decl)
@@ -168,35 +161,29 @@ export class Watchdog {
     const progressIdleMs = Math.max(0, now - track.lastProgressAt)
     const elapsedMs = Math.max(0, now - job.startedAt)
 
-    let level: WatchLevel = 'ok'
-    let reason = ''
+    // 纯分类（数据源无关）：三段式 ok → stale → overdue。
+    const result: WatchLevelResult = evaluateWatchLevel(
+      {
+        startedAt: job.startedAt,
+        lastProgressAt: track.lastProgressAt,
+        lastOutputAt: track.lastOutputAt,
+        hasProgress: track.hasProgress,
+      },
+      th,
+      now,
+      th.declared,
+    )
 
-    if (elapsedMs > th.deadlineMs) {
-      // ③ 超期（§4.3(d) 检测项「job 超期」）—— 与"停没停"无关，跑太久本身就是信号。
-      level = 'overdue'
-      reason = `已运行 ${formatMs(elapsedMs)}，超过期限 ${formatMs(th.deadlineMs)}${th.declared ? '（声明值）' : ''}`
-    } else if (track.hasProgress && progressIdleMs > th.escalateMs) {
-      // ③ 劝退：S2 停了 3×T2 以上（有推进语义却推进不动）。
-      level = 'overdue'
-      reason = `进展停滞 ${formatMs(progressIdleMs)}（容忍上限 ${formatMs(th.progressStallMs)}）`
-    } else if (outputIdleMs > th.outputStallMs && (!track.hasProgress || progressIdleMs > th.progressStallMs)) {
-      // ② 告警：S3 停 > T1，且（无 S2 语义）或（S2 也停 > T2）。
-      level = 'stale'
-      reason = track.hasProgress
-        ? `无输出 ${formatMs(outputIdleMs)}、进展停 ${formatMs(progressIdleMs)}，可能卡住`
-        : `无输出 ${formatMs(outputIdleMs)}，可能卡住`
-    }
-
-    if (level !== 'ok') {
+    if (result.level !== 'ok') {
       log().info('看门狗告警（只提示，不自动停止）', {
         where: 'watchdog.ts#judge',
-        fields: { jobId: job.id, kind: job.kind, level, outputIdleMs, progressIdleMs, elapsedMs },
+        fields: { jobId: job.id, kind: job.kind, level: result.level, outputIdleMs, progressIdleMs, elapsedMs },
       })
     }
 
     return {
-      level,
-      reason,
+      level: result.level,
+      reason: result.reason,
       outputIdleMs,
       progressIdleMs,
       elapsedMs,
@@ -204,7 +191,7 @@ export class Watchdog {
       progressStallMs: th.progressStallMs,
       deadlineMs: th.deadlineMs,
       declared: th.declared,
-      suggestKill: level === 'overdue',
+      suggestKill: result.level === 'overdue',
     }
   }
 

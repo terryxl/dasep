@@ -15,7 +15,7 @@
  * 发布成功后 refreshKey 自增 → TaskBoard 重载。
  */
 import { useState } from 'react'
-import type { EmployeeDetail, TeamDetail } from '@dasep-ai/common'
+import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import TaskBoard from './TaskBoard'
 import styles from './employees.module.scss'

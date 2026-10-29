@@ -8,14 +8,9 @@
  * `buildConfiguredLlmOptions()`（纯逻辑，契约层）；本文件只负责取数 + React 状态。
  */
 import { useEffect, useState } from 'react'
-import {
-  createDshRpc,
-  buildConfiguredLlmOptions,
-  type ConfiguredLlmOption,
-  type ModelCatalogGroupsWire,
-  type SettingsDescribeWire,
-  type TeamDetail,
-} from '@dasep-ai/common'
+import { buildConfiguredLlmOptions } from '@domain/index'
+import { type ConfiguredLlmOption, type ModelCatalogGroupsWire, type SettingsDescribeWire, type TeamDetail } from '@domain/index'
+import { createDshRpc } from '@dasep-ai/common'
 import type { useEmployeeRpc } from './services/employee.rpc'
 
 /** 员工 RPC 调用器类型（拆分组件统一用它标注 props，避免各自重复推导）。 */

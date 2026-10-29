@@ -7,8 +7,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { createAppDbAt, ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createTaskBoardStore } from '@dasep-ai/storage'
-import { TEAM_TASK_STALE_REVISION } from '@dasep-ai/common'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createTaskBoardStore } from '../../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt } from '@dasep-ai/storage'
+import { TEAM_TASK_STALE_REVISION } from '../../dasep-modules/dasep-employee/backend/dist/domain/index.js'
 
 const EMP1 = '11111111-1111-4111-8111-111111111111'
 const EMP2 = '22222222-2222-4222-8222-222222222222'
@@ -320,6 +321,76 @@ describe('S24 配额 maxTasks', () => {
                 await db.close()
                 cleanup(dir)
             }
+        } finally {
+            cleanup(dir)
+        }
+    })
+})
+
+// ---------------------------------------------------------------------------
+// S34 SLA 看门狗数据层：claimed_at 生命周期 + setSlaState + listInProgressForSla
+// ---------------------------------------------------------------------------
+
+describe('S34 SLA 看门狗数据层', () => {
+    test('claim 写入 claimedAt；release 清 NULL；rowToTask 解析 slaState', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'dasep-sla-claimed-'))
+        try {
+            await withDb(dir, async ({ taskBoard }) => {
+                const t = await taskBoard.create({ teamId: TEAM_A, title: '任务' })
+                assert.equal(t.claimedAt, null)
+                assert.equal(t.slaState, null)
+                const claimed = await taskBoard.claim(t.id, 1, EMP1)
+                assert.ok(claimed.claimedAt !== null && claimed.claimedAt > 0)
+                const released = await taskBoard.release(t.id, 2)
+                assert.equal(released.claimedAt, null)
+            })
+        } finally {
+            cleanup(dir)
+        }
+    })
+
+    test('setSlaState 写评级且不刷新 updatedAt（不污染心跳）；对 completed 任务无效', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'dasep-sla-state-'))
+        try {
+            await withDb(dir, async ({ taskBoard }) => {
+                const t = await taskBoard.create({ teamId: TEAM_A, title: '任务' })
+                await taskBoard.claim(t.id, 1, EMP1)
+                const before = (await taskBoard.get(t.id))!.updatedAt
+                const ok = await taskBoard.setSlaState(t.id, 'stale')
+                assert.equal(ok, true)
+                const after = await taskBoard.get(t.id)
+                assert.equal(after!.slaState, 'stale')
+                assert.equal(after!.updatedAt, before) // 看门狗写评级不能刷新 updated_at
+                // 已结算 → 无效（仅 pending/in_progress 可写）
+                await taskBoard.complete(t.id, 2)
+                const noop = await taskBoard.setSlaState(t.id, 'overdue')
+                assert.equal(noop, false)
+                assert.equal((await taskBoard.get(t.id))!.slaState, 'stale')
+            })
+        } finally {
+            cleanup(dir)
+        }
+    })
+
+    test('listInProgressForSla 只返回 in_progress+有 owner，按 updated_at 升序（最久未动优先）', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'dasep-sla-list-'))
+        try {
+            await withDb(dir, async ({ taskBoard }) => {
+                const pending = await taskBoard.create({ teamId: TEAM_A, title: '待认领' })
+                const a = await taskBoard.create({ teamId: TEAM_A, title: '甲' })
+                await taskBoard.claim(a.id, 1, EMP1)
+                const b = await taskBoard.create({ teamId: TEAM_A, title: '乙' })
+                await taskBoard.claim(b.id, 1, EMP2)
+                const c = await taskBoard.create({ teamId: TEAM_A, title: '丙' })
+                await taskBoard.claim(c.id, 1, EMP1)
+                await taskBoard.complete(c.id, 2) // completed 不进候选
+                const list = await taskBoard.listInProgressForSla(50)
+                // 同秒认领时 updated_at 精度为秒 → 相等顺序不定；只断言集合与过滤语义（丙已结算排除）。
+                assert.deepEqual(new Set(list.map((x) => x.title)), new Set(['甲', '乙']))
+                assert.equal(list.length, 2)
+                assert.equal(list.every((x) => x.status === 'in_progress' && x.ownerId !== null), true)
+                void pending
+            })
         } finally {
             cleanup(dir)
         }

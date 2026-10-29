@@ -106,8 +106,8 @@ import {
   evalAssets,
   locateView,
   viewAccess,
-  // 数字员工向导「已配置 LLM」投影
-  buildConfiguredLlmOptions,
+  // 数字员工向导「已配置 LLM」投影 —— 2026-10-29 起**不在 common**（员工模块私有领域层，
+  // 模块前端经 @domain alias 自取并打进自己的 bundle），故此处不再需要保全。
   // 资料库相对时间
   formatRelativeTime,
 } from "./vendor-shim";
@@ -171,6 +171,5 @@ import {
   evalAssets,
   locateView,
   viewAccess,
-  buildConfiguredLlmOptions,
   formatRelativeTime,
 };

@@ -9,7 +9,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createAppDbAt, ensureDigitalEmployeeSchema, createLeadIntentStore, type IAppDb } from '@dasep-ai/storage'
+import { ensureDigitalEmployeeSchema, createLeadIntentStore } from '../../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt, type IAppDb } from '@dasep-ai/storage'
 
 const LEAD = '33333333-3333-4333-8333-333333333333'
 const TEAM_A = '33333333-3333-4333-8333-333333333333'
@@ -83,8 +84,15 @@ test('markReplied：awaiting → pending 并补 reply_text（幂等；空文本�
 })
 
 test('takePending：只取 pending（awaiting 不取）；多 pending 按时间最旧', async () => {
-  // 清掉前序测试遗留的 pending（markReplied 用例的 s-4 从未 markDone，避免污染顺序断言）
-  while ((await store.takePending()) !== undefined) { /* drain */ }
+  // 清掉前序测试遗留的 pending。
+  // ⚠️ `takePending()` **只取不消费**（消费靠 markDone，设计如此：取 → 处理 → markDone），
+  // 此前写成 `while (takePending() !== undefined) drain` = 只要库里有 pending 就永远拿到同一条
+  // → 整文件跑必死循环（2026-10-29 定位，本用例单跑却不挂所以一直没暴露）。
+  for (let guard = 0; guard < 50; guard += 1) {
+    const stale = await store.takePending()
+    if (stale === undefined) break
+    await store.markDone(stale.id)
+  }
   const early = await store.createAwaiting({ sessionId: 's-5', teamId: TEAM_A, leadEmployeeId: LEAD, originalText: '任务甲' })
   await new Promise((r) => setTimeout(r, 5)) // 保证 created_at 可区分（同毫秒会退化为 id 排序）
   const late = await store.createAwaiting({ sessionId: 's-6', teamId: TEAM_A, leadEmployeeId: LEAD, originalText: '任务乙' })
@@ -94,9 +102,11 @@ test('takePending：只取 pending（awaiting 不取）；多 pending 按时间�
   await store.createAwaiting({ sessionId: 's-7', teamId: TEAM_A, leadEmployeeId: LEAD, originalText: '还没回复' })
   const first = await store.takePending()
   assert.equal(first?.id, early.id) // 更早 replied 的先取
+  await store.markDone(first!.id) // 取到 → 处理完 → 出队（不 markDone 的话下一条永远是它）
   const second = await store.takePending()
   assert.equal(second?.id, late.id)
-  assert.equal(await store.takePending(), undefined) // awaiting 不取出
+  await store.markDone(second!.id)
+  assert.equal(await store.takePending(), undefined) // 只剩 awaiting，不进队列
 })
 
 test('markDone：pending → done（幂等：done 后再调仍返回 true）；awaiting 不可 done', async () => {

@@ -12,26 +12,9 @@
  * 脏值归一：status / member_type 字面量非法 → 该行按默认处理（active / 直接判非法跳过），
  * 读路径不因脏数据整体失败（与 skill-store 口径一致）。
  */
-import {
-  type IAppDb,
-  type Employee,
-  type EmployeeChatKind,
-  type EmployeeDetail,
-  type EmployeeInput,
-  type EmployeeSession,
-  type EmployeeSessionStatus,
-  type EmployeeStatus,
-  type IEmployeeSessionStore,
-  type Team,
-  type TeamDetail,
-  type TeamInput,
-  type TeamMember,
-  type TeamMemberInput,
-  type TeamMemberType,
-  missingSkillReferences,
-  normalizeEmployeeStatus,
-  quotaViolations,
-} from '@dasep-ai/common'
+import { missingSkillReferences, normalizeEmployeeStatus, quotaViolations } from '../domain/index.ts'
+import { type Employee, type EmployeeChatKind, type EmployeeDetail, type EmployeeInput, type EmployeeSession, type EmployeeSessionStatus, type EmployeeStatus, type IEmployeeSessionStore, type Team, type TeamDetail, type TeamInput, type TeamMember, type TeamMemberInput, type TeamMemberType } from '../domain/index.ts'
+import { type IAppDb } from '@dasep-ai/common'
 import { randomUUID } from 'node:crypto'
 
 // ---------------------------------------------------------------------------
@@ -233,7 +216,7 @@ async function claimRosterName(db: IAppDb, kind: 'employee' | 'team', name: stri
 }
 
 /** 创建员工 DAO（宿主/模块开库 + ensure 后调用一次，进程级单例）。 */
-export function createEmployeeStore(db: IAppDb): import('@dasep-ai/common').IEmployeeStore {
+export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IEmployeeStore {
     async function readDetail(id: string): Promise<EmployeeDetail | undefined> {
         const rows = await db.query<RawEmployeeRow>(`${EMPLOYEE_SELECT} WHERE id = ?`, [id])
         if (rows.length === 0) return undefined
@@ -396,7 +379,7 @@ function assertValidTeamId(id: string): void {
 }
 
 /** 创建团队 DAO（宿主/模块开库 + ensure 后调用一次，进程级单例）。 */
-export function createTeamStore(db: IAppDb): import('@dasep-ai/common').ITeamStore {
+export function createTeamStore(db: IAppDb): import('../domain/index.ts').ITeamStore {
     async function readMembers(teamId: string): Promise<TeamMember[]> {
         const rows = await db.query<RawTeamMemberRow>(MEMBERS_SELECT, [teamId])
         const out: TeamMember[] = []
@@ -612,6 +595,7 @@ interface RawEmployeeSessionRow {
     session_key: string | null
     status: string
     interrupted_at: number | null
+    cwd?: string | null
     created_at: number
     last_active_at: number
     user_title?: string | null
@@ -633,6 +617,7 @@ function toEmployeeSession(r: RawEmployeeSessionRow): EmployeeSession {
         sessionKey: r.session_key ?? '',
         status: normalizeSessionStatus(r.status),
         interruptedAt: r.interrupted_at === null || r.interrupted_at === undefined ? null : Number(r.interrupted_at),
+        cwd: r.cwd === null || r.cwd === undefined ? null : String(r.cwd),
         createdAt: r.created_at,
         lastActiveAt: r.last_active_at,
         userTitle: r.user_title ?? null,
@@ -648,6 +633,8 @@ function toEmployeeSession(r: RawEmployeeSessionRow): EmployeeSession {
  *     （session_id 替换 + status 置 active）。「不静默换会话」的防御在服务层：
  *     openChat 先查 active（存在则根本不会 record），record 只会落到空槽或 closed 槽
  *     （close = 显式释放槽位 → 允许换新会话）。
+ *     2026-10-29 起它也是「重开会话」的落库入口（`sessionRestart`）：重开必须由人/Lead
+ *     显式触发，走的是同一条 UPSERT，只是调用方跳过了 openChat 的复用判断。
  */
 export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
     return {
@@ -659,18 +646,29 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
             return rows[0] === undefined ? undefined : toEmployeeSession(rows[0])
         },
 
-        async record(employeeId, sessionId, chatKind = 'chat', sessionKey = ''): Promise<EmployeeSession> {
+        async record(employeeId, sessionId, chatKind = 'chat', sessionKey = '', cwd): Promise<EmployeeSession> {
             if (sessionId === '' || !/^[\w-]{1,64}$/.test(sessionId)) {
                 throw new Error(`[dasep-storage] 会话 id 非法（须为 DSH 会话全键，1-64 位字母数字/下划线/连字符）: ${sessionId}`)
             }
+            // cwd 三态（2026-10-29）：
+            //   undefined → **不动**该列（兼容既有调用；不把已知的旧 cwd 抹成未知）
+            //   null      → 显式置空（新会话确实回落到了 DSH 进程 cwd）
+            //   string    → 写入（建会话时解析出的团队工作空间）
+            // interrupted_at 一律清空：能走到 ON CONFLICT 的槽位只可能是「closed 槽重开」或
+            // 「显式重开会话」，继承旧叫停标记会让新会话一开就拒收消息。
+            // created_at 一并刷新——该列语义是「这条会话建立时间」，重开就是新会话的时间。
+            const keepCwd = cwd === undefined
             await db.exec(
-                `INSERT INTO dasep_employee_session (employee_id, session_id, chat_kind, session_key)
-                 VALUES (?, ?, ?, ?)
+                `INSERT INTO dasep_employee_session (employee_id, session_id, chat_kind, session_key, cwd)
+                 VALUES (?, ?, ?, ?, ?)
                  ON CONFLICT(employee_id, chat_kind, session_key) DO UPDATE SET
                    session_id = excluded.session_id,
                    status = 'active',
+                   interrupted_at = NULL,
+                   ${keepCwd ? '' : 'cwd = excluded.cwd,'}
+                   created_at = strftime('%s','now')*1000,
                    last_active_at = strftime('%s','now')*1000`,
-                [employeeId, sessionId, chatKind, sessionKey],
+                [employeeId, sessionId, chatKind, sessionKey, cwd === undefined ? null : cwd],
             )
             const rows = await db.query<RawEmployeeSessionRow>(
                 'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ? AND session_key = ?',

@@ -1,4 +1,8 @@
-/** 数据库实现导出 */
+/** 数据库实现导出
+ *
+ * ⚠️ 数字员工相关的 schema / DAO **不在这里**：那是可选模块（dasep-modules/dasep-employee）
+ * 的私有实现，2026-10-29 起全部收回到模块内（`backend/src/db`），本包只保留通用能力
+ * （DB 连接、meta / skill / prompt / connector / approval 等所有模块共用的表）。 */
 export * from './sqlite-app-db.ts'
 export * from './factory.ts'
 export * from './meta-schema.ts'
@@ -11,14 +15,3 @@ export * from './prompt-schema.ts'
 export * from './prompt-store.ts'
 export * from './connector-schema.ts'
 export * from './connector-store.ts'
-export * from './digital-employee-schema.ts'
-export * from './employee-store.ts'
-export * from './mailbox-store.ts'
-export * from './task-board-store.ts'
-export * from './chat-store.ts'
-export * from './meeting-store.ts'
-export * from './audit-store.ts'
-export * from './im-bridge-store.ts'
-export * from './lead-intent-store.ts'
-export * from './personal-task-store.ts'
-export * from './employee-market-store.ts'

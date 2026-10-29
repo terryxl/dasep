@@ -12,8 +12,12 @@
  */
 import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync, existsSync } from 'node:fs'
-import { createAppDbAt, ensureDigitalEmployeeSchema, ensureSkillSchema, createEmployeeStore, createTeamStore, createSkillStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createPersonalTaskStore, type IEmployeeMarketStore, type MarketSeedItem } from '@dasep-ai/storage'
-import { getDefaultLogger, getDbRoot, getConfigRoot, markHeadlessSession, type ImBridgeEmployeeApi, type ImBridgeTransportApi, parseMentions, planGoalTasks } from '@dasep-ai/common'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createPersonalTaskStore } from './db/index.ts'
+import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
+import { createAppDbAt, ensureSkillSchema, createSkillStore } from '@dasep-ai/storage'
+import { parseMentions, planGoalTasks, classifyTaskFault, MAX_TASK_RETRY } from './domain/index.ts'
+import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
+import { getDefaultLogger, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
 import { createEmployeeSessionService, createWorkspaceResolver, getSessionsService } from './employee-session-service.js'
@@ -264,6 +268,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     // 员工会话落沙箱档时要读团队档（「只收窄」上限）。
     teams: teamStore,
     resolveWorkspaceCwd,
+    // 重开会话时读任务卡片给新会话补课（2026-10-29）。
+    taskBoard: taskBoardStore,
   })
   // 员工授权聚合（2026-10-29）：任务板「等待授权」区块 + Lead 代批共用同一套策略判定。
   const approvalService = createEmployeeApprovalService({
@@ -304,7 +310,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     sessions: sessionService,
   })
   // S9 roster：名字占用（dasep_roster_name）读库投影（员工/团队数据由 store 提供）。
-  const rosterLoader = async (): Promise<import('@dasep-ai/common').RosterNameClaim[]> => {
+  const rosterLoader = async (): Promise<import('./domain/index.ts').RosterNameClaim[]> => {
     const rows = await db.query<{ kind: 'employee' | 'team'; name: string; id: string }>(
       'SELECT kind, name, id FROM dasep_roster_name ORDER BY kind, name',
     )
@@ -342,6 +348,25 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     },
   }
   ;(ctx as unknown as { dasepEmployeeApi?: ImBridgeEmployeeApi }).dasepEmployeeApi = employeeApi
+  // 方案 B：向 host 暴露员工协作工具名集 + 员工会话判定 resolver，避免 host 静态 import 员工模块后端
+  // 源码（可选模块不付成本：客户端不装员工模块 → 这两个属性 undefined → host 降级）。host 缓存 ctx 引用，
+  // 模块晚于本插件 apply 也能立即生效（规避「服务晚到」陷阱）。dao 复用本模块已持有的单例。
+  ;(ctx as unknown as { dasepEmployeeCollabToolIds?: readonly string[] }).dasepEmployeeCollabToolIds =
+    EMPLOYEE_COLLAB_TOOL_ALL
+  ;(ctx as unknown as { dasepEmployeeSessionResolver?: (sid: string) => Promise<boolean> }).dasepEmployeeSessionResolver =
+    async (sessionId: string): Promise<boolean> => {
+      if (sessionId === '') return false
+      try {
+        const sess = await sessionStore!.getBySession(sessionId)
+        if (sess !== undefined) {
+          const emp = await employeeStore!.get(sess.employeeId)
+          return emp !== undefined && emp.status === 'active'
+        }
+      } catch {
+        /* 库不可达 → 非员工路径（fail-open） */
+      }
+      return false
+    }
   // S25 桥接装配（依赖归本模块：store + employee api；inbound 注册归 im 模块，它持有
   // setInboundHandler——im 模块 apply 检测本模块挂出的两件套后创建桥接并注册）。
   const shared = ctx as unknown as { dasepImApi?: ImBridgeTransportApi; dasepImBridgeStore?: ReturnType<typeof createImBridgeStore> }
@@ -538,6 +563,14 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     })()
   }, 2000)
   log().info('Lead 意图消费者已启动（2s 轮询，聊天室无 @ 消息 → Lead 分析 → 指派/讨论）', { where: `${WHERE.file}#apply()` })
+  // S34：数字员工任务 SLA 阈值（比主程序任务中心更宽——员工任务更重）。
+  // 三段式：updated_at 停 >15min → stale（催办）；>45min 或 总时长 >2h → overdue（回收）。
+  const EMPLOYEE_SLA_THRESHOLDS: WatchThresholds = {
+    outputStallMs: 10 * 60_000,
+    progressStallMs: 15 * 60_000,
+    escalateMs: 45 * 60_000,
+    deadlineMs: 2 * 60 * 60_000,
+  }
   // ---------- P3/U3 巡检器骨架（60s）：Lead 不回复兜底 ----------
   // ⚠️ 这是「与 P5 同一 timer」的落地：P5 的 SLA 看门狗（heartbeat 超时催办/改派/回收）与
   // 容错闭环（mailbox 运行期重投）都直接挂在本 tick 上，不另建 timer（避免多 timer 竞态）。
@@ -577,7 +610,76 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             // 单条兜底失败不阻断其余（下轮重试；attempts 上限已在 listAwaitingOlderThan 兜底）
           }
         }
-        // P5 挂载点：SLA 看门狗（heartbeat 超时 → warn/催办/改派/dead）与容错闭环在此续写。
+        // P5 / S34 SLA 看门狗：扫描 in_progress 任务，用 common 的 evaluateWatchLevel 做三段式分类，
+        // 仅在本轮评级相对上轮「翻转」时动作一次（写 sla_state + 通知），避免每 60s 刷屏。
+        // stale → 聊天室催办（不回收）；overdue → release 回 pending 退回待认领 + 通知 Lead 重派。
+        const slaTasks = await taskBoardStore!.listInProgressForSla(50)
+        for (const task of slaTasks) {
+          if (task.claimedAt == null) continue
+          const res = evaluateWatchLevel(
+            {
+              startedAt: task.claimedAt,
+              lastProgressAt: task.updatedAt,
+              lastOutputAt: task.updatedAt,
+              hasProgress: true,
+            },
+            EMPLOYEE_SLA_THRESHOLDS,
+            Date.now(),
+            false,
+          )
+          const level = res.level
+          if (level === 'ok') {
+            if (task.slaState !== 'ok') await taskBoardStore!.setSlaState(task.id, 'ok')
+            continue
+          }
+          // stale/overdue：仅在评级翻转时动作（已通知过则跳过，直到恢复 ok 或进一步恶化）。
+          if (task.slaState === level) continue
+          await taskBoardStore!.setSlaState(task.id, level)
+          const team = await teamStore!.get(task.teamId)
+          const leadId = team?.leadEmployeeId ?? null
+          if (level === 'stale') {
+            await chatStore!.send({
+              teamId: task.teamId,
+              senderKind: 'human',
+              senderId: 'system',
+              senderName: 'SLA 看门狗',
+              content: `⏰ 任务「${task.title}」停滞 ${res.reason}，请尽快推进或主动释放，避免被自动回收。`,
+            })
+            await auditStore!.record({
+              actorKind: 'human',
+              employeeId: null,
+              userId: 'user:local',
+              teamId: task.teamId,
+              action: 'task/sla-stale',
+              target: task.title,
+              detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, reason: res.reason }),
+            })
+            log().info('SLA 看门狗：任务停滞 → 催办', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId, reason: res.reason })
+          } else {
+            // overdue → 回收（release 回 pending）+ 通知 Lead 重新指派。
+            const cur = await taskBoardStore!.get(task.id)
+            if (cur && cur.status === 'in_progress') {
+              await taskBoardStore!.release(task.id, cur.revision)
+            }
+            await chatStore!.send({
+              teamId: task.teamId,
+              senderKind: 'human',
+              senderId: 'system',
+              senderName: 'SLA 看门狗',
+              content: `⚠️ 任务「${task.title}」已超时（${res.reason}），已自动回收并退回待认领，请 Lead 重新指派。`,
+            })
+            await auditStore!.record({
+              actorKind: 'human',
+              employeeId: null,
+              userId: 'user:local',
+              teamId: task.teamId,
+              action: 'task/sla-overdue-release',
+              target: task.title,
+              detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, leadId, reason: res.reason }),
+            })
+            log().info('SLA 看门狗：任务超时 → 回收并退回待认领', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId, leadId })
+          }
+        }
       } catch {
         // 单轮巡检失败不阻断（下轮重试）
       }

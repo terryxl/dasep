@@ -11,9 +11,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createAppDbAt, ensureDigitalEmployeeSchema, createEmployeeStore, createEmployeeSessionStore, createMailboxStore } from '@dasep-ai/storage'
-import { createEmployeeSessionService, type SessionsServiceNarrow } from '../../dasep-modules/dasep-employee/backend/src/employee-session-service.ts'
-import { createEmployeeMailboxService } from '../../dasep-modules/dasep-employee/backend/src/employee-mailbox-service.ts'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createEmployeeSessionStore, createMailboxStore } from '../../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt } from '@dasep-ai/storage'
+import { createEmployeeSessionService, type SessionsServiceNarrow } from '../../dasep-modules/dasep-employee/backend/dist/employee-session-service.js'
+import { createEmployeeMailboxService } from '../../dasep-modules/dasep-employee/backend/dist/employee-mailbox-service.js'
 
 function cleanup(dir: string): void {
   const nap = new Int32Array(new SharedArrayBuffer(4))

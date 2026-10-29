@@ -22,13 +22,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { askForApproval, listPendingApprovals, respondApproval } from '@dasep-ai/common'
-import {
-  createAppDbAt,
-  createEmployeeStore,
-  createTaskBoardStore,
-  createTeamStore,
-  ensureDigitalEmployeeSchema,
-} from '@dasep-ai/storage'
+import { createEmployeeStore, createTaskBoardStore, createTeamStore, ensureDigitalEmployeeSchema } from '../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt } from '@dasep-ai/storage'
 import {
   buildCollabProtocolSection,
   checkTaskAssignArgs,

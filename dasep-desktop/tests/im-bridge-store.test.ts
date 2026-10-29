@@ -9,7 +9,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createAppDbAt, ensureDigitalEmployeeSchema, createImBridgeStore, type IAppDb } from '@dasep-ai/storage'
+import { ensureDigitalEmployeeSchema, createImBridgeStore } from '../../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt, type IAppDb } from '@dasep-ai/storage'
 
 let dir: string
 let db: IAppDb

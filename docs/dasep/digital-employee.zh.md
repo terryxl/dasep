@@ -588,7 +588,7 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 | **M4** | **员工侧零协作工具** | 员工会话只有 `capabilityAllowlist` 内的通用工具，`host/dasep-tools.ts` 与 `dasep-core/src` **没有任何 employee 工具** → 员工**不能回报进度、不能标记完成、不能给同事发消息、不能在群里发言**。这是 R2/R6/R9 三条闭环断掉的根因。 |
 | **M5** | **员工回答回不到群聊** | `dasep_chat_message` 的写入方只有 3 处：真人发言、IM 入站、Lead 讨论回发。被 @ 员工在 DSH 会话里的回答**没有任何回写通道**（S26d 未做）→ 用户在群里 @ 了员工，群里看不到回答。 |
 | **M6** | **无团队外派单通道** | `taskCreate` 强制 `teamId`；没有「个人任务」形态。单聊**普通员工**（非 Lead）只聊天、不落任务（原 S26g 未做）。 |
-| **M7** | **无监督 / 无 SLA 看门狗** | 没有 SLA 字段、没有超时/stalled 检测、没有自动催办与改派、没有 Lead 定期巡检（S26c/S26e 未做）。 |
+| **M7✅(S34)** | ~~无监督 / 无 SLA 看门狗~~ → 已落地：`claimed_at`/`sla_state` 字段 + 三段式超时检测 + 自动催办/回收（详见 S34✅）；仅剩前端 SLA 徽标（S26e）未做。 |
 | **M8** | **无容错闭环** | `retryCount`/`lastError` 只由**人**写；没有自动重试、没有失败自动改派、没有死信队列、没有「员工会话失效/停用 → 自动回收任务」（owner 不自动释放，卡死即永久占用）。 |
 | **M9** | **无进度汇总与状态上报** | 没有「团队进度快照 / 每个员工此刻在做什么」的查询（只有 `taskList` 按团队）；没有 Lead 定期向真人汇报的机制。 |
 | **M10** | **员工不知道自己在团队里** | `buildEmployeePersonaSection` 只写 role + persona + 白名单，**不注入 roster、不注入协作协议**（如何接任务、向谁汇报、怎么回报）→ 模型无从知道该汇报、向谁汇报。 |
@@ -622,7 +622,7 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 | **S31** | **回写通道（原 S26d）**：host 捕获器按 `sessionId` → 反查员工 → 查其「当前任务上下文 / 被@来源」→ 写 `dasep_chat_message`（`senderKind='employee'`）+ 可选 `taskProgress`/`complete`。含**防循环**（员工发言不触发分派，沿用 S26a 口径）与 `agent/disposed` 补偿（U9） | `host/dasep-employee-assembly.ts` + `dasep-employee` backend 新方法 | 群里 @ 员工 → 员工回答出现在群里；任务完成自动回写 `completed` |
 | **S32** | **选人：能力标签 + 匹配纯函数**：员工加语义能力标签 `capabilityTags`；新增 `dasep-common/src/digital-employee/matching.ts`（`scoreEmployee(goal, emp)`：role/persona/skills/标签/当前负载/历史成功率加权）；`Team.routingPolicy` **真正生效**（`capability-match` / `role` / `round-robin` / `least-loaded`），消掉 M3 死字段 | `dasep-common` 纯函数 + `dasep-storage` 列 + `employee-rpc.ts` | 给定目标能排出 Top-N 员工并给出理由；`routingPolicy` 有消费点且单测覆盖 |
 | **S33** | **Lead 自主组群**：给 Lead 会话注入 `team_form` 工具（建群 + 按 S32 匹配结果拉人 + 返回成员名单）；服务端二次校验（仅 Lead 会话可调用、成员须 active、受 quota 约束）；审计 `team/auto-form` | `dasep-employee` backend + host 工具注册 | 向 Lead 说「组个团队做 XX」→ 自动建群并拉入最合适的 N 个员工，聊天室可见成员与协作消息 |
-| **S34** | **监督与 SLA 看门狗**：`dasep_task` 加 `claimed_at` / `due_at` / `heartbeat_at` / `sla_state`；后台巡检复用任务中心三段式（容忍 / 告警 / 劝退）：超时未心跳 → 群里告警 + 通知 Lead；连续超时 → 自动 `release` 并按 S32 改派或直接上报真人；前端 SLA 徽标 | `dasep-storage` + `dasep-employee` backend 巡检消费者 + `TaskBoard` | 卡死任务能被自动发现、告警、改派；不再出现「任务永久 in_progress」 |
+| **S34✅** | **监督与 SLA 看门狗**：`dasep_task` 加 `claimed_at`（claim 写 / release 清）+ `sla_state`（看门狗写 `ok/stale/overdue`）；心跳信号复用 `updated_at`（**不另加 `heartbeat_at`/`due_at`**，简化）。后台巡检挂在 `dasep-employee` backend `supervisorTimer`（60s，与 U3 同一 tick）调 common `evaluateWatchLevel` 做三段式（容忍 / 告警 / 劝退）：`in_progress` 任务 `updated_at` 停 >15min → `stale`（聊天室催办，不回收）；>45min 或 总时长 >2h → `overdue`（自动 `release` 退回待认领 + 通知 Lead 重派）+ 审计。只在评级翻转时动作一次防刷屏。 | `dasep-storage`(schema/DAO) + `dasep-employee` backend(`index.ts` 巡检) + `watchdog-core`(common) | 卡死任务能被自动发现、告警、回收；不再出现「任务永久 in_progress」（**前端 SLA 徽标 S26e 仍未做**） |
 | **S35** | **容错闭环**：失败归因分类（transient / business）→ 自动重试上限（`retryCount ≤ N`）→ 超限转死信并上报 Lead/真人；owner 崩溃回收（会话失效 / 员工停用 → 自动 `release`）；**mailbox 周期重试**（补 U8）；意图队列重试上限 + 死信 + awaiting 超时降级（补 U2/U3） | `dasep-employee` backend + `dasep-storage` | 失败任务有终态不悬空；单条坏消息不再阻塞整条队列；Lead 不回复有兜底 |
 | **S36** | **进度上报与团队快照**：新增 `team/statusSnapshot`（任务按状态聚合 + 每个员工当前任务/阶段/最后心跳 + 阻塞链）；Lead 定期汇总发言（可配 `reportInterval`）；员工 `task_report` 自动写 `checkpoint` + `heartbeat`；群聊**实时化**（轮询/推送 + 员工发言流式呈现，补 U7） | `dasep-employee` backend RPC + 前端 `TaskBoard`/`TeamPanel` | 一句话问「现在什么进度」有准确快照；群里消息自动刷新、员工发言可见 |
 
@@ -1406,3 +1406,146 @@ Lead 协议段新增第 ⑥ 条动作纪律（只写进 `selfIsLead=true` 的会
   `employee-interrupt` 7、`employee-sandbox-and-idempotency` 8、`skill-guard-dsh` 17）+ 权限组 **69/69**。
 - 前端产物：员工模块 `frontend/dist` 与 `dasep-desktop/dist`（含 `dist/modules/dasep-employee/`
   的 `TeamCreatePanel-*.js`）均已重建。
+
+## 16. 会话 cwd 落库 + 重开会话（2026-10-29，收尾 §15.4 第 2 条）
+
+§15 把团队工作空间接上了，但只对**新建**会话生效。团队改了空间、或某条任务上下文跑偏需要清空，
+老会话的 cwd 已经钉死 —— 而「越界写」的判定基准就是会话 cwd。于是出现一个说不清的中间态：
+**配置改了、行为没变、UI 上还看不出来**。这一节把「改空间 → 真生效」闭环。
+
+### 16.1 `dasep_employee_session.cwd`
+
+| 层 | 落点 |
+|---|---|
+| schema | `cwd TEXT`；老库幂等 `ALTER`。**V2 重建分支必须 `sessionNames.add('cwd')`** —— 漏了会在「老库无 session_key」的升级路径上报 `duplicate column name: cwd`（真踩过） |
+| 契约 | `EmployeeSession.cwd: string \| null`、`record(..., cwd?)` |
+| store | `record` 的 `cwd` 三态：`undefined` = **不动该列**（不把已知值抹成未知）／`null` = 显式置空（新会话确实回落默认 cwd）／字符串 = 写入 |
+
+同时修了 `record` 的 ON CONFLICT 语义（旧版只更新 `last_active_at`，会留下两个坑）：
+
+- **`interrupted_at` 必须清空** —— 否则「重开一条被叫停的会话」会继承叫停标记，新会话一开就拒收消息；
+- **`created_at` 要刷新** —— 该列语义是「这条会话建立时间」，重开就是新会话的时间。
+
+### 16.2 漂移判定
+
+- `sameWorkspace(a, b)`（导出纯函数）：忽略大小写、`\` 与 `/`、末尾分隔符；**空/未知一律判不等**
+  （否则漂移会静默漏报）。不做 `realpath`：宁可漏报也不谎报「需要重开」。
+- `expectedCwdOf()`：复用 `createWorkspaceResolver`，但传 `{ ensureDir: false }` —— 判定阶段
+  不该有建目录的副作用（§15 的 resolver 会 mkdir）。
+- `EmployeeChatOpenResult` 新增 `cwd` / `expectedCwd` / `workspaceDrifted`；
+  `openChat` / `getChat` / `openTaskChat` / `getTaskChat` 全部带上。
+- **历史行 `cwd` 为 NULL → 判不漂移**：老数据没有这个信息，宁可少提示，也不要在升级后一片黄条。
+
+### 16.3 `restartSession(employeeId, chatKind, sessionKey)`
+
+顺序四步，每步都有理由：
+
+1. **先打断旧会话的活跃轮**（`cancelTurn`）—— 不打断的话它还会往旧 cwd 写东西，而纠正 cwd 正是本操作的目的；
+2. **再建新会话**（`resolveCwdForCreate`，确保目录存在）→ 落沙箱档 / 员工模型；
+3. **覆盖映射**（同主键 UPSERT，旧 `sessionId` 脱离映射）；
+4. **任务维度补投一条上下文**（`buildRestartBootstrap`）。
+
+补课文案刻意**不复述进度摘要**：进度真源是任务板 + `~/.dasep/employee/teams/<id>/` 的状态 md，
+让员工自己先看目录现状（上一轮产物还在原地），比塞一段可能过期的摘要可靠。文案明确写
+「不要从头重做」。
+
+### 16.4 入口
+
+| 位置 | 形态 |
+|---|---|
+| 任务板任务行 | 「重开会话」（有 owner 即可见），confirm 说明「上下文会丢、文件产物不受影响」 |
+| 员工对话面板 | **漂移提示条**（告警色，非错误红）：`会话仍在旧工作目录 X，团队现在是 Y` + 「重开会话」 |
+
+**不给 Lead 工具**：重开会话 = 丢上下文，与 §15.4 第 3 条同源（改可写边界不该让模型随手做），
+只由真人触发。**永不自动重开**。
+
+### 16.5 边界
+
+1. **旧会话变孤儿**：`sessionId` 脱离映射后不再被 `listAllSessionIds` 过滤，可能出现在「新建任务」侧栏
+   （DSH 侧仍然存在这条历史）。要彻底清理得等 DSH 提供会话删除接口。
+2. **上下文不可恢复**：这是设计取舍 —— 想保留历史就用「＋新建」（单聊）或另开任务。
+3. 漂移只按「记录 cwd vs 团队当前空间」判定；团队**从未配置**空间时不判漂移（无从比较）。
+
+### 16.6 验证
+
+新回归 `tests/employee-session-restart.test.ts`（12 例）：`sameWorkspace` 归一化 /
+`buildRestartBootstrap` 文案 / `record` cwd 三态 + 清叫停 + 刷新时间 / 漂移判定与重开后消除 /
+历史 NULL 不谎报 / 重开全链（打断旧轮、映射换新、补课投喂、旧 sessionId 离开映射）/
+叫停态重开后可投喂 / 单聊重开不补课 / 任务查不到仍建会话 / 无旧会话 / DSH 未装配不动映射 / task 必须带 key。
+
+## 17. 代码归属修正：数字员工全部收回模块（2026-10-29，架构）
+
+**触发**：用户明确「数字员工的代码不应该放在 common / core / component / storage / desktop 里，
+除了公共的」—— 数字员工是**可选模块**，不装它的客户端不该为它付出包体与加载成本。
+
+### 17.1 搬迁清单
+
+| 原位置 | 内容 | 新位置 |
+|---|---|---|
+| `dasep-common/src/digital-employee/`（10 文件 / 1244 行） | 领域契约、能力纯函数、roster / mailbox / task-router / meeting-summary / quota / chat-router / configuredLlm | `dasep-modules/dasep-employee/backend/src/domain/` |
+| `dasep-storage/src/db/`（11 文件） | 员工 / 团队 / 会话 / 任务板 / 邮箱 / 会议 / 审计 / IM 绑定 / Lead 意图 / 个人任务 / 团队聊天 DAO | `.../backend/src/db/` |
+| `dasep-storage/src/db/digital-employee-schema.ts` | 19 张 `dasep_*` 表 DDL + `ensureDigitalEmployeeSchema` | 同上 |
+
+搬迁后 `dasep-common` 与 `dasep-storage` 里**已无任何员工符号**（只留一行注释说明去向）。
+
+### 17.2 新结构的三条约定
+
+1. **`domain/` 是模块私有的共享层**：零外部依赖的纯类型 + 纯函数，前后端都用。
+   后端相对路径 `./domain/index.ts`；前端走 alias `@domain`（`vite.config.ts` 的 `resolve.alias`
+   + `tsconfig.json` 的 `paths` 两处同源）—— 前端只取类型与纯函数，`import type` 编译后消失，
+   纯函数则打进模块自己的 bundle（本来就是模块自己的代码）。
+2. **`db/` 由模块自己 ensure**：`ensureDigitalEmployeeSchema` 在模块 `apply()` 时调用 ——
+   **不装模块 = 不建表**，这正是把 DDL 收进模块的收益。
+3. **跨包引用**：`host/*.ts` 继续以相对路径直读模块**源码 `.ts`**（既有约定，DSH `file://` 直载）；
+   **测试一律走模块 `dist/*.js`** —— 不要指望 Node 的类型剥离递归吃下 `.ts` 后缀链。
+
+### 17.3 踩过的坑（同类改造会再遇到）
+
+| 坑 | 现象 | 处理 |
+|---|---|---|
+| `import { type X }` 形态 | 脚本按「逗号切分整串比对」，`"type Employee"` 匹配不上 → 符号残留指向已删除的导出 | 比对前 strip `type ` 前缀 |
+| 内联类型 `import('@dasep-ai/common').IEmployeeStore` | 正则只匹配 `import { }` 形态，内联类型漏网 | 单独处理内联形态 |
+| 相对路径深度 | 统一写成 `../domain`，但 `src/*.ts` 与 `src/db/*.ts` 深度不同 | 按文件目录计算 |
+| `.ts.ts` 双后缀 | `relSpec` 对已带后缀的目标又加了一次 | 幂等：已以 `.ts` 结尾则不加 |
+| V2 重建分支漏刷新列快照 | 老库（无 `session_key`）升级报 `duplicate column name: cwd` | 重建后 `sessionNames.add('cwd')` |
+
+### 17.4 顺手修掉的两个既有问题
+
+1. **过期断言**：`collab-contract.test.ts` 断言协作工具 5 个，实际已是 6 个（§12/§13 加了
+   `team_pending_approvals` / `approval_decide`）—— 测试没跟上，长期红着没人跑。
+2. **`lead-intent-store.test.ts` 的死循环**：`takePending()` 是**只取不消费**（消费靠 `markDone`），
+   测试却写成 `while (takePending() !== undefined) drain` ⇒ 只要库里有 pending 就永远同一条。
+   单文件跑不挂（空库直接退出），整套跑必挂 —— 已改为 `takePending → markDone` 显式消费。
+
+### 17.5 仍未迁 / 已确认解耦（2026-10-29 复核）
+
+> 复核结论：桌面壳对员工代码的**静态打包依赖已消除**。原第 1 项（前端三处）实际在 S27（市场模块注册制）+ §16（侧栏 RPC 探测）已做完，本项作废。
+
+**已解耦（无需搬）**
+- **desktop 前端三处员工感知** ——
+  - `pages/market/Market.tsx` 走 `registerMarket` 扩展点（引用公共类型 `MarketItemRecord`，见下），壳不静态打包员工 UI；
+  - `hooks/useSidebarSessions.ts` / `components/workspace/WorkspaceExplorer.tsx` 用 RPC `dasep-employee/employee/sessionIds` 运行时探测 + `try/catch` 降级（模块没装 → 空集，不崩）。
+  - ⇒ 壳前端已无对 `dasep-employee` 的静态 import。
+
+**保留不动（用户拍板：能共用的别搬）**
+1. `dasep-common/src/im/`（IM 桥接，微信/QQ 绑定）：独立子域，连带 `dasep-im` 插件，单列。
+2. `common/ui/bundle.types.ts` 的 `MarketItemRecord`：技能市场与员工市场共用的通用记录形状，留公共。
+3. `dasep-desktop/host/dasep-employee-assembly.ts`：DSH 宿主桥（挂 cordis 钩子 / assemble 注入 / reply 捕获），本就在 host 装配，搬不搬意义有限且需动 `scripts/patch-*.mjs` ⇒ 保留。
+
+**⚠️ 原破口（原漏列）：`host/dasep-auto-tool-profile.ts` 静态 import 模块后端 —— 已于 2026-10-29 落地方案 B 解耦**
+- 原静态依赖：`EMPLOYEE_COLLAB_TOOL_ALL`（纯常量，`collab-contract.ts`）+ `createEmployeeSessionStore` / `createEmployeeStore`（DAO，`db/index.ts`）；功能已 fail-open，但**静态 import** 让「客户端仓库完全不装 `dasep-employee`」时 host 加载失败（ESM 解析不到）—— 这是「可选模块不付成本」的底线破口。
+- **方案 B 已落地**：模块 `apply()` 注册 `ctx.dasepEmployeeCollabToolIds`（= `EMPLOYEE_COLLAB_TOOL_ALL`）+ `ctx.dasepEmployeeSessionResolver`（封装现有探测，复用模块 `sessionStore`/`employeeStore` 单例，DAO 不暴露 host）。
+  host 改缓存 **ctx 引用**（非值，规避「服务晚到」陷阱——模块晚装也立即可见）+ 加 `employeeExt()` 取值 helper；`isActiveEmployeeSession` 调 `employeeExt().sessionResolver`、`employeeCollabKeepForSync` 用 `employeeExt().collabToolIds`；删两处静态 import + 内部 DAO 实例变量。
+  ⇒ **壳（前端 + host）现已对员工模块零静态依赖**：模块不装 → ctx 属性 undefined → 协作豁免空集 + 员工判定 false（fail-open），host 干净加载。
+- 影响面：`isActiveEmployeeSession` 3 点（835/959/1292）+ `employeeCollabKeepForSync`（835/1302）；15s TTL 缓存与 fail-open 行为保留。先例 `ctx.dasepEmployeeApi`（同文件 `:349` 已注册）。
+- ⚠️ **生效需重启 DSH**（host `*.ts` 改动 + 模块 `dist` 重编）。
+
+### 17.6 验证
+
+- `tsc`：common / storage / core / employee-backend / 员工模块前端 / desktop 前端 / desktop host /
+  `dasep-plugins/dasep-team` / 根 `host` / `dasep-doc-engine` 全部 0 error（12 个 tsconfig 全扫）。
+- 回归：`tests/` 员工相关 **88/88**（含新增 `employee-session-restart` 12）；
+  `dasep-desktop/tests/` 员工相关 **118/118**（audit 4、chat 3、collab-contract 7、
+  digital-employee-store 19、market 3、p3 5、p4 11、session-key 3、session-service 19、
+  im-bridge 8、lead-intent 6、meeting 13、task-board 11、chat-router 6）。
+- 产物：员工模块 `frontend/dist` 与 `dasep-desktop/dist` 均重建（壳 `✓ built`，exit 0）。

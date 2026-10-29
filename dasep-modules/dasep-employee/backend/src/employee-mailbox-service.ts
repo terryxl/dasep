@@ -11,10 +11,10 @@
  *   - recoverPending()：pendingAfterRestart（queued 全量）→ 逐个投递 → markDelivered；
  *       投递失败的留 queued 下轮重试；返回本次成功投递数。启动时调用一次。
  */
-import type { ChatMessage, EmployeeDetail, IChatMessageStore, IMailboxStore } from '@dasep-ai/common'
+import type { ChatMessage, EmployeeDetail, IChatMessageStore, IMailboxStore } from './domain/index.ts'
 import { getDefaultLogger } from '@dasep-ai/common'
 import type { EmployeeSessionService } from './employee-session-service.js'
-import type { ILeadIntentStore } from '@dasep-ai/storage'
+import type { ILeadIntentStore } from './db/index.ts'
 
 const log = () => getDefaultLogger('dasep-employee.mailbox')
 

@@ -19,8 +19,9 @@ import {
     checkTeammateMessageArgs,
     checkTeamChatSayArgs,
     buildCollabProtocolSection,
-} from '../../dasep-modules/dasep-employee/backend/src/collab-contract.ts'
-import { createAppDbAt, ensureDigitalEmployeeSchema, createEmployeeStore, type IAppDb } from '@dasep-ai/storage'
+} from '../../dasep-modules/dasep-employee/backend/dist/collab-contract.js'
+import { ensureDigitalEmployeeSchema, createEmployeeStore } from '../../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt, type IAppDb } from '@dasep-ai/storage'
 
 // ---------------------------------------------------------------------------
 // collab-contract 纯函数
@@ -35,9 +36,11 @@ test('keepCollabTools：从 deny 结果里保住协作工具，其余保留', ()
     }
 })
 
-test('keepCollabTools：无协作工具时原样返回；常量集合覆盖 5 工具', () => {
+test('keepCollabTools：无协作工具时原样返回；常量集合覆盖 6 工具', () => {
     assert.deepEqual(keepCollabTools(['a', 'b']), ['a', 'b'])
-    assert.equal(EMPLOYEE_COLLAB_TOOL_SET.size, 5)
+    // 5 → 6：§12/§13 加了 team_pending_approvals / approval_decide（任务板审批代理），
+    // 本断言当时没跟着改（过期断言，2026-10-29 随架构搬迁顺手修正）。
+    assert.equal(EMPLOYEE_COLLAB_TOOL_SET.size, 6)
 })
 
 test('checkTaskReportArgs：taskId/note 必填；stage/error 可选；空参给可行动提示', () => {

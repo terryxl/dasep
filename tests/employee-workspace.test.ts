@@ -21,13 +21,8 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  createAppDbAt,
-  createEmployeeStore,
-  createTaskBoardStore,
-  createTeamStore,
-  ensureDigitalEmployeeSchema,
-} from '@dasep-ai/storage'
+import { createEmployeeStore, createTaskBoardStore, createTeamStore, ensureDigitalEmployeeSchema } from '../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt } from '@dasep-ai/storage'
 import { createWorkspaceResolver } from '../dasep-modules/dasep-employee/backend/dist/employee-session-service.js'
 import { buildCollabProtocolSection, checkTeamFormArgs } from '../dasep-modules/dasep-employee/backend/dist/collab-contract.js'
 

@@ -10,18 +10,9 @@
  *   - 主键 UUID；round 从 1 起；meeting_policy 创建时快照。
  */
 import { randomUUID } from 'node:crypto'
-import {
-  type IAppDb,
-  type IMeetingStore,
-  type Meeting,
-  type MeetingTranscript,
-  type MeetingPolicy,
-  type MeetingSummary,
-  type MeetingSpeakerKind,
-  type TeamQuota,
-  buildMeetingSummary,
-  quotaViolations,
-} from '@dasep-ai/common'
+import { buildMeetingSummary, quotaViolations } from '../domain/index.ts'
+import { type IMeetingStore, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type MeetingSpeakerKind, type TeamQuota } from '../domain/index.ts'
+import { type IAppDb } from '@dasep-ai/common'
 
 /** S24 团队配额 JSON 解析（脏配置防御：非对象回落空 quota）。 */
 function parseTeamQuota(raw: string | undefined): TeamQuota {

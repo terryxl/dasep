@@ -156,6 +156,8 @@ export const EMPLOYEE_SESSION_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_emp
     status         TEXT    NOT NULL DEFAULT 'active'                -- active / closed
                    CHECK (status IN ('active','closed')),
     interrupted_at INTEGER,                                         -- S21 叫停标记（NULL=未中断；时间戳=真人/Lead 叫停，执行方暂停当前轮）
+    cwd            TEXT,                                            -- 2026-10-29：建会话时实际使用的 cwd（=沙箱可写边界）。
+                                                                    -- 记下来才能判定「团队工作空间改过、这条会话还留在旧目录」。
     created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     last_active_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     -- 会话标题（隔离落地：员工会话的 user_title 只存 dasep.db，host dasep-meta 按员工映射分流到此列）
@@ -215,6 +217,9 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     cancelled_at  INTEGER,                                   -- 叫停时刻（NULL=未叫停；status 仍落 completed，本列区分「叫停」与「完成」）
     created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    claimed_at    INTEGER,                                     -- S34 SLA 看门狗：进入 in_progress 的时刻（心跳起点）；release 时置 NULL
+    sla_state     TEXT,                                         -- S34：最近一次 SLA 评级（ok/stale/overdue；NULL=未评估）
+    dead_letter   INTEGER NOT NULL DEFAULT 0,                   -- S35 容错闭环：死信标记（1=重试耗尽/业务失败，需人工介入；0=否）
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
 
@@ -481,9 +486,11 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 详见 EMPLOYEE_SESSION_MIGRATE_V2_SQL 注释；整段幂等，残表自愈。
         if (!sessionNames.has('session_key')) {
             await db.exec(EMPLOYEE_SESSION_MIGRATE_V2_SQL)
-            // V2 重建后的新表已自带 user_title（SCHEMA_SQL），刷新列快照避免下面重复 ALTER。
+            // V2 重建后的新表已自带 user_title / cwd（SCHEMA_SQL），刷新列快照避免下面重复 ALTER。
+            // ⚠️ 漏了 cwd 会报 `duplicate column name: cwd` —— 老库（无 session_key）升级必踩。
             sessionNames.add('session_key')
             sessionNames.add('user_title')
+            sessionNames.add('cwd')
             changed = true
         }
         // 会话标题隔离（2026-10-29）：历史库补列 user_title（员工会话标题只存 dasep.db，
@@ -491,6 +498,13 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 幂等 ALTER：加列不动主键，无需重建表。新库由上面的 SCHEMA_SQL 直接带列。
         if (!sessionNames.has('user_title')) {
             await db.exec('ALTER TABLE dasep_employee_session ADD COLUMN user_title TEXT')
+            changed = true
+        }
+        // 2026-10-29：历史库补列 cwd（建会话时实际 cwd）。有了它才能判定
+        // 「团队工作空间改过了，但这条会话还留在旧目录」——否则「重开会话」只能靠人猜。
+        // 存量行一律 NULL = 未知（不谎报漂移，见 employee-session-service 的漂移判定）。
+        if (!sessionNames.has('cwd')) {
+            await db.exec('ALTER TABLE dasep_employee_session ADD COLUMN cwd TEXT')
             changed = true
         }
     }
@@ -529,6 +543,11 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             ['source_key', 'TEXT'],
             // 2026-10-29：叫停（status 仍落 completed，本列区分「叫停」与「完成」）。
             ['cancelled_at', 'INTEGER'],
+            // S34 SLA 看门狗：心跳起点 + 最近评级（历史库幂等补列）。
+            ['claimed_at', 'INTEGER'],
+            ['sla_state', 'TEXT'],
+            // S35 容错闭环：死信标记（历史库幂等补列）。
+            ['dead_letter', 'INTEGER NOT NULL DEFAULT 0'],
         ]
         for (const [col, ddl] of taskMissing) {
             if (!taskNames.has(col)) {

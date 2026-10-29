@@ -11,17 +11,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { EmployeeDetail, TeamDetail } from '@dasep-ai/common'
-import {
-  createAppDbAt,
-  ensureDigitalEmployeeSchema,
-  ensureSkillSchema,
-  createSkillStore,
-  createEmployeeStore,
-  createTeamStore,
-  createEmployeeSessionStore,
-  createMailboxStore,
-} from '@dasep-ai/storage'
+import type { EmployeeDetail, TeamDetail } from '../../dasep-modules/dasep-employee/backend/dist/domain/index.js'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore } from '../../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt, ensureSkillSchema, createSkillStore } from '@dasep-ai/storage'
 
 /**
  * Windows 上 SQLite WAL 的 -wal/-shm 句柄在 db.close() 后可能延迟释放 → rmSync 偶发 EBUSY。

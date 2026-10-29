@@ -12,7 +12,7 @@
  * 两处都调同一个 submit()，字段校验与配额解析不会因载体不同而漂移。
  */
 import { useEffect, useRef, useState } from 'react'
-import type { EmployeeDetail } from '@dasep-ai/common'
+import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 

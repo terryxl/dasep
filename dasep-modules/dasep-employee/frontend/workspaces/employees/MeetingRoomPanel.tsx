@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { MeetingRoom } from './meeting-room/MeetingRoom'
 import type { MeetingRoomTransport } from './meeting-room/useMeetingRoom'
-import type { TeamDetail } from '@dasep-ai/common'
+import type { TeamDetail } from '@domain/index'
 import type { MeetingWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'

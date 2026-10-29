@@ -43,7 +43,7 @@ import {
   useMessageSelection,
   ChainLog,
 } from '@dasep-ai/component'
-import type { EmployeeDetail, EmployeeSession } from '@dasep-ai/common'
+import type { EmployeeDetail, EmployeeSession } from '@domain/index'
 import type { EmployeeChatOpenResult } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import { ChatComposer } from './ChatComposer'
@@ -149,6 +149,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
    * + 级联任务会话 + 投喂闸门 + 工具闸门），所以必须给出入口与出口。
    */
   const [interruptBusy, setInterruptBusy] = useState(false)
+  /**
+   * 重开会话（2026-10-29）：`workspace_path` 只影响**新建**会话 —— 团队改过工作空间后，
+   * 已在跑的会话 cwd 仍钉在旧目录（沙箱可写根因此不是团队目录，越界写判定不准）。
+   * 后端在打开会话时把「记录 cwd vs 团队当前空间」算好返回（`workspaceDrifted`），
+   * 这里只在漂移时提示，**绝不自动重开**（会丢上下文，得人点）。
+   */
+  const [restarting, setRestarting] = useState(false)
   const interrupted = viewingSession !== null && viewingSession.interruptedAt !== null
   const toggleInterrupt = async (): Promise<void> => {
     if (interruptBusy || viewingSession === null) return
@@ -232,9 +239,35 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
     }
   }
 
+  /**
+   * 重开会话（按当前团队工作空间重建）：用在检测到 cwd 漂移时，或人主动想清空上下文。
+   * 与「＋新建」的区别：这条会先打断旧会话的活跃轮、并按空间解析建 cwd；任务模式还会补投任务上下文。
+   */
+  const restartCurrentSession = async (): Promise<void> => {
+    if (restarting || chatSession === null) return
+    if (
+      !window.confirm(
+        '重开会话？\n\n当前对话上下文会丢失（任务与已产出的文件不受影响）。\n新会话会按团队当前工作空间重建。',
+      )
+    ) {
+      return
+    }
+    setRestarting(true)
+    setChatError(null)
+    try {
+      const r = await rpc.sessionRestart(employeeId, chatSession.chatKind, taskId ?? '')
+      setViewSessionId(null)
+      setChatSession(r.session)
+      reloadSessions()
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRestarting(false)
+    }
+  }
+
   /** 会话打开中：既没结果也没报错（此时 ChatHistory 显示骨架 / 输入框禁用）。 */
-  const opening = chatSession === null && chatError === null
-  /** 输入框可否发送：会话已 open、不在只读态，且正文或附件至少一个非空。 */
+  const opening = chatSession === null && chatError === null  /** 输入框可否发送：会话已 open、不在只读态，且正文或附件至少一个非空。 */
   const hasPayload = draft.trim() !== '' || attachments.items.length > 0
 
   /**
@@ -367,6 +400,19 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
       )}
       {/* 模型调用链入口（受「设置 · 通用 · 模型调用链」开关控制显隐；与新建任务聊天窗口
           同款两档 tab、同款文案）。开关关闭时整块不渲染，页面回到纯对话。 */}
+      {/* 工作空间漂移提示（2026-10-29）：团队改过工作空间，但这条会话还钉在旧目录 ——
+          沙箱可写根因此不是团队目录，「只在团队目录内写」这条策略实际无从判定。
+          只提示、不自动重开：重开会丢上下文，得人来决定。 */}
+      {chatSession !== null && chatSession.workspaceDrifted && (
+        <div className={styles.chatDriftBar}>
+          <span className={styles.chatDriftText}>
+            会话仍在旧工作目录 <code>{chatSession.cwd}</code>，团队现在是 <code>{chatSession.expectedCwd}</code>
+          </span>
+          <button type="button" className={styles.ssnBtn} disabled={restarting} onClick={() => void restartCurrentSession()}>
+            {restarting ? '…' : '重开会话'}
+          </button>
+        </div>
+      )}
       {chainEnabled && (
         <div className={styles.chatTabs}>
           <button

@@ -13,7 +13,7 @@
  */
 import { useEffect, useState } from 'react'
 import { IconDots, ICONS } from '@dasep-ai/component'
-import type { EmployeeDetail, TeamDetail } from '@dasep-ai/common'
+import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeConversation } from './services/employee.rpc'
 import EmployeeMenu, { type EmployeeMenuAction } from './EmployeeMenu'
 import { employeeAvatar, avatarById, groupAvatar, employeeAvatarOf, groupGlyph } from './market/employeeAvatars'

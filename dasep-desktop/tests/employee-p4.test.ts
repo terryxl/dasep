@@ -10,17 +10,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import {
-    createAppDbAt,
-    ensureDigitalEmployeeSchema,
-    createEmployeeStore,
-    createTeamStore,
-    createTaskBoardStore,
-    createChatStore,
-    createAuditStore,
-    createEmployeeSessionStore,
-    type IAppDb,
-} from '@dasep-ai/storage'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createTaskBoardStore, createChatStore, createAuditStore, createEmployeeSessionStore } from '../../dasep-modules/dasep-employee/backend/dist/db/index.js'
+import { createAppDbAt, type IAppDb } from '@dasep-ai/storage'
 import {
     tokenizeGoal,
     scoreEmployee,
@@ -30,7 +21,7 @@ import {
     excludedByTags,
     MATCH_WEIGHTS,
     type MatchCandidate,
-} from '../../dasep-modules/dasep-employee/backend/src/matching.ts'
+} from '../../dasep-modules/dasep-employee/backend/dist/matching.js'
 // 服务层与工具层含相对 import（'./matching.js'）→ 走 dist 产物（已 tsc 构建）。
 import { matchEmployeesForGoal, matchTeamMemberForGoal } from '../../dasep-modules/dasep-employee/backend/dist/employee-matcher.js'
 import { createEmployeeCollabTools } from '../../dasep-modules/dasep-employee/backend/dist/employee-collab-tools.js'
@@ -185,7 +176,7 @@ test('S32：matchTeamMemberForGoal 优先团队成员；空团队降级全库', 
 
 test('S32：语义标签写入链路 —— 市场模板 seed → 读出 → 采纳后落到员工', async () => {
     await withDb(async (db) => {
-        const { createEmployeeMarketStore } = await import('@dasep-ai/storage')
+        const { createEmployeeMarketStore } = await import('../../dasep-modules/dasep-employee/backend/dist/db/index.js')
         const market = createEmployeeMarketStore(db)
         const employees = createEmployeeStore(db)
         const inserted = await market.seedTemplates([

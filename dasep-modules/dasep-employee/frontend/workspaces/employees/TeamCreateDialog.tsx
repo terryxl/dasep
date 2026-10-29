@@ -5,7 +5,7 @@
  * 本组件只负责弹窗外壳（遮罩 + 标题 + 定位）。创建成功后回调 onCreated。
  */
 import TeamCreateForm from './TeamCreateForm'
-import type { EmployeeDetail } from '@dasep-ai/common'
+import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 

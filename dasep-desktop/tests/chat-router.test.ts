@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseMentions } from '@dasep-ai/common'
+import { parseMentions } from '../../dasep-modules/dasep-employee/backend/dist/domain/index.js'
 
 const ROSTER = [
   { name: '线下推广专员', id: '11111111-1111-4111-8111-111111111111' },

@@ -15,7 +15,7 @@
  */
 import { useState } from 'react'
 import { MultiSelectDropdown, toast, useSlashSkills } from '@dasep-ai/component'
-import type { EmployeeDetail } from '@dasep-ai/common'
+import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import { useModelOptions } from './shared'
 import { AVATAR_CHOICES, avatarById } from './market/employeeAvatars'

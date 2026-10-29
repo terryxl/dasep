@@ -21,15 +21,8 @@
  * **同一个人同一句话两条**。故：该会话存在 awaiting 意图 → 判定为 Lead 意图回复 → 跳过
  * （交消费者处理），只回写「非意图会话」的员工回复。
  */
-import type {
-    EmployeeDetail,
-    IEmployeeStore,
-    ITeamStore,
-    IChatMessageStore,
-    IAuditStore,
-    IEmployeeSessionStore,
-} from '@dasep-ai/common'
-import type { ILeadIntentStore } from '@dasep-ai/storage'
+import type { EmployeeDetail, IEmployeeStore, ITeamStore, IChatMessageStore, IAuditStore, IEmployeeSessionStore } from './domain/index.ts'
+import type { ILeadIntentStore } from './db/index.ts'
 
 /** 聊天室单条上限（与 chat-store CONTENT_MAX 对齐；超长截断不丢）。 */
 export const REPLY_MAX_CHARS = 2000

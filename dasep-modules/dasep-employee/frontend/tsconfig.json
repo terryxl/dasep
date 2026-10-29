@@ -15,7 +15,13 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    // 模块领域层别名（与 vite.config.ts 的 resolve.alias 同源）：
+    // 数字员工契约在 backend/src/domain，前端只 import 类型与纯函数。
+    "baseUrl": ".",
+    "paths": {
+      "@domain/*": ["../backend/src/domain/*"]
+    }
   },
   "include": [
     "vite-env.d.ts",
