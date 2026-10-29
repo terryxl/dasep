@@ -12,8 +12,11 @@
  *       投递失败的留 queued 下轮重试；返回本次成功投递数。启动时调用一次。
  */
 import type { EmployeeDetail, IMailboxStore } from '@dasep-ai/common'
+import { getDefaultLogger } from '@dasep-ai/common'
 import type { EmployeeSessionService } from './employee-session-service.js'
 import type { ILeadIntentStore } from '@dasep-ai/storage'
+
+const log = () => getDefaultLogger('dasep-employee.mailbox')
 
 /** 员工间消息投递结果（wire 形状）。 */
 export interface EmployeeMailboxSendResult {
@@ -61,7 +64,7 @@ export function createEmployeeMailboxService(deps: {
         return employee
     }
 
-    /** 单条投递：sendChat 投喂收件员工会话；成功 markDelivered，失败留 queued（不重投本次）。 */
+    /** 单条投递：sendChat 投喂收件员工**主线**会话；成功 markDelivered，失败留 queued（不重投本次）。 */
     async function deliver(messageId: string, toId: string, text: string): Promise<boolean> {
         try {
             await deps.sessions.sendChat(toId, text)
@@ -69,6 +72,21 @@ export function createEmployeeMailboxService(deps: {
             return true
         } catch {
             // DSH 未装配 / 会话失效 / 收件员工临时不可达 → 留 queued，恢复循环下轮重试（不丢）。
+            return false
+        }
+    }
+
+    /**
+     * S37 任务投递：sendTaskChat 投喂收件员工**每任务独立会话**（子键 = taskId）；
+     * 与 deliver 同款「成功 markDelivered / 失败留 queued」语义。
+     */
+    async function deliverTask(messageId: string, toId: string, taskId: string, text: string): Promise<boolean> {
+        try {
+            await deps.sessions.sendTaskChat(toId, taskId, text)
+            await deps.mailbox.markDelivered(messageId)
+            return true
+        } catch {
+            // DSH 未装配 / 任务会话失效 / 收件员工临时不可达 → 留 queued，恢复循环下轮重试（不丢）。
             return false
         }
     }
@@ -99,7 +117,9 @@ export function createEmployeeMailboxService(deps: {
                 kind: 'task',
                 payload: JSON.stringify({ taskId: task.id, taskTitle: task.title, from: from.id, fromName: from.name }),
             })
-            const delivered = await deliver(msg.id, to.id, `[任务派发·${from.name}] ${task.title}`)
+            // S37：投递改走每任务独立会话（deliverTask → sendTaskChat，子键 = task.id），
+            // 不再污染收件员工的单聊主线。
+            const delivered = await deliverTask(msg.id, to.id, task.id, `[任务派发·${from.name}] ${task.title}`)
             return { accepted: true, messageId: msg.id, delivered, queued: !delivered }
         },
 
@@ -171,6 +191,29 @@ export function createEmployeeMailboxService(deps: {
             const pending = await deps.mailbox.pendingAfterRestart()
             let delivered = 0
             for (const m of pending) {
+                // S37：任务消息走每任务独立会话（子键 = taskId），与主线隔离。
+                if (m.kind === 'task') {
+                    let taskId: string | undefined
+                    let taskTitle: string | undefined
+                    let fromName: string | undefined
+                    try {
+                        const payload = JSON.parse(m.payload) as { taskId?: unknown; taskTitle?: unknown; fromName?: unknown }
+                        taskId = typeof payload.taskId === 'string' ? payload.taskId : undefined
+                        taskTitle = typeof payload.taskTitle === 'string' ? payload.taskTitle : undefined
+                        fromName = typeof payload.fromName === 'string' ? payload.fromName : undefined
+                    } catch {
+                        taskId = undefined
+                    }
+                    if (taskId !== undefined) {
+                        const body = `[任务派发·${fromName ?? '系统'}] ${taskTitle ?? '（任务标题缺失）'}`
+                        if (await deliverTask(m.id, m.mailbox, taskId, body)) delivered += 1
+                    } else {
+                        // taskId 解析失败：无法定位任务会话，但消息绝不能丢 —— 降级投主线并告警（便于取证）。
+                        log().warn('recoverPending 任务消息 taskId 缺失，降级投主线', { messageId: m.id })
+                        if (await deliver(m.id, m.mailbox, '（任务会话定位失败）')) delivered += 1
+                    }
+                    continue
+                }
                 let text = ''
                 let fromName: string | undefined
                 try {

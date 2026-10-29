@@ -11,10 +11,12 @@ import type { TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 
-export default function TaskBoard({ teamId, employees, rpc }: {
+export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat }: {
   teamId: string
   employees: EmployeeDetail[]
   rpc: EmployeeRpc
+  /** S37：从任务行打开「每任务独立会话」（与单聊主线隔离）。 */
+  onOpenTaskChat?: (employeeId: string, taskId: string) => void
 }) {
   const [tasks, setTasks] = useState<TeamTaskWire[] | null>(null)
   const [taskBusy, setTaskBusy] = useState(false)
@@ -171,6 +173,17 @@ export default function TaskBoard({ teamId, employees, rpc }: {
               {' · rev '}
               {t.revision}
             </span>
+            {/* S37：打开「每任务独立会话」（与单聊主线隔离）。仅任务有负责人（已认领/派发）时可用。 */}
+            {t.ownerId !== null && onOpenTaskChat !== undefined && (
+              <button
+                className={styles.chatSend}
+                type="button"
+                title={`与「${employeeName(t.ownerId)}」就该任务对话（独立会话，不占单聊主线）`}
+                onClick={() => onOpenTaskChat(t.ownerId!, t.id)}
+              >
+                对话
+              </button>
+            )}
             {t.status === 'in_progress' && (
               <>
                 <input

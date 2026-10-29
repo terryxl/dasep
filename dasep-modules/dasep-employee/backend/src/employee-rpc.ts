@@ -40,6 +40,7 @@ import {
   type ImChannelId,
   type ImBindingTargetKind,
   type IEmployeeSessionStore,
+  type EmployeeSession,
   projectRoster,
   planGoalTasks,
   listPendingApprovals,
@@ -71,6 +72,8 @@ export const EMPLOYEE_METHODS = {
   chatOpen: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatOpen`,
   chatGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatGet`,
   chatClose: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatClose`,
+  // P1 会话选择器：某员工全部会话（含已归档），按最近活跃倒序
+  sessionList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionList`,
   chatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatSend`,
   // ---------- S9 roster 投影 ----------
   roster: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/roster`,
@@ -343,6 +346,39 @@ export function employeeChannelMethods(
       const s = await sessionService.closeChat(employeeId)
       return s ?? null
     },
+    /**
+     * P1：某员工的**全部**会话（含已归档 closed），按最近活跃倒序 —— 会话选择器数据源。
+     *
+     * 直读 store 而不经 sessionService：后者是「open/get/close」的**单条 active 会话**语义，
+     * 拿不到归档历史；选择器需要的是全量列表。`EmployeeSession` 已含 status/interruptedAt/
+     * createdAt/lastActiveAt，前端据此区分「进行中 / 已归档」。
+     */
+    'employee/sessionList': async (args): Promise<EmployeeSession[]> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      return sessionStore.listByEmployee(employeeId)
+    },
+    /**
+     * S37 任务会话：**每个任务一条独立会话**（子键 = taskId），与单聊主线隔离。
+     * 幂等：同 (employeeId, taskId) 已有 active 就复用（刷新页面/重开窗口不会丢上下文）。
+     */
+    'employee/taskChatOpen': async (args): Promise<EmployeeChatOpenResult> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const taskId = requireString(args.taskId, 'taskId')
+      return sessionService.openTaskChat(employeeId, taskId)
+    },
+    'employee/taskChatGet': async (args): Promise<EmployeeChatOpenResult | null> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const taskId = requireString(args.taskId, 'taskId')
+      const s = await sessionService.getTaskChat(employeeId, taskId)
+      return s ?? null
+    },
+    /** 关闭（归档）某条任务会话；任务本身不受影响，下次 open 会新建一条。 */
+    'employee/taskChatClose': async (args): Promise<EmployeeChatOpenResult | null> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const taskId = requireString(args.taskId, 'taskId')
+      const s = await sessionService.closeTaskChat(employeeId, taskId)
+      return s ?? null
+    },
     'employee/chatSend': async (args): Promise<{ accepted: true; employeeId: string; sessionId: string }> => {
       const employeeId = requireString(args.employeeId, 'employeeId')
       // 正文改成**非必填**：只带附件不打字也放行（「把这个文件给他」）。
@@ -384,6 +420,8 @@ export function employeeChannelMethods(
       if (status !== 'active' && status !== 'disabled') throw new Error('status 必须为 active 或 disabled')
       const item = await employeeStore.setStatus(id, status)
       if (!item) throw new Error(`员工不存在：${id}`)
+      // U6 管理审计：启停是管理动作（内置 Lead 可停用——dispatch/指派路径经 requireActiveEmployee 拒单）。
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-setStatus', target: item.name, detailJson: JSON.stringify({ employeeId: id, status, isBuiltin: item.isBuiltin }) })
       return item
     },
     'employee/teamUpsert': async (args): Promise<TeamDetail> => {
@@ -403,11 +441,17 @@ export function employeeChannelMethods(
         }
         quota = clean
       }
-      return teamStore.upsert({ id, name, leadEmployeeId, members, quota })
+      const detail = await teamStore.upsert({ id, name, leadEmployeeId, members, quota })
+      // U6 管理审计。
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: detail.id, action: 'team/admin-upsert', target: detail.name, detailJson: JSON.stringify({ teamId: detail.id, members: detail.members.length, lead: detail.leadName }) })
+      return detail
     },
     'employee/teamRemove': async (args): Promise<{ removed: boolean }> => {
       const id = requireString(args.id, 'id')
-      return { removed: await teamStore.remove(id) }
+      const removed = await teamStore.remove(id)
+      // U6 管理审计。
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'team/admin-remove', target: id, detailJson: JSON.stringify({ removed }) })
+      return { removed }
     },
     'employee/teamAddMember': async (args): Promise<TeamDetail> => {
       const teamId = requireString(args.teamId, 'teamId')
@@ -417,17 +461,26 @@ export function employeeChannelMethods(
       if (m.memberType !== 'employee' && m.memberType !== 'human') throw new Error('memberType 必须为 employee 或 human')
       if (m.memberType === 'employee') {
         const employeeId = requireString(m.employeeId, 'member.employeeId')
-        return teamStore.addMember(teamId, { memberType: 'employee', employeeId, teamRole: typeof m.teamRole === 'string' ? m.teamRole : null })
+        const detail = await teamStore.addMember(teamId, { memberType: 'employee', employeeId, teamRole: typeof m.teamRole === 'string' ? m.teamRole : null })
+        // U6 管理审计。
+        auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'team/admin-addMember', target: employeeId, detailJson: JSON.stringify({ memberType: 'employee' }) })
+        return detail
       }
       const userId = requireString(m.userId, 'member.userId')
-      return teamStore.addMember(teamId, { memberType: 'human', userId, teamRole: typeof m.teamRole === 'string' ? m.teamRole : null })
+      const detail = await teamStore.addMember(teamId, { memberType: 'human', userId, teamRole: typeof m.teamRole === 'string' ? m.teamRole : null })
+      // U6 管理审计。
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'team/admin-addMember', target: userId, detailJson: JSON.stringify({ memberType: 'human' }) })
+      return detail
     },
     'employee/teamRemoveMember': async (args): Promise<TeamDetail> => {
       const teamId = requireString(args.teamId, 'teamId')
       const memberType = args.memberType
       if (memberType !== 'employee' && memberType !== 'human') throw new Error('memberType 必须为 employee 或 human')
       const refId = requireString(args.refId, 'refId')
-      return teamStore.removeMember(teamId, memberType, refId)
+      const detail = await teamStore.removeMember(teamId, memberType, refId)
+      // U6 管理审计。
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'team/admin-removeMember', target: refId, detailJson: JSON.stringify({ memberType }) })
+      return detail
     },
     // ---------- S14 共享任务板（DAG + CAS + owner；前端任务卡片） ----------
     'employee/taskCreate': async (args): Promise<TeamTask> => {
@@ -584,6 +637,8 @@ export function employeeChannelMethods(
       const model = typeof args.model === 'string' ? args.model : ''
       const updated = await employeeStore.setModel(id, model)
       if (updated === undefined) throw new Error(`员工不存在: ${id}`)
+      // U6 管理审计。
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-setModel', target: updated.name, detailJson: JSON.stringify({ employeeId: id, model: updated.model }) })
       return updated
     },
     // ---------- S15 TaskRouter：目标解析 → 子任务 DAG 创建 ----------
@@ -652,12 +707,26 @@ export function employeeChannelMethods(
           throw new Error('model 必须为 <provider>:<modelId> 格式（空串 = 未设置）')
         }
       }
-      return employeeStore.upsert(input)
+      // P1(S29)：管理 RPC 不透传 kind/isBuiltin —— 普通链路不可伪造内置员工（capabilityTags 预留 P4 配置面）。
+      input.kind = undefined
+      input.isBuiltin = undefined
+      const detail = await employeeStore.upsert(input)
+      // U6 管理审计。
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-upsert', target: detail.name, detailJson: JSON.stringify({ employeeId: detail.id, created: id === undefined, skills: detail.skills.length, caps: detail.capabilityAllowlist.length }) })
+      return detail
     },
     'employee/remove': async (args): Promise<{ removed: boolean }> => {
       const id = requireString(args.id, 'id')
+      // P1(S29)：内置员工不可删除（可停用）——防 ensureBuiltinLead 与「删了重建」漂移。
+      const target = await employeeStore.get(id)
+      if (target !== undefined && target.isBuiltin) {
+        throw new Error(`「${target.name}」是系统内置员工，不可删除；如需下线请改用停用（setStatus disabled）。`)
+      }
       // S23：删除员工（DAO 级联删 skill/capability/成员行；lead 引用 SET NULL；名字登记永久不复用）。
-      return { removed: await employeeStore.remove(id) }
+      const removed = await employeeStore.remove(id)
+      // U6 管理审计。
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-remove', target: target?.name ?? id, detailJson: JSON.stringify({ employeeId: id, removed }) })
+      return { removed }
     },
     // ---------- S19 会议室 ----------
     'employee/meetingCreate': async (args): Promise<Meeting> => {

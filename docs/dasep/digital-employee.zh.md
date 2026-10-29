@@ -3,7 +3,8 @@
 > 目标：让客户在 dasep 内**自助创建数字员工与团队**（如「市场团队 = 线下推广员工 + 互联网推广员工」），
 > 自行设定每个员工/团队的角色与能力；**host 统一调度**，把相关能力的人组织起来把一件事做完；
 > 并具备**团队聊天室 / 讨论 / 开会**能力，**真人可全程参与**（下达任务、审批、发言投票、叫停）。
->
+> 所有代码除了公共通用的代码或组件，严禁防到外部模块中，必须放到E:\Project\dasep\dasep-modules\dasep-employee
+
 > 本文是落地思路（设计 + 分阶段方案），不写实现代码。
 >
 > **2026-10-27 复核优化**（基于初稿 + 源码/文档实读后重写）：
@@ -17,6 +18,13 @@
 > - ➕ **编排复用 `dasep-workflow`**：TaskRouter 的任务分解/派发/断点续跑直接落在 workflow DAG + 人工节点上，
 >   不另造编排引擎（§3.4、§5.2）。
 > - ➕ **与任务中心/并发闸门衔接**：团队任务落到 `ctx.jobs` + 任务中心三桶 + 全局并发闸门 + 预算（§3.5）。
+>
+> **2026-10-29 复核（Lead 协调能力盘点）**：逐行实读 `dasep-modules/dasep-employee` +
+> `dasep-common/src/digital-employee/` + `host/dasep-employee-assembly.ts` 后，按「**Lead 自主组群 →
+> 选人 → 派单 → 监督 → 容错 → 进度管理 → 上报状态**」七段能力做了一次盘点：
+> **协作底座（员工/团队/任务板/mailbox/聊天室/会议室/审计/IM）已齐，但「Lead 自主性」这条主线基本没接**——
+> 没有系统内置 Lead、Lead 没有建群/选人/派单工具、员工没有回报进度与在群里发言的通道、
+> 没有 SLA 看门狗与容错闭环。完整「已具备 / 缺失 / 不健全」三张表与后续阶段规划见 **§7.2 / §7.3**。
 >
 > 配套权威约束：`docs/dasep/permission-model.zh.md`、`dsh-capability.zh.md`、`tools-api.zh.md`、
 > `model-output-presentation-gap.zh.md`、`session-delete.zh.md`、`mcp.zh.md`、
@@ -76,7 +84,8 @@
 | `lead`（supervisor） | 协调者员工（主持会议、做最终汇总；**只有 Lead 能 spawn/打断成员**） |
 | `members[]` | 成员员工 id + 在团队内的子角色（如「线下推广」「互联网推广」） |
 | `humans[]` | **真人成员**（dasep 账号），可发言/投票/审批/叫停（见 §1.4） |
-| `routingPolicy` | 任务如何拆分/派发给成员（按能力匹配 / 按子角色 / 全员） |
+| `routingPolicy` | 任务如何拆分/派发给成员（按能力匹配 / 按子角色 / 全员）⚠️ **当前是死字段**：只在 DAO 里 `{}` 存取，全仓无消费点；真正生效归 **S32** |
+| `isBuiltin` | 是否系统内置（内置 Lead 不可删除、可停用）⚠️ **当前无此列**，归 **S29** |
 | `meetingPolicy` | 会议轮次上限、共识判定规则、是否允许表决 |
 | `sandboxMode` / `credentialScope` | 团队级默认，成员可覆盖 |
 | `quota` | 团队级预算/并发上限（承接 `dasep-entitlement` 配额前置） |
@@ -492,7 +501,7 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 > 建议先用「市场团队（线下推广 + 互联网推广）+ 市场负责人（真人）」做端到端示例贯穿 P1–P4，
 > 尽早验证会议、委派与真人闭环。
 
-### 7.1 开发步骤清单（S1–S25，按顺序执行）
+### 7.1 开发步骤清单（S1–S28 已落地，按顺序执行；S29+ 见 §7.3）
 
 | 步骤 | 动作 | 落点文件 | 验证 |
 |---|---|---|---|
@@ -538,6 +547,258 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 >
 > **S16 对接说明（2026-10-27）**：原行「长任务落 `ctx.jobs` + 任务中心三桶」已由壳层 `concurrency-and-tasks` T 系列承接（`host/task-center/`：全局 job 台账 T2a、任务中心三桶 T3/T16、三段式看门狗 T6/T14、幂等 T7、工具重试 T8——均已落地）；数字员工侧 `dasep_task` 即该体系中的 **L3 业务任务单**。本轮增量 = **任务单执行检查点**（断点续跑载体 + 失败归因/重试计数），员工会话内跑长执行、job 化等形态归 S17 端到端。真实库 seed 曾因 ensure 补列 DDL 漏列名产生脏列 `TEXT`/`INTEGER`，已 DROP COLUMN 清理并复验幂等。
 
+### 7.2 Lead 协调能力盘点：已具备 / 缺失 / 不健全（2026-10-29 代码实读）
+
+> 盘点口径：以用户诉求「**Lead 自主组群 → 拉最合适的员工 → 分配任务 → 监督 → 容错 → 进度管理 →
+> 上报状态**；系统内置 Lead；任意员工可单独派单；群里 @ 员工、员工应答接单」为对照，
+> 逐项核对源码（不是看文档写了什么）。代码位置精确到文件与 RPC 方法。
+
+#### 7.2.1 ✅ 已具备（有代码支撑，可直接使用）
+
+| 能力 | 现有落点 | 证据 |
+|---|---|---|
+| 员工 CRUD / 启停 / 模型选择 / 市场模板采纳 | `employee/upsert`·`remove`·`setStatus`·`setModel`·`listMarket`·`adoptFromMarket` | `employee-rpc.ts` |
+| **9 个内置员工模板**（含「项目经理（可作 Lead）」） | `config/market/digital-employees.json`，模块 `apply()` 差异插入 `dasep_employee_market` | `index.ts#seedMarketTemplatesFromConfig` |
+| 团队 CRUD / 成员增删 / 指定 Lead | `teamUpsert`·`teamRemove`·`teamAddMember`·`teamRemoveMember`·`teamList`·`teamGet` | `employee-rpc.ts` |
+| roster 投影（Lead / 成员 / 真人 + 名字永久不复用） | `projectRoster` + `employee/roster` | `roster.ts`、`employee-rpc.ts` |
+| 员工 = **可继续 DSH 子会话**（冷恢复） | `employee-session-service`（幂等 open/close/sendChat） | `employee-session-service.ts` |
+| 角色/人设注入 + 能力白名单裁剪 + 幻觉兜底 | `host/dasep-employee-assembly.ts`（assemble 段 + `restrict` + `pre-execute` deny） | S7 |
+| 员工间消息（mailbox 落盘、崩溃恢复不丢不重） | `mailboxSend` / `dispatchTask` / `notifyMeeting` / `notifyTeamChat` / `notifyTaskIntent` / `recoverPending` | `employee-mailbox-service.ts` |
+| 共享任务板（DAG + CAS + owner claim/release/complete） | `taskCreate/List/Update/Claim/Release/Complete/Remove` | `employee-rpc.ts` |
+| 任务检查点（进度 note/stage + 失败归因 + 重试计数） | `taskProgress` + `dasep_task.checkpoint/retry_count/last_error` | S16 |
+| 目标拆解 → 串行 DAG → 派发 | `planGoalTasks` + `taskPlan` + `taskDispatch` | S15 |
+| 团队聊天室（消息落 SQLite、真人发言、游标分页） | `teamChatList` / `teamChatSend` + `TeamChat` 组件 | S18 |
+| **群聊 @员工 → 落板 + claim + 定向投喂** | `parseMentions` → `create+claim+dispatchTask` + 审计 `task/assign-chat` | S26a |
+| **群聊无 @ → 投喂 Lead 判定** + Lead 回复捕获 + 消费者落板/回发 | `dasep_lead_intent` + host `assistant-stream` 捕获器 + 2s 消费者 | S26b |
+| 单聊给 Lead 派活 → 登记 dm 意图 + 「进入团队聊天室」胶囊 | `chatSend` 分支 + `chatLeadTeam` | S26f |
+| 真人参与四入口（下达 / 审批 / 投票 / 叫停） | `approvalPending/Respond`、`meetingVote`、`interrupt/resume/interruptState` | S21 |
+| 会议室（多轮 transcript + 共识 + 纪要行动项 + 真人发言投票） | `meetingCreate/Get/Respond/Round/Close/Vote` + `meeting-summary` 纯函数 | S19/S20 |
+| 审计双记 + 报表 | `dasep_audit` + `employee/auditList` + `AuditPanel` | S22/S24 |
+| 团队配额 | `quota.ts`（maxEmployees/Members/Tasks/Meetings）+ DAO 校验点 | S24 |
+| IM 桥接（微信/QQ ↔ 员工/团队 + outbox 回发） | `im-bridge` + `imBindings/imBind/imUnbind` + 2s outbox 消费者 | S25 |
+| 数字员工市场页（第 4 tab，模块注册制） | `ctx.registerMarket` + `listMarket/adoptFromMarket` | S27 |
+
+#### 7.2.2 ❌ 缺失（对照诉求，代码里找不到）
+
+| # | 缺口 | 说明与证据 |
+|---|---|---|
+| **M1** | **没有系统内置 Lead** | S3 定案「首启空表、不插入任何员工」，`apply()` 只 seed 市场**模板**（`dasep_employee_market`）不建员工实例；`scripts/seed-digital-employees.mjs` 是 dev 手工脚本且**不在启动链**。→ 新装用户没有 Lead、没有员工，`dasep_employee` 无 `is_builtin`/`kind` 列可标记内置。 |
+| **M2** | **Lead 不能自主组群/拉人** | `teamUpsert`/`teamAddMember` 只能由前端真人调用；Lead 的 DSH 会话里没有任何建群/拉人工具。 |
+| **M3** | **没有「最合适员工」的选型依据** | `Team.routingPolicy` 是**死字段**（仅在 DAO 里 `{}` 存取，全仓无消费点）；`capabilityAllowlist` 存的是**工具名**不是语义技能，没有能力标签体系，也没有 `matchEmployees()` 之类的选人纯函数。 |
+| **M4** | **员工侧零协作工具** | 员工会话只有 `capabilityAllowlist` 内的通用工具，`host/dasep-tools.ts` 与 `dasep-core/src` **没有任何 employee 工具** → 员工**不能回报进度、不能标记完成、不能给同事发消息、不能在群里发言**。这是 R2/R6/R9 三条闭环断掉的根因。 |
+| **M5** | **员工回答回不到群聊** | `dasep_chat_message` 的写入方只有 3 处：真人发言、IM 入站、Lead 讨论回发。被 @ 员工在 DSH 会话里的回答**没有任何回写通道**（S26d 未做）→ 用户在群里 @ 了员工，群里看不到回答。 |
+| **M6** | **无团队外派单通道** | `taskCreate` 强制 `teamId`；没有「个人任务」形态。单聊**普通员工**（非 Lead）只聊天、不落任务（原 S26g 未做）。 |
+| **M7** | **无监督 / 无 SLA 看门狗** | 没有 SLA 字段、没有超时/stalled 检测、没有自动催办与改派、没有 Lead 定期巡检（S26c/S26e 未做）。 |
+| **M8** | **无容错闭环** | `retryCount`/`lastError` 只由**人**写；没有自动重试、没有失败自动改派、没有死信队列、没有「员工会话失效/停用 → 自动回收任务」（owner 不自动释放，卡死即永久占用）。 |
+| **M9** | **无进度汇总与状态上报** | 没有「团队进度快照 / 每个员工此刻在做什么」的查询（只有 `taskList` 按团队）；没有 Lead 定期向真人汇报的机制。 |
+| **M10** | **员工不知道自己在团队里** | `buildEmployeePersonaSection` 只写 role + persona + 白名单，**不注入 roster、不注入协作协议**（如何接任务、向谁汇报、怎么回报）→ 模型无从知道该汇报、向谁汇报。 |
+| **M11** | **会话维度未隔离** | `EmployeeChatKind` 声明了 `chat`/`test`/`team` 三维度，实际只用 `chat`；单聊、任务派发、会议提醒、群聊讨论全部 steer 进**同一个 DSH 会话**，上下文串味。 |
+
+#### 7.2.3 ⚠️ 已实现但不健全（能用，但有坑）
+
+| # | 问题 | 证据与后果 |
+|---|---|---|
+| **U1** | **「Lead 自动拉人进聊天室」是不可达的死代码** | `index.ts` 消费者里 roster **只从团队成员构建**，`parseMentions` 只在 roster 内匹配 → 命中的必然已是成员，紧随其后的 `if (!lead.members.some(...)) addMember` **永远为 false**。S26f 宣称的「被@员工不在团队则自动拉入」实际不会发生。 |
+| **U2** | **Lead 意图队列「毒丸」阻塞** | `takePending()` 取最早一条，处理抛异常时**不 markDone** → 每 2s 重试同一条，后续所有意图永久排队；无重试上限、无死信。 |
+| **U3** | **awaiting 意图无超时** | Lead 不回复（模型未答 / 会话失效）→ `dasep_lead_intent` 永久 `awaiting`，真人在群里得不到任何反馈，无提示无降级。 |
+| **U4** | **群聊 >400 字静默丢弃** | `content.length <= 400` 才触发分派/Lead 投喂；超长真人消息既不落任务也不投喂 Lead，**UI 无任何提示**。 |
+| **U5** | **团队无 Lead 时真人发言完全静默** | `leadEmployeeId === null` → 既不落任务也不投喂，无声失败。 |
+| **U6** | **管理动作零审计** | `employee/upsert`、`remove`、`setStatus`、`teamUpsert`、`teamRemove`、`teamAddMember`、`teamRemoveMember`、`setModel` **全部无 `auditLog`**（实测 0 处）。S22 行已有意声明「管理操作不埋」，但从团队治理可追溯看是缺口（谁改了我的员工配置无从查）。 |
+| **U7** | **群聊 UI 不刷新** | `TeamPanel` 只在挂载时 `teamChatList` 一次，**无轮询无推送**；即便后端补上员工回写，前端不手动重开群聊也看不到。 |
+| **U8** | **mailbox 投递失败只在重启时重投** | `recoverPending()` 仅 `apply()` 时调一次 + 手工 RPC；**正常运行期间 queued 消息不会自动重试**（对比 outbox 有 2s 消费者）。 |
+| **U9** | **回复捕获依赖 DSH 流** | 员工回复靠 `agent/assistant-stream` 的 text-delta 聚合；工具静默执行、`agent/disposed` 中断、无文本回合 → **回复丢失且无补偿**（S25 已声明的边界，同样会卡住待做的 S26d 回写）。 |
+| **U10** | **配额不覆盖成本** | `quota` 只有 4 个数量上限，无 token / 并发 / 时长闸门 → §8.12 的「会议 N×R 成本」风险无落地约束。 |
+
+> **一句话**：**底座齐、主线断**。员工/团队/任务/mailbox/聊天室/会议室/审计这些「零件」都造好了，
+> 但把零件串成「Lead 自主带团」的那条线——**内置 Lead、选人、派单工具、回报通道、监督容错**——还没接。
+> 修法见 §7.3。
+
+### 7.3 后续阶段规划（S29–S36，按依赖顺序）
+
+| 步骤 | 动作 | 落点 | 验收 |
+|---|---|---|---|
+| **S29** | **系统内置 Lead 协调者**：`dasep_employee` 加 `is_builtin` 列（历史库幂等补列）+ 内置 Lead 模板进 `config/market/digital-employees.json`；`apply()` 保证「**至少有一个内置 Lead**」（缺失即建、已删同名不再建；不可删除、可停用）；前端员工列表标注「内置」徽标 | `dasep-storage` schema + `dasep-employee` backend `apply()` + 前端 | 全新库首启即有可用 Lead；删掉后重启不再重建；停用后不被派单 |
+| **S30** | **员工协作工具集（EmployeeToolkit）**：在员工会话内注入 4 个协作工具（**不受 `capabilityAllowlist` 裁剪**，属协作必需面；员工身份由 `sessionId` 反查，**不信任入参**）——`task_report`（进度/完成/失败归因，带 taskId）、`teammate_message`（经 mailbox 给同事发消息）、`team_chat_say`（以自己身份在群聊发言）、`task_list_mine`（读自己待办） | `host/dasep-employee-assembly.ts`（或新 `host/dasep-employee-tools.ts`）+ `dasep-common` 参数校验纯函数 | 员工能在会话里回报进度、标记完成、给同事发消息、在群里发言；非员工会话调不到；伪造 employeeId 被服务端拒绝 |
+| **S31** | **回写通道（原 S26d）**：host 捕获器按 `sessionId` → 反查员工 → 查其「当前任务上下文 / 被@来源」→ 写 `dasep_chat_message`（`senderKind='employee'`）+ 可选 `taskProgress`/`complete`。含**防循环**（员工发言不触发分派，沿用 S26a 口径）与 `agent/disposed` 补偿（U9） | `host/dasep-employee-assembly.ts` + `dasep-employee` backend 新方法 | 群里 @ 员工 → 员工回答出现在群里；任务完成自动回写 `completed` |
+| **S32** | **选人：能力标签 + 匹配纯函数**：员工加语义能力标签 `capabilityTags`；新增 `dasep-common/src/digital-employee/matching.ts`（`scoreEmployee(goal, emp)`：role/persona/skills/标签/当前负载/历史成功率加权）；`Team.routingPolicy` **真正生效**（`capability-match` / `role` / `round-robin` / `least-loaded`），消掉 M3 死字段 | `dasep-common` 纯函数 + `dasep-storage` 列 + `employee-rpc.ts` | 给定目标能排出 Top-N 员工并给出理由；`routingPolicy` 有消费点且单测覆盖 |
+| **S33** | **Lead 自主组群**：给 Lead 会话注入 `team_form` 工具（建群 + 按 S32 匹配结果拉人 + 返回成员名单）；服务端二次校验（仅 Lead 会话可调用、成员须 active、受 quota 约束）；审计 `team/auto-form` | `dasep-employee` backend + host 工具注册 | 向 Lead 说「组个团队做 XX」→ 自动建群并拉入最合适的 N 个员工，聊天室可见成员与协作消息 |
+| **S34** | **监督与 SLA 看门狗**：`dasep_task` 加 `claimed_at` / `due_at` / `heartbeat_at` / `sla_state`；后台巡检复用任务中心三段式（容忍 / 告警 / 劝退）：超时未心跳 → 群里告警 + 通知 Lead；连续超时 → 自动 `release` 并按 S32 改派或直接上报真人；前端 SLA 徽标 | `dasep-storage` + `dasep-employee` backend 巡检消费者 + `TaskBoard` | 卡死任务能被自动发现、告警、改派；不再出现「任务永久 in_progress」 |
+| **S35** | **容错闭环**：失败归因分类（transient / business）→ 自动重试上限（`retryCount ≤ N`）→ 超限转死信并上报 Lead/真人；owner 崩溃回收（会话失效 / 员工停用 → 自动 `release`）；**mailbox 周期重试**（补 U8）；意图队列重试上限 + 死信 + awaiting 超时降级（补 U2/U3） | `dasep-employee` backend + `dasep-storage` | 失败任务有终态不悬空；单条坏消息不再阻塞整条队列；Lead 不回复有兜底 |
+| **S36** | **进度上报与团队快照**：新增 `team/statusSnapshot`（任务按状态聚合 + 每个员工当前任务/阶段/最后心跳 + 阻塞链）；Lead 定期汇总发言（可配 `reportInterval`）；员工 `task_report` 自动写 `checkpoint` + `heartbeat`；群聊**实时化**（轮询/推送 + 员工发言流式呈现，补 U7） | `dasep-employee` backend RPC + 前端 `TaskBoard`/`TeamPanel` | 一句话问「现在什么进度」有准确快照；群里消息自动刷新、员工发言可见 |
+
+> **依赖顺序**：S29（有 Lead）→ S30（员工会说话）→ S31（说的话能回群）→ S32/S33（Lead 会选人组群）
+> → S34/S35（管得住、错得起）→ S36（看得见）。
+> **S30 是全局枢纽**：不做 S30，S31/S34/S36 都没有数据入口（员工无法主动上报任何东西）。
+> **工程级落地设计见 §7.3.1（关键实现决策）～ §7.3.4（构建与验证清单）**——上表只定范围，下文定到文件与接口。
+
+#### 7.3.1 关键实现决策（动手前先钉死）
+
+**D1 · 员工协作工具的注册位置与身份解析（S30/S33 的技术前提）**
+
+- vendor 证据：`vendor/deepseek-harness/packages/core/tools/src/index.ts` 重复注册报错文案——
+  *「for a per-agent variant, register through that agent's `agent.ctx` instead」*⇒ DSH **支持 agent 作用域工具注册**。
+- **主路径**：在 `dasep-desktop/host/dasep-employee-assembly.ts` 已有的 `applyEmployeeProfile`
+  （pre-step / assemble 两处都会走到）里，对员工 agent 调 `agent.ctx.tools.register(toolDef)`，
+  **工具定义闭包捕获 sessionId**；`execute` 内经 `sessionStore.getBySession(sessionId) → employeeStore.get(...)`
+  反查员工身份（复现 `employeeCapabilityFor` 模式）——**绝不信任入参身份**。
+  幂等：`states` Map 记「该 agent 已注册的工具名集合」，白名单变化不重复注册。
+- **兜底**：若 agent 作用域 register 在当前版本不可用，退化全局 `ctx.tools.register` +
+  `tools/pre-execute` 拦非员工会话（`states.get(agent) === undefined → deny`）。
+- 工具契约照 `dasep-office-tools.ts`：`name/description/parameters/output{schema,render}/execute`。
+- 工具定义本体放 `dasep-desktop/host/dasep-employee-tools.ts`（新文件），参数校验纯函数放
+  `dasep-common/src/digital-employee/collab-tools.ts`（单测覆盖）。
+
+**D2 · 工具 execute 的数据写入路径**
+
+host 侧直开应用库：`createAppDb()` + 现成 DAO（`createTaskBoardStore/createChatStore/
+createMailboxStore/createAuditStore/createTeamStore/createEmployeeSessionStore`）。
+DSH 进程与模块 backend 写同一个 `~/.dasep/storage/dasep.db` 已是既定模式（assembly 在 DSH
+进程只读开库验证过）；写入一律走 DAO 既有校验/CAS，**不做裸 SQL、不跨进程调模块 RPC**
+（模块 channel 是前端面）。**改完 host/*.ts 必须重启 DSH**（铁律）。
+
+**D3 · 协作工具不受 capabilityAllowlist 裁剪**
+
+协作工具是「协作必需面」，常驻集合：
+`EMPLOYEE_COLLAB_TOOL_IDS = ['task_report','task_complete','task_list_mine','teammate_message','team_chat_say','team_form']`。
+
+- `employeeDenyTools(names, allowlist)`（`dasep-common/.../capabilities.ts`）加第三参
+  `alwaysKeep?: readonly string[]`（纯函数改动，单测覆盖）；restrict 与 assemble 补刀两处过滤都带上。
+- ⚠️ 第二条摘工具的轴别漏：**light 任务档**（`dasep-auto-tool-profile`）会把非 `LIGHT_TOOL_IDS`
+  摘光 ⇒ 在其过滤点为「员工会话」加豁免集（员工会话 ∩ 协作工具 → 常驻）。否则员工落 light 档
+  时协作工具全部不可见，S30 等于没做。
+
+**D4 · 补列纪律**：所有新列走 `ensureDigitalEmployeeSchema` 幂等 `ALTER TABLE` 补建
+（历史库曾有漏列名产生脏列的坑）；改完必须用**旧库副本**验证一次补列幂等。
+
+**D5 · 里程碑与验收基线**：每阶段独立可验收、可上线；全量测试基线 106+（S25 时点），
+每阶段增量用例随改随加；`scripts/e2e-market-team.mjs` 作为端到端回归，P4 后扩「自主组群」场景。
+
+#### 7.3.2 里程碑详细设计（P1–P6）
+
+里程碑与 S 编号映射：P1=S29(+U6)、P2=S30(+M10)、P3=S31(+U2/U3/U4/U5/U9+M6)、
+P4=S32+S33(+U1)、P5=S34+S35(+U8)、P6=S36(+U7)。
+
+---
+
+**P1 · 内置 Lead + 管理审计（S29 + U6）**
+
+| 项 | 内容 |
+|---|---|
+| DDL | `dasep_employee` 一次补三列：`kind TEXT NOT NULL DEFAULT 'worker'`（worker/lead）、`is_builtin INTEGER NOT NULL DEFAULT 0`、`capability_tags TEXT NOT NULL DEFAULT '[]'`（P4 用，一次补列省一次 DDL） |
+| 配置 | `config/market/digital-employees.json` 新增内置 Lead 模板（id 固定 `builtin-lead`，name「系统协调者」，role/persona 写明协调职责与协作协议） |
+| 装配 | `backend/src/index.ts#apply()` 加 `ensureBuiltinLead()`：`is_builtin=1 AND kind='lead'` 缺失 → 从模板建员工实例（`market_template_id='builtin-lead'` 溯源）；存在即跳过 |
+| 防删 | `employee/remove` 对 `is_builtin=1` 直接拒（「内置员工不可删除，可停用」）；前端员工卡片「内置」徽标 + 隐藏删除入口 |
+| U6 | 管理类 RPC 补 `auditLog`：`upsert/remove/setStatus/setModel` → `employee/admin-*`；`teamUpsert/teamRemove/teamAddMember/teamRemoveMember` → `team/admin-*`；actorKind='human' |
+| 验收 | 全新库首启即有可用内置 Lead；删除被拒；停用后 dispatch/指派路径拒单（加校验）；审计报表可见管理动作 |
+
+**P2 · 员工协作工具集（S30，全局枢纽）**
+
+落点：新增 `dasep-desktop/host/dasep-employee-tools.ts` + 改 `dasep-employee-assembly.ts`
+（per-agent 注册 + wire 常驻）+ `dasep-common/src/digital-employee/{collab-tools,capabilities}.ts`。
+
+| 工具 | 参数 | 行为（execute，身份由 sessionId 闭包定） |
+|---|---|---|
+| `task_report` | `taskId, note, stage?, error?` | `taskBoardStore.progress`（CAS；同步刷新 heartbeat，P5 消费）+ 审计 `task/report` |
+| `task_complete` | `taskId, summary` | `complete`（清 session.active_task_id）+ 审计 `task/complete-tool` |
+| `task_list_mine` | — | owner=自己 的 pending/in_progress 轻量列表 |
+| `teammate_message` | `toName, content` | name→id（限同团队或全库 active）→ mailbox enqueue+投递（复用 S12 语义） |
+| `team_chat_say` | `content`（teamId 缺省=所属唯一团队） | `chatStore.send(senderKind='employee')` + 审计 `chat/employee-say` |
+| `team_form` | （P4 接线，同一注册面） | 见 P4 |
+
+- M10 顺带修：`buildEmployeePersonaSection` 追加**协作协议段**（静态文案 + 动态 roster：
+  接单→`task_report` 汇报进度→`task_complete` 收尾；找同事 `teammate_message`；对群 `team_chat_say`；
+  roster 从 team_member 查并标注真人成员）——模型终于知道「该汇报、向谁汇报、怎么汇报」。
+- 坑位：D3 的 light 档豁免；`run_code` 照旧从 deny 剔除。
+- 验收：员工会话 wire 可见 5 工具；非员工会话不可见且调用被 pre-execute 拦；伪造 toName 拒；
+  CAS 陈旧错误可见；light 档员工仍可见协作工具。
+
+**P3 · 回写通道 + 健壮性（S31 + U2/U3/U4/U5/U9 + M6）**
+
+- **S31 数据前提**：`dasep_employee_session` 补列 `active_task_id TEXT`——`dispatchTask`/群聊落板
+  时写入，complete/release 清空。host 捕获器 `flushReply` 据此反查：员工会话有活跃任务且其回复
+  非 IM 路由 → 回写 `dasep_chat_message(senderKind='employee')`（群里 @ 场景的回答从此可见）。
+  **只回写消息，不做自动语义判断**（完成/失败一律走 P2 工具，模型语义判断不可靠）。
+- 防循环：群聊分派消费者仅对 `senderKind='human'` 触发（S26a 口径已有，补断言测试防回归）。
+- U9：注册 `agent/disposed` 监听 → 该 agent 未 flush 的 turn 立即 `flushReply`（补偿丢回复）。
+- U2：消费者 `markDone` 移入 `finally`；`dasep_lead_intent` 补列 `attempts`，≥3 → 置 `failed`
+  终态不再取 + 审计——毒丸不再阻塞队列。
+- U3：巡检（与 P5 同一 timer）扫 `awaiting` 超 60s → 以 Lead 身份回聊天室
+  「暂无处理结果，请稍后重试或直接 @ 指定员工」→ `markFailed`。
+- U4：>400 字改为「截断前 400 投喂 + 聊天室回执『消息较长，已转交 Lead（前 400 字）』」，不再静默。
+- U5：团队无 Lead → 回执「团队未设置 Lead，请先在团队设置中指定」，不再无声。
+- M6（团队外派单）：个人任务不进 `dasep_task`（SQLite 无法 ALTER 放宽 team_id 约束，且个人任务
+  不需要 DAG/CAS）——新轻表 `dasep_personal_task`（id/employee_id/title/description/status/
+  checkpoint/retry_count/last_error/created_at，单 owner 无并发冲突）+ `chatSend` 收件人是普通员工
+  时按意图落个人任务并 `dispatchTask` 投递（原 S26g 语义）。
+- 验收：群里 @ 员工 → 回答进群；构造毒丸 intent 队列不死、后续意图正常消费；Lead 不回复有兜底；
+  单聊普通员工可落个人任务并被投递、重启恢复。
+
+**P4 · 选人匹配 + Lead 自主组群（S32 + S33 + U1）**
+
+- 新增 `dasep-common/src/digital-employee/matching.ts`：
+  `scoreEmployee(goal, emp) → {score, reasons[]}`（capabilityTags 命中 0.4 / role+persona 关键词 0.3 /
+  当前负载越低越高 0.2 / 近期完成率 0.1，权重集中常量可调）+
+  `pickEmployees(goal, pool, policy)`：`capability-match`（默认）/ `least-loaded` / `round-robin`。
+- `routingPolicy` **真正生效**（消 M3 死字段），消费点三处：Lead 意图消费者指派、`taskPlan` 的
+  `assignTo` 缺省、S33 拉人名单。
+- **S33**：`team_form` 工具（闭包身份校验 `kind='lead'`，非 Lead 会话调用被拒）→ `goal` 文本 +
+  `maxMembers?`（封顶 quota.maxMembers，默认 3）→ matching 排序取 Top-N → 建团队
+  （name 自动「目标摘要-日期」）+ addMember + 审计 `team/auto-form` + 聊天室播报成员名单与分工。
+- **U1 修复**：Lead 意图消费者的 roster 构建 = 团队成员 ∪ **全库 active 员工**——
+  `parseMentions` 在全库名单上匹配，「@ 非成员 → 真实 addMember 拉入」从此可达（死代码复活）。
+- 验收：对 Lead 说「组个团队做 XX」→ 自动建群拉人并播报；@ 一个非成员员工 → 真实拉入；
+  `routingPolicy` 有消费点且 matching 单测覆盖（含空标签/无候选降级）。
+
+**P5 · 监督与容错（S34 + S35 + U8）**
+
+- DDL：`dasep_task` 补列 `claimed_at INTEGER`、`due_at INTEGER`、`heartbeat_at INTEGER`、
+  `sla_state TEXT`（ok/warn/overdue/reassigned/dead）；`claim` 时写 claimed_at+heartbeat_at
+  （心跳由 P2 `task_report` 持续刷新）。
+- **巡检器**（60s interval，`index.ts` timer 模式，卸载清理）：
+  ① in_progress 且 heartbeat 超 `warnAfter`（默认 10 分钟）→ `sla_state='warn'` + Lead 身份群聊催办；
+  ② 超 `reassignAfter`（默认 30 分钟）→ `release` + `sla_state='reassigned'` + 按 routingPolicy
+  改派 Top-1（排除原 owner）；无候选 → `'dead'` + 上报真人聊天室；
+  ③ owner 员工停用 / 会话失效 → 立即回收 release（修「owner 永久占用」）。
+- **容错闭环**：`task_report` 携 error → retry_count+1，`< maxRetry`（默认 3）自动重投 dispatchTask；
+  ≥ → `'dead'` + Lead 上报。mailbox 运行期 30s 周期 `recoverPending`（U8，复用 outbox timer 模式）。
+- 验收：卡死任务自动 warn→催办→改派，不再永久 in_progress；失败任务有终态不悬空；
+  坏 mailbox 消息不无限堆积；员工停用后其任务被回收。
+
+**P6 · 进度快照 + 群聊实时化（S36 + U7）**
+
+- RPC `team/statusSnapshot`：任务按状态聚合 + 每员工当前任务/stage/最后心跳/阻塞链
+  （JOIN dasep_task × team_member × employee_session.active_task_id）。
+- Lead 定期汇报：团队配置 `reportInterval`（quota JSON 扩展字段，默认关）→ 巡检器按间隔以
+  **确定性文本**发快照到聊天室（不走 LLM 零成本；LLM 汇总后议）。
+- U7：`TeamPanel` 5s 轮询 `statusSnapshot` + `teamChatList`（sinceId 增量游标）；
+  前端 SLA 徽标（warn 橙 / dead 红）+ 进度快照面板。
+- 验收：「现在什么进度」一句话有准确快照；群聊消息自动刷新、员工发言可见。
+
+#### 7.3.3 U1–U10 修复落点映射
+
+| U | 里程碑 | 一句修法 |
+|---|---|---|
+| U1 死代码 | P4 | roster 构建扩到全库 active 员工，「@非成员拉入」真实可达 |
+| U2 毒丸 | P3 | markDone 进 finally + attempts≥3 终态 |
+| U3 awaiting 悬挂 | P3 | 巡检扫 60s 超时 → Lead 兜底回执 + markFailed |
+| U4 超长静默 | P3 | 截断投喂 + 聊天室回执提示 |
+| U5 无 Lead 静默 | P3 | 回执「未设置 Lead」 |
+| U6 管理零审计 | P1 | admin 类 RPC 全补 auditLog |
+| U7 群聊不刷新 | P6 | 5s 轮询 + 增量游标 |
+| U8 mailbox 运行期不重试 | P5 | 30s 周期 recoverPending |
+| U9 disposed 丢回复 | P3 | agent/disposed 立即 flush |
+| U10 配额无成本闸门 | 后议 | token/并发闸门等 dasep-entitlement 有运行时后对接（S24 已留接点） |
+
+#### 7.3.4 构建与验证清单（每阶段收尾必跑）
+
+1. 改 `dasep-storage` / `dasep-common` / `dasep-core` → `tsc -p tsconfig.json` 重编 dist（不改等于没改）。
+2. 改 `dasep-desktop/host/*.ts`（assembly / employee-tools）→ **重启 DSH**。
+3. 改模块前端 → `dasep-employee/frontend` 内 `node node_modules/vite/bin/vite.js build`
+   + 重建 `dasep-desktop/dist` 两级；判据 `grep -r <新串> dasep-desktop/dist`。
+4. 测试：`node --test tests/digital-employees.test.ts dasep-desktop/tests/digital-employee-store.test.ts dasep-desktop/tests/employee-session-service.test.ts dasep-desktop/tests/task-board-store.test.ts`（全绿基线 106+）。
+5. 端到端：`node scripts/e2e-market-team.mjs`（P4 后扩展自主组群场景断言）。
+6. 新列/新表：用旧库副本跑一次启动，验证 ensure 补列幂等。
+
 ---
 
 ## 8. 风险与约束（对接地狱 vs 复用）
@@ -573,3 +834,4 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 - 审批/真人参与：`docs/dasep/business-approval.zh.md`、`docs/dasep/business-approval-layout.zh.md`
 - **IM 通道层（微信/QQ 机器人真人入口）**：`docs/dasep/im-gateway.zh.md`（`dasep-msg-gateway` 能力插件设计，**基于 OpenClaw 渠道代码移植**，Hermes 协议作企微细节补充）
 - 前端模块机制：`dasep.modules.yml` + `plugin.manifest.yml`
+- **Lead 协调能力盘点与后续规划**：本文 §7.2（已具备 / 缺失 / 不健全三张表）+ §7.3（S29–S36）

@@ -154,6 +154,43 @@ export function IconFolderRound() {
   );
 }
 
+/** 机器人（数字员工）——天线 + 圆角方形头部 + 两只竖点眼睛。 */
+export function IconRobot() {
+  return (
+    <Svg sw={1.8}>
+      <circle cx="12" cy="4.4" r="1.7" />
+      <path d="M12 6.1V10" />
+      <rect x="3" y="10" width="18" height="11" rx="3.5" />
+      <path d="M8.7 14.6v1.9M15.3 14.6v1.9" />
+    </Svg>
+  );
+}
+
+/**
+ * 方形笔（新建/编辑）——圆角方框 + 斜插的笔，笔身压住方框右上角（框在右上角断开）。
+ * 侧栏「新建任务」用它：比纯铅笔（IconPencil）更强调「新建一条记录」。
+ */
+export function IconSquarePen() {
+  return (
+    <Svg>
+      <path d="M12.5 3.5H5.5A2.5 2.5 0 0 0 3 6v12.5A2.5 2.5 0 0 0 5.5 21H18a2.5 2.5 0 0 0 2.5-2.5V12" />
+      <path d="M18.4 2.6a2 2 0 0 1 2.8 2.8l-8.6 8.6-3.6 1 1-3.6z" />
+    </Svg>
+  );
+}
+
+/** 店面（市场）——遮阳棚 + 店体 + 门，比 tag 更贴「市场」语义。 */
+export function IconStorefront() {
+  return (
+    <Svg sw={1.8}>
+      <path d="M4 9.5 5.6 4.2A1.5 1.5 0 0 1 7 3.2h10a1.5 1.5 0 0 1 1.4 1L20 9.5" />
+      <path d="M3 9.5h18" />
+      <path d="M5 9.5V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9.5" />
+      <path d="M9.8 21v-4.8h4.4V21" />
+    </Svg>
+  );
+}
+
 /** 关闭（✕）——弹层右上角。 */
 export function IconX() {
   return (
@@ -680,6 +717,9 @@ export const ICONS: Record<string, ReactNode> = {
   folder: <IconFolder />,
   folderround: <IconFolderRound />,
   folderplus: <IconFolderPlus />,
+  robot: <IconRobot />,
+  squarepen: <IconSquarePen />,
+  storefront: <IconStorefront />,
   x: <IconX />,
   check: <IconCheck />,
   window: <IconWindow />,

@@ -14,6 +14,9 @@ export type EmployeeStatus = 'active' | 'disabled'
 /** 团队成员类型：employee=数字员工；human=真人（dasep 通讯录 userId）。 */
 export type TeamMemberType = 'employee' | 'human'
 
+/** 员工类型（P1/S29）：worker=普通执行员工；lead=协调者（当前仅系统内置 Lead 使用）。 */
+export type EmployeeKind = 'worker' | 'lead'
+
 /** dasep_employee 行（领域对象） */
 export interface Employee {
     id: string
@@ -28,6 +31,12 @@ export interface Employee {
     status: EmployeeStatus
     /** S27：采纳来源模板（dasep_employee_market.id，可空）。 */
     marketTemplateId: string | null
+    /** P1(S29)：worker / lead（系统内置 Lead=lead；普通 upsert 链路不可写此字段）。 */
+    kind: EmployeeKind
+    /** P1(S29)：系统内置（不可删除可停用；由 ensureBuiltinLead 装配，普通链路不可伪造）。 */
+    isBuiltin: boolean
+    /** P4(S32)：语义技能标签（选人匹配用；非工具名白名单）。 */
+    capabilityTags: string[]
     createdAt: number
     updatedAt: number
 }
@@ -56,6 +65,11 @@ export interface EmployeeInput {
     capabilityAllowlist?: string[]
     /** S27：采纳来源模板（dasep_employee_market.id；新建向导不传，市场采纳由模块写入）。 */
     marketTemplateId?: string | null
+    /** P1(S29)：仅内置装配（ensureBuiltinLead）写入；管理 RPC 不透传（防伪造内置员工）。 */
+    kind?: EmployeeKind
+    isBuiltin?: boolean
+    /** P4(S32)：语义技能标签。 */
+    capabilityTags?: string[]
 }
 
 /** dasep_team 行（领域对象；策略列存 JSON 字符串，本层反序列化为对象） */
@@ -143,8 +157,17 @@ export interface ITeamStore {
     removeMember(teamId: string, memberType: TeamMemberType, refId: string): Promise<TeamDetail>
 }
 
-/** 员工会话维度：chat=单聊 inbox；test=试聊（临时）；team=团队上下文（S11 起） */
-export type EmployeeChatKind = 'chat' | 'test' | 'team'
+/**
+ * 员工会话维度：chat=单聊 inbox；test=试聊（临时）；team=团队上下文（S11 起）；
+ * task=任务会话（S37 起，每个任务一条独立会话，见 sessionKey）。
+ */
+export type EmployeeChatKind = 'chat' | 'test' | 'team' | 'task'
+
+/**
+ * 会话子键：同一维度下区分多条并行会话。目前只有 `task` 维度用（存 taskId），
+ * 其余维度恒为空串 `''`（保持「一个维度一条 active」的旧语义）。
+ */
+export const EMPTY_SESSION_KEY = ''
 
 /** 员工会话状态：active=可继续对话；closed=已关闭（不再复用） */
 export type EmployeeSessionStatus = 'active' | 'closed'
@@ -155,6 +178,11 @@ export interface EmployeeSession {
     /** DSH 会话全键（session-<uuid>）；employee 删时级联删 */
     sessionId: string
     chatKind: EmployeeChatKind
+    /**
+     * S37 会话子键：`task` 维度存 taskId（一个任务一条独立会话，可并行多个任务）；
+     * 其余维度为空串。表主键 = (employee_id, chat_kind, session_key)。
+     */
+    sessionKey: string
     status: EmployeeSessionStatus
     /** S21 叫停标记：NULL=未中断；时间戳=真人/Lead 叫停（执行方暂停当前轮，不删 inbox） */
     interruptedAt: number | null
@@ -165,16 +193,16 @@ export interface EmployeeSession {
 /** 员工会话 DAO 契约（实现层 dasep-storage；createEmployeeSessionStore(db)）。
  *  S6 装配：chat/open 幂等取/建会话 → 冷恢复（S8）经 getBySession 反查员工。 */
 export interface IEmployeeSessionStore {
-    /** 取某员工某维度的 active 会话（无 → undefined） */
-    getActive(employeeId: string, chatKind?: EmployeeChatKind): Promise<EmployeeSession | undefined>
-    /** 记录员工 ↔ DSH 会话映射（同维度重复记录 = 更新 lastActiveAt，不覆盖 sessionId） */
-    record(employeeId: string, sessionId: string, chatKind?: EmployeeChatKind): Promise<EmployeeSession>
+    /** 取某员工某维度（+子键）的 active 会话（无 → undefined）。sessionKey 省略 = 空串。 */
+    getActive(employeeId: string, chatKind?: EmployeeChatKind, sessionKey?: string): Promise<EmployeeSession | undefined>
+    /** 记录员工 ↔ DSH 会话映射（同维度+子键重复记录 = 更新 lastActiveAt，不覆盖 sessionId） */
+    record(employeeId: string, sessionId: string, chatKind?: EmployeeChatKind, sessionKey?: string): Promise<EmployeeSession>
     /** 关闭会话（status → closed；不再被幂等复用） */
-    close(employeeId: string, chatKind: EmployeeChatKind): Promise<EmployeeSession | undefined>
+    close(employeeId: string, chatKind: EmployeeChatKind, sessionKey?: string): Promise<EmployeeSession | undefined>
     /** S21 叫停/恢复：interruptedAt=时间戳 → 叫停；null → 恢复。会话不存在/已 closed → 拒绝。 */
-    setInterrupted(employeeId: string, chatKind: EmployeeChatKind, interruptedAt: number | null): Promise<EmployeeSession | undefined>
-    /** 某员工全部会话（按最近活跃倒序） */
-    listByEmployee(employeeId: string): Promise<EmployeeSession[]>
+    setInterrupted(employeeId: string, chatKind: EmployeeChatKind, interruptedAt: number | null, sessionKey?: string): Promise<EmployeeSession | undefined>
+    /** 某员工全部会话（按最近活跃倒序）；传 chatKind 则只看该维度。 */
+    listByEmployee(employeeId: string, chatKind?: EmployeeChatKind): Promise<EmployeeSession[]>
     /** 反查：DSH 会话 id → 员工会话（冷恢复 S8 / mailbox 路由用） */
     getBySession(sessionId: string): Promise<EmployeeSession | undefined>
 }

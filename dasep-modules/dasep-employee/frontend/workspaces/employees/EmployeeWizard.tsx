@@ -1,11 +1,17 @@
 /**
- * S23 团队构建器：员工创建/编辑向导（固定大窗，2 步：基本信息·Skill·能力 / 模型与运行参数）
+ * S23 团队构建器：员工创建/编辑表单（固定大窗，单页全量：基本信息 · Skill · 能力 · 模型与运行参数）
  * —— 从 Employees.tsx 拆出的独立组件。
  *
  * 新建（editEmp=null）或编辑（预填 EmployeeDetail，含状态；「设置」入口复用）；
  * Skill / 能力白名单多选下拉用 dasep-component 共享组件 MultiSelectDropdown；
  * 保存（upsert 服务端二次校验：skill 引用硬拒 / 名字复用 / model 格式）成功后回调
  * onSaved(emp, tryChat)，由父级 reload 并按需立即打开该员工单聊（试聊）。
+ *
+ * 版式约定：所有字段的解释/描述文字一律放在**标题后括号内**（与 Skill / 能力白名单 /
+ * 名称 / Persona 同款），不再用字段下方的独立 hint 行。
+ *
+ * ⚠️ 单页形态（无分步）：原先的「上一步 / 下一步」已取消，全部字段一屏纵向排布，
+ *   「保存」固定在标题行右侧（.headAction），与「创建团队」页共用同一枚按钮样式。
  */
 import { useState } from 'react'
 import { MultiSelectDropdown, useSlashSkills } from '@dasep-ai/component'
@@ -69,9 +75,6 @@ const ALL_CAPABILITIES: { value: string; label: string }[] = [
   { value: 'present', label: 'present · 展示' },
 ]
 
-/** 向导步骤文案（对齐文档 §3 新建向导 2 步：基本信息·Skill·能力 / 模型与运行参数）。 */
-const WIZARD_STEPS = ['基本信息 · Skill · 能力', '模型与运行参数'] as const
-
 export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   /** null = 新建；否则为编辑目标（预填表单）。 */
   editEmp: EmployeeDetail | null
@@ -79,7 +82,6 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   /** 保存成功（upsert 已落库）；tryChat=true 表示「保存后立即试聊」，父级负责开单聊。 */
   onSaved: (emp: EmployeeDetail, tryChat: boolean) => void
 }) {
-  const [wizardStep, setWizardStep] = useState(0)
   const [wizardBusy, setWizardBusy] = useState(false)
   const [wizardError, setWizardError] = useState<string | null>(null)
   const [wName, setWName] = useState(editEmp?.name ?? '')
@@ -130,155 +132,122 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
     }
   }
 
-  // 页面载体（非弹窗）：右侧区域常驻，头部只留标题 + 步骤，关闭靠「取消」按钮。
+  // 页面载体（非弹窗）：右侧区域常驻，头部 = 头像 + 标题 + 右侧「保存」，关闭走左栏切换。
   return (
-    <aside className={styles.chatPanel} aria-label={editEmp === null ? '新建数字员工' : '编辑数字员工'}>
+    <aside className={[styles.chatPanel, styles.pagePanel].join(' ')} aria-label={editEmp === null ? '新建数字员工' : '编辑数字员工'}>
       <div className={styles.chatHead}>
         <span className={styles.chatAvatar} aria-hidden="true">🧑</span>
         <span className={styles.chatTitle}>
           {editEmp === null ? '新建数字员工' : `编辑 · ${editEmp.name}`}
-          <span className={styles.chatSubOn}>
-            {wizardStep + 1}/{WIZARD_STEPS.length} · {WIZARD_STEPS[wizardStep]}
-          </span>
         </span>
+        <button
+          className={styles.headAction}
+          type="button"
+          disabled={wizardBusy || wName.trim() === ''}
+          onClick={() => void saveWizard(false)}
+        >
+          保存
+        </button>
       </div>
-      {/* 表单主体：可滚动（步骤内容较长，页面高度不足时不裁掉底部按钮） */}
+      {/* 表单主体：可滚动（单页全量字段，页面高度不足时不裁掉底部内容） */}
       <div className={styles.pageForm}>
+        <label className={styles.dialogLabel}>
+          名称（必填；团队/员工共用命名空间，删除后不复用）
+          <input className={styles.dialogInput} value={wName} placeholder="如：线下推广专员" onChange={(e) => setWName(e.target.value)} />
+        </label>
+        <label className={styles.dialogLabel}>
+          角色描述（一句话定位，如岗位与职责边界）
+          <input className={styles.dialogInput} value={wRole} placeholder="如：负责线下活动落地、地推物料、门店对接" onChange={(e) => setWRole(e.target.value)} />
+        </label>
+        <label className={styles.dialogLabel}>
+          Persona（人设提示词，装配进员工会话）
+          <textarea
+            className={styles.wizardTextarea}
+            value={wPersona}
+            placeholder="你是市场团队里的线下推广专员，擅长把线上方案翻译成可落地的线下动作……"
+            onChange={(e) => setWPersona(e.target.value)}
+          />
+        </label>
 
-        {wizardStep === 0 && (
-          <>
-            <label className={styles.dialogLabel}>
-              名称（必填；团队/员工共用命名空间，删除后不复用）
-              <input className={styles.dialogInput} value={wName} placeholder="如：线下推广专员" onChange={(e) => setWName(e.target.value)} />
-            </label>
-            <label className={styles.dialogLabel}>
-              角色描述
-              <input className={styles.dialogInput} value={wRole} placeholder="如：负责线下活动落地、地推物料、门店对接" onChange={(e) => setWRole(e.target.value)} />
-            </label>
-            <label className={styles.dialogLabel}>
-              Persona（人设提示词，装配进员工会话）
-              <textarea
-                className={styles.wizardTextarea}
-                value={wPersona}
-                placeholder="你是市场团队里的线下推广专员，擅长把线上方案翻译成可落地的线下动作……"
-                onChange={(e) => setWPersona(e.target.value)}
-              />
-            </label>
-            <label className={styles.dialogLabel}>
-              状态
-              <select className={styles.dialogInput} value={wStatus} onChange={(e) => setWStatus(e.target.value as 'active' | 'disabled')}>
-                <option value="active">在线（可被注入/派单/开会）</option>
-                <option value="disabled">停用（不再参与执行，chatOpen 拒绝）</option>
-              </select>
-            </label>
-            {/* Skill / 能力白名单：多选下拉（dasep-component 共享组件），随基本信息一页填完 */}
-            <div className={styles.wizardSectionTitle}>Skill（勾选「Skill 市场」已安装项；未安装/未启用的引用会被服务端硬拒）</div>
-            {skillItems.length === 0 ? (
-              <div className={styles.chatHint}>暂无可用 Skill——先到 Skill 市场安装（选空可继续）。</div>
-            ) : (
-              <MultiSelectDropdown
-                options={skillItems.map((s) => ({
-                  value: s.name,
-                  // 主行：英文名 + 中文显示名（内置办公技能）；与「/」弹出层共用同一套 SKILL_LABELS
-                  label: s.label === undefined ? s.name : `${s.name} · ${s.label}`,
-                  // 第二行：中文描述（与聊天「/」弹出层同款两行布局）
-                  description: s.description || undefined,
-                  // 行尾标记：本机 .agents 技能 → 本地；仅人工可调 → 仅人工（与「/」菜单同口径）
-                  hint: s.local ? '本地' : (s.userOnly ? '仅人工' : undefined),
-                }))}
-                value={wSkills}
-                onChange={setWSkills}
-                placeholder="点选已安装 Skill…"
-              />
-            )}
-            <div className={styles.wizardSectionTitle}>能力白名单（工具名；装配时与权限矩阵二次交集，只收窄不放宽）</div>
-            <MultiSelectDropdown
-              options={ALL_CAPABILITIES}
-              value={wCaps}
-              onChange={setWCaps}
-              placeholder="点选能力白名单（工具名 + 中文）…"
-              searchPlaceholder="搜索工具名或中文说明…"
-            />
-          </>
+        {/* Skill / 能力白名单：多选下拉（dasep-component 共享组件），与基本信息同页填完 */}
+        <div className={styles.wizardSectionTitle}>Skill（勾选「Skill 市场」已安装项；未安装/未启用的引用会被服务端硬拒）</div>
+        {skillItems.length === 0 ? (
+          <div className={styles.chatHint}>暂无可用 Skill——先到 Skill 市场安装（选空可继续）。</div>
+        ) : (
+          <MultiSelectDropdown
+            options={skillItems.map((s) => ({
+              value: s.name,
+              // 主行：英文名 + 中文显示名（内置办公技能）；与「/」弹出层共用同一套 SKILL_LABELS
+              label: s.label === undefined ? s.name : `${s.name} · ${s.label}`,
+              // 第二行：中文描述（与聊天「/」弹出层同款两行布局）
+              description: s.description || undefined,
+              // 行尾标记：本机 .agents 技能 → 本地；仅人工可调 → 仅人工（与「/」菜单同口径）
+              hint: s.local ? '本地' : (s.userOnly ? '仅人工' : undefined),
+            }))}
+            value={wSkills}
+            onChange={setWSkills}
+            placeholder="点选已安装 Skill…"
+          />
         )}
-
-        {wizardStep === 1 && (
-          <div className={styles.wizardSection}>
-            <label className={styles.dialogLabel}>
-              模型
-              <select className={styles.dialogInput} value={wModel} onChange={(e) => setWModel(e.target.value)}>
-                <option value="">默认（跟随设置）</option>
-                {modelOptions.map((o) => (
-                  <option key={o.key} value={o.key}>{o.label}</option>
-                ))}
-              </select>
-              <span className={styles.wizardHint}>该员工对话时使用的模型。留空则跟随全局默认模型。</span>
-            </label>
-            <label className={styles.dialogLabel}>
-              凭据范围
-              <input className={styles.dialogInput} value={wCredential} placeholder="如：marketing-creds（可空）" onChange={(e) => setWCredential(e.target.value)} />
-              <span className={styles.wizardHint}>该员工可使用的凭据/身份范围，用于最小权限隔离。留空则沿用发起人的凭据。</span>
-            </label>
-            <label className={styles.dialogLabel}>
-              沙箱模式
-              <select className={styles.dialogInput} value={wSandbox} onChange={(e) => setWSandbox(e.target.value)}>
-                <option value="read-only">只读</option>
-                <option value="workspace-write">可写</option>
-                <option value="none">完全控制</option>
-              </select>
-              <span className={styles.wizardHint}>限制员工对文件与命令的执行权限：只读 = 仅可读取；可写 = 可在工作区写入；完全控制 = 不受沙箱限制（最高权限）。</span>
-            </label>
-            <label className={styles.dialogLabel}>
-              记忆范围
-              <input className={styles.dialogInput} value={wMemory} placeholder="如：team-marketing（可空）" onChange={(e) => setWMemory(e.target.value)} />
-              <span className={styles.wizardHint}>员工的记忆与知识边界。相同范围共享记忆，不同范围互相隔离。留空则使用默认记忆空间。</span>
-            </label>
-            <label className={styles.dialogLabel}>
-              上下文模式
-              <select className={styles.dialogInput} value={wContext} onChange={(e) => setWContext(e.target.value)}>
-                <option value="fresh">全新（不带历史）</option>
-                <option value="windowed">窗口（仅最近若干轮）</option>
-                <option value="full">完整（带入全部历史）</option>
-              </select>
-              <span className={styles.wizardHint}>会话开场时带入的历史范围，决定员工是否继承此前轮次的对话。</span>
-            </label>
-          </div>
-        )}
-
+        <div className={styles.wizardSectionTitle}>能力白名单（工具名；装配时与权限矩阵二次交集，只收窄不放宽）</div>
+        <MultiSelectDropdown
+          options={ALL_CAPABILITIES}
+          value={wCaps}
+          onChange={setWCaps}
+          placeholder="点选能力白名单（工具名 + 中文）…"
+          searchPlaceholder="搜索工具名或中文说明…"
+        />
+        <div className={styles.wizardSection}>
+        {/* 模型 + 凭据范围：同一行左右两栏（.wizardRow） */}
+        <div className={styles.wizardRow}>
+          <label className={styles.dialogLabel}>
+            模型（该员工对话时使用的模型；留空则跟随全局默认）
+            <select className={styles.dialogInput} value={wModel} onChange={(e) => setWModel(e.target.value)}>
+              <option value="">默认（跟随设置）</option>
+              {modelOptions.map((o) => (
+                <option key={o.key} value={o.key}>{o.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.dialogLabel}>
+            凭据范围（可用的凭据/身份范围，最小权限隔离；留空沿用发起人）
+            <input className={styles.dialogInput} value={wCredential} placeholder="如：marketing-creds（可空）" onChange={(e) => setWCredential(e.target.value)} />
+          </label>
+        </div>
+          <label className={styles.dialogLabel}>
+            沙箱模式（限制文件与命令执行权限：只读=仅可读取；可写=工作区内写入；完全控制=不受限，最高权限）
+            <select className={styles.dialogInput} value={wSandbox} onChange={(e) => setWSandbox(e.target.value)}>
+              <option value="read-only">只读</option>
+              <option value="workspace-write">可写</option>
+              <option value="none">完全控制</option>
+            </select>
+          </label>
+          <label className={styles.dialogLabel}>
+            记忆范围（记忆与知识边界：同范围共享记忆，异范围互相隔离；留空用默认空间）
+            <input className={styles.dialogInput} value={wMemory} placeholder="如：team-marketing（可空）" onChange={(e) => setWMemory(e.target.value)} />
+          </label>
+        {/* 上下文模式 + 状态：同一行左右两栏（.wizardRow） */}
+        <div className={styles.wizardRow}>
+          <label className={styles.dialogLabel}>
+            上下文模式（会话开场带入的历史范围，决定是否继承此前轮次对话）
+            <select className={styles.dialogInput} value={wContext} onChange={(e) => setWContext(e.target.value)}>
+              <option value="fresh">全新（不带历史）</option>
+              <option value="windowed">窗口（仅最近若干轮）</option>
+              <option value="full">完整（带入全部历史）</option>
+            </select>
+          </label>
+          <label className={styles.dialogLabel}>
+            状态（在线可被注入/派单/开会；停用不再参与执行，chatOpen 拒绝）
+            <select className={styles.dialogInput} value={wStatus} onChange={(e) => setWStatus(e.target.value as 'active' | 'disabled')}>
+              <option value="active">在线</option>
+              <option value="disabled">停用</option>
+            </select>
+          </label>
+        </div>
+        </div>
       </div>
 
       {wizardError !== null && <div className={styles.chatError}>{wizardError}</div>}
-      <div className={styles.dialogActions}>
-        {wizardStep > 0 && (
-            <button
-              className={styles.btnGhost}
-              type="button"
-              disabled={wizardBusy}
-              onClick={() => setWizardStep(wizardStep - 1)}
-            >
-              上一步
-            </button>
-          )}
-          {wizardStep < WIZARD_STEPS.length - 1 ? (
-            <button
-              className={styles.btnPrimary}
-              type="button"
-              disabled={wizardStep === 0 && wName.trim() === ''}
-              onClick={() => setWizardStep(wizardStep + 1)}
-            >
-              下一步
-            </button>
-          ) : (
-            <button
-              className={styles.btnPrimary}
-              type="button"
-              disabled={wizardBusy}
-              onClick={() => void saveWizard(false)}
-            >
-              保存
-            </button>
-          )}
-      </div>
     </aside>
   )
 }

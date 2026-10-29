@@ -26,55 +26,63 @@ import * as ReactDOMClient from "react-dom/client";
 export { React, JsxRuntime, ReactDOM, ReactDOMClient };
 
 /**
- * 具名导出必须**逐个取变量再导出**（`export const { useState } = React`），不能写
- * `export { useState } from "react"` —— react 是 CJS，经 Vite/Rollup 的 interop 后具名 re-export
- * 会被降级成命名空间引用（`reactExports` / `jsxRuntimeExports`），产物的 `export{...}` 里
- * **查不到 `useState`/`jsx`/`createRoot` 这些字面名**；而经 import map 解析裸说明符的模块 bundle
- * 只能按字面名取，于是生产报 `does not provide an export named 'useState'`（dev 不受影响）。
- * 同理这里不能再 `export * from "react-dom"` 等 —— 会与下面的显式导出重名（TS2308）。
+ * 🔥 具名导出必须**逐符号包一层再导出**，且函数型一律用 `.bind(null)` —— **绝不能**写
+ * `export const { useState } = React`（解构简写），也**不能**写 `export { useState } from "react"`。
+ *
+ * 三个坑逐条对应：
+ *  1. `export { useState } from "react"`：react 是 CJS，经 interop 后具名 re-export 降级成命名空间
+ *     引用（`reactExports`），产物 `export{...}` 里查不到 `useState` 字面名；
+ *  2. `export const { useState } = React`：Rollup 会把这类解构**折叠成 `React.useState` 内联值**，
+ *     而本 shim 在构建期没有任何直接消费者（模块 bundle 经**运行时 import map** 取符号），
+ *     折叠值连同名导出被 tree-shake 整组删掉 → 生产报 `does not provide an export named 'useState'`；
+ *  3. `.bind(null)` 返回一个**独立函数对象**，Rollup 无法折叠回 `React.useState` ⇒ 具名导出必然保留。
+ *
+ * 类/对象型（Component / Fragment / Suspense…）不是函数调用，直接 `export const X = React.X` 即可
+ * （属性引用不会被折叠）。`minifyInternalExports:false`（vite.config）保住导出**名字**不被压缩。
  *
  * 清单随模块/壳的实际使用面增长：每加一个 react 具名符号，就要在这里补一项，否则生产缺件。
- * **验证手法**：构建后跑
+ * **验证手法**（构建后必跑）：
  * `node -e "const s=require('fs').readFileSync('dist/vendor-shim.js','utf8');console.log(/ as useState[,}]/.test(s))"`。
  */
-export const {
-  Children,
-  Component,
-  Fragment,
-  Profiler,
-  StrictMode,
-  Suspense,
-  cloneElement,
-  createContext,
-  createElement,
-  createRef,
-  forwardRef,
-  isValidElement,
-  lazy,
-  memo,
-  startTransition,
-  useCallback,
-  useContext,
-  useDebugValue,
-  useDeferredValue,
-  useEffect,
-  useId,
-  useImperativeHandle,
-  useInsertionEffect,
-  useLayoutEffect,
-  useMemo,
-  useReducer,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  useTransition,
-} = React;
+export const Children = React.Children;
+export const Component = React.Component;
+export const Fragment = React.Fragment;
+export const Profiler = React.Profiler;
+export const StrictMode = React.StrictMode;
+export const Suspense = React.Suspense;
+export const cloneElement = React.cloneElement.bind(null);
+export const createContext = React.createContext.bind(null);
+export const createElement = React.createElement.bind(null);
+export const createRef = React.createRef.bind(null);
+export const forwardRef = React.forwardRef.bind(null);
+export const isValidElement = React.isValidElement.bind(null);
+export const lazy = React.lazy.bind(null);
+export const memo = React.memo.bind(null);
+export const startTransition = React.startTransition.bind(null);
+export const useCallback = React.useCallback.bind(null);
+export const useContext = React.useContext.bind(null);
+export const useDebugValue = React.useDebugValue.bind(null);
+export const useDeferredValue = React.useDeferredValue.bind(null);
+export const useEffect = React.useEffect.bind(null);
+export const useId = React.useId.bind(null);
+export const useImperativeHandle = React.useImperativeHandle.bind(null);
+export const useInsertionEffect = React.useInsertionEffect.bind(null);
+export const useLayoutEffect = React.useLayoutEffect.bind(null);
+export const useMemo = React.useMemo.bind(null);
+export const useReducer = React.useReducer.bind(null);
+export const useRef = React.useRef.bind(null);
+export const useState = React.useState.bind(null);
+export const useSyncExternalStore = React.useSyncExternalStore.bind(null);
+export const useTransition = React.useTransition.bind(null);
 /** JSX 运行时的自动导入形态（`jsx` / `jsxs` 由编译产物直接引用，必须具名可导）。 */
-export const { jsx, jsxs } = JsxRuntime;
+export const jsx = JsxRuntime.jsx.bind(null);
+export const jsxs = JsxRuntime.jsxs.bind(null);
 /** 挂在 react-dom 上的渲染/portal API。 */
-export const { createPortal, flushSync } = ReactDOM;
+export const createPortal = ReactDOM.createPortal.bind(null);
+export const flushSync = ReactDOM.flushSync.bind(null);
 /** 挂载入口（壳 main.tsx 与模块均在 client 入口下）。 */
-export const { createRoot, hydrateRoot } = ReactDOMClient;
+export const createRoot = ReactDOMClient.createRoot.bind(null);
+export const hydrateRoot = ReactDOMClient.hydrateRoot.bind(null);
 
 /* workspace 契约包是纯 ESM（`export *` 能保住字面导出名，已实测 `createDshRpc` /
    `getDefaultLogger` / `ICONS` / `ChatHistory` 全部在产物 export 列表里）。 */

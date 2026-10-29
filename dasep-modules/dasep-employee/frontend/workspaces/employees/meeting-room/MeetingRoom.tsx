@@ -1,14 +1,37 @@
 /**
- * MeetingRoom —— 团队会议室组件（S20，dasep-component 共享层）。
+ * MeetingRoom —— 团队会议室组件（S20，dasep-employee 模块内）。
  *
  * 可复用：壳 / 模块 / 插件经 props 注入 transport（RPC 通道）与 human（当前真人发言者）。
  * 展示：会议状态 + 轮次 + transcript（按轮次分组）+ 纪要/行动项 + 真人发言 + 推进轮次 + 收会；
  * 无会议时可创建。员工发言由执行方回写（UI 只读呈现）。
  * 不绑定任何具体渠道；样式沿用胶囊 + 黑白灰（对照既有 team-chat）。
+ *
+ * 版式与单聊 ChatPanel 一致：消息流共用段在 ../employees.module.scss（msg* 前缀），
+ * 真人发言输入盒用共用组件 ChatComposer（同款圆角盒 + 竖排圆钮）；本目录
+ * module.scss 只留会议室私有段（壳/徽章/轮次/纪要/ghost 按钮/创建表单）。
+ *
+ * 附件：与单聊同一条暂存通路（useChatAttachments 按会议分桶 + ComposerAttachments 横条）。
+ * ⚠️ transcript 落 SQLite 纯文本（无 DSH 会话上传通路），发言时附件转「📎 名称 (大小)」
+ * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useMemo } from 'react'
+import { ComposerAttachments, useChatAttachments } from '@dasep-ai/component'
 import { useMeetingRoom, type MeetingRoomTransport, type MeetingRoomHuman, type MeetingRoomTranscript } from './useMeetingRoom'
+import { ChatComposer } from '../ChatComposer'
 import styles from './meeting-room.module.scss'
+import shared from '../employees.module.scss'
+
+/** 附件大小的人类可读形态（B/KB/MB）。 */
+function fmtSize(n: number): string {
+    if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)}MB`
+    if (n >= 1024) return `${(n / 1024).toFixed(1)}KB`
+    return `${n}B`
+}
+
+/** 待发送附件 → 附件文本行（📎 名称 (大小)；落 SQLite 纯文本的临时形态）。 */
+function attachmentLines(names: { name: string; size: number }[]): string {
+    return names.map((a) => `📎 ${a.name} (${fmtSize(a.size)})`).join('\n')
+}
 
 export interface MeetingRoomProps {
     teamId: string
@@ -41,31 +64,45 @@ export function MeetingRoom(props: MeetingRoomProps) {
     const humanKey = useMemo(() => `human:${human.id}`, [human])
     const isMine = (r: MeetingRoomTranscript) => `${r.speakerKind}:${r.speakerId}` === humanKey
     const meeting = room.detail?.meeting ?? null
+    // 待发送附件（按会议分桶；无会议（创建态）时不挂载输入盒，桶键给占位值即可）
+    const attachments = useChatAttachments(`meeting:${meetingId ?? 'none'}`)
+
+    /** 发言：正文 + 附件行（📎 名称 (大小)）拼进 content；成功后清空草稿与暂存桶。 */
+    const respondNow = () => {
+        const text = room.draft.trim()
+        const att = attachments.items
+        if (text === '' && att.length === 0) return
+        const attBlock = attachmentLines(att)
+        const body = text !== '' && attBlock !== '' ? `${text}\n${attBlock}` : (text !== '' ? text : attBlock)
+        void room.respond(body).then((ok) => {
+            if (ok) attachments.clear()
+        })
+    }
 
     return (
         <div className={styles.roomWrap}>
-            {title !== undefined && <div className={styles.roomTitle}>{title}</div>}
-            {room.loading && <div className={styles.hint}>加载中…</div>}
+            {title !== undefined && <div className={shared.msgTitle}>{title}</div>}
+            {room.loading && <div className={shared.msgHint}>加载中…</div>}
 
             {/* 无会议：创建入口 */}
             {!room.loading && meeting === null && (
                 <div className={styles.createBox}>
                     <div className={styles.createLabel}>发起团队会议</div>
                     <input
-                        className={styles.input}
+                        className={shared.msgInput}
                         placeholder="会议标题，如：新品上市对齐会"
                         value={room.creatingDraft.title}
                         onChange={(e) => room.setCreatingDraft({ ...room.creatingDraft, title: e.target.value })}
                     />
                     <input
-                        className={styles.input}
+                        className={shared.msgInput}
                         placeholder="议题，如：敲定首发城市与预算"
                         value={room.creatingDraft.agenda}
                         onChange={(e) => room.setCreatingDraft({ ...room.creatingDraft, agenda: e.target.value })}
                     />
                     <button
                         type="button"
-                        className={styles.primaryBtn}
+                        className={shared.msgPrimaryBtn}
                         disabled={room.creating || room.creatingDraft.title.trim() === '' || room.creatingDraft.agenda.trim() === ''}
                         onClick={() => void room.create()}
                     >
@@ -89,24 +126,24 @@ export function MeetingRoom(props: MeetingRoomProps) {
                     </div>
 
                     {/* transcript：按轮次分组 */}
-                    <div className={styles.scroll}>
+                    <div className={shared.msgScroll}>
                         {room.detail !== null && room.detail.transcript.length === 0 && (
-                            <div className={styles.hint}>暂无发言，请真人发言或推进轮次邀请员工。</div>
+                            <div className={shared.msgHint}>暂无发言，请真人发言或推进轮次邀请员工。</div>
                         )}
                         {room.detail !== null &&
                             groupByRound(room.detail.transcript).map((g) => (
                                 <div key={`round-${g.round}`} className={styles.roundGroup}>
                                     <div className={styles.roundLabel}>第 {g.round} 轮</div>
                                     {g.rows.map((r) => (
-                                        <div key={r.id} className={isMine(r) ? `${styles.row} ${styles.mine}` : styles.row}>
-                                            <div className={styles.meta}>
-                                                <span className={styles.name}>
+                                        <div key={r.id} className={isMine(r) ? `${shared.msgRow} ${shared.msgMine}` : shared.msgRow}>
+                                            <div className={shared.msgMeta}>
+                                                <span className={shared.msgName}>
                                                     {isMine(r) ? '我' : r.speakerName}
                                                     {r.speakerKind === 'employee' && <span className={styles.empTag}>员工</span>}
                                                 </span>
-                                                <span className={styles.time}>{timeLabel(r.createdAt)}</span>
+                                                <span className={shared.msgTime}>{timeLabel(r.createdAt)}</span>
                                             </div>
-                                            <div className={styles.bubble}>{r.content}</div>
+                                            <div className={shared.msgBubble}>{r.content}</div>
                                         </div>
                                     ))}
                                 </div>
@@ -175,35 +212,29 @@ export function MeetingRoom(props: MeetingRoomProps) {
                                     收会（出纪要）
                                 </button>
                             </div>
-                            <form
-                                className={styles.inputBar}
-                                onSubmit={(e) => {
-                                    e.preventDefault()
-                                    void room.respond().then((ok) => {
-                                        if (ok) room.setDraft('')
-                                    })
+                            {/* 发言输入盒与单聊同款（共用 ChatComposer）：Enter 发送 / Shift+Enter 换行；
+                                回形针 + 附件横条与单聊同一套组件 */}
+                            <ChatComposer
+                                value={room.draft}
+                                onChange={room.setDraft}
+                                onSend={respondNow}
+                                placeholder="以真人身份发言…（可点右侧回形针添加附件）"
+                                sendDisabled={room.responding || (room.draft.trim() === '' && attachments.items.length === 0)}
+                                busy={room.responding}
+                                onPickFiles={attachments.addFiles}
+                                onPasteFiles={(files) => {
+                                    if (files.length === 0) return false
+                                    attachments.addFiles(files)
+                                    return true
                                 }}
-                            >
-                                <input
-                                    className={styles.input}
-                                    value={room.draft}
-                                    placeholder="以真人身份发言…"
-                                    onChange={(e) => room.setDraft(e.target.value)}
-                                />
-                                <button
-                                    type="submit"
-                                    className={styles.primaryBtn}
-                                    disabled={room.responding || room.draft.trim() === ''}
-                                >
-                                    {room.responding ? '发言中…' : '发言'}
-                                </button>
-                            </form>
+                                attachmentsSlot={<ComposerAttachments items={attachments.items} onRemove={attachments.remove} />}
+                            />
                         </>
                     )}
                 </>
             )}
 
-            {room.error !== null && <div className={styles.error}>{room.error}</div>}
+            {room.error !== null && <div className={shared.msgError}>{room.error}</div>}
         </div>
     )
 }

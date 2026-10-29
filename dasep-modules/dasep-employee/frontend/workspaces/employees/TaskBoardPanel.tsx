@@ -12,15 +12,19 @@ import type { EmployeeRpc } from './shared'
 import TaskBoard from './TaskBoard'
 import styles from './employees.module.scss'
 
-export default function TaskBoardPanel({ teams, employees, rpc }: {
+export default function TaskBoardPanel({ teams, employees, rpc, onOpenTaskChat }: {
   teams: TeamDetail[]
   employees: EmployeeDetail[]
   rpc: EmployeeRpc
+  /** S37：从任务行打开「每任务独立会话」。 */
+  onOpenTaskChat?: (employeeId: string, taskId: string) => void
 }) {
   const [teamId, setTeamId] = useState<string>(teams[0]?.id ?? '')
+  // .pagePanel：内容区宽度 80% 居中 + 底部留 50px（与其它独立页同一版式）
+  const panelCls = [styles.chatPanel, styles.pagePanel].join(' ')
 
   return (
-    <aside className={styles.chatPanel}>
+    <aside className={panelCls}>
       <div className={styles.chatHead}>
         <span className={styles.chatAvatar} aria-hidden="true">📌</span>
         <span className={styles.chatTitle}>任务板</span>
@@ -49,7 +53,7 @@ export default function TaskBoardPanel({ teams, employees, rpc }: {
         <div className={styles.chatHint}>请先在上方选一个团队——任务板以团队为单位。</div>
       ) : (
         <div className={styles.teamBody}>
-          <TaskBoard teamId={teamId} employees={employees} rpc={rpc} />
+          <TaskBoard teamId={teamId} employees={employees} rpc={rpc} onOpenTaskChat={onOpenTaskChat} />
         </div>
       )}
     </aside>

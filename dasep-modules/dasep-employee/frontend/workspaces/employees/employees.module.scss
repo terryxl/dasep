@@ -617,6 +617,93 @@
   overflow: hidden;
 }
 
+/* ── P1 会话选择器（「永续主线 + 显式分叉」：主线常驻，「＋」才归档开新） ── */
+.ssnWrap {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ssnBtn {
+  background: transparent;
+  border: solid 1px #333;
+  color: var(--text-3);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ssnBtn:hover {
+  color: var(--text);
+  border-color: var(--brand);
+}
+
+.ssnBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ssnMenu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  width: 220px;
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--bg);
+  border: solid 1px #333;
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.ssnItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  border-radius: 7px;
+  padding: 6px 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ssnItem:hover {
+  background: var(--brand-14);
+}
+
+.ssnItemActive {
+  background: var(--brand-14);
+  color: var(--brand);
+}
+
+.ssnName {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ssnMeta {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.ssnNotice {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3);
+  padding: 4px 12px 0;
+}
+
 .chatHead {
   display: flex;
   align-items: center;
@@ -1406,6 +1493,59 @@
   cursor: not-allowed;
 }
 
+/* 独立页头部右侧的主动作按钮（「新建数字员工」保存 /「创建团队」保存）——
+   两种页面共用同一枚样式，保证按钮大小、配色、圆角逐字一致。
+   标题 .chatTitle 是 flex:1，所以本按钮自然被顶到最右，无需额外 margin。 */
+.headAction {
+  flex: none;
+  margin-left: auto;
+  padding: 5px 16px;
+  border: 1px solid var(--brand);
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-family: inherit;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--brand-grad);
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.headAction:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.headAction:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---------- 独立页统一版式（新建员工 / 创建团队 / 会议室 / IM绑定 / 任务板 / 审计报告） ----------
+   与 .chatPanel 叠加使用（本段在其后定义，同特异性后者生效）：
+   左右各 10% padding ⇒ 内容区 = 面板宽度的 80% 且天然居中；
+   底部 50px ⇒ 内容不贴窗口底边（面板本身仍是满宽、满高，背景与左边框不变）。 */
+.pagePanel {
+  box-sizing: border-box;
+  padding: 8px 10px 50px;
+}
+
+/* 独立页顶部的选择/筛选区：与「新建数字员工」表单同一套观感
+   —— 整宽纵向堆叠（不再横排抢宽度）+ 小节标题 + dialogLabel/dialogInput。 */
+.pageFields {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 14px 8px;
+}
+
+/* 区内的主动作按钮（如审计报告「查询」）：与标题行保存同款，但左对齐（不靠右）。 */
+.pageFields .headAction {
+  align-self: flex-start;
+  margin-left: 0;
+  margin-top: 6px;
+}
+
 /* ---------- S23 团队构建器向导 ---------- */
 .wizardStepHint {
   flex: none;
@@ -1420,10 +1560,12 @@
   gap: 8px;
 }
 
-.wizardHint {
-  font-size: 11px;
-  color: var(--text-3);
-  line-height: 1.5;
+/* 双栏行（新建员工页）：模型+凭据范围 / 上下文模式+状态 左右各占一半，
+   节省纵向空间；label 自带上下 padding，行内只补列间距。 */
+.wizardRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 12px;
 }
 
 .wizardSummary {
@@ -1716,5 +1858,134 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  padding: 2px 14px 8px;
+  padding: 2px 14px 50px 8px;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   团队聊天室（team-chat/TeamChat）与团队会议室（meeting-room/MeetingRoom）
+   共用的消息流基础样式：标题条 / 空态提示 / 滚动区 / 消息行（左右分栏 +
+   气泡）/ 错误条 / 输入条。原两份 module.scss 里完全重复，合并至此统一维护；
+   两个组件经 `import shared from '../employees.module.scss'` 引用。
+   前缀 msg 避免与本文件既有 .name / .meta / .error / .chatTitle 冲突。
+   ───────────────────────────────────────────────────────────── */
+
+/* 标题条（team-chat 的 chatTitle / meeting-room 的 roomTitle 同款） */
+.msgTitle {
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2329;
+  border-bottom: 1px solid #e4e7ec;
+  background: #fafbfc;
+}
+
+/* 空态 / 加载提示 */
+.msgHint {
+  text-align: center;
+  color: #8b949e;
+  font-size: 12px;
+  padding: 8px 0;
+}
+
+/* 消息滚动区 */
+.msgScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 消息行：默认左侧（他人），.msgMine 右对齐（自己） */
+.msgRow {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 88%;
+}
+
+.msgMine {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.msgMeta {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  margin-bottom: 2px;
+}
+
+.msgName {
+  font-size: 12px;
+  color: #57606a;
+  font-weight: 600;
+}
+
+.msgTime {
+  font-size: 11px;
+  color: #8b949e;
+}
+
+.msgBubble {
+  font-size: 13px;
+  line-height: 1.55;
+  color: #1f2329;
+  background: #f6f8fa;
+  border: 1px solid #e4e7ec;
+  border-radius: 8px;
+  padding: 6px 10px;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.msgMine .msgBubble {
+  background: #1f2329;
+  border-color: #1f2329;
+  color: #fff;
+}
+
+/* 错误条 */
+.msgError {
+  color: #d1242f;
+  font-size: 12px;
+  padding: 4px 12px;
+  border-top: 1px solid #ffeef0;
+  background: #fff8f8;
+}
+
+/* 底部输入条 + 输入框（创建会议表单复用 .msgInput；输入盒本体三处共用 ChatComposer
+   的 .chatComposer* 样式，.msgInputBar 已废弃删除） */
+.msgInput {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid #d0d7de;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: #1f2329;
+  outline: none;
+}
+
+.msgInput:focus {
+  border-color: #57606a;
+}
+
+/* 主操作按钮（创建会议等表单用；聊天输入盒的发送钮已改走 ChatComposer 圆钮） */
+.msgPrimaryBtn {
+  border: none;
+  background: #1f2329;
+  color: #fff;
+  font-size: 13px;
+  border-radius: 8px;
+  padding: 6px 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.msgPrimaryBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }

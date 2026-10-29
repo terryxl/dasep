@@ -27,6 +27,9 @@ export const DIGITAL_EMPLOYEE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_emp
     context_mode      TEXT    NOT NULL DEFAULT 'fresh',
     status            TEXT    NOT NULL DEFAULT 'active',         -- active / disabled
     market_template_id TEXT,                                      -- S27：采纳来源模板（dasep_employee_market.id，可空；不设 FK 避免建表顺序依赖，DAO 校验）
+    kind              TEXT    NOT NULL DEFAULT 'worker',         -- P1(S29)：worker=普通员工 / lead=协调者（当前仅系统内置 Lead 使用）
+    is_builtin        INTEGER NOT NULL DEFAULT 0,                -- P1(S29)：1=系统内置（不可删除，可停用；防 ensureBuiltinLead 重建冲突）
+    capability_tags   TEXT    NOT NULL DEFAULT '[]',             -- P4(S32)：语义技能标签 JSON 数组（选人匹配用；非工具名白名单）
     created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     PRIMARY KEY (id)
@@ -143,18 +146,49 @@ CREATE INDEX IF NOT EXISTS idx_dasep_mailbox_queue ON dasep_mailbox (mailbox, st
 export const EMPLOYEE_SESSION_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_employee_session (
     employee_id    TEXT    NOT NULL REFERENCES dasep_employee(id) ON DELETE CASCADE,
     session_id     TEXT    NOT NULL,                                -- DSH 会话全键 session-<uuid>，唯一
-    chat_kind      TEXT    NOT NULL DEFAULT 'chat'                  -- chat 单聊 / test 试聊 / team 团队上下文
-                   CHECK (chat_kind IN ('chat','test','team')),
+    chat_kind      TEXT    NOT NULL DEFAULT 'chat'                  -- chat 单聊 / test 试聊 / team 团队上下文 / task 任务会话
+                   CHECK (chat_kind IN ('chat','test','team','task')),
+    session_key    TEXT    NOT NULL DEFAULT '',                     -- S37 会话子键：task 维度存 taskId（每任务一条独立会话）；
+                                                                    -- 其余维度恒 ''（一个维度一条 active，旧语义不变）
     status         TEXT    NOT NULL DEFAULT 'active'                -- active / closed
                    CHECK (status IN ('active','closed')),
     interrupted_at INTEGER,                                         -- S21 叫停标记（NULL=未中断；时间戳=真人/Lead 叫停，执行方暂停当前轮）
     created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     last_active_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
-    PRIMARY KEY (employee_id, chat_kind),
+    PRIMARY KEY (employee_id, chat_kind, session_key),
     UNIQUE (session_id)
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS idx_dasep_emp_session_by_session ON dasep_employee_session (session_id);
+`
+
+/**
+ * S37 迁移脚本（历史库专用）：给 dasep_employee_session 加 `session_key` 列，并把主键
+ * 从 `(employee_id, chat_kind)` 扩成 `(employee_id, chat_kind, session_key)` —— 否则
+ * `task` 维度下一个员工只能有一条 active 会话，「每次任务独立会话」无从表达。
+ *
+ * **为什么必须重建表**：SQLite 的 ALTER TABLE 只能加列，**改不了主键**，也没有
+ * `ALTER TABLE ... DROP CONSTRAINT`。标准做法就是「旧表改名 → 按新 DDL 建表 → 拷数据 → 删旧表」。
+ *
+ * 安全性：
+ *  - 旧表是 `WITHOUT ROWID`，但**没有任何表引用它**（外键是它指向 `dasep_employee`），
+ *    改名不会破坏别人的引用；旧表自带的索引随 `DROP TABLE` 一起消失，由新 DDL 重建；
+ *  - 存量行的 `session_key` 一律补 `''`，旧语义（chat/test/team 一维度一条）完全不变；
+ *  - 整段包在一次 exec 里，中途断电最多留下 `..._old` 残表，下次启动因
+ *    `PRAGMA table_info` 查不到 session_key 会**重跑**（先 DROP 残表）→ 幂等自愈。
+ */
+export const EMPLOYEE_SESSION_MIGRATE_V2_SQL = `DROP TABLE IF EXISTS dasep_employee_session_old_v2;
+
+ALTER TABLE dasep_employee_session RENAME TO dasep_employee_session_old_v2;
+
+${EMPLOYEE_SESSION_SCHEMA_SQL}
+
+INSERT INTO dasep_employee_session
+    (employee_id, session_id, chat_kind, session_key, status, interrupted_at, created_at, last_active_at)
+SELECT employee_id, session_id, chat_kind, '', status, interrupted_at, created_at, last_active_at
+FROM dasep_employee_session_old_v2;
+
+DROP TABLE dasep_employee_session_old_v2;
 `
 
 /** S13 共享任务板（照 agent-team「共享任务板」语义：任务=完整版本化快照、blockedBy DAG、CAS revision）。
@@ -337,13 +371,35 @@ export const LEAD_INTENT_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_lead_int
     sender_name      TEXT    NOT NULL DEFAULT '真人',           -- 真人显示名
     source           TEXT    NOT NULL DEFAULT 'chat' CHECK (source IN ('chat','dm')),  -- chat=团队聊天室；dm=单聊 Lead
     reply_text       TEXT,                                      -- Lead 回复（host 捕获器补写）
-    status           TEXT    NOT NULL DEFAULT 'awaiting' CHECK (status IN ('awaiting','pending','done')),
+    status           TEXT    NOT NULL DEFAULT 'awaiting' CHECK (status IN ('awaiting','pending','done','failed')),
+    attempts         INTEGER NOT NULL DEFAULT 0,                 -- P3/U2：消费重试计数；≥3 → failed 终态（毒丸不再阻塞队列）
     created_at       INTEGER NOT NULL,
     replied_at       INTEGER,
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS idx_dasep_lead_intent_status ON dasep_lead_intent (status, created_at);
+`
+
+/**
+ * P3/M6：个人任务轻表（普通员工单聊派活，不走 dasep_task 的 DAG/CAS）。
+ * 单 owner、无并发冲突，故无 revision；status 终态 completed/failed。
+ */
+export const PERSONAL_TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_personal_task (
+    id           TEXT    NOT NULL,                              -- UUID 主键
+    employee_id  TEXT    NOT NULL,                              -- 承接员工 UUID（普通员工，非 Lead）
+    title        TEXT    NOT NULL,                              -- 任务标题（单聊原文）
+    description  TEXT,                                          -- 可选：任务说明/上下文
+    status       TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','in_progress','completed','failed')),
+    checkpoint   TEXT,                                          -- 最近进展（JSON，员工 task_report 同款语义）
+    retry_count  INTEGER NOT NULL DEFAULT 0,
+    last_error   TEXT,
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL,
+    PRIMARY KEY (id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_dasep_personal_task_employee ON dasep_personal_task (employee_id, status);
 `
 
 /**
@@ -380,12 +436,17 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
     const names = new Set(cols.map((c) => c.name))
     let changed = false
     // 未来加列在此追加 (列名, DDL) 对；历史版本缺列时幂等补列。
+    // P1(S29)：kind / is_builtin / capability_tags 一次补齐（capability_tags P4 才消费，一次补列省一次 DDL）。
     const missing: ReadonlyArray<readonly [string, string]> = [
-        // 示例：['context_mode', "TEXT NOT NULL DEFAULT 'fresh'"],
+        ['kind', "TEXT NOT NULL DEFAULT 'worker'"],
+        ['is_builtin', 'INTEGER NOT NULL DEFAULT 0'],
+        ['capability_tags', "TEXT NOT NULL DEFAULT '[]'"],
     ]
     for (const [col, ddl] of missing) {
         if (!names.has(col)) {
-            await db.exec(`ALTER TABLE dasep_employee ADD COLUMN ${ddl}`)
+            // ⚠️ 列名必须显式拼进 DDL（ddl 只含类型/默认值）——此前只拼 ${ddl} 会在真缺列时
+            // 生成 `ADD COLUMN TEXT NOT NULL DEFAULT ...` 脏列（历史坑：列名丢失）。
+            await db.exec(`ALTER TABLE dasep_employee ADD COLUMN ${col} ${ddl}`)
             changed = true
         }
     }
@@ -402,6 +463,12 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         const sessionNames = new Set(sessionCols.map((c) => c.name))
         if (!sessionNames.has('interrupted_at')) {
             await db.exec('ALTER TABLE dasep_employee_session ADD COLUMN interrupted_at INTEGER')
+            changed = true
+        }
+        // S37：历史库加 session_key 并扩主键 —— 只能重建表（SQLite 改不了 PRIMARY KEY）。
+        // 详见 EMPLOYEE_SESSION_MIGRATE_V2_SQL 注释；整段幂等，残表自愈。
+        if (!sessionNames.has('session_key')) {
+            await db.exec(EMPLOYEE_SESSION_MIGRATE_V2_SQL)
             changed = true
         }
     }
@@ -455,6 +522,20 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             await db.exec(`ALTER TABLE dasep_lead_intent ADD COLUMN source TEXT NOT NULL DEFAULT 'chat'`)
             changed = true
         }
+        // P3/U2：历史库补列（lead_intent.attempts 消费重试计数）。SQLite 不支持 ALTER 改现有
+        // 列的 CHECK 约束，故 failed 终态靠「takePending 排除 attempts≥3」兜底，旧库 CHECK 不必改。
+        if (!leadIntentNames.has('attempts')) {
+            await db.exec(`ALTER TABLE dasep_lead_intent ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`)
+            changed = true
+        }
+    }
+    // P3/M6：历史库升级补建个人任务轻表（独立幂等，与 dasep_employee 升级同款三步）。
+    const personalTaskTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_personal_task'",
+    )
+    if (personalTaskTables.length === 0) {
+        await db.exec(PERSONAL_TASK_SCHEMA_SQL)
+        changed = true
     }
     // S27：历史库补列（dasep_employee.market_template_id）——已有表缺列时幂等 ALTER。
     const empCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_employee)')

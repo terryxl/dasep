@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<title>侧栏图标预览</title>
+<style>
+  body { background:#1b1b1f; color:#e8e8ea; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; padding:36px 44px; }
+  h3 { font-weight:600; font-size:14px; color:#8f93a0; margin:26px 0 10px; }
+  .side { width:236px; background:#232329; border-radius:12px; padding:8px; }
+  .item { display:flex; align-items:center; gap:9px; height:32px; padding:0 10px; border-radius:8px; font-size:13.5px; color:#c6c9d2; }
+  .item.on { background:rgba(255,255,255,.06); color:#fff; }
+  .item svg { width:17px; height:17px; flex-shrink:0; }
+  .zoom { display:flex; gap:26px; align-items:flex-end; }
+  .zoom figure { margin:0; text-align:center; }
+  .zoom svg { width:64px; height:64px; color:#dfe2ea; }
+  .zoom figcaption { font-size:12px; color:#8f93a0; margin-top:6px; line-height:1.5; }
+  .cmp { color:#7d818d; font-size:11.5px; }
+</style>
+</head>
+<body>
+  <h3>实际大小（侧栏 17px）</h3>
+  <div class="side">
+    <div class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5" /><path d="M5 9.5V21h14V9.5" /></svg>首页</div>
+    <div class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 3.5H5.5A2.5 2.5 0 0 0 3 6v12.5A2.5 2.5 0 0 0 5.5 21H18a2.5 2.5 0 0 0 2.5-2.5V12" /><path d="M18.4 2.6a2 2 0 0 1 2.8 2.8l-8.6 8.6-3.6 1 1-3.6z" /></svg>新建任务</div>
+    <div class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5 5.6 4.2A1.5 1.5 0 0 1 7 3.2h10a1.5 1.5 0 0 1 1.4 1L20 9.5" /><path d="M3 9.5h18" /><path d="M5 9.5V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9.5" /><path d="M9.8 21v-4.8h4.4V21" /></svg>市场</div>
+    <div class="item on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="4.4" r="1.7" /><path d="M12 6.1V10" /><rect x="3" y="10" width="18" height="11" rx="3.5" /><path d="M8.7 14.6v1.9M15.3 14.6v1.9" /></svg>数字员工</div>
+    <div class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h3.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>知识库</div>
+  </div>
+
+  <h3>放大看形状（64px）</h3>
+  <div class="zoom">
+    <figure>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 3.5H5.5A2.5 2.5 0 0 0 3 6v12.5A2.5 2.5 0 0 0 5.5 21H18a2.5 2.5 0 0 0 2.5-2.5V12" /><path d="M18.4 2.6a2 2 0 0 1 2.8 2.8l-8.6 8.6-3.6 1 1-3.6z" /></svg>
+      <figcaption>新建任务 · squarepen<br /><span class="cmp">（原：+ 号）</span></figcaption>
+    </figure>
+    <figure>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5 5.6 4.2A1.5 1.5 0 0 1 7 3.2h10a1.5 1.5 0 0 1 1.4 1L20 9.5" /><path d="M3 9.5h18" /><path d="M5 9.5V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9.5" /><path d="M9.8 21v-4.8h4.4V21" /></svg>
+      <figcaption>市场 · storefront<br /><span class="cmp">（原：标签牌 tag）</span></figcaption>
+    </figure>
+    <figure>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="4.4" r="1.7" /><path d="M12 6.1V10" /><rect x="3" y="10" width="18" height="11" rx="3.5" /><path d="M8.7 14.6v1.9M15.3 14.6v1.9" /></svg>
+      <figcaption>数字员工 · robot<br /><span class="cmp">（原：通用箭头 ›）</span></figcaption>
+    </figure>
+  </div>
+</body>
+</html>

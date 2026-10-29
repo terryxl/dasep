@@ -50,8 +50,28 @@ interface RawEmployeeRow {
     context_mode: string
     status: string
     market_template_id: string | null
+    kind: string | null
+    is_builtin: number | null
+    capability_tags: string | null
     created_at: number
     updated_at: number
+}
+
+/** P1(S29)：kind 脏值归一（只认 lead，其余回落 worker）。 */
+function normalizeEmployeeKind(v: string | null): 'worker' | 'lead' {
+    return v === 'lead' ? 'lead' : 'worker'
+}
+
+/** P1(S29)：capability_tags JSON 数组解析（脏值/非数组 → []，读路径不因脏数据失败）。 */
+function parseCapabilityTags(raw: string | null): string[] {
+    if (raw === null || raw === '') return []
+    try {
+        const parsed: unknown = JSON.parse(raw)
+        if (!Array.isArray(parsed)) return []
+        return parsed.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim())
+    } catch {
+        return []
+    }
 }
 
 function toEmployee(r: RawEmployeeRow): Employee {
@@ -67,6 +87,9 @@ function toEmployee(r: RawEmployeeRow): Employee {
         contextMode: r.context_mode,
         status: normalizeEmployeeStatus(r.status),
         marketTemplateId: r.market_template_id,
+        kind: normalizeEmployeeKind(r.kind),
+        isBuiltin: r.is_builtin === 1,
+        capabilityTags: parseCapabilityTags(r.capability_tags),
         createdAt: r.created_at,
         updatedAt: r.updated_at,
     }
@@ -243,6 +266,14 @@ export function createEmployeeStore(db: IAppDb): import('@dasep-ai/common').IEmp
             const status = input.status !== undefined ? normalizeEmployeeStatus(input.status) : (prev ? normalizeEmployeeStatus(prev.status) : 'active')
             // S27：采纳来源模板（显式传覆盖；未传保留旧值；新员工默认 null）
             const marketTemplateId = input.marketTemplateId !== undefined ? (input.marketTemplateId ?? null) : (prev?.market_template_id ?? null)
+            // P1(S29)：kind / is_builtin / capability_tags（显式传覆盖；未传保留旧值；新员工默认 worker/false/[]）。
+            // ⚠️ kind='lead' / is_builtin=true 仅由 ensureBuiltinLead（内置装配）写入；
+            //   管理 RPC upsert 不透传这些字段（普通链路无法伪造内置员工）。
+            const kind = input.kind !== undefined ? normalizeEmployeeKind(input.kind) : normalizeEmployeeKind(prev?.kind ?? null)
+            const isBuiltin = input.isBuiltin !== undefined ? input.isBuiltin : (prev ? prev.is_builtin === 1 : false)
+            const capabilityTags = input.capabilityTags !== undefined
+                ? [...new Set(input.capabilityTags.map((t) => t.trim()).filter((t) => t !== ''))]
+                : parseCapabilityTags(prev?.capability_tags ?? null)
             // 关联表白名单替换：仅当显式传入 skills / capabilityAllowlist 时替换（未传 = 保留现有）
             const skillsProvided = input.skills !== undefined
             const capsProvided = input.capabilityAllowlist !== undefined
@@ -258,16 +289,17 @@ export function createEmployeeStore(db: IAppDb): import('@dasep-ai/common').IEmp
             await db.transaction(async () => {
                 await db.exec(
                     `INSERT INTO dasep_employee
-                       (id, name, role, persona, model, credential_scope, sandbox_mode, memory_scope, context_mode, status, market_template_id)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       (id, name, role, persona, model, credential_scope, sandbox_mode, memory_scope, context_mode, status, market_template_id, kind, is_builtin, capability_tags)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(id) DO UPDATE SET
                        name=excluded.name, role=excluded.role, persona=excluded.persona,
                        model=excluded.model, credential_scope=excluded.credential_scope,
                        sandbox_mode=excluded.sandbox_mode, memory_scope=excluded.memory_scope,
                        context_mode=excluded.context_mode, status=excluded.status,
                        market_template_id=excluded.market_template_id,
+                       kind=excluded.kind, is_builtin=excluded.is_builtin, capability_tags=excluded.capability_tags,
                        updated_at=strftime('%s','now')*1000`,
-                    [id, name, role, persona, model, credentialScope, sandboxMode, memoryScope, contextMode, status, marketTemplateId],
+                    [id, name, role, persona, model, credentialScope, sandboxMode, memoryScope, contextMode, status, marketTemplateId, kind, isBuiltin ? 1 : 0, JSON.stringify(capabilityTags)],
                 )
                 if (skillsProvided) {
                     await db.exec('DELETE FROM dasep_employee_skill WHERE employee_id = ?', [id])
@@ -562,6 +594,7 @@ interface RawEmployeeSessionRow {
     employee_id: string
     session_id: string
     chat_kind: string
+    session_key: string | null
     status: string
     interrupted_at: number | null
     created_at: number
@@ -570,7 +603,7 @@ interface RawEmployeeSessionRow {
 
 /** 会话维度/状态脏值归一（字面量非法 → 回落默认，读路径不因脏数据整体失败）。 */
 function normalizeChatKind(v: string): EmployeeChatKind {
-    return v === 'test' || v === 'team' ? v : 'chat'
+    return v === 'test' || v === 'team' || v === 'task' ? v : 'chat'
 }
 function normalizeSessionStatus(v: string): EmployeeSessionStatus {
     return v === 'closed' ? 'closed' : 'active'
@@ -581,6 +614,7 @@ function toEmployeeSession(r: RawEmployeeSessionRow): EmployeeSession {
         employeeId: r.employee_id,
         sessionId: r.session_id,
         chatKind: normalizeChatKind(r.chat_kind),
+        sessionKey: r.session_key ?? '',
         status: normalizeSessionStatus(r.status),
         interruptedAt: r.interrupted_at === null || r.interrupted_at === undefined ? null : Number(r.interrupted_at),
         createdAt: r.created_at,
@@ -600,79 +634,85 @@ function toEmployeeSession(r: RawEmployeeSessionRow): EmployeeSession {
  */
 export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
     return {
-        async getActive(employeeId, chatKind = 'chat'): Promise<EmployeeSession | undefined> {
+        async getActive(employeeId, chatKind = 'chat', sessionKey = ''): Promise<EmployeeSession | undefined> {
             const rows = await db.query<RawEmployeeSessionRow>(
-                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ? AND status = ?',
-                [employeeId, chatKind, 'active'],
+                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ? AND session_key = ? AND status = ?',
+                [employeeId, chatKind, sessionKey, 'active'],
             )
             return rows[0] === undefined ? undefined : toEmployeeSession(rows[0])
         },
 
-        async record(employeeId, sessionId, chatKind = 'chat'): Promise<EmployeeSession> {
+        async record(employeeId, sessionId, chatKind = 'chat', sessionKey = ''): Promise<EmployeeSession> {
             if (sessionId === '' || !/^[\w-]{1,64}$/.test(sessionId)) {
                 throw new Error(`[dasep-storage] 会话 id 非法（须为 DSH 会话全键，1-64 位字母数字/下划线/连字符）: ${sessionId}`)
             }
             await db.exec(
-                `INSERT INTO dasep_employee_session (employee_id, session_id, chat_kind)
-                 VALUES (?, ?, ?)
-                 ON CONFLICT(employee_id, chat_kind) DO UPDATE SET
+                `INSERT INTO dasep_employee_session (employee_id, session_id, chat_kind, session_key)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(employee_id, chat_kind, session_key) DO UPDATE SET
                    session_id = excluded.session_id,
                    status = 'active',
                    last_active_at = strftime('%s','now')*1000`,
-                [employeeId, sessionId, chatKind],
+                [employeeId, sessionId, chatKind, sessionKey],
             )
             const rows = await db.query<RawEmployeeSessionRow>(
-                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ?',
-                [employeeId, chatKind],
+                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ? AND session_key = ?',
+                [employeeId, chatKind, sessionKey],
             )
             const row = rows[0]
-            if (row === undefined) throw new Error(`[dasep-storage] 员工会话映射写入后读取失败: ${employeeId}/${chatKind}`)
+            if (row === undefined) throw new Error(`[dasep-storage] 员工会话映射写入后读取失败: ${employeeId}/${chatKind}/${sessionKey}`)
             return toEmployeeSession(row)
         },
 
-        async close(employeeId, chatKind): Promise<EmployeeSession | undefined> {
+        async close(employeeId, chatKind, sessionKey = ''): Promise<EmployeeSession | undefined> {
             await db.exec(
-                "UPDATE dasep_employee_session SET status='closed', last_active_at = strftime('%s','now')*1000 WHERE employee_id = ? AND chat_kind = ?",
-                [employeeId, chatKind],
+                "UPDATE dasep_employee_session SET status='closed', last_active_at = strftime('%s','now')*1000 WHERE employee_id = ? AND chat_kind = ? AND session_key = ?",
+                [employeeId, chatKind, sessionKey],
             )
             const rows = await db.query<RawEmployeeSessionRow>(
-                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ?',
-                [employeeId, chatKind],
+                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ? AND session_key = ?',
+                [employeeId, chatKind, sessionKey],
             )
             return rows[0] === undefined ? undefined : toEmployeeSession(rows[0])
         },
 
         /** S21 叫停/恢复：写 interrupted_at（null=恢复）。会话不存在或已 closed → 拒绝。 */
-        async setInterrupted(employeeId, chatKind, interruptedAt): Promise<EmployeeSession | undefined> {
+        async setInterrupted(employeeId, chatKind, interruptedAt, sessionKey = ''): Promise<EmployeeSession | undefined> {
             const rows = await db.query<RawEmployeeSessionRow>(
-                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ?',
-                [employeeId, chatKind],
+                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ? AND session_key = ?',
+                [employeeId, chatKind, sessionKey],
             )
             if (rows[0] === undefined) throw new Error(`[dasep-storage] 员工会话不存在（无法叫停/恢复）: ${employeeId}/${chatKind}`)
             if (rows[0].status === 'closed') throw new Error(`[dasep-storage] 员工会话已关闭（无法叫停/恢复）: ${employeeId}/${chatKind}`)
             if (interruptedAt === null) {
                 await db.exec(
-                    "UPDATE dasep_employee_session SET interrupted_at = NULL, last_active_at = strftime('%s','now')*1000 WHERE employee_id = ? AND chat_kind = ?",
-                    [employeeId, chatKind],
+                    "UPDATE dasep_employee_session SET interrupted_at = NULL, last_active_at = strftime('%s','now')*1000 WHERE employee_id = ? AND chat_kind = ? AND session_key = ?",
+                    [employeeId, chatKind, sessionKey],
                 )
             } else {
                 await db.exec(
-                    'UPDATE dasep_employee_session SET interrupted_at = ?, last_active_at = strftime(\'%s\',\'now\')*1000 WHERE employee_id = ? AND chat_kind = ?',
-                    [interruptedAt, employeeId, chatKind],
+                    'UPDATE dasep_employee_session SET interrupted_at = ?, last_active_at = strftime(\'%s\',\'now\')*1000 WHERE employee_id = ? AND chat_kind = ? AND session_key = ?',
+                    [interruptedAt, employeeId, chatKind, sessionKey],
                 )
             }
             const after = await db.query<RawEmployeeSessionRow>(
-                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ?',
-                [employeeId, chatKind],
+                'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ? AND session_key = ?',
+                [employeeId, chatKind, sessionKey],
             )
             return after[0] === undefined ? undefined : toEmployeeSession(after[0])
         },
 
-        async listByEmployee(employeeId): Promise<EmployeeSession[]> {
-            const rows = await db.query<RawEmployeeSessionRow>(
-                'SELECT * FROM dasep_employee_session WHERE employee_id = ? ORDER BY last_active_at DESC',
-                [employeeId],
-            )
+        async listByEmployee(employeeId, chatKind?): Promise<EmployeeSession[]> {
+            // 传维度时按维度过滤；不传 = 全部（含 task 子键会话，选择器据此区分主线/任务会话）。
+            const rows = chatKind === undefined
+                ? await db.query<RawEmployeeSessionRow>(
+                    'SELECT * FROM dasep_employee_session WHERE employee_id = ? ORDER BY last_active_at DESC',
+                    [employeeId],
+                )
+                : await db.query<RawEmployeeSessionRow>(
+                    'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ? ORDER BY last_active_at DESC',
+                    [employeeId, chatKind],
+                )
             return rows.map(toEmployeeSession)
         },
 

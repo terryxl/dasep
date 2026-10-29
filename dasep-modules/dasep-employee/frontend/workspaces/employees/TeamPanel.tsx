@@ -6,7 +6,7 @@
  * 成员增删与删除团队不再在此暴露。本组件只保留团队聊天本身（TeamChat，消息落 SQLite）。
  */
 import { useMemo } from 'react'
-import { TeamChat, type TeamChatTransport } from '@dasep-ai/component'
+import { TeamChat, type TeamChatTransport } from './team-chat/TeamChat'
 import type { RosterProjection } from '@dasep-ai/common'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'

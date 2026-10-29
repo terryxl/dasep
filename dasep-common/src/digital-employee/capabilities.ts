@@ -40,6 +40,7 @@ export function normalizeEmployeeStatus(value: unknown): EmployeeStatus {
  *
  * ⚠️ 调用方拿 `ctx.tools.schemas(agent)` 的真实注册名传 `registered`（restrict 对未注册名会抛）；
  * `run_code` 等 vendor 拒收名由调用方另行剔除，不在本函数职责内。
+ * （P2/S30 协作工具的常驻豁免由调用方在结果上做减法，逻辑归 dasep-employee 模块 —— 本层不感知。）
  */
 export function employeeDenyTools(
     registered: readonly string[],
@@ -57,6 +58,8 @@ export const EMPLOYEE_PROMPT_SECTION_TITLE = 'dasep:employee'
  * 员工 persona 段（S7 assemble 追加的 system prompt 片）。
  *
  * 组装 role + persona + 能力白名单声明；allowlist 空时省略能力段（未配置 = 不限制）。
+ * （P2/M10 团队协作协议段由 dasep-employee 模块导出的独立 section 承担，本层不感知。）
+ *
  * 返回 `{ title, text }`，由装配层 push 进 `assembly.sections`（vendor 通用 section 形状）。
  */
 export function buildEmployeePersonaSection(

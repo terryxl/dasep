@@ -10,6 +10,7 @@ import { useMemo } from 'react'
 import {
   createDshRpc,
   type EmployeeDetail,
+  type EmployeeSession,
   type TeamDetail,
   type RosterProjection,
   type ImBindingWire,
@@ -33,6 +34,12 @@ export const EMPLOYEE_METHODS = {
   chatOpen: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatOpen`,
   chatGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatGet`,
   chatClose: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatClose`,
+  // S37 任务会话：每个任务一条独立会话（子键 = taskId），与单聊主线隔离
+  taskChatOpen: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskChatOpen`,
+  taskChatGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskChatGet`,
+  taskChatClose: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskChatClose`,
+  // P1 会话选择器：某员工全部会话（含已归档），按最近活跃倒序
+  sessionList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionList`,
   chatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatSend`,
   // S9 roster 投影 + 团队 CRUD + 员工启停
   roster: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/roster`,
@@ -120,7 +127,7 @@ export interface TeamGetArgs { id: string }
 export interface EmployeeChatOpenResult {
   employeeId: string
   sessionId: string
-  chatKind: 'chat' | 'test' | 'team'
+  chatKind: 'chat' | 'test' | 'team' | 'task'
   status: 'active' | 'closed'
   createdAt: number
   lastActiveAt: number
@@ -278,6 +285,15 @@ export function useEmployeeRpc() {
       chatOpen: (employeeId: string) => rpc.call<EmployeeChatOpenResult>(EMPLOYEE_METHODS.chatOpen, { args: { employeeId } }),
       chatGet: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.chatGet, { args: { employeeId } }),
       chatClose: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.chatClose, { args: { employeeId } }),
+      // S37 任务会话（每任务独立会话，与单聊主线隔离）
+      taskChatOpen: (employeeId: string, taskId: string) =>
+        rpc.call<EmployeeChatOpenResult>(EMPLOYEE_METHODS.taskChatOpen, { args: { employeeId, taskId } }),
+      taskChatGet: (employeeId: string, taskId: string) =>
+        rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.taskChatGet, { args: { employeeId, taskId } }),
+      taskChatClose: (employeeId: string, taskId: string) =>
+        rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.taskChatClose, { args: { employeeId, taskId } }),
+      /** P1 会话选择器数据源：某员工全部会话（含已归档 closed），按最近活跃倒序。 */
+      sessionList: (employeeId: string) => rpc.call<EmployeeSession[]>(EMPLOYEE_METHODS.sessionList, { args: { employeeId } }),
       /**
        * 投喂一条消息（可带附件）。附件片由 `useChatAttachments#serialize` 在发送时上传得到，
        * 这里只做透传 —— 后端把正文片与附件片拼进 `session/prompt` 的 content 数组。

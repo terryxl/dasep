@@ -107,6 +107,8 @@ export interface EmployeeChatOpenResult {
     employeeId: string
     sessionId: string
     chatKind: EmployeeChatKind
+    /** S37 会话子键：task 维度 = taskId，其余维度 = '' */
+    sessionKey: string
     status: EmployeeSession['status']
     createdAt: number
     lastActiveAt: number
@@ -119,6 +121,24 @@ export interface EmployeeSessionService {
     openChat(employeeId: string): Promise<EmployeeChatOpenResult>
     getChat(employeeId: string): Promise<EmployeeChatOpenResult | undefined>
     closeChat(employeeId: string): Promise<EmployeeChatOpenResult | undefined>
+    /**
+     * S37 任务会话：每个任务一条**独立**会话（子键 = taskId），与单聊主线隔离。
+     * 幂等语义同 openChat（同 (employeeId, 'task', taskId) 有 active 就复用）。
+     * 这样多任务并行时上下文不互相污染，长任务也不会把主线撑爆。
+     */
+    openTaskChat(employeeId: string, taskId: string): Promise<EmployeeChatOpenResult>
+    getTaskChat(employeeId: string, taskId: string): Promise<EmployeeChatOpenResult | undefined>
+    closeTaskChat(employeeId: string, taskId: string): Promise<EmployeeChatOpenResult | undefined>
+    /**
+     * S37 任务会话投喂：镜像 sendChat，但幂等 open 的是「每任务独立会话」（子键 = taskId），
+     * 与单聊主线隔离。这样任务相关的讨论/进度不会污染员工主线的永续上下文，多任务并行也互不串。
+     */
+    sendTaskChat(
+        employeeId: string,
+        taskId: string,
+        message: string,
+        attachments?: readonly DshPromptContentPart[],
+    ): Promise<{ accepted: true; employeeId: string; sessionId: string }>
     /** S21 叫停：真人/Lead 叫停员工当前轮（interrupted_at 时间戳；不删 inbox；执行方暂停当前轮）。 */
     interrupt(employeeId: string): Promise<EmployeeChatOpenResult>
     /** S21 恢复：解除叫停（interrupted_at → null）。 */
@@ -157,11 +177,24 @@ export function createEmployeeSessionService(deps: {
             employeeId: s.employeeId,
             sessionId: s.sessionId,
             chatKind: s.chatKind,
+            sessionKey: s.sessionKey,
             status: s.status,
             createdAt: s.createdAt,
             lastActiveAt: s.lastActiveAt,
             existing,
         }
+    }
+
+    /**
+     * S37 任务子键校验：taskId 是会话子键，空/空白会让「每任务独立」退化成「全员工共用一条」，
+     * 故必须硬拒（与会话 id 校验同款严格度）。
+     */
+    function requireTaskId(taskId: string): string {
+        const trimmed = typeof taskId === 'string' ? taskId.trim() : ''
+        if (trimmed === '' || !/^[\w-]{1,64}$/.test(trimmed)) {
+            throw new Error(`taskId 非法（须为 1-64 位字母数字/下划线/连字符）: ${String(taskId)}`)
+        }
+        return trimmed
     }
 
     async function requireActiveEmployee(employeeId: string): Promise<EmployeeDetail> {
@@ -171,10 +204,17 @@ export function createEmployeeSessionService(deps: {
         return employee
     }
 
-    /** 幂等打开员工单聊会话：可继续（复用 active 会话）或新建（DSH create 成功后落映射）。 */
-    async function openChatImpl(employeeId: string): Promise<EmployeeChatOpenResult> {
+    /**
+     * 幂等打开员工会话：可继续（复用 active 会话）或新建（DSH create 成功后落映射）。
+     * 维度由入参决定：`chat` 主线（子键 ''）或 `task` 任务会话（子键 = taskId）。
+     */
+    async function openChatImpl(
+        employeeId: string,
+        chatKind: EmployeeChatKind,
+        sessionKey: string,
+    ): Promise<EmployeeChatOpenResult> {
         const employee = await requireActiveEmployee(employeeId)
-        const existing = await deps.sessions.getActive(employeeId, 'chat')
+        const existing = await deps.sessions.getActive(employeeId, chatKind, sessionKey)
         if (existing !== undefined) return toResult(existing, true)
         const dsh = deps.getDshSessions()
         if (dsh === undefined) {
@@ -189,7 +229,7 @@ export function createEmployeeSessionService(deps: {
         if (typeof employee.model === 'string' && employee.model !== '') {
             await applyEmployeeModel(created.sessionId, employee.model)
         }
-        const recorded = await deps.sessions.record(employeeId, created.sessionId, 'chat')
+        const recorded = await deps.sessions.record(employeeId, created.sessionId, chatKind, sessionKey)
         return toResult(recorded, false)
     }
 
@@ -225,16 +265,30 @@ export function createEmployeeSessionService(deps: {
     return {
         /** 幂等打开员工单聊会话：可继续（复用 active 会话）或新建（DSH create 成功后落映射）。 */
         async openChat(employeeId): Promise<EmployeeChatOpenResult> {
-            return openChatImpl(employeeId)
+            return openChatImpl(employeeId, 'chat', '')
         },
 
         async getChat(employeeId): Promise<EmployeeChatOpenResult | undefined> {
-            const s = await deps.sessions.getActive(employeeId, 'chat')
+            const s = await deps.sessions.getActive(employeeId, 'chat', '')
             return s === undefined ? undefined : toResult(s, true)
         },
 
         async closeChat(employeeId): Promise<EmployeeChatOpenResult | undefined> {
-            const s = await deps.sessions.close(employeeId, 'chat')
+            const s = await deps.sessions.close(employeeId, 'chat', '')
+            return s === undefined ? undefined : toResult(s, false)
+        },
+
+        async openTaskChat(employeeId, taskId): Promise<EmployeeChatOpenResult> {
+            return openChatImpl(employeeId, 'task', requireTaskId(taskId))
+        },
+
+        async getTaskChat(employeeId, taskId): Promise<EmployeeChatOpenResult | undefined> {
+            const s = await deps.sessions.getActive(employeeId, 'task', requireTaskId(taskId))
+            return s === undefined ? undefined : toResult(s, true)
+        },
+
+        async closeTaskChat(employeeId, taskId): Promise<EmployeeChatOpenResult | undefined> {
+            const s = await deps.sessions.close(employeeId, 'task', requireTaskId(taskId))
             return s === undefined ? undefined : toResult(s, false)
         },
 
@@ -265,7 +319,8 @@ export function createEmployeeSessionService(deps: {
             const parts = normalizeAttachments(attachments)
             if (text === '' && parts.length === 0) throw new Error('消息不能为空')
             // 幂等 open：无会话先建（先建后记；员工须 active——openChatImpl 内已校验）。
-            const opened = await openChatImpl(employeeId)
+            // S37 签名 (employeeId, chatKind, sessionKey)：单聊主线 = chat 维度 + 空子键。
+            const opened = await openChatImpl(employeeId, 'chat', '')
             const dsh = deps.getDshSessions()
             if (dsh === undefined || typeof dsh.prompt !== 'function') {
                 throw new Error('DSH 会话服务未装配（sessionController.prompt 缺失），无法发送消息')
@@ -276,6 +331,29 @@ export function createEmployeeSessionService(deps: {
             const requestId = `employee-chat-${randomUUID()}`
             // session/prompt 的 controller 实现首行即 signal.throwIfAborted()，
             // 进程内直调必须给一个未中止的 signal（RPC 层由传输层注入）。
+            const accepted = await dsh.prompt({
+                requestId,
+                sessionId: opened.sessionId,
+                mode: 'steer',
+                content,
+            }, new AbortController().signal)
+            if (!accepted.accepted) throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
+            return { accepted: true, employeeId, sessionId: opened.sessionId }
+        },
+
+        async sendTaskChat(employeeId, taskId, message, attachments): Promise<{ accepted: true; employeeId: string; sessionId: string }> {
+            const text = typeof message === 'string' ? message.trim() : ''
+            const parts = normalizeAttachments(attachments)
+            if (text === '' && parts.length === 0) throw new Error('消息不能为空')
+            // 幂等 open：无任务会话先建（每任务独立会话，子键 = taskId；requireTaskId 校验同 sendChat）。
+            const opened = await openChatImpl(employeeId, 'task', requireTaskId(taskId))
+            const dsh = deps.getDshSessions()
+            if (dsh === undefined || typeof dsh.prompt !== 'function') {
+                throw new Error('DSH 会话服务未装配（sessionController.prompt 缺失），无法发送消息')
+            }
+            // 正文 + 附件片一起提交（与 sendChat 同款 content 拼装）。
+            const content: DshPromptContentPart[] = text === '' ? [...parts] : [{ type: 'text', text }, ...parts]
+            const requestId = `employee-task-chat-${randomUUID()}`
             const accepted = await dsh.prompt({
                 requestId,
                 sessionId: opened.sessionId,

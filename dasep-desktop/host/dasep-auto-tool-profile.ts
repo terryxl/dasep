@@ -49,6 +49,9 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getDefaultLogger, getSandboxMode, getSessionChatMode, getSessionFormRef, getSessionSkillRefs, addSessionSkillRef, isBusinessTableTool, loadPermissionMatrix, decideToolCall, type SandboxMode, CHAT_MODE_DENY_REASON } from '@dasep-ai/common'
+// P2/S30 员工协作契约（工具名常量，零 import 纯文件）：员工的东西归 dasep-employee 模块，
+// 跨包相对路径直读源码（先例：../../dasep-component/.../toolNotFound.ts）。
+import { EMPLOYEE_COLLAB_TOOL_IDS } from '../../dasep-modules/dasep-employee/backend/src/collab-contract.ts'
 import {
   agentOfAssembleContext,
   NO_FORM_REF_DENY_REASON,
@@ -56,7 +59,7 @@ import {
   sessionIdOf,
 } from './dasep-capability.ts'
 import { selectToolProfile, toolsToHide, LIGHT_PROFILE, STRONG_PROFILE, type ToolProfileId } from '../src/lib/tool-profile.ts'
-import { readDesktopConfig, resolveDesktopConfigPath } from '@dasep-ai/storage'
+import { readDesktopConfig, resolveDesktopConfigPath, createAppDb, createEmployeeSessionStore, createEmployeeStore } from '@dasep-ai/storage'
 // 哨兵 / banner 文案 / 阈值：host 与前端唯一真源 → **dasep-component** `src/chat-view/lib/toolNotFound.ts`
 // （2026-10-28 重构从 `dasep-desktop/src/lib/` 搬过去，避免两端各写一份漂移）。
 // 跨包相对路径的原因同 host/dasep-tools.ts：component 未列为 dasep-desktop 依赖，DSH 以 file:// 直读源码。
@@ -391,6 +394,75 @@ const NO_EXTRA_KEEP: ReadonlySet<string> = new Set()
  */
 function skillKeepFor(sessionId: string): ReadonlySet<string> {
   return allowedSkillTools(sessionId) ?? NO_EXTRA_KEEP
+}
+
+// ---------------------------------------------------------------------------
+// P2/S30：员工协作工具的 light 档豁免（「任务档轴」给「员工协作轴」让路，同技能轴先例）。
+//
+// 为什么必须有：协作工具（task_report / task_complete / …）不在 LIGHT_TOOL_IDS 里，员工会话
+// 落 light 档（auto 默认）时会被当「非核心」全摘 —— 员工看不到回报/发言工具，协作闭环全断
+// （S30 等于没做）。员工会话判定 = 会话映射表命中 active 员工（惰性开库；库打不开 /
+// 非员工会话 → 空集 = 历史行为，fail-open）。
+//
+// 用法：调用点在 async 上下文 → 先 `await isActiveEmployeeSession(sid)` 预热缓存，
+// 再用 {@link employeeCollabKeepForSync} 同步取（denyFor/applyProfile 是同步函数）。
+// ---------------------------------------------------------------------------
+
+/** 协作工具名集合（进程级常量）。 */
+const COLLAB_KEEP: ReadonlySet<string> = new Set<string>(EMPLOYEE_COLLAB_TOOL_IDS)
+
+/** 员工会话判定缓存（sessionId → 结果 + 时间；15s TTL，防高频 step 反复查库）。 */
+const employeeSessionCache = new Map<string, { v: boolean; at: number }>()
+const EMPLOYEE_CACHE_TTL_MS = 15_000
+
+let employeeProbeDb: ReturnType<typeof createAppDb> | undefined
+let employeeSessionProbe: ReturnType<typeof createEmployeeSessionStore> | undefined
+let employeeStoreProbe: ReturnType<typeof createEmployeeStore> | undefined
+
+/** 该会话是否为「启用的数字员工会话」（async：await 后缓存必命中，同步读不再有首轮盲区）。 */
+async function isActiveEmployeeSession(sessionId: string): Promise<boolean> {
+  if (sessionId === '') return false
+  const now = Date.now()
+  const cached = employeeSessionCache.get(sessionId)
+  if (cached !== undefined && now - cached.at < EMPLOYEE_CACHE_TTL_MS) return cached.v
+  let ok = false
+  try {
+    if (employeeProbeDb === undefined || employeeSessionProbe === undefined || employeeStoreProbe === undefined) {
+      employeeProbeDb = createAppDb()
+      employeeSessionProbe = createEmployeeSessionStore(employeeProbeDb)
+      employeeStoreProbe = createEmployeeStore(employeeProbeDb)
+    }
+    const sess = await employeeSessionProbe.getBySession(sessionId)
+    if (sess !== undefined) {
+      const emp = await employeeStoreProbe!.get(sess.employeeId)
+      ok = emp !== undefined && emp.status === 'active'
+    }
+  } catch {
+    ok = false // 库打不开 → 非员工路径（fail-open：只是不豁免，不改变既有裁剪行为）
+  }
+  // 缓存上限保护：超 500 条清最旧（员工会话量级远达不到，纯兜底）。
+  if (employeeSessionCache.size > 500) {
+    const oldest = [...employeeSessionCache.entries()].sort((a, b) => a[1].at - b[1].at)[0]
+    if (oldest !== undefined) employeeSessionCache.delete(oldest[0])
+  }
+  employeeSessionCache.set(sessionId, { v: ok, at: Date.now() })
+  return ok
+}
+
+/** 同步取员工会话的协作豁免集（缓存未预热 / 非员工 → 空集 = 历史行为）。 */
+function employeeCollabKeepForSync(sessionId: string): ReadonlySet<string> {
+  const cached = employeeSessionCache.get(sessionId)
+  const hit = cached !== undefined && Date.now() - cached.at < EMPLOYEE_CACHE_TTL_MS && cached.v
+  return hit ? COLLAB_KEEP : NO_EXTRA_KEEP
+}
+
+/** 两个豁免集的并集（技能轴 × 员工协作轴可同时命中）。 */
+function mergeKeep(a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> {
+  if (a.size === 0) return b
+  if (b.size === 0) return a
+  const out = new Set<string>(a)
+  for (const n of b) out.add(n)
+  return out
 }
 
 /**
@@ -756,7 +828,9 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
     state.availableByUs = []
 
     // ⚠️ light 档不得摘「已激活技能」的工具（2026-10-19）：否则引用了技能也调不动。
-    const deny = denyFor(agent, 'light', skillKeepFor(sessionIdOf(agent)))
+    // ⚠️ P2/S30：light 档同样不得摘员工协作工具（员工会话缓存命中时豁免，见 mergeKeep）。
+    const sid = sessionIdOf(agent)
+    const deny = denyFor(agent, 'light', mergeKeep(skillKeepFor(sid), employeeCollabKeepForSync(sid)))
     if (deny.length === 0) {
       state.profileId = 'light'
       state.hiddenByUs.clear()
@@ -878,6 +952,12 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         if (shouldRecomputeProfile) {
           const text = lastUserText((payload as { messages?: unknown } | undefined)?.messages)
           const profile = profileFor(text)
+          // P2/S30：先预热员工会话缓存（async 查库回填），applyProfile 里的同步豁免读才必命中。
+          try {
+            await isActiveEmployeeSession(sessionIdOf(agent))
+          } catch {
+            /* 预热失败不影响档位计算（同步读回落空集 = 历史行为） */
+          }
           applyProfile(agent, profile.id)
           // 首步建立 state：把 lastTurn 对齐当前 turn，避免同 turn 后续 step 误判为新 turn 而重算。
           if (st === undefined && turnKnown) {
@@ -1203,10 +1283,21 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
             const allNames = wire.map(toolNameOf).filter((n): n is string => n !== undefined)
             // ⚠️ 同 applyProfile：light 补刀也必须豁免已激活技能的 allow_tools，
             // 否则「技能轴刚放行、任务档轴立刻又裁掉」，引用技能的工具永不上 wire。
+            // ⚠️ P2/S30：同样豁免员工协作工具（先预热员工会话缓存再同步取）。
+            const assembleSid = agentForAssemble === undefined ? '' : sessionIdOf(agentForAssemble)
+            if (assembleSid !== '') {
+              try {
+                await isActiveEmployeeSession(assembleSid)
+              } catch {
+                /* 预热失败回落空集 */
+              }
+            }
             const kept = filterAssemblyTools(
               wire,
               'light',
-              agentForAssemble === undefined ? NO_EXTRA_KEEP : skillKeepFor(sessionIdOf(agentForAssemble)),
+              assembleSid === ''
+                ? NO_EXTRA_KEEP
+                : mergeKeep(skillKeepFor(assembleSid), employeeCollabKeepForSync(assembleSid)),
             )
             wire = kept
             result.tools = kept

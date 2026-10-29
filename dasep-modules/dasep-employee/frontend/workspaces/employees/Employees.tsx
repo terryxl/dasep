@@ -83,6 +83,9 @@ export default function Employees() {
   const [empSetting, setEmpSetting] = useState<EmpSettingTarget | null>(null)
   /** S23 向导：以右侧独立页呈现（page='newEmployee'）；wizardEdit 为编辑目标（null = 新建）。 */
   const [wizardEdit, setWizardEdit] = useState<EmployeeDetail | null>(null)
+  /** S37：任务对话视图（每任务一条独立会话，与单聊主线隔离）。非 null 时右侧区域渲染
+   *  ChatPanel(task 模式) 覆盖任务板；关闭（返回）即回到任务板。 */
+  const [taskChat, setTaskChat] = useState<{ employeeId: string; taskId: string } | null>(null)
 
   /** 重载全部数据（写操作成功后调用，roster 同步刷新；聊天窗口列表一并刷新）。 */
   const reload = () => {
@@ -121,6 +124,15 @@ export default function Employees() {
     setAuditOpen(false)
     setPage(null)
     setSelectedTeamId(teamId)
+  }
+
+  /** S37：打开某任务的独立会话（与单聊主线隔离）。覆盖在任务板之上，关闭即回到任务板。 */
+  const openTaskChat = (employeeId: string, taskId: string) => {
+    setChatFor(null)
+    setSelectedTeamId(null)
+    setAuditOpen(false)
+    setPage('board')
+    setTaskChat({ employeeId, taskId })
   }
 
   /** 打开右侧独立页（会议室 / IM绑定 / 任务板）：与单聊 / 群聊 / 审计互斥。 */
@@ -244,7 +256,6 @@ export default function Employees() {
         <Suspense fallback={panelFallback()}>
           <TeamPanel
             team={selectedTeam}
-            employees={employees}
             rpc={rpc}
           />
         </Suspense>
@@ -282,21 +293,34 @@ export default function Employees() {
             teams={teams}
             employees={employees}
             rpc={rpc}
-            onClose={() => setPage(null)}
           />
         </Suspense>
       )}
 
       {/* 任务板（懒加载；右侧独立页——顶部选团队后管任务） */}
       {page === 'board' && (
-        <Suspense fallback={panelFallback()}>
-          <TaskBoardPanel
-            teams={teams}
-            employees={employees}
-            rpc={rpc}
-            onClose={() => setPage(null)}
-          />
-        </Suspense>
+        taskChat !== null ? (
+          <Suspense fallback={panelFallback()}>
+            {/* S37：任务对话视图覆盖在任务板之上；返回即 setTaskChat(null) → 任务板重现。 */}
+            <ChatPanel
+              key={`task-${taskChat.employeeId}-${taskChat.taskId}`}
+              employeeId={taskChat.employeeId}
+              employee={employees.find((e) => e.id === taskChat.employeeId) ?? null}
+              rpc={rpc}
+              taskId={taskChat.taskId}
+              onClose={() => setTaskChat(null)}
+            />
+          </Suspense>
+        ) : (
+          <Suspense fallback={panelFallback()}>
+            <TaskBoardPanel
+              teams={teams}
+              employees={employees}
+              rpc={rpc}
+              onOpenTaskChat={openTaskChat}
+            />
+          </Suspense>
+        )
       )}
 
       {/* S25 员工 IM 绑定弹窗（懒加载） */}

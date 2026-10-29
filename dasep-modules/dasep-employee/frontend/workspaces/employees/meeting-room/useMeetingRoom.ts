@@ -1,5 +1,5 @@
 /**
- * useMeetingRoom —— 团队会议室状态 hook（S20，dasep-component 共享层）。
+ * useMeetingRoom —— 团队会议室状态 hook（S20，dasep-employee 模块内）。
  *
  * 纯状态管理：加载会议 + transcript、真人发言、推进轮次、收会、创建会议。
  * 数据通过 transport 注入（模块/壳各自接自己的 RPC），组件不绑定任何渠道。
@@ -113,10 +113,10 @@ export function useMeetingRoom(
         }
     }, [teamId, creatingDraft, creating, transport])
 
-    /** 真人发言（追加 transcript）。 */
-    const respond = useCallback(async () => {
+    /** 真人发言（追加 transcript）；contentOverride 传入时用其替代草稿（附件拼行场景）。 */
+    const respond = useCallback(async (contentOverride?: string) => {
         if (detail === null || detail.meeting.status !== 'open') return false
-        const content = draft.trim()
+        const content = (contentOverride ?? draft).trim()
         if (content === '' || responding) return false
         setResponding(true)
         setError(null)

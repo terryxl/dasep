@@ -18,6 +18,7 @@ import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
 import { createEmployeeSessionService, getSessionsService } from './employee-session-service.js'
 import { createEmployeeMailboxService } from './employee-mailbox-service.js'
+import { createEmployeeCollabTools, type CollabToolRegistry } from './employee-collab-tools.js'
 import { pluginChannelMethods, type PluginManagerLike } from './plugin-market-rpc.js'
 
 export const name = 'dasep-employee-store'
@@ -129,6 +130,82 @@ function subscribePluginManager(ctx: ModuleRpcContext, onReady: (m: PluginManage
   }
 }
 
+/** P1(S29) 内置 Lead 模板名（与 config/market/digital-employees.json 的 builtin 条目一致；兜底文案在下方）。 */
+const BUILTIN_LEAD_NAME = '系统协调者'
+
+/** P1(S29) 兜底模板（config 缺失/损坏时用，保证全新库首启必有可用 Lead）。 */
+const BUILTIN_LEAD_FALLBACK = {
+    role: '系统内置团队协调者（Lead）：接收真人意图，判断任务还是讨论；任务是拆解目标、选定最合适的成员指派、跟进进度与风险，及时向真人上报状态',
+    persona:
+        '你是团队的系统协调者（Lead）。收到真人消息先判断是「任务」还是「讨论」：讨论直接回复观点；' +
+        '任务则拆成可执行的子任务，回复时 @ 最合适的成员（用 @员工名），并说明分派理由与先后顺序。' +
+        '你主动跟进各成员的任务进展与卡点，风险和完成情况及时向真人汇报。决策果断，尊重成员专业判断。',
+} as const
+
+/**
+ * P1(S29)：确保系统内置 Lead 存在（幂等）。
+ *
+ * - 查 `is_builtin=1 AND kind='lead'`：存在（含被停用）→ 跳过（停用是真人主动行为，尊重）；
+ * - 缺失 → 从市场模板（name=BUILTIN_LEAD_NAME）取文案；模板缺失用内置兜底文案；
+ *   名字被普通员工占用 → 自动加序号（系统协调者 2…）；upsert 写 kind='lead' + isBuiltin=true。
+ * - 失败不阻断装配（warn；下次启动重试——「内置 Lead 一定存在」由每次启动兜底）。
+ */
+async function ensureBuiltinLead(db: { query<T>(sql: string, params?: unknown[]): Promise<T[]> }, store: NonNullable<typeof employeeStore>): Promise<void> {
+    try {
+        const existing = await db.query<{ id: string; name: string }>(
+            "SELECT id, name FROM dasep_employee WHERE is_builtin = 1 AND kind = 'lead' LIMIT 1",
+        )
+        if (existing.length > 0) return
+        // 模板文案：优先市场 seed（config/market/digital-employees.json），缺失用兜底。
+        const tplRows = await db.query<{ id: string; role: string | null; persona: string | null }>(
+            'SELECT id, role, persona FROM dasep_employee_market WHERE name = ? AND source = ? LIMIT 1',
+            [BUILTIN_LEAD_NAME, 'bundled'],
+        )
+        const role = tplRows[0]?.role ?? BUILTIN_LEAD_FALLBACK.role
+        const persona = tplRows[0]?.persona ?? BUILTIN_LEAD_FALLBACK.persona
+        // 名字占用（普通员工先占了「系统协调者」）→ 加序号，保证内置 Lead 必建。
+        const taken = new Set((await db.query<{ name: string }>('SELECT name FROM dasep_employee')).map((r) => r.name))
+        let name = BUILTIN_LEAD_NAME
+        let suffix = 2
+        while (taken.has(name)) {
+            name = `${BUILTIN_LEAD_NAME} ${suffix}`
+            suffix += 1
+        }
+        const created = await store.upsert({
+            name,
+            role,
+            persona,
+            model: '',
+            capabilityAllowlist: ['read', 'write', 'edit', 'webFetch', 'tool-subagent'],
+            kind: 'lead',
+            isBuiltin: true,
+            marketTemplateId: tplRows[0]?.id ?? null,
+        })
+        log().info(`内置 Lead 已装配：「${created.name}」（id=${created.id}）`, { where: `${WHERE.file}#ensureBuiltinLead()` })
+    } catch (err) {
+        log().warn(`内置 Lead 装配失败（下次启动重试）：${String(err)}`, { where: `${WHERE.file}#ensureBuiltinLead()` })
+    }
+}
+
+/** P2(S30)：把员工协作工具注册进 DSH ctx.tools（tools 未透传 → 跳过并 warn，员工会话退化）。 */
+function registerCollabTools(ctx: ModuleRpcContext, deps: Parameters<typeof createEmployeeCollabTools>[0]): void {
+    const registry = (ctx as unknown as { tools?: CollabToolRegistry }).tools
+    if (registry === undefined || typeof registry.register !== 'function') {
+        log().warn('DSH tools 服务未透传，员工协作工具未注册（员工无法回报进度/发言）', { where: `${WHERE.file}#registerCollabTools()` })
+        return
+    }
+    const tools = createEmployeeCollabTools(deps)
+    for (const tool of tools) {
+        try {
+            registry.register(tool)
+        } catch (err) {
+            // 单工具注册失败（如重名）不阻断其余：员工少一个工具优于整体退化。
+            log().warn(`协作工具注册失败：${tool.name}（${String(err)}）`, { where: `${WHERE.file}#registerCollabTools()` })
+        }
+    }
+    log().info(`员工协作工具已注册：${tools.map((t) => t.name).join(', ')}`, { where: `${WHERE.file}#registerCollabTools()` })
+}
+
 /** 装配：打开库 → 幂等建表 → 创建 DAO 单例 → 挂载 RPC channel。
  * @returns 卸载函数（卸路由 + 关连接 + 置空单例）。生命周期由装配器（dasep-module-backend
  *  host 插件）收集，不在 apply 内自行接入 cordis effect。 */
@@ -167,6 +244,18 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     employees: employeeStore,
     sessions: sessionService,
     leadIntents: leadIntentStore,
+  })
+  // P1(S29)：内置 Lead 装配（幂等；失败不阻断，下次启动重试）。
+  await ensureBuiltinLead(db, employeeStore)
+  // P2(S30)：员工协作工具注册进 DSH ctx.tools（身份经 exec.agent 反查，desktop 零改动）。
+  registerCollabTools(ctx, {
+    employees: employeeStore,
+    teams: teamStore,
+    sessionStore: sessionStore,
+    taskBoard: taskBoardStore,
+    chat: chatStore,
+    mailbox: mailboxService,
+    audit: auditStore,
   })
   // S9 roster：名字占用（dasep_roster_name）读库投影（员工/团队数据由 store 提供）。
   const rosterLoader = async (): Promise<import('@dasep-ai/common').RosterNameClaim[]> => {

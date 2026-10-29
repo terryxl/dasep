@@ -36,7 +36,10 @@
  */
 
 import { getDefaultLogger, employeeDenyTools, buildEmployeePersonaSection } from '@dasep-ai/common'
-import { createAppDb, createEmployeeSessionStore, createEmployeeStore, createImBridgeStore, createLeadIntentStore, type IAppDb } from '@dasep-ai/storage'
+import { createAppDb, createEmployeeSessionStore, createEmployeeStore, createTeamStore, createImBridgeStore, createLeadIntentStore, type IAppDb } from '@dasep-ai/storage'
+// P2/S30 员工协作契约（常量 + 协作协议段）：**零 import 纯文件**，跨包相对路径直读源码
+// （先例：../../dasep-component/.../toolNotFound.ts）。员工的东西归 dasep-employee 模块。
+import { EMPLOYEE_COLLAB_TOOL_SET, keepCollabTools, buildCollabProtocolSection, type CollabInfo } from '../../dasep-modules/dasep-employee/backend/src/collab-contract.ts'
 import { agentOfAssembleContext, sessionIdOf } from './dasep-capability.ts'
 
 export const name = 'dasep-employee-assembly'
@@ -86,6 +89,7 @@ interface EmployeeCapability {
 let appDb: IAppDb | undefined
 let sessionStore: ReturnType<typeof createEmployeeSessionStore> | undefined
 let employeeStore: ReturnType<typeof createEmployeeStore> | undefined
+let teamStore: ReturnType<typeof createTeamStore> | undefined
 let imBridgeStore: ReturnType<typeof createImBridgeStore> | undefined
 let leadIntentStore: ReturnType<typeof createLeadIntentStore> | undefined
 
@@ -96,6 +100,7 @@ function ensureStores(): boolean {
     appDb = createAppDb()
     sessionStore = createEmployeeSessionStore(appDb)
     employeeStore = createEmployeeStore(appDb)
+    teamStore = createTeamStore(appDb)
     imBridgeStore = createImBridgeStore(appDb)
     leadIntentStore = createLeadIntentStore(appDb)
     return true
@@ -107,9 +112,45 @@ function ensureStores(): boolean {
     appDb = undefined
     sessionStore = undefined
     employeeStore = undefined
+    teamStore = undefined
     imBridgeStore = undefined
     leadIntentStore = undefined
     return false
+  }
+}
+
+/** 协作工具名集合（P2/S30：wire 过滤共用，真源在模块 collab-contract.ts，避免每轮重建）。 */
+const COLLAB_TOOL_SET: ReadonlySet<string> = EMPLOYEE_COLLAB_TOOL_SET
+
+/**
+ * P2/M10：员工的协作面 —— 所属团队 + 同队成员名单（persona 协作段数据源）。
+ * 查库失败 → undefined（persona 段退化为不带协作段，不影响其它注入）。
+ */
+async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; teammates: { name: string; kind: 'employee' | 'human'; isLead: boolean }[] } | undefined> {
+  if (!ensureStores() || teamStore === undefined || employeeStore === undefined) return undefined
+  try {
+    const teams = (await teamStore.list()).filter((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId))
+    if (teams.length === 0) return { teams: [], teammates: [] }
+    const teammates: { name: string; kind: 'employee' | 'human'; isLead: boolean }[] = []
+    for (const team of teams) {
+      for (const m of team.members) {
+        if (m.memberType === 'human') {
+          if (m.userId !== null && !teammates.some((t) => t.name === m.userId)) {
+            teammates.push({ name: m.userId, kind: 'human', isLead: false })
+          }
+          continue
+        }
+        if (m.employeeId === null || teammates.some((t) => t.name === m.employeeId)) continue
+        const emp = await employeeStore.get(m.employeeId)
+        if (emp !== undefined) {
+          teammates.push({ name: emp.name, kind: 'employee', isLead: team.leadEmployeeId === emp.id })
+        }
+      }
+    }
+    return { teams: teams.map((t) => t.name), teammates }
+  } catch (err) {
+    log().warn('协作面查询失败（persona 段不带协作协议）', { ...WHERE, fields: { employeeId, error: String(err) } })
+    return undefined
   }
 }
 
@@ -152,12 +193,13 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
   /** agent 级状态：restrict disposer + 已生效白名单（幂等）+ 隐藏工具集（兜底）。 */
   const states = new Map<object, EmployeeState>()
 
-  /** 该 agent 当前应当摘除的本地工具名（白名单外 ∩ 已注册，剔除 run_code）。 */
+  /** 该 agent 当前应当摘除的本地工具名（白名单外 ∩ 已注册，剔除 run_code；协作工具常驻不摘）。 */
   const denyFor = (agent: object, allowlist: readonly string[]): string[] => {
     const tools = c.tools
     if (tools === undefined || typeof tools.schemas !== 'function') return []
     const names = tools.schemas(agent).map((s) => s.name)
-    return employeeDenyTools(names, allowlist).filter((n) => n !== RUN_CODE_NAME)
+    // P2/S30：deny 结果上做减法保住协作工具（keepCollabTools，契约真源在 dasep-employee 模块）。
+    return keepCollabTools(employeeDenyTools(names, allowlist)).filter((n) => n !== RUN_CODE_NAME)
   }
 
   /** 让单 agent 的隐藏集合与员工白名单一致（幂等：白名单没变就不动）。 */
@@ -304,22 +346,36 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           // ② next() 后补刀：wire tools 过滤 + persona 段追加。
           const agentEarly = agentOfAssembleContext(_context)
           const sessionId = agentEarly === undefined ? '' : sessionIdOf(agentEarly)
-          if (agentEarly !== undefined && sessionId !== '') {
+          if (agentEarly !== undefined && sessionId !== '' && result !== null && typeof result === 'object') {
             const cap = await employeeCapabilityFor(sessionId)
-            if (cap !== undefined && result !== null && typeof result === 'object') {
-              if (Array.isArray(result.tools)) {
+            // ② wire tools 过滤（P2/S30 两分支）：
+            //    员工会话 → 白名单裁剪但协作工具常驻（employeeDenyTools 第三参豁免）；
+            //    非员工会话 → 协作工具是员工专属面，从 wire 摘除（幻觉调用由 execute 内身份校验兜底）。
+            if (Array.isArray(result.tools)) {
+              if (cap !== undefined) {
                 const names = (result.tools as { name?: unknown }[])
                   .map((t) => (typeof t === 'object' && t !== null ? t.name : undefined))
                   .filter((n): n is string => typeof n === 'string' && n !== '' && n !== RUN_CODE_NAME)
-                const deny = new Set(employeeDenyTools(names, cap.allowlist))
+                // P2/S30：deny 结果减法保协作工具（白名单裁剪与协作必需面在调用侧合成）。
+                const deny = new Set(keepCollabTools(employeeDenyTools(names, cap.allowlist)))
                 if (deny.size > 0) {
                   result.tools = (result.tools as { name?: unknown }[]).filter(
                     (t) => typeof t !== 'object' || t === null || !deny.has(String((t as { name?: unknown }).name)),
                   )
                 }
+              } else if (COLLAB_TOOL_SET.size > 0) {
+                result.tools = (result.tools as { name?: unknown }[]).filter(
+                  (t) => typeof t !== 'object' || t === null || !COLLAB_TOOL_SET.has(String((t as { name?: unknown }).name)),
+                )
               }
-              if (Array.isArray(result.sections)) {
-                result.sections.push(buildEmployeePersonaSection(cap.employee, cap.allowlist))
+            }
+            // ③ persona 段 + 协作协议段追加（P2/M10：所属团队 + 同队名单 + 汇报协议；
+            //    协作段由模块 collab-contract 生成，未加入团队 → 不追加）。
+            if (cap !== undefined && Array.isArray(result.sections)) {
+              result.sections.push(buildEmployeePersonaSection(cap.employee, cap.allowlist))
+              const collab = await collabInfoFor(cap.employeeId)
+              if (collab !== undefined && collab.teams.length > 0) {
+                result.sections.push(buildCollabProtocolSection(collab as CollabInfo))
               }
             }
           }

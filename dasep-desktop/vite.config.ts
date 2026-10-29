@@ -754,14 +754,16 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       /**
-       * **为什么不用 `input entry`**：试过把 vendor-shim 提为 rollup entry —— 但它的消费者是
-       * **运行时 import map**（构建期不可见），Vite 对非 html 入口默认不保留导出签名，产物只剩
-       * `import"./vendor-shim2.js";`（62 字节，零导出）。
+       * **为什么不能把 vendor-shim 提为 `input entry`**：试过 —— 但它的消费者是
+       * **运行时 import map**（构建期不可见），且 manualChunks 里 `id.includes("vendor-shim")`
+       * 会把它的 entry 身份抢回普通 chunk ⇒ 加 `preserveEntrySignatures:'strict'` 也没用，导出依旧被摇。
        *
-       * **采用的办法**：保持它作为 manualChunks 归拢的普通 chunk，由壳入口 `main.tsx`
-       * **显式持有它的命名空间对象**（`import * as ns from "./vendor-shim"` 并挂到 globalThis）——
-       * 命名空间的"整体使用"会阻止 rollup 摇掉任何具名导出，且不影响 chunk 划分与单例共享。
-       * 二者缺一不可：`minifyInternalExports:false` 保住**名字**，命名空间持有保住**符号存在**。
+       * **采用的办法**：给它制造一个**跨 chunk 的真实具名 import 消费者** —— 见 `src/keepExportsAtRuntime.ts`。
+       * Rollup 只在「没人按名字 import 某个导出」时才摇掉它；有个落在**别的 chunk**的模块具名 import
+       * 全部符号，vendor-shim chunk 就**必须**把它们列进 `export{...}`。
+       * ⚠️ 关键：**不能**让 retention 模块落进 vendor-shim 自身所在 chunk（否则 Rollup 判为 chunk 内
+       * 部调用，照样不导出）—— 所以它文件名刻意不含 `vendor-shim`，绕开 manualChunks 的归拢规则。
+       * 另配 `minifyInternalExports:false` 保住导出**名字**不被压缩。二者缺一不可。
        */
       output: {
         /**

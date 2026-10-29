@@ -1,0 +1,26 @@
+/* 团队聊天室（S18）——组件私有样式；消息流共用样式在 ../employees.module.scss（msg* 前缀）。 */
+.chatWrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  border-radius: 8px;
+  background: var(--work-bg);
+  overflow: hidden;
+}
+
+.more {
+  align-self: center;
+  border: none;
+  background: #eceff3;
+  color: #57606a;
+  font-size: 12px;
+  border-radius: 12px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+
+.more:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

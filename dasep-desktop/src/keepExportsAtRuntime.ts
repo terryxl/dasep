@@ -1,0 +1,125 @@
+/**
+ * 运行时导出保全模块 —— 唯一目的：给 `./vendor-shim` 的每个具名导出制造一个
+ * **跨 chunk 的真实具名 import 消费者**，阻止 Rollup 把它们 tree-shake 掉。
+ *
+ * ## 为什么必须有这个文件
+ *
+ * `vendor-shim.ts` 的真实消费者是**运行时 import map**：动态加载的模块 bundle 经
+ * `<script type="importmap">` 把 `"react"` / `"@dasep-ai/component"` 解析到 `/vendor-shim.js`，
+ * 再 `import { useState } from "react"` 取符号 —— 这个消费者**在构建期完全不可见**。
+ *
+ * Rollup 于是判定「这些导出没人按名字 import」，把 `export const useState` 降级成内部局部变量、
+ * **export 绑定本身被删掉** ⇒ 生产下模块 bundle 报
+ * `does not provide an export named 'useState'`（dev 不受影响，Vite 会重写裸说明符）。
+ *
+ * 以下写法**全部实测无效**（都只保住「值」、丢掉「导出名」）：
+ *  - `export const { useState } = React`（解构简写，被折叠成 `React.useState` 内联值）；
+ *  - `export const useState = React.useState.bind(null)`；
+ *  - 在 vendor-shim 内部把它们塞进对象挂 globalThis（registry）；
+ *  - main.tsx 里 `import * as ns` 持命名空间 —— Rollup 能证明每个单属性都没被读取。
+ *
+ * **唯一可靠的办法**就是本文件：真实地按名字 import 并使用它们。只要存在一个跨越 chunk 边界的
+ * 具名 import，Rollup 就**必须**把该符号列进 vendor-shim chunk 的 `export{...}`。
+ *
+ * ## 🔥 两条硬约束
+ *
+ *  1. **本文件必须落在与 vendor-shim 不同的 chunk**。同名 chunk 内部的互相引用会被 Rollup 当成
+ *     普通内部调用，**照样不导出**。这也是文件名刻意叫 `keepExportsAtRuntime`、不含 `vendor-shim`
+ *     的原因 —— 否则 `vite.config` 的 manualChunks 规则 `id.includes("vendor-shim")`
+ *     会把它一起归拢进 vendor-shim chunk，前功尽弃。
+ *  2. **import 进来的符号必须被真实使用**，否则会被当成 unused import 丢弃、`export{...}` 里照样没有。
+ *     所以下面统一挂到 globalThis（顺带也方便浏览器控制台排障）。
+ *
+ * ## 维护铁律
+ * 在 `vendor-shim.ts` 新增任何具名导出，**必须同步在这里补一行**（否则生产缺件）。构建后验证：
+ * `node -e "const s=require('fs').readFileSync('dist/vendor-shim.js','utf8');console.log(/ as useState[,}]/.test(s))"`
+ */
+import {
+  React,
+  JsxRuntime,
+  ReactDOM,
+  ReactDOMClient,
+  Children,
+  Component,
+  Fragment,
+  Profiler,
+  StrictMode,
+  Suspense,
+  cloneElement,
+  createContext,
+  createElement,
+  createRef,
+  forwardRef,
+  isValidElement,
+  lazy,
+  memo,
+  startTransition,
+  useCallback,
+  useContext,
+  useDebugValue,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useInsertionEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  useTransition,
+  jsx,
+  jsxs,
+  createPortal,
+  flushSync,
+  createRoot,
+  hydrateRoot,
+} from "./vendor-shim";
+
+/**
+ * 真实使用这批符号（否则 import 会被判为未使用而丢弃）。
+ * 挂 globalThis 只是最省事的使用方式，顺带让浏览器控制台能直接 inspect。
+ */
+(globalThis as Record<string, unknown>).__dasepVendorShim = {
+  React,
+  JsxRuntime,
+  ReactDOM,
+  ReactDOMClient,
+  Children,
+  Component,
+  Fragment,
+  Profiler,
+  StrictMode,
+  Suspense,
+  cloneElement,
+  createContext,
+  createElement,
+  createRef,
+  forwardRef,
+  isValidElement,
+  lazy,
+  memo,
+  startTransition,
+  useCallback,
+  useContext,
+  useDebugValue,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useInsertionEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  useTransition,
+  jsx,
+  jsxs,
+  createPortal,
+  flushSync,
+  createRoot,
+  hydrateRoot,
+};

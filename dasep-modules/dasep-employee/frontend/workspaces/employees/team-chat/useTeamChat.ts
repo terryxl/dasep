@@ -1,5 +1,5 @@
 /**
- * useTeamChat —— 团队聊天室状态 hook（S18，dasep-component 共享层）。
+ * useTeamChat —— 团队聊天室状态 hook（S18，dasep-employee 模块内）。
  *
  * 纯状态管理：首屏加载最近消息（游标分页取更早）、发送追加、错误呈现。
  * 数据通过 transport 注入（模块/壳各自接自己的 RPC），组件不绑定任何渠道。

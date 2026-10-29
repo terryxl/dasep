@@ -1,10 +1,11 @@
 /**
  * 创建团队（右侧区域独立页；任务 tab「创建团队」入口打开）。
  *
- * 表单本体在 TeamCreateForm（字段/校验/提交的唯一实现），本组件只负责页面外壳
- * （不弹窗、无关闭按钮——切换视图走左栏入口）；创建成功后父级 reload 并收起右侧区域。
+ * 字段与提交复用 TeamCreateForm 导出的 useTeamCreate + TeamCreateFields（与弹窗版同源，
+ * 不会漂移）；本组件只负责页面外壳：**保存按钮放在头部标题行右侧**（.headAction，
+ * 与「新建数字员工」页完全同款），无底部按钮行、无关闭按钮（切换视图走左栏入口）。
  */
-import TeamCreateForm from './TeamCreateForm'
+import { TeamCreateFields, useTeamCreate } from './TeamCreateForm'
 import type { EmployeeDetail } from '@dasep-ai/common'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
@@ -14,11 +15,21 @@ export default function TeamCreatePanel({ employees, rpc, onCreated }: {
   rpc: EmployeeRpc
   onCreated: () => void
 }) {
+  const state = useTeamCreate(rpc, onCreated, employees)
+
   return (
-    <aside className={styles.chatPanel}>
+    <aside className={[styles.chatPanel, styles.pagePanel].join(' ')}>
       <div className={styles.chatHead}>
         <span className={styles.chatAvatar} aria-hidden="true">👥</span>
         <span className={styles.chatTitle}>创建团队</span>
+        <button
+          className={styles.headAction}
+          type="button"
+          disabled={!state.canSubmit}
+          onClick={() => void state.submit()}
+        >
+          保存
+        </button>
       </div>
       <div className={styles.chatSession}>
         <span className={styles.chatHint}>
@@ -26,12 +37,8 @@ export default function TeamCreatePanel({ employees, rpc, onCreated }: {
         </span>
       </div>
       <div className={styles.pageForm}>
-        {/* 不传 onCancel：本页不渲染「取消」按钮（无 × 也无遮罩，切换视图走左栏入口） */}
-        <TeamCreateForm
-          employees={employees}
-          rpc={rpc}
-          onCreated={onCreated}
-        />
+        <TeamCreateFields state={state} employees={employees} />
+        {state.error !== null && <div className={styles.chatError}>{state.error}</div>}
       </div>
     </aside>
   )

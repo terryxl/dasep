@@ -1,4 +1,5 @@
-/* 团队会议室（S20）——黑白灰简洁风格，与 team-chat / 壳通用样式一致。 */
+/* 团队会议室（S20）——组件私有样式；消息流共用样式在 ../employees.module.scss（msg* 前缀，
+   本文件原有的 scroll / row / bubble / input 等重复段已合并过去）。 */
 .roomWrap {
   display: flex;
   flex-direction: column;
@@ -8,22 +9,6 @@
   border-radius: 8px;
   background: #fff;
   overflow: hidden;
-}
-
-.roomTitle {
-  padding: 8px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  color: #1f2329;
-  border-bottom: 1px solid #e4e7ec;
-  background: #fafbfc;
-}
-
-.hint {
-  text-align: center;
-  color: #8b949e;
-  font-size: 12px;
-  padding: 8px 0;
 }
 
 .createBox {
@@ -92,16 +77,6 @@
   word-break: break-word;
 }
 
-.scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 8px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .roundGroup {
   display: flex;
   flex-direction: column;
@@ -116,31 +91,6 @@
   font-weight: 600;
 }
 
-.row {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  max-width: 88%;
-}
-
-.mine {
-  align-self: flex-end;
-  align-items: flex-end;
-}
-
-.meta {
-  display: flex;
-  gap: 6px;
-  align-items: baseline;
-  margin-bottom: 2px;
-}
-
-.name {
-  font-size: 12px;
-  color: #57606a;
-  font-weight: 600;
-}
-
 .empTag {
   font-size: 10px;
   color: #8b949e;
@@ -148,29 +98,6 @@
   border-radius: 8px;
   padding: 0 4px;
   margin-left: 4px;
-}
-
-.time {
-  font-size: 11px;
-  color: #8b949e;
-}
-
-.bubble {
-  font-size: 13px;
-  line-height: 1.55;
-  color: #1f2329;
-  background: #f6f8fa;
-  border: 1px solid #e4e7ec;
-  border-radius: 8px;
-  padding: 6px 10px;
-  word-break: break-word;
-  white-space: pre-wrap;
-}
-
-.mine .bubble {
-  background: #1f2329;
-  border-color: #1f2329;
-  color: #fff;
 }
 
 .summaryBox {
@@ -227,53 +154,6 @@
   gap: 6px;
   padding: 8px 12px;
   border-top: 1px solid #e4e7ec;
-}
-
-.error {
-  color: #d1242f;
-  font-size: 12px;
-  padding: 4px 12px;
-  border-top: 1px solid #ffeef0;
-  background: #fff8f8;
-}
-
-.inputBar {
-  display: flex;
-  gap: 6px;
-  padding: 8px;
-  border-top: 1px solid #e4e7ec;
-  background: #fff;
-}
-
-.input {
-  flex: 1;
-  min-width: 0;
-  border: 1px solid #d0d7de;
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 13px;
-  color: #1f2329;
-  outline: none;
-}
-
-.input:focus {
-  border-color: #57606a;
-}
-
-.primaryBtn {
-  border: none;
-  background: #1f2329;
-  color: #fff;
-  font-size: 13px;
-  border-radius: 8px;
-  padding: 6px 14px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.primaryBtn:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 .ghostBtn {

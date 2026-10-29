@@ -20,7 +20,9 @@ export interface LeadIntent {
     /** chat=团队聊天室发任务；dm=单聊 Lead 给任务（S26f 拉员工进聊天室） */
     source: 'chat' | 'dm'
     replyText: string | null
-    status: 'awaiting' | 'pending' | 'done'
+    status: 'awaiting' | 'pending' | 'done' | 'failed'
+    /** P3/U2：消费重试计数；≥3 → 不再被 takePending 取出（毒丸不阻塞队列）。 */
+    attempts: number
     createdAt: number
     repliedAt: number | null
 }
@@ -41,6 +43,12 @@ export interface ILeadIntentStore {
     takePending(): Promise<LeadIntent | undefined>
     /** 处理完成 → done（幂等：done 后再调仍返回 true）。 */
     markDone(intentId: string): Promise<boolean>
+    /** P3/U2：消费重试计数 +1（消费者取到后先 +1；≥3 该意图不再被 takePending 取出）。 */
+    incAttempt(intentId: string): Promise<void>
+    /** P3/U2：置 failed 终态（毒丸兜底；旧库 CHECK 不含 failed 时 UPDATE 被拒也无妨，takePending 已排除）。 */
+    markFailed(intentId: string): Promise<void>
+    /** P3/U3：巡检——取 awaiting 且超过 ts 毫秒未判定的意图（Lead 不回复兜底）。 */
+    listAwaitingOlderThan(ts: number, limit?: number): Promise<LeadIntent[]>
     /** 会话尚未收到 Lead 回复的 awaiting 清单（真机/调试用）。 */
     listAwaiting(limit?: number): Promise<LeadIntent[]>
     /** 按会话取最早一条待判定（awaiting）的意图（host 捕获器按 sessionId 定位）。无则 undefined。 */
@@ -50,7 +58,7 @@ export interface ILeadIntentStore {
 export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
     async function get(id: string): Promise<LeadIntent | undefined> {
         const rows = await db.query<Record<string, unknown>>(
-            'SELECT id, session_id, team_id, lead_employee_id, original_text, sender_name, source, reply_text, status, created_at, replied_at FROM dasep_lead_intent WHERE id = ?',
+            'SELECT id, session_id, team_id, lead_employee_id, original_text, sender_name, source, reply_text, status, attempts, created_at, replied_at FROM dasep_lead_intent WHERE id = ?',
             [id],
         )
         if (rows.length === 0) return undefined
@@ -65,6 +73,7 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
             source: String(r.source ?? 'chat') as LeadIntent['source'],
             replyText: r.reply_text == null ? null : String(r.reply_text),
             status: String(r.status) as LeadIntent['status'],
+            attempts: Number(r.attempts ?? 0),
             createdAt: Number(r.created_at),
             repliedAt: r.replied_at == null ? null : Number(r.replied_at),
         }
@@ -79,8 +88,8 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
             const senderName = input.senderName === undefined || input.senderName.trim() === '' ? '真人' : input.senderName.trim()
             const source = input.source === 'dm' ? 'dm' : 'chat'
             await db.exec(
-                `INSERT INTO dasep_lead_intent (id, session_id, team_id, lead_employee_id, original_text, sender_name, source, status, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'awaiting', ?)`,
+                `INSERT INTO dasep_lead_intent (id, session_id, team_id, lead_employee_id, original_text, sender_name, source, status, attempts, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'awaiting', 0, ?)`,
                 [id, input.sessionId, input.teamId, input.leadEmployeeId, originalText, senderName, source, now],
             )
             const row = await get(id)
@@ -99,18 +108,45 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
         },
 
         async takePending() {
+            // P3/U2：排除 attempts≥3（毒丸）——即使旧库 CHECK 不含 failed 也靠此兜底不阻塞队列。
             const rows = await db.query<Record<string, unknown>>(
-                "SELECT id FROM dasep_lead_intent WHERE status = 'pending' ORDER BY created_at ASC, id ASC LIMIT 1",
+                "SELECT id FROM dasep_lead_intent WHERE status = 'pending' AND attempts < 3 ORDER BY created_at ASC, id ASC LIMIT 1",
                 [],
             )
             if (rows.length === 0) return undefined
             return get(String(rows[0]!.id))
         },
 
+        async incAttempt(intentId) {
+            await db.exec('UPDATE dasep_lead_intent SET attempts = attempts + 1 WHERE id = ?', [intentId])
+        },
+
+        async markFailed(intentId) {
+            // 旧库 CHECK 可能不含 'failed' → UPDATE 被拒；catch 吞（takePending 已排除 attempts≥3，不阻塞）。
+            try {
+                await db.exec("UPDATE dasep_lead_intent SET status = 'failed' WHERE id = ? AND status = 'pending'", [intentId])
+            } catch {
+                /* 旧库 CHECK 限制：降级为只靠 attempts≥3 排除 */
+            }
+        },
+
         async markDone(intentId) {
             await db.exec("UPDATE dasep_lead_intent SET status = 'done' WHERE id = ? AND status = 'pending'", [intentId])
             const row = await get(intentId)
             return row !== undefined && row.status === 'done'
+        },
+
+        async listAwaitingOlderThan(ts: number, limit = 50) {
+            const rows = await db.query<Record<string, unknown>>(
+                "SELECT id FROM dasep_lead_intent WHERE status = 'awaiting' AND created_at < ? ORDER BY created_at ASC, id ASC LIMIT ?",
+                [ts, limit],
+            )
+            const out: LeadIntent[] = []
+            for (const r of rows) {
+                const row = await get(String(r.id))
+                if (row !== undefined) out.push(row)
+            }
+            return out
         },
 
         async listAwaiting(limit = 50) {

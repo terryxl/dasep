@@ -26,6 +26,10 @@ export const PLUGIN_METHODS = {
   listMarket: `${PLUGIN_CHANNEL}/${PLUGIN_NS}/listMarket`,
   setEnabled: `${PLUGIN_CHANNEL}/${PLUGIN_NS}/setEnabled`,
   remove: `${PLUGIN_CHANNEL}/${PLUGIN_NS}/remove`,
+  /** 检视 spec（安装前预览；与 backend `plugin/inspect` 对齐）。 */
+  inspect: `${PLUGIN_CHANNEL}/${PLUGIN_NS}/inspect`,
+  /** 安装插件（与 backend `plugin/install` 对齐）。 */
+  install: `${PLUGIN_CHANNEL}/${PLUGIN_NS}/install`,
 } as const
 
 /**

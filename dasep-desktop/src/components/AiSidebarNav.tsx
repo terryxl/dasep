@@ -42,6 +42,7 @@ export default function AiSidebarNav({
 
   /** 模块菜单图标：按标题给常用业务模块配语义化图标，其余回落通用箭头。 */
   const moduleIcon = (title: string) => {
+    if (title.includes("数字员工")) return ICONS["robot"];
     if (title.includes("自动化")) return ICONS["db"];
     if (title.includes("知识库")) return ICONS["book"];
     return ICONS["arrow"];
@@ -62,11 +63,11 @@ export default function AiSidebarNav({
       {/* 新建任务：原「首页」行右侧的「新建会话」胶囊改成一个独立导航行（2026-10-16）。
           语义未变：默认工作空间 + 新建会话窗口。 */}
       <div className={shell.navItem} onClick={newTask}>
-        {ICONS["plus"]}新建任务
+        {ICONS["squarepen"]}新建任务
       </div>
       {!excludes.includes(ENTRY_MARKET) && (
         <div className={shell.aiRow} onClick={onOpenMarket}>
-          {ICONS["tag"]}市场
+          {ICONS["storefront"]}市场
         </div>
       )}
       {/* 模块插件菜单（registry.views() 的 left 项） */}

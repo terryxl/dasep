@@ -53,8 +53,9 @@ export default function AuditPanel({ employees, rpc }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // .pagePanel：内容区宽度 80% 居中 + 底部留 50px（与其它独立页同一版式）
   return (
-    <aside className={styles.chatPanel}>
+    <aside className={[styles.chatPanel, styles.pagePanel].join(' ')}>
       <div className={styles.chatHead}>
         <span className={styles.chatAvatar} aria-hidden="true">📋</span>
         <span className={styles.chatTitle}>审计报告</span>
