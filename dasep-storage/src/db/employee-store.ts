@@ -53,6 +53,7 @@ interface RawEmployeeRow {
     kind: string | null
     is_builtin: number | null
     capability_tags: string | null
+    avatar: string | null
     created_at: number
     updated_at: number
 }
@@ -90,6 +91,7 @@ function toEmployee(r: RawEmployeeRow): Employee {
         kind: normalizeEmployeeKind(r.kind),
         isBuiltin: r.is_builtin === 1,
         capabilityTags: parseCapabilityTags(r.capability_tags),
+        avatar: r.avatar,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
     }
@@ -274,6 +276,8 @@ export function createEmployeeStore(db: IAppDb): import('@dasep-ai/common').IEmp
             const capabilityTags = input.capabilityTags !== undefined
                 ? [...new Set(input.capabilityTags.map((t) => t.trim()).filter((t) => t !== ''))]
                 : parseCapabilityTags(prev?.capability_tags ?? null)
+            // 头像 id（显式传覆盖，含 null=清除；未传保留旧值；新员工默认 null=按名字映射/默认头像）
+            const avatar = input.avatar !== undefined ? input.avatar : (prev?.avatar ?? null)
             // 关联表白名单替换：仅当显式传入 skills / capabilityAllowlist 时替换（未传 = 保留现有）
             const skillsProvided = input.skills !== undefined
             const capsProvided = input.capabilityAllowlist !== undefined
@@ -289,8 +293,8 @@ export function createEmployeeStore(db: IAppDb): import('@dasep-ai/common').IEmp
             await db.transaction(async () => {
                 await db.exec(
                     `INSERT INTO dasep_employee
-                       (id, name, role, persona, model, credential_scope, sandbox_mode, memory_scope, context_mode, status, market_template_id, kind, is_builtin, capability_tags)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       (id, name, role, persona, model, credential_scope, sandbox_mode, memory_scope, context_mode, status, market_template_id, kind, is_builtin, capability_tags, avatar)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(id) DO UPDATE SET
                        name=excluded.name, role=excluded.role, persona=excluded.persona,
                        model=excluded.model, credential_scope=excluded.credential_scope,
@@ -298,8 +302,9 @@ export function createEmployeeStore(db: IAppDb): import('@dasep-ai/common').IEmp
                        context_mode=excluded.context_mode, status=excluded.status,
                        market_template_id=excluded.market_template_id,
                        kind=excluded.kind, is_builtin=excluded.is_builtin, capability_tags=excluded.capability_tags,
+                       avatar=excluded.avatar,
                        updated_at=strftime('%s','now')*1000`,
-                    [id, name, role, persona, model, credentialScope, sandboxMode, memoryScope, contextMode, status, marketTemplateId, kind, isBuiltin ? 1 : 0, JSON.stringify(capabilityTags)],
+                    [id, name, role, persona, model, credentialScope, sandboxMode, memoryScope, contextMode, status, marketTemplateId, kind, isBuiltin ? 1 : 0, JSON.stringify(capabilityTags), avatar],
                 )
                 if (skillsProvided) {
                     await db.exec('DELETE FROM dasep_employee_skill WHERE employee_id = ?', [id])

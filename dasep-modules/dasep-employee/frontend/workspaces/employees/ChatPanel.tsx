@@ -47,6 +47,7 @@ import type { EmployeeDetail, EmployeeSession } from '@dasep-ai/common'
 import type { EmployeeChatOpenResult } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import { ChatComposer } from './ChatComposer'
+import { avatarById, employeeAvatar } from './market/employeeAvatars'
 import { buildMockEmployeeChat } from '../../data/mock-chat-history'
 import styles from './employees.module.scss'
 
@@ -237,17 +238,31 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
     /* ChatDropZone = 拖拽落区（与壳 Chat 页同款组件，落下的文件直接进待发送横条）。 */
     <ChatDropZone className={styles.chatPanel} onAddFiles={attachments.addFiles}>
       <div className={styles.chatHead}>
-        <span className={styles.chatAvatar} aria-hidden="true">👤</span>
+        {(() => {
+          // 头像：员工自选（avatar 字段）优先，未设置 → 同名模板映射 → 默认蓝人形（与侧栏同口径）
+          const avatar = avatarById(employee?.avatar) ?? employeeAvatar(employee?.name ?? '')
+          return (
+            <span
+              className={avatar.bg ? `${styles.chatAvatar} ${styles.empAvatarSolid}` : styles.chatAvatar}
+              style={avatar.bg ? { background: avatar.bg } : undefined}
+              aria-hidden="true"
+            >
+              {avatar.icon}
+            </span>
+          )
+        })()}
         <span className={styles.chatTitle}>
           {employee?.name ?? employeeId}
-          {taskId !== undefined ? (
-            <span className={styles.chatSubOn}>任务对话</span>
-          ) : (
-            <span className={employee?.status === 'active' ? styles.chatSubOn : styles.chatSubOff}>
-              {employee?.status === 'active' ? '在线' : '已停用'}
-            </span>
-          )}
         </span>
+        {/* 在线状态：与员工 tab 同款 pill 标签（在线=绿底 / 停用=灰底），放在头部右侧；
+            任务对话模式显示「任务对话」标记 */}
+        {taskId !== undefined ? (
+          <span className={styles.chatSubOn}>任务对话</span>
+        ) : (
+          <span className={employee?.status === 'active' ? styles.empStatusOn : styles.empStatusOff}>
+            {employee?.status === 'active' ? '在线' : '停用'}
+          </span>
+        )}
         {/* 会话控制区：任务模式每任务只有一条会话、无分叉，只给「返回」回到任务板；
             普通单聊才有「会话选择器 + ＋新建」分叉。 */}
         {taskId !== undefined ? (

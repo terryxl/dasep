@@ -79,6 +79,96 @@ const board = (
   </Svg>
 );
 
+// ── 头像目录补充图标（与上方同款线性白描风格，供「新建/编辑数字员工」头像选择用） ──
+const chat = (
+  <Svg>
+    <path d="M21 12a8 8 0 0 1-8 8H4l2.2-3.2A8 8 0 1 1 21 12z" />
+  </Svg>
+);
+const search = (
+  <Svg>
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="M20 20l-4.2-4.2" />
+  </Svg>
+);
+const shield = (
+  <Svg>
+    <path d="M12 3l7 3v5c0 5-3.2 8.4-7 10-3.8-1.6-7-5-7-10V6z" />
+  </Svg>
+);
+const star = (
+  <Svg>
+    <path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8z" />
+  </Svg>
+);
+const rocket = (
+  <Svg>
+    <path d="M12 15c-1.5-1-3-3.5-3-6a7 7 0 0 1 3-6 7 7 0 0 1 3 6c0 2.5-1.5 5-3 6z" />
+    <path d="M9 12l-3 2 1.5 3M15 12l3 2-1.5 3M10.5 18.5L12 21l1.5-2.5" />
+  </Svg>
+);
+const book = (
+  <Svg>
+    <path d="M4 5a2 2 0 0 1 2-2h14v16H6a2 2 0 0 0-2 2z" />
+    <path d="M4 19a2 2 0 0 1 2-2h14" />
+  </Svg>
+);
+const coin = (
+  <Svg>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M12 7.5v9M9.5 9.8c0-1.2 1.1-2 2.5-2s2.5.8 2.5 2-1.1 1.8-2.5 2-2.5.8-2.5 2 1.1 2 2.5 2 2.5-.8 2.5-2" />
+  </Svg>
+);
+const leaf = (
+  <Svg>
+    <path d="M5 19C5 9 12 4 20 4c0 8-5 15-15 15z" />
+    <path d="M5 19c3-5 7-9 11-11" />
+  </Svg>
+);
+const heart = (
+  <Svg>
+    <path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7.5 3c0 5.4-7.5 10-7.5 10z" />
+  </Svg>
+);
+
+// ── 人形（男/女上半身）与机器人 glyph（同款线性白描风格，供头像目录扩充用） ──
+/** 男性上半身：圆头 + 顶部短发弧 + 肩线。 */
+const userMale = (
+  <Svg>
+    <circle cx="12" cy="8.5" r="4" />
+    <path d="M8.2 7c.3-2.4 1.9-4 3.8-4s3.5 1.6 3.8 4" />
+    <path d="M4.5 21c0-3.8 3.4-5.7 7.5-5.7s7.5 1.9 7.5 5.7" />
+  </Svg>
+);
+/** 女性上半身：圆头 + 包住头部并垂到肩的长发轮廓 + 肩线。 */
+const userFemale = (
+  <Svg>
+    <circle cx="12" cy="8.5" r="3.4" />
+    <path d="M8.8 11.8C6.8 10.8 5.8 8.6 6.4 6.6 7 4.2 9.3 2.8 12 2.8s5 1.4 5.6 3.8c.6 2-.4 4.2-2.4 5.2" />
+    <path d="M8.8 11.8 8.4 16M15.2 11.8l.4 4.2" />
+    <path d="M4.5 21c0-3.6 3.4-5.5 7.5-5.5s7.5 1.9 7.5 5.5" />
+  </Svg>
+);
+/** 群 / 团队：两个人形并排（前排完整 + 后排露头肩），用于团队行与群头像。 */
+const group = (
+  <Svg>
+    <circle cx="9.2" cy="8.2" r="3.3" />
+    <path d="M3 19.5c0-3.1 2.8-5 6.2-5s6.2 1.9 6.2 5" />
+    <path d="M15.6 5.4a3.3 3.3 0 0 1 0 6" />
+    <path d="M17.2 14.9c2.3.6 3.8 2.2 3.8 4.3" />
+  </Svg>
+);
+const robot = (
+  <Svg>
+    <rect x="4.5" y="7.5" width="15" height="11" rx="3.5" />
+    <path d="M12 7.5V4.8" />
+    <circle cx="12" cy="3.6" r="1.2" />
+    <circle cx="9.3" cy="12.5" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="14.7" cy="12.5" r="1.1" fill="currentColor" stroke="none" />
+    <path d="M9.5 16h5" />
+  </Svg>
+);
+
 /** 键 = 内置模板名；未命中的（云来源 / 未来新模板）走默认头像（品牌蓝 + 人形，即第一张卡的样式）。 */
 export const EMPLOYEE_AVATARS: Record<string, { bg: string; icon: ReactNode }> = {
   人事助理: { bg: "linear-gradient(135deg, #5b8cff, #3b5bdb)", icon: user },
@@ -97,4 +187,86 @@ export function employeeAvatar(name: string): { bg?: string; icon: ReactNode } {
   const hit = EMPLOYEE_AVATARS[name];
   if (hit) return hit;
   return { icon: user };
+}
+
+// ── 头像选择目录（新建/编辑数字员工的「头像」字段数据源） ──
+// 参考现有头像风格：圆角方块 + 鲜艳渐变底 + 白色职责图标；id 稳定（落库 dasep_employee.avatar），
+// 目录只在**追加**时保持兼容（改名/删除 = 老员工头像回退名字映射，不报错）。
+export interface AvatarChoice {
+  id: string;
+  bg: string;
+  icon: ReactNode;
+}
+
+export const AVATAR_CHOICES: AvatarChoice[] = [
+  { id: "a01", bg: "linear-gradient(135deg, #5b8cff, #3b5bdb)", icon: user },
+  { id: "a02", bg: "linear-gradient(135deg, #ff8a5c, #f0435c)", icon: pen },
+  { id: "a03", bg: "linear-gradient(135deg, #2dd4bf, #0e9db8)", icon: headset },
+  { id: "a04", bg: "linear-gradient(135deg, #b18cff, #7c5cff)", icon: bars },
+  { id: "a05", bg: "linear-gradient(135deg, #f472b6, #d6338f)", icon: megaphone },
+  { id: "a06", bg: "linear-gradient(135deg, #6d7bff, #4f46e5)", icon: layers },
+  { id: "a07", bg: "linear-gradient(135deg, #4ade80, #0e9f6e)", icon: gear },
+  { id: "a08", bg: "linear-gradient(135deg, #fbbf24, #ef8a0c)", icon: briefcase },
+  { id: "a09", bg: "linear-gradient(135deg, #38bdf8, #2563eb)", icon: board },
+  { id: "a10", bg: "linear-gradient(135deg, #34d399, #0d9488)", icon: chat },
+  { id: "a11", bg: "linear-gradient(135deg, #818cf8, #6366f1)", icon: search },
+  { id: "a12", bg: "linear-gradient(135deg, #f87171, #dc2626)", icon: shield },
+  { id: "a13", bg: "linear-gradient(135deg, #facc15, #d97706)", icon: star },
+  { id: "a14", bg: "linear-gradient(135deg, #e879f9, #a21caf)", icon: rocket },
+  { id: "a15", bg: "linear-gradient(135deg, #60a5fa, #1d4ed8)", icon: book },
+  { id: "a16", bg: "linear-gradient(135deg, #fcd34d, #b45309)", icon: coin },
+  { id: "a17", bg: "linear-gradient(135deg, #86efac, #15803d)", icon: leaf },
+  { id: "a18", bg: "linear-gradient(135deg, #fb7185, #be123c)", icon: heart },
+  // ── 人形（男/女上半身）· 同一 glyph 配不同底色（允许图标重复，靠配色区分） ──
+  { id: "a19", bg: "linear-gradient(135deg, #22d3ee, #0284c7)", icon: userMale },
+  { id: "a20", bg: "linear-gradient(135deg, #a78bfa, #6d28d9)", icon: userMale },
+  { id: "a21", bg: "linear-gradient(135deg, #34d399, #047857)", icon: userMale },
+  { id: "a22", bg: "linear-gradient(135deg, #fb923c, #ea580c)", icon: userMale },
+  { id: "a23", bg: "linear-gradient(135deg, #818cf8, #4338ca)", icon: userMale },
+  { id: "a24", bg: "linear-gradient(135deg, #64748b, #334155)", icon: userMale },
+  { id: "a25", bg: "linear-gradient(135deg, #f472b6, #db2777)", icon: userFemale },
+  { id: "a26", bg: "linear-gradient(135deg, #c084fc, #9333ea)", icon: userFemale },
+  { id: "a27", bg: "linear-gradient(135deg, #fbbf24, #d97706)", icon: userFemale },
+  { id: "a28", bg: "linear-gradient(135deg, #67e8f9, #0891b2)", icon: userFemale },
+  { id: "a29", bg: "linear-gradient(135deg, #f87171, #b91c1c)", icon: userFemale },
+  { id: "a30", bg: "linear-gradient(135deg, #a3e635, #4d7c0f)", icon: userFemale },
+  // ── 机器人 · 同一 glyph 配不同底色 ──
+  { id: "a31", bg: "linear-gradient(135deg, #6366f1, #3730a3)", icon: robot },
+  { id: "a32", bg: "linear-gradient(135deg, #2dd4bf, #0f766e)", icon: robot },
+  { id: "a33", bg: "linear-gradient(135deg, #f59e0b, #b45309)", icon: robot },
+  { id: "a34", bg: "linear-gradient(135deg, #38bdf8, #0369a1)", icon: robot },
+  { id: "a35", bg: "linear-gradient(135deg, #e879f9, #86198f)", icon: robot },
+  { id: "a36", bg: "linear-gradient(135deg, #4ade80, #166534)", icon: robot },
+  // ── 群 / 团队（多人）· 同一 glyph 配不同底色；团队行按名字哈希固定取一个 ──
+  { id: "a37", bg: "linear-gradient(135deg, #7c9cff, #3b5bdb)", icon: group },
+  { id: "a38", bg: "linear-gradient(135deg, #2dd4bf, #0e7490)", icon: group },
+  { id: "a39", bg: "linear-gradient(135deg, #c084fc, #7c3aed)", icon: group },
+  { id: "a40", bg: "linear-gradient(135deg, #fb923c, #c2410c)", icon: group },
+  { id: "a41", bg: "linear-gradient(135deg, #f472b6, #be123c)", icon: group },
+  { id: "a42", bg: "linear-gradient(135deg, #4ade80, #15803d)", icon: group },
+];
+
+/** 按 id 取头像目录项；未命中（历史数据/目录变更）→ undefined，调用方回退名字映射/默认头像。 */
+export function avatarById(id: string | null | undefined): AvatarChoice | undefined {
+  if (id === null || id === undefined || id === "") return undefined;
+  return AVATAR_CHOICES.find((a) => a.id === id);
+}
+
+/** 群头像配色池（AVATAR_CHOICES 里的 group glyph 那几条）。 */
+const GROUP_IDS = ["a37", "a38", "a39", "a40", "a41", "a42"];
+
+/** 群 / 团队头像：按名字哈希在群配色里固定取一个 —— 同一团队每次渲染同色，不同团队大概率不同色。 */
+export function groupAvatar(name: string): AvatarChoice {
+  let h = 0;
+  for (let i = 0; i < name.length; i += 1) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  const id = GROUP_IDS[h % GROUP_IDS.length]!;
+  return AVATAR_CHOICES.find((a) => a.id === id) ?? AVATAR_CHOICES[0]!;
+}
+
+/** 员工头像解析（侧栏员工行 / 聊天窗口头部 / 任务行**同一口径**）：自选 avatar → 同名模板 → 默认蓝人形。 */
+export function employeeAvatarOf(
+  emp: { name: string; avatar?: string | null } | null | undefined,
+): { bg?: string; icon: ReactNode } {
+  if (emp === null || emp === undefined) return { icon: user };
+  return avatarById(emp.avatar) ?? employeeAvatar(emp.name);
 }

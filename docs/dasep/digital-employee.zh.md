@@ -861,3 +861,139 @@ P4=S32+S33(+U1)、P5=S34+S35(+U8)、P6=S36(+U7)。
 - **IM 通道层（微信/QQ 机器人真人入口）**：`docs/dasep/im-gateway.zh.md`（`dasep-msg-gateway` 能力插件设计，**基于 OpenClaw 渠道代码移植**，Hermes 协议作企微细节补充）
 - 前端模块机制：`dasep.modules.yml` + `plugin.manifest.yml`
 - **Lead 协调能力盘点与后续规划**：本文 §7.2（已具备 / 缺失 / 不健全三张表）+ §7.3（S29–S36）
+
+---
+
+## 10. 杂项：群聊协调 / 授权 / 工作空间 十问实读（2026-10-29）
+
+> **本节定位**：§7.2 盘点的是「Lead 能不能带团」这条主线的**零件齐不齐**；本节盘点的是
+> **群聊场里的协作语义**——「谁负责 / 谁被允许执行 / 状态谁答 / 叫停谁接 / 越权谁批 / 文件写到哪」。
+> 口径：以 P1–P4 已落地后的**当前源码**为准（不是看设计文档），坐标精确到 `文件:行`。
+> 只做记录与判断，不改代码。
+
+### 10.1 十问结论速查
+
+| # | 用户提问 | 当前实现（代码实读） | 判定 |
+|---|---|---|---|
+| Q1 | 人发一条消息，**由谁负责**？其他员工不许执行 | 真人消息含 `@` → 每个被 @ 员工各落 1 任务（`ownerId`=被@人）+ `claim` + 定向投喂（`employee-rpc.ts:655-667`）；工具层 owner 双检（`employee-collab-tools.ts:191,235`）。未 @ 的员工**根本收不到消息**，因此「不许执行」是靠「不告知」实现的 | ⚠️ 可用但脆弱 |
+| Q2 | **叫名字 / @ 某个员工，只能他回** | 只有被 @ 者的**任务会话**收到 `[任务派发·Lead] 标题`；其自然语言回复经 P3 回写进群（`employee-reply.ts:67`）。但被 @ 者**看不到原群上下文**（前面几条讨论它拿不到），只能看到任务标题 | ⚠️ 半闭环 |
+| Q3 | 群里发任务，**Lead 怎么分配** | 无 @ → 投喂 Lead（`employee-rpc.ts:668-671`）→ Lead 回复 → 消费者：**取 `mentions[0]` 一个目标**，用 `planGoalTasks(真人原文)` 拆子任务全部塞给这一个人（`index.ts:394-418`）。**Lead 自己的拆解与分工方案被丢弃** | ⚠️ 单点，浪费 Lead 判断 |
+| Q4 | Lead **直接 @ 某几个员工**分头干 | 不支持：消费者只取第一个 mention（`index.ts:397`）。真人侧支持多人 @（各一条），但每条都是**整段原文**（无拆分） | ❌ 缺 |
+| Q5 | 人问「某任务现在什么状态」，**谁接** | 无 @ → 仍是投喂 Lead → Lead **没有任何读团队任务板的工具**（只有 `task_list_mine` 读自己名下，`employee-collab-tools.ts:255`）→ 只能凭上下文编。更糟：若 Lead 回复里带 @，消费者会**当成派活再建一批任务** | ❌ 缺 + 有副作用 |
+| Q6 | **叫停**谁接、怎么调度 | `employee/interrupt` 只写 `dasep_employee_session.interrupted_at`（`employee-session-service.ts:303`），**全仓无任何消费者**（只被前端用来显示「已叫停」标签）；且只作用于 `chat` 维度，S37 的 `task` 维度会话完全不覆盖；Lead 无叫停工具 | ❌ 装饰性 |
+| Q7 | 群里没有合适的人，**Lead 自动拉人** | U1 已修：roster 扩到「团队 ∪ 全库 active」（`index.ts:383-393`）→ @ 非成员会真 `addMember`（`index.ts:400-403`）；`team_form` 可按标签/关键词/负载组**新**群（`employee-collab-tools.ts:359-418`）。但**不能往已有群加人** | ✅ 拉人 / ⚠️ 只能新建 |
+| Q8 | 员工越界申请文件权限，**Lead 能否评估并直接授权** | 审批管道在（`approval-store` 进程内 pending + `employee/approvalPending/Respond`），但：Lead 无审批工具、无策略评估、列表**不带 sessionId 过滤**（`employee-rpc.ts:996` 调 `listPendingApprovals()` 无参）、`respondApproval` **无归属校验**、120s 未答即驳回（`approval-store.ts:97`） | ❌ 缺（且越权面敞着） |
+| Q9 | **群聊的工作空间**怎么弄 | 没有这个概念：`dasep_team` 有 `sandbox_mode/credential_scope` 列但**零消费**；员工建会话走 `dsh.create({})`（`employee-session-service.ts:226`）——不传 `workspaceId`/`cwd`，DSH 回落 `process.cwd()`（`session-controller/src/index.ts:139`，dev 下 = `vendor/deepseek-harness`，见 `scripts/dev-all.js:880`） | ❌ 缺 |
+| Q10 | 员工**跨多个工作空间** / Lead **临时授权**工作空间 | 无任何机制。但 DSH 侧能力是齐的：`session.create` 接受 `workspaceId`/`cwd`，沙箱可写边界 = **会话 cwd**（`sandbox-policy/src/index.ts:168`），且支持 per-session 档位覆盖（`session.append('sandbox/mode',…)`，`sandbox-policy/src/session-mode.ts:54`）→ 属**没接线**，不是做不到 | ❌ 缺（有路可走） |
+
+**一句话**：**Q1/Q2/Q7 有真实代码支撑，Q3 半残，Q4/Q5/Q6/Q8/Q9/Q10 全线缺失**。
+而且缺的这几条共用同一个根因：**群聊只是一个「消息表 + 一个分派 if 分支」，不是消息总线**——
+员工看不见群、群看不见任务真值、任务不认会话与目录，所以「谁负责 / 谁答 / 谁批」都无处落脚。
+
+### 10.2 已具备（有代码，别重造）
+
+| 能力 | 落点 | 说明 |
+|---|---|---|
+| **任务归属排他（工具层）** | `employee-collab-tools.ts:189-192,233-236,267` | `task_report`/`task_complete` 校验 `task.ownerId === 自己`；`task_list_mine` 只列自己名下。**别人拿不到 taskId 也改不了**——这是「不许越权执行」目前唯一真正生效的一层 |
+| **@ 定向分派（真人 → 员工）** | `employee-rpc.ts:643-667` | `parseMentions` 最长前缀匹配（`chat-router.ts:26`）→ 每人一条任务 + claim + `dispatchTask`（落 `task` 维度会话，`employee-mailbox-service.ts:111-124`） |
+| **Lead 收到任务意图** | `employee-rpc.ts:668-686` | 无 @ → `notifyTaskIntent`（`mailbox kind='task-intent'`）→ 投给 Lead 主线会话 + 登记 `dasep_lead_intent(awaiting)` |
+| **Lead 回复捕获 + 落板** | `host/dasep-employee-assembly.ts:556-565` + `index.ts:347-494` | `agent/assistant-stream` 聚合 → `markReplied` → 2s 消费者：含 @ 落板指派，无 @ 作讨论回发 |
+| **Lead 自动拉人（U1 已修）** | `index.ts:383-403` | roster 扩池后「@ 非成员 → addMember」可达，并在群里播报「已创建任务…指派 @XX」 |
+| **Lead 自主组群** | `employee-collab-tools.ts:359-418` | `team_form`：匹配选人 → `teams.upsert`（受 quota 校验）→ 群里播报分工；非 Lead 调用被 execute 双层拒 |
+| **员工回复回群（P3）** | `employee-reply.ts` + host `flushReply` | 含防双发（会话有 awaiting 意图 → 跳过，交消费者）与 U9 `agent/disposed` 补偿 |
+| **不丢不重的投递底座** | `employee-mailbox-service.ts` + outbox 2s 消费者 | mailbox 落盘 queued、失败留队、重启重投；IM 回发 outbox 同款 |
+| **任务板真值（DAG/CAS/检查点）** | `dasep_task`（`digital-employee-schema.ts:198-217`）+ `task-board-store` | `blockedBy` 串 DAG、`revision` CAS、`checkpoint/retry_count/last_error` |
+| **审计双记** | `dasep_audit` + `employee/auditList` | 员工动作记 `employeeId` + 发起 `userId`（管理 RPC 的 U6 也已补） |
+
+### 10.3 待实现缺口（G1–G12，含证据与影响）
+
+| # | 缺口 | 证据 | 影响 |
+|---|---|---|---|
+| **G1** | **群消息对员工不可见** | `notifyTeamChat`（`employee-mailbox-service.ts:140`）**全仓零调用**；员工会话无任何读 `dasep_chat_message` 的工具（协作工具全集只有 6 个，`collab-contract.ts:22,42`） | 「群」对员工只是**单向投喂口**。@A 之后 B 完全不知道群里在讨论什么；Lead 说「请在聊天室跟进讨论」是自己给自己说 |
+| **G2** | **Lead 只能指派一个人，且不用 Lead 的拆解** | `index.ts:397-398`：`target = mentions[0]`；子任务来自 `planGoalTasks(intent.originalText)`（真人原文，按换行/编号/顿号拆，`task-router.ts:29`） | 「@ 某几个员工分头干」做不到；Lead 的推理（谁适合哪块）被系统丢弃，拆解质量取决于用户有没有打序号 |
+| **G3** | **没有任务状态读取面** | 员工侧：只有 `task_list_mine`（本人）；Lead 侧：同一个（且它通常没有 owner 任务）。`employee/taskList` 是**前端 RPC**，不是工具 | 人问「进度如何」→ Lead 只能编；也无法回答「谁在做什么 / 卡在哪」 |
+| **G4** | **「查状态」与「派活」共用 `@` 这一个信号** | `index.ts:395-439`：回复里出现 @ 即无条件 `taskBoard.create` | 状态查询、催办、讨论里点到名字 → **误建任务**（标题=达人原文，重复堆积）。无意图分类、无幂等 |
+| **G5** | **叫停无效** | `interrupted_at` 唯一读者是 `interruptState` RPC（给 UI 显示标签）；`dispatchTask`/`sendTaskChat`/工具 execute 都不看它；`interrupt` 只写 `chat` 维度（`employee-session-service.ts:303`） | 「叫停」= 界面上一行灰字。任务型会话照跑，投喂照发；Lead 也没有叫停入口 |
+| **G6** | **任务 ↔ 会话无归属，回写落「第一个团队」** | `employee-reply.ts:88-90`：`myTeams[0]`；`team_chat_say`（`employee-collab-tools.ts:338`）同款 | 一个员工属多个团队时，A 群的任务回复会出现在 B 群；没有 `active_task_id` 可反查（§7.3.2 P3 备注里主动延后了） |
+| **G7** | **群聊非实时** | `useTeamChat.ts` 只在挂载/切团队时 `load()` 一次，无轮询无 SSE；`TeamChat.tsx` 无刷新按钮 | 员工/Lead 的回写要**手动重开页面**才看见（U7 未修，P6 才做） |
+| **G8** | **群聊没有 mention 交互，也没有结构化元数据** | `dasep_chat_message` 只有 `content` 文本（`digital-employee-schema.ts:255-266`），无 `kind`/`mentions`/`reply_to`；`TeamChat` 输入框无 `@` 候选弹层 | 人必须**手打准确员工名**（错一个字 → 静默降级为「无 @」→ 走 Lead，可能被误判成任务）；消息里看不出「这条已指派给谁」；系统回执只能冒充 `human`（zero-UUID，`employee-rpc.ts:258`） |
+| **G9** | **员工没有工作空间** | `dsh.create({})`（`employee-session-service.ts:226`）→ `defaultCwd = process.cwd()`；dev 下 DSH 进程 cwd = `vendor/deepseek-harness`（`scripts/dev-all.js:880`）→ **员工会话的沙箱可写边界就是 DSH 安装目录** | 员工写不进用户的工作空间；反过来能改到 harness 源码树。群附件也只是 `📎 名字 (大小)` 文本行（`TeamChat.tsx:37`），不是真文件，员工拿不到 |
+| **G10** | **per-employee / per-team 权限字段全死** | 员工 `sandboxMode`（默认 `workspace-write`，`employee-store.ts:265`）、`credentialScope`、`memoryScope`、`contextMode`；团队 `sandboxMode`/`credentialScope`——**全部只有读写，没有消费点** | 员工的「权限档」实际继承全局单值：`sandbox-mode-store` 的 `current` 是**进程级单变量**（`sandbox-mode-store.ts:22`，名字叫「当前会话档」但实现是全进程）。⇒ 一个人（或一个员工）切到「完全控制」，**所有员工一起放开** |
+| **G11** | **审批链路缺「代理审批」** | Lead 无审批工具；`employee/approvalPending` 调 `listPendingApprovals()` 无参（跨会话串）；`respondApproval(id, allow)` 不校验调用者身份（`approval-store.ts:248-270`）；120s 超时即 `rejected` | 员工越界只能弹给真人；多员工并发时弹条混在一起分不清是谁；「Lead 评估后授权」没有落点 |
+| **G12** | **无监督/心跳/改派/快照** | `dasep_task` 无 `claimed_at/heartbeat_at/due_at/sla_state`（DDL 见 `digital-employee-schema.ts:198`）；`supervisorTimer`（`index.ts:500`）只做 U3 awaiting 超时 | 任务卡死无人知；员工停用/会话失效后任务永久占用；P5/P6 未开工 |
+
+### 10.4 需优化（不健壮，U11–U20）
+
+| # | 问题 | 证据 | 后果 / 修法方向 |
+|---|---|---|---|
+| **U11** | **意图重试会重复落板** | `index.ts:404-463`：建任务在 `markDone` 之前；中途抛异常 → 下轮 `attempts+1` 重跑**整段** | 同一意图可能建出两三套任务。修法：意图表加 `result_json` + 幂等键（`intentId` 派生 taskId），或先写「已落板」再投递 |
+| **U12** | **同一消息重复 @ 会重复建任务** | `employee-rpc.ts:657`：无 messageId 幂等 | 用户改个字重发 / 网络重试 → 任务翻倍。修法：任务上加 `source_message_id` 唯一约束 |
+| **U13** | **系统回执冒充真人** | `SYSTEM_USER_ID` zero-UUID + `senderKind:'human'`（`employee-rpc.ts:258,674-680`） | 审计里无法区分「真人说的」与「系统提示」；导出聊天记录会误读。修法：`sender_kind` 加 `system` |
+| **U14** | **团队归属取 `myTeams[0]`** | `employee-reply.ts:90`、`employee-collab-tools.ts:338` | 依赖 `teamStore.list()` 顺序，多团队场景静默错群。修法：任务/会话携带 `teamId`（G6 同源） |
+| **U15** | **400 字硬阈值** | `employee-rpc.ts:646-647` | P3 已补「截断 + 回执」，但阈值是拍脑袋：结构化长需求必被腰斩。修法：按 token 预算截断，或分段投递（前 N 字 + 「继续」令牌） |
+| **U16** | **人名靠字符串前缀匹配，无消歧** | `parseMentions`（`chat-router.ts:26`） | 错别字 / 改名 / 同名 → 静默变「无 @」→ 走 Lead，可能被 G4 误判成派活。修法：消息落 `mentions` 结构化列（由前端选择器产出），文本解析只作兜底 |
+| **U17** | **工具失败全部 return 文本，不抛** | `employee-collab-tools.ts:93-96` | 模型侧可纠正，但**上层无法告警/统计**；「员工一直失败」只能靠人工翻审计。修法：结构化 `{ok:false}` + 计数到审计，超阈值群内可见 |
+| **U18** | **`team_form` 撞 quota 时把 storage 错误原样丢给模型** | `teams.upsert` 内 `throw 团队配额超限`（`employee-store.ts:457-464`） | 模型看到「[dasep-storage] 团队配额超限」容易胡乱重试。修法：工具内先读 quota 判，给出「改为把某人加进现有群」这类可行动提示 |
+| **U19** | **「Lead 意图」与「个人任务」二选一，判据单一** | `employee-rpc.ts:432-454`：`teams.find(t => t.leadEmployeeId === employeeId)` 命中即按 Lead 意图处理 | 一个员工同时是 A 团队 Lead、又在 B 团队当普通成员时，真人单聊给它派**普通活**会被当成 A 团队的意图 → 在 A 群播报无关任务 |
+| **U20** | **无并发/成本闸门、无「谁在做什么」** | quota 只有 4 个数量上限（`quota.ts`，DAO 已执行）；无 token/并发/时长 | 团队一放量就烧钱；M9 快照仍缺（P6） |
+
+### 10.5 建议的补齐路径（按依赖排序，可直接落 S 编号）
+
+**① 群消息升级为「消息总线」（解 Q1/Q2/Q4/Q8 的共同底座）**
+
+- `dasep_chat_message` 补列：`kind`（`text`/`system`/`assign`/`status`）、`mentions`（JSON 员工 id 数组，**由前端选择器产出**）、`reply_to`、`task_ids`（JSON）。
+- 分派逻辑从 `teamChatSend` 的 if 分支里**抽出来**成「消息事件处理器」（一次写入 → UI / 员工可见性 / 分派三处消费）。现在的写法把「写库」与「分派」耦合在一个 RPC handler 里，IM 入站与工具写入都不触发分派——短期是对的，长期是分叉。
+- 排他执行补一层：任务加 `exclusive`（默认 true），非 owner 调用工具已拒（在），**再补「非 owner 不得 claim」**（现在员工没 claim 工具，一旦给 Lead 加 `task_assign` 就要同步加锁）。
+
+**② Lead 工具化派单与查询（解 Q3/Q4/Q5）**
+
+新增三个 Lead 专属工具（与 `team_form` 同分组 `EMPLOYEE_LEAD_TOOL_IDS`，按 `kind` 过 wire + execute 兜底）：
+
+| 工具 | 语义 | 为什么必须工具化 |
+|---|---|---|
+| `task_assign(targets[], subtasks[])` | 显式「子任务 → 员工」二元组批量落板 + claim + 投递 | 现在靠**解析自然语言里的 @** 来猜分工，既丢 Lead 的拆解，又会把「讨论中点到名字」误判成派活 |
+| `team_task_status(teamId?)` | 读任务板聚合（按状态/owner/heartbeat） | Lead 现在**读不到任何团队任务**，一问进度就编 |
+| `task_cancel(taskId, reason?)` | 叫停并回收（`release` + `sla_state='cancelled'` + 群里播报） | 叫停现在只是 UI 标签 |
+
+配套：**文本 @ 解析降级为兜底**——Lead 回复只有在**没有任何工具调用**时才走旧解析路径，且此时 @ 只当「讨论对象」，不再建任务（消 G4 误建）。
+
+**③ 群上下文对员工可见（解 G1）**
+
+两条路，建议先做便宜的：
+- **注入式**：`TEAM.md` 段已存在（`employee-state-store.ts`），让 `task_complete`/`TaskBoard` 变更时 `rewriteTeamState` 同步刷新「进行中/已完成」；员工每轮就能看到团队在做的事（零新表、零新工具）。
+- **工具式**：`team_chat_read(limit?, before?)` —— 员工主动翻群。要配 wire 白名单（同协作工具常驻）与 2000 字预算。
+
+**④ 叫停真生效（解 Q6/G5）**
+
+- 落点在 `dispatchTask` / `sendTaskChat` / 工具 execute 三处**入口检查** `interrupted_at`（最便宜，先止血）；
+- 真叫停还要打到 DSH 会话：会话维度改用 `chatKind`+`sessionKey` 双键（现在只查 `chat`），并对**运行中的 turn** 走 DSH 的中断通道；
+- 给 Lead 一个 `task_cancel`（见 ②）作为「群里的叫停入口」。
+
+**⑤ 工作空间与授权（解 Q9/Q10/G9/G10/G11）**
+
+DSH 侧能力核对结论（都可直接接）：
+
+| 需要 | DSH 现有能力 | 落点 |
+|---|---|---|
+| 员工绑定工作空间 | `session.create({ workspaceId \| cwd })`（`session-controller/src/index.ts:687-694`） | `openChatImpl` 把 `employee.workspaceId`（新列）或 `team.workspaceId` 传进去，替换现在的 `create({})` |
+| 「群聊的工作空间」 | 同上（团队级 workspace 一列搞定） | `dasep_team` 已有 `sandbox_mode` 死列，**同批加 `workspace_path`（或 workspaceId）**，`ensureDigitalEmployeeSchema` 幂等补列 |
+| 跨多个工作空间 | 一条会话 = 一个 cwd（沙箱边界 = 会话 cwd，`sandbox-policy/src/index.ts:168`） | **员工 × 工作空间 = 多会话**：`sessionKey = ${taskId}@${workspaceKey}`；不要指望一条会话跨两个根 |
+| Lead 临时授权某个工作空间 | ① 建一条绑定该 workspace 的新会话 + 把任务派进去（**推荐**，边界清晰、可撤销=关会话）② `session.append('sandbox/mode', {mode})` per-session 提档（`session-mode.ts:54`）——**只改档位不改边界**，等于「完全访问」，慎用 | 授权 = 任务上的 `writeScopes`（已有列、**现在纯死字段**）+ 会话 cwd 组合；`writeScopes` 从「重叠警告预留」升级为「允许写的目录白名单」 |
+| 员工越界的审批 | 审批仍走 skill-guard `ask` → `approval-store` | 若要「Lead 代批」：给 Lead `approval_list` / `approval_decide` 工具，**服务端限定「只能看/批本团队成员会话的 pending」**，`listPendingApprovals` 补 sessionId 过滤（现在无参）、`respondApproval` 补调用者校验；审计记 `actorKind='employee', employeeId=leadId`（双记口径不变） |
+
+> ⚠️ 关键前置：`sandbox-mode-store` 是**全进程单值**（`sandbox-mode-store.ts:22`）。在把它改成 per-session 之前，
+> 「给某个员工单独调档」在实现上是**改所有员工**——这是 Q10 最容易踩的坑。
+
+**⑥ 监督与快照（P5/P6，解 G12/Q5 的「谁在做什么」）**
+
+沿用 §7.3.2 P5 设计即可，唯一调整：**心跳要由工具自动打**（`task_report` 已写 checkpoint，顺手写 `heartbeat_at`），
+不要指望模型记得报告；`team_task_status` 与 `statusSnapshot` 共用同一聚合函数（一个给 Lead 工具，一个给前端面板）。
+
+### 10.6 顺手记录（做这些改动时必然踩到的坑）
+
+1. **改 `host/*.ts` 必须重启 DSH**；改 `dasep-storage`/`dasep-common` 必须 `tsc` 重编 dist——「改了没生效」十次有九次是这两条。
+2. **新表/新列**必须同时进 `ensureDigitalEmployeeSchema` 的「首建 exec 列表」与「后半段补建分支」（§7.3 的 P3 备注已记一次踩坑）。
+3. **工具分组**：新增 Lead 工具要进 `EMPLOYEE_LEAD_TOOL_IDS`（**不进** `EMPLOYEE_COLLAB_TOOL_IDS`），且 light 档豁免要用 `EMPLOYEE_COLLAB_TOOL_ALL`；装配层按 `kind` 摘、execute 内再兜一层——两层都不许省（`collab-contract.ts:35-51`）。
+4. **`dasep_chat_message.content` 上限 2000**（`REPLY_MAX_CHARS`）；回写已截断，新加的结构化字段别按这个长度想当然。
+5. **`teamStore.list()` 顺序**是当前多处「取第一个」的隐含依赖（U14），改排序会连带改行为。
+6. 本机并行改动较多，改 `host/dasep-employee-assembly.ts` 或模块前端前先 `git status`。

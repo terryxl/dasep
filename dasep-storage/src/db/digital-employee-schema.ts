@@ -30,6 +30,7 @@ export const DIGITAL_EMPLOYEE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_emp
     kind              TEXT    NOT NULL DEFAULT 'worker',         -- P1(S29)：worker=普通员工 / lead=协调者（当前仅系统内置 Lead 使用）
     is_builtin        INTEGER NOT NULL DEFAULT 0,                -- P1(S29)：1=系统内置（不可删除，可停用；防 ensureBuiltinLead 重建冲突）
     capability_tags   TEXT    NOT NULL DEFAULT '[]',             -- P4(S32)：语义技能标签 JSON 数组（选人匹配用；非工具名白名单）
+    avatar            TEXT,                                      -- 头像 id（前端头像目录稳定键，如 'a01'；NULL=未设置→按名字映射/默认头像渲染）
     created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     PRIMARY KEY (id)
@@ -444,6 +445,7 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         ['kind', "TEXT NOT NULL DEFAULT 'worker'"],
         ['is_builtin', 'INTEGER NOT NULL DEFAULT 0'],
         ['capability_tags', "TEXT NOT NULL DEFAULT '[]'"],
+        ['avatar', 'TEXT'],
     ]
     for (const [col, ddl] of missing) {
         if (!names.has(col)) {

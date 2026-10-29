@@ -318,6 +318,7 @@
 /* —— 员工「…」弹层（对齐壳 MoreMenu 浮层） —— */
 .empMenu {
   min-width: 172px;
+  max-width: 264px; /* 副标题全文很长时由子项截断省略，弹层不许被撑到视口外 */
   box-sizing: border-box;
   background: var(--work-bg);
   border: 1px solid var(--white-18);
@@ -342,6 +343,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0; /* 防止 flex 子项被长内容撑开弹层 */
 }
 
 .empMenuRole {
@@ -349,9 +351,9 @@
   color: var(--text-3);
   padding: 0 10px 6px;
   line-height: 1.45;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  min-width: 0; /* 同上：单行省略，避免 -webkit-box 在 flex 列里不收缩而被全文撑宽 */
+  white-space: nowrap;
+  text-overflow: ellipsis;
   overflow: hidden;
 }
 
@@ -729,18 +731,19 @@
   padding: 0px 8px 8px 8px;
 }
 
-/* 微信式头部头像 */
+/* 微信式头部头像：与员工 tab 的 .empAvatar **同款同尺寸**（36px / 圆角 10 / 图标 19），
+   两个位置观感完全一致 */
 .chatAvatar {
   flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   background: var(--brand-14);
   color: var(--brand);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .chatTitle {
@@ -2004,4 +2007,79 @@
 .msgPrimaryBtn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* ── 头像选择网格（新建/编辑数字员工向导「头像」字段） ──
+   与市场卡片同风格：圆角方块 + 渐变底 + 白图标；选中态 = 品牌色描边 + 轻微放大。 */
+.avatarGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.avatarCell {
+  width: 40px;
+  height: 40px;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  color: var(--on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+
+  svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  &:hover {
+    transform: scale(1.06);
+  }
+}
+
+.avatarCellActive {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px var(--brand-14);
+}
+
+/* 聊天窗口头部的员工头像（avatarById 渲染 SVG 时给尺寸；emoji 路径不受影响） */
+.chatAvatar svg {
+  width: 19px;
+  height: 19px;
+}
+
+/* 群 / 团队行头像（.convIcon 尺寸不变 22px，命中渐变底时图标转白） */
+.convIconSolid {
+  color: var(--on-accent);
+}
+
+.convIcon svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* 任务行负责人头像：小号渐变方块（与员工头像同风格，尺寸缩到行高内） */
+.taskAvatar {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: var(--brand-14);
+  color: var(--brand);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.taskAvatarSolid {
+  color: var(--on-accent);
+}
+
+.taskAvatar svg {
+  width: 13px;
+  height: 13px;
 }

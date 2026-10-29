@@ -16,7 +16,7 @@ import { IconDots } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@dasep-ai/common'
 import type { EmployeeConversation } from './services/employee.rpc'
 import EmployeeMenu, { type EmployeeMenuAction } from './EmployeeMenu'
-import { employeeAvatar } from './market/employeeAvatars'
+import { employeeAvatar, avatarById, groupAvatar } from './market/employeeAvatars'
 import { fmtTime } from './shared'
 import styles from './employees.module.scss'
 
@@ -172,6 +172,8 @@ export default function Sidebar({
               <div className={styles.teamSectionTitle}>团队</div>
               {teams.map((t) => {
                 const active = selectedTeamId === t.id
+                // 群头像：多人 glyph + 按团队名哈希固定配色（与员工头像同一套「渐变底 + 白图标」观感）
+                const gAvatar = groupAvatar(t.name)
                 return (
                   <div
                     key={t.id}
@@ -182,7 +184,14 @@ export default function Sidebar({
                     onKeyDown={(e) => { if (e.key === 'Enter') onOpenTeam(t.id) }}
                   >
                     <div className={styles.convRow1}>
-                      <span className={styles.convIcon} aria-hidden="true">👥</span>
+                      {/* 群头像（多人 glyph）：替换原来的 👥 emoji，与员工头像同款渐变方块 */}
+                      <span
+                        className={`${styles.convIcon} ${styles.convIconSolid}`}
+                        style={{ background: gAvatar.bg }}
+                        aria-hidden="true"
+                      >
+                        {gAvatar.icon}
+                      </span>
                       <span className={styles.convName}>{t.name}</span>
                       <span className={styles.convTime}>{t.members.length} 人</span>
                     </div>
@@ -251,8 +260,8 @@ export default function Sidebar({
           {sortedEmployees.map((emp) => {
             const teamNames = employeeTeamMap.get(emp.id) ?? []
             const showDots = hoverEmp === emp.id || menuFor === emp.id
-            // 头像与「市场 · 数字员工」卡片同源（同名模板同配色/图标；未命中走默认蓝人形）
-            const avatar = employeeAvatar(emp.name)
+            // 头像：员工自选（avatar 字段）优先；未设置/未命中 → 「市场 · 数字员工」同名模板映射；再未命中走默认蓝人形
+            const avatar = avatarById(emp.avatar) ?? employeeAvatar(emp.name)
             return (
               <div
                 key={emp.id}
@@ -301,7 +310,12 @@ export default function Sidebar({
                     anchor={menuAnchor}
                     emp={emp}
                     teamNames={teamNames}
-                    onAction={(action) => onEmpMenuAction(emp, action)}
+                    onAction={(action) => {
+                      // 点了菜单项就关弹层（弹层根节点 stopPropagation 了 document click，
+                      // 不在这里手动关会出现「点了没反应、弹层赖着不走」）
+                      setMenuFor(null)
+                      onEmpMenuAction(emp, action)
+                    }}
                   />
                 )}
               </div>

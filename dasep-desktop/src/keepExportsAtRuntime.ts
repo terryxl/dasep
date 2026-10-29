@@ -78,6 +78,41 @@ import {
 } from "./vendor-shim";
 
 /**
+ * dasep-common 的运行时值导出保全 —— 模块前端（dasep-modules 下各模块的 frontend 目录）经运行时
+ * import map 从 `/vendor-shim.js` 取 `@dasep-ai/common` 的符号，但壳自身代码**不消费**
+ * 下面这批（只有模块用）⇒ 不补这里就会被 Rollup tree-shake，生产报
+ * `does not provide an export named 'xxx'`，**整个模块加载失败（已隔离）**，模块工作区全空。
+ *
+ * 历史案例：`defineBundle`（2026-10-29，全部 5 个模块入口用它声明 bundle，员工聊天窗口
+ * 卡「加载中」）；`buildConfiguredLlmOptions`（数字员工向导模型下拉，曾在 ui/index.ts
+ * 注释里记录过同类事故）。
+ *
+ * 清单 = 全部模块前端从 `@dasep-ai/common` import 的**运行时值**（type-only 不需要）。
+ * 已在 vendor-shim 里的（壳也用的 createDshRpc / getDefaultLogger 等）重复列出无害，防回归。
+ * **新增模块前端 common 值导入时必须同步这里补一行。**
+ */
+import {
+  defineBundle,
+  createDshRpc,
+  getDefaultLogger,
+  // business 反射视图纯函数
+  buildDetailView,
+  buildFormView,
+  buildListView,
+  compose,
+  deriveFromOpenApiDocument,
+  buildReflectTree,
+  countTree,
+  evalAssets,
+  locateView,
+  viewAccess,
+  // 数字员工向导「已配置 LLM」投影
+  buildConfiguredLlmOptions,
+  // 资料库相对时间
+  formatRelativeTime,
+} from "./vendor-shim";
+
+/**
  * 真实使用这批符号（否则 import 会被判为未使用而丢弃）。
  * 挂 globalThis 只是最省事的使用方式，顺带让浏览器控制台能直接 inspect。
  */
@@ -122,4 +157,20 @@ import {
   flushSync,
   createRoot,
   hydrateRoot,
+  // dasep-common 运行时值（模块前端经 import map 消费，见上方 import 处的注释）
+  defineBundle,
+  createDshRpc,
+  getDefaultLogger,
+  buildDetailView,
+  buildFormView,
+  buildListView,
+  compose,
+  deriveFromOpenApiDocument,
+  buildReflectTree,
+  countTree,
+  evalAssets,
+  locateView,
+  viewAccess,
+  buildConfiguredLlmOptions,
+  formatRelativeTime,
 };

@@ -57,8 +57,20 @@ const log = getDefaultLogger("dasep-ui.permission-ask");
  */
 const APPROVAL_ASK_TIMEOUT_MS = 120_000;
 
-/** 轮询间隔（ms）：授权条挂起时模型回合在等，及时拿到用户决定。 */
-const POLL_MS = 800;
+/**
+ * 轮询「快拍」间隔（ms）：**回合在跑 / 有挂起 ask** 时用 —— 授权条挂起时模型回合在等，
+ * 必须及时拿到用户决定。
+ */
+const POLL_MS_ACTIVE = 800;
+/**
+ * 轮询「慢拍」间隔（ms）：**回合已结束且无挂起 ask** 时用。
+ *
+ * ★ 自适应节奏的由来：原先无论有没有待审都固定 800ms 一拍，而本组件在**任何打开的聊天页**
+ *   都常驻挂载 ⇒ 停在聊天页就是 1.25 rps 的常驻流量（「点开会话后一堆请求」的主要来源）。
+ *   但回合没在跑时**不可能冒出新 ask**（ask 由模型调用工具触发），空列表快拍毫无收益。
+ *   挂载时会立即 `poll()` 一次，所以「进页面时已有待审」不受慢拍影响。
+ */
+const POLL_MS_IDLE = 4_000;
 /** 倒计时刷新间隔（ms）：条上「剩余 Ns」每秒更新。 */
 const TICK_MS = 1_000;
 
@@ -71,9 +83,14 @@ interface PermissionAskBarProps {
   rpc: RpcClient;
   /** 当前会话 id（null=不在会话/切走，停止轮询并清空）。 */
   sessionId: string | null;
+  /**
+   * 本会话是否有回合在跑（决定轮询节奏：真 → 快拍，假且无挂起 ask → 慢拍）。
+   * 省略 = 按「在跑」处理（保持旧行为，供未提供该信号的调用方兼容）。
+   */
+  working?: boolean;
 }
 
-export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarProps) {
+export default function PermissionAskBar({ rpc, sessionId, working = true }: PermissionAskBarProps) {
   // 轮询到的 pending 列表（本地副本；同时写入共享 store 供卡片/其它消费方读取）。
   const [list, setList] = useState<readonly ApprovalAskView[]>([]);
   // ⚠️ 2026-10-16 用户诉求：授权提示统一放在「输入框上方紧挨着的条」——显示本会话**全部**
@@ -105,7 +122,10 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
       return;
     }
     let alive = true;
+    let stopped = false;
     let timer: number | undefined;
+    /** 本拍是否拉到挂起 ask —— 与 `working` 一起决定下一拍节奏（见 POLL_MS_IDLE 注释）。 */
+    let hasPending = false;
     const poll = async () => {
       if (!alive || answeringRef.current) return;
       try {
@@ -134,6 +154,8 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
         // （C / 审批锚回工具卡；多会话并发时只更新本会话分组，见 store 注释）。
         setPendingAsks(sessionId, fetched);
         setList(fetched);
+        // 节奏依据：有待审 ⇒ 下一拍快拍（用户决定要跟手）。
+        hasPending = fetched.length > 0;
         // 锚定到对应工具卡：新 ask 带 callId 时，复用任务中心同款 focus 机制（toolFocusStore）
         // 把对应 ToolCard 滚动进视口并高亮，方便用户对照目标操作；callId 缺失的旧来源 /
         // 沙箱提权（仅凭 toolName 无法精确锚定）跳过，仅靠文字提示区分。同 id 轮询不重复触发。
@@ -159,13 +181,24 @@ export default function PermissionAskBar({ rpc, sessionId }: PermissionAskBarPro
         // 通道瞬断/服务未就绪：保持现状，下一轮再试（不弹错误打断用户）。
       }
     };
-    void poll();
-    timer = window.setInterval(() => void poll(), POLL_MS);
+    /** 排下一拍：回合在跑或有挂起 ask ⇒ 快拍；都否 ⇒ 慢拍（见 POLL_MS_IDLE 注释）。 */
+    const schedule = (): void => {
+      if (stopped || !alive) return;
+      const fast = working || hasPending;
+      timer = window.setTimeout(() => void run(), fast ? POLL_MS_ACTIVE : POLL_MS_IDLE);
+    };
+    const run = async (): Promise<void> => {
+      await poll();
+      schedule();
+    };
+    // 立即跑一拍（挂载 / 切会话时立刻拿到存量待审，慢拍不影响首屏）。
+    void run();
     return () => {
       alive = false;
-      if (timer !== undefined) window.clearInterval(timer);
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [rpc, sessionId]);
+  }, [rpc, sessionId, working]);
 
   const respond = async (allow: boolean) => {
     if (!ask || answeringRef.current) return;

@@ -822,7 +822,13 @@ export function employeeChannelMethods(
         capabilityAllowlist: requireStringArray(args.capabilityAllowlist, 'capabilityAllowlist'),
         // P4(S32)：语义技能标签（选人匹配的第一信号）。服务端清洗：非空 ≤16 个、单个 ≤24 字、去重。
         capabilityTags: requireStringArray(args.capabilityTags, 'capabilityTags', 16, 24),
-      }
+        // 头像 id（前端头像目录稳定键）：null=清除回默认；字符串 ≤32 字；未传=保留旧值。
+        avatar: args.avatar === null
+            ? null
+            : typeof args.avatar === 'string' && args.avatar.trim() !== '' && args.avatar.trim().length <= 32
+                ? args.avatar.trim()
+                : undefined,
+    }
       if (input.model !== undefined && input.model !== '') {
         // 模型格式服务端二次校验（对齐 S18b setModel 的 MODEL_REF_RE）
         if (!/^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$/.test(input.model)) {

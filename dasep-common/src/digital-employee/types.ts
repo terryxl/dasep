@@ -37,6 +37,8 @@ export interface Employee {
     isBuiltin: boolean
     /** P4(S32)：语义技能标签（选人匹配用；非工具名白名单）。 */
     capabilityTags: string[]
+    /** 头像 id（前端头像目录的稳定键，如 'a01'；null=未设置 → 前端按名字映射/默认头像渲染）。 */
+    avatar: string | null
     createdAt: number
     updatedAt: number
 }
@@ -70,6 +72,8 @@ export interface EmployeeInput {
     isBuiltin?: boolean
     /** P4(S32)：语义技能标签。 */
     capabilityTags?: string[]
+    /** 头像 id（前端头像目录键；null=清除回默认头像）。 */
+    avatar?: string | null
 }
 
 /** dasep_team 行（领域对象；策略列存 JSON 字符串，本层反序列化为对象） */

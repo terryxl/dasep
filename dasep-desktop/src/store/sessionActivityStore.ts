@@ -104,7 +104,9 @@ function syncPolling(sessions: readonly SessionListItem[]): void {
   const need = needsPolling(sessions);
   if (need && pollTimer === null) {
     pollTimer = setInterval(() => {
-      void refreshSessionList();
+      // ★ 这一轮只为刷新 running 状态 ⇒ 只拉 session/list，不陪跑元数据/墓碑
+      //   （sessionListStore 内部有 AUX_TTL_MS 兜底，不会长期陈旧）。
+      void refreshSessionList({ aux: false });
     }, POLL_MS);
   } else if (!need && pollTimer !== null) {
     clearInterval(pollTimer);

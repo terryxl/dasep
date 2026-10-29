@@ -78,7 +78,10 @@ export default function EmployeeMenu({
       <div className={styles.empMenuTeam} title={teamNames.join('、')}>
         {teamNames.length > 0 ? teamNames.join('、') : '未入组'}
       </div>
-      <div className={styles.empMenuRole}>{emp.role ?? '（无角色描述）'}</div>
+      {/* 职责副标题：超长省略号截断，悬浮 title 显示全文（与首行团队名同款原生 tooltip） */}
+      <div className={styles.empMenuRole} title={emp.role ?? '（无角色描述）'}>
+        {emp.role ?? '（无角色描述）'}
+      </div>
       <div className={styles.empMenuDivider} />
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('msg')}>
         新窗口中分配任务

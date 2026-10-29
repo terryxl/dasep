@@ -9,7 +9,23 @@ import { useEffect, useState } from 'react'
 import type { EmployeeDetail } from '@dasep-ai/common'
 import type { TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
+import { employeeAvatarOf } from './market/employeeAvatars'
 import styles from './employees.module.scss'
+
+/** 任务行负责人头像：与侧栏员工行 / 聊天窗口头部**同一口径**（自选 avatar → 模板映射 → 默认人形）。 */
+function TaskOwnerAvatar({ employee }: { employee: EmployeeDetail | undefined }) {
+  const avatar = employeeAvatarOf(employee)
+  return (
+    <span
+      className={avatar.bg ? `${styles.taskAvatar} ${styles.taskAvatarSolid}` : styles.taskAvatar}
+      style={avatar.bg ? { background: avatar.bg } : undefined}
+      title={employee === undefined ? '未分配负责人' : employee.name}
+      aria-hidden="true"
+    >
+      {avatar.icon}
+    </span>
+  )
+}
 
 export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, statusFilter = 'active', refreshKey = 0 }: {
   teamId: string
@@ -179,6 +195,8 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, stat
       <ul className={styles.teamMembers}>
         {visibleTasks.map((t) => (
           <li key={t.id} className={styles.teamMember}>
+            {/* 负责人头像（任务 tab 也走员工头像，未分配显示默认人形） */}
+            <TaskOwnerAvatar employee={t.ownerId === null ? undefined : employees.find((e) => e.id === t.ownerId)} />
             <span className={styles.teamMemberName}>
               {t.title}
               <span

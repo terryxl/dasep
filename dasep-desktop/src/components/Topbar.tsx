@@ -88,24 +88,67 @@ function TopbarNav({ businessNav }: { businessNav: { id: string; caption: string
 }
 
 /**
- * 顶部右侧：任务中心（暂隐藏）。
+ * 任务中心入口（★ 常驻订阅点，务必独立成组件）。
  *
  * 「任务中心」2026-10-15 加在待审批胶囊左侧：图标青色描边，徽标数字是正在执行的
  *   任务数（running + stopping）；点击弹 TaskCenterPopover。
- * 计数直接取 store/taskCenterStore（侧栏卡片已在订阅、共用同一个 3s 轮询）。
+ *
+ * ★ **为什么拆成独立子组件、且只在 SHOW_TASK_CENTER 为真时渲染**：`useTaskCenter()`
+ *   一调用就订阅 `taskCenterStore`，而该 store 的 3s 轮询是「有订阅者才开」
+ *   （taskCenterStore#syncPolling）。曾经这个 hook 写在 TopbarStatus 顶层、**与
+ *   SHOW_TASK_CENTER 无关地永远调用**，于是「入口隐藏了、轮询却永不停」——
+ *   `dasep-task/list` / `approval/pending` / `approval/ticket-list` 三个请求 3s 一拍。
+ *   把订阅收敛到本子组件、由 SHOW_TASK_CENTER 决定它是否挂载：隐藏即卸载 ⇒ 无订阅者
+ *   ⇒ 轮询自动停。逻辑与组件全部保留，后续将 SHOW_TASK_CENTER 置 true 即恢复入口。
  *
  * ★ 2026-10-27：按需求移除「待审批」红胶囊与「设置」齿轮（设置入口统一到顶栏左侧
  *   菜单 MENU_ITEMS）；「任务中心」暂不显示（SHOW_TASK_CENTER=false），逻辑与组件保留。
  */
+function TaskCenterEntry({ onOpenChat }: { onOpenChat: (sessionId: string) => void }) {
+  const [taskOpen, setTaskOpen] = useState(false);
+  const taskBtnRef = useRef<HTMLButtonElement>(null);
+  const snap = useTaskCenter();
+
+  /** 正在执行的任务数：running（在跑）+ stopping（已请求停止、尚未落终态）。 */
+  const runningCount = useMemo(
+    () => snap.jobs.filter((j) => j.status === "running" || j.status === "stopping").length,
+    [snap.jobs],
+  );
+  const taskTip = runningCount > 0 ? `任务中心 · 正在执行 ${runningCount}` : "任务中心";
+
+  return (
+    <>
+      <button
+        ref={taskBtnRef}
+        type="button"
+        className={runningCount > 0 ? `${shell.iconBtn} ${shell.tc} ${shell.busy}` : `${shell.iconBtn} ${shell.tc}`}
+        aria-label={taskTip}
+        title={taskTip}
+        aria-haspopup="dialog"
+        aria-expanded={taskOpen}
+        onClick={() => setTaskOpen((v) => !v)}
+      >
+        {ICONS["filecheck"]}
+        {runningCount > 0 ? <span className={shell.dot}>{runningCount}</span> : null}
+      </button>
+      {taskOpen ? (
+        <Suspense fallback={null}>
+          <TaskCenterPopover
+            anchorRef={taskBtnRef}
+            onClose={() => setTaskOpen(false)}
+            onOpenChat={onOpenChat}
+          />
+        </Suspense>
+      ) : null}
+    </>
+  );
+}
+
 function TopbarStatus({
   onOpenChat,
 }: {
   onOpenChat: (sessionId: string) => void;
 }) {
-  const [taskOpen, setTaskOpen] = useState(false);
-  const taskBtnRef = useRef<HTMLButtonElement>(null);
-  const snap = useTaskCenter();
-
   /** 本组件入口自声明的 name（供 dasep.modules.yml 的 builtin.excludes 配置引用）。 */
   const ENTRY_TASK_CENTER = "top-task-center";
 
@@ -121,39 +164,12 @@ function TopbarStatus({
     };
   }, []);
 
-  /** 正在执行的任务数：running（在跑）+ stopping（已请求停止、尚未落终态）。 */
-  const runningCount = useMemo(
-    () => snap.jobs.filter((j) => j.status === "running" || j.status === "stopping").length,
-    [snap.jobs],
-  );
-  const taskTip = runningCount > 0 ? `任务中心 · 正在执行 ${runningCount}` : "任务中心";
-
   return (
     <div className={shell.tbRight} data-tauri-drag-region>
-      {/* 任务中心：暂隐藏（保留全部逻辑与组件，后续将 SHOW_TASK_CENTER 置 true 即恢复入口）。 */}
+      {/* 任务中心：SHOW_TASK_CENTER=false 时不渲染 TaskCenterEntry ⇒ 不订阅 store ⇒ 轮询停。
+          逻辑与组件保留，后续将 SHOW_TASK_CENTER 置 true 即恢复入口。 */}
       {SHOW_TASK_CENTER && !excludes.includes(ENTRY_TASK_CENTER) ? (
-        <button
-          ref={taskBtnRef}
-          type="button"
-          className={runningCount > 0 ? `${shell.iconBtn} ${shell.tc} ${shell.busy}` : `${shell.iconBtn} ${shell.tc}`}
-          aria-label={taskTip}
-          title={taskTip}
-          aria-haspopup="dialog"
-          aria-expanded={taskOpen}
-          onClick={() => setTaskOpen((v) => !v)}
-        >
-          {ICONS["filecheck"]}
-          {runningCount > 0 ? <span className={shell.dot}>{runningCount}</span> : null}
-        </button>
-      ) : null}
-      {SHOW_TASK_CENTER && taskOpen ? (
-        <Suspense fallback={null}>
-          <TaskCenterPopover
-            anchorRef={taskBtnRef}
-            onClose={() => setTaskOpen(false)}
-            onOpenChat={onOpenChat}
-          />
-        </Suspense>
+        <TaskCenterEntry onOpenChat={onOpenChat} />
       ) : null}
       {/* 无边框壳的窗口控制（浏览器 dev 下不渲染）。 */}
       <WindowControls />

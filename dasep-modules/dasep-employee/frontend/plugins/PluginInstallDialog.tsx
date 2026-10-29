@@ -11,7 +11,7 @@
  */
 import {  useState } from "react";
 import { Overlay, ICONS, toast } from "@dasep-ai/component";
-import { createDshRpc, extractPluginSpec, PluginChangeResult, PluginSpecInspection } from "@dasep-ai/common";
+import { createDshRpc, extractPluginSpec, type PluginChangeResult, type PluginSpecInspection } from "@dasep-ai/common";
 
 import { PLUGIN_METHODS, requestMarketRefresh } from "./plugin.rpc";
 import styles from "../market/market.module.scss";

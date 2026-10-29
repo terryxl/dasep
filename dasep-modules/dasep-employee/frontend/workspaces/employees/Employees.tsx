@@ -354,8 +354,15 @@ export default function Employees() {
             editEmp={wizardEdit}
             rpc={rpc}
             onSaved={(emp, tryChat) => {
-              setPage(null)
-              void reload()
+              // 编辑（「设置」入口）：留在当前页，只把编辑目标换成最新落库快照（头部名字/头像跟着更新）
+              // + 刷新左栏数据；新建：回列表页，便于确认新员工已就位。
+              if (wizardEdit !== null) {
+                setWizardEdit(emp)
+                void reload()
+              } else {
+                setPage(null)
+                void reload()
+              }
               // 试聊：立即打开该员工单聊（chatOpen 幂等新建会话 → 装配 persona/能力）
               if (tryChat) openChatPanel(emp.id)
             }}

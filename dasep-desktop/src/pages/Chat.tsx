@@ -185,7 +185,9 @@ export default function Chat({
   const activeSessionId = session.sessionId;
   useEffect(() => {
     if (sessionWorking || !activeSessionId) return;
-    const t = window.setTimeout(() => void refreshSessionList(), 500);
+    // ★ 只刷核心 `session/list`：这次补刷只为拿到刚结束回合的 updatedAt/running，
+    //   元数据与墓碑 500ms 内不会变（且 sessionListStore 有 AUX_TTL_MS 兜底）。
+    const t = window.setTimeout(() => void refreshSessionList({ aux: false }), 500);
     return () => window.clearTimeout(t);
   }, [sessionWorking, activeSessionId]);
   // 通知上层 App会话新建/分支/切换后activeId变更
@@ -660,7 +662,7 @@ export default function Chat({
                     </button>
                   </div>
                 ) : null}
-                <PermissionAskBar rpc={rpc} sessionId={session.sessionId} />
+                <PermissionAskBar rpc={rpc} sessionId={session.sessionId} working={session.working} />
               </>
             }
             onOpenSettings={onOpenSettings}
@@ -723,7 +725,7 @@ export default function Chat({
       {/* 权限申请栏，多选消息时置顶渲染
           多选模式 store 状态A，最多3条批量操作
           多选状态下替换底部输入区域 */}
-      {selection.active && <PermissionAskBar rpc={rpc} sessionId={session.sessionId} />}
+      {selection.active && <PermissionAskBar rpc={rpc} sessionId={session.sessionId} working={session.working} />}
       {selection.active && (
         <MessageSelectionBar
           count={selection.count}

@@ -14,10 +14,11 @@
  *   「保存」固定在标题行右侧（.headAction），与「创建团队」页共用同一枚按钮样式。
  */
 import { useState } from 'react'
-import { MultiSelectDropdown, useSlashSkills } from '@dasep-ai/component'
+import { MultiSelectDropdown, toast, useSlashSkills } from '@dasep-ai/component'
 import type { EmployeeDetail } from '@dasep-ai/common'
 import type { EmployeeRpc } from './shared'
 import { useModelOptions } from './shared'
+import { AVATAR_CHOICES, avatarById } from './market/employeeAvatars'
 import styles from './employees.module.scss'
 
 /**
@@ -95,6 +96,8 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   const [wMemory, setWMemory] = useState(editEmp?.memoryScope ?? '')
   const [wContext, setWContext] = useState(editEmp?.contextMode ?? 'fresh')
   const [wStatus, setWStatus] = useState<'active' | 'disabled'>(editEmp?.status ?? 'active')
+  // 头像 id（头像目录键；编辑预填，历史数据 null → 默认 a01 蓝人形，保存即固化）。
+  const [wAvatar, setWAvatar] = useState(editEmp?.avatar ?? 'a01')
 
   // S18b 模型选项：弹窗挂载时才直读 DSH 模型目录（失败降级为空 → 仅显示默认）。
   const modelOptions = useModelOptions()
@@ -123,7 +126,10 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
         status: wStatus,
         skills: wSkills,
         capabilityAllowlist: wCaps,
+        avatar: wAvatar,
       })
+      // 通用提示层（窗口顶部居中浮层，5s 自动关闭）：保存即反馈，编辑态由父级留在当前页
+      toast(editEmp === null ? `已创建「${emp.name}」` : '已保存', { kind: 'success' })
       onSaved(emp, tryChat)
     } catch (err) {
       setWizardError(err instanceof Error ? err.message : String(err))
@@ -132,11 +138,20 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
     }
   }
 
+  // 当前选中头像（头部实时预览 + 网格选中态共用；目录未命中 → a01 默认蓝人形）。
+  const pickedAvatar = avatarById(wAvatar) ?? AVATAR_CHOICES[0]!
+
   // 页面载体（非弹窗）：右侧区域常驻，头部 = 头像 + 标题 + 右侧「保存」，关闭走左栏切换。
   return (
     <aside className={[styles.chatPanel, styles.pagePanel].join(' ')} aria-label={editEmp === null ? '新建数字员工' : '编辑数字员工'}>
       <div className={styles.chatHead}>
-        <span className={styles.chatAvatar} aria-hidden="true">🧑</span>
+        <span
+          className={styles.chatAvatar}
+          style={{ background: pickedAvatar.bg, color: 'var(--on-accent)' }}
+          aria-hidden="true"
+        >
+          {pickedAvatar.icon}
+        </span>
         <span className={styles.chatTitle}>
           {editEmp === null ? '新建数字员工' : `编辑 · ${editEmp.name}`}
         </span>
@@ -151,6 +166,26 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
       </div>
       {/* 表单主体：可滚动（单页全量字段，页面高度不足时不裁掉底部内容） */}
       <div className={styles.pageForm}>
+        {/* 头像（参考市场卡片风格：圆角方块 + 渐变底 + 白图标；网格点选即换） */}
+        <div className={styles.dialogLabel}>
+          头像（点选更换；列表、聊天窗口与市场卡片同步显示）
+          <div className={styles.avatarGrid} role="radiogroup" aria-label="选择头像">
+            {AVATAR_CHOICES.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                role="radio"
+                aria-checked={wAvatar === a.id}
+                title={a.id}
+                className={wAvatar === a.id ? `${styles.avatarCell} ${styles.avatarCellActive}` : styles.avatarCell}
+                style={{ background: a.bg }}
+                onClick={() => setWAvatar(a.id)}
+              >
+                {a.icon}
+              </button>
+            ))}
+          </div>
+        </div>
         <label className={styles.dialogLabel}>
           名称（必填；团队/员工共用命名空间，删除后不复用）
           <input className={styles.dialogInput} value={wName} placeholder="如：线下推广专员" onChange={(e) => setWName(e.target.value)} />

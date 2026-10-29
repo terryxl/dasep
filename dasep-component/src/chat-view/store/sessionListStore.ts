@@ -149,32 +149,49 @@ export function getSessionListSnapshot(): SessionListState {
   return state;
 }
 
-async function fetchAll(): Promise<void> {
+/**
+ * 拉取会话列表 +（可选）元数据/墓碑。
+ *
+ * ★ **拆分 aux（sessionMeta/list + listDeleted）**：这两份数据几乎不随会话运行而变化，
+ *   原先却每次 `fetchAll` 都跟着 `session/list` 一起拉 —— 于是「后台会话跑着时 3s 一轮、
+ *   每轮 3 个请求」。拆分后：
+ *   - 高频路径（sessionActivityStore 的 3s 轮询，只为刷新 running 状态）走 `includeAux=false`，
+ *     只拉 `session/list`；元数据/墓碑交给 `AUX_TTL_MS` 兜底（默认 30s 至多再拉一次）。
+ *   - 事件驱动路径（挂载 / 焦点 / 删除 / 改名 / 还原）走默认 `includeAux=true`，全量刷新。
+ *   - 即便高频路径跳过了 aux，只要距上次 aux 超过 TTL 也会补拉，保证不会长期陈旧。
+ */
+const AUX_TTL_MS = 30 * 1000;
+let lastAuxAt = 0;
+
+async function fetchAll(includeAux: boolean): Promise<void> {
   const rpc = createRpcClient();
+  const now = Date.now();
+  // aux 段：元数据 + 全局墓碑。仅在显式要求或距上次超过 TTL 时才拉，避免高频轮询陪跑。
+  if (includeAux || now - lastAuxAt > AUX_TTL_MS) {
+    const [metaRows, deletedIds] = await Promise.all([
+      rpc.listSessionMeta().catch(() => [] as SessionMetaRow[]),
+      // host 侧全局墓碑（落盘，跨 origin 共享）。取不到（接口缺失 / 请求失败）返回 null ⇒
+      // **不清空**内存里那份、也不参与本轮 prune，避免「一次网络抖动 = 僵尸全回来」。
+      rpc.listDeletedSessions().then(
+        (v) => v,
+        () => null,
+      ),
+    ]);
+    if (deletedIds !== null) {
+      serverTombstones.clear();
+      for (const id of deletedIds) serverTombstones.add(id);
+    }
+    state = { ...state, metaRows };
+    lastAuxAt = now;
+    emit();
+  }
   // 会话拉取失败（catch → null）时**不**做墓碑过滤/清理：空结果 ≠ 服务端真没有，
   // 误清墓碑会让僵尸在下次成功拉取时重新冒出来。
-  const [sessionsResult, metaRows, deletedIds] = await Promise.all([
-    rpc.listSessions().then(
-      (v) => v,
-      () => null,
-    ),
-    rpc.listSessionMeta().catch(() => [] as SessionMetaRow[]),
-    // host 侧全局墓碑（落盘，跨 origin 共享）。取不到（接口缺失 / 请求失败）返回 null ⇒
-    // **不清空**内存里那份、也不参与本轮 prune，避免「一次网络抖动 = 僵尸全回来」。
-    rpc.listDeletedSessions().then(
-      (v) => v,
-      () => null,
-    ),
-  ]);
-  if (deletedIds !== null) {
-    serverTombstones.clear();
-    for (const id of deletedIds) serverTombstones.add(id);
-  }
-  if (sessionsResult === null) {
-    state = { ...state, metaRows };
-    emit();
-    return;
-  }
+  const sessionsResult = await rpc.listSessions().then(
+    (v) => v,
+    () => null,
+  );
+  if (sessionsResult === null) return;
   // 墓碑过滤：真删除过的会话，即便 DSH 在重启前仍把僵尸记录返回来，也不进任何界面。
   // 两份墓碑（localStorage + host 全局）取并集 —— 侧栏与工作空间搜索浮层都吃这一份结果。
   const noTombstone = deletedTombstones.size === 0 && serverTombstones.size === 0;
@@ -183,7 +200,7 @@ async function fetchAll(): Promise<void> {
   // `visible` 里 ⇒ 会被误判「已过期」当场清掉，墓碑等于没记（下一次 refresh 就复活）。
   // 「过期」的判据是「服务端不再返回」，不是「界面不显示」。
   pruneTombstones(sessionsResult);
-  state = { ...state, sessions: visible, metaRows };
+  state = { ...state, sessions: visible };
   emit();
 }
 
@@ -219,10 +236,18 @@ function startWorkspaceFollow(): void {
   }
 }
 
-/** 重新拉取会话列表与元数据（并发去重：同时多处调用只发一次请求）。 */
-export function refreshSessionList(): Promise<void> {
+/**
+ * 重新拉取会话列表与元数据（并发去重：同时多处调用只发一次请求）。
+ *
+ * @param opts.aux 是否一并拉取元数据/墓碑。高频轮询（只为刷新 running 状态）传 `false`
+ *   以省请求；省略 = `true`（全量，用于挂载 / 焦点 / 删除 / 改名 / 还原等事件）。
+ *   即便传 `false`，距上次 aux 超过 `AUX_TTL_MS` 时 `fetchAll` 内部也会兜底补拉，
+ *   不会长期陈旧。
+ */
+export function refreshSessionList(opts?: { aux?: boolean }): Promise<void> {
+  const includeAux = opts?.aux ?? true;
   if (!inflight) {
-    inflight = fetchAll().finally(() => {
+    inflight = fetchAll(includeAux).finally(() => {
       inflight = null;
     });
   }

@@ -322,6 +322,8 @@ export function useEmployeeRpc() {
         status?: 'active' | 'disabled'
         skills?: string[]
         capabilityAllowlist?: string[]
+        /** 头像 id（前端头像目录键；null=清除回默认头像） */
+        avatar?: string | null
       }) => rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeUpsert, { args: input }),
       employeeRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.employeeRemove, { args: { id } }),
       teamUpsert: (input: { id?: string; name: string; leadEmployeeId?: string | null; quota?: Record<string, number> }) =>
