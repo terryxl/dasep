@@ -3,7 +3,14 @@
 
 .wrap {
   display: flex;
-  height: 100%;
+  // 模块根挂在壳 Layout 的 .main（纵向 flex：Topbar + 页面区）里。
+  // ❌ 不能用 height:100%：那是按 .main 整体高度取值，叠加在 Topbar 之下；消息少时
+  //    wrap 尚能靠 flex 收缩藏住溢出，历史消息一多 min-height(auto) 被内容撑起，
+  //    整块（含输入框）就被推出视口底部。与壳 Chat 页（shell.page）同口径：
+  //    flex:1 只占 Topbar 之外的剩余高度 + min-height:0 允许收缩，把高度约束
+  //    传导给 .chatPanel → .chatHistoryWrap → ChatHistory 内部滚动。
+  flex: 1 1 0;
+  min-height: 0;
   box-sizing: border-box;
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
   background: var(--bg);

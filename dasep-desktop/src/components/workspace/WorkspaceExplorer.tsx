@@ -18,7 +18,7 @@ import {  getDefaultLogger } from "@dasep-ai/common"
 import SessionRow, { type SessionRowItem } from "../SessionRow";
 // 归组口径与侧栏共享（hooks/useSidebarSessions.ts）：canonical 比较 + meta 工作空间标签优先，
 // 避免两处各写一份慢慢漂移（浮层曾只按 cwd 严格分组，cwd 匹配不上注册表的会话全掉「未分配」）。
-import { canonicalPath, sessionGroupPath } from "../../hooks/useSidebarSessions.ts";
+import { canonicalPath, sessionGroupPath, fetchEmployeeSessionIds } from "../../hooks/useSidebarSessions.ts";
 import styles from "../../styles/workspace-explorer.module.scss";
 import { sessionDisplayTitle } from "@dasep-ai/component/src/chat-view/store/sessionTitle.ts";
 import { resolveSessionRowState, useSessionActivity } from "../../store/sessionActivityStore";
@@ -100,6 +100,17 @@ export default function WorkspaceExplorer({
   // 工作空间搜索浮层显示全部会话（含已归档）；侧栏才过滤归档。
   const { sessions: rawSessions, metaRows, archivedIds } = useSessionList();
   const archivedSet = useMemo(() => new Set(archivedIds), [archivedIds]);
+  // 数字员工会话隔离：拉 dasep.db 的「员工↔DSH会话」sessionId 集合，剔除浮层里的员工会话，
+  // 与首页左侧「新建任务」列表保持同一套可见性（员工会话归属数字员工模块，不在此展示）。
+  const [employeeSessionIds, setEmployeeSessionIds] = useState<ReadonlySet<string>>(new Set());
+  const rawSessionIdKey = useMemo(() => rawSessions.map((s) => s.sessionId).join(" "), [rawSessions]);
+  useEffect(() => {
+    let alive = true;
+    void fetchEmployeeSessionIds()
+      .then((ids) => { if (alive) setEmployeeSessionIds(ids); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [rawSessionIdKey]);
   // 会话活动状态（谁在跑 / 谁跑完没看）：revision 变化时重算每行的状态位。
   const activity = useSessionActivity();
   const metaBy = useMemo(() => new Map(metaRows.map((m) => [m.session_id, m])), [metaRows]);
@@ -107,19 +118,21 @@ export default function WorkspaceExplorer({
     () => {
       // activity.revision 只是「重算触发器」：已读水位 / 当前会话变化时重算每行状态位。
       void activity.revision;
-      return rawSessions.map((s) => ({
-        id: s.sessionId,
-        cwd: s.cwd ?? "",
-        title: sessionDisplayTitle(s.sessionId, {
-          userTitle: metaBy.get(s.sessionId)?.user_title,
-          blank: s.blank,
-        }),
-        time: relativeTime(s.updatedAt),
-        updatedAt: s.updatedAt,
-        state: resolveSessionRowState(s.sessionId, s.updatedAt, s.running),
-      }));
+      return rawSessions
+        .filter((s) => !employeeSessionIds.has(s.sessionId))
+        .map((s) => ({
+          id: s.sessionId,
+          cwd: s.cwd ?? "",
+          title: sessionDisplayTitle(s.sessionId, {
+            userTitle: metaBy.get(s.sessionId)?.user_title,
+            blank: s.blank,
+          }),
+          time: relativeTime(s.updatedAt),
+          updatedAt: s.updatedAt,
+          state: resolveSessionRowState(s.sessionId, s.updatedAt, s.running),
+        }));
     },
-    [rawSessions, metaBy, activity.revision],
+    [rawSessions, metaBy, activity.revision, employeeSessionIds],
   );
   const pinned = useMemo(() => metaRows.filter((m) => m.pinned === 1).map((m) => m.session_id), [metaRows]);
 
