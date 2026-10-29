@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS dasep_team (
     quota            TEXT    NOT NULL DEFAULT '{}',              -- JSON
     sandbox_mode     TEXT,                                       -- 团队默认档（只收窄）
     credential_scope TEXT,
+    workspace_path   TEXT,                                       -- 2026-10-29：团队工作空间（任务会话 cwd / 沙箱边界）
     created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     PRIMARY KEY (id)
@@ -540,6 +541,12 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         await db.exec(
             'CREATE UNIQUE INDEX IF NOT EXISTS uq_dasep_task_source ON dasep_task (team_id, source_key) WHERE source_key IS NOT NULL',
         )
+    }
+    // 2026-10-29：团队工作空间列（任务会话 cwd / 沙箱可写边界）——历史库幂等补列。
+    const teamCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_team)')
+    if (teamCols.length > 0 && !teamCols.some((c) => c.name === 'workspace_path')) {
+        await db.exec('ALTER TABLE dasep_team ADD COLUMN workspace_path TEXT')
+        changed = true
     }
     // S26f：历史库补列（lead_intent.source chat/dm）——已有表缺列时幂等 ALTER。
     const leadIntentTables = await db.query<{ name: string }>(

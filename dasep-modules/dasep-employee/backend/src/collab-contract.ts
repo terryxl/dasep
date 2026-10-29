@@ -164,14 +164,25 @@ export interface TeamFormArgs {
     goal: string
     teamName?: string
     maxMembers?: number
+    /**
+     * 团队工作空间（2026-10-29）：绝对路径。建团队时一并落库 → 成员的任务会话以它为 cwd
+     * （DSH 沙箱可写边界）。不传 = 不配置（会话回落默认 cwd，行为同旧版）。
+     */
+    workspacePath?: string
 }
 
-/** team_form 参数校验（goal 非空；maxMembers 1..32；队名 ≤40 字）。 */
+/** team_form 参数校验（goal 非空；maxMembers 1..32；队名 ≤40 字；工作空间须绝对路径）。 */
 export function checkTeamFormArgs(args: Record<string, unknown>): CollabCheck<TeamFormArgs> {
     const goal = requireNonEmpty(args.goal, 'goal', '用一句话说清这个团队要完成什么目标（用于选人匹配，越具体越准）。')
     if (!goal.ok) return goal
     const teamNameRaw = typeof args.teamName === 'string' ? args.teamName.trim() : ''
     if (teamNameRaw.length > 40) return { ok: false, error: '团队名过长（>40 字），请精简。' }
+    // 工作空间：只收绝对路径（相对路径会随进程 cwd 漂移，等于没配）；超长按非法处理。
+    const wsRaw = typeof args.workspacePath === 'string' ? args.workspacePath.trim() : ''
+    if (wsRaw.length > 512) return { ok: false, error: '参数 workspacePath 过长（>512 字）。' }
+    if (wsRaw !== '' && !isAbsolutePath(wsRaw)) {
+        return { ok: false, error: '参数 workspacePath 必须是绝对路径（如 D:\\\\work\\\\team-a 或 /home/me/team-a）。' }
+    }
     const maxRaw = args.maxMembers
     let maxMembers: number | undefined
     if (maxRaw !== undefined && maxRaw !== null && maxRaw !== '') {
@@ -179,7 +190,20 @@ export function checkTeamFormArgs(args: Record<string, unknown>): CollabCheck<Te
         if (!Number.isInteger(n) || n < 1 || n > 32) return { ok: false, error: '参数 maxMembers 必须为 1-32 的整数。' }
         maxMembers = n
     }
-    return { ok: true, value: { goal: goal.value, teamName: teamNameRaw === '' ? undefined : teamNameRaw, maxMembers } }
+    return {
+        ok: true,
+        value: { goal: goal.value, teamName: teamNameRaw === '' ? undefined : teamNameRaw, maxMembers, ...(wsRaw === '' ? {} : { workspacePath: wsRaw }) },
+    }
+}
+
+/**
+ * 绝对路径判定（跨平台，纯字符串——契约层零 Node 依赖）：
+ * Windows 盘符（`C:\` / `D:/`）或 UNC（`\\server\share`）；POSIX（`/`）。
+ */
+export function isAbsolutePath(p: string): boolean {
+    if (p.startsWith('/')) return true
+    if (/^[A-Za-z]:[\\/]/.test(p)) return true
+    return p.startsWith('\\\\')
 }
 
 /* ── Lead 专属工具入参（2026-10-29）────────────────────────────────────────────── */
@@ -293,6 +317,11 @@ export interface CollabInfo {
      * 契约层不认识 audit 形状。仅 selfIsLead=true 且非空时追加进协议段。
      */
     recentApprovalNotes?: readonly string[]
+    /**
+     * 团队工作空间（2026-10-29）：任务会话的 cwd，也是沙箱可写边界。
+     * 多团队且空间不同 / 未配置 → 不传（写进协议段会让模型以为有那么个目录）。
+     */
+    workspacePath?: string
 }
 
 /** 协作协议 section 标题（assemble sections 里的稳定标识）。 */
@@ -336,6 +365,14 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
         info.selfIsLead === true && info.recentApprovalNotes !== undefined && info.recentApprovalNotes.length > 0
             ? '【最近授权处理记录】这些请求**已经处理过**，不要再重复批准或拒绝：' + info.recentApprovalNotes.join('；')
             : ''
+    /**
+     * 工作空间（2026-10-29）：任务会话的 cwd = 沙箱可写边界。不写这句，员工会在
+     * 「DSH 进程目录 / 用户桌面 / 瞎猜的路径」之间乱放文件，而且越界写还会反复撞授权。
+     */
+    const workspaceNote =
+        typeof info.workspacePath === 'string' && info.workspacePath !== ''
+            ? `【团队工作空间】${info.workspacePath}（团队文件默认读写在这里；往这个目录之外写会触发授权询问）。`
+            : ''
     return {
         title: EMPLOYEE_COLLAB_SECTION_TITLE,
         text:
@@ -345,6 +382,7 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
             '②需要同事配合时用 teammate_message 点名沟通；' +
             '③要在团队里讨论、同步或提问时用 team_chat_say 在团队聊天室发言；' +
             '④不确定前文/别人已经说过什么时，先用 team_chat_read 看团队聊天室最近的讨论，再动手。' +
+            workspaceNote +
             leadRules +
             approvalNotes,
     }

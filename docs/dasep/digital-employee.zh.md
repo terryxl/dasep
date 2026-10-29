@@ -1324,3 +1324,85 @@ Lead 协议段新增第 ⑥ 条动作纪律（只写进 `selfIsLead=true` 的会
 - 全部员工相关回归 45/45（含 Lead 工具 / 审批代理 / 沙箱幂等 / skill-guard 17 例）+ 权限组 69/69。
 - `tsc`：employee backend / 模块前端 / desktop host 全绿；模块 `frontend/dist` 与
   `dasep-desktop/dist`（含 `dist/modules/dasep-employee/`）均已重建。
+
+## 15. 团队工作空间 + 授权结果回灌（2026-10-29，收尾 §13.8 的第 2、4 条）
+
+§12.3 / §13.8 里一直挂着的两条：**员工没有工作空间**（`dsh.create({})` → cwd = DSH 进程 cwd，
+所以「越界写」的判定基准本身就是错的）、**Lead 批完授权就失忆**。这一节把两条都收了。
+
+### 15.1 工作空间：`dasep_team.workspace_path`
+
+| 层 | 落点 |
+|---|---|
+| schema | `dasep_team.workspace_path TEXT`；`ensureDigitalEmployeeSchema` 对老库幂等 `ALTER`（`PRAGMA table_info` 缺列才补） |
+| 契约 | `Team.workspacePath: string \| null`、`TeamInput.workspacePath?`（合并语义：显式传覆盖，`''`/`null` 清除，未传保留） |
+| 存储 | `employee-store` 的 `RawTeamRow` / `toTeam` / `upsert` 三处映射；审计 `team/admin-upsert` 带上 `workspacePath` |
+| 会话 | `createWorkspaceResolver()`（`employee-session-service`，可单测）→ `openChatImpl` 里 `dsh.create({ cwd })` |
+| 入口 | ① 员工模块「新建团队」表单新增**工作空间**输入；② `employee/teamUpsert` 收 `workspacePath`；③ Lead `team_form` 收 `workspacePath` |
+| prompt | 协作段追加 `【团队工作空间】<path>（团队文件默认读写在这里；往这个目录之外写会触发授权询问）` |
+
+**为什么 cwd 就是权限边界**：DSH 的沙箱可写根 = 会话 cwd。员工以前落在 harness 目录里干活，
+「只在团队目录内写」这个策略实际上无从判定 —— 现在团队空间 = 任务会话 cwd，
+`workspace-write` 档的语义才真正成立。
+
+**解析口径**（`createWorkspaceResolver`）：
+
+- `task` 会话：按 `task.teamId` 取**任务所属团队**的空间（跨团队干活不串目录）；
+- `chat`/`test`/`team`：员工所属 + 担任 Lead 的团队里，**去重后恰好一个**已配置空间才用；
+  0 个 = 未配置、多个 = 含糊 → 一律 `undefined`（不猜，回落默认 cwd）；
+- 目录不存在 → `mkdirSync(recursive)` 建出来；非绝对路径 / 建不出来 → `undefined` + warn（fail-open，
+  建不出会话比落错目录更糟）。
+
+**已知边界**：
+
+1. **只影响新建会话**。已存在的员工会话（含任务会话）cwd 已定，改团队空间不会迁移它们 ——
+   要生效得让这些会话关闭/新建任务。文档不承诺「改配置即刻搬家」。
+2. 路径校验只在**入口**（`team_form` 契约 / `teamUpsert` RPC，用跨平台纯字符串判定
+   `isAbsolutePath`）；存储层不校验，因此脏值兜底在 resolver（回落默认 cwd）。
+3. 仍是**一员工一空间**。真正的「跨多工作空间」= 员工 × workspace 多会话（`sessionKey` 带空间后缀），
+   本轮没做 —— 见 §15.4。
+
+### 15.2 授权结果回灌 Lead
+
+`collabInfoFor`（host assembly）在员工担任 Lead 时，额外查 audit 表最近 5 条
+`approval/decide-tool` + `approval/respond`（按「我担任 Lead 的团队」过滤、按 askId 去重、
+时间倒序），渲染成人话行，经 `CollabInfo.recentApprovalNotes` 注入协作段：
+
+> 【最近授权处理记录】这些请求**已经处理过**，不要再重复批准或拒绝：14:05在「测试队」放行了 小明 的 write 操作（原因：任务目录内写）
+
+细节：
+
+- 只对 `selfIsLead === true` 生效（普通员工没那批工具，写了只会污染动作空间）；
+- 空数组 / 不传 → 不追加（常驻段不能有噪音）；
+- `decide-tool` 从 `detailJson.subjectEmployeeId` 取员工名，任务板 `respond` 只有 `sessionId` →
+  反查 `dasep_employee_session` 得员工名；脏 detail 行按默认值渲染，不丢整条；
+- 查库失败 → warn + 不带记录（fail-open，不能因为回灌把 persona 段打崩）。
+
+### 15.3 顺手修：Lead 在 persona 侧也拿不到协作段
+
+`dasep_team.upsert` **不把 Lead 写进 `members`**。`collabInfoFor` 此前只按「成员行」筛团队 ⇒
+**真实数据下 Lead 的 `teams` 是空数组 ⇒ 连 Lead 协议段都注入不上**（§14.4 修的是工具侧，这次是 prompt 侧）。
+现改为 `leadEmployeeId === employeeId || members 含我` 双条件。
+
+### 15.4 仍然没做
+
+1. **跨工作空间会话**：现在「一个员工 × 一个团队空间」。要支持「同一员工同时干 A、B 两个团队、
+   各在各的目录」，需要一个员工挂多条 `chatKind='task'` 之外的会话（`sessionKey = taskId@workspaceKey`），
+   以及 Lead 的「临时授权某员工用某空间」—— 属新机制，不在本轮。
+2. **已有会话不迁移**（见 15.1 边界 1）。若要做「改空间即刻生效」，得提供「重开任务会话」的入口。
+3. **没有「工作空间」的权限收窄**：`workspace_path` 只决定 cwd；谁能改它只受团队管理 RPC 管控
+   （真人），Lead 只能在建团队时设一次 —— 这条是有意的（改空间 = 改可写边界，不该让模型随手改）。
+4. **配额 / 磁盘占用不统计**：工作空间写满没有预警。
+
+### 15.5 验证
+
+- `tsc`：`dasep-common` / `dasep-storage` / `dasep-core` / `dasep-employee`(backend) /
+  员工模块前端 / `dasep-desktop` 前端 + `tsconfig.host.json` 全部 EXIT=0。
+- 新回归 `tests/employee-workspace.test.ts`（8 例）：落库 + 合并语义（不传保留 / `''`+`null` 清除）/
+  老库幂等补列（先建全库再 `DROP COLUMN` 模拟旧库）/ 任务会话按任务团队取空间并自动建目录 /
+  chat 单空间才取、多空间一律 undefined / Lead 不在成员行也能取到 / 相对路径忽略 /
+  `team_form` 绝对路径四写法（盘符、正斜杠、UNC、POSIX）与相对路径拒绝 / 协作段工作空间文案。
+- 全部员工相关回归 **54/54**（含 `employee-lead-tools-and-approval` 9 例、`employee-approval-proxy` 5、
+  `employee-interrupt` 7、`employee-sandbox-and-idempotency` 8、`skill-guard-dsh` 17）+ 权限组 **69/69**。
+- 前端产物：员工模块 `frontend/dist` 与 `dasep-desktop/dist`（含 `dist/modules/dasep-employee/`
+  的 `TeamCreatePanel-*.js`）均已重建。

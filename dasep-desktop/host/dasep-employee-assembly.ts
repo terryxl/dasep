@@ -172,11 +172,15 @@ const COLLAB_TOOL_SET: ReadonlySet<string> = new Set<string>([...EMPLOYEE_COLLAB
  * 预渲染成文本行随 CollabInfo.recentApprovalNotes 注入协议段 —— 否则 Lead 批/拒完
  * 下一轮 prompt 没有记忆，容易重复问/重复批同一件事。查库失败按无记录处理（fail-open）。
  */
-async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; teammates: { name: string; kind: 'employee' | 'human'; isLead: boolean }[]; recentApprovalNotes?: string[] } | undefined> {
+async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; teammates: { name: string; kind: 'employee' | 'human'; isLead: boolean }[]; recentApprovalNotes?: string[]; workspacePath?: string } | undefined> {
   if (!(await ensureStores()) || teamStore === undefined || employeeStore === undefined) return undefined
   try {
     const allTeams = await teamStore.list()
-    const teams = allTeams.filter((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId))
+    // ⚠️ `dasep_team.upsert` **不把 Lead 写进 members**（两处独立字段）——只按成员行筛的话，
+    // 「只在成员行里有」的 Lead 会拿到空的协作面 ⇒ 连 Lead 协议段都注入不上（2026-10-29 修）。
+    const teams = allTeams.filter(
+      (t) => t.leadEmployeeId === employeeId || t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId),
+    )
     if (teams.length === 0) return { teams: [], teammates: [] }
     const teammates: { name: string; kind: 'employee' | 'human'; isLead: boolean }[] = []
     for (const team of teams) {
@@ -253,7 +257,15 @@ async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; tea
         log().warn('授权回灌查询失败（协议段不带最近处理记录）', { ...WHERE, fields: { employeeId, error: String(err) } })
       }
     }
-    return { teams: teams.map((t) => t.name), teammates, recentApprovalNotes }
+    // 工作空间（2026-10-29）：只有「我参与/我带的团队去重后恰好一个」已配置空间才写进协议段 ——
+    // 多个不同空间时写哪个都是错的（员工会往错目录放文件），宁可不说。
+    const wsSet = new Set<string>()
+    for (const t of allTeams) {
+      const mine = t.leadEmployeeId === employeeId || t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId)
+      if (mine && typeof t.workspacePath === 'string' && t.workspacePath !== '') wsSet.add(t.workspacePath)
+    }
+    const workspacePath = wsSet.size === 1 ? [...wsSet][0] : undefined
+    return { teams: teams.map((t) => t.name), teammates, recentApprovalNotes, ...(workspacePath === undefined ? {} : { workspacePath }) }
   } catch (err) {
     log().warn('协作面查询失败（persona 段不带协作协议）', { ...WHERE, fields: { employeeId, error: String(err) } })
     return undefined

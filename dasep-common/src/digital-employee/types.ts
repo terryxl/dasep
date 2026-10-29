@@ -86,6 +86,12 @@ export interface Team {
     quota: Record<string, unknown>
     sandboxMode: string | null
     credentialScope: string | null
+    /**
+     * 团队工作空间（2026-10-29）：绝对路径。员工在该团队的**任务会话**以它为 cwd 建立，
+     * DSH 沙箱可写边界 = 会话 cwd ⇒ 这就是「团队文件都落在哪、员工能写哪」的答案。
+     * null = 未配置（会话回落 DSH 进程 cwd，行为同旧版）。
+     */
+    workspacePath: string | null
     createdAt: number
     updatedAt: number
 }
@@ -123,6 +129,8 @@ export interface TeamInput {
     quota?: Record<string, unknown>
     sandboxMode?: string | null
     credentialScope?: string | null
+    /** 团队工作空间绝对路径（合并更新：显式传覆盖，含 ''/null = 清除；未传保留旧值） */
+    workspacePath?: string | null
     members?: TeamMemberInput[]
 }
 

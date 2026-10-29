@@ -15,12 +15,13 @@
  */
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import {
   type EmployeeChatKind,
   type EmployeeDetail,
   type EmployeeSession,
   type IEmployeeSessionStore,
+  type ITaskBoardStore,
   type ITeamStore,
   type DshPromptContentPart,
   type DshPromptRequest,
@@ -220,12 +221,70 @@ export interface EmployeeSessionService {
     ): Promise<{ accepted: true; employeeId: string; sessionId: string }>
 }
 
+/** 工作空间解析依赖（index.ts 装配时注入真实 store；测试可注入假 store）。 */
+export interface WorkspaceResolverDeps {
+    teams: Pick<ITeamStore, 'list' | 'get'>
+    /** 任务会话按 `task.teamId` 取团队空间；未装配 → 任务会话不解析空间。 */
+    taskBoard?: Pick<ITaskBoardStore, 'get'>
+}
+
+/**
+ * 会话工作空间解析（2026-10-29）：
+ * `(employeeId, chatKind, sessionKey) → cwd | undefined`。
+ *
+ * 为什么需要：员工会话一直是 `dsh.create({})`，cwd 回落 **DSH 进程 cwd**（dev 下是
+ * vendor/deepseek-harness）—— 沙箱可写边界就是会话 cwd，于是「团队文件写哪」没有答案，
+ * 「越界写」的判定基准本身是错的。
+ *
+ * 口径：
+ * - `task`：按任务的 `teamId` 取该团队工作空间（任务属于哪个团队，就在哪个团队的目录里干）；
+ * - 其它（chat/test/team）：员工所属/担任 Lead 的团队里，**去重后恰好一个**已配置空间才用；
+ *   0 个 = 没配，多个 = 跨团队含糊 —— 一律 undefined（不猜，回落默认 cwd）。
+ * - 目录不存在 → `mkdirSync(recursive)` 建出来；建不出/非绝对路径 → undefined（fail-open）。
+ */
+export function createWorkspaceResolver(
+    deps: WorkspaceResolverDeps,
+): (employeeId: string, chatKind: EmployeeChatKind, sessionKey: string) => Promise<string | undefined> {
+    return async (employeeId, chatKind, sessionKey) => {
+        try {
+            let teamIds: string[]
+            if (chatKind === 'task' && sessionKey !== '') {
+                const task = deps.taskBoard === undefined ? undefined : await deps.taskBoard.get(sessionKey)
+                if (task === undefined) return undefined
+                teamIds = [task.teamId]
+            } else {
+                const all = await deps.teams.list()
+                // Lead 不一定在 members 行里（upsert 不自动写入）—— 两处都要算。
+                teamIds = all
+                    .filter((t) => t.leadEmployeeId === employeeId || t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId))
+                    .map((t) => t.id)
+            }
+            const paths = new Set<string>()
+            for (const id of teamIds) {
+                const team = await deps.teams.get(id)
+                const p = team?.workspacePath
+                if (typeof p === 'string' && p.trim() !== '') paths.add(p.trim())
+            }
+            if (paths.size !== 1) return undefined
+            const dir = [...paths][0]!
+            if (!isAbsolute(dir)) {
+                log().warn('团队工作空间不是绝对路径，忽略（会话回落默认 cwd）', { employeeId, workspace: dir })
+                return undefined
+            }
+            mkdirSync(dir, { recursive: true })
+            return dir
+        } catch (err) {
+            log().warn('工作空间解析失败（会话回落默认 cwd）', { employeeId, chatKind, sessionKey, error: String(err) })
+            return undefined
+        }
+    }
+}
+
 export function createEmployeeSessionService(deps: {
     employees: {
         get(id: string): Promise<EmployeeDetail | undefined>
     }
-    sessions: IEmployeeSessionStore
-    /**
+    sessions: IEmployeeSessionStore    /**
      * DSH sessionController 窄服务取用器（惰性）。
      * DSH 服务可能「晚到」（装配了 entry ≠ apply 时就绪），故此处存 getter、调用时才解析；
      * 未装配 → undefined，openChat 报「会话服务未装配」。
@@ -236,6 +295,12 @@ export function createEmployeeSessionService(deps: {
      * （团队设了只读，员工不能更宽）。未注入 → 只看员工自己的档。
      */
     teams?: ITeamStore
+    /**
+     * 会话工作空间解析（2026-10-29）：建会话时用它算 cwd（= 沙箱可写边界）。
+     * 未注入 / 解析不出 → `create({})`，行为同旧版（cwd = DSH 进程 cwd）。
+     * 实现见 `createWorkspaceResolver`（index.ts 装配，测试可单测）。
+     */
+    resolveWorkspaceCwd?: (employeeId: string, chatKind: EmployeeChatKind, sessionKey: string) => Promise<string | undefined>
 }): EmployeeSessionService {
     function toResult(s: EmployeeSession, existing: boolean): EmployeeChatOpenResult {
         return {
@@ -417,8 +482,18 @@ export function createEmployeeSessionService(deps: {
         if (dsh === undefined) {
             throw new Error('DSH 会话服务未装配（ctx.sessionController 缺失），无法为员工建立会话')
         }
-        const created = await dsh.create({})
-        if (typeof created.sessionId !== 'string' || created.sessionId === '') {
+        // 工作空间（2026-10-29）：团队配了 workspace_path → 以它为 cwd 建会话（沙箱可写边界）。
+        // 解析不出（没配 / 跨团队含糊 / 非绝对路径）→ 不传，行为同旧版（回落 DSH 进程 cwd）。
+        // 失败必须 fail-open：建不出会话比落错目录更糟。
+        let cwd: string | undefined
+        if (deps.resolveWorkspaceCwd !== undefined) {
+            cwd = await deps.resolveWorkspaceCwd(employeeId, chatKind, sessionKey).catch((err: unknown) => {
+                log().warn('工作空间解析异常（会话回落默认 cwd）', { employeeId, chatKind, sessionKey, error: String(err) })
+                return undefined
+            })
+        }
+        const created = await dsh.create(cwd === undefined ? {} : { cwd })
+        if (created === undefined || typeof created.sessionId !== 'string' || created.sessionId === '') {
             throw new Error(`DSH 会话创建失败（返回无 sessionId）: ${JSON.stringify(created)}`)
         }
         // 员工级沙箱档（2026-10-29）：不落这一步，员工会话就只能沿用「默认档」——

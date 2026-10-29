@@ -51,6 +51,7 @@ import {
 } from '@dasep-ai/common'
 import type { IImBridgeStore } from '@dasep-ai/storage'
 import type { EmployeeSessionService, EmployeeChatOpenResult, EmployeeInterruptResult } from './employee-session-service.js'
+import { isAbsolutePath } from './collab-contract.js'
 import { normalizeAttachments } from './employee-session-service.js'
 import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
 import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matcher.js'
@@ -499,9 +500,20 @@ export function employeeChannelMethods(
         }
         quota = clean
       }
-      const detail = await teamStore.upsert({ id, name, leadEmployeeId, members, quota })
+      // 工作空间（2026-10-29）：显式传才改（''/null = 清除）；须绝对路径（相对路径随进程 cwd 漂移 = 没配）。
+      let workspacePath: string | null | undefined
+      if (args.workspacePath !== undefined) {
+        if (args.workspacePath === null || args.workspacePath === '') workspacePath = null
+        else {
+          const ws = requireString(args.workspacePath, 'workspacePath').trim()
+          if (!isAbsolutePath(ws)) throw new Error('workspacePath 必须是绝对路径')
+          if (ws.length > 512) throw new Error('workspacePath 过长（>512 字）')
+          workspacePath = ws
+        }
+      }
+      const detail = await teamStore.upsert({ id, name, leadEmployeeId, members, quota, ...(workspacePath === undefined ? {} : { workspacePath }) })
       // U6 管理审计。
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: detail.id, action: 'team/admin-upsert', target: detail.name, detailJson: JSON.stringify({ teamId: detail.id, members: detail.members.length, lead: detail.leadName }) })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: detail.id, action: 'team/admin-upsert', target: detail.name, detailJson: JSON.stringify({ teamId: detail.id, members: detail.members.length, lead: detail.leadName, workspacePath: detail.workspacePath }) })
       return detail
     },
     'employee/teamRemove': async (args): Promise<{ removed: boolean }> => {

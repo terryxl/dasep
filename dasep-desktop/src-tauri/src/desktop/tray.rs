@@ -93,10 +93,11 @@ pub fn init(app: &App) -> tauri::Result<()> {
 }
 
 /// 显示并聚焦主窗口（已在任务栏/隐藏状态时还原）。
+///
+/// ⚠️ 不能只调 `show() + set_focus()`：Windows 前台锁定会让 `set_focus` 静默失败，
+/// 表现为「点了没反应，要点第二次」。统一走 `activate::show_and_activate` 强制前置。
 fn show_main_window<R: Runtime>(app_handle: &AppHandle<R>) {
     if let Some(window) = app_handle.get_webview_window(MAIN_WINDOW) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        crate::desktop::activate::show_and_activate(&window);
     }
 }

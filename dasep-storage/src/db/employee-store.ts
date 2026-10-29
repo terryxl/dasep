@@ -106,6 +106,7 @@ interface RawTeamRow {
     quota: string
     sandbox_mode: string | null
     credential_scope: string | null
+    workspace_path: string | null
     created_at: number
     updated_at: number
 }
@@ -137,6 +138,7 @@ function toTeam(r: RawTeamRow): Team {
         quota: parseJsonObject(r.quota, {}),
         sandboxMode: r.sandbox_mode,
         credentialScope: r.credential_scope,
+        workspacePath: r.workspace_path,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
     }
@@ -456,6 +458,10 @@ export function createTeamStore(db: IAppDb): import('@dasep-ai/common').ITeamSto
             // S24 团队配额：合并更新后的 quota（input 显式给覆盖，未传保留旧值）+ 全量替换后的成员计数。
             const prevTeam = (await db.query<RawTeamRow>(`${TEAM_SELECT} WHERE id = ?`, [id]))[0]
             const quota = input.quota ?? (prevTeam ? parseJsonObject(prevTeam.quota, {}) : {})
+            // 工作空间（2026-10-29）：合并语义 —— 显式传（含 ''/null = 清除）覆盖，未传保留旧值。
+            const workspacePath = input.workspacePath !== undefined
+                ? (typeof input.workspacePath === 'string' && input.workspacePath.trim() !== '' ? input.workspacePath.trim() : null)
+                : (prevTeam?.workspace_path ?? null)
             if (members.length > 0) {
                 const violations = quotaViolations(quota, {
                     members: members.length,
@@ -468,13 +474,13 @@ export function createTeamStore(db: IAppDb): import('@dasep-ai/common').ITeamSto
             await db.transaction(async () => {
                 await db.exec(
                     `INSERT INTO dasep_team
-                       (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode, credential_scope)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                       (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode, credential_scope, workspace_path)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(id) DO UPDATE SET
                        name=excluded.name, lead_employee_id=excluded.lead_employee_id,
                        routing_policy=excluded.routing_policy, meeting_policy=excluded.meeting_policy,
                        quota=excluded.quota, sandbox_mode=excluded.sandbox_mode,
-                       credential_scope=excluded.credential_scope,
+                       credential_scope=excluded.credential_scope, workspace_path=excluded.workspace_path,
                        updated_at=strftime('%s','now')*1000`,
                     [
                         id,
@@ -485,6 +491,7 @@ export function createTeamStore(db: IAppDb): import('@dasep-ai/common').ITeamSto
                         JSON.stringify(input.quota ?? {}),
                         input.sandboxMode ?? null,
                         input.credentialScope ?? null,
+                        workspacePath,
                     ],
                 )
                 // members 显式传入才全量替换（白名单语义）；未传不清已有成员

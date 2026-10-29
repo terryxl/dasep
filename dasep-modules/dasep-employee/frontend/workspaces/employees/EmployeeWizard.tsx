@@ -74,7 +74,17 @@ const ALL_CAPABILITIES: { value: string; label: string }[] = [
   { value: 'ask_user_question', label: 'ask_user_question · 问用户' },
   { value: 'todo_write', label: 'todo_write · 写待办' },
   { value: 'present', label: 'present · 展示' },
-]
+] as const
+
+/**
+ * 旧数据兼容：历史 model 值可能不是 `<provider>:<modelId>` 格式（如只存了裸 provider
+ * 「deepseek-official」——旧版 UI 遗留）。这类值预填后原样提交会被服务端格式校验永久
+ * 拒绝（保存必报错），预填时清洗为 ''（跟随全局默认），用户要指定模型时重新选一次即可。
+ */
+function sanitizeModel(model: string | null | undefined): string {
+  if (model === null || model === undefined) return ''
+  return /^[A-Za-z0-9_.-]+:[A-Za-z0-9_.:-]+$/.test(model) ? model : ''
+}
 
 export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   /** null = 新建；否则为编辑目标（预填表单）。 */
@@ -90,7 +100,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   const [wPersona, setWPersona] = useState(editEmp?.persona ?? '')
   const [wSkills, setWSkills] = useState<string[]>(editEmp?.skills ?? [])
   const [wCaps, setWCaps] = useState<string[]>(editEmp?.capabilityAllowlist ?? [])
-  const [wModel, setWModel] = useState(editEmp?.model ?? '')
+  const [wModel, setWModel] = useState(sanitizeModel(editEmp?.model))
   const [wCredential, setWCredential] = useState(editEmp?.credentialScope ?? '')
   const [wSandbox, setWSandbox] = useState(editEmp?.sandboxMode ?? 'workspace-write')
   const [wMemory, setWMemory] = useState(editEmp?.memoryScope ?? '')

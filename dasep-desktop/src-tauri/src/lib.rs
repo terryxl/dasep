@@ -230,6 +230,18 @@ fn preflight_webview_data_dir(identifier: &str) {
 #[cfg(not(windows))]
 fn preflight_webview_data_dir(_identifier: &str) {}
 
+/// 前端 `invoke("activate_main_window")`：显示主窗口并强制前置。
+///
+/// 前端首帧渲染完成后调用（替代 JS 侧 `show() + setFocus()`）—— JS 的 setFocus 走
+/// 裸 `SetForegroundWindow`，在 Windows 前台锁定下会被静默忽略，窗口只「显示」不「激活」，
+/// 于是停在别的程序后面、任务栏第一下点击像没反应。详见 `desktop/activate.rs`。
+#[tauri::command]
+fn activate_main_window(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window(desktop::activate::MAIN_WINDOW) {
+        desktop::activate::show_and_activate(&win);
+    }
+}
+
 /// 组装 Tauri Builder（单实例 + 对话框 + 命令 + 窗口事件）。
 fn build_app() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
@@ -238,15 +250,16 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
         // A 单实例：第二个启动聚焦已有窗口而非再建一个 webview（避免双开抢 WebView2 锁）。
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(win) = app.get_webview_window("main") {
-                let _ = win.show();
-                let _ = win.unminimize();
-                let _ = win.set_focus();
+                // 被第二次启动唤起时必须**真正前置**（前台锁定会让 set_focus 静默失败，
+                // 用户看到的就是「点了图标没反应，要点两次」）。
+                desktop::activate::show_and_activate(&win);
             }
         }))
         .invoke_handler(tauri::generate_handler![
             greet,
             write_text_file,
             read_file_bytes,
+            activate_main_window,
             desktop::reveal::reveal_path
         ])
         .setup(|app| {
@@ -268,9 +281,8 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
                     match win.is_visible() {
                         Ok(false) => {
                             eprintln!("[boot] 前端 4s 未触发显示，兜底 show 主窗口");
-                            let _ = win.show();
-                            let _ = win.unminimize();
-                            let _ = win.set_focus();
+                            // 兜底路径同样必须强制前置（否则窗口停在后台，用户以为没启动）。
+                            desktop::activate::show_and_activate(&win);
                         }
                         Ok(true) => {} // 前端已显示，无需处理
                         Err(e) => eprintln!("[boot] is_visible 查询失败（跳过兜底显示）：{e}"),

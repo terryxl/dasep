@@ -24,10 +24,17 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# Windows 专有：把 Explorer 窗口提到最前（EnumWindows + SetForegroundWindow）。
-# 只有桌面壳（前台进程）调用才有效 —— 见 desktop/reveal.rs 的说明。
+# Windows 专有：
+#   - 把 Explorer 窗口提到最前（EnumWindows + SetForegroundWindow）→ desktop/reveal.rs
+#   - 主窗口强制激活（AttachThreadInput + SetWindowPos TOPMOST 闪）→ desktop/activate.rs
+# 只有桌面壳（前台进程）调用 SetForegroundWindow 才有效。
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_Threading",
+] }
 
 [profile.release]
 strip = true

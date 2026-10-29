@@ -24,6 +24,9 @@ export interface TeamCreateState {
   setTeamLead: (v: string) => void
   teamQuota: string
   setTeamQuota: (v: string) => void
+  /** 团队工作空间（绝对路径，可空 = 不限定；2026-10-29 起成员任务会话以它为 cwd）。 */
+  teamWorkspace: string
+  setTeamWorkspace: (v: string) => void
   /** 提交中（按钮禁用 / 文案不变）。 */
   busy: boolean
   /** 提交报错（配额 JSON 解析失败 / 服务端校验失败）。 */
@@ -39,6 +42,7 @@ export function useTeamCreate(rpc: EmployeeRpc, onCreated: () => void, employees
   const [teamName, setTeamName] = useState('')
   const [teamLead, setTeamLeadRaw] = useState('')
   const [teamQuota, setTeamQuota] = useState('') // S24 团队配额 JSON（空 = 不限制）
+  const [teamWorkspace, setTeamWorkspace] = useState('') // 团队工作空间绝对路径（空 = 不限定）
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** 用户是否手动选过 Lead（选过就不再自动填内置 Lead，包括选「不设 Lead」）。 */
@@ -74,7 +78,12 @@ export function useTeamCreate(rpc: EmployeeRpc, onCreated: () => void, employees
           return
         }
       }
-      await rpc.teamUpsert({ name, leadEmployeeId: teamLead || null, quota })
+      await rpc.teamUpsert({
+        name,
+        leadEmployeeId: teamLead || null,
+        quota,
+        ...(teamWorkspace.trim() === '' ? {} : { workspacePath: teamWorkspace.trim() }),
+      })
       onCreated()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -87,6 +96,7 @@ export function useTeamCreate(rpc: EmployeeRpc, onCreated: () => void, employees
     teamName, setTeamName,
     teamLead, setTeamLead,
     teamQuota, setTeamQuota,
+    teamWorkspace, setTeamWorkspace,
     busy,
     error,
     canSubmit: !busy && teamName.trim() !== '',
@@ -124,6 +134,15 @@ export function TeamCreateFields({ state, employees }: {
             </option>
           ))}
         </select>
+      </label>
+      <label className={styles.dialogLabel}>
+        工作空间（绝对路径，可空 = 不限定）
+        <input
+          className={styles.dialogInput}
+          value={state.teamWorkspace}
+          placeholder={'如 D:\\work\\team-a 或 /home/me/team-a'}
+          onChange={(e) => state.setTeamWorkspace(e.target.value)}
+        />
       </label>
       <label className={styles.dialogLabel}>
         S24 配额（JSON，可空 = 不限制）

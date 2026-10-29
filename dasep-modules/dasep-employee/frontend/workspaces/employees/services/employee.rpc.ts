@@ -362,7 +362,7 @@ export function useEmployeeRpc() {
         avatar?: string | null
       }) => rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeUpsert, { args: input }),
       employeeRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.employeeRemove, { args: { id } }),
-      teamUpsert: (input: { id?: string; name: string; leadEmployeeId?: string | null; quota?: Record<string, number> }) =>
+      teamUpsert: (input: { id?: string; name: string; leadEmployeeId?: string | null; quota?: Record<string, number>; workspacePath?: string | null }) =>
         rpc.call<TeamDetail>(EMPLOYEE_METHODS.teamUpsert, { args: input }),
       teamRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.teamRemove, { args: { id } }),
       teamAddMember: (teamId: string, member: { memberType: 'employee' | 'human'; employeeId?: string; userId?: string; teamRole?: string }) =>

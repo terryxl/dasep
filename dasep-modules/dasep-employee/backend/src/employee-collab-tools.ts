@@ -535,6 +535,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     goal: { type: 'string', description: '这个团队要完成的目标（越具体选人越准）' },
                     teamName: { type: 'string', description: '可选：团队名（缺省按「目标摘要-日期」自动生成）' },
                     maxMembers: { type: 'number', description: '可选：人数上限 1-32（缺省 3）' },
+                    workspacePath: {
+                        type: 'string',
+                        description:
+                            '可选：团队工作空间绝对路径（如 D:\\work\\team-a）。成员的任务会话以它为工作目录，' +
+                            '文件默认读写在这里；不传 = 不限定（用运行时默认目录）。只在建团队时设置一次。',
+                    },
                 },
                 required: ['goal'],
                 additionalProperties: false,
@@ -550,7 +556,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 }
                 const parsed = checkTeamFormArgs((rawArgs ?? {}) as Record<string, unknown>)
                 if (!parsed.ok) return toolError(parsed.error)
-                const { goal, teamName, maxMembers } = parsed.value
+                const { goal, teamName, maxMembers, workspacePath } = parsed.value
                 const matcherDeps: EmployeeMatcherDeps = { employees: deps.employees, teams: deps.teams, taskBoard: deps.taskBoard }
                 const picks = await matchEmployeesForGoal(matcherDeps, goal, { excludeIds: [emp.id], maxMembers })
                 if (picks.length === 0) {
@@ -563,6 +569,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     name,
                     leadEmployeeId: emp.id,
                     members: picks.map((p) => ({ memberType: 'employee' as const, employeeId: p.id })),
+                    // 工作空间（2026-10-29）：只在建团队时落一次；成员后续的任务会话以它为 cwd。
+                    ...(workspacePath === undefined ? {} : { workspacePath }),
                 })
                 const rosterText = picks.map((p) => `${p.name}（${p.reasons[0] ?? ''}）`).join('、')
                 await deps.chat.send({
@@ -581,7 +589,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     target: name,
                     detailJson: JSON.stringify({ goal: goal.slice(0, 200), members: picks.map((p) => ({ id: p.id, name: p.name, score: p.score })) }),
                 })
-                return `已组建团队「${name}」：${rosterText}。已在团队聊天室播报分工，可继续创建任务并派发。`
+                return `已组建团队「${name}」：${rosterText}。${workspacePath === undefined ? '' : `工作空间：${workspacePath}。`}已在团队聊天室播报分工，可继续创建任务并派发。`
             },
         },
         /* ── Lead 三件套（2026-10-29）：派活 / 看板 / 叫停 ──────────────────────────

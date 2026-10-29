@@ -16,7 +16,7 @@ import { createAppDbAt, ensureDigitalEmployeeSchema, ensureSkillSchema, createEm
 import { getDefaultLogger, getDbRoot, getConfigRoot, markHeadlessSession, type ImBridgeEmployeeApi, type ImBridgeTransportApi, parseMentions, planGoalTasks } from '@dasep-ai/common'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
-import { createEmployeeSessionService, getSessionsService } from './employee-session-service.js'
+import { createEmployeeSessionService, createWorkspaceResolver, getSessionsService } from './employee-session-service.js'
 import { createEmployeeMailboxService } from './employee-mailbox-service.js'
 import { createEmployeeApprovalService } from './employee-approvals.js'
 import { createEmployeeCollabTools, type CollabToolRegistry } from './employee-collab-tools.js'
@@ -254,12 +254,16 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   const seeded = await seedMarketTemplatesFromConfig(employeeMarketStore)
   if (seeded > 0) log().info(`数字员工市场：内置 ${seeded} 个模板`, { where: `${WHERE.file}#apply()` })
   // S6 员工会话装配：窄化 DSH 进程内 sessions 服务（未装配 → openChat 明确报错，不写悬空映射）。
+  // 会话工作空间（2026-10-29）：团队 workspace_path → 员工会话的 cwd（= DSH 沙箱可写边界）。
+  // 任务会话按任务所属团队取；其它会话只在「员工/Lead 的团队去重后恰好一个已配置空间」时取。
+  const resolveWorkspaceCwd = createWorkspaceResolver({ teams: teamStore, taskBoard: taskBoardStore })
   const sessionService = createEmployeeSessionService({
     employees: employeeStore,
     sessions: sessionStore,
     getDshSessions: () => getSessionsService(ctx),
     // 员工会话落沙箱档时要读团队档（「只收窄」上限）。
     teams: teamStore,
+    resolveWorkspaceCwd,
   })
   // 员工授权聚合（2026-10-29）：任务板「等待授权」区块 + Lead 代批共用同一套策略判定。
   const approvalService = createEmployeeApprovalService({

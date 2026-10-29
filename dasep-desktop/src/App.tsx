@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import type { ComponentType } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
 import { type Workspace, getDefaultLogger } from '@dasep-ai/common';
 import { createApp, registry, loadModuleBundles } from "./engine";
 import { getFrontendConfig } from "@dasep-ai/component/src/chat-view/engine/frontendConfig.ts";
@@ -100,22 +100,21 @@ export default function App() {
   }, [session]);
 
   // 启动收尾（首帧渲染完成后触发一次）：
-  //   1. 显示主窗口 —— tauri.conf.json 里 visible=false，等首帧就绪再 show，
-  //      消灭「WebView2 默认白底 → 主题色」的启动白闪；纯浏览器 dev 下 show 会抛错，吞掉即可。
+  //   1. 显示主窗口并**强制前置** —— tauri.conf.json 里 visible=false，等首帧就绪再显示，
+  //      消灭「WebView2 默认白底 → 主题色」的启动白闪。
+  //      ⚠️ 必须由 Rust 侧做（invoke activate_main_window）：JS 的 show()+setFocus()
+  //      走裸 SetForegroundWindow，会被 Windows 前台锁定静默忽略 → 窗口停在别的程序
+  //      后面、任务栏第一下点击像没反应。Rust 侧会 AttachThreadInput/置顶闪现绕过。
   //   2. 淡出并移除 index.html 的静态启动屏 #boot（装配期间它一直盖在最上层，
   //      取代原来黑底「正在加载功能模块…」的过渡）。
   // Rust 侧另有 4s 兜底 show（lib.rs#setup），前端正常时它自动空操作。
   useEffect(() => {
     if (!assembled) return;
     // 纯浏览器 dev（直接访问 Vite dev server）没有注入 __TAURI_INTERNALS__，
-    // getCurrentWindow() 会同步抛错（读 undefined.metadata），且发生在 promise 链建立之前，
-    // 链上的 .catch() 接不住 —— 所以先判定环境，Tauri 环境下才调用窗口 API。
+    // invoke 会直接抛错 —— 所以先判定环境，Tauri 环境下才调用。
     const isTauri = typeof (window as any).__TAURI_INTERNALS__ !== "undefined";
     if (isTauri) {
-      void getCurrentWindow()
-        .show()
-        .then(() => getCurrentWindow().setFocus())
-        .catch(() => { /* 非 Tauri 环境（纯浏览器 dev）忽略 */ });
+      void invoke("activate_main_window").catch(() => { /* 非 Tauri 环境（纯浏览器 dev）忽略 */ });
     }
     const boot = document.getElementById("boot");
     if (boot) {
