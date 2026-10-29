@@ -723,5 +723,14 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
             )
             return rows[0] === undefined ? undefined : toEmployeeSession(rows[0])
         },
+
+        /** 隔离用：本库 dasep_employee_session 全部去重 DSH 会话 id（不限状态/维度）。
+         *  「新建任务」侧栏 / 工作空间浮层据此过滤数字员工会话。 */
+        async listAllSessionIds(): Promise<string[]> {
+            const rows = await db.query<{ session_id: string }>(
+                'SELECT DISTINCT session_id FROM dasep_employee_session',
+            )
+            return rows.map((r) => r.session_id)
+        },
     }
 }

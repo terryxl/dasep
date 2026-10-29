@@ -76,6 +76,8 @@ export const EMPLOYEE_METHODS = {
   chatClose: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatClose`,
   // P1 会话选择器：某员工全部会话（含已归档），按最近活跃倒序
   sessionList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionList`,
+  // ---------- 会话隔离：本库全部「员工↔DSH会话」的 sessionId（新建任务侧栏/浮层据此剔除） ----------
+  employeeSessionIds: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionIds`,
   chatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatSend`,
   // ---------- S9 roster 投影 ----------
   roster: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/roster`,
@@ -379,6 +381,14 @@ export function employeeChannelMethods(
     'employee/sessionList': async (args): Promise<EmployeeSession[]> => {
       const employeeId = requireString(args.employeeId, 'employeeId')
       return sessionStore.listByEmployee(employeeId)
+    },
+    /**
+     * 会话隔离数据源：返回本库 `dasep_employee_session` 中**全部去重**的 DSH 会话 id
+     * （active + closed、所有维度/子键）。「新建任务」侧栏与工作空间浮层据此把数字员工会话
+     * 从 DSH 会话列表里剔除，避免与首页左侧新建任务的历史混在一起。无参、只读、幂等。
+     */
+    'employee/sessionIds': async (): Promise<string[]> => {
+      return sessionStore.listAllSessionIds()
     },
     /**
      * S37 任务会话：**每个任务一条独立会话**（子键 = taskId），与单聊主线隔离。

@@ -205,6 +205,13 @@ export interface IEmployeeSessionStore {
     listByEmployee(employeeId: string, chatKind?: EmployeeChatKind): Promise<EmployeeSession[]>
     /** 反查：DSH 会话 id → 员工会话（冷恢复 S8 / mailbox 路由用） */
     getBySession(sessionId: string): Promise<EmployeeSession | undefined>
+    /**
+     * 隔离用：返回本库（dasep.db）`dasep_employee_session` 中**全部去重**的 DSH 会话 id
+     * （active + closed 都算，子键维度不限）。「新建任务」侧栏 / 工作空间浮层据此把数字员工
+     * 单聊与任务会话从 DSH 会话列表中剔除，避免与首页左侧新建任务的历史混在一起。
+     * ⚠️ 只读、幂等、无参；失败由调用方兜底（取不到 → 不过滤，员工会话暂现，可接受降级）。
+     */
+    listAllSessionIds(): Promise<string[]>
 }
 
 // ---------------------------------------------------------------------------

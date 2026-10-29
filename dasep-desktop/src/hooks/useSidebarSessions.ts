@@ -1,4 +1,4 @@
-import {  useCallback, useMemo, useRef, useState } from "react";
+import {  useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createRpcClient,
   useSessionList,
@@ -15,7 +15,7 @@ import { forkSessionWithTitle } from "@dasep-ai/component/src/chat-view/services
 import type { SessionListItem } from "@dasep-ai/component/src/chat-view/services/types.ts";
 import type { SessionRowItem } from "../components/SessionRow";
 import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
-import { getDefaultLogger } from "@dasep-ai/common"
+import { getDefaultLogger, createDshRpc } from "@dasep-ai/common"
 import { describeRpcError } from "@dasep-ai/component/src/chat-view/services/rpcMessages.ts";
 import { sessionDisplayTitle } from "@dasep-ai/component/src/chat-view/store/sessionTitle.ts";
 import { resolveSessionRowState, useSessionActivity } from "../store/sessionActivityStore";
@@ -77,6 +77,33 @@ export function relativeTime(updatedAt: number): string {
 }
 
 /**
+ * 数字员工会话隔离：从 dasep.db 拉「员工↔DSH会话」映射的全部 sessionId，供「新建任务」侧栏
+ * 与工作空间浮层把数字员工单聊/任务会话剔除，避免与首页左侧新建任务的历史混在一起。
+ *
+ * 数字员工聊天实际仍跑在 DSH 会话（main.db）上（模型推理需要上下文），但其归属权归 dasep.db
+ * 的 `dasep_employee_session`；这里只按该映射在展示层做**可见性剔除**，不碰 main.db 的新建任务数据。
+ *
+ * 模块级缓存（10s TTL）：多个消费者（侧栏卡片 / 浮层）共享，避免每次列表刷新都打一次 RPC。
+ * 取不到（员工模块未就绪等）→ 返回上一拍缓存或空集，降级为「不过滤」（员工会话暂现，可接受）。
+ */
+const EMP_SESSION_ID_TTL_MS = 10_000
+let _empSessionIdsCache: { ids: ReadonlySet<string>; at: number } | null = null
+export async function fetchEmployeeSessionIds(): Promise<ReadonlySet<string>> {
+  const now = Date.now();
+  if (_empSessionIdsCache !== null && now - _empSessionIdsCache.at < EMP_SESSION_ID_TTL_MS) {
+    return _empSessionIdsCache.ids;
+  }
+  try {
+    const ids = await createDshRpc().call<string[]>("dasep-employee/employee/sessionIds", { args: {} });
+    const set = new Set<string>(Array.isArray(ids) ? ids : []);
+    _empSessionIdsCache = { ids: set, at: now };
+    return set;
+  } catch {
+    return _empSessionIdsCache?.ids ?? new Set<string>();
+  }
+}
+
+/**
  * 把一条 DSH 会话摘要映射为会话行。DSH 列表不含标题：空白会话显示「新会话」，
  * 其余用占位「会话 <id 短片段>」；若该会话有**自定义标题**（dasep_session_meta.user_title，
  * 侧栏改名写入），优先显示自定义标题。
@@ -135,13 +162,26 @@ export function useSidebarSessions({
   const metaBy = useMemo(() => new Map(metaRows.map((m) => [m.session_id, m])), [metaRows]);
   // 过滤 DSH 已归档会话（删除 = 归档，重启后以 workspace/follow 的归档集合为准，不重现）。
   const archivedSet = useMemo(() => new Set(archivedIds), [archivedIds]);
+  // 数字员工会话隔离：拉 dasep.db 的「员工↔DSH会话」sessionId 集合，剔除新建任务列表里的员工会话。
+  // 依赖 rawSessions 的内容指纹：DSH 列表新增/移除会话时重拉，确保新开的员工会话立即被过滤。
+  const [employeeSessionIds, setEmployeeSessionIds] = useState<ReadonlySet<string>>(new Set());
+  const rawSessionIdKey = useMemo(() => rawSessions.map((s) => s.sessionId).join(" "), [rawSessions]);
+  useEffect(() => {
+    let alive = true;
+    void fetchEmployeeSessionIds()
+      .then((ids) => { if (alive) setEmployeeSessionIds(ids); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [rawSessionIdKey]);
   const sessions = useMemo(() => {
     // activity.revision 只是「重算触发器」：已读水位 / 当前会话变化时，每行状态位要跟着重算。
     void activity.revision;
     return rawSessions
       .filter((s) => !archivedSet.has(s.sessionId))
+      // 数字员工单聊 / 任务会话：归属 dasep.db，不在首页「新建任务」列表展示。
+      .filter((s) => !employeeSessionIds.has(s.sessionId))
       .map((s) => rowOf(s, metaBy.get(s.sessionId)?.user_title ?? null));
-  }, [rawSessions, archivedSet, metaBy, activity.revision]);
+  }, [rawSessions, archivedSet, metaBy, activity.revision, employeeSessionIds]);
 
   /** 已置顶会话 id（顺序 = 元数据行顺序，即置顶先后）。 */
   const pinned = useMemo(
