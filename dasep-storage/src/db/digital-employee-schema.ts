@@ -92,7 +92,8 @@ export const EMPLOYEE_MARKET_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_empl
     role                 TEXT,                                      -- 角色职责
     persona              TEXT,                                      -- 人设提示词（模板）
     model                TEXT    NOT NULL DEFAULT '',               -- 模板默认模型（'' = 跟随装配默认）
-    capability_allowlist TEXT    NOT NULL DEFAULT '[]',             -- JSON 数组（能力白名单）
+    capability_allowlist TEXT    NOT NULL DEFAULT '[]',             -- JSON 数组（能力白名单：工具名）
+    capability_tags      TEXT    NOT NULL DEFAULT '[]',             -- P4(S32) JSON 数组（语义技能标签：选人匹配用）
     description          TEXT,
     source               TEXT    NOT NULL DEFAULT 'bundled',        -- bundled（内置，config json）/ cloud（云端拉取，后续）
     created_at           INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
@@ -430,6 +431,8 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         await db.exec(IM_OUTBOX_SCHEMA_SQL)
         await db.exec(LEAD_INTENT_SCHEMA_SQL)
         await db.exec(EMPLOYEE_MARKET_SCHEMA_SQL)
+        // P3/M6：个人任务轻表（首建即建——否则第二趟 ensure 才补建，幂等断言会失败）。
+        await db.exec(PERSONAL_TASK_SCHEMA_SQL)
         return true
     }
     const cols = await db.query<{ name: string }>('PRAGMA table_info(dasep_employee)')
@@ -515,7 +518,13 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
     const leadIntentTables = await db.query<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_lead_intent'",
     )
-    if (leadIntentTables.length > 0) {
+    if (leadIntentTables.length === 0) {
+        // ⚠️ 历史坑（2026-10-29 真机暴露）：S26 加表时只进了「首建」分支，老库（dasep_employee 已存在）
+        // 永远走不到 → 表恒缺失 → 消费者每 2s 报 `no such table: dasep_lead_intent`（1700+ 条刷屏，
+        // U2 的空 catch 一直吞掉了它）。此处补建，与其余独立表同款三步语义。
+        await db.exec(LEAD_INTENT_SCHEMA_SQL)
+        changed = true
+    } else {
         const leadIntentCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_lead_intent)')
         const leadIntentNames = new Set(leadIntentCols.map((c) => c.name))
         if (!leadIntentNames.has('source')) {
@@ -551,6 +560,13 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
     if (marketTables.length === 0) {
         await db.exec(EMPLOYEE_MARKET_SCHEMA_SQL)
         changed = true
+    } else {
+        // P4(S32)：历史库补列（市场模板语义标签）——已有表缺列时幂等 ALTER。
+        const marketCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_employee_market)')
+        if (!marketCols.some((c) => c.name === 'capability_tags')) {
+            await db.exec(`ALTER TABLE dasep_employee_market ADD COLUMN capability_tags TEXT NOT NULL DEFAULT '[]'`)
+            changed = true
+        }
     }
     // S18：历史库升级补建团队聊天室消息表（独立幂等）。
     const chatTables = await db.query<{ name: string }>(

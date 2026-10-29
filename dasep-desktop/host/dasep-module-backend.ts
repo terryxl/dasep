@@ -115,7 +115,7 @@ export function apply(ctx: unknown): void {
     return undefined
   }
 
-  const backendCtx: ModuleRpcContext & { tools?: unknown; dasepCommands?: DasepCommandService; llm?: unknown; dasepModels?: unknown; agentDefaultModel?: unknown; sessions?: unknown } = {
+  const backendCtx: ModuleRpcContext & { tools?: unknown; dasepCommands?: DasepCommandService; llm?: unknown; dasepModels?: unknown; agentDefaultModel?: unknown; sessions?: unknown; sessionController?: unknown } = {
     webServer: c.webServer,
     connection: c.connection,
     tools: resolveService('tools', (v): v is object => v !== null && typeof v === 'object'),
@@ -123,6 +123,21 @@ export function apply(ctx: unknown): void {
     // chat/send（session/prompt）。窄化契约见 dasep-employee backend 的 SessionsServiceNarrow；
     // 拿不到缺省为 undefined，模块判空降级（chat/open 报「DSH 会话服务未装配」）。
     sessions: resolveService('sessions', (v): v is object => v !== null && typeof v === 'object'),
+    // DSH 会话控制器（Host API，namespace 'session'：session/create | prompt | selectModel）——
+    // 这是员工会话装配真正依赖的服务，与上面的 `sessions`（core SessionStore，签名不同）
+    // **不是同一个**。数字员工 chat/open、chat/send、任务会话全部走它。
+    //
+    // ★ 惰性 getter（每次访问重新解析），**不能**在 sync 段一次性取值：
+    // session-controller 插件的 `static inject` 有 11 个服务（typert / workspaceRegistry /
+    // sessionQuery / sessionProjections…），属典型「晚到服务」——很可能晚于本插件的 sync
+    // 段才就绪。而 backendCtx 是**普通对象**（见上，为绕开 cordis inject 检查），不会随
+    // cordis 更新：一次性取值若落空就永远落空，模块侧恒报「DSH 会话服务未装配」。
+    // 改成 getter 后，模块 backend 在 async apply / 每次 RPC 调用时才解析，那时服务通常
+    // 已就绪。fail-open：读不到返回 undefined，模块侧判空降级，不阻断其余模块装配。
+    get sessionController(): unknown {
+      return resolveService('sessionController', (v): v is { create?: unknown } =>
+        v !== null && typeof v === 'object' && typeof (v as { create?: unknown }).create === 'function')
+    },
     // DSH llm 服务（官方 cordis 服务，递进读取）：供模块 backend 复用做 LLM 调用（如结构化抽取）。
     llm: resolveService('llm', (v): v is { stream?: unknown } =>
       v !== null && typeof v === 'object' && typeof (v as { stream?: unknown }).stream === 'function'),
@@ -157,6 +172,7 @@ export function apply(ctx: unknown): void {
     `llm=${backendCtx.llm ? 'ok' : 'MISSING'}, dasepModels=${backendCtx.dasepModels ? 'ok' : 'MISSING'}, ` +
     `agentDefaultModel=${backendCtx.agentDefaultModel ? 'ok' : 'MISSING'}, ` +
     `sessions=${backendCtx.sessions ? 'ok' : 'MISSING'}, ` +
+    `sessionController=${backendCtx.sessionController ? 'ok' : 'MISSING'}, ` +
     `dasepCommands=${backendCtx.dasepCommands ? 'ok' : 'MISSING'}`)
 
   // 后台异步装配：读启用清单 → import 各模块 backend → apply → 收集 disposer。

@@ -122,9 +122,13 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
         },
 
         async markFailed(intentId) {
-            // 旧库 CHECK 可能不含 'failed' → UPDATE 被拒；catch 吞（takePending 已排除 attempts≥3，不阻塞）。
+            // awaiting（U3 巡检超时）/ pending（U2 毒丸）都可置终态。
+            // 旧库 CHECK 可能不含 'failed' → UPDATE 被拒；catch 吞（取数侧已排除 attempts≥3，不阻塞）。
             try {
-                await db.exec("UPDATE dasep_lead_intent SET status = 'failed' WHERE id = ? AND status = 'pending'", [intentId])
+                await db.exec(
+                    "UPDATE dasep_lead_intent SET status = 'failed' WHERE id = ? AND status IN ('awaiting','pending')",
+                    [intentId],
+                )
             } catch {
                 /* 旧库 CHECK 限制：降级为只靠 attempts≥3 排除 */
             }
@@ -137,8 +141,9 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
         },
 
         async listAwaitingOlderThan(ts: number, limit = 50) {
+            // attempts<3：兜底巡检自身也有上限（旧库 failed 写不进时，3 次后不再重复回执刷屏）。
             const rows = await db.query<Record<string, unknown>>(
-                "SELECT id FROM dasep_lead_intent WHERE status = 'awaiting' AND created_at < ? ORDER BY created_at ASC, id ASC LIMIT ?",
+                "SELECT id FROM dasep_lead_intent WHERE status = 'awaiting' AND created_at < ? AND attempts < 3 ORDER BY created_at ASC, id ASC LIMIT ?",
                 [ts, limit],
             )
             const out: LeadIntent[] = []

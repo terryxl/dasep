@@ -11,12 +11,20 @@ import type { TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 
-export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat }: {
+export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat, statusFilter = 'active', refreshKey = 0 }: {
   teamId: string
   employees: EmployeeDetail[]
   rpc: EmployeeRpc
   /** S37：从任务行打开「每任务独立会话」（与单聊主线隔离）。 */
   onOpenTaskChat?: (employeeId: string, taskId: string) => void
+  /**
+   * 列表过滤：'active' = 进行中任务（pending 待认领 + in_progress 进行中）；
+   * 'history' = 历史任务（completed 已完成）。任务列表一次全量拉回，前端按 tab 过滤。
+   * 历史 tab 不显示「规划任务 / 新建」表单（历史是只读台账）。
+   */
+  statusFilter?: 'active' | 'history'
+  /** 外部数据变更信号（如「发布任务」成功）→ 自增触发重载。 */
+  refreshKey?: number
 }) {
   const [tasks, setTasks] = useState<TeamTaskWire[] | null>(null)
   const [taskBusy, setTaskBusy] = useState(false)
@@ -51,11 +59,19 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat }: {
     }
   }
 
-  // 切换团队 → 加载该团队任务板。
+  // 切换团队 / 外部 refreshKey 变化（发布任务等）→ 加载该团队任务板。
   useEffect(() => {
     void loadTasks()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [teamId, rpc])
+  }, [teamId, rpc, refreshKey])
+
+  /**
+   * 当前 tab 可见任务：active = pending + in_progress；history = completed。
+   * 全量列表一次拉回，前端过滤（量级小，不值得后端加过滤参数）。
+   */
+  const visibleTasks = (tasks ?? []).filter((t) =>
+    statusFilter === 'history' ? t.status === 'completed' : t.status !== 'completed',
+  )
 
   /** 任务操作包装：成功后重载任务板（CAS 陈旧 revision 错误直接呈现给用户）。 */
   const actTask = async (fn: () => Promise<unknown>) => {
@@ -129,9 +145,12 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat }: {
 
   return (
     <>
-      <div className={styles.teamSectionTitle}>任务板（{tasks === null ? '…' : tasks.length}）</div>
+      <div className={styles.teamSectionTitle}>
+        {statusFilter === 'history' ? '历史任务' : '进行中任务'}（{tasks === null ? '…' : visibleTasks.length}）
+      </div>
       {taskError !== null && <div className={styles.chatError}>{taskError}</div>}
-      {/* S15：从目标生成任务（解析 → 串行子任务 DAG） */}
+      {/* S15：从目标生成任务（解析 → 串行子任务 DAG）—— 历史 tab 不显示创建入口 */}
+      {statusFilter === 'active' && (
       <div className={styles.teamAdd}>
         <input
           className={styles.teamAddInput}
@@ -149,11 +168,16 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat }: {
           规划任务
         </button>
       </div>
-      {planNotice !== null && <div className={styles.chatHint}>{planNotice}</div>}
+      )}
+      {statusFilter === 'active' && planNotice !== null && <div className={styles.chatHint}>{planNotice}</div>}
       {dispatchNotice !== null && <div className={styles.chatHint}>{dispatchNotice}</div>}
-      {tasks !== null && tasks.length === 0 && <div className={styles.chatHint}>暂无任务，新建或从目标规划后员工可认领执行。</div>}
+      {tasks !== null && visibleTasks.length === 0 && (
+        <div className={styles.chatHint}>
+          {statusFilter === 'history' ? '暂无历史任务（已完成的任务会归档到这里）。' : '暂无任务，新建或从目标规划后员工可认领执行。'}
+        </div>
+      )}
       <ul className={styles.teamMembers}>
-        {tasks?.map((t) => (
+        {visibleTasks.map((t) => (
           <li key={t.id} className={styles.teamMember}>
             <span className={styles.teamMemberName}>
               {t.title}
@@ -264,6 +288,7 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat }: {
           </li>
         ))}
       </ul>
+      {statusFilter === 'active' && (
       <div className={styles.teamAdd}>
         <input
           className={styles.teamAddInput}
@@ -286,6 +311,7 @@ export default function TaskBoard({ teamId, employees, rpc, onOpenTaskChat }: {
           新建
         </button>
       </div>
+      )}
     </>
   )
 }

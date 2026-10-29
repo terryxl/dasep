@@ -30,12 +30,15 @@ import type {
 import type { IEmployeeSessionStore } from '@dasep-ai/common'
 import {
     EMPLOYEE_COLLAB_TOOL_IDS,
+    EMPLOYEE_LEAD_TOOL_IDS,
     checkTaskCompleteArgs,
     checkTaskReportArgs,
     checkTeamChatSayArgs,
     checkTeammateMessageArgs,
+    checkTeamFormArgs,
 } from './collab-contract.js'
 import type { EmployeeMailboxService } from './employee-mailbox-service.js'
+import { matchEmployeesForGoal, type EmployeeMatcherDeps } from './employee-matcher.js'
 
 /** DSH `ctx.tools` 的最小注册面（同 dasep-office-tools 契约：register 即注册入口）。 */
 export interface CollabToolRegistry {
@@ -135,6 +138,15 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
     async function resolveTeammate(name: string): Promise<EmployeeDetail | undefined> {
         const all = await deps.employees.list()
         return all.find((e) => e.name === name && e.status === 'active' && e.id !== undefined)
+    }
+
+    /** 队名去重（roster 名字永久不复用）：已占用则加「 2」「 3」…。 */
+    async function uniqueTeamName(wanted: string): Promise<string> {
+        const taken = new Set((await deps.teams.list()).map((t) => t.name))
+        if (!taken.has(wanted)) return wanted
+        let n = 2
+        while (taken.has(`${wanted} ${n}`)) n += 1
+        return `${wanted} ${n}`
     }
 
     const taskWire = (t: TeamTask): Record<string, unknown> => ({
@@ -344,8 +356,76 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 return `已在「${team.name}」聊天室发言。`
             },
         },
+        {
+            name: 'team_form',
+            description:
+                '【仅团队 Lead】为目标组建团队：按语义标签/职责关键词/当前负载自动挑最合适的在职员工，' +
+                '建群、拉人并在团队聊天室播报分工。普通员工调用会被拒绝（需要加人请在聊天室 @ Lead 或联系真人）。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    goal: { type: 'string', description: '这个团队要完成的目标（越具体选人越准）' },
+                    teamName: { type: 'string', description: '可选：团队名（缺省按「目标摘要-日期」自动生成）' },
+                    maxMembers: { type: 'number', description: '可选：人数上限 1-32（缺省 3）' },
+                },
+                required: ['goal'],
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 60_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                // S33 身份闸门：只有 Lead 能组群（普通员工看到此工具已是装配层漏放，这里兜底拒）。
+                if (emp.kind !== 'lead') {
+                    return toolError('只有团队 Lead 可以组建团队。你当前是普通员工，需要加人请在团队聊天室 @ Lead 说明，或请真人调整团队。')
+                }
+                const parsed = checkTeamFormArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                const { goal, teamName, maxMembers } = parsed.value
+                const matcherDeps: EmployeeMatcherDeps = { employees: deps.employees, teams: deps.teams, taskBoard: deps.taskBoard }
+                const picks = await matchEmployeesForGoal(matcherDeps, goal, { excludeIds: [emp.id], maxMembers })
+                if (picks.length === 0) {
+                    return toolError('没有可加入团队的在职员工（可能全员停用或都被排除）。请真人先在员工页启用/新建员工。')
+                }
+                // 队名：显式优先；否则「目标摘要-日期」。名字永久不复用 → 冲突自动加序号。
+                const wanted = teamName ?? `${goal.slice(0, 12)}-${mmddOf(Date.now())}`
+                const name = await uniqueTeamName(wanted)
+                const team = await deps.teams.upsert({
+                    name,
+                    leadEmployeeId: emp.id,
+                    members: picks.map((p) => ({ memberType: 'employee' as const, employeeId: p.id })),
+                })
+                const rosterText = picks.map((p) => `${p.name}（${p.reasons[0] ?? ''}）`).join('、')
+                await deps.chat.send({
+                    teamId: team.id,
+                    senderKind: 'employee',
+                    senderId: emp.id,
+                    senderName: emp.name,
+                    content: `已组建团队「${name}」。目标：${goal}。成员：${rosterText}。请各成员在任务板认领任务，进展用 task_report 回报。`,
+                })
+                auditLog({
+                    actorKind: 'employee',
+                    employeeId: emp.id,
+                    userId,
+                    teamId: team.id,
+                    action: 'team/auto-form',
+                    target: name,
+                    detailJson: JSON.stringify({ goal: goal.slice(0, 200), members: picks.map((p) => ({ id: p.id, name: p.name, score: p.score })) }),
+                })
+                return `已组建团队「${name}」：${rosterText}。已在团队聊天室播报分工，可继续创建任务并派发。`
+            },
+        },
     ]
 }
 
+/** 「MMDD」日期后缀（本地时区）。 */
+function mmddOf(ts: number): string {
+    const d = new Date(ts)
+    const m = String(d.getMonth() + 1).padStart(2, '0')
+    const day = String(d.getDate()).padStart(2, '0')
+    return `${m}${day}`
+}
+
 /** 工具名常量 re-export（真源在 collab-contract.ts；此处仅为模块内对账）。 */
-export const COLLAB_TOOL_NAMES: readonly string[] = EMPLOYEE_COLLAB_TOOL_IDS
+export const COLLAB_TOOL_NAMES: readonly string[] = [...EMPLOYEE_COLLAB_TOOL_IDS, ...EMPLOYEE_LEAD_TOOL_IDS]

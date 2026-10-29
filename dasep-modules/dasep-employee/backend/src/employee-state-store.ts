@@ -1,0 +1,292 @@
+/**
+ * 员工 / 团队状态 md 存储（P1）—— 会话「全局状态」的**摘要层**。
+ *
+ * ## 定位（重要：别和对话历史混了）
+ * DSH 会话本身已持久化完整对话流水（同一 sessionId 续聊即可）。本文件管的 md **不是
+ * 对话流水**，而是**已收敛的状态摘要**：
+ *  - 团队级 TEAM.md：目标 / 决策 / 约定 / 任务板摘要（给全队看）；
+ *  - 团队内成员 md：该员工在这个团队里的职责与手头要点；
+ *  - 员工级 SELF.md：跨团队的个人长期状态（单聊带）。
+ * 真源仍是任务板 / roster 的 DB；md 是「给人（和模型）读的摘要层」，对话历史归 DSH
+ * session。**三层不要混**——md 里抄对话流水只会重复且爆 token。
+ *
+ * ## 目录布局（~/.dasep/employee/）
+ * ```
+ * employees/<employeeId>/SELF.md            个人长期状态（跨团队）
+ * teams/<teamId>/TEAM.md                    团队级摘要
+ * teams/<teamId>/<employeeId>.md            该员工在此团队的上下文
+ * ```
+ * 单聊带 SELF.md；群聊带 TEAM.md + 自己的 <employeeId>.md。
+ *
+ * ## 为什么是「零 import 纯文件」
+ * 与 collab-contract.ts 同款约定：host/*.ts 由 DSH 以 file:// 直载 TS 源，
+ * `dasep-employee-assembly.ts` 以**跨包相对路径直读本文件**注入 system prompt 段——
+ * 员工的东西全部归 dasep-employee 模块，desktop 零逻辑只 import（架构约束 2026-10-29）。
+ * 故本文件只依赖 node 内置模块，不 import 任何 dasep 包。
+ */
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+/** 状态根目录：`~/.dasep/employee`。 */
+export function stateRootDir(): string {
+    return join(homedir(), '.dasep', 'employee')
+}
+
+/**
+ * id 安全校验：只允许 `[A-Za-z0-9_-]`。
+ * md 路径由 employeeId / teamId 直接拼接，**拒绝路径穿越**（`..`、斜杠、盘符等一律判非法）。
+ * 非法返回 ''，调用方按「无状态」处理（fail-open，绝不抛到装配链路上）。
+ */
+export function safeId(id: string): string {
+    if (typeof id !== 'string' || id === '' || id.length > 128) return ''
+    return /^[A-Za-z0-9_-]+$/.test(id) ? id : ''
+}
+
+/** 员工个人目录：`employees/<employeeId>`。 */
+function employeeDir(employeeId: string): string {
+    return join(stateRootDir(), 'employees', employeeId)
+}
+
+/** 团队目录：`teams/<teamId>`。 */
+function teamDir(teamId: string): string {
+    return join(stateRootDir(), 'teams', teamId)
+}
+
+/** 建目录（幂等；失败不影响调用方——读时按空处理）。 */
+function ensureDir(dir: string): void {
+    try {
+        if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    } catch {
+        // 磁盘只读 / 权限不足：状态 md 是增强项，缺席不得影响会话装配。
+    }
+}
+
+/** 读一个 md（不存在 / 不可读 → 空串）。 */
+function readMd(path: string): string {
+    try {
+        if (!existsSync(path)) return ''
+        return readFileSync(path, 'utf8')
+    } catch {
+        return ''
+    }
+}
+
+/** 写一个 md（自动建目录；失败静默——同上，增强项）。 */
+function writeMd(path: string, text: string): void {
+    try {
+        ensureDir(join(path, '..'))
+        writeFileSync(path, text, 'utf8')
+    } catch {
+        // 写失败不阻断：模型侧看到的仍是旧状态，下一轮会重试。
+    }
+}
+
+// ── 路径导出（供工具 / 前端「打开状态文件」用） ──────────────────────────────
+
+export function employeeSelfPath(employeeId: string): string {
+    const id = safeId(employeeId)
+    return id === '' ? '' : join(employeeDir(id), 'SELF.md')
+}
+
+export function teamStatePath(teamId: string): string {
+    const id = safeId(teamId)
+    return id === '' ? '' : join(teamDir(id), 'TEAM.md')
+}
+
+export function teamMemberStatePath(teamId: string, employeeId: string): string {
+    const t = safeId(teamId)
+    const e = safeId(employeeId)
+    return t === '' || e === '' ? '' : join(teamDir(t), `${e}.md`)
+}
+
+// ── 读写 API ──────────────────────────────────────────────────────────────
+
+export function readEmployeeSelf(employeeId: string): string {
+    const p = employeeSelfPath(employeeId)
+    return p === '' ? '' : readMd(p)
+}
+
+export function writeEmployeeSelf(employeeId: string, text: string): void {
+    const p = employeeSelfPath(employeeId)
+    if (p !== '') writeMd(p, text)
+}
+
+/** 追加一条员工笔记（state_write 工具用；带时间戳分隔，幂等追加不覆盖）。 */
+export function appendEmployeeNote(employeeId: string, note: string): void {
+    const prev = readEmployeeSelf(employeeId)
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ')
+    const next = prev.trim() === '' ? `- ${stamp} ${note}` : `${prev.trimEnd()}\n- ${stamp} ${note}`
+    writeEmployeeSelf(employeeId, `${next}\n`)
+}
+
+export function readTeamState(teamId: string): string {
+    const p = teamStatePath(teamId)
+    return p === '' ? '' : readMd(p)
+}
+
+export function writeTeamState(teamId: string, text: string): void {
+    const p = teamStatePath(teamId)
+    if (p !== '') writeMd(p, text)
+}
+
+export function readTeamMemberState(teamId: string, employeeId: string): string {
+    const p = teamMemberStatePath(teamId, employeeId)
+    return p === '' ? '' : readMd(p)
+}
+
+export function writeTeamMemberState(teamId: string, employeeId: string, text: string): void {
+    const p = teamMemberStatePath(teamId, employeeId)
+    if (p !== '') writeMd(p, text)
+}
+
+// ── 注入段构造（assembly 消费） ────────────────────────────────────────────
+
+/** 单个注入段（与 DSH system-prompt section 同形：title + text）。 */
+export interface EmployeeStateSection {
+    title: string
+    text: string
+}
+
+/**
+ * 单段 md 的字符预算（超出截断并标注）。
+ * 状态 md 是「每次请求都要带上」的常驻段，团队 md 又可能很长——不设上限会挤占
+ * 对话预算。团队段默认压到 4000 字符（约 1.5k token 量级），够写目标/决策/约定。
+ */
+export const STATE_SECTION_CHAR_BUDGET = 4000
+
+/** 截断到预算（超长加省略标注，全文仍留在磁盘上，只是不进 prompt）。 */
+export function clampForPrompt(text: string, budget: number = STATE_SECTION_CHAR_BUDGET): string {
+    if (text.length <= budget) return text
+    return `${text.slice(0, budget)}\n\n…（状态文件较长，已截断；完整内容见磁盘 md）`
+}
+
+/**
+ * 构造要注入 system prompt 的状态段。
+ *
+ * @param employeeId 当前会话的员工
+ * @param teamIds    该员工所属团队（群聊场景应只传「当前群所在团队」）
+ * @returns 段数组（无内容时返回空数组，调用方无需判空再 push）
+ */
+export function buildEmployeeStateSections(
+    employeeId: string,
+    teamIds: readonly string[],
+): EmployeeStateSection[] {
+    const sections: EmployeeStateSection[] = []
+    const self = readEmployeeSelf(employeeId)
+    if (self.trim() !== '') {
+        sections.push({ title: '我的长期状态（SELF.md）', text: clampForPrompt(self) })
+    }
+    for (const teamId of teamIds) {
+        const team = readTeamState(teamId)
+        if (team.trim() !== '') {
+            sections.push({ title: `团队状态（TEAM.md · ${teamId}）`, text: clampForPrompt(team) })
+        }
+        const mine = readTeamMemberState(teamId, employeeId)
+        if (mine.trim() !== '') {
+            sections.push({
+                title: `我在本团队的状态（${teamId}）`,
+                text: clampForPrompt(mine),
+            })
+        }
+    }
+    return sections
+}
+
+// ── 团队摘要渲染（task_complete / 会议结束自动重写 TEAM.md 用） ──────────────
+
+/** 渲染团队摘要的输入（调用方从任务板 / roster 取真源数据后喂进来）。 */
+export interface TeamSummaryInput {
+    teamName: string
+    goal?: string
+    /** 进行中的任务：`- [ ] 标题（负责人）` */
+    doing: readonly string[]
+    /** 已完成任务（只留最近若干条，避免无限增长） */
+    done: readonly string[]
+    /** 决策 / 约定（人写或会议沉淀） */
+    decisions?: readonly string[]
+}
+
+/**
+ * 渲染 TEAM.md 文本模板。
+ *
+ * 为什么是「模板拼装」而不是「LLM 蒸馏」：蒸馏要额外一次模型调用（慢、且失败时摘要就丢了），
+ * 而团队摘要的信息本来就在任务板里——直接投影更稳、可重现、零成本。需要定性判断的部分
+ * （决策原因等）由 `decisions` 字段承载，那部分由人 / 会议写入。
+ */
+export function renderTeamSummary(input: TeamSummaryInput): string {
+    const lines: string[] = []
+    lines.push(`# 团队状态：${input.teamName}`)
+    lines.push('')
+    lines.push(`> 本文件由系统自动重写（真源 = 任务板）。最后更新：${new Date().toISOString().slice(0, 16).replace('T', ' ')}`)
+    lines.push('')
+    if (input.goal !== undefined && input.goal.trim() !== '') {
+        lines.push(`## 目标`)
+        lines.push('')
+        lines.push(input.goal.trim())
+        lines.push('')
+    }
+    lines.push('## 进行中')
+    lines.push('')
+    if (input.doing.length === 0) lines.push('（无）')
+    else for (const t of input.doing) lines.push(`- [ ] ${t}`)
+    lines.push('')
+    lines.push('## 已完成')
+    lines.push('')
+    if (input.done.length === 0) lines.push('（无）')
+    else for (const t of input.done) lines.push(`- [x] ${t}`)
+    lines.push('')
+    if (input.decisions !== undefined && input.decisions.length > 0) {
+        lines.push('## 决策与约定')
+        lines.push('')
+        for (const d of input.decisions) lines.push(`- ${d}`)
+        lines.push('')
+    }
+    lines.push('<!-- 人可直接编辑本文件；系统重写时保留「决策与约定」段落 -->')
+    return lines.join('\n')
+}
+
+/**
+ * 重写团队 TEAM.md，但**保留人手写的内容**。
+ *
+ * 保留规则：系统生成的段（目标/进行中/已完成）整段替换；`## 决策与约定` 段如果人在文件里
+ * 写过，则以**磁盘上的为准**（系统的 `decisions` 只在该段不存在时兜底）。这样人改 md 不会被
+ * 系统覆盖——这是「允许人直接手改 md」的前提。
+ */
+export function rewriteTeamState(teamId: string, input: TeamSummaryInput): void {
+    const existing = readTeamState(teamId)
+    const kept = existing === '' ? undefined : extractDecisions(existing)
+    writeTeamState(
+        teamId,
+        renderTeamSummary({
+            ...input,
+            decisions: kept !== undefined && kept.length > 0 ? kept : input.decisions,
+        }),
+    )
+}
+
+/**
+ * 抽出 md 里「## 决策与约定」段的条目（人手写内容以磁盘为准）。
+ *
+ * ⚠️ 按**行**解析，不用「前瞻到下一个 `##`」的正则——`(?=^##\s|\s*$)` 里的 `\s*$` 在
+ * 段标题后的第一个换行处就立刻成立，捕获组会是空串（人写的决策被静默丢掉，实测踩过）。
+ * 逐行扫描语义明确：进段收 `- ` 条目，遇到下一个二级标题出段。
+ */
+function extractDecisions(md: string): string[] | undefined {
+    let inSection = false
+    const out: string[] = []
+    for (const line of md.split('\n')) {
+        if (/^##\s+\S/.test(line)) {
+            if (inSection) break
+            if (/^##\s*决策与约定\s*$/.test(line)) {
+                inSection = true
+                continue
+            }
+        }
+        if (!inSection) continue
+        const m = /^\s*-\s+(.*)$/.exec(line)
+        if (m !== null && m[1].trim() !== '') out.push(m[1].trim())
+    }
+    return out.length > 0 ? out : undefined
+}

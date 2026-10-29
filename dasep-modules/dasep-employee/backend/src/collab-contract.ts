@@ -33,6 +33,24 @@ export type EmployeeCollabToolId = (typeof EMPLOYEE_COLLAB_TOOL_IDS)[number]
 export const EMPLOYEE_COLLAB_TOOL_SET: ReadonlySet<string> = new Set<string>(EMPLOYEE_COLLAB_TOOL_IDS)
 
 /**
+ * Lead 专属协作工具（P4/S33）：只有 `kind='lead'` 的员工会话可见。
+ *
+ * 为什么不进 `EMPLOYEE_COLLAB_TOOL_IDS`：那 5 个是**每个员工都要有的协作必需面**，
+ * 组群是 Lead 的能力 —— 普通员工看到却用不了（execute 会拒）只会污染它的动作空间。
+ * 可见性由装配层按 `kind` 摘除（非 Lead 会话不过 wire），execute 再兜一层身份校验。
+ */
+export const EMPLOYEE_LEAD_TOOL_IDS = ['team_form'] as const
+
+/** Lead 专属工具集合。 */
+export const EMPLOYEE_LEAD_TOOL_SET: ReadonlySet<string> = new Set<string>(EMPLOYEE_LEAD_TOOL_IDS)
+
+/** 协作面全集（light 档豁免用：任务档轴不得摘任何协作工具，含 Lead 专属）。 */
+export const EMPLOYEE_COLLAB_TOOL_ALL: readonly string[] = [...EMPLOYEE_COLLAB_TOOL_IDS, ...EMPLOYEE_LEAD_TOOL_IDS]
+
+/** Lead 专属工具名类型。 */
+export type EmployeeLeadToolId = (typeof EMPLOYEE_LEAD_TOOL_IDS)[number]
+
+/**
  * deny 减法助手：从 employeeDenyTools 的结果里保住协作工具（能力轴豁免）。
  *
  * 为什么是减法而不是扩白名单：employeeDenyTools（dasep-common 契约层）不感知协作面
@@ -102,6 +120,29 @@ export function checkTeamChatSayArgs(args: Record<string, unknown>): CollabCheck
     }
     const teamName = typeof args.teamName === 'string' && args.teamName.trim() !== '' ? args.teamName.trim() : undefined
     return { ok: true, value: { content: content.value, teamName } }
+}
+
+/** team_form 入参（P4/S33）：目标文本必填；队名/人数上限可选。 */
+export interface TeamFormArgs {
+    goal: string
+    teamName?: string
+    maxMembers?: number
+}
+
+/** team_form 参数校验（goal 非空；maxMembers 1..32；队名 ≤40 字）。 */
+export function checkTeamFormArgs(args: Record<string, unknown>): CollabCheck<TeamFormArgs> {
+    const goal = requireNonEmpty(args.goal, 'goal', '用一句话说清这个团队要完成什么目标（用于选人匹配，越具体越准）。')
+    if (!goal.ok) return goal
+    const teamNameRaw = typeof args.teamName === 'string' ? args.teamName.trim() : ''
+    if (teamNameRaw.length > 40) return { ok: false, error: '团队名过长（>40 字），请精简。' }
+    const maxRaw = args.maxMembers
+    let maxMembers: number | undefined
+    if (maxRaw !== undefined && maxRaw !== null && maxRaw !== '') {
+        const n = typeof maxRaw === 'number' ? maxRaw : Number(maxRaw)
+        if (!Number.isInteger(n) || n < 1 || n > 32) return { ok: false, error: '参数 maxMembers 必须为 1-32 的整数。' }
+        maxMembers = n
+    }
+    return { ok: true, value: { goal: goal.value, teamName: teamNameRaw === '' ? undefined : teamNameRaw, maxMembers } }
 }
 
 /** 协作面（assembly 查库组装：所属团队 + 同队成员；M10 数据源）。 */

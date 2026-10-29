@@ -8,7 +8,8 @@
  * 自持状态：当前团队、会议列表与选中会议；换团队即重载（选中默认最新一场）。
  */
 import { useEffect, useMemo, useState } from 'react'
-import { MeetingRoom, type MeetingRoomTransport } from './meeting-room/MeetingRoom'
+import { MeetingRoom } from './meeting-room/MeetingRoom'
+import type { MeetingRoomTransport } from './meeting-room/useMeetingRoom'
 import type { TeamDetail } from '@dasep-ai/common'
 import type { MeetingWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'

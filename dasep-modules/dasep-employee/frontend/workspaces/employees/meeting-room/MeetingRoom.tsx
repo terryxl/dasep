@@ -29,7 +29,7 @@ function fmtSize(n: number): string {
 }
 
 /** 待发送附件 → 附件文本行（📎 名称 (大小)；落 SQLite 纯文本的临时形态）。 */
-function attachmentLines(names: { name: string; size: number }[]): string {
+function attachmentLines(names: readonly { name: string; size: number }[]): string {
     return names.map((a) => `📎 ${a.name} (${fmtSize(a.size)})`).join('\n')
 }
 

@@ -36,10 +36,16 @@
  */
 
 import { getDefaultLogger, employeeDenyTools, buildEmployeePersonaSection } from '@dasep-ai/common'
-import { createAppDb, createEmployeeSessionStore, createEmployeeStore, createTeamStore, createImBridgeStore, createLeadIntentStore, type IAppDb } from '@dasep-ai/storage'
+import { createAppDb, createEmployeeSessionStore, createEmployeeStore, createTeamStore, createChatStore, createAuditStore, createImBridgeStore, createLeadIntentStore, type IAppDb } from '@dasep-ai/storage'
 // P2/S30 员工协作契约（常量 + 协作协议段）：**零 import 纯文件**，跨包相对路径直读源码
 // （先例：../../dasep-component/.../toolNotFound.ts）。员工的东西归 dasep-employee 模块。
-import { EMPLOYEE_COLLAB_TOOL_SET, keepCollabTools, buildCollabProtocolSection, type CollabInfo } from '../../dasep-modules/dasep-employee/backend/src/collab-contract.ts'
+import { EMPLOYEE_COLLAB_TOOL_SET, EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, keepCollabTools, buildCollabProtocolSection, type CollabInfo } from '../../dasep-modules/dasep-employee/backend/src/collab-contract.ts'
+// P3/S31 回写通道（员工回复 → 团队聊天室）：逻辑在模块，host 只负责把捕获到的文本递进去。
+import { flushEmployeeReplyToChat } from '../../dasep-modules/dasep-employee/backend/src/employee-reply.ts'
+// P1 状态 md（会话全局状态的**摘要层**）：同样是模块内零 import 纯文件，host 只负责读出来
+// 塞进 sections。注意 md 目录按 **teamId** 组织，而 collabInfoFor 的 teams 是团队**名**，
+// 两者不能混用。
+import { buildEmployeeStateSections } from '../../dasep-modules/dasep-employee/backend/src/employee-state-store.ts'
 import { agentOfAssembleContext, sessionIdOf } from './dasep-capability.ts'
 
 export const name = 'dasep-employee-assembly'
@@ -90,44 +96,74 @@ let appDb: IAppDb | undefined
 let sessionStore: ReturnType<typeof createEmployeeSessionStore> | undefined
 let employeeStore: ReturnType<typeof createEmployeeStore> | undefined
 let teamStore: ReturnType<typeof createTeamStore> | undefined
+/** P3/S31：员工回复回写团队聊天室（此前群里 @ 员工的回答无处可见）。 */
+let chatStore: ReturnType<typeof createChatStore> | undefined
+/** P3/S31：回写留痕（与协作工具同口径的审计双记）。 */
+let auditStore: ReturnType<typeof createAuditStore> | undefined
 let imBridgeStore: ReturnType<typeof createImBridgeStore> | undefined
 let leadIntentStore: ReturnType<typeof createLeadIntentStore> | undefined
 
-/** 惰性打开应用业务库（~/.dasep/storage/dasep.db）。失败 warn 并置 undefined，调用方 fail-open。 */
-function ensureStores(): boolean {
+/**
+ * 惰性打开应用业务库（~/.dasep/storage/dasep.db）。失败 warn 并置 undefined，调用方 fail-open。
+ *
+ * ⚠️ 必须 **async**：`SqliteAppDb.open()` 是异步的——只调 `createAppDb()` 拿到的实例**尚未打开**
+ * （内部 `this.db` 仍是 null），任何查询都会抛 `db not open`。此前这里是同步实现且漏了 await，
+ * 结果员工会话查询**恒失败** → persona 段 / 协作协议段 / 状态 md 段**全部被 fail-open 静默跳过**
+ * （日志表征：「员工会话查询失败，本轮不注入」）。修它对整个员工注入链路是解锁级的。
+ *
+ * 并发：assemble 水瀑里多个查询可能同时首次触发开库，用 in-flight promise 复用同一次，
+ * 不重复建连接（每个插件一连接的 WAL 写锁本就紧张）。
+ */
+let openingStores: Promise<boolean> | undefined
+async function ensureStores(): Promise<boolean> {
   if (sessionStore !== undefined && employeeStore !== undefined) return true
-  try {
-    appDb = createAppDb()
-    sessionStore = createEmployeeSessionStore(appDb)
-    employeeStore = createEmployeeStore(appDb)
-    teamStore = createTeamStore(appDb)
-    imBridgeStore = createImBridgeStore(appDb)
-    leadIntentStore = createLeadIntentStore(appDb)
-    return true
-  } catch (err) {
-    log().warn('员工库打开失败，员工注入不可用（fail-open 全工具）', {
-      ...WHERE,
-      fields: { error: String(err) },
-    })
-    appDb = undefined
-    sessionStore = undefined
-    employeeStore = undefined
-    teamStore = undefined
-    imBridgeStore = undefined
-    leadIntentStore = undefined
-    return false
-  }
+  if (openingStores !== undefined) return openingStores
+  openingStores = (async () => {
+    try {
+      const db = createAppDb()
+      await db.open()
+      appDb = db
+      sessionStore = createEmployeeSessionStore(appDb)
+      employeeStore = createEmployeeStore(appDb)
+      teamStore = createTeamStore(appDb)
+      chatStore = createChatStore(appDb)
+      auditStore = createAuditStore(appDb)
+      imBridgeStore = createImBridgeStore(appDb)
+      leadIntentStore = createLeadIntentStore(appDb)
+      return true
+    } catch (err) {
+      log().warn('员工库打开失败，员工注入不可用（fail-open 全工具）', {
+        ...WHERE,
+        fields: { error: String(err) },
+      })
+      appDb = undefined
+      sessionStore = undefined
+      employeeStore = undefined
+      teamStore = undefined
+      chatStore = undefined
+      auditStore = undefined
+      imBridgeStore = undefined
+      leadIntentStore = undefined
+      return false
+    } finally {
+      openingStores = undefined
+    }
+  })()
+  return openingStores
 }
 
-/** 协作工具名集合（P2/S30：wire 过滤共用，真源在模块 collab-contract.ts，避免每轮重建）。 */
-const COLLAB_TOOL_SET: ReadonlySet<string> = EMPLOYEE_COLLAB_TOOL_SET
+/**
+ * 协作工具名集合（P2/S30：wire 过滤共用，真源在模块 collab-contract.ts，避免每轮重建）。
+ * P4/S33：含 Lead 专属工具 —— 非员工会话一律摘除（team_form 只对 Lead 员工会话可见）。
+ */
+const COLLAB_TOOL_SET: ReadonlySet<string> = new Set<string>([...EMPLOYEE_COLLAB_TOOL_SET, ...EMPLOYEE_LEAD_TOOL_SET])
 
 /**
  * P2/M10：员工的协作面 —— 所属团队 + 同队成员名单（persona 协作段数据源）。
  * 查库失败 → undefined（persona 段退化为不带协作段，不影响其它注入）。
  */
 async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; teammates: { name: string; kind: 'employee' | 'human'; isLead: boolean }[] } | undefined> {
-  if (!ensureStores() || teamStore === undefined || employeeStore === undefined) return undefined
+  if (!(await ensureStores()) || teamStore === undefined || employeeStore === undefined) return undefined
   try {
     const teams = (await teamStore.list()).filter((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId))
     if (teams.length === 0) return { teams: [], teammates: [] }
@@ -156,7 +192,7 @@ async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; tea
 
 /** sessionId → 员工能力（active 员工）。非员工会话 / disabled / 查库失败 → undefined（不注入）。 */
 async function employeeCapabilityFor(sessionId: string): Promise<EmployeeCapability | undefined> {
-  if (sessionId === '' || !ensureStores()) return undefined
+  if (sessionId === '' || !(await ensureStores())) return undefined
   try {
     const sess = await sessionStore!.getBySession(sessionId)
     if (sess === undefined) return undefined
@@ -358,6 +394,11 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                   .filter((n): n is string => typeof n === 'string' && n !== '' && n !== RUN_CODE_NAME)
                 // P2/S30：deny 结果减法保协作工具（白名单裁剪与协作必需面在调用侧合成）。
                 const deny = new Set(keepCollabTools(employeeDenyTools(names, cap.allowlist)))
+                // P4/S33：team_form 是 Lead 专属 —— 非 Lead 员工会话从 wire 摘除
+                // （execute 内还有一层身份校验兜底，两层都不依赖对方）。
+                if (cap.employee.kind !== 'lead') {
+                  for (const n of EMPLOYEE_LEAD_TOOL_IDS) deny.add(n)
+                }
                 if (deny.size > 0) {
                   result.tools = (result.tools as { name?: unknown }[]).filter(
                     (t) => typeof t !== 'object' || t === null || !deny.has(String((t as { name?: unknown }).name)),
@@ -377,6 +418,32 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               if (collab !== undefined && collab.teams.length > 0) {
                 result.sections.push(buildCollabProtocolSection(collab as CollabInfo))
               }
+              // ④ P1 状态 md 段（**摘要层**，不是对话流水——流水在 DSH session 里）：
+              //    SELF.md（个人长期状态）+ 各团队 TEAM.md + 我在该团队的 md。
+              //    ⚠️ md 目录按 **teamId** 组织，而 collab.teams 是团队**名**，两者不可混用，
+              //    故这里从 teamStore 另取 id。最多带 3 个团队、每篇 clamp 到字符预算——
+              //    状态 md 是常驻段，不限量会挤爆对话预算。文件不存在 → 返回空段，天然不注入。
+              const stateTeamIds = teamStore === undefined
+                ? []
+                : (await teamStore.list())
+                  .filter((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === cap.employeeId))
+                  .map((t) => t.id)
+                  .slice(0, 3)
+              const stateSections = buildEmployeeStateSections(cap.employeeId, stateTeamIds)
+              for (const section of stateSections) result.sections.push(section)
+              // 诊断（**无条件**打）：persona 段 / 状态 md 段带没带上必须可观测——否则「改了 md
+              // 没生效」无法区分三件事：① result.sections 不是数组（本块压根没进，persona 也丢了）；
+              // ② md 文件没读到；③ 读到了但没 push。员工会话频率低，每轮一条可接受。
+              log().info('员工注入 assemble 补刀（persona + 状态 md）', {
+                ...WHERE,
+                fields: {
+                  employeeId: cap.employeeId,
+                  hasSections: Array.isArray(result.sections),
+                  stateCount: stateSections.length,
+                  titles: stateSections.map((s) => s.title),
+                  chars: stateSections.reduce((n, s) => n + s.text.length, 0),
+                },
+              })
             }
           }
           return result
@@ -432,8 +499,16 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     }) as never,
   )
 
-  // ⚠️ 事件监听已在上文全部注册（pre-step / pre-execute 挂 ctx，assemble 挂 pluginCtx）。
-  // 本函数到此结束——inject 判定在 apply 里做，避免 scoped ctx 上再次进入 install 造成递归。
+  // ⚠️ pre-step / pre-execute 在上文已直接 `c.on(...)` 注册；assemble **必须显式触发**
+  // `registerAssembleHook()` —— 它只是个返回 dispose 的闭包，不调用就永远不注册。
+  // （2026-10-29 实测踩坑：从首次提交 4012e39 起本函数就只定义未调用，导致 persona 段 /
+  // 协作协议段 / 员工状态 md 段**从未注入过**，而 pre-step 的工具裁剪一直生效，极易误判
+  // 「注入链路是通的」。写法照抄 dasep-auto-tool-profile：优先 effect 包裹，无 effect 直接调。）
+  if (typeof assembleHookCtx.effect === 'function') {
+    assembleHookCtx.effect(registerAssembleHook, 'dasep-employee: assemble 补刀（persona + 协作协议 + 状态 md）')
+  } else {
+    registerAssembleHook()
+  }
 
   // ---------- S25d 回复捕获器（员工回复 → IM 回发出站队列） ----------
   // 挂 `agent/assistant-stream`（global:true，与 vendor history.ts 同款挂法，跨 scope 收帧）。
@@ -468,7 +543,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     if (text === '') return
     void (async () => {
       try {
-        if (!ensureStores()) return
+        if (!(await ensureStores())) return
         // S25 回发出站：有 IM 会话路由 → 入 outbox（dasep-im 模块轮询回发外部）。
         const route = await imBridgeStore!.getReplyRoute(sessionId)
         if (route !== undefined) {
@@ -487,6 +562,30 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
             ...WHERE,
             fields: { sessionId, intentId: intent.id, chars: text.length },
           })
+        }
+        // P3/S31：员工回复回写团队聊天室——群里 @ 员工的回答从此可见（此前无任何回写通道）。
+        // 模块内已排除「Lead 意图会话」（那条由消费者以 Lead 身份回发，避免同一句话进群两次）。
+        try {
+          const sink = await flushEmployeeReplyToChat(
+            {
+              sessionStore: sessionStore!,
+              employees: employeeStore!,
+              teams: teamStore!,
+              chat: chatStore!,
+              audit: auditStore!,
+              leadIntents: leadIntentStore!,
+            },
+            sessionId,
+            text,
+          )
+          if (sink.written) {
+            log().info('员工回复已回写团队聊天室', { ...WHERE, fields: { sessionId, chars: text.length } })
+          } else if (sink.reason !== undefined && sink.reason !== '空文本') {
+            log().debug(`员工回复未回写聊天室（${sink.reason}）`, { ...WHERE, fields: { sessionId } })
+          }
+        } catch (err2) {
+          // 回写失败绝不阻断会话（只丢可见性，不影响员工产出）
+          log().warn(`员工回复回写聊天室失败：${String(err2)}`, { ...WHERE, fields: { sessionId } })
         }
       } catch (err) {
         log().warn('员工回复回发登记失败（跳过本次回发）', {
@@ -537,6 +636,33 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
         }
       } catch {
         // 捕获器绝不抛：不影响装配链。
+      }
+    }) as never,
+    { global: true } as never,
+  )
+
+  // ---------- P3/U9 会话销毁补偿（agent/disposed 立即 flush） ----------
+  // 回复落盘原只依赖 assistant-stream 的 end 帧（+500ms debounce）。agent 被销毁 / 会话关闭
+  // 时 end 帧可能根本不到达 → 该 turn 的回复永久丢失（既不回发 IM、也不进聊天室）。
+  // 此处在 disposed 时把该会话所有**尚未 flush** 的 turn 聚合立即落盘，补偿这条丢失路径。
+  c.on(
+    'agent/disposed',
+    ((payload: unknown) => {
+      try {
+        const p = payload as { agent?: object } | undefined
+        const agent = p?.agent
+        if (agent === undefined || agent === null) return
+        const sessionId = sessionIdOf(agent)
+        if (sessionId === '') return
+        // key 形如 `${sessionId}:${turn}` → 前缀匹配该会话的所有 turn。
+        for (const key of [...replyAggs.keys()]) {
+          if (!key.startsWith(`${sessionId}:`)) continue
+          const agg = replyAggs.get(key)
+          if (agg === undefined || agg.flushed) continue
+          flushReply(key, sessionId)
+        }
+      } catch {
+        // 补偿绝不抛：不影响装配链。
       }
     }) as never,
     { global: true } as never,

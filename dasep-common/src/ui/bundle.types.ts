@@ -145,6 +145,11 @@ export interface MarketItemRecord {
   model: string;
   /** 能力白名单。 */
   capabilityAllowlist: string[];
+  /**
+   * P4(S32) 语义技能标签（选人匹配用；与 capabilityAllowlist 不同 —— 后者是**工具名**白名单，
+   * 这里是「擅长什么」的语义词，如「内容运营」「数据分析」）。可选：非员工市场没有此字段。
+   */
+  capabilityTags?: string[];
   /** 商品来源：内置 / 云端。 */
   source: 'bundled' | 'cloud';
   /** 是否已被采纳（是否已生成对应资产）。 */

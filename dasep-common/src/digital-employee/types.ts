@@ -516,3 +516,45 @@ export interface IAuditStore {
     /** 审计查询（createdAt 降序；支持过滤 + before 游标；员工/团队删除后历史行仍可查） */
     list(filter?: AuditFilter): Promise<AuditRecord[]>
 }
+
+// ---------------------------------------------------------------------------
+// P3/M6：个人任务（普通员工单聊派活；不进 dasep_task —— SQLite 无法 ALTER 放宽
+// dasep_task.team_id 约束，且个人任务不需要 DAG/CAS：单 owner、无并发冲突，故无
+// revision。团队任务仍走 dasep_task + TaskBoard 的 DAG/CAS 语义，两者互不干扰。）
+// ---------------------------------------------------------------------------
+
+/** 个人任务状态：pending=待开工；in_progress=进行中；completed=完成；failed=失败终态。 */
+export type PersonalTaskStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
+
+/** dasep_personal_task 行（领域对象） */
+export interface PersonalTask {
+    id: string
+    employeeId: string
+    title: string
+    description: string | null
+    status: PersonalTaskStatus
+    /** 最近进展（与 TeamTask.checkpoint 同款语义：{ note, stage?, at }） */
+    checkpoint: string | null
+    retryCount: number
+    lastError: string | null
+    createdAt: number
+    updatedAt: number
+}
+
+/** 个人任务 DAO 契约（实现层 dasep-storage；createPersonalTaskStore(db)）。 */
+export interface IPersonalTaskStore {
+    /** 建单（真人单聊普通员工派活）；status=pending。 */
+    create(input: { employeeId: string; title: string; description?: string | null }): Promise<PersonalTask>
+    /** 按 id 取；无则 undefined。 */
+    get(id: string): Promise<PersonalTask | undefined>
+    /** 该员工未结算任务（pending/in_progress，created_at 升序）。 */
+    listByEmployee(employeeId: string, limit?: number): Promise<PersonalTask[]>
+    /** 开工（pending → in_progress）；非 pending 抛错（状态机）。 */
+    claim(id: string): Promise<PersonalTask>
+    /** 记进展（同步刷新 updated_at）；已结算（completed/failed）拒绝。 */
+    progress(id: string, patch: { checkpoint?: string | null; failed?: string | null }): Promise<PersonalTask>
+    /** 完成（pending/in_progress → completed，带小结）。 */
+    complete(id: string, summary?: string): Promise<PersonalTask>
+    /** 删除（员工删除/任务清理；返回是否命中）。 */
+    remove(id: string): Promise<boolean>
+}

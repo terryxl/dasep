@@ -712,7 +712,7 @@ P4=S32+S33(+U1)、P5=S34+S35(+U8)、P6=S36(+U7)。
 - 验收：员工会话 wire 可见 5 工具；非员工会话不可见且调用被 pre-execute 拦；伪造 toName 拒；
   CAS 陈旧错误可见；light 档员工仍可见协作工具。
 
-**P3 · 回写通道 + 健壮性（S31 + U2/U3/U4/U5/U9 + M6）**
+**P3 · 回写通道 + 健壮性（S31 + U2/U3/U4/U5/U9 + M6）** ✅ 已落地（2026-10-29）
 
 - **S31 数据前提**：`dasep_employee_session` 补列 `active_task_id TEXT`——`dispatchTask`/群聊落板
   时写入，complete/release 清空。host 捕获器 `flushReply` 据此反查：员工会话有活跃任务且其回复
@@ -733,6 +733,18 @@ P4=S32+S33(+U1)、P5=S34+S35(+U8)、P6=S36(+U7)。
 - 验收：群里 @ 员工 → 回答进群；构造毒丸 intent 队列不死、后续意图正常消费；Lead 不回复有兜底；
   单聊普通员工可落个人任务并被投递、重启恢复。
 
+> **落地备注（相对上面设计的 4 处调整，均为减改动面 / 防返工）**
+> 1. **S31 未引入 `active_task_id`**：基础回写只做「员工会话输出 → 所属团队聊天室」，
+>    不依赖 session 记活跃任务（P2 的 `task_report`/`task_complete` 走显式 taskId，本就不需要它）。
+>    「回复语义关联到具体任务」并入 P6 快照时再议。
+> 2. **捕获点复用既有的 `agent/assistant-stream`**（原本是 S25 IM 回发用的），不新造钩子；
+>    U9 在同一处补 `agent/disposed` 立即 flush。
+> 3. **巡检器骨架提前到 P3 建**（`supervisorTimer` 60s），U3 与 P5 的 SLA/容错挂同一 tick，
+>    P5 直接续写不再另建 timer。
+> 4. **防双发写死**：`flushEmployeeReplyToChat` 对「该会话存在 awaiting 意图」直接跳过——
+>    Lead 的意图回复由消费者以 Lead 身份回发，回写再写一次会同一句话进群两条。
+>    与 P2 `team_chat_say` 不冲突（assistant 文本 vs tool call 天然分离）。
+
 **P4 · 选人匹配 + Lead 自主组群（S32 + S33 + U1）**
 
 - 新增 `dasep-common/src/digital-employee/matching.ts`：
@@ -748,6 +760,20 @@ P4=S32+S33(+U1)、P5=S34+S35(+U8)、P6=S36(+U7)。
   `parseMentions` 在全库名单上匹配，「@ 非成员 → 真实 addMember 拉入」从此可达（死代码复活）。
 - 验收：对 Lead 说「组个团队做 XX」→ 自动建群拉人并播报；@ 一个非成员员工 → 真实拉入；
   `routingPolicy` 有消费点且 matching 单测覆盖（含空标签/无候选降级）。
+
+> **已落地（2026-10-29）**，相对上表的实现调整：
+> - 落点按架构约束收进模块：`matching.ts`（**零 import 纯函数**，不在 dasep-common）
+>   + `employee-matcher.ts`（DAO 取数合成层）+ `collab-contract.ts` 新增 `team_form` 契约。
+> - `team_form` 单独分组（`EMPLOYEE_LEAD_TOOL_IDS`）：**不进**员工协作全集，装配层按
+>   `employee.kind` 决定过不过 wire，execute 内再兜一层身份校验（两层互不依赖）。
+>   普通员工看到却用不了只会污染动作空间。
+> - **补全「标签写入链路」**（原设计遗漏，否则 0.4 权重恒为 0）：市场表补 `capability_tags`
+>   列 → 10 个内置模板带标签 → 采纳复制 → `employee/upsert` 透传（≤16 项/≤24 字/去重）
+>   → 内置 Lead 从模板取标签（缺列兜底）。
+> - `routingPolicy` 消费点：③`team_form` 拉人、②`taskPlan` 的 `assignTo` 缺省（团队内优先、
+>   空团队降级全库）、①`employee/match` RPC 新增。
+> - 负载统计：`ITaskBoardStore` 无按 owner 查询接口 → 遍历团队汇总（团队数受配额封顶，
+>   可接受；上量后再补 DAO 聚合）。成功率 P6 前取中性 0.5。
 
 **P5 · 监督与容错（S34 + S35 + U8）**
 

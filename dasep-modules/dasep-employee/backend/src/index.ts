@@ -12,7 +12,7 @@
  */
 import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync, existsSync } from 'node:fs'
-import { createAppDbAt, ensureDigitalEmployeeSchema, ensureSkillSchema, createEmployeeStore, createTeamStore, createSkillStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, type IEmployeeMarketStore, type MarketSeedItem } from '@dasep-ai/storage'
+import { createAppDbAt, ensureDigitalEmployeeSchema, ensureSkillSchema, createEmployeeStore, createTeamStore, createSkillStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createPersonalTaskStore, type IEmployeeMarketStore, type MarketSeedItem } from '@dasep-ai/storage'
 import { getDefaultLogger, getDbRoot, getConfigRoot, type ImBridgeEmployeeApi, type ImBridgeTransportApi, parseMentions, planGoalTasks } from '@dasep-ai/common'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
@@ -140,7 +140,22 @@ const BUILTIN_LEAD_FALLBACK = {
         '你是团队的系统协调者（Lead）。收到真人消息先判断是「任务」还是「讨论」：讨论直接回复观点；' +
         '任务则拆成可执行的子任务，回复时 @ 最合适的成员（用 @员工名），并说明分派理由与先后顺序。' +
         '你主动跟进各成员的任务进展与卡点，风险和完成情况及时向真人汇报。决策果断，尊重成员专业判断。',
+    /** P4(S32)：兜底语义标签（config 模板缺失时，保证内置 Lead 也有选人标签）。 */
+    tags: ['团队协调', '任务分派', '进度管理'],
 } as const
+
+/** JSON 数组字符串 → 语义标签（解析失败/空 → undefined，交由调用方兜底）。 */
+function parseTags(raw: string | null | undefined): string[] | undefined {
+    if (raw === null || raw === undefined || raw === '') return undefined
+    try {
+        const v: unknown = JSON.parse(raw)
+        if (!Array.isArray(v)) return undefined
+        const tags = v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim())
+        return tags.length > 0 ? tags : undefined
+    } catch {
+        return undefined
+    }
+}
 
 /**
  * P1(S29)：确保系统内置 Lead 存在（幂等）。
@@ -157,12 +172,14 @@ async function ensureBuiltinLead(db: { query<T>(sql: string, params?: unknown[])
         )
         if (existing.length > 0) return
         // 模板文案：优先市场 seed（config/market/digital-employees.json），缺失用兜底。
-        const tplRows = await db.query<{ id: string; role: string | null; persona: string | null }>(
-            'SELECT id, role, persona FROM dasep_employee_market WHERE name = ? AND source = ? LIMIT 1',
+        const tplRows = await db.query<{ id: string; role: string | null; persona: string | null; capability_tags: string | null }>(
+            'SELECT id, role, persona, capability_tags FROM dasep_employee_market WHERE name = ? AND source = ? LIMIT 1',
             [BUILTIN_LEAD_NAME, 'bundled'],
         )
         const role = tplRows[0]?.role ?? BUILTIN_LEAD_FALLBACK.role
         const persona = tplRows[0]?.persona ?? BUILTIN_LEAD_FALLBACK.persona
+        // P4(S32)：模板语义标签（选人匹配用）。老库缺列 → undefined，解析回落兜底标签。
+        const tags = parseTags(tplRows[0]?.capability_tags) ?? BUILTIN_LEAD_FALLBACK.tags
         // 名字占用（普通员工先占了「系统协调者」）→ 加序号，保证内置 Lead 必建。
         const taken = new Set((await db.query<{ name: string }>('SELECT name FROM dasep_employee')).map((r) => r.name))
         let name = BUILTIN_LEAD_NAME
@@ -177,6 +194,7 @@ async function ensureBuiltinLead(db: { query<T>(sql: string, params?: unknown[])
             persona,
             model: '',
             capabilityAllowlist: ['read', 'write', 'edit', 'webFetch', 'tool-subagent'],
+            capabilityTags: [...tags],
             kind: 'lead',
             isBuiltin: true,
             marketTemplateId: tplRows[0]?.id ?? null,
@@ -229,6 +247,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   imBridgeStore = createImBridgeStore(db)
   leadIntentStore = createLeadIntentStore(db)
   employeeMarketStore = createEmployeeMarketStore(db)
+  // P3/M6：个人任务（普通员工单聊派活；不进 dasep_task，见 personal-task-store 文件头注释）。
+  const personalTaskStore = createPersonalTaskStore(db)
   // S27：内置市场模板（config/market/digital-employees.json，差异插入幂等）
   const seeded = await seedMarketTemplatesFromConfig(employeeMarketStore)
   if (seeded > 0) log().info(`数字员工市场：内置 ${seeded} 个模板`, { where: `${WHERE.file}#apply()` })
@@ -273,7 +293,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     ctx,
     EMPLOYEE_CHANNEL,
     {
-      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore),
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore),
       ...pluginChannelMethods(() => pluginManagerBox.current),
     },
   )
@@ -330,17 +350,46 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   let leadIntentTimer: ReturnType<typeof setInterval> | null = null
   leadIntentTimer = setInterval(() => {
     void (async () => {
+      // U2：attempts/intentId 声明在 try 外——catch 需要它们判定是否置 failed 终态。
+      let intentId = ''
+      let intentTeamId = ''
+      let intentSender = ''
+      let attempts = 0
       try {
         const intent = await leadIntentStore!.takePending()
         if (intent === undefined) return
+        intentId = intent.id
+        intentTeamId = intent.teamId
+        intentSender = intent.senderName
+        attempts = intent.attempts + 1
+        // 取到即 +1：无论成败都计数；≥3 后 takePending 不再取（毒丸不再阻塞队列）。
+        await leadIntentStore!.incAttempt(intent.id)
         const lead = await teamStore!.get(intent.teamId)
         const roster: { name: string; id: string }[] = []
+        const seen = new Set<string>()
         if (lead !== undefined) {
           for (const member of lead.members) {
             if (member.memberType !== 'employee' || member.employeeId === null) continue
             const emp = await employeeStore!.get(member.employeeId)
-            if (emp !== undefined) roster.push({ name: emp.name, id: emp.id })
+            if (emp !== undefined && emp.status === 'active') {
+              roster.push({ name: emp.name, id: emp.id })
+              seen.add(emp.id)
+            }
           }
+        }
+        // P4/U1：roster 从「团队成员」扩到「团队成员 ∪ 全库在职员工」。
+        // 此前 roster 只含成员 → parseMentions 命中者必然已是成员 → 下方「非成员自动拉入」
+        // 永远 false（死代码）。扩池后「@ 一个不在本团队的员工 → 真实 addMember」才可达。
+        try {
+          const allEmps = await employeeStore!.list()
+          for (const emp of allEmps) {
+            if (emp.status !== 'active' || seen.has(emp.id)) continue
+            seen.add(emp.id)
+            roster.push({ name: emp.name, id: emp.id })
+          }
+        } catch (err) {
+          // 全库名单取不到 → 退回「仅成员」的旧语义（不阻断意图处理）。
+          log().warn(`全库花名册读取失败，@ 匹配退化为团队内：${String(err)}`, { where: `${WHERE.file}#leadIntentTimer` })
         }
         const mentions = parseMentions(intent.replyText ?? '', roster)
         if (mentions.length > 0) {
@@ -412,12 +461,83 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           }
         }
         await leadIntentStore!.markDone(intent.id)
-      } catch {
-        // 单条失败不阻断轮询（下轮重试）；异常导致 markDone 未执行 → 留在 pending
+      } catch (err) {
+        // U2：异常不再导致「markDone 缺失 → 该条永久 pending 阻塞后续意图」。
+        // attempts 已 +1；<3 下轮重试，≥3 置 failed 终态（takePending 同步排除 attempts≥3）。
+        log().warn(`Lead 意图消费失败（attempts=${attempts}）：${String(err)}`, {
+          where: `${WHERE.file}#apply()`,
+          intentId,
+        })
+        if (attempts >= 3 && intentId !== '') {
+          try {
+            await leadIntentStore!.markFailed(intentId)
+            await auditStore!.record({
+              actorKind: 'human',
+              employeeId: null,
+              userId: 'user:local',
+              teamId: intentTeamId === '' ? undefined : intentTeamId,
+              action: 'lead-intent/failed',
+              target: intentSender,
+              detailJson: JSON.stringify({ intentId, attempts, reason: 'consume-retry-exhausted' }),
+            })
+            log().warn('Lead 意图重试 3 次仍失败 → 置 failed 终态（毒丸已隔离，队列继续消费）', {
+              where: `${WHERE.file}#apply()`,
+              intentId,
+            })
+          } catch {
+            // 置终态失败不影响队列（takePending 已排除 attempts≥3）
+          }
+        }
       }
     })()
   }, 2000)
   log().info('Lead 意图消费者已启动（2s 轮询，聊天室无 @ 消息 → Lead 分析 → 指派/讨论）', { where: `${WHERE.file}#apply()` })
+  // ---------- P3/U3 巡检器骨架（60s）：Lead 不回复兜底 ----------
+  // ⚠️ 这是「与 P5 同一 timer」的落地：P5 的 SLA 看门狗（heartbeat 超时催办/改派/回收）与
+  // 容错闭环（mailbox 运行期重投）都直接挂在本 tick 上，不另建 timer（避免多 timer 竞态）。
+  const AWAITING_TIMEOUT_MS = 60_000
+  let supervisorTimer: ReturnType<typeof setInterval> | null = null
+  supervisorTimer = setInterval(() => {
+    void (async () => {
+      try {
+        // U3：awaiting 超过 60s（Lead 未回复）→ 以 Lead 身份回聊天室兜底 + 置终态，不再永久挂起。
+        const stale = await leadIntentStore!.listAwaitingOlderThan(Date.now() - AWAITING_TIMEOUT_MS, 20)
+        for (const intent of stale) {
+          try {
+            const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
+            await chatStore!.send({
+              teamId: intent.teamId,
+              senderKind: 'employee',
+              senderId: intent.leadEmployeeId,
+              senderName: leadEmp?.name ?? 'Lead',
+              content: '暂无处理结果（Lead 未在 1 分钟内给出判定），请稍后重试或直接 @ 指定员工。',
+            })
+            await leadIntentStore!.incAttempt(intent.id)
+            await leadIntentStore!.markFailed(intent.id)
+            await auditStore!.record({
+              actorKind: 'human',
+              employeeId: null,
+              userId: 'user:local',
+              teamId: intent.teamId,
+              action: 'lead-intent/timeout',
+              target: intent.senderName,
+              detailJson: JSON.stringify({ intentId: intent.id, waitedMs: Date.now() - intent.createdAt }),
+            })
+            log().info('Lead 未在 1 分钟内判定 → 已回执聊天室并置终态', {
+              where: `${WHERE.file}#apply()`,
+              intentId: intent.id,
+            })
+          } catch {
+            // 单条兜底失败不阻断其余（下轮重试；attempts 上限已在 listAwaitingOlderThan 兜底）
+          }
+        }
+        // P5 挂载点：SLA 看门狗（heartbeat 超时 → warn/催办/改派/dead）与容错闭环在此续写。
+      } catch {
+        // 单轮巡检失败不阻断（下轮重试）
+      }
+    })()
+  }, 60_000)
+  log().info('巡检器已启动（60s；U3 awaiting 超时兜底，P5 的 SLA/容错挂同一 tick）', { where: `${WHERE.file}#apply()` })
   log().debug(`数字员工库就绪：${dbPath}（${employeeCreated ? '已建表' : '表已存在，跳过'}）；RPC channel=${EMPLOYEE_CHANNEL}；员工会话装配 ${getSessionsService(ctx) === undefined ? 'apply 时未探测到 ctx.sessionController（惰性，openChat 调用时才解析，若终未装配则报错）' : 'apply 时已就绪'}`, {
     where: `${WHERE.file}#apply()`,
     dbPath,
@@ -427,6 +547,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   return async () => {
     clearInterval(outboxTimer)
     if (leadIntentTimer !== null) clearInterval(leadIntentTimer)
+    if (supervisorTimer !== null) clearInterval(supervisorTimer)
     employeeStore = null
     teamStore = null
     skillStore = null

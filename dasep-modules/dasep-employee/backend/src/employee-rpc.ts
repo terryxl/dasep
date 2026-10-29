@@ -53,6 +53,8 @@ import type { IImBridgeStore } from '@dasep-ai/storage'
 import type { EmployeeSessionService, EmployeeChatOpenResult } from './employee-session-service.js'
 import { normalizeAttachments } from './employee-session-service.js'
 import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
+import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matcher.js'
+import type { MatchScore } from './matching.js'
 
 /** 数字员工 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
 export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
@@ -124,6 +126,8 @@ export const EMPLOYEE_METHODS = {
   // ---------- S15 TaskRouter：目标解析 → 子任务 DAG 创建（派发随 S15b mailbox task 落） ----------
   taskPlan: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPlan`,
   taskDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatch`,
+  // ---------- P4/S32 选型匹配（给目标文本 → 推荐的员工 Top-N） ----------
+  match: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/match`,
   // ---------- 预留写方法（随阶段挂载；常量先定，前端契约同源） ----------
   employeeUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/upsert`,
   employeeRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/remove`,
@@ -172,12 +176,24 @@ function requirePatch(value: unknown): { title?: string; description?: string | 
   return out
 }
 
-function requireStringArray(value: unknown, field: string): string[] | undefined {
+/**
+ * 字符串数组校验（undefined = 不传不更新本字段）。
+ * `maxItems`/`maxLen` 给出时额外做长度与去重清洗（P4 语义标签用；既有调用点不受影响）。
+ */
+function requireStringArray(value: unknown, field: string, maxItems?: number, maxLen?: number): string[] | undefined {
   if (value === undefined) return undefined
   if (!Array.isArray(value) || !value.every((x) => typeof x === 'string' && x.trim() !== '')) {
     throw new Error(`${field} 必须为非空字符串数组`)
   }
-  return value.map((x) => x.trim())
+  const cleaned = value.map((x) => x.trim())
+  if (maxLen !== undefined && cleaned.some((x) => x.length > maxLen)) {
+    throw new Error(`${field} 单项长度不得超过 ${maxLen} 字`)
+  }
+  const unique = [...new Set(cleaned)]
+  if (maxItems !== undefined && unique.length > maxItems) {
+    throw new Error(`${field} 最多 ${maxItems} 项（已去重后 ${unique.length} 项）`)
+  }
+  return unique
 }
 
 /** 已安装 skill 清单的 wire 形状（供前端勾选；不暴露 installPath 等内部字段）。 */
@@ -222,6 +238,8 @@ export function employeeChannelMethods(
   imBridgeStore?: IImBridgeStore,
   leadIntentStore?: import('@dasep-ai/storage').ILeadIntentStore,
   employeeMarketStore?: import('@dasep-ai/storage').IEmployeeMarketStore,
+  /** P3/M6：个人任务（真人单聊普通员工派活） */
+  personalTaskStore?: import('@dasep-ai/common').IPersonalTaskStore,
 ): ModuleRpcMethods {
   /** S22 审计落库：写操作成功后记一条员工动作审计（双记 employeeId + 发起人 userId）。
    *  审计失败不阻断业务（附带责任），仅 warn。detailJson 只记非敏感元信息。 */
@@ -233,6 +251,9 @@ export function employeeChannelMethods(
   /** S22 发起真人 userId：RPC 显式透传，缺省占位 user:local（真实 userId 由壳装配注入，S22 后）。 */
   const callerUserId = (args: Record<string, unknown>): string =>
     typeof args.userId === 'string' && args.userId.trim() !== '' ? args.userId.trim() : 'user:local'
+  /** P3/U4·U5 系统回执发件人：chatStore 对 human 强制 `user:<uuid>` 格式，
+   *  而默认占位 'user:local' 不是 UUID 会被拒；用固定零 UUID 代表「系统提示」这一非人身份。 */
+  const SYSTEM_USER_ID = 'user:00000000-0000-4000-8000-000000000000'
   return {
     'employee/list': async (): Promise<EmployeeDetail[]> => employeeStore.list(),
     // S27 数字员工市场：listMarket（模板商品 + 采纳态）；adoptFromMarket（采纳=复制模板建员工）
@@ -260,6 +281,8 @@ export function employeeChannelMethods(
         persona: template.persona,
         model: template.model === '' ? undefined : template.model,
         capabilityAllowlist: template.capabilityAllowlist,
+        // P4(S32)：模板语义标签复制到员工 —— 否则市场采纳的员工没有标签，选人只能靠关键词兜底。
+        capabilityTags: template.capabilityTags ?? [],
         marketTemplateId: template.id,
       })
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/market-adopt', target: created.name, detailJson: JSON.stringify({ marketId: template.id, marketName: template.name }) })
@@ -392,24 +415,35 @@ export function employeeChannelMethods(
       auditLog({ actorKind: 'employee', employeeId, userId: callerUserId(args), action: 'chat/send', target: result.sessionId, detailJson: JSON.stringify({ accepted: true, chars: message.trim().length, attachments: attachments.length }) })
       // S26f：真人单聊给 Lead 派任务（新项目）→ 登记 dm 意图（不重复投喂——chatSend 已投喂；
       // 只登记，等待 Lead 回复捕获器回填后由消费者拉员工进聊天室）。收件人是某团队 Lead 才登记。
-      if (leadIntentStore !== undefined) {
-        try {
-          const teams = await teamStore.list()
-          const leadTeam = teams.find((t) => t.leadEmployeeId === employeeId)
-          if (leadTeam !== undefined) {
-            await leadIntentStore.createAwaiting({
-              sessionId: result.sessionId,
-              teamId: leadTeam.id,
-              leadEmployeeId: employeeId,
-              originalText: message,
-              senderName: '我',
-              source: 'dm',
-            })
-            auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: leadTeam.id, action: 'chat/intent-dm', target: employeeId, detailJson: JSON.stringify({ chars: message.length, sessionId: result.sessionId }) })
-          }
-        } catch {
-          // 意图登记失败不阻断单聊发送（消息已投喂 Lead 会话）
+      // S26f：真人单聊给 **Lead** 派任务 → 登记 dm 意图（不重复投喂——chatSend 已投喂；
+      // 只登记，等待回复捕获器回填后由消费者处理）。
+      // P3/M6：真人单聊给 **普通员工**（非任何团队 Lead）派活 → 落**个人任务**并投递
+      // （不进 dasep_task：SQLite 无法放宽 team_id 约束，且个人任务无需 DAG/CAS）。
+      try {
+        const teams = await teamStore.list()
+        const leadTeam = teams.find((t) => t.leadEmployeeId === employeeId)
+        if (leadTeam !== undefined && leadIntentStore !== undefined) {
+          await leadIntentStore.createAwaiting({
+            sessionId: result.sessionId,
+            teamId: leadTeam.id,
+            leadEmployeeId: employeeId,
+            originalText: message,
+            senderName: '我',
+            source: 'dm',
+          })
+          auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: leadTeam.id, action: 'chat/intent-dm', target: employeeId, detailJson: JSON.stringify({ chars: message.length, sessionId: result.sessionId }) })
+        } else if (personalTaskStore !== undefined && message.trim() !== '') {
+          const task = await personalTaskStore.create({ employeeId, title: message.trim().slice(0, 2000) })
+          await personalTaskStore.claim(task.id)
+          // 投递发起方：优先该员工所属团队的 Lead（语义更准），无则自派（与 teamChatSend fallback 同口径）。
+          const fromId =
+            teams.find((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId))
+              ?.leadEmployeeId ?? employeeId
+          await mailboxService.dispatchTask(employeeId, fromId, { id: task.id, title: task.title })
+          auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'task/personal-create', target: employeeId, detailJson: JSON.stringify({ taskId: task.id, chars: message.trim().length }) })
         }
+      } catch {
+        // 意图登记 / 个人任务落板失败不阻断单聊发送（消息已投喂员工会话）
       }
       return result
     },
@@ -593,10 +627,14 @@ export function employeeChannelMethods(
       // S26 聊天室协作任务（用户拍板规则）：
       //   真人消息含 @员工名 → 定向指派：每个被@员工落板 1 任务（owner=被@）+ claim + 定向投喂
       //   真人消息不含 @ → 投喂团队 Lead（kind='task-intent'，Lead 分析判定任务/讨论；回复 @ 则指派）
-      //   员工发言 → 只落库不触发分派（防循环）。防刷屏：仅投喂 ≤400 字消息。
-      if (senderKind === 'human' && content.length <= 400) {
+      //   员工发言 → 只落库不触发分派（防循环）。
+      // ⚠️ P3/U4：>400 字**不再静默丢弃**——截断前 400 投喂 + 聊天室回执；@ 解析仍用原文
+      //   （防 @ 落在被截断的后半段而丢失）。P3/U5：团队无 Lead → 回执提示，不再无声。
+      if (senderKind === 'human') {
         const lead = await teamStore.get(teamId)
         if (lead !== undefined) {
+          const truncated = content.length > 400
+          const feedText = truncated ? content.slice(0, 400) : content
           const roster: { name: string; id: string }[] = []
           for (const member of lead.members) {
             if (member.memberType !== 'employee' || member.employeeId === null) continue
@@ -620,9 +658,34 @@ export function employeeChannelMethods(
           } else if (lead.leadEmployeeId !== null) {
             // 无 @ → 投喂 Lead 分析（kind='task-intent'；失败不阻断发送）
             try {
-              await mailboxService.notifyTaskIntent({ toLeadId: lead.leadEmployeeId, fromId: lead.leadEmployeeId, teamId, originalText: content, senderName })
+              await mailboxService.notifyTaskIntent({ toLeadId: lead.leadEmployeeId, fromId: lead.leadEmployeeId, teamId, originalText: feedText, senderName })
+              // P3/U4：截断投喂后回执，让真人知道「消息较长、只转了前 400 字」，不再静默。
+              if (truncated) {
+                await chatStore.send({
+                  teamId,
+                  senderKind: 'human',
+                  senderId: SYSTEM_USER_ID,
+                  senderName: '系统',
+                  content: `消息较长（${content.length} 字），已转交 Lead 处理前 400 字，如需完整上下文请分段发送或直接 @ 指定员工。`,
+                })
+                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/long-truncated', target: senderName, detailJson: JSON.stringify({ chars: content.length, fed: 400 }) })
+              }
             } catch {
               // 投喂失败不阻断聊天室发送（消息已落 SQLite）
+            }
+          } else {
+            // P3/U5：团队无 Lead → 回执（此前真人发言完全无声，无法判断消息是否被处理）。
+            try {
+              await chatStore.send({
+                teamId,
+                senderKind: 'human',
+                senderId: SYSTEM_USER_ID,
+                senderName: '系统',
+                content: '团队未设置 Lead，请先在团队设置中指定一名员工作为 Lead，之后团队消息会由它判定分派。',
+              })
+              auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/no-lead-receipt', target: senderName, detailJson: JSON.stringify({ chars: content.length }) })
+            } catch {
+              // 回执失败不阻断聊天室发送（消息已落 SQLite）
             }
           }
         }
@@ -645,9 +708,29 @@ export function employeeChannelMethods(
     'employee/taskPlan': async (args): Promise<{ goal: string; created: TeamTask[]; planCount: number }> => {
       const teamId = requireString(args.teamId, 'teamId')
       const goal = requireString(args.goal, 'goal')
-      const assignTo = args.assignTo === null || args.assignTo === undefined ? undefined : requireString(args.assignTo, 'assignTo')
+      let assignTo = args.assignTo === null || args.assignTo === undefined ? undefined : requireString(args.assignTo, 'assignTo')
       const { tasks } = planGoalTasks(goal)
       if (tasks.length === 0) throw new Error('目标未解析出任何子任务（检查分隔符）')
+      // P4/M3 消费点②：未指定负责人 → 按 routingPolicy + 匹配打分挑最合适的团队成员
+      // （团队无在职成员时降级全库）。挑不到人 → 保持未分配（不阻断规划）。
+      let assignedBy: 'explicit' | 'match' | 'none' = assignTo === undefined ? 'none' : 'explicit'
+      if (assignTo === undefined) {
+        try {
+          const teamForPolicy = await teamStore.get(teamId)
+          const pick = await matchTeamMemberForGoal(
+            { employees: employeeStore, teams: teamStore, taskBoard: taskBoardStore },
+            goal,
+            teamId,
+            teamForPolicy?.routingPolicy,
+          )
+          if (pick !== undefined) {
+            assignTo = pick.id
+            assignedBy = 'match'
+          }
+        } catch {
+          // 匹配失败（库不可读等）→ 按原行为留未分配，由真人在任务板上认领。
+        }
+      }
       const created: TeamTask[] = []
       let prevId: string | null = null
       for (const item of tasks) {
@@ -662,8 +745,35 @@ export function employeeChannelMethods(
         created.push(task)
         prevId = task.id
       }
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/plan', target: goal, detailJson: JSON.stringify({ created: created.map((t) => t.id) }) })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/plan', target: goal, detailJson: JSON.stringify({ created: created.map((t) => t.id), assignedBy, assignTo: assignTo ?? null }) })
       return { goal, created, planCount: created.length }
+    },
+    // ---------- P4/S32：选型匹配（目标文本 → Top-N 员工；routingPolicy 生效） ----------
+    'employee/match': async (args): Promise<{ goal: string; picks: MatchScore[] }> => {
+      const goal = requireString(args.goal, 'goal')
+      const teamId = typeof args.teamId === 'string' && args.teamId.trim() !== '' ? args.teamId.trim() : undefined
+      const maxRaw = args.maxMembers
+      let maxMembers: number | undefined
+      if (maxRaw !== undefined && maxRaw !== null && maxRaw !== '') {
+        const n = typeof maxRaw === 'number' ? maxRaw : Number(maxRaw)
+        if (!Number.isInteger(n) || n < 1 || n > 32) throw new Error('maxMembers 必须为 1-32 的整数')
+        maxMembers = n
+      }
+      const excludeIds = Array.isArray(args.excludeIds)
+        ? args.excludeIds.filter((x): x is string => typeof x === 'string' && x !== '')
+        : undefined
+      // 传 teamId → 该团队的 routingPolicy 生效（M3 死字段消费点）；否则用默认策略。
+      const team = teamId === undefined ? undefined : await teamStore.get(teamId)
+      const picks = await matchEmployeesForGoal(
+        { employees: employeeStore, teams: teamStore, taskBoard: taskBoardStore },
+        goal,
+        { maxMembers, excludeIds },
+        team?.routingPolicy,
+      )
+      if (teamId !== undefined) {
+        auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'employee/match', target: goal, detailJson: JSON.stringify({ count: picks.length, top: picks[0]?.name ?? null }) })
+      }
+      return { goal, picks }
     },
     // ---------- S15b：任务派发 → 员工会话（mailbox kind='task'；from 默认团队 Lead） ----------
     'employee/taskDispatch': async (args): Promise<EmployeeMailboxSendResult> => {
@@ -700,6 +810,8 @@ export function employeeChannelMethods(
         status: args.status === 'active' || args.status === 'disabled' ? args.status : undefined,
         skills: requireStringArray(args.skills, 'skills'),
         capabilityAllowlist: requireStringArray(args.capabilityAllowlist, 'capabilityAllowlist'),
+        // P4(S32)：语义技能标签（选人匹配的第一信号）。服务端清洗：非空 ≤16 个、单个 ≤24 字、去重。
+        capabilityTags: requireStringArray(args.capabilityTags, 'capabilityTags', 16, 24),
       }
       if (input.model !== undefined && input.model !== '') {
         // 模型格式服务端二次校验（对齐 S18b setModel 的 MODEL_REF_RE）

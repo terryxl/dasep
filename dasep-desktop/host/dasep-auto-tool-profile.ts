@@ -51,7 +51,7 @@ import { fileURLToPath } from 'node:url'
 import { getDefaultLogger, getSandboxMode, getSessionChatMode, getSessionFormRef, getSessionSkillRefs, addSessionSkillRef, isBusinessTableTool, loadPermissionMatrix, decideToolCall, type SandboxMode, CHAT_MODE_DENY_REASON } from '@dasep-ai/common'
 // P2/S30 员工协作契约（工具名常量，零 import 纯文件）：员工的东西归 dasep-employee 模块，
 // 跨包相对路径直读源码（先例：../../dasep-component/.../toolNotFound.ts）。
-import { EMPLOYEE_COLLAB_TOOL_IDS } from '../../dasep-modules/dasep-employee/backend/src/collab-contract.ts'
+import { EMPLOYEE_COLLAB_TOOL_ALL } from '../../dasep-modules/dasep-employee/backend/src/collab-contract.ts'
 import {
   agentOfAssembleContext,
   NO_FORM_REF_DENY_REASON,
@@ -409,7 +409,7 @@ function skillKeepFor(sessionId: string): ReadonlySet<string> {
 // ---------------------------------------------------------------------------
 
 /** 协作工具名集合（进程级常量）。 */
-const COLLAB_KEEP: ReadonlySet<string> = new Set<string>(EMPLOYEE_COLLAB_TOOL_IDS)
+const COLLAB_KEEP: ReadonlySet<string> = new Set<string>(EMPLOYEE_COLLAB_TOOL_ALL)
 
 /** 员工会话判定缓存（sessionId → 结果 + 时间；15s TTL，防高频 step 反复查库）。 */
 const employeeSessionCache = new Map<string, { v: boolean; at: number }>()

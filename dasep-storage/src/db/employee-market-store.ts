@@ -16,6 +16,8 @@ export interface MarketSeedItem {
     persona: string
     model?: string
     capabilityAllowlist?: string[]
+    /** P4(S32)：语义技能标签（选人匹配用；采纳时复制到员工 capability_tags）。 */
+    capabilityTags?: string[]
     description?: string
 }
 
@@ -35,6 +37,8 @@ interface RawMarketRow {
     persona: string | null
     model: string
     capability_allowlist: string
+    /** P4(S32)：语义技能标签 JSON（老库缺列 → undefined，parse 回落 []）。 */
+    capability_tags?: string
     description: string | null
     source: string
 }
@@ -56,6 +60,7 @@ export function createEmployeeMarketStore(db: IAppDb): IEmployeeMarketStore {
         persona: r.persona ?? '',
         model: r.model,
         capabilityAllowlist: parseCaps(r.capability_allowlist),
+        capabilityTags: parseCaps(r.capability_tags ?? '[]'),
         source: r.source === 'cloud' ? 'cloud' : 'bundled',
         adopted: adopted > 0,
         description: r.description ?? undefined,
@@ -65,7 +70,7 @@ export function createEmployeeMarketStore(db: IAppDb): IEmployeeMarketStore {
     return {
         async listMarket(): Promise<MarketItemRecord[]> {
             const rows = await db.query<RawMarketRow>(
-                `SELECT id, name, role, persona, model, capability_allowlist, description, source
+                `SELECT id, name, role, persona, model, capability_allowlist, capability_tags, description, source
                  FROM dasep_employee_market ORDER BY source, name`,
             )
             if (rows.length === 0) return []
@@ -83,7 +88,7 @@ export function createEmployeeMarketStore(db: IAppDb): IEmployeeMarketStore {
 
         async getMarket(id: string): Promise<MarketItemRecord | undefined> {
             const rows = await db.query<RawMarketRow>(
-                `SELECT id, name, role, persona, model, capability_allowlist, description, source
+                `SELECT id, name, role, persona, model, capability_allowlist, capability_tags, description, source
                  FROM dasep_employee_market WHERE id = ?`,
                 [id],
             )
@@ -104,8 +109,8 @@ export function createEmployeeMarketStore(db: IAppDb): IEmployeeMarketStore {
                 if (exists.length > 0) continue
                 await db.exec(
                     `INSERT INTO dasep_employee_market
-                       (id, name, role, persona, model, capability_allowlist, description, source)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, 'bundled')`,
+                       (id, name, role, persona, model, capability_allowlist, capability_tags, description, source)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'bundled')`,
                     [
                         randomUUID(),
                         name,
@@ -113,6 +118,7 @@ export function createEmployeeMarketStore(db: IAppDb): IEmployeeMarketStore {
                         item.persona ?? null,
                         item.model ?? '',
                         JSON.stringify(item.capabilityAllowlist ?? []),
+                        JSON.stringify(item.capabilityTags ?? []),
                         item.description ?? null,
                     ],
                 )

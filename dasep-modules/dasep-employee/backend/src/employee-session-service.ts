@@ -14,6 +14,8 @@
  * 模块侧不需要也不允许碰 DSH 装配链（模块 ctx 是普通对象，无事件接口）。
  */
 import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   type EmployeeChatKind,
   type EmployeeDetail,
@@ -21,6 +23,7 @@ import {
   type IEmployeeSessionStore,
   type DshPromptContentPart,
   type DshPromptRequest,
+  getDbRoot,
   getDefaultLogger,
 } from '@dasep-ai/common'
 

@@ -626,6 +626,15 @@
   gap: 4px;
 }
 
+/* 头部右侧动作区（任务板「发布任务」按钮等）：推到行尾 */
+.headActions {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .ssnBtn {
   background: transparent;
   border: solid 1px #333;
