@@ -185,6 +185,10 @@ export default function Chat({
     prevDraftKeyRef.current = draftKey;
     if (prev === "" && draftKey !== "") moveDraft("", draftKey);
   }, [draftKey]);
+  // 会话（draftKey）切换：清空排队段编辑态（编辑上下文与会话绑定）。
+  useEffect(() => {
+    setEditingQueueId(null);
+  }, [draftKey]);
   // 会话结束working 状态置为false后，延迟刷新会话列表
   //  · 会话结束后自动 focus输入框
   //  · 后端**流式输出结束**后延迟执行
@@ -211,6 +215,9 @@ export default function Chat({
   const [metaEpoch, setMetaEpoch] = useState(0);
   // 删除消息确认弹窗状态
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // ── 执行中追加 · 排队段编辑态：编辑中的排队项 id（输入框已回填其文本；
+  //    回车确认走 updateQueue edit 保留排队位次；取消/完成即清空）──
+  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const rpc = useMemo(() => createRpcClient(), []);
   // C / 工具审批RPC注入，ToolCard组件使用
   useEffect(() => {
@@ -704,6 +711,47 @@ export default function Chat({
                   chars: payload.length,
                 },
               });
+              // ★ 排队项编辑确认：输入框正处于「编辑已排队消息」态 → 走 updateQueue edit
+              //    （保留排队位次，不新增消息）；成功后本地镜像同步文本。
+              if (editingQueueId !== null) {
+                const target = session.queuedFollowups.find((q) => q.id === editingQueueId);
+                if (target?.itemId && session.sessionId) {
+                  const editSessionId = session.sessionId;
+                  const editItemId = target.itemId;
+                  const editId = editingQueueId;
+                  void rpc
+                    .updateQueue({
+                      sessionId: editSessionId,
+                      itemId: editItemId,
+                      action: { kind: "edit", content: [{ type: "text", text: payload }] },
+                    })
+                    .then(() => {
+                      session.updateQueuedFollowupText(editId, payload);
+                      setEditingQueueId(null);
+                      setText("");
+                    })
+                    .catch((err: unknown) => {
+                      log.warn("编辑排队消息失败", {
+                        op: "queue-edit",
+                        where: "pages/Chat.tsx#queued-edit",
+                        fields: errorFields(err, { sessionId: editSessionId, itemId: editItemId }),
+                      });
+                      if ((err as { code?: unknown })?.code === "session/queue-item-not-found") {
+                        // 已被 claim 执行：本地镜像同步移除，退出编辑态。
+                        session.removeQueuedFollowup(editId);
+                        setEditingQueueId(null);
+                        setText("");
+                        toast("该消息已开始执行，无法再编辑", { kind: "error" });
+                      } else {
+                        setEditingQueueId(null);
+                        toast("编辑失败：请重试", { kind: "error" });
+                      }
+                    });
+                  return;
+                }
+                // itemId 尚未回填（极端时序）或会话缺失：退出编辑态，走普通发送（退化为新消息）。
+                setEditingQueueId(null);
+              }
               // ★ 执行中追加：本轮还在跑（working / streaming）时输入的新问题**不直接发送**，
               //   先附着到输入框上方（追加草稿条，与引用回复条同范式），由用户点「发送」确认后
               //   再走 submit 排队（DSH mode:'queue'，本轮结束后自动进入下一轮处理）。
@@ -752,13 +800,21 @@ export default function Chat({
               onSend: () => {
                 if (d.status === "sending") return;
                 dispatchFollowupDraft(draftKey, { kind: "mark-sending", id: d.id });
-                void session.submit(d.text).then((ok) => {
-                  dispatchFollowupDraft(draftKey, {
-                    kind: "settle",
-                    id: d.id,
-                    ok,
-                    error: ok ? undefined : "发送失败：请重试或关闭该条",
-                  });
+                // requestId = 草稿 id：DSH prompt 带 requestId，follow 流 `agent/inbox/spliced`
+                // 的 source.rpcId 与之对齐 → 回填 itemId（排队段编辑/删除/提升依赖 updateQueue）。
+                void session.submit(d.text, { requestId: d.id }).then((ok) => {
+                  if (ok) {
+                    // 受理成功：移出草稿段，登记排队镜像（本地 FIFO；itemId 由 follow 流回填）。
+                    dispatchFollowupDraft(draftKey, { kind: "remove", id: d.id });
+                    session.enqueueFollowup({ id: d.id, text: d.text, at: Date.now() });
+                  } else {
+                    dispatchFollowupDraft(draftKey, {
+                      kind: "settle",
+                      id: d.id,
+                      ok: false,
+                      error: "发送失败：请重试或关闭该条",
+                    });
+                  }
                 });
               },
               onEdit: () => {
@@ -768,6 +824,77 @@ export default function Chat({
                 inputRef.current?.focus();
               },
               onClose: () => dispatchFollowupDraft(draftKey, { kind: "remove", id: d.id }),
+            }))}
+            // 排队段：草稿发送后已进入 DSH 队列的消息（本地 FIFO 镜像）。
+            // 编辑=updateQueue edit（保留位次，输入框回填后回车确认）；删除=updateQueue remove；
+            // 提升=updateQueue steer 打断（仅执行中可用，Composer 置灰）；itemId 未回填前禁用。
+            queued={session.queuedFollowups.map((q) => ({
+              id: q.id,
+              text: q.text,
+              itemId: q.itemId,
+              editing: editingQueueId === q.id,
+              canSteer: session.working || session.streaming,
+              onEdit: () => {
+                if (!q.itemId) return;
+                setEditingQueueId(q.id);
+                setText(q.text);
+                inputRef.current?.focus();
+              },
+              onEditCancel: () => setEditingQueueId(null),
+              onRemove: () => {
+                if (!q.itemId || !session.sessionId) return;
+                const removeSessionId = session.sessionId;
+                const removeItemId = q.itemId;
+                const removeId = q.id;
+                void rpc
+                  .updateQueue({ sessionId: removeSessionId, itemId: removeItemId, action: { kind: "remove" } })
+                  .then(() => {
+                    session.removeQueuedFollowup(removeId);
+                    if (editingQueueId === removeId) setEditingQueueId(null);
+                  })
+                  .catch((err: unknown) => {
+                    log.warn("删除排队消息失败", {
+                      op: "queue-remove",
+                      where: "pages/Chat.tsx#queued-remove",
+                      fields: errorFields(err, { sessionId: removeSessionId, itemId: removeItemId }),
+                    });
+                    if ((err as { code?: unknown })?.code === "session/queue-item-not-found") {
+                      // 后端已无该项（已被 claim 执行 / 已消费）：本地镜像同步移除。
+                      session.removeQueuedFollowup(removeId);
+                      if (editingQueueId === removeId) setEditingQueueId(null);
+                      toast("该消息已开始执行", { kind: "info" });
+                    } else {
+                      toast("删除失败：请重试", { kind: "error" });
+                    }
+                  });
+              },
+              onSteer: () => {
+                if (!q.itemId || !session.sessionId) return;
+                const steerSessionId = session.sessionId;
+                const steerItemId = q.itemId;
+                const steerId = q.id;
+                void rpc
+                  .updateQueue({ sessionId: steerSessionId, itemId: steerItemId, action: { kind: "steer" } })
+                  .then(() => {
+                    // steer 受理：该消息被打断为立即执行 → 移出排队镜像（随后 user/message 写入历史）。
+                    session.removeQueuedFollowup(steerId);
+                    if (editingQueueId === steerId) setEditingQueueId(null);
+                    toast("已提升为立即执行", { kind: "info" });
+                  })
+                  .catch((err: unknown) => {
+                    log.warn("提升排队消息失败", {
+                      op: "queue-steer",
+                      where: "pages/Chat.tsx#queued-steer",
+                      fields: errorFields(err, { sessionId: steerSessionId, itemId: steerItemId }),
+                    });
+                    if ((err as { code?: unknown })?.code === "session/queue-item-not-found") {
+                      session.removeQueuedFollowup(steerId);
+                      if (editingQueueId === steerId) setEditingQueueId(null);
+                    } else {
+                      toast("提升失败：仅执行中可提升该消息", { kind: "error" });
+                    }
+                  });
+              },
             }))}
             onAddFiles={attachments.addFiles}
             // `@`文件路径引用，添加本地路径引用

@@ -307,7 +307,7 @@ function renderBlocks(bs: Block[], linkFiles = true): ReactNode[] {
  * 走 store 订阅而不是透传 prop：MarkdownText 在聊天历史里实例很多，
  * 且 ToolCard（工具结果里的 diff / 输出）也复用同一套渲染。
  */
-function MarkdownText({ text, linkFiles = true }: { text: string; linkFiles?: boolean }) {
+function MarkdownTextBase({ text, linkFiles = true }: { text: string; linkFiles?: boolean }) {
   const docDisplay = useChatDocDisplay();
   const allowFiles = linkFiles && docDisplay === "preview";
   const node = useMemo(() => {
@@ -317,5 +317,9 @@ function MarkdownText({ text, linkFiles = true }: { text: string; linkFiles?: bo
   return node;
 }
 
-const MarkdownTextMemo = memo(MarkdownText);
-export { MarkdownTextMemo as MarkdownText };
+const MarkdownText = memo(MarkdownTextBase);
+// ⚠️ 不能写 `export { MarkdownTextMemo as MarkdownText }` 这类**改名导出**：经 vendor-shim
+// （export * 链 + Rollup manualChunks）会把导出名错误落成内部名（MarkdownTextMemo），
+// 模块前端按 `MarkdownText` 取符号直接模块加载失败（2026-10-30 实测）。导出绑定必须与
+// 消费方引用的名字字面一致。
+export { MarkdownText, MarkdownTextBase };

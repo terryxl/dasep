@@ -110,6 +110,11 @@ import {
   // 模块前端经 @domain alias 自取并打进自己的 bundle），故此处不再需要保全。
   // 资料库相对时间
   formatRelativeTime,
+  // 引用编解码器（员工聊天消息体：EmployeeChatMessages/TeamChat 显示 splitQuotes、
+  // ChatComposer 发送 encodeQuotes）—— 2026-10-30 splitQuotes 实测被 tree-shake 掉，
+  // 员工聊天模块整体加载失败（窗口只剩骨架屏）。
+  splitQuotes,
+  encodeQuotes,
 } from "./vendor-shim";
 
 /**
@@ -135,6 +140,8 @@ import {
   MultiSelectDropdown,
   openChatWithAttachment,
   systemIcon,
+  // 员工向导斜杠技能目录（EmployeeWizard）
+  useSlashSkills,
 } from "./vendor-shim";
 
 /**
@@ -197,6 +204,8 @@ import {
   locateView,
   viewAccess,
   formatRelativeTime,
+  splitQuotes,
+  encodeQuotes,
   // dasep-component 运行时值（模块前端经 import map 消费，见上方 import 处的注释）
   DataListView,
   ViewActions,
@@ -210,4 +219,5 @@ import {
   MultiSelectDropdown,
   openChatWithAttachment,
   systemIcon,
+  useSlashSkills,
 };
