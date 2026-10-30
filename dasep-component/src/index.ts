@@ -188,6 +188,8 @@ export type {
   SlashStatus,
 } from './chat-view/hooks/useSlashCommands.ts'
 export { createRpcClient } from './chat-view/services/client.ts'
+// 数字员工模块自研聊天渲染（EmployeeChatMessages）复用富文本渲染，避免把共享 ChatHistory 改出分支。
+export { MarkdownText } from './chat-view/components/chat/markdown/MarkdownText'
 // 壳消费面扩展（Chat 页下沉后壳改走包根）：modelChain / sessionList / taskRerun /
 // promptUse 全量 + client 类型。
 export { initModelChain, setModelChainEnabled } from './chat-view/store/modelChainStore.ts'

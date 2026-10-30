@@ -28,6 +28,22 @@ export default function TeamPanel({ team, rpc }: {
     [rpc],
   )
 
+  /**
+   * `@` 提及候选 = 团队里的**数字员工**（Lead + 成员，按 id 去重；真人成员不进弹层）。
+   * 群聊输入框里敲 `@` 就列这批人，选中把 `@名字 ` 写进正文。
+   */
+  const mentionMembers = useMemo(() => {
+    const out: Array<{ id: string; name: string; role: string | null }> = []
+    const seen = new Set<string>()
+    const all = team.lead !== null ? [team.lead, ...team.members] : team.members
+    for (const m of all) {
+      if (m.kind !== 'employee' || seen.has(m.id)) continue
+      seen.add(m.id)
+      out.push({ id: m.id, name: m.name, role: m.role })
+    }
+    return out
+  }, [team])
+
   return (
     <aside className={styles.chatPanel}>
       <div className={styles.chatHead}>
@@ -48,6 +64,7 @@ export default function TeamPanel({ team, rpc }: {
           teamId={team.id}
           sender={{ kind: 'human', id: 'user:local', name: '我' }}
           transport={teamChatTransport}
+          members={mentionMembers}
         />
       </div>
     </aside>

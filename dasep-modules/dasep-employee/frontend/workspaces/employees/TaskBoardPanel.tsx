@@ -1,24 +1,29 @@
 /**
- * 任务板（右侧区域独立视图；任务 tab「任务板」入口打开）—— 从群聊页里独立出来的直达页。
+ * 任务板（2026-10-30 改版）—— 右侧独立页。
  *
- * 页面结构：头部（标题 + 右上角「发布任务」）→ 团队选择 → 两个 tab
- *   - 进行中任务：pending（待认领）+ in_progress（进行中），含规划 / 新建 / 认领派发操作；
- *   - 历史任务：completed（已完成）归档台账，只读。
+ * 页面结构：
+ *   头部行：📌 任务板（左）· 两个 tab **居中嵌在标题行**（进行中 / 历史）· 右上角「发布任务」
+ *   搜索行：标题搜索输入框 + 团队/数字员工下拉（纯控件，不带文本标签）
+ *   列表：  两级（主任务/子任务）+ 分页（默认 10 条/页）—— TaskBoard 渲染
  *
- * 「发布任务」与**聊天窗口 @指派**同一条链路（S26 用户拍板规则的后端实现见
- * employee-rpc.ts teamChatSend）：create（owner=被指派人）→ claim（指派即认领）
- * → dispatchTask（mailbox 投喂进员工会话，from 默认团队 Lead）。
- * 区别只在入口：聊天里靠 @员工名 逐个指派，这里是表单里选一个指派人；
- * 选「待认领」则只落板不投喂（等价于聊天里不 @ 任何人时消息投喂 Lead 分析之前的状态）。
- *
- * tab 数据切换不重新拉库：TaskBoard 一次全量拉回，两个 tab 各自前端过滤；
- * 发布成功后 refreshKey 自增 → TaskBoard 重载。
+ * 改版要点：
+ *   - 任务不再限定单团队：一次拉回**全部团队**的任务，搜索/过滤全在前端做
+ *     （团队量小，照全域数映 localQuery 的口径）；「团队/数字员工」下拉既是过滤器也是入口。
+ *   - 「团队任务：目标规划…」提示行已去掉（产品口径）。
+ *   - 发布任务 → 跳转独立发布页（TaskPublishPage）；查看 → TaskDetailPage；产物 → TaskArtifactsPage。
  */
-import { useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
+import type { TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import TaskBoard from './TaskBoard'
+import TaskPublishPage from './TaskPublishPage'
+import TaskDetailPage from './TaskDetailPage'
+import TaskArtifactsPage from './TaskArtifactsPage'
+import { groupTasks } from './TaskBoard'
 import styles from './employees.module.scss'
+
+type BoardView = 'board' | 'publish' | 'view' | 'artifacts'
 
 export default function TaskBoardPanel({ teams, employees, rpc, onOpenTaskChat }: {
   teams: TeamDetail[]
@@ -27,158 +32,183 @@ export default function TaskBoardPanel({ teams, employees, rpc, onOpenTaskChat }
   /** S37：从任务行打开「每任务独立会话」。 */
   onOpenTaskChat?: (employeeId: string, taskId: string) => void
 }) {
-  const [teamId, setTeamId] = useState<string>(teams[0]?.id ?? '')
-  /** 当前 tab：进行中 / 历史。 */
+  /** 当前视图：列表 / 发布页 / 查看页 / 产物页（后三者各自有「← 返回」）。 */
+  const [view, setView] = useState<BoardView>('board')
+  /** 查看 / 产物页的目标任务 id。 */
+  const [viewTaskId, setViewTaskId] = useState<string>('')
+  /** 当前 tab：进行中 / 历史（tab 按钮嵌在头部标题行居中）。 */
   const [tab, setTab] = useState<'active' | 'history'>('active')
-  /** 发布任务表单开合 + 表单态 + 提交反馈。 */
-  const [pubOpen, setPubOpen] = useState(false)
-  const [pubTitle, setPubTitle] = useState('')
-  const [pubAssignee, setPubAssignee] = useState('')
-  const [pubBusy, setPubBusy] = useState(false)
-  const [pubNotice, setPubNotice] = useState<string | null>(null)
-  /** 发布成功 → 自增，驱动 TaskBoard 重载任务列表。 */
-  const [refreshKey, setRefreshKey] = useState(0)
-  // .pagePanel：内容区宽度 80% 居中 + 底部留 50px（与其它独立页同一版式）
-  const panelCls = [styles.chatPanel, styles.pagePanel].join(' ')
+  // 搜索（无文本标签，纯控件）：标题关键字 + 团队/数字员工
+  const [keyword, setKeyword] = useState('')
+  /** 'team:<id>' / 'emp:<id>' / ''（全部）。 */
+  const [target, setTarget] = useState('')
+  // 全团队任务（一次拉回，前端过滤）
+  const [allTasks, setAllTasks] = useState<TeamTaskWire[] | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  /** 发布成功后的回执（列表页顶部展示一条）。 */
+  const [notice, setNotice] = useState<string | null>(null)
 
-  /** 员工 id → 名字（发布反馈里显示）。 */
-  const employeeName = (id: string): string =>
-    employees.find((e) => e.id === id)?.name ?? id
+  const teamIds = useMemo(() => teams.map((t) => t.id), [teams])
 
-  /**
-   * 发布任务：create → claim → dispatch（与聊天窗口 @指派完全一致的三步）。
-   * 指派了员工 = 指派即认领 + 投喂进其会话；未指派 = 只落板待认领，不投喂。
-   * 任何一步失败：前面已成功的步骤保留（任务已在板上），错误原样呈现。
-   */
-  const publishTask = async () => {
-    if (pubBusy || teamId === '' || pubTitle.trim() === '') return
-    setPubBusy(true)
-    setPubNotice(null)
+  const loadTasks = useCallback(async () => {
+    setLoadError(null)
     try {
-      const task = await rpc.taskCreate({
-        teamId,
-        title: pubTitle.trim(),
-        ownerId: pubAssignee === '' ? null : pubAssignee,
-      })
-      if (pubAssignee !== '') {
-        await rpc.taskClaim(task.id, task.revision, pubAssignee)
-        const res = await rpc.taskDispatch(task.id, pubAssignee)
-        setPubNotice(res.delivered
-          ? `已发布并派发给「${employeeName(pubAssignee)}」（其会话已收到）`
-          : `已发布并派发给「${employeeName(pubAssignee)}」（暂未在线，已排队待投）`)
-      } else {
-        setPubNotice('已发布到任务板（待认领）')
-      }
-      setPubTitle('')
-      setPubAssignee('')
-      setPubOpen(false)
-      setRefreshKey((k) => k + 1)
+      const all = await Promise.all(
+        teamIds.map((id) => rpc.taskList(id).catch(() => [] as TeamTaskWire[])),
+      )
+      setAllTasks(all.flat())
     } catch (err) {
-      setPubNotice(err instanceof Error ? err.message : String(err))
-    } finally {
-      setPubBusy(false)
+      setLoadError(err instanceof Error ? err.message : String(err))
+      setAllTasks([])
     }
+  }, [rpc, teamIds])
+
+  useEffect(() => {
+    void loadTasks()
+  }, [loadTasks])
+
+  // ── 搜索 + tab 过滤（前端本地，量级小） ──
+  const filtered = useMemo(() => {
+    let list = allTasks ?? []
+    const kw = keyword.trim().toLowerCase()
+    if (kw !== '') list = list.filter((t) => t.title.toLowerCase().includes(kw))
+    if (target.startsWith('team:')) list = list.filter((t) => t.teamId === target.slice(5))
+    else if (target.startsWith('emp:')) list = list.filter((t) => t.ownerId === target.slice(4))
+    return list.filter((t) => (tab === 'history' ? t.status === 'completed' : t.status !== 'completed'))
+  }, [allTasks, keyword, target, tab])
+
+  /** 查看 / 产物页目标任务 + 其子任务（blockedBy 链归组）。 */
+  const viewTask = useMemo(
+    () => (allTasks ?? []).find((t) => t.id === viewTaskId) ?? null,
+    [allTasks, viewTaskId],
+  )
+  const viewChildren = useMemo(() => {
+    if (viewTask === null) return []
+    const siblings = (allTasks ?? []).filter((t) => t.teamId === viewTask.teamId)
+    return groupTasks(siblings).find((g) => g.task.id === viewTask.id)?.children ?? []
+  }, [allTasks, viewTask])
+
+  const refresh = () => {
+    void loadTasks()
   }
+
+  const onPublished = (message: string) => {
+    setNotice(message)
+    setView('board')
+    refresh()
+  }
+
+  const panelCls = [styles.chatPanel, styles.pagePanel].join(' ')
 
   return (
     <aside className={panelCls}>
-      <div className={styles.chatHead}>
-        <span className={styles.chatAvatar} aria-hidden="true">📌</span>
-        <span className={styles.chatTitle}>任务板</span>
-        {/* 右上角：发布任务（与聊天 @指派同链路；未选团队时禁用） */}
-        <div className={styles.headActions}>
-          <button
-            type="button"
-            className={styles.ssnBtn}
-            disabled={teamId === ''}
-            title={teamId === '' ? '先选择团队' : '发布一条任务并派发给员工（与聊天窗口 @指派同链路）'}
-            onClick={() => { setPubOpen((v) => !v); setPubNotice(null) }}
-          >
-            {pubOpen ? '收起' : '发布任务'}
-          </button>
-        </div>
-      </div>
-      <div className={styles.chatSession}>
-        <span className={styles.chatHint}>
-          团队任务：目标规划 → 子任务 DAG → 派发 → 认领 / 进度 / 完成
-        </span>
-      </div>
-      <div className={styles.auditFilters}>
-        <label className={styles.dialogLabel}>
-          团队
-          <select
-            className={styles.dialogInput}
-            value={teamId}
-            onChange={(e) => setTeamId(e.target.value)}
-          >
-            <option value="">选择团队…</option>
-            {teams.map((t) => (
-              <option key={t.id} value={t.id}>{t.name}</option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {teamId === '' ? (
-        <div className={styles.chatHint}>请先在上方选一个团队——任务板以团队为单位。</div>
-      ) : (
+      {view === 'publish' && (
+        <TaskPublishPage teams={teams} employees={employees} rpc={rpc} onBack={() => setView('board')} onPublished={onPublished} />
+      )}
+      {view === 'view' && viewTask !== null && (
+        <TaskDetailPage
+          task={viewTask}
+          subTasks={viewChildren}
+          employees={employees}
+          teams={teams}
+          rpc={rpc}
+          onBack={() => setView('board')}
+          onChanged={refresh}
+          onOpenTaskChat={(employeeId, taskId) => onOpenTaskChat?.(employeeId, taskId)}
+          onTaskArtifacts={(taskId) => {
+            setViewTaskId(taskId)
+            setView('artifacts')
+          }}
+        />
+      )}
+      {view === 'artifacts' && (
+        <TaskArtifactsPage
+          taskId={viewTaskId}
+          taskTitle={(allTasks ?? []).find((t) => t.id === viewTaskId)?.title ?? ''}
+          rpc={rpc}
+          onBack={() => setView(viewTask !== null ? 'view' : 'board')}
+        />
+      )}
+      {view === 'board' && (
         <>
-          {/* 两个 tab：进行中任务 / 历史任务（与单聊「对话 / 推理链路」同一套样式） */}
-          <div className={styles.chatTabs}>
-            <button
-              type="button"
-              className={tab === 'active' ? `${styles.chatTab} ${styles.chatTabActive}` : styles.chatTab}
-              onClick={() => setTab('active')}
-            >
-              进行中任务
-            </button>
-            <button
-              type="button"
-              className={tab === 'history' ? `${styles.chatTab} ${styles.chatTabActive}` : styles.chatTab}
-              onClick={() => setTab('history')}
-            >
-              历史任务
-            </button>
-          </div>
-          {/* 发布任务表单（与聊天 @指派同链路：create → claim → dispatch） */}
-          {pubOpen && (
-            <div className={styles.teamAdd}>
-              <input
-                className={styles.teamAddInput}
-                value={pubTitle}
-                placeholder="任务描述（做什么、交付什么；对应聊天里 @ 时的消息原文）"
-                onChange={(e) => setPubTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault()
-                    void publishTask()
-                  }
-                }}
-              />
-              <select className={styles.teamAddSelect} value={pubAssignee} onChange={(e) => setPubAssignee(e.target.value)}>
-                <option value="">待认领（不指派）</option>
-                {employees.map((e) => (
-                  <option key={e.id} value={e.id}>{e.name}</option>
-                ))}
-              </select>
+          {/* 头部行：标题（左）+ 两个 tab（居中）+ 发布任务（右） */}
+          <div className={`${styles.chatHead} ${styles.boardHead}`}>
+            <span className={styles.chatAvatar} aria-hidden="true">📌</span>
+            <span className={styles.boardTitle}>任务板</span>
+            <div className={styles.boardTabsCenter}>
               <button
-                className={styles.chatSend}
                 type="button"
-                disabled={pubBusy || pubTitle.trim() === ''}
-                onClick={() => void publishTask()}
+                className={tab === 'active' ? `${styles.chatTab} ${styles.chatTabActive}` : styles.chatTab}
+                onClick={() => setTab('active')}
               >
-                {pubBusy ? '发布中…' : '发布'}
+                进行中任务
+              </button>
+              <button
+                type="button"
+                className={tab === 'history' ? `${styles.chatTab} ${styles.chatTabActive}` : styles.chatTab}
+                onClick={() => setTab('history')}
+              >
+                历史任务
               </button>
             </div>
-          )}
-          {pubNotice !== null && <div className={pubNotice.includes('已发布') ? styles.chatHint : styles.chatError}>{pubNotice}</div>}
+            <div className={styles.headActions}>
+              <button type="button" className={styles.pubHeadBtn} title="发布一条任务并派发给员工（与聊天窗口 @指派同链路）" onClick={() => setView('publish')}>
+                ＋ 发布任务
+              </button>
+            </div>
+          </div>
+
+          {/* 搜索行（纯控件）：标题搜索 + 团队/数字员工 */}
+          <div className={styles.boardToolbar}>
+            <input
+              className={styles.dialogInput}
+              value={keyword}
+              placeholder="搜索任务标题…"
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+            <select
+              className={styles.dialogInput}
+              value={target}
+              onChange={(e) => setTarget(e.target.value)}
+              aria-label="按团队或数字员工筛选"
+            >
+              <option value="">全部团队 / 员工</option>
+              <optgroup label="团队">
+                {teams.map((t) => (
+                  <option key={t.id} value={`team:${t.id}`}>{t.name}</option>
+                ))}
+              </optgroup>
+              <optgroup label="数字员工">
+                {employees.map((e) => (
+                  <option key={e.id} value={`emp:${e.id}`}>{e.name}</option>
+                ))}
+              </optgroup>
+            </select>
+          </div>
+
+          {notice !== null && <div className={styles.chatHint}>{notice}</div>}
+          {loadError !== null && <div className={styles.chatError}>{loadError}</div>}
+          {teams.length === 0 && <div className={styles.chatHint}>还没有团队——先创建团队，再发布任务。</div>}
+
           <div className={styles.teamBody}>
             <TaskBoard
-              teamId={teamId}
+              tasks={filtered}
+              loading={allTasks === null}
+              tab={tab}
               employees={employees}
+              teams={teams}
               rpc={rpc}
+              teamIds={teamIds}
               onOpenTaskChat={onOpenTaskChat}
-              statusFilter={tab}
-              refreshKey={refreshKey}
+              onViewTask={(taskId) => {
+                setViewTaskId(taskId)
+                setView('view')
+              }}
+              onTaskArtifacts={(taskId) => {
+                setViewTaskId(taskId)
+                setView('artifacts')
+              }}
+              onChanged={refresh}
             />
           </div>
         </>

@@ -3,6 +3,14 @@
  *
  * 纯状态管理：首屏加载最近消息（游标分页取更早）、发送追加、错误呈现。
  * 数据通过 transport 注入（模块/壳各自接自己的 RPC），组件不绑定任何渠道。
+ *
+ * ⚠️ 2026-10-30 修复「进入市场团队聊天窗口页面一直闪动」：
+ *   旧实现里 `load` 的依赖数组含 `loading`，而「切团队重置」effect 的依赖含 `load` ——
+ *   loading 一变 → load 换身份 → effect 重跑 → `setMessages([])` → 重新 load → loading 再变 …
+ *   形成永不收敛的自我循环，表现为消息列表被反复清空/重填（页面一直闪）。
+ *   现在：并发闸门全部走 ref（不进依赖），重置 effect 只认 `teamId`，通过 ref 取最新 load；
+ *   同时 `transport` 身份抖动（父级每次渲染传新对象）也不会再触发重载。
+ *   另：`messagesRef` 供 loadMore 取「当前最旧消息」而不把 messages 拉进依赖。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -46,9 +54,21 @@ export function useTeamChat(
     const [draft, setDraft] = useState('')
     const bottomRef = useRef<HTMLDivElement | null>(null)
 
+    /** 并发闸门（ref，不进依赖数组 —— 依赖数组里放 loading 会造成自我循环，见文件头注释）。 */
+    const loadingRef = useRef(false)
+    const loadingMoreRef = useRef(false)
+    const sendingRef = useRef(false)
+    /** 当前消息快照（loadMore 取游标用，避免把 messages 拉进依赖）。 */
+    const messagesRef = useRef<TeamChatMessage[]>([])
+
+    useEffect(() => {
+        messagesRef.current = messages
+    }, [messages])
+
     /** 首屏：最近 N 条（asc 时间线）。 */
     const load = useCallback(async () => {
-        if (loading) return
+        if (loadingRef.current) return
+        loadingRef.current = true
         setLoading(true)
         setError(null)
         try {
@@ -57,14 +77,17 @@ export function useTeamChat(
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err))
         } finally {
+            loadingRef.current = false
             setLoading(false)
         }
-    }, [teamId, transport, loading])
+    }, [teamId, transport])
 
     /** 游标分页：取早于当前最旧消息的更早消息（追加到头部）。 */
     const loadMore = useCallback(async () => {
-        if (loadingMore || messages.length === 0) return
-        const before = messages[0]!.id
+        const cur = messagesRef.current
+        if (loadingMoreRef.current || cur.length === 0) return
+        const before = cur[0]!.id
+        loadingMoreRef.current = true
         setLoadingMore(true)
         setError(null)
         try {
@@ -75,15 +98,17 @@ export function useTeamChat(
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err))
         } finally {
+            loadingMoreRef.current = false
             setLoadingMore(false)
         }
-    }, [teamId, transport, loadingMore, messages])
+    }, [teamId, transport])
 
     /** 发送：transport.send → 追加到时间线尾部（发送者由消费方注入 sender）。 */
     const send = useCallback(
         async (content: string) => {
             const text = content.trim()
-            if (text === '' || sending) return false
+            if (text === '' || sendingRef.current) return false
+            sendingRef.current = true
             setSending(true)
             setError(null)
             try {
@@ -94,21 +119,28 @@ export function useTeamChat(
                 setError(err instanceof Error ? err.message : String(err))
                 return false
             } finally {
+                sendingRef.current = false
                 setSending(false)
             }
         },
-        [teamId, transport, sending],
+        [teamId, transport],
     )
 
-    /** 切换团队 → 重置并重载。 */
+    /** 最新 load 的引用：重置 effect 只认 teamId，靠它拿当前 transport 对应的 load。 */
+    const loadRef = useRef(load)
+    useEffect(() => {
+        loadRef.current = load
+    }, [load])
+
+    /** 切换团队 → 重置并重载（只认 teamId，不允许因 transport/load 身份变化而重跑）。 */
     useEffect(() => {
         setMessages([])
         setDraft('')
         setError(null)
-        void load()
-    }, [teamId, load])
+        void loadRef.current()
+    }, [teamId])
 
-    /** 新消息到达 → 自动滚底（无历史滚动位置时）。 */
+    /** 新消息到达 → 自动滚底（仅条数变化时，避免流式更新时抖动）。 */
     useEffect(() => {
         const el = bottomRef.current
         if (el) el.scrollIntoView({ block: 'end' })

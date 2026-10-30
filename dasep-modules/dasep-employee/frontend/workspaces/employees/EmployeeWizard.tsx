@@ -259,6 +259,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
             <input className={styles.dialogInput} value={wCredential} placeholder="如：marketing-creds（可空）" onChange={(e) => setWCredential(e.target.value)} />
           </label>
         </div>
+        <div className={styles.wizardRow}>
           <label className={styles.dialogLabel}>
             沙箱模式（限制文件与命令执行权限：只读=仅可读取；可写=工作区内写入；完全控制=不受限，最高权限）
             <select className={styles.dialogInput} value={wSandbox} onChange={(e) => setWSandbox(e.target.value)}>
@@ -271,6 +272,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
             记忆范围（记忆与知识边界：同范围共享记忆，异范围互相隔离；留空用默认空间）
             <input className={styles.dialogInput} value={wMemory} placeholder="如：team-marketing（可空）" onChange={(e) => setWMemory(e.target.value)} />
           </label>
+        </div>
         {/* 上下文模式 + 状态：同一行左右两栏（.wizardRow） */}
         <div className={styles.wizardRow}>
           <label className={styles.dialogLabel}>

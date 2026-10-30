@@ -9,8 +9,9 @@
  *     员工模型装配；前端绝不自己 createSession —— 那会造出不在映射表里的孤儿会话）；
  *  2. 拿真实 `sessionId` 交给 `useChatSession`：follow `session/follow` 实时流拿到 assistant 流式输出，
  *     `session/page` 翻页拿更早历史，`session/prompt` 提交 —— 与壳 Chat 页**同一条链路**；
- *  3. 渲染交给 dasep-component 的 `ChatHistory`（懒加载）：markdown、工具过程、已停止标记、
- *     「加载更早消息」、贴底、虚拟列表全部复用，本模块不再自绘气泡。
+ *  3. 渲染交给模块内自研的 `EmployeeChatMessages`（微信式：左侧头像+名字、悬浮显隐内联按钮、
+ *     「思考执行中…」瞬态）—— **不再复用壳 ChatHistory**，因为壳 ChatHistory 与「新建任务」共用，
+ *     改它会波及新建任务；模块内自研组件只被数字员工侧引用，零波及。
  *
  * **P1：会话模型 =「永续主线 + 显式分叉」。**
  * 默认**接着聊**（同一条主线会话，人格/记忆连贯）；只有用户显式点「＋新建」才**归档旧会话、开一条新主线**。
@@ -36,28 +37,42 @@ import {
   ComposerAttachments,
   useChatAttachments,
   composeFileRefs,
-  // 模型调用链 / 会话流水 / 消息列表：三件全部与「新建任务聊天窗口」同一套，
-  // 所以员工侧看到的口径（链路条目、轮次切分、气泡样式）与那边逐字一致。
+  // 模型调用链 / 会话流水：与「新建任务聊天窗口」同一套 hook（数据口径一致），
+  // 但消息呈现改用模块内自研的 EmployeeChatMessages（微信式，避免改动共享 ChatHistory 波及新建任务）。
   useModelChainEnabled,
   useChatSession,
-  useMessageSelection,
   ChainLog,
 } from '@dasep-ai/component'
+import { encodeQuotes, type QuoteRef } from '@dasep-ai/common'
 import type { EmployeeDetail, EmployeeSession } from '@domain/index'
 import type { EmployeeChatOpenResult } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import { ChatComposer } from './ChatComposer'
 import { avatarById, employeeAvatar } from './market/employeeAvatars'
 import { buildMockEmployeeChat } from '../../data/mock-chat-history'
+import type { QuoteJumpRequest } from './EmployeeChatMessages'
 import styles from './employees.module.scss'
 
+/** 最多同时携带 6 条引用（与新建任务 Chat 页同口径，超出截断）。 */
+const MAX_QUOTES = 6
+
+/** 引用条里显示的摘录：压成一行（换行/多空格折叠），超长交给 CSS 省略。 */
+function quotePreview(q: QuoteRef): string {
+  return q.text.replace(/\s+/g, ' ').trim()
+}
+
+/** 引用去重 key（同一引用重复点「引用回复」不叠加）。 */
+function quoteKeyOf(q: QuoteRef): string {
+  return q.from === 'external'
+    ? `e|${q.sourceLabel ?? ''}|${q.text}`
+    : `h|${q.seq ?? q.messageId ?? ''}`
+}
+
 /**
- * 消息流渲染层：`ChatHistory` 是重依赖（虚拟列表 + markdown 渲染 + 过程投影），
+ * 消息流渲染层：数字员工专属的「微信式」消息组件（模块内自研，**新建任务不引用**）。
  * 单独成 chunk、首次进单聊才拉取 —— 与「面板全部懒加载」的口径一致。
  */
-const ChatHistory = lazy(async () => ({
-  default: (await import('@dasep-ai/component')).ChatHistory,
-}))
+const EmployeeChatMessages = lazy(() => import('./EmployeeChatMessages'))
 
 /** 会话条目标题：优先 dasep.db 的员工会话标题（隔离落地 userTitle），无标题回落「序号 + 时间戳」。 */
 function sessionLabel(s: EmployeeSession, index: number): string {
@@ -99,6 +114,15 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
   const [forking, setForking] = useState(false)
   const [draft, setDraft] = useState('')
   /**
+   * 待发送引用（2026-10-30，与「新建任务」Chat 页同一套做法）：
+   * 点消息上的「引用回复」不是往输入框塞文本，而是把 `QuoteRef` 收集到这里，
+   * 由 `ChatComposer` 的引用条**附着在输入盒上沿**显示（摘录 + ✕，点摘录可跳回原消息）；
+   * 发送时才用 `encodeQuotes` 拼成 `<quote …>` 前缀 + 正文提交给 DSH。
+   */
+  const [quotes, setQuotes] = useState<QuoteRef[]>([])
+  /** 引用条 → 原消息的定位请求（token 变一次触发一次滚动 + 高亮）。 */
+  const [quoteJump, setQuoteJump] = useState<QuoteJumpRequest | null>(null)
+  /**
    * 单聊输入框的「待发送附件」暂存桶（与壳 Chat 页同源的 store/composerDraft）。
    * 桶键 = 当前单聊的员工 id —— 窗口身份就是员工：切到另一个员工 → 换桶（不串窗）。
    * 和壳里一样**发送时才上传**：那时 chatOpen 已经把真实 sessionId 拿回来了。
@@ -134,8 +158,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
     // 提交成功后清空暂存桶；失败则保留，用户可直接重试
     onAttachmentsConsumed: () => attachments.clear(),
   })
-  /** 消息多选实例（ChatHistory 的必填协作对象；壳里由聊天页持有，这里由本面板持有）。 */
-  const selection = useMessageSelection(chat.messages)
 
   /** 当前查阅的会话行（用于判断归档只读）。 */
   const viewingSession = sessions.find((s) => s.sessionId === followSessionId) ?? null
@@ -266,8 +288,9 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
     }
   }
 
-  /** 会话打开中：既没结果也没报错（此时 ChatHistory 显示骨架 / 输入框禁用）。 */
-  const opening = chatSession === null && chatError === null  /** 输入框可否发送：会话已 open、不在只读态，且正文或附件至少一个非空。 */
+  /** 会话打开中：既没结果也没报错（此时消息区显示骨架 / 输入框禁用）。 */
+  const opening = chatSession === null && chatError === null
+  /** 输入框可否发送：会话已 open、不在只读态，且正文或附件至少一个非空。 */
   const hasPayload = draft.trim() !== '' || attachments.items.length > 0
 
   /**
@@ -287,28 +310,55 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
     const text = draft
     const body = composeFileRefs(attachments.fileRefs(), text.trim())
     if (body.trim() === '' && attachments.items.length === 0) return
+    // 引用只在发送时并入 payload：`<quote …>` + 提示行 + 正文（与新建任务 Chat 页同一编解码器）
+    const payload = quotes.length > 0 ? encodeQuotes(quotes, body) : body
     setDraft('')
-    const accepted = await chat.submit(body)
-    if (!accepted) setDraft(text)
+    const accepted = await chat.submit(payload)
+    if (!accepted) {
+      setDraft(text)
+    } else {
+      // 受理成功才清引用条；失败则保留，用户可直接重发（引用不会丢）
+      setQuotes([])
+    }
   }
+
+  /** 头像节点（头部与每条 AI 消息共用同一口径：自选 avatar → 同名模板 → 默认蓝人形）。 */
+  const avatar = avatarById(employee?.avatar) ?? employeeAvatar(employee?.name ?? '')
+  const avatarNode = (
+    <span
+      className={avatar.bg ? `${styles.chatAvatar} ${styles.empAvatarSolid}` : styles.chatAvatar}
+      style={avatar.bg ? { background: avatar.bg } : undefined}
+      aria-hidden="true"
+    >
+      {avatar.icon}
+    </span>
+  )
+
+  /** 点名字/头像 →「@ 员工」追加到输入框（若已有正文且末尾非空白，先补一个空格）。 */
+  const mentionEmployee = useCallback((name: string) => {
+    setDraft((d) => (d.length > 0 && !/\s$/.test(d) ? `${d} @${name} ` : `${d}@${name} `))
+  }, [])
+
+  /** 引用回复：把该条消息收进引用条（挂在输入盒上沿），重复引用不叠加、最多 6 条。 */
+  const quoteReply = useCallback((q: QuoteRef) => {
+    setQuotes((arr) => {
+      const key = quoteKeyOf(q)
+      if (arr.some((x) => quoteKeyOf(x) === key)) return arr
+      if (arr.length >= MAX_QUOTES) return arr
+      return [...arr, q]
+    })
+  }, [])
+
+  /** 引用条里点摘录 → 定位回被引用的原消息（发给消息流，按 seq / messageId 找并闪一下）。 */
+  const jumpToQuote = useCallback((q: QuoteRef) => {
+    setQuoteJump({ seq: q.seq, messageId: q.messageId, token: Date.now() })
+  }, [])
 
   return (
     /* ChatDropZone = 拖拽落区（与壳 Chat 页同款组件，落下的文件直接进待发送横条）。 */
     <ChatDropZone className={styles.chatPanel} onAddFiles={attachments.addFiles}>
       <div className={styles.chatHead}>
-        {(() => {
-          // 头像：员工自选（avatar 字段）优先，未设置 → 同名模板映射 → 默认蓝人形（与侧栏同口径）
-          const avatar = avatarById(employee?.avatar) ?? employeeAvatar(employee?.name ?? '')
-          return (
-            <span
-              className={avatar.bg ? `${styles.chatAvatar} ${styles.empAvatarSolid}` : styles.chatAvatar}
-              style={avatar.bg ? { background: avatar.bg } : undefined}
-              aria-hidden="true"
-            >
-              {avatar.icon}
-            </span>
-          )
-        })()}
+        {avatarNode}
         <span className={styles.chatTitle}>
           {/* 第一行：名字 + 在线状态 pill（紧跟名字，留 6px 间距） */}
           <span className={styles.chatNameRow}>
@@ -398,8 +448,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
           正在查阅已归档的历史会话（只读）。要继续对话请切回主线或新建会话。
         </div>
       )}
-      {/* 模型调用链入口（受「设置 · 通用 · 模型调用链」开关控制显隐；与新建任务聊天窗口
-          同款两档 tab、同款文案）。开关关闭时整块不渲染，页面回到纯对话。 */}
       {/* 工作空间漂移提示（2026-10-29）：团队改过工作空间，但这条会话还钉在旧目录 ——
           沙箱可写根因此不是团队目录，「只在团队目录内写」这条策略实际无从判定。
           只提示、不自动重开：重开会丢上下文，得人来决定。 */}
@@ -413,6 +461,8 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
           </button>
         </div>
       )}
+      {/* 模型调用链入口（受「设置 · 通用 · 模型调用链」开关控制显隐；与新建任务聊天窗口
+          同款两档 tab、同款文案）。开关关闭时整块不渲染，页面回到纯对话。 */}
       {chainEnabled && (
         <div className={styles.chatTabs}>
           <button
@@ -438,31 +488,29 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
           <ChainLog chain={chat.chain} />
         </div>
       ) : (
-        /* 消息流：ChatHistory 自带「加载更早消息」/ 错误重试 / 空态 / 贴底 / 虚拟列表，
-           这里只需把 hook 的状态面透传过去。 */
+        /* 消息流：EmployeeChatMessages 自带「加载更早」/ 错误重试 / 空态 / 贴底 / 微信式头像+名字头行；
+           这里只需把 hook 的状态面透传过去。任务模式与单聊同一套呈现。 */
         <div className={styles.chatHistoryWrap}>
           <Suspense fallback={<div className={styles.chatEmptyHint}>正在载入对话组件…</div>}>
-            <ChatHistory
+            <EmployeeChatMessages
               // 会话切换 = 重挂载 = 重新走「打开 → 定位到底」（与壳 Chat 页同口径）
               key={followSessionId ?? 'opening'}
               messages={showMockHistory ? mockHistory : chat.messages}
-              chain={chat.chain}
-              events={chat.events}
-              streaming={chat.streaming}
-              working={chat.working}
-              stopped={chat.stopped}
-              hardStopped={chat.hardStopped}
-              onLoadChain={() => chat.loadChain()}
               sessionId={chat.sessionId}
+              working={chat.working}
+              hasMore={showMockHistory ? false : chat.hasMore}
+              loadingMore={chat.loadingMore}
               status={opening ? 'loading' : showMockHistory ? 'ready' : chat.status}
               error={chatError ?? chat.error}
               retryableText={chat.retryableText}
-              hasMore={showMockHistory ? false : chat.hasMore}
-              loadingMore={chat.loadingMore}
               onLoadMore={() => { void chat.loadMore() }}
               onRetryOpen={() => chat.retryOpen()}
               onRetryLastMessage={() => { void chat.retryLastMessage() }}
-              selection={selection}
+              executorName={employee?.name ?? employeeId}
+              executorAvatar={avatarNode}
+              onMention={mentionEmployee}
+              onQuote={quoteReply}
+              jump={quoteJump}
             />
           </Suspense>
         </div>
@@ -486,6 +534,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
           return true
         }}
         attachmentsSlot={<ComposerAttachments items={attachments.items} onRemove={attachments.remove} />}
+        // 引用条：附着在输入盒上沿（与新建任务同款 —— 摘录可点回原消息、✕ 取消引用）
+        quote={quotes.map((q) => ({
+          key: quoteKeyOf(q),
+          text: quotePreview(q),
+          onClose: () => setQuotes((arr) => arr.filter((x) => quoteKeyOf(x) !== quoteKeyOf(q))),
+          onJump: q.seq !== null ? () => jumpToQuote(q) : undefined,
+        }))}
       />
     </ChatDropZone>
   )

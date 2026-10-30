@@ -12,6 +12,7 @@
         "build:storage": "node node_modules/typescript/bin/tsc -p dasep-storage/tsconfig.json",
         "build:core": "node node_modules/typescript/bin/tsc -p dasep-core/tsconfig.json",
         "build:plugins": "node ./scripts/build-plugins.js",
+        "build:modules": "node ./scripts/build-module-backends.mjs && node ./scripts/build-module-frontends.mjs",
         "build:host": "node node_modules/typescript/bin/tsc -p host/tsconfig.json",
         "build:desktop": "pnpm --dir dasep-desktop build",
         "build:dasep": "pnpm build:common && pnpm build:doc-engine && pnpm build:storage && pnpm build:plugins && pnpm build:host",

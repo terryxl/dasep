@@ -4,14 +4,49 @@
  * 三处共用：单聊 ChatPanel / 群聊 TeamChat / 会议室 MeetingRoom。
  * 左侧 textarea（Enter 发送、Shift+Enter 换行、粘贴文件可接管），右侧竖排圆钮
  * （可选回形针上传；busy 且传了 onStop 时发送钮换「停止」）。
- * 能力全由 props 决定：不传 onPickFiles 就没有回形针，不传 onStop 就没有停止钮。
+ * 能力全由 props 决定：不传 onPickFiles 就没有回形针，不传 onStop 就没有停止钮，
+ * 不传 quote 就没有引用条，不传 mentionItems 就没有 `@` 弹层。
+ *
+ * **引用条（2026-10-30，照抄「新建任务」Chat 页 Composer 的做法）**：
+ * 引用不是输入框里的文字，而是**附着在输入盒上沿的一行**（.chatComposer 的首行，
+ * 顶部圆角随输入盒的 overflow:hidden 一起裁切）。每格 = 摘录（点它跳回原消息）+ ✕（移除该条），
+ * 多条时同一行平分宽度。`<quote>` 的编码在**发送时**由 ChatPanel 用 `encodeQuotes` 拼进 payload，
+ * 输入盒本身完全不感知编码格式。
+ *
+ * **`@` 提及弹层（2026-10-30，群聊用）**：
+ * 光标前出现 `@` 且其后没有空白 = 正在 @ 人 → 在输入盒上方弹出候选层（团队里的数字员工），
+ * 继续输入即按名字前缀过滤；↑/↓ 选、Enter 选中（此时**不发送**）、Esc 关闭、点击也选中。
+ * 选中 = 把 `@` 到光标的这段替换成 `@名字 `（带一个尾空格，方便接着写）。
+ * 只有传了 `mentionItems` 才启用 —— 单聊/会议室不传就没有这一层。
  *
  * 发送可行性（canSend）由外层通过 sendDisabled 全权控制——组件不猜业务规则
  * （比如「有附件无正文也可发」只有单聊知道）。
  */
-import { useRef, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ICONS } from '@dasep-ai/component'
 import styles from './employees.module.scss'
+
+/** 引用条里的一格（纯展示，不含编码信息）。 */
+export interface ComposerQuoteItem {
+  /** 唯一 key（同一条引用重复选不叠加）。 */
+  key: string
+  /** 单行摘录（已压掉换行，超长由 CSS 省略）。 */
+  text: string
+  /** 移除这一条引用。 */
+  onClose: () => void
+  /** 定位回原消息；不传 = 该格不可跳（只剩 ✕ 可点）。 */
+  onJump?: () => void
+}
+
+/** `@` 提及候选（群聊 = 团队里的数字员工）。 */
+export interface ComposerMentionItem {
+  /** 唯一 key（员工 id）。 */
+  key: string
+  /** 插入正文的名字。 */
+  label: string
+  /** 次要说明（岗位 / 角色），可空。 */
+  hint?: string
+}
 
 export interface ChatComposerProps {
   value: string
@@ -35,32 +70,189 @@ export interface ChatComposerProps {
    * 在 .chatComposerWrap 内，否则超出圆角盒的部分会被裁掉（壳里也是这个层级关系）。
    */
   attachmentsSlot?: ReactNode
+  /** 待发送的引用（附着在输入盒上沿；空数组 / 不传 = 无引用条）。 */
+  quote?: ReadonlyArray<ComposerQuoteItem>
+  /** `@` 提及候选（传了才启用弹层；空数组 = 有 @ 也没人可选）。 */
+  mentionItems?: ReadonlyArray<ComposerMentionItem>
 }
+
+/** 正在输入的 `@` token：start = `@` 下标，end = 光标，query = `@` 与光标之间的文字。 */
+interface AtToken {
+  start: number
+  end: number
+  query: string
+}
+
+/** 弹层最多展示几条（再多的靠继续输入过滤）。 */
+const MENTION_LIMIT = 8
 
 export function ChatComposer(props: ChatComposerProps) {
   const {
     value, onChange, onSend, placeholder, disabled, sendDisabled,
-    busy, onStop, onPickFiles, onPasteFiles, attachmentsSlot,
+    busy, onStop, onPickFiles, onPasteFiles, attachmentsSlot, quote, mentionItems,
   } = props
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const areaRef = useRef<HTMLTextAreaElement>(null)
   const canSend = disabled !== true && sendDisabled !== true
+
+  /** 当前正在输入的 `@` token（null = 弹层关闭）。 */
+  const [at, setAt] = useState<AtToken | null>(null)
+  /** 弹层高亮下标（↑/↓ 或鼠标悬浮）。 */
+  const [atIndex, setAtIndex] = useState(0)
+  /** 选中候选后要把光标摆到的位置（受控组件：等 value 落定再放）。 */
+  const pendingCaretRef = useRef<number | null>(null)
+
+  /**
+   * 从光标往前扫：最近一个 `@` 与光标之间**不含空白** = 正在 @ 人。
+   * 没配 mentionItems 时恒为 null（单聊 / 会议室完全不启用）。
+   */
+  const detectAt = (text: string, caret: number): AtToken | null => {
+    if (mentionItems === undefined || mentionItems.length === 0) return null
+    const upto = text.slice(0, caret)
+    const m = /@([^@\s]*)$/.exec(upto)
+    if (m === null) return null
+    const query = m[1] ?? ''
+    return { start: caret - query.length - 1, end: caret, query }
+  }
+
+  /** 候选：按 query 过滤（空 query = 列全部），最多 MENTION_LIMIT 条。 */
+  const candidates = useMemo<ReadonlyArray<ComposerMentionItem>>(() => {
+    if (at === null || mentionItems === undefined) return []
+    const q = at.query.trim().toLowerCase()
+    const hit = q === '' ? mentionItems : mentionItems.filter((m) => m.label.toLowerCase().includes(q))
+    return hit.slice(0, MENTION_LIMIT)
+  }, [at, mentionItems])
+
+  /** 选中一条候选：把 `@…光标` 整段替换成 `@名字 `，并把光标摆到插入点之后。 */
+  const pickMention = (item: ComposerMentionItem) => {
+    if (at === null) return
+    const before = value.slice(0, at.start)
+    const after = value.slice(at.end)
+    const inserted = `@${item.label} `
+    onChange(`${before}${inserted}${after}`)
+    pendingCaretRef.current = before.length + inserted.length
+    setAt(null)
+    setAtIndex(0)
+  }
+
+  // 受控组件：value 落定后再放光标（直接放会被夹回旧长度）
+  useEffect(() => {
+    const pos = pendingCaretRef.current
+    if (pos === null) return
+    pendingCaretRef.current = null
+    const el = areaRef.current
+    if (el === null) return
+    el.focus()
+    el.setSelectionRange(pos, pos)
+  }, [value])
+
+  const activeIndex = candidates.length === 0 ? 0 : Math.min(atIndex, candidates.length - 1)
 
   return (
     <div className={styles.chatComposerWrap}>
       {attachmentsSlot}
+      {/* @ 提及弹层：贴在输入盒上沿往外弹（在 .chatComposer 之外，避免被圆角/overflow 裁掉） */}
+      {at !== null && (
+        <div className={styles.chatMentionMenu} role="listbox" aria-label="@ 数字员工">
+          {candidates.length === 0 ? (
+            <div className={styles.chatMentionEmpty}>没有匹配的数字员工</div>
+          ) : (
+            candidates.map((m, i) => (
+              <button
+                key={m.key}
+                type="button"
+                role="option"
+                aria-selected={i === activeIndex}
+                className={i === activeIndex ? `${styles.chatMentionItem} ${styles.chatMentionItemOn}` : styles.chatMentionItem}
+                // 用 mousedown 拦掉默认行为：否则 textarea 先 blur、弹层先关，click 就点不到了
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setAtIndex(i)}
+                onClick={() => pickMention(m)}
+              >
+                <span className={styles.chatMentionName}>{m.label}</span>
+                {m.hint !== undefined && m.hint !== '' && (
+                  <span className={styles.chatMentionHint}>{m.hint}</span>
+                )}
+              </button>
+            ))
+          )}
+        </div>
+      )}
       <div className={styles.chatComposer}>
+        {/* 引用条：附着在输入盒上沿（首行，顶部圆角随输入盒裁切）—— 与新建任务同款 */}
+        {quote !== undefined && quote.length > 0 && (
+          <div className={styles.chatQuoteBar}>
+            {quote.map((it) => (
+              <div key={it.key} className={styles.chatQuoteItem}>
+                {/* 整格可点：定位回被引用的原消息（不取消引用）；✕ 只移除这一条 */}
+                <button
+                  type="button"
+                  className={styles.chatQuoteJump}
+                  onClick={() => it.onJump?.()}
+                  disabled={it.onJump === undefined}
+                  title={it.onJump !== undefined ? '定位到被引用的原消息' : undefined}
+                >
+                  <span className={styles.chatQuoteText}>{it.text}</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.chatQuoteClose}
+                  aria-label="取消引用"
+                  title="取消引用"
+                  onClick={it.onClose}
+                >
+                  {ICONS['close']}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className={styles.chatInputArea}>
           <textarea
+            ref={areaRef}
             className={styles.chatInput}
             value={value}
             placeholder={placeholder}
             disabled={disabled}
-            onChange={(e) => onChange(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value
+              onChange(next)
+              // 输入变化即重算 @ token，并把高亮复位到第一条
+              setAt(detectAt(next, e.target.selectionStart))
+              setAtIndex(0)
+            }}
+            // 光标移动 / 点击也重算（ArrowLeft 走进已有 @ token 时同样要弹）
+            onSelect={(e) => setAt(detectAt(e.currentTarget.value, e.currentTarget.selectionStart))}
+            onBlur={() => window.setTimeout(() => setAt(null), 120)}
             onPaste={(e) => {
               const files = Array.from(e.clipboardData?.files ?? [])
               if (files.length > 0 && onPasteFiles?.(files) === true) e.preventDefault()
             }}
             onKeyDown={(e) => {
+              // 弹层开着时键盘归弹层：↑/↓ 选、Enter 选中、Esc 关闭（此时 Enter 不发送）
+              if (at !== null && candidates.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  setAtIndex((i) => (i + 1) % candidates.length)
+                  return
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setAtIndex((i) => (i - 1 + candidates.length) % candidates.length)
+                  return
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  const hit = candidates[activeIndex]
+                  if (hit !== undefined) pickMention(hit)
+                  return
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setAt(null)
+                  return
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
                 if (canSend) onSend()

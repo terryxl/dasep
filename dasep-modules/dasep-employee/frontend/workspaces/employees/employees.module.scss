@@ -611,9 +611,9 @@
   flex-direction: column;
   background: var(--work-bg);
   border-left: 1px solid var(--line-soft);
-  // 底部 24px（原 12px × 2）：输入框下边框与系统底边拉开一档。
-  // 中间 .chatMsgList 是 flex:1 + min-height:0，多出来的 12px 由它让出，输入框自然上移、板面不溢出。
-  padding: 8px 0px 24px 0px;
+  // 底部 12px：输入框自身另有 .chatComposerWrap 的 12px margin-bottom，合计约 24px 底边（与旧观感一致）。
+  // 中间 .chatMsgList 是 flex:1 + min-height:0，多出来的间距由它让出，输入框自然上移、板面不溢出。
+  padding: 8px 0px 12px 0px;
   gap: 8px;
   // 面板自身不滚动：中间区（.chatHistoryWrap / .chatChainWrap）是 flex:1 + min-height:0 的滚动容器。
   // 若这里再留 auto，中间区拿不到确定高度 → 虚拟列表测高失效、贴底与「加载更早」都会失准。
@@ -903,15 +903,20 @@
 .chatComposerWrap {
   flex: none;
   position: relative;
-  // 与消息列表（chat.module.scss .msgList）同一内容列：同宽 + 居中，
-  // 窄面板时左右边缘对齐消息区，宽面板时一起封顶 1180px 居中。
-  width: min(100%, var(--chat-col, 1180px));
-  margin: 0 auto;
+  /* 与消息流同宽（2026-10-30）：消息区 .scroll 的内边距是 12px（左/右），
+     所以输入盒也走 border-box + 100% 宽 + 左右 12px —— 两栏严格等宽对齐。
+     ⚠️ 不再用 min(100%, 1180px) 封顶：消息区本身不封顶，一封顶宽窗口下输入盒就比消息区窄一截；
+     且旧写法缺 box-sizing，content-box 下 width:100% + padding 会多出 32px 被面板裁掉（右侧贴边）。 */
+  box-sizing: border-box;
+  width: 100%;
+  /* 输入框自身下边距（2026-10-30）：.pagePanel/.pageForm 去掉 50px 底部 padding 后，
+     由输入盒**单独**留出底部呼吸空间，不再靠整页垫底。 */
+  margin: 0 auto 12px;
   // 横条贴齐输入盒：左右同宽（--chat-pad 归零）/ 底边贴上沿（--composer-pt 归零）
   --chat-pad: 0px;
   --composer-pt: 0px;
-  // 内边距对齐消息列表的 --chat-pad（16px），输入盒与消息左右边缘严格对齐
-  padding: 0px 16px;
+  // 内边距对齐消息区（.scroll 的 12px），输入盒与消息左右边缘严格对齐
+  padding: 0px 12px;
 }
 
 .chatComposer {
@@ -923,6 +928,137 @@
   border-radius: 18px;
   overflow: hidden;
   transition: 0.15s;
+}
+
+/* ── 引用条（2026-10-30，照样新建任务 Chat 页 Composer 的 .quote-bar） ──
+   附着在输入盒**上沿**：挂在 .chatComposer 内部当首行，顶部圆角由输入盒的 overflow:hidden 裁切。
+   一条引用 = 整行；多条 = 同一行平分宽度，每格独立跳转 + 独立 ✕。 */
+.chatQuoteBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--strip-bg);
+  color: var(--text-2);
+  font-size: 12px;
+}
+.chatQuoteItem {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chatQuoteItem + .chatQuoteItem {
+  border-left: 1px solid var(--line-soft);
+  padding-left: 8px;
+}
+.chatQuoteJump {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+.chatQuoteJump:disabled {
+  cursor: default;
+}
+.chatQuoteJump:not(:disabled):hover .chatQuoteText {
+  color: var(--text);
+}
+.chatQuoteText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chatQuoteClose {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.chatQuoteClose:hover {
+  background: var(--brand-14);
+  color: var(--text);
+}
+.chatQuoteClose > svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* ── @ 提及弹层（2026-10-30，群聊输入 @ 选数字员工） ──
+   挂在 .chatComposerWrap（position:relative）里、贴在输入盒上沿往外弹；
+   不放进 .chatComposer 内部 —— 那边 overflow:hidden 会把超出圆角的部分裁掉。 */
+.chatMentionMenu {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 4px);
+  z-index: 30;
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--strip-bg);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+}
+.chatMentionItem {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.chatMentionItemOn {
+  background: var(--brand-14);
+  color: var(--text);
+}
+.chatMentionName {
+  flex: 0 0 auto;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.chatMentionHint {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chatMentionEmpty {
+  padding: 8px 9px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  text-align: center;
 }
 
 /* textarea 行：抄壳 .c-area 的排版（上下贴边、底部留窄）。
@@ -1606,10 +1742,12 @@
 /* ---------- 独立页统一版式（新建员工 / 创建团队 / 会议室 / IM绑定 / 任务板 / 审计报告） ----------
    与 .chatPanel 叠加使用（本段在其后定义，同特异性后者生效）：
    左右各 10% padding ⇒ 内容区 = 面板宽度的 80% 且天然居中；
-   底部 50px ⇒ 内容不贴窗口底边（面板本身仍是满宽、满高，背景与左边框不变）。 */
+   底部 16px ⇒ 内容不贴窗口底边（面板本身仍是满宽、满高，背景与左边框不变）。
+   ⚠️ 2026-10-30：原底部 50px 去掉 —— 那段空白本是为聊天输入框留的底边，现已改由
+   .chatComposerWrap 自带 margin-bottom 单独提供，不必再让整页底部垫 50px。 */
 .pagePanel {
   box-sizing: border-box;
-  padding: 8px 10px 50px;
+  padding: 8px 10px 16px;
 }
 
 /* 独立页顶部的选择/筛选区：与「新建数字员工」表单同一套观感
@@ -1934,14 +2072,15 @@
 }
 
 /* 右侧独立页里的表单容器（创建团队页用）：纵向排布 + 自身可滚动，
-   页面高度不足时表单能滚，不会被裁掉「创建」按钮。 */
+   页面高度不足时表单能滚，不会被裁掉「创建」按钮。
+   ⚠️ 2026-10-30：底部 50px → 16px（与 .pagePanel 同步，去掉底部大块空白；聊天输入框改自带 margin）。 */
 .pageForm {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  padding: 2px 14px 50px 8px;
+  padding: 2px 14px 16px 8px;
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -2185,3 +2324,543 @@
 .chatNameRow .empStatusOff {
   flex: 0 0 auto;
 }
+
+/* ═══════════════════════════════════════════════════════════════════
+   任务板改版（2026-10-30）：tab 居中进标题行 / 搜索行 / 两级列表 + 翻页 /
+   发布任务独立页 / 查看页（任务轴）/ 产物页
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* 头部行需要 position 锚点：tab 绝对居中嵌在标题行里 */
+.boardHead {
+  position: relative;
+}
+
+/* 头部左侧标题（不参与 flex:1 撑开 —— 居中 tab 用绝对定位，不受它影响） */
+.boardTitle {
+  flex: 0 0 auto;
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* 嵌在标题行正中的两个 tab（与 .chatTabs 同一套视觉，绝对定位居中） */
+.boardTabsCenter {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: var(--white-07);
+  border-radius: 10px;
+}
+
+/* 搜索行：标题输入框 + 团队/数字员工下拉（纯控件，无文本标签） */
+.boardToolbar {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  padding: 0 8px;
+
+  .dialogInput {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  select.dialogInput {
+    flex: 0 0 200px;
+  }
+}
+
+/* ── 两级任务列表 ── */
+.taskList {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border: solid 1px var(--line-soft);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.taskRow {
+  display: grid;
+  grid-template-columns: minmax(160px, 1.5fr) 108px minmax(140px, 1.8fr) 118px 118px 62px auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: solid 1px var(--line-soft);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.taskRow:last-child {
+  border-bottom: none;
+}
+
+/* 表头行 */
+.taskHeadRow {
+  background: var(--white-07);
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 6px 10px;
+}
+
+/* 主任务行 */
+.taskRowMain {
+  background: transparent;
+
+  &:hover {
+    background: var(--white-07);
+  }
+}
+
+/* 子任务行：缩进 + 弱化（树形层级靠缩进与底色区分） */
+.taskRowSub {
+  background: var(--white-04);
+  color: var(--text-2);
+  padding-left: 26px;
+
+  .taskCellName {
+    font-weight: 400;
+  }
+
+  .taskCellDesc,
+  .taskCellTime {
+    color: var(--text-3);
+  }
+
+  &:hover {
+    background: var(--white-07);
+  }
+}
+
+.taskGroup {
+  display: contents;
+}
+
+/* 单元格 */
+.taskCellName {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 名称行里的状态 pill 不收缩（badgeActive/badgeDisabled/badgeTaskDone 已有全局样式） */
+.taskCellName .badgeActive,
+.taskCellName .badgeDisabled,
+.taskCellName .badgeTaskDone {
+  flex: 0 0 auto;
+  transform: scale(0.92);
+  transform-origin: left center;
+}
+
+.taskCellOwner {
+  flex: none;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.taskCellDesc {
+  min-width: 0;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+
+.taskCellTime {
+  flex: none;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.taskCellStatus {
+  flex: none;
+  color: var(--text-3);
+}
+
+.taskCellOps {
+  display: flex;
+  gap: 4px;
+  justify-content: flex-end;
+
+  button {
+    padding: 2px 8px;
+    font-size: 11px;
+  }
+}
+
+/* ── 发布任务页 ── */
+.pubPage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pubHeadTitle {
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.pubCard {
+  margin: 12px auto 0;
+  width: min(560px, 92%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--white-07);
+  border: solid 1px var(--line-soft);
+  border-radius: 14px;
+  padding: 20px 22px 18px;
+}
+
+.pubField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pubLabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.pubInput,
+.pubTextarea,
+.pubSelect {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg);
+  border: solid 1px var(--line-soft);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 12.5px;
+  padding: 8px 10px;
+  outline: none;
+
+  &:focus {
+    border-color: var(--brand);
+  }
+}
+
+.pubTextarea {
+  resize: vertical;
+  min-height: 96px;
+  line-height: 1.55;
+  font-family: inherit;
+}
+
+.pubPlanToggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+
+  input[type='checkbox'] {
+    accent-color: var(--brand);
+  }
+}
+
+.pubActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+/* 主发布按钮（品牌色实心，与普通行内小按钮区分） */
+.pubSubmit {
+  background: var(--brand);
+  border: none;
+  color: var(--on-accent);
+  border-radius: 9px;
+  padding: 8px 22px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+/* ── 查看页（基本信息 + 任务轴） ── */
+.detailPage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.detailScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 8px 12px;
+}
+
+.detailCard {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--white-07);
+  border: solid 1px var(--line-soft);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+
+.detailTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.detailTitle {
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.detailGrid {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 6px 12px;
+  font-size: 12.5px;
+}
+
+.detailKey {
+  color: var(--text-3);
+}
+
+.detailDesc {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+}
+
+.detailOps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  border-top: solid 1px var(--line-soft);
+  padding-top: 10px;
+
+  .teamAddInput {
+    flex: 1 1 160px;
+    min-width: 0;
+  }
+}
+
+/* 任务轴 */
+.timelineWrap {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.timelineLane {
+  background: var(--white-07);
+  border: solid 1px var(--line-soft);
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.timelineLaneHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-bottom: 6px;
+  border-bottom: dashed 1px var(--line-soft);
+}
+
+.timelineLaneTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.timelineLaneTime {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.timelineEvent {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.timelineTime {
+  flex: none;
+  width: 118px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.timelineLabel {
+  flex: none;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.timelineDetail {
+  min-width: 0;
+  color: var(--text-2);
+  word-break: break-word;
+}
+
+.timelineOps {
+  flex: none;
+  display: flex;
+  gap: 4px;
+
+  button {
+    padding: 2px 8px;
+    font-size: 11px;
+  }
+}
+
+/* ── 产物页 ── */
+.artPage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.artScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 8px 12px;
+}
+
+.artRoot {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 2px;
+}
+
+.artList {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border: solid 1px var(--line-soft);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.artRow {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(160px, 1.6fr) 72px 118px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-bottom: solid 1px var(--line-soft);
+  font-size: 12px;
+
+  &:last-child {
+    border-bottom: none;
+  }
+
+  &:hover {
+    background: var(--white-07);
+  }
+}
+
+.artName {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.artPath {
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.artMeta {
+  flex: none;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+}
+
+/* 头部「发布任务」主按钮（2026-10-30：好看一些 = 品牌色实心胶囊，与行内小按钮区分） */
+.pubHeadBtn {
+  flex: none;
+  background: var(--brand);
+  border: none;
+  color: var(--on-accent);
+  border-radius: 999px;
+  padding: 6px 16px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  white-space: nowrap;
+
+  &:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+

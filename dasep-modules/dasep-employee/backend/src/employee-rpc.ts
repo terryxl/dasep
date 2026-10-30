@@ -14,6 +14,9 @@
  * （S9 团队 CRUD / S23 构建器 upsert），不在本文件实现。
  */
 import type { ModuleRpcMethods } from '@dasep-ai/core'
+// 任务产物页（2026-10-30）：扫团队工作空间里任务开工后新写出的文件
+import { readdir, stat } from 'node:fs/promises'
+import { join as pathJoin, relative as pathRelative, sep } from 'node:path'
 import { projectRoster, planGoalTasks, parseMentions } from './domain/index.ts'
 import { type IEmployeeStore, type ITeamStore, type ITaskBoardStore, type IChatMessageStore, type IMeetingStore, type IAuditStore, type AuditEntry, type AuditRecord, type EmployeeInput, type EmployeeDetail, type TeamDetail, type RosterProjection, type RosterNameClaim, type TeamTask, type TeamTaskCheckpoint, type ChatMessage, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type IEmployeeSessionStore, type EmployeeSession } from './domain/index.ts'
 import { type ISkillStore, type ImBindingWire, type ImChannelId, type ImBindingTargetKind, listPendingApprovals, respondApproval, type ApprovalAskView, type ApprovalOutcome } from '@dasep-ai/common'
@@ -99,6 +102,11 @@ export const EMPLOYEE_METHODS = {
   // ---------- S15 TaskRouter：目标解析 → 子任务 DAG 创建（派发随 S15b mailbox task 落） ----------
   taskPlan: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPlan`,
   taskDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatch`,
+  // ---------- 任务板改版（2026-10-30）：查看页任务轴 + 产物页 ----------
+  /** 任务执行轴（查看页）：任务快照 + 相关审计事件（task/* + 该任务会话的 approval/respond） */
+  taskTimeline: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTimeline`,
+  /** 任务产物（产物页）：团队工作空间里任务开工（claimedAt，缺省 createdAt）之后新写出的文件 */
+  taskArtifacts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskArtifacts`,
   // ---------- P4/S32 选型匹配（给目标文本 → 推荐的员工 Top-N） ----------
   match: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/match`,
   // ---------- 预留写方法（随阶段挂载；常量先定，前端契约同源） ----------
@@ -190,6 +198,60 @@ export interface EmployeeConversation {
   lastMessage: string | null
   /** chat = 员工启停状态；team = 'group'（群聊无启停） */
   status: 'active' | 'disabled' | 'group'
+}
+
+/** 任务产物 wire 单条（相对团队工作空间的路径 + 大小 + 修改时刻）。 */
+export interface TaskArtifactItem {
+  /** 相对工作空间根的路径（统一 `/` 分隔；工作空间外的绝对路径原样返回） */
+  path: string
+  /** 字节 */
+  size: number
+  /** 文件 mtime（epoch ms） */
+  mtime: number
+}
+
+/** 产物扫描时跳过的目录（依赖/版本库/隐藏目录都不是任务产物）。 */
+const ARTIFACT_SKIP_DIRS = new Set(['node_modules', '.git', '.svn', 'dist', 'build', '.workbuddy', '.dasep'])
+
+/**
+ * 递归扫工作空间，取 mtime ≥ sinceMs 的文件（任务开工后新写出的 = 产物）。
+ * 深度限 4 层、总量限 300 个（够看产物清单，不拖垮大工作空间）；单文件 stat 失败跳过。
+ */
+async function listWorkspaceFiles(root: string, sinceMs: number, limit = 300): Promise<TaskArtifactItem[]> {
+  const out: TaskArtifactItem[] = []
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (out.length >= limit || depth > 4) return
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return // 目录读不到（权限/已删）→ 当作无产物
+    }
+    for (const e of entries) {
+      if (out.length >= limit) return
+      const full = pathJoin(dir, e.name)
+      if (e.isDirectory()) {
+        if (ARTIFACT_SKIP_DIRS.has(e.name) || e.name.startsWith('.')) continue
+        await walk(full, depth + 1)
+      } else if (e.isFile()) {
+        try {
+          const st = await stat(full)
+          if (st.mtimeMs < sinceMs) continue
+          const rel = pathRelative(root, full)
+          out.push({
+            path: (rel === '' ? e.name : rel).split(sep).join('/'),
+            size: st.size,
+            mtime: Math.round(st.mtimeMs),
+          })
+        } catch {
+          /* 单文件 stat 失败不影响整体 */
+        }
+      }
+    }
+  }
+  await walk(root, 0)
+  out.sort((a, b) => b.mtime - a.mtime)
+  return out.slice(0, limit)
 }
 
 /**
@@ -649,6 +711,67 @@ export function employeeChannelMethods(
       // 员工动作：执行方（owner 员工）回写进度/失败归因（双记 owner 员工 + 发起真人）
       auditLog({ actorKind: 'employee', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/progress', target: id, detailJson: JSON.stringify({ checkpoint: patch.checkpoint?.stage ?? null, failed: patch.failed?.reason ?? null }) })
       return task
+    },
+    // ---------- 任务板改版（2026-10-30）：查看页任务轴 ----------
+    /**
+     * 任务执行轴（查看页）：任务快照 + 与该任务相关的审计事件（时间升序）。
+     *
+     * 事件两类来源：
+     *   ① task/* 生命周期审计 —— detailJson 里带 taskId（create/claim/dispatch/progress/complete/cancel…）；
+     *   ② approval/respond（谁审批的）—— detailJson 里只有 sessionId，用「该任务的任务会话 id」反查匹配。
+     * 任务会话取当前负责人的（owner 换人会话重建；历史 owner 的会话不在本快照，可接受的降级）。
+     */
+    'employee/taskTimeline': async (args): Promise<{ task: TeamTask; events: AuditRecord[] }> => {
+      const id = requireString(args.taskId, 'taskId')
+      const task = await taskBoardStore.get(id)
+      if (task === undefined) throw new Error(`任务不存在: ${id}`)
+      const audits = await auditStore.list({ teamId: task.teamId, limit: 200 })
+      const sessionIds = new Set<string>()
+      if (task.ownerId !== null) {
+        try {
+          const s = await sessionStore.getActive(task.ownerId, 'task', id)
+          if (s !== undefined) sessionIds.add(s.sessionId)
+        } catch {
+          /* 会话映射读不到 → 只展示生命周期事件 */
+        }
+      }
+      const events = audits
+        .filter((a) => {
+          if (a.detailJson !== null && a.detailJson !== undefined && a.detailJson.includes(`"taskId":"${id}"`)) return true
+          if (sessionIds.size > 0 && a.action === 'approval/respond' && a.detailJson !== null && a.detailJson !== undefined) {
+            try {
+              const d = JSON.parse(a.detailJson) as { sessionId?: unknown }
+              if (typeof d.sessionId === 'string' && sessionIds.has(d.sessionId)) return true
+            } catch {
+              /* detailJson 非法 → 忽略该条 */
+            }
+          }
+          return false
+        })
+        .sort((a, b) => a.created_at - b.created_at)
+      return { task, events }
+    },
+    // ---------- 任务板改版（2026-10-30）：产物页 ----------
+    /**
+     * 任务产物：团队工作空间里任务开工（claimedAt，缺省 createdAt）之后新写出的文件。
+     * 团队未配置工作空间 → root=null + note 提示（前端据此显示空态说明）。
+     */
+    'employee/taskArtifacts': async (args): Promise<{ root: string | null; note: string | null; items: TaskArtifactItem[] }> => {
+      const id = requireString(args.taskId, 'taskId')
+      const task = await taskBoardStore.get(id)
+      if (task === undefined) throw new Error(`任务不存在: ${id}`)
+      const team = await teamStore.get(task.teamId).catch(() => undefined)
+      const root = team?.workspacePath ?? null
+      if (root === null || root.trim() === '') {
+        return { root: null, note: '该团队未配置工作空间，任务产物（员工写出的文件）无处可查。可在团队设置里配置工作空间后重试。', items: [] }
+      }
+      const since = task.claimedAt ?? task.createdAt
+      try {
+        const items = await listWorkspaceFiles(root, since)
+        return { root, note: null, items }
+      } catch (err) {
+        return { root, note: `扫描工作空间失败：${err instanceof Error ? err.message : String(err)}`, items: [] }
+      }
     },
     // ---------- S18 团队聊天室 ----------
     'employee/teamChatList': async (args): Promise<ChatMessage[]> => {

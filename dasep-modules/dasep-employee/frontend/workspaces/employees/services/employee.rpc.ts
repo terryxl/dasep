@@ -62,6 +62,9 @@ export const EMPLOYEE_METHODS = {
   // S15 TaskRouter：目标解析 → 子任务 DAG 创建 + 派发
   taskPlan: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPlan`,
   taskDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatch`,
+  // 任务板改版（2026-10-30）：查看页任务轴 + 产物页
+  taskTimeline: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTimeline`,
+  taskArtifacts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskArtifacts`,
   // S16 任务执行检查点（进度/失败，CAS 保护）
   taskProgress: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskProgress`,
   // S18 团队聊天室（协作消息落 SQLite）
@@ -196,6 +199,8 @@ export interface TeamTaskWire {
    * 「做完」与「被叫停」—— 渲染时优先看它。
    */
   cancelledAt: number | null
+  /** 认领开工时刻（null = 尚未认领；列表「开始时间」= claimedAt ?? createdAt）。 */
+  claimedAt: number | null
   createdAt: number
   updatedAt: number
 }
@@ -205,6 +210,29 @@ export interface TaskPlanResult {
   goal: string
   created: TeamTaskWire[]
   planCount: number
+}
+
+/** 任务产物 wire 单条（对齐 backend TaskArtifactItem；相对工作空间路径统一 `/` 分隔）。 */
+export interface TaskArtifactItemWire {
+  path: string
+  size: number
+  mtime: number
+}
+
+/** taskArtifacts 结果（root=null = 团队未配置工作空间，note 给提示文案）。 */
+export interface TaskArtifactsResultWire {
+  root: string | null
+  note: string | null
+  items: TaskArtifactItemWire[]
+}
+
+/** 任务执行轴事件（对齐 backend AuditRecord；时间用 created_at）。 */
+export type TaskTimelineEventWire = AuditRecordWire
+
+/** taskTimeline 结果（任务快照 + 相关审计事件，时间升序）。 */
+export interface TaskTimelineResultWire {
+  task: TeamTaskWire
+  events: TaskTimelineEventWire[]
 }
 
 /** 团队聊天室消息 wire（对齐 backend ChatMessage / @dasep-ai/common，S18）。 */
@@ -408,6 +436,11 @@ export function useEmployeeRpc() {
         rpc.call<TaskPlanResult>(EMPLOYEE_METHODS.taskPlan, { args: { teamId, goal, assignTo: assignTo ?? null } }),
       taskDispatch: (taskId: string, toEmployeeId: string) =>
         rpc.call<EmployeeMailboxSendResult>(EMPLOYEE_METHODS.taskDispatch, { args: { taskId, toEmployeeId } }),
+      // 任务板改版（2026-10-30）：查看页任务轴 + 产物页
+      taskTimeline: (taskId: string) =>
+        rpc.call<TaskTimelineResultWire>(EMPLOYEE_METHODS.taskTimeline, { args: { taskId } }),
+      taskArtifacts: (taskId: string) =>
+        rpc.call<TaskArtifactsResultWire>(EMPLOYEE_METHODS.taskArtifacts, { args: { taskId } }),
       // S16：记录进度/失败（CAS 保护；checkpoint 可 null 清空；failed 标失败+重试计数）
       taskProgress: (id: string, expectedRevision: number, patch: { checkpoint?: { note: string; stage?: string; at: number } | null; failed?: { reason: string } }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskProgress, { args: { id, expectedRevision, patch } }),
