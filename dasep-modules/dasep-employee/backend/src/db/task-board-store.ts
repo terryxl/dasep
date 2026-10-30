@@ -86,6 +86,7 @@ function rowToTask(r: Record<string, unknown>): TeamTask {
         cancelledAt: r.cancelled_at == null ? null : Number(r.cancelled_at),
         claimedAt: r.claimed_at == null ? null : Number(r.claimed_at),
         slaState: r.sla_state == null ? null : (String(r.sla_state) as WatchLevel),
+        deadLetter: Number(r.dead_letter ?? 0),
         createdAt: Number(r.created_at),
         updatedAt: Number(r.updated_at),
     }
@@ -321,7 +322,7 @@ export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
 
         async listInProgressForSla(limit = 50) {
             const rows = await db.query<Record<string, unknown>>(
-                `SELECT ${TASK_COLS} FROM dasep_task WHERE status = 'in_progress' AND owner_id IS NOT NULL ORDER BY updated_at ASC LIMIT ?`,
+                `SELECT ${TASK_COLS} FROM dasep_task WHERE status = 'in_progress' AND owner_id IS NOT NULL AND dead_letter = 0 ORDER BY updated_at ASC LIMIT ?`,
                 [limit],
             )
             return rows.map(rowToTask)
@@ -333,6 +334,29 @@ export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
             await db.exec(
                 "UPDATE dasep_task SET sla_state = ? WHERE id = ? AND status IN ('pending','in_progress')",
                 [state, id],
+            )
+            const after = await db.query<{ n: number }>('SELECT changes() AS n')
+            return after.length > 0 && after[0]!.n > 0
+        },
+
+        async listForFaultLoop(limit = 50) {
+            // S35 容错闭环：在飞任务里「已记录失败（last_error 非空）且未转死信」的，按最后活动升序。
+            const rows = await db.query<Record<string, unknown>>(
+                `SELECT ${TASK_COLS} FROM dasep_task WHERE status = 'in_progress' AND last_error IS NOT NULL AND dead_letter = 0 ORDER BY updated_at ASC LIMIT ?`,
+                [limit],
+            )
+            return rows.map(rowToTask)
+        },
+
+        async markDeadLetter(id, reason) {
+            assertValidTaskId(id)
+            // S35 容错闭环：死信 = 终态前的最终归因。置 dead_letter=1 并覆盖 last_error 为最终原因。
+            // 看门狗独占该列：不看 revision、不刷新 updated_at（与 setSlaState 同策略，避免与业务 CAS 打架 / 污染心跳）。
+            // 仅对未结算任务（pending/in_progress）生效；completed/已删不可写（状态机拒绝）。
+            const clean = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : 'failed'
+            await db.exec(
+                "UPDATE dasep_task SET dead_letter = 1, last_error = ? WHERE id = ? AND status IN ('pending','in_progress')",
+                [clean, id],
             )
             const after = await db.query<{ n: number }>('SELECT changes() AS n')
             return after.length > 0 && after[0]!.n > 0

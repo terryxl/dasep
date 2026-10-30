@@ -680,6 +680,102 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             log().info('SLA 看门狗：任务超时 → 回收并退回待认领', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId, leadId })
           }
         }
+
+        // ---------- S35 容错闭环（与 S34 同一 tick） ----------
+        // S35-a：owner 失效回收 —— in_progress 任务的 owner 员工已停用/不存在 → 自动 release 退回待认领 + 通知 Lead。
+        for (const task of slaTasks) {
+          if (task.claimedAt == null || task.ownerId == null || task.deadLetter !== 0) continue
+          let ownerActive = false
+          try {
+            const owner = await employeeStore!.get(task.ownerId)
+            ownerActive = owner !== undefined && owner.status === 'active'
+          } catch {
+            ownerActive = false
+          }
+          if (ownerActive) continue
+          const cur = await taskBoardStore!.get(task.id)
+          if (cur && cur.status === 'in_progress') {
+            await taskBoardStore!.release(task.id, cur.revision)
+          }
+          const team = await teamStore!.get(task.teamId)
+          const leadId = team?.leadEmployeeId ?? null
+          await chatStore!.send({
+            teamId: task.teamId,
+            senderKind: 'human',
+            senderId: 'system',
+            senderName: '容错闭环',
+            content: `⚠️ 任务「${task.title}」的负责员工已停用/不存在，已自动回收并退回待认领，请重新指派。`,
+          })
+          await auditStore!.record({
+            actorKind: 'human',
+            employeeId: null,
+            userId: 'user:local',
+            teamId: task.teamId,
+            action: 'task/owner-disabled-release',
+            target: task.title,
+            detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, leadId }),
+          })
+          log().info('S35 容错：owner 失效 → 自动回收任务', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId })
+        }
+        // S35-c：失败死信闭环 —— 在飞且已记录失败的任务，按「瞬态/业务 + 重试上限」决定自动退回重试或转死信上报。
+        const faultTasks = await taskBoardStore!.listForFaultLoop(50)
+        for (const task of faultTasks) {
+          const fault = classifyTaskFault(task.lastError)
+          const overCap = task.retryCount >= MAX_TASK_RETRY
+          const team = await teamStore!.get(task.teamId)
+          const leadId = team?.leadEmployeeId ?? null
+          if (overCap || fault === 'business' || fault === 'unknown') {
+            // 超限 / 业务失败 / 无错误信息 → 转死信，需人工介入。
+            await taskBoardStore!.markDeadLetter(task.id, task.lastError ?? 'failed')
+            await chatStore!.send({
+              teamId: task.teamId,
+              senderKind: 'human',
+              senderId: 'system',
+              senderName: '容错闭环',
+              content: `🔴 任务「${task.title}」失败${overCap ? `已重试 ${task.retryCount} 次` : `（${fault === 'business' ? '业务错误' : '原因不明'}）`}，已转死信，需人工介入处理。`,
+            })
+            await auditStore!.record({
+              actorKind: 'human',
+              employeeId: null,
+              userId: 'user:local',
+              teamId: task.teamId,
+              action: 'task/dead-letter',
+              target: task.title,
+              detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, retryCount: task.retryCount, fault, leadId, reason: task.lastError }),
+            })
+            log().info('S35 容错：任务转死信', { where: `${WHERE.file}#apply()`, taskId: task.id, retryCount: task.retryCount, fault })
+          } else {
+            // 瞬态失败且未超限 → 自动退回待认领（可被重新认领重试），并通知 Lead。
+            const cur = await taskBoardStore!.get(task.id)
+            if (cur && cur.status === 'in_progress') {
+              await taskBoardStore!.release(task.id, cur.revision)
+            }
+            await chatStore!.send({
+              teamId: task.teamId,
+              senderKind: 'human',
+              senderId: 'system',
+              senderName: '容错闭环',
+              content: `🔄 任务「${task.title}」瞬态失败（第 ${task.retryCount} 次），已自动退回待认领重试，请相关员工重新认领或 Lead 重新指派。`,
+            })
+            await auditStore!.record({
+              actorKind: 'human',
+              employeeId: null,
+              userId: 'user:local',
+              teamId: task.teamId,
+              action: 'task/retry-reopen',
+              target: task.title,
+              detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, retryCount: task.retryCount, leadId }),
+            })
+            log().info('S35 容错：瞬态失败 → 退回待认领自动重试', { where: `${WHERE.file}#apply()`, taskId: task.id, retryCount: task.retryCount })
+          }
+        }
+        // U8：mailbox 运行期周期重试（弥补 recoverPending 仅 apply 跑一次的缺口；幂等：已 delivered 不再投）。
+        try {
+          await mailboxService?.recoverPending()
+        } catch (err) {
+          log().warn(`U8 mailbox 周期重投失败：${String(err)}`, { where: `${WHERE.file}#apply()` })
+        }
+
       } catch {
         // 单轮巡检失败不阻断（下轮重试）
       }

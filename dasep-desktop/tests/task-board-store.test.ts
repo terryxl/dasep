@@ -395,4 +395,57 @@ describe('S34 SLA 看门狗数据层', () => {
             cleanup(dir)
         }
     })
+
+    test('S35 markDeadLetter：置死信并覆盖 last_error；completed 任务不可写', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'dasep-dead-letter-'))
+        try {
+            await withDb(dir, async ({ db, taskBoard }) => {
+                const employeeStore = createEmployeeStore(db)
+                const emp = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+                await employeeStore.upsert({ id: emp, name: '员工', capabilityAllowlist: [] })
+                const t = await taskBoard.create({ teamId: TEAM_A, title: '失败任务' })
+                await taskBoard.claim(t.id, 1, emp)
+                await taskBoard.progress(t.id, 2, { failed: { reason: 'connection timeout' } })
+                assert.equal((await taskBoard.get(t.id))!.retryCount, 1)
+                assert.equal((await taskBoard.get(t.id))!.deadLetter, 0)
+                const ok = await taskBoard.markDeadLetter(t.id, '最终原因：网络不可达')
+                assert.equal(ok, true)
+                const after = (await taskBoard.get(t.id))!
+                assert.equal(after.deadLetter, 1)
+                assert.equal(after.lastError, '最终原因：网络不可达') // 覆盖原始 last_error
+                assert.equal(after.status, 'in_progress')
+                // completed 不可写（仅 pending/in_progress 可写）
+                await taskBoard.complete(t.id, after.revision)
+                const noop = await taskBoard.markDeadLetter(t.id, 'x')
+                assert.equal(noop, false)
+                assert.equal((await taskBoard.get(t.id))!.deadLetter, 1)
+            })
+        } finally {
+            cleanup(dir)
+        }
+    })
+
+    test('S35 listForFaultLoop：仅返回 in_progress + 有 last_error + 未死信', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'dasep-fault-loop-'))
+        try {
+            await withDb(dir, async ({ db, taskBoard }) => {
+                const employeeStore = createEmployeeStore(db)
+                const emp = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+                await employeeStore.upsert({ id: emp, name: '员工', capabilityAllowlist: [] })
+                const a = await taskBoard.create({ teamId: TEAM_A, title: '甲失败' })
+                await taskBoard.claim(a.id, 1, emp)
+                await taskBoard.progress(a.id, 2, { failed: { reason: 'timeout' } })
+                const b = await taskBoard.create({ teamId: TEAM_A, title: '乙失败' })
+                await taskBoard.claim(b.id, 1, emp)
+                await taskBoard.progress(b.id, 2, { failed: { reason: 'bad param' } })
+                await taskBoard.markDeadLetter(b.id, '业务错误')
+                const list = await taskBoard.listForFaultLoop(50)
+                assert.deepEqual(list.map((x) => x.title), ['甲失败']) // 乙已死信排除
+                assert.equal(list[0]!.deadLetter, 0)
+                assert.equal(list[0]!.lastError, 'timeout')
+            })
+        } finally {
+            cleanup(dir)
+        }
+    })
 })
