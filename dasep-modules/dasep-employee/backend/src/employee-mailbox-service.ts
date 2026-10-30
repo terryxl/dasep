@@ -15,6 +15,7 @@ import type { ChatMessage, EmployeeDetail, IChatMessageStore, IMailboxStore } fr
 import { getDefaultLogger } from '@dasep-ai/common'
 import type { EmployeeSessionService } from './employee-session-service.js'
 import type { ILeadIntentStore } from './db/index.ts'
+import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
 
 const log = () => getDefaultLogger('dasep-employee.mailbox')
 
@@ -65,6 +66,12 @@ export function createEmployeeMailboxService(deps: {
      * 摘要随消息落 payload，恢复重投时也能原样带上。未注入 → 退化为旧行为（无摘要）。
      */
     chat?: IChatMessageStore
+    /**
+     * 运行中轮次登记（可选注入，「执行中追加」的写入源）：投喂成功即记
+     * `(teamId, 收件员工, 会话)`，`teamChatRunning`/`teamChatFollowup` 读它。
+     * 未注入 → 不登记（追加能力退化为查不到运行会话 → 走常规分派）。
+     */
+    runningTurns?: EmployeeRunningTurnRegistry
 }): EmployeeMailboxService {
     async function requireActiveEmployee(employeeId: string): Promise<EmployeeDetail> {
         const employee = await deps.employees.get(employeeId)
@@ -112,15 +119,16 @@ export function createEmployeeMailboxService(deps: {
     /**
      * S37 任务投递：sendTaskChat 投喂收件员工**每任务独立会话**（子键 = taskId）；
      * 与 deliver 同款「成功 markDelivered / 失败留 queued」语义。
+     * 返回投喂成功的会话 id（null = 失败）——「执行中追加」靠它登记运行轮次。
      */
-    async function deliverTask(messageId: string, toId: string, taskId: string, text: string): Promise<boolean> {
+    async function deliverTask(messageId: string, toId: string, taskId: string, text: string): Promise<string | null> {
         try {
-            await deps.sessions.sendTaskChat(toId, taskId, text)
+            const out = await deps.sessions.sendTaskChat(toId, taskId, text)
             await deps.mailbox.markDelivered(messageId)
-            return true
+            return out.sessionId
         } catch {
             // DSH 未装配 / 任务会话失效 / 收件员工临时不可达 → 留 queued，恢复循环下轮重试（不丢）。
-            return false
+            return null
         }
     }
 
@@ -164,7 +172,12 @@ export function createEmployeeMailboxService(deps: {
             })
             // S37：投递改走每任务独立会话（deliverTask → sendTaskChat，子键 = task.id），
             // 不再污染收件员工的单聊主线。
-            const delivered = await deliverTask(msg.id, to.id, task.id, body)
+            const sessionId = await deliverTask(msg.id, to.id, task.id, body)
+            const delivered = sessionId !== null
+            // 「执行中追加」写入源：投喂成功 = 这条会话开始执行 → 登记运行轮次（TTL 10min）。
+            if (delivered && typeof task.teamId === 'string' && task.teamId !== '') {
+                deps.runningTurns?.markRunning({ teamId: task.teamId, employeeId: to.id, sessionId: sessionId! })
+            }
             return { accepted: true, messageId: msg.id, delivered, queued: !delivered }
         },
 
@@ -231,6 +244,8 @@ export function createEmployeeMailboxService(deps: {
                     originalText: text,
                     senderName: displayName,
                 })
+                // 「执行中追加」写入源：Lead 意图投喂成功 = Lead 主线开始执行 → 登记运行轮次。
+                deps.runningTurns?.markRunning({ teamId, employeeId: to.id, sessionId })
             }
             return { accepted: true, messageId: msg.id, delivered, queued: !delivered, sessionId }
         },

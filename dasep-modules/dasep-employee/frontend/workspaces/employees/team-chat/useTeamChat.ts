@@ -14,6 +14,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MockUiDefinition } from '@dasep-ai/component'
+import type { TeamChatRunningWire } from '../services/employee.rpc'
 
 /** 团队聊天消息（对齐 @dasep-ai/common ChatMessage）。 */
 export interface TeamChatMessage {
@@ -34,6 +35,16 @@ export interface TeamChatTransport {
     /** 首屏不传 before = 最近消息；before = 消息 id 游标取更早（asc 时间线）。 */
     list(teamId: string, opts?: { before?: string; limit?: number }): Promise<TeamChatMessage[]>
     send(input: { teamId: string; content: string }): Promise<TeamChatMessage>
+    /**
+     * 执行中追加（2026-10-30，可选）：查团队当前运行中的员工（TTL 内最近一次投喂）。
+     * 不实现 = 追加能力关闭（组件照常直发，不拦截）。
+     */
+    listRunning?(teamId: string): Promise<TeamChatRunningWire[]>
+    /**
+     * 执行中追加（可选）：把追加消息排队进目标员工的运行会话（session/prompt queue）。
+     * `queued=false` = 目标已不在运行（组件回落常规发送路径）。
+     */
+    followup?(input: { teamId: string; content: string; targetEmployeeId: string }): Promise<{ queued: boolean }>
 }
 
 /** 当前发送者标识（员工 UUID 或 user:<uuid>）。 */
@@ -64,6 +75,24 @@ export function useTeamChat(
     const sendingRef = useRef(false)
     /** 当前消息快照（loadMore 取游标用，避免把 messages 拉进依赖）。 */
     const messagesRef = useRef<TeamChatMessage[]>([])
+
+    /** 团队当前运行中的员工（「执行中追加」数据源；transport 未实现 listRunning → 恒空 = 能力关闭）。 */
+    const [running, setRunning] = useState<TeamChatRunningWire[]>([])
+    const runningRef = useRef<TeamChatRunningWire[]>([])
+    runningRef.current = running
+
+    /** 拉一次运行中名单（失败静默 = 视为无人运行，追加能力自动退化为直发）。 */
+    const refreshRunning = useCallback(() => {
+        if (transport.listRunning === undefined) return
+        transport.listRunning(teamId).then((rows) => setRunning(rows)).catch(() => setRunning([]))
+    }, [teamId, transport])
+
+    useEffect(() => {
+        refreshRunning()
+        // 5s 轮询：登记是后端 TTL 近似（10 分钟），前端低频刷新足够拦截判定用。
+        const timer = window.setInterval(refreshRunning, 5000)
+        return () => window.clearInterval(timer)
+    }, [refreshRunning])
 
     useEffect(() => {
         messagesRef.current = messages
@@ -141,6 +170,7 @@ export function useTeamChat(
         setMessages([])
         setDraft('')
         setError(null)
+        setRunning([])
         void loadRef.current()
     }, [teamId])
 
@@ -162,5 +192,8 @@ export function useTeamChat(
         load,
         loadMore,
         send,
+        /** 执行中追加（2026-10-30）：团队当前运行中的员工 + 手动刷新（确认追加后同步）。 */
+        running,
+        refreshRunning,
     }
 }

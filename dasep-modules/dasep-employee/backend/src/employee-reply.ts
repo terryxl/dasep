@@ -23,6 +23,10 @@
  */
 import type { EmployeeDetail, IEmployeeStore, ITeamStore, IChatMessageStore, IAuditStore, IEmployeeSessionStore } from './domain/index.ts'
 import type { ILeadIntentStore } from './db/index.ts'
+import { getDefaultLogger } from '@dasep-ai/common'
+
+/** 运行时日志（输出回写）：落 .dasep，便于排查「员工回了但群里没看到」。 */
+const log = () => getDefaultLogger('dasep-employee.reply')
 
 /** 聊天室单条上限（与 chat-store CONTENT_MAX 对齐；超长截断不丢）。 */
 export const REPLY_MAX_CHARS = 2000
@@ -62,42 +66,81 @@ export async function flushEmployeeReplyToChat(
     sessionId: string,
     rawText: string,
 ): Promise<ReplySinkResult> {
-    const text = typeof rawText === 'string' ? rawText.trim() : ''
-    if (text === '') return { written: false, reason: '空文本' }
-    if (sessionId === '') return { written: false, reason: '空 sessionId' }
+    const WHERE = 'dasep-employee/employee-reply#flushEmployeeReplyToChat'
+    try {
+        const text = typeof rawText === 'string' ? rawText.trim() : ''
+        if (text === '') return { written: false, reason: '空文本' }
+        if (sessionId === '') return { written: false, reason: '空 sessionId' }
 
-    // ① 会话 → 员工（停用/不存在都不回写）
-    const sess = await deps.sessionStore.getBySession(sessionId)
-    if (sess === undefined) return { written: false, reason: '非员工会话' }
-    const emp: EmployeeDetail | undefined = await deps.employees.get(sess.employeeId)
-    if (emp === undefined) return { written: false, reason: '员工不存在' }
-    if (emp.status !== 'active') return { written: false, reason: '员工已停用' }
+        // ① 会话 → 员工（停用/不存在都不回写）
+        const sess = await deps.sessionStore.getBySession(sessionId)
+        if (sess === undefined) {
+            log().warn('员工回复回写跳过：非员工会话', { where: WHERE, fields: { sessionId, chars: text.length } })
+            return { written: false, reason: '非员工会话' }
+        }
+        const emp: EmployeeDetail | undefined = await deps.employees.get(sess.employeeId)
+        if (emp === undefined) {
+            log().warn('员工回复回写跳过：员工不存在', { where: WHERE, fields: { sessionId, employeeId: sess.employeeId } })
+            return { written: false, reason: '员工不存在' }
+        }
+        if (emp.status !== 'active') {
+            log().warn('员工回复回写跳过：员工已停用', { where: WHERE, fields: { sessionId, employeeId: emp.id } })
+            return { written: false, reason: '员工已停用' }
+        }
 
-    // ② 防双发：Lead 意图会话的回复由消费者回发，本函数不写。
-    const awaiting = await deps.leadIntents.getAwaitingBySession(sessionId)
-    if (awaiting !== undefined) return { written: false, reason: 'Lead 意图回复（交消费者回发）' }
+        // ② 防双发：Lead 意图会话的回复由消费者回发，本函数不写。
+        const awaiting = await deps.leadIntents.getAwaitingBySession(sessionId)
+        if (awaiting !== undefined) {
+            log().info('员工回复回写跳过：Lead 意图回复（交消费者回发）', { where: WHERE, fields: { sessionId, employeeId: emp.id } })
+            return { written: false, reason: 'Lead 意图回复（交消费者回发）' }
+        }
 
-    // ③ 员工所属团队（多团队取第一个；U1 修复后 roster 全库，回写仍以「所属」为准）
-    const myTeams = await teamsOf(deps, emp.id)
-    if (myTeams.length === 0) return { written: false, reason: '员工不属于任何团队' }
-    const team = myTeams[0]!
+        // ③ 员工所属团队（多团队取第一个；U1 修复后 roster 全库，回写仍以「所属」为准）
+        const myTeams = await teamsOf(deps, emp.id)
+        if (myTeams.length === 0) {
+            log().warn('员工回复回写跳过：员工不属于任何团队', { where: WHERE, fields: { sessionId, employeeId: emp.id } })
+            return { written: false, reason: '员工不属于任何团队' }
+        }
+        const team = myTeams[0]!
 
-    const content = text.length > REPLY_MAX_CHARS ? `${text.slice(0, REPLY_MAX_CHARS)}…（已截断）` : text
-    const msg = await deps.chat.send({
-        teamId: team.id,
-        senderKind: 'employee',
-        senderId: emp.id,
-        senderName: emp.name,
-        content,
-    })
-    await deps.audit.record({
-        actorKind: 'employee',
-        employeeId: emp.id,
-        userId: deps.callerUserId ?? 'user:local',
-        teamId: team.id,
-        action: 'chat/employee-reply-flush',
-        target: emp.name,
-        detailJson: JSON.stringify({ messageId: msg.id, chars: content.length, truncated: text.length > REPLY_MAX_CHARS }),
-    })
-    return { written: true }
+        const content = text.length > REPLY_MAX_CHARS ? `${text.slice(0, REPLY_MAX_CHARS)}…（已截断）` : text
+        const msg = await deps.chat.send({
+            teamId: team.id,
+            senderKind: 'employee',
+            senderId: emp.id,
+            senderName: emp.name,
+            content,
+        })
+        await deps.audit.record({
+            actorKind: 'employee',
+            employeeId: emp.id,
+            userId: deps.callerUserId ?? 'user:local',
+            teamId: team.id,
+            action: 'chat/employee-reply-flush',
+            target: emp.name,
+            detailJson: JSON.stringify({ messageId: msg.id, chars: content.length, truncated: text.length > REPLY_MAX_CHARS }),
+        })
+        // 关键节点：输出（员工自然语言回复 → 团队聊天室）。
+        log().info('员工回复已回写团队聊天室', {
+            where: WHERE,
+            fields: {
+                sessionId,
+                employeeId: emp.id,
+                employeeName: emp.name,
+                teamId: team.id,
+                teamName: team.name,
+                messageId: msg.id,
+                chars: content.length,
+                truncated: text.length > REPLY_MAX_CHARS,
+            },
+        })
+        return { written: true }
+    } catch (err) {
+        // 回写失败绝不阻断会话：记 error 日志后按「未写入」返回（调用方无需再处理）。
+        log().error('员工回复回写异常（已忽略，不影响会话）', {
+            where: WHERE,
+            fields: { sessionId, chars: typeof rawText === 'string' ? rawText.length : 0, error: err instanceof Error ? err.message : String(err) },
+        })
+        return { written: false, reason: '回写异常' }
+    }
 }

@@ -147,6 +147,11 @@ import {
   getMockUiForTool,
   groupTurn,
   useChatProjection,
+  // 设置页控件样式 + RPC 客户端（数字员工模块设置页 2026-10-30：settingsStyles 行控件、
+  // createRpcClient 走 dasep-config 桥读写 employeeModule；壳自身设置页在别的 chunk 消费，
+  // 但模块经 import map 取的必须是 vendor-shim 的导出名，缺一个就整体加载失败）
+  settingsStyles,
+  createRpcClient,
 } from "./vendor-shim";
 
 /**
@@ -230,4 +235,7 @@ import {
   getMockUiForTool,
   groupTurn,
   useChatProjection,
+  // 设置页控件样式 + RPC 客户端（数字员工模块设置页，2026-10-30）
+  settingsStyles,
+  createRpcClient,
 };

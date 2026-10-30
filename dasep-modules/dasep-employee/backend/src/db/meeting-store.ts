@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { buildMeetingSummary, quotaViolations } from '../domain/index.ts'
 import { type IMeetingStore, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type MeetingSpeakerKind, type TeamQuota } from '../domain/index.ts'
 import { type IAppDb } from '@dasep-ai/common'
+import { getEmployeeModuleSettings } from '../employee-settings-store.ts'
 
 /** S24 团队配额 JSON 解析（脏配置防御：非对象回落空 quota）。 */
 function parseTeamQuota(raw: string | undefined): TeamQuota {
@@ -152,10 +153,13 @@ export function createMeetingStore(db: IAppDb): IMeetingStore {
                     throw new Error(`[dasep-storage] 团队配额超限: ${violations.join('; ')}`)
                 }
             }
+            // 会议默认策略可配（employeeModule.meeting，config.yml）：调用方未显式传
+            // meetingPolicy 时用模块设置（代码默认仍在 domain/employee-settings.ts）。
+            const meetingDefaults = getEmployeeModuleSettings().meeting
             const policy: MeetingPolicy = {
-                maxRounds: input.meetingPolicy?.maxRounds ?? DEFAULT_POLICY.maxRounds,
-                minAgree: input.meetingPolicy?.minAgree ?? DEFAULT_POLICY.minAgree,
-                allowVote: input.meetingPolicy?.allowVote === true,
+                maxRounds: input.meetingPolicy?.maxRounds ?? meetingDefaults.maxRounds,
+                minAgree: input.meetingPolicy?.minAgree ?? meetingDefaults.minAgree,
+                allowVote: input.meetingPolicy?.allowVote === true || (input.meetingPolicy?.allowVote === undefined && meetingDefaults.allowVote),
             }
             const id = randomUUID()
             await db.exec(

@@ -232,7 +232,11 @@ export const TASK_ASSIGN_MAX_ITEMS = 8
  * 一次调用带上「谁 + 干什么」，只建**显式列出**的任务 —— 不再走 `planGoalTasks(真人原文)`
  * 那种「按原文自动拆」的路径（那条路会把 Lead 自己的分工方案丢掉）。
  */
-export function checkTaskAssignArgs(args: Record<string, unknown>): CollabCheck<TaskAssignArgs> {
+/**
+ * @param maxItems 单次派单上限（缺省 TASK_ASSIGN_MAX_ITEMS；模块设置
+ *   employeeModule.assign.maxItemsPerCall 由调用方传入，配置页可调）。
+ */
+export function checkTaskAssignArgs(args: Record<string, unknown>, maxItems: number = TASK_ASSIGN_MAX_ITEMS): CollabCheck<TaskAssignArgs> {
     const teamName = typeof args.teamName === 'string' && args.teamName.trim() !== '' ? args.teamName.trim() : undefined
     const raw = args.tasks
     if (!Array.isArray(raw) || raw.length === 0) {
@@ -241,8 +245,9 @@ export function checkTaskAssignArgs(args: Record<string, unknown>): CollabCheck<
             error: '参数 tasks 必须是非空数组，每项形如 {"assignee":"员工名","title":"任务标题","description":"可选细节"}。',
         }
     }
-    if (raw.length > TASK_ASSIGN_MAX_ITEMS) {
-        return { ok: false, error: `一次最多派 ${TASK_ASSIGN_MAX_ITEMS} 个任务（本次 ${raw.length} 个），请拆成多次调用。` }
+    const cap = Number.isFinite(maxItems) && maxItems > 0 ? Math.floor(maxItems) : TASK_ASSIGN_MAX_ITEMS
+    if (raw.length > cap) {
+        return { ok: false, error: `一次最多派 ${cap} 个任务（本次 ${raw.length} 个），请拆成多次调用。` }
     }
     const tasks: TaskAssignItem[] = []
     for (const [index, item] of raw.entries()) {

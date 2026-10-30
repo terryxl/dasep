@@ -25,14 +25,17 @@ function isShellLike(s: string): boolean {
     return s.trim() === '' || /^\s*(\d+[.)、）]|[①-⑳])\.?$/.test(s)
 }
 
-/** 解析目标文本 → 子任务计划（标题去重去空；长单段不拆）。 */
-export function planGoalTasks(goal: string): { tasks: GoalTaskItem[]; raw: string } {
+/**
+ * 解析目标文本 → 子任务计划（标题去重去空；长单段不拆）。
+ * @param maxChars 长单段阈值（字；缺省 120，模块设置 employeeModule.assign.goalSplitMaxChars 可配）
+ */
+export function planGoalTasks(goal: string, maxChars = 120): { tasks: GoalTaskItem[]; raw: string } {
     const raw = goal.trim()
     if (raw === '') return { tasks: [], raw }
     // 无任何分隔符 → 整段单任务；有分隔符但拆后全为空（纯编号壳）→ 不给任务
     if (!HAS_SEP.test(raw)) {
-        const t = raw.length > 120 ? raw.slice(0, 120) + '…' : raw
-        return { tasks: [{ title: t, description: raw.length > 120 ? raw : null }], raw }
+        const t = raw.length > maxChars ? raw.slice(0, maxChars) + '…' : raw
+        return { tasks: [{ title: t, description: raw.length > maxChars ? raw : null }], raw }
     }
     // 尝试按列表分隔符拆（正则带 /m 只匹配行首编号；换行/分号/顿号全局）
     const parts = raw
@@ -45,7 +48,7 @@ export function planGoalTasks(goal: string): { tasks: GoalTaskItem[]; raw: strin
         const key = p.replace(/\s+/g, '')
         if (seen.has(key)) continue
         seen.add(key)
-        tasks.push({ title: p.length > 120 ? p.slice(0, 120) + '…' : p, description: p.length > 120 ? p : null })
+        tasks.push({ title: p.length > maxChars ? p.slice(0, maxChars) + '…' : p, description: p.length > maxChars ? p : null })
     }
     return { tasks, raw }
 }

@@ -38,6 +38,8 @@ import type { EmployeeMailboxService } from './employee-mailbox-service.js'
 import type { EmployeeApprovalService } from './employee-approvals.js'
 import type { EmployeeSessionService } from './employee-session-service.js'
 import { matchEmployeesForGoal, type EmployeeMatcherDeps } from './employee-matcher.js'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 
 /** 团队行（`ITeamStore.list()` 元素；Lead 工具复用）。 */
 type TeamRow = Awaited<ReturnType<ITeamStore['list']>>[number]
@@ -125,6 +127,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         })
     }
     const userId = deps.callerUserId ?? 'user:local'
+    /** 运行时日志（工具调用）：每次 execute 落一条 info，便于还原「员工调了哪些工具」。 */
+    const log = () => getDefaultLogger('dasep-employee.collab-tools')
 
     /** 身份反查：exec.agent → 员工（active）。失败返回 null（调用方回错误文本）。 */
     async function identityOf(exec: CollabToolExec): Promise<EmployeeDetail | null> {
@@ -680,7 +684,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
             execute: async (rawArgs, exec) => {
                 const emp = await identityOf(exec)
                 if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
-                const parsed = checkTaskAssignArgs((rawArgs ?? {}) as Record<string, unknown>)
+                const parsed = checkTaskAssignArgs((rawArgs ?? {}) as Record<string, unknown>, getEmployeeModuleSettings().assign.maxItemsPerCall)
                 if (!parsed.ok) return toolError(parsed.error)
                 const gate = await leadTeamOf(emp, parsed.value.teamName)
                 if ('error' in gate) return toolError(gate.error)
@@ -1075,10 +1079,29 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
      * 不能因为它查不到会话就把员工的所有工具一并打死。
      */
     return defs.map((tool) => {
-        if (!WRITE_TOOL_SET.has(tool.name)) return tool
-        const inner = tool.execute
-        return {
+        const toolExec = tool.execute
+        // 第一层：**所有**工具都记一条「工具调用」info（tool + 会话），异常兜底记 error 并回错误结果。
+        const loggedTool: EmployeeCollabToolDefinition = {
             ...tool,
+            execute: async (args: unknown, exec: CollabToolExec): Promise<unknown> => {
+                const sessionId = collabSessionIdOf(exec.agent)
+                log().info('员工协作工具调用', {
+                    where: 'dasep-employee/employee-collab-tools#execute',
+                    fields: { tool: tool.name, sessionId },
+                })
+                try {
+                    return await toolExec(args, exec)
+                } catch (err) {
+                    logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-collab-tools.ts', fn: `tool:${tool.name}` }, err, { tool: tool.name, sessionId })
+                    return toolError(`工具执行异常：${err instanceof Error ? err.message : String(err)}`)
+                }
+            },
+        }
+        // 第二层：写类工具再挂叫停闸门（fail-open）。
+        if (!WRITE_TOOL_SET.has(tool.name)) return loggedTool
+        const inner = loggedTool.execute
+        return {
+            ...loggedTool,
             execute: async (args: unknown, exec: CollabToolExec): Promise<unknown> => {
                 try {
                     const blocked = await interruptedBlock(exec)

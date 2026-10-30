@@ -20,6 +20,14 @@ export default defineBundle({
       load: () => import('./workspaces/employees'),
     })
     ctx.registerView({ id: 'employee.menu', title: '数字员工', position: 'left', module: 'employee' })
+    // 设置弹窗「数字员工」页：经 registerSetting 贡献（左栏菜单 + 派发/SLA/容错/匹配/会议
+    // 五组参数；落 config.yml 的 employeeModule 键，后端每轮现读，改完即生效）。
+    ctx.registerSetting({
+      id: 'employee',
+      label: '数字员工',
+      subtitle: '数字员工 · 派发 / SLA / 容错 / 匹配 / 会议',
+      load: () => import('./workspaces/employee-settings/settings'),
+    })
     // S27：数字员工市场 tab（壳市场页按注册渲染卡片/详情；数据/采纳走模块 RPC）
     ctx.registerMarket({
       id: 'employee',

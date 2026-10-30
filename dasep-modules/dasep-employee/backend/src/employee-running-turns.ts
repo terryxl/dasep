@@ -1,0 +1,99 @@
+/**
+ * 员工运行中轮次登记（进程内，重启即清）—— 「执行中追加」的送达依据。
+ *
+ * ## 为什么需要
+ *
+ * 团队群聊「执行中追加」（真人给正在执行的 Lead / 员工补一条话）需要两件事：
+ *  1. **前端要知道谁在执行**（拦截输入框、挂追加草稿条）→ `teamChatRunning` 查询；
+ *  2. **后端要把补充投进"正在执行的那个会话"** → `teamChatFollowup` 按
+ *     `(teamId, employeeId)` 找到运行中的 DSH 会话，`session/prompt mode:'queue'`
+ *     追加进 inbox（当前轮结束后自动作为下一轮处理；若其实已空闲，等同普通下一条）。
+ *
+ * ## 登记时机（写入点唯一：mailbox 投喂成功）
+ *
+ * 员工"开始执行"统一发生在 mailbox 投喂成功那一刻（`sendChat` / `sendTaskChat`
+ * 内部是幂等 open + steer 投喂，steer 即开轮）：
+ *  - `dispatchTask` 成功 → 记 `(task.teamId, 收件员工, 任务会话)`；
+ *  - `notifyTaskIntent` 成功 → 记 `(teamId, Lead, 主线会话)`。
+ * 群聊 @ / Lead 意图 / task_assign 等所有派活路径都汇到这两个函数，一处登记全覆盖。
+ *
+ * ## 时效（TTL 而非精确 turn/end）
+ *
+ * 本模块拿不到 DSH 的 turn/end 事件，用 **10 分钟 TTL** 近似"运行中"：
+ *  - 过期即视为空闲，查询不再返回；
+ *  - 即使登记过期但会话实际还在跑（长任务），`mode:'queue'` 投喂依然正确 ——
+ *    queue 语义下 DSH 自己决定"排队等当前轮结束"还是"立即开轮"，两个方向都不丢消息。
+ *  - `clear` 供叫停/完成路径显式摘除（sessionId 匹配才摘，防误清新一轮）。
+ */
+
+/** 一条运行中轮次登记。 */
+export interface EmployeeRunningTurn {
+    /** 所属团队（单聊等无团队上下文时为 ''）。 */
+    readonly teamId: string
+    /** 正在执行的员工。 */
+    readonly employeeId: string
+    /** 正在跑的 DSH 会话。 */
+    readonly sessionId: string
+    /** 最近一次投喂时刻（毫秒；markRunning 刷新）。 */
+    startedAt: number
+}
+
+/** 运行中轮次登记表（mailbox 写、RPC 读）。 */
+export interface EmployeeRunningTurnRegistry {
+    /** 记录/刷新一条运行中轮次（同一员工以最近一次投喂为准）。 */
+    markRunning(input: { teamId: string | null | undefined; employeeId: string; sessionId: string }): void
+    /** 摘除一条（sessionId 匹配才摘；供叫停/完成路径显式清理）。 */
+    clear(employeeId: string, sessionId: string): void
+    /** 某团队当前运行中的员工（TTL 内）。 */
+    listByTeam(teamId: string): EmployeeRunningTurn[]
+    /**
+     * 查某员工在（团队内）运行中的轮次。
+     * @param teamId 团队 id；传 null = 不限团队（单聊追加场景用）。
+     */
+    find(teamId: string | null, employeeId: string): EmployeeRunningTurn | undefined
+}
+
+/** 运行中判定的存活时长：超过即视为空闲（queue 投喂语义保证即使误判也不丢消息）。 */
+export const RUNNING_TURN_TTL_MS = 10 * 60 * 1000
+
+export function createEmployeeRunningTurnRegistry(): EmployeeRunningTurnRegistry {
+    // 员工 → 最近一次运行中的轮次。一个员工可能同时有主线 + 多条任务会话，
+    // 但「正在执行的那个」以最近一次 mailbox 投喂为准（后投的把先投的覆盖掉）。
+    const byEmployee = new Map<string, EmployeeRunningTurn>()
+
+    const alive = (t: EmployeeRunningTurn, now: number): boolean => now - t.startedAt < RUNNING_TURN_TTL_MS
+
+    return {
+        markRunning({ teamId, employeeId, sessionId }) {
+            const prev = byEmployee.get(employeeId)
+            const now = Date.now()
+            // 同会话重复投喂（如恢复重投）：只刷新时刻；换会话：整条替换。
+            if (prev !== undefined && prev.sessionId === sessionId) {
+                prev.startedAt = now
+                return
+            }
+            byEmployee.set(employeeId, { teamId: typeof teamId === 'string' ? teamId : '', employeeId, sessionId, startedAt: now })
+        },
+
+        clear(employeeId, sessionId) {
+            const cur = byEmployee.get(employeeId)
+            if (cur !== undefined && cur.sessionId === sessionId) byEmployee.delete(employeeId)
+        },
+
+        listByTeam(teamId) {
+            const now = Date.now()
+            const out: EmployeeRunningTurn[] = []
+            for (const t of byEmployee.values()) {
+                if (t.teamId === teamId && alive(t, now)) out.push(t)
+            }
+            return out
+        },
+
+        find(teamId, employeeId) {
+            const t = byEmployee.get(employeeId)
+            if (t === undefined || !alive(t, Date.now())) return undefined
+            if (teamId !== null && t.teamId !== teamId) return undefined
+            return t
+        },
+    }
+}

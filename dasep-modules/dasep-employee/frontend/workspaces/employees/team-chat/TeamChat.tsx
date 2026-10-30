@@ -26,10 +26,10 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { ComposerAttachments, ICONS, McpUiRenderer, useChatAttachments } from '@dasep-ai/component'
-import { encodeQuotes, splitQuotes, type QuoteRef } from '@dasep-ai/common'
+import { ComposerAttachments, ICONS, McpUiRenderer, useChatAttachments, useFollowupDrafts, dispatchFollowupDraft } from '@dasep-ai/component'
+import { encodeQuotes, splitQuotes, type QuoteRef, type FollowupDraft } from '@dasep-ai/common'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender } from './useTeamChat'
-import { ChatComposer, type ComposerQuoteItem } from '../ChatComposer'
+import { ChatComposer, type ComposerQuoteItem, type ComposerFollowupItem } from '../ChatComposer'
 import { avatarById, employeeAvatar } from '../market/employeeAvatars'
 import styles from './team-chat.module.scss'
 import shared from '../employees.module.scss'
@@ -86,6 +86,14 @@ export function TeamChat(props: TeamChatProps) {
     const attachments = useChatAttachments(`team:${teamId}`)
     /** 待发送引用（附着输入盒上沿；发送时 encodeQuotes 拼进正文）。 */
     const [quotes, setQuotes] = useState<QuoteRef[]>([])
+    /**
+     * 执行中追加草稿（2026-10-30，照抄主程序 Chat 页 followup 范式）：
+     * 目标（Lead / 被 @ 的成员）正在执行时，真人输入不直发，先入队成草稿条
+     * 附着在输入盒上沿；确认后经 transport.followup 排队进运行会话
+     * （session/prompt queue，当前轮结束自动接续）。桶键与附件同族（team:<id>）。
+     */
+    const followupKey = `team:${teamId}`
+    const followups = useFollowupDrafts(followupKey)
     /** 「回到底部」浮动钮显隐（滚离底部 > 24px，与壳 ChatHistory 同口径）。 */
     const [showDown, setShowDown] = useState(false)
     const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -184,6 +192,34 @@ export function TeamChat(props: TeamChatProps) {
     /** 贴底标记：滚回底部时恢复自动跟随（bottomRef effect 兜底）；仅写入，读取归并到 dist 判断。 */
     void nearBottomRef
 
+    /**
+     * 追加目标解析（2026-10-30）：这条消息若发送，该投给哪个"正在执行"的员工？
+     *  ① 文本 @ 了某个**正在运行**的成员（名字或昵称）→ 投它；
+     *  ② 没点名运行中的成员 → Lead 正在运行 → 投 Lead（什么都不加 = Lead 负责的口径）；
+     *  ③ 都不命中 → null（无人在跑，正常直发，不拦截）。
+     * 只认显式 `@`：裸名字命中与否归后端 parseMentions 的分派语义，拦截判定不做
+     * 裸名猜测（防普通词误伤把消息拦进草稿）。
+     */
+    const resolveFollowupTarget = (text: string): { id: string; name: string } | null => {
+        if (chat.running.length === 0) return null
+        const runningIds = new Set(chat.running.map((r) => r.employeeId))
+        const byName = new Map<string, { id: string; name: string }>()
+        for (const m of members ?? []) {
+            byName.set(m.name, m)
+            if (m.nickname != null && m.nickname !== '') byName.set(m.nickname, m)
+        }
+        for (const hit of text.matchAll(/@([^@\s]+)/g)) {
+            const member = byName.get(hit[1] ?? '')
+            if (member !== undefined && runningIds.has(member.id)) return { id: member.id, name: member.name }
+        }
+        const lead = chat.running.find((r) => r.isLead)
+        if (lead !== undefined) {
+            const name = (members ?? []).find((m) => m.id === lead.employeeId)?.name ?? 'Lead'
+            return { id: lead.employeeId, name }
+        }
+        return null
+    }
+
     /** 发送：引用（encodeQuotes）+ 正文 + 附件行拼进 content；成功后清空草稿 / 引用 / 暂存桶。 */
     const sendNow = () => {
         const text = chat.draft.trim()
@@ -192,6 +228,19 @@ export function TeamChat(props: TeamChatProps) {
         const attBlock = attachmentLines(att)
         const raw = text !== '' && attBlock !== '' ? `${text}\n${attBlock}` : (text !== '' ? text : attBlock)
         const body = encodeQuotes(quotes, raw)
+        // 执行中追加（2026-10-30）：目标在跑 → 拦截成草稿条（附着输入盒上沿），不直发。
+        // 附件/引用此刻已折进正文，一并清空输入区；用户点草稿条「发送」确认后才真正排队。
+        const target = resolveFollowupTarget(text)
+        if (target !== null) {
+            dispatchFollowupDraft(followupKey, {
+                kind: 'add',
+                draft: { id: crypto.randomUUID(), text: body, at: Date.now(), status: 'draft' },
+            })
+            chat.setDraft('')
+            setQuotes([])
+            attachments.clear()
+            return
+        }
         void chat.send(body).then((ok) => {
             if (ok) {
                 chat.setDraft('')
@@ -200,6 +249,60 @@ export function TeamChat(props: TeamChatProps) {
             }
         })
     }
+
+    /**
+     * 确认一条追加草稿（草稿条「发送」）：重新解析目标（拦截到确认之间状态可能变化），
+     * 经 transport.followup 排队进运行会话；目标已不在运行 / 通路缺失 → 回落常规发送
+     * （消息照常进群聊时间线并走分派，不丢）。投递失败 → 草稿标 error 保留待重试。
+     */
+    const sendFollowup = async (d: FollowupDraft) => {
+        dispatchFollowupDraft(followupKey, { kind: 'mark-sending', id: d.id })
+        const target = resolveFollowupTarget(d.text)
+        const fallback = async () => {
+            dispatchFollowupDraft(followupKey, { kind: 'remove', id: d.id })
+            await chat.send(d.text)
+            chat.refreshRunning()
+        }
+        if (target === null || transport.followup === undefined) {
+            await fallback()
+            return
+        }
+        try {
+            const r = await transport.followup({ teamId, content: d.text, targetEmployeeId: target.id })
+            if (r.queued) {
+                dispatchFollowupDraft(followupKey, { kind: 'settle', id: d.id, ok: true })
+            } else {
+                await fallback()
+            }
+        } catch (err) {
+            dispatchFollowupDraft(followupKey, {
+                kind: 'settle',
+                id: d.id,
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+            })
+        }
+        chat.refreshRunning()
+    }
+
+    /** 追加草稿条展示项（与引用条同范式：单行摘录 + 发送/编辑/关闭）。 */
+    const followupItems = useMemo<ReadonlyArray<ComposerFollowupItem>>(
+        () => followups.map((d) => ({
+            id: d.id,
+            text: d.text,
+            status: d.status,
+            onSend: () => { void sendFollowup(d) },
+            onEdit: () => {
+                // 编辑：回填输入框（已有内容则换行接在后面），本条随即移除；
+                // 改完回车按普通流程重新判定拦截/发送。
+                dispatchFollowupDraft(followupKey, { kind: 'remove', id: d.id })
+                chat.setDraft((prev) => (prev === '' ? d.text : `${prev}\n${d.text}`))
+            },
+            onClose: () => dispatchFollowupDraft(followupKey, { kind: 'remove', id: d.id }),
+        })),
+        // sendFollowup 闭包读的是当轮 running/members —— 以 followups 变化为主键重建即可。
+        [followups, chat.running, members, teamId, transport],
+    )
 
     return (
         <div className={styles.chatWrap}>
@@ -375,6 +478,8 @@ export function TeamChat(props: TeamChatProps) {
                 }}
                 attachmentsSlot={<ComposerAttachments items={attachments.items} onRemove={attachments.remove} />}
                 quote={quoteItems}
+                // 执行中追加草稿条：目标（Lead/被@成员）正在执行时，输入先拦成草稿挂这里
+                followups={followupItems}
                 // 输入 @ 弹数字员工层（本团队成员），选中即写入 `@名字 `
                 mentionItems={mentionItems}
             />

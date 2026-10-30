@@ -40,6 +40,10 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onEditTeam, onOpenT
     () => ({
       list: (id, opts) => rpc.teamChatList(id, opts),
       send: async (input) => rpc.teamChatSend(input.teamId, input.content, 'human', LOCAL_HUMAN_USER_ID, '我'),
+      // 执行中追加（2026-10-30）：查运行中员工 / 把追加排队进运行会话（session/prompt queue）
+      listRunning: (id) => rpc.teamChatRunning(id),
+      followup: (input) =>
+        rpc.teamChatFollowup(input.teamId, input.content, input.targetEmployeeId, '我').then((r) => ({ queued: r.queued })),
     }),
     [rpc],
   )

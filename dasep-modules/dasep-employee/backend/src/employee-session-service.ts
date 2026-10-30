@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { type EmployeeChatKind, type EmployeeDetail, type EmployeeSession, type IEmployeeSessionStore, type ITaskBoardStore, type ITeamStore, type TeamTask } from './domain/index.ts'
-import { type DshPromptContentPart, type DshPromptRequest, type SandboxMode, getDbRoot, getDefaultLogger, markHeadlessSession, setSandboxMode } from '@dasep-ai/common'
+import { type DshPromptContentPart, type DshPromptRequest, type SandboxMode, getDbRoot, getDefaultLogger, logCatch, markHeadlessSession, setSandboxMode } from '@dasep-ai/common'
 import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, taskDirUnder, teamSharedDir } from './workspace-defaults.ts'
 
 const log = () => getDefaultLogger('dasep-employee.session')
@@ -285,6 +285,18 @@ export interface EmployeeSessionService {
         message: string,
         attachments?: readonly DshPromptContentPart[],
     ): Promise<{ accepted: true; employeeId: string; sessionId: string }>
+    /**
+     * 「执行中追加」（2026-10-30）：往指定会话投一条纯文本（`mode=queue`）。
+     *
+     * 与 sendChat 的三点差异：**不建会话**（目标必须是已存在的运行中会话）、
+     * **不走叫停闸门**（queue 语义本身排队，被叫停会话投进去也不会立刻执行）、
+     * **不校验员工状态**（目标会话由调用方从运行登记里查得）。
+     * DSH queue 语义：会话正在跑 → 追加进 inbox 等当前轮结束后自动接续；
+     * 会话其实已空闲 → 等同普通下一条消息。返回 false = DSH 未装配 / 拒绝受理
+     * （调用方回落常规投喂路径，消息不丢）。
+     * 可选成员：测试假件不实现时，调用方按 false 处理（回落常规路径）。
+     */
+    promptQueue?(sessionId: string, text: string): Promise<boolean>
 }
 
 /** 工作空间解析依赖（index.ts 装配时注入真实 store；测试可注入假 store）。 */
@@ -830,14 +842,59 @@ export function createEmployeeSessionService(deps: {
             const requestId = `employee-chat-${randomUUID()}`
             // session/prompt 的 controller 实现首行即 signal.throwIfAborted()，
             // 进程内直调必须给一个未中止的 signal（RPC 层由传输层注入）。
-            const accepted = await dsh.prompt({
-                requestId,
-                sessionId: opened.sessionId,
-                mode: 'steer',
-                content,
-            }, new AbortController().signal)
-            if (!accepted.accepted) throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
+            log().info('投喂员工单聊消息 → 进入执行', {
+                where: 'dasep-employee/employee-session-service#sendChat',
+                fields: { employeeId, sessionId: opened.sessionId, chars: text.length, attachments: parts.length, requestId },
+            })
+            let accepted: { accepted: boolean }
+            try {
+                accepted = await dsh.prompt({
+                    requestId,
+                    sessionId: opened.sessionId,
+                    mode: 'steer',
+                    content,
+                }, new AbortController().signal)
+            } catch (err) {
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts', fn: 'sendChat' }, err, { employeeId, sessionId: opened.sessionId, requestId })
+                throw err
+            }
+            if (!accepted.accepted) {
+                log().warn('DSH 会话拒绝受理单聊消息', {
+                    where: 'dasep-employee/employee-session-service#sendChat',
+                    fields: { employeeId, sessionId: opened.sessionId, requestId },
+                })
+                throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
+            }
             return { accepted: true, employeeId, sessionId: opened.sessionId }
+        },
+
+        async promptQueue(sessionId, text): Promise<boolean> {
+            const body = typeof text === 'string' ? text.trim() : ''
+            if (body === '' || sessionId === '') return false
+            const dsh = deps.getDshSessions()
+            if (dsh === undefined || typeof dsh.prompt !== 'function') return false
+            const requestId = `employee-followup-${randomUUID()}`
+            try {
+                const accepted = await dsh.prompt(
+                    { requestId, sessionId, mode: 'queue', content: [{ type: 'text', text: body }] },
+                    new AbortController().signal,
+                )
+                if (!accepted.accepted) {
+                    log().warn('DSH 会话拒绝受理追加消息（queue）', {
+                        where: 'dasep-employee/employee-session-service#promptQueue',
+                        fields: { sessionId, requestId },
+                    })
+                    return false
+                }
+                log().info('追加消息已进入会话队列（mode=queue）', {
+                    where: 'dasep-employee/employee-session-service#promptQueue',
+                    fields: { sessionId, chars: body.length, requestId },
+                })
+                return true
+            } catch (err) {
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts', fn: 'promptQueue' }, err, { sessionId, requestId })
+                return false
+            }
         },
 
         async sendTaskChat(employeeId, taskId, message, attachments): Promise<{ accepted: true; employeeId: string; sessionId: string }> {
@@ -856,13 +913,29 @@ export function createEmployeeSessionService(deps: {
             // 正文 + 附件片一起提交（与 sendChat 同款 content 拼装）。
             const content: DshPromptContentPart[] = text === '' ? [...parts] : [{ type: 'text', text }, ...parts]
             const requestId = `employee-task-chat-${randomUUID()}`
-            const accepted = await dsh.prompt({
-                requestId,
-                sessionId: opened.sessionId,
-                mode: 'steer',
-                content,
-            }, new AbortController().signal)
-            if (!accepted.accepted) throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
+            log().info('投喂员工任务会话消息 → 进入执行', {
+                where: 'dasep-employee/employee-session-service#sendTaskChat',
+                fields: { employeeId, taskId: key, sessionId: opened.sessionId, chars: text.length, attachments: parts.length, requestId },
+            })
+            let accepted: { accepted: boolean }
+            try {
+                accepted = await dsh.prompt({
+                    requestId,
+                    sessionId: opened.sessionId,
+                    mode: 'steer',
+                    content,
+                }, new AbortController().signal)
+            } catch (err) {
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts', fn: 'sendTaskChat' }, err, { employeeId, taskId: key, sessionId: opened.sessionId, requestId })
+                throw err
+            }
+            if (!accepted.accepted) {
+                log().warn('DSH 会话拒绝受理任务消息', {
+                    where: 'dasep-employee/employee-session-service#sendTaskChat',
+                    fields: { employeeId, taskId: key, sessionId: opened.sessionId, requestId },
+                })
+                throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
+            }
             return { accepted: true, employeeId, sessionId: opened.sessionId }
         },
     }

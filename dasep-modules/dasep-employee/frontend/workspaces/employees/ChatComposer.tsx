@@ -48,6 +48,23 @@ export interface ComposerMentionItem {
   hint?: string
 }
 
+/**
+ * 执行中追加草稿条里的一格（2026-10-30，照抄壳 Chat 页 Composer 的 followupBar 范式）：
+ * 目标员工（Lead / 被 @ 者）正在执行时，真人输入的消息不直接发送，先以草稿条
+ * 附着在输入盒上沿，确认后由外层排队投进运行会话。每条带 发送 / 编辑 / 关闭。
+ */
+export interface ComposerFollowupItem {
+  id: string
+  /** 已编码的待发送文本（发送时原样交给外层回调，不再二次编码）。 */
+  text: string
+  /** draft=待确认；sending=确认中；error=投递失败（保留待重试）。 */
+  status: 'draft' | 'sending' | 'error'
+  onSend: () => void
+  /** 编辑：外层把文本回填输入框（本条随即移除，改完回车按普通流程重新拦截/发送）。 */
+  onEdit: () => void
+  onClose: () => void
+}
+
 export interface ChatComposerProps {
   value: string
   onChange: (v: string) => void
@@ -72,6 +89,11 @@ export interface ChatComposerProps {
   attachmentsSlot?: ReactNode
   /** 待发送的引用（附着在输入盒上沿；空数组 / 不传 = 无引用条）。 */
   quote?: ReadonlyArray<ComposerQuoteItem>
+  /**
+   * 执行中追加草稿条（附着在输入盒上沿，引用条上方；空数组 / 不传 = 不显示）。
+   * 视觉与引用条同款（.chatQuoteBar 一族），每格右侧多 发送/编辑 两个操作。
+   */
+  followups?: ReadonlyArray<ComposerFollowupItem>
   /** `@` 提及候选（传了才启用弹层；空数组 = 有 @ 也没人可选）。 */
   mentionItems?: ReadonlyArray<ComposerMentionItem>
 }
@@ -94,7 +116,7 @@ const MENTION_LIMIT = 60
 export function ChatComposer(props: ChatComposerProps) {
   const {
     value, onChange, onSend, placeholder, disabled, sendDisabled,
-    busy, onStop, onPickFiles, onPasteFiles, attachmentsSlot, quote, mentionItems,
+    busy, onStop, onPickFiles, onPasteFiles, attachmentsSlot, quote, followups, mentionItems,
   } = props
   const fileInputRef = useRef<HTMLInputElement>(null)
   const areaRef = useRef<HTMLTextAreaElement>(null)
@@ -188,6 +210,47 @@ export function ChatComposer(props: ChatComposerProps) {
         </div>
       )}
       <div className={styles.chatComposer}>
+        {/* 执行中追加草稿条：引用条上方，同款视觉；发送失败前缀标记，sending 时发送钮置灰 */}
+        {followups !== undefined && followups.length > 0 && (
+          <div className={styles.chatQuoteBar}>
+            {followups.map((it) => (
+              <div key={it.id} className={styles.chatQuoteItem} title="执行中追加：对方当前轮结束后自动收到">
+                <span className={styles.chatQuoteText}>
+                  {it.status === 'error' ? `[投递失败] ${it.text}` : it.text}
+                </span>
+                <button
+                  type="button"
+                  className={styles.chatQuoteClose}
+                  aria-label="发送这条追加消息"
+                  title={it.status === 'sending' ? '投递中…' : '发送'}
+                  disabled={it.status === 'sending'}
+                  onClick={it.onSend}
+                >
+                  {ICONS['send']}
+                </button>
+                <button
+                  type="button"
+                  className={styles.chatQuoteClose}
+                  aria-label="编辑这条追加消息"
+                  title="编辑（回填输入框）"
+                  disabled={it.status === 'sending'}
+                  onClick={it.onEdit}
+                >
+                  {ICONS['pencil']}
+                </button>
+                <button
+                  type="button"
+                  className={styles.chatQuoteClose}
+                  aria-label="取消这条追加消息"
+                  title="取消"
+                  onClick={it.onClose}
+                >
+                  {ICONS['close']}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         {/* 引用条：附着在输入盒上沿（首行，顶部圆角随输入盒裁切）—— 与新建任务同款 */}
         {quote !== undefined && quote.length > 0 && (
           <div className={styles.chatQuoteBar}>

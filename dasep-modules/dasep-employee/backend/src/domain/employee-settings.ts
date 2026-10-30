@@ -1,0 +1,223 @@
+/**
+ * 数字员工模块全局设置（共享层，纯类型 + 纯函数，**零 import**）。
+ *
+ * ## 真源与默认值口径
+ *
+ * - 落盘 = `~/.dasep/dasep-desktop/config.yml` 的 `employeeModule` 键（与其他设置同一条
+ *   `dasep-config` 桥、同一个文件；写路径经 dasep-storage `patchDesktopConfig` 校验，
+ *   该键的 schema 条目在 `dasep-storage/src/config/desktop-config.ts`，default `{}`）。
+ * - **代码级默认值全部集中在本文件**（`DEFAULT_EMPLOYEE_MODULE_SETTINGS`）——storage 不背
+ *   员工默认值（可选模块自包含铁律），读取方一律「配置值优先、缺失/非法回落默认」。
+ * - 本文件被两边共用（表单回填 + 模块后端实际消费）：
+ *     - 前端设置页 `frontend/workspaces/employee-settings` 经 `@domain` alias 取；
+ *     - 模块后端 `employee-settings-store.ts` 读文件后经 `parseEmployeeModuleSettings` 合并。
+ *   任何默认值改动只改这里，两个消费点自动一致。
+ *
+ * ## 命名口径
+ *
+ * 时长字段一律用「语义单位 + 数值」（分钟/秒），不存毫秒 —— config.yml 里人可读可手改；
+ * 消费方换算成 ms。取值越界/类型不符 → 逐字段回落默认（绝不抛错：设置读失败不能拖垮模块）。
+ */
+
+/* ── 分组接口 ─────────────────────────────────────────────────────────────── */
+
+/** 任务派发：审核开关 + Lead 意图链 + 派单上限。 */
+export interface EmployeeAssignSettings {
+    /**
+     * 派单前人工审核开关（2026-10-30 新增配置位）：true = Lead 拆分出的任务**先挂起等
+     * 真人确认，再分配给执行员工**。注意：审核流程（任务板审核区 + pending_review 状态）
+     * 落地前本开关只落库不生效 —— 先把配置位占住，流程实现后无需再动 schema。
+     */
+    assignReviewEnabled: boolean
+    /** 审核超时动作：auto-approve=自动放行；reject=拒绝并通知；escalate=转真人升级。 */
+    reviewTimeoutAction: 'auto-approve' | 'reject' | 'escalate'
+    /** 审核超时时长（分钟）。 */
+    reviewTimeoutMinutes: number
+    /** Lead 单次 task_assign 派单上限（条；防一次调用把任务板刷满）。 */
+    maxItemsPerCall: number
+    /** Lead 意图未判定的兜底超时（秒；超时以 Lead 身份回聊天室并置终态）。 */
+    intentAwaitingTimeoutSeconds: number
+    /** Lead 意图消费重试上限（次；超过置 failed 毒丸隔离）。 */
+    intentMaxAttempts: number
+    /** 意图花名册范围：team-and-all=团队成员∪全库在职员工；team-only=仅本团队成员。 */
+    intentRosterMode: 'team-and-all' | 'team-only'
+    /** 目标文本拆分的「长单段不拆」阈值（字）。 */
+    goalSplitMaxChars: number
+}
+
+/** SLA 看门狗（巡检器每轮读取）。 */
+export interface EmployeeSlaSettings {
+    /** 产出停滞阈值（分钟）：超过 → stale 催办。 */
+    outputStallMinutes: number
+    /** 进度停滞阈值（分钟）：超过 → stale 催办。 */
+    progressStallMinutes: number
+    /** 升级阈值（分钟）：超过 → overdue。 */
+    escalateMinutes: number
+    /** 总时限（分钟）：进入执行起超过 → overdue。 */
+    deadlineMinutes: number
+    /** overdue 自动回收开关：true=自动 release 退回待认领并通知 Lead；false=只催办不动任务。 */
+    autoRecycle: boolean
+}
+
+/** 容错闭环 + 审批。 */
+export interface EmployeeFaultSettings {
+    /** 瞬态失败自动重试上限（次；达到即转死信等人工）。 */
+    maxRetries: number
+    /** Lead 代批授权开关：false=员工授权一律等真人（Lead 的 approval_decide 全拒）。 */
+    leadProxyEnabled: boolean
+    /**
+     * 员工授权请求存活时长（分钟；headless 会话语义）。⚠️ 该值最终由 vendor 侧
+     * markHeadlessSession 消费，本配置先落库，接线后生效。
+     */
+    approvalTimeoutMinutes: number
+}
+
+/** 选人匹配打分（MATCH_WEIGHTS / LOAD_FULL 的可配版；权重不求和为 1 时按原样生效）。 */
+export interface EmployeeMatchSettings {
+    /** 语义标签命中率权重。 */
+    weightTags: number
+    /** 职责/人设关键词权重。 */
+    weightKeyword: number
+    /** 负载权重。 */
+    weightLoad: number
+    /** 近期成功率权重。 */
+    weightSuccess: number
+    /** 负载满分基准（在办任务数 ≥ 该值 → 负载项 0 分）。 */
+    loadFull: number
+}
+
+/** 会议默认策略（创建会议未显式传 policy 时的缺省）。 */
+export interface EmployeeMeetingSettings {
+    /** 轮次上限。 */
+    maxRounds: number
+    /** 共识所需最少「同意/无异议」人数。 */
+    minAgree: number
+    /** 是否允许表决。 */
+    allowVote: boolean
+}
+
+/** 数字员工模块全局设置（config.yml `employeeModule` 键的形状）。 */
+export interface EmployeeModuleSettings {
+    assign: EmployeeAssignSettings
+    sla: EmployeeSlaSettings
+    fault: EmployeeFaultSettings
+    match: EmployeeMatchSettings
+    meeting: EmployeeMeetingSettings
+}
+
+/* ── 代码级默认值（唯一真源；改这里 = 全局生效） ─────────────────────────── */
+
+export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
+    assign: {
+        assignReviewEnabled: false,
+        reviewTimeoutAction: 'reject',
+        reviewTimeoutMinutes: 30,
+        maxItemsPerCall: 8,
+        intentAwaitingTimeoutSeconds: 60,
+        intentMaxAttempts: 3,
+        intentRosterMode: 'team-and-all',
+        goalSplitMaxChars: 120,
+    },
+    sla: {
+        outputStallMinutes: 10,
+        progressStallMinutes: 15,
+        escalateMinutes: 45,
+        deadlineMinutes: 120,
+        autoRecycle: true,
+    },
+    fault: {
+        maxRetries: 3,
+        leadProxyEnabled: true,
+        approvalTimeoutMinutes: 30,
+    },
+    match: {
+        weightTags: 0.4,
+        weightKeyword: 0.3,
+        weightLoad: 0.2,
+        weightSuccess: 0.1,
+        loadFull: 5,
+    },
+    meeting: {
+        maxRounds: 3,
+        minAgree: 2,
+        allowVote: false,
+    },
+}
+
+/* ── 逐字段清洗（类型不符/越界 → 回落默认；绝不动相邻字段） ───────────────── */
+
+function toBool(v: unknown, fallback: boolean): boolean {
+    return typeof v === 'boolean' ? v : fallback
+}
+
+function toAction(v: unknown, fallback: 'auto-approve' | 'reject' | 'escalate'): 'auto-approve' | 'reject' | 'escalate' {
+    return v === 'auto-approve' || v === 'reject' || v === 'escalate' ? v : fallback
+}
+
+function toRosterMode(v: unknown, fallback: 'team-and-all' | 'team-only'): 'team-and-all' | 'team-only' {
+    return v === 'team-and-all' || v === 'team-only' ? v : fallback
+}
+
+/** 整数清洗：clamp 到 [min,max]；非整数先取整（四舍五入），NaN/Infinity 回落默认。 */
+function toInt(v: unknown, fallback: number, min: number, max: number): number {
+    const n = typeof v === 'number' ? Math.round(v) : Number.NaN
+    if (!Number.isFinite(n)) return fallback
+    return Math.min(max, Math.max(min, n))
+}
+
+/** 小数清洗（权重）：clamp 到 [0,1]；非法回落默认。 */
+function toWeight(v: unknown, fallback: number): number {
+    const n = typeof v === 'number' ? v : Number.NaN
+    if (!Number.isFinite(n)) return fallback
+    return Math.min(1, Math.max(0, n))
+}
+
+/**
+ * 任意来源的 `employeeModule` 值（config.yml 读出的 / RPC 传回的 / undefined）→ 类型化生效设置。
+ * 逐字段合并：配置缺失或不合法的字段回落代码默认，其余字段照常生效（部分配置不拖垮整组）。
+ */
+export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSettings {
+    const d = DEFAULT_EMPLOYEE_MODULE_SETTINGS
+    const obj = raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+    const assign = obj.assign !== null && typeof obj.assign === 'object' ? (obj.assign as Record<string, unknown>) : {}
+    const sla = obj.sla !== null && typeof obj.sla === 'object' ? (obj.sla as Record<string, unknown>) : {}
+    const fault = obj.fault !== null && typeof obj.fault === 'object' ? (obj.fault as Record<string, unknown>) : {}
+    const match = obj.match !== null && typeof obj.match === 'object' ? (obj.match as Record<string, unknown>) : {}
+    const meeting = obj.meeting !== null && typeof obj.meeting === 'object' ? (obj.meeting as Record<string, unknown>) : {}
+    return {
+        assign: {
+            assignReviewEnabled: toBool(assign.assignReviewEnabled, d.assign.assignReviewEnabled),
+            reviewTimeoutAction: toAction(assign.reviewTimeoutAction, d.assign.reviewTimeoutAction),
+            reviewTimeoutMinutes: toInt(assign.reviewTimeoutMinutes, d.assign.reviewTimeoutMinutes, 1, 60 * 24),
+            maxItemsPerCall: toInt(assign.maxItemsPerCall, d.assign.maxItemsPerCall, 1, 32),
+            intentAwaitingTimeoutSeconds: toInt(assign.intentAwaitingTimeoutSeconds, d.assign.intentAwaitingTimeoutSeconds, 5, 3600),
+            intentMaxAttempts: toInt(assign.intentMaxAttempts, d.assign.intentMaxAttempts, 1, 10),
+            intentRosterMode: toRosterMode(assign.intentRosterMode, d.assign.intentRosterMode),
+            goalSplitMaxChars: toInt(assign.goalSplitMaxChars, d.assign.goalSplitMaxChars, 20, 2000),
+        },
+        sla: {
+            outputStallMinutes: toInt(sla.outputStallMinutes, d.sla.outputStallMinutes, 1, 60 * 24),
+            progressStallMinutes: toInt(sla.progressStallMinutes, d.sla.progressStallMinutes, 1, 60 * 24),
+            escalateMinutes: toInt(sla.escalateMinutes, d.sla.escalateMinutes, 1, 60 * 24),
+            deadlineMinutes: toInt(sla.deadlineMinutes, d.sla.deadlineMinutes, 5, 60 * 24 * 7),
+            autoRecycle: toBool(sla.autoRecycle, d.sla.autoRecycle),
+        },
+        fault: {
+            maxRetries: toInt(fault.maxRetries, d.fault.maxRetries, 0, 20),
+            leadProxyEnabled: toBool(fault.leadProxyEnabled, d.fault.leadProxyEnabled),
+            approvalTimeoutMinutes: toInt(fault.approvalTimeoutMinutes, d.fault.approvalTimeoutMinutes, 1, 60 * 24),
+        },
+        match: {
+            weightTags: toWeight(match.weightTags, d.match.weightTags),
+            weightKeyword: toWeight(match.weightKeyword, d.match.weightKeyword),
+            weightLoad: toWeight(match.weightLoad, d.match.weightLoad),
+            weightSuccess: toWeight(match.weightSuccess, d.match.weightSuccess),
+            loadFull: toInt(match.loadFull, d.match.loadFull, 1, 100),
+        },
+        meeting: {
+            maxRounds: toInt(meeting.maxRounds, d.meeting.maxRounds, 1, 20),
+            minAgree: toInt(meeting.minAgree, d.meeting.minAgree, 1, 64),
+            allowVote: toBool(meeting.allowVote, d.meeting.allowVote),
+        },
+    }
+}

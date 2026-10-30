@@ -101,10 +101,10 @@ function bestHitRate(tokens: readonly string[], texts: readonly (string | null)[
     return best
 }
 
-/** 负载分：越空闲越高（activeTasks ≥ LOAD_FULL → 0）。 */
-export function loadScore(activeTasks: number): number {
+/** 负载分：越空闲越高（activeTasks ≥ loadFull → 0）。loadFull 可配（缺省常量）。 */
+export function loadScore(activeTasks: number, loadFull: number = LOAD_FULL): number {
     if (!Number.isFinite(activeTasks) || activeTasks <= 0) return 1
-    return Math.max(0, 1 - activeTasks / LOAD_FULL)
+    return Math.max(0, 1 - activeTasks / Math.max(1, loadFull))
 }
 
 /** 综合打分（单候选）。纯函数：同输入必同输出，便于单测与审计复现。 */
@@ -112,12 +112,13 @@ export function scoreEmployee(
     goal: string,
     candidate: MatchCandidate,
     weights: typeof MATCH_WEIGHTS = MATCH_WEIGHTS,
+    loadFull: number = LOAD_FULL,
 ): MatchScore {
     const tokens = tokenizeGoal(goal)
     const tagTexts = candidate.capabilityTags.filter((t) => t !== '')
     const tagRate = tagTexts.length === 0 ? 0 : Math.max(...tagTexts.map((t) => hitRate(tokens, t)))
     const kwRate = bestHitRate(tokens, [candidate.role, candidate.persona])
-    const load = loadScore(candidate.activeTasks)
+    const load = loadScore(candidate.activeTasks, loadFull)
     const rate = candidate.successRate === undefined || candidate.successRate === null ? NEUTRAL_SUCCESS_RATE : Math.max(0, Math.min(1, candidate.successRate))
     const score = round4(tagRate * weights.tags + kwRate * weights.keyword + load * weights.load + rate * weights.success)
 
@@ -144,6 +145,10 @@ export interface PickOptions {
     excludeIds?: readonly string[]
     /** round-robin 轮转游标（上次选到的位置；缺省 0）。 */
     cursor?: number
+    /** 打分权重覆写（缺省 MATCH_WEIGHTS；模块设置 employeeModule.match 由 matcher 传入）。 */
+    weights?: typeof MATCH_WEIGHTS
+    /** 负载满分基准覆写（缺省 LOAD_FULL）。 */
+    loadFull?: number
 }
 
 /** 按策略从候选池挑人（返回按策略排序的前 N 个；池空 → 空数组）。 */
@@ -156,25 +161,27 @@ export function pickEmployees(
     const candidates = pool.filter((c) => !exclude.has(c.id))
     if (candidates.length === 0) return []
     const n = Math.max(1, options.maxMembers ?? 3)
+    const w = options.weights ?? MATCH_WEIGHTS
+    const lf = options.loadFull ?? LOAD_FULL
 
     if (options.strategy === 'least-loaded') {
         // 只按空闲度排（不看匹配度）：适合「谁有空谁上」的派单策略。
         return candidates
-            .map((c) => scoreEmployee(goal, c))
-            .map((s, i) => ({ s, load: loadScore(candidates[i]!.activeTasks) }))
+            .map((c) => scoreEmployee(goal, c, w, lf))
+            .map((s, i) => ({ s, load: loadScore(candidates[i]!.activeTasks, lf) }))
             .sort((a, b) => b.load - a.load || b.s.score - a.s.score)
             .slice(0, n)
             .map((x) => x.s)
     }
     if (options.strategy === 'round-robin') {
         // 先按综合分排，再从 cursor 处轮转取（保证均摊，同时不把完全不合适的人排前面）。
-        const ranked = candidates.map((c) => scoreEmployee(goal, c)).sort((a, b) => b.score - a.score)
+        const ranked = candidates.map((c) => scoreEmployee(goal, c, w, lf)).sort((a, b) => b.score - a.score)
         const start = Math.max(0, options.cursor ?? 0) % ranked.length
         const rotated = [...ranked.slice(start), ...ranked.slice(0, start)]
         return rotated.slice(0, n)
     }
     return candidates
-        .map((c) => scoreEmployee(goal, c))
+        .map((c) => scoreEmployee(goal, c, w, lf))
         .sort((a, b) => b.score - a.score)
         .slice(0, n)
 }

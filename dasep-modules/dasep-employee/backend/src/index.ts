@@ -15,7 +15,8 @@ import { mkdirSync, readFileSync, existsSync } from 'node:fs'
 import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createPersonalTaskStore } from './db/index.ts'
 import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
 import { createAppDbAt, ensureSkillSchema, createSkillStore } from '@dasep-ai/storage'
-import { parseMentions, planGoalTasks, classifyTaskFault, MAX_TASK_RETRY } from './domain/index.ts'
+import { parseMentions, planGoalTasks, classifyTaskFault } from './domain/index.ts'
+import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
 import { getDefaultLogger, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
@@ -23,6 +24,7 @@ import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
 import { createEmployeeSessionService, createWorkspaceResolver, getSessionsService } from './employee-session-service.js'
 import { cleanWorkspacePath, defaultTeamWorkspace, ensureDir } from './workspace-defaults.js'
 import { createEmployeeMailboxService } from './employee-mailbox-service.js'
+import { createEmployeeRunningTurnRegistry } from './employee-running-turns.js'
 import { createEmployeeApprovalService } from './employee-approvals.js'
 import { createEmployeeCollabTools, type CollabToolRegistry } from './employee-collab-tools.js'
 import { pluginChannelMethods, type PluginManagerLike } from './plugin-market-rpc.js'
@@ -309,6 +311,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     log().warn(`无 UI 会话预热失败（授权将按默认 120s 超时）：${String(err)}`, { where: `${WHERE.file}#apply()` })
   }
   // S12 员工间消息：mailbox 转发路由（enqueue 落盘 + 投递进员工会话 + 崩溃恢复）。
+  // 运行中轮次登记（2026-10-30）：mailbox 投喂成功即记 `(teamId, 员工, 会话)`，
+  // 群聊「执行中追加」（teamChatRunning/teamChatFollowup）读它定位正在执行的会话。
+  const runningTurns = createEmployeeRunningTurnRegistry()
   const mailboxService = createEmployeeMailboxService({
     mailbox: mailboxStore,
     employees: employeeStore,
@@ -316,6 +321,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     leadIntents: leadIntentStore,
     // 投喂任务/意图时附「团队最近讨论」摘要（员工被 @ 进来时唯一的前文来源）。
     chat: chatStore,
+    runningTurns,
   })
   // P1(S29)：内置 Lead 装配（幂等；失败不阻断，下次启动重试）。
   await ensureBuiltinLead(db, employeeStore)
@@ -348,7 +354,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     ctx,
     EMPLOYEE_CHANNEL,
     {
-      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService),
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService, runningTurns),
       ...pluginChannelMethods(() => pluginManagerBox.current),
     },
   )
@@ -430,13 +436,16 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       let intentSender = ''
       let attempts = 0
       try {
-        const intent = await leadIntentStore!.takePending()
+        // 模块设置现读（config.yml 的 employeeModule 键）：本 tick 的重试上限、花名册
+        // 范围、拆分阈值全部用它——设置页改完即生效（读取器每次现读文件，无缓存）。
+        const mod = getEmployeeModuleSettings()
+        const intent = await leadIntentStore!.takePending(mod.assign.intentMaxAttempts)
         if (intent === undefined) return
         intentId = intent.id
         intentTeamId = intent.teamId
         intentSender = intent.senderName
         attempts = intent.attempts + 1
-        // 取到即 +1：无论成败都计数；≥3 后 takePending 不再取（毒丸不再阻塞队列）。
+        // 取到即 +1：无论成败都计数；≥重试上限后 takePending 不再取（毒丸不再阻塞队列）。
         await leadIntentStore!.incAttempt(intent.id)
         const lead = await teamStore!.get(intent.teamId)
         const roster: { name: string; nickname?: string | null; id: string }[] = []
@@ -454,22 +463,25 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         // P4/U1：roster 从「团队成员」扩到「团队成员 ∪ 全库在职员工」。
         // 此前 roster 只含成员 → parseMentions 命中者必然已是成员 → 下方「非成员自动拉入」
         // 永远 false（死代码）。扩池后「@ 一个不在本团队的员工 → 真实 addMember」才可达。
-        try {
-          const allEmps = await employeeStore!.list()
-          for (const emp of allEmps) {
-            if (emp.status !== 'active' || seen.has(emp.id)) continue
-            seen.add(emp.id)
-            roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id })
+        // 花名册范围可配（employeeModule.assign.intentRosterMode）：team-only=仅本团队成员。
+        if (mod.assign.intentRosterMode === 'team-and-all') {
+          try {
+            const allEmps = await employeeStore!.list()
+            for (const emp of allEmps) {
+              if (emp.status !== 'active' || seen.has(emp.id)) continue
+              seen.add(emp.id)
+              roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id })
+            }
+          } catch (err) {
+            // 全库名单取不到 → 退回「仅成员」的旧语义（不阻断意图处理）。
+            log().warn(`全库花名册读取失败，@ 匹配退化为团队内：${String(err)}`, { where: `${WHERE.file}#leadIntentTimer` })
           }
-        } catch (err) {
-          // 全库名单取不到 → 退回「仅成员」的旧语义（不阻断意图处理）。
-          log().warn(`全库花名册读取失败，@ 匹配退化为团队内：${String(err)}`, { where: `${WHERE.file}#leadIntentTimer` })
         }
         const mentions = parseMentions(intent.replyText ?? '', roster)
         if (mentions.length > 0) {
           // Lead 回复含 @ → 判定为任务：拆真人原消息为子任务 DAG，全部指派给被@员工（首个）
           const target = mentions[0]!
-          const { tasks } = planGoalTasks(intent.originalText)
+          const { tasks } = planGoalTasks(intent.originalText, mod.assign.goalSplitMaxChars)
           if (tasks.length > 0) {
             // S26f：被@员工不在团队 → 自动 addMember 拉入（「拉员工进聊天室」数据层动作）
             if (lead !== undefined && !lead.members.some((m) => m.memberType === 'employee' && m.employeeId === target.employeeId)) {
@@ -566,7 +578,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           where: `${WHERE.file}#apply()`,
           intentId,
         })
-        if (attempts >= 3 && intentId !== '') {
+        // 毒丸上限现读（catch 块拿不到 try 里的 mod —— 设置读失败也不能拖垮异常路径）。
+        const maxAttempts = getEmployeeModuleSettings().assign.intentMaxAttempts
+        if (attempts >= maxAttempts && intentId !== '') {
           try {
             await leadIntentStore!.markFailed(intentId)
             await auditStore!.record({
@@ -576,9 +590,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               teamId: intentTeamId === '' ? undefined : intentTeamId,
               action: 'lead-intent/failed',
               target: intentSender,
-              detailJson: JSON.stringify({ intentId, attempts, reason: 'consume-retry-exhausted' }),
+              detailJson: JSON.stringify({ intentId, attempts, maxAttempts: mod.assign.intentMaxAttempts, reason: 'consume-retry-exhausted' }),
             })
-            log().warn('Lead 意图重试 3 次仍失败 → 置 failed 终态（毒丸已隔离，队列继续消费）', {
+            log().warn(`Lead 意图重试 ${mod.assign.intentMaxAttempts} 次仍失败 → 置 failed 终态（毒丸已隔离，队列继续消费）`, {
               where: `${WHERE.file}#apply()`,
               intentId,
             })
@@ -590,24 +604,31 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     })()
   }, 2000)
   log().info('Lead 意图消费者已启动（2s 轮询，聊天室无 @ 消息 → Lead 分析 → 指派/讨论）', { where: `${WHERE.file}#apply()` })
-  // S34：数字员工任务 SLA 阈值（比主程序任务中心更宽——员工任务更重）。
-  // 三段式：updated_at 停 >15min → stale（催办）；>45min 或 总时长 >2h → overdue（回收）。
-  const EMPLOYEE_SLA_THRESHOLDS: WatchThresholds = {
-    outputStallMs: 10 * 60_000,
-    progressStallMs: 15 * 60_000,
-    escalateMs: 45 * 60_000,
-    deadlineMs: 2 * 60 * 60_000,
+  // S34：数字员工任务 SLA 阈值 —— **可配**（employeeModule.sla，config.yml），每 tick 现读
+  //（设置页改完即生效，无需重启；读取失败回落代码默认，见 domain/employee-settings.ts）。
+  const slaThresholds = (): WatchThresholds => {
+    const s = getEmployeeModuleSettings().sla
+    return {
+      outputStallMs: s.outputStallMinutes * 60_000,
+      progressStallMs: s.progressStallMinutes * 60_000,
+      escalateMs: s.escalateMinutes * 60_000,
+      deadlineMs: s.deadlineMinutes * 60_000,
+    }
   }
   // ---------- P3/U3 巡检器骨架（60s）：Lead 不回复兜底 ----------
   // ⚠️ 这是「与 P5 同一 timer」的落地：P5 的 SLA 看门狗（heartbeat 超时催办/改派/回收）与
   // 容错闭环（mailbox 运行期重投）都直接挂在本 tick 上，不另建 timer（避免多 timer 竞态）。
-  const AWAITING_TIMEOUT_MS = 60_000
+  // awaiting 兜底超时可配（employeeModule.assign.intentAwaitingTimeoutSeconds，秒 → ms）。
+  const awaitingTimeoutMs = () => getEmployeeModuleSettings().assign.intentAwaitingTimeoutSeconds * 1000
   let supervisorTimer: ReturnType<typeof setInterval> | null = null
   supervisorTimer = setInterval(() => {
     void (async () => {
       try {
-        // U3：awaiting 超过 60s（Lead 未回复）→ 以 Lead 身份回聊天室兜底 + 置终态，不再永久挂起。
-        const stale = await leadIntentStore!.listAwaitingOlderThan(Date.now() - AWAITING_TIMEOUT_MS, 20)
+        // U3：awaiting 超过兜底时限（Lead 未回复）→ 以 Lead 身份回聊天室 + 置终态，不再永久挂起。
+        const mod = getEmployeeModuleSettings()
+        const waitMin = mod.assign.intentAwaitingTimeoutSeconds / 60
+        const waitLabel = Number.isInteger(waitMin) && waitMin >= 1 ? `${waitMin} 分钟` : `${mod.assign.intentAwaitingTimeoutSeconds} 秒`
+        const stale = await leadIntentStore!.listAwaitingOlderThan(Date.now() - awaitingTimeoutMs(), 20, mod.assign.intentMaxAttempts)
         for (const intent of stale) {
           try {
             const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
@@ -616,7 +637,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               senderKind: 'employee',
               senderId: intent.leadEmployeeId,
               senderName: leadEmp?.name ?? 'Lead',
-              content: '暂无处理结果（Lead 未在 1 分钟内给出判定），请稍后重试或直接 @ 指定员工。',
+              content: `暂无处理结果（Lead 未在 ${waitLabel}内给出判定），请稍后重试或直接 @ 指定员工。`,
             })
             await leadIntentStore!.incAttempt(intent.id)
             await leadIntentStore!.markFailed(intent.id)
@@ -650,7 +671,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               lastOutputAt: task.updatedAt,
               hasProgress: true,
             },
-            EMPLOYEE_SLA_THRESHOLDS,
+            slaThresholds(),
             Date.now(),
             false,
           )
@@ -684,8 +705,10 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             log().info('SLA 看门狗：任务停滞 → 催办', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId, reason: res.reason })
           } else {
             // overdue → 回收（release 回 pending）+ 通知 Lead 重新指派。
+            // 回收开关可配（employeeModule.sla.autoRecycle）：关闭后只通知不动任务（催办语义）。
+            const recycle = getEmployeeModuleSettings().sla.autoRecycle
             const cur = await taskBoardStore!.get(task.id)
-            if (cur && cur.status === 'in_progress') {
+            if (recycle && cur && cur.status === 'in_progress') {
               await taskBoardStore!.release(task.id, cur.revision)
             }
             await chatStore!.send({
@@ -693,7 +716,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               senderKind: 'human',
               senderId: 'system',
               senderName: 'SLA 看门狗',
-              content: `⚠️ 任务「${task.title}」已超时（${res.reason}），已自动回收并退回待认领，请 Lead 重新指派。`,
+              content: recycle
+                ? `⚠️ 任务「${task.title}」已超时（${res.reason}），已自动回收并退回待认领，请 Lead 重新指派。`
+                : `⚠️ 任务「${task.title}」已超时（${res.reason}），请尽快跟进（自动回收已关闭，任务保持原状）。`,
             })
             await auditStore!.record({
               actorKind: 'human',
@@ -748,7 +773,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         const faultTasks = await taskBoardStore!.listForFaultLoop(50)
         for (const task of faultTasks) {
           const fault = classifyTaskFault(task.lastError)
-          const overCap = task.retryCount >= MAX_TASK_RETRY
+          // 重试上限可配（employeeModule.fault.maxRetries；缺省 3 = 原 MAX_TASK_RETRY）。
+          const maxRetries = getEmployeeModuleSettings().fault.maxRetries
+          const overCap = task.retryCount >= maxRetries
           const team = await teamStore!.get(task.teamId)
           const leadId = team?.leadEmployeeId ?? null
           if (overCap || fault === 'business' || fault === 'unknown') {

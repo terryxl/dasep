@@ -19,19 +19,23 @@ import { readdir, stat } from 'node:fs/promises'
 import { join as pathJoin, relative as pathRelative, sep } from 'node:path'
 import { projectRoster, planGoalTasks, parseMentions } from './domain/index.ts'
 import { type IEmployeeStore, type ITeamStore, type ITaskBoardStore, type IChatMessageStore, type IMeetingStore, type IAuditStore, type AuditEntry, type AuditRecord, type EmployeeInput, type EmployeeDetail, type TeamDetail, type RosterProjection, type RosterNameClaim, type TeamTask, type TeamTaskCheckpoint, type ChatMessage, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type IEmployeeSessionStore, type EmployeeSession } from './domain/index.ts'
-import { type ISkillStore, type ImBindingWire, type ImChannelId, type ImBindingTargetKind, listPendingApprovals, respondApproval, type ApprovalAskView, type ApprovalOutcome } from '@dasep-ai/common'
+import { type ISkillStore, type ImBindingWire, type ImChannelId, type ImBindingTargetKind, listPendingApprovals, respondApproval, type ApprovalAskView, type ApprovalOutcome, getDefaultLogger, logCatch } from '@dasep-ai/common'
 import type { IImBridgeStore } from './db/index.ts'
 import type { EmployeeSessionService, EmployeeChatOpenResult, EmployeeInterruptResult, EmployeeSessionRestartResult } from './employee-session-service.js'
 import { isAbsolutePath } from './collab-contract.js'
 import { defaultTeamWorkspace, ensureDir } from './workspace-defaults.js'
 import { normalizeAttachments } from './employee-session-service.js'
 import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
+import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
 import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matcher.js'
 import type { MatchScore } from './matching.js'
 // 审计报告页「token消耗」：读 host 的 token 用量账本并按任务聚合
 import { aggregateTaskUsage, readSessionUsage, type TaskUsage } from './task-usage.js'
 
 /** 数字员工 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
+/** 运行时日志（module backend 无 ctx logger；进程默认 logger 落 .dasep）。 */
+const log = () => getDefaultLogger('dasep-employee.rpc')
+
 export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
 
 /** 方法命名空间（信封 method 形如 `<channel>/<namespace>/<method>`）。 */
@@ -76,6 +80,9 @@ export const EMPLOYEE_METHODS = {
   // ---------- S18 团队聊天室（协作消息落 SQLite dasep_chat_message；单聊仍走 DSH） ----------
   teamChatList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatList`,
   teamChatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatSend`,
+  // ---------- 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（queue） ----------
+  teamChatRunning: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRunning`,
+  teamChatFollowup: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatFollowup`,
   // ---------- S18b 员工模型选择（空串 = 未设置 → 装配用「模型与智能」默认；非空 = <provider>:<modelId>） ----------
   employeeSetModel: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/setModel`,
   // ---------- S19 会议室：多轮 transcript 注入成员会话 → 共识判定 → 纪要 + 行动项 ----------
@@ -304,6 +311,8 @@ export function employeeChannelMethods(
   personalTaskStore?: import('./domain/index.ts').IPersonalTaskStore,
   /** 员工授权聚合（任务板「等待授权」区块 / 归属 enrich；缺省时退回裸 pending 列表）。 */
   approvalService?: import('./employee-approvals.js').EmployeeApprovalService,
+  /** 运行中轮次登记（「执行中追加」：teamChatRunning/teamChatFollowup 读；mailbox 写。缺省 = 两接口报空/回落）。 */
+  runningTurns?: EmployeeRunningTurnRegistry,
 ): ModuleRpcMethods {
   /** S22 审计落库：写操作成功后记一条员工动作审计（双记 employeeId + 发起人 userId）。
    *  审计失败不阻断业务（附带责任），仅 warn。detailJson 只记非敏感元信息。 */
@@ -500,6 +509,11 @@ export function employeeChannelMethods(
       // dasep-employee-assembly 在该会话装配链上生效。
       const result = await sessionService.sendChat(employeeId, message, attachments)
       auditLog({ actorKind: 'employee', employeeId, userId: callerUserId(args), action: 'chat/send', target: result.sessionId, detailJson: JSON.stringify({ accepted: true, chars: message.trim().length, attachments: attachments.length }) })
+      // 关键节点：真人 → 员工单聊（发任务/消息入口），带接收人、会话、正文长度。
+      log().info('真人单聊投喂员工', {
+        where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#chatSend',
+        fields: { employeeId, sessionId: result.sessionId, chars: message.trim().length, attachments: attachments.length, userId: callerUserId(args) },
+      })
       // S26f：真人单聊给 Lead 派任务（新项目）→ 登记 dm 意图（不重复投喂——chatSend 已投喂；
       // 只登记，等待 Lead 回复捕获器回填后由消费者拉员工进聊天室）。收件人是某团队 Lead 才登记。
       // S26f：真人单聊给 **Lead** 派任务 → 登记 dm 意图（不重复投喂——chatSend 已投喂；
@@ -519,6 +533,10 @@ export function employeeChannelMethods(
             source: 'dm',
           })
           auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: leadTeam.id, action: 'chat/intent-dm', target: employeeId, detailJson: JSON.stringify({ chars: message.length, sessionId: result.sessionId }) })
+          log().info('单聊意图登记（收件人是团队 Lead）', {
+            where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#chatSend.intent',
+            fields: { employeeId, teamId: leadTeam.id, sessionId: result.sessionId, chars: message.length },
+          })
         } else if (personalTaskStore !== undefined && message.trim() !== '') {
           const task = await personalTaskStore.create({ employeeId, title: message.trim().slice(0, 2000) })
           await personalTaskStore.claim(task.id)
@@ -528,9 +546,14 @@ export function employeeChannelMethods(
               ?.leadEmployeeId ?? employeeId
           await mailboxService.dispatchTask(employeeId, fromId, { id: task.id, title: task.title })
           auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'task/personal-create', target: employeeId, detailJson: JSON.stringify({ taskId: task.id, chars: message.trim().length }) })
+          log().info('单聊落个人任务并投递', {
+            where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#chatSend.personal',
+            fields: { employeeId, taskId: task.id, fromId, chars: message.trim().length },
+          })
         }
-      } catch {
+      } catch (err) {
         // 意图登记 / 个人任务落板失败不阻断单聊发送（消息已投喂员工会话）
+        logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'chatSend.postSend' }, err, { employeeId, sessionId: result.sessionId })
       }
       return result
     },
@@ -903,6 +926,11 @@ export function employeeChannelMethods(
             : LOCAL_HUMAN_USER_ID
       const senderName = args.senderName === null || args.senderName === undefined ? '' : requireString(args.senderName, 'senderName')
       const msg = await chatStore.send({ teamId, senderKind, senderId, senderName, content })
+      // 关键节点：群聊消息已落库（真人/员工发言入口）。
+      log().info('群聊消息已落库', {
+        where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend',
+        fields: { teamId, senderKind, senderId, senderName, chars: content.length, messageId: msg.id },
+      })
       // S26 聊天室协作任务（用户拍板规则）：
       //   真人消息含 @员工名 → 定向指派：每个被@员工落板 1 任务（owner=被@）+ claim + 定向投喂
       //   真人消息不含 @ → 投喂团队 Lead（kind='task-intent'，Lead 分析判定任务/讨论；回复 @ 则指派）
@@ -922,6 +950,18 @@ export function employeeChannelMethods(
             if (emp !== undefined) roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id })
           }
           const mentions = parseMentions(content, roster)
+          // 关键节点：@ 解析结果（谁被点名 → 谁接收）。
+          log().info('群聊 @ 解析结果', {
+            where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.mentions',
+            fields: {
+              teamId,
+              chars: content.length,
+              truncated,
+              rosterSize: roster.length,
+              mentions: mentions.map((m) => ({ id: m.employeeId, name: m.name })),
+              leadEmployeeId: lead.leadEmployeeId,
+            },
+          })
           if (mentions.length > 0) {
             // @ 定向：每个被@员工落板 1 任务（title=消息原文，保留点名上下文）+ claim（指派即认领）+ 定向投喂
             for (const m of mentions) {
@@ -931,14 +971,23 @@ export function employeeChannelMethods(
                 const fromId = lead.leadEmployeeId ?? m.employeeId
                 await mailboxService.dispatchTask(m.employeeId, fromId, { id: claimed.id, title: claimed.title })
                 auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/assign-chat', target: m.name, detailJson: JSON.stringify({ taskId: claimed.id, title: claimed.title, mention: m.name }) })
-              } catch {
+                log().info('群聊 @ 定向派发已落板投喂', {
+                  where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.assign',
+                  fields: { teamId, taskId: claimed.id, ownerId: m.employeeId, ownerName: m.name, fromId },
+                })
+              } catch (err) {
                 // 单员工落板/投喂失败不阻断其余（消息已落 SQLite）
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.assignOne' }, err, { teamId, employeeId: m.employeeId, employeeName: m.name })
               }
             }
           } else if (lead.leadEmployeeId !== null) {
             // 无 @ → 投喂 Lead 分析（kind='task-intent'；失败不阻断发送）
             try {
               await mailboxService.notifyTaskIntent({ toLeadId: lead.leadEmployeeId, fromId: lead.leadEmployeeId, teamId, originalText: feedText, senderName })
+              log().info('群聊无 @ → 投喂团队 Lead 判定', {
+                where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.toLead',
+                fields: { teamId, leadEmployeeId: lead.leadEmployeeId, chars: feedText.length, truncated },
+              })
               // P3/U4：截断投喂后回执，让真人知道「消息较长、只转了前 400 字」，不再静默。
               if (truncated) {
                 await chatStore.send({
@@ -950,11 +999,16 @@ export function employeeChannelMethods(
                 })
                 auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/long-truncated', target: senderName, detailJson: JSON.stringify({ chars: content.length, fed: 400 }) })
               }
-            } catch {
+            } catch (err) {
               // 投喂失败不阻断聊天室发送（消息已落 SQLite）
+              logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.toLead' }, err, { teamId, leadEmployeeId: lead.leadEmployeeId })
             }
           } else {
             // P3/U5：团队无 Lead → 回执（此前真人发言完全无声，无法判断消息是否被处理）。
+            log().warn('群聊无 @ 且团队未设置 Lead（回执提示）', {
+              where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.noLead',
+              fields: { teamId, chars: content.length },
+            })
             try {
               await chatStore.send({
                 teamId,
@@ -964,8 +1018,9 @@ export function employeeChannelMethods(
                 content: '团队未设置 Lead，请先在团队设置中指定一名员工作为 Lead，之后团队消息会由它判定分派。',
               })
               auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/no-lead-receipt', target: senderName, detailJson: JSON.stringify({ chars: content.length }) })
-            } catch {
+            } catch (err) {
               // 回执失败不阻断聊天室发送（消息已落 SQLite）
+              logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.noLeadReceipt' }, err, { teamId })
             }
           }
         }
@@ -973,6 +1028,64 @@ export function employeeChannelMethods(
       // S22 审计：聊天室发言留痕（员工 = employeeId 双记；真人 = userId，employeeId 空）
       auditLog({ actorKind: senderKind === 'employee' ? 'employee' : 'human', employeeId: senderKind === 'employee' ? senderId : null, userId: callerUserId(args), teamId, action: 'teamChat/send', target: senderName, detailJson: JSON.stringify({ chars: content.length }) })
       return msg
+    },
+    // ---------- 执行中追加（2026-10-30）：主程序「模型执行时用户追加问题」的群聊对齐 ----------
+    /**
+     * 查询团队当前运行中的员工（前端拦截输入框、挂追加草稿条的依据）。
+     * 运行轮次登记由 mailbox 投喂成功时写入（TTL 10min）；isLead 供前端区分默认目标
+     * （无 @ → Lead 在跑就投 Lead；@ 谁且谁在跑 → 投谁）。
+     */
+    'employee/teamChatRunning': async (args): Promise<Array<import('./employee-running-turns.js').EmployeeRunningTurn & { isLead: boolean }>> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      const running = runningTurns?.listByTeam(teamId) ?? []
+      let leadId: string | null = null
+      try {
+        leadId = (await teamStore.get(teamId))?.leadEmployeeId ?? null
+      } catch {
+        leadId = null
+      }
+      return running.map((t) => ({ ...t, isLead: leadId !== null && t.employeeId === leadId }))
+    },
+    /**
+     * 真人追加消息 → 正在执行的员工会话（`session/prompt mode:'queue'`）。
+     *
+     * 流程：
+     *  1. 追加消息**先落群聊时间线**（真人可见，与普通消息同款 sender 语义）；
+     *  2. 按 (teamId, targetEmployeeId) 查运行中会话 → 命中则把
+     *     `[真人补充·senderName] content` 以 queue 模式追加进该会话 inbox
+     *     （当前轮结束后自动接续；会话其实已空闲则等同普通下一条）；
+     *  3. 未命中（登记过期 / 已跑完）→ `queued:false` 返回，前端回落常规
+     *     `teamChatSend` 路径（新建任务分派），消息不丢、语义不破。
+     */
+    'employee/teamChatFollowup': async (args): Promise<{ accepted: true; queued: boolean; sessionId: string | null; messageId: string }> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      const content = requireString(args.content, 'content')
+      const targetEmployeeId = requireString(args.targetEmployeeId, 'targetEmployeeId')
+      const senderName = typeof args.senderName === 'string' && args.senderName.trim() !== '' ? args.senderName.trim() : '真人'
+      // ① 先落群聊时间线（真人可见；发送者语义与 teamChatSend 同款服务端定案）。
+      const callerId = callerUserId(args)
+      const senderId = /^user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(callerId) && callerId !== SYSTEM_USER_ID
+        ? callerId
+        : LOCAL_HUMAN_USER_ID
+      const msg = await chatStore.send({ teamId, senderKind: 'human', senderId, senderName, content })
+      // ② 查运行中会话 → queue 追加。
+      const running = runningTurns?.find(teamId, targetEmployeeId)
+      let queued = false
+      let sessionId: string | null = null
+      if (running !== undefined) {
+        sessionId = running.sessionId
+        // 员工在任务会话里收到的是纯文本提示词：补一句来源与身份，它才知道这是真人补充、
+        // 该顺着当前任务继续而不是当新任务。queued 失败不回滚时间线（消息已可见），
+        // 前端按 error 呈现，可重试或改走常规发送。
+        if (sessionService.promptQueue !== undefined) {
+          queued = await sessionService.promptQueue(
+            running.sessionId,
+            `[真人补充·${senderName}] ${content}\n（这是真人对你正在执行的事的补充说明，请结合当前任务继续，不要当作新任务。）`,
+          )
+        }
+      }
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'teamChat/followup', target: targetEmployeeId, detailJson: JSON.stringify({ chars: content.length, queued, sessionId }) })
+      return { accepted: true, queued, sessionId, messageId: msg.id }
     },
     // S18b 员工模型选择：空串 = 清空（未设置 → 装配用「模型与智能」默认模型）
     'employee/setModel': async (args): Promise<EmployeeDetail> => {

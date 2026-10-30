@@ -6,17 +6,34 @@
  *  ② Lead 意图消费者指派（`routingPolicy` 生效）；
  *  ③ `taskPlan` 的 `assignTo` 缺省（没指定人时按匹配挑人）。
  *
+ * 打分权重/负载基准：模块设置 `employeeModule.match`（config.yml，代码默认在
+ * `domain/employee-settings.ts`）——每次调用现读，设置页改完即生效。
+ *
  * 负载统计说明：`ITaskBoardStore` 无「按 owner 查」接口（只有 listByTeam），故遍历团队汇总。
  * 团队数有限（配额封顶），一次组群一次汇总可接受；P5/P6 若规模上量再补 DAO 聚合方法。
  */
 import type { IEmployeeStore, ITeamStore, ITaskBoardStore, EmployeeDetail } from './domain/index.ts'
 import { pickEmployees, policyOf, excludedByTags, type MatchCandidate, type MatchScore, type PickOptions } from './matching.js'
+import { getEmployeeModuleSettings } from './employee-settings-store.ts'
+import { getDefaultLogger } from '@dasep-ai/common'
+
+/** 运行时日志（匹配服务）：落 .dasep，便于排查「谁接收了任务」。 */
+const log = () => getDefaultLogger('dasep-employee.matcher')
 
 /** 依赖（模块 apply 时注入现成单例，不新开库）。 */
 export interface EmployeeMatcherDeps {
     employees: IEmployeeStore
     teams: ITeamStore
     taskBoard: ITaskBoardStore
+}
+
+/** 从模块设置取打分覆盖项（权重 + 负载满分基准），传给纯打分函数。 */
+function matchOverrides(): Pick<PickOptions, 'weights' | 'loadFull'> {
+    const m = getEmployeeModuleSettings().match
+    return {
+        weights: { tags: m.weightTags, keyword: m.weightKeyword, load: m.weightLoad, success: m.weightSuccess },
+        loadFull: m.loadFull,
+    }
 }
 
 /** 汇总「每个员工的在办任务数」（pending + in_progress）。库不可读 → 空 map（降级：负载项取满分）。 */
@@ -78,8 +95,23 @@ export async function matchTeamMemberForGoal(
     const inTeam = all.filter((c) => memberIds.has(c.id))
     const policy = policyOf(routingPolicy)
     const pool = (inTeam.length > 0 ? inTeam : all).filter((c) => !excludedByTags(c, policy.excludeTags))
-    const picked = pickEmployees(goal, pool, { strategy: policy.strategy, maxMembers: 1 })
-    return picked[0]
+    const picked = pickEmployees(goal, pool, { strategy: policy.strategy, maxMembers: 1, ...matchOverrides() })
+    const pick = picked[0]
+    // 关键节点：谁接收（团队内挑人结果）—— 带池规模与分数，排查「派给了谁 / 为什么没人」。
+    log().info('团队目标匹配到员工', {
+        where: 'dasep-employee/employee-matcher#matchTeamMemberForGoal',
+        fields: {
+            teamId,
+            goal: goal.slice(0, 120),
+            poolSize: pool.length,
+            inTeamSize: inTeam.length,
+            pickedId: pick?.id ?? null,
+            pickedName: pick?.name ?? null,
+            score: pick?.score ?? null,
+            strategy: policy.strategy,
+        },
+    })
+    return pick
 }
 
 /**
@@ -98,10 +130,24 @@ export async function matchEmployeesForGoal(
     const policy = policyOf(routingPolicy)
     const excludeTags = policy.excludeTags
     const pool = (await buildCandidatePool(deps)).filter((c) => !excludedByTags(c, excludeTags))
-    return pickEmployees(goal, pool, {
+    const picks = pickEmployees(goal, pool, {
         strategy: opts.strategy ?? policy.strategy,
         maxMembers: opts.maxMembers ?? policy.maxMembers,
         excludeIds: opts.excludeIds,
         cursor: opts.cursor,
+        // 显式传入的权重优先（调用方覆写），否则用模块设置。
+        weights: opts.weights ?? matchOverrides().weights,
+        loadFull: opts.loadFull ?? matchOverrides().loadFull,
     })
+    log().info('目标匹配候选员工（Top-N）', {
+        where: 'dasep-employee/employee-matcher#matchEmployeesForGoal',
+        fields: {
+            goal: goal.slice(0, 120),
+            poolSize: pool.length,
+            count: picks.length,
+            top: picks[0]?.name ?? null,
+            strategy: opts.strategy ?? policy.strategy,
+        },
+    })
+    return picks
 }

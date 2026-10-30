@@ -104,6 +104,13 @@ export interface DesktopConfig {
     knowledgePersonal: DesktopKnowledgeSource
     /** 定时批量摄取（设置·知识库 Tab2）。 */
     knowledgeDirScan: DesktopKnowledgeSource
+    /**
+     * 数字员工模块全局参数（设置·数字员工页写；消费归 dasep-employee 模块）。
+     * ⚠️ 默认值**不在本文件**（可选模块自包含铁律：storage 不背员工默认值）——
+     * 代码级默认与逐字段合并都在 dasep-employee/backend/src/domain/employee-settings.ts，
+     * 这里只占位一个空对象键，让 `dasep-config/set` 的 validatePatch 放行该 key。
+     */
+    employeeModule: Record<string, unknown>
 }
 
 /* ------------------------------------------------------------------ */
@@ -146,6 +153,11 @@ export const DESKTOP_CONFIG_SCHEMA: IPluginConfigSchema = {
         type: 'object',
         default: { enabled: false, dir: '', intervalSeconds: 3600 },
         description: '定时批量摄取：开关 / 目录 / 间隔（秒，默认 3600）',
+    },
+    employeeModule: {
+        type: 'object',
+        default: {},
+        description: '数字员工模块全局参数（默认值与合并在 dasep-employee 模块内 employee-settings.ts）',
     },
 }
 

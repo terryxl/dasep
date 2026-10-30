@@ -1,0 +1,85 @@
+/*
+ * 数字员工设置页 · 框架样式（左子菜单 + 右配置区）。
+ * 版式对齐壳「系统管理」页（param-settings 的 subNav/pane 结构）；
+ * 行控件（row/lb/ds/sw/seg/saveBtn…）全部复用公共 settingsStyles，这里只补框架缺口。
+ * 颜色一律走主题变量（--line/--card-2/--text…），明暗主题自动跟随。
+ */
+
+.frame {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+
+/* 左侧二级子菜单（对齐 param-settings 的 .subNav/.subItem） */
+.side {
+  flex-shrink: 0;
+  width: 132px;
+  padding: 10px 8px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.sideItem {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.sideItem:hover {
+  color: var(--text);
+}
+
+.sideOn,
+.sideOn:hover {
+  background: var(--card-2);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+/* 右侧配置区 */
+.pane {
+  flex: 1;
+  min-width: 0;
+  padding: 0 20px 16px;
+  overflow-y: auto;
+}
+
+/* 数字输入框（settingsStyles 无现成 number input；对齐 .select 的观感） */
+.num {
+  width: 76px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+  transition: 0.15s;
+}
+
+.num:focus {
+  border-color: var(--brand);
+}
+
+/* 底部保存条 */
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}

@@ -10,7 +10,7 @@
  * 不对外暴露（调度器在进程内直接调 store）。
  */
 import type { ModuleRpcMethods } from '@dasep-ai/core'
-import { getDefaultLogger } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import type { Automation, AutomationInput, AutomationRun } from './automation.types.js'
 import type { AutomationStore } from './automation-store.js'
 import { translateAutomationInput, type TranslationModelPort } from './automation-translator.js'
@@ -212,14 +212,38 @@ export function automationChannelMethods(
     'automation/run': async (args) => {
       const automationId = requireAutomationId(args.automationId)
       const automation = await store.get(automationId)
-      if (!automation) throw new Error(`自动化不存在：${automationId}`)
+      if (!automation) {
+        log().warn('立即运行失败：自动化不存在', {
+          where: 'dasep-modules/dasep-automation/backend/src/automation-rpc.ts#run',
+          fields: { automationId },
+        })
+        throw new Error(`自动化不存在：${automationId}`)
+      }
       const provider = typeof args.provider === 'string' ? args.provider : undefined
       const model = typeof args.model === 'string' ? args.model : undefined
-      return runnerService.run(automation, { provider, model })
+      log().info('自动化立即运行', {
+        where: 'dasep-modules/dasep-automation/backend/src/automation-rpc.ts#run',
+        fields: { automationId, name: automation.name, provider, model, workspace: automation.workspace || undefined },
+      })
+      try {
+        const run = await runnerService.run(automation, { provider, model })
+        log().info('自动化立即运行已受理', {
+          where: 'dasep-modules/dasep-automation/backend/src/automation-rpc.ts#run',
+          fields: { automationId, runId: run.runId, status: run.status },
+        })
+        return run
+      } catch (error) {
+        logCatch(log(), { file: 'dasep-modules/dasep-automation/backend/src/automation-rpc.ts', fn: 'automation/run' }, error, { automationId, provider, model })
+        throw error
+      }
     },
     'automation/runCancel': async (args) => {
       const runId = requireString(args.runId, 'runId')
       const cancelled = runnerService.cancel(runId)
+      log().info('自动化停止运行', {
+        where: 'dasep-modules/dasep-automation/backend/src/automation-rpc.ts#runCancel',
+        fields: { runId, cancelled },
+      })
       return { ok: cancelled, cancelled }
     },
     // ---------- 执行历史（dasep_automation_run） ----------

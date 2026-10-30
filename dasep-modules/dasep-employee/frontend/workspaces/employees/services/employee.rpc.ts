@@ -81,6 +81,9 @@ export const EMPLOYEE_METHODS = {
   // S18 团队聊天室（协作消息落 SQLite）
   teamChatList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatList`,
   teamChatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatSend`,
+  // 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（session/prompt queue）
+  teamChatRunning: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRunning`,
+  teamChatFollowup: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatFollowup`,
   // S18b 员工模型选择（空串 = 未设置 → 装配用「模型与智能」默认）
   employeeSetModel: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/setModel`,
   // S19 会议室：多轮 transcript → 共识判定 → 纪要 + 行动项
@@ -281,6 +284,28 @@ export interface TeamChatMessageWire {
   createdAt: number
   /** MCP-UI 预埋：后端补齐团队消息的工具调用数据后写入此字段，前端 TeamChat 即直接亮起（与 TeamChatMessage 同构透传）。 */
   mockUi?: MockUiDefinition | null
+}
+
+/**
+ * 运行中轮次 wire（对齐 backend EmployeeRunningTurn，2026-10-30）。
+ * 「执行中追加」的数据源：TeamChat 据此拦截输入框、确定追加目标（Lead / 被 @ 的运行中成员）。
+ */
+export interface TeamChatRunningWire {
+  teamId: string
+  employeeId: string
+  sessionId: string
+  /** 最近一次投喂时刻（毫秒；TTL 10 分钟内视为运行中）。 */
+  startedAt: number
+  /** true = 该员工是本团队 Lead（无 @ 的追加默认投它）。 */
+  isLead: boolean
+}
+
+/** teamChatFollowup 结果 wire（对齐 backend，2026-10-30）。queued=false = 未找到运行会话（前端回落常规发送）。 */
+export interface TeamChatFollowupResultWire {
+  accepted: true
+  queued: boolean
+  sessionId: string | null
+  messageId: string
 }
 
 /** DSH session/modelCatalog 线格式（员工模型下拉用，S18b；镜像 session-controller types）。 */
@@ -507,6 +532,13 @@ export function useEmployeeRpc() {
         rpc.call<TeamChatMessageWire[]>(EMPLOYEE_METHODS.teamChatList, { args: { teamId, ...opts } }),
       teamChatSend: (teamId: string, content: string, senderKind: 'employee' | 'human', senderId: string, senderName: string) =>
         rpc.call<TeamChatMessageWire>(EMPLOYEE_METHODS.teamChatSend, { args: { teamId, content, senderKind, senderId, senderName } }),
+      // 执行中追加（2026-10-30）：TeamChat 挂载/轮询查运行中员工；确认追加时排队进运行会话
+      teamChatRunning: (teamId: string) =>
+        rpc.call<TeamChatRunningWire[]>(EMPLOYEE_METHODS.teamChatRunning, { args: { teamId } }),
+      teamChatFollowup: (teamId: string, content: string, targetEmployeeId: string, senderName: string) =>
+        rpc.call<TeamChatFollowupResultWire>(EMPLOYEE_METHODS.teamChatFollowup, {
+          args: { teamId, content, targetEmployeeId, senderName },
+        }),
       // S18b：设置员工模型（'' = 清空 → 装配用「模型与智能」默认）
       setModel: (employeeId: string, model: string) =>
         rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeSetModel, { args: { employeeId, model } }),

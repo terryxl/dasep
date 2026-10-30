@@ -29,6 +29,7 @@
  */
 import { type EmployeeChatKind, type IEmployeeSessionStore, type IEmployeeStore, type ITaskBoardStore, type ITeamStore, type TeamTask } from './domain/index.ts'
 import { type ApprovalAskView, getDefaultLogger, listPendingApprovals, respondApproval } from '@dasep-ai/common'
+import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 
 const log = () => getDefaultLogger()
 
@@ -248,11 +249,37 @@ export function createEmployeeApprovalService(deps: EmployeeApprovalDeps): Emplo
             if (item === undefined) {
                 return { ok: false, reason: 'not-found', error: '该授权请求已失效（已超时、已处理，或 id 不存在）。' }
             }
-            if (by.kind === 'employee' && !item.autoDecidable) {
+            // Lead 代批总开关（模块设置 employeeModule.fault.leadProxyEnabled）：关闭后
+            // 一律等真人——策略现读 config.yml，设置页改完即生效（无需重启）。
+            const leadProxyEnabled = getEmployeeModuleSettings().fault.leadProxyEnabled
+            if (by.kind === 'employee' && (!item.autoDecidable || !leadProxyEnabled)) {
+                if (!item.autoDecidable) {
+                    // 安全留痕：Lead 越界代批高危项（提权/命令/网络类）被拒，带请求与所属任务上下文。
+                    log().warn('员工授权代批被拒（Lead 越界）', {
+                        where: 'dasep-employee/employee-approvals#decide',
+                        fields: {
+                            askId,
+                            byEmployeeId: by.employeeId,
+                            byEmployeeName: by.employeeName,
+                            toolName: item.toolName,
+                            escalation: item.escalation,
+                            employeeId: item.employeeId,
+                            taskId: item.taskId,
+                            blockedReason: item.blockedReason,
+                        },
+                    })
+                } else {
+                    log().info('员工授权代批被拒（Lead 代批开关已关闭）', {
+                        where: 'dasep-employee/employee-approvals#decide',
+                        fields: { askId, byEmployeeId: by.employeeId, toolName: item.toolName, taskId: item.taskId },
+                    })
+                }
                 return {
                     ok: false,
                     reason: 'forbidden',
-                    error: `这条请求不能由你代批：${item.blockedReason ?? '超出代批范围'}。请在团队聊天室说明情况，交给真人在任务板处理。`,
+                    error: !item.autoDecidable
+                        ? `这条请求不能由你代批：${item.blockedReason ?? '超出代批范围'}。请在团队聊天室说明情况，交给真人在任务板处理。`
+                        : '管理员已关闭「Lead 代批」，该请求需真人在任务板确认。',
                 }
             }
             // 归属会话从 ask 自身取 —— 不给调用方「传别人的会话」的机会。

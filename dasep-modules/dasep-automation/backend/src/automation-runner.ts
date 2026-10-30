@@ -185,6 +185,12 @@ async function execActions(
         } catch (err) {
             results.push({ op, path: pathRaw, ok: false, detail: err instanceof Error ? err.message : String(err) })
         }
+        // 关键节点：逐动作留痕（= 自动化里的「工具调用」），成功 info / 失败 warn，带操作与目标。
+        const last = results[results.length - 1]
+        if (last !== undefined) {
+            if (last.ok) log().info('自动化动作执行', { where: 'dasep-modules/dasep-automation/backend/src/automation-runner.ts#execActions', fields: { op: last.op, path: last.path, detail: last.detail } })
+            else log().warn('自动化动作执行失败', { where: 'dasep-modules/dasep-automation/backend/src/automation-runner.ts#execActions', fields: { op: last.op, path: last.path, detail: last.detail } })
+        }
     }
     return {
         ok: results.filter((r) => r.ok).length,
