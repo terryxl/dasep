@@ -13,7 +13,7 @@
   min-height: 0;
   box-sizing: border-box;
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
-  background: var(--bg);
+  background: var(--work-bg);
   color: var(--text);
   letter-spacing: var(--ls-text, normal);
 }
@@ -777,6 +777,12 @@
   justify-content: center;
   font-size: 16px;
 }
+/* 头部图标（会议室/IM绑定/任务板/审计报告/创建团队）：与左栏快捷入口同一枚线性图标，
+   尺寸与 `.empAvatar svg` 一致，保证「tab 里什么图标 → 详情页头部就是什么图标」。 */
+.chatAvatar > svg {
+  width: 19px;
+  height: 19px;
+}
 
 .chatTitle {
   flex: 1;
@@ -1032,57 +1038,86 @@
 /* ── @ 提及弹层（2026-10-30，群聊输入 @ 选数字员工） ──
    挂在 .chatComposerWrap（position:relative）里、贴在输入盒上沿往外弹；
    不放进 .chatComposer 内部 —— 那边 overflow:hidden 会把超出圆角的部分裁掉。 */
+/* `@` 提及弹层：样式对齐「新建任务」的触发符弹层（dasep-component 的 mention-panel +
+   slash-menu：--work-bg 底 + --white-18 描边 + 同款投影/圆角，行 36px、悬停 --white-07）。
+   ⚠️ 仍然是绝对定位贴在输入盒上沿（本模块没有 portal），但视觉与壳里 `/`、`@` 弹层一致。 */
 .chatMentionMenu {
   position: absolute;
   left: 12px;
   right: 12px;
-  bottom: calc(100% + 4px);
+  bottom: calc(100% + 8px);
   z-index: 30;
-  max-height: 190px;
+  max-height: 348px;
   overflow-y: auto;
-  padding: 4px;
+  overscroll-behavior: contain;
+  padding: 0 6px 6px;
   border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--strip-bg);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--white-18, var(--line));
+  background: var(--work-bg);
+  color: var(--popup-text, var(--text));
+  box-shadow:
+    inset 0 1px 0 var(--white-12, transparent),
+    inset 0 -1px 0 var(--black-40, transparent),
+    0 2px 8px var(--black-35, rgba(0, 0, 0, 0.2)),
+    0 18px 44px var(--black-55, rgba(0, 0, 0, 0.35));
+  scrollbar-width: thin;
+}
+/* 分组标题：与壳 slash-menu .groupHead 同款（粘顶、弱色、小字） */
+.chatMentionHead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 11px 5px;
+  background: var(--work-bg);
+  font-size: 12px;
+  color: var(--popup-text-4, var(--text-3));
+}
+.chatMentionHead > svg {
+  width: 13px;
+  height: 13px;
 }
 .chatMentionItem {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
   width: 100%;
-  padding: 6px 9px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 11px;
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: var(--text-2);
-  font-size: 12.5px;
+  color: var(--popup-text, var(--text));
+  font-size: 14px;
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s, color 0.12s;
+  transition: background 0.12s;
 }
+/* 键盘/鼠标共用的高亮底：与壳 .rowOn 同口径（半透明叠加，主题自适应） */
 .chatMentionItemOn {
-  background: var(--brand-14);
-  color: var(--text);
+  background: var(--white-07, var(--brand-14));
 }
 .chatMentionName {
   flex: 0 0 auto;
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
 }
 .chatMentionHint {
   flex: 1;
   min-width: 0;
-  color: var(--text-3);
-  font-size: 11px;
+  color: var(--popup-text-4, var(--text-3));
+  font-size: 12.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .chatMentionEmpty {
-  padding: 8px 9px;
-  color: var(--text-3);
-  font-size: 11.5px;
+  padding: 18px 12px;
+  color: var(--popup-text-4, var(--text-3));
+  font-size: 13.5px;
   text-align: center;
 }
 
@@ -2901,6 +2936,74 @@
   }
 }
 
+/* ── 查看页头部 ── */
+.detailHead {
+  padding: 4px 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  gap: 10px;
+}
+
+.detailBackBtn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--white-07);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: 0.12s;
+
+  &:hover {
+    border-color: var(--brand);
+    background: var(--brand-14);
+    color: var(--brand);
+  }
+}
+
+.detailHeadText {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.detailHeadKicker {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  color: var(--text-3);
+}
+
+.detailHeadTitle {
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.detailHead .ssnBtn {
+  height: 30px;
+  padding: 0 12px;
+  border-color: var(--line-soft);
+  border-radius: 8px;
+  background: var(--white-07);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.detailHead .ssnBtn:hover {
+  border-color: var(--brand);
+  background: var(--brand-14);
+  color: var(--brand);
+}
+
 /* ── 查看页（基本信息 + 任务轴） ── */
 .detailScroll {
   flex: 1;
@@ -2908,30 +3011,37 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 2px 8px 12px;
+  gap: 12px;
+  padding: 4px 10px 16px;
 }
 
 .detailCard {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  background: var(--white-07);
+  gap: 12px;
+  background: linear-gradient(180deg, var(--white-07), var(--card));
   border: solid 1px var(--line-soft);
-  border-radius: 12px;
-  padding: 14px 16px;
+  border-radius: 14px;
+  padding: 16px 18px;
+  box-shadow: 0 1px 3px var(--black-30);
 }
 
 .detailTitleRow {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line-soft);
+
+  > span:last-child {
+    flex: 0 0 auto;
+  }
 }
 
 .detailTitle {
-  font-size: 14.5px;
+  font-size: 16px;
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
@@ -2940,51 +3050,126 @@
 
 .detailGrid {
   display: grid;
-  grid-template-columns: 72px 1fr;
-  gap: 6px 12px;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 9px 16px;
   font-size: 13px;
+  align-items: start;
+
+  > span {
+    line-height: 1.6;
+    word-break: break-word;
+  }
 }
 
 .detailKey {
   color: var(--text-3);
+  font-size: 12.5px;
+}
+
+/* 查看页里的状态徽章统一成胶囊（与任务板口径一致） */
+.detailTitleRow,
+.timelineLaneHead {
+  .badgeActive,
+  .badgeDisabled,
+  .badgeTaskDone {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1;
+  }
 }
 
 .detailDesc {
   white-space: pre-wrap;
   word-break: break-word;
-  line-height: 1.6;
+  line-height: 1.65;
+  background: var(--bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text-2);
 }
 
 .detailOps {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  border-top: solid 1px var(--line-soft);
-  padding-top: 10px;
+  gap: 8px;
+  border-top: dashed 1px var(--line-soft);
+  padding-top: 12px;
+
+  .teamAddInput,
+  .teamAddSelect {
+    flex: 0 1 180px;
+    width: auto;
+    min-width: 0;
+    height: 32px;
+    box-sizing: border-box;
+    border-radius: 8px;
+  }
 
   .teamAddInput {
-    flex: 1 1 160px;
-    min-width: 0;
+    flex: 1 1 200px;
+  }
+
+  .chatSend {
+    flex: 0 0 auto;
+    padding: 6px 14px;
+    border-radius: 8px;
+    font-size: 12px;
+  }
+
+  .teamRemoveMember {
+    padding: 5px 12px;
+    border-radius: 8px;
+    font-size: 12px;
   }
 }
 
-/* 任务轴 */
+/* ── 任务轴 ── */
+.detailSectionHead {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 2px 2px 0;
+}
+
+.detailSectionTitle {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.detailSectionHint {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
 .timelineWrap {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .timelineLane {
-  background: var(--white-07);
+  background: var(--card);
   border: solid 1px var(--line-soft);
-  border-radius: 12px;
-  padding: 10px 14px;
+  border-left: 3px solid var(--line-soft);
+  border-radius: 14px;
+  padding: 12px 16px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
+  box-shadow: 0 1px 2px var(--black-30);
+}
+
+.timelineLaneMain {
+  border-left-color: var(--brand);
 }
 
 .timelineLaneHead {
@@ -2992,8 +3177,8 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding-bottom: 6px;
-  border-bottom: dashed 1px var(--line-soft);
+  padding-bottom: 8px;
+  border-bottom: solid 1px var(--line-soft);
 }
 
 .timelineLaneTitle {
@@ -3004,36 +3189,63 @@
   text-overflow: ellipsis;
 }
 
+.timelineLaneMain .timelineLaneTitle {
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
 .timelineLaneTime {
   margin-left: auto;
   flex: none;
   font-size: 11.5px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
+  background: var(--white-07);
+  border-radius: 6px;
+  padding: 2px 8px;
 }
 
 .timelineEvent {
+  position: relative;
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: 10px;
   font-size: 12.5px;
-  line-height: 1.7;
+  line-height: 1.65;
+  padding: 7px 0 7px 20px;
+  margin-left: 6px;
+  border-left: 1px solid var(--line-soft);
+
+  &::before {
+    content: '';
+    position: absolute;
+    left: -4px;
+    top: 14px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--brand);
+    box-shadow: 0 0 0 3px var(--brand-14);
+  }
 }
 
 .timelineTime {
-  flex: none;
-  width: 122px;
+  flex: 0 0 116px;
   color: var(--text-3);
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
+  padding-top: 1px;
 }
 
 .timelineLabel {
-  flex: none;
+  flex: 0 0 auto;
+  min-width: 76px;
   font-weight: 600;
   color: var(--text);
 }
 
 .timelineDetail {
+  flex: 1 1 auto;
   min-width: 0;
   color: var(--text-2);
   word-break: break-word;
@@ -3042,12 +3254,21 @@
 .timelineOps {
   flex: none;
   display: flex;
-  gap: 4px;
+  gap: 6px;
+  margin-left: auto;
 
   button {
-    padding: 2px 8px;
-    font-size: 12px;
+    flex: 0 0 auto;
+    padding: 2px 9px;
+    border-radius: 6px;
+    font-size: 11.5px;
   }
+}
+
+.timelineEmpty {
+  padding: 14px 0 8px 20px;
+  color: var(--text-3);
+  font-size: 12.5px;
 }
 
 /* ── 产物页：flex + 固定列宽（同任务列表口径，严格对齐） ── */

@@ -76,15 +76,20 @@ export interface ChatComposerProps {
   mentionItems?: ReadonlyArray<ComposerMentionItem>
 }
 
-/** 正在输入的 `@` token：start = `@` 下标，end = 光标，query = `@` 与光标之间的文字。 */
+/** 正在输入的提及 token：start = 起点下标，end = 光标，query = 之间文字。
+ *  bare=true 表示**没打 @、直接敲名字**（2026-10-30 用户口径「可以直接喊名字，不用 @」）——
+ *  选中后只补名字、不补 @ 前缀。 */
 interface AtToken {
   start: number
   end: number
   query: string
+  /** true = 裸名字（没有 `@` 前缀）；选中后只补名字。 */
+  bare: boolean
 }
 
-/** 弹层最多展示几条（再多的靠继续输入过滤）。 */
-const MENTION_LIMIT = 8
+/** 弹层最多展示几条。2026-10-30：8 → 60 —— 用户反馈「敲 @ 有些人没显示」，
+ *  就是被这个上限截掉了；面板本身限高滚动（与壳弹层同款），靠滚动而不是截断。 */
+const MENTION_LIMIT = 60
 
 export function ChatComposer(props: ChatComposerProps) {
   const {
@@ -104,7 +109,9 @@ export function ChatComposer(props: ChatComposerProps) {
 
   /**
    * 从光标往前扫：最近一个 `@` 与光标之间**不含空白** = 正在 @ 人。
-   * 没配 mentionItems 时恒为 null（单聊 / 会议室完全不启用）。
+   * 没配 mentionItems 时恒为 null（会议室等不传就完全不启用）。
+   * 注：**不做**「裸名字弹层」——用户口径是「群里直接叫昵称也等同于 @」，
+   * 那属于**服务端分派**（parseMentions 认昵称），不是输入框弹层，别在这里加。
    */
   const detectAt = (text: string, caret: number): AtToken | null => {
     if (mentionItems === undefined || mentionItems.length === 0) return null
@@ -112,7 +119,7 @@ export function ChatComposer(props: ChatComposerProps) {
     const m = /@([^@\s]*)$/.exec(upto)
     if (m === null) return null
     const query = m[1] ?? ''
-    return { start: caret - query.length - 1, end: caret, query }
+    return { start: caret - query.length - 1, end: caret, query, bare: false }
   }
 
   /** 候选：按 query 过滤（空 query = 列全部），最多 MENTION_LIMIT 条。 */
@@ -123,12 +130,12 @@ export function ChatComposer(props: ChatComposerProps) {
     return hit.slice(0, MENTION_LIMIT)
   }, [at, mentionItems])
 
-  /** 选中一条候选：把 `@…光标` 整段替换成 `@名字 `，并把光标摆到插入点之后。 */
+  /** 选中一条候选：把 token 整段换成 `@名字 `（裸名字触发时只补 `名字 `），光标摆到插入点之后。 */
   const pickMention = (item: ComposerMentionItem) => {
     if (at === null) return
     const before = value.slice(0, at.start)
     const after = value.slice(at.end)
-    const inserted = `@${item.label} `
+    const inserted = at.bare ? `${item.label} ` : `@${item.label} `
     onChange(`${before}${inserted}${after}`)
     pendingCaretRef.current = before.length + inserted.length
     setAt(null)
@@ -154,6 +161,8 @@ export function ChatComposer(props: ChatComposerProps) {
       {/* @ 提及弹层：贴在输入盒上沿往外弹（在 .chatComposer 之外，避免被圆角/overflow 裁掉） */}
       {at !== null && (
         <div className={styles.chatMentionMenu} role="listbox" aria-label="@ 数字员工">
+          {/* 分组标题：与「新建任务」的 `/`、`@` 弹层同款（粘顶标题 + 小图标） */}
+          <div className={styles.chatMentionHead}>{ICONS['user']}数字员工</div>
           {candidates.length === 0 ? (
             <div className={styles.chatMentionEmpty}>没有匹配的数字员工</div>
           ) : (

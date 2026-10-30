@@ -35,7 +35,7 @@ import {
 } from './services/employee.rpc'
 import type { EmployeeMenuAction } from './EmployeeMenu'
 import type { TeamMenuAction } from './TeamMenu'
-import type { EmpTabRow, SideEntry } from './Sidebar'
+import type { EmpTabRow, SideEntry, TaskChatRow } from './Sidebar'
 import { buildEmployeeTeamMap, usePins, type EmpSettingTarget } from './shared'
 import styles from './employees.module.scss'
 
@@ -298,6 +298,28 @@ export default function Employees() {
   }, [allTasks, conversations])
 
   /**
+   * 任务 tab 的任务行（2026-10-30 用户口径修正）：**主标题 = 任务名**（不是员工名），
+   * 副标题 = 员工名 / 团队名。只列「有负责人」的任务（能开该任务的独立会话）；
+   * 未认领任务点开只能进任务板，放进来反而误导，故不列。
+   * 一行 = 一个任务（同一员工多任务就是多行），按最近更新倒序。
+   */
+  const taskChatRows = useMemo<TaskChatRow[]>(() => {
+    const empName = new Map((employees ?? []).map((e) => [e.id, e.name] as const))
+    const teamName = new Map((teams ?? []).map((t) => [t.id, t.name] as const))
+    return allTasks
+      .filter((t) => t.ownerId !== null)
+      .slice()
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((t) => ({
+        taskId: t.id,
+        title: t.title,
+        subtitle: empName.get(t.ownerId!) ?? teamName.get(t.teamId) ?? '',
+        at: t.updatedAt,
+        employeeId: t.ownerId,
+      }))
+  }, [allTasks, employees, teams])
+
+  /**
    * 员工 tab 混排行：员工 + 团队合并，置顶在最前、其余按最近对话时间倒序。
    * （原来的「Lead 置顶」规则被置顶功能取代——想常驻就把谁置顶。）
    */
@@ -355,6 +377,9 @@ export default function Employees() {
           lastActiveMap={lastActiveMap}
           taskTitleMap={taskTitleMap}
           activeEntry={activeEntry}
+          taskChatRows={taskChatRows}
+          onOpenTaskChat={openTaskChat}
+          taskChatOpen={taskChat !== null ? taskChat.taskId : null}
         />
       </Suspense>
 
@@ -367,6 +392,7 @@ export default function Employees() {
             employee={chatEmp}
             rpc={rpc}
             onRenameEmployee={chatEmp !== null ? () => setRenameFor(chatEmp) : undefined}
+            mentionCandidates={employees ?? []}
           />
         </Suspense>
       )}
@@ -434,6 +460,7 @@ export default function Employees() {
               rpc={rpc}
               taskId={taskChat.taskId}
               onClose={() => setTaskChat(null)}
+              mentionCandidates={employees ?? []}
             />
           </Suspense>
         ) : (

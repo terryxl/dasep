@@ -13,6 +13,7 @@
  * 产物 → onOpenArtifacts；对话 → onOpenTaskChat（任务会话覆盖在本页之上）。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ICONS } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
@@ -103,7 +104,7 @@ export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onO
     <aside className={panelCls}>
       {/* 头部行：标题（左）+ 两个 tab（居中）+ 发布任务（右） */}
       <div className={`${styles.chatHead} ${styles.boardHead}`}>
-        <span className={styles.chatAvatar} aria-hidden="true">📌</span>
+        <span className={styles.chatAvatar} aria-hidden="true">{ICONS['layers']}</span>
         <span className={styles.boardTitle}>任务板</span>
         <div className={styles.boardTabsCenter}>
           <button

@@ -6,6 +6,7 @@
  * 自持全部审计查询态；挂载即加载最近一页。
  */
 import { useEffect, useState } from 'react'
+import { ICONS } from '@dasep-ai/component'
 import type { EmployeeDetail } from '@domain/index'
 import type { AuditRecordWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
@@ -57,7 +58,7 @@ export default function AuditPanel({ employees, rpc }: {
   return (
     <aside className={[styles.chatPanel, styles.pagePanel].join(' ')}>
       <div className={styles.chatHead}>
-        <span className={styles.chatAvatar} aria-hidden="true">📋</span>
+        <span className={styles.chatAvatar} aria-hidden="true">{ICONS['shield']}</span>
         <span className={styles.chatTitle}>审计报告</span>
       </div>
       <div className={styles.chatSession}>

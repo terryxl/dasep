@@ -50,6 +50,19 @@ export type EmpTabRow =
   | { kind: 'employee'; emp: EmployeeDetail }
   | { kind: 'team'; team: TeamDetail }
 
+/** 任务 tab 的任务行（2026-10-30）：主标题 = 任务名，副标题 = 员工/团队名。 */
+export interface TaskChatRow {
+  taskId: string
+  /** 任务名（行主标题）。 */
+  title: string
+  /** 员工名 / 团队名（行副标题）。 */
+  subtitle: string
+  /** 最近更新时间（行右侧时间）。 */
+  at: number
+  /** 负责人（员工 UUID）；null = 未认领 → 点行退到任务板。 */
+  employeeId: string | null
+}
+
 export default function Sidebar({
   sideTab,
   onSwitchTab,
@@ -79,6 +92,12 @@ export default function Sidebar({
   taskTitleMap,
   /** 右侧当前显示的入口（高亮对应行）；null = 显示的是单聊/群聊或什么都没有。 */
   activeEntry,
+  /** 任务 tab 的任务行（主标题=任务名、副标题=员工/团队名；空则回落到会话行）。 */
+  taskChatRows,
+  /** 点任务行 → 打开该任务的独立会话。 */
+  onOpenTaskChat,
+  /** 当前打开的任务会话 taskId（任务行高亮用）。 */
+  taskChatOpen,
 }: {
   sideTab: SideTab
   onSwitchTab: (tab: SideTab) => void
@@ -113,6 +132,12 @@ export default function Sidebar({
   taskTitleMap: Map<string, string>
   /** 右侧当前显示的入口（高亮对应行）；null = 显示的是单聊/群聊或什么都没有。 */
   activeEntry: SideEntry | null
+  /** 任务 tab 的任务行（主标题=任务名；空数组 = 回落成会话行）。 */
+  taskChatRows: TaskChatRow[]
+  /** 点任务行 → 打开该任务的独立会话（S37）。 */
+  onOpenTaskChat: (employeeId: string, taskId: string) => void
+  /** 当前打开的任务会话 taskId（任务行高亮）。 */
+  taskChatOpen: string | null
 }) {
   // 员工/团队行「…」弹层（fixed 定位锚点 + 打开中的 id）
   const [menuFor, setMenuFor] = useState<string | null>(null)
@@ -134,8 +159,10 @@ export default function Sidebar({
     return () => document.removeEventListener('click', onDoc)
   }, [menuFor])
 
+  // 行容器统一用「两列网格」（头像纵跨两行 + 右侧名字/副标题）：
+  // 之前借用 .convRow（flex column）会把头像顶到单独一行（2026-10-30 真机反馈「头像怎么一行显示了」）。
   const rowCls = (active: boolean, hover: boolean) =>
-    (active ? `${styles.convRow} ${styles.convRowActive}` : styles.convRow) +
+    (active ? `${styles.empRow} ${styles.convRowActive}` : styles.empRow) +
     (hover ? ` ${styles.empRowHover}` : '')
 
   return (
@@ -161,7 +188,49 @@ export default function Sidebar({
         /* 任务 tab：单聊会话列表（主标题=最近任务名，副标题=员工名）+ 快捷入口 + 审计报告。
            （团队已挪到员工 tab，不再在此显示。） */
         <div className={styles.convList}>
-          {conversations === null ? (
+          {/* ① 任务行（2026-10-30 用户口径）：主标题 = **任务名**（不是员工名），副标题 = 员工/团队名。
+              点进去是该任务的独立会话（S37「每任务一条会话」）；没有负责人时退到任务板。 */}
+          {taskChatRows.length > 0 ? (
+            taskChatRows.map((r) => {
+              const emp = r.employeeId !== null
+                ? sortedEmployees.find((x) => x.kind === 'employee' && x.emp.id === r.employeeId)
+                : undefined
+              const avatar = employeeAvatarOf(emp !== undefined && emp.kind === 'employee' ? emp.emp : undefined)
+              const active = taskChatOpen === r.taskId
+              const hover = hoverId === `task:${r.taskId}`
+              const open = () => {
+                if (r.employeeId !== null) onOpenTaskChat(r.employeeId, r.taskId)
+                else onOpenTaskBoard()
+              }
+              return (
+                <div
+                  key={`task:${r.taskId}`}
+                  className={rowCls(active, hover)}
+                  role="button"
+                  tabIndex={0}
+                  onClick={open}
+                  onKeyDown={(e) => { if (e.key === 'Enter') open() }}
+                  onMouseEnter={() => setHoverId(`task:${r.taskId}`)}
+                  onMouseLeave={() => setHoverId(null)}
+                >
+                  <span
+                    className={avatar.bg ? `${styles.empAvatar} ${styles.empAvatarSolid}` : styles.empAvatar}
+                    style={avatar.bg ? { background: avatar.bg } : undefined}
+                    aria-hidden="true"
+                  >
+                    {avatar.icon}
+                  </span>
+                  <div className={styles.empRow1}>
+                    <span className={styles.convName} title={r.title}>{r.title}</span>
+                    <span className={styles.convTime}>{r.at > 0 ? fmtTime(r.at) : ''}</span>
+                  </div>
+                  <div className={styles.empRow2}>
+                    <span className={styles.empTeam}>{r.subtitle}</span>
+                  </div>
+                </div>
+              )
+            })
+          ) : conversations === null ? (
             <div className={styles.sideHint}>加载中…</div>
           ) : conversations.filter((c) => c.kind === 'chat').length === 0 ? (
             <div className={styles.sideHint}>暂无单聊——到员工 tab 点击员工发起。</div>
@@ -196,11 +265,11 @@ export default function Sidebar({
                     >
                       {avatar.icon}
                     </span>
-                    <div className={styles.convRow1}>
+                    <div className={styles.empRow1}>
                       <span className={styles.convName} title={mainTitle}>{mainTitle}</span>
                       <span className={styles.convTime}>{last !== undefined ? fmtTime(last) : ''}</span>
                     </div>
-                    <div className={styles.convRow2}>
+                    <div className={styles.empRow2}>
                       <span className={styles.convPreview}>{c.title}</span>
                     </div>
                   </div>

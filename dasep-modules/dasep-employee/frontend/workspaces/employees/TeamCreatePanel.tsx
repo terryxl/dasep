@@ -6,6 +6,7 @@
  * 与「新建数字员工」页完全同款），无底部按钮行、无关闭按钮（切换视图走左栏入口）。
  */
 import { TeamCreateFields, useTeamCreate } from './TeamCreateForm'
+import { groupGlyph } from './market/employeeAvatars'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
@@ -22,7 +23,7 @@ export default function TeamCreatePanel({ employees, rpc, editTeam, onCreated }:
   return (
     <aside className={[styles.chatPanel, styles.pagePanel].join(' ')}>
       <div className={styles.chatHead}>
-        <span className={styles.chatAvatar} aria-hidden="true">👥</span>
+        <span className={styles.chatAvatar} aria-hidden="true">{groupGlyph}</span>
         <span className={styles.chatTitle}>{editTeam != null ? `编辑团队 · ${editTeam.name}` : '创建团队'}</span>
         <button
           className={styles.headAction}

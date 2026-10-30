@@ -16,6 +16,7 @@
 }
 
 /* 消息滚动区。
+   gap 40px / 内边距与单聊 .scroll 同口径（对齐「新建任务」对话窗口的消息间距）。
    ⚠️ 不要 scrollbar-gutter / 不要可见滚动条：输入盒（.chatComposerWrap）左右内边距 12px，
    滚动条若占位会让气泡边缘比输入盒内收 8~15px，两栏看起来就不等宽了。 */
 .scroll {
@@ -25,8 +26,8 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 8px 12px 10px;
+  gap: 40px;
+  padding: 16px 12px 18px;
   scrollbar-width: none;
 }
 .scroll::-webkit-scrollbar {
@@ -72,12 +73,13 @@
   white-space: nowrap;
 }
 
-/* 左侧正文：无边框无背景，正常显示文本（与单聊去气泡后的观感一致；纯文本保留换行） */
+/* 左侧正文：无边框无背景，正常显示文本（与单聊去气泡后的观感一致；纯文本保留换行）。
+   字号/行高对齐「新建任务」对话窗口（17px / 1.65）。 */
 .tmText {
   max-width: 92%;
   color: var(--text);
-  font-size: 12.5px;
-  line-height: 1.55;
+  font-size: 17px;
+  line-height: 1.65;
   word-break: break-word;
   white-space: pre-wrap;
 }
@@ -125,12 +127,13 @@
 .tmBubbleMine {
   max-width: 82%;
   box-sizing: border-box;
-  padding: 7px 11px;
-  border-radius: 10px 2px 10px 10px;
-  background: var(--brand-grad);
-  color: var(--on-accent);
-  font-size: 12.5px;
-  line-height: 1.55;
+  padding: 8px 13px;
+  border-radius: 12px 4px 12px 12px;
+  background: var(--surface, var(--surface-2, var(--strip-bg)));
+  border: 1px solid var(--line-soft);
+  color: var(--text);
+  font-size: 17px;
+  line-height: 1.65;
   word-break: break-word;
   white-space: pre-wrap;
 }
@@ -169,7 +172,7 @@
 /* 时间：紧跟名字右侧（他人消息头行内，与名字同一基线）；自己的消息仍在气泡下方单独一行 */
 .tmTime {
   flex: 0 0 auto;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 18px;
   color: var(--text-3);
   white-space: nowrap;

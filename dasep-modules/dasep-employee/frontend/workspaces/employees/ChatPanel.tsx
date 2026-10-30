@@ -91,7 +91,7 @@ function sessionMeta(s: EmployeeSession): string {
   return s.interruptedAt !== null ? '已叫停' : '进行中'
 }
 
-export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, onRenameEmployee }: {
+export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, onRenameEmployee, mentionCandidates }: {
   employeeId: string
   /** 当前员工详情（头部展示名字/在线状态；查不到时降级显示 id）。 */
   employee: EmployeeDetail | null
@@ -102,6 +102,11 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   onClose?: () => void
   /** 头部名字旁「编辑笔」回调（父级弹重命名对话框）；不传则不渲染笔。 */
   onRenameEmployee?: () => void
+  /**
+   * 单聊输入框的「喊人」候选（2026-10-30）：全部数字员工（父级传入，已排除本人）。
+   * 单聊里可以直接敲名字/昵称，不用打 `@` —— 打出前缀就弹层，选中即把名字整段补进输入框。
+   */
+  mentionCandidates?: ReadonlyArray<{ id: string; name: string; nickname?: string | null; role?: string | null }>
 }) {
   /** chatOpen 结果（含真实 DSH sessionId）；null = 尚未就绪或打开失败。这是「当前主线」。 */
   const [chatSession, setChatSession] = useState<EmployeeChatOpenResult | null>(null)
@@ -338,6 +343,16 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   )
 
   /** 点名字/头像 →「@ 员工」追加到输入框（若已有正文且末尾非空白，先补一个空格）。 */
+  /** `@`/裸名字提及候选（单聊 = 其他数字员工；「@」可省，直接敲名字也会弹）。 */
+  const composerMentions = useMemo(
+    () => (mentionCandidates ?? []).filter((e) => e.id !== employeeId).map((e) => (
+      e.role !== null && e.role !== undefined && e.role !== ''
+        ? { key: e.id, label: e.nickname !== null && e.nickname !== undefined && e.nickname !== '' ? e.nickname : e.name, hint: e.role }
+        : { key: e.id, label: e.nickname !== null && e.nickname !== undefined && e.nickname !== '' ? e.nickname : e.name }
+    )),
+    [mentionCandidates, employeeId],
+  )
+
   const mentionEmployee = useCallback((name: string) => {
     setDraft((d) => (d.length > 0 && !/\s$/.test(d) ? `${d} @${name} ` : `${d}@${name} `))
   }, [])
@@ -522,7 +537,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               onRetryOpen={() => chat.retryOpen()}
               onRetryLastMessage={() => { void chat.retryLastMessage() }}
               executorName={employee?.name ?? employeeId}
-              executorDesc={employee?.role ?? null}
               executorAvatar={avatarNode}
               onMention={mentionEmployee}
               onQuote={quoteReply}
@@ -557,6 +571,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           onClose: () => setQuotes((arr) => arr.filter((x) => quoteKeyOf(x) !== quoteKeyOf(q))),
           onJump: q.seq !== null ? () => jumpToQuote(q) : undefined,
         }))}
+        mentionItems={composerMentions}
       />
     </ChatDropZone>
   )

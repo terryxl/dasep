@@ -416,14 +416,14 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         // 取到即 +1：无论成败都计数；≥3 后 takePending 不再取（毒丸不再阻塞队列）。
         await leadIntentStore!.incAttempt(intent.id)
         const lead = await teamStore!.get(intent.teamId)
-        const roster: { name: string; id: string }[] = []
+        const roster: { name: string; nickname?: string | null; id: string }[] = []
         const seen = new Set<string>()
         if (lead !== undefined) {
           for (const member of lead.members) {
             if (member.memberType !== 'employee' || member.employeeId === null) continue
             const emp = await employeeStore!.get(member.employeeId)
             if (emp !== undefined && emp.status === 'active') {
-              roster.push({ name: emp.name, id: emp.id })
+              roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id })
               seen.add(emp.id)
             }
           }
@@ -436,7 +436,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           for (const emp of allEmps) {
             if (emp.status !== 'active' || seen.has(emp.id)) continue
             seen.add(emp.id)
-            roster.push({ name: emp.name, id: emp.id })
+            roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id })
           }
         } catch (err) {
           // 全库名单取不到 → 退回「仅成员」的旧语义（不阻断意图处理）。

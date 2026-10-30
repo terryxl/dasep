@@ -807,11 +807,12 @@ export function employeeChannelMethods(
         if (lead !== undefined) {
           const truncated = content.length > 400
           const feedText = truncated ? content.slice(0, 400) : content
-          const roster: { name: string; id: string }[] = []
+          const roster: { name: string; nickname?: string | null; id: string }[] = []
           for (const member of lead.members) {
             if (member.memberType !== 'employee' || member.employeeId === null) continue
             const emp = await employeeStore.get(member.employeeId)
-            if (emp !== undefined) roster.push({ name: emp.name, id: emp.id })
+            // 昵称一起带上：群里直接叫昵称 = @（2026-10-30 用户口径，parseMentions 认昵称）
+            if (emp !== undefined) roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id })
           }
           const mentions = parseMentions(content, roster)
           if (mentions.length > 0) {

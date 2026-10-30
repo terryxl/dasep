@@ -9,6 +9,7 @@
  *   - 员工维度：微信私聊 from_user_id → 员工（私聊绑定）。
  */
 import { useState } from 'react'
+import { ICONS } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import { ImBindingPanel } from './ImBindingPanel'
@@ -39,7 +40,7 @@ export default function ImBindingPage({ teams, employees, rpc }: {
   return (
     <aside className={styles.chatPanel}>
       <div className={styles.chatHead}>
-        <span className={styles.chatAvatar} aria-hidden="true">💬</span>
+        <span className={styles.chatAvatar} aria-hidden="true">{ICONS['link']}</span>
         <span className={styles.chatTitle}>IM 绑定</span>
       </div>
       <div className={styles.chatSession}>

@@ -74,15 +74,14 @@
   gap: 4px;
   max-width: 100%;
 }
-/* 气泡版式对齐「新建任务」的 .me .bubble：--surface 底 + 淡描边 + 右上角小圆角 */
+/* 真人气泡沿用品牌渐变底（对齐壳里 .me .bubble 的观感），字号/行距跟「新建任务」一致 */
 .userBubble {
   max-width: 82%;
   box-sizing: border-box;
   padding: 8px 13px;
   border-radius: 12px 4px 12px 12px;
-  background: var(--surface, var(--surface-2, var(--strip-bg)));
-  border: 1px solid var(--line-soft);
-  color: var(--text);
+  background: var(--brand-grad);
+  color: var(--on-accent);
   font-size: 17px;
   line-height: 1.65;
   word-break: break-word;

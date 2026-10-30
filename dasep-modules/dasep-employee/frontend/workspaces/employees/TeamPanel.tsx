@@ -9,11 +9,11 @@
  *  - 右侧「编辑」：打开团队编辑页（TeamCreatePanel 预填该团队）；
  *  - 右侧「任务列表」：跳任务板并默认过滤该团队。
  */
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ICONS } from '@dasep-ai/component'
 import { TeamChat } from './team-chat/TeamChat'
 import type { TeamChatTransport } from './team-chat/useTeamChat'
-import type { RosterProjection } from '@domain/index'
+import type { EmployeeDetail, RosterProjection } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 
@@ -40,9 +40,20 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onEditTeam, onOpenT
   )
 
   /**
-   * `@` 提及候选 = 团队里的**数字员工**（Lead + 成员，按 id 去重；真人成员不进弹层）。
-   * 群聊输入框里敲 `@` 就列这批人；左侧员工消息的描述副标题同样取自这里的 role。
+   * `@` 提及候选 = 团队里的数字员工（Lead + 成员）**∪ 全库在职员工**，按 id 去重。
+   * 2026-10-30 用户反馈「弹层里有些人没显示」：此前只列团队成员，团队没显式加成员时
+   * （或成员没同步）就会缺人 —— 现在和「新建任务」的 @ 弹层同口径，列全部在职员工，
+   * 团队内的排在前面。左侧员工消息的描述副标题同样取自这里的 role。
    */
+  const [allEmployees, setAllEmployees] = useState<EmployeeDetail[]>([])
+  useEffect(() => {
+    let alive = true
+    rpc.employeeList()
+      .then((list) => { if (alive) setAllEmployees(list) })
+      .catch(() => { if (alive) setAllEmployees([]) })
+    return () => { alive = false }
+  }, [rpc])
+
   const mentionMembers = useMemo(() => {
     const out: Array<{ id: string; name: string; role: string | null }> = []
     const seen = new Set<string>()
@@ -52,8 +63,14 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onEditTeam, onOpenT
       seen.add(m.id)
       out.push({ id: m.id, name: m.name, role: m.role })
     }
+    // 全库在职员工补齐（团队外的也能 @；团队内已在上面、不重复）
+    for (const e of allEmployees) {
+      if (e.status !== 'active' || seen.has(e.id)) continue
+      seen.add(e.id)
+      out.push({ id: e.id, name: e.name, role: e.role })
+    }
     return out
-  }, [team])
+  }, [team, allEmployees])
 
   return (
     <aside className={styles.chatPanel}>

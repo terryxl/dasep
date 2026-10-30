@@ -186,9 +186,12 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
 
   return (
     <aside className={[styles.chatPanel, styles.pagePanel].join(' ')}>
-      <div className={styles.chatHead}>
-        <button type="button" className={styles.ssnBtn} onClick={onBack}>← 返回</button>
-        <span className={styles.pubHeadTitle}>查看任务{task !== null ? ` · ${task.title}` : taskTitle !== '' ? ` · ${taskTitle}` : ''}</span>
+      <div className={`${styles.chatHead} ${styles.detailHead}`}>
+        <button type="button" className={styles.detailBackBtn} onClick={onBack}>← 返回</button>
+        <div className={styles.detailHeadText}>
+          <span className={styles.detailHeadKicker}>任务详情</span>
+          <span className={styles.detailHeadTitle}>{(task?.title ?? taskTitle) || '未命名任务'}</span>
+        </div>
         {task !== null && (
           <div className={styles.headActions}>
             {task.ownerId !== null && (
@@ -316,12 +319,19 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
             </div>
 
             {/* ── 任务轴：主任务 + 各子任务逐条 lane ── */}
+            <div className={styles.detailSectionHead}>
+              <span className={styles.detailSectionTitle}>任务轴</span>
+              <span className={styles.detailSectionHint}>主任务与子任务按时间排序</span>
+            </div>
             <div className={styles.timelineWrap}>
-              {lanes === null && <div className={styles.chatHint}>任务轴加载中…</div>}
+              {lanes === null && <div className={styles.boardState}>任务轴加载中…</div>}
               {lanes !== null && lanes.map((lane) => {
                 const isMain = lane.task.id === task.id
                 return (
-                  <div key={lane.task.id} className={styles.timelineLane}>
+                  <div
+                    key={lane.task.id}
+                    className={isMain ? `${styles.timelineLane} ${styles.timelineLaneMain}` : styles.timelineLane}
+                  >
                     <div className={styles.timelineLaneHead}>
                       <span className={styles.timelineLaneTitle}>{isMain ? lane.task.title : `↳ ${lane.task.title}`}</span>
                       <span className={lane.task.cancelledAt !== null || lane.task.status === 'completed' ? styles.badgeTaskDone : lane.task.status === 'pending' ? styles.badgeDisabled : styles.badgeActive}>
@@ -346,9 +356,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                       </div>
                     ))}
                     {lane.events.length === 0 && asks.every((a) => a.taskId !== lane.task.id) && (
-                      <div className={styles.timelineEvent}>
-                        <span className={styles.timelineDetail}>暂无执行记录</span>
-                      </div>
+                      <div className={styles.timelineEmpty}>暂无执行记录</div>
                     )}
                     {lane.events.map((ev, i) => {
                       const { label, detail } = eventLabel(ev)

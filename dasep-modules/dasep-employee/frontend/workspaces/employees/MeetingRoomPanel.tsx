@@ -8,6 +8,7 @@
  * 自持状态：当前团队、会议列表与选中会议；换团队即重载（选中默认最新一场）。
  */
 import { useEffect, useMemo, useState } from 'react'
+import { ICONS } from '@dasep-ai/component'
 import { MeetingRoom } from './meeting-room/MeetingRoom'
 import type { MeetingRoomTransport } from './meeting-room/useMeetingRoom'
 import type { TeamDetail } from '@domain/index'
@@ -67,7 +68,7 @@ export default function MeetingRoomPanel({ teams, rpc }: {
   return (
     <aside className={[styles.chatPanel, styles.pagePanel].join(' ')}>
       <div className={styles.chatHead}>
-        <span className={styles.chatAvatar} aria-hidden="true">🏛</span>
+        <span className={styles.chatAvatar} aria-hidden="true">{ICONS['window']}</span>
         <span className={styles.chatTitle}>会议室</span>
       </div>
       <div className={styles.chatSession}>
