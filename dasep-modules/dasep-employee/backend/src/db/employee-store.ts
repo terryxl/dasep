@@ -752,6 +752,14 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
             return rows.map((r) => r.session_id)
         },
 
+        /** 审计用：全部任务会话绑定（taskId → sessionId，按最近活跃倒序）。 */
+        async listTaskSessions(): Promise<{ taskId: string; sessionId: string; lastActiveAt: number }[]> {
+            const rows = await db.query<{ session_key: string; session_id: string; last_active_at: number }>(
+                "SELECT session_key, session_id, last_active_at FROM dasep_employee_session WHERE chat_kind = 'task' ORDER BY last_active_at DESC",
+            )
+            return rows.map((r) => ({ taskId: r.session_key, sessionId: r.session_id, lastActiveAt: r.last_active_at }))
+        },
+
         /**
          * 会话标题（隔离落地）：按 DSH 会话 id 写 user_title。空串/纯空白拒绝（防误清）。
          * @returns false = sessionId 不在映射表（非员工会话），调用方回落原 main.db 路径。

@@ -38,7 +38,7 @@ export type SideEntry = 'newEmployee' | 'newTeam' | 'meeting' | 'im' | 'board' |
 
 /* 快捷入口图标：白色矢量线性图标（组件库 ICONS + 群 glyph），替代原 emoji */
 const QUICK_ENTRIES = [
-  { key: 'newEmployee', icon: ICONS['user'], label: '新建员工', action: 'newEmployee' },
+  { key: 'newEmployee', icon: ICONS['user'], label: '添加员工', action: 'newEmployee' },
   { key: 'newTeam', icon: groupGlyph, label: '创建团队', action: 'newTeam' },
   { key: 'meeting', icon: ICONS['window'], label: '会议室', action: 'meeting' },
   { key: 'im', icon: ICONS['link'], label: 'IM绑定', action: 'im' },

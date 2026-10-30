@@ -129,9 +129,8 @@
   box-sizing: border-box;
   padding: 8px 13px;
   border-radius: 12px 4px 12px 12px;
-  background: var(--surface, var(--surface-2, var(--strip-bg)));
-  border: 1px solid var(--line-soft);
-  color: var(--text);
+  background: var(--brand-grad);
+  color: var(--on-accent);
   font-size: 17px;
   line-height: 1.65;
   word-break: break-word;
@@ -207,4 +206,23 @@
 .downBtn > svg {
   width: 15px;
   height: 15px;
+}
+
+/* ── 正文可选中 ──
+   同 chat-messages：body 全局禁选，群聊的正文/引用/自己气泡需要显式放开。 */
+.tmText,
+.tmText *,
+.tmBubbleMine,
+.tmBubbleMine *,
+.tmQuote,
+.tmQuoteMine,
+.tmQuoteText {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.tmText::selection,
+.tmText ::selection,
+.tmBubbleMine::selection,
+.tmBubbleMine ::selection {
+  background: rgba(26, 107, 240, 0.32);
 }

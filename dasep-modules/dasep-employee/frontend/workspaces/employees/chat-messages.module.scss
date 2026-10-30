@@ -411,3 +411,24 @@
     border-radius: 10px;
   }
 }
+
+/* ── 正文可选中 ──
+   壳的 base.scss 给 body 设了 user-select:none（左栏/顶栏都不希望被拖选），
+   消息区要单独放开，否则问答内容复制不了。 */
+.userBubble,
+.userBubble *,
+.aiBubble,
+.aiBubble *,
+.userQuotes,
+.userQuotes *,
+.aiAttachments,
+.aiAttachments * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.userBubble::selection,
+.userBubble ::selection,
+.aiBubble::selection,
+.aiBubble ::selection {
+  background: rgba(26, 107, 240, 0.32);
+}

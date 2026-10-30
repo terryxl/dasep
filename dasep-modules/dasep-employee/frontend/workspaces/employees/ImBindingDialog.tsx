@@ -28,7 +28,7 @@ export default function ImBindingDialog({ employeeId, employeeName, rpc, onClose
             ✕
           </span>
         </div>
-        <ImBindingPanel rpc={rpc} targetKind="employee" targetId={employeeId} targetName={employeeName} />
+        <ImBindingPanel rpc={rpc} target={{ kind: 'employee', id: employeeId, name: employeeName }} />
       </div>
     </div>
   )

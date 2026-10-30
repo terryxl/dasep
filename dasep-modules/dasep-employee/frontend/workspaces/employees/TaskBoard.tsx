@@ -28,7 +28,7 @@ import TaskPager from './TaskPager'
 import styles from './employees.module.scss'
 
 /** 状态展示（badge 类名与文案；叫停的任务 status 仍是 completed，优先看 cancelledAt）。 */
-function statusOf(t: TeamTaskWire): { label: string; cls: string } {
+export function statusOf(t: TeamTaskWire): { label: string; cls: string } {
   if (t.cancelledAt !== null) return { label: '已叫停', cls: styles.badgeDisabled }
   if (t.status === 'pending') return { label: '待认领', cls: styles.badgeDisabled }
   if (t.status === 'in_progress') return { label: '进行中', cls: styles.badgeActive }
@@ -36,24 +36,24 @@ function statusOf(t: TeamTaskWire): { label: string; cls: string } {
 }
 
 /** 开始时间 = 认领开工时刻；没认领过回落创建时刻（发布即开始计时）。 */
-function startAt(t: TeamTaskWire): number {
+export function startAt(t: TeamTaskWire): number {
   return t.claimedAt ?? t.createdAt
 }
 
 /** 结束时间 = 叫停时刻；自然完成的看 updatedAt；未结束 null。 */
-function endAt(t: TeamTaskWire): number | null {
+export function endAt(t: TeamTaskWire): number | null {
   if (t.cancelledAt !== null) return t.cancelledAt
   return t.status === 'completed' ? t.updatedAt : null
 }
 
-function fmtDateTime(ms: number): string {
+export function fmtDateTime(ms: number): string {
   const d = new Date(ms)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 /** 列表行的短时间格式（列宽有限）：去年份，完整时间放 title tip。 */
-function fmtTimeShort(ms: number): string {
+export function fmtTimeShort(ms: number): string {
   const d = new Date(ms)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
@@ -225,11 +225,11 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
           {isMain ? (
             <button
               type="button"
-              className={styles.taskChevron}
+              className={isOpen ? `${styles.taskChevron} ${styles.taskChevronOpen}` : styles.taskChevron}
               title={isOpen ? '收起子任务' : `展开 ${childCount} 个子任务`}
               onClick={() => toggleExpand(t.id)}
             >
-              {isOpen ? '▾' : '▸'}
+              ›
             </button>
           ) : (
             <span className={styles.taskSubIndent} aria-hidden="true" />
@@ -241,7 +241,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
         </span>
         <span className={styles.taskCellOwner} title={owner.tip}>{owner.text}</span>
         <span className={styles.taskCellDesc} title={t.description ?? '（无描述）'}>
-          {t.description ?? '—'}
+          {t.description ?? ''}
         </span>
         <span className={styles.taskCellTime} title={`开始 ${fmtDateTime(startAt(t))}`}>{fmtTimeShort(startAt(t))}</span>
         <span className={styles.taskCellTime} title={endAt(t) === null ? '未结束' : `结束 ${fmtDateTime(endAt(t)!)}`}>
@@ -323,47 +323,49 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
       {approvalNotice !== null && <div className={styles.chatHint}>{approvalNotice}</div>}
 
       {/* 列表区：面板较窄时允许横向微滚（min-width 保证 7 列在 13px 字体下不挤压错位） */}
-      <div className={styles.taskListWrap}>
-        <div className={styles.taskList}>
-          {/* 表头：与数据行同一套固定列宽类 → 各行严格对齐 */}
-          <div className={`${styles.taskRow} ${styles.taskHeadRow}`}>
-            <span className={styles.taskCellName}><span className={styles.taskChevronPlaceholder} />任务名称</span>
-            <span className={styles.taskCellOwner}>负责人</span>
-            <span className={styles.taskCellDesc}>任务描述</span>
-            <span className={styles.taskCellTime}>开始时间</span>
-            <span className={styles.taskCellTime}>结束时间</span>
-            <span className={styles.taskCellStatus}>状态</span>
-            <span className={styles.taskCellOps}>操作</span>
+      <div className={styles.taskListSection}>
+        <div className={styles.taskListWrap}>
+          <div className={`${styles.taskList} ${groups.length > 0 ? styles.taskListWithPager : ''}`}>
+            {/* 表头：与数据行同一套固定列宽类 → 各行严格对齐 */}
+            <div className={`${styles.taskRow} ${styles.taskHeadRow}`}>
+              <span className={styles.taskCellName}><span className={styles.taskChevronPlaceholder} />任务名称</span>
+              <span className={styles.taskCellOwner}>负责人</span>
+              <span className={styles.taskCellDesc}>任务描述</span>
+              <span className={styles.taskCellTime}>开始时间</span>
+              <span className={styles.taskCellTime}>结束时间</span>
+              <span className={styles.taskCellStatus}>状态</span>
+              <span className={styles.taskCellOps}>操作</span>
+            </div>
+            {loading && <div className={styles.boardState}>加载中…</div>}
+            {!loading && groups.length === 0 && (
+              <div className={styles.boardState}>
+                {tab === 'history' ? '暂无历史任务（已完成的任务会归档到这里）。' : '暂无任务——点右上角「发布任务」创建，或由调度者 Lead 规划拆解。'}
+              </div>
+            )}
+            {pageRows.map(({ task, children }) => (
+              <div key={task.id} className={styles.taskGroup}>
+                {renderRow(task, true, children.length, expanded.has(task.id))}
+                {expanded.has(task.id) && children.map((c) => renderRow(c, false, 0, false))}
+              </div>
+            ))}
           </div>
-          {loading && <div className={styles.boardState}>加载中…</div>}
-          {!loading && groups.length === 0 && (
-            <div className={styles.boardState}>
-              {tab === 'history' ? '暂无历史任务（已完成的任务会归档到这里）。' : '暂无任务——点右上角「发布任务」创建，或由调度者 Lead 规划拆解。'}
-            </div>
-          )}
-          {pageRows.map(({ task, children }) => (
-            <div key={task.id} className={styles.taskGroup}>
-              {renderRow(task, true, children.length, expanded.has(task.id))}
-              {expanded.has(task.id) && children.map((c) => renderRow(c, false, 0, false))}
-            </div>
-          ))}
         </div>
+        {groups.length > 0 && (
+          <TaskPager
+            page={safePage}
+            pageCount={pageCount}
+            size={size}
+            sizeOptions={[10, 20, 50]}
+            total={groups.length}
+            disabled={loading}
+            onPageChange={setPage}
+            onSizeChange={(n) => {
+              setSize(n)
+              setPage(1)
+            }}
+          />
+        )}
       </div>
-      {groups.length > 0 && (
-        <TaskPager
-          page={safePage}
-          pageCount={pageCount}
-          size={size}
-          sizeOptions={[10, 20, 50]}
-          total={groups.length}
-          disabled={loading}
-          onPageChange={setPage}
-          onSizeChange={(n) => {
-            setSize(n)
-            setPage(1)
-          }}
-        />
-      )}
     </>
   )
 }

@@ -43,7 +43,6 @@ import styles from './employees.module.scss'
 const Sidebar = lazy(() => import('./Sidebar'))
 const ChatPanel = lazy(() => import('./ChatPanel'))
 const TeamPanel = lazy(() => import('./TeamPanel'))
-const AuditPanel = lazy(() => import('./AuditPanel'))
 const TeamCreatePanel = lazy(() => import('./TeamCreatePanel'))
 const MeetingRoomPanel = lazy(() => import('./MeetingRoomPanel'))
 const ImBindingPage = lazy(() => import('./ImBindingPage'))
@@ -51,6 +50,7 @@ const TaskBoardPanel = lazy(() => import('./TaskBoardPanel'))
 const TaskPublishPage = lazy(() => import('./TaskPublishPage'))
 const TaskDetailPage = lazy(() => import('./TaskDetailPage'))
 const TaskArtifactsPage = lazy(() => import('./TaskArtifactsPage'))
+const TaskAuditPage = lazy(() => import('./TaskAuditPage'))
 const EmployeeWizard = lazy(() => import('./EmployeeWizard'))
 const EmpSettingDialog = lazy(() => import('./EmpSettingDialog'))
 const MsgDialog = lazy(() => import('./MsgDialog'))
@@ -64,6 +64,7 @@ function panelFallback() {
 
 /** 右侧区域独立页（左栏任务 tab 快捷入口打开：新建员工 / 创建团队 / 会议室 / IM绑定 / 任务板）。 */
 type SidePage = 'newTeam' | 'meeting' | 'im' | 'board' | 'newEmployee'
+
 
 export default function Employees() {
   const rpc = useEmployeeRpc()
@@ -82,7 +83,6 @@ export default function Employees() {
   // 会话窗口：单聊员工 id / 选中团队 id / 审计报告（三者互斥占据右侧区域）
   const [chatFor, setChatFor] = useState<string | null>(null)
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null)
-  const [auditOpen, setAuditOpen] = useState(false)
   /** 右侧独立页（会议室 / IM绑定 / 任务板；null = 不占右侧区域）。 */
   const [page, setPage] = useState<SidePage | null>(null)
   // 弹窗开关（全部懒加载，关闭即卸载）
@@ -106,13 +106,14 @@ export default function Employees() {
   /** S37：任务对话视图（每任务一条独立会话，与单聊主线隔离）。非 null 时右侧区域渲染
    *  ChatPanel(task 模式) 覆盖任务板；关闭（返回）即回到任务板。 */
   const [taskChat, setTaskChat] = useState<{ employeeId: string; taskId: string } | null>(null)
-  /** 任务板子路由（2026-10-30 改版）：列表 / 发布 / 查看 / 产物 —— 四个**完全独立**的页
+  /** 任务板子路由（2026-10-30 改版）：列表 / 发布 / 查看 / 产物 / 审计 —— **完全独立**的页
    *  （各自拉数据、各自渲染 aside，互不嵌套；这里只做顶层切换，不持有页面状态）。 */
   type BoardPage =
     | { name: 'list' }
     | { name: 'publish' }
     | { name: 'view'; taskId: string; taskTitle: string }
     | { name: 'artifacts'; taskId: string; taskTitle: string }
+    | { name: 'audit'; taskId: string; taskTitle: string }
   const [boardPage, setBoardPage] = useState<BoardPage>({ name: 'list' })
 
   /** 重载全部数据（写操作成功后调用，roster 同步刷新；聊天窗口列表与任务名一并刷新）。 */
@@ -143,7 +144,6 @@ export default function Employees() {
 
   /** 打开员工单聊：仅设置窗口身份，chatOpen 幂等开会话由 ChatPanel 挂载时完成。 */
   const openChatPanel = (employeeId: string) => {
-    setAuditOpen(false)
     setSelectedTeamId(null)
     setPage(null)
     setChatFor(employeeId)
@@ -152,7 +152,6 @@ export default function Employees() {
   /** 打开团队详情面板（与单聊互斥）。 */
   const openTeamPanel = (teamId: string) => {
     setChatFor(null)
-    setAuditOpen(false)
     setPage(null)
     setSelectedTeamId(teamId)
   }
@@ -161,7 +160,6 @@ export default function Employees() {
   const openTaskChat = (employeeId: string, taskId: string) => {
     setChatFor(null)
     setSelectedTeamId(null)
-    setAuditOpen(false)
     setPage('board')
     setTaskChat({ employeeId, taskId })
   }
@@ -170,7 +168,6 @@ export default function Employees() {
   const openBoard = (target = '') => {
     setChatFor(null)
     setSelectedTeamId(null)
-    setAuditOpen(false)
     setTaskChat(null)
     setBoardPage({ name: 'list' })
     setBoardTarget(target)
@@ -181,7 +178,6 @@ export default function Employees() {
   const openPage = (next: SidePage) => {
     setChatFor(null)
     setSelectedTeamId(null)
-    setAuditOpen(false)
     setPage(next)
   }
 
@@ -189,7 +185,6 @@ export default function Employees() {
   const openTeamEdit = (team: TeamDetail) => {
     setChatFor(null)
     setSelectedTeamId(null)
-    setAuditOpen(false)
     setTeamEdit(team)
     setPage('newTeam')
   }
@@ -237,7 +232,6 @@ export default function Employees() {
   const openNewEmployee = (emp: EmployeeDetail | null) => {
     setChatFor(null)
     setSelectedTeamId(null)
-    setAuditOpen(false)
     setPage('newEmployee')
     setWizardEdit(emp)
   }
@@ -347,7 +341,7 @@ export default function Employees() {
   const selectedTeamDetail = teams.find((t) => t.id === selectedTeamId) ?? null
   const chatEmp = chatFor !== null ? (employees.find((e) => e.id === chatFor) ?? null) : null
   /** 左栏快捷入口高亮项：右侧独立页优先，其次审计报告；单聊/群聊/空态都不高亮。 */
-  const activeEntry: SideEntry | null = page ?? (auditOpen ? 'audit' : null)
+  const activeEntry: SideEntry | null = page
 
   return (
     <div className={styles.wrap}>
@@ -364,7 +358,6 @@ export default function Employees() {
           selectedTeamId={selectedTeamId}
           onOpenChat={openChatPanel}
           onOpenTeam={openTeamPanel}
-          onOpenAudit={() => { setChatFor(null); setSelectedTeamId(null); setPage(null); setAuditOpen(true) }}
           onOpenNewTeam={() => { setTeamEdit(null); openPage('newTeam') }}
           onOpenMeeting={() => openPage('meeting')}
           onOpenIm={() => openPage('im')}
@@ -410,11 +403,39 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* S24 审计报告（懒加载；右侧区域视图） */}
-      {auditOpen && (
-        <Suspense fallback={panelFallback()}>
-          <AuditPanel employees={employees} rpc={rpc} />
-        </Suspense>
+      {/* 审计报告（懒加载）：列表 / 审计详情两个**独立页**在顶层切换；任务「对话」把该任务的
+          独立会话覆盖在审计页之上（关闭即回原页面，不切到任务板）。 */}
+      {auditPage !== null && (
+        taskChat !== null ? (
+          <Suspense fallback={panelFallback()}>
+            <ChatPanel
+              key={`audit-task-${taskChat.employeeId}-${taskChat.taskId}`}
+              employeeId={taskChat.employeeId}
+              employee={employees?.find((e) => e.id === taskChat.employeeId) ?? null}
+              rpc={rpc}
+              taskId={taskChat.taskId}
+              onClose={() => setTaskChat(null)}
+              mentionCandidates={employees ?? []}
+            />
+          </Suspense>
+        ) : auditPage.name === 'list' ? (
+          <Suspense fallback={panelFallback()}>
+            <AuditPanel
+              rpc={rpc}
+              onOpenTaskChat={(employeeId, taskId) => setTaskChat({ employeeId, taskId })}
+              onViewTask={(taskId, taskTitle) => setAuditPage({ name: 'view', taskId, taskTitle })}
+            />
+          </Suspense>
+        ) : (
+          <Suspense fallback={panelFallback()}>
+            <TaskAuditDetailPage
+              taskId={auditPage.taskId}
+              taskTitle={auditPage.taskTitle}
+              rpc={rpc}
+              onBack={() => setAuditPage({ name: 'list' })}
+            />
+          </Suspense>
+        )
       )}
 
       {/* 创建/编辑团队（懒加载；右侧独立页——与弹窗版共用 TeamCreateForm，编辑预填） */}

@@ -249,6 +249,14 @@ export interface IEmployeeSessionStore {
      * @returns false = 该 sessionId 不是员工会话（调用方回落原 main.db 路径）
      */
     setTitleBySession(sessionId: string, title: string): Promise<boolean>
+    /**
+     * 审计用：全部 `chat_kind = 'task'` 的会话绑定（taskId → DSH sessionId）。
+     *
+     * 任务执行的全部「模型调用过程 / token 消耗」都落在这条会话上，审计报告页按任务
+     * 逐个展示时需要它。**只读、无参**；同一 taskId 可能有多条（重开会话会换 sessionId，
+     * 旧行仍在表里）→ 调用方按 `lastActiveAt` 排序自行取舍。
+     */
+    listTaskSessions(): Promise<{ taskId: string; sessionId: string; lastActiveAt: number }[]>
 }
 
 // ---------------------------------------------------------------------------

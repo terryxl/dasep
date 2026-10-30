@@ -1,41 +1,52 @@
 /**
- * IM 绑定（右侧区域独立视图；任务 tab「IM绑定」入口打开）—— 从群聊页/员工弹窗里独立出来的直达页。
+ * IM 绑定（右侧区域独立视图；任务 tab「IM绑定」入口打开）。
  *
- * 与 TeamPanel「群管理 · IM 绑定」、ImBindingDialog 用的是**同一个 ImBindingPanel**，
- * 差别只在：绑定目标（团队 / 员工）提到页面顶部选，不必先打开某个群聊页或员工弹窗。
- *
- * 语义（对齐 backend employee/imBindings · imBind · imUnbind）：
- *   - 团队维度：QQ 群 channel_id → 团队（群聊绑定）；
- *   - 员工维度：微信私聊 from_user_id → 员工（私聊绑定）。
+ * 2026-10-30 改版（用户口径）：
+ *   1. **一个下拉框管所有目标**：`默认` → `团队` 分组 → `员工` 分组（不再分「维度 + 目标」两段）；
+ *      「默认」= 不建立绑定，外部消息按名字 / 昵称找员工（`小丽，帮我…` → 直达小丽）；
+ *   2. 通道选择下沉到面板里做成**标签**（微信 / QQ），页面只负责挑目标；
+ *   3. 不再手填 channel_id，改成**扫码**（QR 由面板出）；
+ *   4. 版式与「新建数字员工」页一致（pageForm + dialogLabel + dialogInput）。
  */
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ICONS } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
-import { ImBindingPanel } from './ImBindingPanel'
+import { ImBindingPanel, type ImBindTarget } from './ImBindingPanel'
 import styles from './employees.module.scss'
 
-type TargetKind = 'team' | 'employee'
+/** 下拉值编码：空串 = 默认（不绑定）；其余 `team:<id>` / `employee:<id>`。 */
+const DEFAULT_VALUE = ''
+
+function decodeTarget(value: string, teams: TeamDetail[], employees: EmployeeDetail[]): ImBindTarget | null {
+  if (value === DEFAULT_VALUE) return null
+  const sep = value.indexOf(':')
+  if (sep < 0) return null
+  const kind = value.slice(0, sep)
+  const id = value.slice(sep + 1)
+  if (kind === 'team') {
+    const team = teams.find((t) => t.id === id)
+    return team === undefined ? null : { kind: 'team', id: team.id, name: team.name }
+  }
+  if (kind === 'employee') {
+    const emp = employees.find((e) => e.id === id)
+    return emp === undefined ? null : { kind: 'employee', id: emp.id, name: emp.name }
+  }
+  return null
+}
 
 export default function ImBindingPage({ teams, employees, rpc }: {
   teams: TeamDetail[]
   employees: EmployeeDetail[]
   rpc: EmployeeRpc
 }) {
-  const [kind, setKind] = useState<TargetKind>('team')
-  const [targetId, setTargetId] = useState<string>(teams[0]?.id ?? '')
-
-  /** 当前维度下的候选目标（切换维度时选择框跟着换数据源，故清空选中）。 */
-  const options =
-    kind === 'team'
-      ? teams.map((t) => ({ id: t.id, name: t.name }))
-      : employees.map((e) => ({ id: e.id, name: e.name }))
-  const target = options.find((o) => o.id === targetId) ?? null
-
-  const switchKind = (next: TargetKind) => {
-    setKind(next)
-    setTargetId(next === 'team' ? (teams[0]?.id ?? '') : (employees[0]?.id ?? ''))
-  }
+  const [value, setValue] = useState<string>(DEFAULT_VALUE)
+  const target = useMemo(() => decodeTarget(value, teams, employees), [value, teams, employees])
+  /** 默认档示例里用的「喊得到的名字」：优先取第一个有昵称的员工。 */
+  const demoName = useMemo(() => {
+    const withNick = employees.find((e) => typeof e.nickname === 'string' && e.nickname.trim() !== '')
+    return withNick?.nickname?.trim() ?? employees[0]?.name ?? '小丽'
+  }, [employees])
 
   return (
     <aside className={styles.chatPanel}>
@@ -43,49 +54,42 @@ export default function ImBindingPage({ teams, employees, rpc }: {
         <span className={styles.chatAvatar} aria-hidden="true">{ICONS['link']}</span>
         <span className={styles.chatTitle}>IM 绑定</span>
       </div>
-      <div className={styles.chatSession}>
-        <span className={styles.chatHint}>
-          外部会话键 → 团队 / 员工的路由绑定；解绑后外部消息回到「无绑定引导文案」
-        </span>
-      </div>
-      <div className={styles.auditFilters}>
+      <div className={styles.pageForm}>
         <label className={styles.dialogLabel}>
-          维度
+          绑定到（默认 = 不绑定；团队在前、员工在后）
           <select
             className={styles.dialogInput}
-            value={kind}
-            onChange={(e) => switchKind(e.target.value as TargetKind)}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
           >
-            <option value="team">团队（QQ 群）</option>
-            <option value="employee">员工（微信私聊）</option>
+            <option value={DEFAULT_VALUE}>默认（不绑定：外部用户喊名字即可直达员工）</option>
+            {teams.length > 0 ? (
+              <optgroup label="团队">
+                {teams.map((t) => (
+                  <option key={t.id} value={`team:${t.id}`}>{t.name}</option>
+                ))}
+              </optgroup>
+            ) : null}
+            {employees.length > 0 ? (
+              <optgroup label="员工">
+                {employees.map((e) => (
+                  <option key={e.id} value={`employee:${e.id}`}>
+                    {e.name}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
           </select>
         </label>
-        <label className={styles.dialogLabel}>
-          {kind === 'team' ? '团队' : '员工'}
-          <select
-            className={styles.dialogInput}
-            value={targetId}
-            onChange={(e) => setTargetId(e.target.value)}
-          >
-            <option value="">选择{kind === 'team' ? '团队' : '员工'}…</option>
-            {options.map((o) => (
-              <option key={o.id} value={o.id}>{o.name}（{o.id}）</option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {targetId === '' || target === null ? (
-        <div className={styles.chatHint}>请先在上方选一个{kind === 'team' ? '团队' : '员工'}。</div>
-      ) : (
-        <div className={styles.teamBody}>
-          <ImBindingPanel
-            rpc={rpc}
-            targetKind={kind}
-            targetId={target.id}
-            targetName={target.name}
-          />
+
+        <div className={styles.imHint}>
+          {target === null
+            ? `默认档不写入任何绑定：外部用户 / 群发来的消息按「名字 · 昵称」匹配员工 —— 例如「${demoName}，帮我整理报价单」会直接落到 ${demoName} 的会话里，不必 @、不必记 id；一个都没匹配上才回引导文案。`
+            : `扫码连接后，该通道的新会话会绑定到${target.kind === 'team' ? '团队' : '员工'}「${target.name}」；解绑后外部消息回到引导文案。`}
         </div>
-      )}
+
+        <ImBindingPanel rpc={rpc} target={target} />
+      </div>
     </aside>
   )
 }

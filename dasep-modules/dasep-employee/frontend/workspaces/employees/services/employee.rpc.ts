@@ -65,6 +65,8 @@ export const EMPLOYEE_METHODS = {
   // 任务板改版（2026-10-30）：查看页任务轴 + 产物页
   taskTimeline: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTimeline`,
   taskArtifacts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskArtifacts`,
+  /** 任务 token 用量（审计报告「token消耗」列）：taskId → 各会话累计 */
+  taskTokenUsage: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTokenUsage`,
   // S16 任务执行检查点（进度/失败，CAS 保护）
   taskProgress: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskProgress`,
   // S18 团队聊天室（协作消息落 SQLite）
@@ -233,6 +235,21 @@ export type TaskTimelineEventWire = AuditRecordWire
 export interface TaskTimelineResultWire {
   task: TeamTaskWire
   events: TaskTimelineEventWire[]
+}
+
+/**
+ * 单个任务的 token 用量（审计报告「token消耗」）。来源 = host 的 token 用量账本
+ * （`assistant/message.data.usage` 精确上报值，按日 + 会话累计后归到任务）。
+ *
+ * `available=false` 表示账本里**查不到**该任务的会话 = 未知，不是「用了 0」。
+ */
+export interface TaskUsageWire {
+  input: number
+  output: number
+  total: number
+  /** 该任务名下的 DSH 会话 id（最近活跃在前；查看页据此拉模型调用过程）。 */
+  sessions: string[]
+  available: boolean
 }
 
 /** 团队聊天室消息 wire（对齐 backend ChatMessage / @dasep-ai/common，S18）。 */
@@ -454,6 +471,12 @@ export function useEmployeeRpc() {
         rpc.call<TaskTimelineResultWire>(EMPLOYEE_METHODS.taskTimeline, { args: { taskId } }),
       taskArtifacts: (taskId: string) =>
         rpc.call<TaskArtifactsResultWire>(EMPLOYEE_METHODS.taskArtifacts, { args: { taskId } }),
+      /** 任务 token 用量（审计报告）：只传当前页的 taskId，省得后端算全表。 */
+      taskTokenUsage: (taskIds?: readonly string[]) =>
+        rpc.call<Record<string, TaskUsageWire>>(
+          EMPLOYEE_METHODS.taskTokenUsage,
+          { args: taskIds === undefined ? {} : { taskIds: [...taskIds] } },
+        ),
       // S16：记录进度/失败（CAS 保护；checkpoint 可 null 清空；failed 标失败+重试计数）
       taskProgress: (id: string, expectedRevision: number, patch: { checkpoint?: { note: string; stage?: string; at: number } | null; failed?: { reason: string } }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskProgress, { args: { id, expectedRevision, patch } }),

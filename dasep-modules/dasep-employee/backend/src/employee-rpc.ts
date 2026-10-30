@@ -27,6 +27,8 @@ import { normalizeAttachments } from './employee-session-service.js'
 import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
 import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matcher.js'
 import type { MatchScore } from './matching.js'
+// 审计报告页「token消耗」：读 host 的 token 用量账本并按任务聚合
+import { aggregateTaskUsage, readSessionUsage, type TaskUsage } from './task-usage.js'
 
 /** 数字员工 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
 export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
@@ -99,6 +101,8 @@ export const EMPLOYEE_METHODS = {
   imBindings: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBindings`,
   imBind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBind`,
   imUnbind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imUnbind`,
+  /** 默认档（不绑定）时的目标解析：绑定优先 → 名字/昵称匹配员工 → null。 */
+  imResolveText: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imResolveText`,
   // ---------- S15 TaskRouter：目标解析 → 子任务 DAG 创建（派发随 S15b mailbox task 落） ----------
   taskPlan: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPlan`,
   taskDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatch`,
@@ -107,6 +111,8 @@ export const EMPLOYEE_METHODS = {
   taskTimeline: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTimeline`,
   /** 任务产物（产物页）：团队工作空间里任务开工（claimedAt，缺省 createdAt）之后新写出的文件 */
   taskArtifacts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskArtifacts`,
+  /** 任务 token 用量（审计报告页「token消耗」列）：taskId → 各会话累计（host 用量账本） */
+  taskTokenUsage: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTokenUsage`,
   // ---------- P4/S32 选型匹配（给目标文本 → 推荐的员工 Top-N） ----------
   match: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/match`,
   // ---------- 预留写方法（随阶段挂载；常量先定，前端契约同源） ----------
@@ -773,6 +779,26 @@ export function employeeChannelMethods(
         return { root, note: `扫描工作空间失败：${err instanceof Error ? err.message : String(err)}`, items: [] }
       }
     },
+    // ---------- 审计报告（2026-10-30）：任务 token 用量 ----------
+    /**
+     * 任务 token 用量：任务 → 该任务的 DSH 会话（`dasep_employee_session.chat_kind='task'`）
+     * → host 用量账本（`~/.dasep/dasep-token-usage.json`，供应商上报的精确值）累计。
+     *
+     * 入参 `taskIds`（可选）：只看这些任务；省略 = 全部任务（调用方应尽量传，省得算全表）。
+     * 返回值里的 `sessions` 供查看页逐会话拉「模型调用过程」。
+     * 账本不回溯计量桥启用前的会话 → 未命中时 `available=false`（UI 显示「—」，不是 0）。
+     */
+    'employee/taskTokenUsage': async (args): Promise<Record<string, TaskUsage>> => {
+      let wanted: string[] | undefined
+      if (Array.isArray(args.taskIds)) {
+        wanted = args.taskIds.filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+      } else if (args.taskIds !== undefined && args.taskIds !== null) {
+        throw new Error('taskIds 必须为字符串数组')
+      }
+      const bindings = await sessionStore.listTaskSessions()
+      const ledger = await readSessionUsage()
+      return aggregateTaskUsage(bindings, ledger, wanted)
+    },
     // ---------- S18 团队聊天室 ----------
     'employee/teamChatList': async (args): Promise<ChatMessage[]> => {
       const teamId = requireString(args.teamId, 'teamId')
@@ -1317,6 +1343,54 @@ export function employeeChannelMethods(
         auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'im/unbind', target: id, detailJson: JSON.stringify({}) })
       }
       return { removed }
+    },
+    /**
+     * S25e 默认档目标解析（2026-10-30）：「不绑定」时外部消息该落到谁。
+     *
+     * 顺序（与用户口径「输入名字，匹配小丽，直接连接到小丽」一致）：
+     *   ① 该 (channel, externalKey) 有绑定 → 绑定目标（员工/团队）；
+     *   ② 无绑定 → 用群聊同一套 `parseMentions` 在**全库在职员工**里认名字/昵称（裸称呼即可）；
+     *   ③ 都没有 → null（调用方回引导文案）。
+     *
+     * 说明：入站传输（微信 iLink / QQ 群事件）由 dasep-im 模块负责；本方法只做**纯解析**，
+     * 无副作用，供 im 模块入站时调用，也供前端「试一句话」预演。
+     */
+    'employee/imResolveText': async (args): Promise<{
+      kind: ImBindingTargetKind
+      id: string
+      name: string
+      matchedBy: 'binding' | 'name'
+    } | null> => {
+      const channel = requireString(args.channel, 'channel') as ImChannelId
+      if (channel !== 'wechat' && channel !== 'qq') throw new Error('channel 必须为 wechat 或 qq')
+      const externalKey = typeof args.externalKey === 'string' ? args.externalKey.trim() : ''
+      const text = typeof args.text === 'string' ? args.text : ''
+      // ① 绑定优先（绑定表残留指向已删目标 → 视为未绑定，继续走名字匹配）
+      if (imBridgeStore !== undefined && externalKey !== '') {
+        const binding = await imBridgeStore.getBinding(channel, externalKey)
+        if (binding !== undefined) {
+          if (binding.targetKind === 'employee') {
+            const emp = await employeeStore.get(binding.targetId)
+            if (emp !== undefined) {
+              return { kind: 'employee', id: emp.id, name: emp.name, matchedBy: 'binding' }
+            }
+          } else {
+            const team = await teamStore.get(binding.targetId)
+            if (team !== undefined) {
+              return { kind: 'team', id: team.id, name: team.name, matchedBy: 'binding' }
+            }
+          }
+        }
+      }
+      // ② 名字 / 昵称匹配（parseMentions：@名字、@昵称、裸称呼都算）
+      if (text.trim() === '') return null
+      const roster = (await employeeStore.list())
+        .filter((e) => e.status === 'active')
+        .map((e) => ({ id: e.id, name: e.name, nickname: e.nickname }))
+      const hit = parseMentions(text, roster)[0]
+      if (hit === undefined) return null
+      const emp = await employeeStore.get(hit.employeeId)
+      return emp === undefined ? null : { kind: 'employee', id: emp.id, name: emp.name, matchedBy: 'name' }
     },
   }
 }

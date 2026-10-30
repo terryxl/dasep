@@ -63,7 +63,6 @@ export default function TaskPager({ page, pageCount, size, sizeOptions, total, d
         <span className={styles.pagerInfo}>条</span>
         <span className={styles.pagerTotal}>共 {total} 条</span>
       </div>
-      <span className={styles.pagerSpacer} />
       <div className={styles.pagerPages}>
         {navBtn('‹', '上一页', page > 1, () => onPageChange(page - 1))}
         {pageItems.map((item) =>
