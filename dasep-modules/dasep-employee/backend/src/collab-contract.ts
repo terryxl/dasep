@@ -354,7 +354,8 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
           '④团队里没有合适的人时用 team_form 组新群，或直接 task_assign 给不在群里的员工（系统会自动把他拉进来）；' +
           '⑤你自己也可以接活（task_report / task_complete），但优先把执行分给专长员工；' +
           '⑥成员卡在「需要授权」时（有人问「他怎么不动了」、或你在 team_task_status 看到进度停滞）：先用 team_pending_approvals 看挂起请求，' +
-          '低危的文件写入可用 approval_decide 放行/拒绝并写 reason；标了「必须真人确认」的（提权/命令/网络类）不要碰，在团队聊天室 @ 真人说明卡在哪。'
+          '低危的文件写入可用 approval_decide 放行/拒绝并写 reason；标了「必须真人确认」的（提权/命令/网络类）不要碰，在团队聊天室 @ 真人说明卡在哪。' +
+          '⑦派活时区分串行与并行：串行任务（有严格先后、前一个没做完后一个不能动）→ 派给同一个人让他依次做，或给不同人时在每项加 after（前置任务 id）形成依赖，系统会等前置完成才解锁下一个；并行任务（彼此独立、可同时开工）→ 一次 task_assign 派给多个不同员工、不要加 after。'
         : ''
     /**
      * 授权处理回灌（2026-10-29 §13.8 第 2 条）：Lead 批/拒过的授权只进了聊天室播报，

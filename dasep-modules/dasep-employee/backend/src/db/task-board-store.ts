@@ -259,6 +259,21 @@ export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
             assertValidTaskId(id)
             assertValidTaskId(employeeId)
             await assertOwnerClaimable(employeeId)
+            // 串行依赖闸门：被前置任务阻塞（前置未完成）的任务不得认领/开工，
+            // 否则串行链会同时启动、blockedBy 退化成装饰。前置全部 completed 才放行
+            // （串行靠「完成钩子」在依赖完成后自动解锁并投喂）。
+            const task = await get(id)
+            if (task === undefined) throw new Error(`[dasep-storage] 任务不存在: ${id}`)
+            if (task.blockedBy.length > 0) {
+                const unmet: string[] = []
+                for (const dep of task.blockedBy) {
+                    const d = await get(dep)
+                    if (d === undefined || d.status !== 'completed') unmet.push(dep)
+                }
+                if (unmet.length > 0) {
+                    throw new Error(`[dasep-storage] 任务「${task.title}」被前置任务阻塞（前置未完成），不可认领/开工`)
+                }
+            }
             // 状态机：仅 pending 可 claim；CAS 在 UPDATE 条件里一起判
             const sql = "UPDATE dasep_task SET status = 'in_progress', owner_id = ?, claimed_at = strftime('%s','now') * 1000, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'pending'"
             return casUpdate(id, expectedRevision, sql, [employeeId, id, expectedRevision], '不允许认领（须 pending）')

@@ -19,7 +19,7 @@
  *  - 用户（右侧）消息：右侧气泡 + 时间；该条若带引用，气泡内先渲染引用卡再跟正文。
  */
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ICONS, MarkdownText } from '@dasep-ai/component'
+import { ICONS, MarkdownText, McpUiRenderer, type MockUiDefinition } from '@dasep-ai/component'
 import { splitQuotes, type QuoteRef } from '@dasep-ai/common'
 import styles from './chat-messages.module.scss'
 
@@ -32,6 +32,8 @@ interface ChatMsg {
   at: Date
   seq: number | null
   attachments?: ReadonlyArray<{ kind: 'file' | 'image'; name: string }>
+  /** MCP-UI 挂载点：本轮 AI 消息执行过命中 mock 注册表的工具时，由 ChatPanel 投影后附加；无则 null。 */
+  mockUi?: MockUiDefinition | null
 }
 
 /** 引用条跳转请求（由 ChatPanel 的引用条点击发起，token 变化即触发一次定位）。 */
@@ -230,6 +232,13 @@ const MessageRow = memo(function MessageRow({
         <div className={styles.aiBubble}>
           {msg.text ? <MarkdownText text={msg.text} linkFiles={false} /> : null}
         </div>
+        {/* MCP-UI（mock 阶段）：本轮执行过命中 mock 注册表的工具 → 在正文后附加交互面板。
+            受「设置 · 通用 · 聊天页面表单展示模式」控制（默认折叠），与任务对话页同款；群聊为纯文本无工具源、不会命中。 */}
+        {msg.mockUi && (
+          <div style={{ marginTop: 10 }}>
+            <McpUiRenderer toolName={msg.mockUi.toolName} html={msg.mockUi.html} toolInput={msg.mockUi.toolInput} />
+          </div>
+        )}
         {/* 附件（如有） */}
         {msg.attachments && msg.attachments.length > 0 && (
           <div className={styles.aiAttachments}>
@@ -352,10 +361,14 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
 
   const showError = status === 'error'
   const showRetry = !showError && retryableText != null && retryableText !== ''
+  // 历史加载中：替代消息列表渲染骨架屏（两轮「提问 + 回复」占位轮廓 + 呼吸动画，
+  // 与主程序「新建对话」ChatHistory 的 HistorySkeleton 同款观感；模块自包含，不复用壳内组件）。
+  const showSkel = status === 'loading' && messages.length === 0
 
   return (
     <div className={styles.wrap}>
       <div className={styles.scroll} ref={scrollRef} onScroll={handleScroll}>
+        {showSkel && <HistorySkeletonBlock />}
         {hasMore && (
           <button type="button" className={styles.loadMore} disabled={loadingMore} onClick={onLoadMore}>
             {loadingMore ? '加载中…' : '加载更早'}
@@ -411,6 +424,30 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
           {ICONS['down']}
         </button>
       )}
+    </div>
+  )
+}
+
+/**
+ * 历史加载骨架块（纯展示、无状态）—— 2026-10-30 补「打开会话无加载等待」的缺口。
+ * 与主程序「新建对话」ChatHistory 的 HistorySkeleton 同款观感（右侧提问气泡轮廓 +
+ * 左侧名字条 + 三行渐短文本，呼吸动画），但按模块自包含铁律在本模块内实现、
+ * 样式落 chat-messages.module.scss（.histSkel 一族）。
+ */
+function HistorySkeletonBlock() {
+  return (
+    <div className={styles.histSkel} aria-hidden="true">
+      {[0, 1].map((i) => (
+        <div key={i} className={styles.histSkelTurn}>
+          <div className={styles.histSkelUser} />
+          <div className={styles.histSkelAi}>
+            <span className={styles.histSkelName} />
+            <span className={`${styles.histSkelLine} ${styles.histSkelW88}`} />
+            <span className={`${styles.histSkelLine} ${styles.histSkelW60}`} />
+            <span className={`${styles.histSkelLine} ${styles.histSkelW38}`} />
+          </div>
+        </div>
+      ))}
     </div>
   )
 }

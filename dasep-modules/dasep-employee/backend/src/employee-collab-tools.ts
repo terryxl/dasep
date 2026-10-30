@@ -266,6 +266,62 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         return `${wanted} ${n}`
     }
 
+    /**
+     * 完成钩子（S30+）：员工标记任务完成后——
+     *  ① 在团队聊天室播报结果并 @ Lead，让 Lead 与全队实时看到产出（不再只能靠任务板轮询 team_task_status）；
+     *  ② 自动解锁依赖本任务的后继串行任务：该后继的全部前置都已完成 → 认领（claim）并投喂给负责人，
+     *     串行链因此能「前置完成→下一个自动启动」，而非一次性全部开工。
+     * 两部分都失败不阻断完成落库（仅记录，不抛）。
+     */
+    async function announceAndUnblock(completed: TeamTask, summaryText: string, completer: EmployeeDetail): Promise<void> {
+      // ① 团队聊天室播报 + @ Lead
+      try {
+        const team = await deps.teams.get(completed.teamId)
+        let leadName: string | undefined
+        if (team?.leadEmployeeId !== undefined && team.leadEmployeeId !== null && team.leadEmployeeId !== completer.id) {
+          leadName = (await deps.employees.get(team.leadEmployeeId))?.name
+        }
+        const mention = leadName !== undefined ? `@${leadName} ` : ''
+        await deps.chat.send({
+          teamId: completed.teamId,
+          senderKind: 'employee',
+          senderId: completer.id,
+          senderName: completer.name,
+          content: `${mention}${completer.name} 已完成任务「${completed.title}」：${summaryText}`,
+        })
+      } catch {
+        /* 播报失败不影响完成落库 */
+      }
+      // ② 自动解锁后继串行任务
+      try {
+        const all = await deps.taskBoard.listByTeam(completed.teamId)
+        for (const succ of all) {
+          if (succ.id === completed.id) continue
+          if (succ.status === 'completed' || succ.cancelledAt !== null) continue
+          if (!succ.blockedBy.includes(completed.id)) continue
+          if (succ.ownerId === null || succ.status !== 'pending') continue
+          // 该后继的全部前置都必须已完成才解锁
+          let ready = true
+          for (const depId of succ.blockedBy) {
+            const dep = await deps.taskBoard.get(depId)
+            if (dep === undefined || dep.status !== 'completed') {
+              ready = false
+              break
+            }
+          }
+          if (!ready) continue
+          try {
+            const c = await deps.taskBoard.claim(succ.id, succ.revision, succ.ownerId)
+            await deps.mailbox.dispatchTask(succ.ownerId, completer.id, { id: c.id, title: c.title, teamId: completed.teamId })
+          } catch {
+            /* 解锁失败不阻断完成 */
+          }
+        }
+      } catch {
+        /* 同上 */
+      }
+    }
+
     const taskWire = (t: TeamTask): Record<string, unknown> => ({
         id: t.id,
         title: t.title,
@@ -367,6 +423,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     target: taskId,
                     detailJson: JSON.stringify({ title: done.title, chars: summary.length }),
                 })
+                // 完成钩子：团队聊天室播报结果并 @ Lead；自动解锁依赖本任务的后继串行任务。
+                await announceAndUnblock(done, summary, emp)
                 return `任务「${done.title}」已完成并记录小结。`
             },
         },
@@ -631,7 +689,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const memberIds = new Set<string>(
                     team.members.filter((m) => m.memberType === 'employee' && m.employeeId !== null).map((m) => m.employeeId as string),
                 )
-                const done: { id: string; title: string; assignee: string; notified: boolean }[] = []
+                const done: { id: string; title: string; assignee: string; notified: boolean | 'deferred' }[] = []
                 const failures: { assignee: string; title: string; reason: string }[] = []
                 const pulled: string[] = []
                 for (const item of parsed.value.tasks) {
@@ -673,15 +731,19 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             ownerId: assignee.id,
                             ...(blockedBy === undefined ? {} : { blockedBy }),
                         })
-                        // create 带 ownerId 只落 pending+owner；claim 才进 in_progress（状态机口径）。
-                        const claimed = task.status === 'pending' ? await deps.taskBoard.claim(task.id, task.revision, assignee.id) : task
-                        // 投喂单独兜住：任务已经建好并 claim 了，DSH 会话建不出来（未重启/服务未就绪）
-                        // 不能把这条任务报成「派发失败」—— 那会诱导 Lead 重派，任务板上就多一条重复任务。
-                        let notified = true
-                        try {
-                            await deps.mailbox.dispatchTask(assignee.id, emp.id, { id: claimed.id, title: claimed.title, teamId: team.id })
-                        } catch {
-                            notified = false
+                        // 串行依赖（after → blockedBy）任务：暂不认领/投喂，等前置完成由「完成钩子」自动解锁并投喂，
+                        // 否则串行任务会同时开工，blockedBy 退化成装饰。非阻塞任务：立即认领并投喂给负责人。
+                        let claimed = task
+                        let notified: boolean | 'deferred' = true
+                        if (blockedBy === undefined) {
+                            claimed = task.status === 'pending' ? await deps.taskBoard.claim(task.id, task.revision, assignee.id) : task
+                            try {
+                                await deps.mailbox.dispatchTask(assignee.id, emp.id, { id: claimed.id, title: claimed.title, teamId: team.id })
+                            } catch {
+                                notified = false
+                            }
+                        } else {
+                            notified = 'deferred'
                         }
                         auditLog({
                             actorKind: 'employee',
@@ -715,7 +777,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 }
                 const head = done.length > 0
                     ? `已在团队「${team.name}」派发 ${done.length} 个任务：\n${done
-                        .map((t) => `- ${t.title} → ${t.assignee}（taskId ${t.id}${t.notified ? '' : '，⚠️ 任务会话投喂失败，对方可能没收到，可用 teammate_message 补一条'}）`)
+                        .map((t) => `- ${t.title} → ${t.assignee}（taskId ${t.id}${t.notified === true ? '' : t.notified === 'deferred' ? '，⏳ 串行依赖，前置完成后自动启动' : '，⚠️ 任务会话投喂失败，对方可能没收到，可用 teammate_message 补一条'}）`)
                         .join('\n')}${pulled.length > 0 ? `\n已拉进团队：${pulled.join('、')}` : ''}${chatNote}`
                     : `没有任务被派发（团队「${team.name}」）。`
                 const failText = failures.length > 0

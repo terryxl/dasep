@@ -43,7 +43,11 @@ import {
   useChatSession,
   ChainLog,
   ICONS,
+  // 单聊 MCP-UI：复用任务对话页同款「事件投影 → AI 消息挂表单」逻辑
+  useChatProjection,
+  getMockUiForTool,
 } from '@dasep-ai/component'
+import type { MockUiDefinition } from '@dasep-ai/component'
 import { encodeQuotes, type QuoteRef } from '@dasep-ai/common'
 import type { EmployeeDetail, EmployeeSession } from '@domain/index'
 import type { EmployeeChatOpenResult } from './services/employee.rpc'
@@ -217,6 +221,42 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     && chat.messages.length === 0
     && !chat.streaming
     && !chat.working
+
+  /**
+   * 单聊 MCP-UI 接入：复用任务对话页同款「事件投影 → AI 消息挂表单」逻辑。
+   * 把会话事件投影成轮次，找出每个 AI 步骤（assistant-step）后面挂的工具调用，
+   * 命中 mock 注册表（getMockUiForTool）就把对应 UI 定义挂到该 AI 消息上。
+   * 群聊是 SQLite 纯文本、无工具数据源，这里只预埋管线、不渲染（见 TeamChat）。
+   */
+  const projection = useChatProjection(chat.events)
+  const mockUiByAiSeq = useMemo(() => {
+    const m = new Map<number, MockUiDefinition>()
+    for (const pt of projection.turns) {
+      // 把工具调用归到「触发它的那条 AI 消息」（最近一次 assistant-step 的 seq）
+      let aiSeq: number | null = null
+      for (const n of pt.nodes) {
+        if (n.kind === 'assistant-step' && n.seq > 0) aiSeq = n.seq
+        if (n.kind === 'tool-call') {
+          const hit = getMockUiForTool(n.name)
+          if (hit && aiSeq !== null && !m.has(aiSeq)) m.set(aiSeq, hit)
+        }
+      }
+    }
+    return m
+  }, [projection])
+
+  /** 给每条消息附加 mockUi：仅命中 mock 注册表的 AI 消息建新对象，其余保持引用稳定（MessageRow memo 不失效）。 */
+  const messageList = useMemo(() => {
+    if (showMockHistory) return mockHistory
+    if (mockUiByAiSeq.size === 0) return chat.messages
+    return chat.messages.map((m) => {
+      if (m.role === 'ai' && m.seq != null) {
+        const mu = mockUiByAiSeq.get(m.seq) ?? null
+        if (mu !== null) return { ...m, mockUi: mu }
+      }
+      return m
+    })
+  }, [showMockHistory, mockHistory, chat.messages, mockUiByAiSeq])
 
   /** 切到「推理链路」时补一次历史链（loadChain 内部幂等：只把 snapshot records 构建一次）。 */
   useEffect(() => {
@@ -525,7 +565,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
             <EmployeeChatMessages
               // 会话切换 = 重挂载 = 重新走「打开 → 定位到底」（与壳 Chat 页同口径）
               key={followSessionId ?? 'opening'}
-              messages={showMockHistory ? mockHistory : chat.messages}
+              messages={messageList}
               sessionId={chat.sessionId}
               working={chat.working}
               hasMore={showMockHistory ? false : chat.hasMore}

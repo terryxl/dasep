@@ -22,71 +22,6 @@ export interface MockUiDefinition {
 }
 
 /**
- * 销售分析面板示例：展示「复杂数据用交互 UI 呈现」的价值。
- * 纯前端交互（tab 切换 + 指标卡），不依赖 host 通信，保证在沙箱内可独立渲染。
- */
-const ANALYTICS_HTML = `<!DOCTYPE html>
-<html>
-<head>
-<meta charset="UTF-8"/>
-<style>
-  body { font-family: -apple-system, "Segoe UI", system-ui, sans-serif; margin:0; background:#fafbfc; color:#1f2328; }
-  .wrap { padding:16px; }
-  .title { font-size:16px; font-weight:600; margin-bottom:12px; }
-  .cards { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
-  .card { flex:1; min-width:120px; background:#fff; border:1px solid #e1e4e8; border-radius:8px; padding:12px; }
-  .card .k { font-size:12px; color:#57606a; }
-  .card .v { font-size:22px; font-weight:700; margin-top:4px; }
-  .card .d { font-size:12px; color:#1a7f37; }
-  .tabs { display:flex; gap:8px; margin-bottom:12px; }
-  .tab { padding:6px 14px; border:1px solid #d0d7de; border-radius:6px; background:#fff; cursor:pointer; font-size:13px; }
-  .tab.on { background:#0969da; color:#fff; border-color:#0969da; }
-  .row { display:flex; justify-content:space-between; padding:8px 10px; border-bottom:1px solid #eaeef2; font-size:13px; }
-  .row .nm { color:#57606a; }
-  .bar { height:6px; border-radius:3px; background:#ddf0ff; overflow:hidden; margin-top:6px; }
-  .bar i { display:block; height:100%; background:#0969da; }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <div class="title">📊 销售分析（MCP Apps 示例 UI）</div>
-  <div class="cards">
-    <div class="card"><div class="k">总营收</div><div class="v">¥128.4w</div><div class="d">▲ 12.3%</div></div>
-    <div class="card"><div class="k">订单量</div><div class="v">8,402</div><div class="d">▲ 8.1%</div></div>
-    <div class="card"><div class="k">客单价</div><div class="v">¥152.8</div><div class="d">▲ 3.9%</div></div>
-    <div class="card"><div class="k">转化率</div><div class="v">4.6%</div><div class="d">▼ 0.2%</div></div>
-  </div>
-  <div class="tabs">
-    <span class="tab on" data-t="region">按区域</span>
-    <span class="tab" data-t="channel">按渠道</span>
-    <span class="tab" data-t="product">按品类</span>
-  </div>
-  <div id="body"></div>
-</div>
-<script>
-  const data = {
-    region: [["华东", 92],["华南", 78],["华北", 64],["西南", 51],["东北", 40]],
-    channel: [["线上商城", 88],["直播带货", 82],["线下门店", 61],["企业客户", 55]],
-    product: [["智能家居", 90],["数码配件", 74],["美妆个护", 68],["运动户外", 47]]
-  };
-  const labels = { region:"区域", channel:"渠道", product:"品类" };
-  const tabs = document.querySelectorAll(".tab");
-  const body = document.getElementById("body");
-  function render(k){
-    tabs.forEach(t => t.classList.toggle("on", t.dataset.t === k));
-    const max = Math.max(...data[k].map(r => r[1]));
-    body.innerHTML = data[k].map(([nm,v]) =>
-      '<div class="row"><span class="nm">'+nm+'</span><span>'+v+'%</span></div>' +
-      '<div class="bar"><i style="width:'+(v/max*100)+'%"></i></div>'
-    ).join("");
-  }
-  tabs.forEach(t => t.addEventListener("click", () => render(t.dataset.t)));
-  render("region");
-</script>
-</body>
-</html>`;
-
-/**
  * 配置表单示例：展示「多选项配置用交互表单呈现」的价值。
  */
 const FORM_HTML = `<!DOCTYPE html>
@@ -150,11 +85,6 @@ const FORM_HTML = `<!DOCTYPE html>
  * 加新条目即可让对应工具的结果卡片渲染成交互 UI。
  */
 export const MOCK_UI_RESOURCES: MockUiDefinition[] = [
-  {
-    toolName: "glob",   // 命中「列出工作空间图片」实际执行的 glob 工具
-    html: ANALYTICS_HTML,
-    toolInput: { dataset: "demo-sales", region: "all" },
-  },
   {
     toolName: "mcp_demo_form",
     html: FORM_HTML,

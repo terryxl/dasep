@@ -497,12 +497,16 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               }
               // 只有本次真的新建才 claim + 投喂（既有任务说明上一轮已经派过了）。
               if (existed === undefined) {
-                await taskBoardStore!.claim(task.id, task.revision, target.employeeId)
-                await mailboxService.dispatchTask(target.employeeId, intent.leadEmployeeId, {
-                  id: task.id,
-                  title: task.title,
-                  teamId: intent.teamId,
-                })
+                // 串行依赖任务（blockedBy 非空）暂不认领/投喂，等前置完成由「完成钩子」自动解锁；
+                // 否则串行 DAG 会同时开工。首任务（无 blockedBy）立即认领+投喂。
+                if ((task.blockedBy ?? []).length === 0) {
+                  await taskBoardStore!.claim(task.id, task.revision, target.employeeId)
+                  await mailboxService.dispatchTask(target.employeeId, intent.leadEmployeeId, {
+                    id: task.id,
+                    title: task.title,
+                    teamId: intent.teamId,
+                  })
+                }
                 assigned += 1
               }
               prevId = task.id

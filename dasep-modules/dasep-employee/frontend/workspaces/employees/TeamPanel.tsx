@@ -31,11 +31,15 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onEditTeam, onOpenT
   /** 头部「任务列表」：跳任务板并过滤该团队。 */
   onOpenTeamTasks?: () => void
 }) {
-  /** S18 团队聊天室数据通道（接 employee RPC；sender 当前为本地用户占位 user:local，真实 userId 归 S21）。 */
+  /** S18 团队聊天室数据通道（接 employee RPC）。
+   *  2026-10-30 修复：发件人不再是占位 'user:local'（chatStore 强制 user:<uuid>，占位
+   *  会被整条拒掉），改用与后端同源的本机真人身份 LOCAL_HUMAN_USER_ID（尾号 1，
+   *  与系统回执的零 UUID 区分，避免系统回执被 isMine 判成自己发的）。 */
+  const LOCAL_HUMAN_USER_ID = 'user:00000000-0000-4000-8000-000000000001'
   const teamChatTransport = useMemo<TeamChatTransport>(
     () => ({
       list: (id, opts) => rpc.teamChatList(id, opts),
-      send: async (input) => rpc.teamChatSend(input.teamId, input.content, 'human', 'user:local', '我'),
+      send: async (input) => rpc.teamChatSend(input.teamId, input.content, 'human', LOCAL_HUMAN_USER_ID, '我'),
     }),
     [rpc],
   )
@@ -144,7 +148,7 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onEditTeam, onOpenT
       <div className={styles.teamChatBox}>
         <TeamChat
           teamId={team.id}
-          sender={{ kind: 'human', id: 'user:local', name: '我' }}
+          sender={{ kind: 'human', id: LOCAL_HUMAN_USER_ID, name: '我' }}
           transport={teamChatTransport}
           members={mentionMembers}
         />

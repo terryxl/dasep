@@ -9,6 +9,7 @@
 import { useMemo } from 'react'
 import { type EmployeeDetail, type EmployeeSession, type TeamDetail, type RosterProjection } from '@domain/index'
 import { createDshRpc, type ImBindingWire, type DshPromptContentPart } from '@dasep-ai/common'
+import type { MockUiDefinition } from '@dasep-ai/component'
 
 /** 默认档目标解析结果（backend employee/imResolveText；matchedBy 区分命中来源）。 */
 export interface ImResolveResult {
@@ -278,6 +279,8 @@ export interface TeamChatMessageWire {
   senderName: string
   content: string
   createdAt: number
+  /** MCP-UI 预埋：后端补齐团队消息的工具调用数据后写入此字段，前端 TeamChat 即直接亮起（与 TeamChatMessage 同构透传）。 */
+  mockUi?: MockUiDefinition | null
 }
 
 /** DSH session/modelCatalog 线格式（员工模型下拉用，S18b；镜像 session-controller types）。 */

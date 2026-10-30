@@ -13,6 +13,7 @@
  *   另：`messagesRef` 供 loadMore 取「当前最旧消息」而不把 messages 拉进依赖。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { MockUiDefinition } from '@dasep-ai/component'
 
 /** 团队聊天消息（对齐 @dasep-ai/common ChatMessage）。 */
 export interface TeamChatMessage {
@@ -23,6 +24,9 @@ export interface TeamChatMessage {
     senderName: string
     content: string
     createdAt: number
+    /** MCP-UI 预埋字段：团队消息目前落 SQLite 纯文本、无工具数据源，恒为 null 不渲染；
+     *  后端补齐工具调用数据（写入 TeamChatMessageWire.mockUi）后，前端即直接亮起交互面板。 */
+    mockUi?: MockUiDefinition | null
 }
 
 /** 聊天数据通道（由消费方注入：RPC / mock / 本地）。 */

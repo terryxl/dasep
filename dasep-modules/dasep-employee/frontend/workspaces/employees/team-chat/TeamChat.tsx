@@ -26,7 +26,7 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { ComposerAttachments, ICONS, useChatAttachments } from '@dasep-ai/component'
+import { ComposerAttachments, ICONS, McpUiRenderer, useChatAttachments } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, type QuoteRef } from '@dasep-ai/common'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender } from './useTeamChat'
 import { ChatComposer, type ComposerQuoteItem } from '../ChatComposer'
@@ -205,7 +205,7 @@ export function TeamChat(props: TeamChatProps) {
         <div className={styles.chatWrap}>
             {title !== undefined && <div className={shared.msgTitle}>{title}</div>}
             <div className={styles.scroll} ref={scrollRef} onScroll={onScroll}>
-                {chat.loading && <div className={styles.hint}>加载中…</div>}
+                {chat.loading && chat.messages.length === 0 && <TeamHistorySkeletonBlock />}
                 {!chat.loading && chat.messages.length === 0 && (
                     <div className={styles.hint}>暂无消息，团队讨论从这里开始。</div>
                 )}
@@ -333,6 +333,13 @@ export function TeamChat(props: TeamChatProps) {
                                         </div>
                                     )}
                                     {parsed.body}
+                                    {/* MCP-UI 预埋：团队消息目前是 SQLite 纯文本、无工具数据源，mockUi 恒为 null 不渲染；
+                                        后端补齐工具调用数据后即可直接亮起，与单聊同一套组件（受「聊天页面表单展示模式」控制）。 */}
+                                    {m.mockUi && (
+                                        <div style={{ marginTop: 10 }}>
+                                            <McpUiRenderer toolName={m.mockUi.toolName} html={m.mockUi.html} toolInput={m.mockUi.toolInput} />
+                                        </div>
+                                    )}
                                 </div>
                             </div>
                         </div>
@@ -372,6 +379,29 @@ export function TeamChat(props: TeamChatProps) {
                 mentionItems={mentionItems}
             />
             </div>
+        </div>
+    )
+}
+
+/**
+ * 团队群聊历史加载骨架块（纯展示、无状态）—— 2026-10-30 把「加载中…」一行字
+ * 升级成与主程序/单聊同款的骨架屏（右侧提问气泡轮廓 + 名字条 + 三行渐短文本，
+ * 呼吸动画）。样式落 team-chat.module.scss（.tmHistSkel 一族）。
+ */
+function TeamHistorySkeletonBlock() {
+    return (
+        <div className={styles.tmHistSkel} aria-hidden="true">
+            {[0, 1].map((i) => (
+                <div key={i} className={styles.tmHistSkelTurn}>
+                    <div className={styles.tmHistSkelUser} />
+                    <div className={styles.tmHistSkelAi}>
+                        <span className={styles.tmHistSkelName} />
+                        <span className={`${styles.tmHistSkelLine} ${styles.tmHistSkelW88}`} />
+                        <span className={`${styles.tmHistSkelLine} ${styles.tmHistSkelW60}`} />
+                        <span className={`${styles.tmHistSkelLine} ${styles.tmHistSkelW38}`} />
+                    </div>
+                </div>
+            ))}
         </div>
     )
 }

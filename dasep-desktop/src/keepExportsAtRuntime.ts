@@ -142,6 +142,11 @@ import {
   systemIcon,
   // 员工向导斜杠技能目录（EmployeeWizard）
   useSlashSkills,
+  // MCP UI 渲染 + 会话投影（数字员工单聊/群聊集成复用，2026-10-30 补）
+  McpUiRenderer,
+  getMockUiForTool,
+  groupTurn,
+  useChatProjection,
 } from "./vendor-shim";
 
 /**
@@ -220,4 +225,9 @@ import {
   openChatWithAttachment,
   systemIcon,
   useSlashSkills,
+  // MCP UI 渲染 + 会话投影（数字员工单聊/群聊集成复用，2026-10-30 补）
+  McpUiRenderer,
+  getMockUiForTool,
+  groupTurn,
+  useChatProjection,
 };

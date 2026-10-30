@@ -209,3 +209,19 @@ export { buildRerunText, requestRerun } from './chat-view/store/taskRerun.ts'
 export type { RerunSource } from './chat-view/store/taskRerun.ts'
 export { requestPromptUse } from './chat-view/store/promptUse.ts'
 export type { RpcClient, LlmConfigurableProvider } from './chat-view/services/client.ts'
+
+// ── MCP UI 渲染（任务对话页 / 数字员工单聊·群聊复用同一套）──
+export { McpUiRenderer, getMockUiForTool } from './chat-view/components/mcp-ui'
+export type { MockUiDefinition } from './chat-view/components/mcp-ui'
+// ── 会话事件投影（过程分组 / 轮次）：单聊复用 task 页同款投影，给每条 AI 消息挂 MCP-UI ──
+export { groupTurn } from './chat-view/components/chat/projection/processGroups'
+export { useChatProjection } from './chat-view/components/chat/projection/useChatProjection'
+export type {
+  TurnProjection,
+  ChatProjection,
+  ProjectionEvent,
+} from './chat-view/components/chat/projection/chatProjection'
+export type {
+  ProcessGroup,
+  ProcessMember,
+} from './chat-view/components/chat/projection/processGroups'

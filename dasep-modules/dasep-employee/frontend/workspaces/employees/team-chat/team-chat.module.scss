@@ -233,3 +233,59 @@
 .tmBubbleMine ::selection {
   background: rgba(26, 107, 240, 0.32);
 }
+
+/* ── 团队群聊历史加载骨架（2026-10-30）：与单聊 histSkel 同款，类名带 tm 前缀避免混淆 ── */
+.tmHistSkel {
+  display: flex;
+  flex-direction: column;
+  gap: 44px;
+  padding: 18px 6px 24px;
+  animation: tmHistSkelBreathe 1.6s ease-in-out infinite;
+}
+@keyframes tmHistSkelBreathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.tmHistSkelTurn {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tmHistSkelUser {
+  align-self: flex-end;
+  width: 46%;
+  height: 32px;
+  border-radius: 12px;
+  background: var(--white-08, rgba(255, 255, 255, 0.08));
+}
+.tmHistSkelAi {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tmHistSkelName {
+  width: 64px;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--white-06, rgba(255, 255, 255, 0.06));
+}
+.tmHistSkelLine {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--white-05, rgba(255, 255, 255, 0.05));
+}
+.tmHistSkelW88 {
+  width: 88%;
+}
+.tmHistSkelW60 {
+  width: 60%;
+}
+.tmHistSkelW38 {
+  width: 38%;
+}

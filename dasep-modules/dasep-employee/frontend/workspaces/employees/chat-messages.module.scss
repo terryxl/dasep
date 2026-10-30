@@ -446,3 +446,63 @@
 .aiBubble ::selection {
   background: rgba(26, 107, 240, 0.32);
 }
+
+/* ── 历史加载骨架屏（2026-10-30）：与壳 ChatHistory 的 HistorySkeleton 同款观感。
+   打开会话（status = loading）替代消息列表渲染：两轮「提问 + 回复」空白占位 + 呼吸动画。
+   颜色用主题白透明阶变量，深浅肤通用。 ── */
+.histSkel {
+  display: flex;
+  flex-direction: column;
+  gap: 44px;
+  padding: 18px 6px 24px;
+  animation: histSkelBreathe 1.6s ease-in-out infinite;
+}
+@keyframes histSkelBreathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.histSkelTurn {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+/* 用户提问占位：右侧圆角块（气泡轮廓） */
+.histSkelUser {
+  align-self: flex-end;
+  width: 46%;
+  height: 32px;
+  border-radius: 12px;
+  background: var(--white-08, rgba(255, 255, 255, 0.08));
+}
+/* AI 回复占位：名字条 + 三行渐短文本（员工聊天左侧带头像名字头行） */
+.histSkelAi {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.histSkelName {
+  width: 64px;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--white-06, rgba(255, 255, 255, 0.06));
+}
+.histSkelLine {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--white-05, rgba(255, 255, 255, 0.05));
+}
+.histSkelW88 {
+  width: 88%;
+}
+.histSkelW60 {
+  width: 60%;
+}
+.histSkelW38 {
+  width: 38%;
+}

@@ -318,6 +318,11 @@ export function employeeChannelMethods(
   /** P3/U4·U5 系统回执发件人：chatStore 对 human 强制 `user:<uuid>` 格式，
    *  而默认占位 'user:local' 不是 UUID 会被拒；用固定零 UUID 代表「系统提示」这一非人身份。 */
   const SYSTEM_USER_ID = 'user:00000000-0000-4000-8000-000000000000'
+  /** 本机真人发件人（2026-10-30）：chatStore 对 human 强制 `user:<uuid>`，而前端历史占位
+   *  'user:local' 过不了校验 → 群聊真人发言必报「真人发件人必须为 user:<uuid>」。
+   *  真实 userId 接入（S21）前的稳定本机身份；尾号 1 与系统回执（尾号 0）区分开，
+   *  避免系统回执被前端 isMine 判成「我发的」跑到右侧。 */
+  const LOCAL_HUMAN_USER_ID = 'user:00000000-0000-4000-8000-000000000001'
   return {
     'employee/list': async (): Promise<EmployeeDetail[]> => employeeStore.list(),
     // S27 数字员工市场：listMarket（模板商品 + 采纳态）；adoptFromMarket（采纳=复制模板建员工）
@@ -886,7 +891,16 @@ export function employeeChannelMethods(
       const content = requireString(args.content, 'content')
       const senderKind = args.senderKind === 'employee' ? 'employee' : args.senderKind === 'human' ? 'human' : null
       if (senderKind === null) throw new Error('senderKind 必须为 employee/human')
-      const senderId = requireString(args.senderId, 'senderId')
+      // 真人发件人服务端定案（2026-10-30）：不信任前端透传 —— 前端历史占位 'user:local'
+      // 过不了 chatStore 的 user:<uuid> 校验（群聊真人发言被整条拒掉）。
+      // 优先取壳注入的真实 callerUserId（合法 user:<uuid> 才认），否则落本机占位身份。
+      const callerId = callerUserId(args)
+      const senderId =
+        senderKind === 'employee'
+          ? requireString(args.senderId, 'senderId')
+          : /^user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(callerId) && callerId !== SYSTEM_USER_ID
+            ? callerId
+            : LOCAL_HUMAN_USER_ID
       const senderName = args.senderName === null || args.senderName === undefined ? '' : requireString(args.senderName, 'senderName')
       const msg = await chatStore.send({ teamId, senderKind, senderId, senderName, content })
       // S26 聊天室协作任务（用户拍板规则）：
