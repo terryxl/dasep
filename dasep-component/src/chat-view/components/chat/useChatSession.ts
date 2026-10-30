@@ -137,6 +137,18 @@ export interface ChatMessage {
   attachments: MessageAttachment[];
 }
 
+/** 一条已发送、正排在 DSH 队列里等待执行的追加消息（本地 FIFO 镜像；真源在 DSH inbox）。 */
+export interface QueuedFollowup {
+  /** 提交时使用的 requestId（= 前端追加草稿 id，见 followupDraftStore）。 */
+  id: string;
+  /** 已编码文本。 */
+  text: string;
+  /** 入队时间戳。 */
+  at: number;
+  /** DSH 消息 id（`agent/inbox/spliced` 事件回填；未回填前 updateQueue 不可用）。 */
+  itemId?: string;
+}
+
 /** hook 返回面。 */
 export interface ChatSession {
   messages: ChatMessage[];
@@ -163,7 +175,7 @@ export interface ChatSession {
   events: readonly ProjectionEvent[];
   /** 最近一次成功提交、等待回复中/超时未产出的用户文本；null=无可重试。 */
   retryableText: string | null;
-  submit(text: string): Promise<boolean>;
+  submit(text: string, opts?: { requestId?: string }): Promise<boolean>;
   cancel(): void;
   loadMore(): Promise<void>;
   /** 重试打开会话历史流（错误/断流后重新 follow）。 */
@@ -177,6 +189,17 @@ export interface ChatSession {
   gateQueue: { position: number } | null;
   /** 取消排队（仅排队中有效）：等待被中断，`submit` 返回 false，正文由 Chat.tsx 放回输入框。 */
   cancelGate(): void;
+  /**
+   * 已发送、正排在 DSH 队列里等待执行的追加消息（本地 FIFO 镜像）。
+   * 发送后先出现在这里（可编辑/删除/提升），被 agent claim（turn/start）后自动移除并进历史。
+   */
+  queuedFollowups: readonly QueuedFollowup[];
+  /** 登记一条已发送的追加消息进入排队镜像（草稿点「发送」且受理成功后调用）。 */
+  enqueueFollowup(entry: QueuedFollowup): void;
+  /** 本地移除一条排队镜像项（updateQueue remove/steer 成功后同步，或后端 queue-item-not-found 兜底）。 */
+  removeQueuedFollowup(id: string): void;
+  /** 本地更新一条排队镜像项的文本（updateQueue edit 成功后同步）。 */
+  updateQueuedFollowupText(id: string, text: string): void;
   /**
    * 新建（或 fork 派生）会话并切换。
    * @param opts.atSeq - 消息级「新会话中继续」：从当前会话 fork 到该消息为止；
@@ -411,6 +434,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const [loadingMore, setLoadingMore] = useState(false);
   // 最近一次成功提交、等待回复中/超时未产出的用户文本：供「重试本消息」条件渲染与重发。
   const [retryableText, setRetryableText] = useState<string | null>(null);
+  // ── 执行中追加：已发送、正排在 DSH 队列里等待执行的本地 FIFO 镜像 ──
+  // 草稿点「发送」且受理成功 → enqueueFollowup 入队；DSH 开始处理（turn/start）→ 移出第一条；
+  // itemId 由 follow 流 `agent/inbox/spliced` 事件回填（updateQueue 依赖它）。
+  const [queuedFollowups, setQueuedFollowups] = useState<readonly QueuedFollowup[]>([]);
+  const queuedRef = useRef<QueuedFollowup[]>([]);
   // ── T5 并发闸门（详见 store/gateAdmission.ts）──
   // 排队位次（null = 没在排队）：非空时 Composer 上方显示「排队中」条 + 取消入口。
   const [gateQueue, setGateQueue] = useState<{ position: number } | null>(null);
@@ -731,6 +759,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         }
         // aborted：用户主动停止，不弹错误、不重试。
       }
+      // turn/start：DSH 开始处理下一条排队消息（FIFO）→ 移出本地镜像第一条（已被 claim）。
+      // 仅镜像非空时移除——普通发送（非排队）的回合此时镜像为空，不受影响。
+      if (type === "turn/start" && queuedRef.current.length > 0) {
+        queuedRef.current = queuedRef.current.slice(1);
+        setQueuedFollowups([...queuedRef.current]);
+      }
       // surfaceOp=replace：移除视图中 seq ∈ [startSeq,endSeq] 的已渲染消息（compact 折叠前缀）。
       const op = asRecord(rec.surfaceOp);
       if (op && asStr(op.op) === "replace") {
@@ -751,7 +785,33 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         const rpcId = asStr(source?.rpcId);
         if (rpcId) {
           optimisticRef.current = optimisticRef.current.filter((e) => e.id !== `rpc:${rpcId}`);
+          // 兜底移除：该消息已被 claim 并写入会话（user/message 到达），不再属于排队项。
+          const qIdx = queuedRef.current.findIndex((q) => q.id === rpcId);
+          if (qIdx >= 0) {
+            queuedRef.current = queuedRef.current.filter((q) => q.id !== rpcId);
+            setQueuedFollowups([...queuedRef.current]);
+          }
         }
+      }
+      // agent/inbox/spliced：排队消息插入 DSH inbox 时回填 itemId（updateQueue 依赖它；
+      // inserted 消息的 source.rpcId 与本端 requestId 一一对应）。
+      if (type === "agent/inbox/spliced") {
+        const spliced = asRecord(rec.data);
+        const inserted = asArr(spliced?.inserted) ?? [];
+        let touched = false;
+        for (const m of inserted) {
+          const mRec = asRecord(m);
+          const src = asRecord(mRec?.source);
+          const rpcId = asStr(src?.rpcId);
+          const mid = asStr(mRec?.id);
+          if (rpcId === undefined || mid === undefined) continue;
+          const qIdx = queuedRef.current.findIndex((q) => q.id === rpcId && q.itemId === undefined);
+          if (qIdx >= 0) {
+            queuedRef.current[qIdx] = { ...queuedRef.current[qIdx], itemId: mid };
+            touched = true;
+          }
+        }
+        if (touched) setQueuedFollowups([...queuedRef.current]);
       }
       // assistant/message 到达：若正是流式块等待的定稿 seq → 删流式块；否则有流式块也先删。
       if (type === "assistant/message") {
@@ -1053,6 +1113,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setStatus("loading");
     setError(null);
     setErrorKind(null);
+    // 排队镜像与会话绑定：切会话/重开必须清空（DSH 侧真源仍保留，重连后不再重建本地镜像）。
+    queuedRef.current = [];
+    setQueuedFollowups([]);
     // 切换/重开会话必须同步清除「执行中」态：否则上一会话卡在 working 的冻结态
     // 会原样带到新会话视图（尤其「首问即失败」导致 working 未被 turn/end 清零时），
     // 表现为新会话一进来就停在「思考执行」扫描态、无法交互。
@@ -1445,7 +1508,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   /* ── 动作 ── */
 
   const submit = useCallback(
-    async (text: string): Promise<boolean> => {
+    async (text: string, opts?: { requestId?: string }): Promise<boolean> => {
       const trimmed = text.trim();
       if (!trimmed) return false;
       // 是否「本会话的第一条提问」——自动标题只认第一问，之后再提问一律不触发。
@@ -1529,7 +1592,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         if (gateAbortRef.current === gateAbort) gateAbortRef.current = null;
         setGateQueue(null);
       }
-      const requestId = crypto.randomUUID();
+      const requestId = opts?.requestId ?? crypto.randomUUID();
       log.info("发起聊天", {
         op: "send",
         where: "useChatSession.ts#submit",
@@ -1839,6 +1902,24 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     /** T5 闸门：排队位次（Composer 上方的「排队中」条）。 */
     gateQueue,
     cancelGate,
+    /** 执行中追加：已发送、正排队的本地 FIFO 镜像 + 操作。 */
+    queuedFollowups,
+    enqueueFollowup: (entry: QueuedFollowup) => {
+      queuedRef.current = [...queuedRef.current, entry];
+      setQueuedFollowups([...queuedRef.current]);
+    },
+    removeQueuedFollowup: (id: string) => {
+      const next = queuedRef.current.filter((q) => q.id !== id);
+      if (next.length === queuedRef.current.length) return;
+      queuedRef.current = next;
+      setQueuedFollowups([...next]);
+    },
+    updateQueuedFollowupText: (id: string, text: string) => {
+      const i = queuedRef.current.findIndex((q) => q.id === id);
+      if (i < 0) return;
+      queuedRef.current[i] = { ...queuedRef.current[i], text };
+      setQueuedFollowups([...queuedRef.current]);
+    },
     loadMore,
     retryOpen,
     retryLastMessage,

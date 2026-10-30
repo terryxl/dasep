@@ -28,6 +28,8 @@ import {
   setDraftText,
   updateDraftQuotes,
   useComposerDraft,
+  useFollowupDrafts,
+  dispatchFollowupDraft,
   ensureFormRefs,
   useChatAttachments,
   useMessageSelection,
@@ -161,6 +163,8 @@ export default function Chat({
   const draft = useComposerDraft(draftKey);
   const text = draft.text;
   const quotes = draft.quotes;
+  // 执行中追加草稿：输入框上方附着条（与引用回复条同范式），确认后走 submit 排队发送。
+  const followups = useFollowupDrafts(draftKey);
   const setText = useCallback((v: string) => setDraftText(draftKey, v), [draftKey]);
   // 更新引用列表，支持直接传数组或者更新函数
   const setQuotes = useCallback(
@@ -700,6 +704,22 @@ export default function Chat({
                   chars: payload.length,
                 },
               });
+              // ★ 执行中追加：本轮还在跑（working / streaming）时输入的新问题**不直接发送**，
+              //   先附着到输入框上方（追加草稿条，与引用回复条同范式），由用户点「发送」确认后
+              //   再走 submit 排队（DSH mode:'queue'，本轮结束后自动进入下一轮处理）。
+              if (session.working || session.streaming) {
+                dispatchFollowupDraft(draftKey, {
+                  kind: "add",
+                  draft: {
+                    id: crypto.randomUUID(),
+                    text: payload,
+                    at: Date.now(),
+                    status: "draft",
+                  },
+                });
+                setText("");
+                return;
+              }
               // 提交给Composer的onSend回调
               // onRegenerate返回false代表提交失败，false=保留输入框文本
               void session.submit(payload).then((ok) => {
@@ -722,6 +742,32 @@ export default function Chat({
                       });
                     }
                   : jumpExternal(q.data),
+            }))}
+            // 执行中追加草稿条（与引用回复条同范式）：发送=排队发送；编辑=回填输入框后移除；
+            // 关闭=取消该条。发送走与正常消息完全相同的 submit 链路（mode:'queue'）。
+            followups={followups.map((d) => ({
+              id: d.id,
+              text: d.text,
+              status: d.status,
+              onSend: () => {
+                if (d.status === "sending") return;
+                dispatchFollowupDraft(draftKey, { kind: "mark-sending", id: d.id });
+                void session.submit(d.text).then((ok) => {
+                  dispatchFollowupDraft(draftKey, {
+                    kind: "settle",
+                    id: d.id,
+                    ok,
+                    error: ok ? undefined : "发送失败：请重试或关闭该条",
+                  });
+                });
+              },
+              onEdit: () => {
+                if (d.status === "sending") return;
+                dispatchFollowupDraft(draftKey, { kind: "remove", id: d.id });
+                setText(d.text);
+                inputRef.current?.focus();
+              },
+              onClose: () => dispatchFollowupDraft(draftKey, { kind: "remove", id: d.id }),
             }))}
             onAddFiles={attachments.addFiles}
             // `@`文件路径引用，添加本地路径引用

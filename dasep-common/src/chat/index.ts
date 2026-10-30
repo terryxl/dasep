@@ -2,3 +2,5 @@
 export * from './quoteCodec.ts'
 export * from './hash-menu.model.ts'
 export * from './formRef.ts'
+/** 执行中追加草稿：类型 + 纯 reducer（存储/订阅在 component 层）。 */
+export * from './followupDraft.ts'

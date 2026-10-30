@@ -174,6 +174,8 @@ export {
   updateDraftQuotes,
   useComposerDraft,
 } from './chat-view/store/composerDraft.ts'
+// 执行中追加草稿（分桶存储 + 订阅；类型/纯逻辑在 @dasep-ai/common#chat/followupDraft）。
+export { useFollowupDrafts, dispatchFollowupDraft } from './chat-view/store/followupDraftStore.ts'
 export { ensureFormRefs } from './chat-view/hooks/useBusinessForms.ts'
 export { useChatAttachments } from './chat-view/hooks/useChatAttachments.ts'
 // 技能目录（与聊天 `/` 弹出层同源、同过滤）：数字员工向导等外部消费面复用，

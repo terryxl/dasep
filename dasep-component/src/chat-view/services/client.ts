@@ -30,7 +30,7 @@ import { createDshRpc, type DshRpcCaller } from './rpc.ts'
 // 运行时值（channel/方法名常量）+ 类型同走裸包名 `dasep-common`：常量是纯浏览器安全文件
 // （经 vite alias 的 dist/ui 浏览器入口解析，不会把 common 顶层 index 链拖进 bundle）；
 // 类型 type-only 编译期擦除。
-import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest, type PromptRecord, type SkillRecord, type ConnectorProfile, type ConnectorInstance, type ConnectorInstanceConfig, type PluginBundleInfo, type PluginInfo, type PluginRegistries, type PluginSpecInspection, type PluginInstallOutcome, type PluginChangeResult, type PluginInstallCancellation } from '@dasep-ai/common'
+import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest, type DshUpdateQueueRequest, type DshUpdateQueueValue, type PromptRecord, type SkillRecord, type ConnectorProfile, type ConnectorInstance, type ConnectorInstanceConfig, type PluginBundleInfo, type PluginInfo, type PluginRegistries, type PluginSpecInspection, type PluginInstallOutcome, type PluginChangeResult, type PluginInstallCancellation } from '@dasep-ai/common'
 // 桌面版本地方法契约（src 内，vite 解析根内；含运行时常量，见文件头说明）。
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from './stat-local-file.ts'
 /* ── 模块 channel 常量（第二步业务审批架构迁移）─────────────────────────────
@@ -571,6 +571,12 @@ export interface DshClient {
    */
   cancel(request: DshCancelRequest): Promise<DshCancelValue>
   /**
+   * 编辑 / 删除 / 提升打断 一条**仍处于排队中**的消息（`session/updateQueue`，unary）。
+   * itemId 为 follow 流 `user/message` 事件的 id；已被 agent claim（开始执行）的消息
+   * 会回 `session/queue-item-not-found`；steer 仅对 next-turn 排队项且 agent running 有效。
+   */
+  updateQueue(request: DshUpdateQueueRequest): Promise<DshUpdateQueueValue>
+  /**
    * 读取会话投影基线（`session/projections`，unary；不激活 Agent）。
    * 会话不存在返回 `null`。
    */
@@ -977,6 +983,8 @@ export function createDshClient(
     prompt: (request) => caller.call<DshPromptValue>(`${CHANNEL}/prompt`, { args: { request } }),
     page: (request) => caller.call<DshPage>(`${CHANNEL}/page`, { args: { request } }),
     cancel: (request) => caller.call<DshCancelValue>(`${CHANNEL}/cancel`, { args: { request } }),
+    updateQueue: (request) =>
+      caller.call<DshUpdateQueueValue>(`${CHANNEL}/updateQueue`, { args: { request } }),
     projections: (request) =>
       caller.call<DshJsonValue | null>(`${CHANNEL}/projections`, { args: { request } }),
 

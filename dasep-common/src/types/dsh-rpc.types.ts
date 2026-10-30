@@ -102,6 +102,29 @@ export interface DshCancelValue {
   readonly accepted: true
 }
 
+/** 对一条仍处于排队中（pending）的消息施加的一次操作（`session/updateQueue` action）。 */
+export type DshQueueAction =
+  | {
+    readonly kind: 'edit'
+    /** 纯文本替换内容（DSH 契约：edit 只接受 text-only）。 */
+    readonly content: readonly { readonly type: 'text'; readonly text: string }[]
+  }
+  | { readonly kind: 'remove' }
+  | { readonly kind: 'steer' }
+
+/** `session/updateQueue` 请求：编辑 / 删除 / 提升打断 一条已排队消息。 */
+export interface DshUpdateQueueRequest {
+  readonly sessionId: string
+  /** 排队项的 DSH 消息 id（follow 流 `user/message` 事件的 id）。 */
+  readonly itemId: string
+  readonly action: DshQueueAction
+}
+
+/** `session/updateQueue` 受理回执。 */
+export interface DshUpdateQueueValue {
+  readonly accepted: true
+}
+
 /** `session/page` 历史分页请求。 */
 export interface DshPageRequest {
   readonly address: DshSessionAddress

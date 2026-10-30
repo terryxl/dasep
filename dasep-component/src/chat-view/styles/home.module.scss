@@ -350,6 +350,106 @@
   width: 14px;
   height: 14px;
 }
+// 执行中追加草稿条：与「引用回复」条同一范式（同底、同边、同圆角），附着在输入框上边框；
+// 一格一条待发追加消息，右侧带 发送 / 编辑 / 关闭 三枚操作（关闭的 ✕ 保留）。
+.followup-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.followup-item {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.followup-item + .followup-item {
+  border-left: 1px solid var(--line-soft);
+  padding-left: 8px;
+}
+// 文本直接复用 .quote-text（flex:1 + 省略号），只额外加右侧操作列。
+.followup-ops {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.followup-op {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: 0.15s;
+}
+.followup-op:hover {
+  color: var(--text);
+  background: var(--white-07);
+}
+.followup-op svg {
+  width: 14px;
+  height: 14px;
+}
+.followup-op:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+// 已排队段：草稿发送后进入 DSH 队列的消息，与「引用回复」条同一范式（同底/同边/同圆角）；
+// 位次徽标 + 编辑/删除/提升 三操作；编辑中态整格高亮（输入框已回填，回车确认走 updateQueue edit）。
+.queued-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.queued-item {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.queued-item + .queued-item {
+  border-left: 1px solid var(--line-soft);
+  padding-left: 8px;
+}
+.queued-item-editing {
+  color: var(--accent, #4f46e5);
+  background: var(--white-07);
+  border-radius: 6px;
+}
+// 位次徽标：排队 FIFO 序号（① ② ③），与「排队中」语义对应。
+.queued-badge {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--white-07);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1;
+}
 .qb-chips {
   display: flex;
   gap: 8px;

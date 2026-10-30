@@ -69,6 +69,8 @@ export default function Composer({
   onPickQuick,
   hideQuickbar = false,
   quote,
+  followups,
+  queued,
   onOpenSettings,
   sessionId,
   onSend,
@@ -86,6 +88,36 @@ export default function Composer({
   hideQuickbar?: boolean;
   /** 引用回复上下文条：附着在聊天窗口上边框；点条目可定位回被引用的原消息。 */
   quote?: readonly { key: string; text: string; onClose: () => void; onJump?: () => void }[];
+  /**
+   * 执行中追加草稿条：与引用回复条同一范式附着在输入框上边框（执行中输入的追加问题
+   * 先入队成待发草稿，确认后由 Chat 页走 `submit` 排队发送）。每条带 发送 / 编辑 / 关闭。
+   */
+  followups?: readonly {
+    id: string;
+    text: string;
+    status: 'draft' | 'sending' | 'error';
+    onSend: () => void;
+    onEdit: () => void;
+    onClose: () => void;
+  }[];
+  /**
+   * 已排队段：草稿点「发送」后已进入 DSH 队列、等待执行的追加消息（与草稿条同范式）。
+   * 每条带位次徽标 + 编辑（updateQueue edit）/ 删除（updateQueue remove）/ 提升（updateQueue
+   * steer，仅 agent running 可用）；编辑中态由 Chat 页驱动（回填输入框 → 回车确认）。
+   */
+  queued?: readonly {
+    id: string;
+    text: string;
+    itemId?: string;
+    /** 编辑中：输入框已回填该条文本，等待回车确认（updateQueue edit）。 */
+    editing: boolean;
+    /** 是否可提升打断：agent 正在运行时才可。 */
+    canSteer: boolean;
+    onEdit: () => void;
+    onEditCancel: () => void;
+    onRemove: () => void;
+    onSteer: () => void;
+  }[];
   /** 打开设置弹窗并定位到指定页（如模型选择器「配置自定义模型」→ model 页）。 */
   onOpenSettings: (page?: string) => void;
   /** 当前真实会话 id：透传给模型选择器，使 selectModel 同步到该会话（缺省 = 首页，不绑定会话）。 */
@@ -466,6 +498,111 @@ export default function Composer({
         {!hideQuickbar && (
           <div className={home.quickbar}>
             <QuickChips onPick={onPickQuick} />
+          </div>
+        )}
+        {/* 执行中追加草稿条：与引用回复条同范式，一格一条；右侧 发送/编辑/关闭 三操作。 */}
+        {followups !== undefined && followups.length > 0 && (
+          <div className={home.followupBar}>
+            {followups.map((it) => (
+              <div key={it.id} className={home.followupItem}>
+                <span className={home.quoteText} title={it.text}>
+                  {it.status === "error" ? `[发送失败] ${it.text}` : it.text}
+                </span>
+                <span className={home.followupOps}>
+                  <button
+                    type="button"
+                    className={home.followupOp}
+                    aria-label="发送这条追加消息"
+                    title={it.status === "sending" ? "发送中…" : "发送"}
+                    onClick={it.onSend}
+                    disabled={it.status === "sending"}
+                  >
+                    {ICONS["send"]}
+                  </button>
+                  <button
+                    type="button"
+                    className={home.followupOp}
+                    aria-label="编辑这条追加消息"
+                    title="编辑"
+                    onClick={it.onEdit}
+                    disabled={it.status === "sending"}
+                  >
+                    {ICONS["pencil"]}
+                  </button>
+                  <button
+                    type="button"
+                    className={home.followupOp}
+                    aria-label="取消这条追加消息"
+                    title="取消"
+                    onClick={it.onClose}
+                  >
+                    {ICONS["close"]}
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        {/* 已排队段：草稿发送后已进入 DSH 队列的消息；位次徽标 + 编辑/删除/提升（提升仅运行中可用）。
+            编辑中态：输入框已回填，回车确认走 updateQueue edit（见 Chat 页 onSend）。 */}
+        {queued !== undefined && queued.length > 0 && (
+          <div className={home.queuedBar}>
+            {queued.map((it, idx) => (
+              <div key={it.id} className={it.editing ? `${home.queuedItem} ${home.queuedItemEditing}` : home.queuedItem}>
+                <span className={home.queuedBadge} title={it.itemId ? "已入 DSH 队列，按序执行" : "等待入队确认"}>
+                  {idx + 1}
+                </span>
+                <span className={home.quoteText} title={it.text}>
+                  {it.editing ? `编辑中 · 回车确认：${it.text}` : it.text}
+                </span>
+                <span className={home.followupOps}>
+                  {it.editing ? (
+                    <button
+                      type="button"
+                      className={home.followupOp}
+                      aria-label="取消编辑"
+                      title="取消编辑"
+                      onClick={it.onEditCancel}
+                    >
+                      {ICONS["close"]}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className={home.followupOp}
+                        aria-label="编辑这条已排队消息"
+                        title="编辑（保留排队位次）"
+                        onClick={it.onEdit}
+                        disabled={it.itemId === undefined}
+                      >
+                        {ICONS["pencil"]}
+                      </button>
+                      <button
+                        type="button"
+                        className={home.followupOp}
+                        aria-label="删除这条已排队消息"
+                        title="删除"
+                        onClick={it.onRemove}
+                        disabled={it.itemId === undefined}
+                      >
+                        {ICONS["trash"]}
+                      </button>
+                      <button
+                        type="button"
+                        className={home.followupOp}
+                        aria-label="提升为立即执行"
+                        title={it.canSteer ? "打断当前执行，立即处理这条" : "仅执行中可提升"}
+                        onClick={it.onSteer}
+                        disabled={!it.canSteer || it.itemId === undefined}
+                      >
+                        {ICONS["bolt"]}
+                      </button>
+                    </>
+                  )}
+                </span>
+              </div>
+            ))}
           </div>
         )}
         <div className={home.cArea}>
