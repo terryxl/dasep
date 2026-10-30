@@ -2422,9 +2422,17 @@
   outline: none;
 }
 
-/* ── 两级任务列表：flex + 固定列宽（表头与数据行同一套类 → 严格对齐） ── */
+/* ── 两级任务列表：flex + 固定列宽（表头与数据行同一套类 → 严格对齐） ──
+   面板 ~590px 放不下 7 列 + 4 按钮（13px 字体），min-width 690 + 横向微滚兜底 */
+.taskListWrap {
+  flex: none;
+  min-width: 0;
+  overflow-x: auto;
+}
+
 .taskList {
   flex: none;
+  min-width: 690px;
   display: flex;
   flex-direction: column;
   border: solid 1px var(--line-soft);
@@ -2486,14 +2494,14 @@
   display: contents;
 }
 
-/* ── 固定列宽 ── */
-/* 任务名称：22% + 内部省略；含折叠箭头 / 缩进占位 / 状态 pill / 子任务数 */
+/* ── 固定列宽（按 min-width 690 预算：名称130/负责人70/描述吃剩余/时间80×2/状态44/操作~160） ── */
+/* 任务名称：固定 130 + 内部省略；含折叠箭头 / 缩进占位 / 折叠时的子任务数 */
 .taskCellName {
-  flex: 0 0 22%;
+  flex: 0 0 130px;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   white-space: nowrap;
   overflow: hidden;
 }
@@ -2539,7 +2547,7 @@
 .taskCellName .badgeDisabled,
 .taskCellName .badgeTaskDone {
   flex: 0 0 auto;
-  transform: scale(0.92);
+  transform: scale(0.88);
   transform-origin: left center;
 }
 
@@ -2552,7 +2560,7 @@
 
 /* 负责人：固定宽 */
 .taskCellOwner {
-  flex: 0 0 96px;
+  flex: 0 0 70px;
   min-width: 0;
   color: var(--text-2);
   white-space: nowrap;
@@ -2571,32 +2579,42 @@
   cursor: default;
 }
 
-/* 起止时间：固定宽（13px 下 "2026-10-30 11:58" 恰好放下） */
+/* 起止时间：固定宽（短格式 MM-DD HH:mm，完整时间在 title tip） */
 .taskCellTime {
-  flex: 0 0 126px;
+  flex: 0 0 80px;
+  font-size: 12.5px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-/* 状态文字列（名称列里另有 pill） */
+/* 状态列：彩色徽章（badgeActive/badgeDisabled/badgeTaskDone） */
 .taskCellStatus {
-  flex: 0 0 52px;
-  color: var(--text-3);
+  flex: 0 0 44px;
   white-space: nowrap;
+  overflow: hidden;
+
+  .badgeActive,
+  .badgeDisabled,
+  .badgeTaskDone {
+    transform: scale(0.88);
+    transform-origin: left center;
+    display: inline-block;
+  }
 }
 
-/* 操作列：贴右 */
+/* 操作列：贴右，紧凑按钮（4 个也要放进 690 预算） */
 .taskCellOps {
   flex: 0 0 auto;
   margin-left: auto;
   display: flex;
-  gap: 5px;
+  gap: 4px;
   justify-content: flex-end;
 
   button {
-    padding: 3px 10px;
+    padding: 2px 7px;
     font-size: 12px;
+    white-space: nowrap;
   }
 }
 

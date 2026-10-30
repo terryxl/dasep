@@ -52,6 +52,13 @@ function fmtDateTime(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+/** 列表行的短时间格式（列宽有限）：去年份，完整时间放 title tip。 */
+function fmtTimeShort(ms: number): string {
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 /**
  * 两级分组（纯函数）：主任务 = blockedBy 为空；子任务沿 blockedBy 链一路追溯到
  * 可见列表里的根任务挂在其名下（串行 DAG：t2 blockedBy t1、t3 blockedBy t2 → 都挂 t1）。
@@ -213,8 +220,8 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     const isMainOpenable = isMain && t.ownerId !== null && onOpenTaskChat !== undefined
     return (
       <div key={t.id} className={`${styles.taskRow} ${isMain ? styles.taskRowMain : styles.taskRowSub}`}>
-        {/* 任务名称（固定列宽）：主任务带折叠箭头；子任务缩进 */}
-        <span className={styles.taskCellName}>
+        {/* 任务名称（固定列宽）：主任务带折叠箭头；子任务缩进（状态在「状态」列） */}
+        <span className={styles.taskCellName} title={t.title}>
           {isMain ? (
             <button
               type="button"
@@ -227,19 +234,20 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
           ) : (
             <span className={styles.taskSubIndent} aria-hidden="true" />
           )}
-          <span className={styles.taskNameText} title={t.title}>{t.title}</span>
-          <span className={st.cls}>{st.label}</span>
+          <span className={styles.taskNameText}>{t.title}</span>
           {isMain && !isOpen && childCount > 0 && (
-            <span className={styles.taskSubCount}>{childCount} 子任务</span>
+            <span className={styles.taskSubCount}>{childCount}子</span>
           )}
         </span>
         <span className={styles.taskCellOwner} title={owner.tip}>{owner.text}</span>
         <span className={styles.taskCellDesc} title={t.description ?? '（无描述）'}>
           {t.description ?? '—'}
         </span>
-        <span className={styles.taskCellTime}>{fmtDateTime(startAt(t))}</span>
-        <span className={styles.taskCellTime}>{endAt(t) === null ? '—' : fmtDateTime(endAt(t)!)}</span>
-        <span className={styles.taskCellStatus}>{st.label}</span>
+        <span className={styles.taskCellTime} title={`开始 ${fmtDateTime(startAt(t))}`}>{fmtTimeShort(startAt(t))}</span>
+        <span className={styles.taskCellTime} title={endAt(t) === null ? '未结束' : `结束 ${fmtDateTime(endAt(t)!)}`}>
+          {endAt(t) === null ? '—' : fmtTimeShort(endAt(t)!)}
+        </span>
+        <span className={styles.taskCellStatus}><span className={st.cls}>{st.label}</span></span>
         <span className={styles.taskCellOps}>
           {isMainOpenable && (
             <button
@@ -314,29 +322,32 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
       )}
       {approvalNotice !== null && <div className={styles.chatHint}>{approvalNotice}</div>}
 
-      <div className={styles.taskList}>
-        {/* 表头：与数据行同一套固定列宽类 → 各行严格对齐 */}
-        <div className={`${styles.taskRow} ${styles.taskHeadRow}`}>
-          <span className={styles.taskCellName}><span className={styles.taskChevronPlaceholder} />任务名称</span>
-          <span className={styles.taskCellOwner}>负责人</span>
-          <span className={styles.taskCellDesc}>任务描述</span>
-          <span className={styles.taskCellTime}>开始时间</span>
-          <span className={styles.taskCellTime}>结束时间</span>
-          <span className={styles.taskCellStatus}>状态</span>
-          <span className={styles.taskCellOps}>操作</span>
+      {/* 列表区：面板较窄时允许横向微滚（min-width 保证 7 列在 13px 字体下不挤压错位） */}
+      <div className={styles.taskListWrap}>
+        <div className={styles.taskList}>
+          {/* 表头：与数据行同一套固定列宽类 → 各行严格对齐 */}
+          <div className={`${styles.taskRow} ${styles.taskHeadRow}`}>
+            <span className={styles.taskCellName}><span className={styles.taskChevronPlaceholder} />任务名称</span>
+            <span className={styles.taskCellOwner}>负责人</span>
+            <span className={styles.taskCellDesc}>任务描述</span>
+            <span className={styles.taskCellTime}>开始时间</span>
+            <span className={styles.taskCellTime}>结束时间</span>
+            <span className={styles.taskCellStatus}>状态</span>
+            <span className={styles.taskCellOps}>操作</span>
+          </div>
+          {loading && <div className={styles.chatHint}>加载中…</div>}
+          {!loading && groups.length === 0 && (
+            <div className={styles.chatHint}>
+              {tab === 'history' ? '暂无历史任务（已完成的任务会归档到这里）。' : '暂无任务——点右上角「发布任务」创建，或由调度者 Lead 规划拆解。'}
+            </div>
+          )}
+          {pageRows.map(({ task, children }) => (
+            <div key={task.id} className={styles.taskGroup}>
+              {renderRow(task, true, children.length, expanded.has(task.id))}
+              {expanded.has(task.id) && children.map((c) => renderRow(c, false, 0, false))}
+            </div>
+          ))}
         </div>
-        {loading && <div className={styles.chatHint}>加载中…</div>}
-        {!loading && groups.length === 0 && (
-          <div className={styles.chatHint}>
-            {tab === 'history' ? '暂无历史任务（已完成的任务会归档到这里）。' : '暂无任务——点右上角「发布任务」创建，或由调度者 Lead 规划拆解。'}
-          </div>
-        )}
-        {pageRows.map(({ task, children }) => (
-          <div key={task.id} className={styles.taskGroup}>
-            {renderRow(task, true, children.length, expanded.has(task.id))}
-            {expanded.has(task.id) && children.map((c) => renderRow(c, false, 0, false))}
-          </div>
-        ))}
       </div>
       {groups.length > 0 && (
         <TaskPager
