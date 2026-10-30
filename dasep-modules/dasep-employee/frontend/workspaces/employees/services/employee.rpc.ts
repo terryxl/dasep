@@ -402,7 +402,18 @@ export function useEmployeeRpc() {
         avatar?: string | null
       }) => rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeUpsert, { args: input }),
       employeeRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.employeeRemove, { args: { id } }),
-      teamUpsert: (input: { id?: string; name: string; leadEmployeeId?: string | null; quota?: Record<string, number>; workspacePath?: string | null }) =>
+      teamUpsert: (input: {
+        id?: string
+        name: string
+        leadEmployeeId?: string | null
+        quota?: Record<string, number>
+        workspacePath?: string | null
+        /**
+         * 团队成员（employee 型）全量清单：显式传入且非空时服务端**全量替换**成员行
+         * （2026-10-30 创建团队页新增「团队成员」多选；不传/空数组 = 不动已有成员）。
+         */
+        members?: ReadonlyArray<{ memberType: 'employee' | 'human'; employeeId?: string; userId?: string; teamRole?: string | null }>
+      }) =>
         rpc.call<TeamDetail>(EMPLOYEE_METHODS.teamUpsert, { args: input }),
       teamRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.teamRemove, { args: { id } }),
       teamAddMember: (teamId: string, member: { memberType: 'employee' | 'human'; employeeId?: string; userId?: string; teamRole?: string }) =>

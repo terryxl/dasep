@@ -1,9 +1,15 @@
 /**
- * 新建团队表单（S9：名称 + Lead + S24 配额）—— 弹窗版与独立页版共用的唯一实现。
+ * 新建/编辑团队表单（S9：名称 + 成员 + Lead + S24 配额）—— 弹窗版与独立页版共用的唯一实现。
  *
  * 拆出来的原因：「创建团队」既保留员工 tab 的弹窗入口，又新增左侧任务 tab 的独立页入口；
  * 两处字段、校验（配额 JSON 解析）、提交动作完全一致，各写一份必然漂移，因此抽成共享表单。
  * 名字永久不复用由 DAO 校验（撞占用会报错）；配额空 = 不限制。
+ *
+ * 2026-10-30 新增：
+ *  - 「团队成员」多选（团队名称下面一项）：与新建员工 Skill 多选共用 dasep-component 的
+ *    MultiSelectDropdown；提交时把选中清单作为 `members` 传给 teamUpsert
+ *    （服务端全量替换成员行；不选 = 不动已有成员，编辑时取消全部=逐个 removeMember 兜底）。
+ *  - 编辑模式（editTeam 传入）：预填名称 / Lead / 工作空间 / 配额 / 成员，提交走 teamUpsert(id)。
  *
  * 单实现双载体：状态与提交收敛成 `useTeamCreate` hook，字段收敛成 `TeamCreateFields`，
  * 因此**按钮位置由载体自己决定**——
@@ -12,14 +18,18 @@
  * 两处都调同一个 submit()，字段校验与配额解析不会因载体不同而漂移。
  */
 import { useEffect, useRef, useState } from 'react'
-import type { EmployeeDetail } from '@domain/index'
+import { MultiSelectDropdown } from '@dasep-ai/component'
+import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 
-/** 团队创建表单的状态 + 动作（两种载体共用；按钮位置由载体决定）。 */
+/** 团队创建/编辑表单的状态 + 动作（两种载体共用；按钮位置由载体决定）。 */
 export interface TeamCreateState {
   teamName: string
   setTeamName: (v: string) => void
+  /** 团队成员（数字员工 id 清单；与新建员工 Skill 多选同一交互组件）。 */
+  teamMembers: string[]
+  setTeamMembers: (v: string[]) => void
   teamLead: string
   setTeamLead: (v: string) => void
   teamQuota: string
@@ -27,6 +37,8 @@ export interface TeamCreateState {
   /** 团队工作空间（绝对路径，可空 = 不限定；2026-10-29 起成员任务会话以它为 cwd）。 */
   teamWorkspace: string
   setTeamWorkspace: (v: string) => void
+  /** 编辑模式的目标团队（null = 新建）。 */
+  editTeam: TeamDetail | null
   /** 提交中（按钮禁用 / 文案不变）。 */
   busy: boolean
   /** 提交报错（配额 JSON 解析失败 / 服务端校验失败）。 */
@@ -36,17 +48,33 @@ export interface TeamCreateState {
   submit: () => Promise<void>
 }
 
-/** 团队创建表单的**唯一**状态与提交实现（弹窗版 / 独立页版共用）。
- *  employees 传入时：Lead 默认选中内置「系统协调者」（isBuiltin）；用户手动改过则不再覆盖。 */
-export function useTeamCreate(rpc: EmployeeRpc, onCreated: () => void, employees: EmployeeDetail[] = []): TeamCreateState {
-  const [teamName, setTeamName] = useState('')
-  const [teamLead, setTeamLeadRaw] = useState('')
-  const [teamQuota, setTeamQuota] = useState('') // S24 团队配额 JSON（空 = 不限制）
-  const [teamWorkspace, setTeamWorkspace] = useState('') // 团队工作空间绝对路径（空 = 不限定）
+/** 编辑目标里的现有员工成员 id（成员 diff 兜底用：全取消时服务端「空数组不动成员」兜不住）。 */
+function editMemberIds(team: TeamDetail): string[] {
+  return team.members
+    .filter((m) => m.memberType === 'employee' && typeof m.employeeId === 'string' && m.employeeId !== '')
+    .map((m) => m.employeeId!)
+}
+
+/** 团队创建/编辑表单的**唯一**状态与提交实现（弹窗版 / 独立页版共用）。
+ *  employees 传入时：Lead 默认选中内置「系统协调者」（isBuiltin）；用户手动改过则不再覆盖。
+ *  editTeam 传入 = 编辑模式（预填 + 提交带 id + 成员 diff 清理）。 */
+export function useTeamCreate(
+  rpc: EmployeeRpc,
+  onCreated: () => void,
+  employees: EmployeeDetail[] = [],
+  editTeam: TeamDetail | null = null,
+): TeamCreateState {
+  const [teamName, setTeamName] = useState(editTeam?.name ?? '')
+  const [teamMembers, setTeamMembers] = useState<string[]>(editTeam !== null ? editMemberIds(editTeam) : [])
+  const [teamLead, setTeamLeadRaw] = useState(editTeam?.leadEmployeeId ?? '')
+  const [teamQuota, setTeamQuota] = useState(
+    editTeam?.quota !== undefined && Object.keys(editTeam.quota).length > 0 ? JSON.stringify(editTeam.quota) : '',
+  ) // S24 团队配额 JSON（空 = 不限制）
+  const [teamWorkspace, setTeamWorkspace] = useState(editTeam?.workspacePath ?? '') // 团队工作空间绝对路径（空 = 不限定）
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** 用户是否手动选过 Lead（选过就不再自动填内置 Lead，包括选「不设 Lead」）。 */
-  const leadTouchedRef = useRef(false)
+  const leadTouchedRef = useRef(editTeam !== null)
 
   // 员工清单到位后默认选中内置「系统协调者」（后端 ensureBuiltinLead 必建，kind='lead'+isBuiltin）。
   useEffect(() => {
@@ -78,12 +106,24 @@ export function useTeamCreate(rpc: EmployeeRpc, onCreated: () => void, employees
           return
         }
       }
-      await rpc.teamUpsert({
+      const detail = await rpc.teamUpsert({
+        ...(editTeam !== null ? { id: editTeam.id } : {}),
         name,
         leadEmployeeId: teamLead || null,
         quota,
         ...(teamWorkspace.trim() === '' ? {} : { workspacePath: teamWorkspace.trim() }),
+        // 成员全量替换（服务端口径：显式传且非空才替换）。选中了成员才传，空选不清已有成员。
+        ...(teamMembers.length > 0
+          ? { members: teamMembers.map((employeeId) => ({ memberType: 'employee' as const, employeeId })) }
+          : {}),
       })
+      // 编辑时把成员全部取消的兜底：服务端「空数组不动成员」覆盖不了「清空」，
+      // 对着旧成员清单逐个 removeMember（新清单里已没有的才会被删）。
+      if (editTeam !== null && teamMembers.length === 0) {
+        for (const oldId of editMemberIds(editTeam)) {
+          await rpc.teamRemoveMember(detail.id, 'employee', oldId).catch(() => {})
+        }
+      }
       onCreated()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -94,9 +134,11 @@ export function useTeamCreate(rpc: EmployeeRpc, onCreated: () => void, employees
 
   return {
     teamName, setTeamName,
+    teamMembers, setTeamMembers,
     teamLead, setTeamLead,
     teamQuota, setTeamQuota,
     teamWorkspace, setTeamWorkspace,
+    editTeam,
     busy,
     error,
     canSubmit: !busy && teamName.trim() !== '',
@@ -104,7 +146,7 @@ export function useTeamCreate(rpc: EmployeeRpc, onCreated: () => void, employees
   }
 }
 
-/** 团队创建表单的字段区（不含按钮）——弹窗版与独立页版共用同一份字段。 */
+/** 团队创建/编辑表单的字段区（不含按钮）——弹窗版与独立页版共用同一份字段。 */
 export function TeamCreateFields({ state, employees }: {
   state: TeamCreateState
   employees: EmployeeDetail[]
@@ -120,6 +162,26 @@ export function TeamCreateFields({ state, employees }: {
           onChange={(e) => state.setTeamName(e.target.value)}
         />
       </label>
+      {/* 团队成员：下拉多选（与新建员工 Skill 多选共用 MultiSelectDropdown 组件） */}
+      <div className={styles.dialogLabel}>
+        团队成员（下拉多选；Lead 之外的数字员工执行人，可空后补）
+        {employees.length === 0 ? (
+          <div className={styles.chatHint}>暂无可选员工——先创建数字员工，再回来加成员。</div>
+        ) : (
+          <MultiSelectDropdown
+            options={employees.map((e) => ({
+              value: e.id,
+              label: e.role !== null && e.role !== '' ? `${e.name} · ${e.role}` : e.name,
+              description: e.persona ?? undefined,
+              hint: e.isBuiltin === true ? '内置' : undefined,
+            }))}
+            value={state.teamMembers}
+            onChange={state.setTeamMembers}
+            placeholder="点选团队成员…"
+            searchPlaceholder="搜索员工名或岗位…"
+          />
+        )}
+      </div>
       <label className={styles.dialogLabel}>
         Lead（协调者，可选；默认内置「系统协调者」）
         <select
@@ -162,9 +224,11 @@ export function TeamCreateFields({ state, employees }: {
  * 本组件返回 Fragment（不额外包 DOM 层），这样塞进 .dialog（flex column + gap）时
  * 与原来的 DOM 结构逐字一致，样式零回归；独立页那侧自行用容器包裹。
  */
-export default function TeamCreateForm({ employees, rpc, onCancel, onCreated }: {
+export default function TeamCreateForm({ employees, rpc, editTeam, onCancel, onCreated }: {
   employees: EmployeeDetail[]
   rpc: EmployeeRpc
+  /** 编辑模式的目标团队（null / 不传 = 新建）。 */
+  editTeam?: TeamDetail | null
   /**
    * 「取消」按钮的动作；**不传则不渲染该按钮**——独立页（TeamCreatePanel）右上角
    * 已有 × 关闭，再放一个「取消」是重复入口，因此那侧不传。
@@ -174,7 +238,7 @@ export default function TeamCreateForm({ employees, rpc, onCancel, onCreated }: 
   /** 创建成功回调（父级负责 reload / 关弹窗 / 收页面）。 */
   onCreated: () => void
 }) {
-  const state = useTeamCreate(rpc, onCreated, employees)
+  const state = useTeamCreate(rpc, onCreated, employees, editTeam ?? null)
 
   return (
     <>
@@ -197,7 +261,7 @@ export default function TeamCreateForm({ employees, rpc, onCancel, onCreated }: 
           disabled={!state.canSubmit}
           onClick={() => void state.submit()}
         >
-          创建
+          {editTeam != null ? '保存' : '创建'}
         </button>
       </div>
     </>

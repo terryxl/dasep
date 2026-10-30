@@ -42,6 +42,7 @@ import {
   useModelChainEnabled,
   useChatSession,
   ChainLog,
+  ICONS,
 } from '@dasep-ai/component'
 import { encodeQuotes, type QuoteRef } from '@dasep-ai/common'
 import type { EmployeeDetail, EmployeeSession } from '@domain/index'
@@ -90,7 +91,7 @@ function sessionMeta(s: EmployeeSession): string {
   return s.interruptedAt !== null ? '已叫停' : '进行中'
 }
 
-export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }: {
+export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, onRenameEmployee }: {
   employeeId: string
   /** 当前员工详情（头部展示名字/在线状态；查不到时降级显示 id）。 */
   employee: EmployeeDetail | null
@@ -99,6 +100,8 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
   taskId?: string
   /** 任务模式下「返回」回调（关闭任务会话视图，回到任务板）。普通单聊不传。 */
   onClose?: () => void
+  /** 头部名字旁「编辑笔」回调（父级弹重命名对话框）；不传则不渲染笔。 */
+  onRenameEmployee?: () => void
 }) {
   /** chatOpen 结果（含真实 DSH sessionId）；null = 尚未就绪或打开失败。这是「当前主线」。 */
   const [chatSession, setChatSession] = useState<EmployeeChatOpenResult | null>(null)
@@ -370,6 +373,18 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
                 {employee?.status === 'active' ? '在线' : '停用'}
               </span>
             )}
+            {/* 编辑笔：点了弹重命名对话框（父级 RenameDialog，与左栏「…」菜单共用） */}
+            {onRenameEmployee !== undefined && (
+              <button
+                type="button"
+                className={styles.headPencil}
+                aria-label="重命名员工"
+                title="重命名"
+                onClick={onRenameEmployee}
+              >
+                {ICONS['pencil']}
+              </button>
+            )}
           </span>
           {/* 第二行：职责描述副标题（超长单行省略，悬浮看全文） */}
           {employee?.role ? (
@@ -507,6 +522,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose }
               onRetryOpen={() => chat.retryOpen()}
               onRetryLastMessage={() => { void chat.retryLastMessage() }}
               executorName={employee?.name ?? employeeId}
+              executorDesc={employee?.role ?? null}
               executorAvatar={avatarNode}
               onMention={mentionEmployee}
               onQuote={quoteReply}

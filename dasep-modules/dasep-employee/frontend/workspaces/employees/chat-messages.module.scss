@@ -3,8 +3,9 @@
  * --brand-grad / --on-accent / --line-soft / --strip-bg / --amber / --amber-soft），
  * 跟随员工聊天窗口同一套深/浅色主题，不硬编码背景色。 */
 
-/* 外层：占满剩余高度、不自身滚动 */
+/* 外层：占满剩余高度、不自身滚动；position:relative 供「回到底部」浮动钮定位 */
 .wrap {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -170,6 +171,18 @@
   cursor: pointer;
   white-space: nowrap;
 }
+/* 名字下的描述副标题（员工角色一句话定位；2026-10-30）：比名字小两档、弱色、单行省略 */
+.aiDesc {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-3);
+  user-select: none;
+}
+
 /* 时间：紧跟名字右侧（2026-10-30）—— 比名字小一档，但**与名字同一基线**（不居中） */
 .aiTime {
   flex: 0 0 auto;
@@ -265,18 +278,43 @@
   }
 }
 
-/* 正文气泡（左侧，尾角在左上） */
+/* 正文（左侧，非真人）：2026-10-30 起不再用气泡包裹 —— 无边框、无背景色，正常显示文本 */
 .aiBubble {
-  max-width: 86%;
-  box-sizing: border-box;
-  padding: 7px 11px;
-  border-radius: 2px 10px 10px 10px;
-  background: var(--strip-bg);
-  border: 1px solid var(--line-soft);
+  max-width: 92%;
   color: var(--text);
   font-size: 12.5px;
   line-height: 1.55;
   word-break: break-word;
+}
+
+/* 回到底部：透明圆圈包箭头，消息区下部居中（照抄壳 ChatHistory .downBtn 的观感）。
+   定位容器 = .wrap（position:relative），bottom 避开输入盒一点呼吸空间。 */
+.downBtn {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--work-bg);
+  border: 1px solid var(--line-soft);
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 6;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.downBtn:hover {
+  background: var(--brand-14);
+  border-color: var(--brand);
+  color: var(--text);
+}
+.downBtn > svg {
+  width: 15px;
+  height: 15px;
 }
 
 /* 附件行 */

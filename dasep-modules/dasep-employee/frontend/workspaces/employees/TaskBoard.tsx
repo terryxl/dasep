@@ -2,24 +2,29 @@
  * 任务板列表（2026-10-30 改版）—— 只负责「看」：
  *
  *   两级显示（主任务 / 子任务，子任务按 blockedBy 依赖链归到根主任务名下）
- *   + 分页（默认 10 条/页，复用 dasep-component 的 ViewPager，与全域数映列表同款）
- *   + 行内列：任务名称 / 负责人（未指派回落团队调度者 Lead）/ 描述（超长省略、悬浮看全文）
- *             / 开始时间 / 结束时间 / 状态 + 按钮（对话、查看、产物、删除）。
+ *   **主任务默认折叠**，点标题前的 ▸ 展开子任务（▾ 收起）；
+ *   分页默认 10 条/页（**模块内自研** TaskPager，不用通用组件包）；
+ *   行内列：任务名称 / 负责人（未指派回落团队调度者 Lead）/ 描述（超长省略、悬浮看全文）
+ *           / 开始时间 / 结束时间 / 状态 + 按钮（对话、查看、产物、删除）。
+ *
+ * 列对齐实现（2026-10-30 拍板）：行用 **flex + 固定列宽**（每列定宽 / 描述列吃剩余），
+ * 表头与数据行同一套类 → 各行各列严格对齐（此前每行独立 grid 各算各的列宽导致错位）；
+ * 子任务缩进放在名称列**内部**，不挤占列宽。
  *
  * 「对话 / 查看」只有**主任务**显示：子任务由 Lead 协调，不单独开会话与详情页；
  * 「产物 / 删除」主子任务都有。
  *
  * 取数与过滤（tab / 搜索 / 团队·员工）在 TaskBoardPanel：一次拉全团队任务，
- * 前端过滤后把**当前 tab 的平面任务列表**传进来，这里只做分组 + 分页 + 行操作。
+ * 前端过滤后把**当前 tab 的平面任务列表**传进来，这里只做分组 + 折叠 + 分页 + 行操作。
  *
  * 「等待授权」区块保留在本组件（员工无 UI 会话的授权请求，真人是唯一处理入口，
  * 5s 轮询仅进行中 tab）。
  */
 import { useEffect, useMemo, useState } from 'react'
-import { ViewPager } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeApprovalWire, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
+import TaskPager from './TaskPager'
 import styles from './employees.module.scss'
 
 /** 状态展示（badge 类名与文案；叫停的任务 status 仍是 completed，优先看 cancelledAt）。 */
@@ -77,7 +82,7 @@ export function groupTasks(tasks: readonly TeamTaskWire[]): { task: TeamTaskWire
 }
 
 export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, teamIds, onOpenTaskChat, onViewTask, onTaskArtifacts, onChanged }: {
-  /** 当前 tab 已过滤的平面任务列表（分组/分页在本组件做）。 */
+  /** 当前 tab 已过滤的平面任务列表（分组/折叠/分页在本组件做）。 */
   tasks: TeamTaskWire[]
   loading: boolean
   /** 当前 tab：active 才轮询「等待授权」；history 只读台账。 */
@@ -89,11 +94,11 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   teamIds: string[]
   /** 主任务「对话」：打开该任务独立会话（owner 未指派时按钮不渲染）。 */
   onOpenTaskChat?: (employeeId: string, taskId: string) => void
-  /** 主任务「查看」：跳转查看页（基本信息 + 任务轴）。 */
-  onViewTask: (taskId: string) => void
-  /** 「产物」：跳转产物页（主/子任务都有）。 */
-  onTaskArtifacts: (taskId: string) => void
-  /** 行内写操作（删除）成功后通知面板重载任务列表。 */
+  /** 主任务「查看」：跳转独立查看页（基本信息 + 任务轴）。 */
+  onViewTask: (taskId: string, taskTitle: string) => void
+  /** 「产物」：跳转独立产物页（主/子任务都有）。 */
+  onTaskArtifacts: (taskId: string, taskTitle: string) => void
+  /** 行内写操作（删除）成功后通知列表页重载任务列表。 */
   onChanged: () => void
 }) {
   // ── 等待授权（员工无 UI 会话的授权请求；5s 轮询，仅进行中 tab） ──
@@ -169,8 +174,18 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     }
   }
 
-  // ── 两级分组 + 分页（主任务计数，每页默认 10；子任务跟随主任务不占页额） ──
+  // ── 两级分组 + 折叠 + 分页（主任务计数，每页默认 10；子任务跟随主任务不占页额） ──
   const groups = useMemo(() => groupTasks(tasks), [tasks])
+  /** 展开的根任务 id 集合（**默认全部折叠**，点 ▸ 展开 / ▾ 收起）。 */
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const toggleExpand = (id: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
   const [page, setPage] = useState(1)
   const [size, setSize] = useState(10)
   // 任务集变化（tab 切换 / 搜索 / 刷新）→ 回第一页
@@ -191,16 +206,32 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     return { text: '—', tip: '未指派负责人，团队也未设置 Lead' }
   }
 
-  /** 一行任务（主/子共用；子任务多一个缩进 class）。 */
-  const renderRow = (t: TeamTaskWire, isMain: boolean) => {
+  /** 一行任务（主/子共用一套固定列宽类；子任务在名称列内部缩进，不动行级布局）。 */
+  const renderRow = (t: TeamTaskWire, isMain: boolean, childCount: number, isOpen: boolean) => {
     const st = statusOf(t)
     const owner = ownerText(t)
     const isMainOpenable = isMain && t.ownerId !== null && onOpenTaskChat !== undefined
     return (
       <div key={t.id} className={`${styles.taskRow} ${isMain ? styles.taskRowMain : styles.taskRowSub}`}>
-        <span className={styles.taskCellName} title={t.title}>
-          {isMain ? t.title : `↳ ${t.title}`}
+        {/* 任务名称（固定列宽）：主任务带折叠箭头；子任务缩进 */}
+        <span className={styles.taskCellName}>
+          {isMain ? (
+            <button
+              type="button"
+              className={styles.taskChevron}
+              title={isOpen ? '收起子任务' : `展开 ${childCount} 个子任务`}
+              onClick={() => toggleExpand(t.id)}
+            >
+              {isOpen ? '▾' : '▸'}
+            </button>
+          ) : (
+            <span className={styles.taskSubIndent} aria-hidden="true" />
+          )}
+          <span className={styles.taskNameText} title={t.title}>{t.title}</span>
           <span className={st.cls}>{st.label}</span>
+          {isMain && !isOpen && childCount > 0 && (
+            <span className={styles.taskSubCount}>{childCount} 子任务</span>
+          )}
         </span>
         <span className={styles.taskCellOwner} title={owner.tip}>{owner.text}</span>
         <span className={styles.taskCellDesc} title={t.description ?? '（无描述）'}>
@@ -221,11 +252,11 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
             </button>
           )}
           {isMain && (
-            <button type="button" className={styles.chatSend} title="查看任务详情与执行轴" onClick={() => onViewTask(t.id)}>
+            <button type="button" className={styles.chatSend} title="查看任务详情与执行轴" onClick={() => onViewTask(t.id, t.title)}>
               查看
             </button>
           )}
-          <button type="button" className={styles.chatSend} title="查看任务产物（工作空间里开工后新写出的文件）" onClick={() => onTaskArtifacts(t.id)}>
+          <button type="button" className={styles.chatSend} title="查看任务产物（工作空间里开工后新写出的文件）" onClick={() => onTaskArtifacts(t.id, t.title)}>
             产物
           </button>
           <button type="button" className={styles.teamRemoveMember} disabled={busy} title="删除该任务（不可恢复）" onClick={() => void removeTask(t)}>
@@ -284,14 +315,15 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
       {approvalNotice !== null && <div className={styles.chatHint}>{approvalNotice}</div>}
 
       <div className={styles.taskList}>
+        {/* 表头：与数据行同一套固定列宽类 → 各行严格对齐 */}
         <div className={`${styles.taskRow} ${styles.taskHeadRow}`}>
-          <span>任务名称</span>
-          <span>负责人</span>
-          <span>任务描述</span>
-          <span>开始时间</span>
-          <span>结束时间</span>
-          <span>状态</span>
-          <span>操作</span>
+          <span className={styles.taskCellName}><span className={styles.taskChevronPlaceholder} />任务名称</span>
+          <span className={styles.taskCellOwner}>负责人</span>
+          <span className={styles.taskCellDesc}>任务描述</span>
+          <span className={styles.taskCellTime}>开始时间</span>
+          <span className={styles.taskCellTime}>结束时间</span>
+          <span className={styles.taskCellStatus}>状态</span>
+          <span className={styles.taskCellOps}>操作</span>
         </div>
         {loading && <div className={styles.chatHint}>加载中…</div>}
         {!loading && groups.length === 0 && (
@@ -301,13 +333,13 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
         )}
         {pageRows.map(({ task, children }) => (
           <div key={task.id} className={styles.taskGroup}>
-            {renderRow(task, true)}
-            {children.map((c) => renderRow(c, false))}
+            {renderRow(task, true, children.length, expanded.has(task.id))}
+            {expanded.has(task.id) && children.map((c) => renderRow(c, false, 0, false))}
           </div>
         ))}
       </div>
       {groups.length > 0 && (
-        <ViewPager
+        <TaskPager
           page={safePage}
           pageCount={pageCount}
           size={size}

@@ -1,8 +1,11 @@
 /* 团队聊天室（S18）——组件私有样式。
- * 版式与单聊 EmployeeChatMessages **完全一致**（微信式：他人=左侧头像+名字头行+气泡，自己=右侧气泡）；
- * 颜色一律走主题变量，跟随员工聊天窗口同一套深/浅色，不硬编码背景色。
- * 与会议室的 shared.msg*（employees.module.scss）解耦，避免互相影响。 */
+ * 版式与单聊 EmployeeChatMessages **完全一致**（2026-10-30 二次对齐）：
+ * 左侧消息复用 ../chat-messages.module.scss 的同一套类（.aiRow/.aiHead/.aiName/...），
+ * 字号 / 基线 / @ 悬浮 / 按钮显隐与员工聊天逐像素同源；本文件只留「自己消息」、
+ * 引用摘录行、纯文本正文与「回到底部」等团队侧专属类。
+ * 颜色一律走主题变量，跟随员工聊天窗口同一套深/浅色，不硬编码背景色。 */
 .chatWrap {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -60,55 +63,55 @@
   cursor: default;
 }
 
-/* ── 他人消息：左侧头像 + 名字头行 + 气泡 + 时间（与单聊 AI 消息同款布局） ── */
-.tmRow {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  max-width: 100%;
-}
-.tmAvatar {
-  flex: 0 0 auto;
-  display: inline-flex;
-  line-height: 0;
-  align-self: flex-start;
-  border-radius: 10px;
-}
-.tmMain {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-}
-/* 名字头行：名字 → 时间同一基线（与单聊 .aiHead 同口径，center 会让小字号时间浮高半行） */
-.tmHead {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-  min-height: 22px;
-}
-.tmName {
+/* 左侧真人消息的名字（不带 @ 悬浮 / 不可点；数字员工用 chat-messages 的 .aiName） */
+.tmPlainName {
   font-size: 14px;
   line-height: 18px;
   font-weight: 600;
   color: var(--text-2);
   white-space: nowrap;
 }
-.tmBubble {
-  max-width: 86%;
-  box-sizing: border-box;
-  padding: 7px 11px;
-  border-radius: 2px 10px 10px 10px;
-  background: var(--strip-bg);
-  border: 1px solid var(--line-soft);
+
+/* 左侧正文：无边框无背景，正常显示文本（与单聊去气泡后的观感一致；纯文本保留换行） */
+.tmText {
+  max-width: 92%;
   color: var(--text);
   font-size: 12.5px;
   line-height: 1.55;
   word-break: break-word;
   white-space: pre-wrap;
+}
+
+/* 左侧消息里的引用摘录行（历史消息带 <quote> 时，正文之前先渲染摘录） */
+.tmQuotes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 5px;
+}
+.tmQuote {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border-left: 2px solid var(--brand);
+  background: var(--brand-14);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.tmQuoteName {
+  font-weight: 600;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.tmQuoteText {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+  color: var(--text-3);
 }
 
 /* ── 自己消息：右侧气泡 + 时间（与单聊用户消息同款） ── */
@@ -131,6 +134,38 @@
   word-break: break-word;
   white-space: pre-wrap;
 }
+/* 自己气泡内的引用摘录（浅色叠层，跟随 --on-accent） */
+.tmQuotesMine {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 5px;
+}
+.tmQuoteMine {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  border-left: 2px solid currentColor;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 11px;
+  line-height: 1.45;
+  opacity: 0.92;
+}
+.tmQuoteName {
+  font-weight: 600;
+  font-size: 10.5px;
+  opacity: 0.85;
+}
+.tmQuoteText {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
 /* 时间：紧跟名字右侧（他人消息头行内，与名字同一基线）；自己的消息仍在气泡下方单独一行 */
 .tmTime {
   flex: 0 0 auto;
@@ -139,4 +174,34 @@
   color: var(--text-3);
   white-space: nowrap;
   user-select: none;
+}
+
+/* 回到底部：透明圆圈包箭头，消息区下部居中（与 chat-messages .downBtn 同款观感）。
+   定位容器 = .chatWrap（position:relative）；bottom 抬到输入盒（含附件横条）上方。 */
+.downBtn {
+  position: absolute;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--work-bg);
+  border: 1px solid var(--line-soft);
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 6;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.downBtn:hover {
+  background: var(--brand-14);
+  border-color: var(--brand);
+  color: var(--text);
+}
+.downBtn > svg {
+  width: 15px;
+  height: 15px;
 }

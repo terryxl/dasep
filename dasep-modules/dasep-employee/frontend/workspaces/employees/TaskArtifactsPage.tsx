@@ -51,7 +51,7 @@ export default function TaskArtifactsPage({ taskId, taskTitle, rpc, onBack }: {
   }
 
   return (
-    <div className={styles.artPage}>
+    <aside className={[styles.chatPanel, styles.pagePanel].join(' ')}>
       <div className={styles.chatHead}>
         <button type="button" className={styles.ssnBtn} onClick={onBack}>← 返回</button>
         <span className={styles.pubHeadTitle}>任务产物{taskTitle !== '' ? ` · ${taskTitle}` : ''}</span>
@@ -83,6 +83,6 @@ export default function TaskArtifactsPage({ taskId, taskTitle, rpc, onBack }: {
           </>
         )}
       </div>
-    </div>
+    </aside>
   )
 }

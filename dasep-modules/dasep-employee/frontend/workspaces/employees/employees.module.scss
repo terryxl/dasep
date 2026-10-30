@@ -812,6 +812,31 @@
   text-overflow: ellipsis;
 }
 
+/* 头部名字旁的「编辑笔」（2026-10-30）：低调小图标钮，hover 提亮，点击弹重命名对话框 */
+.headPencil {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: color 0.12s, background 0.12s;
+}
+.headPencil > svg {
+  width: 13px;
+  height: 13px;
+}
+.headPencil:hover {
+  color: var(--text);
+  background: var(--brand-14);
+}
+
 /* 头部第二行：职责描述副标题（弱化色、单行省略，悬浮 title 看全文） */
 .chatRole {
   font-size: 11px;
@@ -2325,9 +2350,13 @@
   flex: 0 0 auto;
 }
 
+
 /* ═══════════════════════════════════════════════════════════════════
-   任务板改版（2026-10-30）：tab 居中进标题行 / 搜索行 / 两级列表 + 翻页 /
-   发布任务独立页 / 查看页（任务轴）/ 产物页
+   任务板改版二（2026-10-30 下午）：
+   - 列对齐：行改 flex + **固定列宽**（每行独立 grid 各算列宽导致错位 → 全废）
+   - 字体加大（行 13px / 表头 12.5px / 按钮 12px）
+   - 搜索行：标题输入框收窄，团队/员工下拉吃剩余宽度
+   - 主任务**默认折叠**，标题前 ▸/▾ 展开收起；分页器模块内自研（TaskPager）
    ═══════════════════════════════════════════════════════════════════ */
 
 /* 头部行需要 position 锚点：tab 绝对居中嵌在标题行里 */
@@ -2335,10 +2364,10 @@
   position: relative;
 }
 
-/* 头部左侧标题（不参与 flex:1 撑开 —— 居中 tab 用绝对定位，不受它影响） */
+/* 头部左侧标题（居中 tab 用绝对定位，不受它影响） */
 .boardTitle {
   flex: 0 0 auto;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -2356,24 +2385,44 @@
   border-radius: 10px;
 }
 
-/* 搜索行：标题输入框 + 团队/数字员工下拉（纯控件，无文本标签） */
+/* 搜索行：标题输入框（窄）+ 团队/数字员工下拉（吃剩余） */
 .boardToolbar {
   flex: none;
   display: flex;
   gap: 8px;
   padding: 0 8px;
+}
 
-  .dialogInput {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
+.boardSearchInput {
+  flex: 0 0 220px;
+  width: 220px;
+  box-sizing: border-box;
+  background: var(--bg);
+  border: solid 1px var(--line-soft);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 13px;
+  padding: 6px 10px;
+  outline: none;
 
-  select.dialogInput {
-    flex: 0 0 200px;
+  &:focus {
+    border-color: var(--brand);
   }
 }
 
-/* ── 两级任务列表 ── */
+.boardTargetSelect {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--bg);
+  border: solid 1px var(--line-soft);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 13px;
+  padding: 6px 8px;
+  outline: none;
+}
+
+/* ── 两级任务列表：flex + 固定列宽（表头与数据行同一套类 → 严格对齐） ── */
 .taskList {
   flex: none;
   display: flex;
@@ -2384,13 +2433,12 @@
 }
 
 .taskRow {
-  display: grid;
-  grid-template-columns: minmax(160px, 1.5fr) 108px minmax(140px, 1.8fr) 118px 118px 62px auto;
+  display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  gap: 10px;
+  padding: 8px 12px;
   border-bottom: solid 1px var(--line-soft);
-  font-size: 12px;
+  font-size: 13px;
   min-width: 0;
 }
 
@@ -2398,16 +2446,15 @@
   border-bottom: none;
 }
 
-/* 表头行 */
+/* 表头行（与数据行同列宽） */
 .taskHeadRow {
   background: var(--white-07);
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
-  padding: 6px 10px;
+  padding: 7px 12px;
 }
 
-/* 主任务行 */
 .taskRowMain {
   background: transparent;
 
@@ -2416,13 +2463,12 @@
   }
 }
 
-/* 子任务行：缩进 + 弱化（树形层级靠缩进与底色区分） */
+/* 子任务行：整体弱化；缩进在名称列内部做（不动行级布局，保证对齐） */
 .taskRowSub {
   background: var(--white-04);
   color: var(--text-2);
-  padding-left: 26px;
 
-  .taskCellName {
+  .taskNameText {
     font-weight: 400;
   }
 
@@ -2440,11 +2486,19 @@
   display: contents;
 }
 
-/* 单元格 */
+/* ── 固定列宽 ── */
+/* 任务名称：22% + 内部省略；含折叠箭头 / 缩进占位 / 状态 pill / 子任务数 */
 .taskCellName {
+  flex: 0 0 22%;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.taskNameText {
   min-width: 0;
   font-weight: 600;
   white-space: nowrap;
@@ -2452,7 +2506,35 @@
   text-overflow: ellipsis;
 }
 
-/* 名称行里的状态 pill 不收缩（badgeActive/badgeDisabled/badgeTaskDone 已有全局样式） */
+/* 折叠箭头（主任务）与同宽占位（表头/对齐用） */
+.taskChevron,
+.taskChevronPlaceholder {
+  flex: 0 0 18px;
+  width: 18px;
+  text-align: center;
+}
+
+.taskChevron {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: pointer;
+  line-height: 1;
+
+  &:hover {
+    color: var(--text);
+  }
+}
+
+/* 子任务缩进占位（与箭头同宽，保证名称列内起点一致） */
+.taskSubIndent {
+  flex: 0 0 18px;
+  width: 18px;
+}
+
+/* 名称列里的状态 pill 不收缩 */
 .taskCellName .badgeActive,
 .taskCellName .badgeDisabled,
 .taskCellName .badgeTaskDone {
@@ -2461,15 +2543,26 @@
   transform-origin: left center;
 }
 
+/* 折叠时的子任务数提示（弱化） */
+.taskSubCount {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+/* 负责人：固定宽 */
 .taskCellOwner {
-  flex: none;
+  flex: 0 0 96px;
+  min-width: 0;
   color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* 描述：吃剩余宽度，超长省略 + title tip */
 .taskCellDesc {
+  flex: 1 1 auto;
   min-width: 0;
   color: var(--text-2);
   white-space: nowrap;
@@ -2478,40 +2571,90 @@
   cursor: default;
 }
 
+/* 起止时间：固定宽（13px 下 "2026-10-30 11:58" 恰好放下） */
 .taskCellTime {
-  flex: none;
+  flex: 0 0 126px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
+/* 状态文字列（名称列里另有 pill） */
 .taskCellStatus {
-  flex: none;
+  flex: 0 0 52px;
   color: var(--text-3);
+  white-space: nowrap;
 }
 
+/* 操作列：贴右 */
 .taskCellOps {
+  flex: 0 0 auto;
+  margin-left: auto;
   display: flex;
-  gap: 4px;
+  gap: 5px;
   justify-content: flex-end;
 
   button {
-    padding: 2px 8px;
-    font-size: 11px;
+    padding: 3px 10px;
+    font-size: 12px;
   }
 }
 
+/* ── 分页器（TaskPager，模块内自研） ── */
+.pager {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 4px 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.pagerInfo {
+  white-space: nowrap;
+}
+
+.pagerSize {
+  background: var(--bg);
+  border: solid 1px var(--line-soft);
+  border-radius: 7px;
+  color: var(--text);
+  font-size: 12.5px;
+  padding: 2px 6px;
+  outline: none;
+}
+
+.pagerSpacer {
+  flex: 1 1 auto;
+}
+
+.pagerBtn {
+  padding: 3px 10px;
+  font-size: 12.5px;
+  white-space: nowrap;
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+.pagerBtnActive {
+  color: var(--brand);
+  font-weight: 600;
+}
+
 /* ── 发布任务页 ── */
-.pubPage {
+.pubScroll {
   flex: 1;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  overflow-y: auto;
+  padding-bottom: 12px;
 }
 
 .pubHeadTitle {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
 }
 
@@ -2534,7 +2677,7 @@
 }
 
 .pubLabel {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text-2);
 }
@@ -2548,7 +2691,7 @@
   border: solid 1px var(--line-soft);
   border-radius: 9px;
   color: var(--text);
-  font-size: 12.5px;
+  font-size: 13px;
   padding: 8px 10px;
   outline: none;
 
@@ -2568,7 +2711,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-2);
   cursor: pointer;
 
@@ -2606,14 +2749,6 @@
 }
 
 /* ── 查看页（基本信息 + 任务轴） ── */
-.detailPage {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .detailScroll {
   flex: 1;
   min-height: 0;
@@ -2643,7 +2778,7 @@
 }
 
 .detailTitle {
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
@@ -2654,7 +2789,7 @@
   display: grid;
   grid-template-columns: 72px 1fr;
   gap: 6px 12px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .detailKey {
@@ -2709,7 +2844,7 @@
 }
 
 .timelineLaneTitle {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -2719,7 +2854,7 @@
 .timelineLaneTime {
   margin-left: auto;
   flex: none;
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -2728,13 +2863,13 @@
   display: flex;
   align-items: baseline;
   gap: 10px;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.7;
 }
 
 .timelineTime {
   flex: none;
-  width: 118px;
+  width: 122px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -2758,19 +2893,11 @@
 
   button {
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: 12px;
   }
 }
 
-/* ── 产物页 ── */
-.artPage {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
+/* ── 产物页：flex + 固定列宽（同任务列表口径，严格对齐） ── */
 .artScroll {
   flex: 1;
   min-height: 0;
@@ -2783,7 +2910,7 @@
 
 .artRoot {
   flex: none;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-3);
   white-space: nowrap;
   overflow: hidden;
@@ -2801,13 +2928,12 @@
 }
 
 .artRow {
-  display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(160px, 1.6fr) 72px 118px;
+  display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 12px;
+  padding: 8px 12px;
   border-bottom: solid 1px var(--line-soft);
-  font-size: 12px;
+  font-size: 13px;
 
   &:last-child {
     border-bottom: none;
@@ -2819,6 +2945,8 @@
 }
 
 .artName {
+  flex: 0 0 220px;
+  min-width: 0;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -2826,6 +2954,8 @@
 }
 
 .artPath {
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--text-3);
   white-space: nowrap;
   overflow: hidden;
@@ -2833,34 +2963,26 @@
 }
 
 .artMeta {
-  flex: none;
+  flex: 0 0 92px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   text-align: right;
 }
 
-/* 头部「发布任务」主按钮（2026-10-30：好看一些 = 品牌色实心胶囊，与行内小按钮区分） */
+/* ── 头部「发布任务」主按钮（品牌色胶囊） ── */
 .pubHeadBtn {
-  flex: none;
   background: var(--brand);
   border: none;
   color: var(--on-accent);
   border-radius: 999px;
-  padding: 6px 16px;
-  font-size: 12px;
+  padding: 5px 16px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
   white-space: nowrap;
 
-  &:hover:not(:disabled) {
+  &:hover {
     filter: brightness(1.08);
   }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
 }
-

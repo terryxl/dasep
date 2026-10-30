@@ -113,6 +113,31 @@ import {
 } from "./vendor-shim";
 
 /**
+ * dasep-component 的运行时值导出保全（2026-10-30 补齐）—— 模块前端从 `@dasep-ai/component`
+ * import 的运行时值，壳自身不消费（或仅在 dev 消费）的会被 Rollup tree-shake，
+ * 生产报 `does not provide an export named 'xxx'`（模块加载整体失败）。
+ * 清单 = 全部模块前端从 `@dasep-ai/component` import 的**运行时值**（type-only 不需要）。
+ * 2026-10-30 任务板用 ViewPager 时实测量到 19 个缺失（含全域数映 data-view 一族），
+ * 一并补齐。**新增模块前端 component 值导入时必须同步这里补一行。**
+ */
+import {
+  // data-view 列表页一族（全域数映 / 任务板翻页共用）
+  DataListView,
+  ViewActions,
+  ViewPager,
+  SchemaDetail,
+  SchemaForm,
+  resolveActionIntent,
+  consumeReflectLocate,
+  requestQuoteAsk,
+  // 聊天 / 通用 UI
+  MarkdownText,
+  MultiSelectDropdown,
+  openChatWithAttachment,
+  systemIcon,
+} from "./vendor-shim";
+
+/**
  * 真实使用这批符号（否则 import 会被判为未使用而丢弃）。
  * 挂 globalThis 只是最省事的使用方式，顺带让浏览器控制台能直接 inspect。
  */
@@ -172,4 +197,17 @@ import {
   locateView,
   viewAccess,
   formatRelativeTime,
+  // dasep-component 运行时值（模块前端经 import map 消费，见上方 import 处的注释）
+  DataListView,
+  ViewActions,
+  ViewPager,
+  SchemaDetail,
+  SchemaForm,
+  resolveActionIntent,
+  consumeReflectLocate,
+  requestQuoteAsk,
+  MarkdownText,
+  MultiSelectDropdown,
+  openChatWithAttachment,
+  systemIcon,
 };

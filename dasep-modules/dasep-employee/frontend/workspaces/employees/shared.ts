@@ -41,6 +41,66 @@ export function buildEmployeeTeamMap(teams: TeamDetail[]): Map<string, string[]>
   return map
 }
 
+/* ── 置顶（2026-10-30）：员工 tab 里员工/团队行的置顶标记 ──
+ * 落 localStorage（纯客户端展示偏好：置顶只是排序权重，不是业务数据，不必进 dasep.db）。
+ * 结构 { emp: id[], team: id[] }；写入即持久化，跨会话保留。 */
+const PIN_KEY = 'dasep.employee-workspace.pinned'
+
+export interface PinState {
+  emp: string[]
+  team: string[]
+}
+
+function loadPins(): PinState {
+  try {
+    const raw = window.localStorage.getItem(PIN_KEY)
+    if (raw === null) return { emp: [], team: [] }
+    const v: unknown = JSON.parse(raw)
+    if (v === null || typeof v !== 'object') return { emp: [], team: [] }
+    const o = v as Partial<PinState>
+    return {
+      emp: Array.isArray(o.emp) ? o.emp.filter((x) => typeof x === 'string') : [],
+      team: Array.isArray(o.team) ? o.team.filter((x) => typeof x === 'string') : [],
+    }
+  } catch {
+    return { emp: [], team: [] }
+  }
+}
+
+/** 置顶标记 + 切换动作（员工 tab 混排列表的排序权重；localStorage 持久化）。 */
+export function usePins(): {
+  pins: PinState
+  isPinnedEmp: (id: string) => boolean
+  isPinnedTeam: (id: string) => boolean
+  toggleEmp: (id: string) => void
+  toggleTeam: (id: string) => void
+} {
+  const [pins, setPins] = useState<PinState>(loadPins)
+  const persist = (next: PinState) => {
+    setPins(next)
+    try {
+      window.localStorage.setItem(PIN_KEY, JSON.stringify(next))
+    } catch {
+      /* 存不进去就只在本会话生效（隐私模式等） */
+    }
+  }
+  return {
+    pins,
+    isPinnedEmp: (id) => pins.emp.includes(id),
+    isPinnedTeam: (id) => pins.team.includes(id),
+    toggleEmp: (id) =>
+      persist({
+        emp: pins.emp.includes(id) ? pins.emp.filter((x) => x !== id) : [...pins.emp, id],
+        team: pins.team,
+      }),
+    toggleTeam: (id) =>
+      persist({
+        emp: pins.emp,
+        team: pins.team.includes(id) ? pins.team.filter((x) => x !== id) : [...pins.team, id],
+      }),
+  }
+}
+
 /** 单聊工具条「修改员工运行设置」弹窗的目标（模型 / 权限 / 工作空间三选一）。 */
 export interface EmpSettingTarget {
   employeeId: string

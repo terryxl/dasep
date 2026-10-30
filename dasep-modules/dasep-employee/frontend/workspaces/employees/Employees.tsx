@@ -2,25 +2,28 @@
  * 数字员工工作台 —— 员工列表 / 团队管理 + 单聊入口（S6–S9）。编排层（薄壳）。
  *
  * 本页已按功能块拆分为独立组件（全部位于本目录，随 `React.lazy` 懒加载，用到才拉取分包）：
- *   - Sidebar            左栏（任务/员工双 tab + 员工行「…」弹层 EmployeeMenu）
+ *   - Sidebar            左栏（任务/员工双 tab；员工 tab = 员工+团队混排 + 行「…」弹层）
  *   - ChatPanel          单聊窗口（S8 冷恢复闭环 + 附件通路 + 模型调用链 tab）
- *   - TeamPanel          群聊窗口（仅团队聊天 TeamChat；会议室/成员/IM绑定/任务板均已拆为独立页）
+ *   - TeamPanel          群聊窗口（团队聊天 TeamChat + 头部编辑笔 / 编辑 / 任务列表）
  *   - AuditPanel         审计报告（右侧区域视图）
- *   - TeamCreatePanel    创建团队（右侧独立页；复用 TeamCreateForm）
+ *   - TeamCreatePanel    创建/编辑团队（右侧独立页；复用 TeamCreateForm，编辑预填）
  *   - MeetingRoomPanel   会议室（右侧独立页；顶部选团队）
  *   - ImBindingPage      IM 绑定（右侧独立页；顶部选团队/员工）
- *   - TaskBoardPanel     任务板（右侧独立页；顶部选团队）
+ *   - TaskBoardPanel     任务板列表页（自取数据；可带初始过滤目标跳入）
+ *   - TaskPublishPage / TaskDetailPage / TaskArtifactsPage（任务板子页，顶层切换）
  *   - EmployeeWizard     员工创建/编辑向导（右侧独立页，非弹窗）
  *   - EmpSettingDialog   单聊工具条：运行设置弹窗（模型/权限/工作空间）
  *   - MsgDialog          发消息对话框（mailbox 转发）
- *   - RenameDialog       重命名对话框
+ *   - RenameDialog       重命名对话框（员工/团队共用同一弹窗形态）
  *   - ImBindingDialog    员工 IM 绑定弹窗（S25）
- * 删除员工二次确认复用 dasep-component 共享的 ConfirmDialog（模块内无自研确认框）。
+ * 删除员工/团队二次确认复用 dasep-component 共享的 ConfirmDialog（模块内无自研确认框）。
  *
- * 右侧区域同一时刻只占一个视图：单聊 / 群聊 / 审计 / 新建员工 / 会议室 / IM绑定 / 任务板（互斥）。
- *
- * 本组件只负责：数据加载（employee/list + team/list + roster + conversations，
- * 写操作成功后 reload）与各组件/弹窗的开关编排，不做任何 UI 细节。
+ * 2026-10-30 编排层新增：
+ *  - 员工 tab 混排：员工 + 团队按「置顶 → 最近对话时间」排序（置顶落 localStorage，usePins）；
+ *  - 任务 tab 会话行主标题 = 该员工/团队最近的任务名（数据源 = 全团队 taskList）；
+ *  - 团队「…」菜单：置顶 / 重命名 / 编辑（TeamCreatePanel 预填）/ 任务列表（跳任务板带过滤）
+ *    / 删除（成员/聊天历史/任务/会议随 FK 级联清理，ConfirmDialog 二次确认）；
+ *  - 员工「…」菜单新增：置顶 / 任务列表；聊天头部编辑笔 → RenameDialog。
  */
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { ConfirmDialog } from '@dasep-ai/component'
@@ -28,10 +31,12 @@ import type { EmployeeDetail, TeamDetail, RosterProjection } from '@domain/index
 import {
   useEmployeeRpc,
   type EmployeeConversation,
+  type TeamTaskWire,
 } from './services/employee.rpc'
 import type { EmployeeMenuAction } from './EmployeeMenu'
-import type { SideEntry } from './Sidebar'
-import { buildEmployeeTeamMap, type EmpSettingTarget } from './shared'
+import type { TeamMenuAction } from './TeamMenu'
+import type { EmpTabRow, SideEntry } from './Sidebar'
+import { buildEmployeeTeamMap, usePins, type EmpSettingTarget } from './shared'
 import styles from './employees.module.scss'
 
 // ── 拆分组件：全部懒加载（Vite 自动分包，弹窗/面板打开时才拉取）──
@@ -43,6 +48,9 @@ const TeamCreatePanel = lazy(() => import('./TeamCreatePanel'))
 const MeetingRoomPanel = lazy(() => import('./MeetingRoomPanel'))
 const ImBindingPage = lazy(() => import('./ImBindingPage'))
 const TaskBoardPanel = lazy(() => import('./TaskBoardPanel'))
+const TaskPublishPage = lazy(() => import('./TaskPublishPage'))
+const TaskDetailPage = lazy(() => import('./TaskDetailPage'))
+const TaskArtifactsPage = lazy(() => import('./TaskArtifactsPage'))
 const EmployeeWizard = lazy(() => import('./EmployeeWizard'))
 const EmpSettingDialog = lazy(() => import('./EmpSettingDialog'))
 const MsgDialog = lazy(() => import('./MsgDialog'))
@@ -64,9 +72,13 @@ export default function Employees() {
   const [roster, setRoster] = useState<RosterProjection | null>(null)
   // 左侧任务 tab：单聊会话列表（聊天窗口聚合）
   const [conversations, setConversations] = useState<EmployeeConversation[] | null>(null)
+  // 全团队任务（任务 tab 会话行「最近任务名」数据源；与任务板同一条取数口径）
+  const [allTasks, setAllTasks] = useState<TeamTaskWire[]>([])
   const [error, setError] = useState<string | null>(null)
-  // 左侧双 tab：任务（聊天窗口列表）/ 员工（数字员工列表）；默认进「任务」
+  // 左侧双 tab：任务（聊天窗口列表）/ 员工（员工+团队混排）；默认进「任务」
   const [sideTab, setSideTab] = useState<'tasks' | 'employees'>('tasks')
+  // 置顶（员工 tab 混排的排序权重；localStorage 持久化）
+  const pinCtl = usePins()
   // 会话窗口：单聊员工 id / 选中团队 id / 审计报告（三者互斥占据右侧区域）
   const [chatFor, setChatFor] = useState<string | null>(null)
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null)
@@ -76,27 +88,46 @@ export default function Employees() {
   // 弹窗开关（全部懒加载，关闭即卸载）
   const [msgDialogFor, setMsgDialogFor] = useState<string | null>(null)
   const [renameFor, setRenameFor] = useState<EmployeeDetail | null>(null)
+  /** 团队重命名（RenameDialog 与员工共用同一弹窗形态）。 */
+  const [renameTeamFor, setRenameTeamFor] = useState<TeamDetail | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<EmployeeDetail | null>(null)
+  /** 团队删除二次确认（成员/聊天历史/任务/会议随 FK 级联清理）。 */
+  const [confirmDeleteTeam, setConfirmDeleteTeam] = useState<TeamDetail | null>(null)
   /** S25 IM 绑定弹窗：当前员工（null = 关闭）。 */
   const [bindingEmpId, setBindingEmpId] = useState<string | null>(null)
   /** 单聊工具条：修改员工运行设置（模型 / 权限 / 工作空间）。 */
   const [empSetting, setEmpSetting] = useState<EmpSettingTarget | null>(null)
   /** S23 向导：以右侧独立页呈现（page='newEmployee'）；wizardEdit 为编辑目标（null = 新建）。 */
   const [wizardEdit, setWizardEdit] = useState<EmployeeDetail | null>(null)
+  /** 团队编辑：TeamCreatePanel 的预填目标（null = 新建团队页）。 */
+  const [teamEdit, setTeamEdit] = useState<TeamDetail | null>(null)
+  /** 任务板的初始过滤目标（'team:<id>' / 'emp:<id>' / ''；「任务列表」菜单跳入时带上）。 */
+  const [boardTarget, setBoardTarget] = useState('')
   /** S37：任务对话视图（每任务一条独立会话，与单聊主线隔离）。非 null 时右侧区域渲染
    *  ChatPanel(task 模式) 覆盖任务板；关闭（返回）即回到任务板。 */
   const [taskChat, setTaskChat] = useState<{ employeeId: string; taskId: string } | null>(null)
+  /** 任务板子路由（2026-10-30 改版）：列表 / 发布 / 查看 / 产物 —— 四个**完全独立**的页
+   *  （各自拉数据、各自渲染 aside，互不嵌套；这里只做顶层切换，不持有页面状态）。 */
+  type BoardPage =
+    | { name: 'list' }
+    | { name: 'publish' }
+    | { name: 'view'; taskId: string; taskTitle: string }
+    | { name: 'artifacts'; taskId: string; taskTitle: string }
+  const [boardPage, setBoardPage] = useState<BoardPage>({ name: 'list' })
 
-  /** 重载全部数据（写操作成功后调用，roster 同步刷新；聊天窗口列表一并刷新）。 */
+  /** 重载全部数据（写操作成功后调用，roster 同步刷新；聊天窗口列表与任务名一并刷新）。 */
   const reload = () => {
-    // Skill 清单不再由此处加载：员工向导改走 dasep-component 的 useSlashSkills，
-    // 与聊天输入框「/」弹出层同源（DB dasep_skill + 本机 .agents，含三层过滤）。
     return Promise.all([rpc.employeeList(), rpc.teamList(), rpc.roster(), rpc.conversations()])
-      .then(([emp, team, ros, conv]) => {
+      .then(async ([emp, team, ros, conv]) => {
         setEmployees(emp)
         setTeams(team)
         setRoster(ros)
         setConversations(conv)
+        // 任务名数据源：全团队任务一次拉回（团队量小；失败降级为空 → 行标题回落名字）
+        const lists = await Promise.all(
+          team.map((t) => rpc.taskList(t.id).catch(() => [] as TeamTaskWire[])),
+        )
+        setAllTasks(lists.flat())
       })
       .catch((err: unknown) => {
         setError(err instanceof Error ? err.message : String(err))
@@ -135,12 +166,32 @@ export default function Employees() {
     setTaskChat({ employeeId, taskId })
   }
 
-  /** 打开右侧独立页（会议室 / IM绑定 / 任务板）：与单聊 / 群聊 / 审计互斥。 */
+  /** 打开任务板（可带初始过滤目标；员工/团队菜单「任务列表」都走这里）。 */
+  const openBoard = (target = '') => {
+    setChatFor(null)
+    setSelectedTeamId(null)
+    setAuditOpen(false)
+    setTaskChat(null)
+    setBoardPage({ name: 'list' })
+    setBoardTarget(target)
+    setPage('board')
+  }
+
+  /** 打开右侧独立页（会议室 / IM绑定）：与单聊 / 群聊 / 审计互斥。 */
   const openPage = (next: SidePage) => {
     setChatFor(null)
     setSelectedTeamId(null)
     setAuditOpen(false)
     setPage(next)
+  }
+
+  /** 打开团队编辑页（预填；团队「…→编辑」与聊天页「编辑」按钮共用）。 */
+  const openTeamEdit = (team: TeamDetail) => {
+    setChatFor(null)
+    setSelectedTeamId(null)
+    setAuditOpen(false)
+    setTeamEdit(team)
+    setPage('newTeam')
   }
 
   /** 员工启停切换（S9：disabled 员工不再被注入/派单，chatOpen 拒绝）。 */
@@ -168,6 +219,20 @@ export default function Employees() {
     }
   }
 
+  /** 删除团队：dasep_team_member / dasep_chat_message / dasep_task / dasep_meeting 对 team_id
+   *  全部 ON DELETE CASCADE —— 一次 teamRemove 即连带清掉成员、聊天历史、任务与会议数据。
+   *  入口为团队「…」弹层 → ConfirmDialog 二次确认。 */
+  const removeTeam = async (team: TeamDetail) => {
+    setConfirmDeleteTeam(null)
+    try {
+      await rpc.teamRemove(team.id)
+      if (selectedTeamId === team.id) setSelectedTeamId(null)
+      await reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   /** 打开向导（右侧独立页）：新建（null）或编辑（预填 EmployeeDetail；设置入口复用）。 */
   const openNewEmployee = (emp: EmployeeDetail | null) => {
     setChatFor(null)
@@ -177,33 +242,76 @@ export default function Employees() {
     setWizardEdit(emp)
   }
 
-  /** 弹层动作分发：重命名 / 发消息 / 禁用·启用 / 删除（确认框）/ 设置（编辑向导）。 */
+  /** 弹层动作分发（员工）：置顶 / 任务列表 / 重命名 / 发消息 / 禁用·启用 / 删除（确认框）/ 设置。 */
   const onEmpMenuAction = (emp: EmployeeDetail, action: EmployeeMenuAction) => {
     if (action === 'rename') setRenameFor(emp)
     else if (action === 'msg') setMsgDialogFor(emp.id)
     else if (action === 'toggle') void toggleEmployeeStatus(emp)
     else if (action === 'delete') setConfirmDelete(emp)
     else if (action === 'settings') openNewEmployee(emp)
+    else if (action === 'tasks') openBoard(`emp:${emp.id}`)
+    else if (action === 'pin') pinCtl.toggleEmp(emp.id)
   }
 
-  // 员工 → 团队映射（展示徽章 / 向导「所属团队」用）
+  /** 弹层动作分发（团队）：置顶 / 重命名 / 编辑 / 任务列表 / 删除（确认框）。 */
+  const onTeamMenuAction = (team: TeamDetail, action: TeamMenuAction) => {
+    if (action === 'rename') setRenameTeamFor(team)
+    else if (action === 'edit') openTeamEdit(team)
+    else if (action === 'tasks') openBoard(`team:${team.id}`)
+    else if (action === 'pin') pinCtl.toggleTeam(team.id)
+    else if (action === 'delete') setConfirmDeleteTeam(team)
+  }
+
+  // 员工 → 团队映射（「…」弹层首行展示团队名用）
   const employeeTeamMap = useMemo(
     () => buildEmployeeTeamMap(teams ?? []),
     [teams],
   )
 
-  /** 员工 tab 列表：任一团队 Lead 的员工置顶，其余按创建时间倒序。 */
-  const sortedEmployees = useMemo(() => {
-    const leadIds = new Set(
-      (roster?.teams ?? [])
-        .map((t) => t.lead)
-        .filter((lead): lead is NonNullable<typeof lead> => lead !== null)
-        .map((lead) => lead.id),
-    )
-    return [...(employees ?? [])]
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .sort((a, b) => Number(leadIds.has(a.id)) - Number(leadIds.has(b.id)))
-  }, [employees, roster])
+  /** 会话 id → 最近对话时间（员工 tab 行副标题 + 任务 tab 会话行时间）。 */
+  const lastActiveMap = useMemo(
+    () => new Map((conversations ?? []).map((c) => [c.id, c.lastActiveAt] as const)),
+    [conversations],
+  )
+
+  /**
+   * 会话 id → 最近任务名（任务 tab 会话行主标题）：员工会话取其名下（ownerId）最近一条任务，
+   * 团队会话取该团队最近一条任务；没有任务的回落原名字（员工名 / 团队名）。
+   */
+  const taskTitleMap = useMemo(() => {
+    const byOwner = new Map<string, TeamTaskWire>()
+    const byTeam = new Map<string, TeamTaskWire>()
+    for (const t of allTasks) {
+      if (t.ownerId !== null) {
+        const cur = byOwner.get(t.ownerId)
+        if (cur === undefined || t.updatedAt > cur.updatedAt) byOwner.set(t.ownerId, t)
+      }
+      const curT = byTeam.get(t.teamId)
+      if (curT === undefined || t.updatedAt > curT.updatedAt) byTeam.set(t.teamId, t)
+    }
+    const map = new Map<string, string>()
+    for (const c of conversations ?? []) {
+      const hit = c.kind === 'chat' ? byOwner.get(c.id) : byTeam.get(c.id)
+      if (hit !== undefined) map.set(c.id, hit.title)
+    }
+    return map
+  }, [allTasks, conversations])
+
+  /**
+   * 员工 tab 混排行：员工 + 团队合并，置顶在最前、其余按最近对话时间倒序。
+   * （原来的「Lead 置顶」规则被置顶功能取代——想常驻就把谁置顶。）
+   */
+  const empTabRows = useMemo<EmpTabRow[]>(() => {
+    const rows: EmpTabRow[] = [
+      ...(employees ?? []).map((emp) => ({ kind: 'employee' as const, emp })),
+      ...(teams ?? []).map((team) => ({ kind: 'team' as const, team })),
+    ]
+    const at = (r: EmpTabRow) => lastActiveMap.get(r.kind === 'employee' ? r.emp.id : r.team.id) ?? 0
+    const pinned = (r: EmpTabRow) =>
+      r.kind === 'employee' ? pinCtl.isPinnedEmp(r.emp.id) : pinCtl.isPinnedTeam(r.team.id)
+    return rows.sort((a, b) => Number(pinned(b)) - Number(pinned(a)) || at(b) - at(a))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [employees, teams, lastActiveMap, pinCtl.pins])
 
   if (error !== null) {
     return <div className={styles.error}>加载失败：{error}</div>
@@ -214,32 +322,38 @@ export default function Employees() {
   }
 
   const selectedTeam = roster.teams.find((t) => t.id === selectedTeamId) ?? null
+  const selectedTeamDetail = teams.find((t) => t.id === selectedTeamId) ?? null
   const chatEmp = chatFor !== null ? (employees.find((e) => e.id === chatFor) ?? null) : null
   /** 左栏快捷入口高亮项：右侧独立页优先，其次审计报告；单聊/群聊/空态都不高亮。 */
   const activeEntry: SideEntry | null = page ?? (auditOpen ? 'audit' : null)
 
   return (
     <div className={styles.wrap}>
-      {/* 左栏：任务 / 员工 双 tab（懒加载；含员工行「…」弹层） */}
+      {/* 左栏：任务 / 员工 双 tab（懒加载；员工 tab = 员工+团队混排 + 行「…」弹层） */}
       <Suspense fallback={panelFallback()}>
         <Sidebar
           sideTab={sideTab}
           onSwitchTab={setSideTab}
           conversations={conversations}
           teams={teams}
-          sortedEmployees={sortedEmployees}
+          sortedEmployees={empTabRows}
           employeeTeamMap={employeeTeamMap}
           chatFor={chatFor}
           selectedTeamId={selectedTeamId}
           onOpenChat={openChatPanel}
           onOpenTeam={openTeamPanel}
           onOpenAudit={() => { setChatFor(null); setSelectedTeamId(null); setPage(null); setAuditOpen(true) }}
-          onOpenNewTeam={() => openPage('newTeam')}
+          onOpenNewTeam={() => { setTeamEdit(null); openPage('newTeam') }}
           onOpenMeeting={() => openPage('meeting')}
           onOpenIm={() => openPage('im')}
-          onOpenTaskBoard={() => openPage('board')}
+          onOpenTaskBoard={() => openBoard()}
           onOpenNewEmployee={() => openNewEmployee(null)}
           onEmpMenuAction={onEmpMenuAction}
+          onTeamMenuAction={onTeamMenuAction}
+          isPinnedEmp={pinCtl.isPinnedEmp}
+          isPinnedTeam={pinCtl.isPinnedTeam}
+          lastActiveMap={lastActiveMap}
+          taskTitleMap={taskTitleMap}
           activeEntry={activeEntry}
         />
       </Suspense>
@@ -247,16 +361,25 @@ export default function Employees() {
       {/* 单聊窗口（懒加载；key=员工 id，切换即重挂载重开会话） */}
       {chatFor !== null && (
         <Suspense fallback={panelFallback()}>
-          <ChatPanel key={chatFor} employeeId={chatFor} employee={chatEmp} rpc={rpc} />
+          <ChatPanel
+            key={chatFor}
+            employeeId={chatFor}
+            employee={chatEmp}
+            rpc={rpc}
+            onRenameEmployee={chatEmp !== null ? () => setRenameFor(chatEmp) : undefined}
+          />
         </Suspense>
       )}
 
-      {/* 群聊窗口（懒加载；仅团队聊天 TeamChat） */}
+      {/* 群聊窗口（懒加载：团队聊天 + 头部编辑笔 / 编辑 / 任务列表） */}
       {selectedTeam !== null && (
         <Suspense fallback={panelFallback()}>
           <TeamPanel
             team={selectedTeam}
             rpc={rpc}
+            onRenameTeam={selectedTeamDetail !== null ? () => setRenameTeamFor(selectedTeamDetail) : undefined}
+            onEditTeam={selectedTeamDetail !== null ? () => openTeamEdit(selectedTeamDetail) : undefined}
+            onOpenTeamTasks={selectedTeamDetail !== null ? () => openBoard(`team:${selectedTeamDetail.id}`) : undefined}
           />
         </Suspense>
       )}
@@ -268,13 +391,14 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* 创建团队（懒加载；右侧独立页——与弹窗版共用 TeamCreateForm，不再弹窗） */}
+      {/* 创建/编辑团队（懒加载；右侧独立页——与弹窗版共用 TeamCreateForm，编辑预填） */}
       {page === 'newTeam' && (
         <Suspense fallback={panelFallback()}>
           <TeamCreatePanel
             employees={employees}
             rpc={rpc}
-            onCreated={() => { setPage(null); void reload() }}
+            editTeam={teamEdit}
+            onCreated={() => { setPage(null); setTeamEdit(null); void reload() }}
           />
         </Suspense>
       )}
@@ -297,11 +421,12 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* 任务板（懒加载；右侧独立页——顶部选团队后管任务） */}
+      {/* 任务板（懒加载；右侧独立页。列表/发布/查看/产物四个页完全独立、在此顶层切换；
+          任务对话视图覆盖在之上，返回即回到切换前的那一页。可带初始过滤目标跳入）。 */}
       {page === 'board' && (
         taskChat !== null ? (
           <Suspense fallback={panelFallback()}>
-            {/* S37：任务对话视图覆盖在任务板之上；返回即 setTaskChat(null) → 任务板重现。 */}
+            {/* S37：任务对话视图覆盖在任务板之上；返回即 setTaskChat(null) → 原页面重现。 */}
             <ChatPanel
               key={`task-${taskChat.employeeId}-${taskChat.taskId}`}
               employeeId={taskChat.employeeId}
@@ -313,12 +438,41 @@ export default function Employees() {
           </Suspense>
         ) : (
           <Suspense fallback={panelFallback()}>
-            <TaskBoardPanel
-              teams={teams}
-              employees={employees}
-              rpc={rpc}
-              onOpenTaskChat={openTaskChat}
-            />
+            {boardPage.name === 'list' && (
+              <TaskBoardPanel
+                rpc={rpc}
+                initialTarget={boardTarget}
+                onOpenTaskChat={openTaskChat}
+                onOpenPublish={() => setBoardPage({ name: 'publish' })}
+                onOpenView={(taskId, taskTitle) => setBoardPage({ name: 'view', taskId, taskTitle })}
+                onOpenArtifacts={(taskId, taskTitle) => setBoardPage({ name: 'artifacts', taskId, taskTitle })}
+              />
+            )}
+            {boardPage.name === 'publish' && (
+              <TaskPublishPage
+                rpc={rpc}
+                onBack={() => setBoardPage({ name: 'list' })}
+                onPublished={() => setBoardPage({ name: 'list' })}
+              />
+            )}
+            {boardPage.name === 'view' && (
+              <TaskDetailPage
+                taskId={boardPage.taskId}
+                taskTitle={boardPage.taskTitle}
+                rpc={rpc}
+                onBack={() => setBoardPage({ name: 'list' })}
+                onOpenTaskChat={openTaskChat}
+                onOpenArtifacts={(taskId, taskTitle) => setBoardPage({ name: 'artifacts', taskId, taskTitle })}
+              />
+            )}
+            {boardPage.name === 'artifacts' && (
+              <TaskArtifactsPage
+                taskId={boardPage.taskId}
+                taskTitle={boardPage.taskTitle}
+                rpc={rpc}
+                onBack={() => setBoardPage({ name: 'list' })}
+              />
+            )}
           </Suspense>
         )
       )}
@@ -382,14 +536,15 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* 重命名对话框（懒加载） */}
-      {renameFor !== null && (
+      {/* 重命名对话框（懒加载；员工 / 团队共用同一弹窗形态） */}
+      {(renameFor !== null || renameTeamFor !== null) && (
         <Suspense fallback={null}>
           <RenameDialog
             emp={renameFor}
+            team={renameTeamFor}
             rpc={rpc}
-            onClose={() => setRenameFor(null)}
-            onSaved={() => { setRenameFor(null); void reload() }}
+            onClose={() => { setRenameFor(null); setRenameTeamFor(null) }}
+            onSaved={() => { setRenameFor(null); setRenameTeamFor(null); void reload() }}
           />
         </Suspense>
       )}
@@ -409,6 +564,24 @@ export default function Employees() {
           danger
           onConfirm={() => void removeEmployee(confirmDelete)}
           onCancel={() => setConfirmDelete(null)}
+        />
+      )}
+
+      {/* 删除团队二次确认：成员 / 聊天历史 / 任务 / 会议全部随 FK 级联清理，不可恢复 */}
+      {confirmDeleteTeam !== null && (
+        <ConfirmDialog
+          title="删除团队"
+          description={
+            <>
+              确定要删除团队「
+              <strong>{confirmDeleteTeam.name}</strong>
+              」吗？团队的全部成员、聊天历史、任务与会议数据将一并删除，删除后不可恢复。
+            </>
+          }
+          confirmText="删除"
+          danger
+          onConfirm={() => void removeTeam(confirmDeleteTeam)}
+          onCancel={() => setConfirmDeleteTeam(null)}
         />
       )}
     </div>

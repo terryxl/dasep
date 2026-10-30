@@ -27,17 +27,20 @@ function placeMenu(anchor: HTMLElement, menu: HTMLElement): { top: number; left:
   return { top, left }
 }
 
-export type EmployeeMenuAction = 'rename' | 'msg' | 'toggle' | 'delete' | 'settings'
+export type EmployeeMenuAction = 'rename' | 'msg' | 'toggle' | 'delete' | 'settings' | 'tasks' | 'pin'
 
 export default function EmployeeMenu({
   anchor,
   emp,
   teamNames,
+  pinned,
   onAction,
 }: {
   anchor: HTMLElement | null
   emp: EmployeeDetail
   teamNames: string[]
+  /** 当前是否已置顶（决定菜单文案：置顶 / 取消置顶）。 */
+  pinned: boolean
   onAction: (action: EmployeeMenuAction) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -83,6 +86,15 @@ export default function EmployeeMenu({
         {emp.role ?? '（无角色描述）'}
       </div>
       <div className={styles.empMenuDivider} />
+      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('pin')}>
+        {pinned ? '取消置顶' : '置顶'}
+      </button>
+      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('rename')}>
+        重命名
+      </button>
+      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('tasks')}>
+        任务列表（跳任务板并过滤）
+      </button>
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('msg')}>
         新窗口中分配任务
       </button>
@@ -94,9 +106,6 @@ export default function EmployeeMenu({
       </button>
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('rename')}>
         设置团队
-      </button>
-      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('rename')}>
-        修改名字
       </button>
       <button type="button" className={`${styles.empMenuBtn} ${styles.empMenuDanger}`} onClick={() => onAction('delete')}>
         删除当前员工

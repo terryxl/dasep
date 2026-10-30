@@ -63,6 +63,8 @@ interface EmployeeChatMessagesProps {
   onRetryLastMessage?: () => void
   /** 执行者（数字员工）展示名。 */
   executorName: string
+  /** 执行者描述（角色一句话定位；名字下方的副标题，可空）。 */
+  executorDesc?: string | null
   /** 执行者头像（已带 chatAvatar 样式的 ReactNode）；缺省时用默认头像兜底。 */
   executorAvatar?: ReactNode
   /** 点击头像/名字 →「@ 员工」追加到输入框。 */
@@ -116,6 +118,7 @@ function timeLabel(at: Date): string {
 const MessageRow = memo(function MessageRow({
   msg,
   executorName,
+  executorDesc,
   executorAvatar,
   onMention,
   onQuote,
@@ -123,6 +126,7 @@ const MessageRow = memo(function MessageRow({
 }: {
   msg: ChatMsg
   executorName: string
+  executorDesc?: string | null
   executorAvatar: ReactNode
   onMention: (name: string) => void
   onQuote?: (q: QuoteRef) => void
@@ -219,6 +223,10 @@ const MessageRow = memo(function MessageRow({
             </button>
           </div>
         </div>
+        {/* 描述副标题：名字下方一行（员工角色一句话定位；空则不渲染） */}
+        {executorDesc != null && executorDesc !== '' && (
+          <span className={styles.aiDesc} title={executorDesc}>{executorDesc}</span>
+        )}
         {/* 思考执行瞬态：仅在流式/working 时显示，结束即隐藏 */}
         {showThinking && (
           <div className={styles.thinking}>
@@ -247,6 +255,7 @@ const MessageRow = memo(function MessageRow({
   return (
     prev.msg === next.msg &&
     prev.executorName === next.executorName &&
+    prev.executorDesc === next.executorDesc &&
     prev.executorAvatar === next.executorAvatar &&
     prev.showThinking === next.showThinking &&
     prev.onMention === next.onMention &&
@@ -267,6 +276,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
     onRetryOpen,
     onRetryLastMessage,
     executorName,
+    executorDesc,
     executorAvatar,
     onMention,
     onQuote,
@@ -275,6 +285,8 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const nearBottomRef = useRef(true)
+  /** 「回到底部」浮动钮显隐（滚离底部 > 24px 出现，与壳 ChatHistory 同口径）。 */
+  const [showDown, setShowDown] = useState(false)
 
   /** 头像节点一次性解析（缺省 → 默认头像）：身份稳定，memo 行才不会被无谓重渲染。 */
   const avatarNode = useMemo(() => resolveAvatar(executorAvatar), [executorAvatar])
@@ -295,10 +307,21 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
     el.scrollTop = el.scrollHeight
   }, [messages])
 
-  const onScroll = () => {
+  /** 滚动：更新贴底标记 + 「回到底部」显隐（照抄壳 ChatHistory：dist > 24 出现）。 */
+  const handleScroll = () => {
     const el = scrollRef.current
     if (!el) return
-    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight
+    nearBottomRef.current = dist < 60
+    setShowDown(dist > 24)
+  }
+
+  /** 点「回到底部」= 平滑滚回底部，并恢复贴底跟随。 */
+  const toBottom = () => {
+    const el = scrollRef.current
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    nearBottomRef.current = true
+    setShowDown(false)
   }
 
   // 打开会话：定位到底部。
@@ -342,7 +365,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
 
   return (
     <div className={styles.wrap}>
-      <div className={styles.scroll} ref={scrollRef} onScroll={onScroll}>
+      <div className={styles.scroll} ref={scrollRef} onScroll={handleScroll}>
         {hasMore && (
           <button type="button" className={styles.loadMore} disabled={loadingMore} onClick={onLoadMore}>
             {loadingMore ? '加载中…' : '加载更早'}
@@ -356,6 +379,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
             key={m.id}
             msg={m}
             executorName={executorName}
+            executorDesc={executorDesc}
             executorAvatar={avatarNode}
             onMention={onMention}
             onQuote={onQuote}
@@ -370,6 +394,9 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
               <div className={styles.aiHead}>
                 <span className={styles.aiName}>{executorName}</span>
               </div>
+              {executorDesc != null && executorDesc !== '' && (
+                <span className={styles.aiDesc} title={executorDesc}>{executorDesc}</span>
+              )}
               <div className={styles.thinking}>
                 <span className={styles.thinkingDot} />
                 思考执行中…
@@ -392,6 +419,12 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
           </div>
         )}
       </div>
+      {/* 回到底部：滚离底部时出现（浮动圆钮，与壳 ChatHistory .downBtn 同款观感） */}
+      {showDown && messages.length > 0 && (
+        <button type="button" className={styles.downBtn} title="回到底部" onClick={toBottom}>
+          {ICONS['down']}
+        </button>
+      )}
     </div>
   )
 }
