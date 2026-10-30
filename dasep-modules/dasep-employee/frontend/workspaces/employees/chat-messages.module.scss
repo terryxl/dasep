@@ -191,6 +191,20 @@
   user-select: none;
 }
 
+/* 名字后「（昵称）」：比名字小一档、弱色，与名字同一基线（头行是 baseline 对齐）；
+   无昵称时该节点不渲染（括号也不出现）。 */
+.aiNick {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+  color: var(--text-3);
+  user-select: none;
+}
+
 /* 时间：紧跟名字右侧 —— 比名字小一档，但**与名字同一基线**（不居中） */
 .aiTime {
   flex: 0 0 auto;

@@ -56,31 +56,34 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onEditTeam, onOpenT
   }, [rpc])
 
   const mentionMembers = useMemo(() => {
-    const out: Array<{ id: string; name: string; role: string | null; nickname: string | null }> = []
+    const out: Array<{ id: string; name: string; role: string | null; nickname: string | null; avatar: string | null }> = []
     const seen = new Set<string>()
     // 员工全局岗位（employee.role）= 左侧消息描述副标题的唯一来源（见下方注释）。
     // 员工全局昵称（employee.nickname）= 左侧消息名字后「（昵称）」的唯一来源。
+    // 员工全局头像（employee.avatar）= 左侧消息头像的唯一来源（改名/换头像后历史消息也显示当前形态）。
     // ⚠️ 2026-10-30 修复：原先团队成员用 RosterMember.role（= 团队内角色 teamRole，多为空；
     //    Lead 更被硬编码为 null），导致 Lead / 未设团队角色的 member 在群聊里丢了副标题；
     //    而非团队成员走 allEmployees 分支反而能拿到全局 role，于是出现「只有某些人显示」的错位。
-    //    现在一律以员工全局岗位 / 全局昵称为准，团队内角色不再覆盖它。
+    //    现在一律以员工全局岗位 / 全局昵称 / 全局头像为准，团队内角色不再覆盖它。
     const globalRole = new Map<string, string | null>()
     const globalNick = new Map<string, string | null>()
+    const globalAvatar = new Map<string, string | null>()
     for (const e of allEmployees) {
       globalRole.set(e.id, e.role ?? null)
       globalNick.set(e.id, e.nickname ?? null)
+      globalAvatar.set(e.id, e.avatar ?? null)
     }
     const all = team.lead !== null ? [team.lead, ...team.members] : team.members
     for (const m of all) {
       if (m.kind !== 'employee' || seen.has(m.id)) continue
       seen.add(m.id)
-      out.push({ id: m.id, name: m.name, role: globalRole.get(m.id) ?? null, nickname: globalNick.get(m.id) ?? null })
+      out.push({ id: m.id, name: m.name, role: globalRole.get(m.id) ?? null, nickname: globalNick.get(m.id) ?? null, avatar: globalAvatar.get(m.id) ?? null })
     }
     // 全库在职员工补齐（团队外的也能 @；团队内已在上面、不重复）
     for (const e of allEmployees) {
       if (e.status !== 'active' || seen.has(e.id)) continue
       seen.add(e.id)
-      out.push({ id: e.id, name: e.name, role: e.role ?? null, nickname: e.nickname ?? null })
+      out.push({ id: e.id, name: e.name, role: e.role ?? null, nickname: e.nickname ?? null, avatar: e.avatar ?? null })
     }
     return out
   }, [team, allEmployees])

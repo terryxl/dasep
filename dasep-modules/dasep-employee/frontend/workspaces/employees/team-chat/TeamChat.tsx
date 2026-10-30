@@ -30,7 +30,7 @@ import { ComposerAttachments, ICONS, useChatAttachments } from '@dasep-ai/compon
 import { encodeQuotes, splitQuotes, type QuoteRef } from '@dasep-ai/common'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender } from './useTeamChat'
 import { ChatComposer, type ComposerQuoteItem } from '../ChatComposer'
-import { employeeAvatar } from '../market/employeeAvatars'
+import { avatarById, employeeAvatar } from '../market/employeeAvatars'
 import styles from './team-chat.module.scss'
 import shared from '../employees.module.scss'
 import msg from '../chat-messages.module.scss'
@@ -56,7 +56,7 @@ export interface TeamChatProps {
      * 团队里的数字员工（`@` 提及候选 + 左侧消息描述副标题的数据源）：
      * 输入框里敲 `@` 时弹层列出这些名字，选中即把 `@名字 ` 写进正文。
      */
-    members?: ReadonlyArray<{ id: string; name: string; role?: string | null; nickname?: string | null }>
+    members?: ReadonlyArray<{ id: string; name: string; role?: string | null; nickname?: string | null; avatar?: string | null }>
 }
 
 function timeLabel(at: number): string {
@@ -65,9 +65,9 @@ function timeLabel(at: number): string {
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-/** 发送者头像节点：复用 .chatAvatar（36px，与员工聊天窗口同尺寸）；名字命中的模板给分色底。 */
-function SenderAvatar({ name }: { name: string }): ReactNode {
-    const av = employeeAvatar(name)
+/** 发送者头像节点：优先员工设置的头像（avatarById 实时解析，换头像后历史消息也显示新头像）；无则按名字哈希兜底。 */
+function SenderAvatar({ avatarId, name }: { avatarId: string | null; name: string }): ReactNode {
+    const av = avatarId !== null ? (avatarById(avatarId) ?? employeeAvatar(name)) : employeeAvatar(name)
     return (
         <span
             className={av.bg ? `${shared.chatAvatar} ${shared.empAvatarSolid}` : shared.chatAvatar}
@@ -96,6 +96,29 @@ export function TeamChat(props: TeamChatProps) {
         const map = new Map<string, string>()
         for (const m of members ?? []) {
             if (m.role != null && m.role !== '') map.set(m.name, m.role)
+        }
+        return map
+    }, [members])
+
+    /** id → 当前名字：员工消息显示名实时解析（员工改名后历史消息也显示新名字；找不到回落快照名）。 */
+    const nameById = useMemo(() => {
+        const map = new Map<string, string>()
+        for (const m of members ?? []) map.set(m.id, m.name)
+        return map
+    }, [members])
+
+    /** id → 当前头像 id：员工消息头像实时解析（换头像后历史消息也显示新头像；无设置回落名字哈希）。 */
+    const avatarIdOf = useMemo(() => {
+        const map = new Map<string, string | null>()
+        for (const m of members ?? []) map.set(m.id, m.avatar ?? null)
+        return map
+    }, [members])
+
+    /** 名字 → 昵称：左侧数字员工消息名字后「（昵称）」的数据源；无昵称则不渲染括号。 */
+    const nicknameByName = useMemo(() => {
+        const map = new Map<string, string>()
+        for (const m of members ?? []) {
+            if (m.nickname != null && m.nickname !== '') map.set(m.name, m.nickname)
         }
         return map
     }, [members])
@@ -224,8 +247,12 @@ export function TeamChat(props: TeamChatProps) {
                     /* 他人：左侧头像 + 名字头行（与单聊 AI 消息同一套类，逐像素同源）。
                        数字员工 = @ 悬浮 + 复制/引用按钮 + 描述副标题；真人 = 同布局但无 @/按钮/描述。 */
                     const isEmp = m.senderKind === 'employee'
-                    const name = m.senderName !== '' ? m.senderName : '成员'
+                    const storedName = m.senderName !== '' ? m.senderName : '成员'
+                    // 员工消息显示名实时解析：员工改名后历史消息也显示当前名字（快照名仅回落）。
+                    const name = isEmp ? (nameById.get(m.senderId) ?? storedName) : storedName
                     const desc = isEmp ? (descByName.get(name) ?? null) : null
+                    const nick = isEmp ? (nicknameByName.get(name) ?? null) : null
+                    const avId = isEmp ? (avatarIdOf.get(m.senderId) ?? null) : null
                     const parsed = splitQuotes(m.content)
                     const copy = () => {
                         navigator.clipboard?.writeText(parsed.body !== '' ? parsed.body : m.content).then(
@@ -245,10 +272,10 @@ export function TeamChat(props: TeamChatProps) {
                                     onClick={() => mention(name)}
                                     onKeyDown={(e) => e.key === 'Enter' && mention(name)}
                                 >
-                                    <SenderAvatar name={name} />
+                                    <SenderAvatar avatarId={avId} name={name} />
                                 </span>
                             ) : (
-                                <span className={msg.aiAvatar}><SenderAvatar name={name} /></span>
+                                <span className={msg.aiAvatar}><SenderAvatar avatarId={avId} name={name} /></span>
                             )}
                             <div className={msg.aiMain}>
                                 <div className={msg.aiHead}>
@@ -263,6 +290,8 @@ export function TeamChat(props: TeamChatProps) {
                                     ) : (
                                         <span className={styles.tmPlainName}>{name}</span>
                                     )}
+                                    {/* 名字后「（昵称）」：员工设置了昵称才渲染，无昵称连括号都不显示 */}
+                                    {nick !== null && <span className={msg.aiNick}>（{nick}）</span>}
                                     <span className={msg.aiTime}>{timeLabel(m.createdAt)}</span>
                                     {isEmp && (
                                         <div className={msg.aiActions}>
@@ -312,12 +341,16 @@ export function TeamChat(props: TeamChatProps) {
                 {/* 贴底锚点（useTeamChat 在消息数变化时 scrollIntoView） */}
                 <div ref={chat.bottomRef} />
             </div>
-            {showDown && chat.messages.length > 0 && (
-                <button type="button" className={styles.downBtn} title="回到底部" onClick={toBottom}>
-                    {ICONS['down']}
-                </button>
-            )}
             {chat.error !== null && <div className={shared.msgError}>{chat.error}</div>}
+            {/* 输入盒锚点：回到底部按钮相对输入盒定位（bottom: calc(100% + 12px)），
+                附件横条 / 引用条把输入盒撑高时按钮自动跟着上移，不再与输入框重叠。 */}
+            <div className={styles.composerAnchor}>
+                {/* 回到底部：相对输入盒定位（撑高自动上移），不再重叠 */}
+                {showDown && chat.messages.length > 0 && (
+                    <button type="button" className={styles.downBtn} title="回到底部" onClick={toBottom}>
+                        {ICONS['down']}
+                    </button>
+                )}
             {/* 输入盒与单聊同款（共用 ChatComposer）：Enter 发送 / Shift+Enter 换行；
                 回形针 + 附件横条 + 引用条 + @ 弹层与单聊同一套组件 */}
             <ChatComposer
@@ -338,6 +371,7 @@ export function TeamChat(props: TeamChatProps) {
                 // 输入 @ 弹数字员工层（本团队成员），选中即写入 `@名字 `
                 mentionItems={mentionItems}
             />
+            </div>
         </div>
     )
 }

@@ -11,6 +11,7 @@ export function setupDesktopBehaviors(): void {
   blockFunctionKeys();
   routeExternalLinks();
   exposeOpenExternal();
+  exposePathBridges();
 }
 
 /**
@@ -23,6 +24,37 @@ export function setupDesktopBehaviors(): void {
  */
 function exposeOpenExternal(): void {
   (window as unknown as Record<string, unknown>).__dasepOpenExternal = openExternal;
+}
+
+/**
+ * 把「打开本地路径」两个桥挂到 window 上，给**模块前端**用（产物页「打开 / 打开所在目录」）。
+ *
+ * - `__dasepRevealPath(path)`：资源管理器里**定位**（文件 → 所在目录中选中；目录 → 进入），
+ *   Rust `reveal_path`（自带前台唤醒，见 src-tauri/src/desktop/reveal.rs）。
+ * - `__dasepOpenPath(path)`：系统默认程序**打开**（双击语义；只收存在的本地路径），
+ *   Rust `open_path`（见 src-tauri/src/desktop/open.rs）。
+ *
+ * 为什么挂桥：模块前端拿不到 `@tauri-apps/api`（独立构建、无该依赖），与 `__dasepOpenExternal`
+ * 同一条约定。返回 `true/false` = 成败（Rust 报错时吞掉错误原文返回 false，调用方自行提示）。
+ */
+function exposePathBridges(): void {
+  const w = window as unknown as Record<string, unknown>;
+  w.__dasepRevealPath = async (path: string): Promise<boolean> => {
+    try {
+      await invoke<string>("reveal_path", { path });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  w.__dasepOpenPath = async (path: string): Promise<boolean> => {
+    try {
+      await invoke("open_path", { path });
+      return true;
+    } catch {
+      return false;
+    }
+  };
 }
 
 /**

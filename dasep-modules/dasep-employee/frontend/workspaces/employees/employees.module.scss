@@ -3354,6 +3354,28 @@
   text-align: right;
 }
 
+/* ── 产物页：分组（会话目录 / 团队回落）+ 行内操作 ── */
+.artGroup {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.artOps {
+  flex: none;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.artCount {
+  flex: none;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
 /* ── 头部「发布任务」主按钮（品牌色胶囊） ── */
 .pubHeadBtn {
   background: var(--brand);

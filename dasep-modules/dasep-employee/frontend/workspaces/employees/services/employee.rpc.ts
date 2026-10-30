@@ -224,18 +224,25 @@ export interface TaskPlanResult {
   planCount: number
 }
 
-/** 任务产物 wire 单条（对齐 backend TaskArtifactItem；相对工作空间路径统一 `/` 分隔）。 */
+/** 任务产物 wire 单条（对齐 backend TaskArtifactItem；相对扫描根路径统一 `/` 分隔）。 */
 export interface TaskArtifactItemWire {
   path: string
   size: number
   mtime: number
 }
 
-/** taskArtifacts 结果（root=null = 团队未配置工作空间，note 给提示文案）。 */
-export interface TaskArtifactsResultWire {
-  root: string | null
-  note: string | null
+/** 产物分组（对齐 backend TaskArtifactGroup）：session = 任务会话目录（整目录即产物）；team-fallback = 团队空间 + mtime 过滤。 */
+export interface TaskArtifactGroupWire {
+  root: string
+  source: 'session' | 'team-fallback'
   items: TaskArtifactItemWire[]
+  note: string | null
+}
+
+/** taskArtifacts 结果（groups 空 + note 非空 = 没有可扫目录，note 给引导文案）。 */
+export interface TaskArtifactsResultWire {
+  groups: TaskArtifactGroupWire[]
+  note: string | null
 }
 
 /** 任务执行轴事件（对齐 backend AuditRecord；时间用 created_at）。 */

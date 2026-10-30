@@ -178,12 +178,19 @@
   user-select: none;
 }
 
+/* 输入盒锚点：回到底部按钮的定位容器（相对输入盒，撑高自动上移） */
+.composerAnchor {
+  position: relative;
+  flex: 0 0 auto;
+}
+
 /* 回到底部：透明圆圈包箭头，消息区下部居中（与 chat-messages .downBtn 同款观感）。
-   定位容器 = .chatWrap（position:relative）；bottom 抬到输入盒（含附件横条）上方。 */
+   定位容器 = .composerAnchor（输入盒外层）：bottom 用 calc(100% + 12px) 悬在输入盒上方，
+   附件横条 / 引用条把输入盒撑高时按钮自动跟着上移，不再与输入框重叠。 */
 .downBtn {
   position: absolute;
   left: 50%;
-  bottom: 96px;
+  bottom: calc(100% + 12px);
   transform: translateX(-50%);
   width: 34px;
   height: 34px;
