@@ -1,7 +1,11 @@
 /* EmployeeChatMessages 私有样式（微信式：左侧头像 + 名字头行；右侧用户气泡）。
  * 颜色一律走主题变量（--work-bg / --text / --text-2 / --text-3 / --brand / --brand-14 /
  * --brand-grad / --on-accent / --line-soft / --strip-bg / --amber / --amber-soft），
- * 跟随员工聊天窗口同一套深/浅色主题，不硬编码背景色。 */
+ * 跟随员工聊天窗口同一套深/浅色主题，不硬编码背景色。
+ *
+ * 版式口径（2026-10-30 用户明确）：**完全参考「新建任务」对话窗口**（壳 ChatHistory 的
+ * chat.module.scss）—— 消息间距 40px、正文 17px / 行高 1.65。
+ * 之前用的是 12.5px + 12px gap，明显偏小偏挤。 */
 
 /* 外层：占满剩余高度、不自身滚动；position:relative 供「回到底部」浮动钮定位 */
 .wrap {
@@ -14,6 +18,7 @@
 }
 
 /* 滚动区：消息从顶排到底，靠底部留白贴边。
+   gap 40px 与壳 .msgList 同口径（新建任务消息间距）。
    ⚠️ 不要 scrollbar-gutter / 不要可见滚动条：输入盒（.chatComposerWrap）左右内边距同为 12px，
    滚动条若占位会让气泡右边缘比输入盒左收 8~15px，两栏宽度就「看起来不一致」。
    隐藏视觉滚动条后仍可滚轮/触控板滚动，且左右 12px 与输入盒严格对齐。 */
@@ -24,8 +29,8 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 8px 12px 10px;
+  gap: 40px;
+  padding: 16px 12px 18px;
   scrollbar-width: none;
 }
 .scroll::-webkit-scrollbar {
@@ -39,7 +44,7 @@
   border: 1px solid var(--line-soft);
   background: transparent;
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 12px;
   border-radius: 12px;
   padding: 3px 12px;
   cursor: pointer;
@@ -56,7 +61,7 @@
 /* 空态 */
 .empty {
   margin: auto;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-3);
   text-align: center;
 }
@@ -66,22 +71,24 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 3px;
+  gap: 4px;
   max-width: 100%;
 }
+/* 气泡版式对齐「新建任务」的 .me .bubble：--surface 底 + 淡描边 + 右上角小圆角 */
 .userBubble {
   max-width: 82%;
   box-sizing: border-box;
-  padding: 7px 11px;
-  border-radius: 10px 2px 10px 10px;
-  background: var(--brand-grad);
-  color: var(--on-accent);
-  font-size: 12.5px;
-  line-height: 1.55;
+  padding: 8px 13px;
+  border-radius: 12px 4px 12px 12px;
+  background: var(--surface, var(--surface-2, var(--strip-bg)));
+  border: 1px solid var(--line-soft);
+  color: var(--text);
+  font-size: 17px;
+  line-height: 1.65;
   word-break: break-word;
 }
 .userMeta {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-3);
   padding-right: 2px;
 }
@@ -92,23 +99,23 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-bottom: 5px;
+  margin-bottom: 6px;
 }
 .quoteChip {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 4px 7px;
+  padding: 5px 8px;
   border-radius: 7px;
   border-left: 2px solid currentColor;
-  background: rgba(255, 255, 255, 0.14);
-  font-size: 11px;
+  background: var(--white-04, rgba(255, 255, 255, 0.06));
+  font-size: 12px;
   line-height: 1.45;
   opacity: 0.92;
 }
 .quoteChipName {
   font-weight: 600;
-  font-size: 10.5px;
+  font-size: 11.5px;
   opacity: 0.85;
 }
 .quoteChipText {
@@ -123,7 +130,7 @@
 .aiRow,
 .pendingRow {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   align-items: flex-start;
   max-width: 100%;
 }
@@ -148,7 +155,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: 5px;
 }
 
 /* 名字头行：hover 目标（hover 时前显 @ + 后显按钮行）；顺序 = 名字 → 时间 → 按钮。
@@ -171,22 +178,24 @@
   cursor: pointer;
   white-space: nowrap;
 }
-/* 名字下的描述副标题（员工角色一句话定位；2026-10-30）：比名字小两档、弱色、单行省略 */
+/* 名字下的描述副标题（员工角色一句话定位）。
+   2026-10-30：**单聊不再显示**（用户口径「每条回复名字下面的二级标题去掉」），
+   只在群聊（TeamChat 复用本类）保留，所以这里只定义样式、由使用方决定是否渲染。 */
 .aiDesc {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
-  line-height: 1.35;
+  font-size: 12px;
+  line-height: 1.4;
   color: var(--text-3);
   user-select: none;
 }
 
-/* 时间：紧跟名字右侧（2026-10-30）—— 比名字小一档，但**与名字同一基线**（不居中） */
+/* 时间：紧跟名字右侧 —— 比名字小一档，但**与名字同一基线**（不居中） */
 .aiTime {
   flex: 0 0 auto;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 18px;
   color: var(--text-3);
   white-space: nowrap;
@@ -255,7 +264,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--text-3);
   padding: 1px 0;
 }
@@ -278,12 +287,13 @@
   }
 }
 
-/* 正文（左侧，非真人）：2026-10-30 起不再用气泡包裹 —— 无边框、无背景色，正常显示文本 */
+/* 正文（左侧，非真人）：不再用气泡包裹 —— 无边框、无背景色，正常显示文本。
+   字号/行高对齐「新建任务」的 .he .bubble（17px / 1.65）。 */
 .aiBubble {
   max-width: 92%;
   color: var(--text);
-  font-size: 12.5px;
-  line-height: 1.55;
+  font-size: 17px;
+  line-height: 1.65;
   word-break: break-word;
 }
 
@@ -325,7 +335,7 @@
   margin-top: 2px;
 }
 .aiAttach {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -356,7 +366,7 @@
   margin: 2px 0;
   padding: 4px 10px;
   border-radius: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 .errBar {
@@ -379,7 +389,7 @@
   color: inherit;
   border-radius: 7px;
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: 11.5px;
   cursor: pointer;
 }
 .errBtn:hover {

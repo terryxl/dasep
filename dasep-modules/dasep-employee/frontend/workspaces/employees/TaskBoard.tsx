@@ -7,8 +7,8 @@
  *   行内列：任务名称 / 负责人（未指派回落团队调度者 Lead）/ 描述（超长省略、悬浮看全文）
  *           / 开始时间 / 结束时间 / 状态 + 按钮（对话、查看、产物、删除）。
  *
- * 列对齐实现（2026-10-30 拍板）：行用 **flex + 固定列宽**（每列定宽 / 描述列吃剩余），
- * 表头与数据行同一套类 → 各行各列严格对齐（此前每行独立 grid 各算各的列宽导致错位）；
+ * 列对齐实现（2026-10-30 拍板）：行用 **CSS Grid 固定列模板**（名称/负责人/描述/时间×2/状态/操作），
+ * 表头与数据行共用同一套类与列模板 → 各行各列严格对齐（此前每行独立算列宽导致错位）；
  * 子任务缩进放在名称列**内部**，不挤占列宽。
  *
  * 「对话 / 查看」只有**主任务**显示：子任务由 Lead 协调，不单独开会话与详情页；
@@ -335,9 +335,9 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
             <span className={styles.taskCellStatus}>状态</span>
             <span className={styles.taskCellOps}>操作</span>
           </div>
-          {loading && <div className={styles.chatHint}>加载中…</div>}
+          {loading && <div className={styles.boardState}>加载中…</div>}
           {!loading && groups.length === 0 && (
-            <div className={styles.chatHint}>
+            <div className={styles.boardState}>
               {tab === 'history' ? '暂无历史任务（已完成的任务会归档到这里）。' : '暂无任务——点右上角「发布任务」创建，或由调度者 Lead 规划拆解。'}
             </div>
           )}
@@ -355,6 +355,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
           pageCount={pageCount}
           size={size}
           sizeOptions={[10, 20, 50]}
+          total={groups.length}
           disabled={loading}
           onPageChange={setPage}
           onSizeChange={(n) => {

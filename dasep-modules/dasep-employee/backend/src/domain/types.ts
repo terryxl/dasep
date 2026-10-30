@@ -23,6 +23,8 @@ export type EmployeeKind = 'worker' | 'lead'
 export interface Employee {
     id: string
     name: string
+    /** 昵称（2026-10-30）：与 name 同行展示；聊天里可直接喊（不必 @）。不参与唯一性。 */
+    nickname: string | null
     role: string | null
     persona: string | null
     model: string
@@ -56,6 +58,8 @@ export interface EmployeeDetail extends Employee {
 export interface EmployeeInput {
     id?: string
     name: string
+    /** 昵称（可空；显式 null = 清空）。 */
+    nickname?: string | null
     role?: string | null
     persona?: string | null
     model?: string

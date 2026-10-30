@@ -6,7 +6,7 @@
  *
  * 页面结构：
  *   头部行：📌 任务板（左）· 两个 tab **居中嵌在标题行**（进行中 / 历史）· 右上角「发布任务」
- *   搜索行：标题搜索输入框（窄）+ 团队/数字员工下拉（纯控件，不带文本标签）
+ *   搜索行：标题搜索输入框 + 团队/数字员工下拉（两个控件等宽，纯控件不带文本标签）
  *   列表：  两级（主任务默认折叠，▸ 展开子任务）+ 分页（默认 10 条/页）—— TaskBoard 渲染
  *
  * 跳转全部走页面导航回调（无弹窗）：发布 → onOpenPublish；查看 → onOpenView；
@@ -128,7 +128,7 @@ export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onO
         </div>
       </div>
 
-      {/* 搜索行（纯控件）：标题搜索（窄）+ 团队/数字员工 */}
+      {/* 搜索行（纯控件）：标题搜索 + 团队/数字员工（等宽） */}
       <div className={styles.boardToolbar}>
         <input
           className={styles.boardSearchInput}

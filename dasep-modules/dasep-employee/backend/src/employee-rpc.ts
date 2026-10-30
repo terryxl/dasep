@@ -972,6 +972,12 @@ export function employeeChannelMethods(
       const input: EmployeeInput = {
         id,
         name: requireString(args.name, 'name'),
+        // 昵称（2026-10-30）：null = 清空；字符串 ≤32 字；未传 = 保留旧值。
+        nickname: args.nickname === null
+            ? null
+            : typeof args.nickname === 'string' && args.nickname.trim() !== '' && args.nickname.trim().length <= 32
+                ? args.nickname.trim()
+                : args.nickname === '' ? null : undefined,
         role: args.role === null || args.role === undefined ? undefined : requireString(args.role, 'role'),
         persona: args.persona === null || args.persona === undefined ? undefined : requireString(args.persona, 'persona'),
         model: typeof args.model === 'string' ? args.model : undefined,

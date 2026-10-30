@@ -24,6 +24,7 @@ import { randomUUID } from 'node:crypto'
 interface RawEmployeeRow {
     id: string
     name: string
+    nickname: string | null
     role: string | null
     persona: string | null
     model: string
@@ -62,6 +63,7 @@ function toEmployee(r: RawEmployeeRow): Employee {
     return {
         id: r.id,
         name: r.name,
+        nickname: r.nickname ?? null,
         role: r.role,
         persona: r.persona,
         model: r.model,
@@ -246,6 +248,8 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
             // 合并更新语义（仿 meta-store upsert）：patch 显式给才覆盖，未传保留旧值/默认。
             const prev = (await db.query<RawEmployeeRow>(`${EMPLOYEE_SELECT} WHERE id = ?`, [id]))[0]
             const role = input.role !== undefined ? input.role : (prev?.role ?? null)
+            // 昵称：显式传（含 null=清空）覆盖；未传保留旧值；新员工默认 null。
+            const nickname = input.nickname !== undefined ? (input.nickname ?? null) : (prev?.nickname ?? null)
             const persona = input.persona !== undefined ? input.persona : (prev?.persona ?? null)
             // model：显式传（含 ''=未设置）覆盖；未传保留旧值；新员工默认 ''=未设置（装配用「模型与智能」默认模型）
             const model = input.model !== undefined ? input.model : (prev?.model ?? '')
@@ -281,10 +285,10 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
             await db.transaction(async () => {
                 await db.exec(
                     `INSERT INTO dasep_employee
-                       (id, name, role, persona, model, credential_scope, sandbox_mode, memory_scope, context_mode, status, market_template_id, kind, is_builtin, capability_tags, avatar)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       (id, name, nickname, role, persona, model, credential_scope, sandbox_mode, memory_scope, context_mode, status, market_template_id, kind, is_builtin, capability_tags, avatar)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(id) DO UPDATE SET
-                       name=excluded.name, role=excluded.role, persona=excluded.persona,
+                       name=excluded.name, nickname=excluded.nickname, role=excluded.role, persona=excluded.persona,
                        model=excluded.model, credential_scope=excluded.credential_scope,
                        sandbox_mode=excluded.sandbox_mode, memory_scope=excluded.memory_scope,
                        context_mode=excluded.context_mode, status=excluded.status,
@@ -292,7 +296,7 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
                        kind=excluded.kind, is_builtin=excluded.is_builtin, capability_tags=excluded.capability_tags,
                        avatar=excluded.avatar,
                        updated_at=strftime('%s','now')*1000`,
-                    [id, name, role, persona, model, credentialScope, sandboxMode, memoryScope, contextMode, status, marketTemplateId, kind, isBuiltin ? 1 : 0, JSON.stringify(capabilityTags), avatar],
+                    [id, name, nickname, role, persona, model, credentialScope, sandboxMode, memoryScope, contextMode, status, marketTemplateId, kind, isBuiltin ? 1 : 0, JSON.stringify(capabilityTags), avatar],
                 )
                 if (skillsProvided) {
                     await db.exec('DELETE FROM dasep_employee_skill WHERE employee_id = ?', [id])

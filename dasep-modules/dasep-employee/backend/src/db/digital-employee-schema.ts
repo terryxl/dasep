@@ -18,6 +18,7 @@ import type { IAppDb } from '@dasep-ai/common'
 export const DIGITAL_EMPLOYEE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_employee (
     id                TEXT    NOT NULL,                          -- UUID 主键（系统生成，不可改）
     name              TEXT    NOT NULL,                          -- 展示名/业务唯一键（永久不复用，见 dasep_roster_name）
+    nickname          TEXT,                                      -- 昵称（2026-10-30：与 name 同行展示，聊天里可直接喊；不参与唯一性）
     role              TEXT,                                      -- 角色描述
     persona           TEXT,                                      -- 人设提示词
     model             TEXT    NOT NULL DEFAULT '',               -- 员工模型 provider:modelId（对齐 DSH ModelSelection）；空=未设置→用「模型与智能」默认模型
@@ -458,6 +459,8 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         ['is_builtin', 'INTEGER NOT NULL DEFAULT 0'],
         ['capability_tags', "TEXT NOT NULL DEFAULT '[]'"],
         ['avatar', 'TEXT'],
+        // 昵称（2026-10-30）：与 name 同行展示、聊天里可直接喊；历史库幂等补列。
+        ['nickname', 'TEXT'],
     ]
     for (const [col, ddl] of missing) {
         if (!names.has(col)) {

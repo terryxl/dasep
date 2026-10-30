@@ -96,6 +96,8 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   const [wizardBusy, setWizardBusy] = useState(false)
   const [wizardError, setWizardError] = useState<string | null>(null)
   const [wName, setWName] = useState(editEmp?.name ?? '')
+  /** 昵称（2026-10-30）：与名称同一行显示；聊天里可直接喊，可不填。 */
+  const [wNickname, setWNickname] = useState(editEmp?.nickname ?? '')
   const [wRole, setWRole] = useState(editEmp?.role ?? '')
   const [wPersona, setWPersona] = useState(editEmp?.persona ?? '')
   const [wSkills, setWSkills] = useState<string[]>(editEmp?.skills ?? [])
@@ -126,6 +128,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
       const emp = await rpc.employeeUpsert({
         id: editEmp?.id,
         name: wName.trim(),
+        nickname: wNickname.trim() === '' ? null : wNickname.trim(),
         role: wRole.trim() === '' ? null : wRole.trim(),
         persona: wPersona.trim() === '' ? null : wPersona.trim(),
         model: wModel,
@@ -196,10 +199,17 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
             ))}
           </div>
         </div>
-        <label className={styles.dialogLabel}>
-          名称（必填；团队/员工共用命名空间，删除后不复用）
-          <input className={styles.dialogInput} value={wName} placeholder="如：线下推广专员" onChange={(e) => setWName(e.target.value)} />
-        </label>
+        {/* 名称 + 昵称：同一行左右两栏（2026-10-30 用户口径「他俩一行显示」） */}
+        <div className={styles.wizardRow}>
+          <label className={styles.dialogLabel}>
+            名称（必填；团队/员工共用命名空间，删除后不复用）
+            <input className={styles.dialogInput} value={wName} placeholder="如：线下推广专员" onChange={(e) => setWName(e.target.value)} />
+          </label>
+          <label className={styles.dialogLabel}>
+            昵称（可空；聊天里可直接喊，不必 @）
+            <input className={styles.dialogInput} value={wNickname} placeholder="如：小推" onChange={(e) => setWNickname(e.target.value)} />
+          </label>
+        </div>
         <label className={styles.dialogLabel}>
           角色描述（一句话定位，如岗位与职责边界）
           <input className={styles.dialogInput} value={wRole} placeholder="如：负责线下活动落地、地推物料、门店对接" onChange={(e) => setWRole(e.target.value)} />
