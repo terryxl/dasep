@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createEmployeeSessionStore, createEmployeeStore, createTaskBoardStore, createTeamStore, ensureDigitalEmployeeSchema } from '../dasep-modules/dasep-employee/backend/dist/db/index.js'
 import { createAppDbAt } from '@dasep-ai/storage'
+import { defaultEmployeeWorkspace } from '../dasep-modules/dasep-employee/backend/dist/workspace-defaults.js'
 import {
   buildRestartBootstrap,
   createEmployeeSessionService,
@@ -178,10 +179,12 @@ test('record：cwd 写入 / 省略保留 / null 显式清空；冲突时清叫�
 
 test('漂移判定：建会话后改团队空间 → drifted；重开后消除', async () => {
   const h = await harness()
+  // 2026-10-30 起 task 会话 cwd = 团队根/tasks/<taskId8>-<标题slug>/（会话隔离）。
+  const taskDir = (teamRoot: string) => join(teamRoot, 'tasks', `${h.taskId.slice(0, 8)}-整理线索清单`)
   try {
     const opened = await h.service.openTaskChat(h.employeeId, h.taskId)
-    assert.equal(opened.cwd, join(h.dir, 'team-a'))
-    assert.equal(opened.expectedCwd, join(h.dir, 'team-a'))
+    assert.equal(opened.cwd, taskDir(join(h.dir, 'team-a')))
+    assert.equal(opened.expectedCwd, taskDir(join(h.dir, 'team-a')))
     assert.equal(opened.workspaceDrifted, false)
 
     // 团队换目录（模拟真人在设置里改工作空间）
@@ -189,15 +192,15 @@ test('漂移判定：建会话后改团队空间 → drifted；重开后消除',
     await h.teams.upsert({ id: h.teamId, name: '重开团队', workspacePath: moved })
     const stale = await h.service.getTaskChat(h.employeeId, h.taskId)
     assert.equal(stale?.workspaceDrifted, true)
-    assert.equal(stale?.cwd, join(h.dir, 'team-a'))
-    assert.equal(stale?.expectedCwd, moved)
+    assert.equal(stale?.cwd, taskDir(join(h.dir, 'team-a')))
+    assert.equal(stale?.expectedCwd, taskDir(moved))
 
     const restarted = await h.service.restartSession(h.employeeId, 'task', h.taskId)
-    assert.equal(restarted.session.cwd, moved)
+    assert.equal(restarted.session.cwd, taskDir(moved))
     assert.equal(restarted.session.workspaceDrifted, false)
     // 新会话确实是用新目录建的（不只是库里字段改了）
     const last = h.dsh.created[h.dsh.created.length - 1]
-    assert.equal(last?.cwd, moved)
+    assert.equal(last?.cwd, taskDir(moved))
   } finally {
     await h.close()
   }
@@ -210,7 +213,7 @@ test('漂移判定：历史行 cwd 未知（NULL）→ 不谎报漂移', async (
     await h.sessions.record(h.employeeId, 'legacy-1', 'task', h.taskId)
     const got = await h.service.getTaskChat(h.employeeId, h.taskId)
     assert.equal(got?.cwd, null)
-    assert.equal(got?.expectedCwd, join(h.dir, 'team-a'))
+    assert.equal(got?.expectedCwd, join(h.dir, 'team-a', 'tasks', `${h.taskId.slice(0, 8)}-整理线索清单`))
     assert.equal(got?.workspaceDrifted, false)
   } finally {
     await h.close()
@@ -274,8 +277,10 @@ test('restartSession(chat)：单聊重开不补课（没有任务卡片可投）
     assert.equal(restarted.previousSessionId, before.sessionId)
     assert.equal(restarted.session.chatKind, 'chat')
     assert.equal(h.dsh.prompted.length, 0)
-    assert.equal(restarted.session.cwd, join(h.dir, 'team-a'))
+    // 2026-10-30：单聊 cwd = 员工默认个人空间（employee-<uuid>，与团队无关）。
+    assert.equal(restarted.session.cwd, defaultEmployeeWorkspace(h.employeeId))
   } finally {
+    rmSync(defaultEmployeeWorkspace(h.employeeId), { recursive: true, force: true })
     await h.close()
   }
 })

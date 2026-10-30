@@ -10,6 +10,14 @@ import { useMemo } from 'react'
 import { type EmployeeDetail, type EmployeeSession, type TeamDetail, type RosterProjection } from '@domain/index'
 import { createDshRpc, type ImBindingWire, type DshPromptContentPart } from '@dasep-ai/common'
 
+/** 默认档目标解析结果（backend employee/imResolveText；matchedBy 区分命中来源）。 */
+export interface ImResolveResult {
+  kind: 'employee' | 'team'
+  id: string
+  name: string
+  matchedBy: 'binding' | 'name'
+}
+
 /** 数字员工 RPC channel（与 backend EMPLOYEE_CHANNEL 对齐）。 */
 export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
 
@@ -96,6 +104,8 @@ export const EMPLOYEE_METHODS = {
   imBindings: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBindings`,
   imBind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBind`,
   imUnbind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imUnbind`,
+  /** 默认档（不绑定）时的目标解析：绑定优先 → 名字/昵称匹配员工 → null。 */
+  imResolveText: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imResolveText`,
 } as const
 
 /** 已安装 skill 清单 wire（对齐 backend InstalledSkillWire）。 */
@@ -427,6 +437,8 @@ export function useEmployeeRpc() {
         leadEmployeeId?: string | null
         quota?: Record<string, number>
         workspacePath?: string | null
+        /** 头像 id（前端头像目录键；null=清除回默认群头像） */
+        avatar?: string | null
         /**
          * 团队成员（employee 型）全量清单：显式传入且非空时服务端**全量替换**成员行
          * （2026-10-30 创建团队页新增「团队成员」多选；不传/空数组 = 不动已有成员）。
@@ -525,6 +537,9 @@ export function useEmployeeRpc() {
       imBind: (input: { channel: 'wechat' | 'qq'; externalKey: string; chatType: 'dm' | 'group'; targetKind: 'employee' | 'team'; targetId: string }) =>
         rpc.call<ImBindingWire>(EMPLOYEE_METHODS.imBind, { args: input }),
       imUnbind: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.imUnbind, { args: { id } }),
+      /** 默认档解析（绑定优先 → 名字/昵称匹配 → null）：前端「试一句话」与 im 入站共用。 */
+      imResolveText: (input: { channel: 'wechat' | 'qq'; externalKey?: string; text: string }) =>
+        rpc.call<ImResolveResult>(EMPLOYEE_METHODS.imResolveText, { args: input }),
     }),
     [rpc],
   )

@@ -2496,7 +2496,7 @@
 
 .taskList {
   flex: none;
-  min-width: 840px;
+  min-width: 900px;
   display: flex;
   flex-direction: column;
   border: solid 1px var(--line-soft);
@@ -2516,7 +2516,7 @@
   display: grid;
   grid-template-columns:
     minmax(140px, 1.2fr) 100px minmax(110px, 1.5fr)
-    82px 82px 58px 172px;
+    82px 82px 58px 232px;
   align-items: center;
   gap: 10px;
   padding: 9px 12px;
@@ -3104,17 +3104,6 @@
   }
 }
 
-.detailDesc {
-  white-space: pre-wrap;
-  word-break: break-word;
-  line-height: 1.65;
-  background: var(--bg);
-  border: 1px solid var(--line-soft);
-  border-radius: 8px;
-  padding: 8px 10px;
-  color: var(--text-2);
-}
-
 .detailOps {
   display: flex;
   flex-wrap: wrap;
@@ -3388,25 +3377,101 @@
       这里只补「多一列 token」「链路 lane」等增量样式。
    ═══════════════════════════════════════════════════════════════════ */
 
-/* 8 列（比任务板多一列 token消耗）：名称 / 负责人 / 描述 / 开始 / 结束 / token / 状态 / 操作
-   后定义覆盖 .taskRow 的 7 列模板（同特异性，靠顺序生效） */
-.auditRow {
-  grid-template-columns:
-    minmax(130px, 1.1fr) 90px minmax(110px, 1.4fr)
-    80px 80px 76px 56px 168px;
+/* ── 审计页：Token 消耗分解表（主任务 + 各子任务逐条） ── */
+.auditTokenList {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border: solid 1px var(--line-soft);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 1px 2px var(--black-30);
 }
 
-/* 表格最小宽度（8 列 + 3 个按钮不挤压；面板更窄时横向微滚） */
-.auditList {
-  min-width: 920px;
+.auditTokenRow {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) 62px 90px 90px 96px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: solid 1px var(--line-soft);
+  font-size: 13px;
+
+  &:last-child {
+    border-bottom: none;
+  }
 }
 
-/* token 消耗列：等宽数字 + 弱化色（悬浮 title 看明细） */
-.taskCellToken {
+.auditTokenHead {
+  background: var(--white-07);
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.auditTokenName {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.auditTokenMeta,
+.auditTokenNum {
+  text-align: right;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  cursor: default;
+}
+
+.auditTokenNum {
+  color: var(--text);
+}
+
+/* 合计行：强调 + 底色 */
+.auditTokenTotal {
+  background: var(--white-04);
+  font-weight: 600;
+
+  .auditTokenName,
+  .auditTokenNum {
+    color: var(--text);
+  }
+}
+
+/* ── 审计页：链路 lane 顶部的工具调用汇总 ── */
+.chainToolSummary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 0 2px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.chainToolSummaryLabel {
+  flex: none;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.chainToolSummaryList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.chainToolChip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--white-07);
+  border: solid 1px var(--line-soft);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* 头部右侧「合计 N tok」胶囊 */
@@ -3642,4 +3707,94 @@
   font-size: 12px;
   color: #e5484d;
   line-height: 1.6;
+}
+
+/* ── 统一下拉框：自绘箭头 + 右侧留白，避免原生箭头贴住边框 ── */
+.wrap select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 10px 6px;
+  padding-right: 28px;
+  cursor: pointer;
+}
+
+/* 默认档「试一句话」：一行输入 + 结果 */
+.imProbe {
+  margin-top: 4px;
+}
+
+.imProbeRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-top: 6px;
+}
+
+.imProbeRow .dialogInput {
+  flex: 1 1 auto;
+}
+
+.imProbeOut {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+/* 通道块：与上方「目标」下拉拉开距离（用户口径：间隔大一些） */
+.imChannel {
+  padding-top: 26px;
+}
+
+.imChannel .chipRow {
+  margin-top: 4px;
+}
+
+/* 码显示异常时的兜底链接（与市场 QQ 弹窗同一套文案） */
+.imQrLink {
+  font-size: 12px;
+  color: var(--brand);
+  text-decoration: none;
+}
+
+.imQrLink:hover {
+  text-decoration: underline;
+}
+
+/* 打开外链失败 / 已复制时的可见提示（壳里 target=_blank 无效，不能「点了没反应」） */
+.imQrLinkNote {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+/* 链接行：链接 + 「复制链接」兜底按钮（浏览器弹窗被拦时也能自救） */
+.imQrLinkRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.imQrCopy {
+  font-size: 12px;
+  color: var(--text-3);
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+.imQrCopy:hover {
+  color: var(--brand);
+  border-color: var(--brand);
+}
+
+.imQrOk {
+  color: var(--brand);
+  font-weight: 600;
 }

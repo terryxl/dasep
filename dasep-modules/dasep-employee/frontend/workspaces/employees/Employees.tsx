@@ -403,41 +403,6 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* 审计报告（懒加载）：列表 / 审计详情两个**独立页**在顶层切换；任务「对话」把该任务的
-          独立会话覆盖在审计页之上（关闭即回原页面，不切到任务板）。 */}
-      {auditPage !== null && (
-        taskChat !== null ? (
-          <Suspense fallback={panelFallback()}>
-            <ChatPanel
-              key={`audit-task-${taskChat.employeeId}-${taskChat.taskId}`}
-              employeeId={taskChat.employeeId}
-              employee={employees?.find((e) => e.id === taskChat.employeeId) ?? null}
-              rpc={rpc}
-              taskId={taskChat.taskId}
-              onClose={() => setTaskChat(null)}
-              mentionCandidates={employees ?? []}
-            />
-          </Suspense>
-        ) : auditPage.name === 'list' ? (
-          <Suspense fallback={panelFallback()}>
-            <AuditPanel
-              rpc={rpc}
-              onOpenTaskChat={(employeeId, taskId) => setTaskChat({ employeeId, taskId })}
-              onViewTask={(taskId, taskTitle) => setAuditPage({ name: 'view', taskId, taskTitle })}
-            />
-          </Suspense>
-        ) : (
-          <Suspense fallback={panelFallback()}>
-            <TaskAuditDetailPage
-              taskId={auditPage.taskId}
-              taskTitle={auditPage.taskTitle}
-              rpc={rpc}
-              onBack={() => setAuditPage({ name: 'list' })}
-            />
-          </Suspense>
-        )
-      )}
-
       {/* 创建/编辑团队（懒加载；右侧独立页——与弹窗版共用 TeamCreateForm，编辑预填） */}
       {page === 'newTeam' && (
         <Suspense fallback={panelFallback()}>
@@ -494,6 +459,7 @@ export default function Employees() {
                 onOpenPublish={() => setBoardPage({ name: 'publish' })}
                 onOpenView={(taskId, taskTitle) => setBoardPage({ name: 'view', taskId, taskTitle })}
                 onOpenArtifacts={(taskId, taskTitle) => setBoardPage({ name: 'artifacts', taskId, taskTitle })}
+                onOpenAudit={(taskId, taskTitle) => setBoardPage({ name: 'audit', taskId, taskTitle })}
               />
             )}
             {boardPage.name === 'publish' && (
@@ -515,6 +481,14 @@ export default function Employees() {
             )}
             {boardPage.name === 'artifacts' && (
               <TaskArtifactsPage
+                taskId={boardPage.taskId}
+                taskTitle={boardPage.taskTitle}
+                rpc={rpc}
+                onBack={() => setBoardPage({ name: 'list' })}
+              />
+            )}
+            {boardPage.name === 'audit' && (
+              <TaskAuditPage
                 taskId={boardPage.taskId}
                 taskTitle={boardPage.taskTitle}
                 rpc={rpc}

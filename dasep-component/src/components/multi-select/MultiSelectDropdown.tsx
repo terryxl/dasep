@@ -13,8 +13,14 @@ import styles from './multi-select.module.scss'
 
 export interface MultiSelectOption {
   value: string
-  /** 展示名；缺省 = value 本身 */
+  /** 展示名；缺省 = value 本身。下拉面板行里显示这个名字。 */
   label?: string
+  /**
+   * 已选 chip 上显示的名字；不传则回落 `label`。
+   * 用于「下拉项带角色/描述、但选中后只显示本名」的场景（如团队成员：下拉显示「名字 · 角色」，
+   * 选中后只显示名字）。
+   */
+  chipLabel?: string
   /** 行尾弱提示（如归属、说明、权限标记） */
   hint?: string
   /** 第二行说明（如中文描述）；与聊天 / 弹出层一致的「名称 + 说明」两行布局 */
@@ -29,6 +35,11 @@ export interface MultiSelectDropdownProps {
   /** 面板顶部搜索框占位文案；按 value / label / description 实时过滤（不区分大小写） */
   searchPlaceholder?: string
   disabled?: boolean
+}
+
+/** 取某 value 对应的选项（含已选但不在选项表中的历史值）。 */
+function findRow(rows: MultiSelectOption[], v: string): MultiSelectOption | undefined {
+  return rows.find((r) => r.value === v)
 }
 
 export default function MultiSelectDropdown({
@@ -87,22 +98,27 @@ export default function MultiSelectDropdown({
         {value.length === 0 ? (
           <span className={styles.placeholder}>{placeholder}</span>
         ) : (
-          value.map((v) => (
-            <span key={v} className={styles.chip}>
-              {v}
-              <button
-                type="button"
-                className={styles.chipRemove}
-                aria-label={`移除 ${v}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  toggle(v)
-                }}
-              >
-                ✕
-              </button>
-            </span>
-          ))
+          value.map((v) => {
+            const row = findRow(rows, v)
+            const shown = row?.chipLabel ?? row?.label ?? v
+            return (
+              <span key={v} className={styles.chip}>
+                {/* 已选项显示 chipLabel（回落 label），只显示本名而不带角色/描述。 */}
+                {shown}
+                <button
+                  type="button"
+                  className={styles.chipRemove}
+                  aria-label={`移除 ${shown}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    toggle(v)
+                  }}
+                >
+                  ✕
+                </button>
+              </span>
+            )
+          })
         )}
         <span className={styles.caret} aria-hidden="true">▾</span>
       </button>

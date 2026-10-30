@@ -20,7 +20,7 @@ import type { EmployeeRpc } from './shared'
 import TaskBoard from './TaskBoard'
 import styles from './employees.module.scss'
 
-export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onOpenPublish, onOpenView, onOpenArtifacts }: {
+export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onOpenPublish, onOpenView, onOpenArtifacts, onOpenAudit }: {
   rpc: EmployeeRpc
   /** 初始过滤目标（'team:<id>' / 'emp:<id>' / ''；员工/团队菜单「任务列表」跳入时带上）。 */
   initialTarget?: string
@@ -32,6 +32,8 @@ export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onO
   onOpenView: (taskId: string, taskTitle: string) => void
   /** 「产物」→ 独立产物页（主/子任务都有）。 */
   onOpenArtifacts: (taskId: string, taskTitle: string) => void
+  /** 「审计」→ 独立审计页（token 消耗 / 模型调用链 / 工具调用 / 权限审批）。 */
+  onOpenAudit: (taskId: string, taskTitle: string) => void
 }) {
   /** 当前 tab：进行中 / 历史（tab 按钮嵌在头部标题行居中）。 */
   const [tab, setTab] = useState<'active' | 'history'>('active')
@@ -172,6 +174,7 @@ export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onO
           onOpenTaskChat={onOpenTaskChat}
           onViewTask={onOpenView}
           onTaskArtifacts={onOpenArtifacts}
+          onTaskAudit={onOpenAudit}
           onChanged={() => void loadTasks()}
         />
       </div>

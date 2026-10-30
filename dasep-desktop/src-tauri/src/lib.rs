@@ -260,7 +260,9 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
             write_text_file,
             read_file_bytes,
             activate_main_window,
-            desktop::reveal::reveal_path
+            desktop::reveal::reveal_path,
+            desktop::open::open_external,
+            desktop::open::open_path
         ])
         .setup(|app| {
             desktop::setup(app)?;

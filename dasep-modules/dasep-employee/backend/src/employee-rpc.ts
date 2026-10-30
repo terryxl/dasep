@@ -23,6 +23,7 @@ import { type ISkillStore, type ImBindingWire, type ImChannelId, type ImBindingT
 import type { IImBridgeStore } from './db/index.ts'
 import type { EmployeeSessionService, EmployeeChatOpenResult, EmployeeInterruptResult, EmployeeSessionRestartResult } from './employee-session-service.js'
 import { isAbsolutePath } from './collab-contract.js'
+import { defaultTeamWorkspace, ensureDir } from './workspace-defaults.js'
 import { normalizeAttachments } from './employee-session-service.js'
 import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
 import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matcher.js'
@@ -206,14 +207,34 @@ export interface EmployeeConversation {
   status: 'active' | 'disabled' | 'group'
 }
 
-/** 任务产物 wire 单条（相对团队工作空间的路径 + 大小 + 修改时刻）。 */
+/** 任务产物 wire 单条（相对扫描根的路径 + 大小 + 修改时刻）。 */
 export interface TaskArtifactItem {
-  /** 相对工作空间根的路径（统一 `/` 分隔；工作空间外的绝对路径原样返回） */
+  /** 相对扫描根的路径（统一 `/` 分隔；扫描根外的绝对路径原样返回） */
   path: string
   /** 字节 */
   size: number
   /** 文件 mtime（epoch ms） */
   mtime: number
+}
+
+/**
+ * 产物分组（2026-10-30）：一个任务可能有多条会话/多个扫描根。
+ * - `session`：该任务 task 会话落库的 cwd（2026-10-30 起每任务独立子目录，**整目录即产物**，
+ *   不做 mtime 过滤）——首选，员工实际在哪干活就扫哪。
+ * - `team-fallback`：老会话 cwd 未落库 → 回落团队 workspace_path + 「开工后新写出」mtime 过滤。
+ */
+export interface TaskArtifactGroup {
+  root: string
+  source: 'session' | 'team-fallback'
+  items: TaskArtifactItem[]
+  /** 该根扫描失败时的原因（items 为空）；正常为 null */
+  note: string | null
+}
+
+/** `employee/taskArtifacts` 返回值：分组列表 + 整页级提示（没有可扫目录时给引导文案）。 */
+export interface TaskArtifactsResult {
+  groups: TaskArtifactGroup[]
+  note: string | null
 }
 
 /** 产物扫描时跳过的目录（依赖/版本库/隐藏目录都不是任务产物）。 */
@@ -537,6 +558,8 @@ export function employeeChannelMethods(
         quota = clean
       }
       // 工作空间（2026-10-29）：显式传才改（''/null = 清除）；须绝对路径（相对路径随进程 cwd 漂移 = 没配）。
+      // 2026-10-30 起**新建团队**未填 → 自动落默认 `~/.dasep/workspaces/team-<名slug>/`（用户口径：
+      // 没有就取默认位置）；编辑时未传仍保留旧值，显式 ''/null 仍是清除。
       let workspacePath: string | null | undefined
       if (args.workspacePath !== undefined) {
         if (args.workspacePath === null || args.workspacePath === '') workspacePath = null
@@ -546,8 +569,25 @@ export function employeeChannelMethods(
           if (ws.length > 512) throw new Error('workspacePath 过长（>512 字）')
           workspacePath = ws
         }
+      } else if (id === undefined) {
+        const dir = defaultTeamWorkspace(name)
+        if (ensureDir(dir)) workspacePath = dir
       }
-      const detail = await teamStore.upsert({ id, name, leadEmployeeId, members, quota, ...(workspacePath === undefined ? {} : { workspacePath }) })
+      // 团队头像 id（前端头像目录稳定键）：null=清除回默认群头像；字符串 ≤32 字；未传=保留旧值。
+      const avatar = args.avatar === null
+        ? null
+        : typeof args.avatar === 'string' && args.avatar.trim() !== '' && args.avatar.trim().length <= 32
+          ? args.avatar.trim()
+          : undefined
+      const detail = await teamStore.upsert({
+        id,
+        name,
+        leadEmployeeId,
+        members,
+        quota,
+        ...(workspacePath === undefined ? {} : { workspacePath }),
+        ...(avatar === undefined ? {} : { avatar }),
+      })
       // U6 管理审计。
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: detail.id, action: 'team/admin-upsert', target: detail.name, detailJson: JSON.stringify({ teamId: detail.id, members: detail.members.length, lead: detail.leadName, workspacePath: detail.workspacePath }) })
       return detail
@@ -762,22 +802,49 @@ export function employeeChannelMethods(
      * 任务产物：团队工作空间里任务开工（claimedAt，缺省 createdAt）之后新写出的文件。
      * 团队未配置工作空间 → root=null + note 提示（前端据此显示空态说明）。
      */
-    'employee/taskArtifacts': async (args): Promise<{ root: string | null; note: string | null; items: TaskArtifactItem[] }> => {
+    'employee/taskArtifacts': async (args): Promise<TaskArtifactsResult> => {
       const id = requireString(args.taskId, 'taskId')
       const task = await taskBoardStore.get(id)
       if (task === undefined) throw new Error(`任务不存在: ${id}`)
-      const team = await teamStore.get(task.teamId).catch(() => undefined)
-      const root = team?.workspacePath ?? null
-      if (root === null || root.trim() === '') {
-        return { root: null, note: '该团队未配置工作空间，任务产物（员工写出的文件）无处可查。可在团队设置里配置工作空间后重试。', items: [] }
-      }
-      const since = task.claimedAt ?? task.createdAt
+      // ① 首选：该任务 task 会话落库的 cwd（2026-10-30 起每任务独立子目录，整目录即产物）。
+      //    重开会话会换 sessionId 但目录不变（同 taskId 同 slug）→ 去重后通常只有一根。
+      const groups: TaskArtifactGroup[] = []
       try {
-        const items = await listWorkspaceFiles(root, since)
-        return { root, note: null, items }
-      } catch (err) {
-        return { root, note: `扫描工作空间失败：${err instanceof Error ? err.message : String(err)}`, items: [] }
+        const sessions = await sessionStore.listTaskSessions()
+        const cwds: string[] = []
+        for (const s of sessions) {
+          if (s.taskId !== id) continue
+          const cwd = typeof s.cwd === 'string' ? s.cwd.trim() : ''
+          if (cwd !== '' && !cwds.includes(cwd)) cwds.push(cwd)
+        }
+        for (const root of cwds) {
+          try {
+            groups.push({ root, source: 'session', items: await listWorkspaceFiles(root, 0), note: null })
+          } catch (err) {
+            groups.push({ root, source: 'session', items: [], note: `扫描失败：${err instanceof Error ? err.message : String(err)}` })
+          }
+        }
+      } catch {
+        /* 会话表读不到 → 走回落 */
       }
+      // ② 回落：老会话 cwd 未落库 → 团队 workspace_path + 「开工后新写出」mtime 过滤。
+      if (groups.length === 0) {
+        const team = await teamStore.get(task.teamId).catch(() => undefined)
+        const root = typeof team?.workspacePath === 'string' ? team.workspacePath.trim() : ''
+        if (root === '') {
+          return {
+            groups: [],
+            note: '该任务还没有会话工作目录，团队也未配置工作空间。重开一次任务会话（或等下一次派发）后会自动建出默认目录。',
+          }
+        }
+        const since = task.claimedAt ?? task.createdAt
+        try {
+          groups.push({ root, source: 'team-fallback', items: await listWorkspaceFiles(root, since), note: null })
+        } catch (err) {
+          groups.push({ root, source: 'team-fallback', items: [], note: `扫描工作空间失败：${err instanceof Error ? err.message : String(err)}` })
+        }
+      }
+      return { groups, note: null }
     },
     // ---------- 审计报告（2026-10-30）：任务 token 用量 ----------
     /**

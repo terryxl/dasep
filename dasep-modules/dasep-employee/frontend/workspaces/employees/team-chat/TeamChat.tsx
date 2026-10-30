@@ -56,7 +56,7 @@ export interface TeamChatProps {
      * 团队里的数字员工（`@` 提及候选 + 左侧消息描述副标题的数据源）：
      * 输入框里敲 `@` 时弹层列出这些名字，选中即把 `@名字 ` 写进正文。
      */
-    members?: ReadonlyArray<{ id: string; name: string; role?: string | null }>
+    members?: ReadonlyArray<{ id: string; name: string; role?: string | null; nickname?: string | null }>
 }
 
 function timeLabel(at: number): string {

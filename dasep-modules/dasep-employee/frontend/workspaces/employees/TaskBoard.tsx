@@ -88,7 +88,7 @@ export function groupTasks(tasks: readonly TeamTaskWire[]): { task: TeamTaskWire
   return roots.map((r) => ({ task: r.task, children: childrenOf.get(r.task.id) ?? [] }))
 }
 
-export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, teamIds, onOpenTaskChat, onViewTask, onTaskArtifacts, onChanged }: {
+export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, teamIds, onOpenTaskChat, onViewTask, onTaskArtifacts, onTaskAudit, onChanged }: {
   /** 当前 tab 已过滤的平面任务列表（分组/折叠/分页在本组件做）。 */
   tasks: TeamTaskWire[]
   loading: boolean
@@ -105,6 +105,8 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   onViewTask: (taskId: string, taskTitle: string) => void
   /** 「产物」：跳转独立产物页（主/子任务都有）。 */
   onTaskArtifacts: (taskId: string, taskTitle: string) => void
+  /** 「审计」：跳转独立审计页（token 消耗 / 模型调用链 / 工具调用 / 权限审批；主/子任务都有）。 */
+  onTaskAudit: (taskId: string, taskTitle: string) => void
   /** 行内写操作（删除）成功后通知列表页重载任务列表。 */
   onChanged: () => void
 }) {
@@ -266,6 +268,9 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
           )}
           <button type="button" className={styles.chatSend} title="查看任务产物（工作空间里开工后新写出的文件）" onClick={() => onTaskArtifacts(t.id, t.title)}>
             产物
+          </button>
+          <button type="button" className={styles.chatSend} title="任务审计（token 消耗 / 模型调用链 / 工具调用 / 权限审批）" onClick={() => onTaskAudit(t.id, t.title)}>
+            审计
           </button>
           <button type="button" className={styles.teamRemoveMember} disabled={busy} title="删除该任务（不可恢复）" onClick={() => void removeTask(t)}>
             删除

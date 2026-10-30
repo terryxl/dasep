@@ -4,6 +4,7 @@
 //! 后续如需新增窗口级扩展（例如原生菜单、开机自启、单实例等），在此目录下追加模块并在 `setup` / 各事件回调中挂载即可。
 
 pub mod activate;
+pub mod open;
 pub mod reveal;
 pub mod tray;
 

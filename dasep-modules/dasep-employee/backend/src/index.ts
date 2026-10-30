@@ -21,6 +21,7 @@ import { getDefaultLogger, evaluateWatchLevel, getDbRoot, getConfigRoot, markHea
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
 import { createEmployeeSessionService, createWorkspaceResolver, getSessionsService } from './employee-session-service.js'
+import { cleanWorkspacePath, defaultTeamWorkspace, ensureDir } from './workspace-defaults.js'
 import { createEmployeeMailboxService } from './employee-mailbox-service.js'
 import { createEmployeeApprovalService } from './employee-approvals.js'
 import { createEmployeeCollabTools, type CollabToolRegistry } from './employee-collab-tools.js'
@@ -257,9 +258,31 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   // S27：内置市场模板（config/market/digital-employees.json，差异插入幂等）
   const seeded = await seedMarketTemplatesFromConfig(employeeMarketStore)
   if (seeded > 0) log().info(`数字员工市场：内置 ${seeded} 个模板`, { where: `${WHERE.file}#apply()` })
+  // 默认工作空间迁移（2026-10-30）：存量团队 workspace_path 为空 → 补 `~/.dasep/workspaces/team-<名slug>/`
+  // 并落库（用户口径「没有就取默认位置」）。异步执行不阻塞 apply；失败只 warn（resolver 里还有
+  // 同构的兜底计算，新会话仍能拿到默认空间）。手动配过空间的团队永远不动。
+  void (async () => {
+    try {
+      const teams = await teamStore.list()
+      let fixed = 0
+      for (const t of teams) {
+        if (cleanWorkspacePath(t.workspacePath) !== undefined) continue
+        const dir = defaultTeamWorkspace(t.name)
+        if (!ensureDir(dir)) continue
+        // 不走 teamStore.upsert：它是全字段覆盖语义（会把 lead/routing_policy 等未传字段抹成空），
+        // 迁移只动 workspace_path 一列。
+        await db.exec('UPDATE dasep_team SET workspace_path = ?, updated_at = ? WHERE id = ?', [dir, Date.now(), t.id])
+        fixed += 1
+        log().info('团队补默认工作空间', { where: `${WHERE.file}#apply()`, teamId: t.id, name: t.name, dir })
+      }
+      if (fixed > 0) log().info(`默认工作空间迁移完成：补了 ${fixed} 个团队`, { where: `${WHERE.file}#apply()` })
+    } catch (err) {
+      log().warn('默认工作空间迁移失败（新会话仍走 resolver 兜底默认值）', { where: `${WHERE.file}#apply()`, error: String(err) })
+    }
+  })()
   // S6 员工会话装配：窄化 DSH 进程内 sessions 服务（未装配 → openChat 明确报错，不写悬空映射）。
-  // 会话工作空间（2026-10-29）：团队 workspace_path → 员工会话的 cwd（= DSH 沙箱可写边界）。
-  // 任务会话按任务所属团队取；其它会话只在「员工/Lead 的团队去重后恰好一个已配置空间」时取。
+  // 会话工作空间（2026-10-30）：默认空间 + 会话隔离 —— 任务会话各用 `<团队根>/tasks/<taskId8>-<标题>/`，
+  // 团队群聊用 `<团队根>/shared/`，员工单聊用 `~/.dasep/workspaces/employee-<员工UUID>/`。
   const resolveWorkspaceCwd = createWorkspaceResolver({ teams: teamStore, taskBoard: taskBoardStore })
   const sessionService = createEmployeeSessionService({
     employees: employeeStore,

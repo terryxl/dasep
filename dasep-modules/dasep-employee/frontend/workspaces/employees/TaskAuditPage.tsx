@@ -22,11 +22,15 @@ import { endAt, fmtDateTime, groupTasks, startAt, statusOf } from './TaskBoard'
 import TaskChainLane from './TaskChainLane'
 import styles from './employees.module.scss'
 
-/** token 紧凑格式（列表/头部用）。 */
-function fmtTok(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
-  return `${n}`
+/**
+ * token 显示**统一以 k 为单位**（全页一个口径，不再出现裸数字与 M）。
+ *
+ * < 10k 给两位小数（0.85k / 9.87k），≥ 10k 给一位（121.7k / 1234.6k）——
+ * 小值不至于全被抹成 0.xk，大值也不会长到挤爆列宽。精确值挂在单元格 title 上。
+ */
+export function fmtTok(n: number): string {
+  const k = n / 1000
+  return `${k < 10 ? k.toFixed(2) : k.toFixed(1)}k`
 }
 
 /** 审批事件（从审计 `approval/respond` 里解出来的可读形状）。 */
@@ -53,6 +57,8 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
   const [teams, setTeams] = useState<TeamDetail[]>([])
   const [employees, setEmployees] = useState<EmployeeDetail[]>([])
   const [usage, setUsage] = useState<Record<string, TaskUsageWire>>({})
+  /** 用量是否已拉回（false 时「没有该 taskId」= 还在读，不能当成「没有会话」）。 */
+  const [usageLoaded, setUsageLoaded] = useState(false)
   const [timelines, setTimelines] = useState<Record<string, TaskTimelineResultWire>>({})
   const [pending, setPending] = useState<EmployeeApprovalWire[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -104,12 +110,17 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
     let alive = true
     const ids = laneTasks.map((t) => t.id)
     // token 用量（一次问回全部 lane）
+    setUsageLoaded(false)
     rpc.taskTokenUsage(ids)
       .then((map) => {
-        if (alive) setUsage(map)
+        if (alive) {
+          setUsage(map)
+          setUsageLoaded(true)
+        }
       })
       .catch(() => {
         /* 账本读不到 → token 一栏显示「—」 */
+        if (alive) setUsageLoaded(true)
       })
     // 审批历史 + 生命周期事件（按任务各拉一条时间轴）
     Promise.all(ids.map((id) => rpc.taskTimeline(id).catch(() => null)))
@@ -274,14 +285,15 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
                 <span className={styles.detailKey}>结束时间</span>
                 <span>{endAt(task) === null ? '—' : fmtDateTime(endAt(task)!)}</span>
                 <span className={styles.detailKey}>token消耗</span>
-                <span>
-                  {totals.available ? `${totals.total.toLocaleString()} tok` : '—'}
+                <span title={totals.available ? `${totals.total.toLocaleString()} tok（精确值）` : undefined}>
+                  {totals.available ? `${fmtTok(totals.total)} tok` : '—'}
                   <span className={styles.detailSub}>
                     {subTasks.length === 0 ? '（本任务自身）' : `（含 ${subTasks.length} 个子任务）`}
                   </span>
                 </span>
                 <span className={styles.detailKey}>任务描述</span>
-                <span className={styles.detailDesc}>{task.description ?? '—'}</span>
+                {/* 描述与其他字段同款样式（不加特殊卡片/缩进）；没有描述就留空，不显示占位横线。 */}
+                <span>{task.description ?? ''}</span>
               </div>
             </div>
 
@@ -289,16 +301,16 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
             <div className={styles.detailSectionHead}>
               <span className={styles.detailSectionTitle}>Token 消耗</span>
               <span className={styles.detailSectionHint}>
-                按任务会话累计（供应商上报值；未命中账本的显示「—」）
+                按任务会话累计（供应商上报值；单位 k，未命中账本的显示「—」）
               </span>
             </div>
             <div className={styles.auditTokenList}>
               <div className={`${styles.auditTokenRow} ${styles.auditTokenHead}`}>
                 <span className={styles.auditTokenName}>任务</span>
                 <span className={styles.auditTokenMeta}>会话数</span>
-                <span className={styles.auditTokenNum}>输入</span>
-                <span className={styles.auditTokenNum}>输出</span>
-                <span className={styles.auditTokenNum}>合计</span>
+                <span className={styles.auditTokenNum} title="单位 k（1k = 1000 token）；悬停单元格看精确值">输入/k</span>
+                <span className={styles.auditTokenNum} title="单位 k（1k = 1000 token）；悬停单元格看精确值">输出/k</span>
+                <span className={styles.auditTokenNum} title="单位 k（1k = 1000 token）；悬停单元格看精确值">合计/k</span>
               </div>
               {laneTasks.map((t) => {
                 const u = usage[t.id]
@@ -308,10 +320,16 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
                     <span className={styles.auditTokenName} title={t.title}>
                       {isMain ? t.title : `↳ ${t.title}`}
                     </span>
-                    <span className={styles.auditTokenMeta}>{u === undefined ? '…' : u.sessions.length}</span>
-                    <span className={styles.auditTokenNum}>{u?.available === true ? u.input.toLocaleString() : '—'}</span>
-                    <span className={styles.auditTokenNum}>{u?.available === true ? u.output.toLocaleString() : '—'}</span>
-                    <span className={styles.auditTokenNum}>{u?.available === true ? u.total.toLocaleString() : '—'}</span>
+                    <span className={styles.auditTokenMeta}>{u === undefined ? (usageLoaded ? '0' : '…') : u.sessions.length}</span>
+                    <span className={styles.auditTokenNum} title={u?.available === true ? `${u.input.toLocaleString()} tok` : undefined}>
+                      {u?.available === true ? fmtTok(u.input) : '—'}
+                    </span>
+                    <span className={styles.auditTokenNum} title={u?.available === true ? `${u.output.toLocaleString()} tok` : undefined}>
+                      {u?.available === true ? fmtTok(u.output) : '—'}
+                    </span>
+                    <span className={styles.auditTokenNum} title={u?.available === true ? `${u.total.toLocaleString()} tok` : undefined}>
+                      {u?.available === true ? fmtTok(u.total) : '—'}
+                    </span>
                   </div>
                 )
               })}
@@ -320,9 +338,15 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
                 <span className={styles.auditTokenMeta}>
                   {laneTasks.reduce((n, t) => n + (usage[t.id]?.sessions.length ?? 0), 0)}
                 </span>
-                <span className={styles.auditTokenNum}>{totals.available ? totals.input.toLocaleString() : '—'}</span>
-                <span className={styles.auditTokenNum}>{totals.available ? totals.output.toLocaleString() : '—'}</span>
-                <span className={styles.auditTokenNum}>{totals.available ? totals.total.toLocaleString() : '—'}</span>
+                <span className={styles.auditTokenNum} title={totals.available ? `${totals.input.toLocaleString()} tok` : undefined}>
+                  {totals.available ? fmtTok(totals.input) : '—'}
+                </span>
+                <span className={styles.auditTokenNum} title={totals.available ? `${totals.output.toLocaleString()} tok` : undefined}>
+                  {totals.available ? fmtTok(totals.output) : '—'}
+                </span>
+                <span className={styles.auditTokenNum} title={totals.available ? `${totals.total.toLocaleString()} tok` : undefined}>
+                  {totals.available ? fmtTok(totals.total) : '—'}
+                </span>
               </div>
             </div>
 
@@ -354,7 +378,7 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
                       <span className={statusOf(t).cls}>{statusOf(t).label}</span>
                       <span className={styles.chainLaneMeta}>
                         {u === undefined
-                          ? '用量读取中…'
+                          ? (usageLoaded ? '无会话（未派发过）' : '用量读取中…')
                           : `${u.available ? `${fmtTok(u.total)} tok` : '无用量记录'} · ${u.sessions.length} 条会话`}
                       </span>
                       <span className={styles.timelineLaneTime}>

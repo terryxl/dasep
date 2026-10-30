@@ -72,10 +72,13 @@ function fmtDur(ms: number): string {
   return `${m}m${s}s`;
 }
 
-/** token 数量格式化：≥1000 → `X.Xk`；否则原样。 */
+/**
+ * token 数量格式化 —— **统一以 k 为单位**（与任务审计页同一口径）：
+ * < 10k 给两位小数（0.85k），≥ 10k 给一位（121.7k）。
+ */
 function fmtTokens(n: number): string {
-  if (n < 1000) return `${n}`;
-  return `${(n / 1000).toFixed(1)}k`;
+  const k = n / 1000;
+  return `${k < 10 ? k.toFixed(2) : k.toFixed(1)}k`;
 }
 
 /** 150ms 最短标题保留（防流式高频抖动）：标题变化后至少保留 150ms 才更新。 */

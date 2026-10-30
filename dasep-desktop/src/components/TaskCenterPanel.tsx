@@ -64,11 +64,15 @@ function elapsed(startedAt: number, endedAt?: number): string {
   return `${m}:${String(s % 60).padStart(2, "0")}`;
 }
 
-/** token 数的紧凑显示（1.2k / 3.4M）—— 面板在窄侧栏里，塞六位数会把头部挤爆。 */
+/**
+ * token 数的显示 —— **全应用统一以 k 为单位**（与员工模块任务审计页同一口径）。
+ *
+ * 面板在窄侧栏里，塞六位数会把头部挤爆；< 10k 给两位小数、≥ 10k 给一位，
+ * 百万级也照样折成 k（1234.6k），不再出现 M。
+ */
 function compactTokens(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
-  return `${(n / 1_000_000).toFixed(1)}M`;
+  const k = n / 1000;
+  return `${k < 10 ? k.toFixed(2) : k.toFixed(1)}k`;
 }
 
 /**

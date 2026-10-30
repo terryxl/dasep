@@ -75,9 +75,13 @@ function estimateTokens(chars: number): number {
   return Math.round(chars / CHARS_PER_TOKEN);
 }
 
-/** token 数量紧凑格式化：≥1000 → `X.Xk`。 */
+/**
+ * token 数量格式化 —— **统一以 k 为单位**（与任务审计页同一口径）：
+ * < 10k 给两位小数（0.85k），≥ 10k 给一位（121.7k）。
+ */
 function fmtTok(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`;
+  const k = n / 1000;
+  return `${k < 10 ? k.toFixed(2) : k.toFixed(1)}k`;
 }
 
 /** JSON 值的序列化字符数（工具定义体积口径；序列化失败按 0 计）。 */

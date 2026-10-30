@@ -98,6 +98,8 @@ export interface Team {
      * null = 未配置（会话回落 DSH 进程 cwd，行为同旧版）。
      */
     workspacePath: string | null
+    /** 头像 id（前端头像目录稳定键，如 'a37'；null=未设置 → 前端按名字哈希取群头像渲染）。 */
+    avatar: string | null
     createdAt: number
     updatedAt: number
 }
@@ -137,6 +139,8 @@ export interface TeamInput {
     credentialScope?: string | null
     /** 团队工作空间绝对路径（合并更新：显式传覆盖，含 ''/null = 清除；未传保留旧值） */
     workspacePath?: string | null
+    /** 头像 id（前端头像目录键；null=清除回默认群头像） */
+    avatar?: string | null
     members?: TeamMemberInput[]
 }
 
@@ -256,7 +260,7 @@ export interface IEmployeeSessionStore {
      * 逐个展示时需要它。**只读、无参**；同一 taskId 可能有多条（重开会话会换 sessionId，
      * 旧行仍在表里）→ 调用方按 `lastActiveAt` 排序自行取舍。
      */
-    listTaskSessions(): Promise<{ taskId: string; sessionId: string; lastActiveAt: number }[]>
+    listTaskSessions(): Promise<{ taskId: string; sessionId: string; lastActiveAt: number; cwd: string | null }[]>
 }
 
 // ---------------------------------------------------------------------------

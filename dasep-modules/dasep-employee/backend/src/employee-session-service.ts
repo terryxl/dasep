@@ -14,10 +14,10 @@
  * 模块侧不需要也不允许碰 DSH 装配链（模块 ctx 是普通对象，无事件接口）。
  */
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute } from 'node:path'
 import { type EmployeeChatKind, type EmployeeDetail, type EmployeeSession, type IEmployeeSessionStore, type ITaskBoardStore, type ITeamStore, type TeamTask } from './domain/index.ts'
 import { type DshPromptContentPart, type DshPromptRequest, type SandboxMode, getDbRoot, getDefaultLogger, markHeadlessSession, setSandboxMode } from '@dasep-ai/common'
+import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, taskDirUnder, teamSharedDir } from './workspace-defaults.ts'
 
 const log = () => getDefaultLogger('dasep-employee.session')
 
@@ -295,19 +295,23 @@ export interface WorkspaceResolverDeps {
 }
 
 /**
- * 会话工作空间解析（2026-10-29）：
+ * 会话工作空间解析（2026-10-30 版，**默认空间 + 会话隔离**）：
  * `(employeeId, chatKind, sessionKey) → cwd | undefined`。
  *
  * 为什么需要：员工会话一直是 `dsh.create({})`，cwd 回落 **DSH 进程 cwd**（dev 下是
  * vendor/deepseek-harness）—— 沙箱可写边界就是会话 cwd，于是「团队文件写哪」没有答案，
  * 「越界写」的判定基准本身是错的。
  *
- * 口径：
- * - `task`：按任务的 `teamId` 取该团队工作空间（任务属于哪个团队，就在哪个团队的目录里干）；
- * - 其它（chat/test/team）：员工所属/担任 Lead 的团队里，**去重后恰好一个**已配置空间才用；
- *   0 个 = 没配，多个 = 跨团队含糊 —— 一律 undefined（不猜，回落默认 cwd）。
+ * 口径（2026-10-30 起**不再有「没配空间」的回落**，目录结构见 workspace-defaults.ts）：
+ * - `task`（sessionKey=taskId）：**每任务一个子目录** `<团队根>/tasks/<taskId8>-<标题slug>/`
+ *   —— 产物天然按任务隔离，产物页直接扫这个目录（不用 mtime 过滤）。
+ * - `team`（sessionKey=teamId）：团队群聊共享区 `<团队根>/shared/`。
+ * - `chat`/`test`（员工单聊）：**员工自己的默认空间** `~/.dasep/workspaces/employee-<员工UUID>/`
+ *   （用户口径：用 UUID 不用中文名，员工改名不挪目录）。
+ * - 团队根 = `dasep_team.workspace_path`（手动配过以此为准），没配 → 默认 `team-<名slug>/`
+ *   （模块启动迁移会给存量团队补默认值落库；resolver 里的默认值计算是兜底，两者同构）。
  * - 目录不存在 → `mkdirSync(recursive)` 建出来；建不出/非绝对路径 → undefined（fail-open）。
- * - `opts.ensureDir === false`：只解析不建目录。漂移检测（对比记录 cwd vs 当前团队空间）
+ * - `opts.ensureDir === false`：只解析不建目录。漂移检测（对比记录 cwd vs 当前期望）
  *   会频繁调用，不该有 fs 副作用。
  */
 export function createWorkspaceResolver(
@@ -315,32 +319,28 @@ export function createWorkspaceResolver(
 ): (employeeId: string, chatKind: EmployeeChatKind, sessionKey: string, opts?: { ensureDir?: boolean }) => Promise<string | undefined> {
     return async (employeeId, chatKind, sessionKey, opts) => {
         try {
-            let teamIds: string[]
+            let dir: string
             if (chatKind === 'task' && sessionKey !== '') {
                 const task = deps.taskBoard === undefined ? undefined : await deps.taskBoard.get(sessionKey)
                 if (task === undefined) return undefined
-                teamIds = [task.teamId]
+                const team = await deps.teams.get(task.teamId).catch(() => undefined)
+                const base = cleanWorkspacePath(team?.workspacePath) ?? defaultTeamWorkspace(team?.name ?? task.teamId)
+                dir = taskDirUnder(base, task.id, task.title)
+            } else if (chatKind === 'team' && sessionKey !== '') {
+                const team = await deps.teams.get(sessionKey).catch(() => undefined)
+                const base = cleanWorkspacePath(team?.workspacePath) ?? defaultTeamWorkspace(team?.name ?? sessionKey)
+                dir = teamSharedDir(base)
             } else {
-                const all = await deps.teams.list()
-                // Lead 不一定在 members 行里（upsert 不自动写入）—— 两处都要算。
-                teamIds = all
-                    .filter((t) => t.leadEmployeeId === employeeId || t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId))
-                    .map((t) => t.id)
+                // 员工单聊 / test：一律员工自己的默认空间（不再依赖「恰好一个团队」的旧规则）。
+                dir = defaultEmployeeWorkspace(employeeId)
             }
-            const paths = new Set<string>()
-            for (const id of teamIds) {
-                const team = await deps.teams.get(id)
-                const p = team?.workspacePath
-                if (typeof p === 'string' && p.trim() !== '') paths.add(p.trim())
-            }
-            if (paths.size !== 1) return undefined
-            const dir = [...paths][0]!
             if (!isAbsolute(dir)) {
-                log().warn('团队工作空间不是绝对路径，忽略（会话回落默认 cwd）', { employeeId, workspace: dir })
+                log().warn('工作空间不是绝对路径，忽略（会话回落默认 cwd）', { employeeId, chatKind, sessionKey, workspace: dir })
                 return undefined
             }
-            if (opts?.ensureDir !== false) mkdirSync(dir, { recursive: true })
-            return dir        } catch (err) {
+            if (opts?.ensureDir !== false && !ensureDir(dir)) return undefined
+            return dir
+        } catch (err) {
             log().warn('工作空间解析失败（会话回落默认 cwd）', { employeeId, chatKind, sessionKey, error: String(err) })
             return undefined
         }

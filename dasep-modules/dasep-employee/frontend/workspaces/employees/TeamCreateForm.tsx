@@ -21,6 +21,7 @@ import { useEffect, useRef, useState } from 'react'
 import { MultiSelectDropdown } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
+import { AVATAR_CHOICES } from './market/employeeAvatars'
 import styles from './employees.module.scss'
 
 /** 团队创建/编辑表单的状态 + 动作（两种载体共用；按钮位置由载体决定）。 */
@@ -37,6 +38,9 @@ export interface TeamCreateState {
   /** 团队工作空间（绝对路径，可空 = 不限定；2026-10-29 起成员任务会话以它为 cwd）。 */
   teamWorkspace: string
   setTeamWorkspace: (v: string) => void
+  /** 团队头像 id（头像目录键；预填团队已有头像，新建默认 a37 群头像）。 */
+  teamAvatar: string
+  setTeamAvatar: (v: string) => void
   /** 编辑模式的目标团队（null = 新建）。 */
   editTeam: TeamDetail | null
   /** 提交中（按钮禁用 / 文案不变）。 */
@@ -71,6 +75,7 @@ export function useTeamCreate(
     editTeam?.quota !== undefined && Object.keys(editTeam.quota).length > 0 ? JSON.stringify(editTeam.quota) : '',
   ) // S24 团队配额 JSON（空 = 不限制）
   const [teamWorkspace, setTeamWorkspace] = useState(editTeam?.workspacePath ?? '') // 团队工作空间绝对路径（空 = 不限定）
+  const [teamAvatar, setTeamAvatar] = useState(editTeam?.avatar ?? 'a37') // 团队头像目录键（编辑预填，新建默认 a37 群头像）
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** 用户是否手动选过 Lead（选过就不再自动填内置 Lead，包括选「不设 Lead」）。 */
@@ -111,6 +116,7 @@ export function useTeamCreate(
         name,
         leadEmployeeId: teamLead || null,
         quota,
+        avatar: teamAvatar,
         ...(teamWorkspace.trim() === '' ? {} : { workspacePath: teamWorkspace.trim() }),
         // 成员全量替换（服务端口径：显式传且非空才替换）。选中了成员才传，空选不清已有成员。
         ...(teamMembers.length > 0
@@ -138,6 +144,7 @@ export function useTeamCreate(
     teamLead, setTeamLead,
     teamQuota, setTeamQuota,
     teamWorkspace, setTeamWorkspace,
+    teamAvatar, setTeamAvatar,
     editTeam,
     busy,
     error,
@@ -153,6 +160,26 @@ export function TeamCreateFields({ state, employees }: {
 }) {
   return (
     <>
+      {/* 团队头像：点选头像目录（与新建员工同源的 AVATAR_CHOICES）；列表、聊天窗口同步显示创建时保存的头像 */}
+      <label className={styles.dialogLabel}>
+        团队头像（点选更换；左侧列表与聊天窗口同步显示）
+        <div className={styles.avatarGrid} role="radiogroup" aria-label="选择团队头像">
+          {AVATAR_CHOICES.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              role="radio"
+              aria-checked={state.teamAvatar === a.id}
+              title={a.id}
+              className={state.teamAvatar === a.id ? `${styles.avatarCell} ${styles.avatarCellActive}` : styles.avatarCell}
+              style={{ background: a.bg }}
+              onClick={() => state.setTeamAvatar(a.id)}
+            >
+              {a.icon}
+            </button>
+          ))}
+        </div>
+      </label>
       <label className={styles.dialogLabel}>
         团队名称
         <input
@@ -171,9 +198,12 @@ export function TeamCreateFields({ state, employees }: {
           <MultiSelectDropdown
             options={employees.map((e) => ({
               value: e.id,
+              // 下拉面板显示完整信息（名字 · 角色 + persona 描述 + 内置标记）
               label: e.role !== null && e.role !== '' ? `${e.name} · ${e.role}` : e.name,
               description: e.persona ?? undefined,
               hint: e.isBuiltin === true ? '内置' : undefined,
+              // 选中后的 chip 只显示名字（不显示角色/描述/内置标记）
+              chipLabel: e.name,
             }))}
             value={state.teamMembers}
             onChange={state.setTeamMembers}

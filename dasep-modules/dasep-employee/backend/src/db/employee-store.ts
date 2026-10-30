@@ -92,6 +92,7 @@ interface RawTeamRow {
     sandbox_mode: string | null
     credential_scope: string | null
     workspace_path: string | null
+    avatar: string | null
     created_at: number
     updated_at: number
 }
@@ -124,6 +125,7 @@ function toTeam(r: RawTeamRow): Team {
         sandboxMode: r.sandbox_mode,
         credentialScope: r.credential_scope,
         workspacePath: r.workspace_path,
+        avatar: r.avatar,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
     }
@@ -449,6 +451,10 @@ export function createTeamStore(db: IAppDb): import('../domain/index.ts').ITeamS
             const workspacePath = input.workspacePath !== undefined
                 ? (typeof input.workspacePath === 'string' && input.workspacePath.trim() !== '' ? input.workspacePath.trim() : null)
                 : (prevTeam?.workspace_path ?? null)
+            // 团队头像 id（创建团队时自选）：显式传（含 ''/null = 清除）覆盖，未传保留旧值；新团队默认 null=按名字哈希群头像。
+            const avatar = input.avatar !== undefined
+                ? (typeof input.avatar === 'string' && input.avatar.trim() !== '' && input.avatar.trim().length <= 32 ? input.avatar.trim() : null)
+                : (prevTeam?.avatar ?? null)
             if (members.length > 0) {
                 const violations = quotaViolations(quota, {
                     members: members.length,
@@ -461,13 +467,14 @@ export function createTeamStore(db: IAppDb): import('../domain/index.ts').ITeamS
             await db.transaction(async () => {
                 await db.exec(
                     `INSERT INTO dasep_team
-                       (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode, credential_scope, workspace_path)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode, credential_scope, workspace_path, avatar)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(id) DO UPDATE SET
                        name=excluded.name, lead_employee_id=excluded.lead_employee_id,
                        routing_policy=excluded.routing_policy, meeting_policy=excluded.meeting_policy,
                        quota=excluded.quota, sandbox_mode=excluded.sandbox_mode,
                        credential_scope=excluded.credential_scope, workspace_path=excluded.workspace_path,
+                       avatar=excluded.avatar,
                        updated_at=strftime('%s','now')*1000`,
                     [
                         id,
@@ -479,6 +486,7 @@ export function createTeamStore(db: IAppDb): import('../domain/index.ts').ITeamS
                         input.sandboxMode ?? null,
                         input.credentialScope ?? null,
                         workspacePath,
+                        avatar,
                     ],
                 )
                 // members 显式传入才全量替换（白名单语义）；未传不清已有成员
@@ -753,11 +761,11 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
         },
 
         /** 审计用：全部任务会话绑定（taskId → sessionId，按最近活跃倒序）。 */
-        async listTaskSessions(): Promise<{ taskId: string; sessionId: string; lastActiveAt: number }[]> {
-            const rows = await db.query<{ session_key: string; session_id: string; last_active_at: number }>(
-                "SELECT session_key, session_id, last_active_at FROM dasep_employee_session WHERE chat_kind = 'task' ORDER BY last_active_at DESC",
+        async listTaskSessions(): Promise<{ taskId: string; sessionId: string; lastActiveAt: number; cwd: string | null }[]> {
+            const rows = await db.query<{ session_key: string; session_id: string; last_active_at: number; cwd: string | null }>(
+                "SELECT session_key, session_id, last_active_at, cwd FROM dasep_employee_session WHERE chat_kind = 'task' ORDER BY last_active_at DESC",
             )
-            return rows.map((r) => ({ taskId: r.session_key, sessionId: r.session_id, lastActiveAt: r.last_active_at }))
+            return rows.map((r) => ({ taskId: r.session_key, sessionId: r.session_id, lastActiveAt: r.last_active_at, cwd: r.cwd }))
         },
 
         /**

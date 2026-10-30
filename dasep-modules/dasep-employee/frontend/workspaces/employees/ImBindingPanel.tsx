@@ -2,11 +2,13 @@
  * S25 IM 桥接绑定面板（前端组件）—— 2026-10-30 按「添加员工」页口径重构。
  *
  * ## 交互（对齐用户口径）
- * - **通道用标签选**（`.chip` / `.chipOn`），不再是下拉：微信 / QQ 两枚；
+ * - **通道用标签选**（`.chip` / `.chipOn`），不再是下拉：**QQ 在前、微信在后**（默认 QQ）；
  * - **不再手填 channel_id**：直接出二维码，扫码即连接通道；
  *   · QQ：官方插件 `@tencent-connect/dsh-qqbot` 在市场里同源挂了一组普通 HTTP 路由
  *     （见 dasep-desktop/components/market/plugins/QqBotBindDialog），`GET /qqbot/im-qqbot/bind`
  *     的 `waiting` 态带 `qrSvg`（data URL），前端轮询即得真实可扫的码；
+ *     **取码口径与市场弹窗完全一致**：只在 `waiting` 时缓存，其余相位（starting / saving /
+ *     bound / failed）**不清掉已拿到的码**，一直粘在页面上；长时间拿不到码则每 8s 自动刷新一次。
  *   · 微信：走 `dasep-im` 的 `qrStart`（契约 `IM_METHODS.qrStart`）。模块未装配时
  *     后端会抛错，这里**兜成一句人话**（不把裸 RPC 异常丢给用户）。
  * - **目标可空**（页面上的「默认」）：不建立任何绑定 —— 外部消息进来时按「名字 / 昵称」
@@ -15,11 +17,18 @@
  * - 「高级」折叠里保留手动填会话标识 —— 扫码链路尚未接通的通道（微信 / QQ 群）靠它兜底，
  *   也给排障留一条后路。
  *
+ * ## 扫码之后会发生什么（与市场插件同源）
+ * 扫码 = 把「机器人凭据」交给插件，之后在 QQ 里给机器人（或群里 @它）发第一条消息，
+ * 插件就会**新开一个会话**跑 agent —— 也就是市场那边说的「扫码后直接开新任务对话」。
+ * 会话归谁（哪个员工）本仓库没有入站传输层（`dasep-im`），故暂由「高级：手动绑定会话」
+ * 落绑定；名字路由（`employee/imResolveText`）已经就绪，等入站接入即生效。
+ *
  * ## 语义（对齐 backend employee/imBindings · imBind · imUnbind）
  * 绑定 = 外部会话键（微信 from_user_id / room_id；QQ openid / channel_id）→ 员工/团队 UUID。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createDshRpc, type ImBindingWire, type ImChannelId } from '@dasep-ai/common'
+import { hasShellBridge, openExternalLink } from '../../lib/openExternal'
 import type { useEmployeeRpc } from './services/employee.rpc'
 import styles from './employees.module.scss'
 
@@ -40,10 +49,10 @@ interface ImBindingPanelProps {
 
 const KIND_LABEL: Record<'employee' | 'team', string> = { employee: '员工', team: '团队' }
 
-/** 通道标签（顺序即展示顺序；微信在前）。 */
+/** 通道标签（顺序即展示顺序；**QQ 在前**，与用户口径一致）。 */
 const CHANNEL_TABS: Array<{ id: ImChannelId; name: string }> = [
-  { id: 'wechat', name: '微信' },
   { id: 'qq', name: 'QQ' },
+  { id: 'wechat', name: '微信' },
 ]
 
 /**
@@ -65,7 +74,7 @@ type QqBindState =
 
 async function fetchQqState(): Promise<QqBindState> {
   const res = await fetch(`${QQ_BASE}/bind`, { cache: 'no-store' })
-  if (!res.ok) throw new Error(`QQ 插件响应异常（HTTP ${res.status}）`)
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return (await res.json()) as QqBindState
 }
 
@@ -84,7 +93,7 @@ async function postQq(path: string): Promise<void> {
 
 export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
   const { rpc, target } = props
-  const [channel, setChannel] = useState<ImChannelId>('wechat')
+  const [channel, setChannel] = useState<ImChannelId>('qq')
   const [bindings, setBindings] = useState<ImBindingWire[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -92,11 +101,15 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
 
   // 二维码：QQ 走插件，微信走 im 的 qrStart
   const [qq, setQq] = useState<QqBindState | null>(null)
+  /** 已拿到的 QQ 码（**只在 waiting 时写入，其他相位不清**，同市场弹窗口径）。 */
+  const [qqQr, setQqQr] = useState<{ qrSvg?: string; url?: string } | null>(null)
   const [qqError, setQqError] = useState<string | null>(null)
   const [wxContent, setWxContent] = useState<string | null>(null)
   const [wxHint, setWxHint] = useState<string | null>(null)
   const [wxError, setWxError] = useState<string | null>(null)
   const qqTimer = useRef<ReturnType<typeof setInterval> | null>(null)
+  /** 一直拿不到码时自动换码的节流时间戳（8s），避免轮询里疯狂 refresh。 */
+  const lastAutoRefresh = useRef(0)
 
   // 高级：手动填外部会话标识
   const [advOpen, setAdvOpen] = useState(false)
@@ -104,6 +117,13 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
   const [advChatType, setAdvChatType] = useState<'dm' | 'group'>(
     target !== null && target.kind === 'team' ? 'group' : 'dm',
   )
+
+  // 默认档「试一句话」：预演外部消息会落到谁（复用 backend imResolveText）
+  /** 打开外链失败时的可见提示（壳里 `target=_blank` 无效，不能再「点了没反应」）。 */
+  const [qrLinkNote, setQrLinkNote] = useState<string | null>(null)
+  const [probe, setProbe] = useState('')
+  const [probeBusy, setProbeBusy] = useState(false)
+  const [probeOut, setProbeOut] = useState<string | null>(null)
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
@@ -149,17 +169,38 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
     }
   }, [])
 
-  // ── QQ：轮询插件绑定状态（1.5s，仅在选中 QQ 时跑）─────────────────────────────
+  /**
+   * 拉一次 QQ 绑定状态。
+   * 码的缓存口径照抄市场弹窗：`waiting` 有码就写入；**其他相位不清**（否则刚扫上就白屏）；
+   * 连续拿不到码时每 8s 自动 refresh 换一张新码。
+   */
   const pollQq = useCallback(async (): Promise<void> => {
     try {
       const state = await fetchQqState()
       setQq(state)
       setQqError(null)
+      if (state.phase === 'waiting' && (state.qrSvg !== undefined || state.url !== '')) {
+        setQqQr((prev) =>
+          prev !== null && prev.qrSvg === state.qrSvg && prev.url === state.url
+            ? prev
+            : { qrSvg: state.qrSvg, url: state.url },
+        )
+        return
+      }
+      if (Date.now() - lastAutoRefresh.current > 8000) {
+        lastAutoRefresh.current = Date.now()
+        try {
+          await postQq('/bind/refresh')
+        } catch {
+          /* refresh 失败留给下一次轮询 / 手动刷新，不放大成硬错误 */
+        }
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
+      const notLoaded = msg.includes('404') || msg.includes('HTTP 5')
       setQqError(
-        msg.includes('HTTP 404') || msg.includes('HTTP 5')
-          ? 'QQ 官方插件（@tencent-connect/dsh-qqbot）未安装或未启用'
+        notLoaded
+          ? 'QQ 官方插件未激活：DSH 没把 @tencent-connect/dsh-qqbot 装进当前 profile「dasep」的 bundle 列表，重启 DSH 后二维码才会出来'
           : msg,
       )
     }
@@ -194,6 +235,7 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
     setNotice(null)
     try {
       if (channel === 'qq') {
+        lastAutoRefresh.current = 0
         await postQq('/bind/refresh')
         await pollQq()
       } else {
@@ -217,6 +259,9 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
       const msg = err instanceof Error ? err.message : String(err)
       if (!msg.includes('未绑定')) setError(msg)
     } finally {
+      // 解绑后主动换一张新码（不清缓存则用户永远看到旧码）
+      setQqQr(null)
+      lastAutoRefresh.current = 0
       await pollQq()
       setBusy(false)
     }
@@ -266,16 +311,35 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
     }
   }
 
-  /** 二维码区内容：QQ 用插件给的 qrSvg；微信只有串（无渲染器时给可复制的原文）。 */
+  /** 默认档预演：这句话进来会交给谁（绑定优先 → 名字/昵称匹配）。 */
+  const runProbe = async (): Promise<void> => {
+    if (probe.trim() === '') return
+    setProbeBusy(true)
+    setProbeOut(null)
+    try {
+      const hit = await rpc.imResolveText({ channel, text: probe.trim() })
+      setProbeOut(
+        hit === null
+          ? '没人接：没有名字/昵称命中，外部用户会收到引导文案'
+          : `→ 交给${KIND_LABEL[hit.kind]}「${hit.name}」${hit.matchedBy === 'binding' ? '（按绑定）' : '（按名字匹配）'}`,
+      )
+    } catch (err) {
+      setProbeOut(err instanceof Error ? err.message : String(err))
+    } finally {
+      setProbeBusy(false)
+    }
+  }
+
+  /** 二维码区内容：QQ 用插件给的 qrSvg（缓存）；微信只有串（无渲染器时给可复制的原文）。 */
   const qrView = useMemo(() => {
     if (channel === 'qq') {
-      if (qqError !== null) return { kind: 'error' as const, text: qqError }
-      if (qq === null) return { kind: 'loading' as const, text: '正在请求二维码…' }
-      if (qq.phase === 'bound') {
-        return { kind: 'bound' as const, text: `已连接 QQ 机器人\nappId ${qq.appId}` }
+      // 有码就优先展示码：扫上之后相位会变（saving/bound），不能让码消失
+      if (qqQr !== null && (qqQr.qrSvg !== undefined || qqQr.url !== undefined)) {
+        return { kind: 'qr' as const, svg: qqQr.qrSvg, url: qqQr.url }
       }
-      if (qq.phase === 'waiting' && qq.qrSvg !== undefined) {
-        return { kind: 'qr' as const, svg: qq.qrSvg }
+      if (qqError !== null) return { kind: 'error' as const, text: qqError }
+      if (qq !== null && qq.phase === 'bound') {
+        return { kind: 'bound' as const, text: `已连接 QQ 机器人\nappId ${qq.appId}` }
       }
       return { kind: 'loading' as const, text: '正在请求二维码…' }
     }
@@ -286,14 +350,14 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
       text: wxHint ?? '微信通道已就绪（二维码串需由 dasep-im 渲染）',
       content: wxContent,
     }
-  }, [channel, qq, qqError, wxContent, wxHint, wxError])
+  }, [channel, qq, qqQr, qqError, wxContent, wxHint, wxError])
 
   const targetLabel = target === null ? '默认（不绑定）' : `${KIND_LABEL[target.kind]}「${target.name}」`
 
   return (
     <section className={styles.imSection}>
-      {/* 通道：标签式 */}
-      <div className={styles.dialogLabel}>
+      {/* 通道：标签式（与上面的目标下拉拉开距离） */}
+      <div className={`${styles.dialogLabel} ${styles.imChannel}`}>
         通道（点选；二维码扫码即连接该通道）
         <div className={styles.chipRow}>
           {CHANNEL_TABS.map((c) => (
@@ -317,20 +381,67 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
       {/* 二维码 */}
       <div className={styles.imQrCard}>
         <div className={styles.imQrFrame}>
-          {qrView.kind === 'qr' ? (
+          {qrView.kind === 'qr' && qrView.svg !== undefined ? (
             <img src={qrView.svg} alt={`${channel === 'qq' ? 'QQ' : '微信'} 绑定二维码`} />
           ) : (
             <span className={styles.imQrPlaceholder}>{qrView.text}</span>
           )}
         </div>
         <div className={styles.imQrHint}>
-          {qrView.kind === 'qr' ? `用手机${channel === 'qq' ? ' QQ ' : '微信'}扫码完成连接 · ` : ''}
+          {qrView.kind === 'qr'
+            ? `用手机${channel === 'qq' ? ' QQ ' : '微信'}扫码完成连接，扫完直接在${
+                channel === 'qq' ? ' QQ ' : '微信'
+              }里发第一条消息即可开新会话 · `
+            : ''}
           当前目标：<strong>{targetLabel}</strong>
+          {channel === 'qq' && qq !== null && qq.phase === 'bound' ? (
+            <span className={styles.imQrOk}> · 已连接 QQ 机器人</span>
+          ) : null}
           {target === null ? '（外部用户喊名字即可直达对应员工）' : ''}
         </div>
-        {qrView.kind === 'wxText' ? (
-          <code className={styles.imQrRaw}>{qrView.content}</code>
+        {qrView.kind === 'qr' && qrView.url !== undefined && qrView.url !== '' ? (
+          <div className={styles.imQrLinkRow}>
+            <a
+              className={styles.imQrLink}
+              href={qrView.url}
+              target="_blank"
+              rel="noreferrer"
+              data-dasep-external="self"
+              onClick={(e) => {
+                // 浏览器里**不要拦**：原生 <a target="_blank"> 最稳（window.open 会被弹窗拦截）。
+                if (!hasShellBridge()) return
+                // 壳（WebView2）不吃 target=_blank，显式交给系统浏览器。
+                e.preventDefault()
+                e.stopPropagation()
+                void openExternalLink(qrView.url as string).then((r) => {
+                  setQrLinkNote(
+                    r === 'opened'
+                      ? null
+                      : r === 'copied'
+                        ? '已复制扫码链接，粘贴到浏览器打开即可'
+                        : '打开失败：请手动复制链接',
+                  )
+                })
+              }}
+            >
+              二维码显示异常？点此用浏览器打开扫码
+            </a>
+            <button
+              type="button"
+              className={styles.imQrCopy}
+              onClick={() => {
+                void navigator.clipboard
+                  .writeText(qrView.url as string)
+                  .then(() => setQrLinkNote('链接已复制，粘贴到浏览器地址栏打开'))
+                  .catch(() => setQrLinkNote('复制失败：请手动选中上面的链接复制'))
+              }}
+            >
+              复制链接
+            </button>
+          </div>
         ) : null}
+        {qrLinkNote !== null ? <div className={styles.imQrLinkNote}>{qrLinkNote}</div> : null}
+        {qrView.kind === 'wxText' ? <code className={styles.imQrRaw}>{qrView.content}</code> : null}
         <div className={styles.imQrActions}>
           <button type="button" className={styles.btnGhost} disabled={busy} onClick={() => void refreshQr()}>
             {busy ? '处理中…' : '刷新二维码'}
@@ -364,6 +475,28 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
           ))}
         </div>
       )}
+
+      {/* 默认档：试一句话，看外部消息会落到谁 */}
+      {target === null ? (
+        <div className={styles.imProbe}>
+          <div className={styles.wizardSectionTitle}>试一句话（默认档按名字路由）</div>
+          <div className={styles.imProbeRow}>
+            <input
+              className={styles.dialogInput}
+              value={probe}
+              placeholder="如：小丽，帮我整理一下报价单"
+              onChange={(e) => setProbe(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void runProbe()
+              }}
+            />
+            <button type="button" className={styles.btnGhost} disabled={probeBusy || probe.trim() === ''} onClick={() => void runProbe()}>
+              {probeBusy ? '解析中…' : '试一下'}
+            </button>
+          </div>
+          {probeOut !== null ? <div className={styles.imProbeOut}>{probeOut}</div> : null}
+        </div>
+      ) : null}
 
       {/* 高级：手动绑（扫码链路未通时兜底） */}
       {target !== null ? (

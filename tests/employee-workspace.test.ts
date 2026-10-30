@@ -1,20 +1,20 @@
 /**
- * 2026-10-29 团队工作空间（workspace_path）回归测试。
+ * 团队工作空间（workspace_path）回归测试。
  *
  * 背景：员工会话一直是 `dsh.create({})` → cwd 回落 **DSH 进程 cwd**（dev 下是
  * `vendor/deepseek-harness`），而 DSH 的沙箱可写边界 = 会话 cwd ⇒「团队文件写在哪」
  * 没有答案，「越界写」的判定基准本身是错的。
  *
- * 本轮落三件事，测试逐条钉住：
- *   1. `dasep_team.workspace_path` 落库 + 合并语义（不传保留、''/null 清除）；
- *   2. 历史库幂等补列（老库没有该列 → ensure 后自动 ALTER）；
- *   3. `createWorkspaceResolver` 的口径：
- *      - `task` 会话按 `task.teamId` 取团队空间（并自动建目录）；
- *      - `chat` 会话只在「员工/Lead 的团队去重后恰好一个空间」时取，多个一律 undefined（不猜）；
- *      - 非绝对路径 → undefined（相对路径随进程 cwd 漂移 = 没配）。
+ * 2026-10-30 起口径升级为「默认空间 + 会话隔离」（workspace-defaults.ts）：
+ *   - `task` 会话：**每任务一个子目录** `<团队根>/tasks/<taskId8>-<标题slug>/`（产物隔离）；
+ *   - `team` 会话：团队共享区 `<团队根>/shared/`；
+ *   - `chat`/`test` 会话：员工自己的默认空间 `~/.dasep/workspaces/employee-<员工UUID>/`
+ *     （用户口径：用 UUID 不用中文名）；
+ *   - 团队根 = 手配 workspace_path 优先，没配 → 默认 `team-<名slug>/`。
  *
  * 跑法：`node --test tests/employee-workspace.test.ts`
  * 前置：dasep-common / dasep-storage / dasep-employee-backend 已 `tsc`。
+ * ⚠️ 涉及「默认空间」的用例会真实落在 `~/.dasep/workspaces/` 下，用例内负责清理。
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -25,6 +25,7 @@ import { createEmployeeStore, createTaskBoardStore, createTeamStore, ensureDigit
 import { createAppDbAt } from '@dasep-ai/storage'
 import { createWorkspaceResolver } from '../dasep-modules/dasep-employee/backend/dist/employee-session-service.js'
 import { buildCollabProtocolSection, checkTeamFormArgs } from '../dasep-modules/dasep-employee/backend/dist/collab-contract.js'
+import { defaultEmployeeWorkspace, defaultTeamWorkspace, workspacesRoot } from '../dasep-modules/dasep-employee/backend/dist/workspace-defaults.js'
 
 /** 建一个临时库 + 三个 store（每个用例独立目录，避免相互污染）。 */
 async function withDb<T>(fn: (ctx: {
@@ -101,7 +102,7 @@ test('历史库补列：老 dasep_team 没有 workspace_path → ensure 后自�
   }
 })
 
-test('resolve：任务会话按任务所属团队取空间，目录不存在时自动建', async () => {
+test('resolve：任务会话 = 团队根下 tasks/<taskId8>-<标题slug>/ 子目录（每任务隔离），目录自动建', async () => {
   await withDb(async ({ employees, teams, board, dir }) => {
     const worker = await employees.upsert({ name: '空间员工', kind: 'worker', isBuiltin: false })
     const ws = join(dir, 'nested', 'task-ws')
@@ -114,58 +115,73 @@ test('resolve：任务会话按任务所属团队取空间，目录不存在时�
 
     const resolve = createWorkspaceResolver({ teams, taskBoard: board })
     const cwd = await resolve(worker.id, 'task', task.id)
-    assert.equal(cwd, ws)
-    assert.equal(existsSync(ws), true, '目录必须被建出来（否则 DSH create 会失败）')
+    const expected = join(ws, 'tasks', `${task.id.slice(0, 8)}-写报告`)
+    assert.equal(cwd, expected, '任务会话 cwd 必须是团队根下的任务子目录')
+    assert.equal(existsSync(expected), true, '目录必须被建出来（否则 DSH create 会失败）')
 
     // 任务不存在 → undefined（不猜，回落默认 cwd）
     assert.equal(await resolve(worker.id, 'task', 'no-such-task'), undefined)
   })
 })
 
-test('resolve：chat 只在「恰好一个空间」时取；多团队不同空间一律 undefined', async () => {
-  await withDb(async ({ employees, teams, board, dir }) => {
-    const worker = await employees.upsert({ name: '多队员工', kind: 'worker', isBuiltin: false })
-    const wsA = join(dir, 'team-a')
-    const wsB = join(dir, 'team-b')
-    await teams.upsert({ name: 'A 队', members: [{ memberType: 'employee', employeeId: worker.id }], workspacePath: wsA })
+test('resolve：团队没配空间 → 默认 team-<名slug>/tasks/…（用例内清理真实目录）', async () => {
+  await withDb(async ({ employees, teams, board }) => {
+    const worker = await employees.upsert({ name: '默认空间员工', kind: 'worker', isBuiltin: false })
+    const team = await teams.upsert({
+      name: '默认空间队zyx',
+      members: [{ memberType: 'employee', employeeId: worker.id }],
+    })
+    const task = await board.create({ teamId: team.id, title: '默认目录任务', ownerId: worker.id })
 
     const resolve = createWorkspaceResolver({ teams, taskBoard: board })
-    assert.equal(await resolve(worker.id, 'chat', ''), wsA, '只有一个团队配了空间 → 用它')
-
-    // 再加一个空间不同的团队 → 含糊，不猜
-    await teams.upsert({ name: 'B 队', members: [{ memberType: 'employee', employeeId: worker.id }], workspacePath: wsB })
-    assert.equal(await resolve(worker.id, 'chat', ''), undefined)
-
-    // 第二个团队没配空间（唯一空间仍是 A）→ 仍可用 A
-    const teamsB = createTeamStore // 保持引用，避免 lint 误判未使用
-    void teamsB
-    const bTeam = (await teams.list()).find((t) => t.name === 'B 队')
-    assert.ok(bTeam !== undefined)
-    await teams.upsert({ id: bTeam.id, name: 'B 队', workspacePath: '' })
-    assert.equal(await resolve(worker.id, 'chat', ''), wsA)
+    const teamRoot = defaultTeamWorkspace('默认空间队zyx')
+    try {
+      const cwd = await resolve(worker.id, 'task', task.id)
+      assert.equal(cwd, join(teamRoot, 'tasks', `${task.id.slice(0, 8)}-默认目录任务`))
+      assert.equal(existsSync(cwd!), true)
+    } finally {
+      rmSync(teamRoot, { recursive: true, force: true })
+    }
   })
 })
 
-test('resolve：Lead 不在成员行里也能拿到团队空间（upsert 不自动写 members）', async () => {
-  await withDb(async ({ employees, teams, board, dir }) => {
-    const lead = await employees.upsert({ name: '空间Lead', kind: 'lead', isBuiltin: false })
-    const ws = join(dir, 'lead-ws')
-    await teams.upsert({ name: 'Lead 空间队', leadEmployeeId: lead.id, workspacePath: ws })
-    const team = (await teams.list())[0]!
-    assert.equal(team.members.length, 0, '前置：upsert 不把 Lead 写进成员行')
+test('resolve：chat 员工单聊 → employee-<员工UUID>/（默认个人空间，与团队无关）', async () => {
+  await withDb(async ({ employees, teams }) => {
+    const worker = await employees.upsert({ name: '单聊空间员工', kind: 'worker', isBuiltin: false })
+    // 员工属于一个配了空间的团队 —— 新口径下单聊也**不借用**团队空间，用自己的 employee-<uuid>。
+    await teams.upsert({ name: '单聊借用队', members: [{ memberType: 'employee', employeeId: worker.id }], workspacePath: join(mkdtempSync(join(tmpdir(), 'dasep-ws-')), 'ws') })
 
-    const resolve = createWorkspaceResolver({ teams, taskBoard: board })
-    assert.equal(await resolve(lead.id, 'chat', ''), ws)
+    const resolve = createWorkspaceResolver({ teams, taskBoard: undefined })
+    const expected = defaultEmployeeWorkspace(worker.id)
+    try {
+      const cwd = await resolve(worker.id, 'chat', '')
+      assert.equal(cwd, expected, '单聊 cwd = workspaces/employee-<uuid>')
+      assert.equal(existsSync(expected), true)
+    } finally {
+      rmSync(expected, { recursive: true, force: true })
+    }
   })
 })
 
-test('resolve：相对路径与非绝对路径一律忽略（回落默认 cwd）', async () => {
+test('resolve：team 维度（群聊）→ 团队根下 shared/ 共享区', async () => {
+  await withDb(async ({ teams, dir }) => {
+    const ws = join(dir, 'group-ws')
+    const team = await teams.upsert({ name: '群聊空间队', workspacePath: ws })
+    const resolve = createWorkspaceResolver({ teams, taskBoard: undefined })
+    const cwd = await resolve('anyone', 'team', team.id)
+    assert.equal(cwd, join(ws, 'shared'))
+    assert.equal(existsSync(join(ws, 'shared')), true)
+  })
+})
+
+test('resolve：脏 workspace_path（相对路径）→ undefined（回落默认 cwd），task 维度同样拒', async () => {
   await withDb(async ({ employees, teams, board }) => {
     const worker = await employees.upsert({ name: '脏路径员工', kind: 'worker', isBuiltin: false })
     // store 层不校验路径（校验在 RPC / 工具契约层）；这里故意写脏值验 resolver 的兜底。
-    await teams.upsert({ name: '脏路径队', members: [{ memberType: 'employee', employeeId: worker.id }], workspacePath: 'relative/dir' })
+    const team = await teams.upsert({ name: '脏路径队', members: [{ memberType: 'employee', employeeId: worker.id }], workspacePath: 'relative/dir' })
+    const task = await board.create({ teamId: team.id, title: '脏路径任务', ownerId: worker.id })
     const resolve = createWorkspaceResolver({ teams, taskBoard: board })
-    assert.equal(await resolve(worker.id, 'chat', ''), undefined)
+    assert.equal(await resolve(worker.id, 'task', task.id), undefined, 'join(相对根, tasks/…) 仍非绝对 → 拒')
   })
 })
 

@@ -32,6 +32,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Overlay, ICONS, toast } from "@dasep-ai/component";
+import { openExternalLink, hasShellBridge } from "../lib/openExternal";
 import styles from "../market/market.module.scss";
 
 /** 插件绑定状态线上形态（与 dsh-qqbot dist/shared/bind-protocol.d.ts 对齐）。 */
@@ -201,7 +202,26 @@ export default function QqBotBindDialog({ onClose }: { onClose: () => void }) {
               </div>
               {qr.url && (
                 <div style={{ textAlign: "center", marginTop: 6 }}>
-                  <a href={qr.url} target="_blank" rel="noreferrer" style={{ fontSize: 12, color: "var(--brand)" }}>
+                  <a
+                    href={qr.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    data-dasep-external="self"
+                    style={{ fontSize: 12, color: "var(--brand)" }}
+                    onClick={(e) => {
+                      // 浏览器：不拦，原生 target=_blank 最稳（window.open 会被弹窗拦截）。
+                      if (!hasShellBridge()) return;
+                      // 壳（WebView2）不吃 target=_blank：显式交给系统浏览器，失败给可见反馈。
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void openExternalLink(qr.url as string).then((r) => {
+                        if (r === "opened") return;
+                        toast(r === "copied" ? "已复制扫码链接，粘贴到浏览器打开" : "打开失败：请手动复制链接", {
+                          kind: "info",
+                        });
+                      });
+                    }}
+                  >
                     二维码显示异常？点此用浏览器打开扫码
                   </a>
                 </div>

@@ -227,7 +227,8 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                 <span className={styles.detailKey}>结束时间</span>
                 <span>{endAt(task) === null ? '—' : fmtDateTime(endAt(task)!)}</span>
                 <span className={styles.detailKey}>任务描述</span>
-                <span className={styles.detailDesc}>{task.description ?? '—'}</span>
+                {/* 与其他字段同款样式；没有描述就留空，不显示占位横线（与审计页一致）。 */}
+                <span>{task.description ?? ''}</span>
                 {task.checkpoint !== null && (
                   <>
                     <span className={styles.detailKey}>最新进度</span>

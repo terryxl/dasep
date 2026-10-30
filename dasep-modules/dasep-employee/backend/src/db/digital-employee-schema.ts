@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS dasep_team (
     sandbox_mode     TEXT,                                       -- 团队默认档（只收窄）
     credential_scope TEXT,
     workspace_path   TEXT,                                       -- 2026-10-29：团队工作空间（任务会话 cwd / 沙箱边界）
+    avatar           TEXT,                                       -- 团队头像 id（前端头像目录稳定键，如 'a37'；NULL=未设置→按名字哈希取群头像渲染）
     created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     PRIMARY KEY (id)
@@ -566,9 +567,17 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
     }
     // 2026-10-29：团队工作空间列（任务会话 cwd / 沙箱可写边界）——历史库幂等补列。
     const teamCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_team)')
-    if (teamCols.length > 0 && !teamCols.some((c) => c.name === 'workspace_path')) {
-        await db.exec('ALTER TABLE dasep_team ADD COLUMN workspace_path TEXT')
-        changed = true
+    if (teamCols.length > 0) {
+        const teamNames = new Set(teamCols.map((c) => c.name))
+        if (!teamNames.has('workspace_path')) {
+            await db.exec('ALTER TABLE dasep_team ADD COLUMN workspace_path TEXT')
+            changed = true
+        }
+        // 团队头像 id（创建团队时自选，存 dasep_team.avatar）——历史库幂等补列。
+        if (!teamNames.has('avatar')) {
+            await db.exec('ALTER TABLE dasep_team ADD COLUMN avatar TEXT')
+            changed = true
+        }
     }
     // S26f：历史库补列（lead_intent.source chat/dm）——已有表缺列时幂等 ALTER。
     const leadIntentTables = await db.query<{ name: string }>(

@@ -22,10 +22,12 @@ export default function TaskChainLane({ sessionId }: {
   const chat = useChatSession(sessionId)
 
   // 历史链只在展开时构建一次（loadChain 内部幂等：只把 snapshot records 转一遍）。
+  // ⚠️ 必须在 **snapshot 到达之后**再调一次：挂载瞬间 records 还是空的，loadChain 会
+  // 直接 return（不烧幂等守卫），只调一次的话链路永远为空 —— 这里跟着 status 变化重试。
   useEffect(() => {
     chat.loadChain()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId])
+  }, [sessionId, chat.status])
 
   /** 工具调用汇总：名字 → 次数（按次数降序）。 */
   const toolSummary = useMemo(() => {

@@ -2,7 +2,7 @@
  * 左栏（任务 / 员工 双 tab，样式参考左侧工作空间侧栏）—— 从 Employees.tsx 拆出的独立组件。
  *
  * 任务 tab：单聊会话列表（时间倒序；主标题=该员工最近的任务名，副标题=员工名）
- *           + 快捷入口（新建员工 / 创建团队 / 会议室 / IM绑定 / 任务板）+ 审计报告；
+ *           + 快捷入口（新建员工 / 创建团队 / 会议室 / IM绑定 / 任务板）；
  * 员工 tab：数字员工**与团队**混在一起（2026-10-30 团队区块从任务 tab 挪过来），
  *           置顶在最前、其余按最近对话时间倒序；行悬浮出「…」弹层
  *           （员工 = EmployeeMenu，团队 = TeamMenu，都带「置顶」）。
@@ -26,7 +26,7 @@ import styles from './employees.module.scss'
 export type SideTab = 'tasks' | 'employees'
 
 /**
- * 任务 tab 的快捷入口（排在「审计报告」上方）—— **全部**打开右侧独立页面（不弹窗）：
+ * 任务 tab 的快捷入口 —— **全部**打开右侧独立页面（不弹窗）：
  *   - newEmployee 新建员工：EmployeeWizard（页面载体；编辑走员工行「…」→ 设置，同一组件）；
  *   - newTeam    创建团队：TeamCreatePanel（与弹窗版共用 TeamCreateForm）；
  *   - meeting / im / board：右侧独立视图，页面顶部选团队（IM 绑定还可切员工维度）。
@@ -74,8 +74,7 @@ export default function Sidebar({
   selectedTeamId,
   onOpenChat,
   onOpenTeam,
-  onOpenAudit,
-  // 快捷入口（审计报告上方）：各自打开右侧独立页面
+  // 快捷入口：各自打开右侧独立页面
   onOpenNewEmployee,
   onOpenNewTeam,
   onOpenMeeting,
@@ -111,7 +110,6 @@ export default function Sidebar({
   selectedTeamId: string | null
   onOpenChat: (employeeId: string) => void
   onOpenTeam: (teamId: string) => void
-  onOpenAudit: () => void
   /** 新建员工页（右侧独立视图；编辑复用同一组件，由父级决定 editEmp）。 */
   onOpenNewEmployee: () => void
   /** 创建团队页（右侧独立视图；与弹窗版共用 TeamCreateForm）。 */
@@ -185,7 +183,7 @@ export default function Sidebar({
       </div>
 
       {sideTab === 'tasks' ? (
-        /* 任务 tab：单聊会话列表（主标题=最近任务名，副标题=员工名）+ 快捷入口 + 审计报告。
+        /* 任务 tab：单聊会话列表（主标题=最近任务名，副标题=员工名）+ 快捷入口。
            （团队已挪到员工 tab，不再在此显示。） */
         <div className={styles.convList}>
           {/* ① 任务行（2026-10-30 用户口径）：主标题 = **任务名**（不是员工名），副标题 = 员工/团队名。
@@ -277,7 +275,7 @@ export default function Sidebar({
               })
           )}
           {/* 快捷入口：新建员工 / 创建团队 / 会议室 / IM绑定 / 任务板 —— 各自打开右侧独立页面。
-              行样式与「审计报告」同款（图标 + 名称 + 尾部 ›）。 */}
+              行样式统一：图标 + 名称 + 尾部 ›。 */}
           {QUICK_ENTRIES.map((e) => {
             const onClick =
               e.action === 'newEmployee' ? onOpenNewEmployee
@@ -307,23 +305,6 @@ export default function Sidebar({
               </div>
             )
           })}
-          {/* 审计报告：右侧页面视图（非弹窗） */}
-          <div
-            className={
-              activeEntry === 'audit'
-                ? `${styles.auditEntry} ${styles.auditEntryActive}`
-                : styles.auditEntry
-            }
-            role="button"
-            aria-current={activeEntry === 'audit' ? 'true' : undefined}
-            tabIndex={0}
-            onClick={onOpenAudit}
-            onKeyDown={(e) => { if (e.key === 'Enter') onOpenAudit() }}
-          >
-            <span className={styles.entryIcon} aria-hidden="true">{ICONS['shield']}</span>
-            <span className={styles.convName}>审计报告</span>
-            <span className={styles.auditEntryArrow} aria-hidden="true">›</span>
-          </div>
         </div>
       ) : (
         /* 员工 tab：数字员工与团队混排（父级排序：置顶在前 → 最近对话时间倒序）。
@@ -338,7 +319,7 @@ export default function Sidebar({
               const t = row.team
               const active = selectedTeamId === t.id
               const showDots = hoverId === `team:${t.id}` || menuFor === `team:${t.id}`
-              const gAvatar = groupAvatar(t.name)
+              const gAvatar = avatarById(t.avatar) ?? groupAvatar(t.name)
               const last = lastActiveMap.get(t.id)
               return (
                 <div

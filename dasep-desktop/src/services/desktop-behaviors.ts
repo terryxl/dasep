@@ -2,12 +2,27 @@
  *
  * 后续窗口级扩展（原生菜单联动、托盘交互、单实例提示等）在此目录追加模块，并在 `setupDesktopBehaviors` 中注册。
  */
+import { invoke } from "@tauri-apps/api/core";
 
 /** 应用启动时挂载全部窗口级行为。 */
 export function setupDesktopBehaviors(): void {
   disableDefaultContextMenu();
   lockSelectionShortcuts();
   blockFunctionKeys();
+  routeExternalLinks();
+  exposeOpenExternal();
+}
+
+/**
+ * 把「开外链」挂到 window 上，给**模块前端**直接用。
+ *
+ * 为什么还要这一层：模块产物是动态装配的独立包，拿不到 `dasep-desktop` 的 import，
+ * 只能靠 `<a target="_blank">` + 全局 click 兜底 —— 而那条兜底链一旦在某个容器里
+ * 被 `stopPropagation` / 非 `<a>` 元素（按钮式链接）挡住就整条失效，表现就是「点了没反应」。
+ * 组件里显式调用这个桥，永远走同一条壳命令。
+ */
+function exposeOpenExternal(): void {
+  (window as unknown as Record<string, unknown>).__dasepOpenExternal = openExternal;
 }
 
 /**
@@ -53,4 +68,98 @@ function blockFunctionKeys(): void {
     },
     { capture: true },
   );
+}
+
+/** 是否运行在 Tauri 壳里（纯浏览器 dev 时没有这个内部对象）。 */
+function inTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/**
+ * 外链一律交给系统浏览器。
+ *
+ * 根因：Tauri 的 WebView2 **不处理 `target="_blank"`** —— 新窗口请求默认被拒，于是
+ * `<a target="_blank">` 在壳里点了毫无反应（同一页面在浏览器里是正常的）。也不能退化成
+ * `location.href = url`：那会把整个 webview 导航到外站，不可逆。
+ *
+ * 挂 document 级捕获监听而不是逐个改组件：壳内所有前端（聊天 Markdown 链接、
+ * 模块自己的外链、市场页）一次性都修好。
+ */
+function routeExternalLinks(): void {
+  const handler = (event: MouseEvent): void => {
+    // 用 composedPath 找锚点：目标可能是锚点里的 <img>/<svg>/文本节点，
+    // 甚至带自己的 shadow root（此时 event.target 已被重定向，closest 找不到）。
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    let anchor: HTMLAnchorElement | null = null;
+    for (const node of path) {
+      if (node instanceof HTMLAnchorElement) {
+        anchor = node;
+        break;
+      }
+    }
+    if (anchor === null) {
+      const el = event.target as HTMLElement | null;
+      anchor = (el?.closest?.("a[href]") as HTMLAnchorElement | null) ?? null;
+    }
+    if (anchor === null) return;
+    const href = anchor.getAttribute("href") ?? "";
+    // 只接管真正的外链：站内相对路径（/api/...、#anchor）继续走默认行为。
+    if (!/^(?:https?:)?\/\//i.test(href) && !/^mailto:/i.test(href)) return;
+    // 浏览器里**不要拦**：原生导航最稳。拦下来改 window.open 反而会被弹窗拦截器挡掉，
+    // 表现就是「点了没反应」。（壳里没得选，WebView2 不处理 target=_blank。）
+    if (!inTauri()) return;
+    // 组件自己处理（要顺带出提示 / 做埋点）：这里别抢，否则同一次点击会开两次。
+    if (anchor.closest('[data-dasep-external="self"]') !== null) return;
+    event.preventDefault();
+    let abs = href;
+    try {
+      abs = new URL(href, location.href).toString();
+    } catch {
+      /* 解析失败就用原样串 */
+    }
+    void openExternal(abs);
+  };
+  window.addEventListener("click", handler, { capture: true });
+  // 中键也算「打开」：壳里同样被拦，统一交给系统浏览器。
+  window.addEventListener("auxclick", handler as unknown as EventListener, { capture: true });
+}
+
+/** 用系统浏览器打开外链（非 Tauri 环境退回 `window.open`）。
+ *
+ * 返回 `true` = 已经交出去（浏览器打开 / 新窗口），`false` = 全都失败（此时链接已进剪贴板）。
+ * 模块前端可以据此给用户一句可见的提示，而不是「点了没反应」。
+ */
+export async function openExternal(url: string): Promise<boolean> {
+  if (!inTauri()) {
+    const win = window.open(url, "_blank", "noopener,noreferrer");
+    if (win !== null) return true;
+    return copyToClipboard(url);
+  }
+  try {
+    await invoke("open_external", { url });
+    return true;
+  } catch (err) {
+    // 旧壳没有该命令（release 包早于命令加入）/ 命令报错：先退回 window.open，
+    // 再不行就把链接塞进剪贴板，用户能自己粘到浏览器。
+    console.warn("[dasep] open_external 失败，尝试退化路径", err);
+    try {
+      const win = window.open(url, "_blank", "noopener,noreferrer");
+      if (win !== null) return true;
+    } catch {
+      /* WebView2 下通常抛/返回 null */
+    }
+    return copyToClipboard(url);
+  }
+}
+
+async function copyToClipboard(url: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(url);
+    // 给一句可见反馈：壳里「点了没反应」是最难查的故障。
+    const { toast } = await import("@dasep-ai/component");
+    toast("浏览器没能拉起，链接已复制，粘贴到地址栏即可打开", { kind: "info" });
+  } catch {
+    /* 剪贴板也不可用：静默失败，调用方会退回自己的提示 */
+  }
+  return false;
 }

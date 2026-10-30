@@ -22,6 +22,8 @@ export interface RosterMember {
 export interface RosterTeam {
     id: string
     name: string
+    /** 团队头像 id（前端头像目录键；null=未设置 → 前端按名字哈希取群头像渲染）。 */
+    avatar: string | null
     lead: RosterMember | null
     members: RosterMember[]
     /** 成员数（不含 lead；lead 同时是成员时计一次，按成员表为准） */
@@ -67,6 +69,7 @@ export function projectRoster(
         return {
             id: team.id,
             name: team.name,
+            avatar: team.avatar,
             lead,
             members,
             memberCount: members.length,

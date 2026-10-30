@@ -136,13 +136,22 @@ export function apply(ctx: unknown, config: Config): void {
         //  ERR_HTTP_HEADERS_SENT，把「前端没 build」变成一个难懂的崩溃。）
         const html = await renderIndex()
         const s = res as { writeHead(code: number, headers?: Record<string, string>): void; end(body?: string): void }
-        s.writeHead(200, { 'content-type': HTML_MIME })
+        // **index.html 一律不缓存**：它引用的是带 hash 的资源名，一旦被 WebView/浏览器
+        // 缓存住，就会出现「dist 已经重建、壳里跑的还是旧包」这种最难查的现象
+        // （典型症状：改了前端、刷新没变化，甚至点外链毫无反应 —— 旧包里根本没有新逻辑）。
+        s.writeHead(200, { 'content-type': HTML_MIME, 'cache-control': 'no-store, must-revalidate' })
         s.end(html)
       } else {
         const body = await readFile(target)
         const type = MIME[extname(target)] ?? 'application/octet-stream'
+        // 只有**带 hash 的产物**可以长缓存（文件名变了自然失效）；模块入口 / 配置 json
+        // 这类固定名文件必须每次校验，否则换了模块产物前端还是拿旧的。
+        const hashed = /[.-][A-Za-z0-9_-]{8,}\.(?:js|css|woff2?|png|svg)$/i.test(target)
         const s = res as { writeHead(code: number, headers?: Record<string, string>): void; end(body: Buffer): void }
-        s.writeHead(200, { 'content-type': type })
+        s.writeHead(200, {
+          'content-type': type,
+          'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache',
+        })
         s.end(body)
       }
     } catch (error) {
