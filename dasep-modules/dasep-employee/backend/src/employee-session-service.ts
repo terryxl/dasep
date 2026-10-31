@@ -18,6 +18,7 @@ import { isAbsolute } from 'node:path'
 import { type EmployeeChatKind, type EmployeeDetail, type EmployeeSession, type IEmployeeSessionStore, type ITaskBoardStore, type ITeamStore, type TeamTask } from './domain/index.ts'
 import { type DshPromptContentPart, type DshPromptRequest, type SandboxMode, getDbRoot, getDefaultLogger, logCatch, markHeadlessSession, setSandboxMode } from '@dasep-ai/common'
 import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, taskDirUnder, teamSharedDir } from './workspace-defaults.ts'
+import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 
 const log = () => getDefaultLogger('dasep-employee.session')
 
@@ -144,6 +145,22 @@ export interface EmployeeChatOpenResult {
     expectedCwd: string | null
     /** true = 会话 cwd 已知且与当前团队空间不一致 → UI 提示「重开会话」才生效 */
     workspaceDrifted: boolean
+    /**
+     * 本次打开是否**触发了自动重构**（2026-10-31）。
+     * null = 没重构；非 null = 这个返回值是「刚重开的新会话」，UI 据此在聊天里显示一条
+     * 「会话已归档重开」的系统提示（否则用户会觉得上下文莫名其妙断了）。
+     */
+    rebuilt: {
+        /** 被归档的旧会话 id（可点进历史会话查看） */
+        previousSessionId: string
+        trigger: 'turns' | 'tasks'
+        /** 本次触发的阈值（轮次或任务数） */
+        threshold: number
+        /** 触发时旧会话累计的轮次 / 任务数 */
+        reachedTurns: number
+        reachedTasks: number
+        at: number
+    } | null
 }
 
 /**
@@ -216,6 +233,59 @@ export function buildRestartBootstrap(input: {
     return lines.join('\n')
 }
 
+/**
+ * P0-4：这条会话该不该按配置重构（纯函数）。
+ *
+ * 判定刻意保守：
+ *  - **只动主线单聊**（`chat`）。任务会话是「一次任务一条」，重开等于把任务上下文扔掉，
+ *    有害无益；team/test 维度同理不动。
+ *  - **叫停中的不碰**：`interruptedAt` 非空说明人正在干预，重建会把干预状态一起清掉。
+ *  - 总开关关着 → 永远 false（默认关，不改变现有行为）。
+ */
+export function shouldRebuildSession(
+    s: Pick<EmployeeSession, 'chatKind' | 'interruptedAt' | 'turnCount' | 'taskCount'>,
+    cfg: Pick<import('./domain/index.ts').EmployeeSessionSettings, 'rebuildEnabled' | 'rebuildTrigger' | 'rebuildAfterTurns' | 'rebuildAfterTasks'>,
+): boolean {
+    if (!cfg.rebuildEnabled) return false
+    if (s.chatKind !== 'chat') return false
+    if (s.interruptedAt !== null && s.interruptedAt !== undefined) return false
+    if (cfg.rebuildTrigger === 'tasks') return (s.taskCount ?? 0) >= cfg.rebuildAfterTasks
+    return (s.turnCount ?? 0) >= cfg.rebuildAfterTurns
+}
+
+/**
+ * P0-4：主线会话重建后的「交接消息」（纯函数，便于单测）。
+ *
+ * 与 `buildRestartBootstrap` 同一思路：**不复述对话摘要**（那正是要甩掉的"摘要的摘要"），
+ * 只给确定性、可自查的锚点——你是谁、你最近碰过哪些任务、目录在哪、去哪读背景。
+ */
+export function buildChatHandover(input: {
+    employeeName: string
+    trigger: 'turns' | 'tasks'
+    rounds: number
+    tasks: number
+    cwd: string | null
+    recentTasks: readonly { title: string; status: string }[]
+}): string {
+    const { employeeName, trigger, rounds, tasks, cwd, recentTasks } = input
+    const why = trigger === 'tasks'
+        ? `按「完成任务数」触发（上限 ${tasks} 个）`
+        : `按「对话轮次」触发（上限 ${rounds} 轮）`
+    const lines = [
+        `【会话已重建】${employeeName} 的主线会话按配置重开了（${why}），这是**新会话**。`,
+        '旧会话已归档：历史消息还在，但不在你当前的上下文里——**不要假设自己记得刚才的对话**。',
+    ]
+    if (recentTasks.length > 0) {
+        lines.push('', '你近期参与过的任务（对齐用，已完成的不必重做）：')
+        for (const t of recentTasks.slice(0, 10)) lines.push(`- ${t.title}（${t.status}）`)
+    }
+    lines.push('', '请这样继续：')
+    lines.push('1. 需要背景时读团队状态 md（TEAM.md 与你在团队里的 md）和任务板，不要靠回忆；')
+    lines.push('2. 长期记忆若已启用，优先从 memory 读，而不是猜；')
+    lines.push(`3. 工作目录（沙箱可写根）：${cwd === null ? '（未配置团队工作空间，回落默认目录）' : cwd}`)
+    return lines.join('\n')
+}
+
 /** 会话装配服务（注入员工/会话 store + DSH sessionController 窄服务）。 */
 export interface EmployeeSessionService {
     openChat(employeeId: string): Promise<EmployeeChatOpenResult>
@@ -270,6 +340,12 @@ export interface EmployeeSessionService {
      * 返回 true = 确实递交了打断；false = 会话没 attach（没在跑）或 DSH 未提供 cancel。
      */
     cancelTurn(sessionId: string): boolean
+    /**
+     * P0-4：给该员工的**主线会话**记一个"完成任务"（重构触发依据之一）。
+     * 只累加 chat 维度 —— 任务会话是「一任务一条」，它的 task_count 恒为 1 没有意义。
+     * 旁路操作，失败静默（绝不影响任务完成本身）。
+     */
+    bumpTaskCount(employeeId: string): Promise<void>
     /** S21 叫停状态查询（无会话 → undefined）。 */
     interruptState(employeeId: string): Promise<{ employeeId: string; interrupted: boolean; interruptedAt: number | null } | undefined>
     /**
@@ -416,7 +492,34 @@ export function createEmployeeSessionService(deps: {
         })
     }
 
-    function toResult(s: EmployeeSession, existing: boolean, expectedCwd: string | null = null): EmployeeChatOpenResult {
+    /**
+     * 解析会话行上落的「最近一次自动重构」元信息（JSON）。
+     * 坏 JSON / 缺字段一律当「没有重构过」——提示是锦上添花，不能让它挡住打开会话。
+     */
+    function parseRebuildInfo(raw: string | null | undefined): EmployeeChatOpenResult['rebuilt'] {
+        if (raw === null || raw === undefined || raw === '') return null
+        try {
+            const o = JSON.parse(raw) as Record<string, unknown>
+            const previousSessionId = typeof o.from === 'string' ? o.from : ''
+            if (previousSessionId === '') return null
+            return {
+                previousSessionId,
+                trigger: o.trigger === 'tasks' ? 'tasks' : 'turns',
+                threshold: typeof o.threshold === 'number' ? o.threshold : 0,
+                reachedTurns: typeof o.turns === 'number' ? o.turns : 0,
+                reachedTasks: typeof o.tasks === 'number' ? o.tasks : 0,
+                at: typeof o.at === 'number' ? o.at : 0,
+            }
+        } catch {
+            return null
+        }
+    }
+
+    function toResult(
+        s: EmployeeSession,
+        existing: boolean,
+        expectedCwd: string | null = null,
+    ): EmployeeChatOpenResult {
         const recorded = s.cwd === undefined || s.cwd === null || s.cwd === '' ? null : s.cwd
         return {
             employeeId: s.employeeId,
@@ -432,6 +535,9 @@ export function createEmployeeSessionService(deps: {
             // 只有「记录的 cwd 已知」且「团队空间已配置」且「两者不等」才算漂移。
             // 历史行 cwd=NULL（未知）→ 不判漂移：宁可少提示，也不要在老数据上诈唬人。
             workspaceDrifted: recorded !== null && expectedCwd !== null && !sameWorkspace(recorded, expectedCwd),
+            // 从会话行读（不是从本次调用链传）：重构可能发生在后台投喂路径，
+            // 那一刻没有 UI 接返回值，只有落库才能让用户下次打开看到提示。
+            rebuilt: parseRebuildInfo(s.rebuildInfo),
         }
     }
 
@@ -600,6 +706,75 @@ export function createEmployeeSessionService(deps: {
     }
 
     /**
+     * P0-4：按配置重建主线会话；不需要重建 → `undefined`（调用方继续走复用分支）。
+     *
+     * **失败一律回落 undefined**：宁可继续用旧会话，也不能因为重建失败把投喂挡死
+     * （重建是优化项，不是正确性依赖）。
+     */
+    async function maybeRebuildSession(employee: EmployeeDetail, existing: EmployeeSession): Promise<EmployeeChatOpenResult | undefined> {
+        const cfg = getEmployeeModuleSettings().session
+        if (!shouldRebuildSession(existing, cfg)) return undefined
+        const dsh = deps.getDshSessions()
+        if (dsh === undefined) return undefined
+        try {
+            const cwd = await resolveCwdForCreate(employee.id, existing.chatKind, existing.sessionKey)
+            const created = await dsh.create(cwd === undefined ? {} : { cwd })
+            if (created === undefined || typeof created.sessionId !== 'string' || created.sessionId === '') return undefined
+            await applySandboxMode(employee, created.sessionId)
+            if (typeof employee.model === 'string' && employee.model !== '') {
+                await applyEmployeeModel(created.sessionId, employee.model)
+            }
+            // 覆盖映射（同维度+子键）：session_id 换新、status=active。
+            // rebuildInfo 一并落库：重构常发生在后台投喂路径，UI 那会儿不在场，
+            // 只有存下来用户下次打开才能看到「会话已归档重开」。
+            const rebuildInfo = JSON.stringify({
+                from: existing.sessionId,
+                trigger: cfg.rebuildTrigger,
+                threshold: cfg.rebuildTrigger === 'tasks' ? cfg.rebuildAfterTasks : cfg.rebuildAfterTurns,
+                turns: existing.turnCount ?? 0,
+                tasks: existing.taskCount ?? 0,
+                at: Date.now(),
+            })
+            const recorded = await deps.sessions.record(
+                employee.id,
+                created.sessionId,
+                existing.chatKind,
+                existing.sessionKey,
+                cwd ?? null,
+                rebuildInfo,
+            )
+            markHeadlessSession(created.sessionId, true)
+            await deps.sessions.resetRebuildCounters(employee.id, existing.chatKind, existing.sessionKey)
+            log().info('员工主线会话按配置重构（旧会话归档，上下文已交接）', {
+                where: 'dasep-employee/employee-session-service#maybeRebuildSession',
+                fields: {
+                    employeeId: employee.id,
+                    previousSessionId: existing.sessionId,
+                    sessionId: created.sessionId,
+                    trigger: cfg.rebuildTrigger,
+                    turnCount: existing.turnCount ?? 0,
+                    taskCount: existing.taskCount ?? 0,
+                },
+            })
+            // 交接消息：让新会话知道「自己被重开了」而不是彻底失忆。
+            // 不查任务列表（要跨团队聚合，成本高且易失败）；背景让员工自己读状态 md / 任务板。
+            const handover = buildChatHandover({
+                employeeName: employee.name,
+                trigger: cfg.rebuildTrigger,
+                rounds: cfg.rebuildAfterTurns,
+                tasks: cfg.rebuildAfterTasks,
+                cwd: cwd ?? null,
+                recentTasks: [],
+            })
+            await deliverText(created.sessionId, `employee-rebuild-${randomUUID()}`, handover).catch(() => false)
+            return toResult(recorded, false, await expectedCwdOf(employee.id, existing.chatKind, existing.sessionKey))
+        } catch (err) {
+            logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts', fn: 'maybeRebuildSession' }, err, { employeeId: employee.id, previousSessionId: existing.sessionId })
+            return undefined
+        }
+    }
+
+    /**
      * 幂等打开员工会话：可继续（复用 active 会话）或新建（DSH create 成功后落映射）。
      * 维度由入参决定：`chat` 主线（子键 ''）或 `task` 任务会话（子键 = taskId）。
      */
@@ -611,6 +786,10 @@ export function createEmployeeSessionService(deps: {
         const employee = await requireActiveEmployee(employeeId)
         const existing = await deps.sessions.getActive(employeeId, chatKind, sessionKey)
         if (existing !== undefined) {
+            // P0-4：按配置定期重构主线会话（默认关）。放在「复用」之前——
+            // 达标就在这里换掉会话，本次投喂直接落进新会话，不必额外空转一轮。
+            const rebuilt = await maybeRebuildSession(employee, existing)
+            if (rebuilt !== undefined) return rebuilt
             // 复用既有会话也重落一次档：员工/团队改过档后，下次打开即生效（幂等，档没变不通知）。
             await applySandboxMode(employee, existing.sessionId)
             // 团队工作空间可能在建会话之后改过 → 顺带把「期望 cwd」算出来，UI 据此提示重开会话。
@@ -817,6 +996,11 @@ export function createEmployeeSessionService(deps: {
             return id === '' ? false : cancelTurnImpl(id)
         },
 
+        /** P0-4：主线会话的「完成任务」计数 +1（旁路，失败静默）。 */
+        async bumpTaskCount(employeeId): Promise<void> {
+            await deps.sessions.bumpRebuildCounter(employeeId, 'chat', 'task', '').catch(() => {})
+        },
+
         /** S21 查询叫停状态（无会话 → undefined；中断 → interruptedAt 时间戳）。 */
         async interruptState(employeeId): Promise<{ employeeId: string; interrupted: boolean; interruptedAt: number | null } | undefined> {
             const s = await deps.sessions.getActive(employeeId, 'chat')
@@ -865,6 +1049,8 @@ export function createEmployeeSessionService(deps: {
                 })
                 throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
             }
+            // P0-4：轮次计数（重构触发依据）。旁路操作 —— 计数失败绝不影响投递结果。
+            await deps.sessions.bumpRebuildCounter(employeeId, 'chat', 'turn', '').catch(() => {})
             return { accepted: true, employeeId, sessionId: opened.sessionId }
         },
 

@@ -46,13 +46,16 @@ import {
   // 单聊 MCP-UI：复用任务对话页同款「事件投影 → AI 消息挂表单」逻辑
   useChatProjection,
   getMockUiForTool,
+  // 任务列表卡片模板（Lead 拆完任务后在聊天流里渲染成表格，2026-10-31）
+  buildTaskPlanHtml,
 } from '@dasep-ai/component'
-import type { MockUiDefinition } from '@dasep-ai/component'
+import type { MockUiDefinition, TaskPlanCardTask } from '@dasep-ai/component'
 import { encodeQuotes, type QuoteRef } from '@dasep-ai/common'
 import type { EmployeeDetail, EmployeeSession } from '@domain/index'
-import type { EmployeeChatOpenResult } from './services/employee.rpc'
+import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import { ChatComposer } from './ChatComposer'
+import TaskListPanel from './TaskListPanel'
 import { avatarById, employeeAvatar } from './market/employeeAvatars'
 import { buildMockEmployeeChat } from '../../data/mock-chat-history'
 import type { QuoteJumpRequest } from './EmployeeChatMessages'
@@ -60,6 +63,40 @@ import styles from './employees.module.scss'
 
 /** 最多同时携带 6 条引用（与新建任务 Chat 页同口径，超出截断）。 */
 const MAX_QUOTES = 6
+
+/**
+ * Lead 批量派发任务用的协作工具名（与 `TASK_PLAN_TOOL_NAME` 同值）。
+ * 用字面量而不是 import 常量：这里只做「该不该挂任务卡片」的判断，少一条跨包值导入就少一处
+ * `keepExportsAtRuntime` 依赖（那条铁律的成本已经踩过）。
+ */
+const TASK_PLAN_TOOL = 'task_assign'
+
+/**
+ * 从 `task_assign` 的返回正文里抠出任务 id。
+ *
+ * 工具回执逐条形如 `- 标题 → 张三（taskId 3f2a… ）`，**失败项不写 id**，
+ * 所以这串 id 恰好就是「这次真派成了什么」——卡片只认它，不猜。
+ * 正则带 g，复用前必须把 lastIndex 归零（否则第二次调用会从上次位置继续扫）。
+ */
+const TASK_ID_IN_RESULT = /taskId\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi
+
+function extractAssignedTaskIds(resultText: string): string[] {
+  if (resultText === '') return []
+  const out: string[] = []
+  TASK_ID_IN_RESULT.lastIndex = 0
+  for (let m = TASK_ID_IN_RESULT.exec(resultText); m !== null; m = TASK_ID_IN_RESULT.exec(resultText)) {
+    const id = m[1]
+    if (id !== undefined && !out.includes(id)) out.push(id)
+  }
+  return out
+}
+
+/** 两张「seq → html」表内容是否全等（全等就复用旧 Map，避免 iframe 每 10s 重写一次）。 */
+function sameHtmlMap(a: Map<number, string>, b: Map<number, string>): boolean {
+  if (a.size !== b.size) return false
+  for (const [k, v] of b) if (a.get(k) !== v) return false
+  return true
+}
 
 /** 引用条里显示的摘录：压成一行（换行/多空格折叠），超长交给 CSS 省略。 */
 function quotePreview(q: QuoteRef): string {
@@ -71,6 +108,41 @@ function quoteKeyOf(q: QuoteRef): string {
   return q.from === 'external'
     ? `e|${q.sourceLabel ?? ''}|${q.text}`
     : `h|${q.seq ?? q.messageId ?? ''}`
+}
+
+/**
+ * 「会话已归档重开」提示的已读标记（2026-10-31）。
+ *
+ * 后端把重构信息落了库（`dasep_employee_session.rebuild_info`），所以**每次打开**都会带
+ * `rebuilt`；不记住「已看过」就会每次进对话都弹一遍。纯展示偏好 → localStorage，
+ * 只留最近 30 条，避免无限增长（同「置顶」的处理口径）。
+ */
+const REBUILD_SEEN_KEY = 'dasep.employee-workspace.rebuild-seen'
+const REBUILD_SEEN_MAX = 30
+
+function readRebuildSeen(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(REBUILD_SEEN_KEY)
+    if (raw === null) return new Set()
+    const arr: unknown = JSON.parse(raw)
+    if (!Array.isArray(arr)) return new Set()
+    return new Set(arr.filter((x): x is string => typeof x === 'string'))
+  } catch {
+    // 损坏/被禁用（隐私模式）→ 当作没看过；不影响会话本身。
+    return new Set()
+  }
+}
+
+function markRebuildSeen(sessionId: string): Set<string> {
+  const next = readRebuildSeen()
+  next.add(sessionId)
+  const trimmed = Array.from(next).slice(-REBUILD_SEEN_MAX)
+  try {
+    window.localStorage.setItem(REBUILD_SEEN_KEY, JSON.stringify(trimmed))
+  } catch {
+    // 存不进去也不阻断（当前这轮仍是「看过」，靠 state 生效）。
+  }
+  return new Set(trimmed)
 }
 
 /**
@@ -114,6 +186,14 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
 }) {
   /** chatOpen 结果（含真实 DSH sessionId）；null = 尚未就绪或打开失败。这是「当前主线」。 */
   const [chatSession, setChatSession] = useState<EmployeeChatOpenResult | null>(null)
+  /**
+   * 已经看过「会话已归档重开」提示的会话 id 集合（2026-10-31）。
+   *
+   * 后端把重构信息落库了，所以**每次打开**都会带 `rebuilt` —— 必须记住「用户按过知道了」，
+   * 否则每次进对话都弹一遍。落 localStorage（纯展示偏好，不进 db；同「置顶」的做法），
+   * 只留最近 30 个，避免无限增长。
+   */
+  const [rebuildSeen, setRebuildSeen] = useState<Set<string>>(() => readRebuildSeen())
   /** 会话打开阶段的错误（员工停用 / DSH 会话服务未装配等）；发送/流的错误由 hook 自己持有。 */
   const [chatError, setChatError] = useState<string | null>(null)
   /** P1：该员工的全部会话（含已归档），按最近活跃倒序 —— 选择器数据源。 */
@@ -176,13 +256,10 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   /** 只读：正在看一条已归档的历史会话（不能往里发消息）。 */
   const readOnly = viewingSession !== null && viewingSession.status === 'closed'
   /**
-   * 叫停 / 恢复（2026-10-29）。
-   *
-   * 此前 RPC 有 `interrupt` / `resume`、UI 上也有「已叫停」副标题，但**没有任何按钮**
-   * —— 人只能看到自己被叫停，却既叫不停也恢复不了。叫停现在是真打断（DSH session/cancel
-   * + 级联任务会话 + 投喂闸门 + 工具闸门），所以必须给出入口与出口。
+   * 叫停（2026-10-31 调整）：顶栏「叫停/恢复」按钮移除，叫停入口挪进「任务列表」浮动面板
+   * 每行的「⋮ → 叫停」（rpc.taskCancel：真打断该任务正在跑的轮次）。
+   * 输入框上的停止按钮（chat.cancel）仍可打断当前流式回复。
    */
-  const [interruptBusy, setInterruptBusy] = useState(false)
   /**
    * 重开会话（2026-10-29）：`workspace_path` 只影响**新建**会话 —— 团队改过工作空间后，
    * 已在跑的会话 cwd 仍钉在旧目录（沙箱可写根因此不是团队目录，越界写判定不准）。
@@ -190,21 +267,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 这里只在漂移时提示，**绝不自动重开**（会丢上下文，得人点）。
    */
   const [restarting, setRestarting] = useState(false)
-  const interrupted = viewingSession !== null && viewingSession.interruptedAt !== null
-  const toggleInterrupt = async (): Promise<void> => {
-    if (interruptBusy || viewingSession === null) return
-    setInterruptBusy(true)
-    setChatError(null)
-    try {
-      if (interrupted) await rpc.resume(employeeId)
-      else await rpc.interrupt(employeeId)
-      reloadSessions()
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setInterruptBusy(false)
-    }
-  }
 
   /**
    * 空会话的演示历史（mock）：主线会话已就绪（ready）但一条消息都没有时展示。
@@ -229,6 +291,39 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 群聊是 SQLite 纯文本、无工具数据源，这里只预埋管线、不渲染（见 TeamChat）。
    */
   const projection = useChatProjection(chat.events)
+
+  /**
+   * 「本次任务拆分」卡片锚点（2026-10-31 改：按**批次**，不按任务板全量）。
+   *
+   * 每条 `task_assign` 的返回正文里逐条带 `taskId <uuid>`，把它解析出来，于是
+   * 「这张卡属于哪批任务」是确定的：**一次派发 = 一张卡 = 这几条任务**。
+   * 派发失败的条目本来就不在返回里 → 卡片天然只反映「这次真派成了什么」。
+   *
+   * 同一会话里派了多次 → 多条 AI 消息各有一张卡，各看各的；同一轮里连派两次会合并成一张。
+   */
+  const planBatches = useMemo(() => {
+    const m = new Map<number, string[]>()
+    for (const pt of projection.turns) {
+      let aiSeq: number | null = null
+      for (const n of pt.nodes) {
+        if (n.kind === 'assistant-step' && n.seq > 0) aiSeq = n.seq
+        if (n.kind !== 'tool-call' || n.name !== TASK_PLAN_TOOL || aiSeq === null) continue
+        const ids = extractAssignedTaskIds(n.resultText)
+        if (ids.length === 0) continue
+        const prev = m.get(aiSeq) ?? []
+        m.set(aiSeq, [...prev, ...ids.filter((id) => !prev.includes(id))])
+      }
+    }
+    return m
+  }, [projection])
+
+  /** 所有批次的任务 id 并集：一次 IN 查询就把所有卡片的数据拿齐。 */
+  const planTaskIds = useMemo(() => {
+    const out: string[] = []
+    for (const ids of planBatches.values()) for (const id of ids) if (!out.includes(id)) out.push(id)
+    return out
+  }, [planBatches])
+
   const mockUiByAiSeq = useMemo(() => {
     const m = new Map<number, MockUiDefinition>()
     for (const pt of projection.turns) {
@@ -245,6 +340,100 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     return m
   }, [projection])
 
+  /** 有 `task_assign` 锚点才去拉任务/团队数据：没拆过任务的会话不该多出请求。 */
+  const hasPlanCard = planBatches.size > 0
+
+  // ── 「本次拆分」卡片数据：只取该次派出的那几条任务，不看团队全量 ────────────────────
+  /** 批次任务的最新状态（轮询；一次 IN 查询覆盖所有卡片）。 */
+  const [planTasks, setPlanTasks] = useState<TeamTaskWire[]>([])
+  useEffect(() => {
+    if (planTaskIds.length === 0) return
+    let alive = true
+    const load = () => {
+      rpc.taskListByIds(planTaskIds)
+        .then((list) => { if (alive) setPlanTasks(list) })
+        .catch(() => { /* 拉取失败保留上一次快照，卡片不至于变空 */ })
+    }
+    load()
+    // 10s：任务板是 15s，卡片在聊天窗口里被盯着看，稍快一点。
+    const timer = setInterval(load, 10000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [rpc, planTaskIds])
+
+  /** 团队 id → 名（卡片标题里的「· 增长团队」）。 */
+  const [teamNameById, setTeamNameById] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (!hasPlanCard) return
+    let alive = true
+    rpc.teamList()
+      .then((list) => {
+        if (!alive) return
+        const map: Record<string, string> = {}
+        for (const t of list) map[t.id] = t.name
+        setTeamNameById(map)
+      })
+      .catch(() => { /* 拿不到就只显示「任务拆分」，不影响表格 */ })
+    return () => { alive = false }
+  }, [rpc, hasPlanCard])
+
+  /** 员工 id → 显示名（任务行的「负责人」列）。 */
+  const [empNameById, setEmpNameById] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (!hasPlanCard) return
+    let alive = true
+    rpc.employeeList()
+      .then((list) => {
+        if (!alive) return
+        const map: Record<string, string> = {}
+        for (const e of list) map[e.id] = e.name
+        setEmpNameById(map)
+      })
+      .catch(() => { /* 名字拿不到就显示「未知员工」，不影响卡片渲染 */ })
+    return () => { alive = false }
+  }, [rpc, hasPlanCard])
+
+  /**
+   * 每个批次一张卡：AI 消息 seq → HTML。
+   *
+   * 模板要求数据**内联进 HTML**（静态 iframe 收不到 toolInput 增量通知，见 buildTaskPlanHtml 注释），
+   * 而 html 换了会让 iframe 重写一次 —— 所以内容没变就复用旧 Map（`sameHtmlMap`），
+   * 否则 10s 轮询会让卡片周期性闪一下。`updatedAt` 取任务自身的更新时间而非 Date.now()，
+   * 正是为了「没变化 → 生成的 HTML 逐字相同」。
+   */
+  const [planHtmlBySeq, setPlanHtmlBySeq] = useState<Map<number, string>>(() => new Map())
+  useEffect(() => {
+    if (planBatches.size === 0 || planTasks.length === 0) return
+    const byId = new Map(planTasks.map((t) => [t.id, t]))
+    const next = new Map<number, string>()
+    for (const [seq, ids] of planBatches) {
+      const tasks: TaskPlanCardTask[] = []
+      let teamId: string | null = null
+      let updatedAt = 0
+      for (const id of ids) {
+        const t = byId.get(id)
+        if (t === undefined) continue   // 任务查不到（脏 id / 已清库）：跳过，不编假行
+        teamId ??= t.teamId
+        updatedAt = Math.max(updatedAt, t.updatedAt)
+        tasks.push({
+          id: t.id,
+          title: t.title,
+          // 未分配 / 员工被删（列表里查不到名字）都给可直接展示的文案，模板不再兜底
+          assignee: t.ownerId === null ? '未分配' : (empNameById[t.ownerId] ?? '未知员工'),
+          // 叫停的任务 status 仍是 completed（DB CHECK 三态），靠 cancelledAt 区分
+          status: t.cancelledAt !== null ? 'cancelled' : t.status,
+        })
+      }
+      if (tasks.length === 0) continue
+      next.set(seq, buildTaskPlanHtml({
+        teamName: teamId === null ? '' : (teamNameById[teamId] ?? ''),
+        tasks,
+        updatedAt,
+        limit: 12,
+      }))
+    }
+    setPlanHtmlBySeq((prev) => (sameHtmlMap(prev, next) ? prev : next))
+  }, [planBatches, planTasks, empNameById, teamNameById])
+
   /** 给每条消息附加 mockUi：仅命中 mock 注册表的 AI 消息建新对象，其余保持引用稳定（MessageRow memo 不失效）。 */
   const messageList = useMemo(() => {
     if (showMockHistory) return mockHistory
@@ -252,11 +441,17 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     return chat.messages.map((m) => {
       if (m.role === 'ai' && m.seq != null) {
         const mu = mockUiByAiSeq.get(m.seq) ?? null
-        if (mu !== null) return { ...m, mockUi: mu }
+        if (mu === null) return m
+        // 任务拆分卡片：用**该次**派发的任务替换模板空态；数据没到 / 一条都查不到 → 不挂（不留空卡）
+        if (mu.toolName === TASK_PLAN_TOOL) {
+          const html = planHtmlBySeq.get(m.seq)
+          return html === undefined ? m : { ...m, mockUi: { ...mu, html } }
+        }
+        return { ...m, mockUi: mu }
       }
       return m
     })
-  }, [showMockHistory, mockHistory, chat.messages, mockUiByAiSeq])
+  }, [showMockHistory, mockHistory, chat.messages, mockUiByAiSeq, planHtmlBySeq])
 
   /** 切到「推理链路」时补一次历史链（loadChain 内部幂等：只把 snapshot records 构建一次）。 */
   useEffect(() => {
@@ -338,6 +533,60 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
 
   /** 会话打开中：既没结果也没报错（此时消息区显示骨架 / 输入框禁用）。 */
   const opening = chatSession === null && chatError === null
+
+  // ── 「任务列表」浮动竖条（2026-10-31）：该员工在各团队的当前任务 ─────────────────
+  const [tasksOpen, setTasksOpen] = useState(false)
+  const [empTasks, setEmpTasks] = useState<TeamTaskWire[]>([])
+  const [stopBusyId, setStopBusyId] = useState<string | null>(null)
+  /** 执行人 / 团队显示名（面板打开时拉一次；员工改名低频，不轮询）。 */
+  const [taskNames, setTaskNames] = useState<{ emp: Record<string, string>; team: Record<string, string> }>({ emp: {}, team: {} })
+  useEffect(() => {
+    if (!tasksOpen) return
+    let alive = true
+    const load = () => {
+      rpc.taskListByOwner(employeeId).then((l) => { if (alive) setEmpTasks(l) }).catch(() => { /* 拉失败保留旧数据 */ })
+    }
+    load()
+    const t = setInterval(load, 10000)
+    return () => { alive = false; clearInterval(t) }
+  }, [rpc, employeeId, tasksOpen])
+  useEffect(() => {
+    if (!tasksOpen) return
+    let alive = true
+    Promise.all([rpc.employeeList().catch(() => []), rpc.teamList().catch(() => [])])
+      .then(([es, ts]) => {
+        if (!alive) return
+        const emp: Record<string, string> = {}
+        for (const e of es) emp[e.id] = e.name
+        const team: Record<string, string> = {}
+        for (const t of ts) team[t.id] = t.name
+        setTaskNames({ emp, team })
+      })
+    return () => { alive = false }
+  }, [rpc, tasksOpen])
+  /** 当前任务：未完成且未叫停；执行中在前、按开工时间倒序，排队按创建时间倒序。 */
+  const activeEmpTasks = useMemo(() => {
+    const run = empTasks.filter((t) => t.cancelledAt === null && t.status === 'in_progress')
+      .sort((a, b) => (b.claimedAt ?? 0) - (a.claimedAt ?? 0))
+    const wait = empTasks.filter((t) => t.cancelledAt === null && t.status === 'pending')
+      .sort((a, b) => b.createdAt - a.createdAt)
+    return [...run, ...wait]
+  }, [empTasks])
+  const stopTask = async (t: TeamTaskWire): Promise<void> => {
+    if (stopBusyId !== null) return
+    if (!window.confirm(`叫停任务「${t.title}」？\n\n负责人正在执行的一轮会被立即打断，任务置为已叫停。`)) return
+    setStopBusyId(t.id)
+    try {
+      await rpc.taskCancel(t.id, t.revision, '真人从单聊任务列表叫停')
+      const l = await rpc.taskListByOwner(employeeId)
+      setEmpTasks(l)
+    } catch (err) {
+      window.alert(`叫停失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setStopBusyId(null)
+    }
+  }
+
   /** 输入框可否发送：会话已 open、不在只读态，且正文或附件至少一个非空。 */
   const hasPayload = draft.trim() !== '' || attachments.items.length > 0
 
@@ -446,49 +695,50 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
             <span className={styles.chatRole} title={employee.role}>{employee.role}</span>
           ) : null}
         </span>
-        {/* 会话控制区：任务模式每任务只有一条会话、无分叉，只给「返回」回到任务板；
-            普通单聊才有「会话选择器 + ＋新建」分叉。 */}
+        {/* 会话控制区（2026-10-31）：全部改「图标+文字」幽灵按钮，hover 出用途提示。
+            任务列表 = 该员工进行中任务的浮动竖条（叫停挪进每行 ⋮ 菜单）；
+            会话 = 弹层切换/查阅历史会话（含已归档只读）；新建 = 归档当前主线并开新主线。 */}
         {taskId !== undefined ? (
-          <button
-            type="button"
-            className={styles.ssnBtn}
-            title="返回任务板"
-            onClick={() => onClose?.()}
-          >
-            返回
-          </button>
-        ) : (
           <div className={styles.ssnWrap}>
             <button
               type="button"
               className={styles.ssnBtn}
+              title="返回任务板"
+              onClick={() => onClose?.()}
+            >
+              返回
+            </button>
+          </div>
+        ) : (
+          <div className={styles.ssnWrap}>
+            <button
+              type="button"
+              className={tasksOpen ? `${styles.headGhost} ${styles.headGhostOn}` : styles.headGhost}
+              title="查看该员工进行中的任务（标题 / 状态 / 执行耗时 / 执行人；行尾 ⋮ 可详细 / 叫停 / 引用回复）"
+              onClick={() => setTasksOpen((v) => !v)}
+            >
+              {ICONS['filecheck']}
+              任务列表
+            </button>
+            <button
+              type="button"
+              className={styles.headGhost}
               disabled={chatSession === null}
-              title="切换会话（可切回已归档的历史会话查阅）"
+              title="切换会话：弹层列出他的全部会话（含已归档），选中可切回只读查阅"
               onClick={() => setMenuOpen((v) => !v)}
             >
+              {ICONS['chat']}
               会话 {sessions.length}
             </button>
             <button
               type="button"
-              className={styles.ssnBtn}
+              className={styles.headGhost}
               disabled={chatSession === null || forking}
-              title={forking ? '正在新建会话…' : '归档当前会话，开一条新的主线'}
+              title="新建会话：归档当前主线（不删，可在「会话」切回查阅），开一条干净的新主线"
               onClick={() => void startNewSession()}
             >
-              {forking ? '…' : '＋新建'}
-            </button>
-            <button
-              type="button"
-              className={styles.ssnBtn}
-              disabled={chatSession === null || interruptBusy || viewingSession === null || readOnly}
-              title={
-                interrupted
-                  ? '恢复：解除叫停，之后还能继续给他发消息'
-                  : '叫停：立即打断他正在跑的这一轮，并停掉他的全部任务会话（再发消息会被拒）'
-              }
-              onClick={() => void toggleInterrupt()}
-            >
-              {interruptBusy ? '…' : interrupted ? '恢复' : '叫停'}
+              {ICONS['plus']}
+              {forking ? '新建中…' : '新建'}
             </button>
             {menuOpen && (
               <div className={styles.ssnMenu}>
@@ -516,6 +766,22 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
       {readOnly && (
         <div className={styles.ssnNotice}>
           正在查阅已归档的历史会话（只读）。要继续对话请切回主线或新建会话。
+        </div>
+      )}
+      {/* 自动重构提示（2026-10-31）：后端按「轮次 / 任务数」阈值重开了主线，上下文已交接。
+          不提示的话用户会觉得「刚才聊的东西它怎么不记得了」——这是静默优化最容易踩的坑。 */}
+      {viewSessionId === null && chatSession !== null && chatSession.rebuilt !== null && !rebuildSeen.has(chatSession.sessionId) && (
+        <div className={styles.chatRebuildBar}>
+          <span className={styles.chatDriftText}>
+            会话已归档重开（
+            {chatSession.rebuilt.trigger === 'tasks'
+              ? `按任务数 ${chatSession.rebuilt.threshold} 个`
+              : `按对话轮次 ${chatSession.rebuilt.threshold} 轮`}
+            触发）：上下文已交接给新会话，原会话仍可在左侧「会话」里查看。
+          </span>
+          <button type="button" className={styles.ssnBtn} onClick={() => setRebuildSeen(markRebuildSeen(chatSession.sessionId))}>
+            知道了
+          </button>
         </div>
       )}
       {/* 工作空间漂移提示（2026-10-29）：团队改过工作空间，但这条会话还钉在旧目录 ——
@@ -613,6 +879,26 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
         }))}
         mentionItems={composerMentions}
       />
+      {/* 任务列表浮动竖条（悬浮在聊天区右上；该员工跨团队的当前任务） */}
+      {tasksOpen && (
+        <TaskListPanel
+          title={`${employee?.name ?? '员工'} 的任务`}
+          tasks={activeEmpTasks}
+          empNameOf={(id) => (id === null ? '未分配' : (taskNames.emp[id] ?? '未知员工'))}
+          teamNameOf={(id) => taskNames.team[id] ?? ''}
+          stopBusyId={stopBusyId}
+          onClose={() => setTasksOpen(false)}
+          onStop={(t) => void stopTask(t)}
+          onQuote={(t) => quoteReply({
+            messageId: null,
+            seq: null,
+            role: 'ai',
+            from: 'external',
+            sourceLabel: `任务 · ${t.ownerId === null ? '未分配' : (taskNames.emp[t.ownerId] ?? '未知员工')}`,
+            text: `[任务] ${t.title}`,
+          })}
+        />
+      )}
     </ChatDropZone>
   )
 }

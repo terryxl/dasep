@@ -40,6 +40,16 @@ const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/index.ts', fn: '
 /** 进程级默认 logger（惰性取用）。 */
 const log = () => getDefaultLogger('dasep-employee-store')
 
+/**
+ * 系统回执发件人（2026-10-31 修正）。
+ *
+ * `chatStore.send` 对 `senderKind='human'` 强制 `user:<uuid>` 正则 —— 此前看门狗/容错闭环
+ * 一律传 `senderId: 'system'`，**必然抛错**，而外层 try/catch 把它吞了：催办/回收/升级这些
+ * 通知从来没进过群聊（任务状态变了，人什么都没看到）。这里统一换成合法的系统零 UUID，
+ * 与 `employee-rpc.ts` 的 `SYSTEM_USER_ID` 同值（前端按 id 区分系统消息与「我发的」）。
+ */
+const SYSTEM_SENDER_ID = 'user:00000000-0000-4000-8000-000000000000'
+
 /** 应用业务库路径：`~/.dasep/storage/dasep.db`（与本地向量库/自动化/skill 同文件）。 */
 function resolveDbPath(): string {
   return join(getDbRoot(), 'dasep.db')
@@ -248,7 +258,10 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   skillStore = createSkillStore(db)
   sessionStore = createEmployeeSessionStore(db)
   mailboxStore = createMailboxStore(db)
-  taskBoardStore = createTaskBoardStore(db)
+  // F5（2026-10-31）：回收冷却时长现读设置（改配置下一轮巡检/认领即生效，无需重启）。
+  taskBoardStore = createTaskBoardStore(db, {
+    reclaimCooldownMs: () => getEmployeeModuleSettings().sla.reclaimCooldownMinutes * 60_000,
+  })
   chatStore = createChatStore(db)
   meetingStore = createMeetingStore(db)
   auditStore = createAuditStore(db)
@@ -302,6 +315,40 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     employees: employeeStore,
     teams: teamStore,
     taskBoard: taskBoardStore,
+    // T4（2026-10-31）：授权超时不再静默 —— 落审计 + 团队聊天室回执，让人知道「谁因没及时点授权而失败」。
+    // 员工侧无需额外回执：超时会解除工具调用的等待，DSH 会把「被拒绝」直接返回给那一轮（员工看得见原因）。
+    onExpired: async (item, waitedMs) => {
+      const waitedMin = Math.max(1, Math.round(waitedMs / 60_000))
+      await auditStore?.record({
+        actorKind: 'human',
+        employeeId: item.employeeId,
+        userId: 'user:local',
+        teamId: item.teamId,
+        action: 'approval/timeout-reject',
+        target: item.toolName,
+        detailJson: JSON.stringify({
+          askId: item.id,
+          sessionId: item.sessionId,
+          taskId: item.taskId,
+          escalation: item.escalation,
+          waitedMinutes: waitedMin,
+        }),
+      })
+      if (item.teamId === null || item.teamId === '') return
+      const who = item.employeeName ?? '员工'
+      const where = item.taskTitle === null ? '' : `（任务「${item.taskTitle}」）`
+      try {
+        await chatStore?.send({
+          teamId: item.teamId,
+          senderKind: 'human',
+          senderId: SYSTEM_SENDER_ID,
+          senderName: '授权中枢',
+          content: `⏱ ${who}${where}申请的「${item.toolName}」授权等待 ${waitedMin} 分钟无人处理，已按拒绝处理。若该操作确实需要，请在任务板重新发起授权。`,
+        })
+      } catch {
+        // 回执失败属可见性降级，不影响已有审计（审计是追责底稿）。
+      }
+    },
   })
   // 员工会话没有聊天窗 → 全部登记为「无 UI 会话」，授权请求存活 30 分钟而不是 120s
   // （否则任务板还没轮询到就被静默判拒）。启动预热：库里已有的会话（含历史）一并登记。
@@ -404,11 +451,15 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   // 持久化队列：进程崩溃不丢，重启续发。
   // ⚠️ 时序：必须**无条件启动**、每 tick 惰性查 dasepImApi——im 模块可能晚于本模块 apply
   // （apply 时一次性的 `if (shared.dasepImApi !== undefined)` 会漏启，回复永久滞留 pending）。
+  // P0-2：定时器防重入 —— 单例 in-flight 锁，避免回调未结束时下一 tick 又进入（与 recoverPending 并发重投）。
+  const outboxBusy = { v: false }
   const outboxTimer: ReturnType<typeof setInterval> = setInterval(() => {
-    const imApi = shared.dasepImApi
-    if (imApi === undefined) return // im 模块尚未装配，本轮跳过
+    if (outboxBusy.v) return
+    outboxBusy.v = true
     void (async () => {
       try {
+        const imApi = shared.dasepImApi
+        if (imApi === undefined) return // im 模块尚未装配，本轮跳过
         const items = await imBridgeStore!.takePendingOutbox(10)
         for (const it of items) {
           const ok = await imApi.send({ channel: it.channel, chatType: it.chatType, to: it.externalKey, text: it.text })
@@ -416,6 +467,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         }
       } catch {
         // 单轮失败不阻断（下轮重试）；连接未建立时 send 返回 false，消息留在 pending。
+      } finally {
+        outboxBusy.v = false
       }
     })()
   }, 2000)
@@ -428,7 +481,11 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   // （markReplied → pending）后，解析回复 @：命中 → 任务（taskPlan 拆真人原消息 → 子任务指派
   // 给被@员工 + claim + 定向投喂）；未命中 → 判定为讨论 → 以 Lead 身份回发聊天室。完成 markDone。
   let leadIntentTimer: ReturnType<typeof setInterval> | null = null
+  // P0-2：防重入 in-flight 锁（与 outbox 同款）—— 回调未结束时下一 tick 不进入，避免两轮并发取同一条意图。
+  const leadIntentBusy = { v: false }
   leadIntentTimer = setInterval(() => {
+    if (leadIntentBusy.v) return
+    leadIntentBusy.v = true
     void (async () => {
       // U2：attempts/intentId 声明在 try 外——catch 需要它们判定是否置 failed 终态。
       let intentId = ''
@@ -444,9 +501,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         intentId = intent.id
         intentTeamId = intent.teamId
         intentSender = intent.senderName
-        attempts = intent.attempts + 1
-        // 取到即 +1：无论成败都计数；≥重试上限后 takePending 不再取（毒丸不再阻塞队列）。
-        await leadIntentStore!.incAttempt(intent.id)
+        // 取到即已计入 attempts（takePending 内部原子 attempts+1）；不再重复 incAttempt，否则翻倍。
+        attempts = intent.attempts
         const lead = await teamStore!.get(intent.teamId)
         const roster: { name: string; nickname?: string | null; id: string }[] = []
         const seen = new Set<string>()
@@ -590,16 +646,21 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               teamId: intentTeamId === '' ? undefined : intentTeamId,
               action: 'lead-intent/failed',
               target: intentSender,
-              detailJson: JSON.stringify({ intentId, attempts, maxAttempts: mod.assign.intentMaxAttempts, reason: 'consume-retry-exhausted' }),
+              detailJson: JSON.stringify({ intentId, attempts, maxAttempts, reason: 'consume-retry-exhausted' }),
             })
-            log().warn(`Lead 意图重试 ${mod.assign.intentMaxAttempts} 次仍失败 → 置 failed 终态（毒丸已隔离，队列继续消费）`, {
+            log().warn(`Lead 意图重试 ${maxAttempts} 次仍失败 → 置 failed 终态（毒丸已隔离，队列继续消费）`, {
               where: `${WHERE.file}#apply()`,
               intentId,
             })
           } catch {
             // 置终态失败不影响队列（takePending 已排除 attempts≥3）
           }
+        } else if (intentId !== '') {
+          // P1-5：未达重试上限 → 回退 claimed_at，下轮 takePending 可正常重取（避免卡「已认领」永久不动）。
+          await leadIntentStore!.releaseClaim(intentId).catch(() => {})
         }
+      } finally {
+        leadIntentBusy.v = false
       }
     })()
   }, 2000)
@@ -621,9 +682,26 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   // awaiting 兜底超时可配（employeeModule.assign.intentAwaitingTimeoutSeconds，秒 → ms）。
   const awaitingTimeoutMs = () => getEmployeeModuleSettings().assign.intentAwaitingTimeoutSeconds * 1000
   let supervisorTimer: ReturnType<typeof setInterval> | null = null
+  // P0-2：防重入 in-flight 锁（与 outbox / leadIntent 同款）—— 60s 一轮重活，回调未结束时下一 tick 不进入。
+  const supervisorBusy = { v: false }
   supervisorTimer = setInterval(() => {
+    if (supervisorBusy.v) return
+    supervisorBusy.v = true
     void (async () => {
       try {
+        // T4（2026-10-31）：授权超时主动清扫。此前只在「有人来查授权列表」时才结案，
+        // 没人看任务板 = 员工干等到数据源 30min 硬超时，且人永远不知道错过了什么。
+        try {
+          const expired = await approvalService.sweepTimeouts()
+          if (expired > 0) {
+            log().info('授权超时清扫完成（已 fail-closed 拒绝并回执）', {
+              where: `${WHERE.file}#apply()`,
+              expired,
+            })
+          }
+        } catch (err) {
+          log().warn('授权超时清扫失败（下轮重试）', { where: `${WHERE.file}#apply()`, error: String(err) })
+        }
         // U3：awaiting 超过兜底时限（Lead 未回复）→ 以 Lead 身份回聊天室 + 置终态，不再永久挂起。
         const mod = getEmployeeModuleSettings()
         const waitMin = mod.assign.intentAwaitingTimeoutSeconds / 60
@@ -689,7 +767,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             await chatStore!.send({
               teamId: task.teamId,
               senderKind: 'human',
-              senderId: 'system',
+              senderId: SYSTEM_SENDER_ID,
               senderName: 'SLA 看门狗',
               content: `⏰ 任务「${task.title}」停滞 ${res.reason}，请尽快推进或主动释放，避免被自动回收。`,
             })
@@ -706,19 +784,40 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           } else {
             // overdue → 回收（release 回 pending）+ 通知 Lead 重新指派。
             // 回收开关可配（employeeModule.sla.autoRecycle）：关闭后只通知不动任务（催办语义）。
-            const recycle = getEmployeeModuleSettings().sla.autoRecycle
+            const slaCfg = getEmployeeModuleSettings().sla
+            const recycle = slaCfg.autoRecycle
             const cur = await taskBoardStore!.get(task.id)
+            // 显式初始化为 undefined：后续分支只在「真的回收了」时才有值，
+            // 声明为 `typeof cur` 而不初始化会触发 TS「used before assigned」。
+            let reclaimed: typeof cur = undefined
             if (recycle && cur && cur.status === 'in_progress') {
-              await taskBoardStore!.release(task.id, cur.revision)
+              // F5（2026-10-31）：回收走记账版（reclaim_count+1 + 记录原负责人与时刻），
+              // 供「原负责人冷却」与「连续回收升级人工」判定 —— 纯 release 不计账，冷却就无从判断。
+              reclaimed = await taskBoardStore!.recordReclaim(task.id, cur.revision)
+            }
+            // F5：同一任务被回收达上限 → 升级人工（置死信停止自动重派），避免无限「回收-重认领」。
+            let escalated = false
+            const maxReclaims = slaCfg.maxReclaims
+            if (reclaimed !== undefined && maxReclaims > 0 && reclaimed.reclaimCount >= maxReclaims) {
+              try {
+                escalated = await taskBoardStore!.markDeadLetter(
+                  task.id,
+                  `SLA 连续回收 ${reclaimed.reclaimCount} 次仍未完成，已升级人工处理（自动重派停止）`,
+                )
+              } catch {
+                escalated = false
+              }
             }
             await chatStore!.send({
               teamId: task.teamId,
               senderKind: 'human',
-              senderId: 'system',
+              senderId: SYSTEM_SENDER_ID,
               senderName: 'SLA 看门狗',
-              content: recycle
-                ? `⚠️ 任务「${task.title}」已超时（${res.reason}），已自动回收并退回待认领，请 Lead 重新指派。`
-                : `⚠️ 任务「${task.title}」已超时（${res.reason}），请尽快跟进（自动回收已关闭，任务保持原状）。`,
+              content: escalated
+                ? `🚨 任务「${task.title}」已连续 ${reclaimed?.reclaimCount ?? maxReclaims} 次超时回收，已停止自动重派并转人工处理（任务板标记为投递/执行异常）。请 Lead 或真人接手。`
+                : recycle
+                  ? `⚠️ 任务「${task.title}」已超时（${res.reason}），已自动回收并退回待认领，请 Lead 重新指派。`
+                  : `⚠️ 任务「${task.title}」已超时（${res.reason}），请尽快跟进（自动回收已关闭，任务保持原状）。`,
             })
             await auditStore!.record({
               actorKind: 'human',
@@ -727,7 +826,14 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               teamId: task.teamId,
               action: 'task/sla-overdue-release',
               target: task.title,
-              detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, leadId, reason: res.reason }),
+              detailJson: JSON.stringify({
+                taskId: task.id,
+                ownerId: task.ownerId,
+                leadId,
+                reason: res.reason,
+                reclaimCount: reclaimed?.reclaimCount ?? task.reclaimCount,
+                escalated,
+              }),
             })
             log().info('SLA 看门狗：任务超时 → 回收并退回待认领', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId, leadId })
           }
@@ -754,7 +860,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           await chatStore!.send({
             teamId: task.teamId,
             senderKind: 'human',
-            senderId: 'system',
+            senderId: SYSTEM_SENDER_ID,
             senderName: '容错闭环',
             content: `⚠️ 任务「${task.title}」的负责员工已停用/不存在，已自动回收并退回待认领，请重新指派。`,
           })
@@ -784,7 +890,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             await chatStore!.send({
               teamId: task.teamId,
               senderKind: 'human',
-              senderId: 'system',
+              senderId: SYSTEM_SENDER_ID,
               senderName: '容错闭环',
               content: `🔴 任务「${task.title}」失败${overCap ? `已重试 ${task.retryCount} 次` : `（${fault === 'business' ? '业务错误' : '原因不明'}）`}，已转死信，需人工介入处理。`,
             })
@@ -807,7 +913,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             await chatStore!.send({
               teamId: task.teamId,
               senderKind: 'human',
-              senderId: 'system',
+              senderId: SYSTEM_SENDER_ID,
               senderName: '容错闭环',
               content: `🔄 任务「${task.title}」瞬态失败（第 ${task.retryCount} 次），已自动退回待认领重试，请相关员工重新认领或 Lead 重新指派。`,
             })
@@ -830,10 +936,12 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           log().warn(`U8 mailbox 周期重投失败：${String(err)}`, { where: `${WHERE.file}#apply()` })
         }
 
-      } catch {
-        // 单轮巡检失败不阻断（下轮重试）
-      }
-    })()
+    } catch {
+      // 单轮巡检失败不阻断（下轮重试）
+    } finally {
+      supervisorBusy.v = false
+    }
+  })()
   }, 60_000)
   log().info('巡检器已启动（60s；U3 awaiting 超时兜底，P5 的 SLA/容错挂同一 tick）', { where: `${WHERE.file}#apply()` })
   log().debug(`数字员工库就绪：${dbPath}（${employeeCreated ? '已建表' : '表已存在，跳过'}）；RPC channel=${EMPLOYEE_CHANNEL}；员工会话装配 ${getSessionsService(ctx) === undefined ? 'apply 时未探测到 ctx.sessionController（惰性，openChat 调用时才解析，若终未装配则报错）' : 'apply 时已就绪'}`, {

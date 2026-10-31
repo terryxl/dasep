@@ -22,7 +22,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
-import type { EmployeeApprovalWire, TeamTaskWire } from './services/employee.rpc'
+import type { EmployeeApprovalWire, MailboxDeadLetterWire, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import TaskPager from './TaskPager'
 import styles from './employees.module.scss'
@@ -117,10 +117,9 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
 
   const loadApprovals = async () => {
     try {
-      const all = await Promise.all(
-        teamIds.map((id) => rpc.approvalPending({ teamId: id }).catch(() => [] as readonly EmployeeApprovalWire[])),
-      )
-      setApprovals(all.flat() as EmployeeApprovalWire[])
+      // P1-2：单次批量拉取（后端按 teamIds 合并去重），替代「按团队数扇出」的 N 次调用。
+      const all = await rpc.approvalPending({ teamIds }).catch(() => [] as readonly EmployeeApprovalWire[])
+      setApprovals(all as EmployeeApprovalWire[])
     } catch {
       /* 授权区块降级为空（不影响任务列表） */
     }
@@ -165,6 +164,85 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     const min = Math.ceil(ms / 60_000)
     if (min < 60) return `${min} 分钟`
     return `${Math.floor(min / 60)} 小时 ${min % 60} 分`
+  }
+
+  // ── F2（2026-10-31）投递异常（死信）：重试耗尽的 mailbox 消息不再静默消失 ──
+  //
+  // 语义：死信 ≠ 丢失，是「系统不再自动重投，等人判断」。所以这里只提供两个动作：
+  //   重投（清死信标记 → 回流 queued，由 outbox 恢复循环接管）、归档（dead_letter=2，保留正文作取证）。
+  // 默认折叠：正常运行时它永远是 0，展开才占版面。
+  const [deadLetters, setDeadLetters] = useState<MailboxDeadLetterWire[]>([])
+  const [dlqOpen, setDlqOpen] = useState(false)
+  const [dlqBusy, setDlqBusy] = useState<string | null>(null)
+  const [dlqNotice, setDlqNotice] = useState<string | null>(null)
+
+  const loadDeadLetters = async () => {
+    try {
+      setDeadLetters(await rpc.mailboxDeadLetters({ limit: 50 }))
+    } catch {
+      /* 死信区降级为空（不影响任务列表） */
+    }
+  }
+
+  useEffect(() => {
+    void loadDeadLetters()
+    // 60s：死信是低频事件，没必要跟着授权的 5s 节奏刷。
+    const timer = setInterval(() => { void loadDeadLetters() }, 60000)
+    return () => clearInterval(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const mailBoxLabel = (mailbox: string): string => {
+    if (mailbox.startsWith('team:')) {
+      const id = mailbox.slice(5)
+      return `团队「${teams.find((t) => t.id === id)?.name ?? id.slice(0, 8)}」`
+    }
+    return employees.find((e) => e.id === mailbox)?.name ?? mailbox.slice(0, 8)
+  }
+
+  /** payload 是 JSON 字符串；取出正文首句做预览，取不到就原样截断。 */
+  const deadLetterPreview = (payload: string): string => {
+    let text = payload
+    try {
+      const obj = JSON.parse(payload) as { text?: unknown; originalText?: unknown }
+      const inner = typeof obj.text === 'string' ? obj.text : typeof obj.originalText === 'string' ? obj.originalText : ''
+      if (inner !== '') text = inner
+    } catch {
+      /* 非 JSON：直接用原文 */
+    }
+    const flat = text.replace(/\s+/g, ' ').trim()
+    return flat.length > 80 ? `${flat.slice(0, 80)}…` : flat
+  }
+
+  const reviveDeadLetter = async (item: MailboxDeadLetterWire) => {
+    if (dlqBusy !== null) return
+    setDlqBusy(item.id)
+    setDlqNotice(null)
+    try {
+      const res = await rpc.mailboxRevive(item.id)
+      setDlqNotice(res.revived ? '已重新入队，后台会在下一轮投递时重试。' : '这条消息状态已变（可能已被恢复），刷新后重试。')
+      await loadDeadLetters()
+    } catch (err) {
+      setDlqNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDlqBusy(null)
+    }
+  }
+
+  const purgeDeadLetters = async () => {
+    if (dlqBusy !== null) return
+    if (!window.confirm(`归档全部 ${deadLetters.length} 条投递失败消息？归档后不再重投（正文仍保留在库里，可取证）。`)) return
+    setDlqBusy('*')
+    setDlqNotice(null)
+    try {
+      const res = await rpc.mailboxPurgeDead()
+      setDlqNotice(`已归档 ${res.purged} 条。`)
+      await loadDeadLetters()
+    } catch (err) {
+      setDlqNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDlqBusy(null)
+    }
   }
 
   // ── 删除（唯一留在列表上的写操作；其余操作收进「查看」页） ──
@@ -326,6 +404,60 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
         </>
       )}
       {approvalNotice !== null && <div className={styles.chatHint}>{approvalNotice}</div>}
+
+      {/* F2 投递异常（死信）：重试耗尽的消息，等人决定「重投」还是「归档」。
+          正常运行时永远是 0 → 整块不渲染，不占版面。 */}
+      {tab === 'active' && deadLetters.length > 0 && (
+        <>
+          <div className={styles.teamSectionTitle}>
+            <button
+              type="button"
+              className={styles.chatSend}
+              title={dlqOpen ? '收起投递失败消息' : '展开查看投递失败的消息（可重投或归档）'}
+              onClick={() => setDlqOpen((v) => !v)}
+            >
+              {dlqOpen ? '▾' : '▸'} ⚠ 投递失败（{deadLetters.length}）
+            </button>
+            {dlqOpen && (
+              <button
+                type="button"
+                className={styles.teamRemoveMember}
+                disabled={dlqBusy !== null}
+                title="全部归档：不再重投，正文留在库里可取证"
+                onClick={() => void purgeDeadLetters()}
+              >
+                {dlqBusy === '*' ? '归档中…' : '全部归档'}
+              </button>
+            )}
+          </div>
+          {dlqOpen && (
+            <ul className={styles.teamMembers}>
+              {deadLetters.map((d) => (
+                <li key={d.id} className={styles.teamMember}>
+                  <span className={styles.teamMemberName}>
+                    {mailBoxLabel(d.mailbox)} · {d.kind}
+                  </span>
+                  <span className={styles.teamMemberRole} title={d.payload}>
+                    {deadLetterPreview(d.payload)}
+                    {' · '}
+                    重试 {d.deliveryAttempts} 次
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.chatSend}
+                    disabled={dlqBusy !== null}
+                    title="清掉死信标记并重新入队（后台下一轮投递时重试）"
+                    onClick={() => void reviveDeadLetter(d)}
+                  >
+                    {dlqBusy === d.id ? '重投中…' : '重投'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {dlqNotice !== null && <div className={styles.chatHint}>{dlqNotice}</div>}
+        </>
+      )}
 
       {/* 列表区：面板较窄时允许横向微滚（min-width 保证 7 列在 13px 字体下不挤压错位） */}
       <div className={styles.taskListSection}>

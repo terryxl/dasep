@@ -159,7 +159,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
     <aside className={[styles.chatPanel, styles.pagePanel].join(' ')} aria-label={editEmp === null ? '新建数字员工' : '编辑数字员工'}>
       <div className={styles.chatHead}>
         <span
-          className={styles.chatAvatar}
+          className={[styles.chatAvatar, styles.chatAvatarRound].join(' ')}
           style={{ background: pickedAvatar.bg, color: 'var(--on-accent)' }}
           aria-hidden="true"
         >

@@ -41,6 +41,14 @@ export interface EmployeeAssignSettings {
     intentMaxAttempts: number
     /** 意图花名册范围：team-and-all=团队成员∪全库在职员工；team-only=仅本团队成员。 */
     intentRosterMode: 'team-and-all' | 'team-only'
+    /**
+     * F6（2026-10-31）意图合并窗口（秒；0 = 关闭合并）。
+     *
+     * 真人在群里连发 3 条短消息，原本会生成 3 条意图 → Lead 被刷屏、重复判定浪费轮次。
+     * 窗口内且 Lead **尚未回复**（意图仍是 awaiting）时，新消息并入同一条意图（原文追加），
+     * 只投喂不新建；Lead 已回复或超出窗口则照常新建。
+     */
+    intentMergeWindowSeconds: number
     /** 目标文本拆分的「长单段不拆」阈值（字）。 */
     goalSplitMaxChars: number
 }
@@ -57,6 +65,16 @@ export interface EmployeeSlaSettings {
     deadlineMinutes: number
     /** overdue 自动回收开关：true=自动 release 退回待认领并通知 Lead；false=只催办不动任务。 */
     autoRecycle: boolean
+    /**
+     * F5（2026-10-31）回收冷却（分钟）：任务被 SLA 回收后，**原负责人**在该窗口内不得再次认领
+     * 同一任务。否则「认领 → 超时 → 回收 → 立刻又认领」会死循环，看门狗形同虚设。0 = 不冷却。
+     */
+    reclaimCooldownMinutes: number
+    /**
+     * F5 回收次数上限（次）：同一任务被回收这么多次 → 置死信（dead_letter=1）并通知 Lead 升级人工，
+     * 不再自动重派。0 = 不设上限（只冷却不升级）。
+     */
+    maxReclaims: number
 }
 
 /** 容错闭环 + 审批。 */
@@ -103,6 +121,28 @@ export interface EmployeeModuleSettings {
     fault: EmployeeFaultSettings
     match: EmployeeMatchSettings
     meeting: EmployeeMeetingSettings
+    session: EmployeeSessionSettings
+}
+
+/**
+ * 会话生命周期（P0-4，2026-10-31）。
+ *
+ * 背景：**DSH 自带自动压缩**（compaction-basic，`auto` 默认开、阈值 80%），所以模块侧不需要
+ * 再做"压缩"。但压缩是"摘要替换旧历史"，反复压缩会变成"摘要的摘要"，长跑半年后早期信息
+ * 保真度持续衰减。这个分组提供更彻底的兜底：**定期重开会话**，用确定性的交接摘要重新起头。
+ *
+ * 默认全关（`rebuildEnabled: false`）—— 重开会丢掉当前对话上下文，属于有代价的操作，
+ * 必须由人显式打开。
+ */
+export interface EmployeeSessionSettings {
+    /** 自动重构总开关。默认 false：不开则完全维持现状（DSH 自动压缩照旧生效）。 */
+    rebuildEnabled: boolean
+    /** 触发维度：`turns` = 按对话轮次累计；`tasks` = 按完成的任务数累计。 */
+    rebuildTrigger: 'turns' | 'tasks'
+    /** 按轮次：主线会话每累计这么多轮，就重开一次（只作用于单聊主线，任务会话不动）。 */
+    rebuildAfterTurns: number
+    /** 按任务数：主线会话每累计完成这么多任务，就重开一次。 */
+    rebuildAfterTasks: number
 }
 
 /* ── 代码级默认值（唯一真源；改这里 = 全局生效） ─────────────────────────── */
@@ -116,6 +156,7 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         intentAwaitingTimeoutSeconds: 60,
         intentMaxAttempts: 3,
         intentRosterMode: 'team-and-all',
+        intentMergeWindowSeconds: 30,
         goalSplitMaxChars: 120,
     },
     sla: {
@@ -124,6 +165,8 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         escalateMinutes: 45,
         deadlineMinutes: 120,
         autoRecycle: true,
+        reclaimCooldownMinutes: 10,
+        maxReclaims: 3,
     },
     fault: {
         maxRetries: 3,
@@ -142,6 +185,12 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         minAgree: 2,
         allowVote: false,
     },
+    session: {
+        rebuildEnabled: false,
+        rebuildTrigger: 'turns',
+        rebuildAfterTurns: 60,
+        rebuildAfterTasks: 20,
+    },
 }
 
 /* ── 逐字段清洗（类型不符/越界 → 回落默认；绝不动相邻字段） ───────────────── */
@@ -156,6 +205,11 @@ function toAction(v: unknown, fallback: 'auto-approve' | 'reject' | 'escalate'):
 
 function toRosterMode(v: unknown, fallback: 'team-and-all' | 'team-only'): 'team-and-all' | 'team-only' {
     return v === 'team-and-all' || v === 'team-only' ? v : fallback
+}
+
+/** 会话重建触发维度清洗：`turns`（按轮次）/ `tasks`（按完成任务数）。 */
+function toTrigger(v: unknown, fallback: 'turns' | 'tasks'): 'turns' | 'tasks' {
+    return v === 'turns' || v === 'tasks' ? v : fallback
 }
 
 /** 整数清洗：clamp 到 [min,max]；非整数先取整（四舍五入），NaN/Infinity 回落默认。 */
@@ -184,6 +238,7 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
     const fault = obj.fault !== null && typeof obj.fault === 'object' ? (obj.fault as Record<string, unknown>) : {}
     const match = obj.match !== null && typeof obj.match === 'object' ? (obj.match as Record<string, unknown>) : {}
     const meeting = obj.meeting !== null && typeof obj.meeting === 'object' ? (obj.meeting as Record<string, unknown>) : {}
+    const session = obj.session !== null && typeof obj.session === 'object' ? (obj.session as Record<string, unknown>) : {}
     return {
         assign: {
             assignReviewEnabled: toBool(assign.assignReviewEnabled, d.assign.assignReviewEnabled),
@@ -193,6 +248,7 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             intentAwaitingTimeoutSeconds: toInt(assign.intentAwaitingTimeoutSeconds, d.assign.intentAwaitingTimeoutSeconds, 5, 3600),
             intentMaxAttempts: toInt(assign.intentMaxAttempts, d.assign.intentMaxAttempts, 1, 10),
             intentRosterMode: toRosterMode(assign.intentRosterMode, d.assign.intentRosterMode),
+            intentMergeWindowSeconds: toInt(assign.intentMergeWindowSeconds, d.assign.intentMergeWindowSeconds, 0, 600),
             goalSplitMaxChars: toInt(assign.goalSplitMaxChars, d.assign.goalSplitMaxChars, 20, 2000),
         },
         sla: {
@@ -201,6 +257,8 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             escalateMinutes: toInt(sla.escalateMinutes, d.sla.escalateMinutes, 1, 60 * 24),
             deadlineMinutes: toInt(sla.deadlineMinutes, d.sla.deadlineMinutes, 5, 60 * 24 * 7),
             autoRecycle: toBool(sla.autoRecycle, d.sla.autoRecycle),
+            reclaimCooldownMinutes: toInt(sla.reclaimCooldownMinutes, d.sla.reclaimCooldownMinutes, 0, 60 * 24),
+            maxReclaims: toInt(sla.maxReclaims, d.sla.maxReclaims, 0, 20),
         },
         fault: {
             maxRetries: toInt(fault.maxRetries, d.fault.maxRetries, 0, 20),
@@ -218,6 +276,12 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             maxRounds: toInt(meeting.maxRounds, d.meeting.maxRounds, 1, 20),
             minAgree: toInt(meeting.minAgree, d.meeting.minAgree, 1, 64),
             allowVote: toBool(meeting.allowVote, d.meeting.allowVote),
+        },
+        session: {
+            rebuildEnabled: toBool(session.rebuildEnabled, d.session.rebuildEnabled),
+            rebuildTrigger: toTrigger(session.rebuildTrigger, d.session.rebuildTrigger),
+            rebuildAfterTurns: toInt(session.rebuildAfterTurns, d.session.rebuildAfterTurns, 5, 1000),
+            rebuildAfterTasks: toInt(session.rebuildAfterTasks, d.session.rebuildAfterTasks, 1, 500),
         },
     }
 }

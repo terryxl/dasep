@@ -20,7 +20,7 @@ import {
 /** 读 config.yml 的 `employeeModule` → 合并代码默认 → 类型化生效设置（不抛）。 */
 export function getEmployeeModuleSettings(): EmployeeModuleSettings {
     try {
-        const cfg = readDesktopConfig() as Record<string, unknown>
+        const cfg = readDesktopConfig() as unknown as Record<string, unknown>
         return parseEmployeeModuleSettings(cfg.employeeModule)
     } catch {
         return DEFAULT_EMPLOYEE_MODULE_SETTINGS

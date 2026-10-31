@@ -24,9 +24,14 @@ interface RawMailboxRow {
     state: 'queued' | 'delivered'
     created_at: number
     delivered_at: number | null
+    delivery_claimed_at: number | null
+    delivery_attempts: number
+    dead_letter: number
+    dead_letter_at: number | null
+    next_retry_at: number | null
 }
 
-const MAILBOX_SELECT = `SELECT id, mailbox, sender, kind, payload, state, created_at, delivered_at FROM dasep_mailbox`
+const MAILBOX_SELECT = `SELECT id, mailbox, sender, kind, payload, state, created_at, delivered_at, delivery_claimed_at, delivery_attempts, dead_letter, dead_letter_at, next_retry_at FROM dasep_mailbox`
 
 function toMessage(r: RawMailboxRow): MailboxMessage {
     return {
@@ -38,6 +43,11 @@ function toMessage(r: RawMailboxRow): MailboxMessage {
         state: r.state,
         createdAt: r.created_at,
         deliveredAt: r.delivered_at,
+        deliveryClaimedAt: r.delivery_claimed_at,
+        deliveryAttempts: r.delivery_attempts,
+        deadLetter: r.dead_letter === 1,
+        deadLetteredAt: r.dead_letter_at,
+        nextRetryAt: r.next_retry_at,
     }
 }
 
@@ -56,7 +66,8 @@ export function createMailboxStore(db: IAppDb): import('../domain/index.ts').IMa
             const mailboxId = mailbox.startsWith('team:') ? mailbox.slice(5) : mailbox
             if (!UUID_RE.test(sender)) throw new Error(`[dasep-storage] mailbox sender 必须为员工 UUID: ${sender}`)
             if (!UUID_RE.test(mailboxId)) throw new Error(`[dasep-storage] mailbox 收件方必须为员工/团队 UUID: ${mailbox}`)
-            const pending = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM dasep_mailbox WHERE mailbox = ? AND state = ?', [mailbox, 'queued'])
+            // P2-2：死信（dead_letter=1）不计入 pending 上限，否则毒丸攒满 64 条后该邮箱再也进不了新消息。
+            const pending = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM dasep_mailbox WHERE mailbox = ? AND state = ? AND dead_letter = 0', [mailbox, 'queued'])
             if (pending.length > 0 && pending[0]!.n >= MAILBOX_MAX_PENDING) {
                 throw new Error(`[dasep-storage] 收件方 ${mailbox} 待投递消息已达上限 ${MAILBOX_MAX_PENDING} 条`)
             }
@@ -74,8 +85,8 @@ export function createMailboxStore(db: IAppDb): import('../domain/index.ts').IMa
 
         async listPending(mailbox: string): Promise<MailboxMessage[]> {
             const rows = await db.query<RawMailboxRow>(
-                `${MAILBOX_SELECT} WHERE mailbox = ? AND state = 'queued' ORDER BY created_at`,
-                [mailbox],
+                `${MAILBOX_SELECT} WHERE mailbox = ? AND state = 'queued' AND dead_letter = 0 AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY created_at`,
+                [mailbox, Date.now()],
             )
             return rows.map(toMessage)
         },
@@ -89,9 +100,106 @@ export function createMailboxStore(db: IAppDb): import('../domain/index.ts').IMa
             return updated.length > 0
         },
 
+        async claimForDelivery(id: string): Promise<boolean> {
+            // 原子占位：queued 且未被认领 → 标记 delivery_claimed_at（唯一赢家）；返回是否本次占位成功。
+            // 并发第二人拿不到占位 → 不重复投喂。崩溃残留由 resetStaleClaims 回收。
+            const rows = await db.query<{ id: string }>(
+                "UPDATE dasep_mailbox SET delivery_claimed_at = strftime('%s','now')*1000 WHERE id = ? AND delivery_claimed_at IS NULL AND state = 'queued' RETURNING id",
+                [id],
+            )
+            return rows.length > 0
+        },
+
+        async resetClaim(id: string): Promise<void> {
+            // 投递失败：清空占位，消息留 queued 下轮重投（崩溃同理）。
+            await db.exec("UPDATE dasep_mailbox SET delivery_claimed_at = NULL WHERE id = ? AND state = 'queued'", [id])
+        },
+
+        async resetStaleClaims(olderThanMs: number): Promise<void> {
+            // 回收过期的「投递中」占位（崩溃残留）：超过阈值仍未投递的占位清空，使其重新可被认领。
+            const threshold = Date.now() - olderThanMs
+            await db.exec(
+                "UPDATE dasep_mailbox SET delivery_claimed_at = NULL WHERE state = 'queued' AND delivery_claimed_at IS NOT NULL AND delivery_claimed_at < ?",
+                [threshold],
+            )
+        },
+
+        async touchClaim(id: string): Promise<void> {
+            // T2 租约心跳：投喂进行中刷新占位时间。只刷新「仍处于投递中占位且未投递」的消息
+            // （delivery_claimed_at IS NOT NULL AND state='queued'），已 delivered / 已回滚占位的
+            // 消息不刷新 —— 避免复活已结束的投递。
+            await db.exec(
+                "UPDATE dasep_mailbox SET delivery_claimed_at = strftime('%s','now')*1000 WHERE id = ? AND state = 'queued' AND delivery_claimed_at IS NOT NULL",
+                [id],
+            )
+        },
+
+        async recordDeliveryFailure(id: string, cap: number, nextRetryDelayMs: number): Promise<boolean> {
+            // P2-2：投递失败后累计一次重试；达到上限（cap）即置死信（dead_letter=1）并停止重投，返回是否转死信。
+            // T3：未达上限时设置 next_retry_at = now + nextRetryDelayMs（指数退避由调用方按 attempts 计算），
+            // 恢复循环据此跳过未到期消息；转死信时 next_retry_at 置 NULL（不再调度重投）。
+            // WHERE state='queued' AND dead_letter=0：已转死信/已投递的消息不再累加；cap 在单次 UPDATE 内用旧值判定。
+            const rows = await db.query<{ dead_letter: number }>(
+                `UPDATE dasep_mailbox
+                 SET delivery_attempts = delivery_attempts + 1,
+                     dead_letter = CASE WHEN delivery_attempts + 1 >= ? THEN 1 ELSE dead_letter END,
+                     dead_letter_at = CASE WHEN delivery_attempts + 1 >= ? THEN strftime('%s','now')*1000 ELSE dead_letter_at END,
+                     next_retry_at = CASE WHEN delivery_attempts + 1 >= ? THEN NULL ELSE strftime('%s','now')*1000 + ? END
+                 WHERE id = ? AND state = 'queued' AND dead_letter = 0
+                 RETURNING dead_letter`,
+                [cap, cap, cap, nextRetryDelayMs, id],
+            )
+            return rows.length > 0 && rows[0]!.dead_letter === 1
+        },
+
+        async listDeadLetters(filter) {
+            const limit = filter?.limit !== undefined && Number.isFinite(filter.limit) && filter.limit > 0
+                ? Math.min(500, Math.floor(filter.limit))
+                : 100
+            const mailbox = typeof filter?.mailbox === 'string' && filter.mailbox.trim() !== '' ? filter.mailbox.trim() : null
+            // dead_letter = 1 才算死信（2 = 已归档，不再出现在列表里）。
+            const rows = mailbox === null
+                ? await db.query<RawMailboxRow>(
+                    `${MAILBOX_SELECT} WHERE dead_letter = 1 ORDER BY created_at DESC LIMIT ?`,
+                    [limit],
+                )
+                : await db.query<RawMailboxRow>(
+                    `${MAILBOX_SELECT} WHERE dead_letter = 1 AND mailbox = ? ORDER BY created_at DESC LIMIT ?`,
+                    [mailbox, limit],
+                )
+            return rows.map(toMessage)
+        },
+
+        async reviveDeadLetter(id) {
+            // F2 重投：清死信 + 重试计数归零 + 清退避，回到「立即可投递」的普通 queued 消息。
+            // 只对 dead_letter=1 生效（已归档的 2 / 已投递的不动），返回是否命中。
+            const rows = await db.query<{ id: string }>(
+                `UPDATE dasep_mailbox
+                 SET dead_letter = 0, dead_letter_at = NULL, delivery_attempts = 0, next_retry_at = NULL
+                 WHERE id = ? AND dead_letter = 1 AND state = 'queued'
+                 RETURNING id`,
+                [id],
+            )
+            return rows.length > 0
+        },
+
+        async purgeDeadLetters(filter) {
+            const mailbox = typeof filter?.mailbox === 'string' && filter.mailbox.trim() !== '' ? filter.mailbox.trim() : null
+            // F2 清理 = 归档（dead_letter 1 → 2），不物理删除：消息体留作取证，
+            // 而所有 `dead_letter = 0` 与 `dead_letter = 1` 的查询都会自然跳过它。
+            const sql = mailbox === null
+                ? 'UPDATE dasep_mailbox SET dead_letter = 2 WHERE dead_letter = 1'
+                : 'UPDATE dasep_mailbox SET dead_letter = 2 WHERE dead_letter = 1 AND mailbox = ?'
+            await db.exec(sql, mailbox === null ? [] : [mailbox])
+            const after = await db.query<{ n: number }>('SELECT changes() AS n')
+            return after.length > 0 ? (after[0]!.n ?? 0) : 0
+        },
+
         async pendingAfterRestart(): Promise<MailboxMessage[]> {
             const rows = await db.query<RawMailboxRow>(
-                `${MAILBOX_SELECT} WHERE state = 'queued' ORDER BY created_at`,
+                // T3：跳过 next_retry_at 未到期消息（退避窗口内不空转烧重试额度；NULL = 立即可重投）。
+                `${MAILBOX_SELECT} WHERE state = 'queued' AND dead_letter = 0 AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY created_at LIMIT 200`,
+                [Date.now()],
             )
             return rows.map(toMessage)
         },
@@ -106,7 +214,8 @@ export function createMailboxStore(db: IAppDb): import('../domain/index.ts').IMa
 
         async countPending(mailbox: string): Promise<number> {
             const rows = await db.query<{ n: number }>(
-                'SELECT COUNT(*) AS n FROM dasep_mailbox WHERE mailbox = ? AND state = ?',
+                // P2-2：排除死信，与 enqueue 上限校验口径一致。
+                'SELECT COUNT(*) AS n FROM dasep_mailbox WHERE mailbox = ? AND state = ? AND dead_letter = 0',
                 [mailbox, 'queued'],
             )
             return rows.length > 0 ? (rows[0]!.n ?? 0) : 0

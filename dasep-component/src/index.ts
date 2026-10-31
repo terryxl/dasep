@@ -142,8 +142,16 @@ export type {
 export { systemIcon, SYSTEM_ICONS } from './components/systemIcons.tsx'
 
 // ── 共享样式 module（消费者经 named import 引用）──
-export { default as shell } from './styles/layout.module.scss'
-export { default as settingsStyles } from './styles/model-settings.module.scss'
+// ⚠️ 样式映射**不能**写成 `export { default as X } from './*.module.scss'`：rolldown 的
+// CSS Modules 插件会把该默认导出折成内部 const（实测 model-settings 那条折叠成 `styles`，
+// 产物导出表里只剩 `as styles`，`settingsStyles` 整个消失）——壳经 vendor-shim 的
+// import map 取符号时模块侧就报 `does not provide an export named 'settingsStyles'`，
+// 数字员工设置页直接加载失败。先落成真实具名 const 再导出，导出名才稳。
+import shellStylesMap from './styles/layout.module.scss'
+import settingsStylesMap from './styles/model-settings.module.scss'
+
+export const shell = shellStylesMap
+export const settingsStyles = settingsStylesMap
 
 // ── chat-view（壳 Chat 页共用下沉：聊天组件 / 会话 store / 编辑器部件；消费方经包根引用）──
 export { default as Composer } from './chat-view/components/chat/Composer.tsx'
@@ -213,6 +221,9 @@ export type { RpcClient, LlmConfigurableProvider } from './chat-view/services/cl
 // ── MCP UI 渲染（任务对话页 / 数字员工单聊·群聊复用同一套）──
 export { McpUiRenderer, getMockUiForTool } from './chat-view/components/mcp-ui'
 export type { MockUiDefinition } from './chat-view/components/mcp-ui'
+// 任务列表卡片模板（数字员工 chat 内嵌「本轮拆分结果」，2026-10-31）
+export { buildTaskPlanHtml, TASK_PLAN_TOOL_NAME } from './chat-view/components/mcp-ui'
+export type { TaskPlanCardData, TaskPlanCardTask, TaskPlanCardStatus } from './chat-view/components/mcp-ui'
 // ── 会话事件投影（过程分组 / 轮次）：单聊复用 task 页同款投影，给每条 AI 消息挂 MCP-UI ──
 export { groupTurn } from './chat-view/components/chat/projection/processGroups'
 export { useChatProjection } from './chat-view/components/chat/projection/useChatProjection'

@@ -58,6 +58,10 @@ export const EMPLOYEE_METHODS = {
   // S12 员工间消息（mailbox 转发路由）
   mailboxSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxSend`,
   mailboxRecover: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxRecover`,
+  // F2（2026-10-31）死信管理面
+  mailboxDeadLetters: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxDeadLetters`,
+  mailboxRevive: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxRevive`,
+  mailboxPurgeDead: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxPurgeDead`,
   // S14 共享任务板（DAG + CAS + owner）
   taskCreate: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskCreate`,
   taskList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskList`,
@@ -155,6 +159,15 @@ export interface EmployeeChatOpenResult {
   expectedCwd: string | null
   /** true = 会话仍在旧目录（团队空间改过了）→ 提示「重开会话」 */
   workspaceDrifted: boolean
+  /** 本次打开是否触发了自动重构（2026-10-31）；非 null = 刚重开的新会话 → 聊天里显示归档提示 */
+  rebuilt: {
+    previousSessionId: string
+    trigger: 'turns' | 'tasks'
+    threshold: number
+    reachedTurns: number
+    reachedTasks: number
+    at: number
+  } | null
 }
 
 /** 重开会话返回值（对齐 backend EmployeeSessionRestartResult）。 */
@@ -190,6 +203,24 @@ export interface EmployeeMailboxSendResult {
   messageId: string
   delivered: boolean
   queued: boolean
+}
+
+/**
+ * F2（2026-10-31）死信 wire（对齐 backend `MailboxMessage`，只取展示需要的字段）。
+ * `deadLetter = 1` 才算死信；`deliveryAttempts` 是耗尽前的重试次数（写入进死信那一刻的旧值）。
+ */
+export interface MailboxDeadLetterWire {
+  id: string
+  /** 收件方：员工 UUID 或 `team:<uuid>`。 */
+  mailbox: string
+  /** 发件员工 UUID（不会是 human —— mailbox 的 sender 有 UUID 约束）。 */
+  sender: string
+  kind: string
+  /** 原始 payload（JSON 字符串；含正文/任务信息，供人工判断能不能重投）。 */
+  payload: string
+  createdAt: number
+  deliveryAttempts: number
+  deadLetteredAt: number | null
 }
 
 /** 团队任务 wire（对齐 backend TeamTask / @dasep-ai/common，S14）。 */
@@ -282,6 +313,11 @@ export interface TeamChatMessageWire {
   senderName: string
   content: string
   createdAt: number
+  /**
+   * 本批任务 id（2026-10-31）：只有 `task_assign` 的派发播报消息有值，
+   * 群聊窗口据此渲染「本次任务拆分」卡片（其余消息为空数组）。
+   */
+  taskIds?: string[]
   /** MCP-UI 预埋：后端补齐团队消息的工具调用数据后写入此字段，前端 TeamChat 即直接亮起（与 TeamChatMessage 同构透传）。 */
   mockUi?: MockUiDefinition | null
 }
@@ -490,10 +526,22 @@ export function useEmployeeRpc() {
       mailboxSend: (from: string, to: string, message: string) =>
         rpc.call<EmployeeMailboxSendResult>(EMPLOYEE_METHODS.mailboxSend, { args: { from, to, message } }),
       mailboxRecover: () => rpc.call<{ recovered: number }>(EMPLOYEE_METHODS.mailboxRecover, { args: {} }),
+      // F2（2026-10-31）死信管理面：投递重试耗尽的消息此前静默消失，现在可查、可重投、可归档。
+      mailboxDeadLetters: (filter?: { mailbox?: string; limit?: number }) =>
+        rpc.call<MailboxDeadLetterWire[]>(EMPLOYEE_METHODS.mailboxDeadLetters, { args: filter ?? {} }),
+      mailboxRevive: (id: string) => rpc.call<{ revived: boolean }>(EMPLOYEE_METHODS.mailboxRevive, { args: { id } }),
+      mailboxPurgeDead: (mailbox?: string) =>
+        rpc.call<{ purged: number }>(EMPLOYEE_METHODS.mailboxPurgeDead, { args: mailbox === undefined || mailbox === '' ? {} : { mailbox } }),
       // S14 共享任务板
       taskCreate: (input: { teamId: string; title: string; description?: string | null; ownerId?: string | null; blockedBy?: string[] }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskCreate, { args: input }),
       taskList: (teamId: string) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { teamId } }),
+      /** P1-2：多团队批量拉取（后端 IN 查询），把任务板「按团队数扇出」收敛为单次调用 */
+      taskListByTeams: (teamIds: string[]) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { teamIds } }),
+      /** 按 id 批量取（聊天「本次拆分」卡片：只取该次派出的那几条任务的最新状态） */
+      taskListByIds: (ids: string[]) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { ids } }),
+      /** 按负责人查全部任务（跨团队；2026-10-31 单聊「任务列表」浮动面板）。 */
+      taskListByOwner: (ownerId: string) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { ownerId } }),
       taskUpdate: (id: string, expectedRevision: number, patch: { title?: string; description?: string | null; blockedBy?: string[] }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskUpdate, { args: { id, expectedRevision, patch } }),
       taskClaim: (id: string, expectedRevision: number, employeeId: string) =>
@@ -528,7 +576,7 @@ export function useEmployeeRpc() {
       taskProgress: (id: string, expectedRevision: number, patch: { checkpoint?: { note: string; stage?: string; at: number } | null; failed?: { reason: string } }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskProgress, { args: { id, expectedRevision, patch } }),
       // S18 团队聊天室（协作消息落 SQLite；TeamChat 共享组件数据通道）
-      teamChatList: (teamId: string, opts?: { limit?: number; before?: string }) =>
+      teamChatList: (teamId: string, opts?: { limit?: number; before?: string; after?: string }) =>
         rpc.call<TeamChatMessageWire[]>(EMPLOYEE_METHODS.teamChatList, { args: { teamId, ...opts } }),
       teamChatSend: (teamId: string, content: string, senderKind: 'employee' | 'human', senderId: string, senderName: string) =>
         rpc.call<TeamChatMessageWire>(EMPLOYEE_METHODS.teamChatSend, { args: { teamId, content, senderKind, senderId, senderName } }),
@@ -564,7 +612,7 @@ export function useEmployeeRpc() {
       /** 重开会话：关旧建新（新会话按当前团队工作空间建 cwd；任务会话会补投上下文）。 */
       sessionRestart: (employeeId: string, chatKind: 'chat' | 'test' | 'team' | 'task', sessionKey?: string) =>
         rpc.call<EmployeeSessionRestartResult>(EMPLOYEE_METHODS.sessionRestart, { args: { employeeId, chatKind, sessionKey: sessionKey ?? '' } }),
-      approvalPending: (filter?: { teamId?: string; employeeId?: string; sessionId?: string }) =>
+      approvalPending: (filter?: { teamId?: string; employeeId?: string; sessionId?: string; teamIds?: string[] }) =>
         rpc.call<readonly EmployeeApprovalWire[]>(EMPLOYEE_METHODS.approvalPending, { args: filter ?? {} }),
       approvalRespond: (id: string, allow: boolean, sessionId?: string) =>
         rpc.call<{ consumed: boolean; outcome: 'allowed-once' | 'rejected' | null; reason?: string; employeeId?: string | null; taskId?: string | null }>(
@@ -576,7 +624,9 @@ export function useEmployeeRpc() {
         rpc.call<AuditRecordWire[]>(EMPLOYEE_METHODS.auditList, { args: filter ?? {} }),
       // S25 IM 桥接绑定（对齐 backend imBindings/imBind/imUnbind；targetKind 用当前对象）
       imBindings: () => rpc.call<ImBindingWire[]>(EMPLOYEE_METHODS.imBindings, { args: {} }),
-      imBind: (input: { channel: 'wechat' | 'qq'; externalKey: string; chatType: 'dm' | 'group'; targetKind: 'employee' | 'team'; targetId: string }) =>
+      // A5（2026-10-31）：takeover=true 表示「明知该会话已绑给别人，仍要改绑」——
+      // 后端默认拒绝静默改指（防劫持），必须显式确认才放行。
+      imBind: (input: { channel: 'wechat' | 'qq'; externalKey: string; chatType: 'dm' | 'group'; targetKind: 'employee' | 'team'; targetId: string; takeover?: boolean }) =>
         rpc.call<ImBindingWire>(EMPLOYEE_METHODS.imBind, { args: input }),
       imUnbind: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.imUnbind, { args: { id } }),
       /** 默认档解析（绑定优先 → 名字/昵称匹配 → null）：前端「试一句话」与 im 入站共用。 */

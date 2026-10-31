@@ -37,8 +37,8 @@ import styles from "../market/market.module.scss";
 
 /** 插件绑定状态线上形态（与 dsh-qqbot dist/shared/bind-protocol.d.ts 对齐）。 */
 type BindState =
-  | { phase: "starting" }
-  | { phase: "waiting"; url: string; qrSvg?: string; issuedAt: number }
+  | { phase: "starting"; expired?: boolean }
+  | { phase: "waiting"; url: string; qrSvg?: string; issuedAt: number; expired?: boolean }
   | { phase: "saving" }
   | { phase: "failed"; reason: string }
   | { phase: "bound"; appId: string };
@@ -104,7 +104,9 @@ export default function QqBotBindDialog({ onClose }: { onClose: () => void }) {
           if (prev && prev.qrSvg === s.qrSvg && prev.url === s.url) return prev;
           return { qrSvg: s.qrSvg, url: s.url };
         });
-        return;
+        // 未过期 → 到此为止；已过期（插件 2026-10-30 起过期即停，不再自动续码）
+        // → 落到下方自动换码分支。弹窗开着才轮询，天然满足「打开时才刷新」。
+        if (s.expired !== true) return;
       }
       // 一直拿不到码（saving/bound/failed/starting 卡住）→ 节流自动换一张新码，不出文案页。
       if (Date.now() - lastAutoRefresh.current > 8000) {

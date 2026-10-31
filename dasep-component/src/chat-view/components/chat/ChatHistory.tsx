@@ -1635,6 +1635,7 @@ const MessageRow = memo(function MessageRow({
               toolName={mockUiDef.toolName}
               html={mockUiDef.html}
               toolInput={mockUiDef.toolInput}
+              defaultExpanded={mockUiDef.defaultExpanded}
             />
           </div>
         )}

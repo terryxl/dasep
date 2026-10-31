@@ -19,7 +19,7 @@ import { readdir, stat } from 'node:fs/promises'
 import { join as pathJoin, relative as pathRelative, sep } from 'node:path'
 import { projectRoster, planGoalTasks, parseMentions } from './domain/index.ts'
 import { type IEmployeeStore, type ITeamStore, type ITaskBoardStore, type IChatMessageStore, type IMeetingStore, type IAuditStore, type AuditEntry, type AuditRecord, type EmployeeInput, type EmployeeDetail, type TeamDetail, type RosterProjection, type RosterNameClaim, type TeamTask, type TeamTaskCheckpoint, type ChatMessage, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type IEmployeeSessionStore, type EmployeeSession } from './domain/index.ts'
-import { type ISkillStore, type ImBindingWire, type ImChannelId, type ImBindingTargetKind, listPendingApprovals, respondApproval, type ApprovalAskView, type ApprovalOutcome, getDefaultLogger, logCatch } from '@dasep-ai/common'
+import { type ISkillStore, type ImBindingWire, type ImChannelId, type ImBindingTargetKind, listPendingApprovals, respondApproval, type ApprovalAskView, type ApprovalOutcome, getDefaultLogger, logCatch, splitQuotes } from '@dasep-ai/common'
 import type { IImBridgeStore } from './db/index.ts'
 import type { EmployeeSessionService, EmployeeChatOpenResult, EmployeeInterruptResult, EmployeeSessionRestartResult } from './employee-session-service.js'
 import { isAbsolutePath } from './collab-contract.js'
@@ -29,6 +29,7 @@ import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employ
 import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
 import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matcher.js'
 import type { MatchScore } from './matching.js'
+import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 // 审计报告页「token消耗」：读 host 的 token 用量账本并按任务聚合
 import { aggregateTaskUsage, readSessionUsage, type TaskUsage } from './task-usage.js'
 
@@ -324,7 +325,31 @@ export function employeeChannelMethods(
   /** S22 发起真人 userId：RPC 显式透传，缺省占位 user:local（真实 userId 由壳装配注入，S22 后）。 */
   const callerUserId = (args: Record<string, unknown>): string =>
     typeof args.userId === 'string' && args.userId.trim() !== '' ? args.userId.trim() : 'user:local'
+  /**
+   * A4（2026-10-31）会议发言人姓名服务端定案。
+   *
+   * 成员/在职校验其实已在数据层（`dasep-storage` 的 assertTeamSpeaker：员工存在+在职+团队成员，
+   * 真人必须是 `user:<uuid>` 且为该团队成员）——**这里补的是展示名**：此前 `speakerName` 完全由
+   * 客户端自报，任何调用者都能用别人的名字写进会议纪要（纪要可信度归零）。
+   * 员工路径一律取库里的 name；真人路径保留客户端值（真人姓名没有权威来源，仅作展示）。
+   */
+  const resolveSpeakerName = async (
+    speakerKind: 'employee' | 'human',
+    speakerId: string,
+    declared: string,
+  ): Promise<string> => {
+    if (speakerKind !== 'employee') return declared
+    try {
+      const emp = await employeeStore.get(speakerId)
+      return emp?.name ?? declared
+    } catch {
+      // 取库失败不阻断发言（数据层已校验过存在性），退回客户端值。
+      return declared
+    }
+  }
   /** P3/U4·U5 系统回执发件人：chatStore 对 human 强制 `user:<uuid>` 格式，
+   *  而默认占位 'user:local' 不是 UUID 会被拒；用固定零 UUID 代表「系统提示」这一非人身份。 */
+  /** 系统回执发件人（P3/U4·U5）：chatStore 对 human 强制 `user:<uuid>`，
    *  而默认占位 'user:local' 不是 UUID 会被拒；用固定零 UUID 代表「系统提示」这一非人身份。 */
   const SYSTEM_USER_ID = 'user:00000000-0000-4000-8000-000000000000'
   /** 本机真人发件人（2026-10-30）：chatStore 对 human 强制 `user:<uuid>`，而前端历史占位
@@ -431,6 +456,26 @@ export function employeeChannelMethods(
     },
     'employee/mailboxRecover': async (): Promise<{ recovered: number }> => {
       return { recovered: await mailboxService.recoverPending() }
+    },
+    // ---------- F2（2026-10-31）死信管理面 ----------
+    // 背景：重试耗尽的消息此前只「停止重投 + warn 日志」，消息静默消失 —— 丢了什么、为什么丢、
+    // 能不能救，全靠翻日志。这三个方法把死信变成一个可看、可救、可归档的对象。
+    'employee/mailboxDeadLetters': async (args): Promise<import('./domain/index.ts').MailboxMessage[]> => {
+      const mailbox = typeof args.mailbox === 'string' && args.mailbox.trim() !== '' ? args.mailbox.trim() : undefined
+      const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : undefined
+      return mailboxService.listDeadLetters({ mailbox, limit })
+    },
+    'employee/mailboxRevive': async (args): Promise<{ revived: boolean }> => {
+      const id = requireString(args.id, 'id')
+      const revived = await mailboxService.reviveDeadLetter(id)
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'mailbox/dlq-revive', target: id, detailJson: JSON.stringify({ revived }) })
+      return { revived }
+    },
+    'employee/mailboxPurgeDead': async (args): Promise<{ purged: number }> => {
+      const mailbox = typeof args.mailbox === 'string' && args.mailbox.trim() !== '' ? args.mailbox.trim() : undefined
+      const purged = await mailboxService.purgeDeadLetters({ mailbox })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'mailbox/dlq-purge', target: mailbox ?? 'all', detailJson: JSON.stringify({ purged }) })
+      return { purged }
     },
     // ---------- S6 员工会话 ----------
     'employee/chatOpen': async (args): Promise<EmployeeChatOpenResult> => {
@@ -562,8 +607,24 @@ export function employeeChannelMethods(
       const id = requireString(args.id, 'id')
       const status = args.status
       if (status !== 'active' && status !== 'disabled') throw new Error('status 必须为 active 或 disabled')
+      // P1-4：停用前置校验 —— 有活在飞时不许停用。
+      // 停了之后 mailbox 投递会被 requireActiveEmployee 拒、回复回写也会被拦，
+      // 结果就是任务永远停在 in_progress，SLA 每轮巡检都告警却没人能推进。宁可让人先处理完。
+      if (status === 'disabled') {
+        const before = await employeeStore.get(id)
+        if (before === undefined) throw new Error(`员工不存在：${id}`)
+        if (before.status !== 'disabled') {
+          const busy = await taskBoardStore.countInProgressByOwner(id)
+          if (busy > 0) {
+            throw new Error(`「${before.name}」还有 ${busy} 个进行中的任务，跑完再停用；急停请先让 Lead 叫停该任务。`)
+          }
+        }
+      }
       const item = await employeeStore.setStatus(id, status)
       if (!item) throw new Error(`员工不存在：${id}`)
+      // P1-4：停用后摘掉运行登记 —— 前端不再显示「执行中」，也堵住「执行中追加」往停用员工会话里投话。
+      // 不打断正在跑的那一轮（graceful：让它自然收尾），只摘登记。
+      if (status === 'disabled') runningTurns?.clearByEmployee(id)
       // U6 管理审计：启停是管理动作（内置 Lead 可停用——dispatch/指派路径经 requireActiveEmployee 拒单）。
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-setStatus', target: item.name, detailJson: JSON.stringify({ employeeId: id, status, isBuiltin: item.isBuiltin }) })
       return item
@@ -622,9 +683,33 @@ export function employeeChannelMethods(
     },
     'employee/teamRemove': async (args): Promise<{ removed: boolean }> => {
       const id = requireString(args.id, 'id')
+      // P1-4：CASCADE 删任务之后查不到了，先把「这个团队里有哪些任务、谁的会话」快照下来。
+      // 否则 dasep_employee_session 里 chat_kind='task' 且 session_key=<taskId> 的行会永久悬空——
+      // 指向一个已不存在的任务，任务板/会话选择器会读到幽灵条目。
+      let orphan: { ownerId: string; taskId: string }[] = []
+      try {
+        const tasks = await taskBoardStore.listByTeam(id)
+        orphan = tasks
+          .filter((t) => t.ownerId !== null)
+          .map((t) => ({ ownerId: t.ownerId as string, taskId: t.id }))
+      } catch {
+        // 团队查不到/ID 非法 → 照常删，清理是尽力而为
+      }
       const removed = await teamStore.remove(id)
+      // 清理：映射置 closed（不硬删，保留取证痕迹）+ 释放内存里的运行登记。
+      for (const o of orphan) {
+        try {
+          const s = await sessionStore.getActive(o.ownerId, 'task', o.taskId)
+          if (s !== undefined) {
+            runningTurns?.clear(o.ownerId, s.sessionId)
+            await sessionStore.close(o.ownerId, 'task', o.taskId)
+          }
+        } catch {
+          // 单条清理失败不阻断删团队（下轮巡检/重建时自然收敛）
+        }
+      }
       // U6 管理审计。
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'team/admin-remove', target: id, detailJson: JSON.stringify({ removed }) })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'team/admin-remove', target: id, detailJson: JSON.stringify({ removed, cleanedSessions: orphan.length }) })
       return { removed }
     },
     'employee/teamAddMember': async (args): Promise<TeamDetail> => {
@@ -674,6 +759,20 @@ export function employeeChannelMethods(
       return task
     },
     'employee/taskList': async (args): Promise<TeamTask[]> => {
+      // P1-2：支持 teamIds 批量拉取（IN 查询），把「按团队数扇出」收敛为单次调用；空则回落单团队（保持旧语义）。
+      const teamIds = Array.isArray(args.teamIds) ? args.teamIds.filter((x) => typeof x === 'string') : []
+      if (teamIds.length > 0) return taskBoardStore.listByTeams(teamIds)
+      // 按 id 批量（聊天窗口「本次拆分」卡片用）：批次里那几条任务的最新状态。
+      const ids = Array.isArray(args.ids) ? args.ids.filter((x) => typeof x === 'string') : []
+      if (ids.length > 0) return taskBoardStore.listByIds(ids)
+      // 按负责人查（2026-10-31 聊天窗口「任务列表」浮动面板：单聊 = 该员工在各团队的全部当前任务）。
+      // ITaskBoardStore 无按 owner 查接口（与 matcher 同口径遍历团队汇总）；团队量小，一次 IN 查询后内存过滤。
+      const ownerId = typeof args.ownerId === 'string' && args.ownerId !== '' ? args.ownerId : ''
+      if (ownerId !== '') {
+        const teams = await teamStore.list()
+        const all = teams.length > 0 ? await taskBoardStore.listByTeams(teams.map((t) => t.id)) : []
+        return all.filter((t) => t.ownerId === ownerId)
+      }
       const teamId = requireString(args.teamId, 'teamId')
       return taskBoardStore.listByTeam(teamId)
     },
@@ -748,6 +847,8 @@ export function employeeChannelMethods(
       const id = requireString(args.id, 'id')
       const expectedRevision = requireRevision(args.expectedRevision)
       const task = await taskBoardStore.complete(id, expectedRevision)
+      // P0-4：主线会话的「完成任务」计数 +1（按任务数重构会话的触发依据；旁路失败不阻断）。
+      if (task.ownerId !== null) void sessionService.bumpTaskCount(task.ownerId)
       // 员工动作：任务由 owner 员工执行完成（双记 owner 员工 + 发起真人）
       auditLog({ actorKind: 'employee', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/complete', target: id, detailJson: JSON.stringify({ title: task.title, revision: task.revision }) })
       return task
@@ -906,6 +1007,7 @@ export function employeeChannelMethods(
       }
       return chatStore.listByTeam(teamId, {
         before: args.before === null || args.before === undefined ? undefined : requireString(args.before, 'before'),
+        after: args.after === null || args.after === undefined ? undefined : requireString(args.after, 'after'),
         limit,
       })
     },
@@ -914,17 +1016,42 @@ export function employeeChannelMethods(
       const content = requireString(args.content, 'content')
       const senderKind = args.senderKind === 'employee' ? 'employee' : args.senderKind === 'human' ? 'human' : null
       if (senderKind === null) throw new Error('senderKind 必须为 employee/human')
-      // 真人发件人服务端定案（2026-10-30）：不信任前端透传 —— 前端历史占位 'user:local'
-      // 过不了 chatStore 的 user:<uuid> 校验（群聊真人发言被整条拒掉）。
-      // 优先取壳注入的真实 callerUserId（合法 user:<uuid> 才认），否则落本机占位身份。
+      // 发件人服务端定案（A2，2026-10-31）：不信任客户端自报身份，与协作工具 team_chat_say 同口径。
+      //  - 员工路径：senderId/senderName 全由服务端解析 —— 员工必须存在、在职、且是目标团队成员；
+      //    已停用员工借 RPC 通道发言 = 绕过停用禁言语义，直接拒绝（与回复回写「停用宽限」不同：
+      //    宽限只放行停用前已跑轮次的自然语言回写，不放行主动发言）。
+      //  - 真人路径：优先取壳注入的真实 callerUserId（合法 user:<uuid> 才认），否则落本机占位身份。
       const callerId = callerUserId(args)
-      const senderId =
-        senderKind === 'employee'
-          ? requireString(args.senderId, 'senderId')
-          : /^user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(callerId) && callerId !== SYSTEM_USER_ID
+      const team = await teamStore.get(teamId)
+      let senderId: string
+      let senderName: string
+      if (senderKind === 'employee') {
+        const employeeId = requireString(args.senderId, 'senderId')
+        const emp = await employeeStore.get(employeeId)
+        if (emp === undefined) throw new Error(`员工不存在：${employeeId}`)
+        if (emp.status !== 'active') throw new Error(`「${emp.name}」已停用，无法在团队聊天室发言（停用 = 禁言）`)
+        if (team === undefined) throw new Error(`团队不存在：${teamId}`)
+        const isMember = team.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId)
+        if (!isMember) throw new Error(`「${emp.name}」不是团队「${team.name}」的成员，无法在该团队聊天室发言`)
+        senderId = emp.id
+        senderName = emp.name
+      } else {
+        senderId =
+          /^user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(callerId) && callerId !== SYSTEM_USER_ID
             ? callerId
             : LOCAL_HUMAN_USER_ID
-      const senderName = args.senderName === null || args.senderName === undefined ? '' : requireString(args.senderName, 'senderName')
+        senderName = args.senderName === null || args.senderName === undefined ? '' : requireString(args.senderName, 'senderName')
+        // A3（2026-10-31）：真人也要是**该团队的 human 成员**才能在本群发言。
+        // 此前只校验 user:<uuid> 格式 —— 任何合法身份都能往任意团队灌消息（内容进聊天室，
+        // 还会触发 Lead 意图投喂），等于跨团队信息注入。
+        // 本机占位身份显式白名单：单机桌面没有「加入团队」这一步，挡掉它等于所有人都发不了言。
+        if (team !== undefined && senderId !== LOCAL_HUMAN_USER_ID) {
+          const isHumanMember = team.members.some((m) => m.memberType === 'human' && m.userId === senderId)
+          if (!isHumanMember) {
+            throw new Error(`你不是团队「${team.name}」的成员，无法在该团队聊天室发言`)
+          }
+        }
+      }
       const msg = await chatStore.send({ teamId, senderKind, senderId, senderName, content })
       // 关键节点：群聊消息已落库（真人/员工发言入口）。
       log().info('群聊消息已落库', {
@@ -933,23 +1060,69 @@ export function employeeChannelMethods(
       })
       // S26 聊天室协作任务（用户拍板规则）：
       //   真人消息含 @员工名 → 定向指派：每个被@员工落板 1 任务（owner=被@）+ claim + 定向投喂
-      //   真人消息不含 @ → 投喂团队 Lead（kind='task-intent'，Lead 分析判定任务/讨论；回复 @ 则指派）
+      //   真人消息不含 @ → 投喂团队 Lead（mailbox kind='task'，Lead 分析判定任务/讨论；回复 @ 则指派）
       //   员工发言 → 只落库不触发分派（防循环）。
       // ⚠️ P3/U4：>400 字**不再静默丢弃**——截断前 400 投喂 + 聊天室回执；@ 解析仍用原文
       //   （防 @ 落在被截断的后半段而丢失）。P3/U5：团队无 Lead → 回执提示，不再无声。
       if (senderKind === 'human') {
-        const lead = await teamStore.get(teamId)
+        const lead = team
         if (lead !== undefined) {
           const truncated = content.length > 400
           const feedText = truncated ? content.slice(0, 400) : content
+          // 花名册：团队成员 ∪ 全库在职员工（与 IM 入口 / Lead 意图消费者口径一致）。
+          // 此前只含团队成员 → 群聊里叫一个「不在本团队」的员工（如人事助理小丽）永远匹配不到，
+          // 消息被错投给 Lead（表现为「叫小丽没反应」）。扩池后任何在职员工都能被昵称/@ 直达；
+          // 命中非成员在下方自动拉入本团队（否则 flushEmployeeReplyToChat 按 teamsOf 取不到团队
+          // → 员工回复静默不进群）。
           const roster: { name: string; nickname?: string | null; id: string }[] = []
+          const seenEmp = new Set<string>()
           for (const member of lead.members) {
             if (member.memberType !== 'employee' || member.employeeId === null) continue
             const emp = await employeeStore.get(member.employeeId)
             // 昵称一起带上：群里直接叫昵称 = @（2026-10-30 用户口径，parseMentions 认昵称）
-            if (emp !== undefined) roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id })
+            if (emp !== undefined && emp.status === 'active') {
+              roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id })
+              seenEmp.add(emp.id)
+            }
           }
-          const mentions = parseMentions(content, roster)
+          // U1：roster 扩到「团队成员 ∪ 全库在职员工」（employeeModule.assign.intentRosterMode
+          // 可配；team-only 退化为仅成员）。与 index.ts 的 Lead 意图消费者同口径，避免同一个
+          // 昵称在「微信/QQ 群」能连到人、在 dasep 内部群聊却连不到的割裂。
+          const rosterMode = getEmployeeModuleSettings().assign.intentRosterMode
+          if (rosterMode === 'team-and-all') {
+            try {
+              const allEmps = await employeeStore.list()
+              for (const emp of allEmps) {
+                if (emp.status !== 'active' || seenEmp.has(emp.id)) continue
+                seenEmp.add(emp.id)
+                roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id })
+              }
+            } catch (err) {
+              // 全库名单取不到 → 退回「仅成员」旧语义（不阻断聊天室发送）。
+              log().warn(`群聊全库花名册读取失败，@ 匹配退化为团队内：${String(err)}`, {
+                where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.roster',
+              })
+            }
+          }
+          // 引用回复隔离（2026-10-31 用户口径「引用谁就只回谁」）：
+          //   ① @ 解析只认用户敲的正文 —— 前端 encodeQuotes 把 <quote src="小丽">摘录</quote>
+          //     拼在正文最前，若拿原始全文解析，src 里的发送者名与摘录里出现的员工名都会被
+          //     裸称呼规则误命中（引用小丽的消息说「收到」也会唤醒小丽，甚至误醒摘录里的别人）。
+          //   ② 引用块的发送者（sourceLabel）命中花名册（名字/昵称）→ 定向追加为接收人
+          //     （去重保序，排在显式 @ 之后）；引用真人消息则 sourceLabel 不在花名册，自然跳过。
+          //   ③ Lead 兜底投喂仍用含引用块的原始全文（Lead 需要引用上下文做分析）。
+          const mentionBody = splitQuotes(content).body
+          const mentions = parseMentions(mentionBody, roster)
+          const quotedSenders: Array<{ id: string; name: string }> = []
+          for (const q of splitQuotes(content).quotes) {
+            const src = (q.sourceLabel ?? '').trim()
+            if (src === '') continue
+            const hit = roster.find((r) => r.name === src || r.nickname === src)
+            if (hit === undefined) continue
+            if (mentions.some((m) => m.employeeId === hit.id)) continue
+            mentions.push({ name: src, employeeId: hit.id })
+            quotedSenders.push({ id: hit.id, name: src })
+          }
           // 关键节点：@ 解析结果（谁被点名 → 谁接收）。
           log().info('群聊 @ 解析结果', {
             where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.mentions',
@@ -959,6 +1132,7 @@ export function employeeChannelMethods(
               truncated,
               rosterSize: roster.length,
               mentions: mentions.map((m) => ({ id: m.employeeId, name: m.name })),
+              quotedSenders,
               leadEmployeeId: lead.leadEmployeeId,
             },
           })
@@ -966,7 +1140,48 @@ export function employeeChannelMethods(
             // @ 定向：每个被@员工落板 1 任务（title=消息原文，保留点名上下文）+ claim（指派即认领）+ 定向投喂
             for (const m of mentions) {
               try {
-                const task = await taskBoardStore.create({ teamId, title: content, ownerId: m.employeeId })
+                // P0-3 精确去重（2026-10-31）：同一条群聊消息 @ 同一员工，无论因重试/重启恢复/并发被处理几次，
+                // 都只落板一次、只投喂一次。sourceKey = 消息 id × 员工 id，复用任务唯一索引 (team_id, source_key)；
+                // 既有任务存在即视为「已派发」，按状态分流：pending 补投喂（防半失败漏投），其余幂等跳过。
+                const sourceKey = `chat-@:${msg.id}:${m.employeeId}`
+                const existing = await taskBoardStore.findBySourceKey(teamId, sourceKey)
+                if (existing !== undefined) {
+                  if (existing.status === 'pending') {
+                    // 上次建了却没走完 claim/dispatch（半失败）→ 补一次投喂，避免漏投。
+                    try {
+                      const claimed = await taskBoardStore.claim(existing.id, existing.revision, m.employeeId)
+                      const fromId = lead.leadEmployeeId ?? m.employeeId
+                      await mailboxService.dispatchTask(m.employeeId, fromId, { id: claimed.id, title: claimed.title })
+                      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/assign-chat', target: m.name, detailJson: JSON.stringify({ taskId: claimed.id, title: claimed.title, mention: m.name, dedupe: 'recover' }) })
+                      log().info('群聊 @ 定向派发（去重补投喂）', {
+                        where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.assignRecover',
+                        fields: { teamId, taskId: claimed.id, ownerId: m.employeeId, ownerName: m.name, fromId },
+                      })
+                    } catch (recErr) {
+                      logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.assignRecover' }, recErr, { teamId, employeeId: m.employeeId, employeeName: m.name })
+                    }
+                  } else {
+                    log().debug('群聊 @ 定向派发幂等跳过（已派发）', {
+                      where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.assignDedupe',
+                      fields: { teamId, employeeId: m.employeeId, employeeName: m.name, status: existing.status, taskId: existing.id },
+                    })
+                  }
+                  continue
+                }
+                // 被@/被点名员工不在本团队 → 自动 addMember 拉入（与 index.ts 意图消费者一致）：
+                // 否则 flushEmployeeReplyToChat 按 teamsOf(emp.id) 取不到团队 → 员工回复静默不进群。
+                if (!lead.members.some((mm) => mm.memberType === 'employee' && mm.employeeId === m.employeeId)) {
+                  try {
+                    await teamStore.addMember(teamId, { memberType: 'employee', employeeId: m.employeeId })
+                  } catch (addErr) {
+                    // 已存在（迟到的成员关系 / 团队配额上限）等 → 记 warn 但不阻断派活。
+                    log().warn('群聊 @ 自动拉入成员失败（继续派活，回复可能不进群）', {
+                      where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.addMember',
+                      fields: { teamId, employeeId: m.employeeId, error: String(addErr) },
+                    })
+                  }
+                }
+                const task = await taskBoardStore.create({ teamId, title: content, ownerId: m.employeeId, sourceKey })
                 const claimed = await taskBoardStore.claim(task.id, task.revision, m.employeeId)
                 const fromId = lead.leadEmployeeId ?? m.employeeId
                 await mailboxService.dispatchTask(m.employeeId, fromId, { id: claimed.id, title: claimed.title })
@@ -981,7 +1196,7 @@ export function employeeChannelMethods(
               }
             }
           } else if (lead.leadEmployeeId !== null) {
-            // 无 @ → 投喂 Lead 分析（kind='task-intent'；失败不阻断发送）
+            // 无 @ → 投喂 Lead 分析（mailbox kind='task'；失败不阻断发送）
             try {
               await mailboxService.notifyTaskIntent({ toLeadId: lead.leadEmployeeId, fromId: lead.leadEmployeeId, teamId, originalText: feedText, senderName })
               log().info('群聊无 @ → 投喂团队 Lead 判定', {
@@ -1102,7 +1317,7 @@ export function employeeChannelMethods(
       const teamId = requireString(args.teamId, 'teamId')
       const goal = requireString(args.goal, 'goal')
       let assignTo = args.assignTo === null || args.assignTo === undefined ? undefined : requireString(args.assignTo, 'assignTo')
-      const { tasks } = planGoalTasks(goal)
+      const { tasks } = planGoalTasks(goal, getEmployeeModuleSettings().assign.goalSplitMaxChars)
       if (tasks.length === 0) throw new Error('目标未解析出任何子任务（检查分隔符）')
       // P4/M3 消费点②：未指定负责人 → 按 routingPolicy + 匹配打分挑最合适的团队成员
       // （团队无在职成员时降级全库）。挑不到人 → 保持未分配（不阻断规划）。
@@ -1241,6 +1456,11 @@ export function employeeChannelMethods(
       if (target !== undefined && target.isBuiltin) {
         throw new Error(`「${target.name}」是系统内置员工，不可删除；如需下线请改用停用（setStatus disabled）。`)
       }
+      // P1-4：只有已停用的员工才能删除 —— 删除会连带 CASCADE 掉会话映射、把任务 owner 置空，
+      // 在岗时删等于绕过「停用前置校验」的活体检查。强制先停用，让「有活在飞」拦一道。
+      if (target !== undefined && target.status !== 'disabled') {
+        throw new Error(`「${target.name}」还在职，请先停用再删除（停用会校验有无进行中的任务）。`)
+      }
       // S23：删除员工（DAO 级联删 skill/capability/成员行；lead 引用 SET NULL；名字登记永久不复用）。
       const removed = await employeeStore.remove(id)
       // U6 管理审计。
@@ -1288,7 +1508,9 @@ export function employeeChannelMethods(
       const speakerKind = args.speakerKind === 'employee' ? 'employee' : args.speakerKind === 'human' ? 'human' : null
       if (speakerKind === null) throw new Error('speakerKind 必须为 employee/human')
       const speakerId = requireString(args.speakerId, 'speakerId')
-      const speakerName = args.speakerName === null || args.speakerName === undefined ? '' : requireString(args.speakerName, 'speakerName')
+      const declaredName = args.speakerName === null || args.speakerName === undefined ? '' : requireString(args.speakerName, 'speakerName')
+      // A4：员工路径姓名取库（防冒名写进纪要）。
+      const speakerName = await resolveSpeakerName(speakerKind, speakerId, declaredName)
       const row = await meetingStore.respond({
         meetingId,
         speakerKind,
@@ -1304,6 +1526,16 @@ export function employeeChannelMethods(
       const meetingId = requireString(args.meetingId, 'meetingId')
       const got = await meetingStore.get(meetingId)
       if (!got) throw new Error(`会议不存在: ${meetingId}`)
+      // A4（2026-10-31）：轮次推进限权。
+      // 调用方若显式声明「以某员工身份推进」，则要求它就是该团队 Lead（普通员工不得掌握会议节奏）；
+      // 真人推进在服务端身份落地前（A1）无法与匿名调用区分，暂按放行（会议面板本就是人工操作）。
+      if (args.operatorKind === 'employee') {
+        const operatorId = requireString(args.operatorId, 'operatorId')
+        const meetingTeam = await teamStore.get(got.meeting.teamId)
+        if (meetingTeam?.leadEmployeeId !== operatorId) {
+          throw new Error('只有团队 Lead 或真人可以推进会议轮次')
+        }
+      }
       const meeting = await meetingStore.advanceRound(meetingId)
       const team = await teamStore.get(got.meeting.teamId)
       if (!team) throw new Error(`会议所属团队不存在: ${got.meeting.teamId}`)
@@ -1407,7 +1639,9 @@ export function employeeChannelMethods(
       const vote = args.vote === 'agree' ? 'agree' : args.vote === 'disagree' ? 'disagree' : args.vote === 'abstain' ? 'abstain' : null
       if (vote === null) throw new Error('vote 必须为 agree/disagree/abstain')
       const speakerId = requireString(args.speakerId, 'speakerId')
-      const speakerName = args.speakerName === null || args.speakerName === undefined ? '' : requireString(args.speakerName, 'speakerName')
+      const declaredName = args.speakerName === null || args.speakerName === undefined ? '' : requireString(args.speakerName, 'speakerName')
+      // A4：员工路径姓名取库（防冒名投票写进纪要）。
+      const speakerName = await resolveSpeakerName(speakerKind, speakerId, declaredName)
       const row = await meetingStore.vote({
         meetingId,
         speakerKind,
@@ -1429,6 +1663,19 @@ export function employeeChannelMethods(
       const sessionId = typeof args.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
       const teamId = typeof args.teamId === 'string' && args.teamId !== '' ? args.teamId : undefined
       const employeeId = typeof args.employeeId === 'string' && args.employeeId !== '' ? args.employeeId : undefined
+      const teamIds = Array.isArray(args.teamIds) ? args.teamIds.filter((x) => typeof x === 'string' && x !== '') : []
+      // P1-2：批量按团队拉取（任务板按团队数扇出收敛为单次调用）；逐团队取后合并去重（同一 ask 不会重复出现）。
+      if (approvalService !== undefined && teamIds.length > 0) {
+        const batches = await Promise.all(
+          teamIds.map((id) => approvalService.list({ teamId: id }).catch(() => [] as import('./employee-approvals.js').EmployeeApprovalItem[])),
+        )
+        const seen = new Set<string>()
+        const merged: import('./employee-approvals.js').EmployeeApprovalItem[] = []
+        for (const batch of batches) for (const item of batch) {
+          if (!seen.has(item.id)) { seen.add(item.id); merged.push(item) }
+        }
+        return merged
+      }
       if (approvalService !== undefined && (teamId !== undefined || employeeId !== undefined)) {
         return approvalService.list({ teamId, employeeId })
       }
@@ -1518,6 +1765,22 @@ export function employeeChannelMethods(
         const team = await teamStore.get(targetId)
         if (team === undefined) throw new Error(`绑定目标团队不存在：${targetId}`)
       }
+      // A5（2026-10-31）：同 key 不再静默改指 —— 一个外部会话键只能属于一个绑定。
+      // 此前 upsert 直接 ON CONFLICT 覆盖：任何调用者都能把「发给 A 的微信消息」悄悄改绑到 B，
+      // 等于零成本劫持。改绑必须显式确认（takeover=true），且留痕。
+      const existingBinding = await imBridgeStore.getBinding(channel, externalKey)
+      const takeover = args.takeover === true
+      if (
+        existingBinding !== undefined &&
+        (existingBinding.targetKind !== targetKind || existingBinding.targetId !== targetId) &&
+        !takeover
+      ) {
+        const what = existingBinding.targetKind === 'employee' ? '员工' : '团队'
+        const when = new Date(existingBinding.createdAt).toLocaleString()
+        throw new Error(
+          `该外部会话已绑定到${what} ${existingBinding.targetId}（绑于 ${when}）。改绑会把消息转给新的目标，请显式确认接管后再操作。`,
+        )
+      }
       const wire = await imBridgeStore.upsertBinding({
         channel,
         externalKey,
@@ -1526,12 +1789,21 @@ export function employeeChannelMethods(
         targetId,
         userId: callerUserId(args),
       })
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'im/bind', target: `${channel}:${externalKey}→${targetKind}:${targetId}`, detailJson: JSON.stringify({}) })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'im/bind', target: `${channel}:${externalKey}→${targetKind}:${targetId}`, detailJson: JSON.stringify({ takeover, replaced: existingBinding !== undefined && (existingBinding.targetKind !== targetKind || existingBinding.targetId !== targetId) }) })
       return wire
     },
     'employee/imUnbind': async (args): Promise<{ removed: boolean }> => {
       if (imBridgeStore === undefined) throw new Error('IM 桥接未装配（dasep-im 模块未启用）')
       const id = requireString(args.id, 'id')
+      // A5：解绑限本人 —— 绑定记录记了建立者（binder），别人的绑定不能由你静默解掉
+      // （否则可让某员工/团队静默失联）。本机占位身份放行：单机桌面只有一个人。
+      const caller = callerUserId(args)
+      if (caller !== LOCAL_HUMAN_USER_ID) {
+        const found = (await imBridgeStore.listBindings()).find((b) => b.id === id)
+        if (found !== undefined && found.userId !== null && found.userId !== caller) {
+          throw new Error(`该绑定由 ${found.userId} 建立，你不能解绑；如需强制解绑请联系建立者。`)
+        }
+      }
       const removed = await imBridgeStore.removeBinding(id)
       if (removed) {
         auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'im/unbind', target: id, detailJson: JSON.stringify({}) })

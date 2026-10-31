@@ -145,7 +145,7 @@
   cursor: pointer;
   line-height: 0;
   align-self: flex-start;
-  border-radius: 10px;
+  border-radius: 50%;
 }
 
 .aiMain {
@@ -358,7 +358,7 @@
   flex: 0 0 auto;
   width: 36px;
   height: 36px;
-  border-radius: 10px;
+  border-radius: 50%;
   background: var(--brand-14);
   color: var(--brand);
   display: inline-flex;

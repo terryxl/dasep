@@ -13,11 +13,31 @@
  */
 import type { ChatMessage, EmployeeDetail, IChatMessageStore, IMailboxStore } from './domain/index.ts'
 import { getDefaultLogger } from '@dasep-ai/common'
+import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import type { EmployeeSessionService } from './employee-session-service.js'
 import type { ILeadIntentStore } from './db/index.ts'
 import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
 
 const log = () => getDefaultLogger('dasep-employee.mailbox')
+
+/** P0-2：崩溃残留「投递中」占位回收阈值（claim 超过该时长仍未投递 → 清占位，使其重新可被认领）。 */
+const MAILBOX_STALE_CLAIM_MS = 5 * 60 * 1000
+
+/** T1（2026-10-31）：单条投喂硬超时，与 stale claim 回收阈值对齐。超时按「失败」处理（回滚占位 → 计数重试/死信），
+ *  DSH/LLM 卡死不再拖垮整个 60s 巡检恢复循环（recoverPending 的单条投喂由此有界）。 */
+const MAILBOX_FEED_TIMEOUT_MS = MAILBOX_STALE_CLAIM_MS
+
+/** T2（2026-10-31）：投喂进行中的占位租约心跳周期。远小于 5min 回收阈值，
+ *  保证长投喂期间 delivery_claimed_at 持续刷新，不被 resetStaleClaims 误判崩溃残留而重投（防双投）。 */
+const MAILBOX_CLAIM_HEARTBEAT_MS = 30 * 1000
+
+/** T3（2026-10-31）：投递重试指数退避 —— 第 1 次失败后 30s、第 2 次 60s、第 3 次 120s…封顶 15min。
+ *  防止毒丸消息在 60s 巡检 tick 里被空转重试烧完额度；配合死信上限（fault.maxRetries）快速收敛。 */
+const MAILBOX_RETRY_BASE_MS = 30 * 1000
+const MAILBOX_RETRY_CAP_MS = 15 * 60 * 1000
+function retryBackoffMs(prevAttempts: number): number {
+    return Math.min(MAILBOX_RETRY_BASE_MS * 2 ** prevAttempts, MAILBOX_RETRY_CAP_MS)
+}
 
 /** 员工间消息投递结果（wire 形状）。 */
 export interface EmployeeMailboxSendResult {
@@ -37,7 +57,7 @@ export interface EmployeeMailboxService {
     notifyMeeting(toId: string, fromId: string, meeting: { id: string; title: string; agenda: string; round: number }): Promise<EmployeeMailboxSendResult>
     /** S21：团队聊天室真人消息 → 团队成员员工（kind='notice'，提醒参与讨论；原文随 payload 落盘）。 */
     notifyTeamChat(toId: string, fromId: string, message: string): Promise<EmployeeMailboxSendResult>
-    /** S26b：聊天室无 @ 真人消息 → 投喂团队 Lead（kind='task-intent'；Lead 分析判定任务/讨论）。
+    /** S26b：聊天室无 @ 真人消息 → 投喂团队 Lead（mailbox kind='task'；Lead 分析判定任务/讨论）。
      *  投喂成功即登记 Lead 意图（awaiting，带原文），host 捕获器收到回复后置 pending。 */
     notifyTaskIntent(input: {
         toLeadId: string
@@ -48,6 +68,12 @@ export interface EmployeeMailboxService {
     }): Promise<EmployeeMailboxSendResult & { sessionId: string | null }>
     /** 崩溃恢复：queued 重投 + 幂等标记；返回本次成功投递数（失败留 queued）。 */
     recoverPending(): Promise<number>
+    /** F2（2026-10-31）：死信列表（不传 mailbox = 全库；dead_letter=1 才算，已归档的 2 不出现）。 */
+    listDeadLetters(filter?: { mailbox?: string; limit?: number }): Promise<import('./domain/index.ts').MailboxMessage[]>
+    /** F2：死信重投 —— 清死信标记与重试计数，回到普通 queued 等待下一轮投递。 */
+    reviveDeadLetter(id: string): Promise<boolean>
+    /** F2：死信归档（标记 dead_letter=2，保留消息体作取证但不参与任何调度）。 */
+    purgeDeadLetters(filter?: { mailbox?: string }): Promise<number>
 }
 
 export function createEmployeeMailboxService(deps: {
@@ -104,16 +130,9 @@ export function createEmployeeMailboxService(deps: {
         }
     }
 
-    /** 单条投递：sendChat 投喂收件员工**主线**会话；成功 markDelivered，失败留 queued（不重投本次）。 */
+    /** 单条投递：原子占位 → sendChat 投喂收件员工**主线**会话 → markDelivered（失败回滚占位）。 */
     async function deliver(messageId: string, toId: string, text: string): Promise<boolean> {
-        try {
-            await deps.sessions.sendChat(toId, text)
-            await deps.mailbox.markDelivered(messageId)
-            return true
-        } catch {
-            // DSH 未装配 / 会话失效 / 收件员工临时不可达 → 留 queued，恢复循环下轮重试（不丢）。
-            return false
-        }
+        return (await claimAndDeliver(messageId, () => deps.sessions.sendChat(toId, text))) !== null
     }
 
     /**
@@ -122,13 +141,63 @@ export function createEmployeeMailboxService(deps: {
      * 返回投喂成功的会话 id（null = 失败）——「执行中追加」靠它登记运行轮次。
      */
     async function deliverTask(messageId: string, toId: string, taskId: string, text: string): Promise<string | null> {
+        const out = await claimAndDeliver(messageId, () => deps.sessions.sendTaskChat(toId, taskId, text))
+        return out?.sessionId ?? null
+    }
+
+    /**
+     * 原子占位投递（P0-2 修复核心）：先把消息标记为「投递中」（claimForDelivery 用 delivery_claimed_at
+     * 做唯一赢家占位），再真正投喂 DSH 会话；成功 → markDelivered（queued→delivered），
+     * 失败 → 回滚占位（留 queued 下轮重投）。并发第二个人拿不到占位 → 不会重复投喂同一条消息。
+     * 返回值透传 feed 的结果（如 deliverTask 需要 sessionId）。
+     *
+     * T1/T2（2026-10-31）：
+     *  - 超时：feed 包一层 MAILBOX_FEED_TIMEOUT_MS 硬超时 —— DSH 卡死时单条投喂有界，恢复循环不被拖垮；
+     *    超时按「失败」处理（回滚占位 → 恢复循环计数重试/死信）。
+     *  - 心跳：feed 进行中每 30s 刷新 delivery_claimed_at —— 长投喂（>5min）不会被下一轮
+     *    resetStaleClaims 误判崩溃残留而重投（防双投）。
+     *  - 残余窗口：超时后 feed 若仍在后台完成（迟到结果），claim 已回滚 → 下轮可能重投，属
+     *    at-least-once 固有窗口；已由「超时 < 会话 sendChat 成功时长」+ 心跳大幅收窄。彻底去重要
+     *    靠消息级幂等 key（后续项，见审计 A/T 系列）。
+     */
+    async function claimAndDeliver<T>(messageId: string, feed: () => Promise<T>): Promise<T | null> {
+        const claimed = await deps.mailbox.claimForDelivery(messageId)
+        if (!claimed) return null
+        const heartbeat = setInterval(() => {
+            deps.mailbox.touchClaim(messageId).catch(() => {})
+        }, MAILBOX_CLAIM_HEARTBEAT_MS)
         try {
-            const out = await deps.sessions.sendTaskChat(toId, taskId, text)
+            const r = await withFeedTimeout(messageId, feed)
             await deps.mailbox.markDelivered(messageId)
-            return out.sessionId
-        } catch {
-            // DSH 未装配 / 任务会话失效 / 收件员工临时不可达 → 留 queued，恢复循环下轮重试（不丢）。
+            return r
+        } catch (err) {
+            // 投喂失败（DSH 未装配 / 会话失效 / 员工不可达 / 超时）→ 回滚占位，恢复循环下轮重投（不丢）。
+            log().warn('mailbox 投递失败或超时（回滚占位，待下轮重投）', {
+                where: 'dasep-employee/employee-mailbox-service#claimAndDeliver',
+                messageId,
+                error: err instanceof Error ? err.message : String(err),
+            })
+            await deps.mailbox.resetClaim(messageId).catch(() => {})
             return null
+        } finally {
+            clearInterval(heartbeat)
+        }
+    }
+
+    /** 给 feed 包一层硬超时：超时以「失败」抛出（调用方回滚占位）；feed 仍在跑的迟到结果被忽略（见 claimAndDeliver 注释）。 */
+    async function withFeedTimeout<T>(messageId: string, feed: () => Promise<T>): Promise<T> {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+            return await Promise.race([
+                feed(),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => {
+                        reject(new Error(`mailbox 投喂超时（>${MAILBOX_FEED_TIMEOUT_MS / 1000}s）: ${messageId}`))
+                    }, MAILBOX_FEED_TIMEOUT_MS)
+                }),
+            ])
+        } finally {
+            if (timer !== undefined) clearTimeout(timer)
         }
     }
 
@@ -218,42 +287,109 @@ export function createEmployeeMailboxService(deps: {
             // Lead 判定「任务 / 讨论」需要前文：它自己的会话里没有群消息，只有这一条意图。
             const digest = await chatDigest(teamId)
             const digestBlock = digest === '' ? '' : `\n\n[团队最近讨论]\n${digest}`
-            const body = `[任务意图·真人] 团队内收到一条消息，请分析判断是「任务」还是「讨论」：\n${text}${digestBlock}\n\n若为任务：请回复执行方案并 @ 相应专家员工（如 @线下专员），系统会按你的分配创建任务并指派；若为讨论：直接回复观点即可。`
+            // F6（2026-10-31）：意图合并 —— 真人连发多条短消息不该让 Lead 被刷屏、也不该占掉多轮判定。
+            // 判定条件两个：① 该 Lead 还有**未回复**的 awaiting 意图（已回复说明它已按旧原文判完，再并入
+            // 会让「判定」与「原文」脱节）；② 距该意图创建未超过合并窗口。
+            // 合并后仍要投喂一次 —— 否则 Lead 会话里根本看不到新增内容（只改库不改会话 = 白合）。
+            let mergedInto: string | null = null
+            const mergeWindowMs = getEmployeeModuleSettings().assign.intentMergeWindowSeconds * 1000
+            if (mergeWindowMs > 0) {
+                try {
+                    const awaiting = await deps.leadIntents.findAwaitingForLead(teamId, to.id)
+                    if (awaiting !== undefined && Date.now() - awaiting.createdAt <= mergeWindowMs) {
+                        const appended = await deps.leadIntents.appendAwaitingText(awaiting.id, `${displayName}：${text}`)
+                        if (appended) mergedInto = awaiting.id
+                    }
+                } catch (err) {
+                    // 合并是优化不是正确性依赖：取不到/写不进 → 退化成「新建一条意图」。
+                    log().warn('Lead 意图合并失败（回落为新建意图）', {
+                        where: 'dasep-employee/employee-mailbox-service#notifyTaskIntent.merge',
+                        fields: { teamId, leadEmployeeId: to.id, error: String(err) },
+                    })
+                }
+            }
+            const body = mergedInto === null
+                ? `[任务意图·真人] 团队内收到一条消息，请分析判断是「任务」还是「讨论」：\n${text}${digestBlock}\n\n若为任务：请回复执行方案并 @ 相应专家员工（如 @线下专员），系统会按你的分配创建任务并指派；若为讨论：直接回复观点即可。`
+                : `[任务意图·补充] 同一批需求里又收到一条补充消息，已并入上一条意图（合并后的全文见下，无需重复判定，直接按整体要求一次性分派）：\n${displayName}：${text}${digestBlock}`
             const msg = await deps.mailbox.enqueue({
                 mailbox: to.id,
                 sender: from.id,
-                kind: 'task-intent',
-                payload: JSON.stringify({ teamId, originalText: text, senderName: displayName, from: from.id, fromName: from.name, text: body }),
+                // 落 mailbox 的 kind 必须是受校验约束的 'chat' | 'task' | 'notice'（运行时 KINDS 集合
+                // + 数据库 CHECK 约束都不认 'task-intent'）。意图本身由 dasep_lead_intent 表单独记录，
+                // 这里 kind 只是投递桶，用 'task' 表达「待处理的执行意图」语义即可。
+                kind: 'task',
+                payload: JSON.stringify({ teamId, originalText: text, senderName: displayName, from: from.id, fromName: from.name, text: body, mergedInto }),
             })
-            // 投喂 = 复用会话服务 sendChat（幂等 openChat + prompt steer）；成功 → 登记 Lead 意图（awaiting）。
-            let sessionId: string | null = null
-            let delivered = false
-            try {
-                const opened = await deps.sessions.sendChat(to.id, body)
-                sessionId = opened.sessionId
-                await deps.mailbox.markDelivered(msg.id)
-                delivered = true
-            } catch {
-                // DSH 未装配 / 会话失效 → 留 queued 恢复循环重投（不丢）；意图登记不阻塞发送。
-            }
-            if (sessionId !== null && delivered) {
-                await deps.leadIntents.createAwaiting({
-                    sessionId,
-                    teamId,
-                    leadEmployeeId: to.id,
-                    originalText: text,
-                    senderName: displayName,
-                })
+            // 投喂 = 原子占位 → 复用会话服务 sendChat（幂等 openChat + prompt steer）；成功 → 登记 Lead 意图（awaiting）。
+            const opened = await claimAndDeliver(msg.id, () => deps.sessions.sendChat(to.id, body))
+            const sessionId = opened?.sessionId ?? null
+            const delivered = sessionId !== null
+            if (sessionId !== null) {
+                if (mergedInto === null) {
+                    await deps.leadIntents.createAwaiting({
+                        sessionId,
+                        teamId,
+                        leadEmployeeId: to.id,
+                        originalText: text,
+                        senderName: displayName,
+                    })
+                } else {
+                    log().info('Lead 意图已合并（窗口内追加，不新建意图）', {
+                        where: 'dasep-employee/employee-mailbox-service#notifyTaskIntent',
+                        fields: { teamId, leadEmployeeId: to.id, intentId: mergedInto, chars: text.length },
+                    })
+                }
                 // 「执行中追加」写入源：Lead 意图投喂成功 = Lead 主线开始执行 → 登记运行轮次。
                 deps.runningTurns?.markRunning({ teamId, employeeId: to.id, sessionId })
             }
             return { accepted: true, messageId: msg.id, delivered, queued: !delivered, sessionId }
         },
 
+        // ---------- F2（2026-10-31）死信管理面：看得到 / 救得回 / 可归档 ----------
+        async listDeadLetters(filter) {
+            return deps.mailbox.listDeadLetters(filter)
+        },
+
+        async reviveDeadLetter(id) {
+            const revived = await deps.mailbox.reviveDeadLetter(id)
+            if (revived) {
+                log().info('死信已重投（回到 queued，下一轮恢复循环会再投一次）', {
+                    where: 'dasep-employee/employee-mailbox-service#reviveDeadLetter',
+                    fields: { messageId: id },
+                })
+            }
+            return revived
+        },
+
+        async purgeDeadLetters(filter) {
+            return deps.mailbox.purgeDeadLetters(filter)
+        },
+
         async recoverPending(): Promise<number> {
+            // P0-2：先回收过期的「投递中」占位（崩溃残留），否则这些消息卡在占位状态无法重投。
+            await deps.mailbox.resetStaleClaims(MAILBOX_STALE_CLAIM_MS).catch(() => {})
+            // T3：死信上限接 fault.maxRetries 配置（现读，配置变更下轮生效；默认 3）。
+            const cap = getEmployeeModuleSettings().fault.maxRetries
             const pending = await deps.mailbox.pendingAfterRestart()
             let delivered = 0
             for (const m of pending) {
+                // P2-2：投递一次并登记失败重试；超限转死信（停止重投）+ 告警。deliver/deliverTask 返回真值=投递成功。
+                // T3：失败后按指数退避写 next_retry_at（未到期消息被 pendingAfterRestart 跳过，不再每 tick 空转）。
+                const attemptDeliver = async (fn: () => Promise<boolean | string | null>): Promise<void> => {
+                    const ok = await fn()
+                    if (ok) {
+                        delivered += 1
+                        return
+                    }
+                    try {
+                        const dead = await deps.mailbox.recordDeliveryFailure(m.id, cap, retryBackoffMs(m.deliveryAttempts))
+                        if (dead) {
+                            log().warn('mailbox 消息投递超过上限，转死信（停止重投）', { messageId: m.id, mailbox: m.mailbox, kind: m.kind, attempts: cap })
+                        }
+                    } catch {
+                        /* 计数失败不阻断主流程 */
+                    }
+                }
                 // S37：任务消息走每任务独立会话（子键 = taskId），与主线隔离。
                 if (m.kind === 'task') {
                     let taskId: string | undefined
@@ -274,11 +410,11 @@ export function createEmployeeMailboxService(deps: {
                         const body = digest === ''
                             ? head
                             : `${head}\n\n[团队最近讨论，供你了解背景；需要全文用 team_chat_read]\n${digest}`
-                        if (await deliverTask(m.id, m.mailbox, taskId, body)) delivered += 1
+                        await attemptDeliver(() => deliverTask(m.id, m.mailbox, taskId, body))
                     } else {
                         // taskId 解析失败：无法定位任务会话，但消息绝不能丢 —— 降级投主线并告警（便于取证）。
                         log().warn('recoverPending 任务消息 taskId 缺失，降级投主线', { messageId: m.id })
-                        if (await deliver(m.id, m.mailbox, '（任务会话定位失败）')) delivered += 1
+                        await attemptDeliver(() => deliver(m.id, m.mailbox, '（任务会话定位失败）'))
                     }
                     continue
                 }
@@ -294,7 +430,7 @@ export function createEmployeeMailboxService(deps: {
                 // 兜底：payload 异常/空文本也投出去（避免不可恢复消息永久卡队列）。
                 const body = text !== '' ? text : '（消息体缺失，恢复投递）'
                 const prefix = fromName !== undefined ? `[同事消息·${fromName}] ` : '[同事消息] '
-                if (await deliver(m.id, m.mailbox, `${prefix}${body}`)) delivered += 1
+                await attemptDeliver(() => deliver(m.id, m.mailbox, `${prefix}${body}`))
             }
             return delivered
         },

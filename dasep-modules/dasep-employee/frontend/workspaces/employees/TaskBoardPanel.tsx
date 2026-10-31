@@ -74,10 +74,11 @@ export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onO
     setLoadError(null)
     try {
       const list = await rpc.teamList()
-      const all = await Promise.all(
-        list.map((t) => rpc.taskList(t.id).catch(() => [] as TeamTaskWire[])),
-      )
-      setAllTasks(all.flat())
+      // P1-2：单次批量拉取（后端 IN 查询）替代「按团队数扇出」；无团队时直接给空数组。
+      const all = list.length === 0
+        ? []
+        : await rpc.taskListByTeams(list.map((t) => t.id)).catch(() => [] as TeamTaskWire[])
+      setAllTasks(all)
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err))
       setAllTasks([])
@@ -89,6 +90,14 @@ export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onO
     void loadEmployees()
     void loadTasks()
   }, [loadTeams, loadEmployees, loadTasks])
+
+  // P2-5：任务板列表 15s 轮询（AI 改了状态，真人不用手动刷新也能看到；配合 P1-2 批量接口每轮仅 1 次调用）。
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void loadTasks()
+    }, 15000)
+    return () => clearInterval(timer)
+  }, [loadTasks])
 
   // ── 搜索 + tab 过滤（前端本地，量级小） ──
   const filtered = useMemo(() => {

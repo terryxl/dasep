@@ -33,6 +33,7 @@ interface RawEmployeeRow {
     memory_scope: string | null
     context_mode: string
     status: string
+    disabled_at: number | null
     market_template_id: string | null
     kind: string | null
     is_builtin: number | null
@@ -72,6 +73,7 @@ function toEmployee(r: RawEmployeeRow): Employee {
         memoryScope: r.memory_scope,
         contextMode: r.context_mode,
         status: normalizeEmployeeStatus(r.status),
+        disabledAt: r.disabled_at === null || r.disabled_at === undefined ? null : Number(r.disabled_at),
         marketTemplateId: r.market_template_id,
         kind: normalizeEmployeeKind(r.kind),
         isBuiltin: r.is_builtin === 1,
@@ -294,6 +296,11 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
                        model=excluded.model, credential_scope=excluded.credential_scope,
                        sandbox_mode=excluded.sandbox_mode, memory_scope=excluded.memory_scope,
                        context_mode=excluded.context_mode, status=excluded.status,
+                       -- 停用时刻（2026-10-31）：upsert 也能改 status，这里同步维护 disabled_at，
+                       -- 否则「编辑员工顺手改成停用」会绕过停用时刻 → 那一轮的回复被当停用丢弃。
+                       disabled_at=CASE WHEN excluded.status = 'disabled'
+                                        THEN COALESCE(disabled_at, strftime('%s','now')*1000)
+                                        ELSE NULL END,
                        market_template_id=excluded.market_template_id,
                        kind=excluded.kind, is_builtin=excluded.is_builtin, capability_tags=excluded.capability_tags,
                        avatar=excluded.avatar,
@@ -348,9 +355,15 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
 
         async setStatus(id: string, status: EmployeeStatus): Promise<EmployeeDetail | undefined> {
             const normalized = normalizeEmployeeStatus(status)
+            // 停用时刻只记「首次停用」：重复停用保留原值（否则宽限窗口会被无限刷新）；
+            // 回启用清 NULL，下次停用重新记。
             await db.exec(
-                "UPDATE dasep_employee SET status = ?, updated_at = strftime('%s','now')*1000 WHERE id = ?",
-                [normalized, id],
+                `UPDATE dasep_employee
+                    SET status = ?,
+                        disabled_at = CASE WHEN ? = 'disabled' THEN COALESCE(disabled_at, ?) ELSE NULL END,
+                        updated_at = strftime('%s','now')*1000
+                  WHERE id = ?`,
+                [normalized, normalized, Date.now(), id],
             )
             return readDetail(id)
         },
@@ -611,6 +624,9 @@ interface RawEmployeeSessionRow {
     created_at: number
     last_active_at: number
     user_title?: string | null
+    turn_count?: number | null
+    task_count?: number | null
+    rebuild_info?: string | null
 }
 
 /** 会话维度/状态脏值归一（字面量非法 → 回落默认，读路径不因脏数据整体失败）。 */
@@ -633,6 +649,9 @@ function toEmployeeSession(r: RawEmployeeSessionRow): EmployeeSession {
         createdAt: r.created_at,
         lastActiveAt: r.last_active_at,
         userTitle: r.user_title ?? null,
+        turnCount: r.turn_count === null || r.turn_count === undefined ? 0 : Number(r.turn_count),
+        taskCount: r.task_count === null || r.task_count === undefined ? 0 : Number(r.task_count),
+        rebuildInfo: r.rebuild_info ?? null,
     }
 }
 
@@ -658,7 +677,7 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
             return rows[0] === undefined ? undefined : toEmployeeSession(rows[0])
         },
 
-        async record(employeeId, sessionId, chatKind = 'chat', sessionKey = '', cwd): Promise<EmployeeSession> {
+        async record(employeeId, sessionId, chatKind = 'chat', sessionKey = '', cwd, rebuildInfo): Promise<EmployeeSession> {
             if (sessionId === '' || !/^[\w-]{1,64}$/.test(sessionId)) {
                 throw new Error(`[dasep-storage] 会话 id 非法（须为 DSH 会话全键，1-64 位字母数字/下划线/连字符）: ${sessionId}`)
             }
@@ -670,17 +689,20 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
             // 「显式重开会话」，继承旧叫停标记会让新会话一开就拒收消息。
             // created_at 一并刷新——该列语义是「这条会话建立时间」，重开就是新会话的时间。
             const keepCwd = cwd === undefined
+            // rebuild_info 一律**覆盖写**（含显式 null）：普通新建 / 手动「新开会话」要把上一轮的
+            // 重构标记清掉，否则新会话会一直被当成「刚自动重构过」而弹提示。
             await db.exec(
-                `INSERT INTO dasep_employee_session (employee_id, session_id, chat_kind, session_key, cwd)
-                 VALUES (?, ?, ?, ?, ?)
+                `INSERT INTO dasep_employee_session (employee_id, session_id, chat_kind, session_key, cwd, rebuild_info)
+                 VALUES (?, ?, ?, ?, ?, ?)
                  ON CONFLICT(employee_id, chat_kind, session_key) DO UPDATE SET
                    session_id = excluded.session_id,
                    status = 'active',
                    interrupted_at = NULL,
+                   rebuild_info = excluded.rebuild_info,
                    ${keepCwd ? '' : 'cwd = excluded.cwd,'}
                    created_at = strftime('%s','now')*1000,
                    last_active_at = strftime('%s','now')*1000`,
-                [employeeId, sessionId, chatKind, sessionKey, cwd === undefined ? null : cwd],
+                [employeeId, sessionId, chatKind, sessionKey, cwd === undefined ? null : cwd, rebuildInfo ?? null],
             )
             const rows = await db.query<RawEmployeeSessionRow>(
                 'SELECT * FROM dasep_employee_session WHERE employee_id = ? AND chat_kind = ? AND session_key = ?',
@@ -766,6 +788,30 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
                 "SELECT session_key, session_id, last_active_at, cwd FROM dasep_employee_session WHERE chat_kind = 'task' ORDER BY last_active_at DESC",
             )
             return rows.map((r) => ({ taskId: r.session_key, sessionId: r.session_id, lastActiveAt: r.last_active_at, cwd: r.cwd }))
+        },
+
+        /**
+         * P0-4：重构计数 +1（单条 UPDATE，避免读-改-写丢计数）。
+         *
+         * 只对 `status='active'` 的行生效——closed 的历史行不该被继续累计（它们不会再被投喂）。
+         * 会话不存在/已关 → 影响 0 行，静默返回：计数是尽力而为的旁路，绝不能因为它失败而拖垮投递主流程。
+         */
+        async bumpRebuildCounter(employeeId, chatKind, field, sessionKey = ''): Promise<void> {
+            const col = field === 'task' ? 'task_count' : 'turn_count'
+            await db.exec(
+                `UPDATE dasep_employee_session
+                    SET ${col} = ${col} + 1, last_active_at = strftime('%s','now') * 1000
+                  WHERE employee_id = ? AND chat_kind = ? AND session_key = ? AND status = 'active'`,
+                [employeeId, chatKind, sessionKey],
+            )
+        },
+
+        /** P0-4：重开会话后计数归零（`record` 覆盖 session_id 时也会走这里，保持周期干净）。 */
+        async resetRebuildCounters(employeeId, chatKind, sessionKey = ''): Promise<void> {
+            await db.exec(
+                'UPDATE dasep_employee_session SET turn_count = 0, task_count = 0 WHERE employee_id = ? AND chat_kind = ? AND session_key = ?',
+                [employeeId, chatKind, sessionKey],
+            )
         },
 
         /**

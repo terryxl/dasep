@@ -2,18 +2,36 @@
  * 数字员工模块设置页（插件化）。
  * 由 dasep-employee/frontend/index.ts 经 registerSetting 贡献，插入壳设置弹窗左栏。
  *
- * 版式对齐「系统管理」页（左侧二级子菜单 + 右侧配置区）；行控件复用公共
- * `settingsStyles`（与「模型与智能」设置页同源），仅子菜单框架与数字输入框自写样式。
+ * 版式与「系统管理 · 参数配置」（dasep-desktop/src/pages/setting/ParameterSettings.tsx）
+ * **完全同源**：顶部标题条（壳 settingsStyles.wmHead）+ 左竖列子菜单 + 右内容区
+ * （标题 / 副标题 / 右侧自动保存状态 + 错条 + 分组二级标题 + 行式配置项）。
+ * 行控件复用公共 `settingsStyles`（与其 Toggle / Segmented 组件同一套类名与 `.on` 态）。
+ *
+ * 保存模型（2026-10-31 用户口径）：
+ *   **没有「保存 / 撤销改动」按钮**——任一项值一变就自动落盘该项所在的整份配置，
+ *   标题右侧只显示状态（保存中… / 已自动保存 / 保存失败 + 错误条）。
+ *   数字项在 blur / Enter 时提交（输入过程不写盘），开关与分段点击即存。
+ *   连续改动会合并：300ms 防抖 + 串行队列（同一时刻只有一个写请求，落盘以最后一次为准）。
  *
  * 数据链路（与「任务并发阀门 / 默认工作空间」同一条桥、同一个文件）：
  *   读 = `client.getDesktopConfig()` 取顶层 `employeeModule` → `parseEmployeeModuleSettings`
  *        合并代码默认（缺哪个字段用哪个默认，脏值逐字段回落）；
- *   写 = `client.setDesktopConfig({ employeeModule: {...} })`（顶层键整体替换 + 原子落盘
+ *   写 = `client.setDesktopConfig({ employeeModule: {...} })`（schema 校验 + 深合并 + 原子落盘
  *        到 `~/.dasep/dasep-desktop/config.yml`）。
  * 类型 + 代码级默认值在 `@domain/employee-settings`（后端消费同一份，改默认只改那里）。
+ *
+ * ⚠️ 三个已踩过的坑（改这个文件时别踩回去）：
+ *  1. CSS Modules 里 `.sw.on` / `.segItem.on` 的 `on` 是**被哈希过的类名**，必须写
+ *     `styles.on`；写字面量 `" on"` 永远不命中 → 开关看着点不动、分段永远不高亮
+ *     （=用户嘴里的「设置不了值」）。壳的 Toggle.tsx / Segmented.tsx 就是 `styles.on`。
+ *  2. 数字输入框**不能**用受控 `type=number` + `Number(e.target.value)` 直写：
+ *     输入 "0." 会被 Number 吃掉小数点（权重类 0~1 小数根本打不进去），清空又变 0。
+ *     这里一律「草稿字符串 + blur/Enter 提交 + 越界夹取」，输入过程不写配置。
+ *  3. 读配置失败时**不能开启自动保存**：视图里只有代码默认值，一改就落盘会把用户
+ *     config.yml 里的真实设置整份覆盖掉。故 `loaded=false` 时不写盘，只给「重试读取」。
  */
-import { useCallback, useEffect, useState } from "react";
-import { createRpcClient, settingsStyles as styles } from "@dasep-ai/component";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ICONS, createRpcClient, settingsStyles as styles, toast } from "@dasep-ai/component";
 import {
   DEFAULT_EMPLOYEE_MODULE_SETTINGS,
   parseEmployeeModuleSettings,
@@ -23,58 +41,158 @@ import s from "./settings-page.module.scss";
 
 const client = createRpcClient();
 
-/* ── 左栏子菜单 ──────────────────────────────────────────────────────────── */
+/** 改动合并窗口：连续调数字 / 连点开关时只在停手后写一次盘。 */
+const SAVE_DEBOUNCE_MS = 300;
+
+/* ── 左栏子菜单（标题 + 副标题与右栏同用一份） ──────────────────────────── */
 
 const TABS = [
-  { id: "assign", label: "派发与意图" },
-  { id: "sla", label: "SLA 看门狗" },
-  { id: "fault", label: "容错与审批" },
-  { id: "match", label: "选人匹配" },
-  { id: "meeting", label: "会议" },
+  {
+    id: "assign",
+    label: "派发与意图",
+    title: "派发与意图",
+    sub: "决定 Lead 一次能派多少活、群里的消息多久内必须被判给某个人、以及 @ / 叫昵称能喊到谁。日常最常调的是单次派单上限与兜底超时。",
+  },
+  {
+    id: "sla",
+    label: "助理",  //SLA 看门狗
+    title: "助理",
+    sub: "给任务设「多久没动静就该催、多久算超时」的尺子。阈值调小 → 更早发现问题但噪声多；调大 → 安静但可能拖到很晚才发现卡死。",
+  },
+  {
+    id: "fault",
+    label: "容错与审批",
+    title: "容错与审批",
+    sub: "员工跑活失败时重试几次才放弃，以及哪些低危授权允许 Lead 代批。影响的是「出错后能不能自己爬起来」和「要不要一直等人点确认」。",
+  },
+  {
+    id: "match",
+    label: "选人匹配",
+    title: "选人匹配",
+    sub: "不点名（或目标描述模糊）时，系统按这四项打分挑人。权重是相对关系，加总不必等于 1；想让某类因素主导就把它调大。",
+  },
+  {
+    id: "meeting",
+    label: "会议",
+    title: "会议",
+    sub: "创建会议时如果没显式指定策略，就用这里的缺省值：最多聊几轮、至少几人同意算共识、允不允许正式表决。",
+  },
+  {
+    id: "session",
+    label: "会话",
+    title: "会话",
+    sub: "员工单聊主线会话的定期重构：聊得够久就重开一条新会话并交接上下文，避免反复压缩后「摘要的摘要」越来越糊。默认关闭，任务会话不受影响。",
+  },
 ] as const;
+
 type TabId = (typeof TABS)[number]["id"];
 
-/* ── 行控件（复用 settingsStyles 的 .row/.lb/.ds/.sw/.seg） ──────────────── */
+/* ── 行控件（复用 settingsStyles 的 .row/.lb/.ds/.sw/.seg/.segItem/.on） ──── */
 
+/** 分组二级标题 + 一句总述（说明这组管什么、什么时候该动）。 */
+function Group(props: { title: string; hint?: string }) {
+  return (
+    <>
+      <div className={styles.gt}>{props.title}</div>
+      {props.hint !== undefined ? <div className={s.gtHint}>{props.hint}</div> : null}
+    </>
+  );
+}
+
+/** 数字行：草稿字符串态 → blur/Enter 才提交，避免「小数点打不进去」「清空变 0」。 */
 function NumRow(props: {
   label: string
-  desc?: string
+  desc: string
   value: number
   min: number
   max: number
-  step?: number
+  /** 小数位（不传 = 整数，提交时四舍五入）。 */
+  decimals?: number
+  /** 行尾标记（如「未接线」）。 */
+  tag?: string
   onChange: (v: number) => void
 }) {
+  const { value, min, max, decimals, onChange } = props;
+  const [draft, setDraft] = useState<string>(() => String(value));
+  const [bad, setBad] = useState(false);
+  const badTimer = useRef<number | null>(null);
+
+  // 外部值变化（挂载回填 / 回读归一）→ 同步草稿。输入过程中 value 不变，故不会打断输入。
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  useEffect(
+    () => () => {
+      if (badTimer.current !== null) window.clearTimeout(badTimer.current);
+    },
+    [],
+  );
+
+  const commit = (): void => {
+    const text = draft.trim();
+    const n = text === "" ? Number.NaN : Number(text);
+    if (!Number.isFinite(n)) {
+      // 空 / 非法：回退到已生效值，绝不把脏值写进配置
+      setDraft(String(value));
+      return;
+    }
+    const rounded = decimals === undefined ? Math.round(n) : Math.round(n * 10 ** decimals) / 10 ** decimals;
+    const clamped = Math.min(max, Math.max(min, rounded));
+    if (clamped !== value) onChange(clamped);
+    setDraft(String(clamped));
+    if (clamped !== rounded) {
+      setBad(true);
+      if (badTimer.current !== null) window.clearTimeout(badTimer.current);
+      badTimer.current = window.setTimeout(() => setBad(false), 900);
+    }
+  };
+
   return (
     <div className={styles.row}>
       <div className={styles.rowMain}>
-        <div className={styles.lb}>{props.label}</div>
-        {props.desc ? <div className={styles.ds}>{props.desc}</div> : null}
+        <div className={styles.lb}>
+          {props.label}
+          {props.tag !== undefined ? <span className={s.todoTag}>{props.tag}</span> : null}
+        </div>
+        <div className={styles.ds}>{props.desc}</div>
       </div>
       <input
-        className={s.num}
-        type="number"
-        min={props.min}
-        max={props.max}
-        step={props.step ?? 1}
-        value={props.value}
-        onChange={(e) => props.onChange(Number(e.target.value))}
+        className={bad ? `${s.num} ${s.numBad}` : s.num}
+        type="text"
+        inputMode={decimals === undefined ? "numeric" : "decimal"}
+        value={draft}
+        aria-label={props.label}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            commit();
+            e.currentTarget.blur();
+          } else if (e.key === "Escape") {
+            setDraft(String(value));
+            e.currentTarget.blur();
+          }
+        }}
       />
     </div>
   );
 }
 
-function ToggleRow(props: { label: string; desc?: string; value: boolean; onChange: (v: boolean) => void }) {
+function ToggleRow(props: { label: string; desc: string; value: boolean; onChange: (v: boolean) => void }) {
   return (
     <div className={styles.row}>
       <div className={styles.rowMain}>
         <div className={styles.lb}>{props.label}</div>
-        {props.desc ? <div className={styles.ds}>{props.desc}</div> : null}
+        <div className={styles.ds}>{props.desc}</div>
       </div>
+      {/* 与壳 Toggle.tsx 完全一致的类组合：styles.on 才是被哈希的开启态 */}
       <button
         type="button"
-        className={`${styles.sw}${props.value ? " on" : ""}`}
-        aria-pressed={props.value}
+        role="switch"
+        aria-checked={props.value}
+        aria-label={props.label}
+        className={props.value ? `${styles.sw} ${styles.on}` : styles.sw}
         onClick={() => props.onChange(!props.value)}
       />
     </div>
@@ -83,7 +201,7 @@ function ToggleRow(props: { label: string; desc?: string; value: boolean; onChan
 
 function SegRow(props: {
   label: string
-  desc?: string
+  desc: string
   value: string
   options: readonly { value: string; label: string }[]
   onChange: (v: string) => void
@@ -92,14 +210,14 @@ function SegRow(props: {
     <div className={styles.row}>
       <div className={styles.rowMain}>
         <div className={styles.lb}>{props.label}</div>
-        {props.desc ? <div className={styles.ds}>{props.desc}</div> : null}
+        <div className={styles.ds}>{props.desc}</div>
       </div>
       <div className={styles.seg}>
         {props.options.map((o) => (
           <button
             key={o.value}
             type="button"
-            className={`${styles.segItem}${o.value === props.value ? " on" : ""}`}
+            className={o.value === props.value ? `${styles.segItem} ${styles.on}` : styles.segItem}
             onClick={() => props.onChange(o.value)}
           >
             {o.label}
@@ -112,306 +230,491 @@ function SegRow(props: {
 
 /* ── 页面 ───────────────────────────────────────────────────────────────── */
 
+type SaveState = "idle" | "saving" | "saved" | "error";
+
 export default function EmployeeSettings() {
   const [tab, setTab] = useState<TabId>("assign");
   const [values, setValues] = useState<EmployeeModuleSettings>(DEFAULT_EMPLOYEE_MODULE_SETTINGS);
-  const [dirty, setDirty] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [err, setErr] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
 
-  // 挂载拉一次：config.yml 的 employeeModule → 合并代码默认回填表单。
-  useEffect(() => {
-    let on = true;
-    void (async () => {
-      try {
-        const cfg = (await client.getDesktopConfig()) as Record<string, unknown>;
-        if (on) setValues(parseEmployeeModuleSettings(cfg.employeeModule));
-      } catch {
-        /* 读失败保留代码默认（与后端回落口径一致，不打断设置页） */
-      }
-    })();
-    return () => {
-      on = false;
-    };
-  }, []);
+  /* 自动保存的运行态（都用 ref，避免闭包拿到旧值 / 触发额外渲染） */
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
+  const loadedRef = useRef(false); // 只有成功读到过配置才允许写盘（防覆盖用户真实配置）
+  const savedJsonRef = useRef(""); // 上次成功落盘的快照，用于「没变就不写」
+  const savingRef = useRef(false); // 串行闸门：同一时刻只有一个写请求
+  const queuedRef = useRef(false); // 写盘期间又改了 → 落盘后再补一轮
+  const timerRef = useRef<number | null>(null);
 
-  const patch = useCallback((fn: (v: EmployeeModuleSettings) => EmployeeModuleSettings) => {
-    setValues((v) => fn(v));
-    setDirty(true);
-    setMsg(null);
-  }, []);
-
-  const save = useCallback(async () => {
-    setBusy(true);
-    setMsg(null);
+  const load = useCallback(async (): Promise<void> => {
     try {
-      const cfg = (await client.setDesktopConfig({ employeeModule: values })) as Record<string, unknown>;
-      // 以落盘后的整份配置为准（手改 yml 的脏值在这里被纠回）。
-      setValues(parseEmployeeModuleSettings(cfg.employeeModule));
-      setDirty(false);
-      setMsg("已保存，后端下一轮巡检即生效");
-    } catch (err) {
-      setMsg(`保存失败：${String(err)}`);
-    } finally {
-      setBusy(false);
+      const cfg = (await client.getDesktopConfig()) as Record<string, unknown>;
+      const parsed = parseEmployeeModuleSettings(cfg.employeeModule);
+      valuesRef.current = parsed;
+      savedJsonRef.current = JSON.stringify(parsed);
+      loadedRef.current = true;
+      setValues(parsed);
+      setLoadFailed(false);
+      setErr(null);
+      setSaveState("idle");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      loadedRef.current = false;
+      setLoadFailed(true);
+      setErr(`读取配置失败，当前显示代码默认值（此状态下改动不会保存）：${msg}`);
     }
-  }, [values]);
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  /** 把当前表单写盘；写完若期间又有改动则继续写，直到内存与磁盘一致。 */
+  const runSave = useCallback(async (): Promise<void> => {
+    if (!loadedRef.current) return;
+    if (savingRef.current) {
+      queuedRef.current = true;
+      return;
+    }
+    savingRef.current = true;
+    try {
+      for (;;) {
+        const payload = valuesRef.current;
+        const json = JSON.stringify(payload);
+        if (json === savedJsonRef.current) break;
+        setSaveState("saving");
+        setErr(null);
+        try {
+          await client.setDesktopConfig({ employeeModule: payload });
+          savedJsonRef.current = json;
+          setSaveState("saved");
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          setSaveState("error");
+          setErr(`自动保存失败：${msg}`);
+          toast(`自动保存失败：${msg}`, { kind: "error" });
+          break;
+        }
+        if (!queuedRef.current) break;
+        queuedRef.current = false;
+      }
+    } finally {
+      savingRef.current = false;
+    }
+  }, []);
+
+  /** 任一控件改动 → 立刻更新本地值 + 防抖落盘（这就是「改哪个存哪个」）。 */
+  const patch = useCallback(
+    (fn: (v: EmployeeModuleSettings) => EmployeeModuleSettings) => {
+      setValues((prev) => {
+        const next = fn(prev);
+        valuesRef.current = next;
+        return next;
+      });
+      if (!loadedRef.current) return;
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        void runSave();
+      }, SAVE_DEBOUNCE_MS);
+    },
+    [runSave],
+  );
+
+  // 卸载（关设置弹窗 / 切页）时若还有一笔防抖中的改动，立刻补写，别丢掉最后一下。
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+        void runSave();
+      }
+    },
+    [runSave],
+  );
+
+  const cur = useMemo(() => TABS.find((t) => t.id === tab) ?? TABS[0], [tab]);
+
+  const statusText =
+    saveState === "saving"
+      ? "保存中…"
+      : saveState === "saved"
+        ? "已自动保存"
+        : saveState === "error"
+          ? "保存失败"
+          : "改动即自动保存";
 
   return (
-    <div className={s.frame}>
-      <nav className={s.side}>
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={`${s.sideItem}${tab === t.id ? ` ${s.sideOn}` : ""}`}
-            onClick={() => setTab(t.id)}
-          >
-            {t.label}
-          </button>
-        ))}
-      </nav>
-
-      <div className={s.pane}>
-        <div className={styles.wmHead}>
-          <div>
-            <div className={styles.wmTitle}>数字员工</div>
-            <div className={styles.wmSub}>派单 / SLA / 容错 / 匹配 / 会议 · 保存后即时生效（后端每轮现读配置）</div>
-          </div>
-        </div>
-
-        {tab === "assign" && (
-          <>
-            <div className={styles.gt}>任务派发</div>
-            <ToggleRow
-              label="派单前人工审核"
-              desc="开启后 Lead 拆分出的任务先挂起等真人确认，再分配给执行员工（当前版本先保存配置位，审核流程落地后自动生效）"
-              value={values.assign.assignReviewEnabled}
-              onChange={(v) => patch((p) => ({ ...p, assign: { ...p.assign, assignReviewEnabled: v } }))}
-            />
-            <SegRow
-              label="审核超时动作"
-              desc="人工审核超时后的处理方式"
-              value={values.assign.reviewTimeoutAction}
-              options={[
-                { value: "auto-approve", label: "自动放行" },
-                { value: "reject", label: "拒绝" },
-                { value: "escalate", label: "转真人升级" },
-              ]}
-              onChange={(v) =>
-                patch((p) => ({ ...p, assign: { ...p.assign, reviewTimeoutAction: v as EmployeeModuleSettings["assign"]["reviewTimeoutAction"] } }))
-              }
-            />
-            <NumRow
-              label="审核超时（分钟）"
-              value={values.assign.reviewTimeoutMinutes}
-              min={1}
-              max={1440}
-              onChange={(v) => patch((p) => ({ ...p, assign: { ...p.assign, reviewTimeoutMinutes: v } }))}
-            />
-            <NumRow
-              label="单次派单上限（条）"
-              desc="Lead 一次 task_assign 最多创建的任务数，防止一次调用刷满任务板"
-              value={values.assign.maxItemsPerCall}
-              min={1}
-              max={32}
-              onChange={(v) => patch((p) => ({ ...p, assign: { ...p.assign, maxItemsPerCall: v } }))}
-            />
-            <div className={styles.gt}>Lead 意图链</div>
-            <NumRow
-              label="兜底超时（秒）"
-              desc="真人消息投喂 Lead 后，超过该时长未给出判定 → 回执聊天室并置终态"
-              value={values.assign.intentAwaitingTimeoutSeconds}
-              min={5}
-              max={3600}
-              onChange={(v) => patch((p) => ({ ...p, assign: { ...p.assign, intentAwaitingTimeoutSeconds: v } }))}
-            />
-            <NumRow
-              label="消费重试上限（次）"
-              desc="意图处理连续失败超过该次数 → 置 failed 终态（毒丸隔离，不再阻塞队列）"
-              value={values.assign.intentMaxAttempts}
-              min={1}
-              max={10}
-              onChange={(v) => patch((p) => ({ ...p, assign: { ...p.assign, intentMaxAttempts: v } }))}
-            />
-            <SegRow
-              label="花名册范围"
-              desc="@ 匹配时可选的员工范围"
-              value={values.assign.intentRosterMode}
-              options={[
-                { value: "team-and-all", label: "团队成员 ∪ 全库" },
-                { value: "team-only", label: "仅本团队" },
-              ]}
-              onChange={(v) =>
-                patch((p) => ({ ...p, assign: { ...p.assign, intentRosterMode: v as EmployeeModuleSettings["assign"]["intentRosterMode"] } }))
-              }
-            />
-            <NumRow
-              label="长文本拆分阈值（字）"
-              desc="目标文本按分隔符拆分时，单段超过该字数整段保留不硬截"
-              value={values.assign.goalSplitMaxChars}
-              min={20}
-              max={2000}
-              onChange={(v) => patch((p) => ({ ...p, assign: { ...p.assign, goalSplitMaxChars: v } }))}
-            />
-          </>
-        )}
-
-        {tab === "sla" && (
-          <>
-            <div className={styles.gt}>停滞与超时阈值（分钟）</div>
-            <NumRow
-              label="产出停滞"
-              desc="任务产出超过该时长无更新 → stale 催办"
-              value={values.sla.outputStallMinutes}
-              min={1}
-              max={1440}
-              onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, outputStallMinutes: v } }))}
-            />
-            <NumRow
-              label="进度停滞"
-              desc="任务进度超过该时长无更新 → stale 催办"
-              value={values.sla.progressStallMinutes}
-              min={1}
-              max={1440}
-              onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, progressStallMinutes: v } }))}
-            />
-            <NumRow
-              label="升级阈值"
-              desc="停滞超过该时长 → overdue"
-              value={values.sla.escalateMinutes}
-              min={1}
-              max={1440}
-              onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, escalateMinutes: v } }))}
-            />
-            <NumRow
-              label="总时限"
-              desc="进入执行起超过该时长 → overdue"
-              value={values.sla.deadlineMinutes}
-              min={5}
-              max={10080}
-              onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, deadlineMinutes: v } }))}
-            />
-            <div className={styles.gt}>超时处置</div>
-            <ToggleRow
-              label="overdue 自动回收"
-              desc="开启 = 超时任务自动释放退回待认领并通知 Lead；关闭 = 只催办不动任务"
-              value={values.sla.autoRecycle}
-              onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, autoRecycle: v } }))}
-            />
-          </>
-        )}
-
-        {tab === "fault" && (
-          <>
-            <div className={styles.gt}>容错闭环</div>
-            <NumRow
-              label="瞬态失败重试上限（次）"
-              desc="瞬态故障（超时/网络/限流）自动退回重试的最大次数，达到即转死信等人工"
-              value={values.fault.maxRetries}
-              min={0}
-              max={20}
-              onChange={(v) => patch((p) => ({ ...p, fault: { ...p.fault, maxRetries: v } }))}
-            />
-            <div className={styles.gt}>审批</div>
-            <ToggleRow
-              label="允许 Lead 代批"
-              desc="开启 = Lead 可代批「沙箱内改文件」类低危授权；关闭 = 一律等真人在任务板确认"
-              value={values.fault.leadProxyEnabled}
-              onChange={(v) => patch((p) => ({ ...p, fault: { ...p.fault, leadProxyEnabled: v } }))}
-            />
-            <NumRow
-              label="授权请求存活（分钟）"
-              desc="员工授权请求的存活时长（由会话侧消费；当前版本先保存配置位，接线后自动生效）"
-              value={values.fault.approvalTimeoutMinutes}
-              min={1}
-              max={1440}
-              onChange={(v) => patch((p) => ({ ...p, fault: { ...p.fault, approvalTimeoutMinutes: v } }))}
-            />
-          </>
-        )}
-
-        {tab === "match" && (
-          <>
-            <div className={styles.gt}>打分权重（0 ~ 1）</div>
-            <NumRow
-              label="语义标签命中"
-              step={0.05}
-              value={values.match.weightTags}
-              min={0}
-              max={1}
-              onChange={(v) => patch((p) => ({ ...p, match: { ...p.match, weightTags: v } }))}
-            />
-            <NumRow
-              label="职责/人设关键词"
-              step={0.05}
-              value={values.match.weightKeyword}
-              min={0}
-              max={1}
-              onChange={(v) => patch((p) => ({ ...p, match: { ...p.match, weightKeyword: v } }))}
-            />
-            <NumRow
-              label="当前负载"
-              step={0.05}
-              value={values.match.weightLoad}
-              min={0}
-              max={1}
-              onChange={(v) => patch((p) => ({ ...p, match: { ...p.match, weightLoad: v } }))}
-            />
-            <NumRow
-              label="近期成功率"
-              step={0.05}
-              value={values.match.weightSuccess}
-              min={0}
-              max={1}
-              onChange={(v) => patch((p) => ({ ...p, match: { ...p.match, weightSuccess: v } }))}
-            />
-            <div className={styles.gt}>负载基准</div>
-            <NumRow
-              label="负载满分（个在办任务）"
-              desc="在办任务达到该数 → 负载项 0 分；团队级可在团队 routingPolicy 里按 strategy/maxMembers 收窄"
-              value={values.match.loadFull}
-              min={1}
-              max={100}
-              onChange={(v) => patch((p) => ({ ...p, match: { ...p.match, loadFull: v } }))}
-            />
-          </>
-        )}
-
-        {tab === "meeting" && (
-          <>
-            <div className={styles.gt}>会议默认策略</div>
-            <NumRow
-              label="轮次上限"
-              desc="创建会议未显式传策略时的缺省轮次，达到后须收会"
-              value={values.meeting.maxRounds}
-              min={1}
-              max={20}
-              onChange={(v) => patch((p) => ({ ...p, meeting: { ...p.meeting, maxRounds: v } }))}
-            />
-            <NumRow
-              label="共识最少同意人数"
-              value={values.meeting.minAgree}
-              min={1}
-              max={64}
-              onChange={(v) => patch((p) => ({ ...p, meeting: { ...p.meeting, minAgree: v } }))}
-            />
-            <ToggleRow
-              label="允许表决"
-              desc="会议中是否允许发起正式表决"
-              value={values.meeting.allowVote}
-              onChange={(v) => patch((p) => ({ ...p, meeting: { ...p.meeting, allowVote: v } }))}
-            />
-          </>
-        )}
-
-        <div className={s.foot}>
-          <button type="button" className={styles.saveBtn} disabled={busy || !dirty} onClick={() => void save()}>
-            {busy ? "保存中…" : "保存"}
-          </button>
-          <span className={styles.hint}>{msg ?? (dirty ? "有未保存的修改" : "改动保存在 config.yml，与主程序设置同源")}</span>
+    <>
+      {/* 顶部标题条：与壳 SettingsHeader（settings-modal .wm-head）同一套样式值 */}
+      <div className={styles.wmHead}>
+        <div>
+          <div className={styles.wmTitle}>数字员工</div>
+          <div className={styles.wmSub}>派单 / SLA / 容错 / 匹配 / 会议 · 改动即时生效，后端下一轮巡检即按新值执行</div>
         </div>
       </div>
-    </div>
+
+      <div className={s.root}>
+        <nav className={s.subNav}>
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={tab === t.id ? `${s.subItem} ${s.subOn}` : s.subItem}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className={s.pane}>
+          <div className={s.paneHead}>
+            <div>
+              <div className={s.paneTitle}>{cur.title}</div>
+              <div className={s.paneSub}>{cur.sub}</div>
+            </div>
+            <div
+              className={
+                saveState === "error"
+                  ? `${s.autoSave} ${s.autoError}`
+                  : saveState === "saved"
+                    ? `${s.autoSave} ${s.autoSaved}`
+                    : saveState === "saving"
+                      ? `${s.autoSave} ${s.autoSaving}`
+                      : s.autoSave
+              }
+              role="status"
+              aria-live="polite"
+            >
+              {statusText}
+            </div>
+          </div>
+
+          {err !== null && (
+            <div className={s.errorBar} role="alert">
+              {ICONS["alert"]}
+              <span>{err}</span>
+              {loadFailed ? (
+                <button type="button" className={s.retryBtn} onClick={() => void load()}>
+                  重试读取
+                </button>
+              ) : null}
+            </div>
+          )}
+
+          {tab === "assign" && (
+            <>
+              <Group
+                title="任务派发"
+                hint="管 Lead 自己动手派活时的边界。任务板被一次性刷满、或 Lead 拆得太碎，都从这一组调。"
+              />
+              {/* P1-3：派单前人工审核开关已撤下（设置页不再暴露）。
+                  原因：该配置位（assignReviewEnabled / reviewTimeoutAction / reviewTimeoutMinutes）全仓零消费者，
+                  开了也不会挂起任务——属于"配置骗人"。审核流程落地前不再暴露 UI。 */}
+              <NumRow
+                label="单次派单上限（条）"
+                desc="Lead 在一次 task_assign 调用里最多能创建多少个任务。调大 = 一次能拆更多子任务，但也更容易一口气刷满任务板、让员工同时被塞一堆活；调小则需多轮调用，节奏更稳。建议 5~10。"
+                value={values.assign.maxItemsPerCall}
+                min={1}
+                max={32}
+                onChange={(v) => patch((p) => ({ ...p, assign: { ...p.assign, maxItemsPerCall: v } }))}
+              />
+
+              <Group
+                title="Lead 意图链"
+                hint="真人（或外部 IM）发来的一句话，要先被 Lead 判定「这是给谁的活、还是只是闲聊」，这一组管的就是这条判定链的时限、重试与可命中范围。"
+              />
+              <NumRow
+                label="兜底超时（秒）"
+                desc="消息投喂给 Lead 后，超过这个时长还没有给出判定，就视为放弃：往聊天室回一条系统回执，并把这条意图置为终态，避免它永远挂在「等待判定」把后续消息堵住。群聊里出现「发了没人接」多半与这里有关。注意兜底由 60 秒一轮的巡检判定，实际生效精度是「设置值向上取整到整分钟」。建议 60~120 秒。"
+                value={values.assign.intentAwaitingTimeoutSeconds}
+                min={5}
+                max={3600}
+                onChange={(v) => patch((p) => ({ ...p, assign: { ...p.assign, intentAwaitingTimeoutSeconds: v } }))}
+              />
+              <NumRow
+                label="消费重试上限（次）"
+                desc="意图处理过程中失败（模型报错、超时、工具异常）会自动退回队列重试；连续失败达到这个次数就置为 failed 终态、不再重试，避免一条坏消息反复失败卡住整个队列。调大 = 更耐抖但更慢暴露问题。"
+                value={values.assign.intentMaxAttempts}
+                min={1}
+                max={10}
+                onChange={(v) => patch((p) => ({ ...p, assign: { ...p.assign, intentMaxAttempts: v } }))}
+              />
+              <SegRow
+                label="花名册范围"
+                desc="决定群聊里 @ 或直接叫昵称时，能匹配到哪些员工：选「团队成员 ∪ 全库」= 任何在职员工被叫到都能响应（首次响应会顺带把人拉进本团队）；选「仅本团队」= 只认当前团队的人，团队外的人叫了也不会应。这一范围同时约束 Lead 解析 @ 的结果。"
+                value={values.assign.intentRosterMode}
+                options={[
+                  { value: "team-and-all", label: "团队成员 ∪ 全库" },
+                  { value: "team-only", label: "仅本团队" },
+                ]}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    assign: { ...p.assign, intentRosterMode: v as EmployeeModuleSettings["assign"]["intentRosterMode"] },
+                  }))
+                }
+              />
+              <NumRow
+                label="长文本拆分阈值（字）"
+                desc="一段目标太长时会按分隔符（换行、分号、序号）拆成多个子任务；单段超过这个字数就整段保留、不再硬切，防止把一句话切成两半导致语义残缺。调小 = 拆得更碎更多任务，调大 = 更倾向一个任务装完整段。"
+                value={values.assign.goalSplitMaxChars}
+                min={20}
+                max={2000}
+                onChange={(v) => patch((p) => ({ ...p, assign: { ...p.assign, goalSplitMaxChars: v } }))}
+              />
+              <NumRow
+                label="意图合并窗口（秒）"
+                desc="真人在群里连发几条短消息时，这段时间内且 Lead 还没回复的，会合并成同一条意图，只让 Lead 判一次；Lead 已经回复过、或超出窗口，则照常新建。0 = 关闭合并（每条消息各判一次）。调大 = 更省轮次，但首条要等更久才和后续消息一起送来。"
+                value={values.assign.intentMergeWindowSeconds}
+                min={0}
+                max={600}
+                onChange={(v) => patch((p) => ({ ...p, assign: { ...p.assign, intentMergeWindowSeconds: v } }))}
+              />
+            </>
+          )}
+
+          {tab === "sla" && (
+            <>
+              <Group
+                title="停滞与超时阈值（分钟）"
+                hint="看门狗每 60 秒巡检一轮，拿任务的最近更新时间跟这四个值比（实际触发精度 ±1 分钟）。判定顺序是：先命中「停滞」记一次 stale 并催办，累计到「升级」就标 overdue，最后总时限到点也标 overdue。"
+              />
+              <NumRow
+                label="产出停滞"
+                desc="任务的产出（文件 / 交付物）超过这么久没有新增，就判为产出停滞，记 stale 并提醒负责人推进。适合盯「一直在说、但一直不出东西」的活。"
+                value={values.sla.outputStallMinutes}
+                min={1}
+                max={1440}
+                onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, outputStallMinutes: v } }))}
+              />
+              <NumRow
+                label="进度停滞"
+                desc="任务的进度更新超过这么久没有变化，就判为进度停滞，记 stale 并催办。比「产出停滞」更敏感，用来发现「人还在、但已经卡住不动」的状态。"
+                value={values.sla.progressStallMinutes}
+                min={1}
+                max={1440}
+                onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, progressStallMinutes: v } }))}
+              />
+              <NumRow
+                label="升级阈值"
+                desc="停滞状态累计超过这么久，就把任务升级为 overdue（超时），不再只是提示，而是进入处置流程（配合下面的自动回收）。建议为停滞阈值的 2~3 倍。"
+                value={values.sla.escalateMinutes}
+                min={1}
+                max={1440}
+                onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, escalateMinutes: v } }))}
+              />
+              <NumRow
+                label="总时限"
+                desc="任务从进入执行起算的总生存时间，超过就直接判 overdue，不管中间有没有进度更新。这是兜底的一条硬线，防止长期挂着、一直有零星动静却永远做不完。"
+                value={values.sla.deadlineMinutes}
+                min={5}
+                max={10080}
+                onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, deadlineMinutes: v } }))}
+              />
+
+              <Group title="超时处置" hint="只影响判定为 overdue 之后做什么，不影响上面的判定阈值。" />
+              <ToggleRow
+                label="overdue 自动回收"
+                desc="开启 = 超时任务自动释放、退回待认领，并通知 Lead 重新安排人（适合无人值守跑批）；关闭 = 只催办、标记超时但不动任务本身，交给人决定是否重派（适合关键任务，怕被误回收）。"
+                value={values.sla.autoRecycle}
+                onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, autoRecycle: v } }))}
+              />
+              <NumRow
+                label="回收后冷却（分钟）"
+                desc="任务被超时回收后，原负责人在这段时间内不能再认领同一个任务（换人接手不受限）。不加冷却会出现「认领 → 超时 → 回收 → 立刻又认领」的死循环，看门狗等于白做。0 = 不冷却。"
+                value={values.sla.reclaimCooldownMinutes}
+                min={0}
+                max={1440}
+                onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, reclaimCooldownMinutes: v } }))}
+              />
+              <NumRow
+                label="回收次数上限"
+                desc="同一个任务被回收这么多次还没做完，就停止自动重派、标记为需要人工介入（任务板上会带失败原因）。靠反复重派解决不了的问题，越早交给人越好。0 = 不设上限（只冷却，不升级）。"
+                value={values.sla.maxReclaims}
+                min={0}
+                max={20}
+                onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, maxReclaims: v } }))}
+              />
+            </>
+          )}
+
+          {tab === "fault" && (
+            <>
+              <Group
+                title="容错闭环"
+                hint="员工跑活遇到瞬态故障时，是自己再试几次，还是直接抛给人。"
+              />
+              <NumRow
+                label="瞬态失败重试上限（次）"
+                desc="瞬态故障（调用超时、网络抖动、接口限流）会自动退回重试；达到这个上限就转死信、留给人工处理，避免一个永远失败的活无限重试把配额烧光。填 0 = 不自动重试，失败即转人工。"
+                value={values.fault.maxRetries}
+                min={0}
+                max={20}
+                onChange={(v) => patch((p) => ({ ...p, fault: { ...p.fault, maxRetries: v } }))}
+              />
+
+              <Group
+                title="审批"
+                hint="员工做敏感操作（改沙箱外文件、执行高危命令等）需要授权。这一组决定授权能不能由 Lead 代批，以及请求能等多久。"
+              />
+              <ToggleRow
+                label="允许 Lead 代批"
+                desc="开启 = 低危授权（如沙箱内改文件）允许 Lead 直接代批，流程不用等人，适合长时间无人盯的场景；关闭 = 一律等真人在任务板点确认，安全但会卡住等待。高危操作始终需要真人，不受本开关影响。"
+                value={values.fault.leadProxyEnabled}
+                onChange={(v) => patch((p) => ({ ...p, fault: { ...p.fault, leadProxyEnabled: v } }))}
+              />
+              <NumRow
+                label="授权请求存活（分钟）"
+                desc="员工的授权请求最多留这么久，超时即按「拒绝」结案（fail-closed），任务随之失败，不会一直干等。调大 = 给真人/Lead 更多反应时间，调小 = 卡住的操作更快失败、不占队列。任务板与 Lead 看到的倒计时同此值。"
+                value={values.fault.approvalTimeoutMinutes}
+                min={1}
+                max={1440}
+                onChange={(v) => patch((p) => ({ ...p, fault: { ...p.fault, approvalTimeoutMinutes: v } }))}
+              />
+            </>
+          )}
+
+          {tab === "match" && (
+            <>
+              <Group
+                title="打分权重（0 ~ 1）"
+                hint="没人被点名时，系统给每个候选员工算一个总分再挑最高的。总分 = 标签 × 权重 + 关键词 × 权重 + 负载 × 权重 + 成功率 × 权重；权重是相对关系，不必凑成 1。想让「对口」更主导就调高前两项，想让「谁闲谁上」更主导就调高负载项。"
+              />
+              <NumRow
+                label="语义标签命中"
+                desc="员工的技能/领域标签与任务描述的语义相似度。调高 = 更偏向「专业对口」的人，即使他手上活多；调低 = 标签不匹配也能靠其他因素补上。建议 0.3~0.5。"
+                decimals={2}
+                value={values.match.weightTags}
+                min={0}
+                max={1}
+                onChange={(v) => patch((p) => ({ ...p, match: { ...p.match, weightTags: v } }))}
+              />
+              <NumRow
+                label="职责/人设关键词"
+                desc="任务文本是否字面命中员工的职责与人设关键词（如「招聘」「排班」「周报」）。比语义标签更硬：命中就是命中，适合职责边界很清楚的团队。建议 0.2~0.4。"
+                decimals={2}
+                value={values.match.weightKeyword}
+                min={0}
+                max={1}
+                onChange={(v) => patch((p) => ({ ...p, match: { ...p.match, weightKeyword: v } }))}
+              />
+              <NumRow
+                label="当前负载"
+                desc="员工手上在办任务越少得分越高，用来把活摊匀、避免全压给同一个人。调高 = 更倾向「谁闲谁做」，代价是可能的专长错配。建议 0.1~0.3。"
+                decimals={2}
+                value={values.match.weightLoad}
+                min={0}
+                max={1}
+                onChange={(v) => patch((p) => ({ ...p, match: { ...p.match, weightLoad: v } }))}
+              />
+              <NumRow
+                label="近期成功率"
+                desc="该员工最近完成任务的成功率，用来把反复失败的员工往后排。成功率接近时这项影响很小；只有明显掉队才会起作用。建议 0.1~0.2。"
+                decimals={2}
+                value={values.match.weightSuccess}
+                min={0}
+                max={1}
+                onChange={(v) => patch((p) => ({ ...p, match: { ...p.match, weightSuccess: v } }))}
+              />
+
+              <Group title="负载基准" hint="负载分怎么算出来的基准线，只影响「当前负载」这一项。" />
+              <NumRow
+                label="负载满分（个在办任务）"
+                desc="员工在办任务数达到这个量，负载项就得 0 分（视为已满）；一个都没在办则是满分。填小了会把活迅速摊给更多人，填大了更愿意让同一个人连着做。团队级还可以在团队的 routingPolicy 里按策略进一步收窄。"
+                value={values.match.loadFull}
+                min={1}
+                max={100}
+                onChange={(v) => patch((p) => ({ ...p, match: { ...p.match, loadFull: v } }))}
+              />
+            </>
+          )}
+
+          {tab === "meeting" && (
+            <>
+              <Group
+                title="会议默认策略"
+                hint="只在「创建会议时没有显式传策略」的情况下生效；显式传了参数就以参数为准。"
+              />
+              <NumRow
+                label="轮次上限"
+                desc="一场会议最多允许发言几轮，达到上限就必须收会出结论，防止几个人来回客套停不下来。轮次是「每人各说一轮」计一轮。建议 3~5。"
+                value={values.meeting.maxRounds}
+                min={1}
+                max={20}
+                onChange={(v) => patch((p) => ({ ...p, meeting: { ...p.meeting, maxRounds: v } }))}
+              />
+              <NumRow
+                label="共识最少同意人数"
+                desc="至少多少名参会者明确同意，才算达成共识并结束会议。填得比实际参会人数还多会导致永远无法达成、只能靠轮次上限硬收会，所以别超过团队里通常会到会的人数。"
+                value={values.meeting.minAgree}
+                min={1}
+                max={64}
+                onChange={(v) => patch((p) => ({ ...p, meeting: { ...p.meeting, minAgree: v } }))}
+              />
+              <ToggleRow
+                label="允许表决"
+                desc="开启 = 会议里可以发起正式表决（按票数定结论，适合有明确分歧的选型/决策会）；关闭 = 只能讨论到共识，不投票（适合只是同步信息、对齐口径的会）。"
+                value={values.meeting.allowVote}
+                onChange={(v) => patch((p) => ({ ...p, meeting: { ...p.meeting, allowVote: v } }))}
+              />
+            </>
+          )}
+
+          {tab === "session" && (
+            <>
+              <Group
+                title="定期重构"
+                hint="只作用于员工单聊的主线会话：聊得够久就重开一条新会话、附一段交接说明，让上下文重新变干净。任务会话（一任务一条）永不重构，被叫停的会话不重构。"
+              />
+              <ToggleRow
+                label="启用自动重构"
+                desc="DSH 本身已有自动压缩（上下文到 80% 即压一次），本项解决的是反复压缩后「摘要的摘要」质量衰减：重开新会话 + 交接说明。代价是重开瞬间会丢失当前对话的细节上下文。默认关闭，观察确有质量下滑再开。"
+                value={values.session.rebuildEnabled}
+                onChange={(v) => patch((p) => ({ ...p, session: { ...p.session, rebuildEnabled: v } }))}
+              />
+              <SegRow
+                label="触发维度"
+                desc="决定「够久」怎么量：按轮次 = 对话来回合数累计；按任务数 = 这条主线会话期间完成的任务数累计。干杂活多、单轮长的员工适合按任务数，陪聊式长对话适合按轮次。"
+                value={values.session.rebuildTrigger}
+                options={[
+                  { value: "turns", label: "按轮次" },
+                  { value: "tasks", label: "按任务数" },
+                ]}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    session: { ...p.session, rebuildTrigger: v as EmployeeModuleSettings["session"]["rebuildTrigger"] },
+                  }))
+                }
+              />
+              <NumRow
+                label="轮次阈值（轮）"
+                desc="触发维度选「按轮次」时生效：累计对话达到该轮数就重开会话。调小 = 更频繁重开、上下文更干净但交接更频繁；调大 = 上下文更连贯但更容易糊。"
+                value={values.session.rebuildAfterTurns}
+                min={5}
+                max={1000}
+                onChange={(v) => patch((p) => ({ ...p, session: { ...p.session, rebuildAfterTurns: v } }))}
+              />
+              <NumRow
+                label="任务数阈值（个）"
+                desc="触发维度选「按任务数」时生效：这条主线会话期间完成的任务数达到该值就重开会话。适合以任务为主、对话很短的员工。"
+                value={values.session.rebuildAfterTasks}
+                min={1}
+                max={500}
+                onChange={(v) => patch((p) => ({ ...p, session: { ...p.session, rebuildAfterTasks: v } }))}
+              />
+              <div className={styles.ds}>
+                DSH 自动压缩始终生效，与本开关互不影响：本开关只是在此之上再做一次「换新会话」，不是替代压缩。
+              </div>
+            </>
+          )}
+
+        </div>
+      </div>
+    </>
   );
 }

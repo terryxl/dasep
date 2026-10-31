@@ -28,6 +28,14 @@ export const MATCH_WEIGHTS = {
     success: 0.1,
 } as const
 
+/** 打分权重的宽类型（模块设置 employeeModule.match 覆写时用；运行时只要求数字）。 */
+export interface MatchWeights {
+    tags: number
+    keyword: number
+    load: number
+    success: number
+}
+
 /** 负载满分基准：在办任务 ≥ 这个值 → 负载项 0 分。 */
 export const LOAD_FULL = 5
 
@@ -111,7 +119,7 @@ export function loadScore(activeTasks: number, loadFull: number = LOAD_FULL): nu
 export function scoreEmployee(
     goal: string,
     candidate: MatchCandidate,
-    weights: typeof MATCH_WEIGHTS = MATCH_WEIGHTS,
+    weights: MatchWeights = MATCH_WEIGHTS,
     loadFull: number = LOAD_FULL,
 ): MatchScore {
     const tokens = tokenizeGoal(goal)
@@ -146,7 +154,7 @@ export interface PickOptions {
     /** round-robin 轮转游标（上次选到的位置；缺省 0）。 */
     cursor?: number
     /** 打分权重覆写（缺省 MATCH_WEIGHTS；模块设置 employeeModule.match 由 matcher 传入）。 */
-    weights?: typeof MATCH_WEIGHTS
+    weights?: MatchWeights
     /** 负载满分基准覆写（缺省 LOAD_FULL）。 */
     loadFull?: number
 }

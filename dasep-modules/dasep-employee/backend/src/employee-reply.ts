@@ -21,15 +21,30 @@
  * **同一个人同一句话两条**。故：该会话存在 awaiting 意图 → 判定为 Lead 意图回复 → 跳过
  * （交消费者处理），只回写「非意图会话」的员工回复。
  */
-import type { EmployeeDetail, IEmployeeStore, ITeamStore, IChatMessageStore, IAuditStore, IEmployeeSessionStore } from './domain/index.ts'
+import type { EmployeeDetail, IEmployeeStore, ITeamStore, IChatMessageStore, IAuditStore, IEmployeeSessionStore, ITaskBoardStore } from './domain/index.ts'
 import type { ILeadIntentStore } from './db/index.ts'
 import { getDefaultLogger } from '@dasep-ai/common'
+import { RUNNING_TURN_TTL_MS } from './employee-running-turns.ts'
 
 /** 运行时日志（输出回写）：落 .dasep，便于排查「员工回了但群里没看到」。 */
 const log = () => getDefaultLogger('dasep-employee.reply')
 
 /** 聊天室单条上限（与 chat-store CONTENT_MAX 对齐；超长截断不丢）。 */
 export const REPLY_MAX_CHARS = 2000
+
+/**
+ * 停用后回写宽限窗口（2026-10-31）。
+ *
+ * 停用只「禁言」，不打断已在跑的那一轮（graceful）。而一轮的回复是在**跑完之后**才到这里的，
+ * 若不设宽限，用户点停用的瞬间，员工刚产出的回答会被丢掉。
+ *
+ * 口径与运行登记 TTL 同源（`RUNNING_TURN_TTL_MS` = 10 分钟）——「运行中」的最长认定时长就是它，
+ * 超过它还没回来的回复，必然不是停用前那一轮。
+ *
+ * 不会误放停用后新起的轮次：停用后 mailbox 投递（`requireActiveEmployee`）、群聊 @ 解析、
+ * Lead 派单、任务认领全部按 status 过滤，新轮次根本起不来。
+ */
+export const REPLY_DISABLED_GRACE_MS = RUNNING_TURN_TTL_MS
 
 /** 回写结果（written=false 时 reason 说明跳过原因，便于 host 日志定位）。 */
 export interface ReplySinkResult {
@@ -45,6 +60,8 @@ export interface ReplySinkDeps {
     chat: IChatMessageStore
     audit: IAuditStore
     leadIntents: ILeadIntentStore
+    /** 任务板（可选）：任务会话回复按任务所属团队路由（多团队任职不进错群，2026-10-31）。 */
+    taskBoard?: Pick<ITaskBoardStore, 'get'>
     /** 审计真人占位（无 RPC userId，与协作工具同口径）。 */
     callerUserId?: string
 }
@@ -65,6 +82,7 @@ export async function flushEmployeeReplyToChat(
     deps: ReplySinkDeps,
     sessionId: string,
     rawText: string,
+    rawReasoning?: string,
 ): Promise<ReplySinkResult> {
     const WHERE = 'dasep-employee/employee-reply#flushEmployeeReplyToChat'
     try {
@@ -83,9 +101,21 @@ export async function flushEmployeeReplyToChat(
             log().warn('员工回复回写跳过：员工不存在', { where: WHERE, fields: { sessionId, employeeId: sess.employeeId } })
             return { written: false, reason: '员工不存在' }
         }
+        // 停用口径（2026-10-31）：停用 = 禁言，不打断已在跑的那一轮。
+        // 宽限窗口内仍落地回复，否则用户点停用的瞬间，员工刚产出的回答会凭空消失。
+        let disabledGrace = false
         if (emp.status !== 'active') {
-            log().warn('员工回复回写跳过：员工已停用', { where: WHERE, fields: { sessionId, employeeId: emp.id } })
-            return { written: false, reason: '员工已停用' }
+            const disabledAt = emp.disabledAt
+            const withinGrace = disabledAt !== null && Date.now() - disabledAt <= REPLY_DISABLED_GRACE_MS
+            if (!withinGrace) {
+                log().warn('员工回复回写跳过：员工已停用', { where: WHERE, fields: { sessionId, employeeId: emp.id } })
+                return { written: false, reason: '员工已停用' }
+            }
+            disabledGrace = true
+            log().info('员工回复回写放行：停用宽限窗口内（停用前已在跑的这一轮）', {
+                where: WHERE,
+                fields: { sessionId, employeeId: emp.id, disabledAgoMs: Date.now() - (disabledAt ?? 0) },
+            })
         }
 
         // ② 防双发：Lead 意图会话的回复由消费者回发，本函数不写。
@@ -95,22 +125,39 @@ export async function flushEmployeeReplyToChat(
             return { written: false, reason: 'Lead 意图回复（交消费者回发）' }
         }
 
-        // ③ 员工所属团队（多团队取第一个；U1 修复后 roster 全库，回写仍以「所属」为准）
+        // ③ 回写目标团队（多团队路由，2026-10-31）：
+        //    任务会话（chatKind='task'，sessionKey=taskId）→ 按**任务所属团队**回写——员工可同时
+        //    在多个团队任职，多群并行派活是常态；此前一律取 myTeams[0]，B 团队的任务回复会
+        //    误进 A 团队群。查不到任务/无 taskBoard → 回落「所属第一个团队」（旧口径兜底）。
+        //    单聊等其余会话不绑团队 → 保持 myTeams[0]。
         const myTeams = await teamsOf(deps, emp.id)
         if (myTeams.length === 0) {
             log().warn('员工回复回写跳过：员工不属于任何团队', { where: WHERE, fields: { sessionId, employeeId: emp.id } })
             return { written: false, reason: '员工不属于任何团队' }
         }
-        const team = myTeams[0]!
+        let team: (typeof myTeams)[number] | undefined
+        if (sess.chatKind === 'task' && sess.sessionKey !== '' && deps.taskBoard !== undefined) {
+            try {
+                const task = await deps.taskBoard.get(sess.sessionKey)
+                if (task !== undefined) team = myTeams.find((t) => t.id === task.teamId)
+            } catch {
+                /* 任务查不到 → 回落第一个团队 */
+            }
+        }
+        if (team === undefined) team = myTeams[0]!
 
         const content = text.length > REPLY_MAX_CHARS ? `${text.slice(0, REPLY_MAX_CHARS)}…（已截断）` : text
-        const msg = await deps.chat.send({
-            teamId: team.id,
-            senderKind: 'employee',
-            senderId: emp.id,
-            senderName: emp.name,
-            content,
-        })
+        const msg = await deps.chat.send(
+            {
+                teamId: team.id,
+                senderKind: 'employee',
+                senderId: emp.id,
+                senderName: emp.name,
+                content,
+            },
+            // 停用宽限：只有「宽松判定通过」的那一轮才放行，避免停用员工借这条通道继续发言。
+            disabledGrace ? { allowInactiveSender: true } : undefined,
+        )
         await deps.audit.record({
             actorKind: 'employee',
             employeeId: emp.id,
@@ -134,6 +181,34 @@ export async function flushEmployeeReplyToChat(
                 truncated: text.length > REPLY_MAX_CHARS,
             },
         })
+        // 推理链路（issue 1）：把聚合到的 reasoning 作为一条可折叠「推理过程」消息写入同一团队聊天室，
+        // 与回复正文分开（正文是给人看的结论，推理是过程，群聊里默认折叠避免刷屏）。
+        // 用 <reasoning> 包裹便于前端识别渲染；senderKind=employee 与回复同口径（计入 digest 无害）。
+        if (rawReasoning !== undefined) {
+          const r = rawReasoning.trim()
+          if (r !== '') {
+            try {
+              const rContent = `<reasoning>${r.length > REPLY_MAX_CHARS ? `${r.slice(0, REPLY_MAX_CHARS)}…（已截断）` : r}</reasoning>`
+              await deps.chat.send(
+                {
+                  teamId: team.id,
+                  senderKind: 'employee',
+                  senderId: emp.id,
+                  senderName: emp.name,
+                  content: rContent,
+                },
+                disabledGrace ? { allowInactiveSender: true } : undefined,
+              )
+              log().info('员工推理链路已回写团队聊天室', {
+                where: WHERE,
+                fields: { sessionId, employeeId: emp.id, employeeName: emp.name, teamId: team.id, chars: r.length },
+              })
+            } catch (rErr) {
+              // 推理消息写失败绝不阻断（正文已经写了，只是少一条过程记录）
+              log().warn('员工推理链路回写失败（忽略）', { where: WHERE, fields: { sessionId, error: String(rErr) } })
+            }
+          }
+        }
         return { written: true }
     } catch (err) {
         // 回写失败绝不阻断会话：记 error 日志后按「未写入」返回（调用方无需再处理）。

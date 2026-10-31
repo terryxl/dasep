@@ -418,6 +418,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 await deps.taskBoard.progress(taskId, task.revision, { checkpoint: { note: summary, stage: 'done', at } })
                 const fresh = await deps.taskBoard.get(taskId)
                 const done = await deps.taskBoard.complete(taskId, (fresh ?? task).revision)
+                // P0-4：主线会话的「完成任务」计数 +1（按任务数重构会话的触发依据；旁路失败不阻断）。
+                void deps.sessions?.bumpTaskCount(emp.id)
                 auditLog({
                     actorKind: 'employee',
                     employeeId: emp.id,
@@ -774,6 +776,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             senderId: emp.id,
                             senderName: emp.name,
                             content: `已派发 ${done.length} 个任务：${lines}${pulledText}。请各自用 task_report 回报进展。`,
+                            // 本条播报就是「这次拆了哪几条」的锚点：群聊窗口据此渲染本次任务卡片
+                            taskIds: done.map((t) => t.id),
                         })
                     } catch (err) {
                         chatNote = `（聊天室播报失败：${err instanceof Error ? err.message : String(err)}）`

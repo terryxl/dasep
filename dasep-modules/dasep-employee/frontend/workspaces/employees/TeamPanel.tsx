@@ -6,14 +6,19 @@
  *
  * 2026-10-30 新增头部动作（都在 chatHead 内）：
  *  - 名字旁「编辑笔」：弹重命名对话框（父级 RenameDialog，与左栏团队「…」菜单共用）；
- *  - 右侧「编辑」：打开团队编辑页（TeamCreatePanel 预填该团队）；
- *  - 右侧「任务列表」：跳任务板并默认过滤该团队。
+ *
+ * 2026-10-31 头部动作改版：
+ *  - 右上「编辑」按钮移除（团队编辑走左栏团队「…」菜单，聊天窗口不再放第二入口）；
+ *  - 右上「任务列表」改为图标+文字幽灵按钮：不再跳任务板，而是**右侧浮动竖条**就地展示
+ *    该团队进行中的任务（标题/状态/执行耗时/执行人），行「⋮」→ 详细 / 叫停 / 引用回复。
  */
 import { useEffect, useMemo, useState } from 'react'
 import { ICONS } from '@dasep-ai/component'
 import { TeamChat } from './team-chat/TeamChat'
+import TaskListPanel from './TaskListPanel'
 import type { TeamChatTransport } from './team-chat/useTeamChat'
 import type { EmployeeDetail, RosterProjection } from '@domain/index'
+import type { TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import { avatarById, groupAvatar } from './market/employeeAvatars'
 import styles from './employees.module.scss'
@@ -21,15 +26,11 @@ import styles from './employees.module.scss'
 /** roster 里单个团队的投影（含 lead / members）。 */
 export type RosterTeam = RosterProjection['teams'][number]
 
-export default function TeamPanel({ team, rpc, onRenameTeam, onEditTeam, onOpenTeamTasks }: {
+export default function TeamPanel({ team, rpc, onRenameTeam }: {
   team: RosterTeam
   rpc: EmployeeRpc
   /** 名字旁「编辑笔」：弹重命名对话框。 */
   onRenameTeam?: () => void
-  /** 头部「编辑」：打开团队编辑页（预填）。 */
-  onEditTeam?: () => void
-  /** 头部「任务列表」：跳任务板并过滤该团队。 */
-  onOpenTeamTasks?: () => void
 }) {
   /** S18 团队聊天室数据通道（接 employee RPC）。
    *  2026-10-30 修复：发件人不再是占位 'user:local'（chatStore 强制 user:<uuid>，占位
@@ -44,6 +45,8 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onEditTeam, onOpenT
       listRunning: (id) => rpc.teamChatRunning(id),
       followup: (input) =>
         rpc.teamChatFollowup(input.teamId, input.content, input.targetEmployeeId, '我').then((r) => ({ queued: r.queued })),
+      // 「本次任务拆分」卡片的数据源：按播报消息带的 taskIds 批量取最新状态
+      taskStatus: (ids) => rpc.taskListByIds(ids),
     }),
     [rpc],
   )
@@ -96,6 +99,48 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onEditTeam, onOpenT
     return out
   }, [team, allEmployees])
 
+  // ── 「任务列表」浮动竖条（2026-10-31）─────────────────────────────────────────
+  const [tasksOpen, setTasksOpen] = useState(false)
+  const [teamTasks, setTeamTasks] = useState<TeamTaskWire[]>([])
+  const [stopBusyId, setStopBusyId] = useState<string | null>(null)
+  /** 注入 TeamChat 输入盒的引用（任务列表「引用回复」）。 */
+  const [injectedQuote, setInjectedQuote] = useState<{ key: string; label: string; text: string; token: number } | null>(null)
+  /** 面板开着才拉：10s 轮询团队任务。 */
+  useEffect(() => {
+    if (!tasksOpen) return
+    let alive = true
+    const load = () => {
+      rpc.taskList(team.id).then((l) => { if (alive) setTeamTasks(l) }).catch(() => { /* 拉失败保留旧数据 */ })
+    }
+    load()
+    const t = setInterval(load, 10000)
+    return () => { alive = false; clearInterval(t) }
+  }, [rpc, team.id, tasksOpen])
+  /** 当前任务：未完成且未叫停；执行中在前、按开工时间倒序，排队按创建时间倒序。 */
+  const activeTasks = useMemo(() => {
+    const run = teamTasks.filter((t) => t.cancelledAt === null && t.status === 'in_progress')
+      .sort((a, b) => (b.claimedAt ?? 0) - (a.claimedAt ?? 0))
+    const wait = teamTasks.filter((t) => t.cancelledAt === null && t.status === 'pending')
+      .sort((a, b) => b.createdAt - a.createdAt)
+    return [...run, ...wait]
+  }, [teamTasks])
+  const empNameOf = (id: string | null): string =>
+    id === null ? '未分配' : (allEmployees.find((e) => e.id === id)?.name ?? '未知员工')
+  const stopTask = async (t: TeamTaskWire): Promise<void> => {
+    if (stopBusyId !== null) return
+    if (!window.confirm(`叫停任务「${t.title}」？\n\n负责人正在执行的一轮会被立即打断，任务置为已叫停。`)) return
+    setStopBusyId(t.id)
+    try {
+      await rpc.taskCancel(t.id, t.revision, '真人从群聊任务列表叫停')
+      const l = await rpc.taskList(team.id)
+      setTeamTasks(l)
+    } catch (err) {
+      window.alert(`叫停失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setStopBusyId(null)
+    }
+  }
+
   return (
     <aside className={styles.chatPanel}>
       <div className={styles.chatHead}>
@@ -124,28 +169,17 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onEditTeam, onOpenT
           </span>
           <span className={styles.chatSubOn}>群聊 · {team.members.length} 人</span>
         </span>
-        {/* 头部右侧动作：编辑（打开团队编辑页）+ 任务列表（跳任务板并过滤该团队） */}
+        {/* 头部右侧动作：任务列表（图标+文字幽灵按钮，点击右侧浮动竖条就地展示） */}
         <div className={styles.headActions}>
-          {onEditTeam !== undefined && (
-            <button
-              type="button"
-              className={styles.headAction}
-              title="编辑团队成员 / Lead / 工作空间"
-              onClick={onEditTeam}
-            >
-              编辑
-            </button>
-          )}
-          {onOpenTeamTasks !== undefined && (
-            <button
-              type="button"
-              className={styles.headAction}
-              title="查看该团队的任务（任务板已按团队过滤）"
-              onClick={onOpenTeamTasks}
-            >
-              任务列表
-            </button>
-          )}
+          <button
+            type="button"
+            className={tasksOpen ? `${styles.headGhost} ${styles.headGhostOn}` : styles.headGhost}
+            title="查看该团队进行中的任务（标题 / 状态 / 执行耗时 / 执行人）"
+            onClick={() => setTasksOpen((v) => !v)}
+          >
+            {ICONS['filecheck']}
+            任务列表
+          </button>
         </div>
       </div>
       {/* 聊天主体：团队聊天室（共享组件，消息落 SQLite；员工侧拉取参与归 S19+） */}
@@ -155,8 +189,26 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onEditTeam, onOpenT
           sender={{ kind: 'human', id: LOCAL_HUMAN_USER_ID, name: '我' }}
           transport={teamChatTransport}
           members={mentionMembers}
+          injectedQuote={injectedQuote}
         />
       </div>
+      {/* 任务列表浮动竖条（悬浮在聊天区右上；就地看/叫停/引用，不跳任务板） */}
+      {tasksOpen && (
+        <TaskListPanel
+          title="团队任务"
+          tasks={activeTasks}
+          empNameOf={empNameOf}
+          stopBusyId={stopBusyId}
+          onClose={() => setTasksOpen(false)}
+          onStop={(t) => void stopTask(t)}
+          onQuote={(t) => setInjectedQuote({
+            key: `task:${t.id}`,
+            label: `任务 · ${empNameOf(t.ownerId)}`,
+            text: `[任务] ${t.title}`,
+            token: Date.now(),
+          })}
+        />
+      )}
     </aside>
   )
 }

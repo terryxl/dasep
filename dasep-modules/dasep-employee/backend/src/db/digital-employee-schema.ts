@@ -27,6 +27,7 @@ export const DIGITAL_EMPLOYEE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_emp
     memory_scope      TEXT,
     context_mode      TEXT    NOT NULL DEFAULT 'fresh',
     status            TEXT    NOT NULL DEFAULT 'active',         -- active / disabled
+    disabled_at       INTEGER,                                   -- 停用时刻（ms；NULL=启用中）。回复回写据此判断「这一轮是否停用前开始的」
     market_template_id TEXT,                                      -- S27：采纳来源模板（dasep_employee_market.id，可空；不设 FK 避免建表顺序依赖，DAO 校验）
     kind              TEXT    NOT NULL DEFAULT 'worker',         -- P1(S29)：worker=普通员工 / lead=协调者（当前仅系统内置 Lead 使用）
     is_builtin        INTEGER NOT NULL DEFAULT 0,                -- P1(S29)：1=系统内置（不可删除，可停用；防 ensureBuiltinLead 重建冲突）
@@ -137,6 +138,11 @@ export const MAILBOX_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_mailbox (
     state        TEXT    NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','delivered')),
     created_at   INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     delivered_at INTEGER,
+    delivery_claimed_at INTEGER,
+    delivery_attempts    INTEGER NOT NULL DEFAULT 0,   -- P2-2：投递重试计数（毒丸消息上限转死信）
+    dead_letter          INTEGER NOT NULL DEFAULT 0,   -- P2-2：1 = 已转死信（停止重投）
+    dead_letter_at       INTEGER,                      -- P2-2：转死信时间戳（ms）
+    next_retry_at        INTEGER,                      -- T3：下次可重投时间戳（ms；NULL = 立即可重投；未到期消息被恢复循环跳过）
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
 
@@ -164,6 +170,14 @@ export const EMPLOYEE_SESSION_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_emp
     last_active_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     -- 会话标题（隔离落地：员工会话的 user_title 只存 dasep.db，host dasep-meta 按员工映射分流到此列）
     user_title     TEXT,
+    -- P0-4 会话生命周期计数（2026-10-31）：重构会话的触发依据，重开后清零。
+    -- turn_count = 投进这条会话的轮次；task_count = 这条会话期间完成的任务数。
+    turn_count     INTEGER NOT NULL DEFAULT 0,
+    task_count     INTEGER NOT NULL DEFAULT 0,
+    -- 最近一次「自动重构」的元信息（2026-10-31，JSON）：{from,trigger,threshold,turns,tasks,at}
+    -- 重构常常发生在后台投喂路径（用户不在页面），所以必须落库——否则用户下次打开看不到任何提示。
+    -- 普通新建 / 手动「新开会话」写 NULL（那不是自动重构，不该提示）。
+    rebuild_info   TEXT,
     PRIMARY KEY (employee_id, chat_kind, session_key),
     UNIQUE (session_id)
 ) WITHOUT ROWID;
@@ -222,6 +236,9 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     claimed_at    INTEGER,                                     -- S34 SLA 看门狗：进入 in_progress 的时刻（心跳起点）；release 时置 NULL
     sla_state     TEXT,                                         -- S34：最近一次 SLA 评级（ok/stale/overdue；NULL=未评估）
     dead_letter   INTEGER NOT NULL DEFAULT 0,                   -- S35 容错闭环：死信标记（1=重试耗尽/业务失败，需人工介入；0=否）
+    reclaim_count INTEGER NOT NULL DEFAULT 0,                   -- F5：SLA 回收次数（达 maxReclaims 升级人工）
+    last_reclaimed_at INTEGER,                                  -- F5：最近一次回收时刻（冷却基准）
+    last_reclaim_owner_id TEXT,                                 -- F5：回收时的负责人（冷却只约束这个人）
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
 
@@ -273,6 +290,7 @@ export const CHAT_MESSAGE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_chat_me
     sender_id   TEXT    NOT NULL,                          -- 员工 UUID 或 user:<uuid>（真人）
     sender_name TEXT    NOT NULL,                          -- 发件人显示名快照
     content     TEXT    NOT NULL,                          -- 正文（≤2000 字）
+    task_ids    TEXT,                                      -- 本批任务 id（JSON 数组；仅 task_assign 派发播报有，聊天卡片用）
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
@@ -391,6 +409,7 @@ export const LEAD_INTENT_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_lead_int
     attempts         INTEGER NOT NULL DEFAULT 0,                 -- P3/U2：消费重试计数；≥3 → failed 终态（毒丸不再阻塞队列）
     created_at       INTEGER NOT NULL,
     replied_at       INTEGER,
+    claimed_at       INTEGER,
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
 
@@ -462,6 +481,8 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         ['avatar', 'TEXT'],
         // 昵称（2026-10-30）：与 name 同行展示、聊天里可直接喊；历史库幂等补列。
         ['nickname', 'TEXT'],
+        // 停用时刻（2026-10-31）：停用只禁言，不打断已在跑的那一轮；回复回写按此判断是否放行。
+        ['disabled_at', 'INTEGER'],
     ]
     for (const [col, ddl] of missing) {
         if (!names.has(col)) {
@@ -495,6 +516,9 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             sessionNames.add('session_key')
             sessionNames.add('user_title')
             sessionNames.add('cwd')
+            // P0-4：新 DDL 也带重构计数列，同样要登记，否则下面会报 duplicate column。
+            sessionNames.add('turn_count')
+            sessionNames.add('task_count')
             changed = true
         }
         // 会话标题隔离（2026-10-29）：历史库补列 user_title（员工会话标题只存 dasep.db，
@@ -509,6 +533,21 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 存量行一律 NULL = 未知（不谎报漂移，见 employee-session-service 的漂移判定）。
         if (!sessionNames.has('cwd')) {
             await db.exec('ALTER TABLE dasep_employee_session ADD COLUMN cwd TEXT')
+            changed = true
+        }
+        // P0-4（2026-10-31）：历史库补列「重构计数」——定期重构会话的触发依据。
+        // 存量行一律 0（从当前时刻重新累计，不会因为历史会话老了就立刻触发重开）。
+        if (!sessionNames.has('turn_count')) {
+            await db.exec('ALTER TABLE dasep_employee_session ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 0')
+            changed = true
+        }
+        if (!sessionNames.has('task_count')) {
+            await db.exec('ALTER TABLE dasep_employee_session ADD COLUMN task_count INTEGER NOT NULL DEFAULT 0')
+            changed = true
+        }
+        // 2026-10-31：历史库补列「最近一次自动重构元信息」（JSON）。存量行 NULL = 从未自动重构。
+        if (!sessionNames.has('rebuild_info')) {
+            await db.exec('ALTER TABLE dasep_employee_session ADD COLUMN rebuild_info TEXT')
             changed = true
         }
     }
@@ -527,6 +566,37 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
     if (mailboxTables.length === 0) {
         await db.exec(MAILBOX_SCHEMA_SQL)
         changed = true
+    } else {
+        // P0-2：历史库补列（投递原子占位标记）；已有表缺列时幂等 ALTER。
+        const mbCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_mailbox)')
+        if (!mbCols.some((c) => c.name === 'delivery_claimed_at')) {
+            await db.exec('ALTER TABLE dasep_mailbox ADD COLUMN delivery_claimed_at INTEGER')
+            changed = true
+        }
+        // P2-2：历史库补列（投递重试计数 + 死信标记）；已有表缺列时幂等 ALTER。
+        if (!mbCols.some((c) => c.name === 'delivery_attempts')) {
+            await db.exec('ALTER TABLE dasep_mailbox ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0')
+            await db.exec('ALTER TABLE dasep_mailbox ADD COLUMN dead_letter INTEGER NOT NULL DEFAULT 0')
+            await db.exec('ALTER TABLE dasep_mailbox ADD COLUMN dead_letter_at INTEGER')
+            changed = true
+        }
+        // T3：历史库补列（重试退避「下次可重投时间」）；已有表缺列时幂等 ALTER。
+        if (!mbCols.some((c) => c.name === 'next_retry_at')) {
+            await db.exec('ALTER TABLE dasep_mailbox ADD COLUMN next_retry_at INTEGER')
+            changed = true
+        }
+    }
+    // 群聊消息补「本批任务 id」（2026-10-31）：`task_assign` 的派发播报消息带上这次派出的任务，
+    // 群聊窗口据此渲染「本次任务拆分」卡片（与单聊同一套模板）。老库幂等 ALTER，不动其他列。
+    const chatMsgTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_chat_message'",
+    )
+    if (chatMsgTables.length > 0) {
+        const chatCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_chat_message)')
+        if (!chatCols.some((c) => c.name === 'task_ids')) {
+            await db.exec('ALTER TABLE dasep_chat_message ADD COLUMN task_ids TEXT')
+            changed = true
+        }
     }
     // S13：历史库升级补建共享任务板表（独立幂等）。
     const taskTables = await db.query<{ name: string }>(
@@ -552,6 +622,10 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             ['sla_state', 'TEXT'],
             // S35 容错闭环：死信标记（历史库幂等补列）。
             ['dead_letter', 'INTEGER NOT NULL DEFAULT 0'],
+            // F5（2026-10-31）：SLA 回收计数 + 冷却基准（原负责人短期内不得再认领同一任务）。
+            ['reclaim_count', 'INTEGER NOT NULL DEFAULT 0'],
+            ['last_reclaimed_at', 'INTEGER'],
+            ['last_reclaim_owner_id', 'TEXT'],
         ]
         for (const [col, ddl] of taskMissing) {
             if (!taskNames.has(col)) {
@@ -600,6 +674,11 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 列的 CHECK 约束，故 failed 终态靠「takePending 排除 attempts≥3」兜底，旧库 CHECK 不必改。
         if (!leadIntentNames.has('attempts')) {
             await db.exec(`ALTER TABLE dasep_lead_intent ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`)
+            changed = true
+        }
+        // P1-5：历史库补列（取单原子占位标记）；已有表缺列时幂等 ALTER。
+        if (!leadIntentNames.has('claimed_at')) {
+            await db.exec(`ALTER TABLE dasep_lead_intent ADD COLUMN claimed_at INTEGER`)
             changed = true
         }
     }
@@ -695,5 +774,10 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         await db.exec(IM_OUTBOX_SCHEMA_SQL)
         changed = true
     }
+    // P1-1：高频查询补索引（独立对象，老库重启即建；幂等）。原索引以 team_id/owner_id/mailbox 打头，
+    // 对「status='in_progress'」「state='queued'」「按员工+会话维度」的查询都用不上 → 全表扫（每 60s 多次）。
+    await db.exec('CREATE INDEX IF NOT EXISTS idx_dasep_task_status ON dasep_task (status, updated_at)')
+    await db.exec('CREATE INDEX IF NOT EXISTS idx_dasep_mailbox_state ON dasep_mailbox (state, created_at)')
+    await db.exec('CREATE INDEX IF NOT EXISTS idx_dasep_emp_session_key ON dasep_employee_session (employee_id, chat_kind, session_key, status)')
     return changed
 }

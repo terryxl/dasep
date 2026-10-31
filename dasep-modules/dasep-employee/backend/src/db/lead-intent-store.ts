@@ -28,6 +28,8 @@ export interface LeadIntent {
     attempts: number
     createdAt: number
     repliedAt: number | null
+    /** 取单原子占位时间戳（ms）：非 null = 已被某次 takePending 认领（防并发重复取单）；处理完/失败回退后清空 */
+    claimedAt: number | null
 }
 
 export interface ILeadIntentStore {
@@ -48,6 +50,8 @@ export interface ILeadIntentStore {
     markDone(intentId: string): Promise<boolean>
     /** P3/U2：消费重试计数 +1（消费者取到后先 +1；≥上限该意图不再被 takePending 取出）。 */
     incAttempt(intentId: string): Promise<void>
+    /** P1-5：处理中转失败/被打断 → 清空 claimed_at（status 回到 pending 等待下轮重试）；防意图永久卡「已认领」。 */
+    releaseClaim(intentId: string): Promise<void>
     /** P3/U2：置 failed 终态（毒丸兜底；旧库 CHECK 不含 failed 时 UPDATE 被拒也无妨，takePending 已排除）。 */
     markFailed(intentId: string): Promise<void>
     /** P3/U3：巡检——取 awaiting 且超过 ts 毫秒未判定的意图（Lead 不回复兜底）。maxAttempts 缺省 3。 */
@@ -56,12 +60,22 @@ export interface ILeadIntentStore {
     listAwaiting(limit?: number): Promise<LeadIntent[]>
     /** 按会话取最早一条待判定（awaiting）的意图（host 捕获器按 sessionId 定位）。无则 undefined。 */
     getAwaitingBySession(sessionId: string): Promise<LeadIntent | undefined>
+    /**
+     * F6（2026-10-31）：取该团队 Lead **最新一条尚未回复**（awaiting）的意图 —— 合并窗口判定用。
+     * 只认 awaiting：Lead 已回复（pending）说明它已按旧原文做完判定，此时再并入会让判定与原文脱节。
+     */
+    findAwaitingForLead(teamId: string, leadEmployeeId: string): Promise<LeadIntent | undefined>
+    /**
+     * F6：把新消息追加进同一条意图的原文（仅 status='awaiting' 时生效）。
+     * @returns true = 追加成功（仍可合并）；false = 意图已不是 awaiting（Lead 已回复），调用方应新建。
+     */
+    appendAwaitingText(intentId: string, addition: string): Promise<boolean>
 }
 
 export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
     async function get(id: string): Promise<LeadIntent | undefined> {
         const rows = await db.query<Record<string, unknown>>(
-            'SELECT id, session_id, team_id, lead_employee_id, original_text, sender_name, source, reply_text, status, attempts, created_at, replied_at FROM dasep_lead_intent WHERE id = ?',
+            'SELECT id, session_id, team_id, lead_employee_id, original_text, sender_name, source, reply_text, status, attempts, created_at, replied_at, claimed_at FROM dasep_lead_intent WHERE id = ?',
             [id],
         )
         if (rows.length === 0) return undefined
@@ -79,6 +93,7 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
             attempts: Number(r.attempts ?? 0),
             createdAt: Number(r.created_at),
             repliedAt: r.replied_at == null ? null : Number(r.replied_at),
+            claimedAt: r.claimed_at == null ? null : Number(r.claimed_at),
         }
     }
 
@@ -111,18 +126,40 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
         },
 
         async takePending(maxAttempts = 3) {
-            // P3/U2：排除 attempts≥maxAttempts（毒丸）——即使旧库 CHECK 不含 failed 也靠此兜底不阻塞队列。
+            // P1-5：原子取单 —— 单次 UPDATE 把「取 + 计数」合并（claimed_at 占位），避免并发取到同一条
+            // （此前 SELECT 与 incAttempt 分离，配合无锁定时器会把同一意图被两轮取到 → attempts 被并发吃掉 →
+            // 正常意图误判毒丸转 failed）。claimed_at 已置位（含陈旧残留）会被回收重取；10min 阈值兜底崩溃残留。
             const cap = Number.isFinite(maxAttempts) && maxAttempts > 0 ? Math.floor(maxAttempts) : 3
-            const rows = await db.query<Record<string, unknown>>(
-                'SELECT id FROM dasep_lead_intent WHERE status = \'pending\' AND attempts < ? ORDER BY created_at ASC, id ASC LIMIT 1',
-                [cap],
-            )
+        const now = Date.now()
+        // 陈旧占位回收阈值（epoch ms）：claimed_at 早于「此刻 -10min」= 上次认领后崩溃残留，可安全重取。
+        // ⚠️ 必须传 epoch 阈值（now - 10min），不能传原始时长 600000：claimed_at 是 epoch 毫秒，
+        // 与 600000 比较恒为 false → 崩溃残留的占位永不回收 → 该意图永久卡「已认领」。
+        const staleThreshold = now - 10 * 60 * 1000
+        const rows = await db.query<{ id: string }>(
+            `UPDATE dasep_lead_intent
+             SET claimed_at = ?, attempts = attempts + 1
+             WHERE id = (SELECT id FROM (
+                 SELECT id FROM dasep_lead_intent
+                 WHERE status = 'pending' AND attempts < ? AND (claimed_at IS NULL OR claimed_at < ?)
+                 ORDER BY created_at ASC, id ASC LIMIT 1
+             ))
+               AND status = 'pending' AND (claimed_at IS NULL OR claimed_at < ?)
+             RETURNING id`,
+            [now, cap, staleThreshold, staleThreshold],
+        )
             if (rows.length === 0) return undefined
             return get(String(rows[0]!.id))
         },
 
         async incAttempt(intentId) {
             await db.exec('UPDATE dasep_lead_intent SET attempts = attempts + 1 WHERE id = ?', [intentId])
+        },
+
+        async releaseClaim(intentId) {
+            // P1-5：处理中转失败/被打断 → 清空 claimed_at（status 回到 pending 等待下轮重试）。
+            // 不重置 attempts（保留重试计数，避免无限重试毒丸）。takePending 靠 claimed_at 占位防并发，
+            // 失败不回退会让该意图卡「已认领」→ 10min 内（stale 阈值内）永远不被重取 → 永久卡死。
+            await db.exec("UPDATE dasep_lead_intent SET claimed_at = NULL WHERE id = ? AND status = 'pending'", [intentId])
         },
 
         async markFailed(intentId) {
@@ -179,6 +216,27 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
             )
             if (rows.length === 0) return undefined
             return get(String(rows[0]!.id))
+        },
+
+        async findAwaitingForLead(teamId, leadEmployeeId) {
+            const rows = await db.query<Record<string, unknown>>(
+                "SELECT id FROM dasep_lead_intent WHERE team_id = ? AND lead_employee_id = ? AND status = 'awaiting' ORDER BY created_at DESC, id DESC LIMIT 1",
+                [teamId, leadEmployeeId],
+            )
+            if (rows.length === 0) return undefined
+            return get(String(rows[0]!.id))
+        },
+
+        async appendAwaitingText(intentId, addition) {
+            const add = typeof addition === 'string' ? addition.trim() : ''
+            if (add === '') return false
+            // 只追加到 awaiting：Lead 已回复（pending/done/failed）时返回 0 行 → 调用方新建意图。
+            // 用 `||` 拼在**原文尾部**，消费者拿到的 originalText 就是合并后的全文（无需二次合并）。
+            const rows = await db.query<{ id: string }>(
+                "UPDATE dasep_lead_intent SET original_text = original_text || ? WHERE id = ? AND status = 'awaiting' RETURNING id",
+                [`\n${add}`, intentId],
+            )
+            return rows.length > 0
         },
     }
 }

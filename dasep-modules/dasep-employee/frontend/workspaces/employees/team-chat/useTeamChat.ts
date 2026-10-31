@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MockUiDefinition } from '@dasep-ai/component'
-import type { TeamChatRunningWire } from '../services/employee.rpc'
+import type { TeamChatRunningWire, TeamTaskWire } from '../services/employee.rpc'
 
 /** 团队聊天消息（对齐 @dasep-ai/common ChatMessage）。 */
 export interface TeamChatMessage {
@@ -25,6 +25,11 @@ export interface TeamChatMessage {
     senderName: string
     content: string
     createdAt: number
+    /**
+     * 本批任务 id（2026-10-31）：`task_assign` 的派发播报消息带上这次派出的任务，
+     * 群聊窗口据此渲染「本次任务拆分」卡片；普通消息为空数组/未定义。
+     */
+    taskIds?: string[]
     /** MCP-UI 预埋字段：团队消息目前落 SQLite 纯文本、无工具数据源，恒为 null 不渲染；
      *  后端补齐工具调用数据（写入 TeamChatMessageWire.mockUi）后，前端即直接亮起交互面板。 */
     mockUi?: MockUiDefinition | null
@@ -32,8 +37,11 @@ export interface TeamChatMessage {
 
 /** 聊天数据通道（由消费方注入：RPC / mock / 本地）。 */
 export interface TeamChatTransport {
-    /** 首屏不传 before = 最近消息；before = 消息 id 游标取更早（asc 时间线）。 */
-    list(teamId: string, opts?: { before?: string; limit?: number }): Promise<TeamChatMessage[]>
+    /**
+     * 首屏不传游标 = 最近消息；`before` = 消息 id 游标取更早；`after` = 消息 id 游标取更新
+     * （增量轮询用，asc 时间线）。`before` 与 `after` 互斥，同时传时后端以 before 优先。
+     */
+    list(teamId: string, opts?: { before?: string; after?: string; limit?: number }): Promise<TeamChatMessage[]>
     send(input: { teamId: string; content: string }): Promise<TeamChatMessage>
     /**
      * 执行中追加（2026-10-30，可选）：查团队当前运行中的员工（TTL 内最近一次投喂）。
@@ -45,6 +53,11 @@ export interface TeamChatTransport {
      * `queued=false` = 目标已不在运行（组件回落常规发送路径）。
      */
     followup?(input: { teamId: string; content: string; targetEmployeeId: string }): Promise<{ queued: boolean }>
+    /**
+     * 任务状态（可选，2026-10-31）：消息带 `taskIds` 时按 id 批量取最新状态，
+     * 用于渲染「本次任务拆分」卡片（与单聊同一套模板）。不实现 = 群聊不显示卡片。
+     */
+    taskStatus?(ids: string[]): Promise<TeamTaskWire[]>
 }
 
 /** 当前发送者标识（员工 UUID 或 user:<uuid>）。 */
@@ -55,6 +68,19 @@ export interface TeamChatSender {
 }
 
 export const TEAM_CHAT_PAGE = 50
+
+/**
+ * 增量轮询间隔（毫秒）。
+ *
+ * 为什么必须是轮询：团队聊天室的写入方不止真人——员工 `team_chat_say`、任务完成播报、
+ * SLA 看门狗催办、容错闭环告警、Lead 意图回发，全都是**后端进程**往库里写。此前前端只在
+ * 首屏拉一次，于是这些消息真人一条都看不到（必须手动切走再切回来），整条协作闭环在 UI
+ * 上断掉。轮询是目前唯一不需要改 DSH 传输层就能补上的方案。
+ *
+ * 成本：一次 `SELECT ... WHERE team_id=? AND created_at>? ORDER BY created_at LIMIT 50`，
+ * 命中 `(team_id, created_at)` 索引，SQLite 本地查询微秒级；页面隐藏时跳过（见下方）。
+ */
+export const TEAM_CHAT_POLL_MS = 3000
 
 export function useTeamChat(
     teamId: string,
@@ -75,6 +101,8 @@ export function useTeamChat(
     const sendingRef = useRef(false)
     /** 当前消息快照（loadMore 取游标用，避免把 messages 拉进依赖）。 */
     const messagesRef = useRef<TeamChatMessage[]>([])
+    /** 增量轮询并发闸门（同样走 ref，不进依赖数组）。 */
+    const pollingRef = useRef(false)
 
     /** 团队当前运行中的员工（「执行中追加」数据源；transport 未实现 listRunning → 恒空 = 能力关闭）。 */
     const [running, setRunning] = useState<TeamChatRunningWire[]>([])
@@ -87,12 +115,57 @@ export function useTeamChat(
         transport.listRunning(teamId).then((rows) => setRunning(rows)).catch(() => setRunning([]))
     }, [teamId, transport])
 
+    /**
+     * 增量轮询：拉「晚于当前最后一条」的新消息追加到时间线尾部。
+     *
+     * 后端写入方有 6 条路径（员工发言 / 任务完成播报 / SLA 催办 / 容错告警 / Lead 回发 /
+     * 无 Lead 回执），没有这一下真人在页面上永远看不到它们的产出。
+     * 失败静默 —— 轮询出错不该打断用户正在看的时间线，下轮自动重试。
+     */
+    const pollMessages = useCallback(async () => {
+        if (pollingRef.current) return
+        const cur = messagesRef.current
+        // 首屏尚未加载（或已重置）→ 等 load()，避免用空游标重复拉首屏。
+        if (cur.length === 0) return
+        const after = cur[cur.length - 1]!.id
+        pollingRef.current = true
+        try {
+            const rows = await transport.list(teamId, { after, limit: TEAM_CHAT_PAGE })
+            if (rows.length === 0) return
+            setMessages((prev) => {
+                // 按 id 去重：自己刚发的消息已由 send 追加，不该出现两次。
+                const seen = new Set(prev.map((m) => m.id))
+                const fresh = rows.filter((m) => !seen.has(m.id))
+                return fresh.length === 0 ? prev : [...prev, ...fresh]
+            })
+        } catch {
+            /* 轮询失败静默，下轮重试 */
+        } finally {
+            pollingRef.current = false
+        }
+    }, [teamId, transport])
+
+    /**
+     * 统一心跳：增量消息 + 运行中名单共用一个 timer（少一个 timer，二者都需要「最新状态」）。
+     * 页面隐藏时跳过——后台标签页不该持续打本地库；切回来时由 visibilitychange 立即补一次。
+     */
     useEffect(() => {
-        refreshRunning()
-        // 5s 轮询：登记是后端 TTL 近似（10 分钟），前端低频刷新足够拦截判定用。
-        const timer = window.setInterval(refreshRunning, 5000)
-        return () => window.clearInterval(timer)
-    }, [refreshRunning])
+        const tick = () => {
+            if (typeof document !== 'undefined' && document.hidden) return
+            void pollMessages()
+            refreshRunning()
+        }
+        tick()
+        const timer = window.setInterval(tick, TEAM_CHAT_POLL_MS)
+        const onVisible = () => {
+            if (typeof document !== 'undefined' && !document.hidden) tick()
+        }
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
+        return () => {
+            window.clearInterval(timer)
+            if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible)
+        }
+    }, [pollMessages, refreshRunning])
 
     useEffect(() => {
         messagesRef.current = messages
@@ -167,6 +240,9 @@ export function useTeamChat(
 
     /** 切换团队 → 重置并重载（只认 teamId，不允许因 transport/load 身份变化而重跑）。 */
     useEffect(() => {
+        // 立即清快照（不等 messages state 落地）——否则切团队瞬间的心跳可能拿旧团队的
+        // 最后一条 id 当游标去查新团队（查不到不会出错，但语义含糊）。
+        messagesRef.current = []
         setMessages([])
         setDraft('')
         setError(null)

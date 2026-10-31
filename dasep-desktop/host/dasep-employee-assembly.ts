@@ -37,7 +37,7 @@
 
 import { employeeDenyTools, buildEmployeePersonaSection } from '../../dasep-modules/dasep-employee/backend/src/domain/index.ts'
 import { getDefaultLogger } from '@dasep-ai/common'
-import { createEmployeeSessionStore, createEmployeeStore, createTeamStore, createChatStore, createAuditStore, createImBridgeStore, createLeadIntentStore } from '../../dasep-modules/dasep-employee/backend/src/db/index.ts'
+import { createEmployeeSessionStore, createEmployeeStore, createTeamStore, createChatStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createTaskBoardStore } from '../../dasep-modules/dasep-employee/backend/src/db/index.ts'
 import { createAppDb, type IAppDb } from '@dasep-ai/storage'
 // P2/S30 员工协作契约（常量 + 协作协议段）：**零 import 纯文件**，跨包相对路径直读源码
 // （先例：../../dasep-component/.../toolNotFound.ts）。员工的东西归 dasep-employee 模块。
@@ -105,6 +105,8 @@ let chatStore: ReturnType<typeof createChatStore> | undefined
 let auditStore: ReturnType<typeof createAuditStore> | undefined
 let imBridgeStore: ReturnType<typeof createImBridgeStore> | undefined
 let leadIntentStore: ReturnType<typeof createLeadIntentStore> | undefined
+/** 多团队回写路由（2026-10-31）：任务会话回复按任务所属团队回写（employee-reply.ts taskBoard 依赖）。 */
+let taskBoardStore: ReturnType<typeof createTaskBoardStore> | undefined
 
 /**
  * 惰性打开应用业务库（~/.dasep/storage/dasep.db）。失败 warn 并置 undefined，调用方 fail-open。
@@ -133,6 +135,7 @@ async function ensureStores(): Promise<boolean> {
       auditStore = createAuditStore(appDb)
       imBridgeStore = createImBridgeStore(appDb)
       leadIntentStore = createLeadIntentStore(appDb)
+      taskBoardStore = createTaskBoardStore(appDb)
       return true
     } catch (err) {
       log().warn('员工库打开失败，员工注入不可用（fail-open 全工具）', {
@@ -608,15 +611,45 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     turn?: number
     step?: number
     index?: number
-    chunk?: { type?: string; text?: unknown }
+    /** 流式分块：text-delta / reasoning-delta / block-end 等；类型窄，这里只取需要的字段。 */
+    chunk?: {
+      type?: string
+      text?: unknown
+      block?: { type?: string; text?: unknown }
+    }
     outcome?: { kind?: string }
   }
   interface S25ReplyAgg {
     text: string
+    /** 推理链路（reasoning-delta 聚合；issue 1：群里要显示「推理过程」）。 */
+    reasoning: string
     timer: ReturnType<typeof setTimeout> | null
     flushed: boolean
   }
+
   const replyAggs = new Map<string, S25ReplyAgg>()
+  /** 诊断：每会话见过的未识别 chunk 类型（避免重复刷日志）。 */
+  const diagChunkTypes = new Map<string, Set<string>>()
+  /**
+   * sessionId → 是否员工会话（缓存）。
+   * `agent/assistant-stream` 是**全局**监听，普通聊天每一轮也会进来；这里用一次缓存查询把
+   * 非员工会话廉价挡掉，避免每轮都白跑 3 条 DB 查询、也避免刷「非员工会话」日志。
+   */
+  const empSessionCache = new Map<string, boolean>()
+  const isEmployeeSession = async (sessionId: string): Promise<boolean> => {
+    const hit = empSessionCache.get(sessionId)
+    if (hit !== undefined) return hit
+    if (!(await ensureStores())) return false
+    let val = false
+    try {
+      val = (await sessionStore!.getBySession(sessionId)) !== undefined
+    } catch {
+      val = false
+    }
+    if (empSessionCache.size > 1000) empSessionCache.clear()
+    empSessionCache.set(sessionId, val)
+    return val
+  }
   const flushReply = (key: string, sessionId: string): void => {
     const agg = replyAggs.get(key)
     if (agg === undefined || agg.flushed) return
@@ -626,10 +659,18 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
       agg.timer = null
     }
     const text = agg.text.trim()
-    if (text === '') return
+    const reasoning = agg.reasoning.trim()
+    if (text === '') {
+      // 2026-10-31 可观测性：此前静默 return，「回复为什么没进群」查无对证。
+      // end 帧已到但聚合为空 = chunk 帧一个 text-delta 都没聚合到（帧形状/监听问题）。
+      log().warn('员工回复捕获：end 已到但聚合文本为空（未回写）', { ...WHERE, fields: { sessionId, key } })
+      return
+    }
     void (async () => {
       try {
         if (!(await ensureStores())) return
+        // 只处理员工会话：全局监听会把普通聊天也带进来，缓存挡掉（非员工直接返回）。
+        if (!(await isEmployeeSession(sessionId))) return
         // S25 回发出站：有 IM 会话路由 → 入 outbox（dasep-im 模块轮询回发外部）。
         const route = await imBridgeStore!.getReplyRoute(sessionId)
         if (route !== undefined) {
@@ -639,18 +680,10 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
             fields: { sessionId, channel: route.channel, chatType: route.chatType, chars: text.length },
           })
         }
-        // S26b Lead 意图回填：该会话是团队 Lead 且有待判定的意图（awaiting）→ markReplied 补
-        // reply_text 并置 pending（employee 模块 2s 轮询解析 @ → 落板指派 / 讨论回发聊天室）。
-        const intent = await leadIntentStore!.getAwaitingBySession(sessionId)
-        if (intent !== undefined) {
-          await leadIntentStore!.markReplied(intent.id, text)
-          log().info('Lead 回复已回填意图（等待分派消费者处理）', {
-            ...WHERE,
-            fields: { sessionId, intentId: intent.id, chars: text.length },
-          })
-        }
-        // P3/S31：员工回复回写团队聊天室——群里 @ 员工的回答从此可见（此前无任何回写通道）。
-        // 模块内已排除「Lead 意图会话」（那条由消费者以 Lead 身份回发，避免同一句话进群两次）。
+        // P3/S31：员工回复回写团队聊天室——群里 @ 员工的回答从此可见。
+        // ⚠️ 必须在 markReplied **之前**：flushEmployeeReplyToChat 靠 getAwaitingBySession 判定
+        // 「Lead 意图会话」并跳过（Lead 的回复由意图消费者以 Lead 身份回发，避免同一句话进群两次）。
+        // 若先 markReplied（awaiting→pending），这里就判定不出意图会话 → 回写 + 消费者 = 双发。
         try {
           const sink = await flushEmployeeReplyToChat(
             {
@@ -660,18 +693,32 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               chat: chatStore!,
               audit: auditStore!,
               leadIntents: leadIntentStore!,
+              taskBoard: taskBoardStore,
             },
             sessionId,
             text,
+            reasoning,
           )
           if (sink.written) {
             log().info('员工回复已回写团队聊天室', { ...WHERE, fields: { sessionId, chars: text.length } })
           } else if (sink.reason !== undefined && sink.reason !== '空文本') {
-            log().debug(`员工回复未回写聊天室（${sink.reason}）`, { ...WHERE, fields: { sessionId } })
+            // 用 info（而不是 debug）：这是「员工回了但群里没看到」的唯一可观测线索。
+            log().info(`员工回复未回写聊天室（${sink.reason}）`, { ...WHERE, fields: { sessionId } })
           }
         } catch (err2) {
           // 回写失败绝不阻断会话（只丢可见性，不影响员工产出）
           log().warn(`员工回复回写聊天室失败：${String(err2)}`, { ...WHERE, fields: { sessionId } })
+        }
+        // S26b Lead 意图回填：该会话是团队 Lead 且有待判定的意图（awaiting）→ markReplied 补
+        // reply_text 并置 pending（employee 模块 2s 轮询解析 @ → 落板指派 / 讨论回发聊天室）。
+        // 放在回写之后（见上：回写侧靠 awaiting 判定跳过，markReplied 会翻成 pending）。
+        const intent = await leadIntentStore!.getAwaitingBySession(sessionId)
+        if (intent !== undefined) {
+          await leadIntentStore!.markReplied(intent.id, text)
+          log().info('Lead 回复已回填意图（等待分派消费者处理）', {
+            ...WHERE,
+            fields: { sessionId, intentId: intent.id, chars: text.length },
+          })
         }
       } catch (err) {
         log().warn('员工回复回发登记失败（跳过本次回发）', {
@@ -683,7 +730,24 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     // 延迟清理聚合状态（1 分钟后释放；同 turn 不再复用）。
     setTimeout(() => replyAggs.delete(key), 60_000)
   }
-  c.on(
+  // 捕获器挂**插件自身 ctx**（真 cordis，与 vendor session-controller/history.ts 同层）：
+  // `agent/assistant-stream` 是 **agent 作用域**事件，`{global:true}` 只有挂在插件层才收得到。
+  // 此前挂在 `c.inject(['tools'])` 出来的 scoped 子 ctx 上，实测一个帧都收不到（全历史 0 条
+  // 「员工回复已回写」日志、0 条「非员工会话」warn → 监听压根没触发），这正是「群里 @ 员工
+  // 没反应」除 roster 之外的另一半根因。
+  const capCtx = (pluginCtx ?? c) as MinimalCtx
+  const capOn = (capCtx.on === undefined ? c.on : capCtx.on) as NonNullable<MinimalCtx['on']>
+  /**
+   * attemptId → turn 映射（2026-10-31 根因修复）。
+   * vendor `assistant-stream.ts`：start 帧带 turn/step，**chunk 与 end 帧不带 turn**
+   * （只有 attemptId/index/...）。此前捕获器入口一刀切 `frame.turn !== number → return`，
+   * chunk/end 全部早退 → 文本零聚合、flush 永不调度 → 员工回复整轮丢失且零日志
+   * （2026-10-31 12:09 「小丽，在吗？」实测复现：start 日志 7 条、回写日志 0 条）。
+   * attemptId 三帧都有（`sessionId:attempt`），start 时登记、chunk/end 反查，end 后清理。
+   */
+  const attemptTurns = new Map<string, number>()
+  capOn.call(
+    capCtx,
     'agent/assistant-stream',
     ((payload: unknown) => {
       try {
@@ -692,28 +756,92 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
         const frame = p?.frame
         if (agent === undefined || agent === null || frame === undefined) return
         const sessionId = sessionIdOf(agent)
-        if (sessionId === '' || typeof frame.turn !== 'number') return
-        const key = `${sessionId}:${frame.turn}`
+        if (sessionId === '') return
+        // turn 解析：start 直接带；chunk/end 无 turn → 用 attemptId 反查。
+        const attemptId = typeof frame.attemptId === 'string' ? frame.attemptId : ''
+        let turn = typeof frame.turn === 'number' ? frame.turn : (attemptId !== '' ? attemptTurns.get(attemptId) : undefined)
+        if (typeof turn !== 'number') {
+          // start 必先到（同 attempt），理论上不会 miss；留 warn 防再静默。
+          if (frame.type !== 'start') {
+            log().warn('员工回复捕获：帧缺 turn 且 attemptId 无映射（丢弃）', {
+              ...WHERE,
+              fields: { sessionId, type: frame.type, attemptId },
+            })
+          }
+          return
+        }
+        const key = `${sessionId}:${turn}`
         if (frame.type === 'start') {
+          if (attemptId !== '') {
+            if (attemptTurns.size > 500) attemptTurns.clear()
+            attemptTurns.set(attemptId, turn)
+          }
           const agg = replyAggs.get(key)
           if (agg === undefined) {
-            replyAggs.set(key, { text: '', timer: null, flushed: false })
+            replyAggs.set(key, { text: '', reasoning: '', timer: null, flushed: false })
           } else if (agg.flushed) {
             // 已 flush 的 turn 再次出现（罕见）：视为新一轮，清空重聚。
             agg.text = ''
+            agg.reasoning = ''
             agg.flushed = false
           }
+          // 诊断：仅对员工会话打一条 info（低频，不刷屏），证明捕获器确实收到了帧——
+          // 下次排查「群里 @ 员工没反应」时，先搜「员工回复捕获」即可区分「帧没到」还是「回写被跳」。
+          void isEmployeeSession(sessionId).then((emp) => {
+            if (emp) {
+              log().info('员工回复捕获：收到 assistant-stream（start）', {
+                ...WHERE,
+                fields: { sessionId, turn, step: frame.step },
+              })
+            }
+          })
           return
         }
         if (frame.type === 'chunk') {
           const agg = replyAggs.get(key)
-          const chunkText = frame.chunk?.type === 'text-delta' && typeof frame.chunk.text === 'string'
-            ? frame.chunk.text
-            : ''
-          if (agg !== undefined && chunkText !== '' && !agg.flushed) agg.text += chunkText
+          const ch = frame.chunk
+          if (agg !== undefined && !agg.flushed && ch !== undefined && ch !== null) {
+            // 可见回复正文：① 流式 text-delta 累加；② 部分适配器不发 text-delta、只在
+            // block-end 一次性给完整 text 块 → 兜底填一次（仅当尚未拿到任何正文）。
+            // 两者不会同时出现，故不重复。
+            if (ch.type === 'text-delta' && typeof ch.text === 'string' && ch.text !== '') {
+              agg.text += ch.text
+            } else if (
+              ch.type === 'block-end' &&
+              ch.block?.type === 'text' &&
+              typeof ch.block.text === 'string' &&
+              ch.block.text !== '' &&
+              agg.text === ''
+            ) {
+              agg.text = ch.block.text
+            }
+            // 推理链路（reasoning-delta）：单独聚合（issue 1：聊天室要显示「推理过程」）。
+            if (ch.type === 'reasoning-delta' && typeof ch.text === 'string' && ch.text !== '') {
+              agg.reasoning += ch.text
+            }
+            // 诊断（一次/会话/类型）：chunk 既不是已知正文/推理型、聚合也仍为空 → 记一帧真实 type，
+            // 便于「回复还是没进群」时确认是不是运行时帧形状又变了（避免再次静默丢回复）。
+            const ignorable = ch.type === 'block-start' || ch.type === 'tool-call-delta' || ch.type === 'usage' || ch.type === 'finish'
+            if (!ignorable && agg.text === '' && agg.reasoning === '' && ch.type !== undefined) {
+              const seen = diagChunkTypes.get(sessionId) ?? new Set<string>()
+              if (!seen.has(ch.type)) {
+                seen.add(ch.type)
+                diagChunkTypes.set(sessionId, seen)
+                void isEmployeeSession(sessionId).then((emp) => {
+                  if (emp) {
+                    log().info('员工回复捕获：未识别的 chunk 类型（未聚合）', {
+                      ...WHERE,
+                      fields: { sessionId, type: ch.type },
+                    })
+                  }
+                })
+              }
+            }
+          }
           return
         }
         if (frame.type === 'end') {
+          if (attemptId !== '') attemptTurns.delete(attemptId)
           const agg = replyAggs.get(key)
           if (agg !== undefined) {
             if (agg.timer !== null) clearTimeout(agg.timer)
@@ -731,7 +859,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
   // 回复落盘原只依赖 assistant-stream 的 end 帧（+500ms debounce）。agent 被销毁 / 会话关闭
   // 时 end 帧可能根本不到达 → 该 turn 的回复永久丢失（既不回发 IM、也不进聊天室）。
   // 此处在 disposed 时把该会话所有**尚未 flush** 的 turn 聚合立即落盘，补偿这条丢失路径。
-  c.on(
+  capOn.call(
+    capCtx,
     'agent/disposed',
     ((payload: unknown) => {
       try {

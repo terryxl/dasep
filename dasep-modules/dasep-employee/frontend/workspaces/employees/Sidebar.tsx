@@ -19,6 +19,7 @@ import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeConversation } from './services/employee.rpc'
 import EmployeeMenu, { type EmployeeMenuAction } from './EmployeeMenu'
 import TeamMenu, { type TeamMenuAction } from './TeamMenu'
+import OwnerProfile from './OwnerProfile'
 import { employeeAvatarOf, avatarById, groupAvatar, groupGlyph, employeeAvatar } from './market/employeeAvatars'
 import { fmtTime } from './shared'
 import styles from './employees.module.scss'
@@ -165,6 +166,9 @@ export default function Sidebar({
 
   return (
     <aside className={styles.sidebar}>
+      {/* 左栏顶部「真人档案」头像卡：机器人图标 + 昵称（双击改）+ 右上加号，参考 GrokBot 首页左上 */}
+      <OwnerProfile onPlus={onOpenNewEmployee} />
+
       <div className={styles.sideTabs}>
         <button
           type="button"

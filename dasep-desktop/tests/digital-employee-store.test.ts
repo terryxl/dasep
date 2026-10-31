@@ -572,6 +572,80 @@ test('S11 mailbox：pending 上限 64 拒绝入队', async () => {
   }
 })
 
+test('S11 mailbox：touchClaim 租约心跳，长投喂不被 stale 回收误判（T2 防双投）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dasep-mailbox-lease-'))
+  try {
+    const db = createAppDbAt(join(dir, 'test.db'))
+    await db.open()
+    await ensureDigitalEmployeeSchema(db)
+    const mailbox = createMailboxStore(db)
+
+    const m = await mailbox.enqueue({ mailbox: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', sender: '99999999-9999-4999-8999-999999999999', payload: '{"msg":"长投喂"}' })
+    assert.equal(await mailbox.claimForDelivery(m.id), true)
+    const claimed = (await mailbox.listByMailbox(m.mailbox)).find((x) => x.id === m.id)
+    assert.ok(claimed?.deliveryClaimedAt, 'claim 后 delivery_claimed_at 应被占位')
+    const t0 = claimed!.deliveryClaimedAt!
+
+    // 心跳：touchClaim 刷新占位时间（单调向前）
+    await mailbox.touchClaim(m.id)
+    const touched = (await mailbox.listByMailbox(m.mailbox)).find((x) => x.id === m.id)
+    assert.ok((touched?.deliveryClaimedAt ?? 0) >= t0, 'touchClaim 应刷新 delivery_claimed_at')
+
+    // 正在投喂（占位 < 60s 阈值）→ 不被 stale 回收：占位保留、不可被重复认领
+    await mailbox.resetStaleClaims(60 * 1000)
+    const stillHeld = (await mailbox.listByMailbox(m.mailbox)).find((x) => x.id === m.id)
+    assert.ok(stillHeld?.deliveryClaimedAt !== null && stillHeld?.deliveryClaimedAt !== undefined, '阈值内占位应保留（心跳生效）')
+    assert.equal(await mailbox.claimForDelivery(m.id), false, '占位保留时第二人拿不到 = 不双投')
+
+    // 超阈值 → 占位回收（崩溃残留语义不变），重新可认领
+    await mailbox.resetStaleClaims(0)
+    const released = (await mailbox.listByMailbox(m.mailbox)).find((x) => x.id === m.id)
+    assert.equal(released?.deliveryClaimedAt, null, '超阈值后占位应被回收')
+    assert.equal(await mailbox.claimForDelivery(m.id), true, '回收后可重新认领（重投）')
+    await db.close()
+  } finally {
+    cleanup(dir)
+  }
+})
+
+test('S11 mailbox：recordDeliveryFailure 指数退避——未到期跳过、到期可重试、超限死信（T3）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dasep-mailbox-backoff-'))
+  try {
+    const db = createAppDbAt(join(dir, 'test.db'))
+    await db.open()
+    await ensureDigitalEmployeeSchema(db)
+    const mailbox = createMailboxStore(db)
+
+    const m = await mailbox.enqueue({ mailbox: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', sender: '99999999-9999-4999-8999-999999999999', payload: '{"msg":"退避"}' })
+
+    // 第 1 次失败（cap=3）：attempts=1、未死信、next_retry_at = now+30s → 未到期，恢复候选排除（不空转重试）
+    assert.equal(await mailbox.recordDeliveryFailure(m.id, 3, 30_000), false)
+    let after = (await mailbox.listByMailbox(m.mailbox)).find((x) => x.id === m.id)!
+    assert.equal(after.deliveryAttempts, 1)
+    assert.equal(after.deadLetter, false)
+    assert.ok(after.nextRetryAt !== null && after.nextRetryAt! > Date.now(), '退避窗口内应设置未来的 next_retry_at')
+    assert.deepEqual((await mailbox.pendingAfterRestart()).map((x) => x.id), [], '未到期消息不应进入恢复候选')
+
+    // 到期（delay=0 → next_retry_at = now）：恢复候选重新包含（可重试）
+    assert.equal(await mailbox.recordDeliveryFailure(m.id, 3, 0), false)
+    after = (await mailbox.listByMailbox(m.mailbox)).find((x) => x.id === m.id)!
+    assert.equal(after.deliveryAttempts, 2)
+    assert.ok(after.nextRetryAt !== null && after.nextRetryAt! <= Date.now(), '到期后 next_retry_at 应已到点')
+    assert.deepEqual((await mailbox.pendingAfterRestart()).map((x) => x.id), [m.id], '到期消息应重新进入恢复候选')
+
+    // 第 3 次失败：attempts=3 ≥ cap=3 → 死信；next_retry_at 置 NULL（停止调度），不再进入恢复候选
+    assert.equal(await mailbox.recordDeliveryFailure(m.id, 3, 60_000), true, '达到上限应转死信')
+    after = (await mailbox.listByMailbox(m.mailbox)).find((x) => x.id === m.id)!
+    assert.equal(after.deliveryAttempts, 3)
+    assert.equal(after.deadLetter, true)
+    assert.equal(after.nextRetryAt, null, '死信后 next_retry_at 应为 NULL（不再重投）')
+    assert.deepEqual((await mailbox.pendingAfterRestart()).map((x) => x.id), [], '死信消息不再进入恢复候选')
+    await db.close()
+  } finally {
+    cleanup(dir)
+  }
+})
+
 // ---------------------------------------------------------------------------
 // UUID 主键（主键/外键全 UUID 关联；业务创建不传 id → DAO 生成）
 // ---------------------------------------------------------------------------

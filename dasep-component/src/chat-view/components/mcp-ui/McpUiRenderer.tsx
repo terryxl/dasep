@@ -28,6 +28,11 @@ export interface McpUiRendererProps {
   toolInput?: Record<string, unknown>;
   /** 工具执行结果（可选；类型取自 AppRendererProps 的 toolResult）。 */
   toolResult?: AppRendererProps["toolResult"];
+  /**
+   * 默认展开：忽略「聊天页面表单展示模式」的折叠默认（用户仍可悬停手动折叠）。
+   * 给「内容就是结果」的卡片用（如任务列表），见 MockUiDefinition.defaultExpanded。
+   */
+  defaultExpanded?: boolean;
 }
 
 /** 卡片内浮动工具栏容器（悬停时显示，左上角横排：放大 + 折叠）。 */
@@ -55,7 +60,7 @@ const mcpUiBtnStyle: React.CSSProperties = {
   backdropFilter: "blur(2px)",
 };
 
-function McpUiRenderer({ toolName, html, toolInput, toolResult }: McpUiRendererProps) {
+function McpUiRenderer({ toolName, html, toolInput, toolResult, defaultExpanded }: McpUiRendererProps) {
   // sandbox proxy 由 dasep-desktop 静态服务（vite root=src，src/public/ → /sandbox_proxy.html）。
   const sandboxUrl = useMemo(
     () => new URL("/sandbox_proxy.html", window.location.origin),
@@ -66,11 +71,14 @@ function McpUiRenderer({ toolName, html, toolInput, toolResult }: McpUiRendererP
   const [zoom, setZoom] = useState(false);
   // 折叠态由「聊天页面表单展示模式」配置驱动（设置 · 通用 · 聊天页面表单展示模式，默认折叠）；
   // 配置变化时重置（覆盖本地 hover 手动值）。用户仍可悬停手动折叠/展开当前面板。
+  // defaultExpanded=true 的卡片（任务列表等「内容即结果」）不吃这条偏好 —— 否则打开会话
+  // 只看得到一条「内容已折叠」占位条，等于没做（2026-10-31）。
   const formMode = useChatFormDisplayMode();
-  const [collapsed, setCollapsed] = useState(() => formMode === "collapsed");
+  const collapsedByDefault = defaultExpanded !== true && formMode === "collapsed";
+  const [collapsed, setCollapsed] = useState(collapsedByDefault);
   useEffect(() => {
-    setCollapsed(formMode === "collapsed");
-  }, [formMode]);
+    setCollapsed(collapsedByDefault);
+  }, [collapsedByDefault]);
 
   // 稳定回调与 props：悬停/弹窗状态变化不应导致 iframe 重载闪烁。
   const rendererProps = useMemo<AppRendererProps>(
@@ -122,7 +130,7 @@ function McpUiRenderer({ toolName, html, toolInput, toolResult }: McpUiRendererP
               background: "rgba(255,255,255,0.04)",
             }}
           >
-            表单已折叠
+            {defaultExpanded === true ? "内容已折叠" : "表单已折叠"}
           </div>
         ) : (
           <AppRenderer {...rendererProps} />

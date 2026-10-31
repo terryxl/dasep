@@ -41,7 +41,7 @@ function nextTs(): number {
     return lastTs
 }
 
-const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, created_at, updated_at'
+const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, created_at, updated_at'
 
 function assertValidTaskId(id: string): void {
     if (!UUID_RE.test(id)) throw new Error(`[dasep-storage] 任务 id 非法（主键/外键必须为 UUID）: ${id}`)
@@ -87,6 +87,9 @@ function rowToTask(r: Record<string, unknown>): TeamTask {
         claimedAt: r.claimed_at == null ? null : Number(r.claimed_at),
         slaState: r.sla_state == null ? null : (String(r.sla_state) as WatchLevel),
         deadLetter: Number(r.dead_letter ?? 0),
+        reclaimCount: Number(r.reclaim_count ?? 0),
+        lastReclaimedAt: r.last_reclaimed_at == null ? null : Number(r.last_reclaimed_at),
+        lastReclaimOwnerId: r.last_reclaim_owner_id == null ? null : String(r.last_reclaim_owner_id),
         createdAt: Number(r.created_at),
         updatedAt: Number(r.updated_at),
     }
@@ -97,7 +100,18 @@ function staleError(id: string, expected: number, actual: number): Error {
 }
 
 /** 创建共享任务板 DAO（宿主/模块开库 + ensure 后调用一次，进程级单例）。 */
-export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
+export interface TaskBoardStoreOptions {
+    /**
+     * F5（2026-10-31）回收冷却时长（ms，现读现取 —— 设置页改完下一轮即生效）。
+     *
+     * 为什么由外部注入而不是 DAO 自己读配置：domain/db 层保持零配置依赖（可单测），
+     * 策略值由装配层（index.ts）从 `employeeModule.sla.reclaimCooldownMinutes` 换算后提供。
+     * 缺省/返回 0 = 不冷却（向后兼容：老调用点行为不变）。
+     */
+    reclaimCooldownMs?: () => number
+}
+
+export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): ITaskBoardStore {
     async function assertTeamExists(teamId: string): Promise<void> {
         const rows = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM dasep_team WHERE id = ?', [teamId])
         if (rows.length === 0 || rows[0]!.n === 0) throw new Error(`[dasep-storage] 任务所属团队不存在: ${teamId}`)
@@ -226,6 +240,43 @@ export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
             return rows.map(rowToTask)
         },
 
+        async listByTeams(teamIds) {
+            // P1-2：多团队批量拉取（IN 查询），把「按团队数扇出」收敛为单次调用。空/非法 id 直接回落空（不报错）。
+            const ids = (teamIds ?? []).filter((x) => typeof x === 'string' && UUID_RE.test(x))
+            if (ids.length === 0) return []
+            const placeholders = ids.map(() => '?').join(', ')
+            const rows = await db.query<Record<string, unknown>>(
+                `SELECT ${TASK_COLS} FROM dasep_task WHERE team_id IN (${placeholders}) ORDER BY created_at ASC, id ASC`,
+                ids,
+            )
+            return rows.map(rowToTask)
+        },
+
+        async listByIds(ids) {
+            // 卡片按「某一次派发批次」取任务：非法 id 静默丢弃（历史卡片里的脏 id 不该让整张卡报错）。
+            const clean = (ids ?? []).filter((x) => typeof x === 'string' && UUID_RE.test(x))
+            if (clean.length === 0) return []
+            // 去重：同一批里理论上不会重复，但结果里出现两次会让卡片重复渲染同一行。
+            const uniq = Array.from(new Set(clean))
+            const placeholders = uniq.map(() => '?').join(', ')
+            const rows = await db.query<Record<string, unknown>>(
+                `SELECT ${TASK_COLS} FROM dasep_task WHERE id IN (${placeholders}) ORDER BY created_at ASC, id ASC`,
+                uniq,
+            )
+            return rows.map(rowToTask)
+        },
+
+        async countInProgressByOwner(employeeId) {
+            // P1-4：停用前置校验。只数真正在跑的（in_progress 且未取消），
+            // pending 不算——那是「还没开工」，停用后交给 Lead 改派即可。
+            if (typeof employeeId !== 'string' || !UUID_RE.test(employeeId)) return 0
+            const rows = await db.query<{ n: number }>(
+                "SELECT COUNT(*) AS n FROM dasep_task WHERE owner_id = ? AND status = 'in_progress' AND cancelled_at IS NULL",
+                [employeeId],
+            )
+            return rows.length > 0 ? (rows[0]!.n ?? 0) : 0
+        },
+
         async update(id, expectedRevision, patch) {
             assertValidTaskId(id)
             const sets: string[] = []
@@ -274,6 +325,20 @@ export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
                     throw new Error(`[dasep-storage] 任务「${task.title}」被前置任务阻塞（前置未完成），不可认领/开工`)
                 }
             }
+            // F5（2026-10-31）回收冷却闸门：刚被 SLA 回收的任务，**原负责人**在冷却窗口内不得再认领。
+            // 挡的是「认领 → 超时 → 回收 → 立刻又认领」的死循环（看门狗回收等于白做）。
+            // 只约束原负责人：换人接手（Lead 改派 / 同事接力）不受影响 —— 那是正确解法。
+            const cooldownMs = opts?.reclaimCooldownMs?.() ?? 0
+            if (
+                cooldownMs > 0 &&
+                task.lastReclaimOwnerId !== null &&
+                task.lastReclaimOwnerId === employeeId &&
+                task.lastReclaimedAt !== null &&
+                Date.now() - task.lastReclaimedAt < cooldownMs
+            ) {
+                const leftMin = Math.max(1, Math.ceil((cooldownMs - (Date.now() - task.lastReclaimedAt)) / 60_000))
+                throw new Error(`[dasep-storage] 任务「${task.title}」刚被超时回收（原负责人就是你），冷却中还需约 ${leftMin} 分钟。请改由他人接手，或稍后再试。`)
+            }
             // 状态机：仅 pending 可 claim；CAS 在 UPDATE 条件里一起判
             const sql = "UPDATE dasep_task SET status = 'in_progress', owner_id = ?, claimed_at = strftime('%s','now') * 1000, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'pending'"
             return casUpdate(id, expectedRevision, sql, [employeeId, id, expectedRevision], '不允许认领（须 pending）')
@@ -283,6 +348,19 @@ export function createTaskBoardStore(db: IAppDb): ITaskBoardStore {
             assertValidTaskId(id)
             const sql = "UPDATE dasep_task SET status = 'pending', owner_id = NULL, claimed_at = NULL, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'in_progress'"
             return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许释放（须 in_progress）')
+        },
+
+        async recordReclaim(id, expectedRevision) {
+            // F5：SLA 回收 = 退回待认领 + 记账（次数 +1、记录原负责人与时刻）。
+            // last_reclaim_owner_id 取**当前** owner_id（UPDATE 里用列引用，避免先读后写的竞态）。
+            assertValidTaskId(id)
+            const sql =
+                "UPDATE dasep_task SET status = 'pending', owner_id = NULL, claimed_at = NULL, " +
+                'last_reclaim_owner_id = owner_id, ' +
+                "last_reclaimed_at = strftime('%s','now') * 1000, reclaim_count = reclaim_count + 1, " +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "WHERE id = ? AND revision = ? AND status = 'in_progress'"
+            return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许回收（须 in_progress）')
         },
 
         async complete(id, expectedRevision) {

@@ -397,8 +397,6 @@ export default function Employees() {
             team={selectedTeam}
             rpc={rpc}
             onRenameTeam={selectedTeamDetail !== null ? () => setRenameTeamFor(selectedTeamDetail) : undefined}
-            onEditTeam={selectedTeamDetail !== null ? () => openTeamEdit(selectedTeamDetail) : undefined}
-            onOpenTeamTasks={selectedTeamDetail !== null ? () => openBoard(`team:${selectedTeamDetail.id}`) : undefined}
           />
         </Suspense>
       )}
@@ -410,7 +408,12 @@ export default function Employees() {
             employees={employees}
             rpc={rpc}
             editTeam={teamEdit}
-            onCreated={() => { setPage(null); setTeamEdit(null); void reload() }}
+            onCreated={() => {
+              void reload()
+              // 编辑保存成功后**留在当前页**（用户口径：看到顶部 5 秒成功 toast 与已保存的值，不跳回）；
+              // 新建团队仍回到列表（新建后没有「当前编辑对象」可留）。
+              if (teamEdit === null) { setPage(null); setTeamEdit(null) }
+            }}
           />
         </Suspense>
       )}

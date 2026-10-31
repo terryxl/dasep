@@ -1,0 +1,149 @@
+/**
+ * 聊天窗口右侧浮动「任务列表」竖条（2026-10-31）。
+ *
+ * 数据面：父级拉取并过滤（群聊 = 团队任务；单聊 = 该员工跨团队全部任务），本组件只渲染。
+ * 行列：标题 / 状态 / 执行耗时 / 执行人；行悬浮出「⋮」→ 弹层三动作：
+ *   - 详细：面板内浮层看全字段（描述 / 检查点 / 最近失败 / 时间）；
+ *   - 叫停：回调给父级（confirm + taskCancel，会真打断正在跑的轮次）；
+ *   - 引用回复：回调给父级（把任务标题压成引用条挂到输入盒上沿）。
+ * 执行耗时每 5s 本地重算（父级另有 10s 数据轮询；双保险，秒级观感不僵）。
+ */
+import { useEffect, useState } from 'react'
+import type { TeamTaskWire } from './services/employee.rpc'
+import styles from './employees.module.scss'
+
+/** 执行耗时文案：m:ss / h:mm:ss（执行中从 claimedAt 起算；排队中无）。 */
+function elapsedText(fromMs: number, nowMs: number): string {
+  const sec = Math.max(0, Math.floor((nowMs - fromMs) / 1000))
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s = sec % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
+}
+
+function timeText(ms: number): string {
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+export default function TaskListPanel({ title, tasks, empNameOf, teamNameOf, stopBusyId, onClose, onStop, onQuote }: {
+  /** 面板抬头（「团队任务」/「{员工名} 的任务」）。 */
+  title: string
+  /** 已按「执行中在前、排队在后」排好的当前任务（completed / 已叫停不进）。 */
+  tasks: readonly TeamTaskWire[]
+  /** 员工 id → 显示名（执行人列）。 */
+  empNameOf: (id: string | null) => string
+  /** 团队 id → 显示名（单聊跨团队时给每行标归属；群聊不传）。 */
+  teamNameOf?: (id: string) => string
+  /** 叫停请求进行中的任务 id（父级持有，按钮转圈禁点）。 */
+  stopBusyId: string | null
+  onClose: () => void
+  onStop: (task: TeamTaskWire) => void
+  onQuote: (task: TeamTaskWire) => void
+}) {
+  /** 打开了「⋮」菜单的行（单开；点别处行/再点收起）。 */
+  const [menuFor, setMenuFor] = useState<string | null>(null)
+  /** 「详细」浮层展示的任务。 */
+  const [detail, setDetail] = useState<TeamTaskWire | null>(null)
+  /** 秒表心跳：重算执行耗时（不拉数据）。 */
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => setTick((v) => v + 1), 5000)
+    return () => { clearInterval(t) }
+  }, [])
+
+  return (
+    <div className={styles.taskFloat} role="dialog" aria-label={title}>
+      <div className={styles.taskFloatHead}>
+        <span className={styles.taskFloatTitle}>{title}</span>
+        <span className={styles.taskFloatCount}>{tasks.length}</span>
+        <button type="button" className={styles.taskFloatClose} aria-label="收起任务列表" onClick={onClose}>✕</button>
+      </div>
+      {tasks.length === 0 && (
+        <div className={styles.taskFloatEmpty}>当前没有进行中的任务</div>
+      )}
+      <div className={styles.taskFloatBody}>
+        {tasks.map((t) => {
+          const running = t.status === 'in_progress'
+          const busy = stopBusyId === t.id
+          return (
+            <div key={t.id} className={styles.taskRow}>
+              <div className={styles.taskRowMain}>
+                <span className={styles.taskRowTitle} title={t.title}>{t.title}</span>
+                <span className={running ? styles.taskPillRun : styles.taskPillWait}>
+                  {running ? '执行中' : '排队中'}
+                </span>
+              </div>
+              <div className={styles.taskRowMeta}>
+                <span className={styles.taskRowCell} title="执行耗时">
+                  {running && t.claimedAt !== null ? elapsedText(t.claimedAt, Date.now()) : '—'}
+                </span>
+                <span className={styles.taskRowCell} title="执行人">{empNameOf(t.ownerId)}</span>
+                {teamNameOf !== undefined && (
+                  <span className={styles.taskRowCellTeam} title="所属团队">{teamNameOf(t.teamId)}</span>
+                )}
+                <button
+                  type="button"
+                  className={styles.taskRowDots}
+                  aria-label="任务操作"
+                  onClick={() => setMenuFor((v) => (v === t.id ? null : t.id))}
+                >
+                  ⋮
+                </button>
+              </div>
+              {menuFor === t.id && (
+                <div className={styles.taskRowMenu}>
+                  <button type="button" className={styles.taskRowMenuItem} onClick={() => { setDetail(t); setMenuFor(null) }}>
+                    详细
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.taskRowMenuItem}
+                    disabled={busy}
+                    title="叫停后任务终止，负责人正在跑的轮次会被立即打断"
+                    onClick={() => { setMenuFor(null); onStop(t) }}
+                  >
+                    {busy ? '叫停中…' : '叫停'}
+                  </button>
+                  <button type="button" className={styles.taskRowMenuItem} onClick={() => { setMenuFor(null); onQuote(t) }}>
+                    引用回复
+                  </button>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      {detail !== null && (
+        <div className={styles.taskDetailMask} onClick={() => setDetail(null)}>
+          <div className={styles.taskDetailCard} onClick={(e) => e.stopPropagation()}>
+            <div className={styles.taskDetailHead}>
+              <span className={styles.taskDetailTitle}>{detail.title}</span>
+              <button type="button" className={styles.taskFloatClose} aria-label="关闭详情" onClick={() => setDetail(null)}>✕</button>
+            </div>
+            <div className={styles.taskDetailBody}>
+              <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>状态</span><span>{detail.cancelledAt !== null ? '已叫停' : detail.status === 'in_progress' ? '执行中' : detail.status === 'pending' ? '排队中' : '已完成'}</span></div>
+              <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>执行人</span><span>{empNameOf(detail.ownerId)}</span></div>
+              {teamNameOf !== undefined && (
+                <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>团队</span><span>{teamNameOf(detail.teamId)}</span></div>
+              )}
+              <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>创建</span><span>{timeText(detail.createdAt)}</span></div>
+              <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>开工</span><span>{detail.claimedAt !== null ? timeText(detail.claimedAt) : '—'}</span></div>
+              {detail.description !== null && detail.description !== '' && (
+                <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>描述</span><span className={styles.taskDetailDesc}>{detail.description}</span></div>
+              )}
+              {detail.checkpoint !== null && (
+                <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>检查点</span><span>{detail.checkpoint.note}{detail.checkpoint.stage !== undefined ? `（${detail.checkpoint.stage}）` : ''}</span></div>
+              )}
+              {detail.lastError !== null && (
+                <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>最近失败</span><span className={styles.taskDetailErr}>{detail.lastError}</span></div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

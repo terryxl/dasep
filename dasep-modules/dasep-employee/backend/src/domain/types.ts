@@ -33,6 +33,12 @@ export interface Employee {
     memoryScope: string | null
     contextMode: string
     status: EmployeeStatus
+    /**
+     * 停用时刻（ms；null = 当前启用 / 从未停用过）。
+     * 2026-10-31：停用只「禁言」，不打断已在跑的那一轮——回复回写按此判断
+     * 「这一轮是停用前开始的」从而放行，避免停用瞬间把已产出的回复丢掉。
+     */
+    disabledAt: number | null
     /** S27：采纳来源模板（dasep_employee_market.id，可空）。 */
     marketTemplateId: string | null
     /** P1(S29)：worker / lead（系统内置 Lead=lead；普通 upsert 链路不可写此字段）。 */
@@ -222,6 +228,22 @@ export interface EmployeeSession {
      * NULL/undefined = 未命名（选择器回落「#序号 · 时间戳」）。
      */
     userTitle?: string | null
+    /**
+     * P0-4 重构计数：投进这条会话的轮次数（重开会话后归零）。
+     * 与 `taskCount` 一起作为「定期重构会话」的触发依据（配置见 `EmployeeSessionSettings`）。
+     */
+    turnCount?: number
+    /** P0-4 重构计数：这条会话期间完成的任务数（重开会话后归零）。 */
+    taskCount?: number
+    /**
+     * 最近一次「自动重构」的元信息（2026-10-31，JSON 字符串）：
+     * `{from,trigger,threshold,turns,tasks,at}`。NULL/undefined = 这条会话不是自动重构出来的。
+     *
+     * 必须落库（而不是只随 openChat 返回值带一次）：重构常发生在**后台投喂**路径
+     * （mailbox → sendChat → openChat），那一刻用户不在页面，返回值没人接。
+     * 落库后用户下次打开仍能看到「会话已归档重开」提示。
+     */
+    rebuildInfo?: string | null
 }
 
 /** 员工会话 DAO 契约（实现层 dasep-storage；createEmployeeSessionStore(db)）。
@@ -230,8 +252,16 @@ export interface IEmployeeSessionStore {
     /** 取某员工某维度（+子键）的 active 会话（无 → undefined）。sessionKey 省略 = 空串。 */
     getActive(employeeId: string, chatKind?: EmployeeChatKind, sessionKey?: string): Promise<EmployeeSession | undefined>
     /** 记录员工 ↔ DSH 会话映射（同维度+子键重复记录 = 覆盖 sessionId，并清叫停标记；
-     *  `cwd` 为该会话的沙箱可写根，省略 = 未知） */
-    record(employeeId: string, sessionId: string, chatKind?: EmployeeChatKind, sessionKey?: string, cwd?: string | null): Promise<EmployeeSession>
+     *  `cwd` 为该会话的沙箱可写根，省略 = 未知；
+     *  `rebuildInfo` 非空 = 这次「记录」是自动重构（落库供 UI 提示），省略/null = 普通新建或手动重开） */
+    record(
+        employeeId: string,
+        sessionId: string,
+        chatKind?: EmployeeChatKind,
+        sessionKey?: string,
+        cwd?: string | null,
+        rebuildInfo?: string | null,
+    ): Promise<EmployeeSession>
     /** 关闭会话（status → closed；不再被幂等复用） */
     close(employeeId: string, chatKind: EmployeeChatKind, sessionKey?: string): Promise<EmployeeSession | undefined>
     /** S21 叫停/恢复：interruptedAt=时间戳 → 叫停；null → 恢复。会话不存在/已 closed → 拒绝。 */
@@ -261,14 +291,21 @@ export interface IEmployeeSessionStore {
      * 旧行仍在表里）→ 调用方按 `lastActiveAt` 排序自行取舍。
      */
     listTaskSessions(): Promise<{ taskId: string; sessionId: string; lastActiveAt: number; cwd: string | null }[]>
+    /**
+     * P0-4：给会话的重构计数 +1（`turn` = 轮次 / `task` = 完成任务数），并回写 last_active_at。
+     * 用单条原子 UPDATE，避免「读-改-写」并发丢计数。会话不存在 → 静默无事（返回 void）。
+     */
+    bumpRebuildCounter(employeeId: string, chatKind: EmployeeChatKind, field: 'turn' | 'task', sessionKey?: string): Promise<void>
+    /** P0-4：重开会话后把两个计数清零（配合 bumpRebuildCounter 形成周期）。 */
+    resetRebuildCounters(employeeId: string, chatKind: EmployeeChatKind, sessionKey?: string): Promise<void>
 }
 
 // ---------------------------------------------------------------------------
 // S11 持久 mailbox（员工间消息，照 agent-team 0.1.7「持久 mailbox」语义自建）
 // ---------------------------------------------------------------------------
 
-/** 邮件类型：chat=普通消息；task=任务派发；notice=系统通知 */
-export type MailboxKind = 'chat' | 'task' | 'notice' | 'task-intent'
+/** 邮件类型：chat=普通消息；task=任务派发（含 Lead 意图投喂）；notice=系统通知 */
+export type MailboxKind = 'chat' | 'task' | 'notice'
 
 /** 消息投递状态：queued=已落盘待投递；delivered=已投递（不再重投）。
  *  「queued − delivered = 待重投」即崩溃恢复判定（重启后 queued 重投，delivered 不重投）。 */
@@ -287,6 +324,16 @@ export interface MailboxMessage {
     state: MailboxState
     createdAt: number
     deliveredAt: number | null
+    /** 投递原子占位时间戳（ms）：非 null = 已被某次投递认领，防并发重复投喂；成功后置 delivered 并清空；失败/崩溃回滚为 null 等重投 */
+    deliveryClaimedAt: number | null
+    /** 投递重试计数（P2-2：对齐 lead_intent 的 attempts 机制，毒丸消息上限转死信） */
+    deliveryAttempts: number
+    /** 是否已转死信（投递超限，停止重投） */
+    deadLetter: boolean
+    /** 转死信时间戳（ms）；未转 null */
+    deadLetteredAt: number | null
+    /** T3：下次可重投时间戳（ms）；NULL = 立即可重投。未到期消息被恢复循环跳过（指数退避）。 */
+    nextRetryAt: number | null
 }
 
 /** 入队入参 */
@@ -301,16 +348,46 @@ export interface MailboxEnqueueInput {
 export interface IMailboxStore {
     /** 入队：校验（收/发非空、payload JSON 可解析、字节≤65536、pending≤64）→ 事务落盘 queued → 返回 */
     enqueue(input: MailboxEnqueueInput): Promise<MailboxMessage>
-    /** 取某收件方待投递消息（queued，按创建时间升序；= 崩溃恢复候选） */
+    /** 取某收件方待投递消息（queued，按创建时间升序；= 崩溃恢复候选；T3：跳过 next_retry_at 未到期消息） */
     listPending(mailbox: string): Promise<MailboxMessage[]>
     /** 投递确认（幂等）：queued → delivered（返回 true=本次投递）；已 delivered → false（不重复投递） */
     markDelivered(id: string): Promise<boolean>
-    /** 重启恢复候选：全部 queued 消息（崩溃时未投递的重新投递；已 delivered 自然排除） */
+    /** 重启恢复候选：全部 queued 消息（崩溃时未投递的重新投递；已 delivered 自然排除；T3：跳过未到期消息） */
     pendingAfterRestart(): Promise<MailboxMessage[]>
     /** 某收件方消息历史（按创建时间倒序，limit 默认 100） */
     listByMailbox(mailbox: string, limit?: number): Promise<MailboxMessage[]>
     /** 某收件方当前 pending 数（≤64 上限校验用） */
     countPending(mailbox: string): Promise<number>
+    /** 原子占位：把一条 queued 消息标记为「投递中」，返回是否本次成功占位（唯一赢家）；并发第二人拿不到占位 → 不重复投喂 */
+    claimForDelivery(id: string): Promise<boolean>
+    /** 回滚占位（投递失败）：delivery_claimed_at 清 null，消息留 queued 下轮重投 */
+    resetClaim(id: string): Promise<void>
+    /** 回收过期的「投递中」占位（崩溃残留）：清掉超过阈值仍未投递的占位，使其重新可被认领 */
+    resetStaleClaims(olderThanMs: number): Promise<void>
+    /** 租约心跳（T2，2026-10-31）：投喂进行中周期性刷新 delivery_claimed_at，防止长投喂被 resetStaleClaims 误判崩溃残留而重投（双投）。 */
+    touchClaim(id: string): Promise<void>
+    /**
+     * P2-2：投递失败后记录一次重试；达到上限（cap）则置死信并停止重投，返回是否本次转为死信。
+     * T3：未达上限时按指数退避设置 next_retry_at = now + nextRetryDelayMs（调用方按 attempts 计算），
+     * 未到期消息被恢复循环跳过（避免 60s tick 空转烧完重试额度）；转死信时 next_retry_at 置 NULL。
+     * 同一条消息只会计数一次（WHERE state='queued' AND dead_letter=0 保证已死信不再累加）。
+     */
+    recordDeliveryFailure(id: string, cap: number, nextRetryDelayMs: number): Promise<boolean>
+    /**
+     * F2（2026-10-31）死信可见：列死信（`dead_letter=1`）。不传 mailbox = 全库。
+     * 死信此前只是「停止重投 + 一条 warn 日志」—— 消息静默消失，只能翻日志才知道丢了什么。
+     */
+    listDeadLetters(filter?: { mailbox?: string; limit?: number }): Promise<MailboxMessage[]>
+    /**
+     * F2 死信重投：清死信标记 + 重试计数归零 + 清退避时间（消息仍 state='queued'），
+     * 下一轮恢复循环会照常投递。返回是否命中（false = id 不存在或本来就不是死信）。
+     */
+    reviveDeadLetter(id: string): Promise<boolean>
+    /**
+     * F2 死信清理：把死信标为**已归档**（`dead_letter=2`）而不是物理删除 —— 消息体留作取证，
+     * 但所有 `dead_letter = 0` 的调度/计数查询都会跳过它。返回归档条数。
+     */
+    purgeDeadLetters(filter?: { mailbox?: string }): Promise<number>
 }
 
 // ---------------------------------------------------------------------------
@@ -378,6 +455,16 @@ export interface TeamTask {
     slaState: WatchLevel | null
     /** S35 容错闭环：死信标记（1=重试耗尽/业务失败，需人工介入；0=否）。 */
     deadLetter: number
+    /**
+     * F5（2026-10-31）SLA 回收次数：同一任务被看门狗回收（release 回 pending）的累计次数。
+     * 用于「回收冷却」（原负责人短期内不得再认领，阻断 认领→超时→回收→立刻再认领 死循环）
+     * 与「连续回收升级人工」（达上限即置 deadLetter）。
+     */
+    reclaimCount: number
+    /** F5：最近一次被回收的时刻（ms epoch；null = 从未回收）。 */
+    lastReclaimedAt: number | null
+    /** F5：最近一次被回收时的负责人（冷却只约束这个人；换人接手不受限）。 */
+    lastReclaimOwnerId: string | null
     createdAt: number
     updatedAt: number
 }
@@ -423,6 +510,8 @@ export interface ChatMessage {
     senderId: string                  // 员工 UUID 或 user:<uuid>（真人）
     senderName: string                // 发件人显示名（快照，防员工改名后历史失真）
     content: string                   // 正文（≤2000 字）
+    /** 本批任务 id（2026-10-31）：仅 `task_assign` 派发播报有；空数组 = 普通消息 */
+    taskIds: string[]
     createdAt: number                 // ms epoch
 }
 
@@ -430,14 +519,39 @@ export interface ChatMessage {
 export interface ChatListOptions {
     /** 取早于此消息 id 的更早消息（不含 itself；首屏不传=取最近） */
     before?: string
+    /**
+     * 取晚于此消息 id 的**更新**消息（不含 itself；增量轮询用）。
+     * 与 `before` 互斥：同时传时 `before` 优先（历史分页语义）。
+     */
+    after?: string
     /** 返回条数上限（默认 50；≤200） */
     limit?: number
 }
 
 /** 团队聊天室 DAO 契约（实现层 dasep-storage；createChatStore(db)） */
 export interface IChatMessageStore {
-    /** 发送：校验 team 存在、content 非空 ≤2000、employee sender 须存在且 active（human 须 user:<uuid> 前缀） */
-    send(input: { teamId: string; senderKind: 'employee' | 'human'; senderId: string; senderName: string; content: string }): Promise<ChatMessage>
+    /**
+     * 发送：校验 team 存在、content 非空 ≤2000、employee sender 须存在且 active（human 须 user:<uuid> 前缀）。
+     *
+     * @param options.allowInactiveSender 放行「已停用但这一轮是停用前就在跑」的员工发言
+     *   （2026-10-31 停用口径：停用=禁言，不打断已在跑的那一轮，回复不能丢）。
+     *   只有 `employee-reply` 的停用宽限窗口会传 true；其余路径一律不带，停用员工照旧发不出话。
+     */
+    send(
+        input: {
+            teamId: string
+            senderKind: 'employee' | 'human'
+            senderId: string
+            senderName: string
+            content: string
+            /**
+             * 本批任务 id（可选）：`task_assign` 的派发播报带上这次派出的任务，
+             * 群聊窗口据此渲染「本次任务拆分」卡片。其它消息不传（= NULL）。
+             */
+            taskIds?: string[]
+        },
+        options?: { allowInactiveSender?: boolean },
+    ): Promise<ChatMessage>
     /** 团队消息（created_at 升序 = 聊天时间线；before 游标分页） */
     listByTeam(teamId: string, options?: ChatListOptions): Promise<ChatMessage[]>
 }
@@ -541,12 +655,34 @@ export interface ITaskBoardStore {
     get(id: string): Promise<TeamTask | undefined>
     /** 团队任务列表（按 created_at 升序；= 任务板投影） */
     listByTeam(teamId: string): Promise<TeamTask[]>
+    /** P1-2：多团队批量拉取（IN 查询；空数组返回空）；用于任务板按团队扇出收敛为单次调用 */
+    listByTeams(teamIds: string[]): Promise<TeamTask[]>
+    /**
+     * 按 id 批量取（IN 查询；非法/空 id 静默丢弃，未知 id 不存在于结果里）。
+     *
+     * 用途：聊天窗口的「本次任务拆分」卡片 —— 卡片锚定的是**某一次 `task_assign` 调用派出的
+     * 那几条任务**（id 从工具返回正文里取），与「我是不是这些团队的 Lead」解耦：
+     * 团队负责人改过、或历史卡片所在团队已变，卡片依然能显示那批任务的最新状态。
+     */
+    listByIds(ids: string[]): Promise<TeamTask[]>
+    /**
+     * P1-4：该员工名下仍在执行的任务数（status='in_progress' 且未取消）。
+     * 停用前置校验用——有活在飞时不允许停用（否则任务会被静默吊死，SLA 一路告警）。
+     */
+    countInProgressByOwner(employeeId: string): Promise<number>
     /** 更新（CAS）：expectedRevision 不符 → 抛 TEAM_TASK_STALE_REVISION（陈旧副本被拒） */
     update(id: string, expectedRevision: number, patch: TeamTaskPatch): Promise<TeamTask>
     /** 认领（CAS）：pending → in_progress + ownerId（已被他人持有/completed → 抛状态机错误） */
     claim(id: string, expectedRevision: number, employeeId: string): Promise<TeamTask>
     /** 释放（CAS）：in_progress → pending + ownerId=null（owner 不自动释放，显式 release；检查点/失败归因保留作重试上下文） */
     release(id: string, expectedRevision: number): Promise<TeamTask>
+    /**
+     * F5（2026-10-31）SLA 回收：release 回 pending 的同时记一笔回收（reclaim_count+1、
+     * last_reclaimed_at=now、last_reclaim_owner_id=原负责人），供冷却与升级判定使用。
+     * 与 `release` 分开而不是合并成参数：人工 release（员工主动放弃）不该被算作一次回收，
+     * 否则正常协作也会把人锁进冷却。
+     */
+    recordReclaim(id: string, expectedRevision: number): Promise<TeamTask>
     /** 完成（CAS）：pending 或 in_progress → completed（owner 保留作完成记录） */
     complete(id: string, expectedRevision: number): Promise<TeamTask>
     /**

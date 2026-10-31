@@ -18,7 +18,7 @@ const CONTENT_MAX = 2000
 const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 200
 
-const CHAT_COLS = 'id, team_id, sender_kind, sender_id, sender_name, content, created_at'
+const CHAT_COLS = 'id, team_id, sender_kind, sender_id, sender_name, content, task_ids, created_at'
 
 /**
  * 单调递增毫秒时间戳（聊天室同毫秒连续写入也要保持先后；时钟回拨用 lastTs+1 兜底）。
@@ -43,7 +43,23 @@ function rowToMessage(r: Record<string, unknown>): ChatMessage {
         senderId: String(r.sender_id),
         senderName: String(r.sender_name),
         content: String(r.content),
+        taskIds: parseTaskIds(r.task_ids),
         createdAt: Number(r.created_at),
+    }
+}
+
+/**
+ * `task_ids` 列（JSON 数组字符串）→ 数组。
+ * 坏数据（非 JSON / 非数组 / 元素不是字符串）一律当「没有」：卡片不显示好过抛异常挡住整页聊天。
+ */
+function parseTaskIds(raw: unknown): string[] {
+    if (typeof raw !== 'string' || raw === '') return []
+    try {
+        const parsed: unknown = JSON.parse(raw)
+        if (!Array.isArray(parsed)) return []
+        return parsed.filter((x): x is string => typeof x === 'string' && UUID_RE.test(x))
+    } catch {
+        return []
     }
 }
 
@@ -60,7 +76,7 @@ export function createChatStore(db: IAppDb): IChatMessageStore {
     }
 
     return {
-        async send(input) {
+        async send(input, options) {
             assertValidTeamId(input.teamId)
             const content = typeof input.content === 'string' ? input.content.trim() : ''
             if (content === '') throw new Error('[dasep-storage] 聊天消息不能为空')
@@ -71,16 +87,21 @@ export function createChatStore(db: IAppDb): IChatMessageStore {
             const senderId = input.senderId.trim()
             if (senderKind === 'employee') {
                 if (!UUID_RE.test(senderId)) throw new Error(`[dasep-storage] 员工发件人必须为 UUID: ${senderId}`)
-                await assertSenderActive(senderId)
+                // 停用宽限（2026-10-31）：仅 employee-reply 的「停用前已在跑」那一轮带 allowInactiveSender，
+                // 其余路径照旧拦停用员工发言。
+                if (options?.allowInactiveSender !== true) await assertSenderActive(senderId)
             } else {
                 if (!USER_ID_RE.test(senderId)) throw new Error(`[dasep-storage] 真人发件人必须为 user:<uuid>: ${senderId}`)
             }
             const senderName = typeof input.senderName === 'string' && input.senderName.trim() !== '' ? input.senderName.trim() : senderId
             const id = randomUUID()
             const createdAt = nextTs()
+            // 本批任务 id：只有 `task_assign` 的派发播报会带（聊天窗口据此渲染「本次拆分」卡片）；
+            // 其它消息为 NULL —— 过滤非法 id，避免脏数据进库后每张卡都要兜底。
+            const taskIds = (input.taskIds ?? []).filter((x) => typeof x === 'string' && UUID_RE.test(x))
             await db.exec(
-                'INSERT INTO dasep_chat_message (id, team_id, sender_kind, sender_id, sender_name, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                [id, input.teamId, senderKind, senderId, senderName, content, createdAt],
+                'INSERT INTO dasep_chat_message (id, team_id, sender_kind, sender_id, sender_name, content, task_ids, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [id, input.teamId, senderKind, senderId, senderName, content, taskIds.length > 0 ? JSON.stringify(taskIds) : null, createdAt],
             )
             const rows = await db.query<Record<string, unknown>>(`SELECT ${CHAT_COLS} FROM dasep_chat_message WHERE id = ?`, [id])
             const msg = rows.length > 0 ? rowToMessage(rows[0]!) : undefined
@@ -102,6 +123,20 @@ export function createChatStore(db: IAppDb): IChatMessageStore {
                     [teamId, beforeId, limit],
                 )
                 return rows.reverse().map(rowToMessage)
+            }
+            if (options?.after !== undefined) {
+                // 增量轮询：取晚于此消息的新消息（asc 时间线，直接返回无需反转）。
+                // created_at 由 nextTs() 保证严格单调递增（同毫秒连续写入也分先后），
+                // 故以它做游标不会漏消息也不会重复。
+                const afterId = options.after.trim()
+                if (afterId === '') throw new Error('[dasep-storage] after 游标不能为空')
+                const rows = await db.query<Record<string, unknown>>(
+                    `SELECT ${CHAT_COLS} FROM dasep_chat_message
+                     WHERE team_id = ? AND created_at > (SELECT created_at FROM dasep_chat_message WHERE id = ?)
+                     ORDER BY created_at ASC, id ASC LIMIT ?`,
+                    [teamId, afterId, limit],
+                )
+                return rows.map(rowToMessage)
             }
             // 首屏：最近 N 条（先取最新再反转为 asc 时间线）
             const rows = await db.query<Record<string, unknown>>(

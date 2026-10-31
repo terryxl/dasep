@@ -233,10 +233,16 @@ const MessageRow = memo(function MessageRow({
           {msg.text ? <MarkdownText text={msg.text} linkFiles={false} /> : null}
         </div>
         {/* MCP-UI（mock 阶段）：本轮执行过命中 mock 注册表的工具 → 在正文后附加交互面板。
-            受「设置 · 通用 · 聊天页面表单展示模式」控制（默认折叠），与任务对话页同款；群聊为纯文本无工具源、不会命中。 */}
+            受「设置 · 通用 · 聊天页面表单展示模式」控制（默认折叠），与任务对话页同款；群聊为纯文本无工具源、不会命中。
+            任务列表卡片自带 defaultExpanded（内容即结果，不受折叠偏好影响）。 */}
         {msg.mockUi && (
           <div style={{ marginTop: 10 }}>
-            <McpUiRenderer toolName={msg.mockUi.toolName} html={msg.mockUi.html} toolInput={msg.mockUi.toolInput} />
+            <McpUiRenderer
+              toolName={msg.mockUi.toolName}
+              html={msg.mockUi.html}
+              toolInput={msg.mockUi.toolInput}
+              defaultExpanded={msg.mockUi.defaultExpanded}
+            />
           </div>
         )}
         {/* 附件（如有） */}

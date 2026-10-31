@@ -66,8 +66,8 @@ const IM_QR_START = 'dasep-im/im/qrStart'
 const QQ_BASE = '/qqbot/im-qqbot'
 
 type QqBindState =
-  | { phase: 'starting' }
-  | { phase: 'waiting'; url: string; qrSvg?: string; issuedAt: number }
+  | { phase: 'starting'; expired?: boolean }
+  | { phase: 'waiting'; url: string; qrSvg?: string; issuedAt: number; expired?: boolean }
   | { phase: 'saving' }
   | { phase: 'failed'; reason: string }
   | { phase: 'bound'; appId: string }
@@ -185,7 +185,9 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
             ? prev
             : { qrSvg: state.qrSvg, url: state.url },
         )
-        return
+        // 未过期 → 到此为止；已过期（插件 2026-10-30 起过期即停）→ 落到下方自动换码。
+        // 本面板只在挂载（用户开着绑定区）时轮询，天然满足「打开时才刷新」。
+        if (state.expired !== true) return
       }
       if (Date.now() - lastAutoRefresh.current > 8000) {
         lastAutoRefresh.current = Date.now()
@@ -278,13 +280,26 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
     setError(null)
     setNotice(null)
     try {
-      await rpc.imBind({
+      const input = {
         channel,
         externalKey: advKey.trim(),
         chatType: advChatType,
         targetKind: target.kind,
         targetId: target.id,
-      })
+      } as const
+      try {
+        await rpc.imBind(input)
+      } catch (err) {
+        // A5：后端默认拒绝「静默改指」（同 key 已绑别的目标 = 零成本劫持）。
+        // 这里把决定权交给人：确认接管才带 takeover 重试，取消就保持原绑定不动。
+        const msg = err instanceof Error ? err.message : String(err)
+        if (!msg.includes('显式确认接管')) throw err
+        if (!window.confirm(`${msg}\n\n确定接管这条绑定？接管后发给该会话的消息会转给新目标。`)) {
+          setNotice('已取消：原绑定保持不变。')
+          return
+        }
+        await rpc.imBind({ ...input, takeover: true })
+      }
       setAdvKey('')
       setNotice(
         `已绑定：${channel === 'wechat' ? '微信' : 'QQ'}（${advChatType === 'dm' ? '私聊' : '群聊'}）→ ${KIND_LABEL[target.kind]}「${target.name}」`,

@@ -19,16 +19,20 @@
  * 把带引用的历史消息拆成「摘录行 + 正文」，气泡/正文里不露标签原文。
  * （团队消息没有 seq/messageId 跳转通路，引用条只可移除、不可点回原消息。）
  *
- * ⚠️ 团队消息**纯文本**：不套「思考执行中…」瞬态（那是 DSH 会话的流式能力，团队消息落 SQLite）。
+ * ⚠️ 团队消息**纯文本**：不套「思考执行中…」流式瞬态（那是 DSH 会话的流式能力，团队消息落 SQLite）；
+ * 但**唤醒占位**照出（2026-10-31）：群里 @/喊了某员工（或无 @ 投 Lead）→ 消息落库投喂后，
+ * 该员工在时间线上「最后一条真人消息之后还没有发言」期间，聊天底部立即显示其头像+名字+
+ * 「准备中…」占位行（数据源 = teamChatRunning 的 TTL 运行登记），回复/完成播报一进群即消失。
  *
  * 附件：与单聊同一条暂存通路（useChatAttachments 按团队分桶 + ComposerAttachments 横条）。
  * ⚠️ 团队消息落 SQLite 纯文本（无 DSH 会话上传通路），发送时附件转「📎 名称 (大小)」
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ComposerAttachments, ICONS, McpUiRenderer, useChatAttachments, useFollowupDrafts, dispatchFollowupDraft } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, type QuoteRef, type FollowupDraft } from '@dasep-ai/common'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender } from './useTeamChat'
+import { useTeamTaskCards } from './useTeamTaskCards'
 import { ChatComposer, type ComposerQuoteItem, type ComposerFollowupItem } from '../ChatComposer'
 import { avatarById, employeeAvatar } from '../market/employeeAvatars'
 import styles from './team-chat.module.scss'
@@ -57,6 +61,11 @@ export interface TeamChatProps {
      * 输入框里敲 `@` 时弹层列出这些名字，选中即把 `@名字 ` 写进正文。
      */
     members?: ReadonlyArray<{ id: string; name: string; role?: string | null; nickname?: string | null; avatar?: string | null }>
+    /**
+     * 外部注入引用（2026-10-31）：聊天窗口头部「任务列表 → 引用回复」把任务压成引用条。
+     * token 变一次注入一次；key 去重（同任务重复点不叠加）。
+     */
+    injectedQuote?: { key: string; label: string; text: string; token: number } | null
 }
 
 function timeLabel(at: number): string {
@@ -79,13 +88,60 @@ function SenderAvatar({ avatarId, name }: { avatarId: string | null; name: strin
     )
 }
 
+/**
+ * 推理过程消息（issue 1）：员工回复里聚合到的 reasoning 以 `<reasoning>…</reasoning>` 包裹
+ * 写入群聊，单独一条、默认折叠——点开才看得到思考链路，避免刷屏。与回复正文分开渲染，
+ * 不占头像/名字头行（它是回复的「过程注解」，不是独立发言）。
+ */
+function ReasoningMessage({ text, createdAt }: { text: string; createdAt: number }) {
+    const [open, setOpen] = useState(false)
+    return (
+        <div className={styles.reasoningRow}>
+            <button type="button" className={styles.reasoningToggle} onClick={() => setOpen((v) => !v)}>
+                <span className={styles.reasoningIcon}>💭</span>
+                <span className={styles.reasoningLabel}>推理过程</span>
+                <span className={styles.reasoningTime}>{timeLabel(createdAt)}</span>
+                <span className={styles.reasoningChevron}>{open ? '▾' : '▸'}</span>
+            </button>
+            {open && <div className={styles.reasoningBody}>{text}</div>}
+        </div>
+    )
+}
+
 export function TeamChat(props: TeamChatProps) {
-    const { teamId, sender, transport, title, members } = props
+    const { teamId, sender, transport, title, members, injectedQuote } = props
     const chat = useTeamChat(teamId, sender, transport)
+    /**
+     * 「本次任务拆分」卡片（2026-10-31）：只给带 `taskIds` 的派发播报消息挂，一张卡 = 一次拆分。
+     * 负责人名优先取团队成员（派单会自动把被指派人拉进团队，基本都能命中），取不到显示「未知员工」。
+     */
+    const teamMemberNames = useMemo(() => {
+        const m = new Map<string, string>()
+        for (const e of members ?? []) m.set(e.id, e.name)
+        return m
+    }, [members])
+    const taskCards = useTeamTaskCards(transport, chat.messages, title ?? '', teamMemberNames)
     // 待发送附件（按团队分桶；与单聊同一暂存 store，切团队不串窗）
     const attachments = useChatAttachments(`team:${teamId}`)
     /** 待发送引用（附着输入盒上沿；发送时 encodeQuotes 拼进正文）。 */
     const [quotes, setQuotes] = useState<QuoteRef[]>([])
+    /** 外部注入引用（任务列表「引用回复」）：token 变一次收一条进引用条。 */
+    const quoteToken = injectedQuote?.token ?? 0
+    useEffect(() => {
+        if (injectedQuote === undefined || injectedQuote === null || quoteToken === 0) return
+        setQuotes((cur) => {
+            if (cur.some((x) => x.messageId === injectedQuote.key)) return cur
+            return [...cur, {
+                messageId: injectedQuote.key,
+                seq: null,
+                role: 'user',
+                text: injectedQuote.text,
+                sourceLabel: injectedQuote.label,
+            } as QuoteRef].slice(-6)
+        })
+        // 只在 token 变化时注入；injectedQuote 对象本身每次渲染可能是新引用。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [quoteToken])
     /**
      * 执行中追加草稿（2026-10-30，照抄主程序 Chat 页 followup 范式）：
      * 目标（Lead / 被 @ 的成员）正在执行时，真人输入不直发，先入队成草稿条
@@ -246,6 +302,9 @@ export function TeamChat(props: TeamChatProps) {
                 chat.setDraft('')
                 setQuotes([])
                 attachments.clear()
+                // 投喂登记即时可见：send 返回时后端已完成落板/投喂（runningTurns 已登记），
+                // 立刻刷新 running 让唤醒占位行马上出现（不等 3s 心跳）。
+                chat.refreshRunning()
             }
         })
     }
@@ -304,6 +363,38 @@ export function TeamChat(props: TeamChatProps) {
         [followups, chat.running, members, teamId, transport],
     )
 
+    /**
+     * 唤醒占位（2026-10-31）：群里 @/喊了某员工（或无 @ 投 Lead）→ 投喂后该员工进入
+     * running 登记（TTL 10min）。在它「最后一条真人消息之后还没有发言」期间，
+     * 聊天底部显示头像+名字+「准备中…」占位行；回复/完成播报一进群即消失。
+     * 判定只看时间线（真人消息为基准），不猜会话状态：多员工同时被唤醒各占一行，
+     * 员工的历史消息（真人消息之前的）不抵扣。
+     */
+    const pendingRuns = useMemo(() => {
+        if (chat.running.length === 0) return []
+        let lastHumanAt = -1
+        for (let i = chat.messages.length - 1; i >= 0; i--) {
+            if (chat.messages[i]!.senderKind === 'human') {
+                lastHumanAt = chat.messages[i]!.createdAt
+                break
+            }
+        }
+        if (lastHumanAt < 0) return []
+        const replied = new Set(
+            chat.messages
+                .filter((m) => m.senderKind === 'employee' && m.createdAt >= lastHumanAt)
+                .map((m) => m.senderId),
+        )
+        return chat.running.filter((r) => !replied.has(r.employeeId))
+    }, [chat.running, chat.messages])
+
+    /** 占位行出现/消失时贴底一次（与消息数变化同口径；不打断用户向上翻历史时的既有行为）。 */
+    useEffect(() => {
+        const el = chat.bottomRef.current
+        if (el) el.scrollIntoView({ block: 'end' })
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [pendingRuns.length])
+
     return (
         <div className={styles.chatWrap}>
             {title !== undefined && <div className={shared.msgTitle}>{title}</div>}
@@ -323,6 +414,12 @@ export function TeamChat(props: TeamChatProps) {
                     </button>
                 )}
                 {chat.messages.map((m) => {
+                    const card = taskCards.get(m.id) ?? m.mockUi ?? null
+                    // 推理过程消息：`<reasoning>…</reasoning>` 包裹，单独渲染为可折叠块（issue 1）。
+                    const reasoning = /^<reasoning>([\s\S]*?)<\/reasoning>$/.exec(m.content)
+                    if (reasoning !== null) {
+                        return <ReasoningMessage key={m.id} text={reasoning[1] ?? ''} createdAt={m.createdAt} />
+                    }
                     if (isMine(m)) {
                         /* 自己：右侧气泡 + 时间（与单聊的用户消息同款） */
                         const parsed = splitQuotes(m.content)
@@ -438,11 +535,41 @@ export function TeamChat(props: TeamChatProps) {
                                     {parsed.body}
                                     {/* MCP-UI 预埋：团队消息目前是 SQLite 纯文本、无工具数据源，mockUi 恒为 null 不渲染；
                                         后端补齐工具调用数据后即可直接亮起，与单聊同一套组件（受「聊天页面表单展示模式」控制）。 */}
-                                    {m.mockUi && (
+                                    {/* 任务拆分卡片（本次派发的那批任务 + 实时状态）优先；
+                                        其余 MCP-UI 为预埋位（团队消息无工具源，通常为 null）。 */}
+                                    {card && (
                                         <div style={{ marginTop: 10 }}>
-                                            <McpUiRenderer toolName={m.mockUi.toolName} html={m.mockUi.html} toolInput={m.mockUi.toolInput} />
+                                            <McpUiRenderer
+                                                toolName={card.toolName}
+                                                html={card.html}
+                                                toolInput={card.toolInput}
+                                                defaultExpanded={card.defaultExpanded}
+                                            />
                                         </div>
                                     )}
+                                </div>
+                            </div>
+                        </div>
+                    )
+                })}
+                {/* 唤醒占位行（2026-10-31）：与单聊 pendingRow 同款范式（chat-messages.module.scss 同一套类）。
+                    头像 + 名字（含昵称）+ 呼吸点 + 「准备中…」；员工回复/完成播报进群后占位自动消失。 */}
+                {pendingRuns.map((r) => {
+                    const mem = (members ?? []).find((m) => m.id === r.employeeId)
+                    const name = mem?.name ?? '成员'
+                    const nick = mem?.nickname ?? null
+                    const avId = mem?.avatar ?? null
+                    return (
+                        <div key={`pending-${r.employeeId}`} className={msg.pendingRow}>
+                            <span className={msg.aiAvatar}><SenderAvatar avatarId={avId} name={name} /></span>
+                            <div className={msg.aiMain}>
+                                <div className={msg.aiHead}>
+                                    <span className={msg.aiName}>{name}</span>
+                                    {nick != null && nick !== '' && <span className={msg.aiNick}>（{nick}）</span>}
+                                </div>
+                                <div className={msg.thinking}>
+                                    <span className={msg.thinkingDot} />
+                                    {r.isLead ? '分析分派中…' : '准备中…'}
                                 </div>
                             </div>
                         </div>

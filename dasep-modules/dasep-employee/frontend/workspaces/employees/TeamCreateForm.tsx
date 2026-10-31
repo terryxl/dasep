@@ -18,7 +18,7 @@
  * 两处都调同一个 submit()，字段校验与配额解析不会因载体不同而漂移。
  */
 import { useEffect, useRef, useState } from 'react'
-import { MultiSelectDropdown } from '@dasep-ai/component'
+import { MultiSelectDropdown, toast } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import { AVATAR_CHOICES } from './market/employeeAvatars'
@@ -107,7 +107,10 @@ export function useTeamCreate(
           if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new Error('配额必须为 JSON 对象')
           quota = v as Record<string, number>
         } catch (err) {
-          setError(err instanceof Error ? `配额 JSON 无效：${err.message}` : '配额 JSON 无效')
+          const msg = err instanceof Error ? `配额 JSON 无效：${err.message}` : '配额 JSON 无效'
+          setError(msg)
+          // 顶部 5 秒失败 toast（与员工编辑页同款；inline 报错保留给表单就近定位）。
+          toast(msg, { kind: 'error' })
           return
         }
       }
@@ -130,9 +133,14 @@ export function useTeamCreate(
           await rpc.teamRemoveMember(detail.id, 'employee', oldId).catch(() => {})
         }
       }
+      // 顶部 5 秒成功 toast（参考员工编辑页「已保存」口径）；成功后的「留在当前页 / 关闭」
+      // 由载体（独立页 / 弹窗）在 onCreated 里决定。
+      toast(editTeam !== null ? '已保存' : `已创建「${name}」`, { kind: 'success' })
       onCreated()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const msg = err instanceof Error ? err.message : String(err)
+      setError(msg)
+      toast(`保存失败：${msg}`, { kind: 'error' })
     } finally {
       setBusy(false)
     }

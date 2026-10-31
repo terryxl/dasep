@@ -6,5 +6,7 @@
  */
 export { getMockUiForTool, MOCK_UI_RESOURCES } from "./mockUiResources";
 export type { MockUiDefinition } from "./mockUiResources";
+export { buildTaskPlanHtml, TASK_PLAN_TOOL_NAME } from "./taskPlanCard";
+export type { TaskPlanCardData, TaskPlanCardTask, TaskPlanCardStatus } from "./taskPlanCard";
 export { default as McpUiRenderer } from "./McpUiRenderer";
 export type { McpUiRendererProps } from "./McpUiRenderer";

@@ -11,6 +11,8 @@
  * 聊天侧（ToolCard）只依赖 `getMockUiForTool` 这一个薄接口，无需改动。
  */
 
+import { buildTaskPlanHtml, TASK_PLAN_TOOL_NAME } from "./taskPlanCard";
+
 /** 一条 mock MCP UI 定义。 */
 export interface MockUiDefinition {
   /** 关联的工具名（等价于 `_meta.ui.resourceUri` 指向的工具）。 */
@@ -19,6 +21,13 @@ export interface MockUiDefinition {
   html: string;
   /** 渲染时预置给 UI 的 toolInput（演示用；可选）。 */
   toolInput?: Record<string, unknown>;
+  /**
+   * 默认展开，忽略「聊天页面表单展示模式」的折叠默认（用户仍可悬停手动折叠）。
+   *
+   * 给「内容本身就是结果」的卡片用：任务列表卡片要好打开就能看见任务与状态，
+   * 被全局折叠偏好折成一条占位条就失去意义了（2026-10-31）。
+   */
+  defaultExpanded?: boolean;
 }
 
 /**
@@ -89,6 +98,21 @@ export const MOCK_UI_RESOURCES: MockUiDefinition[] = [
     toolName: "mcp_demo_form",
     html: FORM_HTML,
     toolInput: { action: "configure-deploy" },
+  },
+  {
+    /**
+     * 任务列表卡片（2026-10-31）：数字员工 Lead 用 `task_assign` 拆完任务后，
+     * 结果卡片渲染成表格（任务 / 负责人 / 状态），不再是纯文本播报。
+     *
+     * 这里的 `html` 只是**空态兜底**：消费方（数字员工 ChatPanel）命中后会用自己的
+     * 实时任务数据重新 `buildTaskPlanHtml(...)` 覆盖 `html`。模板要求数据内联，
+     * 原因见 taskPlanCard.ts 顶部注释（静态 HTML 拿不到 toolInput 增量通知）。
+     */
+    toolName: TASK_PLAN_TOOL_NAME,
+    html: buildTaskPlanHtml({ tasks: [] }),
+    toolInput: { tasks: [] },
+    // 任务列表是「结果本身」，全局折叠偏好不该把它折成一条占位条。
+    defaultExpanded: true,
   },
 ];
 

@@ -1,69 +1,152 @@
 /*
- * 数字员工设置页 · 框架样式（左子菜单 + 右配置区）。
- * 版式对齐壳「系统管理」页（param-settings 的 subNav/pane 结构）；
- * 行控件（row/lb/ds/sw/seg/saveBtn…）全部复用公共 settingsStyles，这里只补框架缺口。
- * 颜色一律走主题变量（--line/--card-2/--text…），明暗主题自动跟随。
+ * 数字员工设置页 · 版式（顶栏 + 左竖列子菜单 + 右内容区）。
+ *
+ * 口径照抄壳「系统管理 · 参数配置」（dasep-desktop/src/styles/param-settings.module.scss）：
+ * 子菜单 170px / gap 4 / var(--line-soft) 右边线 / var(--win-body-bg) 同底色；
+ * 选中态 var(--brand-16) + inset 1px var(--brand-45)（与 .sub-on 完全一致）；
+ * 内容区 padding 16px 22px 24px。
+ *
+ * 本页**没有保存/撤销按钮**（2026-10-31 用户口径）：任一项值一变即自动落盘，
+ * 标题右侧只保留一个「自动保存状态」标记（保存中 / 已保存 / 失败）。
+ * 行控件（row / lb / ds / gt / sw / seg / segItem / on）复用公共 settingsStyles，
+ * 这里只补「壳没有、本页要用」的几处：数字输入框、状态标记、错误条、二级标题注释、未接线标记。
+ *
+ * 颜色一律走主题变量，明暗主题自动跟随。
  */
 
-.frame {
-  display: flex;
-  height: 100%;
+.root {
+  flex: 1;
   min-height: 0;
+  display: flex;
 }
 
-/* 左侧二级子菜单（对齐 param-settings 的 .subNav/.subItem） */
-.side {
+/* 页内竖列子菜单（与 param-settings .sub-nav 同源） */
+.subNav {
+  width: 170px;
   flex-shrink: 0;
-  width: 132px;
-  padding: 10px 8px;
-  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 12px;
+  border-right: 1px solid var(--line-soft);
+  background: var(--win-body-bg);
   overflow-y: auto;
 }
 
-.sideItem {
-  display: block;
-  width: 100%;
-  padding: 7px 10px;
+.subItem {
+  padding: 8px 12px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: none;
-  color: var(--text-3);
+  color: var(--text-2);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
   transition: 0.15s;
 }
 
-.sideItem:hover {
+.subItem:hover {
+  background: var(--white-04);
   color: var(--text);
 }
 
-.sideOn,
-.sideOn:hover {
-  background: var(--card-2);
+.subOn,
+.subOn:hover {
+  background: var(--brand-16);
   color: var(--text-strong);
   font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--brand-45);
 }
 
-/* 右侧配置区 */
+/* 内容区（与 param-settings .pane 同源） */
 .pane {
   flex: 1;
   min-width: 0;
-  padding: 0 20px 16px;
   overflow-y: auto;
+  padding: 16px 22px 24px;
 }
 
-/* 数字输入框（settingsStyles 无现成 number input；对齐 .select 的观感） */
+.paneHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+
+.paneTitle {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.paneSub {
+  font-size: 11.5px;
+  color: var(--text-3);
+  margin-top: 2px;
+  line-height: 1.6;
+}
+
+/* 标题右侧：自动保存状态（替代原来的「撤销改动 / 保存」按钮） */
+.autoSave {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+
+.autoSave::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.7;
+}
+
+.autoSaving {
+  color: var(--text-2);
+}
+
+.autoSaved {
+  color: var(--green);
+  border-color: var(--line-soft);
+  background: var(--white-04);
+}
+
+.autoError {
+  color: var(--red);
+  border-color: var(--red-soft);
+  background: var(--red-soft);
+}
+
+/* 二级标题下的一句总述（说明这组设置管什么、什么时候该动） */
+.gtHint {
+  margin: -2px 0 6px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+/* 数字输入框（壳无现成 number input；观感对齐 param-settings 的 .order-input） */
 .num {
-  width: 76px;
-  padding: 4px 8px;
+  width: 92px;
+  height: 34px;
+  padding: 0 9px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--card-2);
   color: var(--text);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   text-align: right;
   outline: none;
@@ -74,12 +157,63 @@
   border-color: var(--brand);
 }
 
-/* 底部保存条 */
-.foot {
+/* 输入越界被夹取（提交后闪一下红边，不弹窗、不打断） */
+.numBad,
+.numBad:focus {
+  border-color: var(--red);
+  box-shadow: inset 0 0 0 1px var(--red);
+}
+
+/* 读配置失败 / 保存失败（与 param-settings .error-bar 同源） */
+.errorBar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--red-soft);
+  border-radius: var(--radius-sm);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.errorBar svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+/* 错误条里的重试（读配置失败时重新拉一次） */
+.retryBtn {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.retryBtn:hover {
+  background: var(--white-06);
+}
+
+/* 行尾「未接线」标记：配置位已落库但当前版本没有消费者，明示避免误以为调了没效果 */
+.todoTag {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text-3);
+  font-size: 10px;
+  font-weight: 600;
+  vertical-align: 1px;
+  white-space: nowrap;
 }

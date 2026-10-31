@@ -145,6 +145,8 @@ import {
   // MCP UI 渲染 + 会话投影（数字员工单聊/群聊集成复用，2026-10-30 补）
   McpUiRenderer,
   getMockUiForTool,
+  buildTaskPlanHtml,
+  TASK_PLAN_TOOL_NAME,
   groupTurn,
   useChatProjection,
   // 设置页控件样式 + RPC 客户端（数字员工模块设置页 2026-10-30：settingsStyles 行控件、
@@ -152,6 +154,11 @@ import {
   // 但模块经 import map 取的必须是 vendor-shim 的导出名，缺一个就整体加载失败）
   settingsStyles,
   createRpcClient,
+  // 数字员工设置页 / 团队编辑页（2026-10-31）：顶部 toast 与按钮图标。
+  // ⚠️ 模块前端新增 component 值导入必须在这里补一行，否则 Rollup 摇掉该导出，
+  // 生产报 `does not provide an export named 'toast'`，整个模块加载失败。
+  toast,
+  ICONS,
 } from "./vendor-shim";
 
 /**
@@ -233,9 +240,14 @@ import {
   // MCP UI 渲染 + 会话投影（数字员工单聊/群聊集成复用，2026-10-30 补）
   McpUiRenderer,
   getMockUiForTool,
+  buildTaskPlanHtml,
+  TASK_PLAN_TOOL_NAME,
   groupTurn,
   useChatProjection,
   // 设置页控件样式 + RPC 客户端（数字员工模块设置页，2026-10-30）
   settingsStyles,
   createRpcClient,
+  // 顶部 toast + 图标（数字员工设置页 / 团队编辑页，2026-10-31）
+  toast,
+  ICONS,
 };

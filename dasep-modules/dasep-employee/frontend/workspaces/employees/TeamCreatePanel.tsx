@@ -24,7 +24,7 @@ export default function TeamCreatePanel({ employees, rpc, editTeam, onCreated }:
     <aside className={[styles.chatPanel, styles.pagePanel].join(' ')}>
       <div className={styles.chatHead}>
         <span
-          className={styles.chatAvatar}
+          className={[styles.chatAvatar, styles.chatAvatarRound].join(' ')}
           style={{ background: (avatarById(state.teamAvatar) ?? AVATAR_CHOICES[0]!).bg, color: 'var(--on-accent)' }}
           aria-hidden="true"
         >

@@ -44,6 +44,12 @@ export interface EmployeeRunningTurnRegistry {
     markRunning(input: { teamId: string | null | undefined; employeeId: string; sessionId: string }): void
     /** 摘除一条（sessionId 匹配才摘；供叫停/完成路径显式清理）。 */
     clear(employeeId: string, sessionId: string): void
+    /**
+     * P1-4：摘除该员工的**全部**登记（不管会话）。
+     * 停用员工时用——人已被禁言，不该再对外显示「执行中」，也不该让「执行中追加」投进他的会话。
+     * 不打断正在跑的那一轮（graceful：让它自然收尾），只是摘掉登记。
+     */
+    clearByEmployee(employeeId: string): void
     /** 某团队当前运行中的员工（TTL 内）。 */
     listByTeam(teamId: string): EmployeeRunningTurn[]
     /**
@@ -78,6 +84,10 @@ export function createEmployeeRunningTurnRegistry(): EmployeeRunningTurnRegistry
         clear(employeeId, sessionId) {
             const cur = byEmployee.get(employeeId)
             if (cur !== undefined && cur.sessionId === sessionId) byEmployee.delete(employeeId)
+        },
+
+        clearByEmployee(employeeId) {
+            byEmployee.delete(employeeId)
         },
 
         listByTeam(teamId) {
