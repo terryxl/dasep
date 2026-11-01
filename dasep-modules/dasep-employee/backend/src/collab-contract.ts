@@ -22,6 +22,11 @@
 export const EMPLOYEE_COLLAB_TOOL_IDS = [
     'task_report',
     'task_complete',
+    /**
+     * 求助挂起（2026-11-01）：员工卡住时**唯一**该用的工具。
+     * 它把任务置 `ask_state='waiting'`（SLA 暂停）并把问题投给 Lead/真人，答复后自动恢复。
+     */
+    'task_ask',
     'task_list_mine',
     'teammate_message',
     'team_chat_say',
@@ -59,6 +64,8 @@ export const EMPLOYEE_COLLAB_TOOL_SET: ReadonlySet<string> = new Set<string>(EMP
 export const EMPLOYEE_LEAD_TOOL_IDS = [
     'team_form',
     'task_assign',
+    'task_update',
+    'task_answer',
     'team_task_status',
     'task_cancel',
     'team_pending_approvals',
@@ -112,6 +119,48 @@ export function checkTaskReportArgs(args: Record<string, unknown>): CollabCheck<
     const stage = typeof args.stage === 'string' && args.stage.trim() !== '' ? args.stage.trim() : undefined
     const error = typeof args.error === 'string' && args.error.trim() !== '' ? args.error.trim() : undefined
     return { ok: true, value: { taskId: taskId.value, note: note.value, stage, error } }
+}
+
+/** task_ask 入参：taskId + 问题必填（问题越具体越快有答案）。 */
+export function checkTaskAskArgs(args: Record<string, unknown>): CollabCheck<{ taskId: string; question: string }> {
+    const taskId = requireNonEmpty(args.taskId, 'taskId', '传入你名下卡住的任务 id（task_list_mine 可查）。')
+    if (!taskId.ok) return taskId
+    const question = requireNonEmpty(args.question, 'question', '写清楚卡在哪、需要对方决定什么（越具体越快有答案）。')
+    if (!question.ok) return question
+    if (question.value.length > 2000) {
+        return { ok: false, error: '问题过长（>2000 字），请精简后重发。' }
+    }
+    return { ok: true, value: { taskId: taskId.value, question: question.value } }
+}
+
+/**
+ * task_answer 入参：taskId + 答复正文必填；`revisedDescription` 可选（2026-11-01，「答复即改任务」）。
+ *
+ * `revisedDescription` 的存在理由：员工卡住的常见原因是**要求本身有问题**（口径不明、范围画错）。
+ * 此前 Lead 只能「答一句 + 再调一次 task_update」，实际用起来极易只答不改 —— 员工拿着旧要求
+ * 继续跑，交付时才发现方向就错了。合成一个参数后，改要求变成答复动作的一部分，不再是第二件事。
+ *
+ * 语义与 `task_update.description` 一致：**整段替换**（不是追加）。空串/纯空白视为没给
+ * （不把「清空说明」这种破坏性动作藏在一次答复里）。
+ */
+export function checkTaskAnswerArgs(
+    args: Record<string, unknown>,
+): CollabCheck<{ taskId: string; answer: string; revisedDescription?: string }> {
+    const taskId = requireNonEmpty(args.taskId, 'taskId', '传入被求助任务的 id（team_task_status 可查）。')
+    if (!taskId.ok) return taskId
+    const answer = requireNonEmpty(args.answer, 'answer', '写清楚你的决定或补充信息，员工据此继续干活。')
+    if (!answer.ok) return answer
+    if (answer.value.length > 2000) {
+        return { ok: false, error: '答复过长（>2000 字），请精简后重发。' }
+    }
+    const revisedDescription =
+        typeof args.revisedDescription === 'string' && args.revisedDescription.trim() !== ''
+            ? args.revisedDescription.trim()
+            : undefined
+    if (revisedDescription !== undefined && revisedDescription.length > 8000) {
+        return { ok: false, error: '新的任务说明过长（>8000 字），请精简后重发（保留可验收的关键要求即可）。' }
+    }
+    return { ok: true, value: { taskId: taskId.value, answer: answer.value, revisedDescription } }
 }
 
 /** task_complete 入参：taskId + 完成小结必填。 */
@@ -286,6 +335,29 @@ export function checkTaskCancelArgs(args: Record<string, unknown>): CollabCheck<
     return { ok: true, value: { taskId: taskId.value, reason } }
 }
 
+/**
+ * task_update 入参（2026-11-01）：taskId 必填，其余三项**至少给一个**。
+ *
+ * 为什么单开一个工具而不是扩 `task_assign`：改一条已存在的任务和新建一批任务是两种意图，
+ * 混在一个工具里模型会退化成「改也重派一遍」（taskId 变了、群聊任务卡与依赖链都断）。
+ *
+ * 只允许改「没开工」的任务：开工后改标题/换人，员工正在写的东西就对不上了；
+ * 那时该用 `teammate_message` 追加指示。
+ */
+export function checkTaskUpdateArgs(
+    args: Record<string, unknown>,
+): CollabCheck<{ taskId: string; title?: string; description?: string; assignee?: string }> {
+    const taskId = requireNonEmpty(args.taskId, 'taskId', '用 team_task_status 查任务 id。')
+    if (!taskId.ok) return taskId
+    const title = typeof args.title === 'string' && args.title.trim() !== '' ? args.title.trim() : undefined
+    const description = typeof args.description === 'string' && args.description.trim() !== '' ? args.description.trim() : undefined
+    const assignee = typeof args.assignee === 'string' && args.assignee.trim() !== '' ? args.assignee.trim() : undefined
+    if (title === undefined && description === undefined && assignee === undefined) {
+        return { ok: false, error: 'task_update 至少要改一项：title（标题）/ description（说明）/ assignee（换负责人）。' }
+    }
+    return { ok: true, value: { taskId: taskId.value, title, description, assignee } }
+}
+
 /** team_pending_approvals 入参：teamName 可选（Lead 属多团队时必填）。只读。 */
 export function checkTeamPendingApprovalsArgs(args: Record<string, unknown>): CollabCheck<{ teamName?: string }> {
     const teamName = typeof args.teamName === 'string' && args.teamName.trim() !== '' ? args.teamName.trim() : undefined
@@ -360,7 +432,9 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
           '⑤你自己也可以接活（task_report / task_complete），但优先把执行分给专长员工；' +
           '⑥成员卡在「需要授权」时（有人问「他怎么不动了」、或你在 team_task_status 看到进度停滞）：先用 team_pending_approvals 看挂起请求，' +
           '低危的文件写入可用 approval_decide 放行/拒绝并写 reason；标了「必须真人确认」的（提权/命令/网络类）不要碰，在团队聊天室 @ 真人说明卡在哪。' +
-          '⑦派活时区分串行与并行：串行任务（有严格先后、前一个没做完后一个不能动）→ 派给同一个人让他依次做，或给不同人时在每项加 after（前置任务 id）形成依赖，系统会等前置完成才解锁下一个；并行任务（彼此独立、可同时开工）→ 一次 task_assign 派给多个不同员工、不要加 after。'
+          '⑦派活时区分串行与并行：串行任务（有严格先后、前一个没做完后一个不能动）→ 派给同一个人让他依次做，或给不同人时在每项加 after（前置任务 id）形成依赖，系统会等前置完成才解锁下一个；并行任务（彼此独立、可同时开工）→ 一次 task_assign 派给多个不同员工、不要加 after。' +
+          '⑧要调整已经派出去、但**还没开工**的任务（改标题/说明/换人）：用 task_update 改那一条，不要 task_cancel 再重派 —— 重派会让任务 id 变、群聊任务卡和依赖链都断。已开工的任务改不了，只能 teammate_message 追加要求。' +
+          '⑨有人用 task_ask 向你求助时，任务会挂起等他（SLA 暂停），必须用 task_answer 回答：他会照你这句话做，所以要写成可直接执行的指示，别写「你再想想」。团队任务板里 askWaiting=true 的就是在等你答的人。'
         : ''
     /**
      * 授权处理回灌（2026-10-29 §13.8 第 2 条）：Lead 批/拒过的授权只进了聊天室播报，

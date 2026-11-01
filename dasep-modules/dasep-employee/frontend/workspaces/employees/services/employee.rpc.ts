@@ -19,6 +19,35 @@ export interface ImResolveResult {
   matchedBy: 'binding' | 'name'
 }
 
+/**
+ * QQ 通道状态（backend `QqChannelStatus`）。
+ *
+ * `detail` 是人话级别的说明：`disabled`（开关关着）/ `missing-credentials`（没填 AppID/Secret）/
+ * `connecting` / `ready` / 断开原因（`close 1006` 之类）。前端只做展示，不做状态机判断。
+ */
+export interface ImChannelStatusWire {
+  enabled: boolean
+  configured: boolean
+  connected: boolean
+  appId: string
+  detail: string
+  /** 凭据来源：`config` 手填 / `plugin` 官方插件扫码落盘 / `none`。旧后端可能不带。 */
+  source?: 'config' | 'plugin' | 'none'
+}
+
+/**
+ * QQ 扫码接入相位（对齐 backend `im/qq-scan-bind.ts` 的 `QqScanPhase`）。
+ *
+ * `waiting` 携带 `qrSvg`（data URL）与原始 `url`（码显示异常时给「浏览器打开」兜底）。
+ * `bound` 表示凭据已写进 `employeeModule.im` 且通道正在连。
+ */
+export type ImScanPhaseWire =
+  | { phase: 'idle' }
+  | { phase: 'waiting'; url: string; qrSvg: string; issuedAt: number }
+  | { phase: 'saving' }
+  | { phase: 'failed'; reason: string }
+  | { phase: 'bound'; appId: string }
+
 /* ── G1（2026-11-01）常驻职责（Routine）wire 形状 ───────────────────────── */
 
 /**
@@ -118,6 +147,8 @@ export const EMPLOYEE_METHODS = {
   taskChatClose: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskChatClose`,
   // P1 会话选择器：某员工全部会话（含已归档），按最近活跃倒序
   sessionList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionList`,
+  /** 侧栏活动标志数据源：active 单聊 / 群聊 → DSH sessionId（无参）。 */
+  chatSessions: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatSessions`,
   chatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatSend`,
   // S9 roster 投影 + 群聊 CRUD + 员工启停
   roster: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/roster`,
@@ -158,6 +189,22 @@ export const EMPLOYEE_METHODS = {
   // 交付验收（2026-11-01）：待验收列表 + 通过/打回
   taskPendingReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingReview`,
   taskReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskReview`,
+  // 派发确认（2026-11-01）：待派发列表 + 批准/驳回（注意别与上面的 taskDispatch 混淆：
+  // 那个是「把已有任务投喂给某个员工」，这里是「人对着 Lead 的草案点头」）。
+  taskPendingDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingDispatch`,
+  taskDispatchReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatchReview`,
+  /** 求助等待：待答复列表 + 真人答复（恢复任务并直投员工会话）。 */
+  taskPendingAsk: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingAsk`,
+  taskAnswerAsk: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskAnswerAsk`,
+  /**
+   * 四类待办汇总 + 提醒开关（待办提醒巡检唯一数据源）。
+   *
+   * 巡检跑在模块 activate 里（与人在哪个页面无关），60 秒一轮；合成一条 RPC 才不会
+   * 每分钟打四个接口，也避免「派发已减、验收还没加」的中间态造出假提醒。
+   */
+  taskPendingSummary: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingSummary`,
+  /** 改派：pending 换人 / in_progress 交接（投喂双方 + 打断前负责人）。 */
+  taskReassign: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskReassign`,
   // S15 TaskRouter：目标解析 → 子任务 DAG 创建 + 派发
   taskPlan: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPlan`,
   taskDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatch`,
@@ -171,6 +218,8 @@ export const EMPLOYEE_METHODS = {
   // S18 群聊聊天室（协作消息落 SQLite）
   teamChatList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatList`,
   teamChatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatSend`,
+  // 群聊多选删除（2026-11-01）：批量删除聊天室消息（硬删行，返回实际删除条数）
+  teamChatDelete: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatDelete`,
   // 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（session/prompt queue）
   teamChatRunning: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRunning`,
   teamChatFollowup: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatFollowup`,
@@ -200,6 +249,16 @@ export const EMPLOYEE_METHODS = {
   imUnbind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imUnbind`,
   /** 默认档（不绑定）时的目标解析：绑定优先 → 名字/昵称匹配员工 → null。 */
   imResolveText: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imResolveText`,
+  /** QQ 通道连接状态（是否已配置凭据 / 是否已连上）。 */
+  imChannelStatus: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imChannelStatus`,
+  /** 保存凭据后立即对齐连接（不等 60s 巡检）。 */
+  imChannelSync: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imChannelSync`,
+  /** 启动 / 刷新扫码（二维码由本模块自己出，与官方插件无关）。 */
+  imScanStart: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imScanStart`,
+  /** 只读扫码相位（前端 1.5s 轮询）。 */
+  imScanState: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imScanState`,
+  /** 解绑机器人：清凭据 + 停通道。 */
+  imScanReset: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imScanReset`,
 } as const
 
 /** 已安装 skill 清单 wire（对齐 backend InstalledSkillWire）。 */
@@ -254,6 +313,19 @@ export interface EmployeeChatOpenResult {
     reachedTasks: number
     at: number
   } | null
+}
+
+/**
+ * 侧栏活动标志用的会话绑定（对齐 backend `employee/chatSessions`）。
+ *
+ * `chatKind`：`chat` = 员工单聊主线；`team` = 群聊（sessionKey = teamId）；`test` = 试聊。
+ */
+export interface EmployeeChatSessionWire {
+  employeeId: string
+  chatKind: 'chat' | 'test' | 'team' | 'task'
+  sessionKey: string
+  sessionId: string
+  lastActiveAt: number
 }
 
 /** 重开会话返回值（对齐 backend EmployeeSessionRestartResult）。 */
@@ -346,6 +418,21 @@ export interface TeamTaskWire {
   reviewedBy: string | null
   /** 验收意见；打回时是原因。 */
   reviewNote: string | null
+  /**
+   * 派发确认态（2026-11-01；null = 无需确认 / 已放行）。
+   * `proposed` 时 `status` 仍是 `pending` —— 「待派发」看这个字段，不要看 status。
+   */
+  dispatchState: 'proposed' | 'approved' | 'rejected' | null
+  /**
+   * 求助等待（2026-11-01；null = 不在等答复）。
+   * `waiting` 时 `status` 仍是 `in_progress`，但 SLA 已暂停 —— 「等待答复」看这个字段。
+   */
+  askState: 'waiting' | null
+  /** 求助正文（答复后清空；等待中才显示）。 */
+  askQuestion: string | null
+  /** 求助时刻 / 被问对象（`lead` = 已投给 Lead，`human` = 降级给真人）。 */
+  askedAt: number | null
+  askedTo: 'lead' | 'human' | null
   createdAt: number
   updatedAt: number
 }
@@ -541,6 +628,34 @@ export interface AuditRecordWire {
 }
 
 /**
+ * 四类待办汇总 wire（对齐 backend `PendingSummary`）。
+ *
+ * `notify` 是**后端现读**的提醒开关：巡检每轮都拿到最新值，人改完设置最多 60 秒生效，
+ * 不用为「开关」再单独打一次设置接口。
+ */
+export interface PendingSummaryWire {
+  dispatch: number
+  ask: number
+  approval: number
+  review: number
+  notify: boolean
+}
+
+/**
+ * 改派结果 wire（对齐 backend `ReassignResult`）。
+ *
+ * `notified=false` 要如实告诉人「消息没送到」——否则他以为新负责人已经知道了，
+ * 而对方下一轮什么都没收到，任务就这么停着。
+ */
+export interface ReassignResultWire {
+  task: TeamTaskWire
+  fromOwnerId: string | null
+  toOwnerId: string
+  notified: boolean
+  interrupted: boolean
+}
+
+/**
  * 数字员工 RPC hook：每次挂载创建一个通用调用器（singleton），暴露模块方法组。
  * 调用失败抛 DshRpcError（code/message/details），由 UI 层 catch 呈现。
  */
@@ -566,6 +681,12 @@ export function useEmployeeRpc() {
         rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.taskChatClose, { args: { employeeId, taskId } }),
       /** P1 会话选择器数据源：某员工全部会话（含已归档 closed），按最近活跃倒序。 */
       sessionList: (employeeId: string) => rpc.call<EmployeeSession[]>(EMPLOYEE_METHODS.sessionList, { args: { employeeId } }),
+      /**
+       * 侧栏活动标志：active 单聊 / 群聊 → DSH sessionId。
+       * 与主程序会话行共用 `sessionActivityStore`（按 sessionId 记水位 / running），
+       * 所以这里只要拿到映射，判定逻辑不用自己写。
+       */
+      chatSessions: () => rpc.call<EmployeeChatSessionWire[]>(EMPLOYEE_METHODS.chatSessions, { args: {} }),
       /**
        * 投喂一条消息（可带附件）。附件片由 `useChatAttachments#serialize` 在发送时上传得到，
        * 这里只做透传 —— 后端把正文片与附件片拼进 `session/prompt` 的 content 数组。
@@ -660,6 +781,39 @@ export function useEmployeeRpc() {
         rpc.call<{ task: TeamTaskWire; decision: 'accept' | 'reject'; notified: boolean }>(EMPLOYEE_METHODS.taskReview, {
           args: { id, expectedRevision, decision, ...(note === undefined ? {} : { note }) },
         }),
+      /** 待派发列表（Lead 拆出、等真人点头的草案）。 */
+      taskPendingDispatch: () => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskPendingDispatch, { args: {} }),
+      /** 派发确认：approve=放行并开工（有前置未完成时只放行）；reject 必须带 note（Lead 只看得见这句话）。 */
+      taskDispatchReview: (id: string, expectedRevision: number, decision: 'approve' | 'reject', note?: string) =>
+        rpc.call<{ task: TeamTaskWire; decision: 'approve' | 'reject'; started: boolean; notified: boolean }>(
+          EMPLOYEE_METHODS.taskDispatchReview,
+          { args: { id, expectedRevision, decision, ...(note === undefined ? {} : { note }) } },
+        ),
+      /** 等待答复的任务（员工用 task_ask 挂起，SLA 已暂停；真人在此直接答）。 */
+      taskPendingAsk: () => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskPendingAsk, { args: {} }),
+      /**
+       * 答复求助：恢复任务 + 直投员工会话（等待那段从任务计时里剔除）。
+       *
+       * 第 4 个参数是「答复即改任务」：给出后后端先把新说明写进任务（整段替换），再把答复连同
+       * 新版说明一起投给员工。不传 = 只答复。返回的 `revised` 说明这次到底有没有改到说明
+       * （给了但与原文一致时后端不写库，避免无意义地推高 revision）。
+       */
+      taskAnswerAsk: (id: string, expectedRevision: number, answer: string, revisedDescription?: string) =>
+        rpc.call<{ task: TeamTaskWire; notified: boolean; revised: boolean }>(EMPLOYEE_METHODS.taskAnswerAsk, {
+          args: { id, expectedRevision, answer, ...(revisedDescription === undefined ? {} : { revisedDescription }) },
+        }),
+      /** 四类待办汇总（数字员工页角标与待办提醒共用；含提醒开关，一轮一个往返）。 */
+      taskPendingSummary: () => rpc.call<PendingSummaryWire>(EMPLOYEE_METHODS.taskPendingSummary, { args: {} }),
+      /**
+       * 改派（换负责人）。
+       *
+       * `by` 是显示名：真人的名字不在员工表里，群播报与审计只能由调用方给。
+       * `pending` = 换人；`in_progress` = 交接（后端会打断前负责人当前这一轮）。
+       */
+      taskReassign: (id: string, expectedRevision: number, toEmployeeId: string, by?: string) =>
+        rpc.call<ReassignResultWire>(EMPLOYEE_METHODS.taskReassign, {
+          args: { id, expectedRevision, toEmployeeId, ...(by === undefined ? {} : { by }) },
+        }),
       /** 真人叫停任务：本次调用会打断负责人正在跑的那一轮（cancelledTurn=真的打断了）。 */
       taskCancel: (id: string, expectedRevision: number, reason?: string) =>
         rpc.call<{ task: TeamTaskWire; notified: boolean; cancelledTurn: boolean }>(EMPLOYEE_METHODS.taskCancel, {
@@ -689,6 +843,9 @@ export function useEmployeeRpc() {
         rpc.call<TeamChatMessageWire[]>(EMPLOYEE_METHODS.teamChatList, { args: { teamId, ...opts } }),
       teamChatSend: (teamId: string, content: string, senderKind: 'employee' | 'human', senderId: string, senderName: string) =>
         rpc.call<TeamChatMessageWire>(EMPLOYEE_METHODS.teamChatSend, { args: { teamId, content, senderKind, senderId, senderName } }),
+      // 群聊多选删除（2026-11-01）：ids = dasep_chat_message.id 列表（幂等，返回实际删除条数）
+      teamChatDelete: (teamId: string, ids: string[]) =>
+        rpc.call<{ removed: number }>(EMPLOYEE_METHODS.teamChatDelete, { args: { teamId, ids } }),
       // 执行中追加（2026-10-30）：TeamChat 挂载/轮询查运行中员工；确认追加时排队进运行会话
       teamChatRunning: (teamId: string) =>
         rpc.call<TeamChatRunningWire[]>(EMPLOYEE_METHODS.teamChatRunning, { args: { teamId } }),
@@ -741,6 +898,16 @@ export function useEmployeeRpc() {
       /** 默认档解析（绑定优先 → 名字/昵称匹配 → null）：前端「试一句话」与 im 入站共用。 */
       imResolveText: (input: { channel: 'wechat' | 'qq'; externalKey?: string; text: string }) =>
         rpc.call<ImResolveResult>(EMPLOYEE_METHODS.imResolveText, { args: input }),
+      /** QQ 通道连接状态（未配置凭据时 enabled/configured=false）。 */
+      imChannelStatus: () => rpc.call<ImChannelStatusWire>(EMPLOYEE_METHODS.imChannelStatus, { args: {} }),
+      /** 保存「机器人凭据」后立刻重连（不等 60s 巡检）；返回同步后的状态。 */
+      imChannelSync: () => rpc.call<ImChannelStatusWire | null>(EMPLOYEE_METHODS.imChannelSync, { args: {} }),
+      /** 启动 / 刷新扫码（二维码由模块后端用官方 SDK 自己出，不依赖插件）。 */
+      imScanStart: () => rpc.call<ImScanPhaseWire>(EMPLOYEE_METHODS.imScanStart, { args: {} }),
+      /** 只读扫码相位（前端轮询）。 */
+      imScanState: () => rpc.call<ImScanPhaseWire>(EMPLOYEE_METHODS.imScanState, { args: {} }),
+      /** 解绑机器人：清凭据 + 停通道，返回通道状态。 */
+      imScanReset: () => rpc.call<ImChannelStatusWire | null>(EMPLOYEE_METHODS.imScanReset, { args: {} }),
       // G1（2026-11-01）常驻职责：定时 / 事件触发
       /** 职责列表（不传 employeeId = 全库）。 */
       routineList: (employeeId?: string) =>

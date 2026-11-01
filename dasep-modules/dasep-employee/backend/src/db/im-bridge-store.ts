@@ -58,6 +58,16 @@ export interface IImBridgeStore {
     takePendingOutbox(limit?: number): Promise<Array<{ id: string; channel: ImChannelId; chatType: 'dm' | 'group'; externalKey: string; text: string }>>
     /** 标记已回发（按 id；幂等）。 */
     markOutboxSent(id: string): Promise<void>
+    /**
+     * 清理超龄未发出的回复，返回清理条数（2026-11-01）。
+     *
+     * 为什么必须有：QQ/微信的**被动回复**只在收到消息后的一小段时间内有效（QQ 单聊 60 分钟、
+     * 群聊 5 分钟）。员工回合跑太久、或连接断着，回复就会永远发不出去 —— 而 outbox 消费者
+     * 每 2 秒重试一次且没有次数上限，积压会一直堆在 pending 里每轮重扫。
+     * 这里把超龄 pending 直接置为终态（表只有 pending/sent 两态，置 sent 表示「不再尝试」），
+     * 调用方据返回值记一条 warn，让人知道「这几条没送到」而不是静默丢失。
+     */
+    expireOutbox(maxAgeMs: number): Promise<number>
 }
 
 function rowToUser(row: Record<string, unknown>): ImUserWire {
@@ -227,6 +237,20 @@ export function createImBridgeStore(db: IAppDb): IImBridgeStore {
 
         async markOutboxSent(id) {
             await db.exec("UPDATE dasep_im_outbox SET status = 'sent', sent_at = ? WHERE id = ? AND status = 'pending'", [Date.now(), id])
+        },
+
+        async expireOutbox(maxAgeMs) {
+            const cutoff = Date.now() - Math.max(60_000, maxAgeMs)
+            const rows = await db.query<{ id: string }>(
+                "SELECT id FROM dasep_im_outbox WHERE status = 'pending' AND created_at < ?",
+                [cutoff],
+            )
+            if (rows.length === 0) return 0
+            await db.exec(
+                "UPDATE dasep_im_outbox SET status = 'sent', sent_at = ? WHERE status = 'pending' AND created_at < ?",
+                [Date.now(), cutoff],
+            )
+            return rows.length
         },
     }
 }

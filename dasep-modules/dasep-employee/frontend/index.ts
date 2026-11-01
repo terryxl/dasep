@@ -7,12 +7,22 @@ import { defineBundle } from '@dasep-ai/common'
 import EmployeeMarketCard from './market/EmployeeMarketCard'
 import EmployeeMarketDetail from './market/EmployeeMarketDetail'
 import PluginCard from './plugins/PluginCard'
+import { startPendingWatch } from './lib/pending-watch'
 
 export default defineBundle({
   id: 'dasep.employee',
   version: '0.1.0',
   requires: [],
   activate(ctx) {
+    // 待办提醒（2026-11-01）：四类「等人点头」的待办增加时主动提示一次。
+    // **必须挂在 activate 而不是员工页的 effect**：待办是后台发生的，人不打开员工页
+    // 就什么都不知道（详见 lib/pending-watch.ts 顶部）。这里不 await、失败也静默 ——
+    // 提醒坏掉绝不能拖住整个模块装配。
+    try {
+      startPendingWatch()
+    } catch {
+      /* 提醒是旁路：装配失败只影响提示，不影响工作台 */
+    }
     ctx.registerWorkspace({
       id: 'employee.employees',
       caption: '数字员工',

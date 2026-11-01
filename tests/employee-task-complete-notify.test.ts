@@ -12,9 +12,21 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+/**
+ * 本套测试考的是「交付播报 / 串行解锁」，**不是派发闸**（`assign.assignReviewEnabled`，2026-11-01 起默认开）。
+ *
+ * 不关闸的话 `task_assign` 只会留下一条 `dispatch_state='proposed'` 的草案（没认领、没投喂），
+ * 于是下面所有「已被投喂 / 已开工 / 交付」的前提都不成立 —— 那不是回归，是测试跑错了档位。
+ * 用临时 config.yml 显式切到 auto 档：`DASEP_DESKTOP_CONFIG` 只在本进程有效，**不碰用户真实配置**。
+ */
+const cfgDir = mkdtempSync(join(tmpdir(), 'dasep-tc-cfg-'))
+const cfgPath = join(cfgDir, 'config.yml')
+writeFileSync(cfgPath, 'employeeModule:\n  assign:\n    assignReviewEnabled: false\n')
+process.env.DASEP_DESKTOP_CONFIG = cfgPath
 import {
   createChatStore,
   createEmployeeSessionStore,

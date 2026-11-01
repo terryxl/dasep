@@ -36,6 +36,7 @@ import {
 import type { EmployeeMenuAction } from './EmployeeMenu'
 import type { TeamMenuAction } from './TeamMenu'
 import type { EmpTabRow } from './Sidebar'
+import { useEmployeeActivity } from './useEmployeeActivity'
 import { errText, usePins, type EmpSettingTarget } from './shared'
 import styles from './employees.module.scss'
 
@@ -85,6 +86,33 @@ export default function Employees() {
   const [loadError, setLoadError] = useState<string | null>(null)
   // 置顶（员工 tab 混排的排序权重；localStorage 持久化）
   const pinCtl = usePins()
+  /**
+   * 待验收条数（侧栏任务板入口的角标）。
+   *
+   * 为什么单独取：任务板的入口原本只藏在右上九宫格弹层里 —— 验收默认是开的，
+   * 员工交完活停在那儿，人不主动点进去就**永远不知道有活等着自己点头**。
+   * 这个数字是「该我动手」的唯一外部提示。
+   */
+  const [pendingReview, setPendingReview] = useState(0)
+  /** 待派发数（Lead 拆出、等真人点头的草案）：与待验收同源语义 —— 都是「人该动手」。 */
+  const [pendingDispatch, setPendingDispatch] = useState(0)
+  /**
+   * 待授权数（员工执行中卡在 tool 授权上）。
+   *
+   * 为什么并进同一枚角标：这**不是**派发确认那件事（详见 docs §23），但它是同一类后果 ——
+   * 「人不点头，活儿就停在那儿」。此前它只挂在任务板「进行中」tab 顶部的一块区块里，
+   * 人不开那个 tab 就永远看不到；而授权请求只活 30 分钟，超时按拒绝处理，员工的任务
+   * 就无故失败。所以计数也必须上到角标。
+   */
+  const [pendingApproval, setPendingApproval] = useState(0)
+  /**
+   * 待答复数（员工 `task_ask` 挂起、明确在等**真人**回话的那部分）。
+   *
+   * 只数 `askedTo === 'human'`：投给 Lead 的求助由 Lead 自己回（它会被叫醒起一轮），
+   * 全算进来会让人天天看到一个「其实不归我点头」的数字，久了就学会忽略这枚角标。
+   * 真正没人管的那些（联系不上 Lead、降级成等真人）才该亮。
+   */
+  const [pendingAsk, setPendingAsk] = useState(0)
   // 会话窗口：单聊员工 id / 选中群聊 id / 审计报告（三者互斥占据右侧区域）
   const [chatFor, setChatFor] = useState<string | null>(null)
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null)
@@ -103,6 +131,13 @@ export default function Employees() {
   const [routineTarget, setRoutineTarget] = useState('')
   /** 群聊重命名（RenameDialog 与员工共用同一弹窗形态）。 */
   const [renameTeamFor, setRenameTeamFor] = useState<TeamDetail | null>(null)
+  /**
+   * 侧栏头像行的活动标志（正在回复中 / 未查看消息）。
+   *
+   * 判定与主程序左侧会话行同源（`@dasep-ai/component` 的 sessionActivityStore），本 hook 只负责
+   * 「员工/群聊 → sessionId」这张表与「当前打开的是哪一行」的上报。
+   */
+  const activity = useEmployeeActivity(rpc)
   const [confirmDelete, setConfirmDelete] = useState<EmployeeDetail | null>(null)
   /** 群聊删除二次确认（成员/聊天历史/任务/会议随 FK 级联清理）。 */
   const [confirmDeleteTeam, setConfirmDeleteTeam] = useState<TeamDetail | null>(null)
@@ -118,6 +153,8 @@ export default function Employees() {
   const [teamEdit, setTeamEdit] = useState<TeamDetail | null>(null)
   /** 任务板的初始过滤目标（'team:<id>' / 'emp:<id>' / ''；「任务列表」菜单跳入时带上）。 */
   const [boardTarget, setBoardTarget] = useState('')
+  /** 任务板打开时落在哪个 tab（侧栏角标点进来 → 直接落到「待验收」）。 */
+  const [boardTab, setBoardTab] = useState<'active' | 'dispatch' | 'ask' | 'review' | 'history'>('active')
   /** S37：任务对话视图（每任务一条独立会话，与单聊主线隔离）。非 null 时右侧区域渲染
    *  ChatPanel(task 模式) 覆盖任务板；关闭（返回）即回到任务板。 */
   const [taskChat, setTaskChat] = useState<{ employeeId: string; taskId: string } | null>(null)
@@ -134,12 +171,38 @@ export default function Employees() {
   /** 重载全部数据（写操作成功后调用，roster 同步刷新；聊天窗口列表与任务名一并刷新）。
    *  `initial=true`（首屏）失败 → 整页错误；后续静默刷新失败 → 顶部 toast，页面数据保持旧值。 */
   const reload = (initial = false) => {
-    return Promise.all([rpc.employeeList(), rpc.teamList(), rpc.roster(), rpc.conversations()])
-      .then(async ([emp, team, ros, conv]) => {
+    // 待办计数单独兜底（`.catch`）：它们只是角标，取不到不该把整个工作区拖成「加载失败」。
+    // 两类合并统计（待派发 + 待验收）：都是「人不点就卡住」的态，分开做两个角标反而看不清总数。
+    const pendingOf = (): Promise<number> => rpc.taskPendingReview().then((list) => list.length).catch(() => 0)
+    const pendingDispatchOf = (): Promise<number> => rpc.taskPendingDispatch().then((list) => list.length).catch(() => 0)
+    // 待授权：不传 filter = 全量（管理台汇总口径）。员工跑在无 UI 会话里，
+    // 这条计数是人唯一能在侧栏看到「有人卡在授权上」的地方。
+    const pendingApprovalOf = (): Promise<number> => rpc.approvalPending({}).then((list) => list.length).catch(() => 0)
+    // 待答复：只数「在等真人」那部分（Lead 自己的求助由它回，见 state 注释）。
+    const pendingAskOf = (): Promise<number> =>
+      rpc
+        .taskPendingAsk()
+        .then((list) => list.filter((t) => t.askedTo === 'human').length)
+        .catch(() => 0)
+    return Promise.all([
+      rpc.employeeList(),
+      rpc.teamList(),
+      rpc.roster(),
+      rpc.conversations(),
+      pendingOf(),
+      pendingDispatchOf(),
+      pendingApprovalOf(),
+      pendingAskOf(),
+    ])
+      .then(async ([emp, team, ros, conv, pending, dispatch, approval, ask]) => {
         setEmployees(emp)
         setTeams(team)
         setRoster(ros)
         setConversations(conv)
+        setPendingReview(pending)
+        setPendingDispatch(dispatch)
+        setPendingApproval(approval)
+        setPendingAsk(ask)
       })
       .catch((err: unknown) => {
         if (initial) setLoadError(errText(err))
@@ -153,6 +216,33 @@ export default function Employees() {
     void reload(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  /**
+   * 待办角标每 60 秒自刷一轮：员工交付 / Lead 提草案都是**后台发生**的，
+   * 不会触发这个页面的任何回调。不轮询的话，数字只在下次手动刷新时才变 —— 等于没有提示。
+   * 60s 与任务板 SLA 巡检同频，不多打库。
+   */
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void rpc
+        .taskPendingReview()
+        .then((list) => setPendingReview(list.length))
+        .catch(() => undefined)
+      void rpc
+        .taskPendingDispatch()
+        .then((list) => setPendingDispatch(list.length))
+        .catch(() => undefined)
+      void rpc
+        .approvalPending({})
+        .then((list) => setPendingApproval(list.length))
+        .catch(() => undefined)
+      void rpc
+        .taskPendingAsk()
+        .then((list) => setPendingAsk(list.filter((t) => t.askedTo === 'human').length))
+        .catch(() => undefined)
+    }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [rpc])
 
   /** 打开员工单聊：仅设置窗口身份，chatOpen 幂等开会话由 ChatPanel 挂载时完成。 */
   const openChatPanel = (employeeId: string) => {
@@ -168,6 +258,19 @@ export default function Employees() {
     setSelectedTeamId(teamId)
   }
 
+  /**
+   * 当前打开的单聊 / 群聊 → 上报给共享活动 store（= 已读 + 不显示转圈）。
+   *
+   * 只在这两处「有会话视图」时上报；打开任务板 / 会议室等页面时清掉，
+   * 否则用户离开后那行会一直被当成「正在看」而永远不提示新消息。
+   */
+  const { markActive: markRowActive, clearActive: clearRowActive } = activity
+  useEffect(() => {
+    if (chatFor !== null) markRowActive(`emp:${chatFor}`)
+    else if (selectedTeamId !== null) markRowActive(`team:${selectedTeamId}`)
+    else clearRowActive()
+  }, [chatFor, selectedTeamId, markRowActive, clearRowActive])
+
   /** S37：打开某任务的独立会话（与单聊主线隔离）。覆盖在任务板之上，关闭即回到任务板。 */
   const openTaskChat = (employeeId: string, taskId: string) => {
     setChatFor(null)
@@ -177,12 +280,13 @@ export default function Employees() {
   }
 
   /** 打开任务板（可带初始过滤目标；员工/群聊菜单「任务列表」都走这里）。 */
-  const openBoard = (target = '') => {
+  const openBoard = (target = '', tab: 'active' | 'dispatch' | 'ask' | 'review' | 'history' = 'active') => {
     setChatFor(null)
     setSelectedTeamId(null)
     setTaskChat(null)
     setBoardPage({ name: 'list' })
     setBoardTarget(target)
+    setBoardTab(tab)
     setPage('board')
   }
 
@@ -350,12 +454,34 @@ export default function Employees() {
           onOpenNewTeam={() => { setTeamEdit(null); openPage('newTeam') }}
           onOpenMeeting={() => openPage('meeting')}
           onOpenIm={() => openPage('im')}
-          onOpenTaskBoard={() => openBoard()}
+          onOpenTaskBoard={() =>
+            // 落哪个 tab 按「流程先后」选：待派发卡在最前面（不点头谁也别想开工），
+            // 其次是等真人答复的求助（员工停在那儿，不答就白等），
+            // 然后是卡在执行中的授权（只有「进行中」tab 顶部那块能看到），最后是待验收。
+            // 全空才回「进行中」。
+            openBoard(
+              '',
+              pendingDispatch > 0
+                ? 'dispatch'
+                : pendingAsk > 0
+                  ? 'ask'
+                  : pendingApproval > 0
+                    ? 'active'
+                    : pendingReview > 0
+                      ? 'review'
+                      : 'active',
+            )
+          }
+          pendingReviewCount={pendingReview}
+          pendingDispatchCount={pendingDispatch}
+          pendingApprovalCount={pendingApproval}
+          pendingAskCount={pendingAsk}
           onOpenNewEmployee={() => openNewEmployee(null)}
           onEmpMenuAction={onEmpMenuAction}
           onTeamMenuAction={onTeamMenuAction}
           isPinnedEmp={pinCtl.isPinnedEmp}
           isPinnedTeam={pinCtl.isPinnedTeam}
+          activityState={activity.stateOf}
         />
       </Suspense>
 
@@ -441,6 +567,9 @@ export default function Employees() {
               <TaskBoardPanel
                 rpc={rpc}
                 initialTarget={boardTarget}
+                initialTab={boardTab}
+                onPendingReviewCount={setPendingReview}
+                onPendingDispatchCount={setPendingDispatch}
                 onOpenTaskChat={openTaskChat}
                 onOpenPublish={() => setBoardPage({ name: 'publish' })}
                 onOpenView={(taskId, taskTitle) => setBoardPage({ name: 'view', taskId, taskTitle })}

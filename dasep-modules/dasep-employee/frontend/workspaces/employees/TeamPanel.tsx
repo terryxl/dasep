@@ -50,6 +50,8 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
         rpc.teamChatFollowup(input.teamId, input.content, input.targetEmployeeId, ownerNick).then((r) => ({ queued: r.queued })),
       // 「本次任务拆分」卡片的数据源：按播报消息带的 taskIds 批量取最新状态
       taskStatus: (ids) => rpc.taskListByIds(ids),
+      // 多选删除（2026-11-01）：批量删除聊天室消息（硬删行，RPC 幂等）
+      removeMessages: (id, ids) => rpc.teamChatDelete(id, ids),
     }),
     [rpc, ownerNick],
   )

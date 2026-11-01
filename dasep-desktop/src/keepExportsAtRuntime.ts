@@ -159,6 +159,14 @@ import {
   // 生产报 `does not provide an export named 'toast'`，整个模块加载失败。
   toast,
   ICONS,
+  // 数字员工侧栏头像行的「正在回复中 / 未查看消息」（2026-11-01）：判定逻辑与主程序会话行
+  // 共用同一份 store（component/chat-view/store/sessionActivityStore.ts），模块前端按名取用。
+  useSessionActivity,
+  setActiveSession,
+  resolveSessionRowState,
+  sessionRunning,
+  sessionUpdatedAt,
+  refreshSessionList,
 } from "./vendor-shim";
 
 /**
@@ -250,4 +258,11 @@ import {
   // 顶部 toast + 图标（数字员工设置页 / 团队编辑页，2026-10-31）
   toast,
   ICONS,
+  // 数字员工侧栏活动标志（2026-11-01，与主程序会话行共用判定）
+  useSessionActivity,
+  setActiveSession,
+  resolveSessionRowState,
+  sessionRunning,
+  sessionUpdatedAt,
+  refreshSessionList,
 };

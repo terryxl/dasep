@@ -88,6 +88,35 @@ function sanitizeModel(model: string | null | undefined): string {
   return /^[A-Za-z0-9_.-]+:[A-Za-z0-9_.:-]+$/.test(model) ? model : ''
 }
 
+/**
+ * 旧版能力 id → 现在目录里的 id（**预填清洗**）。
+ *
+ * 历史数据（市场模板、内置 Lead 种子）里存的是工具家族名 `webFetch` 与插件名
+ * `tool-subagent`，当前注册名是 `web_fetch` / `subagent`。后端装配侧已按同一规则归一
+ * （`domain/capabilities.ts#normalizeCapabilityAllowlist`），但编辑页若照抄旧值，
+ * 多选框一个都匹配不上 —— 人会以为「这些勾选丢了」，一保存又把旧值写回去。
+ * 认不出的 id 直接丢掉：它们从来没生效过，留着只会继续误导。
+ */
+const LEGACY_CAP_ALIAS: Record<string, string> = {
+  webFetch: 'web_fetch',
+  webSearch: 'web_search',
+  'tool-subagent': 'subagent',
+  'tool-subagent-codex': 'subagent_codex',
+}
+
+function normalizeCapForUi(ids: readonly string[] | null | undefined): string[] {
+  if (ids === null || ids === undefined) return []
+  const known = new Set(ALL_CAPABILITIES.map((c) => c.value))
+  const out: string[] = []
+  for (const raw of ids) {
+    const id = typeof raw === 'string' ? raw.trim() : ''
+    if (id === '') continue
+    const mapped = LEGACY_CAP_ALIAS[id] ?? (id.startsWith('tool-') ? id.slice('tool-'.length) : id)
+    if (known.has(mapped) && !out.includes(mapped)) out.push(mapped)
+  }
+  return out
+}
+
 export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   /** null = 新建；否则为编辑目标（预填表单）。 */
   editEmp: EmployeeDetail | null
@@ -103,7 +132,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   const [wRole, setWRole] = useState(editEmp?.role ?? '')
   const [wPersona, setWPersona] = useState(editEmp?.persona ?? '')
   const [wSkills, setWSkills] = useState<string[]>(editEmp?.skills ?? [])
-  const [wCaps, setWCaps] = useState<string[]>(editEmp?.capabilityAllowlist ?? [])
+  const [wCaps, setWCaps] = useState<string[]>(normalizeCapForUi(editEmp?.capabilityAllowlist))
   const [wModel, setWModel] = useState(sanitizeModel(editEmp?.model))
   const [wCredential, setWCredential] = useState(editEmp?.credentialScope ?? '')
   // 沙箱权限档默认**最窄档 read-only**（2026-11-01 收紧）：三档只认创建/编辑时的显式选择，

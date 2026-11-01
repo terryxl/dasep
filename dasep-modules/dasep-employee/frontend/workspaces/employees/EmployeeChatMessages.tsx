@@ -12,13 +12,24 @@
  *
  * 呈现要点（员工模式，2026-10-30 定版）：
  *  - AI（左侧）消息：头像 + 名字头行，**时间紧跟名字**（同行、同一基线）；按钮行**默认隐藏**，
- *    鼠标移到名字那行才内联显示 —— 只有两颗：**复制 / 引用回复**
- *    （没有「更多」菜单、没有赞踩收藏、没有重新生成）。
+ *    鼠标移到名字那行才内联显示 —— 三颗：**复制 / 引用回复 / 删除**（2026-11-01 加删除）。
  *  - 头像缺失时渲染默认头像，保证每条左侧消息版面一致。
  *  - 「思考执行中…」仅在员工正在回复（working）时显示在正文上方，回复结束即隐藏。
- *  - 用户（右侧）消息：右侧气泡 + 时间；该条若带引用，气泡内先渲染引用卡再跟正文。
+ *  - 用户（右侧）消息：右侧气泡 + 时间 + **悬浮显隐的 复制/删除 按钮行**（2026-11-01，
+ *    与左侧 AI 消息同一套交互口径）。该条若带引用，气泡内先渲染引用卡再跟正文。
+ *
+ * 多选删除（2026-11-01，交互完全对齐主程序对话窗口）：
+ *  - 入口：hover 消息上的「删除」按钮（AI 行在按钮行内；用户行在悬浮操作行内）——
+ *    点删除**不是直接删**，而是进入多选模式并自动选中该消息所在的**整轮**
+ *    （用户消息 + 它触发的全部 AI 条目，含被渲染层过滤掉的「空壳工具回合」——
+ *    这些节点的 messageId 也在模型上下文里，必须一起替换掉）。
+ *  - 多选模式：每条消息前出现 checkbox（点气泡/行也可切换），底部浮出操作条
+ *    （已选 N 条 / 取消 / 删除），点删除弹确认（不可恢复提示）后才真正执行。
+ *  - 执行：把选中条目的 messageId（未落库的跳过）交给 `onDelete` 回调 ——
+ *    单聊由 ChatPanel 走 host `dasep-message/removeMany`（DSH surface replace：
+ *    从模型上下文与视图一并移除该轮的用户消息、模型回答与工具调用）；mock 历史无删除能力。
  */
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ICONS, MarkdownText, McpUiRenderer, type MockUiDefinition } from '@dasep-ai/component'
 import { splitQuotes, type QuoteRef } from '@dasep-ai/common'
 import styles from './chat-messages.module.scss'
@@ -73,6 +84,11 @@ interface EmployeeChatMessagesProps {
   onQuote?: (q: QuoteRef) => void
   /** 从引用条点回原消息：按 seq（优先）/ messageId 定位并闪一下。 */
   jump?: QuoteJumpRequest | null
+  /**
+   * 批量删除（2026-11-01）：入参 = 选中条目的 DSH messageId 列表（未落库的已过滤）。
+   * 不传 = 无删除能力（mock 历史），删除入口整体隐藏。失败请 throw（本组件统一 alert）。
+   */
+  onDelete?: (messageIds: string[]) => Promise<void> | void
 }
 
 /** 默认头像（无人形图标可用时的兜底）：保证每条左侧消息都有头像块，版面一致。 */
@@ -112,6 +128,44 @@ function timeLabel(at: Date): string {
 }
 
 /**
+ * 收集一条消息所在「整轮」的条目 id（多选模式的自动预选）。
+ *
+ * 一轮 = 一条用户消息 + 其后全部 AI 条目（直到下一条用户消息）。AI 消息点击时向前回溯
+ * 到最近的用户消息再整轮收 —— 与主程序「删除自动带上配对的另一条」同口径，但这里收的是
+ * **整轮**：一轮里的空壳 AI 条目（纯工具回合，渲染层被过滤）节点的 messageId 也在模型
+ * 上下文里，只删定稿那条会留下孤儿上下文。
+ */
+function collectTurnEntryIds(messages: ReadonlyArray<ChatMsg>, clickedId: string): string[] {
+  const idx = messages.findIndex((m) => m.id === clickedId)
+  if (idx < 0) return [clickedId]
+  let start = idx
+  if (messages[idx]!.role === 'ai') {
+    for (let i = idx; i >= 0; i--) {
+      if (messages[i]!.role === 'user') {
+        start = i
+        break
+      }
+    }
+  }
+  const ids: string[] = []
+  for (let i = start; i < messages.length; i++) {
+    const m = messages[i]!
+    if (i > start && m.role === 'user') break
+    ids.push(m.id)
+  }
+  return ids
+}
+
+/** 多选 checkbox（纯外观；选中打勾、未选空圈）。 */
+function SelBox({ on }: { on: boolean }) {
+  return (
+    <span className={on ? `${styles.selBox} ${styles.selBoxOn}` : styles.selBox} aria-hidden="true">
+      {on ? '✓' : ''}
+    </span>
+  )
+}
+
+/**
  * 单条消息组件（memo 隔离，流式时不整窗重渲染）。
  * 交互回调按 messageId 稳定化交给 memo，避免每条消息因父级回调变化而重渲染。
  */
@@ -123,6 +177,11 @@ const MessageRow = memo(function MessageRow({
   onMention,
   onQuote,
   showThinking,
+  selectionActive,
+  selected,
+  canDelete,
+  onToggle,
+  onEnterSelect,
 }: {
   msg: ChatMsg
   /** 连续 AI 消息是否为组首（组首才显示「头像+名字」头行，组内后续只留 hover 操作行）。 */
@@ -132,6 +191,16 @@ const MessageRow = memo(function MessageRow({
   onMention: (name: string) => void
   onQuote?: (q: QuoteRef) => void
   showThinking: boolean
+  /** 多选模式进行中：隐藏 hover 按钮、显示 checkbox、点行=切换选中。 */
+  selectionActive: boolean
+  /** 本条是否被选中（多选模式高亮）。 */
+  selected: boolean
+  /** 是否有删除能力（无 = 不渲染删除按钮）。 */
+  canDelete: boolean
+  /** 多选模式切换本条选中态（父级 useCallback 稳定化）。 */
+  onToggle: (id: string) => void
+  /** 点「删除」进入多选模式并预选整轮（父级 useCallback 稳定化）。 */
+  onEnterSelect: (id: string) => void
 }) {
   const [copied, setCopied] = useState(false)
   const isUser = msg.role === 'user'
@@ -160,9 +229,17 @@ const MessageRow = memo(function MessageRow({
     )
   }
 
+  /** 多选模式下点行 = 切换选中（普通模式点行无行为）。 */
+  const rowClick = selectionActive ? () => onToggle(msg.id) : undefined
+
+  const rowClass = selected
+    ? `${isUser ? styles.userRow : styles.aiRow} ${styles.rowSelected}`
+    : isUser ? styles.userRow : styles.aiRow
+
   if (isUser) {
     return (
-      <div className={styles.userRow} {...anchor}>
+      <div className={rowClass} {...anchor} onClick={rowClick} style={rowClick ? { cursor: 'pointer' } : undefined}>
+        {selectionActive && <SelBox on={selected} />}
         <div className={styles.userBubble}>
           {parsed.quotes.length > 0 && (
             <div className={styles.userQuotes}>
@@ -178,74 +255,127 @@ const MessageRow = memo(function MessageRow({
           )}
           {parsed.body !== '' ? <MarkdownText text={parsed.body} linkFiles={false} /> : null}
         </div>
-        <div className={styles.userMeta}>{timeLabel(msg.at)}</div>
+        {/* 元信息行：时间恒显 + 悬浮显隐的 复制/删除（2026-11-01，与左侧 AI 消息同一套交互）。
+            多选模式下只留 checkbox，hover 按钮隐藏。 */}
+        <div className={styles.userMetaRow}>
+          {!selectionActive && (
+            <div className={styles.userActions}>
+              <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
+                {ICONS['copy']}
+              </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  className={styles.aiAct}
+                  data-tip="删除"
+                  aria-label="删除"
+                  onClick={() => onEnterSelect(msg.id)}
+                >
+                  {ICONS['trash']}
+                </button>
+              )}
+            </div>
+          )}
+          <span className={styles.userMeta}>{timeLabel(msg.at)}</span>
+        </div>
       </div>
     )
   }
 
+  /** 多选模式下名字/头像点击改为切换选中（普通模式保持 @ 员工）。 */
+  const mentionOrToggle = () => (selectionActive ? onToggle(msg.id) : onMention(executorName))
+
   return (
-    <div className={styles.aiRow} {...anchor}>
-      {/* 左侧头像（点击 = @ 员工） */}
+    <div className={rowClass} {...anchor} onClick={rowClick} style={rowClick ? { cursor: 'pointer' } : undefined}>
+      {selectionActive && <SelBox on={selected} />}
+      {/* 左侧头像（点击 = @ 员工；多选模式下点击 = 切换选中） */}
       <span
         className={styles.aiAvatar}
         role="button"
         tabIndex={0}
-        title="点击 @TA"
-        onClick={() => onMention(executorName)}
-        onKeyDown={(e) => e.key === 'Enter' && onMention(executorName)}
+        title={selectionActive ? undefined : '点击 @TA'}
+        onClick={mentionOrToggle}
+        onKeyDown={(e) => e.key === 'Enter' && mentionOrToggle()}
       >
         {executorAvatar}
       </span>
       <div className={styles.aiMain}>
         {/* 名字头行（组首）：名字 → 时间 → （悬浮时）按钮行；点击名字/头像即 @ 到输入框。
             组内后续条目不重复名字头行（对齐「新建任务」聊天页的轮次分组口径：一轮只报一次名），
-            只留一条 hover 本条才浮现的操作行（时间 + 复制/引用），平时隐占位不显。 */}
+            只留一条 hover 本条才浮现的操作行（时间 + 复制/引用/删除），平时隐占位不显。
+            多选模式下按钮行整体隐藏（checkbox 接管交互）。 */}
         {showHead ? (
           <div className={styles.aiHead}>
             <span
               className={styles.aiName}
-              title="点击 @TA"
-              onClick={() => onMention(executorName)}
+              title={selectionActive ? undefined : '点击 @TA'}
+              onClick={mentionOrToggle}
             >
               {executorName}
             </span>
             <span className={styles.aiTime}>{timeLabel(msg.at)}</span>
-            <div className={styles.aiActions}>
-              <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
-                {ICONS['copy']}
-              </button>
-              <button
-                type="button"
-                className={styles.aiAct}
-                data-tip="引用回复"
-                aria-label="引用回复"
-                onClick={() =>
-                  onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })
-                }
-              >
-                {ICONS['reply']}
-              </button>
-            </div>
+            {!selectionActive && (
+              <div className={styles.aiActions}>
+                <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
+                  {ICONS['copy']}
+                </button>
+                <button
+                  type="button"
+                  className={styles.aiAct}
+                  data-tip="引用回复"
+                  aria-label="引用回复"
+                  onClick={() =>
+                    onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })
+                  }
+                >
+                  {ICONS['reply']}
+                </button>
+                {canDelete && (
+                  <button
+                    type="button"
+                    className={styles.aiAct}
+                    data-tip="删除"
+                    aria-label="删除"
+                    onClick={() => onEnterSelect(msg.id)}
+                  >
+                    {ICONS['trash']}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <div className={styles.aiHeadSub}>
             <span className={styles.aiTime}>{timeLabel(msg.at)}</span>
-            <div className={styles.aiActions}>
-              <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
-                {ICONS['copy']}
-              </button>
-              <button
-                type="button"
-                className={styles.aiAct}
-                data-tip="引用回复"
-                aria-label="引用回复"
-                onClick={() =>
-                  onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })
-                }
-              >
-                {ICONS['reply']}
-              </button>
-            </div>
+            {!selectionActive && (
+              <div className={styles.aiActions}>
+                <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
+                  {ICONS['copy']}
+                </button>
+                <button
+                  type="button"
+                  className={styles.aiAct}
+                  data-tip="引用回复"
+                  aria-label="引用回复"
+                  onClick={() =>
+                    onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })
+                  }
+                >
+                  {ICONS['reply']}
+                </button>
+                {canDelete && (
+                  <button
+                    type="button"
+                    className={styles.aiAct}
+                    data-tip="删除"
+                    aria-label="删除"
+                    onClick={() => onEnterSelect(msg.id)}
+                  >
+                    {ICONS['trash']}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
         {/* 思考执行瞬态：仅在流式/working 时显示，结束即隐藏 */}
@@ -293,7 +423,12 @@ const MessageRow = memo(function MessageRow({
     prev.executorAvatar === next.executorAvatar &&
     prev.showThinking === next.showThinking &&
     prev.onMention === next.onMention &&
-    prev.onQuote === next.onQuote
+    prev.onQuote === next.onQuote &&
+    prev.selectionActive === next.selectionActive &&
+    prev.selected === next.selected &&
+    prev.canDelete === next.canDelete &&
+    prev.onToggle === next.onToggle &&
+    prev.onEnterSelect === next.onEnterSelect
   )
 })
 
@@ -314,12 +449,74 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
     onMention,
     onQuote,
     jump,
+    onDelete,
   } = props
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const nearBottomRef = useRef(true)
   /** 「回到底部」浮动钮显隐（滚离底部 > 24px 出现，与壳 ChatHistory 同口径）。 */
   const [showDown, setShowDown] = useState(false)
+
+  /**
+   * 多选删除状态（2026-11-01，交互对齐主程序对话窗口）：
+   * selMode = 多选进行中；selIds = 选中条目的 id 集合（条目 id，删除时才映射成 messageId）。
+   */
+  const [selMode, setSelMode] = useState(false)
+  const [selIds, setSelIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [deleting, setDeleting] = useState(false)
+
+  /** 消息快照 ref：进入多选/执行删除时取最新列表，不把 messages 拉进回调依赖（回调才能稳定）。 */
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
+
+  /** 进入多选：预选该消息所在整轮（点删除 ≠ 直接删，先选择再确认 —— 与主程序同口径）。 */
+  const enterSelect = useCallback((id: string) => {
+    setSelMode(true)
+    setSelIds(new Set(collectTurnEntryIds(messagesRef.current, id)))
+  }, [])
+
+  /** 多选模式下切换单条选中。 */
+  const toggleSel = useCallback((id: string) => {
+    setSelIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
+
+  /** 退出多选（清空选中）。 */
+  const exitSelect = useCallback(() => {
+    setSelMode(false)
+    setSelIds(new Set())
+  }, [])
+
+  /** 确认删除：条目 id → messageId（未落库的跳过），弹确认后交给 onDelete 执行。 */
+  const confirmDelete = async (): Promise<void> => {
+    if (onDelete === undefined || deleting) return
+    const byEntry = new Map(messagesRef.current.map((m) => [m.id, m.messageId]))
+    const ids: string[] = []
+    for (const id of selIds) {
+      const mid = byEntry.get(id)
+      if (mid !== null && mid !== undefined && mid !== '' && !ids.includes(mid)) ids.push(mid)
+    }
+    if (ids.length === 0) {
+      window.alert('选中的消息尚未落库，无法删除。')
+      return
+    }
+    if (!window.confirm(`删除选中的 ${selIds.size} 条消息？\n\n该轮的模型回答与工具调用会一并从模型上下文移除，删除后不可恢复。`)) {
+      return
+    }
+    setDeleting(true)
+    try {
+      await onDelete(ids)
+      exitSelect()
+    } catch (err) {
+      window.alert(`删除失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   /** 头像节点一次性解析（缺省 → 默认头像）：身份稳定，memo 行才不会被无谓重渲染。 */
   const avatarNode = useMemo(() => resolveAvatar(executorAvatar), [executorAvatar])
@@ -440,6 +637,11 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
             onMention={onMention}
             onQuote={onQuote}
             showThinking={m.role === 'ai' && working && i === lastAiIndex}
+            selectionActive={selMode}
+            selected={selIds.has(m.id)}
+            canDelete={onDelete !== undefined}
+            onToggle={toggleSel}
+            onEnterSelect={enterSelect}
           />
         ))}
         {/* working 但尚未出现任何 AI 消息（刚提交、首帧未到）：独立 pending 行补位，避免「思考执行中…」空窗。 */}
@@ -472,6 +674,23 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
           </div>
         )}
       </div>
+      {/* 多选操作条（2026-11-01）：浮在消息区底部（与主程序 MessageSelectionBar 同位型） */}
+      {selMode && (
+        <div className={styles.selBar}>
+          <span className={styles.selCount}>已选 {selIds.size} 条</span>
+          <div className={styles.selActions}>
+            <button type="button" className={styles.selBtn} onClick={exitSelect}>取消</button>
+            <button
+              type="button"
+              className={styles.selBtnDanger}
+              disabled={selIds.size === 0 || deleting}
+              onClick={() => void confirmDelete()}
+            >
+              {deleting ? '删除中…' : '删除'}
+            </button>
+          </div>
+        </div>
+      )}
       {/* 回到底部：滚离底部时出现（浮动圆钮，与壳 ChatHistory .downBtn 同款观感） */}
       {showDown && messages.length > 0 && (
         <button type="button" className={styles.downBtn} title="回到底部" onClick={toBottom}>

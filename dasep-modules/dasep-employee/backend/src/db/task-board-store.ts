@@ -45,7 +45,7 @@ function nextTs(): number {
     return lastTs
 }
 
-const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, created_at, updated_at'
+const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, dispatch_state, ask_state, ask_question, asked_at, asked_to, created_at, updated_at'
 
 function assertValidTaskId(id: string): void {
     if (!UUID_RE.test(id)) throw new Error(`[dasep-storage] 任务 id 非法（主键/外键必须为 UUID）: ${id}`)
@@ -102,7 +102,15 @@ function rowToTask(r: Record<string, unknown>): TeamTask {
         reviewedAt: r.reviewed_at == null ? null : Number(r.reviewed_at),
         reviewedBy: r.reviewed_by == null ? null : String(r.reviewed_by),
         reviewNote: r.review_note == null ? null : String(r.review_note),
+        dispatchState:
+            r.dispatch_state === 'proposed' || r.dispatch_state === 'approved' || r.dispatch_state === 'rejected'
+                ? r.dispatch_state
+                : null,
         createdAt: Number(r.created_at),
+        askState: r.ask_state === 'waiting' ? 'waiting' : null,
+        askQuestion: r.ask_question == null ? null : String(r.ask_question),
+        askedAt: r.asked_at == null ? null : Number(r.asked_at),
+        askedTo: r.asked_to === 'lead' || r.asked_to === 'human' ? r.asked_to : null,
         updatedAt: Number(r.updated_at),
     }
 }
@@ -233,11 +241,12 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             const id = randomUUID()
             const description = input.description ?? null
             const createdAt = nextTs()
+            const dispatchState = input.dispatchState === 'proposed' ? 'proposed' : null
             try {
                 await db.exec(
-                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?)`,
-                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, createdAt, createdAt],
+                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, dispatch_state, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?, ?)`,
+                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, createdAt, createdAt],
                 )
             } catch (err) {
                 // 并发撞唯一索引（两个人同时消费同一个意图）→ 回查当幂等命中，不当失败。
@@ -333,6 +342,13 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 sets.push('write_scopes = ?')
                 params.push(JSON.stringify(patch.writeScopes))
             }
+            if (patch.ownerId !== undefined) {
+                // 换人：校验「是在职员工」（与派单同一套判据），不校验 status（调用方管，见 TeamTaskPatch 注释）。
+                assertValidTaskId(patch.ownerId)
+                await assertOwnerClaimable(patch.ownerId)
+                sets.push('owner_id = ?')
+                params.push(patch.ownerId)
+            }
             if (sets.length === 0) return (await get(id))! // 空补丁：幂等返回当前快照
             sets.push('revision = revision + 1')
             sets.push('updated_at = strftime(\'%s\',\'now\') * 1000')
@@ -349,6 +365,11 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // （串行靠「完成钩子」在依赖完成后自动解锁并投喂）。
             const task = await get(id)
             if (task === undefined) throw new Error(`[dasep-storage] 任务不存在: ${id}`)
+            // 派发确认闸门（2026-11-01）：真人还没点头的任务不许认领 —— 这是「人工确认后才真正分发」
+            // 的唯一硬约束。拒绝态（rejected）已经是终态（completed+cancelled_at），走不到这里。
+            if (task.dispatchState === 'proposed') {
+                throw new Error(`[dasep-storage] 任务「${task.title}」还在等真人确认派发，暂不可认领/开工`)
+            }
             if (task.blockedBy.length > 0) {
                 const unmet: string[] = []
                 for (const dep of task.blockedBy) {
@@ -373,9 +394,11 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 const leftMin = Math.max(1, Math.ceil((cooldownMs - (Date.now() - task.lastReclaimedAt)) / 60_000))
                 throw new Error(`[dasep-storage] 任务「${task.title}」刚被超时回收（原负责人就是你），冷却中还需约 ${leftMin} 分钟。请改由他人接手，或稍后再试。`)
             }
-            // 状态机：仅 pending 可 claim；CAS 在 UPDATE 条件里一起判
-            const sql = "UPDATE dasep_task SET status = 'in_progress', owner_id = ?, claimed_at = strftime('%s','now') * 1000, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'pending'"
-            return casUpdate(id, expectedRevision, sql, [employeeId, id, expectedRevision], '不允许认领（须 pending）')
+            // 状态机：仅 pending 可 claim；CAS 在 UPDATE 条件里一起判。
+            // `dispatch_state` 条件与上面那道显式检查重复 —— 故意的：上面给的是能看懂的错，
+            // 这里挡的是「检查通过后、UPDATE 之前」被驳回/重提的并发窗口。
+            const sql = "UPDATE dasep_task SET status = 'in_progress', owner_id = ?, claimed_at = strftime('%s','now') * 1000, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'pending' AND (dispatch_state IS NULL OR dispatch_state = 'approved')"
+            return casUpdate(id, expectedRevision, sql, [employeeId, id, expectedRevision], '不允许认领（须 pending 且已确认派发）')
         },
 
         async release(id, expectedRevision) {
@@ -385,9 +408,37 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             const sql =
                 "UPDATE dasep_task SET status = 'pending', owner_id = NULL, claimed_at = NULL, " +
                 'review_state = NULL, submitted_at = NULL, reviewed_at = NULL, reviewed_by = NULL, review_note = NULL, ' +
+                // 换人接手不继承上一任的等待态（问题问的是上一任卡在哪，对新负责人没有意义）。
+                'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
                 "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status = 'in_progress'"
             return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许释放（须 in_progress）')
+        },
+
+        async reassign(id, expectedRevision, newOwnerId) {
+            assertValidTaskId(id)
+            assertValidTaskId(newOwnerId)
+            // 与 claim 同一条判据：目标必须是在职员工（停用的人接手 = 投喂直接被拒，任务静默停住）。
+            await assertOwnerClaimable(newOwnerId)
+            // in_progress 换人 = 交接：`claimed_at` 从这里重新计时（不重置的话新人一接手就可能
+            // 判 overdue 被回收 —— 他还没动手就先背了前任的账）。pending 没开工，claimed_at 本就是 NULL。
+            // 等待态一并清掉：那条求助问的是**前任**卡在哪，对新负责人没有意义；
+            // 留着会让新任务带着「等待答复」进 SLA 跳过名单，谁都不催 → 静默停住。
+            // 待验收（submitted）由 WHERE 拒掉：活已经交完，换执行人没有意义，要先打回。
+            const sql =
+                'UPDATE dasep_task SET owner_id = ?, ' +
+                "claimed_at = CASE WHEN status = 'in_progress' THEN strftime('%s','now') * 1000 ELSE claimed_at END, " +
+                'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "WHERE id = ? AND revision = ? AND status <> 'completed' AND cancelled_at IS NULL " +
+                "AND (review_state IS NULL OR review_state <> 'submitted')"
+            return casUpdate(
+                id,
+                expectedRevision,
+                sql,
+                [newOwnerId, id, expectedRevision],
+                '不允许改派（已完成 / 已叫停 / 待验收的任务不能换负责人）',
+            )
         },
 
         async recordReclaim(id, expectedRevision) {
@@ -397,6 +448,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             const sql =
                 "UPDATE dasep_task SET status = 'pending', owner_id = NULL, claimed_at = NULL, " +
                 'last_reclaim_owner_id = owner_id, ' +
+                'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
                 "last_reclaimed_at = strftime('%s','now') * 1000, reclaim_count = reclaim_count + 1, " +
                 "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status = 'in_progress' AND review_state IS NULL"
@@ -405,8 +457,19 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
 
         async complete(id, expectedRevision) {
             assertValidTaskId(id)
-            const sql = "UPDATE dasep_task SET status = 'completed', revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status IN ('pending','in_progress')"
-            const task = await casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许完成（须 pending/in_progress）')
+            // 待验收（review_state='submitted'）**不能**走 complete：那会把 status 直接置 completed，
+            // 而 review_state 还挂着 submitted —— 库里出现「已完成 + 待验收」的矛盾态，
+            // 且因绕过 acceptReview 而**不会解锁下游**（下游永远 pending，谁也不知道为什么）。
+            // 验收档关闭（reviewMode=off）时不会有 submitted，这条守卫对旧行为零影响。
+            const sql =
+                "UPDATE dasep_task SET status = 'completed', ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status IN ('pending','in_progress') AND (review_state IS NULL OR review_state <> 'submitted')"
+            const task = await casUpdate(
+                id,
+                expectedRevision,
+                sql,
+                [id, expectedRevision],
+                '不允许完成（须 pending/in_progress，且不能处于待验收 —— 待验收请走验收通过）',
+            )
             await settleCompleted(task)
             return task
         },
@@ -420,7 +483,10 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // 留着会让新一轮的待验收看起来像「已经有人看过了」。
             const sql =
                 "UPDATE dasep_task SET review_state = 'submitted', submitted_at = ?, reviewed_at = NULL, " +
-                'reviewed_by = NULL, review_note = NULL, revision = revision + 1, ' +
+                'reviewed_by = NULL, review_note = NULL, ' +
+                // 交付即出口：等待答复的挂起一并清掉，否则详情页会同时显示「待验收」和「等待答复」。
+                'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
+                'revision = revision + 1, ' +
                 "updated_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status IN ('pending','in_progress') " +
                 "AND (review_state IS NULL OR review_state = 'rejected')"
@@ -449,6 +515,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             const sql =
                 "UPDATE dasep_task SET review_state = 'rejected', reviewed_at = ?, reviewed_by = ?, " +
                 'review_note = ?, last_error = ?, submitted_at = NULL, ' +
+                'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
                 "claimed_at = strftime('%s','now') * 1000, revision = revision + 1, " +
                 "updated_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status = 'in_progress' AND review_state = 'submitted'"
@@ -464,8 +531,89 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             return rows.map(rowToTask)
         },
 
-        async cancel(id, expectedRevision, reason) {
+        async listPendingDispatch(limit) {
+            const n = typeof limit === 'number' && Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : 100
+            const rows = await db.query<Record<string, unknown>>(
+                `SELECT ${TASK_COLS} FROM dasep_task WHERE dispatch_state = 'proposed' AND status = 'pending' AND cancelled_at IS NULL ORDER BY created_at ASC LIMIT ?`,
+                [n],
+            )
+            return rows.map(rowToTask)
+        },
+
+        async approveDispatch(id, expectedRevision) {
             assertValidTaskId(id)
+            // 只摘闸，不动 status：认领与投喂在调用方（要先看 blockedBy 满不满足）。
+            const sql =
+                "UPDATE dasep_task SET dispatch_state = 'approved', revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "WHERE id = ? AND revision = ? AND status = 'pending' AND dispatch_state = 'proposed'"
+            return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许批准派发（须待派发）')
+        },
+
+        async rejectDispatch(id, expectedRevision, reason) {
+            assertValidTaskId(id)
+            const at = nextTs()
+            const note = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : '未通过派发确认（未写明原因）'
+            const checkpoint: TeamTaskCheckpoint = { note, stage: 'dispatch-rejected', at }
+            // 驳回 = 这张单作废：复用「叫停」的终态形状（completed + cancelled_at），
+            // 再加 dispatch_state='rejected' 让面板能区分「人否掉的草案」与「跑一半被叫停的活」。
+            // 原因只写 checkpoint / last_error —— **不碰 review_note**：那是验收字段，
+            // 混用会让详情页看起来「验收过并被驳回」，而这条任务从来没开工过。
+            const sql =
+                "UPDATE dasep_task SET status = 'completed', cancelled_at = ?, dispatch_state = 'rejected', " +
+                'checkpoint = ?, last_error = ?, ' +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "WHERE id = ? AND revision = ? AND status = 'pending' AND dispatch_state = 'proposed'"
+            return casUpdate(
+                id,
+                expectedRevision,
+                sql,
+                [at, JSON.stringify(checkpoint), note, id, expectedRevision],
+                '不允许驳回派发（须待派发）',
+            )
+        },
+
+        async ask(id, expectedRevision, question, askedTo) {
+            assertValidTaskId(id)
+            const q = typeof question === 'string' ? question.trim() : ''
+            if (q === '') throw new Error('[dasep-storage] 求助内容不能为空')
+            const at = nextTs()
+            // 只允许在「真在执行」的任务上挂起：待验收（submitted）本身已经是「等人」，
+            // 再叠一层求助会让两种等待混在一起，答复方不知道该回哪一个。
+            // 重复调用 = 覆盖问题（员工补充信息时比分两次提问自然），`asked_at` 随之刷新 ——
+            // 这意味着前面那段等待会被重新算进员工头上；但补充提问本身就说明他在推进，
+            // 而且真卡着不动的任务会由超时兜底接走，不至于无声无息。
+            const sql =
+                "UPDATE dasep_task SET ask_state = 'waiting', ask_question = ?, asked_at = ?, asked_to = ?, " +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "WHERE id = ? AND revision = ? AND status = 'in_progress' AND (review_state IS NULL OR review_state = 'rejected')"
+            return casUpdate(id, expectedRevision, sql, [q, at, askedTo, id, expectedRevision], '不允许发起求助（须进行中且未交付）')
+        },
+
+        async answerAsk(id, expectedRevision) {
+            assertValidTaskId(id)
+            // 顺延 `claimed_at`：把「等人答复」这段从任务耗时里剔掉。不做这一步，
+            // 等了两天的任务一恢复就被判 overdue 直接回收 —— 员工等指示反而被判超时，
+            // 是这套流程最容易得罪人的一种错。
+            // SQLite 的 UPDATE 右侧一律读**旧行值**，所以 claimed_at 与 asked_at 同时引用是安全的。
+            const sql =
+                "UPDATE dasep_task SET ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, " +
+                "claimed_at = CASE WHEN claimed_at IS NULL OR asked_at IS NULL THEN claimed_at " +
+                "ELSE claimed_at + (strftime('%s','now') * 1000 - asked_at) END, " +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "WHERE id = ? AND revision = ? AND ask_state = 'waiting'"
+            return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许答复（任务不在等待答复中）')
+        },
+
+        async listWaitingAsk(limit) {
+            const n = typeof limit === 'number' && Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : 100
+            const rows = await db.query<Record<string, unknown>>(
+                `SELECT ${TASK_COLS} FROM dasep_task WHERE ask_state = 'waiting' AND status = 'in_progress' AND cancelled_at IS NULL ORDER BY asked_at ASC LIMIT ?`,
+                [n],
+            )
+            return rows.map(rowToTask)
+        },
+
+        async cancel(id, expectedRevision, reason) {            assertValidTaskId(id)
             const at = nextTs()
             const note = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : '已叫停'
             const checkpoint: TeamTaskCheckpoint = { note, stage: 'cancelled', at }
@@ -474,6 +622,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             const sql =
                 "UPDATE dasep_task SET status = 'completed', cancelled_at = ?, checkpoint = ?, " +
                 'review_state = NULL, submitted_at = NULL, reviewed_at = NULL, reviewed_by = NULL, review_note = NULL, ' +
+                'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
                 "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status IN ('pending','in_progress')"
             const task = await casUpdate(id, expectedRevision, sql, [at, JSON.stringify(checkpoint), id, expectedRevision], '不允许叫停（任务已结算）')
@@ -528,8 +677,10 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // 待验收（review_state='submitted'）**不进来**：那不是员工卡住，是等真人点头。
             // 放进来会被判 stale → 催员工「请回报进度」，而员工早就交付了 —— 催促打给了错的人。
             // 这类任务的时限由「超时自动通过」那条路兜（见 index.ts 的 tick）。
+            // 等待答复（ask_state='waiting'）同理：他确实在等人回话，催他等于催一个正确的人做错的事。
+            // 恢复那一刻由 answerAsk 顺延 claimed_at，超时计时从答复后重新起算。
             const rows = await db.query<Record<string, unknown>>(
-                "SELECT " + TASK_COLS + " FROM dasep_task WHERE status = 'in_progress' AND owner_id IS NOT NULL AND dead_letter = 0 AND (review_state IS NULL OR review_state = 'rejected') ORDER BY updated_at ASC LIMIT ?",
+                "SELECT " + TASK_COLS + " FROM dasep_task WHERE status = 'in_progress' AND owner_id IS NOT NULL AND dead_letter = 0 AND (review_state IS NULL OR review_state = 'rejected') AND (ask_state IS NULL OR ask_state <> 'waiting') ORDER BY updated_at ASC LIMIT ?",
                 [limit],
             )
             return rows.map(rowToTask)
@@ -548,8 +699,9 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
 
         async listForFaultLoop(limit = 50) {
             // S35 容错闭环：在飞任务里「已记录失败（last_error 非空）且未转死信」的，按最后活动升序。
+            // 等待答复的不进来：那是等人回话，不是任务在失败循环里打转（重试判定对它没有意义）。
             const rows = await db.query<Record<string, unknown>>(
-                `SELECT ${TASK_COLS} FROM dasep_task WHERE status = 'in_progress' AND last_error IS NOT NULL AND dead_letter = 0 ORDER BY updated_at ASC LIMIT ?`,
+                `SELECT ${TASK_COLS} FROM dasep_task WHERE status = 'in_progress' AND last_error IS NOT NULL AND dead_letter = 0 AND (ask_state IS NULL OR ask_state <> 'waiting') ORDER BY updated_at ASC LIMIT ?`,
                 [limit],
             )
             return rows.map(rowToTask)

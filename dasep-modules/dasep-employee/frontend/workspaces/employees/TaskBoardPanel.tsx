@@ -20,10 +20,15 @@ import type { EmployeeRpc } from './shared'
 import TaskBoard from './TaskBoard'
 import styles from './employees.module.scss'
 
-export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onOpenPublish, onOpenView, onOpenArtifacts, onOpenAudit }: {
+export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenTaskChat, onOpenPublish, onOpenView, onOpenArtifacts, onOpenAudit, onPendingReviewCount, onPendingDispatchCount }: {
   rpc: EmployeeRpc
   /** 初始过滤目标（'team:<id>' / 'emp:<id>' / ''；员工/团队菜单「任务列表」跳入时带上）。 */
   initialTarget?: string
+  /**
+   * 挂载时的默认 tab。侧栏入口带角标点进来时给 `'review'` —— 有活等点头就直接落到那页，
+   * 不用人再自己找 tab。只在挂载时生效（页内切换由本组件自己管）。
+   */
+  initialTab?: 'active' | 'dispatch' | 'ask' | 'review' | 'history'
   /** S37：从任务行打开「每任务独立会话」（覆盖在本页之上）。 */
   onOpenTaskChat?: (employeeId: string, taskId: string) => void
   /** 头部「发布任务」→ 独立发布页。 */
@@ -34,9 +39,16 @@ export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onO
   onOpenArtifacts: (taskId: string, taskTitle: string) => void
   /** 「审计」→ 独立审计页（token 消耗 / 模型调用链 / 工具调用 / 权限审批）。 */
   onOpenAudit: (taskId: string, taskTitle: string) => void
+  /**
+   * 待验收条数回传（侧栏角标用）。这里算出来比父级再打一次接口准：
+   * 人点完「通过」后本页会 `loadTasks()`，回调立刻把数字带上去，不用等 60s 轮询。
+   */
+  onPendingReviewCount?: (count: number) => void
+  /** 待派发条数回传（同上：点完批准/驳回立刻更新角标，不等 60s 轮询）。 */
+  onPendingDispatchCount?: (count: number) => void
 }) {
-  /** 当前 tab：进行中 / 历史（tab 按钮嵌在头部标题行居中）。 */
-  const [tab, setTab] = useState<'active' | 'history'>('active')
+  /** 当前 tab：进行中 / 待验收 / 历史（tab 按钮嵌在头部标题行居中）。 */
+  const [tab, setTab] = useState<'active' | 'dispatch' | 'ask' | 'review' | 'history'>(initialTab ?? 'active')
   // 搜索（无文本标签，纯控件）：标题关键字 + 群聊/数字员工
   const [keyword, setKeyword] = useState('')
   /** 'team:<id>' / 'emp:<id>' / ''（全部）。 */
@@ -106,8 +118,49 @@ export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onO
     if (kw !== '') list = list.filter((t) => t.title.toLowerCase().includes(kw))
     if (target.startsWith('team:')) list = list.filter((t) => t.teamId === target.slice(5))
     else if (target.startsWith('emp:')) list = list.filter((t) => t.ownerId === target.slice(4))
-    return list.filter((t) => (tab === 'history' ? t.status === 'completed' : t.status !== 'completed'))
+    // 待派发 = status 仍是 pending + dispatch_state='proposed'（Lead 提了草案，等人点头）。
+    if (tab === 'dispatch') return list.filter((t) => t.dispatchState === 'proposed')
+    if (tab === 'history') return list.filter((t) => t.status === 'completed')
+    // 待验收 = status 仍是 in_progress + review_state='submitted'（不是第 4 种 status）。
+    if (tab === 'review') return list.filter((t) => t.reviewState === 'submitted')
+    // 待答复 = in_progress + ask_state='waiting'（员工卡住、SLA 已暂停）。
+    // 只有这部分才需要「有人开口」，所以单开一个 tab，不与「进行中」混在一起。
+    if (tab === 'ask') return list.filter((t) => t.askState === 'waiting')
+    // 进行中：把还没点头的草案挡在外面 —— 它既没开工也不该被当成「在做」。
+    return list.filter((t) => t.status !== 'completed' && t.dispatchState !== 'proposed')
   }, [allTasks, keyword, target, tab])
+
+  /** 待验收总数（**不受搜索/目标/当前 tab 影响**：角标的意义是「总共还有多少等我点头」）。 */
+  const pendingReviewTotal = useMemo(
+    () => (allTasks ?? []).filter((t) => t.reviewState === 'submitted' && t.cancelledAt === null).length,
+    [allTasks],
+  )
+  useEffect(() => {
+    // 首载（allTasks === null）先不回调：否则会把 0 推给侧栏角标，让它闪一下「没有」再变回真实数字。
+    if (allTasks === null) return
+    onPendingReviewCount?.(pendingReviewTotal)
+  }, [allTasks, pendingReviewTotal, onPendingReviewCount])
+
+  /** 待派发总数（同口径：不随筛选变化）。 */
+  const pendingDispatchTotal = useMemo(
+    () => (allTasks ?? []).filter((t) => t.dispatchState === 'proposed' && t.cancelledAt === null).length,
+    [allTasks],
+  )
+  useEffect(() => {
+    if (allTasks === null) return
+    onPendingDispatchCount?.(pendingDispatchTotal)
+  }, [allTasks, pendingDispatchTotal, onPendingDispatchCount])
+
+  /**
+   * 等待答复总数（同口径：不随筛选变化）。
+   *
+   * 这里**不过滤 askedTo**：tab 是「谁在等」的完整清单（Lead 待答的也算，人是团队负责人，
+   * 看得见全部更有用）；而侧栏角标只数「等真人」的那些（见 Employees 里 pendingAsk 的注释）。
+   */
+  const pendingAskTotal = useMemo(
+    () => (allTasks ?? []).filter((t) => t.askState === 'waiting' && t.cancelledAt === null).length,
+    [allTasks],
+  )
 
   const panelCls = [styles.chatPanel, styles.pagePanel].join(' ')
 
@@ -124,6 +177,29 @@ export default function TaskBoardPanel({ rpc, initialTarget, onOpenTaskChat, onO
             onClick={() => setTab('active')}
           >
             进行中任务
+          </button>
+          <button
+            type="button"
+            className={tab === 'dispatch' ? `${styles.chatTab} ${styles.chatTabActive}` : styles.chatTab}
+            onClick={() => setTab('dispatch')}
+            title="Lead 拆分出来、等你点头才开工的任务：批准即叫醒负责人，驳回要写原因"
+          >
+            待派发{pendingDispatchTotal > 0 ? ` ${pendingDispatchTotal}` : ''}
+          </button>
+          <button
+            type="button"
+            className={tab === 'ask' ? `${styles.chatTab} ${styles.chatTabActive}` : styles.chatTab}
+            onClick={() => setTab('ask')}
+            title="员工卡住、发起求助后任务会挂起（SLA 暂停）：点进去答一句，他就能继续"
+          >
+            待答复{pendingAskTotal > 0 ? ` ${pendingAskTotal}` : ''}
+          </button>
+          <button
+            type="button"
+            className={tab === 'review' ? `${styles.chatTab} ${styles.chatTabActive}` : styles.chatTab}
+            onClick={() => setTab('review')}            title="员工已交付、等你点头的任务：通过才结算并解锁后继任务，打回必须写原因"
+          >
+            待验收{pendingReviewTotal > 0 ? ` ${pendingReviewTotal}` : ''}
           </button>
           <button
             type="button"

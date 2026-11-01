@@ -14,11 +14,11 @@ import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync, existsSync } from 'node:fs'
 import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createPersonalTaskStore, createRoutineStore } from './db/index.ts'
 import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
-import { createAppDbAt, ensureSkillSchema, createSkillStore } from '@dasep-ai/storage'
-import { parseMentions, planGoalTasks, classifyTaskFault } from './domain/index.ts'
+import { createAppDbAt, ensureSkillSchema, createSkillStore, patchDesktopConfig } from '@dasep-ai/storage'
+import { parseMentions, planGoalTasks, classifyTaskFault, normalizeCapabilityAllowlist } from './domain/index.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
-import { getDefaultLogger, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
+import { getDefaultLogger, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, loadPermissionMatrix, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
 import { createEmployeeSessionService, createWorkspaceResolver, getSessionsService } from './employee-session-service.js'
@@ -27,7 +27,8 @@ import { createEmployeeMailboxService } from './employee-mailbox-service.js'
 import { createEmployeeRunningTurnRegistry } from './employee-running-turns.js'
 import { createEmployeeApprovalService } from './employee-approvals.js'
 import { createEmployeeCollabTools, type CollabToolRegistry } from './employee-collab-tools.js'
-import { afterAccept, type TaskSettleDeps } from './employee-task-settle.ts'
+import { afterAccept, approveAndStart, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
+import { recoverExpiredAsks, type TaskAskDeps } from './employee-task-ask.ts'
 // G1（2026-11-01）：常驻职责（对标 Grok Bot 的 routine）—— 定时闹钟 + 业务事件唤醒。
 import { createRoutineScheduler } from './employee-routine-scheduler.js'
 import { runRoutine } from './employee-routine-runner.js'
@@ -35,6 +36,12 @@ import { registerTicketTick, runTicketTick } from './ticket-runtime.js'
 // T10（2026-11-01）：事件工单运行时装配（前九步的零件在这里接成一台机器）。
 import { createTicketService, type TicketService } from './ticket-service.js'
 import { pluginChannelMethods, type PluginManagerLike } from './plugin-market-rpc.js'
+// IM 通道（QQ）：手机 QQ ↔ 员工/团队。零第三方依赖（Node 内置 fetch / WebSocket）。
+import { createQqChannel, type QqChannel } from './im/qq-channel.js'
+// 扫码接入（2026-11-01 晚）：模块自带，不依赖官方插件的路由 —— 插件停用也能出码。
+import { initQqScan, qqScanState, resetQqScanState, startQqScan } from './im/qq-scan-bind.js'
+// 团队聊天室镜像：员工在群里说的话顺带回发到绑定过的 QQ 群（装饰 chatStore，业务侧零改动）。
+import { withTeamImMirror } from './im/team-mirror.js'
 
 export const name = 'dasep-employee-store'
 
@@ -76,6 +83,8 @@ let imBridgeStore: ReturnType<typeof createImBridgeStore> | null = null
 let leadIntentStore: ReturnType<typeof createLeadIntentStore> | null = null
 let employeeMarketStore: IEmployeeMarketStore | null = null
 let routineStore: ReturnType<typeof createRoutineStore> | null = null
+/** QQ 通道（无凭据时不创建连接；module 级持有便于 60s 巡检 sync 与卸载 stop）。 */
+let qqChannel: QqChannel | null = null
 
 /** 取员工 DAO（未初始化返回 null —— 调用方惰性处理，不抛）。 */
 export function getEmployeeStore() { return employeeStore }
@@ -219,7 +228,7 @@ async function ensureBuiltinLead(db: { query<T>(sql: string, params?: unknown[])
             role,
             persona,
             model: '',
-            capabilityAllowlist: ['read', 'write', 'edit', 'webFetch', 'tool-subagent'],
+            capabilityAllowlist: ['read', 'write', 'edit', 'web_fetch', 'subagent'],
             capabilityTags: [...tags],
             kind: 'lead',
             isBuiltin: true,
@@ -270,7 +279,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   taskBoardStore = createTaskBoardStore(db, {
     reclaimCooldownMs: () => getEmployeeModuleSettings().sla.reclaimCooldownMinutes * 60_000,
   })
-  chatStore = createChatStore(db)
+  chatStore = withTeamImMirror(createChatStore(db), () => qqChannel)
   meetingStore = createMeetingStore(db)
   auditStore = createAuditStore(db)
   imBridgeStore = createImBridgeStore(db)
@@ -460,6 +469,35 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     {
       ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService, runningTurns, routineStore, ticketService),
       ...pluginChannelMethods(() => pluginManagerBox.current),
+      // IM 通道状态与「立即对齐」（2026-11-01）：通道实例活在 apply 里、不在 employee-rpc 的
+      // 依赖里，所以这两个方法只能在这里挂（闭包读 module 级 qqChannel，调用时才是最新值）。
+      // 设置页保存凭据后调 sync 就能立刻连上，不必等 60s 巡检。
+      'employee/imChannelStatus': async () => qqChannel?.status() ?? {
+        enabled: false,
+        configured: false,
+        connected: false,
+        appId: '',
+        detail: 'idle',
+        source: 'none' as const,
+      },
+      'employee/imChannelSync': async () => {
+        qqChannel?.sync()
+        return qqChannel?.status() ?? null
+      },
+      // 扫码接入（2026-11-01 晚）：二维码由**本模块**用官方 SDK 自己出，
+      // 不再借插件 `/qqbot/im-qqbot/bind` 路由 —— 所以插件开着/停着都能扫码。
+      'employee/imScanStart': async () => startQqScan(),
+      'employee/imScanState': async () => qqScanState(),
+      'employee/imScanReset': async () => {
+        // 解绑机器人：清凭据（空串覆盖、键保留）→ 通道停 → 扫码状态回 idle。
+        const cur = getEmployeeModuleSettings()
+        patchDesktopConfig({
+          employeeModule: { im: { ...cur.im, qqAppId: '', qqAppSecret: '', qqEnabled: false } },
+        })
+        qqChannel?.sync()
+        resetQqScanState()
+        return qqChannel?.status() ?? null
+      },
     },
   )
   // S25：把员工能力面挂到共享 backendCtx（dasep-im 模块同样挂 ctx.dasepImApi；
@@ -500,10 +538,64 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       }
       return false
     }
+  // 员工能力白名单（归一后的真实工具名）→ host 的 light 工具档据此豁免，避免「配了 web_fetch
+  // 却被当非核心工具摘掉」。返回空数组 = 非员工 / 查库失败（host 侧只是不豁免）。
+  ;(ctx as unknown as { dasepEmployeeAllowToolsResolver?: (sid: string) => Promise<readonly string[]> })
+    .dasepEmployeeAllowToolsResolver = async (sessionId: string): Promise<readonly string[]> => {
+    if (sessionId === '') return []
+    try {
+      const sess = await sessionStore!.getBySession(sessionId)
+      if (sess === undefined) return []
+      const emp = await employeeStore!.get(sess.employeeId)
+      if (emp === undefined || emp.status !== 'active') return []
+      return normalizeCapabilityAllowlist(emp.capabilityAllowlist, loadPermissionMatrix().toolGroups)
+    } catch {
+      return []
+    }
+  }
   // S25 桥接装配（依赖归本模块：store + employee api；inbound 注册归 im 模块，它持有
   // setInboundHandler——im 模块 apply 检测本模块挂出的两件套后创建桥接并注册）。
   const shared = ctx as unknown as { dasepImApi?: ImBridgeTransportApi; dasepImBridgeStore?: ReturnType<typeof createImBridgeStore> }
   shared.dasepImBridgeStore = imBridgeStore
+  // ── QQ 通道（2026-11-01）：手机 QQ ↔ 员工/团队 ───────────────────────────
+  // 为什么通道放在本模块而不是独立的 dasep-im：它要按 dasep_im_binding 路由到员工/团队，
+  // 依赖的仓储与会话服务全在这里；而「没配 AppID/Secret 就不启动」等于零成本。
+  //
+  // 与官方插件的关系（2026-11-01 用户口径）：**两套并存、各用各的机器人**。
+  //   · 主程序里用插件扫码 → 消息进它自己的 agent（走「新建任务对话」）；
+  //   · 数字员工「IM 绑定」页扫码 → 消息进本通道（员工 / 团队）。
+  // 唯一红线：**同一个机器人 AppID 不能两边都收**（会双回）；不同 appId 互不影响。
+  // 本页二维码由本模块自己出（`im/qq-scan-bind.ts`），插件开着还是停着都不影响出码。
+  qqChannel = createQqChannel({
+    store: imBridgeStore!,
+    employeeApi,
+    listEmployees: () => employeeStore!.list(),
+    getEmployee: async (id) => {
+      const emp = await employeeStore!.get(id)
+      return emp === undefined ? undefined : { id: emp.id, name: emp.name, status: emp.status }
+    },
+    getTeam: async (id) => {
+      const team = await teamStore!.get(id)
+      return team === undefined ? undefined : { id: team.id, name: team.name }
+    },
+    listTeams: async () => (await teamStore!.list()).map((t) => ({ id: t.id, name: t.name })),
+  })
+  // 出站半条链（员工回合结束 → outbox → 本通道）靠这个属性把通道交给 outbox 消费者；
+  // 消费者每 tick 惰性读取，所以晚到这里赋值也不影响。
+  shared.dasepImApi = qqChannel.api
+  qqChannel.sync()
+  // 扫码接入：授权成功 → 凭据写进 `employeeModule.im`（与设置页写同一份 config.yml）→ 立刻重连。
+  // 写盘失败会抛回扫码状态机（前端显示"保存凭据失败：…"），不会静默丢凭据。
+  initQqScan({
+    onBound: async ({ appId, appSecret }) => {
+      const cur = getEmployeeModuleSettings()
+      patchDesktopConfig({
+        employeeModule: { im: { ...cur.im, qqAppId: appId, qqAppSecret: appSecret, qqEnabled: true } },
+      })
+      qqChannel?.sync()
+    },
+    log: (message) => log().info(message, { where: `${WHERE.file}#initQqScan` }),
+  })
   // S25d 回复回发出站消费者：轮询 outbox pending → imApi.send 回发外部 → markSent。
   // 持久化队列：进程崩溃不丢，重启续发。
   // ⚠️ 时序：必须**无条件启动**、每 tick 惰性查 dasepImApi——im 模块可能晚于本模块 apply
@@ -517,6 +609,14 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       try {
         const imApi = shared.dasepImApi
         if (imApi === undefined) return // im 模块尚未装配，本轮跳过
+        // 被动回复窗口早过的回复再试也不会成功（员工跑太久 / 连接断了）：直接退役并留痕，
+        // 否则它们会永远 pending，每 2 秒被重扫一次。
+        const expired = await imBridgeStore!.expireOutbox(15 * 60_000)
+        if (expired > 0) {
+          log().warn(`IM 回复有 ${expired} 条超出被动回复窗口未送达（可在 dasep 内查看原文）`, {
+            where: `${WHERE.file}#outbox`,
+          })
+        }
         const items = await imBridgeStore!.takePendingOutbox(10)
         for (const it of items) {
           const ok = await imApi.send({ channel: it.channel, chatType: it.chatType, to: it.externalKey, text: it.text })
@@ -752,6 +852,27 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     if (tb === null || cs === null || ts === null || es === null) return null
     return { taskBoard: tb, chat: cs, teams: ts, employees: es, mailbox: mailboxService }
   }
+  /**
+   * 求助超时兜底的依赖（同 settleDepsOf 的收窄理由）。
+   *
+   * 比工具侧多一个 `sendToTaskChat`：兜底是**替无人答复的求助收尾**，
+   * 员工必须收到「没人答你，你自己决定」这句话，否则任务恢复了但他不知道。
+   */
+  const askDepsOf = (): TaskAskDeps | null => {
+    const tb = taskBoardStore
+    const cs = chatStore
+    const ts = teamStore
+    const es = employeeStore
+    if (tb === null || cs === null || ts === null || es === null) return null
+    return {
+      taskBoard: tb,
+      chat: cs,
+      teams: ts,
+      employees: es,
+      mailbox: mailboxService,
+      sendToTaskChat: (employeeId: string, taskId: string, text: string) => sessionService.sendTaskChat(employeeId, taskId, text),
+    }
+  }
   let supervisorTimer: ReturnType<typeof setInterval> | null = null
   // P0-2：防重入 in-flight 锁（与 outbox / leadIntent 同款）—— 60s 一轮重活，回调未结束时下一 tick 不进入。
   const supervisorBusy = { v: false }
@@ -837,8 +958,62 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         } catch (err) {
           log().warn('验收超时兜底失败（下轮重试）', { where: `${WHERE.file}#apply()`, error: String(err) })
         }
-        // P5 / S34 SLA 看门狗：扫描 in_progress 任务，用 common 的 evaluateWatchLevel 做三段式分类，
-        // 仅在本轮评级相对上轮「翻转」时动作一次（写 sla_state + 通知），避免每 60s 刷屏。
+        // 待派发超时兜底（2026-11-01）：默认 escalate = **什么都不做**（一直等人）——
+        // 把「该不该派这活」替人决定，比让任务多等两天糟糕得多。只有显式选了
+        // auto-approve / reject 的部署才在这里动作，且一律留痕（操作人 system:timeout）。
+        try {
+          const assignPolicy = getEmployeeModuleSettings().assign
+          if (assignPolicy.assignReviewEnabled && assignPolicy.reviewTimeoutAction !== 'escalate' && assignPolicy.reviewTimeoutMinutes > 0) {
+            const deadline = Date.now() - assignPolicy.reviewTimeoutMinutes * 60_000
+            const settle = settleDepsOf()
+            for (const draft of await taskBoardStore!.listPendingDispatch(50)) {
+              if (draft.createdAt > deadline) continue
+              try {
+                if (settle === null) break
+                if (assignPolicy.reviewTimeoutAction === 'auto-approve') {
+                  const leadId = (await teamStore!.get(draft.teamId))?.leadEmployeeId ?? draft.ownerId ?? 'system:timeout'
+                  await approveAndStart(settle, draft, leadId, 'system:timeout')
+                } else {
+                  await rejectDispatchWithNote(
+                    settle,
+                    draft,
+                    'system:timeout',
+                    `超时 ${assignPolicy.reviewTimeoutMinutes} 分钟未确认，按设置自动驳回`,
+                  )
+                }
+                log().info('待派发超时 → 按设置处理', {
+                  where: `${WHERE.file}#apply()`,
+                  taskId: draft.id,
+                  action: assignPolicy.reviewTimeoutAction,
+                  waitedMs: Date.now() - draft.createdAt,
+                })
+              } catch {
+                // 单条失败（并发被真人抢先处理 / revision 变了）不阻断其余
+              }
+            }
+          }
+        } catch (err) {
+          log().warn('派发确认超时兜底失败（下轮重试）', { where: `${WHERE.file}#apply()`, error: String(err) })
+        }
+        // 求助超时兜底（2026-11-01）：`task_ask` 会暂停 SLA 计时（不催正在等人回话的员工），
+        // 代价是「没人答就永远停在那儿」。所以必须有这条到点唤醒。
+        // 动作**不是替人拍板**：恢复任务 + 明确告诉他没人回复、请自行按最合理方式推进并写清判断。
+        // 最坏结果是员工自己做了个决定（可复盘），而不是任务静默死掉。
+        try {
+          const askTimeout = getEmployeeModuleSettings().task.askTimeoutHours
+          if (askTimeout > 0) {
+            const deps = askDepsOf()
+            if (deps !== null) {
+              const handled = await recoverExpiredAsks(deps, askTimeout)
+              if (handled > 0) {
+                log().info('求助超时 → 恢复执行', { where: `${WHERE.file}#apply()`, handled, hours: askTimeout })
+              }
+            }
+          }
+        } catch (err) {
+          log().warn('求助超时兜底失败（下轮重试）', { where: `${WHERE.file}#apply()`, error: String(err) })
+        }
+        // P5 / S34 SLA 看门狗：扫描 in_progress 任务，用 common 的 evaluateWatchLevel 做三段式分类，        // 仅在本轮评级相对上轮「翻转」时动作一次（写 sla_state + 通知），避免每 60s 刷屏。
         // stale → 聊天室催办（不回收）；overdue → release 回 pending 退回待认领 + 通知 Lead 重派。
         const slaTasks = await taskBoardStore!.listInProgressForSla(50)
         for (const task of slaTasks) {
@@ -1052,6 +1227,13 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         } catch (err) {
           log().warn(`工单看门狗本轮失败：${String(err)}`, { where: `${WHERE.file}#apply()` })
         }
+        // IM 通道：设置页刚改了 AppID/开关（或连接断了）时靠这一轮兜底对齐。
+        // sync 是幂等的：配置未变且已有连接 → 直接返回，不发任何网络请求。
+        try {
+          qqChannel?.sync()
+        } catch (err) {
+          log().warn(`QQ 通道同步失败：${String(err)}`, { where: `${WHERE.file}#apply()` })
+        }
 
     } catch {
       // 单轮巡检失败不阻断（下轮重试）
@@ -1071,6 +1253,13 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     clearInterval(outboxTimer)
     if (leadIntentTimer !== null) clearInterval(leadIntentTimer)
     if (supervisorTimer !== null) clearInterval(supervisorTimer)
+    // IM 通道先停（会关 ws + 摘心跳 + 重连定时器），再清仓储引用。
+    try {
+      qqChannel?.stop()
+    } catch {
+      /* 已停 */
+    }
+    qqChannel = null
     employeeStore = null
     teamStore = null
     skillStore = null

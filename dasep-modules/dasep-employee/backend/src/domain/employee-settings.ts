@@ -24,14 +24,20 @@
 /** 任务派发：审核开关 + Lead 意图链 + 派单上限。 */
 export interface EmployeeAssignSettings {
     /**
-     * 派单前人工审核开关（2026-10-30 新增配置位）：true = Lead 拆分出的任务**先挂起等
-     * 真人确认，再分配给执行员工**。注意：审核流程（任务板审核区 + pending_review 状态）
-     * 落地前本开关只落库不生效 —— 先把配置位占住，流程实现后无需再动 schema。
+     * 派单前人工审核开关（2026-10-30 占位，**2026-11-01 真正落地**）：true = Lead 拆分出的任务
+     * 先停在「待派发」（`dispatch_state='proposed'`），真人批准后才认领并投喂执行员工。
+     *
+     * **默认 true**：用户口径是「默认要真人确认，也可以关掉」。关掉 = 回到旧的「派完即开工」。
+     * 只拦 Lead 的 `task_assign`；@员工 / 人工建单 / Lead 意图那条路不经过这道闸（入口不同，
+     * 那些本来就是真人自己发起的动作，再拦一次等于让人确认自己说过的话）。
      */
     assignReviewEnabled: boolean
-    /** 审核超时动作：auto-approve=自动放行；reject=拒绝并通知；escalate=转真人升级。 */
+    /**
+     * 待派发超时动作：auto-approve=到点自动放行并派工；reject=到点自动驳回（草案作废）；
+     * escalate=不动，一直等人（默认 —— 把人该做的决定替人做了，比不做事更糟糕）。
+     */
     reviewTimeoutAction: 'auto-approve' | 'reject' | 'escalate'
-    /** 审核超时时长（分钟）。 */
+    /** 审核超时时长（分钟；只在 reviewTimeoutAction ≠ escalate 时有意义）。 */
     reviewTimeoutMinutes: number
     /** Lead 单次 task_assign 派单上限（条；防一次调用把任务板刷满）。 */
     maxItemsPerCall: number
@@ -195,9 +201,10 @@ export interface EmployeeTicketAdmissionRow {
  * 任务交付验收（2026-11-01）。
  *
  * 与 `assign.assignReviewEnabled` **不是一件事**，别混：
- *   - `assignReviewEnabled` = **派活之前**的审核（Lead 拆出的活先挂起，真人点头才派）；
+ *   - `assignReviewEnabled` = **派活之前**的审核（Lead 拆出的活先停「待派发」，真人点头才派）；
  *   - 本组 = **交付之后**的验收（员工说做完了，真人点头才算完）。
- * 一个是「这活要不要派人」，一个是「这活算不算干完」。
+ * 一个是「这活要不要派人」，一个是「这活算不算干完」。两道闸都开时，一条任务会经过
+ * 真人两次点头（派之前 + 交之后）—— 想少点一次就关掉其中一道。
  *
  * 打开后任务多一个 `submitted`（待验收）态：员工 `task_complete` 只交付不结算，
  * 任务仍是 in_progress（SLA 看门狗据此跳过 —— 在等人，不是员工卡住），
@@ -214,6 +221,27 @@ export interface EmployeeTaskSettings {
      * 面板上能与「人工点头」区分开 —— 不假装是真人验的。
      */
     autoAcceptHours: number
+    /**
+     * 求助挂起超时（小时；0 = 不兜底，一直等）。
+     *
+     * 员工 `task_ask` 会把任务挂起、**暂停 SLA 计时**（他确实在等人回话，催他等于催一个
+     * 正在等指示的人）。代价是：没人答复就会永久挂着 —— 所以必须有这条兜底。
+     * 到点后的动作不是「替人拍板」，而是**恢复执行 + 如实告诉他没人答复**，让他自己按最合理
+     * 的方式推进并在 `task_report` 里写清判断。最坏结果是「员工自己做了个决定（可复盘）」，
+     * 而不是「任务静默死掉」。
+     */
+    askTimeoutHours: number
+    /**
+     * 待办提醒（默认开）：四类「等人点头」的待办**增加**时，在应用内提示一次。
+     *
+     * 为什么需要：待派发 / 待答复 / 待授权 / 待验收都是**后台发生**的 —— 员工在无 UI 会话里
+     * 干活，交付和求助不会触发任何前端回调。此前只有员工页头像角标，人不打开那个页面就
+     * 完全不知道有人在等他，最后靠 72h 兜底「自动通过」收场 —— 闸门等于没起作用。
+     *
+     * 提醒口径：**只在数量增加时提示**（减少静默），同一类增量合并成一条；
+     * 计数不变不重复打扰（一直不处理就一直不催，那属于 SLA 的事，不是提醒的事）。
+     */
+    notifyPending: boolean
 }
 
 /** 数字员工模块全局设置（config.yml `employeeModule` 键的形状）。 */
@@ -228,6 +256,55 @@ export interface EmployeeModuleSettings {
     storage: EmployeeStorageSettings
     ticket: EmployeeTicketSettings
     task: EmployeeTaskSettings
+    im: EmployeeImSettings
+}
+
+/**
+ * IM 通道（QQ，2026-11-01）—— 让手机 QQ 能直接给员工/群发消息。
+ *
+ * ## 为什么配置放在员工模块里
+ *
+ * 通道本体（收 QQ 事件 → 按 `dasep_im_binding` 路由到员工/团队；员工回复 → 回发 QQ）依赖
+ * 员工/团队仓储与会话服务，绑定表、绑定页本来也在这个模块。独立成 `dasep-im` 模块的价值
+ * 只在「不装就不连」，而本通道**没有凭据就根本不启动**，成本为零。
+ *
+ * ## 与 DSH 官方 QQ 插件的关系（2026-11-01 晚修正）
+ *
+ * **两套并存，各用各的机器人**：主程序里用插件（`@tencent-connect/dsh-qqbot`）扫码，
+ * 消息进它自己起的 agent（走「新建任务对话」）；数字员工「IM 绑定」页扫码，
+ * 凭据落到下面的 `im` 配置，消息进员工/团队。
+ *
+ * 唯一的红线是**同一个机器人 AppID 不能两边同时收**（会双回），各扫一个机器人即可 ——
+ * 所以**不需要停用插件**。本页二维码由模块自己出（官方 SDK `qqbot-connector`），
+ * 与插件是否启用无关。
+ *
+ * ## 官方限制（决定了「只能问答、不能实时推送」）
+ *
+ * - 单聊被动回复：用户发消息后 **60 分钟**内有效，每条消息最多回 4 次；
+ * - 群聊被动回复：**5 分钟**内有效，每条最多 5 次；
+ * - **主动消息：每月 4 条**（单聊 per 用户 / 群聊 per 群）—— 所以员工主动说话推不到手机上，
+ *   只能「你发一句，它把这段时间的未读一起回给你」。
+ */
+export interface EmployeeImSettings {
+    /** QQ 通道总开关：false = 不连（连客户端都不创建）。 */
+    qqEnabled: boolean
+    /** QQ 开放平台机器人 AppID（空 = 未配置，通道不启动）。 */
+    qqAppId: string
+    /** QQ 开放平台机器人 AppSecret（空 = 未配置）。 */
+    qqAppSecret: string
+    /**
+     * 未绑定会话的兜底目标：`''` = 不兜底（按名字/昵称找员工，如「小丽，帮我看下…」）；
+     * `employee:<id>` / `team:<id>` = 该 QQ 私聊直接落到这个员工/团队。
+     *
+     * 与 `dasep_im_binding` 的关系：绑定表是**按会话**的精确映射（在「IM 绑定」页配）；
+     * 这里是「所有没配过的会话」的默认落点。逐级回落：绑定 → 本兜底 → 名字解析 → 帮助文案。
+     */
+    qqDefaultTarget: string
+    /**
+     * 会话内前缀路由：true = 已绑定的私聊里也可以用「@小丽 …」「小丽 …」临时改投给另一个人
+     * （只影响这一条消息，不改绑定）。
+     */
+    qqAllowInlineRouting: boolean
 }
 
 /**
@@ -287,8 +364,10 @@ export interface EmployeeRoutineSettings {
 /* ── 代码级默认值（唯一真源；改这里 = 全局生效） ─────────────────────────── */
 export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
     assign: {
-        assignReviewEnabled: false,
-        reviewTimeoutAction: 'reject',
+        // 默认开（2026-11-01）：Lead 拆完的任务先等真人点头才派。关掉即恢复「派完就开工」。
+        assignReviewEnabled: true,
+        // 默认 escalate = 不替人做决定（一直等）。auto-approve/reject 是显式选择才生效。
+        reviewTimeoutAction: 'escalate',
         reviewTimeoutMinutes: 30,
         maxItemsPerCall: 8,
         intentAwaitingTimeoutSeconds: 60,
@@ -356,6 +435,20 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         reviewMode: 'on',
         // 72h 兜底：人忘了一周内还有救，且留痕可查（system:timeout）。
         autoAcceptHours: 72,
+        // 24h：一天的等待足够任何人回一句话；再久就是没人管，该让员工自己往前走了。
+        askTimeoutHours: 24,
+        // 默认开：提醒是三道闸唯一的「主动推」通道，关掉就等于退回「人去翻角标」。
+        notifyPending: true,
+    },
+    im: {
+        // 默认关：没有凭据也连不上，但「关」能让人明确知道通道没跑（而不是报一堆连接错误）。
+        qqEnabled: false,
+        qqAppId: '',
+        qqAppSecret: '',
+        // 不兜底 = 按名字找人（「小丽，帮我看下…」），与既有 IM 绑定页的「默认档」口径一致。
+        qqDefaultTarget: '',
+        // 允许前缀改投：一句话本该能绕开绑定找人，不给开关会让人以为「@ 了没反应」。
+        qqAllowInlineRouting: true,
     },
 }
 
@@ -396,6 +489,19 @@ function toHours(v: unknown, fallback: number, max: number): number {
     if (v === 0) return 0
     const n = typeof v === 'number' ? Math.round(v) : Number.NaN
     if (!Number.isFinite(n) || n < 1 || n > max) return fallback
+    return n
+}
+
+/**
+ * 派发确认超时（分钟）清洗：**越界一律回落默认**，不用 clamp。
+ *
+ * 理由同 `toHours`：clamp 会把一个笔误的 `0` 夹成 1 —— 从「30 分钟后自动放行」静默变成
+ * 「1 分钟后就自动放行」，等于把「等人点头」这道闸关掉。这里没有「0 = 关闭」的语义，
+ * 想关就去关 `assignReviewEnabled`，所以非法值只能是笔误 → 回默认。
+ */
+function toReviewMinutes(v: unknown, fallback: number): number {
+    const n = typeof v === 'number' ? Math.round(v) : Number.NaN
+    if (!Number.isFinite(n) || n < 1 || n > 60 * 24) return fallback
     return n
 }
 
@@ -489,11 +595,12 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
     const storage = obj.storage !== null && typeof obj.storage === 'object' ? (obj.storage as Record<string, unknown>) : {}
     const ticket = obj.ticket !== null && typeof obj.ticket === 'object' ? (obj.ticket as Record<string, unknown>) : {}
     const task = obj.task !== null && typeof obj.task === 'object' ? (obj.task as Record<string, unknown>) : {}
+    const im = obj.im !== null && typeof obj.im === 'object' ? (obj.im as Record<string, unknown>) : {}
     return {
         assign: {
             assignReviewEnabled: toBool(assign.assignReviewEnabled, d.assign.assignReviewEnabled),
             reviewTimeoutAction: toAction(assign.reviewTimeoutAction, d.assign.reviewTimeoutAction),
-            reviewTimeoutMinutes: toInt(assign.reviewTimeoutMinutes, d.assign.reviewTimeoutMinutes, 1, 60 * 24),
+            reviewTimeoutMinutes: toReviewMinutes(assign.reviewTimeoutMinutes, d.assign.reviewTimeoutMinutes),
             maxItemsPerCall: toInt(assign.maxItemsPerCall, d.assign.maxItemsPerCall, 1, 32),
             intentAwaitingTimeoutSeconds: toInt(assign.intentAwaitingTimeoutSeconds, d.assign.intentAwaitingTimeoutSeconds, 5, 3600),
             intentMaxAttempts: toInt(assign.intentMaxAttempts, d.assign.intentMaxAttempts, 1, 10),
@@ -559,6 +666,22 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             reviewMode: task.reviewMode === 'off' ? 'off' : d.task.reviewMode,
             // 0 = 不自动；负数/超上限回落默认（见 toHours：clamp 会把笔误静默变成「永不兜底」）。
             autoAcceptHours: toHours(task.autoAcceptHours, d.task.autoAcceptHours, 24 * 30),
+            // 同上口径：0 是明确的「不兜底」，越界回落默认（别把笔误的 999 夹成 720）。
+            askTimeoutHours: toHours(task.askTimeoutHours, d.task.askTimeoutHours, 24 * 30),
+            // 只有字面 false 才关：提醒关掉是「静默」侧的风险（人看不到闸门），笔误不该让它悄悄失效。
+            notifyPending: task.notifyPending === false ? false : d.task.notifyPending,
+        },
+        im: {
+            // 只有字面 true 才开：通道一开会去连外网、会替员工回 QQ 消息，笔误不该让它自己上线。
+            qqEnabled: im.qqEnabled === true,
+            // 凭据只 trim，不校验格式（AppID 是数字串，AppSecret 是随机串；校验归连接时的报错更准确）。
+            qqAppId: typeof im.qqAppId === 'string' ? im.qqAppId.trim() : d.im.qqAppId,
+            qqAppSecret: typeof im.qqAppSecret === 'string' ? im.qqAppSecret.trim() : d.im.qqAppSecret,
+            // 兜底目标只认 `employee:<uuid>` / `team:<uuid>` 两种形状，其余一律当「不兜底」。
+            qqDefaultTarget: /^(employee|team):[0-9a-f-]{36}$/i.test(typeof im.qqDefaultTarget === 'string' ? im.qqDefaultTarget.trim() : '')
+                ? String(im.qqDefaultTarget).trim()
+                : d.im.qqDefaultTarget,
+            qqAllowInlineRouting: toBool(im.qqAllowInlineRouting, d.im.qqAllowInlineRouting),
         },
     }
 }

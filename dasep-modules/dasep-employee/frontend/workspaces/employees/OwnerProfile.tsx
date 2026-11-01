@@ -1,13 +1,19 @@
 /**
  * 左栏顶部「真人档案」头像卡（参考 GrokBot 首页左上）：
  *  - 中央一枚「外层渐变圆环抱着内层圆」的机器人图标（IconRobot），代表本机真人（你）；
+ *  - 头像**右下角**一枚小圆钮 = 任务板入口：没有待办时是低调的 layers 图标，
+ *    有待办时变成红色数字圆点（这是「人该动手」的信号，必须一眼看见）；
+ *    数字 = 待派发 + 待授权 + 待验收 —— 三类都是「人不点头活儿就停」，分三个角标谁也看不清总数；
  *  - 下方居中显示真人昵称，双击可改（落 localStorage，按本机偏好持久化）；
  *  - 右上角一枚渐圆钮（九宫格「入口」图标）：点击弹出「添加员工 / 创建群聊 / 会议室 /
  *    IM绑定 / 任务板」层 —— 是「入口」不是「新建」，所以不用加号。
- * 纯展示 + 本地持久化，不发任何 RPC。
+ * 除任务板角标（数量由父级下发）外，其余为纯展示 + 本地持久化，不发任何 RPC。
+ *
+ * 为什么任务板入口从「侧栏一整行」挪到头像右下角（2026-11-01 用户反馈）：
+ * 常驻一行太占竖向空间（左栏本该全是员工），角标既能常驻又不抢列表的位置。
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { IconRobot } from '@dasep-ai/component'
+import { IconRobot, ICONS } from '@dasep-ai/component'
 import styles from './employees.module.scss'
 import { useOwnerNickname, setOwnerNickname } from './lib/ownerProfile'
 
@@ -22,9 +28,24 @@ export interface OwnerQuickEntry {
 export default function OwnerProfile({
   entries,
   onPick,
+  pendingReviewCount = 0,
+  pendingDispatchCount = 0,
+  pendingApprovalCount = 0,
+  pendingAskCount = 0,
+  onOpenTaskBoard,
 }: {
   entries?: OwnerQuickEntry[]
   onPick?: (action: string) => void
+  /** 待验收任务数（>0 时角标变成红色数字圆点）。 */
+  pendingReviewCount?: number
+  /** 待派发任务数（Lead 提了草案、等真人点头；与待验收合并显示成一个数字）。 */
+  pendingDispatchCount?: number
+  /** 待授权数（员工执行中卡在工具授权上；同样「人不点头就停」）。 */
+  pendingApprovalCount?: number
+  /** 待答复的求助数（员工卡住、明确在等真人回话；并入同一枚数字）。 */
+  pendingAskCount?: number
+  /** 点头像右下角角标 → 打开任务板（有数字时父级直接落到对应 tab）。 */
+  onOpenTaskBoard?: () => void
 }) {
   // 昵称统一走 lib/ownerProfile（localStorage 持久化 + 全局订阅）：改了之后群聊 / 单聊发送者名即时生效。
   const nick = useOwnerNickname()
@@ -79,6 +100,21 @@ export default function OwnerProfile({
     setDraft('')
   }
 
+  // 四类待办合成一个数字：都是「人不点就卡住」的态 ——
+  //   待派发 = 开工前（这活要不要派人）、待答复 = 执行中（他卡在一句话上）、
+  //   待授权 = 执行中（这一步要不要允许）、待验收 = 结算前。
+  // 分开放四个角标谁也看不清总数；tooltip 里再说清是哪几类、各多少条。
+  const pending = pendingReviewCount + pendingDispatchCount + pendingApprovalCount + pendingAskCount
+  const parts: string[] = []
+  if (pendingDispatchCount > 0) parts.push(`${pendingDispatchCount} 条待派发`)
+  if (pendingAskCount > 0) parts.push(`${pendingAskCount} 条待答复`)
+  if (pendingApprovalCount > 0) parts.push(`${pendingApprovalCount} 条待授权`)
+  if (pendingReviewCount > 0) parts.push(`${pendingReviewCount} 条待验收`)
+  const boardTitle =
+    pending > 0
+      ? `任务板：${parts.join(' · ')}，都等你点头（派发确认不点头员工不开工，求助不答他就白等，授权超时按拒绝处理，验收通过才结算）`
+      : '任务板：查看进行中 / 待派发 / 待答复 / 待验收 / 历史任务'
+
   return (
     <div className={styles.ownerCard} ref={cardRef}>
       {/* 右上角：功能入口（原先是一枚「＋」—— 用户反馈不合适：这里不是「新建一个东西」，
@@ -122,13 +158,17 @@ export default function OwnerProfile({
         </div>
       )}
 
-      {/* 机器人头像：外层品牌渐变圆环抱着内层圆（内层装机器人图标） */}
-      <div className={styles.ownerAvatar} aria-hidden="true">
-        <div className={styles.ownerAvatarInner}>
-          <IconRobot />
+      {/* 机器人头像 + 右下角任务板角标。
+          角标一枚钮两种形态：无待验收 = 低调 layers 图标（hover 才亮）；
+          有待验收 = 红底白字数字圆点（带柔光）—— 不闪不抖，但一定看得见。 */}
+      <div className={styles.ownerAvatarWrap}>
+        <div className={styles.ownerAvatar} aria-hidden="true">
+          <div className={styles.ownerAvatarInner}>
+            <IconRobot />
+          </div>
         </div>
       </div>
-
+      
       {/* 昵称：居中，双击进入编辑；失焦 / 回车保存，Esc 取消 */}
       {editing ? (
         <input
@@ -153,6 +193,24 @@ export default function OwnerProfile({
           {nick}
         </div>
       )}
+
+      {onOpenTaskBoard && (
+          <button
+            type="button"
+            className={
+              pending > 0 ? `${styles.ownerBoardBtn} ${styles.ownerBoardBtnAlert}` : styles.ownerBoardBtn
+            }
+            onClick={onOpenTaskBoard}
+            title={boardTitle}
+            aria-label={boardTitle}
+          >
+            {pending > 0 ? (
+              <span className={styles.ownerBoardCount}>{pending > 99 ? '99+' : pending}</span>
+            ) : (
+              <span className={styles.ownerBoardGlyph} aria-hidden="true">{ICONS['layers']}</span>
+            )}
+          </button>
+        )}
     </div>
   )
 }

@@ -11,7 +11,9 @@
   "dependencies": {
     "@dasep-ai/common": "workspace:*",
     "@dasep-ai/storage": "workspace:*",
-    "@dasep-ai/core": "workspace:*"
+    "@dasep-ai/core": "workspace:*",
+    "@tencent-connect/qqbot-connector": "^1.2.0",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

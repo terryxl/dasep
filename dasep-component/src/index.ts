@@ -213,6 +213,21 @@ export {
   subscribeSessionList,
   getSessionListSnapshot,
 } from './chat-view/store/sessionListStore.ts'
+// 会话行「正在回复中 / 未查看消息」判定（2026-11-01 下沉）：主程序左侧会话行与数字员工
+// 侧栏头像行共用同一套水位与轮询逻辑，壳与模块前端都从这里取，别再各写一份。
+export {
+  useSessionActivity,
+  subscribeSessionActivity,
+  getSessionActivitySnapshot,
+  setActiveSession,
+  clearActiveSession,
+  sessionRowRunning,
+  sessionRowUnread,
+  resolveSessionRowState,
+  sessionUpdatedAt,
+  sessionRunning,
+} from './chat-view/store/sessionActivityStore.ts'
+export type { ActivitySnapshot, SessionRowState } from './chat-view/store/sessionActivityStore.ts'
 export { buildRerunText, requestRerun } from './chat-view/store/taskRerun.ts'
 export type { RerunSource } from './chat-view/store/taskRerun.ts'
 export { requestPromptUse } from './chat-view/store/promptUse.ts'

@@ -58,6 +58,11 @@ export interface TeamChatTransport {
      * 用于渲染「本次任务拆分」卡片（与单聊同一套模板）。不实现 = 群聊不显示卡片。
      */
     taskStatus?(ids: string[]): Promise<TeamTaskWire[]>
+    /**
+     * 多选删除（可选，2026-11-01）：批量删除聊天室消息（硬删行）。
+     * 不实现 = 删除入口整体隐藏（员工侧复用本组件时可关闭删除能力）。
+     */
+    removeMessages?(teamId: string, ids: string[]): Promise<{ removed: number }>
 }
 
 /** 当前发送者标识（员工 UUID 或 user:<uuid>）。 */
@@ -232,6 +237,28 @@ export function useTeamChat(
         [teamId, transport],
     )
 
+    /**
+     * 多选删除（2026-11-01）：批量删除本地时间线上的消息（后端同步硬删）。
+     * transport 未实现删除通路 → 直接 no-op（UI 层据此隐藏删除入口）。
+     * 返回 true = 后端删除成功（本地已同步过滤）；false = 失败（错误进 error，UI 保留选中态）。
+     */
+    const removeMessages = useCallback(
+        async (ids: string[]) => {
+            if (transport.removeMessages === undefined || ids.length === 0) return false
+            try {
+                await transport.removeMessages(teamId, ids)
+                const gone = new Set(ids)
+                setMessages((prev) => (prev.some((m) => gone.has(m.id)) ? prev.filter((m) => !gone.has(m.id)) : prev))
+                setError(null)
+                return true
+            } catch (err) {
+                setError(err instanceof Error ? err.message : String(err))
+                return false
+            }
+        },
+        [teamId, transport],
+    )
+
     /** 最新 load 的引用：重置 effect 只认 teamId，靠它拿当前 transport 对应的 load。 */
     const loadRef = useRef(load)
     useEffect(() => {
@@ -268,6 +295,9 @@ export function useTeamChat(
         load,
         loadMore,
         send,
+        /** 多选删除（2026-11-01）：批量删除聊天室消息（transport 未实现 = no-op）。 */
+        removeMessages,
+        canRemoveMessages: transport.removeMessages !== undefined,
         /** 执行中追加（2026-10-30）：群聊当前运行中的员工 + 手动刷新（确认追加后同步）。 */
         running,
         refreshRunning,

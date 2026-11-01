@@ -25,17 +25,30 @@ import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeApprovalWire, MailboxDeadLetterWire, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import TaskPager from './TaskPager'
+import { TASK_PHASE_LABEL, taskPhase } from './task-status'
 import styles from './employees.module.scss'
 
-/** 状态展示（badge 类名与文案；叫停的任务 status 仍是 completed，优先看 cancelledAt）。 */
+/**
+ * 状态展示（badge 类名与文案）。判定走 `taskPhase`（唯一口径），这里只负责把它映射到本表的样式类。
+ *
+ * 为什么不在这里自己判 `reviewState`：看板 / 详情 / 侧栏 / 审计四处各判一次，必然改一处漏三处，
+ * 同一条任务在四个地方说四种话（待验收显示成「进行中」就是那么来的）。
+ */
 export function statusOf(t: TeamTaskWire): { label: string; cls: string } {
-  if (t.cancelledAt !== null) return { label: '已叫停', cls: styles.badgeDisabled }
-  // 待验收要看 reviewState 而不是 status：这时候 status 仍是 in_progress
-  // （员工没卡住，在等人点头），按 status 渲染会显示成「进行中」，人就看不出该自己动手了。
-  if (t.reviewState === 'submitted') return { label: '待验收', cls: styles.badgeReview }
-  if (t.status === 'pending') return { label: '待认领', cls: styles.badgeDisabled }
-  if (t.status === 'in_progress') return { label: '进行中', cls: styles.badgeActive }
-  return { label: '已完成', cls: styles.badgeTaskDone }
+  const phase = taskPhase(t)
+  const cls =
+    phase === 'submitted'
+      ? styles.badgeReview
+      : phase === 'dispatch'
+        ? styles.badgeDispatch
+        : phase === 'waiting'
+          ? styles.badgeWaiting
+          : phase === 'completed'
+          ? styles.badgeTaskDone
+          : phase === 'in_progress' || phase === 'rework'
+            ? styles.badgeActive
+            : styles.badgeDisabled
+  return { label: TASK_PHASE_LABEL[phase], cls }
 }
 
 /** 开始时间 = 认领开工时刻；没认领过回落创建时刻（发布即开始计时）。 */
@@ -95,8 +108,8 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   /** 当前 tab 已过滤的平面任务列表（分组/折叠/分页在本组件做）。 */
   tasks: TeamTaskWire[]
   loading: boolean
-  /** 当前 tab：active 才轮询「等待授权」；history 只读台账。 */
-  tab: 'active' | 'history'
+  /** 当前 tab：active 才轮询「等待授权」；review = 只看待验收（只读，不轮询旁路数据）；history 只读台账。 */
+  tab: 'active' | 'dispatch' | 'ask' | 'review' | 'history'
   employees: EmployeeDetail[]
   teams: TeamDetail[]
   rpc: EmployeeRpc
@@ -294,6 +307,36 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     }
   }
 
+  // ── 派发确认（2026-11-01）：批准 / 驳回 ──
+  /**
+   * 驳回**必须问原因**：Lead 下一轮只看得见这句话，一句「不批」等于让它原样再提一遍。
+   * 批准前先确认一次 —— 这条一点头，员工的任务会话就会被叫醒开工。
+   */
+  const dispatchReview = async (t: TeamTaskWire, decision: 'approve' | 'reject') => {
+    if (busy) return
+    let note: string | undefined
+    if (decision === 'reject') {
+      const raw = window.prompt(`驳回任务「${t.title}」—— 请写明原因（Lead 只会看到这句话，据此改方案）：`, '')
+      if (raw === null) return
+      if (raw.trim() === '') {
+        window.alert('驳回必须说明原因。')
+        return
+      }
+      note = raw.trim()
+    } else if (!window.confirm(`确认派发「${t.title}」？确认后会立刻叫醒负责人开工。`)) {
+      return
+    }
+    setBusy(true)
+    try {
+      await rpc.taskDispatchReview(t.id, t.revision, decision, note)
+      onChanged()
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   // ── 两级分组 + 折叠 + 分页（主任务计数，每页默认 10；子任务跟随主任务不占页额） ──
   const groups = useMemo(() => groupTasks(tasks), [tasks])
   /** 展开的根任务 id 集合（**默认全部折叠**，点 ▸ 展开 / ▾ 收起）。 */
@@ -364,6 +407,28 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
           <span className={st.cls} title={t.reviewNote ?? undefined}>{st.label}</span>
         </span>
         <span className={styles.taskCellOps}>
+          {t.dispatchState === 'proposed' && (
+            <>
+              <button
+                type="button"
+                className={styles.chatSend}
+                disabled={busy}
+                title="确认派发：放行并叫醒负责人开工（有前置任务未完成时只放行、不抢跑）"
+                onClick={() => void dispatchReview(t, 'approve')}
+              >
+                批准
+              </button>
+              <button
+                type="button"
+                className={styles.teamRemoveMember}
+                disabled={busy}
+                title="驳回草案：任务作废，Lead 会收到原因（必须写清，它只看得见这句话）"
+                onClick={() => void dispatchReview(t, 'reject')}
+              >
+                驳回
+              </button>
+            </>
+          )}
           {t.reviewState === 'submitted' && (
             <>
               <button
@@ -533,7 +598,13 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
             {loading && <div className={styles.boardState}>加载中…</div>}
             {!loading && groups.length === 0 && (
               <div className={styles.boardState}>
-                {tab === 'history' ? '暂无历史任务（已完成的任务会归档到这里）。' : '暂无任务——点右上角「发布任务」创建，或由调度者 Lead 规划拆解。'}
+                {tab === 'history'
+                  ? '暂无历史任务（已完成的任务会归档到这里）。'
+                  : tab === 'review'
+                    ? '暂无待验收任务——员工交付后会停在这里等你点头，通过才结算并解锁后继任务。'
+                    : tab === 'ask'
+                      ? '暂无待答复的求助——员工卡住时用 task_ask 提问，任务会挂起（SLA 暂停）并在这一栏等你。'
+                      : '暂无任务——点右上角「发布任务」创建，或由调度者 Lead 规划拆解。'}
               </div>
             )}
             {pageRows.map(({ task, children }) => (

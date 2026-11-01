@@ -27,6 +27,61 @@ export function missingSkillReferences(
     return [...new Set(skillIds)].filter((id) => !installedSet.has(id))
 }
 
+/**
+ * 能力白名单归一：把「组名 / 旧版 id」展开成**真实的工具名**。
+ *
+ * ## 为什么需要（2026-11-01 事故：配了 5 个工具只生效 3 个）
+ *
+ * 早期版本的白名单里存的是**工具家族名**（`webFetch`）和插件名（`tool-subagent`），
+ * 而现在的工具注册名是 `web_fetch` / `subagent`。`employeeDenyTools` 只做字面匹配，
+ * 于是这两个条目**既不匹配任何已注册工具、也不会报错** —— 模型只拿到 read/write/edit，
+ * 而 prompt 里却写着「你可以用 webFetch」→ 两处都在骗人。
+ *
+ * 归一规则（顺序即优先级）：
+ *  1. 命中权限矩阵的 `toolGroups` 组名（`fsRead` / `webFetch` / `delegate` …）→ 展开成该组工具；
+ *  2. 旧版 `tool-xxx` → `xxx`（`tool-subagent` → `subagent`）；
+ *  3. 大小写不敏感再匹配一次组名（`webfetch` → `webFetch` 组）；
+ *  4. 其余原样保留（本来就是真实工具名）。
+ *
+ * ⚠️ 本文件保持**零 import**（host 以跨包相对路径直读）：矩阵的 toolGroups 由调用方传入。
+ */
+export function normalizeCapabilityAllowlist(
+    allowlist: readonly string[],
+    groups: Readonly<Record<string, readonly string[]>> = {},
+): string[] {
+    const out: string[] = []
+    const seen = new Set<string>()
+    const push = (name: string): void => {
+        const n = name.trim()
+        if (n === '' || seen.has(n)) return
+        seen.add(n)
+        out.push(n)
+    }
+    const groupKeys = Object.keys(groups)
+    for (const raw of allowlist) {
+        const entry = typeof raw === 'string' ? raw.trim() : ''
+        if (entry === '') continue
+        const direct = groups[entry]
+        if (direct !== undefined && direct.length > 0) {
+            direct.forEach(push)
+            continue
+        }
+        if (entry.startsWith('tool-')) {
+            push(entry.slice('tool-'.length))
+            continue
+        }
+        const lower = entry.toLowerCase()
+        const groupKey = groupKeys.find((k) => k.toLowerCase() === lower)
+        const byCase = groupKey === undefined ? undefined : groups[groupKey]
+        if (byCase !== undefined && byCase.length > 0) {
+            byCase.forEach(push)
+            continue
+        }
+        push(entry)
+    }
+    return out
+}
+
 /** 状态字面量归一：只认 active/disabled，脏值回落 active（与 DB 默认一致）。 */
 export function normalizeEmployeeStatus(value: unknown): EmployeeStatus {
     return value === 'disabled' ? 'disabled' : 'active'
@@ -136,6 +191,12 @@ export const EMPLOYEE_PROMPT_SECTION_TITLE = 'dasep:employee'
 /**
  * 员工 persona 段（S7 assemble 追加的 system prompt 片）。
  *
+ * ⚠️ **2026-11-01 起装配链不再用它**：员工会话改为「整套替换」，提示词由
+ * `domain/employee-prompt.ts` 生成（身份 / 三档权限 / 工具目录 / 技能 / 设置分开成段）。
+ * 保留本函数是为了 ① 单测（`tests/digital-employees.test.ts`）继续覆盖「人设 + 白名单声明」
+ * 的旧口径；② 将来若有「只要一段 persona」的轻量场景可直接复用。改装配逻辑请改
+ * employee-prompt，不要在这里加段。
+ *
  * 组装 role + persona + 能力白名单声明。**白名单为空也照样声明**——写明「未配置任何本地工具」，
  * 否则模型会按平台基础提示里的工具守则去调用它根本没有的工具（旧版省略该段 = 默认「不限制」，
  * 与 fail-closed 裁剪口径相反）。
@@ -147,6 +208,7 @@ export function buildEmployeePersonaSection(
     employee: { readonly id: string; readonly name: string; readonly role: string | null; readonly persona: string | null },
     allowlist: readonly string[],
     skills: readonly string[] = [],
+    opts: { readonly stateInjected?: boolean } = {},
 ): { title: string; text: string } {
     const lines: string[] = []
     lines.push(`[数字员工角色] 你是「${employee.name}」（id: ${employee.id}）。`)
@@ -159,7 +221,8 @@ export function buildEmployeePersonaSection(
     if (allowlist.length > 0) {
         lines.push(
             `[员工能力白名单] 本会话仅可使用以下工具：${[...new Set(allowlist)].join(', ')}。` +
-                '未列出的工具一律不可用，不要尝试调用；涉及这些能力的需求应直接说明做不到或请用户换方式。',
+                '未列出的工具一律不可用，不要尝试调用；涉及这些能力的需求应直接说明做不到或请用户换方式。' +
+                '（这份清单是**实际可用**的工具名，与你想象的能力不符时以本清单为准。）',
         )
     } else {
         lines.push(
@@ -174,6 +237,15 @@ export function buildEmployeePersonaSection(
         )
     } else {
         lines.push('[员工可用技能] 本会话**未配置任何技能**，不要调用 skill 工具，也不要尝试激活任何技能。')
+    }
+    // 2026-11-01：员工为了回答「X 在不在」去猜路径读状态文件，read 失败后对用户说「文件不存在，
+    // 无法确认」——把人正在说的话当成了查不到的事。这两句是止血：在线判断不靠文件，路径只认注入段。
+    lines.push('[对话常识] 正在和你对话的人此刻就在线，不要为了判断「某人在不在」去读文件或查状态，直接回应即可。')
+    if (opts.stateInjected === true) {
+        lines.push(
+            '[状态文件] 你的长期状态 / 团队状态已注入在下方，每段开头都写着该文件的**绝对路径**（正文即全文，无需再读一次）。' +
+                '要引用或改写这些文件时只用那个路径，不要按标题或团队工作空间猜文件名；也不要在回答里断言「某个状态文件不存在」。',
+        )
     }
     return { title: EMPLOYEE_PROMPT_SECTION_TITLE, text: lines.join('\n') }
 }

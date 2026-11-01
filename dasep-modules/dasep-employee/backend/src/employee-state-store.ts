@@ -193,6 +193,28 @@ export function clampForPrompt(text: string, budget: number = STATE_SECTION_CHAR
 }
 
 /**
+ * 给注入段加「文件在你哪」的头行。
+ *
+ * ## 为什么必须给绝对路径（2026-11-01 事故）
+ *
+ * 注入段只带 md 正文、没有路径，而 prompt 里另有「团队工作空间 = `<资源根>/workspaces/team-市场团队`」。
+ * 模型要确认某个成员的状态时，就按这两条线索**猜**出一个不存在的文件
+ * （`…/workspaces/team-市场团队/团队状态.md`），read 失败后直接对用户说「团队状态文件不存在，
+ * 无法确认」—— 明明状态段就在上下文里。
+ *
+ * 头行放在**正文之前**：clamp 是「从头截」，放末尾会被截掉，等于白写。
+ */
+function withStatePathNote(path: string, text: string): string {
+    if (path === '') return text
+    return (
+        `> 状态文件：${path}\n` +
+        '> 以上路径是唯一真路径（上面这段就是它的全文，**已注入，不需要再读一次**）。' +
+        '要用/要改就用这个路径，不要按标题或团队工作空间猜文件名。\n\n' +
+        text
+    )
+}
+
+/**
  * 构造要注入 system prompt 的状态段。
  *
  * @param employeeId 当前会话的员工
@@ -206,18 +228,24 @@ export function buildEmployeeStateSections(
     const sections: EmployeeStateSection[] = []
     const self = readEmployeeSelf(employeeId)
     if (self.trim() !== '') {
-        sections.push({ title: '我的长期状态（SELF.md）', text: clampForPrompt(self) })
+        sections.push({
+            title: '我的长期状态（SELF.md）',
+            text: clampForPrompt(withStatePathNote(employeeSelfPath(employeeId), self)),
+        })
     }
     for (const teamId of teamIds) {
         const team = readTeamState(teamId)
         if (team.trim() !== '') {
-            sections.push({ title: `团队状态（TEAM.md · ${teamId}）`, text: clampForPrompt(team) })
+            sections.push({
+                title: `团队状态（TEAM.md · ${teamId}）`,
+                text: clampForPrompt(withStatePathNote(teamStatePath(teamId), team)),
+            })
         }
         const mine = readTeamMemberState(teamId, employeeId)
         if (mine.trim() !== '') {
             sections.push({
                 title: `我在本团队的状态（${teamId}）`,
-                text: clampForPrompt(mine),
+                text: clampForPrompt(withStatePathNote(teamMemberStatePath(teamId, employeeId), mine)),
             })
         }
     }
@@ -238,6 +266,12 @@ export interface TeamSummaryInput {
     decisions?: readonly string[]
 }
 
+/** 本地时间戳 `YYYY-MM-DD HH:mm`（**别用 toISOString**：那是 UTC，本地看着会「早 8 小时没更新」）。 */
+function localStamp(at: Date = new Date()): string {
+    const p = (n: number): string => String(n).padStart(2, '0')
+    return `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())} ${p(at.getHours())}:${p(at.getMinutes())}`
+}
+
 /**
  * 渲染 TEAM.md 文本模板。
  *
@@ -249,7 +283,7 @@ export function renderTeamSummary(input: TeamSummaryInput): string {
     const lines: string[] = []
     lines.push(`# 团队状态：${input.teamName}`)
     lines.push('')
-    lines.push(`> 本文件由系统自动重写（真源 = 任务板）。最后更新：${new Date().toISOString().slice(0, 16).replace('T', ' ')}`)
+    lines.push(`> 本文件由系统自动重写（真源 = 任务板）。最后更新：${localStamp()}`)
     lines.push('')
     if (input.goal !== undefined && input.goal.trim() !== '') {
         lines.push(`## 目标`)
@@ -287,13 +321,16 @@ export function renderTeamSummary(input: TeamSummaryInput): string {
 export function rewriteTeamState(teamId: string, input: TeamSummaryInput): void {
     const existing = readTeamState(teamId)
     const kept = existing === '' ? undefined : extractDecisions(existing)
-    writeTeamState(
-        teamId,
-        renderTeamSummary({
-            ...input,
-            decisions: kept !== undefined && kept.length > 0 ? kept : input.decisions,
-        }),
-    )
+    // 保留「自动蒸馏」段（模型生成的长期记忆笔记）：投影只管结构化事实，蒸馏归模型，互不覆盖。
+    const distill = existing === '' ? undefined : extractSection(existing, DISTILL_HEADING)
+    let md = renderTeamSummary({
+        ...input,
+        decisions: kept !== undefined && kept.length > 0 ? kept : input.decisions,
+    })
+    if (distill !== undefined && distill.length > 0) {
+        md = `${md}\n\n${DISTILL_HEADING}\n\n${distill.join('\n')}\n`
+    }
+    writeTeamState(teamId, md)
 }
 
 /* ── 员工级 SELF.md 零成本投影（2026-11-01） ───────────────────────────────── */
@@ -369,17 +406,105 @@ export function renderSelfSummary(input: SelfSummaryInput): string {
     return lines.join('\n')
 }
 
-/** 重写员工 SELF.md，**保留人手写的「备注」段**（与 rewriteTeamState 同语义）。 */
+/** 重写员工 SELF.md，**保留人手写的「备注」段**与**模型蒸馏的「自动蒸馏」段**（与 rewriteTeamState 同语义）。 */
 export function rewriteSelfState(employeeId: string, input: SelfSummaryInput): void {
     const existing = readEmployeeSelf(employeeId)
     const kept = existing === '' ? undefined : extractSelfNotes(existing)
-    writeEmployeeSelf(
-        employeeId,
-        renderSelfSummary({
-            ...input,
-            notes: kept !== undefined && kept.length > 0 ? kept : input.notes,
-        }),
-    )
+    // 保留「自动蒸馏」段：投影重写结构化事实时，不抹掉模型蒸馏出来的长期记忆笔记。
+    const distill = existing === '' ? undefined : extractSection(existing, DISTILL_HEADING)
+    let md = renderSelfSummary({
+        ...input,
+        notes: kept !== undefined && kept.length > 0 ? kept : input.notes,
+    })
+    if (distill !== undefined && distill.length > 0) {
+        md = `${md}\n\n${DISTILL_HEADING}\n\n${distill.join('\n')}\n`
+    }
+    writeEmployeeSelf(employeeId, md)
+}
+
+/* ── 长期记忆·自动蒸馏（2026-11-01） ─────────────────────────────────
+ * 蒸馏 = 用模型把「一轮对话里值得跨会话记住的东西」抽出来，写进状态 md 的
+ * `## 自动蒸馏` 段（与「零成本投影」的结构化事实段并存、互不覆盖）。
+ * 三个作用域：
+ *  - 员工（SELF.md / employees/<id>/SELF.md）
+ *  - 群（TEAM.md / teams/<id>/TEAM.md）
+ *  - 群员工（teams/<id>/<employeeId>.md，该员工在此团队的上下文）
+ * 投影（rewriteSelfState/rewriteTeamState）重写时会**保留**本段，故蒸馏笔记
+ * 不会被任务板重投影冲掉；本段由模型独占写，人直接手改会被覆盖（与投影段同口径）。
+ */
+/** 模型独占的蒸馏段标题（投影重写时按标题保留）。 */
+export const DISTILL_HEADING = '## 自动蒸馏'
+
+/** 通用段抽取（按 `## 标题` 行定位，取到下一个二级标题为止）。 */
+function extractSection(md: string, heading: string): string[] | undefined {
+    let inSection = false
+    const out: string[] = []
+    for (const line of md.split('\n')) {
+        if (/^##\s+\S/.test(line)) {
+            if (inSection) break
+            if (line.trim() === heading.trim()) {
+                inSection = true
+                continue
+            }
+        }
+        if (!inSection) continue
+        out.push(line)
+    }
+    while (out.length > 0 && out[0].trim() === '') out.shift()
+    while (out.length > 0 && out[out.length - 1].trim() === '') out.pop()
+    return out.length > 0 ? out : undefined
+}
+
+/**
+ * 把模型产出的蒸馏笔记（无序列表文本）合并进指定 md 文件的 `## 自动蒸馏` 段。
+ * 文件无此段 → 新建；已有 → 整段替换（模型每次给的都是「合并后全量」）。
+ * 失败静默（增强项，不得影响主流程）。
+ */
+function writeDistilledSection(filePath: string, notes: string): void {
+    if (filePath === '') return
+    const norm = notes.trim()
+    if (norm === '') return
+    const prev = readMd(filePath)
+    let next: string
+    if (prev.trim() === '') {
+        next = `${DISTILL_HEADING}\n\n${norm}\n`
+    } else {
+        const lines = prev.split('\n')
+        const idx = lines.findIndex((l) => l.trim() === DISTILL_HEADING.trim())
+        if (idx === -1) {
+            next = `${prev.replace(/\s*$/, '')}\n\n${DISTILL_HEADING}\n\n${norm}\n`
+        } else {
+            const before = lines.slice(0, idx)
+            let afterIdx = lines.length
+            for (let i = idx + 1; i < lines.length; i++) {
+                if (/^##\s+\S/.test(lines[i])) {
+                    afterIdx = i
+                    break
+                }
+            }
+            const after = lines.slice(afterIdx)
+            next = [...before, DISTILL_HEADING, '', ...norm.split('\n'), '', ...after]
+                .join('\n')
+                .replace(/\n{3,}/g, '\n\n')
+                .replace(/\s*$/, '') + '\n'
+        }
+    }
+    writeMd(filePath, next)
+}
+
+/** 员工（SELF.md）蒸馏写入。 */
+export function distillEmployeeSelf(employeeId: string, notes: string): void {
+    writeDistilledSection(employeeSelfPath(employeeId), notes)
+}
+
+/** 群（TEAM.md）蒸馏写入。 */
+export function distillTeamState(teamId: string, notes: string): void {
+    writeDistilledSection(teamStatePath(teamId), notes)
+}
+
+/** 群员工（teams/<teamId>/<employeeId>.md）蒸馏写入。 */
+export function distillTeamMemberState(teamId: string, employeeId: string, notes: string): void {
+    writeDistilledSection(teamMemberStatePath(teamId, employeeId), notes)
 }
 
 /**

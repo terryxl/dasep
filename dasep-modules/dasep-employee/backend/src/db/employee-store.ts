@@ -794,6 +794,26 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
             return rows.map((r) => r.session_id)
         },
 
+        /** 侧栏活动标志用：active 单聊 / 群聊绑定（任务会话不进侧栏，排除 task）。 */
+        async listActiveChatSessions(): Promise<{
+            employeeId: string
+            chatKind: EmployeeChatKind
+            sessionKey: string
+            sessionId: string
+            lastActiveAt: number
+        }[]> {
+            const rows = await db.query<RawEmployeeSessionRow>(
+                "SELECT * FROM dasep_employee_session WHERE status = 'active' AND chat_kind IN ('chat','team','test') ORDER BY last_active_at DESC",
+            )
+            return rows.map((r) => ({
+                employeeId: r.employee_id,
+                chatKind: r.chat_kind as EmployeeChatKind,
+                sessionKey: r.session_key ?? '',
+                sessionId: r.session_id,
+                lastActiveAt: Number(r.last_active_at),
+            }))
+        },
+
         /** 审计用：全部任务会话绑定（taskId → sessionId，按最近活跃倒序）。 */
         async listTaskSessions(): Promise<{ taskId: string; sessionId: string; lastActiveAt: number; cwd: string | null }[]> {
             const rows = await db.query<{ session_key: string; session_id: string; last_active_at: number; cwd: string | null }>(

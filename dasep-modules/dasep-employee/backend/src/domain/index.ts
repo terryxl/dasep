@@ -1,6 +1,9 @@
 /** 数字员工共享层（纯类型 + 纯函数；判定方向：能力插件/模块 backend 共同消费，不反转为 IO） */
 export * from './types.ts'
 export * from './capabilities.ts'
+// 2026-11-01：员工会话**自己的一整套**系统提示词（身份 / 三档权限 / 工具目录 / 技能 / 设置），
+// 不再复用主程序任务对话的提示词（详见文件头）。
+export * from './employee-prompt.ts'
 export * from './roster.ts'
 export * from './mailbox.ts'
 export * from './task-router.ts'

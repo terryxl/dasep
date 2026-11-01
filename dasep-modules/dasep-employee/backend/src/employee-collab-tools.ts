@@ -25,7 +25,10 @@ import {
     checkApprovalDecideArgs,
     checkTaskAssignArgs,
     checkTaskCancelArgs,
+    checkTaskUpdateArgs,
     checkTaskCompleteArgs,
+    checkTaskAskArgs,
+    checkTaskAnswerArgs,
     checkTaskReportArgs,
     checkTeamChatSayArgs,
     checkTeamChatReadArgs,
@@ -41,6 +44,7 @@ import { matchEmployeesForGoal, type EmployeeMatcherDeps } from './employee-matc
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { announceSubmitted, unblockDependents, type TaskSettleDeps } from './employee-task-settle.ts'
+import { answerAsk, askForHelp, type TaskAskDeps } from './employee-task-ask.ts'
 
 /** 团队行（`ITeamStore.list()` 元素；Lead 工具复用）。 */
 type TeamRow = Awaited<ReturnType<ITeamStore['list']>>[number]
@@ -130,6 +134,18 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         employees: deps.employees,
         mailbox: deps.mailbox,
     }
+    /** 求助/答复的窄依赖（见 employee-task-ask.ts：RPC 与 tick 用的是同一个实现）。 */
+    const askDeps: TaskAskDeps = {
+        taskBoard: deps.taskBoard,
+        chat: deps.chat,
+        teams: deps.teams,
+        employees: deps.employees,
+        mailbox: deps.mailbox,
+        // 员工会话直投给真人答复用；工具侧（Lead 答复）走 mailbox，这里可以不给。
+        ...(deps.sessions === undefined
+            ? {}
+            : { sendToTaskChat: (employeeId: string, taskId: string, text: string) => deps.sessions!.sendTaskChat(employeeId, taskId, text) }),
+    }
     const auditLog = (entry: AuditEntry): void => {
         deps.audit.record(entry).catch(() => {
             /* 审计失败不阻断工具（附带责任），静默同 office-tools 口径 */
@@ -180,7 +196,10 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         'teammate_message',
         'team_chat_say',
         'task_assign',
+        'task_update',
         'task_cancel',
+        'task_ask',
+        'task_answer',
         'team_form',
         'approval_decide',
     ])
@@ -326,6 +345,10 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         reviewState: t.reviewState,
         reviewNote: t.reviewNote,
         submittedAt: t.submittedAt,
+        // 求助等待：自己要能看见「还挂着等答复」，否则会重复 task_ask 或误以为卡住没人管。
+        askState: t.askState,
+        askQuestion: t.askState === 'waiting' ? t.askQuestion : null,
+        askedTo: t.askState === 'waiting' ? t.askedTo : null,
     })
 
     const defs: EmployeeCollabToolDefinition[] = [
@@ -356,6 +379,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const task = await deps.taskBoard.get(taskId)
                 if (task === undefined) return toolError(`任务不存在：${taskId}。用 task_list_mine 查看你名下的任务。`)
                 if (task.ownerId !== emp.id) return toolError(`任务「${task.title}」不属于你（当前 owner 见任务板），请只汇报自己名下的任务。`)
+                if (task.dispatchState === 'proposed') return toolError(`任务「${task.title}」还在等真人确认派发，尚未开工，无需汇报。`)
                 if (task.status === 'completed') return toolError(`任务「${task.title}」已完成，无需再汇报。`)
                 const at = Date.now()
                 const updated = await deps.taskBoard.progress(taskId, task.revision, {
@@ -369,10 +393,16 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     teamId: updated.teamId,
                     action: 'task/report-tool',
                     target: taskId,
-                    detailJson: JSON.stringify({ title: updated.title, stage: stage ?? null, failed: error ?? null, chars: note.length }),
+                    detailJson: JSON.stringify({ taskId: updated.id, title: updated.title, stage: stage ?? null, failed: error ?? null, chars: note.length }),
                 })
                 const failedHint = error !== undefined ? '（已记录失败归因，Lead/真人会看到）' : ''
-                return `已汇报：${updated.title} — ${note}${failedHint}`
+                // 等待答复中照记进度（人确实在动），但要提醒他「汇报 ≠ 答复已到」，
+                // 否则他会以为 Lead 已经答了、继续按自己的猜测做下去。
+                const askHint =
+                    task.askState === 'waiting'
+                        ? '（注意：这条任务仍在等待答复，SLA 保持暂停。若你已不等答案、自行定下方向继续做，直接在 task_complete 交付即可解除挂起。）'
+                        : ''
+                return `已汇报：${updated.title} — ${note}${failedHint}${askHint}`
             },
         },
         {
@@ -402,6 +432,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const task = await deps.taskBoard.get(taskId)
                 if (task === undefined) return toolError(`任务不存在：${taskId}。`)
                 if (task.ownerId !== emp.id) return toolError(`任务「${task.title}」不属于你，无法标记完成。`)
+                if (task.dispatchState === 'proposed') return toolError(`任务「${task.title}」还在等真人确认派发，尚未开工，不能交付。`)
                 if (task.status === 'completed') return `任务「${task.title}」此前已完成。`
                 if (task.reviewState === 'submitted') {
                     return `任务「${task.title}」已交付，正在等待真人验收；验收通过后会自动结算，无需重复提交。`
@@ -432,11 +463,15 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 if (reviewOn) {
                     // 交付播报（不说「已完成」—— 这时候还没完，说完了就是骗人）
                     await announceSubmitted(settleDeps, done, emp, summary)
-                    return `任务「${done.title}」已交付，等待真人验收；验收通过才结算并解锁后继任务，被打回会带原因通知你返工。`
+                    // 交付即出口：submit 的 SQL 已经清掉等待态，这里如实告诉员工，
+                    // 否则他会以为「问出去的问题还在等」，下一轮又去等一个不会来的答复。
+                    const askNote = task.askState === 'waiting' ? '（此前挂起的求助已随交付撤销）' : ''
+                    return `任务「${done.title}」已交付，等待真人验收；验收通过才结算并解锁后继任务，被打回会带原因通知你返工。${askNote}`
                 }
                 // 完成钩子：团队聊天室播报结果并 @ Lead；自动解锁依赖本任务的后继串行任务。
                 await announceAndUnblock(done, summary, emp)
-                return `任务「${done.title}」已完成并记录小结。`
+                const askNote = task.askState === 'waiting' ? '（此前挂起的求助已随交付撤销）' : ''
+                return `任务「${done.title}」已完成并记录小结。${askNote}`
             },
         },
         {
@@ -453,11 +488,74 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 for (const t of myTeams) {
                     const tasks = await deps.taskBoard.listByTeam(t.id)
                     for (const task of tasks) {
+                        // 待派发（还没被真人确认）的不给员工看：他既不能开工也不该回报，
+                        // 列出来只会让他对着一条动不了的任务反复试 task_report。
+                        if (task.dispatchState === 'proposed') continue
                         if (task.ownerId === emp.id && task.status !== 'completed') mine.push({ ...taskWire(task), teamName: t.name })
                     }
                 }
                 if (mine.length === 0) return '你名下暂无未完成任务。'
                 return JSON.stringify({ count: mine.length, tasks: mine }, null, 0)
+            },
+        },
+        {
+            name: 'task_ask',
+            description:
+                '【协作必需】手上的任务卡住了（缺信息、方案拿不准、要动别人的东西、边界不清）→ 用这个提问，别硬猜。' +
+                '任务会立即**挂起**：SLA 暂停计时，不会因为你「没进展」被催办或超时回收；问题直接投给团队 Lead。' +
+                'Lead 或真人答复后任务自动恢复，答复会出现在你的会话里。' +
+                '不要用 teammate_message 代替它来求助 —— 那条只发消息，任务仍在计时，你会一边等人一边被催。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    taskId: { type: 'string', description: '你名下的任务 id（不确定用 task_list_mine 查）' },
+                    question: { type: 'string', description: '卡在哪 + 需要对方决定什么（写具体，越具体越快有答案）' },
+                },
+                required: ['taskId', 'question'],
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 30_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                const blocked = await interruptedBlock(exec)
+                if (blocked !== null) return toolError(blocked)
+                const parsed = checkTaskAskArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                const { taskId, question } = parsed.value
+                const task = await deps.taskBoard.get(taskId)
+                if (task === undefined) return toolError(`任务不存在：${taskId}`)
+                if (task.ownerId !== emp.id) return toolError(`任务「${task.title}」不属于你（负责人见任务板），只有负责人能发起求助。`)
+                // 待验收时说「我卡住了」是最常见的一种误用：活已经交了，该等的是验收结果，
+                // 这时候挂起只会让「等人点头」和「等人答复」两种等待叠在一起。
+                if (task.reviewState === 'submitted') {
+                    return toolError(`任务「${task.title}」已交付待验收，不需要求助。等验收结果；要做改动等验收打回后再继续。`)
+                }
+                if (task.status !== 'in_progress') {
+                    return toolError(`任务「${task.title}」当前不是执行中（${task.status === 'pending' ? '还没开工' : '已结算'}），无需求助。`)
+                }
+                const result = await askForHelp(askDeps, task, question, { id: emp.id, name: emp.name })
+                auditLog({
+                    actorKind: 'employee',
+                    employeeId: emp.id,
+                    userId,
+                    teamId: task.teamId,
+                    action: 'task/ask',
+                    target: task.title,
+                    detailJson: JSON.stringify({ taskId: task.id, askedTo: result.askedTo, delivered: result.delivered }),
+                })
+                if (result.askedTo === 'lead') {
+                    const who = result.leadName ?? 'Lead'
+                    return (
+                        `已挂起任务「${task.title}」，问题投给 ${who}${result.delivered ? '' : '（对方暂不可达，消息在队列里会自动重投）'}。\n` +
+                        '等答复期间**不要再硬做**（做错要返工），也不要用 task_report 假装有进展。答复到了会出现在你的会话里，任务随之恢复计时。'
+                    )
+                }
+                return (
+                    `已挂起任务「${task.title}」，问题已发到团队聊天室，等真人给方向。\n` +
+                    '等答复期间先别继续做（会白做）。若一直没人回应，超时后系统会恢复任务并让你自行判断推进。'
+                )
             },
         },
         {
@@ -661,7 +759,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
             name: 'task_assign',
             description:
                 '【仅团队 Lead】把目标拆成具体任务、派给具体的人。一次可派多条，每条写清 assignee（员工名）与 title（可验收的交付物）。' +
-                '派发即落地：任务进任务板并置「进行中」，被指派员工在独立任务会话里收到派工消息（含团队最近讨论）。' +
+                '派发是否立即落地取决于「派发确认」设置：开启时（默认）任务先进「待派发」，真人在任务板点头后才认领并叫醒员工；' +
+                '关闭时派发即落地（任务进任务板并置「进行中」，被指派员工立刻收到派工消息）。' +
                 '被指派人不在团队里 → 自动拉进来。派完请用 team_chat_say 在团队聊天室播报分工。',
             parameters: {
                 type: 'object',
@@ -700,9 +799,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const memberIds = new Set<string>(
                     team.members.filter((m) => m.memberType === 'employee' && m.employeeId !== null).map((m) => m.employeeId as string),
                 )
-                const done: { id: string; title: string; assignee: string; notified: boolean | 'deferred' }[] = []
+                const done: { id: string; title: string; assignee: string; notified: boolean | 'deferred' | 'awaiting-approval' }[] = []
                 const failures: { assignee: string; title: string; reason: string }[] = []
                 const pulled: string[] = []
+                // 派发确认闸（2026-11-01，默认开）：整批统一口径 —— 播报与返回文案都要据此改口，
+                // 否则 Lead 会以为「已派发」而员工根本没收到（最容易出的一类假象）。
+                const reviewGate = getEmployeeModuleSettings().assign.assignReviewEnabled
                 for (const item of parsed.value.tasks) {
                     const assignee = await resolveTeammate(item.assignee)
                     if (assignee === undefined) {
@@ -735,18 +837,25 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             memberIds.add(assignee.id)
                             pulled.push(assignee.name)
                         }
+                        // 派发确认闸（2026-11-01，默认开）：Lead 拆出来的任务先停在「待派发」，
+                        // 真人点头后才认领并投喂。**建单时就把 ownerId 写上** —— 草案要能说清
+                        // 「这活打算给谁」，批准的人才有依据；只是暂时不许他去认领（claim 有守卫）。
                         const task = await deps.taskBoard.create({
                             teamId: team.id,
                             title: item.title,
                             description: item.description ?? undefined,
                             ownerId: assignee.id,
                             ...(blockedBy === undefined ? {} : { blockedBy }),
+                            ...(reviewGate ? { dispatchState: 'proposed' as const } : {}),
                         })
                         // 串行依赖（after → blockedBy）任务：暂不认领/投喂，等前置完成由「完成钩子」自动解锁并投喂，
                         // 否则串行任务会同时开工，blockedBy 退化成装饰。非阻塞任务：立即认领并投喂给负责人。
+                        // 派发确认开着时三件事都不做（不认领 / 不投喂 / 不标记串行）—— 先等人。
                         let claimed = task
-                        let notified: boolean | 'deferred' = true
-                        if (blockedBy === undefined) {
+                        let notified: boolean | 'deferred' | 'awaiting-approval' = true
+                        if (reviewGate) {
+                            notified = 'awaiting-approval'
+                        } else if (blockedBy === undefined) {
                             claimed = task.status === 'pending' ? await deps.taskBoard.claim(task.id, task.revision, assignee.id) : task
                             try {
                                 await deps.mailbox.dispatchTask(assignee.id, emp.id, { id: claimed.id, title: claimed.title, teamId: team.id })
@@ -763,7 +872,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             teamId: team.id,
                             action: 'task/assign-tool',
                             target: claimed.id,
-                            detailJson: JSON.stringify({ title: claimed.title, assignee: assignee.name, after: item.after ?? null, notified }),
+                            detailJson: JSON.stringify({ taskId: claimed.id, title: claimed.title, assignee: assignee.name, after: item.after ?? null, notified }),
                         })
                         done.push({ id: claimed.id, title: claimed.title, assignee: assignee.name, notified })
                     } catch (err) {
@@ -774,13 +883,18 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 if (done.length > 0) {
                     const lines = done.map((t) => `「${t.title}」→ ${t.assignee}`).join('；')
                     const pulledText = pulled.length > 0 ? `（已把 ${pulled.join('、')} 拉进团队）` : ''
+                    // 播报口径必须跟着闸走：确认开着就说「已提出待确认」，说了「已派发」而员工没收到，
+                    // 是最容易出来的一种假象（Lead 以为在跑，人以为在等）。
+                    const content = reviewGate
+                        ? `已提出 ${done.length} 个任务待确认：${lines}${pulledText}。真人确认派发后才会开工，请等确认。`
+                        : `已派发 ${done.length} 个任务：${lines}${pulledText}。请各自用 task_report 回报进展。`
                     try {
                         await deps.chat.send({
                             teamId: team.id,
                             senderKind: 'employee',
                             senderId: emp.id,
                             senderName: emp.name,
-                            content: `已派发 ${done.length} 个任务：${lines}${pulledText}。请各自用 task_report 回报进展。`,
+                            content,
                             // 本条播报就是「这次拆了哪几条」的锚点：群聊窗口据此渲染本次任务卡片
                             taskIds: done.map((t) => t.id),
                         })
@@ -789,8 +903,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     }
                 }
                 const head = done.length > 0
-                    ? `已在团队「${team.name}」派发 ${done.length} 个任务：\n${done
-                        .map((t) => `- ${t.title} → ${t.assignee}（taskId ${t.id}${t.notified === true ? '' : t.notified === 'deferred' ? '，⏳ 串行依赖，前置完成后自动启动' : '，⚠️ 任务会话投喂失败，对方可能没收到，可用 teammate_message 补一条'}）`)
+                    ? `${reviewGate ? `已在团队「${team.name}」提出 ${done.length} 个任务，等真人确认派发` : `已在团队「${team.name}」派发 ${done.length} 个任务`}：\n${done
+                        .map((t) => `- ${t.title} → ${t.assignee}（taskId ${t.id}${t.notified === true ? '' : t.notified === 'deferred' ? '，⏳ 串行依赖，前置完成后自动启动' : t.notified === 'awaiting-approval' ? '，⏳ 待真人确认派发（确认后自动开工，不用你重派）' : '，⚠️ 任务会话投喂失败，对方可能没收到，可用 teammate_message 补一条'}）`)
                         .join('\n')}${pulled.length > 0 ? `\n已拉进团队：${pulled.join('、')}` : ''}${chatNote}`
                     : `没有任务被派发（团队「${team.name}」）。`
                 const failText = failures.length > 0
@@ -856,6 +970,200 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     return `团队「${team.name}」任务板上没有${scope}任务。可用 task_assign 派活。`
                 }
                 return JSON.stringify({ team: team.name, counts, total: pickedTasks.length, tasks: pickedTasks })
+            },
+        },
+        {
+            name: 'task_update',
+            description:
+                '【仅团队 Lead】改一条**还没开工**的任务：标题 / 说明 / 换负责人。' +
+                '为什么要有它：批准前想调整方案，此前只能 task_cancel 再 task_assign —— 任务 id 会变，群聊里那张任务卡和 blockedBy 依赖链都会断。' +
+                '只能改待派发/待开工的任务（员工还没动手）；已经开工的请用 teammate_message 追加指示，不要改标题。' +
+                '改完仍是原来的状态（派发确认开着 → 仍等真人点头）。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    taskId: { type: 'string', description: '任务 id（team_task_status 可查）' },
+                    title: { type: 'string', description: '新标题（写清可验收的交付物）' },
+                    description: { type: 'string', description: '新的详细说明（整段替换，不是追加）' },
+                    assignee: { type: 'string', description: '换成谁（员工名）。不在团队里会自动拉进来' },
+                },
+                required: ['taskId'],
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 30_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                const parsed = checkTaskUpdateArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                if (emp.kind !== 'lead') {
+                    return toolError('只有团队 Lead 可以改任务。发现方案有问题：请在团队聊天室 @ Lead 说明，或给它 teammate_message。')
+                }
+                const { taskId, title, description, assignee } = parsed.value
+                let task: TeamTask | undefined
+                try {
+                    task = await deps.taskBoard.get(taskId)
+                } catch {
+                    return toolError(`任务 id 非法：${taskId}。用 team_task_status 查准确 id。`)
+                }
+                if (task === undefined) return toolError(`任务不存在：${taskId}。用 team_task_status 查准确 id。`)
+                const myLeadTeams = await myLeadTeamsOf(emp.id)
+                const team = myLeadTeams.find((t) => t.id === task.teamId)
+                if (team === undefined) return toolError(`任务「${task.title}」不在你担任 Lead 的团队里，无权修改。`)
+                if (task.cancelledAt !== null) {
+                    return toolError(`任务「${task.title}」已被叫停（终态），不能再改。要重做请用 task_assign 新建。`)
+                }
+                // 只许改没开工的：开工后换人 = 前任还在写文件、后任也去写同一目录；改标题则让
+                // 负责人手里的说明与任务板对不上。
+                if (task.status !== 'pending') {
+                    return toolError(
+                        `任务「${task.title}」已经开工（${task.status}），不能改派或改标题。` +
+                            '要补要求就用 teammate_message 发给负责人；要停就 task_cancel。',
+                    )
+                }
+                let newOwnerId: string | undefined
+                let pulled: string | null = null
+                if (assignee !== undefined) {
+                    const target = await resolveTeammate(assignee)
+                    if (target === undefined) return toolError(`找不到名为「${assignee}」的在职员工。`)
+                    newOwnerId = target.id
+                    const memberIds = new Set(
+                        team.members
+                            .filter((m) => m.memberType === 'employee' && m.employeeId !== null)
+                            .map((m) => m.employeeId as string),
+                    )
+                    if (!memberIds.has(target.id)) {
+                        await deps.teams.addMember(team.id, { memberType: 'employee', employeeId: target.id })
+                        pulled = target.name
+                    }
+                }
+                const updated = await deps.taskBoard.update(task.id, task.revision, {
+                    ...(title === undefined ? {} : { title }),
+                    ...(description === undefined ? {} : { description }),
+                    ...(newOwnerId === undefined ? {} : { ownerId: newOwnerId }),
+                })
+                // 播报：只在「换人」时发。改标题/说明发生在开工前，没人需要被打断；
+                // 换人则要让人看见「这活现在归谁」，否则群里那张卡还写着旧名字。
+                let chatNote = ''
+                if (newOwnerId !== undefined) {
+                    const ownerName = assignee ?? '新负责人'
+                    try {
+                        await deps.chat.send({
+                            teamId: updated.teamId,
+                            senderKind: 'employee',
+                            senderId: emp.id,
+                            senderName: emp.name,
+                            content: `任务「${updated.title}」改由 ${ownerName} 负责${pulled === null ? '' : `（已把 ${pulled} 拉进团队）`}。`,
+                        })
+                    } catch (err) {
+                        chatNote = `（聊天室播报失败：${err instanceof Error ? err.message : String(err)}）`
+                    }
+                }
+                auditLog({
+                    actorKind: 'employee',
+                    employeeId: emp.id,
+                    userId,
+                    teamId: updated.teamId,
+                    action: 'task/update-tool',
+                    target: updated.id,
+                    detailJson: JSON.stringify({
+                        taskId: updated.id,
+                        before: { title: task.title, description: task.description, ownerId: task.ownerId },
+                        after: { title: updated.title, description: updated.description, ownerId: updated.ownerId },
+                    }),
+                })
+                const changes: string[] = []
+                if (title !== undefined) changes.push(`标题 → 「${updated.title}」`)
+                if (description !== undefined) changes.push('说明已替换')
+                if (newOwnerId !== undefined) changes.push(`负责人 → ${assignee}${pulled === null ? '' : `（已拉进团队）`}`)
+                const stateNote =
+                    updated.dispatchState === 'proposed'
+                        ? '任务仍是「待派发」，等真人确认后才会开工。'
+                        : '任务仍是待开工，前置完成后自动启动。'
+                return `已更新任务「${updated.title}」：${changes.join('；')}${chatNote}。${stateNote}`
+            },
+        },
+        {
+            name: 'task_answer',
+            description:
+                '【仅团队 Lead】回答执行者的求助（员工用 task_ask 提问后，任务会挂起等你）。' +
+                '答复直投给该员工的会话，任务随即恢复、计时从答复后重新起算（等人那段不算在他头上）。' +
+                '如果结论是「要求本身要改」——口径不明、范围画错、交付物定义变了——把**新的任务说明**写进 revisedDescription：' +
+                '员工会连同答复一起收到新版要求，任务板上的说明也同步更新。' +
+                '⚠️ 不要「只答一句、打算回头再 task_update」：回头那一步经常不发生，员工会拿着旧要求一路跑到验收。' +
+                '（revisedDescription 是整段替换，把原说明里仍然有效的部分一起写进去。）',
+            parameters: {
+                type: 'object',
+                properties: {
+                    taskId: { type: 'string', description: '等待答复的任务 id（team_task_status 里 askWaiting=true 的那条）' },
+                    answer: { type: 'string', description: '给对方的具体指示（他会照这句话做，要能直接执行）' },
+                    revisedDescription: {
+                        type: 'string',
+                        description:
+                            '可选：更新后的任务说明（整段替换原说明）。只在「要求本身要改」时给；' +
+                            '仅仅补充一句信息用 answer 就够。给了之后员工收到的答复里会附上这版说明并要求以它为准。',
+                    },
+                },
+                required: ['taskId', 'answer'],
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 30_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                const blocked = await interruptedBlock(exec)
+                if (blocked !== null) return toolError(blocked)
+                const parsed = checkTaskAnswerArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                const { taskId, answer, revisedDescription } = parsed.value
+                let task: TeamTask | undefined
+                try {
+                    task = await deps.taskBoard.get(taskId)
+                } catch {
+                    return toolError(`任务 id 非法：${taskId}。用 team_task_status 查准确 id。`)
+                }
+                if (task === undefined) return toolError(`任务不存在：${taskId}。用 team_task_status 查准确 id。`)
+                // 必须是**这条任务所属团队**的 Lead：A 队的活不该由 B 队 Lead 替人拍板。
+                const team = await deps.teams.get(task.teamId)
+                if (emp.kind !== 'lead' || team === undefined || team.leadEmployeeId !== emp.id) {
+                    return toolError(
+                        `只有团队「${team?.name ?? '该团队'}」的 Lead 能答复这条求助。` +
+                            '你是普通员工：把意见发到团队聊天室（team_chat_say），或让 Lead 处理。',
+                    )
+                }
+                if (task.askState !== 'waiting') {
+                    return toolError(
+                        `任务「${task.title}」当前不在等待答复（可能已被答复/恢复，或本来就没发起求助）。` +
+                            '用 team_task_status 看最新状态；要直接交代事情用 teammate_message。',
+                    )
+                }
+                let result: Awaited<ReturnType<typeof answerAsk>>
+                try {
+                    result = await answerAsk(askDeps, task, answer, { kind: 'lead', employeeId: emp.id, name: emp.name }, revisedDescription)
+                } catch (err) {
+                    // 改说明是 CAS 的：这条任务刚被别人（真人改派 / 另一个 Lead 会话）改过就会失败。
+                    // 不能退化成「只答复不改说明」——那正是这个参数要消灭的错，宁可整体重来。
+                    const why = err instanceof Error ? err.message : String(err)
+                    return toolError(
+                        `答复未提交（${why}）。用 team_task_status 看最新状态后重试；` +
+                            '如果你给了新的任务说明，它可能已经写进任务板 —— 重试时先看清当前说明，别把改过的又覆盖回去。',
+                    )
+                }
+                auditLog({
+                    actorKind: 'employee',
+                    employeeId: emp.id,
+                    userId,
+                    teamId: task.teamId,
+                    action: 'task/answer-tool',
+                    target: task.title,
+                    detailJson: JSON.stringify({ taskId: task.id, notified: result.notified, revised: result.revised, chars: answer.length }),
+                })
+                const revisedNote = result.revised ? '，并已更新任务要求（员工收到的答复里附了新版说明）' : ''
+                return result.notified
+                    ? `已答复任务「${task.title}」，负责人收到后即可继续（任务已恢复，计时重新起算）${revisedNote}。`
+                    : `已答复并恢复任务「${task.title}」${revisedNote}，但消息没能送到负责人会话（可能已停用或会话未就绪）。请用 teammate_message 再补一条。`
             },
         },
         {
@@ -953,7 +1261,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     teamId: cancelled.teamId,
                     action: 'task/cancel-tool',
                     target: cancelled.id,
-                    detailJson: JSON.stringify({ title: cancelled.title, reason: reason ?? null, notified, cancelledTurn }),
+                    detailJson: JSON.stringify({ taskId: cancelled.id, title: cancelled.title, reason: reason ?? null, notified, cancelledTurn }),
                 })
                 const turnNote = cancelledTurn ? '，已打断他正在跑的这一轮' : notified ? '，已通知他停止执行' : ''
                 return `任务「${cancelled.title}」已叫停${reason === undefined ? '' : `（原因：${reason}）`}${turnNote}。`

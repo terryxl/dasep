@@ -178,6 +178,22 @@
   user-select: none;
 }
 
+/* 自己消息的元信息行（2026-11-01）：时间恒显 + 悬浮显隐的 复制/删除 按钮行
+   （与左侧数字员工/真人行的 hover 按钮交互同口径；按钮样式复用 chat-messages 的 .aiAct）。 */
+.tmMetaRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tmActRow {
+  display: none;
+  align-items: center;
+  gap: 2px;
+}
+.tmRowMine:hover .tmActRow {
+  display: inline-flex;
+}
+
 /* 输入盒锚点：回到底部按钮的定位容器（相对输入盒，撑高自动上移） */
 .composerAnchor {
   position: relative;

@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import { groupTasks } from './TaskBoard'
+import { TASK_PHASE_LABEL, taskPhase } from './task-status'
 import type { EmployeeApprovalWire, TeamTaskWire, TaskTimelineResultWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
@@ -41,6 +42,31 @@ function eventLabel(a: { action: string; detailJson: string | null }): { label: 
     case 'task/cancel': return { label: '叫停', detail: typeof d.reason === 'string' ? String(d.reason) : '' }
     case 'task/update': return { label: '更新任务', detail: `rev ${String(d.revision ?? '')}` }
     case 'approval/respond': return { label: typeof d.allow === 'boolean' && d.allow ? '审核：允许' : '审核：拒绝', detail: '' }
+    // ↓ 2026-11-01 补：三道闸（派发确认 / 求助答复 / 交付验收）+ 改派 + 答复即改。
+    //   这几类此前在时间轴上直接显示原始 action 串 —— 而时间轴正是事后复盘「这条活卡在哪一步」的地方，
+    //   一条 `task/ask` 摆在那儿，人根本不知道那是「员工在等人回话」。
+    case 'task/ask': return { label: '发起求助（任务挂起）', detail: d.askedTo === 'lead' ? '问题已投给 Lead' : '联系不上 Lead，转为等真人答复' }
+    case 'task/answer-tool': return { label: 'Lead 答复求助', detail: d.revised === true ? '并更新了任务要求' : '' }
+    case 'task/ask-answer': return { label: '真人答复求助', detail: d.revised === true ? '并更新了任务要求' : '' }
+    case 'task/dispatch-approve': return { label: '批准派发', detail: d.started === true ? '已开工' : '已放行（等前置任务完成）' }
+    case 'task/dispatch-reject': return { label: '驳回草案', detail: typeof d.note === 'string' ? d.note : '' }
+    case 'task/reassign': return { label: d.handoff === true ? '改派（交接）' : '改派', detail: d.handoff === true ? '已打断前负责人，工作目录里的改动保留' : '换了负责人（还没开工）' }
+    case 'task/update-tool': return { label: 'Lead 改任务', detail: '' }
+    case 'task/report-tool': return { label: typeof d.failed === 'string' ? '汇报失败' : '汇报进度', detail: typeof d.stage === 'string' ? `阶段：${d.stage}` : '' }
+    case 'task/assign-tool': return { label: '派给成员', detail: typeof d.assignee === 'string' ? `负责人：${d.assignee}` : '' }
+    case 'task/assign-lead': return { label: 'Lead 拆解并派发', detail: typeof d.mention === 'string' ? `@${d.mention}` : '' }
+    case 'task/assign-chat': return { label: '聊天里指派', detail: typeof d.mention === 'string' ? `@${d.mention}` : '' }
+    case 'task/plan': return { label: '按目标拆任务', detail: Array.isArray(d.created) ? `拆出 ${d.created.length} 条` : '' }
+    case 'task/personal-create': return { label: '个人任务', detail: '' }
+    case 'task/remove': return { label: '删除任务', detail: '' }
+    case 'task/cancel-tool': return { label: '叫停（Lead）', detail: typeof d.reason === 'string' ? d.reason : '' }
+    case 'task/sla-stale': return { label: '停滞告警', detail: typeof d.reason === 'string' ? String(d.reason) : '已提醒负责人' }
+    case 'task/sla-overdue-release': return { label: '超时回收', detail: '退回待认领，等重新指派' }
+    case 'task/owner-disabled-release': return { label: '负责人停用 → 自动回收', detail: '退回待认领，等重新指派' }
+    case 'task/dead-letter': return { label: '转死信（需人工介入）', detail: typeof d.reason === 'string' ? String(d.reason) : '' }
+    case 'task/retry-reopen': return { label: '自动重试', detail: typeof d.retryCount === 'number' ? `第 ${d.retryCount + 1} 次` : '' }
+    case 'approval/decide-tool': return { label: d.allow === true ? 'Lead 裁决授权：允许' : 'Lead 裁决授权：拒绝', detail: typeof d.reason === 'string' ? d.reason : '' }
+    case 'approval/timeout-reject': return { label: '授权超时（按拒绝）', detail: '30 分钟无响应视为拒绝' }
     default: return { label: a.action, detail: '' }
   }
 }
@@ -67,7 +93,19 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
   const [error, setError] = useState<string | null>(null)
   const [claimFor, setClaimFor] = useState('')
   const [dispatchFor, setDispatchFor] = useState('')
+  /** 改派目标（`pending` 是换人；`in_progress` 是交接，会打断前负责人当前这一轮）。 */
+  const [reassignFor, setReassignFor] = useState('')
   const [progressNote, setProgressNote] = useState('')
+  /** 求助答复输入（等待答复时出现；答复会直投员工会话，所以要求非空）。 */
+  const [answerText, setAnswerText] = useState('')
+  /**
+   * 「答复即改任务」：勾开后展开说明框，**预填当前说明**。
+   *
+   * 预填不是为了省事，是因为后端是「整段替换」：让人从空白框开始写，等于让他手抄一遍旧要求，
+   * 抄漏的部分就静默消失了。预填后他做的是增删改，不是重写。
+   */
+  const [reviseOpen, setReviseOpen] = useState(false)
+  const [revisedText, setRevisedText] = useState('')
 
   /** 任务本体 + 子任务 + 群聊/员工名册（全自取；写操作后整体重拉保持最新）。 */
   const loadTaskBundle = useCallback(async () => {
@@ -133,8 +171,14 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
   const employeeName = (id: string): string => employees.find((e) => e.id === id)?.name ?? id
 
   /** 写操作包装：成功 → 重拉任务包 + 任务轴（CAS 陈旧 revision 错误原样呈现）。 */
-  const act = async (fn: () => Promise<unknown>, okNotice?: string) => {
-    if (busy || task === null) return
+  /**
+   * 统一动作包装：置忙 → 执行 → 重拉 → 复位。
+   *
+   * 返回是否成功 —— 失败时不 rethrow（错误进 `error` 条），所以调用方**不能**用 `.then` 当成功回调：
+   * 那会让「保存失败」也把输入框清空，人写的那段字就没了（答复框尤其致命，写的是一整段指示）。
+   */
+  const act = async (fn: () => Promise<unknown>, okNotice?: string): Promise<boolean> => {
+    if (busy || task === null) return false
     setBusy(true)
     setError(null)
     setNotice(null)
@@ -143,8 +187,10 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
       if (okNotice !== undefined) setNotice(okNotice)
       await loadTaskBundle()
       await loadLanes()
+      return true
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+      return false
     } finally {
       setBusy(false)
     }
@@ -156,10 +202,129 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
     void act(() => rpc.taskCancel(task.id, task.revision), '已叫停。')
   }
 
+  /**
+   * 改派（2026-11-01）：换负责人。
+   *
+   * 两档语义在确认文案里必须说清：`pending` 只是换人（他还没开工，代价为零）；
+   * `in_progress` 是**交接** —— 后端会打断他当前这一轮，让接手的人继续。
+   * 两句共用一个文案会让人以为「只是改个名字」，点完才发现手上的活被打断了。
+   */
+  const reassign = () => {
+    if (task === null || reassignFor === '') return
+    const target = employeeName(reassignFor)
+    const from = task.ownerId === null ? '（当前无人认领）' : `（原负责人：${employeeName(task.ownerId)}）`
+    const warn =
+      task.status === 'in_progress'
+        ? '\n\n他可能正在执行：改派会打断他当前这一轮，工作目录里已改的部分保留，由接手的人继续。'
+        : ''
+    if (!window.confirm(`把「${task.title}」改派给 ${target}${from}？${warn}`)) return
+    void (async () => {
+      if (busy) return
+      setBusy(true)
+      setError(null)
+      setNotice(null)
+      try {
+        const r = await rpc.taskReassign(task.id, task.revision, reassignFor, '真人')
+        // 送达与否必须分开说：`notified=false` 时人以为对方已经知道了，
+        // 而对方下一轮什么都没收到 —— 任务就这么停着。
+        setNotice(
+          r.notified
+            ? `已改派给 ${target}${r.interrupted ? '，前负责人已停手' : ''}。`
+            : `已改派给 ${target}，但消息没能送到他的会话 —— 去任务板或单聊补一句，别让他不知道。`,
+        )
+        setReassignFor('')
+        await loadTaskBundle()
+        await loadLanes()
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setBusy(false)
+      }
+    })()
+  }
+
   const restartSession = () => {
     if (task === null || task.ownerId === null) return
     if (!window.confirm(`重开「${task.title}」的任务会话？\n\n旧的对话上下文会丢失（任务本身和已产出的文件不受影响）。`)) return
     void act(() => rpc.sessionRestart(task.ownerId!, 'task', task.id), '已重开任务会话（已补投任务上下文）。')
+  }
+
+  /** 验收通过：结算 + 解锁下游（后端 `afterAccept` 一份实现，与员工侧交付钩子同源）。 */
+  const acceptReview = () => {
+    if (task === null) return
+    if (!window.confirm(`通过验收「${task.title}」？通过后任务结算，后继任务会自动开工。`)) return
+    void act(() => rpc.taskReview(task.id, task.revision, 'accept'), '已通过验收。')
+  }
+
+  /** 打回：**必须写原因**（员工下一轮只看得见这句话，让他猜等于白跑一轮）。 */
+  const rejectReview = () => {
+    if (task === null) return
+    const raw = window.prompt(`打回「${task.title}」——请写明原因（员工只会看到这句话）：`, '')
+    if (raw === null) return
+    const note = raw.trim()
+    if (note === '') {
+      window.alert('打回必须说明原因。')
+      return
+    }
+    void act(() => rpc.taskReview(task.id, task.revision, 'reject', note), '已打回，原因已投到员工的任务会话。')
+  }
+
+  /**
+   * 派发确认（2026-11-01）：批准 / 驳回草案。
+   *
+   * 详情页也必须给这两个按钮：任务是 `pending` 时原来看得到「认领 / 派发」，而草案根本认领不了
+   * （后端 claim 有守卫）—— 只给一个点了会报错的按钮，等于让人自己撞墙。
+   */
+  const approveDispatch = () => {
+    if (task === null) return
+    if (!window.confirm(`确认派发「${task.title}」？确认后会立刻叫醒负责人开工。`)) return
+    void act(() => rpc.taskDispatchReview(task.id, task.revision, 'approve'), '已确认派发。')
+  }
+
+  const rejectDispatch = () => {
+    if (task === null) return
+    const raw = window.prompt(`驳回「${task.title}」——请写明原因（Lead 只会看到这句话，据此改方案）：`, '')
+    if (raw === null) return
+    const note = raw.trim()
+    if (note === '') {
+      window.alert('驳回必须说明原因。')
+      return
+    }
+    void act(() => rpc.taskDispatchReview(task.id, task.revision, 'reject', note), '已驳回，草案作废并已通知 Lead。')
+  }
+
+  /**
+   * 答复求助（2026-11-01）：恢复任务 + 直投员工会话，等待那段会从任务计时里剔除。
+   *
+   * 这里用行内输入框而不是 `window.prompt`：答复通常是一段可执行的指示（要写清做什么、
+   * 不要做什么），单行 prompt 输入长文本体验很差，人会把答案写短 —— 而员工只看得到这句。
+   *
+   * 「答复即改任务」：勾了「同时更新要求」就把新说明一起提交（后端整段替换，答复正文里会
+   * 附上新版说明）。初衷是消灭「先答一句、回头再改任务」——回头那一步经常不发生。
+   */
+  const answerAsk = () => {
+    if (task === null) return
+    const text = answerText.trim()
+    if (text === '') {
+      window.alert('答复不能为空。')
+      return
+    }
+    const revised = reviseOpen ? revisedText.trim() : ''
+    if (reviseOpen && revised === '') {
+      window.alert('你勾了「同时更新任务要求」，但说明是空的。真要清空说明请用编辑任务，别从这里提交。')
+      return
+    }
+    const okMsg =
+      revised === ''
+        ? '已答复，答复已投到该员工的任务会话。'
+        : '已答复，并已更新任务要求（员工收到的答复里附了新版说明，以它为准）。'
+    void act(() => rpc.taskAnswerAsk(task.id, task.revision, text, revised === '' ? undefined : revised), okMsg).then((ok) => {
+      // 失败不清输入框：他写的是一整段指示，重打一遍纯属惩罚认真的人。
+      if (!ok) return
+      setAnswerText('')
+      setReviseOpen(false)
+      setRevisedText('')
+    })
   }
 
   const decideAsk = async (item: EmployeeApprovalWire, allow: boolean) => {
@@ -178,8 +343,22 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
     return min < 60 ? `${min} 分钟` : `${Math.floor(min / 60)} 小时 ${min % 60} 分`
   }
 
-  const statusText = (t: TeamTaskWire): string =>
-    t.cancelledAt !== null ? '已叫停' : t.status === 'pending' ? '待认领' : t.status === 'in_progress' ? '进行中' : '已完成'
+  // 状态判定与看板同一口径（`task-status.ts`）：这里只做「phase → 本页样式类」的映射。
+  const statusText = (t: TeamTaskWire): string => TASK_PHASE_LABEL[taskPhase(t)]
+  const statusCls = (t: TeamTaskWire): string => {
+    const phase = taskPhase(t)
+    return phase === 'submitted'
+      ? styles.badgeReview
+      : phase === 'dispatch'
+        ? styles.badgeDispatch
+        : phase === 'waiting'
+          ? styles.badgeWaiting
+          : phase === 'completed'
+            ? styles.badgeTaskDone
+            : phase === 'in_progress' || phase === 'rework'
+              ? styles.badgeActive
+              : styles.badgeDisabled
+  }
   const startAt = (t: TeamTaskWire): number => t.claimedAt ?? t.createdAt
   const endAt = (t: TeamTaskWire): number | null =>
     t.cancelledAt !== null ? t.cancelledAt : t.status === 'completed' ? t.updatedAt : null
@@ -213,7 +392,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
             <div className={styles.detailCard}>
               <div className={styles.detailTitleRow}>
                 <span className={styles.detailTitle}>{task.title}</span>
-                <span className={task.cancelledAt !== null || task.status === 'completed' ? styles.badgeTaskDone : task.status === 'pending' ? styles.badgeDisabled : styles.badgeActive}>
+                <span className={statusCls(task)}>
                   {statusText(task)}
                 </span>
               </div>
@@ -235,10 +414,34 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                     <span>{task.checkpoint.note}（{fmtDateTime(task.checkpoint.at)}）</span>
                   </>
                 )}
+                {/* 验收痕迹：交付时刻 / 打回原因。**打回原因必须显示给真人看** ——
+                    它是员工下一轮的输入，人在这里能顺手确认「我说的到底清不清楚」。 */}
+                {task.submittedAt !== null && (
+                  <>
+                    <span className={styles.detailKey}>交付</span>
+                    <span>
+                      {fmtDateTime(task.submittedAt)}
+                      {task.reviewState === 'rejected' && task.reviewNote !== null ? `　打回原因：${task.reviewNote}` : ''}
+                      {task.reviewState === 'accepted' && task.reviewedBy !== null ? `　验收人：${task.reviewedBy === 'system:timeout' ? '系统（超时自动通过）' : task.reviewedBy}` : ''}
+                    </span>
+                  </>
+                )}
                 {task.lastError !== null && (
                   <>
                     <span className={styles.detailKey}>最近失败</span>
                     <span>{task.lastError}（重试 {task.retryCount} 次）</span>
+                  </>
+                )}
+                {/* 求助：把「他在等什么」原样抬到详情页最显眼的位置。
+                    这条内容只存在于任务表（答复后清空），群聊里刷过去就找不回来了。 */}
+                {task.askState === 'waiting' && (
+                  <>
+                    <span className={styles.detailKey}>等待答复</span>
+                    <span>
+                      {task.askQuestion ?? '（问题已丢失）'}
+                      {task.askedAt !== null ? `（${fmtDateTime(task.askedAt)} 提出` : '（'}
+                      {task.askedTo === 'human' ? '，等真人回答）' : '，等 Lead 回答）'}
+                    </span>
                   </>
                 )}
                 {task.blockedBy.length > 0 && (
@@ -255,7 +458,17 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
 
               {/* ── 操作区（列表上收走的管理动作都收在这里） ── */}
               <div className={styles.detailOps}>
-                {task.status === 'pending' && (
+                {task.status === 'pending' && task.dispatchState === 'proposed' && (
+                  <>
+                    <button type="button" className={styles.chatSend} disabled={busy} onClick={approveDispatch}>
+                      批准派发
+                    </button>
+                    <button type="button" className={styles.teamRemoveMember} disabled={busy} onClick={rejectDispatch}>
+                      驳回草案
+                    </button>
+                  </>
+                )}
+                {task.status === 'pending' && task.dispatchState !== 'proposed' && (
                   <>
                     <select className={styles.teamAddSelect} value={claimFor} onChange={(e) => setClaimFor(e.target.value)}>
                       <option value="">认领给…</option>
@@ -277,7 +490,96 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                     </button>
                   </>
                 )}
-                {task.status === 'in_progress' && (
+                {/* 等待答复：员工已经在等人回话（SLA 已暂停）。这时候该给的是输入框，不是催促 —— 
+                    他也想往下走，只是卡在一句话上。答复会直投任务会话。 */}
+                {/* 改派：换负责人。pending 是「换人」（还没开工，代价为零；草案也允许 ——
+                    批准前发现派错人，不必驳回重来）；in_progress 是**交接**（后端会打断他当前这一轮）。
+                    待人只在**本团队**里选：跨团队的人接不了这条活（后端也会拒）。 */}
+                {(task.status === 'pending' || (task.status === 'in_progress' && task.reviewState !== 'submitted')) && (
+                  <>
+                    <select className={styles.teamAddSelect} value={reassignFor} onChange={(e) => setReassignFor(e.target.value)}>
+                      <option value="">改派给…</option>
+                      {employees
+                        .filter((e) => e.id !== task.ownerId)
+                        .filter(
+                          (e) =>
+                            team === undefined ||
+                            team.leadEmployeeId === e.id ||
+                            team.members.some((m) => m.memberType === 'employee' && m.employeeId === e.id),
+                        )
+                        .map((e) => (
+                          <option key={e.id} value={e.id}>{e.name}</option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      className={styles.teamRemoveMember}
+                      disabled={busy || reassignFor === ''}
+                      title={task.status === 'in_progress' ? '会打断他当前这一轮，工作目录里的改动保留' : '他还没开工，直接换人'}
+                      onClick={reassign}
+                    >
+                      {task.status === 'in_progress' ? '改派（会打断他）' : '改派'}
+                    </button>
+                  </>
+                )}
+                {task.status === 'in_progress' && task.askState === 'waiting' && (
+                  <>
+                    <input
+                      className={styles.teamAddInput}
+                      value={answerText}
+                      placeholder="答复他（写成能直接照做的指示，他会照这句话做）"
+                      onChange={(e) => setAnswerText(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className={styles.chatSend}
+                      disabled={busy || answerText.trim() === ''}
+                      onClick={answerAsk}
+                    >
+                      答复
+                    </button>
+                    {/* 答复即改任务：员工卡住的常见原因是要求本身有问题（口径不明、范围画错）。
+                        此前只能「答一句 + 回头再改任务」，而回头那一步经常不发生 —— 他按旧要求一路跑到验收。 */}
+                    <label
+                      className={styles.reviseToggle}
+                      title="结论是「要求本身要改」时勾上：新说明随答复一起交给员工，任务板同步更新"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={reviseOpen}
+                        onChange={(e) => {
+                          const on = e.target.checked
+                          setReviseOpen(on)
+                          // 展开时预填当前说明：后端是整段替换，给空白框等于让他手抄一遍旧要求，抄漏的就静默没了。
+                          if (on) setRevisedText(task.description ?? '')
+                        }}
+                      />
+                      同时更新任务要求
+                    </label>
+                    {reviseOpen && (
+                      <textarea
+                        className={styles.reviseArea}
+                        rows={5}
+                        value={revisedText}
+                        placeholder="新的任务说明（整段替换原说明；在现有内容上增删改即可）"
+                        onChange={(e) => setRevisedText(e.target.value)}
+                      />
+                    )}
+                  </>
+                )}
+                {/* 待验收：员工已交付、等人点头。这时候「完成 / 释放」都不能给 ——
+                    完成会绕开验收（后端 store 也加了守卫），释放等于把这一轮交付白扔。 */}
+                {task.status === 'in_progress' && task.reviewState === 'submitted' && (
+                  <>
+                    <button type="button" className={styles.chatSend} disabled={busy} onClick={acceptReview}>
+                      通过验收
+                    </button>
+                    <button type="button" className={styles.teamRemoveMember} disabled={busy} onClick={rejectReview}>
+                      打回返工
+                    </button>
+                  </>
+                )}
+                {task.status === 'in_progress' && task.reviewState !== 'submitted' && (
                   <>
                     <input
                       className={styles.teamAddInput}
@@ -335,7 +637,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                   >
                     <div className={styles.timelineLaneHead}>
                       <span className={styles.timelineLaneTitle}>{isMain ? lane.task.title : `↳ ${lane.task.title}`}</span>
-                      <span className={lane.task.cancelledAt !== null || lane.task.status === 'completed' ? styles.badgeTaskDone : lane.task.status === 'pending' ? styles.badgeDisabled : styles.badgeActive}>
+                      <span className={statusCls(lane.task)}>
                         {statusText(lane.task)}
                       </span>
                       <span className={styles.timelineLaneTime}>

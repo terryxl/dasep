@@ -24,6 +24,8 @@ import {
   applyEmployeeAssembly,
   type EmployeeAssemblyDeps,
 } from '../../dasep-modules/dasep-employee/backend/src/employee-assembly.ts'
+import { registerDistillLlm } from '../../dasep-modules/dasep-employee/backend/src/employee-memory-distill.ts'
+import { generateText } from '../tools/office/llm.ts'
 import { pickSideEffectVerdict } from '../src/lib/tool-intent.ts'
 import { skillToolNames } from './dasep-auto-tool-profile.ts'
 import { agentOfAssembleContext, sessionIdOf } from './dasep-capability.ts'
@@ -37,6 +39,9 @@ const deps: EmployeeAssemblyDeps = { pickSideEffectVerdict, skillToolNames, sess
 
 export const apply = (ctx: unknown): unknown => {
   try {
+    // 把壳侧的 LLM（dasep-office-tools 已配置的默认模型）注入给员工模块，供长期记忆蒸馏调用。
+    // 未配置默认模型时 generateText 会抛错，蒸馏侧 fail-open 跳过——不影响员工回复。
+    registerDistillLlm((opts) => generateText(opts))
     return applyEmployeeAssembly(ctx, deps)
   } catch (err) {
     // 模块侧自己已 fail-open；这里再兜一层，避免桩把整个插件装载带崩。

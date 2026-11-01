@@ -306,6 +306,11 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     reviewed_at   INTEGER,                                     -- 验收时刻（人工点头或超时自动通过）
     reviewed_by   TEXT,                                        -- 验收人：user:<uuid> / employee:<uuid> / system:timeout
     review_note   TEXT,                                        -- 验收意见（打回时是原因，会转给员工）
+    dispatch_state TEXT,                                       -- 2026-11-01 派发确认：NULL=无需确认/已放行 / proposed=待真人确认 / approved=已放行 / rejected=被驳回
+    ask_state     TEXT,                                        -- 2026-11-01 求助等待：NULL=未在等答复 / waiting=已挂起等答复（SLA 暂停计时）
+    ask_question  TEXT,                                        -- 求助正文（原样给答复方看；答复后清空）
+    asked_at      INTEGER,                                     -- 求助时刻（ms epoch；答复时按这段时长顺延 claimed_at）
+    asked_to      TEXT,                                        -- 被问对象：lead=已投给团队 Lead / human=降级给真人（真人不答就真卡住）
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
 
@@ -313,6 +318,10 @@ CREATE INDEX IF NOT EXISTS idx_dasep_task_team ON dasep_task (team_id, status);
 CREATE INDEX IF NOT EXISTS idx_dasep_task_owner ON dasep_task (owner_id);
 -- 待验收扫描（超时自动通过 + 面板列表）：只索引待验收那一小撮，不占正常任务的成本。
 CREATE INDEX IF NOT EXISTS idx_dasep_task_review ON dasep_task (submitted_at) WHERE review_state = 'submitted';
+-- 待派发扫描（2026-11-01）：派发确认开着时，Lead 拆完的任务先在 proposed 等着，这条索引只覆盖那一小撮。
+CREATE INDEX IF NOT EXISTS idx_dasep_task_dispatch ON dasep_task (created_at) WHERE dispatch_state = 'proposed';
+-- 求助等待扫描（2026-11-01）：等待中的任务永远很少，超时兜底与面板都只碰这一小撮。
+CREATE INDEX IF NOT EXISTS idx_dasep_task_ask ON dasep_task (asked_at) WHERE ask_state = 'waiting';
 -- 幂等建任务：同团队同来源键只允许一条（NULL 不参与唯一约束 → 人工任务可重名）。
 CREATE UNIQUE INDEX IF NOT EXISTS uq_dasep_task_source ON dasep_task (team_id, source_key) WHERE source_key IS NOT NULL;
 `
@@ -709,6 +718,16 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             ['reviewed_at', 'INTEGER'],
             ['reviewed_by', 'TEXT'],
             ['review_note', 'TEXT'],
+            // 2026-11-01：派发确认（同款「用列不用第四种 status」的理由）。历史库补列后
+            // 默认 NULL = 无需确认 —— 老任务保持旧行为，不会被翻成「待批准」。
+            ['dispatch_state', 'TEXT'],
+            // 2026-11-01：求助等待（员工卡住 → 任务挂起等答复，SLA 暂停）。
+            // 同样用列而不是第四种 status：等待期间任务确实还是 in_progress（人还在岗），
+            // 只是「现在不该催他」。老库补完默认 NULL = 不在等待，行为完全不变。
+            ['ask_state', 'TEXT'],
+            ['ask_question', 'TEXT'],
+            ['asked_at', 'INTEGER'],
+            ['asked_to', 'TEXT'],
         ]
         for (const [col, ddl] of taskMissing) {
             if (!taskNames.has(col)) {
@@ -725,6 +744,14 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 超时自动通过与面板查询会退化成全表扫）。
         await db.exec(
             "CREATE INDEX IF NOT EXISTS idx_dasep_task_review ON dasep_task (submitted_at) WHERE review_state = 'submitted'",
+        )
+        // 同款理由：待派发扫描索引（派发确认开着时的面板查询 / 角标计数）。
+        await db.exec(
+            "CREATE INDEX IF NOT EXISTS idx_dasep_task_dispatch ON dasep_task (created_at) WHERE dispatch_state = 'proposed'",
+        )
+        // 同款理由：求助等待扫描索引（超时兜底 tick + 面板「等待答复」统计）。
+        await db.exec(
+            "CREATE INDEX IF NOT EXISTS idx_dasep_task_ask ON dasep_task (asked_at) WHERE ask_state = 'waiting'",
         )
     }
     // 2026-10-29：团队工作空间列（任务会话 cwd / 沙箱可写边界）——历史库幂等补列。

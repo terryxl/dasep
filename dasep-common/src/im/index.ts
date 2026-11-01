@@ -114,15 +114,17 @@ export interface ImChannelMeta {
   externalHint?: string
 }
 
-/** 两个内置通道（助理页固定展示；QQ 的连接由官方插件提供）。 */
+/** 两个内置通道（助理页固定展示）。 */
 export const IM_CHANNELS: ImChannelMeta[] = [
   { id: 'wechat', name: '微信', desc: 'iLink 扫码登录，仅私聊', connectMode: 'qr' },
   {
     id: 'qq',
     name: 'QQ',
-    desc: '需安装 DSH 官方 QQ 机器人插件',
-    connectMode: 'external',
-    externalHint: '在「市场 → 插件」或 DSH「插件」页安装 @tencent-connect/dsh-qqbot，装好后在「设置 → QQ 机器人」扫码连接',
+    desc: 'QQ 机器人直连（填 AppID / AppSecret）',
+    connectMode: 'qr',
+    externalHint:
+      '在 QQ 开放平台创建机器人拿 AppID / AppSecret，填到「数字员工 → IM 绑定 → QQ」；' +
+      '若装了 @tencent-connect/dsh-qqbot，请先停用它（它会用自己的 agent 抢同一条消息）',
   },
 ]
 

@@ -11,6 +11,7 @@
 import { useEffect, useState } from 'react'
 import type { TeamTaskWire } from './services/employee.rpc'
 import styles from './employees.module.scss'
+import { TASK_PHASE_LABEL, taskPhase } from './task-status'
 
 /** 执行耗时文案：m:ss / h:mm:ss（执行中从 claimedAt 起算；排队中无）。 */
 function elapsedText(fromMs: number, nowMs: number): string {
@@ -66,14 +67,16 @@ export default function TaskListPanel({ title, tasks, empNameOf, teamNameOf, sto
       )}
       <div className={styles.taskFloatBody}>
         {tasks.map((t) => {
-          const running = t.status === 'in_progress'
+          // 与看板同一口径：待验收 / 返工中都不能算「执行中」（前者员工已交付在等人，后者是在返工）。
+          const phase = taskPhase(t)
+          const running = phase === 'in_progress' || phase === 'rework'
           const busy = stopBusyId === t.id
           return (
             <div key={t.id} className={styles.taskFloatRow}>
               <div className={styles.taskFloatRowMain}>
                 <span className={styles.taskRowTitle} title={t.title}>{t.title}</span>
                 <span className={running ? styles.taskPillRun : styles.taskPillWait}>
-                  {running ? '执行中' : '排队中'}
+                  {TASK_PHASE_LABEL[phase]}
                 </span>
               </div>
               <div className={styles.taskRowMeta}>
@@ -124,7 +127,7 @@ export default function TaskListPanel({ title, tasks, empNameOf, teamNameOf, sto
               <button type="button" className={styles.taskFloatClose} aria-label="关闭详情" onClick={() => setDetail(null)}>✕</button>
             </div>
             <div className={styles.taskDetailBody}>
-              <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>状态</span><span>{detail.cancelledAt !== null ? '已叫停' : detail.status === 'in_progress' ? '执行中' : detail.status === 'pending' ? '排队中' : '已完成'}</span></div>
+              <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>状态</span><span>{TASK_PHASE_LABEL[taskPhase(detail)]}</span></div>
               <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>执行人</span><span>{empNameOf(detail.ownerId)}</span></div>
               {teamNameOf !== undefined && (
                 <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>群聊</span><span>{teamNameOf(detail.teamId)}</span></div>

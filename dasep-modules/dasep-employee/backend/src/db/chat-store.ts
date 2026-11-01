@@ -146,5 +146,25 @@ export function createChatStore(db: IAppDb): IChatMessageStore {
             )
             return rows.reverse().map(rowToMessage)
         },
+
+        // 群聊多选删除（2026-11-01）：exec 不回传 changes，先 COUNT 再删，返回实际删除条数。
+        // 双重过滤：teamId 必须匹配（防跨群误删）+ id 必须 UUID（脏 id 直接当「不存在」）。
+        async removeMany(teamId, ids) {
+            assertValidTeamId(teamId)
+            const uniq = [...new Set(ids.filter((x): x is string => typeof x === 'string' && UUID_RE.test(x)))]
+            if (uniq.length === 0) return 0
+            const placeholders = uniq.map(() => '?').join(', ')
+            const countRows = await db.query<{ n: number }>(
+                `SELECT COUNT(*) AS n FROM dasep_chat_message WHERE team_id = ? AND id IN (${placeholders})`,
+                [teamId, ...uniq],
+            )
+            const removed = countRows.length > 0 ? Number(countRows[0]!.n) : 0
+            if (removed === 0) return 0
+            await db.exec(
+                `DELETE FROM dasep_chat_message WHERE team_id = ? AND id IN (${placeholders})`,
+                [teamId, ...uniq],
+            )
+            return removed
+        },
     }
 }

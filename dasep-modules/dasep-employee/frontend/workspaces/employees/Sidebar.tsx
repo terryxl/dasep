@@ -13,11 +13,13 @@
  */
 import { useEffect, useState } from 'react'
 import { IconDots, ICONS } from '@dasep-ai/component'
+import type { SessionRowState } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import EmployeeMenu, { type EmployeeMenuAction } from './EmployeeMenu'
 import TeamMenu, { type TeamMenuAction } from './TeamMenu'
 import OwnerProfile, { type OwnerQuickEntry } from './OwnerProfile'
 import { avatarById, groupAvatar, groupGlyph, employeeAvatar } from './market/employeeAvatars'
+import type { ActivityKey } from './useEmployeeActivity'
 import styles from './employees.module.scss'
 
 /* 入口弹层项：白色矢量线性图标（组件库 ICONS + 群 glyph）+ 文案，沿用原任务 tab 快捷入口。 */
@@ -34,6 +36,26 @@ export type EmpTabRow =
   | { kind: 'employee'; emp: EmployeeDetail }
   | { kind: 'team'; team: TeamDetail }
 
+/**
+ * 行活动标志（2026-11-01）：与主程序左侧会话行**同一套口径**
+ * （`@dasep-ai/component` 的 sessionActivityStore）。
+ *
+ * 为什么不在侧栏里自己算：running / 已读水位 / 当前会话豁免这三件事一旦分头实现就会漂移，
+ * 用户看到的是「主程序有转圈，员工这里没有」这种难以解释的不一致。
+ */
+function RowStateMark({ state }: { state: SessionRowState | undefined }) {
+  if (state === undefined) return null
+  const running = state === 'running'
+  return (
+    <span
+      className={running ? `${styles.empState} ${styles.empStateRunning}` : `${styles.empState} ${styles.empStateUnread}`}
+      title={running ? '正在回复中' : '未查看消息'}
+      aria-label={running ? '正在回复中' : '未查看消息'}
+      role="img"
+    />
+  )
+}
+
 export default function Sidebar({
   teams,
   sortedEmployees,
@@ -47,11 +69,16 @@ export default function Sidebar({
   onOpenMeeting,
   onOpenIm,
   onOpenTaskBoard,
+  pendingReviewCount,
+  pendingDispatchCount,
+  pendingApprovalCount,
+  pendingAskCount,
   onEmpMenuAction,
   onTeamMenuAction,
   // 置顶（员工 tab 混排的排序权重已由父级算好，这里只用来渲染菜单文案）
   isPinnedEmp,
   isPinnedTeam,
+  activityState,
 }: {
   teams: TeamDetail[]
   sortedEmployees: EmpTabRow[]
@@ -71,10 +98,29 @@ export default function Sidebar({
   onOpenIm: () => void
   /** 任务板页（右侧独立视图；顶部选群聊后管任务）。 */
   onOpenTaskBoard: () => void
+  /**
+   * 待验收条数（任务板入口角标）。验收默认开着 —— 员工交完活停在「待验收」，
+   * 这个数字是「现在有活等我点头」的唯一外部提示；入口藏在九宫格弹层里时人根本不会去看。
+   */
+  pendingReviewCount: number
+  /** 待派发数（Lead 提了草案、等真人点头）。与待验收合并成一个角标数字。 */
+  pendingDispatchCount: number
+  /**
+   * 待授权数（员工执行中卡在工具授权上）。
+   *
+   * 与「派发确认」是**两件事**（详见 docs/super-agent-integration-plan.md §23）：
+   * 派发确认是开工前（这活要不要派人），授权是执行中（这一步要不要允许）。
+   * 但两者的后果一样 —— 人不点头，活儿停在那儿，所以并进同一枚角标。
+   */
+  pendingApprovalCount: number
+  /** 待答复的求助数（员工卡住、等真人回话）。 */
+  pendingAskCount: number
   onEmpMenuAction: (emp: EmployeeDetail, action: EmployeeMenuAction) => void
   onTeamMenuAction: (team: TeamDetail, action: TeamMenuAction) => void
   isPinnedEmp: (id: string) => boolean
   isPinnedTeam: (id: string) => boolean
+  /** 该行的活动状态（正在回复中 / 未查看消息）；undefined = 不显示标志。 */
+  activityState: (key: ActivityKey) => SessionRowState | undefined
 }) {
   // 员工/群聊行「…」弹层（fixed 定位锚点 + 打开中的 id）
   const [menuFor, setMenuFor] = useState<string | null>(null)
@@ -104,7 +150,11 @@ export default function Sidebar({
 
   return (
     <aside className={styles.sidebar}>
-      {/* 左栏顶部「真人档案」头像卡：机器人图标 + 昵称（双击改）+ 右上入口弹层，参考 GrokBot 首页左上 */}
+      {/* 左栏顶部「真人档案」头像卡：机器人图标 + 昵称（双击改）+ 右上入口弹层，参考 GrokBot 首页左上。
+          任务板入口 + 待验收角标：**挂在头像右下角**（2026-11-01 用户反馈：不要单独占一行）。
+          为什么不单独占一行：左栏竖向空间该全给员工列表；角标既常驻又不抢位置。
+          为什么非要常驻：验收是「人该动的态」，任务会一直停在那等点头，
+          入口只放在九宫格弹层里 → 人不点开就永远不知道。 */}
       <OwnerProfile
         entries={QUICK_ENTRIES}
         onPick={(action) => {
@@ -114,6 +164,11 @@ export default function Sidebar({
           else if (action === 'im') onOpenIm()
           else if (action === 'board') onOpenTaskBoard()
         }}
+        pendingReviewCount={pendingReviewCount}
+        pendingDispatchCount={pendingDispatchCount}
+        pendingApprovalCount={pendingApprovalCount}
+        pendingAskCount={pendingAskCount}
+        onOpenTaskBoard={onOpenTaskBoard}
       />
 
       {/* 员工列表：数字员工与群聊混排（父级排序：置顶在前 → 最近对话时间倒序）。
@@ -148,6 +203,7 @@ export default function Sidebar({
                   {gAvatar.icon}
                 </span>
                 <div className={styles.empRow1}>
+                  <RowStateMark state={activityState(`team:${t.id}`)} />
                   <span className={styles.empName}>{t.name}</span>
                   {/* 群名后直接显示人数（2026-11-01 需求）：拉人/踢人后不必进设置就能看出规模变化 */}
                   <span className={styles.empNameMeta} title={`${t.members.length} 名成员`}>
@@ -214,7 +270,11 @@ export default function Sidebar({
                 {avatar.icon}
               </span>
               <div className={styles.empRow1}>
-                <span className={styles.empName}>{emp.name}</span>
+                <RowStateMark state={activityState(`emp:${emp.id}`)} />
+                {/* 昵称优先（2026-11-01）：员工设了昵称就显示昵称，名字留在 title 里备查 */}
+                <span className={styles.empName} title={emp.nickname !== null && emp.nickname !== undefined && emp.nickname.trim() !== '' ? emp.name : undefined}>
+                  {emp.nickname !== null && emp.nickname !== undefined && emp.nickname.trim() !== '' ? emp.nickname.trim() : emp.name}
+                </span>
                 {/* 同上：常驻渲染，避免 hover 时撑高行导致跳动 */}
                 <button
                   type="button"

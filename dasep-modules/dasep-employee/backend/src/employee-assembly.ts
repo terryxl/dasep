@@ -4,8 +4,11 @@
  * ## 它解决什么
  * 员工会话（dasep_employee_session 里的 DSH sessionId）打开后，这个会话默认只是一个普通 DSH 会话：
  * 模型不知道自己是「哪个员工」、也不知道自己能用什么工具。本插件在装配链上补三刀：
- *   - **persona 注入**（`system-prompt/assemble`）：识别员工会话 → 向 assembly.sections 追加
- *     「数字员工角色」段（role + persona + 能力白名单声明），让模型带着人设和边界工作；
+ *   - **提示词整套替换**（`system-prompt/assemble`）：识别员工会话 → **丢弃主程序任务对话的
+ *     全部 sections / contexts**，改用模块自己生成的一整套（身份 / 三档权限 / 工具目录 / 技能 /
+ *     设置 / 协作协议 / 状态 md，见 `domain/employee-prompt.ts`）。2026-11-01 起不再「在主程序
+ *     提示词上打补丁」—— 补丁式做法的固有毛病（守则段剪不干净、权限口径在另一处维护、夹带
+ *     业务表单/todo/plugin 管理等员工用不上的段）已在那个文件头详述。
  *   - **能力 restrict**（`agent/pre-step` + assemble 补刀）：员工 capabilityAllowlist 之外的工具
  *     从模型可见清单摘除（restrict + wire tools 过滤），模型只看得见白名单内的工具；
  *   - **幻觉兜底**（`tools/pre-execute`）：模型调用白名单外工具（wire 里本已不可见，只可能幻觉）
@@ -31,8 +34,9 @@
  * ## 三处硬约束（都只对员工会话生效，**不影响主程序新建任务的对话**）
  * 1. **工作区指令不注入**：pre-step 里摘掉 `source.kind === 'agent-instructions'` 的消息
  *    （AGENTS.md / CLAUDE.md）。否则「员工 cwd 落在代码仓库」时会把仓库开发规范当系统提示吃掉。
- * 2. **工具守则段按白名单摘除**：段名 `tool:<工具名>` 属于 deny 集合 → 整段移除，
- *    避免「教模型用它没有的工具」。
+ * 2. **提示词整套换掉**：装配结果 `sections` 全量替换为模块自己生成的那套、`contexts` 清空
+ *    （主程序的 DASEP Runtime Permissions / 业务表单说明不再进员工提示）。唯一保留的外来段是
+ *    `mcp:<server>` —— 那是 MCP 服务端自己下的工具说明书，属于「工具的一部分」，不是主程序文案。
  * 3. **写文件硬守卫**（pre-execute）：目标超出会话工作空间 → 拒；默认产物名且用户没让存 → 拒。
  *
  * ## 失败口径（与 dasep-auto-tool-profile / tool-hiding 同款）
@@ -53,8 +57,8 @@
  * 派发，挂 tools scoped ctx 收不到）——见 installEmployeeAssembly 的 pluginCtx 参数。
  */
 
-import { employeeDenyTools, effectiveEmployeeTools, narrowestSandboxMode, buildEmployeePersonaSection, SKILL_TOOL_NAME } from './domain/index.ts'
-import { getDefaultLogger, getSandboxMode, setSandboxMode } from '@dasep-ai/common'
+import { employeeDenyTools, effectiveEmployeeTools, narrowestSandboxMode, normalizeCapabilityAllowlist, SKILL_TOOL_NAME, buildEmployeePromptSections, type EmployeePromptSkill } from './domain/index.ts'
+import { getDefaultLogger, getSandboxMode, loadPermissionMatrix, setSandboxMode } from '@dasep-ai/common'
 import { isAbsolute, resolve } from 'node:path'
 import { createEmployeeSessionStore, createEmployeeStore, createTeamStore, createChatStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createTaskBoardStore } from './db/index.ts'
 import { createAppDb, type IAppDb } from '@dasep-ai/storage'
@@ -65,6 +69,8 @@ import { flushEmployeeReplyToChat } from './employee-reply.ts'
 // P1 状态 md（会话全局状态的**摘要层**）。注意 md 目录按 **teamId** 组织，
 // 而 collabInfoFor 的 teams 是团队**名**，两者不能混用。
 import { buildEmployeeStateSections } from './employee-state-store.ts'
+// 长期记忆·自动蒸馏（2026-11-01）：员工一轮回复落定 → 蒸馏进状态 md（群/群员工/员工）。
+import { distillFromTurn, getDistillLlm } from './employee-memory-distill.ts'
 
 export const name = 'dasep-employee-assembly'
 
@@ -104,6 +110,80 @@ const pickSideEffectVerdict: EmployeeAssemblyDeps['pickSideEffectVerdict'] = (in
   deps === undefined
     ? { verdict: 'allow', reason: 'employee-assembly deps missing', meta: { targetBasename: '' } }
     : deps.pickSideEffectVerdict(input)
+
+/* ── 员工提示词的动态素材：DSH 技能注册表 ─────────────────────────────────────── */
+
+/**
+ * DSH 插件自身 ctx（`applyEmployeeAssembly` 首行赋值）。
+ *
+ * 只用来**懒取** `skills` 服务：服务会晚到（插件 apply 时可能还没装好），而且 cordis 的 ctx 是
+ * 惰性代理 —— 在 apply 里直接读 `ctx.skills` 会抛/拿到 undefined。所以这里存 ctx，真正取用时
+ * 走 `ctx.get('skills')`（与 host 侧 dasep-skill-pack / dasep-module-skills 同款写法）。
+ */
+let hostCtx: unknown
+
+/** `ctx.skills` 的最小面（只用到 list；不 import DSH 类型，避免模块产物与 vendor 类型面耦合）。 */
+interface SkillsServiceLike {
+  list?: (options?: { cwd?: string }) => Promise<readonly { name?: unknown; description?: unknown; whenToUse?: unknown }[]>
+}
+
+const skillsService = (): SkillsServiceLike | undefined => {
+  const c = hostCtx as { get?: (name: string, strict?: boolean) => unknown } | undefined
+  if (c === undefined || typeof c.get !== 'function') return undefined
+  try {
+    const svc = c.get('skills')
+    return svc === null || typeof svc !== 'object' ? undefined : (svc as SkillsServiceLike)
+  } catch {
+    // 服务未注册（strict 模式抛错）→ 提示词退化成「只有技能名、没有描述」，不影响装配。
+    return undefined
+  }
+}
+
+/** 技能目录缓存（id 集合 → 目录，60s）。技能增删是低频操作，不必每轮都问注册表。 */
+const skillCatalogCache = new Map<string, { at: number; items: EmployeePromptSkill[] }>()
+const SKILL_CATALOG_TTL_MS = 60_000
+
+/**
+ * 员工配置的技能 id → 技能目录（name / description / whenToUse）。
+ *
+ * 两种降级都刻意区分开（技能段的文案靠它决定说「不可用」还是「没描述」）：
+ *  - **服务在、但 id 不在注册表** → 该 id 不进目录 → 提示词写「未安装/已停用，不可用」（真话）；
+ *  - **服务不在**（DSH 没装 skills / 取不到）→ 所有 id 都当「存在但没描述」，不谎报缺失。
+ */
+async function skillCatalogFor(ids: readonly string[], cwd?: string): Promise<EmployeePromptSkill[]> {
+  const wanted = [...new Set(ids.map((s) => (typeof s === 'string' ? s.trim() : '')).filter((s) => s !== ''))]
+  if (wanted.length === 0) return []
+  const key = [...wanted].sort().join(',')
+  const now = Date.now()
+  const hit = skillCatalogCache.get(key)
+  if (hit !== undefined && now - hit.at < SKILL_CATALOG_TTL_MS) return hit.items
+  const svc = skillsService()
+  let items: EmployeePromptSkill[]
+  if (svc === undefined || typeof svc.list !== 'function') {
+    items = wanted.map((name) => ({ name }))
+  } else {
+    try {
+      const listed = await svc.list(cwd === undefined ? {} : { cwd })
+      const byName = new Map<string, EmployeePromptSkill>()
+      for (const item of listed) {
+        const name = typeof item.name === 'string' ? item.name.trim() : ''
+        if (name === '' || !wanted.includes(name)) continue
+        byName.set(name, {
+          name,
+          ...(typeof item.description === 'string' ? { description: item.description } : {}),
+          ...(typeof item.whenToUse === 'string' ? { whenToUse: item.whenToUse } : {}),
+        })
+      }
+      items = [...byName.values()]
+    } catch (err) {
+      log().warn('技能目录读取失败（技能段只列名字）', { ...WHERE, fields: { error: String(err) } })
+      items = wanted.map((name) => ({ name }))
+    }
+  }
+  if (skillCatalogCache.size > 200) skillCatalogCache.clear()
+  skillCatalogCache.set(key, { at: now, items })
+  return items
+}
 
 /** 日志定位（LogWhere 同款：仓库相对路径 + 方法名）。 */
 const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-assembly.ts', fn: 'install' }
@@ -147,7 +227,20 @@ interface EmployeeCapability {
   skills: string[]
   // kind 必填：P4/S33 的「Lead 专属工具摘除」读它（此前漏在窄类型里 → typecheck:host 报错）。
   // longTermMemory（2026-11-01）：长期记忆开关——决定 assemble 是否注入 SELF.md / TEAM.md 段。
-  employee: { id: string; name: string; role: string | null; persona: string | null; kind: 'lead' | 'worker'; longTermMemory: boolean; sandboxMode: string }
+  // nickname / model / contextMode（2026-11-01）：员工自建提示词的「设置段」要用它们，
+  // 不在装配时再查一次库（同一条 employee 行已经拿到了）。
+  employee: {
+    id: string
+    name: string
+    role: string | null
+    persona: string | null
+    kind: 'lead' | 'worker'
+    longTermMemory: boolean
+    sandboxMode: string
+    nickname: string | null
+    model: string | null
+    contextMode: string
+  }
 }
 
 /** DB 只读句柄（惰性创建；查询异常 → 整个注入 fail-open）。 */
@@ -376,9 +469,28 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
   /**
    * 员工会话的「有效工具集」= 本地工具白名单 ∪ 已选技能声明的工具 ∪ `skill` 入口。
    * 两条轴都只认员工配置（没有第二条来源），集合本身由模块纯函数算，这里只负责取技能工具。
+   *
+   * 白名单先过 {@link normalizeCapabilityAllowlist}：老数据里是组名 / 旧版 id
+   * （`webFetch`、`tool-subagent`），不归一它们等于配了但一个都匹配不上 —— 见该函数注释。
    */
   const effectiveAllow = (cap: EmployeeCapability): string[] =>
-    effectiveEmployeeTools(cap.allowlist, cap.skills, [...skillToolNames(cap.skills)])
+    effectiveEmployeeTools(
+      normalizeCapabilityAllowlist(cap.allowlist, loadPermissionMatrix().toolGroups),
+      cap.skills,
+      [...skillToolNames(cap.skills)],
+    )
+
+  /**
+   * 当前会话的权限档（读的是与 {@link syncEmployeeSandboxMode} 同一个 store，per-session）。
+   *
+   * 提示词里的「当前档」必须和拦截侧**同源**：读同一个 store、同一轮内先 sync 再读，
+   * 否则会出现「矩阵按 A 档拦、提示词说 B 档」——模型会按错的边界说话（例如只读档下说
+   * 「我把文件写好了」）。兜底 read-only（最窄档），与 fail-closed 口径一致。
+   */
+  const currentMode = (sessionId: string): 'read-only' | 'workspace-write' | 'danger-full-access' => {
+    const raw = getSandboxMode(sessionId)
+    return raw === 'read-only' || raw === 'workspace-write' || raw === 'danger-full-access' ? raw : 'read-only'
+  }
 
   /** 该 agent 当前应当摘除的工具名（有效工具集之外 ∩ 已注册，剔除 run_code；协作工具常驻不摘）。 */
   const denyFor = (agent: object, cap: EmployeeCapability): string[] => {
@@ -390,34 +502,13 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
   }
 
   /**
-   * 摘掉「工具用法段落」—— DSHP 里每个工具自带一段 system prompt 守则（段名 `tool:<工具名>`，
-   * 如 `tool:glob` = "Use the glob tool — not shell find — ..."），由各工具插件以
-   * `ctx.systemPrompt.section()` 注册，**按 scope 求值时判 `ctx.tools.get(name, scope)`**。
+   * 员工会话必须**保留**的外来段：`mcp:<server>`。
    *
-   * 实测（2026-10-31 抓包）restrict 已成功摘掉 69 个工具（deny 里含 glob/grep/pwsh/web_search），
-   * 但提示里这些守则仍在 —— 于是员工读到「用 glob 工具而不是 shell find」，而它根本没有 glob。
-   * 我们不改 vendor 的求值逻辑（那是平台），在装配结果上按**员工 deny 集合**把对应段摘掉，
-   * 只作用于员工会话（非员工会话不进这个分支）。
-   *
-   * @param sections 装配结果里的段数组（原地修改）
-   * @param deny 员工会话要摘掉的工具名集合
-   * @returns 实际摘掉的段数（写诊断日志用）
+   * 这些段由 MCP 服务端自己下发（`packages/mcp/mcp-client/server-context.ts`），
+   * 内容是「这个服务端提供什么资源、怎么调」—— 属于**工具说明书**，不是主程序的任务对话文案。
+   * 员工若被配了 MCP 工具，丢掉这些段等于让它摸黑调工具，所以整套替换时按前缀留一条后门。
    */
-  const pruneToolGuidelineSections = (sections: unknown[], deny: ReadonlySet<string>): number => {
-    if (deny.size === 0) return 0
-    let removed = 0
-    for (let i = sections.length - 1; i >= 0; i--) {
-      const section = sections[i]
-      if (section === null || typeof section !== 'object') continue
-      const sectionName = (section as { name?: unknown }).name
-      if (typeof sectionName !== 'string' || !sectionName.startsWith('tool:')) continue
-      if (deny.has(sectionName.slice('tool:'.length))) {
-        sections.splice(i, 1)
-        removed++
-      }
-    }
-    return removed
-  }
+  const KEPT_FOREIGN_SECTION_PREFIX = 'mcp:'
 
   /**
    * 每轮把「员工档 ∩ 团队档」重落到该会话 —— 权限动态（2026-11-01）。
@@ -704,11 +795,15 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
   )
 
   /**
-   * system-prompt/assemble：装配水瀑内补两刀。
+   * system-prompt/assemble：员工会话的**整套提示词替换**（2026-11-01 起，不再「打补丁」）。
    *  - next() **之前**：把 restrict 落到 agent 上（assemble 先于 pre-step，wire 清单在 next()
    *    返回时就已定死——先动 restrict 再枚举，否则首轮请求仍带全量快照）；
-   *  - next() **之后**：① 按员工 deny 过滤 `assembly.tools`（补刀，保证每次请求工具清单与白名单
-   *    一致）；② 向 `assembly.sections` 追加 persona 段（role + persona + 能力声明）。
+   *  - next() **之后**：① 按员工 deny 过滤 `assembly.tools`（wire 与白名单一致，同时也是
+   *    工具目录的数据源）；② **丢掉主程序任务对话的全部 sections**（人设前缀 / `tool:*` 守则 /
+   *    业务表单 / todo 之类），只留 `mcp:<server>`（服务端下发的工具说明书）；
+   *    ③ 换成模块自己生成的那套（身份 / 三档权限 / 工具目录 / 技能 / 设置 / 协作 / 状态 md）；
+   *    ④ `contexts` 清空 —— 主程序的 DASEP Runtime Permissions 不再进员工提示，权限口径由
+   *    ③ 里的权限段承接（矩阵驱动，与这里读到的是同一份 `permission-matrix.json`）。
    * ⚠️ 注册位置：必须挂 pluginCtx（插件自身 ctx），事件由 system-prompt 服务的 ctx 派发。
    */
   const assembleHookCtx = (pluginCtx ?? c) as {
@@ -735,11 +830,15 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
             const cap = await employeeCapabilityFor(preSessionId)
             if (cap !== undefined) applyEmployeeProfile(preAgent, cap)
           }
-          const result = (await next()) as { tools?: unknown; sections?: unknown } | null | undefined
-          // ② next() 后补刀：wire tools 过滤 + persona 段追加。
+          const result = (await next()) as
+            | { tools?: unknown; sections?: unknown; contexts?: unknown; variables?: Record<string, unknown> }
+            | null
+            | undefined
+          // ② next() 之后：先裁 wire，再换整套提示词。
           const agentEarly = agentOfAssembleContext(_context)
           const sessionId = agentEarly === undefined ? '' : sessionIdOf(agentEarly)
-          if (agentEarly !== undefined && sessionId !== '' && result !== null && typeof result === 'object') {
+          if (agentEarly === undefined || sessionId === '' || result === null || typeof result !== 'object') return result
+          {
             const cap = await employeeCapabilityFor(sessionId)
             // ② wire tools 过滤（P2/S30 两分支）：
             //    员工会话 → 白名单裁剪但协作工具常驻（employeeDenyTools 第三参豁免）；
@@ -768,28 +867,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 )
               }
             }
-            // ③ persona 段 + 协作协议段追加（P2/M10：所属团队 + 同队名单 + 汇报协议；
-            //    协作段由模块 collab-contract 生成，未加入团队 → 不追加）。
+            // ③ 员工自己的系统提示（**整套替换**）。
             if (cap !== undefined && Array.isArray(result.sections)) {
-              // ②b 摘掉白名单外工具的「用法段落」：段名 `tool:<工具名>`，工具被 deny → 整段不再出现。
-              //     不摘的话，提示里那批守则（glob/grep/pwsh/web_search/job…）会让模型以为工具还在。
-              const hiddenNames = new Set(denyFor(agentEarly, cap))
-              if (cap.employee.kind !== 'lead') for (const n of EMPLOYEE_LEAD_TOOL_IDS) hiddenNames.add(n)
-              const prunedToolSections = pruneToolGuidelineSections(result.sections as unknown[], hiddenNames)
-              result.sections.push(buildEmployeePersonaSection(cap.employee, cap.allowlist, cap.skills))
-              const collab = await collabInfoFor(cap.employeeId)
-              if (collab !== undefined && collab.teams.length > 0) {
-                // selfIsLead 决定是否追加 Lead 专属协议段（派活/看板/叫停三件套的动作纪律）——
-                // 只有 kind='lead' 才有那批工具，写错会让普通员工去调它没有的工具。
-                result.sections.push(buildCollabProtocolSection({ ...(collab as CollabInfo), selfIsLead: cap.employee.kind === 'lead' }))
-              }
-              // ④ P1 状态 md 段（**长期记忆 · 摘要层**，不是对话流水——流水在 DSH session 里）：
-              //    SELF.md（个人长期状态）+ 各团队 TEAM.md + 我在该团队的 md。
-              //    ⚠️ md 目录按 **teamId** 组织，而 collab.teams 是团队**名**，两者不可混用，
-              //    故这里从 teamStore 另取 id。最多带 3 个团队、每篇 clamp 到字符预算——
-              //    状态 md 是常驻段，不限量会挤爆对话预算。文件不存在 → 返回空段，天然不注入。
-              // 🔌 长期记忆开关（2026-11-01）：员工级 long_term_memory=0 时**不注入**（关闭长期记忆）。
-              //    与 persona / 协作协议段无关——那两段是「你是谁、怎么协作」，不是记忆，始终注入。
+              // ③a 状态 md 段先算：身份段要按「这次到底注入了没有」决定是否加路径口径。
               const stateSections = cap.employee.longTermMemory
                 ? buildEmployeeStateSections(
                     cap.employeeId,
@@ -801,29 +881,106 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                         .slice(0, 3),
                   )
                 : []
-              for (const section of stateSections) result.sections.push(section)
-              // 诊断（**无条件**打）：persona 段 / 状态 md 段带没带上必须可观测——否则「改了 md
-              // 没生效」无法区分三件事：① result.sections 不是数组（本块压根没进，persona 也丢了）；
-              // ② md 文件没读到；③ 读到了但没 push。员工会话频率低，每轮一条可接受。
-              log().info('员工注入 assemble 补刀（persona + 状态 md）', {
+              // ③b 诊断口径：配置项（归一后）vs 真正上 wire 的本地工具。
+              //     「配了 5 个只生效 3 个」这类问题只看日志就能定位（归一没匹配上 / 被权限档摘掉）。
+              const wireNames = Array.isArray(result.tools)
+                ? (result.tools as { name?: unknown }[])
+                    .map((t) => (typeof t === 'object' && t !== null ? t.name : undefined))
+                    .filter((n): n is string => typeof n === 'string' && n !== '')
+                : []
+              const usableLocal = wireNames.filter((n) => !COLLAB_TOOL_SET.has(n) && n !== RUN_CODE_NAME)
+              const matrix = loadPermissionMatrix()
+              const configured = normalizeCapabilityAllowlist(cap.allowlist, matrix.toolGroups)
+              const unresolved = configured.filter((n) => !usableLocal.includes(n))
+              // ③c 素材：协作面（团队协议段）、技能目录、工作空间、当前权限档。
+              const collab = await collabInfoFor(cap.employeeId)
+              const cwdVar = result.variables?.cwd
+              const workspace =
+                typeof cwdVar === 'string' && cwdVar !== ''
+                  ? cwdVar
+                  : typeof collab?.workspacePath === 'string' && collab.workspacePath !== ''
+                    ? collab.workspacePath
+                    : undefined
+              const skillCatalog = await skillCatalogFor(cap.skills, workspace)
+              // ③d 总装：身份 → 权限（三档，矩阵实时渲染）→ 工具目录（wire 实测）→ 技能 → 设置
+              //     → 协作协议 → 状态 md。工具目录直接取 wire，所以「提示里有的工具一定调得到」。
+              const own = buildEmployeePromptSections({
+                employee: {
+                  id: cap.employee.id,
+                  name: cap.employee.name,
+                  nickname: cap.employee.nickname,
+                  role: cap.employee.role,
+                  persona: cap.employee.persona,
+                  kind: cap.employee.kind,
+                },
+                mode: currentMode(sessionId),
+                matrix,
+                tools: Array.isArray(result.tools)
+                  ? (result.tools as { name?: unknown; description?: unknown; parameters?: unknown }[])
+                      .filter((t): t is { name: string; description?: unknown; parameters?: unknown } =>
+                        typeof t === 'object' && t !== null && typeof t.name === 'string' && t.name !== '')
+                      .map((t) => ({
+                        name: t.name,
+                        description: typeof t.description === 'string' ? t.description : '',
+                        ...(t.parameters !== null && typeof t.parameters === 'object'
+                          ? { parameters: t.parameters as Record<string, unknown> }
+                          : {}),
+                      }))
+                  : [],
+                collabTools: COLLAB_TOOL_SET,
+                skillIds: cap.skills,
+                skillCatalog,
+                ...(workspace === undefined ? {} : { workspace }),
+                model: cap.employee.model,
+                contextMode: cap.employee.contextMode,
+                longTermMemory: cap.employee.longTermMemory,
+                collab:
+                  collab !== undefined && collab.teams.length > 0
+                    ? // selfIsLead 决定是否带 Lead 专属协议段（派活/看板/叫停）——只有 kind='lead'
+                      // 才有那批工具，写错会让普通员工去调它没有的工具。
+                      buildCollabProtocolSection({ ...(collab as CollabInfo), selfIsLead: cap.employee.kind === 'lead' })
+                    : null,
+                stateSections,
+              })
+              // ③e 整套替换：外来段只留 MCP 服务端的工具说明书（见 KEPT_FOREIGN_SECTION_PREFIX）。
+              const keptForeign = (result.sections as { name?: unknown }[]).filter(
+                (s) => typeof s.name === 'string' && s.name.startsWith(KEPT_FOREIGN_SECTION_PREFIX),
+              )
+              const dropped = result.sections.length - keptForeign.length
+              result.sections = [...own, ...keptForeign]
+              // ③f 主程序的 runtime-context（DASEP Runtime Permissions / 业务表单）不再注入：
+              //     权限与工具口径已在 ③d 里由模块自己说清楚，留着就是两套说法互相打架。
+              result.contexts = []
+              // 诊断（**无条件**打）：员工会话频率低，每轮一条可接受；「改了提示词没生效」时，
+              // 这条能直接区分「没进这个分支」/「工具被档位摘了」/「技能没在注册表里」。
+              log().info('员工提示词：已整套替换（主程序 sections 全部丢弃）', {
                 ...WHERE,
                 fields: {
                   employeeId: cap.employeeId,
-                  hasSections: Array.isArray(result.sections),
+                  mode: currentMode(sessionId),
+                  dropped,
+                  keptForeign: keptForeign.map((s) => s.name),
+                  sections: own.map((s) => s.name),
+                  chars: own.reduce((n, s) => n + s.text.length, 0),
                   allowlistSize: cap.allowlist.length,
-                  prunedToolSections,
+                  normAllowSize: configured.length,
+                  usableTools: usableLocal,
+                  unresolvedTools: unresolved,
+                  skillIds: cap.skills,
+                  skillMissing: cap.skills.filter((s) => !skillCatalog.some((c) => c.name === s)),
                   longTermMemory: cap.employee.longTermMemory,
                   stateCount: stateSections.length,
-                  titles: stateSections.map((s) => s.title),
-                  chars: stateSections.reduce((n, s) => n + s.text.length, 0),
+                  hasCollab: collab !== undefined && collab.teams.length > 0,
+                  workspace,
                 },
               })
             }
           }
           return result
         } catch (err) {
-          // 失败绝不打断装配：至少返回 next() 的原装配结果。
-          log().warn('员工注入 assemble 补刀失败（本轮员工会话退化成普通会话）', {
+          // 失败绝不打断装配：退回 next() 的原装配结果（= 主程序提示词，员工这一轮「退化」成普通会话）。
+          // 注意：这时员工仍受 restrict / 白名单约束，只是提示词口径不对 —— 属可观测的降级，不是越权。
+          log().warn('员工提示词装配失败（本轮退回主程序提示词）', {
             ...WHERE,
             fields: { error: String(err) },
           })
@@ -986,6 +1143,21 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
         if (!(await ensureStores())) return
         // 只处理员工会话：全局监听会把普通聊天也带进来，缓存挡掉（非员工直接返回）。
         if (!(await isEmployeeSession(sessionId))) return
+        // 长期记忆·自动蒸馏（2026-11-01）：员工一轮回复落定，best-effort 蒸馏进状态 md。
+        // 三个作用域（员工 SELF.md / 群 TEAM.md / 群员工 <employeeId>.md）按会话维度推导；
+        // LLM 未注入 / 员工关长期记忆 / 停用 / 模型调用失败 均静默跳过，绝不阻断回复回发。
+        const distillLlm = getDistillLlm()
+        if (distillLlm !== null) {
+            void distillFromTurn({
+                distillLlm,
+                employees: employeeStore!,
+                sessionStore: sessionStore!,
+                teams: teamStore!,
+                taskBoard: taskBoardStore ?? undefined,
+                sessionId,
+                replyText: text,
+            }).catch(() => undefined)
+        }
         // S25 回发出站：有 IM 会话路由 → 入 outbox（dasep-im 模块轮询回发外部）。
         const route = await imBridgeStore!.getReplyRoute(sessionId)
         if (route !== undefined) {
@@ -1209,6 +1381,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
  */
 export function applyEmployeeAssembly(ctx: unknown, injected: EmployeeAssemblyDeps): unknown {
   deps = injected
+  // 记下插件自身 ctx：技能目录（提示词「可用技能」段的描述）要在装配时懒取 `ctx.get('skills')`，
+  // 而 apply 阶段服务可能还没装好 —— 所以存起来，用时再取。
+  hostCtx = ctx
   const c = ctx as MinimalCtx
   if (typeof c.inject === 'function') {
     // ⚠️ 第二个参数 = 插件自身 ctx。`system-prompt/assemble` 由 system-prompt **服务**的 ctx 派发，

@@ -520,3 +520,120 @@
 .histSkelW38 {
   width: 38%;
 }
+
+/* ── 多选删除（2026-11-01，交互对齐主程序对话窗口 MessageSelectionBar）──
+   单聊与群聊共用同一套类（TeamChat 也 import 本文件）。 */
+
+/* 用户消息（右侧）元信息行：时间恒显 + 悬浮显隐的 复制/删除 按钮行。
+   右对齐：按钮行在时间左侧，hover 本条消息（.userRow）时出现。 */
+.userMetaRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.userActions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+}
+.userRow:hover .userActions {
+  display: inline-flex;
+}
+
+/* 多选 checkbox：20px 圆角方框，未选 = 弱边框空圈，选中 = 品牌底 + 白勾 */
+.selBox {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1.5px solid var(--line-soft);
+  background: transparent;
+  color: var(--on-accent);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+.selBoxOn {
+  border-color: var(--brand);
+  background: var(--brand);
+}
+
+/* 选中高亮：整行淡品牌底 + 左侧品牌竖条（AI 行与用户行通用） */
+.rowSelected {
+  background: var(--brand-14);
+  border-radius: 10px;
+  box-shadow: inset 3px 0 0 var(--brand);
+}
+
+/* 底部操作条 —— 单聊用 .selBar（absolute 浮在消息区底部，.wrap 是定位容器）；
+   群聊用 .selBarStatic（普通块级，挂在输入盒上方把输入盒往下推）。 */
+.selBar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--work-bg);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+}
+.selBarStatic {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--work-bg);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+}
+.selCount {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.selActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.selBtn {
+  border: 1px solid var(--line-soft);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  border-radius: 8px;
+  padding: 5px 14px;
+  cursor: pointer;
+}
+.selBtn:hover {
+  color: var(--text);
+  border-color: var(--brand);
+}
+.selBtnDanger {
+  border: none;
+  background: #e5484d;
+  color: #fff;
+  font-size: 12.5px;
+  border-radius: 8px;
+  padding: 5px 14px;
+  cursor: pointer;
+}
+.selBtnDanger:hover {
+  opacity: 0.88;
+}
+.selBtnDanger:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

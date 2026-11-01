@@ -28,7 +28,7 @@
  * ⚠️ 群聊消息落 SQLite 纯文本（无 DSH 会话上传通路），发送时附件转「📎 名称 (大小)」
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ComposerAttachments, ICONS, McpUiRenderer, useChatAttachments, useFollowupDrafts, dispatchFollowupDraft } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, type QuoteRef, type FollowupDraft } from '@dasep-ai/common'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender } from './useTeamChat'
@@ -38,6 +38,48 @@ import { avatarById, employeeAvatar } from '../market/employeeAvatars'
 import styles from './team-chat.module.scss'
 import shared from '../employees.module.scss'
 import msg from '../chat-messages.module.scss'
+
+/**
+ * 多选 checkbox（纯外观；选中打勾、未选空圈）。与单聊 EmployeeChatMessages 的 SelBox 同款
+ * （模块自包含：两处各持一份 3 行小组件，不为此跨文件加导出）。
+ */
+function SelBox({ on }: { on: boolean }) {
+    return (
+        <span className={on ? `${msg.selBox} ${msg.selBoxOn}` : msg.selBox} aria-hidden="true">
+            {on ? '✓' : ''}
+        </span>
+    )
+}
+
+/**
+ * 收集一条群聊消息所在「整轮」的条目 id（多选模式自动预选，2026-11-01）。
+ * 群聊没有 DSH 工具调用，但一条真人消息可能触发多条员工回复（@ 多人 / 任务播报 /
+ * 推理过程等）：一轮 = 一条真人消息 + 其后全部员工消息（直到下一条真人消息）。
+ * 员工消息点击时向前回溯到最近的真人消息再整轮收 —— 与单聊「删就删整轮」同口径。
+ */
+function collectTurnIds(
+    messages: ReadonlyArray<{ id: string; senderKind: 'employee' | 'human' }>,
+    clickedId: string,
+): string[] {
+    const idx = messages.findIndex((m) => m.id === clickedId)
+    if (idx < 0) return [clickedId]
+    let start = idx
+    if (messages[idx]!.senderKind !== 'human') {
+        for (let i = idx; i >= 0; i--) {
+            if (messages[i]!.senderKind === 'human') {
+                start = i
+                break
+            }
+        }
+    }
+    const ids: string[] = []
+    for (let i = start; i < messages.length; i++) {
+        const m = messages[i]!
+        if (i > start && m.senderKind === 'human') break
+        ids.push(m.id)
+    }
+    return ids
+}
 
 /** 附件大小的人类可读形态（B/KB/MB）。 */
 function fmtSize(n: number): string {
@@ -119,6 +161,50 @@ function ReasoningMessage({ text, createdAt }: { text: string; createdAt: number
 export function TeamChat(props: TeamChatProps) {
     const { teamId, sender, transport, title, members, injectedQuote } = props
     const chat = useTeamChat(teamId, sender, transport)
+
+    /**
+     * 多选删除状态（2026-11-01，交互对齐主程序对话窗口 / 员工单聊）：
+     * 点消息 hover 的「删除」按钮 → 进入多选并预选该消息所在整轮；checkbox 增删；
+     * 底部操作条「删除」→ 确认弹窗 → transport.removeMessages 批量硬删。
+     * transport 未实现删除通路（canDelete=false）→ 删除入口整体隐藏。
+     */
+    const [selMode, setSelMode] = useState(false)
+    const [selIds, setSelIds] = useState<ReadonlySet<string>>(() => new Set())
+    const [deleting, setDeleting] = useState(false)
+    const canDelete = chat.canRemoveMessages
+    const messagesRef = useRef(chat.messages)
+    messagesRef.current = chat.messages
+    /** 进入多选：预选该消息所在整轮（点删除 ≠ 直接删）。 */
+    const enterSelect = useCallback((id: string) => {
+        setSelMode(true)
+        setSelIds(new Set(collectTurnIds(messagesRef.current, id)))
+    }, [])
+    /** 多选模式下切换单条选中。 */
+    const toggleSel = useCallback((id: string) => {
+        setSelIds((prev) => {
+            const next = new Set(prev)
+            if (next.has(id)) next.delete(id)
+            else next.add(id)
+            return next
+        })
+    }, [])
+    /** 退出多选（清空选中）。 */
+    const exitSelect = useCallback(() => {
+        setSelMode(false)
+        setSelIds(new Set())
+    }, [])
+    /** 确认删除：弹确认 → 批量硬删 → 成功才退出多选（失败错误进 chat.error，选中保留可重试）。 */
+    const confirmDelete = async (): Promise<void> => {
+        if (!canDelete || deleting || selIds.size === 0) return
+        if (!window.confirm(`删除选中的 ${selIds.size} 条消息？\n\n删除后不可恢复。`)) return
+        setDeleting(true)
+        try {
+            const ok = await chat.removeMessages([...selIds])
+            if (ok) exitSelect()
+        } finally {
+            setDeleting(false)
+        }
+    }
     /**
      * 「推理链路」tab（issue 3）：群聊聊天没有独立调用链（消息落 SQLite，无 DSH 会话事件流），
      * 员工回复里的推理过程由后端包成 `<reasoning>…</reasoning>` 单独一条消息写进群聊。这里把这类
@@ -492,13 +578,40 @@ export function TeamChat(props: TeamChatProps) {
                     // 推理过程消息：`<reasoning>…</reasoning>` 包裹，单独渲染为可折叠块（issue 1）。
                     const reasoning = /^<reasoning>([\s\S]*?)<\/reasoning>$/.exec(m.content)
                     if (reasoning !== null) {
+                        // 多选模式：包一层 checkbox 行（点行切换选中），点「删除」同样能删推理过程。
+                        if (selMode) {
+                            const on = selIds.has(m.id)
+                            return (
+                                <div
+                                    key={m.id}
+                                    className={`${msg.aiRow} ${on ? msg.rowSelected : ''}`}
+                                    onClick={() => toggleSel(m.id)}
+                                    style={{ cursor: 'pointer' }}
+                                >
+                                    <SelBox on={on} />
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                        <ReasoningMessage text={reasoning[1] ?? ''} createdAt={m.createdAt} />
+                                    </div>
+                                </div>
+                            )
+                        }
                         return <ReasoningMessage key={m.id} text={reasoning[1] ?? ''} createdAt={m.createdAt} />
                     }
                     if (isMine(m)) {
-                        /* 自己：右侧气泡 + 时间（与单聊的用户消息同款） */
+                        /* 自己：右侧气泡 + 时间 + 悬浮显隐的 复制/删除（与左侧 AI 消息同一套交互，2026-11-01） */
                         const parsed = splitQuotes(askBody(m.content))
+                        const mineSelected = selIds.has(m.id)
+                        const copyMine = () => {
+                            navigator.clipboard?.writeText(parsed.body !== '' ? parsed.body : askBody(m.content)).then(() => {}, () => {})
+                        }
                         return (
-                            <div key={m.id} className={styles.tmRowMine}>
+                            <div
+                                key={m.id}
+                                className={`${styles.tmRowMine} ${mineSelected ? msg.rowSelected : ''}`}
+                                onClick={selMode ? () => toggleSel(m.id) : undefined}
+                                style={selMode ? { cursor: 'pointer' } : undefined}
+                            >
+                                {selMode && <SelBox on={mineSelected} />}
                                 <div className={styles.tmBubbleMine}>
                                     {parsed.quotes.length > 0 && (
                                         <div className={styles.tmQuotesMine}>
@@ -514,7 +627,27 @@ export function TeamChat(props: TeamChatProps) {
                                     )}
                                     {parsed.body}
                                 </div>
-                                <div className={styles.tmTime}>{timeLabel(m.createdAt)}</div>
+                                <div className={styles.tmMetaRow}>
+                                    {!selMode && (
+                                        <div className={styles.tmActRow}>
+                                            <button type="button" className={msg.aiAct} data-tip="复制" aria-label="复制" onClick={copyMine}>
+                                                {ICONS['copy']}
+                                            </button>
+                                            {canDelete && (
+                                                <button
+                                                    type="button"
+                                                    className={msg.aiAct}
+                                                    data-tip="删除"
+                                                    aria-label="删除"
+                                                    onClick={() => enterSelect(m.id)}
+                                                >
+                                                    {ICONS['trash']}
+                                                </button>
+                                            )}
+                                        </div>
+                                    )}
+                                    <div className={styles.tmTime}>{timeLabel(m.createdAt)}</div>
+                                </div>
                             </div>
                         )
                     }
@@ -535,15 +668,21 @@ export function TeamChat(props: TeamChatProps) {
                         )
                     }
                     return (
-                        <div key={m.id} className={msg.aiRow}>
+                        <div
+                            key={m.id}
+                            className={`${msg.aiRow} ${selIds.has(m.id) ? msg.rowSelected : ''}`}
+                            onClick={selMode ? () => toggleSel(m.id) : undefined}
+                            style={selMode ? { cursor: 'pointer' } : undefined}
+                        >
+                            {selMode && <SelBox on={selIds.has(m.id)} />}
                             {/* 头像：数字员工点击 = @；真人不带点击 */}
                             {isEmp ? (
                                 <span
                                     className={msg.aiAvatar}
                                     role="button"
                                     tabIndex={0}
-                                    title="点击 @TA"
-                                    onClick={() => mention(name)}
+                                    title={selMode ? undefined : '点击 @TA'}
+                                    onClick={() => { if (selMode) { toggleSel(m.id); return } mention(name) }}
                                     onKeyDown={(e) => e.key === 'Enter' && mention(name)}
                                 >
                                     <SenderAvatar avatarId={avId} name={name} />
@@ -556,8 +695,8 @@ export function TeamChat(props: TeamChatProps) {
                                     {isEmp ? (
                                         <span
                                             className={msg.aiName}
-                                            title="点击 @TA"
-                                            onClick={() => mention(name)}
+                                            title={selMode ? undefined : '点击 @TA'}
+                                            onClick={() => { if (!selMode) mention(name) }}
                                         >
                                             {name}
                                         </span>
@@ -567,7 +706,7 @@ export function TeamChat(props: TeamChatProps) {
                                     {/* 名字后「（昵称）」：员工设置了昵称才渲染，无昵称连括号都不显示 */}
                                     {nick !== null && <span className={msg.aiNick}>（{nick}）</span>}
                                     <span className={msg.aiTime}>{timeLabel(m.createdAt)}</span>
-                                    {isEmp && (
+                                    {isEmp && !selMode && (
                                         <div className={msg.aiActions}>
                                             <button
                                                 type="button"
@@ -587,6 +726,43 @@ export function TeamChat(props: TeamChatProps) {
                                             >
                                                 {ICONS['reply']}
                                             </button>
+                                            {canDelete && (
+                                                <button
+                                                    type="button"
+                                                    className={msg.aiAct}
+                                                    data-tip="删除"
+                                                    aria-label="删除"
+                                                    onClick={() => enterSelect(m.id)}
+                                                >
+                                                    {ICONS['trash']}
+                                                </button>
+                                            )}
+                                        </div>
+                                    )}
+                                    {/* 左侧真人消息（2026-11-01）：hover 显隐 复制/删除 —— 与数字员工行同一套交互。
+                                        多选模式下隐藏（checkbox 接管）。 */}
+                                    {!isEmp && !selMode && (
+                                        <div className={msg.aiActions}>
+                                            <button
+                                                type="button"
+                                                className={msg.aiAct}
+                                                data-tip="复制"
+                                                aria-label="复制"
+                                                onClick={copy}
+                                            >
+                                                {ICONS['copy']}
+                                            </button>
+                                            {canDelete && (
+                                                <button
+                                                    type="button"
+                                                    className={msg.aiAct}
+                                                    data-tip="删除"
+                                                    aria-label="删除"
+                                                    onClick={() => enterSelect(m.id)}
+                                                >
+                                                    {ICONS['trash']}
+                                                </button>
+                                            )}
                                         </div>
                                     )}
                                 </div>
@@ -657,6 +833,23 @@ export function TeamChat(props: TeamChatProps) {
             {/* 输入盒锚点：回到底部按钮相对输入盒定位（bottom: calc(100% + 12px)），
                 附件横条 / 引用条把输入盒撑高时按钮自动跟着上移，不再与输入框重叠。 */}
             <div className={styles.composerAnchor}>
+                {/* 多选操作条（2026-11-01）：多选进行中时挂在输入盒上方（与主程序 MessageSelectionBar 同位型） */}
+                {selMode && (
+                    <div className={msg.selBarStatic}>
+                        <span className={msg.selCount}>已选 {selIds.size} 条</span>
+                        <div className={msg.selActions}>
+                            <button type="button" className={msg.selBtn} onClick={exitSelect}>取消</button>
+                            <button
+                                type="button"
+                                className={msg.selBtnDanger}
+                                disabled={selIds.size === 0 || deleting}
+                                onClick={() => void confirmDelete()}
+                            >
+                                {deleting ? '删除中…' : '删除'}
+                            </button>
+                        </div>
+                    </div>
+                )}
                 {/* 回到底部：相对输入盒定位（撑高自动上移），不再重叠 */}
                 {showDown && chat.messages.length > 0 && (
                     <button type="button" className={styles.downBtn} title="回到底部" onClick={toBottom}>

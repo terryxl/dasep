@@ -80,6 +80,12 @@ const TABS = [
     sub: "给任务设「多久没动静就该催、多久算超时」的尺子。阈值调小 → 更早发现问题但噪声多；调大 → 安静但可能拖到很晚才发现卡死。",
   },
   {
+    id: "review",
+    label: "交付验收",
+    title: "交付验收",
+    sub: "员工说「做完了」之后，要不要有人点头才算完。打开后任务停在「待验收」，通过才结算和解锁后继任务；人忘了还有超时兜底。这是唯一一处把「员工说完了」和「活真完了」分开的地方。",
+  },
+  {
     id: "fault",
     label: "容错与审批",
     title: "容错与审批",
@@ -492,9 +498,55 @@ export default function EmployeeSettings() {
                 title="任务派发"
                 hint="管 Lead 自己动手派活时的边界。任务板被一次性刷满、或 Lead 拆得太碎，都从这一组调。"
               />
-              {/* P1-3：派单前人工审核开关已撤下（设置页不再暴露）。
-                  原因：该配置位（assignReviewEnabled / reviewTimeoutAction / reviewTimeoutMinutes）全仓零消费者，
-                  开了也不会挂起任务——属于"配置骗人"。审核流程落地前不再暴露 UI。 */}
+              {/* 派发确认（2026-11-01 落地）：这两个配置位此前是「零消费者」的占位，
+                  现在背后真的有闸了（`dasep_task.dispatch_state` + claim 守卫），才放出来给用户改。 */}
+              <SegRow
+                label="派发确认"
+                desc="开启（默认）：Lead 用 task_assign 拆出来的任务先停在「待派发」，你在任务板（或左栏头像右下角角标）点头后才会认领并叫醒执行员工；关掉：派完即开工，与旧行为一致。只拦 Lead 派活 —— @员工、人工发布任务不经过这道闸（那些本来就是你自己发起的）。"
+                value={values.assign.assignReviewEnabled ? "confirm" : "auto"}
+                options={[
+                  { value: "confirm", label: "需真人确认" },
+                  { value: "auto", label: "派完即开工" },
+                ]}
+                onChange={(v) =>
+                  patch((p) => ({ ...p, assign: { ...p.assign, assignReviewEnabled: v === "confirm" } }))
+                }
+              />
+              {values.assign.assignReviewEnabled && (
+                <>
+                  <SegRow
+                    label="派发确认超时"
+                    desc="草案挂着一直没人处理时怎么办。默认「一直等」—— 把「该不该派这活」替你决定，比让任务多等两天糟糕得多；选自动放行/自动驳回才会计时，且回执与播报都会标明是系统按设置做的（不伪装成人工点头）。"
+                    value={values.assign.reviewTimeoutAction}
+                    options={[
+                      { value: "escalate", label: "一直等（默认）" },
+                      { value: "auto-approve", label: "到点自动放行" },
+                      { value: "reject", label: "到点自动驳回" },
+                    ]}
+                    onChange={(v) =>
+                      patch((p) => ({
+                        ...p,
+                        assign: {
+                          ...p.assign,
+                          reviewTimeoutAction: v as EmployeeModuleSettings["assign"]["reviewTimeoutAction"],
+                        },
+                      }))
+                    }
+                  />
+                  {values.assign.reviewTimeoutAction !== "escalate" && (
+                    <NumRow
+                      label="确认超时（分钟）"
+                      desc="超过这个时长仍未确认，就按上面的动作处理。注意兜底由 60 秒一轮的巡检判定，实际生效精度是「设置值向上取整到整分钟」。"
+                      value={values.assign.reviewTimeoutMinutes}
+                      min={1}
+                      max={1440}
+                      onChange={(v) =>
+                        patch((p) => ({ ...p, assign: { ...p.assign, reviewTimeoutMinutes: v } }))
+                      }
+                    />
+                  )}
+                </>
+              )}
               <NumRow
                 label="单次派单上限（条）"
                 desc="Lead 在一次 task_assign 调用里最多能创建多少个任务。调大 = 一次能拆更多子任务，但也更容易一口气刷满任务板、让员工同时被塞一堆活；调小则需多轮调用，节奏更稳。建议 5~10。"
@@ -619,6 +671,61 @@ export default function EmployeeSettings() {
                 min={0}
                 max={20}
                 onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, maxReclaims: v } }))}
+              />
+            </>
+          )}
+
+          {tab === "review" && (
+            <>
+              <Group
+                title="交付验收"
+                hint="员工用 task_complete 交付时，是「直接算完成」还是「停下来等人点头」。打开后任务会停在「待验收」——它仍是执行中（所以 SLA 不会去催员工），只是多了一道人的闸门。"
+              />
+              <SegRow
+                label="交付后是否需要验收"
+                desc="需要验收 = 员工交完之后任务停在「待验收」，任务板上出现「通过 / 打回」，通过才结算、才解锁后继任务；打回必须写原因，原因会直接投到员工的任务会话里。打勾即完成 = 回到旧行为（员工说完了就算完）。验收是唯一一个「员工说完了 ≠ 活真的完了」的落地，关掉后这一层保护就没了。"
+                value={values.task.reviewMode}
+                options={[
+                  { value: "on", label: "需要验收" },
+                  { value: "off", label: "打勾即完成" },
+                ]}
+                onChange={(v) => patch((p) => ({ ...p, task: { ...p.task, reviewMode: v === "off" ? "off" : "on" } }))}
+              />
+              <NumRow
+                label="超时自动通过（小时）"
+                {...(values.task.autoAcceptHours === 0 ? { tag: "不自动" } : {})}
+                desc="待验收超过这么久还没人点头，就自动通过（留痕为「系统（超时自动通过）」，面板上能与人工点头区分开）。设这个值的原因很实在：验收是人的动作，人一忙就忘，没有兜底时任务会永久挂在待验收，看板越堆越多、最后没人再看它。0 = 不自动通过（适合必须人工过目的场景，但要接受任务可能一直挂着）。"
+                value={values.task.autoAcceptHours}
+                min={0}
+                max={720}
+                onChange={(v) => patch((p) => ({ ...p, task: { ...p.task, autoAcceptHours: v } }))}
+              />
+              <Group
+                title="求助等待"
+                hint="员工执行中卡住（缺信息、方案拿不准）会用 task_ask 把任务挂起，问题投给团队 Lead；挂起期间 SLA 暂停 —— 他确实在等人回话，催他等于催一个正在等指示的人。代价是没人答就一直停着，所以需要下面这条兜底。"
+              />
+              <NumRow
+                label="求助无人答复超时（小时）"
+                {...(values.task.askTimeoutHours === 0 ? { tag: "一直等" } : {})}
+                desc="挂起超过这么久还没人答复，就恢复任务并如实告诉他「一直没人回复，请你自己按最合理的方式推进」，让他把判断写进回报。最坏结果是员工自己做了个可复盘的决定，而不是任务静默死在任务板上。0 = 不兜底（只在「任务板天天有人看」的部署下这么设）。"
+                value={values.task.askTimeoutHours}
+                min={0}
+                max={720}
+                onChange={(v) => patch((p) => ({ ...p, task: { ...p.task, askTimeoutHours: v } }))}
+              />
+              <Group
+                title="与 SLA 的关系"
+                hint="待验收不进 SLA 扫描：那时候 worker 已经把活交了，再去催他是催错人。打回之后会重新进扫描（返工中 = 员工在干活，该盯），且责任时钟从打回那一刻重算——否则跑了两小时的任务打回后会立刻被判超时。"
+              />
+              <Group
+                title="待办提醒"
+                hint="前面这些闸门都有同一个毛病：它们只是「停住等人」，本身不会告诉任何人。员工在无界面会话里干活，交付、卡住求助、请求授权都不会触发前端回调——所以这里加了一条主动提醒。"
+              />
+              <ToggleRow
+                label="待办增加时提醒我"
+                desc="待确认派发 / 等你答复的求助 / 待授权动作 / 待验收交付，这四类只要数量增加，就在应用内提示一次（人不在应用里时另发系统通知）。只有增加才提醒：减少静默（那是你刚点的），持平也静默（一直不处理就一直不催——催办是 SLA 的事，重复弹同一句只会让人把提醒关掉）。关掉后只剩数字员工页头像上的角标，人不打开那个页面就完全不知道有人在等他。"
+                value={values.task.notifyPending}
+                onChange={(v) => patch((p) => ({ ...p, task: { ...p.task, notifyPending: v } }))}
               />
             </>
           )}

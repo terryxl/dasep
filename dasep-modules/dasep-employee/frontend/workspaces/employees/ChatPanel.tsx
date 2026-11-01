@@ -49,6 +49,9 @@ import {
   getMockUiForTool,
   // 任务列表卡片模板（Lead 拆完任务后在聊天流里渲染成表格，2026-10-31）
   buildTaskPlanHtml,
+  // 单聊消息多选删除（2026-11-01）：复用壳同一条 host 桥（dasep-message/removeMany，
+  // DSH surface replace —— 用户消息 + 模型回答 + 工具调用从模型上下文一并移除）
+  createRpcClient,
 } from '@dasep-ai/component'
 import type { MockUiDefinition, TaskPlanCardTask } from '@dasep-ai/component'
 import { encodeQuotes, type QuoteRef } from '@dasep-ai/common'
@@ -607,6 +610,20 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     setQuoteJump({ seq: q.seq, messageId: q.messageId, token: Date.now() })
   }, [])
 
+  /**
+   * 单聊消息批量删除（2026-11-01）：复用主程序对话窗口同一条 host 桥
+   * `dasep-message/removeMany` —— 按 messageId 定位 surface 节点，逐个替换为空
+   * `system/message`（surface replace）：**用户消息、模型回答、工具调用**从模型上下文
+   * 与视图一并移除（原始事件仍留在 DSH 追加式日志里，可审计不物理抹除）。
+   * 视图更新由 useChatSession 对 surfaceOp=replace 的原生处理完成，无需手工改列表。
+   * 失败直接 throw，由 EmployeeChatMessages 的确认删除流程统一 alert。
+   */
+  const messageDeleteClient = useMemo(() => createRpcClient(), [])
+  const handleDeleteMessages = useCallback(async (ids: string[]) => {
+    if (followSessionId === null || ids.length === 0) return
+    await messageDeleteClient.removeMessages(followSessionId, ids)
+  }, [followSessionId, messageDeleteClient])
+
   return (
     /* ChatDropZone = 拖拽落区（与壳 Chat 页同款组件，落下的文件直接进待发送横条）。 */
     <ChatDropZone className={styles.chatPanel} onAddFiles={attachments.addFiles}>
@@ -751,6 +768,8 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               onMention={mentionEmployee}
               onQuote={quoteReply}
               jump={quoteJump}
+              // 多选删除（2026-11-01）：mock 历史没有真实 messageId，不给删除能力
+              onDelete={showMockHistory ? undefined : handleDeleteMessages}
             />
           </Suspense>
         </div>

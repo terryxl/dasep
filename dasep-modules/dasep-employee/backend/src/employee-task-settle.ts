@@ -13,7 +13,10 @@ import type { IChatMessageStore, IEmployeeStore, ITaskBoardStore, ITeamStore, Te
 
 /** 收尾所需的最小依赖面（两条调用路径都能满足）。 */
 export interface TaskSettleDeps {
-    taskBoard: Pick<ITaskBoardStore, 'listByTeam' | 'get' | 'claim'>
+    taskBoard: Pick<
+        ITaskBoardStore,
+        'listByTeam' | 'get' | 'claim' | 'approveDispatch' | 'rejectDispatch'
+    >
     chat: Pick<IChatMessageStore, 'send'>
     teams: Pick<ITeamStore, 'get'>
     employees: Pick<IEmployeeStore, 'get'>
@@ -118,6 +121,9 @@ export async function unblockDependents(
             if (succ.status === 'completed' || succ.cancelledAt !== null) continue
             if (!succ.blockedBy.includes(completed.id)) continue
             if (succ.ownerId === null || succ.status !== 'pending') continue
+            // 派发确认没点头的下游不许开工（2026-11-01）：批准前它连「可认领」都不算，
+            // 这里抢先 claim 就等于绕过那道闸 —— 而且是**静默**绕过（人在面板上完全看不出来）。
+            if (succ.dispatchState === 'proposed') continue
             let ready = true
             for (const depId of succ.blockedBy) {
                 const dep = await deps.taskBoard.get(depId)
@@ -146,6 +152,83 @@ export async function unblockDependents(
 /** 任务是否「待验收」（`status` 仍是 in_progress，靠 reviewState 区分）。 */
 export function isAwaitingReview(task: Pick<TeamTask, 'reviewState'>): boolean {
     return task.reviewState === 'submitted'
+}
+
+/**
+ * 任务是否「待派发」（2026-11-01）：`dispatch_state='proposed'` —— Lead 提了草案、真人还没点头。
+ *
+ * 与「待验收」成对：一道在活之前，一道在活之后。两者都要求 `status` 保持 pending/in_progress
+ * 原样，靠列叠加标注（理由见 `TeamTask.dispatchState`）。
+ */
+export function isAwaitingDispatch(task: Pick<TeamTask, 'dispatchState'>): boolean {
+    return task.dispatchState === 'proposed'
+}
+
+/**
+ * 批准派发 → 能开就立刻开跑。
+ *
+ * 两步分开是刻意的：批准只摘闸（`proposed → approved`），开跑要再看 `blockedBy`。
+ * 串行任务的前置还没完成时，只该放行不该认领 —— 否则串行链会变成并行（和 `unblockDependents`
+ * 守的是同一条线）。
+ *
+ * 返回 `'started'` = 已认领并投喂；`'approved-waiting'` = 已放行，等前置完成由解锁钩子接棒
+ * （或等待被认领 —— ownerId 为空的人工任务）。
+ */
+export async function approveAndStart(
+    deps: TaskSettleDeps,
+    task: TeamTask,
+    actorEmployeeId: string,
+    by?: string,
+): Promise<'started' | 'approved-waiting'> {
+    const approved = await deps.taskBoard.approveDispatch(task.id, task.revision)
+    const owner = approved.ownerId === null ? undefined : await deps.employees.get(approved.ownerId)
+    const at = owner === undefined ? '' : `@${owner.name} `
+    const who = typeof by === 'string' && by.trim() !== '' ? `（${by.trim()}）` : ''
+    if (approved.ownerId === null) {
+        await say(deps, approved, { id: 'system', name: '任务看板' }, `任务「${approved.title}」已确认派发${who}`)
+        return 'approved-waiting'
+    }
+    for (const depId of approved.blockedBy) {
+        const dep = await deps.taskBoard.get(depId)
+        if (dep === undefined || dep.status !== 'completed' || dep.cancelledAt !== null) {
+            // 放行了但前面还没完：群里要说清「已批准、等前置」，否则人会以为它已经在跑。
+            await say(
+                deps,
+                approved,
+                { id: 'system', name: '任务看板' },
+                `${at}任务「${approved.title}」已确认派发，等前置任务完成后自动开工${who}`,
+            )
+            return 'approved-waiting'
+        }
+    }
+    const claimed = await deps.taskBoard.claim(approved.id, approved.revision, approved.ownerId)
+    await deps.mailbox.dispatchTask(approved.ownerId, actorEmployeeId, {
+        id: claimed.id,
+        title: claimed.title,
+        teamId: claimed.teamId,
+    })
+    await say(deps, claimed, { id: 'system', name: '任务看板' }, `${at}任务「${claimed.title}」已确认派发，请开工${who}`)
+    return 'started'
+}
+
+/**
+ * 驳回派发：草案作废（终态复用「叫停」形状），并在群聊说明原因。
+ *
+ * 为什么必须播报：驳回是**对着 Lead 说的话**——它拆完活以为派出去了，群里不响一声，
+ * 它下一轮只会看到「这些任务不见了」，然后重新派一遍一模一样的草案。
+ */
+export async function rejectDispatchWithNote(
+    deps: TaskSettleDeps,
+    task: TeamTask,
+    byName: string,
+    reason?: string,
+): Promise<TeamTask> {
+    const rejected = await deps.taskBoard.rejectDispatch(task.id, task.revision, reason)
+    const owner = rejected.ownerId === null ? undefined : await deps.employees.get(rejected.ownerId)
+    const at = owner === undefined ? '' : `@${owner.name} `
+    const why = typeof reason === 'string' && reason.trim() !== '' ? `：${reason.trim()}` : ''
+    await say(deps, rejected, { id: 'system', name: '任务看板' }, `${at}任务「${rejected.title}」未通过派发确认，已作废${why}（${byName}）`)
+    return rejected
 }
 
 /** 任务是否「已结算」（完成或叫停）—— 用于判断下游能不能开跑。 */

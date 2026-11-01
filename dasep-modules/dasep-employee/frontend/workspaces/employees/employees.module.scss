@@ -345,6 +345,75 @@
 }
 
 /* —— 员工 tab：数字员工微信式列表 —— */
+/* 任务板入口 = 头像右下角的一枚角标（2026-11-01 用户反馈：不要单独占一行）。
+   一枚钮两种形态：
+   - 无待验收：低调的 layers 图标（底色比卡片亮一档、描边切在卡片底色上），hover 才亮；
+   - 有待验收：红底白字数字圆点（带柔光晕），不闪不抖，但一定看得见。
+   红色取全局 --red（暗色 #f87171 / 亮色 #e04646），随主题自适应。 */
+.ownerAvatarWrap {
+  position: relative;
+  display: inline-flex;
+  /* 给角标留出溢出的空间（外层 .ownerCard 是 flex column，不做裁切） */
+  margin-bottom: 2px;
+}
+
+.ownerBoardBtn {
+  position: absolute;
+  right: -3px;
+  bottom: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  /* 与侧栏底色同色的描边，让角标从头像上「切」出来（不加阴影也干净） */
+  border: 2px solid var(--work-bg);
+  border-radius: 999px;
+  background: var(--brand-grad);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, transform 0.15s, box-shadow 0.15s;
+}
+
+.ownerBoardBtn:hover {
+  background: var(--brand-14);
+  color: var(--brand);
+  transform: scale(1.06);
+}
+
+.ownerBoardGlyph {
+  display: inline-flex;
+}
+
+.ownerBoardGlyph svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* 有待验收：红底白字数字圆点 + 柔光晕 —— 验收是「人该动作」的态，必须跳出来。 */
+.ownerBoardBtnAlert,
+.ownerBoardBtnAlert:hover {
+  background: var(--red);
+  color: var(--on-accent);
+  box-shadow: 0 0 0 3px var(--red-soft);
+}
+
+.ownerBoardBtnAlert:hover {
+  transform: scale(1.08);
+  filter: brightness(1.06);
+}
+
+.ownerBoardCount {
+  padding: 0 4px;
+  text-align: center;
+}
+
 /* 员工/群聊列表：左栏唯一的滚动容器（上方真人档案卡固定不动）
    滚动条口径（2026-11-01 用户反馈）：贴右边线（吃掉侧栏 10px 内边距）+ 细（6px）+ 半透明，
    且**平时不显形**，鼠标进列表（或键盘聚焦）才浮出，不抢视觉。 */
@@ -418,6 +487,34 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
+}
+
+/* 活动标志（2026-11-01）：与主程序左侧会话行同源的两态，蓝色系，靠名字左侧（头像这一行）。
+   running = 转圈（正在回复中）；unread = 实心圆点 + 柔光（未查看消息）。
+   只占 8px 且 flex:none —— 出现/消失只让名字右移 15px，不改变行高（避免整行跳动）。 */
+.empState {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+
+.empStateRunning {
+  border: 1.5px solid var(--brand-25, rgba(90, 140, 255, 0.32));
+  border-top-color: var(--brand);
+  animation: empStateSpin 0.7s linear infinite;
+}
+
+.empStateUnread {
+  background: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-14);
+}
+
+@keyframes empStateSpin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* 头像：与市场「数字员工」卡片同源，占满两行高度 */
@@ -769,6 +866,31 @@
   color: var(--brand);
   background: transparent;
   border: 1px solid var(--brand);
+  border-radius: 8px;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+
+/* 待派发（2026-11-01）：用琥珀色与「待验收」区分开 —— 它卡在开工前，比验收更靠前一步。
+   两者都表示「等真人」，但混成一个颜色会让人以为同一件事。 */
+.badgeDispatch {
+  font-size: 11px;
+  color: var(--amber);
+  background: transparent;
+  border: 1px solid var(--amber);
+  border-radius: 8px;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+
+/* 等待答复（2026-11-01）：员工卡住了、把人问住，SLA 已暂停。
+   用青色而不是琥珀色 —— 琥珀是「等人点头开工/验收」（人的动作），青色是「人欠他一句话」，
+   两种「等」的方向相反，颜色一样就分不清谁在等谁。 */
+.badgeWaiting {
+  font-size: 11px;
+  color: var(--cyan);
+  background: transparent;
+  border: 1px solid var(--cyan);
   border-radius: 8px;
   padding: 0 7px;
   white-space: nowrap;
@@ -1869,6 +1991,45 @@
 }
 
 .teamAddInput::placeholder {
+  color: var(--text-3);
+}
+
+/* 「答复即改任务」：勾选行 + 说明框。
+   说明框刻意占满整行（父级是横向排布的操作条），否则它会挤在输入框右边，五行的文本域变成一条缝。 */
+.reviseToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.reviseArea {
+  box-sizing: border-box;
+  flex: 1 0 100%;
+  width: 100%;
+  min-height: 84px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  font-family: inherit;
+  color: var(--text);
+  background: var(--strip-bg);
+}
+
+.reviseArea:focus {
+  outline: none;
+  border-color: var(--brand);
+  background: var(--strip-solid);
+}
+
+.reviseArea::placeholder {
   color: var(--text-3);
 }
 
@@ -4014,6 +4175,60 @@
   padding: 6px 0 2px;
 }
 
+/* QQ 通道状态行（只读）：凭据由扫码自动获取，这里只报「连没连上」 */
+.imStatusRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--strip-bg);
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.imStatusText {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-2);
+}
+
+.imStatusRefresh {
+  flex: none;
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 11.5px;
+  font-family: inherit;
+  color: var(--brand);
+  cursor: pointer;
+}
+
+.imStatusRefresh:hover {
+  text-decoration: underline;
+}
+
+/* 状态徽标（类名沿用 imCred 前缀，避免连带改 JSX；语义 = 已连接 / 未连接） */
+.imCredOk {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--green-soft, rgba(74, 222, 128, 0.14));
+  color: var(--green, #4ade80);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.imCredWait {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 /* 二维码卡片：居中、浅底、留白足够（码要能被手机一次扫到） */
 .imQrCard {
   display: flex;
@@ -4178,29 +4393,6 @@
   cursor: pointer;
 }
 
-/* 默认档「试一句话」：一行输入 + 结果 */
-.imProbe {
-  margin-top: 4px;
-}
-
-.imProbeRow {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  padding-top: 6px;
-}
-
-.imProbeRow .dialogInput {
-  flex: 1 1 auto;
-}
-
-.imProbeOut {
-  margin-top: 8px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--text-2);
-}
-
 /* 通道块：与上方「目标」下拉拉开距离（用户口径：间隔大一些） */
 .imChannel {
   padding-top: 26px;
@@ -4254,6 +4446,40 @@
 .imQrOk {
   color: var(--brand);
   font-weight: 600;
+}
+
+/* 使用简要说明（页面底部）：卡片化、低饱和，读起来像说明而不是告警 */
+.imGuide {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--strip-bg);
+}
+
+.imGuideTitle {
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.imGuideList {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--text-3);
+}
+
+.imGuideList code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--white-04, rgba(255, 255, 255, 0.06));
+  font-size: 11px;
 }
 
 /* ── 头部幽灵按钮（图标+文字，无底色描边；2026-10-31 任务列表/会话/新建共用） ── */

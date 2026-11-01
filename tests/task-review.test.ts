@@ -88,6 +88,31 @@ test('A2 通过：completed + accepted，且验收人与时刻都留痕', async 
     }
 })
 
+test('A2b 待验收时走「完成」被拒（否则库里出现「已完成 + 待验收」，且下游永不解锁）', async () => {
+    const h = await harness()
+    try {
+        const t = await h.running()
+        const submitted = await h.board.submit(t.id, t.revision)
+        // 这是详情页那个「完成」按钮走的路径（真人手动点）。验收开着时必须被挡，
+        // 否则它绕过 acceptReview → 下游解锁 / 验收播报 / 留痕全都不会发生，而且不报错。
+        await assert.rejects(
+            () => h.board.complete(submitted.id, submitted.revision),
+            /待验收/,
+            '待验收任务不能直接完成',
+        )
+        // 被拒后状态没被写坏：仍是「执行中 + 待验收」
+        const after = await h.board.get(submitted.id)
+        assert.equal(after!.status, 'in_progress')
+        assert.equal(after!.reviewState, 'submitted')
+        // 正常路径仍然通：打回后（review_state=rejected）「完成」不该被这条守卫误伤
+        const rejected = await h.board.rejectReview(submitted.id, submitted.revision, 'user:boss', '数据来源没标注')
+        const done = await h.board.complete(rejected.id, rejected.revision)
+        assert.equal(done.status, 'completed')
+    } finally {
+        await h.cleanup()
+    }
+})
+
 test('A3 打回：退回执行 + 原因落到 lastError + 交付时刻清空', async () => {
     const h = await harness()
     try {

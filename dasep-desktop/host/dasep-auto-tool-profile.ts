@@ -79,11 +79,21 @@ let dasepEmployeeHostCtx: unknown = undefined
 function employeeExt(): {
   collabToolIds: readonly string[]
   sessionResolver?: (sid: string) => Promise<boolean>
+  /** 该会话员工的能力白名单（归一后真实工具名）；供 light 档豁免用。 */
+  allowToolResolver?: (sid: string) => Promise<readonly string[]>
 } {
   const c = dasepEmployeeHostCtx as
-    | { dasepEmployeeCollabToolIds?: readonly string[]; dasepEmployeeSessionResolver?: (sid: string) => Promise<boolean> }
+    | {
+        dasepEmployeeCollabToolIds?: readonly string[]
+        dasepEmployeeSessionResolver?: (sid: string) => Promise<boolean>
+        dasepEmployeeAllowToolsResolver?: (sid: string) => Promise<readonly string[]>
+      }
     | undefined
-  return { collabToolIds: c?.dasepEmployeeCollabToolIds ?? [], sessionResolver: c?.dasepEmployeeSessionResolver }
+  return {
+    collabToolIds: c?.dasepEmployeeCollabToolIds ?? [],
+    sessionResolver: c?.dasepEmployeeSessionResolver,
+    allowToolResolver: c?.dasepEmployeeAllowToolsResolver,
+  }
 }
 
 // 哨兵 / banner 文案 / 阈值：host 与前端唯一真源在 src/lib/toolNotFound.ts。
@@ -433,22 +443,22 @@ function skillKeepFor(sessionId: string): ReadonlySet<string> {
 }
 
 // ---------------------------------------------------------------------------
-// P2/S30：员工协作工具的 light 档豁免（「任务档轴」给「员工协作轴」让路，同技能轴先例）。
+// P2/S30：员工会话的 light 档豁免（「任务档轴」给「员工轴」让路，同技能轴先例）。
 //
-// 为什么必须有：协作工具（task_report / task_complete / …）不在 LIGHT_TOOL_IDS 里，员工会话
-// 落 light 档（auto 默认）时会被当「非核心」全摘 —— 员工看不到回报/发言工具，协作闭环全断
-// （S30 等于没做）。员工会话判定 = 会话映射表命中 active 员工（惰性开库；库打不开 /
-// 非员工会话 → 空集 = 历史行为，fail-open）。
+// 为什么必须有：协作工具（task_report / task_complete / …）与员工勾选的本地工具（web_fetch /
+// subagent …）都不在 LIGHT_TOOL_IDS 里，员工会话落 light 档（auto 默认）时会被当「非核心」全摘
+// —— 前者让协作闭环全断，后者让「配了 5 个工具只生效 3 个」。员工会话判定 = 会话映射表命中
+// active 员工（惰性开库；库打不开 / 非员工会话 → 空集 = 历史行为，fail-open）。
 //
 // 用法：调用点在 async 上下文 → 先 `await isActiveEmployeeSession(sid)` 预热缓存，
-// 再用 {@link employeeCollabKeepForSync} 同步取（denyFor/applyProfile 是同步函数）。
+// 再用 {@link employeeKeepForSync} 同步取（denyFor/applyProfile 是同步函数）。
 // ---------------------------------------------------------------------------
 
 /**
  * 员工会话判定缓存（sessionId → 结果 + 时间；15s TTL，防高频 step 反复查库）。
  * 探测走 ctx.dasepEmployeeSessionResolver（模块 apply 注册，DAO 不暴露 host）；模块未装 → undefined → false。
  */
-const employeeSessionCache = new Map<string, { v: boolean; at: number }>()
+const employeeSessionCache = new Map<string, { v: boolean; at: number; allow: readonly string[] }>()
 const EMPLOYEE_CACHE_TTL_MS = 15_000
 
 /** 该会话是否为「启用的数字员工会话」（async：await 后缓存必命中，同步读不再有首轮盲区）。 */
@@ -458,26 +468,42 @@ async function isActiveEmployeeSession(sessionId: string): Promise<boolean> {
   const cached = employeeSessionCache.get(sessionId)
   if (cached !== undefined && now - cached.at < EMPLOYEE_CACHE_TTL_MS) return cached.v
   let ok = false
+  let allow: readonly string[] = []
   try {
-    const resolver = employeeExt().sessionResolver
-    if (resolver !== undefined) ok = await resolver(sessionId)
+    const ext = employeeExt()
+    if (ext.sessionResolver !== undefined) ok = await ext.sessionResolver(sessionId)
+    // 白名单与「是不是员工」同一次探测、同一份缓存：denyFor 是同步函数，拿不到 async 结果。
+    if (ok && ext.allowToolResolver !== undefined) allow = await ext.allowToolResolver(sessionId)
   } catch {
     ok = false // 模块未就绪 / 库不可达 → 非员工路径（fail-open：只是不豁免，不改变既有裁剪行为）
+    allow = []
   }
   // 缓存上限保护：超 500 条清最旧（员工会话量级远达不到，纯兜底）。
   if (employeeSessionCache.size > 500) {
     const oldest = [...employeeSessionCache.entries()].sort((a, b) => a[1].at - b[1].at)[0]
     if (oldest !== undefined) employeeSessionCache.delete(oldest[0])
   }
-  employeeSessionCache.set(sessionId, { v: ok, at: Date.now() })
+  employeeSessionCache.set(sessionId, { v: ok, at: Date.now(), allow })
   return ok
 }
 
-/** 同步取员工会话的协作豁免集（缓存未预热 / 非员工 → 空集 = 历史行为）。 */
-function employeeCollabKeepForSync(sessionId: string): ReadonlySet<string> {
+/**
+ * 同步取员工会话的豁免集（缓存未预热 / 非员工 → 空集 = 历史行为）。
+ *
+ * 两块：协作工具（task_report / …）+ **该员工能力白名单里的工具**。
+ *
+ * 为什么白名单也要豁免（2026-11-01 用户口径「配置了的都要真能用」）：light 档只留
+ * 5 个核心工具（read/write/edit/glob/grep），员工勾了 `web_fetch` / `subagent` 也会被当
+ * 「非核心」摘掉 —— 于是「配了 5 个工具，模型只看到 3 个」。技能轴、协作轴已有同款先例，
+ * 员工白名单是第三条：**员工能用的工具只由员工配置决定**（三轴里「权限档轴」不该越权覆盖它）。
+ */
+function employeeKeepForSync(sessionId: string): ReadonlySet<string> {
   const cached = employeeSessionCache.get(sessionId)
   const hit = cached !== undefined && Date.now() - cached.at < EMPLOYEE_CACHE_TTL_MS && cached.v
-  return hit ? new Set(employeeExt().collabToolIds) : NO_EXTRA_KEEP
+  if (!hit) return NO_EXTRA_KEEP
+  const out = new Set<string>(employeeExt().collabToolIds)
+  for (const n of cached.allow) out.add(n)
+  return out
 }
 
 /** 两个豁免集的并集（技能轴 × 员工协作轴可同时命中）。 */
@@ -856,7 +882,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
     // ⚠️ light 档不得摘「已激活技能」的工具（2026-10-19）：否则引用了技能也调不动。
     // ⚠️ P2/S30：light 档同样不得摘员工协作工具（员工会话缓存命中时豁免，见 mergeKeep）。
     const sid = sessionIdOf(agent)
-    const deny = denyFor(agent, 'light', mergeKeep(skillKeepFor(sid), employeeCollabKeepForSync(sid)))
+    const deny = denyFor(agent, 'light', mergeKeep(skillKeepFor(sid), employeeKeepForSync(sid)))
     if (deny.length === 0) {
       state.profileId = 'light'
       state.hiddenByUs.clear()
@@ -1323,7 +1349,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
               'light',
               assembleSid === ''
                 ? NO_EXTRA_KEEP
-                : mergeKeep(skillKeepFor(assembleSid), employeeCollabKeepForSync(assembleSid)),
+                : mergeKeep(skillKeepFor(assembleSid), employeeKeepForSync(assembleSid)),
             )
             wire = kept
             result.tools = kept

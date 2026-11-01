@@ -285,6 +285,21 @@ export interface IEmployeeSessionStore {
      */
     listAllSessionIds(): Promise<string[]>
     /**
+     * 侧栏活动标志用：所有 **active** 单聊 / 群聊会话的绑定（员工 → 维度 → 子键 → DSH sessionId）。
+     *
+     * 为什么需要：员工侧栏要在头像行显示「正在回复中 / 未查看消息」，而判定口径（水位、当前会话
+     * 豁免、running）与主程序左侧会话行走**同一份** `sessionActivityStore`，它按 **DSH sessionId**
+     * 索引。所以前端要先拿到「员工/群聊 → sessionId」这张表，再去问那个 store。
+     * 只读、幂等、无参；`chat_kind='task'` 不在内（任务会话不进侧栏）。
+     */
+    listActiveChatSessions(): Promise<{
+        employeeId: string
+        chatKind: EmployeeChatKind
+        sessionKey: string
+        sessionId: string
+        lastActiveAt: number
+    }[]>
+    /**
      * 会话标题（隔离落地）：按 DSH 会话 id 写 user_title 到本库 dasep_employee_session。
      * host dasep-meta 的 setTitle/autoTitle 检出员工会话时改道到这里，main.db 不落行。
      * @returns false = 该 sessionId 不是员工会话（调用方回落原 main.db 路径）
@@ -493,9 +508,49 @@ export interface TeamTask {
     reviewedBy: string | null
     /** 验收意见；打回时是原因（会原样转给员工，别写只有自己看得懂的话）。 */
     reviewNote: string | null
+    /**
+     * 派发确认（2026-11-01）：`null` = 无需确认 / 已放行（旧行为）；`proposed` = 待真人确认派发；
+     * `approved` = 已确认放行（可以认领）；`rejected` = 被驳回（任务已作废，等同叫停）。
+     *
+     * 为什么还是「列」：`status` 只有 pending/in_progress/completed 三态且 CHECK 不能放宽。
+     * 而「待批准」在语义上就是 `status='pending'` 的一个前置子态 —— 任务确实还没开工，
+     * 只是**不许现在开工**。用列叠标注，和 `reviewState`、`cancelledAt` 是同一套做法。
+     *
+     * 组合读法：
+     *   `status='pending' && dispatchState==='proposed'` → **待派发**（等真人点头，SLA 不催、员工看不见）
+     *   `status='pending' && (dispatchState===null || 'approved')` → 可认领/已投喂
+     */
+    dispatchState: TeamTaskDispatchState | null
+    /**
+     * 求助等待（2026-11-01）：`waiting` = 执行者卡住、把问题抛给 Lead/真人，任务**挂起等答复**。
+     *
+     * 为什么必须有这个态：员工发 `teammate_message` 问完就继续"安静地等"，任务仍是
+     * `in_progress`，SLA 看门狗 60s 一轮照样按 `updated_at` 判停滞 → 催他「请回报进度」。
+     * 他其实在等人回话，被催的是完全没有意义的一句，还顺手把 `sla_state` 从 ok 翻成 stale。
+     * 所以等待必须是**显式状态**：SLA 跳过它、完成后要恢复、无人答复要有兜底。
+     *
+     * 还是「列」不是第四种 status：等待期间任务确实在 in_progress（人还在岗、会话还开着），
+     * 只是「现在不该催他」—— 和 `reviewState`（等人点头）、`dispatchState`（等人放行）同构。
+     */
+    askState: TeamTaskAskState | null
+    /** 求助正文（原样给答复方看；答复后清空）。 */
+    askQuestion: string | null
+    /** 求助时刻（ms epoch）；答复时按这段时长**顺延** `claimedAt`（等待不该算在员工头上）。 */
+    askedAt: number | null
+    /** 被问对象：`lead` = 已投递给团队 Lead（自动闭环）/ `human` = 降级给真人（真人不答就真卡住）。 */
+    askedTo: TeamTaskAskTo | null
     createdAt: number
     updatedAt: number
 }
+
+/** 求助等待态（见 `TeamTask.askState`）。 */
+export type TeamTaskAskState = 'waiting'
+
+/** 被问对象（见 `TeamTask.askedTo`）。 */
+export type TeamTaskAskTo = 'lead' | 'human'
+
+/** 派发确认态（见 `TeamTask.dispatchState`）。 */
+export type TeamTaskDispatchState = 'proposed' | 'approved' | 'rejected'
 
 /** 交付验收态（见 `TeamTask.reviewState`）。 */
 export type TeamTaskReviewState = 'submitted' | 'accepted' | 'rejected'
@@ -515,6 +570,14 @@ export interface TeamTaskInput {
      * 供「可重试的自动化消费者」用（如 Lead 意图：`lead-intent:<intentId>:<序号>`）。
      */
     sourceKey?: string
+    /**
+     * 派发确认（2026-11-01）：`'proposed'` = 建完先停在「待真人确认」，不许认领/投喂。
+     *
+     * 只由 `task_assign` 在「派发确认」开着时传 —— 别的建任务路径（@员工、人工建单、Lead 意图）
+     * 不传 = 老的「建了就能认领」行为。为什么不在 DAO 里读配置：DAO 保持零配置依赖（可单测），
+     * 闸门放在调用方，读不到设置的最坏结果是「没拦住」，而不是「全站任务都认领不了」。
+     */
+    dispatchState?: 'proposed'
 }
 
 /** 更新补丁（CAS：只覆盖显式给的字段；不更新 status/owner——状态迁移走 claim/release/complete） */
@@ -523,6 +586,14 @@ export interface TeamTaskPatch {
     description?: string | null
     blockedBy?: string[]
     writeScopes?: string[]
+    /**
+     * 换负责人（2026-11-01，`task_update` 用）：草案期发现「这活该给另一个人」时改这一列。
+     *
+     * ⚠️ 只有**未开工**的任务能换（调用方守卫，store 不判 status —— 它只管写）。
+     * 开工后换人 = 把一条 `in_progress` 的任务挂到另一个人名下，前一个人还在写文件，
+     * 两个人会同时动同一个工作目录。
+     */
+    ownerId?: string
 }
 
 /** 进度/失败补丁（S16 taskProgress：CAS 保护，status 不变；只写 checkpoint/失败归因） */
@@ -585,6 +656,12 @@ export interface IChatMessageStore {
     ): Promise<ChatMessage>
     /** 团队消息（created_at 升序 = 聊天时间线；before 游标分页） */
     listByTeam(teamId: string, options?: ChatListOptions): Promise<ChatMessage[]>
+    /**
+     * 批量删除（2026-11-01 群聊多选删除）：只删 `team_id` 匹配的行（防跨群误删），
+     * 不存在的 id 幂等跳过；返回实际删除条数。群聊消息落 SQLite 纯文本，
+     * 没有工具调用/模型上下文需要级联 —— 硬删行即完整语义。
+     */
+    removeMany(teamId: string, ids: readonly string[]): Promise<number>
 }
 
 /** 会议发言者（员工 UUID 或真人 user:<uuid>；真人投票/发言同走 transcript）。 */
@@ -708,6 +785,18 @@ export interface ITaskBoardStore {
     /** 释放（CAS）：in_progress → pending + ownerId=null（owner 不自动释放，显式 release；检查点/失败归因保留作重试上下文） */
     release(id: string, expectedRevision: number): Promise<TeamTask>
     /**
+     * 改派（2026-11-01）：换负责人（CAS；`pending` 与 `in_progress` 都允许）。
+     *
+     * 为什么不复用 `update({ ownerId })`：那三个副作用少一个都会把改派变成坑 ——
+     *   ① `claimed_at` 重置（仅 in_progress）：新人从接手那刻开始计时。沿用前任的耗时，
+     *      他一接手就可能 overdue 被回收 —— 「接手即背锅」是最快让人不敢用改派的方式；
+     *   ② 清 `ask_*` 四列：那条求助是**前任**问的，换人之后没人会去答。留着会出现
+     *      「新人 + 任务还在等答复」，SLA 继续跳过，谁都不催，任务静默停住；
+     *   ③ 待验收（`review_state='submitted'`）**拒绝**改派：活已经交完了，换执行人没有意义。
+     *      要换就先打回（打回本身会清交付态、刷新计时），再改派。
+     */
+    reassign(id: string, expectedRevision: number, newOwnerId: string): Promise<TeamTask>
+    /**
      * F5（2026-10-31）SLA 回收：release 回 pending 的同时记一笔回收（reclaim_count+1、
      * last_reclaimed_at=now、last_reclaim_owner_id=原负责人），供冷却与升级判定使用。
      * 与 `release` 分开而不是合并成参数：人工 release（员工主动放弃）不该被算作一次回收，
@@ -745,6 +834,50 @@ export interface ITaskBoardStore {
     rejectReview(id: string, expectedRevision: number, by: string, reason: string): Promise<TeamTask>
     /** 待验收列表（按交付时刻升序 = 等得最久的排前面）；超时自动通过与面板列表共用它。 */
     listPendingReview(limit?: number): Promise<TeamTask[]>
+    /**
+     * 待派发列表（2026-11-01）：`dispatch_state='proposed'` 的任务，按创建时间升序。
+     *
+     * 这就是「派发确认」那道闸前排队的一队任务 —— 真人看完点头才变成可认领。
+     * 按 created_at 升序（不是 submitted_at）：先提的应该先被看到。
+     */
+    listPendingDispatch(limit?: number): Promise<TeamTask[]>
+    /**
+     * 批准派发（CAS）：`proposed` → `approved`，**status 一动不动**（仍是 pending）。
+     *
+     * 为什么要先分两步（批准 / 认领投喂）：批准之后还有「前置任务没完成」的情况 ——
+     * 这时候只该放行、不该开工（开了就跑成并行，串行链就废了）。所以批准只管摘闸，
+     * 认领与投喂留在调用方按 `blockedBy` 判断。
+     */
+    approveDispatch(id: string, expectedRevision: number): Promise<TeamTask>
+    /**
+     * 驳回派发（CAS）：`proposed` → `rejected` + status 置 completed + `cancelled_at` 标记。
+     *
+     * 为什么直接作废而不是「退回让 Lead 改改再提」：没批准的任务在系统里等于**不存在**，
+     * 让它以 pending 挂着会被候选池/看板当成「待开工」，看起来像员工迟不动手。
+     * 叫停语义（`cancelled_at`）正好表达「这张单被否了」，原因写进 checkpoint 与 last_error 留痕。
+     *
+     * 操作人不在入参里：这是 DAO，不认识 user/employee 身份；谁驳的由调用方记审计。
+     */
+    rejectDispatch(id: string, expectedRevision: number, reason?: string): Promise<TeamTask>
+    /**
+     * 求助挂起（CAS）：`in_progress` 任务置 `ask_state='waiting'` + 记问题/时刻/对象。
+     *
+     * **不动 `status`、不动 `claimed_at`**：等待期间人还在岗，只是「不该被催」。
+     * 时长补偿放在 `answerAsk` 做（顺延 claimedAt），因为等待多久要等答复那一刻才知道。
+     *
+     * 允许重复调用（覆盖问题）：员工补充信息时比分两次提问更自然，也不会留下两条待答。
+     */
+    ask(id: string, expectedRevision: number, question: string, askedTo: TeamTaskAskTo): Promise<TeamTask>
+    /**
+     * 答复并恢复（CAS）：清等待态 + **顺延 `claimed_at`**（把等待这段剔除，否则等了两天的任务
+     * 一恢复就被判 overdue 回收）。
+     *
+     * 答复正文不进任务表（没有存它的列，也不该塞进 review_note 那种验收字段）——
+     * 它走 mailbox 投给员工，员工会话与群聊里都有据可查。
+     */
+    answerAsk(id: string, expectedRevision: number): Promise<TeamTask>
+    /** 等待答复中的任务（按 asked_at 升序；超时兜底与面板统计共用）。 */
+    listWaitingAsk(limit?: number): Promise<TeamTask[]>
     /**
      * 叫停（CAS）：pending 或 in_progress → completed + `cancelled_at` 标记（reason 记入 checkpoint）。
      *

@@ -30,11 +30,15 @@ import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
 import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matcher.js'
 import type { MatchScore } from './matching.js'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
-import { afterAccept, announceReviewed, type TaskSettleDeps } from './employee-task-settle.ts'
+import { afterAccept, announceReviewed, approveAndStart, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
+import { answerAsk, type TaskAskDeps } from './employee-task-ask.ts'
+import { reassignTask, type ReassignResult, type TaskReassignDeps } from './employee-task-reassign.ts'
 // 审计报告页「token消耗」：读 host 的 token 用量账本并按任务聚合
 import { aggregateTaskUsage, readSessionUsage, type TaskUsage } from './task-usage.js'
 // 删群时清理该群的记忆目录（TEAM.md + 各成员的 <employeeId>.md）；移出成员时**不**清理
 import { removeTeamStateDir } from './employee-state-store.ts'
+// 长期记忆·自动蒸馏（2026-11-01）：手动触发蒸馏（群/群员工/员工三作用域）
+import { distillScopes, getDistillLlm } from './employee-memory-distill.ts'
 // 资源根「资源目录」设置：生效路径回显（设置页）+ 保存后立即失效缓存
 import { defaultResourceRoot, employeeStateRoot, employeeWorkspacesRoot, invalidateResourceRootCache, resourceRootDir } from './resource-root.ts'
 
@@ -86,6 +90,8 @@ export const EMPLOYEE_METHODS = {
   // ---------- S18 团队聊天室（协作消息落 SQLite dasep_chat_message；单聊仍走 DSH） ----------
   teamChatList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatList`,
   teamChatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatSend`,
+  // 群聊多选删除（2026-11-01）：真人批量删除聊天室消息（硬删行；employee/human 消息都可删）
+  teamChatDelete: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatDelete`,
   // ---------- 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（queue） ----------
   teamChatRunning: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRunning`,
   teamChatFollowup: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatFollowup`,
@@ -132,6 +138,32 @@ export const EMPLOYEE_METHODS = {
   taskPendingReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingReview`,
   /** 验收：`decision='accept' | 'reject'`（打回必须带 reason —— 员工只看得见这句话）。 */
   taskReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskReview`,
+  // ---------- 派发确认（2026-11-01）：待派发列表 + 批准/驳回 ----------
+  /** 待派发任务（Lead 拆出、等真人点头的草案；看板「待派发」区 / 侧栏角标）。 */
+  taskPendingDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingDispatch`,
+  /** 派发确认：`decision='approve' | 'reject'`（驳回必须带 reason —— Lead 只看得见这句话）。 */
+  taskDispatchReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatchReview`,
+  // ---------- 求助等待（2026-11-01）：员工卡住挂起 + 真人答复 ----------
+  /** 等待答复的任务（面板显示「他在等什么」；真人在此直接答）。 */
+  taskPendingAsk: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingAsk`,
+  /** 答复求助：恢复任务 + 直投员工会话（等待那段从计时里剔除）。 */
+  taskAnswerAsk: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskAnswerAsk`,
+  /**
+   * 四类待办的一次性汇总（2026-11-01）：待派发 / 待答复 / 待授权 / 待验收 + 提醒开关。
+   *
+   * 为什么要有这条：待办提醒是**全局巡检**（模块 activate 就起，与人在哪个页面无关），
+   * 每轮打四个列表接口就是每分钟四次往返；而「要不要提醒」还得再读一次设置。
+   * 合成一条之后，一轮只要一个往返，且四个数字**同一次取**——分开取会出现「派发已减、
+   * 验收还没加」的中间态，提醒就会凭空多出一条。
+   */
+  taskPendingSummary: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingSummary`,
+  // ---------- 改派（2026-11-01）：真人换负责人（pending 换人 / in_progress 交接） ----------
+  /**
+   * 改派任务。`pending` 只换人；`in_progress` 是交接（投喂双方 + 打断前负责人）。
+   *
+   * 与 `taskUpdate` 分开：改内容与换人的代价完全不同（见 `employee-task-reassign.ts` 顶部）。
+   */
+  taskReassign: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskReassign`,
   // ---------- P4/S32 选型匹配（给目标文本 → 推荐的员工 Top-N） ----------
   match: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/match`,
   // ---------- 预留写方法（随阶段挂载；常量先定，前端契约同源） ----------
@@ -225,6 +257,25 @@ export interface InstalledSkillWire {
   modelInvocable: boolean
   /** 来源：bundled / official / team / community / user（内置技能标「内置」）。 */
   source: string | null
+}
+
+/**
+ * 四类「等人点头」待办的汇总（`employee/taskPendingSummary` 的返回）。
+ *
+ * 这四类合起来就是侧栏角标的数字，也是待办提醒的比较基准：**同一份口径**，
+ * 面板、角标、提醒三处才不会各说各的。
+ */
+export interface PendingSummary {
+  /** 待派发：Lead 提了草案等人批准。 */
+  dispatch: number
+  /** 待答复：只数 `asked_to='human'` 的求助（Lead 自己的由它回）。 */
+  ask: number
+  /** 待授权：执行期工具授权挂起。 */
+  approval: number
+  /** 待验收：员工已交付。 */
+  review: number
+  /** 提醒开关（`employeeModule.task.notifyPending`）：false 时前端不弹，但仍然会拿到数字。 */
+  notify: boolean
 }
 
 /** 聊天窗口聚合项（左侧「任务」tab 数据源；kind=chat 单聊 / team 团队聊天室）。 */
@@ -367,6 +418,35 @@ export function employeeChannelMethods(
     mailbox: mailboxService,
   }
   /**
+   * 求助/答复的窄依赖（与员工工具、tick 共用 `employee-task-ask.ts`）。
+   *
+   * 比工具侧多一个 `sendToTaskChat`：**真人不是员工**，走 mailbox 会被
+   * `requireActiveEmployee` 当成「发件人不存在」拒掉，真人答复必须直投会话。
+   */
+  const askDeps: TaskAskDeps = {
+    taskBoard: taskBoardStore,
+    chat: chatStore,
+    teams: teamStore,
+    employees: employeeStore,
+    mailbox: mailboxService,
+    sendToTaskChat: (employeeId, taskId, text) => sessionService.sendTaskChat(employeeId, taskId, text),
+  }
+  /**
+   * 改派依赖（与工具侧无共享：改派只有真人入口）。
+   *
+   * 两个可选能力都来自会话服务：`sendTaskChat` 通知双方、`interruptTaskChat` 停住前负责人。
+   * 打断是这套动作里唯一有「破坏性」的一步 —— 它会取消他正在跑的那一轮，
+   * 所以只在 `in_progress` 交接时调用（pending 换人不涉及）。
+   */
+  const reassignDeps: TaskReassignDeps = {
+    taskBoard: taskBoardStore,
+    teams: teamStore,
+    employees: employeeStore,
+    chat: chatStore,
+    sendToTaskChat: (employeeId, taskId, text) => sessionService.sendTaskChat(employeeId, taskId, text),
+    interruptTaskChat: (employeeId, taskId) => sessionService.interruptTaskChat(employeeId, taskId),
+  }
+  /**
    * A4（2026-10-31）会议发言人姓名服务端定案。
    *
    * 成员/在职校验其实已在数据层（`dasep-storage` 的 assertTeamSpeaker：员工存在+在职+团队成员，
@@ -448,6 +528,30 @@ export function employeeChannelMethods(
       const item = await employeeStore.get(id)
       if (!item) throw new Error(`员工不存在：${id}`)
       return item
+    },
+    /**
+     * 长期记忆·手动蒸馏（2026-11-01，测试 / 按需触发）。
+     * 把一段对话文本蒸馏进状态 md 的 `## 自动蒸馏` 段——员工 SELF.md 必蒸馏；
+     * 给了 teamId 额外蒸馏群 TEAM.md 与该员工在群里的 `<employeeId>.md`。
+     * 受长期记忆开关门控（关闭 → 抛错）。返回实际写入了的作用域列表。
+     */
+    'employee/distillMemory': async (args): Promise<{ scopes: string[] }> => {
+      const llm = getDistillLlm()
+      if (llm === null) throw new Error('LLM 服务未就绪，无法蒸馏（请确认模型已配置）')
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const text = requireString(args.text, 'text')
+      const teamId = typeof args.teamId === 'string' ? args.teamId.trim() : ''
+      const scopes = await distillScopes({
+        distillLlm: llm,
+        employees: employeeStore,
+        sessionStore,
+        teams: teamStore,
+        taskBoard: taskBoardStore,
+        employeeId,
+        teamId: teamId === '' ? undefined : teamId,
+        text,
+      })
+      return { scopes }
     },
     'employee/teamList': async (): Promise<TeamDetail[]> => teamStore.list(),
     'employee/teamGet': async (args): Promise<TeamDetail> => {
@@ -563,6 +667,19 @@ export function employeeChannelMethods(
     'employee/sessionIds': async (): Promise<string[]> => {
       return sessionStore.listAllSessionIds()
     },
+    /**
+     * 侧栏活动标志（「正在回复中 / 未查看消息」）：active 单聊 / 群聊 → DSH sessionId 映射。
+     *
+     * 前端拿它 + 共享 `sessionActivityStore`（按 sessionId 记水位与 running）就能给员工 / 群聊
+     * 头像行算出与主程序会话行同款的状态位。只读、无参、幂等。
+     */
+    'employee/chatSessions': async (): Promise<Array<{
+      employeeId: string
+      chatKind: string
+      sessionKey: string
+      sessionId: string
+      lastActiveAt: number
+    }>> => sessionStore.listActiveChatSessions(),
     /**
      * 会话标题（隔离落地）：把员工会话标题写进本库 dasep_employee_session.user_title。
      * 直接入口（员工前端改名）+ host dasep-meta 的 setTitle/autoTitle 分流共用。
@@ -866,7 +983,7 @@ export function employeeChannelMethods(
       const id = requireString(args.id, 'id')
       const expectedRevision = requireRevision(args.expectedRevision)
       const task = await taskBoardStore.update(id, expectedRevision, requirePatch(args.patch))
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task.teamId, action: 'task/update', target: id, detailJson: JSON.stringify({ revision: task.revision, title: task.title }) })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task.teamId, action: 'task/update', target: id, detailJson: JSON.stringify({ taskId: id, revision: task.revision, title: task.title }) })
       return task
     },
     'employee/taskClaim': async (args): Promise<TeamTask> => {
@@ -874,7 +991,7 @@ export function employeeChannelMethods(
       const expectedRevision = requireRevision(args.expectedRevision)
       const employeeId = requireString(args.employeeId, 'employeeId')
       const task = await taskBoardStore.claim(id, expectedRevision, employeeId)
-      auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), teamId: task.teamId, action: 'task/claim', target: id, detailJson: JSON.stringify({ title: task.title }) })
+      auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), teamId: task.teamId, action: 'task/claim', target: id, detailJson: JSON.stringify({ taskId: id, title: task.title }) })
       return task
     },
     // ---------- 真人叫停任务（任务板按钮；2026-10-29） ----------
@@ -918,7 +1035,7 @@ export function employeeChannelMethods(
         teamId: task.teamId,
         action: 'task/cancel',
         target: id,
-        detailJson: JSON.stringify({ title: task.title, reason: reason ?? null, notified, cancelledTurn }),
+        detailJson: JSON.stringify({ taskId: id, title: task.title, reason: reason ?? null, notified, cancelledTurn }),
       })
       return { task, notified, cancelledTurn }
     },
@@ -926,7 +1043,7 @@ export function employeeChannelMethods(
       const id = requireString(args.id, 'id')
       const expectedRevision = requireRevision(args.expectedRevision)
       const task = await taskBoardStore.release(id, expectedRevision)
-      auditLog({ actorKind: 'human', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/release', target: id, detailJson: JSON.stringify({ title: task.title }) })
+      auditLog({ actorKind: 'human', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/release', target: id, detailJson: JSON.stringify({ taskId: id, title: task.title }) })
       return task
     },
     'employee/taskComplete': async (args): Promise<TeamTask> => {
@@ -936,7 +1053,7 @@ export function employeeChannelMethods(
       // P0-4：主线会话的「完成任务」计数 +1（按任务数重构会话的触发依据；旁路失败不阻断）。
       if (task.ownerId !== null) void sessionService.bumpTaskCount(task.ownerId)
       // 员工动作：任务由 owner 员工执行完成（双记 owner 员工 + 发起真人）
-      auditLog({ actorKind: 'employee', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/complete', target: id, detailJson: JSON.stringify({ title: task.title, revision: task.revision }) })
+      auditLog({ actorKind: 'employee', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/complete', target: id, detailJson: JSON.stringify({ taskId: id, title: task.title, revision: task.revision }) })
       return task
     },
     // ---------- 交付验收（2026-11-01）：待验收列表 + 通过/打回 ----------
@@ -999,10 +1116,179 @@ export function employeeChannelMethods(
       })
       return { task, decision, notified }
     },
-    'employee/taskRemove': async (args): Promise<{ removed: boolean }> => {      const id = requireString(args.id, 'id')
+    // ---------- 派发确认（2026-11-01）：待派发列表 + 批准/驳回 ----------
+    // 「派发前」这道闸：Lead 的 task_assign 在 assignReviewEnabled（默认开）下只建草案，
+    // 真人在这里点头才认领并叫醒员工。与下面的 taskReview（交付后验收）是一前一后两道闸。
+    'employee/taskPendingDispatch': async (args): Promise<TeamTask[]> =>
+      taskBoardStore.listPendingDispatch(typeof args.limit === 'number' ? args.limit : undefined),
+    /**
+     * 批准 / 驳回草案。
+     *
+     * 驳回**必须写原因**（同验收打回的理由）：Lead 下一轮只会看到这条播报，
+     * 一句「不批」等于让它原样再提一遍 —— 这一来一回烧的是真人的时间。
+     *
+     * 批准后若前置任务没完成，会停在 `approved` 等解锁（不认领、不投喂）：
+     * 那时候抢跑就等于把串行链变成并行。
+     */
+    'employee/taskDispatchReview': async (
+      args,
+    ): Promise<{ task: TeamTask; decision: 'approve' | 'reject'; started: boolean; notified: boolean }> => {
+      const id = requireString(args.id, 'id')
+      const expectedRevision = requireRevision(args.expectedRevision)
+      const decision = args.decision === 'approve' ? 'approve' : args.decision === 'reject' ? 'reject' : null
+      if (decision === null) throw new Error('decision 必须为 approve 或 reject')
+      const note = typeof args.note === 'string' && args.note.trim() !== '' ? args.note.trim() : undefined
+      if (decision === 'reject' && note === undefined) throw new Error('驳回必须说明原因（Lead 只看得见这句话）')
+      const by = callerUserId(args)
+      const before = await taskBoardStore.get(id)
+      if (before === undefined) throw new Error(`任务不存在：${id}`)
+      if (before.dispatchState !== 'proposed') {
+        throw new Error(`任务「${before.title}」不在待派发（当前 ${before.dispatchState ?? '已放行'}），可能已被处理，请刷新。`)
+      }
+      if (decision === 'reject') {
+        const task = await rejectDispatchWithNote(settleDeps, before, by, note)
+        auditLog({
+          actorKind: 'human',
+          employeeId: task.ownerId,
+          userId: by,
+          teamId: task.teamId,
+          action: 'task/dispatch-reject',
+          target: id,
+          detailJson: JSON.stringify({ taskId: id, title: task.title, note: note ?? null }),
+        })
+        return { task, decision, started: false, notified: true }
+      }
+      // 投喂发起方：优先该团队 Lead（语义与「谁派的活」一致），退负责人，再退操作人。
+      const team = await teamStore.get(before.teamId)
+      const actorEmployeeId = team?.leadEmployeeId ?? before.ownerId ?? by
+      const outcome = await approveAndStart(settleDeps, before, actorEmployeeId, by)
+      const task = (await taskBoardStore.get(id)) ?? before
+      // 直投任务会话：群聊那句 @ 会被刷走，而员工是在自己的任务会话里干活的。
+      let notified = false
+      if (outcome === 'started' && task.ownerId !== null) {
+        notified = true
+      }
+      auditLog({
+        actorKind: 'human',
+        employeeId: task.ownerId,
+        userId: by,
+        teamId: task.teamId,
+        action: 'task/dispatch-approve',
+        target: id,
+        detailJson: JSON.stringify({ taskId: id, title: task.title, started: outcome === 'started', note: note ?? null }),
+      })
+      return { task, decision, started: outcome === 'started', notified }
+    },
+    // ---------- 求助等待（2026-11-01）：员工卡住挂起 + 真人答复 ----------
+    // 「执行期」这道等待：员工用 `task_ask` 把任务挂起（SLA 暂停），问题投给 Lead；
+    // 真人在任务板上看到问题也能直接答 —— 答案对员工是一条可执行的指令，不是"建议"。
+    'employee/taskPendingAsk': async (args): Promise<TeamTask[]> =>
+      taskBoardStore.listWaitingAsk(typeof args.limit === 'number' ? args.limit : undefined),
+    /**
+     * 四类待办汇总（待办提醒 / 角标同口径）。
+     *
+     * 计数口径刻意与四个列表接口保持一致（`list.length`，各自上限 100）：
+     * 提醒说「新增 1 个待派发」而角标显示的是同一批数据，两处数字对不上是最容易失去信任的错。
+     *
+     * 只有「等真人」的求助才计入：`asked_to='lead'` 的那些由 Lead 自己回，
+     * 真人被提醒了也没有义务去抢 —— 角标从做等待态起就是这个口径。
+     *
+     * 任一接口失败按 0 计（与前端 `.catch(() => 0)` 同款）：提醒坏掉不该让轮询抛出，
+     * 否则一轮失败就再也不会提醒了。
+     */
+    'employee/taskPendingSummary': async (): Promise<PendingSummary> => {
+      const count = (p: Promise<readonly unknown[]>): Promise<number> => p.then((list) => list.length).catch(() => 0)
+      const [dispatch, ask, approval, review] = await Promise.all([
+        count(taskBoardStore.listPendingDispatch()),
+        taskBoardStore
+          .listWaitingAsk()
+          .then((list) => list.filter((t) => t.askedTo === 'human').length)
+          .catch(() => 0),
+        approvalService === undefined ? Promise.resolve(0) : count(approvalService.list()),
+        count(taskBoardStore.listPendingReview()),
+      ])
+      return { dispatch, ask, approval, review, notify: getEmployeeModuleSettings().task.notifyPending }
+    },
+    /**
+     * 改派：真人换负责人。
+     *
+     * 语义分两档（详见 `employee-task-reassign.ts` 顶部）：`pending` 只换人（草案还不投喂），
+     * `in_progress` 是**交接** —— 通知双方 + 打断前负责人 + 计时从接手那刻重算。
+     *
+     * 为什么必须先 `get`：store 的 CAS 只会说「更新失败」，分不清「别人刚改过」和
+     * 「这条已经交付/叫停了」—— 前者该提示刷新，后者是状态不允许，两种提示完全不同。
+     */
+    'employee/taskReassign': async (args): Promise<ReassignResult> => {
+      const id = requireString(args.id, 'id')
+      const expectedRevision = requireRevision(args.expectedRevision)
+      const toEmployeeId = requireString(args.toEmployeeId, 'toEmployeeId')
+      const by = typeof args.by === 'string' && args.by.trim() !== '' ? args.by.trim() : '真人'
+      const task = await taskBoardStore.get(id)
+      if (task === undefined) throw new Error(`任务不存在：${id}`)
+      const result = await reassignTask(reassignDeps, task, toEmployeeId, by)
+      auditLog({
+        actorKind: 'human',
+        employeeId: result.toOwnerId,
+        userId: callerUserId(args),
+        teamId: task.teamId,
+        action: 'task/reassign',
+        target: task.title,
+        detailJson: JSON.stringify({
+          taskId: task.id,
+          from: result.fromOwnerId,
+          to: result.toOwnerId,
+          handoff: task.status === 'in_progress',
+          notified: result.notified,
+          interrupted: result.interrupted,
+          // expectedRevision 一并记：改派错人的事后复盘，第一句总是「我点的时候看到的是几版」。
+          revision: expectedRevision,
+        }),
+      })
+      return result
+    },
+    /**
+     * 真人答复求助。
+     *
+     * 为什么必须先 `get` 再判 `askState`（同 taskReview 的理由）：CAS 只会说「更新失败」，
+     * 分不清「别人刚答过」和「这条根本不在等答复」—— 前者该提示刷新，后者是误点。
+     */
+    'employee/taskAnswerAsk': async (args): Promise<{ task: TeamTask; notified: boolean; revised: boolean }> => {
+      const id = requireString(args.id, 'id')
+      const expectedRevision = requireRevision(args.expectedRevision)
+      const answer = requireString(args.answer, 'answer')
+      // 「答复即改任务」（2026-11-01）：真人答复时也能顺带把要求改掉，语义同 Lead 的 task_answer。
+      // 空串=没给（不把「清空说明」藏在答复里）；超长按 8000 字上限挡住，避免把整个文档塞进任务行。
+      const revisedDescription =
+        typeof args.revisedDescription === 'string' && args.revisedDescription.trim() !== ''
+          ? args.revisedDescription.trim()
+          : undefined
+      if (revisedDescription !== undefined && revisedDescription.length > 8000) {
+        throw new Error('revisedDescription 过长（>8000 字），请精简后重发（保留可验收的关键要求即可）。')
+      }
+      const by = callerUserId(args)
+      const before = await taskBoardStore.get(id)
+      if (before === undefined) throw new Error(`任务不存在：${id}`)
+      if (before.askState !== 'waiting') {
+        throw new Error(`任务「${before.title}」不在等待答复（可能已被答复或已恢复），请刷新任务板。`)
+      }
+      const result = await answerAsk(askDeps, before, answer, { kind: 'human', employeeId: null, name: '真人' }, revisedDescription)
+      auditLog({
+        actorKind: 'human',
+        employeeId: before.ownerId,
+        userId: by,
+        teamId: before.teamId,
+        action: 'task/ask-answer',
+        target: id,
+        detailJson: JSON.stringify({ taskId: id, title: before.title, notified: result.notified, revised: result.revised, chars: answer.length }),
+      })
+      const task = (await taskBoardStore.get(id)) ?? before
+      return { task, notified: result.notified, revised: result.revised }
+    },
+    'employee/taskRemove': async (args): Promise<{ removed: boolean }> => {
+      const id = requireString(args.id, 'id')
       const task = await taskBoardStore.get(id)
       const removed = await taskBoardStore.remove(id)
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task?.teamId ?? null, action: 'task/remove', target: id, detailJson: JSON.stringify({ removed, title: task?.title ?? null }) })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task?.teamId ?? null, action: 'task/remove', target: id, detailJson: JSON.stringify({ taskId: id, removed, title: task?.title ?? null }) })
       return { removed }
     },
     // ---------- S16：任务执行进度/失败记录（CAS 保护；前端/执行方回写检查点） ----------
@@ -1155,6 +1441,34 @@ export function employeeChannelMethods(
         after: args.after === null || args.after === undefined ? undefined : requireString(args.after, 'after'),
         limit,
       })
+    },
+    'employee/teamChatDelete': async (args): Promise<{ removed: number }> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      if (!Array.isArray(args.ids) || args.ids.some((x) => typeof x !== 'string')) {
+        throw new Error('ids 必须为字符串数组')
+      }
+      if (args.ids.length > 200) throw new Error('单次最多删除 200 条消息')
+      const team = await teamStore.get(teamId)
+      if (team === undefined) throw new Error(`团队不存在：${teamId}`)
+      const removed = await chatStore.removeMany(teamId, args.ids as string[])
+      // 关键节点：群聊消息已被真人批量删除（审计双记发起人，留痕可追责）。
+      if (removed > 0) {
+        const userId = callerUserId(args)
+        auditLog({
+          actorKind: 'human',
+          employeeId: null,
+          userId,
+          teamId,
+          action: 'chat/message-delete',
+          target: `团队「${team.name}」聊天室`,
+          detailJson: JSON.stringify({ teamId, requested: args.ids.length, removed }),
+        })
+        log().info('群聊消息已批量删除', {
+          where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatDelete',
+          fields: { teamId, requested: args.ids.length, removed },
+        })
+      }
+      return { removed }
     },
     'employee/teamChatSend': async (args): Promise<ChatMessage> => {
       const teamId = requireString(args.teamId, 'teamId')

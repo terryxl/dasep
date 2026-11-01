@@ -198,8 +198,21 @@ export function apply(ctx: unknown): void {
       c.on(
         'system-prompt/assemble',
         async (_assembly, _context, next) => {
-          const out = (await next()) as { contexts?: { name: string; text: string }[] }
+          const out = (await next()) as {
+            contexts?: { name: string; text: string }[]
+            sections?: { name?: unknown }[]
+          }
           if (!RUNTIME_CONTEXT_ENABLED) return out
+          // 🔒 员工会话不归本插件管（2026-11-01）：数字员工模块把整套提示词换成了自己的
+          // （身份 / 三档权限 / 工具目录 / 技能 / 设置…），并要求 `contexts` 留空。
+          // 两个监听都是 waterfall + prepend，**谁后跑谁说话**，顺序不可控 —— 所以这里按
+          // 「段落里有没有员工标记」判断并**原样返回**：不管谁先跑，员工会话都拿不到主程序
+          // 的 DASEP Runtime Permissions（否则会出现「矩阵按 A 档拦、提示词说 B 档」）。
+          // 标记名见 dasep-modules/dasep-employee/backend/src/domain/employee-prompt.ts
+          // （EMPLOYEE_SECTION_NAMES.identity = 'dasep:employee/identity'）。
+          if (Array.isArray(out.sections) && out.sections.some((s) => typeof s?.name === 'string' && s.name.startsWith('dasep:employee/'))) {
+            return out
+          }
           // ⭐ 能力判定走唯一入口（dasep-capability）：与 dasep-auto-tool-profile 的
           // 工具决策同源。仅聊天 → 注入「你没有工具」说明（不再宣示写权限）；
           // 任务 → 原有 DASEP Runtime Permissions 段；chat→task 切换后的首轮再前置一条
