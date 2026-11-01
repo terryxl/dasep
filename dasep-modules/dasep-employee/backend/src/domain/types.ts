@@ -472,9 +472,33 @@ export interface TeamTask {
     lastReclaimedAt: number | null
     /** F5：最近一次被回收时的负责人（冷却只约束这个人；换人接手不受限）。 */
     lastReclaimOwnerId: string | null
+    /**
+     * 交付验收（2026-11-01）：null = 不走验收（旧行为 / 验收关闭 / 尚未交付）。
+     *
+     * 为什么是列而不是第四种 `status`：`dasep_task.status` 的 CHECK 只允许三态，旧库放宽
+     * 必须重建表（有外键 + 索引）。而验收态与 `cancelledAt` 同构 —— 都是叠在执行态上的一层
+     * 标注，`status` 该是 in_progress 就还是 in_progress（员工确实还在做/在等反馈）。
+     *
+     * 组合读法：
+     *   `status='in_progress' && reviewState==='submitted'` → **待验收**（等真人点头，SLA 不催）
+     *   `status='completed'   && reviewState==='accepted'`  → 验收通过完结
+     *   `status='in_progress' && reviewState==='rejected'`  → 被打回，员工继续改
+     */
+    reviewState: TeamTaskReviewState | null
+    /** 交付时刻（ms epoch）；打回后清空 —— 重新交付时重新计时。 */
+    submittedAt: number | null
+    /** 验收时刻（人工点头或超时自动通过）。 */
+    reviewedAt: number | null
+    /** 验收人：`user:<uuid>` / `employee:<uuid>` / `system:timeout`（超时自动通过，不伪装成人工）。 */
+    reviewedBy: string | null
+    /** 验收意见；打回时是原因（会原样转给员工，别写只有自己看得懂的话）。 */
+    reviewNote: string | null
     createdAt: number
     updatedAt: number
 }
+
+/** 交付验收态（见 `TeamTask.reviewState`）。 */
+export type TeamTaskReviewState = 'submitted' | 'accepted' | 'rejected'
 
 /** 创建任务入参（创建即指定 team；ownerId 可空=待 claim） */
 export interface TeamTaskInput {
@@ -692,6 +716,35 @@ export interface ITaskBoardStore {
     recordReclaim(id: string, expectedRevision: number): Promise<TeamTask>
     /** 完成（CAS）：pending 或 in_progress → completed（owner 保留作完成记录） */
     complete(id: string, expectedRevision: number): Promise<TeamTask>
+    /**
+     * 交付验收（2026-11-01）：in_progress + 未交付 → `reviewState='submitted'`（status 不动）。
+     *
+     * 为什么不直接 completed：员工说「做完了」和活真的合格是两件事。交付只登记
+     * 「活我交了、小结在这」，是否结算由人点头（`acceptReview`）或打回（`rejectReview`）。
+     * 打回后再次交付 = 又一次 submit（submitted_at 重新计时）。
+     */
+    submit(id: string, expectedRevision: number): Promise<TeamTask>
+    /**
+     * 验收通过（CAS）：待验收 → completed + `reviewState='accepted'`。
+     *
+     * 依赖解锁/完成播报等副作用与 `complete` 完全一致 —— 由实现层共用同一段收尾，
+     * 不在这里复制一份（否则「验收通过」和「直接完成」迟早会走出两种行为）。
+     */
+    acceptReview(id: string, expectedRevision: number, by: string, note?: string): Promise<TeamTask>
+    /**
+     * 打回（CAS）：待验收 → `reviewState='rejected'`，status 退回 in_progress 继续做。
+     *
+     * 三件事必须一起发生，否则会出现「任务看着打回了但员工不知道」：
+     *   ① `review_note` 写原因（会原样转给员工）；
+     *   ② `last_error` 记同一原因（面板与 SLA 归因都能看到）；
+     *   ③ `claimed_at` 刷新为现在 —— 打回等于重新派活，责任时钟要从这一刻重新算，
+     *      否则一个已跑了两小时的任务打回后会立刻被判 overdue。
+     * 不动 `retry_count`：那是「失败重试」计数（喂给死信判定），打回属于正常的返工循环，
+     * 混进去会让「改了三版」被当成「失败三次」直接进死信。
+     */
+    rejectReview(id: string, expectedRevision: number, by: string, reason: string): Promise<TeamTask>
+    /** 待验收列表（按交付时刻升序 = 等得最久的排前面）；超时自动通过与面板列表共用它。 */
+    listPendingReview(limit?: number): Promise<TeamTask[]>
     /**
      * 叫停（CAS）：pending 或 in_progress → completed + `cancelled_at` 标记（reason 记入 checkpoint）。
      *

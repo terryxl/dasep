@@ -38,6 +38,7 @@
  * - 本文件的 `ask`：工单**还没建**，问人「这事要不要做 / 该谁做」→ 由装配层交给 ask 端口。
  */
 
+import { bigramSimilarity, normalizeForMatch } from '@dasep-ai/common'
 import type { Reason, Strength } from './ticket-core/index.ts'
 import type { MatchCandidate, MatchScore } from '../matching.js'
 
@@ -122,7 +123,8 @@ export const DEFAULT_TICKET_RULES: readonly TicketRule[] = [
 
 export interface AssessorOptions {
     /** inferred 的最低匹配分（低于它 → 问人）。 */
-    readonly minScore: number    /** 第一名必须领先第二名这么多才算「定得下来」（否则问人）。 */
+    readonly minScore: number
+    /** 第一名必须领先第二名这么多才算「定得下来」（否则问人）。 */
     readonly margin: number
     /** 与已有开启工单标题的相似度达到这个值 → 判重复。 */
     readonly duplicateSimilarity: number
@@ -219,14 +221,12 @@ function stripMentions(text: string): string {
     return text.replace(/@[^\s@]{1,24}/g, ' ').replace(/[\s\u3000]+/g, ' ').trim()
 }
 
-/** 比较用的规范化：小写、去标点与空白（中英文标点、表情都去）。 */
-function normalizeForCompare(text: string): string {
-    return text
-        .toLowerCase()
-        .replace(/[\s\u3000]+/g, '')
-        .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{2B00}-\u{2BFF}]/gu, '')
-        .replace(/[，。！？、；：""''（）【】《》,.!?;:'"()\[\]{}<>~`|\\/+=*&^%$#@_-]/g, '')
-}
+/**
+ * 比较用的规范化（复用 `dasep-common`）：全角转半角、去表情、小写、去标点与空白。
+ *
+ * 这里只做一层薄命名：判定层读起来是「比较用的规范化」，公共库那份叫 `normalizeForMatch`。
+ */
+const normalizeForCompare = normalizeForMatch
 
 /**
  * 纯确认/寒暄词表（规范化后精确匹配）。
@@ -272,22 +272,9 @@ const ACKNOWLEDGEMENTS: ReadonlySet<string> = new Set([
 /** 寒暄词按长度降序（贪婪切分要长词优先，否则「没问题」会被切成「没」+ 剩余）。 */
 const ACK_BY_LENGTH: readonly string[] = [...ACKNOWLEDGEMENTS].sort((a, b) => b.length - a.length)
 
-/** 字符二元组集合（中文没有空格，bigram 是最稳的近似）。 */
-function bigrams(text: string): Set<string> {
-    const out = new Set<string>()
-    for (let i = 0; i + 2 <= text.length; i += 1) out.add(text.slice(i, i + 2))
-    if (text.length === 1) out.add(text)
-    return out
-}
-
-/** Dice 相似度 0..1（两边都空 → 0，不等于「重复」）。 */
+/** Dice 相似度 0..1（两边都空 → 0，不等于「重复」）。实现见 `dasep-common` 的 `bigramSimilarity`。 */
 export function similarity(a: string, b: string): number {
-    const left = bigrams(normalizeForCompare(a))
-    const right = bigrams(normalizeForCompare(b))
-    if (left.size === 0 || right.size === 0) return 0
-    let shared = 0
-    for (const token of left) if (right.has(token)) shared += 1
-    return (2 * shared) / (left.size + right.size)
+    return bigramSimilarity(a, b)
 }
 
 /**

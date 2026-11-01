@@ -30,6 +30,7 @@ import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
 import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matcher.js'
 import type { MatchScore } from './matching.js'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
+import { afterAccept, announceReviewed, type TaskSettleDeps } from './employee-task-settle.ts'
 // 审计报告页「token消耗」：读 host 的 token 用量账本并按任务聚合
 import { aggregateTaskUsage, readSessionUsage, type TaskUsage } from './task-usage.js'
 // 删群时清理该群的记忆目录（TEAM.md + 各成员的 <employeeId>.md）；移出成员时**不**清理
@@ -126,6 +127,11 @@ export const EMPLOYEE_METHODS = {
   taskArtifacts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskArtifacts`,
   /** 任务 token 用量（审计报告页「token消耗」列）：taskId → 各会话累计（host 用量账本） */
   taskTokenUsage: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTokenUsage`,
+  // ---------- 交付验收（2026-11-01）：待验收列表 + 通过/打回 ----------
+  /** 待验收任务（看板「待验收」区 / 侧栏角标）。 */
+  taskPendingReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingReview`,
+  /** 验收：`decision='accept' | 'reject'`（打回必须带 reason —— 员工只看得见这句话）。 */
+  taskReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskReview`,
   // ---------- P4/S32 选型匹配（给目标文本 → 推荐的员工 Top-N） ----------
   match: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/match`,
   // ---------- 预留写方法（随阶段挂载；常量先定，前端契约同源） ----------
@@ -141,6 +147,15 @@ export const EMPLOYEE_METHODS = {
   routineUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineUpsert`,
   routineRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineRemove`,
   routineToggle: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineToggle`,
+  // ---------- T10（2026-11-01）事件工单层：摄取 / 问询 / 巡检 ----------
+  /** 手动推一条来源事件（面板、测试、内部转发共用；webhook 走同一条 ingest）。 */
+  ticketIngest: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/ticketIngest`,
+  /** 待答问询（`<ticket-ask>` 按钮的数据源）。 */
+  ticketAskPending: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/ticketAskPending`,
+  /** 答复问询（幂等：重复答复不会派两次工）。 */
+  ticketAskAnswer: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/ticketAskAnswer`,
+  /** 工单面板：在办工单 + 谁在等多久 + 策略版本。 */
+  ticketSurvey: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/ticketSurvey`,
 } as const
 
 function requireString(value: unknown, field: string): string {
@@ -325,6 +340,8 @@ export function employeeChannelMethods(
   runningTurns?: EmployeeRunningTurnRegistry,
   /** G1（2026-11-01）：常驻职责（Routine）DAO。缺省 = 四个 routine 方法抛「未装配」。 */
   routineStore?: import('./domain/index.ts').IEmployeeRoutineStore,
+  /** T10（2026-11-01）：事件工单运行时。缺省 = 四个 ticket 方法抛「未装配」（不影响其它功能）。 */
+  ticketService?: import('./ticket-service.ts').TicketService,
 ): ModuleRpcMethods {
   /** S22 审计落库：写操作成功后记一条员工动作审计（双记 employeeId + 发起人 userId）。
    *  审计失败不阻断业务（附带责任），仅 warn。detailJson 只记非敏感元信息。 */
@@ -336,6 +353,19 @@ export function employeeChannelMethods(
   /** S22 发起真人 userId：RPC 显式透传，缺省占位 user:local（真实 userId 由壳装配注入，S22 后）。 */
   const callerUserId = (args: Record<string, unknown>): string =>
     typeof args.userId === 'string' && args.userId.trim() !== '' ? args.userId.trim() : 'user:local'
+  /**
+   * 交付验收的收尾依赖。
+   *
+   * 与员工侧的 `task_complete` 共用**同一份实现**（`employee-task-settle.ts`）—— 群聊播报、
+   * 依赖解锁、验收通知都只有一份，否则「员工打勾会解锁下游、人点通过不会」这种裂缝迟早出现。
+   */
+  const settleDeps: TaskSettleDeps = {
+    taskBoard: taskBoardStore,
+    chat: chatStore,
+    teams: teamStore,
+    employees: employeeStore,
+    mailbox: mailboxService,
+  }
   /**
    * A4（2026-10-31）会议发言人姓名服务端定案。
    *
@@ -373,6 +403,11 @@ export function employeeChannelMethods(
   const requireRoutineStore = (): import('./domain/index.ts').IEmployeeRoutineStore => {
     if (routineStore === undefined) throw new Error('常驻职责 DAO 未装配（模块尚未初始化完成）')
     return routineStore
+  }
+  /** T10：工单运行时取用（未装配 → 明确报错；工单层挂了不能伪装成「零工单」）。 */
+  const requireTicketService = (): import('./ticket-service.ts').TicketService => {
+    if (ticketService === undefined) throw new Error('工单运行时未装配（模块尚未初始化完成，或装配失败）')
+    return ticketService
   }
   return {
     'employee/list': async (): Promise<EmployeeDetail[]> => employeeStore.list(),
@@ -904,8 +939,67 @@ export function employeeChannelMethods(
       auditLog({ actorKind: 'employee', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/complete', target: id, detailJson: JSON.stringify({ title: task.title, revision: task.revision }) })
       return task
     },
-    'employee/taskRemove': async (args): Promise<{ removed: boolean }> => {
+    // ---------- 交付验收（2026-11-01）：待验收列表 + 通过/打回 ----------
+    'employee/taskPendingReview': async (args): Promise<TeamTask[]> =>
+      taskBoardStore.listPendingReview(typeof args.limit === 'number' ? args.limit : undefined),
+    /**
+     * 验收：通过 → 结算（并解锁后继任务）；打回 → 退回执行 + 原因**必须**送到员工手里。
+     *
+     * 为什么打回非要求理由：员工下一轮只看得见这句话。一句「没通过」等于让他猜，
+     * 猜错一轮就是一次白跑 —— 相比起来，要求验收人多写十个字是划算的。
+     *
+     * 为什么先 `get` 再判 `reviewState`：CAS 只能告诉你「更新失败」，说不清是「别人刚验过」
+     * 还是「这条根本不在待验收」。前者该提示刷新，后者是误点，两种提示完全不同。
+     */
+    'employee/taskReview': async (args): Promise<{ task: TeamTask; decision: 'accept' | 'reject'; notified: boolean }> => {
       const id = requireString(args.id, 'id')
+      const expectedRevision = requireRevision(args.expectedRevision)
+      const decision = args.decision === 'accept' ? 'accept' : args.decision === 'reject' ? 'reject' : null
+      if (decision === null) throw new Error('decision 必须为 accept 或 reject')
+      const note = typeof args.note === 'string' && args.note.trim() !== '' ? args.note.trim() : undefined
+      if (decision === 'reject' && note === undefined) throw new Error('打回必须说明原因（员工只看得见这句话）')
+      const by = callerUserId(args)
+      const before = await taskBoardStore.get(id)
+      if (before === undefined) throw new Error(`任务不存在：${id}`)
+      if (before.reviewState !== 'submitted') {
+        throw new Error(`任务「${before.title}」不在待验收（当前 ${before.reviewState ?? '未交付'}），可能已被他人处理，请刷新。`)
+      }
+      const task =
+        decision === 'accept'
+          ? await taskBoardStore.acceptReview(id, expectedRevision, by, note)
+          : await taskBoardStore.rejectReview(id, expectedRevision, by, note ?? '')
+      let notified = false
+      if (decision === 'accept') {
+        // 解锁后继 + 群聊播报（与员工侧完成钩子同一份实现）
+        await afterAccept(settleDeps, task, task.ownerId ?? by, by, note)
+      } else {
+        // 打回要**直投任务会话**：群聊那句 @ 可能被刷走，而员工是在任务会话里干活的。
+        if (task.ownerId !== null) {
+          try {
+            await sessionService.sendTaskChat(
+              task.ownerId,
+              task.id,
+              `[验收打回] 「${task.title}」没有通过验收。原因：${note}。请按这个原因返工，改完再用 task_complete 重新交付。`,
+            )
+            notified = true
+          } catch {
+            /* 负责人可能已停用/会话未就绪 → 不阻断打回（库里已置 rejected，面板可见） */
+          }
+        }
+        await announceReviewed(settleDeps, task, 'rejected', by, note)
+      }
+      auditLog({
+        actorKind: 'human',
+        employeeId: task.ownerId,
+        userId: by,
+        teamId: task.teamId,
+        action: decision === 'accept' ? 'task/review-accept' : 'task/review-reject',
+        target: id,
+        detailJson: JSON.stringify({ title: task.title, note: note ?? null, notified }),
+      })
+      return { task, decision, notified }
+    },
+    'employee/taskRemove': async (args): Promise<{ removed: boolean }> => {      const id = requireString(args.id, 'id')
       const task = await taskBoardStore.get(id)
       const removed = await taskBoardStore.remove(id)
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task?.teamId ?? null, action: 'task/remove', target: id, detailJson: JSON.stringify({ removed, title: task?.title ?? null }) })
@@ -2005,6 +2099,82 @@ export function employeeChannelMethods(
       const updated = await store.update(id, { enabled: args.enabled })
       auditLog({ actorKind: 'human', employeeId: updated.employeeId, userId: callerUserId(args), action: args.enabled ? 'routine/enable' : 'routine/pause', target: updated.name, detailJson: JSON.stringify({ routineId: id }) })
       return updated
+    },
+
+    // ---------- T10（2026-11-01）事件工单层：摄取 / 问询 / 面板 ----------
+    /**
+     * 手动推一条来源事件（工单层的唯一外部入口，默认不接「@员工」流量）。
+     *
+     * 顺序有讲究：**先刷策略再摄取**。策略快照是同步判定用的，启动时是「暂停」的保守策略；
+     * 不刷新就摄取，事件会被判成 `paused` 直接忽略，而且表面上看不出任何异常
+     * （面板里只会「什么都没发生」）。
+     *
+     * `threadId` 由调用方给（群聊 = teamId；webhook = 设备/产线 id；IM = 外部会话键），
+     * 与来源适配器的约定一致 —— 这里不猜，也不从文本里解析。
+     */
+    'employee/ticketIngest': async (args): Promise<import('./ticket-source-ports.ts').IngestResult> => {
+      const service = requireTicketService()
+      await service.refreshPolicy()
+      const source = requireString(args.source, 'source')
+      const threadId = requireString(args.threadId, 'threadId')
+      const at = typeof args.at === 'string' && args.at.trim() !== '' ? args.at.trim() : new Date().toISOString()
+      const text = typeof args.text === 'string' ? args.text : ''
+      const actorId = requireString(args.actorId, 'actorId')
+      const teamId = typeof args.teamId === 'string' && args.teamId.trim() !== '' ? args.teamId.trim() : undefined
+      const employeeId = typeof args.employeeId === 'string' && args.employeeId.trim() !== '' ? args.employeeId.trim() : undefined
+      const result = service.ingest({
+        source,
+        eventId: requireString(args.eventId, 'eventId'),
+        at,
+        text,
+        actorId,
+        human: args.human === true,
+        thread: { source, id: threadId },
+        ...(teamId === undefined
+          ? {}
+          : { channel: { source, thread: threadId, address: { teamId } } }),
+        ...(args.addressed === 'mention' || args.addressed === 'direct' ? { addressed: args.addressed } : {}),
+        // 点名目标：判定层读到 `meta.employeeId` 就跳过打分直接派（与群聊适配器同口径）。
+        ...(employeeId === undefined ? {} : { meta: { employeeId } }),
+      })
+      return result
+    },
+
+    /** 待答问询（「待确认」面板与聊天里的 `<ticket-ask>` 按钮共用）。 */
+    'employee/ticketAskPending': async (args): Promise<import('./domain/ticket-ask.ts').AskRecord[]> => {
+      const service = requireTicketService()
+      const threadKey = typeof args.threadKey === 'string' && args.threadKey.trim() !== '' ? args.threadKey.trim() : undefined
+      return service.askPending(threadKey)
+    },
+
+    /**
+     * 答复问询。`askId` 幂等：重复答复只生效一次（第二次由仓储 CAS 拒掉，
+     * 不会因为「人多点了一次」派两次工）。
+     */
+    'employee/ticketAskAnswer': async (args): Promise<import('./ticket-ask-ports.ts').TicketAnswerResult> => {
+      const service = requireTicketService()
+      await service.refreshPolicy()
+      const askId = requireString(args.askId, 'askId')
+      const raw = requireString(args.raw, 'raw')
+      const by = typeof args.by === 'string' && args.by.trim() !== '' ? args.by.trim() : callerUserId(args)
+      return service.askAnswer({ askId, raw, by })
+    },
+
+    /**
+     * 工单面板：在办工单 + 「谁在等、等了多久」+ 当前策略版本。
+     *
+     * 只读、不触发任何动作（看门狗才是唯一会自动动手的东西，它挂在 60s tick 上）。
+     * 带上 `policyVersion` 是为了排查「改了设置为什么没生效」——对比版本号一眼能看出
+     * 策略快照是不是旧的。
+     */
+    'employee/ticketSurvey': async (): Promise<{
+      policyVersion: string
+      survey: import('./ticket-watchdog-ports.ts').WatchdogSurveyRow[]
+      tickets: import('./ticket-service.ts').TicketRow[]
+    }> => {
+      const service = requireTicketService()
+      await service.refreshPolicy()
+      return { policyVersion: service.policyVersion(), survey: service.survey(), tickets: service.tickets() }
     },
   }
 }

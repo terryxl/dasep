@@ -33,6 +33,9 @@
  *
  * 另有第 6 张表 `dasep_ticket_ask`（问询队列）**不属于**上面这组映射：它是 Outbox 的
  * 本地持久化载体，装「工单还没建、先问人」的那一问 —— 领域层不需要它，人需要。
+ *
+ * 第 7 张表 `dasep_ticket_cursor`（来源位点）同理不属于领域映射：core 只定义
+ * `SourceScope` 接口，位点归项目自己存（见该表 DDL 上方的说明）。
  */
 import type { IAppDb } from '@dasep-ai/common'
 
@@ -179,6 +182,60 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_dasep_ticket_ask_open ON dasep_ticket_ask (
 CREATE INDEX IF NOT EXISTS idx_dasep_ticket_ask_status ON dasep_ticket_ask (status, created_at);
 `
 
+/**
+ * 来源位点（第 7 步）：每个（来源, 话题）一条**水位**，只许前进。
+ *
+ * 不属于 8 个领域实体的映射 —— 上游 core 只定义 `SourceScope` 接口，位点归各项目自己存
+ * （docs/002 明确「位点必须落在项目自己的库」）。没有这张表，进程重启后 webhook 会
+ * 从「它能给的最早一条」重新灌一遍：`Trigger.id` 虽能去重，但**首次接上历史积压**会把
+ * 几千条老告警全存下来并逐条评估（每条一次模型调用）。水位就是「从哪之后才算新事」。
+ *
+ * ## 为什么 `cursor` 是 TEXT 且能按字典序比较
+ * 编码为 `<ISO 时间>#<12 位左补零序号>`（见 `domain/ticket-source.ts#cursorOf`）。
+ * ISO 定宽、序号定宽 ⇒ **字典序 = 时间序**，SQL 里 `excluded.cursor > cursor` 直接成立，
+ * 不必把位点拆成两列再写复合比较。序号的用处是同一毫秒内的多次推送仍能分先后。
+ *
+ * ## 为什么不放进 `dasep_ticket_thread`
+ * 位点是**来源侧**的概念：一个话题可能同时被 webhook 与群聊喂（`Thread.correlated`），
+ * 两者的水位互不相干；而且水位要比话题活得久（话题可以一直没有订阅）。
+ */
+export const TICKET_CURSOR_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_ticket_cursor (
+    source        TEXT    NOT NULL,                             -- 来源 key（webhook:mes / im / chat）
+    scope         TEXT    NOT NULL,                             -- 位点作用域：本实现用话题 key（按设备/群分桶）
+    cursor        TEXT    NOT NULL,                             -- '<ISO>#<12 位序号>'（字典序 = 时间序）
+    last_event_id TEXT,                                         -- 最后一个被接受的事件 id（排障用）
+    updated_at    TEXT    NOT NULL,                             -- ISO
+    PRIMARY KEY (source, scope)
+) WITHOUT ROWID;
+`
+
+/**
+ * 硬断言 ①：Mandate 建单后不可变。
+ *
+ * 上游语义（`model.ts#Mandate`「Immutable authorization produced by an accept decision」）：
+ * 授权是**接受那一刻**的快照，执行被它限住，它自身永不改变。要换授权只能新起一次接受。
+ *
+ * 为什么必须落在 DB 上，而不是「大家都守规矩」：
+ * - 领域层的 `ticket.mandate` 是个普通字段，任何一次 `repo.tickets.save(ticket)` 都会整行 UPSERT；
+ *   一个手滑的 `ticket.mandate = {...}` 就能把 inferred 改成 explicit，而且**没有任何地方会报错** ——
+ *   表现是「某张本来只该观察的工单，突然有了执行权」。
+ * - 应用层的 CAS 拦不住绕过仓储的直接 SQL（运维手改、未来的迁移脚本）。
+ *
+ * 所以三处一起收紧：① 本触发器让 UPDATE 直接 ABORT；② 仓储的 UPSERT 改成保留旧值
+ * （`mandate = dasep_ticket.mandate`），否则正常保存也会撞触发器；③ 仓储在写入前比对指纹。
+ *
+ * `OLD.mandate IS NOT NEW.mandate` 用 `IS NOT` 而不是 `<>`：JSON 列理论上可以是 NULL，
+ * 而 `NULL <> 'x'` 求值为 NULL（不触发），`IS NOT` 才把它算作「变了」。
+ * 正常路径上两者相等（同一串 JSON 文本），触发器不介入。
+ */
+export const TICKET_MANDATE_GUARD_SQL = `CREATE TRIGGER IF NOT EXISTS trg_dasep_ticket_mandate_immutable
+BEFORE UPDATE OF mandate ON dasep_ticket
+WHEN OLD.mandate IS NOT NEW.mandate
+BEGIN
+    SELECT RAISE(ABORT, 'dasep: mandate is immutable (create a new assignment instead)');
+END;
+`
+
 /** 本组表清单：(表名, DDL)，供 ensure 用「缺表即建」的统一循环。 */
 export const TICKET_SCHEMA_TABLES: ReadonlyArray<readonly [string, string]> = [
     ['dasep_ticket', TICKET_SCHEMA_SQL],
@@ -187,6 +244,7 @@ export const TICKET_SCHEMA_TABLES: ReadonlyArray<readonly [string, string]> = [
     ['dasep_ticket_assignment', TICKET_ASSIGNMENT_SCHEMA_SQL],
     ['dasep_ticket_decision', TICKET_DECISION_SCHEMA_SQL],
     ['dasep_ticket_ask', TICKET_ASK_SCHEMA_SQL],
+    ['dasep_ticket_cursor', TICKET_CURSOR_SCHEMA_SQL],
 ]
 
 /**
@@ -219,6 +277,10 @@ export async function ensureTicketSchema(db: IAppDb): Promise<boolean> {
         await db.exec(`ALTER TABLE dasep_ticket ADD COLUMN ${ddl}`)
         changed = true
     }
+    // 守卫触发器每次都执行：`CREATE TRIGGER IF NOT EXISTS` 本身幂等，而它必须覆盖**老库**
+    // （老库的表已存在、不会走上面的建表分支）。不计入 `changed` —— 触发器不变不代表 schema 变了，
+    // 若计入，ensure 会永远返回 true，调用方的「是否迁移过」判断就失效了。
+    await db.exec(TICKET_MANDATE_GUARD_SQL)
     return changed
 }
 

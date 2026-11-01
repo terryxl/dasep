@@ -191,6 +191,31 @@ export interface EmployeeTicketAdmissionRow {
     unlistedUnaddressed: 'inferred' | 'ignore'
 }
 
+/**
+ * 任务交付验收（2026-11-01）。
+ *
+ * 与 `assign.assignReviewEnabled` **不是一件事**，别混：
+ *   - `assignReviewEnabled` = **派活之前**的审核（Lead 拆出的活先挂起，真人点头才派）；
+ *   - 本组 = **交付之后**的验收（员工说做完了，真人点头才算完）。
+ * 一个是「这活要不要派人」，一个是「这活算不算干完」。
+ *
+ * 打开后任务多一个 `submitted`（待验收）态：员工 `task_complete` 只交付不结算，
+ * 任务仍是 in_progress（SLA 看门狗据此跳过 —— 在等人，不是员工卡住），
+ * 真人（或 Lead）通过才 completed，打回则退回执行并带原因。
+ */
+export interface EmployeeTaskSettings {
+    /** 验收总开关。`off` = 交付即完成（旧行为）；`on` = 交付进待验收。 */
+    reviewMode: 'off' | 'on'
+    /**
+     * 待验收超时自动通过（小时；0 = 不自动，一直等人）。
+     *
+     * 为什么要有：验收是**人的动作**，人一忙就忘。没有兜底时任务会永久挂在待验收，
+     * 看板越堆越多，最后没人再看它。自动通过会留痕（`reviewed_by = 'system:timeout'`），
+     * 面板上能与「人工点头」区分开 —— 不假装是真人验的。
+     */
+    autoAcceptHours: number
+}
+
 /** 数字员工模块全局设置（config.yml `employeeModule` 键的形状）。 */
 export interface EmployeeModuleSettings {
     assign: EmployeeAssignSettings
@@ -202,6 +227,7 @@ export interface EmployeeModuleSettings {
     routine: EmployeeRoutineSettings
     storage: EmployeeStorageSettings
     ticket: EmployeeTicketSettings
+    task: EmployeeTaskSettings
 }
 
 /**
@@ -324,6 +350,13 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         evalTimeoutSeconds: 120,
         sources: {},
     },
+    task: {
+        // 默认开：这就是本组存在的理由 —— 交付必须有人点头。
+        // 嫌麻烦改 'off' 即可回到「打勾即完成」，与旧行为完全一致。
+        reviewMode: 'on',
+        // 72h 兜底：人忘了一周内还有救，且留痕可查（system:timeout）。
+        autoAcceptHours: 72,
+    },
 }
 
 /* ── 逐字段清洗（类型不符/越界 → 回落默认；绝不动相邻字段） ───────────────── */
@@ -350,6 +383,20 @@ function toInt(v: unknown, fallback: number, min: number, max: number): number {
     const n = typeof v === 'number' ? Math.round(v) : Number.NaN
     if (!Number.isFinite(n)) return fallback
     return Math.min(max, Math.max(min, n))
+}
+
+/**
+ * 小时数清洗（`task.autoAcceptHours` 专用）：**0 合法**（= 关掉兜底），越界回落默认。
+ *
+ * 为什么不能直接用 `toInt`：它是 clamp 语义，一个笔误 `-1` 会被夹成 0 —— 从「72h 自动通过」
+ * 静默变成「永不自动通过」，等于把兜底关掉了。这类「配置写错 = 悄悄降级」比报错难查得多，
+ * 所以越界一律回到默认值，只有明确的 0 才算「我不要兜底」。
+ */
+function toHours(v: unknown, fallback: number, max: number): number {
+    if (v === 0) return 0
+    const n = typeof v === 'number' ? Math.round(v) : Number.NaN
+    if (!Number.isFinite(n) || n < 1 || n > max) return fallback
+    return n
 }
 
 /** 小数清洗（权重）：clamp 到 [0,1]；非法回落默认。 */
@@ -441,6 +488,7 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
     const routine = obj.routine !== null && typeof obj.routine === 'object' ? (obj.routine as Record<string, unknown>) : {}
     const storage = obj.storage !== null && typeof obj.storage === 'object' ? (obj.storage as Record<string, unknown>) : {}
     const ticket = obj.ticket !== null && typeof obj.ticket === 'object' ? (obj.ticket as Record<string, unknown>) : {}
+    const task = obj.task !== null && typeof obj.task === 'object' ? (obj.task as Record<string, unknown>) : {}
     return {
         assign: {
             assignReviewEnabled: toBool(assign.assignReviewEnabled, d.assign.assignReviewEnabled),
@@ -504,6 +552,13 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             // 下限 15 秒（再短等于没评估），上限 30 分钟（评估卡死也不该拖住整条话题）。
             evalTimeoutSeconds: toInt(ticket.evalTimeoutSeconds, d.ticket.evalTimeoutSeconds, 15, 1800),
             sources: toAdmissionRows(ticket.sources),
+        },
+        task: {
+            // 只有字面 'off' 才关：写错（如 'false' / 'OFF'）一律留在 on —— 验收是安全侧，
+            // 宁可多点一次通过，也不要因为笔误让交付悄悄算完成。
+            reviewMode: task.reviewMode === 'off' ? 'off' : d.task.reviewMode,
+            // 0 = 不自动；负数/超上限回落默认（见 toHours：clamp 会把笔误静默变成「永不兜底」）。
+            autoAcceptHours: toHours(task.autoAcceptHours, d.task.autoAcceptHours, 24 * 30),
         },
     }
 }

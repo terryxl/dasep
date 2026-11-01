@@ -763,6 +763,17 @@
   white-space: nowrap;
 }
 
+/* 交付验收：待验收徽标（描边，与「已完成」的实底区分开 —— 这两件事不能看成一种状态） */
+.badgeReview {
+  font-size: 11px;
+  color: var(--brand);
+  background: transparent;
+  border: 1px solid var(--brand);
+  border-radius: 8px;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+
 .role {
   font-size: 12px;
   color: var(--text-2);

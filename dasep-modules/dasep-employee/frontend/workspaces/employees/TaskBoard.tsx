@@ -30,6 +30,9 @@ import styles from './employees.module.scss'
 /** 状态展示（badge 类名与文案；叫停的任务 status 仍是 completed，优先看 cancelledAt）。 */
 export function statusOf(t: TeamTaskWire): { label: string; cls: string } {
   if (t.cancelledAt !== null) return { label: '已叫停', cls: styles.badgeDisabled }
+  // 待验收要看 reviewState 而不是 status：这时候 status 仍是 in_progress
+  // （员工没卡住，在等人点头），按 status 渲染会显示成「进行中」，人就看不出该自己动手了。
+  if (t.reviewState === 'submitted') return { label: '待验收', cls: styles.badgeReview }
   if (t.status === 'pending') return { label: '待认领', cls: styles.badgeDisabled }
   if (t.status === 'in_progress') return { label: '进行中', cls: styles.badgeActive }
   return { label: '已完成', cls: styles.badgeTaskDone }
@@ -261,6 +264,36 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     }
   }
 
+  // ── 交付验收（2026-11-01）：通过 / 打回 ──
+  /**
+   * 打回**必须问原因**：员工下一轮只看得见这句话。空原因等于让他猜，猜错一轮就是白跑。
+   * 这里用 prompt 而不是自建弹层：任务板已有 window.confirm 的先例，保持一致，不额外引组件。
+   */
+  const reviewTask = async (t: TeamTaskWire, decision: 'accept' | 'reject') => {
+    if (busy) return
+    let note: string | undefined
+    if (decision === 'reject') {
+      const raw = window.prompt(`打回任务「${t.title}」——请写明原因（员工只会看到这句话）：`, '')
+      if (raw === null) return
+      if (raw.trim() === '') {
+        window.alert('打回必须说明原因。')
+        return
+      }
+      note = raw.trim()
+    } else if (!window.confirm(`通过验收「${t.title}」？通过后任务结算，后继任务会自动开工。`)) {
+      return
+    }
+    setBusy(true)
+    try {
+      await rpc.taskReview(t.id, t.revision, decision, note)
+      onChanged()
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   // ── 两级分组 + 折叠 + 分页（主任务计数，每页默认 10；子任务跟随主任务不占页额） ──
   const groups = useMemo(() => groupTasks(tasks), [tasks])
   /** 展开的根任务 id 集合（**默认全部折叠**，点 ▸ 展开 / ▾ 收起）。 */
@@ -327,8 +360,32 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
         <span className={styles.taskCellTime} title={endAt(t) === null ? '未结束' : `结束 ${fmtDateTime(endAt(t)!)}`}>
           {endAt(t) === null ? '—' : fmtTimeShort(endAt(t)!)}
         </span>
-        <span className={styles.taskCellStatus}><span className={st.cls}>{st.label}</span></span>
+        <span className={styles.taskCellStatus}>
+          <span className={st.cls} title={t.reviewNote ?? undefined}>{st.label}</span>
+        </span>
         <span className={styles.taskCellOps}>
+          {t.reviewState === 'submitted' && (
+            <>
+              <button
+                type="button"
+                className={styles.chatSend}
+                disabled={busy}
+                title="验收通过：任务结算，后继串行任务自动开工"
+                onClick={() => void reviewTask(t, 'accept')}
+              >
+                通过
+              </button>
+              <button
+                type="button"
+                className={styles.teamRemoveMember}
+                disabled={busy}
+                title="打回返工：员工会收到原因（必须写清，他只看得见这句话）"
+                onClick={() => void reviewTask(t, 'reject')}
+              >
+                打回
+              </button>
+            </>
+          )}
           {isMainOpenable && (
             <button
               type="button"

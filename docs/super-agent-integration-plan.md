@@ -150,10 +150,16 @@ db.exec('PRAGMA busy_timeout = 5000')
 3. ✅ **Policy Port 适配器**：按准入表判定「这条事件能不能起工单、凭什么(explicit/inferred)」，产出不可变 Mandate 快照。**只用员工/团队配置与模块设置，不碰 `permission-matrix.json` 与 `dasep_approval_task`** —— 那两样是「每一步能不能执行」，属第 3 节划定的另一条轴。**已完成，见第 13 节**
 4. ✅ **Executor Port + 状态回调**：一次派工 = 一条独立任务会话（键 = `<ticketId>-a<seq>`），同步入队、串行出队。**回报闭环已打通**：`assignmentStarted` / `inputsDelivered` / `deliveryFailed` / `turnEnded` / `report` 五条路径各有测试钉住；汇报靠派工提示词里的 `[TICKET_REPORT]{...}` 标记，**解析不出就不猜**（宁停「执行中」，不静默收尾）。`progress(id, expectedRevision, patch)` 仍是任务板那条老链路，工单这条走自己的 `report`。**已完成，见第 14 节**
 5. ✅ **Assessor 补 ignore 与 Attention 分支**（accept 已由 `employee-matcher` 覆盖）。**已完成，见第 15 节**
-6. **Outbox Port**：Attention 推到 IM 与审批中心，人的答复**回灌成 Trigger** 喂回引擎。复用 `dasep_im_outbox`、`approvalService`，答复回流参考现有 `im_reply_route` 与 `lead_intent` 消费链路
-7. **Source：Webhook + 位点持久化**，IM 桥改造为 Source 的一种，同时维护 Thread 逻辑标识
-8. **Subscription 通路** + 写死下方三条断言
-9. **Watchdog 适配器**挂 supervisor 现有 60 秒 tick，粒度下沉到 Assignment Report。复用 `listInProgressForSla` / `setSlaState` / `recordReclaim` / `maxReclaims` / `dead_letter`（现有已是作用于 task 的成熟 SLA 闭环，只需下沉一层）
+6. ✅ **Outbox Port**：问询投递 + 人的答复**回灌成 Trigger** 喂回引擎。**落点与原方案不同**：不复用 `approvalService`（工具授权，按 toolName/callId 锚定、只有允许/禁止）也不直接用 `dasep_im_outbox`（CHECK 限定 wechat/qq、一次性文本），改为自建 `dasep_ticket_ask` 表把 IM 回发降级成**投递器之一**。原因见第 16 节。**已完成，见第 16 节**
+7. ✅ **Source：Webhook + 位点持久化**，IM 桥改造为 Source 的一种，同时维护 Thread 逻辑标识。**已完成，见第 17 节**。
+   `Trigger.id` 确定（`<source>:<eventId>`）⇒ 重放即去重；位点 `<ISO>#<12 位序号>` 定宽 ⇒ 字典序 = 时间序，
+   只有推送型 feed 需要；四个来源适配器（群聊 / IM / webhook / 界面）+ 来源开关。
+   **运行时接线留到第 10 步**：`explicit` 不受接单模式约束，此刻接上会与现有「@员工 → 任务板」链路重复派活
+8. ✅ **Subscription 通路** + 写死下方三条断言。**已完成，见第 18 节**。
+   三条断言各三道防线（纯逻辑 / 仓储 / DB 触发器）；「回流不得提权」落成
+   **消息照进、权限不涨**（强度截到 Mandate 上限 + `downgraded` 审计），不是拒绝消息。
+   顺带把重复的文本归一化与外部时间解析提到 `dasep-common`（`utils/text-normalize.ts` / `utils/iso-time.ts`）
+9. ✅ **Watchdog 适配器**挂 supervisor 现有 60 秒 tick（已落：`domain/ticket-watchdog.ts` + `ticket-watchdog-ports.ts` + `ticket-runtime.ts` 接缝，§19）。**不复用 task 的 SLA 字段**：工单的「上次有动静」全在 `Assignment` 的时间戳里（`report.at` / `deliveredAt` / `idleAt`），下沉到 task 那套 `sla_state` 反而要双写两份状态
 10. **双跑验证**：新 Ticket 模型与老 dasep_task 并行，逐步切流量，最后再评估是否迁移历史数据
 
 ### 三条硬断言（内存单测覆盖，迁移后必须在应用层重新实现）
@@ -389,3 +395,583 @@ ask 分支 = decide({kind:'ignore', reason:{code:'askedHuman'}})  →  再发一
 ask 端口现在默认只写日志（`TicketAskRequest` 已定义完整：话题、问题、候选员工、审计）。
 第 6 步把它接到 `dasep_im_outbox` + 审批中心，人的答复作为新 Trigger 回灌 —— 在那之前，
 「问人」这一态的决策与审计是完整的，但人还看不到问题。
+
+## 16. 第 6 步落地：问询通道（Outbox，已完成）
+
+### 落位（全部在数字员工模块内）
+
+| 文件 | 职责 |
+|---|---|
+| `backend/src/domain/ticket-ask.ts` | **纯逻辑**：渲染问询正文、解析人的答复、答复 → 新 Trigger、过期判定 |
+| `backend/src/db/ticket-ask-store.ts` | **同步仓储**（表 `dasep_ticket_ask`）：CAS 答复、惰性过期、预算计数 |
+| `backend/src/db/ticket-schema.ts` | 加第 6 张表（问询队列），进 `TICKET_SCHEMA_TABLES` 统一清单 |
+| `backend/src/ticket-ask-ports.ts` | **装配**：`ask()` 落库+投递、`answer()` 回灌、群聊/IM 两个投递器 |
+| `frontend/workspaces/employees/team-chat/TeamChat.tsx` | 群聊里剥掉 `<ticket-ask>` 机器块（只隐藏，不画卡片） |
+| `tests/ticket-ask.test.ts` | 40 例（渲染解析 9 + 存储 6 + 装配 14 + 端到端 3 + 边界 8） |
+
+### 一处对原方案的修正：不复用 `approvalService`，也不直接用 `dasep_im_outbox`
+
+方案第 4 节写的落点是「`dasep_im_outbox` + `approvalService` 回执通道」。实现时两条都不合用：
+
+| 候选 | 为什么不用 |
+|---|---|
+| `approvalService`（工具授权） | `ApprovalAskView` 按 `toolName` + `callId` **锚定会话里的 ToolCard**，前端弹条只有「允许/禁止」两个语义。工单问询没有工具调用，也不是二元许可（「派给谁」三选一、「要不要做」）。硬塞会让弹条无法锚定、按钮语义错，并把工具授权这条安全通道的语义污染掉 |
+| `dasep_im_outbox` | CHECK 约束是 `channel IN ('wechat','qq')` + `chat_type IN ('dm','group')`，语义是「回发到 IM 外部」的一次性文本。问询需要状态机（待答/已答/过期/被取代）、候选列表、答复回灌，塞不进去 |
+
+所以：**另立 `dasep_ticket_ask` 表**，IM 回发降级成**投递器之一**（`createImAskDeliverer`），
+群聊是另一个投递器（`createChatAskDeliverer`）。投递器只负责「把已经落库的那条送出去」，
+状态机永远在本地表里 —— 这样「送出去了但人没答」「没送出去但人从面板答了」两种情形都能表达。
+
+### 四条设计决定（每条都有明确的错法）
+
+1. **「不用处理」不产生 Trigger**。答复有三种：指派人、跳过、补充说明。跳过若也造一条 Trigger
+   喂回引擎，判定层会在 **explicit 分支**（人说的话不受规则与分数约束）上**反过来建一张单** ——
+   正好是「人说了不用做，系统照样做了」。所以 `buildAnswerTrigger` 对 skip 返回 `undefined`，
+   只把问询标成 answered。
+2. **答复事件的 `source` 是 `ui`，不是 `ask.source`**。答复的发出者是人，不是原来那个系统。
+   若沿用 `ask.source`（例如 `webhook:mes`），Policy 会按「MES 机器人来源」判强度 ——
+   那条通道规定机器人永远拿不到 explicit，于是人的明确指派被降级成 inferred，还要再过一道
+   接单模式闸门（默认 `observe` 直接不接）。事件仍落在**原话题**上（`threads` 用 ask 的 threadKey），
+   上下文不丢。
+3. **落库同步、投递异步**。`ask()` 从引擎的 `atomic()` 里被间接调用，await 会拉长事务。
+   顺序必须是「先落库再投递」：反过来的话，进程崩在两者之间会「人看到问题、库里没记录」，
+   之后谁也答不了，而事件还挂在队列里等着被重复问。
+4. **CAS 答复 + 失败回滚**。`markAnswered` 是条件更新（`WHERE status IN ('pending','delivered')`），
+   两个人同时答只有一条生效，第二次返回 `duplicate` 当成功处理（人重复点击不该报错）。
+   而 `engine.receive` 抛错或返回 `filtered` 时必须 `revertAnswered` —— 否则「人以为处理了、
+   实际没派」，比直接报错更糟。
+
+### 四处写测试时暴露的真问题
+
+1. **预算计数被 `supersede` 吃掉了（真 bug）**。原实现先 `supersedeOpen` 再 `countByThread`，
+   而计数不数 superseded —— 于是历史恒为 0/1，防骚扰上限永远用不满，同一件事每来一条消息
+   就问人一次。改成**先计数、再 supersede**，且计数改为数**全部历史**（被替代的那条当时
+   也投递过、人也看到过，算一次）。
+2. **emoji 没归一化 → 「不用了👌」识别不出跳过**。跳过词表是整串精确匹配，emoji 留在串尾
+   就永远匹配不上；于是既不跳过也不指派，事情原地踏步。归一化里补了 emoji / 变体选择符 /
+   ZWJ 的清洗。
+3. **一句里点到两个人不能猜**。「不用问张三了，让李四写」里两个候选名都在：取先出现的
+   会派给张三（正好反了），取后出现的这次对、下次不一定。改成命中多个不同的人就落 `text`，
+   让人再说一次。
+4. **老库补表要真的验，不能只看代码**。用「只有 5 张表 + 已补 owner 列」的老库跑
+   `ensureTicketSchema`：`dasep_ticket_ask` 建出来了、两个索引都在、二次 ensure 返回 `false`（幂等）。
+   顺带把 `SqliteTicketRepositories` 的手写 DDL 数组换成遍历 `TICKET_SCHEMA_TABLES` ——
+   两处各写一份迟早漏一张，而漏了不报错，只在第一次写那张表时 `no such table`。
+   （验证脚本第一版用 `prepare().run()` 模拟 `IAppDb.exec`，索引没建出来 —— 真实实现无参数时
+   走 `DatabaseSync.exec(sql)`，多语句才对。这类「用错的模拟验证错的结论」要警惕。）
+
+### 群聊展示：只剥机器块，不画卡片
+
+问询消息正文是「人可读在前、`<ticket-ask>{json}</ticket-ask>` 在后」。前端只做一件事：
+把这个块剥掉（与 `<reasoning>` 同款「正文内嵌标记」约定）。**没做答复按钮**，因为按钮要接
+RPC，而 RPC 要等引擎真正被创建（第 7 步）—— 现在画一个点不动的按钮比不画更糟。
+正文里已经写清怎么回（序号 / 姓名 / 「跳过」），第 7 步把群聊消息接成 Trigger 之后就能用。
+
+### 验证结果
+
+- `tests/ticket-ask.test.ts` **40/40**
+- 六套合计 **171/171**（digital-employees 27 + ticket-core 25 + ticket-policy 27 + ticket-executor 19 + ticket-assessor 33 + ticket-ask 40）
+- 模块后端 `tsc` 0 错；模块前端 `tsc` 仅既有 `chainEntries.ts` TS6133；模块前端 vite build + 壳 vite build 产物已刷新
+- **主程序零改动**：本轮只新增模块内 4 个文件（纯逻辑 / 仓储 / 装配 / 测试）+ `ticket-schema.ts` 加表 +
+  `ticket-sql-repo.ts` 改遍历 + `TeamChat.tsx` 剥标记；工作台 / 新建任务 / 普通对话链路一行未动
+
+### 还没接的（第 7 步）
+
+`createTicketAskService` 需要三样外部件才能「通电」：真 Engine（第 7 步装配时创建）、
+`deliverers`（群聊要 `teamIdOf` + `chat.send`，IM 要 `routeOf` + `enqueueOutbox`）、
+以及 RPC 入口（`ticketAskPending` / `ticketAskAnswer`）。三样都在第 7 步的运行时装配里落地，
+届时「人在群里看到问题 → 回一句 → 建单派工」才真正闭环。
+
+---
+
+## 17. 第 7 步落地：来源层 + 位点持久化（已完成）
+
+### 落位（全部在数字员工模块内）
+
+| 文件 | 职责 |
+|---|---|
+| `backend/src/domain/ticket-source.ts` | **纯逻辑**：归一化 → `Trigger`、确定性 id、位点编解码、四个来源适配器、来源开关（`SourceScope`） |
+| `backend/src/db/ticket-cursor-store.ts` | **同步仓储**（表 `dasep_ticket_cursor`）：只许前进的水位、清除坏值 |
+| `backend/src/db/ticket-schema.ts` | 加第 7 张表（来源位点），进 `TICKET_SCHEMA_TABLES` 统一清单 |
+| `backend/src/ticket-source-ports.ts` | **装配**：`ingest()` = 校验 → 位点闸门 → 进引擎 → 推水位 → 立即评估 |
+| `tests/ticket-source.test.ts` | 32 例（位点 3 + 归一化 5 + 适配器 7 + 闸门 9 + 来源开关 3 + 端到端 5） |
+
+### 这一层只做四件事
+
+1. **归一化**：群聊 / IM / webhook / 界面四种形状 → 同一个 `Trigger`。
+2. **确定性 id**：`Trigger.id = <source>:<eventId>`。**这是重放安全的唯一支点** ——
+   `Intake.receive` 按 id 去重，所以同一条外部事件重投多少次都只进一次。用 UUID 就没有这个性质：
+   重启后重投会变成「新事件」，同一台设备的事会被派两遍。
+3. **话题逻辑标识**：`ThreadRef` 由来源定（群聊 = 团队、IM = 外部会话、webhook = 设备/单据）。
+   `webhook:mes` + `line3` → `webhook:mes:line3`，`threadRefOf` 按首个冒号切分正好往返一致。
+4. **位点**：`<ISO>#<12 位序号>`，定宽 ⇒ **字典序 = 时间序**，SQL 里一条 `WHERE excluded.cursor > cursor`
+   就能表达「只许前进」。
+
+### 位点挡的不是重复，是这两件事
+
+| 场景 | 不去重的后果 |
+|---|---|
+| **首连积压**：第一次接某个 feed，对方把历史几千条全推过来 | 逐条评估（每条一次模型调用），瞬间建出一堆过时工单。用 `floors` 给一个「从这之后才算新事」的地板 |
+| **乱序回灌**：webhook 重试带来比已处理事件更旧的推送 | 老告警作为新输入追加到正在跑的工单上（`Trigger.at` 更早，worker 看到的时间线倒退） |
+
+重复本身由确定性 id 吸收（`repo.triggers.get(id)`），位点只是**把工作挡在门外**，不是去重的真源。
+
+### 五条设计决定（每条都有明确的错法）
+
+1. **先进库、后推水位**。两种顺序的失败后果不对称：先推水位后进库，崩在中间 = 事件永久丢失
+   （水位已越过它，重投被判陈旧）；先进库后推水位，崩在中间 = 重投命中同 id → `duplicate`，无害。
+   宁可「至少一次」，绝不为了「恰好一次」冒丢事件的风险。
+2. **`filtered` 也推水位**。被来源开关拦下的事件**也存进了库**（带 `filtered` 去向 + 拒绝原因），
+   重投一次只会得到 `duplicate` —— 留住水位换不来「开关打开后自动补处理」，反而让后续事件反复撞历史。
+   真要补处理走 `engine.reevaluate`（人从面板发起）。
+3. **位点按话题分桶，只有推送型 feed 需要**。一个 feed 里混着多条产线，共用一个水位的话，
+   3 号线推了新事件就把 5 号线还没到的旧事件全判成陈旧。而群聊/IM 是实时流，
+   用位点会误杀同一毫秒的第二条消息（`chat` / `im` 一律不写水位）。
+4. **`chat` 单独一行准入，不复用 `im`**。两者的**名单来源不同**：`chat` 是团队花名册里的 `user:<uuid>`，
+   `im` 是外部平台身份经 `dasep_im_user` 映射后的 `user:<uuid>`。混用会让 `revalidate` 拿错名单 ——
+   表现为「群里还有这个人、工单却说授权失效」。
+5. **群里点了几个人就出几条事件**（`chatSourceEvents`，id 带 `@employeeId` 确定性后缀）。
+   工单的 owner 是**单个**员工（`owner_employee_id` 一列），一张单两个执行人会让
+   「谁汇报 ready」失去唯一性。与任务板「每被 @ 员工 1 任务」同口径。
+
+### 四处写测试时暴露的真问题
+
+- **员工发言被当成「按人分发」**：`addressedEmployeeIds` 传进来时不看 `senderKind`，
+  于是员工发的消息也带上 `meta.employeeId` → 判定层跳过打分，派给刚说话的那个员工自己。
+  群里员工互相 @ 会形成唤醒环。改成非 `human` 一律不按人分发。
+- **10 位 epoch 被当毫秒**：`new Date(1793512800)` = 1970-01-21，而且**不报错**。
+  数字要自己判量纲（`< 1e12` 当秒），字符串才按位数正则。
+- **同一条重投被报成「陈旧」**：水位比较用的是「不新于」，重投与历史积压落进同一个 `stale`。
+  运维分不清「对方在重投刚才那条」（正常）和「对方在灌三天前的积压」（要查）。
+  加一个 `storedTrigger` 探针（`repo.triggers.get(id)`）**只用来给结论起名**，闸门仍然前移。
+- **坏位点会把整条 feed 静默钉死**：手工改库留下 `坏值` 后，SQL 的单调守卫
+  （`'2026-…' > '坏值'` 为假）让水位再也不前进，且没有任何报错。改成检测到不可解析就 `forget` 掉。
+
+### 为什么这一轮**没有**把引擎接上（重要）
+
+第 6 节末尾原写「引擎在第 7 步的运行时装配里落地」。实现到这里停下来，理由是**接线会立刻产生重复劳动**：
+
+- 现在群聊 `@员工` 已经有一条成熟链路（`parseMentions` → 落板 1 任务 → claim → 定向投喂）。
+- 工单判定里 `explicit` **不受接单模式约束**（人已决定，`observe` 也接）。
+- 两条同时开 ⇒ 一句「@张三 看下」= 一张工单 + 一个任务板任务 + 两个员工会话，各干一遍。
+
+所以本步只交付「事件 → Trigger → 位点 → 引擎」这条链的**零件**（引擎侧已可整体验证，
+`tests/ticket-source.test.ts` F 组用的就是真 Engine + 真 Policy + 真判定）。真正的流量切换留给第 10 步，
+届时必须先明确一件事：**「@员工」到底走任务板还是走工单**（二选一，不能并行）。
+在那之前工单层保持「零件齐全、未通电」，主程序与现有派活链路一行未动。
+
+### 验证结果
+
+- `tests/ticket-source.test.ts` **32/32**
+- 七套合计 **203/203**（27 + 25 + 27 + 19 + 33 + 40 + 32）
+- 模块后端 `tsc` 0 错；老库实测：自动补出 `dasep_ticket_cursor`（5 列），二次 `ensure` 返回 `false`（幂等）
+- **主程序零改动**：本轮只新增模块内 3 个文件 + `ticket-schema.ts` 加表 + `ticket-policy.ts` 加 `chat` 准入行
+  （＋修 `ticket-assessor.ts` 一处注释被挤到同一行的排版）；`dasep-desktop` / `dasep-storage` / `dasep-common`
+  与新建任务、普通对话链路一行未动
+
+### 还没接的（第 8–9 步）
+
+- **第 8 步**：Subscription 通路 + 三条硬断言（Mandate 不可变、ended 禁止新建 Assignment、回流不提升授权等级）。
+- **第 9 步**：Watchdog 挂 supervisor 的 60 秒 tick，粒度下沉到 Assignment Report，顺带把
+  `createTicketAskService(...).sweep()` 的过期收尸挂上。
+- 运行时装配（引擎单例 + RPC `ticketIngest` / `ticketAskPending` / `ticketAskAnswer` + 看门狗）一并放到
+  第 9 步末尾或第 10 步开头，仍然在 `try/catch` 里 fail-open（工单层挂掉不能拖垮数字员工模块）。
+
+---
+
+## 18. 第 8 步落地：Subscription 通路 + 三条硬断言（已完成）
+
+### 落位
+
+| 文件 | 位置 | 职责 |
+|---|---|---|
+| `domain/ticket-subscription.ts` | 模块内 | **纯判定**：强度偏序、Mandate 指纹、`judgeFollow`（五种回流动作）、`canStartAssignment` |
+| `ticket-subscription-ports.ts` | 模块内 | **装配**：Engine 六个入口 → 判定 → 执行 → 指纹复核 |
+| `db/ticket-schema.ts` | 模块内 | 加 `TICKET_MANDATE_GUARD_SQL`（DB 触发器），`ensure` 末尾无条件补建 |
+| `db/ticket-sql-repo.ts` | 模块内 | 写前比对指纹；UPSERT 不再更新 `mandate` 列；`saveAssignments` 按旧 id 集合拒绝新增 |
+| `tests/ticket-subscription.test.ts` | `tests/` | 28 例（强度/指纹 4 + 判定 7 + 派工断言 2 + 装配 9 + 仓储/DB 6） |
+
+### 三条断言：每条都有**三道**防线
+
+只做一层等于没做。三层各自的失效场景不同：
+
+| 断言 | ① 纯逻辑 | ② 仓储 | ③ 数据库 |
+|---|---|---|---|
+| **Mandate 不可变** | `mandateFingerprint`（键序无关，避免假警报） | 写前比对，错误带「哪张单、从什么变成什么」；UPSERT 里 `mandate = dasep_ticket.mandate` | `BEFORE UPDATE OF mandate` 触发器 `RAISE(ABORT)` |
+| **ended 不得新建派工** | `canStartAssignment` | `saveAssignments` 按**库里旧 id 集合**比对新增 | 无（跨行不变量，DB 表达不了） |
+| **回流不得提升授权** | `judgeFollow.attach` → 强度截到上限 + `downgraded` | 调用前后指纹比对，变了就是缺陷 | 同上（同一份保证） |
+
+第 ③ 层存在的理由不是「不信任第 ② 层」，而是**运维手改库与迁移脚本根本不会经过第 ② 层**。第 ② 层存在的理由是第 ③ 层只会报 SQLite 的 RAISE 文本（没有工单 id、没有前后值），排障时等于没有信息。
+
+### 「消息照进、权限不涨」——断言 ③ 的正确形态
+
+最直觉的实现是「回流消息强度高于原授权就拒绝」。那是错的：拒绝等于把「人在工单话题里补的一句话」直接丢了。
+
+正确做法是从**结构上**不让外来强度参与授权：上游 `engine.attach(ticketId, triggerId, note)` 根本不接受 strength 参数，强度只来自 accept 那一刻的 `Policy.gate`。所以这一层做的是**显式化**而不是拦截：`judgeFollow` 算出「这条事件想用多强的授权」，截到 `mandate.strength`，越权部分记 `downgraded` 进审计。
+
+这样将来若有人给 `attach` 加上「按事件强度提权」，`downgraded` 计数会立刻上升，而不是等权限扩散出去才被发现。
+
+### 写测试时暴露的四个真问题
+
+1. **同话题的事件不能 attach**。上游 `tickets.attachable` → `leftToWorkers` 会抛：
+   *"This message reached ticket X on its thread: its worker decides whether it belongs there"*。
+   我第一版把它当成「回流」来测（人在同一话题补一句），实际那条路走的是 fan-out 直达，
+   根本不需要 attach。真正的 attach 场景是**跨话题路由**（5 号线的消息送给 3 号线的工单）。
+   区分这两条路很重要：它们的失败模式不同——fan-out 是「worker 决定」，attach 是「路由决定」。
+2. **人被叫停的工单不会被任何消息唤醒**（`wake` 里 `ended.by === 'human'` 直接 return）。
+   我原以为「人的消息总能唤醒」，实际上叫停是**撤销授权**，不是暂停。只有被 executor 结束的工单能续命。
+3. **`ticketStage` 没有 `done`**，只有 `person / working / idle / ended`。收尾一律 `ended`
+   （这条在记忆里也有，这次是测试把它又踩了一遍）。
+4. **`JSON.stringify` 不能当指纹**：同一份授权换个构造顺序就变成「变了」。
+   改成递归键排序序列化；测试里同时钉住「`JSON.stringify` 会给出不同结果」这件事，
+   说明为什么不能用它（避免后人「简化」回去）。
+
+### 公共库提取：哪两个，为什么是它们
+
+用户要求「公共的、后期可重用的代码提到公共库」。按「**与业务名词无关的纯函数**」这条线筛，只有两个够格：
+
+| 新文件 | 提取理由 | 为什么不是别的 |
+|---|---|---|
+| `dasep-common/src/utils/text-normalize.ts` | 同一段归一化在 `ticket-assessor.ts` 与 `ticket-ask.ts` 各写了一份，而且 emoji 正则范围**不一致**（一处 `1F000-1FAFF`，一处 `1F300-1FAFF`）。同一句话在两个入口得到不同结论，是确定会发生的 bug | 不是「顺手抽个工具」：先有重复，才有提取 |
+| `dasep-common/src/utils/iso-time.ts` | 接外部系统的时间字段（MES 10 位秒、JS 13 位毫秒、GitHub 整秒 ISO）是所有 webhook 集成的公共前置步骤 | `new Date(1793512800)` 得到 1970 且**不报错**，这个坑与工单无关 |
+
+**没提的**：`STRENGTH_RANK`、`mandateFingerprint`、`judgeFollow`。它们是工单领域语义，
+放进公共库会让 `@dasep-ai/common` 开始承载业务概念，之后每次领域调整都要动公共包 ——
+公共库的门槛应该是「换一个业务还用得上」，不是「代码看起来通用」。
+
+两个新文件都是零依赖纯函数，`index.browser.ts` 也导出 `utils/*`，所以浏览器端在类型与体积上
+都无影响（纯函数，无 `node:*`）。合并 `EMOJI_RE` 时取**并集**而不是挑一个：窄一点会让
+「不用了👌」匹配不上跳过词表，代价是「事情原地踏步」。
+
+### 验证结果
+
+- `tests/ticket-subscription.test.ts` **28/28**
+- 八套合计 **231/231**（27 + 25 + 27 + 19 + 33 + 40 + 32 + 28）
+- 模块后端 `tsc` 0 错；模块前端只剩既有的 `chainEntries.ts` TS6133；壳 `tsc` 同样只有它
+- 老库实测：`ensure` 自动补建 `trg_dasep_ticket_mandate_immutable`，二次 `ensure` 返回 `false`（幂等）
+- 触发器计入 `changed` 会怎样：`ensure` 永远返回 true，调用方的「是否迁移过」判断失效 —— 所以单独 exec、不计入
+- **主程序零改动**：`dasep-desktop` / `dasep-storage` 未动；`dasep-common` 只新增 2 个纯函数文件 + 1 行 barrel 导出
+
+### 还没接的（第 9–10 步）
+
+- **第 9 步**：Watchdog 挂 supervisor 的 60 秒 tick，粒度下沉到 Assignment Report；
+  顺带把 `createTicketAskService(...).sweep()` 的过期收尸挂上。
+- 运行时装配（引擎单例 + RPC `ticketIngest` / `ticketAskPending` / `ticketAskAnswer` + 看门狗）
+  放到第 9 步末尾或第 10 步开头，仍在 `try/catch` 里 fail-open。
+- 工单层依旧是「零件齐全、未通电」：`createTicketSubscriptions` 已有完整测试，但还没有
+  RPC 入口调用它 —— 谁也没有在生产里触发过一次回流。
+
+---
+
+## 19. 第 9 步落地：看门狗挂 60s tick + 问询收尸（已完成）
+
+### 落位（全部在数字员工模块内）
+
+| 文件 | 职责 |
+|---|---|
+| `backend/src/domain/ticket-watchdog.ts` | **纯判定**：`judgeTicket(ticket, { now, options, lastActionAt })` → `ok / nudge / askStatus / retry / handOver / stuck` |
+| `backend/src/ticket-watchdog-ports.ts` | **装配**：`tick()` = 收尸 → 逐张判定 → 落到引擎（`note` / `requestStatus` / `report`+`retryTicket` / `report`+`question`） |
+| `backend/src/ticket-runtime.ts` | **60s tick 接缝**：`registerTicketTick` / `runTicketTick`，未装配时返回 `false`（空转） |
+| `backend/src/index.ts`（改） | supervisor tick 末尾加一个独立的 `try/catch` 调 `runTicketTick()` |
+| `tests/ticket-watchdog.test.ts` | 40 例（纯判定 22 + 装配 10 + 真后端 2 + 引擎语义 2 + 接缝 3 + 阈值自检 1） |
+
+### 判据只有一句：距「上次有动静」多久
+
+不看「跑了多久」，也不自己记时 —— **每轮重算 `now - max(startedAt, report.at, deliveredAt, idleAt)`**。
+这样宿主重启、进程换了、tick 漏了几轮，判定都不会漂。状态全在库里，进程内只留一个
+「上次催过没有」用于冷却，它丢了最坏是多催一次。
+
+### 三级阶梯，每级都有明确的反面
+
+| 静默时长 | 动作 | 为什么不是别的 |
+|---|---|---|
+| ≥ `silentMs`（10 分钟） | `note` 一句，正文带 `[TICKET_REPORT]` 写法 | 只是提醒，不动状态；催早了会打断正在跑的长任务 |
+| ≥ `stuckMs`（20 分钟） | `report(failed)` → `retryTicket` | 顺序反了会抛「只能重试 failed/blocked」；先报 failed 才让它可重试 |
+| 派工 ≥ `queueMs`（5 分钟）没启动 | 直接转人工（**不重试**） | `start` 是同步入队，5 分钟还没 `assignmentStarted` 是系统性故障，重试同一个 bug 没意义 |
+| 连续 `maxAttempts`（3）次无进展 | 转人工：`report(failed)` + `question` | `attention` 只由 `report.question` 产生，挂问题才是「等人答」；不挂问题只是一条没人看的失败记录 |
+
+### 最重要的那条边界：人该动的一律不碰
+
+`ticketStage() === 'person'`（待投递修复 / 待答 / 待验收 / blocked / failed 等人）直接返回
+`ok`，一个字都不改。**替人自动收尾比卡住危险得多**：卡住会被看见，自动收尾是静默丢活。
+`C4` 用「blocked 放置三天」钉住这条：`acted === 0` 且 `ended === undefined`。
+
+顺带也钉住了 `ready` 的语义：`ready` 在无 followed Threads 时**立刻收尾**，工单从扫描范围里消失 ——
+所以「待验收」这条态在测试里必须用 `blocked` 造（`C4`/`C8` 第一版就是这么写错的）。
+
+### 两个「催了要有效」的细节
+
+1. **催办不重置静默计时**。只 `note` 不汇报的员工，静默会继续累积到 `stuckMs` 然后判失败；
+   若催办也算「有动静」，一个永远不回话的派工会被无限催下去（`A15`）。
+   真正的重置来自执行器回调 `inputsDelivered`（`deliveredAt`）—— 那才说明话真的进了会话。
+2. **冷却只防刷屏，不参与判定**。`cooldownMs` 10 分钟：60s 一轮的 tick 不会每轮催一遍，
+   但到了 `stuckMs` 照样升级（`A14`/`A15`）。
+
+### `stuck`：诚实地承认「看门狗动不了」
+
+latest assignment 已 `ended`、工单却还没结束 —— 上游正常路径不会产生（`retry` 在同一次 `atomic`
+里先结束旧派工再建新的），真出现说明有人绕开引擎直接写了库。此时 `report` 会因
+`assignmentEnded` 抛错，**什么都做不了**。所以单独给一个 `stuck` 结论：进 `result.stuck`、
+一小时一条 warn（`C9`），不假装已处理。
+
+### 为什么用「模块级接缝」而不是 ctx 服务
+
+tick 闭包在 `apply()` 里，运行时在第 10 步装配；两者都是进程内单例，而工单层必须 fail-open。
+把运行时塞进 cordis 当可选服务会引入「晚到 + 时序」问题（第 9 条记忆里踩过），
+`ticket-runtime.ts` 只存一个「有没有人注册」的布尔，最简单也最难出错。
+
+**本轮它一直是未注册状态**：`runTicketTick()` 返回 `false`，tick 空转，主程序零影响。
+第 10 步装配完调一次 `registerTicketTick(() => runtime.tick())` 即通电，不必再改 tick 结构。
+
+### 验证结果
+
+- `tests/ticket-watchdog.test.ts` **40/40**
+- 九套合计 **271/271**（27 + 25 + 27 + 19 + 33 + 40 + 32 + 28 + 40）
+- 模块后端 `tsc` 0 错；`dist/ticket-runtime.js` 实测 `ticketTickRegistered()=false` → `runTicketTick()=false`
+- **主程序零改动**：`dasep-desktop` / `dasep-storage` / `dasep-common` 本轮一行未动；
+  `index.ts` 只加了一个 import + 一个 `try/catch` 调用（未注册时空转）
+
+### 还没接的（第 10 步 —— **已于 §20 全部接完**）
+
+- 引擎单例装配（`SqliteTicketRepositories` + `Policy` + `Assessor` + `Executor` + `Ask` + `Source`），
+  以及 RPC 入口（`ticketIngest` / `ticketAskPending` / `ticketAskAnswer` / `ticketSurvey`）。
+- 流量切换前的那个决定仍然没做：**「@员工」走任务板还是走工单**（二选一）。
+- 看门狗阈值暂为代码默认（`DEFAULT_WATCHDOG_OPTIONS`），未接 `config.yml`；装配时若要可配，
+  从 `getEmployeeModuleSettings().ticket` 读即可，`createTicketWatchdog({ options })` 已留好口子。
+
+> 装配与四个 RPC 已在第 10 步完成（§20）；「@员工 走哪条」与「回合汇报回写」仍未接。
+
+---
+
+## 20. 第 10 步落地：运行时装配 + 四个 RPC（已完成，默认不出流量）
+
+前九步解决的是「零件对不对」，这一步只解决一件事：**谁跟谁插在一起**。
+装配层刻意不含任何业务判断 —— 准入在 `ticket-policy`、判定在 `ticket-assessor`、
+执行在 `ticket-executor`、巡检在 `ticket-watchdog`。所以这里出问题，只有两种可能：
+接错了，或者策略快照是旧的。
+
+### 落位（全部在数字员工模块内）
+
+| 文件 | 职责 |
+|---|---|
+| `backend/src/ticket-service.ts`（新） | 装配：三条独立连接（仓储 / 问询 / 位点）+ 六个 port + 平台级策略 + 群聊 Outbox + `tick()` |
+| `backend/src/employee-rpc.ts`（改） | 四个方法 `ticketIngest` / `ticketAskPending` / `ticketAskAnswer` / `ticketSurvey` + 方法名常量 + `requireTicketService` |
+| `backend/src/index.ts`（改） | 装配块（`try/catch` fail-open）+ `registerTicketTick(() => …tick())` + dispose 里摘 tick / 关连接 |
+| `tests/ticket-service.test.ts` | **15 例**（默认不接 5 + 显式指派与总闸 3 + 问询 2 + tick/回写 2 + 策略刷新 2 + 订阅 1） |
+
+### 默认不出流量：两道保险，各自独立
+
+1. **设置默认保守**：`acceptMode: 'observe'` + `enabledRules: []` ⇒ 任何 `inferred` 都接不了
+   （`admitsInferred` 对空规则返回 false，`evals.decide` 直接落 `ignore`）。
+2. **`@员工` 流量本轮没接**：那条链路仍走任务板（§19 的取舍未做）。于是 `explicit` 也没有来源 ——
+   除了 RPC 显式推的 `ui` 事件与未来的 IM 点名。
+
+`A2` 钉住第 1 条：默认设置下推一条真实 MES 告警，`received: 'stored'`（来源层照收）但
+`tickets()` 为空。`A3` 钉住反向：`auto` + `['mes-alarm']` 下同一条告警**真的建单并派人**。
+两端都测，是因为只测一端会让另一端的灾难一路绿灯（默认乱接活 / 打开了也不动）。
+
+### 一条事件走完全程（`A3` 的路径）
+
+```
+webhook:mes/alarm-1
+  → 准入行 webhook（家族回退，receiveAll: true）
+  → 未点名 + 非名单内 → unlistedUnaddressed: inferred
+  → gate: admissible（acceptMode=auto）
+  → Engine.receive → 'stored' → evaluateDue → assessor.request
+  → assessCandidate：命中规则 mes-alarm（跳过 noRuleMatched）
+  → 打分定人（池里 1 人 → 直接 accept）
+  → Engine.decide(accept) → 建单 → owners.setOwner(emp-1)
+  → Executor.start → openTaskChat + sendTaskChat（任务会话里把工单说清楚）
+```
+
+`A4` 再钉重放：同 `eventId` 重投返回 `duplicate`，不会建第二张单（`Trigger.id` 确定性）。
+
+### Policy 的粒度：对上游模型的一处适配（**已知限制**）
+
+上游 core 的 `policy: () => Policy` **没有参数** —— 一个引擎一份策略。而 DASEP 的事实里带
+「员工在岗 / 团队名单」。严格照搬的结论是「一个员工一个引擎」，但：
+
+- `repo` 是共享的（同一张 `dasep_ticket`）；
+- `evaluateDue()` 是**全量**的（扫所有活跃话题）；
+- 多引擎共享一张表 ⇒ 互相把 Eval 判成 `policyChanged` 重排，轻则空转重则死循环。
+
+所以这里造**一份平台级策略**：
+
+| 事实 | 取值 | 理由 |
+|---|---|---|
+| `employee.active` | 恒 `true` | 在岗判定下移到候选池（`buildCandidatePool` 已过滤 `status==='active'`）与执行器（未指派 → 不派人，fail-closed） |
+| `membership[source]` | 所有团队真人成员**并集** | 数据层已保证「只有团队成员能往该团队聊天室发言」，并集不放宽实际可达范围，但让策略与线程解耦 |
+| `acceptMode` | 模块默认（**不含** `byEmployee` 覆盖） | 员工级覆盖需要「按 owner 取策略」，等上游支持 |
+
+代价要明确：**`employeeModule.ticket.byEmployee` 目前不影响 inferred 接单模式**。
+要改某个员工的自治档，现阶段只能改模块默认或团队档。这条写进限制，不假装支持。
+
+### Outbox：回执真的发出去，而且不落库
+
+`Outbox.send` 是同步幂等接口（同 id 只留第一条），而投递是异步的。实现：
+立即登记 `pending` → 后台 `chatStore.send` → 成功改 `sent` / 失败改 `dropped`（记日志）。
+
+**为什么不落库**：回执的价值只在「这一轮」—— 重启后人和员工都换了上下文，
+补发一条三天前的「收到」比不发更糟。持久可见性由工单表 + 面板承担（`ticketSurvey`）。
+
+`chat` 来源的 `channel.address` 自带 `teamId`；其它来源（webhook / im）解析不出团队 →
+直接 `dropped`，**不猜团队**（投错群比不投更糟）。
+
+### `tick()` 的形状：一行顺序，三件事
+
+```ts
+await refreshPolicy()   // ① 先刷策略：设置改了，这一轮就按新策略判
+engine.evaluateDue()    // ② 评估到期 + 启动排队中的 Eval
+return watchdog.tick()  // ③ 巡检（内部先 sweepAsks 收尸过期问询）
+```
+
+它是 **async** 的，而 `runTicketTick()` 的契约是同步的。所以注册时自己接住异常：
+
+```ts
+registerTicketTick(() => {
+  void running.tick().catch((err) => log().warn(`工单巡检本轮失败：${String(err)}`, …))
+})
+```
+
+这样「工单层挂了」不会变成 unhandledRejection 把进程带走，也不会污染 supervisor 的
+SLA / 容错闭环（它们在同一个 60s tick 的前半段）。
+
+### RPC 契约
+
+| 方法 | 入参 | 出参 | 失败语义 |
+|---|---|---|---|
+| `employee/ticketIngest` | `source` / `eventId` / `threadId` / `actorId` / `text` / `human?` / `addressed?` / `teamId?` / `employeeId?` / `at?` | `IngestResult`（`stored` / `duplicate` / `filtered` / `stale` / `rejected` / `failed`） | 字段缺失 → 抛（`source`/`eventId`/`threadId`/`actorId` 必填） |
+| `employee/ticketAskPending` | `threadKey?` | `AskRecord[]` | 未装配 → 抛「工单运行时未装配」 |
+| `employee/ticketAskAnswer` | `askId` / `raw` / `by?` | `TicketAnswerResult`（`ok` / `duplicate` / `skipped` / `reason`） | 未知 id → `ok:false, reason:'notFound'`（不抛） |
+| `employee/ticketSurvey` | — | `{ policyVersion, survey, tickets }` | 只读，不触发任何动作 |
+
+`ticketIngest` 与 `ticketAskAnswer` 都**先 `await refreshPolicy()` 再动作**：策略快照是同步判定用的，
+启动时是「暂停」的保守策略；不刷新就摄取，事件会被判 `paused` 静默忽略 —— 表面上看不出任何异常。
+
+`ticketSurvey` 带 `policyVersion` 是为了排查「改了设置为什么没生效」：对比版本号一眼能看出
+快照是不是旧的。
+
+### 验证结果
+
+- `tests/ticket-service.test.ts` **15/15**
+- 九套合计 **259/259**（policy 27 + core 25 + executor 19 + assessor 33 + ask 40 + source 32 + subscription 28 + watchdog 40 + service 15）
+- 模块后端 `tsc` 0 错（`dist/ticket-service.js` 已产出，测试直接 import 它）
+- `git status` 复核：`dasep-desktop` / `dasep-storage` / `host` **零改动**；
+  改动只有 `dasep-modules/dasep-employee` + `dasep-common`（第 8 步的两个纯函数）+ `tests/` + 本文档
+
+### 还没做的（第 11 步以后）
+
+1. **`@员工` 流量切换**（二选一：任务板 / 工单）。这是唯一还没做的产品决定，也是「工单层
+   真正有流量」的前提。
+2. **回合汇报回写接线**。`reportTurnToTicket(executor, sessionId, rawText)` 已就绪、
+   `service.reportTurn` 已暴露，但**员工回合结束时还没有人调用它** —— 也就是说工单派下去的活，
+   员工干完了引擎收不到 `[TICKET_REPORT]`，看门狗会把它们逐级催到转人工。
+   这一步要挂 `assistant-stream`（记忆里的坑：必须挂**插件自身 ctx** + `{global:true}`），
+   并且只对「工单派工的会话」生效（`sessionId` → ticket 映射由 `TicketExecutor` 内部持有）。
+   在接通之前，工单层只能用于「建单 / 问询 / 面板」这三件事，不能真的指望它闭环。
+3. 看门狗阈值仍为代码默认（`DEFAULT_WATCHDOG_OPTIONS`），未接 `config.yml`。
+4. 员工级 `acceptMode` 覆盖（`ticket.byEmployee`）未生效（见上文「Policy 的粒度」）。
+
+---
+
+## 21. 路线决定（2026-11-01）：选 A —— 工单先封存，任务板补验收
+
+第 10 步结束时留下的问题不是技术问题，是产品取舍：`@员工` 走任务板还是走工单。
+查完代码，事实比选择题更清楚：
+
+| 事实 | 证据 |
+|---|---|
+| `@员工` 已经全链路通 | `teamChatSend` → `parseMentions` → `create + claim + dispatchTask`，幂等键 `chat-@:<消息id>:<员工id>`；回复经 `flushEmployeeReplyToChat` 回写；SLA 看门狗催办/回收/死信 |
+| 任务板缺的只有一样 | **验收**。员工说「做完了」就 `completed`，对不对没人复核、交付物无处可写 |
+| 工单层是纯零件 | 全仓 `ticketIngest` **零调用方**；零 UI；回合汇报回写未接（闭环断在最后一段） |
+
+于是选 **A**：工单代码留着不接线，先把任务板缺的那一样补上。理由是成本收益不对称 ——
+补验收是给一条**在跑的**链路加一道闸，接工单是把一条能用的链路换到一条最后一公里没修的路上。
+
+### 为什么不是「合并到任务板」
+
+分三层看，只有第三层合不了：
+
+- **执行层**（派工通道 `dispatchTask` / 60s 巡检）——**已经共用**，本来就没分家；
+- **展示层**（一个列表）——可以合，但这不叫合并存储，只是把两张表投影成同一种卡片；
+- **受理层**（准入判定 / 报告验收 / 来源位点）——合了会两边都变形。
+
+三个硬原因，不是偏好：
+
+1. **装不下**：上游 `Ticket` 是聚合根（`mandate` / `inputs` / `assignments[]` / `attention` /
+   `follows` / `delivery` / `ended`）。塞进一张 `dasep_task` 只能当 JSON，表没变少，
+   只是把 7 张表压成 JSON 列，三道防线（纯逻辑 / 仓储 / DB 触发器）全退化成应用层自觉。
+2. **状态机对不上**：`dasep_task.status` 有 `CHECK (status IN ('pending','in_progress','completed'))`，
+   SQLite 放宽 CHECK 要重建表（外键 + 索引）。而工单需要「等答复」「待验收」两个态，任务板一个都没有。
+3. **语义会打架**：`completed` 到底指「干完了」还是「验收过了」？一张表里两个意思，迟早有人读错。
+
+### 落地（全部在模块内，主程序零改动）
+
+**5 个列，不加第 4 种 status**：`review_state / submitted_at / reviewed_at / reviewed_by / review_note`。
+
+沿用 `cancelled_at` 的思路 —— 验收态是**叠在执行态上的一层标注**，不是新状态：
+
+```
+status='in_progress' && review_state='submitted'  → 待验收（等人点头，SLA 不催）
+status='completed'   && review_state='accepted'    → 验收通过完结
+status='in_progress' && review_state='rejected'    → 被打回，员工继续改
+```
+
+**三个 CAS 方法**（`db/task-board-store.ts`）：`submit` / `acceptReview` / `rejectReview`。
+
+四个容易做错、因此刻意写死的点：
+
+| 决定 | 为什么 |
+|---|---|
+| `submit` 不动 `status` | 交付时员工还在岗，`completed` 会让「在飞任务数」「SLA 视野」「停用前置校验」全部读错 |
+| `rejectReview` **刷新 `claimed_at`** | 责任时钟从打回这一刻重算。否则跑了两小时的任务打回后立刻被判 overdue —— SLA 不知道中间「等人点头」那段不该算在员工头上 |
+| `rejectReview` **不动 `retry_count`** | 那是失败重试计数（喂给死信判定）。返工是正常循环，混进去会让「改了三版」直接进死信 |
+| **交付不解锁下游，验收通过才解锁** | 上游没验收就开下游，串行链的形状就没了（`unblockDependents` 只在 accept 后调用） |
+
+**看门狗必须跳过待验收**（`listInProgressForSla` 加 `AND (review_state IS NULL OR review_state = 'rejected')`）：
+待验收时 `status` 仍是 `in_progress`，不改查询就会被判 stale，然后 60s 后去催一个**早已交付**的员工。
+`rejected` 要留在视野里 —— 返工中的活卡住了，同样需要人知道。
+
+**收尾动作只写一份**（新文件 `employee-task-settle.ts`）：交付播报 / 验收播报 / 依赖解锁。
+员工侧（`task_complete` 工具）与真人侧（`taskReview` RPC）都调它。复制两份的最坏结果是
+「员工打勾会解锁下游、人点通过不会」这种只在特定路径下暴露的裂缝。
+
+**默认开 + 72h 兜底**：`task.reviewMode: 'on'`、`task.autoAcceptHours: 72`。
+
+- 默认开是因为这就是本功能的意义；嫌麻烦改 `off` 就完全回到旧行为（打勾即完成）。
+- 兜底是因为验收是**人的动作**，人一忙就忘。没有兜底时任务永久挂在待验收，看板越堆越多，
+  最后没人再看它。自动通过留痕 `reviewed_by='system:timeout'` —— 面板上能与人工点头区分，
+  不假装是真人验的。
+- 配置写错一律**留在安全侧**：只有字面 `'off'` 才关验收；`-1` 这类越界小时数回落默认 72，
+  而不是被 clamp 成 0（那等于把兜底悄悄关掉）。
+
+### 入口
+
+| 层 | 新增 |
+|---|---|
+| store | `submit` / `acceptReview` / `rejectReview` / `listPendingReview` |
+| RPC | `employee/taskPendingReview`、`employee/taskReview`（`decision: accept \| reject`） |
+| 前端 | 任务板状态徽标「待验收」（描边，与「已完成」实底区分）+ 行内「通过 / 打回」 |
+| 工具 | `task_complete` 语义改为**交付**（描述、回执文案同步改；`task_list_mine` 带 `reviewState` / `reviewNote`） |
+
+打回**必须写原因**：`taskReview` 空原因直接抛；前端用 `prompt` 强制填。原因是员工下一轮
+只看得见这句话 —— 让他猜，猜错一轮就是一次白跑；要求人多写十个字是划算的。
+打回还会**直投任务会话**（`sendTaskChat`），因为群聊里那句 @ 会被刷走，而员工是在任务会话里干活的。
+
+### 验证
+
+- `tests/task-review.test.ts` **17 例**：三态迁移 / SLA 跳过 / 打回刷新时钟 / 重复交付被拒 /
+  依赖只在结算时解锁 / 设置默认与越界 / 老库补列幂等
+- 员工侧 **103 例**全绿（含改写的 `employee-task-complete-notify` —— 它原来断言「完成即播报 +
+  立即解锁」，现在断言「交付播报 + 待验收 + 验收通过才解锁」，因为契约确实变了）
+- 模块后端 `tsc` 0 错；前端 `tsc` 0 错（仅 `dasep-component` 一条既有噪音）
+- 前端产物已两级重建（模块 `dist` → 壳 `dist/modules/dasep-employee/`），产物里能 grep 到「待验收」
+
+### 仍未做（不是遗漏，是排期）
+
+1. **工单封存**：代码与 4 个 RPC 保留，不接线、默认零流量。要不要彻底删掉，等「机器来源」
+   这件事重新被提起再谈。
+2. **Lead 验收工具**：现在只有真人能验收。Lead 作为团队调度者，验收也是它该干的事，
+   但那会多一个工具面（还要防「Lead 自己交付自己验收」），先不开。
+3. **待验收的角标/筛选**：任务板行内已能看到「待验收」，但侧栏没有计数、tab 没有筛选。
+   数量少时够用，堆到十几条时会需要。

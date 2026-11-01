@@ -23,10 +23,8 @@
  * 但**测试里不要对整对象做 deepEqual**，只断言具体字段。
  */
 import { DatabaseSync } from 'node:sqlite'
-import {
-    TICKET_ASSIGNMENT_SCHEMA_SQL, TICKET_DECISION_SCHEMA_SQL, TICKET_SCHEMA_SQL,
-    TICKET_THREAD_SCHEMA_SQL, TICKET_TRIGGER_SCHEMA_SQL,
-} from './ticket-schema.ts'
+import { mandateFingerprint } from '../domain/ticket-subscription.ts'
+import { TICKET_MANDATE_GUARD_SQL, TICKET_SCHEMA_TABLES } from './ticket-schema.ts'
 import type {
     Assignment, Decision, Repositories, Thread, Ticket, Trigger, TriggerDisposition,
 } from '../domain/ticket-core/index.ts'
@@ -53,8 +51,9 @@ export class SqliteTicketRepositories implements Repositories {
         this.db.exec('PRAGMA journal_mode = WAL')
         this.db.exec('PRAGMA foreign_keys = ON')
         this.db.exec('PRAGMA busy_timeout = 5000')
-        for (const ddl of [TICKET_SCHEMA_SQL, TICKET_THREAD_SCHEMA_SQL, TICKET_TRIGGER_SCHEMA_SQL,
-            TICKET_ASSIGNMENT_SCHEMA_SQL, TICKET_DECISION_SCHEMA_SQL]) {
+        // 遍历统一清单而不是手写 DDL 数组：工单组现在有第 6 张表（问询队列），
+        // 两处各写一份迟早漏一张 —— 漏了不会报错，只会在第一次写那张表时 `no such table`。
+        for (const [, ddl] of TICKET_SCHEMA_TABLES) {
             this.db.exec(ddl)
         }
         // 老库补列（`CREATE TABLE IF NOT EXISTS` 不会给已存在的表加列）。
@@ -62,6 +61,9 @@ export class SqliteTicketRepositories implements Repositories {
         if (!columns.some((column) => column.name === 'owner_employee_id')) {
             this.db.exec('ALTER TABLE dasep_ticket ADD COLUMN owner_employee_id TEXT')
         }
+        // 硬断言 ①：Mandate 不可变（DB 级守卫，见 ticket-schema.ts#TICKET_MANDATE_GUARD_SQL）。
+        // 必须建在表之后；`IF NOT EXISTS` 保证单测里反复构造不会重复建。
+        this.db.exec(TICKET_MANDATE_GUARD_SQL)
     }
 
     /**
@@ -184,12 +186,26 @@ export class SqliteTicketRepositories implements Repositories {
             return this.ticketOf(row, this.assignmentsOf([id]).get(id) ?? [])
         },
         save: (ticket: Ticket): void => {
+            // 硬断言 ①：Mandate 建单后不可变。DB 触发器是最后一道（它只报 SQLite 的 RAISE 文本），
+            // 这里先比一次指纹，让错误带上「哪个工单、从什么变成什么」—— 那是排障要的全部信息。
+            const stored = this.db.prepare('SELECT mandate FROM dasep_ticket WHERE id = ?').get(ticket.id) as
+                | { mandate?: unknown }
+                | undefined
+            if (stored?.mandate !== undefined && stored.mandate !== null) {
+                const before = mandateFingerprint(JSON.parse(String(stored.mandate)) as Ticket['mandate'])
+                const after = mandateFingerprint(ticket.mandate)
+                if (before !== after) {
+                    throw new Error(`dasep: 工单 ${ticket.id} 的 Mandate 不可变（换授权必须重新接单）：${before} -> ${after}`)
+                }
+            }
             this.db.prepare(`INSERT INTO dasep_ticket
                 (id, title, decision_id, mandate, channels, ended, attention, inputs, undelivered, follows,
                  answers, origin, execution, delivery, created_at, updated_at, revision)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
-                    title = excluded.title, decision_id = excluded.decision_id, mandate = excluded.mandate,
+                    title = excluded.title, decision_id = excluded.decision_id,
+                    -- mandate 保持库里那份：不是「顺便更新」，是「这列只许在 INSERT 时写一次」。
+                    mandate = dasep_ticket.mandate,
                     channels = excluded.channels, ended = excluded.ended, attention = excluded.attention,
                     inputs = excluded.inputs, undelivered = excluded.undelivered, follows = excluded.follows,
                     answers = excluded.answers, origin = excluded.origin, execution = excluded.execution,
@@ -387,8 +403,26 @@ export class SqliteTicketRepositories implements Repositories {
      *
      * 领域层把 assignments 当成工单的子数组整体读写，替换是唯一能保证「表里 == 对象里」的做法；
      * 派工数是个位数，代价可忽略。assignment id 稳定，报告因此不会丢（只是重写行）。
+     *
+     * ## 硬断言 ②：已结束的工单不得新增派工
+     *
+     * 整组替换会掩盖「多了一个」这件事 —— 先删后插，看起来永远是同一组。所以插入前按
+     * **库里已有的 id 集合**比一次：带着 `ended` 却出现了新 id，说明有人绕过了 `wake`
+     * 直接建派工（那条派工没有归属的收尾路径，工单会卡在「执行中」直到看门狗判失败）。
+     *
+     * 判据不是「工单历史上结束过」，而是「**这次保存时**它还带着 ended」：`wake` 会先
+     * `delete ticket.ended` 再建派工，走的是合法路径。首次插入（`existing` 为空）不检查 ——
+     * 那时工单刚建，不可能已经结束。
      */
     private saveAssignments(ticket: Ticket): void {
+        const existing = this.db.prepare('SELECT id FROM dasep_ticket_assignment WHERE ticket_id = ?').all(ticket.id) as Row[]
+        if (ticket.ended !== undefined && existing.length > 0) {
+            const known = new Set(existing.map((row) => String(row.id)))
+            const added = ticket.assignments.filter((assignment) => !known.has(assignment.id))
+            if (added.length > 0) {
+                throw new Error(`dasep: 工单 ${ticket.id} 已结束（${ticket.ended.outcome}），不能新建派工（新增 ${added.map((a) => a.id).join(', ')}）`)
+            }
+        }
         this.db.prepare('DELETE FROM dasep_ticket_assignment WHERE ticket_id = ?').run(ticket.id)
         const insert = this.db.prepare(`INSERT INTO dasep_ticket_assignment
             (id, ticket_id, seq, state, created_at, started_at, ended_at, ended_reason, report, delivered_at, idle_at)

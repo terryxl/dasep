@@ -127,6 +127,14 @@ export function TeamChat(props: TeamChatProps) {
      */
     const [view, setView] = useState<'chat' | 'chain'>('chat')
     const REASONING_RE = /^<reasoning>([\s\S]*?)<\/reasoning>$/
+    /**
+     * 工单问询的机器块（第 6 步）：正文里人可读的部分在前，`<ticket-ask>{json}</ticket-ask>`
+     * 只给程序认（拿 askId 用）。群聊里把它剥掉 —— 人不需要看到那段 JSON。
+     * 与 `<reasoning>` 同款「正文里内嵌标记」的约定，只是这块**不渲染卡片**、只隐藏。
+     */
+    const ASK_MARK_RE = /<ticket-ask>[\s\S]*?<\/ticket-ask>/
+    const askBody = (content: string): string =>
+        content.includes('<ticket-ask>') ? content.replace(ASK_MARK_RE, '').trimEnd() : content
     const reasoningMsgs = useMemo(
         () => chat.messages.filter((m) => REASONING_RE.test(m.content)),
         [chat.messages],
@@ -237,7 +245,7 @@ export function TeamChat(props: TeamChatProps) {
             messageId: m.id,
             seq: null,
             role: m.senderKind === 'human' ? 'user' : 'ai',
-            text: m.content,
+            text: askBody(m.content),
             sourceLabel: m.senderName !== '' ? m.senderName : undefined,
         }
         setQuotes((cur) => (cur.some((x) => x.messageId === q.messageId) ? cur : [...cur, q].slice(-6)))
@@ -488,7 +496,7 @@ export function TeamChat(props: TeamChatProps) {
                     }
                     if (isMine(m)) {
                         /* 自己：右侧气泡 + 时间（与单聊的用户消息同款） */
-                        const parsed = splitQuotes(m.content)
+                        const parsed = splitQuotes(askBody(m.content))
                         return (
                             <div key={m.id} className={styles.tmRowMine}>
                                 <div className={styles.tmBubbleMine}>
@@ -519,9 +527,9 @@ export function TeamChat(props: TeamChatProps) {
                     const desc = isEmp ? (descByName.get(name) ?? null) : null
                     const nick = isEmp ? (nicknameByName.get(name) ?? null) : null
                     const avId = isEmp ? (avatarIdOf.get(m.senderId) ?? null) : null
-                    const parsed = splitQuotes(m.content)
+                    const parsed = splitQuotes(askBody(m.content))
                     const copy = () => {
-                        navigator.clipboard?.writeText(parsed.body !== '' ? parsed.body : m.content).then(
+                        navigator.clipboard?.writeText(parsed.body !== '' ? parsed.body : askBody(m.content)).then(
                             () => {},
                             () => {},
                         )

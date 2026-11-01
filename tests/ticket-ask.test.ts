@@ -234,12 +234,12 @@ test('C5 惰性过期只收 open 且确实超时的', () => {
     db.close()
 })
 
-test('C6 预算计数不含被取代的（superseded 是「已被新问询替代」，不算又问了一次）', () => {
+test('C6 预算计数含被取代的（被替代的那条当时也投递过、人也看到过）', () => {
     const db = store()
     db.insert(record({ id: 'ask-1' }))
     db.supersedeOpen('im:group-ops', T0)
     db.insert(record({ id: 'ask-2' }))
-    assert.equal(db.countByThread('im:group-ops'), 1)
+    assert.equal(db.countByThread('im:group-ops'), 2)
     db.close()
 })
 
@@ -394,7 +394,8 @@ test('D8 重复答复幂等成功（人再点一次不该报错）', async () =>
 
 test('D9 过期答复被拒，且说明原因（不是静默失败）', async () => {
     const db = store()
-    db.insert(record({ id: 'ask-old', expiresAt: '2026-11-01T06:10:00.000Z' }))
+    // 有效期早于 service 的 now（T0）—— 真正过期的记录
+    db.insert(record({ id: 'ask-old', expiresAt: '2026-11-01T05:30:00.000Z' }))
     const ctx = service({ db })
     const result = await ctx.asks.answer({ askId: 'ask-old', raw: '1' })
     assert.equal(result.ok, false)

@@ -380,12 +380,17 @@ export function buildTicketPolicy(facts: TicketPolicyFacts): Policy {
  *   才进唤醒链路。名单外点名给 `inferred` 而不是 `ignore`：DASEP 的群聊本来允许群成员直接 @ 员工派活，
  *   而「谁算群成员」以团队花名册为准、可能比 IM 侧晚一步；判成 `ignore` 会让「新同事刚入群 @ 一句」
  *   静默无反应。给 `inferred` 则由接单模式（默认 observe）兜住，不会绕过审批口径。
+ * - `chat`：**DASEP 团队聊天室**（第 7 步加）。语义与 `im` 相同（只收点名、名单外点名给 inferred），
+ *   但必须是独立一行而不是复用 `im`：两者的**名单来源不同**（`chat` 是团队花名册里的 `user:<uuid>`，
+ *   `im` 是外部平台身份经 `dasep_im_user` 映射后的 `user:<uuid>`），混用会让 `revalidate` 拿错名单 ——
+ *   表现为「群里还有这个人、工单却说授权失效」。
  * - `webhook`：外部系统推送（MES/ERP/CI）。没有发信人 ⇒ 只有第三格有效；默认 `inferred`
  *   （告警本身不是「人指派」，要不要自动接由接单模式 + 规则决定）。
  */
 export const DEFAULT_TICKET_ADMISSION: Readonly<Record<string, TicketAdmissionRow>> = {
     ui: { receiveAll: false, listedUnaddressed: 'ignore', unlistedAddressed: 'explicit', unlistedUnaddressed: 'ignore' },
     im: { receiveAll: false, listedUnaddressed: 'inferred', unlistedAddressed: 'inferred', unlistedUnaddressed: 'ignore' },
+    chat: { receiveAll: false, listedUnaddressed: 'inferred', unlistedAddressed: 'inferred', unlistedUnaddressed: 'ignore' },
     webhook: { receiveAll: true, listedUnaddressed: 'inferred', unlistedAddressed: 'inferred', unlistedUnaddressed: 'inferred' },
 }
 

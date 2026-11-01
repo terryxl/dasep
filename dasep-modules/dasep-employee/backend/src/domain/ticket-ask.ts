@@ -21,6 +21,7 @@
  *    （群聊卡片、答复入口都靠它拿 askId）。渲染与解析必须成对，测试里 round-trip 钉住。
  */
 
+import { normalizeForMatch } from '@dasep-ai/common'
 import { isoTime, threadKey, type Trigger } from './ticket-core/index.ts'
 
 /** 问询状态机：`pending`（待投递）→ `delivered`（已投递等答复）→ 终态三选一。 */
@@ -96,34 +97,15 @@ const SKIP_WORDS = new Set([
 ])
 
 /**
- * emoji 与符号装饰（`好的👌` 的 👌、`收到✅` 的 ✅、肤色修饰符、ZWJ）。
- *
- * 必须在归一化里去掉：`不用了👌` 是群里最常见的回法，留着 emoji 就匹配不上跳过词表，
- * 会被当成「一句说明」——于是既不跳过也不指派，事情原地踏步。
- */
-const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}]/gu
-
-/**
  * 答复文本归一化：全角转半角、去 emoji、小写、去空白与常见标点。
  *
  * 只用于**判定**（是不是跳过词 / 是不是序号 / 命中了谁），原文另存 ——
  * 人的措辞是审计证据，不能被归一化改掉。
+ *
+ * 实现复用 `dasep-common`：判定层（寒暄识别）与这里必须用**同一套**归一化，
+ * 否则同一句话在两个入口会得到不同结论。
  */
-export function normalizeAnswer(text: string): string {
-    let out = ''
-    for (const ch of text) {
-        const code = ch.codePointAt(0) ?? 0
-        // 全角 ASCII（！-～）与全角空格转半角；全角数字/字母同此区间。
-        if (code === 0x3000) out += ' '
-        else if (code >= 0xff01 && code <= 0xff5e) out += String.fromCodePoint(code - 0xfee0)
-        else out += ch
-    }
-    return out
-        .replace(EMOJI_RE, '')
-        .toLowerCase()
-        .replace(/[\s]+/g, '')
-        .replace(/[，。！？、；：""''（）【】《》,.!?;:'"()\[\]{}<>~`|\\/+=*&^%$#@_-]/g, '')
-}
+export const normalizeAnswer = normalizeForMatch
 
 /** 'source:id' → `ThreadRef`（首次出现冒号处切分；`source` 本身可以含冒号，如 `webhook:mes`）。 */
 export function threadRefOf(key: string): { source: string; id: string } {

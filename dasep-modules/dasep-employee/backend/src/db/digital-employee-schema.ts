@@ -301,11 +301,18 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     reclaim_count INTEGER NOT NULL DEFAULT 0,                   -- F5：SLA 回收次数（达 maxReclaims 升级人工）
     last_reclaimed_at INTEGER,                                  -- F5：最近一次回收时刻（冷却基准）
     last_reclaim_owner_id TEXT,                                 -- F5：回收时的负责人（冷却只约束这个人）
+    review_state  TEXT,                                        -- 2026-11-01 交付验收：NULL=无需验收(=直接完成) / submitted=待验收 / accepted=通过 / rejected=打回
+    submitted_at  INTEGER,                                     -- 交付时刻（NULL=未交付；打回后清空，重新计时）
+    reviewed_at   INTEGER,                                     -- 验收时刻（人工点头或超时自动通过）
+    reviewed_by   TEXT,                                        -- 验收人：user:<uuid> / employee:<uuid> / system:timeout
+    review_note   TEXT,                                        -- 验收意见（打回时是原因，会转给员工）
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS idx_dasep_task_team ON dasep_task (team_id, status);
 CREATE INDEX IF NOT EXISTS idx_dasep_task_owner ON dasep_task (owner_id);
+-- 待验收扫描（超时自动通过 + 面板列表）：只索引待验收那一小撮，不占正常任务的成本。
+CREATE INDEX IF NOT EXISTS idx_dasep_task_review ON dasep_task (submitted_at) WHERE review_state = 'submitted';
 -- 幂等建任务：同团队同来源键只允许一条（NULL 不参与唯一约束 → 人工任务可重名）。
 CREATE UNIQUE INDEX IF NOT EXISTS uq_dasep_task_source ON dasep_task (team_id, source_key) WHERE source_key IS NOT NULL;
 `
@@ -695,6 +702,13 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             ['reclaim_count', 'INTEGER NOT NULL DEFAULT 0'],
             ['last_reclaimed_at', 'INTEGER'],
             ['last_reclaim_owner_id', 'TEXT'],
+            // 2026-11-01：交付验收（review_state 用列而不是第四种 status —— status 的 CHECK
+            // 在旧库上放宽必须重建表，而验收态与「叫停」同构：都是对终态/执行态的一层标注）。
+            ['review_state', 'TEXT'],
+            ['submitted_at', 'INTEGER'],
+            ['reviewed_at', 'INTEGER'],
+            ['reviewed_by', 'TEXT'],
+            ['review_note', 'TEXT'],
         ]
         for (const [col, ddl] of taskMissing) {
             if (!taskNames.has(col)) {
@@ -706,6 +720,11 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 幂等就只剩应用层的「先查后插」（并发下仍会放进来两条）。
         await db.exec(
             'CREATE UNIQUE INDEX IF NOT EXISTS uq_dasep_task_source ON dasep_task (team_id, source_key) WHERE source_key IS NOT NULL',
+        )
+        // 同款理由：待验收扫描索引也必须无条件补（ALTER 不带索引，老库补完列后没有它，
+        // 超时自动通过与面板查询会退化成全表扫）。
+        await db.exec(
+            "CREATE INDEX IF NOT EXISTS idx_dasep_task_review ON dasep_task (submitted_at) WHERE review_state = 'submitted'",
         )
     }
     // 2026-10-29：团队工作空间列（任务会话 cwd / 沙箱可写边界）——历史库幂等补列。

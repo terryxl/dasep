@@ -292,8 +292,13 @@ test('restartSession(task)：任务查不到 → 会话照样建好，只是不�
     const restarted = await h.service.restartSession(h.employeeId, 'task', 'ghost-task-1')
     assert.equal(restarted.bootstrapped, false)
     assert.ok(restarted.session.sessionId !== '')
-    // 任务查不到 ⇒ 解析不出团队空间 ⇒ cwd 未知（回落 DSH 进程 cwd），且不谎报漂移
-    assert.equal(restarted.session.cwd, null)
+    // 任务查不到 ⇒ 解析不出团队空间 ⇒ 回落**员工默认空间**（不是 DSH 进程 cwd：
+    // 那是 vendor 源码目录，把员工的写操作丢进去等于让模型改自己的运行时代码）。
+    // 且不谎报漂移（没有「上次的 cwd」可漂）。
+    assert.ok(
+      typeof restarted.session.cwd === 'string' && restarted.session.cwd.includes(`employee-${h.employeeId}`),
+      `任务查不到时应回落员工默认空间，实际 ${String(restarted.session.cwd)}`,
+    )
     assert.equal(restarted.session.workspaceDrifted, false)
   } finally {
     await h.close()

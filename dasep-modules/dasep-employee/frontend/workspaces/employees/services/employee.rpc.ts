@@ -155,6 +155,9 @@ export const EMPLOYEE_METHODS = {
   /** 真人叫停任务（2026-10-29）：置终态 + 通知负责人 + 打断他正在跑的那一轮。 */
   taskCancel: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskCancel`,
   taskRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskRemove`,
+  // 交付验收（2026-11-01）：待验收列表 + 通过/打回
+  taskPendingReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingReview`,
+  taskReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskReview`,
   // S15 TaskRouter：目标解析 → 子任务 DAG 创建 + 派发
   taskPlan: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPlan`,
   taskDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatch`,
@@ -331,6 +334,18 @@ export interface TeamTaskWire {
   cancelledAt: number | null
   /** 认领开工时刻（null = 尚未认领；列表「开始时间」= claimedAt ?? createdAt）。 */
   claimedAt: number | null
+  /**
+   * 交付验收态（2026-11-01；null = 不走验收/未交付）。
+   * `submitted` 时 `status` 仍是 `in_progress` —— 判断「待验收」要看这个字段，不是 status。
+   */
+  reviewState: 'submitted' | 'accepted' | 'rejected' | null
+  /** 交付时刻（打回后清空）。 */
+  submittedAt: number | null
+  /** 验收时刻 / 验收人（`system:timeout` = 超时自动通过）。 */
+  reviewedAt: number | null
+  reviewedBy: string | null
+  /** 验收意见；打回时是原因。 */
+  reviewNote: string | null
   createdAt: number
   updatedAt: number
 }
@@ -638,6 +653,13 @@ export function useEmployeeRpc() {
       taskComplete: (id: string, expectedRevision: number) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskComplete, { args: { id, expectedRevision } }),
       taskRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.taskRemove, { args: { id } }),
+      /** 待验收列表（超时自动通过的兜底在后端 tick，前端只管展示）。 */
+      taskPendingReview: () => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskPendingReview, { args: {} }),
+      /** 验收：accept=通过并结算；reject 必须带 note（员工只看得见这句话）。 */
+      taskReview: (id: string, expectedRevision: number, decision: 'accept' | 'reject', note?: string) =>
+        rpc.call<{ task: TeamTaskWire; decision: 'accept' | 'reject'; notified: boolean }>(EMPLOYEE_METHODS.taskReview, {
+          args: { id, expectedRevision, decision, ...(note === undefined ? {} : { note }) },
+        }),
       /** 真人叫停任务：本次调用会打断负责人正在跑的那一轮（cancelledTurn=真的打断了）。 */
       taskCancel: (id: string, expectedRevision: number, reason?: string) =>
         rpc.call<{ task: TeamTaskWire; notified: boolean; cancelledTurn: boolean }>(EMPLOYEE_METHODS.taskCancel, {

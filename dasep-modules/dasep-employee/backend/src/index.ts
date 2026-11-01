@@ -27,9 +27,13 @@ import { createEmployeeMailboxService } from './employee-mailbox-service.js'
 import { createEmployeeRunningTurnRegistry } from './employee-running-turns.js'
 import { createEmployeeApprovalService } from './employee-approvals.js'
 import { createEmployeeCollabTools, type CollabToolRegistry } from './employee-collab-tools.js'
+import { afterAccept, type TaskSettleDeps } from './employee-task-settle.ts'
 // G1（2026-11-01）：常驻职责（对标 Grok Bot 的 routine）—— 定时闹钟 + 业务事件唤醒。
 import { createRoutineScheduler } from './employee-routine-scheduler.js'
 import { runRoutine } from './employee-routine-runner.js'
+import { registerTicketTick, runTicketTick } from './ticket-runtime.js'
+// T10（2026-11-01）：事件工单运行时装配（前九步的零件在这里接成一台机器）。
+import { createTicketService, type TicketService } from './ticket-service.js'
 import { pluginChannelMethods, type PluginManagerLike } from './plugin-market-rpc.js'
 
 export const name = 'dasep-employee-store'
@@ -412,11 +416,49 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   // 真正「卸载」由本模块自己 exec pnpm（见 plugin-market-rpc.ts 文件头）。
   const pluginManagerBox: { current: PluginManagerLike | null } = { current: null }
   subscribePluginManager(ctx, (m) => { pluginManagerBox.current = m })
+  /**
+   * T10（2026-11-01）事件工单运行时：把前九步的零件（仓储 / Policy / 判定 / 执行 / 问询 /
+   * 来源 / 订阅 / 看门狗）接成进程内单例。
+   *
+   * **默认不出流量**：`employeeModule.ticket` 默认 `acceptMode: observe` + `enabledRules: []`
+   * ⇒ 任何 inferred 都接不了；而「@员工 → 工单」这条流量本轮**没有**接
+   * （仍走任务板，方案 §19 的取舍未做）。真正能产生工单的只有 webhook / IM / RPC 显式推送。
+   *
+   * **fail-open**：装配失败只记 warn，`ticketService` 保持 undefined —— 四个 ticket RPC
+   * 会明确报「未装配」，其余功能完全不受影响。工单层是增量能力，不能拖垮数字员工模块。
+   */
+  let ticketService: TicketService | undefined
+  try {
+    ticketService = createTicketService({
+      dbPath: resolveDbPath(),
+      employees: employeeStore,
+      teams: teamStore,
+      taskBoard: taskBoardStore,
+      chat: chatStore,
+      sessions: sessionService,
+      settings: () => getEmployeeModuleSettings(),
+      log: (event, fields) => log().info(event, { where: `${WHERE.file}#ticket`, ...fields }),
+    })
+    // tick 是 async（先刷策略再评估）：这里自己接住异常，runTicketTick 的同步契约不变。
+    const running = ticketService
+    registerTicketTick(() => {
+      void running.tick().catch((err) => {
+        log().warn(`工单巡检本轮失败：${String(err)}`, { where: `${WHERE.file}#apply()` })
+      })
+    })
+    log().info('工单运行时已装配', {
+      where: `${WHERE.file}#apply()`,
+      policyVersion: ticketService.policyVersion(),
+      note: '默认不出流量（observe + 无启用规则）；产生工单需 webhook / IM / ticketIngest 显式推送',
+    })
+  } catch (err) {
+    log().warn(`工单运行时装配失败（ticket RPC 将报未装配，其余功能不受影响）：${String(err)}`, { where: `${WHERE.file}#apply()` })
+  }
   const routeDispose = registerModuleChannel(
     ctx,
     EMPLOYEE_CHANNEL,
     {
-      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService, runningTurns, routineStore),
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService, runningTurns, routineStore, ticketService),
       ...pluginChannelMethods(() => pluginManagerBox.current),
     },
   )
@@ -696,6 +738,20 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   // 容错闭环（mailbox 运行期重投）都直接挂在本 tick 上，不另建 timer（避免多 timer 竞态）。
   // awaiting 兜底超时可配（employeeModule.assign.intentAwaitingTimeoutSeconds，秒 → ms）。
   const awaitingTimeoutMs = () => getEmployeeModuleSettings().assign.intentAwaitingTimeoutSeconds * 1000
+  /**
+   * 验收收尾的依赖（超时自动通过用）。任一 store 未装配 → null，本 tick 跳过验收兜底。
+   *
+   * 用局部 const 收窄：这几个是模块级 `let ... | null`，直接塞进对象会让类型一直是
+   * `| null`（TS 不会为可变捕获变量保持收窄）。
+   */
+  const settleDepsOf = (): TaskSettleDeps | null => {
+    const tb = taskBoardStore
+    const cs = chatStore
+    const ts = teamStore
+    const es = employeeStore
+    if (tb === null || cs === null || ts === null || es === null) return null
+    return { taskBoard: tb, chat: cs, teams: ts, employees: es, mailbox: mailboxService }
+  }
   let supervisorTimer: ReturnType<typeof setInterval> | null = null
   // P0-2：防重入 in-flight 锁（与 outbox / leadIntent 同款）—— 60s 一轮重活，回调未结束时下一 tick 不进入。
   const supervisorBusy = { v: false }
@@ -750,6 +806,36 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           } catch {
             // 单条兜底失败不阻断其余（下轮重试；attempts 上限已在 listAwaitingOlderThan 兜底）
           }
+        }
+        // 交付验收超时自动通过（2026-11-01）：验收是**人的动作**，人一忙就忘。没有兜底时
+        // 任务会永久挂在「待验收」，看板越堆越多，最后没人再看它。
+        // 留痕：`reviewed_by = 'system:timeout'` —— 面板上能与「人工点头」区分开，不假装是真人验的。
+        try {
+          const autoHours = getEmployeeModuleSettings().task.autoAcceptHours
+          if (autoHours > 0) {
+            const deadline = Date.now() - autoHours * 3_600_000
+            const settle = settleDepsOf()
+            for (const waiting of await taskBoardStore!.listPendingReview(50)) {
+              if (waiting.submittedAt === null || waiting.submittedAt > deadline) continue
+              try {
+                const note = `超时 ${autoHours} 小时未验收，自动通过`
+                const settled = await taskBoardStore!.acceptReview(waiting.id, waiting.revision, 'system:timeout', note)
+                if (settle !== null) {
+                  await afterAccept(settle, settled, settled.ownerId ?? 'system:timeout', 'system:timeout', note)
+                }
+                log().info('待验收超时 → 自动通过', {
+                  where: `${WHERE.file}#apply()`,
+                  taskId: settled.id,
+                  ownerId: settled.ownerId,
+                  waitedMs: Date.now() - (waiting.submittedAt ?? Date.now()),
+                })
+              } catch {
+                // 单条失败（并发被人工抢先验收 / revision 变了）不阻断其余
+              }
+            }
+          }
+        } catch (err) {
+          log().warn('验收超时兜底失败（下轮重试）', { where: `${WHERE.file}#apply()`, error: String(err) })
         }
         // P5 / S34 SLA 看门狗：扫描 in_progress 任务，用 common 的 evaluateWatchLevel 做三段式分类，
         // 仅在本轮评级相对上轮「翻转」时动作一次（写 sla_state + 通知），避免每 60s 刷屏。
@@ -958,6 +1044,14 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         } catch (err) {
           log().warn(`常驻职责本轮失败：${String(err)}`, { where: `${WHERE.file}#apply()` })
         }
+        // G2（2026-11-01）工单看门狗 + 过期问询收尸：**同一个 60s tick**（方案 §8 禁止另开定时器）。
+        // 工单运行时在第 10 步装配；未装配时 `runTicketTick()` 直接返回 false（零副作用）。
+        // 独立 try/catch：工单层出问题绝不能拖垮 SLA / 容错闭环。
+        try {
+          runTicketTick()
+        } catch (err) {
+          log().warn(`工单看门狗本轮失败：${String(err)}`, { where: `${WHERE.file}#apply()` })
+        }
 
     } catch {
       // 单轮巡检失败不阻断（下轮重试）
@@ -990,6 +1084,14 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     leadIntentStore = null
     employeeMarketStore = null
     routineStore = null
+    // 工单运行时：先摘 tick（避免关库之后还被巡检撞上），再关三条独立连接。
+    registerTicketTick(undefined)
+    try {
+      ticketService?.close()
+    } catch {
+      /* 已关或从未打开 */
+    }
+    ticketService = undefined
     routeDispose()
     await db.close()
   }

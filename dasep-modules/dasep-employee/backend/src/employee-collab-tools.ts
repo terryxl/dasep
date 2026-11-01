@@ -40,6 +40,7 @@ import type { EmployeeSessionService } from './employee-session-service.js'
 import { matchEmployeesForGoal, type EmployeeMatcherDeps } from './employee-matcher.js'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
+import { announceSubmitted, unblockDependents, type TaskSettleDeps } from './employee-task-settle.ts'
 
 /** 团队行（`ITeamStore.list()` 元素；Lead 工具复用）。 */
 type TeamRow = Awaited<ReturnType<ITeamStore['list']>>[number]
@@ -121,6 +122,14 @@ export interface EmployeeCollabToolsDeps {
 
 /** 创建协作工具集（index.ts apply 时调用一次并逐个 register）。 */
 export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): EmployeeCollabToolDefinition[] {
+    /** 收尾动作的窄依赖（见 employee-task-settle.ts：RPC 的验收路径用的是同一个实现）。 */
+    const settleDeps: TaskSettleDeps = {
+        taskBoard: deps.taskBoard,
+        chat: deps.chat,
+        teams: deps.teams,
+        employees: deps.employees,
+        mailbox: deps.mailbox,
+    }
     const auditLog = (entry: AuditEntry): void => {
         deps.audit.record(entry).catch(() => {
             /* 审计失败不阻断工具（附带责任），静默同 office-tools 口径 */
@@ -296,34 +305,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
       } catch {
         /* 播报失败不影响完成落库 */
       }
-      // ② 自动解锁后继串行任务
-      try {
-        const all = await deps.taskBoard.listByTeam(completed.teamId)
-        for (const succ of all) {
-          if (succ.id === completed.id) continue
-          if (succ.status === 'completed' || succ.cancelledAt !== null) continue
-          if (!succ.blockedBy.includes(completed.id)) continue
-          if (succ.ownerId === null || succ.status !== 'pending') continue
-          // 该后继的全部前置都必须已完成才解锁
-          let ready = true
-          for (const depId of succ.blockedBy) {
-            const dep = await deps.taskBoard.get(depId)
-            if (dep === undefined || dep.status !== 'completed') {
-              ready = false
-              break
-            }
-          }
-          if (!ready) continue
-          try {
-            const c = await deps.taskBoard.claim(succ.id, succ.revision, succ.ownerId)
-            await deps.mailbox.dispatchTask(succ.ownerId, completer.id, { id: c.id, title: c.title, teamId: completed.teamId })
-          } catch {
-            /* 解锁失败不阻断完成 */
-          }
-        }
-      } catch {
-        /* 同上 */
-      }
+      // ② 自动解锁后继串行任务（实现在 employee-task-settle.ts：验收通过走的是同一段，
+      //    两条路各写一份迟早会走岔）
+      await unblockDependents(settleDeps, completed, completer.id)
     }
 
     const taskWire = (t: TeamTask): Record<string, unknown> => ({
@@ -338,6 +322,10 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         retryCount: t.retryCount,
         // 叫停标记（status 仍是 completed，本字段区分「做完」与「被叫停」）。
         cancelledAt: t.cancelledAt,
+        // 交付验收：员工要能看见「上次被打回的原因」，否则只知道失败了不知道改哪。
+        reviewState: t.reviewState,
+        reviewNote: t.reviewNote,
+        submittedAt: t.submittedAt,
     })
 
     const defs: EmployeeCollabToolDefinition[] = [
@@ -390,8 +378,10 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         {
             name: 'task_complete',
             description:
-                '【协作必需】标记任务完成并写总结。任务真正做完（产出已交付/结论已形成）才调用；' +
-                '做完不标记 = 任务永久挂在「进行中」。总结会展示给 Lead 与真人。',
+                '【协作必需】交付任务并写总结。任务真正做完（产出已交付/结论已形成）才调用；' +
+                '做完不交付 = 任务永久挂在「进行中」。' +
+                '交付后通常还要等真人验收：验收通过才真正结算（并解锁后继任务），被打回会带原因让你返工。' +
+                '总结会展示给 Lead 与真人。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -413,22 +403,37 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 if (task === undefined) return toolError(`任务不存在：${taskId}。`)
                 if (task.ownerId !== emp.id) return toolError(`任务「${task.title}」不属于你，无法标记完成。`)
                 if (task.status === 'completed') return `任务「${task.title}」此前已完成。`
+                if (task.reviewState === 'submitted') {
+                    return `任务「${task.title}」已交付，正在等待真人验收；验收通过后会自动结算，无需重复提交。`
+                }
                 const at = Date.now()
-                // 先落完成小结作检查点，再置 completed（CAS 各自回读 revision，两步都成功才算完成）。
+                // 先落小结作检查点（两种模式都要：打回后员工得知道自己上次交的是什么）。
                 await deps.taskBoard.progress(taskId, task.revision, { checkpoint: { note: summary, stage: 'done', at } })
                 const fresh = await deps.taskBoard.get(taskId)
-                const done = await deps.taskBoard.complete(taskId, (fresh ?? task).revision)
+                // 验收开（默认）→ **只交付，不结算**：什么时候算完由人点头决定。
+                // 关掉验收 → 完全回到旧行为（打勾即完成），旧用户不会有任何感知差异。
+                const reviewOn = getEmployeeModuleSettings().task.reviewMode === 'on'
+                const done = reviewOn
+                    ? await deps.taskBoard.submit(taskId, (fresh ?? task).revision)
+                    : await deps.taskBoard.complete(taskId, (fresh ?? task).revision)
                 // P0-4：主线会话的「完成任务」计数 +1（按任务数重构会话的触发依据；旁路失败不阻断）。
+                // 计数记在**交付**而不是验收通过上：验收是人的动作，可能隔天才点，
+                // 而会话重建看的是「这个员工这段时间干了多少活」。
                 void deps.sessions?.bumpTaskCount(emp.id)
                 auditLog({
                     actorKind: 'employee',
                     employeeId: emp.id,
                     userId,
                     teamId: done.teamId,
-                    action: 'task/complete-tool',
+                    action: reviewOn ? 'task/submit-tool' : 'task/complete-tool',
                     target: taskId,
-                    detailJson: JSON.stringify({ title: done.title, chars: summary.length }),
+                    detailJson: JSON.stringify({ title: done.title, chars: summary.length, reviewMode: reviewOn }),
                 })
+                if (reviewOn) {
+                    // 交付播报（不说「已完成」—— 这时候还没完，说完了就是骗人）
+                    await announceSubmitted(settleDeps, done, emp, summary)
+                    return `任务「${done.title}」已交付，等待真人验收；验收通过才结算并解锁后继任务，被打回会带原因通知你返工。`
+                }
                 // 完成钩子：团队聊天室播报结果并 @ Lead；自动解锁依赖本任务的后继串行任务。
                 await announceAndUnblock(done, summary, emp)
                 return `任务「${done.title}」已完成并记录小结。`

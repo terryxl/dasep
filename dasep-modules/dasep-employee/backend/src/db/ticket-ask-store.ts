@@ -175,8 +175,10 @@ export class SqliteTicketAskStore implements ITicketAskStore {
     }
 
     countByThread(threadKey: string): number {
+        // 数**全部**历史，含 superseded / expired：预算防的是「同一话题反复打扰人」，
+        // 被新问询替代的那条当时也投递过、人也看到过，算一次。
         const row = this.db
-            .prepare("SELECT COUNT(*) AS n FROM dasep_ticket_ask WHERE thread_key = ? AND status <> 'superseded'")
+            .prepare('SELECT COUNT(*) AS n FROM dasep_ticket_ask WHERE thread_key = ?')
             .get(threadKey) as { n?: number } | undefined
         return Number(row?.n ?? 0)
     }
