@@ -13,20 +13,21 @@
  *     「思考执行中…」瞬态）—— **不再复用壳 ChatHistory**，因为壳 ChatHistory 与「新建任务」共用，
  *     改它会波及新建任务；模块内自研组件只被数字员工侧引用，零波及。
  *
- * **P1：会话模型 =「永续主线 + 显式分叉」。**
- * 默认**接着聊**（同一条主线会话，人格/记忆连贯）；只有用户显式点「＋新建」才**归档旧会话、开一条新主线**。
- * 归档的会话不删，头部选择器可切回去查阅（只读）。
- *   - `chatOpen` 给我的那条 = **当前主线**（active），可收发；
- *   - `sessionList` 拉全部会话（含 closed），选择器按最近活跃倒序；
- *   - 选中某条历史 → `viewSessionId` 指向它，此时**只是查阅**：老的 DSH 会话仍能被 follow，
- *     所以历史能完整回放，但输入区禁用（归档会话继续投喂会把「主线」语义搞崩，也不该复活旧会话）。
+ * **会话模型（2026-11-01 定稿）：一条永续主线，不再分叉。**
+ * 数字员工的用法是「在同一条会话里持续派活」—— 人格、记忆、任务上下文都在这一条上累积。
+ * 因此原先的「会话（切换/查阅归档）」与「＋新建（归档主线、开新主线）」两个入口
+ * **连同它们的状态与逻辑一起删除**：
+ *   - 不再拉 `sessionList`、不再有归档只读态、不再有 `viewSessionId`；
+ *   - `chatOpen` 返回的那条就是唯一会话，接着聊即冷恢复（DSH 侧会话本就持久化）；
+ *   - 真需要换上下文时，DSH 自己的自动重构会按轮次/任务阈值重开主线，并在头部提示（见 rebuilt 条）。
+ * 唯一保留的「重开」是群聊工作空间漂移时的修复入口（cwd 不一致会让沙箱可写根判错）。
  *
  * **为什么不再走 `rpc.chatSend`**：两条路最终同一个 `session/prompt`，但 `chatSend` 只回一张受理回执，
  * 回复必须靠 follow 流才看得见；`useChatSession.submit` 把「提交 + 乐观气泡 + 流订阅 + 超时重试 +
  * 并发闸门」打包好了。persona / 能力白名单是 **host 装配插件**在该会话装配链上注入的，与谁提交无关，
  * 换成直发没有语义损失。
  *
- * 自持状态：会话 open 结果、会话清单、当前查阅对象、输入草稿、打开/发送错误提示、待发送附件、链路视图切换。
+ * 自持状态：会话 open 结果、输入草稿、打开/发送错误提示、待发送附件、链路视图切换。
  * 挂载即 chatOpen（父级以 employeeId 为 key 渲染，切换员工 = 重挂载 = 重新开会话）；
  * 附件暂存桶走全局 draftAttachments store（按员工 id 分桶）。
  */
@@ -51,12 +52,11 @@ import {
 } from '@dasep-ai/component'
 import type { MockUiDefinition, TaskPlanCardTask } from '@dasep-ai/component'
 import { encodeQuotes, type QuoteRef } from '@dasep-ai/common'
-import type { EmployeeDetail, EmployeeSession } from '@domain/index'
+import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import { ChatComposer } from './ChatComposer'
 import TaskListPanel from './TaskListPanel'
-import NewSessionDialog from './NewSessionDialog'
 import { avatarById, employeeAvatar } from './market/employeeAvatars'
 import { buildMockEmployeeChat } from '../../data/mock-chat-history'
 import type { QuoteJumpRequest } from './EmployeeChatMessages'
@@ -152,22 +152,6 @@ function markRebuildSeen(sessionId: string): Set<string> {
  */
 const EmployeeChatMessages = lazy(() => import('./EmployeeChatMessages'))
 
-/** 会话条目标题：优先 dasep.db 的员工会话标题（隔离落地 userTitle），无标题回落「序号 + 时间戳」。 */
-function sessionLabel(s: EmployeeSession, index: number): string {
-  const t = s.userTitle?.trim()
-  if (t !== undefined && t !== null && t !== '') return t
-  const d = new Date(s.lastActiveAt || s.createdAt)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const stamp = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-  return `#${index + 1} · ${stamp}`
-}
-
-/** 会话条副标题：状态一目了然（进行中 / 已叫停 / 已归档只读）。 */
-function sessionMeta(s: EmployeeSession): string {
-  if (s.status === 'closed') return '已归档 · 只读'
-  return s.interruptedAt !== null ? '已叫停' : '进行中'
-}
-
 export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, onRenameEmployee, mentionCandidates }: {
   employeeId: string
   /** 当前员工详情（头部展示名字/在线状态；查不到时降级显示 id）。 */
@@ -197,19 +181,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   const [rebuildSeen, setRebuildSeen] = useState<Set<string>>(() => readRebuildSeen())
   /** 会话打开阶段的错误（员工停用 / DSH 会话服务未装配等）；发送/流的错误由 hook 自己持有。 */
   const [chatError, setChatError] = useState<string | null>(null)
-  /** P1：该员工的全部会话（含已归档），按最近活跃倒序 —— 选择器数据源。 */
-  const [sessions, setSessions] = useState<EmployeeSession[]>([])
-  /** P1：当前**查阅**的会话 id（null = 看主线）。归档会话可查阅但不可发。 */
-  const [viewSessionId, setViewSessionId] = useState<string | null>(null)
-  /** 选择器面板开合。 */
-  const [menuOpen, setMenuOpen] = useState(false)
-  /** 「新建会话」中的忙碌态（归档 + 重开两步，期间禁点）。 */
-  const [forking, setForking] = useState(false)
-  /**
-   * 「新建会话」二次确认弹窗（2026-11-01）：新建会归档当前主线、上下文清零且不可逆，
-   * 必须先把影响讲清楚再执行 —— 按钮只开这个弹窗，真正的动作在弹窗确认后走 `startNewSession`。
-   */
-  const [newSessionAsk, setNewSessionAsk] = useState(false)
   const [draft, setDraft] = useState('')
   /**
    * 待发送引用（2026-10-30，与「新建任务」Chat 页同一套做法）：
@@ -236,20 +207,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   /** 当前视图（开关关闭时恒按「对话」渲染）。 */
   const [view, setView] = useState<'chat' | 'chain'>('chat')
 
-  /** P1：拉该员工的全部会话清单（含已归档）。清单失败不影响主流程：退化成「只有主线可选」。 */
-  const reloadSessions = useCallback(() => {
-    rpc.sessionList(employeeId)
-      .then((list) => setSessions(list))
-      .catch(() => setSessions([]))
-  }, [employeeId, rpc])
-
   /**
    * 会话流水：follow 该会话的 DSH 事件流，增量投影出**消息列表 + 调用链 +流式尾帧**。
    *
    * ⚠️ 会话必须是 `chatOpen` / 会话清单里拿到的那些：这条映射是员工维度的锚点（存档、任务投递、审计都对它），
    * 让 hook 自己 createSession 会绕开映射。未拿到 sessionId 时传 null —— hook 停在 idle，不建流。
    */
-  const followSessionId = viewSessionId ?? chatSession?.sessionId ?? null
+  const followSessionId = chatSession?.sessionId ?? null
   const chat = useChatSession(followSessionId, {
     // 发送前把暂存附件上传成 DSH content part（上传要用真实会话 id，由 hook 在提交时注入）
     attachmentParts: (sid) => attachments.serialize(sid),
@@ -257,10 +221,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     onAttachmentsConsumed: () => attachments.clear(),
   })
 
-  /** 当前查阅的会话行（用于判断归档只读）。 */
-  const viewingSession = sessions.find((s) => s.sessionId === followSessionId) ?? null
-  /** 只读：正在看一条已归档的历史会话（不能往里发消息）。 */
-  const readOnly = viewingSession !== null && viewingSession.status === 'closed'
   /**
    * 叫停（2026-10-31 调整）：顶栏「叫停/恢复」按钮移除，叫停入口挪进「任务列表」浮动面板
    * 每行的「⋮ → 叫停」（rpc.taskCancel：真打断该任务正在跑的轮次）。
@@ -478,8 +438,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     setChatError(null)
     setChatSession(null)
     setDraft('')
-    setViewSessionId(null)
-    setMenuOpen(false)
     // S37：任务模式开「每任务独立会话」（子键 = taskId），与单聊主线隔离。
     const open$ = taskId !== undefined
       ? rpc.taskChatOpen(employeeId, taskId)
@@ -488,41 +446,15 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
       .then((session) => {
         if (!alive) return
         setChatSession(session)
-        // 任务模式每任务只有一条会话，无分叉清单；普通单聊才拉全量会话选择器。
-        if (taskId === undefined) reloadSessions()
       })
       .catch((err) => { if (alive) setChatError(err instanceof Error ? err.message : String(err)) })
     return () => { alive = false }
-  }, [employeeId, rpc, reloadSessions, taskId])
+  }, [employeeId, rpc, taskId])
 
   /**
-   * P1：「新建会话」= 归档当前主线 + 开一条新主线（**显式分叉**，默认仍是接着聊）。
-   * 顺序不能反：先 chatClose（主线置 closed，后续 chatOpen 幂等才会真的新建而非复用），
-   * 再 chatOpen（建新会话 + 写映射），最后回首线并刷新清单。
-   */
-  const startNewSession = async () => {
-    if (forking || taskId !== undefined) return
-    // 确认弹窗在这里收口：无论从哪儿触发，一旦真的开始执行就先关掉，避免「弹窗还在但已经归档了」。
-    setNewSessionAsk(false)
-    setForking(true)
-    try {
-      await rpc.chatClose(employeeId)
-      const next = await rpc.chatOpen(employeeId)
-      setViewSessionId(null)
-      setMenuOpen(false)
-      setChatSession(next)
-      setDraft('')
-      reloadSessions()
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setForking(false)
-    }
-  }
-
-  /**
-   * 重开会话（按当前群聊工作空间重建）：用在检测到 cwd 漂移时，或人主动想清空上下文。
-   * 与「＋新建」的区别：这条会先打断旧会话的活跃轮、并按空间解析建 cwd；任务模式还会补投任务上下文。
+   * 重开会话（按当前群聊工作空间重建）：只在检测到 cwd 漂移时给人点。
+   * 这是「会话管理」功能里**唯一**保留的入口 —— 不是给用户换话题用的（换话题请直接聊，
+   * DSH 会按轮次阈值自己重构主线并提示）。
    */
   const restartCurrentSession = async (): Promise<void> => {
     if (restarting || chatSession === null) return
@@ -537,9 +469,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     setChatError(null)
     try {
       const r = await rpc.sessionRestart(employeeId, chatSession.chatKind, taskId ?? '')
-      setViewSessionId(null)
       setChatSession(r.session)
-      reloadSessions()
     } catch (err) {
       setChatError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -619,7 +549,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 附件不清：`onAttachmentsConsumed` 只在 DSH 受理成功后触发，失败的附件仍留在暂存桶里可直接重发。
    */
   const sendMessage = async () => {
-    if (chatSession === null || readOnly) return
+    if (chatSession === null) return
     const text = draft
     const body = composeFileRefs(attachments.fileRefs(), text.trim())
     if (body.trim() === '' && attachments.items.length === 0) return
@@ -711,9 +641,12 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
             <span className={styles.chatRole} title={employee.role}>{employee.role}</span>
           ) : null}
         </span>
-        {/* 会话控制区（2026-10-31）：全部改「图标+文字」幽灵按钮，hover 出用途提示。
-            任务列表 = 该员工进行中任务的浮动竖条（叫停挪进每行 ⋮ 菜单）；
-            会话 = 弹层切换/查阅历史会话（含已归档只读）；新建 = 归档当前主线并开新主线。 */}
+        {/* 会话控制区（2026-11-01 精简）：只留「任务列表」。
+            「会话 / 新建」两个入口连同它们的逻辑（会话清单、归档只读查阅、归档后重开主线）
+            一起删掉 —— 数字员工的实际用法是**在同一条主线会话里持续派活**，
+            分叉/归档只会制造「刚聊过的它怎么不记得了」的困惑，没有真实收益。
+            只有一个例外保留：群聊工作空间漂移时的「重开会话」提示条（见下），
+            那是修 cwd 不一致的必要操作，不是会话管理功能。 */}
         {taskId !== undefined ? (
           <div className={styles.ssnWrap}>
             <button
@@ -736,72 +669,19 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               {ICONS['filecheck']}
               任务列表
             </button>
-            <button
-              type="button"
-              className={styles.headGhost}
-              disabled={chatSession === null}
-              title="切换会话：弹层列出他的全部会话（含已归档），选中可切回只读查阅"
-              onClick={() => setMenuOpen((v) => !v)}
-            >
-              {ICONS['chat']}
-              会话 {sessions.length}
-            </button>
-            <button
-              type="button"
-              className={styles.headGhost}
-              disabled={chatSession === null || forking}
-              title="新建会话：归档当前主线并开一条空白主线（会先弹确认，讲清归档的影响）"
-              onClick={() => setNewSessionAsk(true)}
-            >
-              {ICONS['plus']}
-              {forking ? '新建中…' : '新建'}
-            </button>
-            {menuOpen && (
-              <div className={styles.ssnMenu}>
-                {sessions.length === 0 && <div className={styles.ssnMeta}>暂无其它会话</div>}
-                {sessions.map((s, i) => (
-                  <button
-                    key={s.sessionId}
-                    type="button"
-                    className={s.sessionId === followSessionId ? `${styles.ssnItem} ${styles.ssnItemActive}` : styles.ssnItem}
-                    onClick={() => {
-                      // active 的会话就是主线，回主线统一用 null 表示（避免「主线被当成查阅会话」）
-                      setViewSessionId(s.status === 'active' ? null : s.sessionId)
-                      setMenuOpen(false)
-                    }}
-                  >
-                    <span className={styles.ssnName}>{sessionLabel(s, i)}</span>
-                    <span className={styles.ssnMeta}>{sessionMeta(s)}</span>
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
         )}
       </div>
-      {/* 「新建会话」二次确认（2026-11-01）：说明归档的用途与影响，确认后才真正归档并新建。 */}
-      {newSessionAsk && (
-        <NewSessionDialog
-          employeeName={employee?.name}
-          onCancel={() => setNewSessionAsk(false)}
-          onConfirm={() => void startNewSession()}
-        />
-      )}
-      {readOnly && (
-        <div className={styles.ssnNotice}>
-          正在查阅已归档的历史会话（只读）。要继续对话请切回主线或新建会话。
-        </div>
-      )}
       {/* 自动重构提示（2026-10-31）：后端按「轮次 / 任务数」阈值重开了主线，上下文已交接。
           不提示的话用户会觉得「刚才聊的东西它怎么不记得了」——这是静默优化最容易踩的坑。 */}
-      {viewSessionId === null && chatSession !== null && chatSession.rebuilt !== null && !rebuildSeen.has(chatSession.sessionId) && (
+      {chatSession !== null && chatSession.rebuilt !== null && !rebuildSeen.has(chatSession.sessionId) && (
         <div className={styles.chatRebuildBar}>
           <span className={styles.chatDriftText}>
-            会话已归档重开（
+            会话已自动归档重开（
             {chatSession.rebuilt.trigger === 'tasks'
               ? `按任务数 ${chatSession.rebuilt.threshold} 个`
               : `按对话轮次 ${chatSession.rebuilt.threshold} 轮`}
-            触发）：上下文已交接给新会话，原会话仍可在左侧「会话」里查看。
+            触发）：上下文已交接给新会话，可以接着派活。
           </span>
           <button type="button" className={styles.ssnBtn} onClick={() => setRebuildSeen(markRebuildSeen(chatSession.sessionId))}>
             知道了
@@ -882,8 +762,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
         value={draft}
         onChange={setDraft}
         onSend={() => void sendMessage()}
-        placeholder={readOnly ? '已归档会话为只读' : '给员工派活儿…（可把文件拖到这里，或点右侧回形针上传）'}
-        disabled={readOnly}
+        placeholder="给员工派活儿…（可把文件拖到这里，或点右侧回形针上传）"
         sendDisabled={chatSession === null || !hasPayload}
         busy={chat.working}
         onStop={() => chat.cancel()}

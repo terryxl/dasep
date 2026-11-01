@@ -8,12 +8,12 @@
  *   1. 能力交集：白名单 ∩ 可见集（权限档 × 任务档 light/strong 轴）；有序、去重、保留白名单顺序；
  *   2. skill 引用硬拒：缺失列表计算（未安装/未启用即缺失），去重保序；
  *   3. 状态归一：只认 active/disabled，脏值回落 active；
- *   4. S7 员工 deny：白名单空 = 不裁（声明式）；非空 = 注册集 − 白名单，去重排序；
+ *   4. S7 员工 deny：白名单空 = 没配 → 摘全部（fail-closed）；非空 = 注册集 − 白名单，去重排序；
  *   5. S7 persona 段：role/persona/能力声明组装；白名单空省略能力段。
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { intersectCapabilities, missingSkillReferences, normalizeEmployeeStatus, employeeDenyTools, buildEmployeePersonaSection, projectRoster, selectUndelivered, nextPending, countPending, payloadBytes, validateEnqueue, planGoalTasks } from '../dasep-modules/dasep-employee/backend/dist/domain/index.js'
+import { intersectCapabilities, missingSkillReferences, normalizeEmployeeStatus, employeeDenyTools, effectiveEmployeeTools, narrowestSandboxMode, buildEmployeePersonaSection, projectRoster, selectUndelivered, nextPending, countPending, payloadBytes, validateEnqueue, planGoalTasks } from '../dasep-modules/dasep-employee/backend/dist/domain/index.js'
 import { type MailboxMessage } from '../dasep-modules/dasep-employee/backend/src/domain/index.ts'
 
 test('intersectCapabilities：白名单 ∩ 可见集，保留白名单顺序', () => {
@@ -58,8 +58,8 @@ test('normalizeEmployeeStatus：只认 active/disabled，脏值回落 active', (
 
 // ---------- S7：员工 deny（声明式白名单裁剪） ----------
 
-test('employeeDenyTools：白名单为空 = 未配置 → 不裁（返回空）', () => {
-  assert.deepEqual(employeeDenyTools(['read', 'write'], []), [])
+test('employeeDenyTools：白名单为空 = 没配 → 摘掉全部已注册工具（fail-closed）', () => {
+  assert.deepEqual(employeeDenyTools(['read', 'write'], []), ['read', 'write'])
 })
 
 test('employeeDenyTools：非空白名单 = 注册集 − 白名单，去重排序', () => {
@@ -78,6 +78,32 @@ test('employeeDenyTools：白名单含未注册名 → 不影响（只按注册�
   assert.deepEqual(employeeDenyTools(['read'], ['read', 'ghost-tool']), [])
 })
 
+// ---------- 2026-11-01：技能轴 + 权限档（都只认员工配置） ----------
+
+test('effectiveEmployeeTools：只有白名单 → 就是白名单本身（技能空则不给 skill 入口）', () => {
+  assert.deepEqual(effectiveEmployeeTools(['read', 'write'], [], []), ['read', 'write'])
+  assert.ok(!effectiveEmployeeTools(['read'], [], ['officeRead']).includes('skill'))
+})
+
+test('effectiveEmployeeTools：配了技能 → 技能声明的工具进集合，并补 skill 入口', () => {
+  assert.deepEqual(
+    effectiveEmployeeTools(['read'], ['docx'], ['word_create', 'word_read']),
+    ['read', 'word_create', 'word_read', 'skill'],
+  )
+})
+
+test('effectiveEmployeeTools：白名单与技能工具重复 → 去重保序', () => {
+  assert.deepEqual(effectiveEmployeeTools(['read', 'word_read'], ['docx'], ['word_read']), ['read', 'word_read', 'skill'])
+})
+
+test('narrowestSandboxMode：取最窄；none 视作 read-only；全脏值 → read-only', () => {
+  assert.equal(narrowestSandboxMode(['danger-full-access', 'workspace-write']), 'workspace-write')
+  assert.equal(narrowestSandboxMode(['none', 'danger-full-access']), 'read-only')
+  assert.equal(narrowestSandboxMode([]), 'read-only')
+  assert.equal(narrowestSandboxMode([null, undefined, 'whatever']), 'read-only')
+  assert.equal(narrowestSandboxMode(['read-only']), 'read-only')
+})
+
 // ---------- S7：persona 段组装 ----------
 
 test('buildEmployeePersonaSection：role + persona + 能力白名单声明', () => {
@@ -91,17 +117,27 @@ test('buildEmployeePersonaSection：role + persona + 能力白名单声明', () 
   assert.match(sec.text, /未列出的工具一律不可用/)
 })
 
-test('buildEmployeePersonaSection：role/persona 为空或白名单空 → 省略对应段', () => {
+test('buildEmployeePersonaSection：role/persona 为空 → 省略对应段；白名单空 → 声明「未配置任何本地工具」', () => {
   const emp = { id: 'e', name: '无名员工', role: null, persona: null }
   const sec = buildEmployeePersonaSection(emp, [])
   assert.match(sec.text, /你是「无名员工」/)
   assert.doesNotMatch(sec.text, /岗位职责/)
   assert.doesNotMatch(sec.text, /人设与工作方式/)
-  assert.doesNotMatch(sec.text, /能力白名单/)
+  // 2026-11-01 收紧：白名单空不再「省略能力段」（省略 = 模型以为不受限），而是明确声明无工具。
+  assert.match(sec.text, /能力白名单/)
+  assert.match(sec.text, /未配置任何本地工具/)
+})
+
+test('buildEmployeePersonaSection：技能清单与提示一致（配了列名字，没配声明「未配置任何技能」）', () => {
+  const emp = { id: 'e', name: '人事助理', role: null, persona: null }
+  const withSkills = buildEmployeePersonaSection(emp, ['read'], ['docx', 'pdf-tool'])
+  assert.match(withSkills.text, /只能激活以下技能：docx, pdf-tool/)
+  const without = buildEmployeePersonaSection(emp, ['read'], [])
+  assert.match(without.text, /未配置任何技能/)
+  assert.doesNotMatch(without.text, /只能激活以下技能/)
 })
 
 // ---------- S9：roster 投影（Lead/teammate/human + 名字占用） ----------
-
 test('projectRoster：员工成员解析姓名、真人 userId 原样、Lead 独立', () => {
   const teams = [
     {

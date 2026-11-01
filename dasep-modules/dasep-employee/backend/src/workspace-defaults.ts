@@ -22,15 +22,21 @@
  * - 手动配置过 workspace_path 的团队永远以手配为准（迁移与 resolver 都先看库值）。
  */
 import { mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getDefaultLogger } from '@dasep-ai/common'
+import { employeeWorkspacesRoot } from './resource-root.ts'
 
 const log = () => getDefaultLogger('dasep-employee.workspace')
 
-/** 默认工作空间根：`~/.dasep/workspaces/`（与 ~/.dasep/dsh、~/.dasep/storage 同根好备份）。 */
+/**
+ * 默认工作空间根：`<资源根>/workspaces/`。
+ *
+ * 资源根默认 `~/.dasep`（与 ~/.dasep/dsh、~/.dasep/storage 同根好备份），设置页「资源目录」
+ * 改过之后整棵 `workspaces/` 跟着走 —— 解析见 `resource-root.ts`（**每次调用现算**，
+ * 不在模块加载时固化成常量，否则改设置要重启 DSH 才生效）。
+ */
 export function workspacesRoot(): string {
-    return join(homedir(), '.dasep', 'workspaces')
+    return employeeWorkspacesRoot()
 }
 
 /**

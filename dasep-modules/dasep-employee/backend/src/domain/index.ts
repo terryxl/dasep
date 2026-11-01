@@ -12,3 +12,7 @@ export * from './task-fault.ts'
 export * from './employee-settings.ts'
 // G1（2026-11-01）：常驻职责（Routine）契约。
 export * from './routine.ts'
+// ⚠️ T1 的 `ticket-policy.ts` **故意不在本桶导出**：它依赖 `ticket-core`（backend-only、
+// 上游零改动文件，含 `findLast` 等较新 API 与未使用导入），而本文件同时被**前端**经
+// `@domain` 引用 —— 一旦进桶，前端 `tsc` 就会去检查上游文件并报一堆无关错。
+// 需要它的后端代码请直接 `from './domain/ticket-policy.ts'` 引入。

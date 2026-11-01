@@ -20,6 +20,7 @@ export default function MarketToolbar({
   onKeyword,
   onCreate,
   tabs,
+  placeholder,
 }: {
   tab: MarketTab;
   onTab: (tab: MarketTab) => void;
@@ -29,6 +30,8 @@ export default function MarketToolbar({
   onCreate: (kind: CreateKind) => void;
   /** 插件扩展 tab（缺省壳内置 3 个）。 */
   tabs?: MarketTabDef[];
+  /** 搜索框占位文案（缺省按内置三类写；模块 tab 由调用方按注册 label 拼）。 */
+  placeholder?: string;
 }) {
   const addRef = useRef<HTMLButtonElement>(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -56,7 +59,7 @@ export default function MarketToolbar({
         <input
           value={keyword}
           onChange={(e) => onKeyword(e.target.value)}
-          placeholder={tab === "plugins" ? "搜索插件" : tab === "employee" ? "搜索数字员工" : "搜索提示词 / 技能 / 连接器"}
+          placeholder={placeholder ?? "搜索提示词 / 技能 / 连接器"}
         />
       </div>
       <button

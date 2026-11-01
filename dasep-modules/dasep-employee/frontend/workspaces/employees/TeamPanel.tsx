@@ -55,10 +55,14 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
   )
 
   /**
-   * `@` 提及候选 = 群聊里的数字员工（Lead + 成员）**∪ 全库在职员工**，按 id 去重。
-   * 2026-10-30 用户反馈「弹层里有些人没显示」：此前只列群聊成员，群聊没显式加成员时
-   * （或成员没同步）就会缺人 —— 现在和「新建任务」的 @ 弹层同口径，列全部在职员工，
-   * 群聊内的排在前面。左侧员工消息的描述副标题同样取自这里的 role。
+   * `@` 提及候选 = **本群聊的成员**（Lead + members），按 id 去重。
+   *
+   * 2026-11-01 用户口径（改回「只列本群成员」）：此前为救「弹层里有些人没显示」把全库在职员工
+   * 都并进来了，结果是 @ 列表冒出大量群外的人 —— 群聊里 @ 一个不在群里的人本来也没有意义
+   * （他被唤醒后既不认这个群，也不会进群聊会话）。要 @ 群外的人，正确做法是先把人加进群。
+   *
+   * ⚠️ 全局岗位 / 昵称 / 头像（employee.role / nickname / avatar）仍是唯一来源：
+   * 群聊成员表里的 teamRole 多为空、Lead 更被硬编码 null，用它做副标题会「只有某些人显示」。
    */
   const [allEmployees, setAllEmployees] = useState<EmployeeDetail[]>([])
   useEffect(() => {
@@ -72,13 +76,8 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
   const mentionMembers = useMemo(() => {
     const out: Array<{ id: string; name: string; role: string | null; nickname: string | null; avatar: string | null }> = []
     const seen = new Set<string>()
-    // 员工全局岗位（employee.role）= 左侧消息描述副标题的唯一来源（见下方注释）。
-    // 员工全局昵称（employee.nickname）= 左侧消息名字后「（昵称）」的唯一来源。
-    // 员工全局头像（employee.avatar）= 左侧消息头像的唯一来源（改名/换头像后历史消息也显示当前形态）。
-    // ⚠️ 2026-10-30 修复：原先群聊成员用 RosterMember.role（= 群聊内角色 teamRole，多为空；
-    //    Lead 更被硬编码为 null），导致 Lead / 未设群聊角色的 member 在群聊里丢了副标题；
-    //    而非群聊成员走 allEmployees 分支反而能拿到全局 role，于是出现「只有某些人显示」的错位。
-    //    现在一律以员工全局岗位 / 全局昵称 / 全局头像为准，群聊内角色不再覆盖它。
+    // 员工全局岗位 / 昵称 / 头像 = 群聊里消息副标题、名字后缀、头像的唯一来源
+    // （改名 / 换头像后历史消息也显示当前形态）。
     const globalRole = new Map<string, string | null>()
     const globalNick = new Map<string, string | null>()
     const globalAvatar = new Map<string, string | null>()
@@ -92,12 +91,6 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
       if (m.kind !== 'employee' || seen.has(m.id)) continue
       seen.add(m.id)
       out.push({ id: m.id, name: m.name, role: globalRole.get(m.id) ?? null, nickname: globalNick.get(m.id) ?? null, avatar: globalAvatar.get(m.id) ?? null })
-    }
-    // 全库在职员工补齐（群聊外的也能 @；群聊内已在上面、不重复）
-    for (const e of allEmployees) {
-      if (e.status !== 'active' || seen.has(e.id)) continue
-      seen.add(e.id)
-      out.push({ id: e.id, name: e.name, role: e.role ?? null, nickname: e.nickname ?? null, avatar: e.avatar ?? null })
     }
     return out
   }, [team, allEmployees])

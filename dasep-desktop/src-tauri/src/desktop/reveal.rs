@@ -37,17 +37,29 @@ pub fn reveal_path(path: String) -> Result<String, String> {
         //    前端 `@` 引用写出的就是 `/` 形态路径）。
         let native = path.replace('/', "\\");
         let arg = if is_dir { native } else { format!("/select,{native}") };
-        Command::new("explorer.exe")
-            .arg(&arg)
-            .spawn()
-            .map_err(|e| format!("启动资源管理器失败：{e}"))?;
+        // 2026-11-01 修复「点了没反应」：
+        //  之前直接 `Command::new("explorer.exe").arg(...)`——explorer 是单实例、由已有桌面进程
+        //  代理开窗，新窗口**不保证抢到前台**（Windows 前台锁定），用户视角就是什么都没发生
+        //  （窗口在壳后面，或者只闪一下任务栏）。改成与 dasep-core 同一条实测可用的形态：
+        //  `cmd /c start "" explorer.exe <arg>` —— `start` 会强制新窗口到前台。
+        //  cmd 通道起不来（极端环境的 PATH 问题）再退回直接 spawn explorer。
+        let via_cmd = Command::new("cmd.exe")
+            .args(["/c", "start", "", "explorer.exe", arg.as_str()])
+            .spawn();
+        if via_cmd.is_err() {
+            Command::new("explorer.exe")
+                .arg(&arg)
+                .spawn()
+                .map_err(|e| format!("启动资源管理器失败：{e}"))?;
+        }
 
         // 窗口标题判据：目录 = 目录名；文件 = 其所在目录名（Explorer 标题会显示这些）。
         let hint = window_title_hint(target, is_dir);
 
         // Explorer 是独立进程：窗口出现有小段延迟，且可能复用既有窗口（标题改写）。
-        // 轮询若干次，找到就提到前台 —— 找不到也不报错（窗口本身已打开）。
-        for _ in 0..12 {
+        // 冷启动实测要 1~2s，所以最多等 2.4s（20 × 120ms）；找到就提到前台，
+        // 找不到也不报错（窗口本身已打开，只是没抢到焦点）。
+        for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(120));
             if unsafe { focus_window_by_title(&hint) } {
                 break;
@@ -103,7 +115,9 @@ unsafe extern "system" fn focus_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return TRUE;
     }
     let title = String::from_utf16_lossy(&buf[..n as usize]);
-    if !ctx.hint.is_empty() && title.starts_with(ctx.hint.as_str()) {
+    // 用 contains 而非 starts_with：Win10 标题 = `目录名`；Win11 常见 `目录名 - 文件资源管理器`，
+    // 甚至带 `*` 前缀（有未完成操作时）。只认前缀会把 Win11 的窗口全漏掉 → 永不提前台。
+    if !ctx.hint.is_empty() && title.contains(ctx.hint.as_str()) {
         ctx.found = hwnd;
         return 0; // FALSE：停止枚举
     }

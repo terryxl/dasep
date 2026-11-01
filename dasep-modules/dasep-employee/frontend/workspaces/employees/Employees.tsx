@@ -26,16 +26,17 @@
  *  - 员工「…」菜单新增：置顶 / 任务列表；聊天头部编辑笔 → RenameDialog。
  */
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
-import { ConfirmDialog } from '@dasep-ai/component'
+import { ConfirmDialog, toast } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail, RosterProjection } from '@domain/index'
 import {
   useEmployeeRpc,
   type EmployeeConversation,
+  type RoutineWire,
 } from './services/employee.rpc'
 import type { EmployeeMenuAction } from './EmployeeMenu'
 import type { TeamMenuAction } from './TeamMenu'
 import type { EmpTabRow } from './Sidebar'
-import { buildEmployeeTeamMap, usePins, type EmpSettingTarget } from './shared'
+import { buildEmployeeTeamMap, errText, usePins, type EmpSettingTarget } from './shared'
 import styles from './employees.module.scss'
 
 // ── 拆分组件：全部懒加载（Vite 自动分包，弹窗/面板打开时才拉取）──
@@ -54,17 +55,19 @@ const EmployeeWizard = lazy(() => import('./EmployeeWizard'))
 const EmpSettingDialog = lazy(() => import('./EmpSettingDialog'))
 const MsgDialog = lazy(() => import('./MsgDialog'))
 const RenameDialog = lazy(() => import('./RenameDialog'))
+const TeamMemberDialog = lazy(() => import('./TeamMemberDialog'))
 const ImBindingDialog = lazy(() => import('./ImBindingDialog'))
-// G1（2026-11-01）常驻职责面板（懒加载：不进首屏包）
-const RoutinePanel = lazy(() => import('./RoutinePanel'))
+// G1（2026-11-01）常驻职责：列表页 + 新建/编辑页（懒加载：不进首屏包）
+const RoutineListPage = lazy(() => import('./RoutineListPage'))
+const RoutineEditPage = lazy(() => import('./RoutineEditPage'))
 
 /** 主区面板（单聊/群聊/审计/会议室/IM绑定/任务板）加载中的占位（与页面初始加载同一文案）。 */
 function panelFallback() {
   return <div className={styles.loading}>加载中…</div>
 }
 
-/** 右侧区域独立页（左栏任务 tab 快捷入口打开：新建员工 / 创建群聊 / 会议室 / IM绑定 / 任务板）。 */
-type SidePage = 'newTeam' | 'meeting' | 'im' | 'board' | 'newEmployee'
+/** 右侧区域独立页（左栏任务 tab 快捷入口打开：新建员工 / 创建群聊 / 会议室 / IM绑定 / 任务板 / 常驻职责）。 */
+type SidePage = 'newTeam' | 'meeting' | 'im' | 'board' | 'newEmployee' | 'routine'
 
 
 export default function Employees() {
@@ -74,7 +77,12 @@ export default function Employees() {
   const [roster, setRoster] = useState<RosterProjection | null>(null)
   // 左侧会话（员工 tab 行最近对话时间、置顶排序用）
   const [conversations, setConversations] = useState<EmployeeConversation[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  /**
+   * **首屏**拉取失败才占整页（此时没有可渲染的数据，只能整页说一句）。
+   * 写操作（删除/启停/刷新）失败一律走顶部 toast —— 原来这些错误共用这个 state，
+   * 一删失败整页被替换成「加载失败：…」，等于把用户从当前页面踢走，且要手动刷新才能回来。
+   */
+  const [loadError, setLoadError] = useState<string | null>(null)
   // 置顶（员工 tab 混排的排序权重；localStorage 持久化）
   const pinCtl = usePins()
   // 会话窗口：单聊员工 id / 选中群聊 id / 审计报告（三者互斥占据右侧区域）
@@ -85,13 +93,21 @@ export default function Employees() {
   // 弹窗开关（全部懒加载，关闭即卸载）
   const [msgDialogFor, setMsgDialogFor] = useState<string | null>(null)
   const [renameFor, setRenameFor] = useState<EmployeeDetail | null>(null)
-  /** G1：常驻职责面板归属员工（null = 关闭）。 */
-  const [routineFor, setRoutineFor] = useState<EmployeeDetail | null>(null)
+  /** G1（2026-11-01 改版）：常驻职责子路由 —— 列表 / 新建 / 编辑（各为独立页，无弹窗）。 */
+  type RoutinePage =
+    | { name: 'list' }
+    | { name: 'create'; employeeId: string | null }
+    | { name: 'edit'; routine: RoutineWire }
+  const [routinePage, setRoutinePage] = useState<RoutinePage>({ name: 'list' })
+  /** 职责列表的预筛员工（从某个员工「…」跳进来时带上，'' = 全部）。 */
+  const [routineTarget, setRoutineTarget] = useState('')
   /** 群聊重命名（RenameDialog 与员工共用同一弹窗形态）。 */
   const [renameTeamFor, setRenameTeamFor] = useState<TeamDetail | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<EmployeeDetail | null>(null)
   /** 群聊删除二次确认（成员/聊天历史/任务/会议随 FK 级联清理）。 */
   const [confirmDeleteTeam, setConfirmDeleteTeam] = useState<TeamDetail | null>(null)
+  /** 群聊成员弹框（加人 / 移出；2026-11-01）。 */
+  const [memberTeamFor, setMemberTeamFor] = useState<TeamDetail | null>(null)
   /** S25 IM 绑定弹窗：当前员工（null = 关闭）。 */
   const [bindingEmpId, setBindingEmpId] = useState<string | null>(null)
   /** 单聊工具条：修改员工运行设置（模型 / 权限 / 工作空间）。 */
@@ -115,8 +131,9 @@ export default function Employees() {
     | { name: 'audit'; taskId: string; taskTitle: string }
   const [boardPage, setBoardPage] = useState<BoardPage>({ name: 'list' })
 
-  /** 重载全部数据（写操作成功后调用，roster 同步刷新；聊天窗口列表与任务名一并刷新）。 */
-  const reload = () => {
+  /** 重载全部数据（写操作成功后调用，roster 同步刷新；聊天窗口列表与任务名一并刷新）。
+   *  `initial=true`（首屏）失败 → 整页错误；后续静默刷新失败 → 顶部 toast，页面数据保持旧值。 */
+  const reload = (initial = false) => {
     return Promise.all([rpc.employeeList(), rpc.teamList(), rpc.roster(), rpc.conversations()])
       .then(async ([emp, team, ros, conv]) => {
         setEmployees(emp)
@@ -125,14 +142,15 @@ export default function Employees() {
         setConversations(conv)
       })
       .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : String(err))
+        if (initial) setLoadError(errText(err))
+        else toast(`刷新失败：${errText(err)}`, { kind: 'error' })
       })
   }
 
   useEffect(() => {
     // 壳层 ModuleWorkspace 渲染模块页面时不传 active prop（其它模块 workspace 均为
     // 挂载即加载）；这里不设门控，挂载即拉取初始数据，避免页面永久停在「加载中…」。
-    void reload()
+    void reload(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -168,6 +186,16 @@ export default function Employees() {
     setPage('board')
   }
 
+  /** 打开常驻职责**列表页**（可带预筛员工；员工「…→常驻职责」走这里）。
+   *  一个员工可以有多条职责 → 一律先进列表，不进表单。 */
+  const openRoutine = (employeeId = '') => {
+    setChatFor(null)
+    setSelectedTeamId(null)
+    setRoutinePage({ name: 'list' })
+    setRoutineTarget(employeeId)
+    setPage('routine')
+  }
+
   /** 打开右侧独立页（会议室 / IM绑定）：与单聊 / 群聊 / 审计互斥。 */
   const openPage = (next: SidePage) => {
     setChatFor(null)
@@ -183,6 +211,25 @@ export default function Employees() {
     setPage('newTeam')
   }
 
+  /** 员工「…→设置群聊」：跳到**群聊编辑页**（不是重命名）。
+   *  员工可能在多个群里 → 取「以他为 Lead 的群」优先，否则取第一个成员所在的群；
+   *  多群时用 toast 说明打开的是哪一个（否则用户以为点错了）。没群则提示先建群。 */
+  const openEmpTeamSettings = (emp: EmployeeDetail) => {
+    const joined = (teams ?? []).filter(
+      (t) => t.leadEmployeeId === emp.id || t.members.some((m) => m.employeeId === emp.id),
+    )
+    const lead = joined.find((t) => t.leadEmployeeId === emp.id)
+    const target = lead ?? joined[0]
+    if (target === undefined) {
+      toast(`「${emp.name}」还没有加入群聊，先创建群聊并把他拉进去`, { kind: 'info' })
+      return
+    }
+    if (joined.length > 1) {
+      toast(`「${emp.name}」在 ${String(joined.length)} 个群聊里，已打开「${target.name}」`, { kind: 'info' })
+    }
+    openTeamEdit(target)
+  }
+
   /** 员工启停切换（S9：disabled 员工不再被注入/派单，chatOpen 拒绝）。 */
   const toggleEmployeeStatus = async (emp: EmployeeDetail) => {
     const next = emp.status === 'active' ? 'disabled' : 'active'
@@ -191,7 +238,7 @@ export default function Employees() {
       await rpc.employeeSetStatus(emp.id, next)
       await reload()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      toast(`「${emp.name}」${next === 'active' ? '启用' : '停用'}失败：${errText(err)}`, { kind: 'error' })
     }
   }
 
@@ -204,7 +251,9 @@ export default function Employees() {
       if (chatFor === emp.id) setChatFor(null)
       await reload()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      // 后端会挡「在职员工直接删除」（提示先停用），属于可操作反馈：顶部 toast 5 秒自动消失，
+      // 不再整页替换成错误页。
+      toast(`删除「${emp.name}」失败：${errText(err)}`, { kind: 'error' })
     }
   }
 
@@ -218,7 +267,7 @@ export default function Employees() {
       if (selectedTeamId === team.id) setSelectedTeamId(null)
       await reload()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      toast(`删除「${team.name}」失败：${errText(err)}`, { kind: 'error' })
     }
   }
 
@@ -237,14 +286,16 @@ export default function Employees() {
     else if (action === 'toggle') void toggleEmployeeStatus(emp)
     else if (action === 'delete') setConfirmDelete(emp)
     else if (action === 'settings') openNewEmployee(emp)
+    else if (action === 'teamSettings') openEmpTeamSettings(emp)
     else if (action === 'tasks') openBoard(`emp:${emp.id}`)
-    else if (action === 'routine') setRoutineFor(emp)
+    else if (action === 'routine') openRoutine(emp.id)
     else if (action === 'pin') pinCtl.toggleEmp(emp.id)
   }
 
   /** 弹层动作分发（群聊）：置顶 / 重命名 / 编辑 / 任务列表 / 删除（确认框）。 */
   const onTeamMenuAction = (team: TeamDetail, action: TeamMenuAction) => {
     if (action === 'rename') setRenameTeamFor(team)
+    else if (action === 'addMember') setMemberTeamFor(team)
     else if (action === 'edit') openTeamEdit(team)
     else if (action === 'tasks') openBoard(`team:${team.id}`)
     else if (action === 'pin') pinCtl.toggleTeam(team.id)
@@ -279,8 +330,8 @@ export default function Employees() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [employees, teams, lastActiveMap, pinCtl.pins])
 
-  if (error !== null) {
-    return <div className={styles.error}>加载失败：{error}</div>
+  if (loadError !== null) {
+    return <div className={styles.error}>加载失败：{loadError}</div>
   }
 
   if (employees === null || teams === null || roster === null) {
@@ -500,15 +551,44 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* G1 常驻职责面板（定时 / 事件自动开工；懒加载） */}
-      {routineFor !== null && (
-        <Suspense fallback={null}>
-          <RoutinePanel
-            employeeId={routineFor.id}
-            employeeName={routineFor.name}
-            rpc={rpc}
-            onClose={() => setRoutineFor(null)}
-          />
+      {/* G1 常驻职责（2026-11-01 改版）：列表页 / 新建页 / 编辑页三个互不嵌套的独立页，
+          与任务板同一套导航口径（顶层切换，各自拉数据、各自渲染 aside）。 */}
+      {page === 'routine' && (
+        <Suspense fallback={panelFallback()}>
+          {routinePage.name === 'list' && (
+            <RoutineListPage
+              rpc={rpc}
+              employees={employees}
+              initialEmployeeId={routineTarget}
+              onOpenCreate={(employeeId) => setRoutinePage({ name: 'create', employeeId })}
+              onOpenEdit={(routine) => setRoutinePage({ name: 'edit', routine })}
+            />
+          )}
+          {routinePage.name === 'create' && (
+            <RoutineEditPage
+              rpc={rpc}
+              employees={employees}
+              edit={null}
+              presetEmployeeId={routinePage.employeeId}
+              onBack={() => setRoutinePage({ name: 'list' })}
+              onSaved={(message) => {
+                toast(message, { kind: 'success' })
+                setRoutinePage({ name: 'list' })
+              }}
+            />
+          )}
+          {routinePage.name === 'edit' && (
+            <RoutineEditPage
+              rpc={rpc}
+              employees={employees}
+              edit={routinePage.routine}
+              onBack={() => setRoutinePage({ name: 'list' })}
+              onSaved={(message) => {
+                toast(message, { kind: 'success' })
+                setRoutinePage({ name: 'list' })
+              }}
+            />
+          )}
         </Suspense>
       )}
 
@@ -520,6 +600,19 @@ export default function Employees() {
             rpc={rpc}
             onClose={() => { setRenameFor(null); setRenameTeamFor(null) }}
             onSaved={() => { setRenameFor(null); setRenameTeamFor(null); void reload() }}
+          />
+        </Suspense>
+      )}
+
+      {/* 群聊成员弹框（加人下拉多选 / 现有成员逐个移除；懒加载） */}
+      {memberTeamFor !== null && (
+        <Suspense fallback={null}>
+          <TeamMemberDialog
+            team={teams.find((t) => t.id === memberTeamFor.id) ?? memberTeamFor}
+            employees={employees ?? []}
+            rpc={rpc}
+            onClose={() => setMemberTeamFor(null)}
+            onChanged={() => void reload()}
           />
         </Suspense>
       )}

@@ -77,9 +77,27 @@ export interface RoutineUpsertWire {
   enabled?: boolean
 }
 
+/**
+ * 资源目录生效路径（backend `employee/effectivePaths` 的返回）。
+ *
+ * `root` 是**后端算出来的**生效资源根（配置为空 / 判为非法 → 回落 `defaultRoot`），
+ * `isCustom` 用来决定设置页是否显示「恢复默认」。
+ */
+export interface EmployeeEffectivePathsWire {
+  /** 默认资源根（`~/.dasep` 的真实绝对路径，含用户名）。 */
+  defaultRoot: string
+  /** 生效资源根。 */
+  root: string
+  /** 生效根 ≠ 默认根（= 用户设过且被判合法）。 */
+  isCustom: boolean
+  /** 员工长期记忆根（`<root>/employee`）。 */
+  stateRoot: string
+  /** 默认工作空间根（`<root>/workspaces`）。 */
+  workspacesRoot: string
+}
+
 /** 数字员工 RPC channel（与 backend EMPLOYEE_CHANNEL 对齐）。 */
 export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
-
 /** 方法命名空间（与 backend EMPLOYEE_NS 对齐）。 */
 export const EMPLOYEE_NS = 'employee' as const
 
@@ -113,6 +131,8 @@ export const EMPLOYEE_METHODS = {
   teamRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemove`,
   teamAddMember: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamAddMember`,
   teamRemoveMember: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemoveMember`,
+  /** 资源目录（2026-11-01）：生效的资源根 / 状态根 / 工作空间根（只读回显，不写配置）。 */
+  effectivePaths: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/effectivePaths`,
   // G1（2026-11-01）常驻职责（Routine）：定时 / 事件触发
   routineList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineList`,
   routineUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineUpsert`,
@@ -587,6 +607,8 @@ export function useEmployeeRpc() {
         rpc.call<TeamDetail>(EMPLOYEE_METHODS.teamAddMember, { args: { teamId, member } }),
       teamRemoveMember: (teamId: string, memberType: 'employee' | 'human', refId: string) =>
         rpc.call<TeamDetail>(EMPLOYEE_METHODS.teamRemoveMember, { args: { teamId, memberType, refId } }),
+      /** 资源目录：生效的资源根（设置页回显 + 保存后立刻刷新用；只读）。 */
+      effectivePaths: () => rpc.call<EmployeeEffectivePathsWire>(EMPLOYEE_METHODS.effectivePaths, { args: {} }),
       // S12 员工间消息
       mailboxSend: (from: string, to: string, message: string) =>
         rpc.call<EmployeeMailboxSendResult>(EMPLOYEE_METHODS.mailboxSend, { args: { from, to, message } }),

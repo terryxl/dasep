@@ -127,8 +127,8 @@
 |---|---|---|
 | 员工 = 可继续子代理 | DSH continuable subagent（持久化子 Session + 冷恢复 + 激活准入） | `vendor/deepseek-harness/docs/subsystems/subagent.zh.md` |
 | **团队运行时（roster/mailbox/task board）** | **能力插件 `dasep-team`**（`dasep-plugins/execution-collaboration/`）：照抄 DSH `experimental/agent-team` 语义自建（不 import） | `dasep-plugins/execution-collaboration/dasep-team/` + `vendor/.../packages/experimental/agent-team/`（只读参考） |
-| 角色/人设注入 | `system-prompt/assemble` 瀑布（DSH 侧发射，prepend 挂插件自身 ctx） | `dasep-desktop/host/dasep-employee-assembly.ts`（S7 落地；persona 段追加 `assembly.sections`） |
-| 能力白名单（隐藏非白名单工具） | `ctx.tools.restrict({deny})`（裸函数调用）+ assemble 补刀 wire tools + pre-execute 兜底，agent scope | `dasep-employee-assembly.ts`（S7）+ `dasep-common/src/digital-employee/capabilities.ts`（`employeeDenyTools`） |
+| 角色/人设注入 | `system-prompt/assemble` 瀑布（DSH 侧发射，prepend 挂插件自身 ctx） | `dasep-modules/dasep-employee/backend/src/employee-assembly.ts`（S7 落地；2026-11-01 自 `dasep-desktop/host/` 迁入模块，壳侧只留挂载桩；persona 段追加 `assembly.sections`） |
+| 能力白名单（隐藏非白名单工具） | `ctx.tools.restrict({deny})`（裸函数调用）+ assemble 补刀 wire tools + pre-execute 兜底，agent scope | `dasep-employee/backend/src/employee-assembly.ts`（S7）+ `dasep-common/src/digital-employee/capabilities.ts`（`employeeDenyTools`） |
 | 密钥/身份隔离 | DSH `credentials`（key 只能在 DSH 内注入） | `dasep-model-router` |
 | 沙箱/权限档 | 三档 `sandboxMode`，confining 后端 | `config/permission-matrix.json` |
 | 员工委派/员工间消息 | `tool-subagent`（委派）+ mailbox 转发（**兄弟间须经 mailbox，不能直接用 subagent `send_message`**，见 §8 · 3） | `dsh-tool-subagent-control`、agent-team mailbox |
@@ -562,7 +562,7 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 | 团队 CRUD / 成员增删 / 指定 Lead | `teamUpsert`·`teamRemove`·`teamAddMember`·`teamRemoveMember`·`teamList`·`teamGet` | `employee-rpc.ts` |
 | roster 投影（Lead / 成员 / 真人 + 名字永久不复用） | `projectRoster` + `employee/roster` | `roster.ts`、`employee-rpc.ts` |
 | 员工 = **可继续 DSH 子会话**（冷恢复） | `employee-session-service`（幂等 open/close/sendChat） | `employee-session-service.ts` |
-| 角色/人设注入 + 能力白名单裁剪 + 幻觉兜底 | `host/dasep-employee-assembly.ts`（assemble 段 + `restrict` + `pre-execute` deny） | S7 |
+| 角色/人设注入 + 能力白名单裁剪 + 幻觉兜底 | `dasep-employee/backend/src/employee-assembly.ts`（assemble 段 + `restrict` + `pre-execute` deny；壳侧 `host/dasep-employee-assembly.ts` 仅挂载桩） | S7 |
 | 员工间消息（mailbox 落盘、崩溃恢复不丢不重） | `mailboxSend` / `dispatchTask` / `notifyMeeting` / `notifyTeamChat` / `notifyTaskIntent` / `recoverPending` | `employee-mailbox-service.ts` |
 | 共享任务板（DAG + CAS + owner claim/release/complete） | `taskCreate/List/Update/Claim/Release/Complete/Remove` | `employee-rpc.ts` |
 | 任务检查点（进度 note/stage + 失败归因 + 重试计数） | `taskProgress` + `dasep_task.checkpoint/retry_count/last_error` | S16 |

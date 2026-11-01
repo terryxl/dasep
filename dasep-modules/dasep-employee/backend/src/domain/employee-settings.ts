@@ -114,6 +114,83 @@ export interface EmployeeMeetingSettings {
     allowVote: boolean
 }
 
+/**
+ * 资源目录（2026-11-01）—— 数字员工**文件类数据**的根目录。
+ *
+ * 口径（用户原话）：「默认不设置走 .dasep 目录；如果设置，所有数字员工的文件、产物、
+ * 长期记忆、默认工作目录等文件（不包括 DSH 内部的目录），**保持目录结构不变**，
+ * 统一保存到设置的目录；历史数据不用处理」。
+ *
+ * 即：本字段 = 替换 `~/.dasep` 这个**基座**，其下两棵子树结构与名字都不变：
+ * ```
+ * <resourceRoot>/employee/employees/<employeeId>/SELF.md     个人长期记忆
+ * <resourceRoot>/employee/teams/<teamId>/TEAM.md 等          团队长期记忆
+ * <resourceRoot>/workspaces/team-<slug>/…                    团队/任务工作目录与产物
+ * <resourceRoot>/workspaces/employee-<uuid>/…                员工单聊工作目录
+ * ```
+ * 空串 = 不设置 → `~/.dasep`（与 DSH profile/storage 同根，行为与改装前完全一致）。
+ *
+ * ⚠️ 边界：**只管文件**。任务板/花名册/会话映射等结构化数据仍在应用业务库
+ * `~/.dasep/storage/dasep.db`（与 dasep_skill / dasep_automation 共用同一个库，
+ * 不随本项迁移）；DSH 自己的 `~/.dasep/dsh`（profile / session 文件）同理不动。
+ * 历史数据不迁移：切了目录后只有**新产生**的文件落到新根，旧目录原样留在原处。
+ */
+export interface EmployeeStorageSettings {
+    /** 资源根目录（绝对路径）；空串 = 使用默认 `~/.dasep`。 */
+    resourceRoot: string
+}
+
+/**
+ * 工单调度（T1，2026-11-01）—— 事件工单层的自治开关与准入表。
+ *
+ * ⚠️ 这一组**只管「能不能起一个工单」**（谁有权让员工开始干活），
+ * 不管「这个员工能做什么」（那是 `capabilityAllowlist` + 沙箱档 + 审批中心）。
+ * 两者是叠加关系：Mandate 决定「接不接、自动到哪一步」，业务权限决定「每一步能不能执行」。
+ *
+ * 默认全保守：`observe` + 空规则 = 一条 inferred 都接不了；要开自动接单必须同时
+ * 配 `acceptMode: auto` 与 `enabledRules`。这与「还没配就先别让它自己动」的直觉一致。
+ */
+export interface EmployeeTicketSettings {
+    /** 调度总闸：true = 不再起新工单（已结束工单的续命也停）。临时开关，**不影响**已建工单的授权凭据。 */
+    paused: boolean
+    /**
+     * 推断式接单模式（`explicit` 指派不受影响，三种模式都接）：
+     * `off` 一概不接；`observe` 照样评估但只记「本可接」（默认，用来观察误报率）；`auto` 评估通过就接。
+     */
+    acceptMode: 'off' | 'observe' | 'auto'
+    /**
+     * 按员工覆盖接单模式（键 = employeeId）。缺省 = 用模块默认；与团队档取**更窄**。
+     *
+     * 过渡实现：员工表单还没有这个字段，先用配置位承载「每个人单独设置」的需求；
+     * 等员工编辑页加上「自治档」再换成表列（届时只改读取侧，判定逻辑不动）。
+     */
+    byEmployee: Record<string, 'off' | 'observe' | 'auto'>
+    /**
+     * 已启用的工单规则名（哪些类干扰动自动接，如 `mes-alarm` / `customer-ticket`）。
+     * **空 = 任何 inferred 都接不了**——主动接活必须有明确命中的规则。
+     */
+    enabledRules: string[]
+    /** 评估超时（秒）：候选投递到评估会话后开始计时，超时记 unavailable 并重排。 */
+    evalTimeoutSeconds: number
+    /**
+     * 各来源准入行覆盖（键 = 来源 key，如 `im` / `webhook:mes` / `ui`）。
+     * 缺省走内置默认表；**来源没配行 = 该来源一律不接**（fail-closed）。
+     */
+    sources: Record<string, EmployeeTicketAdmissionRow>
+}
+
+/** 准入行（配置形状；与 `domain/ticket-policy.ts` 的 `TicketAdmissionRow` 结构一致）。 */
+export interface EmployeeTicketAdmissionRow {
+    /** 该来源是否接收全部消息（false = 只收点名；webhook 类无发信人 → true）。 */
+    receiveAll: boolean
+    /** 名单内、未点名：`inferred` / `ignore`。 */
+    listedUnaddressed: 'inferred' | 'ignore'
+    /** 名单外、点名：`explicit` / `inferred` / `ignore`。 */
+    unlistedAddressed: 'explicit' | 'inferred' | 'ignore'
+    /** 名单外、未点名：`inferred` / `ignore`。 */
+    unlistedUnaddressed: 'inferred' | 'ignore'
+}
+
 /** 数字员工模块全局设置（config.yml `employeeModule` 键的形状）。 */
 export interface EmployeeModuleSettings {
     assign: EmployeeAssignSettings
@@ -123,6 +200,8 @@ export interface EmployeeModuleSettings {
     meeting: EmployeeMeetingSettings
     session: EmployeeSessionSettings
     routine: EmployeeRoutineSettings
+    storage: EmployeeStorageSettings
+    ticket: EmployeeTicketSettings
 }
 
 /**
@@ -232,6 +311,19 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         maxRunsPerTick: 3,
         catchUpMinutes: 30,
     },
+    storage: {
+        // 空 = 不设置 → `~/.dasep`（保持既有行为，升级不改变任何路径）。
+        resourceRoot: '',
+    },
+    ticket: {
+        // 默认保守：observe + 无启用规则 = 一条 inferred 都接不了（explicit 指派照常）。
+        paused: false,
+        acceptMode: 'observe',
+        byEmployee: {},
+        enabledRules: [],
+        evalTimeoutSeconds: 120,
+        sources: {},
+    },
 }
 
 /* ── 逐字段清洗（类型不符/越界 → 回落默认；绝不动相邻字段） ───────────────── */
@@ -268,6 +360,72 @@ function toWeight(v: unknown, fallback: number): number {
 }
 
 /**
+ * 目录清洗：trim + 去掉尾部分隔符。
+ *
+ * 只做字符串规整，**不做绝对路径校验**（那是后端 `resource-root.ts` 的事：前端在没装后端 /
+ * 老版本后端时也要能原样回显）。空串 = 不设置。
+ */
+function toDir(v: unknown, fallback: string): string {
+    if (typeof v !== 'string') return fallback
+    const trimmed = v.trim().replace(/[\\/]+$/, '')
+    return trimmed === '' ? fallback : trimmed
+}
+
+/** 接单模式清洗：非法值 → 回落默认（脏值绝不等于放权）。 */
+function toAcceptMode(v: unknown, fallback: 'off' | 'observe' | 'auto'): 'off' | 'observe' | 'auto' {
+    return v === 'off' || v === 'observe' || v === 'auto' ? v : fallback
+}
+
+/** 字符串列表清洗：trim、去空、去重、保序；非数组 → 空数组。 */
+function toStringList(v: unknown): string[] {
+    if (!Array.isArray(v)) return []
+    const out: string[] = []
+    for (const item of v) {
+        if (typeof item !== 'string') continue
+        const name = item.trim()
+        if (name === '' || out.includes(name)) continue
+        out.push(name)
+    }
+    return out
+}
+
+/**
+ * 准入行清洗：**单格非法只回落该格**（不整行丢弃）——整行丢弃会让一个笔误把整个来源
+ * 悄悄打回内置默认，比逐格回落更难排查。非法格一律落到最窄的 `ignore`。
+ */
+function toAdmissionRows(v: unknown): Record<string, EmployeeTicketAdmissionRow> {
+    const out: Record<string, EmployeeTicketAdmissionRow> = {}
+    if (v === null || typeof v !== 'object' || Array.isArray(v)) return out
+    for (const [key, value] of Object.entries(v as Record<string, unknown>)) {
+        const name = key.trim()
+        if (name === '' || value === null || typeof value !== 'object') continue
+        const row = value as Record<string, unknown>
+        out[name] = {
+            receiveAll: row.receiveAll === true,
+            listedUnaddressed: row.listedUnaddressed === 'ignore' ? 'ignore' : 'inferred',
+            unlistedAddressed:
+                row.unlistedAddressed === 'explicit' || row.unlistedAddressed === 'inferred' ? row.unlistedAddressed : 'ignore',
+            unlistedUnaddressed: row.unlistedUnaddressed === 'inferred' ? 'inferred' : 'ignore',
+        }
+    }
+    return out
+}
+
+/** 员工级模式覆盖清洗：值不合法的键丢弃（= 该员工回落模块默认，不会因笔误被放宽）。 */
+function toModeMap(v: unknown): Record<string, 'off' | 'observe' | 'auto'> {
+    const out: Record<string, 'off' | 'observe' | 'auto'> = {}
+    if (v === null || typeof v !== 'object' || Array.isArray(v)) return out
+    for (const [key, value] of Object.entries(v as Record<string, unknown>)) {
+        const id = key.trim()
+        if (id === '') continue
+        const mode = toAcceptMode(value, 'off')
+        // toAcceptMode 的兜底是 'off'（最窄）——这里只在值确实合法时才写，避免把非法值固化成 off。
+        if (value === mode) out[id] = mode
+    }
+    return out
+}
+
+/**
  * 任意来源的 `employeeModule` 值（config.yml 读出的 / RPC 传回的 / undefined）→ 类型化生效设置。
  * 逐字段合并：配置缺失或不合法的字段回落代码默认，其余字段照常生效（部分配置不拖垮整组）。
  */
@@ -281,6 +439,8 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
     const meeting = obj.meeting !== null && typeof obj.meeting === 'object' ? (obj.meeting as Record<string, unknown>) : {}
     const session = obj.session !== null && typeof obj.session === 'object' ? (obj.session as Record<string, unknown>) : {}
     const routine = obj.routine !== null && typeof obj.routine === 'object' ? (obj.routine as Record<string, unknown>) : {}
+    const storage = obj.storage !== null && typeof obj.storage === 'object' ? (obj.storage as Record<string, unknown>) : {}
+    const ticket = obj.ticket !== null && typeof obj.ticket === 'object' ? (obj.ticket as Record<string, unknown>) : {}
     return {
         assign: {
             assignReviewEnabled: toBool(assign.assignReviewEnabled, d.assign.assignReviewEnabled),
@@ -332,6 +492,18 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             maxRunsPerTick: toInt(routine.maxRunsPerTick, d.routine.maxRunsPerTick, 1, 10),
             // 0 = 不补跑逾期；上限 1440（一天）—— 超过一天的积压本来也该丢弃。
             catchUpMinutes: toInt(routine.catchUpMinutes, d.routine.catchUpMinutes, 0, 1440),
+        },
+        storage: {
+            resourceRoot: toDir(storage.resourceRoot, d.storage.resourceRoot),
+        },
+        ticket: {
+            paused: toBool(ticket.paused, d.ticket.paused),
+            acceptMode: toAcceptMode(ticket.acceptMode, d.ticket.acceptMode),
+            byEmployee: toModeMap(ticket.byEmployee),
+            enabledRules: toStringList(ticket.enabledRules),
+            // 下限 15 秒（再短等于没评估），上限 30 分钟（评估卡死也不该拖住整条话题）。
+            evalTimeoutSeconds: toInt(ticket.evalTimeoutSeconds, d.ticket.evalTimeoutSeconds, 15, 1800),
+            sources: toAdmissionRows(ticket.sources),
         },
     }
 }

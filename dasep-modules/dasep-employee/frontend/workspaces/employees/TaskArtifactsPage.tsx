@@ -1,18 +1,21 @@
 /**
- * 任务产物页（2026-10-30 二次改版）—— 列表「产物」按钮跳转进来的独立页。
+ * 任务产物页 —— 列表「产物」按钮跳转进来的独立页。
  *
  * 数据：后端 `employee/taskArtifacts` 分组返回——
  *   ① `session` 组：该任务会话自己的工作目录（每任务一个子目录，**整目录即产物**，无 mtime 过滤）；
  *   ② `team-fallback` 组：老会话 cwd 未落库 → 群聊工作空间 + 「开工后新写出」过滤。
  *
- * 每行两个操作（桌面壳桥，浏览器里置灰）：
- *   - 「打开」：系统默认程序打开文件（`open_path`，双击语义）；
- *   - 「所在目录」：资源管理器中定位该文件（`reveal_path`，文件被选中 + 窗口提前台）。
+ * 每行两个操作，**只用图标**（2026-11-01 用户口径：不要花里胡哨的背景色，按钮收成图标）：
+ *   - 文件图标：系统默认程序打开文件（`open_path` 语义）；
+ *   - 文件夹图标：资源管理器中定位该文件（`reveal_path` 语义）。
+ * 失败一律弹顶部 toast（5s 自动消失）并带上真实原因 —— 原先只在页面上方铺一行小灰字，
+ * 用户滚到下面就完全看不到，「点了没反应」的观感就是这么来的。
  */
 import { useEffect, useState } from 'react'
+import { ICONS, toast } from '@dasep-ai/component'
 import type { TaskArtifactsResultWire, TaskArtifactGroupWire, TaskArtifactItemWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
-import { hasLocalPathBridge, joinArtifactPath, openLocalPath, revealLocalPath } from './lib/localPaths'
+import { joinArtifactPath, lastLocalPathError, openLocalPath, revealLocalPath } from './lib/localPaths'
 import styles from './employees.module.scss'
 
 function fmtSize(bytes: number): string {
@@ -28,9 +31,8 @@ function fmtDateTime(ms: number): string {
 }
 
 /** 单个扫描根的列表（组内按修改时间倒序；后端已排好，这里保序渲染）。 */
-function ArtifactGroupBlock({ group, canOpen, onOpen, onReveal }: {
+function ArtifactGroupBlock({ group, onOpen, onReveal }: {
   group: TaskArtifactGroupWire
-  canOpen: boolean
   onOpen: (abs: string, name: string) => void
   onReveal: (abs: string, name: string) => void
 }) {
@@ -66,21 +68,21 @@ function ArtifactGroupBlock({ group, canOpen, onOpen, onReveal }: {
                 <span className={styles.artOps}>
                   <button
                     type="button"
-                    className={styles.chatSend}
-                    disabled={!canOpen}
-                    title={canOpen ? `用系统默认程序打开 ${name}` : '浏览器环境不支持打开本地文件（用桌面壳打开本页可用）'}
+                    className={styles.artIconBtn}
+                    title={`用系统默认程序打开 ${name}`}
+                    aria-label={`打开 ${name}`}
                     onClick={() => onOpen(abs, name)}
                   >
-                    打开
+                    {ICONS['filetext']}
                   </button>
                   <button
                     type="button"
-                    className={styles.chatSend}
-                    disabled={!canOpen}
-                    title={canOpen ? `在资源管理器中定位 ${name}` : '浏览器环境不支持（用桌面壳打开本页可用）'}
+                    className={styles.artIconBtn}
+                    title={`在资源管理器中定位 ${name}`}
+                    aria-label={`打开 ${name} 所在目录`}
                     onClick={() => onReveal(abs, name)}
                   >
-                    所在目录
+                    {ICONS['folder']}
                   </button>
                 </span>
               </div>
@@ -92,6 +94,16 @@ function ArtifactGroupBlock({ group, canOpen, onOpen, onReveal }: {
   )
 }
 
+/** 失败提示统一走顶部 toast：把宿主/壳给出的真实原因带上，别只说「失败」。 */
+function failToast(action: string, name: string, result: 'failed' | 'unavailable'): void {
+  if (result === 'unavailable') {
+    toast('浏览器环境打不开本地文件管理器——请用桌面壳打开本页再试。', { kind: 'error' })
+    return
+  }
+  const why = lastLocalPathError()
+  toast(`${action}失败：${name}${why !== '' ? `（${why}）` : ''}`, { kind: 'error' })
+}
+
 export default function TaskArtifactsPage({ taskId, taskTitle, rpc, onBack }: {
   taskId: string
   /** 头部展示用（列表点进来时带上任务名）。 */
@@ -101,9 +113,6 @@ export default function TaskArtifactsPage({ taskId, taskTitle, rpc, onBack }: {
 }) {
   const [result, setResult] = useState<TaskArtifactsResultWire | null>(null)
   const [error, setError] = useState<string | null>(null)
-  /** 操作回执（失败必须可见，绝不静默）：短提示条。 */
-  const [notice, setNotice] = useState<string | null>(null)
-  const canOpen = hasLocalPathBridge()
 
   useEffect(() => {
     let alive = true
@@ -121,13 +130,13 @@ export default function TaskArtifactsPage({ taskId, taskTitle, rpc, onBack }: {
 
   const handleOpen = (abs: string, name: string): void => {
     void openLocalPath(abs).then((r) => {
-      setNotice(r === 'opened' ? null : r === 'unavailable' ? '浏览器环境打不开本地文件——用桌面壳打开本页再试。' : `打开失败：${name}（可能没有关联的打开程序）`)
+      if (r !== 'opened') failToast('打开', name, r)
     })
   }
 
   const handleReveal = (abs: string, name: string): void => {
     void revealLocalPath(abs).then((r) => {
-      setNotice(r === 'opened' ? null : r === 'unavailable' ? '浏览器环境打不开资源管理器——用桌面壳打开本页再试。' : `定位失败：${name}（文件可能已被移动或删除）`)
+      if (r !== 'opened') failToast('打开所在目录', name, r)
     })
   }
 
@@ -139,16 +148,15 @@ export default function TaskArtifactsPage({ taskId, taskTitle, rpc, onBack }: {
         <button type="button" className={styles.ssnBtn} onClick={onBack}>← 返回</button>
         <span className={styles.pubHeadTitle}>任务产物{taskTitle !== '' ? ` · ${taskTitle}` : ''}</span>
         {result !== null && result.groups.length > 0 && (
-          <span className={styles.artCount}>{total} 个文件{canOpen ? '' : '（浏览器预览，打开/定位需桌面壳）'}</span>
+          <span className={styles.artCount}>{total} 个文件</span>
         )}
       </div>
       <div className={styles.artScroll}>
         {error !== null && <div className={styles.chatError}>{error}</div>}
-        {notice !== null && <div className={styles.chatHint}>{notice}</div>}
         {result === null && error === null && <div className={styles.chatHint}>扫描工作空间中…</div>}
         {result !== null && result.note !== null && <div className={styles.chatHint}>{result.note}</div>}
         {result !== null && result.groups.map((g) => (
-          <ArtifactGroupBlock key={g.root} group={g} canOpen={canOpen} onOpen={handleOpen} onReveal={handleReveal} />
+          <ArtifactGroupBlock key={g.root} group={g} onOpen={handleOpen} onReveal={handleReveal} />
         ))}
       </div>
     </aside>

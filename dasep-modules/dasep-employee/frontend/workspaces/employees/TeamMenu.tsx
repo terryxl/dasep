@@ -26,7 +26,7 @@ function placeMenu(anchor: HTMLElement, menu: HTMLElement): { top: number; left:
   return { top, left }
 }
 
-export type TeamMenuAction = 'rename' | 'edit' | 'tasks' | 'delete' | 'pin'
+export type TeamMenuAction = 'rename' | 'addMember' | 'edit' | 'tasks' | 'delete' | 'pin'
 
 export default function TeamMenu({
   anchor,
@@ -85,8 +85,11 @@ export default function TeamMenu({
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('rename')}>
         重命名
       </button>
+      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('addMember')}>
+        成员（多选，勾上即入群 / 取消即退群）
+      </button>
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('edit')}>
-        编辑（成员 / Lead / 工作空间）
+        设置（成员 / Lead / 工作空间）
       </button>
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('tasks')}>
         任务列表（跳任务板并过滤）

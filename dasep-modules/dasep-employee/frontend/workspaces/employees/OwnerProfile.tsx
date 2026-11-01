@@ -2,7 +2,8 @@
  * 左栏顶部「真人档案」头像卡（参考 GrokBot 首页左上）：
  *  - 中央一枚「外层渐变圆环抱着内层圆」的机器人图标（IconRobot），代表本机真人（你）；
  *  - 下方居中显示真人昵称，双击可改（落 localStorage，按本机偏好持久化）；
- *  - 右上角一枚好看的加号：点击弹出「添加员工 / 创建群聊 / 会议室 / IM绑定 / 任务板」层。
+ *  - 右上角一枚渐圆钮（九宫格「入口」图标）：点击弹出「添加员工 / 创建群聊 / 会议室 /
+ *    IM绑定 / 任务板」层 —— 是「入口」不是「新建」，所以不用加号。
  * 纯展示 + 本地持久化，不发任何 RPC。
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -80,18 +81,23 @@ export default function OwnerProfile({
 
   return (
     <div className={styles.ownerCard} ref={cardRef}>
-      {/* 右上角：好看的加号（点击弹出新建层） */}
+      {/* 右上角：功能入口（原先是一枚「＋」—— 用户反馈不合适：这里不是「新建一个东西」，
+          而是五个并列的功能入口（加员工 / 建群 / 会议室 / IM绑定 / 任务板），加号会让人
+          以为是「新建当前项」。换成九宫格「入口」图标，语义对得上，视觉仍是同一枚渐变圆钮。 */}
       <button
         type="button"
         className={styles.ownerPlus}
-        aria-label="新建"
+        aria-label="更多功能"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        title="新建"
+        title="更多功能"
         onClick={() => setMenuOpen((v) => !v)}
       >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round">
-          <path d="M12 5v14M5 12h14" />
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round">
+          <rect x="4" y="4" width="6.4" height="6.4" rx="1.8" />
+          <rect x="13.6" y="4" width="6.4" height="6.4" rx="1.8" />
+          <rect x="4" y="13.6" width="6.4" height="6.4" rx="1.8" />
+          <rect x="13.6" y="13.6" width="6.4" height="6.4" rx="1.8" />
         </svg>
       </button>
 

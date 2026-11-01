@@ -24,7 +24,7 @@ import { useEffect, useRef, useState } from 'react'
 import { MultiSelectDropdown, toast } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail, TeamQuota } from '@domain/index'
 import type { EmployeeRpc } from './shared'
-import { AVATAR_CHOICES } from './market/employeeAvatars'
+import { GROUP_AVATAR_CHOICES } from './market/employeeAvatars'
 import styles from './employees.module.scss'
 
 /** 团队创建/编辑表单的状态 + 动作（两种载体共用；按钮位置由载体决定）。 */
@@ -206,11 +206,12 @@ export function TeamCreateFields({ state, employees }: {
 }) {
   return (
     <>
-      {/* 团队头像：点选头像目录（与新建员工同源的 AVATAR_CHOICES）；列表、聊天窗口同步显示创建时保存的头像 */}
-      <label className={styles.dialogLabel}>
-        团队头像（点选更换；左侧列表与聊天窗口同步显示）
+      {/* 团队头像：只列「多人」头像（2/3/4 人三档、各 8 个、每档一套配色）——
+          员工那套单人/机器人头像不在这里出现（用户口径：多人头像只给创建群用，其余只给创建员工用） */}
+      <div className={styles.pubField}>
+        <span className={styles.pubLabel}>团队头像（2 人 / 3 人 / 4 人三档，每档一套配色；左侧列表与聊天窗口同步显示）</span>
         <div className={styles.avatarGrid} role="radiogroup" aria-label="选择团队头像">
-          {AVATAR_CHOICES.map((a) => (
+          {GROUP_AVATAR_CHOICES.map((a) => (
             <button
               key={a.id}
               type="button"
@@ -225,19 +226,19 @@ export function TeamCreateFields({ state, employees }: {
             </button>
           ))}
         </div>
-      </label>
-      <label className={styles.dialogLabel}>
-        群名称
+      </div>
+      <label className={styles.pubField}>
+        <span className={styles.pubLabel}>群名称</span>
         <input
-          className={styles.dialogInput}
+          className={styles.pubInput}
           value={state.teamName}
           placeholder="如：数字化运营"
           onChange={(e) => state.setTeamName(e.target.value)}
         />
       </label>
       {/* 团队成员：下拉多选（与新建员工 Skill 多选共用 MultiSelectDropdown 组件） */}
-      <div className={styles.dialogLabel}>
-        成员（下拉多选；Lead 之外的数字员工执行人，可空后补）
+      <div className={styles.pubField}>
+        <span className={styles.pubLabel}>成员（下拉多选；Lead 之外的数字员工执行人，可空后补）</span>
         {employees.length === 0 ? (
           <div className={styles.chatHint}>暂无可选员工——先创建数字员工，再回来加成员。</div>
         ) : (
@@ -258,10 +259,10 @@ export function TeamCreateFields({ state, employees }: {
           />
         )}
       </div>
-      <label className={styles.dialogLabel}>
-        Lead（协调者，可选；默认内置「系统协调者」）
+      <label className={styles.pubField}>
+        <span className={styles.pubLabel}>Lead（协调者，可选；默认内置「系统协调者」）</span>
         <select
-          className={styles.dialogInput}
+          className={styles.pubSelect}
           value={state.teamLead}
           onChange={(e) => state.setTeamLead(e.target.value)}
         >
@@ -273,10 +274,10 @@ export function TeamCreateFields({ state, employees }: {
           ))}
         </select>
       </label>
-      <label className={styles.dialogLabel}>
-        工作空间（绝对路径，可空 = 不限定）
+      <label className={styles.pubField}>
+        <span className={styles.pubLabel}>工作空间（绝对路径，可空 = 不限定）</span>
         <input
-          className={styles.dialogInput}
+          className={styles.pubInput}
           value={state.teamWorkspace}
           placeholder={'如 D:\\work\\team-a 或 /home/me/team-a'}
           onChange={(e) => state.setTeamWorkspace(e.target.value)}
@@ -284,13 +285,13 @@ export function TeamCreateFields({ state, employees }: {
       </label>
       {/* S24 配额：拆成三格数字输入（留空 = 不限制）——原先是整段 JSON 文本框，得自己背 key 名。
           口径与后端 quotaViolations 一致：成员总数含员工+真人；任务只算未完成；会议算历史累计。 */}
-      <div className={styles.dialogLabel}>
-        S24 配额（留空 = 不限制）
+      <div className={styles.pubField}>
+        <span className={styles.pubLabel}>S24 配额（留空 = 不限制）</span>
         <div className={styles.quotaRow}>
           <label className={styles.quotaCell}>
             成员总数上限
             <input
-              className={styles.dialogInput}
+              className={styles.pubInput}
               inputMode="numeric"
               value={state.quotaMembers}
               placeholder="不限"
@@ -300,7 +301,7 @@ export function TeamCreateFields({ state, employees }: {
           <label className={styles.quotaCell}>
             未完成任务上限
             <input
-              className={styles.dialogInput}
+              className={styles.pubInput}
               inputMode="numeric"
               value={state.quotaTasks}
               placeholder="不限"
@@ -310,7 +311,7 @@ export function TeamCreateFields({ state, employees }: {
           <label className={styles.quotaCell}>
             会议总数上限
             <input
-              className={styles.dialogInput}
+              className={styles.pubInput}
               inputMode="numeric"
               value={state.quotaMeetings}
               placeholder="不限"

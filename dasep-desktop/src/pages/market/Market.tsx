@@ -23,8 +23,10 @@ import PromptCreate from "../../components/market/PromptCreate";
 import SkillUpload from "../../components/market/SkillUpload";
 import ConnectorCreate from "../../components/market/ConnectorCreate";
 // S28 插件 tab：懒加载 —— 点击「插件」tab 才加载渲染（与市场页整体 lazy 一致）
-const PluginMarketPanel = lazy(() => import("../../components/market/plugins/PluginMarketPanel"));
 const PluginInstallDialog = lazy(() => import("../../components/market/plugins/PluginInstallDialog"));
+/** 插件市场的**降级**面板（宿主桥 dasep-plugins，S28 旧实现）：只在模块侧 plugin/listMarket
+ *  拉不动时兜底渲染，保证插件管理不会因为模块没装配 / pluginManager 晚到而整块消失。 */
+const PluginMarketPanel = lazy(() => import("../../components/market/plugins/PluginMarketPanel"));
 import {
   connMarketState,
   profileToMarketItem,
@@ -74,14 +76,26 @@ export default function Market({
   const [dbProfiles, setDbProfiles] = useState<ConnectorProfile[]>([]);
   /** 连接器 tab 的 DB 数据：用户实例（dasep_connector_instance 全量）。 */
   const [dbInstances, setDbInstances] = useState<ConnectorInstance[]>([]);
-  /** S27 数字员工 tab：模块注册市场贡献（列表端点 + 采纳端点）。 */
+  /**
+   * S27/S28：**模块注册的市场 tab**（数字员工 / 插件 …）。壳只按注册渲染，不写死模块 UI。
+   *
+   * ⚠️ 2026-11-01 修「市场后面多了一个插件 tab」：壳内置的 `plugins` tab（自带 PluginMarketPanel）
+   * 与模块注册的 `plugin` tab 同时存在，于是 tab 条上出现两个「插件」——而模块那个因为壳没有
+   * 通用渲染分支，点开还会掉到连接器列表里。现在**模块 tab 统一走通用渲染**（ModuleMarketGrid
+   * + 模块自带的 card 组件），壳内置的 plugins tab 已从 MARKET_TABS 移除，只留一个。
+   */
   const marketContributions = useMemo(() => registry.markets(), []);
-  // S27：数字员工市场 UI 组件随模块注册（壳不再写死模块市场 UI）
+  /** 当前 tab 对应的模块贡献（undefined = 壳内置的提示词 / 技能 / 连接器 tab）。 */
+  const activeContrib = useMemo(
+    () => marketContributions.find((m) => m.id === tab),
+    [marketContributions, tab],
+  );
   const employeeContrib = marketContributions.find((m) => m.id === "employee");
-  const EmployeeCardComp = employeeContrib?.components?.card;
   const EmployeeDetailComp = employeeContrib?.components?.detail;
-  /** 数字员工 tab 的 DB 数据（模块 RPC listMarket 返回的模板商品）。 */
-  const [dbEmployeeMarket, setDbEmployeeMarket] = useState<MarketItemRecord[]>([]);
+  /** 模块市场列表缓存：key = 贡献 id；**进入对应 tab 才拉**（不在进页面时把所有模块市场都请求一遍）。 */
+  const [moduleRecords, setModuleRecords] = useState<Record<string, MarketItemRecord[]>>({});
+  /** 模块市场拉取失败信息（key = 贡献 id）；插件 tab 失败时降级到宿主桥面板。 */
+  const [moduleError, setModuleError] = useState<Record<string, string>>({});
   /** 当前打开的详情条目。 */
   const [detail, setDetail] = useState<MarketItem | null>(null);
   /** S27：数字员工详情（独立弹窗，用模板原文展示人设/能力）。 */
@@ -148,33 +162,49 @@ export default function Market({
     }
   };
 
-  /** S27 数字员工市场：调模块注册的 listEndpoint 拉模板（模块桥未就绪 → 空列表，不阻断）。 */
-  const refreshEmployeeMarket = async () => {
-    const contrib = marketContributions.find((m) => m.id === "employee");
-    if (contrib === undefined) { setDbEmployeeMarket([]); return; }
+  /**
+   * 模块市场：调该贡献注册的 listEndpoint 拉列表。
+   * **失败不缓存**（管理员服务是晚到的，模块侧 `pluginManager` 未就绪时会抛），
+   * 下次切回该 tab 会重试；失败信息留在 moduleError 里给渲染层做降级。
+   */
+  const loadModuleMarket = async (contrib: { id: string; listEndpoint: string }) => {
     try {
       const list = await createDshRpc().call<MarketItemRecord[]>(contrib.listEndpoint, { args: {} });
-      setDbEmployeeMarket(list);
+      setModuleRecords((prev) => ({ ...prev, [contrib.id]: list }));
+      setModuleError((prev) => {
+        if (prev[contrib.id] === undefined) return prev;
+        const next = { ...prev };
+        delete next[contrib.id];
+        return next;
+      });
       setStates((prev) => ({
         ...prev,
         ...Object.fromEntries(list.map((r) => [r.id, r.adopted ? ("installed" as MarketState) : ("not" as MarketState)])),
       }));
-    } catch {
-      // 模块未装配 / 桥未挂载：空列表
-      setDbEmployeeMarket([]);
+    } catch (err) {
+      const e = err as { message?: string };
+      setModuleError((prev) => ({ ...prev, [contrib.id]: e.message ?? "加载失败" }));
     }
   };
 
+  /** 切到某个模块 tab 才拉它的列表（拉过就复用缓存；失败的每次切回都重试）。 */
+  useEffect(() => {
+    if (activeContrib === undefined) return;
+    if (moduleRecords[activeContrib.id] !== undefined) return;
+    void loadModuleMarket(activeContrib);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeContrib]);
+
   /** S27 采纳：调模块 adoptEndpoint → 复制模板建员工；成功刷新列表（已采纳态）。 */
   const handleAdopt = async (id: string) => {
-    const contrib = marketContributions.find((m) => m.id === "employee");
+    const contrib = employeeContrib;
     if (contrib === undefined) { toast("数字员工市场未就绪"); return; }
     try {
       const res = await createDshRpc().call<{ ok: boolean; message?: string; name?: string }>(contrib.adoptEndpoint, { args: { id } });
       if (res.ok !== true) throw new Error(res.message ?? "采纳失败");
       toast(`已创建数字员工「${res.name ?? id}」`);
       setEmployeeDetail(null);
-      await refreshEmployeeMarket();
+      await loadModuleMarket(contrib);
     } catch (err) {
       const e = err as { message?: string };
       toast(e.message ?? "采纳失败");
@@ -186,7 +216,6 @@ export default function Market({
     void refreshSkills();
     void refreshPrompts();
     void refreshConnectors();
-    void refreshEmployeeMarket();
     void refreshAuth();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -479,7 +508,7 @@ export default function Market({
     : tab === "prompt"
       ? promptItems
       : connItems;
-  // 一级 tab：壳内置 3 个 + 模块插件注册扩展（数字员工市场，S27）
+  // 一级 tab：壳内置 3 个（提示词 / 技能 / 连接器）+ 模块插件注册扩展（数字员工、插件）
   const tabDefs = useMemo(
     () => [
       ...MARKET_TABS,
@@ -487,6 +516,10 @@ export default function Market({
     ],
     [marketContributions],
   );
+  /** 模块 tab 的 card 组件（模块注册；缺 card = 该 tab 没有可渲染内容）。 */
+  const ModuleCardComp = activeContrib?.components?.card;
+  /** 插件 tab 不出「来源」筛选与页脚说明：插件卡片没有 官方/团队/社区 这层语义。 */
+  const hideMarketChrome = activeContrib?.id === "plugin";
 
   return (
     <div className={`${shell.page} ${styles.market}`}>
@@ -497,24 +530,33 @@ export default function Market({
         onKeyword={setKeyword}
         onCreate={setCreating}
         tabs={tabDefs}
+        placeholder={`搜索${activeContrib?.label ?? "提示词 / 技能 / 连接器"}`}
       />
-      {tab !== "plugins" && <MarketFilters source={source} onSource={setSource} />}
-      {tab === "plugins" ? (
+      {!hideMarketChrome && <MarketFilters source={source} onSource={setSource} />}
+      {activeContrib !== undefined &&
+      activeContrib.id === "plugin" &&
+      moduleError[activeContrib.id] !== undefined ? (
+        /* 降级：模块侧插件市场拉不动（模块没装配 / DSH pluginManager 还没就绪）时，
+           退回宿主桥那套面板 —— 插件管理不能整块消失。 */
         <Suspense fallback={null}>
           <PluginMarketPanel keyword={keyword} />
         </Suspense>
-      ) : tab === "employee" && EmployeeCardComp !== undefined ? (
-        <ModuleMarketGrid
-          records={dbEmployeeMarket}
-          source={source}
-          keyword={keyword}
-          Card={EmployeeCardComp}
-          onAdopt={(id) => void handleAdopt(id)}
-          onDetail={(item) => {
-            setDetail(null);
-            setEmployeeDetail(item);
-          }}
-        />
+      ) : activeContrib !== undefined && ModuleCardComp !== undefined ? (
+        moduleRecords[activeContrib.id] === undefined ? null : (
+          <ModuleMarketGrid
+            records={moduleRecords[activeContrib.id] ?? []}
+            source={source}
+            keyword={keyword}
+            Card={ModuleCardComp}
+            onAdopt={(id) => void handleAdopt(id)}
+            onDetail={(item) => {
+              // 数字员工有模块注册的详情弹窗；插件卡片的详情由卡片自己弹（注册时就没给 detail 组件）。
+              if (activeContrib.id !== "employee") return;
+              setDetail(null);
+              setEmployeeDetail(item);
+            }}
+          />
+        )
       ) : (
         <MarketGrid
           items={items}
@@ -592,7 +634,7 @@ export default function Market({
           authStateOf={(item) => authOf(item)?.state}
         />
       )}
-      {tab !== "plugins" && <MarketNote />}
+      {!hideMarketChrome && <MarketNote />}
 
       {/* 已连云态：打开的 skill/connector 若审核中，给一行 mock 通过/拒审（替代真实审批收口）。 */}
       {detail !== null && authOf(detail)?.state === "pending" && (

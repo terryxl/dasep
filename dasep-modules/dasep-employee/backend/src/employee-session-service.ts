@@ -15,7 +15,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
-import { type EmployeeChatKind, type EmployeeDetail, type EmployeeSession, type IEmployeeSessionStore, type ITaskBoardStore, type ITeamStore, type TeamTask } from './domain/index.ts'
+import { type EmployeeChatKind, type EmployeeDetail, type EmployeeSession, type IEmployeeSessionStore, type ITaskBoardStore, type ITeamStore, type TeamTask, narrowestSandboxMode } from './domain/index.ts'
 import { type DshPromptContentPart, type DshPromptRequest, type SandboxMode, getDbRoot, getDefaultLogger, logCatch, markHeadlessSession, setSandboxMode } from '@dasep-ai/common'
 import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, taskDirUnder, teamSharedDir } from './workspace-defaults.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
@@ -25,24 +25,10 @@ const log = () => getDefaultLogger('dasep-employee.session')
 /** 一次发送最多挂几枚附件（防手滑拖一整个文件夹，也防提示词被撑爆）。 */
 const MAX_ATTACHMENTS = 10
 
-/** 权限宽度（数值越小越窄）：团队档「只收窄」的判定基准。 */
-const MODE_RANK: Record<SandboxMode, number> = {
-    'read-only': 0,
-    'workspace-write': 1,
-    'danger-full-access': 2,
-}
-
 /**
- * 库里的字符串 → 合法档（脏值 → undefined，交由调用方回落默认档）。
- *
- * ⚠️ `'none'` 是员工设置弹窗里的「无权限」选项（历史遗留，DSH 只有三档）——
- * 必须映射成**最窄档 read-only**。此前它被当成脏值丢掉 → 回落 workspace-write，
- * 等于用户点了「无权限」反而给了写权限（2026-10-29 修）。
+ * 档位归一 / 收窄数学都在 `domain/capabilities.ts`（`asEmployeeSandboxMode` /
+ * `narrowestSandboxMode`）——host 每轮装配也用同一份，本文件只做「查库取候选值」。
  */
-function asSandboxMode(value: unknown): SandboxMode | undefined {
-    if (value === 'none') return 'read-only'
-    return value === 'read-only' || value === 'workspace-write' || value === 'danger-full-access' ? value : undefined
-}
 
 /**
  * 清洗前端传上来的附件片：只认 `{ type:'file', receiptId }`（receiptId 必须是非空字符串，
@@ -481,15 +467,36 @@ export function createEmployeeSessionService(deps: {
     }
 
     /**
-     * 建会话用的 cwd（**会建目录**）：团队配了工作空间就用它，否则 undefined（回落 DSH 进程 cwd）。
-     * 失败 fail-open：建不出会话比落错目录更糟。
+     * 建会话用的 cwd（**会建目录**）。
+     *
+     * 契约（2026-11-01 收紧）：**永不返回 undefined**。会话 cwd 就是 DSH 沙箱的可写根，旧实现
+     * 「解析不出 → 不传 cwd」会让它回落 **DSH 进程 cwd**（dev 下是 `vendor/deepseek-harness`
+     * 源码目录）—— 已出实证：员工在被问「你负责什么」时往 `vendor/deepseek-harness/answer.txt`
+     * 写了一个文件。员工是自动跑长任务的，可写边界绝不能是「进程从哪起的」。
+     *
+     * 口径：团队/员工空间解析成功 → 用它；解析不出（未注入 resolver / 非绝对路径 / mkdir 失败）
+     * → 兜底到员工自己的默认空间 `~/.dasep/workspaces/employee-<uuid>`。
+     * 兜底也建不出来 → 抛错（宁可这条会话建不起来，也不要一条边界不明的会话）。
      */
-    async function resolveCwdForCreate(employeeId: string, chatKind: EmployeeChatKind, sessionKey: string): Promise<string | undefined> {
-        if (deps.resolveWorkspaceCwd === undefined) return undefined
-        return deps.resolveWorkspaceCwd(employeeId, chatKind, sessionKey).catch((err: unknown) => {
-            log().warn('工作空间解析异常（会话回落默认 cwd）', { employeeId, chatKind, sessionKey, error: String(err) })
-            return undefined
-        })
+    async function resolveCwdForCreate(employeeId: string, chatKind: EmployeeChatKind, sessionKey: string): Promise<string> {
+        const resolved = deps.resolveWorkspaceCwd === undefined
+            ? undefined
+            : await deps.resolveWorkspaceCwd(employeeId, chatKind, sessionKey).catch((err: unknown) => {
+                log().warn('工作空间解析异常（回落员工默认空间）', { employeeId, chatKind, sessionKey, error: String(err) })
+                return undefined
+            })
+        if (typeof resolved === 'string' && isAbsolute(resolved) && ensureDir(resolved)) return resolved
+        const fallback = defaultEmployeeWorkspace(employeeId)
+        if (ensureDir(fallback)) {
+            log().warn('会话工作空间解析失败，已回落员工默认空间（避免落到 DSH 进程 cwd）', {
+                employeeId,
+                chatKind,
+                sessionKey,
+                cwd: fallback,
+            })
+            return fallback
+        }
+        throw new Error(`无法为员工 ${employeeId} 准备会话工作空间（${chatKind}）：${fallback} 建不出来`)
     }
 
     /**
@@ -563,42 +570,49 @@ export function createEmployeeSessionService(deps: {
     /**
      * 员工会话的最终沙箱档 = 员工档 ∩ 所属团队档（**取更窄者**）。
      *
-     * 三条语义（2026-10-29 接通 per-employee 权限字段）：
+     * 三条语义：
      *  - 团队 `sandbox_mode` 是「只收窄」的上限 —— 团队设只读，员工不能更宽；
-     *  - 员工自己的 `sandbox_mode` 是它的默认档（建员工时默认 workspace-write）；
-     *  - 两者都读不到合法值 → undefined = **不写**，会话回落默认档（不擅自放宽/收紧）。
+     *  - 员工自己的 `sandbox_mode` 是它的档（建员工时显式选的三档之一）；
+     *  - 两者都读不到合法值 → undefined，调用方（{@link applySandboxMode}）据此落**最窄档
+     *    read-only**（2026-11-01 收紧：此前 undefined = 不写 → 继承真人默认档，等于没配就放大权限）。
      */
-    async function resolveEmployeeSandboxMode(employee: EmployeeDetail): Promise<SandboxMode | undefined> {
-        const candidates: SandboxMode[] = []
-        const own = asSandboxMode(employee.sandboxMode)
-        if (own !== undefined) candidates.push(own)
+    async function resolveEmployeeSandboxMode(employee: EmployeeDetail): Promise<SandboxMode> {
+        const candidates: unknown[] = [employee.sandboxMode]
         if (deps.teams !== undefined) {
             try {
-                const teams = await deps.teams.list()
-                for (const team of teams) {
+                for (const team of await deps.teams.list()) {
                     if (!team.members.some((m) => m.memberType === 'employee' && m.employeeId === employee.id)) continue
-                    const mode = asSandboxMode(team.sandboxMode)
-                    if (mode !== undefined) candidates.push(mode)
+                    candidates.push(team.sandboxMode)
                 }
             } catch {
                 // 团队读不到 → 只按员工档（不因团队查询失败而阻断建会话）。
             }
         }
-        if (candidates.length === 0) return undefined
-        return candidates.reduce((narrowest, next) => (MODE_RANK[next] < MODE_RANK[narrowest] ? next : narrowest))
+        // 收窄数学与 host 每轮装配共用同一份纯函数（改档即生效靠它，不靠重开会话）。
+        return narrowestSandboxMode(candidates)
     }
 
-    /** 把员工档落到该会话（幂等：档没变时 store 不通知订阅者）。失败只 warn，不阻断建会话。 */
+    /**
+     * 把员工档落到该会话（幂等：档没变时 store 不通知订阅者）。失败只 warn，不阻断建会话。
+     *
+     * 契约（2026-11-01 收紧）：**配不出合法档一律落 `read-only`**。旧实现「undefined = 不写」→
+     * 会话回落 store 的**默认档**（真人设置页里的「默认操作权限」，可能是「完全控制」）——
+     * 等于「员工没选权限 = 继承真人的最大权限」。三档只认员工/团队配置，配不出就取最窄。
+     */
     async function applySandboxMode(employee: EmployeeDetail, sessionId: string): Promise<void> {
         try {
-            const mode = await resolveEmployeeSandboxMode(employee)
-            if (mode !== undefined) setSandboxMode(mode, sessionId)
+            setSandboxMode(await resolveEmployeeSandboxMode(employee), sessionId)
         } catch (err) {
-            log().warn('员工会话沙箱档落档失败（会话回落默认档）', {
+            log().warn('员工会话沙箱档落档失败（按最窄档 read-only 兜底）', {
                 sessionId,
                 employeeId: employee.id,
                 error: String(err),
             })
+            try {
+                setSandboxMode('read-only', sessionId)
+            } catch {
+                // 兜底落档再失败就交给 DSH 默认档；此处不再抛（不能因为权限档阻断建会话）。
+            }
         }
     }
 
@@ -718,7 +732,7 @@ export function createEmployeeSessionService(deps: {
         if (dsh === undefined) return undefined
         try {
             const cwd = await resolveCwdForCreate(employee.id, existing.chatKind, existing.sessionKey)
-            const created = await dsh.create(cwd === undefined ? {} : { cwd })
+            const created = await dsh.create({ cwd })
             if (created === undefined || typeof created.sessionId !== 'string' || created.sessionId === '') return undefined
             await applySandboxMode(employee, created.sessionId)
             if (typeof employee.model === 'string' && employee.model !== '') {
@@ -799,10 +813,10 @@ export function createEmployeeSessionService(deps: {
         if (dsh === undefined) {
             throw new Error('DSH 会话服务未装配（ctx.sessionController 缺失），无法为员工建立会话')
         }
-        // 工作空间（2026-10-29）：团队配了 workspace_path → 以它为 cwd 建会话（沙箱可写边界）。
-        // 解析不出（没配 / 跨团队含糊 / 非绝对路径）→ 不传，行为同旧版（回落 DSH 进程 cwd）。
+        // 工作空间（2026-11-01 收紧）：会话 cwd 一律显式传入（员工默认空间兜底），
+        // **绝不**让 DSH 回落进程 cwd —— 那是 vendor 源码目录，员工会往里写文件。
         const cwd = await resolveCwdForCreate(employeeId, chatKind, sessionKey)
-        const created = await dsh.create(cwd === undefined ? {} : { cwd })
+        const created = await dsh.create({ cwd })
         if (created === undefined || typeof created.sessionId !== 'string' || created.sessionId === '') {
             throw new Error(`DSH 会话创建失败（返回无 sessionId）: ${JSON.stringify(created)}`)
         }
@@ -906,7 +920,7 @@ export function createEmployeeSessionService(deps: {
             const cancelledTurn = previous === undefined ? false : cancelTurnImpl(previous.sessionId)
 
             const cwd = await resolveCwdForCreate(employeeId, chatKind, key)
-            const created = await dsh.create(cwd === undefined ? {} : { cwd })
+            const created = await dsh.create({ cwd })
             if (created === undefined || typeof created.sessionId !== 'string' || created.sessionId === '') {
                 throw new Error(`DSH 会话创建失败（返回无 sessionId）: ${JSON.stringify(created)}`)
             }

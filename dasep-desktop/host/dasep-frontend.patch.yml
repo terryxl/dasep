@@ -169,7 +169,10 @@
 
     # 数字员工会话的角色/能力注入（S7）：assemble 追加 persona 段 + pre-step restrict 员工
     # capabilityAllowlist + wire 补刀 + 白名单外调用 deny。只读 ~/.dasep/storage/dasep.db，
-    # 查询失败 fail-open（员工会话退化成普通会话）。见 host/dasep-employee-assembly.ts。
+    # 查询失败 fail-open（员工会话退化成普通会话）。
+    # ⚠️ 本体已迁入模块（dasep-modules/dasep-employee/backend/src/employee-assembly.ts，
+    # 2026-11-01）；这里的文件只是**挂载桩**（DSH 只能按 URL 加载壳目录内的插件），
+    # 由它注入壳内 4 个纯函数依赖后转发 apply。
     - id: dasep-employee-assembly
       name: '{{DESKTOP_URL}}/host/dasep-employee-assembly.ts'
 

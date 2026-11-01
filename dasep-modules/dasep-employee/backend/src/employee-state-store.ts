@@ -10,7 +10,7 @@
  * 真源仍是任务板 / roster 的 DB；md 是「给人（和模型）读的摘要层」，对话历史归 DSH
  * session。**三层不要混**——md 里抄对话流水只会重复且爆 token。
  *
- * ## 目录布局（~/.dasep/employee/）
+ * ## 目录布局（`<资源根>/employee/`，默认 `~/.dasep/employee/`）
  * ```
  * employees/<employeeId>/SELF.md            个人长期状态（跨团队）
  * teams/<teamId>/TEAM.md                    团队级摘要
@@ -25,13 +25,18 @@
  * 故本文件只依赖 node 内置模块，不 import 任何 dasep 包。
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { employeeStateRoot } from './resource-root.ts'
 
-/** 状态根目录：`~/.dasep/employee`。 */
+/**
+ * 状态根目录：`<资源根>/employee`（默认 `~/.dasep/employee`）。
+ *
+ * 「资源根」= 设置页「资源目录」那一项，默认 `~/.dasep`；改成 `D:\dasep-res` 后这里就是
+ * `D:\dasep-res/employee`，**下一级目录结构不变**。解析与缓存见 `resource-root.ts`。
+ */
 export function stateRootDir(): string {
-    return join(homedir(), '.dasep', 'employee')
+    return employeeStateRoot()
 }
 
 /**
@@ -99,6 +104,31 @@ export function teamMemberStatePath(teamId: string, employeeId: string): string 
     const t = safeId(teamId)
     const e = safeId(employeeId)
     return t === '' || e === '' ? '' : join(teamDir(t), `${e}.md`)
+}
+
+/**
+ * 删除整个团队状态目录：`teams/<teamId>/` 下的 `TEAM.md` + 各成员的 `<employeeId>.md`。
+ *
+ * **只在「删除群聊」时调用**（2026-11-01 用户口径）：
+ *  - 员工被移出群聊 → **什么都不删**。他在这个群里的记忆是历史事实，重新拉回来要能接上；
+ *  - 群聊被删除 → 群的长期记忆（TEAM.md）与群内每人在该群的记忆（`<employeeId>.md`）
+ *    一起作废（这些 md 只在「该群仍存在」时有意义，留下就是永久孤儿文件）。
+ *
+ * 员工个人的 `employees/<employeeId>/SELF.md` **不在删除范围**：那是跨团队的，
+ * 删一个群不该抹掉他的个人长期状态。
+ */
+export function removeTeamStateDir(teamId: string): boolean {
+    const id = safeId(teamId)
+    if (id === '') return false
+    const dir = teamDir(id)
+    try {
+        if (!existsSync(dir)) return false
+        rmSync(dir, { recursive: true, force: true })
+        return true
+    } catch {
+        // 删不掉（文件被占用 / 权限）不阻断删群：库里已经删了，孤儿 md 最多占点磁盘。
+        return false
+    }
 }
 
 // ── 读写 API ──────────────────────────────────────────────────────────────

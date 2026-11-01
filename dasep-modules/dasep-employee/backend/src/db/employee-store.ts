@@ -261,7 +261,10 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
             // model：显式传（含 ''=未设置）覆盖；未传保留旧值；新员工默认 ''=未设置（装配用「模型与智能」默认模型）
             const model = input.model !== undefined ? input.model : (prev?.model ?? '')
             const credentialScope = input.credentialScope !== undefined ? input.credentialScope : (prev?.credential_scope ?? null)
-            const sandboxMode = input.sandboxMode !== undefined ? input.sandboxMode : (prev?.sandbox_mode ?? 'workspace-write')
+            // 权限档：显式传覆盖；未传保留旧值；**新员工默认最窄档 read-only**（2026-11-01 收紧）。
+            // 旧默认 workspace-write 等于「没选权限就给了写」，与「三档只认创建时的设置」相反；
+            // 装配侧（applySandboxMode）另有兜底：解析不出合法档也一律按 read-only 落。
+            const sandboxMode = input.sandboxMode !== undefined ? input.sandboxMode : (prev?.sandbox_mode ?? 'read-only')
             const memoryScope = input.memoryScope !== undefined ? input.memoryScope : (prev?.memory_scope ?? null)
             const contextMode = input.contextMode !== undefined ? input.contextMode : (prev?.context_mode ?? 'fresh')
             // 长期记忆：显式传覆盖；未传保留旧值；新员工默认开（数字员工类默认开启）。

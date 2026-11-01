@@ -31,7 +31,8 @@
  *     config.yml 里的真实设置整份覆盖掉。故 `loaded=false` 时不写盘，只给「重试读取」。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ICONS, createRpcClient, settingsStyles as styles, toast } from "@dasep-ai/component";
+import { ICONS, createRpcClient, getWorkspaceHost, settingsStyles as styles, toast } from "@dasep-ai/component";
+import { createDshRpc } from "@dasep-ai/common";
 import {
   DEFAULT_EMPLOYEE_MODULE_SETTINGS,
   parseEmployeeModuleSettings,
@@ -40,6 +41,25 @@ import {
 import s from "./settings-page.module.scss";
 
 const client = createRpcClient();
+const dshRpc = createDshRpc();
+
+/** 后端 `employee/effectivePaths` 的返回（生效路径由后端算，前端只回显）。 */
+interface EffectivePaths {
+  defaultRoot: string;
+  root: string;
+  isCustom: boolean;
+  stateRoot: string;
+  workspacesRoot: string;
+}
+
+/** 读生效路径：后端没起来 / 模块未装配 → null（页面按「读取中」兜住，不影响其他 tab）。 */
+async function fetchEffectivePaths(): Promise<EffectivePaths | null> {
+  try {
+    return await dshRpc.call<EffectivePaths>("dasep-employee/employee/effectivePaths", { args: {} });
+  } catch {
+    return null;
+  }
+}
 
 /** 改动合并窗口：连续调数字 / 连点开关时只在停手后写一次盘。 */
 const SAVE_DEBOUNCE_MS = 300;
@@ -88,6 +108,12 @@ const TABS = [
     label: "常驻职责",
     title: "常驻职责",
     sub: "员工不用等人发话也能自己开工的两条路：按点（每天/每周几点）和按事（任务完成、任务被叫停、会议收会）。这里只管两类职责的总闸与限流，具体「谁负责什么」在员工详情里逐条建。",
+  },
+  {
+    id: "storage",
+    label: "资源目录",
+    title: "资源目录",
+    sub: "数字员工产生的文件放哪：长期记忆 md、默认工作目录、任务产物全在这里。默认放在 .dasep 下；换到自选目录后目录结构不变，只影响之后新产生的文件，旧文件留在原处不迁移。",
   },
 ] as const;
 
@@ -342,6 +368,52 @@ export default function EmployeeSettings() {
   );
 
   const cur = useMemo(() => TABS.find((t) => t.id === tab) ?? TABS[0], [tab]);
+
+  /* ── 资源目录（2026-11-01）───────────────────────────────────────────────
+   * 真源仍是 config.yml 的 `employeeModule.storage.resourceRoot`（走同一个 patch/自动保存）；
+   * 这里额外从后端回读「生效路径」——默认根带真实用户名（`C:\Users\xx\.dasep`），后端还会
+   * 把非法值判回默认，前端自己拼不出可信的值。
+   */
+  const [paths, setPaths] = useState<EffectivePaths | null>(null);
+  const [picking, setPicking] = useState(false);
+
+  const refreshPaths = useCallback(async (): Promise<void> => {
+    setPaths(await fetchEffectivePaths());
+  }, []);
+
+  useEffect(() => {
+    void refreshPaths();
+  }, [refreshPaths]);
+
+  /** 写盘是 300ms 防抖 + 一次 RPC，回读留 600ms 余量（早读会拿到旧值的缓存）。 */
+  const applyRoot = useCallback(
+    (dir: string) => {
+      patch((p) => ({ ...p, storage: { ...p.storage, resourceRoot: dir } }));
+      window.setTimeout(() => void refreshPaths(), 600);
+      // 壳侧按 cwd 识别「员工/团队会话」的规则要跟着换根（useSidebarSessions 监听这个事件）。
+      window.dispatchEvent(new CustomEvent("dasep:employee-resource-root"));
+    },
+    [patch, refreshPaths],
+  );
+
+  const chooseDir = useCallback(async (): Promise<void> => {
+    if (picking) return;
+    setPicking(true);
+    try {
+      const picked = await getWorkspaceHost().pickFolderNative();
+      if (picked === undefined) {
+        // 浏览器开发环境 / 壳未注册 dialog 插件：没有系统选择框，别静默什么都不做。
+        toast("当前环境打不开系统文件夹选择框（请在桌面端设置）", { kind: "error" });
+        return;
+      }
+      if (picked === null || picked.trim() === "") return;
+      applyRoot(picked.trim());
+    } catch (e) {
+      toast(`选择目录失败：${e instanceof Error ? e.message : String(e)}`, { kind: "error" });
+    } finally {
+      setPicking(false);
+    }
+  }, [applyRoot, picking]);
 
   const statusText =
     saveState === "saving"
@@ -762,6 +834,80 @@ export default function EmployeeSettings() {
               <Group title="怎么建具体职责" hint="这里只有总闸与限流。每条职责（谁、负责什么、按什么时间或什么事件）在员工详情里逐条创建，可以单独启用/暂停。" />
               <div className={styles.ds}>
                 提醒：定时职责按本机时区执行，且依赖 DSH 进程在跑 —— 关掉程序期间不会触发，下次打开按「逾期补偿窗口」决定补不补。
+              </div>
+            </>
+          )}
+
+          {tab === "storage" && (
+            <>
+              <Group
+                title="数字员工的文件放哪"
+                hint="长期记忆（SELF.md / TEAM.md）、默认工作目录、任务产物都落在下面这一条路径下。默认不设置 = 用 .dasep 目录（与程序配置、数据库同根，方便整体备份）；换到其他盘 = 之后新产生的文件按原结构落到那里。"
+              />
+              <div className={styles.row}>
+                <div className={styles.rowMain}>
+                  <div className={styles.lb}>资源目录</div>
+                  <div className={styles.ds}>
+                    点「选择目录」挑一个文件夹即生效（自动保存，不用重启）。留空或点「恢复默认」= 回到 .dasep。
+                    <br />
+                    只影响文件：任务板、花名册、聊天记录这些结构化数据仍在应用业务库里，不跟着搬；DSH 自己的会话文件也不动。
+                  </div>
+                </div>
+                <div className={s.dirBox}>
+                  <div
+                    className={paths !== null && paths.isCustom ? s.dirPath : `${s.dirPath} ${s.dirPathDefault}`}
+                    title={paths?.root ?? ""}
+                  >
+                    {/* 后端没回读成功时，退回显示配置值本身（而不是永远「读取中…」骗人） */}
+                    {paths !== null
+                      ? paths.root
+                      : values.storage.resourceRoot !== ""
+                        ? values.storage.resourceRoot
+                        : "默认（.dasep）"}
+                  </div>
+                  <div className={s.dirBtns}>
+                    <button
+                      type="button"
+                      className={`${s.dirBtn} ${s.dirBtnPrimary}`}
+                      onClick={() => void chooseDir()}
+                      disabled={picking || !loadedRef.current}
+                      title={loadedRef.current ? "打开系统文件夹选择框" : "配置读取失败时不能改（防覆盖）"}
+                    >
+                      {picking ? "选择中…" : "选择目录…"}
+                    </button>
+                    <button
+                      type="button"
+                      className={s.dirBtn}
+                      onClick={() => applyRoot("")}
+                      disabled={picking || paths === null || !paths.isCustom}
+                    >
+                      恢复默认
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <Group
+                title="换目录后的结构（不变，只换根）"
+                hint="下面是当前生效的真实路径。换目录后这些路径里的前缀整体替换，子目录名与层级一字不差 —— 所以换回去、或把整个目录拷走备份，都能原样接上。"
+              />
+              <div className={s.dirTree}>
+                <div>
+                  个人长期记忆：<code>{paths === null ? "<资源目录>/employee/employees/&lt;员工ID&gt;/SELF.md" : `${paths.stateRoot}/employees/<员工ID>/SELF.md`}</code>
+                </div>
+                <div>
+                  群聊长期记忆：<code>{paths === null ? "<资源目录>/employee/teams/&lt;群ID&gt;/TEAM.md" : `${paths.stateRoot}/teams/<群ID>/TEAM.md`}</code>
+                </div>
+                <div>
+                  工作目录与产物：<code>{paths === null ? "<资源目录>/workspaces/" : `${paths.workspacesRoot}/`}</code>
+                  （<code>team-&lt;群名&gt;/tasks/…</code>、<code>employee-&lt;员工UUID&gt;/</code>）
+                </div>
+              </div>
+              <div className={styles.ds}>
+                不跟着搬的：应用业务库 <code>~/.dasep/storage/dasep.db</code>（任务板 / 花名册 / 聊天记录，与其他模块共用一个库）、DSH 的 <code>~/.dasep/dsh</code>（配置与原生会话文件）。
+                <br />
+                历史数据不迁移：切换前已经生成的文件留在旧目录，不自动搬、也不删；想让它们也进新目录，手动把旧目录里的
+                <code>employee/</code>、<code>workspaces/</code> 两个文件夹拷过去即可（结构同名，直接覆盖合并）。
               </div>
             </>
           )}

@@ -461,8 +461,15 @@
   text-overflow: ellipsis;
 }
 
-/* 悬浮「…」三点按钮（右上角；hover 或弹层打开时显示） */
-.dotsBtn {
+/* 群名后的人数（2026-11-01）：常驻、不吃 flex、不会被群名 ellipsis 吞掉 */
+.empNameMeta {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+/* 悬浮「…」三点按钮（右上角；hover 或弹层打开时显示） */.dotsBtn {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -2018,7 +2025,7 @@
 }
 
 /* 三格窄列里的输入框：高度略矮、内边距收紧，避免占位文案「不限」被挤出 */
-.quotaCell .dialogInput {
+.quotaCell .pubInput {
   height: 34px;
   padding: 0 9px;
   font-size: 13px;
@@ -2438,13 +2445,15 @@
 /* 右侧独立页里的表单容器（创建群聊页用）：纵向排布 + 自身可滚动，
    页面高度不足时表单能滚，不会被裁掉「创建」按钮。
    ⚠️ 2026-10-30：底部 50px → 16px（与 .pagePanel 同步，去掉底部大块空白；聊天输入框改自带 margin）。 */
+/* 独立页表单容器：满宽纵向（新建员工 / 创建群聊 / 创建职责 / IM 绑定共用）。
+   左右 padding 取同值，三页的满宽卡片左右边距才一致（原来 8/14 不对称，卡片看着偏右）。 */
 .pageForm {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  padding: 2px 14px 16px 8px;
+  padding: 2px 10px 16px 10px;
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -3191,6 +3200,13 @@
   padding: 20px 22px 18px;
 }
 
+/* 常驻职责编辑页：满宽（与「新建数字员工」页同口径），不套 560px 卡片 */
+.pubCardWide {
+  width: 100%;
+  margin: 0;
+  box-sizing: border-box;
+}
+
 .pubField {
   display: flex;
   flex-direction: column;
@@ -3238,6 +3254,70 @@
 
   input[type='checkbox'] {
     accent-color: var(--brand);
+  }
+}
+
+/* 职责页的「照着填」示例块（虚线框 + 三行键值 + 一键套用），只在新建时出现 */
+.pubExample {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line-soft);
+  border-radius: 10px;
+  background: var(--white-07);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.pubExampleHead {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.pubExampleRow {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+
+  > span:last-child {
+    min-width: 0;
+    color: var(--text);
+  }
+}
+
+.pubExampleKey {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  height: 18px;
+  line-height: 18px;
+  border-radius: 5px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-hover);
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.pubExampleFoot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.pubExampleBtn {
+  border: 1px solid var(--brand);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  cursor: pointer;
+  transition: 0.12s;
+
+  &:hover {
+    background: var(--brand-14);
   }
 }
 
@@ -3677,7 +3757,39 @@
 .artOps {
   flex: none;
   display: inline-flex;
-  gap: 6px;
+  gap: 2px;
+}
+
+/* 行内操作：纯图标、无底色（2026-11-01 用户口径：不要花里胡哨的背景色）。
+   常态 = 静音灰；悬浮 = 稍亮的文字色 + 极淡白底（仅作「可点」反馈，不是装饰）。 */
+.artIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+
+  svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  &:hover:not(:disabled) {
+    background: var(--white-07);
+    color: var(--text-2);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
 }
 
 .artCount {
@@ -4134,23 +4246,29 @@
 }
 
 /* ── 头部幽灵按钮（图标+文字，无底色描边；2026-10-31 任务列表/会话/新建共用） ── */
+/* 头部右侧动作按钮（任务列表）：原来是纯文字幽灵按钮，和周围的弱化文字糊在一起（用户口径
+ * 「右上角任务列表不明显」）。改成有三段式反馈的实心胶囊：常态描边 + 底、hover 提亮、
+ * 打开（On）时品牌色描边 + 品牌 tint —— 一眼能看出「这里是个能点的按钮」。 */
 .headGhost {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  background: transparent;
-  border: none;
-  color: var(--text-3);
+  gap: 5px;
+  background: var(--white-07);
+  border: 1px solid var(--line-soft);
+  color: var(--text-2);
   font-size: 12px;
+  font-weight: 500;
   font-family: inherit;
   cursor: pointer;
-  padding: 4px 6px;
-  border-radius: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
   white-space: nowrap;
+  transition: color 0.12s, background 0.12s, border-color 0.12s;
 }
 .headGhost:hover:not(:disabled) {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--brand);
+  background: var(--brand-14);
 }
 .headGhost:disabled {
   opacity: 0.5;
@@ -4163,6 +4281,8 @@
 }
 .headGhostOn {
   color: var(--brand);
+  border-color: var(--brand);
+  background: var(--brand-14);
 }
 
 /* ── 聊天窗口右侧浮动「任务列表」竖条（2026-10-31） ── */
@@ -4531,86 +4651,15 @@
 
 /* ── G1 常驻职责面板（RoutinePanel）──────────────────────────────────────── */
 
-.rtEmpty {
-  padding: 22px 12px;
-  text-align: center;
-  font-size: 12.5px;
-  line-height: 1.8;
-  color: var(--text-3);
-}
 
-.rtList {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 4px 0 8px;
-  overflow-y: auto;
-}
 
-.rtRow {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--strip-bg);
-}
 
-.rtRowMain {
-  flex: 1 1 auto;
-  min-width: 0;
-}
 
-.rtNameRow {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
 
-.rtName {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-}
 
-.rtBadge {
-  flex: 0 0 auto;
-  padding: 1px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--white-18);
-  background: var(--surface-hover);
-  color: var(--text-2);
-  font-size: 11px;
-  line-height: 1.6;
-}
 
-.rtBadgeOff {
-  flex: 0 0 auto;
-  padding: 1px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--white-12);
-  background: transparent;
-  color: var(--text-3);
-  font-size: 11px;
-  line-height: 1.6;
-}
 
-.rtMeta {
-  margin-top: 3px;
-  font-size: 11.5px;
-  line-height: 1.65;
-  color: var(--text-3);
-  word-break: break-word;
-}
 
-.rtActions {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
 
 /* 行内开关：与壳 Toggle 同款视觉（.rtSwOn 才是被哈希过的开启态） */
 .rtSw {
@@ -4648,79 +4697,16 @@
   background: var(--brand);
 }
 
-.rtMini,
-.rtMiniDanger {
-  padding: 3px 8px;
-  border-radius: 7px;
-  border: 1px solid var(--white-18);
-  background: transparent;
-  color: var(--text-2);
-  font-size: 11.5px;
-  line-height: 1.6;
-  cursor: pointer;
-}
 
-.rtMini:hover {
-  border-color: var(--brand);
-  color: var(--text);
-}
 
-.rtMiniDanger {
-  border-color: transparent;
-  color: var(--text-3);
-}
 
-.rtMiniDanger:hover {
-  border-color: var(--danger, #e2574c);
-  color: var(--danger, #e2574c);
-}
 
 /* 表单区：与列表同一容器内展开（不另开弹窗，避免「弹窗里再弹窗」） */
-.rtForm {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 4px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
 
-.rtFormTitle {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text);
-}
 
-.rtField {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
 
-.rtFieldLabel {
-  font-size: 11.5px;
-  line-height: 1.7;
-  color: var(--text-3);
-}
 
-.rtTextarea {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 9px 11px;
-  border-radius: 9px;
-  border: 1px solid var(--white-18);
-  background: var(--strip-solid);
-  color: var(--text);
-  font-size: 12.5px;
-  line-height: 1.7;
-  font-family: inherit;
-  resize: vertical;
-}
 
-.rtTextarea:focus {
-  outline: none;
-  border-color: var(--brand);
-}
 
 .rtSeg {
   display: inline-flex;
@@ -4772,3 +4758,220 @@
   font-weight: 600;
 }
 
+
+/* ══════════════════════════════════════════════════════════════════════════
+   常驻职责列表页（2026-11-01 改版：弹窗 → 独立页，风格对齐任务板）
+   —— 类名统一 `rlist*` 前缀：本模块 scss 里同名类会被 CSS Modules 编成同一个哈希，
+      与任务板 (.taskRow) / 浮动任务列表 (.taskFloatRow) 一样踩过坑，故彻底不复用。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* 头部计数（右对齐，与左上「＋ 创建职责」+ 标题夹住整行） */
+.rlistMeta {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+/* 列表 + 分页条合成一张卡片（与 .taskListSection 同款） */
+.rlistSection {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* 列表区吃掉剩余高度并自己滚（头部/搜索行固定不滚） */
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.rlistWrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding-top: 2px;
+  overflow: auto;
+}
+
+.rlistTable {
+  min-width: 880px;
+  display: flex;
+  flex-direction: column;
+  border: solid 1px var(--line-soft);
+  border-radius: 12px;
+  background: transparent;
+  overflow: hidden;
+  box-shadow: 0 1px 2px var(--black-30);
+}
+
+/* 有分页时底角收平，和分页条拼成完整卡片 */
+.rlistWithPager {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+/* 行：7 列固定模板（表头与数据行共用）。
+   ⚠️ fr 按「行自身可用宽度」解析 → 行必须 width:100% + box-sizing:border-box，否则错位。 */
+.rlistRow {
+  display: grid;
+  grid-template-columns:
+    minmax(150px, 1.4fr) 108px minmax(140px, 1.2fr)
+    96px 68px 84px 186px;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: solid 1px var(--line-soft);
+  font-size: 13px;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  transition: background 0.12s;
+
+  &:last-child {
+    border-bottom: none;
+  }
+
+  &:hover {
+    background: var(--brand-14);
+  }
+}
+
+.rlistHeadRow {
+  background: var(--white-07);
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+
+  &:hover {
+    background: var(--white-07);
+  }
+}
+
+/* 职责名称：内部省略 +「定时/事件」小徽章（不挤占列宽） */
+.rlistCellName {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.rlistNameText {
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rlistBadge {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid var(--white-18);
+  background: var(--surface-hover);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.rlistCellEmp,
+.rlistCellRule {
+  min-width: 0;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rlistCellTime {
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rlistCellRuns {
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.rlistCellStatus {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+
+  .badgeActive,
+  .badgeDisabled {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1;
+  }
+}
+
+/* 上次执行失败：只在状态列挂一个可悬浮的警示点，不占整行版面 */
+.rlistErrMark {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--danger, #e2574c);
+  cursor: help;
+}
+
+/* 操作列：固定列宽内贴右排列（与任务板操作列同款） */
+.rlistCellOps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+
+  button {
+    flex: 0 0 auto;
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 11.5px;
+    line-height: 1.2;
+    white-space: nowrap;
+    transition: 0.12s;
+  }
+
+  .chatSend {
+    border: 1px solid var(--line-soft);
+    background: transparent;
+    color: var(--text-2);
+    font-weight: 500;
+  }
+
+  .chatSend:hover:not(:disabled) {
+    border-color: var(--brand);
+    background: var(--brand-14);
+    color: var(--brand);
+    opacity: 1;
+  }
+
+  .teamRemoveMember {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-3);
+  }
+
+  .teamRemoveMember:hover:not(:disabled) {
+    border-color: var(--danger, #e2574c);
+    color: var(--danger, #e2574c);
+  }
+}

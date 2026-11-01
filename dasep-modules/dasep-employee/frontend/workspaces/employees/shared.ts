@@ -24,6 +24,19 @@ export type {
   RoutineUpsertWire,
 } from './services/employee.rpc'
 
+/**
+ * 把异常转成**给人看**的一句话（toast 正文用）。
+ *
+ * RPC 层把业务错误包成 `dsh rpc <channel>/<ns>/<method>: <业务原因>`（见
+ * `dasep-common/src/rpc/index.ts`），直接把整串丢进提示会带上前缀噪音（用户看到
+ * 「加载失败：dsh rpc dasep-employee/employee/remove: …」）。这里只剥传输层前缀，
+ * 业务侧原文（含「还在职，请先停用再删除」这类可操作指引）原样保留。
+ */
+export function errText(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err)
+  return raw.replace(/^dsh rpc [^\s:]+:\s*/, '').trim() || raw
+}
+
 /** 聊天窗口时间：今天 → HH:mm；更早 → MM-DD。 */
 export function fmtTime(ts: number): string {
   const d = new Date(ts)

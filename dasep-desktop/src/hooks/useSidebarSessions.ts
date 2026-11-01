@@ -46,8 +46,9 @@ export function canonicalPath(p: string): string {
 }
 
 /**
- * 数字员工 / 团队工作空间的 cwd 特征：`~/.dasep/workspaces/employee-<uuid>`、
- * `~/.dasep/workspaces/team-<slug>[/tasks/...|/shared]`（目录口径见模块后端 `workspace-defaults.ts`）。
+ * 数字员工 / 团队工作空间的 cwd 特征：`<资源目录>/workspaces/employee-<uuid>`、
+ * `<资源目录>/workspaces/team-<slug>[/tasks/...|/shared]`（目录口径见模块后端
+ * `workspace-defaults.ts`；资源目录默认 `~/.dasep`，可在设置页「数字员工 · 资源目录」改）。
  *
  * **为什么除映射表之外还要按 cwd 判**：`dasep_employee_session` 的唯一键是
  * `(employee_id, chat_kind, session_key)`，而 `record()` 是**覆盖式 UPSERT** —— 单聊点一次
@@ -55,11 +56,47 @@ export function canonicalPath(p: string): string {
  * 会话文件还躺在磁盘上。只按映射表过滤时，这些被顶掉的会话必然漏进主程序侧栏（历史孤儿同理，
  * 刷新多少次都自愈不了）。cwd 是结构性不变量（员工/团队会话永远建在上述工作空间下），
  * 按它剔除能一次性收掉「历史孤儿」+「新建瞬间的跨进程写竞争」，且不依赖映射表的完整性。
- * 只认 `/.dasep/workspaces/` 这一段，避免误伤用户自己建的 `workspaces/team-xxx` 目录。
+ * 默认只认 `/.dasep/workspaces/` 这一段，避免误伤用户自己建的 `workspaces/team-xxx` 目录。
+ *
+ * ⚠️ 2026-11-01 起用户可以把资源目录改到任意盘（设置页「资源目录」）。改完之后 cwd 里就没有
+ * `.dasep` 这一段了，只看硬编码正则会把员工会话全漏进主程序侧栏。所以这里额外维护一份
+ * **自定义资源根的 `<root>/workspaces` 前缀表**，从 config.yml 读（与模块后端同一个配置项）。
+ * 读是异步的，故「先按默认判、拿到配置后再补」；设置页改完会派发
+ * `dasep:employee-resource-root` 事件，这里监听后立即重读（不用等重启）。
  */
 const EMP_WORKSPACE_CWD_RE = /[/\\]\.dasep[/\\]workspaces[/\\](?:employee-|team-)/i;
+
+/** 自定义资源根下的 `<root>/workspaces` 前缀（canonical：正斜杠 + 小写），空 = 用默认根。 */
+let customWorkspacePrefixes: string[] = [];
+
+/** 从 config.yml 的 `employeeModule.storage.resourceRoot` 重读自定义根（失败静默，保持原值）。 */
+async function primeEmployeeResourceRoot(): Promise<void> {
+  try {
+    const cfg = (await createRpcClient().getDesktopConfig()) as Record<string, unknown>;
+    const mod = cfg.employeeModule;
+    const storage = mod !== null && typeof mod === "object" ? (mod as Record<string, unknown>).storage : undefined;
+    const raw = storage !== null && typeof storage === "object" ? (storage as Record<string, unknown>).resourceRoot : undefined;
+    const root = typeof raw === "string" ? canonicalPath(raw.trim()) : "";
+    // 默认根（空配置）不需要进表：EMP_WORKSPACE_CWD_RE 已经覆盖 `.dasep`（含带用户名的绝对路径）。
+    customWorkspacePrefixes = root === "" || root.endsWith("/.dasep") ? [] : [`${root}/workspaces`];
+  } catch {
+    // 桥不可用（宿主未加载 / 浏览器 dev）：保持默认规则。
+  }
+}
+
+void primeEmployeeResourceRoot();
+if (typeof window !== "undefined") {
+  window.addEventListener("dasep:employee-resource-root", () => {
+    void primeEmployeeResourceRoot();
+  });
+}
+
 export function isEmployeeWorkspaceCwd(cwd: string | undefined | null): boolean {
-  return typeof cwd === "string" && EMP_WORKSPACE_CWD_RE.test(cwd);
+  if (typeof cwd !== "string" || cwd === "") return false;
+  if (EMP_WORKSPACE_CWD_RE.test(cwd)) return true;
+  if (customWorkspacePrefixes.length === 0) return false;
+  const n = canonicalPath(cwd);
+  return customWorkspacePrefixes.some((pre) => n.startsWith(`${pre}/employee-`) || n.startsWith(`${pre}/team-`));
 }
 
 /** 解析 dasep_session_meta.workspace（JSON 字符串）为路径；空/脏值返回 null。 */

@@ -217,3 +217,93 @@
   vertical-align: 1px;
   white-space: nowrap;
 }
+
+/* ── 资源目录行（2026-11-01）──
+ * 右侧是「路径回显 + 两个按钮」的竖排块；路径可能很长（D:\项目\资源\…），
+ * 用 direction:rtl 让溢出发生在**头部**、保住最关键的目录名，再 hover 看 title 全路径。
+ */
+.dirBox {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 7px;
+  max-width: 54%;
+}
+
+.dirPath {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+/* 默认值用弱一级的颜色（灰），自定义值才用正常色 —— 一眼能看出「有没有改过」 */
+.dirPathDefault {
+  color: var(--text-3);
+}
+
+.dirBtns {
+  display: flex;
+  gap: 8px;
+}
+
+.dirBtn {
+  padding: 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.dirBtn:hover {
+  border-color: var(--brand-45);
+  color: var(--text);
+}
+
+.dirBtnPrimary {
+  border-color: var(--brand-45);
+  background: var(--brand-16);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.dirBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dirBtn:disabled:hover {
+  border-color: var(--line);
+  color: var(--text-2);
+}
+
+/* 路径下方的结构说明（三行小字：记忆 / 工作空间 / 数据库在哪） */
+.dirTree {
+  margin: 2px 0 6px;
+  padding: 9px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--white-04);
+  font-size: 11.5px;
+  line-height: 1.85;
+  color: var(--text-3);
+}
+
+.dirTree code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-2);
+}
+

@@ -1,4 +1,9 @@
 /**
+ * ⚠️ **已下线（2026-11-01），壳里不要再引用**：插件市场已整条链路迁进数字员工模块
+ * （`dasep-modules/dasep-employee/frontend/plugins/`，卡片走 `plugin/listMarket`、
+ * 启停 `plugin/setEnabled`、卸载 `plugin/remove`）。市场页现在按 `registry.markets()`
+ * 通用渲染模块 tab，「插件」只剩一个入口，本文件保留仅作对照 / 回滚参考。
+ *
  * 市场第 4 tab「插件」面板（壳内置，S28）—— DS H 插件安装 / 启停 / 卸载的**管理面**。
  *
  * 数据与操作全走 DSH 内置闭环：本面板经 `dasep-plugins` 桥 RPC（host/dasep-plugins.ts）

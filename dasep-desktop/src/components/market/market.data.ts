@@ -128,12 +128,13 @@ export interface CreatedUpload {
   update?: boolean;
 }
 
-/** 一级 tab：字前带颜色小点，颜色沿用市场语义色（提示词=品牌蓝，技能=紫，连接器=青，插件=绿）。 */
+/** 一级 tab（**壳内置**那些）：字前带颜色小点，颜色沿用市场语义色（提示词=品牌蓝，技能=紫，连接器=青）。
+ *  「数字员工」「插件」两个 tab 由模块插件注册（registry.markets()），不在此列表 ——
+ *  以前这里的 `plugins` 与模块注册的 `plugin` 撞成两个「插件」tab，2026-11-01 已删掉内置的那条。 */
 export const MARKET_TABS: { id: MarketTab; label: string; color: string }[] = [
   { id: "prompt", label: "提示词", color: "#6d7bff" },
   { id: "skill", label: "技能", color: "#a78bfa" },
   { id: "conn", label: "连接器", color: "#22d3ee" },
-  { id: "plugins", label: "插件", color: "#10b981" },
 ];
 
 /** 二级 tab（来源筛选）；「已安装」按安装状态筛，「待审核」为社区提交暂未上架的内容。 */

@@ -11,6 +11,7 @@
  * SqliteAppDb.open 已开 `PRAGMA foreign_keys = ON`，级联生效。
  */
 import type { IAppDb } from '@dasep-ai/common'
+import { ensureTicketSchema } from './ticket-schema.ts'
 
 /** 幂等建表/建索引（CREATE TABLE IF NOT EXISTS）；连接级 PRAGMA 由 SqliteAppDb.open 负责。
  *  主键 = UUID（TEXT 列，业务创建由 DAO 生成 randomUUID）；外键全经 UUID 关联
@@ -530,6 +531,8 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         await db.exec(PERSONAL_TASK_SCHEMA_SQL)
         // G1（2026-11-01）：常驻职责两表（首建即建，同上）。
         await db.exec(EMPLOYEE_ROUTINE_SCHEMA_SQL)
+        // T1（2026-11-01）：工单调度五表（首建即建；老库走函数末尾的同款补建）。
+        await ensureTicketSchema(db)
         return true
     }
     const cols = await db.query<{ name: string }>('PRAGMA table_info(dasep_employee)')
@@ -855,5 +858,8 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
     await db.exec('CREATE INDEX IF NOT EXISTS idx_dasep_task_status ON dasep_task (status, updated_at)')
     await db.exec('CREATE INDEX IF NOT EXISTS idx_dasep_mailbox_state ON dasep_mailbox (state, created_at)')
     await db.exec('CREATE INDEX IF NOT EXISTS idx_dasep_emp_session_key ON dasep_employee_session (employee_id, chat_kind, session_key, status)')
+    // T1（2026-11-01）：工单调度五表 —— 老库（dasep_employee 已存在）走不到首建分支，必须在此独立补建，
+    // 否则调度层一启动就 `no such table: dasep_ticket`（与 S26 lead_intent、G1 routine 同一个坑）。
+    if (await ensureTicketSchema(db)) changed = true
     return changed
 }

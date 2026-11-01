@@ -2,11 +2,14 @@
  * 创建/编辑团队（右侧区域独立页；任务 tab「创建团队」入口打开，团队「…→编辑」复用本页预填）。
  *
  * 字段与提交复用 TeamCreateForm 导出的 useTeamCreate + TeamCreateFields（与弹窗版同源，
- * 不会漂移）；本组件只负责页面外壳：**保存按钮放在头部标题行右侧**（.headAction，
- * 与「新建数字员工」页完全同款），无底部按钮行、无关闭按钮（切换视图走左栏入口）。
+ * 不会漂移）；本组件只负责页面外壳。
+ *
+ * 2026-11-01（用户口径：所有新建页统一成「创建职责」那套）：
+ *   头部 = 标题 + **右上角「保存」**（不再有「← 返回」，退出靠左栏切换或保存后自动回列表）；
+ *   主体 = pageForm 里一张**满宽** pubCard 卡片（pubCardWide），字段用 pubField/pubInput；
+ *   底部不再有按钮（主按钮已上移到头部，与新建员工/创建职责三页同款）。
  */
 import { TeamCreateFields, useTeamCreate } from './TeamCreateForm'
-import { AVATAR_CHOICES, avatarById } from './market/employeeAvatars'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
@@ -23,33 +26,32 @@ export default function TeamCreatePanel({ employees, rpc, editTeam, onCreated }:
   return (
     <aside className={[styles.chatPanel, styles.pagePanel].join(' ')}>
       <div className={styles.chatHead}>
-        <span
-          className={[styles.chatAvatar, styles.chatAvatarRound].join(' ')}
-          style={{ background: (avatarById(state.teamAvatar) ?? AVATAR_CHOICES[0]!).bg, color: 'var(--on-accent)' }}
-          aria-hidden="true"
-        >
-          {(avatarById(state.teamAvatar) ?? AVATAR_CHOICES[0]!).icon}
+        <span className={styles.pubHeadTitle}>
+          {editTeam != null ? `编辑群聊 · ${editTeam.name}` : '创建群聊'}
         </span>
-        <span className={styles.chatTitle}>{editTeam != null ? `编辑群聊 · ${editTeam.name}` : '创建群聊'}</span>
         <button
-          className={styles.headAction}
           type="button"
+          className={styles.headAction}
           disabled={!state.canSubmit}
           onClick={() => void state.submit()}
         >
-          保存
+          {state.busy ? '保存中…' : '保存'}
         </button>
       </div>
-      <div className={styles.chatSession}>
-        <span className={styles.chatHint}>
-          {editTeam != null
-            ? '修改后保存即生效；团队成员清单按选中结果全量更新'
-            : '团队是员工的协作单元：建好后可在群里派单、开会议室、挂任务板（名字创建后不复用）'}
-        </span>
-      </div>
+
       <div className={styles.pageForm}>
-        <TeamCreateFields state={state} employees={employees} />
-        {state.error !== null && <div className={styles.chatError}>{state.error}</div>}
+        <div className={[styles.pubCard, styles.pubCardWide].join(' ')}>
+          {/* 一句口径说明（原 chatSession 提示行，挪到表单里跟职责页的 dlgNote 同位） */}
+          <div className={styles.dlgNote}>
+            {editTeam != null
+              ? '修改后保存即生效；团队成员清单按选中结果全量更新。'
+              : '团队是员工的协作单元：建好后可在群里派单、开会议室、挂任务板（名字创建后不复用）。'}
+          </div>
+
+          <TeamCreateFields state={state} employees={employees} />
+
+          {state.error !== null && <div className={styles.chatError}>{state.error}</div>}
+        </div>
       </div>
     </aside>
   )

@@ -1,12 +1,12 @@
 /**
  * 左栏（数字员工工作台）：
- *  - 顶部「真人档案」头像卡（OwnerProfile）：机器人头像 + 昵称（双击改）+ 右上加号弹层
+ *  - 顶部「真人档案」头像卡（OwnerProfile）：机器人头像 + 昵称（双击改）+ 右上入口弹层
  *    （添加员工 / 创建群聊 / 会议室 / IM绑定 / 任务板，各自打开右侧独立页面）；
  *  - 下方员工列表：数字员工与群聊混排（父级排序：置顶在前 → 最近对话时间倒序）；
  *    行 = 头像 + 名字 / 描述（单行省略，空则隐藏）+ 悬浮「…」弹层（员工/群聊各自菜单）。
  *
  * ⚠️ 任务 tab 已整体移除（2026-10-31）：原本任务 tab 的「会话列表 + 快捷入口」不再显示，
- *    5 个快捷入口收进顶部加号弹层；tab 切换器也一并隐藏，左栏只保留员工列表。
+ *    5 个快捷入口收进顶部入口弹层；tab 切换器也一并隐藏，左栏只保留员工列表。
  *
  * 自持状态：行悬浮、行弹层（锚点 + 打开中的员工/群聊 id）；
  * 数据、排序与动作全部由父级（Employees.tsx）下发，本组件不做 RPC。
@@ -20,7 +20,7 @@ import OwnerProfile, { type OwnerQuickEntry } from './OwnerProfile'
 import { avatarById, groupAvatar, groupGlyph, employeeAvatar } from './market/employeeAvatars'
 import styles from './employees.module.scss'
 
-/* 加号弹层项：白色矢量线性图标（组件库 ICONS + 群 glyph）+ 文案，沿用原任务 tab 快捷入口。 */
+/* 入口弹层项：白色矢量线性图标（组件库 ICONS + 群 glyph）+ 文案，沿用原任务 tab 快捷入口。 */
 const QUICK_ENTRIES: OwnerQuickEntry[] = [
   { key: 'newEmployee', icon: ICONS['user'], label: '添加员工', action: 'newEmployee' },
   { key: 'newTeam', icon: groupGlyph, label: '创建群聊', action: 'newTeam' },
@@ -106,7 +106,7 @@ export default function Sidebar({
 
   return (
     <aside className={styles.sidebar}>
-      {/* 左栏顶部「真人档案」头像卡：机器人图标 + 昵称（双击改）+ 右上加号弹层，参考 GrokBot 首页左上 */}
+      {/* 左栏顶部「真人档案」头像卡：机器人图标 + 昵称（双击改）+ 右上入口弹层，参考 GrokBot 首页左上 */}
       <OwnerProfile
         entries={QUICK_ENTRIES}
         onPick={(action) => {
@@ -122,7 +122,7 @@ export default function Sidebar({
           行 = 头像 + 名字 / 描述（单行省略，空则隐藏）+ 悬浮「…」弹层（员工/群聊各自菜单）。 */}
       <div className={styles.empList}>
         {sortedEmployees.length === 0 && teams.length === 0 && (
-          <div className={styles.sideHint}>暂无员工与群聊——点上方 + 创建。</div>
+          <div className={styles.sideHint}>暂无员工与群聊——点右上角入口创建。</div>
         )}
         {sortedEmployees.map((row) => {
           if (row.kind === 'team') {
@@ -151,6 +151,10 @@ export default function Sidebar({
                 </span>
                 <div className={styles.empRow1}>
                   <span className={styles.empName}>{t.name}</span>
+                  {/* 群名后直接显示人数（2026-11-01 需求）：拉人/踢人后不必进设置就能看出规模变化 */}
+                  <span className={styles.empNameMeta} title={`${t.members.length} 名成员`}>
+                    {t.members.length} 人
+                  </span>
                   {/* 「…」常驻渲染、靠 CSS opacity 显隐：条件渲染会让 22px 按钮在 hover 时
                       插入第一行 → 行高被撑大、第二行下移，视觉上「标题副标题间距变大 + 行晃一下」
                       （用户 2026-10-31 反馈）。常驻即布局恒定。 */}

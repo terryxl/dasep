@@ -32,6 +32,10 @@ import type { MatchScore } from './matching.js'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 // 审计报告页「token消耗」：读 host 的 token 用量账本并按任务聚合
 import { aggregateTaskUsage, readSessionUsage, type TaskUsage } from './task-usage.js'
+// 删群时清理该群的记忆目录（TEAM.md + 各成员的 <employeeId>.md）；移出成员时**不**清理
+import { removeTeamStateDir } from './employee-state-store.ts'
+// 资源根「资源目录」设置：生效路径回显（设置页）+ 保存后立即失效缓存
+import { defaultResourceRoot, employeeStateRoot, employeeWorkspacesRoot, invalidateResourceRootCache, resourceRootDir } from './resource-root.ts'
 
 /** 数字员工 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
 /** 运行时日志（module backend 无 ctx logger；进程默认 logger 落 .dasep）。 */
@@ -642,8 +646,32 @@ export function employeeChannelMethods(
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-setStatus', target: item.name, detailJson: JSON.stringify({ employeeId: id, status, isBuiltin: item.isBuiltin }) })
       return item
     },
-    'employee/teamUpsert': async (args): Promise<TeamDetail> => {
-      const id = typeof args.id === 'string' && args.id.trim() !== '' ? args.id.trim() : undefined
+    /**
+     * 资源目录（2026-11-01）：把「生效的路径」回显给设置页 / 壳，**不写配置**。
+     *
+     * 为什么需要：路径是后端算的（`resource-root.ts`，含默认值 / 相对路径回落 / 缓存），
+     * 前端自己拼不出一份可信的值（它不知道用户主目录，也不知道配的值是否被判非法回落了）。
+     * 这里现读一次配置并**主动失效缓存**，保证「刚保存的目录」立刻可见。
+     */
+    'employee/effectivePaths': async (): Promise<{
+      defaultRoot: string
+      root: string
+      isCustom: boolean
+      stateRoot: string
+      workspacesRoot: string
+    }> => {
+      invalidateResourceRootCache()
+      const def = defaultResourceRoot()
+      const root = resourceRootDir()
+      return {
+        defaultRoot: def,
+        root,
+        isCustom: root !== def,
+        stateRoot: employeeStateRoot(),
+        workspacesRoot: employeeWorkspacesRoot(),
+      }
+    },
+    'employee/teamUpsert': async (args): Promise<TeamDetail> => {      const id = typeof args.id === 'string' && args.id.trim() !== '' ? args.id.trim() : undefined
       const name = requireString(args.name, 'name')
       const leadEmployeeId = args.leadEmployeeId === null || args.leadEmployeeId === undefined ? null : requireString(args.leadEmployeeId, 'leadEmployeeId')
       const members = Array.isArray(args.members) ? args.members : undefined
@@ -709,6 +737,12 @@ export function employeeChannelMethods(
         // 团队查不到/ID 非法 → 照常删，清理是尽力而为
       }
       const removed = await teamStore.remove(id)
+      // 2026-11-01 用户口径（记忆归属）：
+      //  - **删群**才清记忆：`~/.dasep/employee/teams/<teamId>/` 里 TEAM.md（群的长期记忆）
+      //    与 <employeeId>.md（每个成员在本群的记忆）一起作废，否则就是永久孤儿文件；
+      //  - **移出成员**（teamRemoveMember）什么都不清 —— 见该方法的注释。
+      // 员工个人 SELF.md 跨团队，不在此列（删一个群不该抹掉他的个人长期状态）。
+      const stateCleared = removeTeamStateDir(id)
       // 清理：映射置 closed（不硬删，保留取证痕迹）+ 释放内存里的运行登记。
       for (const o of orphan) {
         try {
@@ -722,7 +756,7 @@ export function employeeChannelMethods(
         }
       }
       // U6 管理审计。
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'team/admin-remove', target: id, detailJson: JSON.stringify({ removed, cleanedSessions: orphan.length }) })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'team/admin-remove', target: id, detailJson: JSON.stringify({ removed, cleanedSessions: orphan.length, memoryCleared: stateCleared }) })
       return { removed }
     },
     'employee/teamAddMember': async (args): Promise<TeamDetail> => {
@@ -749,6 +783,10 @@ export function employeeChannelMethods(
       const memberType = args.memberType
       if (memberType !== 'employee' && memberType !== 'human') throw new Error('memberType 必须为 employee 或 human')
       const refId = requireString(args.refId, 'refId')
+      // ⚠️ 只删成员关系，**不动任何记忆**（2026-11-01 用户口径）：
+      // `~/.dasep/employee/teams/<teamId>/<employeeId>.md` 是这个人在这个群的历史上下文，
+      // 拉回来还得能接上；要作废请删整个群（只有那儿才清记忆，见 teamRemove）。
+      // 群聊会话映射也保留：重新入群时 chatOpen 幂等复用，等于「回到原来的对话」。
       const detail = await teamStore.removeMember(teamId, memberType, refId)
       // U6 管理审计。
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'team/admin-removeMember', target: refId, detailJson: JSON.stringify({ memberType }) })

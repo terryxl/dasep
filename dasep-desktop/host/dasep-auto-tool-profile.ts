@@ -396,6 +396,27 @@ function allowedSkillTools(sessionId: string): ReadonlySet<string> | undefined {
   return allowed
 }
 
+/**
+ * 指定技能（员工配置里选中的那些）在技能包里声明的工具并集。
+ *
+ * 员工能力轴（dasep-employee-assembly）用它算「有效工具集」：技能是创建员工时选的，
+ * 它声明的工具随之可用；模型**不能**靠激活一个没配的技能把工具带进来（激活门在同一插件里
+ * 按员工 skills 名单拦）。pack 读不到 / 名单为空 → 空集（调用方按「技能不给工具」处理）。
+ *
+ * @param skillIds 员工配置的技能 id 列表（`dasep_employee_skill.skill_id`）
+ * @returns 这些技能声明的工具名并集
+ */
+export function skillToolNames(skillIds: readonly string[]): ReadonlySet<string> {
+  const out = new Set<string>()
+  if (skillIds.length === 0) return out
+  const pack = skillPack()
+  if (pack === undefined) return out
+  for (const id of skillIds) {
+    for (const name of pack.map.get(id) ?? []) out.add(name)
+  }
+  return out
+}
+
 /** 只读空集常量（豁免缺省值，避免每轮 new）。 */
 const NO_EXTRA_KEEP: ReadonlySet<string> = new Set()
 

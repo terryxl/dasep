@@ -1,7 +1,12 @@
 /**
- * 员工行「…」弹层（需求：首行群聊名、二行职责、随后每行一个操作按钮）。
+ * 员工行「…」弹层（需求：首行员工名、二行群聊归属、三行职责，随后每行一个操作按钮）。
  * fixed 定位 + Portal 到 body（抗侧栏滚动容器裁切与 transform 祖先），滚动/缩放跟随锚点。
  * 由 Sidebar 引用（弹层小而常驻，不参与懒加载切分）。
+ *
+ * 菜单项**只服务员工**（与群聊 TeamMenu 严格分开，2026-11-01 用户反馈：员工菜单里混进过
+ * 「设置群聊」且指向 rename，等于两条重命名）：
+ *   置顶/取消置顶 · 重命名 · 任务列表 · 设置（权限/模型/技能）· 常驻职责 · 禁用/启用 · 删除当前员工
+ * 群聊侧（团队名/成员数/编辑成员/删除群聊）一律在 TeamMenu.tsx，别往这里加。
  */
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -27,7 +32,17 @@ function placeMenu(anchor: HTMLElement, menu: HTMLElement): { top: number; left:
   return { top, left }
 }
 
-export type EmployeeMenuAction = 'rename' | 'msg' | 'toggle' | 'delete' | 'settings' | 'tasks' | 'pin' | 'routine'
+export type EmployeeMenuAction =
+  | 'rename'
+  | 'msg'
+  | 'toggle'
+  | 'delete'
+  | 'settings'
+  | 'tasks'
+  | 'pin'
+  | 'routine'
+  /** 跳到「群聊编辑页」（该员工所属群聊；成员/Lead/配额），非重命名。 */
+  | 'teamSettings'
 
 export default function EmployeeMenu({
   anchor,
@@ -106,27 +121,29 @@ export default function EmployeeMenu({
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('rename')}>
         重命名
       </button>
+      {/* 设置群聊 = 打开「群聊编辑页」（成员 / Lead / 配额；不是重命名）。
+          员工可能属多个群：父级挑群（Lead 优先 → 第一个）后跳页并 toast 说明打开了哪个。 */}
+      {/* <button type="button" className={styles.empMenuBtn} onClick={() => onAction('teamSettings')}>
+        设置群聊（成员 / Lead / 配额）
+      </button> */}
+      {/* <button type="button" className={styles.empMenuBtn} onClick={() => onAction('msg')}>
+        新窗口中分配任务
+      </button> */}
+      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('settings')}>
+        设置（权限、模型、技能等）
+      </button>
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('tasks')}>
         任务列表（跳任务板并过滤）
       </button>
-      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('msg')}>
-        新窗口中分配任务
-      </button>
-      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('toggle')}>
-        {emp.status === 'active' ? '禁用员工' : '启用员工'}
-      </button>
-      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('settings')}>
-        设置(权限、模型、技能等)
-      </button>
       {/* G1（2026-11-01）：常驻职责 —— 没人发话也自己开工（定时 / 事件） */}
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('routine')}>
-        常驻职责(定时/事件自动开工)
+        常驻职责（定时/事件自动开工）
       </button>
-      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('rename')}>
-        设置群聊
+      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('toggle')}>
+        {emp.status === 'active' ? '禁用' : '启用'}
       </button>
       <button type="button" className={`${styles.empMenuBtn} ${styles.empMenuDanger}`} onClick={() => onAction('delete')}>
-        删除当前员工
+        删除
       </button>
     </div>,
     document.body,

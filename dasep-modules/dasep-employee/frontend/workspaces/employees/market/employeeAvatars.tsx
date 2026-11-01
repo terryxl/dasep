@@ -149,13 +149,35 @@ const userFemale = (
     <path d="M4.5 21c0-3.6 3.4-5.5 7.5-5.5s7.5 1.9 7.5 5.5" />
   </Svg>
 );
-/** 群 / 群聊：两个人形并排（前排完整 + 后排露头肩），用于群聊行与群头像。 */
-const group = (
+/** 2 人：前排完整 + 后排露头肩（群聊行 / 群头像最小的一档）。 */
+const group2 = (
   <Svg>
     <circle cx="9.2" cy="8.2" r="3.3" />
     <path d="M3 19.5c0-3.1 2.8-5 6.2-5s6.2 1.9 6.2 5" />
     <path d="M15.6 5.4a3.3 3.3 0 0 1 0 6" />
     <path d="M17.2 14.9c2.3.6 3.8 2.2 3.8 4.3" />
+  </Svg>
+);
+/** 3 人：中间一个大头 + 左右各一个露出头肩（比 2 人多一张脸，一眼可区分）。 */
+const group3 = (
+  <Svg>
+    <circle cx="6.4" cy="8.4" r="2.6" />
+    <circle cx="17.6" cy="8.4" r="2.6" />
+    <circle cx="12" cy="10.2" r="3" />
+    <path d="M5.6 20c0-3 2.9-4.6 6.4-4.6s6.4 1.6 6.4 4.6" />
+    <path d="M2 18.2c0-2.3 1.7-3.8 4.2-3.8" />
+    <path d="M22 18.2c0-2.3-1.7-3.8-4.2-3.8" />
+  </Svg>
+);
+/** 4 人：后排两个头 + 前排两副完整头肩（人数最多的一档）。 */
+const group4 = (
+  <Svg>
+    <circle cx="8.6" cy="6.6" r="2.3" />
+    <circle cx="15.4" cy="6.6" r="2.3" />
+    <circle cx="6.8" cy="11" r="2.5" />
+    <circle cx="17.2" cy="11" r="2.5" />
+    <path d="M2.4 20.2c0-2.8 2-4.4 4.4-4.4s4.4 1.6 4.4 4.4" />
+    <path d="M12.8 20.2c0-2.8 2-4.4 4.4-4.4s4.4 1.6 4.4 4.4" />
   </Svg>
 );
 const robot = (
@@ -192,6 +214,8 @@ export function employeeAvatar(name: string): { bg?: string; icon: ReactNode } {
 // ── 头像选择目录（新建/编辑数字员工的「头像」字段数据源） ──
 // 参考现有头像风格：圆角方块 + 鲜艳渐变底 + 白色职责图标；id 稳定（落库 dasep_employee.avatar），
 // 目录只在**追加**时保持兼容（改名/删除 = 老员工头像回退名字映射，不报错）。
+// ⚠️ 本目录**只收单人 / 机器人 glyph**：多人（群）头像在下面的 GROUP_AVATAR_CHOICES，
+//    两边不交叉 —— 员工选头像看不到群头像，建群选头像也看不到员工的。
 export interface AvatarChoice {
   id: string;
   bg: string;
@@ -237,34 +261,69 @@ export const AVATAR_CHOICES: AvatarChoice[] = [
   { id: "a34", bg: "linear-gradient(135deg, #38bdf8, #0369a1)", icon: robot },
   { id: "a35", bg: "linear-gradient(135deg, #e879f9, #86198f)", icon: robot },
   { id: "a36", bg: "linear-gradient(135deg, #4ade80, #166534)", icon: robot },
-  // ── 群 / 群聊（多人）· 同一 glyph 配不同底色；群聊行按名字哈希固定取一个 ──
-  { id: "a37", bg: "linear-gradient(135deg, #7c9cff, #3b5bdb)", icon: group },
-  { id: "a38", bg: "linear-gradient(135deg, #2dd4bf, #0e7490)", icon: group },
-  { id: "a39", bg: "linear-gradient(135deg, #c084fc, #7c3aed)", icon: group },
-  { id: "a40", bg: "linear-gradient(135deg, #fb923c, #c2410c)", icon: group },
-  { id: "a41", bg: "linear-gradient(135deg, #f472b6, #be123c)", icon: group },
-  { id: "a42", bg: "linear-gradient(135deg, #4ade80, #15803d)", icon: group },
 ];
+
+/**
+ * 群 / 群聊头像（**只给「创建群聊」用**，员工选头像里看不到）：
+ *  - 三档人数：2 人 / 3 人 / 4 人，每档 8 个 → 共 24 个；
+ *  - 每一档用**一套自己的配色**（2 人=蓝紫、3 人=青绿、4 人=橙粉），档内再换深浅，
+ *    这样选头像时不用数人头也能一眼分出「这是几个人的群」；
+ *  - id 前 6 个（a37–a42）是历史值，**不能改**（已落库在 dasep_team.avatar 上），
+ *    所以 2 人档继续沿用 a37 起编号，3 人/4 人档接在 a45/a53 之后。
+ */
+export const GROUP_AVATAR_CHOICES: AvatarChoice[] = [
+  // ── 2 人（蓝紫系）──
+  { id: "a37", bg: "linear-gradient(135deg, #7c9cff, #3b5bdb)", icon: group2 },
+  { id: "a38", bg: "linear-gradient(135deg, #818cf8, #4338ca)", icon: group2 },
+  { id: "a39", bg: "linear-gradient(135deg, #a5b4fc, #4f46e5)", icon: group2 },
+  { id: "a40", bg: "linear-gradient(135deg, #60a5fa, #2563eb)", icon: group2 },
+  { id: "a41", bg: "linear-gradient(135deg, #8b93ff, #4c46c8)", icon: group2 },
+  { id: "a42", bg: "linear-gradient(135deg, #6d7bff, #3730a3)", icon: group2 },
+  { id: "a43", bg: "linear-gradient(135deg, #c4b5fd, #6d28d9)", icon: group2 },
+  { id: "a44", bg: "linear-gradient(135deg, #7dd3fc, #1d4ed8)", icon: group2 },
+  // ── 3 人（青绿系）──
+  { id: "a45", bg: "linear-gradient(135deg, #2dd4bf, #0e7490)", icon: group3 },
+  { id: "a46", bg: "linear-gradient(135deg, #34d399, #047857)", icon: group3 },
+  { id: "a47", bg: "linear-gradient(135deg, #5eead4, #0d9488)", icon: group3 },
+  { id: "a48", bg: "linear-gradient(135deg, #22d3ee, #0e7490)", icon: group3 },
+  { id: "a49", bg: "linear-gradient(135deg, #4ade80, #15803d)", icon: group3 },
+  { id: "a50", bg: "linear-gradient(135deg, #6ee7b7, #0f766e)", icon: group3 },
+  { id: "a51", bg: "linear-gradient(135deg, #a7f3d0, #0e9f6e)", icon: group3 },
+  { id: "a52", bg: "linear-gradient(135deg, #67e8f9, #0891b2)", icon: group3 },
+  // ── 4 人（橙粉系）──
+  { id: "a53", bg: "linear-gradient(135deg, #fb923c, #c2410c)", icon: group4 },
+  { id: "a54", bg: "linear-gradient(135deg, #f472b6, #be123c)", icon: group4 },
+  { id: "a55", bg: "linear-gradient(135deg, #fbbf24, #b45309)", icon: group4 },
+  { id: "a56", bg: "linear-gradient(135deg, #fb7185, #9f1239)", icon: group4 },
+  { id: "a57", bg: "linear-gradient(135deg, #fdba74, #ea580c)", icon: group4 },
+  { id: "a58", bg: "linear-gradient(135deg, #f9a8d4, #be185d)", icon: group4 },
+  { id: "a59", bg: "linear-gradient(135deg, #f59e0b, #b91c1c)", icon: group4 },
+  { id: "a60", bg: "linear-gradient(135deg, #fda4af, #9f1239)", icon: group4 },
+];
+
+/** 全量目录（含群头像）：avatarById 要能认出**历史数据里可能存在的群头像 id**（员工曾选过也能显示）。 */
+const ALL_AVATARS: AvatarChoice[] = [...AVATAR_CHOICES, ...GROUP_AVATAR_CHOICES];
 
 /** 按 id 取头像目录项；未命中（历史数据/目录变更）→ undefined，调用方回退名字映射/默认头像。 */
 export function avatarById(id: string | null | undefined): AvatarChoice | undefined {
   if (id === null || id === undefined || id === "") return undefined;
-  return AVATAR_CHOICES.find((a) => a.id === id);
+  return ALL_AVATARS.find((a) => a.id === id);
 }
 
-/** 群头像配色池（AVATAR_CHOICES 里的 group glyph 那几条）。 */
-const GROUP_IDS = ["a37", "a38", "a39", "a40", "a41", "a42"];
+/** 群头像候选池（GROUP_AVATAR_CHOICES 全部 24 个：2/3/4 人三档）。 */
+const GROUP_IDS = GROUP_AVATAR_CHOICES.map((a) => a.id);
 
-/** 群 / 群聊头像：按名字哈希在群配色里固定取一个 —— 同一群聊每次渲染同色，不同群聊大概率不同色。 */
+/** 群 / 群聊头像：按名字哈希在群配色里固定取一个 —— 同一群聊每次渲染同色，不同群聊大概率不同色。
+ *  哈希命中 3 人/4 人档也正常（历史群没选头像时靠它兜底，视觉上仍是「多人」语义）。 */
 export function groupAvatar(name: string): AvatarChoice {
   let h = 0;
   for (let i = 0; i < name.length; i += 1) h = (h * 31 + name.charCodeAt(i)) >>> 0;
   const id = GROUP_IDS[h % GROUP_IDS.length]!;
-  return AVATAR_CHOICES.find((a) => a.id === id) ?? AVATAR_CHOICES[0]!;
+  return GROUP_AVATAR_CHOICES.find((a) => a.id === id) ?? GROUP_AVATAR_CHOICES[0]!;
 }
 
 /** 多人群 glyph（白色线性风格），供「创建群聊」等入口按钮复用（不占头像目录 id）。 */
-export const groupGlyph = group;
+export const groupGlyph = group2;
 
 /** 员工头像解析（侧栏员工行 / 聊天窗口头部 / 任务行**同一口径**）：自选 avatar → 同名模板 → 默认蓝人形。 */
 export function employeeAvatarOf(
