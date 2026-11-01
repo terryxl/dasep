@@ -13,7 +13,7 @@
  *    该群聊进行中的任务（标题/状态/执行耗时/执行人），行「⋮」→ 详细 / 叫停 / 引用回复。
  */
 import { useEffect, useMemo, useState } from 'react'
-import { ICONS } from '@dasep-ai/component'
+import { ICONS, createRpcClient } from '@dasep-ai/component'
 import { TeamChat } from './team-chat/TeamChat'
 import TaskListPanel from './TaskListPanel'
 import type { TeamChatTransport } from './team-chat/useTeamChat'
@@ -55,11 +55,44 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
   )
 
   /**
-   * `@` 提及候选 = **本群聊的成员**（Lead + members），按 id 去重。
+   * 花名册范围（设置页「派发 → 花名册范围」= `employeeModule.assign.intentRosterMode`）。
    *
-   * 2026-11-01 用户口径（改回「只列本群成员」）：此前为救「弹层里有些人没显示」把全库在职员工
-   * 都并进来了，结果是 @ 列表冒出大量群外的人 —— 群聊里 @ 一个不在群里的人本来也没有意义
-   * （他被唤醒后既不认这个群，也不会进群聊会话）。要 @ 群外的人，正确做法是先把人加进群。
+   * **@ 弹层必须跟着设置走**，因为后端 `teamChatSend` / Lead 意图消费者的 roster 就是按它构造的：
+   * 前端列出来的人 ≡ 后端能解析到的人，两边口径一旦分叉就会出现「列了却 @ 不上」或
+   * 「@ 得上却没列出来」的诡异现象。
+   *
+   * 默认 `team-and-all`（与后端默认一致）；桥不可用（浏览器 dev / 宿主未装配）时也按默认显示。
+   * 设置页保存成功会派发 `dasep:employee-settings`，群聊开着改开关即时刷新候选，不用退出重进。
+   */
+  const [rosterMode, setRosterMode] = useState<'team-and-all' | 'team-only'>('team-and-all')
+  useEffect(() => {
+    let alive = true
+    const client = createRpcClient()
+    const load = () => {
+      client
+        .getDesktopConfig()
+        .then((cfg) => {
+          if (!alive) return
+          const mod = (cfg as Record<string, unknown>).employeeModule
+          const assign = mod !== null && typeof mod === 'object' ? (mod as Record<string, unknown>).assign : undefined
+          const raw = assign !== null && typeof assign === 'object' ? (assign as Record<string, unknown>).intentRosterMode : undefined
+          setRosterMode(raw === 'team-only' ? 'team-only' : 'team-and-all')
+        })
+        .catch(() => { /* 读不到设置 → 保持默认（与后端默认一致） */ })
+    }
+    load()
+    window.addEventListener('dasep:employee-settings', load)
+    return () => {
+      alive = false
+      window.removeEventListener('dasep:employee-settings', load)
+    }
+  }, [])
+
+  /**
+   * `@` 提及候选：
+   *  - `team-and-all`（默认）：本群聊成员（Lead + members）排前，**全库在职员工**补齐在后，
+   *    群外的人带 `outside` 标记（弹层里显示「群外」）—— @ 群外的人后端会自动把他拉进群；
+   *  - `team-only`：只列本群聊成员（@ 群外的人后端也解析不到，叫了不会有反应）。
    *
    * ⚠️ 全局岗位 / 昵称 / 头像（employee.role / nickname / avatar）仍是唯一来源：
    * 群聊成员表里的 teamRole 多为空、Lead 更被硬编码 null，用它做副标题会「只有某些人显示」。
@@ -74,7 +107,16 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
   }, [rpc])
 
   const mentionMembers = useMemo(() => {
-    const out: Array<{ id: string; name: string; role: string | null; nickname: string | null; avatar: string | null }> = []
+    type MentionMember = {
+      id: string
+      name: string
+      role: string | null
+      nickname: string | null
+      avatar: string | null
+      /** 不在本群聊（仅 team-and-all 模式下会出现）：@ 他 = 顺带拉进群。 */
+      outside?: boolean
+    }
+    const out: MentionMember[] = []
     const seen = new Set<string>()
     // 员工全局岗位 / 昵称 / 头像 = 群聊里消息副标题、名字后缀、头像的唯一来源
     // （改名 / 换头像后历史消息也显示当前形态）。
@@ -92,8 +134,16 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
       seen.add(m.id)
       out.push({ id: m.id, name: m.name, role: globalRole.get(m.id) ?? null, nickname: globalNick.get(m.id) ?? null, avatar: globalAvatar.get(m.id) ?? null })
     }
+    // 群外补齐：只列在职员工，且只在设置允许「群聊成员 ∪ 全库」时出现。
+    if (rosterMode === 'team-and-all') {
+      for (const e of allEmployees) {
+        if (e.status !== 'active' || seen.has(e.id)) continue
+        seen.add(e.id)
+        out.push({ id: e.id, name: e.name, role: e.role ?? null, nickname: e.nickname ?? null, avatar: e.avatar ?? null, outside: true })
+      }
+    }
     return out
-  }, [team, allEmployees])
+  }, [team, allEmployees, rosterMode])
 
   // ── 「任务列表」浮动竖条（2026-10-31）─────────────────────────────────────────
   const [tasksOpen, setTasksOpen] = useState(false)

@@ -149,7 +149,7 @@ db.exec('PRAGMA busy_timeout = 5000')
 2. ✅ **建领域表并复现不变量断言**。Trigger、Mandate、Assignment、Report、Attention 落库；Thread 用逻辑标识；Subscription 是**双向**的（`Thread.subscriptions` 记「哪些工单订了这个话题」，`Ticket.follows` 记「这个工单跟了哪些话题」）；Ticket 先写新表，不与 dasep_task 混。**已完成，见第 12 节**
 3. ✅ **Policy Port 适配器**：按准入表判定「这条事件能不能起工单、凭什么(explicit/inferred)」，产出不可变 Mandate 快照。**只用员工/团队配置与模块设置，不碰 `permission-matrix.json` 与 `dasep_approval_task`** —— 那两样是「每一步能不能执行」，属第 3 节划定的另一条轴。**已完成，见第 13 节**
 4. ✅ **Executor Port + 状态回调**：一次派工 = 一条独立任务会话（键 = `<ticketId>-a<seq>`），同步入队、串行出队。**回报闭环已打通**：`assignmentStarted` / `inputsDelivered` / `deliveryFailed` / `turnEnded` / `report` 五条路径各有测试钉住；汇报靠派工提示词里的 `[TICKET_REPORT]{...}` 标记，**解析不出就不猜**（宁停「执行中」，不静默收尾）。`progress(id, expectedRevision, patch)` 仍是任务板那条老链路，工单这条走自己的 `report`。**已完成，见第 14 节**
-5. **Assessor 补 ignore 与 Attention 分支**（accept 已由 `employee-matcher` 覆盖）
+5. ✅ **Assessor 补 ignore 与 Attention 分支**（accept 已由 `employee-matcher` 覆盖）。**已完成，见第 15 节**
 6. **Outbox Port**：Attention 推到 IM 与审批中心，人的答复**回灌成 Trigger** 喂回引擎。复用 `dasep_im_outbox`、`approvalService`，答复回流参考现有 `im_reply_route` 与 `lead_intent` 消费链路
 7. **Source：Webhook + 位点持久化**，IM 桥改造为 Source 的一种，同时维护 Thread 逻辑标识
 8. **Subscription 通路** + 写死下方三条断言
@@ -324,3 +324,68 @@ dasep_task 带 `CHECK` 约束且 `WITHOUT ROWID`，SQLite **改不了 CHECK**。
 接的时候只需在 `employee-assembly.ts` 的 `flushReply`（end 帧后 500ms debounce 那个点）里加一句：
 若该 `sessionId` 属于工单派工（`executor.assignmentOf(sessionId) !== undefined`），调 `reportTurnToTicket`，
 并用返回的 `text` 作为回写正文（已剥掉标记）。
+
+## 15. 第 5 步落地：Assessor 的 ignore 与「问人」分支（已完成）
+
+### 落位（全部在数字员工模块内）
+
+| 文件 | 职责 |
+|---|---|
+| `backend/src/domain/ticket-assessor.ts` | **纯判定**（零 I/O）：`accept` / `ignore` / `ask` 三态 + 规则表 + 阈值 |
+| `backend/src/ticket-assessor-ports.ts` | **装配**：实现 `Assessor` 端口（`request` → 异步判定 → `engine.decide`）、ask 端口、owner 落库 |
+| `backend/src/employee-matcher.ts` | 加 `matchRank` / `matchBaseline`（把模块设置的权重绑进判定，避免接线方漏传） |
+| `tests/ticket-assessor.test.ts` | 33 例（纯判定 20 + 装配 8 + 真引擎端到端 5） |
+
+### 三态是怎么落地的（第 4 节那条缺口补在哪）
+
+第 4 节写的「生成 Attention 直接问人、不派工」在模型里**没有对应 outcome** —— `AssessmentOutcome` 只有
+ignore / unavailable / accept / stop，而 `Ticket.attention` 必须挂在**已建**的工单上。所以落地方式是：
+
+```
+ask 分支 = decide({kind:'ignore', reason:{code:'askedHuman'}})  →  再发一条问人请求（TicketAskPort）
+```
+
+这条 Decision 是本地的、先落库的；问人请求是外部的、后发的。顺序反过来的话（先问人后落库），
+落库失败会让人看到问题、而事件还挂在队列里等着被重复问。人的答复**不复用**这条 trigger，
+而是作为**新 Trigger**（explicit）喂回引擎 —— 这是第 6 步的事。
+
+### 四条设计决定
+
+1. **强度决定严格度，不是一个标准套到底**。
+   `explicit`（人在场点名 / 界面建单）是「人已经决定了」，只挡噪声与重复，**不对分数设门槛**；
+   `inferred`（告警、群里顺口一句）是「机器自己判断」，必须先命中一条已配置规则，再对分数设下限与领先幅度。
+   两种强度共用一套打分，只是最后一道闸不同。
+2. **点名直接定人，跳过打分**。上游 `Trigger.addressed` 只说「点了我」，没说「点了谁」；DASEP 群聊的 @ 本来就知道是谁。
+   IM Source 把员工 id 写进 `meta.employeeId`，判定层读到就直接派 —— 人点名了还靠打分猜，等于把已经确定的答案再猜一遍。
+   点的人不在池（离职/停用）时退回打分，不派给不存在的人。
+3. **门槛跟着权重走**。打分模型里，一个完全不对口的空闲员工也有 `load×1 + success×0.5` 分（默认权重下 0.25）。
+   把 `minScore` 写死成常数，改权重（设置页可调）后就失真 —— 调高负载权重会让无关的人凭空过线。
+   所以门槛 = `matchBaseline()`（按当前权重算）+ 增益，`matchRank` / `matchBaseline` 都从同一处设置读。
+4. **先登记候选投递，再评估**。上游只在 `evaluation.delivered` 之后才计超时（`evals.ts#due`）。
+   `request` 里第一件事就是 `candidateDelivered(evalId)`：这样即使判定卡住（候选池读不出、decide 抛错被吞），
+   Eval 也一定会到期重排、最终落成「待处理问题」让人看见，而不是把话题永久挂成 active 让每个 tick 空转。
+
+### 三处写测试时暴露的真问题
+
+1. **寒暄判定只做整串精确匹配会漏掉组合**。「收到，谢谢」「好的没问题」都是群里最常见的形态，
+   精确匹配一律漏 → 人 @ 员工说句客气话就会建出一张工单。改成**词表贪婪切分**（长词优先、能切完才算寒暄），
+   并顺手处理了 emoji（`好的👌`）。
+2. **`explicit` 不看规则，就必须更严格地挡噪声**。上面那条 bug 的全部危害都在 explicit 分支上：
+   inferred 还有规则兜着，explicit 是直接放行的。所以噪声判定排在规则判定**之前**。
+3. **「没有规则依据」在 webhook 来源上几乎不可能出现**。规则可以按来源命中（`webhook:mes` 的每条消息都算告警类），
+   这是刻意的 —— 告警系统推来的每一条都该被看见。测试因此改用 IM 源来验证 `noRuleMatched`，
+   否则这条分支永远测不到（这也是第一次跑就失败的原因）。
+
+### 验证结果
+
+- `tests/ticket-assessor.test.ts` **33/33**
+- 五套合计 **131/131**（digital-employees 27 + ticket-core 25 + ticket-policy 27 + ticket-executor 19 + ticket-assessor 33）
+- 模块后端 `tsc` 0 错
+- **主程序零改动**：本轮只新增模块内 3 个文件（判定、装配、测试）+ `employee-matcher.ts` 两个导出；
+  工作台 / 新建任务 / 普通对话链路一行未动，`dasep-desktop` / `dasep-storage` / `dasep-common` 零改动
+
+### 还没接的（第 6 步）
+
+ask 端口现在默认只写日志（`TicketAskRequest` 已定义完整：话题、问题、候选员工、审计）。
+第 6 步把它接到 `dasep_im_outbox` + 审批中心，人的答复作为新 Trigger 回灌 —— 在那之前，
+「问人」这一态的决策与审计是完整的，但人还看不到问题。

@@ -36,7 +36,7 @@ import {
 import type { EmployeeMenuAction } from './EmployeeMenu'
 import type { TeamMenuAction } from './TeamMenu'
 import type { EmpTabRow } from './Sidebar'
-import { buildEmployeeTeamMap, errText, usePins, type EmpSettingTarget } from './shared'
+import { errText, usePins, type EmpSettingTarget } from './shared'
 import styles from './employees.module.scss'
 
 // ── 拆分组件：全部懒加载（Vite 自动分包，弹窗/面板打开时才拉取）──
@@ -302,12 +302,6 @@ export default function Employees() {
     else if (action === 'delete') setConfirmDeleteTeam(team)
   }
 
-  // 员工 → 群聊映射（「…」弹层首行展示群聊名用）
-  const employeeTeamMap = useMemo(
-    () => buildEmployeeTeamMap(teams ?? []),
-    [teams],
-  )
-
   /** 会话 id → 最近对话时间（员工 tab 行副标题 + 任务 tab 会话行时间）。 */
   const lastActiveMap = useMemo(
     () => new Map((conversations ?? []).map((c) => [c.id, c.lastActiveAt] as const)),
@@ -349,7 +343,6 @@ export default function Employees() {
         <Sidebar
           teams={teams}
           sortedEmployees={empTabRows}
-          employeeTeamMap={employeeTeamMap}
           chatFor={chatFor}
           selectedTeamId={selectedTeamId}
           onOpenChat={openChatPanel}

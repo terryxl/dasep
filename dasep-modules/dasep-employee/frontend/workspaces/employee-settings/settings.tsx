@@ -322,6 +322,9 @@ export default function EmployeeSettings() {
           await client.setDesktopConfig({ employeeModule: payload });
           savedJsonRef.current = json;
           setSaveState("saved");
+          // 通知已打开的模块界面重读设置（群聊 @ 弹层的「花名册范围」、侧栏资源根等）。
+          // 只派发事件不传值：消费方各自按需拉 config，避免这里成了隐式的第二真源。
+          window.dispatchEvent(new Event("dasep:employee-settings"));
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
           setSaveState("error");
@@ -523,7 +526,7 @@ export default function EmployeeSettings() {
               />
               <SegRow
                 label="花名册范围"
-                desc="决定群聊里 @ 或直接叫昵称时，能匹配到哪些员工：选「群聊成员 ∪ 全库」= 任何在职员工被叫到都能响应（首次响应会顺带把人拉进本群聊）；选「仅本群聊」= 只认当前群聊的人，群聊外的人叫了也不会应。这一范围同时约束 Lead 解析 @ 的结果。"
+                desc="决定群聊里 @ 或直接叫昵称时，能匹配到哪些员工，**同时决定输入框 @ 弹层列出哪些人**（前端与后端同一口径）：选「群聊成员 ∪ 全库」= 任何在职员工被叫到都能响应，弹层里群外的人会标「群外」，首次被 @ 会**自动把他拉进本群**；选「仅本群聊」= 只认当前群聊的人，弹层也只列本群成员，群外的人叫了不会有任何反应。这一范围同时约束 Lead 解析 @ 的结果。"
                 value={values.assign.intentRosterMode}
                 options={[
                   { value: "team-and-all", label: "群聊成员 ∪ 全库" },

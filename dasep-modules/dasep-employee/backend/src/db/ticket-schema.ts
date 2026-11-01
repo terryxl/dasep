@@ -30,6 +30,9 @@
  * Subscription **没有独立表**：`Thread.subscriptions`（哪些工单订了本话题）与
  * `Ticket.follows`（本工单跟了哪些话题）是同一关系的两个方向，各自留在所在行里。
  * 这样 `receive` 的 fan-out 只需读一行 thread，不必 JOIN。
+ *
+ * 另有第 6 张表 `dasep_ticket_ask`（问询队列）**不属于**上面这组映射：它是 Outbox 的
+ * 本地持久化载体，装「工单还没建、先问人」的那一问 —— 领域层不需要它，人需要。
  */
 import type { IAppDb } from '@dasep-ai/common'
 
@@ -139,6 +142,43 @@ export const TICKET_DECISION_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_tick
 CREATE INDEX IF NOT EXISTS idx_dasep_ticket_decision_thread ON dasep_ticket_decision (thread_key, at);
 `
 
+/**
+ * 问询队列（第 6 步 Outbox 的持久化载体）：**工单还没建**时问人「要不要做 / 该谁做」。
+ *
+ * 不属于上面 8 个领域实体的映射 —— 它是本地扩展：上游 `Attention` 是「工单已建、员工干活时
+ * 问人」，而这一条恰恰是「不建单也要问」。领域层不需要它，**但人需要**：没有这张表，
+ * 问询只活在 `Decision.audit` 里，人永远看不到、也答不了。
+ *
+ * ## 唯一性用「部分索引」表达
+ * 一个话题同时只允许一条待答问询（`pending` / `delivered`）。新事件再来时旧的置
+ * `superseded` —— 否则同一个群会被同一件事连问三天。`WHERE` 子句是部分唯一索引，
+ * 只有 open 状态参与唯一性，历史记录可以无限条。
+ *
+ * ## 时间列同样是 TEXT ISO
+ * 与其余工单表一致（`expires_at > now` 直接字典序比较即可）。
+ */
+export const TICKET_ASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_ticket_ask (
+    id           TEXT    NOT NULL,                              -- UUID 主键
+    thread_key   TEXT    NOT NULL,                              -- 问的是哪个话题（'source:id'）
+    trigger_id   TEXT    NOT NULL,                              -- 触发本次问询的事件
+    source       TEXT    NOT NULL,                              -- 来源系统（回信通道按它选）
+    question     TEXT    NOT NULL,                              -- 展示给人的问题（人可读）
+    candidates   TEXT    NOT NULL DEFAULT '[]',                 -- JSON：[{id,name,score}]（歧义时的可选项）
+    status       TEXT    NOT NULL DEFAULT 'pending'
+                 CHECK (status IN ('pending','delivered','answered','expired','superseded')),
+    answer       TEXT,                                          -- JSON：{kind,employeeId,employeeName,text,by,at}
+    message_id   TEXT,                                          -- 投递出去的群聊消息 id（回执/撤回用）
+    note         TEXT,                                          -- 投递说明（noChannel / deliverFailed:… / budgetExhausted）
+    created_at   TEXT    NOT NULL,                              -- ISO
+    expires_at   TEXT    NOT NULL,                              -- ISO：超过即 expired（sweep 收尸）
+    answered_at  TEXT,
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_dasep_ticket_ask_open ON dasep_ticket_ask (thread_key) WHERE status IN ('pending','delivered');
+CREATE INDEX IF NOT EXISTS idx_dasep_ticket_ask_status ON dasep_ticket_ask (status, created_at);
+`
+
 /** 本组表清单：(表名, DDL)，供 ensure 用「缺表即建」的统一循环。 */
 export const TICKET_SCHEMA_TABLES: ReadonlyArray<readonly [string, string]> = [
     ['dasep_ticket', TICKET_SCHEMA_SQL],
@@ -146,6 +186,7 @@ export const TICKET_SCHEMA_TABLES: ReadonlyArray<readonly [string, string]> = [
     ['dasep_ticket_trigger', TICKET_TRIGGER_SCHEMA_SQL],
     ['dasep_ticket_assignment', TICKET_ASSIGNMENT_SCHEMA_SQL],
     ['dasep_ticket_decision', TICKET_DECISION_SCHEMA_SQL],
+    ['dasep_ticket_ask', TICKET_ASK_SCHEMA_SQL],
 ]
 
 /**

@@ -13,7 +13,8 @@
  * 团队数有限（配额封顶），一次组群一次汇总可接受；P5/P6 若规模上量再补 DAO 聚合方法。
  */
 import type { IEmployeeStore, ITeamStore, ITaskBoardStore, EmployeeDetail } from './domain/index.ts'
-import { pickEmployees, policyOf, excludedByTags, type MatchCandidate, type MatchScore, type PickOptions } from './matching.js'
+import { pickEmployees, policyOf, excludedByTags, NEUTRAL_SUCCESS_RATE, type MatchCandidate, type MatchScore, type PickOptions } from './matching.js'
+import type { RankFn } from './domain/ticket-assessor.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { getDefaultLogger } from '@dasep-ai/common'
 
@@ -36,8 +37,28 @@ function matchOverrides(): Pick<PickOptions, 'weights' | 'loadFull'> {
     }
 }
 
-/** 汇总「每个员工的在办任务数」（pending + in_progress）。库不可读 → 空 map（降级：负载项取满分）。 */
-export async function countActiveTasks(deps: EmployeeMatcherDeps): Promise<Map<string, number>> {
+/**
+ * 工单判定层用的打分函数（第 5 步装配时注入）。
+ *
+ * 单独导出而不是让接线方自己传 `pickEmployees`：那样**一定会漏**模块设置里的权重 ——
+ * 漏了不报错，只是设置页调权重完全无效（最难查的一类 bug）。
+ */
+export const matchRank: RankFn = (goal, pool, limit) =>
+    pickEmployees(goal, pool, { maxMembers: limit, ...matchOverrides() })
+
+/**
+ * 「毫无命中」时的分数基线（工单判定的门槛 = 基线 + 增益）。
+ *
+ * 打分模型里，一个完全不对口的空闲员工也有 `load×1 + success×0.5` 分。门槛若写死成常数，
+ * 改权重后就失真（调高 load 会让无关的人凭空过线）。所以门槛必须跟着权重复算，
+ * 而这个基线只能在「知道当前权重」的地方算 —— 就是这里。
+ */
+export function matchBaseline(): number {
+    const m = getEmployeeModuleSettings().match
+    return m.weightLoad + m.weightSuccess * NEUTRAL_SUCCESS_RATE
+}
+
+/** 汇总「每个员工的在办任务数」（pending + in_progress）。库不可读 → 空 map（降级：负载项取满分）。 */export async function countActiveTasks(deps: EmployeeMatcherDeps): Promise<Map<string, number>> {
     const counts = new Map<string, number>()
     try {
         const teams = await deps.teams.list()

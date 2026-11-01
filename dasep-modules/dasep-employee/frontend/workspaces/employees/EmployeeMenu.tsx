@@ -47,13 +47,11 @@ export type EmployeeMenuAction =
 export default function EmployeeMenu({
   anchor,
   emp,
-  teamNames,
   pinned,
   onAction,
 }: {
   anchor: HTMLElement | null
   emp: EmployeeDetail
-  teamNames: string[]
   /** 当前是否已置顶（决定菜单文案：置顶 / 取消置顶）。 */
   pinned: boolean
   onAction: (action: EmployeeMenuAction) => void
@@ -102,12 +100,6 @@ export default function EmployeeMenu({
       <div className={styles.empMenuTeam} title={displayName}>
         {displayName}
       </div>
-      {/* 群聊归属：有才显示，不再用「未入组」占位 */}
-      {teamNames.length > 0 && (
-        <div className={styles.empMenuRole} title={teamNames.join('、')}>
-          群聊：{teamNames.join('、')}
-        </div>
-      )}
       {/* 职责副标题：无角色描述时整行不渲染（原先是「（无角色描述）」占位） */}
       {role !== null && (
         <div className={styles.empMenuRole} title={role}>

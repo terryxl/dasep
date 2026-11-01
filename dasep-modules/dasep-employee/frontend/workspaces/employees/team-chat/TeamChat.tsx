@@ -60,7 +60,15 @@ export interface TeamChatProps {
      * 群聊里的数字员工（`@` 提及候选 + 左侧消息描述副标题的数据源）：
      * 输入框里敲 `@` 时弹层列出这些名字，选中即把 `@名字 ` 写进正文。
      */
-    members?: ReadonlyArray<{ id: string; name: string; role?: string | null; nickname?: string | null; avatar?: string | null }>
+    members?: ReadonlyArray<{
+        id: string
+        name: string
+        role?: string | null
+        nickname?: string | null
+        avatar?: string | null
+        /** 不在本群聊（设置「花名册范围」= 群聊成员 ∪ 全库 时才可能出现）：弹层标「群外」，@ 他会被拉进群。 */
+        outside?: boolean
+    }>
     /**
      * 外部注入引用（2026-10-31）：聊天窗口头部「任务列表 → 引用回复」把任务压成引用条。
      * token 变一次注入一次；key 去重（同任务重复点不叠加）。
@@ -199,13 +207,18 @@ export function TeamChat(props: TeamChatProps) {
         return map
     }, [members])
 
-    /** `@` 弹层候选：群聊成员（员工）名字 + 岗位作为副标题。 */
+    /**
+     * `@` 弹层候选：名字 + 副标题。
+     *
+     * 副标题优先「群外」标记（设置「花名册范围」= 群聊成员 ∪ 全库时，弹层里混着群外的人，
+     * 不标一下会误以为已经入群），有岗位时再拼上岗位：`群外 · 前端工程师`。
+     */
     const mentionItems = useMemo(
-        () => (members ?? []).map((m) => (
-            m.role !== null && m.role !== undefined && m.role !== ''
-                ? { key: m.id, label: m.name, hint: m.role }
-                : { key: m.id, label: m.name }
-        )),
+        () => (members ?? []).map((m) => {
+            const role = m.role !== null && m.role !== undefined && m.role !== '' ? m.role : ''
+            const hint = [m.outside === true ? '群外（自动加入本群）' : '', role].filter((x) => x !== '').join(' · ')
+            return hint !== '' ? { key: m.id, label: m.name, hint } : { key: m.id, label: m.name }
+        }),
         [members],
     )
 
