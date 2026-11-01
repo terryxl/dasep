@@ -83,6 +83,12 @@ const TABS = [
     title: "会话",
     sub: "员工单聊主线会话的定期重构：聊得够久就重开一条新会话并交接上下文，避免反复压缩后「摘要的摘要」越来越糊。默认关闭，任务会话不受影响。",
   },
+  {
+    id: "routine",
+    label: "常驻职责",
+    title: "常驻职责",
+    sub: "员工不用等人发话也能自己开工的两条路：按点（每天/每周几点）和按事（任务完成、任务被叫停、会议收会）。这里只管两类职责的总闸与限流，具体「谁负责什么」在员工详情里逐条建。",
+  },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -445,11 +451,11 @@ export default function EmployeeSettings() {
               />
               <SegRow
                 label="花名册范围"
-                desc="决定群聊里 @ 或直接叫昵称时，能匹配到哪些员工：选「团队成员 ∪ 全库」= 任何在职员工被叫到都能响应（首次响应会顺带把人拉进本团队）；选「仅本团队」= 只认当前团队的人，团队外的人叫了也不会应。这一范围同时约束 Lead 解析 @ 的结果。"
+                desc="决定群聊里 @ 或直接叫昵称时，能匹配到哪些员工：选「群聊成员 ∪ 全库」= 任何在职员工被叫到都能响应（首次响应会顺带把人拉进本群聊）；选「仅本群聊」= 只认当前群聊的人，群聊外的人叫了也不会应。这一范围同时约束 Lead 解析 @ 的结果。"
                 value={values.assign.intentRosterMode}
                 options={[
-                  { value: "team-and-all", label: "团队成员 ∪ 全库" },
-                  { value: "team-only", label: "仅本团队" },
+                  { value: "team-and-all", label: "群聊成员 ∪ 全库" },
+                  { value: "team-only", label: "仅本群聊" },
                 ]}
                 onChange={(v) =>
                   patch((p) => ({
@@ -595,7 +601,7 @@ export default function EmployeeSettings() {
               />
               <NumRow
                 label="职责/人设关键词"
-                desc="任务文本是否字面命中员工的职责与人设关键词（如「招聘」「排班」「周报」）。比语义标签更硬：命中就是命中，适合职责边界很清楚的团队。建议 0.2~0.4。"
+                desc="任务文本是否字面命中员工的职责与人设关键词（如「招聘」「排班」「周报」）。比语义标签更硬：命中就是命中，适合职责边界很清楚的群聊。建议 0.2~0.4。"
                 decimals={2}
                 value={values.match.weightKeyword}
                 min={0}
@@ -624,7 +630,7 @@ export default function EmployeeSettings() {
               <Group title="负载基准" hint="负载分怎么算出来的基准线，只影响「当前负载」这一项。" />
               <NumRow
                 label="负载满分（个在办任务）"
-                desc="员工在办任务数达到这个量，负载项就得 0 分（视为已满）；一个都没在办则是满分。填小了会把活迅速摊给更多人，填大了更愿意让同一个人连着做。团队级还可以在团队的 routingPolicy 里按策略进一步收窄。"
+                desc="员工在办任务数达到这个量，负载项就得 0 分（视为已满）；一个都没在办则是满分。填小了会把活迅速摊给更多人，填大了更愿意让同一个人连着做。群聊级还可以在群聊的 routingPolicy 里按策略进一步收窄。"
                 value={values.match.loadFull}
                 min={1}
                 max={100}
@@ -649,7 +655,7 @@ export default function EmployeeSettings() {
               />
               <NumRow
                 label="共识最少同意人数"
-                desc="至少多少名参会者明确同意，才算达成共识并结束会议。填得比实际参会人数还多会导致永远无法达成、只能靠轮次上限硬收会，所以别超过团队里通常会到会的人数。"
+                desc="至少多少名参会者明确同意，才算达成共识并结束会议。填得比实际参会人数还多会导致永远无法达成、只能靠轮次上限硬收会，所以别超过群聊里通常会到会的人数。"
                 value={values.meeting.minAgree}
                 min={1}
                 max={64}
@@ -709,6 +715,53 @@ export default function EmployeeSettings() {
               />
               <div className={styles.ds}>
                 DSH 自动压缩始终生效，与本开关互不影响：本开关只是在此之上再做一次「换新会话」，不是替代压缩。
+              </div>
+            </>
+          )}
+
+          {tab === "routine" && (
+            <>
+              <Group
+                title="两类职责的总闸"
+                hint="这里关掉的是「这一整类」，所有员工的所有这类职责一起静默（定义保留，随时能开回来）。只想停某一条，去员工详情里关那一条 —— 两层是「与」关系：总闸开、单条开，才会被叫醒。"
+              />
+              <ToggleRow
+                label="定时职责（按点自己开工）"
+                desc="开启 = 员工按各自设定的时间（每天几点 / 每周哪几天 / 每隔几小时）自己醒来干活，不需要人发话。典型用法：每天早上出选题、每周五出周报、每小时巡检一次数据源。关闭 = 所有定时职责不再到点触发（已排的班次保留，开回来继续）。"
+                value={values.routine.scheduleEnabled}
+                onChange={(v) => patch((p) => ({ ...p, routine: { ...p.routine, scheduleEnabled: v } }))}
+              />
+              <ToggleRow
+                label="事件职责（按事自己开工）"
+                desc="开启 = 业务上发生特定事情时自动叫醒员工：任务完成、任务被叫停、会议收会。典型用法：任务一完成就自动写复盘、会议一收会就整理纪要和后续任务。关闭 = 事件照常入队但不分发，重新打开后会把积压的事件补发一轮。"
+                value={values.routine.eventEnabled}
+                onChange={(v) => patch((p) => ({ ...p, routine: { ...p.routine, eventEnabled: v } }))}
+              />
+
+              <Group
+                title="限流与补偿"
+                hint="员工被叫醒 = 起来跑一轮模型调用，是真金白银和真占并发。这两项决定「同一时刻最多起几个」和「睡过头了要不要补跑」。"
+              />
+              <NumRow
+                label="单轮唤醒上限（条）"
+                desc="巡检每 60 秒一轮，一轮最多叫醒这么多条职责，剩下的顺延到下一轮。同一时刻有十几条到点时，全叫醒会同时起十几个会话、把并发和 CPU 一次吃满。建议 2~4：既能保证准点，又不会造成瞬间峰值。上限 10。"
+                value={values.routine.maxRunsPerTick}
+                min={1}
+                max={10}
+                onChange={(v) => patch((p) => ({ ...p, routine: { ...p.routine, maxRunsPerTick: v } }))}
+              />
+              <NumRow
+                label="逾期补偿窗口（分钟）"
+                desc="电脑合盖一夜再打开时，这段时间内错过的班次才算「还要补」；超过窗口的直接跳过、只排下一轮。填 0 = 只跑正好到点的那一次，更早的一律不补。调大 = 更不容易漏活，但睡眠久了醒来的第一轮会连续唤醒多次、烧掉不少额度。建议 15~60。上限 1440（一天）。"
+                value={values.routine.catchUpMinutes}
+                min={0}
+                max={1440}
+                onChange={(v) => patch((p) => ({ ...p, routine: { ...p.routine, catchUpMinutes: v } }))}
+              />
+
+              <Group title="怎么建具体职责" hint="这里只有总闸与限流。每条职责（谁、负责什么、按什么时间或什么事件）在员工详情里逐条创建，可以单独启用/暂停。" />
+              <div className={styles.ds}>
+                提醒：定时职责按本机时区执行，且依赖 DSH 进程在跑 —— 关掉程序期间不会触发，下次打开按「逾期补偿窗口」决定补不补。
               </div>
             </>
           )}

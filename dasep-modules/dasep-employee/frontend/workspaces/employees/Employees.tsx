@@ -1,27 +1,27 @@
 /**
- * 数字员工工作台 —— 员工列表 / 团队管理 + 单聊入口（S6–S9）。编排层（薄壳）。
+ * 数字员工工作台 —— 员工列表 / 群聊管理 + 单聊入口（S6–S9）。编排层（薄壳）。
  *
  * 本页已按功能块拆分为独立组件（全部位于本目录，随 `React.lazy` 懒加载，用到才拉取分包）：
- *   - Sidebar            左栏（任务/员工双 tab；员工 tab = 员工+团队混排 + 行「…」弹层）
+ *   - Sidebar            左栏（任务/员工双 tab；员工 tab = 员工+群聊混排 + 行「…」弹层）
  *   - ChatPanel          单聊窗口（S8 冷恢复闭环 + 附件通路 + 模型调用链 tab）
- *   - TeamPanel          群聊窗口（团队聊天 TeamChat + 头部编辑笔 / 编辑 / 任务列表）
+ *   - TeamPanel          群聊窗口（群聊聊天 TeamChat + 头部编辑笔 / 编辑 / 任务列表）
  *   - AuditPanel         审计报告（右侧区域视图）
- *   - TeamCreatePanel    创建/编辑团队（右侧独立页；复用 TeamCreateForm，编辑预填）
- *   - MeetingRoomPanel   会议室（右侧独立页；顶部选团队）
- *   - ImBindingPage      IM 绑定（右侧独立页；顶部选团队/员工）
+ *   - TeamCreatePanel    创建/编辑群聊（右侧独立页；复用 TeamCreateForm，编辑预填）
+ *   - MeetingRoomPanel   会议室（右侧独立页；顶部选群聊）
+ *   - ImBindingPage      IM 绑定（右侧独立页；顶部选群聊/员工）
  *   - TaskBoardPanel     任务板列表页（自取数据；可带初始过滤目标跳入）
  *   - TaskPublishPage / TaskDetailPage / TaskArtifactsPage（任务板子页，顶层切换）
  *   - EmployeeWizard     员工创建/编辑向导（右侧独立页，非弹窗）
  *   - EmpSettingDialog   单聊工具条：运行设置弹窗（模型/权限/工作空间）
  *   - MsgDialog          发消息对话框（mailbox 转发）
- *   - RenameDialog       重命名对话框（员工/团队共用同一弹窗形态）
+ *   - RenameDialog       重命名对话框（员工/群聊共用同一弹窗形态）
  *   - ImBindingDialog    员工 IM 绑定弹窗（S25）
- * 删除员工/团队二次确认复用 dasep-component 共享的 ConfirmDialog（模块内无自研确认框）。
+ * 删除员工/群聊二次确认复用 dasep-component 共享的 ConfirmDialog（模块内无自研确认框）。
  *
  * 2026-10-30 编排层新增：
- *  - 员工 tab 混排：员工 + 团队按「置顶 → 最近对话时间」排序（置顶落 localStorage，usePins）；
- *  - 任务 tab 会话行主标题 = 该员工/团队最近的任务名（数据源 = 全团队 taskList）；
- *  - 团队「…」菜单：置顶 / 重命名 / 编辑（TeamCreatePanel 预填）/ 任务列表（跳任务板带过滤）
+ *  - 员工 tab 混排：员工 + 群聊按「置顶 → 最近对话时间」排序（置顶落 localStorage，usePins）；
+ *  - 任务 tab 会话行主标题 = 该员工/群聊最近的任务名（数据源 = 全群聊 taskList）；
+ *  - 群聊「…」菜单：置顶 / 重命名 / 编辑（TeamCreatePanel 预填）/ 任务列表（跳任务板带过滤）
  *    / 删除（成员/聊天历史/任务/会议随 FK 级联清理，ConfirmDialog 二次确认）；
  *  - 员工「…」菜单新增：置顶 / 任务列表；聊天头部编辑笔 → RenameDialog。
  */
@@ -55,13 +55,15 @@ const EmpSettingDialog = lazy(() => import('./EmpSettingDialog'))
 const MsgDialog = lazy(() => import('./MsgDialog'))
 const RenameDialog = lazy(() => import('./RenameDialog'))
 const ImBindingDialog = lazy(() => import('./ImBindingDialog'))
+// G1（2026-11-01）常驻职责面板（懒加载：不进首屏包）
+const RoutinePanel = lazy(() => import('./RoutinePanel'))
 
 /** 主区面板（单聊/群聊/审计/会议室/IM绑定/任务板）加载中的占位（与页面初始加载同一文案）。 */
 function panelFallback() {
   return <div className={styles.loading}>加载中…</div>
 }
 
-/** 右侧区域独立页（左栏任务 tab 快捷入口打开：新建员工 / 创建团队 / 会议室 / IM绑定 / 任务板）。 */
+/** 右侧区域独立页（左栏任务 tab 快捷入口打开：新建员工 / 创建群聊 / 会议室 / IM绑定 / 任务板）。 */
 type SidePage = 'newTeam' | 'meeting' | 'im' | 'board' | 'newEmployee'
 
 
@@ -75,7 +77,7 @@ export default function Employees() {
   const [error, setError] = useState<string | null>(null)
   // 置顶（员工 tab 混排的排序权重；localStorage 持久化）
   const pinCtl = usePins()
-  // 会话窗口：单聊员工 id / 选中团队 id / 审计报告（三者互斥占据右侧区域）
+  // 会话窗口：单聊员工 id / 选中群聊 id / 审计报告（三者互斥占据右侧区域）
   const [chatFor, setChatFor] = useState<string | null>(null)
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null)
   /** 右侧独立页（会议室 / IM绑定 / 任务板；null = 不占右侧区域）。 */
@@ -83,10 +85,12 @@ export default function Employees() {
   // 弹窗开关（全部懒加载，关闭即卸载）
   const [msgDialogFor, setMsgDialogFor] = useState<string | null>(null)
   const [renameFor, setRenameFor] = useState<EmployeeDetail | null>(null)
-  /** 团队重命名（RenameDialog 与员工共用同一弹窗形态）。 */
+  /** G1：常驻职责面板归属员工（null = 关闭）。 */
+  const [routineFor, setRoutineFor] = useState<EmployeeDetail | null>(null)
+  /** 群聊重命名（RenameDialog 与员工共用同一弹窗形态）。 */
   const [renameTeamFor, setRenameTeamFor] = useState<TeamDetail | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<EmployeeDetail | null>(null)
-  /** 团队删除二次确认（成员/聊天历史/任务/会议随 FK 级联清理）。 */
+  /** 群聊删除二次确认（成员/聊天历史/任务/会议随 FK 级联清理）。 */
   const [confirmDeleteTeam, setConfirmDeleteTeam] = useState<TeamDetail | null>(null)
   /** S25 IM 绑定弹窗：当前员工（null = 关闭）。 */
   const [bindingEmpId, setBindingEmpId] = useState<string | null>(null)
@@ -94,7 +98,7 @@ export default function Employees() {
   const [empSetting, setEmpSetting] = useState<EmpSettingTarget | null>(null)
   /** S23 向导：以右侧独立页呈现（page='newEmployee'）；wizardEdit 为编辑目标（null = 新建）。 */
   const [wizardEdit, setWizardEdit] = useState<EmployeeDetail | null>(null)
-  /** 团队编辑：TeamCreatePanel 的预填目标（null = 新建团队页）。 */
+  /** 群聊编辑：TeamCreatePanel 的预填目标（null = 新建群聊页）。 */
   const [teamEdit, setTeamEdit] = useState<TeamDetail | null>(null)
   /** 任务板的初始过滤目标（'team:<id>' / 'emp:<id>' / ''；「任务列表」菜单跳入时带上）。 */
   const [boardTarget, setBoardTarget] = useState('')
@@ -139,7 +143,7 @@ export default function Employees() {
     setChatFor(employeeId)
   }
 
-  /** 打开团队详情面板（与单聊互斥）。 */
+  /** 打开群聊详情面板（与单聊互斥）。 */
   const openTeamPanel = (teamId: string) => {
     setChatFor(null)
     setPage(null)
@@ -154,7 +158,7 @@ export default function Employees() {
     setTaskChat({ employeeId, taskId })
   }
 
-  /** 打开任务板（可带初始过滤目标；员工/团队菜单「任务列表」都走这里）。 */
+  /** 打开任务板（可带初始过滤目标；员工/群聊菜单「任务列表」都走这里）。 */
   const openBoard = (target = '') => {
     setChatFor(null)
     setSelectedTeamId(null)
@@ -171,7 +175,7 @@ export default function Employees() {
     setPage(next)
   }
 
-  /** 打开团队编辑页（预填；团队「…→编辑」与聊天页「编辑」按钮共用）。 */
+  /** 打开群聊编辑页（预填；群聊「…→编辑」与聊天页「编辑」按钮共用）。 */
   const openTeamEdit = (team: TeamDetail) => {
     setChatFor(null)
     setSelectedTeamId(null)
@@ -191,7 +195,7 @@ export default function Employees() {
     }
   }
 
-  /** 删除员工（DAO 级联删关联表 + 团队成员行；lead 引用 SET NULL；名字登记永久不复用）。
+  /** 删除员工（DAO 级联删关联表 + 群聊成员行；lead 引用 SET NULL；名字登记永久不复用）。
    *  入口为左侧「…」弹层 → ConfirmDialog 二次确认（dasep-component 共享组件）。 */
   const removeEmployee = async (emp: EmployeeDetail) => {
     setConfirmDelete(null)
@@ -204,9 +208,9 @@ export default function Employees() {
     }
   }
 
-  /** 删除团队：dasep_team_member / dasep_chat_message / dasep_task / dasep_meeting 对 team_id
+  /** 删除群聊：dasep_team_member / dasep_chat_message / dasep_task / dasep_meeting 对 team_id
    *  全部 ON DELETE CASCADE —— 一次 teamRemove 即连带清掉成员、聊天历史、任务与会议数据。
-   *  入口为团队「…」弹层 → ConfirmDialog 二次确认。 */
+   *  入口为群聊「…」弹层 → ConfirmDialog 二次确认。 */
   const removeTeam = async (team: TeamDetail) => {
     setConfirmDeleteTeam(null)
     try {
@@ -234,10 +238,11 @@ export default function Employees() {
     else if (action === 'delete') setConfirmDelete(emp)
     else if (action === 'settings') openNewEmployee(emp)
     else if (action === 'tasks') openBoard(`emp:${emp.id}`)
+    else if (action === 'routine') setRoutineFor(emp)
     else if (action === 'pin') pinCtl.toggleEmp(emp.id)
   }
 
-  /** 弹层动作分发（团队）：置顶 / 重命名 / 编辑 / 任务列表 / 删除（确认框）。 */
+  /** 弹层动作分发（群聊）：置顶 / 重命名 / 编辑 / 任务列表 / 删除（确认框）。 */
   const onTeamMenuAction = (team: TeamDetail, action: TeamMenuAction) => {
     if (action === 'rename') setRenameTeamFor(team)
     else if (action === 'edit') openTeamEdit(team)
@@ -246,7 +251,7 @@ export default function Employees() {
     else if (action === 'delete') setConfirmDeleteTeam(team)
   }
 
-  // 员工 → 团队映射（「…」弹层首行展示团队名用）
+  // 员工 → 群聊映射（「…」弹层首行展示群聊名用）
   const employeeTeamMap = useMemo(
     () => buildEmployeeTeamMap(teams ?? []),
     [teams],
@@ -259,7 +264,7 @@ export default function Employees() {
   )
 
   /**
-   * 员工 tab 混排行：员工 + 团队合并，置顶在最前、其余按最近对话时间倒序。
+   * 员工 tab 混排行：员工 + 群聊合并，置顶在最前、其余按最近对话时间倒序。
    * （原来的「Lead 置顶」规则被置顶功能取代——想常驻就把谁置顶。）
    */
   const empTabRows = useMemo<EmpTabRow[]>(() => {
@@ -288,7 +293,7 @@ export default function Employees() {
 
   return (
     <div className={styles.wrap}>
-      {/* 左栏：员工列表（懒加载；员工+团队混排 + 行「…」弹层；任务 tab 已移除，入口收进顶部加号弹层） */}
+      {/* 左栏：员工列表（懒加载；员工+群聊混排 + 行「…」弹层；任务 tab 已移除，入口收进顶部加号弹层） */}
       <Suspense fallback={panelFallback()}>
         <Sidebar
           teams={teams}
@@ -324,7 +329,7 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* 群聊窗口（懒加载：团队聊天 + 头部编辑笔 / 编辑 / 任务列表） */}
+      {/* 群聊窗口（懒加载：群聊聊天 + 头部编辑笔 / 编辑 / 任务列表） */}
       {selectedTeam !== null && (
         <Suspense fallback={panelFallback()}>
           <TeamPanel
@@ -335,7 +340,7 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* 创建/编辑团队（懒加载；右侧独立页——与弹窗版共用 TeamCreateForm，编辑预填） */}
+      {/* 创建/编辑群聊（懒加载；右侧独立页——与弹窗版共用 TeamCreateForm，编辑预填） */}
       {page === 'newTeam' && (
         <Suspense fallback={panelFallback()}>
           <TeamCreatePanel
@@ -345,21 +350,21 @@ export default function Employees() {
             onCreated={() => {
               void reload()
               // 编辑保存成功后**留在当前页**（用户口径：看到顶部 5 秒成功 toast 与已保存的值，不跳回）；
-              // 新建团队仍回到列表（新建后没有「当前编辑对象」可留）。
+              // 新建群聊仍回到列表（新建后没有「当前编辑对象」可留）。
               if (teamEdit === null) { setPage(null); setTeamEdit(null) }
             }}
           />
         </Suspense>
       )}
 
-      {/* 会议室（懒加载；右侧独立页——顶部选团队后查看/发起会议，不必先开群聊页） */}
+      {/* 会议室（懒加载；右侧独立页——顶部选群聊后查看/发起会议，不必先开群聊页） */}
       {page === 'meeting' && (
         <Suspense fallback={panelFallback()}>
           <MeetingRoomPanel teams={teams} rpc={rpc} />
         </Suspense>
       )}
 
-      {/* IM 绑定（懒加载；右侧独立页——顶部选团队/员工后管绑定） */}
+      {/* IM 绑定（懒加载；右侧独立页——顶部选群聊/员工后管绑定） */}
       {page === 'im' && (
         <Suspense fallback={panelFallback()}>
           <ImBindingPage
@@ -460,7 +465,7 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* S23 团队构建器：员工创建/编辑向导（右侧独立页；保存后 reload，试聊则立即开单聊） */}
+      {/* S23 群聊构建器：员工创建/编辑向导（右侧独立页；保存后 reload，试聊则立即开单聊） */}
       {page === 'newEmployee' && (
         <Suspense fallback={null}>
           <EmployeeWizard
@@ -495,8 +500,19 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* 重命名对话框（懒加载；员工 / 团队共用同一弹窗形态） */}
-      {(renameFor !== null || renameTeamFor !== null) && (
+      {/* G1 常驻职责面板（定时 / 事件自动开工；懒加载） */}
+      {routineFor !== null && (
+        <Suspense fallback={null}>
+          <RoutinePanel
+            employeeId={routineFor.id}
+            employeeName={routineFor.name}
+            rpc={rpc}
+            onClose={() => setRoutineFor(null)}
+          />
+        </Suspense>
+      )}
+
+      {/* 重命名对话框（懒加载；员工 / 群聊共用同一弹窗形态） */}      {(renameFor !== null || renameTeamFor !== null) && (
         <Suspense fallback={null}>
           <RenameDialog
             emp={renameFor}
@@ -516,7 +532,7 @@ export default function Employees() {
             <>
               确定要删除员工「
               <strong>{confirmDelete.name}</strong>
-              」吗？其 skill / 能力关联与团队内成员行将级联清理，名字登记后不再复用。
+              」吗？其 skill / 能力关联与群聊内成员行将级联清理，名字登记后不再复用。
             </>
           }
           confirmText="删除"
@@ -526,15 +542,15 @@ export default function Employees() {
         />
       )}
 
-      {/* 删除团队二次确认：成员 / 聊天历史 / 任务 / 会议全部随 FK 级联清理，不可恢复 */}
+      {/* 删除群聊二次确认：成员 / 聊天历史 / 任务 / 会议全部随 FK 级联清理，不可恢复 */}
       {confirmDeleteTeam !== null && (
         <ConfirmDialog
-          title="删除团队"
+          title="删除群聊"
           description={
             <>
-              确定要删除团队「
+              确定要删除群聊「
               <strong>{confirmDeleteTeam.name}</strong>
-              」吗？团队的全部成员、聊天历史、任务与会议数据将一并删除，删除后不可恢复。
+              」吗？群聊的全部成员、聊天历史、任务与会议数据将一并删除，删除后不可恢复。
             </>
           }
           confirmText="删除"

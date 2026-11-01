@@ -4,7 +4,7 @@
  *   两级显示（主任务 / 子任务，子任务按 blockedBy 依赖链归到根主任务名下）
  *   **主任务默认折叠**，点标题前的 ▸ 展开子任务（▾ 收起）；
  *   分页默认 10 条/页（**模块内自研** TaskPager，不用通用组件包）；
- *   行内列：任务名称 / 负责人（未指派回落团队调度者 Lead）/ 描述（超长省略、悬浮看全文）
+ *   行内列：任务名称 / 负责人（未指派回落群聊调度者 Lead）/ 描述（超长省略、悬浮看全文）
  *           / 开始时间 / 结束时间 / 状态 + 按钮（对话、查看、产物、删除）。
  *
  * 列对齐实现（2026-10-30 拍板）：行用 **CSS Grid 固定列模板**（名称/负责人/描述/时间×2/状态/操作），
@@ -14,7 +14,7 @@
  * 「对话 / 查看」只有**主任务**显示：子任务由 Lead 协调，不单独开会话与详情页；
  * 「产物 / 删除」主子任务都有。
  *
- * 取数与过滤（tab / 搜索 / 团队·员工）在 TaskBoardPanel：一次拉全团队任务，
+ * 取数与过滤（tab / 搜索 / 群聊·员工）在 TaskBoardPanel：一次拉全群聊任务，
  * 前端过滤后把**当前 tab 的平面任务列表**传进来，这里只做分组 + 折叠 + 分页 + 行操作。
  *
  * 「等待授权」区块保留在本组件（员工无 UI 会话的授权请求，真人是唯一处理入口，
@@ -97,7 +97,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   employees: EmployeeDetail[]
   teams: TeamDetail[]
   rpc: EmployeeRpc
-  /** 授权轮询范围（全部团队 id；任务已不限定单团队）。 */
+  /** 授权轮询范围（全部群聊 id；任务已不限定单群聊）。 */
   teamIds: string[]
   /** 主任务「对话」：打开该任务独立会话（owner 未指派时按钮不渲染）。 */
   onOpenTaskChat?: (employeeId: string, taskId: string) => void
@@ -117,7 +117,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
 
   const loadApprovals = async () => {
     try {
-      // P1-2：单次批量拉取（后端按 teamIds 合并去重），替代「按团队数扇出」的 N 次调用。
+      // P1-2：单次批量拉取（后端按 teamIds 合并去重），替代「按群聊数扇出」的 N 次调用。
       const all = await rpc.approvalPending({ teamIds }).catch(() => [] as readonly EmployeeApprovalWire[])
       setApprovals(all as EmployeeApprovalWire[])
     } catch {
@@ -195,7 +195,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   const mailBoxLabel = (mailbox: string): string => {
     if (mailbox.startsWith('team:')) {
       const id = mailbox.slice(5)
-      return `团队「${teams.find((t) => t.id === id)?.name ?? id.slice(0, 8)}」`
+      return `群聊「${teams.find((t) => t.id === id)?.name ?? id.slice(0, 8)}」`
     }
     return employees.find((e) => e.id === mailbox)?.name ?? mailbox.slice(0, 8)
   }
@@ -285,12 +285,12 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
 
   const employeeName = (id: string): string => employees.find((e) => e.id === id)?.name ?? id
   const teamOf = (t: TeamTaskWire): TeamDetail | undefined => teams.find((tm) => tm.id === t.teamId)
-  /** 负责人口径（2026-10-30 拍板）：指派了负责人显示负责人；否则回落团队调度者（Lead）。 */
+  /** 负责人口径（2026-10-30 拍板）：指派了负责人显示负责人；否则回落群聊调度者（Lead）。 */
   const ownerText = (t: TeamTaskWire): { text: string; tip: string } => {
     if (t.ownerId !== null) return { text: employeeName(t.ownerId), tip: `负责人：${employeeName(t.ownerId)}` }
     const lead = teamOf(t)?.leadName ?? null
     if (lead !== null) return { text: `${lead}（调度）`, tip: `未指派负责人，由调度者（Lead）${lead} 分派` }
-    return { text: '—', tip: '未指派负责人，团队也未设置 Lead' }
+    return { text: '—', tip: '未指派负责人，群聊也未设置 Lead' }
   }
 
   /** 一行任务（主/子共用一套固定列宽类；子任务在名称列内部缩进，不动行级布局）。 */

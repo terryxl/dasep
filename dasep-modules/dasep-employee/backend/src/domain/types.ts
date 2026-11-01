@@ -32,6 +32,11 @@ export interface Employee {
     sandboxMode: string
     memoryScope: string | null
     contextMode: string
+    /**
+     * 长期记忆开关（2026-11-01）：true（默认）= 装配链注入 SELF.md / TEAM.md 跨会话长期状态；
+     * false = 只读当前会话历史。与 contextMode（会话开场带入多少历史对话）正交。
+     */
+    longTermMemory: boolean
     status: EmployeeStatus
     /**
      * 停用时刻（ms；null = 当前启用 / 从未停用过）。
@@ -73,6 +78,8 @@ export interface EmployeeInput {
     sandboxMode?: string
     memoryScope?: string | null
     contextMode?: string
+    /** 长期记忆开关（显式传覆盖；未传保留旧值；新员工默认 true=开）。 */
+    longTermMemory?: boolean
     status?: EmployeeStatus
     /** 引用 dasep_skill.name（同库）；DAO 引用硬拒：未安装/未启用 → 抛错带缺失列表 */
     skills?: string[]

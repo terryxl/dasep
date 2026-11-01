@@ -4,7 +4,7 @@
  *
  * 与聊天窗口 @指派同一条链路（S26 拍板）：create（owner=被指派人）→ claim（指派即认领）
  * → dispatchTask（mailbox 投喂进员工会话）。差别只在入口：
- *   - 指定**团队** → 只落板待认领，由调度者（Lead）后续分派；
+ *   - 指定**群聊** → 只落板待认领，由调度者（Lead）后续分派；
  *   - 指定**数字员工** → 指派即认领并投喂进其会话。
  *
  * 另保留 S15 目标拆解：勾选「拆解为多个子任务」后，描述按编号/换行拆成串行子任务 DAG。
@@ -25,7 +25,7 @@ export default function TaskPublishPage({ rpc, onBack, onPublished }: {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  /** 目标（团队或员工）：'team:<id>' / 'emp:<id>'；空 = 未选。 */
+  /** 目标（群聊或员工）：'team:<id>' / 'emp:<id>'；空 = 未选。 */
   const [target, setTarget] = useState('')
   const [planMode, setPlanMode] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -84,12 +84,12 @@ export default function TaskPublishPage({ rpc, onBack, onPublished }: {
     }
   }
 
-  /** 员工 → 所属第一个团队 id（发布目标为员工时，任务要落板到某个团队）。 */
+  /** 员工 → 所属第一个群聊 id（发布目标为员工时，任务要落板到某个群聊）。 */
   const teamIdOfEmployee = (employeeId: string): string => {
     for (const t of teams ?? []) {
       if (t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId)) return t.id
     }
-    throw new Error('该数字员工不属于任何团队，请先在团队设置里添加该成员，或改选团队作为目标。')
+    throw new Error('该数字员工不属于任何群聊，请先在群聊设置里添加该成员，或改选群聊作为目标。')
   }
 
   const canSubmit = !busy && teams !== null && title.trim() !== '' && target !== '' && (planMode ? description.trim() !== '' : true)
@@ -131,10 +131,10 @@ export default function TaskPublishPage({ rpc, onBack, onPublished }: {
             />
           </label>
           <label className={styles.pubField}>
-            <span className={styles.pubLabel}>指定（团队或数字员工）</span>
+            <span className={styles.pubLabel}>指定（群聊或数字员工）</span>
             <select className={styles.pubSelect} value={target} onChange={(e) => setTarget(e.target.value)}>
               <option value="">选择目标…</option>
-              <optgroup label="团队">
+              <optgroup label="群聊">
                 {(teams ?? []).map((t) => (
                   <option key={t.id} value={`team:${t.id}`}>{t.name}（落板待认领）</option>
                 ))}

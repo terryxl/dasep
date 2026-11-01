@@ -15,6 +15,10 @@ import { randomUUID } from 'node:crypto'
 import { TEAM_TASK_STALE_REVISION, quotaViolations } from '../domain/index.ts'
 import { type ITaskBoardStore, type TeamTask, type TeamTaskPatch, type TeamTaskProgressPatch, type TeamTaskCheckpoint, type TeamQuota } from '../domain/index.ts'
 import { type IAppDb, type WatchLevel } from '@dasep-ai/common'
+// 零成本投影（2026-11-01）：任务进入终态时把任务板重投影进团队 TEAM.md（不是 LLM 总结）。
+import { projectEmployeeSelfFromBoard, projectTeamStateFromBoard } from '../employee-state-projection.ts'
+// G1（2026-11-01）：终态事件入队（常驻职责消费；内部 try/catch 不抛，旁路）。
+import { enqueueRoutineEvent } from './routine-store.ts'
 
 /** S24 团队配额 JSON 解析（脏配置防御：非对象回落空 quota）。 */
 function parseTeamQuota(raw: string | undefined): TeamQuota {
@@ -366,7 +370,20 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
         async complete(id, expectedRevision) {
             assertValidTaskId(id)
             const sql = "UPDATE dasep_task SET status = 'completed', revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status IN ('pending','in_progress')"
-            return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许完成（须 pending/in_progress）')
+            const task = await casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许完成（须 pending/in_progress）')
+            // 零成本投影：任务完成 → 用任务板真源重写团队 TEAM.md（best-effort，不阻塞返回）。
+            void projectTeamStateFromBoard(db, task.teamId)
+            // 零成本蒸馏：同时重写**负责人**的 SELF.md（「我最近完成」多了一条）。
+            // 关闭长期记忆的员工在投影函数内部被跳过（不偷偷积累）。
+            if (task.ownerId !== null) void projectEmployeeSelfFromBoard(db, task.ownerId)
+            // G1：任务完成 → 投一条事件给订阅了 task.completed 的常驻职责（内部不抛，旁路）。
+            await enqueueRoutineEvent(db, {
+                kind: 'task.completed',
+                teamId: task.teamId,
+                refId: task.id,
+                title: task.title,
+            })
+            return task
         },
 
         async cancel(id, expectedRevision, reason) {
@@ -378,7 +395,20 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // 叫停后既不可 claim（只收 pending）也不可 progress（只收 pending/in_progress）。
             const sql =
                 "UPDATE dasep_task SET status = 'completed', cancelled_at = ?, checkpoint = ?, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status IN ('pending','in_progress')"
-            return casUpdate(id, expectedRevision, sql, [at, JSON.stringify(checkpoint), id, expectedRevision], '不允许叫停（任务已结算）')
+            const task = await casUpdate(id, expectedRevision, sql, [at, JSON.stringify(checkpoint), id, expectedRevision], '不允许叫停（任务已结算）')
+            // 零成本投影：叫停也是终态 → 同步重投影（已完成段会标注「已叫停」）。
+            void projectTeamStateFromBoard(db, task.teamId)
+            // 零成本蒸馏：负责人 SELF.md 同样要反映「这条被叫停了」。
+            if (task.ownerId !== null) void projectEmployeeSelfFromBoard(db, task.ownerId)
+            // G1：叫停 → 投一条事件（订阅 task.cancelled 的职责可据此做复盘/补位）。
+            await enqueueRoutineEvent(db, {
+                kind: 'task.cancelled',
+                teamId: task.teamId,
+                refId: task.id,
+                title: task.title,
+                detail: { reason: note },
+            })
+            return task
         },
 
         async progress(id, expectedRevision, patch) {

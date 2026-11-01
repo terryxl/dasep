@@ -1,5 +1,5 @@
 /**
- * TeamChat —— 团队聊天室组件（S18，dasep-employee 模块内）。
+ * TeamChat —— 群聊聊天室组件（S18，dasep-employee 模块内）。
  *
  * 可复用：壳 / 模块 / 插件经 props 注入 transport（RPC 通道）与 sender（当前发送者），
  * 组件只做 消息时间线 + 游标加载更早 + 发送 + 自动滚底 + 错误呈现。
@@ -17,15 +17,15 @@
  * 引用回复：与员工单聊同一条链路 —— 点「引用回复」把该消息挂到输入盒上沿的引用条
  * （ChatComposer quote 属性），发送时 `encodeQuotes` 拼进正文；显示侧 `splitQuotes`
  * 把带引用的历史消息拆成「摘录行 + 正文」，气泡/正文里不露标签原文。
- * （团队消息没有 seq/messageId 跳转通路，引用条只可移除、不可点回原消息。）
+ * （群聊消息没有 seq/messageId 跳转通路，引用条只可移除、不可点回原消息。）
  *
- * ⚠️ 团队消息**纯文本**：不套「思考执行中…」流式瞬态（那是 DSH 会话的流式能力，团队消息落 SQLite）；
+ * ⚠️ 群聊消息**纯文本**：不套「思考执行中…」流式瞬态（那是 DSH 会话的流式能力，群聊消息落 SQLite）；
  * 但**唤醒占位**照出（2026-10-31）：群里 @/喊了某员工（或无 @ 投 Lead）→ 消息落库投喂后，
  * 该员工在时间线上「最后一条真人消息之后还没有发言」期间，聊天底部立即显示其头像+名字+
  * 「准备中…」占位行（数据源 = teamChatRunning 的 TTL 运行登记），回复/完成播报一进群即消失。
  *
- * 附件：与单聊同一条暂存通路（useChatAttachments 按团队分桶 + ComposerAttachments 横条）。
- * ⚠️ 团队消息落 SQLite 纯文本（无 DSH 会话上传通路），发送时附件转「📎 名称 (大小)」
+ * 附件：与单聊同一条暂存通路（useChatAttachments 按群聊分桶 + ComposerAttachments 横条）。
+ * ⚠️ 群聊消息落 SQLite 纯文本（无 DSH 会话上传通路），发送时附件转「📎 名称 (大小)」
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -57,7 +57,7 @@ export interface TeamChatProps {
     transport: TeamChatTransport
     title?: string
     /**
-     * 团队里的数字员工（`@` 提及候选 + 左侧消息描述副标题的数据源）：
+     * 群聊里的数字员工（`@` 提及候选 + 左侧消息描述副标题的数据源）：
      * 输入框里敲 `@` 时弹层列出这些名字，选中即把 `@名字 ` 写进正文。
      */
     members?: ReadonlyArray<{ id: string; name: string; role?: string | null; nickname?: string | null; avatar?: string | null }>
@@ -112,8 +112,20 @@ export function TeamChat(props: TeamChatProps) {
     const { teamId, sender, transport, title, members, injectedQuote } = props
     const chat = useTeamChat(teamId, sender, transport)
     /**
+     * 「推理链路」tab（issue 3）：群聊聊天没有独立调用链（消息落 SQLite，无 DSH 会话事件流），
+     * 员工回复里的推理过程由后端包成 `<reasoning>…</reasoning>` 单独一条消息写进群聊。这里把这类
+     * 消息在「推理链路」tab 里聚合展示（按时间倒序 / 正序均可，这里用时间正序 = 发生顺序），
+     * 与单聊的「推理链路」tab 对齐口径。默认「对话」tab 仍按时间线内联折叠（避免刷屏）。
+     */
+    const [view, setView] = useState<'chat' | 'chain'>('chat')
+    const REASONING_RE = /^<reasoning>([\s\S]*?)<\/reasoning>$/
+    const reasoningMsgs = useMemo(
+        () => chat.messages.filter((m) => REASONING_RE.test(m.content)),
+        [chat.messages],
+    )
+    /**
      * 「本次任务拆分」卡片（2026-10-31）：只给带 `taskIds` 的派发播报消息挂，一张卡 = 一次拆分。
-     * 负责人名优先取团队成员（派单会自动把被指派人拉进团队，基本都能命中），取不到显示「未知员工」。
+     * 负责人名优先取群聊成员（派单会自动把被指派人拉进群聊，基本都能命中），取不到显示「未知员工」。
      */
     const teamMemberNames = useMemo(() => {
         const m = new Map<string, string>()
@@ -121,7 +133,7 @@ export function TeamChat(props: TeamChatProps) {
         return m
     }, [members])
     const taskCards = useTeamTaskCards(transport, chat.messages, title ?? '', teamMemberNames)
-    // 待发送附件（按团队分桶；与单聊同一暂存 store，切团队不串窗）
+    // 待发送附件（按群聊分桶；与单聊同一暂存 store，切群聊不串窗）
     const attachments = useChatAttachments(`team:${teamId}`)
     /** 待发送引用（附着输入盒上沿；发送时 encodeQuotes 拼进正文）。 */
     const [quotes, setQuotes] = useState<QuoteRef[]>([])
@@ -187,7 +199,7 @@ export function TeamChat(props: TeamChatProps) {
         return map
     }, [members])
 
-    /** `@` 弹层候选：团队成员（员工）名字 + 岗位作为副标题。 */
+    /** `@` 弹层候选：群聊成员（员工）名字 + 岗位作为副标题。 */
     const mentionItems = useMemo(
         () => (members ?? []).map((m) => (
             m.role !== null && m.role !== undefined && m.role !== ''
@@ -218,7 +230,7 @@ export function TeamChat(props: TeamChatProps) {
         setQuotes((cur) => (cur.some((x) => x.messageId === q.messageId) ? cur : [...cur, q].slice(-6)))
     }
 
-    /** 引用条展示项：单行摘录 + ✕（无跳转通路：团队消息没有 seq/messageId 定位）。 */
+    /** 引用条展示项：单行摘录 + ✕（无跳转通路：群聊消息没有 seq/messageId 定位）。 */
     const quoteItems = useMemo<ReadonlyArray<ComposerQuoteItem>>(
         () => quotes.map((q) => ({
             key: q.messageId ?? `${q.seq ?? 'q'}`,
@@ -398,10 +410,51 @@ export function TeamChat(props: TeamChatProps) {
     return (
         <div className={styles.chatWrap}>
             {title !== undefined && <div className={shared.msgTitle}>{title}</div>}
+            {/* 对话 / 推理链路 双档 tab（与单聊 ChatPanel 同口径） */}
+            <div className={shared.chatTabs}>
+                <button
+                    type="button"
+                    className={view === 'chat' ? `${shared.chatTab} ${shared.chatTabActive}` : shared.chatTab}
+                    onClick={() => setView('chat')}
+                >
+                    对话
+                </button>
+                <button
+                    type="button"
+                    className={view === 'chain' ? `${shared.chatTab} ${shared.chatTabActive}` : shared.chatTab}
+                    onClick={() => setView('chain')}
+                >
+                    推理链路
+                </button>
+            </div>
+            {view === 'chain' ? (
+                /* 推理链路：聚合群聊里所有 <reasoning> 包裹的推理过程消息（按发生正序）。 */
+                <div className={styles.chainWrap}>
+                    {reasoningMsgs.length === 0 ? (
+                        <div className={styles.hint}>暂无推理过程记录</div>
+                    ) : (
+                        reasoningMsgs.map((m) => {
+                            const body = REASONING_RE.exec(m.content)?.[1] ?? ''
+                            const author = m.senderKind === 'employee'
+                                ? (members?.find((mm) => mm.id === m.senderId)?.name ?? m.senderName ?? '员工')
+                                : (m.senderName ?? '我')
+                            return (
+                                <div key={m.id} className={styles.chainCard}>
+                                    <div className={styles.chainCardHead}>
+                                        <span className={styles.chainAuthor}>{author}</span>
+                                        <span className={styles.chainTime}>{timeLabel(m.createdAt)}</span>
+                                    </div>
+                                    <pre className={styles.chainBody}>{body}</pre>
+                                </div>
+                            )
+                        })
+                    )}
+                </div>
+            ) : (
             <div className={styles.scroll} ref={scrollRef} onScroll={onScroll}>
                 {chat.loading && chat.messages.length === 0 && <TeamHistorySkeletonBlock />}
                 {!chat.loading && chat.messages.length === 0 && (
-                    <div className={styles.hint}>暂无消息，团队讨论从这里开始。</div>
+                    <div className={styles.hint}>暂无消息，群聊讨论从这里开始。</div>
                 )}
                 {chat.messages.length > 0 && (
                     <button
@@ -533,10 +586,10 @@ export function TeamChat(props: TeamChatProps) {
                                         </div>
                                     )}
                                     {parsed.body}
-                                    {/* MCP-UI 预埋：团队消息目前是 SQLite 纯文本、无工具数据源，mockUi 恒为 null 不渲染；
+                                    {/* MCP-UI 预埋：群聊消息目前是 SQLite 纯文本、无工具数据源，mockUi 恒为 null 不渲染；
                                         后端补齐工具调用数据后即可直接亮起，与单聊同一套组件（受「聊天页面表单展示模式」控制）。 */}
                                     {/* 任务拆分卡片（本次派发的那批任务 + 实时状态）优先；
-                                        其余 MCP-UI 为预埋位（团队消息无工具源，通常为 null）。 */}
+                                        其余 MCP-UI 为预埋位（群聊消息无工具源，通常为 null）。 */}
                                     {card && (
                                         <div style={{ marginTop: 10 }}>
                                             <McpUiRenderer
@@ -578,6 +631,7 @@ export function TeamChat(props: TeamChatProps) {
                 {/* 贴底锚点（useTeamChat 在消息数变化时 scrollIntoView） */}
                 <div ref={chat.bottomRef} />
             </div>
+            )}
             {chat.error !== null && <div className={shared.msgError}>{chat.error}</div>}
             {/* 输入盒锚点：回到底部按钮相对输入盒定位（bottom: calc(100% + 12px)），
                 附件横条 / 引用条把输入盒撑高时按钮自动跟着上移，不再与输入框重叠。 */}
@@ -607,7 +661,7 @@ export function TeamChat(props: TeamChatProps) {
                 quote={quoteItems}
                 // 执行中追加草稿条：目标（Lead/被@成员）正在执行时，输入先拦成草稿挂这里
                 followups={followupItems}
-                // 输入 @ 弹数字员工层（本团队成员），选中即写入 `@名字 `
+                // 输入 @ 弹数字员工层（本群聊成员），选中即写入 `@名字 `
                 mentionItems={mentionItems}
             />
             </div>
@@ -616,7 +670,7 @@ export function TeamChat(props: TeamChatProps) {
 }
 
 /**
- * 团队群聊历史加载骨架块（纯展示、无状态）—— 2026-10-30 把「加载中…」一行字
+ * 群聊群聊历史加载骨架块（纯展示、无状态）—— 2026-10-30 把「加载中…」一行字
  * 升级成与主程序/单聊同款的骨架屏（右侧提问气泡轮廓 + 名字条 + 三行渐短文本，
  * 呼吸动画）。样式落 team-chat.module.scss（.tmHistSkel 一族）。
  */

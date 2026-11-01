@@ -30,7 +30,7 @@ export default function TeamCreatePanel({ employees, rpc, editTeam, onCreated }:
         >
           {(avatarById(state.teamAvatar) ?? AVATAR_CHOICES[0]!).icon}
         </span>
-        <span className={styles.chatTitle}>{editTeam != null ? `编辑团队 · ${editTeam.name}` : '创建团队'}</span>
+        <span className={styles.chatTitle}>{editTeam != null ? `编辑群聊 · ${editTeam.name}` : '创建群聊'}</span>
         <button
           className={styles.headAction}
           type="button"

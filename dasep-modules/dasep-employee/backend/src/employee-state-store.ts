@@ -266,6 +266,92 @@ export function rewriteTeamState(teamId: string, input: TeamSummaryInput): void 
     )
 }
 
+/* ── 员工级 SELF.md 零成本投影（2026-11-01） ───────────────────────────────── */
+
+/**
+ * SELF.md 的投影输入（真源 = 任务板 owner_id + 团队花名册）。
+ *
+ * 与 TEAM.md 同一套哲学：**能查到的结构化事实不交给模型总结**。员工「最近在做什么、
+ * 做完了什么、归属哪些团队」全在库里，直接拼模板 —— 零 token、可重现、不会越总结越走样。
+ */
+export interface SelfSummaryInput {
+    employeeName: string
+    role?: string
+    /** 所属团队名（可空）。 */
+    teams: readonly string[]
+    /** 我手上在办：`标题（团队）`。 */
+    doing: readonly string[]
+    /** 我最近完成：`标题（团队）`（叫停的带标注）。 */
+    done: readonly string[]
+    /** 人写的备注（系统重写时保留）。 */
+    notes?: readonly string[]
+}
+
+/** 提取 SELF.md 里「## 备注」段落（人手写内容，重写时必须原样保留）。 */
+function extractSelfNotes(md: string): string[] | undefined {
+    let inSection = false
+    const out: string[] = []
+    for (const line of md.split('\n')) {
+        if (/^##\s+\S/.test(line)) {
+            if (inSection) break
+            if (/^##\s*备注\s*$/.test(line)) {
+                inSection = true
+                continue
+            }
+        }
+        if (!inSection) continue
+        const m = /^\s*-\s+(.*)$/.exec(line)
+        if (m !== null && m[1].trim() !== '') out.push(m[1].trim())
+    }
+    return out.length > 0 ? out : undefined
+}
+
+/** 渲染 SELF.md 文本模板（与 TEAM.md 同款结构：可读、可编辑、重写保留备注）。 */
+export function renderSelfSummary(input: SelfSummaryInput): string {
+    const lines: string[] = []
+    const role = input.role !== undefined && input.role.trim() !== '' ? `（${input.role.trim()}）` : ''
+    lines.push(`# 我的长期状态：${input.employeeName}${role}`)
+    lines.push('')
+    lines.push(`> 本文件由系统自动重写（真源 = 任务板与团队花名册）。最后更新：${new Date().toISOString().slice(0, 16).replace('T', ' ')}`)
+    lines.push('')
+    lines.push('## 我所在的团队')
+    lines.push('')
+    if (input.teams.length === 0) lines.push('（暂未加入团队）')
+    else for (const t of input.teams) lines.push(`- ${t}`)
+    lines.push('')
+    lines.push('## 我手上在办')
+    lines.push('')
+    if (input.doing.length === 0) lines.push('（无）')
+    else for (const t of input.doing) lines.push(`- [ ] ${t}`)
+    lines.push('')
+    lines.push('## 我最近完成')
+    lines.push('')
+    if (input.done.length === 0) lines.push('（无）')
+    else for (const t of input.done) lines.push(`- [x] ${t}`)
+    lines.push('')
+    if (input.notes !== undefined && input.notes.length > 0) {
+        lines.push('## 备注')
+        lines.push('')
+        for (const n of input.notes) lines.push(`- ${n}`)
+        lines.push('')
+    }
+    lines.push('<!-- 人可直接编辑本文件；系统重写时保留「备注」段落 -->')
+    return lines.join('\n')
+}
+
+/** 重写员工 SELF.md，**保留人手写的「备注」段**（与 rewriteTeamState 同语义）。 */
+export function rewriteSelfState(employeeId: string, input: SelfSummaryInput): void {
+    const existing = readEmployeeSelf(employeeId)
+    const kept = existing === '' ? undefined : extractSelfNotes(existing)
+    writeEmployeeSelf(
+        employeeId,
+        renderSelfSummary({
+            ...input,
+            notes: kept !== undefined && kept.length > 0 ? kept : input.notes,
+        }),
+    )
+}
+
 /**
  * 抽出 md 里「## 决策与约定」段的条目（人手写内容以磁盘为准）。
  *

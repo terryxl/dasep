@@ -10,98 +10,29 @@
  * 并发防护：内存 inFlight 集合防止同一自动化在扫描间隙被重复触发。
  */
 
-import { nextCronRun, getDefaultLogger } from '@dasep-ai/common'
+import { computeNextRunAt, getDefaultLogger, isWithinValidity } from '@dasep-ai/common'
 import type { AutomationStore } from './automation-store.js'
 import type { Automation, AutomationRun, RunTriggerType } from './automation.types.js'
 
 /** 进程级默认 logger（调度触发 / 补算 next_run_at 都要留痕，scope 独立）。 */
 const log = () => getDefaultLogger('dasep-automation-scheduler')
 
-/** 把 "HH:mm" → { min, hour }（cron 用：min=分、hour=时）；非法回落 {0,0}。 */
-function timeParts(time: string): { min: number; hour: number } {
-    const m = /^(\d{1,2}):(\d{2})$/.exec(time)
-    if (m === null) return { min: 0, hour: 0 }
-    return { min: Number(m[2]), hour: Number(m[1]) } // "18:00" → min=0, hour=18
-}
-
-/** 前端 weekdays（0=周一…6=周日）→ cron dow（0=周日）：(w+1)%7。 */
-function toCronDow(weekdays: readonly number[]): string {
-    if (weekdays.length === 0) return '*'
-    return weekdays.map(w => String((w + 1) % 7)).join(',')
-}
-
-/** 7 天为一个「周块」的序号（用于 biweekly 奇偶过滤）。 */
-function weekBlock(ms: number): number {
-    return Math.floor(ms / (7 * 86400000))
-}
-
-/** 时刻所在星期的前端索引（0=周一…6=周日）；weekdays 空 = 每天允许。 */
-function weekdayAllowed(weekdays: readonly number[], d: Date): boolean {
-    if (weekdays.length === 0) return true
-    const fw = (d.getDay() + 6) % 7 // Date.getDay(): 0=周日 → 前端 0=周一
-    return weekdays.includes(fw)
-}
-
 /**
  * 计算下一次应执行的时刻（epoch ms）。
+ *
+ * 时间数学本身在 `@dasep-ai/common` 的 `computeNextRunAt`（与数字员工 Routine 共用同一份
+ * 频率语义）；这里只做「Automation 行 → 计算上下文」的适配。
+ *
  * @returns 下次执行时刻；null = 不再调度（单次已过 / 无法表达）。
  * @throws 无效 cron（如无匹配）——调用方应 catch。
  */
 export function computeNextRun(a: Automation, from: Date): number | null {
-    const f = a.frequency
-    // 无频率（创建后等模型生成）→ 不再调度，由模型回填频率后重新计算。
-    if (f === null) return null
-    if (f.mode === 'interval') {
-        const hours = Number(f.intervalHours)
-        // 整数毫秒：避免 1 分钟 = 1/60 小时这类浮点（59999.999…）导致的毫秒级漂移。
-        const step = Math.round((hours > 0 ? hours : 1) * 3600000)
-        // 从上次执行时刻起算（没有则从现在），每次 +intervalHours，找第一个严格大于 from 且星期允许的时刻。
-        const base = a.lastRunAt ?? from.getTime()
-        let t = base + step
-        for (let i = 0; i < 100000; i++) {
-            if (t > from.getTime() && weekdayAllowed(f.weekdays, new Date(t))) return t
-            t += step
-        }
-        return null
-    }
-    const { min, hour } = timeParts(f.time)
-    switch (f.kind) {
-        case 'once': {
-            if (f.onceAt === '') return null
-            const t = new Date(f.onceAt).getTime()
-            return t > from.getTime() ? t : null // 已过 → 不再调度
-        }
-        case 'daily':
-            return nextCronRun(`${min} ${hour} * * *`, from).getTime()
-        case 'weekly': {
-            const dow = toCronDow(f.weekdays)
-            return nextCronRun(`${min} ${hour} * * ${dow}`, from).getTime()
-        }
-        case 'biweekly': {
-            const dow = toCronDow(f.weekdays)
-            const expr = `${min} ${hour} * * ${dow}`
-            const baseWeek = weekBlock(a.createdAt)
-            let d = nextCronRun(expr, from)
-            for (let i = 0; i < 400; i++) {
-                if ((weekBlock(d.getTime()) - baseWeek) % 2 === 0) return d.getTime()
-                d = nextCronRun(expr, d)
-            }
-            return null
-        }
-        case 'monthly':
-            return nextCronRun(`${min} ${hour} ${f.monthlyDay || '1'} * *`, from).getTime()
-        case 'yearly':
-            return nextCronRun(`${min} ${hour} ${f.day || '1'} ${f.month || '1'} *`, from).getTime()
-    }
+    return computeNextRunAt(a.frequency, { from, createdAt: a.createdAt, lastRunAt: a.lastRunAt })
 }
 
 /** 时刻是否在有效期（longTerm=true 恒有效；否则须落在 start~end 区间）。 */
 function validityApplies(a: Automation, at: number): boolean {
-    const v = a.validity
-    if (v.longTerm) return true
-    if (v.start !== '') { const s = new Date(v.start).getTime(); if (at < s) return false }
-    if (v.end !== '') { const e = new Date(v.end).getTime(); if (at > e) return false }
-    return true
+    return isWithinValidity(a.validity, at)
 }
 
 /** 调度器依赖：store + 执行入口（装配侧复用 runner）。 */

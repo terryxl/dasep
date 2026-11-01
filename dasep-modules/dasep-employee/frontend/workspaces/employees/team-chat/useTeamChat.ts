@@ -1,11 +1,11 @@
 /**
- * useTeamChat —— 团队聊天室状态 hook（S18，dasep-employee 模块内）。
+ * useTeamChat —— 群聊聊天室状态 hook（S18，dasep-employee 模块内）。
  *
  * 纯状态管理：首屏加载最近消息（游标分页取更早）、发送追加、错误呈现。
  * 数据通过 transport 注入（模块/壳各自接自己的 RPC），组件不绑定任何渠道。
  *
- * ⚠️ 2026-10-30 修复「进入市场团队聊天窗口页面一直闪动」：
- *   旧实现里 `load` 的依赖数组含 `loading`，而「切团队重置」effect 的依赖含 `load` ——
+ * ⚠️ 2026-10-30 修复「进入市场群聊聊天窗口页面一直闪动」：
+ *   旧实现里 `load` 的依赖数组含 `loading`，而「切群聊重置」effect 的依赖含 `load` ——
  *   loading 一变 → load 换身份 → effect 重跑 → `setMessages([])` → 重新 load → loading 再变 …
  *   形成永不收敛的自我循环，表现为消息列表被反复清空/重填（页面一直闪）。
  *   现在：并发闸门全部走 ref（不进依赖），重置 effect 只认 `teamId`，通过 ref 取最新 load；
@@ -16,7 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MockUiDefinition } from '@dasep-ai/component'
 import type { TeamChatRunningWire, TeamTaskWire } from '../services/employee.rpc'
 
-/** 团队聊天消息（对齐 @dasep-ai/common ChatMessage）。 */
+/** 群聊聊天消息（对齐 @dasep-ai/common ChatMessage）。 */
 export interface TeamChatMessage {
     id: string
     teamId: string
@@ -30,7 +30,7 @@ export interface TeamChatMessage {
      * 群聊窗口据此渲染「本次任务拆分」卡片；普通消息为空数组/未定义。
      */
     taskIds?: string[]
-    /** MCP-UI 预埋字段：团队消息目前落 SQLite 纯文本、无工具数据源，恒为 null 不渲染；
+    /** MCP-UI 预埋字段：群聊消息目前落 SQLite 纯文本、无工具数据源，恒为 null 不渲染；
      *  后端补齐工具调用数据（写入 TeamChatMessageWire.mockUi）后，前端即直接亮起交互面板。 */
     mockUi?: MockUiDefinition | null
 }
@@ -44,7 +44,7 @@ export interface TeamChatTransport {
     list(teamId: string, opts?: { before?: string; after?: string; limit?: number }): Promise<TeamChatMessage[]>
     send(input: { teamId: string; content: string }): Promise<TeamChatMessage>
     /**
-     * 执行中追加（2026-10-30，可选）：查团队当前运行中的员工（TTL 内最近一次投喂）。
+     * 执行中追加（2026-10-30，可选）：查群聊当前运行中的员工（TTL 内最近一次投喂）。
      * 不实现 = 追加能力关闭（组件照常直发，不拦截）。
      */
     listRunning?(teamId: string): Promise<TeamChatRunningWire[]>
@@ -72,7 +72,7 @@ export const TEAM_CHAT_PAGE = 50
 /**
  * 增量轮询间隔（毫秒）。
  *
- * 为什么必须是轮询：团队聊天室的写入方不止真人——员工 `team_chat_say`、任务完成播报、
+ * 为什么必须是轮询：群聊聊天室的写入方不止真人——员工 `team_chat_say`、任务完成播报、
  * SLA 看门狗催办、容错闭环告警、Lead 意图回发，全都是**后端进程**往库里写。此前前端只在
  * 首屏拉一次，于是这些消息真人一条都看不到（必须手动切走再切回来），整条协作闭环在 UI
  * 上断掉。轮询是目前唯一不需要改 DSH 传输层就能补上的方案。
@@ -104,7 +104,7 @@ export function useTeamChat(
     /** 增量轮询并发闸门（同样走 ref，不进依赖数组）。 */
     const pollingRef = useRef(false)
 
-    /** 团队当前运行中的员工（「执行中追加」数据源；transport 未实现 listRunning → 恒空 = 能力关闭）。 */
+    /** 群聊当前运行中的员工（「执行中追加」数据源；transport 未实现 listRunning → 恒空 = 能力关闭）。 */
     const [running, setRunning] = useState<TeamChatRunningWire[]>([])
     const runningRef = useRef<TeamChatRunningWire[]>([])
     runningRef.current = running
@@ -238,10 +238,10 @@ export function useTeamChat(
         loadRef.current = load
     }, [load])
 
-    /** 切换团队 → 重置并重载（只认 teamId，不允许因 transport/load 身份变化而重跑）。 */
+    /** 切换群聊 → 重置并重载（只认 teamId，不允许因 transport/load 身份变化而重跑）。 */
     useEffect(() => {
-        // 立即清快照（不等 messages state 落地）——否则切团队瞬间的心跳可能拿旧团队的
-        // 最后一条 id 当游标去查新团队（查不到不会出错，但语义含糊）。
+        // 立即清快照（不等 messages state 落地）——否则切群聊瞬间的心跳可能拿旧群聊的
+        // 最后一条 id 当游标去查新群聊（查不到不会出错，但语义含糊）。
         messagesRef.current = []
         setMessages([])
         setDraft('')
@@ -268,7 +268,7 @@ export function useTeamChat(
         load,
         loadMore,
         send,
-        /** 执行中追加（2026-10-30）：团队当前运行中的员工 + 手动刷新（确认追加后同步）。 */
+        /** 执行中追加（2026-10-30）：群聊当前运行中的员工 + 手动刷新（确认追加后同步）。 */
         running,
         refreshRunning,
     }

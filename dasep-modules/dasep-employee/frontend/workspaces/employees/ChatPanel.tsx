@@ -56,6 +56,7 @@ import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.r
 import type { EmployeeRpc } from './shared'
 import { ChatComposer } from './ChatComposer'
 import TaskListPanel from './TaskListPanel'
+import NewSessionDialog from './NewSessionDialog'
 import { avatarById, employeeAvatar } from './market/employeeAvatars'
 import { buildMockEmployeeChat } from '../../data/mock-chat-history'
 import type { QuoteJumpRequest } from './EmployeeChatMessages'
@@ -204,6 +205,11 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   const [menuOpen, setMenuOpen] = useState(false)
   /** 「新建会话」中的忙碌态（归档 + 重开两步，期间禁点）。 */
   const [forking, setForking] = useState(false)
+  /**
+   * 「新建会话」二次确认弹窗（2026-11-01）：新建会归档当前主线、上下文清零且不可逆，
+   * 必须先把影响讲清楚再执行 —— 按钮只开这个弹窗，真正的动作在弹窗确认后走 `startNewSession`。
+   */
+  const [newSessionAsk, setNewSessionAsk] = useState(false)
   const [draft, setDraft] = useState('')
   /**
    * 待发送引用（2026-10-30，与「新建任务」Chat 页同一套做法）：
@@ -261,9 +267,9 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 输入框上的停止按钮（chat.cancel）仍可打断当前流式回复。
    */
   /**
-   * 重开会话（2026-10-29）：`workspace_path` 只影响**新建**会话 —— 团队改过工作空间后，
-   * 已在跑的会话 cwd 仍钉在旧目录（沙箱可写根因此不是团队目录，越界写判定不准）。
-   * 后端在打开会话时把「记录 cwd vs 团队当前空间」算好返回（`workspaceDrifted`），
+   * 重开会话（2026-10-29）：`workspace_path` 只影响**新建**会话 —— 群聊改过工作空间后，
+   * 已在跑的会话 cwd 仍钉在旧目录（沙箱可写根因此不是群聊目录，越界写判定不准）。
+   * 后端在打开会话时把「记录 cwd vs 群聊当前空间」算好返回（`workspaceDrifted`），
    * 这里只在漂移时提示，**绝不自动重开**（会丢上下文，得人点）。
    */
   const [restarting, setRestarting] = useState(false)
@@ -340,10 +346,10 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     return m
   }, [projection])
 
-  /** 有 `task_assign` 锚点才去拉任务/团队数据：没拆过任务的会话不该多出请求。 */
+  /** 有 `task_assign` 锚点才去拉任务/群聊数据：没拆过任务的会话不该多出请求。 */
   const hasPlanCard = planBatches.size > 0
 
-  // ── 「本次拆分」卡片数据：只取该次派出的那几条任务，不看团队全量 ────────────────────
+  // ── 「本次拆分」卡片数据：只取该次派出的那几条任务，不看群聊全量 ────────────────────
   /** 批次任务的最新状态（轮询；一次 IN 查询覆盖所有卡片）。 */
   const [planTasks, setPlanTasks] = useState<TeamTaskWire[]>([])
   useEffect(() => {
@@ -360,7 +366,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     return () => { alive = false; clearInterval(timer) }
   }, [rpc, planTaskIds])
 
-  /** 团队 id → 名（卡片标题里的「· 增长团队」）。 */
+  /** 群聊 id → 名（卡片标题里的「· 增长群聊」）。 */
   const [teamNameById, setTeamNameById] = useState<Record<string, string>>({})
   useEffect(() => {
     if (!hasPlanCard) return
@@ -453,10 +459,18 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     })
   }, [showMockHistory, mockHistory, chat.messages, mockUiByAiSeq, planHtmlBySeq])
 
-  /** 切到「推理链路」时补一次历史链（loadChain 内部幂等：只把 snapshot records 构建一次）。 */
+  /**
+   * 切到「推理链路」时补建历史链（loadChain 内部幂等：snapshot records 只构建一次）。
+   *
+   * ⚠️ 修复（issue 1）：原先只在 `view` 切到 chain 时触发一次。若那一刻 follow 的 snapshot
+   * 还没送达（`snapshotRecordsRef` 为空），`loadChain` 会**早退且不烧 guard**（源码注释就是为了
+   * 等数据到了再建），之后 snapshot 到达也不会再重触发 → 推理链路永远空。现在把触发条件放宽到
+   * 「chain 视图 + 会话就绪/有新消息」：snapshot 到达、首条回复产出时都会再补一次，保证链路能
+   * 从 snapshot（请求底座 / 注入上下文）与 live 事件（工具调用 / 思考）完整重建。
+   */
   useEffect(() => {
     if (view === 'chain' && chainEnabled) chat.loadChain()
-  }, [view, chainEnabled, chat.loadChain])
+  }, [view, chainEnabled, chat.loadChain, chat.status, chat.messages.length])
 
   // 挂载即开会话：chatOpen / taskChatOpen 幂等（复用可继续会话 / 新建）。冷恢复 = 复用即继续。
   useEffect(() => {
@@ -488,6 +502,8 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    */
   const startNewSession = async () => {
     if (forking || taskId !== undefined) return
+    // 确认弹窗在这里收口：无论从哪儿触发，一旦真的开始执行就先关掉，避免「弹窗还在但已经归档了」。
+    setNewSessionAsk(false)
     setForking(true)
     try {
       await rpc.chatClose(employeeId)
@@ -505,14 +521,14 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   }
 
   /**
-   * 重开会话（按当前团队工作空间重建）：用在检测到 cwd 漂移时，或人主动想清空上下文。
+   * 重开会话（按当前群聊工作空间重建）：用在检测到 cwd 漂移时，或人主动想清空上下文。
    * 与「＋新建」的区别：这条会先打断旧会话的活跃轮、并按空间解析建 cwd；任务模式还会补投任务上下文。
    */
   const restartCurrentSession = async (): Promise<void> => {
     if (restarting || chatSession === null) return
     if (
       !window.confirm(
-        '重开会话？\n\n当前对话上下文会丢失（任务与已产出的文件不受影响）。\n新会话会按团队当前工作空间重建。',
+        '重开会话？\n\n当前对话上下文会丢失（任务与已产出的文件不受影响）。\n新会话会按群聊当前工作空间重建。',
       )
     ) {
       return
@@ -534,11 +550,11 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   /** 会话打开中：既没结果也没报错（此时消息区显示骨架 / 输入框禁用）。 */
   const opening = chatSession === null && chatError === null
 
-  // ── 「任务列表」浮动竖条（2026-10-31）：该员工在各团队的当前任务 ─────────────────
+  // ── 「任务列表」浮动竖条（2026-10-31）：该员工在各群聊的当前任务 ─────────────────
   const [tasksOpen, setTasksOpen] = useState(false)
   const [empTasks, setEmpTasks] = useState<TeamTaskWire[]>([])
   const [stopBusyId, setStopBusyId] = useState<string | null>(null)
-  /** 执行人 / 团队显示名（面板打开时拉一次；员工改名低频，不轮询）。 */
+  /** 执行人 / 群聊显示名（面板打开时拉一次；员工改名低频，不轮询）。 */
   const [taskNames, setTaskNames] = useState<{ emp: Record<string, string>; team: Record<string, string> }>({ emp: {}, team: {} })
   useEffect(() => {
     if (!tasksOpen) return
@@ -734,8 +750,8 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               type="button"
               className={styles.headGhost}
               disabled={chatSession === null || forking}
-              title="新建会话：归档当前主线（不删，可在「会话」切回查阅），开一条干净的新主线"
-              onClick={() => void startNewSession()}
+              title="新建会话：归档当前主线并开一条空白主线（会先弹确认，讲清归档的影响）"
+              onClick={() => setNewSessionAsk(true)}
             >
               {ICONS['plus']}
               {forking ? '新建中…' : '新建'}
@@ -763,6 +779,14 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           </div>
         )}
       </div>
+      {/* 「新建会话」二次确认（2026-11-01）：说明归档的用途与影响，确认后才真正归档并新建。 */}
+      {newSessionAsk && (
+        <NewSessionDialog
+          employeeName={employee?.name}
+          onCancel={() => setNewSessionAsk(false)}
+          onConfirm={() => void startNewSession()}
+        />
+      )}
       {readOnly && (
         <div className={styles.ssnNotice}>
           正在查阅已归档的历史会话（只读）。要继续对话请切回主线或新建会话。
@@ -784,13 +808,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           </button>
         </div>
       )}
-      {/* 工作空间漂移提示（2026-10-29）：团队改过工作空间，但这条会话还钉在旧目录 ——
-          沙箱可写根因此不是团队目录，「只在团队目录内写」这条策略实际无从判定。
+      {/* 工作空间漂移提示（2026-10-29）：群聊改过工作空间，但这条会话还钉在旧目录 ——
+          沙箱可写根因此不是群聊目录，「只在群聊目录内写」这条策略实际无从判定。
           只提示、不自动重开：重开会丢上下文，得人来决定。 */}
       {chatSession !== null && chatSession.workspaceDrifted && (
         <div className={styles.chatDriftBar}>
           <span className={styles.chatDriftText}>
-            会话仍在旧工作目录 <code>{chatSession.cwd}</code>，团队现在是 <code>{chatSession.expectedCwd}</code>
+            会话仍在旧工作目录 <code>{chatSession.cwd}</code>，群聊现在是 <code>{chatSession.expectedCwd}</code>
           </span>
           <button type="button" className={styles.ssnBtn} disabled={restarting} onClick={() => void restartCurrentSession()}>
             {restarting ? '…' : '重开会话'}
@@ -879,7 +903,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
         }))}
         mentionItems={composerMentions}
       />
-      {/* 任务列表浮动竖条（悬浮在聊天区右上；该员工跨团队的当前任务） */}
+      {/* 任务列表浮动竖条（悬浮在聊天区右上；该员工跨群聊的当前任务） */}
       {tasksOpen && (
         <TaskListPanel
           title={`${employee?.name ?? '员工'} 的任务`}

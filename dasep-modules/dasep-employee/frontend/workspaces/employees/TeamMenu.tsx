@@ -1,6 +1,6 @@
 /**
- * 团队行「…」弹层（与员工行 EmployeeMenu 同款形态：fixed + Portal 到 body，抗侧栏裁切）。
- * 菜单项（2026-10-30 需求）：重命名（最上）/ 编辑 / 任务列表 / 删除团队（危险项，父级二次确认）。
+ * 群聊行「…」弹层（与员工行 EmployeeMenu 同款形态：fixed + Portal 到 body，抗侧栏裁切）。
+ * 菜单项（2026-10-30 需求）：重命名（最上）/ 编辑 / 任务列表 / 删除群聊（危险项，父级二次确认）。
  */
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -96,7 +96,7 @@ export default function TeamMenu({
         className={`${styles.empMenuBtn} ${styles.empMenuDanger}`}
         onClick={() => onAction('delete')}
       >
-        删除团队
+        删除群聊
       </button>
     </div>,
     document.body,

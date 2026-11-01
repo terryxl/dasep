@@ -8,9 +8,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { IconRobot } from '@dasep-ai/component'
 import styles from './employees.module.scss'
-
-const NICK_KEY = 'dasep.employee.ownerNickname'
-const DEFAULT_NICK = '我'
+import { useOwnerNickname, setOwnerNickname } from './lib/ownerProfile'
 
 /** 加号弹层的一项（图标 + 文案 + 动作 key）。 */
 export interface OwnerQuickEntry {
@@ -27,23 +25,14 @@ export default function OwnerProfile({
   entries?: OwnerQuickEntry[]
   onPick?: (action: string) => void
 }) {
-  const [nick, setNick] = useState(DEFAULT_NICK)
+  // 昵称统一走 lib/ownerProfile（localStorage 持久化 + 全局订阅）：改了之后群聊 / 单聊发送者名即时生效。
+  const nick = useOwnerNickname()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const inputRef = useRef<HTMLInputElement | null>(null)
   // 加号弹层开关
   const [menuOpen, setMenuOpen] = useState(false)
   const cardRef = useRef<HTMLDivElement | null>(null)
-
-  // 挂载即读本地昵称（无 / 空则回落默认「我」）
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(NICK_KEY)
-      if (saved !== null && saved.trim() !== '') setNick(saved)
-    } catch {
-      /* 隐私模式等场景忽略 */
-    }
-  }, [])
 
   // 进入编辑态即聚焦并全选
   useEffect(() => {
@@ -79,14 +68,8 @@ export default function OwnerProfile({
   }
 
   const commit = () => {
-    const next = draft.trim()
-    const value = next === '' ? DEFAULT_NICK : next
-    setNick(value)
-    try {
-      localStorage.setItem(NICK_KEY, value)
-    } catch {
-      /* 忽略写入失败 */
-    }
+    // 落库 + 全局广播：群聊 / 单聊的发送者名会即时跟着变。
+    setOwnerNickname(draft)
     setEditing(false)
   }
 

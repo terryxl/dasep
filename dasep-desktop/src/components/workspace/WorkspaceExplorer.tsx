@@ -18,7 +18,7 @@ import {  getDefaultLogger } from "@dasep-ai/common"
 import SessionRow, { type SessionRowItem } from "../SessionRow";
 // 归组口径与侧栏共享（hooks/useSidebarSessions.ts）：canonical 比较 + meta 工作空间标签优先，
 // 避免两处各写一份慢慢漂移（浮层曾只按 cwd 严格分组，cwd 匹配不上注册表的会话全掉「未分配」）。
-import { canonicalPath, sessionGroupPath, fetchEmployeeSessionIds } from "../../hooks/useSidebarSessions.ts";
+import { canonicalPath, sessionGroupPath, fetchEmployeeSessionIds, isEmployeeWorkspaceCwd } from "../../hooks/useSidebarSessions.ts";
 import styles from "../../styles/workspace-explorer.module.scss";
 import { sessionDisplayTitle } from "@dasep-ai/component/src/chat-view/store/sessionTitle.ts";
 import { resolveSessionRowState, useSessionActivity } from "../../store/sessionActivityStore";
@@ -120,6 +120,8 @@ export default function WorkspaceExplorer({
       void activity.revision;
       return rawSessions
         .filter((s) => !employeeSessionIds.has(s.sessionId))
+        // 兜底：cwd 落在员工/团队工作空间下的一律剔除（映射表收不全被「新建」顶掉的历史孤儿）。
+        .filter((s) => !isEmployeeWorkspaceCwd(s.cwd))
         .map((s) => ({
           id: s.sessionId,
           cwd: s.cwd ?? "",

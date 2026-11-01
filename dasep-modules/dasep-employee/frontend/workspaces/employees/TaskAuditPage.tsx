@@ -6,12 +6,12 @@
  *   审计 = 它**实际跑了什么、花了多少**：token 消耗 / 模型调用链 / 工具调用 / 权限申请与审批。
  *
  * 页面结构：
- *   ① 基本信息（名称 / 状态 / 负责人 / 团队 / 起止 / token 合计 / 描述）
+ *   ① 基本信息（名称 / 状态 / 负责人 / 群聊 / 起止 / token 合计 / 描述）
  *   ② Token 消耗：主任务 + 各子任务逐条（会话数 / 输入 / 输出 / 合计）
  *   ③ 模型调用过程：按任务铺 lane，展开即该任务会话的推理链路（含工具调用汇总）
  *   ④ 权限申请与审批：待处理申请（可直接允许/拒绝）+ 已裁决记录（谁、什么工具、放行还是拒绝）
  *
- * 数据来源：任务/团队/员工自取；token 走用量账本（`taskTokenUsage`）；
+ * 数据来源：任务/群聊/员工自取；token 走用量账本（`taskTokenUsage`）；
  * 链路走 DSH 会话（`useChatSession`）；审批走 `approvalPending` + `taskTimeline` 的审计事件。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -85,7 +85,7 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
         return
       }
       setLoadError(null)
-      // 子任务：同团队里沿 blockedBy 链归到本任务的都算（与任务板同一定义）。
+      // 子任务：同群聊里沿 blockedBy 链归到本任务的都算（与任务板同一定义）。
       const siblings = flat.filter((t) => t.teamId === found.teamId)
       const children = groupTasks(siblings).find((g) => g.task.id === found.id)?.children ?? []
       setSubTasks(children)
@@ -135,7 +135,7 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
       .catch(() => {
         /* 时间轴不可用 → 审批历史为空 */
       })
-    // 待处理授权（团队维度过滤到本任务集合）
+    // 待处理授权（群聊维度过滤到本任务集合）
     rpc.approvalPending({ teamId: task.teamId })
       .then((list) => {
         if (!alive) return
@@ -278,7 +278,7 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
                     ? employeeName(task.ownerId)
                     : (team?.leadName != null ? `${team.leadName}（调度者 Lead）` : '未指派')}
                 </span>
-                <span className={styles.detailKey}>所属团队</span>
+                <span className={styles.detailKey}>所属群聊</span>
                 <span>{team?.name ?? task.teamId}</span>
                 <span className={styles.detailKey}>开始时间</span>
                 <span>{fmtDateTime(startAt(task))}</span>

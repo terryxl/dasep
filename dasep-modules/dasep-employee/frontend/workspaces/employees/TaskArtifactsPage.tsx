@@ -3,7 +3,7 @@
  *
  * 数据：后端 `employee/taskArtifacts` 分组返回——
  *   ① `session` 组：该任务会话自己的工作目录（每任务一个子目录，**整目录即产物**，无 mtime 过滤）；
- *   ② `team-fallback` 组：老会话 cwd 未落库 → 团队工作空间 + 「开工后新写出」过滤。
+ *   ② `team-fallback` 组：老会话 cwd 未落库 → 群聊工作空间 + 「开工后新写出」过滤。
  *
  * 每行两个操作（桌面壳桥，浏览器里置灰）：
  *   - 「打开」：系统默认程序打开文件（`open_path`，双击语义）；
@@ -41,7 +41,7 @@ function ArtifactGroupBlock({ group, canOpen, onOpen, onReveal }: {
   return (
     <div className={styles.artGroup}>
       <div className={styles.artRoot} title={group.root}>
-        {group.source === 'session' ? '任务工作目录' : '团队工作空间（回落）'}：{group.root}
+        {group.source === 'session' ? '任务工作目录' : '群聊工作空间（回落）'}：{group.root}
         {group.source === 'team-fallback' ? '（只列任务开工之后新写出的文件）' : ''}
       </div>
       {group.note !== null && <div className={styles.chatHint}>{group.note}</div>}

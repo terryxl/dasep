@@ -26,6 +26,10 @@ export const DIGITAL_EMPLOYEE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_emp
     sandbox_mode      TEXT    NOT NULL DEFAULT 'workspace-write',
     memory_scope      TEXT,
     context_mode      TEXT    NOT NULL DEFAULT 'fresh',
+    -- 长期记忆开关（2026-11-01）：1=开（默认，数字员工类默认开启），0=关。
+    -- 开启时装配链注入 SELF.md / TEAM.md（跨会话长期状态）；关闭时只读当前会话历史。
+    -- 与 context_mode（会话开场带入多少历史对话）正交，互不影响。
+    long_term_memory  INTEGER NOT NULL DEFAULT 1,
     status            TEXT    NOT NULL DEFAULT 'active',         -- active / disabled
     disabled_at       INTEGER,                                   -- 停用时刻（ms；NULL=启用中）。回复回写据此判断「这一轮是否停用前开始的」
     market_template_id TEXT,                                      -- S27：采纳来源模板（dasep_employee_market.id，可空；不设 FK 避免建表顺序依赖，DAO 校验）
@@ -84,6 +88,63 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_dasep_team_member_human
 
 CREATE INDEX IF NOT EXISTS idx_dasep_emp_skill   ON dasep_employee_skill (skill_id);
 CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, member_type);
+`
+
+/**
+ * G1（2026-11-01）常驻职责（Routine）—— 对标 Grok Bot 的 routine：
+ * 「一个有固定岗位的同事，没人发话也会按点/按事件自己开始干活」。
+ *
+ * 两条触发路：
+ *   - `schedule`：按频率（Frequency 契约，与 dasep_automation 同一份语义）醒来，
+ *     `next_run_at` 由 `@dasep-ai/common` 的 `computeNextRunAt` 算出并落库；
+ *   - `event`：由业务收口点投递事件（任务完成 / 叫停 / 会议收会）到 dasep_employee_routine_event，
+ *     下一轮巡检按 `event_kind` 匹配后唤醒。
+ *
+ * 为什么触发方式放在同一张表的两列，而不是两张表：它们共享「给谁干、干什么、开没开、
+ * 跑了多少次」全部字段，差别只在「什么时候被叫醒」。拆表会让列表页/启停逻辑全写两遍。
+ */
+export const EMPLOYEE_ROUTINE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_employee_routine (
+    id             TEXT    NOT NULL,                          -- UUID 主键（系统生成）
+    employee_id    TEXT    NOT NULL REFERENCES dasep_employee(id) ON DELETE CASCADE,  -- 归属员工 UUID
+    team_id        TEXT    REFERENCES dasep_team(id) ON DELETE SET NULL,              -- 可选：职责所属团队（事件按团队过滤）
+    name           TEXT    NOT NULL,                          -- 职责名（如「每天早上出选题」）
+    prompt         TEXT    NOT NULL,                          -- 唤醒时投给员工的指令（完整一句话，不是人设）
+    trigger_type   TEXT    NOT NULL DEFAULT 'schedule' CHECK (trigger_type IN ('schedule','event')),
+    frequency_json TEXT,                                      -- schedule：Frequency 契约 JSON（mode/kind/time/weekdays/...）
+    validity_json  TEXT,                                      -- schedule：Validity 合约 JSON（longTerm/start/end）
+    event_kind     TEXT,                                      -- event：task.completed / task.cancelled / meeting.closed
+    enabled        INTEGER NOT NULL DEFAULT 1,                -- 1=启用（会被叫醒）/ 0=暂停
+    next_run_at    INTEGER,                                   -- schedule：下次触发时刻（ms；NULL=未排期/不再调度）
+    last_run_at    INTEGER,                                   -- 最近一次实际触发时刻（ms）
+    run_count      INTEGER NOT NULL DEFAULT 0,                -- 累计触发次数
+    last_error     TEXT,                                      -- 最近一次失败的归因（null=上次成功）
+    created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    updated_at     INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_emp_routine_employee ON dasep_employee_routine (employee_id, enabled);
+CREATE INDEX IF NOT EXISTS idx_dasep_emp_routine_due      ON dasep_employee_routine (enabled, next_run_at);
+
+-- 职责事件队列：业务收口点（任务完成/叫停、会议收会）**先落盘再分发**。
+-- 直接同步触发会在收口事务里调模型投喂，一旦 DSH 抖动就把业务动作带崩；
+-- 落盘后由巡检 tick 消费，失败可重试，且天然去重（不依赖「上次扫到哪」）。
+CREATE TABLE IF NOT EXISTS dasep_employee_routine_event (
+    id            TEXT    NOT NULL,                           -- UUID 主键
+    kind          TEXT    NOT NULL,                           -- 事件类型（与 routine.event_kind 对应）
+    team_id       TEXT,                                       -- 事件所属团队（职责按团队过滤；可空）
+    ref_id        TEXT,                                       -- 事件主体 id（任务 UUID / 会议 UUID）
+    title         TEXT,                                       -- 事件主体标题（拼进唤醒文案，让人一眼知道为什么醒）
+    detail_json   TEXT,                                       -- 非敏感补充信息 JSON
+    status        TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','dispatched','skipped')),
+    attempts      INTEGER NOT NULL DEFAULT 0,                 -- 分发尝试次数（毒丸事件达上限转 skipped）
+    last_error    TEXT,
+    created_at    INTEGER NOT NULL,                           -- 显式毫秒
+    dispatched_at INTEGER,
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_emp_routine_event_pending ON dasep_employee_routine_event (status, created_at);
 `
 
 /**
@@ -467,6 +528,8 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         await db.exec(EMPLOYEE_MARKET_SCHEMA_SQL)
         // P3/M6：个人任务轻表（首建即建——否则第二趟 ensure 才补建，幂等断言会失败）。
         await db.exec(PERSONAL_TASK_SCHEMA_SQL)
+        // G1（2026-11-01）：常驻职责两表（首建即建，同上）。
+        await db.exec(EMPLOYEE_ROUTINE_SCHEMA_SQL)
         return true
     }
     const cols = await db.query<{ name: string }>('PRAGMA table_info(dasep_employee)')
@@ -483,6 +546,9 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         ['nickname', 'TEXT'],
         // 停用时刻（2026-10-31）：停用只禁言，不打断已在跑的那一轮；回复回写按此判断是否放行。
         ['disabled_at', 'INTEGER'],
+        // 长期记忆开关（2026-11-01）：存量员工一律补 1（默认开）——「数字员工类默认开」，
+        // 老员工升级后立即获得长期记忆，不需要人工逐个打开。
+        ['long_term_memory', 'INTEGER NOT NULL DEFAULT 1'],
     ]
     for (const [col, ddl] of missing) {
         if (!names.has(col)) {
@@ -772,6 +838,16 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
     )
     if (imOutboxTables.length === 0) {
         await db.exec(IM_OUTBOX_SCHEMA_SQL)
+        changed = true
+    }
+    // G1（2026-11-01）：历史库升级补建常驻职责表（独立幂等）。漏了这一段，老库
+    // （dasep_employee 已存在 → 走不到首建分支）会永远缺表，巡检 tick 每 60s 报
+    // `no such table` —— 与 S26 的 lead_intent 是同一个坑。
+    const routineTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_employee_routine'",
+    )
+    if (routineTables.length === 0) {
+        await db.exec(EMPLOYEE_ROUTINE_SCHEMA_SQL)
         changed = true
     }
     // P1-1：高频查询补索引（独立对象，老库重启即建；幂等）。原索引以 team_id/owner_id/mailbox 打头，

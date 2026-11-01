@@ -10,3 +10,5 @@ export * from './chat-router.ts'
 export * from './configuredLlm.ts'
 export * from './task-fault.ts'
 export * from './employee-settings.ts'
+// G1（2026-11-01）：常驻职责（Routine）契约。
+export * from './routine.ts'

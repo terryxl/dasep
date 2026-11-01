@@ -45,6 +45,23 @@ export function canonicalPath(p: string): string {
   return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
+/**
+ * 数字员工 / 团队工作空间的 cwd 特征：`~/.dasep/workspaces/employee-<uuid>`、
+ * `~/.dasep/workspaces/team-<slug>[/tasks/...|/shared]`（目录口径见模块后端 `workspace-defaults.ts`）。
+ *
+ * **为什么除映射表之外还要按 cwd 判**：`dasep_employee_session` 的唯一键是
+ * `(employee_id, chat_kind, session_key)`，而 `record()` 是**覆盖式 UPSERT** —— 单聊点一次
+ * 「新建」就把该槽位的 session_id 换成新的，旧会话在映射表里**不留任何痕迹**，可它的 DSH
+ * 会话文件还躺在磁盘上。只按映射表过滤时，这些被顶掉的会话必然漏进主程序侧栏（历史孤儿同理，
+ * 刷新多少次都自愈不了）。cwd 是结构性不变量（员工/团队会话永远建在上述工作空间下），
+ * 按它剔除能一次性收掉「历史孤儿」+「新建瞬间的跨进程写竞争」，且不依赖映射表的完整性。
+ * 只认 `/.dasep/workspaces/` 这一段，避免误伤用户自己建的 `workspaces/team-xxx` 目录。
+ */
+const EMP_WORKSPACE_CWD_RE = /[/\\]\.dasep[/\\]workspaces[/\\](?:employee-|team-)/i;
+export function isEmployeeWorkspaceCwd(cwd: string | undefined | null): boolean {
+  return typeof cwd === "string" && EMP_WORKSPACE_CWD_RE.test(cwd);
+}
+
 /** 解析 dasep_session_meta.workspace（JSON 字符串）为路径；空/脏值返回 null。 */
 function metaWorkspacePath(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -166,13 +183,24 @@ export function useSidebarSessions({
   // 依赖 rawSessions 的内容指纹：DSH 列表新增/移除会话时重拉，确保新开的员工会话立即被过滤。
   const [employeeSessionIds, setEmployeeSessionIds] = useState<ReadonlySet<string>>(new Set());
   const rawSessionIdKey = useMemo(() => rawSessions.map((s) => s.sessionId).join(" "), [rawSessions]);
-  useEffect(() => {
+  // 拉取 + 容错：封装成可重复调用的动作，供「立刻重拉」与「延迟兜底重拉」共用。
+  const refreshEmployeeSessionIds = useCallback(() => {
     let alive = true;
     void fetchEmployeeSessionIds()
       .then((ids) => { if (alive) setEmployeeSessionIds(ids); })
       .catch(() => {});
     return () => { alive = false; };
-  }, [rawSessionIdKey]);
+  }, []);
+  useEffect(() => {
+    // ① 立刻重拉：rawSessions 变动（数字员工「新建」后新会话进入 DSH 列表）立即剔除。
+    const cancel = refreshEmployeeSessionIds();
+    // ② 延迟兜底重拉：employee 后端收到 chatOpen 后才把新会话 record 进 dasep_employee_session
+    //    （与 DSH 会话落库是同一 RPC 内的两次顺序写，但 DSH 列表事件经独立通道比 dasep.db 查询
+    //    更早抵达前端）。若立刻重拉时 record 尚未提交，会漏掉这条新会话、且 rawSessions 此后不再
+    //    变化 → 不再触发重拉 → 新会话永久泄漏到主程序工作空间。延迟一拍兜底补齐。
+    const t = setTimeout(() => refreshEmployeeSessionIds(), 800);
+    return () => { cancel(); clearTimeout(t); };
+  }, [rawSessionIdKey, refreshEmployeeSessionIds]);
   const sessions = useMemo(() => {
     // activity.revision 只是「重算触发器」：已读水位 / 当前会话变化时，每行状态位要跟着重算。
     void activity.revision;
@@ -180,6 +208,10 @@ export function useSidebarSessions({
       .filter((s) => !archivedSet.has(s.sessionId))
       // 数字员工单聊 / 任务会话：归属 dasep.db，不在首页「新建任务」列表展示。
       .filter((s) => !employeeSessionIds.has(s.sessionId))
+      // 兜底（2026-11-01）：cwd 落在员工/团队工作空间下的一律剔除。
+      // 映射表并不完整 —— 「新建」用的覆盖式 UPSERT 会把旧 session_id 顶掉且不留痕，
+      // 这些孤儿在 dasep_employee_session 里查不到，只能靠 cwd 结构判定收掉。
+      .filter((s) => !isEmployeeWorkspaceCwd(s.cwd))
       .map((s) => rowOf(s, metaBy.get(s.sessionId)?.user_title ?? null));
   }, [rawSessions, archivedSet, metaBy, activity.revision, employeeSessionIds]);
 

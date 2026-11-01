@@ -32,6 +32,7 @@ interface RawEmployeeRow {
     sandbox_mode: string
     memory_scope: string | null
     context_mode: string
+    long_term_memory: number | null
     status: string
     disabled_at: number | null
     market_template_id: string | null
@@ -72,6 +73,8 @@ function toEmployee(r: RawEmployeeRow): Employee {
         sandboxMode: r.sandbox_mode,
         memoryScope: r.memory_scope,
         contextMode: r.context_mode,
+        // 长期记忆：列缺失/为 NULL 视为开（历史库补列前的行也要按默认开处理）。
+        longTermMemory: r.long_term_memory === null || r.long_term_memory === undefined ? true : r.long_term_memory === 1,
         status: normalizeEmployeeStatus(r.status),
         disabledAt: r.disabled_at === null || r.disabled_at === undefined ? null : Number(r.disabled_at),
         marketTemplateId: r.market_template_id,
@@ -261,6 +264,11 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
             const sandboxMode = input.sandboxMode !== undefined ? input.sandboxMode : (prev?.sandbox_mode ?? 'workspace-write')
             const memoryScope = input.memoryScope !== undefined ? input.memoryScope : (prev?.memory_scope ?? null)
             const contextMode = input.contextMode !== undefined ? input.contextMode : (prev?.context_mode ?? 'fresh')
+            // 长期记忆：显式传覆盖；未传保留旧值；新员工默认开（数字员工类默认开启）。
+            // 历史库补列前的 prev 行 long_term_memory 为 null → 按开处理，与 toEmployee 同口径。
+            const longTermMemory = input.longTermMemory !== undefined
+                ? input.longTermMemory
+                : (prev ? (prev.long_term_memory === null || prev.long_term_memory === undefined ? true : prev.long_term_memory === 1) : true)
             const status = input.status !== undefined ? normalizeEmployeeStatus(input.status) : (prev ? normalizeEmployeeStatus(prev.status) : 'active')
             // S27：采纳来源模板（显式传覆盖；未传保留旧值；新员工默认 null）
             const marketTemplateId = input.marketTemplateId !== undefined ? (input.marketTemplateId ?? null) : (prev?.market_template_id ?? null)
@@ -289,13 +297,14 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
             await db.transaction(async () => {
                 await db.exec(
                     `INSERT INTO dasep_employee
-                       (id, name, nickname, role, persona, model, credential_scope, sandbox_mode, memory_scope, context_mode, status, market_template_id, kind, is_builtin, capability_tags, avatar)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       (id, name, nickname, role, persona, model, credential_scope, sandbox_mode, memory_scope, context_mode, long_term_memory, status, market_template_id, kind, is_builtin, capability_tags, avatar)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(id) DO UPDATE SET
                        name=excluded.name, nickname=excluded.nickname, role=excluded.role, persona=excluded.persona,
                        model=excluded.model, credential_scope=excluded.credential_scope,
                        sandbox_mode=excluded.sandbox_mode, memory_scope=excluded.memory_scope,
-                       context_mode=excluded.context_mode, status=excluded.status,
+                       context_mode=excluded.context_mode, long_term_memory=excluded.long_term_memory,
+                       status=excluded.status,
                        -- 停用时刻（2026-10-31）：upsert 也能改 status，这里同步维护 disabled_at，
                        -- 否则「编辑员工顺手改成停用」会绕过停用时刻 → 那一轮的回复被当停用丢弃。
                        disabled_at=CASE WHEN excluded.status = 'disabled'
@@ -305,7 +314,7 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
                        kind=excluded.kind, is_builtin=excluded.is_builtin, capability_tags=excluded.capability_tags,
                        avatar=excluded.avatar,
                        updated_at=strftime('%s','now')*1000`,
-                    [id, name, nickname, role, persona, model, credentialScope, sandboxMode, memoryScope, contextMode, status, marketTemplateId, kind, isBuiltin ? 1 : 0, JSON.stringify(capabilityTags), avatar],
+                    [id, name, nickname, role, persona, model, credentialScope, sandboxMode, memoryScope, contextMode, longTermMemory ? 1 : 0, status, marketTemplateId, kind, isBuiltin ? 1 : 0, JSON.stringify(capabilityTags), avatar],
                 )
                 if (skillsProvided) {
                     await db.exec('DELETE FROM dasep_employee_skill WHERE employee_id = ?', [id])

@@ -1,5 +1,5 @@
 /**
- * 员工行「…」弹层（需求：首行团队名、二行职责、随后每行一个操作按钮）。
+ * 员工行「…」弹层（需求：首行群聊名、二行职责、随后每行一个操作按钮）。
  * fixed 定位 + Portal 到 body（抗侧栏滚动容器裁切与 transform 祖先），滚动/缩放跟随锚点。
  * 由 Sidebar 引用（弹层小而常驻，不参与懒加载切分）。
  */
@@ -27,7 +27,7 @@ function placeMenu(anchor: HTMLElement, menu: HTMLElement): { top: number; left:
   return { top, left }
 }
 
-export type EmployeeMenuAction = 'rename' | 'msg' | 'toggle' | 'delete' | 'settings' | 'tasks' | 'pin'
+export type EmployeeMenuAction = 'rename' | 'msg' | 'toggle' | 'delete' | 'settings' | 'tasks' | 'pin' | 'routine'
 
 export default function EmployeeMenu({
   anchor,
@@ -45,6 +45,10 @@ export default function EmployeeMenu({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+  /** 菜单标题 = 数字员工名；有昵称时「名字(昵称)」（与左栏/聊天里的喊法一致）。 */
+  const displayName = emp.nickname !== null && emp.nickname !== '' ? `${emp.name}(${emp.nickname})` : emp.name
+  /** 角色描述：空串/null 视为没有（整行不渲染）。 */
+  const role = emp.role !== null && emp.role.trim() !== '' ? emp.role.trim() : null
 
   useLayoutEffect(() => {
     if (!anchor) return
@@ -78,13 +82,23 @@ export default function EmployeeMenu({
       data-emp-menu
       onClick={(e) => e.stopPropagation()}
     >
-      <div className={styles.empMenuTeam} title={teamNames.join('、')}>
-        {teamNames.length > 0 ? teamNames.join('、') : '未入组'}
+      {/* 标题行 = 员工名（有昵称时「名字(昵称)」）。
+          原先是群聊名、没有群聊就写「未入组」——那行对「这是谁」毫无信息量（用户 2026-11-01 反馈）。 */}
+      <div className={styles.empMenuTeam} title={displayName}>
+        {displayName}
       </div>
-      {/* 职责副标题：超长省略号截断，悬浮 title 显示全文（与首行团队名同款原生 tooltip） */}
-      <div className={styles.empMenuRole} title={emp.role ?? '（无角色描述）'}>
-        {emp.role ?? '（无角色描述）'}
-      </div>
+      {/* 群聊归属：有才显示，不再用「未入组」占位 */}
+      {teamNames.length > 0 && (
+        <div className={styles.empMenuRole} title={teamNames.join('、')}>
+          群聊：{teamNames.join('、')}
+        </div>
+      )}
+      {/* 职责副标题：无角色描述时整行不渲染（原先是「（无角色描述）」占位） */}
+      {role !== null && (
+        <div className={styles.empMenuRole} title={role}>
+          {role}
+        </div>
+      )}
       <div className={styles.empMenuDivider} />
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('pin')}>
         {pinned ? '取消置顶' : '置顶'}
@@ -104,8 +118,12 @@ export default function EmployeeMenu({
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('settings')}>
         设置(权限、模型、技能等)
       </button>
+      {/* G1（2026-11-01）：常驻职责 —— 没人发话也自己开工（定时 / 事件） */}
+      <button type="button" className={styles.empMenuBtn} onClick={() => onAction('routine')}>
+        常驻职责(定时/事件自动开工)
+      </button>
       <button type="button" className={styles.empMenuBtn} onClick={() => onAction('rename')}>
-        设置团队
+        设置群聊
       </button>
       <button type="button" className={`${styles.empMenuBtn} ${styles.empMenuDanger}`} onClick={() => onAction('delete')}>
         删除当前员工

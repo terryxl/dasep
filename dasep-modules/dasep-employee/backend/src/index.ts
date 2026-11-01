@@ -12,7 +12,7 @@
  */
 import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync, existsSync } from 'node:fs'
-import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createPersonalTaskStore } from './db/index.ts'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createPersonalTaskStore, createRoutineStore } from './db/index.ts'
 import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
 import { createAppDbAt, ensureSkillSchema, createSkillStore } from '@dasep-ai/storage'
 import { parseMentions, planGoalTasks, classifyTaskFault } from './domain/index.ts'
@@ -27,6 +27,9 @@ import { createEmployeeMailboxService } from './employee-mailbox-service.js'
 import { createEmployeeRunningTurnRegistry } from './employee-running-turns.js'
 import { createEmployeeApprovalService } from './employee-approvals.js'
 import { createEmployeeCollabTools, type CollabToolRegistry } from './employee-collab-tools.js'
+// G1（2026-11-01）：常驻职责（对标 Grok Bot 的 routine）—— 定时闹钟 + 业务事件唤醒。
+import { createRoutineScheduler } from './employee-routine-scheduler.js'
+import { runRoutine } from './employee-routine-runner.js'
 import { pluginChannelMethods, type PluginManagerLike } from './plugin-market-rpc.js'
 
 export const name = 'dasep-employee-store'
@@ -68,6 +71,7 @@ let auditStore: ReturnType<typeof createAuditStore> | null = null
 let imBridgeStore: ReturnType<typeof createImBridgeStore> | null = null
 let leadIntentStore: ReturnType<typeof createLeadIntentStore> | null = null
 let employeeMarketStore: IEmployeeMarketStore | null = null
+let routineStore: ReturnType<typeof createRoutineStore> | null = null
 
 /** 取员工 DAO（未初始化返回 null —— 调用方惰性处理，不抛）。 */
 export function getEmployeeStore() { return employeeStore }
@@ -309,9 +313,20 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     // 重开会话时读任务卡片给新会话补课（2026-10-29）。
     taskBoard: taskBoardStore,
   })
+  // G1（2026-11-01）常驻职责：store + 调度器。
+  // 调度器**不另建 timer**，挂在下面 60s 巡检的同一个 tick 上（与 SLA / 容错闭环同款纪律：
+  // 多 timer 竞态是这个模块踩过的坑）。总开关在 employeeModule.routine，tick 里按开关短路。
+  routineStore = createRoutineStore(db)
+  const routineScheduler = createRoutineScheduler({
+    routines: routineStore,
+    // 唤醒 = 以该员工身份往它自己的主线会话投一条排队消息（不打断正在跑的那一轮）。
+    run: (routine, trigger, event) =>
+      runRoutine({ employees: employeeStore!, sessions: sessionService }, routine, trigger, event),
+    // 现读设置：改 config.yml 下一轮即生效，与其它 tick 消费点同口径（不缓存）。
+    settings: () => getEmployeeModuleSettings().routine,
+  })
   // 员工授权聚合（2026-10-29）：任务板「等待授权」区块 + Lead 代批共用同一套策略判定。
-  const approvalService = createEmployeeApprovalService({
-    sessions: sessionStore,
+  const approvalService = createEmployeeApprovalService({    sessions: sessionStore,
     employees: employeeStore,
     teams: teamStore,
     taskBoard: taskBoardStore,
@@ -401,7 +416,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     ctx,
     EMPLOYEE_CHANNEL,
     {
-      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService, runningTurns),
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService, runningTurns, routineStore),
       ...pluginChannelMethods(() => pluginManagerBox.current),
     },
   )
@@ -935,6 +950,14 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         } catch (err) {
           log().warn(`U8 mailbox 周期重投失败：${String(err)}`, { where: `${WHERE.file}#apply()` })
         }
+        // G1（2026-11-01）常驻职责：定时到点 + 事件队列消费。
+        // 总开关在设置里（scheduleEnabled / eventEnabled），关掉时 tick 内部直接返回；
+        // 单条失败只在调度器内部记日志，不阻断同 tick 的 SLA / 容错闭环。
+        try {
+          await routineScheduler.tick()
+        } catch (err) {
+          log().warn(`常驻职责本轮失败：${String(err)}`, { where: `${WHERE.file}#apply()` })
+        }
 
     } catch {
       // 单轮巡检失败不阻断（下轮重试）
@@ -966,6 +989,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     imBridgeStore = null
     leadIntentStore = null
     employeeMarketStore = null
+    routineStore = null
     routeDispose()
     await db.close()
   }

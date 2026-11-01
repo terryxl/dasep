@@ -1,5 +1,5 @@
 /**
- * useMeetingRoom —— 团队会议室状态 hook（S20，dasep-employee 模块内）。
+ * useMeetingRoom —— 群聊会议室状态 hook（S20，dasep-employee 模块内）。
  *
  * 纯状态管理：加载会议 + transcript、真人发言、推进轮次、收会、创建会议。
  * 数据通过 transport 注入（模块/壳各自接自己的 RPC），组件不绑定任何渠道。
@@ -92,7 +92,7 @@ export function useMeetingRoom(
         void load()
     }, [load])
 
-    /** 创建会议（团队内）；成功后切到新会议。 */
+    /** 创建会议（群聊内）；成功后切到新会议。 */
     const create = useCallback(async () => {
         const title = creatingDraft.title.trim()
         const agenda = creatingDraft.agenda.trim()

@@ -14,6 +14,10 @@ import { buildMeetingSummary, quotaViolations } from '../domain/index.ts'
 import { type IMeetingStore, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type MeetingSpeakerKind, type TeamQuota } from '../domain/index.ts'
 import { type IAppDb } from '@dasep-ai/common'
 import { getEmployeeModuleSettings } from '../employee-settings-store.ts'
+// 零成本投影（2026-11-01）：会议收会后把任务板重投影进团队 TEAM.md（不是 LLM 总结）。
+import { projectTeamStateFromBoard } from '../employee-state-projection.ts'
+// G1（2026-11-01）：会议收会事件入队（常驻职责消费；内部 try/catch 不抛，旁路）。
+import { enqueueRoutineEvent } from './routine-store.ts'
 
 /** S24 团队配额 JSON 解析（脏配置防御：非对象回落空 quota）。 */
 function parseTeamQuota(raw: string | undefined): TeamQuota {
@@ -283,6 +287,15 @@ export function createMeetingStore(db: IAppDb): IMeetingStore {
             )
             const updated = await readMeeting(id)
             if (updated === undefined) throw new Error(`[dasep-storage] 会议收会后读取失败: ${id}`)
+            // 零成本投影：会议结束可能改变任务板 → 重投影团队 TEAM.md（best-effort，不阻塞返回）。
+            void projectTeamStateFromBoard(db, updated.teamId)
+            // G1：收会 → 投一条事件（订阅 meeting.closed 的职责可据此整理纪要/派后续）。
+            await enqueueRoutineEvent(db, {
+                kind: 'meeting.closed',
+                teamId: updated.teamId,
+                refId: updated.id,
+                title: updated.title,
+            })
             return updated
         },
     }

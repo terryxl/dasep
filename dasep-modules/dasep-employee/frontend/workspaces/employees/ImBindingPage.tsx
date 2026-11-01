@@ -2,7 +2,7 @@
  * IM 绑定（右侧区域独立视图；任务 tab「IM绑定」入口打开）。
  *
  * 2026-10-30 改版（用户口径）：
- *   1. **一个下拉框管所有目标**：`默认` → `团队` 分组 → `员工` 分组（不再分「维度 + 目标」两段）；
+ *   1. **一个下拉框管所有目标**：`默认` → `群聊` 分组 → `员工` 分组（不再分「维度 + 目标」两段）；
  *      「默认」= 不建立绑定，外部消息按名字 / 昵称找员工（`小丽，帮我…` → 直达小丽）；
  *   2. 通道选择下沉到面板里做成**标签**（微信 / QQ），页面只负责挑目标；
  *   3. 不再手填 channel_id，改成**扫码**（QR 由面板出）；
@@ -56,7 +56,7 @@ export default function ImBindingPage({ teams, employees, rpc }: {
       </div>
       <div className={styles.pageForm}>
         <label className={styles.dialogLabel}>
-          绑定到（默认 = 不绑定；团队在前、员工在后）
+          绑定到（默认 = 不绑定；群聊在前、员工在后）
           <select
             className={styles.dialogInput}
             value={value}
@@ -64,7 +64,7 @@ export default function ImBindingPage({ teams, employees, rpc }: {
           >
             <option value={DEFAULT_VALUE}>默认（不绑定：外部用户喊名字即可直达员工）</option>
             {teams.length > 0 ? (
-              <optgroup label="团队">
+              <optgroup label="群聊">
                 {teams.map((t) => (
                   <option key={t.id} value={`team:${t.id}`}>{t.name}</option>
                 ))}
@@ -85,7 +85,7 @@ export default function ImBindingPage({ teams, employees, rpc }: {
         <div className={styles.imHint}>
           {target === null
             ? `默认档不写入任何绑定：外部用户 / 群发来的消息按「名字 · 昵称」匹配员工 —— 例如「${demoName}，帮我整理报价单」会直接落到 ${demoName} 的会话里，不必 @、不必记 id；一个都没匹配上才回引导文案。`
-            : `扫码连接后，该通道的新会话会绑定到${target.kind === 'team' ? '团队' : '员工'}「${target.name}」；解绑后外部消息回到引导文案。`}
+            : `扫码连接后，该通道的新会话会绑定到${target.kind === 'team' ? '群聊' : '员工'}「${target.name}」；解绑后外部消息回到引导文案。`}
         </div>
 
         <ImBindingPanel rpc={rpc} target={target} />

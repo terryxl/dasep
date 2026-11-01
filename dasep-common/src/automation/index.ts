@@ -4,3 +4,5 @@
  */
 export * from './automation-schema.ts'
 export * from './automation-prompt.ts'
+// 频率 → 下次触发时刻的纯计算（automation 与 employee Routine 共用同一口径）。
+export * from './schedule-next-run.ts'

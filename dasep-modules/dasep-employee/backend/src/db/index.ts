@@ -20,3 +20,5 @@ export * from './audit-store.ts'
 export * from './im-bridge-store.ts'
 export * from './lead-intent-store.ts'
 export * from './personal-task-store.ts'
+// G1（2026-11-01）：常驻职责（Routine）DAO + 事件入队。
+export * from './routine-store.ts'

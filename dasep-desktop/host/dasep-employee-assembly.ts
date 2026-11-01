@@ -91,7 +91,8 @@ interface EmployeeCapability {
   employeeId: string
   allowlist: string[]
   // kind 必填：P4/S33 的「Lead 专属工具摘除」读它（此前漏在窄类型里 → typecheck:host 报错）。
-  employee: { id: string; name: string; role: string | null; persona: string | null; kind: 'lead' | 'worker' }
+  // longTermMemory（2026-11-01）：长期记忆开关——决定 assemble 是否注入 SELF.md / TEAM.md 段。
+  employee: { id: string; name: string; role: string | null; persona: string | null; kind: 'lead' | 'worker'; longTermMemory: boolean }
 }
 
 /** DB 只读句柄（惰性创建；查询异常 → 整个注入 fail-open）。 */
@@ -507,18 +508,24 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 // 只有 kind='lead' 才有那批工具，写错会让普通员工去调它没有的工具。
                 result.sections.push(buildCollabProtocolSection({ ...(collab as CollabInfo), selfIsLead: cap.employee.kind === 'lead' }))
               }
-              // ④ P1 状态 md 段（**摘要层**，不是对话流水——流水在 DSH session 里）：
+              // ④ P1 状态 md 段（**长期记忆 · 摘要层**，不是对话流水——流水在 DSH session 里）：
               //    SELF.md（个人长期状态）+ 各团队 TEAM.md + 我在该团队的 md。
               //    ⚠️ md 目录按 **teamId** 组织，而 collab.teams 是团队**名**，两者不可混用，
               //    故这里从 teamStore 另取 id。最多带 3 个团队、每篇 clamp 到字符预算——
               //    状态 md 是常驻段，不限量会挤爆对话预算。文件不存在 → 返回空段，天然不注入。
-              const stateTeamIds = teamStore === undefined
-                ? []
-                : (await teamStore.list())
-                  .filter((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === cap.employeeId))
-                  .map((t) => t.id)
-                  .slice(0, 3)
-              const stateSections = buildEmployeeStateSections(cap.employeeId, stateTeamIds)
+              // 🔌 长期记忆开关（2026-11-01）：员工级 long_term_memory=0 时**不注入**（关闭长期记忆）。
+              //    与 persona / 协作协议段无关——那两段是「你是谁、怎么协作」，不是记忆，始终注入。
+              const stateSections = cap.employee.longTermMemory
+                ? buildEmployeeStateSections(
+                    cap.employeeId,
+                    teamStore === undefined
+                      ? []
+                      : (await teamStore.list())
+                        .filter((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === cap.employeeId))
+                        .map((t) => t.id)
+                        .slice(0, 3),
+                  )
+                : []
               for (const section of stateSections) result.sections.push(section)
               // 诊断（**无条件**打）：persona 段 / 状态 md 段带没带上必须可观测——否则「改了 md
               // 没生效」无法区分三件事：① result.sections 不是数组（本块压根没进，persona 也丢了）；
@@ -528,6 +535,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 fields: {
                   employeeId: cap.employeeId,
                   hasSections: Array.isArray(result.sections),
+                  longTermMemory: cap.employee.longTermMemory,
                   stateCount: stateSections.length,
                   titles: stateSections.map((s) => s.title),
                   chars: stateSections.reduce((n, s) => n + s.text.length, 0),

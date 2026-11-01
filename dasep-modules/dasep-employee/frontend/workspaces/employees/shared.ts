@@ -1,5 +1,5 @@
 /**
- * 员工工作台拆分后的共享小工具：时间格式化 / 员工→团队映射 / 运行设置目标。
+ * 员工工作台拆分后的共享小工具：时间格式化 / 员工→团队名映射 / 运行设置目标。
  *
  * 都是纯函数或轻量 hook，供 Sidebar / ChatPanel / EmployeeWizard / EmpSettingDialog
  * 等拆分组件复用；不放 dasep-component（仅本工作区使用）。
@@ -15,6 +15,14 @@ import type { useEmployeeRpc } from './services/employee.rpc'
 
 /** 员工 RPC 调用器类型（拆分组件统一用它标注 props，避免各自重复推导）。 */
 export type EmployeeRpc = ReturnType<typeof useEmployeeRpc>
+
+/** G1（2026-11-01）常驻职责 wire 类型再导出（RoutinePanel 与列表组件共用一份，避免各处重复声明）。 */
+export type {
+  RoutineWire,
+  RoutineEventKindWire,
+  RoutineFrequencyWire,
+  RoutineUpsertWire,
+} from './services/employee.rpc'
 
 /** 聊天窗口时间：今天 → HH:mm；更早 → MM-DD。 */
 export function fmtTime(ts: number): string {

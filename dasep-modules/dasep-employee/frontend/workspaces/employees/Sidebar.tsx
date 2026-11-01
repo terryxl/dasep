@@ -2,13 +2,13 @@
  * 左栏（数字员工工作台）：
  *  - 顶部「真人档案」头像卡（OwnerProfile）：机器人头像 + 昵称（双击改）+ 右上加号弹层
  *    （添加员工 / 创建群聊 / 会议室 / IM绑定 / 任务板，各自打开右侧独立页面）；
- *  - 下方员工列表：数字员工与团队混排（父级排序：置顶在前 → 最近对话时间倒序）；
- *    行 = 头像 + 名字 / 描述（单行省略，空则隐藏）+ 悬浮「…」弹层（员工/团队各自菜单）。
+ *  - 下方员工列表：数字员工与群聊混排（父级排序：置顶在前 → 最近对话时间倒序）；
+ *    行 = 头像 + 名字 / 描述（单行省略，空则隐藏）+ 悬浮「…」弹层（员工/群聊各自菜单）。
  *
  * ⚠️ 任务 tab 已整体移除（2026-10-31）：原本任务 tab 的「会话列表 + 快捷入口」不再显示，
  *    5 个快捷入口收进顶部加号弹层；tab 切换器也一并隐藏，左栏只保留员工列表。
  *
- * 自持状态：行悬浮、行弹层（锚点 + 打开中的员工/团队 id）；
+ * 自持状态：行悬浮、行弹层（锚点 + 打开中的员工/群聊 id）；
  * 数据、排序与动作全部由父级（Employees.tsx）下发，本组件不做 RPC。
  */
 import { useEffect, useState } from 'react'
@@ -59,7 +59,7 @@ export default function Sidebar({
   employeeTeamMap: Map<string, string[]>
   /** 当前打开的单聊员工 id（列表高亮）。 */
   chatFor: string | null
-  /** 当前打开的团队 id（团队行高亮）。 */
+  /** 当前打开的群聊 id（群聊行高亮）。 */
   selectedTeamId: string | null
   onOpenChat: (employeeId: string) => void
   onOpenTeam: (teamId: string) => void
@@ -67,18 +67,18 @@ export default function Sidebar({
   onOpenNewEmployee: () => void
   /** 创建群聊页（右侧独立视图；与弹窗版共用 TeamCreateForm）。 */
   onOpenNewTeam: () => void
-  /** 会议室页（右侧独立视图；顶部选团队后查看/发起会议）。 */
+  /** 会议室页（右侧独立视图；顶部选群聊后查看/发起会议）。 */
   onOpenMeeting: () => void
-  /** IM 绑定页（右侧独立视图；顶部选团队/员工后管绑定）。 */
+  /** IM 绑定页（右侧独立视图；顶部选群聊/员工后管绑定）。 */
   onOpenIm: () => void
-  /** 任务板页（右侧独立视图；顶部选团队后管任务）。 */
+  /** 任务板页（右侧独立视图；顶部选群聊后管任务）。 */
   onOpenTaskBoard: () => void
   onEmpMenuAction: (emp: EmployeeDetail, action: EmployeeMenuAction) => void
   onTeamMenuAction: (team: TeamDetail, action: TeamMenuAction) => void
   isPinnedEmp: (id: string) => boolean
   isPinnedTeam: (id: string) => boolean
 }) {
-  // 员工/团队行「…」弹层（fixed 定位锚点 + 打开中的 id）
+  // 员工/群聊行「…」弹层（fixed 定位锚点 + 打开中的 id）
   const [menuFor, setMenuFor] = useState<string | null>(null)
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   // 行悬浮（显示「…」三点按钮；弹层打开时保持显示）
@@ -118,15 +118,15 @@ export default function Sidebar({
         }}
       />
 
-      {/* 员工列表：数字员工与团队混排（父级排序：置顶在前 → 最近对话时间倒序）。
-          行 = 头像 + 名字 / 描述（单行省略，空则隐藏）+ 悬浮「…」弹层（员工/团队各自菜单）。 */}
+      {/* 员工列表：数字员工与群聊混排（父级排序：置顶在前 → 最近对话时间倒序）。
+          行 = 头像 + 名字 / 描述（单行省略，空则隐藏）+ 悬浮「…」弹层（员工/群聊各自菜单）。 */}
       <div className={styles.empList}>
         {sortedEmployees.length === 0 && teams.length === 0 && (
-          <div className={styles.sideHint}>暂无员工与团队——点上方 + 创建。</div>
+          <div className={styles.sideHint}>暂无员工与群聊——点上方 + 创建。</div>
         )}
         {sortedEmployees.map((row) => {
           if (row.kind === 'team') {
-            /* 团队行：群头像 + 名字 / 描述 + 团队「…」弹层 */
+            /* 群聊行：群头像 + 名字 / 描述 + 群聊「…」弹层 */
             const t = row.team
             const active = selectedTeamId === t.id
             const showDots = hoverId === `team:${t.id}` || menuFor === `team:${t.id}`
@@ -168,7 +168,7 @@ export default function Sidebar({
                     <IconDots />
                   </button>
                 </div>
-                {/* 第二行：团队描述（这里用负责人名；空则整行隐藏） */}
+                {/* 第二行：群聊描述（这里用负责人名；空则整行隐藏） */}
                 {t.leadName ? (
                   <div className={styles.empRow2}>
                     <span className={styles.empDesc}>{t.leadName}</span>

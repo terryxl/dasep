@@ -28,8 +28,10 @@
   padding: 12px 10px;
   background: var(--work-bg);
   border-right: 1px solid var(--line-soft);
-  overflow-y: auto;
-  scrollbar-gutter: stable;
+  /* 整栏不滚：顶部「真人档案」卡固定占位，滚动只发生在下面的 .empList
+     （用户口径 2026-11-01：档案卡不要跟着滚走）。 */
+  overflow: hidden;
+  min-height: 0;
 }
 
 .sideTabs {
@@ -250,7 +252,7 @@
   min-width: 0;
 }
 
-/* 员工列表行第二行：描述（员工 role / 团队负责人），单行省略，空则整行隐藏 */
+/* 员工列表行第二行：描述（员工 role / 群聊负责人），单行省略，空则整行隐藏 */
 .empDesc {
   flex: 1;
   min-width: 0;
@@ -343,13 +345,52 @@
 }
 
 /* —— 员工 tab：数字员工微信式列表 —— */
+/* 员工/群聊列表：左栏唯一的滚动容器（上方真人档案卡固定不动）
+   滚动条口径（2026-11-01 用户反馈）：贴右边线（吃掉侧栏 10px 内边距）+ 细（6px）+ 半透明，
+   且**平时不显形**，鼠标进列表（或键盘聚焦）才浮出，不抢视觉。 */
 .empList {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  /* 负边距把滚动容器推到侧栏右边线（父级 overflow:hidden 只裁到 padding 边，不会被切）；
+     再补 10px 内边距，行宽与原来完全一致。 */
+  margin-right: -10px;
+  padding-right: 10px;
+  /* 出现/消失不顶动行（预留 6px 槽位，但槽位本身透明不可见） */
+  scrollbar-gutter: stable;
 }
 
-/* 员工行：两列网格 —— 左列头像纵跨两行，右列上「名字」下「团队/状态」 */
+/* WebView2 / Chromium：细滚动条 + 透明轨道；**静止完全透明**，鼠标进列表才浮出低对比度拇指。
+   ⚠️ 不要同时写 `scrollbar-width/scrollbar-color`：新版 Chromium 一旦识别标准属性就会
+   废弃 ::-webkit-scrollbar 这一套，「平时不显形」直接失效。 */
+.empList::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.empList::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.empList::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+
+/* 悬浮列表 / 键盘聚焦时浮出（白 10%，暗暗一条，不抢视觉） */
+.empList:hover::-webkit-scrollbar-thumb,
+.empList:focus-within::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.empList::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* 员工行：两列网格 —— 左列头像纵跨两行，右列上「名字」下「群聊/状态」 */
 .empRow {
   position: relative;
   display: grid;
@@ -461,7 +502,7 @@
   height: 13px;
 }
 
-/* 第二行：头像已占左列，此处不再缩进（min-width:0 保证团队名 ellipsis） */
+/* 第二行：头像已占左列，此处不再缩进（min-width:0 保证群聊名 ellipsis） */
 .empRow2 {
   display: flex;
   align-items: center;
@@ -939,7 +980,7 @@
   padding: 4px 12px 0;
 }
 
-/* 工作空间漂移提示条（2026-10-29）：团队改过工作空间，而这条会话还钉在旧 cwd。
+/* 工作空间漂移提示条（2026-10-29）：群聊改过工作空间，而这条会话还钉在旧 cwd。
    用告警色而非错误红 —— 不是故障，是「需要人决定要不要重开（会丢上下文）」。 */
 .chatDriftBar {
   flex: none;
@@ -1006,12 +1047,12 @@
   justify-content: center;
   font-size: 16px;
 }
-/* 圆形头像变体：仅用于「新建数字员工」/「创建团队」页头部预览（需求：头像外框改圆形）。
+/* 圆形头像变体：仅用于「新建数字员工」/「创建群聊」页头部预览（需求：头像外框改圆形）。
    与全局 .chatAvatar 同尺寸同定位，仅把圆角 10px 改为 50%，不影响其他面板的方形头图。 */
 .chatAvatarRound {
   border-radius: 50%;
 }
-/* 头部图标（会议室/IM绑定/任务板/审计报告/创建团队）：与左栏快捷入口同一枚线性图标，
+/* 头部图标（会议室/IM绑定/任务板/审计报告/创建群聊）：与左栏快捷入口同一枚线性图标，
    尺寸与 `.empAvatar svg` 一致，保证「tab 里什么图标 → 详情页头部就是什么图标」。 */
 .chatAvatar > svg {
   width: 19px;
@@ -1475,7 +1516,7 @@
   color: var(--text);
 }
 
-/* S26f：单聊给团队 Lead 派任务 → 拉数字员工进聊天室协作（胶囊按钮 + 黑白灰） */
+/* S26f：单聊给群聊 Lead 派任务 → 拉数字员工进聊天室协作（胶囊按钮 + 黑白灰） */
 .chatLeadBar {
   display: flex;
   align-items: center;
@@ -1612,7 +1653,7 @@
   cursor: not-allowed;
 }
 
-/* 团队详情面板（S9） */
+/* 群聊详情面板（S9） */
 .teamBody {
   display: flex;
   flex-direction: column;
@@ -1627,7 +1668,7 @@
   margin-top: 4px;
 }
 
-/* S18 团队聊天室容器（共享 TeamChat 组件需要确定高度；群聊窗口主体弹性占满） */
+/* S18 群聊聊天室容器（共享 TeamChat 组件需要确定高度；群聊窗口主体弹性占满） */
 .teamChatBox {
   flex: 1;
   min-height: 320px;
@@ -1960,6 +2001,35 @@
   color: var(--text-3);
 }
 
+/* S24 配额：三格数字输入（成员总数 / 未完成任务 / 会议总数；留空 = 不限制） */
+.quotaRow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.quotaCell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+/* 三格窄列里的输入框：高度略矮、内边距收紧，避免占位文案「不限」被挤出 */
+.quotaCell .dialogInput {
+  height: 34px;
+  padding: 0 9px;
+  font-size: 13px;
+}
+
+.quotaHint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
 .dialogActions {
   display: flex;
   justify-content: flex-end;
@@ -2006,7 +2076,7 @@
   cursor: not-allowed;
 }
 
-/* 独立页头部右侧的主动作按钮（「新建数字员工」保存 /「创建团队」保存）——
+/* 独立页头部右侧的主动作按钮（「新建数字员工」保存 /「创建群聊」保存）——
    两种页面共用同一枚样式，保证按钮大小、配色、圆角逐字一致。
    标题 .chatTitle 是 flex:1，所以本按钮自然被顶到最右，无需额外 margin。 */
 .headAction {
@@ -2033,7 +2103,7 @@
   cursor: not-allowed;
 }
 
-/* ---------- 独立页统一版式（新建员工 / 创建团队 / 会议室 / IM绑定 / 任务板 / 审计报告） ----------
+/* ---------- 独立页统一版式（新建员工 / 创建群聊 / 会议室 / IM绑定 / 任务板 / 审计报告） ----------
    与 .chatPanel 叠加使用（本段在其后定义，同特异性后者生效）：
    左右各 10% padding ⇒ 内容区 = 面板宽度的 80% 且天然居中；
    底部 16px ⇒ 内容不贴窗口底边（面板本身仍是满宽、满高，背景与左边框不变）。
@@ -2061,7 +2131,7 @@
   margin-top: 6px;
 }
 
-/* ---------- S23 团队构建器向导 ---------- */
+/* ---------- S23 群聊构建器向导 ---------- */
 .wizardStepHint {
   flex: none;
   font-size: 11px;
@@ -2114,7 +2184,7 @@
   color: var(--text-3);
 }
 
-/* 编辑模式只读信息（ID / 创建时间 / 所属团队 / Skill） */
+/* 编辑模式只读信息（ID / 创建时间 / 所属群聊 / Skill） */
 .wizardMeta {
   margin-top: 4px;
   padding: 8px 10px;
@@ -2267,7 +2337,7 @@
   white-space: nowrap;
 }
 
-/* 任务 tab 团队区块（列在审计报告上方；行复用 convRow） */
+/* 任务 tab 群聊区块（列在审计报告上方；行复用 convRow） */
 .teamSection {
   margin-top: 6px;
   border-top: 1px dashed var(--line-soft);
@@ -2356,7 +2426,7 @@
   flex-direction: column;
 }
 
-/* ── 左栏快捷入口（创建团队/会议室/IM绑定/任务板/审计报告）的选中态 ──
+/* ── 左栏快捷入口（创建群聊/会议室/IM绑定/任务板/审计报告）的选中态 ──
    与会话行 .convRowActive 同一套语义（选中底色 + 强调文字），点击后右侧
    正显示对应页面时高亮，一眼看得出「当前在看哪个」。 */
 .auditEntryActive,
@@ -2365,7 +2435,7 @@
   color: var(--text-strong);
 }
 
-/* 右侧独立页里的表单容器（创建团队页用）：纵向排布 + 自身可滚动，
+/* 右侧独立页里的表单容器（创建群聊页用）：纵向排布 + 自身可滚动，
    页面高度不足时表单能滚，不会被裁掉「创建」按钮。
    ⚠️ 2026-10-30：底部 50px → 16px（与 .pagePanel 同步，去掉底部大块空白；聊天输入框改自带 margin）。 */
 .pageForm {
@@ -2378,7 +2448,7 @@
 }
 
 /* ─────────────────────────────────────────────────────────────
-   团队聊天室（team-chat/TeamChat）与团队会议室（meeting-room/MeetingRoom）
+   群聊聊天室（team-chat/TeamChat）与群聊会议室（meeting-room/MeetingRoom）
    共用的消息流基础样式：标题条 / 空态提示 / 滚动区 / 消息行（左右分栏 +
    气泡）/ 错误条 / 输入条。原两份 module.scss 里完全重复，合并至此统一维护；
    两个组件经 `import shared from '../employees.module.scss'` 引用。
@@ -2549,7 +2619,7 @@
   height: 19px;
 }
 
-/* 群 / 团队行头像（.convIcon 尺寸不变 22px，命中渐变底时图标转白） */
+/* 群 / 群聊行头像（.convIcon 尺寸不变 22px，命中渐变底时图标转白） */
 .convIconSolid {
   color: var(--on-accent);
 }
@@ -2581,7 +2651,7 @@
   height: 13px;
 }
 
-/* 任务 tab 会话/团队行：与员工 tab empRow 同款 grid 版式（36px 头像跨两行） */
+/* 任务 tab 会话/群聊行：与员工 tab empRow 同款 grid 版式（36px 头像跨两行） */
 .convRowGrid {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -2624,7 +2694,7 @@
    任务板改版二（2026-10-30 下午）：
    - 列对齐：行改 **CSS Grid 共享列模板**（表头与数据行同模板 → 严格对齐）
    - 字体加大（行 13px / 表头 12px / 按钮 11.5px）
-   - 搜索行：标题输入框与团队/员工下拉**等宽**
+   - 搜索行：标题输入框与群聊/员工下拉**等宽**
    - 主任务**默认折叠**，标题前 ▸/▾ 展开收起；分页器模块内自研（TaskPager）
    ═══════════════════════════════════════════════════════════════════ */
 
@@ -2667,7 +2737,7 @@
   box-shadow: none;
 }
 
-/* 搜索行：标题输入框 + 团队/数字员工下拉（两个控件等宽） */
+/* 搜索行：标题输入框 + 群聊/数字员工下拉（两个控件等宽） */
 .boardToolbar {
   flex: none;
   display: flex;
@@ -2748,6 +2818,9 @@
 
 .taskRow {
   display: grid;
+  /* 列模板（表头与数据行共用）：名称 / 负责人 / 描述 / 开始 / 结束 / 状态 / 操作。
+     ⚠️ fr 是按「行自身可用宽度」算的 —— 行必须撑满同一宽度（width:100% + min-width:0），
+     否则某行被内容顶宽后，两行列宽各自解析 → 表头与数据列错位（2026-11-01 修）。 */
   grid-template-columns:
     minmax(140px, 1.2fr) 100px minmax(110px, 1.5fr)
     82px 82px 58px 232px;
@@ -2756,6 +2829,8 @@
   padding: 9px 12px;
   border-bottom: solid 1px var(--line-soft);
   font-size: 13px;
+  box-sizing: border-box;
+  width: 100%;
   min-width: 0;
   transition: background 0.12s;
 }
@@ -2901,10 +2976,13 @@
 
 /* 起止时间（短格式 MM-DD HH:mm，完整时间在 title tip） */
 .taskCellTime {
+  min-width: 0;
   font-size: 12.5px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 状态列：彩色徽章（badgeActive/badgeDisabled/badgeTaskDone） */
@@ -3588,7 +3666,7 @@
   text-align: right;
 }
 
-/* ── 产物页：分组（会话目录 / 团队回落）+ 行内操作 ── */
+/* ── 产物页：分组（会话目录 / 群聊回落）+ 行内操作 ── */
 .artGroup {
   flex: none;
   display: flex;
@@ -4151,16 +4229,19 @@
   padding: 4px 6px 8px 6px;
 }
 
-/* 行：标题 + 状态 pill 一行，耗时/执行人 + ⋮ 一行 */
-.taskRow {
+/* 行：标题 + 状态 pill 一行，耗时/执行人 + ⋮ 一行
+   ⚠️ 类名必须与任务板的 .taskRow/.taskRowMain 分开：CSS Modules 同名会被编译成同一个
+   哈希类，两处定义互相覆盖 —— 曾导致任务板主任务行被这里的 display:flex 顶成 flex，
+   表头（grid）与数据行彻底错位（2026-11-01 修）。 */
+.taskFloatRow {
   position: relative;
   padding: 6px 6px 5px 8px;
   border-radius: 8px;
 }
-.taskRow:hover {
+.taskFloatRow:hover {
   background: rgba(255, 255, 255, 0.04);
 }
-.taskRowMain {
+.taskFloatRowMain {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -4222,7 +4303,7 @@
   border-radius: 4px;
   visibility: hidden;
 }
-.taskRow:hover .taskRowDots {
+.taskFloatRow:hover .taskRowDots {
   visibility: visible;
 }
 .taskRowDots:hover {
@@ -4381,3 +4462,313 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* ---------------------------------------------------------------------------
+ * 「新建会话」二次确认弹窗（2026-11-01）：正文说明归档的影响。
+ * 复用 .dialog 骨架，这里只补正文排版的四件套（导语 / 条目表 / 要点 / 脚注），
+ * 颜色一律走原有 token，不引入新色。
+ * ------------------------------------------------------------------------- */
+.dlgLead {
+  margin: 2px 0 6px;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--text-2);
+}
+
+.dlgLead strong,
+.dlgItem strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* 条目表：左侧「会丢 / 不会丢 / 旧对话」标签 + 右侧说明，两列对齐便于扫读 */
+.dlgList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.dlgItem {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--strip-bg);
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.dlgItemKey {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--white-18);
+  background: var(--surface-hover);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+/* 脚注：给「其实只想接着聊」的人一条退路，弱化处理 */
+.dlgNote {
+  margin: 0 0 4px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border-left: 2px solid var(--brand);
+  background: var(--strip-solid);
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--text-3);
+}
+
+/* ── G1 常驻职责面板（RoutinePanel）──────────────────────────────────────── */
+
+.rtEmpty {
+  padding: 22px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.8;
+  color: var(--text-3);
+}
+
+.rtList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 8px;
+  overflow-y: auto;
+}
+
+.rtRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--strip-bg);
+}
+
+.rtRowMain {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.rtNameRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rtName {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.rtBadge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--white-18);
+  background: var(--surface-hover);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.rtBadgeOff {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--white-12);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.rtMeta {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--text-3);
+  word-break: break-word;
+}
+
+.rtActions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 行内开关：与壳 Toggle 同款视觉（.rtSwOn 才是被哈希过的开启态） */
+.rtSw {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 1px solid var(--white-18);
+  border-radius: 999px;
+  background: var(--strip-solid);
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.rtSw::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.rtSwOn {
+  border-color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 32%, transparent);
+}
+
+.rtSwOn::after {
+  transform: translateX(14px);
+  background: var(--brand);
+}
+
+.rtMini,
+.rtMiniDanger {
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--white-18);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.rtMini:hover {
+  border-color: var(--brand);
+  color: var(--text);
+}
+
+.rtMiniDanger {
+  border-color: transparent;
+  color: var(--text-3);
+}
+
+.rtMiniDanger:hover {
+  border-color: var(--danger, #e2574c);
+  color: var(--danger, #e2574c);
+}
+
+/* 表单区：与列表同一容器内展开（不另开弹窗，避免「弹窗里再弹窗」） */
+.rtForm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.rtFormTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.rtField {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rtFieldLabel {
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--text-3);
+}
+
+.rtTextarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--white-18);
+  background: var(--strip-solid);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.7;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.rtTextarea:focus {
+  outline: none;
+  border-color: var(--brand);
+}
+
+.rtSeg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--white-18);
+  background: var(--strip-solid);
+  width: fit-content;
+}
+
+.rtSegItem {
+  padding: 5px 11px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.rtSegOn {
+  background: var(--surface-hover);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.rtDays {
+  display: flex;
+  gap: 6px;
+}
+
+.rtDay {
+  width: 32px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--white-18);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rtDayOn {
+  border-color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 24%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+

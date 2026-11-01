@@ -1,5 +1,5 @@
 /**
- * 新建团队对话框（S9：name + lead + S24 配额）—— 从 Employees.tsx 拆出的独立组件。
+ * 新建群聊对话框（S9：name + lead + S24 配额）—— 从 Employees.tsx 拆出的独立组件。
  *
  * 表单本体在 TeamCreateForm（与右侧独立页 TeamCreatePanel 共用同一份实现），
  * 本组件只负责弹窗外壳（遮罩 + 标题 + 定位）。创建成功后回调 onCreated。
@@ -17,8 +17,8 @@ export default function TeamCreateDialog({ employees, rpc, onClose, onCreated }:
 }) {
   return (
     <div className={styles.dialogOverlay} role="presentation">
-      <div className={styles.dialog} role="dialog" aria-modal="true" aria-label="新建团队">
-        <div className={styles.dialogTitle}>新建团队</div>
+      <div className={styles.dialog} role="dialog" aria-modal="true" aria-label="新建群聊">
+        <div className={styles.dialogTitle}>新建群聊</div>
         <TeamCreateForm
           employees={employees}
           rpc={rpc}

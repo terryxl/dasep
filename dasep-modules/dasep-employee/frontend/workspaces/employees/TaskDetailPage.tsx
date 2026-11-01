@@ -1,10 +1,10 @@
 /**
  * 任务查看页（2026-10-30 改版）—— **完全独立**的页面组件：
  * 只拿 taskId（+ 头部展示用 taskTitle），自己拉数据：
- *   teamList / employeeList / 全团队 taskList → 定位目标任务，子任务沿 blockedBy 链归组；
+ *   teamList / employeeList / 全群聊 taskList → 定位目标任务，子任务沿 blockedBy 链归组；
  * 自带 aside 容器；由 Employees.tsx 顶层切换挂载（不再嵌在任务板面板里）。
  *
- * 上半：基本信息（名称/状态/负责人/团队/描述全文/起止时间/进度/失败/依赖）+ 操作区
+ * 上半：基本信息（名称/状态/负责人/群聊/描述全文/起止时间/进度/失败/依赖）+ 操作区
  *       （认领/派发/完成/释放/叫停/重开会话/对话/产物 —— 列表上收走的管理动作都在这）。
  * 下半：**任务轴** —— 主任务 + 各子任务逐条 lane，按时间升序展示执行过程：
  *       生命周期事件（发布/派发/认领/进度/完成/叫停，来自审计 task/*）
@@ -69,7 +69,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
   const [dispatchFor, setDispatchFor] = useState('')
   const [progressNote, setProgressNote] = useState('')
 
-  /** 任务本体 + 子任务 + 团队/员工名册（全自取；写操作后整体重拉保持最新）。 */
+  /** 任务本体 + 子任务 + 群聊/员工名册（全自取；写操作后整体重拉保持最新）。 */
   const loadTaskBundle = useCallback(async () => {
     try {
       const [teamList, empList] = await Promise.all([rpc.teamList(), rpc.employeeList()])
@@ -220,7 +220,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
               <div className={styles.detailGrid}>
                 <span className={styles.detailKey}>负责人</span>
                 <span>{task.ownerId !== null ? employeeName(task.ownerId) : (team?.leadName != null ? `${team.leadName}（调度者 Lead）` : '未指派')}</span>
-                <span className={styles.detailKey}>所属团队</span>
+                <span className={styles.detailKey}>所属群聊</span>
                 <span>{team?.name ?? task.teamId}</span>
                 <span className={styles.detailKey}>开始时间</span>
                 <span>{fmtDateTime(startAt(task))}</span>
@@ -312,7 +312,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                   </button>
                 )}
                 {task.ownerId !== null && (
-                  <button type="button" className={styles.teamRemoveMember} disabled={busy} title="按团队当前工作空间重建这条任务的会话（会丢对话上下文）" onClick={restartSession}>
+                  <button type="button" className={styles.teamRemoveMember} disabled={busy} title="按群聊当前工作空间重建这条任务的会话（会丢对话上下文）" onClick={restartSession}>
                     重开会话
                   </button>
                 )}

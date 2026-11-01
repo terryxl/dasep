@@ -1,9 +1,9 @@
 /**
  * 重命名对话框（自动化创建弹层风格）—— 从 Employees.tsx 拆出的独立组件。
  *
- * 2026-10-30 扩展：员工 / 团队**共用同一弹窗形态**（团队「…」菜单与团队聊天页的编辑笔
+ * 2026-10-30 扩展：员工 / 群聊**共用同一弹窗形态**（群聊「…」菜单与群聊聊天页的编辑笔
  * 都走这里）—— 传 `emp` 改员工名（employeeUpsert 合并更新，只传 id + name）；
- * 传 `team` 改团队名（teamUpsert 带 id + name + 现 Lead，**必须回传 Lead**：
+ * 传 `team` 改群聊名（teamUpsert 带 id + name + 现 Lead，**必须回传 Lead**：
  * 服务端口径是不传 Lead = 置空）。保存成功后回调 onSaved（父级 reload 并关闭）。
  */
 import { useState } from 'react'
@@ -14,7 +14,7 @@ import styles from './employees.module.scss'
 export default function RenameDialog({ emp, team, rpc, onClose, onSaved }: {
   /** 员工重命名目标（与 team 二选一）。 */
   emp?: EmployeeDetail | null
-  /** 团队重命名目标（与 emp 二选一）。 */
+  /** 群聊重命名目标（与 emp 二选一）。 */
   team?: TeamDetail | null
   rpc: EmployeeRpc
   onClose: () => void
@@ -25,7 +25,7 @@ export default function RenameDialog({ emp, team, rpc, onClose, onSaved }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  /** 保存重命名：员工走 employeeUpsert 合并更新；团队走 teamUpsert（回传现 Lead 防置空）。 */
+  /** 保存重命名：员工走 employeeUpsert 合并更新；群聊走 teamUpsert（回传现 Lead 防置空）。 */
   const save = async () => {
     if (busy) return
     const next = name.trim()
@@ -62,11 +62,11 @@ export default function RenameDialog({ emp, team, rpc, onClose, onSaved }: {
           </button>
         </div>
         <label className={styles.dialogLabel}>
-          新名称（团队/员工共用命名空间，删除后不复用）
+          新名称（群聊/员工共用命名空间，删除后不复用）
           <input
             className={styles.dialogInput}
             value={name}
-            placeholder={emp != null ? '如：线下推广专员' : '如：市场团队'}
+            placeholder={emp != null ? '如：线下推广专员' : '如：市场群聊'}
             autoFocus
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') void save() }}

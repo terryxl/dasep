@@ -1,5 +1,5 @@
 /**
- * MeetingRoom —— 团队会议室组件（S20，dasep-employee 模块内）。
+ * MeetingRoom —— 群聊会议室组件（S20，dasep-employee 模块内）。
  *
  * 可复用：壳 / 模块 / 插件经 props 注入 transport（RPC 通道）与 human（当前真人发言者）。
  * 展示：会议状态 + 轮次 + transcript（按轮次分组）+ 纪要/行动项 + 真人发言 + 推进轮次 + 收会；
@@ -87,7 +87,7 @@ export function MeetingRoom(props: MeetingRoomProps) {
             {/* 无会议：创建入口 */}
             {!room.loading && meeting === null && (
                 <div className={styles.createBox}>
-                    <div className={styles.createLabel}>发起团队会议</div>
+                    <div className={styles.createLabel}>发起群聊会议</div>
                     <input
                         className={shared.msgInput}
                         placeholder="会议标题，如：新品上市对齐会"

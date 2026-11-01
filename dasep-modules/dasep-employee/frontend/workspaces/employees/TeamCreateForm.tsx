@@ -2,8 +2,11 @@
  * 新建/编辑团队表单（S9：名称 + 成员 + Lead + S24 配额）—— 弹窗版与独立页版共用的唯一实现。
  *
  * 拆出来的原因：「创建团队」既保留员工 tab 的弹窗入口，又新增左侧任务 tab 的独立页入口；
- * 两处字段、校验（配额 JSON 解析）、提交动作完全一致，各写一份必然漂移，因此抽成共享表单。
- * 名字永久不复用由 DAO 校验（撞占用会报错）；配额空 = 不限制。
+ * 两处字段、校验（配额三格数字）、提交动作完全一致，各写一份必然漂移，因此抽成共享表单。
+ * 名字永久不复用由 DAO 校验（撞占用会报错）；配额全空 = 不限制（提交 `{}`，能把旧配额清掉）。
+ *
+ * 2026-11-01：S24 配额从「一整段 JSON 文本框」拆成三格数字输入（成员总数 / 未完成任务 / 会议总数），
+ * 不再要求用户背 maxMembers/maxTasks/maxMeetings 这些 key。
  *
  * 2026-10-30 新增：
  *  - 「团队成员」多选（团队名称下面一项）：与新建员工 Skill 多选共用 dasep-component 的
@@ -19,7 +22,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { MultiSelectDropdown, toast } from '@dasep-ai/component'
-import type { EmployeeDetail, TeamDetail } from '@domain/index'
+import type { EmployeeDetail, TeamDetail, TeamQuota } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import { AVATAR_CHOICES } from './market/employeeAvatars'
 import styles from './employees.module.scss'
@@ -33,8 +36,13 @@ export interface TeamCreateState {
   setTeamMembers: (v: string[]) => void
   teamLead: string
   setTeamLead: (v: string) => void
-  teamQuota: string
-  setTeamQuota: (v: string) => void
+  /** S24 配额（拆三格数字输入，空 = 不限制）：成员总数 / 未完成任务 / 会议总数。 */
+  quotaMembers: string
+  setQuotaMembers: (v: string) => void
+  quotaTasks: string
+  setQuotaTasks: (v: string) => void
+  quotaMeetings: string
+  setQuotaMeetings: (v: string) => void
   /** 团队工作空间（绝对路径，可空 = 不限定；2026-10-29 起成员任务会话以它为 cwd）。 */
   teamWorkspace: string
   setTeamWorkspace: (v: string) => void
@@ -59,6 +67,23 @@ function editMemberIds(team: TeamDetail): string[] {
     .map((m) => m.employeeId!)
 }
 
+/**
+ * 配额存储值 → 输入框文案（只有非负整数才回填；非法/缺省 → 空串 = 不限制）。
+ * 表单只暴露 maxMembers / maxTasks / maxMeetings 三项，其余键（如历史遗留 maxEmployees）不展示。
+ */
+function quotaText(v: unknown): string {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? String(v) : ''
+}
+
+/** 输入框文案 → 配额整数：空 = 不限制（undefined）；非法（负数/小数/非数字）→ null 交给调用方报错。 */
+function quotaNumber(raw: string): number | undefined | null {
+  const s = raw.trim()
+  if (s === '') return undefined
+  const n = Number(s)
+  if (!Number.isInteger(n) || n < 0) return null
+  return n
+}
+
 /** 团队创建/编辑表单的**唯一**状态与提交实现（弹窗版 / 独立页版共用）。
  *  employees 传入时：Lead 默认选中内置「系统协调者」（isBuiltin）；用户手动改过则不再覆盖。
  *  editTeam 传入 = 编辑模式（预填 + 提交带 id + 成员 diff 清理）。 */
@@ -71,9 +96,16 @@ export function useTeamCreate(
   const [teamName, setTeamName] = useState(editTeam?.name ?? '')
   const [teamMembers, setTeamMembers] = useState<string[]>(editTeam !== null ? editMemberIds(editTeam) : [])
   const [teamLead, setTeamLeadRaw] = useState(editTeam?.leadEmployeeId ?? '')
-  const [teamQuota, setTeamQuota] = useState(
-    editTeam?.quota !== undefined && Object.keys(editTeam.quota).length > 0 ? JSON.stringify(editTeam.quota) : '',
-  ) // S24 团队配额 JSON（空 = 不限制）
+  // S24 团队配额：拆三格数字输入（空 = 不限制）——原先是整段 JSON 文本框，用户得背 key 名
+  const [quotaMembers, setQuotaMembers] = useState(quotaText(editTeam?.quota?.maxMembers))
+  const [quotaTasks, setQuotaTasks] = useState(quotaText(editTeam?.quota?.maxTasks))
+  const [quotaMeetings, setQuotaMeetings] = useState(quotaText(editTeam?.quota?.maxMeetings))
+  /** 表单不暴露、但编辑时必须原样带回去的存量键（maxEmployees = 员工成员上限，历史配置里有）。 */
+  const keptQuotaRef = useRef<Record<string, number>>(
+    typeof editTeam?.quota?.maxEmployees === 'number'
+      ? { maxEmployees: editTeam.quota.maxEmployees as number }
+      : {},
+  )
   const [teamWorkspace, setTeamWorkspace] = useState(editTeam?.workspacePath ?? '') // 团队工作空间绝对路径（空 = 不限定）
   const [teamAvatar, setTeamAvatar] = useState(editTeam?.avatar ?? 'a37') // 团队头像目录键（编辑预填，新建默认 a37 群头像）
   const [busy, setBusy] = useState(false)
@@ -99,25 +131,29 @@ export function useTeamCreate(
     setBusy(true)
     setError(null)
     try {
-      // S24 配额：文本 JSON 解析（脏输入 → 明确报错；空 = 不限制）
-      let quota: Record<string, number> | undefined
-      if (teamQuota.trim() !== '') {
-        try {
-          const v: unknown = JSON.parse(teamQuota)
-          if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new Error('配额必须为 JSON 对象')
-          quota = v as Record<string, number>
-        } catch (err) {
-          const msg = err instanceof Error ? `配额 JSON 无效：${err.message}` : '配额 JSON 无效'
+      // S24 配额：三格数字（空 = 不限制）。非法输入（负数/小数/非数字）→ 明确报错，不再让用户手写 JSON。
+      const quota: Record<string, number> = { ...keptQuotaRef.current }
+      const slots: [keyof TeamQuota, string, string][] = [
+        ['maxMembers', '成员总数上限', quotaMembers],
+        ['maxTasks', '未完成任务上限', quotaTasks],
+        ['maxMeetings', '会议总数上限', quotaMeetings],
+      ]
+      for (const [key, label, raw] of slots) {
+        const n = quotaNumber(raw)
+        if (n === null) {
+          const msg = `「${label}」需填 0 或正整数（留空 = 不限制）`
           setError(msg)
           // 顶部 5 秒失败 toast（与员工编辑页同款；inline 报错保留给表单就近定位）。
           toast(msg, { kind: 'error' })
           return
         }
+        if (n !== undefined) quota[key] = n
       }
       const detail = await rpc.teamUpsert({
         ...(editTeam !== null ? { id: editTeam.id } : {}),
         name,
         leadEmployeeId: teamLead || null,
+        // 一律显式传对象：全空 = `{}`，服务端按「覆盖」落库即为不限制（传 undefined 会保留旧配额，清不掉）。
         quota,
         avatar: teamAvatar,
         ...(teamWorkspace.trim() === '' ? {} : { workspacePath: teamWorkspace.trim() }),
@@ -150,7 +186,9 @@ export function useTeamCreate(
     teamName, setTeamName,
     teamMembers, setTeamMembers,
     teamLead, setTeamLead,
-    teamQuota, setTeamQuota,
+    quotaMembers, setQuotaMembers,
+    quotaTasks, setQuotaTasks,
+    quotaMeetings, setQuotaMeetings,
     teamWorkspace, setTeamWorkspace,
     teamAvatar, setTeamAvatar,
     editTeam,
@@ -189,17 +227,17 @@ export function TeamCreateFields({ state, employees }: {
         </div>
       </label>
       <label className={styles.dialogLabel}>
-        团队名称
+        群名称
         <input
           className={styles.dialogInput}
           value={state.teamName}
-          placeholder="如：市场团队"
+          placeholder="如：数字化运营"
           onChange={(e) => state.setTeamName(e.target.value)}
         />
       </label>
       {/* 团队成员：下拉多选（与新建员工 Skill 多选共用 MultiSelectDropdown 组件） */}
       <div className={styles.dialogLabel}>
-        团队成员（下拉多选；Lead 之外的数字员工执行人，可空后补）
+        成员（下拉多选；Lead 之外的数字员工执行人，可空后补）
         {employees.length === 0 ? (
           <div className={styles.chatHint}>暂无可选员工——先创建数字员工，再回来加成员。</div>
         ) : (
@@ -244,15 +282,44 @@ export function TeamCreateFields({ state, employees }: {
           onChange={(e) => state.setTeamWorkspace(e.target.value)}
         />
       </label>
-      <label className={styles.dialogLabel}>
-        S24 配额（JSON，可空 = 不限制）
-        <input
-          className={styles.dialogInput}
-          value={state.teamQuota}
-          placeholder='{"maxMembers":5,"maxTasks":10,"maxMeetings":20}'
-          onChange={(e) => state.setTeamQuota(e.target.value)}
-        />
-      </label>
+      {/* S24 配额：拆成三格数字输入（留空 = 不限制）——原先是整段 JSON 文本框，得自己背 key 名。
+          口径与后端 quotaViolations 一致：成员总数含员工+真人；任务只算未完成；会议算历史累计。 */}
+      <div className={styles.dialogLabel}>
+        S24 配额（留空 = 不限制）
+        <div className={styles.quotaRow}>
+          <label className={styles.quotaCell}>
+            成员总数上限
+            <input
+              className={styles.dialogInput}
+              inputMode="numeric"
+              value={state.quotaMembers}
+              placeholder="不限"
+              onChange={(e) => state.setQuotaMembers(e.target.value)}
+            />
+          </label>
+          <label className={styles.quotaCell}>
+            未完成任务上限
+            <input
+              className={styles.dialogInput}
+              inputMode="numeric"
+              value={state.quotaTasks}
+              placeholder="不限"
+              onChange={(e) => state.setQuotaTasks(e.target.value)}
+            />
+          </label>
+          <label className={styles.quotaCell}>
+            会议总数上限
+            <input
+              className={styles.dialogInput}
+              inputMode="numeric"
+              value={state.quotaMeetings}
+              placeholder="不限"
+              onChange={(e) => state.setQuotaMeetings(e.target.value)}
+            />
+          </label>
+        </div>
+        <span className={styles.quotaHint}>成员含员工与真人；任务只算未完成（完成后释放额度）；会议算历史累计。</span>
+      </div>
     </>
   )
 }

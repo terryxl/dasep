@@ -19,7 +19,7 @@ import { readdir, stat } from 'node:fs/promises'
 import { join as pathJoin, relative as pathRelative, sep } from 'node:path'
 import { projectRoster, planGoalTasks, parseMentions } from './domain/index.ts'
 import { type IEmployeeStore, type ITeamStore, type ITaskBoardStore, type IChatMessageStore, type IMeetingStore, type IAuditStore, type AuditEntry, type AuditRecord, type EmployeeInput, type EmployeeDetail, type TeamDetail, type RosterProjection, type RosterNameClaim, type TeamTask, type TeamTaskCheckpoint, type ChatMessage, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type IEmployeeSessionStore, type EmployeeSession } from './domain/index.ts'
-import { type ISkillStore, type ImBindingWire, type ImChannelId, type ImBindingTargetKind, listPendingApprovals, respondApproval, type ApprovalAskView, type ApprovalOutcome, getDefaultLogger, logCatch, splitQuotes } from '@dasep-ai/common'
+import { type ISkillStore, type ImBindingWire, type ImChannelId, type ImBindingTargetKind, listPendingApprovals, respondApproval, type ApprovalAskView, type ApprovalOutcome, getDefaultLogger, logCatch, splitQuotes, validateFrequency } from '@dasep-ai/common'
 import type { IImBridgeStore } from './db/index.ts'
 import type { EmployeeSessionService, EmployeeChatOpenResult, EmployeeInterruptResult, EmployeeSessionRestartResult } from './employee-session-service.js'
 import { isAbsolutePath } from './collab-contract.js'
@@ -132,6 +132,11 @@ export const EMPLOYEE_METHODS = {
   teamRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemove`,
   teamAddMember: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamAddMember`,
   teamRemoveMember: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemoveMember`,
+  // ---------- G1（2026-11-01）常驻职责（Routine）：定时 / 事件触发 ----------
+  routineList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineList`,
+  routineUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineUpsert`,
+  routineRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineRemove`,
+  routineToggle: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineToggle`,
 } as const
 
 function requireString(value: unknown, field: string): string {
@@ -314,6 +319,8 @@ export function employeeChannelMethods(
   approvalService?: import('./employee-approvals.js').EmployeeApprovalService,
   /** 运行中轮次登记（「执行中追加」：teamChatRunning/teamChatFollowup 读；mailbox 写。缺省 = 两接口报空/回落）。 */
   runningTurns?: EmployeeRunningTurnRegistry,
+  /** G1（2026-11-01）：常驻职责（Routine）DAO。缺省 = 四个 routine 方法抛「未装配」。 */
+  routineStore?: import('./domain/index.ts').IEmployeeRoutineStore,
 ): ModuleRpcMethods {
   /** S22 审计落库：写操作成功后记一条员工动作审计（双记 employeeId + 发起人 userId）。
    *  审计失败不阻断业务（附带责任），仅 warn。detailJson 只记非敏感元信息。 */
@@ -357,6 +364,12 @@ export function employeeChannelMethods(
    *  真实 userId 接入（S21）前的稳定本机身份；尾号 1 与系统回执（尾号 0）区分开，
    *  避免系统回执被前端 isMine 判成「我发的」跑到右侧。 */
   const LOCAL_HUMAN_USER_ID = 'user:00000000-0000-4000-8000-000000000001'
+
+  /** G1：routine DAO 取用（未装配 → 明确报错，不静默返回空列表骗前端「一条都没有」）。 */
+  const requireRoutineStore = (): import('./domain/index.ts').IEmployeeRoutineStore => {
+    if (routineStore === undefined) throw new Error('常驻职责 DAO 未装配（模块尚未初始化完成）')
+    return routineStore
+  }
   return {
     'employee/list': async (): Promise<EmployeeDetail[]> => employeeStore.list(),
     // S27 数字员工市场：listMarket（模板商品 + 采纳态）；adoptFromMarket（采纳=复制模板建员工）
@@ -1421,6 +1434,8 @@ export function employeeChannelMethods(
         sandboxMode: typeof args.sandboxMode === 'string' ? args.sandboxMode : undefined,
         memoryScope: args.memoryScope === null || args.memoryScope === undefined ? undefined : requireString(args.memoryScope, 'memoryScope'),
         contextMode: typeof args.contextMode === 'string' ? args.contextMode : undefined,
+        // 长期记忆开关（2026-11-01）：布尔透传；未传保留旧值（新员工默认开，DAO 兜底）。
+        longTermMemory: typeof args.longTermMemory === 'boolean' ? args.longTermMemory : undefined,
         status: args.status === 'active' || args.status === 'disabled' ? args.status : undefined,
         skills: requireStringArray(args.skills, 'skills'),
         capabilityAllowlist: requireStringArray(args.capabilityAllowlist, 'capabilityAllowlist'),
@@ -1857,6 +1872,101 @@ export function employeeChannelMethods(
       if (hit === undefined) return null
       const emp = await employeeStore.get(hit.employeeId)
       return emp === undefined ? null : { kind: 'employee', id: emp.id, name: emp.name, matchedBy: 'name' }
+    },
+
+    // ---------- G1（2026-11-01）常驻职责（Routine） ----------
+    /**
+     * 职责列表。不传 employeeId = 全库（前端「全部职责」视图 / 排查用）。
+     *
+     * 返回里带 `nextRunAt` 与 `lastError`，前端据此显示「下次几点」「上次为什么没跑成」——
+     * 缺了这两个，用户只能看到一堆绿点却不知道到底会不会触发。
+     */
+    'employee/routineList': async (args): Promise<import('./domain/index.ts').EmployeeRoutine[]> => {
+      const store = requireRoutineStore()
+      const employeeId = typeof args.employeeId === 'string' && args.employeeId.trim() !== '' ? args.employeeId.trim() : undefined
+      return store.list(employeeId === undefined ? {} : { employeeId })
+    },
+
+    /**
+     * 新建 / 更新职责（同一入口：带 id 即更新）。
+     *
+     * 频率校验放在这里而不是 store：store 面对的是历史/外部写入（只做容错解析），
+     * 人经 UI 写入的这条路径才是「应该拒绝脏值」的地方。
+     */
+    'employee/routineUpsert': async (args): Promise<import('./domain/index.ts').EmployeeRoutine> => {
+      const store = requireRoutineStore()
+      const id = typeof args.id === 'string' && args.id.trim() !== '' ? args.id.trim() : undefined
+      const name = typeof args.name === 'string' ? args.name : ''
+      const prompt = typeof args.prompt === 'string' ? args.prompt : ''
+      const triggerType = args.triggerType === 'event' ? 'event' : 'schedule'
+      const teamId = typeof args.teamId === 'string' && args.teamId.trim() !== '' ? args.teamId.trim() : null
+      const enabled = typeof args.enabled === 'boolean' ? args.enabled : undefined
+      const frequency = args.frequency !== null && typeof args.frequency === 'object'
+        ? (args.frequency as import('@dasep-ai/common').Frequency)
+        : null
+      const validity = args.validity !== null && typeof args.validity === 'object'
+        ? (args.validity as import('@dasep-ai/common').Validity)
+        : undefined
+      const eventKind = triggerType === 'event' ? args.eventKind : null
+
+      if (triggerType === 'schedule') {
+        if (frequency === null) throw new Error('定时职责必须提供执行频率')
+        const errs = validateFrequency(frequency)
+        if (errs.length > 0) throw new Error(`执行频率不合法：${errs.join('；')}`)
+      } else if (eventKind !== 'task.completed' && eventKind !== 'task.cancelled' && eventKind !== 'meeting.closed') {
+        throw new Error('事件职责必须指定订阅的事件类型（任务完成 / 任务叫停 / 会议收会）')
+      }
+
+      if (id !== undefined) {
+        const updated = await store.update(id, {
+          name: name === '' ? undefined : name,
+          prompt: prompt === '' ? undefined : prompt,
+          teamId,
+          triggerType,
+          frequency: triggerType === 'schedule' ? frequency : null,
+          validity,
+          eventKind: triggerType === 'event' ? (eventKind as import('./domain/index.ts').RoutineEventKind) : null,
+          enabled,
+        })
+        auditLog({ actorKind: 'human', employeeId: updated.employeeId, userId: callerUserId(args), action: 'routine/update', target: updated.name, detailJson: JSON.stringify({ routineId: updated.id, triggerType: updated.triggerType }) })
+        return updated
+      }
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const created = await store.create({
+        employeeId,
+        teamId,
+        name,
+        prompt,
+        triggerType,
+        frequency: triggerType === 'schedule' ? frequency : null,
+        validity,
+        eventKind: triggerType === 'event' ? (eventKind as import('./domain/index.ts').RoutineEventKind) : null,
+        enabled,
+      })
+      auditLog({ actorKind: 'human', employeeId: created.employeeId, userId: callerUserId(args), action: 'routine/create', target: created.name, detailJson: JSON.stringify({ routineId: created.id, triggerType: created.triggerType, eventKind: created.eventKind }) })
+      return created
+    },
+
+    /** 删除职责（只删定义；已发出的唤醒消息留在员工会话里，不可撤回）。 */
+    'employee/routineRemove': async (args): Promise<boolean> => {
+      const store = requireRoutineStore()
+      const id = requireString(args.id, 'id')
+      const before = await store.get(id)
+      const removed = await store.remove(id)
+      if (removed) {
+        auditLog({ actorKind: 'human', employeeId: before?.employeeId ?? null, userId: callerUserId(args), action: 'routine/remove', target: before?.name ?? id, detailJson: JSON.stringify({ routineId: id }) })
+      }
+      return removed
+    },
+
+    /** 启用 / 暂停单条职责（不删定义；重新启用会重算排期，不补跑停用期间错过的班次）。 */
+    'employee/routineToggle': async (args): Promise<import('./domain/index.ts').EmployeeRoutine> => {
+      const store = requireRoutineStore()
+      const id = requireString(args.id, 'id')
+      if (typeof args.enabled !== 'boolean') throw new Error('enabled 必须为布尔值')
+      const updated = await store.update(id, { enabled: args.enabled })
+      auditLog({ actorKind: 'human', employeeId: updated.employeeId, userId: callerUserId(args), action: args.enabled ? 'routine/enable' : 'routine/pause', target: updated.name, detailJson: JSON.stringify({ routineId: id }) })
+      return updated
     },
   }
 }

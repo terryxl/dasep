@@ -2,10 +2,10 @@
  * 会议室（右侧区域独立视图；任务 tab「会议室」入口打开）—— 从群聊页里独立出来的直达页。
  *
  * 与 TeamPanel「群管理 · 会议室」用的是**同一个共享组件**（component 的 MeetingRoom）与
- * 同一条 transport（employee RPC），差别只在：团队/会议选择提到页面顶部，
- * 不用先打开某个群聊页、也不用展开群管理，就能查看/发起任意团队的会议。
+ * 同一条 transport（employee RPC），差别只在：群聊/会议选择提到页面顶部，
+ * 不用先打开某个群聊页、也不用展开群管理，就能查看/发起任意群聊的会议。
  *
- * 自持状态：当前团队、会议列表与选中会议；换团队即重载（选中默认最新一场）。
+ * 自持状态：当前群聊、会议列表与选中会议；换群聊即重载（选中默认最新一场）。
  */
 import { useEffect, useMemo, useState } from 'react'
 import { ICONS } from '@dasep-ai/component'
@@ -17,7 +17,7 @@ import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 
 export default function MeetingRoomPanel({ teams, rpc }: {
-  /** 全部团队（页面顶部选择器的数据源）。 */
+  /** 全部群聊（页面顶部选择器的数据源）。 */
   teams: TeamDetail[]
   rpc: EmployeeRpc
 }) {
@@ -40,7 +40,7 @@ export default function MeetingRoomPanel({ teams, rpc }: {
     [rpc],
   )
 
-  /** 换团队 → 拉该团队会议列表；选中会议默认最新一场（无会议则进创建模式）。 */
+  /** 换群聊 → 拉该群聊会议列表；选中会议默认最新一场（无会议则进创建模式）。 */
   useEffect(() => {
     if (teamId === '') {
       setMeetings(null)
@@ -78,13 +78,13 @@ export default function MeetingRoomPanel({ teams, rpc }: {
       </div>
       <div className={styles.auditFilters}>
         <label className={styles.dialogLabel}>
-          团队
+          群聊
           <select
             className={styles.dialogInput}
             value={teamId}
             onChange={(e) => setTeamId(e.target.value)}
           >
-            <option value="">选择团队…</option>
+            <option value="">选择群聊…</option>
             {teams.map((t) => (
               <option key={t.id} value={t.id}>{t.name}</option>
             ))}
@@ -110,7 +110,7 @@ export default function MeetingRoomPanel({ teams, rpc }: {
       </div>
       {error !== null && <div className={styles.chatError}>{error}</div>}
       {teamId === '' ? (
-        <div className={styles.chatHint}>请先在上方选一个团队——会议室以团队为单位。</div>
+        <div className={styles.chatHint}>请先在上方选一个群聊——会议室以群聊为单位。</div>
       ) : (
         <div className={styles.teamChatBox}>
           <MeetingRoom

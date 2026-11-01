@@ -122,6 +122,7 @@ export interface EmployeeModuleSettings {
     match: EmployeeMatchSettings
     meeting: EmployeeMeetingSettings
     session: EmployeeSessionSettings
+    routine: EmployeeRoutineSettings
 }
 
 /**
@@ -145,8 +146,40 @@ export interface EmployeeSessionSettings {
     rebuildAfterTasks: number
 }
 
-/* ── 代码级默认值（唯一真源；改这里 = 全局生效） ─────────────────────────── */
+/**
+ * 常驻职责（Routine）总开关与限流（G1，2026-11-01）。
+ *
+ * 对标 Grok Bot 的 routine：员工有固定职责，**没人发话也会按点/按事件自己开工**。
+ * 两条触发路各给一个总开关 —— 它们是两种完全不同的打扰频率（定时是「按计划」，
+ * 事件是「跟着业务走」），一起关会让人没法只留一种。
+ *
+ * ⚠️ 这里的开关是**模块级总闸**，再叠加每条职责自己的 `enabled`：
+ * 总闸关了 = 所有这类职责都不被叫醒（但定义保留）；单条关了 = 只停那一条。
+ * 两层是「与」关系 —— 排查「职责没触发」时先看总闸，再看单条。
+ */
+export interface EmployeeRoutineSettings {
+    /** 定时职责总开关：false = 不扫描 `next_run_at`，所有定时职责静默。 */
+    scheduleEnabled: boolean
+    /** 事件职责总开关：false = 不消费事件队列（事件照常入队，开回来会补发）。 */
+    eventEnabled: boolean
+    /**
+     * 单轮最多唤醒几条（防雪崩）。
+     *
+     * 巡检 60s 一轮；如果同一时刻有 20 条职责到点，一次性全叫醒会同时起 20 个模型会话，
+     * 把并发额度和 CPU 一起吃满。调大 = 更准时但峰值更猛；调小 = 高峰会摊到后面几轮。
+     */
+    maxRunsPerTick: number
+    /**
+     * 逾期补偿窗口（分钟）：机器睡眠/离线恢复后，**超过这个时长的错过的点不再补跑**，
+     * 直接排下一轮。0 = 只补跑「正好这一分钟」的，更早的一律跳过。
+     *
+     * 为什么需要：笔记本合盖一夜，早上打开时「每 10 分钟一次」的职责会积压 144 次。
+     * 全补跑 = 一次烧掉十几个小时额度的模型调用，且员工会收到一长串过期指令。
+     */
+    catchUpMinutes: number
+}
 
+/* ── 代码级默认值（唯一真源；改这里 = 全局生效） ─────────────────────────── */
 export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
     assign: {
         assignReviewEnabled: false,
@@ -190,6 +223,14 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         rebuildTrigger: 'turns',
         rebuildAfterTurns: 60,
         rebuildAfterTasks: 20,
+    },
+    routine: {
+        // 默认开：真正的闸门是「每条职责自己 enabled」+「必须显式创建」。
+        // 没有职责时开/关毫无副作用；有关闭需求的人会去关单条，而不是关总闸。
+        scheduleEnabled: true,
+        eventEnabled: true,
+        maxRunsPerTick: 3,
+        catchUpMinutes: 30,
     },
 }
 
@@ -239,6 +280,7 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
     const match = obj.match !== null && typeof obj.match === 'object' ? (obj.match as Record<string, unknown>) : {}
     const meeting = obj.meeting !== null && typeof obj.meeting === 'object' ? (obj.meeting as Record<string, unknown>) : {}
     const session = obj.session !== null && typeof obj.session === 'object' ? (obj.session as Record<string, unknown>) : {}
+    const routine = obj.routine !== null && typeof obj.routine === 'object' ? (obj.routine as Record<string, unknown>) : {}
     return {
         assign: {
             assignReviewEnabled: toBool(assign.assignReviewEnabled, d.assign.assignReviewEnabled),
@@ -282,6 +324,14 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             rebuildTrigger: toTrigger(session.rebuildTrigger, d.session.rebuildTrigger),
             rebuildAfterTurns: toInt(session.rebuildAfterTurns, d.session.rebuildAfterTurns, 5, 1000),
             rebuildAfterTasks: toInt(session.rebuildAfterTasks, d.session.rebuildAfterTasks, 1, 500),
+        },
+        routine: {
+            scheduleEnabled: toBool(routine.scheduleEnabled, d.routine.scheduleEnabled),
+            eventEnabled: toBool(routine.eventEnabled, d.routine.eventEnabled),
+            // 上限 10：再高就不是「摊峰」而是「一次全起」，失去限流意义。
+            maxRunsPerTick: toInt(routine.maxRunsPerTick, d.routine.maxRunsPerTick, 1, 10),
+            // 0 = 不补跑逾期；上限 1440（一天）—— 超过一天的积压本来也该丢弃。
+            catchUpMinutes: toInt(routine.catchUpMinutes, d.routine.catchUpMinutes, 0, 1440),
         },
     }
 }

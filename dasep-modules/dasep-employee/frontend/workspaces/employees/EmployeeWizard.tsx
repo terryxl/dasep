@@ -107,6 +107,8 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   const [wSandbox, setWSandbox] = useState(editEmp?.sandboxMode ?? 'workspace-write')
   const [wMemory, setWMemory] = useState(editEmp?.memoryScope ?? '')
   const [wContext, setWContext] = useState(editEmp?.contextMode ?? 'fresh')
+  // 长期记忆开关（2026-11-01）：数字员工类**默认开**；关闭后装配链不再注入 SELF.md / TEAM.md。
+  const [wLongTerm, setWLongTerm] = useState(editEmp?.longTermMemory ?? true)
   const [wStatus, setWStatus] = useState<'active' | 'disabled'>(editEmp?.status ?? 'active')
   // 头像 id（头像目录键；编辑预填，历史数据 null → 默认 a01 蓝人形，保存即固化）。
   const [wAvatar, setWAvatar] = useState(editEmp?.avatar ?? 'a01')
@@ -136,6 +138,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
         sandboxMode: wSandbox,
         memoryScope: wMemory.trim() === '' ? null : wMemory.trim(),
         contextMode: wContext,
+        longTermMemory: wLongTerm,
         status: wStatus,
         skills: wSkills,
         capabilityAllowlist: wCaps,
@@ -301,6 +304,27 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
             </select>
           </label>
         </div>
+        {/* 长期记忆：独立一行（数字员工类默认开启；与「上下文模式」正交——那个管历史对话，这个管跨会话长期状态） */}
+        <div className={styles.wizardRow}>
+          <label className={styles.dialogLabel}>
+            长期记忆（开启后跨会话记住你：自动带入个人长期状态与团队状态；关闭后只读当前会话，不再累积长期记忆）
+            <select
+              className={styles.dialogInput}
+              value={wLongTerm ? 'on' : 'off'}
+              onChange={(e) => setWLongTerm(e.target.value === 'on')}
+            >
+              <option value="on">开启（推荐 · 默认）</option>
+              <option value="off">关闭</option>
+            </select>
+          </label>
+        </div>
+        {/* 落盘位置（2026-11-01 用户口径：副标题要标明存在哪，让人能自己去看/改/清） */}
+        {/* <div className={styles.dlgNote}>
+          存哪：个人长期状态 → <code>~/.dasep/employee/employees/&lt;员工ID&gt;/SELF.md</code>；
+          团队状态 → <code>~/.dasep/employee/teams/&lt;团队ID&gt;/TEAM.md</code>；
+          我在这个团队里的上下文 → <code>~/.dasep/employee/teams/&lt;团队ID&gt;/&lt;员工ID&gt;.md</code>。
+          本机即 <code>C:\Users\Administrator\.dasep\employee\…</code>。都是纯 md 文件，可直接用编辑器打开修改；删掉文件等于清空该条记忆，下一次对话按空白重建。
+        </div> */}
         </div>
       </div>
 

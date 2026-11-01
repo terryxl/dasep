@@ -1,8 +1,8 @@
-/* 团队聊天室（S18）——组件私有样式。
+/* 群聊聊天室（S18）——组件私有样式。
  * 版式与单聊 EmployeeChatMessages **完全一致**（2026-10-30 二次对齐）：
  * 左侧消息复用 ../chat-messages.module.scss 的同一套类（.aiRow/.aiHead/.aiName/...），
  * 字号 / 基线 / @ 悬浮 / 按钮显隐与员工聊天逐像素同源；本文件只留「自己消息」、
- * 引用摘录行、纯文本正文与「回到底部」等团队侧专属类。
+ * 引用摘录行、纯文本正文与「回到底部」等群聊侧专属类。
  * 颜色一律走主题变量，跟随员工聊天窗口同一套深/浅色，不硬编码背景色。 */
 .chatWrap {
   position: relative;
@@ -234,7 +234,7 @@
   background: rgba(26, 107, 240, 0.32);
 }
 
-/* ── 团队群聊历史加载骨架（2026-10-30）：与单聊 histSkel 同款，类名带 tm 前缀避免混淆 ── */
+/* ── 群聊群聊历史加载骨架（2026-10-30）：与单聊 histSkel 同款，类名带 tm 前缀避免混淆 ── */
 .tmHistSkel {
   display: flex;
   flex-direction: column;
@@ -288,4 +288,54 @@
 }
 .tmHistSkelW38 {
   width: 38%;
+}
+
+/* ── 推理链路 tab（issue 3）：聚合展示群聊里 <reasoning> 包裹的推理过程 ──
+   版式与单聊 ChainLog 同一套观感，但走模块内自研（群聊无 DSH 会话事件流，数据来自 SQLite 文本）。 */
+.chainWrap {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 12px 18px;
+}
+
+.chainCard {
+  border: 1px solid var(--white-10);
+  border-radius: 10px;
+  background: var(--surface, #fff);
+  padding: 10px 12px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+.chainCardHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.chainAuthor {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-strong, #1c1c1e);
+}
+
+.chainTime {
+  font-size: 11px;
+  color: var(--text-2, #888);
+  flex: none;
+}
+
+.chainBody {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text, #333);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }

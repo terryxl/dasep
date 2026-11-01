@@ -19,6 +19,64 @@ export interface ImResolveResult {
   matchedBy: 'binding' | 'name'
 }
 
+/* ── G1（2026-11-01）常驻职责（Routine）wire 形状 ───────────────────────── */
+
+/**
+ * 执行频率（与 `@dasep-ai/common` 的 `Frequency` 逐字段对齐）。
+ *
+ * 这里不复用 common 的类型而抄一份：本模块前端只消费 `@domain` 与少量 common 导出，
+ * 频率编辑器也没引进来（职责的频率表单是简化版：每天/每周/间隔）。等职责表单升级成
+ * 完整频率编辑器时再换成 common 的 Frequency，届时删掉这段。
+ */
+export interface RoutineFrequencyWire {
+  mode: 'cycle' | 'interval'
+  kind: 'once' | 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly'
+  time: string
+  weekdays: number[]
+  monthlyDay: string
+  month: string
+  day: string
+  onceAt: string
+  intervalHours: string
+}
+
+/** 可订阅的事件类型（与 backend RoutineEventKind 对齐）。 */
+export type RoutineEventKindWire = 'task.completed' | 'task.cancelled' | 'meeting.closed'
+
+/** 职责（backend EmployeeRoutine 的 JSON 投影）。 */
+export interface RoutineWire {
+  id: string
+  employeeId: string
+  teamId: string | null
+  name: string
+  prompt: string
+  triggerType: 'schedule' | 'event'
+  frequency: RoutineFrequencyWire | null
+  validity: { longTerm: boolean; start: string; end: string }
+  eventKind: RoutineEventKindWire | null
+  enabled: boolean
+  nextRunAt: number | null
+  lastRunAt: number | null
+  runCount: number
+  lastError: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+/** 新建 / 更新职责的入参（带 id = 更新）。 */
+export interface RoutineUpsertWire {
+  id?: string
+  employeeId: string
+  teamId?: string | null
+  name: string
+  prompt: string
+  triggerType: 'schedule' | 'event'
+  frequency?: RoutineFrequencyWire | null
+  validity?: { longTerm: boolean; start: string; end: string }
+  eventKind?: RoutineEventKindWire | null
+  enabled?: boolean
+}
+
 /** 数字员工 RPC channel（与 backend EMPLOYEE_CHANNEL 对齐）。 */
 export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
 
@@ -43,18 +101,23 @@ export const EMPLOYEE_METHODS = {
   // P1 会话选择器：某员工全部会话（含已归档），按最近活跃倒序
   sessionList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionList`,
   chatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatSend`,
-  // S9 roster 投影 + 团队 CRUD + 员工启停
+  // S9 roster 投影 + 群聊 CRUD + 员工启停
   roster: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/roster`,
   employeeSetStatus: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/setStatus`,
   // 聊天窗口聚合（左侧「任务」tab：单聊 + 群聊按最近活跃排序）
   conversations: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/conversations`,
-  // S23 团队构建器：员工创建/编辑（upsert 服务端二次校验）/删除
+  // S23 群聊构建器：员工创建/编辑（upsert 服务端二次校验）/删除
   employeeUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/upsert`,
   employeeRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/remove`,
   teamUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamUpsert`,
   teamRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemove`,
   teamAddMember: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamAddMember`,
   teamRemoveMember: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemoveMember`,
+  // G1（2026-11-01）常驻职责（Routine）：定时 / 事件触发
+  routineList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineList`,
+  routineUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineUpsert`,
+  routineRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineRemove`,
+  routineToggle: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/routineToggle`,
   // S12 员工间消息（mailbox 转发路由）
   mailboxSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxSend`,
   mailboxRecover: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxRecover`,
@@ -82,7 +145,7 @@ export const EMPLOYEE_METHODS = {
   taskTokenUsage: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTokenUsage`,
   // S16 任务执行检查点（进度/失败，CAS 保护）
   taskProgress: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskProgress`,
-  // S18 团队聊天室（协作消息落 SQLite）
+  // S18 群聊聊天室（协作消息落 SQLite）
   teamChatList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatList`,
   teamChatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatSend`,
   // 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（session/prompt queue）
@@ -102,13 +165,13 @@ export const EMPLOYEE_METHODS = {
   employeeInterrupt: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/interrupt`,
   employeeResume: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/resume`,
   employeeInterruptState: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/interruptState`,
-  /** 重开会话（2026-10-29）：关旧建新，新会话按当前团队工作空间建 cwd。 */
+  /** 重开会话（2026-10-29）：关旧建新，新会话按当前群聊工作空间建 cwd。 */
   sessionRestart: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionRestart`,
   approvalPending: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/approvalPending`,
   approvalRespond: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/approvalRespond`,
   // S22 审计双记（employeeId + userId 留痕；S24 审计报表复用）
   auditList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/auditList`,
-  // S25 IM 桥接绑定（外部会话键 ↔ 员工/团队；绑定管理在员工/团队详情）
+  // S25 IM 桥接绑定（外部会话键 ↔ 员工/群聊；绑定管理在员工/群聊详情）
   imBindings: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBindings`,
   imBind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBind`,
   imUnbind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imUnbind`,
@@ -130,7 +193,7 @@ export interface InstalledSkillWire {
 /** 聊天窗口聚合项（对齐 backend EmployeeConversation；左侧「任务」tab 数据源）。 */
 export interface EmployeeConversation {
   kind: 'chat' | 'team'
-  /** chat = 员工 id；team = 团队 id */
+  /** chat = 员工 id；team = 群聊 id */
   id: string
   title: string
   lastActiveAt: number
@@ -153,11 +216,11 @@ export interface EmployeeChatOpenResult {
   lastActiveAt: number
   /** true = 复用了既有会话（可继续）；false = 本次新建 */
   existing: boolean
-  /** 该会话建立时的 cwd（= 沙箱可写根）；null = 未知（历史行 / 未配团队工作空间） */
+  /** 该会话建立时的 cwd（= 沙箱可写根）；null = 未知（历史行 / 未配群聊工作空间） */
   cwd: string | null
-  /** 团队当前工作空间；null = 未配置 */
+  /** 群聊当前工作空间；null = 未配置 */
   expectedCwd: string | null
-  /** true = 会话仍在旧目录（团队空间改过了）→ 提示「重开会话」 */
+  /** true = 会话仍在旧目录（群聊空间改过了）→ 提示「重开会话」 */
   workspaceDrifted: boolean
   /** 本次打开是否触发了自动重构（2026-10-31）；非 null = 刚重开的新会话 → 聊天里显示归档提示 */
   rebuilt: {
@@ -223,7 +286,7 @@ export interface MailboxDeadLetterWire {
   deadLetteredAt: number | null
 }
 
-/** 团队任务 wire（对齐 backend TeamTask / @dasep-ai/common，S14）。 */
+/** 群聊任务 wire（对齐 backend TeamTask / @dasep-ai/common，S14）。 */
 export interface TeamTaskWire {
   id: string
   teamId: string
@@ -266,7 +329,7 @@ export interface TaskArtifactItemWire {
   mtime: number
 }
 
-/** 产物分组（对齐 backend TaskArtifactGroup）：session = 任务会话目录（整目录即产物）；team-fallback = 团队空间 + mtime 过滤。 */
+/** 产物分组（对齐 backend TaskArtifactGroup）：session = 任务会话目录（整目录即产物）；team-fallback = 群聊空间 + mtime 过滤。 */
 export interface TaskArtifactGroupWire {
   root: string
   source: 'session' | 'team-fallback'
@@ -304,7 +367,7 @@ export interface TaskUsageWire {
   available: boolean
 }
 
-/** 团队聊天室消息 wire（对齐 backend ChatMessage / @dasep-ai/common，S18）。 */
+/** 群聊聊天室消息 wire（对齐 backend ChatMessage / @dasep-ai/common，S18）。 */
 export interface TeamChatMessageWire {
   id: string
   teamId: string
@@ -318,7 +381,7 @@ export interface TeamChatMessageWire {
    * 群聊窗口据此渲染「本次任务拆分」卡片（其余消息为空数组）。
    */
   taskIds?: string[]
-  /** MCP-UI 预埋：后端补齐团队消息的工具调用数据后写入此字段，前端 TeamChat 即直接亮起（与 TeamChatMessage 同构透传）。 */
+  /** MCP-UI 预埋：后端补齐群聊消息的工具调用数据后写入此字段，前端 TeamChat 即直接亮起（与 TeamChatMessage 同构透传）。 */
   mockUi?: MockUiDefinition | null
 }
 
@@ -332,7 +395,7 @@ export interface TeamChatRunningWire {
   sessionId: string
   /** 最近一次投喂时刻（毫秒；TTL 10 分钟内视为运行中）。 */
   startedAt: number
-  /** true = 该员工是本团队 Lead（无 @ 的追加默认投它）。 */
+  /** true = 该员工是本群聊 Lead（无 @ 的追加默认投它）。 */
   isLead: boolean
 }
 
@@ -476,13 +539,13 @@ export function useEmployeeRpc() {
         rpc.call<EmployeeChatSendResult>(EMPLOYEE_METHODS.chatSend, {
           args: { employeeId, message, attachments: attachments ?? [] },
         }),
-      // S9 roster + 团队 CRUD + 员工启停
+      // S9 roster + 群聊 CRUD + 员工启停
       roster: () => rpc.call<RosterProjection>(EMPLOYEE_METHODS.roster, { args: {} }),
       // 聊天窗口聚合（左侧「任务」tab）
       conversations: () => rpc.call<EmployeeConversation[]>(EMPLOYEE_METHODS.conversations, { args: {} }),
       employeeSetStatus: (id: string, status: 'active' | 'disabled') =>
         rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeSetStatus, { args: { id, status } }),
-      // S23 团队构建器：upsert（新建不传 id / 编辑传 id 合并更新；服务端二次校验）/ remove
+      // S23 群聊构建器：upsert（新建不传 id / 编辑传 id 合并更新；服务端二次校验）/ remove
       employeeUpsert: (input: {
         id?: string
         name: string
@@ -495,6 +558,8 @@ export function useEmployeeRpc() {
         sandboxMode?: string
         memoryScope?: string | null
         contextMode?: string
+        /** 长期记忆开关（默认开；关闭后不再注入 SELF.md / TEAM.md）。 */
+        longTermMemory?: boolean
         status?: 'active' | 'disabled'
         skills?: string[]
         capabilityAllowlist?: string[]
@@ -511,8 +576,8 @@ export function useEmployeeRpc() {
         /** 头像 id（前端头像目录键；null=清除回默认群头像） */
         avatar?: string | null
         /**
-         * 团队成员（employee 型）全量清单：显式传入且非空时服务端**全量替换**成员行
-         * （2026-10-30 创建团队页新增「团队成员」多选；不传/空数组 = 不动已有成员）。
+         * 群聊成员（employee 型）全量清单：显式传入且非空时服务端**全量替换**成员行
+         * （2026-10-30 创建群聊页新增「群聊成员」多选；不传/空数组 = 不动已有成员）。
          */
         members?: ReadonlyArray<{ memberType: 'employee' | 'human'; employeeId?: string; userId?: string; teamRole?: string | null }>
       }) =>
@@ -536,11 +601,11 @@ export function useEmployeeRpc() {
       taskCreate: (input: { teamId: string; title: string; description?: string | null; ownerId?: string | null; blockedBy?: string[] }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskCreate, { args: input }),
       taskList: (teamId: string) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { teamId } }),
-      /** P1-2：多团队批量拉取（后端 IN 查询），把任务板「按团队数扇出」收敛为单次调用 */
+      /** P1-2：多群聊批量拉取（后端 IN 查询），把任务板「按群聊数扇出」收敛为单次调用 */
       taskListByTeams: (teamIds: string[]) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { teamIds } }),
       /** 按 id 批量取（聊天「本次拆分」卡片：只取该次派出的那几条任务的最新状态） */
       taskListByIds: (ids: string[]) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { ids } }),
-      /** 按负责人查全部任务（跨团队；2026-10-31 单聊「任务列表」浮动面板）。 */
+      /** 按负责人查全部任务（跨群聊；2026-10-31 单聊「任务列表」浮动面板）。 */
       taskListByOwner: (ownerId: string) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { ownerId } }),
       taskUpdate: (id: string, expectedRevision: number, patch: { title?: string; description?: string | null; blockedBy?: string[] }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskUpdate, { args: { id, expectedRevision, patch } }),
@@ -556,7 +621,7 @@ export function useEmployeeRpc() {
         rpc.call<{ task: TeamTaskWire; notified: boolean; cancelledTurn: boolean }>(EMPLOYEE_METHODS.taskCancel, {
           args: { id, expectedRevision, ...(reason !== undefined && reason.trim() !== '' ? { reason } : {}) },
         }),
-      // S15 TaskRouter：目标 → 子任务 DAG 创建；派发 → 员工会话（from 默认团队 Lead）
+      // S15 TaskRouter：目标 → 子任务 DAG 创建；派发 → 员工会话（from 默认群聊 Lead）
       taskPlan: (teamId: string, goal: string, assignTo?: string | null) =>
         rpc.call<TaskPlanResult>(EMPLOYEE_METHODS.taskPlan, { args: { teamId, goal, assignTo: assignTo ?? null } }),
       taskDispatch: (taskId: string, toEmployeeId: string) =>
@@ -575,7 +640,7 @@ export function useEmployeeRpc() {
       // S16：记录进度/失败（CAS 保护；checkpoint 可 null 清空；failed 标失败+重试计数）
       taskProgress: (id: string, expectedRevision: number, patch: { checkpoint?: { note: string; stage?: string; at: number } | null; failed?: { reason: string } }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskProgress, { args: { id, expectedRevision, patch } }),
-      // S18 团队聊天室（协作消息落 SQLite；TeamChat 共享组件数据通道）
+      // S18 群聊聊天室（协作消息落 SQLite；TeamChat 共享组件数据通道）
       teamChatList: (teamId: string, opts?: { limit?: number; before?: string; after?: string }) =>
         rpc.call<TeamChatMessageWire[]>(EMPLOYEE_METHODS.teamChatList, { args: { teamId, ...opts } }),
       teamChatSend: (teamId: string, content: string, senderKind: 'employee' | 'human', senderId: string, senderName: string) =>
@@ -609,7 +674,7 @@ export function useEmployeeRpc() {
       resume: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.employeeResume, { args: { employeeId } }),
       interruptState: (employeeId: string) =>
         rpc.call<{ employeeId: string; interrupted: boolean; interruptedAt: number | null } | null>(EMPLOYEE_METHODS.employeeInterruptState, { args: { employeeId } }),
-      /** 重开会话：关旧建新（新会话按当前团队工作空间建 cwd；任务会话会补投上下文）。 */
+      /** 重开会话：关旧建新（新会话按当前群聊工作空间建 cwd；任务会话会补投上下文）。 */
       sessionRestart: (employeeId: string, chatKind: 'chat' | 'test' | 'team' | 'task', sessionKey?: string) =>
         rpc.call<EmployeeSessionRestartResult>(EMPLOYEE_METHODS.sessionRestart, { args: { employeeId, chatKind, sessionKey: sessionKey ?? '' } }),
       approvalPending: (filter?: { teamId?: string; employeeId?: string; sessionId?: string; teamIds?: string[] }) =>
@@ -632,6 +697,15 @@ export function useEmployeeRpc() {
       /** 默认档解析（绑定优先 → 名字/昵称匹配 → null）：前端「试一句话」与 im 入站共用。 */
       imResolveText: (input: { channel: 'wechat' | 'qq'; externalKey?: string; text: string }) =>
         rpc.call<ImResolveResult>(EMPLOYEE_METHODS.imResolveText, { args: input }),
+      // G1（2026-11-01）常驻职责：定时 / 事件触发
+      /** 职责列表（不传 employeeId = 全库）。 */
+      routineList: (employeeId?: string) =>
+        rpc.call<RoutineWire[]>(EMPLOYEE_METHODS.routineList, { args: employeeId === undefined ? {} : { employeeId } }),
+      /** 新建（无 id）/ 更新（带 id）。 */
+      routineUpsert: (input: RoutineUpsertWire) => rpc.call<RoutineWire>(EMPLOYEE_METHODS.routineUpsert, { args: input }),
+      routineRemove: (id: string) => rpc.call<boolean>(EMPLOYEE_METHODS.routineRemove, { args: { id } }),
+      routineToggle: (id: string, enabled: boolean) =>
+        rpc.call<RoutineWire>(EMPLOYEE_METHODS.routineToggle, { args: { id, enabled } }),
     }),
     [rpc],
   )

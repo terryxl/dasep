@@ -1,7 +1,7 @@
 /**
  * 聊天窗口右侧浮动「任务列表」竖条（2026-10-31）。
  *
- * 数据面：父级拉取并过滤（群聊 = 团队任务；单聊 = 该员工跨团队全部任务），本组件只渲染。
+ * 数据面：父级拉取并过滤（群聊 = 群聊任务；单聊 = 该员工跨群聊全部任务），本组件只渲染。
  * 行列：标题 / 状态 / 执行耗时 / 执行人；行悬浮出「⋮」→ 弹层三动作：
  *   - 详细：面板内浮层看全字段（描述 / 检查点 / 最近失败 / 时间）；
  *   - 叫停：回调给父级（confirm + taskCancel，会真打断正在跑的轮次）；
@@ -29,13 +29,13 @@ function timeText(ms: number): string {
 }
 
 export default function TaskListPanel({ title, tasks, empNameOf, teamNameOf, stopBusyId, onClose, onStop, onQuote }: {
-  /** 面板抬头（「团队任务」/「{员工名} 的任务」）。 */
+  /** 面板抬头（「群聊任务」/「{员工名} 的任务」）。 */
   title: string
   /** 已按「执行中在前、排队在后」排好的当前任务（completed / 已叫停不进）。 */
   tasks: readonly TeamTaskWire[]
   /** 员工 id → 显示名（执行人列）。 */
   empNameOf: (id: string | null) => string
-  /** 团队 id → 显示名（单聊跨团队时给每行标归属；群聊不传）。 */
+  /** 群聊 id → 显示名（单聊跨群聊时给每行标归属；群聊不传）。 */
   teamNameOf?: (id: string) => string
   /** 叫停请求进行中的任务 id（父级持有，按钮转圈禁点）。 */
   stopBusyId: string | null
@@ -69,8 +69,8 @@ export default function TaskListPanel({ title, tasks, empNameOf, teamNameOf, sto
           const running = t.status === 'in_progress'
           const busy = stopBusyId === t.id
           return (
-            <div key={t.id} className={styles.taskRow}>
-              <div className={styles.taskRowMain}>
+            <div key={t.id} className={styles.taskFloatRow}>
+              <div className={styles.taskFloatRowMain}>
                 <span className={styles.taskRowTitle} title={t.title}>{t.title}</span>
                 <span className={running ? styles.taskPillRun : styles.taskPillWait}>
                   {running ? '执行中' : '排队中'}
@@ -82,7 +82,7 @@ export default function TaskListPanel({ title, tasks, empNameOf, teamNameOf, sto
                 </span>
                 <span className={styles.taskRowCell} title="执行人">{empNameOf(t.ownerId)}</span>
                 {teamNameOf !== undefined && (
-                  <span className={styles.taskRowCellTeam} title="所属团队">{teamNameOf(t.teamId)}</span>
+                  <span className={styles.taskRowCellTeam} title="所属群聊">{teamNameOf(t.teamId)}</span>
                 )}
                 <button
                   type="button"
@@ -127,7 +127,7 @@ export default function TaskListPanel({ title, tasks, empNameOf, teamNameOf, sto
               <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>状态</span><span>{detail.cancelledAt !== null ? '已叫停' : detail.status === 'in_progress' ? '执行中' : detail.status === 'pending' ? '排队中' : '已完成'}</span></div>
               <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>执行人</span><span>{empNameOf(detail.ownerId)}</span></div>
               {teamNameOf !== undefined && (
-                <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>团队</span><span>{teamNameOf(detail.teamId)}</span></div>
+                <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>群聊</span><span>{teamNameOf(detail.teamId)}</span></div>
               )}
               <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>创建</span><span>{timeText(detail.createdAt)}</span></div>
               <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>开工</span><span>{detail.claimedAt !== null ? timeText(detail.claimedAt) : '—'}</span></div>

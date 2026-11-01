@@ -149,7 +149,7 @@ const userFemale = (
     <path d="M4.5 21c0-3.6 3.4-5.5 7.5-5.5s7.5 1.9 7.5 5.5" />
   </Svg>
 );
-/** 群 / 团队：两个人形并排（前排完整 + 后排露头肩），用于团队行与群头像。 */
+/** 群 / 群聊：两个人形并排（前排完整 + 后排露头肩），用于群聊行与群头像。 */
 const group = (
   <Svg>
     <circle cx="9.2" cy="8.2" r="3.3" />
@@ -237,7 +237,7 @@ export const AVATAR_CHOICES: AvatarChoice[] = [
   { id: "a34", bg: "linear-gradient(135deg, #38bdf8, #0369a1)", icon: robot },
   { id: "a35", bg: "linear-gradient(135deg, #e879f9, #86198f)", icon: robot },
   { id: "a36", bg: "linear-gradient(135deg, #4ade80, #166534)", icon: robot },
-  // ── 群 / 团队（多人）· 同一 glyph 配不同底色；团队行按名字哈希固定取一个 ──
+  // ── 群 / 群聊（多人）· 同一 glyph 配不同底色；群聊行按名字哈希固定取一个 ──
   { id: "a37", bg: "linear-gradient(135deg, #7c9cff, #3b5bdb)", icon: group },
   { id: "a38", bg: "linear-gradient(135deg, #2dd4bf, #0e7490)", icon: group },
   { id: "a39", bg: "linear-gradient(135deg, #c084fc, #7c3aed)", icon: group },
@@ -255,7 +255,7 @@ export function avatarById(id: string | null | undefined): AvatarChoice | undefi
 /** 群头像配色池（AVATAR_CHOICES 里的 group glyph 那几条）。 */
 const GROUP_IDS = ["a37", "a38", "a39", "a40", "a41", "a42"];
 
-/** 群 / 团队头像：按名字哈希在群配色里固定取一个 —— 同一团队每次渲染同色，不同团队大概率不同色。 */
+/** 群 / 群聊头像：按名字哈希在群配色里固定取一个 —— 同一群聊每次渲染同色，不同群聊大概率不同色。 */
 export function groupAvatar(name: string): AvatarChoice {
   let h = 0;
   for (let i = 0; i < name.length; i += 1) h = (h * 31 + name.charCodeAt(i)) >>> 0;
@@ -263,7 +263,7 @@ export function groupAvatar(name: string): AvatarChoice {
   return AVATAR_CHOICES.find((a) => a.id === id) ?? AVATAR_CHOICES[0]!;
 }
 
-/** 多人群 glyph（白色线性风格），供「创建团队」等入口按钮复用（不占头像目录 id）。 */
+/** 多人群 glyph（白色线性风格），供「创建群聊」等入口按钮复用（不占头像目录 id）。 */
 export const groupGlyph = group;
 
 /** 员工头像解析（侧栏员工行 / 聊天窗口头部 / 任务行**同一口径**）：自选 avatar → 同名模板 → 默认蓝人形。 */

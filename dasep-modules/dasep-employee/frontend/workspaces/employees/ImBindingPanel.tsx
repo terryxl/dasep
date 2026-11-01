@@ -24,7 +24,7 @@
  * 落绑定；名字路由（`employee/imResolveText`）已经就绪，等入站接入即生效。
  *
  * ## 语义（对齐 backend employee/imBindings · imBind · imUnbind）
- * 绑定 = 外部会话键（微信 from_user_id / room_id；QQ openid / channel_id）→ 员工/团队 UUID。
+ * 绑定 = 外部会话键（微信 from_user_id / room_id；QQ openid / channel_id）→ 员工/群聊 UUID。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createDshRpc, type ImBindingWire, type ImChannelId } from '@dasep-ai/common'
@@ -47,7 +47,7 @@ interface ImBindingPanelProps {
   target: ImBindTarget | null
 }
 
-const KIND_LABEL: Record<'employee' | 'team', string> = { employee: '员工', team: '团队' }
+const KIND_LABEL: Record<'employee' | 'team', string> = { employee: '员工', team: '群聊' }
 
 /** 通道标签（顺序即展示顺序；**QQ 在前**，与用户口径一致）。 */
 const CHANNEL_TABS: Array<{ id: ImChannelId; name: string }> = [
