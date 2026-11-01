@@ -52,6 +52,14 @@ export interface ChainEntry {
    * 每次模型调用都会把整份工具定义重发一遍，这就是每轮「固定底座」的大头（实测 24 个 ≈ 5.4k tok）。
    */
   tools?: ChainToolInfo[];
+  /**
+   * 本条的 token 消耗尾缀（k 单位，ChainLog 统一渲染在标题后）。
+   *  - 模型回复（reply）：优先 `data.usage` 真实上报（`in X · out Y tok`），缺 usage 回退字符估算；
+   *  - 其余条目：按本条内容字符数折算估算（CHARS_PER_TOKEN，非计费口径）。
+   *  request（系统提示/工具定义）与 inject 的估算**历史就拼在 title 里**，不再重复给 tokens
+   *  （tests/chain-entries.test.ts 锁了那两个 title 格式）。
+   */
+  tokens?: string;
 }
 
 /** 发送给模型的上下文条目（重构的"提示词"）。 */
@@ -82,6 +90,34 @@ function estimateTokens(chars: number): number {
 function fmtTok(n: number): string {
   const k = n / 1000;
   return `${k < 10 ? k.toFixed(2) : k.toFixed(1)}k`;
+}
+
+/**
+ * 窄化 `assistant/message.data.usage`（DSH TokenUsage：inputTokens/outputTokens 可空）。
+ * 两项都缺 → null（调用方回退字符估算）。
+ */
+function usageOf(data: Record<string, DshJsonValue> | null): { in: number; out: number } | null {
+  const u = asRecord(data?.usage);
+  if (!u) return null;
+  const inputTokens = asNum(u.inputTokens) ?? 0;
+  const outputTokens = asNum(u.outputTokens) ?? 0;
+  if (u.inputTokens === undefined && u.outputTokens === undefined) return null;
+  return { in: inputTokens, out: outputTokens };
+}
+
+/** 真实 usage → 尾缀（`in 6.56k · out 0.10k tok`）；缺 usage 时按文本长度回退估算。 */
+function tokSuffix(
+  data: Record<string, DshJsonValue> | null,
+  fallbackChars: number,
+): string {
+  const u = usageOf(data);
+  if (u) {
+    const parts: string[] = [];
+    if (u.in > 0 || u.out === 0) parts.push(`in ${fmtTok(u.in)}`);
+    if (u.out > 0) parts.push(`out ${fmtTok(u.out)}`);
+    if (parts.length > 0) return `${parts.join(" · ")} tok`;
+  }
+  return `≈ ${fmtTok(estimateTokens(fallbackChars))} tok`;
 }
 
 /** JSON 值的序列化字符数（工具定义体积口径；序列化失败按 0 计）。 */
@@ -155,7 +191,7 @@ export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | nu
           callId: null,
         };
       }
-      return { kind: "prompt", type, seq, at: time, title: text, detail: text, callId: null };
+      return { kind: "prompt", type, seq, at: time, title: text, detail: text, callId: null, tokens: `≈ ${fmtTok(estimateTokens(text.length))} tok` };
     }
     case "system/message": {
       // 系统提示：每次请求都整份重发（底座第二大头，实测 3051 字符 ≈ 848 tok）。

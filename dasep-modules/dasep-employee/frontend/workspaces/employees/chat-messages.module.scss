@@ -168,6 +168,20 @@
   min-width: 0;
   min-height: 22px;
 }
+/* 连续 AI 消息的组内后续条目：不重复「名字头行」（对齐新建任务聊天页的轮次分组口径——
+   一轮只报一次名，避免「头像+名字」空行连刷）。操作行（时间+按钮）平时隐藏但占位
+   （visibility 而非 display，22px 高度恒在，hover 浮现时不跳动），hover 本条消息时显示。 */
+.aiHeadSub {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  min-height: 22px;
+  visibility: hidden;
+}
+.aiRow:hover .aiHeadSub {
+  visibility: visible;
+}
 .aiName {
   position: relative;
   font-size: 14px;

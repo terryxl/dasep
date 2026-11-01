@@ -117,6 +117,7 @@ function timeLabel(at: Date): string {
  */
 const MessageRow = memo(function MessageRow({
   msg,
+  showHead,
   executorName,
   executorAvatar,
   onMention,
@@ -124,6 +125,8 @@ const MessageRow = memo(function MessageRow({
   showThinking,
 }: {
   msg: ChatMsg
+  /** 连续 AI 消息是否为组首（组首才显示「头像+名字」头行，组内后续只留 hover 操作行）。 */
+  showHead: boolean
   executorName: string
   executorAvatar: ReactNode
   onMention: (name: string) => void
@@ -194,38 +197,62 @@ const MessageRow = memo(function MessageRow({
         {executorAvatar}
       </span>
       <div className={styles.aiMain}>
-        {/* 名字头行：名字 → 时间 → （悬浮时）按钮行；点击名字/头像即 @ 到输入框 */}
-        <div className={styles.aiHead}>
-          <span
-            className={styles.aiName}
-            title="点击 @TA"
-            onClick={() => onMention(executorName)}
-          >
-            {executorName}
-          </span>
-          <span className={styles.aiTime}>{timeLabel(msg.at)}</span>
-          <div className={styles.aiActions}>
-            <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
-              {ICONS['copy']}
-            </button>
-            <button
-              type="button"
-              className={styles.aiAct}
-              data-tip="引用回复"
-              aria-label="引用回复"
-              onClick={() =>
-                onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })
-              }
+        {/* 名字头行（组首）：名字 → 时间 → （悬浮时）按钮行；点击名字/头像即 @ 到输入框。
+            组内后续条目不重复名字头行（对齐「新建任务」聊天页的轮次分组口径：一轮只报一次名），
+            只留一条 hover 本条才浮现的操作行（时间 + 复制/引用），平时隐占位不显。 */}
+        {showHead ? (
+          <div className={styles.aiHead}>
+            <span
+              className={styles.aiName}
+              title="点击 @TA"
+              onClick={() => onMention(executorName)}
             >
-              {ICONS['reply']}
-            </button>
+              {executorName}
+            </span>
+            <span className={styles.aiTime}>{timeLabel(msg.at)}</span>
+            <div className={styles.aiActions}>
+              <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
+                {ICONS['copy']}
+              </button>
+              <button
+                type="button"
+                className={styles.aiAct}
+                data-tip="引用回复"
+                aria-label="引用回复"
+                onClick={() =>
+                  onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })
+                }
+              >
+                {ICONS['reply']}
+              </button>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className={styles.aiHeadSub}>
+            <span className={styles.aiTime}>{timeLabel(msg.at)}</span>
+            <div className={styles.aiActions}>
+              <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
+                {ICONS['copy']}
+              </button>
+              <button
+                type="button"
+                className={styles.aiAct}
+                data-tip="引用回复"
+                aria-label="引用回复"
+                onClick={() =>
+                  onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })
+                }
+              >
+                {ICONS['reply']}
+              </button>
+            </div>
+          </div>
+        )}
         {/* 思考执行瞬态：仅在流式/working 时显示，结束即隐藏 */}
         {showThinking && (
           <div className={styles.thinking}>
             <span className={styles.thinkingDot} />
-            思考执行中…
+            回复中…
           </div>
         )}
         {/* 正文气泡 */}
@@ -261,6 +288,7 @@ const MessageRow = memo(function MessageRow({
 }, (prev, next) => {
   return (
     prev.msg === next.msg &&
+    prev.showHead === next.showHead &&
     prev.executorName === next.executorName &&
     prev.executorAvatar === next.executorAvatar &&
     prev.showThinking === next.showThinking &&
@@ -296,10 +324,29 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   /** 头像节点一次性解析（缺省 → 默认头像）：身份稳定，memo 行才不会被无谓重渲染。 */
   const avatarNode = useMemo(() => resolveAvatar(executorAvatar), [executorAvatar])
 
-  /** 最后一条 AI 消息下标（「思考执行中…」只挂在这一条上）。 */
+  /**
+   * 可见消息：过滤「空 AI 定稿条目」（无正文/无附件/无 mockUi —— DSH 一轮里的纯工具回合中间壳）。
+   * 这类条目一轮可能产出多条，照渲染就是「头像+名字」空行连刷（2026-10-31 用户截图），
+   * 与「新建任务」聊天页按轮次分组的口径不符。**末尾一条保留**：working 时瞬态要挂在它上面。
+   */
+  const visible = useMemo(() => {
+    let lastAi = -1
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]!.role === 'ai') {
+        lastAi = i
+        break
+      }
+    }
+    return messages.filter((m, i) => {
+      if (m.role !== 'ai' || i === lastAi) return true
+      return m.text !== '' || (m.attachments?.length ?? 0) > 0 || !!m.mockUi
+    })
+  }, [messages])
+
+  /** 可见列表里的最后一条 AI 消息下标（「回复中…」瞬态只挂在这一条上）。 */
   let lastAiIndex = -1
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]!.role === 'ai') {
+  for (let i = visible.length - 1; i >= 0; i--) {
+    if (visible[i]!.role === 'ai') {
       lastAiIndex = i
       break
     }
@@ -383,10 +430,11 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
         {messages.length === 0 && status === 'ready' && (
           <div className={styles.empty}>暂无消息</div>
         )}
-        {messages.map((m, i) => (
+        {visible.map((m, i) => (
           <MessageRow
             key={m.id}
             msg={m}
+            showHead={m.role !== 'ai' || i === 0 || visible[i - 1]!.role !== 'ai'}
             executorName={executorName}
             executorAvatar={avatarNode}
             onMention={onMention}

@@ -31,11 +31,10 @@ import type { EmployeeDetail, TeamDetail, RosterProjection } from '@domain/index
 import {
   useEmployeeRpc,
   type EmployeeConversation,
-  type TeamTaskWire,
 } from './services/employee.rpc'
 import type { EmployeeMenuAction } from './EmployeeMenu'
 import type { TeamMenuAction } from './TeamMenu'
-import type { EmpTabRow, SideEntry, TaskChatRow } from './Sidebar'
+import type { EmpTabRow } from './Sidebar'
 import { buildEmployeeTeamMap, usePins, type EmpSettingTarget } from './shared'
 import styles from './employees.module.scss'
 
@@ -71,13 +70,9 @@ export default function Employees() {
   const [employees, setEmployees] = useState<EmployeeDetail[] | null>(null)
   const [teams, setTeams] = useState<TeamDetail[] | null>(null)
   const [roster, setRoster] = useState<RosterProjection | null>(null)
-  // 左侧任务 tab：单聊会话列表（聊天窗口聚合）
+  // 左侧会话（员工 tab 行最近对话时间、置顶排序用）
   const [conversations, setConversations] = useState<EmployeeConversation[] | null>(null)
-  // 全团队任务（任务 tab 会话行「最近任务名」数据源；与任务板同一条取数口径）
-  const [allTasks, setAllTasks] = useState<TeamTaskWire[]>([])
   const [error, setError] = useState<string | null>(null)
-  // 左侧双 tab：任务（聊天窗口列表）/ 员工（员工+团队混排）；默认进「任务」
-  const [sideTab, setSideTab] = useState<'tasks' | 'employees'>('tasks')
   // 置顶（员工 tab 混排的排序权重；localStorage 持久化）
   const pinCtl = usePins()
   // 会话窗口：单聊员工 id / 选中团队 id / 审计报告（三者互斥占据右侧区域）
@@ -124,11 +119,6 @@ export default function Employees() {
         setTeams(team)
         setRoster(ros)
         setConversations(conv)
-        // 任务名数据源：全团队任务一次拉回（团队量小；失败降级为空 → 行标题回落名字）
-        const lists = await Promise.all(
-          team.map((t) => rpc.taskList(t.id).catch(() => [] as TeamTaskWire[])),
-        )
-        setAllTasks(lists.flat())
       })
       .catch((err: unknown) => {
         setError(err instanceof Error ? err.message : String(err))
@@ -269,51 +259,6 @@ export default function Employees() {
   )
 
   /**
-   * 会话 id → 最近任务名（任务 tab 会话行主标题）：员工会话取其名下（ownerId）最近一条任务，
-   * 团队会话取该团队最近一条任务；没有任务的回落原名字（员工名 / 团队名）。
-   */
-  const taskTitleMap = useMemo(() => {
-    const byOwner = new Map<string, TeamTaskWire>()
-    const byTeam = new Map<string, TeamTaskWire>()
-    for (const t of allTasks) {
-      if (t.ownerId !== null) {
-        const cur = byOwner.get(t.ownerId)
-        if (cur === undefined || t.updatedAt > cur.updatedAt) byOwner.set(t.ownerId, t)
-      }
-      const curT = byTeam.get(t.teamId)
-      if (curT === undefined || t.updatedAt > curT.updatedAt) byTeam.set(t.teamId, t)
-    }
-    const map = new Map<string, string>()
-    for (const c of conversations ?? []) {
-      const hit = c.kind === 'chat' ? byOwner.get(c.id) : byTeam.get(c.id)
-      if (hit !== undefined) map.set(c.id, hit.title)
-    }
-    return map
-  }, [allTasks, conversations])
-
-  /**
-   * 任务 tab 的任务行（2026-10-30 用户口径修正）：**主标题 = 任务名**（不是员工名），
-   * 副标题 = 员工名 / 团队名。只列「有负责人」的任务（能开该任务的独立会话）；
-   * 未认领任务点开只能进任务板，放进来反而误导，故不列。
-   * 一行 = 一个任务（同一员工多任务就是多行），按最近更新倒序。
-   */
-  const taskChatRows = useMemo<TaskChatRow[]>(() => {
-    const empName = new Map((employees ?? []).map((e) => [e.id, e.name] as const))
-    const teamName = new Map((teams ?? []).map((t) => [t.id, t.name] as const))
-    return allTasks
-      .filter((t) => t.ownerId !== null)
-      .slice()
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .map((t) => ({
-        taskId: t.id,
-        title: t.title,
-        subtitle: empName.get(t.ownerId!) ?? teamName.get(t.teamId) ?? '',
-        at: t.updatedAt,
-        employeeId: t.ownerId,
-      }))
-  }, [allTasks, employees, teams])
-
-  /**
    * 员工 tab 混排行：员工 + 团队合并，置顶在最前、其余按最近对话时间倒序。
    * （原来的「Lead 置顶」规则被置顶功能取代——想常驻就把谁置顶。）
    */
@@ -340,17 +285,12 @@ export default function Employees() {
   const selectedTeam = roster.teams.find((t) => t.id === selectedTeamId) ?? null
   const selectedTeamDetail = teams.find((t) => t.id === selectedTeamId) ?? null
   const chatEmp = chatFor !== null ? (employees.find((e) => e.id === chatFor) ?? null) : null
-  /** 左栏快捷入口高亮项：右侧独立页优先，其次审计报告；单聊/群聊/空态都不高亮。 */
-  const activeEntry: SideEntry | null = page
 
   return (
     <div className={styles.wrap}>
-      {/* 左栏：任务 / 员工 双 tab（懒加载；员工 tab = 员工+团队混排 + 行「…」弹层） */}
+      {/* 左栏：员工列表（懒加载；员工+团队混排 + 行「…」弹层；任务 tab 已移除，入口收进顶部加号弹层） */}
       <Suspense fallback={panelFallback()}>
         <Sidebar
-          sideTab={sideTab}
-          onSwitchTab={setSideTab}
-          conversations={conversations}
           teams={teams}
           sortedEmployees={empTabRows}
           employeeTeamMap={employeeTeamMap}
@@ -367,12 +307,6 @@ export default function Employees() {
           onTeamMenuAction={onTeamMenuAction}
           isPinnedEmp={pinCtl.isPinnedEmp}
           isPinnedTeam={pinCtl.isPinnedTeam}
-          lastActiveMap={lastActiveMap}
-          taskTitleMap={taskTitleMap}
-          activeEntry={activeEntry}
-          taskChatRows={taskChatRows}
-          onOpenTaskChat={openTaskChat}
-          taskChatOpen={taskChat !== null ? taskChat.taskId : null}
         />
       </Suspense>
 

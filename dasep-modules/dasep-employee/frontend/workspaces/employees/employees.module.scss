@@ -180,6 +180,87 @@
   outline: none;
 }
 
+/* 加号弹层：添加员工 / 创建群聊 / 会议室 / IM绑定 / 任务板（图标 + 文字，沿用快捷入口风格） */
+.ownerMenu {
+  position: absolute;
+  top: 46px;
+  right: 0;
+  z-index: 40;
+  min-width: 174px;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--work-bg);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: ownerMenuIn 0.14s ease-out;
+}
+
+@keyframes ownerMenuIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ownerMenuItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.ownerMenuItem:hover {
+  background: var(--white-04);
+}
+
+.ownerMenuIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  color: var(--text-2);
+}
+
+.ownerMenuIcon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.ownerMenuLabel {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 员工列表行第二行：描述（员工 role / 团队负责人），单行省略，空则整行隐藏 */
+.empDesc {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* —— 任务 tab：聊天窗口列表（单聊 + 群聊） —— */
 .convList {
   display: flex;
@@ -279,14 +360,16 @@
   padding: 7px 8px;
   border-radius: 8px;
   cursor: pointer;
-  transition: 0.12s;
+  /* 只过渡背景色：`transition: 0.12s` 是全属性过渡，任何尺寸抖动都会被动画化成
+     「整行滑一下」的晃动感（用户 2026-10-31 反馈）。 */
+  transition: background-color 0.12s ease;
   color: var(--nav-text);
 }
 
 .empRow:hover,
 .empRowHover {
+  /* hover 只做背景变色，不改字体 / 颜色 / 字号（用户 2026-10-31 要求） */
   background: var(--white-04);
-  color: var(--text);
 }
 
 .empRow1 {
@@ -345,13 +428,27 @@
   justify-content: center;
   width: 22px;
   height: 22px;
+  /* 负 margin 抵消按钮比文字行高出来的 3px：占位按文字高度算，行高与「没按钮」一致，
+     按钮自身仍是 22px 可点区域（行内 padding 7px 足够容纳，不会溢出）。 */
+  margin: -3px 0;
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--card);
   color: var(--text-3);
   cursor: pointer;
-  transition: 0.12s;
+  /* 常驻占位、只切透明度：条件渲染会让 22px 按钮在 hover 时插入第一行 →
+     行高被撑大、第二行下移，看起来就是「标题副标题间距变大 + 整行晃一下」。 */
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+/* 鼠标悬停行（或行处于高亮 / 菜单已打开）才显出「…」按钮 */
+.empRow:hover .dotsBtn,
+.empRowHover .dotsBtn {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .dotsBtn:hover {
