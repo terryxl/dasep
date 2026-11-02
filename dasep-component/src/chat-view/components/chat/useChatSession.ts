@@ -396,6 +396,32 @@ function eventToEntry(rec: Record<string, DshJsonValue>): Entry | null {
   return null;
 }
 
+/**
+ * 收集一批 wire 事件里 `surfaceOp=replace` 的折叠区间（compact / 消息删除共用同一协议）。
+ *
+ * 为什么加载路径必须自己收：增量路径（applyEvent）收到 replace 事件时会就地剔除视图条目，
+ * 但**快照 / 翻页 / 缺口补拉**是把历史事件整段重放成 durable 列表 —— 重放里包含被替换的原事件
+ * 和替换事件本身，而 `eventToEntry` 只认 user/assistant 消息、把 system/message 与
+ * compaction/prune 一并忽略，于是被删的消息会在「切走再回来」时复活（2026-11-02 用户反馈）。
+ */
+function collectReplaceRanges(records: readonly Record<string, DshJsonValue>[]): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = []
+  for (const rec of records) {
+    const op = asRecord(rec.surfaceOp)
+    if (!op || asStr(op.op) !== "replace") continue
+    const start = asNum(op.startSeq)
+    const end = asNum(op.endSeq)
+    if (start !== undefined && end !== undefined) ranges.push({ start, end })
+  }
+  return ranges
+}
+
+/** 剔除落在替换区间内的条目（seq 为 null 的流式/乐观条目不受影响）。 */
+function dropReplaced(entries: Entry[], ranges: Array<{ start: number; end: number }>): Entry[] {
+  if (ranges.length === 0) return entries
+  return entries.filter((e) => e.seq === null || !ranges.some((r) => e.seq! >= r.start && e.seq! <= r.end))
+}
+
 /** 可选的附件注入：把发送前的暂存附件上传并序列化为 prompt content part（由 useChatAttachments 提供）。 */
 export interface ChatSessionOptions {
   /** 发送前调用：上传全部暂存附件，返回 DSH prompt content part；空列表返回 []。 */
@@ -893,6 +919,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           }
           gapEvents.push(ev);
         }
+        // 缺口里可能带删除/折叠的替换事件：同步剔除对应条目（与快照、翻页同口径）。
+        const gapRanges = collectReplaceRanges(gapEvents);
+        if (gapRanges.length > 0) durableRef.current = dropReplaced(durableRef.current, gapRanges);
         mergeEventRecords(gapEvents);
         flush();
       } catch (e) {
@@ -1000,12 +1029,19 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             .map((r) => asRecord(asRecord(r)?.event))
             .filter((r): r is Record<string, DshJsonValue> => r !== null),
         );
+        const snapshotEvents: Record<string, DshJsonValue>[] = [];
         for (const recJson of frame.records) {
           const ev = asRecord(asRecord(recJson)?.event);
           if (!ev) continue;
+          snapshotEvents.push(ev);
           const entry = eventToEntry(ev);
           if (entry) durable.push(entry);
         }
+        // ⚠️ 重放里既有被删除消息的**原事件**，也有替换它们的事件：必须按 surfaceOp=replace
+        // 区间剔除，否则「删掉消息 → 切走 → 回来」会复活（增量路径 applyEvent 已处理，
+        // 快照重放这条路原先漏了）。
+        const keptEntries = dropReplaced(durable, collectReplaceRanges(snapshotEvents));
+        durable.splice(0, durable.length, ...keptEntries);
         durableRef.current = durable;
         // 历史 chain 默认空（延迟加载）；当前流式轮次的 chain 由 applyEvent 增量追加。
         chainLoadedRef.current = false;
@@ -1756,6 +1792,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         }
         pageEvents.push(ev);
       }
+      // 本页若含删除/折叠的替换事件，剔除落在区间内的条目（否则翻回历史时被删消息复活）。
+      const pageRanges = collectReplaceRanges(pageEvents);
+      if (pageRanges.length > 0) durableRef.current = dropReplaced(durableRef.current, pageRanges);
       mergeEventRecords(pageEvents);
       setHasMore(page.hasMore);
       flush();
