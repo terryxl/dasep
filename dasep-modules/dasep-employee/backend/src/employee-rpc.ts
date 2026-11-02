@@ -92,6 +92,8 @@ export const EMPLOYEE_METHODS = {
   teamChatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatSend`,
   // 群聊多选删除（2026-11-01）：真人批量删除聊天室消息（硬删行；employee/human 消息都可删）
   teamChatDelete: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatDelete`,
+  /** 群聊删除后清会话映射（2026-11-02）：DSH 会话已由宿主桥删掉，这里只清本库 team 维度行。 */
+  teamChatForget: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatForget`,
   // ---------- 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（queue） ----------
   teamChatRunning: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRunning`,
   teamChatFollowup: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatFollowup`,
@@ -1442,7 +1444,7 @@ export function employeeChannelMethods(
         limit,
       })
     },
-    'employee/teamChatDelete': async (args): Promise<{ removed: number }> => {
+    'employee/teamChatDelete': async (args): Promise<{ removed: number; sessionIds: string[] }> => {
       const teamId = requireString(args.teamId, 'teamId')
       if (!Array.isArray(args.ids) || args.ids.some((x) => typeof x !== 'string')) {
         throw new Error('ids 必须为字符串数组')
@@ -1451,6 +1453,18 @@ export function employeeChannelMethods(
       const team = await teamStore.get(teamId)
       if (team === undefined) throw new Error(`团队不存在：${teamId}`)
       const removed = await chatStore.removeMany(teamId, args.ids as string[])
+      // 删完还要**清模型上下文**（2026-11-02）：群聊消息本体只落 SQLite，但每条 human 消息
+      // 都被投喂进了员工的群聊会话（`session/prompt` → DSH 追加式 jsonl），只删行不删上下文
+      // = 群里看不见了、员工却还"记得"。这里把该群所有群聊会话 id 交回前端，由前端走宿主
+      // 桥 `dasep-session/delete`（归档 + 删 jsonl + 清投影缓存 + 清 meta）真正清掉，
+      // 随后前端调 `teamChatForget` 清掉本模块的会话映射 —— 下次唤醒自动建干净会话。
+      // ⚠️ 为什么不在后端直接删文件：删 DSH 会话要「先 stopActivity 再删」，那是宿主桥的
+      // 编排（模块里裸删会被 DSH 内存里的活会话写回，且投影缓存不收敛）。
+      const sessionIds = removed > 0
+        ? (await sessionStore.listActiveChatSessions())
+            .filter((s) => s.chatKind === 'team' && s.sessionKey === teamId)
+            .map((s) => s.sessionId)
+        : []
       // 关键节点：群聊消息已被真人批量删除（审计双记发起人，留痕可追责）。
       if (removed > 0) {
         const userId = callerUserId(args)
@@ -1461,14 +1475,33 @@ export function employeeChannelMethods(
           teamId,
           action: 'chat/message-delete',
           target: `团队「${team.name}」聊天室`,
-          detailJson: JSON.stringify({ teamId, requested: args.ids.length, removed }),
+          detailJson: JSON.stringify({ teamId, requested: args.ids.length, removed, clearedSessions: sessionIds.length }),
         })
-        log().info('群聊消息已批量删除', {
+        log().info('群聊消息已批量删除（含清上下文会话）', {
           where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatDelete',
-          fields: { teamId, requested: args.ids.length, removed },
+          fields: { teamId, requested: args.ids.length, removed, sessionIds: sessionIds.length },
         })
       }
-      return { removed }
+      return { removed, sessionIds }
+    },
+    /**
+     * 群聊删除后的会话映射清理（2026-11-02）：DSH 侧会话已由前端经宿主桥删除，
+     * 这里把 `dasep_employee_session` 里对应的 team 会话行清掉（否则下一次 `chatOpen`
+     * 会复用一条磁盘上已不存在的 sessionId，表现为「打开就报 SESSION_NOT_FOUND」）。
+     * 只允许删「本团队 + chat_kind='team'」的行，防越权删别人的会话。
+     */
+    'employee/teamChatForget': async (args): Promise<{ forgot: number }> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      if (!Array.isArray(args.ids) || args.ids.some((x) => typeof x !== 'string')) {
+        throw new Error('ids 必须为字符串数组')
+      }
+      if (args.ids.length === 0) return { forgot: 0 }
+      const forgot = await sessionStore.removeTeamSessions(teamId, args.ids as string[])
+      log().info('群聊清上下文：会话映射已清', {
+        where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatForget',
+        fields: { teamId, requested: args.ids.length, forgot },
+      })
+      return { forgot }
     },
     'employee/teamChatSend': async (args): Promise<ChatMessage> => {
       const teamId = requireString(args.teamId, 'teamId')

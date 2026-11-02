@@ -61,7 +61,6 @@ import { employeeDisplayName, type EmployeeRpc } from './shared'
 import { ChatComposer } from './ChatComposer'
 import TaskListPanel from './TaskListPanel'
 import { avatarById, employeeAvatar } from './market/employeeAvatars'
-import { buildMockEmployeeChat } from '../../data/mock-chat-history'
 import type { QuoteJumpRequest } from './EmployeeChatMessages'
 import styles from './employees.module.scss'
 
@@ -186,6 +185,12 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   const [chatError, setChatError] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   /**
+   * 多选删除进行中（2026-11-02）：由 EmployeeChatMessages 上抛。
+   * 为 true 时**整个底部输入框收起** —— 与主程序对话窗口一致（输入区让位给
+   * 「已选 N 条 / 取消 / 删除」操作条），避免两套操作条上下叠着、也防误触发送。
+   */
+  const [multiSelect, setMultiSelect] = useState(false)
+  /**
    * 待发送引用（2026-10-30，与「新建任务」Chat 页同一套做法）：
    * 点消息上的「引用回复」不是往输入框塞文本，而是把 `QuoteRef` 收集到这里，
    * 由 `ChatComposer` 的引用条**附着在输入盒上沿**显示（摘录 + ✕，点摘录可跳回原消息）；
@@ -238,20 +243,10 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   const [restarting, setRestarting] = useState(false)
 
   /**
-   * 空会话的演示历史（mock）：主线会话已就绪（ready）但一条消息都没有时展示。
-   * 单聊历史走 DSH 会话流，没法像群聊那样直插 SQLite，所以在展示层兜底 ——
-   * 数据在 frontend/data/mock-chat-history.ts；一旦发出真实消息（messages 非空）自动消失。
-   * 任务对话（taskId 模式）不套 mock，保持真实空态。
+   * 演示用的 mock 历史已删除（2026-11-02）：空会话就是真空态。
+   * 之前的 `buildMockEmployeeChat` 会在「会话就绪但零消息」时铺一段假对话，
+   * 导致清空聊天后仍看到气泡、也无法判断数据到底清干净没有 —— 用户明确要求去掉。
    */
-  const mockHistory = useMemo(
-    () => buildMockEmployeeChat(employee?.name ?? '数字员工'),
-    [employee?.name],
-  )
-  const showMockHistory = taskId === undefined
-    && chat.status === 'ready'
-    && chat.messages.length === 0
-    && !chat.streaming
-    && !chat.working
 
   /**
    * 单聊 MCP-UI 接入：复用任务对话页同款「事件投影 → AI 消息挂表单」逻辑。
@@ -405,7 +400,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
 
   /** 给每条消息附加 mockUi：仅命中 mock 注册表的 AI 消息建新对象，其余保持引用稳定（MessageRow memo 不失效）。 */
   const messageList = useMemo(() => {
-    if (showMockHistory) return mockHistory
     if (mockUiByAiSeq.size === 0) return chat.messages
     return chat.messages.map((m) => {
       if (m.role === 'ai' && m.seq != null) {
@@ -420,7 +414,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
       }
       return m
     })
-  }, [showMockHistory, mockHistory, chat.messages, mockUiByAiSeq, planHtmlBySeq])
+  }, [chat.messages, mockUiByAiSeq, planHtmlBySeq])
 
   /**
    * 切到「推理链路」时补建历史链（loadChain 内部幂等：snapshot records 只构建一次）。
@@ -761,9 +755,9 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               messages={messageList}
               sessionId={chat.sessionId}
               working={chat.working}
-              hasMore={showMockHistory ? false : chat.hasMore}
+              hasMore={chat.hasMore}
               loadingMore={chat.loadingMore}
-              status={opening ? 'loading' : showMockHistory ? 'ready' : chat.status}
+              status={opening ? 'loading' : chat.status}
               error={chatError ?? chat.error}
               retryableText={chat.retryableText}
               onLoadMore={() => { void chat.loadMore() }}
@@ -777,15 +771,18 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               onMention={mentionEmployee}
               onQuote={quoteReply}
               jump={quoteJump}
-              // 多选删除（2026-11-01）：mock 历史没有真实 messageId，不给删除能力
-              onDelete={showMockHistory ? undefined : handleDeleteMessages}
+              onDelete={handleDeleteMessages}
+              // 多选进行中 → 父级收起输入框（让位给「已选 N 条 / 取消 / 删除」操作条）
+              onSelectionChange={setMultiSelect}
             />
           </Suspense>
         </div>
       )}
       {/* 输入框盒：与壳 Chat 页同一个盒型（共用 ChatComposer：--bg 底 + 同色 1px 占位边 +
           18px 圆角、内部无描边）—— 左侧 textarea，右侧竖排两颗圆钮（上回形针上传 / 下发送）。
-          待发送附件横条悬浮在输入盒上沿之外（attachmentsSlot 由组件渲染在同一层级）。 */}
+          待发送附件横条悬浮在输入盒上沿之外（attachmentsSlot 由组件渲染在同一层级）。
+          **多选删除时整块收起**（multiSelect）：输入区让位给操作条，与主程序一致。 */}
+      {!multiSelect && (
       <ChatComposer
         value={draft}
         onChange={setDraft}
@@ -810,6 +807,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
         }))}
         mentionItems={composerMentions}
       />
+      )}
       {/* 任务列表浮动竖条（悬浮在聊天区右上；该员工跨群聊的当前任务） */}
       {tasksOpen && (
         <TaskListPanel

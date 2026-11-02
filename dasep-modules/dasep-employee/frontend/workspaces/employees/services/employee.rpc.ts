@@ -220,6 +220,8 @@ export const EMPLOYEE_METHODS = {
   teamChatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatSend`,
   // 群聊多选删除（2026-11-01）：批量删除聊天室消息（硬删行，返回实际删除条数）
   teamChatDelete: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatDelete`,
+  /** 群聊删除后清会话映射（2026-11-02）：DSH 会话已由宿主桥删掉，这里只清本库 team 维度行。 */
+  teamChatForget: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatForget`,
   // 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（session/prompt queue）
   teamChatRunning: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRunning`,
   teamChatFollowup: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatFollowup`,
@@ -845,7 +847,10 @@ export function useEmployeeRpc() {
         rpc.call<TeamChatMessageWire>(EMPLOYEE_METHODS.teamChatSend, { args: { teamId, content, senderKind, senderId, senderName } }),
       // 群聊多选删除（2026-11-01）：ids = dasep_chat_message.id 列表（幂等，返回实际删除条数）
       teamChatDelete: (teamId: string, ids: string[]) =>
-        rpc.call<{ removed: number }>(EMPLOYEE_METHODS.teamChatDelete, { args: { teamId, ids } }),
+        rpc.call<{ removed: number; sessionIds: string[] }>(EMPLOYEE_METHODS.teamChatDelete, { args: { teamId, ids } }),
+      /** 群聊删除后清会话映射（DSH 侧会话已由宿主桥删除，这里是本模块的映射表）。 */
+      teamChatForget: (teamId: string, ids: string[]) =>
+        rpc.call<{ forgot: number }>(EMPLOYEE_METHODS.teamChatForget, { args: { teamId, ids } }),
       // 执行中追加（2026-10-30）：TeamChat 挂载/轮询查运行中员工；确认追加时排队进运行会话
       teamChatRunning: (teamId: string) =>
         rpc.call<TeamChatRunningWire[]>(EMPLOYEE_METHODS.teamChatRunning, { args: { teamId } }),

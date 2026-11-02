@@ -300,6 +300,14 @@ export interface IEmployeeSessionStore {
         lastActiveAt: number
     }[]>
     /**
+     * 群聊删除后的映射清理（2026-11-02）：消息删掉后，员工会话的上下文也要清 ——
+     * DSH 侧会话由前端经宿主桥 `dasep-session/delete` 真删（归档 + 删 jsonl + 清缓存），
+     * 这里删掉本库对应的 team 维度行，下一次唤醒才会新建干净会话。
+     * 安全边界：只删 `chat_kind='team' AND session_key=teamId` 的行。
+     * @returns 实际删除行数（幂等）
+     */
+    removeTeamSessions(teamId: string, sessionIds: string[]): Promise<number>
+    /**
      * 会话标题（隔离落地）：按 DSH 会话 id 写 user_title 到本库 dasep_employee_session。
      * host dasep-meta 的 setTitle/autoTitle 检出员工会话时改道到这里，main.db 不落行。
      * @returns false = 该 sessionId 不是员工会话（调用方回落原 main.db 路径）

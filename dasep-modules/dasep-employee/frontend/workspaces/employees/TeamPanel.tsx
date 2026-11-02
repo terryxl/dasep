@@ -41,7 +41,10 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
   // 真人昵称（左栏「我」双击修改）：作为群聊发送者显示名，替换原先硬编码的「我」。
   const ownerNick = useOwnerNickname()
   const teamChatTransport = useMemo<TeamChatTransport>(
-    () => ({
+    () => {
+      // 宿主桥客户端：删 DSH 会话（含 jsonl）要用它，单独持一个引用即可（createRpcClient 幂等）
+      const host = createRpcClient()
+      return {
       list: (id, opts) => rpc.teamChatList(id, opts),
       send: async (input) => rpc.teamChatSend(input.teamId, input.content, 'human', LOCAL_HUMAN_USER_ID, ownerNick),
       // 执行中追加（2026-10-30）：查运行中员工 / 把追加排队进运行会话（session/prompt queue）
@@ -50,9 +53,29 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
         rpc.teamChatFollowup(input.teamId, input.content, input.targetEmployeeId, ownerNick).then((r) => ({ queued: r.queued })),
       // 「本次任务拆分」卡片的数据源：按播报消息带的 taskIds 批量取最新状态
       taskStatus: (ids) => rpc.taskListByIds(ids),
-      // 多选删除（2026-11-01）：批量删除聊天室消息（硬删行，RPC 幂等）
-      removeMessages: (id, ids) => rpc.teamChatDelete(id, ids),
-    }),
+      /**
+       * 多选删除（2026-11-01；2026-11-02 补「清模型上下文」三步）：
+       *  ① 删聊天室行 —— 群里看不见了；
+       *  ② 删 DSH 会话 —— 消息当初是 `session/prompt` 投喂进员工群聊会话的，正文落在
+       *     `~/.dasep/dsh/sessions/<cwd-key>/session-xxx/` 下的 jsonl；只删 ① 会出现「群里没了、员工还记得」。
+       *     走宿主桥 `dasep-session/delete`（先 stopActivity 归档，再删 jsonl + 投影缓存 + meta）。
+       *  ③ 清本模块的会话映射 —— 否则下次 `chatOpen` 会复用一条磁盘上已不存在的 sessionId。
+       *  ② 单个失败不阻断（会话可能本来就没建过/已归档），③ 必须成功，故放在最后。
+       */
+      removeMessages: async (id, ids) => {
+        const r = await rpc.teamChatDelete(id, ids)
+        for (const sid of r.sessionIds) {
+          try {
+            await host.deleteSession(sid)
+          } catch {
+            /* 该会话没有对应磁盘目录 / 已被删：跳过即可（幂等语义） */
+          }
+        }
+        if (r.sessionIds.length > 0) await rpc.teamChatForget(id, r.sessionIds)
+        return { removed: r.removed }
+      },
+      }
+    },
     [rpc, ownerNick],
   )
 

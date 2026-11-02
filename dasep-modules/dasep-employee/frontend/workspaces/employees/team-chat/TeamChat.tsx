@@ -898,7 +898,10 @@ export function TeamChat(props: TeamChatProps) {
                     </button>
                 )}
             {/* 输入盒与单聊同款（共用 ChatComposer）：Enter 发送 / Shift+Enter 换行；
-                回形针 + 附件横条 + 引用条 + @ 弹层与单聊同一套组件 */}
+                回形针 + 附件横条 + 引用条 + @ 弹层与单聊同一套组件。
+                **多选删除时整块收起**（2026-11-02）：输入区让位给「已选 N 条 / 取消 / 删除」操作条，
+                与主程序对话窗口、员工单聊一致。 */}
+            {!selMode && (
             <ChatComposer
                 value={chat.draft}
                 onChange={chat.setDraft}
@@ -919,6 +922,7 @@ export function TeamChat(props: TeamChatProps) {
                 // 输入 @ 弹数字员工层（本群聊成员），选中即写入 `@名字 `
                 mentionItems={mentionItems}
             />
+            )}
             </div>
             {/* 确认删除弹窗（2026-11-01，对齐主程序 ConfirmDialog）：fixed 蒙层不受容器 overflow 裁剪 */}
             {confirmOpen && (
@@ -933,6 +937,9 @@ export function TeamChat(props: TeamChatProps) {
                         </div>
                         <div className={msg.confirmBody}>
                             即将删除选中<b>{selIds.size}</b>条消息，删除操作<strong>不可恢复</strong>。
+                            <br />
+                            同时会清掉这些消息留在员工模型上下文里的记录（群聊对应员工的 DSH 会话会被重建，
+                            下次在群里发言重新建立上下文）。
                         </div>
                         <div className={msg.confirmFooter}>
                             <button type="button" className={msg.confirmGhost} onClick={() => setConfirmOpen(false)}>取消</button>

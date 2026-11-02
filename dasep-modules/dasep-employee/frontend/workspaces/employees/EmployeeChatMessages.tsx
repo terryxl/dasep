@@ -94,6 +94,12 @@ interface EmployeeChatMessagesProps {
    * 不传 = 无删除能力（mock 历史），删除入口整体隐藏。失败请 throw（本组件统一 alert）。
    */
   onDelete?: (messageIds: string[]) => Promise<void> | void
+  /**
+   * 多选态上抛（2026-11-02）：进入/退出多选时通知父级。
+   * 用途：多选时父级要**收起底部输入框**（主程序对话窗口就是这行为 —— 输入区让位给
+   * 「已选 N 条 / 取消 / 删除」操作条），否则弹层/操作条会被输入框挤掉。
+   */
+  onSelectionChange?: (active: boolean) => void
 }
 
 /** 默认头像（无人形图标可用时的兜底）：保证每条左侧消息都有头像块，版面一致。 */
@@ -493,6 +499,14 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   /** 确认弹窗开关（对齐主程序：点删除先弹确认，确认后才真正删）。 */
   const [confirmOpen, setConfirmOpen] = useState(false)
 
+  /** 多选态上抛：父级据此收起输入框（进/退多选各一次，selMode 之外没有别的状态变化）。 */
+  const notifySelection = props.onSelectionChange
+  useEffect(() => {
+    notifySelection?.(selMode)
+  }, [notifySelection, selMode])
+  // 卸载时必须复位：否则「多选中切走员工」会让新员工页一进来就没输入框。
+  useEffect(() => () => notifySelection?.(false), [notifySelection])
+
   /** 消息快照 ref：进入多选/执行删除时取最新列表，不把 messages 拉进回调依赖（回调才能稳定）。 */
   const messagesRef = useRef(messages)
   messagesRef.current = messages
@@ -755,7 +769,8 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
               <button type="button" className={styles.confirmClose} aria-label="关闭" onClick={() => setConfirmOpen(false)}>✕</button>
             </div>
             <div className={styles.confirmBody}>
-              即将删除选中<b>{selIds.size}</b>条消息，该轮的模型回答与工具调用会一并从模型上下文移除，删除操作<strong>不可恢复</strong>。
+              即将删除选中<b>{selIds.size}</b>条消息，该轮的模型回答与工具调用会一并从模型上下文移除
+              （DSH 会话里这些消息的 surface 节点会被替换为空，模型不再看见它们），删除操作<strong>不可恢复</strong>。
             </div>
             <div className={styles.confirmFooter}>
               <button type="button" className={styles.confirmGhost} onClick={() => setConfirmOpen(false)}>取消</button>
