@@ -52,6 +52,27 @@ export interface IImBridgeStore {
     getReplyRoute(sessionId: string): Promise<{ channel: ImChannelId; chatType: 'dm' | 'group'; externalKey: string } | undefined>
     /** 清理某会话的回发路由（会话关闭/员工删除时调用）。 */
     clearReplyRoute(sessionId: string): Promise<void>
+    /**
+     * 记「这个外部会话最近一次投递给了谁」（2026-11-02）。
+     *
+     * 为什么需要：QQ 里 `@小丽 在不在` 之后，用户下一句「你擅长做什么？」不带 @ 就匹配不到人
+     * （只有绑定/兜底两条路），体验上等于「连不上话」。这里把最近一次的目标落库，
+     * 路由层在「本条没有 @」时复用它 —— 优先级低于显式绑定与消息内 @。
+     */
+    setLastTarget(input: {
+        channel: ImChannelId
+        externalKey: string
+        chatType: 'dm' | 'group'
+        targetKind: ImBindingTargetKind
+        targetId: string
+    }): Promise<void>
+    /** 查「这个外部会话最近一次投递给了谁」（从未投递过返回 undefined）。 */
+    getLastTarget(
+        channel: ImChannelId,
+        externalKey: string,
+    ): Promise<{ targetKind: ImBindingTargetKind; targetId: string; chatType: 'dm' | 'group'; updatedAt: number } | undefined>
+    /** 忘掉最近目标（目标已删/已停用且不想继续回落时调用；幂等）。 */
+    clearLastTarget(channel: ImChannelId, externalKey: string): Promise<void>
     /** 入队一条回复回发（host 捕获器写；pending）。 */
     enqueueOutbox(input: { channel: ImChannelId; chatType: 'dm' | 'group'; externalKey: string; text: string }): Promise<void>
     /** 取待回发消息（pending 升序，limit 默认 10；im 模块轮询用）。 */
@@ -210,6 +231,51 @@ export function createImBridgeStore(db: IAppDb): IImBridgeStore {
 
         async clearReplyRoute(sessionId) {
             await db.exec('DELETE FROM dasep_im_reply_route WHERE session_id = ?', [sessionId])
+        },
+
+        async setLastTarget(input) {
+            assertChannel(input.channel)
+            assertTargetKind(input.targetKind)
+            await db.exec(
+                `INSERT INTO dasep_im_last_target (channel, external_key, chat_type, target_kind, target_id, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(channel, external_key) DO UPDATE SET
+                   chat_type = excluded.chat_type,
+                   target_kind = excluded.target_kind,
+                   target_id = excluded.target_id,
+                   updated_at = excluded.updated_at`,
+                [
+                    input.channel,
+                    input.externalKey,
+                    input.chatType,
+                    input.targetKind,
+                    input.targetId,
+                    Date.now(),
+                ],
+            )
+        },
+
+        async getLastTarget(channel, externalKey) {
+            assertChannel(channel)
+            const row = (await db.query<Record<string, unknown>>(
+                'SELECT target_kind, target_id, chat_type, updated_at FROM dasep_im_last_target WHERE channel = ? AND external_key = ?',
+                [channel, externalKey],
+            ))[0]
+            if (row === undefined) return undefined
+            return {
+                targetKind: String(row.target_kind) as ImBindingTargetKind,
+                targetId: String(row.target_id),
+                chatType: String(row.chat_type) as 'dm' | 'group',
+                updatedAt: Number(row.updated_at),
+            }
+        },
+
+        async clearLastTarget(channel, externalKey) {
+            assertChannel(channel)
+            await db.exec('DELETE FROM dasep_im_last_target WHERE channel = ? AND external_key = ?', [
+                channel,
+                externalKey,
+            ])
         },
 
         async enqueueOutbox(input) {

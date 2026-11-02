@@ -79,7 +79,13 @@ export interface QqChannel {
   api: ImBridgeTransportApi
 }
 
-type Target = { kind: 'employee' | 'team'; id: string; name: string; matchedBy: 'binding' | 'inline' | 'default' }
+type Target = {
+  kind: 'employee' | 'team'
+  id: string
+  name: string
+  /** 命中方式：显式绑定 / 本条消息里的 @名字 / 本会话上一次的目标 / 兜底目标。 */
+  matchedBy: 'binding' | 'inline' | 'last' | 'default'
+}
 
 /**
  * 创建 QQ 通道。
@@ -179,6 +185,30 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
 
   // ── 入站路由 ──────────────────────────────────────────────────────
 
+  /**
+   * 记「这个外部会话最近一次投给了谁」（2026-11-02，best-effort）。
+   *
+   * 只记非绑定命中的情形：绑定本身已经持久化，再写一行纯属浪费；而 `@名字` / 兜底 / 沿用记忆
+   * 这些「临时投递」不记就等于下一条消息失忆。写失败不影响本条投递（最多下一条回落到引导文案）。
+   */
+  async function rememberTarget(msg: QqInboundMessage, target: Target): Promise<void> {
+    if (target.matchedBy === 'binding') return
+    try {
+      await deps.store.setLastTarget({
+        channel: 'qq',
+        externalKey: msg.chatId,
+        chatType: msg.chatType,
+        targetKind: target.kind,
+        targetId: target.id,
+      })
+    } catch (err) {
+      log().warn('QQ 记录最近投递目标失败（下一条不 @ 时会回落到引导文案）', {
+        where: 'dasep-employee/im/qq-channel#rememberTarget',
+        fields: { targetKind: target.kind, error: String(err) },
+      })
+    }
+  }
+
   async function routeInbound(msg: QqInboundMessage): Promise<void> {
     if (msg.messageId !== '') {
       if (handled.has(msg.messageId)) return
@@ -247,6 +277,8 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
           chars: text.length,
           matchedBy: target.matchedBy,
         })
+        // 记住「这个 QQ 会话最近找的是谁」：下一条不 @ 也直接找她（2026-11-02）。
+        await rememberTarget(msg, target)
       } catch (err) {
         log().warn(`投喂员工失败：${String(err)}`, { where: 'dasep-employee/im/qq-channel#routeInbound', employeeId: emp.id })
         await reply(msg, `消息没能送到「${emp.name}」：${err instanceof Error ? err.message : String(err)}`)
@@ -275,6 +307,7 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
         chars: text.length,
         matchedBy: target.matchedBy,
       })
+      await rememberTarget(msg, target)
       // 团队里员工会接着在聊天室发言；团队回发 QQ 需要把「团队最新发言」拉过来，属下一版
       // （当前先保证「消息进得去、人在 dasep 里能看到、能回」）。
     } catch (err) {
@@ -324,7 +357,37 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
       }
     }
 
-    // ③ 兜底目标（`employee:<uuid>` / `team:<uuid>`）
+    // ③ 本会话最近一次投递目标（2026-11-02）：QQ 里 `@小丽 在不在` 之后，下一条「你擅长做什么？」
+    //    没带 @ 也要接着找小丽（用户口径「这个应该记录最近一次的数字员工」）。
+    //    位置刻意排在 ② 之后：本条消息 @ 了别人就立刻改投（记忆只服务「没点名」的情况），
+    //    又排在 ④ 兜底之前：兜底是「从没聊过」的默认值，不该盖掉刚聊过的对象。
+    try {
+      const last = await deps.store.getLastTarget('qq', msg.chatId)
+      if (last !== undefined) {
+        if (last.targetKind === 'employee') {
+          const emp = await deps.getEmployee(last.targetId)
+          if (emp !== undefined && emp.status === 'active') {
+            return { kind: 'employee', id: emp.id, name: emp.name, matchedBy: 'last' }
+          }
+        } else {
+          const team = await deps.getTeam(last.targetId)
+          if (team !== undefined) return { kind: 'team', id: team.id, name: team.name, matchedBy: 'last' }
+        }
+        // 目标已删 / 已停用：清掉这条记忆，免得每条消息都白查一次（回落兜底或引导文案）。
+        await deps.store.clearLastTarget('qq', msg.chatId)
+        log().warn('QQ 最近一次投递目标已不可用，已清除记忆（回落到兜底目标）', {
+          where: 'dasep-employee/im/qq-channel#resolveTarget',
+          fields: { targetKind: last.targetKind, targetId: last.targetId },
+        })
+      }
+    } catch (err) {
+      log().warn('QQ 读最近投递目标失败（按未记住处理）', {
+        where: 'dasep-employee/im/qq-channel#resolveTarget',
+        fields: { error: String(err) },
+      })
+    }
+
+    // ④ 兜底目标（`employee:<uuid>` / `team:<uuid>`）
     if (defaultTarget !== '') {
       const sep = defaultTarget.indexOf(':')
       const kind = defaultTarget.slice(0, sep)
@@ -359,7 +422,13 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
     } catch (err) {
       log().warn('QQ 通道取名单失败（帮助文案降级为通用说明）', { where: 'dasep-employee/im/qq-channel#helpText', err: String(err) })
     }
-    lines.push('', '用法：', '· 「@小丽 把昨天的销售数据整理一下」——直接派给某个员工', '· 「帮助」——再看这份说明')
+    lines.push(
+      '',
+      '用法：',
+      '· 「@小丽 把昨天的销售数据整理一下」——直接派给某个员工',
+      '· 一旦 @ 过某个员工，接下来不 @ 也默认还是找 TA（换人再 @ 一次即可）',
+      '· 「帮助」——再看这份说明',
+    )
     lines.push('', '提示：员工回复会在你发消息后的 1 小时内回给你；超过这个窗口的消息请回 dasep 查看。')
     return lines.join('\n')
   }

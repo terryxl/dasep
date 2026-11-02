@@ -428,11 +428,12 @@ const MessageRow = memo(function MessageRow({
           {msg.text ? (
             <MarkdownText text={msg.text} linkFiles={false} />
           ) : showEmptyReplyHint ? (
-            /* max-tokens 空回复说明（2026-11-02）：推理模型把输出预算全花在思考上、正文零字，
-               此前气泡一直空着像「卡死」。按正常回复样式给出原因 + 出路（重发 / 换模型）。 */
+            /* 空回复说明（2026-11-02）：推理模型把输出预算花在思考上、正文零字时，
+               此前气泡一直空着像「卡死」。按正常回复样式给出原因 + 出路（重发 / 换模型）。
+               ⚠️ 2026-11-02 修正：原先只在「最后一条 AI 消息」上显示，一旦又发一条消息，
+               上一条的说明就消失、只留一个空气泡（用户口径「再发一条那一条就不显示了」）。 */
             <div className={styles.emptyReplyHint}>
-              本轮没有生成回复：模型在思考阶段耗尽了输出额度（max-tokens），正文一个字都没产出。
-              请重新发送，或到员工设置里更换模型。
+              这轮没有生成正文（模型提前结束了这一轮）。可以重新发送一次，或到员工设置里换个模型。
             </div>
           ) : null}
         </div>
@@ -717,7 +718,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
             onMention={onMention}
             onQuote={onQuote}
             showThinking={m.role === 'ai' && (working || turnRunning) && i === lastAiIndex}
-            showEmptyReplyHint={m.role === 'ai' && i === lastAiIndex && m.text === '' && !(working || turnRunning)}
+            showEmptyReplyHint={m.role === 'ai' && m.text === '' && (i !== lastAiIndex || !(working || turnRunning))}
             selectionActive={selMode}
             selected={selIds.has(m.id)}
             canDelete={onDelete !== undefined}

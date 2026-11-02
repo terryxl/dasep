@@ -127,12 +127,13 @@
 .tmBubbleMine {
   max-width: 82%;
   box-sizing: border-box;
-  padding: 8px 13px;
+  /* 2026-11-02：与单聊 .userBubble 同口径收紧（外框偏高）—— 竖向内边距 8→5、行距 1.65→1.5。 */
+  padding: 5px 12px;
   border-radius: 12px 4px 12px 12px;
   background: var(--brand-grad);
   color: var(--on-accent);
   font-size: 17px;
-  line-height: 1.65;
+  line-height: 1.5;
   word-break: break-word;
   white-space: pre-wrap;
 }
@@ -179,19 +180,26 @@
 }
 
 /* 自己消息的元信息行（2026-11-01）：时间恒显 + 悬浮显隐的 复制/删除 按钮行
-   （与左侧数字员工/真人行的 hover 按钮交互同口径；按钮样式复用 chat-messages 的 .aiAct）。 */
+   （与左侧数字员工/真人行的 hover 按钮交互同口径；按钮样式复用 chat-messages 的 .aiAct）。
+   ⚠️ 2026-11-02：显隐改 visibility（宽度恒定，不左右跳）；按钮 22px 用负外边距抵消
+   （22-5*2=12px），行高恒等于时间文字高度 —— 否则 hover 时整行长高 9px，下面内容被顶下去。 */
 .tmMetaRow {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 .tmActRow {
-  display: none;
+  display: flex;
   align-items: center;
   gap: 2px;
+  visibility: hidden;
+}
+.tmActRow > button {
+  /* 22px 按钮计 14px（-4px 上下）= 时间文字行高；行高恒定，单行/多行消息 hover 都不跳动。 */
+  margin: -4px 0;
 }
 .tmRowMine:hover .tmActRow {
-  display: inline-flex;
+  visibility: visible;
 }
 
 /* 输入盒锚点：回到底部按钮的定位容器（相对输入盒，撑高自动上移） */

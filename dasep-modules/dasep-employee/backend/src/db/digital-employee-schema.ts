@@ -471,6 +471,22 @@ export const IM_OUTBOX_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_im_outbox 
 CREATE INDEX IF NOT EXISTS idx_dasep_im_outbox_pending ON dasep_im_outbox (status, created_at);
 `
 
+// 外部会话「最近一次投递目标」备忘（2026-11-02）：QQ 里 @过一次小丽之后，**下一条不 @ 也还是她**。
+// 与 dasep_im_binding 的区别（别合并成一张表）：
+//   - binding = 用户显式绑定，优先级最高（改投别的 = 去 IM 绑定页解绑/重绑）；
+//   - last_target = 隐式记忆，优先级**低于**「本条消息里的 @名字」（@了别人立刻改投，不改记忆的语义）；
+//   - 落库而不是只放内存：DSH 重启后「接着聊」仍然成立（用户的真实诉求就是「连不上」）。
+export const IM_LAST_TARGET_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_im_last_target (
+    channel      TEXT    NOT NULL CHECK (channel IN ('wechat','qq')),
+    external_key TEXT    NOT NULL,                             -- dm=对端用户 id；group=群标识
+    chat_type    TEXT    NOT NULL CHECK (chat_type IN ('dm','group')),
+    target_kind  TEXT    NOT NULL CHECK (target_kind IN ('employee','team')),
+    target_id    TEXT    NOT NULL,                             -- 员工/团队 UUID
+    updated_at   INTEGER NOT NULL,                             -- 显式毫秒（最后一次投递时刻）
+    PRIMARY KEY (channel, external_key)
+) WITHOUT ROWID;
+`
+
 // Lead 意图表（S26b）：真人聊天室消息不含 @ → 投喂团队 Lead（kind='task-intent'）时登记
 // （status='awaiting'，带 original_text）；host 捕获器收到该 Lead 会话回复后补 reply_text 并置
 // status='pending'；employee 模块轮询处理（解析回复 @ → 落板指派 / 回发聊天室）后置 'done'。
@@ -541,6 +557,7 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         await db.exec(IM_BINDING_SCHEMA_SQL)
         await db.exec(IM_REPLY_ROUTE_SCHEMA_SQL)
         await db.exec(IM_OUTBOX_SCHEMA_SQL)
+        await db.exec(IM_LAST_TARGET_SCHEMA_SQL)
         await db.exec(LEAD_INTENT_SCHEMA_SQL)
         await db.exec(EMPLOYEE_MARKET_SCHEMA_SQL)
         // P3/M6：个人任务轻表（首建即建——否则第二趟 ensure 才补建，幂等断言会失败）。
@@ -887,6 +904,14 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
     )
     if (imOutboxTables.length === 0) {
         await db.exec(IM_OUTBOX_SCHEMA_SQL)
+        changed = true
+    }
+    // 2026-11-02：历史库升级补建「外部会话最近一次投递目标」备忘表（QQ 连聊要能记住上一位员工）。
+    const imLastTargetTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_im_last_target'",
+    )
+    if (imLastTargetTables.length === 0) {
+        await db.exec(IM_LAST_TARGET_SCHEMA_SQL)
         changed = true
     }
     // G1（2026-11-01）：历史库升级补建常驻职责表（独立幂等）。漏了这一段，老库

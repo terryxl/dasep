@@ -74,16 +74,18 @@
   gap: 4px;
   max-width: 100%;
 }
-/* 真人气泡沿用品牌渐变底（对齐壳里 .me .bubble 的观感），字号/行距跟「新建任务」一致 */
+/* 真人气泡沿用品牌渐变底（对齐壳里 .me .bubble 的观感），字号/行距跟「新建任务」一致。
+   2026-11-02：外框偏高（用户口径「外框的高度太高」）—— 竖向内边距 8→5、行距 1.65→1.5，
+   单行气泡高度约 44px → 34px；字号不动（可读性优先，只压留白）。 */
 .userBubble {
   max-width: 82%;
   box-sizing: border-box;
-  padding: 8px 13px;
+  padding: 5px 12px;
   border-radius: 12px 4px 12px 12px;
   background: var(--brand-grad);
   color: var(--on-accent);
   font-size: 17px;
-  line-height: 1.65;
+  line-height: 1.5;
   word-break: break-word;
 }
 .userMeta {
@@ -228,31 +230,35 @@
   white-space: nowrap;
   user-select: none;
 }
-/* 名字前 @ 号：默认收起（宽度 0），hover 头行时滑出 */
+/* 名字前 @ 号：默认不显示，hover 头行时淡入。
+   ⚠️ 2026-11-02：原先靠 max-width 0→1em 撑开，hover 时名字整体右移一截（视觉抖动）。
+   改成绝对定位（.aiName 已是 position:relative），只改 opacity —— 完全不参与排版。 */
 .aiName::before {
   content: '@';
-  display: inline-block;
-  max-width: 0;
-  overflow: hidden;
-  vertical-align: baseline;
+  position: absolute;
+  left: -11px;
+  top: 0;
   color: var(--brand);
-  transition: max-width 0.15s ease, margin-right 0.15s ease;
+  opacity: 0;
+  transition: opacity 0.15s ease;
 }
 .aiHead:hover .aiName::before {
-  max-width: 1em;
-  margin-right: 2px;
+  opacity: 1;
 }
 
-/* 按钮行：默认隐藏；hover 头行时一行内联显示（无「更多」菜单）。
+/* 按钮行：默认隐藏但**占位**；hover 头行时显示（无「更多」菜单）。
+   ⚠️ 2026-11-02：display:none → visibility:hidden（宽度/高度恒定）。
+   原先 hover 才 inline-flex，时间标签会被按钮顶得左右位移，整行跟着「晃」。
    align-self: center —— 头行是 baseline 对齐，按钮不该跟着文字基线跑，否则图标会整体偏下。 */
 .aiActions {
-  display: none;
+  display: flex;
   align-self: center;
   align-items: center;
   gap: 2px;
+  visibility: hidden;
 }
 .aiHead:hover .aiActions {
-  display: inline-flex;
+  visibility: visible;
 }
 
 .aiAct {
@@ -531,19 +537,29 @@
    单聊与群聊共用同一套类（TeamChat 也 import 本文件）。
    基准：dasep-component/src/chat-view/components/chat/message-selection/*.scss */
 
-/* 用户消息（右侧）元信息行：时间在左、复制/删除按钮在右，hover 本条消息（.userRow）时按钮出现。 */
+/* 用户消息（右侧）元信息行：时间在左、复制/删除按钮在右，hover 本条消息（.userRow）时按钮出现。
+   ⚠️ 2026-11-02（用户口径「hover 时别把整个内容向下移，很晃」）：
+   - 按钮 22px 比时间文字（约 13px）高，直接参与排版会让整行一 hover 就长高 9px、把下面顶下去
+     → 按钮用 **负外边距**（22-5*2=12px）抵消，行高恒等于时间文字高度；
+   - 显隐用 visibility 而非 display：宽度也恒定，hover 时时间不会左右跳。 */
 .userMetaRow {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 .userActions {
-  display: none;
+  display: flex;
   align-items: center;
   gap: 2px;
+  visibility: hidden;
+}
+.userActions .aiAct {
+  /* 22px 按钮 → 计 14px（-4px 上下）：正好等于时间文字行高，且按钮顶边不会溢进气泡下沿。
+     行高恒定 = 多行/单行消息都不受影响（气泡自己怎么长，元信息行都不跟着变）。 */
+  margin: -4px 0;
 }
 .userRow:hover .userActions {
-  display: inline-flex;
+  visibility: visible;
 }
 
 /* 多选 checkbox（对齐 MessageSelectCheckbox）：16px 圆角方框，
@@ -587,6 +603,7 @@
   background: var(--surface);
   border-top: 1px solid var(--line);
   box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.06);
+  height: 100px;
 }
 .selBarStatic {
   flex-shrink: 0;
@@ -614,6 +631,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  flex: auto;
 }
 /* 动作胶囊按钮（对齐 MessageSelectionBar .btn） */
 .selBtn {
