@@ -1,7 +1,7 @@
 /**
  * 团队 roster 投影纯函数（S9）—— 输入团队/成员/员工/名字占用 → 投影结构（无 IO，可单测）。
  *
- * 语义对齐 DSH agent-team roster：Lead（协调者员工）/ teammate（员工成员）/ human（真人成员），
+ * 语义对齐 DSH agent-team roster：Lead（管家员工）/ teammate（员工成员）/ human（真人成员），
  * 名字永久不复用（dasep_roster_name 占用表由 DAO 维护，这里只投影）。
  *
  * 数据来源由调用方给（dasep-employee 模块 RPC 读库组装 / 测试直接构造）；能力插件不直连 storage

@@ -16,7 +16,7 @@ export type EmployeeStatus = 'active' | 'disabled'
 /** 团队成员类型：employee=数字员工；human=真人（dasep 通讯录 userId）。 */
 export type TeamMemberType = 'employee' | 'human'
 
-/** 员工类型（P1/S29）：worker=普通执行员工；lead=协调者（当前仅系统内置 Lead 使用）。 */
+/** 员工类型（P1/S29）：worker=普通执行员工；lead=管家（当前仅系统内置 Lead 使用）。 */
 export type EmployeeKind = 'worker' | 'lead'
 
 /** dasep_employee 行（领域对象） */

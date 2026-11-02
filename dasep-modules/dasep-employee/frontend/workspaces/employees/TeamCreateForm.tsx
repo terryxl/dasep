@@ -85,7 +85,7 @@ function quotaNumber(raw: string): number | undefined | null {
 }
 
 /** 团队创建/编辑表单的**唯一**状态与提交实现（弹窗版 / 独立页版共用）。
- *  employees 传入时：Lead 默认选中内置「系统协调者」（isBuiltin）；用户手动改过则不再覆盖。
+ *  employees 传入时：Lead 默认选中内置「管家」（isBuiltin）；用户手动改过则不再覆盖。
  *  editTeam 传入 = 编辑模式（预填 + 提交带 id + 成员 diff 清理）。 */
 export function useTeamCreate(
   rpc: EmployeeRpc,
@@ -113,7 +113,7 @@ export function useTeamCreate(
   /** 用户是否手动选过 Lead（选过就不再自动填内置 Lead，包括选「不设 Lead」）。 */
   const leadTouchedRef = useRef(editTeam !== null)
 
-  // 员工清单到位后默认选中内置「系统协调者」（后端 ensureBuiltinLead 必建，kind='lead'+isBuiltin）。
+  // 员工清单到位后默认选中内置「系统管家」（后端 ensureBuiltinLead 必建，kind='lead'+isBuiltin）。
   useEffect(() => {
     if (leadTouchedRef.current) return
     const builtin = employees.find((e) => e.isBuiltin === true)

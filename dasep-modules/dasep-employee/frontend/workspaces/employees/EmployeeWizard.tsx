@@ -307,7 +307,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
             <select className={styles.pubSelect} value={wSandbox} onChange={(e) => setWSandbox(e.target.value)}>
               <option value="read-only">只读</option>
               <option value="workspace-write">可写</option>
-              <option value="none">完全控制</option>
+              <option value="danger-full-access">完全控制</option>
             </select>
           </label>
           <label className={styles.pubField}>

@@ -34,7 +34,7 @@ export const DIGITAL_EMPLOYEE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_emp
     status            TEXT    NOT NULL DEFAULT 'active',         -- active / disabled
     disabled_at       INTEGER,                                   -- 停用时刻（ms；NULL=启用中）。回复回写据此判断「这一轮是否停用前开始的」
     market_template_id TEXT,                                      -- S27：采纳来源模板（dasep_employee_market.id，可空；不设 FK 避免建表顺序依赖，DAO 校验）
-    kind              TEXT    NOT NULL DEFAULT 'worker',         -- P1(S29)：worker=普通员工 / lead=协调者（当前仅系统内置 Lead 使用）
+    kind              TEXT    NOT NULL DEFAULT 'worker',         -- P1(S29)：worker=普通员工 / lead=管家（当前仅系统内置 Lead 使用）
     is_builtin        INTEGER NOT NULL DEFAULT 0,                -- P1(S29)：1=系统内置（不可删除，可停用；防 ensureBuiltinLead 重建冲突）
     capability_tags   TEXT    NOT NULL DEFAULT '[]',             -- P4(S32)：语义技能标签 JSON 数组（选人匹配用；非工具名白名单）
     avatar            TEXT,                                      -- 头像 id（前端头像目录稳定键，如 'a01'；NULL=未设置→按名字映射/默认头像渲染）

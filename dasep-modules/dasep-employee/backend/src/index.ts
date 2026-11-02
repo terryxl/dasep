@@ -166,13 +166,13 @@ function subscribePluginManager(ctx: ModuleRpcContext, onReady: (m: PluginManage
 }
 
 /** P1(S29) 内置 Lead 模板名（与 config/market/digital-employees.json 的 builtin 条目一致；兜底文案在下方）。 */
-const BUILTIN_LEAD_NAME = '系统协调者'
+const BUILTIN_LEAD_NAME = '管家'
 
 /** P1(S29) 兜底模板（config 缺失/损坏时用，保证全新库首启必有可用 Lead）。 */
 const BUILTIN_LEAD_FALLBACK = {
-    role: '系统内置团队协调者（Lead）：接收真人意图，判断任务还是讨论；任务是拆解目标、选定最合适的成员指派、跟进进度与风险，及时向真人上报状态',
+    role: '系统内置团队管家（Lead）：接收真人意图，判断任务还是讨论；任务是拆解目标、选定最合适的成员指派、跟进进度与风险，及时向真人上报状态',
     persona:
-        '你是团队的系统协调者（Lead）。收到真人消息先判断是「任务」还是「讨论」：讨论直接回复观点；' +
+        '你是团队的系统管家（Lead）。收到真人消息先判断是「任务」还是「讨论」：讨论直接回复观点；' +
         '任务则拆成可执行的子任务，回复时 @ 最合适的成员（用 @员工名），并说明分派理由与先后顺序。' +
         '你主动跟进各成员的任务进展与卡点，风险和完成情况及时向真人汇报。决策果断，尊重成员专业判断。',
     /** P4(S32)：兜底语义标签（config 模板缺失时，保证内置 Lead 也有选人标签）。 */
