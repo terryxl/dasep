@@ -14,8 +14,11 @@
  */
 import { missingSkillReferences, normalizeEmployeeStatus, quotaViolations } from '../domain/index.ts'
 import { type Employee, type EmployeeChatKind, type EmployeeDetail, type EmployeeInput, type EmployeeSession, type EmployeeSessionStatus, type EmployeeStatus, type IEmployeeSessionStore, type Team, type TeamDetail, type TeamInput, type TeamMember, type TeamMemberInput, type TeamMemberType } from '../domain/index.ts'
-import { type IAppDb } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
 import { randomUUID } from 'node:crypto'
+
+const log = () => getDefaultLogger('dasep-employee.store')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/employee-store.ts' }
 
 // ---------------------------------------------------------------------------
 // 行 → 领域对象（JSON 列反序列化 + 脏值归一）
@@ -56,7 +59,8 @@ function parseCapabilityTags(raw: string | null): string[] {
         const parsed: unknown = JSON.parse(raw)
         if (!Array.isArray(parsed)) return []
         return parsed.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim())
-    } catch {
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'parseCapabilityTags' }, err)
         return []
     }
 }
@@ -114,7 +118,8 @@ function parseJsonObject(raw: string, fallback: Record<string, unknown>): Record
     try {
         const parsed: unknown = JSON.parse(raw)
         return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : fallback
-    } catch {
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'parseJsonObject' }, err)
         return fallback
     }
 }
@@ -459,9 +464,8 @@ export function createTeamStore(db: IAppDb): import('../domain/index.ts').ITeamS
             const id = input.id ?? randomUUID()
             assertValidTeamId(id)
             const name = input.name.trim()
-            if (name === '') throw new Error('[dasep-storage] 团队 name 不能为空')
-            // S9 名字永久不复用：删除过的团队名不得重建。
-            await assertNameClaimable(db, 'team', name)
+            // 群名称可空（2026-11-02）：不填落库保持空串，展示层用成员昵称拼名；空名不参与 S9 占名查重。
+            if (name !== '') await assertNameClaimable(db, 'team', name)
             // lead 引用校验
             if (input.leadEmployeeId !== null && input.leadEmployeeId !== undefined) {
                 const lead = await db.query<{ id: string }>('SELECT id FROM dasep_employee WHERE id = ?', [input.leadEmployeeId])

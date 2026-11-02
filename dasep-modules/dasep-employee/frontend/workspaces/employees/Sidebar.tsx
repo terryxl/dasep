@@ -19,7 +19,7 @@ import EmployeeMenu, { type EmployeeMenuAction } from './EmployeeMenu'
 import TeamMenu, { type TeamMenuAction } from './TeamMenu'
 import OwnerProfile, { type OwnerQuickEntry } from './OwnerProfile'
 import { avatarById, groupAvatar, groupGlyph, employeeAvatar } from './market/employeeAvatars'
-import { employeeDisplayName } from './shared'
+import { employeeDisplayName, teamDisplayName } from './shared'
 import type { ActivityKey } from './useEmployeeActivity'
 import styles from './employees.module.scss'
 
@@ -60,6 +60,7 @@ function RowStateMark({ state }: { state: SessionRowState | undefined }) {
 export default function Sidebar({
   teams,
   sortedEmployees,
+  employees,
   chatFor,
   selectedTeamId,
   onOpenChat,
@@ -83,6 +84,8 @@ export default function Sidebar({
 }: {
   teams: TeamDetail[]
   sortedEmployees: EmpTabRow[]
+  /** 全量员工（未命名群的展示名要用成员昵称拼；null/undefined = 尚未加载）。 */
+  employees: EmployeeDetail[] | null
   /** 当前打开的单聊员工 id（列表高亮）。 */
   chatFor: string | null
   /** 当前打开的群聊 id（群聊行高亮）。 */
@@ -184,7 +187,9 @@ export default function Sidebar({
             const t = row.team
             const active = selectedTeamId === t.id
             const showDots = hoverId === `team:${t.id}` || menuFor === `team:${t.id}`
-            const gAvatar = avatarById(t.avatar) ?? groupAvatar(t.name)
+            // 未命名群（2026-11-02）：展示名 = 成员「昵称/名字」中文逗号拼接（不落库，动态派生）。
+            const teamName = teamDisplayName(t, employees)
+            const gAvatar = avatarById(t.avatar) ?? groupAvatar(teamName)
             return (
               <div
                 key={`team:${t.id}`}
@@ -204,7 +209,7 @@ export default function Sidebar({
                   {gAvatar.icon}
                 </span>
                 <div className={styles.empRow1}>
-                  <span className={styles.empName}>{t.name}</span>
+                  <span className={styles.empName}>{teamName}</span>
                   {/* 群名后直接显示人数（2026-11-01 需求）：拉人/踢人后不必进设置就能看出规模变化 */}
                   <span className={styles.empNameMeta} title={`${t.members.length} 名成员`}>
                     {t.members.length} 人

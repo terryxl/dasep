@@ -59,6 +59,14 @@ interface EmployeeChatMessagesProps {
   sessionId: string | null
   /** 是否有正在进行的流式轮次（提交后 → true）。 */
   working: boolean
+  /**
+   * 回合进行中（2026-11-02）：**含外部触发的轮次**（QQ / 任务派发投喂进来的提问）。
+   * `working` 只跟踪本界面自己 submit 的发送；QQ 那边 @ 了员工时本界面没有 submit，
+   * 只随 follow 流收到 turn/start / turn/end —— 由父级扫事件流算出真值传进来。
+   * 用途：① 最后一条 AI 消息还没内容时显示「回复中…」；② 回合结束仍无内容 → 显示
+   * max-tokens 空回复说明（而不是一直空着）。
+   */
+  turnRunning?: boolean
   /** 是否有更早消息可加载。 */
   hasMore: boolean
   loadingMore?: boolean
@@ -200,6 +208,7 @@ const MessageRow = memo(function MessageRow({
   onMention,
   onQuote,
   showThinking,
+  showEmptyReplyHint,
   selectionActive,
   selected,
   canDelete,
@@ -216,6 +225,8 @@ const MessageRow = memo(function MessageRow({
   onMention: (name: string) => void
   onQuote?: (q: QuoteRef) => void
   showThinking: boolean
+  /** 最后一条 AI 消息且回合已结束仍无正文 → 气泡里按回复样式给 max-tokens 空回复说明（不再空白）。 */
+  showEmptyReplyHint: boolean
   /** 多选模式进行中：隐藏 hover 按钮、显示 checkbox、点行=切换选中。 */
   selectionActive: boolean
   /** 本条是否被选中（多选模式高亮）。 */
@@ -414,7 +425,16 @@ const MessageRow = memo(function MessageRow({
         )}
         {/* 正文气泡 */}
         <div className={styles.aiBubble}>
-          {msg.text ? <MarkdownText text={msg.text} linkFiles={false} /> : null}
+          {msg.text ? (
+            <MarkdownText text={msg.text} linkFiles={false} />
+          ) : showEmptyReplyHint ? (
+            /* max-tokens 空回复说明（2026-11-02）：推理模型把输出预算全花在思考上、正文零字，
+               此前气泡一直空着像「卡死」。按正常回复样式给出原因 + 出路（重发 / 换模型）。 */
+            <div className={styles.emptyReplyHint}>
+              本轮没有生成回复：模型在思考阶段耗尽了输出额度（max-tokens），正文一个字都没产出。
+              请重新发送，或到员工设置里更换模型。
+            </div>
+          ) : null}
         </div>
         {/* MCP-UI（mock 阶段）：本轮执行过命中 mock 注册表的工具 → 在正文后附加交互面板。
             受「设置 · 通用 · 聊天页面表单展示模式」控制（默认折叠），与任务对话页同款；群聊为纯文本无工具源、不会命中。
@@ -450,6 +470,7 @@ const MessageRow = memo(function MessageRow({
     prev.executorMentionName === next.executorMentionName &&
     prev.executorAvatar === next.executorAvatar &&
     prev.showThinking === next.showThinking &&
+    prev.showEmptyReplyHint === next.showEmptyReplyHint &&
     prev.onMention === next.onMention &&
     prev.onQuote === next.onQuote &&
     prev.selectionActive === next.selectionActive &&
@@ -464,6 +485,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   const {
     messages,
     working,
+    turnRunning = false,
     hasMore,
     loadingMore,
     status,
@@ -694,7 +716,8 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
             executorAvatar={avatarNode}
             onMention={onMention}
             onQuote={onQuote}
-            showThinking={m.role === 'ai' && working && i === lastAiIndex}
+            showThinking={m.role === 'ai' && (working || turnRunning) && i === lastAiIndex}
+            showEmptyReplyHint={m.role === 'ai' && i === lastAiIndex && m.text === '' && !(working || turnRunning)}
             selectionActive={selMode}
             selected={selIds.has(m.id)}
             canDelete={onDelete !== undefined}
@@ -703,7 +726,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
           />
         ))}
         {/* working 但尚未出现任何 AI 消息（刚提交、首帧未到）：独立 pending 行补位，避免「思考执行中…」空窗。 */}
-        {working && lastAiIndex === -1 && (
+        {(working || turnRunning) && lastAiIndex === -1 && (
           <div className={styles.pendingRow}>
             <span className={styles.aiAvatar}>{avatarNode}</span>
             <div className={styles.aiMain}>

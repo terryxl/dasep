@@ -257,6 +257,21 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   const projection = useChatProjection(chat.events)
 
   /**
+   * 回合进行中（2026-11-02）：**含外部触发的轮次**。`chat.working` 只在**本界面自己
+   * submit** 后为 true —— 手机 QQ 给员工发消息时，桌面端只随 follow 流收到
+   * turn/start / turn/end，界面此前毫无反应（用户看到的「卡死」一半是这个）。
+   * 扫事件流：最后一个 turn/start 之后没有 turn/end ⇒ 有轮次在跑。
+   */
+  const turnRunning = useMemo(() => {
+    for (let i = chat.events.length - 1; i >= 0; i--) {
+      const t = chat.events[i]?.type
+      if (t === 'turn/start') return true
+      if (t === 'turn/end') return false
+    }
+    return false
+  }, [chat.events])
+
+  /**
    * 「本次任务拆分」卡片锚点（2026-10-31 改：按**批次**，不按任务板全量）。
    *
    * 每条 `task_assign` 的返回正文里逐条带 `taskId <uuid>`，把它解析出来，于是
@@ -755,6 +770,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               messages={messageList}
               sessionId={chat.sessionId}
               working={chat.working}
+              turnRunning={turnRunning}
               hasMore={chat.hasMore}
               loadingMore={chat.loadingMore}
               status={opening ? 'loading' : chat.status}

@@ -10,6 +10,11 @@
  * 免得为了复用把一个巨型依赖表搬来搬去。
  */
 import type { IChatMessageStore, IEmployeeStore, ITaskBoardStore, ITeamStore, TeamTask } from './domain/index.ts'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+
+/** 日志器（惰性取，避免顶层缓存 console 兜底导致不落盘）。 */
+const log = () => getDefaultLogger('dasep-employee.task')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-task-settle.ts' }
 
 /** 收尾所需的最小依赖面（两条调用路径都能满足）。 */
 export interface TaskSettleDeps {
@@ -45,8 +50,13 @@ async function say(
             senderName: sender.name,
             content,
         })
-    } catch {
-        /* 播报失败不影响落库 */
+    } catch (err) {
+        // 播报失败不影响落库（最佳努力）。
+        log().warn('收尾播报失败（最佳努力，状态已落库）', {
+            where: `${WHERE.file}#say()`,
+            teamId: task.teamId,
+            error: String(err),
+        })
     }
 }
 
@@ -58,7 +68,12 @@ async function leadMention(deps: TaskSettleDeps, task: TeamTask, speakerId: stri
         if (leadId === null || leadId === speakerId) return ''
         const lead = await deps.employees.get(leadId)
         return lead === undefined ? '' : `@${lead.name} `
-    } catch {
+    } catch (err) {
+        log().warn('归属 Lead 解析失败（按无 @ 处理）', {
+            where: `${WHERE.file}#leadMention()`,
+            teamId: task.teamId,
+            error: String(err),
+        })
         return ''
     }
 }
@@ -100,6 +115,12 @@ export async function announceReviewed(
             ? `${at}任务「${task.title}」验收通过${why}`
             : `${at}任务「${task.title}」被打回，需要返工${why}`
     // 打回是给员工看的，用真人口吻发（系统身份发出去，员工下一轮未必把它当指令）。
+    log().info('任务验收结果播报', {
+        where: `${WHERE.file}#announceReviewed()`,
+        taskId: task.id,
+        decision,
+        hasNote: typeof note === 'string' && note.trim() !== '',
+    })
     await say(deps, task, speaker, `${text}（${by}）`)
 }
 
@@ -140,12 +161,28 @@ export async function unblockDependents(
                     title: claimed.title,
                     teamId: completed.teamId,
                 })
-            } catch {
-                /* 单条解锁失败不阻断其余 */
+                log().info('验收通过：已解锁后继任务', {
+                    where: `${WHERE.file}#unblockDependents()`,
+                    completedTaskId: completed.id,
+                    unlockedTaskId: succ.id,
+                })
+            } catch (err) {
+                // 单条解锁失败不阻断其余（最佳努力）。
+                log().warn('后继任务解锁失败（不阻断其余）', {
+                    where: `${WHERE.file}#unblockDependents()`,
+                    completedTaskId: completed.id,
+                    successorTaskId: succ.id,
+                    error: String(err),
+                })
             }
         }
-    } catch {
-        /* 列表失败不阻断收尾 */
+    } catch (err) {
+        // 列表失败不阻断收尾（最佳努力）。
+        log().warn('后继任务列表失败（不阻断收尾）', {
+            where: `${WHERE.file}#unblockDependents()`,
+            completedTaskId: completed.id,
+            error: String(err),
+        })
     }
 }
 

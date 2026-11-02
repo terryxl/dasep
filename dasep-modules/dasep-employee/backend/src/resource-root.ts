@@ -31,6 +31,10 @@
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = () => getDefaultLogger('dasep-employee.resource-root')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/resource-root.ts' }
 
 /** 缓存有效期：改设置 → 最多这么久后所有路径计算按新根走。 */
 const CACHE_TTL_MS = 2000
@@ -61,8 +65,9 @@ export function resourceRootDir(): string {
     try {
         const configured = (getEmployeeModuleSettings().storage?.resourceRoot ?? '').trim()
         if (configured !== '' && isAbsolute(configured)) root = configured
-    } catch {
+    } catch (err) {
         // 配置读失败：用默认根（下面的缓存会记住默认值，2 秒后重试读配置）。
+        log().warn('资源根配置读取失败，回落默认 ~/.dasep（2 秒后重试）', { where: `${WHERE.file}#resourceRootDir`, fields: { error: String(err) } })
     }
     cachedRoot = root
     cachedAt = now

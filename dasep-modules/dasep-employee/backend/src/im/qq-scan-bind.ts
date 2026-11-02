@@ -24,6 +24,10 @@
  */
 import { startQrConnect, type QrConnectCredentials } from '@tencent-connect/qqbot-connector'
 import QRCode from 'qrcode'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+
+const log = () => getDefaultLogger('dasep-employee.im')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/im/qq-scan-bind.ts' }
 
 export type QqScanPhase =
   | { phase: 'idle' }
@@ -61,8 +65,8 @@ export function stopQqScan(): void {
   if (stopFn !== null) {
     try {
       stopFn()
-    } catch {
-      /* dispose 失败不影响主流程 */
+    } catch (err) {
+      log().warn('QQ 扫码停止轮询失败（dispose 失败不影响主流程）', { where: `${WHERE.file}#stopQqScan()`, err: String(err) })
     }
     stopFn = null
   }
@@ -89,11 +93,13 @@ export function startQqScan(): QqScanPhase {
           if (mine !== seq) return
           // 过期不自动续码（与插件 2026-10-30 补丁同口径：没人看就不该一直刷）。
           // 前端轮询看到非 waiting 相位会自己再调一次 start。
+          log().warn('QQ 扫码二维码已过期（等待前端刷新）', { where: `${WHERE.file}#startQrConnect()` })
           state = { phase: 'idle' }
         },
         onSuccess: (creds) => void onSuccess(mine, creds),
         onFailure: (err) => {
           if (mine !== seq) return
+          log().warn('QQ 扫码失败', { where: `${WHERE.file}#startQrConnect()`, reason: err.message })
           state = { phase: 'failed', reason: err.message !== '' ? err.message : '扫码失败' }
           deps?.log(`QQ 扫码失败：${err.message}`)
         },
@@ -102,6 +108,7 @@ export function startQqScan(): QqScanPhase {
       { displayQrCodeToConsole: false, source: 'dasep-employee' },
     )
   } catch (err) {
+    logCatch(log(), { ...WHERE, fn: 'startQqScan' }, err)
     state = { phase: 'failed', reason: err instanceof Error ? err.message : String(err) }
   }
   return state
@@ -118,6 +125,7 @@ async function onUrl(mine: number, url: string): Promise<void> {
   try {
     const svg = await QRCode.toString(url, { type: 'svg', margin: 1, width: 240 })
     if (mine !== seq) return
+    log().info('QQ 扫码出码成功（二维码已渲染）', { where: `${WHERE.file}#onUrl()` })
     state = {
       phase: 'waiting',
       url,
@@ -126,6 +134,7 @@ async function onUrl(mine: number, url: string): Promise<void> {
     }
   } catch (err) {
     if (mine !== seq) return
+    logCatch(log(), { ...WHERE, fn: 'onUrl' }, err)
     state = { phase: 'failed', reason: `二维码渲染失败：${err instanceof Error ? err.message : String(err)}` }
   }
 }
@@ -140,16 +149,22 @@ async function onSuccess(mine: number, creds: QrConnectCredentials[]): Promise<v
     typeof first.appSecret !== 'string' ||
     first.appSecret === ''
   ) {
+    log().warn('QQ 扫码绑定参数缺失（无 AppID / AppSecret）', { where: `${WHERE.file}#onSuccess()` })
     state = { phase: 'failed', reason: '授权结果里没有 AppID / AppSecret' }
     return
   }
   state = { phase: 'saving' }
   try {
     await deps?.onBound({ appId: first.appId, appSecret: first.appSecret })
+    log().info('QQ 扫码绑定成功', { where: `${WHERE.file}#onSuccess()`, appId: first.appId, hasSecret: first.appSecret !== '' })
     state = { phase: 'bound', appId: first.appId }
     deps?.log(`QQ 扫码接入成功（appId ${first.appId}），凭据已写入 employeeModule.im`)
     stopQqScan()
   } catch (err) {
+    logCatch(log(), { ...WHERE, fn: 'onSuccess' }, err, {
+      appId: first?.appId ?? '',
+      hasSecret: typeof first?.appSecret === 'string' && first.appSecret !== '',
+    })
     state = { phase: 'failed', reason: `保存凭据失败：${err instanceof Error ? err.message : String(err)}` }
   }
 }

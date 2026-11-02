@@ -397,11 +397,17 @@ export function createWorkspaceResolver(
             if (chatKind === 'task' && sessionKey !== '') {
                 const task = deps.taskBoard === undefined ? undefined : await deps.taskBoard.get(sessionKey)
                 if (task === undefined) return undefined
-                const team = await deps.teams.get(task.teamId).catch(() => undefined)
+                const team = await deps.teams.get(task.teamId).catch((err: unknown) => {
+                    log().warn('团队查询失败，工作空间按默认处理', { employeeId, chatKind, sessionKey, error: String(err) })
+                    return undefined
+                })
                 const base = cleanWorkspacePath(team?.workspacePath) ?? defaultTeamWorkspace(team?.name ?? task.teamId)
                 dir = taskDirUnder(base, task.id, task.title)
             } else if (chatKind === 'team' && sessionKey !== '') {
-                const team = await deps.teams.get(sessionKey).catch(() => undefined)
+                const team = await deps.teams.get(sessionKey).catch((err: unknown) => {
+                    log().warn('团队查询失败，工作空间按默认处理', { employeeId, chatKind, sessionKey, error: String(err) })
+                    return undefined
+                })
                 const base = cleanWorkspacePath(team?.workspacePath) ?? defaultTeamWorkspace(team?.name ?? sessionKey)
                 dir = teamSharedDir(base)
             } else {
@@ -517,7 +523,8 @@ export function createEmployeeSessionService(deps: {
                 reachedTasks: typeof o.tasks === 'number' ? o.tasks : 0,
                 at: typeof o.at === 'number' ? o.at : 0,
             }
-        } catch {
+        } catch (err) {
+            log().warn('重构元信息解析失败，按未重构处理', { error: String(err) })
             return null
         }
     }
@@ -584,8 +591,9 @@ export function createEmployeeSessionService(deps: {
                     if (!team.members.some((m) => m.memberType === 'employee' && m.employeeId === employee.id)) continue
                     candidates.push(team.sandboxMode)
                 }
-            } catch {
+            } catch (err) {
                 // 团队读不到 → 只按员工档（不因团队查询失败而阻断建会话）。
+                log().warn('团队列表读取失败，员工沙箱档按员工自身档计算', { employeeId: employee.id, error: String(err) })
             }
         }
         // 收窄数学与 host 每轮装配共用同一份纯函数（改档即生效靠它，不靠重开会话）。
@@ -610,8 +618,9 @@ export function createEmployeeSessionService(deps: {
             })
             try {
                 setSandboxMode('read-only', sessionId)
-            } catch {
+            } catch (err) {
                 // 兜底落档再失败就交给 DSH 默认档；此处不再抛（不能因为权限档阻断建会话）。
+                log().warn('员工会话沙箱档兜底落档再失败，交由 DSH 默认档', { sessionId, employeeId: employee.id, error: String(err) })
             }
         }
     }
@@ -636,7 +645,7 @@ export function createEmployeeSessionService(deps: {
             const out = dsh.cancel({ sessionId })
             // 契约是同步返回；万一未来改成 Promise，吞掉 rejection（不能变成未处理拒绝）。
             if (out !== null && typeof out === 'object' && typeof (out as { catch?: unknown }).catch === 'function') {
-                ;(out as Promise<unknown>).catch(() => undefined)
+                ;(out as Promise<unknown>).catch((err: unknown) => { log().warn('叫停取消返回了 Promise 且被 reject（契约漂移：本应同步返回），已吞掉避免未处理拒绝', { where: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts#cancelTurnImpl', fields: { sessionId, error: String(err) } }) })
             }
             return true
         } catch (err) {
@@ -658,7 +667,14 @@ export function createEmployeeSessionService(deps: {
         if (dsh === undefined || typeof dsh.prompt !== 'function') return false
         try {
             const out = await dsh.prompt({ requestId, sessionId, mode: 'steer', content: [{ type: 'text', text }] }, new AbortController().signal)
-            return out.accepted === true
+            if (out.accepted === true) {
+                log().info('会话补课/回写投喂已受理', {
+                    where: 'dasep-employee/employee-session-service#deliverText',
+                    fields: { sessionId, chars: text.length },
+                })
+                return true
+            }
+            return false
         } catch (err) {
             log().warn('会话补课投喂失败（会话已建好）', { sessionId, error: String(err) })
             return false
@@ -694,8 +710,9 @@ export function createEmployeeSessionService(deps: {
                 if (after === undefined) continue
                 count += 1
                 if (at !== null && cancelTurnImpl(after.sessionId)) cancelledTurn = true
-            } catch {
-                /* 单条失败不阻断其余 */
+            } catch (err) {
+                // 单条失败不阻断其余
+                log().warn('级联叫停：单条任务会话处理失败（继续其余）', { employeeId, sessionId: row.sessionId, error: String(err) })
             }
         }
         return { count, cancelledTurn }
@@ -834,6 +851,18 @@ export function createEmployeeSessionService(deps: {
         // 员工会话没有聊天窗 → 登记为「无 UI 会话」，授权请求改用 30 分钟窗口
         // （默认 120s 会让任务板的轮询根本来不及看到就被判拒绝）。
         markHeadlessSession(created.sessionId, true)
+        log().info('员工会话已创建', {
+            where: 'dasep-employee/employee-session-service#openChatImpl',
+            fields: {
+                employeeId,
+                sessionId: created.sessionId,
+                chatKind,
+                sessionKey,
+                cwd: cwd ?? null,
+                model: typeof employee.model === 'string' && employee.model !== '' ? employee.model : null,
+                sandboxMode: String(employee.sandboxMode ?? 'unknown'),
+            },
+        })
         return toResult(recorded, false, cwd ?? null)
     }
 
@@ -931,6 +960,17 @@ export function createEmployeeSessionService(deps: {
             // 覆盖映射：session_id 换新、status=active、interrupted_at 清空（见 store.record 注释）。
             const recorded = await deps.sessions.record(employeeId, created.sessionId, chatKind, key, cwd ?? null)
             markHeadlessSession(created.sessionId, true)
+            log().info('员工会话已重开（关旧建新，标记为 headless）', {
+                where: 'dasep-employee/employee-session-service#restartSession',
+                fields: {
+                    employeeId,
+                    chatKind,
+                    sessionKey: key,
+                    previousSessionId: previous === undefined ? null : previous.sessionId,
+                    sessionId: created.sessionId,
+                    cwd: cwd ?? null,
+                },
+            })
 
             // 任务会话补课：没有任务（或未注入任务板）就跳过，不阻断重开本身。
             let bootstrapped = false
@@ -1012,7 +1052,9 @@ export function createEmployeeSessionService(deps: {
 
         /** P0-4：主线会话的「完成任务」计数 +1（旁路，失败静默）。 */
         async bumpTaskCount(employeeId): Promise<void> {
-            await deps.sessions.bumpRebuildCounter(employeeId, 'chat', 'task', '').catch(() => {})
+            await deps.sessions.bumpRebuildCounter(employeeId, 'chat', 'task', '').catch((err: unknown) => {
+                log().warn('主线会话完成任务计数失败（旁路，不影响任务本身）', { employeeId, error: String(err) })
+            })
         },
 
         /** S21 查询叫停状态（无会话 → undefined；中断 → interruptedAt 时间戳）。 */
@@ -1063,8 +1105,15 @@ export function createEmployeeSessionService(deps: {
                 })
                 throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
             }
+            // 轮次受理：turn 生命周期开始（模型开始执行）。
+            log().info('员工单聊会话 turn 已受理（进入模型执行）', {
+                where: 'dasep-employee/employee-session-service#sendChat',
+                fields: { employeeId, sessionId: opened.sessionId, requestId },
+            })
             // P0-4：轮次计数（重构触发依据）。旁路操作 —— 计数失败绝不影响投递结果。
-            await deps.sessions.bumpRebuildCounter(employeeId, 'chat', 'turn', '').catch(() => {})
+            await deps.sessions.bumpRebuildCounter(employeeId, 'chat', 'turn', '').catch((err: unknown) => {
+                log().warn('轮次计数失败（旁路，不影响投递结果）', { employeeId, sessionId: opened.sessionId, error: String(err) })
+            })
             return { accepted: true, employeeId, sessionId: opened.sessionId }
         },
 
@@ -1136,6 +1185,10 @@ export function createEmployeeSessionService(deps: {
                 })
                 throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
             }
+            log().info('员工任务会话 turn 已受理（进入模型执行）', {
+                where: 'dasep-employee/employee-session-service#sendTaskChat',
+                fields: { employeeId, taskId: key, sessionId: opened.sessionId, requestId },
+            })
             return { accepted: true, employeeId, sessionId: opened.sessionId }
         },
     }

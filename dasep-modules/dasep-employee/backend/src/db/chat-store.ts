@@ -10,7 +10,10 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { IChatMessageStore, ChatMessage, ChatListOptions } from '../domain/index.ts'
-import type { IAppDb } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
+
+const log = () => getDefaultLogger('dasep-employee.store')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/chat-store.ts' }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const USER_ID_RE = /^user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -58,7 +61,8 @@ function parseTaskIds(raw: unknown): string[] {
         const parsed: unknown = JSON.parse(raw)
         if (!Array.isArray(parsed)) return []
         return parsed.filter((x): x is string => typeof x === 'string' && UUID_RE.test(x))
-    } catch {
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'parseTaskIds' }, err)
         return []
     }
 }

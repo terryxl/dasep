@@ -28,10 +28,11 @@
  * ——否则任务板还没来得及轮询到就已经被拒了。超时语义仍是 fail-closed。
  */
 import { type EmployeeChatKind, type IEmployeeSessionStore, type IEmployeeStore, type ITaskBoardStore, type ITeamStore, type TeamTask } from './domain/index.ts'
-import { type ApprovalAskView, getDefaultLogger, listPendingApprovals, respondApproval } from '@dasep-ai/common'
+import { type ApprovalAskView, getDefaultLogger, listPendingApprovals, logCatch, respondApproval } from '@dasep-ai/common'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 
 const log = () => getDefaultLogger()
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-approvals.ts' }
 
 /**
  * A6：无真实身份的占位 userId。
@@ -200,7 +201,8 @@ export function createEmployeeApprovalService(deps: EmployeeApprovalDeps): Emplo
             if (taskId !== null) {
                 try {
                     task = await deps.taskBoard.get(taskId)
-                } catch {
+                } catch (err) {
+                    logCatch(log(), { ...WHERE, fn: 'ownerOf' }, err, { sessionId, taskId })
                     task = undefined
                 }
             }

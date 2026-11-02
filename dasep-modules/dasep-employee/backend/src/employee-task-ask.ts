@@ -14,9 +14,14 @@
  * 复制到各处是最省事也最坏的做法：迟早有一处忘了顺延 `claimed_at`，或者忘了降级通知。
  */
 import type { IChatMessageStore, IEmployeeStore, ITaskBoardStore, ITeamStore, TeamTask, TeamTaskAskTo } from './domain/index.ts'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 
 /** 系统回执发件人（与 index.ts 的 `SYSTEM_SENDER_ID` 同值：`chatStore.send` 只认 `user:<uuid>`）。 */
 const SYSTEM_SENDER_ID = 'user:00000000-0000-4000-8000-000000000000'
+
+/** 日志器（惰性取，避免顶层缓存 console 兜底导致不落盘）。 */
+const log = () => getDefaultLogger('dasep-employee.task')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-task-ask.ts' }
 
 /** 求助/答复所需的最小依赖面（四个调用方都能满足）。 */
 export interface TaskAskDeps {
@@ -75,8 +80,13 @@ async function say(
             senderName: sender.name,
             content,
         })
-    } catch {
-        /* 播报失败不影响落库 */
+    } catch (err) {
+        // 播报失败不影响落库（最佳努力：状态已落库，少一条消息不该让动作看起来失败）。
+        log().warn('任务播报失败（最佳努力，状态已落库）', {
+            where: `${WHERE.file}#say()`,
+            teamId: task.teamId,
+            error: String(err),
+        })
     }
 }
 
@@ -94,7 +104,8 @@ async function resolveLeadId(deps: TaskAskDeps, task: TeamTask, askerId: string)
         const lead = await deps.employees.get(leadId)
         if (lead === undefined || lead.status !== 'active') return null
         return leadId
-    } catch {
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'resolveLeadId' }, err, { teamId: task.teamId, askerId })
         return null
     }
 }
@@ -113,6 +124,12 @@ export async function askForHelp(
 ): Promise<AskResult> {
     const leadId = await resolveLeadId(deps, task, asker.id)
     const asked = await deps.taskBoard.ask(task.id, task.revision, question, leadId === null ? 'human' : 'lead')
+    log().info('任务已挂起等待答复（SLA 已暂停）', {
+        where: `${WHERE.file}#askForHelp()`,
+        taskId: asked.id,
+        employeeId: asker.id,
+        askedTo: leadId === null ? 'human' : 'lead',
+    })
 
     if (leadId === null) {
         await say(
@@ -141,9 +158,15 @@ export async function askForHelp(
             `@${leadName ?? 'Lead'} ${asker.name} 在任务「${asked.title}」上卡住了：${question}\n（任务已挂起等答复，SLA 暂停计时）`,
         )
         return { askedTo: 'lead', leadName, delivered: r.delivered }
-    } catch {
+    } catch (err) {
         // 投不出去（Lead 刚被停用 / 会话服务没就绪）→ 降级给真人。
         // 不降级的话任务会静默停在 waiting：角标不亮、群聊没声音，谁也不知道有活卡着。
+        log().warn('求助投送失败，降级为等真人答复（状态不一致回退）', {
+            where: `${WHERE.file}#askForHelp()`,
+            taskId: asked.id,
+            employeeId: asker.id,
+            error: String(err),
+        })
         const downgraded = await deps.taskBoard.ask(asked.id, asked.revision, question, 'human')
         await say(
             deps,
@@ -202,11 +225,25 @@ export async function answerAsk(
         if (next !== '' && next !== (task.description ?? '').trim()) {
             current = await deps.taskBoard.update(task.id, task.revision, { description: next })
             revised = true
+            log().info('答复即改任务（整段替换任务说明）', {
+                where: `${WHERE.file}#answerAsk()`,
+                taskId: task.id,
+                employeeId: by.employeeId,
+                hasRevisedDescription: true,
+            })
         }
     }
 
     const restored = await deps.taskBoard.answerAsk(current.id, current.revision)
     const ownerId = restored.ownerId
+    log().info('求助已答复，任务恢复执行', {
+        where: `${WHERE.file}#answerAsk()`,
+        taskId: restored.id,
+        employeeId: ownerId,
+        by: by.name,
+        kind: by.kind,
+        revised,
+    })
     const body = answerBody(restored, answer, by.name, revised)
 
     let notified = false
@@ -220,7 +257,14 @@ export async function answerAsk(
                 await deps.sendToTaskChat(ownerId, restored.id, body)
                 notified = true
             }
-        } catch {
+        } catch (err) {
+            // 送达失败最佳努力：任务已恢复执行，消息晚到/不到由恢复循环重投，不算没通知。
+            log().warn('答复投递员工会话失败（最佳努力）', {
+                where: `${WHERE.file}#answerAsk()`,
+                taskId: restored.id,
+                employeeId: ownerId,
+                error: String(err),
+            })
             notified = false
         }
     }
@@ -262,6 +306,11 @@ export async function recoverExpiredAsks(
         try {
             const restored = await deps.taskBoard.answerAsk(task.id, task.revision)
             const ownerId = restored.ownerId
+            log().warn('求助超时无人答复，已兜底恢复任务（按拒绝结案）', {
+                where: `${WHERE.file}#recoverExpiredAsks()`,
+                taskId: task.id,
+                timeoutHours,
+            })
             const body =
                 `[求助超时] 任务「${restored.title}」的疑问已挂起 ${timeoutHours} 小时，没有人答复。\n` +
                 '请你自己按最合理的方式推进（写文件前先确认边界），并在 task_report 里把这次判断写清楚；' +
@@ -269,8 +318,14 @@ export async function recoverExpiredAsks(
             if (ownerId !== null) {
                 try {
                     if (deps.sendToTaskChat !== undefined) await deps.sendToTaskChat(ownerId, restored.id, body)
-                } catch {
-                    /* 送达失败不阻断恢复（任务已回到在跑状态，看门狗会接手） */
+                } catch (err) {
+                    // 送达失败不阻断恢复（任务已回到在跑状态，看门狗会接手）。
+                    log().warn('超时兜底恢复后投递失败（最佳努力）', {
+                        where: `${WHERE.file}#recoverExpiredAsks()`,
+                        taskId: restored.id,
+                        employeeId: ownerId,
+                        error: String(err),
+                    })
                 }
             }
             await say(
@@ -280,8 +335,9 @@ export async function recoverExpiredAsks(
                 `⏰ 任务「${restored.title}」的求助挂起超过 ${timeoutHours} 小时无人答复，已恢复执行并请该员工自行判断推进。`,
             )
             handled += 1
-        } catch {
-            /* 单条失败（并发答复 / revision 变了）不阻断其余 */
+        } catch (err) {
+            // 单条失败（并发答复 / revision 变了）不阻断其余。
+            logCatch(log(), { ...WHERE, fn: 'recoverExpiredAsks' }, err, { taskId: task.id })
         }
     }
     return handled

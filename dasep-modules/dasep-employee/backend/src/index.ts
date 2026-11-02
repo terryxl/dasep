@@ -18,7 +18,7 @@ import { createAppDbAt, ensureSkillSchema, createSkillStore, patchDesktopConfig 
 import { parseMentions, planGoalTasks, classifyTaskFault, normalizeCapabilityAllowlist } from './domain/index.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
-import { getDefaultLogger, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, loadPermissionMatrix, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, loadPermissionMatrix, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
 import { createEmployeeSessionService, createWorkspaceResolver, getSessionsService } from './employee-session-service.js'
@@ -187,7 +187,9 @@ function parseTags(raw: string | null | undefined): string[] | undefined {
         if (!Array.isArray(v)) return undefined
         const tags = v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim())
         return tags.length > 0 ? tags : undefined
-    } catch {
+    } catch (err) {
+        // 标签 JSON 解析失败 → 调用方退回兜底标签（不阻断 Lead 装配）。
+        log().warn(`数字员工市场模板标签解析失败，退回兜底标签：${String(err)}`, { where: `${WHERE.file}#parseTags()` })
         return undefined
     }
 }
@@ -263,6 +265,7 @@ function registerCollabTools(ctx: ModuleRpcContext, deps: Parameters<typeof crea
  * @returns 卸载函数（卸路由 + 关连接 + 置空单例）。生命周期由装配器（dasep-module-backend
  *  host 插件）收集，不在 apply 内自行接入 cordis effect。 */
 export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>> {
+  log().info('数字员工模块 activate 开始', { where: `${WHERE.file}#apply()` })
   const dbPath = resolveDbPath()
   mkdirSync(dirname(dbPath), { recursive: true })
   const db = createAppDbAt(dbPath)
@@ -373,8 +376,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           senderName: '授权中枢',
           content: `⏱ ${who}${where}申请的「${item.toolName}」授权等待 ${waitedMin} 分钟无人处理，已按拒绝处理。若该操作确实需要，请在任务板重新发起授权。`,
         })
-      } catch {
+      } catch (err) {
         // 回执失败属可见性降级，不影响已有审计（审计是追责底稿）。
+        log().warn(`授权超时回执发送失败（可见性降级，审计已落）：${String(err)}`, { where: `${WHERE.file}#apply()` })
       }
     },
   })
@@ -533,8 +537,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           const emp = await employeeStore!.get(sess.employeeId)
           return emp !== undefined && emp.status === 'active'
         }
-      } catch {
-        /* 库不可达 → 非员工路径（fail-open） */
+      } catch (err) {
+        // 库不可达 → 非员工路径（fail-open）：查询失败一律视为非员工，不阻断调用方。
+        log().warn(`员工会话判定查询失败（fail-open 视为非员工路径）：${String(err)}`, { where: `${WHERE.file}#apply()` })
       }
       return false
     }
@@ -549,7 +554,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       const emp = await employeeStore!.get(sess.employeeId)
       if (emp === undefined || emp.status !== 'active') return []
       return normalizeCapabilityAllowlist(emp.capabilityAllowlist, loadPermissionMatrix().toolGroups)
-    } catch {
+    } catch (err) {
+      // 库不可达 → 工具白名单 fail-open 返回空（host 侧不豁免），不阻断调用方。
+      log().warn(`员工工具白名单查询失败（fail-open 返回空）：${String(err)}`, { where: `${WHERE.file}#apply()` })
       return []
     }
   }
@@ -622,8 +629,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           const ok = await imApi.send({ channel: it.channel, chatType: it.chatType, to: it.externalKey, text: it.text })
           if (ok) await imBridgeStore!.markOutboxSent(it.id)
         }
-      } catch {
+      } catch (err) {
         // 单轮失败不阻断（下轮重试）；连接未建立时 send 返回 false，消息留在 pending。
+        log().warn(`IM 出站回复轮询本轮失败（下轮重试）：${String(err)}`, { where: `${WHERE.file}#apply()` })
       } finally {
         outboxBusy.v = false
       }
@@ -809,12 +817,16 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               where: `${WHERE.file}#apply()`,
               intentId,
             })
-          } catch {
+          } catch (err) {
             // 置终态失败不影响队列（takePending 已排除 attempts≥3）
+            log().warn(`Lead 意图置 failed 终态失败（队列继续消费）：${String(err)}`, { where: `${WHERE.file}#apply()`, intentId })
           }
         } else if (intentId !== '') {
           // P1-5：未达重试上限 → 回退 claimed_at，下轮 takePending 可正常重取（避免卡「已认领」永久不动）。
-          await leadIntentStore!.releaseClaim(intentId).catch(() => {})
+          await leadIntentStore!.releaseClaim(intentId).catch((err) => {
+            // 释放认领失败不影响队列（takePending 已排除 attempts≥3，下轮可重取）。
+            log().warn(`Lead 意图释放认领失败（下轮仍可重取）：${String(err)}`, { where: `${WHERE.file}#apply()`, intentId })
+          })
         }
       } finally {
         leadIntentBusy.v = false
@@ -924,8 +936,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               where: `${WHERE.file}#apply()`,
               intentId: intent.id,
             })
-          } catch {
+          } catch (err) {
             // 单条兜底失败不阻断其余（下轮重试；attempts 上限已在 listAwaitingOlderThan 兜底）
+            log().warn(`单条 awaiting 超时兜底失败（下轮重试）：${String(err)}`, { where: `${WHERE.file}#apply()`, intentId: intent.id })
           }
         }
         // 交付验收超时自动通过（2026-11-01）：验收是**人的动作**，人一忙就忘。没有兜底时
@@ -950,8 +963,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
                   ownerId: settled.ownerId,
                   waitedMs: Date.now() - (waiting.submittedAt ?? Date.now()),
                 })
-              } catch {
+              } catch (err) {
                 // 单条失败（并发被人工抢先验收 / revision 变了）不阻断其余
+                log().warn(`单条验收超时自动通过失败（下轮重试）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: waiting.id })
               }
             }
           }
@@ -987,8 +1001,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
                   action: assignPolicy.reviewTimeoutAction,
                   waitedMs: Date.now() - draft.createdAt,
                 })
-              } catch {
+              } catch (err) {
                 // 单条失败（并发被真人抢先处理 / revision 变了）不阻断其余
+                log().warn(`单条派发超时兜底失败（下轮重试）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: draft.id })
               }
             }
           }
@@ -1080,8 +1095,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
                   task.id,
                   `SLA 连续回收 ${reclaimed.reclaimCount} 次仍未完成，已升级人工处理（自动重派停止）`,
                 )
-              } catch {
+              } catch (err) {
                 escalated = false
+                log().warn(`S35 任务置死信失败（继续回收流程）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: task.id })
               }
             }
             await chatStore!.send({
@@ -1123,8 +1139,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           try {
             const owner = await employeeStore!.get(task.ownerId)
             ownerActive = owner !== undefined && owner.status === 'active'
-          } catch {
+          } catch (err) {
             ownerActive = false
+            log().warn(`owner 员工查询失败（fail-open 视作失效，将回收任务）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: task.id })
           }
           if (ownerActive) continue
           const cur = await taskBoardStore!.get(task.id)
@@ -1235,8 +1252,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           log().warn(`QQ 通道同步失败：${String(err)}`, { where: `${WHERE.file}#apply()` })
         }
 
-    } catch {
+    } catch (err) {
       // 单轮巡检失败不阻断（下轮重试）
+      logCatch(log(), { ...WHERE, fn: 'supervisorTick' }, err)
     } finally {
       supervisorBusy.v = false
     }
@@ -1249,6 +1267,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     employeeCreated,
     channel: EMPLOYEE_CHANNEL,
   })
+  log().info('数字员工模块 activate 完成', { where: `${WHERE.file}#apply()` })
   return async () => {
     clearInterval(outboxTimer)
     if (leadIntentTimer !== null) clearInterval(leadIntentTimer)
@@ -1256,8 +1275,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     // IM 通道先停（会关 ws + 摘心跳 + 重连定时器），再清仓储引用。
     try {
       qqChannel?.stop()
-    } catch {
+    } catch (err) {
       /* 已停 */
+      log().warn(`QQ 通道停止失败（可能已停）：${String(err)}`, { where: `${WHERE.file}#apply()` })
     }
     qqChannel = null
     employeeStore = null
@@ -1277,8 +1297,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     registerTicketTick(undefined)
     try {
       ticketService?.close()
-    } catch {
+    } catch (err) {
       /* 已关或从未打开 */
+      log().warn(`工单运行时关闭失败（可能已关或从未打开）：${String(err)}`, { where: `${WHERE.file}#apply()` })
     }
     ticketService = undefined
     routeDispose()

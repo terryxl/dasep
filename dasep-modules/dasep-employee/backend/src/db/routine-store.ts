@@ -21,7 +21,10 @@ import type {
     RoutineEventRow,
     RoutineTriggerType,
 } from '../domain/index.ts'
-import type { Frequency, IAppDb, Validity } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch, type Frequency, type IAppDb, type Validity } from '@dasep-ai/common'
+
+const log = () => getDefaultLogger('dasep-employee.store')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/routine-store.ts' }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const R_COLS = `id, employee_id, team_id, name, prompt, trigger_type, frequency_json, validity_json,
@@ -63,7 +66,8 @@ function parseFrequency(raw: unknown): Frequency | null {
         if (raw.trim() === '') return null
         try {
             obj = JSON.parse(raw)
-        } catch {
+        } catch (err) {
+            logCatch(log(), { ...WHERE, fn: 'parseFrequency' }, err)
             return null
         }
     }
@@ -97,7 +101,8 @@ function parseValidity(raw: unknown): Validity {
         if (raw.trim() === '') return defaultValidity()
         try {
             obj = JSON.parse(raw)
-        } catch {
+        } catch (err) {
+            logCatch(log(), { ...WHERE, fn: 'parseValidity' }, err)
             return defaultValidity()
         }
     }
@@ -180,7 +185,8 @@ export async function enqueueRoutineEvent(
                 Date.now(),
             ],
         )
-    } catch {
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'enqueueRoutineEvent' }, err)
         // 旁路失败静默：唤醒丢一次可接受，业务动作绝不能因此失败。
     }
 }

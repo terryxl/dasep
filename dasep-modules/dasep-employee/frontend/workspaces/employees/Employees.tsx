@@ -447,6 +447,7 @@ export default function Employees() {
         <Sidebar
           teams={teams}
           sortedEmployees={empTabRows}
+          employees={employees}
           chatFor={chatFor}
           selectedTeamId={selectedTeamId}
           onOpenChat={openChatPanel}

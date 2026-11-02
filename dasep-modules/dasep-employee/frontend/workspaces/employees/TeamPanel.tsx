@@ -19,7 +19,7 @@ import TaskListPanel from './TaskListPanel'
 import type { TeamChatTransport } from './team-chat/useTeamChat'
 import type { EmployeeDetail, RosterProjection } from '@domain/index'
 import type { TeamTaskWire } from './services/employee.rpc'
-import { employeeDisplayName, type EmployeeRpc } from './shared'
+import { employeeDisplayName, teamDisplayName, type EmployeeRpc } from './shared'
 import { useOwnerNickname } from './lib/ownerProfile'
 import { avatarById, groupAvatar } from './market/employeeAvatars'
 import styles from './employees.module.scss'
@@ -218,14 +218,15 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
       <div className={styles.chatHead}>
         <span
           className={styles.chatAvatar}
-          style={{ background: (avatarById(team.avatar) ?? groupAvatar(team.name)).bg, color: 'var(--on-accent)' }}
+          style={{ background: (avatarById(team.avatar) ?? groupAvatar(teamDisplayName(team, allEmployees))).bg, color: 'var(--on-accent)' }}
           aria-hidden="true"
         >
-          {(avatarById(team.avatar) ?? groupAvatar(team.name)).icon}
+          {(avatarById(team.avatar) ?? groupAvatar(teamDisplayName(team, allEmployees))).icon}
         </span>
         <span className={styles.chatTitle}>
           <span className={styles.chatNameRow}>
-            {team.name}
+            {/* 未命名群（2026-11-02）：展示名 = 成员「昵称/名字」中文逗号拼接（动态派生，不落库） */}
+            {teamDisplayName(team, allEmployees)}
             {/* 编辑笔：弹重命名对话框（与左栏群聊「…」菜单共用同一弹窗） */}
             {onRenameTeam !== undefined && (
               <button

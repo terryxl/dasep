@@ -7,8 +7,11 @@
  * - seedTemplates：内置模板差异插入（name 已存在跳过，幂等；config json → bundled）；
  * - adopt：由模块 RPC 层调用（本 DAO 只提供采纳态计数与商品读取，建员工走 employee-store）。
  */
-import type { IAppDb, MarketItemRecord } from '@dasep-ai/common'
+import { type IAppDb, type MarketItemRecord, getDefaultLogger } from '@dasep-ai/common'
 import { randomUUID } from 'node:crypto'
+
+const log = () => getDefaultLogger('dasep-employee.store')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/employee-market-store.ts' }
 
 export interface MarketSeedItem {
     name: string
@@ -47,7 +50,8 @@ function parseCaps(raw: string): string[] {
     try {
         const v = JSON.parse(raw)
         return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
-    } catch {
+    } catch (err) {
+        log().warn('市场商品 caps 列 JSON 解析失败，按无能力清单处理（脏数据）', { where: `${WHERE.file}#parseCaps`, fields: { error: String(err) } })
         return []
     }
 }

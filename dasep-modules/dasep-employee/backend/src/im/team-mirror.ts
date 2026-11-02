@@ -16,7 +16,11 @@
  * ⚠️ 装饰器**不改任何校验**：原 DAO 的 team 存在性 / 停用员工禁言 / 长度上限全部照旧先跑，
  * 只有 `send` 成功之后才做镜像 —— 镜像失败也绝不回滚消息（`mirrorTeamSay` 内部吞异常）。
  */
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import type { ChatListOptions, ChatMessage, IChatMessageStore } from '../domain/index.ts'
+
+const log = () => getDefaultLogger('dasep-employee.im')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/im/team-mirror.ts' }
 
 /** 通道镜像面（只要这一个方法，避免把 QqChannel 整个类型拖进 DAO 层）。 */
 export interface TeamMirrorSink {
@@ -44,8 +48,8 @@ export function withTeamImMirror(
       if (input.senderKind === 'employee') {
         try {
           sink()?.mirrorTeamSay({ teamId: msg.teamId, senderName: msg.senderName, content: msg.content })
-        } catch {
-          // 镜像只是「顺带让手机看到」，失败不能影响消息落库与后续业务
+        } catch (err) {
+          log().warn('团队 IM 镜像失败（不影响消息落库）', { where: `${WHERE.file}#withTeamImMirror`, teamId: msg.teamId, err: String(err) })
         }
       }
       return msg

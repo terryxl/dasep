@@ -24,6 +24,7 @@ import type { EmployeeSessionService } from './employee-session-service.ts'
 import { getDefaultLogger } from '@dasep-ai/common'
 
 const log = () => getDefaultLogger('dasep-employee-routine')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-routine-runner.ts' }
 
 /** 事件类型 → 人话（拼唤醒文案用；未知类型回落成「业务事件」）。 */
 const EVENT_LABEL: Record<string, string> = {
@@ -103,6 +104,13 @@ export async function runRoutine(
         // 停用员工不唤醒：它连会话都开不了，硬投只会每轮刷一条失败日志。
         return { ok: false, sessionId: null, error: `员工已停用（${employee.name}）` }
     }
+    log().info('常驻职责开始执行', {
+        where: `${WHERE.file}#runRoutine`,
+        routineId: routine.id,
+        employeeId: routine.employeeId,
+        trigger,
+        eventKind: event?.kind ?? null,
+    })
     const text = buildRoutinePrompt(routine, trigger, event)
     // promptQueue 在接口上是可选方法（历史实现未必提供）——先判空再调，别等 TypeError。
     const queue = deps.sessions.promptQueue

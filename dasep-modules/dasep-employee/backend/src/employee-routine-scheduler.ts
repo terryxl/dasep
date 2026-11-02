@@ -22,10 +22,11 @@ import type {
 } from './domain/index.ts'
 import type { EmployeeModuleSettings } from './domain/index.ts'
 import type { RoutineRunResult, RoutineTrigger } from './employee-routine-runner.ts'
-import { computeNextRunAt, getDefaultLogger, isWithinValidity } from '@dasep-ai/common'
+import { computeNextRunAt, getDefaultLogger, isWithinValidity, logCatch } from '@dasep-ai/common'
 import { ROUTINE_EVENT_MAX_ATTEMPTS } from './db/routine-store.ts'
 
 const log = () => getDefaultLogger('dasep-employee-routine')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-routine-scheduler.ts' }
 
 /** 调度器依赖。 */
 export interface RoutineSchedulerDeps {
@@ -100,22 +101,43 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
         let due: EmployeeRoutine[]
         try {
             due = await deps.routines.listDue(now, cfg.maxRunsPerTick)
-        } catch {
+        } catch (err) {
+            logCatch(log(), { ...WHERE, fn: 'tickSchedule' }, err)
             return // 库暂不可读：本 tick 静默跳过
         }
         for (const r of due) {
-            if (inFlight.has(r.id)) continue
+            if (inFlight.has(r.id)) {
+                log().info('常驻职责触发幂等去重命中（正在运行，不重复触发）', {
+                    where: `${WHERE.file}#tickSchedule`,
+                    routineId: r.id,
+                    employeeId: r.employeeId,
+                    trigger: 'schedule',
+                })
+                continue
+            }
             const dueAt = r.nextRunAt ?? now
             // 不在有效期 → 不执行，只排下一轮。
             if (!isWithinValidity(r.validity, now)) {
-                await deps.routines.scheduleNext(r.id, nextOf(r, new Date(now))).catch(() => {})
+                await deps.routines.scheduleNext(r.id, nextOf(r, new Date(now))).catch((err) => {
+                    log().warn('职责排期失败（有效期外跳过分支，已忽略）', {
+                        where: `${WHERE.file}#tickSchedule`,
+                        routineId: r.id,
+                        error: String(err),
+                    })
+                })
                 result.skippedOverdue += 1
                 continue
             }
             // 超补偿窗口：跳过这一轮，只排期（避免睡一夜醒来补跑几十次）。
             const lateMs = now - dueAt
             if (cfg.catchUpMinutes >= 0 && lateMs > cfg.catchUpMinutes * 60_000) {
-                await deps.routines.scheduleNext(r.id, nextOf(r, new Date(now))).catch(() => {})
+                await deps.routines.scheduleNext(r.id, nextOf(r, new Date(now))).catch((err) => {
+                    log().warn('职责排期失败（补偿窗口外跳过分支，已忽略）', {
+                        where: `${WHERE.file}#tickSchedule`,
+                        routineId: r.id,
+                        error: String(err),
+                    })
+                })
                 result.skippedOverdue += 1
                 log().info('职责逾期超过补偿窗口，跳过本次并排下一轮', {
                     where: 'dasep-modules/dasep-employee/backend/src/employee-routine-scheduler.ts#tickSchedule',
@@ -128,16 +150,29 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
             // 先排下一轮（按「现在」算，不按逾期时刻），再执行 —— 执行抛错也不会卡死排期。
             try {
                 await deps.routines.scheduleNext(r.id, nextOf(r, new Date(now)), now)
-            } catch {
+            } catch (err) {
                 // 排期失败就别执行了：否则下轮 tick 会拿同一条再触发一遍（重复唤醒）。
+                logCatch(log(), { ...WHERE, fn: 'tickSchedule' }, err, { routineId: r.id })
                 continue
             }
+            log().info('常驻职责到期触发', {
+                where: `${WHERE.file}#tickSchedule`,
+                routineId: r.id,
+                employeeId: r.employeeId,
+                trigger: 'schedule',
+            })
             inFlight.add(r.id)
             result.fired += 1
             void (async () => {
                 try {
                     const res = await deps.run(r, 'schedule')
-                    await deps.routines.recordRun(r.id, { error: res.error, runAt: now }).catch(() => {})
+                    try {
+                        await deps.routines.recordRun(r.id, { error: res.error, runAt: now })
+                    } catch (err) {
+                        logCatch(log(), { ...WHERE, fn: 'tickSchedule' }, err, { routineId: r.id })
+                    }
+                } catch (err) {
+                    logCatch(log(), { ...WHERE, fn: 'tickSchedule' }, err, { routineId: r.id, employeeId: r.employeeId })
                 } finally {
                     inFlight.delete(r.id)
                 }
@@ -154,7 +189,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
             events = await deps.routines.listPendingEvents(cfgLimit)
             if (events.length === 0) return
             routines = (await deps.routines.list({ enabledOnly: true })).filter((r) => r.triggerType === 'event')
-        } catch {
+        } catch (err) {
+            logCatch(log(), { ...WHERE, fn: 'tickEvents' }, err)
             return
         }
         for (const e of events) {
@@ -164,20 +200,48 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
             )
             if (matched.length === 0) {
                 // 没人订阅 → 直接消费掉，否则没人认领的事件会永远堆在队列里。
-                await deps.routines.markEvent(e.id, 'dispatched', null).catch(() => {})
+                await deps.routines.markEvent(e.id, 'dispatched', null).catch((err) => {
+                    log().warn('事件无订阅者，标记消费失败（事件将滞留队列）', {
+                        where: `${WHERE.file}#tickEvents`,
+                        eventId: e.id,
+                        error: String(err),
+                    })
+                })
                 result.events += 1
                 continue
             }
             let failed = 0
             let lastError: string | null = null
             for (const r of matched) {
-                if (inFlight.has(r.id)) continue
+                if (inFlight.has(r.id)) {
+                    log().info('常驻职责触发幂等去重命中（正在运行，不重复触发）', {
+                        where: `${WHERE.file}#tickEvents`,
+                        routineId: r.id,
+                        employeeId: r.employeeId,
+                        trigger: 'event',
+                        eventKind: e.kind,
+                        teamId: e.teamId,
+                    })
+                    continue
+                }
                 inFlight.add(r.id)
                 result.fired += 1
+                log().info('常驻职责事件触发', {
+                    where: `${WHERE.file}#tickEvents`,
+                    routineId: r.id,
+                    employeeId: r.employeeId,
+                    trigger: 'event',
+                    eventKind: e.kind,
+                    teamId: e.teamId,
+                })
                 try {
                     // 事件唤醒同步执行（事件量小且要判定成败后才能标记事件状态）。
                     const res = await deps.run(r, 'event', e)
-                    await deps.routines.recordRun(r.id, { error: res.error, runAt: now }).catch(() => {})
+                    try {
+                        await deps.routines.recordRun(r.id, { error: res.error, runAt: now })
+                    } catch (err) {
+                        logCatch(log(), { ...WHERE, fn: 'tickEvents' }, err, { routineId: r.id, eventId: e.id })
+                    }
                     if (!res.ok) {
                         failed += 1
                         lastError = res.error
@@ -185,19 +249,39 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
                 } catch (err) {
                     failed += 1
                     lastError = err instanceof Error ? err.message : String(err)
+                    logCatch(log(), { ...WHERE, fn: 'tickEvents' }, err, { routineId: r.id, eventId: e.id })
                 } finally {
                     inFlight.delete(r.id)
                 }
             }
             if (failed === 0) {
-                await deps.routines.markEvent(e.id, 'dispatched', null).catch(() => {})
+                await deps.routines.markEvent(e.id, 'dispatched', null).catch((err) => {
+                    log().warn('事件分发成功，标记 dispatched 失败（事件可能重复消费）', {
+                        where: `${WHERE.file}#tickEvents`,
+                        eventId: e.id,
+                        error: String(err),
+                    })
+                })
             } else {
                 const attempts = await deps.routines
                     .bumpEventAttempt(e.id, lastError ?? '部分订阅职责唤醒失败')
-                    .catch(() => ROUTINE_EVENT_MAX_ATTEMPTS)
+                    .catch((err) => {
+                        log().warn('事件重试计数失败（回落为已达上限）', {
+                            where: `${WHERE.file}#tickEvents`,
+                            eventId: e.id,
+                            error: String(err),
+                        })
+                        return ROUTINE_EVENT_MAX_ATTEMPTS
+                    })
                 if (attempts >= ROUTINE_EVENT_MAX_ATTEMPTS) {
                     // 毒丸事件：停止重试，留 last_error 供排查（与 mailbox 死信同语义）。
-                    await deps.routines.markEvent(e.id, 'skipped', lastError ?? '分发失败达上限').catch(() => {})
+                    await deps.routines.markEvent(e.id, 'skipped', lastError ?? '分发失败达上限').catch((err) => {
+                        log().warn('毒丸事件标记 skipped 失败（事件可能滞留队列）', {
+                            where: `${WHERE.file}#tickEvents`,
+                            eventId: e.id,
+                            error: String(err),
+                        })
+                    })
                 }
             }
             result.events += 1

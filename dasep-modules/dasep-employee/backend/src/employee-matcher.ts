@@ -20,6 +20,8 @@ import { getDefaultLogger } from '@dasep-ai/common'
 
 /** 运行时日志（匹配服务）：落 .dasep，便于排查「谁接收了任务」。 */
 const log = () => getDefaultLogger('dasep-employee.matcher')
+/** 日志定位常量（与 logCatch 同口径）。 */
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-matcher.ts' }
 
 /** 依赖（模块 apply 时注入现成单例，不新开库）。 */
 export interface EmployeeMatcherDeps {
@@ -69,7 +71,12 @@ export function matchBaseline(): number {
                 counts.set(task.ownerId, (counts.get(task.ownerId) ?? 0) + 1)
             }
         }
-    } catch {
+    } catch (err) {
+        // 库不可读 → 降级为负载项全满（空 map），记 warn 监控数据面异常。
+        log().warn('负载统计失败（降级：负载项取满分）', {
+            where: `${WHERE.file}#countActiveTasks()`,
+            fields: { error: err instanceof Error ? err.message : String(err) },
+        })
         return new Map<string, number>()
     }
     return counts
@@ -108,7 +115,13 @@ export async function matchTeamMemberForGoal(
     teamId: string,
     routingPolicy?: Record<string, unknown> | null,
 ): Promise<MatchScore | undefined> {
-    const team = await deps.teams.get(teamId).catch(() => undefined)
+    const team = await deps.teams.get(teamId).catch((err) => {
+        log().warn('matchTeamMemberForGoal 团队查询失败（降级为全库候选）', {
+            where: `${WHERE.file}#matchTeamMemberForGoal()`,
+            fields: { teamId, error: err instanceof Error ? err.message : String(err) },
+        })
+        return undefined
+    })
     const memberIds = new Set(
         (team?.members ?? []).filter((m) => m.memberType === 'employee' && m.employeeId !== null).map((m) => m.employeeId as string),
     )
@@ -160,6 +173,14 @@ export async function matchEmployeesForGoal(
         weights: opts.weights ?? matchOverrides().weights,
         loadFull: opts.loadFull ?? matchOverrides().loadFull,
     })
+    if (picks.length === 0) {
+        // 风险点：目标没匹配到任何候选 → 无接收人（消息可能被当普通文本）。
+        log().warn('目标未匹配到任何候选员工（无接收人）', {
+            where: `${WHERE.file}#matchEmployeesForGoal()`,
+            fields: { goal: goal.slice(0, 120), poolSize: pool.length, strategy: opts.strategy ?? policy.strategy },
+        })
+        return picks
+    }
     log().info('目标匹配候选员工（Top-N）', {
         where: 'dasep-employee/employee-matcher#matchEmployeesForGoal',
         fields: {

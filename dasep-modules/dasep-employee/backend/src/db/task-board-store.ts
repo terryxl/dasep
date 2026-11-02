@@ -14,7 +14,11 @@
 import { randomUUID } from 'node:crypto'
 import { TEAM_TASK_STALE_REVISION, quotaViolations } from '../domain/index.ts'
 import { type ITaskBoardStore, type TeamTask, type TeamTaskPatch, type TeamTaskProgressPatch, type TeamTaskCheckpoint, type TeamQuota } from '../domain/index.ts'
-import { type IAppDb, type WatchLevel } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch, type IAppDb, type WatchLevel } from '@dasep-ai/common'
+
+const log = () => getDefaultLogger('dasep-employee.store')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/task-board-store.ts' }
+
 // 零成本投影（2026-11-01）：任务进入终态时把任务板重投影进团队 TEAM.md（不是 LLM 总结）。
 import { projectEmployeeSelfFromBoard, projectTeamStateFromBoard } from '../employee-state-projection.ts'
 // G1（2026-11-01）：终态事件入队（常驻职责消费；内部 try/catch 不抛，旁路）。
@@ -26,7 +30,8 @@ function parseTeamQuota(raw: string | undefined): TeamQuota {
     try {
         const v: unknown = JSON.parse(raw)
         return v !== null && typeof v === 'object' ? (v as TeamQuota) : {}
-    } catch {
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'parseTeamQuota' }, err)
         return {}
     }
 }
@@ -56,7 +61,8 @@ function parseJsonArray(raw: string | null): string[] {
     try {
         const v = JSON.parse(raw)
         return Array.isArray(v) ? v.map(String) : []
-    } catch {
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'parseJsonArray' }, err)
         return []
     }
 }
@@ -67,7 +73,8 @@ function parseCheckpoint(raw: string | null): TeamTaskCheckpoint | null {
         const v = JSON.parse(raw) as Partial<TeamTaskCheckpoint>
         if (typeof v.note !== 'string' || typeof v.at !== 'number') return null
         return { note: v.note, stage: typeof v.stage === 'string' ? v.stage : undefined, at: v.at }
-    } catch {
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'parseCheckpoint' }, err)
         return null
     }
 }
@@ -249,6 +256,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                     [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, createdAt, createdAt],
                 )
             } catch (err) {
+                logCatch(log(), { ...WHERE, fn: 'create' }, err, { sourceKey })
                 // 并发撞唯一索引（两个人同时消费同一个意图）→ 回查当幂等命中，不当失败。
                 if (sourceKey !== null) {
                     const again = await db.query<Record<string, unknown>>(

@@ -11,7 +11,10 @@
  * 模块设置 employeeModule.assign.intentMaxAttempts 由 index.ts 消费时传入。
  */
 import { randomUUID } from 'node:crypto'
-import type { IAppDb } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
+
+const log = () => getDefaultLogger('dasep-employee.store')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/lead-intent-store.ts' }
 
 export interface LeadIntent {
     id: string
@@ -170,7 +173,8 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
                     "UPDATE dasep_lead_intent SET status = 'failed' WHERE id = ? AND status IN ('awaiting','pending')",
                     [intentId],
                 )
-            } catch {
+            } catch (err) {
+                logCatch(log(), { ...WHERE, fn: 'markFailed' }, err)
                 /* 旧库 CHECK 限制：降级为只靠 attempts 上限排除 */
             }
         },

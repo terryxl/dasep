@@ -188,6 +188,13 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
         if (first.done !== true) handled.delete(first.value)
       }
     }
+    log().info('QQ 收到外部入站消息', {
+      where: 'dasep-employee/im/qq-channel#routeInbound',
+      sourceId: msg.userId,
+      chatType: msg.chatType,
+      target: msg.chatId,
+      chars: msg.text.length,
+    })
     lastInbound.set(chatKey(msg.chatType, msg.chatId), { messageId: msg.messageId, at: Date.now() })
     const text = msg.text.trim()
     const cfg = getEmployeeModuleSettings().im
@@ -312,8 +319,8 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
             return { kind: 'employee', id: emp.id, name: emp.name, matchedBy: 'inline' }
           }
         }
-      } catch {
-        /* 名单取不到 → 走兜底 */
+      } catch (err) {
+        log().warn('QQ 通道取员工名单失败（按名字匹配跳过，走兜底）', { where: 'dasep-employee/im/qq-channel#resolveTarget', err: String(err) })
       }
     }
 
@@ -349,8 +356,8 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
         lines.push('', '群聊（在 dasep「IM 绑定」页把本会话绑到某个群，或直接 @名字 找员工）：')
         for (const t of teams) lines.push(`· ${t.name}`)
       }
-    } catch {
-      /* 名单取不到就给通用说明 */
+    } catch (err) {
+      log().warn('QQ 通道取名单失败（帮助文案降级为通用说明）', { where: 'dasep-employee/im/qq-channel#helpText', err: String(err) })
     }
     lines.push('', '用法：', '· 「@小丽 把昨天的销售数据整理一下」——直接派给某个员工', '· 「帮助」——再看这份说明')
     lines.push('', '提示：员工回复会在你发消息后的 1 小时内回给你；超过这个窗口的消息请回 dasep 查看。')
@@ -395,7 +402,16 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
     // 拿它去补一条普通回复，会把额度一次烧光还不一定送达。返回 false 让 outbox 继续等，
     // 超龄后由 `expireOutbox` 退役并留痕。
     if (!within) return false
-    return sendInternal({ chatType: req.chatType, to: req.to, text: req.text, msgId: last.messageId })
+    const ok = await sendInternal({ chatType: req.chatType, to: req.to, text: req.text, msgId: last.messageId })
+    if (ok) {
+      log().info('QQ 出站消息已发送（被动窗口内）', {
+        where: 'dasep-employee/im/qq-channel#send',
+        chatType: req.chatType,
+        to: req.to,
+        chars: req.text.length,
+      })
+    }
+    return ok
   }
 
   const api: ImBridgeTransportApi = {

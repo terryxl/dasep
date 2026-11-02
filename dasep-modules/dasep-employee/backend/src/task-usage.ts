@@ -23,9 +23,10 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { getDataRoot, getDefaultLogger } from '@dasep-ai/common'
+import { getDataRoot, getDefaultLogger, logCatch } from '@dasep-ai/common'
 
 const log = () => getDefaultLogger('dasep-employee.usage')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/task-usage.ts' }
 
 /** 单个任务的用量汇总（wire 形状，直接返回给前端）。 */
 export interface TaskUsage {
@@ -68,8 +69,9 @@ function ledgerCandidates(): string[] {
   out.add(join(homedir(), '.dasep'))
   try {
     out.add(getDataRoot())
-  } catch {
-    /* 极端环境拿不到 → 只用前两个候选 */
+  } catch (err) {
+    // 极端环境拿不到 → 只用前两个候选。
+    logCatch(log(), { ...WHERE, fn: 'ledgerCandidates' }, err, {})
   }
   return [...out].map((dir) => join(dir, 'dasep-token-usage.json'))
 }

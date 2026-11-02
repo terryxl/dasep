@@ -147,13 +147,19 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
             : { sendToTaskChat: (employeeId: string, taskId: string, text: string) => deps.sessions!.sendTaskChat(employeeId, taskId, text) }),
     }
     const auditLog = (entry: AuditEntry): void => {
-        deps.audit.record(entry).catch(() => {
-            /* 审计失败不阻断工具（附带责任），静默同 office-tools 口径 */
+        deps.audit.record(entry).catch((err) => {
+            // 审计失败不阻断工具（附带责任），降级记 warn（排查「动作发生了但审计缺失」）。
+            log().warn('审计落库失败（降级，不阻断工具）', {
+                where: `${WHERE.file}#auditLog()`,
+                fields: { action: entry.action, actorKind: entry.actorKind, employeeId: entry.employeeId, error: err instanceof Error ? err.message : String(err) },
+            })
         })
     }
     const userId = deps.callerUserId ?? 'user:local'
     /** 运行时日志（工具调用）：每次 execute 落一条 info，便于还原「员工调了哪些工具」。 */
     const log = () => getDefaultLogger('dasep-employee.collab-tools')
+    /** 日志定位常量（与 logCatch 同口径，避免散落字符串）。 */
+    const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-collab-tools.ts' }
 
     /** 身份反查：exec.agent → 员工（active）。失败返回 null（调用方回错误文本）。 */
     async function identityOf(exec: CollabToolExec): Promise<EmployeeDetail | null> {
@@ -321,8 +327,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
           senderName: completer.name,
           content: `${mention}${completer.name} 已完成任务「${completed.title}」：${summaryText}`,
         })
-      } catch {
-        /* 播报失败不影响完成落库 */
+      } catch (err) {
+        // 播报失败不影响完成落库，但降级记 warn（排查「任务完成但群里没看到播报」）。
+        log().warn('任务完成播报失败（降级，不影响完成落库）', {
+            where: `${WHERE.file}#announceAndUnblock()`,
+            fields: { taskId: completed.id, completerId: completer.id, error: err instanceof Error ? err.message : String(err) },
+        })
       }
       // ② 自动解锁后继串行任务（实现在 employee-task-settle.ts：验收通过走的是同一段，
       //    两条路各写一份迟早会走岔）
@@ -817,7 +827,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         let dep: TeamTask | undefined
                         try {
                             dep = await deps.taskBoard.get(item.after)
-                        } catch {
+                        } catch (err) {
+                            // get() 对非 UUID 直接抛：属预期内的参数校验失败，记 warn 后按本条失败处理。
+                            log().warn('task_assign 前置任务 id 非法（参数校验失败）', {
+                                where: `${WHERE.file}#tool:task_assign()`,
+                                fields: { after: item.after, assignee: assignee.name, error: err instanceof Error ? err.message : String(err) },
+                            })
                             failures.push({ assignee: assignee.name, title: item.title, reason: `前置任务 id 非法：${item.after}` })
                             continue
                         }
@@ -859,7 +874,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             claimed = task.status === 'pending' ? await deps.taskBoard.claim(task.id, task.revision, assignee.id) : task
                             try {
                                 await deps.mailbox.dispatchTask(assignee.id, emp.id, { id: claimed.id, title: claimed.title, teamId: team.id })
-                            } catch {
+                            } catch (err) {
+                                // 任务会话投喂失败：降级为未通知（员工可能没收到派工），记 warn。
+                                log().warn('task_assign 派工投喂失败（降级，员工可能未收到）', {
+                                    where: `${WHERE.file}#tool:task_assign()`,
+                                    fields: { taskId: task.id, assignee: assignee.name, error: err instanceof Error ? err.message : String(err) },
+                                })
                                 notified = false
                             }
                         } else {
@@ -876,6 +896,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         })
                         done.push({ id: claimed.id, title: claimed.title, assignee: assignee.name, notified })
                     } catch (err) {
+                        // 建单/拉人/认领等环节抛出的非预期异常：记 logCatch（error+stack）后按本条失败处理。
+                        logCatch(log(), { ...WHERE, fn: 'tool:task_assign' }, err, { assignee: assignee.name, title: item.title })
                         failures.push({ assignee: assignee.name, title: item.title, reason: err instanceof Error ? err.message : String(err) })
                     }
                 }
@@ -899,6 +921,11 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             taskIds: done.map((t) => t.id),
                         })
                     } catch (err) {
+                        // 派发播报失败：降级（任务已落库），记 warn 便于排查「群里没看到派发」。
+                        log().warn('task_assign 团队聊天室播报失败（降级）', {
+                            where: `${WHERE.file}#tool:task_assign()`,
+                            fields: { teamId: team.id, taskCount: done.length, error: err instanceof Error ? err.message : String(err) },
+                        })
                         chatNote = `（聊天室播报失败：${err instanceof Error ? err.message : String(err)}）`
                     }
                 }
@@ -1004,7 +1031,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 let task: TeamTask | undefined
                 try {
                     task = await deps.taskBoard.get(taskId)
-                } catch {
+                } catch (err) {
+                    // get() 对非 UUID 抛：预期内参数校验失败，记 warn 后返回友好错误。
+                    log().warn('task_update 任务 id 非法（参数校验失败）', {
+                        where: `${WHERE.file}#tool:task_update()`,
+                        fields: { taskId, error: err instanceof Error ? err.message : String(err) },
+                    })
                     return toolError(`任务 id 非法：${taskId}。用 team_task_status 查准确 id。`)
                 }
                 if (task === undefined) return toolError(`任务不存在：${taskId}。用 team_task_status 查准确 id。`)
@@ -1057,6 +1089,11 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             content: `任务「${updated.title}」改由 ${ownerName} 负责${pulled === null ? '' : `（已把 ${pulled} 拉进团队）`}。`,
                         })
                     } catch (err) {
+                        // 改派播报失败：降级（任务已更新），记 warn 便于排查「群里没看到换人」。
+                        log().warn('task_update 团队聊天室播报失败（降级）', {
+                            where: `${WHERE.file}#tool:task_update()`,
+                            fields: { taskId: updated.id, error: err instanceof Error ? err.message : String(err) },
+                        })
                         chatNote = `（聊天室播报失败：${err instanceof Error ? err.message : String(err)}）`
                     }
                 }
@@ -1121,7 +1158,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 let task: TeamTask | undefined
                 try {
                     task = await deps.taskBoard.get(taskId)
-                } catch {
+                } catch (err) {
+                    // get() 对非 UUID 抛：预期内参数校验失败，记 warn 后返回友好错误。
+                    log().warn('task_answer 任务 id 非法（参数校验失败）', {
+                        where: `${WHERE.file}#tool:task_answer()`,
+                        fields: { taskId, error: err instanceof Error ? err.message : String(err) },
+                    })
                     return toolError(`任务 id 非法：${taskId}。用 team_task_status 查准确 id。`)
                 }
                 if (task === undefined) return toolError(`任务不存在：${taskId}。用 team_task_status 查准确 id。`)
@@ -1146,6 +1188,11 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     // 改说明是 CAS 的：这条任务刚被别人（真人改派 / 另一个 Lead 会话）改过就会失败。
                     // 不能退化成「只答复不改说明」——那正是这个参数要消灭的错，宁可整体重来。
                     const why = err instanceof Error ? err.message : String(err)
+                    // CAS 冲突（说明刚被别人改过）属真实异常但已优雅返回，记 warn 便于排查重试。
+                    log().warn('task_answer 答复提交失败（CAS 冲突等，已返回友好错误）', {
+                        where: `${WHERE.file}#tool:task_answer()`,
+                        fields: { taskId: task.id, error: why },
+                    })
                     return toolError(
                         `答复未提交（${why}）。用 team_task_status 看最新状态后重试；` +
                             '如果你给了新的任务说明，它可能已经写进任务板 —— 重试时先看清当前说明，别把改过的又覆盖回去。',
@@ -1194,7 +1241,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 let task: TeamTask | undefined
                 try {
                     task = await deps.taskBoard.get(taskId)
-                } catch {
+                } catch (err) {
+                    // get() 对非 UUID 抛：预期内参数校验失败，记 warn 后返回友好错误。
+                    log().warn('task_cancel 任务 id 非法（参数校验失败）', {
+                        where: `${WHERE.file}#tool:task_cancel()`,
+                        fields: { taskId, error: err instanceof Error ? err.message : String(err) },
+                    })
                     return toolError(`任务 id 非法：${taskId}。用 team_task_status 查准确 id。`)
                 }
                 if (task === undefined) return toolError(`任务不存在：${taskId}。用 team_task_status 查准确 id。`)
@@ -1218,16 +1270,24 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         try {
                             await deps.sessions.sendTaskChat(cancelled.ownerId, cancelled.id, notice)
                             notified = true
-                        } catch {
-                            /* 任务会话没建过 / 服务未就绪 → 回落 mailbox */
+                        } catch (err) {
+                            // 任务会话播报失败：回落 mailbox，记 warn（排查「负责人没看到叫停原因」）。
+                            log().warn('task_cancel 任务会话通知失败（回落 mailbox）', {
+                                where: `${WHERE.file}#tool:task_cancel()`,
+                                fields: { taskId: cancelled.id, ownerId: cancelled.ownerId, error: err instanceof Error ? err.message : String(err) },
+                            })
                         }
                     }
                     if (!notified) {
                         try {
                             await deps.mailbox.send(emp.id, cancelled.ownerId, notice)
                             notified = true
-                        } catch {
-                            /* 负责人已停用/不可达 → 不阻断叫停（投递失败不影响终态） */
+                        } catch (err) {
+                            // 负责人已停用/不可达：投递失败不阻断叫停（终态已落），记 warn。
+                            log().warn('task_cancel 负责人通知失败（降级，不阻断叫停）', {
+                                where: `${WHERE.file}#tool:task_cancel()`,
+                                fields: { taskId: cancelled.id, ownerId: cancelled.ownerId, error: err instanceof Error ? err.message : String(err) },
+                            })
                         }
                     }
                 }
@@ -1239,8 +1299,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     try {
                         const r = await deps.sessions.interruptTaskChat(cancelled.ownerId, cancelled.id)
                         cancelledTurn = r?.cancelledTurn === true
-                    } catch {
-                        /* 打断失败不阻断叫停（终态已落，投喂闸门仍在） */
+                    } catch (err) {
+                        // 打断活跃轮失败：不阻断叫停（终态已落，投喂闸门仍在），记 warn。
+                        log().warn('task_cancel 打断活跃轮失败（降级）', {
+                            where: `${WHERE.file}#tool:task_cancel()`,
+                            fields: { taskId: cancelled.id, ownerId: cancelled.ownerId, error: err instanceof Error ? err.message : String(err) },
+                        })
                     }
                 }
                 try {
@@ -1251,8 +1315,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         senderName: emp.name,
                         content: `已叫停任务「${cancelled.title}」${reason === undefined ? '' : `（原因：${reason}）`}。相关工作停止推进。`,
                     })
-                } catch {
-                    /* 播报失败不影响叫停 */
+                } catch (err) {
+                    // 叫停播报失败：不影响叫停（终态已落），记 warn。
+                    log().warn('task_cancel 团队聊天室播报失败（降级）', {
+                        where: `${WHERE.file}#tool:task_cancel()`,
+                        fields: { taskId: cancelled.id, error: err instanceof Error ? err.message : String(err) },
+                    })
                 }
                 auditLog({
                     actorKind: 'employee',
@@ -1376,8 +1444,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             `${allow ? '已放行' : '已拒绝'}${who} 的 ${target.toolName} 操作${where}` +
                             `${reason === undefined ? '。' : `（原因：${reason}）。`}`,
                     })
-                } catch {
-                    /* 播报失败不影响决定 */
+                } catch (err) {
+                    // 决定播报失败：不影响决定（已落审计），记 warn。
+                    log().warn('approval_decide 团队聊天室播报失败（降级）', {
+                        where: `${WHERE.file}#tool:approval_decide()`,
+                        fields: { askId, allow, error: err instanceof Error ? err.message : String(err) },
+                    })
                 }
                 return (
                     `已${allow ? '允许' : '拒绝'}${who} 的 ${target.toolName} 操作${where}` +
@@ -1423,8 +1495,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 try {
                     const blocked = await interruptedBlock(exec)
                     if (blocked !== null) return toolError(blocked)
-                } catch {
-                    /* 查不到叫停状态 → 放行（fail-open，见上） */
+                } catch (err) {
+                    // 叫停闸门查库失败：fail-open 放行（不因为查不到就叫停就把工具打死），记 warn 监控异常。
+                    log().warn('叫停闸门查询失败（fail-open 放行）', {
+                        where: `${WHERE.file}#writeGate()`,
+                        fields: { tool: tool.name, sessionId: collabSessionIdOf(exec.agent), error: err instanceof Error ? err.message : String(err) },
+                    })
                 }
                 return inner(args, exec)
             },

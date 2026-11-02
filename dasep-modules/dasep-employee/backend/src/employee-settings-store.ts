@@ -11,18 +11,23 @@
  * 读取失败（文件缺/损坏/桥异常）→ 整体回落代码默认，绝不抛（设置读失败不能拖垮模块）。
  */
 import { readDesktopConfig } from '@dasep-ai/storage'
+import { getDefaultLogger } from '@dasep-ai/common'
 import {
     DEFAULT_EMPLOYEE_MODULE_SETTINGS,
     parseEmployeeModuleSettings,
     type EmployeeModuleSettings,
 } from './domain/index.ts'
 
+const log = () => getDefaultLogger('dasep-employee.settings')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-settings-store.ts' }
+
 /** 读 config.yml 的 `employeeModule` → 合并代码默认 → 类型化生效设置（不抛）。 */
 export function getEmployeeModuleSettings(): EmployeeModuleSettings {
     try {
         const cfg = readDesktopConfig() as unknown as Record<string, unknown>
         return parseEmployeeModuleSettings(cfg.employeeModule)
-    } catch {
+    } catch (err) {
+        log().warn('模块设置读取失败，整体回落代码默认（设置页改动可能未生效）', { where: `${WHERE.file}#getEmployeeModuleSettings`, fields: { error: String(err) } })
         return DEFAULT_EMPLOYEE_MODULE_SETTINGS
     }
 }

@@ -37,6 +37,13 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readFile, writeFile } from 'node:fs/promises'
 import type { ModuleRpcMethods } from '@dasep-ai/core'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+
+/** 日志定位（仓库相对路径）。 */
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/plugin-market-rpc.ts' }
+
+/** 进程级默认 logger（惰性取用）。 */
+const log = () => getDefaultLogger('dasep-employee.market')
 
 // ---------------------------------------------------------------------------
 // 类型
@@ -172,13 +179,15 @@ export async function ensureWorkspaceAlignment(dir: string): Promise<boolean> {
   let text: string
   try {
     text = await readFile(file, 'utf8')
-  } catch {
+  } catch (err) {
+    logCatch(log(), { ...WHERE, fn: 'ensureWorkspaceAlignment' }, err, { file })
     return false
   }
   let record: string
   try {
     record = await readFile(join(dir, 'node_modules', '.modules.yaml'), 'utf8')
-  } catch {
+  } catch (err) {
+    logCatch(log(), { ...WHERE, fn: 'ensureWorkspaceAlignment' }, err, { file })
     return false
   }
   const append: string[] = []
@@ -195,7 +204,8 @@ export async function ensureWorkspaceAlignment(dir: string): Promise<boolean> {
   if (append.length === 0) return false
   try {
     await writeFile(file, `${text.replace(/\s*$/, '')}\n${append.join('\n')}\n`, 'utf8')
-  } catch {
+  } catch (err) {
+    logCatch(log(), { ...WHERE, fn: 'ensureWorkspaceAlignment' }, err, { file })
     return false
   }
   return true
@@ -211,8 +221,9 @@ export async function legacyConfigFlags(dir: string): Promise<{ flags: string[];
   let text: string
   try {
     text = await readFile(join(dir, 'node_modules', '.modules.yaml'), 'utf8')
-  } catch {
+  } catch (err) {
     // 还没有 modules 目录（全新 profile）：无需对齐，也不该为读不到而失败。
+    logCatch(log(), { ...WHERE, fn: 'legacyConfigFlags' }, err, { dir })
     return { flags: [], read: false }
   }
   const flags: string[] = []
@@ -238,8 +249,9 @@ export async function removeBundlePackage(
   // 避免 pnpm 直接把仍在被 loader 引用的目录删掉。
   try {
     if (manager !== null) await manager.setBundleEnabled(name, false)
-  } catch {
+  } catch (err) {
     // 停用失败不阻断卸载：bundle 未启用 / 服务抖动都可能出现。
+    logCatch(log(), { ...WHERE, fn: 'removeBundlePackage' }, err, { name })
   }
   const { flags, read } = await legacyConfigFlags(dir)
   const attempt = async (extra: readonly string[]): Promise<{ exitCode: number | null; output: string }> =>
@@ -322,7 +334,9 @@ export function pluginChannelMethods(getManager: () => PluginManagerLike | null)
     },
     /** 检查包形态（spec 宽容输入由前端 extractPluginSpec 归一化后再进来）。 */
     'plugin/inspect': async (args): Promise<unknown> => {
-      return await manager().inspect(requireString(args.spec, 'spec'))
+      const spec = requireString(args.spec, 'spec')
+      log().info('插件形态检查', { where: `${WHERE.file}#plugin/inspect`, spec })
+      return await manager().inspect(spec)
     },
     /**
      * 安装：**先自愈，再交给 DSH**。
@@ -333,25 +347,34 @@ export function pluginChannelMethods(getManager: () => PluginManagerLike | null)
      */
     'plugin/install': async (args): Promise<unknown> => {
       const spec = requireString(args.spec, 'spec')
+      log().info('插件安装开始', { where: `${WHERE.file}#plugin/install`, spec })
       const dir = resolveProfileDir()
       if (dir !== null) await ensureWorkspaceAlignment(dir)
-      return await manager().installBundle(spec)
+      const result = await manager().installBundle(spec)
+      log().info('插件安装完成', { where: `${WHERE.file}#plugin/install`, spec })
+      return result
     },
     'plugin/setEnabled': async (args): Promise<unknown> => {
       const name = requireString(args.name, 'name')
       const enabled = args.enabled !== false
-      return await manager().setBundleEnabled(name, enabled)
+      log().info('插件启用状态变更', { where: `${WHERE.file}#plugin/setEnabled`, name, enabled })
+      const result = await manager().setBundleEnabled(name, enabled)
+      log().info('插件启用状态变更完成', { where: `${WHERE.file}#plugin/setEnabled`, name, enabled })
+      return result
     },
     /** 卸载：**本模块自持**（先停用，再自带对齐参数 exec pnpm remove）。 */
     'plugin/remove': async (args): Promise<RemoveOutcome> => {
       const name = requireString(args.name, 'name')
+      log().info('插件卸载开始', { where: `${WHERE.file}#plugin/remove`, name })
       const current = getManager()
       if (current !== null) {
         const hit = (await current.listBundles()).find((b) => b.name === name)
         if (hit === undefined) throw new Error(`插件不存在：${name}`)
         if (!hit.removable) throw new Error(`插件「${name}」不允许卸载`)
       }
-      return await removeBundlePackage(current, name)
+      const outcome = await removeBundlePackage(current, name)
+      log().info('插件卸载完成', { where: `${WHERE.file}#plugin/remove`, name, ok: outcome.ok, code: outcome.code })
+      return outcome
     },
   }
 }

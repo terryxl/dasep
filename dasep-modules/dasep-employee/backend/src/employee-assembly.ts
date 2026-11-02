@@ -133,8 +133,9 @@ const skillsService = (): SkillsServiceLike | undefined => {
   try {
     const svc = c.get('skills')
     return svc === null || typeof svc !== 'object' ? undefined : (svc as SkillsServiceLike)
-  } catch {
+  } catch (err) {
     // 服务未注册（strict 模式抛错）→ 提示词退化成「只有技能名、没有描述」，不影响装配。
+    log().warn('skills 服务读取失败，技能段退化成只列名字', { ...WHERE, fields: { error: String(err) } })
     return undefined
   }
 }
@@ -156,7 +157,11 @@ async function skillCatalogFor(ids: readonly string[], cwd?: string): Promise<Em
   const key = [...wanted].sort().join(',')
   const now = Date.now()
   const hit = skillCatalogCache.get(key)
-  if (hit !== undefined && now - hit.at < SKILL_CATALOG_TTL_MS) return hit.items
+  if (hit !== undefined && now - hit.at < SKILL_CATALOG_TTL_MS) {
+    log().info('技能目录缓存命中', { ...WHERE, fields: { skills: wanted, count: hit.items.length } })
+    return hit.items
+  }
+  log().info('技能目录缓存失效，重新读取', { ...WHERE, fields: { skills: wanted } })
   const svc = skillsService()
   let items: EmployeePromptSkill[]
   if (svc === undefined || typeof svc.list !== 'function') {
@@ -396,8 +401,9 @@ async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; tea
                 if (subj !== undefined) subject = subj.name
               }
             }
-          } catch {
-            /* 脏 detail 行按默认值渲染，不丢整条 */
+          } catch (err) {
+            // 脏 detail 行按默认值渲染，不丢整条
+            log().warn('授权回灌：脏 detail 行解析失败，按默认值渲染', { ...WHERE, fields: { employeeId, error: String(err) } })
           }
           const teamName = myLeadTeams.find((t) => t.id === r.teamId)?.name ?? ''
           notes.push(
@@ -489,6 +495,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
    */
   const currentMode = (sessionId: string): 'read-only' | 'workspace-write' | 'danger-full-access' => {
     const raw = getSandboxMode(sessionId)
+    if (raw !== 'read-only' && raw !== 'workspace-write' && raw !== 'danger-full-access') {
+      log().warn('会话沙箱档读不到合法值，回退最窄档 read-only', { ...WHERE, fields: { sessionId, raw } })
+    }
     return raw === 'read-only' || raw === 'workspace-write' || raw === 'danger-full-access' ? raw : 'read-only'
   }
 
@@ -530,8 +539,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
             team.members.some((m) => m.memberType === 'employee' && m.employeeId === cap.employeeId)
           if (mine) candidates.push(team.sandboxMode)
         }
-      } catch {
-        /* 团队读不到 → 只按员工自己的档（不因查询失败而放宽：员工档仍是最窄候选之一） */
+      } catch (err) {
+        // 团队读不到 → 只按员工自己的档（不因查询失败而放宽：员工档仍是最窄候选之一）
+        log().warn('团队列表读取失败，员工权限档按员工自身档计算', { ...WHERE, fields: { employee: cap.employeeId, error: String(err) } })
       }
     }
     const mode = narrowestSandboxMode(candidates)
@@ -555,16 +565,16 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     }
     states.set(agent, st)
     // 员工换了（会话映射变化）→ 必须重建状态，不能用旧状态幂等短路。
-    if (st.employeeId !== cap.employeeId) {
-      if (st.disposer !== null) {
-        try {
-          st.disposer()
-        } catch {
-          /* ignore */
+      if (st.employeeId !== cap.employeeId) {
+        if (st.disposer !== null) {
+          try {
+            st.disposer()
+          } catch (err) {
+            log().warn('员工能力 disposer 释放失败（忽略）', { ...WHERE, fields: { employee: cap.employeeId, error: String(err) } })
+          }
+          st.disposer = null
         }
-        st.disposer = null
-      }
-      st.employeeId = cap.employeeId
+        st.employeeId = cap.employeeId
       st.allowKey = ''
       st.hiddenByUs.clear()
     }
@@ -583,8 +593,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
       if (st.disposer !== null) {
         try {
           st.disposer()
-        } catch {
-          /* ignore */
+        } catch (err) {
+          log().warn('员工能力 disposer 释放失败（忽略）', { ...WHERE, fields: { employee: cap.employeeId, error: String(err) } })
         }
         st.disposer = null
       }
@@ -597,8 +607,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
       if (st.disposer !== null) {
         try {
           st.disposer()
-        } catch {
-          /* ignore */
+        } catch (err) {
+          log().warn('员工能力 disposer 释放失败（忽略）', { ...WHERE, fields: { employee: cap.employeeId, error: String(err) } })
         }
       }
       const disposer = restrict.call(agentTools, { deny: [...deny] })
@@ -698,7 +708,10 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           'Do NOT create files unless the user asked to save/export. Return the answer directly in your reply text.',
       }
     }
-    const recorded = sessionStore === undefined ? undefined : await sessionStore.getBySession(sessionId).catch(() => undefined)
+    const recorded = sessionStore === undefined ? undefined : await sessionStore.getBySession(sessionId).catch((err: unknown) => {
+      log().warn('员工写文件守卫：会话查询失败，按边界未知处理', { ...WHERE, fields: { employeeSession: sessionId, error: String(err) } })
+      return undefined
+    })
     const cwd = typeof recorded?.cwd === 'string' && recorded.cwd !== '' ? recorded.cwd : null
     if (cwd === null) return undefined
     // 允许根 = 会话工作空间 ∪ 该员工所属团队的团队工作空间。
@@ -714,8 +727,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           const teamWs = typeof team.workspacePath === 'string' ? team.workspacePath.trim() : ''
           if (teamWs !== '' && isAbsolute(teamWs)) allowedRoots.push(teamWs)
         }
-      } catch {
-        /* 团队查不到 → 只按会话 cwd 判（宁可少放行，也不放行到未知目录） */
+      } catch (err) {
+        // 团队查不到 → 只按会话 cwd 判（宁可少放行，也不放行到未知目录）
+        log().warn('员工写文件守卫：团队列表读取失败，按会话 cwd 判定', { ...WHERE, fields: { employeeSession: sessionId, error: String(err) } })
       }
     }
     const target = isAbsolute(filePath) ? filePath : resolve(cwd, filePath)
@@ -869,6 +883,10 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
             }
             // ③ 员工自己的系统提示（**整套替换**）。
             if (cap !== undefined && Array.isArray(result.sections)) {
+              log().info('system-prompt/assemble 钩子进入（员工会话，开始整套替换）', {
+                ...WHERE,
+                fields: { employeeId: cap.employeeId, sessionId, mode: currentMode(sessionId) },
+              })
               // ③a 状态 md 段先算：身份段要按「这次到底注入了没有」决定是否加路径口径。
               const stateSections = cap.employee.longTermMemory
                 ? buildEmployeeStateSections(
@@ -890,6 +908,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 : []
               const usableLocal = wireNames.filter((n) => !COLLAB_TOOL_SET.has(n) && n !== RUN_CODE_NAME)
               const matrix = loadPermissionMatrix()
+              log().info('权限矩阵已加载', { ...WHERE, fields: { employeeId: cap.employeeId } })
               const configured = normalizeCapabilityAllowlist(cap.allowlist, matrix.toolGroups)
               const unresolved = configured.filter((n) => !usableLocal.includes(n))
               // ③c 素材：协作面（团队协议段）、技能目录、工作空间、当前权限档。
@@ -1115,7 +1134,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     let val = false
     try {
       val = (await sessionStore!.getBySession(sessionId)) !== undefined
-    } catch {
+    } catch (err) {
+      log().warn('员工会话判定查询失败（按非员工会话处理）', { ...WHERE, fields: { sessionId, error: String(err) } })
       val = false
     }
     if (empSessionCache.size > 1000) empSessionCache.clear()
@@ -1156,7 +1176,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 taskBoard: taskBoardStore ?? undefined,
                 sessionId,
                 replyText: text,
-            }).catch(() => undefined)
+            }).catch((err: unknown) => {
+              log().warn('员工回复蒸馏失败（不影响回复回发）', { ...WHERE, fields: { sessionId, error: String(err) } })
+            })
         }
         // S25 回发出站：有 IM 会话路由 → 入 outbox（dasep-im 模块轮询回发外部）。
         const route = await imBridgeStore!.getReplyRoute(sessionId)
@@ -1335,8 +1357,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
             agg.timer = setTimeout(() => flushReply(key, sessionId), 500)
           }
         }
-      } catch {
+      } catch (err) {
         // 捕获器绝不抛：不影响装配链。
+        log().warn('员工回复捕获器处理帧失败（忽略，不影响装配链）', { ...WHERE, fields: { error: String(err) } })
       }
     }) as never,
     { global: true } as never,
@@ -1365,8 +1388,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           if (agg === undefined || agg.flushed) continue
           flushReply(key, sessionId)
         }
-      } catch {
+      } catch (err) {
         // 补偿绝不抛：不影响装配链。
+        log().warn('会话销毁补偿（disposed flush）失败（忽略，不影响装配链）', { ...WHERE, fields: { error: String(err) } })
       }
     }) as never,
     { global: true } as never,

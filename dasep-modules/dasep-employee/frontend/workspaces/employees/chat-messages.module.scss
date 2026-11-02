@@ -295,6 +295,12 @@
   color: var(--text-3);
   padding: 1px 0;
 }
+/* max-tokens 空回复说明（2026-11-02）：按回复样式落在气泡里，弱化色不至于像错误弹窗。 */
+.emptyReplyHint {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
 .thinkingDot {
   width: 7px;
   height: 7px;

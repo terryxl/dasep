@@ -26,6 +26,11 @@
  */
 
 /** QQ 事件订阅位：群 @ 消息 + 单聊消息。 */
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+
+const log = () => getDefaultLogger('dasep-employee.im')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/im/qq-gateway.ts' }
+
 const INTENTS = 1 << 25
 const API_BASE = 'https://api.sgroup.qq.com'
 const TOKEN_URL = 'https://bots.qq.com/app/getAppAccessToken'
@@ -181,8 +186,8 @@ export class QqGateway {
     if (ws !== null) {
       try {
         ws.close(1000, 'dasep stop')
-      } catch {
-        /* 已断开 */
+      } catch (err) {
+        log().warn('QQ 网关停止时关闭连接失败（已断开可忽略）', { where: `${WHERE.file}#stop()`, err: String(err) })
       }
     }
     this.onStatus?.(false, 'stopped')
@@ -201,7 +206,8 @@ export class QqGateway {
     let token: string
     try {
       token = await this.accessToken()
-    } catch {
+    } catch (err) {
+      log().warn('QQ 网关获取 access_token 失败，发送中止', { where: `${WHERE.file}#sendText()`, err: String(err) })
       return false
     }
     const url =
@@ -228,7 +234,8 @@ export class QqGateway {
     let token: string
     try {
       token = await this.accessToken()
-    } catch {
+    } catch (err) {
+      log().warn('QQ 网关获取 access_token 失败，发送中止', { where: `${WHERE.file}#sendTextWithKeyboard()`, err: String(err) })
       return false
     }
     const url =
@@ -273,6 +280,7 @@ export class QqGateway {
       this.ws = ws
       this.bindWs(ws, token)
     } catch (err) {
+      logCatch(log(), { ...WHERE, fn: 'connect' }, err)
       this.scheduleReconnect(err instanceof Error ? err.message : String(err))
     }
   }
@@ -288,7 +296,8 @@ export class QqGateway {
       let payload: { op?: number; d?: unknown; s?: number; t?: string }
       try {
         payload = JSON.parse(text) as typeof payload
-      } catch {
+      } catch (err) {
+        log().warn('QQ 网关收到非法 JSON 数据包（已忽略）', { where: `${WHERE.file}#bindWs()`, err: String(err) })
         return
       }
       if (typeof payload.s === 'number') this.lastSeq = payload.s
@@ -307,6 +316,7 @@ export class QqGateway {
           if (t === 'READY') {
             this.connected = true
             this.onStatus?.(true, 'ready')
+            log().info('QQ 网关已连接（WebSocket 已 identify，进入收发态）', { where: `${WHERE.file}#bindWs()` })
             return
           }
           void this.dispatch(t, payload.d)
@@ -345,13 +355,17 @@ export class QqGateway {
     if (ws !== null) {
       try {
         ws.close()
-      } catch {
-        /* 已断 */
+      } catch (err) {
+        log().warn('QQ 网关重连前关闭旧连接失败（已断开可忽略）', { where: `${WHERE.file}#scheduleReconnect()`, err: String(err) })
       }
     }
     if (this.reconnectTimer !== null) return
     this.attempt += 1
     const delay = Math.min(60_000, 1_000 * 2 ** Math.min(this.attempt, 6))
+    log().info('QQ 网关开始重连', { where: `${WHERE.file}#scheduleReconnect()`, attempt: this.attempt, delayMs: delay, reason })
+    if (delay >= 60_000) {
+      log().warn('QQ 网关重连退避已达上限（60s），持续重试中', { where: `${WHERE.file}#scheduleReconnect()`, attempt: this.attempt })
+    }
     this.onStatus?.(false, reason)
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
@@ -364,8 +378,8 @@ export class QqGateway {
     if (ws === null) return
     try {
       ws.send(JSON.stringify(payload))
-    } catch {
-      /* 连接已断，等 onclose 重连 */
+    } catch (err) {
+      log().warn('QQ 网关发送失败（连接已断，等待重连）', { where: `${WHERE.file}#sendRaw()`, err: String(err) })
     }
   }
 
@@ -414,8 +428,8 @@ export class QqGateway {
   private async emit(msg: QqInboundMessage): Promise<void> {
     try {
       await this.onMessage(msg)
-    } catch {
-      // 上层路由失败不能断连接（下一条消息还要用）
+    } catch (err) {
+      log().warn('QQ 网关路由上层消息失败（不影响连接）', { where: `${WHERE.file}#emit()`, chatType: msg.chatType, chatId: msg.chatId, err: String(err) })
     }
   }
 
@@ -453,7 +467,8 @@ export class QqGateway {
     let body: Record<string, unknown>
     try {
       body = JSON.parse(raw) as Record<string, unknown>
-    } catch {
+    } catch (err) {
+      logCatch(log(), { ...WHERE, fn: 'accessToken' }, err, { raw: raw.slice(0, 200) })
       throw new Error(`取 access_token 失败：返回非 JSON ${raw}`)
     }
     // 文档写 camelCase、实际返回 snake_case：两种都认。
@@ -485,7 +500,8 @@ export class QqGateway {
       let token: string
       try {
         token = await this.accessToken(attempt === 1)
-      } catch {
+      } catch (err) {
+        log().warn('QQ 网关获取 access_token 失败，发送中止', { where: `${WHERE.file}#postMessage()`, attempt, err: String(err) })
         return false
       }
       try {
@@ -498,7 +514,8 @@ export class QqGateway {
         // 401/403 多半是 token 过期；换一个再试一次，其他错误直接失败（主动消息超额也在这里）。
         if (attempt === 0 && (res.status === 401 || res.status === 403)) continue
         return false
-      } catch {
+      } catch (err) {
+        log().warn('QQ 网关发送消息网络异常', { where: `${WHERE.file}#postMessage()`, attempt, err: String(err) })
         if (attempt === 0) continue
         return false
       }
@@ -510,7 +527,8 @@ export class QqGateway {
 async function safeText(res: Response): Promise<string> {
   try {
     return (await res.text()).slice(0, 200)
-  } catch {
+  } catch (err) {
+    log().warn('QQ 网关读取响应文本失败', { where: `${WHERE.file}#safeText()`, err: String(err) })
     return ''
   }
 }

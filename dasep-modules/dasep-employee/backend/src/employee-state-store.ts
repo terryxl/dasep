@@ -28,6 +28,11 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { employeeStateRoot } from './resource-root.ts'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+
+/** 日志器（惰性取，避免顶层缓存 console 兜底导致不落盘）。 */
+const log = () => getDefaultLogger('dasep-employee.state')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-state-store.ts' }
 
 /**
  * 状态根目录：`<资源根>/employee`（默认 `~/.dasep/employee`）。
@@ -63,8 +68,13 @@ function teamDir(teamId: string): string {
 function ensureDir(dir: string): void {
     try {
         if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    } catch {
+    } catch (err) {
         // 磁盘只读 / 权限不足：状态 md 是增强项，缺席不得影响会话装配。
+        log().warn('状态目录创建失败（增强项，不影响会话）', {
+            where: `${WHERE.file}#ensureDir()`,
+            dir,
+            error: String(err),
+        })
     }
 }
 
@@ -73,7 +83,12 @@ function readMd(path: string): string {
     try {
         if (!existsSync(path)) return ''
         return readFileSync(path, 'utf8')
-    } catch {
+    } catch (err) {
+        log().warn('状态文件读取失败（按空处理）', {
+            where: `${WHERE.file}#readMd()`,
+            path,
+            error: String(err),
+        })
         return ''
     }
 }
@@ -83,8 +98,13 @@ function writeMd(path: string, text: string): void {
     try {
         ensureDir(join(path, '..'))
         writeFileSync(path, text, 'utf8')
-    } catch {
+    } catch (err) {
         // 写失败不阻断：模型侧看到的仍是旧状态，下一轮会重试。
+        log().warn('状态文件写入失败（增强项，不阻断）', {
+            where: `${WHERE.file}#writeMd()`,
+            path,
+            error: String(err),
+        })
     }
 }
 
@@ -125,8 +145,13 @@ export function removeTeamStateDir(teamId: string): boolean {
         if (!existsSync(dir)) return false
         rmSync(dir, { recursive: true, force: true })
         return true
-    } catch {
+    } catch (err) {
         // 删不掉（文件被占用 / 权限）不阻断删群：库里已经删了，孤儿 md 最多占点磁盘。
+        log().warn('团队状态目录删除失败（不阻断删群）', {
+            where: `${WHERE.file}#removeTeamStateDir()`,
+            teamId: id,
+            error: String(err),
+        })
         return false
     }
 }

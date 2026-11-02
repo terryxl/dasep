@@ -16,7 +16,12 @@
  * 绝不影响任务完成 / 会议关闭主流程。
  */
 import type { IAppDb } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { rewriteSelfState, rewriteTeamState } from './employee-state-store.ts'
+
+/** 日志器（惰性取，避免顶层缓存 console 兜底导致不落盘）。 */
+const log = () => getDefaultLogger('dasep-employee.state')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-state-projection.ts' }
 
 /** 单条任务投影行（LEFT JOIN 员工名）。 */
 interface ProjectedTaskRow {
@@ -67,8 +72,13 @@ export async function projectTeamStateFromBoard(db: IAppDb, teamId: string): Pro
             }
         }
         rewriteTeamState(teamId, { teamName: team.name, doing, done })
-    } catch {
+    } catch (err) {
         // 投影是增强项：失败不得影响任务完成 / 会议关闭主流程。
+        log().warn('团队状态投影失败（增强项，不影响主流程）', {
+            where: `${WHERE.file}#projectTeamStateFromBoard()`,
+            teamId,
+            error: String(err),
+        })
     }
 }
 
@@ -145,7 +155,12 @@ export async function projectEmployeeSelfFromBoard(db: IAppDb, employeeId: strin
             doing,
             done,
         })
-    } catch {
+    } catch (err) {
         // 同 TEAM.md 投影：增强项，失败不影响主流程。
+        log().warn('员工状态投影失败（增强项，不影响主流程）', {
+            where: `${WHERE.file}#projectEmployeeSelfFromBoard()`,
+            employeeId,
+            error: String(err),
+        })
     }
 }

@@ -16,6 +16,7 @@
 import type { ModuleRpcMethods } from '@dasep-ai/core'
 // 任务产物页（2026-10-30）：扫团队工作空间里任务开工后新写出的文件
 import { readdir, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { join as pathJoin, relative as pathRelative, sep } from 'node:path'
 import { projectRoster, planGoalTasks, parseMentions } from './domain/index.ts'
 import { type IEmployeeStore, type ITeamStore, type ITaskBoardStore, type IChatMessageStore, type IMeetingStore, type IAuditStore, type AuditEntry, type AuditRecord, type EmployeeInput, type EmployeeDetail, type TeamDetail, type RosterProjection, type RosterNameClaim, type TeamTask, type TeamTaskCheckpoint, type ChatMessage, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type IEmployeeSessionStore, type EmployeeSession } from './domain/index.ts'
@@ -23,7 +24,7 @@ import { type ISkillStore, type ImBindingWire, type ImChannelId, type ImBindingT
 import type { IImBridgeStore } from './db/index.ts'
 import type { EmployeeSessionService, EmployeeChatOpenResult, EmployeeInterruptResult, EmployeeSessionRestartResult } from './employee-session-service.js'
 import { isAbsolutePath } from './collab-contract.js'
-import { defaultTeamWorkspace, ensureDir } from './workspace-defaults.js'
+import { defaultTeamWorkspace, ensureDir, workspacesRoot } from './workspace-defaults.js'
 import { normalizeAttachments } from './employee-session-service.js'
 import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
 import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
@@ -336,8 +337,10 @@ async function listWorkspaceFiles(root: string, sinceMs: number, limit = 300): P
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
-    } catch {
-      return // 目录读不到（权限/已删）→ 当作无产物
+    } catch (err) {
+      // 目录读不到（权限/已删）→ 当作无产物（最佳努力：该目录产物缺失，不影响其它目录）
+      log().warn('工作空间目录读取失败（按无产物处理）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#listWorkspaceFiles.readdir', fields: { dir, error: String(err) } })
+      return
     }
     for (const e of entries) {
       if (out.length >= limit) return
@@ -355,8 +358,9 @@ async function listWorkspaceFiles(root: string, sinceMs: number, limit = 300): P
             size: st.size,
             mtime: Math.round(st.mtimeMs),
           })
-        } catch {
-          /* 单文件 stat 失败不影响整体 */
+        } catch (err) {
+          // 单文件 stat 失败不影响整体（最佳努力：跳过该文件）
+          log().warn('工作空间文件 stat 失败（跳过该文件）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#listWorkspaceFiles.stat', fields: { full, error: String(err) } })
         }
       }
     }
@@ -400,7 +404,7 @@ export function employeeChannelMethods(
    *  审计失败不阻断业务（附带责任），仅 warn。detailJson 只记非敏感元信息。 */
   const auditLog = (entry: AuditEntry): void => {
     auditStore.record(entry).catch((err) => {
-      console.warn(`[dasep-employee.audit] 审计落库失败 ${entry.action}`, String(err))
+      logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'auditLog' }, err, { action: entry.action })
     })
   }
   /** S22 发起真人 userId：RPC 显式透传，缺省占位 user:local（真实 userId 由壳装配注入，S22 后）。 */
@@ -465,8 +469,9 @@ export function employeeChannelMethods(
     try {
       const emp = await employeeStore.get(speakerId)
       return emp?.name ?? declared
-    } catch {
+    } catch (err) {
       // 取库失败不阻断发言（数据层已校验过存在性），退回客户端值。
+      log().warn('发言人姓名解析失败（退回客户端值）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#resolveSpeakerName', fields: { speakerId, error: String(err) } })
       return declared
     }
   }
@@ -523,6 +528,7 @@ export function employeeChannelMethods(
         marketTemplateId: template.id,
       })
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/market-adopt', target: created.name, detailJson: JSON.stringify({ marketId: template.id, marketName: template.name }) })
+      log().info('员工已从市场采纳创建', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#adoptFromMarket', fields: { employeeId: created.id, name: created.name, marketId: template.id } })
       return { ok: true, employeeId: created.id, name: created.name }
     },
     'employee/get': async (args): Promise<EmployeeDetail> => {
@@ -553,6 +559,7 @@ export function employeeChannelMethods(
         teamId: teamId === '' ? undefined : teamId,
         text,
       })
+      log().info('长期记忆蒸馏已完成（手动触发）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#distillMemory', fields: { employeeId, teamId: teamId || null, scopes: scopes.length } })
       return { scopes }
     },
     'employee/teamList': async (): Promise<TeamDetail[]> => teamStore.list(),
@@ -610,10 +617,13 @@ export function employeeChannelMethods(
       const message = requireString(args.message, 'message')
       const result = await mailboxService.send(from, to, message)
       auditLog({ actorKind: 'employee', employeeId: from, userId: callerUserId(args), action: 'mailbox/send', target: to, detailJson: JSON.stringify({ accepted: result.accepted, chars: message.length }) })
+      log().info('mailbox 消息已发送', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#mailboxSend', fields: { from, to, accepted: result.accepted } })
       return result
     },
     'employee/mailboxRecover': async (): Promise<{ recovered: number }> => {
-      return { recovered: await mailboxService.recoverPending() }
+      const recovered = await mailboxService.recoverPending()
+      log().info('死信已回收', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#mailboxRecover', fields: { recovered } })
+      return { recovered }
     },
     // ---------- F2（2026-10-31）死信管理面 ----------
     // 背景：重试耗尽的消息此前只「停止重投 + warn 日志」，消息静默消失 —— 丢了什么、为什么丢、
@@ -627,18 +637,22 @@ export function employeeChannelMethods(
       const id = requireString(args.id, 'id')
       const revived = await mailboxService.reviveDeadLetter(id)
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'mailbox/dlq-revive', target: id, detailJson: JSON.stringify({ revived }) })
+      log().info('死信已复活', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#mailboxRevive', fields: { deadLetterId: id, revived } })
       return { revived }
     },
     'employee/mailboxPurgeDead': async (args): Promise<{ purged: number }> => {
       const mailbox = typeof args.mailbox === 'string' && args.mailbox.trim() !== '' ? args.mailbox.trim() : undefined
       const purged = await mailboxService.purgeDeadLetters({ mailbox })
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'mailbox/dlq-purge', target: mailbox ?? 'all', detailJson: JSON.stringify({ purged }) })
+      log().info('死信已清理', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#mailboxPurgeDead', fields: { mailbox: mailbox ?? 'all', purged } })
       return { purged }
     },
     // ---------- S6 员工会话 ----------
     'employee/chatOpen': async (args): Promise<EmployeeChatOpenResult> => {
       const employeeId = requireString(args.employeeId, 'employeeId')
-      return sessionService.openChat(employeeId)
+      const opened = await sessionService.openChat(employeeId)
+      log().info('员工单聊会话已打开', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#chatOpen', fields: { employeeId, sessionId: opened.sessionId } })
+      return opened
     },
     'employee/chatGet': async (args): Promise<EmployeeChatOpenResult | null> => {
       const employeeId = requireString(args.employeeId, 'employeeId')
@@ -793,6 +807,7 @@ export function employeeChannelMethods(
       }
       const item = await employeeStore.setStatus(id, status)
       if (!item) throw new Error(`员工不存在：${id}`)
+      log().info('员工状态已切换', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#setStatus', fields: { employeeId: id, status, name: item.name } })
       // P1-4：停用后摘掉运行登记 —— 前端不再显示「执行中」，也堵住「执行中追加」往停用员工会话里投话。
       // 不打断正在跑的那一轮（graceful：让它自然收尾），只摘登记。
       if (status === 'disabled') runningTurns?.clearByEmployee(id)
@@ -826,7 +841,8 @@ export function employeeChannelMethods(
       }
     },
     'employee/teamUpsert': async (args): Promise<TeamDetail> => {      const id = typeof args.id === 'string' && args.id.trim() !== '' ? args.id.trim() : undefined
-      const name = requireString(args.name, 'name')
+      // 群名称可空（2026-11-02）：不填落库保持空串，展示层用成员昵称拼名（前端 teamDisplayName）。
+      const name = typeof args.name === 'string' ? args.name.trim() : ''
       const leadEmployeeId = args.leadEmployeeId === null || args.leadEmployeeId === undefined ? null : requireString(args.leadEmployeeId, 'leadEmployeeId')
       const members = Array.isArray(args.members) ? args.members : undefined
       // S24 团队配额：quota JSON 服务端二次校验（只收数值上限字段，脏字段静默丢弃）
@@ -854,7 +870,8 @@ export function employeeChannelMethods(
           workspacePath = ws
         }
       } else if (id === undefined) {
-        const dir = defaultTeamWorkspace(name)
+        // 未命名群：默认空间不能用「团队名 slug」（空名全部撞 `team-untitled`）→ 用 uuid 保证互不覆盖。
+        const dir = name === '' ? pathJoin(workspacesRoot(), `team-${randomUUID()}`) : defaultTeamWorkspace(name)
         if (ensureDir(dir)) workspacePath = dir
       }
       // 团队头像 id（前端头像目录稳定键）：null=清除回默认群头像；字符串 ≤32 字；未传=保留旧值。
@@ -874,6 +891,7 @@ export function employeeChannelMethods(
       })
       // U6 管理审计。
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: detail.id, action: 'team/admin-upsert', target: detail.name, detailJson: JSON.stringify({ teamId: detail.id, members: detail.members.length, lead: detail.leadName, workspacePath: detail.workspacePath }) })
+      log().info('团队已保存（创建或更新）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamUpsert', fields: { teamId: detail.id, name: detail.name, members: detail.members.length, isNew: id === undefined } })
       return detail
     },
     'employee/teamRemove': async (args): Promise<{ removed: boolean }> => {
@@ -887,8 +905,9 @@ export function employeeChannelMethods(
         orphan = tasks
           .filter((t) => t.ownerId !== null)
           .map((t) => ({ ownerId: t.ownerId as string, taskId: t.id }))
-      } catch {
+      } catch (err) {
         // 团队查不到/ID 非法 → 照常删，清理是尽力而为
+        log().warn('删团队前快照任务失败（尽力而为，照常删）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamRemove.snapshot', fields: { teamId: id, error: String(err) } })
       }
       const removed = await teamStore.remove(id)
       // 2026-11-01 用户口径（记忆归属）：
@@ -905,9 +924,10 @@ export function employeeChannelMethods(
             runningTurns?.clear(o.ownerId, s.sessionId)
             await sessionStore.close(o.ownerId, 'task', o.taskId)
           }
-        } catch {
-          // 单条清理失败不阻断删团队（下轮巡检/重建时自然收敛）
-        }
+          } catch (err) {
+            // 单条清理失败不阻断删团队（下轮巡检/重建时自然收敛）
+            log().warn('删团队时单条会话清理失败（不阻断）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamRemove.cleanup', fields: { ownerId: o.ownerId, taskId: o.taskId, error: String(err) } })
+          }
       }
       // U6 管理审计。
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'team/admin-remove', target: id, detailJson: JSON.stringify({ removed, cleanedSessions: orphan.length, memoryCleared: stateCleared }) })
@@ -924,12 +944,14 @@ export function employeeChannelMethods(
         const detail = await teamStore.addMember(teamId, { memberType: 'employee', employeeId, teamRole: typeof m.teamRole === 'string' ? m.teamRole : null })
         // U6 管理审计。
         auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'team/admin-addMember', target: employeeId, detailJson: JSON.stringify({ memberType: 'employee' }) })
+        log().info('团队成员已添加（员工）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamAddMember', fields: { teamId, employeeId } })
         return detail
       }
       const userId = requireString(m.userId, 'member.userId')
       const detail = await teamStore.addMember(teamId, { memberType: 'human', userId, teamRole: typeof m.teamRole === 'string' ? m.teamRole : null })
       // U6 管理审计。
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'team/admin-addMember', target: userId, detailJson: JSON.stringify({ memberType: 'human' }) })
+      log().info('团队成员已添加（真人）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamAddMember', fields: { teamId, userId } })
       return detail
     },
     'employee/teamRemoveMember': async (args): Promise<TeamDetail> => {
@@ -961,6 +983,7 @@ export function employeeChannelMethods(
         writeScopes: requireStringArray(args.writeScopes, 'writeScopes'),
       })
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/create', target: title, detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId ?? null }) })
+      log().info('任务已创建', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskCreate', fields: { taskId: task.id, teamId, ownerId: task.ownerId ?? null, title: title.slice(0, 200) } })
       return task
     },
     'employee/taskList': async (args): Promise<TeamTask[]> => {
@@ -986,6 +1009,7 @@ export function employeeChannelMethods(
       const expectedRevision = requireRevision(args.expectedRevision)
       const task = await taskBoardStore.update(id, expectedRevision, requirePatch(args.patch))
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task.teamId, action: 'task/update', target: id, detailJson: JSON.stringify({ taskId: id, revision: task.revision, title: task.title }) })
+      log().info('任务已更新', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskUpdate', fields: { taskId: id, teamId: task.teamId, revision: task.revision } })
       return task
     },
     'employee/taskClaim': async (args): Promise<TeamTask> => {
@@ -994,6 +1018,7 @@ export function employeeChannelMethods(
       const employeeId = requireString(args.employeeId, 'employeeId')
       const task = await taskBoardStore.claim(id, expectedRevision, employeeId)
       auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), teamId: task.teamId, action: 'task/claim', target: id, detailJson: JSON.stringify({ taskId: id, title: task.title }) })
+      log().info('任务已认领', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskClaim', fields: { taskId: id, employeeId, teamId: task.teamId } })
       return task
     },
     // ---------- 真人叫停任务（任务板按钮；2026-10-29） ----------
@@ -1020,14 +1045,16 @@ export function employeeChannelMethods(
             `[任务叫停·真人] 「${task.title}」已叫停。${reason === undefined ? '' : `原因：${reason}。`}请立即停止执行；已完成的部分在任务板上补一句说明即可。`,
           )
           notified = true
-        } catch {
+        } catch (err) {
           /* 负责人可能已停用 / 会话服务未就绪 → 不阻断叫停（终态已落） */
+          log().warn('任务叫停投喂失败（终态已落，不阻断）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskCancel.notify', fields: { taskId: id, ownerId: task.ownerId, error: String(err) } })
         }
         try {
           const r = await sessionService.interruptTaskChat(task.ownerId, task.id)
           cancelledTurn = r?.cancelledTurn === true
-        } catch {
+        } catch (err) {
           /* 打断失败不阻断叫停（投喂闸门仍在，后续消息会被拒） */
+          log().warn('任务叫停打断轮次失败（不阻断）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskCancel.interrupt', fields: { taskId: id, ownerId: task.ownerId, error: String(err) } })
         }
       }
       auditLog({
@@ -1039,6 +1066,7 @@ export function employeeChannelMethods(
         target: id,
         detailJson: JSON.stringify({ taskId: id, title: task.title, reason: reason ?? null, notified, cancelledTurn }),
       })
+      log().info('任务已叫停', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskCancel', fields: { taskId: id, teamId: task.teamId, ownerId: task.ownerId, notified, cancelledTurn } })
       return { task, notified, cancelledTurn }
     },
     'employee/taskRelease': async (args): Promise<TeamTask> => {
@@ -1046,6 +1074,7 @@ export function employeeChannelMethods(
       const expectedRevision = requireRevision(args.expectedRevision)
       const task = await taskBoardStore.release(id, expectedRevision)
       auditLog({ actorKind: 'human', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/release', target: id, detailJson: JSON.stringify({ taskId: id, title: task.title }) })
+      log().info('任务已释放（取消认领）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskRelease', fields: { taskId: id, teamId: task.teamId, previousOwner: task.ownerId ?? null } })
       return task
     },
     'employee/taskComplete': async (args): Promise<TeamTask> => {
@@ -1056,6 +1085,7 @@ export function employeeChannelMethods(
       if (task.ownerId !== null) void sessionService.bumpTaskCount(task.ownerId)
       // 员工动作：任务由 owner 员工执行完成（双记 owner 员工 + 发起真人）
       auditLog({ actorKind: 'employee', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/complete', target: id, detailJson: JSON.stringify({ taskId: id, title: task.title, revision: task.revision }) })
+      log().info('任务已完成', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskComplete', fields: { taskId: id, teamId: task.teamId, ownerId: task.ownerId ?? null } })
       return task
     },
     // ---------- 交付验收（2026-11-01）：待验收列表 + 通过/打回 ----------
@@ -1101,8 +1131,9 @@ export function employeeChannelMethods(
               `[验收打回] 「${task.title}」没有通过验收。原因：${note}。请按这个原因返工，改完再用 task_complete 重新交付。`,
             )
             notified = true
-          } catch {
+          } catch (err) {
             /* 负责人可能已停用/会话未就绪 → 不阻断打回（库里已置 rejected，面板可见） */
+            log().warn('验收打回投喂员工失败（库已置 rejected，不阻断）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskReview.rejectNotify', fields: { taskId: id, ownerId: task.ownerId, error: String(err) } })
           }
         }
         await announceReviewed(settleDeps, task, 'rejected', by, note)
@@ -1116,6 +1147,7 @@ export function employeeChannelMethods(
         target: id,
         detailJson: JSON.stringify({ title: task.title, note: note ?? null, notified }),
       })
+      log().info(decision === 'accept' ? '任务验收通过' : '任务被打回', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskReview', fields: { taskId: id, teamId: task.teamId, decision, notified } })
       return { task, decision, notified }
     },
     // ---------- 派发确认（2026-11-01）：待派发列表 + 批准/驳回 ----------
@@ -1179,6 +1211,7 @@ export function employeeChannelMethods(
         target: id,
         detailJson: JSON.stringify({ taskId: id, title: task.title, started: outcome === 'started', note: note ?? null }),
       })
+      log().info(decision === 'approve' ? '派发已批准' : '派发已驳回', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskDispatchReview', fields: { taskId: id, teamId: task.teamId, decision, started: outcome === 'started' } })
       return { task, decision, started: outcome === 'started', notified }
     },
     // ---------- 求助等待（2026-11-01）：员工卡住挂起 + 真人答复 ----------
@@ -1199,13 +1232,13 @@ export function employeeChannelMethods(
      * 否则一轮失败就再也不会提醒了。
      */
     'employee/taskPendingSummary': async (): Promise<PendingSummary> => {
-      const count = (p: Promise<readonly unknown[]>): Promise<number> => p.then((list) => list.length).catch(() => 0)
+      const count = (p: Promise<readonly unknown[]>): Promise<number> => p.then((list) => list.length).catch((err: unknown) => { log().warn('待办计数查询失败，按 0 计（提醒角标可能少报）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskPendingSummary', fields: { error: String(err) } }); return 0 })
       const [dispatch, ask, approval, review] = await Promise.all([
         count(taskBoardStore.listPendingDispatch()),
         taskBoardStore
           .listWaitingAsk()
           .then((list) => list.filter((t) => t.askedTo === 'human').length)
-          .catch(() => 0),
+          .catch((err: unknown) => { log().warn('待答复计数查询失败，按 0 计（角标可能少报）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskPendingSummary', fields: { error: String(err) } }); return 0 }),
         approvalService === undefined ? Promise.resolve(0) : count(approvalService.list()),
         count(taskBoardStore.listPendingReview()),
       ])
@@ -1246,6 +1279,7 @@ export function employeeChannelMethods(
           revision: expectedRevision,
         }),
       })
+      log().info('任务已改派', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskReassign', fields: { taskId: task.id, teamId: task.teamId, from: result.fromOwnerId, to: result.toOwnerId, handoff: task.status === 'in_progress' } })
       return result
     },
     /**
@@ -1283,6 +1317,7 @@ export function employeeChannelMethods(
         target: id,
         detailJson: JSON.stringify({ taskId: id, title: before.title, notified: result.notified, revised: result.revised, chars: answer.length }),
       })
+      log().info('求助已答复', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskAnswerAsk', fields: { taskId: id, teamId: before.teamId, notified: result.notified, revised: result.revised } })
       const task = (await taskBoardStore.get(id)) ?? before
       return { task, notified: result.notified, revised: result.revised }
     },
@@ -1291,6 +1326,7 @@ export function employeeChannelMethods(
       const task = await taskBoardStore.get(id)
       const removed = await taskBoardStore.remove(id)
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task?.teamId ?? null, action: 'task/remove', target: id, detailJson: JSON.stringify({ taskId: id, removed, title: task?.title ?? null }) })
+      log().info('任务已删除', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskRemove', fields: { taskId: id, teamId: task?.teamId ?? null, removed } })
       return { removed }
     },
     // ---------- S16：任务执行进度/失败记录（CAS 保护；前端/执行方回写检查点） ----------
@@ -1318,6 +1354,7 @@ export function employeeChannelMethods(
       const task = await taskBoardStore.progress(id, expectedRevision, patch)
       // 员工动作：执行方（owner 员工）回写进度/失败归因（双记 owner 员工 + 发起真人）
       auditLog({ actorKind: 'employee', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/progress', target: id, detailJson: JSON.stringify({ checkpoint: patch.checkpoint?.stage ?? null, failed: patch.failed?.reason ?? null }) })
+      log().info('任务进度已回写', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskProgress', fields: { taskId: id, teamId: task.teamId, hasCheckpoint: patch.checkpoint !== undefined, hasFailed: patch.failed !== undefined } })
       return task
     },
     // ---------- 任务板改版（2026-10-30）：查看页任务轴 ----------
@@ -1339,8 +1376,9 @@ export function employeeChannelMethods(
         try {
           const s = await sessionStore.getActive(task.ownerId, 'task', id)
           if (s !== undefined) sessionIds.add(s.sessionId)
-        } catch {
+        } catch (err) {
           /* 会话映射读不到 → 只展示生命周期事件 */
+          log().warn('任务时间线读取会话映射失败（仅展示生命周期事件）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskTimeline.session', fields: { taskId: id, error: String(err) } })
         }
       }
       const events = audits
@@ -1350,8 +1388,9 @@ export function employeeChannelMethods(
             try {
               const d = JSON.parse(a.detailJson) as { sessionId?: unknown }
               if (typeof d.sessionId === 'string' && sessionIds.has(d.sessionId)) return true
-            } catch {
+            } catch (err) {
               /* detailJson 非法 → 忽略该条 */
+              log().warn('任务时间线审计 detailJson 解析失败（忽略该条）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskTimeline.parse', fields: { auditId: a.id, error: String(err) } })
             }
           }
           return false
@@ -1383,15 +1422,20 @@ export function employeeChannelMethods(
           try {
             groups.push({ root, source: 'session', items: await listWorkspaceFiles(root, 0), note: null })
           } catch (err) {
+            logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'taskArtifacts.scanSession' }, err, { root })
             groups.push({ root, source: 'session', items: [], note: `扫描失败：${err instanceof Error ? err.message : String(err)}` })
           }
         }
-      } catch {
+      } catch (err) {
         /* 会话表读不到 → 走回落 */
+        log().warn('任务产物会话表读取失败（走团队工作空间回落）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskArtifacts.sessions', fields: { taskId: id, error: String(err) } })
       }
       // ② 回落：老会话 cwd 未落库 → 团队 workspace_path + 「开工后新写出」mtime 过滤。
       if (groups.length === 0) {
-        const team = await teamStore.get(task.teamId).catch(() => undefined)
+        const team = await teamStore.get(task.teamId).catch((err) => {
+          log().warn('任务产物回落在读团队失败（视为未配置工作空间）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskArtifacts.fallbackTeam', fields: { teamId: task.teamId, error: String(err) } })
+          return undefined
+        })
         const root = typeof team?.workspacePath === 'string' ? team.workspacePath.trim() : ''
         if (root === '') {
           return {
@@ -1403,6 +1447,7 @@ export function employeeChannelMethods(
         try {
           groups.push({ root, source: 'team-fallback', items: await listWorkspaceFiles(root, since), note: null })
         } catch (err) {
+          logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'taskArtifacts.scanFallback' }, err, { root, taskId: id })
           groups.push({ root, source: 'team-fallback', items: [], note: `扫描工作空间失败：${err instanceof Error ? err.message : String(err)}` })
         }
       }
@@ -1653,7 +1698,7 @@ export function employeeChannelMethods(
                       logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.assignRecover' }, recErr, { teamId, employeeId: m.employeeId, employeeName: m.name })
                     }
                   } else {
-                    log().debug('群聊 @ 定向派发幂等跳过（已派发）', {
+                    log().warn('群聊 @ 定向派发去重命中（已派发，本次丢弃）', {
                       where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.assignDedupe',
                       fields: { teamId, employeeId: m.employeeId, employeeName: m.name, status: existing.status, taskId: existing.id },
                     })
@@ -1665,6 +1710,7 @@ export function employeeChannelMethods(
                 if (!lead.members.some((mm) => mm.memberType === 'employee' && mm.employeeId === m.employeeId)) {
                   try {
                     await teamStore.addMember(teamId, { memberType: 'employee', employeeId: m.employeeId })
+                    log().info('群聊 @ 自动拉入成员', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.autoAddMember', fields: { teamId, employeeId: m.employeeId, employeeName: m.name } })
                   } catch (addErr) {
                     // 已存在（迟到的成员关系 / 团队配额上限）等 → 记 warn 但不阻断派活。
                     log().warn('群聊 @ 自动拉入成员失败（继续派活，回复可能不进群）', {
@@ -1748,7 +1794,8 @@ export function employeeChannelMethods(
       let leadId: string | null = null
       try {
         leadId = (await teamStore.get(teamId))?.leadEmployeeId ?? null
-      } catch {
+      } catch (err) {
+        log().warn('团队 Lead 读取失败（isLead 判定降级为 false）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatRunning.lead', fields: { teamId, error: String(err) } })
         leadId = null
       }
       return running.map((t) => ({ ...t, isLead: leadId !== null && t.employeeId === leadId }))
@@ -1792,6 +1839,10 @@ export function employeeChannelMethods(
         }
       }
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'teamChat/followup', target: targetEmployeeId, detailJson: JSON.stringify({ chars: content.length, queued, sessionId }) })
+      if (running !== undefined && !queued) {
+        log().warn('真人追问投喂运行中会话失败（时间线已可见，可重试或改常规发送）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatFollowup', fields: { teamId, targetEmployeeId, sessionId } })
+      }
+      log().info('群聊真人追问已投递', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatFollowup', fields: { teamId, targetEmployeeId, queued, chars: content.length } })
       return { accepted: true, queued, sessionId, messageId: msg.id }
     },
     // S18b 员工模型选择：空串 = 清空（未设置 → 装配用「模型与智能」默认模型）
@@ -1827,8 +1878,9 @@ export function employeeChannelMethods(
             assignTo = pick.id
             assignedBy = 'match'
           }
-        } catch {
+        } catch (err) {
           // 匹配失败（库不可读等）→ 按原行为留未分配，由真人在任务板上认领。
+          log().warn('任务规划成员匹配失败（留未分配）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskPlan.match', fields: { teamId, error: String(err) } })
         }
       }
       const created: TeamTask[] = []
@@ -1846,6 +1898,7 @@ export function employeeChannelMethods(
         prevId = task.id
       }
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/plan', target: goal, detailJson: JSON.stringify({ created: created.map((t) => t.id), assignedBy, assignTo: assignTo ?? null }) })
+      log().info('目标已规划拆分子任务', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskPlan', fields: { teamId, planCount: created.length, assignedBy, assignTo: assignTo ?? null } })
       return { goal, created, planCount: created.length }
     },
     // ---------- P4/S32：选型匹配（目标文本 → Top-N 员工；routingPolicy 生效） ----------
@@ -1890,6 +1943,7 @@ export function employeeChannelMethods(
       const result = await mailboxService.dispatchTask(toEmployeeId, fromId, { id: task.id, title: task.title })
       // 派发 = Lead/员工向目标员工投递任务（员工动作：发起方 fromId + 目标员工，双记发起真人）
       auditLog({ actorKind: 'employee', employeeId: fromId, userId: callerUserId(args), teamId: task.teamId, action: 'task/dispatch', target: toEmployeeId, detailJson: JSON.stringify({ taskId: task.id, title: task.title, accepted: result.accepted }) })
+      log().info('任务已派发', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskDispatch', fields: { taskId: task.id, teamId: task.teamId, toEmployeeId, fromId, accepted: result.accepted } })
       return result
     },
     // F1 不实现写方法：员工创建/编辑（S23 构建器）挂载前调用即明确报错。
@@ -1941,6 +1995,7 @@ export function employeeChannelMethods(
       const detail = await employeeStore.upsert(input)
       // U6 管理审计。
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-upsert', target: detail.name, detailJson: JSON.stringify({ employeeId: detail.id, created: id === undefined, skills: detail.skills.length, caps: detail.capabilityAllowlist.length }) })
+      log().info(id === undefined ? '员工已创建' : '员工已更新', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#upsert', fields: { employeeId: detail.id, name: detail.name, created: id === undefined } })
       return detail
     },
     'employee/remove': async (args): Promise<{ removed: boolean }> => {
@@ -1959,6 +2014,7 @@ export function employeeChannelMethods(
       const removed = await employeeStore.remove(id)
       // U6 管理审计。
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-remove', target: target?.name ?? id, detailJson: JSON.stringify({ employeeId: id, removed }) })
+      log().info('员工已删除', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#remove', fields: { employeeId: id, name: target?.name ?? null, removed } })
       return { removed }
     },
     // ---------- S19 会议室 ----------
@@ -1984,6 +2040,7 @@ export function employeeChannelMethods(
       }
       const meeting = await meetingStore.create({ teamId, title, agenda, meetingPolicy })
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'meeting/create', target: title, detailJson: JSON.stringify({ meetingId: meeting.id, allowVote: meeting.meetingPolicy.allowVote }) })
+      log().info('会议已创建', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#meetingCreate', fields: { meetingId: meeting.id, teamId, title: title.slice(0, 60), allowVote: meeting.meetingPolicy.allowVote } })
       return meeting
     },
     'employee/meetingGet': async (args): Promise<{ meeting: Meeting; transcript: MeetingTranscript[] }> => {
@@ -2013,6 +2070,7 @@ export function employeeChannelMethods(
         content,
       })
       auditLog({ actorKind: speakerKind === 'employee' ? 'employee' : 'human', employeeId: speakerKind === 'employee' ? speakerId : null, userId: callerUserId(args), action: 'meeting/respond', target: meetingId, detailJson: JSON.stringify({ speaker: speakerName, chars: content.length }) })
+      log().info('会议发言已记录', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#meetingRespond', fields: { meetingId, speakerKind, speakerId, chars: content.length } })
       return row
     },
     // S19 轮次推进 + 向团队 active 员工成员投喂会议提醒（mailbox kind='notice'，from=团队 Lead）。
@@ -2049,6 +2107,7 @@ export function employeeChannelMethods(
         if (result.accepted) notified += 1
       }
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: got.meeting.teamId, action: 'meeting/round', target: meetingId, detailJson: JSON.stringify({ round: meeting.round, notified }) })
+      log().info('会议轮次已推进（提醒已投喂员工成员）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#meetingRound', fields: { meetingId, round: meeting.round, notified } })
       return { meeting, notified }
     },
     'employee/meetingClose': async (args): Promise<Meeting> => {
@@ -2069,6 +2128,7 @@ export function employeeChannelMethods(
       }
       const meeting = await meetingStore.close(meetingId, summary)
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'meeting/close', target: meetingId, detailJson: JSON.stringify({ title: meeting.title, hasSummary: summary !== undefined && summary !== null }) })
+      log().info('会议已收会', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#meetingClose', fields: { meetingId, title: meeting.title.slice(0, 60), hasSummary: summary !== undefined && summary !== null } })
       return meeting
     },
     // ---------- S21 真人参与四入口 ----------
@@ -2076,6 +2136,7 @@ export function employeeChannelMethods(
       const employeeId = requireString(args.employeeId, 'employeeId')
       const result = await sessionService.interrupt(employeeId)
       auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), action: 'interrupt', target: result.sessionId, detailJson: JSON.stringify({ cancelledTurn: result.cancelledTurn }) })
+      log().info('真人已叫停员工会话', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#interrupt', fields: { employeeId, sessionId: result.sessionId, cancelledTurn: result.cancelledTurn } })
       return result
     },
     'employee/resume': async (args): Promise<EmployeeChatOpenResult | null> => {
@@ -2083,6 +2144,7 @@ export function employeeChannelMethods(
       const out = await sessionService.resume(employeeId)
       if (out !== undefined && out !== null) {
         auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), action: 'resume', target: out.sessionId })
+        log().info('员工会话已恢复（真人接管后续聊）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#resume', fields: { employeeId, sessionId: out.sessionId } })
         return out
       }
       return null
@@ -2124,6 +2186,7 @@ export function employeeChannelMethods(
           bootstrapped: result.bootstrapped,
         }),
       })
+      log().info('员工会话已重开（关旧建新，上下文清零）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#sessionRestart', fields: { employeeId, chatKind, previousSessionId: result.previousSessionId, sessionId: result.session.sessionId } })
       return result
     },
     'employee/meetingVote': async (args): Promise<MeetingTranscript> => {
@@ -2144,6 +2207,7 @@ export function employeeChannelMethods(
         vote,
       })
       auditLog({ actorKind: speakerKind === 'employee' ? 'employee' : 'human', employeeId: speakerKind === 'employee' ? speakerId : null, userId: callerUserId(args), action: 'meeting/vote', target: meetingId, detailJson: JSON.stringify({ vote, speaker: speakerName }) })
+      log().info('会议投票已记录', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#meetingVote', fields: { meetingId, speakerKind, speakerId, vote } })
       return row
     },
     'employee/approvalPending': async (
@@ -2161,7 +2225,7 @@ export function employeeChannelMethods(
       // P1-2：批量按团队拉取（任务板按团队数扇出收敛为单次调用）；逐团队取后合并去重（同一 ask 不会重复出现）。
       if (approvalService !== undefined && teamIds.length > 0) {
         const batches = await Promise.all(
-          teamIds.map((id) => approvalService.list({ teamId: id }).catch(() => [] as import('./employee-approvals.js').EmployeeApprovalItem[])),
+          teamIds.map((id) => approvalService.list({ teamId: id }).catch((err: unknown) => { log().warn('按团队拉取审批单失败，该团队单据本轮缺报', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#approvalPending.batch', fields: { teamId: id, error: String(err) } }); return [] as import('./employee-approvals.js').EmployeeApprovalItem[] })),
         )
         const seen = new Set<string>()
         const merged: import('./employee-approvals.js').EmployeeApprovalItem[] = []
@@ -2209,11 +2273,13 @@ export function employeeChannelMethods(
             autoDecidable: decided.item.autoDecidable,
           }),
         })
+        log().info(allow ? '授权已批准' : '授权已拒绝', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#approvalRespond', fields: { askId: id, allow, outcome: decided.outcome, employeeId: decided.item.employeeId, taskId: decided.item.taskId } })
         return { consumed: true, outcome: decided.outcome, employeeId: decided.item.employeeId, taskId: decided.item.taskId }
       }
       const res = respondApproval(id, allow, sessionId)
       if (res.ok) {
         auditLog({ actorKind: 'human', employeeId: null, userId, action: 'approval/respond', target: id, detailJson: JSON.stringify({ allow, outcome: allow ? 'allowed-once' : 'rejected', sessionId: sessionId ?? null }) })
+        log().info(allow ? '授权已批准（旧通道）' : '授权已拒绝（旧通道）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#approvalRespond.legacy', fields: { askId: id, allow, sessionId: sessionId ?? null } })
         return { consumed: true, outcome: allow ? 'allowed-once' : 'rejected' }
       }
       return { consumed: false, outcome: null, reason: res.reason }
@@ -2284,6 +2350,7 @@ export function employeeChannelMethods(
         userId: callerUserId(args),
       })
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'im/bind', target: `${channel}:${externalKey}→${targetKind}:${targetId}`, detailJson: JSON.stringify({ takeover, replaced: existingBinding !== undefined && (existingBinding.targetKind !== targetKind || existingBinding.targetId !== targetId) }) })
+      log().info('IM 绑定已保存', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#imBind', fields: { channel, targetKind, targetId, takeover } })
       return wire
     },
     'employee/imUnbind': async (args): Promise<{ removed: boolean }> => {
@@ -2301,6 +2368,7 @@ export function employeeChannelMethods(
       const removed = await imBridgeStore.removeBinding(id)
       if (removed) {
         auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'im/unbind', target: id, detailJson: JSON.stringify({}) })
+        log().info('IM 绑定已解绑', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#imUnbind', fields: { bindingId: id } })
       }
       return { removed }
     },
@@ -2408,6 +2476,7 @@ export function employeeChannelMethods(
           enabled,
         })
         auditLog({ actorKind: 'human', employeeId: updated.employeeId, userId: callerUserId(args), action: 'routine/update', target: updated.name, detailJson: JSON.stringify({ routineId: updated.id, triggerType: updated.triggerType }) })
+        log().info('常驻职责已更新', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#routineUpsert', fields: { routineId: updated.id, employeeId: updated.employeeId, triggerType: updated.triggerType } })
         return updated
       }
       const employeeId = requireString(args.employeeId, 'employeeId')
@@ -2423,6 +2492,7 @@ export function employeeChannelMethods(
         enabled,
       })
       auditLog({ actorKind: 'human', employeeId: created.employeeId, userId: callerUserId(args), action: 'routine/create', target: created.name, detailJson: JSON.stringify({ routineId: created.id, triggerType: created.triggerType, eventKind: created.eventKind }) })
+      log().info('常驻职责已创建', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#routineUpsert', fields: { routineId: created.id, employeeId: created.employeeId, triggerType: created.triggerType, eventKind: created.eventKind } })
       return created
     },
 
@@ -2434,6 +2504,7 @@ export function employeeChannelMethods(
       const removed = await store.remove(id)
       if (removed) {
         auditLog({ actorKind: 'human', employeeId: before?.employeeId ?? null, userId: callerUserId(args), action: 'routine/remove', target: before?.name ?? id, detailJson: JSON.stringify({ routineId: id }) })
+        log().info('常驻职责已删除', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#routineRemove', fields: { routineId: id, employeeId: before?.employeeId ?? null } })
       }
       return removed
     },
@@ -2445,6 +2516,7 @@ export function employeeChannelMethods(
       if (typeof args.enabled !== 'boolean') throw new Error('enabled 必须为布尔值')
       const updated = await store.update(id, { enabled: args.enabled })
       auditLog({ actorKind: 'human', employeeId: updated.employeeId, userId: callerUserId(args), action: args.enabled ? 'routine/enable' : 'routine/pause', target: updated.name, detailJson: JSON.stringify({ routineId: id }) })
+      log().info(args.enabled ? '常驻职责已启用' : '常驻职责已暂停', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#routineToggle', fields: { routineId: id, employeeId: updated.employeeId, enabled: args.enabled } })
       return updated
     },
 

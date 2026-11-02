@@ -12,13 +12,14 @@
  *       投递失败的留 queued 下轮重试；返回本次成功投递数。启动时调用一次。
  */
 import type { ChatMessage, EmployeeDetail, IChatMessageStore, IMailboxStore } from './domain/index.ts'
-import { getDefaultLogger } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import type { EmployeeSessionService } from './employee-session-service.js'
 import type { ILeadIntentStore } from './db/index.ts'
 import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
 
 const log = () => getDefaultLogger('dasep-employee.mailbox')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-mailbox-service.ts' }
 
 /** P0-2：崩溃残留「投递中」占位回收阈值（claim 超过该时长仍未投递 → 清占位，使其重新可被认领）。 */
 const MAILBOX_STALE_CLAIM_MS = 5 * 60 * 1000
@@ -124,8 +125,13 @@ export function createEmployeeMailboxService(deps: {
                 return `${hh}:${mm} ${m.senderName}：${text}`
             })
             return lines.join('\n')
-        } catch {
+        } catch (err) {
             // 摘要失败不影响投喂（群消息读不到就退化成「无前文」）。
+            log().warn('团队讨论摘要读取失败（投递照旧，退化为无前文）', {
+                where: `${WHERE.file}#chatDigest`,
+                teamId: typeof teamId === 'string' ? teamId : '',
+                error: String(err),
+            })
             return ''
         }
     }
@@ -164,7 +170,13 @@ export function createEmployeeMailboxService(deps: {
         const claimed = await deps.mailbox.claimForDelivery(messageId)
         if (!claimed) return null
         const heartbeat = setInterval(() => {
-            deps.mailbox.touchClaim(messageId).catch(() => {})
+            deps.mailbox.touchClaim(messageId).catch((err) => {
+                log().warn('mailbox 投递心跳刷新失败（占位可能过期被重投，at-least-once 窗口）', {
+                    where: `${WHERE.file}#claimAndDeliver`,
+                    messageId,
+                    error: String(err),
+                })
+            })
         }, MAILBOX_CLAIM_HEARTBEAT_MS)
         try {
             const r = await withFeedTimeout(messageId, feed)
@@ -177,7 +189,13 @@ export function createEmployeeMailboxService(deps: {
                 messageId,
                 error: err instanceof Error ? err.message : String(err),
             })
-            await deps.mailbox.resetClaim(messageId).catch(() => {})
+            await deps.mailbox.resetClaim(messageId).catch((err) => {
+                log().warn('mailbox 回滚占位失败（消息可能卡在投递中状态）', {
+                    where: `${WHERE.file}#claimAndDeliver`,
+                    messageId,
+                    error: String(err),
+                })
+            })
             return null
         } finally {
             clearInterval(heartbeat)
@@ -215,6 +233,13 @@ export function createEmployeeMailboxService(deps: {
                 payload: JSON.stringify({ text, from: from.id, fromName: from.name }),
             })
             const delivered = await deliver(msg.id, to.id, `[同事消息·${from.name}] ${text}`)
+            log().info('员工留言投递', {
+                where: `${WHERE.file}#send`,
+                fromId: from.id,
+                toId: to.id,
+                messageId: msg.id,
+                delivered,
+            })
             return { accepted: true, messageId: msg.id, delivered, queued: !delivered }
         },
 
@@ -367,7 +392,12 @@ export function createEmployeeMailboxService(deps: {
 
         async recoverPending(): Promise<number> {
             // P0-2：先回收过期的「投递中」占位（崩溃残留），否则这些消息卡在占位状态无法重投。
-            await deps.mailbox.resetStaleClaims(MAILBOX_STALE_CLAIM_MS).catch(() => {})
+            await deps.mailbox.resetStaleClaims(MAILBOX_STALE_CLAIM_MS).catch((err) => {
+                log().warn('mailbox 过期占位回收失败（崩溃残留占位可能滞留）', {
+                    where: `${WHERE.file}#recoverPending`,
+                    error: String(err),
+                })
+            })
             // T3：死信上限接 fault.maxRetries 配置（现读，配置变更下轮生效；默认 3）。
             const cap = getEmployeeModuleSettings().fault.maxRetries
             const pending = await deps.mailbox.pendingAfterRestart()
@@ -386,8 +416,13 @@ export function createEmployeeMailboxService(deps: {
                         if (dead) {
                             log().warn('mailbox 消息投递超过上限，转死信（停止重投）', { messageId: m.id, mailbox: m.mailbox, kind: m.kind, attempts: cap })
                         }
-                    } catch {
-                        /* 计数失败不阻断主流程 */
+                    } catch (err) {
+                        // 计数失败不阻断主流程
+                        log().warn('mailbox 投递失败计数写入失败（不阻断主流程）', {
+                            where: `${WHERE.file}#recoverPending`,
+                            messageId: m.id,
+                            error: String(err),
+                        })
                     }
                 }
                 // S37：任务消息走每任务独立会话（子键 = taskId），与主线隔离。
@@ -402,8 +437,13 @@ export function createEmployeeMailboxService(deps: {
                         taskTitle = typeof payload.taskTitle === 'string' ? payload.taskTitle : undefined
                         fromName = typeof payload.fromName === 'string' ? payload.fromName : undefined
                         digest = typeof payload.digest === 'string' ? payload.digest : ''
-                    } catch {
+                    } catch (err) {
                         taskId = undefined
+                        log().warn('recoverPending 任务消息 payload 解析失败（降级按个人会话定位）', {
+                            where: `${WHERE.file}#recoverPending`,
+                            messageId: m.id,
+                            error: String(err),
+                        })
                     }
                     if (taskId !== undefined) {
                         const head = `[任务派发·${fromName ?? '系统'}] ${taskTitle ?? '（任务标题缺失）'}`
@@ -424,8 +464,13 @@ export function createEmployeeMailboxService(deps: {
                     const payload = JSON.parse(m.payload) as { text?: unknown; fromName?: unknown }
                     text = typeof payload.text === 'string' ? payload.text : ''
                     fromName = typeof payload.fromName === 'string' ? payload.fromName : undefined
-                } catch {
+                } catch (err) {
                     text = ''
+                    log().warn('recoverPending 消息 payload 解析失败（兜底投出）', {
+                        where: `${WHERE.file}#recoverPending`,
+                        messageId: m.id,
+                        error: String(err),
+                    })
                 }
                 // 兜底：payload 异常/空文本也投出去（避免不可恢复消息永久卡队列）。
                 const body = text !== '' ? text : '（消息体缺失，恢复投递）'

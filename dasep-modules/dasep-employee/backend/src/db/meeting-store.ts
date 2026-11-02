@@ -12,12 +12,15 @@
 import { randomUUID } from 'node:crypto'
 import { buildMeetingSummary, quotaViolations } from '../domain/index.ts'
 import { type IMeetingStore, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type MeetingSpeakerKind, type TeamQuota } from '../domain/index.ts'
-import { type IAppDb } from '@dasep-ai/common'
+import { type IAppDb, getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { getEmployeeModuleSettings } from '../employee-settings-store.ts'
 // 零成本投影（2026-11-01）：会议收会后把任务板重投影进团队 TEAM.md（不是 LLM 总结）。
 import { projectTeamStateFromBoard } from '../employee-state-projection.ts'
 // G1（2026-11-01）：会议收会事件入队（常驻职责消费；内部 try/catch 不抛，旁路）。
 import { enqueueRoutineEvent } from './routine-store.ts'
+
+const log = () => getDefaultLogger('dasep-employee.store')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/meeting-store.ts' }
 
 /** S24 团队配额 JSON 解析（脏配置防御：非对象回落空 quota）。 */
 function parseTeamQuota(raw: string | undefined): TeamQuota {
@@ -25,7 +28,8 @@ function parseTeamQuota(raw: string | undefined): TeamQuota {
     try {
         const v: unknown = JSON.parse(raw)
         return v !== null && typeof v === 'object' ? (v as TeamQuota) : {}
-    } catch {
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'parseTeamQuota' }, err)
         return {}
     }
 }
@@ -51,7 +55,8 @@ function parsePolicy(raw: string | null): MeetingPolicy {
             minAgree: typeof v.minAgree === 'number' && v.minAgree > 0 ? v.minAgree : DEFAULT_POLICY.minAgree,
             allowVote: v.allowVote === true,
         }
-    } catch {
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'parsePolicy' }, err)
         return { ...DEFAULT_POLICY }
     }
 }
@@ -71,7 +76,8 @@ function parseSummary(raw: string | null): MeetingSummary | null {
                     .map((a) => ({ owner: typeof a.owner === 'string' ? a.owner : null, task: a.task }))
                 : [],
         }
-    } catch {
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'parseSummary' }, err)
         return null
     }
 }

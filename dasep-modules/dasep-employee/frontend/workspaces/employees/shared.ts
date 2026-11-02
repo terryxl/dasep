@@ -9,7 +9,7 @@
  */
 import { useEffect, useState } from 'react'
 import { buildConfiguredLlmOptions } from '@domain/index'
-import { type ConfiguredLlmOption, type ModelCatalogGroupsWire, type SettingsDescribeWire, type TeamDetail } from '@domain/index'
+import { type ConfiguredLlmOption, type EmployeeDetail, type ModelCatalogGroupsWire, type SettingsDescribeWire, type TeamDetail } from '@domain/index'
 import { createDshRpc } from '@dasep-ai/common'
 import type { useEmployeeRpc } from './services/employee.rpc'
 
@@ -61,6 +61,38 @@ export function employeeDisplayName(
   if (nick === '') return name !== '' ? name : fallback
   if (name === '' || name === nick) return nick
   return `${nick}（${name}）`
+}
+
+/**
+ * 群聊**展示名**（2026-11-02）：显式群名优先；未建名群 → 成员「昵称（无昵称回落名字）」
+ * 用中文逗号拼接；一个成员都解析不出 → 「未命名群聊」。
+ *
+ * 只做展示派生，**不落库** —— `team.name` 保持空串，成员变动后展示名自动跟随。
+ * 与 `employeeDisplayName` 同层（模块领域语义，不进 @dasep-ai/common）。
+ */
+export function teamDisplayName(
+  team: {
+    name: string
+    /** 兼容两种成员形状：TeamDetail.members（employeeId/memberType）与 RosterTeam.members（id/kind）。 */
+    members: ReadonlyArray<{ memberType?: string; kind?: string; employeeId?: string | null; id?: string }>
+  },
+  employees?: ReadonlyArray<Pick<EmployeeDetail, 'id' | 'name' | 'nickname'>> | null,
+): string {
+  const own = typeof team.name === 'string' ? team.name.trim() : ''
+  if (own !== '') return own
+  const byId = new Map((employees ?? []).map((e) => [e.id, e]))
+  const parts: string[] = []
+  for (const m of team.members) {
+    const type = m.memberType ?? m.kind
+    if (type !== undefined && type !== 'employee') continue
+    const mid = m.employeeId ?? m.id ?? null
+    const emp = mid !== null && mid !== undefined ? byId.get(mid) : undefined
+    const nick = typeof emp?.nickname === 'string' ? emp.nickname.trim() : ''
+    const name = typeof emp?.name === 'string' ? emp.name.trim() : ''
+    const label = nick !== '' ? nick : name
+    if (label !== '') parts.push(label)
+  }
+  return parts.length > 0 ? parts.join('，') : '未命名群聊'
 }
 
 /** 聊天窗口时间：今天 → HH:mm；更早 → MM-DD。 */

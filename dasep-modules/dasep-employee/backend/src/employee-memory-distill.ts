@@ -21,7 +21,7 @@
  * 蒸馏是**增强项**（给人/模型读的状态摘要，不是真源）：LLM 未就绪 / 调用失败 / 写盘失败
  * 一律吞掉，绝不影响员工回复、任务完成等主流程。长期记忆开关（`long_term_memory=0`）直接跳过。
  */
-import { getDefaultLogger } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import type {
     IEmployeeSessionStore,
     IEmployeeStore,
@@ -39,6 +39,7 @@ import {
 } from './employee-state-store.ts'
 
 const log = () => getDefaultLogger('dasep-employee.memory-distill')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-memory-distill.ts' }
 
 /** LLM 调用面（由壳侧注入；未注入 → 蒸馏整体跳过）。 */
 export type DistillLlm = (opts: {
@@ -161,6 +162,11 @@ async function distillOneScope(
     try {
         // 跳过无意义短回复（寒暄 / 单字确认等不值得一次模型调用）。
         if (replyText.trim().length < 40) return
+        const scopeId = scope.kind === 'employee' ? scope.employeeId : scope.teamId
+        log().info('长期记忆蒸馏开始', {
+            where: `${WHERE.file}#distillOneScope`,
+            fields: { kind: scope.kind, scopeId, employeeName },
+        })
         const existing = readScopeNotes(scope).trim()
         const existingText = existing === '' ? '（无）' : existing.slice(0, 1200)
         const prompt = [
@@ -179,7 +185,8 @@ async function distillOneScope(
         if (notes === '') return
         writeScopeNotes(scope, notes)
         log().info('长期记忆蒸馏已写入', {
-            fields: { kind: scope.kind, chars: notes.length },
+            where: `${WHERE.file}#distillOneScope`,
+            fields: { kind: scope.kind, scopeId, chars: notes.length, lines: notes.split('\n').filter((l) => l.trim() !== '').length },
         })
     } catch (err) {
         log().warn('长期记忆蒸馏失败（跳过本次）', {
@@ -203,7 +210,14 @@ async function resolveScopes(
         ]
     }
     if (chatKind === 'task' && safeId(sessionKey) !== '' && d.taskBoard !== undefined) {
-        const task = await d.taskBoard.get(sessionKey).catch(() => undefined)
+        const task = await d.taskBoard.get(sessionKey).catch((err) => {
+            log().warn('任务板查询失败（无法推导团队作用域，按员工个人蒸馏）', {
+                where: `${WHERE.file}#resolveScopes`,
+                sessionId: sessionKey,
+                error: String(err),
+            })
+            return undefined
+        })
         // 空串而非 undefined：`teamId` 只在这里当「有没有团队」用，两种空值混用会让
         // 下面的 `!== ''` 判断漏掉 undefined（TS 也收窄不了），白白多一条分支。
         const teamId = task === undefined ? '' : safeId(task.teamId ?? '')
@@ -234,9 +248,21 @@ export async function distillFromTurn(
         const emp = await d.employees.get(sess.employeeId)
         if (emp === undefined) return
         // 长期记忆开关门控：员工关了长期记忆，系统却在后台记，属于「关了还偷偷记」（信任问题）。
-        if (!emp.longTermMemory) return
+        if (!emp.longTermMemory) {
+            log().info('长期记忆蒸馏跳过（员工已关闭长期记忆）', {
+                where: `${WHERE.file}#distillFromTurn`,
+                fields: { employeeId: emp.id },
+            })
+            return
+        }
         // 只 distill 活跃员工的会话；停用员工的旧回复不值得再记。
-        if (emp.status !== 'active') return
+        if (emp.status !== 'active') {
+            log().info('长期记忆蒸馏跳过（员工非活跃）', {
+                where: `${WHERE.file}#distillFromTurn`,
+                fields: { employeeId: emp.id },
+            })
+            return
+        }
         const scopes = await resolveScopes(d, emp.id, sess.chatKind ?? 'chat', sess.sessionKey ?? '')
         for (const scope of scopes) {
             await distillOneScope(d, scope, emp.name, replyText)

@@ -140,8 +140,12 @@ export async function flushEmployeeReplyToChat(
             try {
                 const task = await deps.taskBoard.get(sess.sessionKey)
                 if (task !== undefined) team = myTeams.find((t) => t.id === task.teamId)
-            } catch {
-                /* 任务查不到 → 回落第一个团队 */
+            } catch (err) {
+                // 任务查不到 → 回落第一个团队（多团队路由降级），记 warn 便于排查「回复进错群」。
+                log().warn('任务查询失败（回落首个团队路由）', {
+                    where: WHERE,
+                    fields: { sessionId, taskId: sess.sessionKey, error: err instanceof Error ? err.message : String(err) },
+                })
             }
         }
         if (team === undefined) team = myTeams[0]!

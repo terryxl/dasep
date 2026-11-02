@@ -126,8 +126,9 @@ export function useTeamCreate(
   }
 
   const submit = async () => {
+    // 群名称可空（2026-11-02）：不填也允许创建，落库空串，展示层用成员昵称拼名。
     const name = teamName.trim()
-    if (name === '' || busy) return
+    if (busy) return
     setBusy(true)
     setError(null)
     try {
@@ -171,7 +172,7 @@ export function useTeamCreate(
       }
       // 顶部 5 秒成功 toast（参考员工编辑页「已保存」口径）；成功后的「留在当前页 / 关闭」
       // 由载体（独立页 / 弹窗）在 onCreated 里决定。
-      toast(editTeam !== null ? '已保存' : `已创建「${name}」`, { kind: 'success' })
+      toast(editTeam !== null ? '已保存' : name !== '' ? `已创建「${name}」` : '已创建', { kind: 'success' })
       onCreated()
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -194,7 +195,7 @@ export function useTeamCreate(
     editTeam,
     busy,
     error,
-    canSubmit: !busy && teamName.trim() !== '',
+    canSubmit: !busy,
     submit,
   }
 }
@@ -232,7 +233,7 @@ export function TeamCreateFields({ state, employees }: {
         <input
           className={styles.pubInput}
           value={state.teamName}
-          placeholder="如：数字化运营"
+          placeholder="如：数字化运营（不填则左侧显示成员昵称）"
           onChange={(e) => state.setTeamName(e.target.value)}
         />
       </label>

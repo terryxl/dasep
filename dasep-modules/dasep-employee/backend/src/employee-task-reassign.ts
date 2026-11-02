@@ -22,9 +22,14 @@
  * - 待验收（`submitted`）：拒绝。活已交完，换执行人没有意义 —— 要换先打回（打回会清交付态）。
  */
 import type { IChatMessageStore, IEmployeeStore, ITaskBoardStore, ITeamStore, TeamTask } from './domain/index.ts'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 
 /** 系统回执发件人（`chatStore.send` 只认 `user:<uuid>`）。 */
 const SYSTEM_SENDER_ID = 'user:00000000-0000-4000-8000-000000000000'
+
+/** 日志器（惰性取，避免顶层缓存 console 兜底导致不落盘）。 */
+const log = () => getDefaultLogger('dasep-employee.task')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-task-reassign.ts' }
 
 /** 改派所需的最小依赖面（RPC 与测试都能满足）。 */
 export interface TaskReassignDeps {
@@ -65,9 +70,14 @@ async function say(deps: TaskReassignDeps, task: TeamTask, content: string): Pro
       senderName: '任务看板',
       content,
     })
-  } catch {
-    /* 播报失败不影响改派结果 */
-  }
+    } catch (err) {
+        // 播报失败不影响改派结果（最佳努力：状态已落库）。
+        log().warn('改派播报失败（最佳努力，状态已落库）', {
+            where: `${WHERE.file}#say()`,
+            teamId: task.teamId,
+            error: String(err),
+        })
+    }
 }
 
 /** 前置任务是否全部完成（串行闸：没完成就投喂 = 让串行链变并行）。 */
@@ -119,7 +129,23 @@ export async function reassignTask(
   if (!inTeam) throw new Error('新负责人不在该团队里：只有本团队成员能接手这条任务。')
 
   const fromOwnerId = task.ownerId
+  log().info('任务改派开始', {
+    where: `${WHERE.file}#reassignTask()`,
+    taskId: task.id,
+    fromEmployeeId: fromOwnerId,
+    toEmployeeId,
+    oldStatus: task.status,
+    oldDispatchState: task.dispatchState,
+  })
   const next = await deps.taskBoard.reassign(task.id, task.revision, toEmployeeId)
+  log().info('任务改派完成', {
+    where: `${WHERE.file}#reassignTask()`,
+    taskId: next.id,
+    fromEmployeeId: fromOwnerId,
+    toEmployeeId,
+    newStatus: next.status,
+    newDispatchState: next.dispatchState,
+  })
   const to = await deps.employees.get(toEmployeeId)
   const from = fromOwnerId === null ? undefined : await deps.employees.get(fromOwnerId)
   const toName = to?.name ?? '该员工'
@@ -150,7 +176,14 @@ export async function reassignTask(
         )
         notified = true
       }
-    } catch {
+    } catch (err) {
+      // 投喂失败最佳努力：状态已改派，消息晚到/不到由恢复机制兜底，不算没通知。
+      log().warn('新负责人投喂失败（最佳努力）', {
+        where: `${WHERE.file}#reassignTask()`,
+        taskId: next.id,
+        toEmployeeId,
+        error: String(err),
+      })
       notified = false
     }
   }
@@ -168,15 +201,28 @@ export async function reassignTask(
               '已完成的部分留在原处，不要再改动这条任务相关的文件；接下来的追问会由他接手。',
           )
         }
-      } catch {
-        /* 投喂失败不阻断打断：他停不下来比不知道更糟 */
+      } catch (err) {
+        // 投喂失败不阻断打断：他停不下来比不知道更糟（最佳努力）。
+        log().warn('前负责人告知失败（最佳努力）', {
+          where: `${WHERE.file}#reassignTask()`,
+          taskId: next.id,
+          fromEmployeeId: fromOwnerId,
+          error: String(err),
+        })
       }
       try {
         if (deps.interruptTaskChat !== undefined) {
           await deps.interruptTaskChat(fromOwnerId, next.id)
           interrupted = true
         }
-      } catch {
+      } catch (err) {
+        // 打断失败最佳努力：他停不下来比不知道更糟，但已尽力。
+        log().warn('前负责人打断失败（最佳努力）', {
+          where: `${WHERE.file}#reassignTask()`,
+          taskId: next.id,
+          fromEmployeeId: fromOwnerId,
+          error: String(err),
+        })
         interrupted = false
       }
     }

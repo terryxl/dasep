@@ -26,6 +26,12 @@
  *  - `clear` 供叫停/完成路径显式摘除（sessionId 匹配才摘，防误清新一轮）。
  */
 
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+
+/** 日志器（惰性取，避免顶层缓存 console 兜底导致不落盘）。 */
+const log = () => getDefaultLogger('dasep-employee.state')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-running-turns.ts' }
+
 /** 一条运行中轮次登记。 */
 export interface EmployeeRunningTurn {
     /** 所属团队（单聊等无团队上下文时为 ''）。 */
@@ -76,18 +82,41 @@ export function createEmployeeRunningTurnRegistry(): EmployeeRunningTurnRegistry
             // 同会话重复投喂（如恢复重投）：只刷新时刻；换会话：整条替换。
             if (prev !== undefined && prev.sessionId === sessionId) {
                 prev.startedAt = now
+                log().info('运行中轮次已刷新（同会话重复投喂）', {
+                    where: `${WHERE.file}#markRunning()`,
+                    employeeId,
+                    sessionId,
+                    teamId: typeof teamId === 'string' ? teamId : '',
+                })
                 return
             }
             byEmployee.set(employeeId, { teamId: typeof teamId === 'string' ? teamId : '', employeeId, sessionId, startedAt: now })
+            log().info('运行中轮次已登记', {
+                where: `${WHERE.file}#markRunning()`,
+                employeeId,
+                sessionId,
+                teamId: typeof teamId === 'string' ? teamId : '',
+            })
         },
 
         clear(employeeId, sessionId) {
             const cur = byEmployee.get(employeeId)
-            if (cur !== undefined && cur.sessionId === sessionId) byEmployee.delete(employeeId)
+            if (cur !== undefined && cur.sessionId === sessionId) {
+                byEmployee.delete(employeeId)
+                log().info('运行中轮次已摘除', {
+                    where: `${WHERE.file}#clear()`,
+                    employeeId,
+                    sessionId,
+                })
+            }
         },
 
         clearByEmployee(employeeId) {
             byEmployee.delete(employeeId)
+            log().info('员工全部运行中轮次已摘除（停用/清退）', {
+                where: `${WHERE.file}#clearByEmployee()`,
+                employeeId,
+            })
         },
 
         listByTeam(teamId) {
