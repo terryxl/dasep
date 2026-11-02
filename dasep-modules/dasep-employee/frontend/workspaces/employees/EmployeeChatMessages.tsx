@@ -74,8 +74,13 @@ interface EmployeeChatMessagesProps {
   onRetryOpen?: () => void
   /** 重试最近一次提交。 */
   onRetryLastMessage?: () => void
-  /** 执行者（数字员工）展示名。 */
+  /** 执行者（数字员工）**展示名**：`昵称（名字）`，见 shared.employeeDisplayName。 */
   executorName: string
+  /**
+   * 执行者**提及名**（点名字/头像 → `@xxx` 插进输入框用）。
+   * 与 executorName 分开：展示名带括号、下游按名字匹配会对不上；缺省回落到 executorName。
+   */
+  executorMentionName?: string
   /** 执行者头像（已带 chatAvatar 样式的 ReactNode）；缺省时用默认头像兜底。 */
   executorAvatar?: ReactNode
   /** 点击头像/名字 →「@ 员工」追加到输入框。 */
@@ -156,11 +161,22 @@ function collectTurnEntryIds(messages: ReadonlyArray<ChatMsg>, clickedId: string
   return ids
 }
 
-/** 多选 checkbox（纯外观；选中打勾、未选空圈）。 */
+/** 多选 checkbox（纯外观；对齐主程序 MessageSelectCheckbox —— 16px 方框 + 内联 SVG 勾）。 */
 function SelBox({ on }: { on: boolean }) {
   return (
     <span className={on ? `${styles.selBox} ${styles.selBoxOn}` : styles.selBox} aria-hidden="true">
-      {on ? '✓' : ''}
+      {on ? (
+        <svg viewBox="0 0 12 12" width="10" height="10">
+          <path
+            d="M2.5 6.5 5 9l4.5-5.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      ) : null}
     </span>
   )
 }
@@ -173,6 +189,7 @@ const MessageRow = memo(function MessageRow({
   msg,
   showHead,
   executorName,
+  executorMentionName,
   executorAvatar,
   onMention,
   onQuote,
@@ -187,6 +204,8 @@ const MessageRow = memo(function MessageRow({
   /** 连续 AI 消息是否为组首（组首才显示「头像+名字」头行，组内后续只留 hover 操作行）。 */
   showHead: boolean
   executorName: string
+  /** 提及名（点名字/头像时插进输入框的那个 `@xxx`；与展示名分开）。 */
+  executorMentionName: string
   executorAvatar: ReactNode
   onMention: (name: string) => void
   onQuote?: (q: QuoteRef) => void
@@ -232,14 +251,11 @@ const MessageRow = memo(function MessageRow({
   /** 多选模式下点行 = 切换选中（普通模式点行无行为）。 */
   const rowClick = selectionActive ? () => onToggle(msg.id) : undefined
 
-  const rowClass = selected
-    ? `${isUser ? styles.userRow : styles.aiRow} ${styles.rowSelected}`
-    : isUser ? styles.userRow : styles.aiRow
+  const rowClass = isUser ? styles.userRow : styles.aiRow
 
   if (isUser) {
     return (
       <div className={rowClass} {...anchor} onClick={rowClick} style={rowClick ? { cursor: 'pointer' } : undefined}>
-        {selectionActive && <SelBox on={selected} />}
         <div className={styles.userBubble}>
           {parsed.quotes.length > 0 && (
             <div className={styles.userQuotes}>
@@ -255,9 +271,10 @@ const MessageRow = memo(function MessageRow({
           )}
           {parsed.body !== '' ? <MarkdownText text={parsed.body} linkFiles={false} /> : null}
         </div>
-        {/* 元信息行：时间恒显 + 悬浮显隐的 复制/删除（2026-11-01，与左侧 AI 消息同一套交互）。
-            多选模式下只留 checkbox，hover 按钮隐藏。 */}
+        {/* 元信息行：时间在左 + 悬浮显隐的 复制/删除 在右（2026-11-01，与左侧 AI 消息同一套交互）。
+            多选模式下按钮隐藏、checkbox 落在气泡下方右侧（对齐主程序 .meSelect）。 */}
         <div className={styles.userMetaRow}>
+          <span className={styles.userMeta}>{timeLabel(msg.at)}</span>
           {!selectionActive && (
             <div className={styles.userActions}>
               <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
@@ -276,14 +293,18 @@ const MessageRow = memo(function MessageRow({
               )}
             </div>
           )}
-          <span className={styles.userMeta}>{timeLabel(msg.at)}</span>
         </div>
+        {selectionActive && (
+          <div className={styles.meCheck}>
+            <SelBox on={selected} />
+          </div>
+        )}
       </div>
     )
   }
 
   /** 多选模式下名字/头像点击改为切换选中（普通模式保持 @ 员工）。 */
-  const mentionOrToggle = () => (selectionActive ? onToggle(msg.id) : onMention(executorName))
+  const mentionOrToggle = () => (selectionActive ? onToggle(msg.id) : onMention(executorMentionName))
 
   return (
     <div className={rowClass} {...anchor} onClick={rowClick} style={rowClick ? { cursor: 'pointer' } : undefined}>
@@ -420,6 +441,7 @@ const MessageRow = memo(function MessageRow({
     prev.msg === next.msg &&
     prev.showHead === next.showHead &&
     prev.executorName === next.executorName &&
+    prev.executorMentionName === next.executorMentionName &&
     prev.executorAvatar === next.executorAvatar &&
     prev.showThinking === next.showThinking &&
     prev.onMention === next.onMention &&
@@ -445,12 +467,16 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
     onRetryOpen,
     onRetryLastMessage,
     executorName,
+    executorMentionName,
     executorAvatar,
     onMention,
     onQuote,
     jump,
     onDelete,
   } = props
+
+  /** 提及名缺省 = 展示名（老调用点只传 executorName 也能跑，不会插出 undefined）。 */
+  const mentionName = executorMentionName ?? executorName
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const nearBottomRef = useRef(true)
@@ -464,6 +490,8 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   const [selMode, setSelMode] = useState(false)
   const [selIds, setSelIds] = useState<ReadonlySet<string>>(() => new Set())
   const [deleting, setDeleting] = useState(false)
+  /** 确认弹窗开关（对齐主程序：点删除先弹确认，确认后才真正删）。 */
+  const [confirmOpen, setConfirmOpen] = useState(false)
 
   /** 消息快照 ref：进入多选/执行删除时取最新列表，不把 messages 拉进回调依赖（回调才能稳定）。 */
   const messagesRef = useRef(messages)
@@ -489,27 +517,42 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   const exitSelect = useCallback(() => {
     setSelMode(false)
     setSelIds(new Set())
+    setConfirmOpen(false)
   }, [])
 
-  /** 确认删除：条目 id → messageId（未落库的跳过），弹确认后交给 onDelete 执行。 */
-  const confirmDelete = async (): Promise<void> => {
-    if (onDelete === undefined || deleting) return
+  /** 条目 id → 已落库 messageId（未落库的跳过）。 */
+  const collectMessageIds = (): string[] => {
     const byEntry = new Map(messagesRef.current.map((m) => [m.id, m.messageId]))
     const ids: string[] = []
     for (const id of selIds) {
       const mid = byEntry.get(id)
       if (mid !== null && mid !== undefined && mid !== '' && !ids.includes(mid)) ids.push(mid)
     }
-    if (ids.length === 0) {
+    return ids
+  }
+
+  /** 点「删除」：先收集可删 id，无则提示；有则打开确认弹窗（对齐主程序 ConfirmDialog）。 */
+  const requestDelete = (): void => {
+    if (onDelete === undefined || deleting) return
+    if (collectMessageIds().length === 0) {
       window.alert('选中的消息尚未落库，无法删除。')
       return
     }
-    if (!window.confirm(`删除选中的 ${selIds.size} 条消息？\n\n该轮的模型回答与工具调用会一并从模型上下文移除，删除后不可恢复。`)) {
+    setConfirmOpen(true)
+  }
+
+  /** 确认后执行删除：交给 onDelete，成功才退出多选。 */
+  const doDelete = async (): Promise<void> => {
+    if (onDelete === undefined || deleting) return
+    const ids = collectMessageIds()
+    if (ids.length === 0) {
+      setConfirmOpen(false)
       return
     }
     setDeleting(true)
     try {
       await onDelete(ids)
+      setConfirmOpen(false)
       exitSelect()
     } catch (err) {
       window.alert(`删除失败：${err instanceof Error ? err.message : String(err)}`)
@@ -633,6 +676,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
             msg={m}
             showHead={m.role !== 'ai' || i === 0 || visible[i - 1]!.role !== 'ai'}
             executorName={executorName}
+            executorMentionName={mentionName}
             executorAvatar={avatarNode}
             onMention={onMention}
             onQuote={onQuote}
@@ -674,21 +718,23 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
           </div>
         )}
       </div>
-      {/* 多选操作条（2026-11-01）：浮在消息区底部（与主程序 MessageSelectionBar 同位型） */}
+      {/* 多选操作条（2026-11-01，对齐主程序 MessageSelectionBar）：贴底全宽、左「已选 N 条」、
+          右红色胶囊「删除」、最右 ✕ 关闭。 */}
       {selMode && (
         <div className={styles.selBar}>
-          <span className={styles.selCount}>已选 {selIds.size} 条</span>
+          <span className={styles.selCount}>已选 <b>{selIds.size}</b> 条</span>
           <div className={styles.selActions}>
-            <button type="button" className={styles.selBtn} onClick={exitSelect}>取消</button>
             <button
               type="button"
-              className={styles.selBtnDanger}
+              className={`${styles.selBtn} ${styles.selBtnDanger}`}
               disabled={selIds.size === 0 || deleting}
-              onClick={() => void confirmDelete()}
+              onClick={requestDelete}
             >
+              <span className={styles.selBtnIcon}>{ICONS['trash']}</span>
               {deleting ? '删除中…' : '删除'}
             </button>
           </div>
+          <button type="button" className={styles.selClose} aria-label="关闭" onClick={exitSelect}>✕</button>
         </div>
       )}
       {/* 回到底部：滚离底部时出现（浮动圆钮，与壳 ChatHistory .downBtn 同款观感） */}
@@ -696,6 +742,29 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
         <button type="button" className={styles.downBtn} title="回到底部" onClick={toBottom}>
           {ICONS['down']}
         </button>
+      )}
+      {/* 确认删除弹窗（2026-11-01，对齐主程序 ConfirmDialog）：fixed 蒙层不受 .wrap overflow 裁剪 */}
+      {confirmOpen && (
+        <div
+          className={styles.confirmOverlay}
+          onClick={(e) => { if (e.target === e.currentTarget) setConfirmOpen(false) }}
+        >
+          <div className={styles.confirmPanel} role="dialog" aria-modal="true" aria-label="确认删除">
+            <div className={styles.confirmHead}>
+              <span className={styles.confirmTitle}>确认删除</span>
+              <button type="button" className={styles.confirmClose} aria-label="关闭" onClick={() => setConfirmOpen(false)}>✕</button>
+            </div>
+            <div className={styles.confirmBody}>
+              即将删除选中<b>{selIds.size}</b>条消息，该轮的模型回答与工具调用会一并从模型上下文移除，删除操作<strong>不可恢复</strong>。
+            </div>
+            <div className={styles.confirmFooter}>
+              <button type="button" className={styles.confirmGhost} onClick={() => setConfirmOpen(false)}>取消</button>
+              <button type="button" className={styles.confirmDanger} disabled={deleting} onClick={() => void doDelete()}>
+                {deleting ? '删除中…' : '确认'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

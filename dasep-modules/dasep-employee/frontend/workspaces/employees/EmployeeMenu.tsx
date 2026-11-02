@@ -11,6 +11,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { EmployeeDetail } from '@domain/index'
+import { employeeDisplayName } from './shared'
 import styles from './employees.module.scss'
 
 /** 悬浮弹层与锚点、视口边缘的间隙（px，与壳 MoreMenu 同款）。 */
@@ -58,8 +59,8 @@ export default function EmployeeMenu({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
-  /** 菜单标题 = 数字员工名；有昵称时「名字(昵称)」（与左栏/聊天里的喊法一致）。 */
-  const displayName = emp.nickname !== null && emp.nickname !== '' ? `${emp.name}(${emp.nickname})` : emp.name
+  /** 菜单标题 = 统一展示名 `昵称（名字）`（与左栏/聊天头/@ 候选同一口径，见 shared）。 */
+  const displayName = employeeDisplayName(emp, emp.id)
   /** 角色描述：空串/null 视为没有（整行不渲染）。 */
   const role = emp.role !== null && emp.role.trim() !== '' ? emp.role.trim() : null
 

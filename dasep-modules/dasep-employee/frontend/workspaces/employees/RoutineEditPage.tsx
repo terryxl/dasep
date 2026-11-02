@@ -17,7 +17,7 @@ import { useState } from 'react'
 import { toast } from '@dasep-ai/component'
 import type { EmployeeDetail } from '@domain/index'
 import type { RoutineEventKindWire, RoutineWire } from './services/employee.rpc'
-import type { EmployeeRpc } from './shared'
+import { employeeDisplayName, type EmployeeRpc } from './shared'
 import {
   EVENT_OPTIONS,
   WEEKDAY_LABELS,
@@ -100,8 +100,8 @@ export default function RoutineEditPage({ rpc, employees, edit, presetEmployeeId
     }
   }
 
-  const empLabel = (e: EmployeeDetail): string =>
-    e.nickname != null && e.nickname !== '' ? `${e.name}（${e.nickname}）` : e.name
+  /** 员工下拉标签：统一展示名 `昵称（名字）`（与左栏/聊天/@ 候选同口径）。 */
+  const empLabel = (e: EmployeeDetail): string => employeeDisplayName(e, e.id)
 
   /** 右侧摘要：把当前草稿翻成一句人话，填的时候就知道「到底几点会响」。 */
   const summary = describeFrequency({

@@ -19,7 +19,7 @@ import TaskListPanel from './TaskListPanel'
 import type { TeamChatTransport } from './team-chat/useTeamChat'
 import type { EmployeeDetail, RosterProjection } from '@domain/index'
 import type { TeamTaskWire } from './services/employee.rpc'
-import type { EmployeeRpc } from './shared'
+import { employeeDisplayName, type EmployeeRpc } from './shared'
 import { useOwnerNickname } from './lib/ownerProfile'
 import { avatarById, groupAvatar } from './market/employeeAvatars'
 import styles from './employees.module.scss'
@@ -172,8 +172,9 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
       .sort((a, b) => b.createdAt - a.createdAt)
     return [...run, ...wait]
   }, [teamTasks])
+  /** 负责人标签：统一展示名 `昵称（名字）`（找不到人时给「未知员工」，不渲染空串）。 */
   const empNameOf = (id: string | null): string =>
-    id === null ? '未分配' : (allEmployees.find((e) => e.id === id)?.name ?? '未知员工')
+    id === null ? '未分配' : employeeDisplayName(allEmployees.find((e) => e.id === id), '未知员工')
   const stopTask = async (t: TeamTaskWire): Promise<void> => {
     if (stopBusyId !== null) return
     if (!window.confirm(`叫停任务「${t.title}」？\n\n负责人正在执行的一轮会被立即打断，任务置为已叫停。`)) return

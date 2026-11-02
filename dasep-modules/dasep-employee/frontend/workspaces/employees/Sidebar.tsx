@@ -19,6 +19,7 @@ import EmployeeMenu, { type EmployeeMenuAction } from './EmployeeMenu'
 import TeamMenu, { type TeamMenuAction } from './TeamMenu'
 import OwnerProfile, { type OwnerQuickEntry } from './OwnerProfile'
 import { avatarById, groupAvatar, groupGlyph, employeeAvatar } from './market/employeeAvatars'
+import { employeeDisplayName } from './shared'
 import type { ActivityKey } from './useEmployeeActivity'
 import styles from './employees.module.scss'
 
@@ -203,7 +204,6 @@ export default function Sidebar({
                   {gAvatar.icon}
                 </span>
                 <div className={styles.empRow1}>
-                  <RowStateMark state={activityState(`team:${t.id}`)} />
                   <span className={styles.empName}>{t.name}</span>
                   {/* 群名后直接显示人数（2026-11-01 需求）：拉人/踢人后不必进设置就能看出规模变化 */}
                   <span className={styles.empNameMeta} title={`${t.members.length} 名成员`}>
@@ -225,6 +225,9 @@ export default function Sidebar({
                   >
                     <IconDots />
                   </button>
+                  {/* 状态位（running 转圈 / unread 绿点）：行最右（2026-11-02，照主程序会话行——
+                      状态位与时间同位靠右，hover 时让位给操作按钮）。 */}
+                  <RowStateMark state={activityState(`team:${t.id}`)} />
                 </div>
                 {/* 第二行：群聊描述（这里用负责人名；空则整行隐藏） */}
                 {t.leadName ? (
@@ -270,10 +273,10 @@ export default function Sidebar({
                 {avatar.icon}
               </span>
               <div className={styles.empRow1}>
-                <RowStateMark state={activityState(`emp:${emp.id}`)} />
-                {/* 昵称优先（2026-11-01）：员工设了昵称就显示昵称，名字留在 title 里备查 */}
-                <span className={styles.empName} title={emp.nickname !== null && emp.nickname !== undefined && emp.nickname.trim() !== '' ? emp.name : undefined}>
-                  {emp.nickname !== null && emp.nickname !== undefined && emp.nickname.trim() !== '' ? emp.nickname.trim() : emp.name}
+                {/* 展示名统一为 **昵称（名字）**（2026-11-02）：与单聊头、消息头行、@ 候选同口径；
+                    没设昵称就只显示名字。title 留全名，防窄栏省略后看不全。 */}
+                <span className={styles.empName} title={employeeDisplayName(emp)}>
+                  {employeeDisplayName(emp)}
                 </span>
                 {/* 同上：常驻渲染，避免 hover 时撑高行导致跳动 */}
                 <button
@@ -282,14 +285,16 @@ export default function Sidebar({
                   aria-label="更多操作"
                   aria-hidden={!showDots}
                   tabIndex={showDots ? 0 : -1}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    toggleMenu(`emp:${emp.id}`, e.currentTarget)
-                  }}
-                >
-                  <IconDots />
-                </button>
-              </div>
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      toggleMenu(`emp:${emp.id}`, e.currentTarget)
+                    }}
+                  >
+                    <IconDots />
+                  </button>
+                  {/* 状态位（running 转圈 / unread 绿点）：行最右（2026-11-02，照主程序会话行）。 */}
+                  <RowStateMark state={activityState(`emp:${emp.id}`)} />
+                </div>
               {/* 第二行：员工描述（这里用角色 role；空则整行隐藏） */}
               {emp.role ? (
                 <div className={styles.empRow2}>

@@ -44,6 +44,12 @@ export interface ComposerMentionItem {
   key: string
   /** 插入正文的名字。 */
   label: string
+  /**
+   * 弹层里**显示**的名字（缺省 = label）。
+   * 与 label 分开的原因：显示要 `昵称（名字）`（见 shared.employeeDisplayName），
+   * 但插进正文的必须是能被下游按名字匹配的裸名字 —— 展示名带全角括号会对不上。
+   */
+  display?: string
   /** 次要说明（岗位 / 角色），可空。 */
   hint?: string
 }
@@ -148,7 +154,7 @@ export function ChatComposer(props: ChatComposerProps) {
   const candidates = useMemo<ReadonlyArray<ComposerMentionItem>>(() => {
     if (at === null || mentionItems === undefined) return []
     const q = at.query.trim().toLowerCase()
-    const hit = q === '' ? mentionItems : mentionItems.filter((m) => m.label.toLowerCase().includes(q))
+    const hit = q === '' ? mentionItems : mentionItems.filter((m) => (m.display ?? m.label).toLowerCase().includes(q) || m.label.toLowerCase().includes(q))
     return hit.slice(0, MENTION_LIMIT)
   }, [at, mentionItems])
 
@@ -200,7 +206,7 @@ export function ChatComposer(props: ChatComposerProps) {
                 onMouseEnter={() => setAtIndex(i)}
                 onClick={() => pickMention(m)}
               >
-                <span className={styles.chatMentionName}>{m.label}</span>
+                <span className={styles.chatMentionName}>{m.display ?? m.label}</span>
                 {m.hint !== undefined && m.hint !== '' && (
                   <span className={styles.chatMentionHint}>{m.hint}</span>
                 )}

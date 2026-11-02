@@ -521,11 +521,11 @@
   width: 38%;
 }
 
-/* ── 多选删除（2026-11-01，交互对齐主程序对话窗口 MessageSelectionBar）──
-   单聊与群聊共用同一套类（TeamChat 也 import 本文件）。 */
+/* ── 多选删除（2026-11-01，样式完全对齐主程序 message-selection）──
+   单聊与群聊共用同一套类（TeamChat 也 import 本文件）。
+   基准：dasep-component/src/chat-view/components/chat/message-selection/*.scss */
 
-/* 用户消息（右侧）元信息行：时间恒显 + 悬浮显隐的 复制/删除 按钮行。
-   右对齐：按钮行在时间左侧，hover 本条消息（.userRow）时出现。 */
+/* 用户消息（右侧）元信息行：时间在左、复制/删除按钮在右，hover 本条消息（.userRow）时按钮出现。 */
 .userMetaRow {
   display: flex;
   align-items: center;
@@ -540,62 +540,59 @@
   display: inline-flex;
 }
 
-/* 多选 checkbox：20px 圆角方框，未选 = 弱边框空圈，选中 = 品牌底 + 白勾 */
+/* 多选 checkbox（对齐 MessageSelectCheckbox）：16px 圆角方框，
+   未选 = 描边空圈，选中 = 品牌底 + 白勾（勾为内联 SVG）。 */
 .selBox {
   flex: 0 0 auto;
   align-self: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  border: 1.5px solid var(--line-soft);
-  background: transparent;
-  color: var(--on-accent);
-  font-size: 13px;
-  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  user-select: none;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border-radius: 4px;
+  border: 1.5px solid var(--text-3);
+  color: #fff;
+  background: transparent;
+  transition: 0.15s;
 }
 .selBoxOn {
-  border-color: var(--brand);
   background: var(--brand);
+  border-color: var(--brand);
+}
+/* 用户消息的 checkbox 落在气泡下方右侧（对齐主程序 .meSelect） */
+.meCheck {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
 }
 
-/* 选中高亮：整行淡品牌底 + 左侧品牌竖条（AI 行与用户行通用） */
-.rowSelected {
-  background: var(--brand-14);
-  border-radius: 10px;
-  box-shadow: inset 3px 0 0 var(--brand);
-}
-
-/* 底部操作条 —— 单聊用 .selBar（absolute 浮在消息区底部，.wrap 是定位容器）；
-   群聊用 .selBarStatic（普通块级，挂在输入盒上方把输入盒往下推）。 */
+/* 底部操作条（对齐 MessageSelectionBar）：贴底全宽、surface 底 + 顶边框 + 上阴影；
+   左侧「已选 N 条」，右侧动作胶囊（删除 = 红），最右 ✕ 关闭。
+   —— 单聊 .selBar 作为 .wrap 的 flex 子项贴底（.scroll flex:1 让位）；
+      群聊 .selBarStatic 挂在输入盒上方，保留圆角卡片观感。 */
 .selBar {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 12px;
-  z-index: 7;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--line-soft);
-  background: var(--work-bg);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  padding: 12px 16px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.06);
 }
 .selBarStatic {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 12px;
   margin-bottom: 8px;
-  padding: 10px 14px;
-  border-radius: 12px;
+  padding: 12px 16px;
+  background: var(--surface);
   border: 1px solid var(--line-soft);
-  background: var(--work-bg);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  border-radius: 12px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.06);
 }
 .selCount {
   flex: 1;
@@ -603,37 +600,190 @@
   font-size: 13px;
   color: var(--text-2);
 }
+.selCount b {
+  color: var(--text);
+  font-weight: 600;
+}
 .selActions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
+/* 动作胶囊按钮（对齐 MessageSelectionBar .btn） */
 .selBtn {
-  border: 1px solid var(--line-soft);
-  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card-2);
   color: var(--text-2);
-  font-size: 12.5px;
-  border-radius: 8px;
-  padding: 5px 14px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s, box-shadow 0.15s, transform 0.1s;
 }
 .selBtn:hover {
-  color: var(--text);
-  border-color: var(--brand);
+  color: var(--text-strong);
+  border-color: var(--line-hi);
+  background: var(--white-06);
 }
+.selBtn:active {
+  transform: translateY(1px);
+}
+.selBtnIcon {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.selBtnIcon svg {
+  width: 14px;
+  height: 14px;
+}
+/* 破坏性动作（删除）= 红胶囊（对齐 .btn.danger） */
 .selBtnDanger {
-  border: none;
-  background: #e5484d;
-  color: #fff;
-  font-size: 12.5px;
-  border-radius: 8px;
-  padding: 5px 14px;
-  cursor: pointer;
+  color: var(--red);
+  border-color: var(--red-border);
+  background: var(--red-soft);
 }
 .selBtnDanger:hover {
-  opacity: 0.88;
+  color: var(--red);
+  border-color: var(--red);
+  background: var(--red-hover);
+  box-shadow: 0 4px 14px var(--red-soft);
 }
 .selBtnDanger:disabled {
   opacity: 0.45;
+  cursor: default;
+  transform: none;
+}
+/* 关闭 ✕（对齐 .close） */
+.selClose {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.selClose:hover {
+  background: var(--white-07);
+  color: var(--text);
+}
+
+/* ── 确认弹窗（对齐主程序 ConfirmDialog / confirm-dialog.module.scss）── */
+.confirmOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--scrim, var(--black-50));
+  overscroll-behavior: contain;
+}
+.confirmPanel {
+  width: 420px;
+  max-width: 92vw;
+  display: flex;
+  flex-direction: column;
+  background: var(--work-bg);
+  color: var(--popup-text);
+  border: 1px solid var(--white-18);
+  border-radius: 12px;
+  box-shadow:
+    inset 0 1px 0 var(--white-12),
+    inset 0 -1px 0 var(--black-40),
+    0 2px 8px var(--black-35),
+    0 18px 44px var(--black-55);
+  overflow: hidden;
+}
+.confirmHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 18px 4px;
+}
+.confirmTitle {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.confirmClose {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--popup-text-3);
+  font-size: 14px;
+  cursor: pointer;
+}
+.confirmClose:hover {
+  background: var(--surface-hover);
+  color: var(--popup-text);
+}
+.confirmBody {
+  padding: 10px 18px 4px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--popup-text-2);
+  word-break: break-word;
+}
+.confirmBody b,
+.confirmBody strong {
+  color: var(--popup-text);
+  font-weight: 500;
+}
+.confirmFooter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 16px 18px 18px;
+}
+.confirmGhost,
+.confirmDanger {
+  padding: 8px 18px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.confirmGhost {
+  border: 1px solid var(--white-14);
+  background: var(--white-06);
+  color: var(--popup-text);
+}
+.confirmGhost:hover {
+  background: var(--white-10);
+}
+.confirmDanger {
+  border: 1px solid var(--red);
+  background: var(--red);
+  color: #fff;
+  font-weight: 500;
+}
+.confirmDanger:hover {
+  background: var(--red-hover);
+}
+.confirmDanger:disabled {
+  opacity: 0.6;
   cursor: default;
 }

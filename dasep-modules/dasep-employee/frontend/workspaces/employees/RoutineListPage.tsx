@@ -22,7 +22,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ConfirmDialog, ICONS, toast } from '@dasep-ai/component'
 import type { EmployeeDetail } from '@domain/index'
 import type { RoutineWire } from './services/employee.rpc'
-import type { EmployeeRpc } from './shared'
+import { employeeDisplayName, type EmployeeRpc } from './shared'
 import { describeFrequency, formatNext } from './routine-shared'
 import TaskPager from './TaskPager'
 import styles from './employees.module.scss'
@@ -151,7 +151,7 @@ export default function RoutineListPage({ rpc, employees, initialEmployeeId, onO
           <option value="">全部数字员工</option>
           {employees.map((e) => (
             <option key={e.id} value={e.id}>
-              {e.nickname != null && e.nickname !== '' ? `${e.name}（${e.nickname}）` : e.name}
+              {employeeDisplayName(e, e.id)}
             </option>
           ))}
         </select>

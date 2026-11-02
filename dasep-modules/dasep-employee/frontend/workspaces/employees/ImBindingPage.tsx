@@ -11,7 +11,7 @@
 import { useMemo, useState } from 'react'
 import { ICONS } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
-import type { EmployeeRpc } from './shared'
+import { employeeDisplayName, type EmployeeRpc } from './shared'
 import { ImBindingPanel, type ImBindTarget } from './ImBindingPanel'
 import styles from './employees.module.scss'
 
@@ -74,7 +74,7 @@ export default function ImBindingPage({ teams, employees, rpc }: {
               <optgroup label="员工">
                 {employees.map((e) => (
                   <option key={e.id} value={`employee:${e.id}`}>
-                    {e.name}
+                    {employeeDisplayName(e, e.id)}
                   </option>
                 ))}
               </optgroup>

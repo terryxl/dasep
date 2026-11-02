@@ -35,18 +35,30 @@ import { useTeamChat, type TeamChatTransport, type TeamChatSender } from './useT
 import { useTeamTaskCards } from './useTeamTaskCards'
 import { ChatComposer, type ComposerQuoteItem, type ComposerFollowupItem } from '../ChatComposer'
 import { avatarById, employeeAvatar } from '../market/employeeAvatars'
+import { employeeDisplayName } from '../shared'
 import styles from './team-chat.module.scss'
 import shared from '../employees.module.scss'
 import msg from '../chat-messages.module.scss'
 
 /**
- * 多选 checkbox（纯外观；选中打勾、未选空圈）。与单聊 EmployeeChatMessages 的 SelBox 同款
- * （模块自包含：两处各持一份 3 行小组件，不为此跨文件加导出）。
+ * 多选 checkbox（纯外观；对齐主程序 MessageSelectCheckbox —— 16px 方框 + 内联 SVG 勾）。
+ * 与单聊 EmployeeChatMessages 的 SelBox 同款（模块自包含：两处各持一份小组件，不为此跨文件加导出）。
  */
 function SelBox({ on }: { on: boolean }) {
     return (
         <span className={on ? `${msg.selBox} ${msg.selBoxOn}` : msg.selBox} aria-hidden="true">
-            {on ? '✓' : ''}
+            {on ? (
+                <svg viewBox="0 0 12 12" width="10" height="10">
+                    <path
+                        d="M2.5 6.5 5 9l4.5-5.5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                    />
+                </svg>
+            ) : null}
         </span>
     )
 }
@@ -171,6 +183,8 @@ export function TeamChat(props: TeamChatProps) {
     const [selMode, setSelMode] = useState(false)
     const [selIds, setSelIds] = useState<ReadonlySet<string>>(() => new Set())
     const [deleting, setDeleting] = useState(false)
+    /** 确认弹窗开关（对齐主程序：点删除先弹确认，确认后才真正删）。 */
+    const [confirmOpen, setConfirmOpen] = useState(false)
     const canDelete = chat.canRemoveMessages
     const messagesRef = useRef(chat.messages)
     messagesRef.current = chat.messages
@@ -188,19 +202,25 @@ export function TeamChat(props: TeamChatProps) {
             return next
         })
     }, [])
-    /** 退出多选（清空选中）。 */
+    /** 退出多选（清空选中 + 关确认窗）。 */
     const exitSelect = useCallback(() => {
         setSelMode(false)
         setSelIds(new Set())
+        setConfirmOpen(false)
     }, [])
-    /** 确认删除：弹确认 → 批量硬删 → 成功才退出多选（失败错误进 chat.error，选中保留可重试）。 */
-    const confirmDelete = async (): Promise<void> => {
+    /** 点「删除」：打开确认弹窗（对齐主程序 ConfirmDialog）。 */
+    const requestDelete = (): void => {
         if (!canDelete || deleting || selIds.size === 0) return
-        if (!window.confirm(`删除选中的 ${selIds.size} 条消息？\n\n删除后不可恢复。`)) return
+        setConfirmOpen(true)
+    }
+    /** 确认后批量硬删 → 成功才退出多选（失败错误进 chat.error，选中保留可重试）。 */
+    const doDelete = async (): Promise<void> => {
+        if (!canDelete || deleting || selIds.size === 0) return
         setDeleting(true)
         try {
             const ok = await chat.removeMessages([...selIds])
             if (ok) exitSelect()
+            else setConfirmOpen(false)
         } finally {
             setDeleting(false)
         }
@@ -311,7 +331,9 @@ export function TeamChat(props: TeamChatProps) {
         () => (members ?? []).map((m) => {
             const role = m.role !== null && m.role !== undefined && m.role !== '' ? m.role : ''
             const hint = [m.outside === true ? '群外（自动加入本群）' : '', role].filter((x) => x !== '').join(' · ')
-            return hint !== '' ? { key: m.id, label: m.name, hint } : { key: m.id, label: m.name }
+            // label = 插入正文的裸名字（下游按名字匹配）；display = 弹层展示的 昵称（名字）
+            const display = employeeDisplayName(m, m.name)
+            return hint !== '' ? { key: m.id, label: m.name, display, hint } : { key: m.id, label: m.name, display }
         }),
         [members],
     )
@@ -326,13 +348,17 @@ export function TeamChat(props: TeamChatProps) {
     }
 
     /** 引用回复：把该消息压成一条 QuoteRef 挂到输入盒上沿（同一条消息重复点不叠加）。 */
-    const quoteReply = (m: { id: string; senderName: string; content: string; senderKind: string }) => {
+    const quoteReply = (m: { id: string; senderId: string; senderName: string; content: string; senderKind: string }) => {
+        // 引用卡上的说话人：员工走统一展示名 `昵称（名字）`（成员查不到时回落消息快照名）
+        const sourceLabel = m.senderKind === 'employee'
+            ? employeeDisplayName(members?.find((mm) => mm.id === m.senderId), m.senderName)
+            : m.senderName
         const q: QuoteRef = {
             messageId: m.id,
             seq: null,
             role: m.senderKind === 'human' ? 'user' : 'ai',
             text: askBody(m.content),
-            sourceLabel: m.senderName !== '' ? m.senderName : undefined,
+            sourceLabel: sourceLabel !== '' ? sourceLabel : undefined,
         }
         setQuotes((cur) => (cur.some((x) => x.messageId === q.messageId) ? cur : [...cur, q].slice(-6)))
     }
@@ -542,8 +568,9 @@ export function TeamChat(props: TeamChatProps) {
                     ) : (
                         reasoningMsgs.map((m) => {
                             const body = REASONING_RE.exec(m.content)?.[1] ?? ''
+                            // 展示名统一 `昵称（名字）`；成员已退群/查不到 → 回落消息里的快照名
                             const author = m.senderKind === 'employee'
-                                ? (members?.find((mm) => mm.id === m.senderId)?.name ?? m.senderName ?? '员工')
+                                ? employeeDisplayName(members?.find((mm) => mm.id === m.senderId), m.senderName !== '' ? m.senderName : '员工')
                                 : (m.senderName ?? '我')
                             return (
                                 <div key={m.id} className={styles.chainCard}>
@@ -584,7 +611,7 @@ export function TeamChat(props: TeamChatProps) {
                             return (
                                 <div
                                     key={m.id}
-                                    className={`${msg.aiRow} ${on ? msg.rowSelected : ''}`}
+                                    className={msg.aiRow}
                                     onClick={() => toggleSel(m.id)}
                                     style={{ cursor: 'pointer' }}
                                 >
@@ -607,11 +634,10 @@ export function TeamChat(props: TeamChatProps) {
                         return (
                             <div
                                 key={m.id}
-                                className={`${styles.tmRowMine} ${mineSelected ? msg.rowSelected : ''}`}
+                                className={styles.tmRowMine}
                                 onClick={selMode ? () => toggleSel(m.id) : undefined}
                                 style={selMode ? { cursor: 'pointer' } : undefined}
                             >
-                                {selMode && <SelBox on={mineSelected} />}
                                 <div className={styles.tmBubbleMine}>
                                     {parsed.quotes.length > 0 && (
                                         <div className={styles.tmQuotesMine}>
@@ -628,6 +654,7 @@ export function TeamChat(props: TeamChatProps) {
                                     {parsed.body}
                                 </div>
                                 <div className={styles.tmMetaRow}>
+                                    <div className={styles.tmTime}>{timeLabel(m.createdAt)}</div>
                                     {!selMode && (
                                         <div className={styles.tmActRow}>
                                             <button type="button" className={msg.aiAct} data-tip="复制" aria-label="复制" onClick={copyMine}>
@@ -646,8 +673,12 @@ export function TeamChat(props: TeamChatProps) {
                                             )}
                                         </div>
                                     )}
-                                    <div className={styles.tmTime}>{timeLabel(m.createdAt)}</div>
                                 </div>
+                                {selMode && (
+                                    <div className={msg.meCheck}>
+                                        <SelBox on={mineSelected} />
+                                    </div>
+                                )}
                             </div>
                         )
                     }
@@ -670,7 +701,7 @@ export function TeamChat(props: TeamChatProps) {
                     return (
                         <div
                             key={m.id}
-                            className={`${msg.aiRow} ${selIds.has(m.id) ? msg.rowSelected : ''}`}
+                            className={msg.aiRow}
                             onClick={selMode ? () => toggleSel(m.id) : undefined}
                             style={selMode ? { cursor: 'pointer' } : undefined}
                         >
@@ -692,19 +723,24 @@ export function TeamChat(props: TeamChatProps) {
                             )}
                             <div className={msg.aiMain}>
                                 <div className={msg.aiHead}>
+                                    {/* 展示名统一 **昵称（名字）**（2026-11-02，与单聊/左栏/@ 候选同口径）：
+                                        有昵称 → 主名显示昵称、括号补名字；没昵称 → 只显示名字。
+                                        点击 @ 的仍是**裸名字**（下游按名字匹配），不是展示名。 */}
                                     {isEmp ? (
                                         <span
                                             className={msg.aiName}
                                             title={selMode ? undefined : '点击 @TA'}
                                             onClick={() => { if (!selMode) mention(name) }}
                                         >
-                                            {name}
+                                            {nick !== null ? nick.trim() : name}
                                         </span>
                                     ) : (
                                         <span className={styles.tmPlainName}>{name}</span>
                                     )}
-                                    {/* 名字后「（昵称）」：员工设置了昵称才渲染，无昵称连括号都不显示 */}
-                                    {nick !== null && <span className={msg.aiNick}>（{nick}）</span>}
+                                    {/* 名字后「（名字）」：员工设置了昵称（且与名字不同）才渲染 */}
+                                    {nick !== null && nick.trim() !== '' && nick.trim() !== name && (
+                                        <span className={msg.aiNick}>（{name}）</span>
+                                    )}
                                     <span className={msg.aiTime}>{timeLabel(m.createdAt)}</span>
                                     {isEmp && !selMode && (
                                         <div className={msg.aiActions}>
@@ -814,8 +850,11 @@ export function TeamChat(props: TeamChatProps) {
                             <span className={msg.aiAvatar}><SenderAvatar avatarId={avId} name={name} /></span>
                             <div className={msg.aiMain}>
                                 <div className={msg.aiHead}>
-                                    <span className={msg.aiName}>{name}</span>
-                                    {nick != null && nick !== '' && <span className={msg.aiNick}>（{nick}）</span>}
+                                    {/* 同一口径：昵称（名字） */}
+                                    <span className={msg.aiName}>{nick != null && nick.trim() !== '' ? nick.trim() : name}</span>
+                                    {nick != null && nick.trim() !== '' && nick.trim() !== name && (
+                                        <span className={msg.aiNick}>（{name}）</span>
+                                    )}
                                 </div>
                                 <div className={msg.thinking}>
                                     <span className={msg.thinkingDot} />
@@ -833,21 +872,23 @@ export function TeamChat(props: TeamChatProps) {
             {/* 输入盒锚点：回到底部按钮相对输入盒定位（bottom: calc(100% + 12px)），
                 附件横条 / 引用条把输入盒撑高时按钮自动跟着上移，不再与输入框重叠。 */}
             <div className={styles.composerAnchor}>
-                {/* 多选操作条（2026-11-01）：多选进行中时挂在输入盒上方（与主程序 MessageSelectionBar 同位型） */}
+                {/* 多选操作条（2026-11-01，对齐主程序 MessageSelectionBar）：左「已选 N 条」、
+                    右红色胶囊「删除」、最右 ✕ 关闭。挂在输入盒上方（不遮挡输入）。 */}
                 {selMode && (
                     <div className={msg.selBarStatic}>
-                        <span className={msg.selCount}>已选 {selIds.size} 条</span>
+                        <span className={msg.selCount}>已选 <b>{selIds.size}</b> 条</span>
                         <div className={msg.selActions}>
-                            <button type="button" className={msg.selBtn} onClick={exitSelect}>取消</button>
                             <button
                                 type="button"
-                                className={msg.selBtnDanger}
+                                className={`${msg.selBtn} ${msg.selBtnDanger}`}
                                 disabled={selIds.size === 0 || deleting}
-                                onClick={() => void confirmDelete()}
+                                onClick={requestDelete}
                             >
+                                <span className={msg.selBtnIcon}>{ICONS['trash']}</span>
                                 {deleting ? '删除中…' : '删除'}
                             </button>
                         </div>
+                        <button type="button" className={msg.selClose} aria-label="关闭" onClick={exitSelect}>✕</button>
                     </div>
                 )}
                 {/* 回到底部：相对输入盒定位（撑高自动上移），不再重叠 */}
@@ -879,6 +920,29 @@ export function TeamChat(props: TeamChatProps) {
                 mentionItems={mentionItems}
             />
             </div>
+            {/* 确认删除弹窗（2026-11-01，对齐主程序 ConfirmDialog）：fixed 蒙层不受容器 overflow 裁剪 */}
+            {confirmOpen && (
+                <div
+                    className={msg.confirmOverlay}
+                    onClick={(e) => { if (e.target === e.currentTarget) setConfirmOpen(false) }}
+                >
+                    <div className={msg.confirmPanel} role="dialog" aria-modal="true" aria-label="确认删除">
+                        <div className={msg.confirmHead}>
+                            <span className={msg.confirmTitle}>确认删除</span>
+                            <button type="button" className={msg.confirmClose} aria-label="关闭" onClick={() => setConfirmOpen(false)}>✕</button>
+                        </div>
+                        <div className={msg.confirmBody}>
+                            即将删除选中<b>{selIds.size}</b>条消息，删除操作<strong>不可恢复</strong>。
+                        </div>
+                        <div className={msg.confirmFooter}>
+                            <button type="button" className={msg.confirmGhost} onClick={() => setConfirmOpen(false)}>取消</button>
+                            <button type="button" className={msg.confirmDanger} disabled={deleting} onClick={() => void doDelete()}>
+                                {deleting ? '删除中…' : '确认'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     )
 }

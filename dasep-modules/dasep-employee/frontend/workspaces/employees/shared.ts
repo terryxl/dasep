@@ -37,6 +37,32 @@ export function errText(err: unknown): string {
   return raw.replace(/^dsh rpc [^\s:]+:\s*/, '').trim() || raw
 }
 
+/**
+ * 员工**唯一展示名**：`昵称（名字）`；没设昵称 → 只显示名字。
+ *
+ * 口径定版（2026-11-02，用户要求）：数字员工各处显示（单聊头、左栏行、消息头行、@ 候选、
+ * 群聊头行、员工菜单、常驻职责页…）**统一**用这一个函数，别再各处手写拼接。
+ *
+ * 为什么不放 `@dasep-ai/common`：这是数字员工**领域语义**（哪个字段当前面、括号用全角），
+ * 按项目分层约定留在模块内（见 MEMORY「模块自包含」）。
+ *
+ * 三种退化必须明确：
+ *  - `name` 与 `nickname` 相同（有人把名字也填进昵称）→ 只显示一次，不出现「小丽（小丽）」；
+ *  - `nickname` 为空白串 → 视同没设；
+ *  - 两个都空 → 回落到调用方给的 `fallback`（一般是员工 id，保证不渲染空标签）。
+ */
+export function employeeDisplayName(
+  e: { name?: string | null; nickname?: string | null } | null | undefined,
+  fallback = '',
+): string {
+  if (e === null || e === undefined) return fallback
+  const name = typeof e.name === 'string' ? e.name.trim() : ''
+  const nick = typeof e.nickname === 'string' ? e.nickname.trim() : ''
+  if (nick === '') return name !== '' ? name : fallback
+  if (name === '' || name === nick) return nick
+  return `${nick}（${name}）`
+}
+
 /** 聊天窗口时间：今天 → HH:mm；更早 → MM-DD。 */
 export function fmtTime(ts: number): string {
   const d = new Date(ts)

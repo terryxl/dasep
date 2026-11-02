@@ -489,26 +489,42 @@
   min-width: 0;
 }
 
-/* 活动标志（2026-11-01）：与主程序左侧会话行同源的两态，蓝色系，靠名字左侧（头像这一行）。
-   running = 转圈（正在回复中）；unread = 实心圆点 + 柔光（未查看消息）。
-   只占 8px 且 flex:none —— 出现/消失只让名字右移 15px，不改变行高（避免整行跳动）。 */
+/* 活动标志（2026-11-02 调整）：**完全照抄主程序会话行**（dasep-component layout.module.scss
+   的 `.sess .tm-spin / .tm-dot`）—— 行最右侧、绿色系：running = 12px 绿色转圈（正在回复中），
+   unread = 7px 绿点 + 柔光（未查看消息）。渲染位置在 Sidebar.tsx 的「…」按钮之后（行末），
+   hover 时随「…」出现而淡出（与主程序「hover 隐状态位给操作按钮让位」同款交互）。 */
 .empState {
   flex: none;
-  width: 8px;
-  height: 8px;
+  width: 12px;
+  height: 12px;
+  margin: 0 1px;
   border-radius: 50%;
   box-sizing: border-box;
+  transition: opacity 0.12s ease;
 }
 
 .empStateRunning {
-  border: 1.5px solid var(--brand-25, rgba(90, 140, 255, 0.32));
-  border-top-color: var(--brand);
+  width: 12px;
+  height: 12px;
+  margin: 0 1px;
+  border: 1.5px solid var(--green-border-soft);
+  border-top-color: var(--green);
   animation: empStateSpin 0.7s linear infinite;
 }
 
 .empStateUnread {
-  background: var(--brand);
-  box-shadow: 0 0 0 3px var(--brand-14);
+  width: 7px;
+  height: 7px;
+  margin: 0 3px;
+  background: var(--green);
+  box-shadow: 0 0 0 3px var(--green-soft);
+}
+
+/* hover 让位（照主程序 `.sess:hover .tm-spin/.tm-dot { opacity: 0 }`）：
+   「…」按钮浮出时，状态位同时隐去。 */
+.empRow:hover .empState,
+.empRowHover .empState {
+  opacity: 0;
 }
 
 @keyframes empStateSpin {

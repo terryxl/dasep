@@ -57,7 +57,7 @@ import type { MockUiDefinition, TaskPlanCardTask } from '@dasep-ai/component'
 import { encodeQuotes, type QuoteRef } from '@dasep-ai/common'
 import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
-import type { EmployeeRpc } from './shared'
+import { employeeDisplayName, type EmployeeRpc } from './shared'
 import { ChatComposer } from './ChatComposer'
 import TaskListPanel from './TaskListPanel'
 import { avatarById, employeeAvatar } from './market/employeeAvatars'
@@ -581,13 +581,17 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   )
 
   /** 点名字/头像 →「@ 员工」追加到输入框（若已有正文且末尾非空白，先补一个空格）。 */
-  /** `@`/裸名字提及候选（单聊 = 其他数字员工；「@」可省，直接敲名字也会弹）。 */
+  /** `@`/裸名字提及候选（单聊 = 其他数字员工；「@」可省，直接敲名字也会弹）。
+   *  显示统一 `昵称（名字）`（2026-11-02），插入正文仍用**裸名字** —— 见 ComposerMentionItem.display。 */
   const composerMentions = useMemo(
-    () => (mentionCandidates ?? []).filter((e) => e.id !== employeeId).map((e) => (
-      e.role !== null && e.role !== undefined && e.role !== ''
-        ? { key: e.id, label: e.nickname !== null && e.nickname !== undefined && e.nickname !== '' ? e.nickname : e.name, hint: e.role }
-        : { key: e.id, label: e.nickname !== null && e.nickname !== undefined && e.nickname !== '' ? e.nickname : e.name }
-    )),
+    () => (mentionCandidates ?? []).filter((e) => e.id !== employeeId).map((e) => {
+      const nick = e.nickname !== null && e.nickname !== undefined ? e.nickname.trim() : ''
+      const label = nick !== '' ? nick : e.name
+      const display = employeeDisplayName(e, e.name)
+      return e.role !== null && e.role !== undefined && e.role !== ''
+        ? { key: e.id, label, display, hint: e.role }
+        : { key: e.id, label, display }
+    }),
     [mentionCandidates, employeeId],
   )
 
@@ -630,9 +634,11 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
       <div className={styles.chatHead}>
         {avatarNode}
         <span className={styles.chatTitle}>
-          {/* 第一行：名字 + 在线状态 pill（紧跟名字，留 6px 间距） */}
+          {/* 第一行：**昵称（名字）** + 在线状态 pill（紧跟名字，留 6px 间距）。
+              展示口径统一走 employeeDisplayName（2026-11-02）：没设昵称就只显示名字。
+              笔仍改的是**名字**字段（RenameDialog → name），昵称在设置弹窗里改。 */}
           <span className={styles.chatNameRow}>
-            <span className={styles.chatName}>{employee?.name ?? employeeId}</span>
+            <span className={styles.chatName}>{employeeDisplayName(employee, employeeId)}</span>
             {taskId !== undefined ? (
               <span className={styles.chatSubOn}>任务对话</span>
             ) : (
@@ -763,7 +769,10 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               onLoadMore={() => { void chat.loadMore() }}
               onRetryOpen={() => chat.retryOpen()}
               onRetryLastMessage={() => { void chat.retryLastMessage() }}
-              executorName={employee?.name ?? employeeId}
+              executorName={employeeDisplayName(employee, employeeId)}
+              // @ 提及仍插**原始名字**（不是展示名）：输入框里 `@小明（人事助理）` 会让
+              // 下游按名字匹配的地方对不上，展示与提及键必须分开。
+              executorMentionName={employee?.name ?? employeeId}
               executorAvatar={avatarNode}
               onMention={mentionEmployee}
               onQuote={quoteReply}
