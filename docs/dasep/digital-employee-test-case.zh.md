@@ -1990,7 +1990,7 @@
 > P2-1 context_mode **已下线**（假开关确认：全链唯一"消费"是提示词一行文案，无任何 compaction/窗口/投喂行为读取；前端三档与 DB 默认还不一致）。决策：保留 DB 列与数据模型兼容既有员工配置，移除文案透出与前端控件；不删列（SQLite 删列需重建表风险高，留作预留）。
 > P2-2 team 会话语义收口：**每群一条 team session**（`(employee_id,'team',teamId)` 三元组 active 即复用）；task 维度才是每任务独立 session（正确设计）。删群 = 硬删 team 映射+镜像+FTS；task 会话删群置 closed 保留取证。
 > P2-4 生命周期一致性：FTS 索引从「仅 LEFT JOIN 兜底」补为**物理清理**（`deleteMessageFts`/`deleteFtsBySessionIds`/`deleteFtsByTeam`），挂入删消息/删会话/删群/删员工全链路；删员工补清 SELF.md 目录。**smJoin 修复**：`dasep_main_session` JOIN 仅 main 分支拼接，员工独立运行（无主程序表）时 self/team 检索正常。
-> 详情见《长会话P2落地说明.md》。
+> 详情见《长会话（`long-conversation.zh.md`）》§L10。
 
 ### TC-207：context_mode 下线回归（控件移除 / 文案不透出 / 列保留 / 脏值忽略）
 **操作步骤：**
@@ -2005,7 +2005,7 @@
 - 失败判据：控件仍在 / 提示词仍带文案 / 列被删或值被清 / 老员工对话报错。
 
 **实际结果：** ____________  **结论：** ☐ 通过 ☐ 失败 ☐ 阻塞
-**关联：** `EmployeeWizard.tsx`（控件移除）、`employee-prompt.ts`（文案行移除）、`digital-employee-schema.ts:29`（预留列）、《长会话P2落地说明.md》§3
+**关联：** `EmployeeWizard.tsx`（控件移除）、`employee-prompt.ts`（文案行移除）、`digital-employee-schema.ts:29`（预留列）、《长会话（`long-conversation.zh.md`）》§L10.1
 
 ### TC-208：team 会话语义收口（每群一条 / UPSERT 重开 / 删群硬删）
 **操作步骤：**
@@ -2304,7 +2304,7 @@
 ## 41. 删除链路端到端 UI 回归（P2）
 
 > 本组用例补齐「DAO 层冒烟已有、UI 层回归缺失」的缺口：用户在 UI 上删除消息/会话/群/员工后的**端到端表现**——列表刷新、FTS 检索不再召回、摘要缓存失效、映射清理、无报错。
-> 底层联动见《长会话P2落地说明.md》§5（删除链路覆盖矩阵）与 §39 用例（DAO 层语义）。
+> 底层联动见《长会话（`long-conversation.zh.md`）》§L10.3（删除链路覆盖矩阵）与 §39 用例（DAO 层语义）。
 
 ### TC-227：UI 删群单条消息 → 列表刷新 / 检索不再召回 / 无报错
 **操作步骤：**

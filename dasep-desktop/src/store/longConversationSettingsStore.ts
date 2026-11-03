@@ -8,10 +8,11 @@
  *   ★ 与数字员工的 `employeeModule.longConversation` **完全独立**：不同顶层键、各自 schema
  *     与默认值、各自持久化，互不影响。
  *
- * ★ 本组是 P0-1 **骨架配置**：默认值沿用调研结论（compaction 0.8 / retain 0.16 /
- *   摘要开 / 长期记忆关），**当前不接线消费** —— 由 P0-2（历史摘要）/ P1-1（记忆检索）
- *   落地后生效（见 docs/dasep/长会话功能实现清单.md 的 P0-1 / P0-2 / P1-1）。
- *   UI 上因此标注「未接线」，避免误以为调了立即改变行为。
+ * ★ 本组已全部接线（as-built 口径见 docs/dasep/long-conversation.zh.md §L11）：
+ *   - slidingWindow 阈值由 scripts/dev-all.js 注入 DSH preset 的 compaction-basic
+ *     （改后需重跑 dev-all + 重启 DSH，无 HMR）；
+ *   - memory.retrieval.* 由 host/dasep-main-memory-inject.ts 消费；memory.enabled 管
+ *     MAIN.md 蒸馏 + 注入（默认关 = 等价现状）。
  *
  * 类型 + 代码级默认值 + 逐字段清洗的**单一真源**在 dasep-common `long-conversation/config.ts`
  * （公共包，两端共用同一形状）；本 store 只负责「主程序侧默认值（长期记忆默认关）」+

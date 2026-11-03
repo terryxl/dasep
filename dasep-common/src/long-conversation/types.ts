@@ -5,7 +5,7 @@
  * 长会话分层模型定义类型。本文件**只放纯类型**；分层接口见 interfaces.ts，
  * 默认配置 / 默认 schema / 逐字段清洗见 config.ts。零运行时依赖，浏览器安全。
  *
- * 分层口径（对齐《长会话功能实现清单》P0-1）：
+ * 分层口径（对齐《长会话》docs/dasep/long-conversation.zh.md · P0-1）：
  *   - 对话流水层 = DSH session 抽象（会话内容 / compaction / 摘要都在 DSH 侧既有机制，
  *     本模型只描述「会话是什么」，见 interfaces.ts#IDialogFlowPort）；
  *   - 记忆层      = 状态 md + 摘要 + 检索 的统一接口（实现方 = 各场景自持，见 IMemoryStore）；

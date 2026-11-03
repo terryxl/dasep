@@ -574,12 +574,11 @@ export default function GeneralSettings() {
           </div>
         </section>
 
-        {/* 长会话（P0-1 骨架配置面）：与数字员工 settings 的「长会话」分组**同构但独立** ——
+        {/* 长会话：与数字员工 settings 的「长会话」分组**同构但独立** ——
             这里落 config.yml 顶层 `longConversation` 键（员工落在 employeeModule.longConversation，
-            各自 schema / 默认值 / 持久化，互不影响）。默认值沿用调研结论：compaction 0.8 /
-            retain 0.16 / 摘要开 / 长期记忆关（主程序任务对话现状无记忆注入，D1）。
-            ★ 当前为骨架配置，**不接线消费**（见 store/longConversationSettingsStore.ts 头注释），
-            由 P0-2（历史摘要）/ P1-1（记忆检索）落地后生效。 */}
+            各自 schema / 默认值 / 持久化，互不影响）。
+            ★ 已接线（as-built 见 docs/dasep/long-conversation.zh.md §L11）：压缩阈值经 dev-all 注入
+            DSH preset 的 compaction-basic（改后需重启 DSH）；长期记忆开关管 MAIN.md 蒸馏 + 检索注入。 */}
         <section className={styles.card}>
           <div className={styles.gt}>长会话</div>
           {lc === null ? (
@@ -668,7 +667,7 @@ export default function GeneralSettings() {
               <div className={styles.row}>
                 <div className={styles.rowMain}>
                   <div className={styles.lb}>长期记忆</div>
-                  <div className={styles.ds}>是否在任务对话中注入长期记忆（用户画像 / 偏好积累）。主程序现状无记忆层，默认关闭；P1-1 检索落地后接线。</div>
+                  <div className={styles.ds}>跨会话长期记忆（事实 / 决策 / 约定）：开启后自动蒸馏进 MAIN.md 并在每轮注入；默认关闭（关 = 不做记忆，行为同现状）。</div>
                 </div>
                 <div className={styles.val}>
                   <Toggle
@@ -723,7 +722,7 @@ export default function GeneralSettings() {
                 </div>
               </div>
               <div className={styles.hint}>
-                骨架配置：本组默认值沿用调研结论（compaction 0.8 / retain 0.16 / 摘要开 / 长期记忆关），当前不接线消费，由 P0-2（历史摘要）与 P1-1（记忆检索）落地后生效。
+                压缩阈值改后需重跑 dev-all 并重启 DSH 才生效；长期记忆默认关（关 = 行为同现状）。完整口径见 docs/dasep/long-conversation.zh.md §L11。
               </div>
             </>
           )}
