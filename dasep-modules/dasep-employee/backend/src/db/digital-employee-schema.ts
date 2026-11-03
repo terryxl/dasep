@@ -38,6 +38,9 @@ export const DIGITAL_EMPLOYEE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_emp
     is_builtin        INTEGER NOT NULL DEFAULT 0,                -- P1(S29)：1=系统内置（不可删除，可停用；防 ensureBuiltinLead 重建冲突）
     capability_tags   TEXT    NOT NULL DEFAULT '[]',             -- P4(S32)：语义技能标签 JSON 数组（选人匹配用；非工具名白名单）
     avatar            TEXT,                                      -- 头像 id（前端头像目录稳定键，如 'a01'；NULL=未设置→按名字映射/默认头像渲染）
+    -- Router 配置（2026-11-03 群聊 Router）：Lead/助理的 L1 归属判定模型 + 严格模式开关。
+    router_model      TEXT    NOT NULL DEFAULT '',               -- Router 模型（provider:modelId）；空=未设置→走壳侧默认模型
+    strict_mode       INTEGER NOT NULL DEFAULT 0,                -- 1=严格模式（状态类消息也交 L1 判定）；0=关（默认，L0 正则直答）
     created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     PRIMARY KEY (id)
@@ -377,6 +380,68 @@ CREATE INDEX IF NOT EXISTS idx_dasep_chat_team ON dasep_chat_message (team_id, c
 `
 
 /**
+ * P1-0：会话维度消息镜像表（存储选型方案 A —— SQLite 收口读/审计/检索权威，写入双写）。
+ *
+ * 语义：员工**会话维度**（单聊 chat / 任务 task / 群维度 team 子会话）的投喂与回复消息，
+ * 在 DSH 受理后镜像落此表；读/审计/检索只走 SQLite（P1-1 检索的数据源）。
+ * 边界：
+ *   - 群聊**聊天室**消息仍以 `dasep_chat_message` 为权威（S11，不双写 DSH），不进本表；
+ *   - DSH JSONL 仍是 DSH 会话内部实现（续聊/compaction 摘要替换），本表只记「投喂视角」消息；
+ *   - seq = 会话内严格递增序号（游标用；同毫秒连续写入也分先后，见 session-message-store）；
+ *   - 删除联动：会话映射摘除（removeTeamSessions 等）时随 session_id 一并清理本表。
+ */
+export const SESSION_MESSAGE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_session_message (
+    id         TEXT    NOT NULL,                          -- UUID 主键（系统生成）
+    session_id TEXT    NOT NULL,                          -- DSH 会话全键（= dasep_employee_session.session_id）
+    role       TEXT    NOT NULL CHECK (role IN ('user','assistant','system','tool')),  -- 消息角色
+    content    TEXT    NOT NULL,                          -- 正文
+    sender     TEXT,                                      -- 发送方（employee:<id> / user:<uuid> / system；NULL = 未知）
+    seq        INTEGER NOT NULL,                          -- 会话内严格递增序号（游标排序键）
+    created_at INTEGER NOT NULL,                          -- 显式毫秒（nextTs 语义）
+    PRIMARY KEY (id),
+    UNIQUE (session_id, seq)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_session_msg ON dasep_session_message (session_id, seq);
+`
+
+/**
+ * P1-2：长期记忆检索 FTS5 索引表（方案 A 检索权威的数据层）。
+ *
+ * contentless FTS5（未指定 content=）：只存分词索引 + UNINDEXED 元数据列，**不存正文副本**；
+ * 检索时 JOIN 回源表拿原文（`dasep_session_message` / `dasep_chat_message`）——被删除的消息
+ * （删除联动已清理源行）自然从结果消失，FTS 残留行无需物理清理（join 过滤兜底）。
+ *
+ * 索引维护 = 写入单点（方案 A 同款哲学）：`session-message-store.append` / `chat-store.send`
+ * 成功后各插一行（见 db/longconv-fts.ts#indexMessageFts），失败 warn 不阻断（fail-open）。
+ * 两源统一形状：message_id（源表 UUID）+ source（'session'|'chat'）+ content（分词正文）+
+ * created_at。同 message_id 重复插入无 UNIQUE 约束 → 检索 SQL 以 DISTINCT message_id 收敛。
+ *
+ * 分词：默认 unicode61（对 CJK 逐字切分，中文短语召回需词级查询词拆分；向量升级路径见
+ * P1-2 文档待确认项——表结构与检索接口不变，届时换 tokenizer 或加向量列即可）。
+ */
+export const RETRIEVAL_FTS_SCHEMA_SQL = `CREATE VIRTUAL TABLE IF NOT EXISTS dasep_longconv_fts USING fts5(
+    message_id UNINDEXED,
+    source     UNINDEXED,
+    content,
+    created_at UNINDEXED
+);`
+
+/**
+ * P0-2：群聊历史摘要缓存表（投喂「滑动窗口原文 + 历史 LLM 摘要」的摘要持久缓存；
+ * 实现层 db/team-digest-store.ts）。摘要非消息真源（真源 = dasep_chat_message），
+ * 缓存失效只触发重建，不影响投喂主链路。FK 级联：团队删除即清摘要。
+ */
+export const TEAM_DIGEST_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_team_digest (
+    team_id         TEXT    NOT NULL REFERENCES dasep_team(id) ON DELETE CASCADE,  -- 团队 UUID（PK）
+    digest_until_id TEXT    NOT NULL,        -- 已纳入摘要的最新历史消息 id（窗口起点之前的最后一条历史；增量判定边界）
+    summary         TEXT    NOT NULL,        -- 摘要文本（渲染时按 summary.maxChars 截断）
+    updated_at      INTEGER NOT NULL,        -- 显式毫秒
+    PRIMARY KEY (team_id)
+) WITHOUT ROWID;
+`
+
+/**
  * S22 审计双记：员工动作留痕表（employeeId + 发起人 userId 双记，责任可追溯）。
  * - 不设 FK 级联：员工/团队删除后审计行**保留**（离职追溯/责任界定，对齐现有双通道审计）。
  * - detail_json 只记非敏感元信息（动作名/目标/结果码），不落消息正文与敏感值。
@@ -532,6 +597,27 @@ CREATE INDEX IF NOT EXISTS idx_dasep_personal_task_employee ON dasep_personal_ta
 `
 
 /**
+ * 群聊 FIFO 待办队列（2026-11-03 Router）：员工正在执行时，群里 @ 它的新需求先入队
+ * （不建任务、不抢跑）—— `session/prompt mode:'queue'` 追加进它正在跑的会话，
+ * DSH 自身 FIFO 保证当前轮结束后按序接续；本表是可见性层（「X 名下排了 N 条」）。
+ */
+export const INBOX_QUEUE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_employee_inbox_queue (
+    id           TEXT    NOT NULL,                              -- UUID 主键
+    team_id      TEXT    NOT NULL,                              -- 团队 UUID
+    employee_id  TEXT    NOT NULL,                              -- 目标员工 UUID（被 @ 且正在忙）
+    content      TEXT    NOT NULL,                              -- 原始消息正文（投喂时原样带上）
+    sender_name  TEXT    NOT NULL DEFAULT '',                   -- 发送者显示名（快照）
+    state        TEXT    NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','delivered')),
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    delivered_at INTEGER,                                       -- 投喂成功时刻（ms；NULL=未投）
+    PRIMARY KEY (id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_dasep_inbox_queue_target ON dasep_employee_inbox_queue (team_id, employee_id, state, created_at);
+CREATE INDEX IF NOT EXISTS idx_dasep_inbox_queue_team ON dasep_employee_inbox_queue (team_id, created_at);
+`
+
+/**
  * 幂等建表（参照 skill-schema 三步语义，返回是否发生过**结构变更**）：
  * 1. dasep_employee 不存在 → 执行完整 DDL → true；
  * 2. 已存在但缺列（历史版本建的表）→ ALTER TABLE ADD COLUMN 幂等补列 → true；
@@ -550,6 +636,9 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         await db.exec(MAILBOX_SCHEMA_SQL)
         await db.exec(TASK_SCHEMA_SQL)
         await db.exec(CHAT_MESSAGE_SCHEMA_SQL)
+        await db.exec(SESSION_MESSAGE_SCHEMA_SQL)
+        await db.exec(RETRIEVAL_FTS_SCHEMA_SQL)
+        await db.exec(TEAM_DIGEST_SCHEMA_SQL)
         await db.exec(MEETING_SCHEMA_SQL)
         await db.exec(MEETING_TRANSCRIPT_SCHEMA_SQL)
         await db.exec(AUDIT_SCHEMA_SQL)
@@ -562,6 +651,8 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         await db.exec(EMPLOYEE_MARKET_SCHEMA_SQL)
         // P3/M6：个人任务轻表（首建即建——否则第二趟 ensure 才补建，幂等断言会失败）。
         await db.exec(PERSONAL_TASK_SCHEMA_SQL)
+        // 群聊 FIFO 待办队列（2026-11-03，首建即建，同上）。
+        await db.exec(INBOX_QUEUE_SCHEMA_SQL)
         // G1（2026-11-01）：常驻职责两表（首建即建，同上）。
         await db.exec(EMPLOYEE_ROUTINE_SCHEMA_SQL)
         // T1（2026-11-01）：工单调度五表（首建即建；老库走函数末尾的同款补建）。
@@ -585,6 +676,9 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 长期记忆开关（2026-11-01）：存量员工一律补 1（默认开）——「数字员工类默认开」，
         // 老员工升级后立即获得长期记忆，不需要人工逐个打开。
         ['long_term_memory', 'INTEGER NOT NULL DEFAULT 1'],
+        // Router 配置（2026-11-03）：L1 归属判定便宜模型（空=跟随全局默认）+ 严格模式（默认关）。
+        ['router_model', "TEXT NOT NULL DEFAULT ''"],
+        ['strict_mode', 'INTEGER NOT NULL DEFAULT 0'],
     ]
     for (const [col, ddl] of missing) {
         if (!names.has(col)) {
@@ -822,6 +916,14 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         await db.exec(PERSONAL_TASK_SCHEMA_SQL)
         changed = true
     }
+    // 群聊 FIFO 待办队列（2026-11-03）：历史库升级补建（独立幂等，老库走不到首建分支必须单独补）。
+    const inboxQueueTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_employee_inbox_queue'",
+    )
+    if (inboxQueueTables.length === 0) {
+        await db.exec(INBOX_QUEUE_SCHEMA_SQL)
+        changed = true
+    }
     // S27：历史库补列（dasep_employee.market_template_id）——已有表缺列时幂等 ALTER。
     const empCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_employee)')
     const empNames = new Set(empCols.map((c) => c.name))
@@ -850,6 +952,32 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
     )
     if (chatTables.length === 0) {
         await db.exec(CHAT_MESSAGE_SCHEMA_SQL)
+        changed = true
+    }
+    // P0-2：历史库升级补建群聊摘要缓存表（独立幂等；投喂链路与删除失效路径都要能命中，
+    // 与 S18 同款「老库走不到首建分支必须独立补建」的坑）。
+    const digestTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_team_digest'",
+    )
+    if (digestTables.length === 0) {
+        await db.exec(TEAM_DIGEST_SCHEMA_SQL)
+        changed = true
+    }
+    // P1-0：历史库升级补建会话维度消息镜像表（独立幂等；方案 A 双写点与 P1-1 检索数据源）。
+    const sessionMsgTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_session_message'",
+    )
+    if (sessionMsgTables.length === 0) {
+        await db.exec(SESSION_MESSAGE_SCHEMA_SQL)
+        changed = true
+    }
+    // P1-2：历史库升级补建检索 FTS5 虚拟表（独立幂等；虚拟表同样支持 IF NOT EXISTS，老库走
+    // 不到首建分支必须独立补建，与 S18/P0-2/P1-0 同款坑）。
+    const ftsTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_longconv_fts'",
+    )
+    if (ftsTables.length === 0) {
+        await db.exec(RETRIEVAL_FTS_SCHEMA_SQL)
         changed = true
     }
     // S19：历史库升级补建会议室主表 + transcript 表（独立幂等）。

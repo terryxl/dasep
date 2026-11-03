@@ -40,6 +40,9 @@ import { dirname, join } from 'node:path'
 import { mkdir, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { getSessionMetaStore, getMessageMetaStore } from './dasep-meta.ts'
+// P1-1 主程序阶段 2：会话真删除联动清理长会话消息镜像（dasep.db/dasep_session_message +
+// 主程序映射表 dasep_main_session；员工会话同库同表一并清理，语义与消息删除联动一致）。
+import { getMainMessageStore, clearMainSessionRow } from './dasep-main-longconv.ts'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 
 export const name = 'dasep-session-delete'
@@ -463,6 +466,26 @@ async function clearMeta(sessionId: string): Promise<void> {
       fields: { sessionId },
     })
   }
+  // P1-1：长会话消息镜像清理（会话维度消息表 + 主程序映射行；DAO 未初始化则跳过，幂等）。
+  const mainStore = getMainMessageStore()
+  if (mainStore !== null) {
+    try {
+      await mainStore.removeBySession(sessionId)
+      log().info('已清该会话长会话消息镜像（dasep_session_message）', {
+        where: `${WHERE.file}#clearMeta.mainMessage`,
+        fields: { sessionId },
+      })
+    } catch (error: unknown) {
+      logCatch(log(), { ...WHERE, fn: 'clearMeta.mainMessage' }, error, { sessionId })
+    }
+  } else {
+    log().info('长会话消息镜像 DAO 未初始化，跳过（幂等）', {
+      where: `${WHERE.file}#clearMeta.mainMessage`,
+      fields: { sessionId },
+    })
+  }
+  // P1-1：清主程序会话映射行（dasep_main_session；库未就绪静默，幂等）。
+  await clearMainSessionRow(sessionId)
 }
 
 /**

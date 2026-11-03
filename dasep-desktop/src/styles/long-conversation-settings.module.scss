@@ -1,0 +1,36 @@
+/*
+ * 设置 · 通用 · 长会话 数字输入框（P0-1 骨架配置面）。
+ *
+ * 与数字员工设置页的数字输入框（dasep-employee settings-page.module.scss .num）
+ * **完全同款**：观感对齐「系统管理 · 参数配置」的 .order-input，行为 = 草稿字符串态 →
+ * blur/Enter 才提交（避免「0.」被 Number 吃掉、清空变 0），越界夹取时闪红边不弹窗。
+ *
+ * 颜色一律走主题变量，明暗主题自动跟随。
+ */
+
+.num {
+  width: 92px;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+  transition: 0.15s;
+}
+
+.num:focus {
+  border-color: var(--brand);
+}
+
+/* 输入越界被夹取（提交后闪一下红边，不弹窗、不打断） */
+.numBad,
+.numBad:focus {
+  border-color: var(--red);
+  box-shadow: inset 0 0 0 1px var(--red);
+}

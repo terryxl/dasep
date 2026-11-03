@@ -154,6 +154,15 @@
     - id: dasep-message-delete
       name: '{{DESKTOP_URL}}/host/dasep-message-delete.ts'
 
+    # 主程序长会话补写桥：/api/dasep-main-longconv/*（channel=dasep-main-longconv）。
+    # 方案 A 主程序阶段 2 —— 主程序 Chat.tsx 发送（DSH accepted）后把用户消息镜像到
+    # dasep.db/dasep_session_message（与员工同库同表，P1-1 检索单库统一）+ 主程序会话
+    # 映射表 dasep_main_session；失败 warn 不阻断（fail-open），不改变主程序会话行为。
+    # 删除联动：dasep-message-delete / dasep-session-delete 在各自成功后调用清理。见
+    # host/dasep-main-longconv.ts。
+    - id: dasep-main-longconv
+      name: '{{DESKTOP_URL}}/host/dasep-main-longconv.ts'
+
     # 工具执行结果打标：所有工具结果在模型可见 content 前注入「执行成功！/执行失败！」
     # 独立 text 块（置顶），判定只认 result.isError 布尔（不靠文本匹配）。不动 vendor、不改
     # 编译产物，纯靠 DSH 原生 `tools/post-execute` 瀑布；fail-open 不污染正常结果。见

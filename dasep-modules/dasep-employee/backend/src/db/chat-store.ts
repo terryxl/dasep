@@ -11,13 +11,16 @@
 import { randomUUID } from 'node:crypto'
 import type { IChatMessageStore, ChatMessage, ChatListOptions } from '../domain/index.ts'
 import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
+// P1-2：FTS5 检索索引维护（写入单点：send 成功后同步索引，失败 warn 不阻断）。
+import { indexMessageFts } from './longconv-fts.ts'
 
 const log = () => getDefaultLogger('dasep-employee.store')
 const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/chat-store.ts' }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const USER_ID_RE = /^user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const CONTENT_MAX = 2000
+/** P1-1 参数化前的现状常量（默认 2000）；现读配置见 createChatStore 的 contentMaxChars 选项。 */
+const CONTENT_MAX_DEFAULT = 2000
 const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 200
 
@@ -68,7 +71,18 @@ function parseTaskIds(raw: unknown): string[] {
 }
 
 /** 创建团队聊天室 DAO（宿主/模块开库 + ensure 后调用一次，进程级单例）。 */
-export function createChatStore(db: IAppDb): IChatMessageStore {
+export function createChatStore(
+  db: IAppDb,
+  options?: {
+    /**
+     * P1-1 参数化：群聊聊天室单条消息入库字数上限（现读配置，改配置下一轮即生效）。
+     * 缺省回落 2000（= 现状 dasep_chat_message.content 约束）。
+     */
+    contentMaxChars?: () => number
+  },
+): IChatMessageStore {
+    // P1-1：聊天室入库上限现读配置（与 send 的调用选项 options 同名遮蔽，提前捕获避免冲突）。
+    const contentMaxCharsOption = options?.contentMaxChars
     async function assertTeamExists(teamId: string): Promise<void> {
         const rows = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM dasep_team WHERE id = ?', [teamId])
         if (rows.length === 0 || rows[0]!.n === 0) throw new Error(`[dasep-storage] 消息所属团队不存在: ${teamId}`)
@@ -84,7 +98,8 @@ export function createChatStore(db: IAppDb): IChatMessageStore {
             assertValidTeamId(input.teamId)
             const content = typeof input.content === 'string' ? input.content.trim() : ''
             if (content === '') throw new Error('[dasep-storage] 聊天消息不能为空')
-            if (content.length > CONTENT_MAX) throw new Error(`[dasep-storage] 聊天消息超长（上限 ${CONTENT_MAX} 字）`)
+            const contentMax = Math.min(Math.max(contentMaxCharsOption?.() ?? CONTENT_MAX_DEFAULT, 200), 8000)
+            if (content.length > contentMax) throw new Error(`[dasep-storage] 聊天消息超长（上限 ${contentMax} 字）`)
             await assertTeamExists(input.teamId)
             const senderKind = input.senderKind
             if (senderKind !== 'employee' && senderKind !== 'human') throw new Error('[dasep-storage] senderKind 必须为 employee/human')
@@ -110,6 +125,8 @@ export function createChatStore(db: IAppDb): IChatMessageStore {
             const rows = await db.query<Record<string, unknown>>(`SELECT ${CHAT_COLS} FROM dasep_chat_message WHERE id = ?`, [id])
             const msg = rows.length > 0 ? rowToMessage(rows[0]!) : undefined
             if (!msg) throw new Error(`[dasep-storage] 消息发送后读取失败: ${id}`)
+            // P1-2：FTS 索引维护（写入单点；失败 warn 不阻断——索引是增强项）。
+            await indexMessageFts(db, { messageId: msg.id, source: 'chat', content: msg.content, createdAt: msg.createdAt })
             return msg
         },
 
@@ -169,6 +186,22 @@ export function createChatStore(db: IAppDb): IChatMessageStore {
                 [teamId, ...uniq],
             )
             return removed
+        },
+
+        // P0-2：按 id 批量取消息（群聊历史摘要器读「新增历史」内容用；升序时间线）。
+        // 非法/不存在的 id 幂等跳过（不抛）—— 摘录时消息可能刚被删，读到多少算多少。
+        async getByIds(teamId, ids) {
+            assertValidTeamId(teamId)
+            const uniq = [...new Set(ids.filter((x): x is string => typeof x === 'string' && UUID_RE.test(x)))]
+            if (uniq.length === 0) return []
+            const placeholders = uniq.map(() => '?').join(', ')
+            const rows = await db.query<Record<string, unknown>>(
+                `SELECT ${CHAT_COLS} FROM dasep_chat_message
+                 WHERE team_id = ? AND id IN (${placeholders})
+                 ORDER BY created_at ASC, id ASC`,
+                [teamId, ...uniq],
+            )
+            return rows.map(rowToMessage)
         },
     }
 }

@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { type EmployeeChatKind, type EmployeeDetail, type EmployeeSession, type IEmployeeSessionStore, type ITaskBoardStore, type ITeamStore, type TeamTask, narrowestSandboxMode } from './domain/index.ts'
 import { type DshPromptContentPart, type DshPromptRequest, type SandboxMode, getDbRoot, getDefaultLogger, logCatch, markHeadlessSession, setSandboxMode } from '@dasep-ai/common'
+import type { IMessageStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
 import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, taskDirUnder, teamSharedDir } from './workspace-defaults.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 
@@ -24,6 +25,16 @@ const log = () => getDefaultLogger('dasep-employee.session')
 
 /** 一次发送最多挂几枚附件（防手滑拖一整个文件夹，也防提示词被撑爆）。 */
 const MAX_ATTACHMENTS = 10
+
+/**
+ * EmployeeSession.chat_kind（含 'test'）→ ConversationScenario（'main'|'chat'|'team'|'task'）。
+ * test 维度无对应场景，归一为 'chat'（P1-0 镜像 mapKey 组装用）。
+ */
+export function toScenario(chatKind: string): SessionMapKey['scenario'] {
+  if (chatKind === 'task') return 'task'
+  if (chatKind === 'team') return 'team'
+  return 'chat'
+}
 
 /**
  * 档位归一 / 收窄数学都在 `domain/capabilities.ts`（`asEmployeeSandboxMode` /
@@ -295,6 +306,20 @@ export interface EmployeeSessionService {
         message: string,
         attachments?: readonly DshPromptContentPart[],
     ): Promise<{ accepted: true; employeeId: string; sessionId: string }>
+    /**
+     * 群聊维度投喂（2026-11-03）：每群一条**独立**会话（子键 = teamId），与员工单聊主线隔离。
+     *
+     * 为什么需要：团队 Lead 判定「任务 / 讨论」这类群内唤醒此前走 `sendChat`（单聊主线），
+     * 结果群里那条消息连同 Lead 的回复一起灌进了 Lead 的**私聊**——用户在私聊里看到
+     * 「[任务意图·真人] 团队内收到一条消息…」。群内唤醒必须落在群维度会话里。
+     * cwd = 团队 shared 目录（workspace resolver 的 team 分支），天然按群隔离。
+     */
+    sendTeamChat(
+        employeeId: string,
+        teamId: string,
+        message: string,
+        attachments?: readonly DshPromptContentPart[],
+    ): Promise<{ accepted: true; employeeId: string; sessionId: string }>
     /** S21 叫停：真人/Lead 叫停员工当前轮（interrupted_at 时间戳；不删 inbox；执行方暂停当前轮）。 */
     interrupt(employeeId: string): Promise<EmployeeInterruptResult>
     /** S21 恢复：解除叫停（interrupted_at → null）。 */
@@ -458,6 +483,12 @@ export function createEmployeeSessionService(deps: {
      * 未注入 → 只重开会话、不补课（员工自行读任务板）。
      */
     taskBoard?: Pick<ITaskBoardStore, 'get'>
+    /**
+     * P1-0 双写镜像（方案 A）：DSH 受理成功后的投喂/回复消息镜像到 SQLite
+     * （`IMessageStore.append`，员工实现 = long-conversation-store.ts）。
+     * 未注入 → 镜像关闭（纯 DSH 行为，等价方案 A 落地前）。
+     */
+    messages?: Pick<IMessageStore, 'append'>
 }): EmployeeSessionService {
     /**
      * 团队当前工作空间（期望 cwd），**不建目录**（漂移检测会频繁调用）。
@@ -567,6 +598,18 @@ export function createEmployeeSessionService(deps: {
         return trimmed
     }
 
+    /**
+     * 群维度子键校验：teamId 是会话子键，空/非法会让「每群一条独立会话」退化成共用一条，
+     * 群间上下文就会互相污染。规则同 taskId（UUID 天然满足）。
+     */
+    function requireTeamId(teamId: string): string {
+        const trimmed = typeof teamId === 'string' ? teamId.trim() : ''
+        if (trimmed === '' || !/^[\w-]{1,64}$/.test(trimmed)) {
+            throw new Error(`teamId 非法（须为 1-64 位字母数字/下划线/连字符）: ${String(teamId)}`)
+        }
+        return trimmed
+    }
+
     async function requireActiveEmployee(employeeId: string): Promise<EmployeeDetail> {
         const employee = await deps.employees.get(employeeId)
         if (employee === undefined) throw new Error(`员工不存在: ${employeeId}`)
@@ -658,6 +701,41 @@ export function createEmployeeSessionService(deps: {
     }
 
     /**
+     * P1-0 双写镜像：DSH 受理成功后，把投喂消息镜像到 SQLite（方案 A —— SQLite 收口读/审计/检索权威）。
+     *
+     * 时序纪律：**只在 DSH `accepted` 之后调用**（先 DSH 后镜像）；镜像失败只 warn、绝不阻断
+     * 用户消息（fail-open，与既有链路一致）；非员工会话（getBySession 反查不到）跳过。
+     * 双写一致性收敛在此单点 —— 所有员工会话投喂（sendChat / sendTaskChat / sendTeamChat /
+     * deliverText）都经同一 helper。
+     */
+    async function mirrorFedMessage(sessionId: string, role: 'user' | 'assistant' | 'system', text: string): Promise<void> {
+        const store = deps.messages
+        if (store === undefined) return
+        if (typeof text !== 'string' || text.trim() === '') return
+        let mapKey: SessionMapKey | undefined
+        try {
+            const sess = await deps.sessions.getBySession(sessionId)
+            if (sess === undefined) return
+            mapKey = { scenario: toScenario(sess.chatKind), owner: sess.employeeId, contextKey: sess.sessionKey }
+        } catch (err) {
+            log().warn('双写镜像：会话反查失败（跳过本消息）', { sessionId, error: String(err) })
+            return
+        }
+        try {
+            await store.append({
+                id: randomUUID(),
+                mapKey,
+                role,
+                content: text,
+                createdAt: new Date().toISOString(),
+            })
+        } catch (err) {
+            // fail-open：SQLite 写入失败不阻断投喂（DSH 已受理，用户消息不丢）
+            log().warn('双写镜像：SQLite 写入失败（fail-open，不阻断投喂）', { sessionId, role, error: String(err) })
+        }
+    }
+
+    /**
      * 往指定会话投一条纯文本（`mode=steer`）。**不建会话、不走叫停闸门**：
      * 重开会话后的「补课」必须能投进去，否则新会话等于空转。
      * 失败只 warn（会话已建好，员工仍可读任务板/状态 md 自行恢复）。
@@ -672,6 +750,7 @@ export function createEmployeeSessionService(deps: {
                     where: 'dasep-employee/employee-session-service#deliverText',
                     fields: { sessionId, chars: text.length },
                 })
+                await mirrorFedMessage(sessionId, 'user', text)
                 return true
             }
             return false
@@ -1114,6 +1193,8 @@ export function createEmployeeSessionService(deps: {
             await deps.sessions.bumpRebuildCounter(employeeId, 'chat', 'turn', '').catch((err: unknown) => {
                 log().warn('轮次计数失败（旁路，不影响投递结果）', { employeeId, sessionId: opened.sessionId, error: String(err) })
             })
+            // P1-0 双写镜像：DSH 受理成功 → SQLite（fail-open，不阻断）
+            await mirrorFedMessage(opened.sessionId, 'user', text)
             return { accepted: true, employeeId, sessionId: opened.sessionId }
         },
 
@@ -1189,6 +1270,55 @@ export function createEmployeeSessionService(deps: {
                 where: 'dasep-employee/employee-session-service#sendTaskChat',
                 fields: { employeeId, taskId: key, sessionId: opened.sessionId, requestId },
             })
+            // P1-0 双写镜像：DSH 受理成功 → SQLite（fail-open，不阻断）
+            await mirrorFedMessage(opened.sessionId, 'user', text)
+            return { accepted: true, employeeId, sessionId: opened.sessionId }
+        },
+
+        async sendTeamChat(employeeId, teamId, message, attachments): Promise<{ accepted: true; employeeId: string; sessionId: string }> {
+            const text = typeof message === 'string' ? message.trim() : ''
+            const parts = normalizeAttachments(attachments)
+            if (text === '' && parts.length === 0) throw new Error('消息不能为空')
+            // 幂等 open：无群会话先建（每群独立会话，子键 = teamId）。
+            const key = requireTeamId(teamId)
+            const opened = await openChatImpl(employeeId, 'team', key)
+            // 叫停闸门：与单聊/任务同口径（当前叫停只覆盖 chat + task，team 维度恒通过）。
+            await assertNotInterrupted(employeeId, 'team', key)
+            const dsh = deps.getDshSessions()
+            if (dsh === undefined || typeof dsh.prompt !== 'function') {
+                throw new Error('DSH 会话服务未装配（sessionController.prompt 缺失），无法发送消息')
+            }
+            const content: DshPromptContentPart[] = text === '' ? [...parts] : [{ type: 'text', text }, ...parts]
+            const requestId = `employee-team-chat-${randomUUID()}`
+            log().info('投喂员工群聊会话消息 → 进入执行', {
+                where: 'dasep-employee/employee-session-service#sendTeamChat',
+                fields: { employeeId, teamId: key, sessionId: opened.sessionId, chars: text.length, attachments: parts.length, requestId },
+            })
+            let accepted: { accepted: boolean }
+            try {
+                accepted = await dsh.prompt({
+                    requestId,
+                    sessionId: opened.sessionId,
+                    mode: 'steer',
+                    content,
+                }, new AbortController().signal)
+            } catch (err) {
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts', fn: 'sendTeamChat' }, err, { employeeId, teamId: key, sessionId: opened.sessionId, requestId })
+                throw err
+            }
+            if (!accepted.accepted) {
+                log().warn('DSH 会话拒绝受理群聊消息', {
+                    where: 'dasep-employee/employee-session-service#sendTeamChat',
+                    fields: { employeeId, teamId: key, sessionId: opened.sessionId, requestId },
+                })
+                throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
+            }
+            log().info('员工群聊会话 turn 已受理（进入模型执行）', {
+                where: 'dasep-employee/employee-session-service#sendTeamChat',
+                fields: { employeeId, teamId: key, sessionId: opened.sessionId, requestId },
+            })
+            // P1-0 双写镜像：DSH 受理成功 → SQLite（fail-open，不阻断；群聊聊天室消息不经此 —— S11）
+            await mirrorFedMessage(opened.sessionId, 'user', text)
             return { accepted: true, employeeId, sessionId: opened.sessionId }
         },
     }

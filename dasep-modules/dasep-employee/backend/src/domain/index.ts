@@ -10,6 +10,8 @@ export * from './task-router.ts'
 export * from './meeting-summary.ts'
 export * from './quota.ts'
 export * from './chat-router.ts'
+// 2026-11-03：群聊 Router 的 L0 判定链 + L1 输出解析（纯函数；执行副作用在 employee-rpc）。
+export * from './team-router.ts'
 export * from './configuredLlm.ts'
 export * from './task-fault.ts'
 export * from './employee-settings.ts'

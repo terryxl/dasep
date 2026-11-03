@@ -54,6 +54,19 @@ export interface Employee {
     capabilityTags: string[]
     /** 头像 id（前端头像目录的稳定键，如 'a01'；null=未设置 → 前端按名字映射/默认头像渲染）。 */
     avatar: string | null
+    /**
+     * Router 模型（2026-11-03 群聊 Router）：本员工担任**团队 Lead / 群助理**时，无 @ 消息
+     * 归属判定（L1）用的便宜模型，格式 `<provider>:<modelId>`。
+     * 空串 = 未设置 → Router L1 走壳侧默认模型（office LLM 桥的 defaultProvider/defaultModel）。
+     */
+    routerModel: string
+    /**
+     * 严格模式（2026-11-03 群聊 Router，默认关）：
+     *   false（默认）= 状态类消息（进度/还在/忙/好了吗…）由 L0 正则识别，助理直接应答，不惊动模型；
+     *   true  = 跳过状态正则，状态类消息也交给 L1 Router 判定归属。
+     * 语义归属：跟 Router 走 —— 读**团队 Lead** 的这一位（Lead 缺省/未设 = 关）。
+     */
+    strictMode: boolean
     createdAt: number
     updatedAt: number
 }
@@ -93,6 +106,10 @@ export interface EmployeeInput {
     capabilityTags?: string[]
     /** 头像 id（前端头像目录键；null=清除回默认头像）。 */
     avatar?: string | null
+    /** Router 模型（L1 归属判定用的便宜模型，`<provider>:<modelId>`；''/未传 = 跟随全局默认）。 */
+    routerModel?: string
+    /** 严格模式（默认关；开 = 状态类消息不走红尘正则直答，交 L1 Router 判定）。 */
+    strictMode?: boolean
 }
 
 /** dasep_team 行（领域对象；策略列存 JSON 字符串，本层反序列化为对象） */
@@ -421,6 +438,57 @@ export interface IMailboxStore {
 }
 
 // ---------------------------------------------------------------------------
+// 群聊 FIFO 待办队列（2026-11-03 Router：忙时纯 @ 新需求入队，不打断当前轮）
+// ---------------------------------------------------------------------------
+
+/** 队列项状态：pending=已入队待投喂；delivered=已投进员工会话（DSH inbox 排队接续）。 */
+export type InboxQueueState = 'pending' | 'delivered'
+
+/**
+ * dasep_employee_inbox_queue 行（群聊 FIFO 待办队列）。
+ *
+ * 语义：员工正在执行时，群里 @ 它的新需求**不建任务、不抢跑**——先落队列表 +
+ * `session/prompt mode:'queue'` 追加进它正在跑的会话（DSH 自身的 FIFO 保证当前轮结束后
+ * 按序接续）。队列表是**可见性层**：真人能看到「X 名下排了 N 条」，投喂成功即记 delivered。
+ */
+export interface InboxQueueItem {
+    id: string
+    teamId: string
+    /** 目标员工（被 @ 且正在忙的那位）。 */
+    employeeId: string
+    /** 原始消息正文（投喂给员工时原样带上）。 */
+    content: string
+    senderName: string
+    state: InboxQueueState
+    createdAt: number
+    deliveredAt: number | null
+}
+
+/** 入队入参 */
+export interface InboxQueueEnqueueInput {
+    teamId: string
+    employeeId: string
+    content: string
+    senderName: string
+}
+
+/** 群聊 FIFO 待办队列 DAO 契约（实现层 dasep-storage；createInboxQueueStore(db)）。 */
+export interface IInboxQueueStore {
+    /** 入队（content 非空 ≤2000；返回落库行）。 */
+    enqueue(input: InboxQueueEnqueueInput): Promise<InboxQueueItem>
+    /** 某员工在某团队的 pending 数（入队回执「第 N 位」用）。 */
+    countPending(teamId: string, employeeId: string): Promise<number>
+    /** 团队队列视图（created_at 升序；state 可选过滤；面板展示用）。 */
+    listByTeam(teamId: string, opts?: { state?: InboxQueueState; limit?: number }): Promise<InboxQueueItem[]>
+    /** 标记已投喂（幂等；返回是否本次置位）。 */
+    markDelivered(id: string): Promise<boolean>
+    /** 批量标记已投喂（机会式排空：员工空闲判定后按员工+团队一把置位；返回置位数）。 */
+    markDeliveredByEmployee(teamId: string, employeeId: string): Promise<number>
+    /** 群聊删除后清队列（幂等；返回删除行数）。 */
+    removeByTeam(teamId: string): Promise<number>
+}
+
+// ---------------------------------------------------------------------------
 // S13 共享任务板（照 agent-team「共享任务板」语义：任务=完整版本化快照、
 // blockedBy DAG、CAS expectedRevision、owner claim/释放/Lead 分配）
 // ---------------------------------------------------------------------------
@@ -670,6 +738,32 @@ export interface IChatMessageStore {
      * 没有工具调用/模型上下文需要级联 —— 硬删行即完整语义。
      */
     removeMany(teamId: string, ids: readonly string[]): Promise<number>
+    /**
+     * 按 id 批量取消息（created_at 升序时间线；P0-2 群聊历史摘要器取「新增历史」内容用）。
+     * 非法/不存在的 id 幂等跳过（不抛）；空输入返回空数组。
+     */
+    getByIds(teamId: string, ids: readonly string[]): Promise<ChatMessage[]>
+}
+
+/** 团队历史摘要缓存行（P0-2：超窗历史 LLM 摘要的持久缓存；表 dasep_team_digest，PK = team_id）。 */
+export interface TeamDigestRow {
+    /** 团队 UUID */
+    teamId: string
+    /** 已纳入摘要的最新历史消息 id（窗口起点之前的最后一条历史；增量判定的边界） */
+    digestUntilId: string
+    /** 摘要文本（渲染时再按 summary.maxChars 截断） */
+    summary: string
+    /** 最近一次更新（ms epoch） */
+    updatedAt: number
+}
+
+/** 团队历史摘要缓存 DAO 契约（实现层 db/team-digest-store.ts；createTeamDigestStore(db)） */
+export interface ITeamDigestStore {
+    get(teamId: string): Promise<TeamDigestRow | undefined>
+    /** 整行覆盖（幂等；冲突即更新，供窗口滑动后的增量演进） */
+    upsert(row: TeamDigestRow): Promise<void>
+    /** 删除缓存行（群聊消息被删后置失效；幂等）。摘要只是投喂提示词素材，删了下次投喂重建。 */
+    invalidate(teamId: string): Promise<void>
 }
 
 /** 会议发言者（员工 UUID 或真人 user:<uuid>；真人投票/发言同走 transcript）。 */
@@ -962,12 +1056,50 @@ export interface AuditRecord extends AuditEntry {
     created_at: number
 }
 
+/**
+ * P0-5 记忆面月度成本聚合行（`memoryCostMonthly` 返回；按月 × 员工 × 团队 × action 汇总）。
+ *
+ * token 来自 `dasep_audit.detail_json`（`$.inputTokens` / `$.outputTokens`）——
+ * 记忆面调用无供应商 usage，全部为 ≈3.6 字/token 的估算值（detail_json.estimated=true）。
+ */
+export interface MemoryCostRow {
+    /** 月份桶（本地时区，`YYYY-MM`）。 */
+    month: string
+    /** 员工 UUID（human 触发 / 无员工归属时为 null）。 */
+    employeeId: string | null
+    /** 团队 UUID（可空）。 */
+    teamId: string | null
+    /** 记忆面动作名（memory/summarize / memory/distill / memory/retrieve）。 */
+    action: string
+    /** 估算输入 token 合计。 */
+    inputTokens: number
+    /** 估算输出 token 合计。 */
+    outputTokens: number
+    /** 该桶内审计事件条数（= 记忆面调用次数）。 */
+    calls: number
+}
+
+/** P0-5 记忆面月度成本聚合过滤（全部可选，叠加 AND；month 形如 `YYYY-MM`）。 */
+export interface MemoryCostFilter {
+    employeeId?: string
+    teamId?: string
+    /** 只看某类记忆动作（如只看 memory/retrieve）；省略 = 全部 memory/*。 */
+    action?: string
+    /** 指定月份（`YYYY-MM`）；省略 = 全部月份。 */
+    month?: string
+}
+
 /** 审计 DAO 契约（实现层 dasep-storage；createAuditStore(db)）。 */
 export interface IAuditStore {
     /** 落一条审计（写失败不阻断业务：调用方 catch 后 warn；幂等语义=每次调用一行） */
     record(input: AuditEntry): Promise<AuditRecord>
     /** 审计查询（createdAt 降序；支持过滤 + before 游标；员工/团队删除后历史行仍可查） */
     list(filter?: AuditFilter): Promise<AuditRecord[]>
+    /**
+     * P0-5：记忆面成本月度聚合 —— `dasep_audit` 中 `memory/*` 事件按月 × 员工 × 团队 ×
+     * action GROUP BY，sum detail_json 里的估算 token。无记忆事件返回空数组（不报错）。
+     */
+    memoryCostMonthly(filter?: MemoryCostFilter): Promise<MemoryCostRow[]>
 }
 
 // ---------------------------------------------------------------------------

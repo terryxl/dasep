@@ -60,6 +60,18 @@ export interface ChainEntry {
    *  （tests/chain-entries.test.ts 锁了那两个 title 格式）。
    */
   tokens?: string;
+  /**
+   * 结构化数值 token（供「第 N 轮问答」标题汇总用，dasep-common `summarizeTurnTokens` 消费）：
+   *  - prompt / inject / request：字符估算的输入 token（≈，CHARS_PER_TOKEN）；
+   *  - reply 有真实 usage：usage.inputTokens（真值，非估算）；无 usage：null。
+   */
+  inputTokens?: number | null;
+  /**
+   * 结构化数值输出 token：
+   *  - reply 有真实 usage：usage.outputTokens（真值）；无 usage：按回复文本字符估算（≈）；
+   *  - 非 reply：undefined。
+   */
+  outputTokens?: number | null;
 }
 
 /** 发送给模型的上下文条目（重构的"提示词"）。 */
@@ -189,9 +201,10 @@ export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | nu
           title: `注入上下文 · ${label} · ${text.length} 字 ≈ ${fmtTok(estimateTokens(text.length))} tok`,
           detail: text,
           callId: null,
+          inputTokens: estimateTokens(text.length),
         };
       }
-      return { kind: "prompt", type, seq, at: time, title: text, detail: text, callId: null, tokens: `≈ ${fmtTok(estimateTokens(text.length))} tok` };
+      return { kind: "prompt", type, seq, at: time, title: text, detail: text, callId: null, tokens: `≈ ${fmtTok(estimateTokens(text.length))} tok`, inputTokens: estimateTokens(text.length) };
     }
     case "system/message": {
       // 系统提示：每次请求都整份重发（底座第二大头，实测 3051 字符 ≈ 848 tok）。
@@ -207,6 +220,7 @@ export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | nu
         title: `请求底座 · 系统提示 · ${text.length} 字 ≈ ${fmtTok(estimateTokens(text.length))} tok`,
         detail: text,
         callId: null,
+        inputTokens: estimateTokens(text.length),
       };
     }
     case "request/header": {
@@ -244,6 +258,7 @@ export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | nu
         detail,
         callId: null,
         tools,
+        inputTokens: estimateTokens(toolChars),
       };
     }
     case "assistant/attempt": {
@@ -255,7 +270,23 @@ export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | nu
       const msg = asRecord(data?.message);
       const content = (msg && asArr(msg.content)) ?? [];
       const text = textOfContent(content);
-      return { kind: "reply", type, seq, at: time, title: "模型回复", detail: text, callId: null };
+      // reply：优先真实 usage（data.usage.inputTokens/outputTokens），缺 usage 回退字符估算。
+      // tokSuffix 同时渲染尾缀字符串（`in X · out Y tok` / `≈ X tok`）与结构化数值。
+      const u = usageOf(data);
+      const estimatedOut = estimateTokens(text.length);
+      const tokens = tokSuffix(data, text.length);
+      return {
+        kind: "reply",
+        type,
+        seq,
+        at: time,
+        title: "模型回复",
+        detail: text,
+        callId: null,
+        tokens,
+        inputTokens: u ? u.in : null,
+        outputTokens: u ? u.out : estimatedOut,
+      };
     }
     case "tool/call": {
       const name = asStr(data?.name) ?? "工具";

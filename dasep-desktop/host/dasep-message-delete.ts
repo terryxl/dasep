@@ -13,11 +13,14 @@
  *   2. 对每个目标节点（按 surface 顺序，一次快照内定位）：
  *        a. `session.append('compaction/prune', { shadowedRange, shadowedSeqs, shadowedTokenCount })`
  *           —— 影子定价事件（log-only，不进 surface），token 计量消费方可据此扣除被删内容；
- *        b. `session.append('system/message', { message: { role:'system', content: [] } },
+ *        b. `session.append('system/message', { turn, step,
+ *           message: { id, role:'system', content: [] } },
  *           { surfaceOp: { op:'replace', startSeq, endSeq }, sourceEventSeqs })`
  *           —— 空内容 system/message 被 `deriveEventMessage` 投影为 null（surface.ts
  *           120-158 行），该节点从 `deriveMessages()` 输出消失 = 从模型上下文真正移除；
  *           `sourceEventSeqs` 覆盖被影射节点（`assertSourceEventReferences` 要求）。
+ *           ⚠️ turn/step/id 三个字段是 v4 持久化格式硬性要求（2026-11-02 修复，
+ *           详见 shellTurnStep 注释）——缺失会导致删除后该会话所有新 turn 秒死。
  *   3. 视图移除**无需前端新代码**：useChatSession.ts#applyEvent 已原生处理
  *      `surfaceOp=replace`（为 compaction 折叠前缀而建），收到即从视图移除
  *      seq∈[startSeq,endSeq] 的消息；替换事件本身（system/message）不渲染气泡。
@@ -39,9 +42,13 @@
  * channel 常量两端各自维护（与 dasep-session-delete 同款：字符串镜像）。
  */
 
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { getMessageMetaStore } from './dasep-meta.ts'
+// P1-1 主程序阶段 2：消息删除联动清理长会话消息镜像（dasep.db/dasep_session_message；
+// 与 dasep_message_meta 幽灵清理同口径——被 surface replace 移除的消息，镜像一并删）。
+import { getMainMessageStore } from './dasep-main-longconv.ts'
 
 export const name = 'dasep-message-delete'
 
@@ -106,6 +113,40 @@ interface SessionsLike {
 /** token-meter 最小面（启发式定价，compaction/prune 载荷用）。 */
 interface TokenMeterLike {
   estimateMessage(message: MessageLike): number
+}
+
+/**
+ * 推断替换壳事件必须携带的 v4 持久化格式字段（turn/step）。
+ *
+ * 为什么必须有：v4 会话格式编码器对**每一条** `system/message` 事件强制
+ * `data.turn` / `data.step` 为正整数（session-format-v3-to-v4 的
+ * `assertV4SystemMessageFields` → `sessionFormatCount`），且 `message.id`
+ * 必须为非空字符串。缺失时持久化编码抛
+ * 「system/message turn must be a non-negative safe integer」——异常沿 append
+ * 冒泡，把触发编码的那次 append 一并炸掉（2026-11-02 实测：整会话删除后，
+ * 该会话所有新 turn 全部秒死、消息有去无回，且磁盘 jsonl 永久停在删除前）。
+ *
+ * 取值口径：`assistant/message` 自带 turn/step（直接继承）；`user/message`
+ * 不带 turn（user 事件不在 step 作用域内），从该节点向前扫描日志取最近一个
+ * 携带 turn 的事件（上限 500 行，防超大日志）；全新会话无任何 turn 时回落
+ * 1/1。壳事件是零内容占位（投影为 null、不进模型上下文），turn/step 仅满足
+ * 持久化格式契约，不参与任何运行时不变量。
+ */
+function shellTurnStep(session: SessionLike, seq: number, event: EventLike): { turn: number; step: number } {
+  if (event.type === 'assistant/message') {
+    const d = event.data as { turn?: unknown; step?: unknown }
+    if (typeof d.turn === 'number' && Number.isSafeInteger(d.turn) && d.turn >= 1) {
+      return { turn: d.turn, step: typeof d.step === 'number' && Number.isSafeInteger(d.step) && d.step >= 1 ? d.step : 1 }
+    }
+  }
+  const floor = Math.max(0, seq - 500)
+  for (let s = seq - 1; s >= floor; s--) {
+    const e = session.eventAt(s)
+    if (e === undefined) continue
+    const t = (e.data as { turn?: unknown }).turn
+    if (typeof t === 'number' && Number.isSafeInteger(t) && t >= 1) return { turn: t, step: 1 }
+  }
+  return { turn: 1, step: 1 }
 }
 
 /** 从事件里取 DSH MessageId；非消息事件返回 undefined。 */
@@ -329,7 +370,15 @@ export function apply(ctx: unknown): void {
           })
           // 空 system/message 替换：该节点从模型上下文投影消失；sourceEventSeqs
           // 必须覆盖被影射节点（surface.ts assertSourceEventReferences）。
-          session.append('system/message', { message: { role: 'system', content: [] } }, {
+          // ⚠️ v4 持久化格式要求 system/message 事件必须带正整数 turn/step 与
+          // 非空 message.id（assertV4SystemMessageFields）——2026-11-02 之前缺
+          // 这三个字段，导致删除后该会话所有新 turn 在落盘编码时秒死。
+          const shell = shellTurnStep(session, seq, event)
+          session.append('system/message', {
+            turn: shell.turn,
+            step: shell.step,
+            message: { id: randomUUID(), role: 'system', content: [] },
+          }, {
             surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },
             sourceEventSeqs: [seq],
           })
@@ -351,6 +400,17 @@ export function apply(ctx: unknown): void {
                 messageId: id,
               })
             })))
+          }
+          // P1-1：同步清理长会话消息镜像（dasep_session_message 对应行，幂等；单步失败不阻断）。
+          const mainStore = getMainMessageStore()
+          if (mainStore !== null) {
+            await mainStore.removeByIds(sessionId, removedIds).catch((error: unknown) => {
+              logCatch(log(), { ...WHERE, fn: 'apply.handler.clearMainMessage' }, error, {
+                channel: CHANNEL,
+                sessionId,
+                messageIdCount: removedIds.length,
+              })
+            })
           }
         }
         respond(s, {

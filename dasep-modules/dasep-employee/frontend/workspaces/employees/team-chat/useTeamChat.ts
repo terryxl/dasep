@@ -54,6 +54,13 @@ export interface TeamChatTransport {
      */
     followup?(input: { teamId: string; content: string; targetEmployeeId: string }): Promise<{ queued: boolean }>
     /**
+     * 手动转交（可选，2026-11-03 Router）：把「目标不可用」的那条消息交给团队 Lead 判定。
+     * 不实现 = 不渲染转交按钮。
+     */
+    transfer?(input: { teamId: string; content: string }): Promise<{ transferred: boolean }>
+    /** 待办队列视图（可选，2026-11-03）：员工忙时排队的 pending 明细。不实现 = 不出队列面板。 */
+    queue?(teamId: string): Promise<Array<{ employeeId: string; employeeName: string; pending: number; items: Array<{ id: string; content: string; senderName: string; createdAt: number }> }>>
+    /**
      * 任务状态（可选，2026-10-31）：消息带 `taskIds` 时按 id 批量取最新状态，
      * 用于渲染「本次任务拆分」卡片（与单聊同一套模板）。不实现 = 群聊不显示卡片。
      */

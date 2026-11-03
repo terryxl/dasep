@@ -43,6 +43,13 @@ import {
   setSkillAutoInvoke,
 } from "../../store/skillAutoInvokeStore";
 import {
+  useLongConversationConfig,
+  initLongConversationSettings,
+  setLongConversationConfig,
+} from "../../store/longConversationSettingsStore";
+import type { LongConversationConfig } from "@dasep-ai/common";
+import s from "../../styles/long-conversation-settings.module.scss";
+import {
   getDefaultPermission,
   setDefaultPermission,
   PERMISSION_MODES,
@@ -58,6 +65,99 @@ const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemeChoice }> = [
   { label: "浅色", value: "light" },
   { label: "跟随系统", value: "system" },
 ];
+
+/**
+ * 数字输入行（设置 · 通用 · 长会话用）：草稿字符串态 → blur/Enter 才提交，
+ * 避免「0.」被 Number 吃掉、清空变 0；提交时按 decimals 四舍五入 + 越界夹取，
+ * 夹取闪红边不弹窗。与数字员工设置页的 NumRow（dasep-employee settings.tsx）同款行为，
+ * 输入框样式见 long-conversation-settings.module.scss。
+ */
+function NumRow(props: {
+  label: string
+  desc: string
+  value: number
+  min: number
+  max: number
+  /** 小数位（不传 = 整数，提交时四舍五入）。 */
+  decimals?: number
+  /** 写盘失败标记（与 Toggle 行同款「未保存」）。 */
+  failed?: boolean
+  onChange: (v: number) => void
+}) {
+  const { value, min, max, decimals, onChange } = props;
+  const [draft, setDraft] = useState<string>(() => String(value));
+  const [bad, setBad] = useState(false);
+  const badTimer = useRef<number | null>(null);
+
+  // 外部值变化（挂载回填 / 回读归一）→ 同步草稿。输入过程中 value 不变，故不会打断输入。
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  useEffect(
+    () => () => {
+      if (badTimer.current !== null) window.clearTimeout(badTimer.current);
+    },
+    [],
+  );
+
+  const commit = (): void => {
+    const text = draft.trim();
+    const n = text === "" ? Number.NaN : Number(text);
+    if (!Number.isFinite(n)) {
+      // 空 / 非法：回退到已生效值，绝不把脏值写进配置
+      setDraft(String(value));
+      return;
+    }
+    const rounded =
+      decimals === undefined ? Math.round(n) : Math.round(n * 10 ** decimals) / 10 ** decimals;
+    const clamped = Math.min(max, Math.max(min, rounded));
+    if (clamped !== value) onChange(clamped);
+    setDraft(String(clamped));
+    if (clamped !== rounded) {
+      setBad(true);
+      if (badTimer.current !== null) window.clearTimeout(badTimer.current);
+      badTimer.current = window.setTimeout(() => setBad(false), 900);
+    }
+  };
+
+  return (
+    <div className={styles.row}>
+      <div className={styles.rowMain}>
+        <div className={styles.lb}>{props.label}</div>
+        <div className={styles.ds}>{props.desc}</div>
+      </div>
+      <div className={styles.val}>
+        <input
+          className={bad ? `${s.num} ${s.numBad}` : s.num}
+          type="text"
+          inputMode={decimals === undefined ? "numeric" : "decimal"}
+          value={draft}
+          aria-label={props.label}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              commit();
+              e.currentTarget.blur();
+            } else if (e.key === "Escape") {
+              setDraft(String(value));
+              e.currentTarget.blur();
+            }
+          }}
+        />
+        {props.failed ? (
+          <span
+            className={styles.gateErr}
+            title="写入失败：本次改动未生效（原因见 app.log 的 dasep-ui.longConversation 记录）"
+          >
+            未保存
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 /**
  * 设置 · 通用
@@ -107,6 +207,27 @@ export default function GeneralSettings() {
   useEffect(() => {
     void loadGateConfig();
   }, []);
+
+  // ── 长会话（P0-1 骨架配置面；默认值沿用调研结论，当前不接线消费，见 store 头注释）──
+  // 真源 = config.yml 顶层 `longConversation` 键（与数字员工的 employeeModule.longConversation
+  // **同构但独立**：不同顶层键、各自持久化）。启动时已由 main.tsx 的 initLongConversationSettings()
+  // 读入 store，这里只订阅；挂载时再补一次幂等 init（兜 config 桥未就绪的场景），
+  // 失败保留旧值只记 error —— 抖动不让控件闪成「不可用」。
+  const { values: lc, error: lcError } = useLongConversationConfig();
+  const [lcBusy, setLcBusy] = useState(false);
+  const [lcFailed, setLcFailed] = useState(false);
+
+  useEffect(() => {
+    void initLongConversationSettings();
+  }, []);
+
+  const applyLongConversation = (next: LongConversationConfig): void => {
+    if (lcBusy) return;
+    setLcBusy(true);
+    void setLongConversationConfig(next)
+      .then((ok) => setLcFailed(!ok))
+      .finally(() => setLcBusy(false));
+  };
 
   // ── 聊天历史文档展示模式（两档 tab，乐观更新 + 一次写回）──
   // 真源 = config.yml 的 `chatDocDisplay`（与「工作步骤展示 / 模型调用链」同桥同文件）；
@@ -449,6 +570,126 @@ export default function GeneralSettings() {
               )}
             </div>
           </div>
+        </section>
+
+        {/* 长会话（P0-1 骨架配置面）：与数字员工 settings 的「长会话」分组**同构但独立** ——
+            这里落 config.yml 顶层 `longConversation` 键（员工落在 employeeModule.longConversation，
+            各自 schema / 默认值 / 持久化，互不影响）。默认值沿用调研结论：compaction 0.8 /
+            retain 0.16 / 摘要开 / 长期记忆关（主程序任务对话现状无记忆注入，D1）。
+            ★ 当前为骨架配置，**不接线消费**（见 store/longConversationSettingsStore.ts 头注释），
+            由 P0-2（历史摘要）/ P1-1（记忆检索）落地后生效。 */}
+        <section className={styles.card}>
+          <div className={styles.gt}>长会话</div>
+          {lc === null ? (
+            <div className={styles.row}>
+              <div className={styles.rowMain}>
+                <div className={styles.lb}>长会话配置</div>
+                <div className={styles.ds}>
+                  {lcError === null ? "读取中…" : "读取失败（config.yml 不可读）"}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* 历史摘要：DSH compaction 本就自带 LLM 摘要（默认 80% 触发），
+                  本开关是统一控制位 —— P0-2 落地后关掉即停用摘要替换。 */}
+              <div className={styles.row}>
+                <div className={styles.rowMain}>
+                  <div className={styles.lb}>历史摘要</div>
+                  <div className={styles.ds}>对话历史过旧时由模型总结成摘要替换旧消息。现状由 DSH 自动压缩（compaction-basic）兜底，本开关是主程序侧统一控制位（P0-2 接线）。默认开启。</div>
+                </div>
+                <div className={styles.val}>
+                  <Toggle
+                    on={lc.summary.enabled}
+                    onChange={(on) =>
+                      applyLongConversation({ ...lc, summary: { ...lc.summary, enabled: on } })
+                    }
+                  />
+                  {lcFailed ? (
+                    <span
+                      className={styles.gateErr}
+                      title="写入失败：本次改动未生效（原因见 app.log 的 dasep-ui.longConversation 记录）"
+                    >
+                      未保存
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <NumRow
+                label="上下文压缩阈值"
+                desc="上下文占用达到该比例即触发一次压缩。默认 0.8，沿用 DSH compaction-basic 阈值。"
+                value={lc.dialog.slidingWindow.compactionThresholdRatio}
+                min={0.5}
+                max={0.95}
+                decimals={2}
+                failed={lcFailed}
+                onChange={(v) =>
+                  applyLongConversation({
+                    ...lc,
+                    dialog: {
+                      ...lc.dialog,
+                      slidingWindow: { ...lc.dialog.slidingWindow, compactionThresholdRatio: v },
+                    },
+                  })
+                }
+              />
+              <NumRow
+                label="保留原文尾部比例"
+                desc="压缩时保留最近原文的比例。默认 0.16，与 DSH retainRatio 对齐。"
+                value={lc.dialog.slidingWindow.retainRatio}
+                min={0.05}
+                max={0.5}
+                decimals={2}
+                failed={lcFailed}
+                onChange={(v) =>
+                  applyLongConversation({
+                    ...lc,
+                    dialog: {
+                      ...lc.dialog,
+                      slidingWindow: { ...lc.dialog.slidingWindow, retainRatio: v },
+                    },
+                  })
+                }
+              />
+              <NumRow
+                label="摘要段字数上限"
+                desc="单段摘要的最大字符数，防止反复压缩后「摘要的摘要」无限膨胀。默认 1200。"
+                value={lc.summary.maxChars}
+                min={200}
+                max={8000}
+                failed={lcFailed}
+                onChange={(v) =>
+                  applyLongConversation({ ...lc, summary: { ...lc.summary, maxChars: v } })
+                }
+              />
+              {/* 长期记忆：主程序任务对话现状无记忆注入（D1），开关默认关；P1-1 检索落地后接线。 */}
+              <div className={styles.row}>
+                <div className={styles.rowMain}>
+                  <div className={styles.lb}>长期记忆</div>
+                  <div className={styles.ds}>是否在任务对话中注入长期记忆（用户画像 / 偏好积累）。主程序现状无记忆层，默认关闭；P1-1 检索落地后接线。</div>
+                </div>
+                <div className={styles.val}>
+                  <Toggle
+                    on={lc.memory.enabled}
+                    onChange={(on) =>
+                      applyLongConversation({ ...lc, memory: { ...lc.memory, enabled: on } })
+                    }
+                  />
+                  {lcFailed ? (
+                    <span
+                      className={styles.gateErr}
+                      title="写入失败：本次改动未生效（原因见 app.log 的 dasep-ui.longConversation 记录）"
+                    >
+                      未保存
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <div className={styles.hint}>
+                骨架配置：本组默认值沿用调研结论（compaction 0.8 / retain 0.16 / 摘要开 / 长期记忆关），当前不接线消费，由 P0-2（历史摘要）与 P1-1（记忆检索）落地后生效。
+              </div>
+            </>
+          )}
         </section>
 
         <section className={styles.card}>

@@ -518,11 +518,11 @@ export default function Employees() {
             employees={employees}
             rpc={rpc}
             editTeam={teamEdit}
-            onCreated={() => {
+            onCreated={(team) => {
               void reload()
-              // 编辑保存成功后**留在当前页**（用户口径：看到顶部 5 秒成功 toast 与已保存的值，不跳回）；
-              // 新建群聊仍回到列表（新建后没有「当前编辑对象」可留）。
-              if (teamEdit === null) { setPage(null); setTeamEdit(null) }
+              // 新建群聊：创建成功后直接跳到该群聊窗口（req：创建完群自动进入聊天）。
+              // 编辑保存成功后**留在当前页**（用户口径：看到顶部 5 秒成功 toast 与已保存的值，不跳回）。
+              if (teamEdit === null && team) openTeamPanel(team.id)
             }}
           />
         </Suspense>
@@ -647,13 +647,13 @@ export default function Employees() {
             rpc={rpc}
             onSaved={(emp, tryChat) => {
               // 编辑（「设置」入口）：留在当前页，只把编辑目标换成最新落库快照（头部名字/头像跟着更新）
-              // + 刷新左栏数据；新建：回列表页，便于确认新员工已就位。
+              // + 刷新左栏数据；新建：创建成功后直接跳到该员工单聊窗口（req：创建完数字员工自动进入聊天）。
               if (wizardEdit !== null) {
                 setWizardEdit(emp)
                 void reload()
               } else {
-                setPage(null)
                 void reload()
+                openChatPanel(emp.id)
               }
               // 试聊：立即打开该员工单聊（chatOpen 幂等新建会话 → 装配 persona/能力）
               if (tryChat) openChatPanel(emp.id)

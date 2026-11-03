@@ -15,10 +15,18 @@ export * from './employee-market-store.ts'
 export * from './mailbox-store.ts'
 export * from './task-board-store.ts'
 export * from './chat-store.ts'
+// P1-0：会话维度消息镜像 DAO（方案 A 双写点；读/审计/检索权威数据源）。
+export * from './session-message-store.ts'
+// P1-2：长期记忆检索（FTS5 索引维护 + retrieve 实现，IMemoryStore 检索扩展点数据面）。
+export * from './longconv-fts.ts'
+// P0-2：群聊历史摘要缓存 DAO（超窗历史 LLM 摘要的持久缓存）。
+export * from './team-digest-store.ts'
 export * from './meeting-store.ts'
 export * from './audit-store.ts'
 export * from './im-bridge-store.ts'
 export * from './lead-intent-store.ts'
 export * from './personal-task-store.ts'
+// 群聊 FIFO 待办队列（2026-11-03 群聊 Router：忙时纯 @ 新需求入队，不抢跑）。
+export * from './inbox-queue-store.ts'
 // G1（2026-11-01）：常驻职责（Routine）DAO + 事件入队。
 export * from './routine-store.ts'

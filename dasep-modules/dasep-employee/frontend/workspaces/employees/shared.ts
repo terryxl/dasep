@@ -105,6 +105,22 @@ export function fmtTime(ts: number): string {
     : `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
+/* ── 「目标不可用」回执（2026-11-03）──
+ * 后端 `formatUnavailableHint` 生成的助理回执末尾附原文，前端据此渲染「转交」按钮。
+ * 这里**复制**一份标记与解析：前端只以 `import type` 引后端 domain（编译期擦除），
+ * 引运行时值会把后端代码拖进包体，所以宁可留两条同口径的字面常量
+ * （改动时两处一起改：backend/src/domain/team-router.ts 的 UNAVAILABLE_RECEIPT_MARK）。
+ */
+export const UNAVAILABLE_RECEIPT_MARK = '本条消息未派发'
+
+/** 从「目标不可用」回执里取回原文（取不到 → 空串，按钮不渲染）。 */
+export function extractUnavailableOriginal(receipt: string): string {
+  if (typeof receipt !== 'string' || !receipt.includes(UNAVAILABLE_RECEIPT_MARK)) return ''
+  const sep = '┈┈┈┈┈┈'
+  const idx = receipt.indexOf(sep)
+  return idx < 0 ? '' : receipt.slice(idx + sep.length).trim()
+}
+
 /** 员工 → 团队名列表映射（展示徽章 / 向导「所属团队」用；一名员工可在多个团队）。 */
 export function buildEmployeeTeamMap(teams: TeamDetail[]): Map<string, string[]> {
   const map = new Map<string, string[]>()

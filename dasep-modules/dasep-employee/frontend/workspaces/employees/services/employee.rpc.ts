@@ -225,6 +225,10 @@ export const EMPLOYEE_METHODS = {
   // 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（session/prompt queue）
   teamChatRunning: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRunning`,
   teamChatFollowup: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatFollowup`,
+  // 群聊 Router（2026-11-03）：预演 / 转交 / 待办队列视图
+  teamChatRoute: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRoute`,
+  teamChatTransfer: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatTransfer`,
+  teamChatQueue: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatQueue`,
   // S18b 员工模型选择（空串 = 未设置 → 装配用「模型与智能」默认）
   employeeSetModel: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/setModel`,
   // S19 会议室：多轮 transcript → 共识判定 → 纪要 + 行动项
@@ -521,6 +525,8 @@ export interface TeamChatRunningWire {
   startedAt: number
   /** true = 该员工是本群聊 Lead（无 @ 的追加默认投它）。 */
   isLead: boolean
+  /** 该员工名下的待办队列条数（忙碌期间纯 @ 的新需求入队；0 = 没有排队）。 */
+  queued: number
 }
 
 /** teamChatFollowup 结果 wire（对齐 backend，2026-10-30）。queued=false = 未找到运行会话（前端回落常规发送）。 */
@@ -529,6 +535,31 @@ export interface TeamChatFollowupResultWire {
   queued: boolean
   sessionId: string | null
   messageId: string
+}
+
+/**
+ * 路由预演 wire（对齐 backend `employee/teamChatRoute`，2026-11-03）。
+ * 无副作用：只回答「这句话会判给谁」。`kind='employee'` 时 targets[0] 即 L1 判定结果。
+ */
+export interface TeamChatRouteWire {
+  kind: 'mention' | 'quote' | 'status' | 'employee' | 'lead' | 'none'
+  /** 是否含显式 @（kind='mention' 时有意义）。 */
+  explicit: boolean
+  targets: Array<{ employeeId: string; name: string }>
+  strictMode: boolean
+  routerModel: string
+  /** L1 实际使用的模型（`provider:model`；走全局默认为 null；L0 命中也为 null）。 */
+  model: string | null
+}
+
+/** 待办队列视图 wire（对齐 backend `employee/teamChatQueue`）：按员工聚合的 pending 明细。 */
+export interface TeamChatQueueWire {
+  groups: Array<{
+    employeeId: string
+    employeeName: string
+    pending: number
+    items: Array<{ id: string; content: string; senderName: string; createdAt: number }>
+  }>
 }
 
 /** DSH session/modelCatalog 线格式（员工模型下拉用，S18b；镜像 session-controller types）。 */
@@ -718,6 +749,10 @@ export function useEmployeeRpc() {
         contextMode?: string
         /** 长期记忆开关（默认开；关闭后不再注入 SELF.md / TEAM.md）。 */
         longTermMemory?: boolean
+        /** 群聊 Router 模型（L1 归属判定用的便宜模型，`<provider>:<modelId>`；''=跟随全局默认）。 */
+        routerModel?: string
+        /** 严格模式（默认关；开 = 状态类消息也交 L1 Router 判定）。 */
+        strictMode?: boolean
         status?: 'active' | 'disabled'
         skills?: string[]
         capabilityAllowlist?: string[]
@@ -858,6 +893,15 @@ export function useEmployeeRpc() {
         rpc.call<TeamChatFollowupResultWire>(EMPLOYEE_METHODS.teamChatFollowup, {
           args: { teamId, content, targetEmployeeId, senderName },
         }),
+      // 群聊 Router（2026-11-03）：路由预演（无副作用）/ 目标不可用时的「转交」/ 待办队列视图
+      teamChatRoute: (teamId: string, content: string) =>
+        rpc.call<TeamChatRouteWire>(EMPLOYEE_METHODS.teamChatRoute, { args: { teamId, content } }),
+      teamChatTransfer: (teamId: string, content: string, senderName: string) =>
+        rpc.call<{ transferred: boolean; toLead: string | null }>(EMPLOYEE_METHODS.teamChatTransfer, {
+          args: { teamId, content, senderName },
+        }),
+      teamChatQueue: (teamId: string) =>
+        rpc.call<TeamChatQueueWire>(EMPLOYEE_METHODS.teamChatQueue, { args: { teamId } }),
       // S18b：设置员工模型（'' = 清空 → 装配用「模型与智能」默认）
       setModel: (employeeId: string, model: string) =>
         rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeSetModel, { args: { employeeId, model } }),

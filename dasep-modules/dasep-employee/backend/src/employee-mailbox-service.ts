@@ -11,9 +11,11 @@
  *   - recoverPending()：pendingAfterRestart（queued 全量）→ 逐个投递 → markDelivered；
  *       投递失败的留 queued 下轮重试；返回本次成功投递数。启动时调用一次。
  */
-import type { ChatMessage, EmployeeDetail, IChatMessageStore, IMailboxStore } from './domain/index.ts'
+import type { ChatMessage, EmployeeDetail, IChatMessageStore, IMailboxStore, ITeamDigestStore } from './domain/index.ts'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
+import { getDistillLlm } from './employee-memory-distill.ts'
+import { createTeamChatDigestService } from './team-chat-digest.ts'
 import type { EmployeeSessionService } from './employee-session-service.js'
 import type { ILeadIntentStore } from './db/index.ts'
 import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
@@ -94,11 +96,22 @@ export function createEmployeeMailboxService(deps: {
      */
     chat?: IChatMessageStore
     /**
+     * 群聊历史摘要缓存（P0-2 可选注入）：chat 注入时若同时注入本 DAO，chatDigest 走
+     * 「滑动窗口原文 + 历史 LLM 摘要」组装器（team-chat-digest.ts，配置消费
+     * employeeModule.longConversation）；未注入 → chatDigest 退化为旧行为（最近 8 条 × 200 字）。
+     */
+    digest?: ITeamDigestStore
+    /**
      * 运行中轮次登记（可选注入，「执行中追加」的写入源）：投喂成功即记
      * `(teamId, 收件员工, 会话)`，`teamChatRunning`/`teamChatFollowup` 读它。
      * 未注入 → 不登记（追加能力退化为查不到运行会话 → 走常规分派）。
      */
     runningTurns?: EmployeeRunningTurnRegistry
+    /**
+     * P0-5 计费归集（可选）：群聊历史摘要 LLM 合并成功后回调（由 index.ts 接 auditStore
+     * 落 memory/summarize）。未注入 = 摘要照常生成，只是不记成本。
+     */
+    onDigestBilling?: (b: { teamId: string; inputChars: number; outputChars: number }) => void
 }): EmployeeMailboxService {
     async function requireActiveEmployee(employeeId: string): Promise<EmployeeDetail> {
         const employee = await deps.employees.get(employeeId)
@@ -110,12 +123,24 @@ export function createEmployeeMailboxService(deps: {
     /**
      * 团队最近讨论摘要（给被投喂方补前文）。失败/未注入 → 空串（投喂照旧，不因摘要失败而丢消息）。
      *
-     * 只取最近 `limit` 条、每条截 200 字：摘要进的是模型提示词，不是存档——
-     * 完整原文员工可以自己用 `team_chat_read` 工具拉。
+     * P0-2 改造后：注入摘要缓存组件时走「滑动窗口原文 + 历史 LLM 摘要」组装器
+     * （team-chat-digest.ts）——窗口 = 最近 8 条原文，超窗历史进摘要（按需生成 + 持久缓存），
+     * 配置消费 employeeModule.longConversation（summary.enabled=false 时行为等价旧版：8 条 × 200 字）。
+     * 未注入摘要组件 → 旧行为不变。摘要进的是模型提示词，不是存档——完整原文员工可 team_chat_read。
      */
     async function chatDigest(teamId: string | undefined, limit = 8): Promise<string> {
         if (deps.chat === undefined || typeof teamId !== 'string' || teamId === '') return ''
         try {
+            if (deps.digest !== undefined) {
+                const svc = createTeamChatDigestService({
+                    chat: deps.chat,
+                    digest: deps.digest,
+                    llm: getDistillLlm,
+                    onBilling: deps.onDigestBilling,
+                })
+                return await svc.build(teamId)
+            }
+            // 未注入摘要缓存（旧装配/降级）→ 旧行为：最近 limit 条 × 200 字原文拼接。
             const msgs: ChatMessage[] = await deps.chat.listByTeam(teamId, { limit })
             const lines = msgs.map((m) => {
                 const d = new Date(m.createdAt)
@@ -345,8 +370,10 @@ export function createEmployeeMailboxService(deps: {
                 kind: 'task',
                 payload: JSON.stringify({ teamId, originalText: text, senderName: displayName, from: from.id, fromName: from.name, text: body, mergedInto }),
             })
-            // 投喂 = 原子占位 → 复用会话服务 sendChat（幂等 openChat + prompt steer）；成功 → 登记 Lead 意图（awaiting）。
-            const opened = await claimAndDeliver(msg.id, () => deps.sessions.sendChat(to.id, body))
+            // 投喂 = 原子占位 → **群维度会话**（chatKind='team'，子键 = teamId）+ prompt steer；成功 → 登记 Lead 意图（awaiting）。
+            // ⚠️ 2026-11-03：此前走 `sendChat`（单聊主线），群内意图连同 Lead 回复一起灌进 Lead 的私聊
+            // （用户实证：私聊里出现「[任务意图·真人] 团队内收到一条消息…」）。群内唤醒必须落群会话。
+            const opened = await claimAndDeliver(msg.id, () => deps.sessions.sendTeamChat(to.id, teamId, body))
             const sessionId = opened?.sessionId ?? null
             const delivered = sessionId !== null
             if (sessionId !== null) {

@@ -15,7 +15,7 @@ import {
   toChainWithContext,
   type ChainToolInfo,
   type CtxItem,
-} from '../dasep-desktop/src/components/chat/chain/chainEntries.ts'
+} from '../dasep-component/src/chat-view/components/chat/chain/chainEntries.ts'
 
 /** 造一条 wire 事件 record。 */
 function ev(type: string, seq: number, data: Record<string, unknown>) {
@@ -31,7 +31,7 @@ test('system/message → 请求底座（系统提示），detail 为全文', () 
   assert.ok(e)
   assert.equal(e.kind, 'request')
   assert.equal(e.type, 'system/message')
-  assert.match(e.title, /请求底座 · 系统提示 · 360 字 ≈ 100 tok/)
+  assert.match(e.title, /请求底座 · 系统提示 · 360 字 ≈ 0\.10k tok/)
   assert.equal(e.detail.length, 360)
 })
 

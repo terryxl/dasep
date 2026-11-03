@@ -33,6 +33,10 @@ export * from '../utils/format-time.ts'
 export * from '../im/index.ts'
 // 插件安装 spec 归一化（纯函数，浏览器安全）：市场「插件」tab 安装框命令文本 → DSH spec。
 export * from '../plugins/index.ts'
+// 统一长会话分层模型（P0-1 骨架，纯类型 + 纯函数，浏览器安全）：主程序「设置-通用 · 长会话」
+// 与数字员工 settings 共用同一形状的配置类型 / 默认值 / 逐字段清洗。壳与模块前端经裸名
+// 'dasep-common'（vite alias → dist/ui）取用；node 端经 main 入口 / './long-conversation' 取用。
+export * from '../long-conversation/index.ts'
 // ⚠️ 「用户已配置的 LLM」投影（原 digital-employee/configuredLlm）**不在这里**：
 // 那是数字员工向导专用的纯函数，2026-10-29 随整个员工领域层收回模块内
 // （`dasep-modules/dasep-employee/backend/src/domain/configuredLlm.ts`）。

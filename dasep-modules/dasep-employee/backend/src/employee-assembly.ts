@@ -59,18 +59,27 @@
 
 import { employeeDenyTools, effectiveEmployeeTools, narrowestSandboxMode, normalizeCapabilityAllowlist, SKILL_TOOL_NAME, buildEmployeePromptSections, type EmployeePromptSkill } from './domain/index.ts'
 import { getDefaultLogger, getSandboxMode, loadPermissionMatrix, setSandboxMode } from '@dasep-ai/common'
+import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
-import { createEmployeeSessionStore, createEmployeeStore, createTeamStore, createChatStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createTaskBoardStore } from './db/index.ts'
+// P1-1：群聊聊天室入库上限参数化（现读配置，与模块后端 index.ts 装配同款）。
+import { getEmployeeModuleSettings } from './employee-settings-store.ts'
+import { createEmployeeSessionStore, createEmployeeStore, createTeamStore, createChatStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createTaskBoardStore, createSessionMessageStore, createLongConvFtsRetriever, type LongConvFtsRetriever } from './db/index.ts'
 import { createAppDb, type IAppDb } from '@dasep-ai/storage'
+// P1-0（方案 A 员工侧先行）：长会话统一存储（IMessageStore 实现；回复捕获点镜像 assistant 消息）。
+import { createEmployeeMessageStore } from './long-conversation-store.ts'
+import { toScenario } from './employee-session-service.js'
+import type { IMessageStore, SessionMapKey, MemoryScope } from '@dasep-ai/common/long-conversation'
 // P2/S30 员工协作契约（常量 + 协作协议段）：模块内零 import 纯文件。
 import { EMPLOYEE_COLLAB_TOOL_SET, EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, keepCollabTools, buildCollabProtocolSection, type CollabInfo } from './collab-contract.ts'
 // P3/S31 回写通道（员工回复 → 团队聊天室）。
 import { flushEmployeeReplyToChat } from './employee-reply.ts'
 // P1 状态 md（会话全局状态的**摘要层**）。注意 md 目录按 **teamId** 组织，
 // 而 collabInfoFor 的 teams 是团队**名**，两者不能混用。
-import { buildEmployeeStateSections } from './employee-state-store.ts'
+import { buildEmployeeStateSections, safeId, type EmployeeStateSection } from './employee-state-store.ts'
 // 长期记忆·自动蒸馏（2026-11-01）：员工一轮回复落定 → 蒸馏进状态 md（群/群员工/员工）。
 import { distillFromTurn, getDistillLlm } from './employee-memory-distill.ts'
+// P0-5：记忆面计费归集（复用既有 auditStore 通道；摘要/蒸馏/检索事件落 dasep_audit）。
+import { recordMemoryBilling, MEMORY_BILLING_ACTIONS } from './memory-billing.ts'
 
 export const name = 'dasep-employee-assembly'
 
@@ -261,6 +270,11 @@ let imBridgeStore: ReturnType<typeof createImBridgeStore> | undefined
 let leadIntentStore: ReturnType<typeof createLeadIntentStore> | undefined
 /** 多团队回写路由（2026-10-31）：任务会话回复按任务所属团队回写（employee-reply.ts taskBoard 依赖）。 */
 let taskBoardStore: ReturnType<typeof createTaskBoardStore> | undefined
+// P1-0（方案 A 员工侧先行）：会话维度消息镜像 DAO + 长会话统一存储（回复捕获点镜像 assistant 消息）。
+let sessionMessageStore: ReturnType<typeof createSessionMessageStore> | undefined
+let longConvMessageStore: IMessageStore | undefined
+// P1-2：FTS5 检索服务（会话装配注入「检索记忆段」）。
+let ftsRetriever: LongConvFtsRetriever | undefined
 
 /**
  * 惰性打开应用业务库（~/.dasep/storage/dasep.db）。失败 warn 并置 undefined，调用方 fail-open。
@@ -285,11 +299,20 @@ async function ensureStores(): Promise<boolean> {
       sessionStore = createEmployeeSessionStore(appDb)
       employeeStore = createEmployeeStore(appDb)
       teamStore = createTeamStore(appDb)
-      chatStore = createChatStore(appDb)
+      chatStore = createChatStore(appDb, { contentMaxChars: () => getEmployeeModuleSettings().longConversation.dialog.chatMessageMaxChars })
       auditStore = createAuditStore(appDb)
       imBridgeStore = createImBridgeStore(appDb)
       leadIntentStore = createLeadIntentStore(appDb)
       taskBoardStore = createTaskBoardStore(appDb)
+// P1-0（方案 A 员工侧先行）：会话维度消息镜像 DAO + IMessageStore（回复捕获点用）。
+      sessionMessageStore = createSessionMessageStore(appDb)
+      // P1-2：FTS5 检索服务（会话装配注入「检索记忆段」用；appDb 就绪即建）。
+      ftsRetriever = createLongConvFtsRetriever(appDb)
+      longConvMessageStore = createEmployeeMessageStore({
+        chat: chatStore,
+        sessionMessages: sessionMessageStore,
+        sessions: sessionStore,
+      })
       return true
     } catch (err) {
       log().warn('员工库打开失败，员工注入不可用（fail-open 全工具）', {
@@ -452,6 +475,92 @@ async function employeeCapabilityFor(sessionId: string): Promise<EmployeeCapabil
       fields: { sessionId, error: String(err) },
     })
     return undefined
+  }
+}
+
+/**
+ * 当前会话「应当注入哪些团队的记忆」（按会话维度收敛，**严格单群**）。
+ *
+ * 隔离契约（2026-11-03，对应「单聊 / 群 / 记忆 / 工作空间完全隔离」）：
+ *  - `chat` / `test`：员工单聊 → **不注入任何群记忆**，只看 SELF.md；
+ *  - `team`：当前群聊 → **只注入这一个群**的 TEAM.md + 自己的 `<employeeId>.md`
+ *    （子键 = teamId）；绝不把同员工其它群的记忆带进来；
+ *  - `task`：任务会话 → 只注入「该任务所属团队」的记忆（按 `task.teamId` 反查）。
+ *
+ * ⚠️ 旧实现传的是「该员工所属的全部团队（前 3 个）」—— 单聊里能看到所有群的 TEAM.md，
+ * 群 A 的聊天里能看到群 B/C 的内容，等于没有隔离。这里改成**只认当前会话所在的那一个群**。
+ * 查不到（store 未就绪 / session 缺失 / task 无 team）一律回落空数组（只看 SELF.md）。
+ */
+async function currentTeamIdsForSession(sessionId: string): Promise<string[]> {
+  if (sessionStore === undefined) return []
+  const sess = await sessionStore.getBySession(sessionId).catch((err: unknown) => {
+    log().warn('员工会话维度查询失败（按单聊回落）', { ...WHERE, fields: { sessionId, error: String(err) } })
+    return undefined
+  })
+  if (sess === undefined) return []
+  const kind = sess.chatKind ?? 'chat'
+  const key = sess.sessionKey ?? ''
+  if (kind === 'team') {
+    const tid = safeId(key)
+    return tid === '' ? [] : [tid]
+  }
+  if (kind === 'task') {
+    if (safeId(key) === '' || taskBoardStore === undefined) return []
+    const task = await taskBoardStore.get(key).catch((err: unknown) => {
+      log().warn('任务查询失败（任务会话按单聊回落）', { ...WHERE, fields: { sessionId, error: String(err) } })
+      return undefined
+    })
+    const tid = task === undefined ? '' : safeId(task.teamId ?? '')
+    return tid === '' ? [] : [tid]
+  }
+  // chat / test / 其它：单聊，只看员工个人 SELF.md。
+  return []
+}
+
+/**
+ * P1-2：检索记忆段（会话装配补充注入）。
+ * 配置 `memory.retrieval.enabled`（默认关）开时：按当前会话作用域检索相关历史消息，
+ * 拼成「检索记忆段」作为状态 md 段的**补充**注入（不影响既有全量注入）；
+ * 关闭 → 恒返回 []，装配行为与 P1-2 前完全一致（等价现状）。
+ * fail-open：库未就绪 / 检索异常 → warn 返回 []，绝不阻断装配。
+ */
+async function retrievalSectionsFor(
+  cap: { employeeId: string; name: string },
+  teamIds: readonly string[],
+): Promise<EmployeeStateSection[]> {
+  const cfg = getEmployeeModuleSettings().longConversation.memory.retrieval
+  if (!cfg.enabled) return []
+  if (ftsRetriever === undefined) return []
+  try {
+    const scope: MemoryScope =
+      teamIds.length > 0
+        ? { level: 'team', teamId: teamIds[0]! }
+        : { level: 'self', employeeId: cap.employeeId }
+    const query =
+      teamIds.length > 0 ? `团队 ${teamIds[0]} 的讨论与决策` : `${cap.name} 与用户的历史对话`
+    const section = await ftsRetriever.buildRetrievalSection(query, scope, cfg.topK, cfg.charBudget)
+    if (section === null) return []
+    // P0-5：检索注入段不调 LLM，但这段上下文确实烧进了模型输入 → 按 memory/retrieve 计成本
+    // （inputTokens = 注入段文本估算；outputTokens=0）。失败不阻断装配（fire-and-forget）。
+    recordMemoryBilling(auditStore, {
+      action: MEMORY_BILLING_ACTIONS.retrieve,
+      actorKind: 'employee',
+      employeeId: cap.employeeId,
+      userId: 'user:local',
+      teamId: teamIds.length > 0 ? teamIds[0]! : null,
+      kind: 'retrieve',
+      inputChars: section.text.length,
+      outputChars: 0,
+      note: `topK=${cfg.topK}`,
+    })
+    return [{ title: section.title, text: section.text }]
+  } catch (err) {
+    log().warn('检索记忆段构建失败（fail-open，跳过本段）', {
+      ...WHERE,
+      fields: { employeeId: cap.employeeId, teamIds: [...teamIds] },
+      error: String(err),
+    })
+    return []
   }
 }
 
@@ -888,16 +997,14 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 fields: { employeeId: cap.employeeId, sessionId, mode: currentMode(sessionId) },
               })
               // ③a 状态 md 段先算：身份段要按「这次到底注入了没有」决定是否加路径口径。
+              // ⚠️ 只注入「当前会话所在群」的记忆（单聊=空=只看 SELF.md），绝不带同员工其它群的内容。
+              const teamIds = await currentTeamIdsForSession(sessionId)
               const stateSections = cap.employee.longTermMemory
-                ? buildEmployeeStateSections(
-                    cap.employeeId,
-                    teamStore === undefined
-                      ? []
-                      : (await teamStore.list())
-                        .filter((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === cap.employeeId))
-                        .map((t) => t.id)
-                        .slice(0, 3),
-                  )
+                ? [
+                    ...buildEmployeeStateSections(cap.employeeId, teamIds),
+                    // P1-2：检索记忆段（memory.retrieval.enabled 默认关；关 = 等价现状）。
+                    ...(await retrievalSectionsFor({ employeeId: cap.employeeId, name: cap.employee.name }, teamIds)),
+                  ]
                 : []
               // ③b 诊断口径：配置项（归一后）vs 真正上 wire 的本地工具。
               //     「配了 5 个只生效 3 个」这类问题只看日志就能定位（归一没匹配上 / 被权限档摘掉）。
@@ -1176,6 +1283,19 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 taskBoard: taskBoardStore ?? undefined,
                 sessionId,
                 replyText: text,
+                // P0-5：蒸馏 LLM 成本落 dasep_audit（memory/distill；估算口径，见 memory-billing.ts）。
+                onBilling: (b) =>
+                    recordMemoryBilling(auditStore, {
+                        action: MEMORY_BILLING_ACTIONS.distill,
+                        actorKind: 'employee',
+                        employeeId: b.employeeId,
+                        userId: 'user:local',
+                        teamId: b.teamId,
+                        target: sessionId,
+                        kind: b.kind,
+                        inputChars: b.inputChars,
+                        outputChars: b.outputChars,
+                    }),
             }).catch((err: unknown) => {
               log().warn('员工回复蒸馏失败（不影响回复回发）', { ...WHERE, fields: { sessionId, error: String(err) } })
             })
@@ -1193,6 +1313,26 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
         // ⚠️ 必须在 markReplied **之前**：flushEmployeeReplyToChat 靠 getAwaitingBySession 判定
         // 「Lead 意图会话」并跳过（Lead 的回复由意图消费者以 Lead 身份回发，避免同一句话进群两次）。
         // 若先 markReplied（awaiting→pending），这里就判定不出意图会话 → 回写 + 消费者 = 双发。
+        // P1-0 双写镜像（方案 A）：会话维度（chat/task）回复先镜像到 SQLite（fail-open，
+        // 不阻断回写）；群聊回复由 flushEmployeeReplyToChat 落 dasep_chat_message（S11），不经镜像。
+        try {
+          if (longConvMessageStore !== undefined && text.trim() !== '') {
+            const sess = await sessionStore!.getBySession(sessionId)
+            if (sess !== undefined && (sess.chatKind === 'chat' || sess.chatKind === 'task')) {
+              const mapKey: SessionMapKey = { scenario: toScenario(sess.chatKind), owner: sess.employeeId, contextKey: sess.sessionKey }
+              await longConvMessageStore.append({
+                id: randomUUID(),
+                mapKey,
+                role: 'assistant',
+                content: text,
+                createdAt: new Date().toISOString(),
+              })
+            }
+          }
+        } catch (err3) {
+          // fail-open：镜像失败绝不阻断回复回写（可见性优先）
+          log().warn(`员工回复镜像 SQLite 失败（fail-open，不阻断回写）：${String(err3)}`, { ...WHERE, fields: { sessionId } })
+        }
         try {
           const sink = await flushEmployeeReplyToChat(
             {
@@ -1203,6 +1343,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               audit: auditStore!,
               leadIntents: leadIntentStore!,
               taskBoard: taskBoardStore,
+              // P1-1：回复截断与聊天室入库上限同源（现读配置）。
+              contentMaxChars: () => getEmployeeModuleSettings().longConversation.dialog.chatMessageMaxChars,
             },
             sessionId,
             text,

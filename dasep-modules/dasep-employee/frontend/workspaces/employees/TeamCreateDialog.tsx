@@ -5,7 +5,7 @@
  * 本组件只负责弹窗外壳（遮罩 + 标题 + 定位）。创建成功后回调 onCreated。
  */
 import TeamCreateForm from './TeamCreateForm'
-import type { EmployeeDetail } from '@domain/index'
+import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 
@@ -13,7 +13,8 @@ export default function TeamCreateDialog({ employees, rpc, onClose, onCreated }:
   employees: EmployeeDetail[]
   rpc: EmployeeRpc
   onClose: () => void
-  onCreated: () => void
+  /** 创建/编辑成功回调（带回落库的 TeamDetail，父级负责跳转 / 关弹窗）。 */
+  onCreated: (team: TeamDetail) => void
 }) {
   return (
     <div className={styles.dialogOverlay} role="presentation">

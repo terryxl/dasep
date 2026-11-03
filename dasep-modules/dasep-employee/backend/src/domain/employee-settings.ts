@@ -1,5 +1,5 @@
 /**
- * 数字员工模块全局设置（共享层，纯类型 + 纯函数，**零 import**）。
+ * 数字员工模块全局设置（共享层，纯类型 + 纯函数；除长会话组引 dasep-common 的配置单一真源外**零 import**）。
  *
  * ## 真源与默认值口径
  *
@@ -18,6 +18,13 @@
  * 时长字段一律用「语义单位 + 数值」（分钟/秒），不存毫秒 —— config.yml 里人可读可手改；
  * 消费方换算成 ms。取值越界/类型不符 → 逐字段回落默认（绝不抛错：设置读失败不能拖垮模块）。
  */
+
+// 长会话组：类型 + 代码级默认值 + 逐字段清洗的单一真源在 dasep-common（两端共用同一形状）。
+import {
+    createDefaultLongConversationConfig,
+    parseLongConversationConfig,
+    type LongConversationConfig,
+} from '@dasep-ai/common'
 
 /* ── 分组接口 ─────────────────────────────────────────────────────────────── */
 
@@ -252,6 +259,7 @@ export interface EmployeeModuleSettings {
     match: EmployeeMatchSettings
     meeting: EmployeeMeetingSettings
     session: EmployeeSessionSettings
+    longConversation: LongConversationConfig
     routine: EmployeeRoutineSettings
     storage: EmployeeStorageSettings
     ticket: EmployeeTicketSettings
@@ -327,6 +335,18 @@ export interface EmployeeSessionSettings {
     /** 按任务数：主线会话每累计完成这么多任务，就重开一次。 */
     rebuildAfterTasks: number
 }
+
+/**
+ * 长会话（P0-1 骨架配置，2026-11-03）—— 统一长会话分层模型在员工侧的配置面。
+ *
+ * 与主程序「设置-通用 · 长会话」**同构但独立**：同一形状（类型来自 dasep-common
+ * `long-conversation/config.ts`，两端共用）、不同顶层键（这里在 `employeeModule.longConversation`，
+ * 主程序在顶层 `longConversation`）、各自持久化、默认值可不同（员工长期记忆默认**开**，
+ * 对齐 `dasep_employee.long_term_memory=1`；主程序默认关）。
+ *
+ * ⚠️ 本组是 P0-1 **骨架配置**：默认值沿用调研结论（compaction 0.8 / retain 0.16 / 摘要开），
+ * 当前无消费者（设置页标注「未接线」），由 P0-2（历史摘要）/ P1-1（记忆检索）接线后生效。
+ */
 
 /**
  * 常驻职责（Routine）总开关与限流（G1，2026-11-01）。
@@ -408,6 +428,10 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         rebuildAfterTurns: 60,
         rebuildAfterTasks: 20,
     },
+    // P0-1 骨架：默认值沿用调研结论（compaction 0.8 / retain 0.16 / 摘要开 / 注入预算 4000）；
+    // 长期记忆默认开（对齐 dasep_employee.long_term_memory=1）。与主程序侧唯一差异 = 记忆开关
+    // （主程序默认关，见 dasep-desktop store/longConversationSettingsStore.ts）。
+    longConversation: createDefaultLongConversationConfig(),
     routine: {
         // 默认开：真正的闸门是「每条职责自己 enabled」+「必须显式创建」。
         // 没有职责时开/关毫无副作用；有关闭需求的人会去关单条，而不是关总闸。
@@ -640,6 +664,7 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             rebuildAfterTurns: toInt(session.rebuildAfterTurns, d.session.rebuildAfterTurns, 5, 1000),
             rebuildAfterTasks: toInt(session.rebuildAfterTasks, d.session.rebuildAfterTasks, 1, 500),
         },
+        longConversation: parseLongConversationConfig(obj.longConversation, d.longConversation),
         routine: {
             scheduleEnabled: toBool(routine.scheduleEnabled, d.routine.scheduleEnabled),
             eventEnabled: toBool(routine.eventEnabled, d.routine.eventEnabled),

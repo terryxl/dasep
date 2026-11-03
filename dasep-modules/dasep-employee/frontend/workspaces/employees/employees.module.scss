@@ -3432,6 +3432,90 @@
   font-family: inherit;
 }
 
+/* 2026-11-03：创建群聊「更多配置」可折叠长条（默认收起，把头像/群名/工作空间/管家/配额藏起来，成员置顶） */
+.moreConfigBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 11px 14px;
+  margin: 2px 0 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--card-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.moreConfigBar:hover {
+  background: var(--surface-hover);
+}
+
+.moreConfigChevron {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--text-3);
+  transition: transform 0.2s ease;
+}
+
+.moreConfigChevronOpen {
+  transform: rotate(180deg);
+}
+
+.moreConfigBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 4px;
+}
+
+/* 工作空间：点击弹出系统目录选择框（桌面壳 pickFolderNative；浏览器给提示） */
+.dirPicker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 38px;
+  padding: 7px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+.dirPicker:hover,
+.dirPicker:focus {
+  border-color: var(--brand);
+}
+
+.dirPath {
+  flex: 1;
+  min-width: 0;
+  word-break: break-all;
+}
+
+.dirPathEmpty {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-3);
+}
+
+.dirPickerHint {
+  flex: none;
+  color: var(--brand);
+  font-size: 12px;
+}
+
 .pubPlanToggle {
   display: flex;
   align-items: center;

@@ -110,6 +110,12 @@ const TABS = [
     sub: "员工单聊主线会话的定期重构：聊得够久就重开一条新会话并交接上下文，避免反复压缩后「摘要的摘要」越来越糊。默认关闭，任务会话不受影响。",
   },
   {
+    id: "longconv",
+    label: "长会话",
+    title: "长会话",
+    sub: "统一长会话分层模型的配置面：滑动窗口 / 历史摘要 / 长期记忆 / 群聊投喂截断与长消息兜底的开关与阈值。与主程序「设置-通用 · 长会话」同构但独立持久化；默认值沿用调研结论（compaction 0.8 / retain 0.16 / 投喂截断 400）。滑动窗口注入、群聊历史摘要、投喂截断与长消息兜底已接线（P0-2/P0-3），长期记忆检索待 P1 落地。",
+  },
+  {
     id: "routine",
     label: "常驻职责",
     title: "常驻职责",
@@ -897,6 +903,215 @@ export default function EmployeeSettings() {
               />
               <div className={styles.ds}>
                 DSH 自动压缩始终生效，与本开关互不影响：本开关只是在此之上再做一次「换新会话」，不是替代压缩。
+              </div>
+            </>
+          )}
+
+          {tab === "longconv" && (
+            <>
+              <Group
+                title="统一长会话（P0-1 骨架）"
+                hint="这里管数字员工（单聊 / 群聊 / 任务）的滑动窗口、历史摘要与长期记忆；与主程序「设置-通用 · 长会话」同构但独立持久化（此处落 employeeModule.longConversation，主程序落顶层 longConversation，互不影响）。当前为骨架配置，由 P0-2（历史摘要）/ P1-1（记忆检索）接线后生效。"
+              />
+              <Group
+                title="对话流水层 · 滑动窗口"
+                hint="默认值沿用 DSH compaction-basic 阈值（0.8 / 0.16）：上下文占用达到阈值即压缩，压缩保留最近原文尾部。"
+              />
+              <NumRow
+                label="上下文压缩阈值"
+                desc="上下文占用达到该比例即触发一次压缩。默认 0.8。"
+                decimals={2}
+                value={values.longConversation.dialog.slidingWindow.compactionThresholdRatio}
+                min={0.5}
+                max={0.95}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: {
+                      ...p.longConversation,
+                      dialog: {
+                        ...p.longConversation.dialog,
+                        slidingWindow: {
+                          ...p.longConversation.dialog.slidingWindow,
+                          compactionThresholdRatio: v,
+                        },
+                      },
+                    },
+                  }))
+                }
+              />
+              <NumRow
+                label="保留原文尾部比例"
+                desc="压缩时保留最近原文的比例。默认 0.16。"
+                decimals={2}
+                value={values.longConversation.dialog.slidingWindow.retainRatio}
+                min={0.05}
+                max={0.5}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: {
+                      ...p.longConversation,
+                      dialog: {
+                        ...p.longConversation.dialog,
+                        slidingWindow: { ...p.longConversation.dialog.slidingWindow, retainRatio: v },
+                      },
+                    },
+                  }))
+                }
+              />
+              <Group
+                title="群聊投喂"
+                hint="真人消息 @ 或投喂团队 Lead 时，单条消息最多转交多少字（P0-3 参数化）。默认 400，与参数化前硬截断行为一致；改小 → 更省上下文，改大 → 更少丢后半段。@ 解析始终用原文，不受本上限影响。"
+              />
+              <NumRow
+                label="投喂单条字数上限"
+                desc="超过上限的消息截断前 N 字投喂，并在聊天室回执提示。默认 400。"
+                value={values.longConversation.dialog.feedTruncateChars}
+                min={100}
+                max={4000}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: {
+                      ...p.longConversation,
+                      dialog: { ...p.longConversation.dialog, feedTruncateChars: v },
+                    },
+                  }))
+                }
+              />
+              <NumRow
+                label="聊天室消息字数上限"
+                desc="群聊聊天室单条消息入库上限（P1-1 参数化）。默认 2000，与参数化前 dasep_chat_message.content 约束一致；改小 → 更省库容，改大 → 允许更长消息入群。"
+                value={values.longConversation.dialog.chatMessageMaxChars}
+                min={200}
+                max={8000}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: {
+                      ...p.longConversation,
+                      dialog: { ...p.longConversation.dialog, chatMessageMaxChars: v },
+                    },
+                  }))
+                }
+              />
+              <Group title="历史摘要" hint="DSH 自动压缩本就带 LLM 摘要（8 段结构）；本组是统一控制位与上限。" />
+              <ToggleRow
+                label="启用历史摘要"
+                desc="对话历史过旧时由模型总结成摘要替换旧消息（P0-2 接线；现状由 DSH compaction 兜底）。默认开启。"
+                value={values.longConversation.summary.enabled}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: { ...p.longConversation, summary: { ...p.longConversation.summary, enabled: v } },
+                  }))
+                }
+              />
+              <NumRow
+                label="摘要段字数上限"
+                desc="单段摘要的最大字符数，防止反复压缩后「摘要的摘要」无限膨胀。默认 1200。"
+                value={values.longConversation.summary.maxChars}
+                min={200}
+                max={8000}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: { ...p.longConversation, summary: { ...p.longConversation.summary, maxChars: v } },
+                  }))
+                }
+              />
+              <ToggleRow
+                label="长消息摘要兜底"
+                desc="单条群聊消息超过「投喂单条字数上限」时，由模型提炼要点替代硬截断（P0-3b 接线）。默认关闭 = 现状硬截断行为；开启后 LLM 失败自动回落硬截断，不阻断投喂。"
+                value={values.longConversation.summary.longMessageFallback}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: { ...p.longConversation, summary: { ...p.longConversation.summary, longMessageFallback: v } },
+                  }))
+                }
+              />
+              <Group
+                title="长期记忆"
+                hint="数字员工现状每轮注入SELF.md/TEAM.md（4000字预算）；开关默认开。"
+              />
+              <ToggleRow
+                label="启用长期记忆"
+                desc="是否向员工提示词注入长期记忆（SELF.md / TEAM.md / 群内成员 md）。默认开启（对齐 long_term_memory=1）。"
+                value={values.longConversation.memory.enabled}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: { ...p.longConversation, memory: { ...p.longConversation.memory, enabled: v } },
+                  }))
+                }
+              />
+              <NumRow
+                label="注入字符预算（字）"
+                desc="单作用域记忆注入提示词的字符上限。默认 4000，对齐 STATE_SECTION_CHAR_BUDGET。"
+                value={values.longConversation.memory.sectionCharBudget}
+                min={500}
+                max={16000}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: { ...p.longConversation, memory: { ...p.longConversation.memory, sectionCharBudget: v } },
+                  }))
+                }
+              />
+              <Group
+                title="历史检索注入"
+                hint="P1-2 接线：按当前会话主题用 FTS5 检索相关历史消息（会话维度 + 群聊聊天室），作为「检索记忆段」补充注入提示词。默认关闭 = 与落地前行为完全一致（全量注入不变）；开启后每次装配额外带一段相关历史（LLM 失败不影响，纯 SQL 检索无额外模型调用）。"
+              />
+              <ToggleRow
+                label="启用历史检索注入"
+                desc="开启后会话装配时注入「检索记忆段」（topK 条相关历史消息 + 字符预算截断）。默认关 = 等价现状全量注入。"
+                value={values.longConversation.memory.retrieval.enabled}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: {
+                      ...p.longConversation,
+                      memory: { ...p.longConversation.memory, retrieval: { ...p.longConversation.memory.retrieval, enabled: v } },
+                    },
+                  }))
+                }
+              />
+              <NumRow
+                label="检索条数（topK）"
+                desc="每次装配召回的相关历史消息条数。默认 5，上限 20。"
+                value={values.longConversation.memory.retrieval.topK}
+                min={1}
+                max={20}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: {
+                      ...p.longConversation,
+                      memory: { ...p.longConversation.memory, retrieval: { ...p.longConversation.memory.retrieval, topK: v } },
+                    },
+                  }))
+                }
+              />
+              <NumRow
+                label="检索段字符预算（字）"
+                desc="「检索记忆段」注入提示词的字符上限（超预算截断标注）。默认 1200。"
+                value={values.longConversation.memory.retrieval.charBudget}
+                min={200}
+                max={4000}
+                onChange={(v) =>
+                  patch((p) => ({
+                    ...p,
+                    longConversation: {
+                      ...p.longConversation,
+                      memory: { ...p.longConversation.memory, retrieval: { ...p.longConversation.memory.retrieval, charBudget: v } },
+                    },
+                  }))
+                }
+              />
+              <div className={styles.ds}>
+                骨架配置：本组默认值沿用调研结论（compaction 0.8 / retain 0.16 / 摘要开 / 注入预算 4000），当前不接线消费，由 P0-2（历史摘要）与 P1-1（记忆检索）落地后生效。
               </div>
             </>
           )}

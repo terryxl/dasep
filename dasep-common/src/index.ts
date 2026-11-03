@@ -68,6 +68,11 @@ export * from './rpc/index.ts'
 // ---------- 聊天引用编解码：`#` 表单引用 + `<quote>` 引用块 + 斜杠菜单模型（纯函数，浏览器安全）----------
 export * from './chat/index.ts'
 
+// ---------- 统一长会话分层模型（P0-1 骨架）：类型 + 分层接口 + 默认配置 schema ----------
+// 主程序任务对话 / 数字员工单聊 / 数字员工群聊三场景共用；分层口径见
+// long-conversation/types.ts；扩展点（检索 P1-1 / 摘要 P0-2）见 long-conversation/interfaces.ts。
+export * from './long-conversation/index.ts'
+
 // ---------- 自动化领域契约：AutomationInput 类型 + JSON Schema + 校验/归一化 + 翻译 Prompt
 //            （几句话 → AutomationInput 转化链路的单一真源；口径见 docs/dasep/automation.zh.md）----------
 export * from './automation/index.ts'

@@ -154,6 +154,35 @@ export default function Chat({
     attachmentParts: (sid) => attachmentsRef.current?.serialize(sid) ?? Promise.resolve([]),
     onAttachmentsConsumed: () => attachmentsRef.current?.clear(),
   });
+  /**
+   * P1-1 主程序阶段 2（方案 A 写入双写）：DSH 受理成功后把用户消息镜像到 SQLite。
+   * 时序纪律：只在 submit ok 后调用一次（不重复投喂）；失败 warn 不阻断（fail-open）；
+   * 不改变主程序会话行为。端点 host/dasep-main-longconv（dasep.db/dasep_session_message）。
+   * 重生成（onRegenerate）不补写——DSH 复用上下文重生成，不新增用户消息。
+   */
+  const mirrorMainMessage = useCallback(
+    (text: string): void => {
+      const sid = session.sessionId;
+      if (!sid || !text.trim()) return;
+      void fetch("/api/dasep-main-longconv", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          type: "client-request",
+          rpcId: crypto.randomUUID(),
+          method: "append",
+          payload: { args: { sessionId: sid, role: "user", content: text } },
+        }),
+      }).catch((err) => {
+        log.warn("主程序消息补写 SQLite 失败（fail-open，不影响会话）", {
+          where: "pages/Chat.tsx#mirrorMainMessage",
+          fields: { sessionId: sid, chars: text.length },
+          error: String(err),
+        });
+      });
+    },
+    [session.sessionId],
+  );
   // 草稿管理 / 引用 / 附件全部绑定到同一个draftKey隔离
   // 草稿状态持久化在store/composerDraft
   //  · 会话切换 自动迁移草稿
@@ -772,6 +801,7 @@ export default function Chat({
               // onRegenerate返回false代表提交失败，false=保留输入框文本
               void session.submit(payload).then((ok) => {
                 if (!ok) setText(payload);
+                else mirrorMainMessage(payload);
               });
             }}
             quote={quotes.map((q) => ({
@@ -807,6 +837,7 @@ export default function Chat({
                     // 受理成功：移出草稿段，登记排队镜像（本地 FIFO；itemId 由 follow 流回填）。
                     dispatchFollowupDraft(draftKey, { kind: "remove", id: d.id });
                     session.enqueueFollowup({ id: d.id, text: d.text, at: Date.now() });
+                    mirrorMainMessage(d.text);
                   } else {
                     dispatchFollowupDraft(draftKey, {
                       kind: "settle",

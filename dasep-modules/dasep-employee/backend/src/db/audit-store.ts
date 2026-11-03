@@ -10,7 +10,7 @@
  *   - 主键 UUID（业务不传 id，系统生成 randomUUID）；created_at 显式毫秒（Date.now()）。
  */
 import { randomUUID } from 'node:crypto'
-import type { IAuditStore, AuditEntry, AuditFilter, AuditRecord, AuditActorKind } from '../domain/index.ts'
+import type { IAuditStore, AuditEntry, AuditFilter, AuditRecord, AuditActorKind, MemoryCostRow, MemoryCostFilter } from '../domain/index.ts'
 import type { IAppDb } from '@dasep-ai/common'
 
 const DEFAULT_LIMIT = 50
@@ -97,5 +97,56 @@ export function createAuditStore(db: IAppDb): IAuditStore {
         return rows.map(rowToAudit)
     }
 
-    return { record, list }
+    /**
+     * P0-5 记忆面月度成本聚合：`dasep_audit` 里 action LIKE 'memory/%' 的行，
+     * 按月（created_at ms → 本地时区 YYYY-MM）× employee_id × team_id × action 汇总，
+     * token 从 detail_json 的 inputTokens/outputTokens 列抽（json_extract；缺失按 0）。
+     *
+     * 只读聚合，不写；无匹配行返回空数组。月份桶用 localtime（与 host 账本「本地日」同口径，
+     * 审计页按用户本地月对账）。
+     */
+    async function memoryCostMonthly(filter: MemoryCostFilter = {}): Promise<MemoryCostRow[]> {
+        const where: string[] = ["action LIKE 'memory/%'"]
+        const args: unknown[] = []
+        if (filter.employeeId !== undefined) {
+            where.push('employee_id = ?')
+            args.push(filter.employeeId)
+        }
+        if (filter.teamId !== undefined) {
+            where.push('team_id = ?')
+            args.push(filter.teamId)
+        }
+        if (filter.action !== undefined) {
+            where.push('action = ?')
+            args.push(filter.action)
+        }
+        if (filter.month !== undefined) {
+            where.push(`strftime('%Y-%m', created_at / 1000, 'unixepoch', 'localtime') = ?`)
+            args.push(filter.month)
+        }
+        const sql = `SELECT
+                        strftime('%Y-%m', created_at / 1000, 'unixepoch', 'localtime') AS month,
+                        employee_id,
+                        team_id,
+                        action,
+                        SUM(COALESCE(json_extract(detail_json, '$.inputTokens'), 0))  AS inputTokens,
+                        SUM(COALESCE(json_extract(detail_json, '$.outputTokens'), 0)) AS outputTokens,
+                        COUNT(*) AS calls
+                     FROM dasep_audit
+                     ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
+                     GROUP BY month, employee_id, team_id, action
+                     ORDER BY month DESC, employee_id, team_id, action`
+        const rows = await db.query<Record<string, unknown>>(sql, args)
+        return rows.map((r) => ({
+            month: String(r.month),
+            employeeId: r.employee_id === null || r.employee_id === undefined ? null : String(r.employee_id),
+            teamId: r.team_id === null || r.team_id === undefined ? null : String(r.team_id),
+            action: String(r.action),
+            inputTokens: Number(r.inputTokens ?? 0),
+            outputTokens: Number(r.outputTokens ?? 0),
+            calls: Number(r.calls ?? 0),
+        }))
+    }
+
+    return { record, list, memoryCostMonthly }
 }

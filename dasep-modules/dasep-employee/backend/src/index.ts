@@ -12,8 +12,11 @@
  */
 import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync, existsSync } from 'node:fs'
-import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createPersonalTaskStore, createRoutineStore } from './db/index.ts'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createPersonalTaskStore, createRoutineStore, createTeamDigestStore, createSessionMessageStore, createInboxQueueStore } from './db/index.ts'
 import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
+// P1-0（方案 A 员工侧先行）：长会话统一存储实现（IMessageStore / ISessionMapStore）。
+import { createEmployeeMessageStore, createEmployeeSessionMapStore } from './long-conversation-store.ts'
+import type { IMessageStore, ISessionMapStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
 import { createAppDbAt, ensureSkillSchema, createSkillStore, patchDesktopConfig } from '@dasep-ai/storage'
 import { parseMentions, planGoalTasks, classifyTaskFault, normalizeCapabilityAllowlist } from './domain/index.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
@@ -25,6 +28,10 @@ import { createEmployeeSessionService, createWorkspaceResolver, getSessionsServi
 import { cleanWorkspacePath, defaultTeamWorkspace, ensureDir } from './workspace-defaults.js'
 import { createEmployeeMailboxService } from './employee-mailbox-service.js'
 import { createEmployeeRunningTurnRegistry } from './employee-running-turns.js'
+// P0-5：记忆面计费归集（复用既有 auditStore 通道落 memory/* 事件）。
+import { recordMemoryBilling, MEMORY_BILLING_ACTIONS } from './memory-billing.ts'
+// 群聊 Router L1（2026-11-03）：极简模型判归属（走壳注入的 generateText，可指定便宜模型）。
+import { createTeamChatRouterService } from './team-chat-router-service.js'
 import { createEmployeeApprovalService } from './employee-approvals.js'
 import { createEmployeeCollabTools, type CollabToolRegistry } from './employee-collab-tools.js'
 import { afterAccept, approveAndStart, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
@@ -77,12 +84,18 @@ let sessionStore: ReturnType<typeof createEmployeeSessionStore> | null = null
 let mailboxStore: ReturnType<typeof createMailboxStore> | null = null
 let taskBoardStore: ReturnType<typeof createTaskBoardStore> | null = null
 let chatStore: ReturnType<typeof createChatStore> | null = null
+// P0-2：群聊历史摘要缓存（超窗历史 LLM 摘要的持久缓存；mailbox 投喂与删消息失效共用）。
+let teamDigestStore: ReturnType<typeof createTeamDigestStore> | null = null
 let meetingStore: ReturnType<typeof createMeetingStore> | null = null
 let auditStore: ReturnType<typeof createAuditStore> | null = null
 let imBridgeStore: ReturnType<typeof createImBridgeStore> | null = null
 let leadIntentStore: ReturnType<typeof createLeadIntentStore> | null = null
 let employeeMarketStore: IEmployeeMarketStore | null = null
 let routineStore: ReturnType<typeof createRoutineStore> | null = null
+// P1-0（方案 A 员工侧先行）：会话维度消息镜像 DAO 与长会话统一存储（IMessageStore / ISessionMapStore）。
+let sessionMessageStore: ReturnType<typeof createSessionMessageStore> | null = null
+let longConvMessageStore: IMessageStore | null = null
+let longConvSessionMapStore: ISessionMapStore | null = null
 /** QQ 通道（无凭据时不创建连接；module 级持有便于 60s 巡检 sync 与卸载 stop）。 */
 let qqChannel: QqChannel | null = null
 
@@ -110,6 +123,12 @@ export function getImBridgeStore() { return imBridgeStore }
 export function getLeadIntentStore() { return leadIntentStore }
 /** 取员工市场 DAO（未初始化返回 null；S27 装配）。 */
 export function getEmployeeMarketStore() { return employeeMarketStore }
+/** P1-0：取会话维度消息镜像 DAO（未初始化返回 null；方案 A 双写/读权威）。 */
+export function getSessionMessageStore() { return sessionMessageStore }
+/** P1-0：取长会话统一消息存储（IMessageStore 员工实现；未初始化返回 null）。 */
+export function getLongConversationMessageStore() { return longConvMessageStore }
+/** P1-0：取长会话统一会话映射存储（ISessionMapStore 员工实现；未初始化返回 null）。 */
+export function getLongConversationSessionMapStore() { return longConvSessionMapStore }
 
 /** S27：读 market/digital-employees.json（正式配置）→ seed 差异插入内置模板。
  *  配置缺失/损坏不阻断装配（warn 跳过，市场页空列表可接受）。
@@ -282,7 +301,21 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   taskBoardStore = createTaskBoardStore(db, {
     reclaimCooldownMs: () => getEmployeeModuleSettings().sla.reclaimCooldownMinutes * 60_000,
   })
-  chatStore = withTeamImMirror(createChatStore(db), () => qqChannel)
+  // P1-1：聊天室消息入库上限参数化（现读配置，改配置下一轮即生效；缺省 2000 等价现状）。
+  chatStore = withTeamImMirror(createChatStore(db, { contentMaxChars: () => getEmployeeModuleSettings().longConversation.dialog.chatMessageMaxChars }), () => qqChannel)
+  // P0-2：群聊历史摘要缓存 DAO（摘要组件注入 mailbox 投喂链路；删消息时由 RPC 置失效）。
+  teamDigestStore = createTeamDigestStore(db)
+  // 群聊 FIFO 待办队列（2026-11-03 Router）：员工忙时纯 @ 新需求入队（可见性层）。
+  const inboxQueueStore = createInboxQueueStore(db)
+  // 群聊 Router L1：便宜模型判归属（模型取团队 Lead 的 routerModel，空则壳侧全局默认）。
+  const teamChatRouter = createTeamChatRouterService()
+  // P1-0（方案 A 员工侧先行）：会话维度消息镜像 DAO + 长会话统一存储（IMessageStore / ISessionMapStore）。
+  sessionMessageStore = createSessionMessageStore(db)
+  longConvMessageStore = createEmployeeMessageStore({
+    chat: chatStore,
+    sessionMessages: sessionMessageStore,
+    sessions: sessionStore,
+  })
   meetingStore = createMeetingStore(db)
   auditStore = createAuditStore(db)
   imBridgeStore = createImBridgeStore(db)
@@ -328,6 +361,25 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     resolveWorkspaceCwd,
     // 重开会话时读任务卡片给新会话补课（2026-10-29）。
     taskBoard: taskBoardStore,
+    // P1-0 双写镜像：DSH 受理成功 → SQLite（IMessageStore.append；fail-open）。
+    messages: longConvMessageStore ?? undefined,
+  })
+  // P1-0（方案 A 员工侧先行）：ISessionMapStore 员工实现 —— 未登记会话经既有打开链路幂等建会话。
+  // team 维度（群维度子会话）无公共打开入口，resolve 时若未登记抛错（经 sendTeamChat 建立）。
+  longConvSessionMapStore = createEmployeeSessionMapStore({
+    sessions: sessionStore,
+    sessionMessages: sessionMessageStore,
+    open: async (mapKey: SessionMapKey) => {
+      if (mapKey.scenario === 'task') {
+        const opened = await sessionService.openTaskChat(mapKey.owner, mapKey.contextKey)
+        return { sessionId: opened.sessionId, mapKey }
+      }
+      if (mapKey.scenario === 'chat') {
+        const opened = await sessionService.openChat(mapKey.owner)
+        return { sessionId: opened.sessionId, mapKey }
+      }
+      throw new Error('[dasep-storage] ISessionMapStore.resolve：team 维度会话请经 sendTeamChat 建立（无独立打开入口）')
+    },
   })
   // G1（2026-11-01）常驻职责：store + 调度器。
   // 调度器**不另建 timer**，挂在下面 60s 巡检的同一个 tick 上（与 SLA / 容错闭环同款纪律：
@@ -400,7 +452,21 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     leadIntents: leadIntentStore,
     // 投喂任务/意图时附「团队最近讨论」摘要（员工被 @ 进来时唯一的前文来源）。
     chat: chatStore,
+    // P0-2：群聊历史摘要缓存 → 投喂走「滑动窗口原文 + 历史 LLM 摘要」（配置 summary.enabled 可关）。
+    digest: teamDigestStore,
     runningTurns,
+    // P0-5：历史摘要 LLM 成本落 dasep_audit（memory/summarize；按团队归属，估算口径）。
+    onDigestBilling: (b) =>
+      recordMemoryBilling(auditStore, {
+        action: MEMORY_BILLING_ACTIONS.summarize,
+        actorKind: 'employee',
+        employeeId: null,
+        userId: 'user:local',
+        teamId: b.teamId,
+        kind: 'team-history',
+        inputChars: b.inputChars,
+        outputChars: b.outputChars,
+      }),
   })
   // P1(S29)：内置 Lead 装配（幂等；失败不阻断，下次启动重试）。
   await ensureBuiltinLead(db, employeeStore)
@@ -471,7 +537,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     ctx,
     EMPLOYEE_CHANNEL,
     {
-      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService, runningTurns, routineStore, ticketService),
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore),
       ...pluginChannelMethods(() => pluginManagerBox.current),
       // IM 通道状态与「立即对齐」（2026-11-01）：通道实例活在 apply 里、不在 employee-rpc 的
       // 依赖里，所以这两个方法只能在这里挂（闭包读 module 级 qqChannel，调用时才是最新值）。

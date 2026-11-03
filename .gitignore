@@ -38,6 +38,7 @@ dasep-saas/*.log
 .tmp/
 .playwright-cli/
 .wb-tmp/
+artifacts/
 
 # IDE
 .vscode/*

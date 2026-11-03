@@ -47,6 +47,12 @@ export type DistillLlm = (opts: {
     prompt: string
     maxTokens?: number
     timeoutMs?: number
+    /**
+     * 显式指定模型（2026-11-03 群聊 Router L1 用）：壳侧 `generateText` 原生支持
+     * provider/model 覆盖，不传则用其「模型与智能」默认。蒸馏 / 摘要不需要传。
+     */
+    provider?: string
+    model?: string
 }) => Promise<string>
 
 /** 蒸馏所需依赖（store 在调用点已就绪）。 */
@@ -57,6 +63,17 @@ export interface MemoryDistillerDeps {
     teams: ITeamStore
     /** 任务板（可选）：task 维度会话按 `task.teamId` 推导群作用域。 */
     taskBoard?: Pick<ITaskBoardStore, 'get'>
+    /**
+     * P0-5 计费归集（可选）：每次蒸馏 LLM 调用成功后回调，由调用方落 `memory/distill`
+     * 审计事件（复用既有 auditStore 通道；未注入 = 只蒸馏不记账，不影响蒸馏本身）。
+     */
+    onBilling?: (b: {
+        employeeId: string
+        teamId: string | null
+        kind: 'distill-self' | 'distill-team' | 'distill-member'
+        inputChars: number
+        outputChars: number
+    }) => void
 }
 
 /** 蒸馏作用域。 */
@@ -156,6 +173,7 @@ function writeScopeNotes(scope: DistillScope, notes: string): void {
 async function distillOneScope(
     d: MemoryDistillerDeps,
     scope: DistillScope,
+    employeeId: string,
     employeeName: string,
     replyText: string,
 ): Promise<void> {
@@ -184,6 +202,17 @@ async function distillOneScope(
         const notes = cleanDistill(out)
         if (notes === '') return
         writeScopeNotes(scope, notes)
+        // P0-5：计费归集（best-effort 回调；LLM 无 usage，按 system+prompt / notes 字符估算）。
+        if (typeof d.onBilling === 'function') {
+            const kind = scope.kind === 'employee' ? 'distill-self' : scope.kind === 'team' ? 'distill-team' : 'distill-member'
+            d.onBilling({
+                employeeId,
+                teamId: scope.kind === 'employee' ? null : scope.teamId,
+                kind,
+                inputChars: DISTILL_SYSTEM.length + prompt.length,
+                outputChars: notes.length,
+            })
+        }
         log().info('长期记忆蒸馏已写入', {
             where: `${WHERE.file}#distillOneScope`,
             fields: { kind: scope.kind, scopeId, chars: notes.length, lines: notes.split('\n').filter((l) => l.trim() !== '').length },
@@ -195,7 +224,7 @@ async function distillOneScope(
     }
 }
 
-/** 由会话维度推导本次要蒸馏的作用域集合。 */
+/** 由会话维度推导本次要蒸馏的作用域集合（严格隔离：每类会话只写自己的作用域）。 */
 async function resolveScopes(
     d: MemoryDistillerDeps,
     employeeId: string,
@@ -209,26 +238,27 @@ async function resolveScopes(
             { kind: 'employee-team', teamId, employeeId },
         ]
     }
-    if (chatKind === 'task' && safeId(sessionKey) !== '' && d.taskBoard !== undefined) {
+    if (chatKind === 'task' && safeId(sessionKey) !== '') {
+        // 任务必须有团队归属。拿不到团队（taskBoard 未注入 / 任务不存在 / teamId 非法）时
+        // **什么都不蒸馏**——绝不能回落到员工个人 SELF.md（那会把群/任务上下文泄漏进单聊）。
+        if (d.taskBoard === undefined) return []
         const task = await d.taskBoard.get(sessionKey).catch((err) => {
-            log().warn('任务板查询失败（无法推导团队作用域，按员工个人蒸馏）', {
+            log().warn('任务板查询失败（任务会话蒸馏跳过，避免回落 SELF.md 泄漏）', {
                 where: `${WHERE.file}#resolveScopes`,
                 sessionId: sessionKey,
                 error: String(err),
             })
             return undefined
         })
-        // 空串而非 undefined：`teamId` 只在这里当「有没有团队」用，两种空值混用会让
-        // 下面的 `!== ''` 判断漏掉 undefined（TS 也收窄不了），白白多一条分支。
         const teamId = task === undefined ? '' : safeId(task.teamId ?? '')
-        const scopes: DistillScope[] = [{ kind: 'employee', employeeId }]
-        if (teamId !== '' && task !== undefined) {
-            scopes.push({ kind: 'team', teamId })
-            scopes.push({ kind: 'employee-team', teamId, employeeId })
-        }
-        return scopes
+        if (teamId === '') return []
+        return [
+            { kind: 'team', teamId },
+            { kind: 'employee-team', teamId, employeeId },
+        ]
     }
-    // chat / test / 其它：只蒸馏员工个人长期记忆。
+    // chat / test / 其它：只蒸馏员工个人长期记忆（SELF.md）。这是员工自己的单聊记忆，
+    // 不携带任何群/任务上下文，符合「单聊与群完全隔离」。
     return [{ kind: 'employee', employeeId }]
 }
 
@@ -265,7 +295,7 @@ export async function distillFromTurn(
         }
         const scopes = await resolveScopes(d, emp.id, sess.chatKind ?? 'chat', sess.sessionKey ?? '')
         for (const scope of scopes) {
-            await distillOneScope(d, scope, emp.name, replyText)
+            await distillOneScope(d, scope, emp.id, emp.name, replyText)
         }
     } catch (err) {
         log().warn('长期记忆蒸馏（turn）失败（跳过）', { fields: { sessionId, error: String(err) } })
@@ -294,7 +324,7 @@ export async function distillScopes(
     const written: string[] = []
     for (const scope of scopes) {
         const before = readScopeNotes(scope).trim()
-        await distillOneScope(d, scope, emp.name, text)
+        await distillOneScope(d, scope, employeeId, emp.name, text)
         // 写成功（笔记非空且发生了变化）才计入已处理作用域。
         const after = readScopeNotes(scope).trim()
         if (after !== '' && after !== before) written.push(scope.kind)

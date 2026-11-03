@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import chat from "../../styles/chat.module.scss";
 import { ICONS } from "@dasep-ai/component"
+import { summarizeTurnTokens, formatTurnTokenSummary } from "@dasep-ai/common";
 import type { ChainEntry } from "./useChatSession";
 
 /**
@@ -120,14 +121,22 @@ export default function ChainLog({ chain }: { chain: readonly ChainEntry[] }) {
 
   return (
     <div className={chat.chain} data-selectable>
-      {turns.map((turn, i) => (
-        <div key={i} className={chat.chainTurn}>
-          <div className={chat.chainTurnHead}>第 {i + 1} 轮问答</div>
-          {turn.map((e) => (
-            <ChainRow key={e.seq} entry={e} />
-          ))}
-        </div>
-      ))}
+      {turns.map((turn, i) => {
+        // 每轮汇总输入/输出 token（dasep-common 公共函数）；无数据则省略统计片段。
+        const summary = summarizeTurnTokens(turn);
+        const summaryText = formatTurnTokenSummary(summary);
+        return (
+          <div key={i} className={chat.chainTurn}>
+            <div className={chat.chainTurnHead}>
+              {`第 ${i + 1} 轮问答`}
+              {summaryText ? ` · ${summaryText}` : ""}
+            </div>
+            {turn.map((e) => (
+              <ChainRow key={e.seq} entry={e} />
+            ))}
+          </div>
+        );
+      })}
     </div>
   );
 }

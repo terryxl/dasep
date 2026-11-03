@@ -14,6 +14,10 @@
  *   2026-11-01 起版式与「创建职责 / 创建群聊」页完全一致：头部「← 返回」+ 标题，
  *   pageForm 里一张满宽 pubCard（字段用 pubField / pubLabel / pubInput / pubSelect），
  *   底部右对齐主按钮（.pubSubmit）。原先头部右侧的「保存」按钮已移到底部。
+ *
+ * 2026-11-03 版式收紧：头像 / Skill / 能力 / 模型 / 权限 / 上下文 / 记忆 全部收进
+ * 「更多配置」长条（默认折叠隐藏），仅 名称 / 昵称 / 角色描述 / Persona 常显。
+ * 头像默认不选 ⇒ 提交时随机取一个（前端兜底，见 saveWizard 的 finalAvatar）。
  */
 import { useState } from 'react'
 import { MultiSelectDropdown, toast, useSlashSkills } from '@dasep-ai/component'
@@ -79,6 +83,18 @@ const ALL_CAPABILITIES: { value: string; label: string }[] = [
 ] as const
 
 /**
+ * 新建数字员工时的**默认能力白名单**（2026-11-03 用户口径）：
+ *   · 文件操作：read / read_image / grep / glob / write / edit / str_replace_editor
+ *   · 网页：web_search（联网搜索）+ web_fetch（抓取网页）
+ * 编辑既有员工时按库里原值预填，不被这条默认改写；空名单 = 一个本地工具都不给
+ * （fail-closed，见项目 MEMORY「员工权限只来自员工配置」）。
+ */
+const DEFAULT_CAPABILITIES: string[] = [
+  'read', 'read_image', 'grep', 'glob', 'write', 'edit', 'str_replace_editor',
+  'web_search', 'web_fetch',
+]
+
+/**
  * 旧数据兼容：历史 model 值可能不是 `<provider>:<modelId>` 格式（如只存了裸 provider
  * 「deepseek-official」——旧版 UI 遗留）。这类值预填后原样提交会被服务端格式校验永久
  * 拒绝（保存必报错），预填时清洗为 ''（跟随全局默认），用户要指定模型时重新选一次即可。
@@ -132,19 +148,26 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   const [wRole, setWRole] = useState(editEmp?.role ?? '')
   const [wPersona, setWPersona] = useState(editEmp?.persona ?? '')
   const [wSkills, setWSkills] = useState<string[]>(editEmp?.skills ?? [])
-  const [wCaps, setWCaps] = useState<string[]>(normalizeCapForUi(editEmp?.capabilityAllowlist))
+  const [wCaps, setWCaps] = useState<string[]>(editEmp === null ? DEFAULT_CAPABILITIES : normalizeCapForUi(editEmp?.capabilityAllowlist))
   const [wModel, setWModel] = useState(sanitizeModel(editEmp?.model))
   const [wCredential, setWCredential] = useState(editEmp?.credentialScope ?? '')
-  // 沙箱权限档默认**最窄档 read-only**（2026-11-01 收紧）：三档只认创建/编辑时的显式选择，
-  // 不给「没选就默认可写」。老员工编辑时按库里原值预填，不会被这条默认改写。
-  const [wSandbox, setWSandbox] = useState(editEmp?.sandboxMode ?? 'read-only')
+  // 沙箱权限档默认**可写 workspace-write**（2026-11-03 用户口径：新建数字员工默认可写）；
+  // 三档只认创建/编辑时的显式选择，老员工编辑时按库里原值预填，不被这条默认改写。
+  const [wSandbox, setWSandbox] = useState(editEmp?.sandboxMode ?? 'workspace-write')
   const [wMemory, setWMemory] = useState(editEmp?.memoryScope ?? '')
-  const [wContext, setWContext] = useState(editEmp?.contextMode ?? 'fresh')
+  const [wContext, setWContext] = useState(editEmp?.contextMode ?? 'windowed')
   // 长期记忆开关（2026-11-01）：数字员工类**默认开**；关闭后装配链不再注入 SELF.md / TEAM.md。
   const [wLongTerm, setWLongTerm] = useState(editEmp?.longTermMemory ?? true)
+  // 群聊 Router（2026-11-03）：本员工当 Lead/助理时判定「这句话该谁接」用的便宜模型
+  // （空串 = 跟随全局默认）；严格模式 = 状态类消息也交模型判定（默认关，L0 正则直答）。
+  const [wRouterModel, setWRouterModel] = useState(sanitizeModel(editEmp?.routerModel))
+  const [wStrictMode, setWStrictMode] = useState(editEmp?.strictMode ?? false)
   const [wStatus, setWStatus] = useState<'active' | 'disabled'>(editEmp?.status ?? 'active')
-  // 头像 id（头像目录键；编辑预填，历史数据 null → 默认 a01 蓝人形，保存即固化）。
-  const [wAvatar, setWAvatar] = useState(editEmp?.avatar ?? 'a01')
+  // 头像 id（头像目录键；编辑预填；新建默认空串 = 不指定 ⇒ 提交时随机取一个，2026-11-03）。
+  const [wAvatar, setWAvatar] = useState(editEmp?.avatar ?? '')
+  // 「更多配置」折叠（2026-11-03 用户口径）：头像 / Skill 及以下（能力白名单 / 模型 / 权限 /
+  // 上下文 / 记忆）默认隐藏，点长条展开；与「创建群聊」同款交互。
+  const [moreOpen, setMoreOpen] = useState(false)
 
   // S18b 模型选项：弹窗挂载时才直读 DSH 模型目录（失败降级为空 → 仅显示默认）。
   const modelOptions = useModelOptions()
@@ -160,6 +183,11 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
     setWizardBusy(true)
     setWizardError(null)
     try {
+      // 头像兜底：未选（空串）⇒ 随机取一个（前端兜底，保证落库头像非空）。
+      const finalAvatar = wAvatar !== '' ? wAvatar
+        : (AVATAR_CHOICES.length > 0
+            ? AVATAR_CHOICES[Math.floor(Math.random() * AVATAR_CHOICES.length)].id
+            : '')
       const emp = await rpc.employeeUpsert({
         id: editEmp?.id,
         name: wName.trim(),
@@ -172,10 +200,12 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
         memoryScope: wMemory.trim() === '' ? null : wMemory.trim(),
         contextMode: wContext,
         longTermMemory: wLongTerm,
+        routerModel: wRouterModel,
+        strictMode: wStrictMode,
         status: wStatus,
         skills: wSkills,
         capabilityAllowlist: wCaps,
-        avatar: wAvatar,
+        avatar: finalAvatar,
       })
       // 通用提示层（窗口顶部居中浮层，5s 自动关闭）：保存即反馈，编辑态由父级留在当前页
       toast(editEmp === null ? `已创建「${emp.name}」` : '已保存', { kind: 'success' })
@@ -207,26 +237,6 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
       {/* 表单主体：可滚动（单页全量字段，页面高度不足时不裁掉底部内容） */}
       <div className={styles.pageForm}>
         <div className={[styles.pubCard, styles.pubCardWide].join(' ')}>
-        {/* 头像（参考市场卡片风格：圆角方块 + 渐变底 + 白图标；网格点选即换） */}
-        <div className={styles.pubField}>
-          <span className={styles.pubLabel}>头像（点选更换；列表、聊天窗口与市场卡片同步显示）</span>
-          <div className={styles.avatarGrid} role="radiogroup" aria-label="选择头像">
-            {AVATAR_CHOICES.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                role="radio"
-                aria-checked={wAvatar === a.id}
-                title={a.id}
-                className={wAvatar === a.id ? `${styles.avatarCell} ${styles.avatarCellActive}` : styles.avatarCell}
-                style={{ background: a.bg }}
-                onClick={() => setWAvatar(a.id)}
-              >
-                {a.icon}
-              </button>
-            ))}
-          </div>
-        </div>
         {/* 名称 + 昵称：同一行左右两栏（2026-10-30 用户口径「他俩一行显示」） */}
         <div className={styles.wizardRow}>
           <label className={styles.pubField}>
@@ -252,6 +262,39 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
           />
         </label>
 
+        {/* 更多配置：可折叠长条（默认收起）——头像 / Skill 及以下（能力白名单 / 模型 / 权限 / 上下文 / 记忆）全部收进去 */}
+        <button
+          type="button"
+          className={styles.moreConfigBar}
+          aria-expanded={moreOpen}
+          onClick={() => setMoreOpen((o) => !o)}
+        >
+          <span>更多配置</span>
+          <span className={moreOpen ? `${styles.moreConfigChevron} ${styles.moreConfigChevronOpen}` : styles.moreConfigChevron}>▾</span>
+        </button>
+
+        {moreOpen && (
+          <div className={styles.moreConfigBody}>
+        {/* 头像（参考市场卡片风格：圆角方块 + 渐变底 + 白图标；网格点选即换，默认不选则随机取一个） */}
+        <div className={styles.pubField}>
+          <span className={styles.pubLabel}>头像（点选更换；默认不选则随机取一个；列表、聊天窗口与市场卡片同步显示）</span>
+          <div className={styles.avatarGrid} role="radiogroup" aria-label="选择头像">
+            {AVATAR_CHOICES.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                role="radio"
+                aria-checked={wAvatar === a.id}
+                title={a.id}
+                className={wAvatar === a.id ? `${styles.avatarCell} ${styles.avatarCellActive}` : styles.avatarCell}
+                style={{ background: a.bg }}
+                onClick={() => setWAvatar(a.id)}
+              >
+                {a.icon}
+              </button>
+            ))}
+          </div>
+        </div>
         {/* Skill / 能力白名单：多选下拉（dasep-component 共享组件），与基本信息同页填完 */}
         <div className={styles.pubField}>
           <span className={styles.pubLabel}>Skill（勾选「Skill 市场」已安装项；未安装/未启用的引用会被服务端硬拒）</span>
@@ -301,6 +344,29 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
             <input className={styles.pubInput} value={wCredential} placeholder="如：marketing-creds（可空）" onChange={(e) => setWCredential(e.target.value)} />
           </label>
         </div>
+        {/* 群聊 Router（2026-11-03）：担当团队 Lead/助理时，「群里没 @ 的这句话该谁接」由便宜模型判定 */}
+        <div className={styles.wizardRow}>
+          <label className={styles.pubField}>
+            <span className={styles.pubLabel}>Router 模型（群聊归属判定用的便宜模型；留空跟随全局默认）</span>
+            <select className={styles.pubSelect} value={wRouterModel} onChange={(e) => setWRouterModel(e.target.value)}>
+              <option value="">默认（跟随设置）</option>
+              {modelOptions.map((o) => (
+                <option key={o.key} value={o.key}>{o.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.pubField}>
+            <span className={styles.pubLabel}>严格模式（关：状态类消息由助理按正则直答；开：也交给 Router 模型判定）</span>
+            <select
+              className={styles.pubSelect}
+              value={wStrictMode ? 'on' : 'off'}
+              onChange={(e) => setWStrictMode(e.target.value === 'on')}
+            >
+              <option value="off">关闭（推荐 · 默认）</option>
+              <option value="on">开启</option>
+            </select>
+          </label>
+        </div>
         <div className={styles.wizardRow}>
           <label className={styles.pubField}>
             <span className={styles.pubLabel}>沙箱模式（限制文件与命令执行权限：只读=仅可读取；可写=工作区内写入；完全控制=不受限，最高权限）</span>
@@ -334,7 +400,6 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
           </label>
         </div>
         {/* 长期记忆：独立一行（数字员工类默认开启；与「上下文模式」正交——那个管历史对话，这个管跨会话长期状态） */}
-        <div className={styles.wizardRow}>
           <label className={styles.pubField}>
             <span className={styles.pubLabel}>长期记忆（开启后跨会话记住你：自动带入个人长期状态与团队状态；关闭后只读当前会话，不再累积长期记忆）</span>
             <select
@@ -347,7 +412,8 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
             </select>
           </label>
         </div>
-        </div>
+          </div>
+        )}
 
         {wizardError !== null && <div className={styles.chatError}>{wizardError}</div>}
         </div>

@@ -51,6 +51,9 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
       listRunning: (id) => rpc.teamChatRunning(id),
       followup: (input) =>
         rpc.teamChatFollowup(input.teamId, input.content, input.targetEmployeeId, ownerNick).then((r) => ({ queued: r.queued })),
+      // 群聊 Router（2026-11-03）：目标不可用回执上的「转交」= 交给 Lead 判定
+      transfer: (input) => rpc.teamChatTransfer(input.teamId, input.content, ownerNick).then((r) => ({ transferred: r.transferred })),
+      queue: (id) => rpc.teamChatQueue(id).then((r) => r.groups),
       // 「本次任务拆分」卡片的数据源：按播报消息带的 taskIds 批量取最新状态
       taskStatus: (ids) => rpc.taskListByIds(ids),
       /**

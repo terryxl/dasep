@@ -43,6 +43,9 @@ interface RawEmployeeRow {
     is_builtin: number | null
     capability_tags: string | null
     avatar: string | null
+    /** 群聊 Router（2026-11-03）：router_model / strict_mode 列（历史库补列见 schema）。 */
+    router_model: string | null
+    strict_mode: number | null
     created_at: number
     updated_at: number
 }
@@ -86,6 +89,9 @@ function toEmployee(r: RawEmployeeRow): Employee {
         isBuiltin: r.is_builtin === 1,
         capabilityTags: parseCapabilityTags(r.capability_tags),
         avatar: r.avatar,
+        // 群聊 Router（2026-11-03）：历史库补列前的行按空串 / 关处理（与 schema 默认一致）。
+        routerModel: r.router_model === null || r.router_model === undefined ? '' : r.router_model,
+        strictMode: r.strict_mode === null || r.strict_mode === undefined ? false : r.strict_mode === 1,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
     }
@@ -290,6 +296,14 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
                 : parseCapabilityTags(prev?.capability_tags ?? null)
             // 头像 id（显式传覆盖，含 null=清除；未传保留旧值；新员工默认 null=按名字映射/默认头像）
             const avatar = input.avatar !== undefined ? input.avatar : (prev?.avatar ?? null)
+            // 群聊 Router（2026-11-03）：显式传（含 ''=跟随全局默认）覆盖；未传保留旧值；新员工默认空串/关。
+            // 与 long_term_memory 同款「历史行 NULL 按默认处理」口径（prev 行可能来自补列前）。
+            const routerModel = input.routerModel !== undefined
+                ? (typeof input.routerModel === 'string' ? input.routerModel.trim() : '')
+                : (prev?.router_model ?? '')
+            const strictMode = input.strictMode !== undefined
+                ? input.strictMode
+                : (prev ? prev.strict_mode === 1 : false)
             // 关联表白名单替换：仅当显式传入 skills / capabilityAllowlist 时替换（未传 = 保留现有）
             const skillsProvided = input.skills !== undefined
             const capsProvided = input.capabilityAllowlist !== undefined
@@ -305,8 +319,8 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
             await db.transaction(async () => {
                 await db.exec(
                     `INSERT INTO dasep_employee
-                       (id, name, nickname, role, persona, model, credential_scope, sandbox_mode, memory_scope, context_mode, long_term_memory, status, market_template_id, kind, is_builtin, capability_tags, avatar)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       (id, name, nickname, role, persona, model, credential_scope, sandbox_mode, memory_scope, context_mode, long_term_memory, status, market_template_id, kind, is_builtin, capability_tags, avatar, router_model, strict_mode)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(id) DO UPDATE SET
                        name=excluded.name, nickname=excluded.nickname, role=excluded.role, persona=excluded.persona,
                        model=excluded.model, credential_scope=excluded.credential_scope,
@@ -321,8 +335,9 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
                        market_template_id=excluded.market_template_id,
                        kind=excluded.kind, is_builtin=excluded.is_builtin, capability_tags=excluded.capability_tags,
                        avatar=excluded.avatar,
+                       router_model=excluded.router_model, strict_mode=excluded.strict_mode,
                        updated_at=strftime('%s','now')*1000`,
-                    [id, name, nickname, role, persona, model, credentialScope, sandboxMode, memoryScope, contextMode, longTermMemory ? 1 : 0, status, marketTemplateId, kind, isBuiltin ? 1 : 0, JSON.stringify(capabilityTags), avatar],
+                    [id, name, nickname, role, persona, model, credentialScope, sandboxMode, memoryScope, contextMode, longTermMemory ? 1 : 0, status, marketTemplateId, kind, isBuiltin ? 1 : 0, JSON.stringify(capabilityTags), avatar, routerModel, strictMode ? 1 : 0],
                 )
                 if (skillsProvided) {
                     await db.exec('DELETE FROM dasep_employee_skill WHERE employee_id = ?', [id])
@@ -829,6 +844,14 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
             const n = Number(rows[0]?.c ?? 0)
             if (n === 0) return 0
             await db.exec(`DELETE FROM dasep_employee_session ${where}`, params)
+            // P1-0 删改联动（方案 A）：映射摘除 → 清该批会话的镜像消息（dasep_session_message，
+            // 与既有删除路径一致：P0-2 摘要缓存失效先例同款「删除后连带清理」；幂等，失败不影响主删）。
+            await db.exec(
+                `DELETE FROM dasep_session_message WHERE session_id IN (${ph})`,
+                [...sessionIds],
+            ).catch((err: unknown) => {
+                log().warn('removeTeamSessions 清理镜像消息失败（不影响映射删除）', { teamId, error: String(err) })
+            })
             return n
         },
 

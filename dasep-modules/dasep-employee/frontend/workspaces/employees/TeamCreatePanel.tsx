@@ -19,7 +19,8 @@ export default function TeamCreatePanel({ employees, rpc, editTeam, onCreated }:
   rpc: EmployeeRpc
   /** 编辑模式的目标团队（null / 不传 = 新建；预填名称/成员/Lead/工作空间/配额）。 */
   editTeam?: TeamDetail | null
-  onCreated: () => void
+  /** 创建/编辑成功回调（带回落库的 TeamDetail，父级负责跳转 / 留在当前页）。 */
+  onCreated: (team: TeamDetail) => void
 }) {
   const state = useTeamCreate(rpc, onCreated, employees, editTeam ?? null)
 

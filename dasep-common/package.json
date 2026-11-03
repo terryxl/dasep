@@ -39,6 +39,10 @@
             "types": "./dist/chat/index.d.ts",
             "default": "./dist/chat/index.js"
         },
+        "./long-conversation": {
+            "types": "./dist/long-conversation/index.d.ts",
+            "default": "./dist/long-conversation/index.js"
+        },
         "./ui": {
             "types": "./dist/ui/index.d.ts",
             "default": "./dist/ui/index.js"

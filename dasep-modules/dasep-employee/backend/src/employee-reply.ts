@@ -64,6 +64,8 @@ export interface ReplySinkDeps {
     taskBoard?: Pick<ITaskBoardStore, 'get'>
     /** 审计真人占位（无 RPC userId，与协作工具同口径）。 */
     callerUserId?: string
+    /** P1-1 参数化：聊天室单条消息入库上限（现读配置；缺省回落 REPLY_MAX_CHARS=2000）。 */
+    contentMaxChars?: () => number
 }
 
 /** 员工所属团队（员工型成员行命中）。 */
@@ -150,7 +152,9 @@ export async function flushEmployeeReplyToChat(
         }
         if (team === undefined) team = myTeams[0]!
 
-        const content = text.length > REPLY_MAX_CHARS ? `${text.slice(0, REPLY_MAX_CHARS)}…（已截断）` : text
+        // P1-1 参数化：回复截断线与聊天室入库上限同源（现读配置，缺省 2000 等价现状）。
+        const replyMax = deps.contentMaxChars?.() ?? REPLY_MAX_CHARS
+        const content = text.length > replyMax ? `${text.slice(0, replyMax)}…（已截断）` : text
         const msg = await deps.chat.send(
             {
                 teamId: team.id,
@@ -169,7 +173,7 @@ export async function flushEmployeeReplyToChat(
             teamId: team.id,
             action: 'chat/employee-reply-flush',
             target: emp.name,
-            detailJson: JSON.stringify({ messageId: msg.id, chars: content.length, truncated: text.length > REPLY_MAX_CHARS }),
+            detailJson: JSON.stringify({ messageId: msg.id, chars: content.length, truncated: text.length > replyMax }),
         })
         // 关键节点：输出（员工自然语言回复 → 团队聊天室）。
         log().info('员工回复已回写团队聊天室', {
@@ -182,7 +186,7 @@ export async function flushEmployeeReplyToChat(
                 teamName: team.name,
                 messageId: msg.id,
                 chars: content.length,
-                truncated: text.length > REPLY_MAX_CHARS,
+                truncated: text.length > replyMax,
             },
         })
         // 推理链路（issue 1）：把聚合到的 reasoning 作为一条可折叠「推理过程」消息写入同一团队聊天室，
@@ -192,7 +196,7 @@ export async function flushEmployeeReplyToChat(
           const r = rawReasoning.trim()
           if (r !== '') {
             try {
-              const rContent = `<reasoning>${r.length > REPLY_MAX_CHARS ? `${r.slice(0, REPLY_MAX_CHARS)}…（已截断）` : r}</reasoning>`
+              const rContent = `<reasoning>${r.length > replyMax ? `${r.slice(0, replyMax)}…（已截断）` : r}</reasoning>`
               await deps.chat.send(
                 {
                   teamId: team.id,

@@ -35,7 +35,7 @@ import { useTeamChat, type TeamChatTransport, type TeamChatSender } from './useT
 import { useTeamTaskCards } from './useTeamTaskCards'
 import { ChatComposer, type ComposerQuoteItem, type ComposerFollowupItem } from '../ChatComposer'
 import { avatarById, employeeAvatar } from '../market/employeeAvatars'
-import { employeeDisplayName } from '../shared'
+import { employeeDisplayName, extractUnavailableOriginal, UNAVAILABLE_RECEIPT_MARK } from '../shared'
 import styles from './team-chat.module.scss'
 import shared from '../employees.module.scss'
 import msg from '../chat-messages.module.scss'
@@ -347,6 +347,25 @@ export function TeamChat(props: TeamChatProps) {
         chat.setDraft((d) => `${d}${d.length > 0 && !/\s$/.test(d) ? ' ' : ''}@${name} `)
     }
 
+    /**
+     * 「目标不可用」回执上的转交（2026-11-03）：@ 的对象停用/已删 → 助理回了回执并附原文，
+     * 真人点「转交」把原文按「无 @」路径交给团队管家（Lead）判定。
+     * 逐条独立 loading（同一时刻只有一条在转，避免连点重复投喂）。
+     */
+    const [transferringId, setTransferringId] = useState<string | null>(null)
+    const [transferredIds, setTransferredIds] = useState<Set<string>>(() => new Set())
+    const transferToLead = (messageId: string, receipt: string) => {
+        const original = extractUnavailableOriginal(receipt)
+        if (original === '' || transport.transfer === undefined) return
+        setTransferringId(messageId)
+        transport.transfer({ teamId, content: original })
+            .then((r) => {
+                if (r.transferred) setTransferredIds((cur) => new Set(cur).add(messageId))
+            })
+            .catch(() => {})
+            .finally(() => setTransferringId(null))
+    }
+
     /** 引用回复：把该消息压成一条 QuoteRef 挂到输入盒上沿（同一条消息重复点不叠加）。 */
     const quoteReply = (m: { id: string; senderId: string; senderName: string; content: string; senderKind: string }) => {
         // 引用卡上的说话人：员工走统一展示名 `昵称（名字）`（成员查不到时回落消息快照名）
@@ -394,26 +413,71 @@ export function TeamChat(props: TeamChatProps) {
     void nearBottomRef
 
     /**
-     * 追加目标解析（2026-10-30）：这条消息若发送，该投给哪个"正在执行"的员工？
-     *  ① 文本 @ 了某个**正在运行**的成员（名字或昵称）→ 投它；
-     *  ② 没点名运行中的成员 → Lead 正在运行 → 投 Lead（什么都不加 = Lead 负责的口径）；
-     *  ③ 都不命中 → null（无人在跑，正常直发，不拦截）。
+     * 唤醒占位（2026-10-31）：群里 @/喊了某员工（或无 @ 投 Lead）→ 投喂后该员工进入
+     * running 登记（TTL 10min）。在它「最后一条真人消息之后还没有发言」期间，
+     * 聊天底部显示头像+名字+「准备中…」占位行；回复/完成播报一进群即消失。
+     * 判定只看时间线（真人消息为基准），不猜会话状态：多员工同时被唤醒各占一行，
+     * 员工的历史消息（真人消息之前的）不抵扣。
+     *
+     * ⚠️ 2026-11-03：这份名单同时也是「执行中追加」的拦截依据（见 resolveFollowupTarget）。
+     * 后端 `teamChatRunning` 是 **10 分钟 TTL 近似**（本模块拿不到 turn/end 事件），
+     * 员工答复完登记**不会立刻消失**；若直接拿 running 判拦截，就会出现
+     * 「管家明明已经答完了，下一条消息还被塞进排队」的错误拦截。
+     */
+    const pendingRuns = useMemo(() => {
+        if (chat.running.length === 0) return []
+        let lastHumanAt = -1
+        for (let i = chat.messages.length - 1; i >= 0; i--) {
+            if (chat.messages[i]!.senderKind === 'human') {
+                lastHumanAt = chat.messages[i]!.createdAt
+                break
+            }
+        }
+        if (lastHumanAt < 0) return []
+        const replied = new Set(
+            chat.messages
+                .filter((m) => m.senderKind === 'employee' && m.createdAt >= lastHumanAt)
+                .map((m) => m.senderId),
+        )
+        return chat.running.filter((r) => !replied.has(r.employeeId))
+    }, [chat.running, chat.messages])
+
+    /** 仍在「等回复」的员工 id（= running 里最后一条真人消息之后还没发言的那些）。 */
+    const awaitingIds = useMemo(() => new Set(pendingRuns.map((r) => r.employeeId)), [pendingRuns])
+
+    /**
+     * 追加目标解析（2026-10-30；2026-11-03 修正判据）：这条消息若发送，该投给哪个
+     * **确实还在等回复**的员工？
+     *
+     * 判据从「running（TTL 内投喂过）」收紧成「awaiting（投喂过且还没答）」——
+     * 前者在员工答复后仍会挂 10 分钟，导致「答完了还拦成排队」，且会把点名别人的
+     * 消息也转投给管家。现在的口径：
+     *  ① 文本 @ 了某个**还在等回复**的成员（名字或昵称）→ 投它；
+     *  ② @ 了人、但他已答复（或压根没在跑）→ null（**直发**，别转投管家 —— 用户明确在
+     *     跟另一个人说话）；
+     *  ③ 没 @ 任何人 → 管家**还在等回复** → 投管家（什么都不加 = 管家负责的口径）；
+     *  ④ 其余 → null（无人在等，正常直发，不拦截）。
+     *
      * 只认显式 `@`：裸名字命中与否归后端 parseMentions 的分派语义，拦截判定不做
      * 裸名猜测（防普通词误伤把消息拦进草稿）。
      */
     const resolveFollowupTarget = (text: string): { id: string; name: string } | null => {
-        if (chat.running.length === 0) return null
-        const runningIds = new Set(chat.running.map((r) => r.employeeId))
+        if (awaitingIds.size === 0) return null
         const byName = new Map<string, { id: string; name: string }>()
         for (const m of members ?? []) {
             byName.set(m.name, m)
             if (m.nickname != null && m.nickname !== '') byName.set(m.nickname, m)
         }
+        const mentioned: { id: string; name: string }[] = []
         for (const hit of text.matchAll(/@([^@\s]+)/g)) {
             const member = byName.get(hit[1] ?? '')
-            if (member !== undefined && runningIds.has(member.id)) return { id: member.id, name: member.name }
+            if (member !== undefined) mentioned.push(member)
         }
-        const lead = chat.running.find((r) => r.isLead)
+        const busy = mentioned.find((m) => awaitingIds.has(m.id))
+        if (busy !== undefined) return { id: busy.id, name: busy.name }
+        // 点名了具体的人，但他没在等回复（已答完 / 没在跑）→ 直发，不要转投管家。
+        if (mentioned.length > 0) return null
+        const lead = pendingRuns.find((r) => r.isLead)
         if (lead !== undefined) {
             const name = (members ?? []).find((m) => m.id === lead.employeeId)?.name ?? 'Lead'
             return { id: lead.employeeId, name }
@@ -429,7 +493,8 @@ export function TeamChat(props: TeamChatProps) {
         const attBlock = attachmentLines(att)
         const raw = text !== '' && attBlock !== '' ? `${text}\n${attBlock}` : (text !== '' ? text : attBlock)
         const body = encodeQuotes(quotes, raw)
-        // 执行中追加（2026-10-30）：目标在跑 → 拦截成草稿条（附着输入盒上沿），不直发。
+        // 执行中追加（2026-10-30；2026-11-03 判据收紧）：目标**还在等回复** → 拦截成草稿条
+        // （附着输入盒上沿），不直发；已答复的不拦（见 resolveFollowupTarget）。
         // 附件/引用此刻已折进正文，一并清空输入区；用户点草稿条「发送」确认后才真正排队。
         const target = resolveFollowupTarget(text)
         if (target !== null) {
@@ -504,34 +569,9 @@ export function TeamChat(props: TeamChatProps) {
             },
             onClose: () => dispatchFollowupDraft(followupKey, { kind: 'remove', id: d.id }),
         })),
-        // sendFollowup 闭包读的是当轮 running/members —— 以 followups 变化为主键重建即可。
-        [followups, chat.running, members, teamId, transport],
+        // sendFollowup 闭包读的是当轮 running/messages/members —— 以 followups 变化为主键重建即可。
+        [followups, chat.running, chat.messages, members, teamId, transport],
     )
-
-    /**
-     * 唤醒占位（2026-10-31）：群里 @/喊了某员工（或无 @ 投 Lead）→ 投喂后该员工进入
-     * running 登记（TTL 10min）。在它「最后一条真人消息之后还没有发言」期间，
-     * 聊天底部显示头像+名字+「准备中…」占位行；回复/完成播报一进群即消失。
-     * 判定只看时间线（真人消息为基准），不猜会话状态：多员工同时被唤醒各占一行，
-     * 员工的历史消息（真人消息之前的）不抵扣。
-     */
-    const pendingRuns = useMemo(() => {
-        if (chat.running.length === 0) return []
-        let lastHumanAt = -1
-        for (let i = chat.messages.length - 1; i >= 0; i--) {
-            if (chat.messages[i]!.senderKind === 'human') {
-                lastHumanAt = chat.messages[i]!.createdAt
-                break
-            }
-        }
-        if (lastHumanAt < 0) return []
-        const replied = new Set(
-            chat.messages
-                .filter((m) => m.senderKind === 'employee' && m.createdAt >= lastHumanAt)
-                .map((m) => m.senderId),
-        )
-        return chat.running.filter((r) => !replied.has(r.employeeId))
-    }, [chat.running, chat.messages])
 
     /** 占位行出现/消失时贴底一次（与消息数变化同口径；不打断用户向上翻历史时的既有行为）。 */
     useEffect(() => {
@@ -819,6 +859,21 @@ export function TeamChat(props: TeamChatProps) {
                                         </div>
                                     )}
                                     {parsed.body}
+                                    {/* 「目标不可用」回执 → 转交按钮（2026-11-03）：
+                                        @ 的人停用/已删时后端回执里附原文，这里给一键交给管家判定，
+                                        省得真人重敲一遍。转交成功后按钮变灰（同一条不重复投喂）。 */}
+                                    {!selMode && parsed.body.includes(UNAVAILABLE_RECEIPT_MARK) && transport.transfer !== undefined && (
+                                        <div className={styles.tmTransferRow}>
+                                            <button
+                                                type="button"
+                                                className={styles.tmTransferBtn}
+                                                disabled={transferringId === m.id || transferredIds.has(m.id)}
+                                                onClick={() => transferToLead(m.id, parsed.body)}
+                                            >
+                                                {transferredIds.has(m.id) ? '已转交' : transferringId === m.id ? '转交中…' : '转交给管家'}
+                                            </button>
+                                        </div>
+                                    )}
                                     {/* MCP-UI 预埋：群聊消息目前是 SQLite 纯文本、无工具数据源，mockUi 恒为 null 不渲染；
                                         后端补齐工具调用数据后即可直接亮起，与单聊同一套组件（受「聊天页面表单展示模式」控制）。 */}
                                     {/* 任务拆分卡片（本次派发的那批任务 + 实时状态）优先；
@@ -858,7 +913,10 @@ export function TeamChat(props: TeamChatProps) {
                                 </div>
                                 <div className={msg.thinking}>
                                     <span className={msg.thinkingDot} />
+                                    {/* 排队条数（2026-11-03 FIFO）：忙碌期间纯 @ 的新需求入队，
+                                        这里直接说清「手上还有几条」，省得真人再问一遍进度。 */}
                                     {r.isLead ? '分析分派中…' : '准备中…'}
+                                    {r.queued > 0 && <span className={styles.tmQueueHint}>（还有 {r.queued} 条排队）</span>}
                                 </div>
                             </div>
                         </div>

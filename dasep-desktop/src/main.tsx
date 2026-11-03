@@ -18,6 +18,7 @@ import { initChatFormDisplay } from "@dasep-ai/component/chat-view/store/chatFor
 import { initChatDocDisplay } from "@dasep-ai/component/chat-view/store/docPreviewStore.ts";
 import { initTranslateLang } from "./store/translateLangStore";
 import { initSkillAutoInvoke } from "./store/skillAutoInvokeStore";
+import { initLongConversationSettings } from "./store/longConversationSettingsStore";
 import { initDesktopLogging, installUiErrorHandlers } from "@dasep-ai/component/chat-view/services/log.ts";
 import { getDefaultLogger } from "@dasep-ai/common";
 import { installShellWorkspaceHost } from "./services/shellWorkspaceHost";
@@ -39,6 +40,8 @@ void initChatDocDisplay();
 void initTranslateLang();
 // 异步，技能自动调用，启动（因为 config 加载异步不完成前不能保证代码执行启动 = 启用/关闭使用）
 void initSkillAutoInvoke();
+// 异步，长会话配置（P0-1 骨架），启动（因为 config 加载异步不完成前不能保证代码执行 = 设置页回填）
+void initLongConversationSettings();
 // 当前主RPC sink 进程捕获 logger，初始化之后产生的全部捕获事件
 initDesktopLogging();
 // 注册原生 WorkspaceHost（client/workspaceStore/nativeFolderPicker）——接管前端原生文件夹选择逻辑

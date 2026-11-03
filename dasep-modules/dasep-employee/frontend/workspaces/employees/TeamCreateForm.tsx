@@ -1,18 +1,30 @@
 /**
- * 新建/编辑团队表单（S9：名称 + 成员 + Lead + S24 配额）—— 弹窗版与独立页版共用的唯一实现。
+ * 新建/编辑团队表单（名称 + 成员 + 管家 + 配额 + 工作空间）—— 弹窗版与独立页版共用的唯一实现。
  *
  * 拆出来的原因：「创建团队」既保留员工 tab 的弹窗入口，又新增左侧任务 tab 的独立页入口；
  * 两处字段、校验（配额三格数字）、提交动作完全一致，各写一份必然漂移，因此抽成共享表单。
  * 名字永久不复用由 DAO 校验（撞占用会报错）；配额全空 = 不限制（提交 `{}`，能把旧配额清掉）。
+ *
+ * 2026-11-03 调整（创建群聊需求）：
+ *  - 工作空间改为「点击弹出本地目录选择框」（桌面壳走 getWorkspaceHost().pickFolderNative()，
+ *    浏览器环境给提示回退），不再手填路径。
+ *  - 「管家」（原 Lead）下拉移除内置管家；内置管家**始终**作为成员进群（无论是否设管家，都不可移除）。
+ *  - 创建群时若未显式指定管家 ⇒ **默认由内置管家担任 Lead**（leadEmployeeId = 内置管家 id），
+ *    避免「团队未设置 Lead」的系统提示；编辑时同样兜底。
+ *  - 群成员下拉移除内置管家，且必填（设了管家就必须选真实员工成员；内置管家只作系统协调者，不算工作成员）。
+ *  - 配额标题去掉「S24」前缀（就叫「配额」）；其余三格（成员总数/未完成任务/会议总数）不变。
+ *  - 字段顺序：成员置顶（必填、始终可见），其余（头像/群名/工作空间/管家/配额）收进
+ *    可折叠「更多配置」长条，默认折叠隐藏。
+ *  - 头像不选时提交随机取一个（不再默认固定 a37）。
+ *  - 创建成功后 onCreated 带上新建/编辑后的 TeamDetail，供父级直接跳到该群聊窗口。
  *
  * 2026-11-01：S24 配额从「一整段 JSON 文本框」拆成三格数字输入（成员总数 / 未完成任务 / 会议总数），
  * 不再要求用户背 maxMembers/maxTasks/maxMeetings 这些 key。
  *
  * 2026-10-30 新增：
  *  - 「团队成员」多选（团队名称下面一项）：与新建员工 Skill 多选共用 dasep-component 的
- *    MultiSelectDropdown；提交时把选中清单作为 `members` 传给 teamUpsert
- *    （服务端全量替换成员行；不选 = 不动已有成员，编辑时取消全部=逐个 removeMember 兜底）。
- *  - 编辑模式（editTeam 传入）：预填名称 / Lead / 工作空间 / 配额 / 成员，提交走 teamUpsert(id)。
+ *    MultiSelectDropdown；提交时把选中清单作为 `members` 传给 teamUpsert。
+ *  - 编辑模式（editTeam 传入）：预填名称 / 管家 / 工作空间 / 配额 / 成员，提交走 teamUpsert(id)。
  *
  * 单实现双载体：状态与提交收敛成 `useTeamCreate` hook，字段收敛成 `TeamCreateFields`，
  * 因此**按钮位置由载体自己决定**——
@@ -20,8 +32,8 @@
  *   • 独立页版（TeamCreatePanel）：按钮放进头部标题行右侧（.headAction，与「新建数字员工」同款）。
  * 两处都调同一个 submit()，字段校验与配额解析不会因载体不同而漂移。
  */
-import { useEffect, useRef, useState } from 'react'
-import { MultiSelectDropdown, toast } from '@dasep-ai/component'
+import { useRef, useState } from 'react'
+import { MultiSelectDropdown, getWorkspaceHost, toast } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail, TeamQuota } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import { GROUP_AVATAR_CHOICES } from './market/employeeAvatars'
@@ -31,22 +43,22 @@ import styles from './employees.module.scss'
 export interface TeamCreateState {
   teamName: string
   setTeamName: (v: string) => void
-  /** 团队成员（数字员工 id 清单；与新建员工 Skill 多选同一交互组件）。 */
+  /** 团队成员（数字员工 id 清单；与新建员工 Skill 多选同一交互组件；不含内置管家）。 */
   teamMembers: string[]
   setTeamMembers: (v: string[]) => void
   teamLead: string
   setTeamLead: (v: string) => void
-  /** S24 配额（拆三格数字输入，空 = 不限制）：成员总数 / 未完成任务 / 会议总数。 */
+  /** 配额（拆三格数字输入，空 = 不限制）：成员总数 / 未完成任务 / 会议总数。 */
   quotaMembers: string
   setQuotaMembers: (v: string) => void
   quotaTasks: string
   setQuotaTasks: (v: string) => void
   quotaMeetings: string
   setQuotaMeetings: (v: string) => void
-  /** 团队工作空间（绝对路径，可空 = 不限定；2026-10-29 起成员任务会话以它为 cwd）。 */
+  /** 团队工作空间（绝对路径，可空 = 不限定；点击输入框弹出本地目录选择框，2026-11-03）。 */
   teamWorkspace: string
   setTeamWorkspace: (v: string) => void
-  /** 团队头像 id（头像目录键；预填团队已有头像，新建默认 a37 群头像）。 */
+  /** 团队头像 id（头像目录键；空串 = 未选 ⇒ 提交时随机取一个，2026-11-03）。 */
   teamAvatar: string
   setTeamAvatar: (v: string) => void
   /** 编辑模式的目标团队（null = 新建）。 */
@@ -84,19 +96,28 @@ function quotaNumber(raw: string): number | undefined | null {
   return n
 }
 
+/** 取随机群头像 id（头像未选时兜底）。 */
+function randomGroupAvatar(): string {
+  return GROUP_AVATAR_CHOICES[Math.floor(Math.random() * GROUP_AVATAR_CHOICES.length)]!.id
+}
+
 /** 团队创建/编辑表单的**唯一**状态与提交实现（弹窗版 / 独立页版共用）。
- *  employees 传入时：Lead 默认选中内置「管家」（isBuiltin）；用户手动改过则不再覆盖。
- *  editTeam 传入 = 编辑模式（预填 + 提交带 id + 成员 diff 清理）。 */
+ *  编辑目标 editTeam 传入 = 编辑模式（预填 + 提交带 id + 成员 diff 清理）。 */
 export function useTeamCreate(
   rpc: EmployeeRpc,
-  onCreated: () => void,
+  onCreated: (team: TeamDetail) => void,
   employees: EmployeeDetail[] = [],
   editTeam: TeamDetail | null = null,
 ): TeamCreateState {
   const [teamName, setTeamName] = useState(editTeam?.name ?? '')
-  const [teamMembers, setTeamMembers] = useState<string[]>(editTeam !== null ? editMemberIds(editTeam) : [])
-  const [teamLead, setTeamLeadRaw] = useState(editTeam?.leadEmployeeId ?? '')
-  // S24 团队配额：拆三格数字输入（空 = 不限制）——原先是整段 JSON 文本框，用户得背 key 名
+  const builtinId = employees.find((e) => e.isBuiltin === true)?.id
+  // 成员：编辑预填时去掉内置管家（下拉里不出现，避免幽灵选中项）；新建为空。
+  const [teamMembers, setTeamMembers] = useState<string[]>(
+    editTeam !== null ? editMemberIds(editTeam).filter((id) => id !== builtinId) : [],
+  )
+  // 管家（原 Lead）：只列真实员工；默认空 = 不设管家 ⇒ 提交时内置管家自动进群（见 submit）。
+  const [teamLead, setTeamLead] = useState(editTeam?.leadEmployeeId ?? '')
+  // 配额：拆三格数字输入（空 = 不限制）——原先是整段 JSON 文本框，用户得背 key 名
   const [quotaMembers, setQuotaMembers] = useState(quotaText(editTeam?.quota?.maxMembers))
   const [quotaTasks, setQuotaTasks] = useState(quotaText(editTeam?.quota?.maxTasks))
   const [quotaMeetings, setQuotaMeetings] = useState(quotaText(editTeam?.quota?.maxMeetings))
@@ -107,23 +128,10 @@ export function useTeamCreate(
       : {},
   )
   const [teamWorkspace, setTeamWorkspace] = useState(editTeam?.workspacePath ?? '') // 团队工作空间绝对路径（空 = 不限定）
-  const [teamAvatar, setTeamAvatar] = useState(editTeam?.avatar ?? 'a37') // 团队头像目录键（编辑预填，新建默认 a37 群头像）
+  // 头像：空串 = 未选 ⇒ 提交时随机取一个（不再默认固定 a37）。
+  const [teamAvatar, setTeamAvatar] = useState(editTeam?.avatar ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  /** 用户是否手动选过 Lead（选过就不再自动填内置 Lead，包括选「不设 Lead」）。 */
-  const leadTouchedRef = useRef(editTeam !== null)
-
-  // 员工清单到位后默认选中内置「系统管家」（后端 ensureBuiltinLead 必建，kind='lead'+isBuiltin）。
-  useEffect(() => {
-    if (leadTouchedRef.current) return
-    const builtin = employees.find((e) => e.isBuiltin === true)
-    if (builtin !== undefined) setTeamLeadRaw((cur) => (cur === '' ? builtin.id : cur))
-  }, [employees])
-
-  const setTeamLead = (v: string) => {
-    leadTouchedRef.current = true
-    setTeamLeadRaw(v)
-  }
 
   const submit = async () => {
     // 群名称可空（2026-11-02）：不填也允许创建，落库空串，展示层用成员昵称拼名。
@@ -132,7 +140,7 @@ export function useTeamCreate(
     setBusy(true)
     setError(null)
     try {
-      // S24 配额：三格数字（空 = 不限制）。非法输入（负数/小数/非数字）→ 明确报错，不再让用户手写 JSON。
+      // 配额：三格数字（空 = 不限制）。非法输入（负数/小数/非数字）→ 明确报错，不再让用户手写 JSON。
       const quota: Record<string, number> = { ...keptQuotaRef.current }
       const slots: [keyof TeamQuota, string, string][] = [
         ['maxMembers', '成员总数上限', quotaMembers],
@@ -144,36 +152,43 @@ export function useTeamCreate(
         if (n === null) {
           const msg = `「${label}」需填 0 或正整数（留空 = 不限制）`
           setError(msg)
-          // 顶部 5 秒失败 toast（与员工编辑页同款；inline 报错保留给表单就近定位）。
           toast(msg, { kind: 'error' })
           return
         }
         if (n !== undefined) quota[key] = n
       }
+      // 成员：下拉里已排掉内置管家（避免幽灵选中项）；内置管家**始终**作为成员进群，
+      // 不设管家时它即协调者，设了管家时它仍留在群内——不可移除（2026-11-03 用户口径）。
+      const finalMembers = [...teamMembers]
+      const builtin = employees.find((e) => e.isBuiltin === true)
+      if (builtin !== undefined && !finalMembers.includes(builtin.id)) finalMembers.push(builtin.id)
+      // 群成员必填：设了管家就必须选真实员工成员（内置管家只是系统协调者，不算工作成员）。
+      if (teamLead !== '' && teamMembers.length === 0) {
+        const msg = '群成员必填：请至少选择一名数字员工'
+        setError(msg)
+        toast(msg, { kind: 'error' })
+        return
+      }
+      // 头像未选 ⇒ 随机取一个群头像（2026-11-03）。
+      const finalAvatar = teamAvatar === '' ? randomGroupAvatar() : teamAvatar
+      // 管家（Lead）：未显式指定 ⇒ 默认由内置管家担任（2026-11-03 用户口径：创建群默认把管家设为 Lead）。
+      // 内置管家必然在群内，点派单由它判定，避免「团队未设置 Lead」的系统提示。
+      const finalLead = teamLead !== '' ? teamLead : (builtin !== undefined ? builtin.id : null)
       const detail = await rpc.teamUpsert({
         ...(editTeam !== null ? { id: editTeam.id } : {}),
         name,
-        leadEmployeeId: teamLead || null,
+        leadEmployeeId: finalLead,
         // 一律显式传对象：全空 = `{}`，服务端按「覆盖」落库即为不限制（传 undefined 会保留旧配额，清不掉）。
         quota,
-        avatar: teamAvatar,
+        avatar: finalAvatar,
         ...(teamWorkspace.trim() === '' ? {} : { workspacePath: teamWorkspace.trim() }),
-        // 成员全量替换（服务端口径：显式传且非空才替换）。选中了成员才传，空选不清已有成员。
-        ...(teamMembers.length > 0
-          ? { members: teamMembers.map((employeeId) => ({ memberType: 'employee' as const, employeeId })) }
-          : {}),
+        // 成员全量替换（服务端口径：显式传且非空才替换）。
+        members: finalMembers.map((employeeId) => ({ memberType: 'employee' as const, employeeId })),
       })
-      // 编辑时把成员全部取消的兜底：服务端「空数组不动成员」覆盖不了「清空」，
-      // 对着旧成员清单逐个 removeMember（新清单里已没有的才会被删）。
-      if (editTeam !== null && teamMembers.length === 0) {
-        for (const oldId of editMemberIds(editTeam)) {
-          await rpc.teamRemoveMember(detail.id, 'employee', oldId).catch(() => {})
-        }
-      }
-      // 顶部 5 秒成功 toast（参考员工编辑页「已保存」口径）；成功后的「留在当前页 / 关闭」
-      // 由载体（独立页 / 弹窗）在 onCreated 里决定。
+      // 顶部 5 秒成功 toast（参考员工编辑页「已保存」口径）；成功后的「留在当前页 / 跳转」
+      // 由载体（独立页 / 弹窗）在 onCreated 里按 team 决定。
       toast(editTeam !== null ? '已保存' : name !== '' ? `已创建「${name}」` : '已创建', { kind: 'success' })
-      onCreated()
+      onCreated(detail)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setError(msg)
@@ -200,128 +215,176 @@ export function useTeamCreate(
   }
 }
 
+/** 工作空间：点击弹出系统目录选择框（桌面壳走 pickFolderNative；浏览器给提示）。 */
+async function pickTeamWorkspace(setTeamWorkspace: (v: string) => void): Promise<void> {
+  try {
+    const picked = await getWorkspaceHost().pickFolderNative()
+    if (picked === undefined) {
+      // 浏览器开发环境 / 壳未注册 dialog 插件：没有系统选择框，别静默什么都不做。
+      toast('当前环境打不开系统文件夹选择框（请在桌面端设置）', { kind: 'error' })
+      return
+    }
+    if (picked === null || picked.trim() === '') return // 用户取消
+    setTeamWorkspace(picked.trim())
+  } catch (e) {
+    toast(`选择目录失败：${e instanceof Error ? e.message : String(e)}`, { kind: 'error' })
+  }
+}
+
 /** 团队创建/编辑表单的字段区（不含按钮）——弹窗版与独立页版共用同一份字段。 */
 export function TeamCreateFields({ state, employees }: {
   state: TeamCreateState
   employees: EmployeeDetail[]
 }) {
+  // 「更多配置」折叠（默认收起，把其余字段藏起来，成员置顶始终可见）。
+  const [moreOpen, setMoreOpen] = useState(false)
+  // 下拉候选：内置管家不出现在成员/管家两个下拉里（避免幽灵选中；管家空置时由它自动进群兜底）。
+  const realEmployees = employees.filter((e) => e.isBuiltin !== true)
+
   return (
     <>
-      {/* 团队头像：只列「多人」头像（2/3/4 人三档、各 8 个、每档一套配色）——
-          员工那套单人/机器人头像不在这里出现（用户口径：多人头像只给创建群用，其余只给创建员工用） */}
+      {/* ① 群成员：置顶、必填、始终可见 */}
       <div className={styles.pubField}>
-        <span className={styles.pubLabel}>团队头像（2 人 / 3 人 / 4 人三档，每档一套配色；左侧列表与聊天窗口同步显示）</span>
-        <div className={styles.avatarGrid} role="radiogroup" aria-label="选择团队头像">
-          {GROUP_AVATAR_CHOICES.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              role="radio"
-              aria-checked={state.teamAvatar === a.id}
-              title={a.id}
-              className={state.teamAvatar === a.id ? `${styles.avatarCell} ${styles.avatarCellActive}` : styles.avatarCell}
-              style={{ background: a.bg }}
-              onClick={() => state.setTeamAvatar(a.id)}
-            >
-              {a.icon}
-            </button>
-          ))}
-        </div>
-      </div>
-      <label className={styles.pubField}>
-        <span className={styles.pubLabel}>群名称</span>
-        <input
-          className={styles.pubInput}
-          value={state.teamName}
-          placeholder="如：数字化运营（不填则左侧显示成员昵称）"
-          onChange={(e) => state.setTeamName(e.target.value)}
-        />
-      </label>
-      {/* 团队成员：下拉多选（与新建员工 Skill 多选共用 MultiSelectDropdown 组件） */}
-      <div className={styles.pubField}>
-        <span className={styles.pubLabel}>成员（下拉多选；Lead 之外的数字员工执行人，可空后补）</span>
-        {employees.length === 0 ? (
+        <span className={styles.pubLabel}>
+          群成员（必填；下拉多选，不含内置管家；系统管家始终在群内、不可移除）
+        </span>
+        {realEmployees.length === 0 ? (
           <div className={styles.chatHint}>暂无可选员工——先创建数字员工，再回来加成员。</div>
         ) : (
           <MultiSelectDropdown
-            options={employees.map((e) => ({
+            options={realEmployees.map((e) => ({
               value: e.id,
-              // 下拉面板显示完整信息（名字 · 角色 + persona 描述 + 内置标记）
               label: e.role !== null && e.role !== '' ? `${e.name} · ${e.role}` : e.name,
               description: e.persona ?? undefined,
-              hint: e.isBuiltin === true ? '内置' : undefined,
-              // 选中后的 chip 只显示名字（不显示角色/描述/内置标记）
               chipLabel: e.name,
             }))}
             value={state.teamMembers}
             onChange={state.setTeamMembers}
-            placeholder="点选团队成员…"
+            placeholder="点选群成员…"
             searchPlaceholder="搜索员工名或岗位…"
           />
         )}
       </div>
-      <label className={styles.pubField}>
-        <span className={styles.pubLabel}>Lead（协调者，可选；默认内置「系统协调者」）</span>
-        <select
-          className={styles.pubSelect}
-          value={state.teamLead}
-          onChange={(e) => state.setTeamLead(e.target.value)}
-        >
-          <option value="">不设 Lead</option>
-          {employees.map((e) => (
-            <option key={e.id} value={e.id}>
-              {e.isBuiltin === true ? `${e.name}（内置）` : e.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className={styles.pubField}>
-        <span className={styles.pubLabel}>工作空间（绝对路径，可空 = 不限定）</span>
-        <input
-          className={styles.pubInput}
-          value={state.teamWorkspace}
-          placeholder={'如 D:\\work\\team-a 或 /home/me/team-a'}
-          onChange={(e) => state.setTeamWorkspace(e.target.value)}
-        />
-      </label>
-      {/* S24 配额：拆成三格数字输入（留空 = 不限制）——原先是整段 JSON 文本框，得自己背 key 名。
-          口径与后端 quotaViolations 一致：成员总数含员工+真人；任务只算未完成；会议算历史累计。 */}
-      <div className={styles.pubField}>
-        <span className={styles.pubLabel}>S24 配额（留空 = 不限制）</span>
-        <div className={styles.quotaRow}>
-          <label className={styles.quotaCell}>
-            成员总数上限
+
+      {/* ② 更多配置：可折叠长条（默认收起） */}
+      <button
+        type="button"
+        className={styles.moreConfigBar}
+        aria-expanded={moreOpen}
+        onClick={() => setMoreOpen((o) => !o)}
+      >
+        <span>更多配置</span>
+        <span className={moreOpen ? `${styles.moreConfigChevron} ${styles.moreConfigChevronOpen}` : styles.moreConfigChevron}>▾</span>
+      </button>
+
+      {moreOpen && (
+        <div className={styles.moreConfigBody}>
+          {/* 团队头像：只列「多人」头像（2/3/4 人三档、各 8 个、每档一套配色）——
+              员工那套单人/机器人头像不在这里出现 */}
+          <div className={styles.pubField}>
+            <span className={styles.pubLabel}>团队头像（2 人 / 3 人 / 4 人三档，每档一套配色；不选则随机取一个）</span>
+            <div className={styles.avatarGrid} role="radiogroup" aria-label="选择团队头像">
+              {GROUP_AVATAR_CHOICES.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={state.teamAvatar === a.id}
+                  title={a.id}
+                  className={state.teamAvatar === a.id ? `${styles.avatarCell} ${styles.avatarCellActive}` : styles.avatarCell}
+                  style={{ background: a.bg }}
+                  onClick={() => state.setTeamAvatar(a.id)}
+                >
+                  {a.icon}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className={styles.pubField}>
+            <span className={styles.pubLabel}>群名称</span>
             <input
               className={styles.pubInput}
-              inputMode="numeric"
-              value={state.quotaMembers}
-              placeholder="不限"
-              onChange={(e) => state.setQuotaMembers(e.target.value)}
+              value={state.teamName}
+              placeholder="如：数字化运营（不填则左侧显示成员昵称）"
+              onChange={(e) => state.setTeamName(e.target.value)}
             />
           </label>
-          <label className={styles.quotaCell}>
-            未完成任务上限
-            <input
-              className={styles.pubInput}
-              inputMode="numeric"
-              value={state.quotaTasks}
-              placeholder="不限"
-              onChange={(e) => state.setQuotaTasks(e.target.value)}
-            />
+          {/* 工作空间：点击弹出本地目录选择框（桌面壳） */}
+          <div className={styles.pubField}>
+            <span className={styles.pubLabel}>工作空间（点击选择本地目录；可空 = 不限定）</span>
+            <div
+              className={styles.dirPicker}
+              role="button"
+              tabIndex={0}
+              onClick={() => void pickTeamWorkspace(state.setTeamWorkspace)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  void pickTeamWorkspace(state.setTeamWorkspace)
+                }
+              }}
+            >
+              <span className={state.teamWorkspace ? styles.dirPath : styles.dirPathEmpty}>
+                {state.teamWorkspace || '点击选择本地目录…'}
+              </span>
+              <span className={styles.dirPickerHint}>浏览…</span>
+            </div>
+          </div>
+          {/* 管家（原 Lead）：下拉排除内置管家；空 = 不设，内置管家自动进群 */}
+          <label className={styles.pubField}>
+            <span className={styles.pubLabel}>管家（团队协调者，Lead；不选则默认由内置管家担任，它始终在群内）</span>
+            <select
+              className={styles.pubSelect}
+              value={state.teamLead}
+              onChange={(e) => state.setTeamLead(e.target.value)}
+            >
+              <option value="">默认（内置管家担任 Lead 并进群）</option>
+              {realEmployees.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.name}
+                </option>
+              ))}
+            </select>
           </label>
-          <label className={styles.quotaCell}>
-            会议总数上限
-            <input
-              className={styles.pubInput}
-              inputMode="numeric"
-              value={state.quotaMeetings}
-              placeholder="不限"
-              onChange={(e) => state.setQuotaMeetings(e.target.value)}
-            />
-          </label>
+          {/* 配额：拆成三格数字输入（留空 = 不限制） */}
+          <div className={styles.pubField}>
+            <span className={styles.pubLabel}>配额（留空 = 不限制）</span>
+            <div className={styles.quotaRow}>
+              <label className={styles.quotaCell}>
+                成员总数上限
+                <input
+                  className={styles.pubInput}
+                  inputMode="numeric"
+                  value={state.quotaMembers}
+                  placeholder="不限"
+                  onChange={(e) => state.setQuotaMembers(e.target.value)}
+                />
+              </label>
+              <label className={styles.quotaCell}>
+                未完成任务上限
+                <input
+                  className={styles.pubInput}
+                  inputMode="numeric"
+                  value={state.quotaTasks}
+                  placeholder="不限"
+                  onChange={(e) => state.setQuotaTasks(e.target.value)}
+                />
+              </label>
+              <label className={styles.quotaCell}>
+                会议总数上限
+                <input
+                  className={styles.pubInput}
+                  inputMode="numeric"
+                  value={state.quotaMeetings}
+                  placeholder="不限"
+                  onChange={(e) => state.setQuotaMeetings(e.target.value)}
+                />
+              </label>
+            </div>
+            <span className={styles.quotaHint}>成员含员工与真人；任务只算未完成（完成后释放额度）；会议算历史累计。</span>
+          </div>
         </div>
-        <span className={styles.quotaHint}>成员含员工与真人；任务只算未完成（完成后释放额度）；会议算历史累计。</span>
-      </div>
+      )}
     </>
   )
 }
@@ -342,8 +405,8 @@ export default function TeamCreateForm({ employees, rpc, editTeam, onCancel, onC
    * 弹窗版（TeamCreateDialog）无 ×，必须传，否则遮罩层无法关闭。
    */
   onCancel?: () => void
-  /** 创建成功回调（父级负责 reload / 关弹窗 / 收页面）。 */
-  onCreated: () => void
+  /** 创建/编辑成功回调（带回落库的 TeamDetail，父级负责跳转 / 关弹窗 / 收页面）。 */
+  onCreated: (team: TeamDetail) => void
 }) {
   const state = useTeamCreate(rpc, onCreated, employees, editTeam ?? null)
 

@@ -65,5 +65,9 @@ export function withTeamImMirror(
     removeMany(teamId: string, ids: readonly string[]): Promise<number> {
       return store.removeMany(teamId, ids)
     },
+    // P0-2：批量取消息透传（摘要器增量读取用；只读，无镜像语义）。
+    getByIds(teamId: string, ids: readonly string[]): Promise<ChatMessage[]> {
+      return store.getByIds(teamId, ids)
+    },
   }
 }
