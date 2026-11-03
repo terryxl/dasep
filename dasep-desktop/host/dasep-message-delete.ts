@@ -63,19 +63,6 @@ export const inject = ['webServer', 'sessions', 'connection']
 /** 独立 prefix 的 channel（与 dasep-session / dasep-meta 不冲突：块字符分隔）。 */
 const CHANNEL = 'dasep-message'
 
-/**
- * 替换壳 `system/message` 的生产者标识（v4 格式硬性要求）。
- *
- * 为什么必须有：v4 的读路径（session-format-v3-to-v4 的 `assertV4MessageSources`）
- * 要求**每条**消息（含 system/message）带 `source.kind`：非空字符串且不等于 `'plugin'`，
- * 否则整份日志被判 corrupt（`stored log is corrupt: SessionFormatError: format v4
- * message requires a producer-owned source kind`）——**会话从此打不开**，前端只看到
- * 一句「连接失败，请检查接口地址与 API Key」（2026-11-03 小丽单聊实测）。
- * 写路径的 `assertV4SourceRowAdmission` 只拦 `kind === 'plugin'`，所以缺 source
- * 的壳事件能落盘、直到下次读才炸 —— 这类「写时不报错、读时全崩」最贵的坑。
- */
-const MESSAGE_SOURCE_KIND = 'dasep-message-delete'
-
 /** 请求体上限（批量删除的信封；防流式灌入）。 */
 const MAX_BODY = 128 * 1024
 
@@ -95,108 +82,18 @@ interface EventLike {
   data: Record<string, unknown>
 }
 
-/** 可投影消息的最小形状（tokenMeter 定价用）。 */
-interface MessageLike {
-  role: string
-  content: unknown
-}
-
-/** live Session 的最小结构子集（只声明删除编排用到的面）。 */
+/** live Session 的最小结构子集（只声明定位消息用到的面）。 */
 interface SessionLike {
   readonly id: string
   /** 当前 surface 节点 seq 列表（surface 顺序）。 */
   readonly surface: { readonly nodes: readonly number[] }
   /** 读取事件（按 seq；deprecated 但 pruner 同款在用）。 */
   eventAt(seq: number): EventLike | undefined
-  /** 投影出模型可见消息（空 system/developer/assistant → null）。 */
-  deriveEventMessage(event: EventLike): MessageLike | null | undefined
-  /**
-   * 追加事件。surface 事件必须带 surfaceOp + sourceEventSeqs；append 内部做
-   * 全部权威校验（序列化、surface 契约、source 覆盖、位置有效性），失败即抛。
-   */
-  append(type: string, data: unknown, opts?: { surfaceOp?: unknown; sourceEventSeqs?: readonly number[] }): unknown
 }
 
 /** sessions registry 最小面。 */
 interface SessionsLike {
   get(sessionId: string): SessionLike | undefined
-}
-
-/** token-meter 最小面（启发式定价，compaction/prune 载荷用）。 */
-interface TokenMeterLike {
-  estimateMessage(message: MessageLike): number
-}
-
-/**
- * 推断替换壳事件必须携带的 v4 持久化格式字段（turn/step）。
- *
- * 为什么必须有：v4 会话格式编码器对**每一条** `system/message` 事件强制
- * `data.turn` / `data.step` 为正整数（session-format-v3-to-v4 的
- * `assertV4SystemMessageFields` → `sessionFormatCount`），且 `message.id`
- * 必须为非空字符串。缺失时持久化编码抛
- * 「system/message turn must be a non-negative safe integer」——异常沿 append
- * 冒泡，把触发编码的那次 append 一并炸掉（2026-11-02 实测：整会话删除后，
- * 该会话所有新 turn 全部秒死、消息有去无回，且磁盘 jsonl 永久停在删除前）。
- *
- * 读日志尾巴，判断「现在能不能合法追加 surface replace」。
- *
- * 为什么需要：v4 格式里 `system/message` 属于 STEP_EVENT_TYPES，
- * `assertV4LifecycleRelationships` 要求 `data.turn/step` **等于当前已打开的
- * turn/step**（`system/message does not match an open turn and step`）。
- * 会话空闲（两个回合之间）时压根没有打开的 turn —— 此时硬写 turn/step 只能瞎编，
- * 写进去时**不报错**（编码器不校验这条关系），下次**读**这份日志时整段判 corrupt：
- * `stored log is corrupt` → 会话永久打不开（2026-11-03 小丽/管家单聊事故）。
- *
- * 三种尾巴状态：
- *   - `step`  —— 回合正在跑（step 已打开）：直接用它的 turn/step，最干净；
- *   - `idle`  —— 回合已结束：包一个**空 turn**（turn/start → step/start → 替换 → step/end → turn/end），
- *                读写两侧都合法，模型上下文里不产生任何消息（空 shell 投影为 null）；
- *   - `busy`  —— 回合开着但 step 未开（两次 step 之间的毫秒级窗口）/ 压缩事务未收尾：
- *                这次不写日志（宁可删不掉，也不能写坏）。
- */
-type TurnFrame =
-  | { mode: 'step'; turn: number; step: number }
-  | { mode: 'idle'; nextTurn: number }
-  | { mode: 'busy'; reason: 'no-step' | 'compaction' }
-
-function turnFrame(session: SessionLike): TurnFrame {
-  // 用法说明：eventAt 是「按 seq 取事件」，seq 从 0 连续递增；用倍增 + 二分找尾巴。
-  let hi = 1
-  while (session.eventAt(hi) !== undefined && hi < 1_000_000) hi *= 2
-  let lo = 0
-  if (session.eventAt(0) === undefined) return { mode: 'busy', reason: 'no-step' }
-  while (lo + 1 < hi) {
-    const mid = Math.floor((lo + hi) / 2)
-    if (session.eventAt(mid) !== undefined) lo = mid
-    else hi = mid
-  }
-  const tail = lo
-  let openTurn: number | null = null
-  let openStep: number | null = null
-  let compactionOpen = false
-  let lastTurn = 0
-  const floor = Math.max(0, tail - 2000)
-  for (let s = tail; s >= floor; s--) {
-    const e = session.eventAt(s)
-    if (e === undefined) continue
-    const d = e.data as { turn?: unknown; step?: unknown }
-    if (typeof d.turn === 'number' && Number.isSafeInteger(d.turn) && d.turn > lastTurn) lastTurn = d.turn
-    if (e.type === 'compaction/start') { compactionOpen = true; break }
-    if (e.type === 'compaction/end') break
-    if (e.type === 'step/start') {
-      if (typeof d.turn === 'number' && typeof d.step === 'number') { openTurn = d.turn; openStep = d.step }
-      break
-    }
-    if (e.type === 'turn/start') {
-      if (typeof d.turn === 'number') openTurn = d.turn
-      break
-    }
-    if (e.type === 'turn/end') break
-  }
-  if (compactionOpen) return { mode: 'busy', reason: 'compaction' }
-  if (openTurn !== null && openStep !== null) return { mode: 'step', turn: openTurn, step: openStep }
-  if (openTurn !== null) return { mode: 'busy', reason: 'no-step' }
-  return { mode: 'idle', nextTurn: Math.max(1, lastTurn + 1) }
 }
 
 /** 从事件里取 DSH MessageId；非消息事件返回 undefined。 */
@@ -283,13 +180,11 @@ export function apply(ctx: unknown): void {
       register(route: { kind: 'prefix'; path: string; handler: (req: unknown, res: unknown) => void | Promise<void> }): () => void
     }
     sessions: SessionsLike
-    tokenMeter: TokenMeterLike
     connection: {
       requestRejection(request: unknown): 401 | 403 | undefined
     }
   }
   const sessions = c.sessions
-  const tokenMeter = c.tokenMeter
   const dasepConnection = c.connection
 
   const respond = (res: ServerResponse, envelope: ResponseEnvelope): void => {
