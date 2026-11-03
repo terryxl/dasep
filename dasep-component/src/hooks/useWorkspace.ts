@@ -223,6 +223,11 @@ function parseCurrentWorkspace(raw: string): CurrentWorkspace | null {
  */
 function persistSessionWorkspace(ws: CurrentWorkspace): void {
   commit({ current: ws })
+  log.info('选择会话工作空间', {
+    op: 'config',
+    where: 'hooks/useWorkspace.ts#persistSessionWorkspace',
+    fields: { path: ws.path, sessionId: boundSessionId ?? null },
+  })
   const sid = boundSessionId
   if (!sid) {
     // 会话还没建（首页）：先存内存，submit 建会话后由 syncWorkspaceToSession 补落库。
@@ -267,6 +272,11 @@ export async function syncWorkspaceToSession(sid: string): Promise<void> {
 function setDefaultPath(path: string): void {
   const next: CurrentWorkspace = { path }
   commit({ default: next })
+  log.info('设置默认工作空间', {
+    op: 'config',
+    where: 'hooks/useWorkspace.ts#setDefaultPath',
+    fields: { path },
+  })
   void getHost().setDefaultWorkspace(next)
 }
 
@@ -326,6 +336,11 @@ async function createAndSelect(path: string, name: string | undefined, scope: Wo
     persistSessionWorkspace(next)
   }
   await refresh()
+  log.info('登记工作空间成功', {
+    op: 'create',
+    where: 'hooks/useWorkspace.ts#createAndSelect',
+    fields: { path: view.path || path, workspaceId: view.workspaceId, scope, existed: false },
+  })
   return view
 }
 
@@ -350,7 +365,13 @@ function closeBrowser(): void {
 async function fetchListing(path?: string): Promise<boolean> {
   commit({ busy: true, error: null })
   try {
-    commit({ listing: await getHost().rpc.listDirectory(path) })
+    const listing = await getHost().rpc.listDirectory(path)
+    commit({ listing })
+    log.debug('读取目录列表', {
+      op: 'read',
+      where: 'hooks/useWorkspace.ts#fetchListing',
+      fields: { path: listing.path, count: listing.entries.length },
+    })
     return true
   } catch (e) {
     commit({ error: messageOf(e) })
@@ -383,6 +404,11 @@ async function createFolder(name: string): Promise<string | null> {
     const created = await getHost().rpc.createDirectory(state.listing.path, name)
     commit({ listing: await getHost().rpc.listDirectory(created) })
     log.debug('创建文件夹', {
+      op: 'add',
+      where: 'hooks/useWorkspace.ts#createFolder',
+      fields: { parent: state.listing.path, name, created },
+    })
+    log.info('创建文件夹成功', {
       op: 'add',
       where: 'hooks/useWorkspace.ts#createFolder',
       fields: { parent: state.listing.path, name, created },
@@ -484,6 +510,11 @@ async function submitCreate(scope: WorkspaceScope = 'session'): Promise<void> {
     const dir = await mkdirProject(parent, name)
     await createAndSelect(dir, name, scope)
     log.debug('创建项目', {
+      op: 'add',
+      where: 'hooks/useWorkspace.ts#submitCreate',
+      fields: { parent, name, dir, scope },
+    })
+    log.info('创建项目成功', {
       op: 'add',
       where: 'hooks/useWorkspace.ts#submitCreate',
       fields: { parent, name, dir, scope },

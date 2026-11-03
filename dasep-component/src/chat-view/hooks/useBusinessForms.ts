@@ -104,6 +104,11 @@ export function useBusinessForms(active: boolean, query: string): UseBusinessFor
         setSearch(() => fn)
         setStatus('ready')
         setError(null)
+        log.debug("「#」表单候选已加载", {
+          op: "read",
+          where: "hooks/useBusinessForms.ts#loadSearch",
+          fields: {},
+        })
       })
       .catch((e: unknown) => {
         if (!alive.current) return

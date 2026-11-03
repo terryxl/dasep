@@ -9,6 +9,8 @@
  * 与业务解耦：store 只管「有哪些提示、何时消失」，样式与图标见 components/Toaster.tsx。
  */
 
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+
 /** 提示类型：info 普通 / success 成功 / error 错误（决定图标与配色）。 */
 export type ToastKind = "info" | "success" | "error";
 
@@ -46,6 +48,8 @@ export interface ToastOptions {
 
 /** 默认存活时长：5 秒。 */
 const DEFAULT_DURATION = 5000;
+
+const log = getDefaultLogger('dasep-ui.toast')
 
 let items: ToastItem[] = [];
 let seq = 0;
@@ -94,6 +98,13 @@ export function toast(message: string, opts: ToastOptions = {}): number {
   const kind = opts.kind ?? "info";
   items = [...items, { id, message, kind, duration, action: opts.action }];
   emit();
+  if (kind === "error") {
+    log.info("弹出错误提示", {
+      op: "toast",
+      where: "store/toastStore.ts#toast",
+      fields: { id, kind, message: sanitizeValue(message) },
+    });
+  }
   if (duration > 0) {
     timers.set(
       id,

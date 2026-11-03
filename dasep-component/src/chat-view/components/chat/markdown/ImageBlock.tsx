@@ -1,6 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import md from "./markdown.module.scss";
 import { blurhashToDataURL } from "./blurhash";
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.markdown-image")
 
 /**
  * 解析图片地址上**可插拔**的占位元数据：`https://.../a.png#blurhash=<hash>`。
@@ -76,8 +79,8 @@ function ImageBlock({ src, alt }: { src: string; alt: string }) {
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
-            onLoad={() => setState("ready")}
-            onError={() => setState("failed")}
+            onLoad={() => { setState("ready"); log.debug("图片加载完成", { op: "load", where: "chat/markdown/ImageBlock.tsx#onLoad", fields: { src: sanitizeValue(url), alt } }); }}
+            onError={() => { setState("failed"); log.warn("图片加载失败，降级为纯文本", { op: "load", where: "chat/markdown/ImageBlock.tsx#onError", fields: { src: sanitizeValue(url), alt } }); }}
             onClick={() => state === "ready" && setZoom(true)}
           />
         )}

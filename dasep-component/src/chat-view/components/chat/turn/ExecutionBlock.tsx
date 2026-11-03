@@ -39,6 +39,8 @@ import ToolCard from "./ToolCard";
 import type { ProcessGroup, ProcessMember } from "../projection/processGroups";
 import type { ProjectionUsage } from "../projection/chatProjection";
 import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
+import { getDefaultLogger } from '@dasep-ai/common'
+const log = getDefaultLogger("dasep-ui.execution-block")
 
 interface ExecutionBlockProps {
   /** 过程分组（P1-A）：工具 / 推理 / 中间回复，按组渲染。 */

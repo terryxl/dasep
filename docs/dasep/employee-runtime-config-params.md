@@ -3,6 +3,13 @@
 > 盘点范围：`dasep-modules/dasep-employee/backend/src`（2026-10-30）。
 > 「建议落点」三选一：**团队** = 复用 `dasep_team.routing_policy` JSON 扩键；**全局** = 新增 `dasep_module_settings` 键值表；**实体** = 已有列，缺 UI。
 > 优先级：P0 = 直接支撑「Lead 拆分→人工审核→再分配」场景；P1 = 行为明显该让用户调；P2 = 高级/暂缓。
+>
+> ⚠️ **2026-11-03 更新**：下表是「改造前硬编码」的历史基线，**A~F 组绝大多数已落到
+> `employeeModule` 配置（设置 · 数字员工页可调）**，默认值以
+> `dasep-modules/dasep-employee/backend/src/domain/employee-settings.ts#DEFAULT_EMPLOYEE_MODULE_SETTINGS`
+> 为准。本轮调高的三项：B1 兜底超时 **60s → 240s**、C4 总时限 **2h → 8h（480min）**、
+> E3 授权存活 **30min → 120min**。依据：意图无「处理中」态、长任务被 2h 硬线系统性误伤、
+> 授权超时按拒绝结案（fail-closed）30 分钟对非值守场景过短。
 
 ## A. 派单审核（P0，当前缺失的能力）
 

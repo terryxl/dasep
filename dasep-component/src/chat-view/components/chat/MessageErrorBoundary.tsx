@@ -1,4 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { getDefaultLogger } from '@dasep-ai/common'
+import { errorFields } from '../../services/log.ts'
+const log = getDefaultLogger("dasep-ui.message-error-boundary")
 
 interface Props {
   children: ReactNode;
@@ -33,6 +36,11 @@ export class MessageErrorBoundary extends Component<Props, State> {
   componentDidCatch(error: Error, info: ErrorInfo): void {
     // 仍上报到控制台，便于排障；但不向上抛出，避免整页崩溃。
     console.error("[MessageErrorBoundary] 单条消息渲染失败", this.props.label ?? "", error, info);
+    log.error("单条消息渲染失败（错误边界已兜住）", {
+      op: "render-error",
+      where: "components/chat/MessageErrorBoundary.tsx#componentDidCatch",
+      fields: errorFields(error, { label: this.props.label ?? "", componentStack: info.componentStack }),
+    });
     this.props.onError?.(error, info);
   }
 

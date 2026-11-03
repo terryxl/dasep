@@ -16,6 +16,9 @@ import { widgetText } from './widgets/readonly.ts'
 import { mergeTexts } from './texts.ts'
 import FieldShell from './FieldShell.tsx'
 import styles from '../styles/schema-view.module.scss'
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.schema-detail")
 
 function actionClass(variant: string): string {
     if (variant === 'primary') return `${styles.btn} ${styles.btnPrimary}`
@@ -47,7 +50,7 @@ export default function SchemaDetail({ model, onIntent, texts, layout = 'grid', 
                             className={actionClass(action.variant)}
                             disabled={onIntent === undefined || action.disabled}
                             title={action.disabledReason}
-                            onClick={() => onIntent?.(resolveActionIntent(action, {}), {})}
+                            onClick={() => { if (onIntent) { const intent = resolveActionIntent(action, {}); log.info("提交详情动作", { op: "action", where: "schema-form/SchemaDetail.tsx#toolbar", fields: { actionId: action.id, label: action.label, intent: sanitizeValue(intent) } }); onIntent(intent, {}) } }}
                         >
                             {action.label}
                         </button>

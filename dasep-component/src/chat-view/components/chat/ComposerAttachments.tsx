@@ -11,6 +11,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { StagedAttachment } from "../../hooks/useChatAttachments";
 import { fileFrontIcon } from "./markdown/fileIcons";
 import chat from "../../styles/chat.module.scss";
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+const log = getDefaultLogger("dasep-ui.composer-attachments")
 
 function fmtSize(n: number): string {
   if (n < 1024) return `${n} B`;

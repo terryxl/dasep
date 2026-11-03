@@ -12,6 +12,9 @@ import { resolveWidgetComponent } from '../schema-form/widgets/index.tsx'
 import type { ViewQueryProps } from './types.ts'
 import { filterValues } from './helpers.ts'
 import styles from '../styles/schema-view.module.scss'
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.data-view-query")
 
 /** 带防抖的搜索框；`debounceMs <= 0` 时每次输入立即上报（手动查询模式用）。 */
 function SearchBox({
@@ -124,8 +127,13 @@ export default function ViewQuery({ model, onSearchChange, onFilterChange, onApp
 
     if (!search && model.filters.length === 0) return null
 
-    const handleApply = () => onApply?.({ search: draft.search, filters: draft.filters })
+    const handleApply = () => {
+        const query = { search: draft.search, filters: draft.filters }
+        log.info("提交查询", { op: "query", where: "data-view/ViewQuery.tsx#handleApply", fields: { search: sanitizeValue(draft.search), filters: sanitizeValue(draft.filters) } })
+        onApply?.(query)
+    }
     const handleReset = () => {
+        log.info("重置查询", { op: "reset", where: "data-view/ViewQuery.tsx#handleReset", fields: { search: "", filters: {} } })
         setDraft({ search: '', filters: {} })
         onReset?.()
     }

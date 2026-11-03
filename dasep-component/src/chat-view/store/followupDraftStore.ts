@@ -8,7 +8,9 @@
  *  - 交互编排（入队时机、发送、编辑回填、关闭）在 `dasep-desktop/src/pages/Chat.tsx`。
  */
 import { useEffect, useSyncExternalStore } from "react";
-import { followupDraftReducer, type FollowupDraft, type FollowupDraftAction } from "@dasep-ai/common";
+import { followupDraftReducer, getDefaultLogger, sanitizeValue, type FollowupDraft, type FollowupDraftAction } from "@dasep-ai/common";
+
+const log = getDefaultLogger("dasep-ui.followup-draft");
 
 /** 桶上限：窗口开得多也不至于无限涨（每条草稿很轻，纯防御）。 */
 const MAX_BUCKETS = 40;
@@ -81,4 +83,9 @@ export function useFollowupDrafts(key: string): readonly FollowupDraft[] {
 /** 对某窗口的追加草稿队列施加一个纯 reducer 动作。 */
 export function dispatchFollowupDraft(key: string, action: FollowupDraftAction): void {
   commit(key, followupDraftReducer(draftListOf(key), action));
+  log.debug("追加草稿状态变更", {
+    op: "dispatch",
+    where: "store/followupDraftStore.ts#dispatchFollowupDraft",
+    fields: { key, action: sanitizeValue(action) },
+  });
 }

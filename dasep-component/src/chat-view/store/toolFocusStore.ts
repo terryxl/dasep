@@ -22,6 +22,9 @@
  * - 若 6s 内无任何卡片消费（如卡片被虚拟列表卸载），自动清除。
  */
 import { useSyncExternalStore } from "react"
+import { getDefaultLogger } from "@dasep-ai/common"
+
+const log = getDefaultLogger("dasep-ui.tool-focus")
 
 type Listener = () => void
 
@@ -48,6 +51,11 @@ function emit(): void {
 export function requestFocusTool(callId: string): void {
   if (!callId) return
   pendingFocusCallId = callId
+  log.info("请求定位到工具卡片", {
+    op: "focus",
+    where: "store/toolFocusStore.ts#requestFocusTool",
+    fields: { callId },
+  })
   if (autoClearTimer !== null) clearTimeout(autoClearTimer)
   autoClearTimer = setTimeout(() => clearFocusTool(), 6000)
   emit()
@@ -61,6 +69,11 @@ export function clearFocusTool(): void {
   }
   if (pendingFocusCallId === null) return
   pendingFocusCallId = null
+  log.debug("清除工具卡片定位请求", {
+    op: "clear",
+    where: "store/toolFocusStore.ts#clearFocusTool",
+    fields: {},
+  })
   emit()
 }
 

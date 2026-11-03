@@ -9,7 +9,10 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { useAnchoredPopup } from '../automation/useAnchoredPopup'
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
 import styles from './multi-select.module.scss'
+
+const log = getDefaultLogger('dasep-ui.multi-select')
 
 export interface MultiSelectOption {
   value: string
@@ -53,16 +56,25 @@ export default function MultiSelectDropdown({
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const anchorRef = useRef<HTMLButtonElement>(null)
+  const prevOpen = useRef(false)
   const { popupRef, popupStyle } = useAnchoredPopup(open, anchorRef, () => setOpen(false), {
     dir: 'down',
     align: 'left',
     matchAnchorWidth: true,
   })
 
-  // 收起时清空搜索词，下次展开回到全量列表。
+  // 收起时清空搜索词，下次展开回到全量列表；并记一条「批量选择确认」（收起 = 用户结束本次多选）。
   useEffect(() => {
+    if (prevOpen.current && !open) {
+      log.info('多选下拉已收起（批量选择确认）', {
+        op: 'select',
+        where: 'components/multi-select/MultiSelectDropdown.tsx#close',
+        fields: { selectedCount: value.length, selected: sanitizeValue(value) },
+      })
+    }
+    prevOpen.current = open
     if (!open) setQuery('')
-  }, [open])
+  }, [open, value])
 
   // 规范化选项；已选但不在选项表中的值（如历史自定义能力）也照常展示可取消。
   const rows: MultiSelectOption[] = options.map((o) =>

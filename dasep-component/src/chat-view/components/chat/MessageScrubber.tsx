@@ -3,6 +3,8 @@ import type { RefObject } from "react";
 import chat from "../../styles/chat.module.scss";
 import { tagColorVar, type ChatTag } from "../../store/chatTags";
 import type { ChatMessage } from "./useChatSession";
+import { getDefaultLogger } from '@dasep-ai/common'
+const log = getDefaultLogger("dasep-ui.message-scrubber")
 
 /**
  * MessageScrubber —— 聊天历史左侧的「滚动指示条」（完全独立组件）。
@@ -71,6 +73,7 @@ export default function MessageScrubber({
   const jump = (id: string) => {
     const c = containerRef.current;
     if (!c) return;
+    log.info("点击滚动指示条定位到消息", { op: "jump", where: "components/chat/MessageScrubber.tsx#jump", fields: { id } });
     const el = c.querySelector<HTMLElement>(`[data-mid="${id}"]`);
     if (!el) return;
     const target = el.getBoundingClientRect().top - c.getBoundingClientRect().top + c.scrollTop - 8;

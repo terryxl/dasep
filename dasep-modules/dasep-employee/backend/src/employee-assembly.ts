@@ -999,9 +999,14 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               // ③a 状态 md 段先算：身份段要按「这次到底注入了没有」决定是否加路径口径。
               // ⚠️ 只注入「当前会话所在群」的记忆（单聊=空=只看 SELF.md），绝不带同员工其它群的内容。
               const teamIds = await currentTeamIdsForSession(sessionId)
-              const stateSections = cap.employee.longTermMemory
+              // 长期记忆「与」两个开关（2026-11-03 接线）：
+              //   模块总闸 `longConversation.memory.enabled`（设置页「长期记忆」）× 员工级 `long_term_memory`。
+              //   此前模块总闸是死配置（设置页能关、实际只认员工级），关掉根本不生效。
+              const memoryCfg = getEmployeeModuleSettings().longConversation.memory
+              const memoryOn = cap.employee.longTermMemory && memoryCfg.enabled
+              const stateSections = memoryOn
                 ? [
-                    ...buildEmployeeStateSections(cap.employeeId, teamIds),
+                    ...buildEmployeeStateSections(cap.employeeId, teamIds, memoryCfg.sectionCharBudget),
                     // P1-2：检索记忆段（memory.retrieval.enabled 默认关；关 = 等价现状）。
                     ...(await retrievalSectionsFor({ employeeId: cap.employeeId, name: cap.employee.name }, teamIds)),
                   ]
@@ -1059,7 +1064,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 ...(workspace === undefined ? {} : { workspace }),
                 model: cap.employee.model,
                 contextMode: cap.employee.contextMode,
-                longTermMemory: cap.employee.longTermMemory,
+                longTermMemory: memoryOn,
                 collab:
                   collab !== undefined && collab.teams.length > 0
                     ? // selfIsLead 决定是否带 Lead 专属协议段（派活/看板/叫停）——只有 kind='lead'
@@ -1094,7 +1099,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                   unresolvedTools: unresolved,
                   skillIds: cap.skills,
                   skillMissing: cap.skills.filter((s) => !skillCatalog.some((c) => c.name === s)),
-                  longTermMemory: cap.employee.longTermMemory,
+                  longTermMemory: memoryOn,
+                  memorySectionBudget: memoryCfg.sectionCharBudget,
                   stateCount: stateSections.length,
                   hasCollab: collab !== undefined && collab.teams.length > 0,
                   workspace,

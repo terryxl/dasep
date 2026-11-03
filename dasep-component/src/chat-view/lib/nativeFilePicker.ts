@@ -8,7 +8,7 @@
 
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { errorFields } from '../services/log.ts'
-import { getDefaultLogger } from "@dasep-ai/common"
+import { getDefaultLogger, sanitizeValue } from "@dasep-ai/common"
 
 export interface FilePickerFilter {
   name: string
@@ -36,7 +36,15 @@ export async function pickFileNative(
         filters,
       },
     })
-    return typeof selected === 'string' ? selected : null
+    const path = typeof selected === 'string' ? selected : null
+    if (path) {
+      log.info('已通过原生对话框选择文件', {
+        op: 'pick',
+        where: 'lib/nativeFilePicker.ts#pickFileNative',
+        fields: { path },
+      })
+    }
+    return path
   } catch (err) {
     log.warn('打开系统文件选择器失败（回退浏览器）', {
       op: 'open',
@@ -123,6 +131,11 @@ export async function pickFilesNative(
       const bytes = await readFileBytes(path)
       out.push({ name, file: new File([bytes], name, { type: mimeOf(name) }) })
     }
+    log.info('已通过原生对话框选择文件（多选）', {
+      op: 'pick',
+      where: 'lib/nativeFilePicker.ts#pickFilesNative',
+      fields: { count: out.length, names: sanitizeValue(out.map((p) => p.name)) },
+    })
     return out
   } catch (err) {
     log.warn('打开系统文件选择器失败（回退浏览器）', {
@@ -162,7 +175,13 @@ export async function pickFilesPaths(defaultPath?: string | null): Promise<strin
     if (defaultPath) options.defaultPath = defaultPath
     const selected = await invoke<string | string[] | null>('plugin:dialog|open', { options })
     if (selected === null) return [] // 用户取消
-    return Array.isArray(selected) ? selected : [selected]
+    const paths = Array.isArray(selected) ? selected : [selected]
+    log.info('已通过原生对话框选择文件路径（多选）', {
+      op: 'pick',
+      where: 'lib/nativeFilePicker.ts#pickFilesPaths',
+      fields: { count: paths.length, paths: sanitizeValue(paths) },
+    })
+    return paths
   } catch (err) {
     log.warn('打开系统文件选择器失败（回退浏览器）', {
       op: 'open',

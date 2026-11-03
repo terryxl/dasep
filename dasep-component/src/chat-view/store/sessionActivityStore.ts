@@ -26,8 +26,12 @@
  *  - 其余会话运行结束、updatedAt 超过水位 → 未读。
  */
 import { useEffect, useSyncExternalStore } from 'react'
+import { getDefaultLogger } from '@dasep-ai/common'
+import { errorFields } from '../services/log.ts'
 import { getSessionListSnapshot, refreshSessionList, subscribeSessionList } from './sessionListStore.ts'
 import type { SessionListItem } from '../services/types.ts'
+
+const log = getDefaultLogger('dasep-ui.session-activity')
 
 /** localStorage 键：会话 id → 已读水位（updatedAt）。 */
 const LS_KEY = 'dasep.session-last-read'
@@ -50,7 +54,12 @@ function loadLastRead(): LastReadMap {
       if (typeof v === 'number' && Number.isFinite(v)) out[k] = v
     }
     return out
-  } catch {
+  } catch (err) {
+    log.debug("读取会话已读水位失败（降级为空）", {
+      op: "read",
+      where: "store/sessionActivityStore.ts#loadLastRead",
+      fields: errorFields(err),
+    })
     return {}
   }
 }
@@ -100,8 +109,13 @@ function isActive(id: string): boolean {
 function persist(): void {
   try {
     localStorage.setItem(LS_KEY, JSON.stringify(lastReadAt))
-  } catch {
+  } catch (err) {
     // 存储不可用（隐私模式 / 配额满）：降级为「本次进程内有效」，不阻塞界面。
+    log.debug("持久化会话已读水位失败（降级为本次进程内有效）", {
+      op: "write",
+      where: "store/sessionActivityStore.ts#persist",
+      fields: errorFields(err),
+    })
   }
 }
 
@@ -215,6 +229,11 @@ export function setActiveSession(id: string | null, owner = 'shell'): void {
   if (!changed && before === firstActive()) return
   syncPolling(sessions)
   void refreshSessionList()
+  log.debug("设置当前会话归属", {
+    op: "set",
+    where: "store/sessionActivityStore.ts#setActiveSession",
+    fields: { owner, id, changed },
+  })
   emit()
 }
 
@@ -228,6 +247,11 @@ export function clearActiveSession(id: string): void {
   }
   if (!changed) return
   syncPolling(getSessionListSnapshot().sessions)
+  log.debug("清除当前会话归属", {
+    op: "clear",
+    where: "store/sessionActivityStore.ts#clearActiveSession",
+    fields: { id },
+  })
   emit()
 }
 

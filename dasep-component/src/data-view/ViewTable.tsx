@@ -21,6 +21,9 @@ import { resolveCellRenderer } from '../schema-form/cells.tsx'
 import { mergeTexts } from '../schema-form/texts.ts'
 import { alignClass, columnStyle, sortMark } from './helpers.ts'
 import styles from '../styles/schema-view.module.scss'
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.data-view-table")
 
 /** 视口固定容纳的数据行数（不含表头）。 */
 const VISIBLE_ROWS = 10
@@ -146,7 +149,7 @@ export default function ViewTable({
                                         aria-label="全选本页"
                                         checked={allChecked}
                                         disabled={rowIds.length === 0 || onSelectionChange === undefined}
-                                        onChange={(event) => onSelectionChange?.(event.target.checked ? rowIds : [])}
+                                        onChange={(event) => { const next = event.target.checked ? rowIds : []; log.info("全选/取消本页", { op: "select", where: "data-view/ViewTable.tsx#headSelect", fields: { checked: event.target.checked, count: next.length } }); onSelectionChange?.(next) }}
                                     />
                                 </th>
                             )}
@@ -213,7 +216,9 @@ export default function ViewTable({
                                                     disabled={id === undefined || onSelectionChange === undefined}
                                                     onChange={(event) => {
                                                         if (id === undefined || !onSelectionChange) return
-                                                        onSelectionChange(toggleSelection(model.selection, id, event.target.checked))
+                                                        const next = toggleSelection(model.selection, id, event.target.checked)
+                                                        log.info("切换行选择", { op: "select", where: "data-view/ViewTable.tsx#rowSelect", fields: { id, checked: event.target.checked, total: next.length } })
+                                                        onSelectionChange(next)
                                                     }}
                                                 />
                                             </td>

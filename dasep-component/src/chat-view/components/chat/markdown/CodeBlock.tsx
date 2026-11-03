@@ -1,6 +1,9 @@
 import { memo, useMemo, useState, useEffect } from "react";
 import md from "./markdown.module.scss";
 import { requestHighlight } from "./highlightClient";
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.markdown-code")
 
 /** diff 代码块行首着色的兜底（shiki diff 失败时用）：+绿 / -红 / @@ 块头高亮。 */
 function diffLine(line: string): React.ReactNode {
@@ -32,7 +35,13 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
     setHtmlLines(null);
     const targetLang = lang === "diff" ? "diff" : lang;
     requestHighlight(trimmed, targetLang).then((r) => {
-      if (alive) setHtmlLines(r);
+      if (!alive) return;
+      setHtmlLines(r);
+      if (r === null) {
+        log.info("代码高亮降级为纯文本", { op: "highlight", where: "chat/markdown/CodeBlock.tsx#useEffect", fields: { lang: targetLang, lines: lines.length } });
+      } else {
+        log.debug("代码高亮完成", { op: "highlight", where: "chat/markdown/CodeBlock.tsx#useEffect", fields: { lang: targetLang, lines: lines.length } });
+      }
     });
     return () => {
       alive = false;
@@ -44,8 +53,9 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
       await navigator.clipboard.writeText(trimmed);
       setCopied(true);
       setTimeout(() => setCopied(false), 1000);
-    } catch {
-      /* 剪贴板不可用时静默 */
+      log.info("复制代码", { op: "copy", where: "chat/markdown/CodeBlock.tsx#onCopy", fields: { lang, lines: lines.length, chars: trimmed.length } });
+    } catch (err) {
+      log.error("复制代码失败", { op: "copy", where: "chat/markdown/CodeBlock.tsx#onCopy", fields: { lang, lines: lines.length, error: err instanceof Error ? err.message : String(err) } });
     }
   };
   return (

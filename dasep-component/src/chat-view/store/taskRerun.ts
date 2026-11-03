@@ -24,6 +24,9 @@
  */
 
 import { useSyncExternalStore } from "react";
+import { getDefaultLogger } from "@dasep-ai/common";
+
+const log = getDefaultLogger("dasep-ui.task-rerun");
 
 /** 请求的存活时长：超过就没收 —— 避免"很久以后切过去突然冒出一段文字"。 */
 const TTL_MS = 60_000;
@@ -62,6 +65,11 @@ function live(): PendingRerun | null {
  */
 export function requestRerun(sessionId: string, text: string): void {
   pending = { sessionId, text, at: Date.now() };
+  log.info("登记失败任务重跑请求", {
+    op: "rerun",
+    where: "store/taskRerun.ts#requestRerun",
+    fields: { sessionId, textLen: text.length },
+  });
   emit();
 }
 
@@ -69,6 +77,11 @@ export function requestRerun(sessionId: string, text: string): void {
 export function consumeRerun(): void {
   if (pending === null) return;
   pending = null;
+  log.debug("消费失败任务重跑请求", {
+    op: "consume",
+    where: "store/taskRerun.ts#consumeRerun",
+    fields: {},
+  });
   emit();
 }
 

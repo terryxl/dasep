@@ -29,6 +29,10 @@ export * from '../types/dsh-rpc.types.ts'
 // 资料库领域契约（纯类型，浏览器安全）与时间展示工具（纯函数，浏览器安全）
 export * from '../knowledge/index.ts'
 export * from '../utils/format-time.ts'
+// 轮次 token 汇总（纯函数，浏览器安全）：主程序「第 N 轮问答」面板（ChainLog）要它。
+// ⚠️ 漏了这一行会让壳 vite 构建直接失败（rollup: not exported by dist/ui/index.js），
+// 因为 dasep-component 从裸名 '@dasep-ai/common' 取这句话。
+export * from '../utils/turn-token-summary.ts'
 // IM 通道共用契约（纯类型 + 常量，浏览器安全）：助理页与后端 RPC 同源。
 export * from '../im/index.ts'
 // 插件安装 spec 归一化（纯函数，浏览器安全）：市场「插件」tab 安装框命令文本 → DSH spec。

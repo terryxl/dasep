@@ -11,6 +11,9 @@ import { useChatDocDisplay } from "../../../store/docPreviewStore";
 import md from "./markdown.module.scss";
 // 块级解析抽成纯 TS 模块（无 JSX）—— node --test 可直接对 parseBlocks 断言。
 import { parseBlocks, type Block } from "./blockParser";
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.markdown-text")
 
 /* ============ 行内（inline）解析 ============ */
 
@@ -188,9 +191,13 @@ function TableBlock({ b, linkFiles }: { b: Extract<Block, { t: "table" }>; linkF
   const [copied, setCopied] = useState(false);
   const onCopy = () => {
     void copyText(tableToMarkdown(b)).then((ok) => {
-      if (!ok) return;
+      if (!ok) {
+        log.warn("复制表格失败", { op: "copy", where: "chat/markdown/MarkdownText.tsx#TableBlock.onCopy", fields: { cols: b.header.length, rows: b.rows.length } });
+        return;
+      }
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
+      log.info("复制表格（Markdown）", { op: "copy", where: "chat/markdown/MarkdownText.tsx#TableBlock.onCopy", fields: { cols: b.header.length, rows: b.rows.length } });
     });
   };
   return (

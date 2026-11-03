@@ -20,6 +20,9 @@ import {
     formatNumber,
 } from './display.ts'
 import styles from '../styles/schema-view.module.scss'
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.schema-cells")
 
 /** 标签 / 徽标的语义色。 */
 type Tone = 'neutral' | 'green' | 'red' | 'amber' | 'blue' | 'violet'
@@ -112,6 +115,7 @@ function LinkCell({ column, value, onIntent, context }: CellProps) {
                 event.stopPropagation()
                 if (column.props?.openDetail !== false && onIntent) {
                     event.preventDefault()
+                    log.info("单元格链接跳转详情", { op: "navigate", where: "schema-form/cells.tsx#LinkCell", fields: { href: sanitizeValue(href), column: column.name } })
                     onIntent({ kind: 'navigate', to: href }, context)
                 }
             }}

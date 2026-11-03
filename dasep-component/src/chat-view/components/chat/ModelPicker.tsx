@@ -7,6 +7,9 @@ import { ICONS, IconCaret } from "@dasep-ai/component"
 import home from "../../styles/home.module.scss";
 import { friendlyModelError } from "../../services/modelProfile.ts";
 import { createRpcClient, type RpcClient } from "../../services/client.ts";
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+import { errorFields } from '../../services/log.ts'
+const log = getDefaultLogger("dasep-ui.model-picker")
 
 /**
  * 模型选择：工具条最右。
@@ -368,6 +371,7 @@ export default function ModelPicker({
                               // 切模型：带该模型自己的策略——'auto' → 不带 effort（host 自动判定，
                               // DSH 用 defaultEffort 作合法底值）；具体档位 → 带；没写 → 目录 defaultEffort。
                               // 各模型各用各的档位策略，互不串。
+                              log.info("用户切换模型", { op: "select-model", where: "components/chat/ModelPicker.tsx#modelRowClick", fields: { provider: group.id, model: model.id } });
                               const entry = effortByModel[`${group.id}:${model.id}`];
                               const effort =
                                 entry !== undefined &&

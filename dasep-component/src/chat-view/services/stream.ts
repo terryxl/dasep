@@ -17,7 +17,10 @@ import {
   DSH_STREAM_MUX_PATH,
   type DshStreamClientMessage,
   type DshStreamServerMessage,
+  getDefaultLogger,
 } from '@dasep-ai/common'
+
+const log = getDefaultLogger('dasep-ui.dsh-stream')
 
 /** 一条流上交付的失败信息。 */
 export interface DshStreamError {
@@ -117,6 +120,11 @@ export function createDshStreamClient(): DshStreamClient {
       stream.onEnd?.()
     } else {
       streams.delete(msg.streamId)
+      log.error('实时流收到错误帧', {
+        op: 'stream-error',
+        where: 'services/stream.ts#dispatch',
+        fields: { streamId: msg.streamId, code: msg.error.code, message: msg.error.message },
+      })
       stream.onError?.(msg.error)
     }
   }
@@ -131,6 +139,11 @@ export function createDshStreamClient(): DshStreamClient {
     ws = socket
     socket.addEventListener('open', () => {
       connecting = false
+      log.debug('实时流连接已建立', {
+        op: 'connect',
+        where: 'services/stream.ts#ensureOpen',
+        fields: { activeStreams: streams.size, reconnected: streams.size > 0 },
+      })
       // 重连场景下重发所有仍活动的 open
       resendOpens()
     })
@@ -154,6 +167,11 @@ export function createDshStreamClient(): DshStreamClient {
       if (manualClosed) return
       // 还有活动流则稍后重连（本地 DSH，基本可恢复）
       if (streams.size > 0 && reconnectTimer === null) {
+        log.warn('实时流连接断开，准备重连', {
+          op: 'disconnect',
+          where: 'services/stream.ts#ensureOpen',
+          fields: { activeStreams: streams.size },
+        })
         reconnectTimer = setTimeout(() => {
           reconnectTimer = null
           ensureOpen()
@@ -165,6 +183,11 @@ export function createDshStreamClient(): DshStreamClient {
   /** 强制重建连接：摘掉（可能半开的）旧 socket，立刻新建并重发活动 open。 */
   const reconnectNow = (): void => {
     if (manualClosed || streams.size === 0) return
+    log.info('强制重建实时流连接', {
+      op: 'reconnect',
+      where: 'services/stream.ts#reconnectNow',
+      fields: { activeStreams: streams.size },
+    })
     if (reconnectTimer !== null) {
       clearTimeout(reconnectTimer)
       reconnectTimer = null
@@ -189,6 +212,11 @@ export function createDshStreamClient(): DshStreamClient {
     hiddenSince = null
     if (streams.size === 0) return
     if (hiddenFor >= WAKE_REVIVE_MIN_HIDDEN_MS) {
+      log.info('页面唤醒后重建流连接（后台过久）', {
+        op: 'reconnect',
+        where: 'services/stream.ts#onWake',
+        fields: { hiddenForMs: hiddenFor, activeStreams: streams.size },
+      })
       reconnectNow()
       return
     }
@@ -212,6 +240,11 @@ export function createDshStreamClient(): DshStreamClient {
     open(opts) {
       const id = streamId()
       streams.set(id, { streamId: id, ...opts })
+      log.info('已打开实时流', {
+        op: 'open',
+        where: 'services/stream.ts#open',
+        fields: { streamId: id, endpoint: opts.endpoint },
+      })
       if (ws && ws.readyState === WebSocket.OPEN) {
         send({ type: 'open', streamId: id, endpoint: opts.endpoint, payload: opts.payload ?? { args: {} } })
       } else {

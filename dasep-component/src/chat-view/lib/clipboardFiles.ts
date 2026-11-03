@@ -11,6 +11,10 @@
  *  ③ `text/uri-list` 里的 `file://` 路径 —— 只拿到路径、读不了字节，交调用方用壳命令读（浏览器环境忽略）。
  */
 
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+
+const log = getDefaultLogger('dasep-ui.clipboard-files')
+
 /** 提取结果：能直接进附件管线的文件 + 只有路径的本地文件（需壳命令读字节）。 */
 export interface ClipboardFiles {
   /** 已带名字与 MIME 的 `File`，可直接交给 `useChatAttachments.addFiles`。 */
@@ -55,10 +59,26 @@ export function extractClipboardFiles(dt: DataTransfer | null): ClipboardFiles {
   for (const f of Array.from(dt.files ?? [])) {
     push(f);
   }
-  if (files.length > 0) return { files: nameFiles(files), filePaths: [] };
+  if (files.length > 0) {
+    const named = nameFiles(files);
+    log.info('从剪贴板提取到文件', {
+      op: 'paste',
+      where: 'lib/clipboardFiles.ts#extractClipboardFiles',
+      fields: { fileCount: named.length, names: sanitizeValue(named.map((f) => f.name)) },
+    });
+    return { files: named, filePaths: [] };
+  }
   // ③ uri-list：只有路径（非 file: 协议一律忽略，避免把普通链接当文件）。
   const paths = readUriList(dt);
-  return paths.length > 0 ? { files: [], filePaths: paths } : NONE;
+  if (paths.length > 0) {
+    log.info('从剪贴板提取到本地文件路径', {
+      op: 'paste',
+      where: 'lib/clipboardFiles.ts#extractClipboardFiles',
+      fields: { pathCount: paths.length, paths: sanitizeValue(paths) },
+    });
+    return { files: [], filePaths: paths };
+  }
+  return NONE;
 }
 
 /** MIME → 扩展名（仅用于给「匿名文件」起名；未命中回退文件自带后缀或 bin）。 */

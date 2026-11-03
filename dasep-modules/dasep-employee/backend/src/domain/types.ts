@@ -54,19 +54,6 @@ export interface Employee {
     capabilityTags: string[]
     /** 头像 id（前端头像目录的稳定键，如 'a01'；null=未设置 → 前端按名字映射/默认头像渲染）。 */
     avatar: string | null
-    /**
-     * Router 模型（2026-11-03 群聊 Router）：本员工担任**团队 Lead / 群助理**时，无 @ 消息
-     * 归属判定（L1）用的便宜模型，格式 `<provider>:<modelId>`。
-     * 空串 = 未设置 → Router L1 走壳侧默认模型（office LLM 桥的 defaultProvider/defaultModel）。
-     */
-    routerModel: string
-    /**
-     * 严格模式（2026-11-03 群聊 Router，默认关）：
-     *   false（默认）= 状态类消息（进度/还在/忙/好了吗…）由 L0 正则识别，助理直接应答，不惊动模型；
-     *   true  = 跳过状态正则，状态类消息也交给 L1 Router 判定归属。
-     * 语义归属：跟 Router 走 —— 读**团队 Lead** 的这一位（Lead 缺省/未设 = 关）。
-     */
-    strictMode: boolean
     createdAt: number
     updatedAt: number
 }
@@ -106,10 +93,6 @@ export interface EmployeeInput {
     capabilityTags?: string[]
     /** 头像 id（前端头像目录键；null=清除回默认头像）。 */
     avatar?: string | null
-    /** Router 模型（L1 归属判定用的便宜模型，`<provider>:<modelId>`；''/未传 = 跟随全局默认）。 */
-    routerModel?: string
-    /** 严格模式（默认关；开 = 状态类消息不走红尘正则直答，交 L1 Router 判定）。 */
-    strictMode?: boolean
 }
 
 /** dasep_team 行（领域对象；策略列存 JSON 字符串，本层反序列化为对象） */

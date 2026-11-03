@@ -60,6 +60,11 @@ export function setApprovalRpc(rpc: RpcClient | null): void {
 export function setPendingAsks(sessionId: string, list: readonly ApprovalAskView[]): void {
   pendingBySession.set(sessionId, list);
   pendingAsks = [...pendingBySession.values()].flat();
+  log.debug("更新待审批列表", {
+    op: "set",
+    where: "store/approvalPendingStore.ts#setPendingAsks",
+    fields: { sessionId, count: list.length, total: pendingAsks.length },
+  });
   emit();
 }
 

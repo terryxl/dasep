@@ -20,6 +20,9 @@ import { type DshPromptContentPart, type DshPromptRequest, type SandboxMode, get
 import type { IMessageStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
 import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, taskDirUnder, teamSharedDir } from './workspace-defaults.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
+// P1-2b：重建交接「真摘要」（读旧会话档案 → LLM 中文摘要；失败回退锚点）。
+import { generateRebuildHandoverSummary } from './session-handover-summary.ts'
+import type { SessionMessageStore } from './db/session-message-store.ts'
 
 const log = () => getDefaultLogger('dasep-employee.session')
 
@@ -255,6 +258,12 @@ export function shouldRebuildSession(
  *
  * 与 `buildRestartBootstrap` 同一思路：**不复述对话摘要**（那正是要甩掉的"摘要的摘要"），
  * 只给确定性、可自查的锚点——你是谁、你最近碰过哪些任务、目录在哪、去哪读背景。
+ *
+ * P1-2b 升级：入参可选 `summary`（真摘要）与 `previousSessionId`（旧会话 checkpoint 引用）。
+ *   - **无摘要（缺省 / null / 空串）→ 输出与旧版逐字节一致**（`rebuildSummaryEnabled` 默认关，
+ *     行为与 P1-2 前完全相同）；
+ *   - 有摘要 → 首段插入「旧会话摘要（重建前上下文，非当前对话原文）」+ 摘要文本，并附
+ *     旧会话档案 id 引用行；既有锚点段（你是谁/触发/近期任务/请这样继续/工作目录）原样保留。
  */
 export function buildChatHandover(input: {
     employeeName: string
@@ -263,15 +272,30 @@ export function buildChatHandover(input: {
     tasks: number
     cwd: string | null
     recentTasks: readonly { title: string; status: string }[]
+    /** P1-2b 真摘要（LLM 读旧会话档案生成）；缺省/空 = 纯锚点（旧版输出）。 */
+    summary?: string | null
+    /** P1-2b 旧会话档案 sessionId（checkpoint 引用）；仅在有摘要时渲染。 */
+    previousSessionId?: string | null
 }): string {
     const { employeeName, trigger, rounds, tasks, cwd, recentTasks } = input
     const why = trigger === 'tasks'
         ? `按「完成任务数」触发（上限 ${tasks} 个）`
         : `按「对话轮次」触发（上限 ${rounds} 轮）`
+    const summaryText = typeof input.summary === 'string' ? input.summary.trim() : ''
+    const prevId = typeof input.previousSessionId === 'string' ? input.previousSessionId.trim() : ''
     const lines = [
         `【会话已重建】${employeeName} 的主线会话按配置重开了（${why}），这是**新会话**。`,
-        '旧会话已归档：历史消息还在，但不在你当前的上下文里——**不要假设自己记得刚才的对话**。',
     ]
+    if (summaryText !== '') {
+        lines.push('旧会话已归档：历史消息还在，但不在你当前的上下文里——**不要假设自己记得刚才的对话**。')
+        lines.push('', '【旧会话摘要】（重建前上下文，非当前对话原文，仅供衔接参考）')
+        lines.push(summaryText)
+        if (prevId !== '') {
+            lines.push('', `旧会话档案：会话 id \`${prevId}\`，完整历史消息已保留在档案中可查（不在你当前上下文里）。`)
+        }
+    } else {
+        lines.push('旧会话已归档：历史消息还在，但不在你当前的上下文里——**不要假设自己记得刚才的对话**。')
+    }
     if (recentTasks.length > 0) {
         lines.push('', '你近期参与过的任务（对齐用，已完成的不必重做）：')
         for (const t of recentTasks.slice(0, 10)) lines.push(`- ${t.title}（${t.status}）`)
@@ -489,6 +513,17 @@ export function createEmployeeSessionService(deps: {
      * 未注入 → 镜像关闭（纯 DSH 行为，等价方案 A 落地前）。
      */
     messages?: Pick<IMessageStore, 'append'>
+    /**
+     * P1-2b 真摘要交接（可选）：会话维度消息镜像 DAO 的 `listBySession` 窄面。
+     * 重建时按**旧 sessionId** 直读档案消息生成交接摘要；未注入或 `session.rebuildSummaryEnabled`
+     * 关着 → 不读消息、不调 LLM，交接退化为纯锚点（与 P1-2 前行为一致）。
+     */
+    sessionMessages?: Pick<SessionMessageStore, 'listBySession'>
+    /**
+     * P1-2b 摘要 LLM 计费回调（可选）：摘要生成成功后按字符估算上报。
+     * 由装配方落 `memory/summarize`（kind='rebuild-handover'）审计事件；未注入 = 只摘要不记账。
+     */
+    onRebuildSummaryBilling?: (b: { employeeId: string; inputChars: number; outputChars: number }) => void
 }): EmployeeSessionService {
     /**
      * 团队当前工作空间（期望 cwd），**不建目录**（漂移检测会频繁调用）。
@@ -868,6 +903,21 @@ export function createEmployeeSessionService(deps: {
             })
             // 交接消息：让新会话知道「自己被重开了」而不是彻底失忆。
             // 不查任务列表（要跨团队聚合，成本高且易失败）；背景让员工自己读状态 md / 任务板。
+            //
+            // P1-2b：真摘要交接（默认关）。开关关着 / 未注入消息 DAO → summary 保持 null，
+            // 交接与 P1-2 前逐字节一致；开着则读旧会话档案 → LLM 摘要，任何失败回退 null（锚点）。
+            let summary: string | null = null
+            if (cfg.rebuildSummaryEnabled && deps.sessionMessages !== undefined) {
+                summary = await generateRebuildHandoverSummary({
+                    previousSessionId: existing.sessionId,
+                    source: deps.sessionMessages,
+                    maxChars: cfg.rebuildSummaryMaxChars,
+                    onBilling:
+                        typeof deps.onRebuildSummaryBilling === 'function'
+                            ? (b) => deps.onRebuildSummaryBilling!({ employeeId: employee.id, ...b })
+                            : undefined,
+                }).catch(() => null)
+            }
             const handover = buildChatHandover({
                 employeeName: employee.name,
                 trigger: cfg.rebuildTrigger,
@@ -875,6 +925,8 @@ export function createEmployeeSessionService(deps: {
                 tasks: cfg.rebuildAfterTasks,
                 cwd: cwd ?? null,
                 recentTasks: [],
+                summary,
+                previousSessionId: existing.sessionId,
             })
             await deliverText(created.sessionId, `employee-rebuild-${randomUUID()}`, handover).catch(() => false)
             return toResult(recorded, false, await expectedCwdOf(employee.id, existing.chatKind, existing.sessionKey))

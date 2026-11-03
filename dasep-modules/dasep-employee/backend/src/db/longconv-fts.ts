@@ -114,20 +114,18 @@ export function createLongConvFtsRetriever(db: IAppDb) {
                 'AND ((f.source = \'chat\' AND c.team_id = ?) OR (f.source = \'session\' AND s.chat_kind = \'team\' AND s.session_key = ?))'
             params.push(scope.teamId, scope.teamId)
         } else {
-            // self / member / main：会话维度消息按 owner 反查员工映射（employee_id 或 session_key）。
+            // self / member / main：会话维度消息按 owner 反查映射。
             if (scope.level === 'self' && (scope.employeeId === undefined || scope.employeeId === '')) return []
-            const owner = scope.level === 'main' ? 'main' : scope.employeeId
-            if (owner === 'main') {
-                // 主程序会话不在 dasep_employee_session 映射中（映射在 dasep_main_session），
-                // 员工检索不覆盖主程序消息（未来主程序检索另行接线）。
-                return []
-            }
-            if (scope.level === 'member' && scope.teamId !== undefined && scope.teamId !== '') {
+            if (scope.level === 'main') {
+                // P1-3：主程序会话消息（dasep_main_session 映射存在，同一 dasep_session_message 镜像表）。
+                // 员工检索本不覆盖主程序消息；此分支供主程序任务对话检索注入用。
+                where = 'AND f.source = \'session\' AND sm.session_id = m.session_id'
+            } else if (scope.level === 'member' && scope.teamId !== undefined && scope.teamId !== '') {
                 where = 'AND f.source = \'session\' AND s.chat_kind = \'team\' AND s.session_key = ? AND s.employee_id = ?'
-                params.push(scope.teamId, owner!)
+                params.push(scope.teamId, scope.employeeId!)
             } else {
                 where = 'AND f.source = \'session\' AND s.employee_id = ?'
-                params.push(owner!)
+                params.push(scope.employeeId!)
             }
         }
         const rows = await db.query<Record<string, unknown>>(
@@ -137,6 +135,7 @@ export function createLongConvFtsRetriever(db: IAppDb) {
              FROM dasep_longconv_fts f
              LEFT JOIN dasep_session_message m ON f.source = 'session' AND m.id = f.message_id
              LEFT JOIN dasep_employee_session s ON f.source = 'session' AND s.session_id = m.session_id
+             LEFT JOIN dasep_main_session sm ON f.source = 'session' AND sm.session_id = m.session_id
              LEFT JOIN dasep_chat_message c ON f.source = 'chat' AND c.id = f.message_id
              WHERE dasep_longconv_fts MATCH ? ${where}
              ORDER BY bm25(dasep_longconv_fts) LIMIT ?`,

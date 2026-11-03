@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { shell, ICONS } from "@dasep-ai/component";
 import chat from "../../styles/chat.module.scss";
 import { tagColorVar, type ChatTag } from "../../store/chatTags";
+import { getDefaultLogger } from '@dasep-ai/common'
+const log = getDefaultLogger("dasep-ui.tag-picker")
 
 /** 弹出层与触发按钮 / 视口边缘之间的间隙（px）。 */
 const GAP = 4;
@@ -111,7 +113,11 @@ export default function TagPicker({
             key={t.id}
             className={shell.sessMenuItem}
             data-active={on ? "true" : undefined}
-            onClick={() => onChange(t.id)}
+            onClick={() => {
+              const on = value.includes(t.id);
+              log.info("用户切换标签", { op: "toggle-tag", where: "components/chat/TagPicker.tsx#tagClick", fields: { tagId: t.id, next: !on } });
+              onChange(t.id);
+            }}
           >
             <span
               className={chat.tagOptDot}

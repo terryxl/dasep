@@ -15,7 +15,10 @@
  * 「草稿开头 / 空白之后 / 标点之后」生效，`/` 额外避开 URL（`//`、`https:/…`）。
  */
 
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
+import { getDefaultLogger } from '@dasep-ai/common'
+import { errorFields } from '../../services/log.ts'
+const log = getDefaultLogger("dasep-ui.slash-menu")
 import { ICONS } from "@dasep-ai/component"
 import MentionPanel, { PanelNote, PanelRetry, panelStyles } from './MentionPanel'
 import type { SlashGroup, SlashItem, SlashStatus } from '../../hooks/useSlashCommands.ts'

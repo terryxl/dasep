@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import chat from "../../styles/chat.module.scss";
 import { ICONS } from "@dasep-ai/component"
-import { summarizeTurnTokens, formatTurnTokenSummary } from "@dasep-ai/common";
+import { summarizeTurnTokens, formatTurnTokenSummary, getDefaultLogger, sanitizeValue } from "@dasep-ai/common";
+const log = getDefaultLogger("dasep-ui.chain-log")
 import type { ChainEntry } from "./useChatSession";
 
 /**
@@ -56,7 +57,12 @@ function ChainRow({ entry }: { entry: ChainEntry }) {
       <div
         className={chat.chainTitle}
         title={entry.title}
-        onClick={() => expandable && setOpen((o) => !o)}
+        onClick={() => {
+          if (expandable) {
+            log.info("展开/收起调用链明细", { op: "toggle-chain-row", where: "components/chat/ChainLog.tsx#ChainRow", fields: { kind: entry.kind, title: sanitizeValue(entry.title) } });
+            setOpen((o) => !o);
+          }
+        }}
         role={expandable ? "button" : undefined}
         tabIndex={expandable ? 0 : undefined}
         onKeyDown={expandable ? (e) => e.key === "Enter" && setOpen((o) => !o) : undefined}

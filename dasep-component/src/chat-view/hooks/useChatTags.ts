@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react'
+import { getDefaultLogger } from '@dasep-ai/common'
+import { errorFields } from '../services/log.ts'
 import { getChatTags } from '../store/chatTagsStore'
 import type { ChatTag } from '../store/chatTags'
+
+const log = getDefaultLogger('dasep-ui.useChatTags')
 
 /**
  * 加载聊天标签（真实数据）：config 桥 → `~/.dasep/dasep-desktop/config.yml` 的
@@ -13,9 +17,24 @@ export function useChatTags(): ChatTag[] {
     let alive = true
     getChatTags().then(
       (list) => {
-        if (alive) setTags(list)
+        if (alive) {
+          setTags(list)
+          log.debug("聊天标签已加载", {
+            op: "read",
+            where: "hooks/useChatTags.ts#useChatTags",
+            fields: { count: list.length },
+          })
+        }
       },
-      () => {},
+      (err) => {
+        if (alive) {
+          log.warn("加载聊天标签失败", {
+            op: "read",
+            where: "hooks/useChatTags.ts#useChatTags",
+            fields: errorFields(err),
+          })
+        }
+      },
     )
     return () => {
       alive = false

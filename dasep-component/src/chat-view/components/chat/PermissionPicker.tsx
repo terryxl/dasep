@@ -16,6 +16,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import styles from '../../styles/permission-picker.module.scss'
+import { getDefaultLogger } from '@dasep-ai/common'
+import { errorFields } from '../../services/log.ts'
+const log = getDefaultLogger("dasep-ui.permission-picker")
 
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
 
@@ -129,6 +132,7 @@ export default function PermissionPicker({ anchor, current, zIndex, onClose, onS
               // 抢在 document 的「点外部关闭」之前选中，并阻止冒泡，避免被那层监听器误关。
               e.preventDefault()
               e.stopPropagation()
+              log.info("用户切换权限档", { op: "select-permission", where: "components/chat/PermissionPicker.tsx#optionClick", fields: { mode: o.value } });
               onSelect(o.value)
             }}
           >

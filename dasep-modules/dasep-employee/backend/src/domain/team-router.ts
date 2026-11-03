@@ -4,11 +4,11 @@
  * 口径（2026-11-03 用户拍板，对齐 grokbot 的显式路由）：
  *
  *   判定顺序（先命中先赢，绝不并列）：
- *     ① 显式 `@`（可多个 → 拦截）
- *     ② 引用回复（引用谁就回谁；**显式 @ 在场时让位**）
- *     ③ 裸称呼（群里直接喊名字/昵称，等价 @）
+ *     ① 引用回复（引用谁就回谁；**引用语义优先于 @** —— 引用 A 又 @B = 追问 A）
+ *     ② 显式 `@`（可多个 → 拦截，不拆分）
+ *     ③ 裸称呼（群里直接喊名字/昵称，等价 @；显式 @ 在场时让位）
  *     ④ 状态类（进度/还在/忙/好了吗…）：严格模式关闭时由**助理直答**，不惊动任何员工
- *     ⑤ Router L1（极简模型判归属）：以上都没命中时才用
+ *     ⑤ Router L1（极简模型判归属）：以上都没命中、且**像在派活**时才用
  *
  * 本文件只做**确定性文本判定**（正则 / 名单匹配 / 目标解析），
  * 不碰存储、不发消息、不调模型 —— 便于单测与「同一句话在哪里判都一致」。
@@ -27,8 +27,17 @@ export interface RouteRosterEntry {
 /** L0 判定结果（不包含 L1）。 */
 export type L0Verdict =
     /** 显式 @ / 裸称呼命中一个或多个员工（`explicit` = 是否含显式 @）。 */
-    | { kind: 'mention'; targets: Array<{ employeeId: string; name: string }>; explicit: boolean }
-    /** 引用回复命中花名册（引用谁就回谁）。 */
+    | {
+          kind: 'mention'
+          targets: Array<{ employeeId: string; name: string }>
+          explicit: boolean
+          /**
+           * 同时含引用、且引用的是**另一个人**（漏洞3：@ 优先于引用，按 @ 对象派活）。
+           * 调用方据此在回执里说明「已按 @ 的对象处理」，避免用户以为引用被无声吞掉。
+           */
+          mixedWithQuote?: boolean
+      }
+    /** 引用回复命中花名册（引用谁就回谁；仅在无任何点名时生效）。 */
     | { kind: 'quote'; targets: Array<{ employeeId: string; name: string }> }
     /** 状态类消息（进度/还在/忙/怎么样了…）。 */
     | { kind: 'status' }
@@ -120,29 +129,67 @@ export function resolveQuoteTargets(
 }
 
 /**
+ * 「像不像在派活」判定（L1 触发前提之一）。
+ *
+ * 为什么必须先判：Router 每次判定都要烧一次模型调用。群里大量消息是寒暄/讨论/附和
+ * （「好」「收到」「那明天再说」），这些交给 Lead 参与讨论就行，没必要问模型归属。
+ * 只有**带委托/动作语义**的话才值得花一次极简调用。
+ *
+ * 判定偏保守（宁可漏判 → 退回 Lead 旧行为，也不误判把闲聊塞给某个人）。
+ */
+const TASK_VERB_RE =
+    /(帮我|帮忙|麻烦|请你?|给我|做个|做一个|做一|整理|汇总|统计|写一|写个|生成|安排|准备|导出|分析|调研|查一下|查下|核对|跟进|处理一下|处理下|修复|优化|实现|部署|测试一下|翻译|总结|画个|画一|设计|计算|对比|出一|搞一|拉个|建个|发我|发一下|同步一下|更新一下|更新下|补充|拆分|排期|报价|方案|报表|表格|文档|ppt|PPT|落地|上线|复盘)/u
+
+export function looksLikeTask(text: string): boolean {
+    const t = typeof text === 'string' ? text.trim() : ''
+    if (t === '') return false
+    if (isStatusQuery(t)) return false
+    return TASK_VERB_RE.test(t)
+}
+
+/**
  * L0 判定链（纯函数）。
  *
+ * 优先级（2026-11-03 定稿，含 4 个边界漏洞的口径）：
+ *   ① **显式 @** → 点名（多个由调用方拦截，不拆分）
+ *   ② **引用**命中花名册 → 按引用对象续轮（漏洞3：@ 在场时让位，见 `mixedWithQuote`）
+ *   ③ **裸称呼**（喊名字/昵称）→ 等价点名；显式 @ 在场时让位（@ 优先于昵称）
+ *   ④ **状态类**（严格模式关闭时）→ 助理直答
+ *   ⑤ 都不中 → L1 Router
+ *
+ * 为什么 @ 优先于引用（用户口径 2026-11-03）：`@` 是**人当场做的明确指派**，动作意图最强；
+ * 引用只是「在说哪句话」的上下文。两者指向不同人时按引用走，等于把人手上刚做的指派悄悄改掉。
+ *
  * @param text      去掉引用块后的正文（引用摘录里的名字不该参与 @ 解析）
- * @param mentions  已由 `parseMentions` 解析出的点名人（显式 @ + 裸称呼合并、去重保序）
- * @param quotes    引用块（只在没有点名时生效 —— 显式 @ 胜出）
+ * @param mentions  已由 `parseMentions` 解析出的点名（`explicit` 区分显式 @ 与裸称呼）
+ * @param quotes    引用块
  * @param roster    花名册
  * @param strict    严格模式（true = 跳过「状态类直答」这一步，交 L1）
  */
 export function resolveL0(input: {
     text: string
-    mentions: ReadonlyArray<{ employeeId: string; name: string }>
+    mentions: ReadonlyArray<{ employeeId: string; name: string; explicit?: boolean }>
     quotes: readonly QuoteSourceRef[]
     roster: readonly RouteRosterEntry[]
     strict: boolean
 }): L0Verdict {
     const { text, mentions, quotes, roster, strict } = input
-    // ① @ / 裸称呼：命中即定（多个由调用方拦截，见 formatMultiTargetHint）
-    if (mentions.length > 0) {
-        return { kind: 'mention', targets: [...mentions], explicit: hasExplicitMention(text) }
+    const explicitHits = mentions.filter((m) => m.explicit === true).map((m) => ({ employeeId: m.employeeId, name: m.name }))
+    const bareHits = mentions.filter((m) => m.explicit !== true).map((m) => ({ employeeId: m.employeeId, name: m.name }))
+    // ① 显式 @ 最高优先（用户口径「@ > 引用」）：@ 是人当场做的指派。
+    //    引用了别人的气泡又 @ 另一个人 → 仍按 @ 走，只是补一句回执说明引用没参与路由。
+    if (explicitHits.length > 0) {
+        const quoted = resolveQuoteTargets(quotes, roster)
+        const mixed = quoted.some((q) => !explicitHits.some((h) => h.employeeId === q.employeeId))
+        return { kind: 'mention', targets: explicitHits, explicit: true, mixedWithQuote: mixed }
     }
-    // ② 引用回复：引用谁就回谁
+    // ② 引用回复（无显式 @ 时才生效）：引用谁就回谁 —— 对那条回答的追问。
     const quoted = resolveQuoteTargets(quotes, roster)
     if (quoted.length > 0) return { kind: 'quote', targets: quoted }
+    // ③ 裸称呼（喊名字 / 昵称）
+    if (bareHits.length > 0) {
+        return { kind: 'mention', targets: bareHits, explicit: false }
+    }
     // ④ 状态类：严格模式关闭时由助理直答（严格模式打开 = 交给 L1 判）
     if (!strict && isStatusQuery(text)) return { kind: 'status' }
     // ⑤ 判不出来
@@ -153,6 +200,28 @@ export function resolveL0(input: {
 export function formatMultiTargetHint(names: readonly string[]): string {
     const list = names.map((n) => `「${n}」`).join('、')
     return `一条消息只能指派一名员工，本次点到了 ${list}（共 ${names.length} 人），未派发。请拆成几条分别 @，或在任务板里拆分给多人。`
+}
+
+/**
+ * 「没有明确负责人」回执（Router 判不出 / 判为 none）。
+ *
+ * ⚠️ 红线：**绝不静默转给管家派活** —— 用户必须看见「这条没派下去、下一步做什么」，
+ * 所以这里明确给两个动作（@ 某人 / @ 管家拆活）。
+ */
+export function formatNoOwnerHint(names?: readonly string[]): string {
+    const tail =
+        names !== undefined && names.length > 0
+            ? `（当前成员：${names.map((n) => `「${n}」`).join('、')}）`
+            : ''
+    return `这条消息没有明确负责人，本次未派发${tail}。需要谁来做，请直接 @ 他；也可以 @ 管家 让管家拆活。`
+}
+
+/**
+ * 「@ 优先于引用」说明（漏洞3：引用 A 又 @B → 按 B 派活）。
+ * 只做透明提示，不改变路由结果。
+ */
+export function formatMentionOverQuoteHint(mentionName: string, quoteName: string): string {
+    return `已按 @ 的「${mentionName}」处理（@ 优先于引用）。这条同时引用了「${quoteName}」的发言，引用不参与指派；要让「${quoteName}」接，请单独 @ 他。`
 }
 
 /** 目标不可用文案（停用/未在册）。
@@ -178,34 +247,50 @@ export function extractUnavailableOriginal(receipt: string): string {
 // L1（Router 模型）的输出解析 —— 纯函数，便于对模型胡说八道做防御
 // ---------------------------------------------------------------------------
 
-/** L1 判定结果（`router` = 判不出来 → 回落 Lead）。 */
+/** L1 判定结果（`none` = 判不出唯一负责人 → 群里提示，**绝不静默转管家**）。 */
 export type RouterVerdict =
     | { kind: 'employee'; employeeId: string; name: string }
-    | { kind: 'lead' }
+    | { kind: 'none' }
     | { kind: 'status' }
 
-/** Router 系统提示词（短、硬、只要 JSON）。 */
+/**
+ * Router 系统提示词（短、硬、只要 JSON）。
+ *
+ * 关键改动（2026-11-03 红线）：**去掉「不确定就给 lead」**——那是「静默转管家」，
+ * 违反用户核心规则。判不出来一律 none，由群里回执请用户显式 @。
+ */
 export const ROUTER_SYSTEM_PROMPT = [
     '你是群聊消息路由器。根据成员名单判断「这条消息该由谁处理」，只输出一行 JSON。',
     '规则：',
-    '1) 消息明确在找某个人做事 → 输出该成员的 id：{"target":"<成员id>"}',
-    '2) 需要团队管家判断是任务还是讨论、或该由管家拆活 → {"target":"lead"}',
-    '3) 只是问进度/状态（如「做到哪了」）→ {"target":"status"}',
-    '4) 不确定一律 {"target":"lead"}。',
+    '1) 消息明确在找某个人做事，且人选唯一确定 → {"target":"<成员id>"}',
+    '2) 只是问进度/状态（如「做到哪了」）→ {"target":"status"}',
+    '3) 找不到明确负责人、多人都有可能、或信息不足 → {"target":"none"}',
+    '不确定时必须输出 none，不要猜、不要默认给某个人。',
     '不要输出解释、不要输出 Markdown、不要多余字段。',
 ].join('\n')
 
-/** 拼 L1 用户提示词（成员名单 + 消息原文，截断防超长）。 */
-export function buildRouterPrompt(roster: readonly RouteRosterEntry[], text: string, leadName?: string | null): string {
+/**
+ * 拼 L1 用户提示词（成员名单 + 忙闲 + 消息原文，截断防超长）。
+ *
+ * `busyIds` = 当前正在执行的员工：模型判归属时「谁手上有活」是有用信号
+ * （新需求通常更该给空闲的人），但不是硬约束 —— 所以只标注、不禁止。
+ */
+export function buildRouterPrompt(
+    roster: readonly RouteRosterEntry[],
+    text: string,
+    leadName?: string | null,
+    busyIds?: ReadonlySet<string>,
+): string {
     const lines = roster.map((r) => {
         const nick = (r.nickname ?? '').trim()
         const role = (r.role ?? '').trim()
         const parts = [`- id: ${r.id}`, `名字: ${r.name}`]
         if (nick !== '') parts.push(`昵称: ${nick}`)
         if (role !== '') parts.push(`角色: ${role}`)
+        parts.push(busyIds?.has(r.id) === true ? '当前: 正在执行任务' : '当前: 空闲')
         return parts.join('，')
     })
-    const leadLine = leadName !== undefined && leadName !== null && leadName !== '' ? `\n团队管家：${leadName}` : ''
+    const leadLine = leadName !== undefined && leadName !== null && leadName !== '' ? `\n团队管家：${leadName}（仅供参考，不要默认判给它）` : ''
     const body = text.length > 800 ? `${text.slice(0, 800)}…` : text
     return `成员名单：\n${lines.join('\n')}${leadLine}\n\n消息：\n${body}`
 }
@@ -230,7 +315,10 @@ export function parseRouterVerdict(raw: string, roster: readonly RouteRosterEntr
     const obj = parsed as Record<string, unknown>
     const target = typeof obj.target === 'string' ? obj.target.trim() : ''
     if (target === '') return null
-    if (target === 'lead' || target === 'status') return { kind: target }
+    // 'lead' 是旧版提示词的产物：语义上等于「判不出来」——按红线不能静默转管家，
+    // 一律折成 none 由群里提示。保底不把老模型的输出变成一次错误派发。
+    if (target === 'none' || target === 'lead') return { kind: 'none' }
+    if (target === 'status') return { kind: 'status' }
     const hit = roster.find((r) => r.id === target)
     if (hit !== undefined) return { kind: 'employee', employeeId: hit.id, name: hit.name }
     // 模型偶尔直接回名字（而不是 id）：名字唯一命中时也认

@@ -7,6 +7,11 @@
  *   - commandsExcludes 里出现的 `cmd-<name>` → 斜杠命令/技能不显示（来源 dasep.command.yml；模块注入命令不受控）。
  * startPage：程序启动默认进入的页面（home / 任意 workspace id）。
  */
+import { getDefaultLogger } from '@dasep-ai/common'
+import { errorFields } from '../services/log.ts'
+
+const log = getDefaultLogger('dasep-ui.frontend-config')
+
 export interface FrontendConfig {
   excludes: string[];
   commandsExcludes: string[];
@@ -30,9 +35,19 @@ export function getFrontendConfig(): Promise<FrontendConfig> {
           commandsExcludes: cfg.commandsExcludes ?? [],
           startPage: cfg.startPage ?? null,
         };
+        log.info('前端配置加载成功', {
+          op: 'load-config',
+          where: 'engine/frontendConfig.ts#getFrontendConfig',
+          fields: { excludes: cache.excludes.length, commandsExcludes: cache.commandsExcludes.length, startPage: cache.startPage },
+        });
         return cache;
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        log.warn('前端配置加载失败，回落空配置', {
+          op: 'load-config',
+          where: 'engine/frontendConfig.ts#getFrontendConfig',
+          fields: errorFields(err),
+        });
         cache = EMPTY;
         return cache;
       })

@@ -251,6 +251,29 @@ export interface EmployeeTaskSettings {
     notifyPending: boolean
 }
 
+/**
+ * 群聊路由（看门狗 Router，2026-11-03）—— 「群里没 @ 任何人时由谁接话」的全局配置面。
+ *
+ * 只有**模块级**这一份（2026-11-03 用户口径：Router 是看门狗/助理的配置，不落到员工身上）：
+ * 员工表单里没有 Router 字段，所以不存在「员工覆盖模块」的两级回落——`employee-rpc` 两处
+ * （实发 + 预演）都直接读这里，保证预演与实际分派同口径。
+ *
+ * 放在「助理」tab 的理由：Router 本身就是助理/看门狗角色 —— 它决定无人 @ 时谁接话、
+ * 状态问句谁答，与 SLA 看门狗同属「没人盯着时兜底」的一族。
+ */
+export interface EmployeeRouterSettings {
+    /**
+     * Router 用的便宜模型（`<provider>:<modelId>`；空 = 未配置 → 壳侧办公 LLM 桥的全局默认）。
+     * 群聊路由每次判定都要烧一次模型调用，用主模型太贵 —— 这里应该选最便宜够用的那个。
+     */
+    model: string
+    /**
+     * 严格模式（默认关）：关 = 「进度/状态类」短句由助理按正则直答（零模型开销）；
+     * 开 = 一切无 @ 消息都交 Router 模型判定（正则跳过，判得更准但每次都花钱）。
+     */
+    strictMode: boolean
+}
+
 /** 数字员工模块全局设置（config.yml `employeeModule` 键的形状）。 */
 export interface EmployeeModuleSettings {
     assign: EmployeeAssignSettings
@@ -265,6 +288,7 @@ export interface EmployeeModuleSettings {
     ticket: EmployeeTicketSettings
     task: EmployeeTaskSettings
     im: EmployeeImSettings
+    router: EmployeeRouterSettings
 }
 
 /**
@@ -334,6 +358,16 @@ export interface EmployeeSessionSettings {
     rebuildAfterTurns: number
     /** 按任务数：主线会话每累计完成这么多任务，就重开一次。 */
     rebuildAfterTasks: number
+    /**
+     * P1-2b：重建交接是否用「真摘要」（LLM 读旧会话档案消息生成中文交接摘要）。
+     * 默认 false = 纯锚点交接（与 P1-2 前完全一致，不读旧消息、不调摘要 LLM）。
+     * 开 = 交接首段附旧会话摘要；LLM 未注入/失败自动回退锚点，不阻断重建。
+     */
+    rebuildSummaryEnabled: boolean
+    /**
+     * P1-2b：交接摘要输出字符预算（截断模型返回文本）。clamp 200~4000，默认 1200。
+     */
+    rebuildSummaryMaxChars: number
 }
 
 /**
@@ -390,7 +424,10 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         reviewTimeoutAction: 'escalate',
         reviewTimeoutMinutes: 30,
         maxItemsPerCall: 8,
-        intentAwaitingTimeoutSeconds: 60,
+        // 240 秒（2026-11-03 从 60 上调）：意图只有 awaiting / pending 两态，没有「处理中」，
+        // Lead 正在拆任务 + 调工具（本地 qwen3:14b 常见 60s+）会被巡检误判「未给判定」并置 failed，
+        // 之后 Lead 真答了也写不回去。兜底巡检本身 60 秒一轮，实际精度按分钟取整。
+        intentAwaitingTimeoutSeconds: 240,
         intentMaxAttempts: 3,
         intentRosterMode: 'team-and-all',
         intentMergeWindowSeconds: 30,
@@ -400,7 +437,11 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         outputStallMinutes: 10,
         progressStallMinutes: 15,
         escalateMinutes: 45,
-        deadlineMinutes: 120,
+        // 480 分钟（2026-11-03 从 120 上调）：120 分钟会把做报表 / 调研 / 长文档这类
+        // 正常长活判 overdue，叠加 autoRecycle 后自动退回待认领，回收 3 次进死信 —— 系统性误伤。
+        // 8 小时 ≈ 一个工作日，仍能兜住「永远做不完」的任务。autoRecycle 保持开：
+        // 它是任务卡死的唯一自动兜底，关掉会让卡住的任务一直占着人。
+        deadlineMinutes: 480,
         autoRecycle: true,
         reclaimCooldownMinutes: 10,
         maxReclaims: 3,
@@ -408,7 +449,9 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
     fault: {
         maxRetries: 3,
         leadProxyEnabled: true,
-        approvalTimeoutMinutes: 30,
+        // 120 分钟（2026-11-03 从 30 上调）：超时按「拒绝」结案（fail-closed），任务是跟着失败的。
+        // 30 分钟意味着人离开一小时，所有中危授权全死 —— 对非值守场景过于苛刻。
+        approvalTimeoutMinutes: 120,
     },
     match: {
         weightTags: 0.4,
@@ -427,6 +470,9 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         rebuildTrigger: 'turns',
         rebuildAfterTurns: 60,
         rebuildAfterTasks: 20,
+        // P1-2b：真摘要交接默认关（纯锚点，行为同 P1-2 前）；字符预算默认 1200。
+        rebuildSummaryEnabled: false,
+        rebuildSummaryMaxChars: 1200,
     },
     // P0-1 骨架：默认值沿用调研结论（compaction 0.8 / retain 0.16 / 摘要开 / 注入预算 4000）；
     // 长期记忆默认开（对齐 dasep_employee.long_term_memory=1）。与主程序侧唯一差异 = 记忆开关
@@ -473,6 +519,12 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         qqDefaultTarget: '',
         // 允许前缀改投：一句话本该能绕开绑定找人，不给开关会让人以为「@ 了没反应」。
         qqAllowInlineRouting: true,
+    },
+    router: {
+        // 空 = 跟随壳侧办公 LLM 桥的全局默认；想省成本就在这里指定一个便宜模型。
+        model: '',
+        // 默认关：状态正则直答零成本且够准；开了之后每条无 @ 消息都要烧一次模型调用。
+        strictMode: false,
     },
 }
 
@@ -620,6 +672,7 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
     const ticket = obj.ticket !== null && typeof obj.ticket === 'object' ? (obj.ticket as Record<string, unknown>) : {}
     const task = obj.task !== null && typeof obj.task === 'object' ? (obj.task as Record<string, unknown>) : {}
     const im = obj.im !== null && typeof obj.im === 'object' ? (obj.im as Record<string, unknown>) : {}
+    const router = obj.router !== null && typeof obj.router === 'object' ? (obj.router as Record<string, unknown>) : {}
     return {
         assign: {
             assignReviewEnabled: toBool(assign.assignReviewEnabled, d.assign.assignReviewEnabled),
@@ -663,6 +716,9 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             rebuildTrigger: toTrigger(session.rebuildTrigger, d.session.rebuildTrigger),
             rebuildAfterTurns: toInt(session.rebuildAfterTurns, d.session.rebuildAfterTurns, 5, 1000),
             rebuildAfterTasks: toInt(session.rebuildAfterTasks, d.session.rebuildAfterTasks, 1, 500),
+            // P1-2b：摘要开关默认关；字符预算 clamp 200~4000（与设置页 NumRow 区间一致）。
+            rebuildSummaryEnabled: toBool(session.rebuildSummaryEnabled, d.session.rebuildSummaryEnabled),
+            rebuildSummaryMaxChars: toInt(session.rebuildSummaryMaxChars, d.session.rebuildSummaryMaxChars, 200, 4000),
         },
         longConversation: parseLongConversationConfig(obj.longConversation, d.longConversation),
         routine: {
@@ -707,6 +763,13 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
                 ? String(im.qqDefaultTarget).trim()
                 : d.im.qqDefaultTarget,
             qqAllowInlineRouting: toBool(im.qqAllowInlineRouting, d.im.qqAllowInlineRouting),
+        },
+        router: {
+            // 模型引用只 trim；格式校验（<provider>:<modelId>）归调用侧 —— 这里松一点，
+            // 让手改 yml 写了旧格式也只是「调用时报错」，而不是整组设置被静默清空。
+            model: typeof router.model === 'string' ? router.model.trim() : d.router.model,
+            // 与 qqEnabled 同口径：只有字面 true 才开 —— 严格模式每条消息都烧钱，笔误不该让它自己上线。
+            strictMode: router.strictMode === true,
         },
     }
 }

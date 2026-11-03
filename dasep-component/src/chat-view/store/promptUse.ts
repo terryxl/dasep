@@ -12,6 +12,9 @@
  */
 
 import { useSyncExternalStore } from "react";
+import { getDefaultLogger } from "@dasep-ai/common";
+
+const log = getDefaultLogger("dasep-ui.prompt-use");
 
 /** 请求的存活时长：超过就没收。 */
 const TTL_MS = 60_000;
@@ -47,6 +50,11 @@ function live(): PendingPromptUse | null {
 /** 登记一次「使用」请求（卡片点「使用」时调用）。不管导航，导航由 App 的 onOpenChat 负责。 */
 export function requestPromptUse(name: string, content?: string): void {
   pending = { name, content, at: Date.now() };
+  log.info("登记「使用提示词/技能」请求", {
+    op: "use",
+    where: "store/promptUse.ts#requestPromptUse",
+    fields: { name, hasContent: content !== undefined, contentLen: content?.length ?? 0 },
+  });
   emit();
 }
 
@@ -54,6 +62,11 @@ export function requestPromptUse(name: string, content?: string): void {
 export function consumePromptUse(): void {
   if (pending === null) return;
   pending = null;
+  log.debug("消费「使用提示词/技能」请求", {
+    op: "consume",
+    where: "store/promptUse.ts#consumePromptUse",
+    fields: {},
+  });
   emit();
 }
 

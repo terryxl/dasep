@@ -17,6 +17,9 @@
  */
 
 import { useSyncExternalStore } from 'react'
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = getDefaultLogger('dasep-ui.table-data')
 
 let version = 0
 const listeners = new Set<() => void>()
@@ -29,6 +32,11 @@ export function tableDataVersion(): number {
 /** 数据已变更：+1 并通知所有订阅者。 */
 export function bumpTableData(): void {
     version += 1
+    log.debug('业务数据已变更', {
+      op: 'bump',
+      where: 'hooks/tableData.ts#bumpTableData',
+      fields: { version },
+    })
     for (const listener of listeners) listener()
 }
 

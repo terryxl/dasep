@@ -282,7 +282,7 @@ export function useModelCatalog(active = true): UseModelCatalog {
           fields: errorFields(err, { sessionId, provider: selection.provider, model: selection.model }),
         })
       }
-      log.debug('已把模型选择应用到会话', {
+      log.info('已把模型选择应用到会话', {
         op: 'apply',
         where: 'hooks/useModelCatalog.ts#select',
         fields: { sessionId, provider: selection.provider, model: selection.model },

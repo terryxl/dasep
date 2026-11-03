@@ -38,9 +38,6 @@ export const DIGITAL_EMPLOYEE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_emp
     is_builtin        INTEGER NOT NULL DEFAULT 0,                -- P1(S29)：1=系统内置（不可删除，可停用；防 ensureBuiltinLead 重建冲突）
     capability_tags   TEXT    NOT NULL DEFAULT '[]',             -- P4(S32)：语义技能标签 JSON 数组（选人匹配用；非工具名白名单）
     avatar            TEXT,                                      -- 头像 id（前端头像目录稳定键，如 'a01'；NULL=未设置→按名字映射/默认头像渲染）
-    -- Router 配置（2026-11-03 群聊 Router）：Lead/助理的 L1 归属判定模型 + 严格模式开关。
-    router_model      TEXT    NOT NULL DEFAULT '',               -- Router 模型（provider:modelId）；空=未设置→走壳侧默认模型
-    strict_mode       INTEGER NOT NULL DEFAULT 0,                -- 1=严格模式（状态类消息也交 L1 判定）；0=关（默认，L0 正则直答）
     created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     PRIMARY KEY (id)
@@ -676,9 +673,6 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 长期记忆开关（2026-11-01）：存量员工一律补 1（默认开）——「数字员工类默认开」，
         // 老员工升级后立即获得长期记忆，不需要人工逐个打开。
         ['long_term_memory', 'INTEGER NOT NULL DEFAULT 1'],
-        // Router 配置（2026-11-03）：L1 归属判定便宜模型（空=跟随全局默认）+ 严格模式（默认关）。
-        ['router_model', "TEXT NOT NULL DEFAULT ''"],
-        ['strict_mode', 'INTEGER NOT NULL DEFAULT 0'],
     ]
     for (const [col, ddl] of missing) {
         if (!names.has(col)) {

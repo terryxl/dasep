@@ -183,6 +183,11 @@ export function useFileReferences(
         setRoot(cwd)
         setStatus('ready')
         setError(null)
+        log.debug("「@」引用候选已加载", {
+          op: "read",
+          where: "hooks/useFileReferences.ts#refresh",
+          fields: { count: value.length, sessionId: target ?? "", query },
+        })
       } catch (e: unknown) {
         if (!alive.current || mine !== seq.current) return
         logFailure(e, query)

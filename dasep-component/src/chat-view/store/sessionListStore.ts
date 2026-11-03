@@ -16,7 +16,11 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { createRpcClient } from "../services/client.ts";
 import { createDshStreamClient } from "../services/stream.ts";
+import { getDefaultLogger } from "@dasep-ai/common";
+import { errorFields } from "../services/log.ts";
 import type { SessionListItem } from "../services/types.ts";
+
+const log = getDefaultLogger("dasep-ui.session-list");
 
 /** dasep_session_meta 一行的前端视图（后端 SQLite 列：session_id/pinned/user_title/workspace/updated_at/version）。 */
 export interface SessionMetaRow {
@@ -169,12 +173,29 @@ async function fetchAll(includeAux: boolean): Promise<void> {
   // aux 段：元数据 + 全局墓碑。仅在显式要求或距上次超过 TTL 时才拉，避免高频轮询陪跑。
   if (includeAux || now - lastAuxAt > AUX_TTL_MS) {
     const [metaRows, deletedIds] = await Promise.all([
-      rpc.listSessionMeta().catch(() => [] as SessionMetaRow[]),
+      rpc.listSessionMeta().then(
+        (v) => v,
+        (err) => {
+          log.warn("加载会话元数据失败（跳过元数据段）", {
+            op: "read",
+            where: "store/sessionListStore.ts#fetchAll",
+            fields: errorFields(err),
+          });
+          return [] as SessionMetaRow[];
+        },
+      ),
       // host 侧全局墓碑（落盘，跨 origin 共享）。取不到（接口缺失 / 请求失败）返回 null ⇒
       // **不清空**内存里那份、也不参与本轮 prune，避免「一次网络抖动 = 僵尸全回来」。
       rpc.listDeletedSessions().then(
         (v) => v,
-        () => null,
+        (err) => {
+          log.warn("加载全局删除墓碑失败（不参与本轮清理）", {
+            op: "read",
+            where: "store/sessionListStore.ts#fetchAll",
+            fields: errorFields(err),
+          });
+          return null;
+        },
       ),
     ]);
     if (deletedIds !== null) {
@@ -189,7 +210,14 @@ async function fetchAll(includeAux: boolean): Promise<void> {
   // 误清墓碑会让僵尸在下次成功拉取时重新冒出来。
   const sessionsResult = await rpc.listSessions().then(
     (v) => v,
-    () => null,
+    (err) => {
+      log.warn("加载会话列表失败（保持上一次结果）", {
+        op: "read",
+        where: "store/sessionListStore.ts#fetchAll",
+        fields: errorFields(err, { includeAux }),
+      });
+      return null;
+    },
   );
   if (sessionsResult === null) return;
   // 墓碑过滤：真删除过的会话，即便 DSH 在重启前仍把僵尸记录返回来，也不进任何界面。
@@ -201,6 +229,11 @@ async function fetchAll(includeAux: boolean): Promise<void> {
   // 「过期」的判据是「服务端不再返回」，不是「界面不显示」。
   pruneTombstones(sessionsResult);
   state = { ...state, sessions: visible };
+  log.info("会话列表已刷新", {
+    op: "read",
+    where: "store/sessionListStore.ts#fetchAll",
+    fields: { served: sessionsResult.length, visible: visible.length, aux: includeAux },
+  });
   emit();
 }
 
@@ -263,6 +296,11 @@ export function markSessionLocallyDeleted(id: string): void {
       : [...state.archivedIds, id],
     metaRows: state.metaRows,
   };
+  log.info("会话已本地归档（乐观）", {
+    op: "archive",
+    where: "store/sessionListStore.ts#markSessionLocallyDeleted",
+    fields: { id },
+  });
   emit();
 }
 
@@ -278,6 +316,11 @@ export function markSessionDeleted(id: string): void {
   // host 侧那份已由删除桥在返回成功前落盘（见 host/dasep-session-delete.ts#addTombstone），
   // 这里同步内存镜像，避免「本次会话内 host 还没被再读一次」时出现短暂的空窗。
   serverTombstones.add(id);
+  log.info("会话已真删除（记墓碑并本地移除）", {
+    op: "delete",
+    where: "store/sessionListStore.ts#markSessionDeleted",
+    fields: { id },
+  });
   markSessionLocallyDeleted(id);
 }
 
@@ -288,6 +331,11 @@ export function markSessionDeleted(id: string): void {
 export function markSessionLocallyRestored(id: string): void {
   if (!state.archivedIds.includes(id)) return;
   state = { ...state, archivedIds: state.archivedIds.filter((x) => x !== id) };
+  log.info("会话已本地恢复（撤销归档）", {
+    op: "restore",
+    where: "store/sessionListStore.ts#markSessionLocallyRestored",
+    fields: { id },
+  });
   emit();
 }
 
@@ -305,6 +353,11 @@ export function setSessionLocallyPinned(id: string, pinned: boolean): void {
       ? state.metaRows.map((m) => (m.session_id === id ? { ...m, pinned: pinned ? 1 : 0 } : m))
       : [...state.metaRows, { session_id: id, pinned: pinned ? 1 : 0 }],
   };
+  log.info("会话置顶状态已切换（乐观）", {
+    op: "pin",
+    where: "store/sessionListStore.ts#setSessionLocallyPinned",
+    fields: { id, pinned },
+  });
   emit();
 }
 
@@ -317,6 +370,11 @@ export function setSessionLocallyTitle(id: string, title: string): void {
       ? state.metaRows.map((m) => (m.session_id === id ? { ...m, user_title: title } : m))
       : [...state.metaRows, { session_id: id, user_title: title }],
   };
+  log.info("会话标题已本地更新（乐观）", {
+    op: "rename",
+    where: "store/sessionListStore.ts#setSessionLocallyTitle",
+    fields: { id, title, existed: exists },
+  });
   emit();
 }
 

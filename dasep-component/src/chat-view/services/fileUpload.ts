@@ -72,5 +72,11 @@ export async function uploadFile(sessionId: string, file: File): Promise<Uploade
     throw new Error(msg ? `文件上传失败：${msg}` : "文件上传失败：非法响应");
   }
 
-  return { receiptId: data.value.receiptId, name: file.name, size: file.size };
+  const receiptId = data.value.receiptId
+  log.info("文件上传成功", {
+    op: "upload",
+    where: "services/fileUpload.ts#uploadFile",
+    fields: { sessionId, name: file.name, size: file.size, receiptId },
+  })
+  return { receiptId, name: file.name, size: file.size };
 }

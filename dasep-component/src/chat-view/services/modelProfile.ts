@@ -24,6 +24,9 @@
  */
 
 import type { CredentialInfo, SettingsPathOpView, SettingsJsonValue } from './types.ts'
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+
+const log = getDefaultLogger('dasep-ui.model-profile')
 
 /** LLM 的 settings 命名空间（原生页 `NS` 常量）。 */
 export const LLM_PI_AI_NS = 'llm-pi-ai'
@@ -114,10 +117,17 @@ function isQuoted(value: string): boolean {
 export function apiKeyFailure(draft: string): ApiKeyFailureKey | undefined {
   if (draft.length === 0) return undefined
   const value = draft.trim()
-  if (value.length === 0) return 'keyBlank'
-  if (ENV_LINE.test(value) || isQuoted(value)) return 'keyIllegalCharacters'
-  if (!LEGAL_API_KEY.test(value)) return 'keyIllegalCharacters'
-  return undefined
+  let reason: ApiKeyFailureKey | undefined
+  if (value.length === 0) reason = 'keyBlank'
+  else if (ENV_LINE.test(value) || isQuoted(value) || !LEGAL_API_KEY.test(value)) reason = 'keyIllegalCharacters'
+  if (reason) {
+    log.debug('API Key 输入框校验失败', {
+      op: 'validate',
+      where: 'services/modelProfile.ts#apiKeyFailure',
+      fields: { reason, draft: sanitizeValue(draft) },
+    })
+  }
+  return reason
 }
 
 /** 取 JSON 子树（等价于原生页 `schema.getPath`，只按对象/数组走，不做 schema 校验）。 */
@@ -177,6 +187,16 @@ export function pathOps(
   for (const key of Object.keys(previous)) {
     if (!(key in after)) ops.push({ op: 'unset', path: [...base, key] })
   }
+  log.debug('生成模型档案 path ops', {
+    op: 'mutate',
+    where: 'services/modelProfile.ts#pathOps',
+    fields: {
+      base,
+      setCount: ops.filter((o) => o.op === 'set').length,
+      unsetCount: ops.filter((o) => o.op === 'unset').length,
+      paths: sanitizeValue(ops.map((o) => o.path)),
+    },
+  })
   return ops
 }
 
@@ -197,9 +217,15 @@ export function managedCredentialRef(
   credential: CredentialInfo | undefined,
 ): string | undefined {
   const managed = deriveKeyRef(route)
-  return apiKeyEnv === managed && credential?.configured === true && credential.writable
+  const ref = apiKeyEnv === managed && credential?.configured === true && credential.writable
     ? managed
     : undefined
+  log.debug('判断本页是否接管删除凭据', {
+    op: 'delete-credential',
+    where: 'services/modelProfile.ts#managedCredentialRef',
+    fields: { route, apiKeyEnv, willDelete: ref !== undefined },
+  })
+  return ref
 }
 
 /**
@@ -210,21 +236,28 @@ export function managedCredentialRef(
 export function friendlyModelError(raw: unknown): string {
   const s = raw instanceof Error ? raw.message : String(raw ?? '')
   const t = s.toLowerCase()
-  if (t === '') return '连接失败，请检查接口地址与 API Key 后重试'
+  let result: string
+  if (t === '') result = '连接失败，请检查接口地址与 API Key 后重试'
   // 推理强度不被该模型支持（vendor: UNSUPPORTED_REASONING_EFFORT）—— 与「地址/Key 不对」是两回事，
   // 别再落进兜底文案把人往 Key 上带偏。
-  if (
+  else if (
     t.includes('unsupported_reasoning_effort') ||
     t.includes('does not support reasoning effort')
   )
-    return '当前模型不支持所选推理强度（reasoning effort），请换一个强度或改用其他模型'
-  if (t.includes('401') || t.includes('unauthorized') || t.includes('api key') || t.includes('invalid key') || t.includes('authentication'))
-    return 'API Key 无效或未配置，请检查后重试'
-  if (t.includes('404') || t.includes('not found')) return '接口地址不存在（404），请检查 Base URL'
-  if (t.includes('fetch failed') || t.includes('econnrefused') || t.includes('enotfound') || t.includes('timeout') || t.includes('timed out') || t.includes('network') || t.includes('connection'))
-    return '无法连接到接口地址，请检查地址与网络后重试'
-  if (t.includes('cors')) return '接口存在跨域限制，请检查服务地址'
-  if (t.includes('json') || t.includes('parse') || t.includes('response'))
-    return '接口返回异常，请确认服务支持 OpenAI 兼容协议'
-  return '连接失败，请检查接口地址与 API Key 后重试'
+    result = '当前模型不支持所选推理强度（reasoning effort），请换一个强度或改用其他模型'
+  else if (t.includes('401') || t.includes('unauthorized') || t.includes('api key') || t.includes('invalid key') || t.includes('authentication'))
+    result = 'API Key 无效或未配置，请检查后重试'
+  else if (t.includes('404') || t.includes('not found')) result = '接口地址不存在（404），请检查 Base URL'
+  else if (t.includes('fetch failed') || t.includes('econnrefused') || t.includes('enotfound') || t.includes('timeout') || t.includes('timed out') || t.includes('network') || t.includes('connection'))
+    result = '无法连接到接口地址，请检查地址与网络后重试'
+  else if (t.includes('cors')) result = '接口存在跨域限制，请检查服务地址'
+  else if (t.includes('json') || t.includes('parse') || t.includes('response'))
+    result = '接口返回异常，请确认服务支持 OpenAI 兼容协议'
+  else result = '连接失败，请检查接口地址与 API Key 后重试'
+  log.debug('模型探测错误映射为中文文案', {
+    op: 'map-error',
+    where: 'services/modelProfile.ts#friendlyModelError',
+    fields: { raw: sanitizeValue(s), result },
+  })
+  return result
 }

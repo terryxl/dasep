@@ -5,14 +5,15 @@
  * （没人被 @、没引用、不是状态问句），才用一次**尽量便宜**的模型调用判断
  * 「这句话该由谁处理」——只在必要时花这一次钱。
  *
- * 模型来源（用户拍板）：
- *   ① 团队 Lead（= 群管家/助理）自己配置的 `routerModel`（员工设置里可下拉选）；
+ * 模型来源（2026-11-03 用户口径：**这是看门狗/助理的配置，不落到员工身上**）：
+ *   ① 设置页「数字员工 · 助理」tab 的 `employeeModule.router.model`（便宜模型，下拉选）；
  *   ② 未配置 → 不传 provider/model，走壳侧 office LLM 桥的**全局默认模型**。
  * 两条都走 `getDistillLlm()`（壳注入的 generateText 包装，与记忆蒸馏同一通道），
  * 不新增宿主依赖、不改 vendor。
  *
- * 失败策略（fail-open）：LLM 未注入 / 超时 / 输出解析不了 → 返回 null，
- * 调用方回落到旧行为「交给 Lead 判定」。路由是锦上添花，不能把群消息卡住。
+ * 失败策略（fail-open）：LLM 未注入 / 超时 / 输出解析不了 → 返回 null。
+ * ⚠️ 调用方拿到 null 时**不能**静默转给 Lead 派活 —— 红线是「群里提示用户显式 @」；
+ * 只有「不像派活」的闲聊/讨论才回落到 Lead 参与讨论（见 employee-rpc 的 L1 分支）。
  */
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { buildRouterPrompt, parseRouterVerdict, ROUTER_SYSTEM_PROMPT, splitModelRef, type RouteRosterEntry, type RouterVerdict } from './domain/team-router.ts'
@@ -27,9 +28,11 @@ export interface TeamChatRouteInput {
     /** 消息正文（已去掉引用块 —— 引用摘录里的名字不该干扰归属判断）。 */
     text: string
     roster: readonly RouteRosterEntry[]
-    /** 团队 Lead 配置的 Router 模型（`<provider>:<modelId>`；空 = 全局默认）。 */
+    /** 模块级 Router 模型（`<provider>:<modelId>`；空 = 全局默认）。 */
     routerModel: string
     leadName?: string | null
+    /** 正在执行的员工 id（提示词里标注忙闲；新需求更该给空闲的人）。 */
+    busyIds?: ReadonlySet<string>
 }
 
 /** 路由判定结果（source 标明这条判定来自哪一层，便于回执与日志追溯）。 */
@@ -65,7 +68,7 @@ export function createTeamChatRouterService(deps?: { llm?: () => DistillLlm | nu
             }
             if (input.roster.length === 0) return null
             const ref = splitModelRef(input.routerModel)
-            const prompt = buildRouterPrompt(input.roster, input.text, input.leadName)
+            const prompt = buildRouterPrompt(input.roster, input.text, input.leadName, input.busyIds)
             let raw: string
             try {
                 raw = await llm({

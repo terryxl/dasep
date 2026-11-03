@@ -307,3 +307,22 @@
   color: var(--text-2);
 }
 
+
+/* Router 模型下拉（2026-11-03，助理 tab · 群聊路由组）：与 .num 同框度 */
+.modelSel {
+  width: 260px;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: 0.15s;
+}
+
+.modelSel:focus {
+  border-color: var(--brand);
+}

@@ -91,6 +91,44 @@
   gap: 4px;
   margin-bottom: 5px;
 }
+
+/* 唤醒行上的排队条数（2026-11-03）：比「准备中…」更淡一级，不抢主状态。 */
+.tmQueueHint {
+  margin-left: 4px;
+  color: var(--text-3, var(--text-2));
+  opacity: 0.8;
+}
+
+/* 「目标不可用」回执下的转交按钮（2026-11-03）：低调的描边小胶囊，
+   hover 才抬到品牌色，避免跟正文字号抢视觉。 */
+.tmTransferRow {
+  margin-top: 8px;
+}
+
+.tmTransferBtn {
+  appearance: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--brand) 45%, transparent);
+  background: transparent;
+  color: var(--brand);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+
+  &:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--brand) 12%, transparent);
+    border-color: var(--brand);
+  }
+
+  &:disabled {
+    cursor: default;
+    color: var(--text-3, var(--text-2));
+    border-color: var(--border-2, var(--border));
+    opacity: 0.75;
+  }
+}
 .tmQuote {
   display: flex;
   flex-direction: column;

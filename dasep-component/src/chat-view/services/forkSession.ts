@@ -57,6 +57,11 @@ export async function forkSessionWithTitle(
     // JSON 序列化会丢弃 undefined 字段：只有显式给出的切分点才会到达后端。
     ...(range ? { fromSeq: range.fromSeq, atSeq: range.atSeq } : {}),
   });
+  log.info('已派生分支会话', {
+    op: 'fork',
+    where: 'services/forkSession.ts#forkSessionWithTitle',
+    fields: { sessionId, childId, range },
+  })
 
   // 标题派生（best-effort）：源会话有自定义标题时，新会话命名为「标题（分支）」。
   // 任一步失败都只记日志、不影响 fork 结果本身。

@@ -23,6 +23,9 @@ import langDiff from '@shikijs/langs/diff'
 import langJava from '@shikijs/langs/java'
 import langCpp from '@shikijs/langs/cpp'
 import langC from '@shikijs/langs/c'
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.markdown-highlight")
 
 /** 主题名（对应 markdown.module.scss 里 `.codeBlock` 下定义的 `--shiki-*` 变量）。 */
 export const SHIKI_THEME = 'dasep-code'
@@ -93,7 +96,8 @@ export function highlightLines(code: string, lang: string | undefined): string[]
         })
         .join(''),
     )
-  } catch {
+  } catch (err) {
+    log.error("代码高亮失败", { op: "highlight", where: "chat/markdown/highlight.ts#highlightLines", fields: { lang, error: err instanceof Error ? err.message : String(err) } });
     return undefined
   }
 }

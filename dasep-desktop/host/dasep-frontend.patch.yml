@@ -163,6 +163,22 @@
     - id: dasep-main-longconv
       name: '{{DESKTOP_URL}}/host/dasep-main-longconv.ts'
 
+    # 主程序 assistant 回复镜像补写桥（P1-3 Step 1）：挂 global agent/assistant-stream，
+    # 按 (sessionId, turn) 聚合 text-delta，end+500ms / agent/disposed flush 补写 role='assistant'
+    # 到 dasep.db/dasep_session_message（与用户消息镜像同表）；dasep_main_session 映射行闸门
+    # 只写主程序会话（员工会话员工侧已自写）；fail-open 写失败只 warn。见
+    # host/dasep-main-assistant-mirror.ts。
+    - id: dasep-main-assistant-mirror
+      name: '{{DESKTOP_URL}}/host/dasep-main-assistant-mirror.ts'
+
+    # 主程序检索记忆 systemPrompt 注入桥（P1-3 Step 1）：照 dasep-preference-inject 骨架
+    # 注册 dasep:main-memory 段；热读 config.yml 顶层 longConversation.memory.retrieval.enabled
+    # （默认关 = 不注入任何段 = 等价现状）；开则 agent/pre-step 预热 FTS 检索段缓存
+    # （scope.level='main'，JOIN dasep_main_session），text 回调同步读缓存。见
+    # host/dasep-main-memory-inject.ts。
+    - id: dasep-main-memory-inject
+      name: '{{DESKTOP_URL}}/host/dasep-main-memory-inject.ts'
+
     # 工具执行结果打标：所有工具结果在模型可见 content 前注入「执行成功！/执行失败！」
     # 独立 text 块（置顶），判定只认 result.isError 布尔（不靠文本匹配）。不动 vendor、不改
     # 编译产物，纯靠 DSH 原生 `tools/post-execute` 瀑布；fail-open 不污染正常结果。见

@@ -160,8 +160,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   const [wLongTerm, setWLongTerm] = useState(editEmp?.longTermMemory ?? true)
   // 群聊 Router（2026-11-03）：本员工当 Lead/助理时判定「这句话该谁接」用的便宜模型
   // （空串 = 跟随全局默认）；严格模式 = 状态类消息也交模型判定（默认关，L0 正则直答）。
-  const [wRouterModel, setWRouterModel] = useState(sanitizeModel(editEmp?.routerModel))
-  const [wStrictMode, setWStrictMode] = useState(editEmp?.strictMode ?? false)
+
   const [wStatus, setWStatus] = useState<'active' | 'disabled'>(editEmp?.status ?? 'active')
   // 头像 id（头像目录键；编辑预填；新建默认空串 = 不指定 ⇒ 提交时随机取一个，2026-11-03）。
   const [wAvatar, setWAvatar] = useState(editEmp?.avatar ?? '')
@@ -200,8 +199,6 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
         memoryScope: wMemory.trim() === '' ? null : wMemory.trim(),
         contextMode: wContext,
         longTermMemory: wLongTerm,
-        routerModel: wRouterModel,
-        strictMode: wStrictMode,
         status: wStatus,
         skills: wSkills,
         capabilityAllowlist: wCaps,
@@ -342,29 +339,6 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
           <label className={styles.pubField}>
             <span className={styles.pubLabel}>凭据范围（可用的凭据/身份范围，最小权限隔离；留空沿用发起人）</span>
             <input className={styles.pubInput} value={wCredential} placeholder="如：marketing-creds（可空）" onChange={(e) => setWCredential(e.target.value)} />
-          </label>
-        </div>
-        {/* 群聊 Router（2026-11-03）：担当团队 Lead/助理时，「群里没 @ 的这句话该谁接」由便宜模型判定 */}
-        <div className={styles.wizardRow}>
-          <label className={styles.pubField}>
-            <span className={styles.pubLabel}>Router 模型（群聊归属判定用的便宜模型；留空跟随全局默认）</span>
-            <select className={styles.pubSelect} value={wRouterModel} onChange={(e) => setWRouterModel(e.target.value)}>
-              <option value="">默认（跟随设置）</option>
-              {modelOptions.map((o) => (
-                <option key={o.key} value={o.key}>{o.label}</option>
-              ))}
-            </select>
-          </label>
-          <label className={styles.pubField}>
-            <span className={styles.pubLabel}>严格模式（关：状态类消息由助理按正则直答；开：也交给 Router 模型判定）</span>
-            <select
-              className={styles.pubSelect}
-              value={wStrictMode ? 'on' : 'off'}
-              onChange={(e) => setWStrictMode(e.target.value === 'on')}
-            >
-              <option value="off">关闭（推荐 · 默认）</option>
-              <option value="on">开启</option>
-            </select>
           </label>
         </div>
         <div className={styles.wizardRow}>

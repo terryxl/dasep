@@ -10,6 +10,9 @@
 
 import type { WidgetKind } from '@dasep-ai/common'
 import type { WidgetComponent } from '../types.ts'
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.schema-widgets")
 import TextWidget from './TextWidget.tsx'
 import NumberWidget from './NumberWidget.tsx'
 import ChoiceWidget from './ChoiceWidget.tsx'
@@ -49,7 +52,11 @@ export function resolveWidgetComponent(
     kind: WidgetKind,
     overrides?: Partial<Record<string, WidgetComponent>>,
 ): WidgetComponent {
-    return overrides?.[kind] ?? WIDGETS[kind] ?? ComplexWidget
+    const builtin = WIDGETS[kind]
+    if (builtin === undefined && !(overrides && kind in overrides)) {
+        log.warn("未知控件类型，回退通用编辑", { op: "resolve-widget", where: "schema-form/widgets/index.tsx#resolveWidgetComponent", fields: { kind } })
+    }
+    return overrides?.[kind] ?? builtin ?? ComplexWidget
 }
 
 export { TextWidget, NumberWidget, ChoiceWidget, DateWidget, ComplexWidget }

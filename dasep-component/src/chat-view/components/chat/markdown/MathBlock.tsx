@@ -1,6 +1,9 @@
 import { memo, createElement, useState, useEffect } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import md from "./markdown.module.scss";
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.markdown-math")
 
 /** 把 KaTeX 的 style 字符串转成 React style 对象（KaTeX 只产出 kebab-case 声明）。 */
 function styleObject(css: string): CSSProperties {
@@ -61,17 +64,22 @@ function MathBlock({ source, display }: { source: string; display: boolean }) {
             });
             const parsed = new DOMParser().parseFromString(html, "text/html");
             setNode([...parsed.body.childNodes].map(domToReact));
+            log.warn("KaTeX 严格模式渲染失败，回退宽松模式", { op: "render", where: "chat/markdown/MathBlock.tsx#render", fields: { display, source: sanitizeValue(source) } });
           } catch {
             setNode(
               <span className="katex-error" style={{ color: "#cc0000" }} title={String(error)}>
                 {source}
               </span>,
             );
+            log.error("KaTeX 渲染失败", { op: "render", where: "chat/markdown/MathBlock.tsx#render", fields: { display, source: sanitizeValue(source), error: error instanceof Error ? error.message : String(error) } });
           }
         }
       })
       .catch(() => {
-        if (alive) setNode(<span>{source}</span>);
+        if (alive) {
+          setNode(<span>{source}</span>);
+          log.error("KaTeX 加载失败", { op: "load", where: "chat/markdown/MathBlock.tsx#load", fields: { display } });
+        }
       });
     return () => {
       alive = false;

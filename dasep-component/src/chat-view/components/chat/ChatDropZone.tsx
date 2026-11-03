@@ -14,6 +14,8 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { DropOverlay } from "./DropOverlay";
 import chat from "../../styles/chat.module.scss";
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+const log = getDefaultLogger("dasep-ui.chat-drop-zone")
 
 function dragHasFiles(e: DragEvent): boolean {
   return Array.from(e.dataTransfer?.types ?? []).includes("Files");
@@ -69,7 +71,10 @@ export function ChatDropZone({
       counter.current = 0;
       setDragging(false);
       const files = Array.from(e.dataTransfer?.files ?? []);
-      if (files.length > 0) onAddFiles(files);
+      if (files.length > 0) {
+        log.info("拖拽文件放入聊天窗口", { op: "drop-files", where: "components/chat/ChatDropZone.tsx#onDrop", fields: { count: files.length, names: sanitizeValue(files.map((f) => f.name)) } });
+        onAddFiles(files);
+      }
     };
     // 兜底：拖拽在窗口外结束（未触发 drop）时也复位遮罩。
     const onDragEnd = () => {

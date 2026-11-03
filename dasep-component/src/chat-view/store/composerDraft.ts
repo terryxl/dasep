@@ -24,7 +24,9 @@
  * 发送时静默丢附件（比报错更糟）。
  */
 import { useEffect, useSyncExternalStore } from "react";
-import type { QuoteRef } from "@dasep-ai/common";
+import { getDefaultLogger, type QuoteRef } from "@dasep-ai/common";
+
+const log = getDefaultLogger("dasep-ui.composer-draft");
 
 /**
  * 聊天输入框里一枚待发送附件（暂存在浏览器侧，发送时才上传拿 receiptId）。
@@ -207,6 +209,11 @@ export function addDraftAttachments(
   const nextFiles = new Map(buckets.get(key)?.files ?? []);
   if (files !== undefined) for (const [id, f] of files) nextFiles.set(id, f);
   commit(key, { ...cur, attachments: [...cur.attachments, ...added] }, nextFiles);
+  log.debug("草稿追加附件", {
+    op: "add",
+    where: "store/composerDraft.ts#addDraftAttachments",
+    fields: { key, added: added.length },
+  });
 }
 
 /** 移除一枚：返回被移除的条目（调用方据此 revoke 预览 URL）。 */
@@ -217,6 +224,11 @@ export function removeDraftAttachment(key: string, id: string): StagedAttachment
   const nextFiles = new Map(buckets.get(key)?.files ?? []);
   nextFiles.delete(id);
   commit(key, { ...cur, attachments: cur.attachments.filter((a) => a.id !== id) }, nextFiles);
+  log.debug("草稿移除附件", {
+    op: "remove",
+    where: "store/composerDraft.ts#removeDraftAttachment",
+    fields: { key, id },
+  });
   return gone;
 }
 
@@ -236,6 +248,11 @@ export function clearDraftAttachments(key: string): readonly StagedAttachment[] 
   if (cur.attachments.length === 0) return EMPTY_ATTACHMENTS;
   const gone = cur.attachments;
   commit(key, { ...cur, attachments: [] }, new Map());
+  log.debug("草稿清空附件", {
+    op: "clear",
+    where: "store/composerDraft.ts#clearDraftAttachments",
+    fields: { key, count: gone.length },
+  });
   return gone;
 }
 
@@ -258,5 +275,10 @@ export function moveDraft(fromKey: string, toKey: string): void {
   }
   buckets.delete(fromKey);
   buckets.set(toKey, { draft: from.draft, files: from.files });
+  log.debug("草稿迁移窗口", {
+    op: "move",
+    where: "store/composerDraft.ts#moveDraft",
+    fields: { fromKey, toKey },
+  });
   emit();
 }

@@ -30,7 +30,7 @@ import { createDshRpc, type DshRpcCaller } from './rpc.ts'
 // 运行时值（channel/方法名常量）+ 类型同走裸包名 `dasep-common`：常量是纯浏览器安全文件
 // （经 vite alias 的 dist/ui 浏览器入口解析，不会把 common 顶层 index 链拖进 bundle）；
 // 类型 type-only 编译期擦除。
-import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest, type DshUpdateQueueRequest, type DshUpdateQueueValue, type PromptRecord, type SkillRecord, type ConnectorProfile, type ConnectorInstance, type ConnectorInstanceConfig, type PluginBundleInfo, type PluginInfo, type PluginRegistries, type PluginSpecInspection, type PluginInstallOutcome, type PluginChangeResult, type PluginInstallCancellation } from '@dasep-ai/common'
+import { DASEP_TOOLS_CHANNEL, getDefaultLogger, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest, type DshUpdateQueueRequest, type DshUpdateQueueValue, type PromptRecord, type SkillRecord, type ConnectorProfile, type ConnectorInstance, type ConnectorInstanceConfig, type PluginBundleInfo, type PluginInfo, type PluginRegistries, type PluginSpecInspection, type PluginInstallOutcome, type PluginChangeResult, type PluginInstallCancellation } from '@dasep-ai/common'
 // 桌面版本地方法契约（src 内，vite 解析根内；含运行时常量，见文件头说明）。
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from './stat-local-file.ts'
 /* ── 模块 channel 常量（第二步业务审批架构迁移）─────────────────────────────
@@ -189,6 +189,8 @@ export interface FileReferenceCandidate {
 
 /** DSH 官方控制器通道前缀（与官方客户端一致）。 */
 const CHANNEL = 'session'
+
+const log = getDefaultLogger('dasep-ui.rpc-client')
 /** 工作空间 / 目录选择器 控制器通道（DSH @Remote 端点）。 */
 const WORKSPACE_CHANNEL = 'workspace'
 const DIRECTORY_PICKER_CHANNEL = 'directoryPicker'
@@ -928,6 +930,11 @@ export function createDshClient(
         `${WORKSPACE_CHANNEL}/create`,
         { args: { request: { path } } },
       )
+      log.info('工作空间已登记', {
+        op: 'create-workspace',
+        where: 'services/client.ts#createWorkspace',
+        fields: { path, workspaceId: workspace.workspaceId, title: workspace.title, wanted: title ?? null },
+      })
       const wanted = title?.trim()
       if (!wanted || wanted === workspace.title) return workspace
       try {
@@ -935,9 +942,18 @@ export function createDshClient(
           args: { request: { workspaceId: workspace.workspaceId, title: wanted } },
         })
         return renamed.workspace
-      } catch {
+      } catch (err) {
         // 重名（workspace/name-conflict）等改名失败不该让「创建项目」整体失败：
         // 工作空间已经登记成功，退化为 DSH 给的默认标题（目录名）。
+        log.warn('工作空间改名失败，回退默认标题（目录名）', {
+          op: 'rename-workspace',
+          where: 'services/client.ts#createWorkspace',
+          fields: {
+            workspaceId: workspace.workspaceId,
+            wanted,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        })
         return workspace
       }
     },

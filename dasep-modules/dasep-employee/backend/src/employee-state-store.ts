@@ -240,22 +240,25 @@ function withStatePathNote(path: string, text: string): string {
 }
 
 /**
- * 构造要注入 system prompt 的状态段。
+ * 构造要注入 system prompt 的状态段（SELF.md + 会话所在群 TEAM.md / 群内成员 md）。
  *
  * @param employeeId 当前会话的员工
  * @param teamIds    该员工所属团队（群聊场景应只传「当前群所在团队」）
+ * @param budget     单段字符预算：由调用方传 `employeeModule.longConversation.memory.sectionCharBudget`
+ *                   （2026-11-03 接线 —— 此前是设置页可调、无人读取的死配置，写死 4000）。缺省回落常量。
  * @returns 段数组（无内容时返回空数组，调用方无需判空再 push）
  */
 export function buildEmployeeStateSections(
     employeeId: string,
     teamIds: readonly string[],
-): EmployeeStateSection[] {
+    budget: number = STATE_SECTION_CHAR_BUDGET,
+    ): EmployeeStateSection[] {
     const sections: EmployeeStateSection[] = []
     const self = readEmployeeSelf(employeeId)
     if (self.trim() !== '') {
         sections.push({
             title: '我的长期状态（SELF.md）',
-            text: clampForPrompt(withStatePathNote(employeeSelfPath(employeeId), self)),
+            text: clampForPrompt(withStatePathNote(employeeSelfPath(employeeId), self), budget),
         })
     }
     for (const teamId of teamIds) {
@@ -263,14 +266,14 @@ export function buildEmployeeStateSections(
         if (team.trim() !== '') {
             sections.push({
                 title: `团队状态（TEAM.md · ${teamId}）`,
-                text: clampForPrompt(withStatePathNote(teamStatePath(teamId), team)),
+                text: clampForPrompt(withStatePathNote(teamStatePath(teamId), team), budget),
             })
         }
         const mine = readTeamMemberState(teamId, employeeId)
         if (mine.trim() !== '') {
             sections.push({
                 title: `我在本团队的状态（${teamId}）`,
-                text: clampForPrompt(withStatePathNote(teamMemberStatePath(teamId, employeeId), mine)),
+                text: clampForPrompt(withStatePathNote(teamMemberStatePath(teamId, employeeId), mine), budget),
             })
         }
     }

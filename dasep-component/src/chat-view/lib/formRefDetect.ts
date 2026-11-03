@@ -22,6 +22,10 @@
  * 那种情况本来就没有 `<mcp>` 块，模型也拿不到 table —— 不算引用。
  */
 
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+
+const log = getDefaultLogger('dasep-ui.form-ref-detect')
+
 /** `<mcp … table="…" …>` 块（属性顺序无关，必须真带 table）。 */
 const MCP_WITH_TABLE = /<mcp\b[^>]*\btable\s*=\s*"[^"]+"/i
 
@@ -46,5 +50,11 @@ function hasBusinessQuote(text: string): boolean {
  */
 export function hasFormReference(text: string): boolean {
   if (typeof text !== 'string' || text === '') return false
-  return MCP_WITH_TABLE.test(text) || hasBusinessQuote(text)
+  const result = MCP_WITH_TABLE.test(text) || hasBusinessQuote(text)
+  log.debug('消息表单引用检测', {
+    op: 'detect',
+    where: 'lib/formRefDetect.ts#hasFormReference',
+    fields: { result, text: sanitizeValue(text) },
+  })
+  return result
 }

@@ -14,13 +14,17 @@
  *        a. `session.append('compaction/prune', { shadowedRange, shadowedSeqs, shadowedTokenCount })`
  *           —— 影子定价事件（log-only，不进 surface），token 计量消费方可据此扣除被删内容；
  *        b. `session.append('system/message', { turn, step,
- *           message: { id, role:'system', content: [] } },
+ *           message: { id, role:'system', content: [], source:{kind} } },
  *           { surfaceOp: { op:'replace', startSeq, endSeq }, sourceEventSeqs })`
  *           —— 空内容 system/message 被 `deriveEventMessage` 投影为 null（surface.ts
  *           120-158 行），该节点从 `deriveMessages()` 输出消失 = 从模型上下文真正移除；
  *           `sourceEventSeqs` 覆盖被影射节点（`assertSourceEventReferences` 要求）。
- *           ⚠️ turn/step/id 三个字段是 v4 持久化格式硬性要求（2026-11-02 修复，
- *           详见 shellTurnStep 注释）——缺失会导致删除后该会话所有新 turn 秒死。
+ *           ⚠️ turn/step/id 三个字段是 v4 持久化格式硬性要求（2026-11-02 修复）。
+ *           ⚠️ `message.source.kind` 同样是硬性要求（2026-11-03 修复，见
+ *           MESSAGE_SOURCE_KIND 注释）——缺失不会在写时报错，但下次**读**这份日志时
+ *           整个会话被判 corrupt、永久打不开。
+ *           ⚠️ turn/step 还必须是**当前已打开**的那一对（2026-11-03 修复，见 turnFrame）：
+ *           空闲时瞎编 turn 同样「写时无感、读时全崩」。空闲就包一个空 turn 再写。
  *   3. 视图移除**无需前端新代码**：useChatSession.ts#applyEvent 已原生处理
  *      `surfaceOp=replace`（为 compaction 折叠前缀而建），收到即从视图移除
  *      seq∈[startSeq,endSeq] 的消息；替换事件本身（system/message）不渲染气泡。
@@ -42,13 +46,8 @@
  * channel 常量两端各自维护（与 dasep-session-delete 同款：字符串镜像）。
  */
 
-import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
-import { getMessageMetaStore } from './dasep-meta.ts'
-// P1-1 主程序阶段 2：消息删除联动清理长会话消息镜像（dasep.db/dasep_session_message；
-// 与 dasep_message_meta 幽灵清理同口径——被 surface replace 移除的消息，镜像一并删）。
-import { getMainMessageStore } from './dasep-main-longconv.ts'
 
 export const name = 'dasep-message-delete'
 
@@ -58,11 +57,24 @@ const WHERE = { file: 'dasep-desktop/host/dasep-message-delete.ts', fn: 'apply' 
 /** 进程级默认 logger（惰性取用：顶层解析会缓存住 console 兜底，且 DSH 侧无 ctx.dasepLogger）。 */
 const log = () => getDefaultLogger('dasep-message-delete')
 
-/** cordis inject 依赖：webServer 挂路由 + sessions 读 live Session + tokenMeter 影子定价 + connection 鉴权。 */
-export const inject = ['webServer', 'sessions', 'tokenMeter', 'connection']
+/** cordis inject 依赖：webServer 挂路由 + sessions 读 live Session + connection 鉴权。 */
+export const inject = ['webServer', 'sessions', 'connection']
 
 /** 独立 prefix 的 channel（与 dasep-session / dasep-meta 不冲突：块字符分隔）。 */
 const CHANNEL = 'dasep-message'
+
+/**
+ * 替换壳 `system/message` 的生产者标识（v4 格式硬性要求）。
+ *
+ * 为什么必须有：v4 的读路径（session-format-v3-to-v4 的 `assertV4MessageSources`）
+ * 要求**每条**消息（含 system/message）带 `source.kind`：非空字符串且不等于 `'plugin'`，
+ * 否则整份日志被判 corrupt（`stored log is corrupt: SessionFormatError: format v4
+ * message requires a producer-owned source kind`）——**会话从此打不开**，前端只看到
+ * 一句「连接失败，请检查接口地址与 API Key」（2026-11-03 小丽单聊实测）。
+ * 写路径的 `assertV4SourceRowAdmission` 只拦 `kind === 'plugin'`，所以缺 source
+ * 的壳事件能落盘、直到下次读才炸 —— 这类「写时不报错、读时全崩」最贵的坑。
+ */
+const MESSAGE_SOURCE_KIND = 'dasep-message-delete'
 
 /** 请求体上限（批量删除的信封；防流式灌入）。 */
 const MAX_BODY = 128 * 1024
@@ -126,27 +138,65 @@ interface TokenMeterLike {
  * 冒泡，把触发编码的那次 append 一并炸掉（2026-11-02 实测：整会话删除后，
  * 该会话所有新 turn 全部秒死、消息有去无回，且磁盘 jsonl 永久停在删除前）。
  *
- * 取值口径：`assistant/message` 自带 turn/step（直接继承）；`user/message`
- * 不带 turn（user 事件不在 step 作用域内），从该节点向前扫描日志取最近一个
- * 携带 turn 的事件（上限 500 行，防超大日志）；全新会话无任何 turn 时回落
- * 1/1。壳事件是零内容占位（投影为 null、不进模型上下文），turn/step 仅满足
- * 持久化格式契约，不参与任何运行时不变量。
+ * 读日志尾巴，判断「现在能不能合法追加 surface replace」。
+ *
+ * 为什么需要：v4 格式里 `system/message` 属于 STEP_EVENT_TYPES，
+ * `assertV4LifecycleRelationships` 要求 `data.turn/step` **等于当前已打开的
+ * turn/step**（`system/message does not match an open turn and step`）。
+ * 会话空闲（两个回合之间）时压根没有打开的 turn —— 此时硬写 turn/step 只能瞎编，
+ * 写进去时**不报错**（编码器不校验这条关系），下次**读**这份日志时整段判 corrupt：
+ * `stored log is corrupt` → 会话永久打不开（2026-11-03 小丽/管家单聊事故）。
+ *
+ * 三种尾巴状态：
+ *   - `step`  —— 回合正在跑（step 已打开）：直接用它的 turn/step，最干净；
+ *   - `idle`  —— 回合已结束：包一个**空 turn**（turn/start → step/start → 替换 → step/end → turn/end），
+ *                读写两侧都合法，模型上下文里不产生任何消息（空 shell 投影为 null）；
+ *   - `busy`  —— 回合开着但 step 未开（两次 step 之间的毫秒级窗口）/ 压缩事务未收尾：
+ *                这次不写日志（宁可删不掉，也不能写坏）。
  */
-function shellTurnStep(session: SessionLike, seq: number, event: EventLike): { turn: number; step: number } {
-  if (event.type === 'assistant/message') {
-    const d = event.data as { turn?: unknown; step?: unknown }
-    if (typeof d.turn === 'number' && Number.isSafeInteger(d.turn) && d.turn >= 1) {
-      return { turn: d.turn, step: typeof d.step === 'number' && Number.isSafeInteger(d.step) && d.step >= 1 ? d.step : 1 }
-    }
+type TurnFrame =
+  | { mode: 'step'; turn: number; step: number }
+  | { mode: 'idle'; nextTurn: number }
+  | { mode: 'busy'; reason: 'no-step' | 'compaction' }
+
+function turnFrame(session: SessionLike): TurnFrame {
+  // 用法说明：eventAt 是「按 seq 取事件」，seq 从 0 连续递增；用倍增 + 二分找尾巴。
+  let hi = 1
+  while (session.eventAt(hi) !== undefined && hi < 1_000_000) hi *= 2
+  let lo = 0
+  if (session.eventAt(0) === undefined) return { mode: 'busy', reason: 'no-step' }
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (session.eventAt(mid) !== undefined) lo = mid
+    else hi = mid
   }
-  const floor = Math.max(0, seq - 500)
-  for (let s = seq - 1; s >= floor; s--) {
+  const tail = lo
+  let openTurn: number | null = null
+  let openStep: number | null = null
+  let compactionOpen = false
+  let lastTurn = 0
+  const floor = Math.max(0, tail - 2000)
+  for (let s = tail; s >= floor; s--) {
     const e = session.eventAt(s)
     if (e === undefined) continue
-    const t = (e.data as { turn?: unknown }).turn
-    if (typeof t === 'number' && Number.isSafeInteger(t) && t >= 1) return { turn: t, step: 1 }
+    const d = e.data as { turn?: unknown; step?: unknown }
+    if (typeof d.turn === 'number' && Number.isSafeInteger(d.turn) && d.turn > lastTurn) lastTurn = d.turn
+    if (e.type === 'compaction/start') { compactionOpen = true; break }
+    if (e.type === 'compaction/end') break
+    if (e.type === 'step/start') {
+      if (typeof d.turn === 'number' && typeof d.step === 'number') { openTurn = d.turn; openStep = d.step }
+      break
+    }
+    if (e.type === 'turn/start') {
+      if (typeof d.turn === 'number') openTurn = d.turn
+      break
+    }
+    if (e.type === 'turn/end') break
   }
-  return { turn: 1, step: 1 }
+  if (compactionOpen) return { mode: 'busy', reason: 'compaction' }
+  if (openTurn !== null && openStep !== null) return { mode: 'step', turn: openTurn, step: openStep }
+  if (openTurn !== null) return { mode: 'busy', reason: 'no-step' }
+  return { mode: 'idle', nextTurn: Math.max(1, lastTurn + 1) }
 }
 
 /** 从事件里取 DSH MessageId；非消息事件返回 undefined。 */
@@ -356,63 +406,43 @@ export function apply(ctx: unknown): void {
         const targets = locateTargets(session, wanted)
         const missing = [...wanted].filter((id) => !targets.some((t) => messageIdOf(t.event) === id))
         const removedIds: string[] = []
-        let removed = 0
-        for (const { seq, event } of targets) {
-          const original = session.deriveEventMessage(event)
-          const tokenCount = original === null || original === undefined
-            ? 0
-            : tokenMeter.estimateMessage(original)
-          // 影子定价事件（log-only，不进 surface）——与官方 pruneSession 同协议。
-          session.append('compaction/prune', {
-            shadowedRange: { start: seq, end: seq },
-            shadowedSeqs: [seq],
-            shadowedTokenCount: tokenCount,
+        const removed = 0
+        /* ── 2026-11-03 停写：v4 格式里没有任何合法的「回合外删除」写法 ─────────────
+         * 三条路都实测过（本地起 DSH 逐帧校验）：
+         *   1. `system/message` 空壳 → append 要求 source.kind 必须是 'system-prompt'
+         *      （core/session assertMessageEventShape）+ 必须是当前打开的 turn/step
+         *      （session-format-v3-to-v4，system/message does not match an open turn and step）；
+         *   2. `assistant/message` 空壳 → 允许承载 model source，但 surface replace
+         *      **不允许**带 sourceEventSeqs，不带又报 `replacement sourceEventSeqs requires an array`
+         *      （assistant/message 只能 append，不能替换）；
+         *   3. `user/message` 空壳 → 唯一 turn-free 的 surface 类型，但空内容不会被
+         *      deriveEventMessage 投影成 null，会作为空 user 消息进模型请求。
+         * 也就是说：写进去的每一条「删除标记」都会让这份日志在**下次读取**时整体判
+         * corrupt（stored log is corrupt）→ 会话永久打不开（2026-11-03 小丽/管家单聊事故，
+         * 已用 repair 脚本把日志截断到删除前救回）。
+         * 因此这里改成 fail-closed：不写日志、如实报错，前端提示「DSH 不支持删除历史消息」。
+         * 要真正实现，需要 DSH 提供消息级删除 API，或改成「归档重开 + 摘要」语义。
+         * ───────────────────────────────────────────────────────────────────── */
+        if (targets.length > 0) {
+          log().warn('拒绝写入消息删除标记（v4 无合法回合外替换）', {
+            where: `${WHERE.file}#${WHERE.fn}.unsupported`,
+            fields: { sessionId, targets: targets.length },
           })
-          // 空 system/message 替换：该节点从模型上下文投影消失；sourceEventSeqs
-          // 必须覆盖被影射节点（surface.ts assertSourceEventReferences）。
-          // ⚠️ v4 持久化格式要求 system/message 事件必须带正整数 turn/step 与
-          // 非空 message.id（assertV4SystemMessageFields）——2026-11-02 之前缺
-          // 这三个字段，导致删除后该会话所有新 turn 在落盘编码时秒死。
-          const shell = shellTurnStep(session, seq, event)
-          session.append('system/message', {
-            turn: shell.turn,
-            step: shell.step,
-            message: { id: randomUUID(), role: 'system', content: [] },
-          }, {
-            surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },
-            sourceEventSeqs: [seq],
+          respond(s, {
+            type: 'server-response',
+            rpcId: envelope.rpcId,
+            result: {
+              ok: false,
+              error: {
+                code: 'MESSAGE_DELETE_UNSUPPORTED',
+                message: 'DSH 会话格式不支持删除历史消息（v4 没有合法的回合外替换事件），已取消本次操作以免损坏会话',
+                details: { sessionId, targets: targets.length },
+              },
+            },
           })
-          const id = messageIdOf(event)
-          if (id !== undefined) removedIds.push(id)
-          removed += 1
+          return
         }
-        // 同步清理 dasep_message_meta 对应行（幽灵行治理）：删除成功的消息，其
-        // 收藏/标签/投票/摘要/隐藏标记一并清除。幂等；DAO 未初始化 / 单步失败不阻断。
-        if (removedIds.length > 0) {
-          const metaStore = getMessageMetaStore()
-          if (metaStore !== null) {
-            await Promise.all(removedIds.map((id) => metaStore.remove(sessionId, id).catch((error: unknown) => {
-              // 单条 meta 清理失败不阻断删除（消息本身已从上下文移除），但要留在日志里：
-              // 落 error 级 + 调用栈，带 sessionId / messageId 便于事后补清幽灵行。
-              logCatch(log(), { ...WHERE, fn: 'apply.handler.clearMeta' }, error, {
-                channel: CHANNEL,
-                sessionId,
-                messageId: id,
-              })
-            })))
-          }
-          // P1-1：同步清理长会话消息镜像（dasep_session_message 对应行，幂等；单步失败不阻断）。
-          const mainStore = getMainMessageStore()
-          if (mainStore !== null) {
-            await mainStore.removeByIds(sessionId, removedIds).catch((error: unknown) => {
-              logCatch(log(), { ...WHERE, fn: 'apply.handler.clearMainMessage' }, error, {
-                channel: CHANNEL,
-                sessionId,
-                messageIdCount: removedIds.length,
-              })
-            })
-          }
-        }
+        // 没有任何可定位目标（全被删过 / id 不属于本会话）：不算错误，如实回 0。
         respond(s, {
           type: 'server-response',
           rpcId: envelope.rpcId,

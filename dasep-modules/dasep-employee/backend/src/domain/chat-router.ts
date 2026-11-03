@@ -20,6 +20,13 @@ const MENTION_RE = /(?<!@)@([\p{L}\p{N}_-]+)/gu
 export interface ChatMentionTarget {
     name: string
     employeeId: string
+    /**
+     * true = 由**显式 `@`** 命中；false/缺省 = 裸称呼命中（直接喊名字/昵称）。
+     *
+     * 为什么要分：用户口径「@ 优先于昵称」——`@小丽 让小明也看下` 里 `小丽` 是点名、
+     * `小明` 只是正文提到的名字，不能当成「一次 @ 了两个人」被多目标拦截吞掉需求。
+     */
+    explicit?: boolean
 }
 
 /** 参与点名解析的 roster 项：名字必填，昵称可空（2026-10-30 起昵称也能点名）。 */
@@ -57,10 +64,10 @@ export function parseMentions(text: string, roster: readonly ChatMentionRosterEn
     const names = [...aliasToId.keys()].sort((a, b) => b.length - a.length)
     const seenIds = new Set<string>()
     const out: ChatMentionTarget[] = []
-    const push = (label: string, employeeId: string) => {
+    const push = (label: string, employeeId: string, explicit: boolean) => {
         if (seenIds.has(employeeId)) return
         seenIds.add(employeeId)
-        out.push({ name: label, employeeId })
+        out.push({ name: label, employeeId, explicit })
     }
 
     // ① 显式 @
@@ -70,7 +77,7 @@ export function parseMentions(text: string, roster: readonly ChatMentionRosterEn
         for (const name of names) {
             if (!frag.startsWith(name) || seenNames.has(name)) continue
             seenNames.add(name)
-            push(name, aliasToId.get(name)!)
+            push(name, aliasToId.get(name)!, true)
             break // 一个 @ 片段只认一个名字（避免前缀级联）
         }
     }
@@ -80,7 +87,7 @@ export function parseMentions(text: string, roster: readonly ChatMentionRosterEn
         const employeeId = aliasToId.get(alias)!
         if (seenIds.has(employeeId)) continue
         const re = new RegExp(`(?<![\\p{L}\\p{N}_@])${escapeRe(alias)}(?![\\p{L}\\p{N}_])`, 'u')
-        if (re.test(text)) push(alias, employeeId)
+        if (re.test(text)) push(alias, employeeId, false)
     }
 
     return out

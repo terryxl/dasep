@@ -20,7 +20,7 @@ import { randomUUID } from 'node:crypto'
 import { join as pathJoin, relative as pathRelative, sep } from 'node:path'
 import { projectRoster, planGoalTasks, parseMentions } from './domain/index.ts'
 // 群聊 Router（2026-11-03）：L0 判定链 / 文案 / L1 输出解析（纯函数）+ L1 服务。
-import { resolveL0, isStatusQuery, formatMultiTargetHint, formatUnavailableHint, describeRunningFor } from './domain/index.ts'
+import { resolveL0, isStatusQuery, looksLikeTask, formatMultiTargetHint, formatNoOwnerHint, formatMentionOverQuoteHint, formatUnavailableHint, describeRunningFor } from './domain/index.ts'
 import type { TeamChatRouterService } from './team-chat-router-service.ts'
 import type { IInboxQueueStore } from './domain/index.ts'
 import { type IEmployeeStore, type ITeamStore, type ITaskBoardStore, type IChatMessageStore, type IMeetingStore, type IAuditStore, type AuditEntry, type AuditRecord, type MemoryCostRow, type EmployeeInput, type EmployeeDetail, type TeamDetail, type RosterProjection, type RosterNameClaim, type TeamTask, type TeamTaskCheckpoint, type ChatMessage, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type IEmployeeSessionStore, type EmployeeSession } from './domain/index.ts'
@@ -1729,28 +1729,20 @@ export function employeeChannelMethods(
               })
             }
           }
-          // 群管家/助理配置（2026-11-03 Router）：Router 模型 + 严格模式都读**团队 Lead** 的员工配置。
-          // 读不到（未设 Lead / Lead 已被删）→ 默认：Router 走全局默认模型、严格模式关、回落旧 Lead 路径。
-          let leadEmp: Awaited<ReturnType<typeof employeeStore.get>> | undefined
-          if (lead.leadEmployeeId !== null) {
-            try {
-              leadEmp = await employeeStore.get(lead.leadEmployeeId)
-            } catch (err) {
-              log().warn('团队 Lead 配置读取失败（Router 走默认模型 / 严格模式关）', {
-                where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.leadCfg',
-                fields: { teamId, error: String(err) },
-              })
-              leadEmp = undefined
-            }
-          }
-          const strictMode = leadEmp?.strictMode === true
-          const routerModel = leadEmp?.routerModel ?? ''
+          // Router 配置只看模块级「助理」tab（2026-11-03 用户口径：Router 是看门狗/助理的配置，
+          // 不落到员工身上）。每次现读 config.yml（settings-store 无缓存，改设置即时生效）。
+          const moduleRouterCfg = getEmployeeModuleSettings().router
+          const strictMode = moduleRouterCfg.strictMode
+          const routerModel = moduleRouterCfg.model
 
           // 引用回复隔离（2026-10-31 用户口径「引用谁就只回谁」）：
           //   ① @ 解析只认用户敲的正文 —— 前端 encodeQuotes 把 <quote src="小丽">摘录</quote>
           //     拼在正文最前，若拿原始全文解析，src 里的发送者名与摘录里出现的员工名都会被
           //     裸称呼规则误命中（引用小丽的消息说「收到」也会唤醒小丽，甚至误醒摘录里的别人）。
-          //   ② 引用块的发送者命中花名册 → 定向追加为接收人；**显式 @ 在场时让位**（2026-11-03 用户口径）。
+          //   ② 引用块的发送者命中花名册 → 按引用对象路由（对那条回答的追问）；
+          //     **显式 @ 优先于引用**（2026-11-03 用户口径：@ 是人当场做的指派，引用只是上下文）——
+          //     引用 A 又 @B = 派给 B，引用不参与路由；两者不同人时补一句透明回执
+          //     （见 formatMentionOverQuoteHint）。
           //   ③ Lead 兜底投喂仍用含引用块的原始全文（Lead 需要引用上下文做分析）。
           const quoted = splitQuotes(content)
           const mentionBody = quoted.body
@@ -1980,7 +1972,10 @@ export function employeeChannelMethods(
             }
           }
 
-          // ── L0 判定链：@ > 引用 > 昵称（parseMentions 已合并）> 状态 > Router ──
+          // ── L0 判定链（2026-11-03 定稿）：引用 > 显式 @ > 裸称呼 > 状态 > Router ──
+          //    · 引用优先于 @：引用 A 又 @B = 追问 A（漏洞3），混合时补一句透明回执；
+          //    · 显式 @ 优先于裸称呼：正文里顺带提到的别人不算「一次 @ 了两人」（不再误触多目标拦截）；
+          //    · 多目标（多个显式 @）= 拦截提示，不拆分（漏洞4）。
           const l0 = resolveL0({ text: mentionBody, mentions, quotes: quoted.quotes, roster, strict: strictMode })
           if (l0.kind === 'mention' && l0.targets.length > 1) {
             // 多 @ 拦截：一次只能指派一个人（猜错的代价是两个人各做一半）。
@@ -1992,14 +1987,37 @@ export function employeeChannelMethods(
             })
           } else if (l0.kind === 'mention' || l0.kind === 'quote') {
             const target = l0.targets[0]
+            // 漏洞3 透明化：引用 A 又 @B → 按 A 处理（引用优先），但要把这件事说清楚，
+            // 否则用户以为 @ 的 B 被吞了。不改变路由结果，只补一句回执。
+            const mixed = l0.kind === 'mention' ? l0.mixedWithQuote === true : false
+            if (mixed) {
+              const quotedName = quoted.quotes[0]?.sourceLabel ?? ''
+              if (quotedName !== '') await say(formatMentionOverQuoteHint(target.name, quotedName))
+            }
             // 状态类优先于派活：@小丽 进度怎么样了 → 助理答状态，不建任务。
             if (!strictMode && isStatusQuery(mentionBody)) await answerStatus(target)
             else await routeToEmployee(target, { viaQuote: l0.kind === 'quote' })
           } else if (l0.kind === 'status') {
             // 无目标的「做到哪了」：有在跑的 → 逐个报；没有 → 明确说没有。
             await answerStatus()
+          } else if (roster.length === 0) {
+            // 群里没有在职成员 → 没有人能接，明确说清楚（别落到 Lead 报「未设置 Lead」误导）。
+            await say('群里还没有可接活的员工，请先在团队里加入成员。')
+            auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/no-member', target: senderName, detailJson: JSON.stringify({ chars: content.length }) })
+          } else if (roster.length === 1) {
+            // 唯一成员：不用问模型（成员==1 时 Router 没有选择空间，纯浪费一次调用）。
+            const only = roster[0]
+            await say(`这条消息判给「${only.name}」处理（群里只有这一位员工）。`)
+            auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/router-assign', target: only.name, detailJson: JSON.stringify({ employeeId: only.id, source: 'single-member' }) })
+            await routeToEmployee({ employeeId: only.id, name: only.name }, { viaQuote: false })
+          } else if (!strictMode && !looksLikeTask(mentionBody)) {
+            // 不像派活（寒暄 / 讨论 / 附和）→ 交 Lead 参与讨论（旧行为）。
+            // 这是唯一保留下来的「无 @ → Lead」路径：**任务**判不出负责人时不再静默转 Lead。
+            // 严格模式下这一关不放行（否则「状态正则跳过」等于没做）：一切无 @ 消息都问模型。
+            await fallbackToLead()
           } else {
-            // L1：极简模型判归属（严格模式下状态类也走这里）。判不出来 → Lead 兜底（fail-open）。
+            // L1：只对「像在派活」的消息花一次极简模型（前面几关都是零成本确定性规则）。
+            const busyIds = new Set((runningTurns?.listByTeam(teamId) ?? []).map((r) => r.employeeId))
             const verdict = teamChatRouter === undefined
               ? null
               : await teamChatRouter.route({
@@ -2007,10 +2025,27 @@ export function employeeChannelMethods(
                   text: mentionBody,
                   roster,
                   routerModel,
-                  leadName: lead.leadName ?? leadEmp?.name ?? null,
+                  leadName: lead.leadName ?? null,
+                  busyIds,
                 })
-            if (verdict === null || verdict.verdict.kind === 'lead') {
-              await fallbackToLead()
+            if (verdict === null || verdict.verdict.kind === 'none') {
+              // 严格模式下「本来也不像派活」的消息（闲聊/附和）判不出负责人 = 正常情况，
+              // **静默**（否则群里每句「收到」都被催一次 @）；派活类仍然必须提示，不能吞。
+              if (strictMode && !looksLikeTask(mentionBody)) {
+                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/router-none', target: senderName, detailJson: JSON.stringify({ reason: verdict === null ? 'llm-unavailable' : 'none', silent: true, members: roster.length }) })
+                log().info('群聊 Router 判无负责人（闲聊，静默）', {
+                  where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.routerNoneSilent',
+                  fields: { teamId, rosterSize: roster.length, llm: verdict === null ? 'null' : 'none' },
+                })
+              } else {
+                // 红线：判不出唯一负责人 → 群里提示用户显式 @，**绝不静默转管家派活**。
+                await say(formatNoOwnerHint(roster.map((r) => r.name)))
+                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/router-none', target: senderName, detailJson: JSON.stringify({ reason: verdict === null ? 'llm-unavailable' : 'none', members: roster.length }) })
+                log().warn('群聊 Router 未判出负责人（提示用户 @，不转管家）', {
+                  where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.routerNone',
+                  fields: { teamId, rosterSize: roster.length, llm: verdict === null ? 'null' : 'none' },
+                })
+              }
             } else if (verdict.verdict.kind === 'status') {
               await answerStatus()
             } else {
@@ -2152,8 +2187,10 @@ export function employeeChannelMethods(
         roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id, role: emp.role })
       }
       const leadEmp = team.leadEmployeeId === null ? undefined : await employeeStore.get(team.leadEmployeeId)
-      const strictMode = leadEmp?.strictMode === true
-      const routerModel = leadEmp?.routerModel ?? ''
+      // Router 配置只看模块级「助理」tab（与 teamChatSend 同口径，2026-11-03）。
+      const moduleRouterCfg = getEmployeeModuleSettings().router
+      const strictMode = moduleRouterCfg.strictMode
+      const routerModel = moduleRouterCfg.model
       const quoted = splitQuotes(content)
       const mentions = parseMentions(quoted.body, roster)
       const l0 = resolveL0({ text: quoted.body, mentions, quotes: quoted.quotes, roster, strict: strictMode })
@@ -2163,14 +2200,31 @@ export function employeeChannelMethods(
       if (l0.kind === 'status') {
         return { kind: 'status', explicit: false, targets: [], strictMode, routerModel, model: null }
       }
-      const verdict = teamChatRouter === undefined
-        ? null
-        : await teamChatRouter.route({ teamId, text: quoted.body, roster, routerModel, leadName: team.leadName ?? leadEmp?.name ?? null })
-      if (verdict === null) {
+      // 与 teamChatSend 的 L1 门槛保持同一套判据（否则预演与实际分派会不一致）：
+      //   无成员 → none；唯一成员 → 直接给它；不像派活 → 交 Lead；其余才问模型。
+      if (roster.length === 0) {
+        return { kind: 'none', explicit: false, targets: [], strictMode, routerModel, model: null }
+      }
+      if (roster.length === 1) {
+        return {
+          kind: 'employee',
+          explicit: false,
+          targets: [{ employeeId: roster[0].id, name: roster[0].name }],
+          strictMode,
+          routerModel,
+          model: null,
+        }
+      }
+      if (!strictMode && !looksLikeTask(quoted.body)) {
         return { kind: team.leadEmployeeId === null ? 'none' : 'lead', explicit: false, targets: [], strictMode, routerModel, model: null }
       }
-      if (verdict.verdict.kind === 'lead') {
-        return { kind: 'lead', explicit: false, targets: [], strictMode, routerModel, model: verdict.model }
+      const busyIds = new Set((runningTurns?.listByTeam(teamId) ?? []).map((r) => r.employeeId))
+      const verdict = teamChatRouter === undefined
+        ? null
+        : await teamChatRouter.route({ teamId, text: quoted.body, roster, routerModel, leadName: team.leadName ?? leadEmp?.name ?? null, busyIds })
+      // 判不出（LLM 不可用 / none）→ 群里会提示 @，预演也报 none（不再谎称「交给 Lead」）。
+      if (verdict === null || verdict.verdict.kind === 'none') {
+        return { kind: 'none', explicit: false, targets: [], strictMode, routerModel, model: verdict?.model ?? null }
       }
       if (verdict.verdict.kind === 'status') {
         return { kind: 'status', explicit: false, targets: [], strictMode, routerModel, model: verdict.model }
@@ -2360,9 +2414,6 @@ export function employeeChannelMethods(
         contextMode: typeof args.contextMode === 'string' ? args.contextMode : undefined,
         // 长期记忆开关（2026-11-01）：布尔透传；未传保留旧值（新员工默认开，DAO 兜底）。
         longTermMemory: typeof args.longTermMemory === 'boolean' ? args.longTermMemory : undefined,
-        // 群聊 Router（2026-11-03）：L1 归属判定模型（''=跟随全局默认）+ 严格模式（未传保留旧值）。
-        routerModel: typeof args.routerModel === 'string' ? args.routerModel.trim() : undefined,
-        strictMode: typeof args.strictMode === 'boolean' ? args.strictMode : undefined,
         status: args.status === 'active' || args.status === 'disabled' ? args.status : undefined,
         skills: requireStringArray(args.skills, 'skills'),
         capabilityAllowlist: requireStringArray(args.capabilityAllowlist, 'capabilityAllowlist'),
@@ -2381,12 +2432,6 @@ export function employeeChannelMethods(
         //    只有第一段 provider 按严格字符集校验，与装配侧「按第一个冒号切分」同口径。
         if (!/^[A-Za-z0-9_.-]+:[A-Za-z0-9_.:-]+$/.test(input.model)) {
           throw new Error('model 必须为 <provider>:<modelId> 格式（空串 = 未设置，跟随全局默认）')
-        }
-      }
-      // 群聊 Router 模型（2026-11-03）：与 model 同口径的格式校验；空串 = 跟随全局默认。
-      if (input.routerModel !== undefined && input.routerModel !== '') {
-        if (!/^[A-Za-z0-9_.-]+:[A-Za-z0-9_.:-]+$/.test(input.routerModel)) {
-          throw new Error('routerModel 必须为 <provider>:<modelId> 格式（空串 = 跟随全局默认）')
         }
       }
       // P1(S29)：管理 RPC 不透传 kind/isBuiltin —— 普通链路不可伪造内置员工（capabilityTags 预留 P4 配置面）。

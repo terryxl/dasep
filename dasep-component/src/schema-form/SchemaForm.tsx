@@ -15,6 +15,9 @@ import { widgetId } from './widgets/shared.ts'
 import { mergeTexts } from './texts.ts'
 import FieldShell from './FieldShell.tsx'
 import styles from '../styles/schema-view.module.scss'
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.schema-form")
 
 function actionClass(variant: string): string {
     if (variant === 'primary') return `${styles.btn} ${styles.btnPrimary}`
@@ -59,7 +62,7 @@ export default function SchemaForm({
                     className={actionClass(action.variant)}
                     disabled={onIntent === undefined || action.disabled}
                     title={action.disabledReason}
-                    onClick={() => onIntent?.(resolveActionIntent(action, {}), {})}
+                    onClick={() => { if (onIntent) { const intent = resolveActionIntent(action, {}); log.info("提交表单动作", { op: "submit", where: "schema-form/SchemaForm.tsx#actionsBar", fields: { actionId: action.id, label: action.label, intent: sanitizeValue(intent) } }); onIntent(intent, {}) } }}
                 >
                     {action.label}
                 </button>

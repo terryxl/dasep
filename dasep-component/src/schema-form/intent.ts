@@ -7,6 +7,9 @@
 
 import { DEFAULT_ID_FIELD, evaluateVisibleWhen, type UiActionModel, type UiIntent } from '@dasep-ai/common'
 import type { ViewActionContext } from './types.ts'
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.schema-intent")
 
 /** 默认主键字段名 —— 复用 `dasep-common` 的同名常量，避免重复导出撞车（TS2308）。 */
 export { DEFAULT_ID_FIELD }
@@ -32,7 +35,10 @@ export function resolveActionIntent(action: UiActionModel, context: ViewActionCo
     if (action.bind !== 'record') return intent
 
     const id = recordId(context.record, context.rowKey ?? DEFAULT_ID_FIELD)
-    if (id === undefined) return intent
+    if (id === undefined) {
+        log.warn("行内动作取不到记录 id，回退无 id 意图", { op: "resolve-intent", where: "schema-form/intent.ts#resolveActionIntent", fields: { actionId: action.id, bind: action.bind } })
+        return intent
+    }
 
     switch (intent.kind) {
         case 'detail':

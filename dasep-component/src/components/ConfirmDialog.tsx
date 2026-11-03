@@ -8,7 +8,10 @@
 import { useEffect, type ReactNode } from "react";
 import { ICONS } from "./icons";
 import Overlay from "./Overlay";
+import { getDefaultLogger } from "@dasep-ai/common";
 import styles from "../styles/confirm-dialog.module.scss";
+
+const log = getDefaultLogger("dasep-ui.confirm-dialog");
 
 interface Props {
   /** 弹窗标题。 */
@@ -64,7 +67,14 @@ export default function ConfirmDialog({
           </button>
           <button
             className={danger ? `${styles.primary} ${styles.danger}` : styles.primary}
-            onClick={onConfirm}
+            onClick={() => {
+              log.info("确认弹窗：用户确认", {
+                op: "confirm",
+                where: "components/ConfirmDialog.tsx#onConfirm",
+                fields: { title },
+              });
+              onConfirm();
+            }}
           >
             {confirmText}
           </button>

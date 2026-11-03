@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { getDefaultLogger } from '@dasep-ai/common'
+const log = getDefaultLogger("dasep-ui.quick-chips")
 import { quickCommands } from "../../../data/home";
 import { IconPencil } from "@dasep-ai/component"
 import home from "../../styles/home.module.scss";
@@ -36,7 +38,13 @@ export default function QuickChips({
               key={`${v}-${i}`}
               className={editing ? `${home.chip} ${home.removing}` : home.chip}
               title={editing ? "删除此快捷指令" : "发送此指令"}
-              onClick={() => (editing ? setList(list.filter((_, idx) => idx !== i)) : onPick(v))}
+              onClick={() => {
+                if (editing) setList(list.filter((_, idx) => idx !== i));
+                else {
+                  log.info("用户点击快捷指令", { op: "pick-quick", where: "components/chat/QuickChips.tsx#chipClick", fields: { text: v } });
+                  onPick(v);
+                }
+              }}
             >
               {editing ? (
                 <>

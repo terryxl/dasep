@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SessionChatMode } from "@dasep-ai/common";
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+import { errorFields } from '../../services/log.ts'
+const log = getDefaultLogger("dasep-ui.composer-plus")
 import { ICONS, useWorkspace } from '@dasep-ai/component'
 import { pickFilesNative } from "../../lib/nativeFilePicker.ts";
 import home from "../../styles/home.module.scss";

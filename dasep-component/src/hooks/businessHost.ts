@@ -16,6 +16,10 @@
 
 // ── 注入接口 ────────────────────────────────────────────────────────────────
 
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = getDefaultLogger('dasep-ui.business-host')
+
 /** 宿主暴露给业务模块的能力面。 */
 export interface BusinessRpc {
   /** 跳转聊天会话；省略 sessionId = 新建会话窗口。 */
@@ -43,6 +47,11 @@ let warned = false
 /** 绑定宿主实现（幂等；壳在应用启动处调用，须早于任何业务模块页面渲染）。 */
 export function registerBusinessHost(h: BusinessHost): void {
   host = h
+  log.info('注册业务能力宿主', {
+    op: 'register',
+    where: 'hooks/businessHost.ts#registerBusinessHost',
+    fields: { capabilities: 'openChat,tableQuery' },
+  })
 }
 
 /** 取宿主实现；未注入时返回空数据兜底并一次性告警。 */
@@ -50,7 +59,11 @@ export function getBusinessHost(): BusinessHost {
   if (host !== null) return host
   if (!warned) {
     warned = true
-    console.warn('[dasep-component] 未调用 registerBusinessHost()，业务能力使用空数据兜底（仅控制台）')
+    log.warn('未注入业务能力，回落空数据兜底', {
+      op: 'fallback',
+      where: 'hooks/businessHost.ts#getBusinessHost',
+      fields: { capabilities: 'openChat,tableQuery' },
+    })
   }
   return fallbackHost
 }

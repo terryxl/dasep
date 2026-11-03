@@ -113,7 +113,13 @@ export async function getChatTags(): Promise<ChatTag[]> {
   try {
     const config = await client.getDesktopConfig()
     const clean = sanitize((config as Record<string, unknown>)[CONFIG_KEY])
-    return clean.length ? sorted(clean) : defaultTags()
+    const tags = clean.length ? sorted(clean) : defaultTags()
+    log.debug("读取聊天标签成功", {
+      op: "read",
+      where: `${WHERE}#getChatTags`,
+      fields: { count: tags.length },
+    })
+    return tags
   } catch (err) {
     log.warn('读取聊天标签失败，回退本地镜像', {
       op: 'read',

@@ -363,6 +363,18 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     taskBoard: taskBoardStore,
     // P1-0 双写镜像：DSH 受理成功 → SQLite（IMessageStore.append；fail-open）。
     messages: longConvMessageStore ?? undefined,
+    // P1-2b 真摘要交接：按旧 sessionId 读档案消息（开关默认关，不开零行为变化）+ LLM 成本记账。
+    sessionMessages: sessionMessageStore ?? undefined,
+    onRebuildSummaryBilling: (b) =>
+      recordMemoryBilling(auditStore, {
+        action: MEMORY_BILLING_ACTIONS.summarize,
+        actorKind: 'employee',
+        employeeId: b.employeeId,
+        userId: 'user:local',
+        kind: 'rebuild-handover',
+        inputChars: b.inputChars,
+        outputChars: b.outputChars,
+      }),
   })
   // P1-0（方案 A 员工侧先行）：ISessionMapStore 员工实现 —— 未登记会话经既有打开链路幂等建会话。
   // team 维度（群维度子会话）无公共打开入口，resolve 时若未登记抛错（经 sendTeamChat 建立）。

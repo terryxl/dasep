@@ -9,6 +9,10 @@
  *
  * ⚠️ 阈值与文案是 host / 前端唯一真源：改这里即同时生效两端，不要在各端各写一份。
  */
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = getDefaultLogger('dasep-ui.tool-not-found')
+
 /** 合成结果前缀哨兵：模型可见（无害），前端据此识别并剥离。 */
 export const NOT_FOUND_SENTINEL = '[dasep:tool-not-found]'
 
@@ -54,16 +58,29 @@ export function stripSentinel(text: string): string {
  */
 export class ToolNotFoundCounter {
   private count = 0
+  private warned = false
 
   /** 记录一次 not-found，返回是否已**超过**上限（第 MAX+1 次起触发 banner；与 host 侧 `> MAX` 语义一致）。 */
   hit(): boolean {
     this.count += 1
-    return this.count > MAX_CONSECUTIVE_NOT_FOUND
+    if (this.count > MAX_CONSECUTIVE_NOT_FOUND) {
+      if (!this.warned) {
+        this.warned = true
+        log.warn('连续调用不可用本地工具已达上限，触发用户提示', {
+          op: 'tool-not-found',
+          where: 'lib/toolNotFound.ts#ToolNotFoundCounter.hit',
+          fields: { count: this.count, max: MAX_CONSECUTIVE_NOT_FOUND },
+        })
+      }
+      return true
+    }
+    return false
   }
 
   /** 成功工具调用 / 新用户轮次 → 归零（连续语义）。 */
   reset(): void {
     this.count = 0
+    this.warned = false
   }
 
   /** 当前连续计数（调试用）。 */

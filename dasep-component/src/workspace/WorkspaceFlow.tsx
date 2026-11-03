@@ -10,12 +10,15 @@
 
 import Overlay from '../components/Overlay.tsx'
 import { useWorkspace, type WorkspaceScope } from '../hooks/useWorkspace.ts'
-import { getWorkspaceHost, workspacePathKey, type WorkspaceView } from '../hooks/workspaceHost.ts'
+import { getWorkspaceHost, workspacePathKey, errorFields, type WorkspaceView } from '../hooks/workspaceHost.ts'
 import WorkspacePicker from "./WorkspacePicker";
 import type { WorkspacePickerPlacement } from "./WorkspacePicker";
 import CreateProjectDialog from "./CreateProjectDialog";
 import DirectoryBrowser from "./DirectoryBrowser";
+import { getDefaultLogger } from "@dasep-ai/common";
 import { useEffect, useMemo } from "react";
+
+const log = getDefaultLogger("dasep-ui.workspace");
 
 interface Props {
   /** 锚点按钮（浮层定位于其正上方）。 */
@@ -125,8 +128,17 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "ses
     try {
       const view = await getWorkspaceHost().rpc.createWorkspace(p);
       onSelectPath!(view.path);
+      log.info("纯选择模式：登记工作空间成功", {
+        op: "create",
+        where: "workspace/WorkspaceFlow.tsx#handlePurePick",
+        fields: { path: view.path },
+      });
     } catch (e) {
-      console.error("[dasep-component] WorkspaceFlow 登记工作空间失败", e);
+      log.error("纯选择模式：登记工作空间失败", {
+        op: "create",
+        where: "workspace/WorkspaceFlow.tsx#handlePurePick",
+        fields: errorFields(e, { path: p }),
+      });
     }
   }
 
@@ -140,8 +152,17 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "ses
       const view = await getWorkspaceHost().rpc.createWorkspace(dir, name);
       onSelectPath!(view.path);
       closeCreate();
+      log.info("纯选择模式：创建项目成功", {
+        op: "add",
+        where: "workspace/WorkspaceFlow.tsx#handlePureSubmit",
+        fields: { parent, name, dir },
+      });
     } catch (e) {
-      console.error("[dasep-component] WorkspaceFlow 创建项目失败", e);
+      log.error("纯选择模式：创建项目失败", {
+        op: "add",
+        where: "workspace/WorkspaceFlow.tsx#handlePureSubmit",
+        fields: errorFields(e, { parent, name }),
+      });
     }
   }
 

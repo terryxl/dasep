@@ -38,6 +38,7 @@ import {
   parseEmployeeModuleSettings,
   type EmployeeModuleSettings,
 } from "@domain/index";
+import { useModelOptions } from "../employees/shared";
 import s from "./settings-page.module.scss";
 
 const client = createRpcClient();
@@ -77,7 +78,7 @@ const TABS = [
     id: "sla",
     label: "助理",  //SLA 看门狗
     title: "助理",
-    sub: "给任务设「多久没动静就该催、多久算超时」的尺子。阈值调小 → 更早发现问题但噪声多；调大 → 安静但可能拖到很晚才发现卡死。",
+    sub: "给任务设「多久没动静就该催、多久算超时」的尺子，外加群聊看门狗 Router 的模型与严格模式。阈值调小 → 更早发现问题但噪声多；调大 → 安静但可能拖到很晚才发现卡死。",
   },
   {
     id: "review",
@@ -279,6 +280,8 @@ type SaveState = "idle" | "saving" | "saved" | "error";
 export default function EmployeeSettings() {
   const [tab, setTab] = useState<TabId>("assign");
   const [values, setValues] = useState<EmployeeModuleSettings>(DEFAULT_EMPLOYEE_MODULE_SETTINGS);
+  // Router 模型下拉选项（与员工表单「模型」下拉同源：只列用户真实配置过的 LLM）。
+  const modelOptions = useModelOptions();
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [err, setErr] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -568,7 +571,7 @@ export default function EmployeeSettings() {
               />
               <NumRow
                 label="兜底超时（秒）"
-                desc="消息投喂给 Lead 后，超过这个时长还没有给出判定，就视为放弃：往聊天室回一条系统回执，并把这条意图置为终态，避免它永远挂在「等待判定」把后续消息堵住。群聊里出现「发了没人接」多半与这里有关。注意兜底由 60 秒一轮的巡检判定，实际生效精度是「设置值向上取整到整分钟」。建议 60~120 秒。"
+                desc="消息投喂给 Lead 后，超过这个时长还没有给出判定，就视为放弃：往聊天室回一条系统回执，并把这条意图置为终态，避免它永远挂在「等待判定」把后续消息堵住。群聊里出现「发了没人接」多半与这里有关。注意兜底由 60 秒一轮的巡检判定，实际生效精度是「设置值向上取整到整分钟」。建议 180~300 秒：意图没有「处理中」态，Lead 拆任务 + 调工具（本地模型常见 60 秒以上）期间也计在超时里，设得太短会把正在干活的意图误判成失败。"
                 value={values.assign.intentAwaitingTimeoutSeconds}
                 min={5}
                 max={3600}
@@ -677,6 +680,37 @@ export default function EmployeeSettings() {
                 min={0}
                 max={20}
                 onChange={(v) => patch((p) => ({ ...p, sla: { ...p.sla, maxReclaims: v } }))}
+              />
+
+              <Group
+                title="群聊路由（看门狗 Router）"
+                hint="群里没人 @ 时由谁接话：助理先按代码规则判（@ / 引用 / 昵称 / 状态问句），判不出再问 Router 模型。这里是全体团队共用的唯一一份配置（员工表单里没有 Router 字段）。"
+              />
+              <div className={styles.row}>
+                <div className={styles.rowMain}>
+                  <div className={styles.lb}>Router 模型（便宜模型）</div>
+                  <div className={styles.ds}>
+                    群聊归属判定每次都要烧一次模型调用，用主模型太贵 —— 选一个最便宜够用的（留空 = 跟随全局默认模型）。
+                  </div>
+                </div>
+                <select
+                  className={s.modelSel}
+                  value={values.router.model}
+                  onChange={(e) => patch((p) => ({ ...p, router: { ...p.router, model: e.target.value } }))}
+                >
+                  <option value="">默认（跟随全局）</option>
+                  {modelOptions.map((o) => (
+                    <option key={o.key} value={o.key}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <ToggleRow
+                label="严格模式"
+                desc="关闭（推荐）=「进度 / 好了吗」这类状态短句由助理按正则直接回答，零模型开销；开启 = 状态正则跳过、也不再按「像不像派活」预筛，一切无 @ 消息都交给 Router 模型判定 —— 判得更准，但每条消息都花钱（判不出负责人且只是闲聊时静默，不会反复催你 @）。"
+                value={values.router.strictMode}
+                onChange={(v) => patch((p) => ({ ...p, router: { ...p.router, strictMode: v } }))}
               />
             </>
           )}
@@ -901,6 +935,20 @@ export default function EmployeeSettings() {
                 max={500}
                 onChange={(v) => patch((p) => ({ ...p, session: { ...p.session, rebuildAfterTasks: v } }))}
               />
+              <ToggleRow
+                label="重建交接摘要"
+                desc="开启后，重开会话时先用模型通读旧会话的档案消息，生成一段中文交接摘要附在交接说明最前面（关闭时只给确定性锚点，不读旧消息、不调模型）。模型未注入或调用失败时自动回退为纯锚点，不阻断重开。需要先打开上面的「启用自动重构」。"
+                value={values.session.rebuildSummaryEnabled}
+                onChange={(v) => patch((p) => ({ ...p, session: { ...p.session, rebuildSummaryEnabled: v } }))}
+              />
+              <NumRow
+                label="摘要字符预算（字）"
+                desc="交接摘要最多保留多少字：模型返回超过就截断。太小会丢掉关键上下文，太大则交接说明很长。范围 200~4000。"
+                value={values.session.rebuildSummaryMaxChars}
+                min={200}
+                max={4000}
+                onChange={(v) => patch((p) => ({ ...p, session: { ...p.session, rebuildSummaryMaxChars: v } }))}
+              />
               <div className={styles.ds}>
                 DSH 自动压缩始终生效，与本开关互不影响：本开关只是在此之上再做一次「换新会话」，不是替代压缩。
               </div>
@@ -911,15 +959,15 @@ export default function EmployeeSettings() {
             <>
               <Group
                 title="统一长会话（P0-1 骨架）"
-                hint="这里管数字员工（单聊 / 群聊 / 任务）的滑动窗口、历史摘要与长期记忆；与主程序「设置-通用 · 长会话」同构但独立持久化（此处落 employeeModule.longConversation，主程序落顶层 longConversation，互不影响）。当前为骨架配置，由 P0-2（历史摘要）/ P1-1（记忆检索）接线后生效。"
+                hint="这里管数字员工（单聊 / 群聊 / 任务）的投喂上限、历史摘要、长期记忆与检索注入；与主程序「设置-通用 · 长会话」同构但独立持久化（此处落 employeeModule.longConversation，主程序落顶层 longConversation，互不影响）。"
               />
               <Group
-                title="对话流水层 · 滑动窗口"
-                hint="默认值沿用 DSH compaction-basic 阈值（0.8 / 0.16）：上下文占用达到阈值即压缩，压缩保留最近原文尾部。"
+                title="群聊摘要触发"
+                hint="只影响「群聊投喂时要不要为超窗历史花一次 LLM 生成摘要」。DSH 自己的上下文压缩阈值属会话层配置（vendor compaction），本模块不控制、也不在这里调。"
               />
               <NumRow
-                label="上下文压缩阈值"
-                desc="上下文占用达到该比例即触发一次压缩。默认 0.8。"
+                label="摘要触发阈值（0 ~ 1）"
+                desc="窗口外历史字符量 ≥ 本比例 × 窗口字符量 时，才花一次模型调用把历史压成摘要；低于阈值直接附原文（更接近旧行为、零模型成本）。默认 0.8。调小 = 更早摘要、更省窗口但更容易丢细节；调大 = 更多原文、更吃上下文。"
                 decimals={2}
                 value={values.longConversation.dialog.slidingWindow.compactionThresholdRatio}
                 min={0.5}
@@ -940,26 +988,9 @@ export default function EmployeeSettings() {
                   }))
                 }
               />
-              <NumRow
-                label="保留原文尾部比例"
-                desc="压缩时保留最近原文的比例。默认 0.16。"
-                decimals={2}
-                value={values.longConversation.dialog.slidingWindow.retainRatio}
-                min={0.05}
-                max={0.5}
-                onChange={(v) =>
-                  patch((p) => ({
-                    ...p,
-                    longConversation: {
-                      ...p.longConversation,
-                      dialog: {
-                        ...p.longConversation.dialog,
-                        slidingWindow: { ...p.longConversation.dialog.slidingWindow, retainRatio: v },
-                      },
-                    },
-                  }))
-                }
-              />
+              <div className={styles.ds}>
+                「保留原文尾部比例」（0.16）是 DSH 压缩层参数，数字员工侧无消费者，故不在此页提供 —— 群聊窗口固定为最近 8 条原文。
+              </div>
               <Group
                 title="群聊投喂"
                 hint="真人消息 @ 或投喂团队 Lead 时，单条消息最多转交多少字（P0-3 参数化）。默认 400，与参数化前硬截断行为一致；改小 → 更省上下文，改大 → 更少丢后半段。@ 解析始终用原文，不受本上限影响。"
@@ -1034,11 +1065,11 @@ export default function EmployeeSettings() {
               />
               <Group
                 title="长期记忆"
-                hint="数字员工现状每轮注入SELF.md/TEAM.md（4000字预算）；开关默认开。"
+                hint="SELF.md / TEAM.md / 群内成员 md 的注入总闸与预算。这里关掉 = 全体员工都不注入（不改员工个人开关，也不删文件）。"
               />
               <ToggleRow
                 label="启用长期记忆"
-                desc="是否向员工提示词注入长期记忆（SELF.md / TEAM.md / 群内成员 md）。默认开启（对齐 long_term_memory=1）。"
+                desc="模块级总闸，与员工表单里的「长期记忆」是「与」关系：两个都开才注入（SELF.md / TEAM.md / 群内成员 md）。关掉 = 本轮提示词不带记忆段，也不注入检索段，但**不删除**已有 md（随时开回来即恢复）；员工级开关仍然单独控制个人。"
                 value={values.longConversation.memory.enabled}
                 onChange={(v) =>
                   patch((p) => ({
@@ -1049,7 +1080,7 @@ export default function EmployeeSettings() {
               />
               <NumRow
                 label="注入字符预算（字）"
-                desc="单作用域记忆注入提示词的字符上限。默认 4000，对齐 STATE_SECTION_CHAR_BUDGET。"
+                desc="单段记忆注入提示词的字符上限（SELF.md / TEAM.md / 群内成员 md 各自计算）。默认 4000；调小 = 更省上下文但可能截掉长状态，调大 = 状态更完整但更吃窗口。"
                 value={values.longConversation.memory.sectionCharBudget}
                 min={500}
                 max={16000}
@@ -1111,7 +1142,7 @@ export default function EmployeeSettings() {
                 }
               />
               <div className={styles.ds}>
-                骨架配置：本组默认值沿用调研结论（compaction 0.8 / retain 0.16 / 摘要开 / 注入预算 4000），当前不接线消费，由 P0-2（历史摘要）与 P1-1（记忆检索）落地后生效。
+                除「保留原文尾部比例」（DSH 压缩层参数，员工侧不消费）外，本组各项均已接线生效：投喂/入库上限、群聊摘要触发与上限、长消息摘要兜底、长期记忆开关与预算、历史检索注入。
               </div>
             </>
           )}

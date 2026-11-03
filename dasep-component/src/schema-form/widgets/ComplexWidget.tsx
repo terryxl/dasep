@@ -11,6 +11,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { WidgetProps } from '../types.ts'
 import { asArray, widgetId } from './shared.ts'
 import styles from '../../styles/schema-view.module.scss'
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.schema-widget-complex")
 
 /** 值 → 便于编辑的 JSON 文本。 */
 function stringifyJson(value: unknown): string {
@@ -128,7 +131,9 @@ function JsonEditor({
             emitted.current = parsed
             onCommit(parsed)
         } catch (cause) {
-            setError(cause instanceof Error ? cause.message : 'JSON 解析失败')
+            const msg = cause instanceof Error ? cause.message : 'JSON 解析失败'
+            setError(msg)
+            log.warn("JSON 解析失败，未提交", { op: "parse", where: "schema-form/widgets/ComplexWidget.tsx#JsonEditor.handle", fields: { error: msg, len: next.length } })
         }
     }
 

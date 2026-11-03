@@ -1,6 +1,9 @@
 import { memo } from "react";
 import { useState } from "react";
 import md from "./markdown.module.scss";
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = getDefaultLogger("dasep-ui.markdown-json")
 
 /** 标量 JSON 值着色。 */
 function Scalar({ value }: { value: unknown }) {
@@ -67,7 +70,8 @@ export function tryParseJson(text: string): unknown | null {
   if (!t) return null;
   try {
     return JSON.parse(t);
-  } catch {
+  } catch (err) {
+    log.debug("JSON 解析失败，回退纯文本", { op: "parse", where: "chat/markdown/JsonTree.tsx#tryParseJson", fields: { error: err instanceof Error ? err.message : String(err), len: t.length } });
     return null;
   }
 }

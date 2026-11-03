@@ -24,6 +24,9 @@ import {
 } from "./at-menu.model";
 // `#` 检索业务系统表单：触发识别与引用文本（数据源见 hooks/useBusinessForms）
 import { activeHashToken, formatViewRef, type ActiveHashToken, findFormRefSpans, findSlashSpans, type LocatedView } from '@dasep-ai/common';
+import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
+import { errorFields } from '../../services/log.ts'
+const log = getDefaultLogger("dasep-ui.composer")
 // 已选中的 `#表单名` → 输入框里的标签底色（发送时同一份区间交给 pages/Chat 编码成 `<mcp>`）
 // 提示词引用：`/名称` 与技能同款胶囊（镜像层上色），发送时展开成模板正文（见 prompt-ref.model.ts）
 import { registerPromptRefs, findPromptRefSpans, expandPromptRefs } from './prompt-ref.model';
@@ -733,6 +736,7 @@ export default function Composer({
               }
               if (e.key === "Enter" && !e.shiftKey && text.trim()) {
                 e.preventDefault();
+                log.info("用户回车发送消息", { op: "send", where: "components/chat/Composer.tsx#onKeyDown", fields: { textLen: text.trim().length, preview: sanitizeValue(text.trim().slice(0, 120)) } });
                 if (onSend) onSend(expandPromptRefs(text));
                 clear();
               }

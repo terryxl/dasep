@@ -749,10 +749,6 @@ export function useEmployeeRpc() {
         contextMode?: string
         /** 长期记忆开关（默认开；关闭后不再注入 SELF.md / TEAM.md）。 */
         longTermMemory?: boolean
-        /** 群聊 Router 模型（L1 归属判定用的便宜模型，`<provider>:<modelId>`；''=跟随全局默认）。 */
-        routerModel?: string
-        /** 严格模式（默认关；开 = 状态类消息也交 L1 Router 判定）。 */
-        strictMode?: boolean
         status?: 'active' | 'disabled'
         skills?: string[]
         capabilityAllowlist?: string[]
