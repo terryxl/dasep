@@ -87,6 +87,10 @@ export function startPendingWatch(): () => void {
     try {
       const wire = await rpc.call<PendingSummaryWire>(EMPLOYEE_METHODS.taskPendingSummary, { args: {} })
       if (stopped) return
+      // 降级轮（后端某类计数查询失败、按 0 兜底）：数字不可信 —— **既不比增量，也不更新基线**。
+      // 只比不比：失败轮少报 0，恢复轮数字变大 → 被判成「新增待办」，抖一次就重复弹一次提醒。
+      // 只更新基线：把真实积压写进基线 → 恢复后真正的「新增」被吞掉（漏提醒比重复弹更糟）。
+      if (wire.degraded === true) return
       const counts = countsOf(wire)
       // 开关关掉时仍然要更新基线：人中途打开开关，下一次增量不该把期间堆的全算成「新增」。
       if (wire.notify !== false) {

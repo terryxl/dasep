@@ -9,6 +9,8 @@ import {
   useModelChainEnabled,
   setModelChainEnabled,
   settingsStyles as styles,
+  toast,
+  createRpcClient,
 } from '@dasep-ai/component';
 import { useTheme } from "../../hooks/useTheme";
 import {
@@ -683,6 +685,41 @@ export default function GeneralSettings() {
                       未保存
                     </span>
                   ) : null}
+                </div>
+              </div>
+              {/* 打开 MAIN.md：查看主程序长期记忆蒸馏文件（~/.dasep/storage/MAIN.md）。 */}
+              <div className={styles.row}>
+                <div className={styles.rowMain}>
+                  <div className={styles.lb}>长期记忆文件</div>
+                  <div className={styles.ds}>查看主程序跨会话长期记忆（自动蒸馏笔记，存于 MAIN.md）。</div>
+                </div>
+                <div className={styles.val}>
+                  <button
+                    type="button"
+                    className={styles.wsBtn}
+                    onClick={async () => {
+                      try {
+                        const client = createRpcClient();
+                        const info = (await (client as unknown as {
+                          getMainMdPath: () => Promise<{ path: string; exists: boolean }>
+                        }).getMainMdPath()) as { path: string; exists: boolean };
+                        if (!info.exists) {
+                          toast("MAIN.md 尚未生成（开启长期记忆后对话一轮即自动创建）", { kind: "info" });
+                          return;
+                        }
+                        const opener = (window as unknown as { __dasepOpenPath?: (p: string) => Promise<boolean> }).__dasepOpenPath;
+                        if (typeof opener === "function") {
+                          await opener(info.path);
+                        } else {
+                          toast("无法打开文件：桥不可用", { kind: "error" });
+                        }
+                      } catch {
+                        toast("打开 MAIN.md 失败", { kind: "error" });
+                      }
+                    }}
+                  >
+                    打开 MAIN.md
+                  </button>
                 </div>
               </div>
               <div className={styles.hint}>

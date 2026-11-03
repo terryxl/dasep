@@ -6,3 +6,4 @@
 export * from './types.ts'
 export * from './interfaces.ts'
 export * from './config.ts'
+export * from './memory-scope.ts'

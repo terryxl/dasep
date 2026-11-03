@@ -74,6 +74,14 @@ export interface RoutineRunResult {
     ok: boolean
     sessionId: string | null
     error: string | null
+    /**
+     * 跳过（**不是失败**）：员工不存在 / 已停用，这条职责现在根本跑不了。
+     *
+     * 调度器据此**不重试、不刷屏**：事件当场消费掉、定时那一轮只记一条冷却日志。
+     * 此前把它当失败处理，停用员工的每条事件会在之后每个 60s tick 重试一次
+     * （直到毒丸上限），日志里全是「唤醒失败」，真正的故障反而被淹掉。
+     */
+    skipped?: boolean
 }
 
 /** 执行器依赖：会话服务 + 员工查询（只要 active 才叫醒）。 */
@@ -98,11 +106,19 @@ export async function runRoutine(
 ): Promise<RoutineRunResult> {
     const employee = await deps.employees.get(routine.employeeId)
     if (employee === undefined) {
-        return { ok: false, sessionId: null, error: `员工不存在（${routine.employeeId}）` }
+        // 员工被删：职责成了孤儿。标记 skipped（不是失败）——重试一百次也不会变好。
+        log().warn('常驻职责跳过：员工不存在（职责成孤儿，需人工清理）', {
+            where: `${WHERE.file}#runRoutine`,
+            routineId: routine.id,
+            employeeId: routine.employeeId,
+            trigger,
+        })
+        return { ok: false, skipped: true, sessionId: null, error: `员工不存在（${routine.employeeId}）` }
     }
     if (employee.status !== 'active') {
         // 停用员工不唤醒：它连会话都开不了，硬投只会每轮刷一条失败日志。
-        return { ok: false, sessionId: null, error: `员工已停用（${employee.name}）` }
+        // skipped 而非失败：调度器据此当场消费事件 / 冷却日志，不再按失败重试。
+        return { ok: false, skipped: true, sessionId: null, error: `员工已停用（${employee.name}）` }
     }
     log().info('常驻职责开始执行', {
         where: `${WHERE.file}#runRoutine`,

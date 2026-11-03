@@ -18,7 +18,10 @@ import type { ModuleRpcMethods } from '@dasep-ai/core'
 import { readdir, stat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join as pathJoin, relative as pathRelative, sep } from 'node:path'
-import { projectRoster, planGoalTasks, parseMentions } from './domain/index.ts'
+import { projectRoster, planGoalTasks, parseMentions, normalizeCapabilityAllowlist, unknownCapabilities } from './domain/index.ts'
+// 能力白名单「在册」校验真源（与服务端权限矩阵同一份：config/permission-matrix.json，mtime 缓存）
+import { loadPermissionMatrix } from '@dasep-ai/common'
+import { EMPLOYEE_COLLAB_TOOL_SET } from './collab-contract.ts'
 // 群聊 Router（2026-11-03）：L0 判定链 / 文案 / L1 输出解析（纯函数）+ L1 服务。
 import { resolveL0, isStatusQuery, looksLikeTask, formatMultiTargetHint, formatNoOwnerHint, formatMentionOverQuoteHint, formatUnavailableHint, describeRunningFor } from './domain/index.ts'
 import type { TeamChatRouterService } from './team-chat-router-service.ts'
@@ -41,7 +44,18 @@ import { reassignTask, type ReassignResult, type TaskReassignDeps } from './empl
 // 审计报告页「token消耗」：读 host 的 token 用量账本并按任务聚合
 import { aggregateTaskUsage, readSessionUsage, type TaskUsage } from './task-usage.js'
 // 删群时清理该群的记忆目录（TEAM.md + 各成员的 <employeeId>.md）；移出成员时**不**清理
-import { removeTeamStateDir } from './employee-state-store.ts'
+import { removeTeamStateDir, removeEmployeeStateDir } from './employee-state-store.ts'
+// P1-4 记忆治理（人工编辑优先于蒸馏重写）：列条目 / 编辑 / 删除 / 清空蒸馏段 / 锁定状态 / 解锁
+import {
+  readDomainMemory,
+  readDomainLock,
+  appendDomainEntry,
+  editDomainEntry,
+  deleteDomainEntry,
+  clearDomainDistill,
+  unlockDomain,
+  type MemoryGovernDomain,
+} from './employee-state-store.ts'
 // 长期记忆·自动蒸馏（2026-11-01）：手动触发蒸馏（群/群员工/员工三作用域）
 import { distillScopes, getDistillLlm } from './employee-memory-distill.ts'
 // 长消息摘要兜底（P0-3b）：单条超长群聊消息由摘要 LLM 提炼要点替代硬截断投喂
@@ -212,6 +226,20 @@ function requireString(value: unknown, field: string): string {
   return value.trim()
 }
 
+/** P1-4：记忆治理域校验（self / team / team-member）。 */
+function requireDomain(value: unknown): MemoryGovernDomain {
+  if (value === 'self' || value === 'team' || value === 'team-member') return value
+  throw new Error('domain 必须为 self / team / team-member 之一')
+}
+
+/** P1-4：非负整数校验（条目序号）。 */
+function requireInt(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new Error(`${field} 必须为非负整数`)
+  }
+  return value
+}
+
 function requireRevision(value: unknown): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
     throw new Error('expectedRevision 必须为正整数')
@@ -291,6 +319,13 @@ export interface PendingSummary {
   review: number
   /** 提醒开关（`employeeModule.task.notifyPending`）：false 时前端不弹，但仍然会拿到数字。 */
   notify: boolean
+  /**
+   * 降级标记（2026-11-03）：某一类计数查询失败、按 0 兜底时为 true。
+   *
+   * 前端**必须**据此跳过这一轮的「增量比较」：失败那轮少报 → 下一轮恢复后数字突然变大，
+   * 会被当成「新增待办」再弹一次（巡检的纪律是「只在增加时提醒」，抖一下就重复弹 = 逼人关提醒）。
+   */
+  degraded?: boolean
 }
 
 /** 聊天窗口聚合项（左侧「任务」tab 数据源；kind=chat 单聊 / team 团队聊天室）。 */
@@ -940,6 +975,17 @@ export function employeeChannelMethods(
         log().warn('删团队前快照任务失败（尽力而为，照常删）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamRemove.snapshot', fields: { teamId: id, error: String(err) } })
       }
       const removed = await teamStore.remove(id)
+      // P2-2：删群 = 该群全部「群维度子会话」（chat_kind='team', session_key=teamId）作废。
+      // 这些行没有 team_id FK（employee_session 只按 employee_id 级联），FK 删群不会带走它们；
+      // 这里硬删映射 + 镜像消息 + FTS 索引（removeAllTeamSessions 内部连带），否则留下指向
+      // 已删群的幽灵映射，下次喂消息会复活一条空会话。任务会话（chat_kind='task'）沿用既有
+      // 「置 closed 保留取证」口径，见下方 orphan 循环。
+      let teamSessionsRemoved = 0
+      try {
+        teamSessionsRemoved = await sessionStore.removeAllTeamSessions(id)
+      } catch (err) {
+        log().warn('删群时清理 team 维度会话失败（不阻断删群）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamRemove.teamSessions', fields: { teamId: id, error: String(err) } })
+      }
       // 2026-11-01 用户口径（记忆归属）：
       //  - **删群**才清记忆：`~/.dasep/employee/teams/<teamId>/` 里 TEAM.md（群的长期记忆）
       //    与 <employeeId>.md（每个成员在本群的记忆）一起作废，否则就是永久孤儿文件；
@@ -960,7 +1006,7 @@ export function employeeChannelMethods(
           }
       }
       // U6 管理审计。
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'team/admin-remove', target: id, detailJson: JSON.stringify({ removed, cleanedSessions: orphan.length, memoryCleared: stateCleared }) })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'team/admin-remove', target: id, detailJson: JSON.stringify({ removed, cleanedSessions: orphan.length, teamSessionsRemoved, memoryCleared: stateCleared }) })
       return { removed }
     },
     'employee/teamAddMember': async (args): Promise<TeamDetail> => {
@@ -1262,17 +1308,35 @@ export function employeeChannelMethods(
      * 否则一轮失败就再也不会提醒了。
      */
     'employee/taskPendingSummary': async (): Promise<PendingSummary> => {
-      const count = (p: Promise<readonly unknown[]>): Promise<number> => p.then((list) => list.length).catch((err: unknown) => { log().warn('待办计数查询失败，按 0 计（提醒角标可能少报）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskPendingSummary', fields: { error: String(err) } }); return 0 })
+      // 任一类查询失败 → degraded=true：前端据此**跳过这一轮的增量比较**
+      // （失败轮少报 0、恢复轮突然变大，会被当成「新增待办」重复弹提醒）。
+      let degraded = false
+      const fail = (label: string, err: unknown): number => {
+        degraded = true
+        log().error('待办计数查询失败，按 0 计（角标少报；前端本轮不做增量比较）', {
+          where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskPendingSummary',
+          fields: { bucket: label, error: err instanceof Error ? err.message : String(err) },
+        })
+        return 0
+      }
+      const count = (label: string, p: Promise<readonly unknown[]>): Promise<number> =>
+        p.then((list) => list.length).catch((err: unknown) => fail(label, err))
       const [dispatch, ask, approval, review] = await Promise.all([
-        count(taskBoardStore.listPendingDispatch()),
+        count('dispatch', taskBoardStore.listPendingDispatch()),
         taskBoardStore
           .listWaitingAsk()
           .then((list) => list.filter((t) => t.askedTo === 'human').length)
-          .catch((err: unknown) => { log().warn('待答复计数查询失败，按 0 计（角标可能少报）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskPendingSummary', fields: { error: String(err) } }); return 0 }),
-        approvalService === undefined ? Promise.resolve(0) : count(approvalService.list()),
-        count(taskBoardStore.listPendingReview()),
+          .catch((err: unknown) => fail('ask', err)),
+        approvalService === undefined ? Promise.resolve(0) : count('approval', approvalService.list()),
+        count('review', taskBoardStore.listPendingReview()),
       ])
-      return { dispatch, ask, approval, review, notify: getEmployeeModuleSettings().task.notifyPending }
+      if (degraded) {
+        log().warn('待办汇总降级返回（部分计数不可信）', {
+          where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskPendingSummary',
+          fields: { dispatch, ask, approval, review },
+        })
+      }
+      return { dispatch, ask, approval, review, notify: getEmployeeModuleSettings().task.notifyPending, ...(degraded ? { degraded: true } : {}) }
     },
     /**
      * 改派：真人换负责人。
@@ -1615,6 +1679,10 @@ export function employeeChannelMethods(
       //  - 真人路径：优先取壳注入的真实 callerUserId（合法 user:<uuid> 才认），否则落本机占位身份。
       const callerId = callerUserId(args)
       const team = await teamStore.get(teamId)
+      // 团队不存在 → 两条路径都直接拒（2026-11-03）：真人路径此前只在 team 存在时做 A3 成员校验，
+      // team 为 undefined 就**跳过校验并继续落库**（一条指向不存在团队的孤儿消息，还会触发
+      // Lead 意图投喂/回执逻辑）。团队是我们自己的真源，查不到就是非法请求，没什么可容忍的。
+      if (team === undefined) throw new Error(`团队不存在：${teamId}`)
       let senderId: string
       let senderName: string
       if (senderKind === 'employee') {
@@ -1622,7 +1690,6 @@ export function employeeChannelMethods(
         const emp = await employeeStore.get(employeeId)
         if (emp === undefined) throw new Error(`员工不存在：${employeeId}`)
         if (emp.status !== 'active') throw new Error(`「${emp.name}」已停用，无法在团队聊天室发言（停用 = 禁言）`)
-        if (team === undefined) throw new Error(`团队不存在：${teamId}`)
         const isMember = team.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId)
         if (!isMember) throw new Error(`「${emp.name}」不是团队「${team.name}」的成员，无法在该团队聊天室发言`)
         senderId = emp.id
@@ -1637,9 +1704,13 @@ export function employeeChannelMethods(
         // 此前只校验 user:<uuid> 格式 —— 任何合法身份都能往任意团队灌消息（内容进聊天室，
         // 还会触发 Lead 意图投喂），等于跨团队信息注入。
         // 本机占位身份显式白名单：单机桌面没有「加入团队」这一步，挡掉它等于所有人都发不了言。
-        if (team !== undefined && senderId !== LOCAL_HUMAN_USER_ID) {
+        if (senderId !== LOCAL_HUMAN_USER_ID) {
           const isHumanMember = team.members.some((m) => m.memberType === 'human' && m.userId === senderId)
           if (!isHumanMember) {
+            log().warn('群聊发言被拒：真人不是该团队成员（A3）', {
+              where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend',
+              fields: { teamId, senderId, chars: content.length },
+            })
             throw new Error(`你不是团队「${team.name}」的成员，无法在该团队聊天室发言`)
           }
         }
@@ -1661,7 +1732,8 @@ export function employeeChannelMethods(
       //   （同一摘要通道 summarizeLongMessage）；LLM 失败回落硬截断，不阻断投喂（fail-open）。
       //   P3/U5：团队无 Lead → 回执提示，不再无声。
       if (senderKind === 'human') {
-        const lead = team
+        // 团队在上面已判非空（`团队不存在` 抛错），这里保留可选类型只为不动下面整块缩进。
+        const lead: TeamDetail | undefined = team
         if (lead !== undefined) {
           const empCfg = getEmployeeModuleSettings().longConversation
           const feedMaxChars = empCfg.dialog.feedTruncateChars
@@ -2434,6 +2506,31 @@ export function employeeChannelMethods(
           throw new Error('model 必须为 <provider>:<modelId> 格式（空串 = 未设置，跟随全局默认）')
         }
       }
+      // 能力白名单·服务端二次校验（2026-11-03）。文档 §5/§230 写的是「能力白名单 ∩ permission-matrix
+      // 在册（越权硬拒）」，但这里此前**只校验了数组形状** —— 后果有两类：
+      //   ① 拼错的名字（`reed` / `wirte`）能存进库，运行时被 `employeeDenyTools` 静默丢弃：
+      //      UI 上勾着、模型拿不到，用户以为配好了（正是 2026-11-01「配了 5 个只生效 3 个」那类事故）；
+      //   ② 任何字符串都能塞进白名单，「在册」这条约束形同不存在。
+      // 现在：先归一（组名 `fsRead` / 旧 id `webFetch` 展开成真实工具名），再把**不在册的条目硬拒**。
+      // 在册口径 = 矩阵 toolGroups 展开名 ∪ 协作工具（员工专属面，不进矩阵）∪ `mcp__*`（外部服务端工具）。
+      if (input.capabilityAllowlist !== undefined) {
+        const matrix = loadPermissionMatrix()
+        const normalizedCaps = normalizeCapabilityAllowlist(input.capabilityAllowlist, matrix.toolGroups)
+        const inCatalog = new Set<string>()
+        for (const names of Object.values(matrix.toolGroups)) for (const n of names) inCatalog.add(n)
+        const unknownCaps = unknownCapabilities(normalizedCaps, inCatalog, EMPLOYEE_COLLAB_TOOL_SET)
+        if (unknownCaps.length > 0) {
+          log().warn('能力白名单含不在册工具，已拒绝保存', {
+            where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#upsert',
+            fields: { employeeId: id ?? null, unknown: unknownCaps, requested: input.capabilityAllowlist.length },
+          })
+          throw new Error(
+            `能力白名单含未在册的工具：${unknownCaps.join('、')}。` +
+              '请在员工编辑页的工具目录里勾选（拼写错误 / 已下线的工具即使存进库也不会生效）。',
+          )
+        }
+        input.capabilityAllowlist = normalizedCaps
+      }
       // P1(S29)：管理 RPC 不透传 kind/isBuiltin —— 普通链路不可伪造内置员工（capabilityTags 预留 P4 配置面）。
       input.kind = undefined
       input.isBuiltin = undefined
@@ -2456,9 +2553,11 @@ export function employeeChannelMethods(
         throw new Error(`「${target.name}」还在职，请先停用再删除（停用会校验有无进行中的任务）。`)
       }
       // S23：删除员工（DAO 级联删 skill/capability/成员行；lead 引用 SET NULL；名字登记永久不复用）。
+      // P2-4：DAO 内已连带清会话镜像 + FTS；这里再清个人状态目录（SELF.md），否则留下孤儿文件。
       const removed = await employeeStore.remove(id)
+      const stateCleared = removeEmployeeStateDir(id)
       // U6 管理审计。
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-remove', target: target?.name ?? id, detailJson: JSON.stringify({ employeeId: id, removed }) })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-remove', target: target?.name ?? id, detailJson: JSON.stringify({ employeeId: id, removed, stateCleared }) })
       log().info('员工已删除', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#remove', fields: { employeeId: id, name: target?.name ?? null, removed } })
       return { removed }
     },
@@ -3039,6 +3138,87 @@ export function employeeChannelMethods(
       const service = requireTicketService()
       await service.refreshPolicy()
       return { policyVersion: service.policyVersion(), survey: service.survey(), tickets: service.tickets() }
+    },
+
+    // ---------- P1-4 记忆治理（只读列表 + 人工编辑/删除/清空/锁定；无配置键） ----------
+    /**
+     * 读某员工（+ 可选团队）的记忆条目列表。
+     * 总是返回 self 域；给了 teamId 才额外返回 team 与 team-member 两域。
+     * 每条带来源标注（蒸馏 / 投影 / 手动）与所在文件绝对路径。纯只读，不写盘。
+     */
+    'employee/memoryList': async (args): Promise<{
+      self: import('./employee-state-store.ts').MemoryDomainView
+      team: import('./employee-state-store.ts').MemoryDomainView | null
+      teamMember: import('./employee-state-store.ts').MemoryDomainView | null
+    }> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const teamId = typeof args.teamId === 'string' ? args.teamId.trim() : ''
+      const self = readDomainMemory('self', employeeId, '')
+      if (teamId === '') return { self, team: null, teamMember: null }
+      return {
+        self,
+        team: readDomainMemory('team', '', teamId),
+        teamMember: readDomainMemory('team-member', employeeId, teamId),
+      }
+    },
+    /** 锁定状态查询（管理面展示「已锁定 / 未锁定」）。 */
+    'employee/memoryLockStatus': async (args): Promise<import('./employee-state-store.ts').ManualLockState> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const teamId = typeof args.teamId === 'string' ? args.teamId.trim() : ''
+      const domain = requireDomain(args.domain)
+      return readDomainLock(domain, employeeId, teamId)
+    },
+    /**
+     * 人工新增一条记忆（写进人手段 `## 决策与约定`，不动蒸馏段、**不落锁**——
+     * 人手段本来就不被系统重写覆盖，锁住蒸馏反而会停掉自动记忆）。
+     */
+    'employee/memoryAddEntry': async (args): Promise<{ ok: boolean }> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const teamId = typeof args.teamId === 'string' ? args.teamId.trim() : ''
+      const domain = requireDomain(args.domain)
+      const text = requireString(args.text, 'text')
+      const ok = appendDomainEntry(domain, employeeId, teamId, text)
+      auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), action: 'employee/memory-add', target: domain, detailJson: JSON.stringify({ teamId: teamId || null, chars: text.length }) })
+      return { ok }
+    },
+    /** 人工编辑单条记忆文本（改完落锁：此后蒸馏不再整段覆盖本段，直到解锁）。 */
+    'employee/memoryEditEntry': async (args): Promise<{ ok: boolean }> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const teamId = typeof args.teamId === 'string' ? args.teamId.trim() : ''
+      const domain = requireDomain(args.domain)
+      const index = requireInt(args.index, 'index')
+      const text = requireString(args.text, 'text')
+      const ok = editDomainEntry(domain, employeeId, teamId, index, text)
+      auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), action: 'employee/memory-edit', target: `${domain}#${index}`, detailJson: JSON.stringify({ teamId: teamId || null }) })
+      return { ok }
+    },
+    /** 人工删除单条记忆（删完落锁：被删条目不被蒸馏复活）。 */
+    'employee/memoryDeleteEntry': async (args): Promise<{ ok: boolean }> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const teamId = typeof args.teamId === 'string' ? args.teamId.trim() : ''
+      const domain = requireDomain(args.domain)
+      const index = requireInt(args.index, 'index')
+      const ok = deleteDomainEntry(domain, employeeId, teamId, index)
+      auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), action: 'employee/memory-delete', target: `${domain}#${index}`, detailJson: JSON.stringify({ teamId: teamId || null }) })
+      return { ok }
+    },
+    /** 清空某域 `## 自动蒸馏` 整段（清完落锁）。 */
+    'employee/memoryClearDistill': async (args): Promise<{ ok: boolean }> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const teamId = typeof args.teamId === 'string' ? args.teamId.trim() : ''
+      const domain = requireDomain(args.domain)
+      const ok = clearDomainDistill(domain, employeeId, teamId)
+      auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), action: 'employee/memory-clear-distill', target: domain, detailJson: JSON.stringify({ teamId: teamId || null }) })
+      return { ok }
+    },
+    /** 解锁：删除 sidecar 锁文件，此后蒸馏恢复可整段替换本段。 */
+    'employee/memoryUnlock': async (args): Promise<{ ok: true }> => {
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const teamId = typeof args.teamId === 'string' ? args.teamId.trim() : ''
+      const domain = requireDomain(args.domain)
+      unlockDomain(domain, employeeId, teamId)
+      auditLog({ actorKind: 'human', employeeId, userId: callerUserId(args), action: 'employee/memory-unlock', target: domain, detailJson: JSON.stringify({ teamId: teamId || null }) })
+      return { ok: true }
     },
   }
 }

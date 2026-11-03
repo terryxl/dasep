@@ -127,6 +127,9 @@ export async function announceReviewed(
 /**
  * 解锁后继串行任务：本任务的全部前置都已完成 → 认领 + 投喂负责人。
  *
+ * 无负责人的人工任务不认领（`claim` 需要 owner），改为群内 @Lead 提示认领 ——
+ * 旧实现直接跳过，串行链到这一环就静默停死（见函数内注释）。
+ *
  * 只在**任务真的结算**（验收通过 / 无需验收的完成）时调用 —— 交付时不能解锁，
  * 否则上游还没验收，下游已经开跑，串行链的形状就没了。
  */
@@ -141,7 +144,8 @@ export async function unblockDependents(
             if (succ.id === completed.id) continue
             if (succ.status === 'completed' || succ.cancelledAt !== null) continue
             if (!succ.blockedBy.includes(completed.id)) continue
-            if (succ.ownerId === null || succ.status !== 'pending') continue
+            // 只有 pending 才需要「解锁」：in_progress 早就在跑，completed / 叫停上面已排掉。
+            if (succ.status !== 'pending') continue
             // 派发确认没点头的下游不许开工（2026-11-01）：批准前它连「可认领」都不算，
             // 这里抢先 claim 就等于绕过那道闸 —— 而且是**静默**绕过（人在面板上完全看不出来）。
             if (succ.dispatchState === 'proposed') continue
@@ -154,6 +158,26 @@ export async function unblockDependents(
                 }
             }
             if (!ready) continue
+            // 人工任务（没负责人）：**认领不了**，但也绝不能静默跳过。
+            // 旧实现在这里 `continue`，于是串行链走到「没人负责的那一环」就彻底停住 ——
+            // 库里没人催、群里没声响，谁也不知道该谁开工。改为群内点名提示（@Lead），
+            // 把「该人接棒」这件事变成可见的一句话；派发确认闸仍在上面守着，不会绕过。
+            if (succ.ownerId === null) {
+                const mention = await leadMention(deps, succ, 'system')
+                await say(
+                    deps,
+                    succ,
+                    { id: 'system', name: '任务看板' },
+                    `${mention}任务「${succ.title}」的前置已完成，现在可以开工了` +
+                        '（该任务还没有负责人：请在任务板认领或指派）',
+                )
+                log().info('验收通过：后继人工任务已就绪（无负责人，已群内提示认领）', {
+                    where: `${WHERE.file}#unblockDependents()`,
+                    completedTaskId: completed.id,
+                    unlockedTaskId: succ.id,
+                })
+                continue
+            }
             try {
                 const claimed = await deps.taskBoard.claim(succ.id, succ.revision, succ.ownerId)
                 await deps.mailbox.dispatchTask(succ.ownerId, actorEmployeeId, {

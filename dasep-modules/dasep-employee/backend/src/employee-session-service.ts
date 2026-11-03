@@ -916,7 +916,13 @@ export function createEmployeeSessionService(deps: {
                         typeof deps.onRebuildSummaryBilling === 'function'
                             ? (b) => deps.onRebuildSummaryBilling!({ employeeId: employee.id, ...b })
                             : undefined,
-                }).catch(() => null)
+                }).catch((err: unknown) => {
+                    log().warn('会话重建交接摘要生成失败（回退 null，不影响重建）', {
+                        where: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts#maybeRebuildSession',
+                        fields: { employeeId: employee.id, previousSessionId: existing.sessionId, error: String(err) },
+                    })
+                    return null
+                })
             }
             const handover = buildChatHandover({
                 employeeName: employee.name,
@@ -928,7 +934,13 @@ export function createEmployeeSessionService(deps: {
                 summary,
                 previousSessionId: existing.sessionId,
             })
-            await deliverText(created.sessionId, `employee-rebuild-${randomUUID()}`, handover).catch(() => false)
+            await deliverText(created.sessionId, `employee-rebuild-${randomUUID()}`, handover).catch((err: unknown) => {
+                log().warn('会话重建交接说明投递失败（新会话已建立，交接说明可能缺失）', {
+                    where: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts#maybeRebuildSession',
+                    fields: { employeeId: employee.id, sessionId: created.sessionId, error: String(err) },
+                })
+                return false
+            })
             return toResult(recorded, false, await expectedCwdOf(employee.id, existing.chatKind, existing.sessionKey))
         } catch (err) {
             logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts', fn: 'maybeRebuildSession' }, err, { employeeId: employee.id, previousSessionId: existing.sessionId })

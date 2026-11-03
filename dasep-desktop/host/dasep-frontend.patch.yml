@@ -179,6 +179,22 @@
     - id: dasep-main-memory-inject
       name: '{{DESKTOP_URL}}/host/dasep-main-memory-inject.ts'
 
+    # 主程序长期记忆自动蒸馏桥（P1-3 Step 3）：挂 agent/assistant-stream end 帧 →
+    # dasep_main_session 闸门 → 读 ~/.dasep/storage/MAIN.md 的 ## 自动蒸馏 段 →
+    # runDistill（同员工侧算法）→ 写回。开关复用 longConversation.memory.enabled
+    # （默认关 = 不蒸馏不写盘 = 等价现状）；LLM 走员工侧 getDistillLlm；fail-open。见
+    # host/dasep-main-memory-distill.ts。
+    - id: dasep-main-memory-distill
+      name: '{{DESKTOP_URL}}/host/dasep-main-memory-distill.ts'
+
+    # 主程序「记忆管理」设置页治理桥（P1-4）：/api/dasep-main-memory-govern/* ——
+    # 读 MAIN.md（~/.dasep/storage/MAIN.md）## 自动蒸馏 段条目（来源标注【蒸馏/手动】），
+    # 编辑/删除/清空条目，每次治理后置手动锁（相邻独立文件 MAIN.md.lock.json）；蒸馏插件
+    # 遇锁跳过整段替换（人改优先，被删条目不复活），解锁后蒸馏可正常整段替换。只动
+    # MAIN.md 与锁文件，不碰会话消息、不碰员工域 SELF/TEAM。见 host/dasep-main-memory-govern.ts。
+    - id: dasep-main-memory-govern
+      name: '{{DESKTOP_URL}}/host/dasep-main-memory-govern.ts'
+
     # 工具执行结果打标：所有工具结果在模型可见 content 前注入「执行成功！/执行失败！」
     # 独立 text 块（置顶），判定只认 result.isError 布尔（不靠文本匹配）。不动 vendor、不改
     # 编译产物，纯靠 DSH 原生 `tools/post-execute` 瀑布；fail-open 不污染正常结果。见

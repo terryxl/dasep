@@ -157,6 +157,9 @@ export async function reassignTask(
   const handoff = next.status === 'in_progress'
   const canStart = !handoff && !proposed && (await depsDone(deps, next))
 
+  // 改派会清掉挂起的求助（store 侧 `reassign`）：下面「给新负责人的说明」与「给原被问 Lead 的撤销通知」
+  // 都以这一判断为准（求助只可能在 `ask_state='waiting'` 时存在）。
+  const askRevoked = task.askState === 'waiting'
   let notified = false
   if (handoff || canStart) {
     const head = handoff
@@ -172,7 +175,8 @@ export async function reassignTask(
         await deps.sendToTaskChat(
           toEmployeeId,
           next.id,
-          `${head}\n${detail === '' ? '' : `说明：${detail}\n`}${tip}\n（改派发起人：${who}；此前挂起的求助已随改派撤销）`,
+          `${head}\n${detail === '' ? '' : `说明：${detail}\n`}${tip}\n` +
+            `（改派发起人：${who}${askRevoked ? '；此前挂起的求助已随改派撤销' : ''}）`,
         )
         notified = true
       }
@@ -185,6 +189,37 @@ export async function reassignTask(
         error: String(err),
       })
       notified = false
+    }
+  }
+
+  // 求助撤销通知（2026-11-03）：store 的 `reassign` 会清掉 `ask_state / asked_to`（那条求助问的是
+  // 前任卡在哪），但**被问的人不知道**。若求助已投给团队 Lead，它还在等自己答复 —— 任务却早换人了，
+  // 于是 Lead 卡在「等我回答」、新人卡在「没人告诉我背景」，两边互相等。
+  // 真人被问（askedTo='human'）时由下面的群播报兜住（人在群里看得见那一条）。
+  if (askRevoked) {
+    const leadId = team?.leadEmployeeId ?? null
+    if (task.askedTo === 'lead' && leadId !== null && leadId !== toEmployeeId && deps.sendToTaskChat !== undefined) {
+      try {
+        await deps.sendToTaskChat(
+          leadId,
+          next.id,
+          `[改派] 任务「${next.title}」此前向你提出的求助已撤销：任务已改派给 ${toName}（发起人：${who}），不用再答复。`,
+        )
+        log().info('已告知原被问 Lead：求助随改派撤销', {
+          where: `${WHERE.file}#reassignTask()`,
+          taskId: next.id,
+          leadEmployeeId: leadId,
+          toEmployeeId,
+        })
+      } catch (err) {
+        // 通知失败不阻断改派（状态已落库）；但必须留痕：Lead 可能还在等一个不会来的答复。
+        log().warn('原被问 Lead 的「求助撤销」通知失败（可能仍在等答复）', {
+          where: `${WHERE.file}#reassignTask()`,
+          taskId: next.id,
+          leadEmployeeId: leadId,
+          error: String(err),
+        })
+      }
     }
   }
 
@@ -239,6 +274,7 @@ export async function reassignTask(
     deps,
     next,
     `${who}把任务「${next.title}」${fromName === null ? '' : `从 ${fromName} `}改派给 ${toName}${reason}` +
+      (askRevoked ? '（此前挂起的求助已撤销）' : '') +
       (handoff || canStart ? (notified ? '' : '（未送达新负责人会话，请在任务板或单聊里补一句）') : ''),
   )
 

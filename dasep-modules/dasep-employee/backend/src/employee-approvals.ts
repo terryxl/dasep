@@ -379,6 +379,27 @@ export function createEmployeeApprovalService(deps: EmployeeApprovalDeps): Emplo
                         : '管理员已关闭「Lead 代批」，该请求需真人在任务板确认。',
                 }
             }
+            // 代批身份约束（与下方 A6 对等）：员工代批必须是该请求所属团队的协调者（Lead），
+            // 且不能审批自己的授权请求 —— 堵住「任意 Lead 跨团队代批」「员工自批」两条越权路径。
+            if (by.kind === 'employee') {
+                if (by.employeeId === item.employeeId) {
+                    log().warn('员工授权代批被拒（不能审批自己的请求）', {
+                        where: 'dasep-employee/employee-approvals#decide',
+                        fields: { askId, byEmployeeId: by.employeeId, taskId: item.taskId, toolName: item.toolName },
+                    })
+                    return { ok: false, reason: 'forbidden', error: '你不能审批自己的授权请求。' }
+                }
+                if (item.teamId !== null) {
+                    const team = await deps.teams.get(item.teamId)
+                    if (team !== undefined && team.leadEmployeeId !== by.employeeId) {
+                        log().warn('员工授权代批被拒（非该团队协调者 Lead）', {
+                            where: 'dasep-employee/employee-approvals#decide',
+                            fields: { askId, byEmployeeId: by.employeeId, teamId: item.teamId, teamLeadId: team.leadEmployeeId ?? null, taskId: item.taskId },
+                        })
+                        return { ok: false, reason: 'forbidden', error: '你不是该授权所属团队的协调者（Lead），不能代批。' }
+                    }
+                }
+            }
             // A6（2026-10-31）：真人代批的团队归属校验 —— 防跨团队互批（任意人可批任意员工的高危请求）。
             //
             // 判定口径（为什么不是「一律必须命中」）：

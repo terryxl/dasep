@@ -17,7 +17,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import styles from '../../styles/permission-picker.module.scss'
 import { getDefaultLogger } from '@dasep-ai/common'
-import { errorFields } from '../../services/log.ts'
 const log = getDefaultLogger("dasep-ui.permission-picker")
 
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'

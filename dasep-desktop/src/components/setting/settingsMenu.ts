@@ -28,6 +28,7 @@ export const settingsMenu: SettingMenuItem[] = [
   { id: "skill", name: "setting-skill", label: "我的技能", subtitle: "我的技能 · 技能运行与执行控制", icon: "bolt" },
   { id: "connector", name: "setting-connector", label: "我的连接器", subtitle: "我的连接器 · 外部系统接入与授权", icon: "link" },
   { id: "preference", name: "setting-preference", label: "我的偏好", subtitle: "我的偏好配置（JSON 编辑）", icon: "user" },
+  { id: "memory", name: "setting-memory", label: "记忆管理", subtitle: "主程序长期记忆条目治理 · 人改优先于自动蒸馏", icon: "bookmark" },
   { id: "params", name: "setting-params", label: "系统管理", subtitle: "系统参数与运行配置", icon: "sliders" },
   { id: "manage", name: "setting-manage", label: "管理中心", subtitle: "角色、数据域授权与系统设置", icon: "key" },
   { id: "about", name: "setting-about", label: "关于", subtitle: "版本、许可与安全合规", icon: "info" },

@@ -14,10 +14,7 @@
  * @module components/chat/AtMenu
  */
 
-import { Fragment, useEffect, useMemo } from 'react'
-import { getDefaultLogger } from '@dasep-ai/common'
-import { errorFields } from '../../services/log.ts'
-const log = getDefaultLogger("dasep-ui.at-menu")
+import { Fragment, useMemo } from 'react'
 import { ICONS } from "@dasep-ai/component"
 import MentionPanel, { PanelNote, PanelRetry, panelStyles } from './MentionPanel'
 import { atCrumbs, splitCandidatePath, type AtCandidate } from './at-menu.model'

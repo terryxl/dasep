@@ -57,7 +57,7 @@
  * 派发，挂 tools scoped ctx 收不到）——见 installEmployeeAssembly 的 pluginCtx 参数。
  */
 
-import { employeeDenyTools, effectiveEmployeeTools, narrowestSandboxMode, normalizeCapabilityAllowlist, SKILL_TOOL_NAME, buildEmployeePromptSections, type EmployeePromptSkill } from './domain/index.ts'
+import { employeeDenyTools, effectiveEmployeeTools, narrowestSandboxMode, normalizeCapabilityAllowlist, SKILL_TOOL_NAME, buildEmployeePromptSections, DEFAULT_EMPLOYEE_CAPABILITIES, type EmployeePromptSkill } from './domain/index.ts'
 import { getDefaultLogger, getSandboxMode, loadPermissionMatrix, setSandboxMode } from '@dasep-ai/common'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
@@ -68,7 +68,7 @@ import { createAppDb, type IAppDb } from '@dasep-ai/storage'
 // P1-0（方案 A 员工侧先行）：长会话统一存储（IMessageStore 实现；回复捕获点镜像 assistant 消息）。
 import { createEmployeeMessageStore } from './long-conversation-store.ts'
 import { toScenario } from './employee-session-service.js'
-import type { IMessageStore, SessionMapKey, MemoryScope } from '@dasep-ai/common/long-conversation'
+import type { IMessageStore, SessionMapKey, MemoryScope, InjectContext } from '@dasep-ai/common/long-conversation'
 // P2/S30 员工协作契约（常量 + 协作协议段）：模块内零 import 纯文件。
 import { EMPLOYEE_COLLAB_TOOL_SET, EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, keepCollabTools, buildCollabProtocolSection, type CollabInfo } from './collab-contract.ts'
 // P3/S31 回写通道（员工回复 → 团队聊天室）。
@@ -241,8 +241,10 @@ interface EmployeeCapability {
   skills: string[]
   // kind 必填：P4/S33 的「Lead 专属工具摘除」读它（此前漏在窄类型里 → typecheck:host 报错）。
   // longTermMemory（2026-11-01）：长期记忆开关——决定 assemble 是否注入 SELF.md / TEAM.md 段。
-  // nickname / model / contextMode（2026-11-01）：员工自建提示词的「设置段」要用它们，
+  // nickname / model（2026-11-01）：员工自建提示词的「设置段」要用它们，
   // 不在装配时再查一次库（同一条 employee 行已经拿到了）。
+  // P2-1（2026-11-03）：contextMode 假开关下线——不再往提示词设置段透传；
+  // DB 列保留兼容既有数据，但装配链不再消费它。
   employee: {
     id: string
     name: string
@@ -253,7 +255,6 @@ interface EmployeeCapability {
     sandboxMode: string
     nickname: string | null
     model: string | null
-    contextMode: string
   }
 }
 
@@ -455,26 +456,101 @@ async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; tea
   }
 }
 
-/** sessionId → 员工能力（active 员工）。非员工会话 / disabled / 查库失败 → undefined（不注入）。 */
-async function employeeCapabilityFor(sessionId: string): Promise<EmployeeCapability | undefined> {
-  if (sessionId === '' || !(await ensureStores())) return undefined
+/**
+ * 会话 → 员工能力的解析结果（**三态**，别退回 `undefined` 两态）。
+ *
+ * - `employee`：确认是员工会话 → 注入人设 + 按员工白名单裁剪；
+ * - `other`：确认不是员工会话（会话行不存在 / 员工已被删）→ 不注入、摘协作工具；
+ * - `degraded`：**查库失败，无法判断**。这里绝不能沿用「undefined → 不注入不裁剪」：
+ *   那等于员工会话回落到主程序提示词 + **全量本地工具**（含 shell / 写盘），
+ *   与「员工权限只来自员工配置（fail-closed）」直接矛盾（2026-11-03 复查确认的 fail-open）。
+ *   上层对 degraded 的处理：有「上次成功解析」的缓存就按缓存白名单收窄，
+ *   没有就按新建员工的默认 9 个工具收窄 —— 宁可少给，不可多给。
+ */
+type CapabilityLookup =
+  | { readonly kind: 'employee'; readonly cap: EmployeeCapability }
+  | { readonly kind: 'other' }
+  | { readonly kind: 'degraded' }
+
+/**
+ * 会话 → 员工能力的最近一次成功解析（进程内，LRU 式截断）。
+ *
+ * 为什么要缓存：降级时要「尽量按这个员工真实的配置收窄」。DB 抖一下就把员工从
+ * 「read+write+web_fetch」收窄到默认 9 个还算温和；但若连会话归属都不知道，
+ * 只能上默认值。有了缓存，同一进程内已跑过一轮的会话在抖动期间保持原权限。
+ */
+const LEARNED_CAP_MAX = 256
+const learnedCapability = new Map<string, EmployeeCapability>()
+
+function rememberCapability(sessionId: string, cap: EmployeeCapability): void {
+  learnedCapability.delete(sessionId)
+  learnedCapability.set(sessionId, cap)
+  while (learnedCapability.size > LEARNED_CAP_MAX) {
+    const oldest = learnedCapability.keys().next().value
+    if (oldest === undefined) break
+    learnedCapability.delete(oldest)
+  }
+}
+
+/** sessionId → 员工能力（三态见 {@link CapabilityLookup}）。 */
+async function lookupEmployeeCapability(sessionId: string): Promise<CapabilityLookup> {
+  if (sessionId === '') return { kind: 'other' }
+  if (!(await ensureStores())) {
+    // store 还没就绪 = 模块刚激活：员工会话都还没起得来，按「非员工会话」处理（与旧行为一致）。
+    return { kind: 'other' }
+  }
   try {
     const sess = await sessionStore!.getBySession(sessionId)
-    if (sess === undefined) return undefined
+    if (sess === undefined) {
+      learnedCapability.delete(sessionId)
+      return { kind: 'other' }
+    }
     const emp = await employeeStore!.get(sess.employeeId)
-    if (emp === undefined || emp.status !== 'active') return undefined
-    return {
+    if (emp === undefined) {
+      log().warn('员工会话指向不存在的员工（按非员工会话处理：不注入、不裁剪）', {
+        ...WHERE,
+        fields: { sessionId, employeeId: sess.employeeId },
+      })
+      return { kind: 'other' }
+    }
+    const cap: EmployeeCapability = {
       employeeId: sess.employeeId,
       allowlist: emp.capabilityAllowlist,
       skills: emp.skills,
       employee: emp,
     }
+    rememberCapability(sessionId, cap)
+    if (emp.status !== 'active') {
+      // 停用员工在飞的轮次仍要**按它自己的白名单裁剪**：旧实现这里返回 undefined，
+      // 等于停用瞬间该会话拿到全量本地工具（停用本来是「禁言 + 收权」）。
+      log().warn('员工已停用但会话仍在装配（仍按员工白名单裁剪）', {
+        ...WHERE,
+        fields: { sessionId, employeeId: emp.id, status: emp.status },
+      })
+    }
+    return { kind: 'employee', cap }
   } catch (err) {
-    log().warn('员工会话查询失败，本轮不注入（fail-open）', {
+    // 有「上次成功解析」的记录 → 按它继续（它就是这条会话的真相，只是数据源暂时不可用）。
+    // 没有记录 → 三态里的 degraded：上层只把 wire 工具收窄到默认 9 个，
+    // **不**在 pre-step 落 restrict（此时连「是不是员工会话」都不知道，误裁会砸掉主程序的工具）。
+    const cached = learnedCapability.get(sessionId)
+    if (cached !== undefined) {
+      log().error('员工会话查询失败，改用上次解析结果（缓存降级）', {
+        ...WHERE,
+        fields: {
+          sessionId,
+          employeeId: cached.employeeId,
+          caps: cached.allowlist.length,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      })
+      return { kind: 'employee', cap: cached }
+    }
+    log().error('员工会话查询失败且无缓存（降级：本轮工具收窄到默认能力）', {
       ...WHERE,
-      fields: { sessionId, error: String(err) },
+      fields: { sessionId, error: err instanceof Error ? err.message : String(err) },
     })
-    return undefined
+    return { kind: 'degraded' }
   }
 }
 
@@ -490,31 +566,38 @@ async function employeeCapabilityFor(sessionId: string): Promise<EmployeeCapabil
  * ⚠️ 旧实现传的是「该员工所属的全部团队（前 3 个）」—— 单聊里能看到所有群的 TEAM.md，
  * 群 A 的聊天里能看到群 B/C 的内容，等于没有隔离。这里改成**只认当前会话所在的那一个群**。
  * 查不到（store 未就绪 / session 缺失 / task 无 team）一律回落空数组（只看 SELF.md）。
+ *
+ * ## P1-4：返回装配上下文 ctx（与 common memory-scope.ts 规则表对齐）
+ * teamIds 仍按上面的隔离口径推导；ctx 决定 buildEmployeeStateSections 注入哪些记忆域
+ * （employee-chat=self / employee-task=self+team+team-member / employee-team=team+team-member）。
+ * 群聊不再注入 SELF.md（员工跨群的个人画像不该带进群里）——这是与 common 规则表对齐后的修正。
  */
-async function currentTeamIdsForSession(sessionId: string): Promise<string[]> {
-  if (sessionStore === undefined) return []
+async function currentTeamIdsForSession(
+  sessionId: string,
+): Promise<{ teamIds: string[]; ctx: InjectContext }> {
+  if (sessionStore === undefined) return { teamIds: [], ctx: 'employee-chat' }
   const sess = await sessionStore.getBySession(sessionId).catch((err: unknown) => {
     log().warn('员工会话维度查询失败（按单聊回落）', { ...WHERE, fields: { sessionId, error: String(err) } })
     return undefined
   })
-  if (sess === undefined) return []
+  if (sess === undefined) return { teamIds: [], ctx: 'employee-chat' }
   const kind = sess.chatKind ?? 'chat'
   const key = sess.sessionKey ?? ''
   if (kind === 'team') {
     const tid = safeId(key)
-    return tid === '' ? [] : [tid]
+    return tid === '' ? { teamIds: [], ctx: 'employee-team' } : { teamIds: [tid], ctx: 'employee-team' }
   }
   if (kind === 'task') {
-    if (safeId(key) === '' || taskBoardStore === undefined) return []
+    if (safeId(key) === '' || taskBoardStore === undefined) return { teamIds: [], ctx: 'employee-task' }
     const task = await taskBoardStore.get(key).catch((err: unknown) => {
       log().warn('任务查询失败（任务会话按单聊回落）', { ...WHERE, fields: { sessionId, error: String(err) } })
       return undefined
     })
     const tid = task === undefined ? '' : safeId(task.teamId ?? '')
-    return tid === '' ? [] : [tid]
+    return tid === '' ? { teamIds: [], ctx: 'employee-task' } : { teamIds: [tid], ctx: 'employee-task' }
   }
   // chat / test / 其它：单聊，只看员工个人 SELF.md。
-  return []
+  return { teamIds: [], ctx: 'employee-chat' }
 }
 
 /**
@@ -883,13 +966,21 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
         if (agent !== undefined && agent !== null) {
           const sessionId = sessionIdOf(agent)
           if (sessionId !== '') {
-            const cap = await employeeCapabilityFor(sessionId)
-            if (cap !== undefined) {
+            const lookup = await lookupEmployeeCapability(sessionId)
+            if (lookup.kind === 'employee') {
+              const cap = lookup.cap
               employeeSessionId = sessionId
               lastUserText.set(sessionId, lastUserMessageText((payload as { messages?: unknown }).messages))
               applyEmployeeProfile(agent, cap)
               // 权限动态：每轮按「员工档 ∩ 团队档」重落（改档即生效，不必重开会话）。
               await syncEmployeeSandboxMode(sessionId, cap)
+            } else if (lookup.kind === 'degraded') {
+              // 降级且连会话归属都查不到：**不在 pre-step 落 restrict**（可能是主程序会话，
+              // 误裁等于砸掉它的全部工具）；收窄交给 assemble 侧对 wire 快照做事（每轮重算）。
+              log().warn('员工能力解析降级：本轮只收窄 wire 工具，不落 restrict', {
+                ...WHERE,
+                fields: { sessionId, fallback: 'default-capabilities' },
+              })
             }
           }
         }
@@ -950,8 +1041,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           const preAgent = agentOfAssembleContext(_context)
           const preSessionId = preAgent === undefined ? '' : sessionIdOf(preAgent)
           if (preAgent !== undefined && preSessionId !== '') {
-            const cap = await employeeCapabilityFor(preSessionId)
-            if (cap !== undefined) applyEmployeeProfile(preAgent, cap)
+            const lookup = await lookupEmployeeCapability(preSessionId)
+            if (lookup.kind === 'employee') applyEmployeeProfile(preAgent, lookup.cap)
           }
           const result = (await next()) as
             | { tools?: unknown; sections?: unknown; contexts?: unknown; variables?: Record<string, unknown> }
@@ -962,9 +1053,11 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           const sessionId = agentEarly === undefined ? '' : sessionIdOf(agentEarly)
           if (agentEarly === undefined || sessionId === '' || result === null || typeof result !== 'object') return result
           {
-            const cap = await employeeCapabilityFor(sessionId)
-            // ② wire tools 过滤（P2/S30 两分支）：
+            const lookup = await lookupEmployeeCapability(sessionId)
+            const cap = lookup.kind === 'employee' ? lookup.cap : undefined
+            // ② wire tools 过滤（P2/S30 三分支）：
             //    员工会话 → 白名单裁剪但协作工具常驻（employeeDenyTools 第三参豁免）；
+            //    降级（查库失败且无缓存）→ 收窄到「新建员工默认 9 个工具」∪ 协作工具；
             //    非员工会话 → 协作工具是员工专属面，从 wire 摘除（幻觉调用由 execute 内身份校验兜底）。
             if (Array.isArray(result.tools)) {
               if (cap !== undefined) {
@@ -984,6 +1077,24 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                     (t) => typeof t !== 'object' || t === null || !deny.has(String((t as { name?: unknown }).name)),
                   )
                 }
+              } else if (lookup.kind === 'degraded') {
+                // 降级收窄（2026-11-03）：不知道这条会话的员工是谁，就**只给默认能力**。
+                // 旧实现走到这里等同于「不裁剪」→ 员工会话拿到全量本地工具（含 shell / 写盘），
+                // 与 fail-closed 相反。协作工具照旧保住（员工专属面，execute 侧另有身份校验）。
+                const names = (result.tools as { name?: unknown }[])
+                  .map((t) => (typeof t === 'object' && t !== null ? t.name : undefined))
+                  .filter((n): n is string => typeof n === 'string' && n !== '' && n !== RUN_CODE_NAME)
+                const deny = new Set(keepCollabTools(employeeDenyTools(names, DEFAULT_EMPLOYEE_CAPABILITIES)))
+                for (const n of EMPLOYEE_LEAD_TOOL_IDS) deny.add(n)
+                if (deny.size > 0) {
+                  result.tools = (result.tools as { name?: unknown }[]).filter(
+                    (t) => typeof t !== 'object' || t === null || !deny.has(String((t as { name?: unknown }).name)),
+                  )
+                  log().warn('降级装配：工具已收窄到默认能力（不含 Lead 专属工具）', {
+                    ...WHERE,
+                    fields: { sessionId, kept: DEFAULT_EMPLOYEE_CAPABILITIES.length, removed: deny.size },
+                  })
+                }
               } else if (COLLAB_TOOL_SET.size > 0) {
                 result.tools = (result.tools as { name?: unknown }[]).filter(
                   (t) => typeof t !== 'object' || t === null || !COLLAB_TOOL_SET.has(String((t as { name?: unknown }).name)),
@@ -998,7 +1109,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               })
               // ③a 状态 md 段先算：身份段要按「这次到底注入了没有」决定是否加路径口径。
               // ⚠️ 只注入「当前会话所在群」的记忆（单聊=空=只看 SELF.md），绝不带同员工其它群的内容。
-              const teamIds = await currentTeamIdsForSession(sessionId)
+              // P1-4：域边界消费 common memoryDomainsForContext(ctx)（ctx 由会话维度推导）。
+              const { teamIds, ctx: memoryCtx } = await currentTeamIdsForSession(sessionId)
               // 长期记忆「与」两个开关（2026-11-03 接线）：
               //   模块总闸 `longConversation.memory.enabled`（设置页「长期记忆」）× 员工级 `long_term_memory`。
               //   此前模块总闸是死配置（设置页能关、实际只认员工级），关掉根本不生效。
@@ -1006,7 +1118,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               const memoryOn = cap.employee.longTermMemory && memoryCfg.enabled
               const stateSections = memoryOn
                 ? [
-                    ...buildEmployeeStateSections(cap.employeeId, teamIds, memoryCfg.sectionCharBudget),
+                    ...buildEmployeeStateSections(cap.employeeId, teamIds, memoryCfg.sectionCharBudget, memoryCtx),
                     // P1-2：检索记忆段（memory.retrieval.enabled 默认关；关 = 等价现状）。
                     ...(await retrievalSectionsFor({ employeeId: cap.employeeId, name: cap.employee.name }, teamIds)),
                   ]
@@ -1063,7 +1175,6 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 skillCatalog,
                 ...(workspace === undefined ? {} : { workspace }),
                 model: cap.employee.model,
-                contextMode: cap.employee.contextMode,
                 longTermMemory: memoryOn,
                 collab:
                   collab !== undefined && collab.teams.length > 0
@@ -1151,9 +1262,10 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
             // 为什么必须有：技能一旦激活，它声明的工具就进了「有效工具集」→ 上 wire。
             // 不设这道门，模型可以自己激活一个没配的技能把工具带进来，等于绕过白名单。
             if (name === SKILL_TOOL_NAME) {
-              const cap = await employeeCapabilityFor(writeSessionId)
+              const lookup = await lookupEmployeeCapability(writeSessionId)
+              // 降级/非员工会话 → 技能集为空（fail-closed：连员工是谁都查不到时，不许激活任何技能）。
               const requested = readSkillName(args)
-              const allowedSkills = new Set(cap?.skills ?? [])
+              const allowedSkills = new Set(lookup.kind === 'employee' ? lookup.cap.skills : [])
               if (requested === '' || !allowedSkills.has(requested)) {
                 log().info('员工技能门：拒绝激活未配置的技能', {
                   ...WHERE,

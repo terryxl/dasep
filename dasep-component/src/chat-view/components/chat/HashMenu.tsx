@@ -16,11 +16,7 @@
  * @module components/chat/HashMenu
  */
 
-import { useEffect } from 'react'
 import { ICONS, systemIcon } from "@dasep-ai/component"
-import { getDefaultLogger } from '@dasep-ai/common'
-import { errorFields } from '../../services/log.ts'
-const log = getDefaultLogger("dasep-ui.hash-menu")
 // 行图标 = **该表单所属系统**的产品线图标（用友 / 金蝶 / 飞书 / 钉钉 / 企业微信 / OA，认不出回落默认）
 import MentionPanel, { PanelNote, PanelRetry, panelStyles } from './MentionPanel'
 import { splitViewHit, type LocatedView } from '@dasep-ai/common'

@@ -30,6 +30,7 @@ const QUICK_ENTRIES: OwnerQuickEntry[] = [
   { key: 'meeting', icon: ICONS['window'], label: '会议室', action: 'meeting' },
   { key: 'im', icon: ICONS['link'], label: 'IM绑定', action: 'im' },
   { key: 'board', icon: ICONS['layers'], label: '任务板', action: 'board' },
+  { key: 'memoryCost', icon: ICONS['chart'], label: '记忆成本', action: 'memoryCost' },
 ]
 
 /** 员工 tab 的混排行（父级排好序：置顶在前、按最近对话时间倒序）。 */
@@ -71,6 +72,7 @@ export default function Sidebar({
   onOpenMeeting,
   onOpenIm,
   onOpenTaskBoard,
+  onOpenMemoryCost,
   pendingReviewCount,
   pendingDispatchCount,
   pendingApprovalCount,
@@ -102,6 +104,8 @@ export default function Sidebar({
   onOpenIm: () => void
   /** 任务板页（右侧独立视图；顶部选群聊后管任务）。 */
   onOpenTaskBoard: () => void
+  /** P0-5 记忆面月度成本页（右侧独立视图；dasep_audit 里 memory/* 事件按月聚合的只读展示）。 */
+  onOpenMemoryCost: () => void
   /**
    * 待验收条数（任务板入口角标）。验收默认开着 —— 员工交完活停在「待验收」，
    * 这个数字是「现在有活等我点头」的唯一外部提示；入口藏在九宫格弹层里时人根本不会去看。
@@ -167,6 +171,7 @@ export default function Sidebar({
           else if (action === 'meeting') onOpenMeeting()
           else if (action === 'im') onOpenIm()
           else if (action === 'board') onOpenTaskBoard()
+          else if (action === 'memoryCost') onOpenMemoryCost()
         }}
         pendingReviewCount={pendingReviewCount}
         pendingDispatchCount={pendingDispatchCount}

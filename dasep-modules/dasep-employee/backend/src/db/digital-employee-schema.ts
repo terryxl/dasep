@@ -27,9 +27,12 @@ export const DIGITAL_EMPLOYEE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_emp
     sandbox_mode      TEXT    NOT NULL DEFAULT 'workspace-write',
     memory_scope      TEXT,
     context_mode      TEXT    NOT NULL DEFAULT 'fresh',
+    -- P2-1（2026-11-03）：context_mode 为**预留列**——历史上曾作为「上下文模式」开关的存储，
+    -- 但勘察确认全链无任何行为消费者（DSH 侧 0 命中；仅在提示词设置段写一行假文案）。
+    -- 列保留以兼容既有员工数据，装配链/向导均不再读它；未来若落地真实历史窗口语义可复用此列。
+    -- 与 long_term_memory（跨会话长期状态注入）正交。
     -- 长期记忆开关（2026-11-01）：1=开（默认，数字员工类默认开启），0=关。
     -- 开启时装配链注入 SELF.md / TEAM.md（跨会话长期状态）；关闭时只读当前会话历史。
-    -- 与 context_mode（会话开场带入多少历史对话）正交，互不影响。
     long_term_memory  INTEGER NOT NULL DEFAULT 1,
     status            TEXT    NOT NULL DEFAULT 'active',         -- active / disabled
     disabled_at       INTEGER,                                   -- 停用时刻（ms；NULL=启用中）。回复回写据此判断「这一轮是否停用前开始的」

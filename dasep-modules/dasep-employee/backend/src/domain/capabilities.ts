@@ -82,6 +82,45 @@ export function normalizeCapabilityAllowlist(
     return out
 }
 
+/**
+ * 新建员工时的默认能力白名单（2026-11-03 用户口径）。
+ *
+ * 9 个工具 = 文件读写（read/read_image/grep/glob/write/edit/str_replace_editor）+ 联网（web_search/web_fetch）。
+ *
+ * ⚠️ 与前端 `frontend/workspaces/employees/EmployeeWizard.tsx#DEFAULT_CAPABILITIES` **必须逐字一致**：
+ * 那边是「新建向导默认勾选」，这边是「装配降级兜底」（员工库读不到那一轮按这份默认收窄）。
+ * 两边漂移 = 降级时员工拿到的工具与它平时的不同（多给是越权、少给是失能）。
+ */
+export const DEFAULT_EMPLOYEE_CAPABILITIES: readonly string[] = [
+    'read', 'read_image', 'grep', 'glob', 'write', 'edit', 'str_replace_editor',
+    'web_search', 'web_fetch',
+]
+
+/**
+ * 白名单里「不在册」的条目（拼写错误 / 已下线 / 越权）。
+ *
+ * 在册口径 = 权限矩阵 `toolGroups` 展开的真实工具名 ∪ `extraAllowed`（协作工具、技能声明的工具）∪
+ * `mcp__*`（外部 connector 工具，名字由 MCP server 决定，不进矩阵）。
+ *
+ * 为什么必须校验（S23 管理面）：矩阵只做**运行时裁剪**，一个拼错的 `reed` 会被静默丢弃 →
+ * UI 上勾着、模型拿不到，用户以为配好了。管理写入口就该硬拒并指出具体名字。
+ */
+export function unknownCapabilities(
+    allowlist: readonly string[],
+    catalog: ReadonlySet<string> | readonly string[],
+    extraAllowed: ReadonlySet<string> | readonly string[] = [],
+): string[] {
+    const known = catalog instanceof Set ? catalog : new Set(catalog)
+    const extra = extraAllowed instanceof Set ? extraAllowed : new Set(extraAllowed)
+    const out: string[] = []
+    for (const raw of allowlist) {
+        const name = typeof raw === 'string' ? raw.trim() : ''
+        if (name === '' || known.has(name) || extra.has(name) || name.startsWith('mcp__')) continue
+        if (!out.includes(name)) out.push(name)
+    }
+    return out
+}
+
 /** 状态字面量归一：只认 active/disabled，脏值回落 active（与 DB 默认一致）。 */
 export function normalizeEmployeeStatus(value: unknown): EmployeeStatus {
     return value === 'disabled' ? 'disabled' : 'active'

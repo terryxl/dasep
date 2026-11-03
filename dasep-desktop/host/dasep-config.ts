@@ -233,6 +233,12 @@ export function apply(ctx: unknown): void {
           respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: { ok: true, chars: text.length } } })
           return
         }
+        // 主程序长期记忆文件（~/.dasep/storage/MAIN.md）路径与存在性：设置页「打开 MAIN.md」按钮用。
+        if (key === 'getMainMdPath') {
+          const p = join(getDbRoot(), 'MAIN.md')
+          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: { path: p, exists: existsSync(p) } } })
+          return
+        }
         respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'UNKNOWN_METHOD', message: `未知方法：${CHANNEL}/${key}`, details: {} } } })
       } catch (error) {
         // 落标准日志（error 级，自带调用栈 + 入参），不再只打 console（console 不进日志文件）。

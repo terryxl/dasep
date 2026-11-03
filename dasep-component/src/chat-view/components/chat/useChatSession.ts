@@ -145,7 +145,7 @@ export interface QueuedFollowup {
   text: string;
   /** 入队时间戳。 */
   at: number;
-  /** DSH 消息 id（`agent/inbox/spliced` 事件回填；未回填前 updateQueue 不可用）。 */
+  /** DSH 消息 id（由 inbox 投影按 source.rpcId 反查回填；未回填前 updateQueue 不可用）。 */
   itemId?: string;
 }
 
@@ -200,6 +200,8 @@ export interface ChatSession {
   removeQueuedFollowup(id: string): void;
   /** 本地更新一条排队镜像项的文本（updateQueue edit 成功后同步）。 */
   updateQueuedFollowupText(id: string, text: string): void;
+  /** 主动拉 DSH inbox 投影回填排队项 itemId（提交后 / 快照到达时调用；修执行中追加消息交互）。 */
+  refreshQueuedFromServer(sessionId: string): Promise<void>;
   /**
    * 新建（或 fork 派生）会话并切换。
    * @param opts.atSeq - 消息级「新会话中继续」：从当前会话 fork 到该消息为止；
@@ -819,8 +821,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           }
         }
       }
-      // agent/inbox/spliced：排队消息插入 DSH inbox 时回填 itemId（updateQueue 依赖它；
-      // inserted 消息的 source.rpcId 与本端 requestId 一一对应）。
+      // agent/inbox/spliced：DSH 若带 inserted（含 source.rpcId）则回填 itemId（兜底路径）。
+      // 注意：真机当前 spliced 是 claim 事件（inserted 空数组），此路径通常不触发；
+      // 主回填走 inbox 投影（见 syncQueuedFromProjection）。
       if (type === "agent/inbox/spliced") {
         const spliced = asRecord(rec.data);
         const inserted = asArr(spliced?.inserted) ?? [];
@@ -1093,6 +1096,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           });
         }
         setStatus("ready");
+        // 从 inbox 投影回填排队项 itemId（修执行中追加消息交互），并借此重建本地镜像（切页回来不丢）。
+        syncQueuedFromProjection(frame.projections);
+        void refreshQueuedFromServer(activeIdRef.current ?? "");
         flush();
         return;
       }
@@ -1921,6 +1927,74 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setChain(chainBufRef.current);
   }, []);
 
+  // ── 排队项 itemId 回填（修「执行中追加消息」删除/编辑/提升按钮恒灰、切页丢镜像）──
+  // 真源是 DSH inbox 投影（follow 快照的 projections / session/projections 的 `inbox` 面）：
+  // 每条 next-turn/next-step 消息带 `id`（= updateQueue 要的 itemId）与 `source.rpcId`（= 本端 submit 的 requestId）。
+  // 事件流里拿不到该 id：agent/inbox/spliced 在真机是空 inserted 的 claim 事件，
+  // user/message 在 claim 之后才带 id（那时 updateQueue 已返回 not-found）。故读投影（参考 ui-conversation 同款）。
+  function getInboxFromProjections(proj: DshJsonValue | null | undefined): Record<string, DshJsonValue> | null {
+    const p = asRecord(proj);
+    if (!p) return null;
+    const direct = asRecord(p.inbox);
+    const viaValues = asRecord(asRecord(p.values)?.inbox);
+    return direct ?? viaValues;
+  }
+  function syncQueuedFromProjection(projections: DshJsonValue | null | undefined): void {
+    const inbox = getInboxFromProjections(projections);
+    if (!inbox) return;
+    const items: { rpcId: string; messageId: string; text: string }[] = [];
+    for (const key of ["next-turn", "next-step"] as const) {
+      const arr = asArr(inbox[key]);
+      for (const m of arr ?? []) {
+        const rec = asRecord(m);
+        const src = asRecord(rec?.source);
+        const rpcId = asStr(src?.rpcId);
+        const messageId = asStr(rec?.id);
+        if (!rpcId || !messageId) continue;
+        let text = "";
+        const content = asArr(rec?.content);
+        const first = content && content.length > 0 ? asRecord(content[0]) : null;
+        if (first && asStr(first.type) === "text") text = asStr(first.text) ?? "";
+        items.push({ rpcId, messageId, text });
+      }
+    }
+    if (items.length === 0) return;
+    let changed = false;
+    const next = [...queuedRef.current];
+    for (const it of items) {
+      const idx = next.findIndex((q) => q.id === it.rpcId);
+      if (idx < 0) {
+        next.push({ id: it.rpcId, itemId: it.messageId, text: it.text, at: Date.now() });
+        changed = true;
+      } else if (next[idx].itemId !== it.messageId) {
+        next[idx] = { ...next[idx], itemId: it.messageId, text: next[idx].text || it.text };
+        changed = true;
+      }
+    }
+    if (changed) {
+      queuedRef.current = next;
+      setQueuedFollowups([...next]);
+    }
+    log.info("[DIAG] 排队同步：投影命中", {
+      op: "sync-queue",
+      where: "useChatSession.ts#syncQueuedFromProjection",
+      fields: { projected: items.length, local: next.length, hasInbox: !!inbox },
+    });
+  }
+  // 提交后 / 快照时主动拉投影回填（投影可能滞后一瞬，最多重试 3 次；全部回填即停）。
+  async function refreshQueuedFromServer(sid: string): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const proj = await client.projections({ sessionId: sid });
+        syncQueuedFromProjection(proj);
+        if (!queuedRef.current.some((q) => q.itemId === undefined)) return;
+        await new Promise((r) => setTimeout(r, 300));
+      } catch {
+        return;
+      }
+    }
+  }
+
   return {
     messages,
     sessionId: activeId,
@@ -1944,6 +2018,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     /** 执行中追加：已发送、正排队的本地 FIFO 镜像 + 操作。 */
     queuedFollowups,
     enqueueFollowup: (entry: QueuedFollowup) => {
+      if (queuedRef.current.some((q) => q.id === entry.id)) return;
       queuedRef.current = [...queuedRef.current, entry];
       setQueuedFollowups([...queuedRef.current]);
     },
@@ -1959,6 +2034,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       queuedRef.current[i] = { ...queuedRef.current[i], text };
       setQueuedFollowups([...queuedRef.current]);
     },
+    refreshQueuedFromServer,
     loadMore,
     retryOpen,
     retryLastMessage,

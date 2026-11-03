@@ -28,7 +28,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { employeeStateRoot } from './resource-root.ts'
-import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch, memoryDomainsForContext, type InjectContext } from '@dasep-ai/common'
 
 /** 日志器（惰性取，避免顶层缓存 console 兜底导致不落盘）。 */
 const log = () => getDefaultLogger('dasep-employee.state')
@@ -156,6 +156,32 @@ export function removeTeamStateDir(teamId: string): boolean {
     }
 }
 
+/**
+ * P2-4：删员工时清掉其个人状态目录 `employees/<employeeId>/`（含 SELF.md）。
+ *
+ * 员工删除是物理删（employeeStore.remove 走 DELETE），其跨团队个人长期状态（SELF.md）
+ * 只在该员工存在时有意义；留下就是永久孤儿文件。与 removeTeamStateDir 同 fail-open 口径：
+ * 删不掉不阻断删除主流程（库里已删，孤儿 md 最多占点磁盘）。
+ * 群内成员记忆 `teams/<teamId>/<employeeId>.md` 不在这里清 —— 那是群的目录，随删群统一清。
+ */
+export function removeEmployeeStateDir(employeeId: string): boolean {
+    const id = safeId(employeeId)
+    if (id === '') return false
+    const dir = employeeDir(id)
+    try {
+        if (!existsSync(dir)) return false
+        rmSync(dir, { recursive: true, force: true })
+        return true
+    } catch (err) {
+        log().warn('员工状态目录删除失败（不阻断删员工）', {
+            where: `${WHERE.file}#removeEmployeeStateDir()`,
+            employeeId: id,
+            error: String(err),
+        })
+        return false
+    }
+}
+
 // ── 读写 API ──────────────────────────────────────────────────────────────
 
 export function readEmployeeSelf(employeeId: string): string {
@@ -214,7 +240,21 @@ export const STATE_SECTION_CHAR_BUDGET = 4000
 /** 截断到预算（超长加省略标注，全文仍留在磁盘上，只是不进 prompt）。 */
 export function clampForPrompt(text: string, budget: number = STATE_SECTION_CHAR_BUDGET): string {
     if (text.length <= budget) return text
-    return `${text.slice(0, budget)}\n\n…（状态文件较长，已截断；完整内容见磁盘 md）`
+    const note = '\n\n…（状态文件较长，已截断；完整内容见磁盘 md）'
+    // `## 自动蒸馏` 段必须保住（2026-11-03）：它由模型写在文件**末尾**，而截断是从头砍 ——
+    // 于是文件一长，最先被砍掉的就是模型自己的长期记忆，员工看起来「越用越不记事」，
+    // 蒸馏白跑。这里给蒸馏段预留预算，头部按剩余空间截。
+    const distillAt = text.indexOf(DISTILL_HEADING)
+    if (distillAt > 0) {
+        const distill = text.slice(distillAt)
+        if (distill.length + note.length < budget) {
+            const headRoom = budget - distill.length - note.length
+            return `${text.slice(0, headRoom)}${note}\n\n${distill}`
+        }
+        // 蒸馏段自己就超预算：只留蒸馏段（严格截在预算内）。
+        return `${distill.slice(0, budget)}${note}`
+    }
+    return `${text.slice(0, budget)}${note}`
 }
 
 /**
@@ -240,41 +280,58 @@ function withStatePathNote(path: string, text: string): string {
 }
 
 /**
- * 构造要注入 system prompt 的状态段（SELF.md + 会话所在群 TEAM.md / 群内成员 md）。
+ * 构造要注入 system prompt 的状态段（按装配上下文决定注入哪些记忆域）。
+ *
+ * ## 域边界以 common 纯函数为唯一真源（P1-4）
+ * 注入哪些域**不再由本函数自行推导**，一律消费 `@dasep-ai/common` 的
+ * `memoryDomainsForContext(ctx)`（规则表见 memory-scope.ts）：
+ *   - `employee-chat`（单聊）→ 只注入 self；
+ *   - `employee-task`（任务会话）→ self + team + team-member；
+ *   - `employee-team`（群聊）→ team + team-member（**不注入 self**——群里不该带员工跨群的个人画像）。
+ * 判定方向不反转：本函数只负责「域被允许后，把对应文件读出来拼成段」。
  *
  * @param employeeId 当前会话的员工
- * @param teamIds    该员工所属团队（群聊场景应只传「当前群所在团队」）
+ * @param teamIds    该会话所在群（单聊传空数组；群聊/任务会话只传「当前那一个群」的 teamId）
  * @param budget     单段字符预算：由调用方传 `employeeModule.longConversation.memory.sectionCharBudget`
- *                   （2026-11-03 接线 —— 此前是设置页可调、无人读取的死配置，写死 4000）。缺省回落常量。
+ * @param ctx        装配上下文（P1-4 新增；缺省回落 employee-chat = 只注入 self，等价旧单聊行为）
  * @returns 段数组（无内容时返回空数组，调用方无需判空再 push）
  */
 export function buildEmployeeStateSections(
     employeeId: string,
     teamIds: readonly string[],
     budget: number = STATE_SECTION_CHAR_BUDGET,
+    ctx: InjectContext = 'employee-chat',
     ): EmployeeStateSection[] {
     const sections: EmployeeStateSection[] = []
-    const self = readEmployeeSelf(employeeId)
-    if (self.trim() !== '') {
-        sections.push({
-            title: '我的长期状态（SELF.md）',
-            text: clampForPrompt(withStatePathNote(employeeSelfPath(employeeId), self), budget),
-        })
+    // P1-4：域白名单来自 common 规则表（单一真源），消费方不得再叠加自己的推导。
+    const domains = new Set(memoryDomainsForContext(ctx))
+    if (domains.has('self')) {
+      const self = readEmployeeSelf(employeeId)
+      if (self.trim() !== '') {
+          sections.push({
+              title: '我的长期状态（SELF.md）',
+              text: clampForPrompt(withStatePathNote(employeeSelfPath(employeeId), self), budget),
+          })
+      }
     }
     for (const teamId of teamIds) {
-        const team = readTeamState(teamId)
-        if (team.trim() !== '') {
-            sections.push({
-                title: `团队状态（TEAM.md · ${teamId}）`,
-                text: clampForPrompt(withStatePathNote(teamStatePath(teamId), team), budget),
-            })
+        if (domains.has('team')) {
+          const team = readTeamState(teamId)
+          if (team.trim() !== '') {
+              sections.push({
+                  title: `团队状态（TEAM.md · ${teamId}）`,
+                  text: clampForPrompt(withStatePathNote(teamStatePath(teamId), team), budget),
+              })
+          }
         }
-        const mine = readTeamMemberState(teamId, employeeId)
-        if (mine.trim() !== '') {
-            sections.push({
-                title: `我在本团队的状态（${teamId}）`,
-                text: clampForPrompt(withStatePathNote(teamMemberStatePath(teamId, employeeId), mine), budget),
-            })
+        if (domains.has('team-member')) {
+          const mine = readTeamMemberState(teamId, employeeId)
+          if (mine.trim() !== '') {
+              sections.push({
+                  title: `我在本团队的状态（${teamId}）`,
+                  text: clampForPrompt(withStatePathNote(teamMemberStatePath(teamId, employeeId), mine), budget),
+              })
+          }
         }
     }
     return sections
@@ -487,11 +544,27 @@ function extractSection(md: string, heading: string): string[] | undefined {
  * 把模型产出的蒸馏笔记（无序列表文本）合并进指定 md 文件的 `## 自动蒸馏` 段。
  * 文件无此段 → 新建；已有 → 整段替换（模型每次给的都是「合并后全量」）。
  * 失败静默（增强项，不得影响主流程）。
+ *
+ * ## P1-4 人工锁定（tombstones）：锁存在时**整段替换跳过**
+ * 记忆管理面对某文件做过人工「编辑 / 删除 / 清空蒸馏段」后，会在该 md 旁落一个
+ * `<文件名>.manual-lock.json`。此后模型蒸馏再来写这个段时，**整段替换直接跳过**
+ * （蒸馏结果丢弃、记日志）——人删/改的条目不会被模型下一轮「复活」。
+ * 人在管理面点「解锁」后锁文件删除，蒸馏恢复可整段替换。
+ * （host 复用的 MAIN.md 写段路径不在本函数内，不受影响。）
  */
 function writeDistilledSection(filePath: string, notes: string): void {
     if (filePath === '') return
     const norm = notes.trim()
     if (norm === '') return
+    // P1-4：人工锁定 → 跳过整段替换（人改的优先于蒸馏重写）。
+    const lock = readManualLock(filePath)
+    if (lock.locked) {
+        log().info('蒸馏写入跳过：该记忆文件已被人工锁定', {
+            where: `${WHERE.file}#writeDistilledSection()`,
+            fields: { filePath, lockedAt: lock.lockedAt, reason: lock.reason },
+        })
+        return
+    }
     const prev = readMd(filePath)
     let next: string
     if (prev.trim() === '') {
@@ -558,4 +631,323 @@ function extractDecisions(md: string): string[] | undefined {
         if (m !== null && m[1].trim() !== '') out.push(m[1].trim())
     }
     return out.length > 0 ? out : undefined
+}
+
+/* ── P1-4 记忆治理：人工锁定（tombstones）+ 条目只读/编辑/删除/清空 ───────
+ *
+ * ## 为什么锁落在「独立 sidecar json」而不是 md 内注释
+ * 蒸馏段由模型**整段替换**：把 `## 自动蒸馏` 标题到下一个二级标题之间的内容整块重写。
+ * 若把锁标记写成 md 内注释，落在蒸馏段里会被整段替换抹掉，落在段外又容易被投影重写
+ * （rewriteSelfState/rewriteTeamState 重拼全文）冲掉。独立小文件 `<文件名>.manual-lock.json`
+ * 与 md 相邻、任何写段路径都不会碰它，是最不易被破坏的落点。
+ *
+ * ## 语义
+ * - 治理操作（人工编辑条目 / 删除条目 / 清空蒸馏段）成功后 → 落锁；
+ * - `writeDistilledSection` 见锁 → 跳过整段替换（人改的不被模型复活）；
+ * - 管理面「解锁」→ 删锁文件，蒸馏恢复可整段替换；
+ * - 锁文件不存在时行为与旧版逐字节一致（蒸馏照常整段替换）。
+ */
+
+/** 记忆治理域（与 common MemoryDomain 的员工侧三域对应；main 域归 host，不在此治理）。 */
+export type MemoryGovernDomain = 'self' | 'team' | 'team-member'
+
+/** 某文件的人工锁定状态。 */
+export interface ManualLockState {
+    locked: boolean
+    /** ISO 时间串（落锁时刻）；未锁为 null。 */
+    lockedAt: string | null
+    /** 落锁原因（哪类治理操作触发的）；未锁为 null。 */
+    reason: string | null
+}
+
+/** sidecar 锁文件路径：`employees/<id>/SELF.md` → `employees/<id>/SELF.manual-lock.json`。 */
+function manualLockPath(mdPath: string): string {
+    if (mdPath === '') return ''
+    return mdPath.replace(/\.md$/i, '.manual-lock.json')
+}
+
+/** 读人工锁定状态（文件不存在 / 不可读 → 未锁，fail-open）。 */
+function readManualLock(mdPath: string): ManualLockState {
+    const p = manualLockPath(mdPath)
+    if (p === '') return { locked: false, lockedAt: null, reason: null }
+    try {
+        if (!existsSync(p)) return { locked: false, lockedAt: null, reason: null }
+        const raw = readFileSync(p, 'utf8')
+        const obj = JSON.parse(raw) as Record<string, unknown>
+        return {
+            locked: obj.locked === true,
+            lockedAt: typeof obj.lockedAt === 'string' ? obj.lockedAt : null,
+            reason: typeof obj.reason === 'string' ? obj.reason : null,
+        }
+    } catch (err) {
+        // 锁文件损坏 → 按未锁处理（不能因 sidecar 坏了就把蒸馏永久停掉）。
+        log().warn('人工锁文件读取失败（按未锁放行蒸馏）', {
+            where: `${WHERE.file}#readManualLock()`,
+            fields: { path: p, error: String(err) },
+        })
+        return { locked: false, lockedAt: null, reason: null }
+    }
+}
+
+/** 落人工锁（治理操作成功后调用）。 */
+function setManualLock(mdPath: string, reason: string): void {
+    const p = manualLockPath(mdPath)
+    if (p === '') return
+    try {
+        ensureDir(join(p, '..'))
+        const payload = JSON.stringify({ locked: true, lockedAt: new Date().toISOString(), reason }, null, 2)
+        writeFileSync(p, payload, 'utf8')
+    } catch (err) {
+        // 落锁失败不阻断治理操作本身（人改的 md 已写），只是这次蒸馏可能仍会覆盖 —— 记日志。
+        log().warn('人工锁文件写入失败（本次治理仍生效，但蒸馏可能覆盖）', {
+            where: `${WHERE.file}#setManualLock()`,
+            fields: { path: p, error: String(err) },
+        })
+    }
+}
+
+/** 解除人工锁（管理面「解锁」调用；文件不存在视为已解锁）。 */
+function clearManualLock(mdPath: string): void {
+    const p = manualLockPath(mdPath)
+    if (p === '') return
+    try {
+        if (existsSync(p)) rmSync(p, { force: true })
+    } catch (err) {
+        log().warn('人工锁文件删除失败', {
+            where: `${WHERE.file}#clearManualLock()`,
+            fields: { path: p, error: String(err) },
+        })
+    }
+}
+
+/** 治理域 → md 文件路径（非法 id 返回 ''，调用方按「无记忆」处理）。 */
+function governPath(kind: MemoryGovernDomain, employeeId: string, teamId: string): string {
+    if (kind === 'self') return employeeSelfPath(employeeId)
+    if (kind === 'team') return teamStatePath(teamId)
+    return teamMemberStatePath(teamId, employeeId)
+}
+
+/** 条目来源标注：蒸馏=模型自动蒸馏段 / 投影=任务板零成本投影段 / 手动=人手写段。 */
+export type MemoryEntrySource = 'distill' | 'projection' | 'manual'
+
+/** 一条记忆条目（管理面列表项）。 */
+export interface MemoryEntryView {
+    /** 条目序号（跨段连续，0 起；编辑/删除按此定位——前端拿到列表后回传）。 */
+    index: number
+    text: string
+    source: MemoryEntrySource
+    /** 所属二级标题（如 `## 自动蒸馏`）。 */
+    section: string
+}
+
+/** 某治理域的记忆视图（列表 RPC 返回）。 */
+export interface MemoryDomainView {
+    /** 该域 md 的绝对路径（管理面「查看原文」用）。 */
+    filePath: string
+    locked: boolean
+    lockedAt: string | null
+    lockReason: string | null
+    entries: MemoryEntryView[]
+}
+
+/** 判定条目来源：按所属二级标题归类。 */
+function sourceForHeading(heading: string): MemoryEntrySource {
+    if (heading.trim() === DISTILL_HEADING.trim()) return 'distill'
+    if (/^##\s*(决策与约定|备注)\s*$/.test(heading.trim())) return 'manual'
+    return 'projection'
+}
+
+/**
+ * 扫描 md，收集所有 `- ` 条目（带行号定位、来源、所属段）。
+ * 返回 descriptors：第 i 项对应 entries[i]，lineIndex 指向 md.split('\n') 的下标。
+ */
+function collectEntryLines(md: string): { descriptors: Array<MemoryEntryView & { lineIndex: number }> } {
+    const lines = md.split('\n')
+    let heading = ''
+    const descriptors: Array<MemoryEntryView & { lineIndex: number }> = []
+    let idx = 0
+    lines.forEach((line, i) => {
+        if (/^##\s+\S/.test(line)) {
+            heading = line.trim()
+            return
+        }
+        const m = /^(\s*)-\s+(.*)$/.exec(line)
+        if (m !== null && m[2].trim() !== '') {
+            descriptors.push({
+                index: idx++,
+                text: m[2].trim(),
+                source: sourceForHeading(heading),
+                section: heading === '' ? '(文件头)' : heading,
+                lineIndex: i,
+            })
+        }
+    })
+    return { descriptors }
+}
+
+/** 读某治理域的记忆视图（条目列表 + 锁状态 + 文件路径）。 */
+export function readDomainMemory(
+    kind: MemoryGovernDomain,
+    employeeId: string,
+    teamId: string,
+): MemoryDomainView {
+    const filePath = governPath(kind, employeeId, teamId)
+    const lock = readManualLock(filePath)
+    if (filePath === '') {
+        return { filePath: '', locked: false, lockedAt: null, lockReason: null, entries: [] }
+    }
+    const md = readMd(filePath)
+    const { descriptors } = collectEntryLines(md)
+    return {
+        filePath,
+        locked: lock.locked,
+        lockedAt: lock.lockedAt,
+        lockReason: lock.reason,
+        entries: descriptors.map(({ index, text, source, section }) => ({ index, text, source, section })),
+    }
+}
+
+/** 查某治理域锁状态（管理面「锁定状态展示」用）。 */
+export function readDomainLock(
+    kind: MemoryGovernDomain,
+    employeeId: string,
+    teamId: string,
+): ManualLockState {
+    return readManualLock(governPath(kind, employeeId, teamId))
+}
+
+/**
+ * 人手段标题（系统重写时**保留磁盘内容**）：记忆管理「新增」写这里。
+ *
+ * 为什么不是写 `## 自动蒸馏`：那一段归模型独占写，人写进去会在下一轮蒸馏被整段替换。
+ * 人手段与蒸馏段并存、互不覆盖，所以人工新增**不需要落锁**（蒸馏照常跑）。
+ */
+const MANUAL_HEADING = '## 决策与约定'
+
+/**
+ * 人工新增一条记忆条目到人手段（`## 决策与约定`；没有该段则新建在文末）。
+ *
+ * 与 {@link editDomainEntry} / {@link deleteDomainEntry} 的差别：本操作**不落人工锁**——
+ * 人手段本来就不被系统重写覆盖（见 rewriteTeamState 的保留规则），锁住蒸馏反而是副作用。
+ *
+ * @param text - 条目正文（内部换行 / 连续空白折叠成单空格，保证一行一条）。
+ * @returns 是否写入成功（域路径非法 / 正文为空 → false）。
+ */
+export function appendDomainEntry(
+    kind: MemoryGovernDomain,
+    employeeId: string,
+    teamId: string,
+    text: string,
+): boolean {
+    const filePath = governPath(kind, employeeId, teamId)
+    if (filePath === '') return false
+    const norm = text.replace(/\s+/g, ' ').trim()
+    if (norm === '') return false
+    const md = readMd(filePath)
+    const lines = md.trim() === '' ? [] : md.split('\n')
+    const start = lines.findIndex((l) => l.trim() === MANUAL_HEADING)
+    if (start === -1) {
+        const base = md.replace(/\s*$/, '')
+        const next = `${base === '' ? '' : `${base}\n\n`}${MANUAL_HEADING}\n\n- ${norm}\n`
+        writeMd(filePath, next)
+        return true
+    }
+    // 段内最后一个非空行之后插入（保持段内条目连续，不污染下一个二级标题）。
+    let end = lines.length
+    for (let i = start + 1; i < lines.length; i++) {
+        if (/^##\s+\S/.test(lines[i]!)) {
+            end = i
+            break
+        }
+    }
+    let insertAt = start + 1
+    for (let i = start + 1; i < end; i++) {
+        if (lines[i]!.trim() !== '') insertAt = i + 1
+    }
+    const next = [...lines.slice(0, insertAt), `- ${norm}`, ...lines.slice(insertAt)].join('\n')
+    writeMd(filePath, next.endsWith('\n') ? next : `${next}\n`)
+    return true
+}
+
+/** 人工编辑某条目文本（改完落锁）。返回是否成功（序号越界 → false）。 */
+export function editDomainEntry(
+    kind: MemoryGovernDomain,
+    employeeId: string,
+    teamId: string,
+    index: number,
+    newText: string,
+): boolean {
+    const filePath = governPath(kind, employeeId, teamId)
+    if (filePath === '') return false
+    const md = readMd(filePath)
+    const lines = md.split('\n')
+    const { descriptors } = collectEntryLines(md)
+    const target = descriptors[index]
+    if (target === undefined) return false
+    const trimmed = newText.replace(/\s+/g, ' ').trim()
+    if (trimmed === '') return false
+    // 保留该行 `- ` 前的缩进，只替换正文。
+    const indent = /^(\s*)-\s+/.exec(lines[target.lineIndex]!)?.[1] ?? '- '
+    lines[target.lineIndex] = `${indent}- ${trimmed}`
+    writeMd(filePath, lines.join('\n'))
+    setManualLock(filePath, `人工编辑条目（#${index}）`)
+    return true
+}
+
+/** 人工删除单条（删完落锁；被删条目因锁生效不再被蒸馏复活）。返回是否成功。 */
+export function deleteDomainEntry(
+    kind: MemoryGovernDomain,
+    employeeId: string,
+    teamId: string,
+    index: number,
+): boolean {
+    const filePath = governPath(kind, employeeId, teamId)
+    if (filePath === '') return false
+    const md = readMd(filePath)
+    const { descriptors } = collectEntryLines(md)
+    const target = descriptors[index]
+    if (target === undefined) return false
+    const lines = md.split('\n')
+    lines.splice(target.lineIndex, 1)
+    writeMd(filePath, lines.join('\n'))
+    setManualLock(filePath, `人工删除条目（#${index}）`)
+    return true
+}
+
+/** 清空某域 `## 自动蒸馏` 整段（删完落锁；蒸馏段自此冻结直到解锁）。返回是否成功。 */
+export function clearDomainDistill(
+    kind: MemoryGovernDomain,
+    employeeId: string,
+    teamId: string,
+): boolean {
+    const filePath = governPath(kind, employeeId, teamId)
+    if (filePath === '') return false
+    const md = readMd(filePath)
+    const lines = md.split('\n')
+    const start = lines.findIndex((l) => l.trim() === DISTILL_HEADING.trim())
+    if (start === -1) {
+        // 没有蒸馏段也算「清空成功」（幂等），但仍落锁——人明确要求这段别再被模型写。
+        setManualLock(filePath, '人工清空蒸馏段（原无蒸馏段）')
+        return true
+    }
+    let end = lines.length
+    for (let i = start + 1; i < lines.length; i++) {
+        if (/^##\s+\S/.test(lines[i]!)) {
+            end = i
+            break
+        }
+    }
+    // 连同标题前后的空行一并清掉，避免留一串空行。
+    let from = start
+    while (from > 0 && lines[from - 1]!.trim() === '') from--
+    lines.splice(from, end - from)
+    const joined = lines.join('\n').replace(/\n{3,}$/, '\n\n')
+    writeMd(filePath, joined.endsWith('\n') ? joined : `${joined}\n`)
+    setManualLock(filePath, '人工清空蒸馏段')
+    return true
+}
+
+/** 解锁某治理域（删除 sidecar 锁文件；此后蒸馏恢复可整段替换）。 */
+export function unlockDomain(kind: MemoryGovernDomain, employeeId: string, teamId: string): void {
+    clearManualLock(governPath(kind, employeeId, teamId))
 }

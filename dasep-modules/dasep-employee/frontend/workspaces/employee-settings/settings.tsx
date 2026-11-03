@@ -62,6 +62,56 @@ async function fetchEffectivePaths(): Promise<EffectivePaths | null> {
   }
 }
 
+/* ── P1-4 记忆管理：RPC 类型与取数 ────────────────────────────────────────── */
+
+type MemoryEntrySource = "distill" | "projection" | "manual";
+type MemoryGovernDomain = "self" | "team" | "team-member";
+
+interface MemoryEntryView {
+  index: number;
+  text: string;
+  source: MemoryEntrySource;
+  section: string;
+}
+interface MemoryDomainView {
+  filePath: string;
+  locked: boolean;
+  lockedAt: string | null;
+  lockReason: string | null;
+  entries: MemoryEntryView[];
+}
+interface MemoryListResult {
+  self: MemoryDomainView;
+  team: MemoryDomainView | null;
+  teamMember: MemoryDomainView | null;
+}
+interface EmployeeLite {
+  id: string;
+  name: string;
+}
+interface TeamLite {
+  id: string;
+  name: string;
+}
+
+/** 拉员工 / 团队下拉选项（失败回空，页面按空态兜住，不炸其它 tab）。 */
+async function fetchEmployees(): Promise<EmployeeLite[]> {
+  try {
+    const list = await dshRpc.call<Array<{ id: string; name: string }>>("dasep-employee/employee/list", { args: {} });
+    return (list ?? []).map((e) => ({ id: e.id, name: e.name }));
+  } catch {
+    return [];
+  }
+}
+async function fetchTeams(): Promise<TeamLite[]> {
+  try {
+    const list = await dshRpc.call<Array<{ id: string; name: string }>>("dasep-employee/employee/teamList", { args: {} });
+    return (list ?? []).map((t) => ({ id: t.id, name: t.name }));
+  } catch {
+    return [];
+  }
+}
+
 /** 改动合并窗口：连续调数字 / 连点开关时只在停手后写一次盘。 */
 const SAVE_DEBOUNCE_MS = 300;
 
@@ -115,6 +165,12 @@ const TABS = [
     label: "长会话",
     title: "长会话",
     sub: "统一长会话分层模型的配置面：滑动窗口 / 历史摘要 / 长期记忆 / 群聊投喂截断与长消息兜底的开关与阈值。与主程序「设置-通用 · 长会话」同构但独立持久化；默认值沿用调研结论（compaction 0.8 / retain 0.16 / 投喂截断 400）。滑动窗口注入、群聊历史摘要、投喂截断与长消息兜底已接线（P0-2/P0-3），长期记忆检索待 P1 落地。",
+  },
+  {
+    id: "memory",
+    label: "记忆管理",
+    title: "记忆管理",
+    sub: "查看和治理数字员工的长期记忆（SELF.md / TEAM.md / 群内成员 md）里的条目：哪些是模型自动蒸馏、哪些是任务板投影、哪些是人手写。可以新增 / 编辑 / 删除 / 清空蒸馏段；做过编辑 / 删除 / 清空后该文件会被「锁定」，模型蒸馏不会再覆盖你改的内容，解锁后恢复（手动新增写进人手段，不影响蒸馏）。",
   },
   {
     id: "routine",
@@ -270,6 +326,270 @@ function SegRow(props: {
         ))}
       </div>
     </div>
+  );
+}
+
+/* ── P1-4 记忆管理页（只读列表 + 治理操作；不套用自动落盘模型） ──────────── */
+
+const SOURCE_LABEL: Record<MemoryEntrySource, string> = {
+  distill: "蒸馏",
+  projection: "投影",
+  manual: "手动",
+};
+
+function MemoryManager() {
+  const [employees, setEmployees] = useState<EmployeeLite[]>([]);
+  const [teams, setTeams] = useState<TeamLite[]>([]);
+  const [employeeId, setEmployeeId] = useState("");
+  const [teamId, setTeamId] = useState("");
+  const [scope, setScope] = useState<MemoryGovernDomain>("self");
+  const [data, setData] = useState<MemoryListResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [addDraft, setAddDraft] = useState("");
+
+  useEffect(() => {
+    void (async () => {
+      const [emps, tms] = await Promise.all([fetchEmployees(), fetchTeams()]);
+      setEmployees(emps);
+      setTeams(tms);
+      if (emps.length > 0) setEmployeeId(emps[0]!.id);
+      if (tms.length > 0) setTeamId(tms[0]!.id);
+    })();
+  }, []);
+
+  const load = useCallback(async () => {
+    if (employeeId === "") return;
+    setLoading(true);
+    try {
+      const res = await dshRpc.call<MemoryListResult>("dasep-employee/employee/memoryList", {
+        args: { employeeId, teamId: teamId || undefined },
+      });
+      setData(res);
+    } catch (e) {
+      toast(`读取记忆失败：${e instanceof Error ? e.message : String(e)}`, { kind: "error" });
+      setData(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [employeeId, teamId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  /** 当前作用域对应的视图（self 总有；team/team-member 需选了团队才有）。 */
+  const current: MemoryDomainView | null =
+    data === null
+      ? null
+      : scope === "self"
+        ? data.self
+        : scope === "team"
+          ? data.team
+          : data.teamMember;
+
+  const run = async (method: string, args: Record<string, unknown>) => {
+    setBusy(true);
+    try {
+      await dshRpc.call(method, { args: { employeeId, teamId: teamId || undefined, ...args } });
+      await load();
+    } catch (e) {
+      toast(`操作失败：${e instanceof Error ? e.message : String(e)}`, { kind: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startEdit = (entry: MemoryEntryView) => {
+    setEditingIndex(entry.index);
+    setEditDraft(entry.text);
+  };
+  const commitEdit = async () => {
+    if (editingIndex === null) return;
+    await run("dasep-employee/employee/memoryEditEntry", { domain: scope, index: editingIndex, text: editDraft });
+    setEditingIndex(null);
+    setEditDraft("");
+  };
+  /** 人工新增一条：写进人手段「决策与约定」，不锁蒸馏段（见后端 appendDomainEntry 注释）。 */
+  const commitAdd = async () => {
+    const text = addDraft.trim();
+    if (text === "") return;
+    await run("dasep-employee/employee/memoryAddEntry", { domain: scope, text });
+    setAddDraft("");
+  };
+
+  return (
+    <>
+      <Group
+        title="作用域"
+        hint="选一个员工，再选一个团队（团队共享 / 群内成员视角需要团队）。条目按来源标注：蒸馏=模型自动总结、投影=任务板自动生成、手动=人写。"
+      />
+      <div className={styles.row}>
+        <div className={styles.rowMain}>
+          <div className={styles.lb}>员工</div>
+          <div className={styles.ds}>选要看哪个员工的长期记忆。</div>
+        </div>
+        <select
+          className={s.modelSel}
+          value={employeeId}
+          onChange={(e) => setEmployeeId(e.target.value)}
+        >
+          {employees.map((e) => (
+            <option key={e.id} value={e.id}>
+              {e.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className={styles.row}>
+        <div className={styles.rowMain}>
+          <div className={styles.lb}>团队</div>
+          <div className={styles.ds}>看「团队共享」或「群内成员」视角时需要。</div>
+        </div>
+        <select className={s.modelSel} value={teamId} onChange={(e) => setTeamId(e.target.value)}>
+          <option value="">（不选团队）</option>
+          {teams.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <SegRow
+        label="记忆域"
+        desc="员工私有 SELF.md（跨团队个人状态）/ 团队共享 TEAM.md（全队看）/ 群内成员视角（该员工在这个群里的上下文）。"
+        value={scope}
+        options={[
+          { value: "self", label: "员工私有 SELF" },
+          { value: "team", label: "团队共享 TEAM" },
+          { value: "team-member", label: "群内成员视角" },
+        ]}
+        onChange={(v) => setScope(v as MemoryGovernDomain)}
+      />
+
+      <Group title="记忆条目" hint="做过人工编辑 / 删除 / 清空后，该文件会被锁定，模型蒸馏不再覆盖；点「解锁」恢复。" />
+
+      <div className={s.addRow}>
+        <textarea
+          className={s.editArea}
+          value={addDraft}
+          onChange={(ev) => setAddDraft(ev.target.value)}
+          placeholder="手动添加一条记忆（写进「决策与约定」，模型蒸馏不会覆盖）"
+          rows={2}
+          aria-label="新增记忆条目"
+        />
+        <button
+          type="button"
+          className={`${s.dirBtn} ${s.dirBtnPrimary}`}
+          disabled={busy || addDraft.trim() === ""}
+          onClick={() => void commitAdd()}
+        >
+          新增
+        </button>
+      </div>
+
+      {current !== null && current.locked && (
+        <div className={s.lockBanner} role="status">
+          <span>
+            已人工锁定（{current.lockReason ?? "人工改动"}
+            {current.lockedAt ? `，${current.lockedAt.slice(0, 16).replace("T", " ")}` : ""}）：模型蒸馏不会再覆盖本段，你改的内容不会被复活。
+          </span>
+          <button
+            type="button"
+            className={`${s.dirBtn} ${s.dirBtnPrimary}`}
+            disabled={busy}
+            onClick={() => void run("dasep-employee/employee/memoryUnlock", { domain: scope })}
+          >
+            解锁
+          </button>
+        </div>
+      )}
+
+      {current !== null && current.filePath !== "" && (
+        <div className={s.filePathLine}>
+          原文文件：<code>{current.filePath}</code>
+        </div>
+      )}
+
+      {loading ? (
+        <div className={styles.ds}>读取中…</div>
+      ) : current === null || current.entries.length === 0 ? (
+        <div className={styles.ds}>该作用域暂时没有记忆条目。</div>
+      ) : (
+        <div className={s.entryList}>
+          {current.entries.map((e) => (
+            <div key={e.index} className={s.entryRow}>
+              <div className={s.entryHead}>
+                <span className={`${s.srcBadge} ${s[`src_${e.source}`]}`}>{SOURCE_LABEL[e.source]}</span>
+                <span className={s.entrySection}>{e.section}</span>
+                <span className={s.entryOps}>
+                  {editingIndex === e.index ? (
+                    <>
+                      <button type="button" className={s.opBtn} onClick={() => void commitEdit()} disabled={busy}>
+                        保存
+                      </button>
+                      <button
+                        type="button"
+                        className={s.opBtn}
+                        onClick={() => {
+                          setEditingIndex(null);
+                          setEditDraft("");
+                        }}
+                      >
+                        取消
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button type="button" className={s.opBtn} onClick={() => startEdit(e)} disabled={busy}>
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className={`${s.opBtn} ${s.opDanger}`}
+                        onClick={() => void run("dasep-employee/employee/memoryDeleteEntry", { domain: scope, index: e.index })}
+                        disabled={busy}
+                      >
+                        删除
+                      </button>
+                    </>
+                  )}
+                </span>
+              </div>
+              {editingIndex === e.index ? (
+                <textarea
+                  className={s.editArea}
+                  value={editDraft}
+                  onChange={(ev) => setEditDraft(ev.target.value)}
+                  rows={2}
+                />
+              ) : (
+                <div className={s.entryText}>{e.text}</div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {current !== null && current.entries.some((e) => e.source === "distill") && (
+        <div className={s.entryFoot}>
+          <button
+            type="button"
+            className={`${s.dirBtn} ${s.opDanger}`}
+            disabled={busy}
+            onClick={() => {
+              if (window.confirm("清空本域「自动蒸馏」整段？清空后模型蒸馏将被锁定，不再覆盖。")) {
+                void run("dasep-employee/employee/memoryClearDistill", { domain: scope });
+              }
+            }}
+          >
+            清空蒸馏段
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1146,6 +1466,8 @@ export default function EmployeeSettings() {
               </div>
             </>
           )}
+
+          {tab === "memory" && <MemoryManager />}
 
           {tab === "routine" && (
             <>

@@ -37,6 +37,9 @@
  * 测试里用内存假实现。不 import DSH、不 import 数据库。
  */
 import type { Assignment, EngineForExecutor, Executor, Ticket, TicketInput, WorkerReport } from './ticket-core/index.ts'
+import { getDefaultLogger } from '@dasep-ai/common'
+
+const log = () => getDefaultLogger('dasep-employee.ticket-executor')
 
 /** 三种汇报状态里「可以带开放问题」的那些（`ready` 带问题会被引擎拒：questionWithResult）。 */
 const ASKING_STATES: ReadonlySet<WorkerReport['state']> = new Set(['progress', 'waiting', 'blocked', 'failed'])
@@ -196,7 +199,12 @@ export class TicketExecutor implements Executor {
         const previous = this.chains.get(key) ?? Promise.resolve()
         const chain: Promise<void> = previous
             .then(() => this.drain(key))
-            .catch(() => {})
+            .catch((err: unknown) => {
+                log().warn('执行队列链异常（已吞掉避免未处理拒绝；drain 抛错不会被看门狗看到）', {
+                    where: 'dasep-employee/domain/ticket-executor#enqueue',
+                    fields: { key, error: String(err) },
+                })
+            })
             .finally(() => {
                 this.draining.delete(key)
                 // 自己就是最后一条链才摘，否则会把后来者挤掉。

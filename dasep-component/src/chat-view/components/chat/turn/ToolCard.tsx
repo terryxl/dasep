@@ -27,8 +27,6 @@ import { summarizeToolArgs, toolCategory, type ToolCategory } from "../projectio
 import { JsonTree, tryParseJson } from "../markdown/JsonTree";
 import { MarkdownText } from "../markdown/MarkdownText";
 import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
-import { getDefaultLogger } from '@dasep-ai/common'
-const log = getDefaultLogger("dasep-ui.tool-card")
 import { usePendingFocusCallId, clearFocusTool } from "../../../store/toolFocusStore";
 import { stripSentinel } from "../../../lib/toolNotFound";
 

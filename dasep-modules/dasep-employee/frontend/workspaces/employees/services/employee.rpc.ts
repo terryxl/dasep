@@ -249,6 +249,8 @@ export const EMPLOYEE_METHODS = {
   approvalRespond: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/approvalRespond`,
   // S22 审计双记（employeeId + userId 留痕；S24 审计报表复用）
   auditList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/auditList`,
+  // P0-5 记忆面月度成本聚合（dasep_audit 里 memory/* 事件按月×员工×团队×action 汇总）
+  memoryCost: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/memoryCost`,
   // S25 IM 桥接绑定（外部会话键 ↔ 员工/群聊；绑定管理在员工/群聊详情）
   imBindings: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBindings`,
   imBind: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imBind`,
@@ -661,6 +663,30 @@ export interface AuditRecordWire {
 }
 
 /**
+ * P0-5 记忆面月度成本聚合行 wire（对齐 backend MemoryCostRow）。
+ *
+ * token 来自 dasep_audit.detail_json 的 inputTokens/outputTokens —— 记忆面调用无供应商
+ * usage，全部为 ≈3.6 字/token 的估算值（detail_json.estimated=true），页面要带「估算」标注，
+ * 不要与任务审计页的供应商精确 token 相加。
+ *
+ * employeeId=null 且 action='memory/distill' 的行 = 主程序蒸馏（distill-main 桶，由 host
+ * 复用员工审计通道写入），前端要单独标「主程序蒸馏」。
+ */
+export interface MemoryCostRowWire {
+  /** 本地时区月份桶（YYYY-MM）。 */
+  month: string
+  /** 员工 UUID（human 触发 / 主程序蒸馏桶 = null）。 */
+  employeeId: string | null
+  /** 团队 UUID（可空）。 */
+  teamId: string | null
+  /** memory/summarize / memory/distill / memory/retrieve。 */
+  action: string
+  inputTokens: number
+  outputTokens: number
+  calls: number
+}
+
+/**
  * 四类待办汇总 wire（对齐 backend `PendingSummary`）。
  *
  * `notify` 是**后端现读**的提醒开关：巡检每轮都拿到最新值，人改完设置最多 60 秒生效，
@@ -672,6 +698,13 @@ export interface PendingSummaryWire {
   approval: number
   review: number
   notify: boolean
+  /**
+   * 降级标记：某一类计数查询失败、按 0 兜底时为 true（对齐后端 `PendingSummary.degraded`）。
+   *
+   * 巡检必须据此**跳过本轮的增量比较**：失败那轮少报 → 恢复那轮数字变大 → 被当成「新增待办」，
+   * 于是抖一次重复弹一次提醒（巡检纪律是「只在增加时提醒」）。
+   */
+  degraded?: boolean
 }
 
 /**
@@ -933,6 +966,9 @@ export function useEmployeeRpc() {
       // S22 审计查询（employeeId/userId 双记维度过滤；before 游标降序分页）
       auditList: (filter?: { employeeId?: string; userId?: string; teamId?: string; action?: string; limit?: number; before?: number }) =>
         rpc.call<AuditRecordWire[]>(EMPLOYEE_METHODS.auditList, { args: filter ?? {} }),
+      // P0-5 记忆面月度成本聚合（只读；入参全可选；token 为 ≈3.6 字/token 估算值）
+      memoryCost: (filter?: { employeeId?: string; teamId?: string; action?: string; month?: string }) =>
+        rpc.call<MemoryCostRowWire[]>(EMPLOYEE_METHODS.memoryCost, { args: filter ?? {} }),
       // S25 IM 桥接绑定（对齐 backend imBindings/imBind/imUnbind；targetKind 用当前对象）
       imBindings: () => rpc.call<ImBindingWire[]>(EMPLOYEE_METHODS.imBindings, { args: {} }),
       // A5（2026-10-31）：takeover=true 表示「明知该会话已绑给别人，仍要改绑」——

@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useModelCatalog, type CatalogModelRow } from "../../hooks/useModelCatalog"
+import { getModelLabel, getModelSelection, setModelLabel } from "../../store/modelStore";
 import type { ModelSelection } from "../../services/types";
 import { activeEffortId, autoEffortOptions, EFFORT_AUTO_ID, effortOptions } from "./catalogView.ts";
 import { ICONS, IconCaret } from "@dasep-ai/component"
 import home from "../../styles/home.module.scss";
 import { friendlyModelError } from "../../services/modelProfile.ts";
 import { createRpcClient, type RpcClient } from "../../services/client.ts";
-import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
-import { errorFields } from '../../services/log.ts'
+import { getDefaultLogger } from '@dasep-ai/common'
 const log = getDefaultLogger("dasep-ui.model-picker")
 
 /**
@@ -26,8 +26,10 @@ const log = getDefaultLogger("dasep-ui.model-picker")
  * 点档位 = 对该模型下发 `session/selectModel`（模型不同则连模型一起切）。
  * 两级面板与主弹层之间留 180ms 桥接计时器，鼠标跨缝不闪断。
  *
- * 列表不是前端写死的：`useModelCatalog()` 走 DSH `session/modelCatalog`，
+ * 列表不是前端写死的：`useModelCatalog(open)` 走 DSH `session/modelCatalog`，
  * 即用户配好凭据的 provider 与其真实可用模型（含 reasoning 档位）。
+ * **只在弹层打开时才拉**（`session/modelCatalog` + `settings/describe` 都很重）；
+ * 关闭态按钮文案用 modelStore 上次的显示名兜底，不会因为不加载目录而变成「选择模型」。
  *
  * **只列用户自己配的路由**：钩子已按「已声明路由」（`llm-pi-ai.providers` 的 key）
  * 过滤过一轮，DSH 基座自带的 `deepseek-official` / `deepseek-account` 不会出现在
@@ -98,8 +100,21 @@ export default function ModelPicker({
   /** 档位子菜单的 top（与「思考强度」行齐顶）；`null` = 收起。 */
   const [effortTop, setEffortTop] = useState<number | null>(null);
 
+  // 模型目录（`session/modelCatalog` + `settings/describe`）只在**下拉打开时**才加载：
+  // 前者要遍历所有 provider 逐个 listModels、后者拉全量设置，是进对话页最重的一对请求，
+  // 而工具条上只需要一个名字。关闭态用 modelStore 里上次的显示名兜底（见 fallbackName）。
   const { groups, failures, current, currentRow, status, error, reload, select, applying, applyError } =
-    useModelCatalog();
+    useModelCatalog(open);
+
+  /** 目录未加载时按钮文案兜底：上次展示过的显示名（按 provider/model 校验，不会串）。 */
+  const [fallbackName, setFallbackName] = useState<string | null>(() => getModelLabel(getModelSelection()));
+
+  // 目录读到当前模型后记下显示名，供下次冷启动（还没打开过下拉）兜底
+  useEffect(() => {
+    if (current === null || currentRow === null) return;
+    setModelLabel(current, currentRow.model.name);
+    setFallbackName(currentRow.model.name);
+  }, [current, currentRow]);
 
   /** 每个模型各自的档位策略（key = `provider:model`，与 config defaultModels.llm.id 同格式）。
    *  值 = `auto`（该模型走自动判定）| 具体档位（手动）；**模型没写 = 用目录 defaultEffort，不干预**。
@@ -210,9 +225,10 @@ export default function ModelPicker({
     closeDetail();
   };
 
-  // 按钮文字：目录里的显示名 → 回落 provider/model → 什么都没读到时给个占位
+  // 按钮文字：目录里的显示名 → 上次记住的显示名 → 回落 provider/model → 什么都没读到时给个占位
   const label =
     currentRow?.model.name ??
+    fallbackName ??
     (current !== null ? `${current.provider}/${current.model}` : status === "loading" ? "读取中…" : "选择模型");
   // tooltip 里的档位：优先用目录声明的显示名（如「高」），声明里找不到再亮原 id
   const activeEffort = activeEffortId(current, currentRow?.model);
@@ -329,7 +345,9 @@ export default function ModelPicker({
             >
               {empty ? (
                 <div className={home.modelNote}>
-                  {status === "loading" ? (
+                  {/* `idle` 也算加载中：目录改为打开才拉，开的第一帧 status 还是 idle，
+                      不并进来会先闪一下「还没配置模型」再变「正在读取」。 */}
+                  {status === "loading" || status === "idle" ? (
                     "正在读取 DSH 模型目录…"
                   ) : error !== null ? (
                     <>

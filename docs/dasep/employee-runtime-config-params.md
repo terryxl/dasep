@@ -93,7 +93,7 @@
 
 ## I. 实体级设置（已有列，缺 UI；不属于本次「动态参数」主体）
 
-- 员工级：`model`、`sandboxMode`、`contextMode`、`credentialScope`、`capabilityAllowlist`、`capabilityTags`、`status`（`types.ts:23` Employee）
+- 员工级：`model`、`sandboxMode`、`contextMode`【**已下线（P2-1）**：假开关，装配链已停止消费，列保留】、`credentialScope`、`capabilityAllowlist`、`capabilityTags`、`status`（`types.ts:23` Employee）
 - 团队级：`workspacePath`、`sandboxMode`、`credentialScope`、`leadEmployeeId`（`types.ts:86` Team）
 
 ## 落地顺序建议

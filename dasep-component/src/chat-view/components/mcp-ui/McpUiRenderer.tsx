@@ -18,8 +18,6 @@ import { createPortal } from "react-dom";
 import { AppRenderer, type AppRendererProps } from "@mcp-ui/client";
 import { Overlay } from "@dasep-ai/component"
 import { useChatFormDisplayMode } from "../../store/chatFormDisplayStore";
-import { getDefaultLogger } from '@dasep-ai/common'
-const log = getDefaultLogger("dasep-ui.mcp-ui-renderer")
 
 export interface McpUiRendererProps {
   /** 关联的工具名（透传给 AppRenderer）。 */

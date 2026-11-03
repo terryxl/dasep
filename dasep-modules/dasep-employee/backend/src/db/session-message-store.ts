@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto'
 import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
 // P1-2：FTS5 检索索引维护（写入单点：append 成功后同步索引，失败 warn 不阻断）。
-import { indexMessageFts } from './longconv-fts.ts'
+import { indexMessageFts, deleteMessageFts } from './longconv-fts.ts'
 
 const log = () => getDefaultLogger('dasep-employee.store')
 const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/session-message-store.ts' }
@@ -183,16 +183,18 @@ export function createSessionMessageStore(db: IAppDb) {
   async function removeRange(sessionId: string, fromSeq: number, toSeq: number): Promise<number> {
     const lo = Math.min(fromSeq, toSeq)
     const hi = Math.max(fromSeq, toSeq)
-    const countRows = await db.query<{ n: number }>(
-      'SELECT COUNT(*) AS n FROM dasep_session_message WHERE session_id = ? AND seq >= ? AND seq <= ?',
+    const rows = await db.query<{ id: string }>(
+      'SELECT id FROM dasep_session_message WHERE session_id = ? AND seq >= ? AND seq <= ?',
       [sessionId, lo, hi],
     )
-    const removed = countRows.length > 0 ? Number(countRows[0].n) : 0
+    const removed = rows.length
     if (removed === 0) return 0
     await db.exec(
       'DELETE FROM dasep_session_message WHERE session_id = ? AND seq >= ? AND seq <= ?',
       [sessionId, lo, hi],
     )
+    // P2-4：同步物理清理 FTS 索引行（失败 warn 不阻断删除）。
+    await deleteMessageFts(db, { messageIds: rows.map((r) => String(r.id)), source: 'session' })
     return removed
   }
 
@@ -201,28 +203,32 @@ export function createSessionMessageStore(db: IAppDb) {
     const uniq = [...new Set(ids.filter((x): x is string => typeof x === 'string' && UUID_RE.test(x)))]
     if (uniq.length === 0) return 0
     const placeholders = uniq.map(() => '?').join(', ')
-    const countRows = await db.query<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM dasep_session_message WHERE session_id = ? AND id IN (${placeholders})`,
+    const rows = await db.query<{ id: string }>(
+      `SELECT id FROM dasep_session_message WHERE session_id = ? AND id IN (${placeholders})`,
       [sessionId, ...uniq],
     )
-    const removed = countRows.length > 0 ? Number(countRows[0].n) : 0
+    const removed = rows.length
     if (removed === 0) return 0
     await db.exec(
       `DELETE FROM dasep_session_message WHERE session_id = ? AND id IN (${placeholders})`,
       [sessionId, ...uniq],
     )
+    // P2-4：同步物理清理 FTS 索引行（失败 warn 不阻断删除）。
+    await deleteMessageFts(db, { messageIds: rows.map((r) => String(r.id)), source: 'session' })
     return removed
   }
 
   /** 清空某会话全部镜像消息（映射摘除联动；幂等）。 */
   async function removeBySession(sessionId: string): Promise<number> {
-    const countRows = await db.query<{ n: number }>(
-      'SELECT COUNT(*) AS n FROM dasep_session_message WHERE session_id = ?',
+    const rows = await db.query<{ id: string }>(
+      'SELECT id FROM dasep_session_message WHERE session_id = ?',
       [sessionId],
     )
-    const removed = countRows.length > 0 ? Number(countRows[0].n) : 0
+    const removed = rows.length
     if (removed === 0) return 0
     await db.exec('DELETE FROM dasep_session_message WHERE session_id = ?', [sessionId])
+    // P2-4：同步物理清理 FTS 索引行（失败 warn 不阻断删除）。
+    await deleteMessageFts(db, { messageIds: rows.map((r) => String(r.id)), source: 'session' })
     return removed
   }
 

@@ -7,7 +7,8 @@
  *
  * 索引维护（写入单点，方案 A 同款哲学）：`session-message-store.append` 与
  * `chat-store.send` 成功后各调一次 `indexMessageFts`；失败 warn 不阻断（fail-open），
- * 消息入库不受影响。删除不做物理清理——检索 JOIN 回源表自然过滤已删消息（幽灵行不返回）。
+ * 消息入库不受影响。删除联动（P2-4）：删源行时同链路调 `deleteMessageFts` /
+ * `deleteFtsBySessionIds` 物理删 FTS 行；读侧 LEFT JOIN 仍兜底（双保险）。
  *
  * 检索（`createLongConvFtsRetriever`）：
  *   - scope 过滤（MemoryScope）：self = 该员工全部会话维度消息（chat/test/task，owner=employeeId）；
@@ -83,6 +84,78 @@ export async function indexMessageFts(db: IAppDb, input: FtsIndexInput): Promise
 }
 
 /**
+ * P2-4：按 message_id 批量物理清理 FTS 索引行（删除联动用）。
+ *
+ * 此前删除源行（dasep_session_message / dasep_chat_message）后 FTS 行靠 LEFT JOIN 读时过滤
+ * （幽灵行不召回），但索引体积随删除只增不减。这里在删源行的同一链路里同步删 FTS 行，
+ * 双保险：即使读侧 JOIN 逻辑漂移，索引里也不再有源已删的孤儿 token。
+ *
+ * 幂等：ids 为空直接返回；FTS 行不存在（已被清/从未索引）DELETE 0 行不报错。
+ * 失败只 warn 不抛——索引是增强项，绝不能挡删除主链路（删源行已经成功）。
+ */
+export async function deleteMessageFts(
+    db: IAppDb,
+    input: { messageIds: readonly string[]; source: FtsSource },
+): Promise<void> {
+    const ids = [...new Set(input.messageIds.filter((x): x is string => typeof x === 'string' && x !== ''))]
+    if (ids.length === 0) return
+    const ph = ids.map(() => '?').join(',')
+    try {
+        await db.exec(
+            `DELETE FROM dasep_longconv_fts WHERE source = ? AND message_id IN (${ph})`,
+            [input.source, ...ids],
+        )
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'deleteMessageFts' }, err, {
+            source: input.source,
+            count: ids.length,
+        })
+    }
+}
+
+/**
+ * P2-4：按会话维度批量物理清理 FTS 索引行（整会话/整群删除联动用）。
+ *
+ * FTS 表只存 message_id + source（不存 session_id），所以这里先从 dasep_session_message
+ * 反查出该批会话下的全部消息 id，再按 source='session' 删 FTS 行。源行（镜像）由调用方
+ * 在同事务/同链路里删；本函数只负责 FTS 索引收敛。失败 warn 不阻断。
+ */
+export async function deleteFtsBySessionIds(db: IAppDb, sessionIds: readonly string[]): Promise<void> {
+    const ids = [...new Set(sessionIds.filter((x): x is string => typeof x === 'string' && x !== ''))]
+    if (ids.length === 0) return
+    const ph = ids.map(() => '?').join(',')
+    try {
+        const rows = await db.query<{ id: string }>(
+            `SELECT id FROM dasep_session_message WHERE session_id IN (${ph})`,
+            ids,
+        )
+        await deleteMessageFts(db, { messageIds: rows.map((r) => String(r.id)), source: 'session' })
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'deleteFtsBySessionIds' }, err, { count: ids.length })
+    }
+}
+
+/**
+ * P2-4：删群时物理清理该群全部聊天室消息的 FTS 索引行（source='chat'）。
+ *
+ * 必须在 `DELETE FROM dasep_team`（FK CASCADE 清空 dasep_chat_message）**之前**调用 ——
+ * 这里用子查询 join dasep_chat_message 取该群消息 id，级联后源表行已空、就再也定位不到
+ * 这批 FTS 孤儿行了。失败 warn 不阻断删群（读侧 LEFT JOIN 仍兜底）。
+ */
+export async function deleteFtsByTeam(db: IAppDb, teamId: string): Promise<void> {
+    if (typeof teamId !== 'string' || teamId === '') return
+    try {
+        const rows = await db.query<{ id: string }>(
+            `SELECT id FROM dasep_chat_message WHERE team_id = ?`,
+            [teamId],
+        )
+        await deleteMessageFts(db, { messageIds: rows.map((r) => String(r.id)), source: 'chat' })
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'deleteFtsByTeam' }, err, { teamId })
+    }
+}
+
+/**
  * 查询词清洗：中文单字空格化 + 拆词 + 引号包裹（防 FTS 语法注入，`"` 与空词丢弃）。
  * 词间默认 AND 语义（FTS5 默认）；中文按字 AND 召回（见 spaceCjk 注释）。
  */
@@ -106,6 +179,8 @@ export function createLongConvFtsRetriever(db: IAppDb) {
         const limit = Math.min(Math.max(Math.round(topK), 1), 20)
         // scope 过滤：self → 会话维度该员工；team → 群聊聊天室该群 + 群维度子会话。
         let where = ''
+        // P2-4：main 分支才需要 JOIN dasep_main_session（仅主程序 host 建表），默认空。
+        let smJoin = ''
         const params: unknown[] = []
         if (scope.level === 'team') {
             if (scope.teamId === undefined || scope.teamId === '') return []
@@ -119,7 +194,10 @@ export function createLongConvFtsRetriever(db: IAppDb) {
             if (scope.level === 'main') {
                 // P1-3：主程序会话消息（dasep_main_session 映射存在，同一 dasep_session_message 镜像表）。
                 // 员工检索本不覆盖主程序消息；此分支供主程序任务对话检索注入用。
+                // P2-4：dasep_main_session 仅主程序 host 建表，员工侧独立运行无此表——
+                // JOIN 只在 main 分支拼接，self/member/team 检索零依赖跨侧表。
                 where = 'AND f.source = \'session\' AND sm.session_id = m.session_id'
+                smJoin = ' LEFT JOIN dasep_main_session sm ON f.source = \'session\' AND sm.session_id = m.session_id'
             } else if (scope.level === 'member' && scope.teamId !== undefined && scope.teamId !== '') {
                 where = 'AND f.source = \'session\' AND s.chat_kind = \'team\' AND s.session_key = ? AND s.employee_id = ?'
                 params.push(scope.teamId, scope.employeeId!)
@@ -135,8 +213,7 @@ export function createLongConvFtsRetriever(db: IAppDb) {
              FROM dasep_longconv_fts f
              LEFT JOIN dasep_session_message m ON f.source = 'session' AND m.id = f.message_id
              LEFT JOIN dasep_employee_session s ON f.source = 'session' AND s.session_id = m.session_id
-             LEFT JOIN dasep_main_session sm ON f.source = 'session' AND sm.session_id = m.session_id
-             LEFT JOIN dasep_chat_message c ON f.source = 'chat' AND c.id = f.message_id
+             LEFT JOIN dasep_chat_message c ON f.source = 'chat' AND c.id = f.message_id${smJoin}
              WHERE dasep_longconv_fts MATCH ? ${where}
              ORDER BY bm25(dasep_longconv_fts) LIMIT ?`,
             [q, ...params, limit],

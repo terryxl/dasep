@@ -834,9 +834,11 @@ export default function Chat({
                 // 的 source.rpcId 与之对齐 → 回填 itemId（排队段编辑/删除/提升依赖 updateQueue）。
                 void session.submit(d.text, { requestId: d.id }).then((ok) => {
                   if (ok) {
-                    // 受理成功：移出草稿段，登记排队镜像（本地 FIFO；itemId 由 follow 流回填）。
+                    // 受理成功：移出草稿段，登记排队镜像（本地 FIFO；itemId 由 inbox 投影回填）。
                     dispatchFollowupDraft(draftKey, { kind: "remove", id: d.id });
                     session.enqueueFollowup({ id: d.id, text: d.text, at: Date.now() });
+                    // 主动拉 DSH inbox 投影回填 itemId（事件流拿不到，必须读投影），让删除/编辑/提升按钮可用。
+                    if (session.sessionId) void session.refreshQueuedFromServer(session.sessionId);
                     mirrorMainMessage(d.text);
                   } else {
                     dispatchFollowupDraft(draftKey, {

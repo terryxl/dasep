@@ -231,7 +231,13 @@ export type { ActivitySnapshot, SessionRowState } from './chat-view/store/sessio
 export { buildRerunText, requestRerun } from './chat-view/store/taskRerun.ts'
 export type { RerunSource } from './chat-view/store/taskRerun.ts'
 export { requestPromptUse } from './chat-view/store/promptUse.ts'
-export type { RpcClient, LlmConfigurableProvider } from './chat-view/services/client.ts'
+export type {
+  RpcClient,
+  LlmConfigurableProvider,
+  MainMemoryListResult,
+  MainMemoryLockView,
+  MainMemoryEntry,
+} from './chat-view/services/client.ts'
 
 // ── MCP UI 渲染（任务对话页 / 数字员工单聊·群聊复用同一套）──
 export { McpUiRenderer, getMockUiForTool } from './chat-view/components/mcp-ui'

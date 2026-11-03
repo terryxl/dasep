@@ -101,8 +101,8 @@ export function getDistillLlm(): DistillLlm | null {
     return typeof v === 'function' ? (v as DistillLlm) : null
 }
 
-/** 蒸馏系统提示词（真源）。 */
-const DISTILL_SYSTEM = [
+/** 蒸馏系统提示词（真源）。导出供主程序 host 蒸馏插件按同口径估算 inputChars（P1-3 计费桥）。 */
+export const DISTILL_SYSTEM = [
     '你是数字员工的长期记忆蒸馏器。',
     '你会收到：①该作用域已有的长期记忆蒸馏笔记；②最近一轮对话中员工的自然语言回复；③上下文（员工/团队）。',
     '请从中提取**跨会话有价值的持久信息**：达成的决策、约定、用户的偏好与习惯、团队规范、' +
@@ -126,6 +126,54 @@ function cleanDistill(raw: string): string {
         .join('\n')
         .trim()
     return t
+}
+
+/**
+ * 蒸馏纯函数（P1-3 Step 3 抽出，供员工侧 distillOneScope 与主程序蒸馏插件共用）：
+ * 「已有笔记 + 本轮回复」→ LLM 合并去重 → 清洗后的新笔记（仅无序列表）。
+ *
+ * 行为契约（员工侧行为逐字节不变的关键）：
+ * - 回复 <40 字 → 返回 null（不值得一次模型调用）；
+ * - 已有笔记空 → 以「（无）」占位；非空 → 截前 1200 字；
+ * - 本轮回复截前 6000 字；LLM maxTokens=1024、timeoutMs=90_000；
+ * - 模型输出经 cleanDistill 清洗，为空 → 返回 null（调用方不写盘）。
+ * 本函数不 catch：异常冒泡给调用方（员工侧由 distillOneScope 吞掉，主程序侧 fail-open）。
+ */
+export interface RunDistillOpts {
+    llm: DistillLlm
+    /** 作用域人类可读标签（喂给模型做上下文）。 */
+    scopeLabel: string
+    /** 已有蒸馏笔记（可空串；内部按员工侧同口径截断）。 */
+    existingNotes: string
+    /** 本轮助手回复文本。 */
+    replyText: string
+    maxTokens?: number
+    timeoutMs?: number
+}
+
+export async function runDistill(o: RunDistillOpts): Promise<string | null> {
+    // 跳过无意义短回复（寒暄 / 单字确认等不值得一次模型调用）。
+    if (o.replyText.trim().length < 40) return null
+    const existingText = o.existingNotes.trim() === '' ? '（无）' : o.existingNotes.trim().slice(0, 1200)
+    const prompt = [
+        `【上下文】${o.scopeLabel}`,
+        '',
+        '【已有长期记忆蒸馏笔记】',
+        existingText,
+        '',
+        '【本轮对话中员工回复】',
+        o.replyText.trim().slice(0, 6000),
+        '',
+        '请输出更新后的长期记忆蒸馏笔记（仅无序列表）：',
+    ].join('\n')
+    const out = await o.llm({
+        system: DISTILL_SYSTEM,
+        prompt,
+        maxTokens: o.maxTokens ?? 1024,
+        timeoutMs: o.timeoutMs ?? 90_000,
+    })
+    const notes = cleanDistill(out)
+    return notes === '' ? null : notes
 }
 
 /** 取某作用域已有的蒸馏笔记（用于喂给模型做合并）。 */
@@ -185,22 +233,14 @@ async function distillOneScope(
             where: `${WHERE.file}#distillOneScope`,
             fields: { kind: scope.kind, scopeId, employeeName },
         })
-        const existing = readScopeNotes(scope).trim()
-        const existingText = existing === '' ? '（无）' : existing.slice(0, 1200)
-        const prompt = [
-            `【上下文】${scopeLabel(scope, employeeName)}`,
-            '',
-            '【已有长期记忆蒸馏笔记】',
-            existingText,
-            '',
-            '【本轮对话中员工回复】',
-            replyText.trim().slice(0, 6000),
-            '',
-            '请输出更新后的长期记忆蒸馏笔记（仅无序列表）：',
-        ].join('\n')
-        const out = await d.distillLlm({ system: DISTILL_SYSTEM, prompt, maxTokens: 1024, timeoutMs: 90_000 })
-        const notes = cleanDistill(out)
-        if (notes === '') return
+        // P1-3 Step 3：蒸馏算法抽为 runDistill 纯函数（员工侧与主程序复用，行为逐字节不变）。
+        const notes = await runDistill({
+            llm: d.distillLlm,
+            scopeLabel: scopeLabel(scope, employeeName),
+            existingNotes: readScopeNotes(scope).trim(),
+            replyText,
+        })
+        if (notes === null) return
         writeScopeNotes(scope, notes)
         // P0-5：计费归集（best-effort 回调；LLM 无 usage，按 system+prompt / notes 字符估算）。
         if (typeof d.onBilling === 'function') {
@@ -209,7 +249,8 @@ async function distillOneScope(
                 employeeId,
                 teamId: scope.kind === 'employee' ? null : scope.teamId,
                 kind,
-                inputChars: DISTILL_SYSTEM.length + prompt.length,
+                // 估算口径：提示词 ≈ system + 本轮回复（截断口径与 runDistill 一致）。
+                inputChars: DISTILL_SYSTEM.length + Math.min(replyText.trim().length, 6000),
                 outputChars: notes.length,
             })
         }
@@ -225,6 +266,36 @@ async function distillOneScope(
 }
 
 /** 由会话维度推导本次要蒸馏的作用域集合（严格隔离：每类会话只写自己的作用域）。 */
+/**
+ * 蒸馏作用域的团队是否真实存在（2026-11-03）。
+ *
+ * 群会话的 `sessionKey` 就是 teamId、任务会话的 teamId 来自任务行，而团队删除时**不级联**
+ * 这两处引用。不校验就会往 `teams/<已删团队>/TEAM.md` 写长期记忆 —— 幽灵目录，
+ * 没人会读，还占磁盘，排查时还会被当成「记忆串群」。
+ *
+ * 查库失败 → 按「存在」放行（蒸馏是增强项，不能因抖动把记忆静默丢光）。
+ */
+async function teamExists(d: MemoryDistillerDeps, teamId: string, where: string): Promise<boolean> {
+    try {
+        const team = await d.teams.get(teamId)
+        if (team === undefined) {
+            log().warn('蒸馏作用域团队不存在（跳过，避免写进幽灵目录）', {
+                where: `${WHERE.file}#${where}`,
+                teamId,
+            })
+            return false
+        }
+        return true
+    } catch (err) {
+        log().warn('团队存在性校验失败（按存在放行，避免丢记忆）', {
+            where: `${WHERE.file}#${where}`,
+            teamId,
+            error: err instanceof Error ? err.message : String(err),
+        })
+        return true
+    }
+}
+
 async function resolveScopes(
     d: MemoryDistillerDeps,
     employeeId: string,
@@ -233,6 +304,7 @@ async function resolveScopes(
 ): Promise<DistillScope[]> {
     if (chatKind === 'team' && safeId(sessionKey) !== '') {
         const teamId = sessionKey
+        if (!(await teamExists(d, teamId, 'resolveScopes'))) return []
         return [
             { kind: 'team', teamId },
             { kind: 'employee-team', teamId, employeeId },
@@ -252,6 +324,7 @@ async function resolveScopes(
         })
         const teamId = task === undefined ? '' : safeId(task.teamId ?? '')
         if (teamId === '') return []
+        if (!(await teamExists(d, teamId, 'resolveScopes'))) return []
         return [
             { kind: 'team', teamId },
             { kind: 'employee-team', teamId, employeeId },

@@ -160,11 +160,15 @@ export function getSessionListSnapshot(): SessionListState {
  *   原先却每次 `fetchAll` 都跟着 `session/list` 一起拉 —— 于是「后台会话跑着时 3s 一轮、
  *   每轮 3 个请求」。拆分后：
  *   - 高频路径（sessionActivityStore 的 3s 轮询，只为刷新 running 状态）走 `includeAux=false`，
- *     只拉 `session/list`；元数据/墓碑交给 `AUX_TTL_MS` 兜底（默认 30s 至多再拉一次）。
+ *     只拉 `session/list`；元数据/墓碑交给 `AUX_TTL_MS` 兜底（默认 5 分钟至多再拉一次）。
  *   - 事件驱动路径（挂载 / 焦点 / 删除 / 改名 / 还原）走默认 `includeAux=true`，全量刷新。
  *   - 即便高频路径跳过了 aux，只要距上次 aux 超过 TTL 也会补拉，保证不会长期陈旧。
+ *
+ * TTL 从 30s 放到 5 分钟：元数据（标题/置顶）和墓碑几乎只在用户自己操作时变，
+ * 而**每次改名/删除/置顶都会走上面的事件驱动路径立刻全量刷新**，所以兜底只需要
+ * 「防止长期陈旧」，不需要稠到 30s —— 否则后台会话一跑，侧栏每 30s 就白拉两个接口。
  */
-const AUX_TTL_MS = 30 * 1000;
+const AUX_TTL_MS = 5 * 60 * 1000;
 let lastAuxAt = 0;
 
 async function fetchAll(includeAux: boolean): Promise<void> {

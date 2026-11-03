@@ -25,7 +25,6 @@ import {
 // `#` 检索业务系统表单：触发识别与引用文本（数据源见 hooks/useBusinessForms）
 import { activeHashToken, formatViewRef, type ActiveHashToken, findFormRefSpans, findSlashSpans, type LocatedView } from '@dasep-ai/common';
 import { getDefaultLogger, sanitizeValue } from '@dasep-ai/common'
-import { errorFields } from '../../services/log.ts'
 const log = getDefaultLogger("dasep-ui.composer")
 // 已选中的 `#表单名` → 输入框里的标签底色（发送时同一份区间交给 pages/Chat 编码成 `<mcp>`）
 // 提示词引用：`/名称` 与技能同款胶囊（镜像层上色），发送时展开成模板正文（见 prompt-ref.model.ts）

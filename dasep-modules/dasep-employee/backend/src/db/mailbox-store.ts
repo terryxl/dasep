@@ -13,7 +13,9 @@
 import { randomUUID } from 'node:crypto'
 import { MAILBOX_MAX_PENDING, validateEnqueue, normalizeMailboxKind, countPending } from '../domain/index.ts'
 import { type MailboxMessage, type MailboxEnqueueInput } from '../domain/index.ts'
-import { type IAppDb } from '@dasep-ai/common'
+import { getDefaultLogger, type IAppDb } from '@dasep-ai/common'
+
+const log = () => getDefaultLogger('dasep-employee.store')
 
 interface RawMailboxRow {
     id: string
@@ -139,6 +141,19 @@ export function createMailboxStore(db: IAppDb): import('../domain/index.ts').IMa
             // T3：未达上限时设置 next_retry_at = now + nextRetryDelayMs（指数退避由调用方按 attempts 计算），
             // 恢复循环据此跳过未到期消息；转死信时 next_retry_at 置 NULL（不再调度重投）。
             // WHERE state='queued' AND dead_letter=0：已转死信/已投递的消息不再累加；cap 在单次 UPDATE 内用旧值判定。
+            //
+            // cap 下限 1（2026-11-03）：设置页把「最大重试」填成 0 / 负数 / NaN 时，
+            // `delivery_attempts + 1 >= cap` 恒真 → **第一次失败立刻进死信**，看起来像「重试机制坏了」。
+            // 语义定为「至少允许一次投递尝试」，与 `listDeadLetters` 的 limit 兜底同款。
+            const safeCap = Number.isFinite(cap) ? Math.max(1, Math.floor(cap)) : 1
+            if (safeCap !== cap) {
+                log().warn('邮箱重试上限非法，已按 1 兜底（否则首次失败即死信）', {
+                    where: 'dasep-modules/dasep-employee/backend/src/db/mailbox-store.ts#recordDeliveryFailure',
+                    id,
+                    cap,
+                    safeCap,
+                })
+            }
             const rows = await db.query<{ dead_letter: number }>(
                 `UPDATE dasep_mailbox
                  SET delivery_attempts = delivery_attempts + 1,
@@ -147,7 +162,7 @@ export function createMailboxStore(db: IAppDb): import('../domain/index.ts').IMa
                      next_retry_at = CASE WHEN delivery_attempts + 1 >= ? THEN NULL ELSE strftime('%s','now')*1000 + ? END
                  WHERE id = ? AND state = 'queued' AND dead_letter = 0
                  RETURNING dead_letter`,
-                [cap, cap, cap, nextRetryDelayMs, id],
+                [safeCap, safeCap, safeCap, nextRetryDelayMs, id],
             )
             return rows.length > 0 && rows[0]!.dead_letter === 1
         },

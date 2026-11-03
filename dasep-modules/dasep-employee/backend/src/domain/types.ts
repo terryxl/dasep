@@ -34,7 +34,9 @@ export interface Employee {
     contextMode: string
     /**
      * 长期记忆开关（2026-11-01）：true（默认）= 装配链注入 SELF.md / TEAM.md 跨会话长期状态；
-     * false = 只读当前会话历史。与 contextMode（会话开场带入多少历史对话）正交。
+     * false = 只读当前会话历史。
+     * P2-1（2026-11-03）：contextMode 为预留字段（DB 列保留兼容既有员工数据），
+     * 装配链不再消费它；未来若落地真实历史窗口语义可复用此列。
      */
     longTermMemory: boolean
     status: EmployeeStatus
@@ -307,6 +309,15 @@ export interface IEmployeeSessionStore {
      * @returns 实际删除行数（幂等）
      */
     removeTeamSessions(teamId: string, sessionIds: string[]): Promise<number>
+    /**
+     * P2-2：删群时清掉该群**全部** team 维度会话映射（不等前端回 sessionIds）。
+     * 与 removeTeamSessions 的区别：后者按显式 sessionIds 删（群聊删消息后前端回交），
+     * 本方法按 `chat_kind='team' AND session_key=teamId` 无条件删全部行 —— 删群场景下
+     * DSH 会话未必经宿主桥真删，但库侧映射/镜像/FTS 必须一并收敛，否则留下指向已删群的
+     * 幽灵映射。连带清理：镜像消息（dasep_session_message）+ FTS 索引行。
+     * @returns 实际删除映射行数（幂等）
+     */
+    removeAllTeamSessions(teamId: string): Promise<number>
     /**
      * 会话标题（隔离落地）：按 DSH 会话 id 写 user_title 到本库 dasep_employee_session。
      * host dasep-meta 的 setTitle/autoTitle 检出员工会话时改道到这里，main.db 不落行。

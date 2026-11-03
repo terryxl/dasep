@@ -61,14 +61,16 @@ const ImBindingDialog = lazy(() => import('./ImBindingDialog'))
 // G1（2026-11-01）常驻职责：列表页 + 新建/编辑页（懒加载：不进首屏包）
 const RoutineListPage = lazy(() => import('./RoutineListPage'))
 const RoutineEditPage = lazy(() => import('./RoutineEditPage'))
+// P0-5（2026-11-03）记忆面月度成本页：dasep_audit 里 memory/* 事件按月聚合的只读展示
+const MemoryCostPage = lazy(() => import('./MemoryCostPage'))
 
 /** 主区面板（单聊/群聊/审计/会议室/IM绑定/任务板）加载中的占位（与页面初始加载同一文案）。 */
 function panelFallback() {
   return <div className={styles.loading}>加载中…</div>
 }
 
-/** 右侧区域独立页（左栏任务 tab 快捷入口打开：新建员工 / 创建群聊 / 会议室 / IM绑定 / 任务板 / 常驻职责）。 */
-type SidePage = 'newTeam' | 'meeting' | 'im' | 'board' | 'newEmployee' | 'routine'
+/** 右侧区域独立页（左栏任务 tab 快捷入口打开：新建员工 / 创建群聊 / 会议室 / IM绑定 / 任务板 / 常驻职责 / 记忆成本）。 */
+type SidePage = 'newTeam' | 'meeting' | 'im' | 'board' | 'newEmployee' | 'routine' | 'memoryCost'
 
 
 export default function Employees() {
@@ -455,6 +457,7 @@ export default function Employees() {
           onOpenNewTeam={() => { setTeamEdit(null); openPage('newTeam') }}
           onOpenMeeting={() => openPage('meeting')}
           onOpenIm={() => openPage('im')}
+          onOpenMemoryCost={() => openPage('memoryCost')}
           onOpenTaskBoard={() =>
             // 落哪个 tab 按「流程先后」选：待派发卡在最前面（不点头谁也别想开工），
             // 其次是等真人答复的求助（员工停在那儿，不答就白等），
@@ -542,6 +545,18 @@ export default function Employees() {
             teams={teams}
             employees={employees}
             rpc={rpc}
+          />
+        </Suspense>
+      )}
+
+      {/* P0-5 记忆面月度成本（懒加载；右侧独立页——dasep_audit 里 memory/* 事件按月聚合的只读展示） */}
+      {page === 'memoryCost' && (
+        <Suspense fallback={panelFallback()}>
+          <MemoryCostPage
+            rpc={rpc}
+            employees={employees ?? []}
+            teams={teams}
+            onBack={() => setPage(null)}
           />
         </Suspense>
       )}

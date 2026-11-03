@@ -407,16 +407,15 @@ function localStamp(now: Date): string {
 export function buildEmployeeSettingsSection(opts: {
   workspace?: string
   model?: string | null
-  contextMode?: string | null
   longTermMemory?: boolean
   now?: Date
 }): EmployeePromptSection {
   const lines: string[] = ['[运行设置]']
   if (typeof opts.workspace === 'string' && opts.workspace !== '') lines.push(`- 工作空间：${opts.workspace}`)
   if (typeof opts.model === 'string' && opts.model !== '') lines.push(`- 模型：${opts.model}`)
-  if (typeof opts.contextMode === 'string' && opts.contextMode !== '') {
-    lines.push(`- 上下文模式：${opts.contextMode}（fresh = 每轮只看本轮相关上下文）`)
-  }
+  // P2-1（2026-11-03）：contextMode 假开关下线——此前仅在此处写一行文案，不控制任何
+  // 历史裁剪/compact 行为（DSH 侧 0 命中）。DB 列与 upsert 保留以兼容既有员工数据，
+  // 但不再向提示词透出「上下文模式」设置行，避免模型误以为它能控制历史范围。
   lines.push(`- 长期记忆：${opts.longTermMemory === false ? '关（不注入也不更新长期状态）' : '开（SELF.md / TEAM.md 已注入下方）'}`)
   lines.push(`- 当前时间：${localStamp(opts.now ?? new Date())}（本地时区）`)
   lines.push(
@@ -439,7 +438,6 @@ export interface EmployeePromptInput {
   skillCatalog: readonly EmployeePromptSkill[]
   workspace?: string
   model?: string | null
-  contextMode?: string | null
   longTermMemory?: boolean
   now?: Date
   /** 团队协作协议段（模块 collab-contract 生成）；没有团队时不传。 */
@@ -470,7 +468,6 @@ export function buildEmployeePromptSections(input: EmployeePromptInput): Employe
     buildEmployeeSettingsSection({
       ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
       model: input.model ?? null,
-      contextMode: input.contextMode ?? null,
       longTermMemory: input.longTermMemory !== false,
       ...(input.now === undefined ? {} : { now: input.now }),
     }),

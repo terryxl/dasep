@@ -70,3 +70,37 @@ export function setModelSelection(value: StoredModelSelection): void {
   })
   write(SELECTION_KEY, value)
 }
+
+/**
+ * 上次展示过的模型**显示名**（`provider/model` 对得上才用）。
+ *
+ * 为什么需要：模型目录（`session/modelCatalog` + `settings/describe`）已改为
+ * **打开模型下拉才加载**，而工具条上的模型名原本取自目录里的 `model.name`。
+ * 冷启动时目录还没拉过，按钮就会退化成「选择模型」——这里存一份上次的显示名兜底，
+ * 保证「没打开下拉也知道自己在用什么模型」。
+ *
+ * 存的是 `{provider, model, name}` 三元组：换会话/换模型后旧名字**不会串**。
+ */
+interface StoredModelLabel {
+  readonly provider: string
+  readonly model: string
+  readonly name: string
+}
+
+const LABEL_KEY = 'dasep.currentModelLabel'
+
+/** 取选择对应的显示名；没存过或与当前选择不匹配返回 null。 */
+export function getModelLabel(selection: { provider: string; model: string } | null): string | null {
+  if (selection === null) return null
+  const value = read<StoredModelLabel | null>(LABEL_KEY, null)
+  if (value === null) return null
+  if (value.provider !== selection.provider || value.model !== selection.model) return null
+  return value.name !== '' ? value.name : null
+}
+
+/** 记住选择对应的显示名（目录加载成功后调用）。 */
+export function setModelLabel(selection: { provider: string; model: string }, name: string): void {
+  if (name === '') return
+  // 读/写失败都已在 read/write 内降级，这里不额外处理
+  write(LABEL_KEY, { provider: selection.provider, model: selection.model, name } satisfies StoredModelLabel)
+}

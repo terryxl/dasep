@@ -155,7 +155,8 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   // 三档只认创建/编辑时的显式选择，老员工编辑时按库里原值预填，不被这条默认改写。
   const [wSandbox, setWSandbox] = useState(editEmp?.sandboxMode ?? 'workspace-write')
   const [wMemory, setWMemory] = useState(editEmp?.memoryScope ?? '')
-  const [wContext, setWContext] = useState(editEmp?.contextMode ?? 'windowed')
+  // P2-1（2026-11-03）：contextMode 假开关下线——前端不再提供「上下文模式」下拉。
+  // DB 列保留兼容既有数据，但向导不再透出该选项（此前不控制任何历史裁剪行为）。
   // 长期记忆开关（2026-11-01）：数字员工类**默认开**；关闭后装配链不再注入 SELF.md / TEAM.md。
   const [wLongTerm, setWLongTerm] = useState(editEmp?.longTermMemory ?? true)
   // 群聊 Router（2026-11-03）：本员工当 Lead/助理时判定「这句话该谁接」用的便宜模型
@@ -165,7 +166,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   // 头像 id（头像目录键；编辑预填；新建默认空串 = 不指定 ⇒ 提交时随机取一个，2026-11-03）。
   const [wAvatar, setWAvatar] = useState(editEmp?.avatar ?? '')
   // 「更多配置」折叠（2026-11-03 用户口径）：头像 / Skill 及以下（能力白名单 / 模型 / 权限 /
-  // 上下文 / 记忆）默认隐藏，点长条展开；与「创建群聊」同款交互。
+  // 记忆）默认隐藏，点长条展开；与「创建群聊」同款交互。
   const [moreOpen, setMoreOpen] = useState(false)
 
   // S18b 模型选项：弹窗挂载时才直读 DSH 模型目录（失败降级为空 → 仅显示默认）。
@@ -197,7 +198,6 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
         credentialScope: wCredential.trim() === '' ? null : wCredential.trim(),
         sandboxMode: wSandbox,
         memoryScope: wMemory.trim() === '' ? null : wMemory.trim(),
-        contextMode: wContext,
         longTermMemory: wLongTerm,
         status: wStatus,
         skills: wSkills,
@@ -355,16 +355,10 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
             <input className={styles.pubInput} value={wMemory} placeholder="如：team-marketing（可空）" onChange={(e) => setWMemory(e.target.value)} />
           </label>
         </div>
-        {/* 上下文模式 + 状态：同一行左右两栏（.wizardRow） */}
+        {/* P2-1（2026-11-03）：「上下文模式」假开关已下线——不再提供下拉。
+            DB 列保留兼容既有数据，但该选项不控制任何历史裁剪/compact 行为。 */}
+        {/* 状态：单独一栏 */}
         <div className={styles.wizardRow}>
-          <label className={styles.pubField}>
-            <span className={styles.pubLabel}>上下文模式（会话开场带入的历史范围，决定是否继承此前轮次对话）</span>
-            <select className={styles.pubSelect} value={wContext} onChange={(e) => setWContext(e.target.value)}>
-              <option value="fresh">全新（不带历史）</option>
-              <option value="windowed">窗口（仅最近若干轮）</option>
-              <option value="full">完整（带入全部历史）</option>
-            </select>
-          </label>
           <label className={styles.pubField}>
             <span className={styles.pubLabel}>状态（在线可被注入/派单/开会；停用不再参与执行，chatOpen 拒绝）</span>
             <select className={styles.pubSelect} value={wStatus} onChange={(e) => setWStatus(e.target.value as 'active' | 'disabled')}>
@@ -373,7 +367,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
             </select>
           </label>
         </div>
-        {/* 长期记忆：独立一行（数字员工类默认开启；与「上下文模式」正交——那个管历史对话，这个管跨会话长期状态） */}
+        {/* 长期记忆：独立一行（跨会话长期状态 SELF.md / TEAM.md 的开关） */}
           <label className={styles.pubField}>
             <span className={styles.pubLabel}>长期记忆（开启后跨会话记住你：自动带入个人长期状态与团队状态；关闭后只读当前会话，不再累积长期记忆）</span>
             <select

@@ -28,6 +28,7 @@ const PAGES: Record<string, ComponentType> = {
   skill: lazy(() => import("../../pages/setting/SkillSettings")),
   connector: lazy(() => import("../../pages/setting/ConnectorSettings")),
   preference: lazy(() => import("../../pages/setting/PreferenceSettings")),
+  memory: lazy(() => import("../../pages/setting/MemorySettings")),
   params: lazy(() => import("../../pages/setting/ParameterSettings")),
   manage: lazy(() => import("../../pages/manage/ManageCenter")),
   about: lazy(() => import("../../pages/setting/AboutSettings")),

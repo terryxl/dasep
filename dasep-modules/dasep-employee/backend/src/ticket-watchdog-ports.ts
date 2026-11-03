@@ -98,12 +98,27 @@ export function createTicketWatchdog(deps: TicketWatchdogDeps): TicketWatchdog {
     const options = deps.options ?? {}
     /** ticketId → 上次「催 / 问状态 / 报卡死」的时刻（仅冷却用，可丢）。 */
     const lastActionAt = new Map<string, string>()
+    /**
+     * ticketId → 本进程**已重派**的次数（`maxAttempts` 的显式分子，见 `judgeTicket` 的 `attemptOf`）。
+     *
+     * 为什么另记一份：域层的 `assignments.length` 依赖「重派必定追加派工行」这条隐式契约，
+     * 一旦引擎改成复用/替换派工行，长度不再增长 → `attempt < maxAttempts` 恒真 → 无限重派。
+     * 这里在每次成功 `retry` 后自增；进程重启归零，但域层仍以 `assignments.length` 为持久下限兜底。
+     */
+    const retryCounts = new Map<string, number>()
+    /** 判定用的派工计数（1 = 首次派工；n = 已重派 n-1 次）。 */
+    const attemptOf = (ticketId: string): number => (retryCounts.get(ticketId) ?? 0) + 1
 
     const survey = (): WatchdogSurveyRow[] => {
         const at = now()
         const nowMs = Date.parse(at)
         return repo.tickets.open().map((ticket) => {
-            const verdict = judgeTicket(ticket, { now: at, options, lastActionAt: lastActionAt.get(ticket.id) })
+            const verdict = judgeTicket(ticket, {
+                now: at,
+                options,
+                lastActionAt: lastActionAt.get(ticket.id),
+                attempt: attemptOf(ticket.id),
+            })
             const since = verdict.kind === 'ok' ? verdict.since : undefined
             return {
                 ticketId: ticket.id,
@@ -162,10 +177,13 @@ export function createTicketWatchdog(deps: TicketWatchdogDeps): TicketWatchdog {
                 // 先报 failed 才让它可重试；反了会抛 `notRetryable`，工单停在原地。
                 engine.report(verdict.ticketId, { state: 'failed', summary: verdict.summary })
                 engine.retryTicket(verdict.ticketId)
+                // 显式计数：不依赖引擎是否真的追加了一条 assignment（见 retryCounts 说明）。
+                retryCounts.set(verdict.ticketId, (retryCounts.get(verdict.ticketId) ?? 0) + 1)
                 log('工单超时无进展 → 已判失败并重新派工', {
                     ticketId: verdict.ticketId,
                     assignmentId: verdict.assignmentId,
                     attempt: verdict.attempt,
+                    retries: retryCounts.get(verdict.ticketId),
                     reason: verdict.reason,
                 })
                 return record(true)
@@ -227,7 +245,12 @@ export function createTicketWatchdog(deps: TicketWatchdogDeps): TicketWatchdog {
             for (const ticket of tickets) {
                 let verdict: WatchVerdict
                 try {
-                    verdict = judgeTicket(ticket, { now: at, options, lastActionAt: lastActionAt.get(ticket.id) })
+                    verdict = judgeTicket(ticket, {
+                        now: at,
+                        options,
+                        lastActionAt: lastActionAt.get(ticket.id),
+                        attempt: attemptOf(ticket.id),
+                    })
                 } catch (error) {
                     actions.push({ ticketId: ticket.id, kind: 'ok', ok: false, error: messageOf(error) })
                     log(`工单判定异常：${messageOf(error)}`, { where: 'ticket-watchdog#tick', ticketId: ticket.id })
@@ -272,6 +295,7 @@ export function createTicketWatchdog(deps: TicketWatchdogDeps): TicketWatchdog {
             // ② 记忆只留还开着的工单：否则长跑几个月会攒下几千条死条目。
             const alive = new Set(tickets.map((ticket) => ticket.id))
             for (const id of [...lastActionAt.keys()]) if (!alive.has(id)) lastActionAt.delete(id)
+            for (const id of [...retryCounts.keys()]) if (!alive.has(id)) retryCounts.delete(id)
 
             return {
                 at,

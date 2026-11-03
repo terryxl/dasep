@@ -231,6 +231,12 @@ const DASEP_ASSET_AUTH_CHANNEL = 'dasep-asset-auth'
 /** dasep-meta 桥（会话/消息元数据读写，/api/dasep-meta/*）。 */
 const DASEP_META_CHANNEL = 'dasep-meta'
 /**
+ * dasep-main-memory-govern 桥（主程序「记忆管理」设置页，/api/dasep-main-memory-govern/*）：
+ * 治理 ~/.dasep/storage/MAIN.md 的 `## 自动蒸馏` 段条目（list/edit/remove/clear）+
+ * 手动锁状态（lockStatus/unlock）——见 host/dasep-main-memory-govern.ts。
+ */
+const DASEP_MAIN_MEMORY_GOVERN_CHANNEL = 'dasep-main-memory-govern'
+/**
  * dasep-skills 桥（技能安装/管理，/api/dasep-skills/*）：dasep_skill 表（~/.dasep/storage/dasep.db）
  * 的安装与列表——见 host/dasep-skill-installer.ts。
  */
@@ -619,6 +625,35 @@ export interface DshClient {
   reviveStreams(): void
 }
 
+/** MAIN 蒸馏段手动锁快照（host/main-memory-store.ts → MAIN.md.lock.json）。 */
+export interface MainMemoryLockView {
+  /** true = 蒸馏段已被人治理过，自动蒸馏不得整段替换。 */
+  locked: boolean
+  /** 最近一次治理操作：edit / remove / clear。 */
+  op: string
+  reason: string
+  updatedAt: number
+  /** 被手动编辑过的条目正文集合（来源标注【手动】用）。 */
+  manual: string[]
+}
+
+/** MAIN 记忆条目视图（设置 · 记忆管理 列表行）。 */
+export interface MainMemoryEntry {
+  index: number
+  text: string
+  /** distill=自动蒸馏写入；manual=被人手动编辑过。 */
+  source: 'distill' | 'manual'
+}
+
+/** listMainMemories / edit / remove / clear 的返回（治理后前端直接刷新）。 */
+export interface MainMemoryListResult {
+  /** MAIN.md 绝对路径（设置页「打开文件」用）。 */
+  path: string
+  exists: boolean
+  entries: MainMemoryEntry[]
+  lock: MainMemoryLockView
+}
+
 /** DASEP 工具 API 客户端面（channel=`dasep`）。后续新增工具方法都加在这里。 */
 export interface DasepClient {
   /** 工具 API：按日期压缩 ~/.dasep/logs/<dateKey> 目录并上传 SaaS。 */
@@ -653,6 +688,33 @@ export interface DasepClient {
    * @returns { ok, chars } —— chars 为写入的字符数。
    */
   writePreference(text: string): Promise<{ ok: boolean; chars: number }>
+  /**
+   * 读 MAIN.md（~/.dasep/storage/MAIN.md）`## 自动蒸馏` 段的记忆条目列表（设置 · 记忆管理）。
+   * 每条带来源标注：distill=自动蒸馏写入；manual=被人手动编辑过。返回同时带手动锁状态。
+   */
+  listMainMemories(): Promise<MainMemoryListResult>
+  /**
+   * 手动新增一条 MAIN 记忆（追加到蒸馏段末尾 + 置手动锁，此后自动蒸馏不再整段替换）。
+   * @param text - 条目正文（非空，≤2000 字；内部换行折叠成空格）。
+   * @returns 治理后的完整列表（前端直接刷新）。
+   */
+  addMainMemory(text: string): Promise<MainMemoryListResult>
+  /**
+   * 手动改一条 MAIN 蒸馏条目（写回整段 + 置手动锁；被改条目标注【手动】，蒸馏不再整段覆盖）。
+   * @param index - 条目在蒸馏段内的序号（list 返回的 index）。
+   * @param text  - 新正文（非空，≤2000 字）。
+   * @returns 治理后的完整列表（前端直接刷新，无需二次拉取）。
+   */
+  editMainMemory(index: number, text: string): Promise<MainMemoryListResult>
+  /**
+   * 手动删一条 MAIN 蒸馏条目（写回整段 + 置手动锁；被删条目不复活）。
+   * 删空时整段一并清空。
+   */
+  removeMainMemory(index: number): Promise<MainMemoryListResult>
+  /** 清空整个 MAIN 蒸馏段（置手动锁；蒸馏此后不整段替换直到解锁）。 */
+  clearMainMemories(): Promise<MainMemoryListResult>
+  /** 解锁 MAIN 蒸馏段（删锁文件；此后自动蒸馏可正常整段替换）。 */
+  unlockMainMemories(): Promise<MainMemoryLockView>
   /**
    * 读**云链接状态**（有没有连上 SaaS 管控面），供顶部/侧栏那颗状态胶囊显示。
    *
@@ -1057,6 +1119,19 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<string>(`${DASEP_CONFIG_CHANNEL}/readPreference`, { args: {} }),
     writePreference: (text: string) =>
       caller.call<{ ok: boolean; chars: number }>(`${DASEP_CONFIG_CHANNEL}/writePreference`, { args: { text } }),
+    // MAIN 蒸馏段治理（设置 · 记忆管理）：list/edit/remove/clear + lock 解锁。
+    listMainMemories: () =>
+      caller.call<MainMemoryListResult>(`${DASEP_MAIN_MEMORY_GOVERN_CHANNEL}/list`, { args: {} }),
+    addMainMemory: (text: string) =>
+      caller.call<MainMemoryListResult>(`${DASEP_MAIN_MEMORY_GOVERN_CHANNEL}/add`, { args: { text } }),
+    editMainMemory: (index: number, text: string) =>
+      caller.call<MainMemoryListResult>(`${DASEP_MAIN_MEMORY_GOVERN_CHANNEL}/edit`, { args: { index, text } }),
+    removeMainMemory: (index: number) =>
+      caller.call<MainMemoryListResult>(`${DASEP_MAIN_MEMORY_GOVERN_CHANNEL}/remove`, { args: { index } }),
+    clearMainMemories: () =>
+      caller.call<MainMemoryListResult>(`${DASEP_MAIN_MEMORY_GOVERN_CHANNEL}/clear`, { args: {} }),
+    unlockMainMemories: () =>
+      caller.call<MainMemoryLockView>(`${DASEP_MAIN_MEMORY_GOVERN_CHANNEL}/unlock`, { args: {} }),
     // 云链接状态：只读快照（跨进程公告板 + TTL 保鲜），见 host/dasep-cloud.ts。
     getCloudLink: () =>
       caller.call<CloudLinkStatus>(`${DASEP_CLOUD_CHANNEL}/status`, { args: {} }),

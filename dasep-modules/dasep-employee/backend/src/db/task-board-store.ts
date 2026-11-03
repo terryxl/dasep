@@ -361,7 +361,15 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             sets.push('revision = revision + 1')
             sets.push('updated_at = strftime(\'%s\',\'now\') * 1000')
             params.push(id, expectedRevision)
-            return casUpdate(id, expectedRevision, `UPDATE dasep_task SET ${sets.join(', ')} WHERE id = ? AND revision = ?`, params)
+            // 状态守卫：已结算（completed）或已叫停（cancelled_at 非空）的任务不可再被补丁改动
+            // （标题/负责人/说明/blockedBy/writeScopes）—— 否则已完成任务可被改挂新负责人、状态机被绕过。
+            // 所有正常补丁（改标题/换人/答复改说明）都发生在 pending/in_progress，不受影响。
+            return casUpdate(
+                id,
+                expectedRevision,
+                `UPDATE dasep_task SET ${sets.join(', ')} WHERE id = ? AND revision = ? AND status IN ('pending','in_progress') AND cancelled_at IS NULL`,
+                params,
+            )
         },
 
         async claim(id, expectedRevision, employeeId) {

@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto'
 import type { IChatMessageStore, ChatMessage, ChatListOptions } from '../domain/index.ts'
 import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
 // P1-2：FTS5 检索索引维护（写入单点：send 成功后同步索引，失败 warn 不阻断）。
-import { indexMessageFts } from './longconv-fts.ts'
+import { indexMessageFts, deleteMessageFts } from './longconv-fts.ts'
 
 const log = () => getDefaultLogger('dasep-employee.store')
 const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/chat-store.ts' }
@@ -175,16 +175,18 @@ export function createChatStore(
             const uniq = [...new Set(ids.filter((x): x is string => typeof x === 'string' && UUID_RE.test(x)))]
             if (uniq.length === 0) return 0
             const placeholders = uniq.map(() => '?').join(', ')
-            const countRows = await db.query<{ n: number }>(
-                `SELECT COUNT(*) AS n FROM dasep_chat_message WHERE team_id = ? AND id IN (${placeholders})`,
+            const rows = await db.query<{ id: string }>(
+                `SELECT id FROM dasep_chat_message WHERE team_id = ? AND id IN (${placeholders})`,
                 [teamId, ...uniq],
             )
-            const removed = countRows.length > 0 ? Number(countRows[0]!.n) : 0
+            const removed = rows.length
             if (removed === 0) return 0
             await db.exec(
                 `DELETE FROM dasep_chat_message WHERE team_id = ? AND id IN (${placeholders})`,
                 [teamId, ...uniq],
             )
+            // P2-4：同步物理清理 FTS 索引行（失败 warn 不阻断删除）。
+            await deleteMessageFts(db, { messageIds: rows.map((r) => String(r.id)), source: 'chat' })
             return removed
         },
 

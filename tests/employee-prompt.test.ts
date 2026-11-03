@@ -180,7 +180,6 @@ test('设置段：工作空间 / 模型 / 长期记忆 / 本地时间 + 交付�
   const sec = buildEmployeeSettingsSection({
     workspace: 'D:/ws/x',
     model: 'deepseek-v4',
-    contextMode: 'fresh',
     longTermMemory: false,
     now: new Date(2026, 10, 1, 20, 30),
   })

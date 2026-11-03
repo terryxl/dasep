@@ -157,6 +157,36 @@ export interface JudgeContext {
     options?: Partial<WatchdogOptions>
     /** 上一次对这张工单「催 / 问状态」的时刻。 */
     lastActionAt?: string
+    /**
+     * 显式派工计数（缺省 = 只按 `assignments.length` 推断）。
+     *
+     * 由装配层传入「本进程已经重派过几次 + 1」：`maxAttempts` 不能再只靠数组长度，
+     * 见 `attemptOf()` 的说明。
+     */
+    attempt?: number
+}
+
+/**
+ * 这是第几次派工（`maxAttempts` 的分子）。
+ *
+ * ## 为什么不能只看 `assignments.length`
+ *
+ * 「重派 = 追加一条 assignment」是引擎当前的**隐式契约**，不是类型保证。一旦上层改成
+ * 复用/替换最近一条派工行、或清理历史行（统计、瘦身），长度就不再增长 —— 而
+ * `attempt < maxAttempts` 会**恒真**：看门狗每轮判失败 → 重派 → 下一轮再判失败，
+ * 工单在「失败 / 重派」之间无限打转，真正的故障（模型、提示词、权限）永远没人看到。
+ *
+ * ## 口径
+ *
+ * 取 `max(1, 显式计数, 数组长度)`：
+ *  - 显式计数（`context.attempt`）是**进程内**的重派次数 + 1，不依赖引擎怎么存派工；
+ *  - 数组长度保留为**持久下限**：进程重启后计数归零，也不会比已经发生过的派工次数更小，
+ *    最坏是多试一轮，不会把上限抹掉。
+ */
+function attemptOf(ticket: Ticket, context: JudgeContext): number {
+    const raw = context.attempt
+    const counted = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : 0
+    return Math.max(1, counted, ticket.assignments.length)
 }
 
 /**
@@ -183,7 +213,7 @@ export function judgeTicket(ticket: Ticket, context: JudgeContext): WatchVerdict
         // 工单建了但一个派工都没有：不是「跑得慢」，是派工没建出来。
         const ageMs = nowMs - Date.parse(ticket.createdAt)
         if (ageMs >= options.queueMs) {
-            return handOver(ticket, undefined, 0, 'queued', ageMs, options)
+            return handOver(ticket, undefined, attemptOf(ticket, context), 'queued', ageMs, options)
         }
         return { kind: 'ok', stage, waitingOn: 'worker', since: ticket.createdAt }
     }
@@ -201,12 +231,12 @@ export function judgeTicket(ticket: Ticket, context: JudgeContext): WatchVerdict
     if (assignment.state === 'pending' || assignment.startedAt === undefined) {
         const ageMs = nowMs - Date.parse(assignment.createdAt)
         if (ageMs >= options.queueMs) {
-            return handOver(ticket, assignment.id, ticket.assignments.length, 'queued', ageMs, options)
+            return handOver(ticket, assignment.id, attemptOf(ticket, context), 'queued', ageMs, options)
         }
         return { kind: 'ok', stage, waitingOn: 'worker', since: assignment.createdAt }
     }
 
-    const attempt = ticket.assignments.length
+    const attempt = attemptOf(ticket, context)
 
     // ⑥ 员工说在等，但没挂问题 ⇒ 人根本不知道要答什么，只能问它还等不等。
     if (assignment.report?.state === 'waiting') {

@@ -16,6 +16,8 @@ import { missingSkillReferences, normalizeEmployeeStatus, quotaViolations } from
 import { type Employee, type EmployeeChatKind, type EmployeeDetail, type EmployeeInput, type EmployeeSession, type EmployeeSessionStatus, type EmployeeStatus, type IEmployeeSessionStore, type Team, type TeamDetail, type TeamInput, type TeamMember, type TeamMemberInput, type TeamMemberType } from '../domain/index.ts'
 import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
 import { randomUUID } from 'node:crypto'
+// P2-4：删会话映射/镜像时同步物理清 FTS 索引行。
+import { deleteFtsBySessionIds } from './longconv-fts.ts'
 
 const log = () => getDefaultLogger('dasep-employee.store')
 const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/employee-store.ts' }
@@ -364,6 +366,28 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
             const row = (await db.query<{ id: string; name: string }>('SELECT id, name FROM dasep_employee WHERE id = ?', [id]))[0]
             if (row === undefined) return false
             await db.transaction(async () => {
+                // P2-4：删员工是物理删（DELETE）。FK 会级联删 dasep_employee_session 行，
+                // 但 dasep_session_message 只按 session_id 挂、没有指向 employee_session 的 FK ——
+                // 不在这里先反查并清掉，这些镜像行与它们的 FTS 索引行会变成永久孤儿（指向一个
+                // 再也 JOIN 不到映射的会话）。先按 employee_session 反查 session_id，清 FTS，
+                // 再清镜像，最后才删 employee（级联带走映射行本体）。
+                const sessRows = await db.query<{ session_id: string }>(
+                    'SELECT session_id FROM dasep_employee_session WHERE employee_id = ?',
+                    [id],
+                )
+                const sessionIds = sessRows.map((r) => String(r.session_id))
+                if (sessionIds.length > 0) {
+                    await deleteFtsBySessionIds(db, sessionIds).catch((err: unknown) => {
+                        log().warn('删员工清理会话 FTS 索引失败（不阻断删除）', { employeeId: id, error: String(err) })
+                    })
+                    const ph = sessionIds.map(() => '?').join(',')
+                    await db.exec(
+                        `DELETE FROM dasep_session_message WHERE session_id IN (${ph})`,
+                        sessionIds,
+                    ).catch((err: unknown) => {
+                        log().warn('删员工清理会话镜像消息失败（不阻断删除）', { employeeId: id, error: String(err) })
+                    })
+                }
                 await db.exec('DELETE FROM dasep_employee WHERE id = ?', [id])
                 await claimRosterName(db, 'employee', row.name, id)
             })
@@ -571,6 +595,16 @@ export function createTeamStore(db: IAppDb): import('../domain/index.ts').ITeamS
             const row = (await db.query<{ id: string; name: string }>('SELECT id, name FROM dasep_team WHERE id = ?', [id]))[0]
             if (row === undefined) return false
             await db.transaction(async () => {
+                // P2-4：FK CASCADE 会清 dasep_chat_message / dasep_team_digest，但 FTS 虚拟表
+                // 无 FK 不级联 —— 先按子查询把该群聊天室消息的 FTS 索引行物理删掉，否则留下
+                // 永远 join 不到源行的幽灵 token（读侧 LEFT JOIN 虽兜底，索引体积只增不减）。
+                await db.exec(
+                    `DELETE FROM dasep_longconv_fts WHERE source = 'chat'
+                     AND message_id IN (SELECT id FROM dasep_chat_message WHERE team_id = ?)`,
+                    [id],
+                ).catch((err: unknown) => {
+                    log().warn('删群清理聊天室 FTS 索引失败（不阻断删群）', { teamId: id, error: String(err) })
+                })
                 await db.exec('DELETE FROM dasep_team WHERE id = ?', [id])
                 await claimRosterName(db, 'team', row.name, id)
             })
@@ -828,6 +862,10 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
             const rows = await db.query<{ c: number }>(`SELECT COUNT(*) AS c FROM dasep_employee_session ${where}`, params)
             const n = Number(rows[0]?.c ?? 0)
             if (n === 0) return 0
+            // P2-4：删镜像前先反查这批会话的消息 id 并物理清 FTS（失败 warn 不阻断映射删除）。
+            await deleteFtsBySessionIds(db, sessionIds).catch((err: unknown) => {
+                log().warn('removeTeamSessions 清理 FTS 索引失败（不影响映射删除）', { teamId, error: String(err) })
+            })
             await db.exec(`DELETE FROM dasep_employee_session ${where}`, params)
             // P1-0 删改联动（方案 A）：映射摘除 → 清该批会话的镜像消息（dasep_session_message，
             // 与既有删除路径一致：P0-2 摘要缓存失效先例同款「删除后连带清理」；幂等，失败不影响主删）。
@@ -838,6 +876,32 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
                 log().warn('removeTeamSessions 清理镜像消息失败（不影响映射删除）', { teamId, error: String(err) })
             })
             return n
+        },
+
+        /** P2-2：删群时清该群全部 team 维度会话映射 + 镜像 + FTS（不依赖前端回 sessionIds）。 */
+        async removeAllTeamSessions(teamId: string): Promise<number> {
+            const rows = await db.query<{ session_id: string }>(
+                "SELECT session_id FROM dasep_employee_session WHERE chat_kind = 'team' AND session_key = ?",
+                [teamId],
+            )
+            const sessionIds = rows.map((r) => String(r.session_id))
+            if (sessionIds.length === 0) return 0
+            // 连带清理：FTS 索引 → 镜像消息 → 映射行（失败 warn 不阻断删群主流程）。
+            await deleteFtsBySessionIds(db, sessionIds).catch((err: unknown) => {
+                log().warn('removeAllTeamSessions 清理 FTS 索引失败（不影响删群）', { teamId, error: String(err) })
+            })
+            const ph = sessionIds.map(() => '?').join(',')
+            await db.exec(
+                `DELETE FROM dasep_session_message WHERE session_id IN (${ph})`,
+                sessionIds,
+            ).catch((err: unknown) => {
+                log().warn('removeAllTeamSessions 清理镜像消息失败（不影响删群）', { teamId, error: String(err) })
+            })
+            await db.exec(
+                "DELETE FROM dasep_employee_session WHERE chat_kind = 'team' AND session_key = ?",
+                [teamId],
+            )
+            return sessionIds.length
         },
 
         /** 审计用：全部任务会话绑定（taskId → sessionId，按最近活跃倒序）。 */

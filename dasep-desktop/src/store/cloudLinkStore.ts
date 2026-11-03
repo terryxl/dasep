@@ -14,14 +14,16 @@
  *
  * ## 轮询
  *
- * **有订阅者才轮询**（同 taskCenterStore）：默认 15s 一拍，无订阅者时停表。
- * 15s 的选择：写侧 10s 一写、桥侧 TTL 30s —— 前端最坏 ~45s 感知到变化。
- * 云链接变化只发生在登录 / 登出（低频事件），不值得更密的轮询。
+ * **有订阅者才轮询**（同 taskCenterStore）：默认 60s 一拍，无订阅者时停表，
+ * 窗口重新获得焦点时**立刻补一拍**。
+ * 60s 的选择：写侧 10s 一写、桥侧 TTL 30s —— 纯等轮询最坏 ~90s 才感知到变化，
+ * 但云链接只在登录 / 登出时变（低频事件），且「登录完切回窗口」这一下就由焦点补拍兜住了，
+ * 不必为此每 15s 白打一次接口。
  *
  * ## 日志
  *
  * 读失败在轮询路径上会重复发生（桥还没加载 / dasep-host 没起），故**按内容变化 + 60s
- * 时间窗限流**，不然后台每 15s 一条错误能把 app.log 刷满。
+ * 时间窗限流**，不然后台每次轮询一条错误能把 app.log 刷满。
  */
 
 import { useSyncExternalStore } from "react";
@@ -34,7 +36,7 @@ const client = createRpcClient();
 const WHERE = "store/cloudLinkStore.ts";
 
 /** 轮询周期（ms）。 */
-const POLL_MS = 15_000;
+const POLL_MS = 60_000;
 /** 同类失败的最短重记间隔（ms）。 */
 const ERROR_LOG_WINDOW_MS = 60_000;
 
@@ -105,18 +107,25 @@ async function fetchOnce(): Promise<void> {
   }
 }
 
+/** 窗口重新获得焦点时补一拍：轮询放到 60s 后，「登录完切回窗口」不必再等一分钟。 */
+function onWindowFocus(): void {
+  void fetchOnce();
+}
+
 /** 订阅快照变化（配合 useSyncExternalStore）；首个订阅者到来时开表，最后一个走了停表。 */
 export function subscribeCloudLink(onChange: () => void): () => void {
   listeners.add(onChange);
   if (listeners.size === 1 && timer === null) {
     void fetchOnce();
     timer = setInterval(() => void fetchOnce(), POLL_MS);
+    window.addEventListener("focus", onWindowFocus);
   }
   return () => {
     listeners.delete(onChange);
     if (listeners.size === 0 && timer !== null) {
       clearInterval(timer);
       timer = null;
+      window.removeEventListener("focus", onWindowFocus);
     }
   };
 }

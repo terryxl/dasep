@@ -31,7 +31,7 @@
 | `capabilityAllowlist` | **能力 = 工具白名单** | `toolGroups`/`commandClasses`/`connector` 子集 |
 | `memoryScope` / `long_term_memory` | 记忆边界 / 长期记忆开关（默认开） | 独立 DSH session + 状态 md |
 | `sandboxMode` | 权限档（只读 / 写入 / 完全） | 继承团队或单设 |
-| `contextMode` | `fresh` / `memory`（是否带历史） | 装配链按开关决定 |
+| `contextMode` | `fresh` / `memory`（是否带历史） | **已下线（P2-1）**：假开关确认（无行为消费者），装配链/向导已停止消费，列保留兼容 |
 | `status` | `active` / `disabled` | 停用 = 禁言口径（不关会话） |
 | `disabled_at` | 首次停用时间戳（启用清 NULL） | 停用宽限窗口判定 |
 
@@ -250,7 +250,7 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 
 ### 4.6 员工列表 / 团队管理 / 单聊派单（产品 UI 与 RPC）
 
-「员工列表」工作台覆盖员工全生命周期：**新建向导 5 步**（① 基本信息 ② Skill 配置（引用硬拒）③ 能力白名单（服务端二次校验）④ 运行参数（模型/credentialScope/sandboxMode/contextMode/long_term_memory）⑤ 试聊）。单聊 = 打开该员工专属 DSH session；团队管理 = 成员列表（员工+真人）+ 拉人进组 + 策略编辑。
+「员工列表」工作台覆盖员工全生命周期：**新建向导 5 步**（① 基本信息 ② Skill 配置（引用硬拒）③ 能力白名单（服务端二次校验）④ 运行参数（模型/credentialScope/sandboxMode/contextMode【已下线（P2-1）】/long_term_memory）⑤ 试聊）。单聊 = 打开该员工专属 DSH session；团队管理 = 成员列表（员工+真人）+ 拉人进组 + 策略编辑。
 
 **核心 RPC（`rpc.channel: dasep-employee`）**：`employee/list` · `employee/upsert` · `employee/delete` · `employee/test` · `skill/listInstalled` · `team/list` · `team/upsert` · `team/addMember` · `team/removeMember` · `chat/open` · `chat/send` · `task/dispatch` · `task/list` · `teamChatSend` · `mailboxSend` · `employee/roster` · `employee/setStatus` · `approvalRespond` · `meetingRespond` · `meetingVote` · `meetingRound` · `sessionRestart` · `employee/distillMemory`（手动触发蒸馏，见 §6.4）。
 
@@ -284,7 +284,7 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 
 ## 6. 长期记忆（架构 + 实现状态）
 
-> 对标 Grok Bot：记忆应跨轮复利累积，而非每次任务重置。dasep 底座（三层状态 md + `context_mode`）原本就有，本次补齐「读 / 投影 / 自动蒸馏写入」三块，现已**全部接通**。
+> 对标 Grok Bot：记忆应跨轮复利累积，而非每次任务重置。dasep 底座（三层状态 md + `context_mode`【**已下线（P2-1）**：假开关，仅文案带出，装配链已停止消费】）原本就有，本次补齐「读 / 投影 / 自动蒸馏写入」三块，现已**全部接通**。
 
 ### 6.1 三态模型（状态 md）
 
@@ -303,7 +303,7 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 
 - `dasep_employee.long_term_memory`（默认 1=开）；创建/编辑向导可关。
 - host 装配桩（`dasep-employee-assembly.ts` 的 assemble 补刀）按开关决定是否注入 SELF.md / TEAM.md。
-- `context_mode` 仍保留（`fresh`/`memory`），长期记忆开关是更上层的门控。
+- `context_mode` 仍保留（`fresh`/`memory`），长期记忆开关是更上层的门控。**【已下线（P2-1）】** 假开关确认（无行为消费者），装配链/向导已停止消费；列保留兼容既有数据。
 
 ### 6.3 零成本投影（已接通，零 token）
 
@@ -402,7 +402,7 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 | `dasep:employee/permissions` | **三档权限提示词**：三档含义全列、当前档打标、边界与受保护路径逐项渲染、四条硬规则（禁自提权） | `config/permission-matrix.json` 的 `policy[mode]` + `getSandboxMode(sessionId)` |
 | `dasep:employee/tools` | **本地工具目录**：`名字(参数?) — 描述`，按矩阵工具组分组、协作面单列；并按实际能力补「有没有命令行/能不能写/能不能联网」常识 | `assembly.tools`（**真正的 wire 清单**）的 name/description/parameters |
 | `dasep:employee/skills` | 员工技能 + 描述 + 何时用；配了但没装的标「当前不可用」 | `dasep_employee_skill` × `ctx.get('skills').list()`（60s 缓存） |
-| `dasep:employee/settings` | 工作空间 / 模型 / 上下文模式 / 长期记忆开关 / 本地时间 + 交付纪律 | 员工行 |
+| `dasep:employee/settings` | 工作空间 / 模型 / 上下文模式【已下线（P2-1）】 / 长期记忆开关 / 本地时间 + 交付纪律 | 员工行 |
 | `dasep:employee/collab` | 团队协作协议（含 Lead 专属动作纪律） | `collab-contract.ts`（不变） |
 | `dasep:employee/state:*` | 状态 md（SELF / TEAM / 我在本团队） | `employee-state-store.ts`（不变） |
 

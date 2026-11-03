@@ -61,6 +61,42 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
     /** 正在执行中的职责（防同一职责在异步执行期间被下一轮 tick 重复唤醒）。 */
     const inFlight = new Set<string>()
 
+    /**
+     * 事件 → 本进程**已成功消费过该事件**的职责集合（跨 tick 去重）。
+     *
+     * 为什么需要：一条事件常常被多个职责订阅（如 `task.completed` 同时触发「复盘」和「通知」）。
+     * 只要其中一个失败，事件就保持 pending、下一 tick 重投 —— 而重投时**已成功的那些会再跑一遍**，
+     * 副作用重复（重复发通知、重复写复盘）。
+     *
+     * 本集合记住「这条事件对这些职责已经做过了」，重投时只补跑失败的那几个。
+     * 只在内存里：重启后最坏重跑一次（幂等性由职责自己保证），换取零 schema 改动。
+     */
+    const handledByEvent = new Map<string, Set<string>>()
+
+    /** 职责 → 上次「跳过（员工停用/不存在）」日志的时刻：这类跳过会持续发生，不能每轮刷一条。 */
+    const lastSkipLogAt = new Map<string, number>()
+    const SKIP_LOG_COOLDOWN_MS = 60 * 60_000
+
+    const markHandled = (eventId: string, routineId: string): void => {
+        const set = handledByEvent.get(eventId) ?? new Set<string>()
+        set.add(routineId)
+        handledByEvent.set(eventId, set)
+    }
+
+    /** 跳过（不是失败）的统一日志：同一职责每小时最多一条。 */
+    const logSkipped = (routine: EmployeeRoutine, now: number, error: string | null, trigger: RoutineTrigger): void => {
+        const last = lastSkipLogAt.get(routine.id)
+        if (last !== undefined && now - last < SKIP_LOG_COOLDOWN_MS) return
+        lastSkipLogAt.set(routine.id, now)
+        log().info('常驻职责跳过本轮（员工不存在或已停用，不重试）', {
+            where: `${WHERE.file}#logSkipped`,
+            routineId: routine.id,
+            employeeId: routine.employeeId,
+            trigger,
+            error,
+        })
+    }
+
     /** 算下一次触发时刻（异常 → null = 停止调度，绝不把 tick 带崩）。 */
     function nextOf(routine: EmployeeRoutine, from: Date): number | null {
         try {
@@ -129,8 +165,9 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
                 continue
             }
             // 超补偿窗口：跳过这一轮，只排期（避免睡一夜醒来补跑几十次）。
+            // 约定：catchUpMinutes <= 0 表示「不限补偿窗口」（补跑所有逾期），仅当 >0 才按阈值跳过。
             const lateMs = now - dueAt
-            if (cfg.catchUpMinutes >= 0 && lateMs > cfg.catchUpMinutes * 60_000) {
+            if (cfg.catchUpMinutes > 0 && lateMs > cfg.catchUpMinutes * 60_000) {
                 await deps.routines.scheduleNext(r.id, nextOf(r, new Date(now))).catch((err) => {
                     log().warn('职责排期失败（补偿窗口外跳过分支，已忽略）', {
                         where: `${WHERE.file}#tickSchedule`,
@@ -166,6 +203,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
             void (async () => {
                 try {
                     const res = await deps.run(r, 'schedule')
+                    if (res.skipped === true) logSkipped(r, now, res.error, 'schedule')
                     try {
                         await deps.routines.recordRun(r.id, { error: res.error, runAt: now })
                     } catch (err) {
@@ -211,10 +249,25 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
                 continue
             }
             let failed = 0
+            let deferred = 0
             let lastError: string | null = null
             for (const r of matched) {
+                // 重投去重：这条职责在之前某一轮已经成功消费过本事件 → 不再跑一遍。
+                const done = handledByEvent.get(e.id)
+                if (done !== undefined && done.has(r.id)) {
+                    log().info('事件重投：该职责已执行过本事件，跳过（防副作用重复）', {
+                        where: `${WHERE.file}#tickEvents`,
+                        routineId: r.id,
+                        eventId: e.id,
+                        eventKind: e.kind,
+                    })
+                    continue
+                }
                 if (inFlight.has(r.id)) {
-                    log().info('常驻职责触发幂等去重命中（正在运行，不重复触发）', {
+                    // 正在跑：这一路**还没消费**本事件。既不能标记 dispatched（会被静默吞掉），
+                    // 也不该算失败（会白烧毒丸次数）→ 计 deferred，事件保持 pending 等下轮。
+                    deferred += 1
+                    log().info('常驻职责触发幂等去重命中（正在运行，事件留待下轮）', {
                         where: `${WHERE.file}#tickEvents`,
                         routineId: r.id,
                         employeeId: r.employeeId,
@@ -242,9 +295,16 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
                     } catch (err) {
                         logCatch(log(), { ...WHERE, fn: 'tickEvents' }, err, { routineId: r.id, eventId: e.id })
                     }
-                    if (!res.ok) {
+                    if (res.skipped === true) {
+                        // 跑不了（员工停用/不存在）：当已处理 —— 否则事件会被反复重投成毒丸，
+                        // 而真正的「失败」被这些噪音盖住。员工恢复后不会再补这条旧事件（可接受）。
+                        markHandled(e.id, r.id)
+                        logSkipped(r, now, res.error, 'event')
+                    } else if (!res.ok) {
                         failed += 1
                         lastError = res.error
+                    } else {
+                        markHandled(e.id, r.id)
                     }
                 } catch (err) {
                     failed += 1
@@ -254,13 +314,22 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
                     inFlight.delete(r.id)
                 }
             }
-            if (failed === 0) {
+            if (failed === 0 && deferred === 0) {
                 await deps.routines.markEvent(e.id, 'dispatched', null).catch((err) => {
                     log().warn('事件分发成功，标记 dispatched 失败（事件可能重复消费）', {
                         where: `${WHERE.file}#tickEvents`,
                         eventId: e.id,
                         error: String(err),
                     })
+                })
+                handledByEvent.delete(e.id)
+            } else if (failed === 0) {
+                // 只有「还在跑」的职责没消费：不烧重试次数，下一 tick 再来（去重表保住了已成功的）。
+                log().info('事件留待下轮（订阅职责正在运行）', {
+                    where: `${WHERE.file}#tickEvents`,
+                    eventId: e.id,
+                    eventKind: e.kind,
+                    deferred,
                 })
             } else {
                 const attempts = await deps.routines

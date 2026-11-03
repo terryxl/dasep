@@ -38,13 +38,17 @@ export const REPLY_MAX_CHARS = 2000
  * 停用只「禁言」，不打断已在跑的那一轮（graceful）。而一轮的回复是在**跑完之后**才到这里的，
  * 若不设宽限，用户点停用的瞬间，员工刚产出的回答会被丢掉。
  *
- * 口径与运行登记 TTL 同源（`RUNNING_TURN_TTL_MS` = 10 分钟）——「运行中」的最长认定时长就是它，
- * 超过它还没回来的回复，必然不是停用前那一轮。
+ * 口径取「运行登记 TTL」为参照 ——「运行中」的最长认定时长就是它，超过它还没回来的回复，
+ * 必然不是停用前那一轮。但**不直接等于**：`RUNNING_TURN_TTL_MS` 是运行登记的心跳 TTL，
+ * 它变大（排查需要、长任务放宽）会把这里一并放宽 → 停用后还能发言的窗口悄悄变长。
+ * 两者语义不同，用一个显式上界钉住（2026-11-03）。
  *
  * 不会误放停用后新起的轮次：停用后 mailbox 投递（`requireActiveEmployee`）、群聊 @ 解析、
  * Lead 派单、任务认领全部按 status 过滤，新轮次根本起不来。
  */
-export const REPLY_DISABLED_GRACE_MS = RUNNING_TURN_TTL_MS
+/** 停用宽限的硬上界：宽限越长 = 停用后仍可落库的窗口越长，必须有上界。 */
+const REPLY_DISABLED_GRACE_CAP_MS = 10 * 60_000
+export const REPLY_DISABLED_GRACE_MS = Math.min(RUNNING_TURN_TTL_MS, REPLY_DISABLED_GRACE_CAP_MS)
 
 /** 回写结果（written=false 时 reason 说明跳过原因，便于 host 日志定位）。 */
 export interface ReplySinkResult {
@@ -102,6 +106,16 @@ export async function flushEmployeeReplyToChat(
         if (emp === undefined) {
             log().warn('员工回复回写跳过：员工不存在', { where: WHERE, fields: { sessionId, employeeId: sess.employeeId } })
             return { written: false, reason: '员工不存在' }
+        }
+        // 叫停闸门（2026-11-03）：会话处于叫停态 = 这一轮被人/Lead 打断了，它的输出是「被毙掉的稿子」。
+        // 旧实现只看员工状态与团队归属，叫停后迟到的回复照样进群 —— 人刚点了「叫停」，
+        // 群里又冒出一条新回复，等于叫停不生效。
+        if (sess.interruptedAt !== null) {
+            log().info('员工回复回写跳过：会话已叫停（被打断轮次的输出不回写）', {
+                where: WHERE,
+                fields: { sessionId, employeeId: sess.employeeId, interruptedAt: sess.interruptedAt, chars: text.length },
+            })
+            return { written: false, reason: '会话已叫停' }
         }
         // 停用口径（2026-10-31）：停用 = 禁言，不打断已在跑的那一轮。
         // 宽限窗口内仍落地回复，否则用户点停用的瞬间，员工刚产出的回答会凭空消失。

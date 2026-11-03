@@ -9,8 +9,6 @@
 import { useEffect, useState } from "react";
 import { ICONS, Overlay } from '@dasep-ai/component'
 import styles from "../../styles/summary-dialog.module.scss";
-import { getDefaultLogger } from '@dasep-ai/common'
-const log = getDefaultLogger("dasep-ui.summary-dialog")
 
 interface Props {
   /** 正在生成（首次或重新生成中）。 */
