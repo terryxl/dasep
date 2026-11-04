@@ -113,7 +113,7 @@ export function useTurns(
             .filter((a): a is ChatMessage & { reasoning: string } =>
               typeof a.reasoning === "string" && a.reasoning.trim().length > 0,
             )
-            .map((a) => ({ title: "思考过程", detail: a.reasoning, at: a.at.getTime() }));
+            .map((a) => ({ title: "深度思考", detail: a.reasoning, at: a.at.getTime() }));
           const reasonings = [...prev.reasonings, ...addReasonings];
           const lastAi = [...aiList].reverse().find((a) => a.text.trim() !== "") ?? prev.aiMsg;
           turns[prevIdx] = {
@@ -138,7 +138,7 @@ export function useTurns(
           .filter((a): a is ChatMessage & { reasoning: string } =>
             typeof a.reasoning === "string" && a.reasoning.trim().length > 0,
           )
-          .map((a) => ({ title: "思考过程", detail: a.reasoning, at: a.at.getTime() }));
+          .map((a) => ({ title: "深度思考", detail: a.reasoning, at: a.at.getTime() }));
         turns.push({
           userMsg: m,
           aiMsg: ai,
@@ -155,7 +155,7 @@ export function useTurns(
       } else {
         const reasonings =
           typeof m.reasoning === "string" && m.reasoning.trim().length > 0
-            ? [{ title: "思考过程", detail: m.reasoning, at: m.at.getTime() }]
+            ? [{ title: "深度思考", detail: m.reasoning, at: m.at.getTime() }]
             : [];
         turns.push({
           userMsg: null,
@@ -201,7 +201,48 @@ export function useTurns(
       }
     }
 
-    // 3. 已渲染为正文的 reply（aiMsg / extraAiMsgs）不进折叠块：其正文已展示给用户，
+    // 3. 活跃轮 / 最终答案标记（先于去重：中间输出的「收回气泡」要参与去重判定）。
+    if (streaming && turns.length > 0) {
+      turns[turns.length - 1].streaming = true;
+    }
+    if (working && turns.length > 0) {
+      turns[turns.length - 1].active = true;
+    }
+    // 4. 标记「最终答案已开始输出」（用于折叠一级）：
+    //    - 流式轮次且 AI 消息已出现最终正文文本（思考阶段文本为空 → false）；
+    //    - 判据 = 正文文本出现 且 **本轮后续没有再派发工具**：
+    //      2026-10-16 用户诉求：模型开始输出正文时，把「工具执行」卡片与「思考执行·共用时」
+    //      标题一起折叠、给正文让位。2026-11-04 修正：旧判据只看「最后一步是不是 tool」，
+    //      工具结果（toolResult）回来后会误判成最终答案——中间输出的正文又冒充气泡摆到
+    //      折叠块外面，等下一步开始才消失（用户实报「模型输出完怎么又消息了」）。改为
+    //      「aiMsg 之后（seq 更大）还存在 tool/toolResult 步骤 → 一定是中间输出」，流式
+    //      尚未定稿的消息（seq=null）保持旧判据。
+    if (streaming && turns.length > 0) {
+      const last = turns[turns.length - 1];
+      const steps = last.steps;
+      const aiSeq = last.aiMsg?.seq ?? null;
+      const toolAfterAi =
+        aiSeq !== null &&
+        steps.some((s) => (s.kind === "tool" || s.kind === "toolResult") && s.seq > aiSeq);
+      last.finalAnswer =
+        !!last.aiMsg &&
+        typeof last.aiMsg.text === "string" &&
+        last.aiMsg.text.length > 0 &&
+        !toolAfterAi &&
+        (steps.length === 0 || steps[steps.length - 1].kind !== "tool");
+    }
+    // 5. 中间输出不上气泡（2026-11-04，用户定版「多段输出全收进思考折叠」）：活跃轮次里，
+    //    还没成为最终答案的正文（后面跟了工具调用）从气泡撤掉——它已作为「中间输出」行
+    //    待在折叠块里（同一条 assistant/message 的 reply 步骤），不再「气泡里摆一段、
+    //    下一步开始又消失」。轮次结束后 aiMsg 恢复为最后一条有正文的回复（气泡）。
+    if (turns.length > 0) {
+      const last = turns[turns.length - 1];
+      if (last.active && !last.finalAnswer && last.aiMsg !== null && last.aiMsg.text.trim() !== "") {
+        last.aiMsg = null;
+      }
+    }
+
+    // 6. 已渲染为正文的 reply（aiMsg / extraAiMsgs）不进折叠块：其正文已展示给用户，
     //    折叠块内不重复；中间的模型回复（临时输出，非正文）仍保留。
     //    覆盖两种轮：正常轮（最后一条 reply = 主回复，移除）与打断轮（主回复 + 并入的
     //    补充回复都渲染了正文，对应 reply 一并移除 —— 否则打断前的回复会在折叠块重复）。
@@ -220,33 +261,7 @@ export function useTurns(
       turn.steps = kept;
     }
 
-    // 4. 标记正在流式的那一轮（最后一轮、且 streaming=true）；以及正在执行的那一轮（working=true）。
-    if (streaming && turns.length > 0) {
-      turns[turns.length - 1].streaming = true;
-    }
-    if (working && turns.length > 0) {
-      turns[turns.length - 1].active = true;
-    }
-    // 5. 标记「最终答案已开始输出」（用于折叠一级）：
-    //    - 流式轮次且 AI 消息已出现最终正文文本（思考阶段文本为空 → false）；
-    //    - 判据 = 正文文本出现 且 该轮最后一个步骤不是「调用中的工具」：
-    //      2026-10-16 用户诉求：模型开始输出正文时，把「工具执行」卡片与「思考执行·共用时」
-    //      标题一起折叠、给正文让位——此前仅无工具轮折叠（有工具轮整轮保持展开，正文阶段
-    //      执行区仍占满屏）。放宽后：工具结果已回来（最后一步是 toolResult / 无步骤）时正文
-    //      即最终答案 → 折叠；若模型在正文后又调工具（步骤尾部再出现 tool），finalAnswer
-    //      回 false，ExecutionBlock 的 active/finalAnswer effect 会重新展开，不会卡死。
-    if (streaming && turns.length > 0) {
-      const last = turns[turns.length - 1];
-      const steps = last.steps;
-      const lastStep = steps[steps.length - 1];
-      last.finalAnswer =
-        !!last.aiMsg &&
-        typeof last.aiMsg.text === "string" &&
-        last.aiMsg.text.length > 0 &&
-        (steps.length === 0 || lastStep.kind !== "tool");
-    }
-
-    // 6. 轮次对象复用（局部渲染）：chain 未变化时，userMsg/aiMsg 引用均相同的轮次
+    // 7. 轮次对象复用（局部渲染）：chain 未变化时，userMsg/aiMsg 引用均相同的轮次
     //    直接复用缓存中的旧 turn 对象（reasonings/extraReasonings/steps 引用保持稳定）。
     //    流式那一轮（aiMsg 为 stream 条目、每帧重建）引用必不同 → 不会误复用，标记照常生效；
     //    chain 变化（历史 chain 加载）→ 整批新建，steps 归属重新算。

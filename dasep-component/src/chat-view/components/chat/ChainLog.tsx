@@ -46,9 +46,12 @@ interface CommandDone {
 }
 
 /** 单条调用链记录：时间 + 类型标签 + 标题，工具清单 / 提示词 / 详情可展开。 */
-function ChainRow({ entry, commandDone }: { entry: ChainEntry; commandDone?: CommandDone }) {
+function ChainRow({ entry, commandDone, intermediate }: { entry: ChainEntry; commandDone?: CommandDone; intermediate?: boolean }) {
   const [open, setOpen] = useState(false);
   const meta = KIND[entry.kind];
+  // reply 条目区分中间/最终（2026-11-04，与聊天页「中间输出」口径一致）：同轮内后面还有
+  // 模型回复的 = 中间输出（调工具前打的正文）；每轮最后一条保持「模型回复」= 最终答复。
+  const label = entry.kind === "reply" && intermediate === true ? "中间输出" : meta.label;
   const hasDetail = entry.detail.length > 0;
   const tools = entry.tools ?? [];
   const hasTools = tools.length > 0;
@@ -58,7 +61,7 @@ function ChainRow({ entry, commandDone }: { entry: ChainEntry; commandDone?: Com
       <div className={chat.chainTime}>{fmtClock(entry.at)}</div>
       <div className={chat.chainKind}>
         {meta.icon}
-        <span>{meta.label}</span>
+        <span>{label}</span>
       </div>
       <div
         className={chat.chainTitle}
@@ -257,13 +260,24 @@ function TurnGroup({ index, turn, cmdResults }: { index: number; turn: readonly 
         <span>{`第 ${index + 1} 轮问答${summaryText ? ` · ${summaryText}` : ""}`}</span>
       </div>
       {open &&
-        turn.map((e) => (
-          <ChainRow
-            key={e.seq}
-            entry={e}
-            commandDone={e.type === "command/run" && e.callId !== null ? cmdResults.get(e.callId) : undefined}
-          />
-        ))}
+        turn.map((e) => {
+          // 同轮最后一条 reply = 最终答复（保持「模型回复」），其余 reply = 中间输出。
+          let lastReplySeq: number | null = null;
+          for (let k = turn.length - 1; k >= 0; k--) {
+            if (turn[k].kind === "reply") {
+              lastReplySeq = turn[k].seq;
+              break;
+            }
+          }
+          return (
+            <ChainRow
+              key={e.seq}
+              entry={e}
+              commandDone={e.type === "command/run" && e.callId !== null ? cmdResults.get(e.callId) : undefined}
+              intermediate={e.kind === "reply" && e.seq !== lastReplySeq}
+            />
+          );
+        })}
     </div>
   );
 }

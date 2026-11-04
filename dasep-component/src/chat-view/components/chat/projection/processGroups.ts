@@ -5,10 +5,11 @@
  * `process-activity.ts`（详见 docs/dasep/model-output-presentation-gap.zh.md §1.3/§1.4）。
  *
  * 输入是投影轮（TurnProjection.nodes），输出是 ProcessGroup[]：
- *  - **拆组边界**：有正文的 assistant 回复（中间输出）打断当前组，之后重新起组；
- *    用户消息（由消息气泡表达，不进入过程展示）；
- *  - **不拆组**：工具类别变化 —— 连续 read/grep/read 属同一组，组头汇总「读取 3 次」；
- *  - **推理归组**：assistant 步骤的 reasoning 作为组内 `reasoning` 成员进入当前组，不单独起组；
+ *  - **按 step 分组（2026-11-04）**：每个带正文/思考的 assistant 步骤开一个「第 N 步」组
+ *    （N = DSH data.step，一次模型调用 = 一组），本次调用派发的工具跟在组内 ——
+ *    「思考 → 行动」天然成对；最终回复只贡献 reasoning（正文由消息气泡表达）；
+ *  - **不拆组**：工具类别变化 —— 同一步内连续 read/grep/read 属同组，组头汇总「读取 3 次」；
+ *  - **推理归组**：assistant 步骤的 reasoning 作为组内 `reasoning` 成员进入本步组；
  *  - **摘要**：按工具类别计数，取前三（次数降序、同数按首次出现），如「读取 3 次、搜索 1 次」；
  *  - **同 callId 只计一次**：投影节点本身每条 tool/call 一个节点（无 preparing/start/result 三阶段
  *    重复），天然满足；
@@ -82,6 +83,12 @@ export interface ProcessGroup {
   /** 稳定 key（组首成员 key）；渲染层用它保持折叠状态跨模式/跨渲染不重挂载。 */
   key: string;
   members: ProcessMember[];
+  /**
+   * DSH 步骤号（2026-11-04 按 step 分组）：组首是 assistant 步骤节点时 = 其 data.step
+   * （≥1），渲染层组头显示「第 N 步 · 读取 1 次」；组首是工具（首个 assistant 节点之前的
+   * 前置工具，罕见）时为 null，组头退回纯计数摘要。
+   */
+  stepNo: number | null;
   /** 活动摘要：「读取 3 次、搜索 1 次、命令 1 次」（前三）。 */
   summary: string;
   /** 类别计数（已排序）。 */
@@ -305,9 +312,13 @@ export function groupTurn(turn: TurnProjection): ProcessGroup[] {
       .map(([category, count]) => ({ category, count }))
       .sort((a, b) => b.count - a.count);
     const first = current.members[0];
+    // 步号取组首 assistant 节点的 DSH step（组首只可能是 assistant——每个带正文/思考的
+    // assistant 步骤都先 flush 再起组；组首是工具 = 前置工具组，无步号）。
+    const stepNo = first.kind !== "tool" && first.node.step >= 1 ? first.node.step : null;
     groups.push({
       key: `${turn.key}:g${groups.length}:${first.kind === "tool" ? first.tool.seq : first.node.seq}`,
       members: current.members,
+      stepNo,
       summary: summarizeCounts(countsArr),
       counts: countsArr,
       toolCount: current.toolCount,
@@ -329,7 +340,10 @@ export function groupTurn(turn: TurnProjection): ProcessGroup[] {
       // 最终回复：正文交给消息气泡（不重复展示），但 reasoning 仍进过程组——
       // 推理模型的思考挂在最终回复节点上，整节点跳过会把「思考过程」一起丢掉
       // （纯文本轮唯一的过程内容就是它，展开后空块即此因）。
+      // 2026-11-04 按 step 分组：最终回复的 reasoning 也独立成「第 N 步」组，
+      // 不再并入前一步的工具组（否则第 4 步的思考会挂进第 3 步的组里）。
       if (node.reasoning.trim().length > 0) {
+        flush();
         const g = ensureGroup();
         g.members.push({ kind: "reasoning", node });
       }
@@ -341,18 +355,19 @@ export function groupTurn(turn: TurnProjection): ProcessGroup[] {
         flush();
         break;
       case "assistant-step": {
+        // 2026-11-04 按 step 分组：每个带正文/思考的 assistant 步骤都开新组（一次模型
+        // 调用 = 一组，组号取 DSH step 号），组内跟本次调用派发的工具——「思考 → 行动」
+        // 天然成对。此前只有带正文才拆组，纯思考步骤会并进上一步的工具组。
         const hasText = node.text.trim().length > 0;
-        if (hasText) {
-          // 有正文的 assistant 回复 = 拆组边界：结束当前组，回复自身进入新组。
-          flush();
-          const g = ensureGroup();
-          g.members.push({ kind: "reply", node });
-        } else if (node.reasoning.trim().length > 0) {
-          // 纯推理：作为组内 reasoning 成员（不单独起组）。
-          const g = ensureGroup();
-          g.members.push({ kind: "reasoning", node });
-        }
-        // 正文与思考皆空的 assistant 步骤不投影（投影层已保证），无需处理。
+        const hasReasoning = node.reasoning.trim().length > 0;
+        if (!hasText && !hasReasoning) break;
+        flush();
+        const g = ensureGroup();
+        // 2026-11-04 用户纠错：中间步骤若思考与正文兼有，两行都出——
+        // 「思考过程」（reasoning）+「中间输出」（text，正文）；此前只 push reply，
+        // reasoning 被丢掉（渲染层又错取 reasoning 顶替正文 → 红框表格不显示）。
+        if (hasReasoning) g.members.push({ kind: "reasoning", node });
+        if (hasText) g.members.push({ kind: "reply", node });
         break;
       }
       case "tool-call": {

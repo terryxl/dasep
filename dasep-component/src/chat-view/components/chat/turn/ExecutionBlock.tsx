@@ -82,33 +82,10 @@ function fmtTokens(n: number): string {
   return `${k < 10 ? k.toFixed(2) : k.toFixed(1)}k`;
 }
 
-/** 150ms 最短标题保留（防流式高频抖动）：标题变化后至少保留 150ms 才更新。 */
-function useMinTitle(title: string | null, minMs = 150): string | null {
-  const [shown, setShown] = useState<string | null>(title);
-  const pendingRef = useRef<{ title: string | null; timer: number } | null>(null);
-  useEffect(() => {
-    if (title === shown) return;
-    if (pendingRef.current) window.clearTimeout(pendingRef.current.timer);
-    if (title !== null) {
-      pendingRef.current = {
-        title,
-        timer: window.setTimeout(() => {
-          setShown(title);
-          pendingRef.current = null;
-        }, minMs),
-      };
-    } else {
-      setShown(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [title]);
-  return shown;
-}
-
-/** 一个过程组：组头描述行（图标 + 文字，不折叠）+ 组内成员（ToolCard / 推理行 / 回复行）。
- *  头行即「发生了什么」：有命令 →「读取 3 次、搜索 1 次」这类计数；无命令 →「本次没有执行命令」兜底。
- *  无计数徽标、无箭头、无点击折叠；成员始终平铺。
- *  独立导出供渲染冒烟直接测试（scripts/smoke-chat-render.mjs）。 */
+/** 一个过程组：**不渲染组头**（2026-11-04 用户定版：去掉「第 N 步 · 读取 N 次」标题行），
+ *  组内成员（正文段 / 深度思考行 / 工具卡）按时间直接平铺 —— 与 WorkBuddy 执行过程同形态：
+ *  白字正文段 + 紧凑工具行交替出现，不再有分组标题打断。
+ *  分组仍保留（数据层按 step 分组，供折叠/计数等逻辑使用），只是不显示。 */
 export function ToolGroup({
   group,
   mode,
@@ -119,22 +96,8 @@ export function ToolGroup({
   /** 是否最后一步正在执行（组内最后一个成员是活跃轮的最后一步 → 默认展开）。 */
   lastMemberActive: boolean;
 }) {
-  // 组头只是「发生了什么」的描述行：图标 + 文字（有命令 →「读取 3 次、搜索 1 次」这类计数；
-  // 无命令 →「本次没有执行命令」兜底）。不折叠、无计数徽标/箭头/点击——成员
-  // （工具卡 / 思考过程 / 模型回复）始终平铺显示。
-  const live = useMinTitle(group.liveTitle);
-  const headText =
-    group.active && live
-      ? live
-      : group.summary || (group.toolCount === 0 ? "本次没有执行命令" : "");
-  const headIcon = group.active ? ICONS["activity"] : ICONS["layers"];
-
   return (
     <div className={chat.toolGroup}>
-      <div className={chat.toolGroupHead}>
-        <span className={`${chat.toolGroupIcon} ${group.active ? chat.execIconLive : ""}`}>{headIcon}</span>
-        <span className={chat.toolGroupTitle}>{headText}</span>
-      </div>
       <div className={chat.toolGroupBody}>
         {group.members.map((m, i) => (
           <GroupMember
@@ -151,7 +114,9 @@ export function ToolGroup({
 
 function memberKey(m: ProcessMember): string {
   if (m.kind === "tool") return `t:${m.tool.key}`;
-  return `n:${m.node.key}`;
+  // 同一个 assistant 节点可同时产出 reasoning + reply 两行（2026-11-04），
+  // key 必须带上 kind 才不撞车。
+  return `n:${m.node.key}:${m.kind}`;
 }
 
 /** 组内单个成员：工具 → ToolCard；推理/回复 → StepRow。 */
@@ -167,13 +132,19 @@ const GroupMember = memo(function GroupMember({
   if (member.kind === "tool") {
     return <ToolCard tool={member.tool} mode={mode} active={active} />;
   }
-  // 推理 / 中间回复：StepRow 行（标题固定「思考过程」/「模型回复」）。展开态由 mode 控制（标准折叠 / 详细·完全展开展开）。
+  // 推理 / 中间回复：StepRow 行（2026-11-04 用户定版：thinking =「深度思考」折叠行；
+  // reply =「中间输出」直显正文，无标题/图标/折叠）。展开态由 mode 控制。
+  // 「中间输出」：多步轮次里模型在调工具**之前**发出的正文（如目录结构表格），不是
+  // 隐藏的思考（那是 reasoning 块 →「深度思考」行），也不是最终答复（气泡正文）。
   const kind = member.kind === "reasoning" ? "thinking" : "reply";
-  const detail = member.node.reasoning || member.node.text;
+  // 详情取值（2026-11-04 用户纠错）：thinking 行取 reasoning；reply（中间输出）行取
+  // **正文 text** —— 分组时 reply 成员必然有正文，此前写成 `reasoning || text` 导致
+  // 思考块抢在正文前，用户展开「中间输出」看到的却是深度思考内容（红框正文反而不显示）。
+  const detail = member.kind === "reasoning" ? member.node.reasoning : member.node.text || member.node.reasoning;
   return (
     <StepRow
       key={member.node.key}
-      step={{ seq: member.node.seq, at: member.node.at, kind, title: kind === "thinking" ? "思考过程" : "模型回复", detail, callId: null }}
+      step={{ seq: member.node.seq, at: member.node.at, kind, title: kind === "thinking" ? "深度思考" : "中间输出", detail, callId: null }}
       active={active}
       mode={mode}
     />

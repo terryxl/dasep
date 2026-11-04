@@ -928,6 +928,17 @@
   color: var(--text-3);
   display: inline-flex;
   flex-shrink: 0;
+  /* 展开箭头默认隐藏，悬停所在行时才显示（2026-11-04 用户定版） */
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+// 各类可展开行的悬停显示：执行块头行 / 深度思考行 / 工具卡行 / 调用链行。
+.execHead:hover .chainCaret,
+.thinkingHead:hover .chainCaret,
+.thinkingStep:hover .chainCaret,
+.toolCardHead:hover .toolCardCaret,
+.chainRow:hover .chainCaret {
+  opacity: 1;
 }
 // 归属人徽标（2026-11-04）：群聊推理链路平铺合并后，标题行尾的员工名小徽标。
 .chainActor {
@@ -964,8 +975,20 @@
   overflow-wrap: anywhere;
 }
 // 思考过程正文：稍微缩进，与标题文字对齐
+// 思考（深度思考）正文：缩进对齐标题文字；字号维持 12px 小字（2026-11-04 用户要求改回，
+// 不再跟白字正文同大）。
 .thinkingDetail {
   padding-left: 22px;
+}
+/* 中间输出直显正文（2026-11-04 用户定版）：不带头行/图标/折叠标签，直接平铺内容、不缩进。
+   参考 WorkBuddy 执行过程观感：比最终回复正文**略小一点**（15px vs 17px）、颜色比纯白
+   **略淡**（用 opacity 把主文本色压到 85%，浅色主题同样成立），仍走 MarkdownText 渲染。 */
+.stepPlainBody {
+  color: var(--text);
+  opacity: 0.85;
+  font-size: 15px;
+  line-height: 1.7;
+  margin: 2px 0 6px;
 }
 .chainPromptTitle {
   grid-column: 2 / -1;
@@ -1063,7 +1086,7 @@
   gap: 6px;
   padding: 4px 0 6px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-3, #9aa3b2);
   user-select: none;
   background: transparent;
@@ -1248,7 +1271,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-3, #9aa3b2);
   cursor: pointer;
   user-select: none;
@@ -1952,7 +1975,7 @@
   padding: 4px 0;
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-3, #9aa3b2);
   min-width: 0;
   svg {
@@ -2047,6 +2070,9 @@
 .toolCardCaret {
   flex-shrink: 0;
   display: inline-flex;
+  /* 展开箭头默认隐藏，悬停工具行时才显示（同 .chainCaret 口径） */
+  opacity: 0;
+  transition: opacity 0.15s;
   svg {
     transform: rotate(-90deg);
     transition: transform 0.15s;

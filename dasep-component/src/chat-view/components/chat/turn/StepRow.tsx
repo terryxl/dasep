@@ -8,12 +8,13 @@
 import { memo, useEffect, useState, type ReactNode } from "react";
 import chat from "../../../styles/chat.module.scss";
 import { ICONS } from "@dasep-ai/component"
+import { MarkdownText } from "../markdown/MarkdownText";
 import type { TurnStep } from "./useTurns";
 import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
 
 const KIND_META: Record<TurnStep["kind"] | "thinking", { label: string; icon: ReactNode }> = {
-  thinking: { label: "思考过程", icon: ICONS["sparkles"] },
-  reply: { label: "模型回复", icon: ICONS["chat"] },
+  thinking: { label: "深度思考", icon: ICONS["sparkles"] },
+  reply: { label: "中间输出", icon: ICONS["chat"] },
   tool: { label: "工具调用", icon: ICONS["bolt"] },
   toolResult: { label: "执行结果", icon: ICONS["check"] },
 };
@@ -52,6 +53,19 @@ function StepRow({
 
   const title = TITLE_FIX[step.kind] ?? step.title;
   const body = step.detail.replace(/^\s*\n/, "");
+
+  // 「中间输出」直显（2026-11-04 用户定版）：不显示「中间输出」标题行/图标/折叠箭头，
+  // 正文直接平铺、不缩进；排版与「模型回复」气泡正文一致 —— 同用 MarkdownText 渲染
+  // （表格/列表/代码块样式相同），颜色走主文本色（.stepPlainBody，白）。
+  if (step.kind === "reply") {
+    return (
+      <div className={chat.thinkingStep}>
+        <div className={chat.stepPlainBody}>
+          <MarkdownText text={body} />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={chat.thinkingStep}>

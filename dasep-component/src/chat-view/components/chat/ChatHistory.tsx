@@ -955,6 +955,7 @@ const MessageRow = memo(function MessageRow({
         groups.push({
           key: "stream-reasoning",
           members: [member],
+          stepNo: null,
           summary: "",
           counts: [],
           toolCount: 0,
