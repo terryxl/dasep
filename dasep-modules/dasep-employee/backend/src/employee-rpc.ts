@@ -117,6 +117,8 @@ export const EMPLOYEE_METHODS = {
   teamChatDelete: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatDelete`,
   /** 群聊删除后清会话映射（2026-11-02）：DSH 会话已由宿主桥删掉，这里只清本库 team 维度行。 */
   teamChatForget: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatForget`,
+  /** 群聊推理链路（2026-11-04）：按团队拉各成员群会话的镜像消息（投喂/回复），链路 tab 数据源。 */
+  teamChatChain: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatChain`,
   // ---------- 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（queue） ----------
   teamChatRunning: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRunning`,
   teamChatFollowup: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatFollowup`,
@@ -421,6 +423,25 @@ async function listWorkspaceFiles(root: string, sinceMs: number, limit = 300): P
  * 组装数字员工方法表（注入员工/团队 store、skill store 与员工会话装配服务）。
  * handlers 全部为 RPC 信封里的 handler：入参 `payload.args`，返回任意 JSON 值。
  */
+/** 群聊推理链路（2026-11-04）：一条镜像消息（dasep_session_message 行的 wire 形态）。 */
+export interface TeamChatChainMessage {
+  id: string
+  sessionId: string
+  role: 'user' | 'assistant' | 'system' | 'tool'
+  content: string
+  sender: string | null
+  seq: number
+  createdAt: number
+}
+
+/** 群聊推理链路：一个成员的群会话镜像链（按会话分组；lastActiveAt 倒序由服务端排好）。 */
+export interface TeamChatChainSession {
+  employeeId: string
+  sessionId: string
+  lastActiveAt: number
+  messages: TeamChatChainMessage[]
+}
+
 export function employeeChannelMethods(
   employeeStore: IEmployeeStore,
   teamStore: ITeamStore,
@@ -452,6 +473,13 @@ export function employeeChannelMethods(
   teamChatRouter?: TeamChatRouterService,
   /** 群聊 FIFO 待办队列（2026-11-03）：员工忙时纯 @ 新需求入队。缺省 = 只做续轮/派发，不出队列视图。 */
   inboxQueue?: IInboxQueueStore,
+  /** 群聊推理链路（2026-11-04）：会话维度消息镜像 DAO。缺省 = teamChatChain 返回空链。 */
+  sessionMessages?: {
+    listBySession(
+      sessionId: string,
+      options?: { before?: string; after?: string; limit?: number },
+    ): Promise<{ id: string; sessionId: string; role: 'user' | 'assistant' | 'system' | 'tool'; content: string; sender: string | null; seq: number; createdAt: number }[]>
+  },
 ): ModuleRpcMethods {
   /** S22 审计落库：写操作成功后记一条员工动作审计（双记 employeeId + 发起人 userId）。
    *  审计失败不阻断业务（附带责任），仅 warn。detailJson 只记非敏感元信息。 */
@@ -1071,11 +1099,18 @@ export function employeeChannelMethods(
       if (ids.length > 0) return taskBoardStore.listByIds(ids)
       // 按负责人查（2026-10-31 聊天窗口「任务列表」浮动面板：单聊 = 该员工在各团队的全部当前任务）。
       // ITaskBoardStore 无按 owner 查接口（与 matcher 同口径遍历团队汇总）；团队量小，一次 IN 查询后内存过滤。
+      // 任务↔会话隔离（2026-11-04）：传 `originChatEmployeeId` 时**严格按来源会话过滤** ——
+      // 只回「在这个员工的单聊里派出来的任务」（originKind='chat' && originKey=员工 id）。
+      // 群里派的/任务会话里派的/旧数据一律不进单聊列表；群聊列表靠任务板团队过滤，互不串。
       const ownerId = typeof args.ownerId === 'string' && args.ownerId !== '' ? args.ownerId : ''
       if (ownerId !== '') {
         const teams = await teamStore.list()
         const all = teams.length > 0 ? await taskBoardStore.listByTeams(teams.map((t) => t.id)) : []
-        return all.filter((t) => t.ownerId === ownerId)
+        let owned = all.filter((t) => t.ownerId === ownerId)
+        if (typeof args.originChatEmployeeId === 'string' && args.originChatEmployeeId !== '') {
+          owned = owned.filter((t) => t.originKind === 'chat' && t.originKey === args.originChatEmployeeId)
+        }
+        return owned
       }
       const teamId = requireString(args.teamId, 'teamId')
       return taskBoardStore.listByTeam(teamId)
@@ -1667,6 +1702,29 @@ export function employeeChannelMethods(
       })
       return { forgot }
     },
+    /**
+     * 群聊推理链路（2026-11-04）：群聊聊天室消息落 SQLite、没有私聊那条 DSH follow 流，
+     * 但每个成员的群会话（chatKind='team'，sessionKey=teamId）是真 DSH 会话，投喂/回复
+     * 都有镜像（dasep_session_message）。这里按团队把它们按会话分组返回，链路 tab 据此
+     * 渲染「谁收到了什么投喂、回了什么」—— 与单聊「推理链路」tab 对齐的最小实现。
+     * 只读、只回 active 会话（删除后重建的旧会话不在映射里，自然不出现）。
+     */
+    'employee/teamChatChain': async (args): Promise<TeamChatChainSession[]> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      const sessions = (await sessionStore.listActiveChatSessions()).filter(
+        (s) => s.chatKind === 'team' && s.sessionKey === teamId,
+      )
+      const out: TeamChatChainSession[] = []
+      for (const s of sessions) {
+        const messages = sessionMessages !== undefined
+          ? await sessionMessages.listBySession(s.sessionId, { limit: 200 })
+          : []
+        out.push({ employeeId: s.employeeId, sessionId: s.sessionId, lastActiveAt: s.lastActiveAt, messages })
+      }
+      // 最近活跃的成员排前面（与侧栏口径一致）。
+      out.sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+      return out
+    },
     'employee/teamChatSend': async (args): Promise<ChatMessage> => {
       const teamId = requireString(args.teamId, 'teamId')
       const content = requireString(args.content, 'content')
@@ -1910,22 +1968,37 @@ export function employeeChannelMethods(
             }
             const running = runningTurns?.find(teamId, emp.id)
             if (running !== undefined) {
-              // 续轮 A：引用了它的消息 → 这是对当前这件事的补充，并入当前轮；
-              // 排队 B：纯 @ → 新需求，入队 + 追加（DSH 自身 FIFO，当前轮结束后按序接续）。
+              // 执行中追加消息模式（2026-11-04 配置化）：真源 = config.yml employeeModule
+              // 键的 chat.followupMode（默认 steer=打断）。两者都**不拦消息**（群聊红线：
+              // 永不因「有人在跑」拦截普通消息）——差异只在后台投喂给运行中员工的方式：
+              //   - steer：进 DSH next-step，在当前步骤边界立即插入（打断当前工作先处理这条）；
+              //   - queue：进 DSH next-turn 排队（现状），当前轮结束后按序接续。
+              // 续轮（引用了它的消息）与纯 @（新需求）共用同一 mode，措辞随 mode 区分。
+              const followupMode = getEmployeeModuleSettings().chat.followupMode
+              const steering = followupMode === 'steer'
               const body = opts.viaQuote
-                ? `[真人补充·${senderName}] ${content}\n（这是真人对你正在执行的事的补充说明，请结合当前任务继续，不要当作新任务。）`
-                : `[排队需求·${senderName}] ${content}\n（你正在执行上一件事；这条需求排在后面，完成当前工作后按此继续处理。）`
+                ? steering
+                  ? `[真人打断·${senderName}] ${content}\n（这是真人对你正在执行的事的补充说明，会打断当前工作先处理这条，请结合当前任务继续，不要当作新任务。）`
+                  : `[真人补充·${senderName}] ${content}\n（这是真人对你正在执行的事的补充说明，请结合当前任务继续，不要当作新任务。）`
+                : steering
+                  ? `[打断需求·${senderName}] ${content}\n（你正在执行上一件事；这条需求会打断当前工作立即处理。）`
+                  : `[排队需求·${senderName}] ${content}\n（你正在执行上一件事；这条需求排在后面，完成当前工作后按此继续处理。）`
               let queued = false
-              if (sessionService.promptQueue !== undefined) {
+              const feeder = steering ? sessionService.promptSteer : sessionService.promptQueue
+              if (feeder !== undefined) {
                 try {
-                  queued = await sessionService.promptQueue(running.sessionId, body)
+                  queued = await feeder(running.sessionId, body)
                 } catch (err) {
-                  logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.queue' }, err, { teamId, employeeId: emp.id, sessionId: running.sessionId })
+                  logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.queue' }, err, { teamId, employeeId: emp.id, sessionId: running.sessionId, mode: followupMode })
                 }
               }
               if (queued) {
                 if (opts.viaQuote) {
-                  await say(`已并入「${emp.name}」当前正在执行的那一轮。`)
+                  await say(steering
+                    ? `已打断「${emp.name}」当前正在执行的那一轮，这条补充立即处理。`
+                    : `已并入「${emp.name}」当前正在执行的那一轮。`)
+                } else if (steering) {
+                  await say(`已打断「${emp.name}」正在执行的工作，这条需求立即处理。`)
                 } else {
                   let pos = 1
                   try {
@@ -1938,10 +2011,10 @@ export function employeeChannelMethods(
                   }
                   await say(`「${emp.name}」正在执行当前任务，这条需求已加入其待办队列（第 ${pos} 位），当前轮结束后按序处理。`)
                 }
-                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: opts.viaQuote ? 'chat/continue-run' : 'chat/queue', target: emp.name, detailJson: JSON.stringify({ employeeId: emp.id, sessionId: running.sessionId, chars: content.length }) })
-                log().info(opts.viaQuote ? '群聊续轮：已并入运行中会话' : '群聊排队：已入待办队列并追加进运行会话', {
+                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: opts.viaQuote ? 'chat/continue-run' : steering ? 'chat/interrupt-run' : 'chat/queue', target: emp.name, detailJson: JSON.stringify({ employeeId: emp.id, sessionId: running.sessionId, chars: content.length, mode: followupMode }) })
+                log().info(steering ? '群聊打断：已打断运行中会话（mode=steer）' : '群聊排队：已入待办队列并追加进运行会话（mode=queue）', {
                   where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.queue',
-                  fields: { teamId, employeeId: emp.id, sessionId: running.sessionId, chars: content.length },
+                  fields: { teamId, employeeId: emp.id, sessionId: running.sessionId, chars: content.length, mode: followupMode },
                 })
                 return
               }
@@ -1995,7 +2068,7 @@ export function employeeChannelMethods(
                   })
                 }
               }
-              const task = await taskBoardStore.create({ teamId, title: content, ownerId: emp.id, sourceKey })
+              const task = await taskBoardStore.create({ teamId, title: content, ownerId: emp.id, sourceKey, originKind: 'team', originKey: teamId })
               const claimed = await taskBoardStore.claim(task.id, task.revision, emp.id)
               const fromId = lead.leadEmployeeId ?? emp.id
               await mailboxService.dispatchTask(emp.id, fromId, { id: claimed.id, title: claimed.title, teamId })

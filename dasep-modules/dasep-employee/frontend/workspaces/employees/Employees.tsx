@@ -292,6 +292,18 @@ export default function Employees() {
     setPage('board')
   }
 
+  /** 直达任务详情页（2026-11-04）：群聊播报里的任务标题点击跳转。与 openBoard 同一套
+   *  顶层切换（清聊天/群聊窗），但 boardPage 直接落 view —— 不经过任务板列表中转。 */
+  const openTaskDetail = (taskId: string, taskTitle: string) => {
+    setChatFor(null)
+    setSelectedTeamId(null)
+    setTaskChat(null)
+    setBoardTarget('')
+    setBoardTab('active')
+    setBoardPage({ name: 'view', taskId, taskTitle })
+    setPage('board')
+  }
+
   /** 打开常驻职责**列表页**（可带预筛员工；员工「…→常驻职责」走这里）。
    *  一个员工可以有多条职责 → 一律先进列表，不进表单。 */
   const openRoutine = (employeeId = '') => {
@@ -510,6 +522,7 @@ export default function Employees() {
             team={selectedTeam}
             rpc={rpc}
             onRenameTeam={selectedTeamDetail !== null ? () => setRenameTeamFor(selectedTeamDetail) : undefined}
+            onOpenTask={openTaskDetail}
           />
         </Suspense>
       )}

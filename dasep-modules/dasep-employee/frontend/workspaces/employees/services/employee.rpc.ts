@@ -9,7 +9,7 @@
 import { useMemo } from 'react'
 import { type EmployeeDetail, type EmployeeSession, type TeamDetail, type RosterProjection } from '@domain/index'
 import { createDshRpc, type ImBindingWire, type DshPromptContentPart } from '@dasep-ai/common'
-import type { MockUiDefinition } from '@dasep-ai/component'
+import type { ChainEntry, MockUiDefinition } from '@dasep-ai/component'
 
 /** 默认档目标解析结果（backend employee/imResolveText；matchedBy 区分命中来源）。 */
 export interface ImResolveResult {
@@ -222,6 +222,8 @@ export const EMPLOYEE_METHODS = {
   teamChatDelete: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatDelete`,
   /** 群聊删除后清会话映射（2026-11-02）：DSH 会话已由宿主桥删掉，这里只清本库 team 维度行。 */
   teamChatForget: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatForget`,
+  /** 群聊推理链路（2026-11-04）：按团队拉各成员群会话的镜像消息（投喂/回复），链路 tab 数据源。 */
+  teamChatChain: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatChain`,
   // 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（session/prompt queue）
   teamChatRunning: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRunning`,
   teamChatFollowup: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatFollowup`,
@@ -513,6 +515,31 @@ export interface TeamChatMessageWire {
   taskIds?: string[]
   /** MCP-UI 预埋：后端补齐群聊消息的工具调用数据后写入此字段，前端 TeamChat 即直接亮起（与 TeamChatMessage 同构透传）。 */
   mockUi?: MockUiDefinition | null
+}
+
+/** 群聊推理链路（2026-11-04）：一条镜像消息（后端 dasep_session_message 行的 wire 形态）。 */
+export interface TeamChatChainMessageWire {
+  id: string
+  sessionId: string
+  role: 'user' | 'assistant' | 'system' | 'tool'
+  content: string
+  sender: string | null
+  seq: number
+  createdAt: number
+}
+
+/** 群聊推理链路：一个成员的群会话镜像链（服务端按最近活跃倒序排好）。 */
+export interface TeamChatChainWire {
+  employeeId: string
+  sessionId: string
+  lastActiveAt: number
+  messages: TeamChatChainMessageWire[]
+  /**
+   * DSH 逐事件回放出的完整调用链（2026-11-04，前端 transport.chain 二次取数填充）。
+   * undefined = 该会话 DSH 快照拉取失败/超时 → 渲染层回退 `messages` 镜像链；
+   * 空数组 = 拉到了但确实没有事件。服务端 RPC 不返回此字段（纯前端加工）。
+   */
+  entries?: ChainEntry[]
 }
 
 /**
@@ -829,8 +856,11 @@ export function useEmployeeRpc() {
       taskListByTeams: (teamIds: string[]) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { teamIds } }),
       /** 按 id 批量取（聊天「本次拆分」卡片：只取该次派出的那几条任务的最新状态） */
       taskListByIds: (ids: string[]) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { ids } }),
-      /** 按负责人查全部任务（跨群聊；2026-10-31 单聊「任务列表」浮动面板）。 */
-      taskListByOwner: (ownerId: string) => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { ownerId } }),
+      /** 按负责人查全部任务（跨群聊；2026-10-31 单聊「任务列表」浮动面板）。
+       *  任务↔会话隔离（2026-11-04）：传 `originChatEmployeeId` 时严格只回「该员工单聊里派出的任务」，
+       *  群里派的/任务会话派的/旧数据一律不进单聊列表。 */
+      taskListByOwner: (ownerId: string, opts?: { originChatEmployeeId?: string }) =>
+        rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { ownerId, ...opts } }),
       taskUpdate: (id: string, expectedRevision: number, patch: { title?: string; description?: string | null; blockedBy?: string[] }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskUpdate, { args: { id, expectedRevision, patch } }),
       taskClaim: (id: string, expectedRevision: number, employeeId: string) =>
@@ -912,6 +942,9 @@ export function useEmployeeRpc() {
       // 群聊多选删除（2026-11-01）：ids = dasep_chat_message.id 列表（幂等，返回实际删除条数）
       teamChatDelete: (teamId: string, ids: string[]) =>
         rpc.call<{ removed: number; sessionIds: string[] }>(EMPLOYEE_METHODS.teamChatDelete, { args: { teamId, ids } }),
+      /** 群聊推理链路（2026-11-04）：各成员群会话的镜像消息（投喂/回复），链路 tab 数据源。 */
+      teamChatChain: (teamId: string) =>
+        rpc.call<TeamChatChainWire[]>(EMPLOYEE_METHODS.teamChatChain, { args: { teamId } }),
       /** 群聊删除后清会话映射（DSH 侧会话已由宿主桥删除，这里是本模块的映射表）。 */
       teamChatForget: (teamId: string, ids: string[]) =>
         rpc.call<{ forgot: number }>(EMPLOYEE_METHODS.teamChatForget, { args: { teamId, ids } }),

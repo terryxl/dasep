@@ -60,6 +60,8 @@ import {
 } from "@dasep-ai/component";
 import { encodeQuotes, quoteDisplayLabel, type QuoteRef, encodeFormRefs, type MessageMetaRow, getDefaultLogger } from '@dasep-ai/common';
 import { errorFields } from "@dasep-ai/component/chat-view/services/log.ts"
+// 执行中追加消息模式（设置 · 通用）：onSend 按模式区分打断/排队的登记与提示。
+import { getFollowupMode } from "@dasep-ai/component/src/chat-view/store/followupModeStore.ts";
 
 const log = getDefaultLogger("dasep-ui.chat-view");
 
@@ -829,24 +831,47 @@ export default function Chat({
               status: d.status,
               onSend: () => {
                 if (d.status === "sending") return;
-                dispatchFollowupDraft(draftKey, { kind: "mark-sending", id: d.id });
+                // 乐观移除：点发送立即把这条从附着条拿走（不依赖 submit 回执的早晚），
+                // 结果用顶部 toast 反馈；失败再以 error 态加回来（reducer 的 settle 只对
+                // 仍在列表里的条目生效，先移除后必须走 add）。
+                dispatchFollowupDraft(draftKey, { kind: "remove", id: d.id });
+                // 执行中追加消息模式（设置 · 通用，2026-11-04）：
+                //   - 打断（steer，默认）：消息进 DSH next-step，当前步骤边界立即插入。
+                //     界面不显示为独立气泡、回复并入前一轮（同一回复）→ 登记 rpcId 打 suppressed；
+                //   - 排队（queue）：消息进 next-turn，本轮结束后接续。正常显示乐观气泡 + 排队段。
+                const steering = getFollowupMode() === "steer";
+                // 打断模式：submit 前登记 requestId（= 草稿 id）——user/message 事件到达时
+                // 凭 source.rpcId 识别这条消息并打 suppressed（不显示、不切轮）。
+                if (steering) session.registerSteerFollowup(d.id);
                 // requestId = 草稿 id：DSH prompt 带 requestId，follow 流 `agent/inbox/spliced`
                 // 的 source.rpcId 与之对齐 → 回填 itemId（排队段编辑/删除/提升依赖 updateQueue）。
-                void session.submit(d.text, { requestId: d.id }).then((ok) => {
+                void session.submit(d.text, { requestId: d.id, mode: steering ? "steer" : "queue" }).then((ok) => {
                   if (ok) {
-                    // 受理成功：移出草稿段，登记排队镜像（本地 FIFO；itemId 由 inbox 投影回填）。
-                    dispatchFollowupDraft(draftKey, { kind: "remove", id: d.id });
-                    session.enqueueFollowup({ id: d.id, text: d.text, at: Date.now() });
-                    // 主动拉 DSH inbox 投影回填 itemId（事件流拿不到，必须读投影），让删除/编辑/提升按钮可用。
-                    if (session.sessionId) void session.refreshQueuedFromServer(session.sessionId);
-                    mirrorMainMessage(d.text);
+                    if (steering) {
+                      // 打断受理成功：不登记排队镜像（打断=立即处理，不是排队）；镜像仍写 SQLite
+                      // 保持侧栏/检索完整（主对话界面由 suppressed 标记不显示它）。
+                      mirrorMainMessage(d.text);
+                      toast("已打断当前任务，正在优先处理这条追加", { kind: "success" });
+                    } else {
+                      // 受理成功：登记排队镜像（本地 FIFO；itemId 由 inbox 投影回填）。
+                      session.enqueueFollowup({ id: d.id, text: d.text, at: Date.now() });
+                      // 主动拉 DSH inbox 投影回填 itemId（事件流拿不到，必须读投影），让删除/编辑/提升按钮可用。
+                      if (session.sessionId) void session.refreshQueuedFromServer(session.sessionId);
+                      mirrorMainMessage(d.text);
+                      toast("消息已加入执行队列，当前任务完成后将自动处理", { kind: "success" });
+                    }
                   } else {
                     dispatchFollowupDraft(draftKey, {
-                      kind: "settle",
-                      id: d.id,
-                      ok: false,
-                      error: "发送失败：请重试或关闭该条",
+                      kind: "add",
+                      draft: {
+                        id: d.id,
+                        text: d.text,
+                        at: Date.now(),
+                        status: "error",
+                        error: "发送失败：请重试或关闭该条",
+                      },
                     });
+                    toast("发送失败，请重试", { kind: "error" });
                   }
                 });
               },

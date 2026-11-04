@@ -549,7 +549,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     ctx,
     EMPLOYEE_CHANNEL,
     {
-      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore),
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore, sessionMessageStore),
       ...pluginChannelMethods(() => pluginManagerBox.current),
       // IM 通道状态与「立即对齐」（2026-11-01）：通道实例活在 apply 里、不在 employee-rpc 的
       // 依赖里，所以这两个方法只能在这里挂（闭包读 module 级 qqChannel，调用时才是最新值）。
@@ -777,6 +777,72 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           }
         }
         const mentions = parseMentions(intent.replyText ?? '', roster)
+        // 改派支线（2026-11-04）：SLA 回收唤醒的意图带 reassignTaskId —— Lead @ 谁，就把**该任务**
+        // 直接 claim + 投喂给谁（不新建）。走普通分支会按原文 planGoalTasks 新建一套任务，
+        // 被回收的旧任务留在待认领里永远没人接 = 重复派活。
+        if (intent.reassignTaskId !== null && intent.reassignTaskId !== '') {
+          const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
+          const task = await taskBoardStore!.get(intent.reassignTaskId).catch(() => undefined)
+          const target = mentions[0]
+          if (target === undefined) {
+            // Lead 没点人（讨论/反问）：回执说明改派姿势，意图闭环（不重试 —— 文案已说清，重试只会刷屏）。
+            await chatStore!.send({
+              teamId: intent.teamId,
+              senderKind: 'employee',
+              senderId: intent.leadEmployeeId,
+              senderName: leadEmp?.name ?? '管家',
+              content: `收到改派请求，但回复里没有 @ 具体成员；请直接 @ 一位成员，我会把任务「${intent.originalText}」改派给它。`,
+            }).catch(() => {})
+            await leadIntentStore!.markDone(intent.id)
+            return
+          }
+          if (task === undefined || task.status !== 'pending' || task.cancelledAt !== null) {
+            // 任务已不待认领（中途被员工自己认领/被取消）：如实回执，不改派。
+            await chatStore!.send({
+              teamId: intent.teamId,
+              senderKind: 'employee',
+              senderId: intent.leadEmployeeId,
+              senderName: leadEmp?.name ?? '管家',
+              content: `任务「${intent.originalText}」当前已不在待认领状态（${task === undefined ? '已不存在' : task.status}），本次不改派。`,
+            }).catch(() => {})
+            await leadIntentStore!.markDone(intent.id)
+            return
+          }
+          // 非团队成员先拉入（改派对象必须在本群，回复才回得来 —— 与普通分支同口径）。
+          const leadTeam = await teamStore!.get(intent.teamId)
+          if (leadTeam !== undefined && !leadTeam.members.some((m) => m.memberType === 'employee' && m.employeeId === target.employeeId)) {
+            await teamStore!.addMember(intent.teamId, { memberType: 'employee', employeeId: target.employeeId }).catch(() => {})
+          }
+          const claimed = await taskBoardStore!.claim(task.id, task.revision, target.employeeId)
+          await mailboxService!.dispatchTask(target.employeeId, intent.leadEmployeeId, {
+            id: claimed.id,
+            title: claimed.title,
+            teamId: intent.teamId,
+          })
+          // 改派播报（以 Lead 身份）：群里全员可见「这活归谁了」。
+          await chatStore!.send({
+            teamId: intent.teamId,
+            senderKind: 'employee',
+            senderId: intent.leadEmployeeId,
+            senderName: leadEmp?.name ?? '管家',
+            content: `已把超时回收的任务「${claimed.title}」重新指派给 @${target.name}，请用 task_report 回报进展。`,
+          }).catch(() => {})
+          await auditStore!.record({
+            actorKind: 'employee',
+            employeeId: intent.leadEmployeeId,
+            userId: 'user:local',
+            teamId: intent.teamId,
+            action: 'task/reassign-lead',
+            target: claimed.title,
+            detailJson: JSON.stringify({ taskId: claimed.id, ownerId: target.employeeId, ownerName: target.name, intentId: intent.id }),
+          })
+          await leadIntentStore!.markDone(intent.id)
+          log().info('Lead 改派已落地（SLA 回收唤醒）', {
+            where: `${WHERE.file}#leadIntentTimer.reassign`,
+            fields: { teamId: intent.teamId, taskId: claimed.id, ownerId: target.employeeId, intentId: intent.id },
+          })
+          return
+        }
         if (mentions.length > 0) {
           // Lead 回复含 @ → 判定为任务：拆真人原消息为子任务 DAG，全部指派给被@员工（首个）
           const target = mentions[0]!
@@ -1139,6 +1205,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               senderId: SYSTEM_SENDER_ID,
               senderName: '助理',
               content: `⏰ 任务「${task.title}」停滞 ${res.reason}，请尽快推进或主动释放，避免被自动回收。`,
+              // 带 taskIds（2026-11-04）：前端把正文里的任务标题转成任务详情页内链。
+              taskIds: [task.id],
             })
             await auditStore!.record({
               actorKind: 'human',
@@ -1184,11 +1252,35 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               senderId: SYSTEM_SENDER_ID,
               senderName: '助理',
               content: escalated
-                ? `🚨 任务「${task.title}」已连续 ${reclaimed?.reclaimCount ?? maxReclaims} 次超时回收，已停止自动重派并转人工处理（任务板标记为投递/执行异常）。请 Lead 或真人接手。`
+                ? `🚨 任务「${task.title}」已连续 ${reclaimed?.reclaimCount ?? maxReclaims} 次超时回收，已停止自动重派并转人工处理（任务板标记为投递/执行异常）。请 管家 或真人接手。`
                 : recycle
-                  ? `⚠️ 任务「${task.title}」已超时（${res.reason}），已自动回收并退回待认领，请 Lead 重新指派。`
+                  ? `⚠️ 任务「${task.title}」已超时（${res.reason}），已自动回收并退回待认领，已通知 管家 重新指派。`
                   : `⚠️ 任务「${task.title}」已超时（${res.reason}），请尽快跟进（自动回收已关闭，任务保持原状）。`,
+              taskIds: [task.id],
             })
+            // 唤醒 Lead 改派（2026-11-04 用户拍板「群里 @管家 唤醒」）：上面的播报只落聊天室，
+            // Lead（数字员工）收不到、也不走唤醒路由 —— 这里给 Lead 投喂一条**改派意图**
+            //（落 Lead 群会话 + 登记 awaiting），Lead 在群里 @ 谁就把该任务直接改派给谁。
+            // escalated（连续回收转人工）不唤醒 —— 已升级人工，Lead 不该再自动指派。
+            if (!escalated && leadId !== null) {
+              try {
+                const wake = await mailboxService!.notifyTaskIntent({
+                  toLeadId: leadId,
+                  fromId: leadId,
+                  teamId: task.teamId,
+                  originalText: `任务「${task.title}」已超时被自动回收并退回待认领，请重新指派。`,
+                  senderName: 'SLA 看门狗',
+                  reassign: { taskId: task.id, reason: `任务「${task.title}」已超时被自动回收并退回待认领（${res.reason}）。` },
+                })
+                log().info('SLA 回收 → 已投喂 Lead 改派意图', {
+                  where: `${WHERE.file}#apply().slaWake`,
+                  fields: { taskId: task.id, leadId, delivered: wake.delivered, sessionId: wake.sessionId },
+                })
+              } catch (err) {
+                // 唤醒失败（Lead 停用/会话装配失败等）：播报已提示真人，改派仍可走任务板，不重试。
+                log().warn(`SLA 回收唤醒 Lead 失败（改派回落任务板人工指派）：${String(err)}`, { where: `${WHERE.file}#apply().slaWake`, taskId: task.id, leadId })
+              }
+            }
             await auditStore!.record({
               actorKind: 'human',
               employeeId: null,
@@ -1233,8 +1325,28 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             senderKind: 'human',
             senderId: SYSTEM_SENDER_ID,
             senderName: '容错闭环',
-            content: `⚠️ 任务「${task.title}」的负责员工已停用/不存在，已自动回收并退回待认领，请重新指派。`,
+            content: `⚠️ 任务「${task.title}」的负责员工已停用/不存在，已自动回收并退回待认领，已通知管家重新指派。`,
+            taskIds: [task.id],
           })
+          // 唤醒 Lead 改派（与 SLA 超时回收同款，2026-11-04）：Lead @ 成员即完成改派。
+          if (leadId !== null) {
+            try {
+              const wake = await mailboxService!.notifyTaskIntent({
+                toLeadId: leadId,
+                fromId: leadId,
+                teamId: task.teamId,
+                originalText: `任务「${task.title}」的原负责人已停用/不存在，任务已自动回收退回待认领，请重新指派。`,
+                senderName: '容错闭环',
+                reassign: { taskId: task.id, reason: `任务「${task.title}」的原负责人已停用/不存在，任务已自动回收退回待认领。` },
+              })
+              log().info('owner 失效回收 → 已投喂 Lead 改派意图', {
+                where: `${WHERE.file}#apply().ownerFailWake`,
+                fields: { taskId: task.id, leadId, delivered: wake.delivered, sessionId: wake.sessionId },
+              })
+            } catch (err) {
+              log().warn(`owner 失效唤醒 Lead 失败（改派回落任务板人工指派）：${String(err)}`, { where: `${WHERE.file}#apply().ownerFailWake`, taskId: task.id, leadId })
+            }
+          }
           await auditStore!.record({
             actorKind: 'human',
             employeeId: null,
@@ -1264,6 +1376,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               senderId: SYSTEM_SENDER_ID,
               senderName: '容错闭环',
               content: `🔴 任务「${task.title}」失败${overCap ? `已重试 ${task.retryCount} 次` : `（${fault === 'business' ? '业务错误' : '原因不明'}）`}，已转死信，需人工介入处理。`,
+              taskIds: [task.id],
             })
             await auditStore!.record({
               actorKind: 'human',
@@ -1287,6 +1400,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               senderId: SYSTEM_SENDER_ID,
               senderName: '容错闭环',
               content: `🔄 任务「${task.title}」瞬态失败（第 ${task.retryCount} 次），已自动退回待认领重试，请相关员工重新认领或 Lead 重新指派。`,
+              taskIds: [task.id],
             })
             await auditStore!.record({
               actorKind: 'human',

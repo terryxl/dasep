@@ -519,6 +519,16 @@ export default function ChatHistory({
                   onRegenerate={getRegenCb(turn)}
                 />
               )}
+              {/* 打断模式追加消息的补充回复（2026-11-04）：与主回复在同一轮块内连续展示，
+                  追加消息本身不显示、不切轮（见 useTurns）。轻量渲染为纯正文气泡——
+                  **不带**「思考执行」头行 / 日期操作行 / 附件卡（那些会让它看起来像第二条独立回复）；
+                  主回复的 ExecutionBlock 已表达本轮执行过程。 */}
+              {turn.extraAiMsgs.map((m) => (
+                <div key={m.id} className={chat.bubble} data-extra-ai={m.id}>
+                  {/* live=流式：补充回复输出中不截断（与主回复渲染口径一致）。 */}
+                  <BodyWithMore text={m.text} live={streaming} linkFiles />
+                </div>
+              ))}
             </div>
             </Boundary>
     );

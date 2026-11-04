@@ -733,6 +733,43 @@ cd dasep-desktop && node node_modules/vite/bin/vite.js build
 
 ---
 
+### L16. 群聊四连修（2026-11-04）：markdown / 任务会话隔离 / 推理可见性 / 群聊链路
+
+**改动口径**：四个用户实报问题一次改完，全部落在员工模块（backend + frontend）。
+
+1. **群聊 markdown 没转化**：TeamChat 之前正文是纯文本插值，现与单聊同一套 MarkdownText（自己气泡与左侧消息都转）。
+2. **任务↔会话严格绑定**（数据结构 + 路由 + 查询三层）：
+   - dasep_task 新增 origin_kind/origin_key（幂等补列，存量 NULL=旧任务）；task_assign 按发起会话盖章：单聊/试聊→(chat, 员工id)、群聊→(team, teamId)、任务会话→(task, taskId)；群聊直派 RPC 同样盖 (team, teamId)。
+   - **播报隔离**：单聊/任务会话来源的任务，派发播报（task_assign）、完成播报（announceAndUnblock）、交付/验收/打回播报（employee-task-settle#say）一律不进团队群；只有群来源（或旧数据）落群。
+   - **列表隔离**：employee/taskList 支持 originChatEmployeeId —— 单聊「任务列表」严格只回本单聊派出的任务。任务板仍是全量管理面，不过滤。
+   - 工作空间本就按会话解析（群→团队 shared、任务→团队 tasks/<id>、单聊→员工空间），未改。
+3. **推理过程不进对话时间线**：TeamChat 不再渲染 <reasoning> 折叠条（ReasoningMessage 删除）；推理只在「推理链路」tab 聚合。多选删除预选剔除隐形推理消息。
+4. **群聊「推理链路」tab 补真数据**：新增 RPC employee/teamChatChain（按 teamId 列各成员 active 群会话 + dasep_session_message 镜像，最近活跃倒序）；链路 tab 上段=上下文链路（投喂/回复），下段=推理过程聚合。transport 新增可选 chain。
+
+**涉及文件**：backend（digital-employee-schema / task-board-store / types / employee-collab-tools / employee-task-settle / employee-rpc / index）+ frontend（employee.rpc / ChatPanel / TeamPanel / TeamChat / useTeamChat）。
+**验证**：后端/前端 tsc 通过；模块前端 + 壳 vite build 产物含 teamChatChain/originChatEmployeeId；tests/chain-entries.test.ts 7/7。
+**注意**：改了 backend 源码与 schema，需**重启 DSH**（ensure 迁移幂等补列）；存量任务无来源章，在新过滤口径下不再出现在单聊任务列表。
+
+---
+
+### L17. 群聊推理链路 = DSH 逐事件全量回放（2026-11-04）
+
+**问题**：群里链路每轮只有一条「提问」，且上一版补齐镜像的方案要重启 DSH、历史轮次不回填。
+
+**改动**：群聊链路数据源从  镜像换成  首帧 snapshot.records
+（只读观察、首帧即关流、不激活 Agent），经共享纯函数  回放成 ChainEntry[]，
+直接喂单聊同一个 ；历史轮次也补齐，纯前端刷新即生效。会话严格按 team 过滤（不混单聊）。
+
+**调研结论**：真实 DSH 日志 26 种事件类型，原链路只映射 7 种。补齐 19 种（会话配置 / 模型选择 /
+请求上下文 / 工具注册变更 / 自动标题 / 排队消息拼入 / 回合步骤边界 / 命令执行 / 种子结束），统一收敛到
+既有 7 种 kind、不设 inputTokens（防污染轮次 token 汇总）。另修 DSH 每轮  重发
+系统提示被误当删除丢弃的问题：链路只剔除「用户主动删除」的 replace 区间，视图层折叠逻辑不变。
+
+**验证**：真实 team 会话 29 事件 → 29 条链路条目（含 2 条系统提示）；单聊 79 条；
+component/前端 tsc 0 错、 9/9、模块 + 壳 build 产物已确认。
+
+---
+
 ## 附录 A. 来源与可信度说明（原 Q13，第一部分调研的证据底账）
 
 ### A.1 本地代码证据（可复查）

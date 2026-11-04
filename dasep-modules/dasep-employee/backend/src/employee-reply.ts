@@ -102,6 +102,16 @@ export async function flushEmployeeReplyToChat(
             log().warn('员工回复回写跳过：非员工会话', { where: WHERE, fields: { sessionId, chars: text.length } })
             return { written: false, reason: '非员工会话' }
         }
+        // ⓪ 会话维度闸门（2026-11-04）：回写只服务「群内唤醒（team）」与「任务播报（task）」。
+        // 单聊（chat）/ 试聊（test）与团队无关 —— 旧实现缺这层过滤，单聊回复按 myTeams[0]
+        // 落进员工所在第一个团队群，私聊内容连 reasoning 一起泄漏到群里（2026-11-04 用户实报）。
+        if (sess.chatKind !== 'team' && sess.chatKind !== 'task') {
+            log().info('员工回复回写跳过：非群聊会话（单聊/试聊不进群）', {
+                where: WHERE,
+                fields: { sessionId, employeeId: sess.employeeId, chatKind: sess.chatKind, chars: text.length },
+            })
+            return { written: false, reason: `非群聊会话（${sess.chatKind}）不回写` }
+        }
         const emp: EmployeeDetail | undefined = await deps.employees.get(sess.employeeId)
         if (emp === undefined) {
             log().warn('员工回复回写跳过：员工不存在', { where: WHERE, fields: { sessionId, employeeId: sess.employeeId } })
@@ -145,7 +155,7 @@ export async function flushEmployeeReplyToChat(
         //    任务会话（chatKind='task'，sessionKey=taskId）→ 按**任务所属团队**回写——员工可同时
         //    在多个团队任职，多群并行派活是常态；此前一律取 myTeams[0]，B 团队的任务回复会
         //    误进 A 团队群。查不到任务/无 taskBoard → 回落「所属第一个团队」（旧口径兜底）。
-        //    单聊等其余会话不绑团队 → 保持 myTeams[0]。
+        //    单聊/试聊已在 ⓪ 拦截，走到这里的只有 team / task。
         const myTeams = await teamsOf(deps, emp.id)
         if (myTeams.length === 0) {
             log().warn('员工回复回写跳过：员工不属于任何团队', { where: WHERE, fields: { sessionId, employeeId: emp.id } })

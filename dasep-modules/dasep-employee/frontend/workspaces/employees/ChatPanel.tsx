@@ -55,6 +55,7 @@ import {
 } from '@dasep-ai/component'
 import type { MockUiDefinition, TaskPlanCardTask } from '@dasep-ai/component'
 import { encodeQuotes, type QuoteRef } from '@dasep-ai/common'
+import { parseEmployeeModuleSettings } from '@domain/index'
 import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
 import { employeeDisplayName, type EmployeeRpc } from './shared'
@@ -66,6 +67,12 @@ import styles from './employees.module.scss'
 
 /** 最多同时携带 6 条引用（与新建任务 Chat 页同口径，超出截断）。 */
 const MAX_QUOTES = 6
+
+/**
+ * 桌面配置桥（读 config.yml 的 employeeModule.chat.followupMode，见 sendMessage）。
+ * 模块级单例，与壳侧 store 的 createRpcClient() 同一条桥。
+ */
+const configClient = createRpcClient()
 
 /**
  * Lead 批量派发任务用的协作工具名（与 `TASK_PLAN_TOOL_NAME` 同值）。
@@ -502,7 +509,9 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     if (!tasksOpen) return
     let alive = true
     const load = () => {
-      rpc.taskListByOwner(employeeId).then((l) => { if (alive) setEmpTasks(l) }).catch(() => { /* 拉失败保留旧数据 */ })
+      // 任务↔会话隔离（2026-11-04）：单聊任务列表只显示「本单聊里派出来的任务」
+      // （originKind='chat' && originKey=本员工），群聊/任务会话里的任务不串进来。
+      rpc.taskListByOwner(employeeId, { originChatEmployeeId: employeeId }).then((l) => { if (alive) setEmpTasks(l) }).catch(() => { /* 拉失败保留旧数据 */ })
     }
     load()
     const t = setInterval(load, 10000)
@@ -536,7 +545,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     setStopBusyId(t.id)
     try {
       await rpc.taskCancel(t.id, t.revision, '真人从单聊任务列表叫停')
-      const l = await rpc.taskListByOwner(employeeId)
+      const l = await rpc.taskListByOwner(employeeId, { originChatEmployeeId: employeeId })
       setEmpTasks(l)
     } catch (err) {
       window.alert(`叫停失败：${err instanceof Error ? err.message : String(err)}`)
@@ -568,7 +577,17 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     // 引用只在发送时并入 payload：`<quote …>` + 提示行 + 正文（与新建任务 Chat 页同一编解码器）
     const payload = quotes.length > 0 ? encodeQuotes(quotes, body) : body
     setDraft('')
-    const accepted = await chat.submit(payload)
+    // 执行中追加消息模式（2026-11-04 配置化）：真源 = config.yml `employeeModule` 键的
+    // chat.followupMode（默认 steer=打断）。与后端 sendChat 同读同一份配置（现读，改完即生效）；
+    // 传显式 mode 覆盖 useChatSession.submit 的全局默认（壳 Chat 页走它自己的 followupMode 配置）。
+    let followupMode: 'steer' | 'queue' = 'steer'
+    try {
+      const cfg = (await configClient.getDesktopConfig()) as Record<string, unknown>
+      followupMode = parseEmployeeModuleSettings(cfg.employeeModule).chat.followupMode
+    } catch {
+      // config 桥抖动 → 用默认打断（人发消息的语义），与后端回落一致，不阻断发送。
+    }
+    const accepted = await chat.submit(payload, { mode: followupMode })
     if (!accepted) {
       setDraft(text)
     } else {

@@ -690,7 +690,11 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   }, [jump, flashClass])
 
   const showError = status === 'error'
-  const showRetry = !showError && retryableText != null && retryableText !== ''
+  // 「上次发送未收到回复，可重试」只在**本轮已结束但没等到回复**时出现（2026-11-04）：
+  // retryableText 在提交成功瞬间就置位、收到回复才清 —— 旧实现等待期间横幅与「回答中…」
+  // 同屏，看着像出错。加 !working && !turnRunning 后：等待中不显示；超时/失败后（working
+  // 已落 false）保留「重试发送」入口 —— error 条里的「重试」只是重开历史流，不是重发。
+  const showRetry = !showError && retryableText != null && retryableText !== '' && !working && !turnRunning
   // 历史加载中：替代消息列表渲染骨架屏（两轮「提问 + 回复」占位轮廓 + 呼吸动画，
   // 与主程序「新建对话」ChatHistory 的 HistorySkeleton 同款观感；模块自包含，不复用壳内组件）。
   const showSkel = status === 'loading' && messages.length === 0

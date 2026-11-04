@@ -15,6 +15,7 @@ import { initPreferenceSettings } from "./store/preferenceSettingsStore";
 import { initProcessDisplay } from "@dasep-ai/component/chat-view/store/thinkingChainStore.ts";
 import { initChatFormDisplay } from "@dasep-ai/component/chat-view/store/chatFormDisplayStore.ts";
 import { initChatDocDisplay } from "@dasep-ai/component/chat-view/store/docPreviewStore.ts";
+import { initFollowupMode } from "@dasep-ai/component/chat-view/store/followupModeStore.ts";
 import { initTranslateLang } from "./store/translateLangStore";
 import { initSkillAutoInvoke } from "./store/skillAutoInvokeStore";
 import { initLongConversationSettings } from "./store/longConversationSettingsStore";
@@ -35,6 +36,8 @@ void initProcessDisplay();
 void initChatFormDisplay();
 // 异步，聊天文档预览页面渲染，模块（因为 config 加载异步不完成前不能保证代码执行 = 预览模块）
 void initChatDocDisplay();
+// 异步，执行中追加消息模式，启动（因为 config 加载异步不完成前不能保证代码执行 = 追加消息模式）
+void initFollowupMode();
 // 异步，翻译配置，（因为 config 加载异步不完成前不能保证代码执行 = 翻译）
 void initTranslateLang();
 // 异步，技能自动调用，启动（因为 config 加载异步不完成前不能保证代码执行启动 = 启用/关闭使用）

@@ -39,6 +39,12 @@ import {
   CHAT_DOC_DISPLAY_MODES,
   type ChatDocDisplayMode,
 } from "@dasep-ai/component/src/chat-view/store/docPreviewStore.ts";
+import {
+  useFollowupMode,
+  setFollowupMode,
+  FOLLOWUP_MODES,
+  type FollowupMode,
+} from "@dasep-ai/component/src/chat-view/store/followupModeStore.ts";
 import { useTranslateLang, setTranslateLang, TRANSLATE_LANGS } from "../../store/translateLangStore";
 import {
   useSkillAutoInvoke,
@@ -243,6 +249,18 @@ export default function GeneralSettings() {
     void setChatDocDisplay(next).then((ok) => setDocDisplayFailed(!ok));
   };
 
+  // ── 执行中追加消息模式（两档 tab，点击即保存）──
+  // 真源 = config.yml 的 `followupMode`（与「工作步骤展示 / 模型调用链」同桥同文件；
+  // 配置文件里没有该键时，schema 默认值与 store 的 DEFAULT_MODE 都回落 'steer' = 打断，
+  // 与主题（useTheme）同一「修改直接保存、无未保存提示」范式 —— 写盘失败由应用日志兜底，不打扰界面）。
+  // 启动时已由 main.tsx 的 initFollowupMode() 读入 store，这里直接订阅即可，不另读一次。
+  // 消费在 useChatSession.submit（发送唯一入口）：下发 session/prompt 的 mode 时读本 store。
+  const followupMode = useFollowupMode();
+
+  const applyFollowupMode = (next: FollowupMode): void => {
+    void setFollowupMode(next);
+  };
+
   // ── 翻译语言（下拉框，乐观更新 + 一次写回）──
   // 真源 = config.yml 的 `translateLang`（ISO 639-1 代码）；store 由 main.tsx 启动时初始化。
   // 消费在 host 进程（host/dasep-meta.ts#translateText 自己读同一份 config.yml，
@@ -416,6 +434,30 @@ export default function GeneralSettings() {
                   未保存
                 </span>
               ) : null}
+            </div>
+          </div>
+
+          {/* 执行中追加消息：模型正在执行（思考/工具执行）时，输入框上方的「追加草稿条」点发送后，
+              这条消息怎么进当前会话：打断模式 = 在当前步骤边界立即插入（打断正在跑的那一轮）；
+              排队模式 = 进 DSH next-turn 队列，当前轮结束后自动作为下一轮处理（本轮读不到）。
+              真源 = config.yml 的 `followupMode`（默认 steer=打断，用户口径 2026-11-04）；
+              消费在 useChatSession.submit（发送唯一入口）。 */}
+          <div className={styles.row}>
+            <div className={styles.rowMain}>
+              <div className={styles.lb}>执行中追加消息</div>
+              <div className={styles.ds}>
+                模型正在运行时再发一条消息的处理方式：打断模式在当前步骤边界立即插入，让模型停下当前工作先处理这条；排队模式把消息排进队列，当前任务结束后自动作为下一轮处理（本轮不会读到它）。
+              </div>
+            </div>
+            <div className={styles.val}>
+              <Segmented
+                options={FOLLOWUP_MODES.map((o) => o.label)}
+                value={FOLLOWUP_MODES.find((o) => o.value === followupMode)?.label ?? "打断"}
+                onChange={(label) => {
+                  const next = FOLLOWUP_MODES.find((o) => o.label === label);
+                  if (next) applyFollowupMode(next.value);
+                }}
+              />
             </div>
           </div>
 

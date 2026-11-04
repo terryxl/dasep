@@ -137,6 +137,9 @@ import {
   requestQuoteAsk,
   // 聊天 / 通用 UI
   MarkdownText,
+  // 模型调用链面板（数字员工群聊「推理链路」tab 复用，2026-11-04）
+  ChainLog,
+  buildChainFromRecords,
   MultiSelectDropdown,
   openChatWithAttachment,
   systemIcon,
@@ -241,6 +244,8 @@ import {
   consumeReflectLocate,
   requestQuoteAsk,
   MarkdownText,
+  ChainLog,
+  buildChainFromRecords,
   MultiSelectDropdown,
   openChatWithAttachment,
   systemIcon,

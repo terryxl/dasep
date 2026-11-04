@@ -26,9 +26,14 @@ export interface Turn {
   /** 本轮的 AI 消息（正文气泡；含 reasoning）。 */
   aiMsg: ChatMessage | null;
   /**
-   * 本轮所有模型回复的思考过程，按出现顺序每条一条（标题 + 内容）。
-   * 渲染时第一条作为「思考过程」主条目，其余与它同级、各自独立展开。
+   * 本轮的**补充 AI 回复**（2026-11-04 打断模式追加消息用）：模型运行中追加消息被
+   * 打断（steer）处理时，追加消息本身不显示、不切轮（见 ChatMessage.suppressed），
+   * 其后的模型回复并入**前一个真实轮次**、追加到这里 —— 渲染层在前一轮 aiMsg 之后
+   * 连续展示，视觉上同一个回复（一轮多段输出）。
    */
+  extraAiMsgs: ChatMessage[];
+  /** 本轮所有模型回复的思考过程，按出现顺序每条一条（标题 + 内容）。
+   *  渲染时第一条作为「思考过程」主条目，其余与它同级、各自独立展开。 */
   reasonings: { title: string; detail: string; at: number }[];
   /** 预 slice 的「其余思考过程」（第一条已作为主条目）。渲染直接用、不再 slice，
    *  保证引用稳定 → MessageRow React.memo 有效（流式时只重渲染变化的那一轮）。 */
@@ -44,6 +49,9 @@ export interface Turn {
    *  最终正文开始输出（AI 消息出现非空 text）时才为 true。 */
   finalAnswer: boolean;
 }
+
+/** 正常轮次的 extraAiMsgs（无补充回复）：共享空数组常量，保证引用稳定 → 轮次缓存可复用。 */
+const EMPTY_AI_LIST: ChatMessage[] = [];
 
 /**
  * 把 messages（扁平 user/ai 交替）+ chain（扁平事件流）聚合成轮次。
@@ -75,6 +83,8 @@ export function useTurns(
 
   return useMemo(() => {
     // 1. 按 messages 生成轮次：一个 user + 其后所有 ai = 一轮；开头 ai（欢迎语）单独成轮。
+    //    **打断模式追加消息（ChatMessage.suppressed）不切轮**：并入前一个真实轮次，
+    //    其后的模型回复追加到该轮 extraAiMsgs（同一回复块连续展示）。
     const turns: Turn[] = [];
     // 有 userMsg 的轮次的锚点 seq（用于把 chain 步骤按 seq 归属）。
     const userAnchors: { turnIdx: number; seq: number | null }[] = [];
@@ -82,6 +92,28 @@ export function useTurns(
     while (i < messages.length) {
       const m = messages[i];
       if (m.role === "user") {
+        // 打断模式追加消息：不切轮 —— 把其后所有 ai 并入前一轮（重建，不变异缓存对象）。
+        if (m.suppressed === true && turns.length > 0) {
+          const prevIdx = turns.length - 1;
+          const prev = turns[prevIdx];
+          let j = i + 1;
+          while (j < messages.length && messages[j].role === "ai") j++;
+          const aiList = messages.slice(i + 1, j);
+          const addReasonings = aiList
+            .filter((a): a is ChatMessage & { reasoning: string } =>
+              typeof a.reasoning === "string" && a.reasoning.trim().length > 0,
+            )
+            .map((a) => ({ title: "思考过程", detail: a.reasoning, at: a.at.getTime() }));
+          const reasonings = [...prev.reasonings, ...addReasonings];
+          turns[prevIdx] = {
+            ...prev,
+            extraAiMsgs: [...prev.extraAiMsgs, ...aiList],
+            reasonings,
+            extraReasonings: reasonings.slice(1),
+          };
+          i = j;
+          continue;
+        }
         // 找紧跟的 ai 消息（可能有多个——中间输出 + 最终回复，取最后一个有 text 的）。
         let ai: ChatMessage | null = null;
         let j = i + 1;
@@ -99,6 +131,7 @@ export function useTurns(
         turns.push({
           userMsg: m,
           aiMsg: ai,
+          extraAiMsgs: EMPTY_AI_LIST,
           reasonings,
           extraReasonings: reasonings.slice(1),
           steps: [],
@@ -116,6 +149,7 @@ export function useTurns(
         turns.push({
           userMsg: null,
           aiMsg: m,
+          extraAiMsgs: EMPTY_AI_LIST,
           reasonings,
           extraReasonings: reasonings.slice(1),
           steps: [],
@@ -156,19 +190,23 @@ export function useTurns(
       }
     }
 
-    // 3. 每轮移除最后一条 reply（最终回复）：其正文已作为该轮 AI 气泡展示给用户，
-    //    折叠块内不再重复展示；中间的模型回复（临时输出）仍保留。
+    // 3. 已渲染为正文的 reply（aiMsg / extraAiMsgs）不进折叠块：其正文已展示给用户，
+    //    折叠块内不重复；中间的模型回复（临时输出，非正文）仍保留。
+    //    覆盖两种轮：正常轮（最后一条 reply = 主回复，移除）与打断轮（主回复 + 并入的
+    //    补充回复都渲染了正文，对应 reply 一并移除 —— 否则打断前的回复会在折叠块重复）。
     for (const turn of turns) {
       const steps = turn.steps;
       if (steps.length === 0) continue;
-      let lastReplyIdx = -1;
-      for (let k = steps.length - 1; k >= 0; k--) {
-        if (steps[k].kind === "reply") {
-          lastReplyIdx = k;
-          break;
-        }
+      const renderedSeqs = new Set<number>();
+      for (const a of [turn.aiMsg, ...turn.extraAiMsgs]) {
+        if (a !== null && a.seq !== null) renderedSeqs.add(a.seq);
       }
-      if (lastReplyIdx >= 0) steps.splice(lastReplyIdx, 1);
+      const kept: TurnStep[] = [];
+      for (const s of steps) {
+        if (s.kind === "reply" && renderedSeqs.has(s.seq)) continue;
+        kept.push(s);
+      }
+      turn.steps = kept;
     }
 
     // 4. 标记正在流式的那一轮（最后一轮、且 streaming=true）；以及正在执行的那一轮（working=true）。
@@ -210,7 +248,8 @@ export function useTurns(
         keys.add(key);
         if (!chainChanged) {
           const prev = cache.get(key);
-          if (prev !== undefined && prev.userMsg === t.userMsg && prev.aiMsg === t.aiMsg) {
+          // extraAiMsgs 引用变化（打断补充回复到达/更新）也必须触发重建，否则旧 turn 缺补充段。
+          if (prev !== undefined && prev.userMsg === t.userMsg && prev.aiMsg === t.aiMsg && prev.extraAiMsgs === t.extraAiMsgs) {
             out.push(prev);
             continue;
           }

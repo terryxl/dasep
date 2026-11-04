@@ -17,7 +17,7 @@
  * 模型不给 revision——陈旧冲突时回错误让它重试）；teammate_message → mailboxService.send；
  * team_chat_say → chatStore.send(senderKind='employee')。所有写入双记审计（S22 口径）。
  */
-import type { EmployeeDetail, IEmployeeStore, ITeamStore, ITaskBoardStore, IChatMessageStore, IAuditStore, AuditEntry, TeamTask } from './domain/index.ts'
+import type { EmployeeChatKind, EmployeeDetail, IEmployeeStore, ITeamStore, ITaskBoardStore, IChatMessageStore, IAuditStore, AuditEntry, TeamTask } from './domain/index.ts'
 import type { IEmployeeSessionStore } from './domain/index.ts'
 import {
     EMPLOYEE_COLLAB_TOOL_IDS,
@@ -173,6 +173,35 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
     }
 
     /**
+     * 会话维度反查（任务↔会话隔离，2026-11-04）：exec → 来源会话的种类/键/归属员工。
+     * `task_assign` 用它给新建任务盖 `origin` 章——之后这个任务的播报、列表归属
+     * 都以「它从哪个会话派出来的」为准，不再一律落团队群。
+     */
+    async function sessionDimOf(exec: CollabToolExec): Promise<{ chatKind: EmployeeChatKind; sessionKey: string; employeeId: string } | null> {
+        const sessionId = collabSessionIdOf(exec.agent)
+        if (sessionId === '') return null
+        const sess = await deps.sessionStore.getBySession(sessionId)
+        if (sess === undefined) return null
+        return { chatKind: sess.chatKind, sessionKey: sess.sessionKey ?? '', employeeId: sess.employeeId }
+    }
+
+    /** 会话维度 → 任务来源绑定（见 TeamTask.originKind）。识别不了的维度返回 null（无来源）。 */
+    function originOf(dim: { chatKind: EmployeeChatKind; sessionKey: string; employeeId: string }): { originKind: 'chat' | 'team' | 'task'; originKey: string } | null {
+        switch (dim.chatKind) {
+            case 'team':
+                return dim.sessionKey !== '' ? { originKind: 'team', originKey: dim.sessionKey } : null
+            case 'chat':
+            case 'test':
+                // 单聊/试聊没有子键，来源键 = 归属员工（单聊任务列表按它过滤）。
+                return { originKind: 'chat', originKey: dim.employeeId }
+            case 'task':
+                return dim.sessionKey !== '' ? { originKind: 'task', originKey: dim.sessionKey } : null
+            default:
+                return null
+        }
+    }
+
+    /**
      * 叫停闸门（2026-10-29）：本会话被叫停 → 返回拒执行文案；未叫停 → null。
      *
      * 这是 `interrupted_at` 的**执行侧**消费者。此前它只被 UI 读（画一个「已叫停」徽标），
@@ -313,26 +342,30 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
      */
     async function announceAndUnblock(completed: TeamTask, summaryText: string, completer: EmployeeDetail): Promise<void> {
       // ① 团队聊天室播报 + @ Lead
-      try {
-        const team = await deps.teams.get(completed.teamId)
-        let leadName: string | undefined
-        if (team?.leadEmployeeId !== undefined && team.leadEmployeeId !== null && team.leadEmployeeId !== completer.id) {
-          leadName = (await deps.employees.get(team.leadEmployeeId))?.name
+      // 任务↔会话隔离（2026-11-04）：单聊/任务会话里派的活**不进群**——完成播报落群 =
+      // 「单聊的任务跑到群里」。这类任务的进度走来源单聊的任务列表与任务板，群里保持安静。
+      if (completed.originKind === 'team' || completed.originKind === null) {
+        try {
+          const team = await deps.teams.get(completed.teamId)
+          let leadName: string | undefined
+          if (team?.leadEmployeeId !== undefined && team.leadEmployeeId !== null && team.leadEmployeeId !== completer.id) {
+            leadName = (await deps.employees.get(team.leadEmployeeId))?.name
+          }
+          const mention = leadName !== undefined ? `@${leadName} ` : ''
+          await deps.chat.send({
+            teamId: completed.teamId,
+            senderKind: 'employee',
+            senderId: completer.id,
+            senderName: completer.name,
+            content: `${mention}${completer.name} 已完成任务「${completed.title}」：${summaryText}`,
+          })
+        } catch (err) {
+          // 播报失败不影响完成落库，但降级记 warn（排查「任务完成但群里没看到播报」）。
+          log().warn('任务完成播报失败（降级，不影响完成落库）', {
+              where: `${WHERE.file}#announceAndUnblock()`,
+              fields: { taskId: completed.id, completerId: completer.id, error: err instanceof Error ? err.message : String(err) },
+          })
         }
-        const mention = leadName !== undefined ? `@${leadName} ` : ''
-        await deps.chat.send({
-          teamId: completed.teamId,
-          senderKind: 'employee',
-          senderId: completer.id,
-          senderName: completer.name,
-          content: `${mention}${completer.name} 已完成任务「${completed.title}」：${summaryText}`,
-        })
-      } catch (err) {
-        // 播报失败不影响完成落库，但降级记 warn（排查「任务完成但群里没看到播报」）。
-        log().warn('任务完成播报失败（降级，不影响完成落库）', {
-            where: `${WHERE.file}#announceAndUnblock()`,
-            fields: { taskId: completed.id, completerId: completer.id, error: err instanceof Error ? err.message : String(err) },
-        })
       }
       // ② 自动解锁后继串行任务（实现在 employee-task-settle.ts：验收通过走的是同一段，
       //    两条路各写一份迟早会走岔）
@@ -805,6 +838,11 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const gate = await leadTeamOf(emp, parsed.value.teamName)
                 if ('error' in gate) return toolError(gate.error)
                 const team = gate.team
+                // 任务↔会话隔离（2026-11-04）：按发起会话盖来源章。单聊/试聊里派的任务
+                // 不进任何群（播报跳过），任务列表只在来源单聊出现；群里派的照旧进群。
+                const dim = await sessionDimOf(exec)
+                const origin = dim !== null ? originOf(dim) : null
+                const fromTeamChat = origin?.originKind === 'team'
                 // 成员缓存：同一批里重复派给同一个人时不再重复 addMember。
                 const memberIds = new Set<string>(
                     team.members.filter((m) => m.memberType === 'employee' && m.employeeId !== null).map((m) => m.employeeId as string),
@@ -862,6 +900,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             ownerId: assignee.id,
                             ...(blockedBy === undefined ? {} : { blockedBy }),
                             ...(reviewGate ? { dispatchState: 'proposed' as const } : {}),
+                            ...(origin ?? {}),
                         })
                         // 串行依赖（after → blockedBy）任务：暂不认领/投喂，等前置完成由「完成钩子」自动解锁并投喂，
                         // 否则串行任务会同时开工，blockedBy 退化成装饰。非阻塞任务：立即认领并投喂给负责人。
@@ -910,23 +949,33 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     const content = reviewGate
                         ? `已提出 ${done.length} 个任务待确认：${lines}${pulledText}。真人确认派发后才会开工，请等确认。`
                         : `已派发 ${done.length} 个任务：${lines}${pulledText}。请各自用 task_report 回报进展。`
-                    try {
-                        await deps.chat.send({
-                            teamId: team.id,
-                            senderKind: 'employee',
-                            senderId: emp.id,
-                            senderName: emp.name,
-                            content,
-                            // 本条播报就是「这次拆了哪几条」的锚点：群聊窗口据此渲染本次任务卡片
-                            taskIds: done.map((t) => t.id),
-                        })
-                    } catch (err) {
-                        // 派发播报失败：降级（任务已落库），记 warn 便于排查「群里没看到派发」。
-                        log().warn('task_assign 团队聊天室播报失败（降级）', {
+                    // 任务↔会话隔离（2026-11-04）：单聊/试聊/任务会话里派的活**不进团队群**——
+                    // 派发播报落群 = 「单聊的任务跑到群里」。这些会话里 Lead 的回复本身就带着
+                    // 派发结果（上面 content 也会回进工具结果），任务列表走来源单聊过滤。
+                    if (fromTeamChat) {
+                        try {
+                            await deps.chat.send({
+                                teamId: team.id,
+                                senderKind: 'employee',
+                                senderId: emp.id,
+                                senderName: emp.name,
+                                content,
+                                // 本条播报就是「这次拆了哪几条」的锚点：群聊窗口据此渲染本次任务卡片
+                                taskIds: done.map((t) => t.id),
+                            })
+                        } catch (err) {
+                            // 派发播报失败：降级（任务已落库），记 warn 便于排查「群里没看到派发」。
+                            log().warn('task_assign 团队聊天室播报失败（降级）', {
+                                where: `${WHERE.file}#tool:task_assign()`,
+                                fields: { teamId: team.id, taskCount: done.length, error: err instanceof Error ? err.message : String(err) },
+                            })
+                            chatNote = `（聊天室播报失败：${err instanceof Error ? err.message : String(err)}）`
+                        }
+                    } else {
+                        log().info('task_assign 跳过团队群播报（非群聊来源，任务只归属来源会话）', {
                             where: `${WHERE.file}#tool:task_assign()`,
-                            fields: { teamId: team.id, taskCount: done.length, error: err instanceof Error ? err.message : String(err) },
+                            fields: { teamId: team.id, taskCount: done.length, originKind: origin?.originKind ?? null },
                         })
-                        chatNote = `（聊天室播报失败：${err instanceof Error ? err.message : String(err)}）`
                     }
                 }
                 const head = done.length > 0

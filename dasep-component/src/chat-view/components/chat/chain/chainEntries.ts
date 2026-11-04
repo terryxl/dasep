@@ -78,6 +78,8 @@ export interface ChainEntry {
 export interface CtxItem {
   role: string;
   text: string;
+  /** 该条目来源事件的 seq（2026-11-04）：surfaceOp=replace 时据此把被遮蔽条目移出重构。 */
+  seq?: number;
 }
 
 /**
@@ -174,7 +176,8 @@ function textOfContent(content: readonly DshJsonValue[]): string {
 /** WireEvent → 调用链记录（不关心的事件返回 null）。 */
 export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | null {
   const type = asStr(rec.type);
-  const seq = asNum(rec.seq);
+  // 会话头（type=session）是日志 header、无 seq；给它一个不与实际事件冲突的负值占位。
+  const seq = asNum(rec.seq) ?? (type === "session" ? -1 : undefined);
   const time = asNum(rec.time) ?? Date.now();
   const data = asRecord(rec.data);
   if (!type || seq === undefined) return null;
@@ -305,6 +308,125 @@ export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | nu
       const text = textOfContent(content);
       return { kind: "toolResult", type, seq, at: time, title: "工具结果", detail: text || "(空结果)", callId: asStr(data?.callId) ?? null };
     }
+    /* ── 2026-11-04 补齐：DSH 会话日志里其余全部持久事件 ─────────────────────
+     * 用户要求「重新调研 DSH 调用链路，除了提问 / 请求底座 / 模型回复还有别的吗，有的全都加上」。
+     * 真实日志（14 份会话 / 1022 条事件）里共 26 种 type，原先只映射 7 种，其余 19 种在
+     * 链路上完全不可见：session / permission/preset / sandbox/mode / approval/policy /
+     * model/selection / agent/inbox/spliced / turn|step start|end / request/context /
+     * developer/message / command/run|done / session/title* / session/end-seed。
+     * 口径：全部复用既有 7 种 kind（ChainLog 的 KIND 表零改动）；**不设 inputTokens** ——
+     * 否则 summarizeTurnTokens 会把配置/边界事件当成输入 token 计进「第 N 轮问答」汇总。
+     * 单聊与群聊共用本函数，两边一起补齐、保持完全同源。
+     */
+    case "request/context": {
+      const provider = asStr(data?.provider) ?? "-";
+      const model = asStr(data?.model) ?? "-";
+      const win = asNum(data?.contextWindow);
+      return {
+        kind: "request", type, seq, at: time, callId: null,
+        title: `请求底座 · 上下文窗口 · ${provider} / ${model}${win === undefined ? "" : ` · ${win} tok`}`,
+        detail: [`provider / model：${provider} / ${model}`, ...(win === undefined ? [] : [`上下文窗口：${win} tok`])].join("\n"),
+      };
+    }
+    case "developer/message": {
+      const msg = asRecord(data?.message) ?? {};
+      const blocks = asArr(msg.content) ?? [];
+      const names = blocks.map((b) => asStr(asRecord(b)?.toolName)).filter((n): n is string => n !== undefined);
+      return {
+        kind: "request", type, seq, at: time, callId: null,
+        title: `请求底座 · 工具注册变更 · ${names.length} 项`,
+        detail: names.length > 0 ? names.join("\n") : "（无工具名）",
+      };
+    }
+    case "model/selection": {
+      const provider = asStr(data?.provider) ?? "-";
+      const model = asStr(data?.model) ?? "-";
+      return {
+        kind: "request", type, seq, at: time, callId: null,
+        title: `模型选择 · ${provider} / ${model}`,
+        detail: `provider：${provider}\nmodel：${model}`,
+      };
+    }
+    case "permission/preset":
+    case "sandbox/mode":
+    case "approval/policy": {
+      const label = type === "permission/preset" ? "权限档" : type === "sandbox/mode" ? "沙箱模式" : "审批策略";
+      const value = asStr(data?.preset) ?? asStr(data?.mode) ?? asStr(data?.policy) ?? "-";
+      return {
+        kind: "request", type, seq, at: time, callId: null,
+        title: `会话配置 · ${label} ${value}`,
+        detail: `${label}：${value}`,
+      };
+    }
+    case "session/title": {
+      const titleText = asStr(data?.title) ?? "";
+      return {
+        kind: "request", type, seq, at: time, callId: null,
+        title: `会话标题 · ${titleText || "(空)"}`,
+        detail: `标题：${titleText}\n来源：${asStr(asRecord(data?.source)?.kind) ?? "-"}`,
+      };
+    }
+    case "session/title-llm-request": {
+      const route = asRecord(data?.route) ?? {};
+      return {
+        kind: "request", type, seq, at: time, callId: null,
+        title: `会话标题 · 模型请求 · ${asStr(route.provider) ?? "-"} / ${asStr(route.model) ?? "-"}`,
+        detail: [`route：${asStr(route.provider) ?? "-"} / ${asStr(route.model) ?? "-"}`, "", "标题提示词：", asStr(data?.system) ?? ""].join("\n"),
+      };
+    }
+    case "command/run": {
+      const name = asStr(data?.name) ?? "命令";
+      const args = asStr(data?.args) ?? "";
+      return {
+        kind: "tool", type, seq, at: time, callId: null,
+        title: `命令 · /${name}${args}`,
+        detail: `commandId：${asStr(data?.commandId) ?? "-"}\n/${name}${args}`,
+      };
+    }
+    case "command/done": {
+      const doneKind = asStr(data?.kind) ?? "-";
+      return {
+        kind: "toolResult", type, seq, at: time, callId: null,
+        title: `命令结果 · ${doneKind}`,
+        detail: asStr(data?.text) ?? `commandId：${asStr(data?.commandId) ?? "-"}`,
+      };
+    }
+    case "agent/inbox/spliced": {
+      const inserted = asArr(data?.inserted) ?? [];
+      const texts = inserted.map((m) => textOfContent(asArr(asRecord(m)?.content) ?? [])).filter((t) => t !== "");
+      return {
+        kind: "inject", type, seq, at: time, callId: null,
+        title: `注入上下文 · 排队消息拼入 · ${inserted.length} 条（${asStr(data?.target) ?? "-"}）`,
+        detail: texts.join("\n---\n") || `target：${asStr(data?.target) ?? "-"}`,
+      };
+    }
+    case "turn/start":
+    case "turn/end":
+    case "step/start":
+    case "step/end": {
+      const t = asNum(data?.turn);
+      const s = asNum(data?.step);
+      const phase = type.endsWith("start") ? "开始" : "结束";
+      const label = type.startsWith("turn") ? "回合" : "步骤";
+      return {
+        kind: "attempt", type, seq, at: time, callId: null,
+        title: `${label}${phase}${t === undefined ? "" : ` · turn ${t}`}${s === undefined ? "" : ` · step ${s}`}`,
+        detail: `${type}${t === undefined ? "" : ` turn=${t}`}${s === undefined ? "" : ` step=${s}`}`,
+      };
+    }
+    case "session": {
+      // 会话头是唯一字段全在顶层（无 data）的事件。
+      const cwd = asStr(rec.cwd) ?? "-";
+      const ver = asNum(rec.version);
+      return {
+        kind: "request", type, seq, at: asNum(rec.createdAt) ?? time, callId: null,
+        title: `会话创建 · v${ver ?? "-"} · ${cwd}`,
+        detail: `id：${asStr(rec.id) ?? "-"}\ncwd：${cwd}\nversion：${ver ?? "-"}`,
+      };
+    }
+    case "session/end-seed": {
+      return { kind: "attempt", type, seq, at: time, callId: null, title: "会话种子事件结束", detail: "初始种子事件写入完毕" };
+    }
     default:
       return null;
   }
@@ -329,17 +451,46 @@ function formatCtx(ctx: readonly CtxItem[]): string {
  * @returns 调用链条目；不关心的事件返回 null。
  */
 export function toChainWithContext(rec: Record<string, DshJsonValue>, ctx: CtxItem[]): ChainEntry | null {
+  // surfaceOp=replace（消息删除 / compaction 折叠）：把被替换区间 [startSeq,endSeq] 的
+  // 已累积条目从重构里移除。重构口径必须对齐 deriveMessages()（被遮蔽节点已不进模型
+  // 上下文），否则「删了消息但面板里上下文还在」的假象会误导排查（2026-11-04 用户实报）。
+  // ⚠️ 必须在载体检查**之前**：删除载体自带 surfaceOp，先 return 就永远清不到。
+  const op = asRecord(rec.surfaceOp);
+  if (op && asStr(op.op) === "replace") {
+    const start = asNum(op.startSeq);
+    const end = asNum(op.endSeq);
+    if (start !== undefined && end !== undefined) {
+      for (let i = ctx.length - 1; i >= 0; i--) {
+        const s = ctx[i]!.seq;
+        if (s !== undefined && s >= start && s <= end) ctx.splice(i, 1);
+      }
+    }
+    // ⚠️ DSH 每轮会用 surfaceOp=replace 重发系统提示（system/message 覆盖上一轮同名
+    // surface 节点，真实日志实测：seq=7 append → seq=21 replace startSeq=endSeq=7）。
+    // 它不是删除标记，内容真实、每轮都要计入「请求底座」；必须继续产出条目、把新内容
+    // 重新加回 ctx。只有删除载体 / compaction 折叠载体才整条跳过（2026-11-04 修：
+    // 此前一概 return null，导致链路里永远看不到「请求底座 · 系统提示」）。
+    const msg = asRecord(asRecord(rec.data)?.message) ?? asRecord(rec.data);
+    const content = (msg && asArr(msg.content)) ?? [];
+    if (asStr(rec.type) !== "system/message" || textOfContent(content) === "") return null;
+    // 落到下方 toChainEntry → 产出 request 条目，并由 system/message 分支 push 回 ctx。
+  }
+  // 消息删除载体（2026-11-04）：零宽空格 user/message（source.kind='dasep-message-delete'）
+  // 是删除操作的内部标记，既不该出现在调用链条目里，也不该被当成一条「上下文注入」
+  // 渲染成空白【上下文】行 —— 直接整条跳过。
+  if (asStr(asRecord(asRecord(rec.data)?.source)?.kind) === "dasep-message-delete") return null;
   const entry = toChainEntry(rec);
   if (!entry) return null;
+  const seq = asNum(rec.seq) ?? undefined;
   if (entry.type === "user/message") {
     // 注入上下文与用户提问都真的发给模型，都要进重构，只是角色不同。
     if (entry.kind === "inject") {
-      ctx.push({ role: "上下文", text: entry.detail });
+      ctx.push({ role: "上下文", text: entry.detail, seq });
     } else {
-      ctx.push({ role: "用户", text: entry.title });
+      ctx.push({ role: "用户", text: entry.title, seq });
     }
   } else if (entry.type === "system/message") {
-    ctx.push({ role: "系统", text: entry.detail });
+    ctx.push({ role: "系统", text: entry.detail, seq });
   } else if (entry.type === "request/header") {
     // 工具定义只放一行摘要进重构：整份 schema（约 2 万字）会随每次模型调用重复一遍，
     // 全量塞进「提示词」会把面板冲爆；逐工具体积见该条目自己的清单。
@@ -351,11 +502,60 @@ export function toChainWithContext(rec: Record<string, DshJsonValue>, ctx: CtxIt
     });
   } else if (entry.type === "assistant/attempt" || entry.type === "assistant/message") {
     entry.prompt = formatCtx(ctx);
-    if (entry.type === "assistant/message") ctx.push({ role: "模型", text: entry.title });
+    if (entry.type === "assistant/message") ctx.push({ role: "模型", text: entry.title, seq });
   } else if (entry.type === "tool/call") {
     ctx.push({ role: "工具调用", text: `${entry.title}${entry.detail ? `\n${entry.detail}` : ""}` });
   } else if (entry.type === "tool/result") {
     ctx.push({ role: "工具结果", text: entry.detail });
   }
   return entry;
+}
+
+/**
+ * 从 DSH 会话历史事件一次性构造**完整**调用链（2026-11-04，群聊链路对齐单聊）。
+ *
+ * 数据源：`session/follow` 开屏 snapshot.records 或 `session/page` 返回的 records
+ * （两者形状一致：`{type:'event', seq, event}`，事件体在 `event` 字段）。与
+ * `useChatSession#loadChain` 完全同口径：逐事件 `toChainWithContext` 回放，7 类条目
+ * （提问 / 上下文注入 / 请求底座·系统提示 / 请求底座·工具 / 模型调用 / 模型回复 /
+ * 工具调用·结果）全部产出，并同步维护「发送给模型的上下文」重构（每次模型调用前的
+ * prompt 快照）。`surfaceOp=replace` 区间内的已删条目同样剔除。
+ *
+ * 抽成共享纯函数的原因：群聊消息落 SQLite、没有 useChatSession 的 follow 实例，过去
+ * 只能拿「会话消息镜像」拼出光秃秃的提问行；直接回放 DSH 事件后历史轮次也能补齐
+ * 全部条目，不需要等新轮次写镜像，也不需要改后端。
+ *
+ * @param records - 会话事件记录（wire 原始对象数组，非事件体本身）
+ * @returns 按事件序排好的调用链条目
+ */
+export function buildChainFromRecords(records: readonly DshJsonValue[]): ChainEntry[] {
+  const events: Record<string, DshJsonValue>[] = [];
+  for (const r of records) {
+    const ev = asRecord(asRecord(r)?.event ?? undefined);
+    if (ev !== null) events.push(ev);
+  }
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const ev of events) {
+    const op = asRecord(ev.surfaceOp);
+    if (!op || asStr(op.op) !== "replace") continue;
+    // 只有「消息删除载体」的 replace 才代表用户主动抹掉内容（不该再出现在链路里）。
+    // 系统提示每轮重发（replace 覆盖上一轮同名节点）与 compaction 折叠都是 DSH 内部
+    // surface 维护，历史请求真实发过，条目照常回放 —— 否则第 1 轮的「请求底座·系统提示」
+    // 会被第 2 轮的重发区间误删（2026-11-04 真实日志实测）。
+    if (asStr(asRecord(asRecord(ev.data)?.source)?.kind) !== "dasep-message-delete") continue;
+    const start = asNum(op.startSeq);
+    const end = asNum(op.endSeq);
+    if (start !== undefined && end !== undefined) ranges.push({ start, end });
+  }
+  const ctx: CtxItem[] = [];
+  const out: ChainEntry[] = [];
+  for (const ev of events) {
+    const ce = toChainWithContext(ev, ctx);
+    if (ce === null) continue;
+    // 落在删除/折叠区间内的原始事件仍在日志里（append-only），条目层面必须剔除，
+    // 否则「删了消息但链路里还在」（与单聊 loadChain 的 inReplacedRange 同口径）。
+    if (ranges.some((r) => ce.seq >= r.start && ce.seq <= r.end)) continue;
+    out.push(ce);
+  }
+  return out;
 }

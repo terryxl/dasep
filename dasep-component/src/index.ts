@@ -160,6 +160,9 @@ export { default as ChatHistory } from './chat-view/components/chat/ChatHistory.
 // rolldown 会为动态导入建 {default} 模块 facade 并把 facade 泄漏进这里的具名导出
 // （vendor-shim 实测 ChainLog 导出 {default:LA} 而非函数）→ 模块侧渲染 React #130 整树崩。
 export { default as ChainLog } from './chat-view/components/chat/ChainLog.tsx'
+// 会话事件 → 完整调用链条目（7 类）；群聊「推理链路」直接回放 DSH 事件用（2026-11-04）。
+export { buildChainFromRecords } from './chat-view/components/chat/chain/chainEntries.ts'
+export type { ChainEntry, CtxItem, ChainToolInfo } from './chat-view/components/chat/chain/chainEntries.ts'
 export { ChatDropZone } from './chat-view/components/chat/ChatDropZone.tsx'
 export { ComposerAttachments } from './chat-view/components/chat/ComposerAttachments.tsx'
 export { useChatSession } from './chat-view/components/chat/useChatSession.ts'
@@ -200,6 +203,8 @@ export type {
 export { createRpcClient } from './chat-view/services/client.ts'
 // 数字员工模块自研聊天渲染（EmployeeChatMessages）复用富文本渲染，避免把共享 ChatHistory 改出分支。
 export { MarkdownText } from './chat-view/components/chat/markdown/MarkdownText'
+// 任务内链回调（dasep-task://）：群聊播报里的任务标题跳任务详情页（不挂 Provider = 退纯文字）。
+export { MarkdownTaskLinkContext } from './chat-view/components/chat/markdown/MarkdownText'
 // 壳消费面扩展（Chat 页下沉后壳改走包根）：modelChain / sessionList / taskRerun /
 // promptUse 全量 + client 类型。
 export { initModelChain, setModelChainEnabled } from './chat-view/store/modelChainStore.ts'

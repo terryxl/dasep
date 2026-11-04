@@ -29,8 +29,9 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ComposerAttachments, ICONS, McpUiRenderer, useChatAttachments } from '@dasep-ai/component'
+import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, type QuoteRef } from '@dasep-ai/common'
+import type { TeamChatChainMessageWire, TeamChatChainWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender } from './useTeamChat'
 import { useTeamTaskCards } from './useTeamTaskCards'
 import { ChatComposer, type ComposerQuoteItem } from '../ChatComposer'
@@ -100,6 +101,57 @@ function fmtSize(n: number): string {
     return `${n}B`
 }
 
+/**
+ * 推理过程消息的包裹标记（后端把 reasoning 聚合成 `<reasoning>…</reasoning>` 单独一条写群聊）。
+ * 2026-11-04 口径：推理**不进对话时间线**（客户不该看到思考过程），只在「推理链路」tab 聚合展示；
+ * 多选删除时同样不可见、不参与整轮预选（避免看不见的消息被顺手删掉，链路记录凭空丢历史）。
+ */
+const REASONING_RE = /^<reasoning>([\s\S]*?)<\/reasoning>$/
+
+/**
+ * 镜像消息 → 调用链条目（2026-11-04）：群聊「推理链路」tab 复用单聊的 `ChainLog`
+ * （轮次分组 / token 汇总 / 行展开）。条目结构与 ChainEntry 同构（chain/chainEntries.ts）：
+ *  - user 投喂 → prompt（提问，标题=原文）；assistant → reply（标题「模型回复」，展开看全文）；
+ *  - system → request（「请求底座 · 系统提示」，assemble 钩子镜像，内容去重）；
+ *  - tool → request（「请求底座 · 工具 N 个」，assemble 钩子镜像，首行即标题）。
+ *  - token 无真实 usage（镜像只有文本），按 CHARS_PER_TOKEN≈3.6 字符估算（与单聊估算口径一致，
+ *    ChainLog 轮次头的「≈」前缀由 summarizeTurnTokens 自动判别）。
+ *  inputTokens / outputTokens 是 TurnTokenEntry 口径的额外字段，ChainLog 内部汇总直接消费。
+ *  （单聊链路里的「模型调用 attempt / 工具调用 tool/call / 工具结果 tool/result」来自 DSH
+ *  逐事件日志，镜像没有这层数据 —— 群聊链路不含这三类，属已知口径差异。）
+ */
+const TEAM_CHAIN_CHARS_PER_TOKEN = 3.6
+function teamChainEntriesOf(msgs: readonly TeamChatChainMessageWire[]) {
+    return msgs.map((msg) => {
+        const est = Math.ceil(msg.content.length / TEAM_CHAIN_CHARS_PER_TOKEN)
+        const base = { type: `${msg.role}/message`, seq: msg.seq, at: msg.createdAt, callId: null }
+        if (msg.role === 'assistant') {
+            return { ...base, kind: 'reply' as const, title: '模型回复', detail: msg.content, outputTokens: est }
+        }
+        if (msg.role === 'system') {
+            return {
+                ...base,
+                kind: 'request' as const,
+                title: `请求底座 · 系统提示 · ${msg.content.length} 字 ≈ ${est >= 1000 ? `${(est / 1000).toFixed(2)}k` : est} tok`,
+                detail: msg.content,
+                inputTokens: est,
+            }
+        }
+        if (msg.role === 'tool') {
+            // 首行 = 后端写好的「请求底座 · 工具 N 个 · 定义 ≈X tok」；详情展开是逐工具清单。
+            const nl = msg.content.indexOf('\n')
+            return {
+                ...base,
+                kind: 'request' as const,
+                title: nl === -1 ? msg.content : msg.content.slice(0, nl),
+                detail: msg.content,
+                inputTokens: est,
+            }
+        }
+        return { ...base, kind: 'prompt' as const, title: msg.content, detail: msg.content, inputTokens: est }
+    })
+}
+
 /** 待发送附件 → 附件文本行（📎 名称 (大小)；落 SQLite 纯文本的临时形态）。 */
 function attachmentLines(names: readonly { name: string; size: number }[]): string {
     return names.map((a) => `📎 ${a.name} (${fmtSize(a.size)})`).join('\n')
@@ -128,6 +180,16 @@ export interface TeamChatProps {
      * token 变一次注入一次；key 去重（同任务重复点不叠加）。
      */
     injectedQuote?: { key: string; label: string; text: string; token: number } | null
+    /**
+     * 群聊推理链路数据源（2026-11-04，可选）：按团队拉各成员群会话的镜像消息（投喂/回复）。
+     * 未注入 = 链路 tab 只显示推理过程聚合（旧口径）。
+     */
+    loadChain?: (teamId: string) => Promise<TeamChatChainWire[]>
+    /**
+     * 任务标题 → 任务详情页（2026-11-04，可选）：带 `taskIds` 的系统播报（SLA 看门狗/派发），
+     * 正文里的「任务标题」渲染成内链，点击回调（Employee 层跳任务板详情页）。未注入 = 标题纯文字。
+     */
+    onOpenTask?: (taskId: string, taskTitle: string) => void
 }
 
 function timeLabel(at: number): string {
@@ -151,28 +213,15 @@ function SenderAvatar({ avatarId, name }: { avatarId: string | null; name: strin
 }
 
 /**
- * 推理过程消息（issue 1）：员工回复里聚合到的 reasoning 以 `<reasoning>…</reasoning>` 包裹
- * 写入群聊，单独一条、默认折叠——点开才看得到思考链路，避免刷屏。与回复正文分开渲染，
- * 不占头像/名字头行（它是回复的「过程注解」，不是独立发言）。
+ * 推理过程折叠条组件已移除（2026-11-04）：对话时间线不再渲染 `<reasoning>` 消息
+ * （客户不该看到思考过程），这些消息只在「推理链路」tab 里聚合展示。
  */
-function ReasoningMessage({ text, createdAt }: { text: string; createdAt: number }) {
-    const [open, setOpen] = useState(false)
-    return (
-        <div className={styles.reasoningRow}>
-            <button type="button" className={styles.reasoningToggle} onClick={() => setOpen((v) => !v)}>
-                <span className={styles.reasoningIcon}>💭</span>
-                <span className={styles.reasoningLabel}>推理过程</span>
-                <span className={styles.reasoningTime}>{timeLabel(createdAt)}</span>
-                <span className={styles.reasoningChevron}>{open ? '▾' : '▸'}</span>
-            </button>
-            {open && <div className={styles.reasoningBody}>{text}</div>}
-        </div>
-    )
-}
 
 export function TeamChat(props: TeamChatProps) {
-    const { teamId, sender, transport, title, members, injectedQuote } = props
+    const { teamId, sender, transport, title, members, injectedQuote, loadChain, onOpenTask } = props
     const chat = useTeamChat(teamId, sender, transport)
+    /** 链路加载器：props.loadChain 优先，回落 transport.chain（TeamPanel 走 transport 注入）。 */
+    const chainLoader = useMemo(() => loadChain ?? transport.chain ?? undefined, [loadChain, transport])
 
     /**
      * 多选删除状态（2026-11-01，交互对齐主程序对话窗口 / 员工单聊）：
@@ -188,10 +237,13 @@ export function TeamChat(props: TeamChatProps) {
     const canDelete = chat.canRemoveMessages
     const messagesRef = useRef(chat.messages)
     messagesRef.current = chat.messages
-    /** 进入多选：预选该消息所在整轮（点删除 ≠ 直接删）。 */
+    /** 进入多选：预选该消息所在整轮（点删除 ≠ 直接删）。
+     *  推理过程消息不在预选范围（2026-11-04：它们已不在对话时间线渲染，隐形消息不该被顺手删掉）。 */
     const enterSelect = useCallback((id: string) => {
         setSelMode(true)
-        setSelIds(new Set(collectTurnIds(messagesRef.current, id)))
+        const turn = collectTurnIds(messagesRef.current, id)
+        const visible = new Set(messagesRef.current.filter((m) => !REASONING_RE.test(m.content)).map((m) => m.id))
+        setSelIds(new Set(turn.filter((i) => visible.has(i) || i === id)))
     }, [])
     /** 多选模式下切换单条选中。 */
     const toggleSel = useCallback((id: string) => {
@@ -226,13 +278,12 @@ export function TeamChat(props: TeamChatProps) {
         }
     }
     /**
-     * 「推理链路」tab（issue 3）：群聊聊天没有独立调用链（消息落 SQLite，无 DSH 会话事件流），
-     * 员工回复里的推理过程由后端包成 `<reasoning>…</reasoning>` 单独一条消息写进群聊。这里把这类
-     * 消息在「推理链路」tab 里聚合展示（按时间倒序 / 正序均可，这里用时间正序 = 发生顺序），
-     * 与单聊的「推理链路」tab 对齐口径。默认「对话」tab 仍按时间线内联折叠（避免刷屏）。
+     * 「推理链路」tab（2026-11-04 双段）：上段 = 各成员群会话的 DSH 逐事件回放（7 类条目，
+     * 与单聊链路 tab 完全同源；快照失败才回退镜像链）；下段 = 推理过程聚合（聊天室里
+     * `<reasoning>` 包裹的消息，正序）。
+     * 对话时间线不再渲染推理消息（客户不可见），链路 tab 是它唯一的展示出口。
      */
     const [view, setView] = useState<'chat' | 'chain'>('chat')
-    const REASONING_RE = /^<reasoning>([\s\S]*?)<\/reasoning>$/
     /**
      * 工单问询的机器块（第 6 步）：正文里人可读的部分在前，`<ticket-ask>{json}</ticket-ask>`
      * 只给程序认（拿 askId 用）。群聊里把它剥掉 —— 人不需要看到那段 JSON。
@@ -246,6 +297,24 @@ export function TeamChat(props: TeamChatProps) {
         [chat.messages],
     )
     /**
+     * 群聊推理链路真数据（2026-11-04）：各成员群会话的 DSH 逐事件回放（7 类条目）。
+     * 每次切到「推理链路」tab 都重新拉一次快照 —— 新回复会产生新事件，只加载一次会让
+     * 链路停在旧轮次（用户实报「群聊没改啊」的一部分原因）。并发请求用 alive 标记防串群。
+     * 单会话拉失败静默回退镜像链（推理过程聚合仍可用，它来自聊天室消息本身）。
+     */
+    const [chainSessions, setChainSessions] = useState<TeamChatChainWire[] | null>(null)
+    const [chainLoading, setChainLoading] = useState(false)
+    useEffect(() => {
+        if (view !== 'chain' || chainLoader === undefined) return
+        let alive = true
+        setChainLoading(true)
+        chainLoader(teamId)
+            .then((s) => { if (alive) setChainSessions(s) })
+            .catch(() => { if (alive) setChainSessions([]) })
+            .finally(() => { if (alive) setChainLoading(false) })
+        return () => { alive = false }
+    }, [view, chainLoader, teamId])
+    /**
      * 「本次任务拆分」卡片（2026-10-31）：只给带 `taskIds` 的派发播报消息挂，一张卡 = 一次拆分。
      * 负责人名优先取群聊成员（派单会自动把被指派人拉进群聊，基本都能命中），取不到显示「未知员工」。
      */
@@ -254,7 +323,32 @@ export function TeamChat(props: TeamChatProps) {
         for (const e of members ?? []) m.set(e.id, e.name)
         return m
     }, [members])
-    const taskCards = useTeamTaskCards(transport, chat.messages, title ?? '', teamMemberNames)
+    const { cards: taskCards, titleById: taskTitleById } = useTeamTaskCards(transport, chat.messages, title ?? '', teamMemberNames)
+    /** 任务内链回调（2026-11-04）：标题点击 → onOpenTask(taskId, 标题)。未注入 onOpenTask = 标题保持纯文字。 */
+    const taskLinkCtx = useMemo(
+        () => (onOpenTask === undefined ? null : { openTask: (taskId: string) => onOpenTask(taskId, taskTitleById.get(taskId) ?? '') }),
+        [onOpenTask, taskTitleById],
+    )
+    /**
+     * 正文里的任务标题转 Markdown 内链（2026-11-04）：带 `taskIds` 的播报（SLA 看门狗催办/
+     * 回收/死信、task_assign 派发）把「任务标题」替换成 `[「标题」](dasep-task://id)`，
+     * MarkdownText 行内链接解析后可点。只转标题与 taskIds 对得上的（防正文里偶然出现的
+     * 同名字符串被误转）；标题快照未到/任务已清库 → 保持原文字。
+     */
+    const linkifyTaskTitles = useCallback(
+        (body: string, m: { taskIds?: readonly string[] }): string => {
+            const ids = m.taskIds
+            if (ids === undefined || ids.length === 0 || taskTitleById.size === 0) return body
+            let out = body
+            for (const id of ids) {
+                const t = taskTitleById.get(id)
+                if (t === undefined || t === '' || !out.includes(`「${t}」`)) continue
+                out = out.split(`「${t}」`).join(`[「${t}」](dasep-task://${encodeURIComponent(id)})`)
+            }
+            return out
+        },
+        [taskTitleById],
+    )
     // 待发送附件（按群聊分桶；与单聊同一暂存 store，切群聊不串窗）
     const attachments = useChatAttachments(`team:${teamId}`)
     /** 待发送引用（附着输入盒上沿；发送时 encodeQuotes 拼进正文）。 */
@@ -495,10 +589,38 @@ export function TeamChat(props: TeamChatProps) {
                 </button>
             </div>
             {view === 'chain' ? (
-                /* 推理链路：聚合群聊里所有 <reasoning> 包裹的推理过程消息（按发生正序）。 */
+                /* 推理链路（2026-11-04 双段）：上段 = 模型上下文链路（各成员群会话的投喂/回复镜像，
+                   与单聊链路 tab 同口径）；下段 = 推理过程聚合（聊天室里 <reasoning> 包裹的消息）。 */
                 <div className={styles.chainWrap}>
+                    {chainLoader !== undefined && (
+                        chainLoading ? (
+                            <div className={styles.hint}>加载链路中…</div>
+                        ) : chainSessions !== null && chainSessions.length > 0 ? (
+                            chainSessions.map((s) => {
+                                const mem = (members ?? []).find((m) => m.id === s.employeeId)
+                                const author = employeeDisplayName(mem, mem?.name ?? s.employeeId.slice(0, 8))
+                                // DSH 逐事件回放（7 类条目齐全）优先；快照拉不到时回退镜像链。
+                                const entries = s.entries ?? teamChainEntriesOf(s.messages)
+                                return (
+                                    <div key={s.sessionId} className={styles.chainCard}>
+                                        <div className={styles.chainCardHead}>
+                                            <span className={styles.chainAuthor}>{author}</span>
+                                            <span className={styles.chainTime}>{timeLabel(s.lastActiveAt)}</span>
+                                        </div>
+                                        {/* 与单聊同一套 ChainLog（2026-11-04）：轮次分组 + token 汇总 + 行展开。 */}
+                                        {entries.length === 0
+                                            ? <div className={styles.hint}>（该会话暂无调用链事件）</div>
+                                            : <ChainLog chain={entries} />}
+                                    </div>
+                                )
+                            })
+                        ) : (
+                            <div className={styles.hint}>暂无上下文链路记录</div>
+                        )
+                    )}
+                    {/* 推理过程聚合（原有口径）：聊天室里 <reasoning> 包裹的消息按发生正序。 */}
                     {reasoningMsgs.length === 0 ? (
-                        <div className={styles.hint}>暂无推理过程记录</div>
+                        <div className={styles.hint} style={{ marginTop: 8 }}>暂无推理过程记录</div>
                     ) : (
                         reasoningMsgs.map((m) => {
                             const body = REASONING_RE.exec(m.content)?.[1] ?? ''
@@ -534,30 +656,13 @@ export function TeamChat(props: TeamChatProps) {
                         {chat.loadingMore ? '加载中…' : '加载更早'}
                     </button>
                 )}
+                {/* 任务内链回调（2026-11-04）：正文里 `[「标题」](dasep-task://id)` 点击 → onOpenTask 跳详情。 */}
+                <MarkdownTaskLinkContext.Provider value={taskLinkCtx}>
                 {chat.messages.map((m) => {
                     const card = taskCards.get(m.id) ?? m.mockUi ?? null
-                    // 推理过程消息：`<reasoning>…</reasoning>` 包裹，单独渲染为可折叠块（issue 1）。
-                    const reasoning = /^<reasoning>([\s\S]*?)<\/reasoning>$/.exec(m.content)
-                    if (reasoning !== null) {
-                        // 多选模式：包一层 checkbox 行（点行切换选中），点「删除」同样能删推理过程。
-                        if (selMode) {
-                            const on = selIds.has(m.id)
-                            return (
-                                <div
-                                    key={m.id}
-                                    className={msg.aiRow}
-                                    onClick={() => toggleSel(m.id)}
-                                    style={{ cursor: 'pointer' }}
-                                >
-                                    <SelBox on={on} />
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                        <ReasoningMessage text={reasoning[1] ?? ''} createdAt={m.createdAt} />
-                                    </div>
-                                </div>
-                            )
-                        }
-                        return <ReasoningMessage key={m.id} text={reasoning[1] ?? ''} createdAt={m.createdAt} />
-                    }
+                    // 推理过程消息（2026-11-04）：对话时间线**不渲染**（客户不该看到思考过程），
+                    // 只在「推理链路」tab 聚合。多选预选也已剔除（见 enterSelect）。
+                    if (REASONING_RE.test(m.content)) return null
                     if (isMine(m)) {
                         /* 自己：右侧气泡 + 时间 + 悬浮显隐的 复制/删除（与左侧 AI 消息同一套交互，2026-11-01） */
                         const parsed = splitQuotes(askBody(m.content))
@@ -585,7 +690,7 @@ export function TeamChat(props: TeamChatProps) {
                                             ))}
                                         </div>
                                     )}
-                                    {parsed.body}
+                                    {parsed.body !== '' ? <MarkdownText text={linkifyTaskTitles(parsed.body, m)} linkFiles={false} /> : null}
                                 </div>
                                 <div className={styles.tmMetaRow}>
                                     <div className={styles.tmTime}>{timeLabel(m.createdAt)}</div>
@@ -752,7 +857,8 @@ export function TeamChat(props: TeamChatProps) {
                                             ))}
                                         </div>
                                     )}
-                                    {parsed.body}
+                                    {/* 正文：与单聊同一套 MarkdownText（2026-11-04，修「群里 markdown 没转化」）；带 taskIds 的播报标题转任务内链 */}
+                                    {parsed.body !== '' ? <MarkdownText text={linkifyTaskTitles(parsed.body, m)} linkFiles={false} /> : null}
                                     {/* 「目标不可用」回执 → 转交按钮（2026-11-03）：
                                         @ 的人停用/已删时后端回执里附原文，这里给一键交给管家判定，
                                         省得真人重敲一遍。转交成功后按钮变灰（同一条不重复投喂）。 */}
@@ -816,6 +922,7 @@ export function TeamChat(props: TeamChatProps) {
                         </div>
                     )
                 })}
+                </MarkdownTaskLinkContext.Provider>
                 {/* 贴底锚点（useTeamChat 在消息数变化时 scrollIntoView） */}
                 <div ref={chat.bottomRef} />
             </div>

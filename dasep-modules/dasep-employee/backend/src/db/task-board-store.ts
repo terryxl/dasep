@@ -50,7 +50,7 @@ function nextTs(): number {
     return lastTs
 }
 
-const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, dispatch_state, ask_state, ask_question, asked_at, asked_to, created_at, updated_at'
+const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, dispatch_state, ask_state, ask_question, asked_at, asked_to, origin_kind, origin_key, created_at, updated_at'
 
 function assertValidTaskId(id: string): void {
     if (!UUID_RE.test(id)) throw new Error(`[dasep-storage] 任务 id 非法（主键/外键必须为 UUID）: ${id}`)
@@ -118,6 +118,12 @@ function rowToTask(r: Record<string, unknown>): TeamTask {
         askQuestion: r.ask_question == null ? null : String(r.ask_question),
         askedAt: r.asked_at == null ? null : Number(r.asked_at),
         askedTo: r.asked_to === 'lead' || r.asked_to === 'human' ? r.asked_to : null,
+        // 任务↔会话隔离（2026-11-04）：来源会话种类/键；脏值一律归 null（按无来源处理）。
+        originKind:
+            r.origin_kind === 'chat' || r.origin_kind === 'team' || r.origin_kind === 'task'
+                ? (r.origin_kind as 'chat' | 'team' | 'task')
+                : null,
+        originKey: r.origin_kind == null || r.origin_key == null ? null : String(r.origin_key),
         updatedAt: Number(r.updated_at),
     }
 }
@@ -249,11 +255,20 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             const description = input.description ?? null
             const createdAt = nextTs()
             const dispatchState = input.dispatchState === 'proposed' ? 'proposed' : null
+            // 任务↔会话隔离（2026-11-04）：来源会话绑定，成对落库（只给键不给种类 = 视为脏参数，丢弃）。
+            const originKind =
+                input.originKind === 'chat' || input.originKind === 'team' || input.originKind === 'task'
+                    ? input.originKind
+                    : null
+            const originKey =
+                originKind !== null && typeof input.originKey === 'string' && input.originKey.trim() !== ''
+                    ? input.originKey.trim()
+                    : null
             try {
                 await db.exec(
-                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, dispatch_state, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?, ?)`,
-                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, createdAt, createdAt],
+                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, dispatch_state, origin_kind, origin_key, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, originKind, originKey, createdAt, createdAt],
                 )
             } catch (err) {
                 logCatch(log(), { ...WHERE, fn: 'create' }, err, { sourceKey })

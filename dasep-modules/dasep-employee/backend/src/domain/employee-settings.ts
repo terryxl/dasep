@@ -274,6 +274,28 @@ export interface EmployeeRouterSettings {
     strictMode: boolean
 }
 
+/**
+ * 聊天行为（2026-11-04）—— 数字员工**单聊 / 群聊**的执行中追加消息模式。
+ *
+ * 模型正在运行时（思考/工具执行）再给员工发一条消息，这条消息怎么进它的会话：
+ *   - `steer` 打断模式（默认）：消息进 DSH `next-step`，在**当前步骤边界**（本轮模型调用 /
+ *     工具调用返回后）立即插入 = 打断正在跑的那一轮，先处理这条（人发消息的语义）；
+ *   - `queue` 排队模式：消息进 DSH `next-turn`，当前轮**读不到**它，本轮结束后自动作为
+ *     下一轮处理 = 排到当前任务之后（后台自动入队，不打断）。
+ *
+ * 消费点（两处，配置值真源都在 config.yml `employeeModule` 键）：
+ *   1. 单聊：后端 `employee-session-service.ts#sendChat`（真人给员工单聊发消息 / IM 投喂）
+ *      下发 `session/prompt` 的 `mode` 按本项取值；前端桌面单聊（ChatPanel）经
+ *      `useChatSession.submit({ mode })` 显式覆盖同一配置，两路同源。
+ *   2. 群聊：后端 `employee-rpc.ts#teamChatSend` 对**运行中**员工投喂时按本项取值
+ *      （queue=现状排队；steer=打断）。群聊红线不变：消息永不因「有人在跑」被拦截，
+ *      差异只在后台投喂给员工时是打断还是排队。
+ */
+export interface EmployeeChatSettings {
+    /** 执行中追加消息模式：steer=打断当前轮立即处理（默认）；queue=排到当前轮结束后。 */
+    followupMode: 'steer' | 'queue'
+}
+
 /** 数字员工模块全局设置（config.yml `employeeModule` 键的形状）。 */
 export interface EmployeeModuleSettings {
     assign: EmployeeAssignSettings
@@ -289,6 +311,7 @@ export interface EmployeeModuleSettings {
     task: EmployeeTaskSettings
     im: EmployeeImSettings
     router: EmployeeRouterSettings
+    chat: EmployeeChatSettings
 }
 
 /**
@@ -526,6 +549,11 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         // 默认关：状态正则直答零成本且够准；开了之后每条无 @ 消息都要烧一次模型调用。
         strictMode: false,
     },
+    chat: {
+        // 默认打断（2026-11-04 用户口径）：人发消息 = 让员工停下手上的活先处理这条；
+        // 想保护长任务不被打断就改成 queue（本轮结束后自动接续）。
+        followupMode: 'steer',
+    },
 }
 
 /* ── 逐字段清洗（类型不符/越界 → 回落默认；绝不动相邻字段） ───────────────── */
@@ -618,6 +646,11 @@ function toStringList(v: unknown): string[] {
     return out
 }
 
+/** 追加消息模式清洗：`steer`（打断，默认）/ `queue`（排队）；非法值回落默认。 */
+function toFollowupMode(v: unknown, fallback: 'steer' | 'queue'): 'steer' | 'queue' {
+    return v === 'steer' || v === 'queue' ? v : fallback
+}
+
 /**
  * 准入行清洗：**单格非法只回落该格**（不整行丢弃）——整行丢弃会让一个笔误把整个来源
  * 悄悄打回内置默认，比逐格回落更难排查。非法格一律落到最窄的 `ignore`。
@@ -673,6 +706,7 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
     const task = obj.task !== null && typeof obj.task === 'object' ? (obj.task as Record<string, unknown>) : {}
     const im = obj.im !== null && typeof obj.im === 'object' ? (obj.im as Record<string, unknown>) : {}
     const router = obj.router !== null && typeof obj.router === 'object' ? (obj.router as Record<string, unknown>) : {}
+    const chat = obj.chat !== null && typeof obj.chat === 'object' ? (obj.chat as Record<string, unknown>) : {}
     return {
         assign: {
             assignReviewEnabled: toBool(assign.assignReviewEnabled, d.assign.assignReviewEnabled),
@@ -770,6 +804,11 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             model: typeof router.model === 'string' ? router.model.trim() : d.router.model,
             // 与 qqEnabled 同口径：只有字面 true 才开 —— 严格模式每条消息都烧钱，笔误不该让它自己上线。
             strictMode: router.strictMode === true,
+        },
+        chat: {
+            // 只有字面 steer/queue 才认；写错（如 'false' / 'steer '）一律回到默认打断 ——
+            // 追加消息的打断语义是安全侧（宁可打断也不让消息悄悄排队等不到），笔误不该让它失效。
+            followupMode: toFollowupMode(chat.followupMode, d.chat.followupMode),
         },
     }
 }

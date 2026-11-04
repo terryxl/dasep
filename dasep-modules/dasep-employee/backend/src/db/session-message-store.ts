@@ -49,6 +49,11 @@ export interface SessionMessageInput {
   role: SessionMessageRow['role']
   content: string
   sender?: string | null
+  /**
+   * 是否进 FTS 检索索引（默认 true）。链路底座镜像（系统提示 / 工具清单，2026-11-04）传 false：
+   * 它们是「请求底座」展示数据，不是对话内容 —— 进索引会让检索/交接摘要命中一堆提示词噪音。
+   */
+  fts?: boolean
 }
 
 /**
@@ -129,8 +134,20 @@ export function createSessionMessageStore(db: IAppDb) {
     const msg = rows[0] === undefined ? undefined : rowToMessage(rows[0])
     if (msg === undefined) throw new Error(`[dasep-storage] 会话消息写入后读取失败: ${id}`)
     // P1-2：FTS 索引维护（写入单点；失败 warn 不阻断——索引是增强项）。
-    await indexMessageFts(db, { messageId: msg.id, source: 'session', content: msg.content, createdAt: msg.createdAt })
+    // 链路底座镜像（fts:false）：只做展示数据，不进检索索引（防提示词/工具清单污染检索）。
+    if (input.fts !== false) {
+      await indexMessageFts(db, { messageId: msg.id, source: 'session', content: msg.content, createdAt: msg.createdAt })
+    }
     return msg
+  }
+
+  /** 取会话内某角色的最后一条（链路底座去重用：内容没变就不重复落行）。 */
+  async function lastOfRole(sessionId: string, role: SessionMessageRow['role']): Promise<SessionMessageRow | undefined> {
+    const rows = await db.query<Record<string, unknown>>(
+      `SELECT ${MSG_COLS} FROM dasep_session_message WHERE session_id = ? AND role = ? ORDER BY seq DESC LIMIT 1`,
+      [sessionId, role],
+    )
+    return rows[0] === undefined ? undefined : rowToMessage(rows[0])
   }
 
   async function listBySession(sessionId: string, options?: SessionMessageListOptions): Promise<SessionMessageRow[]> {
@@ -236,6 +253,8 @@ export function createSessionMessageStore(db: IAppDb) {
     append,
     listBySession,
     getByIds,
+    /** 会话内某角色最后一条（链路底座镜像去重）。 */
+    lastOfRole,
     /** 按 id 定位 seq（IMessageStore.removeRange 的 id→区间解析；不存在 → undefined）。 */
     seqOf: (sessionId: string, id: string) => seqOf(db, sessionId, id),
     removeRange,

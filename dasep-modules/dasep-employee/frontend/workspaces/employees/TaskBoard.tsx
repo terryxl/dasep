@@ -21,6 +21,7 @@
  * 5s 轮询仅进行中 tab）。
  */
 import { useEffect, useMemo, useState } from 'react'
+import { ConfirmDialog } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeApprovalWire, MailboxDeadLetterWire, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
@@ -263,9 +264,10 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
 
   // ── 删除（唯一留在列表上的写操作；其余操作收进「查看」页） ──
   const [busy, setBusy] = useState(false)
+  /** 待二次确认删除的任务；用通用 ConfirmDialog（不自己写弹层）。 */
+  const [confirmDel, setConfirmDel] = useState<TeamTaskWire | null>(null)
   const removeTask = async (t: TeamTaskWire) => {
     if (busy) return
-    if (!window.confirm(`确定删除任务「${t.title}」？删除后不可恢复（子任务的依赖会悬空，将按主任务显示）。`)) return
     setBusy(true)
     try {
       await rpc.taskRemove(t.id)
@@ -472,7 +474,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
           <button type="button" className={styles.chatSend} title="任务审计（token 消耗 / 模型调用链 / 工具调用 / 权限审批）" onClick={() => onTaskAudit(t.id, t.title)}>
             审计
           </button>
-          <button type="button" className={styles.teamRemoveMember} disabled={busy} title="删除该任务（不可恢复）" onClick={() => void removeTask(t)}>
+          <button type="button" className={styles.teamRemoveMember} disabled={busy} title="删除该任务（不可恢复）" onClick={() => setConfirmDel(t)}>
             删除
           </button>
         </span>
@@ -631,6 +633,26 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
           />
         )}
       </div>
+
+      {confirmDel !== null && (
+        <ConfirmDialog
+          title="删除任务"
+          description={
+            <>
+              确定删除任务「<strong>{confirmDel.title}</strong>」吗？
+              删除后不可恢复（子任务的依赖会悬空，将按主任务显示）。
+            </>
+          }
+          confirmText="删除"
+          danger
+          onConfirm={() => {
+            const t = confirmDel
+            setConfirmDel(null)
+            void removeTask(t)
+          }}
+          onCancel={() => setConfirmDel(null)}
+        />
+      )}
     </>
   )
 }

@@ -274,6 +274,67 @@ let taskBoardStore: ReturnType<typeof createTaskBoardStore> | undefined
 // P1-0（方案 A 员工侧先行）：会话维度消息镜像 DAO + 长会话统一存储（回复捕获点镜像 assistant 消息）。
 let sessionMessageStore: ReturnType<typeof createSessionMessageStore> | undefined
 let longConvMessageStore: IMessageStore | undefined
+
+/** 链路 token 估算（与 dasep-common CHARS_PER_TOKEN≈3.6 同口径；展示用非计费）。 */
+function chainEstTokens(chars: number): number {
+  return Math.ceil(chars / 3.6)
+}
+/** k 格式化（对齐单聊 fmtTok 观感：≥1000 显示 x.xxk）。 */
+function chainFmtTok(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(2)}k` : String(n)
+}
+
+/**
+ * 链路底座镜像（2026-11-04）：把本轮装配的「系统提示 + 工具底座」落进 team 会话镜像
+ * （role='system'/'tool'，fts:false 不进检索索引）。群聊「推理链路」tab 读会话镜像，
+ * 没有这两类行就只有「提问/模型回复」、没有单聊那样的「请求底座」行。
+ *  - **去重**：assemble 每轮都触发，内容没变（与该角色最后一条逐字相等）就不重复落行；
+ *  - **只落 team**：单聊/任务会话的链路走 DSH 真事件（含真实 usage），镜像行反而重复；
+ *  - fail-open：镜像失败绝不影响装配（warn 即可）。
+ */
+async function mirrorTeamChainBase(
+  sessionId: string,
+  sections: readonly { name?: unknown; text?: unknown }[] | undefined,
+  tools: readonly unknown[] | undefined,
+): Promise<void> {
+  if (sessionMessageStore === undefined || sessionStore === undefined) return
+  const sess = await sessionStore.getBySession(sessionId)
+  if (sess === undefined || sess.chatKind !== 'team') return
+  const put = async (role: 'system' | 'tool', content: string): Promise<void> => {
+    const trimmed = content.trim()
+    if (trimmed === '') return
+    const last = await sessionMessageStore!.lastOfRole(sessionId, role)
+    if (last !== undefined && last.content === trimmed) return
+    await sessionMessageStore!.append({ sessionId, role, content: trimmed, fts: false })
+  }
+  // 系统提示 = 本轮整套替换后的 sections 文本（与真正发给模型的一致）。
+  const systemText = (sections ?? [])
+    .map((s) => (typeof s.text === 'string' ? s.text : ''))
+    .filter((t) => t !== '')
+    .join('\n\n')
+  await put('system', systemText)
+  // 工具底座 = 本轮裁剪后的 wire 工具清单（首行即前端「请求底座」行的标题，对齐单聊 request/header 口径）。
+  if (tools !== undefined && tools.length > 0) {
+    const per = tools
+      .map((t) => {
+        let chars = 0
+        try {
+          chars = JSON.stringify(t)?.length ?? 0
+        } catch {
+          chars = 0
+        }
+        const name = typeof (t as { name?: unknown })?.name === 'string' ? String((t as { name?: unknown }).name) : '(未命名)'
+        return { name, chars }
+      })
+      .sort((a, b) => b.chars - a.chars)
+    const total = per.reduce((n, t) => n + t.chars, 0)
+    const lines = [
+      `请求底座 · 工具 ${per.length} 个 · 定义 ≈ ${chainFmtTok(chainEstTokens(total))} tok`,
+      ...per.map((t) => `${t.name} — ${t.chars} 字 ≈ ${chainFmtTok(chainEstTokens(t.chars))} tok`),
+    ]
+    await put('tool', lines.join('\n'))
+  }
+}
 // P1-2：FTS5 检索服务（会话装配注入「检索记忆段」）。
 let ftsRetriever: LongConvFtsRetriever | undefined
 
@@ -1219,6 +1280,18 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               })
             }
           }
+          // ⑤ 链路底座镜像（2026-11-04，team 会话）：系统提示 + 工具清单落会话镜像
+          //    （role system/tool，去重、跳 FTS、fail-open）—— 群聊「推理链路」tab 才有
+          //    单聊那样的「请求底座」行。单聊/任务会话不落（它们的链路走 DSH 真事件）。
+          try {
+            await mirrorTeamChainBase(
+              sessionId,
+              Array.isArray(result.sections) ? (result.sections as { name?: unknown; text?: unknown }[]) : undefined,
+              Array.isArray(result.tools) ? (result.tools as unknown[]) : undefined,
+            )
+          } catch (errChain) {
+            log().warn('链路底座镜像失败（fail-open，不影响装配）', { ...WHERE, fields: { sessionId, error: String(errChain) } })
+          }
           return result
         } catch (err) {
           // 失败绝不打断装配：退回 next() 的原装配结果（= 主程序提示词，员工这一轮「退化」成普通会话）。
@@ -1431,12 +1504,14 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
         // ⚠️ 必须在 markReplied **之前**：flushEmployeeReplyToChat 靠 getAwaitingBySession 判定
         // 「Lead 意图会话」并跳过（Lead 的回复由意图消费者以 Lead 身份回发，避免同一句话进群两次）。
         // 若先 markReplied（awaiting→pending），这里就判定不出意图会话 → 回写 + 消费者 = 双发。
-        // P1-0 双写镜像（方案 A）：会话维度（chat/task）回复先镜像到 SQLite（fail-open，
-        // 不阻断回写）；群聊回复由 flushEmployeeReplyToChat 落 dasep_chat_message（S11），不经镜像。
+        // P1-0 双写镜像（方案 A）：会话维度回复先镜像到 SQLite（fail-open，不阻断回写）。
+        // 2026-11-04 起含 **team** 会话：群聊「推理链路」tab 读会话镜像，没有 assistant 行
+        // 就只有「提问」没有「模型回复」（用户实报）。群聊聊天室仍走 flushEmployeeReplyToChat
+        // 落 dasep_chat_message（S11 权威）—— 镜像是补充展示/检索数据，不冲突。
         try {
           if (longConvMessageStore !== undefined && text.trim() !== '') {
             const sess = await sessionStore!.getBySession(sessionId)
-            if (sess !== undefined && (sess.chatKind === 'chat' || sess.chatKind === 'task')) {
+            if (sess !== undefined && (sess.chatKind === 'chat' || sess.chatKind === 'task' || sess.chatKind === 'team')) {
               const mapKey: SessionMapKey = { scenario: toScenario(sess.chatKind), owner: sess.employeeId, contextKey: sess.sessionKey }
               await longConvMessageStore.append({
                 id: randomUUID(),

@@ -93,6 +93,9 @@
     # - id: dasep-input-gate
     #   name: './dasep-plugins/ai-capability/dasep-input-gate'
 
+    - id: dasep-billion-context     # billion-context 每一次对话压缩 开关
+      name: './dasep-plugins/ai-capability/dasep-billion-context'
+
 # ── 执行与协同 ─────────────────────────────────────────────
 - insert:
     # - id: dasep-session

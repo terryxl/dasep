@@ -314,6 +314,8 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     ask_question  TEXT,                                        -- 求助正文（原样给答复方看；答复后清空）
     asked_at      INTEGER,                                     -- 求助时刻（ms epoch；答复时按这段时长顺延 claimed_at）
     asked_to      TEXT,                                        -- 被问对象：lead=已投给团队 Lead / human=降级给真人（真人不答就真卡住）
+    origin_kind   TEXT,                                        -- 2026-11-04 任务↔会话隔离：来源会话种类 chat/team/task（NULL=人工任务板建的）
+    origin_key    TEXT,                                        -- 2026-11-04 来源会话键：chat=员工 id / team=teamId / task=taskId（与 origin_kind 配对）
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
 
@@ -564,6 +566,7 @@ export const LEAD_INTENT_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_lead_int
     sender_name      TEXT    NOT NULL DEFAULT '真人',           -- 真人显示名
     source           TEXT    NOT NULL DEFAULT 'chat' CHECK (source IN ('chat','dm')),  -- chat=团队聊天室；dm=单聊 Lead
     reply_text       TEXT,                                      -- Lead 回复（host 捕获器补写）
+    reassign_task_id TEXT,                                      -- 非空 = 改派意图：Lead @ 成员后把该任务直接改派（SLA 回收唤醒，2026-11-04）
     status           TEXT    NOT NULL DEFAULT 'awaiting' CHECK (status IN ('awaiting','pending','done','failed')),
     attempts         INTEGER NOT NULL DEFAULT 0,                 -- P3/U2：消费重试计数；≥3 → failed 终态（毒丸不再阻塞队列）
     created_at       INTEGER NOT NULL,
@@ -836,6 +839,10 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             ['ask_question', 'TEXT'],
             ['asked_at', 'INTEGER'],
             ['asked_to', 'TEXT'],
+            // 2026-11-04：任务↔会话隔离（来源会话绑定）。存量行 NULL = 旧任务（人工/旧版创建），
+            // 在「按会话过滤」的列表里不出现 —— 严格隔离口径，不回流旧数据。
+            ['origin_kind', 'TEXT'],
+            ['origin_key', 'TEXT'],
         ]
         for (const [col, ddl] of taskMissing) {
             if (!taskNames.has(col)) {
@@ -902,6 +909,11 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // P1-5：历史库补列（取单原子占位标记）；已有表缺列时幂等 ALTER。
         if (!leadIntentNames.has('claimed_at')) {
             await db.exec(`ALTER TABLE dasep_lead_intent ADD COLUMN claimed_at INTEGER`)
+            changed = true
+        }
+        // 2026-11-04：SLA 回收唤醒的「改派意图」——非空 = Lead @ 成员后把该任务直接改派（不新建）。
+        if (!leadIntentNames.has('reassign_task_id')) {
+            await db.exec(`ALTER TABLE dasep_lead_intent ADD COLUMN reassign_task_id TEXT`)
             changed = true
         }
     }

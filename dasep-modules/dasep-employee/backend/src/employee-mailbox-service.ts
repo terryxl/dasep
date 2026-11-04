@@ -68,6 +68,9 @@ export interface EmployeeMailboxService {
         teamId: string
         originalText: string
         senderName: string
+        /** 改派意图（可选，2026-11-04）：任务被 SLA 回收退回待认领，Lead @ 成员后系统把**该任务**
+         *  直接改派给它（不新建）。改派意图不走合并窗口（语义与普通意图不同，合并会丢改派标记）。 */
+        reassign?: { taskId: string; reason: string }
     }): Promise<EmployeeMailboxSendResult & { sessionId: string | null }>
     /** 崩溃恢复：queued 重投 + 幂等标记；返回本次成功投递数（失败留 queued）。 */
     recoverPending(): Promise<number>
@@ -329,7 +332,7 @@ export function createEmployeeMailboxService(deps: {
             return { accepted: true, messageId: msg.id, delivered, queued: !delivered }
         },
 
-        async notifyTaskIntent({ toLeadId, fromId, teamId, originalText, senderName }): Promise<EmployeeMailboxSendResult & { sessionId: string | null }> {
+        async notifyTaskIntent({ toLeadId, fromId, teamId, originalText, senderName, reassign: reassignIn }): Promise<EmployeeMailboxSendResult & { sessionId: string | null }> {
             const text = typeof originalText === 'string' ? originalText.trim() : ''
             if (text === '') throw new Error('投递消息不能为空')
             const [from, to] = [await requireActiveEmployee(fromId), await requireActiveEmployee(toLeadId)]
@@ -337,12 +340,13 @@ export function createEmployeeMailboxService(deps: {
             // Lead 判定「任务 / 讨论」需要前文：它自己的会话里没有群消息，只有这一条意图。
             const digest = await chatDigest(teamId)
             const digestBlock = digest === '' ? '' : `\n\n[团队最近讨论]\n${digest}`
-            // F6（2026-10-31）：意图合并 —— 真人连发多条短消息不该让 Lead 被刷屏、也不该占掉多轮判定。
-            // 判定条件两个：① 该 Lead 还有**未回复**的 awaiting 意图（已回复说明它已按旧原文判完，再并入
-            // 会让「判定」与「原文」脱节）；② 距该意图创建未超过合并窗口。
-            // 合并后仍要投喂一次 —— 否则 Lead 会话里根本看不到新增内容（只改库不改会话 = 白合）。
+            // 改派意图（2026-11-04）：SLA 回收唤醒。文案引导 Lead @ 成员；不走合并窗口
+            // （改派语义与普通任务意图不同，并进旧意图会丢 reassign_task_id → 改派变新建）。
+            const reassign = reassignIn !== undefined && typeof reassignIn.taskId === 'string' && reassignIn.taskId !== ''
+                ? reassignIn
+                : null
             let mergedInto: string | null = null
-            const mergeWindowMs = getEmployeeModuleSettings().assign.intentMergeWindowSeconds * 1000
+            const mergeWindowMs = reassign !== null ? 0 : getEmployeeModuleSettings().assign.intentMergeWindowSeconds * 1000
             if (mergeWindowMs > 0) {
                 try {
                     const awaiting = await deps.leadIntents.findAwaitingForLead(teamId, to.id)
@@ -358,9 +362,11 @@ export function createEmployeeMailboxService(deps: {
                     })
                 }
             }
-            const body = mergedInto === null
-                ? `[任务意图·真人] 团队内收到一条消息，请分析判断是「任务」还是「讨论」：\n${text}${digestBlock}\n\n若为任务：请回复执行方案并 @ 相应专家员工（如 @线下专员），系统会按你的分配创建任务并指派；若为讨论：直接回复观点即可。`
-                : `[任务意图·补充] 同一批需求里又收到一条补充消息，已并入上一条意图（合并后的全文见下，无需重复判定，直接按整体要求一次性分派）：\n${displayName}：${text}${digestBlock}`
+            const body = reassign !== null
+                ? `[任务改派·系统] ${reassign.reason}\n请分析后 @ 一位合适的成员接手；系统会把该任务**直接改派**给被你 @ 的成员（不会新建任务）。${digestBlock}`
+                : mergedInto === null
+                    ? `[任务意图·真人] 团队内收到一条消息，请分析判断是「任务」还是「讨论」：\n${text}${digestBlock}\n\n若为任务：请回复执行方案并 @ 相应专家员工（如 @线下专员），系统会按你的分配创建任务并指派；若为讨论：直接回复观点即可。`
+                    : `[任务意图·补充] 同一批需求里又收到一条补充消息，已并入上一条意图（合并后的全文见下，无需重复判定，直接按整体要求一次性分派）：\n${displayName}：${text}${digestBlock}`
             const msg = await deps.mailbox.enqueue({
                 mailbox: to.id,
                 sender: from.id,
@@ -384,6 +390,7 @@ export function createEmployeeMailboxService(deps: {
                         leadEmployeeId: to.id,
                         originalText: text,
                         senderName: displayName,
+                        reassignTaskId: reassign !== null ? reassign.taskId : null,
                     })
                 } else {
                     log().info('Lead 意图已合并（窗口内追加，不新建意图）', {

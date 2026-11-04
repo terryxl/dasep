@@ -29,6 +29,7 @@ import { getModelSelection } from "../../store/modelStore";
 import { collectChainEnabled } from "../../store/thinkingChainStore";
 import { acquireSlot, releaseSlot, startLeaseRenewal } from "../../store/gateAdmission";
 import { pushPermissionMode, syncPermissionToSession } from "../../hooks/useSessionPermission";
+import { getFollowupMode, type FollowupMode } from "../../store/followupModeStore";
 import { syncChatModeToSession } from "../../hooks/useSessionChatMode";
 import { useWorkspace, syncWorkspaceToSession, toast } from '@dasep-ai/component'
 import type { ProjectionEvent } from "./projection/chatProjection";
@@ -135,6 +136,14 @@ export interface ChatMessage {
   at: Date;
   /** 消息附带的文件 / 图片（content 的 file/image 块）。 */
   attachments: MessageAttachment[];
+  /**
+   * 打断模式（steer）的「执行中追加消息」标记（2026-11-04）。
+   * true = 这条 user 消息是模型运行中追加、且当时配置为**打断**：它已在 DSH 历史里
+   * （模型上下文需要），但**界面上不显示为独立气泡、也不切分轮次**——渲染层（useTurns）
+   * 把它并入前一个真实轮次，其后的模型回复与前一轮回复在同一回复块里连续展示。
+   * 排队模式（queue）的追加消息不带此标记（正常显示、正常切轮）。
+   */
+  suppressed?: boolean;
 }
 
 /** 一条已发送、正排在 DSH 队列里等待执行的追加消息（本地 FIFO 镜像；真源在 DSH inbox）。 */
@@ -175,7 +184,14 @@ export interface ChatSession {
   events: readonly ProjectionEvent[];
   /** 最近一次成功提交、等待回复中/超时未产出的用户文本；null=无可重试。 */
   retryableText: string | null;
-  submit(text: string, opts?: { requestId?: string }): Promise<boolean>;
+  submit(text: string, opts?: { requestId?: string; mode?: FollowupMode }): Promise<boolean>;
+  /**
+   * 登记一条「打断模式（steer）执行中追加消息」的 requestId（2026-11-04）。
+   * 调用时机：追加草稿点「发送」、且当前配置为打断模式时，submit 之前调用。
+   * 作用：DSH 落历史时该消息带 source.rpcId=requestId，前端据此打 suppressed 标记
+   * （不显示为独立气泡、不切轮），并把 requestId 持久化进 localStorage（重挂载后重放仍能识别）。
+   */
+  registerSteerFollowup(requestId: string): void;
   cancel(): void;
   loadMore(): Promise<void>;
   /** 重试打开会话历史流（错误/断流后重新 follow）。 */
@@ -231,6 +247,8 @@ interface Entry {
   seq: number | null;
   /** 消息附带的文件 / 图片块。 */
   attachments: MessageAttachment[];
+  /** 打断模式（steer）追加标记（2026-11-04）：true = 不显示为独立气泡、不切轮（useTurns 并入前一轮）。 */
+  suppressed?: boolean;
 }
 
 /* 调用链事件 → 条目（含「请求底座」：系统提示 / 工具定义）的转换逻辑全部在
@@ -367,8 +385,44 @@ class StreamAggregator {
   }
 }
 
+/**
+ * 打断模式「执行中追加消息」的 rpcId 集合（2026-11-04）。
+ *
+ * 为什么需要持久化：追加消息发送时带 requestId（= 前端草稿 id），DSH 落历史时
+ * `user/message` 事件的 source.rpcId 与之对齐。打断模式下这条消息**不显示、不切轮**，
+ * 前端必须能认出它 —— 但「打断追加」这个事实只存在于发送瞬间，重挂载（切页回来）后
+ * 历史重放里没有它，所以把 rpcId 记进 localStorage，重放时仍能识别并打 suppressed 标记。
+ * rpcId 是 uuid 全局唯一，跨会话无冲突；集合只增不减（上限 {@link STEER_FOLLOWUP_MAX}）。
+ */
+const STEER_FOLLOWUP_KEY = "dasep.steer-followup-rpcs";
+const STEER_FOLLOWUP_MAX = 500;
+
+function readSteerFollowupIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(STEER_FOLLOWUP_KEY);
+    if (raw === null) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((v): v is string => typeof v === "string");
+  } catch {
+    return [];
+  }
+}
+
+function writeSteerFollowupIds(ids: readonly string[]): void {
+  try {
+    const next = ids.length > STEER_FOLLOWUP_MAX ? ids.slice(ids.length - STEER_FOLLOWUP_MAX) : ids;
+    window.localStorage.setItem(STEER_FOLLOWUP_KEY, JSON.stringify(next));
+  } catch {
+    // localStorage 不可用（隐私模式/配额）→ 本次会话内 ref 仍生效，仅跨挂载识别失效。
+  }
+}
+
 /** WireEvent（窄化为 Record）→ 可渲染的定稿条目（不渲染的事件返回 null）。 */
-function eventToEntry(rec: Record<string, DshJsonValue>): Entry | null {
+function eventToEntry(
+  rec: Record<string, DshJsonValue>,
+  steerRpcIds?: ReadonlySet<string>,
+): Entry | null {
   if (rec.ignorable === true) return null;
   const type = asStr(rec.type);
   const seq = asNum(rec.seq);
@@ -383,8 +437,19 @@ function eventToEntry(rec: Record<string, DshJsonValue>): Entry | null {
     const content = asArr(data.content) ?? [];
     const text = textOfContent(content);
     if (!text) return null;
+    // 打断模式（steer）的执行中追加消息：DSH 必须写进历史（模型上下文），但界面上不显示、
+    // 不切轮 —— 打 suppressed 标记，渲染层（useTurns）据此并入前一轮。
+    const rpcId = asStr(source?.rpcId);
+    const suppressed = rpcId !== undefined && steerRpcIds !== undefined && steerRpcIds.has(rpcId);
+    if (suppressed) {
+      log.info("识别打断追加消息", {
+        op: "steer-suppressed",
+        where: "useChatSession.ts#eventToEntry",
+        fields: { rpcId, seq },
+      });
+    }
     // user/message 的 data 本身即 message 对象（含 id=MessageId，见 payload-validation messageValue(data)）。
-    return { id: `m:${seq}`, messageId: asStr(data.id) ?? null, role: "user", text, reasoning: null, at: time, seq, attachments: attachmentsOfContent(content) };
+    return { id: `m:${seq}`, messageId: asStr(data.id) ?? null, role: "user", text, reasoning: null, at: time, seq, attachments: attachmentsOfContent(content), suppressed };
   }
   if (type === "assistant/message") {
     const msg = asRecord(data.message);
@@ -490,6 +555,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   // 发送给模型的对话上下文（重构提示词用；关闭调用链时不维护）。
   const ctxRef = useRef<CtxItem[]>([]);
   const optimisticRef = useRef<Entry[]>([]);
+  // 打断模式「执行中追加消息」的 rpcId 集合（自 localStorage 初始化，跨挂载识别重放；
+  // 见模块级 STEER_FOLLOWUP_KEY 说明）。
+  const steerFollowupIdsRef = useRef<Set<string>>(new Set(readSteerFollowupIds()));
   const removedRef = useRef<Set<string>>(new Set());
   const cursorRef = useRef<number>(-1);
   const pendingSeqRef = useRef<number | null>(null);
@@ -598,6 +666,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     seq: e.seq,
     at: new Date(e.at),
     attachments: e.attachments ?? [],
+    // 打断模式（steer）追加标记必须透传：useTurns 凭它不切轮、并入前一轮
+    // （此前丢失导致追加消息在 user/message 到达后重新显示为独立气泡 + 切新轮）。
+    suppressed: e.suppressed,
   });
 
   /** 把内部 ref 状态拍平为渲染用 ChatMessage[] 并提交（单帧合并，局部渲染）。 */
@@ -690,6 +761,19 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       // 关闭时直接丢弃（不构建、不追加），避免占用性能。
       const chainEntry = collectChainEnabled() ? toChainWithContext(rec, ctxRef.current) : null;
       if (chainEntry) chainBufRef.current = [...chainBufRef.current, chainEntry];
+      // surfaceOp=replace：**只有用户主动删除的载体**才把被遮蔽 seq 的历史条目从链缓冲剔除
+      // （重构 ctx 的移除在 toChainWithContext 内完成；本帧随后 flush() 一并提交 UI）。
+      // 系统提示每轮重发 / compaction 折叠是 DSH 内部 surface 维护，链路是历史回放，
+      // 不该把上一轮真实发过的条目抹掉（与 chainEntries.buildChainFromRecords 同口径）。
+      const replaceOp = asRecord(rec.surfaceOp);
+      const isDeleteCarrier = asStr(asRecord(asRecord(rec.data)?.source)?.kind) === "dasep-message-delete";
+      if (isDeleteCarrier && replaceOp && asStr(replaceOp.op) === "replace") {
+        const rStart = asNum(replaceOp.startSeq);
+        const rEnd = asNum(replaceOp.endSeq);
+        if (rStart !== undefined && rEnd !== undefined && chainBufRef.current.some((e) => e.seq >= rStart && e.seq <= rEnd)) {
+          chainBufRef.current = chainBufRef.current.filter((e) => !(e.seq >= rStart && e.seq <= rEnd));
+        }
+      }
       const type = asStr(rec.type);
       const seq = asNum(rec.seq);
       // 工具调用计数（供静默看门狗：有未回收的 tool/call 时用放宽阈值，长命令 / 等审批不算卡死）。
@@ -872,7 +956,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           setStreaming(false);
         }
       }
-      const entry = eventToEntry(rec);
+      const entry = eventToEntry(rec, steerFollowupIdsRef.current);
       if (!entry) return;
       const list = durableRef.current;
       const i = list.findIndex((e) => e.seq === entry.seq);
@@ -915,7 +999,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         for (const rec of page.records) {
           const ev = asRecord(rec.event);
           if (!ev) continue;
-          const entry = eventToEntry(ev);
+          const entry = eventToEntry(ev, steerFollowupIdsRef.current);
           if (entry && entry.seq !== null && !existing.has(entry.seq)) {
             durableRef.current.push(entry);
             existing.add(entry.seq);
@@ -1037,7 +1121,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           const ev = asRecord(asRecord(recJson)?.event);
           if (!ev) continue;
           snapshotEvents.push(ev);
-          const entry = eventToEntry(ev);
+          const entry = eventToEntry(ev, steerFollowupIdsRef.current);
           if (entry) durable.push(entry);
         }
         // ⚠️ 重放里既有被删除消息的**原事件**，也有替换它们的事件：必须按 surfaceOp=replace
@@ -1550,7 +1634,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   /* ── 动作 ── */
 
   const submit = useCallback(
-    async (text: string, opts?: { requestId?: string }): Promise<boolean> => {
+    async (text: string, opts?: { requestId?: string; mode?: FollowupMode }): Promise<boolean> => {
       const trimmed = text.trim();
       if (!trimmed) return false;
       // 是否「本会话的第一条提问」——自动标题只认第一问，之后再提问一律不触发。
@@ -1640,9 +1724,30 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         where: "useChatSession.ts#submit",
         fields: { sessionId: sid, requestId, firstQuestion: isFirstQuestion, text: trimmed.length > 200 ? `${trimmed.slice(0, 200)}…` : trimmed },
       });
-      const optimistic: Entry = { id: `rpc:${requestId}`, messageId: null, role: "user", text: trimmed, reasoning: null, at: Date.now(), seq: null, attachments: [] };
-      optimisticRef.current = [...optimisticRef.current, optimistic];
-      flush();
+      // 乐观气泡：普通发送 / 排队追加都显示（等待期间用户可见这条已发出）。
+      // **打断模式（steer）的执行中追加消息（带 requestId）不建乐观气泡**（2026-11-04）：
+      // 它不显示为独立气泡、回复并入前一轮（suppressed 机制）；普通消息（无 requestId）
+      // 无论模式都正常显示。
+      const isSteerFollowup =
+        opts?.requestId !== undefined && (opts?.mode ?? getFollowupMode()) === "steer";
+      if (isSteerFollowup) {
+        // 登记 rpcId：user/message 事件到达时凭 source.rpcId 打 suppressed（不显示、不切轮）。
+        // 放在 submit 内部（而非只靠调用方 registerSteerFollowup）：主程序草稿条与
+        // 数字员工单聊（ChatPanel submit({mode}) 不传 requestId 的路径由外部登记）统一兜底。
+        if (!steerFollowupIdsRef.current.has(requestId)) {
+          steerFollowupIdsRef.current.add(requestId);
+          writeSteerFollowupIds([...steerFollowupIdsRef.current]);
+        }
+        log.info("打断追加已登记", {
+          op: "steer-followup-registered",
+          where: "useChatSession.ts#submit",
+          fields: { requestId, sessionId: sid },
+        });
+      } else {
+        const optimistic: Entry = { id: `rpc:${requestId}`, messageId: null, role: "user", text: trimmed, reasoning: null, at: Date.now(), seq: null, attachments: [] };
+        optimisticRef.current = [...optimisticRef.current, optimistic];
+        flush();
+      }
       try {
         // 发送前把暂存附件上传并序列化为 content part（无附件则返回 []）。
         const extra: readonly DshPromptContentPart[] = attachmentPartsRef.current
@@ -1651,7 +1756,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         await client.prompt({
           requestId,
           sessionId: sid,
-          mode: "queue",
+          // 执行中追加消息模式（2026-11-04 配置化）：调用方显式传 mode（如数字员工单聊按
+          // employeeModule.chat.followupMode 覆盖）优先，否则用全局配置（设置 · 通用 ·
+          // 执行中追加消息，config.yml 顶层 followupMode，默认 steer=打断；queue=排到当前轮后）。
+          mode: opts?.mode ?? getFollowupMode(),
           content: [{ type: "text", text: trimmed }, ...extra],
         });
         // T5：本轮已受理 —— 标记 armed（回合结束时才释放）+ 开续租（槽位靠租约保活）。
@@ -1717,7 +1825,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           where: "useChatSession.ts#submit",
           fields: errorFields(e, { sessionId: sid, requestId }),
         });
-        optimisticRef.current = optimisticRef.current.filter((x) => x.id !== optimistic.id);
+        // 失败回滚乐观气泡（打断追加未创建气泡，跳过）。
+        if (!isSteerFollowup) {
+          optimisticRef.current = optimisticRef.current.filter((x) => x.id !== `rpc:${requestId}`);
+        }
         // T5：提交失败且**本轮没真的开始**（没 armed）→ 立刻还槽位（否则要等 120s 租约过期）。
         // 若本轮已在跑（armed），票属于那个回合，交给回合结束的统一释放，别在这里重复释放。
         if (gateTicket !== "" && !gateArmedRef.current) {
@@ -1913,11 +2024,27 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     chainLoadedRef.current = true;
     ctxRef.current = [];
     const built: ChainEntry[] = [];
+    // 只剔除「用户主动删除」的 replace 区间：被遮蔽 seq 的原始事件仍在日志里，链路 tab
+    // 不该还显示已删消息。系统提示每轮重发（replace 覆盖上一轮同名节点）与 compaction
+    // 折叠是 DSH 内部 surface 维护，历史请求真实发过、条目照常回放 —— 否则第 1 轮的
+    // 「请求底座 · 系统提示」会被第 2 轮的重发区间误删（2026-11-04，与群聊 buildChainFromRecords
+    // 同口径）。视图层的 collectReplaceRanges 仍按全部 replace 折叠，不受影响。
+    const deleteRanges: Array<{ start: number; end: number }> = [];
+    for (const recJson of records) {
+      const ev = asRecord(asRecord(recJson)?.event);
+      if (!ev || asStr(asRecord(asRecord(ev.data)?.source)?.kind) !== "dasep-message-delete") continue;
+      const op = asRecord(ev.surfaceOp);
+      if (!op || asStr(op.op) !== "replace") continue;
+      const start = asNum(op.startSeq);
+      const end = asNum(op.endSeq);
+      if (start !== undefined && end !== undefined) deleteRanges.push({ start, end });
+    }
+    const inReplacedRange = (seq: number) => deleteRanges.some((r) => seq >= r.start && seq <= r.end);
     for (const recJson of records) {
       const ev = asRecord(asRecord(recJson)?.event);
       if (!ev) continue;
       const ce = toChainWithContext(ev, ctxRef.current);
-      if (ce) built.push(ce);
+      if (ce && !inReplacedRange(ce.seq)) built.push(ce);
     }
     // 统一走 chainBuf（与 flush 提交同一来源）：合并增量已追加的（当前流式轮次），去重 by seq。
     const cur = chainBufRef.current;
@@ -1951,6 +2078,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         const rpcId = asStr(src?.rpcId);
         const messageId = asStr(rec?.id);
         if (!rpcId || !messageId) continue;
+        // 打断模式（steer）的追加消息：不登记排队镜像、不恢复乐观气泡 —— 它走「并入前一轮」
+        // 展示（suppressed），界面上不该出现这条消息；排队段也只管 queue 模式的追加。
+        if (steerFollowupIdsRef.current.has(rpcId)) continue;
         let text = "";
         const content = asArr(rec?.content);
         const first = content && content.length > 0 ? asRecord(content[0]) : null;
@@ -1970,10 +2100,32 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         next[idx] = { ...next[idx], itemId: it.messageId, text: next[idx].text || it.text };
         changed = true;
       }
+      // ⚠️ 切页重挂载 / 断流重连后乐观气泡丢失：该消息已进 DSH 队列但**还没被 claim 写入
+      // user/message 历史**，快照重放的历史里没有它，乐观内存（optimisticRef）又随旧实例
+      // 一起没了 → 聊天里这条追加消息消失（「切走再回来消息不见了」）。这里从 inbox 投影
+      // 把仍在排队的消息**恢复为乐观 user 气泡**（rpc:* 命名空间与发送时一致），
+      // 直到它被 claim（user/message 到达）时按既有对账逻辑移除。
+      if (!optimisticRef.current.some((e) => e.id === `rpc:${it.rpcId}`)) {
+        optimisticRef.current = [
+          ...optimisticRef.current,
+          {
+            id: `rpc:${it.rpcId}`,
+            messageId: null,
+            role: "user" as const,
+            text: it.text,
+            reasoning: null,
+            at: Date.now(),
+            seq: null,
+            attachments: [],
+          },
+        ];
+        changed = true;
+      }
     }
     if (changed) {
       queuedRef.current = next;
       setQueuedFollowups([...next]);
+      flush();
     }
     log.info("[DIAG] 排队同步：投影命中", {
       op: "sync-queue",
@@ -2035,6 +2187,18 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       setQueuedFollowups([...queuedRef.current]);
     },
     refreshQueuedFromServer,
+    /** 登记打断模式追加消息的 requestId（见接口注释）：入 ref 并持久化，供 eventToEntry 打 suppressed。 */
+    registerSteerFollowup: (requestId: string) => {
+      const set = steerFollowupIdsRef.current;
+      if (set.has(requestId)) return;
+      set.add(requestId);
+      writeSteerFollowupIds([...set]);
+      log.debug("登记打断模式追加消息", {
+        op: "register-steer-followup",
+        where: "useChatSession.ts#registerSteerFollowup",
+        fields: { requestId },
+      });
+    },
     loadMore,
     retryOpen,
     retryLastMessage,

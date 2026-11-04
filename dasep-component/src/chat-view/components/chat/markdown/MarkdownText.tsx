@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { createContext, memo, useContext, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { CodeBlock } from "./CodeBlock";
 import { ImageBlock } from "./ImageBlock";
@@ -14,6 +14,34 @@ import { parseBlocks, type Block } from "./blockParser";
 import { getDefaultLogger } from '@dasep-ai/common'
 
 const log = getDefaultLogger("dasep-ui.markdown-text")
+
+/* ============ 任务链接（dasep-task://）============ */
+
+/**
+ * 任务链接回调（2026-11-04）：消息正文里的 `[标题](dasep-task://<taskId>)` 行内链接
+ * 点击时经此跳转（群聊 SLA 播报的任务标题 → 任务详情页）。挂在最近的 Provider 上；
+ * 没挂 Provider（单聊/壳历史等消费方）→ 渲染成普通文字，不可点也不报错。
+ */
+export const MarkdownTaskLinkContext = createContext<{ openTask: (taskId: string) => void } | null>(null);
+
+/** dasep-task:// 链接锚点：有回调 → 可点链接；无回调 → 纯文字（协议不外泄）。 */
+function TaskAnchor({ taskId, children }: { taskId: string; children: ReactNode }) {
+  const ctx = useContext(MarkdownTaskLinkContext);
+  if (ctx === null) return <>{children}</>;
+  return (
+    <a
+      className={md.link}
+      role="button"
+      title="查看任务详情"
+      onClick={(e) => {
+        e.preventDefault();
+        ctx.openTask(taskId);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
 
 /* ============ 行内（inline）解析 ============ */
 
@@ -96,19 +124,28 @@ function inlineParse(text: string, linkFiles = true): ReactNode[] {
         out.push(full);
       }
     } else if (linkUrl !== undefined) {
-      // 外链（http/https/mailto）→ 新窗口；其余（本地/相对路径）→ 本地文件链接（FileLink，点击打开）。
-      // linkFiles=false 时本地路径保持原样文字（外链仍可点击）。
-      out.push(
-        /^(https?:|mailto:)/i.test(linkUrl)
-          ? (
-              <a key={key++} className={md.link} href={linkUrl} target="_blank" rel="noreferrer">
-                {inlineParse(ltext, linkFiles)}
-              </a>
-            )
-          : linkFiles
-            ? <FileLink key={key++} href={linkUrl} />
-            : full,
-      );
+      // 任务内链（dasep-task://<taskId>，2026-11-04）：群聊系统播报里的任务标题 → 任务详情页。
+      // 不走外链新窗口、也不是本地文件，交给 TaskAnchor（无 Provider 时退纯文字）。
+      if (/^dasep-task:/i.test(linkUrl)) {
+        out.push(
+          <TaskAnchor key={key++} taskId={decodeURIComponent(linkUrl.slice("dasep-task://".length))}>
+            {inlineParse(ltext, linkFiles)}
+          </TaskAnchor>,
+        );
+      } else if (/^(https?:|mailto:)/i.test(linkUrl)) {
+        // 外链（http/https/mailto）→ 新窗口。
+        out.push(
+          <a key={key++} className={md.link} href={linkUrl} target="_blank" rel="noreferrer">
+            {inlineParse(ltext, linkFiles)}
+          </a>,
+        );
+      } else if (linkFiles) {
+        // 其余（本地/相对路径）→ 本地文件链接（FileLink，点击打开）。
+        out.push(<FileLink key={key++} href={linkUrl} />);
+      } else {
+        // linkFiles=false 时本地路径保持原样文字（外链仍可点击）。
+        out.push(full);
+      }
     } else if (bold !== undefined) {
       // 粗体内容整段是本地路径（模型爱写 **E:\xxx\y.md**）→ 升级 FileLink，不套 strong。
       // linkFiles=false 时保持粗体样式（不转卡片）。

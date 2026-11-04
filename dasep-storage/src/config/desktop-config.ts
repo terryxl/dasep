@@ -82,6 +82,8 @@ export interface DesktopConfig {
     defaultPermission: string
     /** 聊天文档展示模式（preview / text）。 */
     chatDocDisplay: string
+    /** 执行中追加消息模式（steer=打断 / queue=排队；设置·通用，消费在 useChatSession.submit）。 */
+    followupMode: string
     /** 默认模型选择（defaultModels.llm 等）。 */
     defaultModels: Record<string, unknown>
     /** 推理档位 per-model 表（key = `provider:model`，值 = auto / 档位）。 */
@@ -135,6 +137,7 @@ export const DESKTOP_CONFIG_SCHEMA: IPluginConfigSchema = {
     },
     defaultPermission: { type: 'string', default: 'workspace-write', description: '会话默认权限模式' },
     chatDocDisplay: { type: 'string', default: 'preview', description: '聊天文档展示模式' },
+    followupMode: { type: 'string', default: 'steer', description: '执行中追加消息模式（steer=打断当前轮立即处理 / queue=排到当前轮结束后自动接续；默认打断，消费在 dasep-component useChatSession.submit）' },
     defaultModels: { type: 'object', default: {}, description: '默认模型选择' },
     reasoningEffortByModel: { type: 'object', default: {}, description: '推理档位 per-model 表' },
     translateLang: { type: 'string', default: 'en', description: '翻译语言' },

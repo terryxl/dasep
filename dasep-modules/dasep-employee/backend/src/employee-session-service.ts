@@ -408,6 +408,15 @@ export interface EmployeeSessionService {
      * 可选成员：测试假件不实现时，调用方按 false 处理（回落常规路径）。
      */
     promptQueue?(sessionId: string, text: string): Promise<boolean>
+    /**
+     * 「执行中追加 · 打断」（2026-11-04）：往指定会话投一条纯文本（`mode=steer`），
+     * 与 promptQueue 同构（不建会话 / 不走叫停闸门 / 不校验员工状态），差异只在
+     * DSH 追加语义：steer = 进 `next-step`，**正在运行的那一轮在当前步骤边界立即读取**
+     * （打断当前工作先处理这条）；queue = 进 `next-turn` 排队等本轮结束（见 promptQueue）。
+     * 群聊「执行中追加消息模式 = 打断」时由 teamChatSend 调用；返回 false = DSH 未装配 /
+     * 拒绝受理（调用方回落常规投喂路径，消息不丢）。
+     */
+    promptSteer?(sessionId: string, text: string): Promise<boolean>
 }
 
 /** 工作空间解析依赖（index.ts 装配时注入真实 store；测试可注入假 store）。 */
@@ -1234,7 +1243,10 @@ export function createEmployeeSessionService(deps: {
                 accepted = await dsh.prompt({
                     requestId,
                     sessionId: opened.sessionId,
-                    mode: 'steer',
+                    // 执行中追加消息模式（2026-11-04 配置化）：真源 = config.yml employeeModule
+                    // 键的 chat.followupMode（默认 steer=打断 —— 人发消息的语义；queue = 当前轮
+                    // 结束后自动接续）。会话空闲时两档等价，只有「员工正在跑」时才有差异。
+                    mode: getEmployeeModuleSettings().chat.followupMode,
                     content,
                 }, new AbortController().signal)
             } catch (err) {
@@ -1287,6 +1299,35 @@ export function createEmployeeSessionService(deps: {
                 return true
             } catch (err) {
                 logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts', fn: 'promptQueue' }, err, { sessionId, requestId })
+                return false
+            }
+        },
+
+        async promptSteer(sessionId, text): Promise<boolean> {
+            const body = typeof text === 'string' ? text.trim() : ''
+            if (body === '' || sessionId === '') return false
+            const dsh = deps.getDshSessions()
+            if (dsh === undefined || typeof dsh.prompt !== 'function') return false
+            const requestId = `employee-followup-${randomUUID()}`
+            try {
+                const accepted = await dsh.prompt(
+                    { requestId, sessionId, mode: 'steer', content: [{ type: 'text', text: body }] },
+                    new AbortController().signal,
+                )
+                if (!accepted.accepted) {
+                    log().warn('DSH 会话拒绝受理追加消息（steer）', {
+                        where: 'dasep-employee/employee-session-service#promptSteer',
+                        fields: { sessionId, requestId },
+                    })
+                    return false
+                }
+                log().info('追加消息已打断当前轮（mode=steer）', {
+                    where: 'dasep-employee/employee-session-service#promptSteer',
+                    fields: { sessionId, chars: body.length, requestId },
+                })
+                return true
+            } catch (err) {
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts', fn: 'promptSteer' }, err, { sessionId, requestId })
                 return false
             }
         },

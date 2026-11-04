@@ -460,3 +460,18 @@ checkpoint 就是一条带 `surfaceOp replace` + `sourceEventSeqs` 的 `user/mes
   9. **冷读不 corrupt**：删除后完全重启 DSH，重开该会话——消息仍隐藏、会话正常打开
      （对照 2026-11-03 事故的回归项）。
   10. **模型不再引用**：删除整轮后继续提问，模型不出现被删内容（上下文级验证）。
+### 8.5 显示层对齐（2026-11-04 补：调用链「请求底座」重构口径）
+
+删除落地后用户在「推理链路 → 请求底座」面板里仍看到被删消息——**显示层假象**，真上下文
+（`deriveMessages()` → 模型请求）已不含被删内容（可用 `scratch/dump-session.mjs` 解日志验证
+`source.kind='dasep-message-delete'` 载体与 `surfaceOp.replace` 存在）。两处修复：
+
+* `dasep-component/.../chain/chainEntries.ts`：`toChainWithContext` 重构「发送给模型的上下文」时
+  ① 遇 `surfaceOp=replace` 把 `[startSeq,endSeq]` 内已累积条目移出（`CtxItem` 增加可选 `seq`）；
+  ② 跳过删除载体（`source.kind='dasep-message-delete'`）——它此前被当成 inject 渲染成空白
+  「【上下文】」行。⚠️ replace 分支必须在载体检查**之前**（载体自带 surfaceOp，先 return 永远清不到，
+  测试实测踩中）。
+* `useChatSession.ts`：快照重放（`loadChain`，复用 `collectReplaceRanges`）与增量路径（`applyEvent`，
+  过滤 `chainBufRef`）都把被遮蔽 seq 的链条目剔除——链路 tab 不再显示已删消息。
+
+锁定测试：`tests/chain-entries.test.ts`「消息删除把被遮蔽条目移出重构，载体本身跳过」。

@@ -1,0 +1,20 @@
+# dasep-billion-context — 每轮对话 token 压缩装配器（billion-context / ACP）
+# 职责分层：L3 AI 能力　目录：dasep-plugins/ai-capability/dasep-billion-context/
+# 一级开关 = dasep.patch.yml 是否加载本插件（注释掉 = 完全不加载、compaction 维持 dasep 现状）
+id: dasep-billion-context
+name: 每轮对话 Token 压缩
+description: 把社区插件 billion-context（MIT）的 DSH 原生模块装配到根上下文：bili-native 自拉起本地 ACP 代理，拦截每一轮模型请求（消息 + 工具结果）压缩后转发上游（宣称省约 5× token），并注册 compress/decompress/search_context/acp_status 工具；bili-compaction-gate 禁用 DSH 原生 compaction-basic/command-compact（bili 失效时自动回落原生压缩，不阻塞会话）
+
+config:
+  enabled:
+    type: boolean
+    default: true
+    description: 二级开关（一级是 dasep.patch.yml 是否加载本插件）。false 时不装配 bili，保持 dasep 现有压缩行为
+  mode:
+    type: string
+    default: spawn
+    description: bili 代理模式：spawn = 由 bili-native 自拉起本地代理（默认，零配置）；attach = 复用已存在的 bili 代理（需配合 proxy_origin）
+  proxy_origin:
+    type: string
+    default: ""
+    description: attach 模式下的既有代理地址（如 http://127.0.0.1:8331）；spawn 模式下忽略

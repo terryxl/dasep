@@ -18,30 +18,38 @@ import type { TeamTaskWire } from '../services/employee.rpc'
 /** 卡片刷新间隔：任务板 15s，群聊里被盯着看，稍快一点。 */
 const POLL_MS = 10000
 
-/** 按「消息 id → 卡片定义」返回，供渲染层直接 `cards.get(m.id)`。 */
+/** 返回：cards = 按「消息 id → 卡片定义」（渲染层直接 `cards.get(m.id)`）；
+ *  titleById = taskId → 任务标题（SLA 播报里标题转任务内链用，2026-11-04）。 */
 export function useTeamTaskCards(
   transport: TeamChatTransport,
   messages: readonly TeamChatMessage[],
   teamName: string,
   nameById: ReadonlyMap<string, string>,
-): Map<string, MockUiDefinition> {
-  /** 消息 id → 本批任务 id（只认真正带批次的消息）。 */
+): { cards: Map<string, MockUiDefinition>; titleById: Map<string, string> } {
+  /** 消息 id → 本批任务 id（**只认派发播报**：卡片只给 task_assign 挂；SLA 看门狗等
+   *  系统播报 2026-11-04 起也带 taskIds（供标题转任务内链），但绝不能冒出卡片）。 */
   const batches = useMemo(() => {
     const m = new Map<string, string[]>()
     for (const msg of messages) {
       const ids = msg.taskIds
       if (ids === undefined || ids.length === 0) continue
+      // 派发播报的两个固定开头（collab-tools task_assign 播报文案）；其余带 taskIds 的消息不挂卡。
+      if (!/已提出 \d+ 个任务待确认|已派发 \d+ 个任务/.test(msg.content)) continue
       m.set(msg.id, ids)
     }
     return m
   }, [messages])
 
-  /** 所有批次 id 并集：一次 IN 查询覆盖全部卡片。 */
+  /** 所有带 taskIds 消息的 id 并集（含 SLA 播报）：一次 IN 查询覆盖卡片 + 标题映射。 */
   const allIds = useMemo(() => {
     const out: string[] = []
-    for (const ids of batches.values()) for (const id of ids) if (!out.includes(id)) out.push(id)
+    for (const msg of messages) {
+      const ids = msg.taskIds
+      if (ids === undefined) continue
+      for (const id of ids) if (!out.includes(id)) out.push(id)
+    }
     return out
-  }, [batches])
+  }, [messages])
 
   /**
    * 任务快照 + 内容签名。
@@ -70,8 +78,11 @@ export function useTeamTaskCards(
 
   return useMemo(() => {
     const out = new Map<string, MockUiDefinition>()
-    if (batches.size === 0 || snap.list.length === 0) return out
+    const titles = new Map<string, string>()
+    if (snap.list.length === 0) return { cards: out, titleById: titles }
     const byId = new Map(snap.list.map((t) => [t.id, t]))
+    for (const t of snap.list) titles.set(t.id, t.title)
+    if (batches.size === 0) return { cards: out, titleById: titles }
     for (const [msgId, ids] of batches) {
       const tasks: TaskPlanCardTask[] = []
       let updatedAt = 0
@@ -97,6 +108,6 @@ export function useTeamTaskCards(
         defaultExpanded: true,
       })
     }
-    return out
+    return { cards: out, titleById: titles }
   }, [batches, snap, teamName, nameById])
 }

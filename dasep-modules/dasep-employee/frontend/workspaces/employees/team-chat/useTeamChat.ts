@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MockUiDefinition } from '@dasep-ai/component'
-import type { TeamChatRunningWire, TeamTaskWire } from '../services/employee.rpc'
+import type { TeamChatChainWire, TeamChatRunningWire, TeamTaskWire } from '../services/employee.rpc'
 
 /** 群聊聊天消息（对齐 @dasep-ai/common ChatMessage）。 */
 export interface TeamChatMessage {
@@ -70,6 +70,11 @@ export interface TeamChatTransport {
      * 不实现 = 删除入口整体隐藏（员工侧复用本组件时可关闭删除能力）。
      */
     removeMessages?(teamId: string, ids: string[]): Promise<{ removed: number }>
+    /**
+     * 群聊推理链路（可选，2026-11-04）：按团队拉各成员群会话的镜像消息（投喂/回复）。
+     * 不实现 = 链路 tab 只显示推理过程聚合（旧口径）。
+     */
+    chain?(teamId: string): Promise<TeamChatChainWire[]>
 }
 
 /** 当前发送者标识（员工 UUID 或 user:<uuid>）。 */

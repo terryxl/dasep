@@ -15,6 +15,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ICONS, createRpcClient } from '@dasep-ai/component'
 import { TeamChat } from './team-chat/TeamChat'
+import { fetchTeamChainEntries } from './team-chat/teamChainRecords'
 import TaskListPanel from './TaskListPanel'
 import type { TeamChatTransport } from './team-chat/useTeamChat'
 import type { EmployeeDetail, RosterProjection } from '@domain/index'
@@ -27,11 +28,13 @@ import styles from './employees.module.scss'
 /** roster 里单个群聊的投影（含 lead / members）。 */
 export type RosterTeam = RosterProjection['teams'][number]
 
-export default function TeamPanel({ team, rpc, onRenameTeam }: {
+export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask }: {
   team: RosterTeam
   rpc: EmployeeRpc
   /** 名字旁「编辑笔」：弹重命名对话框。 */
   onRenameTeam?: () => void
+  /** 群聊播报里的任务标题点击 → 跳任务板详情页（2026-11-04，Employees 传入）。 */
+  onOpenTask?: (taskId: string, taskTitle: string) => void
 }) {
   /** S18 群聊聊天室数据通道（接 employee RPC）。
    *  2026-10-30 修复：发件人不再是占位 'user:local'（chatStore 强制 user:<uuid>，占位
@@ -56,6 +59,17 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
       queue: (id) => rpc.teamChatQueue(id).then((r) => r.groups),
       // 「本次任务拆分」卡片的数据源：按播报消息带的 taskIds 批量取最新状态
       taskStatus: (ids) => rpc.taskListByIds(ids),
+      // 群聊推理链路（2026-11-04）：各成员群会话的投喂/回复镜像，链路 tab 数据源
+      // 群聊推理链路（2026-11-04）：先拿严格隔离的 team 会话列表（RPC 已过滤 chat/task），
+      // 再对每个 sessionId 回放 DSH 逐事件日志 → 7 类条目齐全（请求底座/模型调用/工具结果等），
+      // 历史轮次也补齐。单会话失败只回退该会话的镜像链，不影响其他人。
+      chain: async (id) => {
+        const sessions = await rpc.teamChatChain(id)
+        return Promise.all(sessions.map(async (s) => {
+          const entries = await fetchTeamChainEntries(s.sessionId)
+          return entries === undefined ? s : { ...s, entries }
+        }))
+      },
       /**
        * 多选删除（2026-11-01；2026-11-02 补「清模型上下文」三步）：
        *  ① 删聊天室行 —— 群里看不见了；
@@ -266,6 +280,7 @@ export default function TeamPanel({ team, rpc, onRenameTeam }: {
           transport={teamChatTransport}
           members={mentionMembers}
           injectedQuote={injectedQuote}
+          onOpenTask={onOpenTask}
         />
       </div>
       {/* 任务列表浮动竖条（悬浮在聊天区右上；就地看/叫停/引用，不跳任务板） */}

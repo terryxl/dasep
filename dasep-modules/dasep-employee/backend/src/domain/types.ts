@@ -609,6 +609,16 @@ export interface TeamTask {
     askedAt: number | null
     /** 被问对象：`lead` = 已投递给团队 Lead（自动闭环）/ `human` = 降级给真人（真人不答就真卡住）。 */
     askedTo: TeamTaskAskTo | null
+    /**
+     * 任务↔会话隔离（2026-11-04）：任务是在**哪种会话**里被派出来的。
+     * - `'chat'`：员工单聊（originKey = 员工 id）—— 派发/进度/完成播报不进任何群，任务列表只在来源单聊出现；
+     * - `'team'`：团队群聊（originKey = teamId）—— 播报进该群（旧行为）；
+     * - `'task'`：任务会话里再派生（originKey = taskId）；
+     * - `null`：人工在任务板/RPC 建的（无来源会话；任务板可见，聊天侧会话任务列表不展示）。
+     */
+    originKind: 'chat' | 'team' | 'task' | null
+    /** 来源会话键（与 originKind 配对；originKind 为 null 时本字段也为 null）。 */
+    originKey: string | null
     createdAt: number
     updatedAt: number
 }
@@ -648,6 +658,13 @@ export interface TeamTaskInput {
      * 闸门放在调用方，读不到设置的最坏结果是「没拦住」，而不是「全站任务都认领不了」。
      */
     dispatchState?: 'proposed'
+    /**
+     * 来源会话绑定（2026-11-04，任务↔会话隔离）：创建方会话的种类与键。
+     * 由 `task_assign`（按执行会话推导）与群聊直派（('team', teamId)）传入；
+     * 人工在任务板建不传 = null。见 `TeamTask.originKind` 注释。
+     */
+    originKind?: 'chat' | 'team' | 'task'
+    originKey?: string
 }
 
 /** 更新补丁（CAS：只覆盖显式给的字段；不更新 status/owner——状态迁移走 claim/release/complete） */

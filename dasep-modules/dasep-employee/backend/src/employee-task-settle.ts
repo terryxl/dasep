@@ -42,6 +42,17 @@ async function say(
     sender: { id: string; name: string },
     content: string,
 ): Promise<void> {
+    // 任务↔会话隔离（2026-11-04）：单聊/任务会话里派的活，交付/验收/打回播报**不进团队群**
+    // （落群 = 「单聊的任务跑到群里」）。这些任务的收尾状态走来源单聊的任务列表与任务板；
+    // 只有群里派的（originKind='team'）与旧数据（null）才落群。
+    if (task.originKind !== undefined && task.originKind !== null && task.originKind !== 'team') {
+        log().info('收尾播报跳过（非群聊来源，任务只归属来源会话）', {
+            where: `${WHERE.file}#say()`,
+            taskId: task.id,
+            originKind: task.originKind,
+        })
+        return
+    }
     try {
         await deps.chat.send({
             teamId: task.teamId,

@@ -13,6 +13,7 @@ import assert from 'node:assert/strict'
 import {
   toChainEntry,
   toChainWithContext,
+  buildChainFromRecords,
   type ChainToolInfo,
   type CtxItem,
 } from '../dasep-component/src/chat-view/components/chat/chain/chainEntries.ts'
@@ -81,8 +82,10 @@ test('user/message（source.kind=runtime-context）→ 上下文注入，不是�
 })
 
 test('不关心的事件返回 null', () => {
-  assert.equal(toChainEntry(ev('turn/start', 10, { turn: 1 })), null)
-  assert.equal(toChainEntry(ev('request/context', 17, { provider: 'p', model: 'm' })), null)
+  // 2026-11-04：turn/start 与 request/context 已纳入「全都加上」的映射（见下方新用例），
+  // 这里改用真正未知的事件类型验证 default 分支。
+  assert.equal(toChainEntry(ev('future/unknown-event', 10, { foo: 1 })), null)
+  assert.equal(toChainEntry(ev('session/heartbeat', 17, { at: 1 })), null)
 })
 
 test('toChainWithContext：上下文按序累积，工具定义只进一行摘要', () => {
@@ -119,4 +122,93 @@ test('toChainWithContext：上下文按序累积，工具定义只进一行摘�
   assert.match(reply.prompt, /共 1 个 · \d+ 字符 ≈ \d+ tok（明细见/)
   assert.ok(!reply.prompt.includes('"parameters"'))
   assert.equal(ctxOf(), '系统 → 用户 → 上下文 → 工具定义 → 模型')
+})
+
+test('toChainWithContext：消息删除（surfaceOp=replace）把被遮蔽条目移出重构，载体本身跳过', () => {
+  const ctx: CtxItem[] = []
+  const ctxOf = () => ctx.map((c) => c.role).join(' → ')
+
+  toChainWithContext(ev('system/message', 9, { message: { content: [{ type: 'text', text: 'sys' }] } }), ctx)
+  toChainWithContext(ev('user/message', 10, { source: { kind: 'user' }, content: [{ type: 'text', text: '被删的问题' }] }), ctx)
+  toChainWithContext(ev('assistant/message', 20, { message: { content: [{ type: 'text', text: '被删的回答' }] } }), ctx)
+  assert.equal(ctxOf(), '系统 → 用户 → 模型')
+
+  // 删除载体：零宽空格 user/message（source.kind='dasep-message-delete'）——不进条目、不进重构。
+  const carrier = toChainWithContext(
+    ev('user/message', 70, {
+      source: { kind: 'dasep-message-delete' },
+      content: [{ type: 'text', text: '\u200b' }],
+    }) as never & { surfaceOp: unknown; sourceEventSeqs: unknown },
+    ctx,
+  )
+  assert.equal(carrier, null)
+
+  // wire 上 surfaceOp / sourceEventSeqs 在 record 顶层（不在 data 里）。
+  const replaceRec = {
+    ...ev('user/message', 70, { source: { kind: 'dasep-message-delete' }, content: [{ type: 'text', text: '\u200b' }] }),
+    sourceEventSeqs: [10, 20],
+    surfaceOp: { op: 'replace', startSeq: 10, endSeq: 20 },
+  } as never
+  assert.equal(toChainWithContext(replaceRec, ctx), null)
+  // 被遮蔽的 user + assistant 都移出了，只剩系统提示 —— 与 deriveMessages() 口径一致。
+  assert.equal(ctxOf(), '系统')
+
+  // 之后的正常请求上下文里不应再出现被删内容。
+  const reply = toChainWithContext(
+    ev('assistant/message', 82, { message: { content: [{ type: 'text', text: '新回答' }] } }),
+    ctx,
+  )
+  assert.ok(reply?.prompt)
+  assert.ok(!reply.prompt.includes('被删的问题'))
+  assert.ok(!reply.prompt.includes('被删的回答'))
+  assert.match(reply.prompt, /【系统】/)
+})
+
+test('全量事件映射（2026-11-04）：7 类之外的 DSH 事件也进链路，且不污染 token 汇总', () => {
+  const cases: Array<[string, Record<string, unknown>, string, string]> = [
+    ['request/context', { provider: 'p', model: 'm', contextWindow: 262144 }, 'request', '请求底座 · 上下文窗口'],
+    ['model/selection', { provider: 'p', model: 'm' }, 'request', '模型选择'],
+    ['permission/preset', { preset: 'workspace-write' }, 'request', '会话配置 · 权限档'],
+    ['sandbox/mode', { mode: 'workspace-write' }, 'request', '会话配置 · 沙箱模式'],
+    ['approval/policy', { policy: 'ask' }, 'request', '会话配置 · 审批策略'],
+    ['agent/inbox/spliced', { target: 'next-step', inserted: [{ content: [{ type: 'text', text: '追加' }] }] }, 'inject', '注入上下文 · 排队消息拼入'],
+    ['command/run', { commandId: 'c1', name: 'permission', args: ' workspace-write' }, 'tool', '命令 · /permission'],
+    ['command/done', { commandId: 'c1', kind: 'success', text: 'ok' }, 'toolResult', '命令结果'],
+    ['turn/start', { turn: 1 }, 'attempt', '回合开始'],
+    ['step/end', { turn: 1, step: 2 }, 'attempt', '步骤结束'],
+    ['developer/message', { message: { content: [{ type: 'tool-addition', toolName: 'edit' }] } }, 'request', '工具注册变更'],
+    ['session/title', { title: '标题', source: { kind: 'fallback' } }, 'request', '会话标题'],
+    ['session/title-llm-request', { route: { provider: 'p', model: 'm' }, system: 'sys' }, 'request', '会话标题 · 模型请求'],
+    ['session/end-seed', {}, 'attempt', '会话种子事件结束'],
+  ]
+  for (const [type, data, kind, titlePart] of cases) {
+    const e = toChainEntry(ev(type, 100, data))
+    assert.ok(e, `${type} 应产出条目`)
+    assert.equal(e.kind, kind, `${type} kind`)
+    assert.ok(e.title.includes(titlePart), `${type} 标题应含「${titlePart}」，实际 ${e.title}`)
+    assert.equal(e.inputTokens, undefined, `${type} 不得计入轮次 token 汇总`)
+  }
+})
+
+test('buildChainFromRecords：系统提示 replace 保留历史、删除载体区间真正剔除', () => {
+  const wrap = (type: string, seq: number, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    ({ type: 'event', event: { ...ev(type, seq, data), ...extra } }) as never
+  const records = [
+    wrap('system/message', 7, { message: { content: [{ type: 'text', text: '旧系统提示' }] } }),
+    wrap('user/message', 10, { source: { kind: 'user' }, content: [{ type: 'text', text: '被删的提问' }] }),
+    wrap('assistant/message', 11, { message: { content: [{ type: 'text', text: '被删的回复' }] } }),
+    // DSH 每轮用 replace 重发系统提示：它本身要显示，且不应把上一轮的旧提示条目删掉。
+    wrap('system/message', 21, { message: { content: [{ type: 'text', text: '新系统提示' }] } },
+      { surfaceOp: { op: 'replace', startSeq: 7, endSeq: 7 }, sourceEventSeqs: [7] }),
+    // 用户主动删除：载体不显示，[10,11] 区间内的历史条目从链路移除。
+    wrap('user/message', 70, { source: { kind: 'dasep-message-delete' }, content: [{ type: 'text', text: '\u200b' }] },
+      { surfaceOp: { op: 'replace', startSeq: 10, endSeq: 11 }, sourceEventSeqs: [10, 11] }),
+  ]
+  const entries = buildChainFromRecords(records)
+  const titles = entries.map((e) => e.title).join(' | ')
+  assert.equal(entries.filter((e) => e.type === 'system/message').length, 2, '两轮系统提示都要在链路里')
+  assert.match(titles, /旧系统提示|请求底座 · 系统提示/)
+  assert.ok(!titles.includes('被删的提问'), '删除区间内的提问不显示')
+  assert.ok(!titles.includes('被删的回复'), '删除区间内的回复不显示')
+  assert.ok(!titles.includes('dasep-message-delete'), '删除载体本身不显示')
 })

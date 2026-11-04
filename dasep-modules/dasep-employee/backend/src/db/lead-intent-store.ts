@@ -33,6 +33,8 @@ export interface LeadIntent {
     repliedAt: number | null
     /** 取单原子占位时间戳（ms）：非 null = 已被某次 takePending 认领（防并发重复取单）；处理完/失败回退后清空 */
     claimedAt: number | null
+    /** 非空 = 改派意图（SLA 回收唤醒，2026-11-04）：消费者把该任务直接改派给 Lead @ 的成员，不新建任务。 */
+    reassignTaskId: string | null
 }
 
 export interface ILeadIntentStore {
@@ -44,6 +46,8 @@ export interface ILeadIntentStore {
         originalText: string
         senderName?: string
         source?: 'chat' | 'dm'
+        /** 改派意图（可选）：该任务被 SLA 回收退回待认领，Lead @ 成员后直接改派给它。 */
+        reassignTaskId?: string | null
     }): Promise<LeadIntent>
     /** host 捕获器：Lead 会话回复到达 → 补 reply_text，awaiting/pending → pending。 */
     markReplied(intentId: string, replyText: string): Promise<LeadIntent | undefined>
@@ -78,7 +82,7 @@ export interface ILeadIntentStore {
 export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
     async function get(id: string): Promise<LeadIntent | undefined> {
         const rows = await db.query<Record<string, unknown>>(
-            'SELECT id, session_id, team_id, lead_employee_id, original_text, sender_name, source, reply_text, status, attempts, created_at, replied_at, claimed_at FROM dasep_lead_intent WHERE id = ?',
+            'SELECT id, session_id, team_id, lead_employee_id, original_text, sender_name, source, reply_text, status, attempts, created_at, replied_at, claimed_at, reassign_task_id FROM dasep_lead_intent WHERE id = ?',
             [id],
         )
         if (rows.length === 0) return undefined
@@ -97,6 +101,7 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
             createdAt: Number(r.created_at),
             repliedAt: r.replied_at == null ? null : Number(r.replied_at),
             claimedAt: r.claimed_at == null ? null : Number(r.claimed_at),
+            reassignTaskId: r.reassign_task_id == null ? null : String(r.reassign_task_id),
         }
     }
 
@@ -108,10 +113,11 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
             const id = randomUUID()
             const senderName = input.senderName === undefined || input.senderName.trim() === '' ? '真人' : input.senderName.trim()
             const source = input.source === 'dm' ? 'dm' : 'chat'
+            const reassignTaskId = typeof input.reassignTaskId === 'string' && input.reassignTaskId !== '' ? input.reassignTaskId : null
             await db.exec(
-                `INSERT INTO dasep_lead_intent (id, session_id, team_id, lead_employee_id, original_text, sender_name, source, status, attempts, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'awaiting', 0, ?)`,
-                [id, input.sessionId, input.teamId, input.leadEmployeeId, originalText, senderName, source, now],
+                `INSERT INTO dasep_lead_intent (id, session_id, team_id, lead_employee_id, original_text, sender_name, source, status, attempts, created_at, reassign_task_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'awaiting', 0, ?, ?)`,
+                [id, input.sessionId, input.teamId, input.leadEmployeeId, originalText, senderName, source, now, reassignTaskId],
             )
             const row = await get(id)
             if (!row) throw new Error(`[dasep-storage] Lead 意图登记后读取失败: ${id}`)

@@ -1,0 +1,22 @@
+{
+    "name": "@dasep-plugins/billion-context",
+    "version": "1.0.0",
+    "private": true,
+    "description": "每轮对话 token 压缩装配器：把 billion-context（ACP）的 bili-native + bili-compaction-gate 装配进 DSH 根上下文，每次模型请求实时压缩，主要目的是节省 token",
+    "type": "module",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "files": [
+        "dist"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.json"
+    },
+    "dependencies": {
+        "@dasep-ai/common": "workspace:*",
+        "billion-context": "0.1.209"
+    },
+    "devDependencies": {
+        "typescript": "^5.9.3"
+    }
+}
