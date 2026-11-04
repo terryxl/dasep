@@ -1,4 +1,3 @@
-import React from "react";
 // 该文件会被注入 react / dasep-common 等模块的 vendor-shim chunk
 // 在老版本浏览器 import map 同一单文件（vite.config importMapInjector）
 //
@@ -56,8 +55,8 @@ getDefaultLogger("dasep-ui").info("界面主程序启动", {
   fields: { href: location.href },
 });
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
+// ⚠️ 不包 React.StrictMode（2026-11-03）：StrictMode 只在 dev 下把每个 effect **跑两遍**
+// 以暴露副作用问题 —— 但本项目大量「挂载即拉数据」的 effect，实测每次切菜单整批请求 ×2
+// （浏览器探针：新建任务 6→3、市场 10→5、数字员工 19→10），生产构建不受影响但用户全程
+// 在 dev 下用，噪音全吃。副作用正确性靠「挂载即拉」的幂等性 + 显式去重保证，不再靠双跑暴露。
+ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<App />);

@@ -1098,6 +1098,20 @@ export function createDshClient(
  * 构建 DASEP 工具 API 客户端（channel 与方法名来自 common 契约，单一事实源）。
  * @param rpc - 可选注入的 RPC 调用器（默认使用页面同源的标准实现）。
  */
+
+// —— `dasep-config/get` 的模块级缓存（TTL + 单飞 + 写后作废） ——
+//
+// 为什么必须有：config 桥的消费者全是「挂载时读一次」的 hook（chatTags、会话权限默认值、
+// ModelPicker 的推理档位表、员工资源根…），而 createRpcClient() 每次调用都新建实例，
+// 实例级缓存拦不住「同一次页面挂载里 N 个 hook 各打一发」。App 条件渲染下每切一次菜单
+// 就整组重挂，`dasep-config/get` 曾实测一次点击连发 6 条。
+// 缓存放模块级（跨实例共享）：30s TTL + 并发单飞；`setDesktopConfig` 成功后立即作废，
+// 所以设置页写完 config 的下一个读者拿到的是新值（其它进程直写 config.yml 的极端情况
+// 由 TTL 兜底，最坏陈旧 30s —— 读侧都是展示/默认值，可接受）。
+const CONFIG_CACHE_TTL_MS = 30_000;
+let configCache: { value: Record<string, unknown>; at: number } | null = null;
+let configInflight: Promise<Record<string, unknown>> | null = null;
+
 export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
   const caller = rpc ?? createDshRpc()
   return {
@@ -1111,10 +1125,31 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
         `${DASEP_WORKSPACES_CHANNEL}/list`,
         { args: {} },
       ).then((value) => value.workspaces),
-    getDesktopConfig: () =>
-      caller.call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/get`, { args: {} }),
+    getDesktopConfig: () => {
+      if (configCache !== null && Date.now() - configCache.at < CONFIG_CACHE_TTL_MS) {
+        return Promise.resolve(configCache.value);
+      }
+      if (configInflight !== null) return configInflight;
+      const request = caller
+        .call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/get`, { args: {} })
+        .then((value) => {
+          configCache = { value, at: Date.now() };
+          return value;
+        })
+        .finally(() => {
+          if (configInflight === request) configInflight = null;
+        });
+      configInflight = request;
+      return request;
+    },
     setDesktopConfig: (patch: Record<string, unknown>) =>
-      caller.call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/set`, { args: { patch } }),
+      caller
+        .call<Record<string, unknown>>(`${DASEP_CONFIG_CHANNEL}/set`, { args: { patch } })
+        .then((value) => {
+          // 写成功即作废缓存：设置页改完 config，下一个读者（含挂载中的 hook）必须拿到新值
+          configCache = null;
+          return value;
+        }),
     readPreference: () =>
       caller.call<string>(`${DASEP_CONFIG_CHANNEL}/readPreference`, { args: {} }),
     writePreference: (text: string) =>

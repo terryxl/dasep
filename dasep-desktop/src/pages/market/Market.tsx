@@ -45,6 +45,35 @@ import {
 } from "../../components/market/market.data";
 
 export const name = "left-market";
+
+/**
+ * 市场列表的**模块级缓存**：切走再切回（组件重挂载）60s 内不重拉。
+ *
+ * 为什么做在模块级：App 是条件渲染，进一次市场页 = 重挂载 = mount effect 全量拉
+ * skills/prompts/connectors/assetAuth 四路（dev 下 StrictMode 还会翻倍）。
+ * 这些列表只在用户自己创建/安装/卸载/授权裁决时才变，而**每条变更路径都会调
+ * refresh*(true) 强制绕过缓存**，所以 TTL 只需兜「防长期陈旧」。
+ * 失败不缓存（宿主/云桥晚到时下次切回自动重试）。
+ */
+const MARKET_CACHE_TTL_MS = 60_000;
+const marketListCache: Record<string, { at: number; data: unknown }> = {};
+const marketListInflight: Record<string, Promise<unknown>> = {};
+async function cachedMarketList<T>(key: string, fetcher: () => Promise<T>, force: boolean): Promise<T> {
+  const hit = marketListCache[key];
+  if (!force && hit !== undefined && Date.now() - hit.at < MARKET_CACHE_TTL_MS) return hit.data as T;
+  if (!force && marketListInflight[key] !== undefined) return marketListInflight[key] as Promise<T>;
+  const request = fetcher()
+    .then((data) => {
+      marketListCache[key] = { at: Date.now(), data };
+      return data;
+    })
+    .finally(() => {
+      if (marketListInflight[key] === request) delete marketListInflight[key];
+    });
+  marketListInflight[key] = request;
+  return request;
+}
+
 /**
  * 应用市场页面（右侧工作区，非弹窗）。
  *
@@ -112,9 +141,9 @@ export default function Market({
     { kind: "skill" | "prompt" | "conn"; name: string; serverName?: string; label: string } | null
   >(null);
 
-  const refreshSkills = async () => {
+  const refreshSkills = async (force = false) => {
     try {
-      const list = await client.listInstalledSkills();
+      const list = await cachedMarketList("skills", () => client.listInstalledSkills(), force);
       setDbSkills(list);
       setStates((prev) => ({
         ...prev,
@@ -128,9 +157,9 @@ export default function Market({
     }
   };
 
-  const refreshPrompts = async () => {
+  const refreshPrompts = async (force = false) => {
     try {
-      const list = await client.listPrompts();
+      const list = await cachedMarketList("prompts", () => client.listPrompts(), force);
       setDbPrompts(list);
       setStates((prev) => ({
         ...prev,
@@ -144,9 +173,13 @@ export default function Market({
     }
   };
 
-  const refreshConnectors = async () => {
+  const refreshConnectors = async (force = false) => {
     try {
-      const [profiles, instances] = await Promise.all([client.listConnectorProfiles(), client.listConnectorInstances()]);
+      const [profiles, instances] = await cachedMarketList(
+        "connectors",
+        () => Promise.all([client.listConnectorProfiles(), client.listConnectorInstances()]),
+        force,
+      );
       setDbProfiles(profiles);
       setDbInstances(instances);
       // states 覆盖表用与 profileToMarketItem 相同的细粒度连接态（此前残留两态 installed/not，
@@ -211,12 +244,13 @@ export default function Market({
     }
   };
 
-  // 首次进入页面加载技能 / 提示词 / 连接器 DB 列表（后续创建成功后主动刷新）
+  // 首次进入页面加载技能 / 提示词 / 连接器 DB 列表（带 60s 模块级缓存：切菜单回来不重拉；
+  // 创建/安装/卸载/授权裁决等变更路径都传 force=true 绕过，见 cachedMarketList）
   useEffect(() => {
-    void refreshSkills();
-    void refreshPrompts();
-    void refreshConnectors();
-    void refreshAuth();
+    void refreshSkills(false);
+    void refreshPrompts(false);
+    void refreshConnectors(false);
+    void refreshAuth(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -226,9 +260,9 @@ export default function Market({
    * pending=审核中（不可用、/ 不出）；granted=可用；rejected=不可用。
    */
   const [authMap, setAuthMap] = useState<Record<string, { state: "granted" | "pending" | "rejected"; assetId: string }>>({});
-  const refreshAuth = async () => {
+  const refreshAuth = async (force = false) => {
     try {
-      const result = await client.listAssetAuth();
+      const result = await cachedMarketList("assetAuth", () => client.listAssetAuth(), force);
       if (!result.active) { setAuthMap({}); return; }
       const m: typeof authMap = {};
       for (const a of result.entries) m[`${a.kind}:${a.name}`] = { state: a.state, assetId: a.assetId };
@@ -289,7 +323,7 @@ export default function Market({
     config: ConnectorInstance["config"];
   }): Promise<void> => {
     await client.updateConnectorInstance(v);
-    await refreshConnectors();
+    await refreshConnectors(true);
   };
   /** 卡片 ⋯ 菜单「编辑」提交成功：关表单 + 关详情。 */
   const saveConnEdit = async (v: Parameters<typeof updateConn>[0]): Promise<void> => {
@@ -319,7 +353,7 @@ export default function Market({
       content: v.body,
       ...(v.update === true ? { update: true } : {}),
     });
-    await refreshPrompts();
+    await refreshPrompts(true);
   };
 
   const submitUpload = async (v: CreatedUpload): Promise<void> => {
@@ -330,8 +364,8 @@ export default function Market({
     v.filePath !== undefined
       ? await client.installSkill(v.filePath, v.name, v.update)
       : await client.installSkillBytes(v.bytesB64 as string, v.name, v.update);
-    await refreshSkills();
-    await refreshAuth();
+    await refreshSkills(true);
+    await refreshAuth(true);
   };
 
   /** 详情 ⋯ 菜单「编辑」= 覆盖更新（提示词表单预填 / 技能重新上传）；提交成功刷新 + 关闭详情。 */
@@ -347,13 +381,13 @@ export default function Market({
     try {
       if (confirmRemove.kind === "skill") {
         await client.removeSkill(confirmRemove.name);
-        await refreshSkills();
+        await refreshSkills(true);
       } else if (confirmRemove.kind === "prompt") {
         await client.removePrompt(confirmRemove.name);
-        await refreshPrompts();
+        await refreshPrompts(true);
       } else if (confirmRemove.serverName !== undefined) {
         await client.removeConnectorInstance(confirmRemove.serverName);
-        await refreshConnectors();
+        await refreshConnectors(true);
       }
       setConfirmRemove(null);
       setDetail(null);
@@ -364,8 +398,8 @@ export default function Market({
       if (typeof e.message === "string") {
         toast(e.message);
       }
-      void refreshSkills();
-      void refreshPrompts();
+      void refreshSkills(true);
+      void refreshPrompts(true);
     }
   };
 
@@ -404,8 +438,8 @@ export default function Market({
       // 状态回写失败不阻断（下次刷新仍按 DB 实际态）
     }
     if (!ok) toast(`连接器连接失败：${msg}`);
-    await refreshConnectors();
-    await refreshAuth();
+    await refreshConnectors(true);
+    await refreshAuth(true);
   };
 
   /** 仅保存连接器实例：落库（state=created，不探测、不自动连接）；供创建态「保存」按钮，区别于 submitConn 的「接入」。 */
@@ -418,20 +452,20 @@ export default function Market({
       config: v.config as ConnectorInstance["config"],
       ...(v.credentialRef !== undefined && v.credentialRef !== "" ? { credentialRef: v.credentialRef } : {}),
     });
-    await refreshConnectors();
-    await refreshAuth();
+    await refreshConnectors(true);
+    await refreshAuth(true);
   };
 
   /** 切换实例状态（启用/停用）→ 同步 DSH patch（HMR 生效）；失败抛错由详情弹窗展示。 */
   const setConnState = async (serverName: string, state: string): Promise<void> => {
     await client.setConnectorInstanceState(serverName, state);
-    await refreshConnectors();
+    await refreshConnectors(true);
   };
 
   /** 删除实例 → 摘除 patch 条目；成功刷新 DB 列表。 */
   const removeConn = async (serverName: string): Promise<void> => {
     await client.removeConnectorInstance(serverName);
-    await refreshConnectors();
+    await refreshConnectors(true);
   };
 
   /** 按市场条目 id（db-<name>）查 DB 记录：卡片 ⋯ 菜单 / 详情右上角 switch 的同一数据源。 */
@@ -459,7 +493,7 @@ export default function Market({
           inst !== undefined
             ? async (enabled: boolean) => {
                 await client.setConnectorInstanceState(inst.serverName, enabled ? "enabled" : "disabled");
-                await refreshConnectors();
+                await refreshConnectors(true);
               }
             : undefined,
         onEdit:
@@ -479,7 +513,7 @@ export default function Market({
         enabled: found.rec.enabled,
         onToggleEnabled: async (enabled: boolean) => {
           await client.setSkillEnabled(found.rec.name, enabled);
-          await refreshSkills();
+          await refreshSkills(true);
         },
         // 技能不支持「编辑」（更新通过重新上传覆盖）；系统内置技能也不提供「卸载」（host 侧也拒绝）
         onRemove: found.rec.source === "bundled" ? undefined : () => setConfirmRemove({ kind: "skill", name: found.rec.name, label: found.rec.name }),
@@ -491,7 +525,7 @@ export default function Market({
       enabled: found.rec.enabled,
       onToggleEnabled: async (enabled: boolean) => {
         await client.setPromptEnabled(found.rec.name, enabled);
-        await refreshPrompts();
+        await refreshPrompts(true);
       },
       onEdit: () => setEditingPrompt(found.rec),
       onRemove: () => setConfirmRemove({ kind: "prompt", name: found.rec.name, label: found.rec.name }),
@@ -590,15 +624,15 @@ export default function Market({
               const inst = item.kind === "conn" ? latestInstOf(item) : undefined;
               if (inst === undefined) return;
               await client.setConnectorInstanceState(inst.serverName, enabled ? "enabled" : "disabled");
-              await refreshConnectors();
+              await refreshConnectors(true);
               return;
             }
             if (found.kind === "skill") {
               await client.setSkillEnabled(found.rec.name, enabled);
-              await refreshSkills();
+              await refreshSkills(true);
             } else {
               await client.setPromptEnabled(found.rec.name, enabled);
-              await refreshPrompts();
+              await refreshPrompts(true);
             }
           }}
           onEdit={(item) => {
@@ -646,7 +680,7 @@ export default function Market({
               if (!auth) return;
               await client.resolveAssetAuth(auth.assetId, "approve");
               toast("已通过授权");
-              await refreshAuth();
+              await refreshAuth(true);
             }}
           >
             通过
@@ -657,7 +691,7 @@ export default function Market({
               if (!auth) return;
               await client.resolveAssetAuth(auth.assetId, "reject");
               toast("已拒绝");
-              await refreshAuth();
+              await refreshAuth(true);
             }}
           >
             拒审
