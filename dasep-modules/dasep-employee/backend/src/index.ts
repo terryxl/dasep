@@ -1106,7 +1106,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         } catch (err) {
           log().warn('求助超时兜底失败（下轮重试）', { where: `${WHERE.file}#apply()`, error: String(err) })
         }
-        // P5 / S34 SLA 看门狗：扫描 in_progress 任务，用 common 的 evaluateWatchLevel 做三段式分类，        // 仅在本轮评级相对上轮「翻转」时动作一次（写 sla_state + 通知），避免每 60s 刷屏。
+        // P5 / S34 SLA 看门狗（助理）：扫描 in_progress 任务，用 common 的 evaluateWatchLevel 做三段式分类，        // 仅在本轮评级相对上轮「翻转」时动作一次（写 sla_state + 通知），避免每 60s 刷屏。
         // stale → 聊天室催办（不回收）；overdue → release 回 pending 退回待认领 + 通知 Lead 重派。
         const slaTasks = await taskBoardStore!.listInProgressForSla(50)
         for (const task of slaTasks) {
@@ -1137,7 +1137,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               teamId: task.teamId,
               senderKind: 'human',
               senderId: SYSTEM_SENDER_ID,
-              senderName: 'SLA 看门狗',
+              senderName: '助理',
               content: `⏰ 任务「${task.title}」停滞 ${res.reason}，请尽快推进或主动释放，避免被自动回收。`,
             })
             await auditStore!.record({
@@ -1149,7 +1149,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               target: task.title,
               detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, reason: res.reason }),
             })
-            log().info('SLA 看门狗：任务停滞 → 催办', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId, reason: res.reason })
+            log().info('助理：任务停滞 → 催办', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId, reason: res.reason })
           } else {
             // overdue → 回收（release 回 pending）+ 通知 Lead 重新指派。
             // 回收开关可配（employeeModule.sla.autoRecycle）：关闭后只通知不动任务（催办语义）。
@@ -1182,7 +1182,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               teamId: task.teamId,
               senderKind: 'human',
               senderId: SYSTEM_SENDER_ID,
-              senderName: 'SLA 看门狗',
+              senderName: '助理',
               content: escalated
                 ? `🚨 任务「${task.title}」已连续 ${reclaimed?.reclaimCount ?? maxReclaims} 次超时回收，已停止自动重派并转人工处理（任务板标记为投递/执行异常）。请 Lead 或真人接手。`
                 : recycle
@@ -1205,7 +1205,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
                 escalated,
               }),
             })
-            log().info('SLA 看门狗：任务超时 → 回收并退回待认领', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId, leadId })
+            log().info('助理：任务超时 → 回收并退回待认领', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId, leadId })
           }
         }
 

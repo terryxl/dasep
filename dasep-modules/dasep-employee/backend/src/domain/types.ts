@@ -988,12 +988,12 @@ export interface ITaskBoardStore {
     /** 删除任务（级联 blockedBy 引用由调用方清理——本 DAO 不自动重写其他任务） */
     remove(id: string): Promise<boolean>
     /**
-     * S34 SLA 看门狗：列出需评估的 in_progress 任务（owner 非空），按 updated_at 升序（最久未动优先）。
+     * S34 SLA 看门狗（助理）：列出需评估的 in_progress 任务（owner 非空），按 updated_at 升序（最久未动优先）。
      * 看门狗每轮扫描此集合，对每个任务调 evaluateWatchLevel 分类。
      */
     listInProgressForSla(limit?: number): Promise<TeamTask[]>
     /**
-     * S34 SLA 看门狗：写最近评级（不看 revision，看门狗独占该列；不刷新 updated_at 以免污染心跳信号）。
+     * S34 SLA 看门狗（助理）：写最近评级（不看 revision，看门狗独占该列；不刷新 updated_at 以免污染心跳信号）。
      * 仅对未结算任务（pending/in_progress）生效。
      */
     setSlaState(id: string, state: WatchLevel): Promise<boolean>

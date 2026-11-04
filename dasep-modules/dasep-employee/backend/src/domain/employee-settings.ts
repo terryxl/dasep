@@ -66,7 +66,7 @@ export interface EmployeeAssignSettings {
     goalSplitMaxChars: number
 }
 
-/** SLA 看门狗（巡检器每轮读取）。 */
+/** SLA 看门狗（助理）（巡检器每轮读取）。 */
 export interface EmployeeSlaSettings {
     /** 产出停滞阈值（分钟）：超过 → stale 催办。 */
     outputStallMinutes: number

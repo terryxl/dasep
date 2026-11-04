@@ -298,7 +298,7 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     cancelled_at  INTEGER,                                   -- 叫停时刻（NULL=未叫停；status 仍落 completed，本列区分「叫停」与「完成」）
     created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
-    claimed_at    INTEGER,                                     -- S34 SLA 看门狗：进入 in_progress 的时刻（心跳起点）；release 时置 NULL
+    claimed_at    INTEGER,                                     -- S34 助理：进入 in_progress 的时刻（心跳起点）；release 时置 NULL
     sla_state     TEXT,                                         -- S34：最近一次 SLA 评级（ok/stale/overdue；NULL=未评估）
     dead_letter   INTEGER NOT NULL DEFAULT 0,                   -- S35 容错闭环：死信标记（1=重试耗尽/业务失败，需人工介入；0=否）
     reclaim_count INTEGER NOT NULL DEFAULT 0,                   -- F5：SLA 回收次数（达 maxReclaims 升级人工）
@@ -810,7 +810,7 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             ['source_key', 'TEXT'],
             // 2026-10-29：叫停（status 仍落 completed，本列区分「叫停」与「完成」）。
             ['cancelled_at', 'INTEGER'],
-            // S34 SLA 看门狗：心跳起点 + 最近评级（历史库幂等补列）。
+            // S34 SLA 看门狗（助理）：心跳起点 + 最近评级（历史库幂等补列）。
             ['claimed_at', 'INTEGER'],
             ['sla_state', 'TEXT'],
             // S35 容错闭环：死信标记（历史库幂等补列）。
