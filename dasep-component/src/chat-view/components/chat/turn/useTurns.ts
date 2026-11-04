@@ -26,10 +26,12 @@ export interface Turn {
   /** 本轮的 AI 消息（正文气泡；含 reasoning）。 */
   aiMsg: ChatMessage | null;
   /**
-   * 本轮的**补充 AI 回复**（2026-11-04 打断模式追加消息用）：模型运行中追加消息被
-   * 打断（steer）处理时，追加消息本身不显示、不切轮（见 ChatMessage.suppressed），
-   * 其后的模型回复并入**前一个真实轮次**、追加到这里 —— 渲染层在前一轮 aiMsg 之后
-   * 连续展示，视觉上同一个回复（一轮多段输出）。
+   * 补充 AI 回复 —— **2026-11-04 晚起恒为空**（保留字段兼容渲染层）。
+   *
+   * 历史沿革：曾把 steer 追加后的模型输出放这里、在主回复后连续渲染，结果用户看到
+   * 「两段明显是两次回复」。定版改为 WorkBuddy 口径：本轮正文只留**追加之后**的最终
+   * 答复（见下面 suppressed 分支），追加之前的半截输出降级进执行过程，因此不再需要
+   * 额外的正文段。ChatHistory 仍按 `extraMsgs` 渲染（空数组即无输出）。
    */
   extraAiMsgs: ChatMessage[];
   /** 本轮所有模型回复的思考过程，按出现顺序每条一条（标题 + 内容）。
@@ -83,8 +85,10 @@ export function useTurns(
 
   return useMemo(() => {
     // 1. 按 messages 生成轮次：一个 user + 其后所有 ai = 一轮；开头 ai（欢迎语）单独成轮。
-    //    **打断模式追加消息（ChatMessage.suppressed）不切轮**：并入前一个真实轮次，
-    //    其后的模型回复追加到该轮 extraAiMsgs（同一回复块连续展示）。
+    //    **打断（steer）模式追加消息（ChatMessage.suppressed）不切轮、不显示气泡**——产品定版，
+    //    2026-11-04 用户二次确认「打断模式不允许显示追问的问题」。其后的模型回复并入前一个
+    //    真实轮次的 extraAiMsgs，由 MessageRow 在操作行**之前**连续渲染 → 操作行落在整块
+    //    回复最底部（不再卡在两段输出中间）。
     const turns: Turn[] = [];
     // 有 userMsg 的轮次的锚点 seq（用于把 chain 步骤按 seq 归属）。
     const userAnchors: { turnIdx: number; seq: number | null }[] = [];
@@ -92,7 +96,13 @@ export function useTurns(
     while (i < messages.length) {
       const m = messages[i];
       if (m.role === "user") {
-        // 打断模式追加消息：不切轮 —— 把其后所有 ai 并入前一轮（重建，不变异缓存对象）。
+        // 打断/注入续跑模式（steer）追加消息：不切轮、气泡不显示（产品定版）。
+        // 2026-11-04 晚定版为「WorkBuddy 同款」呈现：
+        //   - 追加消息本身隐藏（不进正文，避免"用户又问了一句"的错觉）；
+        //   - 本轮正文 = **追加之后**产生的那条模型输出（step 边界 claim 后继续跑出来的最终答复）；
+        //   - 追加之前那几段半截输出降级为「执行过程 · 模型回复」（与 WorkBuddy 把中间输出
+        //     收进过程区一致），不再作为第二段答复摆在正文里 → 整轮只呈现一段连续答复。
+        // 实现：把 prev.aiMsg 换成 aiList 的最后一条（无新增输出时保持原值）。
         if (m.suppressed === true && turns.length > 0) {
           const prevIdx = turns.length - 1;
           const prev = turns[prevIdx];
@@ -105,9 +115,10 @@ export function useTurns(
             )
             .map((a) => ({ title: "思考过程", detail: a.reasoning, at: a.at.getTime() }));
           const reasonings = [...prev.reasonings, ...addReasonings];
+          const lastAi = [...aiList].reverse().find((a) => a.text.trim() !== "") ?? prev.aiMsg;
           turns[prevIdx] = {
             ...prev,
-            extraAiMsgs: [...prev.extraAiMsgs, ...aiList],
+            aiMsg: lastAi,
             reasonings,
             extraReasonings: reasonings.slice(1),
           };
@@ -249,7 +260,13 @@ export function useTurns(
         if (!chainChanged) {
           const prev = cache.get(key);
           // extraAiMsgs 引用变化（打断补充回复到达/更新）也必须触发重建，否则旧 turn 缺补充段。
-          if (prev !== undefined && prev.userMsg === t.userMsg && prev.aiMsg === t.aiMsg && prev.extraAiMsgs === t.extraAiMsgs) {
+          if (
+            prev !== undefined &&
+            prev.userMsg === t.userMsg &&
+            prev.aiMsg === t.aiMsg &&
+            prev.extraAiMsgs === t.extraAiMsgs &&
+            prev.reasonings === t.reasonings
+          ) {
             out.push(prev);
             continue;
           }

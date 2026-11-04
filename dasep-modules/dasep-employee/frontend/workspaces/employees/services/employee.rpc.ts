@@ -528,12 +528,20 @@ export interface TeamChatChainMessageWire {
   createdAt: number
 }
 
-/** 群聊推理链路：一个成员的群会话镜像链（服务端按最近活跃倒序排好）。 */
+/** 群聊推理链路：一个成员的一条会话镜像链（服务端按最近活跃倒序排好）。 */
 export interface TeamChatChainWire {
   employeeId: string
   sessionId: string
   lastActiveAt: number
   messages: TeamChatChainMessageWire[]
+  /**
+   * 会话类型（2026-11-04 补，对齐 backend TeamChatChainSession）：
+   * `team` = 群聊专用会话；`task` = 本团队名下任务的任务会话（群里 @ 常被转成任务，
+   * 回复经任务会话播报进群 —— 不算进来成员的群内回复就没有链路）。旧后端可能不带。
+   */
+  chainKind?: 'team' | 'task'
+  /** `chainKind='task'` 时的任务标题；team 会话为 null/缺省。 */
+  taskTitle?: string | null
   /**
    * DSH 逐事件回放出的完整调用链（2026-11-04，前端 transport.chain 二次取数填充）。
    * undefined = 该会话 DSH 快照拉取失败/超时 → 渲染层回退 `messages` 镜像链；

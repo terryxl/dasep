@@ -517,18 +517,12 @@ export default function ChatHistory({
                   // 中间轮被替换时新轮位置对不上（会跑到列表底部）。
                   canRegenerate={turn === turns[turns.length - 1]}
                   onRegenerate={getRegenCb(turn)}
+                  // 打断模式补充回复（2026-11-04）：交给 MessageRow 在操作行**之前**渲染 ——
+                  // 操作行（复制/点赞/时间）因此落在整块回复的最底部，不再卡在两段输出中间。
+                  extraMsgs={turn.extraAiMsgs.length > 0 ? turn.extraAiMsgs : undefined}
+                  extrasLive={streaming}
                 />
               )}
-              {/* 打断模式追加消息的补充回复（2026-11-04）：与主回复在同一轮块内连续展示，
-                  追加消息本身不显示、不切轮（见 useTurns）。轻量渲染为纯正文气泡——
-                  **不带**「思考执行」头行 / 日期操作行 / 附件卡（那些会让它看起来像第二条独立回复）；
-                  主回复的 ExecutionBlock 已表达本轮执行过程。 */}
-              {turn.extraAiMsgs.map((m) => (
-                <div key={m.id} className={chat.bubble} data-extra-ai={m.id}>
-                  {/* live=流式：补充回复输出中不截断（与主回复渲染口径一致）。 */}
-                  <BodyWithMore text={m.text} live={streaming} linkFiles />
-                </div>
-              ))}
             </div>
             </Boundary>
     );
@@ -854,6 +848,8 @@ const MessageRow = memo(function MessageRow({
   metaEpoch,
   canRegenerate,
   onRegenerate,
+  extraMsgs,
+  extrasLive,
 }: {
   msg: ChatMessage;
   sessionId: string | null;
@@ -908,12 +904,17 @@ const MessageRow = memo(function MessageRow({
   metaRow?: MessageMetaRow | null;
   /** 本条写操作（收藏/标签/点赞/上下文/摘要）落库成功回调：父级合并进会话整批元数据。 */
   onMetaRowUpdated?: (row: MessageMetaRow) => void;
-  /** 重新生成：由父级注入，会重新提交本轮的用户提问（缺省表示该轮取不到提问文本）。 */
   /** 重新生成（undefined = 本轮取不到提问文本 / 页面未接）。 */
   onRegenerate?: () => void;
   /** 是否允许重新生成：仅**最后一轮**为 true（软替换要求新轮落在列表末尾）。
    *  为 false 时「…」菜单里**不显示**「重新生成」这一项（不置灰）。 */
   canRegenerate?: boolean;
+  /** 打断（steer）模式追加消息的补充回复（2026-11-04）：在同一轮块内、操作行**之前**
+   *  连续渲染为纯正文气泡（不带「思考执行」头行/操作行/附件卡）——这样操作行落在
+   *  整块回复最底部，而追加的问题气泡本身不显示（见 useTurns 的 suppressed 合并）。 */
+  extraMsgs?: readonly ChatMessage[];
+  /** 补充回复是否处于流式输出中（输出中不截断，与主回复口径一致）。 */
+  extrasLive?: boolean;
 }) {
   // 流式条目（未定稿）id 为 stream:*：回复未完成时不显示操作按钮。
   const isStreaming = msg.id.startsWith("stream:");
@@ -1657,6 +1658,12 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         <AttachmentCard attachments={msg.attachments} />
+        {/* 打断模式补充回复：纯正文气泡，渲染在操作行之前 → 操作行落在整块回复最底部。 */}
+        {(extraMsgs ?? []).map((m) => (
+          <div key={m.id} className={chat.bubble} data-extra-ai={m.id}>
+            <BodyWithMore text={m.text} live={extrasLive === true} linkFiles />
+          </div>
+        ))}
         <div className={chat.meta}>
           {/* 日期 + 操作按钮整组：仅在本轮「执行结束」后显示（active=false 且非流式）。
               执行中（思考/工具/流式阶段）一律隐藏，避免打断「思考执行」头行的呈现。 */}

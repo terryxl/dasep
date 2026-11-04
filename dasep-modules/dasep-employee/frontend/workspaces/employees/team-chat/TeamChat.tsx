@@ -278,9 +278,9 @@ export function TeamChat(props: TeamChatProps) {
         }
     }
     /**
-     * 「推理链路」tab（2026-11-04 双段）：上段 = 各成员群会话的 DSH 逐事件回放（7 类条目，
-     * 与单聊链路 tab 完全同源；快照失败才回退镜像链）；下段 = 推理过程聚合（聊天室里
-     * `<reasoning>` 包裹的消息，正序）。
+     * 「推理链路」tab（2026-11-04 平铺版）：上段 = 全员会话（群聊专用 + 本群任务会话）条目
+     * 按时间归并的**一条**链路（与单聊链路 tab 同一套 ChainLog，条目带员工名徽标，不按人
+     * 分组）；下段 = 推理过程原文聚合（聊天室里 `<reasoning>` 包裹的消息，正序）。
      * 对话时间线不再渲染推理消息（客户不可见），链路 tab 是它唯一的展示出口。
      */
     const [view, setView] = useState<'chat' | 'chain'>('chat')
@@ -589,38 +589,45 @@ export function TeamChat(props: TeamChatProps) {
                 </button>
             </div>
             {view === 'chain' ? (
-                /* 推理链路（2026-11-04 双段）：上段 = 模型上下文链路（各成员群会话的投喂/回复镜像，
-                   与单聊链路 tab 同口径）；下段 = 推理过程聚合（聊天室里 <reasoning> 包裹的消息）。 */
+                /* 推理链路（2026-11-04 平铺版）：上段 = 全员会话条目按时间归并的**一条**链路
+                   （不按人分组，条目带员工名徽标）；下段 = 推理过程原文聚合。 */
                 <div className={styles.chainWrap}>
                     {chainLoader !== undefined && (
                         chainLoading ? (
                             <div className={styles.hint}>加载链路中…</div>
                         ) : chainSessions !== null && chainSessions.length > 0 ? (
-                            chainSessions.map((s) => {
-                                const mem = (members ?? []).find((m) => m.id === s.employeeId)
-                                const author = employeeDisplayName(mem, mem?.name ?? s.employeeId.slice(0, 8))
-                                // DSH 逐事件回放（7 类条目齐全）优先；快照拉不到时回退镜像链。
-                                const entries = s.entries ?? teamChainEntriesOf(s.messages)
-                                return (
-                                    <div key={s.sessionId} className={styles.chainCard}>
-                                        <div className={styles.chainCardHead}>
-                                            <span className={styles.chainAuthor}>{author}</span>
-                                            <span className={styles.chainTime}>{timeLabel(s.lastActiveAt)}</span>
-                                        </div>
-                                        {/* 与单聊同一套 ChainLog（2026-11-04）：轮次分组 + token 汇总 + 行展开。 */}
-                                        {entries.length === 0
-                                            ? <div className={styles.hint}>（该会话暂无调用链事件）</div>
-                                            : <ChainLog chain={entries} />}
-                                    </div>
-                                )
-                            })
+                            (() => {
+                                /**
+                                 * 平铺合并（2026-11-04 用户反馈「不要按人分组」）：把各成员会话
+                                 * （群聊专用会话 + 本群任务会话 —— 后者回复经任务播报进群，
+                                 * 不算进来小丽的群内回复就没有链路）的条目按发生时间归并成
+                                 * **一条**时间线，交给同一个 ChainLog（prompt 自然切轮 + token 汇总）。
+                                 * 每条带 `actor` 员工名徽标区分归属（ChainLog 标题行尾渲染）。
+                                 */
+                                const merged = chainSessions
+                                    .flatMap((s) => {
+                                        const mem = (members ?? []).find((m) => m.id === s.employeeId)
+                                        const actor = employeeDisplayName(mem, mem?.name ?? s.employeeId.slice(0, 8))
+                                        // DSH 逐事件回放（7 类条目齐全）优先；快照拉不到时回退镜像链。
+                                        return (s.entries ?? teamChainEntriesOf(s.messages)).map((e) => ({ ...e, actor }))
+                                    })
+                                    // 各会话的 seq 独立从头计，ChainLog 拿 seq 当 React key —— 合并后必须重编号防撞键。
+                                    .sort((a, b) => a.at - b.at || a.seq - b.seq)
+                                    .map((e, i) => ({ ...e, seq: i + 1 }))
+                                return merged.length === 0
+                                    ? <div className={styles.hint}>暂无上下文链路记录</div>
+                                    : <ChainLog chain={merged} />
+                            })()
                         ) : (
                             <div className={styles.hint}>暂无上下文链路记录</div>
                         )
                     )}
-                    {/* 推理过程聚合（原有口径）：聊天室里 <reasoning> 包裹的消息按发生正序。 */}
+                    {/* 推理过程原文（原有口径）：聊天室里 <reasoning> 包裹的消息按发生正序。
+                        2026-11-04 补标题 —— 之前没标题，这些原文卡片长得像「某个人的旧链路」，
+                        被误读成小丽的链路没更新。它们只是思考文本的原文出口，链路看上段。 */}
+                    <div className={styles.chainSectionHead}>推理过程原文（不进对话时间线）</div>
                     {reasoningMsgs.length === 0 ? (
-                        <div className={styles.hint} style={{ marginTop: 8 }}>暂无推理过程记录</div>
+                        <div className={styles.hint}>暂无推理过程记录</div>
                     ) : (
                         reasoningMsgs.map((m) => {
                             const body = REASONING_RE.exec(m.content)?.[1] ?? ''

@@ -192,6 +192,8 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   const [dlqOpen, setDlqOpen] = useState(false)
   const [dlqBusy, setDlqBusy] = useState<string | null>(null)
   const [dlqNotice, setDlqNotice] = useState<string | null>(null)
+  /** 「全部归档」死信前的二次确认（通用 ConfirmDialog）。 */
+  const [confirmPurge, setConfirmPurge] = useState(false)
 
   const loadDeadLetters = async () => {
     try {
@@ -248,7 +250,6 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
 
   const purgeDeadLetters = async () => {
     if (dlqBusy !== null) return
-    if (!window.confirm(`归档全部 ${deadLetters.length} 条投递失败消息？归档后不再重投（正文仍保留在库里，可取证）。`)) return
     setDlqBusy('*')
     setDlqNotice(null)
     try {
@@ -266,6 +267,10 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   const [busy, setBusy] = useState(false)
   /** 待二次确认删除的任务；用通用 ConfirmDialog（不自己写弹层）。 */
   const [confirmDel, setConfirmDel] = useState<TeamTaskWire | null>(null)
+  /** 待二次确认「通过验收」的任务（打回仍用 prompt 填原因，ConfirmDialog 无输入框）。 */
+  const [confirmAccept, setConfirmAccept] = useState<TeamTaskWire | null>(null)
+  /** 待二次确认「确认派发」的任务（驳回仍用 prompt 填原因）。 */
+  const [confirmDispatch, setConfirmDispatch] = useState<TeamTaskWire | null>(null)
   const removeTask = async (t: TeamTaskWire) => {
     if (busy) return
     setBusy(true)
@@ -282,7 +287,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   // ── 交付验收（2026-11-01）：通过 / 打回 ──
   /**
    * 打回**必须问原因**：员工下一轮只看得见这句话。空原因等于让他猜，猜错一轮就是白跑。
-   * 这里用 prompt 而不是自建弹层：任务板已有 window.confirm 的先例，保持一致，不额外引组件。
+   * 打回原因用 prompt（ConfirmDialog 没有输入框，不能复用）；「通过」的二次确认走通用 ConfirmDialog。
    */
   const reviewTask = async (t: TeamTaskWire, decision: 'accept' | 'reject') => {
     if (busy) return
@@ -295,8 +300,6 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
         return
       }
       note = raw.trim()
-    } else if (!window.confirm(`通过验收「${t.title}」？通过后任务结算，后继任务会自动开工。`)) {
-      return
     }
     setBusy(true)
     try {
@@ -312,7 +315,8 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   // ── 派发确认（2026-11-01）：批准 / 驳回 ──
   /**
    * 驳回**必须问原因**：Lead 下一轮只看得见这句话，一句「不批」等于让它原样再提一遍。
-   * 批准前先确认一次 —— 这条一点头，员工的任务会话就会被叫醒开工。
+   * 驳回原因用 prompt（ConfirmDialog 无输入框）；「批准」的二次确认走通用 ConfirmDialog ——
+   * 这条一点头，员工的任务会话就会被叫醒开工。
    */
   const dispatchReview = async (t: TeamTaskWire, decision: 'approve' | 'reject') => {
     if (busy) return
@@ -325,8 +329,6 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
         return
       }
       note = raw.trim()
-    } else if (!window.confirm(`确认派发「${t.title}」？确认后会立刻叫醒负责人开工。`)) {
-      return
     }
     setBusy(true)
     try {
@@ -416,7 +418,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
                 className={styles.chatSend}
                 disabled={busy}
                 title="确认派发：放行并叫醒负责人开工（有前置任务未完成时只放行、不抢跑）"
-                onClick={() => void dispatchReview(t, 'approve')}
+                onClick={() => setConfirmDispatch(t)}
               >
                 批准
               </button>
@@ -438,7 +440,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
                 className={styles.chatSend}
                 disabled={busy}
                 title="验收通过：任务结算，后继串行任务自动开工"
-                onClick={() => void reviewTask(t, 'accept')}
+                onClick={() => setConfirmAccept(t)}
               >
                 通过
               </button>
@@ -548,7 +550,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
                 className={styles.teamRemoveMember}
                 disabled={dlqBusy !== null}
                 title="全部归档：不再重投，正文留在库里可取证"
-                onClick={() => void purgeDeadLetters()}
+                onClick={() => setConfirmPurge(true)}
               >
                 {dlqBusy === '*' ? '归档中…' : '全部归档'}
               </button>
@@ -651,6 +653,62 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
             void removeTask(t)
           }}
           onCancel={() => setConfirmDel(null)}
+        />
+      )}
+
+      {confirmPurge && (
+        <ConfirmDialog
+          title="归档全部投递失败消息"
+          description={
+            <>
+              归档全部 {deadLetters.length} 条投递失败消息？归档后不再重投
+              （正文仍保留在库里，可取证）。
+            </>
+          }
+          confirmText="归档"
+          danger
+          onConfirm={() => {
+            setConfirmPurge(false)
+            void purgeDeadLetters()
+          }}
+          onCancel={() => setConfirmPurge(false)}
+        />
+      )}
+
+      {confirmAccept !== null && (
+        <ConfirmDialog
+          title="通过验收"
+          description={
+            <>
+              通过验收「<strong>{confirmAccept.title}</strong>」？通过后任务结算，
+              后继串行任务会自动开工。
+            </>
+          }
+          confirmText="通过"
+          onConfirm={() => {
+            const t = confirmAccept
+            setConfirmAccept(null)
+            void reviewTask(t, 'accept')
+          }}
+          onCancel={() => setConfirmAccept(null)}
+        />
+      )}
+
+      {confirmDispatch !== null && (
+        <ConfirmDialog
+          title="确认派发"
+          description={
+            <>
+              确认派发「<strong>{confirmDispatch.title}</strong>」？确认后会立刻叫醒负责人开工。
+            </>
+          }
+          confirmText="确认派发"
+          onConfirm={() => {
+            const t = confirmDispatch
+            setConfirmDispatch(null)
+            void dispatchReview(t, 'approve')
+          }}
+          onCancel={() => setConfirmDispatch(null)}
         />
       )}
     </>

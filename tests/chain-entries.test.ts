@@ -167,11 +167,9 @@ test('toChainWithContext：消息删除（surfaceOp=replace）把被遮蔽条目
 test('全量事件映射（2026-11-04）：7 类之外的 DSH 事件也进链路，且不污染 token 汇总', () => {
   const cases: Array<[string, Record<string, unknown>, string, string]> = [
     ['request/context', { provider: 'p', model: 'm', contextWindow: 262144 }, 'request', '请求底座 · 上下文窗口'],
-    ['model/selection', { provider: 'p', model: 'm' }, 'request', '模型选择'],
     ['permission/preset', { preset: 'workspace-write' }, 'request', '会话配置 · 权限档'],
     ['sandbox/mode', { mode: 'workspace-write' }, 'request', '会话配置 · 沙箱模式'],
     ['approval/policy', { policy: 'ask' }, 'request', '会话配置 · 审批策略'],
-    ['agent/inbox/spliced', { target: 'next-step', inserted: [{ content: [{ type: 'text', text: '追加' }] }] }, 'inject', '注入上下文 · 排队消息拼入'],
     ['command/run', { commandId: 'c1', name: 'permission', args: ' workspace-write' }, 'tool', '命令 · /permission'],
     ['command/done', { commandId: 'c1', kind: 'success', text: 'ok' }, 'toolResult', '命令结果'],
     ['turn/start', { turn: 1 }, 'attempt', '回合开始'],
@@ -179,7 +177,6 @@ test('全量事件映射（2026-11-04）：7 类之外的 DSH 事件也进链路
     ['developer/message', { message: { content: [{ type: 'tool-addition', toolName: 'edit' }] } }, 'request', '工具注册变更'],
     ['session/title', { title: '标题', source: { kind: 'fallback' } }, 'request', '会话标题'],
     ['session/title-llm-request', { route: { provider: 'p', model: 'm' }, system: 'sys' }, 'request', '会话标题 · 模型请求'],
-    ['session/end-seed', {}, 'attempt', '会话种子事件结束'],
   ]
   for (const [type, data, kind, titlePart] of cases) {
     const e = toChainEntry(ev(type, 100, data))
@@ -188,6 +185,28 @@ test('全量事件映射（2026-11-04）：7 类之外的 DSH 事件也进链路
     assert.ok(e.title.includes(titlePart), `${type} 标题应含「${titlePart}」，实际 ${e.title}`)
     assert.equal(e.inputTokens, undefined, `${type} 不得计入轮次 token 汇总`)
   }
+  // model/selection（2026-11-04 用户反馈）：「模型选择」条目全是噪音，整类事件不再进链路。
+  assert.equal(toChainEntry(ev('model/selection', 100, { provider: 'p', model: 'm' })), null)
+  // agent/inbox/spliced（2026-11-04）：inbox 排队簿记不进模型上下文，不再产出条目——
+  // 真正进上下文的载体是 claim 后的 user/message（提问），自带切轮；此前映射成 inject
+  // 会让一条追加消息凭空多切两轮（用户实报「链路怎么出现了三条」）。
+  assert.equal(toChainEntry(ev('agent/inbox/spliced', 100, { target: 'next-step', inserted: [{ content: [{ type: 'text', text: '追加' }] }] })), null)
+  assert.equal(toChainEntry(ev('agent/inbox/spliced', 100, { target: 'next-step', removedCount: 1, inserted: [] })), null)
+  // session/end-seed（2026-11-04 用户反馈「很多条会话种子事件结束」）：基础设施噪音，整类不进链路。
+  assert.equal(toChainEntry(ev('session/end-seed', 101, {})), null)
+  // command/run（2026-11-04 用户反馈「命令条目太空」）：补参数、触发来源、命令说明；callId 承担配对。
+  const run = toChainEntry(ev('command/run', 102, { commandId: 'c1', name: 'permission', args: ' workspace-write', source: { kind: 'user' } }))
+  assert.ok(run)
+  assert.equal(run.callId, 'c1', 'command/run 的 callId 应为 commandId（与 done 配对）')
+  assert.match(run.detail, /命令：\/permission workspace-write/)
+  assert.match(run.detail, /触发来源：用户输入/)
+  assert.match(run.detail, /说明：切换会话权限档/)
+  // command/done：结果类别中文化 + commandResult 供 ChainLog 配对渲染。
+  const done = toChainEntry(ev('command/done', 103, { commandId: 'c1', kind: 'success', text: 'ok' }))
+  assert.ok(done)
+  assert.ok(done.title.includes('命令结果 · 成功'), `实际 ${done.title}`)
+  assert.equal(done.callId, 'c1')
+  assert.deepEqual(done.commandResult, { kind: 'success', text: 'ok' })
 })
 
 test('buildChainFromRecords：系统提示 replace 保留历史、删除载体区间真正剔除', () => {

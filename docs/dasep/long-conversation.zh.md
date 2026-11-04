@@ -768,6 +768,27 @@ cd dasep-desktop && node node_modules/vite/bin/vite.js build
 **验证**：真实 team 会话 29 事件 → 29 条链路条目（含 2 条系统提示）；单聊 79 条；
 component/前端 tsc 0 错、 9/9、模块 + 壳 build 产物已确认。
 
+### L18. 群聊链路补任务会话来源 + 平铺合并（2026-11-04）
+
+**问题（用户实报）**：管家的链路出来了、小丽的还是"原来的"；且希望链路不按人分组、按群里消息回复平铺。
+
+**根因（查库实锤）**：小丽（内容运营）在 `dasep_employee_session` 里**没有 `chat_kind='team'` 的行**，
+全表只有管家一条 team 会话。她两次群内回复的来源：10:15 来自**单聊会话**（旧泄漏 bug，已修）；
+10:24 来自**任务会话**（「@内容运营 在不在」被转成任务，回复经任务播报进群）。
+`teamChatChain` 只查 team 会话 → 她没有链路可拉，链路 tab 里只剩 `<reasoning>` 原文聚合（无标题，
+长得像"某个人的旧链路"，被误读成没更新）。顺带解开附录 U1：team 会话由
+`employee-session-service.ts#sendTeamChat → openChatImpl(employeeId,'team',teamId)` 创建（幂等）。
+
+**改动**：
+- 后端 `employee/teamChatChain` 补来源：除 team 会话外，把**本团队名下任务**的任务会话
+  （`chatKind='task'` 且 `sessionKey ∈ 本团队任务 id`）也算进群聊链路（群里 @ 常被转任务、
+  回复经任务会话播报进群）；wire 加 `chainKind('team'|'task')` + `taskTitle`。**需 DSH 重载生效**。
+- 前端链路 tab 平铺：全员会话条目按发生时间归并成**一条** ChainLog（不按人分组），
+  每条带 `ChainEntry.actor` 员工名徽标（component 加可选字段 + ChainLog 渲染 `.chainActor`）；
+  合并后 seq 重编号防 React 撞 key；`<reasoning>` 原文段补标题「推理过程原文（不进对话时间线）」。
+
+**验证**：component tsc / backend tsc / 模块前端 + 壳 vite build 全过，dist 含新串。
+
 ---
 
 ## 附录 A. 来源与可信度说明（原 Q13，第一部分调研的证据底账）
@@ -807,7 +828,7 @@ component/前端 tsc 0 错、 9/9、模块 + 壳 build 产物已确认。
 
 ### A.4 未确认项
 
-- **U1**：chatKind='team' 的 session 由哪条路径创建（grep 未找到 `openChatImpl(_,'team',teamId)` 调用点）——可能是遗留预留值或由未追踪的 Lead intent consumer 回调创建。
+- **U1**：~~chatKind='team' 的 session 由哪条路径创建~~ 已解（L18）：`sendTeamChat → openChatImpl(employeeId,'team',teamId)`，幂等建立。
 - **U2**：DSH compaction-basic 的触发阈值单位（token 占比 vs 消息条数）与压缩后旧消息形态——DSH 是外部包，以源码为准但未实测。
 - **U3**：useChatSession 的 session/page 分页粒度与首屏条数（组件包源码不在 pages 下）。
 - **U4**：员工停用后 DSH session 是否被 host 真正销毁，还是仅 dasep 侧标记 interrupted。

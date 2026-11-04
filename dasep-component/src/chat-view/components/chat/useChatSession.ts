@@ -1765,6 +1765,13 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // T5：本轮已受理 —— 标记 armed（回合结束时才释放）+ 开续租（槽位靠租约保活）。
         gateArmedRef.current = true;
         if (gateLeaseStopRef.current === null) gateLeaseStopRef.current = startLeaseRenewal(gateTicket);
+        // 打断模式（steer）定版为「注入续跑」（2026-11-04 晚，撤销同日的 cancel 中断方案）：
+        // vendor 的 agent.steer 把消息 splice 进 next-step 队列，**当前模型调用跑完、
+        // 下一个 step 边界 claim 追加消息继续同一任务** —— 与 WorkBuddy / Claude Code 等
+        // agent 客户端一致：追加内容在中间步骤被吸收（长任务的下一步就插进去，不用等
+        // 整个任务跑完），最终只呈现一段连续答复。曾试过受理后 session/cancel 中断当前
+        // 执行（豆包式打断重答），实测会话被停后 driver 未必重启 → 「已中断」且无回复
+        // （用户截图实锤），已废弃。呈现层由 useTurns 把 claim 后的输出并入同一轮（B 派）。
         // 发送成功 → 清空附件暂存（失败路径不清除，便于用户移除后重试）。
         onConsumedRef.current?.();
         // 首条提问 → 自动给会话命名：<10 字直接用提问，≥10 字借模型压成 10–15 字。

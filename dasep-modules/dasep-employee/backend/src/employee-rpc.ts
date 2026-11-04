@@ -434,12 +434,22 @@ export interface TeamChatChainMessage {
   createdAt: number
 }
 
-/** 群聊推理链路：一个成员的群会话镜像链（按会话分组；lastActiveAt 倒序由服务端排好）。 */
+/** 群聊推理链路：一个成员的一条会话镜像链（按会话分组；lastActiveAt 倒序由服务端排好）。 */
 export interface TeamChatChainSession {
   employeeId: string
   sessionId: string
   lastActiveAt: number
   messages: TeamChatChainMessage[]
+  /**
+   * 会话类型（2026-11-04 补）：`team` = 群聊专用会话（chatKind='team'）；
+   * `task` = 本团队名下任务的任务会话（chatKind='task'，sessionKey=taskId）。
+   * 群里 @ 成员的需求经常被 Lead/Router 转成任务 → 回复经任务会话播报进群
+   * （flushEmployeeReplyToChat 闸门只放行 team/task），这类回复在群聊专用会话里查不到 ——
+   * 不把任务会话算进来，成员的群内回复就没有链路可拉（实报：小丽答了话、链路 tab 只有管家的）。
+   */
+  chainKind: 'team' | 'task'
+  /** `chainKind='task'` 时的任务标题（前端链路条目标注归属用）；team 会话为 null。 */
+  taskTitle: string | null
 }
 
 export function employeeChannelMethods(
@@ -1708,18 +1718,38 @@ export function employeeChannelMethods(
      * 都有镜像（dasep_session_message）。这里按团队把它们按会话分组返回，链路 tab 据此
      * 渲染「谁收到了什么投喂、回了什么」—— 与单聊「推理链路」tab 对齐的最小实现。
      * 只读、只回 active 会话（删除后重建的旧会话不在映射里，自然不出现）。
+     *
+     * 2026-11-04 补来源：**本团队名下任务的任务会话**（chatKind='task' 且 sessionKey ∈
+     * 本团队任务 id）也算群聊链路 —— 群里 @ 的需求常被转成任务、回复经任务会话播报进群，
+     * 只查 team 会话会出现「小丽在群里答了话、链路 tab 里却没有她」的缺口。
      */
     'employee/teamChatChain': async (args): Promise<TeamChatChainSession[]> => {
       const teamId = requireString(args.teamId, 'teamId')
-      const sessions = (await sessionStore.listActiveChatSessions()).filter(
-        (s) => s.chatKind === 'team' && s.sessionKey === teamId,
-      )
+      const active = await sessionStore.listActiveChatSessions()
+      // ① 群聊专用会话
+      const teamSessions = active.filter((s) => s.chatKind === 'team' && s.sessionKey === teamId)
+      // ② 本团队名下任务的任务会话（任务查询失败不阻断：链路少一类来源，不是全坏）
+      const taskTitleById = new Map<string, string>()
+      try {
+        for (const t of await taskBoardStore.listByTeam(teamId)) taskTitleById.set(t.id, t.title)
+      } catch (err) {
+        logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatChain' }, err, { teamId })
+      }
+      const taskSessions = active.filter((s) => s.chatKind === 'task' && taskTitleById.has(s.sessionKey))
       const out: TeamChatChainSession[] = []
-      for (const s of sessions) {
+      for (const s of [...teamSessions, ...taskSessions]) {
+        const isTask = s.chatKind === 'task'
         const messages = sessionMessages !== undefined
           ? await sessionMessages.listBySession(s.sessionId, { limit: 200 })
           : []
-        out.push({ employeeId: s.employeeId, sessionId: s.sessionId, lastActiveAt: s.lastActiveAt, messages })
+        out.push({
+          employeeId: s.employeeId,
+          sessionId: s.sessionId,
+          lastActiveAt: s.lastActiveAt,
+          messages,
+          chainKind: isTask ? 'task' : 'team',
+          taskTitle: isTask ? (taskTitleById.get(s.sessionKey) ?? null) : null,
+        })
       }
       // 最近活跃的成员排前面（与侧栏口径一致）。
       out.sort((a, b) => b.lastActiveAt - a.lastActiveAt)

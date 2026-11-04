@@ -43,8 +43,18 @@ export interface ChainEntry {
   at: number;
   title: string;
   detail: string;
-  /** 工具调用 id（tool/call 与 tool/result 配对用）。 */
+  /**
+   * 条目归属人（2026-11-04，可选）：群聊推理链路把**多个成员会话**的条目平铺合并成一条
+   * 时间线（不按人分组），ChainLog 在标题前渲染这个员工名徽标区分归属。单聊链路不设置。
+   */
+  actor?: string;
+  /** 工具调用 id（tool/call 与 tool/result 配对用；command/run 与 command/done 也用它配对）。 */
   callId: string | null;
+  /**
+   * 仅 `command/done`（2026-11-04）：结果类别与输出文本。ChainLog 渲染层按 callId 把它
+   * 配对进对应 command/run 条目的展开区（「执行结果」段）—— 命令条目不再是干巴巴一行。
+   */
+  commandResult?: { kind: string; text: string };
   /** 该次模型调用发送给模型的对话上下文（从会话事件重构的"提示词"）。 */
   prompt?: string;
   /**
@@ -142,6 +152,18 @@ function jsonChars(v: DshJsonValue): number {
     return 0;
   }
 }
+
+/**
+ * 内置命令的「一句话说明」（command/run 展开区显示；查不到就不给说明行）。
+ * 命令名以 DSH `interaction/commands` 注册表 + dasep 常用为准，新增命令补表即可。
+ */
+const COMMAND_BRIEF: Record<string, string> = {
+  permission: "切换会话权限档（permission preset，如 workspace-write）",
+  plan: "进入 / 退出计划模式（plan mode）",
+  compact: "手动压缩上下文（compaction）",
+  model: "切换对话模型",
+  goal: "设置 / 更新会话目标",
+};
 
 /* ── 窄化助手（与 useChatSession.ts 内同名助手语义一致；那边服务于消息/DOM 层，此处只服务
  *    chain 转换，保持本模块零 runtime import 故不跨文件引用） ── */
@@ -267,7 +289,14 @@ export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | nu
     case "assistant/attempt": {
       const msg = asRecord(data?.message);
       const content = (msg && asArr(msg.content)) ?? [];
-      return { kind: "attempt", type, seq, at: time, title: "模型调用", detail: textOfContent(content) || "(无文本，可能重试/取消)", callId: null };
+      // attempt = 调用起点；正常轮次后面会跟 assistant/message（模型回复）。这条没有文本
+      // 且后续没有回复时，多半是被中止 / SLA 超时 / 失败重试 —— 明写出来，别让用户以为链路缺数据。
+      return {
+        kind: "attempt", type, seq, at: time,
+        title: "模型调用",
+        detail: textOfContent(content) || "（本次调用起点无正文；若本轮没有后续「模型回复」，说明该次调用未产出回复 —— 通常是被中止 / 超时回收 / 失败重试）",
+        callId: null,
+      };
     }
     case "assistant/message": {
       const msg = asRecord(data?.message);
@@ -338,15 +367,10 @@ export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | nu
         detail: names.length > 0 ? names.join("\n") : "（无工具名）",
       };
     }
-    case "model/selection": {
-      const provider = asStr(data?.provider) ?? "-";
-      const model = asStr(data?.model) ?? "-";
-      return {
-        kind: "request", type, seq, at: time, callId: null,
-        title: `模型选择 · ${provider} / ${model}`,
-        detail: `provider：${provider}\nmodel：${model}`,
-      };
-    }
+    case "model/selection":
+      // 2026-11-04 用户反馈：链路里的「模型选择 · provider / model」条目全是噪音
+      //（每轮都重复、不含任何有用信息），整类事件不再产出链路条目。
+      return null;
     case "permission/preset":
     case "sandbox/mode":
     case "approval/policy": {
@@ -377,28 +401,41 @@ export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | nu
     case "command/run": {
       const name = asStr(data?.name) ?? "命令";
       const args = asStr(data?.args) ?? "";
+      // commandId 同时承担「与 command/done 配对」的职责：ChainLog 渲染层按 callId
+      // 把同 id 的执行结果并进本条展开区（2026-11-04 用户反馈：命令条目太空）。
+      const commandId = asStr(data?.commandId) ?? null;
+      const sourceKind = asStr(asRecord(data?.source)?.kind) ?? "-";
+      const sourceLabel = sourceKind === "user" ? "用户输入" : sourceKind === "agent" ? "Agent 触发" : sourceKind;
+      const brief = COMMAND_BRIEF[name];
       return {
-        kind: "tool", type, seq, at: time, callId: null,
+        kind: "tool", type, seq, at: time, callId: commandId,
         title: `命令 · /${name}${args}`,
-        detail: `commandId：${asStr(data?.commandId) ?? "-"}\n/${name}${args}`,
+        detail: [
+          `命令：/${name}${args}`,
+          ...(brief === undefined ? [] : [`说明：${brief}`]),
+          `触发来源：${sourceLabel}`,
+          `commandId：${commandId ?? "-"}`,
+        ].join("\n"),
       };
     }
     case "command/done": {
       const doneKind = asStr(data?.kind) ?? "-";
+      const label = doneKind === "success" ? "成功" : doneKind === "error" ? "失败" : doneKind;
+      const text = asStr(data?.text) ?? "";
       return {
-        kind: "toolResult", type, seq, at: time, callId: null,
-        title: `命令结果 · ${doneKind}`,
-        detail: asStr(data?.text) ?? `commandId：${asStr(data?.commandId) ?? "-"}`,
+        kind: "toolResult", type, seq, at: time, callId: asStr(data?.commandId) ?? null,
+        title: `命令结果 · ${label}`,
+        detail: [...(text === "" ? [] : [text]), `commandId：${asStr(data?.commandId) ?? "-"}`, `结果：${label}`].join("\n"),
+        commandResult: { kind: doneKind, text },
       };
     }
     case "agent/inbox/spliced": {
-      const inserted = asArr(data?.inserted) ?? [];
-      const texts = inserted.map((m) => textOfContent(asArr(asRecord(m)?.content) ?? [])).filter((t) => t !== "");
-      return {
-        kind: "inject", type, seq, at: time, callId: null,
-        title: `注入上下文 · 排队消息拼入 · ${inserted.length} 条（${asStr(data?.target) ?? "-"}）`,
-        detail: texts.join("\n---\n") || `target：${asStr(data?.target) ?? "-"}`,
-      };
+      // 2026-11-04：不产出条目。inbox splice 是**排队簿记**（消息入队 / 被 claim 取走），
+      // 不进模型上下文 —— 真正进上下文的载体是 claim 后的 user/message（映射为「提问」，
+      // 自带新轮切分）。此前映射成「注入上下文」条目有两个实害：① 每次追加/交付都多一条
+      // 「拼入 · 0 条」噪音；② inject 在回复之后出现会触发 ChainLog 切轮 —— 一条追加消息
+      // 的「入队 + 取走」凭空多切出两轮（用户实报「怎么出现了三条」）。
+      return null;
     }
     case "turn/start":
     case "turn/end":
@@ -424,9 +461,11 @@ export function toChainEntry(rec: Record<string, DshJsonValue>): ChainEntry | nu
         detail: `id：${asStr(rec.id) ?? "-"}\ncwd：${cwd}\nversion：${ver ?? "-"}`,
       };
     }
-    case "session/end-seed": {
-      return { kind: "attempt", type, seq, at: time, callId: null, title: "会话种子事件结束", detail: "初始种子事件写入完毕" };
-    }
+    case "session/end-seed":
+      // 基础设施噪音（2026-11-04 用户反馈「很多条会话种子事件结束」）：它只标记初始
+      // 种子写完，无任何内容；且群聊链路按会话平铺合并后每个成员会话都会贡献一条，
+      // 越合并越多。整类不进链路。
+      return null;
     default:
       return null;
   }

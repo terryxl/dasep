@@ -240,6 +240,38 @@ function findSandbox(value: unknown, depth = 0): SandboxMode | null {
   return null
 }
 
+/**
+ * 从 `session/projections` 的返回里读会话沙箱档（2026-11-04 修「每开一次窗白发一条 /permission」）。
+ *
+ * ★ 根因（实测 64 次 command/run 只有 1 条 sandbox/mode 事件）：DSH 里「当前权限选择」真源是
+ * `permissions` 投影单元（来自 `@deepseek-ai/dsh-permission-presets`，其 state 形如
+ * `{ preset, sandbox, approval, seeded }`），picker 也是读 `faceOf('permissions').sandbox`。
+ * 而本 hook 旧版递归找名为 `sandbox` 的字段、第一版改读 `sandboxMode` —— 这两个在用户 DSH
+ * 实例里都读不到（sandbox-mode 投影单元未注册）→ 每次判「未对齐」→ 补发 `/permission` →
+ * 命令成功但 `apply()` 发现已是目标档、不追加 sandbox/mode → 投影不变 → 下次还读不到 → 死循环。
+ *
+ * 读取优先级（任一取到合法档即返回，`null` 是合法状态=从未切档→走一次纠偏）：
+ *   1. `values.permissions?.currentValue` —— ★ 权威。`permissions` 投影注册时带 wire 视图
+ *      （`permission-presets/src/index.ts`：`wire.view = state => ({ currentValue: derive(state) })`），
+ *      RPC 里看到的是折叠后的 `{ currentValue: '<preset>' }`，**不是**原始 state 的 `sandbox` 字段；
+ *      dasep 预设名 = 沙箱档名（workspace-write / danger-full-access / read-only），直接当档用。
+ *   2. `values.sandboxMode`（sandbox-mode 投影单元，部分实例有）
+ *   3. 递归兜底 `findSandbox`（容忍形状演进）
+ */
+function readSandboxProjection(projection: unknown): SandboxMode | null {
+  if (projection !== null && typeof projection === 'object') {
+    const values = (projection as Record<string, unknown>).values
+    if (values !== null && typeof values === 'object') {
+      const v = values as Record<string, unknown>
+      const fromPermissions = (v.permissions as Record<string, unknown> | undefined)?.currentValue
+      if (isMode(fromPermissions)) return fromPermissions
+      const fromSandboxMode = v.sandboxMode
+      if (isMode(fromSandboxMode)) return fromSandboxMode
+    }
+  }
+  return findSandbox(projection)
+}
+
 /** 读该会话的对话级权限（`dasep_session_meta.permission`；库无值/脏值返回 null → 走默认）。 */
 async function readSessionPermission(sessionId: string): Promise<SandboxMode | null> {
   try {
@@ -281,7 +313,7 @@ export function useSessionPermission(sessionId?: string | null) {
     let sessionMode: SandboxMode | null = null
     try {
       const proj = await createRpcClient().projections({ sessionId })
-      sessionMode = findSandbox(proj)
+      sessionMode = readSandboxProjection(proj)
     } catch (error: unknown) {
       // 投影读不到 ⇒ sessionMode 保持 null（≠ target）⇒ 走下面的对齐下发，安全的偏保守。
       log().debug('读取会话权限投影失败（按「需要对齐默认档」处理）', {

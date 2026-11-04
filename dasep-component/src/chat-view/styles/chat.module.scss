@@ -853,11 +853,31 @@
   background: var(--white-04, rgba(255, 255, 255, 0.03));
 }
 .chainTurnHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-2);
   margin-bottom: 6px;
-  padding-left: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+  &:hover {
+    color: var(--text-1);
+    background: var(--hover, rgba(127, 127, 127, 0.08));
+  }
+}
+/* 轮次标题行的旋转箭头（2026-11-04）：默认折叠朝下，展开旋转 180° 朝上。 */
+.chainTurnCaret {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-3);
+  transition: transform 0.15s ease;
+  &[data-open="true"] {
+    transform: rotate(180deg);
+  }
 }
 .chainRow {
   display: grid;
@@ -908,6 +928,20 @@
   color: var(--text-3);
   display: inline-flex;
   flex-shrink: 0;
+}
+// 归属人徽标（2026-11-04）：群聊推理链路平铺合并后，标题行尾的员工名小徽标。
+.chainActor {
+  flex-shrink: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--white-07);
+  color: var(--text-2);
 }
 .chainCaret svg {
   width: 13px;
