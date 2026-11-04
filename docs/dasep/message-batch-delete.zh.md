@@ -393,3 +393,70 @@ Chat.tsx bulkDelete（多选确认框）
 * `dasep-desktop/src/components/chat/useChatSession.ts`：626-634（replace 视图移除）、
 
   377-392（messageId 口径）、69-73（ChatMessage.messageId）
+
+***
+
+## 八、修订：v4 载体配方（2026-11-04，恢复写入）
+
+> 本节取代 §〇/§二 中「替换为空 `system/message`」的旧写法。旧写法在 DSH v4 日志格式下
+> 会「写时无感、读时整份 corrupt」（2026-11-03 小丽/管家单聊事故），曾于 2026-11-03
+> 整体停写（fail-closed，一律返回 `MESSAGE_DELETE_UNSUPPORTED`）。本配方恢复写入，
+> **全部为 dasep 自研代码（`host/dasep-message-delete.ts`），零第三方插件依赖**。
+
+### 8.1 载体形状（与官方 compaction checkpoint 同形）
+
+对每段连续目标区间（surface 上相邻的目标合并成一个扇区）追加一条 **turn-less
+`user/message` 载体**：
+
+```ts
+session.append('user/message', {
+  id: randomUUID(),
+  role: 'user',
+  source: { kind: 'dasep-message-delete' },
+  content: [{ type: 'text', text: '\u200B' }],   // 单个零宽空格
+}, {
+  surfaceOp: { op: 'replace', startSeq, endSeq },
+  sourceEventSeqs: [...被遮蔽的全部 surface 节点 seq],
+})
+```
+
+官方模板 = `compaction/compaction-basic/src/region.ts#commitCompactionBody`（compaction 的
+checkpoint 就是一条带 `surfaceOp replace` + `sourceEventSeqs` 的 `user/message`）。
+
+### 8.2 为什么这三个选择是安全的（vendor 源码级依据）
+
+1. **载体类型必须是 `user/message`**：它是 v4 里**唯一 turn-free** 的 surface 类型
+   （`system/message` 要求 `source.kind==='system-prompt'` + 当前打开的 turn/step；
+   `assistant/message` 的 surface replace 不许带 `sourceEventSeqs`）。读侧
+   `assertMessageEventShape`（core/session/src/index.ts 336-385）对 user/message 只要求
+   `id` / `role:'user'` / `source.kind` 非空 / `content` 数组——全满足。
+2. **绝不开合成 turn+step**：外部开的回合号会被 agent loop 的下一个真实回合复用，
+   冷读报 `turn/start does not open the expected turn`，且按回合号隐藏的客户端会把被
+   复用的真实回合整轮吞掉（2026-11-03 事故机制）。
+3. **内容是单个零宽空格**：空内容数组会被网关 400（user message must have content）；
+   可读标记（如「已删除」）会被模型复述。零宽空格对校验器非空、对模型无字面文本。
+   代价：模型可能把载体读成一条空白 user 消息（与官方 compaction checkpoint 留一条
+   可见占位同一量级的妥协）。
+
+### 8.3 各层表现
+
+| 层 | 行为 |
+| --- | --- |
+| 模型上下文 | 被遮蔽节点从 `deriveMessages()` 消失；下一轮请求不再包含被删内容 |
+| 视图（主程序 + 员工模块） | `eventToEntry` / `chatProjection` 只渲染 `source.kind==='user'` 的 user/message → 载体不渲染；replace 区间由 `collectReplaceRanges`+`dropReplaced` 折叠，刷新/切回/重开不复活 |
+| DSH 日志 | 只追加、不重写；原始事件保留可审计（append-only 语义不变） |
+| `dasep_message_meta` | 删除成功后逐条 `remove(sessionId, messageId)`（幂等、fail-open） |
+| 持久化 | append 后调 `sessions.flush(session)` 等检查点（fail-open，失败由 DSH 检查点策略兜底） |
+| `dasep_session_message` 镜像 | 行主键为自生成 UUID、无 DSH messageId 列，**无法按条删除**；该镜像只服务检索/交接摘要，不影响显示与模型上下文（已知残影边界） |
+
+### 8.4 实现与验证
+
+* 实现：`dasep-desktop/host/dasep-message-delete.ts`（2026-11-04 版）；前端零改动
+  （主程序 `Chat.tsx#bulkDelete` 与员工模块 `ChatPanel#handleDeleteMessages` 契约不变）。
+* 同形状外部参照：开源插件 `dsh-delete-turn`（DDDMUC，npm 0.2.0，MIT）——其载体配方
+  （turn-less user/message + 零宽空格 + source 自标记 + 多选扇区合并）与本方案互相印证；
+  经评估**不引入**（其 UI 面向官方 DSH web 界面，宿主路由语义与 DASEP 前端契约不匹配）。
+* 验证步骤沿用 §四，另加两条：
+  9. **冷读不 corrupt**：删除后完全重启 DSH，重开该会话——消息仍隐藏、会话正常打开
+     （对照 2026-11-03 事故的回归项）。
+  10. **模型不再引用**：删除整轮后继续提问，模型不出现被删内容（上下文级验证）。

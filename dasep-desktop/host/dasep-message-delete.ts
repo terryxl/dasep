@@ -4,34 +4,41 @@
  * 结论（详见 docs/dasep/message-batch-delete.zh.md）：DSH **没有**消息级删除端点
  * （session-controller 只有 create/rename/fork/prompt/cancel 等；`feedback/message-delete`
  * 只是删除「消息反馈条目」，与会话历史无关）；会话是追加式不可变日志，官方唯一能把
- * 「某段消息从模型上下文移除」的机制是 **surface replace 协议**（compaction 系：
- * `compaction-tool-result-pruner` 的 pruneSession 即官方模板）。因此本桥注册独立
- * DSH 插件，按该协议把选中消息的 surface 节点逐条替换为空 `system/message`：
+ * 「某段消息从模型上下文移除」的机制是 **surface replace 协议**（compaction 系）。因此本桥
+ * 注册独立 DSH 插件，按该协议把选中消息的 surface 节点逐区间追加替换载体：
  *
  *   1. 遍历 `session.surface.nodes`（当前 surface 顺序），`session.eventAt(seq)` 读事件，
- *      按 messageId 定位目标节点（user/message → data.id；assistant/message → data.message.id）。
- *   2. 对每个目标节点（按 surface 顺序，一次快照内定位）：
- *        a. `session.append('compaction/prune', { shadowedRange, shadowedSeqs, shadowedTokenCount })`
- *           —— 影子定价事件（log-only，不进 surface），token 计量消费方可据此扣除被删内容；
- *        b. `session.append('system/message', { turn, step,
- *           message: { id, role:'system', content: [], source:{kind} } },
- *           { surfaceOp: { op:'replace', startSeq, endSeq }, sourceEventSeqs })`
- *           —— 空内容 system/message 被 `deriveEventMessage` 投影为 null（surface.ts
- *           120-158 行），该节点从 `deriveMessages()` 输出消失 = 从模型上下文真正移除；
- *           `sourceEventSeqs` 覆盖被影射节点（`assertSourceEventReferences` 要求）。
- *           ⚠️ turn/step/id 三个字段是 v4 持久化格式硬性要求（2026-11-02 修复）。
- *           ⚠️ `message.source.kind` 同样是硬性要求（2026-11-03 修复，见
- *           MESSAGE_SOURCE_KIND 注释）——缺失不会在写时报错，但下次**读**这份日志时
- *           整个会话被判 corrupt、永久打不开。
- *           ⚠️ turn/step 还必须是**当前已打开**的那一对（2026-11-03 修复，见 turnFrame）：
- *           空闲时瞎编 turn 同样「写时无感、读时全崩」。空闲就包一个空 turn 再写。
- *   3. 视图移除**无需前端新代码**：useChatSession.ts#applyEvent 已原生处理
- *      `surfaceOp=replace`（为 compaction 折叠前缀而建），收到即从视图移除
- *      seq∈[startSeq,endSeq] 的消息；替换事件本身（system/message）不渲染气泡。
- *   4. 同步清理 `dasep_message_meta` 对应行（收藏/标签/投票/摘要/隐藏标记全部清掉，
+ *      按 messageId 定位目标节点（user/message → data.id；assistant/message → data.message.id），
+ *      并把 surface 上**相邻**的目标合并成连续区间（一个扇区一条替换事件，少事件少校验）。
+ *   2. 对每个连续区间追加一条 **turn-less `user/message` 替换载体**（2026-11-04 配方，
+ *      与官方 compaction 的 checkpoint 同一形状，见 compaction-basic/src/region.ts
+ *      `commitCompactionBody`）：
+ *        session.append('user/message',
+ *          { id, role:'user', source:{kind:'dasep-message-delete'},
+ *            content:[{ type:'text', text:'\u200B' }] },
+ *          { surfaceOp:{ op:'replace', startSeq, endSeq }, sourceEventSeqs:[...被遮蔽 seq] })
+ *        —— `user/message` 是 v4 里**唯一 turn-free** 的 surface 类型，读写两侧校验都放行；
+ *        替换事件不渲染（前端 eventToEntry / chatProjection 只认 source.kind==='user'），
+ *        被遮蔽节点从 `deriveMessages()` 消失 = 模型上下文真正移除。
+ *        ⚠️ 三条历史教训（2026-11-02/03 单聊事故，写时无感、读时整份 corrupt）仍然成立：
+ *          a. **绝不开合成 turn+step** 安放空 system/message —— 外部开的回合号会被 agent
+ *             loop 的下一个真实回合复用，冷读报 `turn/start does not open the expected turn`；
+ *          b. **空内容数组会被网关 400**（user message must have content），可读标记会被
+ *             模型复述 —— 载体内容用**单个零宽空格**（校验器非空、模型无字面文本）；
+ *          c. assistant/message 不许带 sourceEventSeqs、system/message 必须 system-prompt
+ *             source + 当前打开 turn —— 都不可用作替换载体。
+ *        该配方与开源插件 dsh-delete-turn（DDDMUC）的实现互相印证；本桥为自研实现，零依赖。
+ *   3. flush：append 后调 `sessions.flush(session)` 等持久化检查点（fail-open：flush 失败
+ *      不回滚 —— append 落地即权威，缓冲落盘由 DSH 检查点策略兜底）。
+ *   4. 视图移除**无需前端新代码**：useChatSession#applyEvent 原生处理 `surfaceOp=replace`
+ *      （增量就地剔除），快照/翻页路径 collectReplaceRanges+dropReplaced 同样折叠，
+ *      刷新/切回/重开都不复活。
+ *   5. 同步清理 `dasep_message_meta` 对应行（收藏/标签/投票/摘要/隐藏标记全部清掉，
  *      与会话删除 clearMeta 同口径）：被删消息的 meta 行不清理会变成「幽灵行」——
  *      消息已不在视图，收藏/标签却仍在表里、可被收藏列表等场景读到。幂等；
  *      DAO 未初始化 / 单步失败不阻断删除（与 dasep-session-delete 同款）。
+ *      注：`dasep_session_message` 镜像行主键是自生成 UUID、无 DSH messageId 列，
+ *      无法按条映射删除；该镜像只服务检索/交接摘要，不影响显示与模型上下文（残影边界）。
  *
  * 语义边界（设计使然，非缺陷）：
  *   - 原始 user/message、assistant/message 事件仍在日志（append-only，日志即事实，
@@ -46,8 +53,10 @@
  * channel 常量两端各自维护（与 dasep-session-delete 同款：字符串镜像）。
  */
 
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+import { getMessageMetaStore } from './dasep-meta.ts'
 
 export const name = 'dasep-message-delete'
 
@@ -82,18 +91,32 @@ interface EventLike {
   data: Record<string, unknown>
 }
 
-/** live Session 的最小结构子集（只声明定位消息用到的面）。 */
+/** live Session 的最小结构子集（只声明定位消息与追加替换载体用到的面）。 */
 interface SessionLike {
   readonly id: string
   /** 当前 surface 节点 seq 列表（surface 顺序）。 */
   readonly surface: { readonly nodes: readonly number[] }
   /** 读取事件（按 seq；deprecated 但 pruner 同款在用）。 */
   eventAt(seq: number): EventLike | undefined
+  /**
+   * 追加事件（surface replace 载体用）。append 内部做序列化 + surface 契约 +
+   * source 覆盖 + 位置有效性全套权威校验，协议违规即抛（如实上报，绝不假装成功）。
+   */
+  append(
+    type: string,
+    data: Record<string, unknown>,
+    options?: { surfaceOp?: unknown; sourceEventSeqs?: number[] },
+  ): unknown
 }
 
 /** sessions registry 最小面。 */
 interface SessionsLike {
   get(sessionId: string): SessionLike | undefined
+  /**
+   * 持久化检查点（SessionStore#flush，可选面）：等缓冲事件落盘。
+   * 缺失 / 失败都不阻断删除 —— append 落地即权威，落盘由 DSH 检查点策略兜底。
+   */
+  flush?(session: SessionLike): Promise<boolean>
 }
 
 /** 从事件里取 DSH MessageId；非消息事件返回 undefined。 */
@@ -192,17 +215,63 @@ export function apply(ctx: unknown): void {
     res.end(JSON.stringify(envelope))
   }
 
-  /** 按 messageId 定位当前 surface 中的目标节点（一次快照定位，按 surface 顺序）。 */
-  function locateTargets(session: SessionLike, wanted: ReadonlySet<string>): { seq: number; event: EventLike }[] {
-    const targets: { seq: number; event: EventLike }[] = []
+  /**
+   * 按 messageId 定位当前 surface 中的目标节点（一次快照定位，按 surface 顺序）。
+   * `idx` = 该节点在 `surface.nodes` 里的下标，供相邻目标合并连续区间用
+   * （surface 相邻 ≠ seq 相邻：替换会在旧位置落高 seq 新节点，必须按 nodes 序判邻接）。
+   */
+  function locateTargets(
+    session: SessionLike,
+    wanted: ReadonlySet<string>,
+  ): { seq: number; idx: number; event: EventLike }[] {
+    const targets: { seq: number; idx: number; event: EventLike }[] = []
+    let idx = 0
     for (const seq of session.surface.nodes) {
       const event = session.eventAt(seq)
-      if (event === undefined) continue
-      const id = messageIdOf(event)
-      if (id === undefined || !wanted.has(id)) continue
-      targets.push({ seq, event })
+      if (event !== undefined) {
+        const id = messageIdOf(event)
+        if (id !== undefined && wanted.has(id)) targets.push({ seq, idx, event })
+      }
+      idx += 1
     }
     return targets
+  }
+
+  /** 一段连续扇区：surface 上相邻的目标节点合并成一次范围替换。 */
+  interface TargetRun {
+    /** 替换区间（surface 位置 span，start≤end，单节点时相等）。 */
+    start: number
+    end: number
+    /** 扇区末节点在 surface.nodes 里的下标（判邻接用）。 */
+    endIdx: number
+    /** 被遮蔽的全部 surface 节点 seq（sourceEventSeqs）。 */
+    seqs: number[]
+    /** 扇区内被删消息的 DSH messageId（计 removed 用）。 */
+    messageIds: string[]
+  }
+
+  /** 把按 surface 顺序排好的目标合并成连续扇区（idx 连续即相邻）。 */
+  function groupRuns(targets: { seq: number; idx: number; event: EventLike }[]): TargetRun[] {
+    const runs: TargetRun[] = []
+    for (const t of targets) {
+      const id = messageIdOf(t.event)
+      const last = runs[runs.length - 1]
+      if (last !== undefined && t.idx === last.endIdx + 1) {
+        last.end = t.seq
+        last.endIdx = t.idx
+        last.seqs.push(t.seq)
+        if (id !== undefined) last.messageIds.push(id)
+      } else {
+        runs.push({
+          start: t.seq,
+          end: t.seq,
+          endIdx: t.idx,
+          seqs: [t.seq],
+          messageIds: id !== undefined ? [id] : [],
+        })
+      }
+    }
+    return runs
   }
 
   c.effect(() => c.webServer.register({
@@ -300,48 +369,64 @@ export function apply(ctx: unknown): void {
         const wanted = new Set<string>(ids as string[])
         const targets = locateTargets(session, wanted)
         const missing = [...wanted].filter((id) => !targets.some((t) => messageIdOf(t.event) === id))
+        /* ── 2026-11-04 恢复写入：turn-less user/message 替换载体（compaction checkpoint 同形）──
+         * 2026-11-03 曾因「v4 无合法回合外删除」整体停写（见文件头三条教训：合成 turn 复用、
+         * 空 system/message 无合法 source、assistant 不许带 sourceEventSeqs）。本配方绕开全部
+         * 三条：载体是 **turn-less 的 user/message**（v4 唯一 turn-free 的 surface 类型，读写
+         * 两侧校验都放行），内容为零宽空格（空数组被网关 400、可读标记被模型复述），source
+         * 标记为本插件（前端只渲染 source.kind==='user'，载体不渲染；重放时 replace 区间由
+         * collectReplaceRanges 折叠，被删消息不复活）。与官方 compaction 的 checkpoint 写入
+         * （compaction-basic/src/region.ts commitCompactionBody）同一形状，日志只会追加、
+         * 不重写任何既有事件。
+         * ────────────────────────────────────────────────────────────────────────────── */
         const removedIds: string[] = []
-        const removed = 0
-        /* ── 2026-11-03 停写：v4 格式里没有任何合法的「回合外删除」写法 ─────────────
-         * 三条路都实测过（本地起 DSH 逐帧校验）：
-         *   1. `system/message` 空壳 → append 要求 source.kind 必须是 'system-prompt'
-         *      （core/session assertMessageEventShape）+ 必须是当前打开的 turn/step
-         *      （session-format-v3-to-v4，system/message does not match an open turn and step）；
-         *   2. `assistant/message` 空壳 → 允许承载 model source，但 surface replace
-         *      **不允许**带 sourceEventSeqs，不带又报 `replacement sourceEventSeqs requires an array`
-         *      （assistant/message 只能 append，不能替换）；
-         *   3. `user/message` 空壳 → 唯一 turn-free 的 surface 类型，但空内容不会被
-         *      deriveEventMessage 投影成 null，会作为空 user 消息进模型请求。
-         * 也就是说：写进去的每一条「删除标记」都会让这份日志在**下次读取**时整体判
-         * corrupt（stored log is corrupt）→ 会话永久打不开（2026-11-03 小丽/管家单聊事故，
-         * 已用 repair 脚本把日志截断到删除前救回）。
-         * 因此这里改成 fail-closed：不写日志、如实报错，前端提示「DSH 不支持删除历史消息」。
-         * 要真正实现，需要 DSH 提供消息级删除 API，或改成「归档重开 + 摘要」语义。
-         * ───────────────────────────────────────────────────────────────────── */
-        if (targets.length > 0) {
-          log().warn('拒绝写入消息删除标记（v4 无合法回合外替换）', {
-            where: `${WHERE.file}#${WHERE.fn}.unsupported`,
-            fields: { sessionId, targets: targets.length },
+        const runs = groupRuns(targets)
+        for (const run of runs) {
+          session.append('user/message', {
+            // 载体自成一条消息：id 用全新 uuid，source 标记删除插件（不渲染的依据之一）。
+            id: randomUUID(),
+            role: 'user',
+            source: { kind: 'dasep-message-delete' },
+            // 零宽空格：校验器非空、对模型无字面文本（文件头教训 b）。
+            content: [{ type: 'text', text: '\u200B' }],
+          }, {
+            surfaceOp: { op: 'replace', startSeq: run.start, endSeq: run.end },
+            sourceEventSeqs: run.seqs,
           })
-          respond(s, {
-            type: 'server-response',
-            rpcId: envelope.rpcId,
-            result: {
-              ok: false,
-              error: {
-                code: 'MESSAGE_DELETE_UNSUPPORTED',
-                message: 'DSH 会话格式不支持删除历史消息（v4 没有合法的回合外替换事件），已取消本次操作以免损坏会话',
-                details: { sessionId, targets: targets.length },
-              },
-            },
-          })
-          return
+          removedIds.push(...run.messageIds)
         }
-        // 没有任何可定位目标（全被删过 / id 不属于本会话）：不算错误，如实回 0。
+        if (removedIds.length > 0) {
+          // 持久化检查点（fail-open）：等缓冲事件落盘；失败不回滚 —— append 落地即权威，
+          // 落盘由 DSH 检查点策略兜底（进程崩溃最多丢最后一批未检查点事件，与官方行为一致）。
+          try {
+            await sessions.flush?.(session)
+          } catch (flushError: unknown) {
+            log().warn('session/flush 失败（不阻断删除，落盘由检查点策略兜底）', {
+              where: `${WHERE.file}#${WHERE.fn}.flush`,
+              fields: { sessionId, error: String(flushError) },
+            })
+          }
+          // 清理被删消息的 meta 行（幽灵行防护；幂等、单条失败不阻断）。
+          const messageMeta = getMessageMetaStore()
+          if (messageMeta !== null) {
+            for (const mid of removedIds) {
+              try {
+                await messageMeta.remove(sessionId, mid)
+              } catch (metaError: unknown) {
+                logCatch(log(), { ...WHERE, fn: 'apply.handler.removeMeta' }, metaError, { sessionId, messageId: mid })
+              }
+            }
+          }
+          log().info('消息删除已落地（surface replace 载体）', {
+            where: `${WHERE.file}#${WHERE.fn}.applied`,
+            fields: { sessionId, runs: runs.length, removed: removedIds.length, missing: missing.length },
+          })
+        }
+        // 没有任何可定位目标（全被删过 / id 不属于本会话）：不算错误，如实回 0（幂等）。
         respond(s, {
           type: 'server-response',
           rpcId: envelope.rpcId,
-          result: { ok: true, value: { removed, missing } },
+          result: { ok: true, value: { removed: removedIds.length, missing } },
         })
       } catch (error: unknown) {
         // append 权威校验失败（协议违规 / 序列化拒绝等）：如实报错，不回滚已落地的替换。
