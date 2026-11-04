@@ -965,7 +965,7 @@
 .chainDetail {
   grid-column: 2 / -1;
   margin: 2px 0 0;
-  padding: 8px 10px;
+  padding: 0px 10px;
   background: var(--white-07);
   border-radius: 6px;
   font-size: 12px;
@@ -975,10 +975,16 @@
   overflow-wrap: anywhere;
 }
 // 思考过程正文：稍微缩进，与标题文字对齐
-// 思考（深度思考）正文：缩进对齐标题文字；字号维持 12px 小字（2026-11-04 用户要求改回，
-// 不再跟白字正文同大）。
+// 思考（深度思考）正文：字号/颜色与「深度思考」标题行一致（14px + var(--text-3)），
+// 2026-11-04 用户定版（此前 12px / --text-2 会显得比标题小、比标题亮）。
+// 展开后限高 + 内部滚动：推理模型爱写长篇，不该整屏铺开。
 .thinkingDetail {
   padding-left: 22px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-3);
+  max-height: 90px;
+  overflow-y: auto;
 }
 /* 中间输出直显正文（2026-11-04 用户定版）：不带头行/图标/折叠标签，直接平铺内容、不缩进。
    参考 WorkBuddy 执行过程观感：比最终回复正文**略小一点**（15px vs 17px）、颜色比纯白
@@ -988,7 +994,26 @@
   opacity: 0.85;
   font-size: 15px;
   line-height: 1.7;
-  margin: 2px 0 6px;
+  // margin: 2px 0 6px;
+}
+/* 富内容中间输出限高裁剪（2026-11-04 用户定版：超过两行就收；不显示按钮，
+   点击内容本身展开）：表格/代码块不截字、完整渲染，但默认只露出约 2 行
+   （3.4em = 2 × 1.7 行高），底部渐隐提示还有内容。 */
+.stepRichClip {
+  max-height: 3.4em;
+  overflow: hidden;
+  position: relative;
+  cursor: pointer;
+  &::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 24px;
+    background: linear-gradient(transparent, var(--bg));
+    pointer-events: none;
+  }
 }
 .chainPromptTitle {
   grid-column: 2 / -1;
@@ -2088,7 +2113,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 12px;
+  font-size: 13px;
 }
 .toolCardSection {
   display: flex;
@@ -2097,7 +2122,7 @@
   min-width: 0;
 }
 .toolCardSectionTitle {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--text-3, #9aa3b2);
   text-transform: uppercase;
   letter-spacing: 0.04em;

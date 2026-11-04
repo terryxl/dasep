@@ -25,6 +25,71 @@ const TITLE_FIX: Partial<Record<TurnStep["kind"] | "thinking", string>> = {
   toolResult: "执行结果",
 };
 
+/** 中间输出精简阈值：超过就默认只显示开头，点击「展开全文」看全。 */
+const REPLY_MAX_CHARS = 120;
+const REPLY_MAX_LINES = 2;
+
+/** 富内容不截断：表格 / 代码块 / 列表 / 标题 / 引用 —— 截断会把结构化内容切碎。 */
+const RICH_BLOCK_RE = /(^|\n)\s*(\||```|~~~|[-*+]\s|\d{1,2}[.)]\s|#{1,6}\s|>)/m;
+
+/** 在段落/句末边界处截断（避免切在半句）。 */
+function trimAtBoundary(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const head = text.slice(0, limit);
+  const cut = Math.max(
+    head.lastIndexOf("。"),
+    head.lastIndexOf("；"),
+    head.lastIndexOf("！"),
+    head.lastIndexOf("？"),
+    head.lastIndexOf(". "),
+    head.lastIndexOf("\n"),
+  );
+  const end = cut > limit * 0.5 ? cut + 1 : limit;
+  return `${text.slice(0, end).trimEnd()}…`;
+}
+
+/**
+ * 中间输出正文（2026-11-04 用户定版）：
+ *  - **先折叠空行**：连续空行压掉（模型爱在段间留空行，视觉上「废话占了半屏」）；
+ *  - **超长折叠**：纯文本 > 120 字或 > 2 行 → 只显示开头 + 「展开全文」；
+ *  - **富内容放行**：含表格 / 代码块 / 列表 / 标题的段落原样显示（目录结构表格这类不能截）；
+ *  - 排版同「模型回复」气泡（MarkdownText），白字、不缩进。
+ */
+/** 富内容（表格 / 代码块 / 列表 / 标题 / 引用）不做**截字**——会把结构化内容切碎；
+ *  但改为**限高裁剪**（.stepRichClip）：默认只露出约 280px，超出点击「展开全文」。
+ *  2026-11-04 用户反馈：目录结构表格这类富中间输出整张铺开照样占半屏。 */
+function ReplyBody({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const flat = text.replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim();
+  const rich = RICH_BLOCK_RE.test(flat);
+  const lineCount = flat.split("\n").length;
+  // 纯文本超长 → 截字；富内容 → 不截字、只限高（2026-11-04 用户定版：不显示按钮，
+  // 点击内容本身即可展开/收起）。
+  const tooLongPlain = !rich && (flat.length > REPLY_MAX_CHARS || lineCount > REPLY_MAX_LINES);
+  const shown = tooLongPlain && !open ? trimAtBoundary(flat, REPLY_MAX_CHARS) : flat;
+  const clipped = (rich || tooLongPlain) && !open;
+  return (
+    <div
+      className={chat.stepPlainBody}
+      role={clipped ? "button" : undefined}
+      tabIndex={clipped ? 0 : undefined}
+      title={clipped ? "点击展开全部内容" : undefined}
+      onClick={clipped ? () => setOpen(true) : undefined}
+      onKeyDown={
+        clipped
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") setOpen(true);
+            }
+          : undefined
+      }
+    >
+      <div className={clipped ? chat.stepRichClip : undefined}>
+        <MarkdownText text={shown} />
+      </div>
+    </div>
+  );
+}
+
 function StepRow({
   step,
   active,
@@ -52,17 +117,22 @@ function StepRow({
   if (!hasDetail) return null;
 
   const title = TITLE_FIX[step.kind] ?? step.title;
-  const body = step.detail.replace(/^\s*\n/, "");
+  // 折叠空行（2026-11-04 用户反馈「每一段怎么有间距」）：思考正文段落间夹着空行，
+  // <pre> 会原样渲染成大片留白。连续空行压成单个换行：仍分段，但不再空一行。
+  const body = step.detail
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .replace(/^\s*\n/, "")
+    .trimEnd();
 
   // 「中间输出」直显（2026-11-04 用户定版）：不显示「中间输出」标题行/图标/折叠箭头，
   // 正文直接平铺、不缩进；排版与「模型回复」气泡正文一致 —— 同用 MarkdownText 渲染
   // （表格/列表/代码块样式相同），颜色走主文本色（.stepPlainBody，白）。
+  // 空行折叠 + 超长折叠见 ReplyBody。
   if (step.kind === "reply") {
     return (
       <div className={chat.thinkingStep}>
-        <div className={chat.stepPlainBody}>
-          <MarkdownText text={body} />
-        </div>
+        <ReplyBody text={body} />
       </div>
     );
   }

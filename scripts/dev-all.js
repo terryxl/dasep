@@ -31,6 +31,7 @@ import { createFileLogStore, mergeConfigDefaults } from '@dasep-ai/storage'
 import { patchPiAiReplay } from './patch-pi-ai-replay.mjs'
 import { patchPiAiEffort } from './patch-pi-ai-effort.mjs'
 import { patchShellTrash } from './patch-shell-trash.mjs'
+import { patchFsAutoEscalate } from './patch-fs-auto-escalate.mjs'
 import { ProcessGuard } from '@dasep-ai/core'
 import { load, dump } from 'js-yaml'
 
@@ -904,6 +905,14 @@ async function main() {
   //      覆盖 Remove-Item（别名 rm/del/erase/rd 一并命中），删除全部走 Recycle Bin。
   //      幂等、fail-open，开关 DASEP_TRASH_PATCH=0 跳过。重启 DSH 生效。
   patchShellTrash()
+
+  // 2.48) 越界写「一次就弹审批」（2026-11-04）：
+  //      vendor 的升级审批要求模型自己带 sandbox_permissions + justification，且必须「严格更宽」；
+  //      实测模型会连续 4 次撞墙（漏参数 / 裸调用 / 同档重试 / 最后才给 danger-full-access）。
+  //      补丁后 write/edit 吃到 FS_SANDBOX_DENIED 就地发起一次危险模式审批：批准即用升级策略重试，
+  //      拒绝则把拒绝文案返回（同一目标不再重复弹窗）。幂等、fail-open，开关 DASEP_FS_AUTO_ESCALATE=0。
+  //      重启 DSH 生效。
+  patchFsAutoEscalate()
 
   // 2.5) DSH 托管进程（带守卫，崩溃自动重启）
   //      端口：首选 18818；被占用则顺延探测空闲端口。已有可复用实例（首选端口在监听 且

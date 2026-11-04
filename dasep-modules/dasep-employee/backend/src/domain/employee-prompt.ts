@@ -424,6 +424,11 @@ export function buildEmployeeSettingsSection(opts: {
       '③不确定就说不确定，不要编数字、编文件名、编别人说过的话；' +
       '④内部思考过程不要外泄，直接给结论与依据。',
   )
+  // ⑤（2026-11-04）：员工会话虽然不展示执行过程，这几段正文照样按输出 token 计费，
+  // 且会把最终结论挤到很远。要求一行进度句。
+  lines.push(
+    '- Tool turns: write at most ONE short line (≤30 words) between tool calls — what you found or what you will do next. No plan restating, no tool pre-announcements, no step-by-step reasoning; put explanations, tables and code only in the final reply.',
+  )
   return { name: EMPLOYEE_SECTION_NAMES.settings, text: lines.join('\n'), interpolate: false }
 }
 

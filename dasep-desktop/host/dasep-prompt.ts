@@ -137,6 +137,9 @@ function buildRuntimeContextText(sessionId?: string): string {
     '7. Deliver answers in your reply text. Do NOT write result files (extracted_info.txt, notes.md, ...) unless the user explicitly asks to save or export to a file.',
     '8. Do NOT use todo / task-tracking tools (todo_write, update_goal, etc.) to plan, track progress, or stash extracted data. A normal question is answered directly in one pass; only use tracking tools when the user explicitly asks for a task list or progress tracking.',
     '9. A `<prompt name="...">...</prompt>` block is already expanded inline — follow its content directly; never call the `skill` tool for it. Use `skill` only to load an actual skill referenced via `/` and not already expanded as a prompt block.',
+    // 10（2026-11-04）：中间输出减肥。模型每调一次工具就打一段正文（「接下来我需要用 glob…」），
+    // 一轮十几次工具就是满屏废话。要求一行进度句，解释/表格放最终回复。
+    '10. Between tool calls write at most ONE short line (≤30 words): what you found or what you will do next. No plan restating, no tool pre-announcements, no step-by-step narration — put explanations, tables and code only in your final reply.',
   ].join('\n')
 }
 
