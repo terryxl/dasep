@@ -149,6 +149,14 @@
   overflow-y: hidden;
   scrollbar-width: thin;
 }
+/* tab 条滚动条比全局（8px）细一半：横向 4px，拖块同色 */
+.tabStrip::-webkit-scrollbar {
+  height: 4px;
+}
+.tabStrip::-webkit-scrollbar-thumb {
+  background: var(--sb-thumb);
+  border-radius: 4px;
+}
 
 /* 单个 tab：小圆角块，激活态描边加亮 */
 .tab {

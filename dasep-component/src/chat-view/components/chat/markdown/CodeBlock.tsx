@@ -16,6 +16,9 @@ function diffLine(line: string): React.ReactNode {
 /**
  * 代码块：语言标签 + 折叠 + 行号切换 + 换行切换 + 复制(带确认态) + shiki 语法高亮；lang=diff 时 diff 着色。
  *
+ * `simple`（2026-11-05 右侧分屏用）：去掉整个头部（语言折叠钮 + 行号/换行/复制三钮）、
+ * 去掉外边框与背景色，行号恒显、不可折叠 —— 分屏里文件内容本身就是主体，工具钮全在横条上。
+ *
  * 高亮（P1-5）：首帧直接渲染纯文本（monospace，不阻塞 paint），paint 后通过
  * `requestHighlight` 在 Web Worker 里异步算出逐行着色 HTML 再 hydrate 进来；
  * 语言未知 / Worker 不可用 → 始终保持纯文本（与优化前失败分支一致），不会整块白屏。
@@ -23,7 +26,18 @@ function diffLine(line: string): React.ReactNode {
  * `scrollToLine`（2026-11-05 分屏文件预览复用本组件时新增）：渲染完成后把第 N 行
  * 滚到可视区并短暂闪一下底色，替代旧版裸 pre 的「按行高估算滚动」。
  */
-function CodeBlock({ code, lang, scrollToLine }: { code: string; lang: string; scrollToLine?: number }) {
+function CodeBlock({
+  code,
+  lang,
+  scrollToLine,
+  simple = false,
+}: {
+  code: string;
+  lang: string;
+  scrollToLine?: number;
+  /** 简易模式：无头部/无折叠/无切换钮/无边框背景（右侧分屏专用）。 */
+  simple?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   const [wrapped, setWrapped] = useState(false);
   const [showLines, setShowLines] = useState(true);
@@ -77,42 +91,53 @@ function CodeBlock({ code, lang, scrollToLine }: { code: string; lang: string; s
     }
   };
   return (
-    <div className={md.codeBlock} data-lang={lang || undefined} data-collapsed={collapsed || undefined}>
-      <div className={md.codeHead}>
-        <span className={md.codeHeadLeft}>
-          <button
-            type="button"
-            className={md.codeLangBtn}
-            onClick={() => setCollapsed((v) => !v)}
-            title={collapsed ? `展开 ${lang || "code"} 代码块` : `折叠 ${lang || "code"} 代码块`}
-            aria-expanded={!collapsed}
-          >
-            <span className={md.codeLang}>{lang || "code"}</span>
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
-              <path d="M3 1.5L7 5L3 8.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-        </span>
-        <div className={md.codeActions}>
-          <button className={md.codeBtn} title={showLines ? "隐藏行号" : "显示行号"} onClick={() => setShowLines((v) => !v)}>
-            {showLines ? "行号" : "行号"}
-          </button>
-          <button className={md.codeBtn} title={wrapped ? "不换行" : "换行"} onClick={() => setWrapped((v) => !v)}>
-            {wrapped ? "换行" : "不换行"}
-          </button>
-          <button className={md.codeBtn} onClick={() => void onCopy()}>
-            {copied ? "已复制" : "复制"}
-          </button>
+    <div
+      className={simple ? `${md.codeBlock} ${md.codeSimple}` : md.codeBlock}
+      data-lang={lang || undefined}
+      data-collapsed={!simple && collapsed ? true : undefined}
+    >
+      {!simple && (
+        <div className={md.codeHead}>
+          <span className={md.codeHeadLeft}>
+            <button
+              type="button"
+              className={md.codeLangBtn}
+              onClick={() => setCollapsed((v) => !v)}
+              title={collapsed ? `展开 ${lang || "code"} 代码块` : `折叠 ${lang || "code"} 代码块`}
+              aria-expanded={!collapsed}
+            >
+              <span className={md.codeLang}>{lang || "code"}</span>
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
+                <path d="M3 1.5L7 5L3 8.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          </span>
+          <div className={md.codeActions}>
+            <button className={md.codeBtn} title={showLines ? "隐藏行号" : "显示行号"} onClick={() => setShowLines((v) => !v)}>
+              {showLines ? "行号" : "行号"}
+            </button>
+            <button className={md.codeBtn} title={wrapped ? "不换行" : "换行"} onClick={() => setWrapped((v) => !v)}>
+              {wrapped ? "换行" : "不换行"}
+            </button>
+            <button className={md.codeBtn} onClick={() => void onCopy()}>
+              {copied ? "已复制" : "复制"}
+            </button>
+          </div>
         </div>
-      </div>
-      {collapsed ? (
+      )}
+      {!simple && collapsed ? (
         <div className={md.codeCollapsedHint}>共 {lines.length} 行代码，点击左侧箭头展开</div>
       ) : (
-        <pre ref={preRef} className={wrapped ? `${md.codePre} ${md.codeWrap}` : md.codePre}>
+        <pre
+          ref={preRef}
+          className={wrapped ? `${md.codePre} ${md.codeWrap}` : md.codePre}
+          // 行号显隐走 data 属性 + CSS counter（::before 画行号）—— 伪元素内容
+          // 不进选区/复制（2026-11-05 用户反馈：选中复制代码会带上行号）。
+          data-lines={showLines || simple ? "on" : undefined}
+        >
           <code>
             {lines.map((ln, i) => (
               <span key={i} className={md.codeLine}>
-                {showLines && <span className={md.codeGutter}>{i + 1}</span>}
                 <span className={md.codeSrc}>
                   {htmlLines?.[i]
                     ? <span dangerouslySetInnerHTML={{ __html: htmlLines[i] }} />

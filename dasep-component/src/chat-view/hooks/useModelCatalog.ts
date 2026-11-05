@@ -30,7 +30,7 @@ import { createRpcClient, type RpcClient } from '../services/client.ts'
 import type {
   ModelCatalog, ModelCatalogFailure, ModelProviderGroup, ModelSelection,
 } from '../services/types.ts'
-import { getModelSelection, setModelSelection } from '../store/modelStore.ts'
+import { getModelSelection, setModelSelection, subscribeModelSelection } from '../store/modelStore.ts'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import { describeRpcError } from '../services/rpcMessages.ts'
@@ -44,6 +44,9 @@ const FRESH_MS = 60_000
 
 /** 没有已声明路由时的共享空数组（避免每次渲染新造引用）。 */
 const NO_ROUTES: readonly string[] = []
+
+/** 目录未加载时 contextWindows 的共享空表（避免每次渲染新造 Map）。 */
+const NO_CONTEXT_WINDOWS: ReadonlyMap<string, number> = new Map()
 
 /** 加载生命周期。 */
 export type ModelCatalogStatus = 'idle' | 'loading' | 'ready' | 'error'
@@ -159,6 +162,8 @@ export interface UseModelCatalog {
   readonly currentRow: CatalogModelRow | null
   /** 当前选中模型的上下文窗口（token 数；档案未声明 / 模型未选中时 null —— ContextMeter 据此不渲染）。 */
   readonly contextWindow: number | null
+  /** 每条模型的上下文窗口（key = `provider:modelId`，与 current 同格式）——弹层详情面板给悬停中的模型用。 */
+  readonly contextWindows: ReadonlyMap<string, number>
   /** 切换模型。 */
   readonly select: (selection: ModelSelection, sessionId?: string) => Promise<void>
   /** 正在把选择同步给 DSH（仅在有 sessionId 时发生）。 */
@@ -176,6 +181,10 @@ export function useModelCatalog(active = true): UseModelCatalog {
   const [status, setStatus] = useState<ModelCatalogStatus>(cache === null ? 'idle' : 'ready')
   const [error, setError] = useState<string | null>(null)
   const [picked, setPicked] = useState<ModelSelection | null>(() => getModelSelection())
+  // picked 是本实例自己的快照：同页其它实例（ModelPicker）切模型走 setModelSelection
+  // 落 store，这里必须订阅广播重读，否则 ContextMeter 的 contextWindow 永远停在
+  // 挂载时的模型上（2026-11-05「切换模型上下文长度不变」的根因）。
+  useEffect(() => subscribeModelSelection(() => setPicked(getModelSelection())), [])
   const [applying, setApplying] = useState(false)
   const [applyError, setApplyError] = useState<string | null>(null)
 
@@ -323,6 +332,7 @@ export function useModelCatalog(active = true): UseModelCatalog {
     current,
     currentRow,
     contextWindow,
+    contextWindows: view?.contextWindows ?? NO_CONTEXT_WINDOWS,
     select,
     applying,
     applyError,

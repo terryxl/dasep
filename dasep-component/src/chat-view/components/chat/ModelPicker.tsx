@@ -55,6 +55,13 @@ const EFFORT_W = 148;
 /** 面板间距（与 scss 里的偏移一致）。 */
 const PANEL_GAP = 8;
 
+/** 上下文窗口格式化（详情面板行用）：整数 K/M，去掉多余的 .0 —— 200000→「200K」、32768→「32.8K」。 */
+function fmtContextWindow(v: number): string {
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  return String(v);
+}
+
 /**
  * 把 session_meta.model 列里的 JSON 字符串解析成 ModelSelection（脏值返回 null）。
  * 校验 provider/model 非空；reasoningEffort 可选（非空字符串才收）。
@@ -103,7 +110,7 @@ export default function ModelPicker({
   // 模型目录（`session/modelCatalog` + `settings/describe`）只在**下拉打开时**才加载：
   // 前者要遍历所有 provider 逐个 listModels、后者拉全量设置，是进对话页最重的一对请求，
   // 而工具条上只需要一个名字。关闭态用 modelStore 里上次的显示名兜底（见 fallbackName）。
-  const { groups, failures, current, currentRow, status, error, reload, select, applying, applyError } =
+  const { groups, failures, current, currentRow, status, error, reload, select, applying, applyError, contextWindows } =
     useModelCatalog(open);
 
   /** 目录未加载时按钮文案兜底：上次展示过的显示名（按 provider/model 校验，不会串）。 */
@@ -263,6 +270,9 @@ export default function ModelPicker({
   const detailEfforts = effortOptions(detailRow?.model);
   // 子菜单 = Auto（固定首项）+ 模型实际声明档位（模型不支持档位时整行隐藏，不造默认）。
   const menuEfforts = autoEffortOptions(detailEfforts);
+  // 悬停模型的上下文窗口（模型档案随模型保存的 contextWindow；未声明 → 不显示该行）。
+  const detailContextWindow =
+    detailRow === null ? undefined : contextWindows.get(modelKey(detailRow));
   // 思考强度行上显示的名字：该模型在表里的策略（effortByModel[key]）——
   // 'auto' → 「自动」；具体档位 → 档位名；**没写 → 回落会话/目录生效档位（detailActiveEffort）**。
   // 防御：空值/非法值按「没设」处理，绝不把 'auto' 当档位下发给 DSH（会 UNSUPPORTED_REASONING_EFFORT）。
@@ -471,6 +481,17 @@ export default function ModelPicker({
                 <div className={home.modelDetailName}>{detailRow.model.name}</div>
                 {detailRow.model.description !== undefined && (
                   <div className={home.modelDetailDesc}>{detailRow.model.description}</div>
+                )}
+                {/* 上下文窗口行（静态信息，不可点）：模型档案里随模型保存的 contextWindow；
+                    未声明 → 不显示。放在「思考强度（自动）」行上面（2026-11-05）。 */}
+                {detailContextWindow !== undefined && (
+                  <div
+                    className={`${home.modelDetailRow} ${home.modelDetailRowStatic}`}
+                    title="该模型的上下文窗口（随模型一起保存在档案里）"
+                  >
+                    <span>上下文窗口</span>
+                    <span className={home.modelDetailVal}>{fmtContextWindow(detailContextWindow)}</span>
+                  </div>
                 )}
                 <div
                   className={`${home.modelDetailRow}${

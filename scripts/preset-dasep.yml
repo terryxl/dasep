@@ -72,6 +72,21 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                # intern-s1 窗口仅 32K：默认余量 headroomTokens=65536 下阈值公式
+                # min(W×0.8, W−O−B) 恒为负 → 自动压缩/溢出恢复对该模型永不生效
+                # （表现为上下文圆环满格、轮次直接「已停止」）。给小窗口模型单独
+                # 配策略：小余量 + 提早压缩（README「小窗口部署必须配置适合其
+                # 容量的余量」）。GLM-4.7-Flash（200K）走默认值即可，不需覆盖。
+                # thresholdRatio/retainRatio 由 dev-all.js 注入（跟随主程序长会话
+                # 设置），这里只放 dev-all 管不到的按模型策略。
+                config:
+                  modelPolicies:
+                    - provider: intern-s1
+                      model: intern-s1
+                      thresholdRatio: 0.7
+                      headroomTokens: 2048
+                      maxTokens: 4096
+                      retainTokens: 2048
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner

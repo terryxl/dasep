@@ -258,8 +258,9 @@ function FileView({
         </pre>
       );
     }
-    // 代码/文本文件：走公共 CodeBlock —— shiki 语法高亮 + 行号 + 换行 + 复制 + 行定位。
-    return <CodeBlock code={state.text} lang={ext} scrollToLine={line} />;
+    // 代码/文本文件：走公共 CodeBlock（simple 简易模式：无头部工具钮/无边框背景，
+    // 行号恒显 —— 工具钮已在分屏横条上：复制/刷新/系统打开）。
+    return <CodeBlock code={state.text} lang={ext} scrollToLine={line} simple />;
   }
   return (
     <div className={css.empty}>

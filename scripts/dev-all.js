@@ -147,14 +147,28 @@ function injectSlidingWindowIntoPreset(presetYml) {
     '              - id: compaction-basic',
     "                name: '@deepseek-ai/dsh-compaction-basic'",
   ].join('\n')
-  const injected =
-    target +
-    `\n                config:\n                  thresholdRatio: ${thresholdRatio}\n                  retainRatio: ${retainRatio}`
-  if (!presetYml.includes(target)) {
+  const idx = presetYml.indexOf(target)
+  if (idx === -1) {
     modWarn('preset-dasep.yml 中未找到 compaction-basic 子行（preset 形状变更？），跳过滑动窗口注入，DSH 用内置默认阈值')
     return presetYml
   }
-  return presetYml.replace(target, injected)
+  const after = presetYml.slice(idx + target.length)
+  // 子行已自带 config: 块（2026-11-05：compaction-basic 挂了 intern-s1 的按模型
+  // 压缩策略 modelPolicies）→ 把阈值**并进既有块**，不能再整块追加（YAML 重复
+  // `config:` 键会 fast-fail 或静默丢块）。注释行不挡判定，允许 name 与 config 之间有注释。
+  const headMatch = /^(\r?\n(?:[ \t]*#[^\n]*\r?\n)*)([ ]+config:\n)/.exec(after)
+  if (headMatch !== null) {
+    const merged =
+      target +
+      headMatch[1] +
+      headMatch[2] +
+      `                  thresholdRatio: ${thresholdRatio}\n                  retainRatio: ${retainRatio}\n`
+    return presetYml.slice(0, idx) + merged + after.slice(headMatch[0].length)
+  }
+  const injected =
+    target +
+    `\n                config:\n                  thresholdRatio: ${thresholdRatio}\n                  retainRatio: ${retainRatio}`
+  return presetYml.slice(0, idx) + injected + after
 }
 
 /**

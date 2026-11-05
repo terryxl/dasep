@@ -22,8 +22,11 @@
  * 发送可行性（canSend）由外层通过 sendDisabled 全权控制——组件不猜业务规则
  * （比如「有附件无正文也可发」只有单聊知道）。
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ICONS, useFoldedPastes, FoldPasteChips } from '@dasep-ai/component'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import {
+  ICONS, useFoldedPastes, scanMarkers, PasteMirrorContent, PasteDelButton,
+  hitPasteSlotAt, syncPasteCaret, PASTE_BUBBLE_INSET,
+} from '@dasep-ai/component'
 import styles from './employees.module.scss'
 
 /** 引用条里的一格（纯展示，不含编码信息）。 */
@@ -134,22 +137,76 @@ export function ChatComposer(props: ChatComposerProps) {
   } = props
   const fileInputRef = useRef<HTMLInputElement>(null)
   const areaRef = useRef<HTMLTextAreaElement>(null)
+  /** 镜像层（占位气泡画在这里）：滚动随 textarea 同步。 */
+  const mirrorRef = useRef<HTMLDivElement>(null)
+  // textarea 出现竖滚动条后内容区窄掉一条，镜像层不跟着窄就会错位 ——
+  // 把滚动条宽度量给 --sb（镜像层 padding-right 消费），随 value 变化重算。
+  useLayoutEffect(() => {
+    const el = areaRef.current
+    if (el === null || el.parentElement === null) return
+    el.parentElement.style.setProperty('--sb', `${el.offsetWidth - el.clientWidth}px`)
+  }, [value])
   const canSend = disabled !== true && sendDisabled !== true
-  // 粘贴长文本（>5 行 / >500 字）→ 折叠 chip（与主程序聊天共用同一公共组件）；
-  // 发送时 folds.compose(value) 把折叠内容拼在正文前。
+  // 粘贴长文本（>100 行 / >2000 字）→ 折叠占位气泡（v5 内联：正文只落 nbsp 占位串，
+  // 镜像层 chatInputMirror 在占位处画气泡，与正文同行）；发送时 compose 原位替换成全文。
   const folds = useFoldedPastes()
   const foldedCount = folds.items.length
-  /**
-   * 点击折叠气泡：把全文插回输入框（光标处），气泡移除 —— 发出去就是普通文本。
-   * 复用受控组件的 pendingCaretRef 机制：onChange 落值后由既有 effect 摆光标、聚焦。
-   */
-  const expandFold = (id: string, insert: string) => {
-    folds.remove(id)
-    const el = areaRef.current
-    const start = el?.selectionStart ?? value.length
-    const end = el?.selectionEnd ?? start
-    onChange(value.slice(0, start) + insert + value.slice(end))
-    pendingCaretRef.current = start + insert.length
+  /** 正文里的全部占位区间（镜像渲染、点击/悬停命中共用）。 */
+  const pasteSpans = useMemo(() => scanMarkers(value), [value, folds.items])
+  /** 点击占位气泡：原位展开全文（占位串被替换），光标经 pendingCaretRef 摆位。
+   *  命中用**鼠标坐标**在镜像层气泡矩形里找：点气泡本体才展开，点气泡后面的字/空白处
+   *  （旧版按 caret 内含判定会误中，且点右缘反而因 caret==end 不展开、光标留在气泡里）不展开。 */
+  const expandPasteAt = (slot: number | null) => {
+    if (slot === null) return
+    const hit = pasteSpans.find((s) => s.id === slot)
+    if (hit === undefined) return
+    const insert = folds.expandSlot(hit.id)
+    if (insert === null) return
+    onChange(value.slice(0, hit.start) + insert + value.slice(hit.end))
+    pendingCaretRef.current = hit.start + insert.length
+  }
+  /** 悬停 ✕ 定位态：坐标相对 chatInputShell（left = 气泡左端内侧，避开圆角边框）。 */
+  const [pasteDel, setPasteDel] = useState<{ slot: number; x: number; y: number } | null>(null)
+  const pasteDelTimer = useRef<number | null>(null)
+  /** textarea mousemove：命中占位气泡 → 定位 ✕（矩形取自镜像层 data-paste-slot span）；
+   *  同时把 textarea 光标切成小手（mirror 层 pointer-events:none，cursor 借 textarea 切）。 */
+  const onPasteHover = (e: ReactMouseEvent<HTMLTextAreaElement>) => {
+    const shell = e.currentTarget.parentElement
+    const mirror =
+      shell !== null && shell !== undefined
+        ? shell.querySelector<HTMLElement>('[data-paste-mirror="1"]')
+        : null
+    if (shell === null || shell === undefined || mirror === null || mirror === undefined) {
+      e.currentTarget.style.cursor = ''
+      setPasteDel(null)
+      return
+    }
+    const shellRect = shell.getBoundingClientRect()
+    let next: { slot: number; x: number; y: number } | null = null
+    mirror.querySelectorAll<HTMLElement>('[data-paste-slot]').forEach((span) => {
+      const r = span.getBoundingClientRect()
+      if (
+        e.clientX >= r.left + PASTE_BUBBLE_INSET - 2 &&
+        e.clientX <= r.right - PASTE_BUBBLE_INSET + 2 &&
+        e.clientY >= r.top - 2 &&
+        e.clientY <= r.bottom + 2
+      ) {
+        next = {
+          slot: Number(span.dataset.pasteSlot),
+          x: r.left - shellRect.left + PASTE_BUBBLE_INSET + 2,
+          y: r.top - shellRect.top + r.height / 2,
+        }
+      }
+    })
+    e.currentTarget.style.cursor = next !== null ? 'pointer' : ''
+    setPasteDel(next)
+  }
+  /** ✕ 点击：删正文里的占位串 + 删条目。 */
+  const removePasteAt = (slot: number) => {
+    const hit = pasteSpans.find((s) => s.id === slot)
+    if (hit !== undefined) onChange(value.slice(0, hit.start) + value.slice(hit.end))
+    folds.removeSlot(slot)
+    setPasteDel(null)
   }
   useEffect(() => {
     onFoldedChange?.(foldedCount)
@@ -206,6 +263,8 @@ export function ChatComposer(props: ChatComposerProps) {
     if (el === null) return
     el.focus()
     el.setSelectionRange(pos, pos)
+    // 光标停在占位气泡里时藏掉竖线 caret（粘贴后光标正落在占位串末尾）
+    syncPasteCaret(el, scanMarkers(el.value))
   }, [value])
 
   const activeIndex = candidates.length === 0 ? 0 : Math.min(atIndex, candidates.length - 1)
@@ -312,16 +371,24 @@ export function ChatComposer(props: ChatComposerProps) {
             ))}
           </div>
         )}
-        {/* 折叠的粘贴内容：>5 行 / >500 字的粘贴文本收纳成气泡，点击展开进输入框；发送按普通文本 */}
-        <FoldPasteChips items={folds.items} onRemove={folds.remove} onExpand={expandFold} />
         <div className={styles.chatInputArea}>
-          <textarea
+          {/* 内层壳：镜像层 + textarea + 悬停 ✕（占位气泡的定位基准），
+              右侧竖排按钮仍是 chatInputArea 的直接子节点、贴底对齐 */}
+          <div className={styles.chatInputShell}>
+            {/* 镜像层：文字透明，只画粘贴占位气泡（v5 内联 —— 气泡与正文同行）；
+                字体/内边距/行高逐项对齐 .chatInput，滚动随 textarea 同步 */}
+            <div className={styles.chatInputMirror} data-paste-mirror="1" aria-hidden="true" ref={mirrorRef}>
+              <PasteMirrorContent text={value} items={folds.items} />
+            </div>
+            <textarea
             ref={areaRef}
             className={styles.chatInput}
             value={value}
             placeholder={placeholder}
             disabled={disabled}
             onChange={(e) => {
+              // 一开始打字就无条件恢复竖线光标（打字时光标必然移出占位串内部）
+              e.currentTarget.style.caretColor = ''
               const next = e.target.value
               onChange(next)
               // 输入变化即重算 @ token，并把高亮复位到第一条
@@ -329,11 +396,39 @@ export function ChatComposer(props: ChatComposerProps) {
               setAtIndex(0)
             }}
             // 光标移动 / 点击也重算（ArrowLeft 走进已有 @ token 时同样要弹）
-            onSelect={(e) => setAt(detectAt(e.currentTarget.value, e.currentTarget.selectionStart))}
+            onSelect={(e) => {
+              setAt(detectAt(e.currentTarget.value, e.currentTarget.selectionStart))
+              syncPasteCaret(e.currentTarget, pasteSpans)
+            }}
             onBlur={() => window.setTimeout(() => setAt(null), 120)}
+            onClick={(e) => {
+              // 点击占位气泡（按鼠标坐标命中气泡矩形）→ 原位展开全文；点别处不展开
+              const el = e.currentTarget
+              const mirror = el.parentElement?.querySelector<HTMLElement>('[data-paste-mirror="1"]') ?? null
+              const slot = hitPasteSlotAt(mirror, e.clientX, e.clientY)
+              if (slot !== null) expandPasteAt(slot)
+              else syncPasteCaret(el, pasteSpans)
+            }}
+            onMouseMove={onPasteHover}
+            onMouseLeave={() => {
+              // 移出 textarea 后 ✕ 稍候自清（立刻清会与「移向 ✕」打架）
+              if (pasteDelTimer.current !== null) window.clearTimeout(pasteDelTimer.current)
+              pasteDelTimer.current = window.setTimeout(() => setPasteDel(null), 400)
+            }}
+            onScroll={(e) => {
+              if (mirrorRef.current !== null) mirrorRef.current.scrollTop = e.currentTarget.scrollTop
+            }}
             onPaste={(e) => {
-              // 长文本粘贴 → 折叠成 chip（不插入 textarea）；然后才是文件接管
-              if (folds.intercept(e)) return
+              // 长文本粘贴 → 折叠成占位气泡（正文只落 nbsp 占位串）；然后才是文件接管
+              const marker = folds.intercept(e)
+              if (marker !== null) {
+                const el = e.currentTarget
+                const start = el.selectionStart ?? value.length
+                const end = el.selectionEnd ?? start
+                onChange(value.slice(0, start) + marker + value.slice(end))
+                pendingCaretRef.current = start + marker.length
+                return
+              }
               const files = Array.from(e.clipboardData?.files ?? [])
               if (files.length > 0 && onPasteFiles?.(files) === true) e.preventDefault()
             }}
@@ -372,6 +467,22 @@ export function ChatComposer(props: ChatComposerProps) {
               }
             }}
           />
+            {/* 悬停占位气泡时的 ✕（盖在 textarea 上层；left = 气泡左端内侧，避开圆角边框） */}
+            {pasteDel !== null && (
+              <PasteDelButton
+                x={pasteDel.x}
+                y={pasteDel.y}
+                onDelete={() => removePasteAt(pasteDel.slot)}
+                onKeep={() => {
+                  if (pasteDelTimer.current !== null) {
+                    window.clearTimeout(pasteDelTimer.current)
+                    pasteDelTimer.current = null
+                  }
+                }}
+                onLeave={() => setPasteDel(null)}
+              />
+            )}
+          </div>
           <div className={styles.chatSideActions}>
             {onPickFiles !== undefined && (
               <button

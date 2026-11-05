@@ -19,9 +19,25 @@ export { default as SessionTitleBar } from './chat-view/components/chat/SessionT
 export { default as MoreMenu } from './components/MoreMenu.tsx'
 export type { MoreMenuItem } from './components/MoreMenu.tsx'
 
-// 粘贴长文本折叠 chip（2026-11-05）：主程序聊天 / 数字员工单聊 / 群聊三处输入框共用。
-export { shouldFoldPaste, useFoldedPastes, FoldPasteChips, PASTE_FOLD_MAX_LINES, PASTE_FOLD_MAX_CHARS } from './components/PasteFold.tsx'
-export type { FoldedPasteItem, FoldedPastesApi, FoldPasteChipsProps } from './components/PasteFold.tsx'
+// 粘贴长文本折叠（2026-11-05 v5 内联版）：主程序聊天 / 数字员工单聊 / 群聊三处输入框共用。
+// 气泡由调用方镜像层在占位串处画出（scanMarkers → span.pasteMark + .pasteBubble）。
+export {
+  shouldFoldPaste,
+  useFoldedPastes,
+  scanMarkers,
+  markerOfSlot,
+  slotOfMarker,
+  PasteMirrorContent,
+  PasteDelButton,
+  hitPasteSlotAt,
+  syncPasteCaret,
+  PASTE_BUBBLE_INSET,
+  PASTE_FOLD_MAX_LINES,
+  PASTE_FOLD_MAX_CHARS,
+  MARKER_MIN_LEN,
+  MARKER_SLOTS,
+} from './components/PasteFold.tsx'
+export type { FoldedPasteItem, FoldedPastesApi } from './components/PasteFold.tsx'
 
 // ── 通用多选下拉框（向导/表单多选字段压缩为一行）──
 export { default as MultiSelectDropdown } from './components/multi-select/MultiSelectDropdown.tsx'

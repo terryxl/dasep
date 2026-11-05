@@ -582,8 +582,16 @@
   gap: 10px;
   padding: 12px 12px 6px; // 底部 padding 收窄：缩小输入框下边与工具条的间隔（与 .c-mirror bottom 同步）
   margin: 2px 12px 0;
-  // 标签底色镜像层（.c-mirror）的定位基准：它是 .c-input 的兄弟，绝对定位对齐内容盒
+  // 标签底色镜像层（.c-mirror）的定位基准：它在 .c-text-stack 内、对齐内容盒
   position: relative;
+}
+// textarea + 底色镜像层的内层壳：无内边距，折叠粘贴气泡行（.row flex-basis:100%）
+// 占据 c-area 第一行，textarea 顺移 —— 镜像层以本层为基准 inset:0，始终与正文对齐。
+.c-text-stack {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
 }
 .c-input {
   flex: 1;
@@ -621,10 +629,10 @@
 // 会窄掉一条，这里必须让开同样的宽度，否则折行位置不同、底色会飘到别的字上。
 .c-mirror {
   position: absolute;
-  top: 12px;
-  right: 12px;
-  bottom: 6px; // 与 .c-area 底部 padding 同步（12→6）
-  left: 12px;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   padding: 10px calc(2px + var(--sb, 0px)) 6px 2px;
   font-size: 14.5px;
   font-family: inherit;
@@ -660,8 +668,8 @@
 // 靠右由 .model-tool（margin-left:auto）统一完成；margin-left 是在 .c-tools 的 gap 之上再加一档。
 .send-btn {
   margin-left: 16px;
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   background: var(--brand-grad);
   color: var(--on-accent);
@@ -1195,6 +1203,13 @@
   &:hover {
     background: transparent;
     color: var(--text-3);
+  }
+}
+// 上下文窗口行：纯信息展示（同禁用行——无手型、hover 不高亮），但不置灰
+.model-detail-row-static {
+  cursor: default;
+  &:hover {
+    background: transparent;
   }
 }
 .model-detail-val {

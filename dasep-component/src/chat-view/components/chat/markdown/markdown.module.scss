@@ -95,6 +95,25 @@
   --shiki-token-error: #f7768e;
   --shiki-token-attribute: #e5c07b;
 }
+/* 简易模式（右侧分屏专用）：无头部/无折叠/无切换钮 → 同时去掉外边框与背景，融进分屏底色。
+ * 高度撑满分屏正文（100%）——内部滚动，不留下方空白（2026-11-05 用户反馈）。 */
+.codeSimple {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+
+  .codePre {
+    flex: 1 1 auto;
+    max-height: none;
+    min-height: 0;
+  }
+}
 .codeHead {
   display: flex;
   align-items: center;
@@ -193,7 +212,17 @@
   border-radius: 3px;
   transition: background 0.6s ease;
 }
-.codeGutter {
+/* 行号：CSS counter + ::before 画（伪元素内容**不进选区/复制**——
+ * 2026-11-05 用户反馈「选中复制代码会带上行号」；旧版是 DOM span 会被一起选中）。
+ * 显隐由 pre 的 data-lines="on" 控制。 */
+.codePre {
+  counter-reset: code-line;
+}
+.codeLine {
+  counter-increment: code-line;
+}
+.codePre[data-lines="on"] .codeLine::before {
+  content: counter(code-line);
   display: inline-block;
   width: 3ch;
   margin-right: 10px;

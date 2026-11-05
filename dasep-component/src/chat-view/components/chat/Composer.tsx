@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import type { ReactNode, RefObject } from "react";
 import QuickChips from "./QuickChips";
 // 弹层 / 扩展类组件懒加载：独立 chunk，首屏不进主包（P1 性能优化）。
@@ -38,7 +38,15 @@ import { useSessionPermission, PERMISSION_LABELS } from "../../hooks/useSessionP
 import { useSessionChatMode } from "../../hooks/useSessionChatMode";
 import { useWorkspace, ICONS } from '@dasep-ai/component'
 import { useSlashCommands } from "../../hooks/useSlashCommands";
-import { useFoldedPastes, FoldPasteChips } from "../../../components/PasteFold";
+import {
+  useFoldedPastes,
+  scanMarkers,
+  markerOfSlot,
+  hitPasteSlotAt,
+  syncPasteCaret,
+  PASTE_BUBBLE_INSET,
+} from "../../../components/PasteFold";
+import paste from "../../../components/PasteFold.module.scss";
 import home from "../../styles/home.module.scss";
 
 /** 输入框里一枚还活着的 slash 触发符（`/` 或 `、`）+ 当前高亮项。 */
@@ -195,6 +203,21 @@ export default function Composer({
   const slashSpans = useMemo(() => findSlashSpans(text), [text]);
   /** 提示词引用区间（/name 同款语法）：只认已登记（选中过）的，发送前展开成正文。 */
   const promptSpans = useMemo(() => findPromptRefSpans(text), [text]);
+  // 粘贴折叠 v5（内联）：长粘贴不进 textarea，正文里只落一段 nbsp 占位串，
+  // 镜像层在占位处画气泡 —— 气泡与已输入文字同行（用户口径）。folds 需在 refMarks 之前。
+  const folds = useFoldedPastes();
+  /** 正文里的全部占位区间（镜像渲染 + 点击/悬停命中检测共用）。 */
+  const pasteSpans = useMemo(() => scanMarkers(text), [text, folds.items]);
+  /** slot → 气泡预览文本（首行截断 40 字）。 */
+  const pastePreview = useCallback(
+    (slot: number): string => {
+      const hit = folds.items.find((it) => it.slot === slot);
+      if (hit === undefined) return "";
+      const first = hit.text.split("\n", 1)[0] ?? "";
+      return first.length > 40 ? `${first.slice(0, 40)}…` : first;
+    },
+    [folds.items],
+  );
   /**
    * 镜像层的内容：普通文本原样，已登记的 `#表单名` / slash 命令包一层标签底色。
    *
@@ -203,11 +226,13 @@ export default function Composer({
    * 导致最后一行的高度与 textarea 差一行）。
    */
   const refMarks = useMemo(() => {
-    // 三类区间合并（表单引用用 .c-ref，slash 命令与提示词引用用 .c-slash），按起点排序、互不重叠。
+    // 四类区间合并（表单引用 .c-ref、slash 命令与提示词引用 .c-slash、粘贴占位 .paste-mark），
+    // 按起点排序、互不重叠（占位是 nbsp 串，不会与触发符 token 重叠）。
     const marks = [
-      ...refSpans.map((s) => ({ start: s.start, end: s.end, cls: home.cRef })),
-      ...slashSpans.map((s) => ({ start: s.start, end: s.end, cls: home.cSlash })),
-      ...promptSpans.map((s) => ({ start: s.start, end: s.end, cls: home.cSlash })),
+      ...refSpans.map((s) => ({ start: s.start, end: s.end, cls: home.cRef, slot: -1 })),
+      ...slashSpans.map((s) => ({ start: s.start, end: s.end, cls: home.cSlash, slot: -1 })),
+      ...promptSpans.map((s) => ({ start: s.start, end: s.end, cls: home.cSlash, slot: -1 })),
+      ...pasteSpans.map((s) => ({ start: s.start, end: s.end, cls: paste.pasteMark, slot: s.id })),
     ].sort((a, b) => a.start - b.start);
     if (marks.length === 0) return text === "" ? null : [text];
     const out: (string | ReactNode)[] = [];
@@ -215,17 +240,30 @@ export default function Composer({
     for (const m of marks) {
       if (m.start < cursor) continue; // 重叠跳过（表单引用优先）
       if (m.start > cursor) out.push(text.slice(cursor, m.start));
-      out.push(
-        <span key={m.start} className={m.cls}>
-          {text.slice(m.start, m.end)}
-        </span>,
-      );
+      if (m.slot >= 0) {
+        // 粘贴占位：span 里只有 nbsp（layout 中性、随镜像透明），气泡视觉是绝对定位
+        // 子元素（不占排版空间 ⇒ 与 textarea 逐像素对齐不被破坏），预览文字可见。
+        out.push(
+          <span key={m.start} className={m.cls} data-paste-slot={m.slot}>
+            {text.slice(m.start, m.end)}
+            <span className={paste.pasteBubble}>
+              <span className={paste.pastePreview}>{pastePreview(m.slot)}</span>
+            </span>
+          </span>,
+        );
+      } else {
+        out.push(
+          <span key={m.start} className={m.cls}>
+            {text.slice(m.start, m.end)}
+          </span>,
+        );
+      }
       cursor = m.end;
     }
     if (cursor < text.length) out.push(text.slice(cursor));
     out.push("\u200b");
     return out;
-  }, [text, refSpans, slashSpans, promptSpans]);
+  }, [text, refSpans, slashSpans, promptSpans, pasteSpans, pastePreview]);
   const mirrorRef = useRef<HTMLDivElement>(null);
   /**
    * 把滚动条宽度量给镜像层：textarea 出现竖滚动条后内容区窄掉一条，镜像层不跟着窄就会
@@ -248,30 +286,96 @@ export default function Composer({
   // 粘贴图片/文件 → 待发送附件：实现全在 hook 里，本组件只交出容器 ref 与回调
   // （与拖拽 ChatDropZone、`+` 选择 ComposerPlus 三条路汇入同一个 attachments.addFiles）。
   useComposerPaste({ root: composerRef, onAddFiles });
-  // 粘贴长文本（>5 行 或 >500 字）→ 折叠气泡（2026-11-05，与数字员工单聊/群聊共用同一组件）。
-  const folds = useFoldedPastes();
-  /**
-   * 点击折叠气泡：把全文插回输入框（光标处），气泡移除 —— 发出去就是普通文本。
-   * 受控组件：先 onText 落值，再用 rAF 等 DOM value 更新后摆光标、聚焦。
-   */
-  const expandFold = useCallback(
-    (id: string, insert: string) => {
-      folds.remove(id);
+  /** onPaste 接管：把占位串插到光标处（受控组件：onText 落值 + rAF 摆光标）。 */
+  const insertPasteMarker = useCallback(
+    (marker: string) => {
       const el = inputRef.current;
       if (el === null) {
-        onText(text === "" ? insert : `${text}\n${insert}`);
+        onText(text + marker);
         return;
       }
       const start = el.selectionStart ?? text.length;
       const end = el.selectionEnd ?? start;
-      onText(text.slice(0, start) + insert + text.slice(end));
+      onText(text.slice(0, start) + marker + text.slice(end));
       requestAnimationFrame(() => {
         el.focus();
-        const caret = start + insert.length;
+        const caret = start + marker.length;
         el.setSelectionRange(caret, caret);
+        // 粘贴后光标正落在占位串末尾：把竖线 caret 藏掉，别让它画在气泡里面
+        syncPasteCaret(el, [{ start, end: caret }]);
       });
     },
-    [folds, text, onText],
+    [text, onText],
+  );
+  /** 点击占位气泡：原位展开全文（占位串被替换），光标落在展开文本末尾。
+   *  命中判定用**鼠标坐标**在镜像层气泡矩形里找（hitPasteSlotAt）：只有点在气泡本体上
+   *  才展开；点在气泡后面的字 / 空白处（旧版按 caret 内含判定会误中，且点气泡右缘
+   *  反而因 caret==end 不展开、竖线光标留在气泡里）都不会展开。
+   *  展开后恢复 caret 颜色（占位期间可能被 syncPasteCaret 藏掉）。 */
+  const expandPasteAt = useCallback(
+    (el: HTMLTextAreaElement, slot: number | null) => {
+      if (slot === null) return;
+      const hit = pasteSpans.find((s) => s.id === slot);
+      if (hit === undefined) return;
+      const insert = folds.expandSlot(hit.id);
+      if (insert === null) return;
+      onText(text.slice(0, hit.start) + insert + text.slice(hit.end));
+      requestAnimationFrame(() => {
+        el.focus();
+        const c = hit.start + insert.length;
+        el.setSelectionRange(c, c);
+        el.style.caretColor = "";
+      });
+    },
+    [pasteSpans, folds, text, onText],
+  );
+  /** 悬停 ✕ 的定位态：坐标相对 .c-text-stack（left = 气泡左端内侧，避开圆角边框）。 */
+  const [pasteDel, setPasteDel] = useState<{ slot: number; x: number; y: number } | null>(null);
+  const pasteDelTimer = useRef<number | null>(null);
+  /** textarea mousemove：命中占位气泡 → 定位 ✕（矩形取自镜像层的 data-paste-slot span）；
+   *  同时把 textarea 光标切成小手（气泡是可点击的 —— mirror 层 pointer-events:none，
+   *  cursor 只能借 textarea 本体切）。命中范围与气泡一致（占位 span 左右各内缩）。 */
+  const onPasteHover = useCallback((e: ReactMouseEvent<HTMLTextAreaElement>) => {
+    const stack = e.currentTarget.parentElement;
+    const mirror =
+      stack !== null && stack !== undefined
+        ? stack.querySelector<HTMLElement>('[data-paste-mirror="1"]')
+        : null;
+    if (stack === null || stack === undefined || mirror === null || mirror === undefined) {
+      e.currentTarget.style.cursor = "";
+      setPasteDel(null);
+      return;
+    }
+    const stackRect = stack.getBoundingClientRect();
+    let next: { slot: number; x: number; y: number } | null = null;
+    mirror.querySelectorAll<HTMLElement>("[data-paste-slot]").forEach((span) => {
+      const r = span.getBoundingClientRect();
+      if (
+        e.clientX >= r.left + PASTE_BUBBLE_INSET - 2 &&
+        e.clientX <= r.right - PASTE_BUBBLE_INSET + 2 &&
+        e.clientY >= r.top - 2 &&
+        e.clientY <= r.bottom + 2
+      ) {
+        next = {
+          slot: Number(span.dataset.pasteSlot),
+          x: r.left - stackRect.left + PASTE_BUBBLE_INSET + 2,
+          y: r.top - stackRect.top + r.height / 2,
+        };
+      }
+    });
+    e.currentTarget.style.cursor = next !== null ? "pointer" : "";
+    setPasteDel(next);
+  }, []);
+  /** ✕ 点击：删正文里的占位串 + 删条目。 */
+  const removePasteAt = useCallback(
+    (slot: number) => {
+      const marker = markerOfSlot(slot);
+      const at = text.indexOf(marker);
+      if (at >= 0) onText(text.slice(0, at) + text.slice(at + marker.length));
+      folds.removeSlot(slot);
+      setPasteDel(null);
+    },
+    [text, onText, folds],
   );
   // slash 目录只在菜单真的打开时才去拉（active = slash !== null）
   const { groups: slashGroups, status: slashStatus, error: slashError, reload: slashReload } = useSlashCommands(
@@ -638,17 +742,17 @@ export default function Composer({
             ))}
           </div>
         )}
-        {/* 折叠的粘贴内容：>5 行 / >500 字的粘贴文本收纳成气泡，点击展开进输入框；发送按普通文本 */}
-        <FoldPasteChips items={folds.items} onRemove={folds.remove} onExpand={expandFold} />
         <div className={home.cArea}>
-          {/* 标签底色镜像层：`.c-area` 的内容盒就是 textarea 的盒子（它是唯一的**在流**子节点，
-              镜像层是绝对定位、不参与排版），所以四边各让开 padding 即可逐像素对齐。
-              文字透明 ⇒ 只画 `#表单名` 的 chips 底色，字仍由下面那个 textarea 画
-              （编辑语义完全不变）。 */}
-          <div className={home.cMirror} ref={mirrorRef} aria-hidden="true">
-            {refMarks}
-          </div>
-          <textarea
+          {/* 包一层 c-text-stack：镜像层的定位基准（无内边距、只包镜像+textarea+悬停 ✕）。 */}
+          <div className={home.cTextStack}>
+            {/* 标签底色镜像层：它的内容盒就是 textarea 的盒子（c-text-stack 无内边距，
+                镜像层 absolute inset 0），所以四边各让开 padding 即可逐像素对齐。
+                文字透明 ⇒ 只画 `#表单名` 的 chips 底色与粘贴占位气泡，字仍由下面那个
+                textarea 画（编辑语义完全不变）。 */}
+            <div className={home.cMirror} ref={mirrorRef} aria-hidden="true" data-paste-mirror="1">
+              {refMarks}
+            </div>
+            <textarea
             className={home.cInput}
             id="cInput"
             rows={3}
@@ -656,10 +760,30 @@ export default function Composer({
             value={text}
             placeholder="我们一起工作吧！  # 引用业务系统表单，/ 调用指令与技能，@ 引用工作空间下文件"
             onPaste={(e) => {
-              // 长文本粘贴 → 折叠成 chip（不插入 textarea）；短文本/文件粘贴走默认行为
-              if (folds.intercept(e)) return;
+              // 长文本粘贴 → 折叠成占位气泡（正文只落 nbsp 占位串，不插原文）；
+              // 短文本/文件粘贴走默认行为
+              const marker = folds.intercept(e);
+              if (marker !== null) insertPasteMarker(marker);
+            }}
+            onClick={(e) => {
+              // 点击占位气泡（按鼠标坐标命中气泡矩形）→ 原位展开全文；
+              // 点气泡以外的位置只同步 caret 显隐，绝不展开
+              const el = e.currentTarget;
+              const mirror = el.parentElement?.querySelector<HTMLElement>('[data-paste-mirror="1"]') ?? null;
+              const slot = hitPasteSlotAt(mirror, e.clientX, e.clientY);
+              if (slot !== null) expandPasteAt(el, slot);
+              else syncPasteCaret(el, pasteSpans);
+            }}
+            onMouseMove={onPasteHover}
+            onMouseLeave={() => {
+              // 移出 textarea 后 ✕ 稍候自清（立刻清会与「移向 ✕」打架：✕ 盖在
+              // textarea 上层，移过去瞬间 textarea 会先收 mouseleave）
+              if (pasteDelTimer.current !== null) window.clearTimeout(pasteDelTimer.current);
+              pasteDelTimer.current = window.setTimeout(() => setPasteDel(null), 400);
             }}
             onChange={(e) => {
+              // 一开始打字就无条件恢复竖线光标（打字时光标必然移出占位串内部）
+              e.currentTarget.style.caretColor = "";
               onText(e.target.value);
               // 组字中间态不算数，等 compositionend 再判定
               if (composingRef.current) return;
@@ -678,6 +802,8 @@ export default function Composer({
               if (composingRef.current) return;
               const el = e.currentTarget;
               syncMenus(el.value, el.selectionStart ?? el.value.length);
+              // 光标停在占位气泡里时藏掉竖线 caret（气泡是一整块，不该露光标）
+              syncPasteCaret(el, pasteSpans);
             }}
             onKeyDown={(e) => {
               // 组字中一律让给输入法
@@ -784,6 +910,27 @@ export default function Composer({
               if (mirror !== null) mirror.scrollTop = e.currentTarget.scrollTop;
             }}
           />
+            {/* 悬停占位气泡时的 ✕（盖在 textarea 上层；left +3px 右移避开气泡边框） */}
+            {pasteDel !== null && (
+              <button
+                type="button"
+                className={paste.pasteDel}
+                style={{ left: pasteDel.x, top: pasteDel.y }}
+                aria-label="删除这条粘贴内容"
+                title="删除"
+                onClick={() => removePasteAt(pasteDel.slot)}
+                onMouseEnter={() => {
+                  if (pasteDelTimer.current !== null) {
+                    window.clearTimeout(pasteDelTimer.current);
+                    pasteDelTimer.current = null;
+                  }
+                }}
+                onMouseLeave={() => setPasteDel(null)}
+              >
+                {ICONS["x"]}
+              </button>
+            )}
+          </div>
         </div>
         {/* ⚠ 懒加载项一律「就地」包自己的 Suspense 边界（本仓其余懒加载都这么写）。
             只靠最外层那个大边界的话，React 回退时是给**整棵子树**加 display:none，

@@ -69,6 +69,29 @@ export function setModelSelection(value: StoredModelSelection): void {
     fields: { provider: value.provider, model: value.model },
   })
   write(SELECTION_KEY, value)
+  // 广播给所有订阅者（2026-11-05）：`useModelCatalog` 每个 React 实例各自持有
+  // picked 快照（普通 useState），ModelPicker 切模型后其余实例（ContextMeter）
+  // 若收不到广播，contextWindow 会永远停在挂载时的模型上 —— 即「切换模型
+  // 上下文长度不变」的根因。
+  for (const listener of [...selectionListeners]) listener()
+}
+
+/**
+ * 「当前模型」变化订阅（2026-11-05）。
+ *
+ * modelStore 本体只是 localStorage 的读/写（没有 React 状态），同一个页面里
+ * `useModelCatalog` 会被挂多次（ModelPicker / ContextMeter …），各自 useState
+ * 里的 picked 互不相通 —— 这里提供最小的发布/订阅，让写入方（setModelSelection）
+ * 能叫醒其它实例重新读 store。
+ * @returns 退订函数（useEffect 清理直接返回它）。
+ */
+const selectionListeners = new Set<() => void>()
+
+export function subscribeModelSelection(listener: () => void): () => void {
+  selectionListeners.add(listener)
+  return () => {
+    selectionListeners.delete(listener)
+  }
 }
 
 /**

@@ -1563,6 +1563,37 @@
   margin: 0 12px;
 }
 
+/* textarea + 粘贴占位镜像层 + 悬停 ✕ 的内层壳（占位气泡的定位基准），
+   右侧竖排按钮是 chatInputArea 的直接子节点、贴底对齐 */
+.chatInputShell {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+/* 粘贴占位镜像层：文字透明，只画占位气泡（PasteFold v5 内联 —— 气泡与正文同行）。
+ * 字体/字距/行高/内边距逐项对齐 .chatInput，滚动随 textarea 同步（scrollTop）；
+ * padding-right 消费 --sb（textarea 竖滚动条宽度，JS 量给 .chatInputShell）。 */
+.chatInputMirror {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  box-sizing: border-box;
+  padding: 4px calc(2px + var(--sb, 0px)) 12px 2px;
+  font-size: 14.5px;
+  letter-spacing: calc(var(--ls-text) + 0.3px);
+  line-height: 1.6;
+  font-family: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: transparent;
+  overflow: hidden;
+  pointer-events: none;
+}
+
 /* 输入框右侧竖排圆钮：上回形针（上传文件）、下发送（品牌渐变实心圆，尺寸与壳一致） */
 .chatSideActions {
   flex: none;
