@@ -60,6 +60,7 @@ import {
 } from "@dasep-ai/component";
 import { encodeQuotes, quoteDisplayLabel, type QuoteRef, encodeFormRefs, type MessageMetaRow, getDefaultLogger } from '@dasep-ai/common';
 import { errorFields } from "@dasep-ai/component/chat-view/services/log.ts"
+import { COMPACT_WHILE_BUSY_HINT, COMPACT_WHILE_BUSY_MS, isCompactionRequest } from "@dasep-ai/component/chat-view/services/compactionGuard.ts"
 // 执行中追加消息模式（设置 · 通用）：onSend 按模式区分打断/排队的登记与提示。
 import { getFollowupMode } from "@dasep-ai/component/src/chat-view/store/followupModeStore.ts";
 // 右侧分屏布局（左内容 / 右预览）
@@ -158,32 +159,6 @@ function IconSplit() {
         strokeWidth="1.3"
       />
       <path d="M9.7 3.4v9.2" stroke="currentColor" strokeWidth="1.3" />
-    </svg>
-  );
-}
-
-/** 分屏横条最左的「收起」图标：面板 + 朝左箭头（收进左栏）。 */
-function IconPaneCollapse() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <rect
-        x="1.9"
-        y="2.9"
-        width="12.2"
-        height="10.2"
-        rx="1.5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.3"
-      />
-      <path
-        d="M10.6 5.6 8.2 8l2.4 2.4M6.4 5.6v4.8"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
     </svg>
   );
 }
@@ -406,12 +381,6 @@ export default function Chat({
     },
     [activeTabId],
   );
-
-  /** 收起整个分屏（横条最左按钮）：保留 tabs，标题栏开关可随时展开回来。 */
-  const collapseSplit = useCallback(() => {
-    setSplitOpen(false);
-    setSplitFull(false);
-  }, []);
 
   // 全屏时按 Esc 退出（只在真全屏态挂监听）。
   useEffect(() => {
@@ -1168,6 +1137,18 @@ export default function Chat({
                 // itemId 尚未回填（极端时序）或会话缺失：退出编辑态，走普通发送（退化为新消息）。
                 setEditingQueueId(null);
               }
+              // ★ 执行中追加「压缩」→ 拦在最前面（2026-11-05）：不进追加草稿条、不清空输入框，
+              //   视口居中上方弹 5 秒提示。理由见 services/compactionGuard.ts 头注释。
+              //   submit 内部还有一层同样的闸门，覆盖数字员工单聊 / 群聊的追加发送。
+              if ((session.working || session.streaming) && isCompactionRequest(body)) {
+                toast(COMPACT_WHILE_BUSY_HINT, { kind: "info", duration: COMPACT_WHILE_BUSY_MS });
+                log.info("执行中拦截压缩指令", {
+                  op: "compact-blocked",
+                  where: "pages/Chat.tsx#send",
+                  fields: { sessionId: session.sessionId },
+                });
+                return;
+              }
               // ★ 执行中追加：本轮还在跑（working / streaming）时输入的新问题**不直接发送**，
               //   先附着到输入框上方（追加草稿条，与引用回复条同范式），由用户点「发送」确认后
               //   再走 submit 排队（DSH mode:'queue'，本轮结束后自动进入下一轮处理）。
@@ -1380,16 +1361,6 @@ export default function Chat({
             >
               {/* 分屏横条：与左侧标题栏同一行、同一高度（35px），底边线连成一条 */}
               <div className={splitCss.paneHead} data-selectable>
-                {/* 最左：收起分屏（tabs 保留，标题栏开关可展开回来） */}
-                {/* <button
-                  type="button"
-                  className={splitCss.paneBtn}
-                  title="收起分屏"
-                  aria-label="收起分屏"
-                  onClick={collapseSplit}
-                >
-                  <IconPaneCollapse />
-                </button> */}
                 {/* 多 tab：打开过的网址/文件各占一个，点击切换、✕ 单独关 */}
                 <div className={splitCss.tabStrip} role="tablist" aria-label="分屏标签">
                   {splitTabs.map((t) => {

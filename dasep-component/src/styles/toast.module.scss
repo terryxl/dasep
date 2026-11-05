@@ -2,8 +2,8 @@
 
 .viewport {
   position: fixed;
-  // 落在顶栏之下、聊天页内容区上方（顶栏约 60px + 间距）
-  top: calc(72px + var(--safe-top));
+  // 真正贴顶：视口最上方留 14px 呼吸位（顶栏之下会显得「不在最上面」）
+  top: calc(14px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   z-index: 1000; // 高于 Overlay(900)：弹窗之上也能看到提示
@@ -15,12 +15,9 @@
   pointer-events: none; // 空白区不挡交互；提示条本身再单独开启
 }
 
-// 桌面端有 262px 侧栏：向右偏移半个侧栏宽，使提示居中在右侧工作区（聊天页）之上
-@media (min-width: 1080px) {
-  .viewport {
-    left: calc(50% + 131px);
-  }
-}
+// ⚠️ 不要为壳的 262px 侧栏做 left 偏移补偿（2026-11-05 用户反馈「这是最上面中间吗」）：
+// 数字员工单聊 / 群聊页没有侧栏，补偿后提示会偏右 131px，看着完全不在中间。
+// 提示层是 fixed + z-index 1000，浮在侧栏之上，用纯视口居中才是各页面一致的「正中间」。
 
 .toast {
   display: flex;

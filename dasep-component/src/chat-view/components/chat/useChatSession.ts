@@ -24,6 +24,7 @@ import { autoTitleFromFirstQuestion } from "../../store/sessionTitleAuto";
 import { errorFields } from "../../services/log.ts"
 import { refreshSessionList } from "../../store/sessionListStore";
 import { describeModelError, friendlyModelError } from "../../services/modelProfile";
+import { COMPACT_WHILE_BUSY_HINT, COMPACT_WHILE_BUSY_MS, isCompactionRequest } from "../../services/compactionGuard.ts";
 import { describeRpcError } from "../../services/rpcMessages.ts";
 import { getModelSelection } from "../../store/modelStore";
 import { collectChainEnabled } from "../../store/thinkingChainStore";
@@ -93,6 +94,36 @@ const IDLE_CHECK_INTERVAL_MS = 5_000;
 
 /** 断流自动重连上限次数（对齐 vendor resync 语义）：超过上限转入错误态，交用户手动「重试打开」。 */
 const RECONNECT_MAX_ATTEMPTS = 3;
+
+/**
+ * 「本轮真的有进展」的事件类型白名单 —— 只有它们才刷新静默看门狗计时。
+ *
+ * 为什么必须白名单（2026-11-05 实锤，/compact 卡 166s）：
+ * 原实现对**任何** event 帧都 `touchActivity()`，于是旁路事件（用户切模型产生的
+ * `model/selection`、`request/header`、`request/context`、`session/title*`、
+ * `permission/preset`、`sandbox/mode`…）会把 90s 静默阈值一次次续命。
+ * 实测那轮压缩：上游 166s 才回 PI_AI_ERROR，期间用户在弹层里切了几次模型，
+ * 4 帧 `model/selection` 把计时推后到 119.9s → 看门狗（+90s = 209s）永远晚于
+ * 上游报错 → 用户看到「准备上下文…」一直转、没有任何兜底。
+ *
+ * 白名单只收「模型/工具/命令确实在动」的事件；新增 DSH 事件时若属于进展语义，
+ * 记得加进来（漏加只会让兜底更早触发，不会卡死）。
+ */
+const PROGRESS_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "turn/start",
+  "turn/end",
+  "step/start",
+  "step/end",
+  "assistant/attempt",
+  "assistant/message",
+  "tool/call",
+  "tool/result",
+  "llm/retry",
+  "command/run",
+  "command/done",
+  "user/message",
+  "approval/policy",
+]);
 
 /**
  * fork / 新建会话失败的友好文案：`session/fork-unavailable` 等已知错误转稳定中文，
@@ -1286,10 +1317,13 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             if (seq > lastEventSeqRef.current) lastEventSeqRef.current = seq;
           }
           // 真实链路活动：刷新静默看门狗计时（snapshot 不算，见 touchActivity）。
-          touchActivity();
+          // ⚠️ 只认「进展事件」白名单：旁路事件（切模型 model/selection、request/header、
+          //    request/context、session/title*…）不代表本轮在动，算进去会把 90s 静默兜底
+          //    无限续命（/compact 卡 166s 的实锤根因，见 PROGRESS_EVENT_TYPES 注释）。
+          const evType = asStr(ev.type);
+          if (evType !== undefined && PROGRESS_EVENT_TYPES.has(evType)) touchActivity();
           applyEvent(ev);
           // ── 实时重试拦截（2026-11-05v2）：限流/失败自动重试原因即时上屏，不等整轮结束 ──
-          const evType = asStr(ev.type);
           // ── 上下文占用采集（2026-11-05）：最后一条带 usage 的 assistant/message 即最新上下文 ──
           const ct = contextTokensOfEvent(ev);
           if (ct !== null) setContextTokens(ct);
@@ -1747,6 +1781,20 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     async (text: string, opts?: { requestId?: string; mode?: FollowupMode }): Promise<boolean> => {
       const trimmed = text.trim();
       if (!trimmed) return false;
+      // ★ 执行中追加「压缩上下文」→ 直接拦截（不排队、不建乐观气泡、不占并发槽位）。
+      //   压缩是整段历史重发的命令轮，本轮未结束就追加只会排在当前轮后面空等，
+      //   而当前轮往往正因上下文满而濒临失败（2026-11-05 实测 166s 才报 PI_AI_ERROR）。
+      //   拦截点放在 submit 内：壳 Chat 页的「执行中追加草稿条」与数字员工单聊 / 群聊的
+      //   追加发送最终都汇到这里，一处即全覆盖。提示走全局 Toaster（视口居中上方，5 秒）。
+      if (workingRef.current && isCompactionRequest(trimmed)) {
+        toast(COMPACT_WHILE_BUSY_HINT, { kind: "info", duration: COMPACT_WHILE_BUSY_MS });
+        log.info("执行中拦截压缩指令", {
+          op: "compact-blocked",
+          where: "useChatSession.ts#submit",
+          fields: { sessionId: activeIdRef.current ?? null, mode: opts?.mode ?? getFollowupMode() },
+        });
+        return false;
+      }
       // 是否「本会话的第一条提问」——自动标题只认第一问，之后再提问一律不触发。
       // 必须防一种竞态：打开一个**已有历史**的会话时消息还没加载完，光看「当前有没有消息」
       // 会把它误判成首问、让老会话白跑一次标题生成。所以：
