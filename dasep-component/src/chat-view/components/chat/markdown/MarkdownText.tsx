@@ -11,6 +11,7 @@ import { useChatDocDisplay } from "../../../store/docPreviewStore";
 import md from "./markdown.module.scss";
 // 块级解析抽成纯 TS 模块（无 JSX）—— node --test 可直接对 parseBlocks 断言。
 import { parseBlocks, type Block } from "./blockParser";
+import { openLocalFile } from "./fileActions";
 import { getDefaultLogger } from '@dasep-ai/common'
 
 const log = getDefaultLogger("dasep-ui.markdown-text")
@@ -39,6 +40,33 @@ function TaskAnchor({ taskId, children }: { taskId: string; children: ReactNode 
       }}
     >
       {children}
+    </a>
+  );
+}
+
+/* ============ 文本模式下的可点文件路径 ============ */
+
+/**
+ * 「聊天历史文档展示模式 = 文本」时，正文里的本地路径**保持原样文字**（不升级成文档卡片），
+ * 但把它做成**链接样式且可点**：点击在聊天页右侧分屏打开；没有分屏钩子（模块前端等）
+ * 时退回系统默认程序。预览模式（默认）完全不受影响 —— 那条路径仍然渲染成 FileLink 卡片。
+ */
+function PlainFileLink({ href, text }: { href: string; text: string }) {
+  return (
+    <a
+      className={md.link}
+      role="button"
+      title={`打开：${href}`}
+      onClick={(e) => {
+        e.preventDefault();
+        const hook = (
+          window as unknown as { __dasepOpenFileInSplit?: (r: { path: string }) => boolean }
+        ).__dasepOpenFileInSplit;
+        if (typeof hook === "function" && hook({ path: href }) === true) return;
+        void openLocalFile(href, undefined, "chat/markdown/MarkdownText.tsx#PlainFileLink");
+      }}
+    >
+      {text}
     </a>
   );
 }
@@ -108,6 +136,9 @@ function inlineParse(text: string, linkFiles = true): ReactNode[] {
       const tail = winPath.slice(trimmed.length);
       if (linkFiles && looksLikeLocalPath(trimmed)) {
         out.push(<FileLink key={key++} href={trimmed} />);
+      } else if (!linkFiles && looksLikeLocalPath(trimmed)) {
+        // 文本模式：排版保持原样（还是那段路径文字），但做成可点链接 → 右侧分屏打开
+        out.push(<PlainFileLink key={key++} href={trimmed} text={winPath} />);
       } else {
         out.push(winPath);
       }
@@ -143,8 +174,8 @@ function inlineParse(text: string, linkFiles = true): ReactNode[] {
         // 其余（本地/相对路径）→ 本地文件链接（FileLink，点击打开）。
         out.push(<FileLink key={key++} href={linkUrl} />);
       } else {
-        // linkFiles=false 时本地路径保持原样文字（外链仍可点击）。
-        out.push(full);
+        // 文本模式：只显示链接文字（不显示原始 markdown），点击 → 右侧分屏打开文件
+        out.push(<PlainFileLink key={key++} href={linkUrl} text={ltext} />);
       }
     } else if (bold !== undefined) {
       // 粗体内容整段是本地路径（模型爱写 **E:\xxx\y.md**）→ 升级 FileLink，不套 strong。

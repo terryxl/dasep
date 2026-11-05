@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+﻿import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import chat from "@dasep-ai/component/chat-view/styles/chat.module.scss";
 // 链路日志组件，分包P1加载
 // ChainLog 静态导入（与包根一致）。曾用 lazy(() => import(".../ChainLog.tsx"))：
@@ -14,7 +14,6 @@ import chat from "@dasep-ai/component/chat-view/styles/chat.module.scss";
 // 表单语法 `#表单标记`，会被编码，前端`#`前缀会触发loader加载表单定义
 // 支持自动注入 `<mcp>` 块
 // 引用跳转、外部资源定位 / 反射定位能力
-// import SessionTitleBar from "@dasep-ai/component/chat-view/components/chat/SessionTitleBar.tsx";
 // T10: 任务重跑相关逻辑，存放于 store/taskRerun.ts
 // 提示词使用记录逻辑存放于 store/promptUse.ts
 import {
@@ -57,13 +56,111 @@ import {
   requestReflectLocate,
   ConfirmDialog,
   toast,
+  SessionTitleBar
 } from "@dasep-ai/component";
 import { encodeQuotes, quoteDisplayLabel, type QuoteRef, encodeFormRefs, type MessageMetaRow, getDefaultLogger } from '@dasep-ai/common';
 import { errorFields } from "@dasep-ai/component/chat-view/services/log.ts"
 // 执行中追加消息模式（设置 · 通用）：onSend 按模式区分打断/排队的登记与提示。
 import { getFollowupMode } from "@dasep-ai/component/src/chat-view/store/followupModeStore.ts";
+// 右侧分屏布局（左内容 / 右预览）
+import splitCss from "../styles/chat-split.module.scss";
+// 分屏目标类型：`import type` 编译期擦除，不会把懒加载 chunk 提前拉进来
+import type { SplitTarget } from "../components/SplitPane.tsx";
+
+/**
+ * 右侧「分屏预览」：**独立组件 + 懒加载**（首次点分屏或点链接时才拉它的 chunk）。
+ * 为什么用应用内分屏而不是系统浏览器：壳里交给系统浏览器的交接在部分 Windows 环境会
+ * 「调用返回成功但浏览器没打开」（详见 src-tauri/src/desktop/open.rs 注释），
+ * 分屏用 iframe 在应用内渲染，不依赖任何系统交接。
+ */
+const SplitPane = lazy(() => import("../components/SplitPane.tsx"));
 
 const log = getDefaultLogger("dasep-ui.chat-view");
+
+/** 分屏顶栏：刷新 / 在系统打开 / 打开所在目录 / 收起 —— 与标题栏按钮同尺寸的线条图标。 */
+function IconRefresh() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7M13.4 2.2v3.1h-3.1"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function IconExternal() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="M9.5 2.5h4v4M13.5 2.5 7 9"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M12 9.8v2.7a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h2.7"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function IconFolder() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="M1.8 5.2h4l1.1 1.6h7.3v6a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function IconClose() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="m4 4 8 8M12 4l-8 8"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/** 分屏开关图标（左右两栏），与标题栏里其它 24px 按钮同尺寸。 */
+function IconSplit() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+      <rect
+        x="1.9"
+        y="2.9"
+        width="12.2"
+        height="10.2"
+        rx="1.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+      />
+      <path d="M9.7 3.4v9.2" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
+  );
+}
 
 /**
  * 引用预览，用于展示引用文本，处理换行与CSS截断
@@ -142,6 +239,90 @@ export default function Chat({
   >();
   // 视图切换：对话视图 | 链路日志视图
   const [view, setView] = useState<"chat" | "chain">("chat");
+  // ── 右侧分屏（模型回复里的网址 / 文件都在应用内打开）────────────────
+  // splitOpen = 分屏是否展开；splitTarget = 当前展示的内容（null = 还没点过）。
+  const [splitOpen, setSplitOpen] = useState(false);
+
+
+  const [splitTarget, setSplitTarget] = useState<SplitTarget | null>(null);
+  // 分屏宽度（px）：null = 用样式默认值（46%，上限 680）；拖拽左边框后写死像素宽度。
+  const [splitWidth, setSplitWidth] = useState<number | null>(null);
+  // 顶栏「刷新」递增它 → 分屏正文组件重新加载（iframe 重建 / 文件重读）。
+  const [refreshToken, setRefreshToken] = useState(0);
+  // 顶栏展示的标题与路径（文件取文件名，网页取域名）
+  const paneTitle =
+    splitTarget === null
+      ? ""
+      : splitTarget.kind === "file"
+        ? (splitTarget.path.split(/[\\/]/).pop() ?? splitTarget.path)
+        : (() => {
+            try {
+              return new URL(splitTarget.url).host;
+            } catch {
+              return splitTarget.url;
+            }
+          })();
+  const panePath =
+    splitTarget === null ? "" : splitTarget.kind === "file" ? splitTarget.path : splitTarget.url;
+  const rowRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ startX: number; startW: number } | null>(null);
+
+  /** 按下分隔条：记录起始宽度并捕获指针（拖动时即使移出元素也能收到 move）。 */
+  const onSplitterDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const pane = e.currentTarget.nextElementSibling as HTMLElement | null;
+    dragRef.current = {
+      startX: e.clientX,
+      startW: pane?.getBoundingClientRect().width ?? 0,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }, []);
+
+  /** 拖动：分屏宽度 = 起始宽度 + 鼠标向左的位移；两侧各留最小宽度。 */
+  const onSplitterMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    const row = rowRef.current;
+    if (d === null || row === null) return;
+    const total = row.getBoundingClientRect().width;
+    const minPane = 280;
+    const minMain = 360;
+    const next = Math.min(Math.max(d.startW + (d.startX - e.clientX), minPane), Math.max(minPane, total - minMain));
+    setSplitWidth(next);
+  }, []);
+
+  /** 松开：结束拖拽并释放指针捕获。 */
+  const onSplitterUp = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    dragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* 指针已释放 */
+    }
+  }, []);
+  /**
+   * 把「应用内打开」的两个钩子挂到 window 上，供壳里所有入口复用：
+   * - `__dasepOpenInSplit(url)`：外链（desktop-behaviors 的 openExternal 先问它）
+   * - `__dasepOpenFileInSplit({path,line})`：本地文件（FileLink 先问它）
+   * 返回 true = 已由分屏接管，调用方不再走系统浏览器 / 系统默认程序。
+   */
+  useEffect(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__dasepOpenInSplit = (url: string): boolean => {
+      setSplitTarget({ kind: "url", url });
+      setSplitOpen(true);
+      return true;
+    };
+    w.__dasepOpenFileInSplit = (req: { path: string; line?: number }): boolean => {
+      if (!req || typeof req.path !== "string" || req.path === "") return false;
+      setSplitTarget({ kind: "file", path: req.path, line: req.line });
+      setSplitOpen(true);
+      return true;
+    };
+    return () => {
+      delete w.__dasepOpenInSplit;
+      delete w.__dasepOpenFileInSplit;
+    };
+  }, []);
   // 用于刷新ChatHistory key，强制重渲染
   const [enterTick, setEnterTick] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -610,7 +791,27 @@ export default function Chat({
       dataAttach={hasAttach}
       onAddFiles={attachments.addFiles}
     >
-      {/* <SessionTitleBar sessionId={session.sessionId} /> */}
+      {/* 左列与右分屏各自「顶栏 + 内容」纵向排列：
+          两列的顶栏同高（35px）、底边线在同一水平线上 → 视觉上是一条贯穿整窗的分隔线。 */}
+      <div className={splitCss.row} ref={rowRef}>
+        <div className={splitCss.main}>
+      <SessionTitleBar
+        sessionId={session.sessionId}
+        actions={
+          <button
+            type="button"
+            className={
+              splitOpen ? `${chat.titleEdit} ${splitCss.toggleOn}` : chat.titleEdit
+            }
+            aria-label={splitOpen ? "收起分屏" : "展开分屏"}
+            aria-pressed={splitOpen}
+            title={splitOpen ? "收起分屏" : "展开分屏"}
+            onClick={() => setSplitOpen((v) => !v)}
+          >
+            <IconSplit />
+          </button>
+        }
+      />
       {chainEnabled && (
         <div className={chat.tabs}>
           <button
@@ -641,6 +842,8 @@ export default function Chat({
           working={session.working}
           stopped={session.stopped}
           hardStopped={session.hardStopped}
+          retrying={session.retrying}
+          retryFailure={session.retryFailure}
           onLoadChain={handleLoadChain}
           sessionId={session.sessionId}
           status={session.status}
@@ -961,6 +1164,99 @@ export default function Chat({
         </div>
       )}
       {!selection.active && <div className={chat.disclaimer}>AI 生成内容仅供参考</div>}
+        </div>
+        {/* 右侧分屏：独立组件、懒加载；收起时不挂载，不占首屏体积。
+            左边框是可拖拽分隔条：按住左右拖 = 调分屏宽度。 */}
+        {splitOpen && (
+          <>
+            <div
+              className={splitCss.splitter}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="拖动调整分屏宽度"
+              title="拖动调整分屏宽度"
+              onPointerDown={onSplitterDown}
+              onPointerMove={onSplitterMove}
+              onPointerUp={onSplitterUp}
+              onPointerCancel={onSplitterUp}
+              onDoubleClick={() => setSplitWidth(null)}
+            />
+            <div
+              className={splitCss.paneCol}
+              style={splitWidth === null ? undefined : { width: `${splitWidth}px` }}
+            >
+              {/* 分屏顶栏：与左侧标题栏同一行、同一高度（35px），底边线连成一条 */}
+              <div className={splitCss.paneHead} data-selectable>
+                <span className={splitCss.paneName} title={paneTitle}>
+                  {paneTitle}
+                </span>
+                <span className={splitCss.panePath} title={panePath}>
+                  {panePath}
+                </span>
+                <div className={splitCss.paneActions}>
+                  {splitTarget !== null && splitTarget.kind === "file" && (
+                    <button
+                      type="button"
+                      className={splitCss.paneBtn}
+                      title="打开所在目录"
+                      aria-label="打开所在目录"
+                      onClick={() => {
+                        if (splitTarget !== null && splitTarget.kind === "file") {
+                          void rpc.revealPath(splitTarget.path).catch(() => undefined);
+                        }
+                      }}
+                    >
+                      <IconFolder />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={splitCss.paneBtn}
+                    title="刷新"
+                    aria-label="刷新"
+                    disabled={splitTarget === null}
+                    onClick={() => setRefreshToken((n) => n + 1)}
+                  >
+                    <IconRefresh />
+                  </button>
+                  <button
+                    type="button"
+                    className={splitCss.paneBtn}
+                    title={splitTarget !== null && splitTarget.kind === "file" ? "用默认应用打开" : "在系统浏览器打开"}
+                    aria-label="在系统打开"
+                    disabled={splitTarget === null}
+                    onClick={() => {
+                      if (splitTarget === null) return;
+                      if (splitTarget.kind === "file") {
+                        void rpc.openFileAtLine(splitTarget.path, splitTarget.line).catch(() => undefined);
+                        return;
+                      }
+                      const bridge = (
+                        window as unknown as { __dasepOpenExternalSystem?: (u: string) => Promise<boolean> }
+                      ).__dasepOpenExternalSystem;
+                      if (typeof bridge === "function") void bridge(splitTarget.url);
+                    }}
+                  >
+                    <IconExternal />
+                  </button>
+                  <button
+                    type="button"
+                    className={splitCss.paneBtn}
+                    title="收起分屏"
+                    aria-label="收起分屏"
+                    onClick={() => setSplitOpen(false)}
+                  >
+                    <IconClose />
+                  </button>
+                </div>
+              </div>
+              <Suspense fallback={<div className={splitCss.paneFallback}>分屏加载中…</div>}>
+                <SplitPane target={splitTarget} refreshToken={refreshToken} />
+              </Suspense>
+            </div>
+          </>
+        )}
+      </div>
       {/* 权限申请栏，多选消息时置顶渲染
           多选模式 store 状态A，最多3条批量操作
           多选状态下替换底部输入区域 */}

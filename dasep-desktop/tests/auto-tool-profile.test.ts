@@ -163,11 +163,12 @@ test('filterAssemblyTools: light 档裁掉核心集外工具，保留文件五�
   const kept = filterAssemblyTools(all, 'light') as { name: string }[]
   assert.deepEqual(
     kept.map((t) => t.name).sort(),
-    // 2026-10-16 办公场景：light 核心集 = 文件五件套 + read_image / web_search / web_fetch /
-    // ask_user_question / present（todo_write 已从保留集移除，见 src/lib/tool-profile.ts）。
+    // light 核心集 = 文件五件套 + read_image / web_fetch / ask_user_question / present。
+    // web_search 2026-11-04 P0 下线（DSH 侧未注册）→ 与 todo_write 一样不在保留集，
+    // 故这里留在 all 里作为「应被裁掉」的样本。
     [
       'edit', 'glob', 'grep', 'read', 'write',
-      'read_image', 'web_search', 'web_fetch',
+      'read_image', 'web_fetch',
       'ask_user_question', 'present',
     ].sort(),
   )

@@ -7,10 +7,11 @@
 //! 放行范围：只允许 `http(s)://` 与 `mailto:`，其余一律拒绝 —— 避免把任意字符串
 //! 丢给系统协议处理器（这条命令对前端是可调用的，不能变成「打开任意协议」的万能入口）。
 //!
-//! Windows 走 `ShellExecuteW("open", ...)` 而不是 `rundll32 url.dll,FileProtocolHandler`：
-//! 前者**有返回值**（> 32 才算成功），失败能如实报给前端；`rundll32` 是「拉起即返回」，
-//! 浏览器没起来也照样 exit 0 —— 表现就是用户说的「点了没反应、也看不到错误」。
-//! 保留 rundll32 只作为 ShellExecute 失配时的兜底。
+//! Windows 走「独立进程 `cmd /C start`」而不是本进程直调 `ShellExecuteW`：
+//! 实测（2026-11-05，本机 Firefox 为默认浏览器）在壳的 UI 线程里调 `ShellExecuteW`
+//! 会**返回 42（> 32 视为成功）但浏览器根本不打开** —— 用户看到的就是「点了完全没反应、
+//! 也没有任何报错」。同一台机器上 `cmd /C start "" "<url>"` 能真正拉起浏览器，
+//! 故改为「先 cmd start，再 ShellExecuteW 兜底，最后 rundll32」。
 
 use std::process::Command;
 
@@ -38,15 +39,19 @@ pub fn open_external(url: String) -> Result<(), String> {
 
     #[cfg(windows)]
     {
-        open_with_shell(target).or_else(|first_err| {
-            // 兜底：老路子（成功与否拿不到回执，但至少多一条路）
+        open_via_cmd_start(target).or_else(|cmd_err| {
+            open_with_shell(target).map_err(|shell_err| {
+                format!("{cmd_err}；ShellExecute 兜底也失败：{shell_err}")
+            })
+        }).or_else(|both_err| {
+            // 最后一条路：老牌 rundll32（拿不到回执，只能当兜底）
             Command::new("rundll32.exe")
                 .arg("url.dll,FileProtocolHandler")
                 .arg(target)
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map(|_| ())
-                .map_err(|e| format!("{first_err}；rundll32 兜底也失败：{e}"))
+                .map_err(|e| format!("{both_err}；rundll32 兜底也失败：{e}"))
         })
     }
 
@@ -59,6 +64,24 @@ pub fn open_external(url: String) -> Result<(), String> {
             .map_err(|e| format!("打开浏览器失败：{e}"))?;
         Ok(())
     }
+}
+
+/// `cmd /C start "" "<url>"`：交给独立进程去做 shell 交接。
+///
+/// ⚠️ 参数必须**分开交给 `Command::args`**，让 Rust 自己加引号：写成
+/// `format!("\"{target}\"")` 再当参数传，会被再套一层引号变成 `\"https://…\"`，
+/// cmd 会把 URL 当文件名 → 弹「Windows 找不到文件 'https://…'」。
+#[cfg(windows)]
+fn open_via_cmd_start(target: &str) -> Result<(), String> {
+    if target.contains('"') || target.contains('\r') || target.contains('\n') {
+        return Err("链接中包含不安全字符（引号/换行）".to_string());
+    }
+    Command::new("cmd")
+        .args(["/C", "start", "", target])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("cmd start 打开失败：{e}"))
 }
 
 /// `ShellExecuteW` 打开 URL；失败时把 Win32 错误码带回去（便于排障）。

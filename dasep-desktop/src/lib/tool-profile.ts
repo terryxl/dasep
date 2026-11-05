@@ -33,7 +33,9 @@ export interface ToolProfile {
  *
  * 2026-10-16 办公场景调整（原只读五件套 → 办公高频十一件套）：在文件操作
  * read/write/edit/glob/grep 之上，纳入办公高频的 web 检索类与交互规划类：
- *  - read_image（看图/读截图）、web_search（资料检索）：权限矩阵三档全 allow，安全；
+ *  - read_image（看图/读截图）：权限矩阵三档全 allow，安全；
+ *  - web_search（2026-11-04 P0 下线）：DSH 侧未注册（需 DeepSeek 官方 key），权限矩阵对应格子
+ *    保留 allow 作为 P1 恢复时的预留——工具不存在时矩阵根本不参与判定，故不改决策值；
  *  - web_fetch（抓网页，用户「访问网站拿标题/关键词/描述」的原始场景）：可见性由本表给、
  *    可调性由权限档管——只读档 deny（有明确 reason「只读模式禁止抓取」，不会进 not-found
  *    循环）、可写档 ask（弹授权条）、完全访问 allow；
@@ -47,7 +49,7 @@ export interface ToolProfile {
 export const LIGHT_TOOL_IDS = [
     'read', 'write', 'edit', 'glob', 'grep', // 文件操作五件套
     'read_image', // 看图 / 读截图（办公高频）
-    'web_search', 'web_fetch', // web 检索类（办公高频）
+    'web_fetch', // web 检索类（web_search 未注册，见 2026-11-04 P0）
     // ⚠️ 2026-10-16 从保留集移除 todo_write：模型看到它就会自作主张「写待办/保存结果」，
     // 而办公任务（检索/整理）不需要它；移除后模型从源头看不到该工具，不再出现
     // 「为什么又调用 todo_write」。not-found 兜底仍在（幻觉调用会被拦 + 按轮计数）。
@@ -70,8 +72,8 @@ export const STRONG_PROFILE: ToolProfile = { id: 'strong', effort: 'high' }
 
 /**
  * 「外部能力」信号族——命中任一 ⇒ 强力档。三类：命令行 / 并行 / 编排。
- * - ⚠️ 2026-10-16 修正：**「联网 / 外部数据」信号已从本族移除**。web 检索类（web_search /
- *   web_fetch）已纳入 light 保留集（见 LIGHT_TOOL_IDS，办公高频），「访问网站 / 爬取网页 /
+ * - ⚠️ 2026-10-16 修正：**「联网 / 外部数据」信号已从本族移除**。web 检索类 web_fetch
+ *   已纳入 light 保留集（见 LIGHT_TOOL_IDS，办公高频；web_search 已下线），「访问网站 / 爬取网页 /
  *   调接口拿数据」这类任务 light 档即可完成（web_fetch 的可调性由权限矩阵管：只读 deny /
  *   可写 ask / 完全访问 allow），再触发升级只会把工具集撑到 24 个全量、白烧 token
  *   （实测：『帮我访问网站…』首轮 light 9 工具、pre-step 判 strong 后第二轮变 24 工具）。

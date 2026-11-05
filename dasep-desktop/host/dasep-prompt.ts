@@ -129,7 +129,7 @@ function buildRuntimeContextText(sessionId?: string): string {
     'DASEP Runtime Permissions',
     `Current permission: ${mode}`,
     boundaryLine,
-    '2. Web tools (web_fetch / web_search) and workspace-internal file ops are already covered. Do NOT add sandbox_permissions / justification, and never escalate privileges yourself.',
+    '2. The web_fetch tool and workspace-internal file ops are already covered. Do NOT add sandbox_permissions / justification, and never escalate privileges yourself.',
     '3. The workspace/temp boundary restricts ONLY writes. Reading at any path is always free. If a write truly must go OUTSIDE the workspace/temp directory, STOP and ask the user to switch permission mode.',
     '4. Per-call approval needed for: destructive edits (rm -rf, Remove-Item -Recurse, git reset --hard), shell network commands (curl/pip/npm/git push), plugin install, touching protected config (~/.dasep/**, .git/). One approval = one call; pause pending, stop if rejected.',
     '5. Read-only session: all file-write / command executions blocked. Do not retry; prompt user to switch permission mode.',

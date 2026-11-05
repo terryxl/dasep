@@ -2269,14 +2269,14 @@
 **实际结果：** ____________  **结论：** ☐ 通过 ☐ 失败 ☐ 阻塞
 **关联：** §25 待办提醒、`employee-rpc.ts#taskPendingSummary`、`frontend/lib/pending-watch.ts`
 
-### TC-225：装配降级收窄到默认 9 个工具
+### TC-225：装配降级收窄到默认 8 个工具
 **前置**：制造员工库 / 会话查询失败（DB 抖动）。
 
 **操作步骤：**
 1. 在员工会话里发一条消息，观察该轮可用工具。
 
 **预期结果：**
-- 工具被收窄到默认 9 个：`read / read_image / grep / glob / write / edit / str_replace_editor / web_search / web_fetch`。
+- 工具被收窄到默认 8 个：`read / read_image / grep / glob / write / edit / str_replace_editor / web_fetch`（`web_search` 于 2026-11-04 P0 下线，DSH 侧未注册）。
 - Lead 专属工具从 wire 摘除；协作工具保留（员工专属面，execute 侧另有身份校验）。
 - 日志 `降级装配：工具已收窄到默认能力（不含 Lead 专属工具）`，带 `kept / removed`；pre-step 另有一条 warn 说明「不在 pre-step 落 restrict」（防误裁主程序会话）。
 - 失败判据：降级那一轮员工拿到 shell 或全量本地工具（越权）；或**收得过头**把主程序会话的工具裁掉。

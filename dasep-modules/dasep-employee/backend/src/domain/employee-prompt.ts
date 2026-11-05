@@ -88,9 +88,9 @@ export const EMPLOYEE_SECTION_NAMES = {
 } as const
 
 const MODE_LABEL: Record<EmployeePromptMode, string> = {
-  'read-only': '只读',
+  'read-only': '仅可查看',
   'workspace-write': '工作区可写',
-  'danger-full-access': '完全控制',
+  'danger-full-access': '完全权限',
 }
 
 const MODE_MEANING: Record<EmployeePromptMode, string> = {
@@ -331,7 +331,7 @@ export function buildEmployeeToolsSection(
   if (!names.has('write') && !names.has('edit') && !names.has('str_replace_editor')) {
     hints.push('本会话不能写文件：结果直接写在回复正文里，不要承诺「我存成文件了」。')
   }
-  if (!names.has('web_fetch') && !names.has('web_search')) {
+  if (!names.has('web_fetch')) {
     hints.push('本会话不能联网：需要外部信息时说明「我这边查不了外网」，不要凭印象编造链接或数据。')
   }
   if (names.has('todo_write') || names.has('update_goal')) {

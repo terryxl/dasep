@@ -231,3 +231,10 @@
   config:
     backend: sqlite
 
+# ⚠️ web_search 的关闭**不在本 overlay**：tool-web 实际由 agent-preset 在 agent 作用域装配
+# （见 scripts/preset-dasep.yml 的 tool-web 子行），顶层 `- id:` 覆盖命中不了 preset 子条目
+# —— 与 scripts/dev-all.js#injectSlidingWindowIntoPreset 头注释踩过的坑同源。
+# 关闭原因：web-search-deepseek 每次检索都是一次独立的 DeepSeek 官方 LLM 请求，需要
+# DEEPSEEK_API_KEY，而 dasep 自研前端模型页只写 <PROVIDER>_API_KEY，装机后必缺这把 key。
+# P1 接入自建检索源时，把 preset 里的 search 开回 true + 改 web.searchProvider 即可。
+

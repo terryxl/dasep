@@ -62,6 +62,10 @@ interface ExecutionBlockProps {
   mode: ProcessDisplayMode;
   /** 本轮 token 用量（P2-C 页脚；来自投影层最后一个 assistant-step）。 */
   usage?: ProjectionUsage | null;
+  /** 「准备上下文」占位附注（2026-11-05）：模型限流/失败自动重试进度（如
+   *  「模型限流，自动重试中（第 2/5 次）」）。仅过渡占位阶段（active 且无过程内容）显示，
+   *  让长时间停在占位态的轮次有原因可读，而不是看似无限转圈。 */
+  preparingHint?: string | null;
 }
 
 /** 耗时格式化（分秒）：<60s → `Xs`；否则 `XmYs`。 */
@@ -161,6 +165,7 @@ function ExecutionBlock({
   onExpand,
   mode,
   usage,
+  preparingHint,
 }: ExecutionBlockProps) {
   // 一级：块标题展开态（箭头方向 + execHeadOpen 样式）。
   // 初始展开态 = active（当前执行轮首帧即显示过程区，避免闪烁；折叠由下方 effect 接管）。
@@ -279,7 +284,9 @@ function ExecutionBlock({
       {bodyOpen && (
         <div className={chat.execBody}>
           {showPreparing && (
-            <div className={`${chat.execPreparing} ${chat.execTitleScan}`}>准备上下文…</div>
+            <div className={`${chat.execPreparing} ${chat.execTitleScan}`}>
+              准备上下文…{preparingHint ? ` · ${preparingHint}` : ""}
+            </div>
           )}
           {groups.map((g, i) => (
             <ToolGroup

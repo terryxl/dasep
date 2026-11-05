@@ -98,6 +98,8 @@ dasep 目前把两条轴焊进「三档」UI。**建议保留三档 UI，但内�
 
 ★ = 目前**完全未实现**（P5）；联网相关（P3a/P3b）亦未实现。**当前已落地的只有两格**：「只读硬拦」（P0）与「区外写 = 提权审批」（P2/B1）。
 
+> 2026-11-04：`web_search` 已在 DSH 装配层关闭（`dasep-frontend.patch.yml` 顶层 `tool-web.search: false`）——该工具的检索实现是一次独立的 DeepSeek 官方 LLM 请求，需要 `DEEPSEEK_API_KEY`，而 dasep 自研前端的模型页只写 `<PROVIDER>_API_KEY`，装机后必缺这把 key。上表 `web_search` 三档 allow 保留为 **P1 接入自建检索源时的预留格**：工具未注册时矩阵不参与判定，故不改决策值、不动 18 类验收语料。`web_fetch` 走匿名 HTTP、零 key，保持可用。
+
 #### 配置表：本矩阵的代码侧真源
 
 上表已落成**机器可读配置文件**：**`config/permission-matrix.json`**（运行期 `~/.dasep/config/permission-matrix.json`，

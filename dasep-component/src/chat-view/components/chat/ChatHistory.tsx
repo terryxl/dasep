@@ -92,6 +92,9 @@ export default function ChatHistory({
   working,
   stopped,
   hardStopped,
+  // 实时重试状态（2026-11-05v2）：模型限流/失败自动重试中即时上屏，不依赖静态回溯。
+  retrying,
+  retryFailure,
   onLoadChain,
   sessionId,
   status,
@@ -125,6 +128,12 @@ export default function ChatHistory({
   stopped?: boolean;
   /** 最近一轮是否被 host 硬停（连续调用未启用工具达上限 → 强制输出当前结论）；供该轮显示「已停止 · 能力受限」。 */
   hardStopped?: boolean;
+  /** 模型请求限流/失败自动重试的实时状态（2026-11-05v2）：null=当前无重试；非空=正在重试中
+   *  （含第几次/最大次数/失败码）。供「思考执行」占位即时显示原因，避免干等或空白。 */
+  retrying?: { attempt: number; max: number; code: string; message?: string } | null;
+  /** 当前轮因重试耗尽而最终失败的原因（已绑定到 userSeq，不污染历史轮）；供无输出轮次兜底块
+   *  显示「模型限流，已重试 N 次仍无回复」。 */
+  retryFailure?: { seq: number; attempt: number; max: number; code: string; message?: string } | null;
   /** 用户展开执行过程块时触发：按需加载历史 chain（snapshot 时不构建）。 */
   onLoadChain?: () => void;
   /** 当前会话 id（消息级元数据 dasep_message_meta 的复合键之一）。 */
@@ -426,6 +435,12 @@ export default function ChatHistory({
 
   // 轮次稳定 key（user 消息 id 优先；欢迎语等无 user 的轮用 ai 消息 id）。
   const turnIdOf = (t: Turn): string => t.userMsg?.id ?? t.aiMsg?.id ?? "";
+  // AI 气泡可见性（2026-11-05 灰空泡修复）：失败尝试的流式条目为防闪烁不再立即清除
+  // （见 useChatSession#applyStreamFrame end 分支），可能只有 reasoning 甚至全空 ——
+  // 正文为空且无附件的 aiMsg 不渲染气泡（否则是一块灰色空泡，用户实报），让位给
+  // 兜底执行块 + 终态说明；其 reasoning 内容仍由执行块/投影层展示。
+  const aiMsgVisible = (m: ChatMessage | null | undefined): m is ChatMessage =>
+    m != null && (m.text.trim() !== "" || (m.attachments?.length ?? 0) > 0);
 
   // ── 投影层接入（P0-A）：过程展示（思考 / 工具卡片 / 分组摘要）改由事件投影驱动，
   //    不再依赖 useTurns 的「messages + chain 靠 seq 对齐」。
@@ -444,6 +459,18 @@ export default function ChatHistory({
   }, [projection]);
   const projectTurnOf = (t: Turn): TurnProjection | undefined =>
     t.userMsg?.seq != null ? projByUserSeq.get(t.userMsg.seq) : undefined;
+
+  // 限流/失败自动重试提示（2026-11-05v2）：**优先用 useChatSession 实时拦截的 retrying 状态**，
+  // 一收到 llm/retry 事件立即上屏；不再依赖历史 events 回溯（限流重试时 aiMsg 抖动会让回溯丢失，
+  // 且 useMemo([events]) 重算时机不可控）。仅服务于「当前活跃轮」的占位显示——
+  // ExecutionBlock 的 showPreparing 仅在 active 且无内容时为 true，历史轮 active=false 不会误显示。
+  const preparingHint = useMemo<string | null>(() => {
+    if (!retrying) return null;
+    const progress = `（第 ${retrying.attempt}/${retrying.max} 次）`;
+    return retrying.code === "RATE_LIMIT"
+      ? `模型限流，自动重试中${progress}`
+      : `模型请求失败（${retrying.code}），自动重试中${progress}`;
+  }, [retrying]);
 
   // P1-3：不再做「整轮收起」——老轮的思考/工具链由 ExecutionBlock 按轮默认折叠（只留一行标题），
   // 超长**正文**改由 MessageRow 的「展开全文」按条截断渲染（答案始终可见，同时省 DOM）。
@@ -476,7 +503,60 @@ export default function ChatHistory({
                   onRequestSelect={getRequestSelectCb(turn.userMsg!.id)}
                 />
               )}
-              {turn.aiMsg && (
+              {/* 无 AI 消息轮次的兜底执行块（2026-11-05）：「思考执行」块原本挂在 AI
+                  MessageRow 里，本轮没有产生任何 assistant 条目（限流重试全失败后用户停止 /
+                  提交即报错 / 首个尝试帧未到）时 aiMsg=null → 整块连同虚线凭空消失，
+                  只剩提问气泡（用户实报「那一行就没了」）。这里补一个独立执行块 + 终态说明，
+                  保证「思考执行」是每轮的固定信息位（与 ExecutionBlock alwaysShow 同语义）。
+                  首个流式条目出现后 aiMsg 非空 → 本块让位给 MessageRow 内的常规执行块。 */}
+              {turn.userMsg && !aiMsgVisible(turn.aiMsg) && (() => {
+                const pt: TurnProjection | undefined = projectTurnOf(turn);
+                const ended = typeof pt?.startAt === "number" && typeof pt?.endAt === "number";
+                // 本轮是否因限流重试耗尽而最终失败（精确绑定到当前轮 userSeq，不污染历史轮）。
+                const retryFailed =
+                  !turn.active && retryFailure != null && turn.userMsg?.seq === retryFailure.seq;
+                return (
+                  <>
+                    <ExecutionBlock
+                      groups={pt && processMode !== "compact" ? groupTurn(pt) : EMPTY_GROUPS}
+                      finalAnswer={false}
+                      active={turn.active}
+                      totalMs={ended ? (pt!.endAt as number) - (pt!.startAt as number) : undefined}
+                      startTs={turn.userMsg!.at.getTime()}
+                      alwaysShow
+                      onExpand={onLoadChain}
+                      mode={processMode}
+                      usage={pt?.usage ?? null}
+                      // 仅活跃轮（重试进行中）显示实时提示；ended 后由下方终态说明接管。
+                      preparingHint={turn.active ? preparingHint : null}
+                    />
+                    {retryFailed && (
+                      <div
+                        className={chat.noReplyTip}
+                        aria-label="回复失败"
+                        title={retryFailure.message ?? ""}
+                      >
+                        {ICONS["stop"]}模型限流（429），已自动重试 {retryFailure.attempt}/{retryFailure.max} 次仍无回复，请稍后重试或更换模型
+                      </div>
+                    )}
+                    {!turn.active && !retryFailed && pt !== undefined && (pt.status === "aborted" || pt.status === "interrupted") && (
+                      <div className={chat.noReplyTip} aria-label="已停止" title="本轮已被停止，没有产生回复">
+                        {ICONS["stop"]}已停止，没有产生回复
+                      </div>
+                    )}
+                    {!turn.active && !retryFailed && pt?.status === "error" && pt.endMessage && (
+                      <div
+                        className={chat.noReplyTip}
+                        aria-label="回复失败"
+                        title={pt.endMessage}
+                      >
+                        {ICONS["stop"]}回复失败：{pt.endMessage.length > 120 ? `${pt.endMessage.slice(0, 120)}…` : pt.endMessage}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+              {aiMsgVisible(turn.aiMsg) && (
                 <MessageRow
                   msg={turn.aiMsg}
                   sessionId={sessionId}
@@ -502,6 +582,7 @@ export default function ChatHistory({
                   processMode={processMode}
                   finalAnswer={turn.finalAnswer}
                   active={turn.active}
+                  preparingHint={preparingHint}
                   stopped={stopped === true && turn === turns[turns.length - 1]}
                   hardStopped={hardStopped === true && turn === turns[turns.length - 1]}
                   totalMs={
@@ -839,6 +920,7 @@ const MessageRow = memo(function MessageRow({
   processMode,
   finalAnswer,
   active,
+  preparingHint,
   stopped,
   hardStopped,
   totalMs,
@@ -886,6 +968,8 @@ const MessageRow = memo(function MessageRow({
   finalAnswer?: boolean;
   /** 该轮是否正在执行（当前活跃轮次；仅 AI 消息传入）。 */
   active?: boolean;
+  /** 「准备上下文」占位附注（限流/失败自动重试进度，2026-11-05）：仅过渡占位阶段显示。 */
+  preparingHint?: string | null;
   /** 该轮是否以「用户停止」结束（仅 AI 消息传入）——操作行显示「已停止」标记。 */
   stopped?: boolean;
   /** 该轮是否被 host 硬停（连续调用未启用工具达上限，仅 AI 消息传入）——操作行显示「已停止 · 能力受限」标记。 */
@@ -1631,6 +1715,7 @@ const MessageRow = memo(function MessageRow({
           groups={processGroups ?? EMPTY_GROUPS}
           finalAnswer={finalAnswer ?? false}
           active={active ?? false}
+          preparingHint={preparingHint}
           totalMs={totalMs}
           startTs={startTs}
           alwaysShow={alwaysShow ?? false}

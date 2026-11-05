@@ -526,7 +526,7 @@ async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; tea
  *   那等于员工会话回落到主程序提示词 + **全量本地工具**（含 shell / 写盘），
  *   与「员工权限只来自员工配置（fail-closed）」直接矛盾（2026-11-03 复查确认的 fail-open）。
  *   上层对 degraded 的处理：有「上次成功解析」的缓存就按缓存白名单收窄，
- *   没有就按新建员工的默认 9 个工具收窄 —— 宁可少给，不可多给。
+ *   没有就按新建员工的默认 8 个工具收窄 —— 宁可少给，不可多给。
  */
 type CapabilityLookup =
   | { readonly kind: 'employee'; readonly cap: EmployeeCapability }
@@ -537,7 +537,7 @@ type CapabilityLookup =
  * 会话 → 员工能力的最近一次成功解析（进程内，LRU 式截断）。
  *
  * 为什么要缓存：降级时要「尽量按这个员工真实的配置收窄」。DB 抖一下就把员工从
- * 「read+write+web_fetch」收窄到默认 9 个还算温和；但若连会话归属都不知道，
+ * 「read+write+web_fetch」收窄到默认 8 个还算温和；但若连会话归属都不知道，
  * 只能上默认值。有了缓存，同一进程内已跑过一轮的会话在抖动期间保持原权限。
  */
 const LEARNED_CAP_MAX = 256
@@ -592,7 +592,7 @@ async function lookupEmployeeCapability(sessionId: string): Promise<CapabilityLo
     return { kind: 'employee', cap }
   } catch (err) {
     // 有「上次成功解析」的记录 → 按它继续（它就是这条会话的真相，只是数据源暂时不可用）。
-    // 没有记录 → 三态里的 degraded：上层只把 wire 工具收窄到默认 9 个，
+    // 没有记录 → 三态里的 degraded：上层只把 wire 工具收窄到默认 8 个，
     // **不**在 pre-step 落 restrict（此时连「是不是员工会话」都不知道，误裁会砸掉主程序的工具）。
     const cached = learnedCapability.get(sessionId)
     if (cached !== undefined) {
@@ -1118,7 +1118,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
             const cap = lookup.kind === 'employee' ? lookup.cap : undefined
             // ② wire tools 过滤（P2/S30 三分支）：
             //    员工会话 → 白名单裁剪但协作工具常驻（employeeDenyTools 第三参豁免）；
-            //    降级（查库失败且无缓存）→ 收窄到「新建员工默认 9 个工具」∪ 协作工具；
+            //    降级（查库失败且无缓存）→ 收窄到「新建员工默认 8 个工具」∪ 协作工具；
             //    非员工会话 → 协作工具是员工专属面，从 wire 摘除（幻觉调用由 execute 内身份校验兜底）。
             if (Array.isArray(result.tools)) {
               if (cap !== undefined) {

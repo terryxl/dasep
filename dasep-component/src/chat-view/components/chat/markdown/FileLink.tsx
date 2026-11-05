@@ -204,13 +204,32 @@ function FileLink({ href }: { href: string }) {
     }
   };
 
+  /**
+   * 先问「宿主能不能在应用内分屏打开」（聊天页挂的钩子：`__dasepOpenFileInSplit`）。
+   * 分屏接管 → 返回 true，调用方就不再走系统默认程序；
+   * 没有钩子（模块前端 / 其它页面）或抛错 → false，退回原来的打开方式。
+   */
+  const tryOpenInSplit = (line: number | undefined): boolean => {
+    const hook = (
+      window as unknown as { __dasepOpenFileInSplit?: (r: { path: string; line?: number }) => boolean }
+    ).__dasepOpenFileInSplit;
+    if (typeof hook !== "function") return false;
+    try {
+      return hook({ path: abs, line }) === true;
+    } catch {
+      return false;
+    }
+  };
+
   /** 系统默认应用打开（不传 line → 后端跳过 VS Code 优先，直接 start）。 */
   const onOpenDefault = async () => {
+    if (tryOpenInSplit(undefined)) return;
     await openLocalFile(abs, undefined, "chat/markdown/FileLink.tsx#onOpenDefault");
   };
 
   /** 文本类型：优先尝试带行号打开（VS Code --goto）。 */
   const onOpenText = async () => {
+    if (tryOpenInSplit(parsed.line)) return;
     await openLocalFile(abs, parsed.line, "chat/markdown/FileLink.tsx#onOpenText");
   };
 

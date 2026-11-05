@@ -62,9 +62,9 @@ export const PERMISSION_MODES: readonly SandboxMode[] = ['read-only', 'workspace
  * 的 OPTIONS 里，那是解释行为的另一套口径，不要合并。）
  */
 export const PERMISSION_LABELS: Record<SandboxMode, string> = {
-  'read-only': '只读',
-  'workspace-write': '可写',
-  'danger-full-access': '完全控制',
+  'read-only': '仅可查看',
+  'workspace-write': '工作区可写',
+  'danger-full-access': '完全权限',
 }
 
 /**

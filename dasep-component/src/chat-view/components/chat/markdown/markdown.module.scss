@@ -48,8 +48,10 @@
   word-break: break-all;
 }
 
-/* 链接 */
-.link { color: var(--brand, #3b82f6); text-decoration: none; }
+/* 链接：正文外链、任务内链、以及「文本模式」下可点的文件路径统一样式。
+ * cursor: pointer 必须有 —— 文件路径那种 <a> 没有 href，浏览器默认给的是文本光标，
+ * 用户根本看不出这里能点。 */
+.link { color: var(--brand, #3b82f6); text-decoration: none; cursor: pointer; }
 .link:hover { text-decoration: underline; }
 
 /* 分割线 */

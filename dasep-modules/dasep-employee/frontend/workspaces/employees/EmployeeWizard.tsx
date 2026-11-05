@@ -53,8 +53,7 @@ const ALL_CAPABILITIES: { value: string; label: string }[] = [
   { value: 'bash', label: 'bash · Bash' },
   // 代码执行
   { value: 'run_code', label: 'run_code · 执行代码' },
-  // 联网
-  { value: 'web_search', label: 'web_search · 联网搜索' },
+  // 联网（web_search 于 2026-11-04 P0 下线：DSH 侧未注册，不再提供给用户勾选）
   { value: 'web_fetch', label: 'web_fetch · 抓取网页' },
   // 委派
   { value: 'subagent', label: 'subagent · 派子代理' },
@@ -85,13 +84,13 @@ const ALL_CAPABILITIES: { value: string; label: string }[] = [
 /**
  * 新建数字员工时的**默认能力白名单**（2026-11-03 用户口径）：
  *   · 文件操作：read / read_image / grep / glob / write / edit / str_replace_editor
- *   · 网页：web_search（联网搜索）+ web_fetch（抓取网页）
+ *   · 网页：web_fetch（抓取网页）
  * 编辑既有员工时按库里原值预填，不被这条默认改写；空名单 = 一个本地工具都不给
  * （fail-closed，见项目 MEMORY「员工权限只来自员工配置」）。
  */
 const DEFAULT_CAPABILITIES: string[] = [
   'read', 'read_image', 'grep', 'glob', 'write', 'edit', 'str_replace_editor',
-  'web_search', 'web_fetch',
+  'web_fetch',
 ]
 
 /**
@@ -345,9 +344,9 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
           <label className={styles.pubField}>
             <span className={styles.pubLabel}>沙箱模式（限制文件与命令执行权限：只读=仅可读取；可写=工作区内写入；完全控制=不受限，最高权限）</span>
             <select className={styles.pubSelect} value={wSandbox} onChange={(e) => setWSandbox(e.target.value)}>
-              <option value="read-only">只读</option>
-              <option value="workspace-write">可写</option>
-              <option value="danger-full-access">完全控制</option>
+              <option value="read-only">仅可查看</option>
+              <option value="workspace-write">工作区可写</option>
+              <option value="danger-full-access">完全权限</option>
             </select>
           </label>
           <label className={styles.pubField}>

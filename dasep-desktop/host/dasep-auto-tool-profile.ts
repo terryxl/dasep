@@ -567,7 +567,7 @@ export function filterAssemblySections(
  *  - 文案超阈值才压（短文案原样，不画蛇添足）；
  *  - 取首句（首个句子终止符或换行前）保留核心语义；首句仍超长再硬截断加省略号；
  *  - 核心工具（read/write/edit/glob/grep/read_image）阈值放宽（模型必须理解得准），
- *    其余工具（web_fetch/web_search/todo_write/ask_user_question/present 等胖参数工具）收紧；
+ *    其余工具（web_fetch/todo_write/ask_user_question/present 等胖参数工具）收紧；
  *  - 非对象 / 无 name / 解析失败的项原样保留；整体失败由调用方 catch（不打断装配）。
  *
  * 为什么不用「静态瘦身副本」：vendor schema 会升级，硬编码一份新版 schema 会漂移；

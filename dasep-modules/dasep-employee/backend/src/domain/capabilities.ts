@@ -85,7 +85,8 @@ export function normalizeCapabilityAllowlist(
 /**
  * 新建员工时的默认能力白名单（2026-11-03 用户口径）。
  *
- * 9 个工具 = 文件读写（read/read_image/grep/glob/write/edit/str_replace_editor）+ 联网（web_search/web_fetch）。
+ * 8 个工具 = 文件读写（read/read_image/grep/glob/write/edit/str_replace_editor）+ 联网（web_fetch）。
+ * web_search 于 2026-11-04 P0 下线：DSH 侧未注册（需 DeepSeek 官方 key），留着只会是无效白名单项。
  *
  * ⚠️ 与前端 `frontend/workspaces/employees/EmployeeWizard.tsx#DEFAULT_CAPABILITIES` **必须逐字一致**：
  * 那边是「新建向导默认勾选」，这边是「装配降级兜底」（员工库读不到那一轮按这份默认收窄）。
@@ -93,7 +94,7 @@ export function normalizeCapabilityAllowlist(
  */
 export const DEFAULT_EMPLOYEE_CAPABILITIES: readonly string[] = [
     'read', 'read_image', 'grep', 'glob', 'write', 'edit', 'str_replace_editor',
-    'web_search', 'web_fetch',
+    'web_fetch',
 ]
 
 /**

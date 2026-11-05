@@ -1,0 +1,169 @@
+/* 聊天页「左内容 + 右分屏」的布局骨架（配合 pages/Chat.tsx）。
+ *
+ * 结构：两列各自纵向排列 —— 左列 = 标题栏 / tab / 历史 / 输入框；
+ * 右列 = 分屏顶栏 / 分屏正文。两列顶栏同高（35px，含 1px 底边线），
+ * 底边线因此在同一水平线上，看起来就是一条贯穿整窗的分隔线。
+ */
+
+.row {
+  display: flex;
+  flex-direction: row;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* 左列：历史 / 输入框原本就是纵向排布，这里只负责占位与不塌缩。 */
+.main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 拖拽条：贴在分屏左边框上，左右拖动改分屏宽度。命中区 6px、整列高度；
+ * 默认只画 1px 分隔线，悬停/拖动时高亮成主色。 */
+.splitter {
+  flex: 0 0 6px;
+  width: 6px;
+  align-self: stretch;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  user-select: none;
+  touch-action: none;
+}
+
+.splitter::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  /* 往上多画 8px：抵掉聊天页根节点的上内边距，让竖线顶到窗口最上沿 */
+  top: -8px;
+  bottom: 0;
+  width: 1px;
+  background: var(--surface-line, #2e2e2e);
+  transition: background 0.12s ease, width 0.12s ease;
+}
+
+.splitter:hover::after,
+.splitter:active::after {
+  left: 1px;
+  width: 3px;
+  background: var(--brand, #4d6bfe);
+}
+
+/* 右列：分屏顶栏 + 正文。默认 46%（上限 680px），拖拽后由内联 width 覆盖。
+ * flex: 0 0 auto → 右边缘直接贴窗口右边，不留空隙。 */
+.paneCol {
+  flex: 0 0 auto;
+  width: min(46%, 680px);
+  min-width: 280px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  /* 不画 border-left：左侧分隔线由 .splitter::after 单独提供，
+     两处都画会出现「两条竖线」（2026-11-05 用户反馈）。 */
+  overflow: hidden;
+}
+
+@media (max-width: 900px) {
+  .paneCol {
+    width: 42%;
+    min-width: 260px;
+  }
+}
+
+/* 分屏顶栏：与聊天标题栏同高（35px，含底边线），两条线连成一条。 */
+.paneHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 35px;
+  box-sizing: border-box;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--line-soft, #2e2e2e);
+  flex-shrink: 0;
+  /* 域名 / 完整地址要能鼠标选中复制（body 默认 user-select:none，这里局部放行） */
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* 顶栏里的文字（含被省略号截断的路径）同样可选；按钮保持不可选，避免拖选时误触 */
+.paneName,
+.panePath {
+  cursor: text;
+}
+
+.paneName {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text, #e8e8e8);
+  max-width: 45%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.panePath {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-3, #8b93a1);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl; /* 路径太长时优先保留末尾（文件名那一段） */
+  text-align: left;
+}
+
+.paneActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.paneBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3, #8b93a1);
+  cursor: pointer;
+}
+
+.paneBtn:hover:not(:disabled) {
+  background: var(--hover, rgba(255, 255, 255, 0.06));
+  color: var(--text, #e8e8e8);
+}
+
+.paneBtn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.paneFallback {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--text-3, #8b93a1);
+}
+
+/* 标题栏右侧的「分屏」开关：沿用标题栏按钮的视觉（尺寸/悬停由 chat.titleEdit 提供），
+ * 这里只补一个「已展开」的高亮态。 */
+.toggleOn {
+  color: var(--brand, #4d6bfe);
+  background: color-mix(in srgb, var(--brand, #4d6bfe) 16%, transparent);
+}

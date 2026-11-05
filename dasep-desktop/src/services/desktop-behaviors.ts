@@ -23,7 +23,11 @@ export function setupDesktopBehaviors(): void {
  * 组件里显式调用这个桥，永远走同一条壳命令。
  */
 function exposeOpenExternal(): void {
-  (window as unknown as Record<string, unknown>).__dasepOpenExternal = openExternal;
+  const w = window as unknown as Record<string, unknown>;
+  // 常规入口：优先应用内分屏，其次系统浏览器
+  w.__dasepOpenExternal = openExternal;
+  // 强制系统浏览器（分屏头部「在系统浏览器打开」用），绕开分屏钩子避免自己套自己
+  w.__dasepOpenExternalSystem = openInSystemBrowser;
 }
 
 /**
@@ -156,12 +160,32 @@ function routeExternalLinks(): void {
   window.addEventListener("auxclick", handler as unknown as EventListener, { capture: true });
 }
 
-/** 用系统浏览器打开外链（非 Tauri 环境退回 `window.open`）。
+/** 打开外链：**优先应用内右侧分屏**，没人接管才交给系统浏览器。
  *
- * 返回 `true` = 已经交出去（浏览器打开 / 新窗口），`false` = 全都失败（此时链接已进剪贴板）。
- * 模块前端可以据此给用户一句可见的提示，而不是「点了没反应」。
+ * 为什么不再直接甩给系统浏览器：壳里那条交接（Rust `open_external`）在部分 Windows
+ * 环境会「调用返回成功、浏览器没打开」；聊天页挂一个 `__dasepOpenInSplit` 钩子后，
+ * 链接就在应用内分屏渲染，点了必然有反馈。模块前端/其它页面没有这个钩子时，
+ * 自动退回原来的系统浏览器路径。
+ *
+ * 返回 `true` = 已经被某个通道接走；`false` = 全都失败（此时链接已进剪贴板）。
  */
 export async function openExternal(url: string): Promise<boolean> {
+  // 1) 应用内分屏（聊天页在挂载期间注册）
+  const inSplit = (window as unknown as { __dasepOpenInSplit?: (u: string) => boolean })
+    .__dasepOpenInSplit;
+  if (typeof inSplit === "function") {
+    try {
+      if (inSplit(url) === true) return true;
+    } catch (err) {
+      console.warn("[dasep] 分屏打开失败，退回系统浏览器", err);
+    }
+  }
+  // 2) 系统浏览器（原路径）
+  return openInSystemBrowser(url);
+}
+
+/** 强制用系统浏览器打开（跳过应用内分屏）。分屏头部的「在系统浏览器打开」用它。 */
+export async function openInSystemBrowser(url: string): Promise<boolean> {
   if (!inTauri()) {
     const win = window.open(url, "_blank", "noopener,noreferrer");
     if (win !== null) return true;

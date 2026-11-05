@@ -174,6 +174,13 @@ export interface ChatSession {
   /** 最近一轮是否被 host 硬停（连续调用未启用工具达上限 → host 拒绝后续工具调用，强制输出当前结论）；
    *  新一轮开始 / 轮次结束复位。供该轮显示「已停止 · 能力受限」标记（优雅收尾，不再无限转圈）。 */
   hardStopped: boolean;
+  /** 模型请求限流/失败自动重试的实时状态（2026-11-05v2）：null=当前无重试；非空=正在重试中
+   *  （第几次 attempt / 最大次数 max / 失败码 code / 原始报错 message）。事件源头（handleFrame）
+   *  一收到 llm/retry 即时更新 → UI「准备上下文」占位立刻显示原因，不等整轮结束。 */
+  retrying: { attempt: number; max: number; code: string; message?: string } | null;
+  /** 当前轮因重试耗尽而最终失败的原因（绑定到本轮 user/message 的 seq，不污染历史轮）：
+   *  turn/end 时若仍带着「重试中」则固化到此，供无输出轮次兜底块显示终态而非空白。 */
+  retryFailure: { seq: number; attempt: number; max: number; code: string; message?: string } | null;
   hasMore: boolean;
   loadingMore: boolean;
   /** 会话调用链（每次模型交互 + 工具调用记录，按 seq 升序）。 */
@@ -519,6 +526,30 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   // 最近一轮是否被 host 硬停：连续调用未启用工具达上限 → host 拒绝本回合后续工具调用、
   // 强制模型输出当前结论（优雅收尾）。供 UI 在该轮显示「已停止 · 能力受限」；新一轮开始即复位。
   const [hardStopped, setHardStopped] = useState(false);
+  // 实时重试状态（2026-11-05v2）：模型请求限流/失败时 DSH 按 policy 自动重试，并**实时**发来
+  // llm/retry 事件。这里在事件源头部直接拦截，用独立 state 驱动 UI —— 确保「限流/出错」一旦发生
+  // 就**立即**在界面输出原因（而不是干等转圈、或等整轮结束才回溯）；不依赖投影层、不随流式块
+  // 挂载抖动丢失（限流重试时每次 start→abandoned 会让 aiMsg 在 null/非空间反复跳，投影层回溯会丢）。
+  const [retrying, setRetrying] = useState<{
+    attempt: number;
+    max: number;
+    code: string;
+    message?: string;
+  } | null>(null);
+  // 本轮因重试耗尽而最终失败的原因（精确绑定到当前轮 userSeq，不污染历史轮）：ended 轮次无 AI
+  // 输出时，兜底执行块据此显示「模型限流，已重试 N 次仍无回复」而非空白。
+  const [retryFailure, setRetryFailure] = useState<{
+    seq: number;
+    attempt: number;
+    max: number;
+    code: string;
+    message?: string;
+  } | null>(null);
+  // retrying 的最新值（供 turn/end 闭包读取，避免 useCallback 依赖过期导致读不到最新重试信息）。
+  const retryingRef = useRef<typeof retrying>(null);
+  retryingRef.current = retrying;
+  // 当前活跃轮的 userSeq：user/message 到达时更新；turn/end 时把 retryFailure 绑定到它。
+  const currentTurnSeqRef = useRef<number>(-1);
   // 调用链（每次模型交互 + 工具调用），随 follow 事件追加。
   const [chain, setChain] = useState<ChainEntry[]>([]);
   // 原始事件流（投影层输入）：与 chain 分离，不受「思考执行链」开关控制。
@@ -813,10 +844,31 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       if (type === "turn/end") {
         // 轮次边界：工具计数归零（异常路径下可能有 call 未配 result，别让它长期抬高阈值）。
         pendingToolsRef.current = 0;
+        // 失败尝试收尾不再立即清块（防重试闪烁，见 applyStreamFrame end 分支）→ 轮次结束时
+        // 统一收尾：仍挂着**空**流式条目（无任何可见产出，如限流重试全失败）→ 清掉，
+        // 交给 ChatHistory 的「无输出轮次」兜底执行块渲染；有内容的条目不动（中断定稿
+        // assistant/message 事件随后到达，走 pendingSeq 常规路径）。
+        const leftover = streamRef.current;
+        if (leftover && leftover.text.trim() === "" && (leftover.reasoning ?? "").trim() === "") {
+          streamRef.current = null;
+          setStreaming(false);
+        }
         // 轮次边界：not-found 计数归零（按轮累计语义，与 host 侧 turn 边界检测一致）。
         notFoundRef.current.reset();
         notFoundWarnedRef.current = false;
         setWorking(false);
+        // 本轮若带着「重试中」结束（限流重试耗尽 / 最终失败），把原因绑定到当前轮 userSeq，
+        // 交给 ChatHistory 兜底执行块显示终态（避免空白）；随后清掉「重试中」标记。
+        if (retryingRef.current) {
+          setRetryFailure({
+            seq: currentTurnSeqRef.current,
+            attempt: retryingRef.current.attempt,
+            max: retryingRef.current.max,
+            code: retryingRef.current.code,
+            message: retryingRef.current.message,
+          });
+        }
+        setRetrying(null);
         // ⚠️ 此处**不复位** hardStopped：其显示条件是「本轮已结束（!active）且被硬停」——
         // turn/end 后正是标记该出现的时机；复位交给新一轮开始（submit / user/message）。
         // 本轮是否为「用户手动停止」：DSH 收敛中断时把 reason 记为
@@ -873,9 +925,14 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       }
       // turn/start：DSH 开始处理下一条排队消息（FIFO）→ 移出本地镜像第一条（已被 claim）。
       // 仅镜像非空时移除——普通发送（非排队）的回合此时镜像为空，不受影响。
-      if (type === "turn/start" && queuedRef.current.length > 0) {
-        queuedRef.current = queuedRef.current.slice(1);
-        setQueuedFollowups([...queuedRef.current]);
+      if (type === "turn/start") {
+        // 新一轮开始：清掉上一轮残留的重试标记（无论是否排队消息触发的 turn）。
+        setRetrying(null);
+        setRetryFailure(null);
+        if (queuedRef.current.length > 0) {
+          queuedRef.current = queuedRef.current.slice(1);
+          setQueuedFollowups([...queuedRef.current]);
+        }
       }
       // surfaceOp=replace：移除视图中 seq ∈ [startSeq,endSeq] 的已渲染消息（compact 折叠前缀）。
       const op = asRecord(rec.surfaceOp);
@@ -1066,21 +1123,22 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         if (kind === "committed" && asStr(outcome?.eventType) === "assistant/message") {
           // 等对应的 assistant/message 持久事件到达后再删流式块、渲染定稿。
           pendingSeqRef.current = asNum(outcome?.seq) ?? null;
-        } else if (kind === "abandoned") {
-          // attempt 提交失败（DSH 必然随后 throw → turn/end error/aborted 兜底，见 vendor
-          // agent-loop agent.ts#step catch）：这里只记异常日志 + 删流式块，
-          // 错误提示由 turn/end 分支统一输出（不在此 setError，避免误报用户停止场景）。
-          log.warn("模型回复未产出（attempt 提交失败）", {
-            op: "stream-abandoned",
-            where: "useChatSession.ts#applyStreamFrame",
-            fields: { attemptId: attemptId ?? null },
-          });
-          streamRef.current = null;
-          setStreaming(false);
         } else {
-          // committed + assistant/attempt：无可见文本定稿（如纯工具调用回合）→ 正常，静默清块。
-          streamRef.current = null;
-          setStreaming(false);
+          // abandoned / committed + assistant/attempt = **失败尝试收尾**（429 限流重试、
+          // attempt 提交失败；见 vendor agent-loop agent.ts：settle('assistant/attempt')
+          // 只出现在 error/abort 分支，正常工具回合走 assistant/message 定稿）。
+          // 🔥 此处**不再立即清块**（2026-11-05 用户实测：GLM 限流连续重试时，每次重试
+          // start→settle 一个来回，清块会让「思考执行」头行随重试反复卸载/重挂——
+          // 表现为执行块隐藏↔显示闪烁多次、最终整行消失只剩提问气泡）。
+          // 保留条目：下一次重试的 start 帧会换新条目（无感替换）；轮次收尾统一清理
+          // （turn/end 分支：error/max-tokens 照旧清块，aborted/completed 清**空**条目）。
+          if (kind === "abandoned") {
+            log.warn("模型回复未产出（attempt 提交失败，保留流式条目待重试/收尾）", {
+              op: "stream-abandoned",
+              where: "useChatSession.ts#applyStreamFrame",
+              fields: { attemptId: attemptId ?? null },
+            });
+          }
         }
       }
     },
@@ -1200,6 +1258,25 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           // 真实链路活动：刷新静默看门狗计时（snapshot 不算，见 touchActivity）。
           touchActivity();
           applyEvent(ev);
+          // ── 实时重试拦截（2026-11-05v2）：限流/失败自动重试原因即时上屏，不等整轮结束 ──
+          const evType = asStr(ev.type);
+          if (evType === "user/message") {
+            const us = asNum(ev.seq);
+            if (us !== undefined) currentTurnSeqRef.current = us;
+          } else if (evType === "llm/retry") {
+            // DSH 自动重试（限流 RATE_LIMIT / 空响应 / 超时等）时，每条重试实时发来该事件。
+            // 立即更新独立 state → UI「准备上下文」占位随即显示「模型限流，自动重试中（第 N/M 次）」，
+            // 不再依赖投影层回溯、也不随 aiMsg 在 null/非空间抖动而丢失。
+            const d = asRecord(ev.data);
+            const retry = asNum(d?.retry);
+            const max = asNum(d?.maxRetries);
+            const failure = asRecord(d?.failure);
+            const code = asStr(failure?.code) || "UNKNOWN";
+            const message = asStr(failure?.message) || undefined;
+            if (retry !== undefined) {
+              setRetrying({ attempt: retry, max: max ?? retry, code, message });
+            }
+          }
           pushEventRecord(ev);
         }
         flush();
@@ -2164,6 +2241,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     working,
     stopped,
     hardStopped,
+    /** 模型请求限流/失败自动重试的实时状态（2026-11-05v2）：null=当前无重试；非空=正在重试中
+     *  （含第几次/最大次数/失败码）。供「思考执行」占位即时显示原因，避免干等或空白。 */
+    retrying,
+    /** 当前轮因重试耗尽而最终失败的原因（绑定到 userSeq，不污染历史轮）；供无输出轮次兜底块
+     *  显示「模型限流，已重试 N 次仍无回复」。 */
+    retryFailure,
     hasMore,
     loadingMore,
     chain,

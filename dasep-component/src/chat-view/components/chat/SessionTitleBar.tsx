@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import chat from "../../styles/chat.module.scss";
 import { IconPencil, toast } from '@dasep-ai/component'
 import { createRpcClient } from "../../services/client.ts";
@@ -21,7 +21,14 @@ const log = getDefaultLogger("dasep-ui.session-title-bar");
  * 标题来源与左侧栏**同一份数据**（共享 store 的 `metaRows.user_title`），所以在侧栏改名、
  * 在这里改名，两边立刻一致；不需要额外的会话级 RPC 查询。
  */
-export default function SessionTitleBar({ sessionId }: { sessionId: string | null }) {
+export default function SessionTitleBar({
+  sessionId,
+  actions,
+}: {
+  sessionId: string | null;
+  /** 标题栏右侧操作区（如聊天页的「分屏」开关）。标题仍保持整窗居中。 */
+  actions?: ReactNode;
+}) {
   const { sessions, metaRows } = useSessionList();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -68,51 +75,57 @@ export default function SessionTitleBar({ sessionId }: { sessionId: string | nul
 
   return (
     <div className={chat.titleBar}>
-      {editing ? (
-        <input
-          className={chat.titleInput}
-          autoFocus
-          value={draft}
-          aria-label="修改会话标题"
-          placeholder="输入会话标题…"
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              // 提交交给 onBlur，保证只有一条写入路径（不会 Enter + blur 写两次）。
-              e.currentTarget.blur();
-            } else if (e.key === "Escape") {
-              cancelRef.current = true;
-              e.currentTarget.blur();
-            }
-          }}
-          onBlur={() => {
-            if (cancelRef.current) {
-              cancelRef.current = false;
-              setEditing(false);
-              return;
-            }
-            void commit();
-          }}
-        />
-      ) : (
-        <>
-          <span className={chat.titleText} title={title}>
-            {title}
-          </span>
-          {sessionId && (
-            <button
-              type="button"
-              className={chat.titleEdit}
-              aria-label="修改标题"
-              title="修改标题"
-              onClick={() => startEdit()}
-            >
-              <IconPencil />
-            </button>
-          )}
-        </>
-      )}
+      {/* 左占位：与右侧操作区等宽，保证标题在整个窗口里居中 */}
+      <div className={chat.titleSide} aria-hidden="true" />
+      <div className={chat.titleCenter}>
+        {editing ? (
+          <input
+            className={chat.titleInput}
+            autoFocus
+            value={draft}
+            aria-label="修改会话标题"
+            placeholder="输入会话标题…"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                // 提交交给 onBlur，保证只有一条写入路径（不会 Enter + blur 写两次）。
+                e.currentTarget.blur();
+              } else if (e.key === "Escape") {
+                cancelRef.current = true;
+                e.currentTarget.blur();
+              }
+            }}
+            onBlur={() => {
+              if (cancelRef.current) {
+                cancelRef.current = false;
+                setEditing(false);
+                return;
+              }
+              void commit();
+            }}
+          />
+        ) : (
+          <>
+            <span className={chat.titleText} title={title}>
+              {title}
+            </span>
+            {sessionId && (
+              <button
+                type="button"
+                className={chat.titleEdit}
+                aria-label="修改标题"
+                title="修改标题"
+                onClick={() => startEdit()}
+              >
+                <IconPencil />
+              </button>
+            )}
+          </>
+        )}
+      </div>
+      {/* 右侧操作区（分屏开关等）：网格第三列，永远贴行尾 */}
+      <div className={chat.titleActions}>{actions}</div>
     </div>
   );
 }

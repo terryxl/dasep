@@ -359,6 +359,30 @@
   padding: 0 4px;
 }
 
+// 无输出轮次的兜底说明行（2026-11-05）：独立执行块下方的「已停止，没有产生回复 /
+// 回复失败：…」标记。与操作行内 stoppedTag 同款视觉，但**允许换行**（error 轮的
+// endMessage 可能很长，如 429 原文）并带上下间距（直接挂在轮容器下，不在 meta 行内）。
+.noReplyTip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0 6px;
+  padding: 0 4px;
+  opacity: 0.6;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-all;
+  svg {
+    flex-shrink: 0;
+    // ⚠️ 必须给死尺寸：icons.tsx 的 <Svg> 只带 viewBox、不带 width/height，
+    // 尺寸全靠宿主 CSS。这里原来只写了 flex-shrink: 0，SVG 退回默认 300×150，
+    // 里面 12×12 视口单位的 <rect> 就被撑成一个巨大的灰方块（2026-11-05 实报）。
+    width: 14px;
+    height: 14px;
+  }
+}
+
 .act {
   position: relative;
   display: inline-flex;
@@ -1768,15 +1792,43 @@
 // 独立组件 components/chat/SessionTitleBar.tsx：标题居中（粗体大号）+ 行尾编辑图标。
 // 后续要往里加东西（面包屑 / 状态标记 / 操作）直接加在 .titleBar 里。
 .titleBar {
-  display: flex;
+  // 三栏网格：左占位 / 标题（居中）/ 右侧操作区。标题始终在整窗正中，
+  // 右侧操作区不会把标题挤偏；底部分隔线自然贯穿整窗宽。
+  display: grid;
+  grid-template-columns: 1fr minmax(0, auto) 1fr;
   align-items: center;
-  justify-content: center;
   gap: 8px;
   // 页面根左右无内边距 → 这里就是整窗宽；下边框 = 横条下方的 100% 宽分隔线。
   padding: 0 16px 10px;
   margin-bottom: 2px;
   border-bottom: 1px solid var(--line-soft);
   flex-shrink: 0;
+  // 与右侧分屏头部对齐用的高度（内容 24 + 下留白 10 + 边框 1）
+  min-height: 35px;
+  box-sizing: border-box;
+}
+
+/** 左侧占位（与右侧操作区等宽），保证标题在整窗居中。 */
+.titleSide {
+  height: 24px;
+}
+
+/** 标题区：居中排列标题 + 编辑图标。 */
+.titleCenter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/** 标题栏右侧操作区：贴在网格最后一列的行尾。 */
+.titleActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-height: 24px;
 }
 .titleText {
   font-size: 17px;
@@ -2328,8 +2380,8 @@
 .toolGroupBody {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 2px 0 4px;
+  // gap: 4px;
+  // padding: 2px 0 4px;
   width: 100%;
 }
 

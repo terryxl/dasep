@@ -144,10 +144,10 @@ test('toolsToHide：light 摘除「全部 − 核心集」，且排序、只留�
     assert.deepEqual([...hidden].sort(), ['pwsh', 'subagent_fork', 'unknownTool', 'websearch'].sort())
 })
 
-test('toolsToHide：办公高频新成员保留（web 检索 / 看图 / 交互保留，todo_write 已移除）', () => {
-    // 2026-10-16 办公场景调整：read_image / web_search / web_fetch /
-    // ask_user_question / present 纳入 light 核心集，不应被摘除；
-    // todo_write 2026-10-16 从保留集移除（模型看到它就会自作主张写待办）→ 应被摘除。
+test('toolsToHide：办公高频新成员保留（看图 / 抓取 / 交互保留，web_search 与 todo_write 已移除）', () => {
+    // light 核心集：read_image / web_fetch / ask_user_question / present 保留；
+    // todo_write 2026-10-16 移除（模型看到就会自作主张写待办）；
+    // web_search 2026-11-04 P0 下线（DSH 侧未注册）→ 一并从保留集移除，故应被摘除。
     // ⚠️ 输入不含 run_code：它不在 LIGHT_TOOL_IDS，toolsToHide 会摘它；「绝不裁 run_code」
     // 是 filterAssemblyTools 层的特判（ptc 模式唯一工具），不是本函数职责。
     const names = [
@@ -157,7 +157,7 @@ test('toolsToHide：办公高频新成员保留（web 检索 / 看图 / 交互�
         'workflow', 'subagent', 'pwsh',
     ]
     const hidden = toolsToHide(names, 'light')
-    assert.deepEqual([...hidden].sort(), ['pwsh', 'subagent', 'todo_write', 'workflow'].sort())
+    assert.deepEqual([...hidden].sort(), ['pwsh', 'subagent', 'todo_write', 'web_search', 'workflow'].sort())
 })
 
 test('toolsToHide：未知工具名也会被摘（交集在调用方，不在本函数）', () => {
@@ -172,7 +172,7 @@ test('档位 id 与 effort 取值正确', () => {
     assert.equal(LIGHT_PROFILE.effort, 'low')
     assert.equal(STRONG_PROFILE.id, 'strong')
     assert.equal(STRONG_PROFILE.effort, 'high')
-    // 2026-10-16 办公场景：light 核心集 = 文件五件套 + 办公高频（看图/web 检索/交互，todo 已移除）。
+    // light 核心集 = 文件五件套 + 办公高频（看图/web 抓取/交互；todo 与 web_search 已移除）。
     // 2026-10-17 追加业务表四个工具：读（list）/ 落盘（export）/ 写（update / delete）。
     // 引用提问是最高频路径，两读必须常驻；**写两个也必须在** —— 引用一条数据后最常见的
     // 追问就是「改一下 / 删掉」，模型看不见工具就只能回「我无法操作」，链路在提示词前断掉。
@@ -181,7 +181,7 @@ test('档位 id 与 effort 取值正确', () => {
     // 「请调用技能 xxx」，light 下模型看不见它技能就永远激活不了。
     assert.deepEqual([...LIGHT_TOOL_IDS], [
         'read', 'write', 'edit', 'glob', 'grep',
-        'read_image', 'web_search', 'web_fetch',
+        'read_image', 'web_fetch',
         'ask_user_question', 'present',
         'skill',
         'dasep_table_list', 'dasep_export_xlsx',

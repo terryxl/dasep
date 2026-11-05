@@ -1,0 +1,262 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createRpcClient, MarkdownText } from "@dasep-ai/component";
+import css from "../styles/split-pane.module.scss";
+
+/**
+ * 分屏要展示的目标：外链网页 或 本地文件。
+ *
+ * - `url`：模型回复里的网址（`http(s)://…`）。
+ * - `file`：模型回复里的本地文件（`E:\…\a.md`、`src/main.ts`），`line` 来自 `#L24` 这类链接。
+ */
+export type SplitTarget =
+  | { kind: "url"; url: string }
+  | { kind: "file"; path: string; line?: number };
+
+/** 能在分屏里直接按文本渲染的扩展名（其余交给系统默认程序）。 */
+const TEXT_EXT = new Set([
+  "md", "markdown", "txt", "log", "json", "jsonc", "yml", "yaml", "toml", "ini", "conf", "env",
+  "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rb", "go", "rs", "java", "kt", "c", "h",
+  "cpp", "hpp", "cs", "php", "css", "scss", "less", "html", "htm", "sql", "sh", "ps1", "bat",
+  "xml", "vue", "svelte", "gradle", "cmake", "diff", "patch",
+]);
+
+const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico"]);
+
+/** 取扩展名（小写，不含点）。 */
+function extOf(name: string): string {
+  const i = name.lastIndexOf(".");
+  return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** 本地文件读取状态（分屏内的「文件模式」）。 */
+interface FileState {
+  status: "loading" | "ready" | "error";
+  name: string;
+  path: string;
+  size: number;
+  mtimeMs: number;
+  text?: string;
+  dataUrl?: string;
+  tooLarge?: boolean;
+  error?: string;
+}
+
+const rpc = createRpcClient();
+
+/**
+ * 聊天页右侧「分屏预览」的**正文**——独立组件、按需懒加载（见 pages/Chat.tsx 的 `lazy(...)`）。
+ *
+ * 头部（文件名 / 路径 / 刷新 / 外部打开 / 收起）由 Chat 页统一渲染在**页面顶栏那一行**，
+ * 这样分屏顶部与左侧标题栏共用一条分隔线；本组件只负责「把内容显示出来」。
+ *
+ * 为什么要有它：模型回复里的**网址**和**本地文件**如果都交给系统去开，在部分 Windows
+ * 环境里会「调用返回成功、其实什么都没打开」（详见 src-tauri/src/desktop/open.rs 注释）。
+ * 分屏把它们都收进应用内渲染：网址用 iframe，md/代码用 Markdown/纯文本，图片直接显示。
+ */
+export default function SplitPane({
+  target,
+  refreshToken = 0,
+}: {
+  target: SplitTarget | null;
+  /** 外部（顶栏「刷新」按钮）递增这个值即可重新加载内容。 */
+  refreshToken?: number;
+}) {
+  const [loading, setLoading] = useState(false);
+  const [file, setFile] = useState<FileState | null>(null);
+  const textRef = useRef<HTMLPreElement>(null);
+
+  const fileTarget = target !== null && target.kind === "file" ? target : null;
+
+  /* ── 文件模式：读内容（图片为 dataURL，文本解码成字符串）── */
+  useEffect(() => {
+    if (fileTarget === null) {
+      setFile(null);
+      return;
+    }
+    let alive = true;
+    setFile({
+      status: "loading",
+      name: fileTarget.path.split(/[\\/]/).pop() ?? fileTarget.path,
+      path: fileTarget.path,
+      size: 0,
+      mtimeMs: 0,
+    });
+    void rpc
+      .readLocalFile(fileTarget.path)
+      .then((res) => {
+        if (!alive) return;
+        if (!res.ok) {
+          setFile({
+            status: "error",
+            name: res.name,
+            path: res.path,
+            size: res.size,
+            mtimeMs: res.mtimeMs,
+            error: res.error ?? "读取失败",
+          });
+          return;
+        }
+        const ext = extOf(res.name);
+        let dataUrl: string | undefined;
+        let text: string | undefined;
+        if (res.base64 !== undefined && res.tooLarge !== true) {
+          const bytes = base64ToBytes(res.base64);
+          if (IMAGE_EXT.has(ext) || res.mime.startsWith("image/")) {
+            dataUrl = `data:${res.mime || "image/png"};base64,${res.base64}`;
+          } else {
+            // 先按 UTF-8 解码；出现替换符（\uFFFD）就当二进制，退回「用默认程序打开」。
+            const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+            if (!decoded.includes("\uFFFD")) text = decoded;
+          }
+        }
+        setFile({
+          status: "ready",
+          name: res.name,
+          path: res.path,
+          size: res.size,
+          mtimeMs: res.mtimeMs,
+          text,
+          dataUrl,
+          tooLarge: res.tooLarge,
+        });
+      })
+      .catch((err: unknown) => {
+        if (!alive) return;
+        setFile({
+          status: "error",
+          name: fileTarget.path.split(/[\\/]/).pop() ?? fileTarget.path,
+          path: fileTarget.path,
+          size: 0,
+          mtimeMs: 0,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    return () => {
+      alive = false;
+    };
+    // refreshToken 变化 = 顶栏点了刷新
+  }, [fileTarget?.path, refreshToken]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* 链接带 `#L24` 时：文本渲染完成后按行高估算滚动到那一行附近。 */
+  useEffect(() => {
+    const line = fileTarget?.line;
+    if (line === undefined || file === null || file.status !== "ready") return;
+    const el = textRef.current;
+    if (el === null) return;
+    const lh = parseFloat(getComputedStyle(el).lineHeight || "20") || 20;
+    el.scrollTop = Math.max(0, (line - 1) * lh - lh * 3);
+  }, [file?.status, fileTarget?.line]);
+
+  /* 网页模式：换目标或刷新时回到加载态。 */
+  useEffect(() => {
+    if (target !== null && target.kind === "url") setLoading(true);
+  }, [target, refreshToken]);
+
+  /** 文件读不出内容时，交给宿主默认程序。 */
+  const openWithSystemApp = useCallback(() => {
+    if (fileTarget === null) return;
+    void rpc.openFileAtLine(fileTarget.path, fileTarget.line).catch(() => undefined);
+  }, [fileTarget]);
+
+  return (
+    // data-selectable：放开「全局 Ctrl+A 只作用于可选中区域」的限制，分屏内也能全选复制
+    <div className={css.pane} data-selectable>
+      <div className={css.body}>
+        {target === null ? (
+          <div className={css.empty}>
+            <p className={css.emptyTitle}>分屏已就绪</p>
+            <p className={css.emptyHint}>点击回复里的网址或文件（md、代码等），会在这里打开</p>
+          </div>
+        ) : target.kind === "file" ? (
+          <FileView state={file} line={target.line} textRef={textRef} onOpenSystem={openWithSystemApp} />
+        ) : (
+          <>
+            {loading && <div className={css.loading}>加载中…</div>}
+            <iframe
+              key={refreshToken}
+              className={css.frame}
+              src={target.url}
+              title={target.url}
+              referrerPolicy="no-referrer"
+              onLoad={() => setLoading(false)}
+            />
+          </>
+        )}
+      </div>
+
+    </div>
+  );
+}
+
+/** 文件模式的正文：md → Markdown，其它文本 → 纯文本，图片 → dataURL，二进制/超限 → 提示。 */
+function FileView({
+  state,
+  line,
+  textRef,
+  onOpenSystem,
+}: {
+  state: FileState | null;
+  line?: number;
+  textRef: React.RefObject<HTMLPreElement | null>;
+  onOpenSystem: () => void;
+}) {
+  if (state === null || state.status === "loading") {
+    return <div className={css.loading}>读取中…</div>;
+  }
+  if (state.status === "error") {
+    return (
+      <div className={css.empty}>
+        <p className={css.emptyTitle}>读不到这个文件</p>
+        <p className={css.emptyHint}>{state.error ?? "未知错误"}</p>
+        <button type="button" className={css.textBtn} onClick={onOpenSystem}>
+          用默认应用打开
+        </button>
+      </div>
+    );
+  }
+  const ext = extOf(state.name);
+  if (state.dataUrl !== undefined) {
+    return (
+      <div className={css.imageWrap}>
+        <img className={css.image} src={state.dataUrl} alt={state.name} />
+      </div>
+    );
+  }
+  if (state.text !== undefined && TEXT_EXT.has(ext)) {
+    if (ext === "md" || ext === "markdown") {
+      return (
+        <div className={css.mdWrap}>
+          {line !== undefined && <div className={css.lineChip}>跳转到第 {line} 行附近</div>}
+          <div className={css.mdBody}>
+            <MarkdownText text={state.text} linkFiles={false} />
+          </div>
+        </div>
+      );
+    }
+    return (
+      <pre ref={textRef} className={css.code}>
+        {state.text}
+      </pre>
+    );
+  }
+  return (
+    <div className={css.empty}>
+      <p className={css.emptyTitle}>{state.name}</p>
+      <p className={css.emptyHint}>
+        {state.tooLarge === true
+          ? "文件过大，分屏不预览（文本上限 256KB）"
+          : "这个格式分屏不渲染，可用默认应用打开"}
+      </p>
+      <button type="button" className={css.textBtn} onClick={onOpenSystem}>
+        用默认应用打开
+      </button>
+    </div>
+  );
+}

@@ -141,6 +141,15 @@
             name: '@deepseek-ai/dsh-tool-web'
             config:
               fetch: true
+              # 2026-11-04 P0：关闭 web_search 注册。web-search-deepseek 每次检索都是一次
+              # 独立的 DeepSeek 官方 LLM 请求（服务端 web_search_tool），需要 DEEPSEEK_API_KEY；
+              # dasep 自研前端的模型页只写 <PROVIDER>_API_KEY，装机后永远不会有这把 key →
+              # 模型一调 web_search 必抛 WEB_PROVIDER_CREDENTIAL_MISSING，报错文案还指向
+              # dasep 里不存在的「web Models page」/「Settings > Plugins > Web search」。
+              # web_fetch 走匿名 HTTP、零 key，保持开启。
+              # P1 接入自建检索源时：本行改回 true + 顶层 web.searchProvider 换成新 provider id；
+              # 权限矩阵 webSearch 格（三档 allow）本就是那时的预留，无需改动。
+              search: false
               searchTimeoutMs: 60000
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
