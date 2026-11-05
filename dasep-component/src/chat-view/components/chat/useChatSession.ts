@@ -23,7 +23,7 @@ import { forkSessionWithTitle } from "../../services/forkSession.ts";
 import { autoTitleFromFirstQuestion } from "../../store/sessionTitleAuto";
 import { errorFields } from "../../services/log.ts"
 import { refreshSessionList } from "../../store/sessionListStore";
-import { friendlyModelError } from "../../services/modelProfile";
+import { describeModelError, friendlyModelError } from "../../services/modelProfile";
 import { describeRpcError } from "../../services/rpcMessages.ts";
 import { getModelSelection } from "../../store/modelStore";
 import { collectChainEnabled } from "../../store/thinkingChainStore";
@@ -865,7 +865,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             attempt: retryingRef.current.attempt,
             max: retryingRef.current.max,
             code: retryingRef.current.code,
-            message: retryingRef.current.message,
+            // 存用户可读描述（llm/retry 的 failure.message 同样是「429: {json}」形态，
+            // 原样进 title 会显示 JSON —— 与 turn/end 终态同一套 describe 口径）。
+            message: describeModelError(retryingRef.current.message, retryingRef.current.code),
           });
         }
         setRetrying(null);
@@ -887,7 +889,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           streamRef.current = null;
           pendingSeqRef.current = null;
           setStreaming(false);
-          const friendly = friendlyModelError(rawMsg);
+          const friendly = describeModelError(rawMsg, code);
           setError(friendly);
           setErrorKind("error");
           setRetryableText(lastUserTextRef.current);

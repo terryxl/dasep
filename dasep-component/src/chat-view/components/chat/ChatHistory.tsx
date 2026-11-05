@@ -536,7 +536,10 @@ export default function ChatHistory({
                         aria-label="回复失败"
                         title={retryFailure.message ?? ""}
                       >
-                        {ICONS["stop"]}模型限流（429），已自动重试 {retryFailure.attempt}/{retryFailure.max} 次仍无回复，请稍后重试或更换模型
+                        {ICONS["stop"]}
+                        {retryFailure.code === "RATE_LIMIT"
+                          ? `模型限流（429），已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍无回复，请稍后重试或更换模型`
+                          : `已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍失败${retryFailure.message ? `：${retryFailure.message}` : ""}`}
                       </div>
                     )}
                     {!turn.active && !retryFailed && pt !== undefined && (pt.status === "aborted" || pt.status === "interrupted") && (

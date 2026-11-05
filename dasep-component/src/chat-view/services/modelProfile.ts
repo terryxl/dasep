@@ -228,36 +228,120 @@ export function managedCredentialRef(
   return ref
 }
 
+/** 已知错误码 → 用户可读描述（message 缺失/不可读时的兜底语义）。 */
+const MODEL_ERROR_CODE_ZH: Readonly<Record<string, string>> = Object.freeze({
+  RATE_LIMIT: '模型限流，请稍后重试或更换模型',
+  SERVER: '模型服务端错误，请稍后重试',
+  TIMEOUT: '连接模型超时，请重试',
+  TRANSPORT: '与模型的连接中断，请重试',
+  AUTH: '模型认证失败，请检查 API Key',
+  UNAUTHORIZED: '模型认证失败，请检查 API Key',
+  INVALID_REQUEST: '模型请求参数有误，请检查模型配置',
+  MODEL_NOT_FOUND: '模型不存在或不可用，请更换模型',
+  EMPTY_RESPONSE: '模型返回了空回复，请重试',
+})
+
+/** 模型调用类错误的通用兜底文案（无法解析出任何明确原因时使用）。 */
+export const MODEL_ERROR_FALLBACK = '模型请求失败，请稍后重试；若持续出现请更换模型或检查网络'
+
+/**
+ * 从一条原始错误文本里提取「内嵌 JSON 的 message 字段」和状态码前缀。
+ * DSH/供应商的 message 常是 `'429: {"code":"1305","message":"该模型当前访问量过大…"}'`
+ * 形态 —— 直接上屏就是一坨 JSON（用户实报）。这里剥掉 `NNN: ` 前缀、解析出 JSON 里的
+ * 人类可读 message；解析不出就返回剥前缀后的原文。
+ * @returns `{ desc, status }`：desc 为剥离后的候选描述（可能仍不可读），status 为状态码或 null。
+ */
+function extractModelErrorMessage(s: string): { desc: string; status: string | null } {
+  let rest = s.trim()
+  const m = /^(?:error\s*[:：]\s*)?(\d{3})\s*(?:[:：]\s*|\s+)/i.exec(rest)
+  const status = m ? (m[1] ?? null) : null
+  if (m) rest = rest.slice(m[0].length).trim()
+  // 内嵌 JSON：取第一个 { 到最后一个 }，parse 成功且有非空 string message（顶层或
+  // OpenAI 风格的 error.message 嵌套）→ 用它。
+  const l = rest.indexOf('{')
+  const r = rest.lastIndexOf('}')
+  if (l >= 0 && r > l) {
+    try {
+      const obj = JSON.parse(rest.slice(l, r + 1)) as Record<string, unknown>
+      const inner =
+        typeof obj?.message === 'string' && obj.message.trim() !== ''
+          ? obj.message
+          : (() => {
+              const e = obj?.error
+              if (e && typeof e === 'object' && !Array.isArray(e)) {
+                const em = (e as Record<string, unknown>).message
+                if (typeof em === 'string' && em.trim() !== '') return em
+              }
+              return null
+            })()
+      if (inner) return { desc: inner.trim(), status }
+    } catch {
+      /* 不是合法 JSON → 走原文 */
+    }
+  }
+  return { desc: rest, status }
+}
+
+/**
+ * 模型调用链错误的**统一用户可读描述**（2026-11-05）：
+ * - 明确的错误（内嵌 JSON message / 已知错误模式 / 已知错误码）→ 直接返回错误描述；
+ * - 不明确的 → 返回通用错误信息（`MODEL_ERROR_FALLBACK` 或调用方指定）。
+ * 绝不把原始 JSON / 英文诊断直接上屏。供聊天 turn 错误、限流终态、投影 endMessage 共用。
+ * @param raw - 原始 message（Error / 字符串 / 任意值）。
+ * @param code - 事件里的错误码（如 RATE_LIMIT），message 不可读时按码给语义。
+ * @param fallback - 兜底文案；省略用 `MODEL_ERROR_FALLBACK`。
+ */
+export function describeModelError(raw: unknown, code?: string | null, fallback?: string): string {
+  const s = raw instanceof Error ? raw.message : String(raw ?? '')
+  const { desc, status } = extractModelErrorMessage(s)
+  const t = desc.toLowerCase()
+  // 1) 内嵌 JSON / 原文剥前缀后已是可读描述：中文供应商文案不含下方英文关键词 → 原样透出；
+  //    英文诊断则按已知模式归一（下方规则），归一不了且原文非空也视为明确描述透出。
+  //    注意顺序：限流/欠费类先判（命中 429/1305 等词），避免被泛化规则抢先。
+  let result: string
+  if (desc === '') {
+    result =
+      (code != null && MODEL_ERROR_CODE_ZH[code]) ||
+      (status != null ? `模型请求失败（HTTP ${status}）` : '') ||
+      (fallback ?? MODEL_ERROR_FALLBACK)
+  } else if (t.includes('429') || t.includes('rate limit') || t.includes('访问量过大') || t.includes('频率')) {
+    // 描述本身已可读（如「该模型当前访问量过大，请您稍后再试」）→ 直接用；纯英文才归一。
+    result = /[\u4e00-\u9fff]/.test(desc) ? desc : '模型限流，请稍后重试或更换模型'
+  } else if (
+    t.includes('unsupported_reasoning_effort') ||
+    t.includes('does not support reasoning effort')
+  )
+    result = '当前模型不支持所选推理强度（reasoning effort），请换一个强度或改用其他模型'
+  else if (t.includes('401') || t.includes('unauthorized') || t.includes('invalid api key') || t.includes('authentication'))
+    result = 'API Key 无效或未配置，请检查后重试'
+  else if (t.includes('404') || t.includes('not found'))
+    result = /[\u4e00-\u9fff]/.test(desc) ? desc : '接口地址不存在（404），请检查 Base URL'
+  else if (t.includes('insufficient') || t.includes('quota') || t.includes('balance') || t.includes('欠费') || t.includes('余额'))
+    result = '模型账户额度不足或已欠费，请充值后重试'
+  else if (t.includes('503') || t.includes('502') || t.includes('service unavailable') || t.includes('bad gateway') || t.includes('internal server error') || t.includes('server error'))
+    result = '模型服务端暂时不可用，请稍后重试'
+  else if (t.includes('timeout') || t.includes('timed out') || t.includes('econnrefused') || t.includes('enotfound') || t.includes('fetch failed') || t.includes('network') || t.includes('connection'))
+    result = '无法连接到模型服务，请检查网络后重试'
+  else if (t.includes('cors')) result = '接口存在跨域限制，请检查服务地址'
+  // 2) 剩余文本若非空且含中文（供应商原生描述）→ 视为明确描述；纯英文残句归为不明确。
+  else if (/[\u4e00-\u9fff]/.test(desc)) result = desc
+  else if (desc.length > 0 && desc.length <= 120 && !/[{}<>]/.test(desc)) result = desc
+  // 3) 全部解析失败 → code 语义 / 通用兜底。
+  else result = (code != null && MODEL_ERROR_CODE_ZH[code]) || (fallback ?? MODEL_ERROR_FALLBACK)
+  log.debug('模型错误映射为用户可读描述', {
+    op: 'describe-model-error',
+    where: 'services/modelProfile.ts#describeModelError',
+    fields: { code: code ?? null, raw: sanitizeValue(s), result },
+  })
+  return result
+}
+
 /**
  * 把宿主的模型探测错误（多为英文诊断）映射为一条稳定的中文文案，
  * 避免把原始英文错误直接展示给用户。匹配不到已知模式时也给标准中文兜底。
  * @param raw - 抛出的 Error / 宿主返回的 message / 任意值。
  */
 export function friendlyModelError(raw: unknown): string {
-  const s = raw instanceof Error ? raw.message : String(raw ?? '')
-  const t = s.toLowerCase()
-  let result: string
-  if (t === '') result = '连接失败，请检查接口地址与 API Key 后重试'
-  // 推理强度不被该模型支持（vendor: UNSUPPORTED_REASONING_EFFORT）—— 与「地址/Key 不对」是两回事，
-  // 别再落进兜底文案把人往 Key 上带偏。
-  else if (
-    t.includes('unsupported_reasoning_effort') ||
-    t.includes('does not support reasoning effort')
-  )
-    result = '当前模型不支持所选推理强度（reasoning effort），请换一个强度或改用其他模型'
-  else if (t.includes('401') || t.includes('unauthorized') || t.includes('api key') || t.includes('invalid key') || t.includes('authentication'))
-    result = 'API Key 无效或未配置，请检查后重试'
-  else if (t.includes('404') || t.includes('not found')) result = '接口地址不存在（404），请检查 Base URL'
-  else if (t.includes('fetch failed') || t.includes('econnrefused') || t.includes('enotfound') || t.includes('timeout') || t.includes('timed out') || t.includes('network') || t.includes('connection'))
-    result = '无法连接到接口地址，请检查地址与网络后重试'
-  else if (t.includes('cors')) result = '接口存在跨域限制，请检查服务地址'
-  else if (t.includes('json') || t.includes('parse') || t.includes('response'))
-    result = '接口返回异常，请确认服务支持 OpenAI 兼容协议'
-  else result = '连接失败，请检查接口地址与 API Key 后重试'
-  log.debug('模型探测错误映射为中文文案', {
-    op: 'map-error',
-    where: 'services/modelProfile.ts#friendlyModelError',
-    fields: { raw: sanitizeValue(s), result },
-  })
-  return result
+  // 探测（连接测试）语境的兜底强调「地址/Key」，与调用链语境的通用兜底分开。
+  return describeModelError(raw, null, '连接失败，请检查接口地址与 API Key 后重试')
 }

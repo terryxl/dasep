@@ -30,6 +30,7 @@
  */
 
 import type { DshJsonValue } from "@dasep-ai/common";
+import { describeModelError } from "../../../services/modelProfile";
 
 /** 原始 wire 事件 record（`{type, seq, time, data, surfaceOp?, ignorable?}`），投影唯一输入。 */
 export type ProjectionEvent = Record<string, DshJsonValue>;
@@ -313,14 +314,17 @@ function closeTurn(b: TurnBuilder, status: TurnStatus, endMessage: string | null
   b.runningTools.clear();
 }
 
-/** turn/end 的 error 原因提取（message + code → 用户可读一行）。 */
+/** turn/end 的 error 原因提取（message + code → 用户可读一行）。
+ *  2026-11-05：message 常是「429: {"code":"1305","message":"…"}」原始 JSON 形态，
+ *  直接拼上屏就是一坨 JSON（用户实报）—— 统一走 describeModelError：内嵌 JSON 的
+ *  message / 已知错误模式直接给描述，解析不出给通用文案；code 不再拼进行内（技术细节）。 */
 function endMessageOf(reason: Record<string, DshJsonValue> | null): string | null {
   const err = asRecord(reason?.error);
   if (!err) return null;
   const message = asStr(err.message);
   const code = asStr(err.code);
-  if (message && code) return `${message} (${code})`;
-  return message ?? code ?? null;
+  if (!message && !code) return null;
+  return describeModelError(message, code || null);
 }
 
 /**

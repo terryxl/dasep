@@ -757,14 +757,15 @@
   align-items: center;
   flex: 0 0 auto;
 }
-// 文字 = 当前项目名（没选时是「工作空间」）。宽度上限**6 个汉字**（1em = 一个汉字宽），
-// 更长的项目名直接被裁掉，既不撑开工具条也不留省略号。
+// 文字 = 当前项目名（没选时是「工作空间」）。宽度**随内容自适应**（2026-11-05 用户要求，
+// 原 max-width:6em + clip 会把 dasepWorkSpace 硬裁成 dasepWorkS）；只留 20em 兜底上限
+// 防极端长名把工具条撑爆，超宽才出省略号。
 .tool.ws-tool .ws-label {
   display: block;
-  max-width: 6em;
+  max-width: 20em;
   overflow: hidden;
   white-space: nowrap;
-  text-overflow: clip;
+  text-overflow: ellipsis;
 }
 // + 号弹出：模式 / 技能 / 连接器（Portal 到 body，fixed 定位规避 .composer 的 overflow 裁剪）
 .plus-pop {
@@ -866,11 +867,13 @@
   background: var(--white-06);
   color: var(--text);
 }
-// 模型名称：最多 4 个字的宽度，超出隐藏
+// 模型名称：宽度**随内容自适应**（2026-11-05 用户要求，原 max-width:4em 会截断长模型名）；
+// 14em 兜底防极端长名挤压工具条，超宽才出省略号。
 .model-name {
-  max-width: 4em;
+  max-width: 14em;
   overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 // 下拉箭头：放大到 16px（覆盖 .tool .caret 的 13px）
 .tool.model-tool :global(.caret) {
