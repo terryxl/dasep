@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createRpcClient, MarkdownText } from "@dasep-ai/component";
+import { createRpcClient, CodeBlock, MarkdownText } from "@dasep-ai/component";
 import css from "../styles/split-pane.module.scss";
 
 /**
@@ -63,16 +63,26 @@ const rpc = createRpcClient();
 export default function SplitPane({
   target,
   refreshToken = 0,
+  onTextReady,
 }: {
   target: SplitTarget | null;
   /** 外部（顶栏「刷新」按钮）递增这个值即可重新加载内容。 */
   refreshToken?: number;
+  /** 文件文本就绪回调（2026-11-05）：非文本/图片/超限 → null。横条「复制」按钮据此复制内容。 */
+  onTextReady?: (text: string | null) => void;
 }) {
   const [loading, setLoading] = useState(false);
   const [file, setFile] = useState<FileState | null>(null);
   const textRef = useRef<HTMLPreElement>(null);
 
   const fileTarget = target !== null && target.kind === "file" ? target : null;
+
+  // 文本就绪即上报（横条复制用）；url / 图片 / 超限 / 读取失败 → null（复制退回路径）。
+  useEffect(() => {
+    onTextReady?.(
+      file !== null && file.status === "ready" && typeof file.text === "string" ? file.text : null,
+    );
+  }, [file?.status, file?.text, onTextReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ── 文件模式：读内容（图片为 dataURL，文本解码成字符串）── */
   useEffect(() => {
@@ -240,11 +250,16 @@ function FileView({
         </div>
       );
     }
-    return (
-      <pre ref={textRef} className={css.code}>
-        {state.text}
-      </pre>
-    );
+    // 大文件兜底（>6000 行）：CodeBlock 逐行 span 太重，退回纯文本 pre（保留行跳转）。
+    if (state.text.split("\n").length > 6000) {
+      return (
+        <pre ref={textRef} className={css.code}>
+          {state.text}
+        </pre>
+      );
+    }
+    // 代码/文本文件：走公共 CodeBlock —— shiki 语法高亮 + 行号 + 换行 + 复制 + 行定位。
+    return <CodeBlock code={state.text} lang={ext} scrollToLine={line} />;
   }
   return (
     <div className={css.empty}>

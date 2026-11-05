@@ -14,7 +14,7 @@
  * ⚠️ transcript 落 SQLite 纯文本（无 DSH 会话上传通路），发言时附件转「📎 名称 (大小)」
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { ComposerAttachments, useChatAttachments } from '@dasep-ai/component'
 import { useMeetingRoom, type MeetingRoomTransport, type MeetingRoomHuman, type MeetingRoomTranscript } from './useMeetingRoom'
 import { ChatComposer } from '../ChatComposer'
@@ -67,9 +67,11 @@ export function MeetingRoom(props: MeetingRoomProps) {
     // 待发送附件（按会议分桶；无会议（创建态）时不挂载输入盒，桶键给占位值即可）
     const attachments = useChatAttachments(`meeting:${meetingId ?? 'none'}`)
 
-    /** 发言：正文 + 附件行（📎 名称 (大小)）拼进 content；成功后清空草稿与暂存桶。 */
-    const respondNow = () => {
-        const text = room.draft.trim()
+    /** 发言：正文 + 附件行（📎 名称 (大小)）拼进 content；成功后清空草稿与暂存桶。
+     *  composed = ChatComposer 组装好的发送文本（折叠粘贴 chip 内容拼在正文前）。 */
+    const [foldCount, setFoldCount] = useState(0)
+    const respondNow = (composed?: string) => {
+        const text = (composed ?? room.draft).trim()
         const att = attachments.items
         if (text === '' && att.length === 0) return
         const attBlock = attachmentLines(att)
@@ -217,9 +219,10 @@ export function MeetingRoom(props: MeetingRoomProps) {
                             <ChatComposer
                                 value={room.draft}
                                 onChange={room.setDraft}
-                                onSend={respondNow}
+                                onSend={(composed) => respondNow(composed)}
                                 placeholder="以真人身份发言…（可点右侧回形针添加附件）"
-                                sendDisabled={room.responding || (room.draft.trim() === '' && attachments.items.length === 0)}
+                                sendDisabled={room.responding || (room.draft.trim() === '' && attachments.items.length === 0 && foldCount === 0)}
+                                onFoldedChange={setFoldCount}
                                 busy={room.responding}
                                 onPickFiles={attachments.addFiles}
                                 onPasteFiles={(files) => {

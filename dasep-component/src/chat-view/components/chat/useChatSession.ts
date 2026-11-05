@@ -181,6 +181,10 @@ export interface ChatSession {
   /** 当前轮因重试耗尽而最终失败的原因（绑定到本轮 user/message 的 seq，不污染历史轮）：
    *  turn/end 时若仍带着「重试中」则固化到此，供无输出轮次兜底块显示终态而非空白。 */
   retryFailure: { seq: number; attempt: number; max: number; code: string; message?: string } | null;
+  /** 上下文占用（2026-11-05）：最后一次模型请求的完整上下文 token 数（inputTokens + cacheReadTokens，
+   *  缓存命中部分供应商单列，必须并入）。来自事件流最后一条带 usage 的 assistant/message 定稿事件；
+   *  会话尚无任何带 usage 的回复时为 null（ContextMeter 据此整体不渲染）。 */
+  contextTokens: number | null;
   hasMore: boolean;
   loadingMore: boolean;
   /** 会话调用链（每次模型交互 + 工具调用记录，按 seq 升序）。 */
@@ -496,6 +500,22 @@ function dropReplaced(entries: Entry[], ranges: Array<{ start: number; end: numb
   return entries.filter((e) => e.seq === null || !ranges.some((r) => e.seq! >= r.start && e.seq! <= r.end))
 }
 
+/**
+ * 上下文占用取数（2026-11-05，ContextMeter 数据源）：来自 assistant/message 定稿事件的
+ * `data.usage`。占用 = `inputTokens + cacheReadTokens` —— 供应商把缓存命中部分单列
+ * （实测：inputTokens:64 + cacheReadTokens:2487，总上下文 ≈2.5k），只看 inputTokens 会
+ * 严重低估；totalTokens 还含 outputTokens（不属「已占上下文」）不用。
+ * 非本类型事件 / 无 usage / 两项全空 → null（不更新）。
+ */
+function contextTokensOfEvent(ev: Record<string, DshJsonValue>): number | null {
+  if (asStr(ev.type) !== "assistant/message") return null;
+  const usage = asRecord(asRecord(ev.data)?.usage);
+  if (!usage) return null;
+  const input = asNum(usage.inputTokens) ?? 0;
+  const cacheRead = asNum(usage.cacheReadTokens) ?? 0;
+  return input + cacheRead > 0 ? input + cacheRead : null;
+}
+
 /** 可选的附件注入：把发送前的暂存附件上传并序列化为 prompt content part（由 useChatAttachments 提供）。 */
 export interface ChatSessionOptions {
   /** 发送前调用：上传全部暂存附件，返回 DSH prompt content part；空列表返回 []。 */
@@ -548,6 +568,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   // retrying 的最新值（供 turn/end 闭包读取，避免 useCallback 依赖过期导致读不到最新重试信息）。
   const retryingRef = useRef<typeof retrying>(null);
   retryingRef.current = retrying;
+  // 上下文占用（2026-11-05，ContextMeter 数据源）：最后一次模型请求的完整上下文 token 数。
+  // 快照回放与增量事件都会经过采集点（见 contextTokensOfEvent），始终取最新一条 usage。
+  const [contextTokens, setContextTokens] = useState<number | null>(null);
   // 当前活跃轮的 userSeq：user/message 到达时更新；turn/end 时把 retryFailure 绑定到它。
   const currentTurnSeqRef = useRef<number>(-1);
   // 调用链（每次模型交互 + 工具调用），随 follow 事件追加。
@@ -1177,13 +1200,18 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             .filter((r): r is Record<string, DshJsonValue> => r !== null),
         );
         const snapshotEvents: Record<string, DshJsonValue>[] = [];
+        // 上下文占用：快照整窗重放，顺序扫一遍取最后一条 usage（窗口内没有则为 null）。
+        let snapContextTokens: number | null = null;
         for (const recJson of frame.records) {
           const ev = asRecord(asRecord(recJson)?.event);
           if (!ev) continue;
           snapshotEvents.push(ev);
           const entry = eventToEntry(ev, steerFollowupIdsRef.current);
           if (entry) durable.push(entry);
+          const ct = contextTokensOfEvent(ev);
+          if (ct !== null) snapContextTokens = ct;
         }
+        setContextTokens(snapContextTokens);
         // ⚠️ 重放里既有被删除消息的**原事件**，也有替换它们的事件：必须按 surfaceOp=replace
         // 区间剔除，否则「删掉消息 → 切走 → 回来」会复活（增量路径 applyEvent 已处理，
         // 快照重放这条路原先漏了）。
@@ -1262,6 +1290,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           applyEvent(ev);
           // ── 实时重试拦截（2026-11-05v2）：限流/失败自动重试原因即时上屏，不等整轮结束 ──
           const evType = asStr(ev.type);
+          // ── 上下文占用采集（2026-11-05）：最后一条带 usage 的 assistant/message 即最新上下文 ──
+          const ct = contextTokensOfEvent(ev);
+          if (ct !== null) setContextTokens(ct);
           if (evType === "user/message") {
             const us = asNum(ev.seq);
             if (us !== undefined) currentTurnSeqRef.current = us;
@@ -2246,6 +2277,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     /** 模型请求限流/失败自动重试的实时状态（2026-11-05v2）：null=当前无重试；非空=正在重试中
      *  （含第几次/最大次数/失败码）。供「思考执行」占位即时显示原因，避免干等或空白。 */
     retrying,
+    contextTokens,
     /** 当前轮因重试耗尽而最终失败的原因（绑定到 userSeq，不污染历史轮）；供无输出轮次兜底块
      *  显示「模型限流，已重试 N 次仍无回复」。 */
     retryFailure,

@@ -554,8 +554,10 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     }
   }
 
-  /** 输入框可否发送：会话已 open、不在只读态，且正文或附件至少一个非空。 */
-  const hasPayload = draft.trim() !== '' || attachments.items.length > 0
+  /** 输入框可否发送：会话已 open、不在只读态，且正文或附件至少一个非空。
+   *  foldCount = 折叠粘贴 chip 数（chip 状态在 ChatComposer 内部，经 onFoldedChange 上报）。 */
+  const [foldCount, setFoldCount] = useState(0)
+  const hasPayload = draft.trim() !== '' || attachments.items.length > 0 || foldCount > 0
 
   /**
    * 发送一条消息（可带附件）。
@@ -569,9 +571,9 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 先清输入框（乐观），`submit` 返回 false = 未受理（排队被取消 / 文本为空）→ 把正文放回输入框。
    * 附件不清：`onAttachmentsConsumed` 只在 DSH 受理成功后触发，失败的附件仍留在暂存桶里可直接重发。
    */
-  const sendMessage = async () => {
+  const sendMessage = async (explicit?: string) => {
     if (chatSession === null) return
-    const text = draft
+    const text = explicit ?? draft
     const body = composeFileRefs(attachments.fileRefs(), text.trim())
     if (body.trim() === '' && attachments.items.length === 0) return
     // 引用只在发送时并入 payload：`<quote …>` + 提示行 + 正文（与新建任务 Chat 页同一编解码器）
@@ -821,9 +823,10 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
       <ChatComposer
         value={draft}
         onChange={setDraft}
-        onSend={() => void sendMessage()}
+        onSend={(composed) => void sendMessage(composed)}
         placeholder="给员工派活儿…（可把文件拖到这里，或点右侧回形针上传）"
         sendDisabled={chatSession === null || !hasPayload}
+        onFoldedChange={setFoldCount}
         busy={chat.working}
         onStop={() => chat.cancel()}
         onPickFiles={(files) => attachments.addFiles(files)}

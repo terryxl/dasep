@@ -85,6 +85,39 @@ export function declaredLlmRoutes(describe: SettingsDescribeValue | null): reado
 }
 
 /**
+ * 从 `settings/describe` 提取「每条已声明路由下每个模型的上下文窗口」（2026-11-05）。
+ *
+ * 模型档案（`providers[route].models[]`）在创建/编辑模型时就与模型**一起保存**了
+ * `contextWindow`（以及 maxTokens / reasoningEfforts —— 用户问题里的"思考强度等信息"），
+ * vendor `llm-pi-ai` 注册 adapter 读的就是这份生效配置。这里按 `route:modelId` 建索引，
+ * 供 ContextMeter 计算「上下文已用百分比」；目录（`session/modelCatalog`）目前不透传该
+ * 字段（vendor 零改动铁律），所以从同源的 settings 侧拿。
+ * @param describe - `settings/describe` 结果；不可用时传 `null`（空索引）。
+ * @returns key = `${route}:${modelId}`，value = contextWindow（正整数才收）。
+ */
+export function modelContextWindows(describe: SettingsDescribeValue | null): ReadonlyMap<string, number> {
+  const map = new Map<string, number>()
+  if (describe === null) return map
+  const view = describe.namespaces.find((namespace) => namespace.ns === SETTINGS_NS.llm)
+  const providers = getPath(view?.value, ['providers'])
+  if (providers === null || typeof providers !== 'object' || Array.isArray(providers)) return map
+  for (const [route, profile] of Object.entries(providers as Record<string, unknown>)) {
+    if (profile === null || typeof profile !== 'object' || Array.isArray(profile)) continue
+    const models = Reflect.get(profile as Record<string, unknown>, 'models')
+    if (!Array.isArray(models)) continue
+    for (const model of models) {
+      if (model === null || typeof model !== 'object' || Array.isArray(model)) continue
+      const id = Reflect.get(model as Record<string, unknown>, 'id')
+      const contextWindow = Reflect.get(model as Record<string, unknown>, 'contextWindow')
+      if (typeof id === 'string' && id !== '' && typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0) {
+        map.set(`${route}:${id}`, contextWindow)
+      }
+    }
+  }
+  return map
+}
+
+/**
  * 只保留已声明路由的分组。
  *
  * 分组顺序跟随 catalog（DSH 是权威顺序）；组内模型清单**原样透出** ——

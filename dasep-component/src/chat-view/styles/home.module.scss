@@ -704,7 +704,7 @@
 .c-tools {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 4px;
   padding: 6px 14px;
   flex-wrap: wrap;
   margin-top: 0;
@@ -745,12 +745,12 @@
   line-height: 1;
   height: 27px;
   padding: 0 10px;
-  gap: 5px;
+  gap: 3px;
 }
 // 图标略小于默认的 13px，跟 11.5px 的字配起来视觉等重
 .tool.ws-tool svg {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
 }
 .tool.ws-tool .ws-ic {
   display: flex;
@@ -883,6 +883,108 @@
 // 展开时箭头翻转（朝上）
 .tool.model-tool.open :global(.caret) {
   transform: rotate(180deg);
+}
+
+// ============ 上下文用量小圆环（ContextMeter，放模型选择左侧）============
+// 形态对齐 vendor harness 的 ContextMeter：14px 圆环 + 百分比；hover 出单行提示条（2026-11-05 v2，
+// 用户口径「不要弹出层」——原点击面板已移除，ctxPanel 一族样式随之废弃）。
+.ctxRoot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  // 与 model-tool 的 margin-left:auto 同组：圆环贴在模型选择左侧（auto 外边距由它承担）。
+  margin-left: auto;
+}
+.tool.ctxRoot + .model-tool,
+.ctxRoot + .model-tool {
+  margin-left: 0; // 同组内不再各自吃 auto，让「圆环 + 模型 + 发送」整组贴行尾
+}
+.ctxTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: bold;
+  color: var(--text-3, #8b93a1);
+  transition: 0.15s;
+  line-height: 1;
+}
+.ctxTrigger:hover {
+  background: var(--white-06);
+  color: var(--text);
+}
+.ctxTrack {
+  fill: none;
+  stroke: var(--white-10, rgba(255, 255, 255, 0.1));
+  stroke-width: 2;
+}
+.ctxFill,
+.ctxFillWarm,
+.ctxFillHot {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.3s;
+}
+.ctxFill {
+  stroke: var(--text-2);
+}
+.ctxFillWarm {
+  stroke: #d9a13c;
+}
+.ctxFillHot {
+  stroke: #e05656;
+}
+.ctxReading {
+  font-variant-numeric: tabular-nums;
+}
+// 弹出面板：Portal 到 body，fixed 定位（规避 composer 的 overflow 裁剪，同 model-pop 口径）。
+.ctxPanel {
+  position: fixed;
+  z-index: 120;
+  width: 232px;
+  transform: translateY(-100%);
+  background: var(--surface);
+  border: 1px solid var(--surface-line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+// hover 单行提示条（2026-11-05 v2）：「36.4% · 109.2K / 300.0K 上下文已使用」。
+// absolute 定位在圆环上方居中，.ctxRoot:hover 时显示；nowrap 防换行。
+.ctxTip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border: 1px solid var(--surface-line);
+  border-radius: 8px;
+  background: var(--surface, #1b1b1b);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  color: var(--text, #eee);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 120;
+}
+.ctxRoot:hover .ctxTip {
+  opacity: 1;
+  visibility: visible;
 }
 // 模型弹出层：触发按钮右上方（Portal + fixed，规避 .composer 裁剪）
 // 宽度要放得下 provider 名 + 真实模型名（如 DeepSeek-V4-Pro）
@@ -1223,7 +1325,7 @@
   width: 27px;
   height: 27px;
   border: none;
-  background: transparent;
+  background: var(--work-bg);
   border-radius: 50%;
   color: var(--text-2);
   cursor: pointer;

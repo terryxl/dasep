@@ -1,0 +1,125 @@
+/*
+ * 粘贴折叠气泡样式（PasteFold.tsx v3）—— 自包含，主程序 / 数字员工单聊 / 群聊共用。
+ * 配色全走主题变量（--surface / --text* / --line-soft），深浅主题自适应。
+ * v3：去附件观感（无图标 chip），改为「文本预览气泡 + 上方靠左常驻 ✕」。
+ */
+
+/* 气泡行：输入框内、textarea 上方，占满一行、可换行堆叠多条；
+ * 顶部留出 ✕ 的高度（✕ 绝对定位在气泡上方，不能被裁掉）。 */
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px 14px;
+  padding: 16px 10px 0;
+}
+
+.cell {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* ✕ 删除钮：常驻在气泡上方靠左（用户口径：x 在气泡区上方靠左，非 hover 滑出） */
+.bubbleDel {
+  position: absolute;
+  top: -15px;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3, #8b93a1);
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+
+  svg {
+    width: 11px;
+    height: 11px;
+    flex-shrink: 0;
+  }
+
+  &:hover {
+    color: var(--red, #e5534b);
+    background: var(--hover, rgba(255, 255, 255, 0.06));
+  }
+}
+
+/* 气泡本体：直接预览粘贴文本（两行截断），引用块观感、无图标 */
+.bubble {
+  display: block;
+  max-width: 26em;
+  min-width: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--line-soft, rgba(255, 255, 255, 0.1));
+  border-radius: 10px;
+  border-top-left-radius: 4px;
+  background: var(--surface, #1b1b1b);
+  cursor: pointer;
+  transition: border-color 0.15s;
+
+  &:hover {
+    border-color: var(--brand, #4f8cff);
+
+    .bubbleText {
+      color: var(--text, #eee);
+    }
+  }
+}
+
+.bubbleText {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-2, #bbb);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: left;
+  transition: color 0.15s;
+}
+
+/* ── 悬浮完整内容面板：portal 到 body，出现在气泡正上方 ── */
+.tip {
+  position: fixed;
+  z-index: 1000;
+  transform: translate(0, -100%);
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 72vw);
+  max-height: 300px;
+  border: 1px solid var(--surface-line, rgba(255, 255, 255, 0.14));
+  border-radius: 10px;
+  background: var(--surface, #1b1b1b);
+  box-shadow: 0 8px 28px var(--shadow, rgba(0, 0, 0, 0.4));
+  overflow: hidden;
+}
+
+.tipPre {
+  flex: 1 1 auto;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-2, #bbb);
+  font-size: 12px;
+  line-height: 1.65;
+  font-family: inherit;
+}
+
+.tipFoot {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line-soft, rgba(255, 255, 255, 0.08));
+  color: var(--text-3, #888);
+  font-size: 11px;
+  white-space: nowrap;
+}

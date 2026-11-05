@@ -232,6 +232,8 @@ export function TeamChat(props: TeamChatProps) {
     const [selMode, setSelMode] = useState(false)
     const [selIds, setSelIds] = useState<ReadonlySet<string>>(() => new Set())
     const [deleting, setDeleting] = useState(false)
+    /** 折叠粘贴 chip 数（状态在 ChatComposer 内部，经 onFoldedChange 上报；发送时已并入 composed）。 */
+    const [foldCount, setFoldCount] = useState(0)
     /** 确认弹窗开关（对齐主程序：点删除先弹确认，确认后才真正删）。 */
     const [confirmOpen, setConfirmOpen] = useState(false)
     const canDelete = chat.canRemoveMessages
@@ -542,8 +544,8 @@ export function TeamChat(props: TeamChatProps) {
      * 且 10 分钟 TTL 的 running 近似值会把已答完的当成还在跑（用户提过的误拦 bug）。
      * 红线：群聊永不因「有人在跑」就拦截普通消息。
      */
-    const sendNow = () => {
-        const text = chat.draft.trim()
+    const sendNow = (composed?: string) => {
+        const text = (composed ?? chat.draft).trim()
         const att = attachments.items
         if (text === '' && att.length === 0) return
         const attBlock = attachmentLines(att)
@@ -971,9 +973,10 @@ export function TeamChat(props: TeamChatProps) {
             <ChatComposer
                 value={chat.draft}
                 onChange={chat.setDraft}
-                onSend={sendNow}
+                onSend={(composed) => sendNow(composed)}
                 placeholder="输入消息…（可点右侧回形针添加附件）"
-                sendDisabled={chat.sending || (chat.draft.trim() === '' && attachments.items.length === 0)}
+                sendDisabled={chat.sending || (chat.draft.trim() === '' && attachments.items.length === 0 && foldCount === 0)}
+                onFoldedChange={setFoldCount}
                 busy={chat.sending}
                 onPickFiles={attachments.addFiles}
                 onPasteFiles={(files) => {

@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import QuickChips from "./QuickChips";
 // 弹层 / 扩展类组件懒加载：独立 chunk，首屏不进主包（P1 性能优化）。
 const ComposerPlus = lazy(() => import("./ComposerPlus"));
 const ModelPicker = lazy(() => import("./ModelPicker"));
+const ContextMeter = lazy(() => import("./ContextMeter"));
 const WorkspaceFlow = lazy(() => import("@dasep-ai/component").then((m) => ({ default: m.WorkspaceFlow })));
 const PermissionPicker = lazy(() => import("./PermissionPicker"));
 const SlashMenu = lazy(() => import("./SlashMenu"));
@@ -37,6 +38,7 @@ import { useSessionPermission, PERMISSION_LABELS } from "../../hooks/useSessionP
 import { useSessionChatMode } from "../../hooks/useSessionChatMode";
 import { useWorkspace, ICONS } from '@dasep-ai/component'
 import { useSlashCommands } from "../../hooks/useSlashCommands";
+import { useFoldedPastes, FoldPasteChips } from "../../../components/PasteFold";
 import home from "../../styles/home.module.scss";
 
 /** 输入框里一枚还活着的 slash 触发符（`/` 或 `、`）+ 当前高亮项。 */
@@ -82,6 +84,7 @@ export default function Composer({
   onStop,
   askBar,
   onLocateView,
+  contextTokens,
 }: {
   text: string;
   onText: (v: string) => void;
@@ -143,6 +146,9 @@ export default function Composer({
   askBar?: ReactNode;
   /** `#` 弹层行尾「数据引用」图标：跳全域数映对应表单页（缺省 = 首页那份 Composer 不出图标）。 */
   onLocateView?: (hit: LocatedView) => void;
+  /** 上下文占用（2026-11-05，ContextMeter 数据源）：会话事件流最后一条 assistant/message 的
+   *  inputTokens + cacheReadTokens；null = 尚无可显示用量（圆环整体不渲染）。 */
+  contextTokens?: number | null;
 }) {
   const [wsOpen, setWsOpen] = useState(false);
   const [permOpen, setPermOpen] = useState(false);
@@ -242,6 +248,31 @@ export default function Composer({
   // 粘贴图片/文件 → 待发送附件：实现全在 hook 里，本组件只交出容器 ref 与回调
   // （与拖拽 ChatDropZone、`+` 选择 ComposerPlus 三条路汇入同一个 attachments.addFiles）。
   useComposerPaste({ root: composerRef, onAddFiles });
+  // 粘贴长文本（>5 行 或 >500 字）→ 折叠气泡（2026-11-05，与数字员工单聊/群聊共用同一组件）。
+  const folds = useFoldedPastes();
+  /**
+   * 点击折叠气泡：把全文插回输入框（光标处），气泡移除 —— 发出去就是普通文本。
+   * 受控组件：先 onText 落值，再用 rAF 等 DOM value 更新后摆光标、聚焦。
+   */
+  const expandFold = useCallback(
+    (id: string, insert: string) => {
+      folds.remove(id);
+      const el = inputRef.current;
+      if (el === null) {
+        onText(text === "" ? insert : `${text}\n${insert}`);
+        return;
+      }
+      const start = el.selectionStart ?? text.length;
+      const end = el.selectionEnd ?? start;
+      onText(text.slice(0, start) + insert + text.slice(end));
+      requestAnimationFrame(() => {
+        el.focus();
+        const caret = start + insert.length;
+        el.setSelectionRange(caret, caret);
+      });
+    },
+    [folds, text, onText],
+  );
   // slash 目录只在菜单真的打开时才去拉（active = slash !== null）
   const { groups: slashGroups, status: slashStatus, error: slashError, reload: slashReload } = useSlashCommands(
     slash !== null,
@@ -607,6 +638,8 @@ export default function Composer({
             ))}
           </div>
         )}
+        {/* 折叠的粘贴内容：>5 行 / >500 字的粘贴文本收纳成气泡，点击展开进输入框；发送按普通文本 */}
+        <FoldPasteChips items={folds.items} onRemove={folds.remove} onExpand={expandFold} />
         <div className={home.cArea}>
           {/* 标签底色镜像层：`.c-area` 的内容盒就是 textarea 的盒子（它是唯一的**在流**子节点，
               镜像层是绝对定位、不参与排版），所以四边各让开 padding 即可逐像素对齐。
@@ -622,6 +655,10 @@ export default function Composer({
             ref={inputRef}
             value={text}
             placeholder="我们一起工作吧！  # 引用业务系统表单，/ 调用指令与技能，@ 引用工作空间下文件"
+            onPaste={(e) => {
+              // 长文本粘贴 → 折叠成 chip（不插入 textarea）；短文本/文件粘贴走默认行为
+              if (folds.intercept(e)) return;
+            }}
             onChange={(e) => {
               onText(e.target.value);
               // 组字中间态不算数，等 compositionend 再判定
@@ -733,10 +770,11 @@ export default function Composer({
                   return;
                 }
               }
-              if (e.key === "Enter" && !e.shiftKey && text.trim()) {
+              if (e.key === "Enter" && !e.shiftKey && (text.trim() || !folds.isEmpty)) {
                 e.preventDefault();
                 log.info("用户回车发送消息", { op: "send", where: "components/chat/Composer.tsx#onKeyDown", fields: { textLen: text.trim().length, preview: sanitizeValue(text.trim().slice(0, 120)) } });
-                if (onSend) onSend(expandPromptRefs(text));
+                if (onSend) onSend(folds.compose(expandPromptRefs(text)));
+                folds.clear();
                 clear();
               }
             }}
@@ -780,7 +818,7 @@ export default function Composer({
               className={`${home.tool} ${home.wsTool}`}
               ref={permBtnRef}
               title="本会话权限范围：只读 / 工作目录写入 / 完全访问"
-              style={{ padding: "0 14px" }}
+              style={{ padding: "0 10px" }}
               onClick={() => setPermOpen((v) => !v)}
               onPointerEnter={() => void import("./PermissionPicker").catch(() => {})}
             >
@@ -791,6 +829,10 @@ export default function Composer({
               </span>
             </div>
           )}
+          {/* 上下文用量小圆环（2026-11-05）：放模型选择左侧；无可显示数据时整体不渲染。 */}
+          <Suspense fallback={null}>
+            <ContextMeter usedTokens={contextTokens ?? null} />
+          </Suspense>
           <Suspense fallback={null}>
             <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} />
           </Suspense>
@@ -798,7 +840,7 @@ export default function Composer({
               生成中切换为「停止」——不置灰，点击走 onStop 中断输出。 */}
           <button
             className={busy ? `${home.sendBtn} ${home.stop}` : home.sendBtn}
-            disabled={!busy && !text.trim()}
+            disabled={!busy && !text.trim() && folds.isEmpty}
             aria-label={busy ? "停止生成" : "发送"}
             title={busy ? "停止生成" : "发送"}
             onClick={() => {
@@ -806,8 +848,9 @@ export default function Composer({
                 onStop?.();
                 return;
               }
-              if (!text.trim()) return;
-              if (onSend) onSend(expandPromptRefs(text));
+              if (!text.trim() && folds.isEmpty) return;
+              if (onSend) onSend(folds.compose(expandPromptRefs(text)));
+              folds.clear();
               clear();
             }}
           >

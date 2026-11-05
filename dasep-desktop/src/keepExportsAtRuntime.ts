@@ -170,6 +170,10 @@ import {
   sessionRunning,
   sessionUpdatedAt,
   refreshSessionList,
+  // 粘贴长文本折叠 chip（2026-11-05）：数字员工单聊/群聊/会议输入框（ChatComposer）从
+  // barrel 按名取用，与主程序聊天共用同一实现。
+  useFoldedPastes,
+  FoldPasteChips,
 } from "./vendor-shim";
 
 /**
@@ -270,4 +274,7 @@ import {
   sessionRunning,
   sessionUpdatedAt,
   refreshSessionList,
+  // 粘贴长文本折叠 chip（2026-11-05，数字员工三处输入框共用）
+  useFoldedPastes,
+  FoldPasteChips,
 };

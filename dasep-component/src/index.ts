@@ -19,6 +19,10 @@ export { default as SessionTitleBar } from './chat-view/components/chat/SessionT
 export { default as MoreMenu } from './components/MoreMenu.tsx'
 export type { MoreMenuItem } from './components/MoreMenu.tsx'
 
+// 粘贴长文本折叠 chip（2026-11-05）：主程序聊天 / 数字员工单聊 / 群聊三处输入框共用。
+export { shouldFoldPaste, useFoldedPastes, FoldPasteChips, PASTE_FOLD_MAX_LINES, PASTE_FOLD_MAX_CHARS } from './components/PasteFold.tsx'
+export type { FoldedPasteItem, FoldedPastesApi, FoldPasteChipsProps } from './components/PasteFold.tsx'
+
 // ── 通用多选下拉框（向导/表单多选字段压缩为一行）──
 export { default as MultiSelectDropdown } from './components/multi-select/MultiSelectDropdown.tsx'
 export type { MultiSelectOption, MultiSelectDropdownProps } from './components/multi-select/MultiSelectDropdown.tsx'
@@ -207,6 +211,8 @@ export { createRpcClient } from './chat-view/services/client.ts'
 export { MarkdownText } from './chat-view/components/chat/markdown/MarkdownText'
 // 任务内链回调（dasep-task://）：群聊播报里的任务标题跳任务详情页（不挂 Provider = 退纯文字）。
 export { MarkdownTaskLinkContext } from './chat-view/components/chat/markdown/MarkdownText'
+// 分屏文件预览复用：shiki 高亮 + 行号/换行/复制 + scrollToLine 定位（2026-11-05）。
+export { CodeBlock } from './chat-view/components/chat/markdown/CodeBlock'
 // 壳消费面扩展（Chat 页下沉后壳改走包根）：modelChain / sessionList / taskRerun /
 // promptUse 全量 + client 类型。
 export { initModelChain, setModelChainEnabled } from './chat-view/store/modelChainStore.ts'

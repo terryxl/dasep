@@ -418,7 +418,7 @@ export function IconContext() {
 
 export function IconPlus() {
   return (
-    <Svg sw={1.5}>
+    <Svg sw={2}>
       <path d="M12 5v14M5 12h14" />
     </Svg>
   );

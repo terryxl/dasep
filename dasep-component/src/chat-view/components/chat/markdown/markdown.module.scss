@@ -170,6 +170,7 @@
 }
 .codeBtn:hover { background: rgba(255, 255, 255, 0.08); color: var(--text, #e6e8eb); }
 .codePre {
+  position: relative; /* scrollToLine 用行内 offsetTop 计算，offsetParent 要落在 pre 上 */
   margin: 0;
   padding: 10px 12px;
   overflow-x: auto;
@@ -186,6 +187,12 @@
 }
 .codeNoWrap { white-space: pre; }
 .codeLine { display: block; min-height: 1.6em; }
+/* scrollToLine 定位的行短暂闪一下底色（1.2s 后由 JS 摘掉类） */
+.codeLineHit {
+  background: color-mix(in srgb, var(--brand, #4d6bfe) 20%, transparent);
+  border-radius: 3px;
+  transition: background 0.6s ease;
+}
 .codeGutter {
   display: inline-block;
   width: 3ch;

@@ -23,7 +23,7 @@
  * （比如「有附件无正文也可发」只有单聊知道）。
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ICONS } from '@dasep-ai/component'
+import { ICONS, useFoldedPastes, FoldPasteChips } from '@dasep-ai/component'
 import styles from './employees.module.scss'
 
 /** 引用条里的一格（纯展示，不含编码信息）。 */
@@ -74,8 +74,10 @@ export interface ComposerFollowupItem {
 export interface ChatComposerProps {
   value: string
   onChange: (v: string) => void
-  /** Enter / 圆钮触发；组件不判空文本，能否发送由 sendDisabled 表达。 */
-  onSend: () => void
+  /** Enter / 圆钮触发；组件不判空文本，能否发送由 sendDisabled 表达。
+   *  参数 = 组装好的发送文本（折叠粘贴 chip 内容拼在正文前；无折叠时 == value）。
+   *  外层**必须用这个参数**而不是自己读 value——否则折叠内容会丢。 */
+  onSend: (composed: string) => void
   placeholder?: string
   /** 整体禁用（如查阅归档会话只读）。 */
   disabled?: boolean
@@ -102,6 +104,11 @@ export interface ChatComposerProps {
   followups?: ReadonlyArray<ComposerFollowupItem>
   /** `@` 提及候选（传了才启用弹层；空数组 = 有 @ 也没人可选）。 */
   mentionItems?: ReadonlyArray<ComposerMentionItem>
+  /**
+   * 折叠粘贴 chip 数量变化回调（2026-11-05）：chip 状态在本组件内部，
+   * 外层的 sendDisabled / 空文本判断需要把「只有 chip 没正文」也算作有内容时用它感知。
+   */
+  onFoldedChange?: (count: number) => void
 }
 
 /** 正在输入的提及 token：start = 起点下标，end = 光标，query = 之间文字。
@@ -123,10 +130,30 @@ export function ChatComposer(props: ChatComposerProps) {
   const {
     value, onChange, onSend, placeholder, disabled, sendDisabled,
     busy, onStop, onPickFiles, onPasteFiles, attachmentsSlot, quote, followups, mentionItems,
+    onFoldedChange,
   } = props
   const fileInputRef = useRef<HTMLInputElement>(null)
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const canSend = disabled !== true && sendDisabled !== true
+  // 粘贴长文本（>5 行 / >500 字）→ 折叠 chip（与主程序聊天共用同一公共组件）；
+  // 发送时 folds.compose(value) 把折叠内容拼在正文前。
+  const folds = useFoldedPastes()
+  const foldedCount = folds.items.length
+  /**
+   * 点击折叠气泡：把全文插回输入框（光标处），气泡移除 —— 发出去就是普通文本。
+   * 复用受控组件的 pendingCaretRef 机制：onChange 落值后由既有 effect 摆光标、聚焦。
+   */
+  const expandFold = (id: string, insert: string) => {
+    folds.remove(id)
+    const el = areaRef.current
+    const start = el?.selectionStart ?? value.length
+    const end = el?.selectionEnd ?? start
+    onChange(value.slice(0, start) + insert + value.slice(end))
+    pendingCaretRef.current = start + insert.length
+  }
+  useEffect(() => {
+    onFoldedChange?.(foldedCount)
+  }, [foldedCount]) // eslint-disable-line react-hooks/exhaustive-deps -- onFoldedChange 由外层 setState 稳定提供，只按数量变化通知
 
   /** 当前正在输入的 `@` token（null = 弹层关闭）。 */
   const [at, setAt] = useState<AtToken | null>(null)
@@ -285,6 +312,8 @@ export function ChatComposer(props: ChatComposerProps) {
             ))}
           </div>
         )}
+        {/* 折叠的粘贴内容：>5 行 / >500 字的粘贴文本收纳成气泡，点击展开进输入框；发送按普通文本 */}
+        <FoldPasteChips items={folds.items} onRemove={folds.remove} onExpand={expandFold} />
         <div className={styles.chatInputArea}>
           <textarea
             ref={areaRef}
@@ -303,6 +332,8 @@ export function ChatComposer(props: ChatComposerProps) {
             onSelect={(e) => setAt(detectAt(e.currentTarget.value, e.currentTarget.selectionStart))}
             onBlur={() => window.setTimeout(() => setAt(null), 120)}
             onPaste={(e) => {
+              // 长文本粘贴 → 折叠成 chip（不插入 textarea）；然后才是文件接管
+              if (folds.intercept(e)) return
               const files = Array.from(e.clipboardData?.files ?? [])
               if (files.length > 0 && onPasteFiles?.(files) === true) e.preventDefault()
             }}
@@ -333,7 +364,11 @@ export function ChatComposer(props: ChatComposerProps) {
               }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
-                if (canSend) onSend()
+                if (canSend) {
+                  onSend(folds.compose(value))
+                  // 乐观清（与外层清草稿同策略）；发送失败时外层会把合成文本回填输入框
+                  folds.clear()
+                }
               }
             }}
           />
@@ -367,7 +402,10 @@ export function ChatComposer(props: ChatComposerProps) {
                 disabled={!canSend}
                 aria-label="发送"
                 title="发送"
-                onClick={onSend}
+                onClick={() => {
+                  onSend(folds.compose(value))
+                  folds.clear()
+                }}
               >
                 {ICONS['send']}
               </button>

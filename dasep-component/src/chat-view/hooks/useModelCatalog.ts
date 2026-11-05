@@ -34,7 +34,7 @@ import { getModelSelection, setModelSelection } from '../store/modelStore.ts'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import { describeRpcError } from '../services/rpcMessages.ts'
-import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups } from '../components/chat/catalogView.ts'
+import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups, modelContextWindows } from '../components/chat/catalogView.ts'
 
 const client: RpcClient = createRpcClient()
 const log = getDefaultLogger('dasep-ui.model-catalog')
@@ -60,6 +60,8 @@ interface CatalogView {
   readonly catalog: ModelCatalog
   /** `llm-pi-ai.providers` 的 key —— 弹层允许出现的分组。 */
   readonly routes: readonly string[]
+  /** 每条模型的上下文窗口（key = `route:modelId`，来自同一份 settings，见 modelContextWindows）。 */
+  readonly contextWindows: ReadonlyMap<string, number>
 }
 
 // —— 模块级缓存（跨组件共享） ——
@@ -104,7 +106,11 @@ function loadView(force: boolean): Promise<CatalogView> {
   if (inflight !== null) return inflight
   const request = Promise.all([client.modelCatalog(), client.describeSettings()])
     .then(([catalog, describe]) => {
-      const value: CatalogView = { catalog, routes: declaredLlmRoutes(describe) }
+      const value: CatalogView = {
+        catalog,
+        routes: declaredLlmRoutes(describe),
+        contextWindows: modelContextWindows(describe),
+      }
       cache = { value, at: Date.now() }
       return value
     })
@@ -151,6 +157,8 @@ export interface UseModelCatalog {
   readonly current: ModelSelection | null
   /** 当前选择对应的目录条目（用来显示模型显示名；找不到则 null）。 */
   readonly currentRow: CatalogModelRow | null
+  /** 当前选中模型的上下文窗口（token 数；档案未声明 / 模型未选中时 null —— ContextMeter 据此不渲染）。 */
+  readonly contextWindow: number | null
   /** 切换模型。 */
   readonly select: (selection: ModelSelection, sessionId?: string) => Promise<void>
   /** 正在把选择同步给 DSH（仅在有 sessionId 时发生）。 */
@@ -256,6 +264,12 @@ export function useModelCatalog(active = true): UseModelCatalog {
     [rows, current],
   )
 
+  // 当前模型的上下文窗口（模型档案随模型一起保存的 contextWindow；key 与 effortByModel 同格式）。
+  const contextWindow = useMemo<number | null>(() => {
+    if (current === null || view === undefined || view === null) return null
+    return view.contextWindows.get(`${current.provider}:${current.model}`) ?? null
+  }, [current, view])
+
   const select = useCallback(async (selection: ModelSelection, sessionId?: string) => {
     // 先落本地指针：没有会话时也能如实反映用户选了什么
     setPicked(selection)
@@ -308,6 +322,7 @@ export function useModelCatalog(active = true): UseModelCatalog {
     rows,
     current,
     currentRow,
+    contextWindow,
     select,
     applying,
     applyError,
