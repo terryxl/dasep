@@ -63,38 +63,17 @@
                     Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
 
                     When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
-          - id: compaction
-            name: cordis:group
-            group: true
-            isolate:
-              compaction: true
-              toolResultPruner: true
-            config:
-              - id: compaction-basic
-                name: '@deepseek-ai/dsh-compaction-basic'
-                # intern-s1 窗口仅 32K：默认余量 headroomTokens=65536 下阈值公式
-                # min(W×0.8, W−O−B) 恒为负 → 自动压缩/溢出恢复对该模型永不生效
-                # （表现为上下文圆环满格、轮次直接「已停止」）。给小窗口模型单独
-                # 配策略：小余量 + 提早压缩（README「小窗口部署必须配置适合其
-                # 容量的余量」）。GLM-4.7-Flash（200K）走默认值即可，不需覆盖。
-                # thresholdRatio/retainRatio 由 dev-all.js 注入（跟随主程序长会话
-                # 设置），这里只放 dev-all 管不到的按模型策略。
-                config:
-                  modelPolicies:
-                    - provider: intern-s1
-                      model: intern-s1
-                      thresholdRatio: 0.7
-                      headroomTokens: 2048
-                      maxTokens: 4096
-                      retainTokens: 2048
-              - id: command-compact
-                name: '@deepseek-ai/dsh-command-compact'
-              - id: tool-result-pruner
-                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
-                config:
-                  thresholdChars: 8192
-                  headChars: 4096
-                  tailChars: 1024
+          # 2026-11-06（方案 B）：compaction 三件套（compaction-basic /
+          # command-compact / tool-result-pruner）已移交 **profile patch 顶层**装配，
+          # 不再挂在 preset 内。原因：本 preset 自 11-05 13:02 起每次启动都报
+          #   `pending (waiting for service: agentPresets)`，从未激活 → preset 内的
+          # 压缩插件一次都没实例化（会话 jsonl 里 compaction/* 事件 0 条、
+          # 日志里压缩告警 0 条），界面阈值与这里写死的 intern-s1 modelPolicies
+          # 全都落在一张没被加载的配置单上。
+          # 现由 scripts/dev-all.js 在 profile patch 顶层生成三条 id-targeted 覆盖行
+          # （disabled:false + config，5 个参数来自「设置 · 通用 · 长会话」），
+          # 装配链独立于 preset，不再有按模型写死值。
+          # ⚠️ 别在这里加回来：preset 内嵌同名 id 会进 entryMap，让顶层覆盖打错目标。
           - id: delegation
             name: cordis:group
             group: true

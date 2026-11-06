@@ -369,18 +369,21 @@
   margin: 2px 0 6px;
   padding: 0 4px;
   opacity: 0.6;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.5;
   white-space: normal;
   word-break: break-all;
   svg {
     flex-shrink: 0;
-    // ⚠️ 必须给死尺寸：icons.tsx 的 <Svg> 只带 viewBox、不带 width/height，
-    // 尺寸全靠宿主 CSS。这里原来只写了 flex-shrink: 0，SVG 退回默认 300×150，
-    // 里面 12×12 视口单位的 <rect> 就被撑成一个巨大的灰方块（2026-11-05 实报）。
     width: 14px;
     height: 14px;
   }
+}
+
+// 2026-11-06 用户定版：不要红色，统一中性灰（与 noReplyTip 默认态一致）。
+.noReplyTipError {
+  opacity: 0.6;
+  color: inherit;
 }
 
 .act {
@@ -1136,7 +1139,8 @@
   padding: 4px 0 6px;
   cursor: pointer;
   font-size: 14px;
-  color: var(--text-3, #9aa3b2);
+  // color: var(--text-3, #9aa3b2);
+  color: var(--text-2, #c8cdd5);
   user-select: none;
   background: transparent;
   transition: color 0.15s;
@@ -2401,13 +2405,30 @@
   align-items: center;
   gap: 4px;
   margin: 4px 0 0;
-  font-size: 11px;
+  // 2026-11-06 用户反馈：11px 太小，与正文/操作行不协调，提到 14px（与 noReplyTip 一致）。
+  font-size: 14px;
   color: #94a3b8;
   user-select: none;
   svg {
-    width: 12px;
-    height: 12px;
+    width: 14px;
+    height: 14px;
   }
+}
+
+.interruptedBodyError {
+  // 用户定版：不要红色，统一中性灰（2026-11-06）。保留类名以免 JSX 引用报错。
+  color: #94a3b8;
+}
+
+// 「（已中断）」后面跟的错误原因（2026-11-06）：与灰色「已中断」区分，用错误色，
+// 允许换行（错误文案可能较长，如 429 / 上下文 / 网络原文），不再 user-select:none
+// 以便用户复制去排查。
+.interruptedError {
+  margin-left: 4px;
+  color: var(--red, #ef4444);
+  font-size: 11px;
+  user-select: text;
+  overflow-wrap: anywhere;
 }
 
 // ── T5 并发闸门：排队提示条（渲染在输入框盒内首行，与只读档授权条同一范式）──
@@ -2529,7 +2550,8 @@
   border-radius: 4px;
   font-size: 14px;
   line-height: 1.4;
-  color: var(--text-3, #9aa3b2);
+  color: var(--text-2, #c8cdd5);
+  // color: var(--text-3, #9aa3b2);
   cursor: pointer;
   user-select: none;
   transition: background 0.12s, color 0.12s;
@@ -3371,6 +3393,28 @@
 .execRowBodyPlain .execBlkSearchFile,
 .execRowBodyPlain .execBlkSearchPath {
   padding-left: 12px;
+}
+
+/* 真机反馈 2026-11-06：展开体里红框标出的「文件路径」字体与颜色要和「思考」
+   正文完全一致。基础 .execRowFileLink 是 <button>，不在上方 :is(p,…,span,div)
+   的重置范围内，仍带 11px + opacity .55 + 12px 图标，看起来比正文更小更淡。 */
+.execRowBodyPlain .execRowFileLink,
+.execRowBodyPlain .execRowFileLinkCompact,
+.execRowBodyPlain .execBlkSearchFile,
+.execRowBodyPlain .execBlkSearchPath {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  opacity: 1;
+}
+.execRowBodyPlain .execRowFileLink:hover,
+.execRowBodyPlain .execRowFileLinkCompact:hover {
+  color: inherit;
+  opacity: 1;
+}
+.execRowBodyPlain .execRowFileLink svg {
+  width: 14px;
+  height: 14px;
 }
 
 /* 复制按钮统一挪到折叠行标题那一行靠右（auto margin 推到行尾，箭头紧随） */

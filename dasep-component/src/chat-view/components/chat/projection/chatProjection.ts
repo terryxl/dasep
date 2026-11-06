@@ -401,7 +401,13 @@ export function projectChat(
         current.endAt = time;
         current.segLen += 1;
         current.lastSeq = seq;
-        closeTurn(current, status, status === "error" ? endMessageOf(reason) : null);
+        // endMessage 落盘口径（2026-11-06）：不只 error 轮才取原因。
+        // 流被切断 / max-tokens 截断时，host 也可能在 reason.error 里带诊断
+        // （供应商 429 / 网络 / 上下文原文）——这些原因如果只在前端 useState
+        // 里一闪，刷新/翻页后「（已中断）」后面就是空的。凡是 reason.error 非空
+        // 就提出来，让事件回放后还能在消息原地显示。
+        const endMsg = endMessageOf(reason);
+        closeTurn(current, status, endMsg);
         current = null;
         break;
       }

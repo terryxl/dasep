@@ -28,6 +28,7 @@ import type { ToolCallNode } from "../../projection/chatProjection.ts";
 import { summarizeToolArgs } from "../../projection/processGroups.ts";
 import type { ActivityKind } from "./activity.ts";
 import { shortDisplayPath } from "./path.ts";
+import { isLikelyPathLine, isSearchStatusLine } from "./search-lines.ts";
 import type { ExecBlockModel } from "./blocks/block-model.ts";
 
 /** 与 lib/toolNotFound.ts#NOT_FOUND_SENTINEL 同值（纯函数层不引运行时依赖）。 */
@@ -313,11 +314,50 @@ function fallbackSummary(tool: ToolCallNode, phase: string): string {
 }
 
 /**
+ * 工具结果里的状态文本 / 截断说明不是文件，取「第一个文件」与计数时都要跳过。
+ * 判据统一来自 `search-lines.ts`（block-model 过滤路径行用的是同一份），
+ * 真机样本：`执行成功！` 开头、`Showing N of M paths. Full sorted result
+ * stored at ... to search within it` 结尾，中间才是路径。
+ */
+function firstResultPath(lines: readonly string[]): string | null {
+  for (const raw of lines) {
+    if (isLikelyPathLine(raw)) return raw.trim();
+  }
+  return null;
+}
+
+/**
+ * 搜索结果概览（真机反馈 2026-11-06）：折叠行在 pattern 后面直接给出
+ * 「多少个路径 / 多少个文件 · 多少处命中」+ 第一个文件路径，不展开也能判断
+ * 这次查找有没有命中、命中在哪。计数口径与展开体 SearchBlock 块头一致
+ * （两边都排除状态行，避免「20 个路径」而实际只有 19 个文件）。
+ */
+export function searchTailOf(block: ExecBlockModel | undefined): string {
+  if (block === undefined || block.kind !== "search") return "";
+  if (block.shape === "paths") {
+    const paths = block.paths.filter((p) => !isSearchStatusLine(p));
+    if (paths.length === 0) return "";
+    const first = firstResultPath(paths);
+    return first === null
+      ? `${paths.length} 个路径`
+      : `${paths.length} 个路径 · ${displayPath(first)}`;
+  }
+  const files = block.files.filter((f) => !isSearchStatusLine(f.path));
+  if (files.length === 0) return "";
+  const hits = files.reduce((n, f) => n + f.matches.length, 0);
+  const first = firstResultPath(files.map((f) => f.path));
+  return first === null
+    ? `${files.length} 个文件 · ${hits} 处命中`
+    : `${files.length} 个文件 · ${hits} 处命中 · ${displayPath(first)}`;
+}
+
+/**
  * 折叠行最终摘要。对齐 DSH ToolRow.tsx:225-229：
  *  - 失败且没有退出码胶囊 → 显示结果首行（错误原因），而不是参数；
  *  - 命令失败但有退出码胶囊 → 保留命令描述；
  *  - 审批挂起不是失败，保留参数摘要（状态胶囊 + 展开横幅说明单号）；
  *  - 提问行自己带状态语义，不被错误首行覆盖。
+ *  - 查找文件 / 搜索行：pattern 后面再接结果概览（数量 + 第一个文件路径）。
  */
 export function collapsedSummaryOf(
   tool: ToolCallNode,
@@ -338,5 +378,11 @@ export function collapsedSummaryOf(
     summary = errorSummaryOf(tool) ?? base;
   }
   if (summary === "") summary = fallbackSummary(tool, tool.phase);
-  return normalizeSummary(summary);
+  const head = normalizeSummary(summary);
+  // DSH settledWithCue：失败 / 中断 / 审批挂起不带结果统计。
+  if (kind === "search" && tool.phase !== "error" && tool.phase !== "interrupted" && approval === null) {
+    const tail = searchTailOf(block);
+    if (tail !== "") return `${head} · ${tail}`;
+  }
+  return head;
 }

@@ -1287,6 +1287,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           };
           aggRef.current = agg;
           setStreaming(true);
+          // 2026-11-06：切走再回来时 activeAttempt 存在 → 同时复位 working=true。
+          // 之前只复位 streaming，导致 useTurns 里 turn.active=false，ExecutionBlock
+          // 走完成态分支 →「共用时 0s」且执行块自动折叠、内容区空白（用户实报）。
+          setWorking(true);
         } else if (workingRef.current) {
           // 前端自认「本轮执行中」、但后端快照里没有任何进行中的尝试 → 上游那一轮已随
           // 进程 / 连接终止（turn/end 永不会再来）。这里只记诊断日志、**不**就地清执行态：
@@ -1392,6 +1396,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setWorking(false);
     setStopped(false);
     setHardStopped(false);
+    // 上下文用量是「会话级」数据（取自该会话最后一条 assistant/message 的 usage）。
+    // 换会话 / 新建任务必须同步清零：否则新空会话沿用上一个会话的用量圆环，
+    // 表现为「新建任务后上下文还是满的」，要等首条消息带回 usage 才突然跳到 0
+    // （真机反馈的「卡了一会，一下子出来了」）。置 null 后 ContextMeter 按 vendor
+    // 口径整体不渲染，视觉上立刻就是「空上下文」，不需要等网络帧。
+    setContextTokens(null);
     // 看门狗状态同步复位：换会话后不许拿上一会话的静默时长 / 工具计数继续判。
     pendingToolsRef.current = 0;
     lastActivityAtRef.current = Date.now();
@@ -1749,7 +1759,13 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
 
   // activeId 确定后开流。
   useEffect(() => {
-    if (!activeId) return;
+    // 空会话（新建任务 / 尚无 activeId）没有 follow 流、也不会来 usage 事件，
+    // 上下文用量在这里兜底清零：否则上一个会话的圆环会一直挂在空窗口上，
+    // 直到首次发消息才被新的 usage 覆盖（真机「卡了一会，一下子出来了」）。
+    if (!activeId) {
+      setContextTokens(null);
+      return;
+    }
     startFollow(activeId);
     // 新会话就绪：先记录当前使用的模型（有无显式选择都打，便于核对聊天实际生效的模型）。
     const sel = getModelSelection();
@@ -1794,6 +1810,35 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           fields: { sessionId: activeIdRef.current ?? null, mode: opts?.mode ?? getFollowupMode() },
         });
         return false;
+      }
+      // ★ Slash 命令拦截：以 / 开头的输入不是发给模型的消息，而是 DSH 命令轮。
+      //   直接走 commands/execute（不建乐观气泡、不占 prompt 槽位）。
+      //   已知命令：/compact /goal /plan /permission 等——DSH 侧 commands/list 注册的命令。
+      //   这里不做命令白名单（避免命令新增时漏配），凡是 / 开头且非空的都走 execute。
+      if (trimmed.startsWith("/")) {
+        let sid = activeId;
+        if (!sid) {
+          sid = await createSessionOnce();
+          if (!sid) return false;
+          setActiveId(sid);
+        }
+        try {
+          await client.executeCommand(sid, trimmed);
+          log.info("slash 命令已执行", {
+            op: "slash-execute",
+            where: "useChatSession.ts#submit",
+            fields: { sessionId: sid, command: trimmed.split(/\s+/)[0] },
+          });
+          return true;
+        } catch (err) {
+          log.warn("slash 命令执行失败", {
+            op: "slash-execute",
+            where: "useChatSession.ts#submit",
+            fields: { sessionId: sid, command: trimmed, ...errorFields(err) },
+          });
+          toast(`命令执行失败：${describeRpcError(err)}`, { kind: "error" });
+          return false;
+        }
       }
       // 是否「本会话的第一条提问」——自动标题只认第一问，之后再提问一律不触发。
       // 必须防一种竞态：打开一个**已有历史**的会话时消息还没加载完，光看「当前有没有消息」

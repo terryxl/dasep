@@ -9,8 +9,10 @@
  *     与默认值、各自持久化，互不影响。
  *
  * ★ 本组已全部接线（as-built 口径见 docs/dasep/long-conversation.zh.md §L11）：
- *   - slidingWindow 阈值由 scripts/dev-all.js 注入 DSH preset 的 compaction-basic
- *     （改后需重跑 dev-all + 重启 DSH，无 HMR）；
+ *   - slidingWindow 的 5 个参数（阈值 / 保留比例 / headroomTokens / maxTokens /
+ *     retainTokens）由 scripts/compaction-override.mjs 生成、dev-all.js 注入 DSH
+ *     **profile patch 顶层**的 compaction-basic（2026-11-06 方案 B；旧的「注入
+ *     preset 子行」链路因 preset 从未激活已废弃。改后需重跑 dev-all + 重启 DSH，无 HMR）；
  *   - memory.retrieval.* 由 host/dasep-main-memory-inject.ts 消费；memory.enabled 管
  *     MAIN.md 蒸馏 + 注入（默认关 = 等价现状）。
  *

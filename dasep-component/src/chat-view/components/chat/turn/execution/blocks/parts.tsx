@@ -6,6 +6,7 @@
  *
  * 2026-11-05 真机反馈：复制按钮统一挪到**折叠行标题那一行靠右**，块头 / IO 卡里
  * 不再各放一个（COPY_IN_ROW_HEAD）。块头也不再 sticky 浮动。
+ * 2026-11-06：复制先整体隐藏（SHOW_ROW_COPY），CopyButton 内统一收口。
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import chat from "../../../../../styles/chat.module.scss";
@@ -16,8 +17,14 @@ import FileTarget from "../FileTarget.tsx";
 /** 复制按钮与语言标签只在折叠行标题右侧出现一次，块内不再重复。 */
 export const COPY_IN_ROW_HEAD = true;
 export const LANG_IN_ROW_HEAD = true;
+/**
+ * 2026-11-06 真机反馈：复制按钮先整体隐藏（「把复制先隐藏掉吧」）。
+ * 改回 true 即恢复：标题行一个、代码块头部一个，其余位置不重复。
+ * 只是显示开关，不做删除，方便以后一行代码恢复。
+ */
+export const SHOW_ROW_COPY = false;
 
-/** 复制钮（DSH TerminalBlock.tsx:263 / CodeToolbar）；现在挂在 ExecutionRow 的 head 行。 */
+/** 复制钮（DSH TerminalBlock.tsx:263 / CodeToolbar）；挂在 ExecutionRow 的 head 行，当前隐藏。 */
 export function CopyButton({ text, label = "复制" }: { text: string; label?: string }) {
   const [state, setState] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
@@ -33,6 +40,9 @@ export function CopyButton({ text, label = "复制" }: { text: string; label?: s
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => { if (mounted.current) setState(null); }, 1600);
   };
+  // 2026-11-06 真机反馈：「把复制先隐藏掉吧」。所有调用方（折叠行标题 / 终端块头 /
+  // IO 卡 / 块头）统一在这里收口，避免逐个入口漏改；SHOW_ROW_COPY 改回 true 即恢复。
+  if (!SHOW_ROW_COPY) return null;
   return (
     <button
       type="button"

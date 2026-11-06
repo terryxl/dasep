@@ -26,7 +26,7 @@
 
 | 对象 | ①滑动窗口/截断 | ②历史摘要 | ③长期记忆 | ④跨会话记忆 |
 |---|---|---|---|---|
-| **dasep 主程序任务对话** | DSH compaction（0.8 / 16% 尾部；阈值可由设置注入 preset） | 有（DSH 自动摘要） | **有**：`MAIN.md` `## 自动蒸馏` + 记忆管理面（`memory.enabled` 默认关） | **有**：assistant 镜像 + FTS5 检索注入（默认关） |
+| **dasep 主程序任务对话** | DSH compaction（0.8 / 16% 尾部；5 参数由设置注入 profile patch 顶层） | 有（DSH 自动摘要） | **有**：`MAIN.md` `## 自动蒸馏` + 记忆管理面（`memory.enabled` 默认关） | **有**：assistant 镜像 + FTS5 检索注入（默认关） |
 | **dasep 数字员工单聊** | DSH compaction + 前端游标翻页 | 有（DSH 摘要）+ rebuild 交接真摘要（默认关） | 有：`SELF.md` + 自动蒸馏 + FTS 检索注入 | 有：`SELF.md` 跨 session + 全库 FTS 检索 |
 | **dasep 数字员工群聊** | SQLite 游标分页；投喂 = 窗口 8 条原文 + 历史摘要 | **有**：群聊历史 LLM 摘要（增量缓存，默认开） | 有：`TEAM.md` + 群内成员 md + 蒸馏 + 检索 | 有：md 跨任务 + 群维度子会话镜像 |
 | **DSH（deepseek-harness）** | 原生 compaction（80% 触发 / 保留 16% 原文尾部 / 无模型修剪 + spill） | 原生 LLM 摘要（8 段结构化 checkpoint、`/compact`） | **无学习式记忆**（仅 `AGENTS.md` 静态手工注入） | 不自动（显式 `@` 会话引用 + FTS 检索，默认关） |
@@ -34,7 +34,7 @@
 
 **三句话**：
 
-1. 维度 ①② 继续复用 DSH（compaction + 8 段摘要），dasep 只在其上加「阈值可配 + 群聊投喂侧摘要」——**vendor 零改动**（含阈值注入都走 preset 文本，不碰源码）。
+1. 维度 ①② 继续复用 DSH（compaction + 8 段摘要），dasep 只在其上加「阈值可配 + 群聊投喂侧摘要」——**vendor 零改动**（含配置注入都走 profile patch 顶层覆盖行，不碰源码；2026-11-06 方案 B 后不再走 preset 文本）。
 2. 维度 ③④ 已由 dasep 自建补齐：状态 md（SELF/TEAM/成员/MAIN）+ 自动蒸馏 + FTS5 检索注入 + 双端记忆管理面 + 消息镜像（方案 A：SQLite 读权威、写入双写）。
 3. 与行业剩余差距收窄到「**检索质量与记忆治理粒度**」：现在是 SQLite FTS5 字面检索（`spaceCjk` 按字 AND），无语义/向量召回、无记忆衰减、锁为整段级 —— 见 §L15。
 
@@ -462,16 +462,24 @@
 
 **截断参数化**：`teamChatSend` 的 400 字硬截断改为读 `dialog.feedTruncateChars`（截断、聊天室回执文案、审计 `fed` 三处同源）；`@` 解析仍用原文。`summary.longMessageFallback=true` 时超长消息改走 `summarizeLongMessage()` 提炼要点（失败回落硬截断），审计 `chat/long-truncated` 带 `mode: summary|truncate`。
 
-**DSH compaction 阈值注入（vendor 零改动）**：
+**DSH compaction 装配与阈值注入（vendor 零改动；2026-11-06 方案 B 重写）**：
 
 ```
-设置-通用 · 长会话（config.yml 顶层 longConversation）
-  → scripts/dev-all.js#injectSlidingWindowIntoPreset()（启动 / --ensure-dsh-env 时）
-  → 文本插值 scripts/preset-dasep.yml 的 compaction-basic 子行 config: {thresholdRatio, retainRatio}
-  → 随 profile patch 交给 DSH → agent-preset 装配 compaction-basic → 阈值生效
+设置-通用 · 长会话（config.yml 顶层 longConversation.dialog.slidingWindow，5 个参数）
+  → scripts/compaction-override.mjs（纯函数：读配置 + 生成顶层覆盖行，带单测）
+  → scripts/dev-all.js#buildCordisPatch()（启动 / --ensure-dsh-env 时）
+  → profile patch **顶层**三条 id-targeted 覆盖行：
+      compaction-basic / command-compact / tool-result-pruner（disabled:false + config）
+  → 就地改 base bundle 的同名条目（不是 insert，避免重复 id）→ 顶层装配 → 阈值生效
 ```
 
-**关键勘察结论**：compaction **在 dasep profile 里真启用**（调研未确认项 U6 已确认）；官方 bundle 把 `compaction-basic` 顶层 `disabled: true`，活实例随 agent-preset 走 —— 所以 **顶层 id-targeted 覆盖打不到 preset 子条目**，只能在 preset 文本里插。阈值**改完需重跑 `pnpm dev:all`（或 `--ensure-dsh-env`）并重启 DSH**，没有 HMR。员工单聊/任务会话未显式指定 `agentPreset` → 回落 registry 默认（dasep）→ 与主程序同阈值，自动同享。
+**2026-11-06 实测结论：推翻此前 U6「compaction 真启用」的判断**。启动日志从 11-05 13:02 起**每次**都报 `preset-dasep (@deepseek-ai/dsh-agent-preset): pending (waiting for service: agentPresets)`，该 preset 一次都没激活；4 个会话 jsonl 里 `compaction/*` 事件 **0 条**、日志压缩告警 **0 条**、手动 `/compact` 也只是普通 `user/message`（当轮还以 `PI_AI_ERROR` 结束）。也就是说界面阈值与 `preset-dasep.yml` 里给 intern-s1 写死的 `modelPolicies`（0.7 / 2048 / 4096 / 2048）都落在一张**从未被加载的配置单**上，且 `modelPolicies` 优先级（`config.ts#resolveTargetPolicy`）高于顶层值 → 界面开关是假的。
+
+**方案 B 的取舍**：不修 preset 激活（一激活会一次性拉起其中几十个插件，影响面大），改为**顶层装配**压缩三件套。可行性依据：base bundle 的 `- insert:` 本来就有这三条同名条目（官方 web-app overlay 只是顶层 `disabled: true`，因为想把「读取 tokenMeter 的压缩后端」搬进 preset 作用域）；`applyEntryPatches`（`boot/app-boot/lib/index.js:61-109`）对 `- id:` 是就地覆盖 `target[key]=value`；装配链按 bundle → profile → launcher 顺序在累积数组上应用（同文件 `:465-475`），profile 覆盖最后生效；`api/session-controller` 的 `ArchivedSessionGate` 证明 host plane 插件用 `ctx.on('agent/pre-step')` 能正常收到 agent 事件，且 `compaction-basic` 的 `inject=['llm','tokenMeter','sessions']` 都在顶层。
+
+**参数是 5 个不是 2 个**：`headroomTokens`（vendor 默认 **65536**；32K 窗口下 `resolveCompactSpec` 的压力预算 `W−输出预留−headroom` 恒为负 → 抛 `TargetPressureConfigError` 后跳过，压缩永不触发）、`maxTokens`（摘要 LLM 输出上限，默认跟随 headroom）、`retainTokens`（绝对尾部 token 数，>0 时**盖掉** `retainRatio`，故界面允许填 0 表示用比例、二者二选一注入）此前既无 UI 也无注入，现全部收口；`preset-dasep.yml` 里的写死 `modelPolicies` 已删除，压缩组整体移出 preset（preset 内嵌同名 id 会污染 `entryMap`，让顶层覆盖打错目标）。
+
+**生效时机**：改设置 → 重跑 `pnpm dev:all`（或 `--ensure-dsh-env`）→ **重启 DSH**（插件从 disabled → enabled 涉及实例化，HMR 不保证）。验收判据：会话 jsonl 出现 `compaction/start|summary|end` 事件、日志出现 `compaction (step pressure): shadowed ...`、`/compact` 被当命令执行。员工单聊/任务会话同享这份顶层配置。
 
 ---
 
@@ -637,8 +645,11 @@ rebuild 档案 = 镜像表本身（P1-2b 按旧 sessionId 直读），`removeByS
 
 | 键 | 默认 | clamp | 消费点 |
 |---|---|---|---|
-| `dialog.slidingWindow.compactionThresholdRatio` | 0.8 | 0.5~0.95 | `dev-all.js` 注入 preset compaction-basic（**改后需重跑 dev-all + 重启 DSH**） |
-| `dialog.slidingWindow.retainRatio` | 0.16 | 0.05~0.5 | 同上（群聊投喂链路不消费，无对应语义） |
+| `dialog.slidingWindow.compactionThresholdRatio` | 0.8 | 0.5~0.95 | `compaction-override.mjs` + `dev-all.js` 注入 profile patch 顶层 compaction-basic（**改后需重跑 dev-all + 重启 DSH**） |
+| `dialog.slidingWindow.retainRatio` | 0.16 | 0.05~0.5 | 同上（`retainTokens>0` 时被盖掉；群聊投喂链路不消费） |
+| `dialog.slidingWindow.headroomTokens` | 2048 | 0~16384 | 同上；DSH 默认 65536 会让 32K 窗口压力预算恒负、压缩永不触发 |
+| `dialog.slidingWindow.maxTokens` | 4096 | 512~32768 | 同上；摘要 LLM 输出上限，DSH 默认 = headroomTokens |
+| `dialog.slidingWindow.retainTokens` | 0 | 0~16384 | 同上；0 = 用 `retainRatio`，>0 时二选一注入绝对值 |
 | `dialog.feedTruncateChars` | 400 | 100~4000 | `employee-rpc.ts#teamChatSend` 投喂单条上限 |
 | `dialog.chatMessageMaxChars` | 2000 | 200~8000 | 员工 `chat-store.send` 校验 + `employee-reply` 回复截断（主程序同构占位，无消费链路） |
 | `summary.enabled` | true | — | 群聊历史摘要总开关（false → 8×200 原文拼接 = 旧行为） |
@@ -833,7 +844,7 @@ component/前端 tsc 0 错、 9/9、模块 + 壳 build 产物已确认。
 - **U3**：useChatSession 的 session/page 分页粒度与首屏条数（组件包源码不在 pages 下）。
 - **U4**：员工停用后 DSH session 是否被 host 真正销毁，还是仅 dasep 侧标记 interrupted。
 - **U5**：QQ 绑定团队后员工回复如何回发（代码注释标注「属下一版」，`qq-channel.ts:311-312`）。
-- **U6**：compaction 在 dasep 当前 profile 是否真启用/真触发（未实测）；`contextMode=fresh` 是否真裁剪历史 messages（目前只见提示词声明）。
+- **U6**：~~compaction 在 dasep 当前 profile 是否真启用/真触发~~ **已实测（2026-11-06）：此前从未启用** —— `preset-dasep` 自 11-05 起每次启动都 `pending (waiting for service: agentPresets)`，会话 `compaction/*` 事件 0 条；已按方案 B 改为 profile patch 顶层装配（见 §L11），**修复后的真触发仍待重启 DSH 后验收**。`contextMode=fresh` 是否真裁剪历史 messages 仍未实测（目前只见提示词声明）。
 - **U7**：ChatGPT 长对话自动摘要的内部触发阈值/压缩模型未公开；Gemini 消费侧是否有类「用户记忆」功能官方文档未提及。
 - **U8**：mem0 的 91%/90% token 节省为其自测，未经独立复现；向量库 QPS/延迟来自单篇 arXiv 基准，选型前应自行压测。
 

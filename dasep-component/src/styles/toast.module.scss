@@ -2,8 +2,9 @@
 
 .viewport {
   position: fixed;
-  // 真正贴顶：视口最上方留 14px 呼吸位（顶栏之下会显得「不在最上面」）
-  top: calc(14px + var(--safe-top));
+  // 2026-11-06 用户反馈：原 14px 太靠上，挡住顶栏/内容区；下移到顶栏之下，
+  // 让提示条落在可视区域上半部但不贴边（约 72px + safe-area，避开窗口标题/工具栏）。
+  top: calc(72px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   z-index: 1000; // 高于 Overlay(900)：弹窗之上也能看到提示

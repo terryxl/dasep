@@ -99,6 +99,7 @@ export default function ChatHistory({
   sessionId,
   status,
   error,
+  turnError,
   hasMore,
   loadingMore,
   onLoadMore,
@@ -142,6 +143,10 @@ export default function ChatHistory({
   status?: "idle" | "loading" | "ready" | "error";
   /** 会话打开失败的中文错误文案。 */
   error?: string | null;
+  /** 最近一轮模型调用报错的中文文案（turn/end reason.kind==='error'）；与会话打开错误
+   *  区分：这个绑定在最后一条 AI 消息上，渲染在「（已中断）」后面，让错误原因**留在原地**
+   *  而不是只在 5 秒 toast 里一闪而过（2026-11-06 用户反馈）。 */
+  turnError?: string | null;
   /** 最近一次提交未产出回复的用户文本（超时后可重试）。 */
   retryableText?: string | null;
   hasMore: boolean;
@@ -537,23 +542,41 @@ export default function ChatHistory({
                         title={retryFailure.message ?? ""}
                       >
                         {ICONS["stop"]}
+                        回复失败：
                         {retryFailure.code === "RATE_LIMIT"
                           ? `模型限流（429），已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍无回复，请稍后重试或更换模型`
                           : `已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍失败${retryFailure.message ? `：${retryFailure.message}` : ""}`}
                       </div>
                     )}
-                    {!turn.active && !retryFailed && pt !== undefined && (pt.status === "aborted" || pt.status === "interrupted") && (
-                      <div className={chat.noReplyTip} aria-label="已停止" title="本轮已被停止，没有产生回复">
-                        {ICONS["stop"]}已停止，没有产生回复
-                      </div>
-                    )}
-                    {!turn.active && !retryFailed && pt?.status === "error" && pt.endMessage && (
+                    {/* 2026-11-06 用户定版：
+                        - aborted（用户手动停止）→ 灰色中性「（回复中断）」，不加原因
+                        - interrupted（流被切断）→ 红色「回复中断：原因」，无原因给通用提示
+                        - error（模型报错）→ 红色「回复失败：原因」，无原因给通用提示 */}
+                    {!turn.active && !retryFailed && pt !== undefined && pt.status === "aborted" && (
                       <div
                         className={chat.noReplyTip}
-                        aria-label="回复失败"
-                        title={pt.endMessage}
+                        aria-label="回复中断"
+                        title="用户已停止本轮回复"
                       >
-                        {ICONS["stop"]}回复失败：{pt.endMessage.length > 120 ? `${pt.endMessage.slice(0, 120)}…` : pt.endMessage}
+                        {ICONS["stop"]}回复中断
+                      </div>
+                    )}
+                    {!turn.active && !retryFailed && pt !== undefined && pt.status === "interrupted" && (
+                      <div
+                        className={`${chat.noReplyTip} ${chat.noReplyTipError}`}
+                        aria-label="回复中断"
+                        title={pt.endMessage ?? "回复被中断，请稍后重试"}
+                      >
+                        {ICONS["stop"]}回复中断：{pt.endMessage ?? "回复被中断，请稍后重试"}
+                      </div>
+                    )}
+                    {!turn.active && !retryFailed && pt?.status === "error" && (
+                      <div
+                        className={`${chat.noReplyTip} ${chat.noReplyTipError}`}
+                        aria-label="回复失败"
+                        title={pt.endMessage ?? "发生未知错误，请稍后重试"}
+                      >
+                        {ICONS["stop"]}回复失败：{pt.endMessage ?? "发生未知错误，请稍后重试"}
                       </div>
                     )}
                   </>
@@ -588,6 +611,7 @@ export default function ChatHistory({
                   preparingHint={preparingHint}
                   stopped={stopped === true && turn === turns[turns.length - 1]}
                   hardStopped={hardStopped === true && turn === turns[turns.length - 1]}
+                  turnError={turnError && turn === turns[turns.length - 1] ? turnError : undefined}
                   totalMs={
                     turn.userMsg && turn.aiMsg
                       ? turn.aiMsg.at.getTime() - turn.userMsg.at.getTime()
@@ -926,6 +950,7 @@ const MessageRow = memo(function MessageRow({
   preparingHint,
   stopped,
   hardStopped,
+  turnError,
   totalMs,
   startTs,
   alwaysShow,
@@ -977,6 +1002,9 @@ const MessageRow = memo(function MessageRow({
   stopped?: boolean;
   /** 该轮是否被 host 硬停（连续调用未启用工具达上限，仅 AI 消息传入）——操作行显示「已停止 · 能力受限」标记。 */
   hardStopped?: boolean;
+  /** 最近一轮模型调用报错的中文文案（仅最后一条 AI 消息传入）——渲染在「（已中断）」后面，
+   *  让错误原因留在消息原地，而不是只在 5 秒 toast 里闪过（2026-11-06）。 */
+  turnError?: string;
   /** 本轮思考+执行共用时（ms）：由外层按「AI 回复时间 - 用户提问时间」传入。 */
   totalMs?: number;
   /** 本轮开始时间（ms 时间戳，= 该轮用户消息 at）：视图切换重挂载时计时不归零。 */
@@ -1010,14 +1038,38 @@ const MessageRow = memo(function MessageRow({
   // 过程分组：基于投影轮（持久事件）。流式推理实时叠加：
   // 推理模型的「思考过程」在 assistant/message 持久事件（通常工具调用完成时）到达前不进投影，
   // 若不做叠加，提问后模型一开始思考时「思考执行」块里看不到思考内容，要等工具调用完才一起出现。
-  // 因此把 stream 条目持有的实时 reasoning 手动注入：投影里已有 reasoning 成员（中间输出已落库）时不再叠加，避免双份。
+  // 因此把 stream 条目持有的实时 reasoning 手动注入。
+  // 2026-11-06 真机反馈「表头上的正在执行总是上一次的，不是当前次的」：旧判据是
+  // 「base 里存在任意 reasoning 成员就不叠加」——第一轮思考落库后，之后每一步的流式思考
+  // 全被丢弃，头行 liveReasoningDetail 只能取到上一段。改成只与**最后一段已落库思考**
+  // 比对：内容相同（落库后流式帧还没清）才跳过以免双份，不同就叠加当前实时段落。
   const processGroups = useMemo<ProcessGroup[]>(() => {
     const base = pt && processMode !== "compact" ? groupTurn(pt) : EMPTY_GROUPS;
-    if (
-      isStreaming &&
-      msg.reasoning &&
-      !base.some((g) => g.members.some((m) => m.kind === "reasoning"))
-    ) {
+    let lastReasoning = "";
+    for (let gi = base.length - 1; gi >= 0 && lastReasoning === ""; gi--) {
+      const members = base[gi]?.members ?? [];
+      for (let mi = members.length - 1; mi >= 0; mi--) {
+        const m = members[mi];
+        if (m?.kind === "reasoning") {
+          lastReasoning = m.node.reasoning;
+          break;
+        }
+      }
+    }
+    const live = msg.reasoning ?? "";
+    // 检查当前是否有正在运行的工具：有则不注入实时 reasoning（工具才是 active 行）。
+    let hasRunningTool = false;
+    for (const g of base) {
+      for (const m of g.members) {
+        if (m.kind === "tool" && m.tool.phase === "running") { hasRunningTool = true; break; }
+      }
+      if (hasRunningTool) break;
+    }
+    // 2026-11-06：去掉 isStreaming 前置条件——思考结束到 tool/call 事件到达之间，
+    // isStreaming 已变 false，但 reasoning 还没被投影落库，此时若不注入会导致
+    // reasoning 持久节点和 tool/call 在同一帧同时出现（用户反馈「一下子两个一起显示」）。
+    // 只要 live 内容非空、没有 running 工具、且与最后一段已落库思考不同就叠加。
+    if (live !== "" && !hasRunningTool && live !== lastReasoning) {
       const member: ProcessMember = {
         kind: "reasoning",
         node: {
@@ -1028,7 +1080,7 @@ const MessageRow = memo(function MessageRow({
           turn: pt?.turn ?? 0,
           step: 0,
           text: "",
-          reasoning: msg.reasoning,
+          reasoning: live,
           hasToolCalls: false,
           interrupted: false,
           usage: null,
@@ -1739,13 +1791,38 @@ const MessageRow = memo(function MessageRow({
             />
           </div>
         )}
-        {/* P1-D：中断语义完整化——正文「说到一半」明确标记，而不只是操作行的「已停止」。 */}
-        {interruptedBody && (
-          <div className={chat.interruptedBody} aria-label="已中断" title="本轮输出被中断，保留已送达的内容">
-            {ICONS["stop"]}
-            <span>（已中断）</span>
-          </div>
-        )}
+        {/* P1-D：中断语义完整化——正文「说到一半」明确标记。
+            2026-11-06 用户定版：
+            - 用户手动停止（aborted）→ 灰色中性「（回复中断）」，不加原因、不加冒号
+            - 系统中断/报错 → 红色「回复中断：{原因}」，无原因时给通用「回复被中断，请稍后重试」
+            错误原因来源：turnError（实时内存态）→ pt.endMessage（事件投影持久化）。 */}
+        {interruptedBody && (() => {
+          const isAborted = pt?.status === "aborted";
+          const inlineError = turnError ?? pt?.endMessage ?? null;
+          if (isAborted) {
+            return (
+              <div
+                className={chat.interruptedBody}
+                aria-label="回复中断"
+                title="用户已停止本轮回复"
+              >
+                {ICONS["stop"]}
+                <span>回复中断</span>
+              </div>
+            );
+          }
+          const suffix = inlineError ?? "回复被中断，请稍后重试";
+          return (
+            <div
+              className={`${chat.interruptedBody} ${chat.interruptedBodyError}`}
+              aria-label="回复中断"
+              title={suffix}
+            >
+              {ICONS["stop"]}
+              <span>回复中断：{suffix}</span>
+            </div>
+          );
+        })()}
         <AttachmentCard attachments={msg.attachments} />
         {/* 打断模式补充回复：纯正文气泡，渲染在操作行之前 → 操作行落在整块回复最底部。 */}
         {(extraMsgs ?? []).map((m) => (

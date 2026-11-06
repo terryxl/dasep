@@ -424,6 +424,14 @@ function toolRow(member: Extract<ProcessMember, { kind: "tool" }>, running: bool
   }
 
   const file = isFileTool ? fileTargetOf(tool.argsRaw) : null;
+  // 搜索工具的 args.path 常是「搜索根目录」（真机 glob 的 E:\dasepWorkSpace），
+  // 把它当单个目标文件挂到折叠行尾会得到一个点不开的目录链接。只屏蔽
+  // 「恰好等于根目录」这一种；grep 指向具体文件时入口仍保留。真正的路径
+  // 列表由 SearchBlock 逐条渲染，且都带补全后的绝对路径。
+  const searchRoot = block?.kind === "search" ? block.baseDir ?? null : null;
+  const sameAsRoot = file !== null && searchRoot !== null
+    && file.path.replace(/[\\/]+$/, "").toLowerCase() === searchRoot.replace(/[\\/]+$/, "").toLowerCase();
+  const singleFile = sameAsRoot ? null : file;
 
   return {
     key: `t:${tool.key}`,
@@ -439,8 +447,8 @@ function toolRow(member: Extract<ProcessMember, { kind: "tool" }>, running: bool
     state,
     stateLabel: approval !== null ? "待审批" : STATE_LABEL[state],
     approval,
-    filePath: file?.path ?? null,
-    fileLine: file?.line ?? null,
+    filePath: singleFile?.path ?? null,
+    fileLine: singleFile?.line ?? null,
     needsAttention,
     bodies,
     block,

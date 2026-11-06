@@ -221,6 +221,20 @@ describe('liveToolDetail / normalizeDetail', () => {
     const groups = [group(reasoning('old thought\n\n\nlatest thought here'))]
     assert.equal(liveReasoningDetail(groups), 'latest thought here')
   })
+
+  it('当前流式思考优先于已落库的历史段落（表头不显示上一次的）', () => {
+    // 2026-11-06 真机反馈：旧判据「投影里有任意 reasoning 就不叠加流式思考」，
+    // 第一轮思考落库后头行永远停在上一段。这里把流式成员放在前面、历史成员放最后，
+    // 验证活动判据取的是「这一次」而不是数组尾部那段旧的。
+    const live = reasoning('current step thinking', 998)
+    const liveMember: ProcessMember = {
+      kind: 'reasoning',
+      node: { ...live.node, key: 'stream-reasoning' },
+    }
+    const groups = [group(liveMember, reasoning('old thought from last step', 999))]
+    assert.equal(liveReasoningDetail(groups), 'current step thinking')
+    assert.equal(liveActivityOf(groups, true)?.detail, 'current step thinking')
+  })
 })
 
 /* ── 4. 行模型：折叠摘要 + 展开分段 ── */

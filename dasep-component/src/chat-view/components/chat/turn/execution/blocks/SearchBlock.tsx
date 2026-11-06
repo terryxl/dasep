@@ -10,11 +10,16 @@
  *
  * dasep 只有扁平 resultText，所以这里用 `path:line:text` 正则反推分组（block-model.ts）；
  * 解析不出来的行退回路径列表，不丢内容。
+ *
+ * 2026-11-06 真机反馈：glob 返回相对路径，直接点会报「文件不存在」。这里给每个
+ * FileTarget 传 `openPath = resolveSearchPath(model.baseDir, 相对路径)`：
+ * 屏幕上仍是短文件名，打开动作才用补全后的绝对路径。
  */
 import { useState } from "react";
 import chat from "../../../../../styles/chat.module.scss";
 import { CHAT_SEARCH_MAX_LINES, headTailCap, type SearchBlockModel, type SearchMatch } from "./block-model.ts";
 import FileTarget from "../FileTarget.tsx";
+import { resolveSearchPath } from "../search-lines.ts";
 import { BlockHead, FoldToggle } from "./parts.tsx";
 
 type Row =
@@ -41,6 +46,7 @@ export default function SearchBlock({ model }: { model: SearchBlockModel }) {
   const raw = model.recovery ?? (model.shape === "matches"
     ? rows.map((r) => r.type === "file" ? r.path : `${r.path}:${r.match.line}: ${r.match.text}`).join("\n")
     : model.paths.join("\n"));
+  const openPath = (p: string): string => resolveSearchPath(model.baseDir, p);
 
   return (
     <div className={chat.execBlk}>
@@ -56,11 +62,11 @@ export default function SearchBlock({ model }: { model: SearchBlockModel }) {
         {model.shape === "matches" ? (
           (shown as readonly Row[]).map((row, i) => row.type === "file" ? (
             <div className={chat.execBlkSearchFile} key={`f:${row.path}:${i}`}>
-              <FileTarget path={row.path} line={null} />
+              <FileTarget path={row.path} openPath={openPath(row.path)} line={null} />
             </div>
           ) : (
             <div className={chat.execBlkSearchHit} key={`h:${row.path}:${row.match.line}:${i}`}>
-              <FileTarget path={row.path} line={row.match.line} compact />
+              <FileTarget path={row.path} openPath={openPath(row.path)} line={row.match.line} compact />
               <span className={chat.execBlkSearchLineNo}>{row.match.line}:</span>
               <span className={chat.execBlkSearchText}>{row.match.text || " "}</span>
             </div>
@@ -68,7 +74,7 @@ export default function SearchBlock({ model }: { model: SearchBlockModel }) {
         ) : (
           (shown as readonly string[]).map((p, i) => (
             <div className={chat.execBlkSearchPath} key={`p:${p}:${i}`}>
-              <FileTarget path={p} line={null} />
+              <FileTarget path={p} openPath={openPath(p)} line={null} />
             </div>
           ))
         )}

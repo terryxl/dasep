@@ -163,12 +163,11 @@ function ExecutionBlock({
   let headTitle: string;
   if (thinking) {
     // 用户定版：执行中 = 「思考执行 · 共用时 <时间>」+ 当前正在执行的命令。
-    // label / detail 都取最新值，时间由上方 1s 节流计时驱动。
-    const label = liveActivity?.label ?? "准备上下文";
+    // detail 都取最新值，时间由上方 1s 节流计时驱动。
     const detail = liveActivity?.detail ?? "";
     headTitle = detail !== ""
-      ? `思考执行 · 共用时 ${fmtDur(durMs)} · ${label} · ${detail}`
-      : `思考执行 · 共用时 ${fmtDur(durMs)} · ${label}`;
+      ? `思考执行 · 共用时 ${fmtDur(durMs)} · ${detail}`
+      : `思考执行 · 共用时 ${fmtDur(durMs)} `;
   } else {
     // 完成态：与改动前逐字一致（包括 usage 拼接里的空格），不碰现有观感。
     const titleParts: string[] = [`思考执行 · 共用时 ${fmtDur(durMs)}`];

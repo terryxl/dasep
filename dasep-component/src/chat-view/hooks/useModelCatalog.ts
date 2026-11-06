@@ -257,13 +257,24 @@ export function useModelCatalog(active = true): UseModelCatalog {
   )
 
   const current = useMemo<ModelSelection | null>(() => {
-    // 本地指针要落在可见列表里才算数（用户可能刚把那条路由删了）
-    if (picked !== null && hasRow(rows, picked)) return picked
+    // 2026-11-06 修：目录未加载（rows 为空）时不能因为「picked 不在列表里」就丢掉 picked——
+    // 目录只在下拉打开时才加载，而进入会话页 useEffect 刚从 SQLite 读回会话模型、setPicked 后，
+    // rows 还是空的。旧判据 hasRow(rows, picked)=false 会把 picked 当无效值丢弃，
+    // 按钮直接退化成「选择模型」——用户实报「每次进聊天页面模型并没有设置」。
+    // 现在：rows 为空（目录还没拉）时直接信任 picked；目录加载完再按可见列表校验。
+    if (picked !== null) {
+      if (rows.length === 0) return picked;
+      if (hasRow(rows, picked)) return picked;
+    }
     // 回落 DSH 全局默认 —— 但 profile 里那个默认指着 deepseek-official，
     // 被筛掉后不能显示成"当前模型"，否则弹层会出现一个列表里根本没有的名字
-    const fallback = catalog?.default ?? null
-    return fallback !== null && hasRow(rows, fallback) ? fallback : null
-  }, [picked, rows, catalog])
+    if (rows.length > 0) {
+      const fallback = catalog?.default ?? null;
+      return fallback !== null && hasRow(rows, fallback) ? fallback : null;
+    }
+    // rows 空、picked 也空 → 目录未加载且无本地指针：等目录回来
+    return null;
+  }, [picked, rows, catalog]);
 
   const currentRow = useMemo<CatalogModelRow | null>(
     () =>

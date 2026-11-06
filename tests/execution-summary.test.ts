@@ -10,7 +10,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  collapsedSummaryOf, patchSummaryOf, planProgressOf, exitBadgeOf,
+  collapsedSummaryOf, patchSummaryOf, planProgressOf, exitBadgeOf, searchTailOf,
 } from '../dasep-component/src/chat-view/components/chat/turn/execution/summary.ts'
 import {
   buildRowModel, firstNonEmptyLine,
@@ -150,6 +150,58 @@ describe('语义化摘要', () => {
     assert.equal(row('glob', JSON.stringify({ pattern: '**/*.tsx' })).summary, '**/*.tsx')
     assert.equal(row('grep', JSON.stringify({ pattern: 'TODO', path: 'src' })).summary, 'TODO')
     assert.equal(row('glob', JSON.stringify({ command: 'dir /s *.rs' })).summary, 'dir /s *.rs')
+  })
+
+  /* 2026-11-06 真机反馈：多少个文件 + 第一个文件要直接跟在 glob 通配串后面。 */
+  it('折叠行：pattern 后接「N 个路径 · 第一个文件」，状态行不算文件', () => {
+    const paths = [
+      '执行成功！',
+      'src/chat/a.tsx',
+      'src/chat/b.tsx',
+      'Showing 100 of 15034 paths.',
+      'Full sorted result stored at /tmp/x',
+      'to search within it',
+    ]
+    const block = {
+      kind: 'search', shape: 'paths', files: [], paths, recovery: null,
+    } as const
+    // 状态行既不计数、也不当「第一个文件」（展开体 block-model 用同一份判据过滤）。
+    assert.equal(searchTailOf(block), '2 个路径 · src/chat/a.tsx')
+    const t = tool('glob', JSON.stringify({ pattern: '**/*.tsx' }))
+    assert.equal(collapsedSummaryOf(t, 'search', block, null),
+      '**/*.tsx · 2 个路径 · src/chat/a.tsx')
+  })
+
+  it('grep 折叠行给「N 个文件 · M 处命中 · 首个文件」；失败/中断不带概览', () => {
+    const block = {
+      kind: 'search', shape: 'matches',
+      files: [
+        { path: 'src/a.ts', matches: [{ line: 3, text: 'TODO' }, { line: 9, text: 'TODO' }] },
+        { path: 'src/b.ts', matches: [{ line: 1, text: 'TODO' }] },
+      ],
+      paths: [], recovery: null,
+    } as const
+    assert.equal(searchTailOf(block), '2 个文件 · 3 处命中 · src/a.ts')
+    const args = JSON.stringify({ pattern: 'TODO' })
+    assert.equal(collapsedSummaryOf(tool('grep', args), 'search', block, null),
+      'TODO · 2 个文件 · 3 处命中 · src/a.ts')
+    assert.equal(
+      collapsedSummaryOf(tool('grep', args, 'error', { resultText: 'boom' }), 'search', block, null),
+      'boom',
+    )
+    assert.equal(
+      collapsedSummaryOf(tool('grep', args, 'interrupted'), 'search', block, null),
+      '本轮中断，未收到工具结果',
+    )
+    assert.equal(searchTailOf(undefined), '')
+  })
+
+  it('row-model 真正把结果概览带上折叠行（无结果时不加尾巴）', () => {
+    const r = row('glob', JSON.stringify({ pattern: '**/*.tsx' }), 'done', {
+      resultText: 'src/chat/a.tsx\nsrc/chat/b.tsx\n',
+    })
+    assert.equal(r.summary, '**/*.tsx · 2 个路径 · src/chat/a.tsx')
+    assert.equal(row('glob', JSON.stringify({ pattern: '**/*.tsx' })).summary, '**/*.tsx')
   })
 
   it('web_fetch 给 URL，web_search 给关键词', () => {

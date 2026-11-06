@@ -20,7 +20,6 @@ import type { ProcessDisplayMode } from "../../../../store/thinkingChainStore";
 import StepRow from "../StepRow.tsx";
 import ExecutionRow from "./ExecutionRow.tsx";
 import { buildRowModel, type ExecutionRowModel } from "./row-model.ts";
-import { useExecutionScroll } from "./useExecutionScroll.ts";
 
 interface ExecutionBodyProps {
   readonly groups: readonly ProcessGroup[];
@@ -60,45 +59,35 @@ function ExecutionBody({ groups, live, mode, showPreparing, preparingHint }: Exe
     return out;
   }, [groups, live]);
 
-  const { bodyRef, contentRef, edges, events } = useExecutionScroll(true, live);
-  const scrollClass = [
-    chat.execScroll,
-    edges.canScrollUp ? chat.execScrollFadeTop : "",
-    edges.canScrollDown ? chat.execScrollFadeBottom : "",
-  ].filter(Boolean).join(" ");
-
+  // 2026-11-06：去掉固定高度 + 滚动条——执行块内容直接自然流展开，不再限高。
   return (
     <div className={chat.execBody}>
-      <div ref={bodyRef} className={scrollClass} {...events}>
-        <div ref={contentRef} className={chat.execScrollContent}>
-          {showPreparing && (
-            <div className={`${chat.execPreparing} ${chat.execTitleScan}`}>
-              准备上下文…{preparingHint ? ` · ${preparingHint}` : ""}
-            </div>
-          )}
-          {rows.map((row) => {
-            if (row.kind === "reply") {
-              const node = row.member.node;
-              return (
-                <StepRow
-                  key={row.key}
-                  step={{
-                    seq: node.seq,
-                    at: node.at,
-                    kind: "reply",
-                    title: "中间输出",
-                    detail: node.text || node.reasoning,
-                    callId: null,
-                  }}
-                  active={false}
-                  mode={mode}
-                />
-              );
-            }
-            return <ExecutionRow key={row.key} model={row.model} mode={mode} active={row.active} />;
-          })}
+      {showPreparing && (
+        <div className={`${chat.execPreparing} ${chat.execTitleScan}`}>
+          准备上下文…{preparingHint ? ` · ${preparingHint}` : ""}
         </div>
-      </div>
+      )}
+      {rows.map((row) => {
+        if (row.kind === "reply") {
+          const node = row.member.node;
+          return (
+            <StepRow
+              key={row.key}
+              step={{
+                seq: node.seq,
+                at: node.at,
+                kind: "reply",
+                title: "中间输出",
+                detail: node.text || node.reasoning,
+                callId: null,
+              }}
+              active={false}
+              mode={mode}
+            />
+          );
+        }
+        return <ExecutionRow key={row.key} model={row.model} mode={mode} active={row.active} />;
+      })}
     </div>
   );
 }

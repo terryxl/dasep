@@ -619,8 +619,11 @@ export default function GeneralSettings() {
         {/* 长会话：与数字员工 settings 的「长会话」分组**同构但独立** ——
             这里落 config.yml 顶层 `longConversation` 键（员工落在 employeeModule.longConversation，
             各自 schema / 默认值 / 持久化，互不影响）。
-            ★ 已接线（as-built 见 docs/dasep/long-conversation.zh.md §L11）：压缩阈值经 dev-all 注入
-            DSH preset 的 compaction-basic（改后需重启 DSH）；长期记忆开关管 MAIN.md 蒸馏 + 检索注入。 */}
+            ★ 已接线（as-built 见 docs/dasep/long-conversation.zh.md §L11）：滑动窗口 5 个参数
+            （阈值 / 保留比例 / 余量 / 摘要输出上限 / 保留尾部 token 数）由 dev-all 注入 DSH
+            **profile patch 顶层**的 compaction-basic（2026-11-06 方案 B；preset 长期未激活，
+            旧的「注入 preset 子行」链路已废弃）。改后需重跑 dev-all + 重启 DSH；
+            长期记忆开关管 MAIN.md 蒸馏 + 检索注入。 */}
         <section className={styles.card}>
           <div className={styles.gt}>长会话</div>
           {lc === null ? (
@@ -678,7 +681,7 @@ export default function GeneralSettings() {
               />
               <NumRow
                 label="保留原文尾部比例"
-                desc="压缩时保留最近原文的比例。默认 0.16，与 DSH retainRatio 对齐。"
+                desc="压缩时保留最近原文的比例。默认 0.16，与 DSH retainRatio 对齐；填了下面「保留尾部 token 数」后本项不生效。"
                 value={lc.dialog.slidingWindow.retainRatio}
                 min={0.05}
                 max={0.5}
@@ -690,6 +693,57 @@ export default function GeneralSettings() {
                     dialog: {
                       ...lc.dialog,
                       slidingWindow: { ...lc.dialog.slidingWindow, retainRatio: v },
+                    },
+                  })
+                }
+              />
+              <NumRow
+                label="压缩预留余量（headroomTokens）"
+                desc="压缩预留的 token 余量。DSH 默认 65536，32K 窗口下会让自动压缩永不触发；本项目默认 2048。触发阈值取 min(窗口×比例, 窗口−输出预留−余量)。"
+                value={lc.dialog.slidingWindow.headroomTokens}
+                min={0}
+                max={16384}
+                failed={lcFailed}
+                onChange={(v) =>
+                  applyLongConversation({
+                    ...lc,
+                    dialog: {
+                      ...lc.dialog,
+                      slidingWindow: { ...lc.dialog.slidingWindow, headroomTokens: v },
+                    },
+                  })
+                }
+              />
+              <NumRow
+                label="摘要输出上限（maxTokens）"
+                desc="生成压缩摘要时 LLM 请求的最大输出 token。DSH 默认跟随余量值，本项目默认 4096。"
+                value={lc.dialog.slidingWindow.maxTokens}
+                min={512}
+                max={32768}
+                failed={lcFailed}
+                onChange={(v) =>
+                  applyLongConversation({
+                    ...lc,
+                    dialog: {
+                      ...lc.dialog,
+                      slidingWindow: { ...lc.dialog.slidingWindow, maxTokens: v },
+                    },
+                  })
+                }
+              />
+              <NumRow
+                label="保留尾部 token 数（retainTokens）"
+                desc="压缩后保留最近原文的绝对 token 数。填 0（默认）= 用上面的比例；填大于 0 会盖掉比例，且必须小于触发阈值。"
+                value={lc.dialog.slidingWindow.retainTokens}
+                min={0}
+                max={16384}
+                failed={lcFailed}
+                onChange={(v) =>
+                  applyLongConversation({
+                    ...lc,
+                    dialog: {
+                      ...lc.dialog,
+                      slidingWindow: { ...lc.dialog.slidingWindow, retainTokens: v },
                     },
                   })
                 }
@@ -764,7 +818,7 @@ export default function GeneralSettings() {
                 </div>
               </div>
               <div className={styles.hint}>
-                压缩阈值改后需重跑 dev-all 并重启 DSH 才生效；长期记忆默认关（关 = 行为同现状）。完整口径见 docs/dasep/long-conversation.zh.md §L11。
+                以上 5 项改后需重跑 dev-all（或 --ensure-dsh-env）并重启 DSH 才生效，没有 HMR；「保留尾部 token 数」填 0 时上面的比例才生效，二者互斥。长期记忆默认关（关 = 行为同现状）。完整口径见 docs/dasep/long-conversation.zh.md §L11。
               </div>
             </>
           )}

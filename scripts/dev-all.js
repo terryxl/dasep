@@ -34,6 +34,11 @@ import { patchShellTrash } from './patch-shell-trash.mjs'
 import { patchFsAutoEscalate } from './patch-fs-auto-escalate.mjs'
 import { ProcessGuard } from '@dasep-ai/core'
 import { load, dump } from 'js-yaml'
+import {
+  readCompactionSettingsFile,
+  buildCompactionOverrideRows,
+  COMPACTION_MANAGED_IDS,
+} from './compaction-override.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const DSH_ROOT = join(ROOT, 'vendor', 'deepseek-harness')
@@ -109,67 +114,20 @@ function collectOfficialInsertIds() {
 }
 
 /**
- * 把 dasep 自建 preset 的 compaction-basic 子行注入滑动窗口配置（P0-3 接线）。
+ * 2026-11-06 方案 B：滑动窗口 / 压缩配置注入已整体移到
+ * {@link ./compaction-override.mjs}（纯函数，带单测守护）。
  *
- * 为什么是这个注入点：DSH 的 compaction 后端由 agent-preset 在 **agent 作用域**装配
- * （官方 web-app overlay 顶层把 compaction-basic / command-compact / tool-result-pruner
- * 整组 disabled，注释明言 "the compaction backend that reads it moves" 到 preset），
- * 顶层 id-targeted 覆盖命中不了 preset 子条目。故「让 compactionThresholdRatio /
- * retainRatio 可配置且不改 vendor」的唯一外部通道 = preset 内 compaction-basic 子行的
- * `config:` —— 随 profile patch 一并交给 DSH，装配即生效。
+ * 旧实现（`injectSlidingWindowIntoPreset`）把 thresholdRatio / retainRatio 文本插值进
+ * preset-dasep.yml 内的 compaction-basic 子行。该前提已被实测推翻：preset-dasep
+ * 自 11-05 13:02 起每次启动都 `pending (waiting for service: agentPresets)`、
+ * **从未激活**，preset 内的压缩插件一次都没实例化；而 preset 里还有一份写死的
+ * intern-s1 `modelPolicies`，其优先级高于界面值 —— 结果界面开关是假的、
+ * 压缩从未发生（会话 jsonl 里 `compaction/*` 事件 0 条）。
  *
- * 值来源：主程序「设置-通用 · 长会话」落盘的 `~/.dasep/dasep-desktop/config.yml`
- * 顶层 `longConversation.dialog.slidingWindow`（P0-1 store，longConversationSettingsStore.ts）。
- * 缺失 / 解析失败 → 用默认 0.8 / 0.16（与 DSH compaction-basic 内置默认一致，行为等价现状）。
- * 生效时机：dev-all（或 --ensure-dsh-env）生成 profile patch 时快照一次 —— 改设置后
- * 需重跑 dev:all / ensure 并重启 DSH 生效（HMR 对 preset 配置不保证，见 P0-3 落地说明·待确认）。
- * 注入失败（preset 文本形状不匹配）→ 原样返回，DSH 用内置默认，只 warn 不阻断启动。
+ * 现改为：preset 内不再放 compaction；由 buildCordisPatch 在 profile patch
+ * **顶层**生成三条 id-targeted 覆盖行（disabled:false + config），参数全部来自
+ * 「设置 · 通用 · 长会话」，装配链独立于 preset。详见 compaction-override.mjs 头注释。
  */
-function injectSlidingWindowIntoPreset(presetYml) {
-  const cfgPath = join(homedir(), '.dasep', 'dasep-desktop', 'config.yml')
-  let thresholdRatio = 0.8
-  let retainRatio = 0.16
-  try {
-    if (existsSync(cfgPath)) {
-      const cfg = load(readFileSync(cfgPath, 'utf8'))
-      const sw = cfg?.longConversation?.dialog?.slidingWindow
-      if (sw !== undefined && sw !== null && typeof sw.compactionThresholdRatio === 'number' && Number.isFinite(sw.compactionThresholdRatio)) {
-        thresholdRatio = Math.min(0.95, Math.max(0.5, sw.compactionThresholdRatio))
-      }
-      if (sw !== undefined && sw !== null && typeof sw.retainRatio === 'number' && Number.isFinite(sw.retainRatio)) {
-        retainRatio = Math.min(0.5, Math.max(0.05, sw.retainRatio))
-      }
-    }
-  } catch (error) {
-    modWarn(`读取主程序长会话配置失败，DSH compaction 注入默认阈值 0.8 / 0.16（${error instanceof Error ? error.message : String(error)}）`)
-  }
-  const target = [
-    '              - id: compaction-basic',
-    "                name: '@deepseek-ai/dsh-compaction-basic'",
-  ].join('\n')
-  const idx = presetYml.indexOf(target)
-  if (idx === -1) {
-    modWarn('preset-dasep.yml 中未找到 compaction-basic 子行（preset 形状变更？），跳过滑动窗口注入，DSH 用内置默认阈值')
-    return presetYml
-  }
-  const after = presetYml.slice(idx + target.length)
-  // 子行已自带 config: 块（2026-11-05：compaction-basic 挂了 intern-s1 的按模型
-  // 压缩策略 modelPolicies）→ 把阈值**并进既有块**，不能再整块追加（YAML 重复
-  // `config:` 键会 fast-fail 或静默丢块）。注释行不挡判定，允许 name 与 config 之间有注释。
-  const headMatch = /^(\r?\n(?:[ \t]*#[^\n]*\r?\n)*)([ ]+config:\n)/.exec(after)
-  if (headMatch !== null) {
-    const merged =
-      target +
-      headMatch[1] +
-      headMatch[2] +
-      `                  thresholdRatio: ${thresholdRatio}\n                  retainRatio: ${retainRatio}\n`
-    return presetYml.slice(0, idx) + merged + after.slice(headMatch[0].length)
-  }
-  const injected =
-    target +
-    `\n                config:\n                  thresholdRatio: ${thresholdRatio}\n                  retainRatio: ${retainRatio}`
-  return presetYml.slice(0, idx) + injected + after
-}
 
 /**
  * 生成 profile "dasep" 的 cordis.patch.yml（每次装配按 config/dsh-web-pkgs.json 的
@@ -356,6 +314,9 @@ function readUnmanagedRows(text) {
     // fs-sandbox 归 presetRows 托管（预设里**不再**禁用它；历史上曾「disabled + insert fs-local」，
     // P2/B1 已回退为保留 base 的 fs-sandbox 真围栏）。旧 patch 里残留的手动 fs-sandbox 覆盖行
     // 一律不保留，否则会按 id 盖回错误内容。
+    // 压缩三件套由 buildCompactionOverrideRows 托管（2026-11-06 方案 B）：旧 patch 里
+    // 若残留手工覆盖行必须跳过，否则会排在生成行之后按 id 盖回旧值 / 产生重复行。
+    if (COMPACTION_MANAGED_IDS.some((id) => new RegExp(`^-\\s*id:\\s*${id}(?=\\s|$)`).test(head))) continue
     if (/^-\s*id:\s*fs-sandbox\b/.test(head)) continue
     // 同理：pwsh-sandbox / bash-sandbox 也归 presetRows 托管（base 自带，通常不动；但若在
     // preset 里显式 disable / 覆盖，旧 patch 里的残留行会被当「非托管行」原样保留 → 按 id
@@ -399,11 +360,14 @@ function buildCordisPatch(activePkgs, idMap, managed = { agentRow: null, preserv
   const preserved = managed.preserved.length > 0 ? `${managed.preserved.join('\n')}\n` : ''
   // dasep 自建 Agent preset：脱离 vendor（deepseek-harness 升级不影响）。基于 DSH 官方 standard 复制，
   // 唯一差异是 skill-filesystem 锁死技能扫描源（只扫 ~/.dasep/dsh/skills + DSH 预设内置技能）。
-  // P0-3：生成前把 preset 内 compaction-basic 子行注入主程序配置的滑动窗口阈值（见
-  // injectSlidingWindowIntoPreset；preset 文本无对应子行时原样保留，DSH 用内置默认）。
-  let presetYml = existsSync(PRESET_DASEP_FILE) ? readFileSync(PRESET_DASEP_FILE, 'utf8') : ''
-  if (presetYml.trim().length > 0) presetYml = injectSlidingWindowIntoPreset(presetYml)
+  // 2026-11-06 方案 B：preset 内不再放 compaction（它长期 pending 未激活），压缩三件套
+  // 改由下面的顶层覆盖行装配，参数来自主程序「设置 · 通用 · 长会话」。
+  const presetYml = existsSync(PRESET_DASEP_FILE) ? readFileSync(PRESET_DASEP_FILE, 'utf8') : ''
   const presetRows = presetYml.trim().length > 0 ? `${presetYml.trimEnd()}\n` : ''
+  // 顶层 id-targeted 覆盖（不是 insert）：base 已有同名条目，覆盖才能就地改 disabled/config。
+  // 拼接位置在 - insert: 之后 → 那时 entryMap 已建全，覆盖命中正确的 base 条目。
+  const compactionSettings = readCompactionSettingsFile(join(homedir(), '.dasep', 'dasep-desktop', 'config.yml'))
+  const compactionRows = `${buildCompactionOverrideRows(compactionSettings)}\n`
   // 把 DSH 默认 Agent preset 从官方 standard 指到 dasep（覆盖 web-app insert 的 agent-preset-registry config）。
   const registryDefaultRow = [
     '- id: agent-preset-registry',
@@ -412,7 +376,7 @@ function buildCordisPatch(activePkgs, idMap, managed = { agentRow: null, preserv
     '    default: dasep',
   ].join('\n')
   return `# dsh profile "dasep" —— DASEP 项目标准 profile（dev-all 自动生成）
-# dev-all 重写「agent-default-model」「agent-preset-registry」「preset-dasep」「insert」四块；其余顶层行
+# dev-all 重写「agent-default-model」「agent-preset-registry」「preset-dasep」「insert」「压缩三件套」五块；其余顶层行
 # （settings 写入的模型档案等）一律原样保留 —— 手改这些保留行是安全的。改 config/dsh-web-pkgs.json 的
 # active-packages 后重跑 \`node scripts/dev-all.js --ensure-dsh-env\`（或 pnpm dev:all）即生效。
 ${agentRow}
@@ -422,7 +386,7 @@ ${registryDefaultRow}
 ${rows}
 ${hostRows}
 ${presetRows}
-${preserved}`
+${preserved}${compactionRows}`
 }
 
 /** DSH web 依赖闭包的「锚」：apps/cli 的 node_modules/@deepseek-ai（loader 的 installAnchor，

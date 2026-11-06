@@ -237,21 +237,39 @@ export function liveToolDetail(argsRaw: string, kind?: ActivityKind): string {
   return normalizeDetail(summarizeToolArgs(argsRaw));
 }
 
+/** 按空行分段、从后往前找第一个非空段（对齐 DSH `liveReasoningDetail`）。 */
+function latestParagraph(reasoning: string): string {
+  const paragraphs = reasoning.split(/\r?\n[\t ]*\r?\n/);
+  for (let pi = paragraphs.length - 1; pi >= 0; pi--) {
+    const detail = normalizeDetail(paragraphs[pi] ?? "");
+    if (detail !== "") return detail;
+  }
+  return "";
+}
+
 /**
- * 无 running 工具时的回退详情：从最后一个 reasoning 成员里取**最新完成段落**，
- * 对齐 DSH `liveReasoningDetail`（按空行分段、从后往前找第一个非空段）。
+ * 无 running 工具时的回退详情：优先取**当前流式思考**（ChatHistory 注入的
+ * `stream-reasoning`），它才代表「这一次」；已落库的历史段落只作回退。
+ * 2026-11-06 真机反馈「表头上的正在执行总是上一次的」——叠加判据放宽后，
+ * 这里也必须保证实时段落不会被后面的历史 reasoning 挤掉。
  */
 export function liveReasoningDetail(groups: readonly ProcessGroup[]): string {
   for (let gi = groups.length - 1; gi >= 0; gi--) {
     const members = groups[gi]?.members ?? [];
     for (let mi = members.length - 1; mi >= 0; mi--) {
       const member = members[mi];
+      if (member === undefined || member.kind !== "reasoning" || member.node.key !== "stream-reasoning") continue;
+      const detail = latestParagraph(member.node.reasoning);
+      if (detail !== "") return detail;
+    }
+  }
+  for (let gi = groups.length - 1; gi >= 0; gi--) {
+    const members = groups[gi]?.members ?? [];
+    for (let mi = members.length - 1; mi >= 0; mi--) {
+      const member = members[mi];
       if (member === undefined || member.kind !== "reasoning") continue;
-      const paragraphs = member.node.reasoning.split(/\r?\n[\t ]*\r?\n/);
-      for (let pi = paragraphs.length - 1; pi >= 0; pi--) {
-        const detail = normalizeDetail(paragraphs[pi] ?? "");
-        if (detail !== "") return detail;
-      }
+      const detail = latestParagraph(member.node.reasoning);
+      if (detail !== "") return detail;
     }
   }
   return "";

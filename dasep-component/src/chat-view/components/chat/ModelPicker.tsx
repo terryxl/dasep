@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useModelCatalog, type CatalogModelRow } from "../../hooks/useModelCatalog"
-import { getModelLabel, getModelSelection, setModelLabel } from "../../store/modelStore";
+import { getModelLabel, setModelLabel } from "../../store/modelStore";
 import type { ModelSelection } from "../../services/types";
 import { activeEffortId, autoEffortOptions, EFFORT_AUTO_ID, effortOptions } from "./catalogView.ts";
+import { modelButtonLabel } from "./modelButtonLabel.ts";
 import { ICONS, IconCaret } from "@dasep-ai/component"
 import home from "../../styles/home.module.scss";
 import { friendlyModelError } from "../../services/modelProfile.ts";
@@ -113,14 +114,22 @@ export default function ModelPicker({
   const { groups, failures, current, currentRow, status, error, reload, select, applying, applyError, contextWindows } =
     useModelCatalog(open);
 
-  /** 目录未加载时按钮文案兜底：上次展示过的显示名（按 provider/model 校验，不会串）。 */
-  const [fallbackName, setFallbackName] = useState<string | null>(() => getModelLabel(getModelSelection()));
+  /**
+   * 目录未加载时按钮文案兜底：上次展示过的显示名，**按当前 current 校验**
+   * （modelStore#getModelLabel 内部比对 provider/model，旧模型的名字不会串到新模型上）。
+   *
+   * 2026-11-06 修：原来写成 useState(() => getModelLabel(getModelSelection()))，
+   * 只在 ModelPicker 挂载时算一次。切换会话时 Chat / Composer / ModelPicker 都不重建，
+   * 会话模型回显又是异步的（getSessionMeta → select → setModelSelection），按钮就一直
+   * 端着上一个会话的名字，直到点开下拉把目录拉回来才「突然变对」。改成随 current
+   * 派生的响应式值后，回显一到就立刻显示新会话模型。
+   */
+  const fallbackName = useMemo(() => getModelLabel(current), [current]);
 
   // 目录读到当前模型后记下显示名，供下次冷启动（还没打开过下拉）兜底
   useEffect(() => {
     if (current === null || currentRow === null) return;
     setModelLabel(current, currentRow.model.name);
-    setFallbackName(currentRow.model.name);
   }, [current, currentRow]);
 
   /** 每个模型各自的档位策略（key = `provider:model`，与 config defaultModels.llm.id 同格式）。
@@ -232,11 +241,15 @@ export default function ModelPicker({
     closeDetail();
   };
 
-  // 按钮文字：目录里的显示名 → 上次记住的显示名 → 回落 provider/model → 什么都没读到时给个占位
-  const label =
-    currentRow?.model.name ??
-    fallbackName ??
-    (current !== null ? `${current.provider}/${current.model}` : status === "loading" ? "读取中…" : "选择模型");
+  // 按钮文字：目录正式名 → 已按 current 校验的上次显示名 → 当前模型 id → 占位。
+  // 判定收口在 modelButtonLabel.ts（纯函数，tests/model-button-label.test.ts 守护），
+  // 避免「切换会话后按钮还显示上一个会话模型、点开下拉才变回来」再次发生。
+  const label = modelButtonLabel({
+    current,
+    catalogName: currentRow?.model.name ?? null,
+    remembered: fallbackName,
+    status,
+  });
   // tooltip 里的档位：优先用目录声明的显示名（如「高」），声明里找不到再亮原 id
   const activeEffort = activeEffortId(current, currentRow?.model);
   const effortLabel =

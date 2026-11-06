@@ -17,6 +17,7 @@
  */
 import type { ToolCallNode } from "../../../projection/chatProjection.ts";
 import { activityOf } from "../activity.ts";
+import { searchBaseDirOf, searchPathLines } from "../search-lines.ts";
 
 /** 内部 not-found 哨兵（与 lib/toolNotFound.ts 同值）。 */
 const NOT_FOUND_SENTINEL = "[dasep:tool-not-found]";
@@ -69,6 +70,12 @@ export interface SearchBlockModel {
   readonly shape: "matches" | "paths";
   readonly files: readonly SearchFile[];
   readonly paths: readonly string[];
+  /**
+   * 搜索根目录（来自工具参数 `path` / `cwd` 等）。glob 结果常是相对路径，
+   * 宿主 `readLocalFile` 要绝对路径 → 展示用 `paths` 短名，打开时用
+   * `resolveSearchPath(baseDir, p)` 补全。可选字段兼容旧数据与单测构造。
+   */
+  readonly baseDir?: string | null;
   /** DSH search-card-model#recovery：被折叠掉的完整结果文本，供「查看全部」恢复。 */
   readonly recovery: string | null;
 }
@@ -322,11 +329,14 @@ function readBlockModel(path: string | null, result: string): ReadBlockModel {
 
 const GREP_LINE = /^(.+?):(\d+)(?::\d+)?:\s?(.*)$/;
 
-function searchBlockModel(name: string, result: string): SearchBlockModel {
-  const lines = result.split("\n").filter((l) => l.trim() !== "");
+function searchBlockModel(name: string, result: string, baseDir: string | null): SearchBlockModel {
+  // 2026-11-06：投影层把状态 text 块与路径 text 块 join 到了一起，
+  // 「执行成功！」会被当成一个可点文件链接、计数还多 1。这里统一过滤。
+  // `recovery` 仍保留原始 result（含状态行），「查看完整结果」不丢信息。
+  const lines = searchPathLines(result);
   const isGlob = name === "glob" || /^find_files|list_files/.test(name);
   if (isGlob) {
-    return { kind: "search", shape: "paths", files: [], paths: lines, recovery: null };
+    return { kind: "search", shape: "paths", files: [], paths: lines, baseDir, recovery: null };
   }
   const byPath = new Map<string, SearchMatch[]>();
   let hit = 0;
@@ -340,13 +350,14 @@ function searchBlockModel(name: string, result: string): SearchBlockModel {
   }
   if (hit === 0) {
     // 解析不出 `path:line:text` → 当路径列表展示，完整原文留给 recovery。
-    return { kind: "search", shape: "paths", files: [], paths: lines, recovery: result };
+    return { kind: "search", shape: "paths", files: [], paths: lines, baseDir, recovery: result };
   }
   return {
     kind: "search",
     shape: "matches",
     files: [...byPath.entries()].map(([path, matches]) => ({ path, matches })),
     paths: [],
+    baseDir,
     recovery: hit < lines.length ? result : null,
   };
 }
@@ -578,7 +589,7 @@ export function blockModelOf(tool: ToolCallNode): ExecBlockModel {
   // 5. image
   if (category === "readImage") return imageBlockModel(path, args, result);
   // 6. search
-  if (category === "search") return searchBlockModel(name, result);
+  if (category === "search") return searchBlockModel(name, result, searchBaseDirOf(args, tool.argsRaw));
   // 7. web
   if (category === "webSearch" || category === "webFetch") {
     return webBlockModel(category, args, result);

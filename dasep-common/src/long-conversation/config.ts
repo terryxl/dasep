@@ -12,6 +12,13 @@
  * 默认值依据（调研结论，只读参考不改 vendor）：
  *   - compactionThresholdRatio 0.8 / retainRatio 0.16 —— DSH compaction-basic 阈值
  *     （vendor/deepseek-harness/packages/compaction/compaction-basic/src/config.ts:20,23）；
+ *   - headroomTokens 2048 / maxTokens 4096 / retainTokens 0 —— 2026-11-06 方案 B：
+ *     vendor 默认 headroomTokens=65536、maxTokens 跟随它，32K 窗口下
+ *     `resolveCompactSpec` 的压力预算 `W − 输出预留 − headroom` 恒为负 → 压缩永不触发。
+ *     这三个参数由 scripts/dev-all.js 注入 DSH **profile patch 顶层**的
+ *     compaction-basic（不再走没激活的 preset，也不再有写死的 modelPolicies）；
+ *     retainTokens=0 表示用比例 retainRatio，>0 时 DSH 侧盖掉比例（二者互斥，见
+ *     vendor config.ts:125-127），故界面必须允许填 0；
  *   - dialog.feedTruncateChars 400 —— 对齐现状 teamChatSend 群聊投喂硬截断（employee-rpc.ts:1619-1620）；
  *   - summary.maxChars 1200 —— 摘要段上限（防「摘要的摘要」无限膨胀）；
  *   - memory.sectionCharBudget 4000 —— 对齐 dasep STATE_SECTION_CHAR_BUDGET
@@ -28,8 +35,20 @@ export interface LongConversationConfig {
     readonly slidingWindow: {
       /** 上下文占用达到该比例即触发压缩（0~1，默认 0.8）。 */
       readonly compactionThresholdRatio: number
-      /** 压缩时保留的最近原文尾部比例（0~1，默认 0.16）。 */
+      /** 压缩时保留的最近原文尾部比例（0~1，默认 0.16；retainTokens>0 时被盖掉）。 */
       readonly retainRatio: number
+      /**
+       * 压缩预留余量 token（默认 2048）。DSH 默认 65536，小窗口模型下压力预算恒负、
+       * 自动压缩永不触发。阈值实际取 `min(窗口×ratio, 窗口−输出预留−headroomTokens)`。
+       */
+      readonly headroomTokens: number
+      /** 摘要 LLM 请求的输出上限 token（默认 4096；DSH 默认 = headroomTokens）。 */
+      readonly maxTokens: number
+      /**
+       * 压缩后保留尾部的**绝对** token 数（默认 0 = 不用绝对值，交给 retainRatio）。
+       * >0 时 DSH 侧会盖掉 retainRatio，且必须小于触发阈值 token 数。
+       */
+      readonly retainTokens: number
     }
     /** 群聊投喂单条消息字数上限（P0-3 接线；默认 400 = 现状 teamChatSend 硬截断行为）。 */
     readonly feedTruncateChars: number
@@ -80,6 +99,10 @@ export type DeepPartial<T> = {
 /** 默认值常量（与 DSH compaction-basic 阈值对齐，vendor config.ts:20,23 只读参考）。 */
 export const LONG_CONVERSATION_DEFAULT_COMPACTION_THRESHOLD_RATIO = 0.8
 export const LONG_CONVERSATION_DEFAULT_RETAIN_RATIO = 0.16
+/** 2026-11-06 方案 B：小窗口(32K)模型必须显式调小余量，否则压缩永不触发。 */
+export const LONG_CONVERSATION_DEFAULT_HEADROOM_TOKENS = 2048
+export const LONG_CONVERSATION_DEFAULT_MAX_TOKENS = 4096
+export const LONG_CONVERSATION_DEFAULT_RETAIN_TOKENS = 0
 export const LONG_CONVERSATION_DEFAULT_FEED_TRUNCATE_CHARS = 400
 /** 群聊聊天室单条消息入库上限（P1-1 参数化；默认 2000 = 现状 dasep_chat_message.content 约束）。 */
 export const LONG_CONVERSATION_DEFAULT_CHAT_MESSAGE_MAX_CHARS = 2000
@@ -106,6 +129,12 @@ export function createDefaultLongConversationConfig(
           LONG_CONVERSATION_DEFAULT_COMPACTION_THRESHOLD_RATIO,
         retainRatio:
           overrides?.dialog?.slidingWindow?.retainRatio ?? LONG_CONVERSATION_DEFAULT_RETAIN_RATIO,
+        headroomTokens:
+          overrides?.dialog?.slidingWindow?.headroomTokens ?? LONG_CONVERSATION_DEFAULT_HEADROOM_TOKENS,
+        maxTokens:
+          overrides?.dialog?.slidingWindow?.maxTokens ?? LONG_CONVERSATION_DEFAULT_MAX_TOKENS,
+        retainTokens:
+          overrides?.dialog?.slidingWindow?.retainTokens ?? LONG_CONVERSATION_DEFAULT_RETAIN_TOKENS,
       },
       feedTruncateChars:
         overrides?.dialog?.feedTruncateChars ?? LONG_CONVERSATION_DEFAULT_FEED_TRUNCATE_CHARS,
@@ -184,6 +213,24 @@ export function parseLongConversationConfig(
           0.05,
           0.5,
         ),
+        headroomTokens: toIntIn(
+          slidingWindow.headroomTokens,
+          defaults.dialog.slidingWindow.headroomTokens,
+          0,
+          16384,
+        ),
+        maxTokens: toIntIn(
+          slidingWindow.maxTokens,
+          defaults.dialog.slidingWindow.maxTokens,
+          512,
+          32768,
+        ),
+        retainTokens: toIntIn(
+          slidingWindow.retainTokens,
+          defaults.dialog.slidingWindow.retainTokens,
+          0,
+          16384,
+        ),
       },
       feedTruncateChars: toIntIn(dialog.feedTruncateChars, defaults.dialog.feedTruncateChars, 100, 4000),
       chatMessageMaxChars: toIntIn(
@@ -226,7 +273,22 @@ export const LONG_CONVERSATION_CONFIG_SCHEMA: IPluginConfigSchema = {
   'dialog.slidingWindow.retainRatio': {
     type: 'number',
     default: LONG_CONVERSATION_DEFAULT_RETAIN_RATIO,
-    description: '压缩时保留的最近原文尾部比例（0.05~0.5，默认 0.16）。',
+    description: '压缩时保留的最近原文尾部比例（0.05~0.5，默认 0.16；填了「保留尾部 token 数」后本项不生效）。',
+  },
+  'dialog.slidingWindow.headroomTokens': {
+    type: 'number',
+    default: LONG_CONVERSATION_DEFAULT_HEADROOM_TOKENS,
+    description: '压缩预留余量 token（0~16384，默认 2048）。DSH 默认 65536，32K 窗口下会让自动压缩永不触发，必须调小。',
+  },
+  'dialog.slidingWindow.maxTokens': {
+    type: 'number',
+    default: LONG_CONVERSATION_DEFAULT_MAX_TOKENS,
+    description: '摘要 LLM 请求的输出上限 token（512~32768，默认 4096；DSH 默认跟随 headroomTokens）。',
+  },
+  'dialog.slidingWindow.retainTokens': {
+    type: 'number',
+    default: LONG_CONVERSATION_DEFAULT_RETAIN_TOKENS,
+    description: '压缩后保留尾部的绝对 token 数（0~16384，默认 0 = 用上面的比例）。>0 时盖掉比例，且必须小于触发阈值。',
   },
   'dialog.feedTruncateChars': {
     type: 'number',

@@ -2,8 +2,9 @@
  * ExecutionRow —— 执行块里的一行（思考 / 读取 / 写入 / 编辑 / 运行命令 / 其他工具）。
  *
  * 信息形态对齐 DSH 最新桌面版（ui-tool/ToolRow + ui-chat/ReasoningRow）：
- *  - 折叠：`[图标] 动词 · 摘要  [1KB +11 -0]  [退出码]  [打开文件]  [状态]  [复制]  [箭头]`；
- *    复制按钮统一在标题行靠右（真机反馈），展开区里不再重复放；
+ *  - 折叠：`[图标] 动词 · 摘要  [1KB +11 -0]  [退出码]  [打开文件]  [状态]  [箭头]`；
+ *    2026-11-06 真机反馈：复制按钮先整体隐藏（SHOW_ROW_COPY=false，见 blocks/parts.tsx），
+ *    改回 true 时统一在标题行靠右出现、展开区里不重复放；
  *  - 展开：**按展示块分发**（DSH ToolRow:334-442 的 9 类互斥卡片），见
  *    `./blocks/BlockView.tsx`；思考 / 中间输出仍走通用 markdown 段；
  *  - 思考行展开后只保留「思考」二字（正文已是全文，标题不再重复摘要），
@@ -20,7 +21,7 @@ import type { ProcessDisplayMode } from "../../../../store/thinkingChainStore";
 import { CHAT_DIFF_MAX_LINES, type ExecutionRowBody, type ExecutionRowModel } from "./row-model.ts";
 import FileTarget from "./FileTarget.tsx";
 import BlockView from "./blocks/BlockView.tsx";
-import { CopyButton } from "./blocks/parts.tsx";
+import { CopyButton, SHOW_ROW_COPY } from "./blocks/parts.tsx";
 
 /** diff 段：复用 MarkdownText 的 ```diff 着色（与现有 ToolCard 一致），只做行数折叠。
  *  仅在没有专用展示块时（兼容路径）使用。 */
@@ -137,9 +138,9 @@ function ExecutionRow({ model, mode, active }: ExecutionRowProps) {
         {model.variant === "tool" && (
           <span className={chat.execRowPhase}>{stateIcon}{model.stateLabel}</span>
         )}
-        {/* 语言标签（rust / typescript …）与复制统一放标题行靠右。 */}
+        {/* 语言标签（rust / typescript …）放标题行靠右；复制当前按 SHOW_ROW_COPY 隐藏。 */}
         {model.lang && <span className={chat.execRowHeadLang}>{model.lang}</span>}
-        {model.copyText !== "" && (
+        {SHOW_ROW_COPY && model.copyText !== "" && (
           <span className={chat.execRowHeadCopy}><CopyButton text={model.copyText} /></span>
         )}
         <span className={`${chat.chainCaret} ${open ? chat.caretOpen : ""}`}>{ICONS["down"]}</span>
