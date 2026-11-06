@@ -51,6 +51,8 @@ interface ExecutionBlockProps {
   mode: ProcessDisplayMode;
   /** 本轮 token 用量（完成态头行「共消耗」）。 */
   usage?: ProjectionUsage | null;
+  /** 本轮实际使用的模型名（来自投影层 TurnProjection.model）；无数据时不渲染徽标。 */
+  modelName?: string | null;
   /** 「准备上下文」占位附注（模型限流/失败自动重试进度）。 */
   preparingHint?: string | null;
 }
@@ -80,6 +82,7 @@ function ExecutionBlock({
   onExpand,
   mode,
   usage,
+  modelName,
   preparingHint,
 }: ExecutionBlockProps) {
   // 一级：块标题展开态；二级：内容区是否显示。
@@ -129,6 +132,9 @@ function ExecutionBlock({
   }, [bodyOpen, onExpand]);
 
   const handleToggle = () => {
+    // 2026-11-06：头行标题已允许选中复制；拖选文字时 mouseup 仍落在 execHead 上，
+    // 不能顺手把整块折叠/展开（否则「想复制标题，一点就收起」）。
+    if (typeof window !== "undefined" && (window.getSelection?.()?.toString() ?? "") !== "") return;
     const next = !open;
     setOpen(next);
     setBodyOpen(next);
@@ -200,7 +206,12 @@ function ExecutionBlock({
         >
           {headTitle}
         </span>
-        <span className={`${chat.chainCaret} ${open ? chat.caretOpen : ""}`}>{ICONS["down"]}</span>
+        {/* 本轮实际使用的模型（2026-11-06）：紧跟标题左侧显示，不再推到最右。 */}
+        {modelName !== null && modelName !== undefined && modelName !== "" && (
+          <span className={chat.execHeadModel} title={`本轮模型：${modelName}`}>
+            {modelName}
+          </span>
+        )}
       </div>
       {bodyOpen && (
         <ExecutionBody

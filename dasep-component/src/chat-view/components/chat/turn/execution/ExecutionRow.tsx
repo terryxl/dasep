@@ -70,15 +70,15 @@ export interface ExecutionRowProps {
 }
 
 function ExecutionRow({ model, mode, active }: ExecutionRowProps) {
-  // 失败 / 中断 / 待审批默认展开：用户必须能看到失败原因（与 ToolCard 同口径）。
+  // 默认折叠（与其他行一致）；仅 verbose/detailed 模式或当前活跃行展开。
   const [open, setOpen] = useState(
-    mode === "verbose" || mode === "detailed" || active || model.needsAttention,
+    mode === "verbose" || mode === "detailed" || active,
   );
   useEffect(() => {
-    if (mode === "verbose" || model.needsAttention) setOpen(true);
+    if (mode === "verbose") setOpen(true);
     else if (active) setOpen(true);
     else setOpen(mode === "detailed");
-  }, [mode, active, model.needsAttention]);
+  }, [mode, active]);
 
   const toggle = (): void => {
     if (mode === "verbose") return;

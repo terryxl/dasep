@@ -232,10 +232,12 @@
 }
 /* 默认不换行：长行在代码块内横向滚动；点「换行」时用 .codeWrap 覆盖为折行 */
 .codeSrc { white-space: pre; }
-/* 执行块展示块内：只保留外层 execScroll 一个滚动条，代码块自身不滚动、长行换行。 */
+/* 执行块展示块内：外层 execScroll 已移除（2026-11-06 用户定版「去掉最外层高度」），
+   滚动还给代码块自身：限高 + 内部滚动条（对齐 execScroll 原 min(400px,50vh) 口径），
+   长行仍默认换行。 */
 .codeNoScroll .codePre {
-  max-height: none;
-  overflow: visible;
+  max-height: 180px;
+  overflow-y: auto;
   font-size: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

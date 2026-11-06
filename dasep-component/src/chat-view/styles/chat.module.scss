@@ -1,4 +1,16 @@
 // ============ 聊天页面（CSS Module）============
+// 全局滚动条收窄（2026-11-06）：所有内部滚动条统一 4px 宽。
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 2px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
 // 上方：聊天历史（ChatHistory 组件，唯一允许选中/全选的区域）；下方：Composer 输入窗 + AI 免责声明。
 
 // 覆盖 .page：历史区外层撑满工作区宽度（滚动条贴右侧边框），内容列(--chat-col)居中，
@@ -56,7 +68,7 @@
   scrollbar-color: var(--surface-line) transparent;
 }
 .history::-webkit-scrollbar {
-  width: 6px;
+  width: 4px;
 }
 .history::-webkit-scrollbar-track {
   background: transparent;
@@ -384,6 +396,12 @@
 .noReplyTipError {
   opacity: 0.6;
   color: inherit;
+}
+// 本轮结束但无文字回复：中性提示，不留空白气泡。
+.noReplyBody {
+  opacity: 0.5;
+  font-size: 14px;
+  color: var(--text-3, #9aa3b2);
 }
 
 .act {
@@ -961,7 +979,7 @@
 }
 // 各类可展开行的悬停显示：执行块头行 / 深度思考行 / 工具卡行 / 调用链行。
 .execHead:hover .chainCaret,
-.thinkingHead:hover .chainCaret,
+// .thinkingHead:hover .chainCaret,
 .thinkingStep:hover .chainCaret,
 .toolCardHead:hover .toolCardCaret,
 .chainRow:hover .chainCaret {
@@ -1000,6 +1018,8 @@
   white-space: pre-wrap;
   word-break: break-all;
   overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
 }
 // 思考过程正文：稍微缩进，与标题文字对齐
 // 思考（深度思考）正文：字号/颜色与「深度思考」标题行一致（14px + var(--text-3)），
@@ -1009,38 +1029,54 @@
   padding-left: 22px;
   font-size: 13px;
   line-height: 1.4;
-  color: var(--text-3);
-  max-height: 90px;
+  color: var(--text-3, #9aa3b2);
+  max-height: 110px;
   overflow-y: auto;
 }
-/* 中间输出直显正文（2026-11-04 用户定版）：不带头行/图标/折叠标签，直接平铺内容、不缩进。
-   参考 WorkBuddy 执行过程观感：比最终回复正文**略小一点**（15px vs 17px）、颜色比纯白
-   **略淡**（用 opacity 把主文本色压到 85%，浅色主题同样成立），仍走 MarkdownText 渲染。 */
-.stepPlainBody {
-  color: var(--text);
-  opacity: 0.85;
-  font-size: 15px;
-  line-height: 1.7;
-  // margin: 2px 0 6px;
+/* 「模型回复」正文容器（2026-11-06 用户定版）：限高 + 展开交互，对齐 DiffBody 的「其余 N 行」。
+   字号/字色/缩进复用上方 .thinkingDetail（13px / var(--text-3) / 22px）；
+   以下 .replyClip / .replyExpanded 必须写在 .thinkingDetail 之后以覆盖其 max-height。 */
+.replyWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
 }
-/* 富内容中间输出限高裁剪（2026-11-04 用户定版：超过两行就收；不显示按钮，
-   点击内容本身展开）：表格/代码块不截字、完整渲染，但默认只露出约 2 行
-   （3.4em = 2 × 1.7 行高），底部渐隐提示还有内容。 */
-.stepRichClip {
-  max-height: 3.4em;
+.replyClip {
+  max-height: 110px;
   overflow: hidden;
-  position: relative;
+}
+/* 展开后保持固定高度 + 内部滚动条（不撑高）。 */
+.replyExpanded {
+  max-height: 110px;
+  overflow-y: auto;
+}
+.replyMore {
+  margin-top: 4px;
+  padding: 2px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3, #9aa3b2);
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border, rgba(255, 255, 255, 0.1));
+  border-radius: 6px;
   cursor: pointer;
-  &::after {
-    content: "";
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 24px;
-    background: linear-gradient(transparent, var(--bg));
-    pointer-events: none;
-  }
+  transition: color 0.15s, border-color 0.15s;
+}
+.replyMore:hover {
+  color: var(--text-2, #c4ccda);
+  border-color: var(--dsw-alias-border, rgba(255, 255, 255, 0.2));
+}
+/* 「模型回复」正文：让 MarkdownText 内容（markdown.module.scss 的哈希 .markdown 及其子节点）
+   复用父级 .thinkingDetail 的字号/字色/行高（13px / var(--text-3) / 1.4），与「深度思考」正文
+   视觉一致（2026-11-06 消息 C）。哈希类无法按名引用，故用 .replyWrap 作用域下的后代通配重置，
+   复用 ExecutionRow .execRowBodyPlain 的同一套路。仅作用于后代（*），不动 .thinkingDetail 自身。 */
+/* 「模型回复」正文：强制继承 .thinkingDetail 的字号/字色/行高，覆盖 markdown.module.scss 的所有子元素样式。 */
+.replyWrap .replyMarkdown,
+.replyWrap .replyMarkdown * {
+  color: var(--text-3, #9aa3b2) !important;
+  font-size: 13px !important;
+  line-height: 1.4 !important;
+  background: none !important;
 }
 .chainPromptTitle {
   grid-column: 2 / -1;
@@ -1170,9 +1206,31 @@
 }
 .execTitle {
   font-weight: 500;
+  /* 2026-11-06：头行标题允许选中复制（.execHead 整体仍 user-select:none，
+     避免连图标/徽标一起被框进去）；拖选文字时不触发折叠，见 ExecutionBlock#handleToggle。 */
+  user-select: text;
+  -webkit-user-select: text;
 }
 .execHead:hover .execTitle {
   color: #fff;
+}
+/* 本轮使用的模型名（2026-11-06）：头行尾部的小徽标，靠右与展开箭头同排。
+   数据来自 request/header，历史轮无该事件时由投影层继承最近一次已知模型。 */
+.execHeadModel {
+  margin-left: 8px;
+  flex-shrink: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--white-07, rgba(255, 255, 255, 0.07));
+  color: var(--text-3, #9aa3b2);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  user-select: none;
 }
 /* 执行中：「共用时」文字手电筒扫描——一道高光沿文字横向扫过（gradient + background-clip:text）。
    只在思考/工具阶段挂（thinking），进入最终答案或本轮结束即移除。
@@ -1325,7 +1383,7 @@
   align-items: center;
   gap: 6px;
   font-size: 14px;
-  color: var(--text-3, #9aa3b2);
+  color: var(--text-2, #c8cdd5);
   cursor: pointer;
   user-select: none;
   padding: 4px 0;
@@ -1343,6 +1401,11 @@
     transform: rotate(0deg);
   }
 }
+.thinkingHead:hover {
+  background: transparent;
+  color: var(--text, #e6e8eb);
+}
+
 /* 箭头展开时旋转 180° */
 .caretOpen {
   svg {
@@ -1372,6 +1435,29 @@
     cursor: pointer;
     &:hover { border-color: currentColor; }
   }
+}
+
+// /compact 行内分隔线（2026-11-06）：居中显示「—— ✓ 上下文已压缩 ——」
+.compactionDivider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px 0;
+  color: var(--dsw-alias-text-tertiary, #9aa3b2);
+  font-size: 13px;
+}
+.compactionLine {
+  flex: 1;
+  max-width: 80px;
+  height: 1px;
+  background: var(--dsw-alias-border, rgba(255,255,255,0.1));
+}
+.compactionIcon {
+  font-size: 12px;
+}
+.compactionText {
+  white-space: nowrap;
 }
 
 // ============ 聊天输入框：待发送附件栏 + 文件拖拽遮罩 ============
@@ -2511,7 +2597,7 @@
   text-align: left;
 
   &::-webkit-scrollbar {
-    width: 6px;
+    width: 4px;
   }
   &::-webkit-scrollbar-track {
     background: transparent;
@@ -3237,7 +3323,6 @@
 /* ① 内部块不再滚动：内容完整展开，滚动统一交给外层 execScroll */
 .execRowBody .execRowPre,
 .execRowBody .execRowPreError,
-.execRowBody .execRowMarkdown,
 .execRowBody .execRowDiff,
 .execRowBody .execRowSection,
 .execRowBody .execBlkCmd,
@@ -3249,6 +3334,16 @@
 .execRowBody .execBlkSearch {
   max-height: none;
   overflow: visible;
+}
+
+/* ①' 思考/Markdown 展开正文：限高 + 内部滚动条（2026-11-06 用户反馈）。
+   外层 execScroll 移除后此前的 max-height:none 让长思考整屏铺开；
+   把滚动还给块自身，高度口径对齐 execScroll 原 min(400px,50vh)。 */
+.execRowBody .execRowMarkdown {
+  max-height: min(400px, 50vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
 }
 
 /* ② 超长内容真换行，宽度永远不超出容器 */

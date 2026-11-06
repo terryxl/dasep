@@ -1,9 +1,12 @@
 /**
  * StepRow —— 执行过程里的单步行（工具调用 / 工具结果 / 临时输出 / 后续思考过程）。
  *
- * 样式完全复用第一个「思考过程」的结构：
- *  - 标题行 = thinkingHead（图标 + 四字词 + 箭头），可点击展开/折叠；
- *  - 展开内容 = chainDetail + thinkingDetail（无边框、缩进）。
+ * 「模型回复」（中间输出，reply）与 思考 同款交互（2026-11-06 用户定版）：
+ *  - 折叠：标题行 = [图标] 模型回复 · 首句预览（超出省略），可点击展开；
+ *  - 展开：标题只留「模型回复」，正文缩进、字号/字色与 思考 一致；
+ *  - 正文走 MarkdownText；超长（如代码）默认限高，底部「其余 N 行 ↓」展开、「收起 ↑」收回
+ *    （对齐 ExecutionRow 的 DiffBody 交互）；字号/字色/缩进复用 思考 的 .thinkingDetail。
+ * 其余（思考/工具/结果）保持原 <pre> 渲染，仅本组件内部使用。
  */
 import { memo, useEffect, useState, type ReactNode } from "react";
 import chat from "../../../styles/chat.module.scss";
@@ -14,7 +17,7 @@ import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
 
 const KIND_META: Record<TurnStep["kind"] | "thinking", { label: string; icon: ReactNode }> = {
   thinking: { label: "深度思考", icon: ICONS["sparkles"] },
-  reply: { label: "中间输出", icon: ICONS["chat"] },
+  reply: { label: "模型回复", icon: ICONS["chat"] },
   tool: { label: "工具调用", icon: ICONS["bolt"] },
   toolResult: { label: "执行结果", icon: ICONS["check"] },
 };
@@ -25,67 +28,53 @@ const TITLE_FIX: Partial<Record<TurnStep["kind"] | "thinking", string>> = {
   toolResult: "执行结果",
 };
 
-/** 中间输出精简阈值：超过就默认只显示开头，点击「展开全文」看全。 */
-const REPLY_MAX_CHARS = 120;
-const REPLY_MAX_LINES = 2;
-
-/** 富内容不截断：表格 / 代码块 / 列表 / 标题 / 引用 —— 截断会把结构化内容切碎。 */
-const RICH_BLOCK_RE = /(^|\n)\s*(\||```|~~~|[-*+]\s|\d{1,2}[.)]\s|#{1,6}\s|>)/m;
-
-/** 在段落/句末边界处截断（避免切在半句）。 */
-function trimAtBoundary(text: string, limit: number): string {
-  if (text.length <= limit) return text;
-  const head = text.slice(0, limit);
-  const cut = Math.max(
-    head.lastIndexOf("。"),
-    head.lastIndexOf("；"),
-    head.lastIndexOf("！"),
-    head.lastIndexOf("？"),
-    head.lastIndexOf(". "),
-    head.lastIndexOf("\n"),
-  );
-  const end = cut > limit * 0.5 ? cut + 1 : limit;
-  return `${text.slice(0, end).trimEnd()}…`;
+/** 折叠预览：取首句（到句末标点 / 换行）；超出由 CSS 省略号截断。 */
+function firstSentence(text: string): string {
+  const flat = text
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .replace(/^\s*\n/, "")
+    .trim();
+  const m = flat.match(/^(.*?[。！？!?；;\n])/);
+  return m ? m[1].trim() : flat;
 }
 
+/** 模型回复正文超出行数阈值：超过则默认限高 + 「其余 N 行」展开按钮（对齐 DiffBody）。 */
+const REPLY_CLIP_LINES = 12;
+
 /**
- * 中间输出正文（2026-11-04 用户定版）：
- *  - **先折叠空行**：连续空行压掉（模型爱在段间留空行，视觉上「废话占了半屏」）；
- *  - **超长折叠**：纯文本 > 120 字或 > 2 行 → 只显示开头 + 「展开全文」；
- *  - **富内容放行**：含表格 / 代码块 / 列表 / 标题的段落原样显示（目录结构表格这类不能截）；
- *  - 排版同「模型回复」气泡（MarkdownText），白字、不缩进。
+ * 「模型回复」正文（2026-11-06 用户定版）：
+ *  - 限高裁剪：超过 REPLY_CLIP_LINES 行则默认只露固定高度（.replyClip），底部「其余 N 行 ↓」展开；
+ *  - 展开后「收起 ↑」收回限高（固定高度 + 内部滚动条，不撑高，2026-11-06 消息 D）；
+ *  - 字号/字色/缩进与 思考 一致（复用 .thinkingDetail 的 13px / var(--text-3) / 22px），
+ *    通过外层 .replyMarkdown 让 MarkdownText 的哈希 .markdown 继承父级字号/字色（2026-11-06 消息 C）。
  */
-/** 富内容（表格 / 代码块 / 列表 / 标题 / 引用）不做**截字**——会把结构化内容切碎；
- *  但改为**限高裁剪**（.stepRichClip）：默认只露出约 280px，超出点击「展开全文」。
- *  2026-11-04 用户反馈：目录结构表格这类富中间输出整张铺开照样占半屏。 */
 function ReplyBody({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  const flat = text.replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim();
-  const rich = RICH_BLOCK_RE.test(flat);
-  const lineCount = flat.split("\n").length;
-  // 纯文本超长 → 截字；富内容 → 不截字、只限高（2026-11-04 用户定版：不显示按钮，
-  // 点击内容本身即可展开/收起）。
-  const tooLongPlain = !rich && (flat.length > REPLY_MAX_CHARS || lineCount > REPLY_MAX_LINES);
-  const shown = tooLongPlain && !open ? trimAtBoundary(flat, REPLY_MAX_CHARS) : flat;
-  const clipped = (rich || tooLongPlain) && !open;
+  const [expanded, setExpanded] = useState(false);
+  const lines = text.split("\n").length;
+  const long = lines > REPLY_CLIP_LINES;
+  const bodyClass = [
+    chat.thinkingDetail,
+    chat.replyMarkdown,
+    long && !expanded ? chat.replyClip : "",
+    expanded ? chat.replyExpanded : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <div
-      className={chat.stepPlainBody}
-      role={clipped ? "button" : undefined}
-      tabIndex={clipped ? 0 : undefined}
-      title={clipped ? "点击展开全部内容" : undefined}
-      onClick={clipped ? () => setOpen(true) : undefined}
-      onKeyDown={
-        clipped
-          ? (e) => {
-              if (e.key === "Enter" || e.key === " ") setOpen(true);
-            }
-          : undefined
-      }
-    >
-      <div className={clipped ? chat.stepRichClip : undefined}>
-        <MarkdownText text={shown} />
+    <div className={chat.replyWrap}>
+      <div className={bodyClass}>
+        <MarkdownText text={text} />
       </div>
+      {long && (
+        <button
+          type="button"
+          className={chat.replyMore}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? "收起 ↑" : `其余 ${lines - REPLY_CLIP_LINES} 行 ↓`}
+        </button>
+      )}
     </div>
   );
 }
@@ -116,7 +105,8 @@ function StepRow({
   // 无内容的步骤（如纯工具中转、无正文的模型回复）整行不展示。
   if (!hasDetail) return null;
 
-  const title = TITLE_FIX[step.kind] ?? step.title;
+  // 「模型回复」固定标题；其余走 TITLE_FIX 或事件自带 title。
+  const title = step.kind === "reply" ? "模型回复" : (TITLE_FIX[step.kind] ?? step.title);
   // 折叠空行（2026-11-04 用户反馈「每一段怎么有间距」）：思考正文段落间夹着空行，
   // <pre> 会原样渲染成大片留白。连续空行压成单个换行：仍分段，但不再空一行。
   const body = step.detail
@@ -125,17 +115,15 @@ function StepRow({
     .replace(/^\s*\n/, "")
     .trimEnd();
 
-  // 「中间输出」直显（2026-11-04 用户定版）：不显示「中间输出」标题行/图标/折叠箭头，
-  // 正文直接平铺、不缩进；排版与「模型回复」气泡正文一致 —— 同用 MarkdownText 渲染
-  // （表格/列表/代码块样式相同），颜色走主文本色（.stepPlainBody，白）。
-  // 空行折叠 + 超长折叠见 ReplyBody。
-  if (step.kind === "reply") {
-    return (
-      <div className={chat.thinkingStep}>
-        <ReplyBody text={body} />
-      </div>
+  const replyPreview = step.kind === "reply" ? firstSentence(body) : "";
+
+  // 「模型回复」正文走 ReplyBody（限高 + 其余 N 行展开）；其余（思考/工具/结果）走原 <pre>。
+  const stepBody =
+    step.kind === "reply" ? (
+      <ReplyBody text={body} />
+    ) : (
+      <pre className={`${chat.chainDetail} ${chat.thinkingDetail}`}>{body}</pre>
     );
-  }
 
   return (
     <div className={chat.thinkingStep}>
@@ -148,16 +136,16 @@ function StepRow({
       >
         <span className={chat.execIcon}>{meta.icon}</span>
         <span>{title}</span>
-        <span className={`${chat.chainCaret} ${open ? chat.caretOpen : ""}`}>{ICONS["down"]}</span>
+        {!open && replyPreview !== "" && (
+          <>
+            <span className={chat.thinkingSep}>·</span>
+            <span className={chat.thinkingPreview}>{replyPreview}</span>
+          </>
+        )}
       </div>
-      {open && (
-        <pre className={`${chat.chainDetail} ${chat.thinkingDetail}`}>{body}</pre>
-      )}
+      {open && stepBody}
     </div>
   );
 }
-
-
-
 
 export default memo(StepRow);

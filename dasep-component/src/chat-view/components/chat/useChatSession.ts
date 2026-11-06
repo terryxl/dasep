@@ -212,6 +212,8 @@ export interface ChatSession {
   /** 当前轮因重试耗尽而最终失败的原因（绑定到本轮 user/message 的 seq，不污染历史轮）：
    *  turn/end 时若仍带着「重试中」则固化到此，供无输出轮次兜底块显示终态而非空白。 */
   retryFailure: { seq: number; attempt: number; max: number; code: string; message?: string } | null;
+  /** /compact 命令行内状态分隔线（2026-11-06）。 */
+  compactionStatus: "compacting" | "done" | "failed" | null;
   /** 上下文占用（2026-11-05）：最后一次模型请求的完整上下文 token 数（inputTokens + cacheReadTokens，
    *  缓存命中部分供应商单列，必须并入）。来自事件流最后一条带 usage 的 assistant/message 定稿事件；
    *  会话尚无任何带 usage 的回复时为 null（ContextMeter 据此整体不渲染）。 */
@@ -547,6 +549,19 @@ function contextTokensOfEvent(ev: Record<string, DshJsonValue>): number | null {
   return input + cacheRead > 0 ? input + cacheRead : null;
 }
 
+/**
+ * 压缩释放的 token 数（2026-11-06 修复「压缩后上下文用量不变」）。
+ * `compaction/summary` 携带 `shadowedTokenCount`（被折叠消息释放的上下文 token），
+ * 即本次压缩让上下文窗口**减少**的体量。它在快照回放 / 增量路径里作为「减量」叠加到
+ * contextTokens 上 —— 否则压缩在发生、且无后续 assistant/message 刷新用量时，
+ * 上下文用量读数会一直停在压缩前的旧值（用户实报「压缩后上下文用量没有变化」）。
+ */
+function compactionReleaseOfEvent(ev: Record<string, DshJsonValue>): number | null {
+  if (asStr(ev.type) !== "compaction/summary") return null;
+  const n = asNum(asRecord(ev.data)?.shadowedTokenCount);
+  return n != null && n > 0 ? n : null;
+}
+
 /** 可选的附件注入：把发送前的暂存附件上传并序列化为 prompt content part（由 useChatAttachments 提供）。 */
 export interface ChatSessionOptions {
   /** 发送前调用：上传全部暂存附件，返回 DSH prompt content part；空列表返回 []。 */
@@ -596,6 +611,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     code: string;
     message?: string;
   } | null>(null);
+  // /compact 命令的行内状态（2026-11-06）：compacting → done/failed，显示在聊天流中作为分隔线。
+  const [compactionStatus, setCompactionStatus] = useState<"compacting" | "done" | "failed" | null>(null);
   // retrying 的最新值（供 turn/end 闭包读取，避免 useCallback 依赖过期导致读不到最新重试信息）。
   const retryingRef = useRef<typeof retrying>(null);
   retryingRef.current = retrying;
@@ -861,6 +878,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       }
       const type = asStr(rec.type);
       const seq = asNum(rec.seq);
+      // compaction 事件（手动 /compact 和自动压缩都会产生）：用于聊天流显示行内分隔线。
+      if (type === "compaction/start") {
+        setCompactionStatus("compacting");
+      } else if (type === "compaction/summary") {
+        setCompactionStatus("done");
+      }
       // 工具调用计数（供静默看门狗：有未回收的 tool/call 时用放宽阈值，长命令 / 等审批不算卡死）。
       if (type === "tool/call") pendingToolsRef.current += 1;
       else if (type === "tool/result") pendingToolsRef.current = Math.max(0, pendingToolsRef.current - 1);
@@ -1241,6 +1264,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           if (entry) durable.push(entry);
           const ct = contextTokensOfEvent(ev);
           if (ct !== null) snapContextTokens = ct;
+          // 压缩释放：在当前上下文占用上扣减（无后续消息刷新时，压缩即让读数下降）。
+          const rel = compactionReleaseOfEvent(ev);
+          if (rel !== null && snapContextTokens !== null) {
+            snapContextTokens = Math.max(0, snapContextTokens - rel);
+          }
         }
         setContextTokens(snapContextTokens);
         // ⚠️ 重放里既有被删除消息的**原事件**，也有替换它们的事件：必须按 surfaceOp=replace
@@ -1331,6 +1359,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           // ── 上下文占用采集（2026-11-05）：最后一条带 usage 的 assistant/message 即最新上下文 ──
           const ct = contextTokensOfEvent(ev);
           if (ct !== null) setContextTokens(ct);
+          // 压缩释放：立即在现有读数上扣减，使「压缩后上下文用量下降」即时可见。
+          const rel = compactionReleaseOfEvent(ev);
+          if (rel !== null) setContextTokens((prev) => (prev != null ? Math.max(0, prev - rel) : prev));
           if (evType === "user/message") {
             const us = asNum(ev.seq);
             if (us !== undefined) currentTurnSeqRef.current = us;
@@ -1822,21 +1853,46 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           if (!sid) return false;
           setActiveId(sid);
         }
+        const cmdName = trimmed.split(/\s+/)[0] ?? trimmed;
+        // /compact：用行内状态分隔线代替 toast（对齐参考 UI 的「—— ✓ 上下文已压缩 ——」）。
+        if (cmdName === "/compact") {
+          setCompactionStatus("compacting");
+        }
         try {
-          await client.executeCommand(sid, trimmed);
+          const resp = (await client.executeCommand(sid, trimmed)) as {
+            commandId?: string;
+            result?: { kind?: string; text?: string; sourceEventSeq?: number };
+          } | null;
+          // 落日志：记录命令名、返回 kind/text/sourceEventSeq，便于后续排查 compaction 效果。
           log.info("slash 命令已执行", {
             op: "slash-execute",
             where: "useChatSession.ts#submit",
-            fields: { sessionId: sid, command: trimmed.split(/\s+/)[0] },
+            fields: {
+              sessionId: sid,
+              command: cmdName,
+              commandId: resp?.commandId ?? null,
+              resultKind: resp?.result?.kind ?? null,
+              resultText: resp?.result?.text ?? null,
+              sourceEventSeq: resp?.result?.sourceEventSeq ?? null,
+            },
           });
+          if (cmdName === "/compact") {
+            // 不自动清除——行内分隔线作为永久标记保留在聊天流中。
+            // compaction/summary 事件到达时也会 setCompactionStatus("done")，保持一致。
+            setCompactionStatus("done");
+          }
           return true;
         } catch (err) {
-          log.warn("slash 命令执行失败", {
+          log.error("slash 命令执行失败", {
             op: "slash-execute",
             where: "useChatSession.ts#submit",
             fields: { sessionId: sid, command: trimmed, ...errorFields(err) },
           });
-          toast(`命令执行失败：${describeRpcError(err)}`, { kind: "error" });
+          if (cmdName === "/compact") {
+            setCompactionStatus("failed");
+          } else {
+            toast(`命令执行失败：${describeRpcError(err)}`, { kind: "error" });
+          }
           return false;
         }
       }
@@ -2374,6 +2430,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     /** 当前轮因重试耗尽而最终失败的原因（绑定到 userSeq，不污染历史轮）；供无输出轮次兜底块
      *  显示「模型限流，已重试 N 次仍无回复」。 */
     retryFailure,
+    /** /compact 命令的行内状态分隔线（2026-11-06）：compacting/done/failed/null。 */
+    compactionStatus,
     hasMore,
     loadingMore,
     chain,

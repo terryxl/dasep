@@ -30,7 +30,7 @@
  */
 
 import type { DshJsonValue } from "@dasep-ai/common";
-import { describeModelError } from "../../../services/modelProfile";
+import { describeModelError } from "../../../services/modelProfile.ts";
 
 /** 原始 wire 事件 record（`{type, seq, time, data, surfaceOp?, ignorable?}`），投影唯一输入。 */
 export type ProjectionEvent = Record<string, DshJsonValue>;
@@ -111,6 +111,45 @@ export interface ToolCallNode extends ChatNodeBase {
 
 export type ChatNode = UserNode | AssistantStepNode | ToolCallNode;
 
+/**
+ * 本轮实际使用的模型（2026-11-06「每条回复的头后面加上使用的模型名」）。
+ *
+ * 真源 = `request/header` 事件的 `data.header.config.{provider,model}`，即每次 LLM
+ * 请求发出时的真实配置。**不能用 `model/selection`**：实测同一段事件里 intern-s1 与
+ * GLM-4.7-Flash 反复交替（各 agent / 工具各自的选择广播），不是用户当前模型。
+ * 一轮可能没有 header（短轮 / 被截断的历史），此时继承最近一次已知值。
+ */
+export interface TurnModel {
+  readonly provider: string;
+  readonly model: string;
+}
+
+/**
+ * 一轮「自动/手动压缩」的可见摘要块（2026-11-06 修复「压缩后历史消失」）。
+ *
+ * DSH 压缩成功时事件序列：`compaction/start` → `compaction/summary`（含摘要文本 +
+ * 被折叠 seq 列表 + 释放 token 数）→ `user/message`（`surfaceOp=replace` 覆盖被折叠区间
+ * + `source.kind='compact-checkpoint'`，作为折叠前缀的占位标记）→ `compaction/end`。
+ * 投影层原来只把 `surfaceOp=replace` 区间过滤掉，**没有渲染 `compaction/summary`**，
+ * 于是被折叠的历史凭空消失、没有任何替代展示。
+ *
+ * 这里把 checkpoint 事件（`user/message` + compact-checkpoint）投影成一个独立的摘要块，
+ * 落在原历史的位置（checkpoint 的 seq），展示压缩后的摘要 + 「已压缩 N 条 · 释放 X tokens」，
+ * 与 DSH 参考实现（conversation-nodes/compaction.ts 的 `CompactionSummaryNode`）口径一致。
+ */
+export interface CompactionSummary {
+  /** checkpoint 事件 seq（= 被折叠前缀之后的位置，用于与轮次按 seq 交错排列）。 */
+  readonly seq: number;
+  /** checkpoint 事件时间（epoch ms）。 */
+  readonly time: number;
+  /** 压缩摘要正文（Markdown 文本）；无则 null（只显示「已压缩」占位）。 */
+  readonly summary: string | null;
+  /** 被折叠的消息条数（`data.shadowedSeqs.length`）；DSH 未上报为 null。 */
+  readonly shadowedItemCount: number | null;
+  /** 被折叠释放的 token 数（`data.shadowedTokenCount`）；DSH 未上报为 null。 */
+  readonly shadowedTokenCount: number | null;
+}
+
 export interface TurnProjection {
   /** DSH 轮次号（真实轮 ≥1；窗口截断兜底桶为 0）。 */
   turn: number;
@@ -144,6 +183,8 @@ export interface TurnProjection {
    * 本轮无任何带 usage 的步骤时为 null（调用方据此隐藏用量展示）。
    */
   usage: ProjectionUsage | null;
+  /** 本轮实际使用的模型；窗口内从未见过 request/header 时为 null（渲染层不显徽标）。 */
+  model: TurnModel | null;
   /**
    * 复用签名（内部机制，渲染层勿依赖）：事件 append-only ⇒ 轮内容变化必然改变签名五元组。
    * prev 中签名相同的轮直接复用旧对象，保证引用稳定。
@@ -155,6 +196,8 @@ export interface ChatProjection {
   turns: TurnProjection[];
   /** 正在执行的轮在 turns 里的下标；全部已结束为 null。 */
   runningIndex: number | null;
+  /** 压缩摘要块（按 seq 升序），与 turns 交错渲染；无压缩为空数组。 */
+  compactions: CompactionSummary[];
 }
 
 /* ── DshJsonValue 窄化助手（与 useChatSession 同款，模块内私有保持零依赖） ── */
@@ -275,6 +318,8 @@ interface TurnBuilder {
   toolCount: number;
   /** 本轮累计用量（每次 assistant/message 上报即并入；含不投影成节点的纯 tool-call 步）。 */
   usage: ProjectionUsage | null;
+  /** 本轮实际使用的模型（轮首继承 lastModel，轮内 request/header 覆盖）。 */
+  model: TurnModel | null;
   /** 本轮最后一个已应用事件的 seq（复用签名组分）。 */
   lastSeq: number;
   /** 本轮事件段长（从轮首事件到末事件的事件条数；gap 补拉插队会使其变化）。 */
@@ -296,6 +341,7 @@ function makeBuilder(turn: number, key: string, startSeq: number, startAt: numbe
     nodes: [],
     toolCount: 0,
     usage: null,
+    model: null,
     lastSeq: startSeq,
     segLen: 0,
     runningTools: new Set(),
@@ -344,6 +390,14 @@ export function projectChat(
   const replaceRanges: Array<{ start: number; end: number }> = [];
   const builders: TurnBuilder[] = [];
   let current: TurnBuilder | null = null;
+  /** 压缩摘要块（checkpoint 事件投影；按 seq 升序，最后随 turns 一起返回）。 */
+  const compactions: CompactionSummary[] = [];
+  /** 最近一次 compaction/summary 缓存（按 compactionId 关联随后的 checkpoint）。 */
+  let pendingSummary:
+    | { compactionId: string; summary: string | null; shadowedItemCount: number | null; shadowedTokenCount: number | null }
+    | null = null;
+  /** 最近一次 request/header 见到的模型；新轮首继承它（短轮常常没有 header 事件）。 */
+  let lastModel: TurnModel | null = null;
   /** callId → running 工具节点（跨轮兜底查找；正常同轮配对后即移除）。 */
   const openTools = new Map<string, ToolCallNode>();
   /** 工具节点 → 所属轮构建器（tool/result 回填时推进所属轮的段长，避免全表扫描）。 */
@@ -353,6 +407,7 @@ export function projectChat(
   const ensureCurrent = (seq: number, time: number): TurnBuilder => {
     if (current) return current;
     const b = makeBuilder(0, `t:pre:${seq}`, seq, time);
+    b.model = lastModel;
     builders.push(b);
     current = b;
     return b;
@@ -390,6 +445,8 @@ export function projectChat(
         }
         const turnNo = asNum(data.turn) ?? builders.length + 1;
         current = makeBuilder(turnNo, `t:${turnNo}`, seq, time);
+        // 新轮先继承最近一次已知模型；轮内若来了 request/header 会覆盖成当时真实配置。
+        current.model = lastModel;
         builders.push(current);
         break;
       }
@@ -412,8 +469,26 @@ export function projectChat(
         break;
       }
       case "user/message": {
-        // 注入上下文（source.kind !== 'user'）与折叠前缀不投影（与消息层口径一致）。
+        // 压缩 checkpoint：本身是 user/message 且带 surfaceOp=replace + source.kind=compact-checkpoint。
+        // 它是被折叠前缀的占位标记，要渲染成「压缩摘要块」而不是普通用户消息。
+        // （surfaceOp=replace 区间已在上面记入 replaceRanges，会把 [startSeq,endSeq] 的原消息滤掉；
+        //   checkpoint 自身 seq 在区间外，不会被滤掉。）
         const source = asRecord(data.source);
+        const op = asRecord(rec.surfaceOp);
+        if (op && asStr(op.op) === "replace" && asStr(source?.kind) === "compact-checkpoint") {
+          const cid = asStr(source?.compactionId);
+          const ps = cid !== undefined && pendingSummary?.compactionId === cid ? pendingSummary : null;
+          compactions.push({
+            seq,
+            time,
+            summary: ps?.summary ?? null,
+            shadowedItemCount: ps?.shadowedItemCount ?? null,
+            shadowedTokenCount: ps?.shadowedTokenCount ?? null,
+          });
+          // 不投影成用户消息（也不算作轮内节点）。
+          break;
+        }
+        // 注入上下文（source.kind !== 'user'）与折叠前缀不投影（与消息层口径一致）。
         if (asStr(source?.kind) !== "user") break;
         const text = textOfContent(asArr(data.content) ?? []);
         if (!text) break;
@@ -508,8 +583,58 @@ export function projectChat(
         }
         break;
       }
+      case "compaction/summary": {
+        // 压缩摘要：缓存起来，供随后的 checkpoint（compact-checkpoint user/message）渲染成摘要块。
+        // data.summary 是 text 块数组；shadowedSeqs 长度 = 被折叠条数；shadowedTokenCount = 释放 token 数。
+        const s = asArr(data.summary);
+        let summary: string | null = null;
+        if (s !== null) {
+          const text = s
+            .map((b) => {
+              const rb = asRecord(b);
+              return rb && asStr(rb.type) === "text" ? (asStr(rb.text) ?? "") : "";
+            })
+            .join("")
+            .trim();
+          summary = text === "" ? null : text;
+        }
+        const shadowedSeqs = asArr(data.shadowedSeqs);
+        const shadowedItemCount =
+          shadowedSeqs !== null && shadowedSeqs.every((x) => typeof x === "number")
+            ? shadowedSeqs.length
+            : null;
+        const shadowedTokenCount = asNum(data.shadowedTokenCount);
+        const cid = asStr(data.compactionId);
+        if (cid !== undefined) {
+          pendingSummary = {
+            compactionId: cid,
+            summary,
+            shadowedItemCount,
+            shadowedTokenCount: shadowedTokenCount ?? null,
+          };
+        }
+        break;
+      }
+      case "request/header": {
+        // 本轮真实 LLM 请求配置。只认 header，不认 model/selection（后者是各 agent /
+        // 工具各自广播的选择，实测同一段里两个模型反复交替，不能代表本轮用的模型）。
+        const header = asRecord(data.header);
+        const cfg = asRecord(header?.config);
+        const provider = asStr(cfg?.provider);
+        const model = asStr(cfg?.model);
+        if (!provider || !model) break;
+        const sel: TurnModel = { provider, model };
+        lastModel = sel;
+        // header 落在轮外（turn/end 之后 / 窗口起点之前）时只更新继承值，不凭空造轮。
+        if (current !== null) {
+          current.model = sel;
+          current.segLen += 1;
+          if (seq > current.lastSeq) current.lastSeq = seq;
+        }
+        break;
+      }
       default:
-        break; // step/*、assistant/attempt、system/*、request/*、插件仅日志事件：不投影
+        break; // step/*、assistant/attempt、system/*、request/*（除 header）、插件仅日志事件：不投影
     }
   }
 
@@ -537,7 +662,10 @@ export function projectChat(
     const usageKey = b.usage === null
       ? "-"
       : `${b.usage.inputTokens ?? 0}:${b.usage.outputTokens ?? 0}:${b.usage.totalTokens ?? 0}:${b.usage.reasoningTokens ?? 0}`;
-    const signature = `${b.status}|${b.nodes.length}|${b.lastSeq}|${b.segLen}|${replaceEpoch}|${usageKey}`;
+    // 模型也进签名：新轮继承 lastModel 时节点数/段长可能完全不变，不进签名会复用
+    // 旧轮对象、徽标停在旧值（与当初 usage 必须进签名同一个坑）。
+    const modelKey = b.model === null ? "-" : `${b.model.provider}:${b.model.model}`;
+    const signature = `${b.status}|${b.nodes.length}|${b.lastSeq}|${b.segLen}|${replaceEpoch}|${usageKey}|${modelKey}`;
     const prevTurn = prevByKey.get(b.key);
     if (
       prevTurn !== undefined &&
@@ -559,11 +687,12 @@ export function projectChat(
         nodes: b.nodes,
         toolCount: b.toolCount,
         usage: b.usage,
+        model: b.model,
         signature,
       });
     }
     if (b.status === "running") runningIndex = turns.length - 1;
   }
 
-  return { turns, runningIndex };
+  return { turns, runningIndex, compactions };
 }

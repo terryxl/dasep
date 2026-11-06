@@ -3,7 +3,7 @@
  *
  * 职责：
  *  1. 把过程分组拍平成行（组头仍不渲染，2026-11-04 定版），工具/思考走
- *     ExecutionRow（DSH 行语义），中间输出继续走现有 StepRow.ReplyBody（保持原样）；
+ *     ExecutionRow（DSH 行语义），中间输出走 StepRow（渲染为「模型回复」行，与 思考 同款交互）；
  *  2. **固定高度 + 滚动条**：对齐 DSH `ChatGroupSeat.module.css`
  *     `max-height: min(400px, 50vh); overflow-y: auto; scrollbar-gutter: stable`；
  *  3. 执行中自动跟随底部、用户上翻即停（useExecutionScroll）。

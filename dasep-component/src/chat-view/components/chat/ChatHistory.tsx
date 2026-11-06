@@ -13,7 +13,7 @@ import type { ChatMessage, ChainEntry } from "./useChatSession";
 import VirtualTurnList, { type VirtualTurnListHandle } from "./VirtualTurnList";
 import { useTurns, type Turn } from "./turn/useTurns";
 import { useChatProjection } from "./projection/useChatProjection";
-import type { ProjectionEvent, TurnProjection } from "./projection/chatProjection";
+import type { CompactionSummary, ProjectionEvent, TurnProjection } from "./projection/chatProjection";
 import { groupTurn, type ProcessGroup, type ProcessMember } from "./projection/processGroups";
 import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
@@ -84,6 +84,7 @@ const metaRpc = createRpcClient();
  *  未到底部时在历史区下部居中显示「回到底部」箭头。
  *  messages 变化且用户处于近底部时自动滚到底（流式输出体验）；
  *  hasMore 时在消息列表顶部显示「加载更早消息」。 */
+
 export default function ChatHistory({
   messages,
   chain,
@@ -95,6 +96,7 @@ export default function ChatHistory({
   // 实时重试状态（2026-11-05v2）：模型限流/失败自动重试中即时上屏，不依赖静态回溯。
   retrying,
   retryFailure,
+  compactionStatus,
   onLoadChain,
   sessionId,
   status,
@@ -135,6 +137,8 @@ export default function ChatHistory({
   /** 当前轮因重试耗尽而最终失败的原因（已绑定到 userSeq，不污染历史轮）；供无输出轮次兜底块
    *  显示「模型限流，已重试 N 次仍无回复」。 */
   retryFailure?: { seq: number; attempt: number; max: number; code: string; message?: string } | null;
+  /** /compact 命令行内状态分隔线（2026-11-06）：compacting/done/failed/null。 */
+  compactionStatus?: "compacting" | "done" | "failed" | null;
   /** 用户展开执行过程块时触发：按需加载历史 chain（snapshot 时不构建）。 */
   onLoadChain?: () => void;
   /** 当前会话 id（消息级元数据 dasep_message_meta 的复合键之一）。 */
@@ -186,7 +190,8 @@ export default function ChatHistory({
   const Boundary = MessageErrorBoundary;
   // P0-1 虚拟列表：常驻开启（turn 级虚拟化），复用既有 onScroll / 贴底 / jump 逻辑。
   const virtualHandleRef = useRef<VirtualTurnListHandle | null>(null);
-  // 引用跳转需在回调里读到最新 viewTurns：用 ref 兜住（viewTurns 声明在下方，避免 TDZ）。
+  // 引用跳转需在回调里读到最新 viewItems：用 ref 兜住（viewItems 声明在下方，避免 TDZ）。
+  // 列表项 = 轮次 或 压缩摘要块（union，按 seq 交错渲染）。
   const viewTurnsRef = useRef<Turn[]>([]);
   const sbRef = useAutoScrollbar<HTMLDivElement>();
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -436,6 +441,7 @@ export default function ChatHistory({
   // 视图轮次 = 轮次去掉被隐藏的旧轮。注意 turns 必须在**完整** messages 上聚合：
   // chain 步骤按 seq 归属轮次，若提前把消息删掉，旧轮的思考/工具步骤会错算到前一轮。
   const viewTurns = turns.filter((t) => !isHiddenTurn(t));
+  // 引用跳转需在回调里读到最新 viewTurns（回调闭包在用户交互时才读 ref，此刻已是最新值）。
   viewTurnsRef.current = viewTurns;
 
   // 轮次稳定 key（user 消息 id 优先；欢迎语等无 user 的轮用 ai 消息 id）。
@@ -465,6 +471,30 @@ export default function ChatHistory({
   const projectTurnOf = (t: Turn): TurnProjection | undefined =>
     t.userMsg?.seq != null ? projByUserSeq.get(t.userMsg.seq) : undefined;
 
+  // ── 历史中的压缩 checkpoint（2026-11-06 用户反馈「中间有一个压缩，没显示出来」）──
+  // 投影层一直有产出 compactions（compact-checkpoint 占位，seq 落在被折叠前缀之后），
+  // 但问题 1 回退删掉 CompactionBlock 后渲染层没有任何消费者 → 会话中间的压缩不留痕迹。
+  // 定版口径（对齐「只留简单标识」）：每个 checkpoint 渲染一条与顶部 compactionStatus
+  // 同款的「✓ 上下文已压缩」分隔线，挂在 checkpoint seq 之后第一个可见轮之前；
+  // checkpoint 落在最后一个可见轮之后（罕见）→ 追加到列表 footer。
+  const compactionsByTurn = useMemo(() => {
+    const map = new Map<string, CompactionSummary[]>();
+    const trailing: CompactionSummary[] = [];
+    for (const c of projection.compactions) {
+      const anchor = viewTurns.find(
+        (t) => (t.userMsg?.seq ?? t.aiMsg?.seq ?? Number.MAX_SAFE_INTEGER) > c.seq,
+      );
+      const id = anchor ? turnIdOf(anchor) : "";
+      if (id === "") trailing.push(c);
+      else {
+        const list = map.get(id);
+        if (list) list.push(c);
+        else map.set(id, [c]);
+      }
+    }
+    return { map, trailing };
+  }, [projection, viewTurns]);
+
   // 限流/失败自动重试提示（2026-11-05v2）：**优先用 useChatSession 实时拦截的 retrying 状态**，
   // 一收到 llm/retry 事件立即上屏；不再依赖历史 events 回溯（限流重试时 aiMsg 抖动会让回溯丢失，
   // 且 useMemo([events]) 重算时机不可控）。仅服务于「当前活跃轮」的占位显示——
@@ -483,8 +513,21 @@ export default function ChatHistory({
   // 渲染单个轮次（user + ai 消息）。虚拟列表模式与非虚拟模式共用。
   const renderTurn = (turn: Turn, _ti: number) => {
     const id = turnIdOf(turn);
+    const turnCompactions = compactionsByTurn.map.get(id);
     return (
             <Boundary key={id} label={id}>
+            {turnCompactions && turnCompactions.length > 0 && (
+              <>
+                {turnCompactions.map((c) => (
+                  <div key={`comp:${c.seq}`} className={chat.compactionDivider}>
+                    <span className={chat.compactionLine} />
+                    <span className={chat.compactionIcon}>✓</span>
+                    <span className={chat.compactionText}>上下文已压缩</span>
+                    <span className={chat.compactionLine} />
+                  </div>
+                ))}
+              </>
+            )}
             <div className={chat.turn}>
               {turn.userMsg && (
                 <MessageRow
@@ -532,6 +575,7 @@ export default function ChatHistory({
                       onExpand={onLoadChain}
                       mode={processMode}
                       usage={pt?.usage ?? null}
+                      modelName={pt?.model?.model ?? null}
                       // 仅活跃轮（重试进行中）显示实时提示；ended 后由下方终态说明接管。
                       preparingHint={turn.active ? preparingHint : null}
                     />
@@ -877,9 +921,33 @@ export default function ChatHistory({
         </div>
       )}
       {renderHistory ? (
+        <>
+          {compactionStatus && (
+            <div className={chat.compactionDivider}>
+              <span className={chat.compactionLine} />
+              <span className={chat.compactionIcon}>
+                {compactionStatus === "compacting" ? (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"block"}}>
+                    <rect x="2" y="3" width="12" height="3" rx="0.5" opacity="0.35" />
+                    <rect x="2" y="10" width="12" height="3" rx="0.5" opacity="0.35" />
+                    <path d="M8 1v4M6.2 3.2L8 5l1.8-1.8" />
+                  </svg>
+                ) : compactionStatus === "done" ? "✓" : "✕"}
+              </span>
+              <span className={chat.compactionText}>
+                {compactionStatus === "compacting"
+                  ? "上下文压缩中"
+                  : compactionStatus === "done"
+                    ? "上下文已压缩"
+                    : "上下文压缩失败，稍后再试"}
+              </span>
+              <span className={chat.compactionLine} />
+            </div>
+          )}
         <VirtualTurnList
           items={viewTurns}
           renderItem={renderTurn}
+          getItemKey={(t) => turnIdOf(t)}
           className={chat.history}
           dataSelectable
           onScrollElementReady={setBox}
@@ -889,6 +957,15 @@ export default function ChatHistory({
           }}
           footer={
             <>
+              {/* checkpoint 落在最后一个可见轮之后（罕见）：追加到列表底部，不留空痕迹。 */}
+              {compactionsByTurn.trailing.map((c) => (
+                <div key={`comp:${c.seq}`} className={chat.compactionDivider}>
+                  <span className={chat.compactionLine} />
+                  <span className={chat.compactionIcon}>✓</span>
+                  <span className={chat.compactionText}>上下文已压缩</span>
+                  <span className={chat.compactionLine} />
+                </div>
+              ))}
               {status === "error" && (
                 <div className={chat.histState}>
                   <span>{error ?? "加载失败"}</span>
@@ -903,6 +980,7 @@ export default function ChatHistory({
             </>
           }
         />
+        </>
       ) : null}
       {skelMounted && status !== "error" && mayHaveHistory && (
         <div className={`${chat.skelOverlay} ${skelFading ? chat.skelOverlayOut : ""}`} aria-hidden="true">
@@ -1777,8 +1855,23 @@ const MessageRow = memo(function MessageRow({
           onExpand={onLoadChain}
           mode={processMode ?? "standard"}
           usage={usage}
+          modelName={pt?.model?.model ?? null}
         />
-        <div className={chat.bubble} onMouseUp={onBubbleMouseUp}>{renderText(showTrans && translation !== null ? translation : parsed.body)}</div>
+        {(() => {
+          const bodyText = showTrans && translation !== null ? translation : parsed.body;
+          if (bodyText.trim() !== "") {
+            return <div className={chat.bubble} onMouseUp={onBubbleMouseUp}>{renderText(bodyText)}</div>;
+          }
+          // 正文为空且本轮已结束：兜底显示「未产生文字回复」，不留空白气泡。
+          if (!active && !isStreaming) {
+            return (
+              <div className={`${chat.bubble} ${chat.noReplyBody}`} onMouseUp={onBubbleMouseUp}>
+                本轮未产生文字回复
+              </div>
+            );
+          }
+          return null;
+        })()}
         {/* MCP UI（mock 阶段）：本轮命中 mock 注册表 → 在模型输出正文后附加交互面板（含悬停放大弹出）。
             仅 AI 消息渲染（user 消息的 processGroups 恒空，此处不命中）。 */}
         {mockUiDef && (

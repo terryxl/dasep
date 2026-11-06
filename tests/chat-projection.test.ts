@@ -19,7 +19,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { projectChat, type ProjectionEvent, type TurnProjection } from '../dasep-desktop/src/components/chat/projection/chatProjection.ts'
+import { projectChat, type ProjectionEvent, type TurnProjection } from '../dasep-component/src/chat-view/components/chat/projection/chatProjection.ts'
 
 /* ── 事件构造助手（wire record 形状） ── */
 
@@ -226,6 +226,146 @@ describe('surfaceOp=replace（compact 折叠）', () => {
   })
 })
 
+/* ── compaction/summary（压缩摘要块，2026-11-06 修复「压缩后历史消失」） ── */
+const compactionStart = (id: string, seq?: number) =>
+  ev('compaction/start', { compactionId: id }, seq === undefined ? undefined : { seq })
+const compactionEnd = (id: string, seq?: number) =>
+  ev('compaction/end', { compactionId: id }, seq === undefined ? undefined : { seq })
+const compactionSummary = (
+  id: string,
+  opts: { summary?: string; shadowedSeqs?: number[]; shadowedTokenCount?: number },
+  seq?: number,
+) =>
+  ev(
+    'compaction/summary',
+    {
+      compactionId: id,
+      ...(opts.summary !== undefined ? { summary: [{ type: 'text', text: opts.summary }] } : {}),
+      ...(opts.shadowedSeqs !== undefined ? { shadowedSeqs: opts.shadowedSeqs } : {}),
+      ...(opts.shadowedTokenCount !== undefined ? { shadowedTokenCount: opts.shadowedTokenCount } : {}),
+    },
+    seq === undefined ? undefined : { seq },
+  )
+/** compaction checkpoint：user/message + surfaceOp=replace + source.kind=compact-checkpoint。 */
+const compactCheckpoint = (id: string, range: { start: number; end: number }, seq?: number): ProjectionEvent => {
+  const e = ev(
+    'user/message',
+    {
+      id: `msg-cp-${seq ?? 0}`,
+      role: 'user',
+      content: [{ type: 'text', text: '已压缩的上下文' }],
+      source: { kind: 'compact-checkpoint', compactionId: id },
+    },
+    seq === undefined ? undefined : { seq },
+  )
+  e.surfaceOp = { op: 'replace', startSeq: range.start, endSeq: range.end }
+  return e
+}
+
+describe('compaction/summary（压缩摘要块）', () => {
+  it('summary + checkpoint → 投影出 CompactionSummary，且被折叠轮不发射', () => {
+    const base = [
+      turnStart(1),
+      userMsg('旧问题一'),
+      assistantMsg([{ type: 'text', text: '旧回答一' }]),
+      turnEnd(1, { kind: 'completed' }),
+      turnStart(2),
+      userMsg('新问题'),
+      assistantMsg([{ type: 'text', text: '新回答' }]),
+    ]
+    const startSeq = base[1].seq
+    const endSeq = base[2].seq
+    const cid = 'cp-1'
+    const checkpoint = compactCheckpoint(cid, { start: startSeq, end: endSeq })
+    const events = [
+      ...base,
+      compactionStart(cid),
+      compactionSummary(cid, { summary: '这是一段**摘要**', shadowedSeqs: [startSeq, endSeq], shadowedTokenCount: 1234 }),
+      checkpoint,
+      compactionEnd(cid),
+    ]
+    const p = projectChat(events)
+    // 轮 1 被折叠 → 不发射；只剩轮 2
+    assert.equal(p.turns.length, 1)
+    assert.equal(p.turns[0].key, 't:2')
+    // 摘要块 1 个，seq = checkpoint seq，meta 正确
+    assert.equal(p.compactions.length, 1)
+    const c = p.compactions[0]
+    assert.equal(c.summary, '这是一段**摘要**')
+    assert.equal(c.shadowedItemCount, 2)
+    assert.equal(c.shadowedTokenCount, 1234)
+    assert.equal(c.seq, checkpoint.seq)
+  })
+
+  it('只 start/end 没有 summary 的压缩（无实际折叠）→ 仍投影占位块，meta 为 null', () => {
+    const base = [turnStart(1), userMsg('问题'), assistantMsg([{ type: 'text', text: '答' }]), turnEnd(1, { kind: 'completed' })]
+    const cid = 'cp-x'
+    const checkpoint = compactCheckpoint(cid, { start: 0, end: 0 }) // 区间不命中任何节点
+    const events = [...base, compactionStart(cid), checkpoint, compactionEnd(cid)]
+    const p = projectChat(events)
+    assert.equal(p.turns.length, 1) // 轮 1 保留
+    assert.equal(p.compactions.length, 1)
+    const c = p.compactions[0]
+    assert.equal(c.summary, null)
+    assert.equal(c.shadowedItemCount, null)
+    assert.equal(c.shadowedTokenCount, null)
+    assert.equal(c.seq, checkpoint.seq)
+  })
+
+  it('多次压缩 → compactions 按 seq 升序，且各自 meta 正确', () => {
+    const base = [
+      turnStart(1), userMsg('q1'), assistantMsg([{ type: 'text', text: 'a1' }]), turnEnd(1, { kind: 'completed' }),
+      turnStart(2), userMsg('q2'), assistantMsg([{ type: 'text', text: 'a2' }]), turnEnd(2, { kind: 'completed' }),
+      turnStart(3), userMsg('q3'), assistantMsg([{ type: 'text', text: 'a3' }]), turnEnd(3, { kind: 'completed' }),
+    ]
+    const cp1 = compactCheckpoint('c1', { start: base[1].seq, end: base[2].seq })
+    const cp2 = compactCheckpoint('c2', { start: base[5].seq, end: base[6].seq })
+    const events = [
+      ...base,
+      compactionStart('c1'),
+      compactionSummary('c1', { summary: 's1', shadowedSeqs: [base[1].seq, base[2].seq], shadowedTokenCount: 100 }),
+      cp1,
+      compactionEnd('c1'),
+      compactionStart('c2'),
+      compactionSummary('c2', { summary: 's2', shadowedSeqs: [base[5].seq, base[6].seq], shadowedTokenCount: 200 }),
+      cp2,
+      compactionEnd('c2'),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.compactions.length, 2)
+    assert.ok(p.compactions[0].seq <= p.compactions[1].seq)
+    assert.equal(p.compactions[0].summary, 's1')
+    assert.equal(p.compactions[0].shadowedTokenCount, 100)
+    assert.equal(p.compactions[1].summary, 's2')
+    assert.equal(p.compactions[1].shadowedTokenCount, 200)
+    // 两次折叠把轮 1、轮 2 都折叠掉 → 只剩轮 3
+    assert.equal(p.turns.length, 1)
+    assert.equal(p.turns[0].key, 't:3')
+  })
+
+  it('summary 晚于 checkpoint 到达 → 块拿到 null summary（不报错）', () => {
+    const base = [turnStart(1), userMsg('q'), assistantMsg([{ type: 'text', text: 'a' }]), turnEnd(1, { kind: 'completed' })]
+    const checkpoint = compactCheckpoint('c', { start: base[1].seq, end: base[2].seq })
+    const events = [
+      ...base,
+      compactionStart('c'),
+      checkpoint,
+      compactionSummary('c', { summary: 'late', shadowedTokenCount: 5 }),
+      compactionEnd('c'),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.compactions.length, 1)
+    assert.equal(p.compactions[0].summary, null)
+    assert.equal(p.compactions[0].shadowedTokenCount, null)
+  })
+
+  it('无压缩事件 → compactions 为空数组（非 undefined）', () => {
+    const p = projectChat([turnStart(1), userMsg('q'), assistantMsg([{ type: 'text', text: 'a' }]), turnEnd(1, { kind: 'completed' })])
+    assert.ok(Array.isArray(p.compactions))
+    assert.equal(p.compactions.length, 0)
+  })
+})
+
 describe('边界轮', () => {
   it('空轮（只有 turn/start+end）不发射；进行中轮零节点发射', () => {
     const events = [
@@ -306,7 +446,10 @@ describe('usage 与 interrupted 标记', () => {
     ]
     const p = projectChat(events)
     assert.equal(p.turns[0].status, 'error')
-    assert.equal(p.turns[0].endMessage, 'provider 429 (RATE_LIMIT)')
+    // 2026-11-05 起 endMessageOf 统一走 describeModelError：已知错误码转成用户可读中文，
+    // 不再把原始 message + code 拼上屏（那会显示一坨供应商 JSON）。本测试此前因路径迁移
+    // + import 缺 .ts 后缀长期断链没跑过，断言停在旧口径，一并按现行口径校正。
+    assert.equal(p.turns[0].endMessage, '模型限流，请稍后重试或更换模型')
   })
 })
 
@@ -562,5 +705,128 @@ describe('累计用量与对象复用（引用稳定性）', () => {
     const p2 = projectChat(events, p1.turns)
     assert.equal(p2.turns[0], p1.turns[0])
     assert.equal(p2.turns[0].usage?.inputTokens, 5)
+  })
+})
+
+/* ── 本轮模型（2026-11-06「每条回复的头后面加上使用的模型名」） ──────────
+ * 真源只有 request/header 的 data.header.config；model/selection 是各 agent / 工具
+ * 各自广播的选择（实测同一段里两个模型反复交替），绝不能拿来当本轮模型。 */
+
+/** 造一条 request/header（DSH 真实形状：data.header.config.{provider,model}）。 */
+const reqHeader = (provider: string, model: string, seq?: number) =>
+  ev('request/header', { header: { config: { provider, model } } }, seq === undefined ? undefined : { seq })
+/** 造一条 model/selection 噪音事件。 */
+const modelSelection = (provider: string, model: string) =>
+  ev('model/selection', { provider, model })
+
+describe('本轮模型（request/header → TurnProjection.model）', () => {
+  it('轮内 request/header → 记录该次请求的真实 provider/model', () => {
+    const p = projectChat([
+      turnStart(1),
+      userMsg('问'),
+      reqHeader('intern-s1', 'intern-s1'),
+      assistantMsg([{ type: 'text', text: '答' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ])
+    assert.deepEqual(p.turns[0]?.model, { provider: 'intern-s1', model: 'intern-s1' })
+  })
+
+  it('轮内多次 header（工具调用后重新请求）取最后一次', () => {
+    const p = projectChat([
+      turnStart(1),
+      userMsg('问'),
+      reqHeader('intern-s1', 'intern-s1'),
+      assistantMsg([{ type: 'text', text: '中间输出' }]),
+      reqHeader('zhipu', 'GLM-4.7-Flash'),
+      assistantMsg([{ type: 'text', text: '答' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ])
+    assert.deepEqual(p.turns[0]?.model, { provider: 'zhipu', model: 'GLM-4.7-Flash' })
+  })
+
+  it('后续轮没有 header → 继承最近一次已知模型', () => {
+    const p = projectChat([
+      turnStart(1),
+      userMsg('问1'),
+      reqHeader('intern-s1', 'intern-s1'),
+      assistantMsg([{ type: 'text', text: '答1' }]),
+      turnEnd(1, { kind: 'completed' }),
+      turnStart(2),
+      userMsg('问2'),
+      assistantMsg([{ type: 'text', text: '答2' }]),
+      turnEnd(2, { kind: 'completed' }),
+    ])
+    assert.equal(p.turns.length, 2)
+    assert.deepEqual(p.turns[1]?.model, { provider: 'intern-s1', model: 'intern-s1' })
+  })
+
+  it('切换模型后：历史轮保持旧模型，新轮显示新模型', () => {
+    const p = projectChat([
+      turnStart(1),
+      userMsg('问1'),
+      reqHeader('intern-s1', 'intern-s1'),
+      assistantMsg([{ type: 'text', text: '答1' }]),
+      turnEnd(1, { kind: 'completed' }),
+      turnStart(2),
+      userMsg('问2'),
+      reqHeader('zhipu', 'GLM-4.7-Flash'),
+      assistantMsg([{ type: 'text', text: '答2' }]),
+      turnEnd(2, { kind: 'completed' }),
+    ])
+    assert.equal(p.turns[0]?.model?.model, 'intern-s1')
+    assert.equal(p.turns[1]?.model?.model, 'GLM-4.7-Flash')
+  })
+
+  it('turn/end 之后的 header 只更新继承值，不回头改上一轮', () => {
+    const p = projectChat([
+      turnStart(1),
+      userMsg('问1'),
+      assistantMsg([{ type: 'text', text: '答1' }]),
+      turnEnd(1, { kind: 'completed' }),
+      reqHeader('zhipu', 'GLM-4.7-Flash'),
+      turnStart(2),
+      userMsg('问2'),
+      assistantMsg([{ type: 'text', text: '答2' }]),
+      turnEnd(2, { kind: 'completed' }),
+    ])
+    assert.equal(p.turns[0]?.model, null)
+    assert.equal(p.turns[1]?.model?.model, 'GLM-4.7-Flash')
+  })
+
+  it('model/selection 噪音不参与判定（只认 request/header）', () => {
+    const p = projectChat([
+      modelSelection('zhipu', 'GLM-4.7-Flash'),
+      turnStart(1),
+      modelSelection('intern-s1', 'intern-s1'),
+      modelSelection('zhipu', 'GLM-4.7-Flash'),
+      userMsg('问'),
+      reqHeader('intern-s1', 'intern-s1'),
+      assistantMsg([{ type: 'text', text: '答' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ])
+    assert.deepEqual(p.turns[0]?.model, { provider: 'intern-s1', model: 'intern-s1' })
+  })
+
+  it('窗口内从未见过 header → model 为 null（渲染层不显徽标，不拿默认模型冒充）', () => {
+    const p = projectChat([
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'text', text: '答' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ])
+    assert.equal(p.turns[0]?.model, null)
+  })
+
+  it('header 到达使签名变化 → 轮对象重建，model 不停在旧值', () => {
+    const base = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'text', text: '答' }]),
+    ]
+    const p1 = projectChat(base)
+    assert.equal(p1.turns[0]?.model, null)
+    const p2 = projectChat([...base, reqHeader('zhipu', 'GLM-4.7-Flash')], p1.turns)
+    assert.notEqual(p2.turns[0], p1.turns[0])
+    assert.equal(p2.turns[0]?.model?.model, 'GLM-4.7-Flash')
   })
 })

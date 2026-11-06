@@ -1,16 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import type { Turn } from "./turn/useTurns";
 
 /** 暴露给父级的命令式句柄（引用跳转用）。 */
 export interface VirtualTurnListHandle {
   scrollToIndex(index: number, opts?: { align?: "start" | "center" | "end" }): void;
 }
 
-interface Props {
-  items: Turn[];
-  /** 渲染单个轮次（user + ai 消息）；由父级传入，复用现有 MessageRow 逻辑。 */
-  renderItem: (turn: Turn, index: number) => ReactNode;
+interface Props<T> {
+  items: T[];
+  /** 渲染单个项（轮次 / 压缩摘要块等）；由父级传入，复用现有 MessageRow 逻辑。 */
+  renderItem: (item: T, index: number) => ReactNode;
+  /** 项的稳定 key（虚拟列表内部用作 React key + 锚定）。 */
+  getItemKey: (item: T, index: number) => string | number;
   /** 外层滚动容器类名（通常复用 chat.history 的滚动/布局样式）。 */
   className?: string;
   dataSelectable?: boolean;
@@ -54,27 +55,27 @@ const TURN_GAP = 40;
  *  - prepend（加载更早消息）/ 长轮次折叠展开导致上方高度变化时，用 key 锚定精确复位视口，
  *    不丢滚动位置（仅用户未主动滚动时补偿，不与用户滚动 / 程序化跳转打架）。
  */
-export default function VirtualTurnList({
+export default function VirtualTurnList<T>({
   items,
   renderItem,
+  getItemKey,
   className,
   dataSelectable,
   onScrollElementReady,
   exposeHandle,
   footer,
   stickToBottomRef,
-}: Props) {
+}: Props<T>) {
   const parentRef = useRef<HTMLDivElement | null>(null);
 
-  const getItemKey = (index: number): string | number =>
-    items[index]?.userMsg?.id ?? items[index]?.aiMsg?.id ?? index;
+  const getItemKeyFn = (index: number): string | number => getItemKey(items[index], index);
 
   const rowVirtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => parentRef.current,
     estimateSize: () => 360,
     overscan: 8,
-    getItemKey,
+    getItemKey: getItemKeyFn,
   });
 
   // 精确锚定：任何导致「上方内容高度变化」的操作都保持视口稳定。

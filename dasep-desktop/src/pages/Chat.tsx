@@ -994,6 +994,7 @@ export default function Chat({
           hardStopped={session.hardStopped}
           retrying={session.retrying}
           retryFailure={session.retryFailure}
+          compactionStatus={session.compactionStatus}
           onLoadChain={handleLoadChain}
           sessionId={session.sessionId}
           status={session.status}
