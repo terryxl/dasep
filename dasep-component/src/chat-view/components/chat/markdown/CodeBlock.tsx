@@ -31,15 +31,21 @@ function CodeBlock({
   lang,
   scrollToLine,
   simple = false,
+  defaultWrapped = false,
+  noScroll = false,
 }: {
   code: string;
   lang: string;
   scrollToLine?: number;
   /** 简易模式：无头部/无折叠/无切换钮/无边框背景（右侧分屏专用）。 */
   simple?: boolean;
+  /** 执行块展示块用：默认就换行，避免长行把整体宽度撑破产生横向滚动条。 */
+  defaultWrapped?: boolean;
+  /** 执行块展示块用：不自带限高/滚动，滚动统一交给外层 execScroll。 */
+  noScroll?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
-  const [wrapped, setWrapped] = useState(false);
+  const [wrapped, setWrapped] = useState(defaultWrapped);
   const [showLines, setShowLines] = useState(true);
   const [collapsed, setCollapsed] = useState(false);
   const trimmed = code.replace(/\n$/, "");
@@ -92,7 +98,11 @@ function CodeBlock({
   };
   return (
     <div
-      className={simple ? `${md.codeBlock} ${md.codeSimple}` : md.codeBlock}
+      className={[
+        md.codeBlock,
+        simple ? md.codeSimple : "",
+        noScroll ? md.codeNoScroll : "",
+      ].filter(Boolean).join(" ")}
       data-lang={lang || undefined}
       data-collapsed={!simple && collapsed ? true : undefined}
     >

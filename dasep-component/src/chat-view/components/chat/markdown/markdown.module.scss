@@ -232,7 +232,25 @@
 }
 /* 默认不换行：长行在代码块内横向滚动；点「换行」时用 .codeWrap 覆盖为折行 */
 .codeSrc { white-space: pre; }
-.codeWrap .codeSrc { white-space: pre-wrap; }
+/* 执行块展示块内：只保留外层 execScroll 一个滚动条，代码块自身不滚动、长行换行。 */
+.codeNoScroll .codePre {
+  max-height: none;
+  overflow: visible;
+  font-size: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.codeWrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.codeWrap .codeSrc {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 
 /* token 着色 */
 .tokComment { color: #6b7280; font-style: italic; }

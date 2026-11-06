@@ -2468,3 +2468,942 @@
     animation: none;
   }
 }
+
+/* ==========================================================================
+   执行块行（2026-11-05）—— 与 DSH 最新桌面版对齐的「折叠摘要 + 展开分段」
+   仅新增类，配色/字号/圆角全部复用上方既有变量（--text-3 / --text-2 /
+   --white-07 / --surface-line / --brand），不改动任何既有规则。
+   - 展开区固定高度：DSH ChatGroupSeat.module.css 的 min(400px, 50vh)
+   - 命令输出 / diff 段：DSH TerminalBlock / DiffBlock 的限高 + 内部滚动
+   - 折叠行 hover 整行高亮，箭头 hover 才显（沿用现有 chainCaret 语义）
+   ========================================================================== */
+.execScroll {
+  display: block;
+  width: 100%;
+  max-height: min(400px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
+  padding: 4px 0;
+  text-align: left;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+  }
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  &::-webkit-scrollbar-thumb {
+    background: var(--surface-line);
+    border-radius: 3px;
+  }
+}
+.execScrollFadeTop {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 20px, #000 100%);
+}
+.execScrollFadeBottom {
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 20px), transparent 100%);
+}
+.execScrollFadeTop.execScrollFadeBottom {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%);
+}
+.execScrollContent {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.execRow {
+  min-width: 0;
+}
+.execRowHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0 -6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text-3, #9aa3b2);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s, color 0.12s;
+
+  svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+  &:hover {
+    background: var(--white-07);
+    color: var(--text, #e6e8eb);
+  }
+  .chainCaret {
+    margin-left: auto;
+  }
+  .chainCaret svg {
+    transform: rotate(-90deg);
+    transition: transform 0.15s;
+  }
+  .chainCaret.caretOpen svg {
+    transform: rotate(0deg);
+  }
+}
+.execRowIcon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.execRowVerb {
+  flex-shrink: 0;
+  font-weight: 500;
+}
+.execRowSep {
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+.execRowSummary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2, #c8cdd5);
+}
+.execRowSuffix {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-3, #9aa3b2);
+  white-space: nowrap;
+}
+.execRowPhase {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-3, #9aa3b2);
+  white-space: nowrap;
+}
+.execRow[data-state="running"] .execRowPhase {
+  color: var(--brand, #5b6cff);
+}
+.execRow[data-state="error"] .execRowPhase {
+  color: #ef4444;
+}
+.execRow[data-state="interrupted"] .execRowPhase {
+  color: #94a3b8;
+}
+
+.execRowBody {
+  position: relative;
+  min-width: 0;
+  margin: 2px 0 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--white-07);
+  font-size: 12px;
+  color: var(--text-2, #c8cdd5);
+}
+.execRowToolbar {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 1;
+}
+.execRowCopy,
+.execRowMore {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--white-15);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text-3, #9aa3b2);
+  font-size: 11px;
+  cursor: pointer;
+
+  svg {
+    width: 12px;
+    height: 12px;
+  }
+  &:hover {
+    color: var(--text, #e6e8eb);
+    border-color: currentColor;
+  }
+}
+.execRowSection {
+  min-width: 0;
+}
+.execRowSection + .execRowSection {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--white-07);
+}
+.execRowSectionTitle {
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3, #9aa3b2);
+}
+.execRowPre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #c8cdd5);
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
+}
+.execRowMarkdown {
+  max-height: 240px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-3, #9aa3b2);
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
+}
+.execRowDiff {
+  min-width: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
+}
+.execRowDiff .execRowMore {
+  position: static;
+  margin: 4px 0 2px;
+}
+.execRowWaiting {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-3, #9aa3b2);
+}
+/* 执行中头行：动态命令可能很长，限制在可用宽度内省略，保证右侧箭头不被挤出。
+   只加布局约束；颜色 / 字号 / 扫描高光仍走既有 execTitle / execTitleScan。 */
+.execTitleLive {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 执行块行：异常态 / 文件目标 / 审批挂起（2026-11-05 补齐） ──────────────────
+   配色与既有 ToolCard 的错误红 #ef4444、HITL 琥珀 #b45309 / #f59e0b 完全一致；
+   只新增类，不改上方任何既有规则。                                            */
+.execRow[data-state="approval"] .execRowPhase {
+  color: #b45309;
+}
+.execRow[data-state="approval"] {
+  border-left: 2px solid #f59e0b;
+  padding-left: 4px;
+}
+.execRowApproval {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 8px;
+  padding: 6px 10px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.1);
+  color: #b45309;
+  font-size: 12px;
+}
+.execRowApprovalIcon {
+  display: inline-flex;
+  flex-shrink: 0;
+
+  svg {
+    width: 13px;
+    height: 13px;
+  }
+}
+.execRowPreError {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #ef4444;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
+}
+/* 折叠行尾的文件打开入口：默认淡显，hover 才亮，避免抢摘要注意力。 */
+.execRowFileLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3, #9aa3b2);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.12s, color 0.12s, border-color 0.12s;
+
+  svg {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+  }
+  &:hover {
+    opacity: 1;
+    color: var(--text, #e6e8eb);
+    border-color: var(--white-15);
+  }
+}
+.execRowFileLinkCompact {
+  flex-shrink: 0;
+  padding: 2px 3px;
+}
+.execRowFilePath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   执行块「展示块」（2026-11-05）—— 按 DSH ToolRow 的 9 类互斥卡片补齐
+   Terminal / Diff / Read / Search / Web / Image / Details / Ask / IO
+   只新增 execBlk* 类，配色与字号全部复用既有变量；不改上方任何规则。
+   ========================================================================== */
+.execBlk {
+  position: relative;
+  min-width: 0;
+}
+.execBlkHead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0 6px;
+  font-size: 11px;
+  color: var(--text-3, #9aa3b2);
+}
+.execBlkHeadSpacer {
+  flex: 1;
+  min-width: 0;
+}
+.execBlkLang,
+.execBlkCount,
+.execBlkCwd,
+.execBlkStatus {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 1px solid var(--white-15);
+  border-radius: 4px;
+  background: var(--white-07);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  white-space: nowrap;
+}
+.execBlkCwd {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.execBlkCopy,
+.execBlkFold {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border: 1px solid var(--white-15);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text-3, #9aa3b2);
+  font-size: 11px;
+  cursor: pointer;
+
+  svg { width: 12px; height: 12px; }
+  &:hover { color: var(--text, #e6e8eb); border-color: currentColor; }
+}
+.execBlkFold {
+  margin: 4px 0 2px;
+}
+.execBlkExit {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 1px solid var(--white-15);
+  border-radius: 10px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  white-space: nowrap;
+}
+.execBlkExitError {
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #ef4444;
+}
+.execBlkNote {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3, #9aa3b2);
+}
+
+/* ── Terminal：命令逐行 $ + 分隔线 + 输出滚动 ── */
+.execBlkTerminal {
+  min-width: 0;
+}
+.execBlkCmd {
+  max-height: 150px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
+}
+.execBlkCmdLine {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2, #c8cdd5);
+}
+.execBlkPrompt {
+  flex-shrink: 0;
+  color: var(--brand, #5b6cff);
+  user-select: none;
+}
+.execBlkCmdText {
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+.execBlkDivider {
+  display: block;
+  height: 1px;
+  margin: 8px 0;
+  background: var(--white-15);
+}
+.execBlkOutput {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2, #c8cdd5);
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
+}
+.execBlkOutputError {
+  color: #ef4444;
+}
+
+/* ── IO 卡（DSH ToolRow.ioCard）：输入 / 输出两段 ── */
+.execBlkIoCard {
+  position: relative;
+  min-width: 0;
+}
+.execBlkIoCopy {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+  margin-bottom: 4px;
+}
+.execBlkIoSection {
+  min-width: 0;
+}
+.execBlkIoLabel {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3, #9aa3b2);
+}
+.execBlkIoText {
+  margin: 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--white-07);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2, #c8cdd5);
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
+}
+.execBlkIoTextError { color: #ef4444; }
+.execBlkIoDivider {
+  display: block;
+  height: 1px;
+  margin: 8px 0;
+  background: var(--white-15);
+}
+.execBlkCode {
+  min-width: 0;
+  margin: 2px 0;
+}
+
+/* ── Search：文件分组 + 命中行号 ── */
+.execBlkSearch {
+  min-width: 0;
+  font-size: 12px;
+}
+.execBlkSearchFile {
+  min-width: 0;
+  margin-top: 4px;
+  font-weight: 600;
+}
+.execBlkSearchHit {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding: 1px 0 1px 10px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  line-height: 1.5;
+
+  &:hover { background: var(--white-07); }
+}
+.execBlkSearchLineNo {
+  flex-shrink: 0;
+  color: var(--text-3, #9aa3b2);
+}
+.execBlkSearchText {
+  min-width: 0;
+  color: var(--text-2, #c8cdd5);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.execBlkSearchPath {
+  min-width: 0;
+  padding: 1px 0;
+}
+.execBlkRecovery {
+  margin: 4px 0 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--white-07);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3, #9aa3b2);
+  white-space: pre-wrap;
+  scrollbar-width: thin;
+}
+
+/* ── Web：来源列表 / 抓取正文 ── */
+.execBlkWebUrl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+
+  a {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    color: var(--brand, #5b6cff);
+    text-decoration: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    &:hover { text-decoration: underline; }
+  }
+  svg { width: 12px; height: 12px; flex-shrink: 0; }
+}
+.execBlkWebAnswer,
+.execBlkWebBody {
+  min-width: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2, #c8cdd5);
+  scrollbar-width: thin;
+}
+.execBlkSources {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 12px;
+}
+.execBlkSource {
+  margin-bottom: 6px;
+  min-width: 0;
+  a { color: var(--brand, #5b6cff); text-decoration: none; &:hover { text-decoration: underline; } }
+}
+.execBlkSnippet {
+  margin-top: 2px;
+  color: var(--text-3, #9aa3b2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* ── Image：缩略图 / 占位 + 元信息 ── */
+.execBlkImageThumb {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  margin: 4px 0;
+  border-radius: 6px;
+  border: 1px solid var(--white-15);
+  object-fit: contain;
+}
+.execBlkImagePlaceholder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+  padding: 14px;
+  border: 1px dashed var(--white-15);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-3, #9aa3b2);
+}
+.execBlkImageMeta {
+  font-size: 11px;
+  color: var(--text-3, #9aa3b2);
+}
+
+/* ── Details：字段列表 + todo checklist ── */
+.execBlkTitle {
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2, #c8cdd5);
+}
+.execBlkTodos {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.execBlkTodo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 12px;
+  color: var(--text-2, #c8cdd5);
+
+  &[data-status="done"] { color: var(--text-3, #9aa3b2); text-decoration: line-through; }
+  &[data-status="active"] { color: var(--brand, #5b6cff); }
+  svg { width: 12px; height: 12px; }
+}
+.execBlkTodoMark {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.execBlkFields {
+  margin: 0;
+  min-width: 0;
+}
+.execBlkField {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0;
+  font-size: 12px;
+
+  dt { flex-shrink: 0; min-width: 64px; color: var(--text-3, #9aa3b2); }
+  dd { margin: 0; min-width: 0; color: var(--text-2, #c8cdd5); word-break: break-all; }
+}
+.execBlkNoteText {
+  margin: 6px 0 0;
+  max-height: 200px;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3, #9aa3b2);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* ── AskQuestion：问答卡 ── */
+.execBlkAsk { min-width: 0; }
+.execBlkVerdict {
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand, #5b6cff);
+}
+.execBlkAskList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.execBlkAskItem {
+  margin-bottom: 8px;
+  padding-left: 8px;
+  border-left: 2px solid var(--white-15);
+  font-size: 12px;
+  color: var(--text-2, #c8cdd5);
+
+  dt { font-weight: 600; }
+  dd { margin: 3px 0 0; color: var(--text-3, #9aa3b2); }
+}
+.execBlkAskSkipped { opacity: 0.65; }
+.execBlkAskOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.execBlkAskOption {
+  padding: 1px 7px;
+  border: 1px solid var(--white-15);
+  border-radius: 10px;
+  font-size: 11px;
+  color: var(--text-3, #9aa3b2);
+}
+
+/* ==========================================================================
+   2026-11-05 执行块展开区收口（真机反馈）
+   ① 内部所有展示块都不再自带限高与滚动条，只保留外层 .execScroll 一个大滚动条；
+   ② 宽度方向一律换行（长命令 / 长路径 / 一长串文件名 / JSON），不再出现横向
+      滚动条 —— 做法是让内容真的换行，不是隐藏或美化滚动条；
+   ③ 展开正文压平到与折叠行标题同字号，Markdown 的大标题与段落放大一律取消。
+   以下全是追加的覆盖规则，上方既有规则一条不改。
+   ========================================================================== */
+.execScroll,
+.execScrollContent,
+.execRow,
+.execRowHead,
+.execRowBody,
+.execBlk,
+.execBlkTerminal,
+.execBlkIoCard,
+.execBlkCode,
+.execBlkSearch {
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* ① 内部块不再滚动：内容完整展开，滚动统一交给外层 execScroll */
+.execRowBody .execRowPre,
+.execRowBody .execRowPreError,
+.execRowBody .execRowMarkdown,
+.execRowBody .execRowDiff,
+.execRowBody .execRowSection,
+.execRowBody .execBlkCmd,
+.execRowBody .execBlkOutput,
+.execRowBody .execBlkOutputError,
+.execRowBody .execBlkIoText,
+.execRowBody .execBlkRecovery,
+.execRowBody .execBlkCode,
+.execRowBody .execBlkSearch {
+  max-height: none;
+  overflow: visible;
+}
+
+/* ② 超长内容真换行，宽度永远不超出容器 */
+.execRowBody,
+.execRowBody .execRowPre,
+.execRowBody .execRowPreError,
+.execRowBody .execRowMarkdown,
+.execRowBody .execRowDiff,
+.execRowBody .execBlkCmdText,
+.execRowBody .execBlkOutput,
+.execRowBody .execBlkIoText,
+.execRowBody .execBlkRecovery,
+.execRowBody .execBlkSearchText,
+.execRowBody .execBlkSearchPath,
+.execRowBody .execBlkNote,
+.execRowBody .execBlkAskItem,
+.execRowBody .execRowFilePath {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.execRowBody :is(p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, code, td, th, a) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* ③ 展开正文字号压平到折叠行标题，Markdown 大标题不再放大 */
+.execRowBody :is(p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, code, strong, em, td, th),
+.execRowBody .execRowMarkdown,
+.execRowBody .execRowPre,
+.execRowBody .execRowPreError,
+.execRowBody .execBlkOutput,
+.execRowBody .execBlkCmdLine,
+.execRowBody .execBlkIoText,
+.execRowBody .execBlkRecovery,
+.execRowBody .execBlkSearch,
+.execRowBody .execBlkAskItem {
+  font-size: inherit;
+}
+.execRowBody :is(h1, h2, h3, h4, h5, h6) { margin: 0 0 4px; font-weight: 600; }
+.execRowBody :is(p, blockquote, ul, ol) { margin: 0 0 4px; }
+
+/* 失败命令的退出码胶囊（DSH ToolRow.tsx:320 ExitCodeBadge） */
+.execRowExitBadge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  border-radius: 10px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  color: #ef4444;
+  white-space: nowrap;
+}
+
+/* 执行行 hover：只改字色，不加背景块（原 .execRowHead:hover 的灰底在这里覆盖掉） */
+.execRowHead:hover {
+  background: transparent;
+  color: var(--text, #e6e8eb);
+}
+
+/* 思考行展开体：去掉内部背景、向右缩进、字色与字号跟折叠行的「思考」一致 */
+.execRowBodyPlain {
+  background: transparent;
+  border-radius: 0;
+  padding: 2px 0 2px 20px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text-3, #9aa3b2);
+}
+/* 展开体的主体内容、路径头、语言/计数/cwd 胶囊、复制按钮：全部与折叠行标题同色同字号、去背景 */
+.execRowBodyPlain :is(p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, code, strong, em, span, div),
+.execRowBodyPlain .execRowMarkdown,
+.execRowBodyPlain .execRowSection,
+.execRowBodyPlain .execRowSectionTitle,
+.execRowBodyPlain .execRowPre,
+.execRowBodyPlain .execRowPreError,
+.execRowBodyPlain .execRowFilePath,
+.execRowBodyPlain .execBlk,
+.execRowBodyPlain .execBlkHead,
+.execRowBodyPlain .execBlkCmdLine,
+.execRowBodyPlain .execBlkCmdText,
+.execRowBodyPlain .execBlkOutput,
+.execRowBodyPlain .execBlkIoText,
+.execRowBodyPlain .execBlkIoLabel,
+.execRowBodyPlain .execBlkNote,
+.execRowBodyPlain .execBlkLang,
+.execRowBodyPlain .execBlkCount,
+.execRowBodyPlain .execBlkCwd,
+.execRowBodyPlain .execBlkStatus,
+.execRowBodyPlain .execBlkCopy,
+.execRowBodyPlain .execBlkFold {
+  color: inherit;
+  font-size: inherit;
+  background: transparent;
+}
+.execRowBodyPlain .execBlkLang,
+.execRowBodyPlain .execBlkCount,
+.execRowBodyPlain .execBlkCwd,
+.execRowBodyPlain .execBlkStatus,
+.execRowBodyPlain .execBlkCopy,
+.execRowBodyPlain .execBlkFold {
+  border-color: transparent;
+  padding-left: 0;
+  padding-right: 0;
+}
+.execRowBodyPlain .execBlkDivider,
+.execRowBodyPlain .execBlkIoDivider {
+  background: var(--white-15);
+}
+
+/* 块头（如「20 个路径」）不再 sticky 浮动 */
+.execRowBodyPlain .execBlkHead { position: static; }
+
+/* 展开正文（含 Markdown 任意层级）颜色、字号与折叠行「思考」标题一致 */
+.execRowBodyPlain .execRowMarkdown,
+.execRowBodyPlain .execRowMarkdown * {
+  color: inherit;
+  font-size: inherit;
+}
+
+/* 文件名 / 路径 / 命中行 / 胶囊：同色、无背景（含 hover），并再缩进一层 */
+.execRowBodyPlain .execRowFileLink,
+.execRowBodyPlain .execRowFileLinkCompact,
+.execRowBodyPlain .execBlkSearchFile,
+.execRowBodyPlain .execBlkSearchPath,
+.execRowBodyPlain .execBlkSearchHit,
+.execRowBodyPlain .execBlkSearchText,
+.execRowBodyPlain .execBlkSearchLineNo,
+.execRowBodyPlain .execBlkLang,
+.execRowBodyPlain .execBlkCount,
+.execRowBodyPlain .execBlkCwd,
+.execRowBodyPlain .execBlkStatus,
+.execRowBodyPlain .execBlkRecovery,
+.execRowBodyPlain .execRowFileLink:hover,
+.execRowBodyPlain .execBlkSearchHit:hover,
+.execRowBodyPlain .execBlkCopy:hover {
+  color: inherit;
+  background: transparent;
+  border-color: transparent;
+}
+.execRowBodyPlain .execBlkSearchFile,
+.execRowBodyPlain .execBlkSearchPath {
+  padding-left: 12px;
+}
+
+/* 复制按钮统一挪到折叠行标题那一行靠右（auto margin 推到行尾，箭头紧随） */
+.execRowHeadCopy {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.execRowHead .execBlkCopy {
+  padding: 1px 5px;
+  font-size: 11px;
+}
+/* 语言标签（rust / typescript …）也在折叠行标题右侧，无背景、与标题同色 */
+.execRowHeadLang {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 1px solid var(--white-15);
+  border-radius: 4px;
+  background: transparent;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  color: inherit;
+  white-space: nowrap;
+}
+
+/* 文件名（可点路径）：不加背景，只用下划线表示可点 */
+.execRowBodyPlain .execRowFileLink,
+.execRowBodyPlain .execRowFileLinkCompact,
+.execRowBodyPlain .execBlkSearchPath {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+  text-decoration-color: currentColor;
+}

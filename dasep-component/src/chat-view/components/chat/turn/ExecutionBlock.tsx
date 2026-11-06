@@ -1,70 +1,57 @@
 /**
- * ExecutionBlock —— 一轮对话的「思考执行」折叠块。
+ * ExecutionBlock —— 一轮对话的「思考执行」折叠块（薄壳）。
  *
- * 位置：AI 消息正文气泡上方，把思考 + 工具调用（按过程分组）+ 中间输出包在一起。
+ * 位置：AI 消息正文气泡上方，把思考 + 工具调用 + 中间输出包在一起。
+ * 本文件只负责：头行文案 / 计时 / 三级折叠 / 按需加载 chain。
+ * **展开后的内容全部交给 `./execution/ExecutionBody`**（独立组件目录），
+ * 与 Chat.tsx / ChatHistory.tsx 完全解耦。
  *
- * 三级折叠（当前流式轮次）：
- *  - 一级 = 块标题（execHead 展开态 / 折叠态）；
- *  - 二级 = 内容区（execBody，各过程组）；
- *  - 三级 = 单个组展开（组头摘要行 → 组内 ToolCard / 推理行 / 回复行）。
+ * 头行两种形态（2026-11-05 用户定版）：
+ *  - 完成态 / 历史：**「思考执行 · 共用时 X · 共消耗 ( 输入 … tok , 输出 … tok )」原样不变**；
+ *  - 执行中（active 且 !finalAnswer）：
+ *    「思考执行 · 共用时 X · 正在运行命令 · 当前命令摘要」
+ *    其中耗时与命令都动态刷新；活动文案来自 DSH `process-activity.ts` +
+ *    `ChatGroupSeat#ProcessGroupHeader`，150ms 最短停留由 useLiveActivity 负责。
  *
- * 折叠规则（由 active「该轮正在执行」+ finalAnswer「是否输出最终答案」驱动）：
- *  - 思考执行阶段（active 且 !finalAnswer）：一级展开 + 二级展开；
- *  - 最终答案开始输出（active 且 finalAnswer）：折叠一级（整块收起为一行），把空间让给正文气泡；
- *  - 本轮输出完成 / 历史（!active）：折叠一级（标题收起为一行，点击可展开）。
+ * 折叠规则（active + finalAnswer 驱动，不变）：
+ *  - 思考执行阶段：一级展开 + 内容区展开；
+ *  - 最终答案开始输出 / 本轮输出完成 / 历史：折叠一级（标题收起为一行，点击可展开）。
  *
- * 过程分组（P1-A）：groups 来自 processGroups.groupTurn —— 工具按类归组、组头摘要
- * 「读取 3 次、搜索 1 次」；工具类别变化不拆组；有正文的中间回复拆组；推理作为组内成员。
- *
- * 展示模式（P1-B）：
- *  - standard：组头摘要行；运行中组展开实时详情，完成后收成摘要行；
- *  - detailed：组默认展开（含推理可见）；
- *  - verbose：全部展开、不支持收起。
- *  模式只决定**初始/默认**展开态：用户手动切换后不随模式重置（ToolGroup key 稳定 →
- *  不重挂载 → 展开状态保留，对齐 DSH G10 useDisclosure 语义）。
- *
- * 轮次页脚（P2-C）：已完成轮次底部显示「耗时 Xs · 输入 N tok · 输出 M tok」（usage 来自
- * 投影层 assistant-step 的 usage）。
- *
- * 注意：
- *  - 不能用 streaming 驱动折叠——streaming 在思考（reasoning）流式阶段即为 true；
- *  - finalAnswer 由上层（useTurns）计算：无工具轮在最终正文开始输出时收起一级；
- *    有工具轮整轮保持展开，仅在本轮结束（active=false）时折叠一级。
+ * 注意：不能用 streaming 驱动折叠——streaming 在思考（reasoning）流式阶段即为 true。
  */
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import chat from "../../../styles/chat.module.scss";
-import { ICONS } from "@dasep-ai/component"
+import { ICONS } from "@dasep-ai/component";
 import StepRow from "./StepRow";
-import ToolCard from "./ToolCard";
 import type { ProcessGroup, ProcessMember } from "../projection/processGroups";
 import type { ProjectionUsage } from "../projection/chatProjection";
 import type { ProcessDisplayMode } from "../../../store/thinkingChainStore";
-
+import ExecutionBody from "./execution/ExecutionBody.tsx";
+import ExecutionRow from "./execution/ExecutionRow.tsx";
+import { buildRowModel } from "./execution/row-model.ts";
+import { liveActivityOf } from "./execution/activity.ts";
+import { useLiveActivity } from "./execution/useLiveActivity.ts";
 
 interface ExecutionBlockProps {
-  /** 过程分组（P1-A）：工具 / 推理 / 中间回复，按组渲染。 */
+  /** 过程分组：工具 / 推理 / 中间回复，按组渲染。 */
   groups: ProcessGroup[];
   /** 模型是否正在输出最终答案（非思考/工具阶段）：决定折叠一级（整块收起）。 */
   finalAnswer: boolean;
-  /** 该轮是否正在执行（当前活跃轮次；决定折叠一级 / 执行步骤展开）。 */
+  /** 该轮是否正在执行（当前活跃轮次）。 */
   active: boolean;
-  /** 本轮思考+执行共用时（ms）；由上层按消息时间差传入，缺省回退组成员时间戳跨度。 */
+  /** 本轮思考+执行共用时（ms）；缺省回退组成员时间戳跨度。 */
   totalMs?: number;
-  /** 本轮开始时间（ms 时间戳，通常 = 最后一条用户消息 at）：视图切换（聊天↔调用链）导致
-   *  组件重挂载时，计时基准用外部 startTs 而不是组件内部 Date.now()，避免「从 0 重新起跳」
-   *  （2026-10-16 用户反馈：切到调用链再回来，时间又从 0 开始）。缺省回退组件内部起跳。 */
+  /** 本轮开始时间（ms 时间戳）：视图切换导致重挂载时计时不归零。 */
   startTs?: number;
-  /** 无过程内容（纯文本回复）也强制渲染头行 + 虚线：该轮有真实用户提问时为 true（欢迎语等无主轮为 false）。 */
+  /** 无过程内容（纯文本回复）也强制渲染头行 + 虚线。 */
   alwaysShow?: boolean;
-  /** 用户展开此块时触发：按需加载历史 chain（snapshot 时不构建）。 */
+  /** 用户展开此块时触发：按需加载历史 chain。 */
   onExpand?: () => void;
-  /** 展示模式（P1-B）：决定组/卡片的默认展开密度。 */
+  /** 展示模式：决定行/卡片的默认展开密度。 */
   mode: ProcessDisplayMode;
-  /** 本轮 token 用量（P2-C 页脚；来自投影层最后一个 assistant-step）。 */
+  /** 本轮 token 用量（完成态头行「共消耗」）。 */
   usage?: ProjectionUsage | null;
-  /** 「准备上下文」占位附注（2026-11-05）：模型限流/失败自动重试进度（如
-   *  「模型限流，自动重试中（第 2/5 次）」）。仅过渡占位阶段（active 且无过程内容）显示，
-   *  让长时间停在占位态的轮次有原因可读，而不是看似无限转圈。 */
+  /** 「准备上下文」占位附注（模型限流/失败自动重试进度）。 */
   preparingHint?: string | null;
 }
 
@@ -77,83 +64,11 @@ function fmtDur(ms: number): string {
   return `${m}m${s}s`;
 }
 
-/**
- * token 数量格式化 —— **统一以 k 为单位**（与任务审计页同一口径）：
- * < 10k 给两位小数（0.85k），≥ 10k 给一位（121.7k）。
- */
+/** token 数量格式化 —— 统一以 k 为单位（与任务审计页同一口径）。 */
 function fmtTokens(n: number): string {
   const k = n / 1000;
   return `${k < 10 ? k.toFixed(2) : k.toFixed(1)}k`;
 }
-
-/** 一个过程组：**不渲染组头**（2026-11-04 用户定版：去掉「第 N 步 · 读取 N 次」标题行），
- *  组内成员（正文段 / 深度思考行 / 工具卡）按时间直接平铺 —— 与 WorkBuddy 执行过程同形态：
- *  白字正文段 + 紧凑工具行交替出现，不再有分组标题打断。
- *  分组仍保留（数据层按 step 分组，供折叠/计数等逻辑使用），只是不显示。 */
-export function ToolGroup({
-  group,
-  mode,
-  lastMemberActive,
-}: {
-  group: ProcessGroup;
-  mode: ProcessDisplayMode;
-  /** 是否最后一步正在执行（组内最后一个成员是活跃轮的最后一步 → 默认展开）。 */
-  lastMemberActive: boolean;
-}) {
-  return (
-    <div className={chat.toolGroup}>
-      <div className={chat.toolGroupBody}>
-        {group.members.map((m, i) => (
-          <GroupMember
-            key={memberKey(m)}
-            member={m}
-            mode={mode}
-            active={lastMemberActive && i === group.members.length - 1}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function memberKey(m: ProcessMember): string {
-  if (m.kind === "tool") return `t:${m.tool.key}`;
-  // 同一个 assistant 节点可同时产出 reasoning + reply 两行（2026-11-04），
-  // key 必须带上 kind 才不撞车。
-  return `n:${m.node.key}:${m.kind}`;
-}
-
-/** 组内单个成员：工具 → ToolCard；推理/回复 → StepRow。 */
-const GroupMember = memo(function GroupMember({
-  member,
-  mode,
-  active,
-}: {
-  member: ProcessMember;
-  mode: ProcessDisplayMode;
-  active: boolean;
-}) {
-  if (member.kind === "tool") {
-    return <ToolCard tool={member.tool} mode={mode} active={active} />;
-  }
-  // 推理 / 中间回复：StepRow 行（2026-11-04 用户定版：thinking =「深度思考」折叠行；
-  // reply =「中间输出」直显正文，无标题/图标/折叠）。展开态由 mode 控制。
-  // 「中间输出」：多步轮次里模型在调工具**之前**发出的正文（如目录结构表格），不是
-  // 隐藏的思考（那是 reasoning 块 →「深度思考」行），也不是最终答复（气泡正文）。
-  const kind = member.kind === "reasoning" ? "thinking" : "reply";
-  // 详情取值（2026-11-04 用户纠错）：thinking 行取 reasoning；reply（中间输出）行取
-  // **正文 text** —— 分组时 reply 成员必然有正文，此前写成 `reasoning || text` 导致
-  // 思考块抢在正文前，用户展开「中间输出」看到的却是深度思考内容（红框正文反而不显示）。
-  const detail = member.kind === "reasoning" ? member.node.reasoning : member.node.text || member.node.reasoning;
-  return (
-    <StepRow
-      key={member.node.key}
-      step={{ seq: member.node.seq, at: member.node.at, kind, title: kind === "thinking" ? "深度思考" : "中间输出", detail, callId: null }}
-      active={active}
-      mode={mode}
-    />
-  );
-});
 
 function ExecutionBlock({
   groups,
@@ -167,16 +82,13 @@ function ExecutionBlock({
   usage,
   preparingHint,
 }: ExecutionBlockProps) {
-  // 一级：块标题展开态（箭头方向 + execHeadOpen 样式）。
-  // 初始展开态 = active（当前执行轮首帧即显示过程区，避免闪烁；折叠由下方 effect 接管）。
+  // 一级：块标题展开态；二级：内容区是否显示。
   const [open, setOpen] = useState(active);
-  // 二级：内容区（execBody）是否显示。
   const [bodyOpen, setBodyOpen] = useState(active);
 
-  // 思考中（active 且 !finalAnswer）：本地 1s 节流计时，避免「已用时」跟着流式 aiMsg.at 每个 token 抖动重算。
+  // 思考中（active 且 !finalAnswer）：本地 1s 节流计时，避免「已用时」跟着每个 token 抖。
   const thinking = active && !finalAnswer;
   const [liveMs, setLiveMs] = useState<number | undefined>(undefined);
-  // 计时基准：优先外部 startTs（视图切换/重挂载不归零），否则组件内部首次 thinking 时起跳。
   const startRef = useRef<number | null>(typeof startTs === "number" ? startTs : null);
   useEffect(() => {
     if (thinking) {
@@ -191,10 +103,7 @@ function ExecutionBlock({
     setLiveMs(undefined);
   }, [thinking, startTs]);
 
-  // 自动折叠（由 active「该轮正在执行」+ finalAnswer「已开始输出最终正文」驱动）：
-  //  - 本轮结束 / 历史（!active）：折叠一级（标题收起为一行，点击可展开）；
-  //  - 最终答案开始输出（active 且 finalAnswer，仅「无工具」轮次触发）：折叠一级；
-  //  - 思考 / 工具执行阶段（active 且 !finalAnswer）：一级展开 + 二级（组区）展开。
+  // 自动折叠（由 active + finalAnswer 驱动，规则未变）。
   useEffect(() => {
     if (!active) {
       setOpen(false);
@@ -210,7 +119,7 @@ function ExecutionBlock({
     setBodyOpen(true);
   }, [active, finalAnswer]);
 
-  // 展开时自动触发 chain 加载（无论是流式默认展开还是用户点击展开）。
+  // 展开时自动触发 chain 加载。
   const expandFiredRef = useRef(false);
   useEffect(() => {
     if (bodyOpen && onExpand && !expandFiredRef.current) {
@@ -239,32 +148,40 @@ function ExecutionBlock({
     return Math.max(...ts) - Math.min(...ts);
   }, [totalMs, groups]);
 
-  // 执行中（active）即便还没有任何组/思考，也要先亮出「思考执行」头行 + 虚线；
-  // 历史/已完成轮次：有内容正常渲染；无内容（纯文本回复）但 alwaysShow（有真实提问）也渲染
-  // 头行 + 空内容区——「思考执行」是每轮的固定信息位（用时/tokens），不因无工具而消失；
-  // 只有欢迎语等无主轮（!alwaysShow 且无内容）才不渲染（避免空标题）。
+  // 执行中的头行动态活动：从过程组里取最新 running 工具 / 最新思考段落。
+  const desiredActivity = useMemo(() => liveActivityOf(groups, thinking), [groups, thinking]);
+  const liveActivity = useLiveActivity(desiredActivity, thinking);
+
+  // 执行中即便还没有任何组/思考，也要先亮出「思考执行」头行 + 虚线；
+  // 历史轮：有内容正常渲染；无内容但 alwaysShow 也渲染；欢迎语等无主轮不渲染。
   const hasContent = groups.length > 0;
   if (!hasContent && !active && !alwaysShow) return null;
 
-  // 思考中优先用本地节流计时（平稳跳动，每 1s 更新一次）；其余阶段用 totalMs / 时间戳跨度。
   const shownMs = thinking && typeof liveMs === "number" ? liveMs : ms;
   const durMs = shownMs ?? 0;
-  // 标题行：共用时 + 输入/输出 tokens（合并在一行，不再底部另起页脚）。
-  const titleParts: string[] = [`思考执行 · 共用时 ${fmtDur(durMs)}`];
 
-  const usageParts: string[] = []
-  if (usage?.inputTokens != null || usage?.outputTokens != null) usageParts.push(` 共消耗 ( `);
-  if (usage?.inputTokens != null) usageParts.push(`输入 ${fmtTokens(usage.inputTokens)} tok`);
-  if (usage?.inputTokens != null && usage?.outputTokens != null) usageParts.push(` , `);
-  if (usage?.outputTokens != null) usageParts.push(`输出 ${fmtTokens(usage.outputTokens)} tok`);
-  if (usage?.inputTokens != null || usage?.outputTokens != null) usageParts.push(` )`);
-  titleParts.push(usageParts.join(""))
+  let headTitle: string;
+  if (thinking) {
+    // 用户定版：执行中 = 「思考执行 · 共用时 <时间>」+ 当前正在执行的命令。
+    // label / detail 都取最新值，时间由上方 1s 节流计时驱动。
+    const label = liveActivity?.label ?? "准备上下文";
+    const detail = liveActivity?.detail ?? "";
+    headTitle = detail !== ""
+      ? `思考执行 · 共用时 ${fmtDur(durMs)} · ${label} · ${detail}`
+      : `思考执行 · 共用时 ${fmtDur(durMs)} · ${label}`;
+  } else {
+    // 完成态：与改动前逐字一致（包括 usage 拼接里的空格），不碰现有观感。
+    const titleParts: string[] = [`思考执行 · 共用时 ${fmtDur(durMs)}`];
+    const usageParts: string[] = [];
+    if (usage?.inputTokens != null || usage?.outputTokens != null) usageParts.push(` 共消耗 ( `);
+    if (usage?.inputTokens != null) usageParts.push(`输入 ${fmtTokens(usage.inputTokens)} tok`);
+    if (usage?.inputTokens != null && usage?.outputTokens != null) usageParts.push(` , `);
+    if (usage?.outputTokens != null) usageParts.push(`输出 ${fmtTokens(usage.outputTokens)} tok`);
+    if (usage?.inputTokens != null || usage?.outputTokens != null) usageParts.push(` )`);
+    titleParts.push(usageParts.join(""));
+    headTitle = titleParts.join("  ·  ");
+  }
 
-  const headTitle = titleParts.join("  ·  ");
-
-  // 「准备上下文」占位：发起提问后、还没任何过程组时（active 且无内容），body 显示过渡态
-  // 而不是一片空白 —— 用户反馈（2026-10-16）：发起后应明确看到「准备上下文」，真正开始
-  // （思考/工具）后 body 才出现真实内容。纯文本轮（无过程）不显示占位（避免误导）。
   const showPreparing = thinking && !hasContent;
 
   return (
@@ -277,27 +194,72 @@ function ExecutionBlock({
         onKeyDown={(e) => e.key === "Enter" && handleToggle()}
       >
         <span className={`${chat.execIcon} ${thinking ? chat.execIconLive : ""}`}>{ICONS["activity"]}</span>
-        {/* 执行中（思考/工具阶段）：「共用时」文字带手电筒扫描高光；进入最终答案或本轮结束即停。 */}
-        <span className={`${chat.execTitle} ${thinking ? chat.execTitleScan : ""}`}>{headTitle}</span>
+        {/* 执行中：「共用时 + 当前命令」整段手电筒扫描高光；进入最终答案或本轮结束即停。 */}
+        <span
+          className={`${chat.execTitle} ${thinking ? chat.execTitleScan : ""} ${thinking ? chat.execTitleLive : ""}`}
+          title={thinking ? headTitle : undefined}
+        >
+          {headTitle}
+        </span>
         <span className={`${chat.chainCaret} ${open ? chat.caretOpen : ""}`}>{ICONS["down"]}</span>
       </div>
       {bodyOpen && (
-        <div className={chat.execBody}>
-          {showPreparing && (
-            <div className={`${chat.execPreparing} ${chat.execTitleScan}`}>
-              准备上下文…{preparingHint ? ` · ${preparingHint}` : ""}
-            </div>
-          )}
-          {groups.map((g, i) => (
-            <ToolGroup
-              key={g.key}
-              group={g}
-              mode={mode}
-              lastMemberActive={active && !finalAnswer && i === groups.length - 1}
-            />
-          ))}
-        </div>
+        <ExecutionBody
+          groups={groups}
+          live={thinking}
+          mode={mode}
+          showPreparing={showPreparing}
+          preparingHint={preparingHint}
+        />
       )}
+    </div>
+  );
+}
+
+/**
+ * @deprecated 兼容旧调用方（scripts/smoke-chat-render.mjs 等）的「单个过程组」渲染。
+ * 新执行块统一走 ExecutionBody（所有组一次拍平 + 限高滚动），保留本导出只为避免
+ * 删掉一个公共命名导出造成隐性破坏；实现已改用 DSH 对齐的 ExecutionRow。
+ */
+export function ToolGroup({
+  group,
+  mode,
+  lastMemberActive,
+}: {
+  group: ProcessGroup;
+  mode: ProcessDisplayMode;
+  lastMemberActive: boolean;
+}) {
+  return (
+    <div className={chat.toolGroupBody}>
+      {group.members.map((m: ProcessMember, i) => {
+        const active = lastMemberActive && i === group.members.length - 1;
+        if (m.kind === "reply") {
+          return (
+            <StepRow
+              key={`n:${m.node.key}:reply`}
+              step={{
+                seq: m.node.seq,
+                at: m.node.at,
+                kind: "reply",
+                title: "中间输出",
+                detail: m.node.text || m.node.reasoning,
+                callId: null,
+              }}
+              active={false}
+              mode={mode}
+            />
+          );
+        }
+        return (
+          <ExecutionRow
+            key={m.kind === "tool" ? `t:${m.tool.key}` : `n:${m.node.key}:thinking`}
+            model={buildRowModel(m, active)}
+            mode={mode}
+            active={active}
+          />
+        );
+      })}
     </div>
   );
 }
