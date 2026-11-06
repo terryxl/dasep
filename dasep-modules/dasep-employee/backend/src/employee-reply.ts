@@ -20,10 +20,19 @@
  * Lead 身份回发聊天室（index.ts 的 chatStore.send）。若本函数再回写一次，群里会出现
  * **同一个人同一句话两条**。故：该会话存在 awaiting 意图 → 判定为 Lead 意图回复 → 跳过
  * （交消费者处理），只回写「非意图会话」的员工回复。
+ *
+ * ## 2026-11-06 方案 A：Agent 状态标记回写（群聊 ②③ + ① 的落库侧）
+ * 模型调用链的**终态**（回复失败 / 被停止 / 被截断 / 上下文已压缩）同样要在群里可见。
+ * DSH 会话事件（turn/end reason、compact-checkpoint）由 employee-assembly 的
+ * `session/event` 监听转成 {@link AgentStatusMarker}，经 {@link flushTeamAgentStatus}
+ * 走与回复**同一条团队路由**落 dasep_chat_message（群聊单一数据源 SQLite）。
+ * 与回复回写的差别：状态标记不吃「叫停 / Lead 意图」闸门（被叫停恰恰是要显示的终态），
+ * 停用员工也放行（allowInactiveSender——终态必须落，否则「停用后失败」群里零痕迹）。
  */
-import type { EmployeeDetail, IEmployeeStore, ITeamStore, IChatMessageStore, IAuditStore, IEmployeeSessionStore, ITaskBoardStore } from './domain/index.ts'
+import type { EmployeeDetail, EmployeeSession, IEmployeeStore, ITeamStore, IChatMessageStore, IAuditStore, IEmployeeSessionStore, ITaskBoardStore } from './domain/index.ts'
 import type { ILeadIntentStore } from './db/index.ts'
 import { getDefaultLogger } from '@dasep-ai/common'
+import { encodeAgentStatus, type AgentStatusMarker } from '@dasep-ai/common'
 import { RUNNING_TURN_TTL_MS } from './employee-running-turns.ts'
 
 /** 运行时日志（输出回写）：落 .dasep，便于排查「员工回了但群里没看到」。 */
@@ -31,6 +40,9 @@ const log = () => getDefaultLogger('dasep-employee.reply')
 
 /** 聊天室单条上限（与 chat-store CONTENT_MAX 对齐；超长截断不丢）。 */
 export const REPLY_MAX_CHARS = 2000
+
+/** 状态标记 message 的截断线（终态文案给个可读上限，防止原始错误 JSON 刷屏）。 */
+const STATUS_MESSAGE_MAX_CHARS = 200
 
 /**
  * 停用后回写宽限窗口（2026-10-31）。
@@ -79,6 +91,72 @@ async function teamsOf(deps: ReplySinkDeps, employeeId: string): Promise<Awaited
 }
 
 /**
+ * 会话 → 员工归属（含「只进群聊/任务会话」维度闸门）。
+ *
+ * 回复回写与状态标记共用的第一段路由：非员工会话 / 单聊（chat）/ 试聊（test）一律不进群 ——
+ * 单聊回复按旧口径曾误进员工所在第一个团队群（2026-11-04 用户实报），这层闸门是它的修复。
+ * 返回 undefined = 不进群（日志已记；reason 供调用方上抛可观测性）。
+ */
+export async function lookupTeamChatSession(
+    deps: ReplySinkDeps,
+    sessionId: string,
+): Promise<{ sess: EmployeeSession; emp: EmployeeDetail } | undefined> {
+    const WHERE = 'dasep-employee/employee-reply#lookupTeamChatSession'
+    const sess = await deps.sessionStore.getBySession(sessionId)
+    if (sess === undefined) {
+        log().warn('群聊回写跳过：非员工会话', { where: WHERE, fields: { sessionId } })
+        return undefined
+    }
+    if (sess.chatKind !== 'team' && sess.chatKind !== 'task') {
+        log().info('群聊回写跳过：非群聊会话（单聊/试聊不进群）', {
+            where: WHERE,
+            fields: { sessionId, employeeId: sess.employeeId, chatKind: sess.chatKind },
+        })
+        return undefined
+    }
+    const emp = await deps.employees.get(sess.employeeId)
+    if (emp === undefined) {
+        log().warn('群聊回写跳过：员工不存在', { where: WHERE, fields: { sessionId, employeeId: sess.employeeId } })
+        return undefined
+    }
+    return { sess, emp }
+}
+
+/**
+ * 员工 → 回写目标团队（多团队路由，2026-10-31；回复与状态标记共用）。
+ *
+ * 任务会话（chatKind='task'，sessionKey=taskId）→ 按**任务所属团队**回写——员工可同时
+ * 在多个团队任职，多群并行派活是常态；查不到任务/无 taskBoard → 回落「所属第一个团队」。
+ */
+export async function resolveTeamForSession(
+    deps: ReplySinkDeps,
+    sess: EmployeeSession,
+    emp: EmployeeDetail,
+): Promise<{ id: string; name: string } | undefined> {
+    const WHERE = 'dasep-employee/employee-reply#resolveTeamForSession'
+    const myTeams = await teamsOf(deps, emp.id)
+    if (myTeams.length === 0) {
+        log().warn('群聊回写跳过：员工不属于任何团队', { where: WHERE, fields: { sessionId: sess.sessionId, employeeId: emp.id } })
+        return undefined
+    }
+    let team: (typeof myTeams)[number] | undefined
+    if (sess.chatKind === 'task' && sess.sessionKey !== '' && deps.taskBoard !== undefined) {
+        try {
+            const task = await deps.taskBoard.get(sess.sessionKey)
+            if (task !== undefined) team = myTeams.find((t) => t.id === task.teamId)
+        } catch (err) {
+            // 任务查不到 → 回落第一个团队（多团队路由降级），记 warn 便于排查「回复进错群」。
+            log().warn('任务查询失败（回落首个团队路由）', {
+                where: WHERE,
+                fields: { sessionId: sess.sessionId, taskId: sess.sessionKey, error: err instanceof Error ? err.message : String(err) },
+            })
+        }
+    }
+    const picked = team ?? myTeams[0]!
+    return { id: picked.id, name: picked.name }
+}
+
+/**
  * 把捕获到的员工回复写进其所属团队的聊天室。
  *
  * 无条件跳过（不写）：空文本 / 非员工会话 / 员工已停用 / 该会话是 Lead 意图会话 /
@@ -96,27 +174,10 @@ export async function flushEmployeeReplyToChat(
         if (text === '') return { written: false, reason: '空文本' }
         if (sessionId === '') return { written: false, reason: '空 sessionId' }
 
-        // ① 会话 → 员工（停用/不存在都不回写）
-        const sess = await deps.sessionStore.getBySession(sessionId)
-        if (sess === undefined) {
-            log().warn('员工回复回写跳过：非员工会话', { where: WHERE, fields: { sessionId, chars: text.length } })
-            return { written: false, reason: '非员工会话' }
-        }
-        // ⓪ 会话维度闸门（2026-11-04）：回写只服务「群内唤醒（team）」与「任务播报（task）」。
-        // 单聊（chat）/ 试聊（test）与团队无关 —— 旧实现缺这层过滤，单聊回复按 myTeams[0]
-        // 落进员工所在第一个团队群，私聊内容连 reasoning 一起泄漏到群里（2026-11-04 用户实报）。
-        if (sess.chatKind !== 'team' && sess.chatKind !== 'task') {
-            log().info('员工回复回写跳过：非群聊会话（单聊/试聊不进群）', {
-                where: WHERE,
-                fields: { sessionId, employeeId: sess.employeeId, chatKind: sess.chatKind, chars: text.length },
-            })
-            return { written: false, reason: `非群聊会话（${sess.chatKind}）不回写` }
-        }
-        const emp: EmployeeDetail | undefined = await deps.employees.get(sess.employeeId)
-        if (emp === undefined) {
-            log().warn('员工回复回写跳过：员工不存在', { where: WHERE, fields: { sessionId, employeeId: sess.employeeId } })
-            return { written: false, reason: '员工不存在' }
-        }
+        // ① 会话 → 员工（含 team/task 维度闸门；停用/不存在都不回写）
+        const found = await lookupTeamChatSession(deps, sessionId)
+        if (found === undefined) return { written: false, reason: '非群聊会话或员工不存在' }
+        const { sess, emp } = found
         // 叫停闸门（2026-11-03）：会话处于叫停态 = 这一轮被人/Lead 打断了，它的输出是「被毙掉的稿子」。
         // 旧实现只看员工状态与团队归属，叫停后迟到的回复照样进群 —— 人刚点了「叫停」，
         // 群里又冒出一条新回复，等于叫停不生效。
@@ -151,30 +212,9 @@ export async function flushEmployeeReplyToChat(
             return { written: false, reason: 'Lead 意图回复（交消费者回发）' }
         }
 
-        // ③ 回写目标团队（多团队路由，2026-10-31）：
-        //    任务会话（chatKind='task'，sessionKey=taskId）→ 按**任务所属团队**回写——员工可同时
-        //    在多个团队任职，多群并行派活是常态；此前一律取 myTeams[0]，B 团队的任务回复会
-        //    误进 A 团队群。查不到任务/无 taskBoard → 回落「所属第一个团队」（旧口径兜底）。
-        //    单聊/试聊已在 ⓪ 拦截，走到这里的只有 team / task。
-        const myTeams = await teamsOf(deps, emp.id)
-        if (myTeams.length === 0) {
-            log().warn('员工回复回写跳过：员工不属于任何团队', { where: WHERE, fields: { sessionId, employeeId: emp.id } })
-            return { written: false, reason: '员工不属于任何团队' }
-        }
-        let team: (typeof myTeams)[number] | undefined
-        if (sess.chatKind === 'task' && sess.sessionKey !== '' && deps.taskBoard !== undefined) {
-            try {
-                const task = await deps.taskBoard.get(sess.sessionKey)
-                if (task !== undefined) team = myTeams.find((t) => t.id === task.teamId)
-            } catch (err) {
-                // 任务查不到 → 回落第一个团队（多团队路由降级），记 warn 便于排查「回复进错群」。
-                log().warn('任务查询失败（回落首个团队路由）', {
-                    where: WHERE,
-                    fields: { sessionId, taskId: sess.sessionKey, error: err instanceof Error ? err.message : String(err) },
-                })
-            }
-        }
-        if (team === undefined) team = myTeams[0]!
+        // ③ 回写目标团队（多团队路由；与状态标记共用）
+        const team = await resolveTeamForSession(deps, sess, emp)
+        if (team === undefined) return { written: false, reason: '员工不属于任何团队' }
 
         // P1-1 参数化：回复截断线与聊天室入库上限同源（现读配置，缺省 2000 等价现状）。
         const replyMax = deps.contentMaxChars?.() ?? REPLY_MAX_CHARS
@@ -249,5 +289,118 @@ export async function flushEmployeeReplyToChat(
             fields: { sessionId, chars: typeof rawText === 'string' ? rawText.length : 0, error: err instanceof Error ? err.message : String(err) },
         })
         return { written: false, reason: '回写异常' }
+    }
+}
+
+/**
+ * turn/end reason → 状态标记（群聊 ②③ 的文案组装；纯函数）。
+ *
+ * 与主聊天 describeModelError 同一套关键映射（429/限流、超时、401、欠费、5xx、网络），
+ * 但后者在 dasep-component（前端 UI 包），模块 backend 不反向依赖 UI 包 —— 此处保留
+ * 精简版；后续如把 describeModelError 下沉 dasep-common，两处再合并。
+ *
+ * @param reason turn/end 事件的 data.reason（{ kind, error?, reason? }）。
+ * @param retry 本轮 llm/retry 计数（无重试 / 重试后成功 → undefined）。
+ */
+export function describeAgentStatusFromTurnEnd(
+    reason: unknown,
+    retry?: { retry: number; max: number },
+): AgentStatusMarker | null {
+    const r = reason as { kind?: unknown; error?: { message?: unknown; code?: unknown }; reason?: { kind?: unknown } } | undefined
+    const kind = typeof r?.kind === 'string' ? r.kind : ''
+    if (kind === 'aborted') {
+        const cause = typeof r?.reason?.kind === 'string' ? r.reason.kind : ''
+        return {
+            kind: 'reply-stopped',
+            message: cause === 'user' ? '回复中断（用户已停止本轮回复）' : '回复中断（本轮已被停止）',
+        }
+    }
+    if (kind === 'max-tokens') {
+        return { kind: 'reply-truncated', message: '回复被截断（达到模型最大输出长度）' }
+    }
+    if (kind === 'error') {
+        const rawMsg = typeof r?.error?.message === 'string' ? r.error.message : ''
+        const code = typeof r?.error?.code === 'string' ? r.error.code : ''
+        const t = rawMsg.toLowerCase()
+        let friendly: string
+        if (code === 'RATE_LIMIT' || t.includes('429') || t.includes('rate limit') || t.includes('频率')) {
+            friendly = '模型限流（429），请稍后重试或更换模型'
+        } else if (t.includes('401') || t.includes('unauthorized') || t.includes('invalid api key') || t.includes('authentication')) {
+            friendly = 'API Key 无效或未配置'
+        } else if (t.includes('quota') || t.includes('balance') || t.includes('欠费') || t.includes('余额')) {
+            friendly = '模型账户额度不足或已欠费'
+        } else if (t.includes('503') || t.includes('502') || t.includes('service unavailable') || t.includes('server error')) {
+            friendly = '模型服务端暂时不可用'
+        } else if (t.includes('timeout') || t.includes('timed out') || t.includes('econnrefused') || t.includes('fetch failed') || t.includes('network')) {
+            friendly = '无法连接到模型服务，请检查网络后重试'
+        } else if (rawMsg !== '' && rawMsg.length <= STATUS_MESSAGE_MAX_CHARS) {
+            friendly = rawMsg
+        } else {
+            friendly = '模型调用失败，请重试或检查模型配置'
+        }
+        const retryNote = retry !== undefined ? `（已自动重试 ${retry.retry}/${retry.max} 次）` : ''
+        return { kind: 'reply-error', message: `回复失败：${friendly}${retryNote}` }
+    }
+    // completed / blocked：无终态可标。
+    return null
+}
+
+/**
+ * 把一条 Agent 状态标记写进该员工所属团队的聊天室（群聊 ①②③ 的落库终点）。
+ *
+ * 与回复回写的差别（见文件头「方案 A」注释）：不吃叫停 / Lead 意图闸门；停用员工放行
+ * （终态必须落，否则「停用后失败」群里零痕迹）。任何异常吃掉返回 false（绝不影响会话）。
+ */
+export async function flushTeamAgentStatus(
+    deps: ReplySinkDeps,
+    sessionId: string,
+    marker: AgentStatusMarker,
+): Promise<boolean> {
+    const WHERE = 'dasep-employee/employee-reply#flushTeamAgentStatus'
+    try {
+        if (sessionId === '') return false
+        const found = await lookupTeamChatSession(deps, sessionId)
+        if (found === undefined) return false
+        const { emp } = found
+        const team = await resolveTeamForSession(deps, found.sess, emp)
+        if (team === undefined) return false
+        const msg = await deps.chat.send(
+            {
+                teamId: team.id,
+                senderKind: 'employee',
+                senderId: emp.id,
+                senderName: emp.name,
+                content: encodeAgentStatus(marker),
+            },
+            { allowInactiveSender: true },
+        )
+        await deps.audit.record({
+            actorKind: 'employee',
+            employeeId: emp.id,
+            userId: deps.callerUserId ?? 'user:local',
+            teamId: team.id,
+            action: 'chat/agent-status-flush',
+            target: emp.name,
+            detailJson: JSON.stringify({ messageId: msg.id, markerKind: marker.kind }),
+        })
+        log().info('Agent 状态标记已回写团队聊天室', {
+            where: WHERE,
+            fields: {
+                sessionId,
+                employeeId: emp.id,
+                employeeName: emp.name,
+                teamId: team.id,
+                markerKind: marker.kind,
+                messageId: msg.id,
+            },
+        })
+        return true
+    } catch (err) {
+        // 状态标记写失败绝不阻断（只是少一条终态可见性，回复主链路不受影响）。
+        log().warn('Agent 状态标记回写失败（忽略，不影响会话）', {
+            where: WHERE,
+            fields: { sessionId, markerKind: marker.kind, error: err instanceof Error ? err.message : String(err) },
+        })
+        return false
     }
 }

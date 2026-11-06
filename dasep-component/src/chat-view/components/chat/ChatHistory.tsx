@@ -83,7 +83,7 @@ const metaRpc = createRpcClient();
  *  根节点带 data-selectable：全局仅此区域（与输入框）允许选中/全选；
  *  未到底部时在历史区下部居中显示「回到底部」箭头。
  *  messages 变化且用户处于近底部时自动滚到底（流式输出体验）；
- *  hasMore 时在消息列表顶部显示「加载更早消息」。 */
+ *  历史一次性取全（自动翻页），不再显示「加载更早消息」（2026-11-06 用户定版）。 */
 
 export default function ChatHistory({
   messages,
@@ -468,8 +468,23 @@ export default function ChatHistory({
     }
     return m;
   }, [projection]);
-  const projectTurnOf = (t: Turn): TurnProjection | undefined =>
-    t.userMsg?.seq != null ? projByUserSeq.get(t.userMsg.seq) : undefined;
+  // 兜底索引：assistant-step 节点 seq → 轮。2026-11-06 问题1：压缩把执行中轮次的 user 消息
+  // 折走后，useTurns 会产出 userMsg=null 的孤儿 ai 轮，只按 user 节点建索引会让
+  // projectTurnOf 落空 → 执行块「共用时 0s、无 token 用量、无模型名」。
+  const projByAiSeq = useMemo(() => {
+    const m = new Map<number, TurnProjection>();
+    for (const pt of projection.turns) {
+      for (const n of pt.nodes) {
+        if (n.kind === "assistant-step" && n.seq > 0) m.set(n.seq, pt);
+      }
+    }
+    return m;
+  }, [projection]);
+  const projectTurnOf = (t: Turn): TurnProjection | undefined => {
+    if (t.userMsg?.seq != null) return projByUserSeq.get(t.userMsg.seq);
+    if (t.aiMsg?.seq != null) return projByAiSeq.get(t.aiMsg.seq);
+    return undefined;
+  };
 
   // ── 历史中的压缩 checkpoint（2026-11-06 用户反馈「中间有一个压缩，没显示出来」）──
   // 投影层一直有产出 compactions（compact-checkpoint 占位，seq 落在被折叠前缀之后），
@@ -675,7 +690,7 @@ export default function ChatHistory({
                           return p?.startAt && p?.endAt ? p.endAt - p.startAt : undefined;
                         })()
                   }
-                  startTs={turn.userMsg?.at.getTime() ?? projectTurnOf(turn)?.startAt}
+                  startTs={turn.userMsg?.at.getTime() ?? projectTurnOf(turn)?.startAt ?? undefined}
                   // 纯文本轮（无工具/无中间输出）也强制显示「思考执行」头行；欢迎语轮（无用户提问）不显示。
                   alwaysShow={turn.userMsg != null}
                   onLoadChain={onLoadChain}
@@ -927,13 +942,8 @@ export default function ChatHistory({
 
   return (
     <div className={chat.zone}>
-      {hasMore && (
-        <div className={chat.loadMore}>
-          <button disabled={loadingMore} onClick={onLoadMore}>
-            {loadingMore ? "加载中…" : "加载更早消息"}
-          </button>
-        </div>
-      )}
+      {/* 「加载更早消息」按钮已移除（2026-11-06 用户定版）：历史由 useChatSession 自动连续翻页取全，
+          不再需要手动入口；onLoadMore 仅保留给跳转队列（目标在窗口外时自动翻页找）兜底。 */}
       {renderHistory ? (
         <>
         <VirtualTurnList

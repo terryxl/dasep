@@ -30,7 +30,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments } from '@dasep-ai/component'
-import { encodeQuotes, splitQuotes, type QuoteRef } from '@dasep-ai/common'
+import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
 import type { TeamChatChainMessageWire, TeamChatChainWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender } from './useTeamChat'
 import { useTeamTaskCards } from './useTeamTaskCards'
@@ -107,6 +107,30 @@ function fmtSize(n: number): string {
  * 多选删除时同样不可见、不参与整轮预选（避免看不见的消息被顺手删掉，链路记录凭空丢历史）。
  */
 const REASONING_RE = /^<reasoning>([\s\S]*?)<\/reasoning>$/
+
+/**
+ * Agent 状态行（2026-11-06 方案 A·群聊 ①②③）：后端把 DSH 会话终态（turn/end 的
+ * 失败/停止/截断、compact-checkpoint 压缩）落成 `<agent-status>` 标记消息进时间线，
+ * 这里渲染成**居中状态行**（不进气泡、不进多选，与单聊压缩分隔线同款观感）。
+ * 归属名：群内多员工各有独立 DSH 会话，状态行必须说清「是谁的轮次/上下文」。
+ */
+function AgentStatusRow({ marker, name, time }: { marker: AgentStatusMarker; name: string; time: number }) {
+    const isError = marker.kind === 'reply-error'
+    const fallback =
+        marker.kind === 'reply-stopped' ? '回复中断' : marker.kind === 'reply-truncated' ? '回复被截断' : '回复失败'
+    const text = marker.message ?? fallback
+    const label =
+        marker.kind === 'compacted'
+            ? `✓ ${name}：上下文已压缩`
+            : `${name} · ${text}`
+    return (
+        <div className={styles.tmStatus} title={timeLabel(time)}>
+            <span className={isError ? styles.tmStatusLineErr : styles.tmStatusLine} />
+            <span className={isError ? styles.tmStatusTextErr : styles.tmStatusText}>{label}</span>
+            <span className={isError ? styles.tmStatusLineErr : styles.tmStatusLine} />
+        </div>
+    )
+}
 
 /**
  * 镜像消息 → 调用链条目（2026-11-04）：群聊「推理链路」tab 复用单聊的 `ChainLog`
@@ -240,11 +264,14 @@ export function TeamChat(props: TeamChatProps) {
     const messagesRef = useRef(chat.messages)
     messagesRef.current = chat.messages
     /** 进入多选：预选该消息所在整轮（点删除 ≠ 直接删）。
-     *  推理过程消息不在预选范围（2026-11-04：它们已不在对话时间线渲染，隐形消息不该被顺手删掉）。 */
+     *  推理过程消息不在预选范围（2026-11-04：它们已不在对话时间线渲染，隐形消息不该被顺手删掉）；
+     *  Agent 状态行（2026-11-06）同理 —— 不进气泡也不进多选。 */
     const enterSelect = useCallback((id: string) => {
         setSelMode(true)
         const turn = collectTurnIds(messagesRef.current, id)
-        const visible = new Set(messagesRef.current.filter((m) => !REASONING_RE.test(m.content)).map((m) => m.id))
+        const visible = new Set(
+            messagesRef.current.filter((m) => !REASONING_RE.test(m.content) && parseAgentStatus(m.content) === null).map((m) => m.id),
+        )
         setSelIds(new Set(turn.filter((i) => visible.has(i) || i === id)))
     }, [])
     /** 多选模式下切换单条选中。 */
@@ -672,6 +699,15 @@ export function TeamChat(props: TeamChatProps) {
                     // 推理过程消息（2026-11-04）：对话时间线**不渲染**（客户不该看到思考过程），
                     // 只在「推理链路」tab 聚合。多选预选也已剔除（见 enterSelect）。
                     if (REASONING_RE.test(m.content)) return null
+                    // Agent 状态标记（2026-11-06 方案 A）：终态/压缩 → 居中状态行（不进气泡）。
+                    const agentStatus = parseAgentStatus(m.content)
+                    if (agentStatus !== null) {
+                        const statusName =
+                            m.senderKind === 'employee'
+                                ? (members?.find((mm) => mm.id === m.senderId)?.name ?? (m.senderName !== '' ? m.senderName : '成员'))
+                                : (m.senderName !== '' ? m.senderName : '成员')
+                        return <AgentStatusRow key={m.id} marker={agentStatus} name={statusName} time={m.createdAt} />
+                    }
                     if (isMine(m)) {
                         /* 自己：右侧气泡 + 时间 + 悬浮显隐的 复制/删除（与左侧 AI 消息同一套交互，2026-11-01） */
                         const parsed = splitQuotes(askBody(m.content))
@@ -926,6 +962,20 @@ export function TeamChat(props: TeamChatProps) {
                                         这里直接说清「手上还有几条」，省得真人再问一遍进度。 */}
                                     {r.isLead ? '分析分派中…' : '准备中…'}
                                     {r.queued > 0 && <span className={styles.tmQueueHint}>（还有 {r.queued} 条排队）</span>}
+                                    {/* 群聊叫停（2026-11-06 方案 A·③）：打断该员工当前轮 ——
+                                        部分已聚合回复照常进群 + turn/end aborted 落「回复中断」状态行。 */}
+                                    {chat.canStopRunning && (
+                                        <button
+                                            type="button"
+                                            className={msg.aiAct}
+                                            data-tip="停止"
+                                            aria-label="停止"
+                                            title="停止该员工的当前回复"
+                                            onClick={() => void chat.stopRunning(r.employeeId)}
+                                        >
+                                            {ICONS['stop']}
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                         </div>

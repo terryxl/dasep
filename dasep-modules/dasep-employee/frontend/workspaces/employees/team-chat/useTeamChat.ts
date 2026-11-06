@@ -49,6 +49,11 @@ export interface TeamChatTransport {
      */
     listRunning?(teamId: string): Promise<TeamChatRunningWire[]>
     /**
+     * 群聊叫停（2026-11-06 方案 A·群聊③，可选）：打断运行中员工的当前轮。
+     * 不实现 = 唤醒占位行不渲染「停止」按钮（停止能力关闭，其余不受影响）。
+     */
+    interrupt?(input: { teamId: string; employeeId?: string }): Promise<{ stopped: Array<{ employeeId: string; cancelledTurn: boolean }> }>
+    /**
      * 执行中追加（可选）：把追加消息排队进目标员工的运行会话（session/prompt queue）。
      * `queued=false` = 目标已不在运行（组件回落常规发送路径）。
      */
@@ -310,8 +315,23 @@ export function useTeamChat(
         /** 多选删除（2026-11-01）：批量删除聊天室消息（transport 未实现 = no-op）。 */
         removeMessages,
         canRemoveMessages: transport.removeMessages !== undefined,
-        /** 执行中追加（2026-10-30）：群聊当前运行中的员工 + 手动刷新（确认追加后同步）。 */
-        running,
-        refreshRunning,
+    /** 执行中追加（2026-10-30）：群聊当前运行中的员工 + 手动刷新（确认追加后同步）。 */
+    running,
+    refreshRunning,
+    /**
+     * 群聊叫停（2026-11-06 方案 A·群聊③）：打断运行中员工的当前轮并立即刷新运行名单。
+     * transport 未实现 interrupt → no-op 返回 false（唤醒行不渲染停止按钮）。
+     */
+    stopRunning: async (employeeId?: string): Promise<boolean> => {
+        if (transport.interrupt === undefined) return false
+        try {
+            await transport.interrupt({ teamId, employeeId })
+            refreshRunning()
+            return true
+        } catch {
+            return false
+        }
+    },
+    canStopRunning: transport.interrupt !== undefined,
     }
 }

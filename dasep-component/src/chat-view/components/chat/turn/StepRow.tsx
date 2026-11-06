@@ -2,10 +2,11 @@
  * StepRow —— 执行过程里的单步行（工具调用 / 工具结果 / 临时输出 / 后续思考过程）。
  *
  * 「模型回复」（中间输出，reply）与 思考 同款交互（2026-11-06 用户定版）：
- *  - 折叠：标题行 = [图标] 模型回复 · 首句预览（超出省略），可点击展开；
- *  - 展开：标题只留「模型回复」，正文缩进、字号/字色与 思考 一致；
- *  - 正文走 MarkdownText；超长（如代码）默认限高，底部「其余 N 行 ↓」展开、「收起 ↑」收回
- *    （对齐 ExecutionRow 的 DiffBody 交互）；字号/字色/缩进复用 思考 的 .thinkingDetail。
+ *  - 折叠：标题行 = [图标] 首句预览（超出省略），可点击展开；
+ *  - 展开：标题只留「模型回复」（预览与正文首行重复，2026-11-06 截图反馈去掉）；
+ *  - 正文走 MarkdownText；超长（如代码）默认**按行截断**只喂前 12 行（对齐 DiffBody，
+ *    不用 CSS 硬裁 —— 会切断代码块边框），底部「… 其余 N 行」展开、「收起 ↑」收回
+ *    （小胶囊靠左，不要整行横条）；字号/字色/缩进复用 思考 的 .thinkingDetail。
  * 其余（思考/工具/结果）保持原 <pre> 渲染，仅本组件内部使用。
  */
 import { memo, useEffect, useState, type ReactNode } from "react";
@@ -43,36 +44,34 @@ function firstSentence(text: string): string {
 const REPLY_CLIP_LINES = 12;
 
 /**
- * 「模型回复」正文（2026-11-06 用户定版）：
- *  - 限高裁剪：超过 REPLY_CLIP_LINES 行则默认只露固定高度（.replyClip），底部「其余 N 行 ↓」展开；
- *  - 展开后「收起 ↑」收回限高（固定高度 + 内部滚动条，不撑高，2026-11-06 消息 D）；
- *  - 字号/字色/缩进与 思考 一致（复用 .thinkingDetail 的 13px / var(--text-3) / 22px），
- *    通过外层 .replyMarkdown 让 MarkdownText 的哈希 .markdown 继承父级字号/字色（2026-11-06 消息 C）。
+ * 「模型回复」正文（2026-11-06 二次定版，对齐 DiffBody）：
+ *  - 折叠：**渲染前按行截断**（只喂前 REPLY_CLIP_LINES 行给 MarkdownText），
+ *    不再用 CSS overflow:hidden 硬裁 —— 硬裁会把代码块边框拦腰切断（用户截图实锤：
+ *    yaml 块右框缺失、胶囊压在切口上）；行级截断让块在行边界自然收尾（未闭合围栏
+ *    blockParser 会兜底成完整代码块），框架完整、「其余 N 行」胶囊在块下方；
+ *  - 展开：全文 + 固定高度内部滚动（.replyExpanded，不撑高，2026-11-06 消息 D）；
+ *  - 字号/字色/缩进与 思考 一致（复用 .thinkingDetail 的 13px / var(--text-3) / 22px）。
  */
 function ReplyBody({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false);
-  const lines = text.split("\n").length;
-  const long = lines > REPLY_CLIP_LINES;
-  const bodyClass = [
-    chat.thinkingDetail,
-    chat.replyMarkdown,
-    long && !expanded ? chat.replyClip : "",
-    expanded ? chat.replyExpanded : "",
-  ]
+  const lines = text.split("\n");
+  const rest = Math.max(0, lines.length - REPLY_CLIP_LINES);
+  const shown = expanded ? text : lines.slice(0, REPLY_CLIP_LINES).join("\n");
+  const bodyClass = [chat.thinkingDetail, chat.replyMarkdown, expanded ? chat.replyExpanded : ""]
     .filter(Boolean)
     .join(" ");
   return (
     <div className={chat.replyWrap}>
       <div className={bodyClass}>
-        <MarkdownText text={text} />
+        <MarkdownText text={shown} />
       </div>
-      {long && (
+      {rest > 0 && (
         <button
           type="button"
           className={chat.replyMore}
           onClick={() => setExpanded((v) => !v)}
         >
-          {expanded ? "收起 ↑" : `其余 ${lines - REPLY_CLIP_LINES} 行 ↓`}
+          {expanded ? "收起 ↑" : `… 其余 ${rest} 行`}
         </button>
       )}
     </div>
@@ -136,7 +135,9 @@ function StepRow({
       >
         <span className={chat.execIcon}>{meta.icon}</span>
         {step.kind === "reply" ? (
-          <span className={chat.thinkingPreview}>{replyPreview || title}</span>
+          /* 折叠：标题 = 首句预览；展开：只留「模型回复」（否则与正文第一行重复，
+             2026-11-06 用户截图反馈——预览行 + 正文首行同句显示两遍）。 */
+          <span className={chat.thinkingPreview}>{!open && replyPreview ? replyPreview : title}</span>
         ) : (
           <span>{title}</span>
         )}

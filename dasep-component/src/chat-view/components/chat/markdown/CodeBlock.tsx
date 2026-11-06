@@ -33,6 +33,7 @@ function CodeBlock({
   simple = false,
   defaultWrapped = false,
   noScroll = false,
+  scrollOpen = false,
 }: {
   code: string;
   lang: string;
@@ -43,6 +44,9 @@ function CodeBlock({
   defaultWrapped?: boolean;
   /** 执行块展示块用：不自带限高/滚动，滚动统一交给外层 execScroll。 */
   noScroll?: boolean;
+  /** noScroll 配套（2026-11-06 用户定版）：折叠态不限高且**不出滚动条**（overflow:hidden），
+   *  外层「… 其余 N 行」展开后传 true → 恢复限高 + 内部滚动条。无折叠交互的展示块恒传 true。 */
+  scrollOpen?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const [wrapped, setWrapped] = useState(defaultWrapped);
@@ -102,6 +106,7 @@ function CodeBlock({
         md.codeBlock,
         simple ? md.codeSimple : "",
         noScroll ? md.codeNoScroll : "",
+        noScroll && scrollOpen ? md.codeOpen : "",
       ].filter(Boolean).join(" ")}
       data-lang={lang || undefined}
       data-collapsed={!simple && collapsed ? true : undefined}

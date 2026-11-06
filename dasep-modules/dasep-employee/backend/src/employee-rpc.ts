@@ -122,6 +122,8 @@ export const EMPLOYEE_METHODS = {
   // ---------- 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（queue） ----------
   teamChatRunning: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRunning`,
   teamChatFollowup: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatFollowup`,
+  /** 群聊叫停（2026-11-06 方案 A）：打断本团队运行中员工的当前轮（cancelTurn + 摘运行登记）。 */
+  teamChatInterrupt: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatInterrupt`,
   // ---------- 群聊 Router（2026-11-03）：路由预演 / 手动转交 / 待办队列视图 ----------
   teamChatRoute: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRoute`,
   teamChatTransfer: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatTransfer`,
@@ -2288,6 +2290,52 @@ export function employeeChannelMethods(
         }
       }
       return running.map((t) => ({ ...t, isLead: leadId !== null && t.employeeId === leadId, queued: queuedByEmployee.get(t.employeeId) ?? 0 }))
+    },
+    /**
+     * 群聊叫停（2026-11-06 方案 A · 群聊③停止处理）：打断本团队运行中员工的当前轮。
+     *
+     * 语义与单聊 chat.cancel 对齐 —— 只 cancelTurn，**不设 interruptedAt**：
+     * - 不吃 flushEmployeeReplyToChat 的「叫停闸门」→ 中断前已聚合的部分回复照常进群
+     *   （与单聊「停止后已产出的部分文本保留显示」同口径）；
+     * - turn/end reason=aborted 由 employee-assembly 的 session/event 捕获器落
+     *   「回复中断」状态行，群里可见「这一轮是被停的」；
+     * - 不级联单聊/任务叫停标记（那是 employee/interrupt 的语义），这里只按运行登记
+     *   精确打断 teamId 下正在跑的 DSH 会话（含群聊会话与任务会话——运行登记不区分）。
+     */
+    'employee/teamChatInterrupt': async (args): Promise<{ stopped: Array<{ employeeId: string; cancelledTurn: boolean }> }> => {
+      const teamId = requireString(args.teamId, 'teamId')
+      const target = typeof args.employeeId === 'string' && args.employeeId !== '' ? args.employeeId : null
+      const running = (runningTurns?.listByTeam(teamId) ?? []).filter((r) => target === null || r.employeeId === target)
+      const stopped: Array<{ employeeId: string; cancelledTurn: boolean }> = []
+      for (const r of running) {
+        let cancelledTurn = false
+        try {
+          cancelledTurn = sessionService.cancelTurn(r.sessionId)
+        } catch (err) {
+          // 单个打断失败不阻断其余人（continue 语义），记 warn 便于排查。
+          log().warn('群聊叫停打断轮次失败（继续处理其他人）', {
+            where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatInterrupt.cancel',
+            fields: { teamId, employeeId: r.employeeId, sessionId: r.sessionId, error: String(err) },
+          })
+        }
+        // 摘运行登记（sessionId 匹配才摘，防误摘下一轮）：唤醒占位行随即消失。
+        runningTurns?.clear(r.employeeId, r.sessionId)
+        stopped.push({ employeeId: r.employeeId, cancelledTurn })
+        auditLog({
+          actorKind: 'human',
+          employeeId: r.employeeId,
+          userId: callerUserId(args),
+          teamId,
+          action: 'chat/team-interrupt',
+          target: r.sessionId,
+          detailJson: JSON.stringify({ cancelledTurn, via: target === null ? 'stop-all' : 'targeted' }),
+        })
+      }
+      log().info('群聊叫停运行中员工', {
+        where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatInterrupt',
+        fields: { teamId, target, stopped: stopped.length, cancelled: stopped.filter((s) => s.cancelledTurn).length },
+      })
+      return { stopped }
     },
     /**
      * 真人追加消息 → 正在执行的员工会话（`session/prompt mode:'queue'`）。

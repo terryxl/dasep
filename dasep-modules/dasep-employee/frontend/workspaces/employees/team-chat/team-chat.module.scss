@@ -412,3 +412,38 @@
   padding: 2px 2px 0;
 }
 
+
+/* ---- Agent 状态行（2026-11-06 方案 A·群聊 ①②③）----
+   后端把 DSH 会话终态（回复失败/停止/截断、上下文压缩）落成 <agent-status> 标记消息，
+   时间线渲染为居中状态行（不进气泡、不进多选）。观感与单聊压缩分隔线对齐：
+   两侧细线 + 居中小字；错误态用警示红。 */
+.tmStatus {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+  padding: 0 6px;
+}
+.tmStatusLine {
+  flex: 1;
+  height: 1px;
+  background: var(--dsw-alias-border, rgba(128, 128, 128, 0.22));
+}
+.tmStatusText {
+  flex: 0 1 auto;
+  max-width: 78%;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3, #9aa3b2);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 错误态（reply-error）：文字与线用警示红，与单聊错误条观感一致。 */
+.tmStatusLineErr {
+  background: rgba(224, 87, 87, 0.4);
+}
+.tmStatusTextErr {
+  color: #e05757;
+}

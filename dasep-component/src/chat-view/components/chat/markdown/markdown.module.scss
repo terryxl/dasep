@@ -232,16 +232,23 @@
 }
 /* 默认不换行：长行在代码块内横向滚动；点「换行」时用 .codeWrap 覆盖为折行 */
 .codeSrc { white-space: pre; }
-/* 执行块展示块内：外层 execScroll 已移除（2026-11-06 用户定版「去掉最外层高度」），
-   滚动还给代码块自身：限高 + 内部滚动条（对齐 execScroll 原 min(400px,50vh) 口径），
+/* 执行块展示块内（2026-11-06 用户定版）：折叠态不限高、**不出滚动条**（overflow:hidden）——
+   head/tail 折叠本身已把内容限在十来行，自然高度比旧 180px 限高更高且完整；
+   「… 其余 N 行」展开后（.codeOpen）恢复限高 + 内部滚动条（口径对齐 execRowMarkdown 的 min(400px,50vh)），
    长行仍默认换行。 */
 .codeNoScroll .codePre {
-  max-height: 180px;
-  overflow-y: auto;
+  max-height: none;
+  overflow: hidden;
   font-size: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+.codeNoScroll.codeOpen .codePre {
+  max-height: min(400px, 50vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-line) transparent;
 }
 .codeWrap {
   white-space: pre-wrap;

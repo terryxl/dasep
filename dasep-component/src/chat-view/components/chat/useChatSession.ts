@@ -332,6 +332,27 @@ function textOfContent(content: readonly DshJsonValue[]): string {
   return out.join("\n");
 }
 
+/**
+ * 剥掉 assistant 正文**开头**的杂散 think/ref 标签（2026-11-06 问题4）。
+ *
+ * 真源实锤（session-9bcb88a5 seq 488/498）：intern-s1 会把 `</think>`（有时连同 `<ref>`）
+ * 当正文块吐出来 —— seq 488 的 text 块整块只有 `</think>\n\n\n`，seq 498 的 16596 字正文
+ * 开头是 `<ref>\n</think>\n\n以下是…`。这是模型行为，不是渲染 bug；展示层在文本入口剥掉。
+ *
+ * 只剥**开头**的孤立标签（反复剥直到没有为止，覆盖 `<ref>\n</think>` 组合），不碰正文中段 ——
+ * 代码示例里可能出现字面 `<think>` 之类的内容；user 消息不清洗（`<quote>`/`<ref>` 是用户侧
+ * 引用载体，有下游解析）。与 chatProjection 的 assistant 分支同口径（两份实现，注释互指）。
+ */
+function stripStrayAssistantTags(text: string): string {
+  let s = text.replace(/^[\s]+/, "");
+  for (;;) {
+    const next = s.replace(/^<\/?(?:think|ref)>[\s]*/i, "");
+    if (next === s) break;
+    s = next;
+  }
+  return s;
+}
+
 /** ContentBlock[] → 思考过程文本：仅取 reasoning 块按序 join '\n'。 */
 function reasoningOfContent(content: readonly DshJsonValue[]): string {
   const out: string[] = [];
@@ -498,7 +519,9 @@ function eventToEntry(
   if (type === "assistant/message") {
     const msg = asRecord(data.message);
     const content = (msg && asArr(msg.content)) ?? [];
-    const text = textOfContent(content);
+    // 正文剥掉开头杂散的 </think>/<ref> 标签（模型把标签当正文吐，2026-11-06 问题4；
+    // 见 stripStrayAssistantTags 注释）。剥完为空 → 不投影（如 seq 488 整块只有 </think>）。
+    const text = stripStrayAssistantTags(textOfContent(content));
     const reasoning = reasoningOfContent(content);
     if (!text && !reasoning) return null;
     // assistant/message 的 data.message 即 message 对象，id=MessageId。
@@ -508,16 +531,21 @@ function eventToEntry(
 }
 
 /**
- * 收集一批 wire 事件里 `surfaceOp=replace` 的折叠区间（compact / 消息删除共用同一协议）。
+ * 收集一批 wire 事件里 `surfaceOp=replace` 的折叠区间 —— **只收「用户主动删除」载体**
+ * （source.kind='dasep-message-delete'，2026-11-06 收紧）。
  *
- * 为什么加载路径必须自己收：增量路径（applyEvent）收到 replace 事件时会就地剔除视图条目，
- * 但**快照 / 翻页 / 缺口补拉**是把历史事件整段重放成 durable 列表 —— 重放里包含被替换的原事件
- * 和替换事件本身，而 `eventToEntry` 只认 user/assistant 消息、把 system/message 与
- * compaction/prune 一并忽略，于是被删的消息会在「切走再回来」时复活（2026-11-02 用户反馈）。
+ * 为什么加载路径必须自己收：重放（快照 / 翻页 / 缺口补拉）把历史事件整段重建成 durable
+ * 列表，重放里既有被替换的原事件也有替换事件本身；不剔除的话被删消息会「切走再回来」
+ * 复活（2026-11-02 用户反馈）。
+ *
+ * 为什么不收压缩折叠区间：压缩 replace 曾把整段历史从视图剔除，用户实报「历史消息没了」；
+ * 现口径历史照常显示，压缩位置由投影层 compactions 分隔线表达（与 applyEvent / 链路缓冲
+ * 同口径）。系统提示每轮重发的 replace 覆盖的是 system 节点，eventToEntry 不投影，本就无感。
  */
 function collectReplaceRanges(records: readonly Record<string, DshJsonValue>[]): Array<{ start: number; end: number }> {
   const ranges: Array<{ start: number; end: number }> = []
   for (const rec of records) {
+    if (asStr(asRecord(asRecord(rec.data)?.source)?.kind) !== "dasep-message-delete") continue
     const op = asRecord(rec.surfaceOp)
     if (!op || asStr(op.op) !== "replace") continue
     const start = asNum(op.startSeq)
@@ -883,8 +911,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         setCompactionStatus("compacting");
       } else if (type === "compaction/summary") {
         setCompactionStatus("done");
-        // 压缩折叠了旧事件 → 上面有「加载更早消息」的空间，打开入口。
-        setHasMore(true);
+        // 注：视图不再按压缩 replace 折叠历史（2026-11-06 收紧），压缩不产生「加载更早」
+        // 空间，hasMore 交给快照/翻页帧（frame.hasMore / page.hasMore）自然驱动。
       }
       // 工具调用计数（供静默看门狗：有未回收的 tool/call 时用放宽阈值，长命令 / 等审批不算卡死）。
       if (type === "tool/call") pendingToolsRef.current += 1;
@@ -1015,13 +1043,19 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           setQueuedFollowups([...queuedRef.current]);
         }
       }
-      // surfaceOp=replace：移除视图中 seq ∈ [startSeq,endSeq] 的已渲染消息（compact 折叠前缀）。
-      const op = asRecord(rec.surfaceOp);
-      if (op && asStr(op.op) === "replace") {
-        const start = asNum(op.startSeq);
-        const end = asNum(op.endSeq);
-        if (start !== undefined && end !== undefined) {
-          durableRef.current = durableRef.current.filter((e) => e.seq === null || e.seq < start || e.seq > end);
+      // surfaceOp=replace：**只有用户主动删除的载体**才移除视图中 seq ∈ [startSeq,endSeq] 的
+      // 已渲染消息（2026-11-06 收紧口径）。压缩折叠（compact-checkpoint）不再剔视图：真机自动
+      // 压缩 replace [14,492] 曾把整段历史 + 执行中轮次的 user 消息一并删掉 → 「历史消息没了 /
+      // 执行块共用时 0s、无 token 用量」（用户实报）。历史照常显示，压缩位置由投影层的
+      // 「✓ 上下文已压缩」分隔线表达；与链路缓冲（:866 起的 isDeleteCarrier 判据）同口径。
+      if (isDeleteCarrier) {
+        const op = asRecord(rec.surfaceOp);
+        if (op && asStr(op.op) === "replace") {
+          const start = asNum(op.startSeq);
+          const end = asNum(op.endSeq);
+          if (start !== undefined && end !== undefined) {
+            durableRef.current = durableRef.current.filter((e) => e.seq === null || e.seq < start || e.seq > end);
+          }
         }
       }
       // 乐观用户消息对账：到达的 user/message 带 rpcId → 撤掉对应乐观消息。
@@ -2195,6 +2229,14 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       setLoadingMore(false);
     }
   }, [activeId, hasMore, loadingMore, flush, mergeEventRecords]);
+
+  // 「加载更早消息」按钮已移除（2026-11-06 用户定版：直接显示所有对话）：
+  // hasMore 为真时自动连续翻页直到取完（每页 500 条、切在回合边界，见 loadMore）。
+  // 依赖 loadingMore：一页加载完（false）且仍有余量（true）→ 触发下一页，形成链式循环。
+  // 跳转队列（ChatHistory tryJumpToSeq）的 onLoadMore 兜底保留，与本循环幂等（loadMore 有重入保护）。
+  useEffect(() => {
+    if (hasMore && !loadingMore) void loadMore();
+  }, [hasMore, loadingMore, loadMore]);
 
   /**
    * 新建（或 fork 派生）会话并切换。

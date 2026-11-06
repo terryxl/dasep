@@ -71,8 +71,8 @@ import { toScenario } from './employee-session-service.js'
 import type { IMessageStore, SessionMapKey, MemoryScope, InjectContext } from '@dasep-ai/common/long-conversation'
 // P2/S30 员工协作契约（常量 + 协作协议段）：模块内零 import 纯文件。
 import { EMPLOYEE_COLLAB_TOOL_SET, EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, keepCollabTools, buildCollabProtocolSection, type CollabInfo } from './collab-contract.ts'
-// P3/S31 回写通道（员工回复 → 团队聊天室）。
-import { flushEmployeeReplyToChat } from './employee-reply.ts'
+// P3/S31 回写通道（员工回复 → 团队聊天室）+ 方案 A 状态标记（turn/end / compact-checkpoint → 群聊终态行）。
+import { flushEmployeeReplyToChat, flushTeamAgentStatus, describeAgentStatusFromTurnEnd } from './employee-reply.ts'
 // P1 状态 md（会话全局状态的**摘要层**）。注意 md 目录按 **teamId** 组织，
 // 而 collabInfoFor 的 teams 是团队**名**，两者不能混用。
 import { buildEmployeeStateSections, safeId, type EmployeeStateSection } from './employee-state-store.ts'
@@ -1729,6 +1729,98 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
       }
     }) as never,
     { global: true } as never,
+  )
+
+  // ---------- 方案 A · Agent 状态标记捕获（session/event → 团队聊天室终态行，2026-11-06） ----------
+  // 群聊 ②③（+①压缩）：模型调用链终态 100% 进群。`turn/end`（reason=error/aborted/max-tokens）、
+  // compact-checkpoint（user/message + surfaceOp=replace + source.kind）都是**会话落库事件**而非
+  // agent 广播，唯一的插件侧观察口是 `session/event`（vendor session-controller/compaction 同款挂法，
+  // 挂插件层可收全量会话事件）。捕获后经 flushTeamAgentStatus 走与员工回复同一条 team/task 团队路由
+  // 落 dasep_chat_message（群聊单一数据源 SQLite），前端 TeamChat 解析 <agent-status> 渲染居中状态行。
+  //
+  // ⚠️ 热路径：进程内**所有**会话的每条事件都进这里（含主程序聊天），必须先按事件类型同步过滤，
+  // 只有 turn/end / compact-checkpoint 这类低频终态才做异步的员工会话判定（empSessionCache 挡非员工）。
+  type StatusSessionEvent = {
+    type?: unknown
+    data?: unknown
+    surfaceOp?: unknown
+  }
+  /** 本轮 llm/retry 计数（sessionId → 最近一次 {retry,max}；turn/start 归零、turn/end 消费）。 */
+  const statusRetryInfo = new Map<string, { retry: number; max: number }>()
+  /** session/event 载荷里的会话对象 → sessionId（header.id；与 acp 同款取法）。 */
+  const sessionIdOfSubject = (subject: unknown): string => {
+    const id = (subject as { header?: { id?: unknown } } | undefined)?.header?.id
+    return typeof id === 'string' ? id : ''
+  }
+  /** 状态落库的依赖包（与 flushReply 同一套 store 组装）。 */
+  const statusDeps = async (): Promise<Parameters<typeof flushTeamAgentStatus>[0] | undefined> => {
+    if (!(await ensureStores())) return undefined
+    return {
+      sessionStore: sessionStore!,
+      employees: employeeStore!,
+      teams: teamStore!,
+      chat: chatStore!,
+      audit: auditStore!,
+      leadIntents: leadIntentStore!,
+      taskBoard: taskBoardStore,
+      contentMaxChars: () => getEmployeeModuleSettings().longConversation.dialog.chatMessageMaxChars,
+    }
+  }
+  capOn.call(
+    capCtx,
+    'session/event',
+    ((subject: unknown, event: unknown) => {
+      try {
+        const ev = event as StatusSessionEvent | undefined
+        const type = typeof ev?.type === 'string' ? ev.type : ''
+        // 同步快过滤：只放行四种类型，其余（assistant/message、tool/*、step/*…每轮几十条）零成本早退。
+        if (type !== 'turn/start' && type !== 'turn/end' && type !== 'llm/retry' && type !== 'user/message') return
+        const sid = sessionIdOfSubject(subject)
+        if (sid === '') return
+        if (type === 'turn/start') {
+          // 新一轮：重试计数归零（按轮累计，与前端 retryingRef 同语义）。
+          statusRetryInfo.delete(sid)
+          return
+        }
+        if (type === 'llm/retry') {
+          // 只记数（同步、零 await）：任何会话的重试都记，员工判定推迟到 turn/end 消费时。
+          const d = (ev as { data?: unknown }).data as { retry?: unknown; maxRetries?: unknown } | undefined
+          const retry = typeof d?.retry === 'number' ? d.retry : undefined
+          if (retry !== undefined) {
+            if (statusRetryInfo.size > 500) statusRetryInfo.clear()
+            statusRetryInfo.set(sid, { retry, max: typeof d?.maxRetries === 'number' ? d.maxRetries : retry })
+          }
+          return
+        }
+        if (type === 'turn/end') {
+          const reason = (ev as { data?: unknown }).data as unknown as { reason?: unknown } | undefined
+          const marker = describeAgentStatusFromTurnEnd(reason?.reason ?? reason, statusRetryInfo.get(sid))
+          statusRetryInfo.delete(sid)
+          if (marker === null) return
+          void (async () => {
+            const deps = await statusDeps()
+            if (deps === undefined) return
+            if (!(await isEmployeeSession(sid))) return
+            await flushTeamAgentStatus(deps, sid, marker)
+          })()
+          return
+        }
+        // user/message：只有压缩 checkpoint（surfaceOp=replace + source.kind=compact-checkpoint）算终态。
+        const op = (ev as { surfaceOp?: unknown }).surfaceOp as { op?: unknown } | undefined
+        const source = ((ev as { data?: unknown }).data as { source?: unknown } | undefined)?.source as { kind?: unknown } | undefined
+        if (op?.op === 'replace' && source?.kind === 'compact-checkpoint') {
+          void (async () => {
+            const deps = await statusDeps()
+            if (deps === undefined) return
+            if (!(await isEmployeeSession(sid))) return
+            await flushTeamAgentStatus(deps, sid, { kind: 'compacted' })
+          })()
+        }
+      } catch (err) {
+        // 捕获器绝不抛：不影响会话事件链。
+        log().warn('Agent 状态捕获器处理事件失败（忽略，不影响会话）', { ...WHERE, fields: { error: String(err) } })
+      }
+    }) as never,
   )
 }
 

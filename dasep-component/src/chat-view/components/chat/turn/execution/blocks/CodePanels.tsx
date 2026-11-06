@@ -38,7 +38,7 @@ export function DiffBlockView({ model }: { model: DiffBlockModel }) {
     <div className={chat.execBlk}>
       <BlockHead path={model.path} lang={model.lang || "diff"} copy={model.text} />
       <div className={chat.execBlkCode}>
-        <CodeBlock code={shown} lang="diff" defaultWrapped noScroll />
+        <CodeBlock code={shown} lang="diff" defaultWrapped noScroll scrollOpen={expanded} />
       </div>
       <FoldToggle hidden={cap.hidden} expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
       {model.errorOutput !== null && (
@@ -67,7 +67,7 @@ export function ReadBlockView({ model }: { model: ReadBlockModel }) {
         )}
       />
       <div className={chat.execBlkCode}>
-        <CodeBlock code={shownLines.join("\n")} lang={model.lang || "text"} defaultWrapped noScroll />
+        <CodeBlock code={shownLines.join("\n")} lang={model.lang || "text"} defaultWrapped noScroll scrollOpen={expanded} />
       </div>
       <FoldToggle hidden={cap.hidden} expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
     </div>
@@ -80,7 +80,7 @@ export function CodeBlockView({ model }: { model: CodeBlockModel }) {
       <BlockHead lang={model.lang} copy={model.code} />
       {model.code !== "" && (
         <div className={chat.execBlkCode}>
-          <CodeBlock code={model.code} lang={model.lang} defaultWrapped noScroll />
+          <CodeBlock code={model.code} lang={model.lang} defaultWrapped noScroll scrollOpen />
         </div>
       )}
       <IoCard output={model.output} outputLabel="输出" error={model.error} copy={model.code} />

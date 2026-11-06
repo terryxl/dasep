@@ -227,6 +227,8 @@ export const EMPLOYEE_METHODS = {
   // 执行中追加（2026-10-30）：查运行中员工 / 追加消息排队进运行会话（session/prompt queue）
   teamChatRunning: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRunning`,
   teamChatFollowup: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatFollowup`,
+  /** 群聊叫停（2026-11-06 方案 A）：打断本团队运行中员工的当前轮。 */
+  teamChatInterrupt: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatInterrupt`,
   // 群聊 Router（2026-11-03）：预演 / 转交 / 待办队列视图
   teamChatRoute: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatRoute`,
   teamChatTransfer: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamChatTransfer`,
@@ -962,6 +964,12 @@ export function useEmployeeRpc() {
       teamChatFollowup: (teamId: string, content: string, targetEmployeeId: string, senderName: string) =>
         rpc.call<TeamChatFollowupResultWire>(EMPLOYEE_METHODS.teamChatFollowup, {
           args: { teamId, content, targetEmployeeId, senderName },
+        }),
+      /** 群聊叫停（2026-11-06 方案 A·群聊③）：打断运行中员工的当前轮（不设叫停标记，
+       *  部分已聚合回复照常进群 + turn/end aborted 落「回复中断」状态行）。 */
+      teamChatInterrupt: (teamId: string, employeeId?: string) =>
+        rpc.call<{ stopped: Array<{ employeeId: string; cancelledTurn: boolean }> }>(EMPLOYEE_METHODS.teamChatInterrupt, {
+          args: { teamId, employeeId: employeeId ?? '' },
         }),
       // 群聊 Router（2026-11-03）：路由预演（无副作用）/ 目标不可用时的「转交」/ 待办队列视图
       teamChatRoute: (teamId: string, content: string) =>

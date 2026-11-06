@@ -4,3 +4,5 @@ export * from './hash-menu.model.ts'
 export * from './formRef.ts'
 /** 执行中追加草稿：类型 + 纯 reducer（存储/订阅在 component 层）。 */
 export * from './followupDraft.ts'
+/** 群聊 Agent 状态标记（错误/停止/截断/压缩 → 聊天室文本行的编解码）。 */
+export * from './agentStatus.ts'

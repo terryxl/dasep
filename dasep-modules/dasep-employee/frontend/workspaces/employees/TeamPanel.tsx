@@ -54,6 +54,8 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask }: {
       listRunning: (id) => rpc.teamChatRunning(id),
       followup: (input) =>
         rpc.teamChatFollowup(input.teamId, input.content, input.targetEmployeeId, ownerNick).then((r) => ({ queued: r.queued })),
+      // 群聊叫停（2026-11-06 方案 A·③）：唤醒占位行「停止」→ 打断该员工当前轮
+      interrupt: (input) => rpc.teamChatInterrupt(input.teamId, input.employeeId),
       // 群聊 Router（2026-11-03）：目标不可用回执上的「转交」= 交给 Lead 判定
       transfer: (input) => rpc.teamChatTransfer(input.teamId, input.content, ownerNick).then((r) => ({ transferred: r.transferred })),
       queue: (id) => rpc.teamChatQueue(id).then((r) => r.groups),

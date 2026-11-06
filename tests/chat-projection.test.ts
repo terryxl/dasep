@@ -201,8 +201,8 @@ describe('工具配对与中断收敛', () => {
   })
 })
 
-describe('surfaceOp=replace（compact 折叠）', () => {
-  it('区间内节点被过滤；区间外保留', () => {
+describe('surfaceOp=replace（用户删除折叠）', () => {
+  it('message-delete 载体的 replace：区间内节点被过滤；区间外保留', () => {
     const base = [
       turnStart(1),
       userMsg('旧问题一'),
@@ -212,10 +212,12 @@ describe('surfaceOp=replace（compact 折叠）', () => {
       userMsg('新问题'),
       assistantMsg([{ type: 'text', text: '新回答' }]),
     ]
-    // 折叠 [旧问题一, 旧回答一]：replace 挂在 checkpoint user/message 上
-    const checkpoint = userMsg('已压缩的上下文', undefined, { kind: 'compaction' })
-    checkpoint.surfaceOp = { op: 'replace', startSeq: base[1].seq, endSeq: base[2].seq }
-    const events = [...base, checkpoint]
+    // 用户主动删除 [旧问题一, 旧回答一]：replace 挂在 message-delete 载体上（2026-11-06
+    // 收紧：只有用户删除才折叠投影节点；压缩 checkpoint 的 replace 不折——历史照常投影，
+    // 压缩位置由 compactions 分隔线表达）
+    const del = userMsg('删除载体', undefined, { kind: 'dasep-message-delete' })
+    del.surfaceOp = { op: 'replace', startSeq: base[1].seq, endSeq: base[2].seq }
+    const events = [...base, del]
     const p = projectChat(events)
     // 轮 1 的可见节点全被折叠 → 已完成空轮不发射，只剩轮 2
     assert.equal(p.turns.length, 1)
@@ -223,6 +225,25 @@ describe('surfaceOp=replace（compact 折叠）', () => {
     assert.equal(t2.key, 't:2')
     assert.equal(nodesOf(t2, 'user').length, 1)
     assert.equal(nodesOf(t2, 'assistant-step')[0].text, '新回答')
+  })
+
+  it('compact-checkpoint 载体的 replace：不折叠投影节点（2026-11-06 收紧）', () => {
+    const base = [
+      turnStart(1),
+      userMsg('旧问题一'),
+      assistantMsg([{ type: 'text', text: '旧回答一' }]),
+      turnEnd(1, { kind: 'completed' }),
+      turnStart(2),
+      userMsg('新问题'),
+      assistantMsg([{ type: 'text', text: '新回答' }]),
+    ]
+    const cp = userMsg('已压缩的上下文', undefined, { kind: 'compact-checkpoint' })
+    cp.surfaceOp = { op: 'replace', startSeq: base[1].seq, endSeq: base[2].seq }
+    const p = projectChat([...base, cp])
+    // 压缩折叠不再作用于投影：轮 1 照常发射（历史保留，压缩位置由 compactions 表达）
+    assert.equal(p.turns.length, 2)
+    assert.equal(p.turns[0].key, 't:1')
+    assert.equal(nodesOf(p.turns[0], 'assistant-step')[0].text, '旧回答一')
   })
 })
 
@@ -263,7 +284,7 @@ const compactCheckpoint = (id: string, range: { start: number; end: number }, se
 }
 
 describe('compaction/summary（压缩摘要块）', () => {
-  it('summary + checkpoint → 投影出 CompactionSummary，且被折叠轮不发射', () => {
+  it('summary + checkpoint → 投影出 CompactionSummary，被折叠轮历史保留（2026-11-06 收紧）', () => {
     const base = [
       turnStart(1),
       userMsg('旧问题一'),
@@ -285,9 +306,10 @@ describe('compaction/summary（压缩摘要块）', () => {
       compactionEnd(cid),
     ]
     const p = projectChat(events)
-    // 轮 1 被折叠 → 不发射；只剩轮 2
-    assert.equal(p.turns.length, 1)
-    assert.equal(p.turns[0].key, 't:2')
+    // 压缩 replace 不再折投影节点：轮 1 历史照常发射（压缩位置由 compactions 分隔线表达）
+    assert.equal(p.turns.length, 2)
+    assert.equal(p.turns[0].key, 't:1')
+    assert.equal(p.turns[1].key, 't:2')
     // 摘要块 1 个，seq = checkpoint seq，meta 正确
     assert.equal(p.compactions.length, 1)
     const c = p.compactions[0]
@@ -338,9 +360,10 @@ describe('compaction/summary（压缩摘要块）', () => {
     assert.equal(p.compactions[0].shadowedTokenCount, 100)
     assert.equal(p.compactions[1].summary, 's2')
     assert.equal(p.compactions[1].shadowedTokenCount, 200)
-    // 两次折叠把轮 1、轮 2 都折叠掉 → 只剩轮 3
-    assert.equal(p.turns.length, 1)
-    assert.equal(p.turns[0].key, 't:3')
+    // 压缩 replace 不折投影 → 三轮历史全保留；compactions 仍按 seq 升序
+    assert.equal(p.turns.length, 3)
+    assert.equal(p.turns[0].key, 't:1')
+    assert.equal(p.turns[2].key, 't:3')
   })
 
   it('summary 晚于 checkpoint 到达 → 块拿到 null summary（不报错）', () => {
@@ -620,7 +643,7 @@ describe('对象复用签名（引用稳定）', () => {
     assert.equal(nodesOf(p2.turns[0], 'tool-call')[0].resultText, '补拉回的结果')
   })
 
-  it('surfaceOp replace 出现 → replaceEpoch 变化，全部轮重建', () => {
+  it('删除载体的 surfaceOp replace 出现 → replaceEpoch 变化，全部轮重建；压缩 checkpoint 不触发', () => {
     const history = [
       turnStart(1),
       userMsg('问'),
@@ -628,11 +651,26 @@ describe('对象复用签名（引用稳定）', () => {
       turnEnd(1, { kind: 'completed' }),
     ]
     const p1 = projectChat(history)
-    const checkpoint = userMsg('compact', undefined, { kind: 'compaction' })
+    // 压缩 checkpoint 的 replace：不折投影、不触发重建（历史保留，2026-11-06 收紧）
+    const checkpoint = userMsg('compact', undefined, { kind: 'compact-checkpoint' })
     checkpoint.surfaceOp = { op: 'replace', startSeq: history[1].seq, endSeq: history[2].seq }
     const p2 = projectChat([...history, checkpoint], p1.turns)
-    // 轮 1 全部可见节点被折叠 → 不再发射（轮对象从 turns 中消失，谈不上复用）
-    assert.equal(p2.turns.length, 0)
+    assert.equal(p2.turns.length, 1)
+    assert.equal(p2.turns[0], p1.turns[0]) // replaceEpoch 未变 + 内容未变 → 引用复用
+
+    // 删除载体的 replace：历史轮（非最后一轮）节点被折叠 + replaceEpoch 变化 → 轮对象重建
+    const del = userMsg('deleted', undefined, { kind: 'dasep-message-delete' })
+    del.surfaceOp = { op: 'replace', startSeq: history[1].seq, endSeq: history[2].seq }
+    const later = [
+      turnStart(2),
+      userMsg('第二问'),
+      assistantMsg([{ type: 'text', text: '第二答' }]),
+      turnEnd(2, { kind: 'completed' }),
+    ]
+    const p3 = projectChat([...history, ...later, del], p2.turns)
+    // 轮 1 可见节点全部被折叠 → 不发射；轮 2 保留
+    assert.equal(p3.turns.length, 1)
+    assert.equal(p3.turns[0].key, 't:2')
   })
 })
 
@@ -828,5 +866,65 @@ describe('本轮模型（request/header → TurnProjection.model）', () => {
     const p2 = projectChat([...base, reqHeader('zhipu', 'GLM-4.7-Flash')], p1.turns)
     assert.notEqual(p2.turns[0], p1.turns[0])
     assert.equal(p2.turns[0]?.model?.model, 'GLM-4.7-Flash')
+  })
+})
+
+describe('assistant 正文杂散标签剥离（2026-11-06 问题4，真源 session-9bcb88a5）', () => {
+  it('正文块整块只有 </think> → 剥完为空，不投影成节点（只剩思考时仍投影）', () => {
+    const events = [
+      turnStart(1),
+      userMsg('解析代码'),
+      assistantMsg([{ type: 'reasoning', text: '好的，用户让我解析…' }, { type: 'text', text: '</think>\n\n\n' }]),
+      assistantMsg([{ type: 'text', text: '正常回答' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    const steps = nodesOf(p.turns[0], 'assistant-step')
+    assert.equal(steps.length, 2)
+    assert.equal(steps[0].text, '') // </think> 剥掉后正文为空（思考仍保留）
+    assert.equal(steps[1].text, '正常回答')
+  })
+
+  it('正文开头 <ref>\\n</think> 组合剥掉，正文保留；正文中段标签不动', () => {
+    const events = [
+      turnStart(1),
+      userMsg('解析代码'),
+      assistantMsg([{ type: 'text', text: '<ref>\n</think>\n\n以下是代码解析结果：A</think>B' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    const steps = nodesOf(p.turns[0], 'assistant-step')
+    assert.equal(steps.length, 1)
+    assert.equal(steps[0].text, '以下是代码解析结果：A</think>B') // 只剥开头，中段保留
+  })
+})
+
+describe('压缩夹在执行中轮次（2026-11-06 问题1/2 真机复现：replace 覆盖当前轮 user）', () => {
+  it('checkpoint replace 覆盖当前轮 user 消息 → 轮节点、startAt/时长、用量全保留', () => {
+    const head = [
+      turnStart(1),
+      userMsg('代码解析请求'),
+      assistantMsg([{ type: 'reasoning', text: '先想想' }]),
+      toolCall('c1', 'glob', { path: 'x' }),
+      toolResult('c1', '执行成功！'),
+      assistantMsg([{ type: 'text', text: '第一遍完整输出' }]),
+      assistantMsg([{ type: 'text', text: '第二遍输出' }], { usage: { inputTokens: 900, outputTokens: 500, totalTokens: 1400 } }),
+    ]
+    // 压缩折叠前缀把当前轮的 user 消息（head[1].seq）也罩进去（真机 replace [14,492] 复刻）
+    const checkpoint = compactCheckpoint('cp-mid', { start: head[1].seq, end: head[1].seq })
+    const events = [...head, checkpoint, turnEnd(1, { kind: 'completed' })]
+    const p = projectChat(events)
+    assert.equal(p.turns.length, 1)
+    const t = p.turns[0]
+    // user 节点保留（不再被压缩 replace 折掉）→ useTurns 不会产出孤儿 ai 轮
+    assert.equal(nodesOf(t, 'user').length, 1)
+    assert.equal(nodesOf(t, 'assistant-step').length, 3)
+    // 轮时间与用量完整 → 执行块「共用时/共消耗」有数
+    assert.equal(t.startSeq, head[0].seq)
+    assert.ok(t.startAt !== null && t.endAt !== null && t.endAt >= t.startAt)
+    assert.equal(t.usage?.inputTokens, 900)
+    assert.equal(t.usage?.outputTokens, 500)
+    // 压缩分隔线仍投影
+    assert.equal(p.compactions.length, 1)
   })
 })

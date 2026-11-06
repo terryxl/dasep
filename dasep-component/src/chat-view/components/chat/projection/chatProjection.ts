@@ -240,6 +240,25 @@ function reasoningOfContent(content: readonly DshJsonValue[]): string {
   return out.join("\n");
 }
 
+/**
+ * 剥掉 assistant 正文**开头**的杂散 think/ref 标签（2026-11-06 问题4）。
+ *
+ * 真源实锤（session-9bcb88a5 seq 488/498）：intern-s1 会把 `</think>`（有时连同 `<ref>`）
+ * 当正文块吐出来 —— seq 488 的 text 块整块只有 `</think>\n\n\n`，seq 498 的 16596 字正文
+ * 开头是 `<ref>\n</think>\n\n以下是…`。只剥开头（反复剥，覆盖 `<ref>\n</think>` 组合），
+ * 不碰正文中段（代码示例可能出现字面标签）；user 消息不清洗（`<quote>`/`<ref>` 是用户侧
+ * 引用载体）。与 useChatSession#stripStrayAssistantTags 同口径（两份实现，注释互指）。
+ */
+function stripStrayAssistantTags(text: string): string {
+  let s = text.replace(/^[\s]+/, "");
+  for (;;) {
+    const next = s.replace(/^<\/?(?:think|ref)>[\s]*/i, "");
+    if (next === s) break;
+    s = next;
+  }
+  return s;
+}
+
 /** ContentBlock[] 是否含 tool-call 块（assistant 步骤「中间输出」判定）。 */
 function hasToolCallBlock(content: readonly DshJsonValue[]): boolean {
   for (const block of content) {
@@ -423,9 +442,17 @@ export function projectChat(
     const data = asRecord(rec.data);
     if (!data) continue;
 
-    // surfaceOp=replace（compact 折叠前缀）：记录区间，折叠完统一过滤节点。
+    // surfaceOp=replace：**只记录「用户主动删除」载体**的区间（source.kind='dasep-message-delete'），
+    // 折叠完统一过滤节点。压缩 checkpoint 的 replace 不再折投影节点（2026-11-06 收紧）：
+    // 真机自动压缩 replace [14,492] 曾把历史轮 + 执行中轮的 user 节点全折掉 → 执行块
+    // 「共用时 0s、无 token 用量」。历史照常投影，压缩位置由 compactions 分隔线表达；
+    // 与 useChatSession 视图层 / 链路缓冲同口径。
     const op = asRecord(rec.surfaceOp);
-    if (op && asStr(op.op) === "replace") {
+    if (
+      op &&
+      asStr(op.op) === "replace" &&
+      asStr(asRecord(asRecord(data.source))?.kind) === "dasep-message-delete"
+    ) {
       const start = asNum(op.startSeq);
       const end = asNum(op.endSeq);
       if (start !== undefined && end !== undefined) replaceRanges.push({ start, end });
@@ -501,7 +528,10 @@ export function projectChat(
       case "assistant/message": {
         const msg = asRecord(data.message);
         const content = (msg && asArr(msg.content)) ?? [];
-        const text = textOfContent(content);
+        // 正文剥掉开头杂散的 </think>/<ref> 标签（模型把标签当正文吐，2026-11-06 问题4；
+        // 见 stripStrayAssistantTags 注释）。剥完为空 → 走下方「无信息不投影」分支
+        // （如 seq 488 整块只有 </think>，只剩 reasoning 时仍投影为思考步骤）。
+        const text = stripStrayAssistantTags(textOfContent(content));
         const reasoning = reasoningOfContent(content);
         const usage = usageOf(data.usage);
         // 完全无信息（正文/思考皆空且无 usage）→ 不投影、不建轮（保持原语义：空步骤不是轮的开端）。
@@ -639,15 +669,14 @@ export function projectChat(
   }
 
   // surfaceOp replace 过滤：一次性剔除所有落在折叠区间内的节点。
-  // 进行中轮（running）和最后一轮（即使已闭合）的节点不过滤——压缩发生在执行中途时，
-  // 当前轮 / 上一轮已产生的工具调用、思考节点不能被折叠掉，否则用户看到「思考执行」下面全空。
+  // 2026-11-06 收紧后 replaceRanges 只含「用户删除」区间（压缩 checkpoint 不折投影），
+  // 删除必须对所有轮生效——包括最后一轮（用户删除最后一问一答 → 空轮不发射，消息消失）。
+  // 仅保留 running 轮豁免：删除/折叠发生在执行中途时，进行中轮的执行态可见性优先。
   if (replaceRanges.length > 0) {
-    const lastIdx = builders.length - 1;
     for (let bi = 0; bi < builders.length; bi++) {
       const b = builders[bi];
       if (b.nodes.length === 0) continue;
       if (b.status === "running") continue;
-      if (bi === lastIdx) continue;
       const kept = b.nodes.filter(
         (n) => !replaceRanges.some((r) => n.seq >= r.start && n.seq <= r.end),
       );
