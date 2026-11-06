@@ -883,6 +883,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         setCompactionStatus("compacting");
       } else if (type === "compaction/summary") {
         setCompactionStatus("done");
+        // 压缩折叠了旧事件 → 上面有「加载更早消息」的空间，打开入口。
+        setHasMore(true);
       }
       // 工具调用计数（供静默看门狗：有未回收的 tool/call 时用放宽阈值，长命令 / 等审批不算卡死）。
       if (type === "tool/call") pendingToolsRef.current += 1;

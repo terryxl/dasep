@@ -789,9 +789,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               // 会话切换 = 重挂载 = 重新走「打开 → 定位到底」（与壳 Chat 页同口径）
               key={followSessionId ?? 'opening'}
               messages={messageList}
+              compactions={projection.compactions}
               sessionId={chat.sessionId}
               working={chat.working}
               turnRunning={turnRunning}
+              stopped={chat.stopped}
+              hardStopped={chat.hardStopped}
+              retryFailure={chat.retryFailure}
               hasMore={chat.hasMore}
               loadingMore={chat.loadingMore}
               status={opening ? 'loading' : chat.status}

@@ -30,7 +30,7 @@
  *    从模型上下文与视图一并移除该轮的用户消息、模型回答与工具调用）；mock 历史无删除能力。
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ICONS, MarkdownText, McpUiRenderer, type MockUiDefinition } from '@dasep-ai/component'
+import { CompactionDivider, ICONS, MarkdownText, McpUiRenderer, type CompactionSummary, type MockUiDefinition } from '@dasep-ai/component'
 import { splitQuotes, type QuoteRef } from '@dasep-ai/common'
 import styles from './chat-messages.module.scss'
 
@@ -56,6 +56,8 @@ export interface QuoteJumpRequest {
 
 interface EmployeeChatMessagesProps {
   messages: ReadonlyArray<ChatMsg>
+  /** 压缩 checkpoint 分隔线（来自 useChatProjection 的 compactions），按 seq 与消息交错渲染。 */
+  compactions?: CompactionSummary[]
   sessionId: string | null
   /** 是否有正在进行的流式轮次（提交后 → true）。 */
   working: boolean
@@ -76,6 +78,12 @@ interface EmployeeChatMessagesProps {
   error?: string | null
   /** 最近一次提交未产出回复的用户文本（超时后可重试）。 */
   retryableText?: string | null
+  /** 最近一轮是否被用户停止（turn/end reason.kind==='aborted'）；用于显示「回复中断」标记。 */
+  stopped?: boolean
+  /** 最近一轮是否被 host 硬停（连续调用未启用工具达上限）；用于显示「已停止 · 能力受限」标记。 */
+  hardStopped?: boolean
+  /** 限流/请求失败自动重试仍失败（useChatSession 实时状态）；用于显示「回复失败」条。 */
+  retryFailure?: { seq: number; attempt: number; max: number; code: string; message?: string } | null
   /** 加载更早消息。 */
   onLoadMore: () => void
   /** 打开历史失败后重新 follow。 */
@@ -485,7 +493,11 @@ const MessageRow = memo(function MessageRow({
 export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   const {
     messages,
+    compactions = [],
     working,
+    stopped = false,
+    hardStopped = false,
+    retryFailure = null,
     turnRunning = false,
     hasMore,
     loadingMore,
@@ -695,6 +707,11 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   // 同屏，看着像出错。加 !working && !turnRunning 后：等待中不显示；超时/失败后（working
   // 已落 false）保留「重试发送」入口 —— error 条里的「重试」只是重开历史流，不是重发。
   const showRetry = !showError && retryableText != null && retryableText !== '' && !working && !turnRunning
+  // 停止/失败结果态标记（对齐主聊天 ChatHistory）：轮次已结束（非流式）时才显示，避免流式途中误闪。
+  const stoppedIdle = !working && !turnRunning
+  const showStopped = stoppedIdle && stopped === true && !hardStopped
+  const showHardStopped = stoppedIdle && hardStopped === true
+  const showRetryFailure = stoppedIdle && retryFailure != null
   // 历史加载中：替代消息列表渲染骨架屏（两轮「提问 + 回复」占位轮廓 + 呼吸动画，
   // 与主程序「新建对话」ChatHistory 的 HistorySkeleton 同款观感；模块自包含，不复用壳内组件）。
   const showSkel = status === 'loading' && messages.length === 0
@@ -711,25 +728,44 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
         {messages.length === 0 && status === 'ready' && (
           <div className={styles.empty}>暂无消息</div>
         )}
-        {visible.map((m, i) => (
-          <MessageRow
-            key={m.id}
-            msg={m}
-            showHead={m.role !== 'ai' || i === 0 || visible[i - 1]!.role !== 'ai'}
-            executorName={executorName}
-            executorMentionName={mentionName}
-            executorAvatar={avatarNode}
-            onMention={onMention}
-            onQuote={onQuote}
-            showThinking={m.role === 'ai' && (working || turnRunning) && i === lastAiIndex}
-            showEmptyReplyHint={m.role === 'ai' && m.text === '' && (i !== lastAiIndex || !(working || turnRunning))}
-            selectionActive={selMode}
-            selected={selIds.has(m.id)}
-            canDelete={onDelete !== undefined}
-            onToggle={toggleSel}
-            onEnterSelect={enterSelect}
-          />
-        ))}
+        {/* 消息流 + 行内压缩 checkpoint 分隔线：compactions 按 seq 与可见消息交错，
+            渲染在「seq 之后第一条消息」之前；落在末尾则追加到最后。不显示释放 token 数。 */}
+        {(() => {
+          const comps = [...compactions].sort((a, b) => a.seq - b.seq)
+          const out: ReactNode[] = []
+          let ci = 0
+          for (let i = 0; i < visible.length; i++) {
+            const m = visible[i]!
+            while (ci < comps.length && m.seq !== null && comps[ci]!.seq < m.seq) {
+              out.push(<CompactionDivider key={`comp:${comps[ci]!.seq}`} />)
+              ci++
+            }
+            out.push(
+              <MessageRow
+                key={m.id}
+                msg={m}
+                showHead={m.role !== 'ai' || i === 0 || visible[i - 1]!.role !== 'ai'}
+                executorName={executorName}
+                executorMentionName={mentionName}
+                executorAvatar={avatarNode}
+                onMention={onMention}
+                onQuote={onQuote}
+                showThinking={m.role === 'ai' && (working || turnRunning) && i === lastAiIndex}
+                showEmptyReplyHint={m.role === 'ai' && m.text === '' && (i !== lastAiIndex || !(working || turnRunning))}
+                selectionActive={selMode}
+                selected={selIds.has(m.id)}
+                canDelete={onDelete !== undefined}
+                onToggle={toggleSel}
+                onEnterSelect={enterSelect}
+              />,
+            )
+          }
+          while (ci < comps.length) {
+            out.push(<CompactionDivider key={`comp:${comps[ci]!.seq}`} />)
+            ci++
+          }
+          return out
+        })()}
         {/* working 但尚未出现任何 AI 消息（刚提交、首帧未到）：独立 pending 行补位，避免「思考执行中…」空窗。 */}
         {(working || turnRunning) && lastAiIndex === -1 && (
           <div className={styles.pendingRow}>
@@ -757,6 +793,26 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
           <div className={styles.retryBar}>
             <span className={styles.errText}>上次发送未收到回复，可重试</span>
             <button type="button" className={styles.errBtn} onClick={() => void onRetryLastMessage?.()}>重试发送</button>
+          </div>
+        )}
+        {showStopped && (
+          <div className={styles.errBar}>
+            <span className={styles.errText}>回复中断（用户已停止本轮回复）</span>
+          </div>
+        )}
+        {showHardStopped && (
+          <div className={styles.errBar}>
+            <span className={styles.errText}>已停止 · 能力受限</span>
+          </div>
+        )}
+        {showRetryFailure && retryFailure != null && (
+          <div className={styles.errBar}>
+            <span className={styles.errText}>
+              回复失败：
+              {retryFailure.code === 'RATE_LIMIT'
+                ? `模型限流（429），已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍无回复，请稍后重试或更换模型`
+                : `已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍失败${retryFailure.message ? `：${retryFailure.message}` : ''}`}
+            </span>
           </div>
         )}
       </div>

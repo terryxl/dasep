@@ -639,9 +639,15 @@ export function projectChat(
   }
 
   // surfaceOp replace 过滤：一次性剔除所有落在折叠区间内的节点。
+  // 进行中轮（running）和最后一轮（即使已闭合）的节点不过滤——压缩发生在执行中途时，
+  // 当前轮 / 上一轮已产生的工具调用、思考节点不能被折叠掉，否则用户看到「思考执行」下面全空。
   if (replaceRanges.length > 0) {
-    for (const b of builders) {
+    const lastIdx = builders.length - 1;
+    for (let bi = 0; bi < builders.length; bi++) {
+      const b = builders[bi];
       if (b.nodes.length === 0) continue;
+      if (b.status === "running") continue;
+      if (bi === lastIdx) continue;
       const kept = b.nodes.filter(
         (n) => !replaceRanges.some((r) => n.seq >= r.start && n.seq <= r.end),
       );

@@ -516,18 +516,6 @@ export default function ChatHistory({
     const turnCompactions = compactionsByTurn.map.get(id);
     return (
             <Boundary key={id} label={id}>
-            {turnCompactions && turnCompactions.length > 0 && (
-              <>
-                {turnCompactions.map((c) => (
-                  <div key={`comp:${c.seq}`} className={chat.compactionDivider}>
-                    <span className={chat.compactionLine} />
-                    <span className={chat.compactionIcon}>✓</span>
-                    <span className={chat.compactionText}>上下文已压缩</span>
-                    <span className={chat.compactionLine} />
-                  </div>
-                ))}
-              </>
-            )}
             <div className={chat.turn}>
               {turn.userMsg && (
                 <MessageRow
@@ -623,9 +611,32 @@ export default function ChatHistory({
                         {ICONS["stop"]}回复失败：{pt.endMessage ?? "发生未知错误，请稍后重试"}
                       </div>
                     )}
+                    {/* 无 AI 正文 + 非主动停止/错误/中断：归为中断，不留空白。 */}
+                    {!turn.active && !retryFailed && pt?.status !== "aborted" && pt?.status !== "interrupted" && pt?.status !== "error" && (
+                      <div
+                        className={chat.noReplyTip}
+                        aria-label="回复中断"
+                        title="模型未输出最终回复，请稍后重试"
+                      >
+                        {ICONS["stop"]}回复中断：回复被中断，请稍后重试
+                      </div>
+                    )}
                   </>
                 );
               })()}
+              {/* 压缩分隔线放在执行块和 AI 回复之间，不把轮次切成两块。 */}
+              {turnCompactions && turnCompactions.length > 0 && (
+                <>
+                  {turnCompactions.map((c) => (
+                    <div key={`comp:${c.seq}`} className={chat.compactionDivider}>
+                      <span className={chat.compactionLine} />
+                      <span className={chat.compactionIcon}>✓</span>
+                      <span className={chat.compactionText}>上下文已压缩</span>
+                      <span className={chat.compactionLine} />
+                    </div>
+                  ))}
+                </>
+              )}
               {aiMsgVisible(turn.aiMsg) && (
                 <MessageRow
                   msg={turn.aiMsg}
@@ -659,9 +670,12 @@ export default function ChatHistory({
                   totalMs={
                     turn.userMsg && turn.aiMsg
                       ? turn.aiMsg.at.getTime() - turn.userMsg.at.getTime()
-                      : undefined
+                      : (() => {
+                          const p = projectTurnOf(turn);
+                          return p?.startAt && p?.endAt ? p.endAt - p.startAt : undefined;
+                        })()
                   }
-                  startTs={turn.userMsg?.at.getTime()}
+                  startTs={turn.userMsg?.at.getTime() ?? projectTurnOf(turn)?.startAt}
                   // 纯文本轮（无工具/无中间输出）也强制显示「思考执行」头行；欢迎语轮（无用户提问）不显示。
                   alwaysShow={turn.userMsg != null}
                   onLoadChain={onLoadChain}
@@ -922,28 +936,6 @@ export default function ChatHistory({
       )}
       {renderHistory ? (
         <>
-          {compactionStatus && (
-            <div className={chat.compactionDivider}>
-              <span className={chat.compactionLine} />
-              <span className={chat.compactionIcon}>
-                {compactionStatus === "compacting" ? (
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"block"}}>
-                    <rect x="2" y="3" width="12" height="3" rx="0.5" opacity="0.35" />
-                    <rect x="2" y="10" width="12" height="3" rx="0.5" opacity="0.35" />
-                    <path d="M8 1v4M6.2 3.2L8 5l1.8-1.8" />
-                  </svg>
-                ) : compactionStatus === "done" ? "✓" : "✕"}
-              </span>
-              <span className={chat.compactionText}>
-                {compactionStatus === "compacting"
-                  ? "上下文压缩中"
-                  : compactionStatus === "done"
-                    ? "上下文已压缩"
-                    : "上下文压缩失败，稍后再试"}
-              </span>
-              <span className={chat.compactionLine} />
-            </div>
-          )}
         <VirtualTurnList
           items={viewTurns}
           renderItem={renderTurn}
@@ -1857,21 +1849,7 @@ const MessageRow = memo(function MessageRow({
           usage={usage}
           modelName={pt?.model?.model ?? null}
         />
-        {(() => {
-          const bodyText = showTrans && translation !== null ? translation : parsed.body;
-          if (bodyText.trim() !== "") {
-            return <div className={chat.bubble} onMouseUp={onBubbleMouseUp}>{renderText(bodyText)}</div>;
-          }
-          // 正文为空且本轮已结束：兜底显示「未产生文字回复」，不留空白气泡。
-          if (!active && !isStreaming) {
-            return (
-              <div className={`${chat.bubble} ${chat.noReplyBody}`} onMouseUp={onBubbleMouseUp}>
-                本轮未产生文字回复
-              </div>
-            );
-          }
-          return null;
-        })()}
+        <div className={chat.bubble} onMouseUp={onBubbleMouseUp}>{renderText(showTrans && translation !== null ? translation : parsed.body)}</div>
         {/* MCP UI（mock 阶段）：本轮命中 mock 注册表 → 在模型输出正文后附加交互面板（含悬停放大弹出）。
             仅 AI 消息渲染（user 消息的 processGroups 恒空，此处不命中）。 */}
         {mockUiDef && (

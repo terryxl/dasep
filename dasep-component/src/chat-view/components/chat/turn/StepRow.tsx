@@ -135,12 +135,10 @@ function StepRow({
         onKeyDown={(e) => e.key === "Enter" && setOpen((o) => !o)}
       >
         <span className={chat.execIcon}>{meta.icon}</span>
-        <span>{title}</span>
-        {!open && replyPreview !== "" && (
-          <>
-            <span className={chat.thinkingSep}>·</span>
-            <span className={chat.thinkingPreview}>{replyPreview}</span>
-          </>
+        {step.kind === "reply" ? (
+          <span className={chat.thinkingPreview}>{replyPreview || title}</span>
+        ) : (
+          <span>{title}</span>
         )}
       </div>
       {open && stepBody}
