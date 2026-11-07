@@ -58,7 +58,7 @@
  */
 
 import { employeeDenyTools, effectiveEmployeeTools, narrowestSandboxMode, normalizeCapabilityAllowlist, SKILL_TOOL_NAME, buildEmployeePromptSections, DEFAULT_EMPLOYEE_CAPABILITIES, type EmployeePromptSkill } from './domain/index.ts'
-import { getDefaultLogger, getSandboxMode, loadPermissionMatrix, setSandboxMode } from '@dasep-ai/common'
+import { getDefaultLogger, getSandboxMode, loadPermissionMatrix, setSandboxMode, logCatch } from '@dasep-ai/common'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
 // P1-1：群聊聊天室入库上限参数化（现读配置，与模块后端 index.ts 装配同款）。
@@ -320,7 +320,8 @@ async function mirrorTeamChainBase(
         let chars = 0
         try {
           chars = JSON.stringify(t)?.length ?? 0
-        } catch {
+        } catch (err) {
+          logCatch(log(), { ...WHERE, fn: 'mirrorTeamChainBase.stringifyTool' }, err)
           chars = 0
         }
         const name = typeof (t as { name?: unknown })?.name === 'string' ? String((t as { name?: unknown }).name) : '(未命名)'
@@ -1290,16 +1291,14 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               Array.isArray(result.tools) ? (result.tools as unknown[]) : undefined,
             )
           } catch (errChain) {
-            log().warn('链路底座镜像失败（fail-open，不影响装配）', { ...WHERE, fields: { sessionId, error: String(errChain) } })
+            // 参考 employee-session-service.ts：异常统一 logCatch（error 级 + stack + 文件/函数坐标）。
+            logCatch(log(), { ...WHERE, fn: 'assemble.mirrorTeamChainBase' }, errChain, { sessionId })
           }
           return result
         } catch (err) {
           // 失败绝不打断装配：退回 next() 的原装配结果（= 主程序提示词，员工这一轮「退化」成普通会话）。
           // 注意：这时员工仍受 restrict / 白名单约束，只是提示词口径不对 —— 属可观测的降级，不是越权。
-          log().warn('员工提示词装配失败（本轮退回主程序提示词）', {
-            ...WHERE,
-            fields: { error: String(err) },
-          })
+          logCatch(log(), { ...WHERE, fn: 'assemble' }, err)
           return next()
         }
       }),
@@ -1453,7 +1452,10 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     if (text === '') {
       // 2026-10-31 可观测性：此前静默 return，「回复为什么没进群」查无对证。
       // end 帧已到但聚合为空 = chunk 帧一个 text-delta 都没聚合到（帧形状/监听问题）。
-      log().warn('员工回复捕获：end 已到但聚合文本为空（未回写）', { ...WHERE, fields: { sessionId, key } })
+      log().error('员工回复捕获：end 已到但聚合文本为空（未回写）', {
+        where: 'dasep-employee/employee-assembly#flushReply',
+        fields: { sessionId, key, reason: 'empty-aggregation' },
+      })
       return
     }
     void (async () => {
@@ -1488,7 +1490,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                         outputChars: b.outputChars,
                     }),
             }).catch((err: unknown) => {
-              log().warn('员工回复蒸馏失败（不影响回复回发）', { ...WHERE, fields: { sessionId, error: String(err) } })
+              logCatch(log(), { ...WHERE, fn: 'flushReply.distillFromTurn' }, err, { sessionId })
             })
         }
         // S25 回发出站：有 IM 会话路由 → 入 outbox（dasep-im 模块轮询回发外部）。
@@ -1524,7 +1526,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           }
         } catch (err3) {
           // fail-open：镜像失败绝不阻断回复回写（可见性优先）
-          log().warn(`员工回复镜像 SQLite 失败（fail-open，不阻断回写）：${String(err3)}`, { ...WHERE, fields: { sessionId } })
+          logCatch(log(), { ...WHERE, fn: 'flushReply.mirrorSessionMessage' }, err3, { sessionId })
         }
         try {
           const sink = await flushEmployeeReplyToChat(
@@ -1548,10 +1550,26 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           } else if (sink.reason !== undefined && sink.reason !== '空文本') {
             // 用 info（而不是 debug）：这是「员工回了但群里没看到」的唯一可观测线索。
             log().info(`员工回复未回写聊天室（${sink.reason}）`, { ...WHERE, fields: { sessionId } })
+            // 2026-11-07：回写异常 = 这一轮的回复丢了，不能只躺在日志里。
+            // 走与 turn/end 终态同一条群聊路由补一条状态行（仅 written=false，不会双发）。
+            if (sink.reason === '回写异常') {
+              try {
+                await flushTeamAgentStatus(
+                  {
+                    sessionStore: sessionStore!, employees: employeeStore!, teams: teamStore!,
+                    chat: chatStore!, audit: auditStore!, leadIntents: leadIntentStore!, taskBoard: taskBoardStore,
+                  },
+                  sessionId,
+                  { kind: 'reply-error', message: '回复失败：回复回写聊天室异常，请重试' },
+                )
+              } catch (statusErr) {
+                logCatch(log(), { ...WHERE, fn: 'flushReply.replyErrorFallback' }, statusErr, { sessionId })
+              }
+            }
           }
         } catch (err2) {
           // 回写失败绝不阻断会话（只丢可见性，不影响员工产出）
-          log().warn(`员工回复回写聊天室失败：${String(err2)}`, { ...WHERE, fields: { sessionId } })
+          logCatch(log(), { ...WHERE, fn: 'flushReply.flushEmployeeReplyToChat' }, err2, { sessionId })
         }
         // S26b Lead 意图回填：该会话是团队 Lead 且有待判定的意图（awaiting）→ markReplied 补
         // reply_text 并置 pending（employee 模块 2s 轮询解析 @ → 落板指派 / 讨论回发聊天室）。
@@ -1565,10 +1583,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           })
         }
       } catch (err) {
-        log().warn('员工回复回发登记失败（跳过本次回发）', {
-          ...WHERE,
-          fields: { sessionId, error: String(err) },
-        })
+        logCatch(log(), { ...WHERE, fn: 'flushReply' }, err, { sessionId })
       }
     })()
     // 延迟清理聚合状态（1 分钟后释放；同 turn 不再复用）。
@@ -1694,7 +1709,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
         }
       } catch (err) {
         // 捕获器绝不抛：不影响装配链。
-        log().warn('员工回复捕获器处理帧失败（忽略，不影响装配链）', { ...WHERE, fields: { error: String(err) } })
+        logCatch(log(), { ...WHERE, fn: 'assistantStreamCapture' }, err)
       }
     }) as never,
     { global: true } as never,
@@ -1725,7 +1740,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
         }
       } catch (err) {
         // 补偿绝不抛：不影响装配链。
-        log().warn('会话销毁补偿（disposed flush）失败（忽略，不影响装配链）', { ...WHERE, fields: { error: String(err) } })
+        logCatch(log(), { ...WHERE, fn: 'agentDisposedFlush' }, err)
       }
     }) as never,
     { global: true } as never,
@@ -1797,28 +1812,45 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           const marker = describeAgentStatusFromTurnEnd(reason?.reason ?? reason, statusRetryInfo.get(sid))
           statusRetryInfo.delete(sid)
           if (marker === null) return
+          // 终态故障（错误 / 中断 / 截断）落 error 日志，与群里/单聊里看到的行内块一一对照。
+          log().error('员工会话轮次终态（回复失败 / 中断 / 截断）', {
+            where: 'dasep-employee/employee-assembly#session/event',
+            fields: { sessionId: sid, markerKind: marker.kind, message: marker.message },
+          })
           void (async () => {
-            const deps = await statusDeps()
-            if (deps === undefined) return
-            if (!(await isEmployeeSession(sid))) return
-            await flushTeamAgentStatus(deps, sid, marker)
+            try {
+              const deps = await statusDeps()
+              if (deps === undefined) return
+              if (!(await isEmployeeSession(sid))) return
+              await flushTeamAgentStatus(deps, sid, marker)
+            } catch (err) {
+              logCatch(log(), { ...WHERE, fn: 'sessionEvent.turnEnd' }, err, { sessionId: sid, markerKind: marker.kind })
+            }
           })()
           return
         }
-        // user/message：只有压缩 checkpoint（surfaceOp=replace + source.kind=compact-checkpoint）算终态。
+        // user/message：压缩 checkpoint（surfaceOp=replace + source.kind=compact-checkpoint）。
+        // 2026-11-07 口径：**模型自动压缩完全静默** —— 不往群里写 compacted 状态行、单聊不画
+        // 分隔线（前端按 CompactionSummary.origin 只放行 manual）。只留 info 日志，排查「上下文
+        // 什么时候被压过 / 历史为什么变短」有据可查，对话里零打扰。
         const op = (ev as { surfaceOp?: unknown }).surfaceOp as { op?: unknown } | undefined
         const source = ((ev as { data?: unknown }).data as { source?: unknown } | undefined)?.source as { kind?: unknown } | undefined
         if (op?.op === 'replace' && source?.kind === 'compact-checkpoint') {
           void (async () => {
-            const deps = await statusDeps()
-            if (deps === undefined) return
-            if (!(await isEmployeeSession(sid))) return
-            await flushTeamAgentStatus(deps, sid, { kind: 'compacted' })
+            try {
+              if (!(await isEmployeeSession(sid))) return
+              log().info('上下文自动压缩完成（静默，不产生对话消息）', {
+                where: 'dasep-employee/employee-assembly#session/event',
+                fields: { sessionId: sid, surfaceOp: 'replace', source: 'compact-checkpoint' },
+              })
+            } catch (err) {
+              logCatch(log(), { ...WHERE, fn: 'sessionEvent.autoCompaction' }, err, { sessionId: sid })
+            }
           })()
         }
       } catch (err) {
         // 捕获器绝不抛：不影响会话事件链。
-        log().warn('Agent 状态捕获器处理事件失败（忽略，不影响会话）', { ...WHERE, fields: { error: String(err) } })
+        logCatch(log(), { ...WHERE, fn: 'sessionEvent' }, err)
       }
     }) as never,
   )

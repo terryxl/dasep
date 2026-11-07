@@ -13,6 +13,7 @@
  *   另：`messagesRef` 供 loadMore 取「当前最旧消息」而不把 messages 拉进依赖。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import type { MockUiDefinition } from '@dasep-ai/component'
 import type { TeamChatChainWire, TeamChatRunningWire, TeamTaskWire } from '../services/employee.rpc'
 
@@ -89,6 +90,8 @@ export interface TeamChatSender {
     name: string
 }
 
+const log = () => getDefaultLogger('dasep-employee.team-chat')
+
 export const TEAM_CHAT_PAGE = 50
 
 /**
@@ -134,7 +137,10 @@ export function useTeamChat(
     /** 拉一次运行中名单（失败静默 = 视为无人运行，追加能力自动退化为直发）。 */
     const refreshRunning = useCallback(() => {
         if (transport.listRunning === undefined) return
-        transport.listRunning(teamId).then((rows) => setRunning(rows)).catch(() => setRunning([]))
+        transport.listRunning(teamId).then((rows) => setRunning(rows)).catch((err: unknown) => {
+            logCatch(log(), { file: 'dasep-modules/dasep-employee/frontend/workspaces/employees/team-chat/useTeamChat.ts', fn: 'refreshRunning' }, err, { teamId })
+            setRunning([])
+        })
     }, [teamId, transport])
 
     /**
@@ -160,8 +166,9 @@ export function useTeamChat(
                 const fresh = rows.filter((m) => !seen.has(m.id))
                 return fresh.length === 0 ? prev : [...prev, ...fresh]
             })
-        } catch {
-            /* 轮询失败静默，下轮重试 */
+        } catch (err) {
+            // 轮询失败仍「静默」于界面（下轮重试），但必须落日志 —— 不再吞掉异常。
+            logCatch(log(), { file: 'dasep-modules/dasep-employee/frontend/workspaces/employees/team-chat/useTeamChat.ts', fn: 'pollMessages' }, err, { teamId, after })
         } finally {
             pollingRef.current = false
         }

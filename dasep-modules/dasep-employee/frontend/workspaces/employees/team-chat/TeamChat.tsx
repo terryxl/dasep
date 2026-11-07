@@ -702,6 +702,8 @@ export function TeamChat(props: TeamChatProps) {
                     // Agent 状态标记（2026-11-06 方案 A）：终态/压缩 → 居中状态行（不进气泡）。
                     const agentStatus = parseAgentStatus(m.content)
                     if (agentStatus !== null) {
+                        // 2026-11-07：压缩完全静默 —— 历史库里旧的 compacted 状态行也不再渲染。
+                        if (agentStatus.kind === 'compacted') return null
                         const statusName =
                             m.senderKind === 'employee'
                                 ? (members?.find((mm) => mm.id === m.senderId)?.name ?? (m.senderName !== '' ? m.senderName : '成员'))

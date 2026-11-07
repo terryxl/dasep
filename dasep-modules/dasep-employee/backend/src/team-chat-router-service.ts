@@ -85,7 +85,7 @@ export function createTeamChatRouterService(deps?: { llm?: () => DistillLlm | nu
             }
             const verdict = parseRouterVerdict(raw, input.roster)
             if (verdict === null) {
-                log().warn('Router L1 输出无法解析（回落 Lead 判定）', {
+                log().error('Router L1 输出无法解析（回落 Lead 判定）', {
                     where: `${WHERE.file}#route`,
                     fields: { teamId: input.teamId, chars: input.text.length, raw: raw.slice(0, 200) },
                 })

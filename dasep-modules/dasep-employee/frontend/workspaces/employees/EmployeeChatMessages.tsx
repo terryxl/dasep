@@ -702,19 +702,43 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   }, [jump, flashClass])
 
   const showError = status === 'error'
-  // 「上次发送未收到回复，可重试」只在**本轮已结束但没等到回复**时出现（2026-11-04）：
-  // retryableText 在提交成功瞬间就置位、收到回复才清 —— 旧实现等待期间横幅与「回答中…」
-  // 同屏，看着像出错。加 !working && !turnRunning 后：等待中不显示；超时/失败后（working
-  // 已落 false）保留「重试发送」入口 —— error 条里的「重试」只是重开历史流，不是重发。
-  const showRetry = !showError && retryableText != null && retryableText !== '' && !working && !turnRunning
-  // 停止/失败结果态标记（对齐主聊天 ChatHistory）：轮次已结束（非流式）时才显示，避免流式途中误闪。
-  const stoppedIdle = !working && !turnRunning
-  const showStopped = stoppedIdle && stopped === true && !hardStopped
-  const showHardStopped = stoppedIdle && hardStopped === true
-  const showRetryFailure = stoppedIdle && retryFailure != null
   // 历史加载中：替代消息列表渲染骨架屏（两轮「提问 + 回复」占位轮廓 + 呼吸动画，
   // 与主程序「新建对话」ChatHistory 的 HistorySkeleton 同款观感；模块自包含，不复用壳内组件）。
   const showSkel = status === 'loading' && messages.length === 0
+  /**
+   * 2026-11-07：所有异常 / 错误 / 中断统一成「绑定出错那一轮」的行内块（对齐主程序
+   * ChatHistory 的 noReplyTip），不再在列表底部堆 errBar，也不弹 toast。它是消息流里的
+   * 一行终态说明，**不落库、不是消息气泡**；刷新后由同一份会话状态重算。
+   * 轮次未结束（流式/执行中）一律不显示，避免中途误闪。
+   */
+  const stoppedIdle = !working && !turnRunning
+  const terminal: { kind: 'error' | 'neutral'; text: string; retry?: () => void } | null = (() => {
+    if (showError) return { kind: 'error', text: error ?? '加载失败', retry: onRetryOpen }
+    if (!stoppedIdle) return null
+    if (retryFailure != null) {
+      return {
+        kind: 'error',
+        text: retryFailure.code === 'RATE_LIMIT'
+          ? `模型限流（429），已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍无回复，请稍后重试或更换模型`
+          : `已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍失败${retryFailure.message ? `：${retryFailure.message}` : ''}`,
+      }
+    }
+    if (hardStopped === true) return { kind: 'error', text: '已停止 · 能力受限' }
+    if (stopped === true) return { kind: 'neutral', text: '回复中断' }
+    if (retryableText != null && retryableText !== '') {
+      return { kind: 'neutral', text: '上次发送未收到回复，可重试', retry: onRetryLastMessage }
+    }
+    return null
+  })()
+  /** 终态块挂在哪一轮之后：优先 retryFailure.seq 对应的提问，否则最后一条用户消息。 */
+  const terminalAnchorIndex = (() => {
+    if (retryFailure != null) {
+      const idx = visible.findIndex((m) => m.seq === retryFailure.seq && m.role === 'user')
+      if (idx >= 0) return idx
+    }
+    for (let i = visible.length - 1; i >= 0; i--) if (visible[i]!.role === 'user') return i
+    return -1
+  })()
 
   return (
     <div className={styles.wrap}>
@@ -731,9 +755,23 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
         {/* 消息流 + 行内压缩 checkpoint 分隔线：compactions 按 seq 与可见消息交错，
             渲染在「seq 之后第一条消息」之前；落在末尾则追加到最后。不显示释放 token 数。 */}
         {(() => {
-          const comps = [...compactions].sort((a, b) => a.seq - b.seq)
+          // 2026-11-07：模型自动压缩完全静默（对齐主程序 chatProjection 的 origin 分流），
+          // 只有轮外手动 /compact 才画分隔线；无 origin 的旧数据一律不显示。
+          const comps = compactions.filter((c) => c.origin === 'manual').sort((a, b) => a.seq - b.seq)
           const out: ReactNode[] = []
           let ci = 0
+          const terminalNode = terminal === null ? null : (
+            <div
+              key="terminal"
+              className={`${styles.noReplyTip} ${terminal.kind === 'error' ? styles.noReplyTipError : ''}`}
+              aria-label={terminal.kind === 'error' ? '回复失败' : '回复中断'}
+            >
+              <span className={styles.noReplyTipText}>{terminal.text}</span>
+              {terminal.retry !== undefined && (
+                <button type="button" className={styles.errBtn} onClick={() => terminal.retry?.()}>重试</button>
+              )}
+            </div>
+          )
           for (let i = 0; i < visible.length; i++) {
             const m = visible[i]!
             while (ci < comps.length && m.seq !== null && comps[ci]!.seq < m.seq) {
@@ -759,11 +797,15 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
                 onEnterSelect={enterSelect}
               />,
             )
+            // 终态行内块紧跟出错那一轮，不落在列表底部。
+            if (i === terminalAnchorIndex && terminalNode !== null) out.push(terminalNode)
           }
           while (ci < comps.length) {
             out.push(<CompactionDivider key={`comp:${comps[ci]!.seq}`} />)
             ci++
           }
+          // 没有可见轮次可挂（或该轮不在当前窗口）→ 落到时间线末尾。
+          if (terminalAnchorIndex < 0 && terminalNode !== null) out.push(terminalNode)
           return out
         })()}
         {/* working 但尚未出现任何 AI 消息（刚提交、首帧未到）：独立 pending 行补位，避免「思考执行中…」空窗。 */}
@@ -781,40 +823,8 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
             </div>
           </div>
         )}
-        {showError && (
-          <div className={styles.errBar}>
-            <span className={styles.errText}>{error ?? '加载失败'}</span>
-            {onRetryOpen && (
-              <button type="button" className={styles.errBtn} onClick={onRetryOpen}>重试</button>
-            )}
-          </div>
-        )}
-        {showRetry && (
-          <div className={styles.retryBar}>
-            <span className={styles.errText}>上次发送未收到回复，可重试</span>
-            <button type="button" className={styles.errBtn} onClick={() => void onRetryLastMessage?.()}>重试发送</button>
-          </div>
-        )}
-        {showStopped && (
-          <div className={styles.errBar}>
-            <span className={styles.errText}>回复中断（用户已停止本轮回复）</span>
-          </div>
-        )}
-        {showHardStopped && (
-          <div className={styles.errBar}>
-            <span className={styles.errText}>已停止 · 能力受限</span>
-          </div>
-        )}
-        {showRetryFailure && retryFailure != null && (
-          <div className={styles.errBar}>
-            <span className={styles.errText}>
-              回复失败：
-              {retryFailure.code === 'RATE_LIMIT'
-                ? `模型限流（429），已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍无回复，请稍后重试或更换模型`
-                : `已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍失败${retryFailure.message ? `：${retryFailure.message}` : ''}`}
-            </span>
-          </div>
-        )}
+        {/* 2026-11-07：异常 / 错误 / 中断已改为绑定轮次的行内块（见上方 terminalNode），
+            底部不再堆 errBar；加载失败同样走 terminal，保证所有异常都在回复流内呈现。 */}
       </div>
       {/* 多选操作条（2026-11-01，对齐主程序 MessageSelectionBar）：贴底全宽、左「已选 N 条」、
           右红色胶囊「删除」、最右 ✕ 关闭。 */}

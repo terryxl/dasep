@@ -1849,10 +1849,7 @@ export function employeeChannelMethods(
                 })
               }
             } catch (err) {
-              log().warn('长消息摘要兜底 LLM 失败（回落硬截断投喂）', {
-                where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.fallback',
-                fields: { teamId, chars: content.length, error: String(err) },
-              })
+              logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.longMessageFallback' }, err, { teamId, chars: content.length })
             }
           }
           // 花名册：团队成员 ∪ 全库在职员工（与 IM 入口 / Lead 意图消费者口径一致）。
@@ -1886,9 +1883,7 @@ export function employeeChannelMethods(
               }
             } catch (err) {
               // 全库名单取不到 → 退回「仅成员」旧语义（不阻断聊天室发送）。
-              log().warn(`群聊全库花名册读取失败，@ 匹配退化为团队内：${String(err)}`, {
-                where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.roster',
-              })
+              logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.roster' }, err, { teamId })
             }
           }
           // Router 配置只看模块级「助理」tab（2026-11-03 用户口径：Router 是看门狗/助理的配置，
@@ -2146,6 +2141,8 @@ export function employeeChannelMethods(
             } catch (err) {
               // 投喂失败不阻断聊天室发送（消息已落 SQLite）
               logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.toLead' }, err, { teamId, leadEmployeeId: lead.leadEmployeeId })
+              // 2026-11-07：消息已落库却没人接 = 群里必须有回执，否则用户以为发出去就有人办。
+              await say('消息已发送，但转交团队 Lead 失败（后台异常），请重新发送或直接 @ 指定员工。')
             }
           }
 
@@ -2312,11 +2309,14 @@ export function employeeChannelMethods(
         try {
           cancelledTurn = sessionService.cancelTurn(r.sessionId)
         } catch (err) {
-          // 单个打断失败不阻断其余人（continue 语义），记 warn 便于排查。
-          log().warn('群聊叫停打断轮次失败（继续处理其他人）', {
-            where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatInterrupt.cancel',
-            fields: { teamId, employeeId: r.employeeId, sessionId: r.sessionId, error: String(err) },
-          })
+          // 单个打断失败不阻断其余人（continue 语义）。
+          logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatInterrupt.cancel' }, err, { teamId, employeeId: r.employeeId, sessionId: r.sessionId })
+          // 叫停没成功 = 用户以为停了、实际还在跑，必须在群里回一句（异常以回复展示）。
+          try {
+            await chatStore.send({ teamId, senderKind: 'human', senderId: SYSTEM_USER_ID, senderName: '助理', content: `叫停失败（员工 ${r.employeeId}），本轮可能仍在运行，请重试。` })
+          } catch (sayErr) {
+            logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatInterrupt.notice' }, sayErr, { teamId, employeeId: r.employeeId })
+          }
         }
         // 摘运行登记（sessionId 匹配才摘，防误摘下一轮）：唤醒占位行随即消失。
         runningTurns?.clear(r.employeeId, r.sessionId)

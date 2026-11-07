@@ -31,7 +31,7 @@
  */
 import type { EmployeeDetail, EmployeeSession, IEmployeeStore, ITeamStore, IChatMessageStore, IAuditStore, IEmployeeSessionStore, ITaskBoardStore } from './domain/index.ts'
 import type { ILeadIntentStore } from './db/index.ts'
-import { getDefaultLogger } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { encodeAgentStatus, type AgentStatusMarker } from '@dasep-ai/common'
 import { RUNNING_TURN_TTL_MS } from './employee-running-turns.ts'
 
@@ -277,16 +277,16 @@ export async function flushEmployeeReplyToChat(
               })
             } catch (rErr) {
               // 推理消息写失败绝不阻断（正文已经写了，只是少一条过程记录）
-              log().warn('员工推理链路回写失败（忽略）', { where: WHERE, fields: { sessionId, error: String(rErr) } })
+              logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-reply.ts', fn: 'flushEmployeeReplyToChat.reasoning' }, rErr, { sessionId })
             }
           }
         }
         return { written: true }
     } catch (err) {
         // 回写失败绝不阻断会话：记 error 日志后按「未写入」返回（调用方无需再处理）。
-        log().error('员工回复回写异常（已忽略，不影响会话）', {
-            where: WHERE,
-            fields: { sessionId, chars: typeof rawText === 'string' ? rawText.length : 0, error: err instanceof Error ? err.message : String(err) },
+        logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-reply.ts', fn: 'flushEmployeeReplyToChat' }, err, {
+            sessionId,
+            chars: typeof rawText === 'string' ? rawText.length : 0,
         })
         return { written: false, reason: '回写异常' }
     }
@@ -397,9 +397,9 @@ export async function flushTeamAgentStatus(
         return true
     } catch (err) {
         // 状态标记写失败绝不阻断（只是少一条终态可见性，回复主链路不受影响）。
-        log().warn('Agent 状态标记回写失败（忽略，不影响会话）', {
-            where: WHERE,
-            fields: { sessionId, markerKind: marker.kind, error: err instanceof Error ? err.message : String(err) },
+        logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-reply.ts', fn: 'flushTeamAgentStatus' }, err, {
+            sessionId,
+            markerKind: marker.kind,
         })
         return false
     }

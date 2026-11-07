@@ -54,7 +54,7 @@ import {
   createRpcClient,
 } from '@dasep-ai/component'
 import type { MockUiDefinition, TaskPlanCardTask } from '@dasep-ai/component'
-import { encodeQuotes, type QuoteRef } from '@dasep-ai/common'
+import { encodeQuotes, getDefaultLogger, logCatch, type QuoteRef } from '@dasep-ai/common'
 import { parseEmployeeModuleSettings } from '@domain/index'
 import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
@@ -127,6 +127,8 @@ function quoteKeyOf(q: QuoteRef): string {
  * `rebuilt`；不记住「已看过」就会每次进对话都弹一遍。纯展示偏好 → localStorage，
  * 只留最近 30 条，避免无限增长（同「置顶」的处理口径）。
  */
+const log = () => getDefaultLogger('dasep-employee.chat-panel')
+
 const REBUILD_SEEN_KEY = 'dasep.employee-workspace.rebuild-seen'
 const REBUILD_SEEN_MAX = 30
 
@@ -137,8 +139,9 @@ function readRebuildSeen(): Set<string> {
     const arr: unknown = JSON.parse(raw)
     if (!Array.isArray(arr)) return new Set()
     return new Set(arr.filter((x): x is string => typeof x === 'string'))
-  } catch {
+  } catch (err) {
     // 损坏/被禁用（隐私模式）→ 当作没看过；不影响会话本身。
+    logCatch(log(), { file: 'dasep-modules/dasep-employee/frontend/workspaces/employees/ChatPanel.tsx', fn: 'readRebuildSeen' }, err)
     return new Set()
   }
 }
@@ -149,8 +152,9 @@ function markRebuildSeen(sessionId: string): Set<string> {
   const trimmed = Array.from(next).slice(-REBUILD_SEEN_MAX)
   try {
     window.localStorage.setItem(REBUILD_SEEN_KEY, JSON.stringify(trimmed))
-  } catch {
+  } catch (err) {
     // 存不进去也不阻断（当前这轮仍是「看过」，靠 state 生效）。
+    logCatch(log(), { file: 'dasep-modules/dasep-employee/frontend/workspaces/employees/ChatPanel.tsx', fn: 'markRebuildSeen' }, err, { sessionId })
   }
   return new Set(trimmed)
 }
@@ -586,8 +590,9 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     try {
       const cfg = (await configClient.getDesktopConfig()) as Record<string, unknown>
       followupMode = parseEmployeeModuleSettings(cfg.employeeModule).chat.followupMode
-    } catch {
+    } catch (err) {
       // config 桥抖动 → 用默认打断（人发消息的语义），与后端回落一致，不阻断发送。
+      logCatch(log(), { file: 'dasep-modules/dasep-employee/frontend/workspaces/employees/ChatPanel.tsx', fn: 'sendMessage.followupMode' }, err)
     }
     const accepted = await chat.submit(payload, { mode: followupMode })
     if (!accepted) {

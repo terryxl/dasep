@@ -435,6 +435,30 @@
   opacity: 0.8;
 }
 
+/* ── 轮次终态行内块（2026-11-07，对齐主程序 ChatHistory.noReplyTip）──
+   挂在出错那一轮的提问/回复之后，不是底部横幅，也不是落库消息。 */
+.noReplyTip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-tertiary, #888);
+  background: rgba(136, 136, 136, 0.1);
+}
+.noReplyTipError {
+  color: #e5484d;
+  background: rgba(229, 72, 77, 0.1);
+}
+.noReplyTipText {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* 引用条「定位回原消息」时的高亮一闪（由组件直接挂 class，1.2s 后摘掉） */
 .rowFlash {
   animation: emp-row-flash 1.2s ease-out;
