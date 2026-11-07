@@ -407,8 +407,13 @@ export default function Chat({
       await navigator.clipboard.writeText(text);
       setPaneCopied(true);
       window.setTimeout(() => setPaneCopied(false), 1200);
-    } catch {
-      /* 剪贴板被拒时静默（网页 tab 也可从地址栏复制） */
+    } catch (err: unknown) {
+      // 剪贴板被拒只降级（网页 tab 也可从地址栏复制），但异常要落盘。
+      log.warn("复制分屏内容失败", {
+        op: "pane-copy",
+        where: "pages/Chat.tsx#onPaneCopy",
+        fields: errorFields(err),
+      });
     }
   }, [activeTabId]);
 
@@ -447,8 +452,13 @@ export default function Chat({
     dragRef.current = null;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      /* 指针已释放 */
+    } catch (err: unknown) {
+      // 指针已释放属正常竞争，仅留痕，不打断拖拽收尾。
+      log.warn("释放指针捕获失败（指针已释放）", {
+        op: "splitter-up",
+        where: "pages/Chat.tsx#onSplitterUp",
+        fields: errorFields(err),
+      });
     }
   }, []);
   /**
@@ -506,11 +516,11 @@ export default function Chat({
           method: "append",
           payload: { args: { sessionId: sid, role: "user", content: text } },
         }),
-      }).catch((err) => {
+      }).catch((err: unknown) => {
         log.warn("主程序消息补写 SQLite 失败（fail-open，不影响会话）", {
+          op: "mirror-message",
           where: "pages/Chat.tsx#mirrorMainMessage",
-          fields: { sessionId: sid, chars: text.length },
-          error: String(err),
+          fields: errorFields(err, { sessionId: sid, chars: text.length }),
         });
       });
     },
@@ -561,7 +571,15 @@ export default function Chat({
     if (sessionWorking || !activeSessionId) return;
     // ★ 只刷核心 `session/list`：这次补刷只为拿到刚结束回合的 updatedAt/running，
     //   元数据与墓碑 500ms 内不会变（且 sessionListStore 有 AUX_TTL_MS 兜底）。
-    const t = window.setTimeout(() => void refreshSessionList({ aux: false }), 500);
+    const t = window.setTimeout(() => {
+      void refreshSessionList({ aux: false }).catch((err: unknown) => {
+        log.warn("回合结束后刷新会话列表失败", {
+          op: "session-list-refresh",
+          where: "pages/Chat.tsx#refreshAfterTurn",
+          fields: errorFields(err, { sessionId: activeSessionId }),
+        });
+      });
+    }, 500);
     return () => window.clearTimeout(t);
   }, [sessionWorking, activeSessionId]);
   // 通知上层 App会话新建/分支/切换后activeId变更
@@ -645,17 +663,194 @@ export default function Chat({
   // 模型链路开关，控制是否显示链路tab
   const chainEnabled = useModelChainEnabled();
 
+  // ── 模型返回链路关键节点埋点 ───────────────────────────────────────────────
+  // 只记「状态跃迁」，不追每帧流式输出；与 useChatSession.ts 内部日志互补：那边记事件帧，
+  // 这边记主程序任务对话页最终呈现的态（轮次起止 / 错误 / 中断 / 压缩 / 重试 / 上下文占用）。
+  // 全部走页面已有的 log（getDefaultLogger → dasep/log/write → ~/.dasep/logs），不新增日志设施。
+  const chainPrevRef = useRef({
+    working: false,
+    streaming: false,
+    stopped: false,
+    hardStopped: false,
+    compaction: null as string | null,
+    retrying: false,
+    retryFailure: false,
+    gateQueue: false,
+    contextTokens: null as number | null,
+    status: null as string | null,
+    turnAt: 0,
+  });
+  useEffect(() => {
+    const p = chainPrevRef.current;
+    const sid = session.sessionId;
+    const base = { sessionId: sid, messages: session.messages.length };
+    const where = "pages/Chat.tsx#chain";
+
+    // 轮次边界：提交受理 → turn/end。耗时自页面观测到 working 跃迁起算，切页重挂载后不精确。
+    if (session.working && !p.working) {
+      p.turnAt = Date.now();
+      log.info("模型回合开始", {
+        op: "turn-start", where,
+        fields: { ...base, contextTokens: session.contextTokens },
+      });
+    } else if (!session.working && p.working) {
+      log.info("模型回合结束", {
+        op: "turn-end", where,
+        fields: {
+          ...base,
+          elapsedMs: p.turnAt > 0 ? Date.now() - p.turnAt : null,
+          contextTokens: session.contextTokens,
+          streaming: session.streaming,
+          stopped: session.stopped,
+          hardStopped: session.hardStopped,
+          errorKind: session.errorKind,
+          retryFailure: session.retryFailure?.code ?? null,
+        },
+      });
+      p.turnAt = 0;
+    }
+
+    // 流式输出起止（模型首 token / 回复定稿）
+    if (session.streaming !== p.streaming) {
+      log.info(session.streaming ? "模型回复开始（流式）" : "模型回复结束（流式）", {
+        op: session.streaming ? "stream-start" : "stream-end", where,
+        fields: base,
+      });
+    }
+
+    // 模型中断：用户主动停止 / host 硬停（能力受限）
+    if (session.stopped && !p.stopped) {
+      log.info("模型回合被用户中断", { op: "turn-aborted", where, fields: base });
+    }
+    if (session.hardStopped && !p.hardStopped) {
+      log.warn("模型回合被硬停（能力受限）", { op: "turn-hard-stopped", where, fields: base });
+    }
+
+    // 模型上下文压缩：自动压缩与手动 /compact 都落在 compactionStatus 的跃迁上
+    if (session.compactionStatus !== p.compaction) {
+      if (session.compactionStatus === "compacting") {
+        log.info("模型上下文压缩开始", {
+          op: "compaction-start", where,
+          fields: { ...base, from: p.compaction, contextTokens: session.contextTokens },
+        });
+      } else if (session.compactionStatus === "done") {
+        log.info("模型上下文压缩完成", {
+          op: "compaction-done", where,
+          fields: { ...base, from: p.compaction, contextTokens: session.contextTokens },
+        });
+      } else if (session.compactionStatus === "failed") {
+        log.error("模型上下文压缩失败", {
+          op: "compaction-failed", where,
+          fields: { ...base, from: p.compaction, contextTokens: session.contextTokens },
+        });
+      }
+    }
+
+    // 模型请求自动重试（限流 / 失败）与重试耗尽终态
+    if (session.retrying !== null && !p.retrying) {
+      log.warn("模型请求开始重试", {
+        op: "llm-retry-start", where,
+        fields: {
+          ...base,
+          attempt: session.retrying.attempt,
+          max: session.retrying.max,
+          code: session.retrying.code,
+          message: session.retrying.message ?? null,
+        },
+      });
+    }
+    if (session.retryFailure !== null && !p.retryFailure) {
+      log.error("模型请求重试耗尽，本轮失败", {
+        op: "llm-retry-exhausted", where,
+        fields: {
+          ...base,
+          seq: session.retryFailure.seq,
+          attempt: session.retryFailure.attempt,
+          max: session.retryFailure.max,
+          code: session.retryFailure.code,
+          message: session.retryFailure.message ?? null,
+        },
+      });
+    }
+
+    // 上下文占用：最后一次模型请求的完整上下文 token 数（含缓存命中）
+    if (session.contextTokens !== p.contextTokens) {
+      log.info("模型上下文占用更新", {
+        op: "context-tokens", where,
+        fields: { sessionId: sid, from: p.contextTokens, to: session.contextTokens },
+      });
+    }
+
+    // 并发闸门排队
+    if ((session.gateQueue !== null) !== p.gateQueue) {
+      log.info(session.gateQueue !== null ? "模型请求进入并发排队" : "模型请求离开并发排队", {
+        op: "gate-queue", where,
+        fields: { ...base, position: session.gateQueue?.position ?? null },
+      });
+    }
+
+    // 会话级错误态（follow 流断线等）
+    if (session.status !== p.status && session.status === "error") {
+      log.error("会话进入错误态", { op: "session-status", where, fields: { ...base, status: session.status } });
+    }
+
+    p.working = session.working;
+    p.streaming = session.streaming;
+    p.stopped = session.stopped;
+    p.hardStopped = session.hardStopped;
+    p.compaction = session.compactionStatus;
+    p.retrying = session.retrying !== null;
+    p.retryFailure = session.retryFailure !== null;
+    p.contextTokens = session.contextTokens;
+    p.gateQueue = session.gateQueue !== null;
+    p.status = session.status;
+  }, [session]);
+
+  /** 用户点击「停止」：先落一条中断请求，再走 useChatSession.cancel（内部另有失败日志）。 */
+  const handleStop = useCallback(() => {
+    log.info("用户主动停止模型回合", {
+      op: "turn-cancel",
+      where: "pages/Chat.tsx#onStop",
+      fields: {
+        sessionId: session.sessionId,
+        working: session.working,
+        streaming: session.streaming,
+        messages: session.messages.length,
+      },
+    });
+    session.cancel();
+  }, [session]);
+
   // 全局错误捕获，max-tokens 为info提示，其余为error
   const lastErrorRef = useRef<string | null>(null);
   useEffect(() => {
     if (session.error && session.error !== lastErrorRef.current) {
+      const isMaxTokens = session.errorKind === "max-tokens";
       toast(session.error, {
-        kind: session.errorKind === "max-tokens" ? "info" : "error",
+        kind: isMaxTokens ? "info" : "error",
         duration: 5000,
+      });
+      // 页面层错误出口落盘：与 toast 一一对应，回看日志即知用户当时看到什么。
+      const entry = {
+        op: isMaxTokens ? "turn-max-tokens" : "turn-error",
+        where: "pages/Chat.tsx#globalError",
+        fields: {
+          sessionId: session.sessionId,
+          errorKind: session.errorKind,
+          message: session.error,
+        },
+      };
+      if (isMaxTokens) log.warn("模型输出达到上限（页面提示）", entry);
+      else log.error("模型回合异常（页面提示）", entry);
+    } else if (!session.error && lastErrorRef.current !== null) {
+      log.info("模型回合错误已恢复", {
+        op: "error-cleared",
+        where: "pages/Chat.tsx#globalError",
+        fields: { sessionId: session.sessionId },
       });
     }
     lastErrorRef.current = session.error;
-  }, [session.error, session.errorKind]);
+  }, [session.error, session.errorKind, session.sessionId]);
 
   const pickQuick = (value: string) => {
     setText(value);
@@ -714,7 +909,13 @@ export default function Chat({
       // 预加载表单资源定义
       // 解析`#`开头表单标记
       void ensureFormRefs()
-        .catch(() => undefined)
+        .catch((err: unknown) => {
+          log.warn("预加载表单引用失败（沿用已有定义）", {
+            op: "form-refs",
+            where: "pages/Chat.tsx#quoteAsk",
+            fields: errorFields(err),
+          });
+        })
         .then(() => {
           setText(nextText);
           inputRef.current?.focus();
@@ -820,7 +1021,15 @@ export default function Chat({
       where: "pages/Chat.tsx#onRegenerate",
       fields: { sessionId: session.sessionId, chars: trimmed.length },
     });
-    return session.submit(trimmed);
+    const ok = await session.submit(trimmed);
+    if (!ok) {
+      log.warn("重新生成未被受理（原文保留）", {
+        op: "regenerate-rejected",
+        where: "pages/Chat.tsx#onRegenerate",
+        fields: { sessionId: session.sessionId, chars: trimmed.length },
+      });
+    }
+    return ok;
   };
 
   // 缓存回调，memo组件使用，避免重复生成函数
@@ -1006,9 +1215,35 @@ export default function Chat({
           onLoadMore={() => {
             void session.loadMore();
           }}
-          onRetryOpen={() => session.retryOpen()}
+          onRetryOpen={() => {
+            log.info("重试打开会话事件流", {
+              op: "retry-open",
+              where: "pages/Chat.tsx#ChatHistory",
+              fields: { sessionId: session.sessionId, status: session.status },
+            });
+            session.retryOpen();
+          }}
           onRetryLastMessage={() => {
-            void session.retryLastMessage();
+            void session
+              .retryLastMessage()
+              .then((ok) => {
+                log.info(ok ? "重试本消息已受理" : "重试本消息未被受理", {
+                  op: "retry-message",
+                  where: "pages/Chat.tsx#ChatHistory",
+                  fields: {
+                    sessionId: session.sessionId,
+                    accepted: ok,
+                    retryableChars: session.retryableText?.length ?? 0,
+                  },
+                });
+              })
+              .catch((err: unknown) => {
+                log.error("重试本消息链路异常", {
+                  op: "retry-message",
+                  where: "pages/Chat.tsx#ChatHistory",
+                  fields: errorFields(err, { sessionId: session.sessionId }),
+                });
+              });
           }}
           // onDelete={(id) => session.removeMessage(id)} // 单条删除已废弃
           onQuote={onQuote}
@@ -1063,7 +1298,18 @@ export default function Chat({
                     <span className={chat.queueText}>
                       请求排队，当前位置 {session.gateQueue.position}，等待前面任务执行完成
                     </span>
-                    <button type="button" className={chat.queueCancel} onClick={session.cancelGate}>
+                    <button
+                      type="button"
+                      className={chat.queueCancel}
+                      onClick={() => {
+                        log.info("用户取消并发排队", {
+                          op: "gate-cancel",
+                          where: "pages/Chat.tsx#cancelGate",
+                          fields: { sessionId: session.sessionId, position: session.gateQueue?.position ?? null },
+                        });
+                        session.cancelGate();
+                      }}
+                    >
                       取消排队
                     </button>
                   </div>
@@ -1074,7 +1320,7 @@ export default function Chat({
             onOpenSettings={onOpenSettings}
             sessionId={session.sessionId}
             busy={session.streaming || session.working}
-            onStop={session.cancel}
+            onStop={handleStop}
             onSend={(t) => {
               const body = t.trim();
               if (!body) return;
@@ -1169,10 +1415,32 @@ export default function Chat({
               }
               // 提交给Composer的onSend回调
               // onRegenerate返回false代表提交失败，false=保留输入框文本
-              void session.submit(payload).then((ok) => {
-                if (!ok) setText(payload);
-                else mirrorMainMessage(payload);
-              });
+              void session
+                .submit(payload)
+                .then((ok) => {
+                  if (!ok) {
+                    setText(payload);
+                    log.warn("发送消息未被受理（正文已放回输入框）", {
+                      op: "send-rejected",
+                      where: "pages/Chat.tsx#send",
+                      fields: {
+                        sessionId: session.sessionId,
+                        chars: payload.length,
+                        gatePosition: session.gateQueue?.position ?? null,
+                      },
+                    });
+                  } else {
+                    mirrorMainMessage(payload);
+                  }
+                })
+                .catch((err: unknown) => {
+                  setText(payload);
+                  log.error("发送消息链路异常", {
+                    op: "send",
+                    where: "pages/Chat.tsx#send",
+                    fields: errorFields(err, { sessionId: session.sessionId, chars: payload.length }),
+                  });
+                });
             }}
             quote={quotes.map((q) => ({
               key: quoteKeyOf(q),
@@ -1224,7 +1492,15 @@ export default function Chat({
                       // 受理成功：登记排队镜像（本地 FIFO；itemId 由 inbox 投影回填）。
                       session.enqueueFollowup({ id: d.id, text: d.text, at: Date.now() });
                       // 主动拉 DSH inbox 投影回填 itemId（事件流拿不到，必须读投影），让删除/编辑/提升按钮可用。
-                      if (session.sessionId) void session.refreshQueuedFromServer(session.sessionId);
+                      if (session.sessionId) {
+                        void session.refreshQueuedFromServer(session.sessionId).catch((err: unknown) => {
+                          log.warn("回填排队项 itemId 失败", {
+                            op: "queue-refresh",
+                            where: "pages/Chat.tsx#followup-send",
+                            fields: errorFields(err, { sessionId: session.sessionId, requestId: d.id }),
+                          });
+                        });
+                      }
                       mirrorMainMessage(d.text);
                       toast("消息已加入执行队列，当前任务完成后将自动处理", { kind: "success" });
                     }
@@ -1239,8 +1515,25 @@ export default function Chat({
                         error: "发送失败：请重试或关闭该条",
                       },
                     });
+                    log.warn("执行中追加消息未被受理", {
+                      op: "followup-rejected",
+                      where: "pages/Chat.tsx#followup-send",
+                      fields: {
+                        sessionId: session.sessionId,
+                        requestId: d.id,
+                        mode: steering ? "steer" : "queue",
+                      },
+                    });
                     toast("发送失败，请重试", { kind: "error" });
                   }
+                })
+                .catch((err: unknown) => {
+                  log.error("执行中追加消息链路异常", {
+                    op: "followup-send",
+                    where: "pages/Chat.tsx#followup-send",
+                    fields: errorFields(err, { sessionId: session.sessionId, requestId: d.id }),
+                  });
+                  toast("发送失败，请重试", { kind: "error" });
                 });
               },
               onEdit: () => {
@@ -1412,7 +1705,14 @@ export default function Chat({
                       aria-label="打开所在目录"
                       onClick={() => {
                         if (splitTarget !== null && splitTarget.kind === "file") {
-                          void rpc.revealPath(splitTarget.path).catch(() => undefined);
+                          const filePath = splitTarget.path;
+                          void rpc.revealPath(filePath).catch((err: unknown) => {
+                            log.warn("打开所在目录失败", {
+                              op: "reveal-path",
+                              where: "pages/Chat.tsx#splitPane",
+                              fields: errorFields(err, { path: filePath }),
+                            });
+                          });
                         }
                       }}
                     >
@@ -1449,7 +1749,15 @@ export default function Chat({
                     onClick={() => {
                       if (splitTarget === null) return;
                       if (splitTarget.kind === "file") {
-                        void rpc.openFileAtLine(splitTarget.path, splitTarget.line).catch(() => undefined);
+                        const filePath = splitTarget.path;
+                        const fileLine = splitTarget.line ?? undefined;
+                        void rpc.openFileAtLine(filePath, fileLine).catch((err: unknown) => {
+                          log.warn("用默认应用打开文件失败", {
+                            op: "open-file",
+                            where: "pages/Chat.tsx#splitPane",
+                            fields: errorFields(err, { path: filePath, line: fileLine ?? null }),
+                          });
+                        });
                         return;
                       }
                       const bridge = (
