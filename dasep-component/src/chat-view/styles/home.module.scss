@@ -74,7 +74,7 @@
   padding-right: 2px;
 }
 .todo-list::-webkit-scrollbar {
-  width: 6px;
+  width: 4px;
 }
 .todo-list::-webkit-scrollbar-thumb {
   background: var(--sb-thumb-blue);
@@ -1020,7 +1020,7 @@
   scrollbar-color: var(--surface-line) transparent;
 }
 .model-list::-webkit-scrollbar {
-  width: 6px;
+  width: 4px;
 }
 .model-list::-webkit-scrollbar-thumb {
   background: var(--surface-line);
@@ -1237,7 +1237,7 @@
   scrollbar-color: var(--surface-line) transparent;
 }
 .model-effort-pop::-webkit-scrollbar {
-  width: 6px;
+  width: 4px;
 }
 // 底部固定项：配置自定义
 .model-cfg {

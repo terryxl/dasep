@@ -149,7 +149,7 @@
   background: #1a6bf0;
 }
 
-/* ── 分屏内滚动条：宽度 = 全局（8px）的一半 ───────────────────────── */
+/* ── 分屏内滚动条：与全局统一 4px（含模块页面里的滚动容器） ───────────── */
 .pane *::-webkit-scrollbar,
 .pane ::-webkit-scrollbar {
   width: 4px;

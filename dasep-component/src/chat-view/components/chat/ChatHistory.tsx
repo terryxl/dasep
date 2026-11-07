@@ -1156,14 +1156,46 @@ const MessageRow = memo(function MessageRow({
     return null;
   }, [pt]);
   const isFinalReply = msg.seq !== null && finalReplySeq !== null && msg.seq === finalReplySeq;
-  // 气泡可见性（2026-11-07 二次定版）：
-  //  - 轮已结束 → 照常显示；
-  //  - 定稿为最终答复（isFinalReply）→ 立即显示，且此后不再变动；
-  //  - 流式输出中且正文非空 → 从第一帧起就在气泡里逐字显示，不再先进执行块再挪出来。
-  //    思考阶段 text 为空 → 不显示空气泡。
-  // 中间输出定稿后 isStreaming=false、isFinalReply=false → 气泡收起，内容由 groupTurn 的
-  // reply 行在执行块里永久保留（不消失，MessageRow 也不卸载/重建）。
-  const showBubble = !active || isFinalReply || (isStreaming && msg.text.trim().length > 0);
+  // ── 流式阶段「中间输出 / 最终答复」分流（2026-11-07 四次定版）──
+  // 真源 c266dddd：中间输出在 text 块开写约 0.5s 后会紧跟着声明 tool-call 块
+  // （finish.reason.kind='tool-calls'），最终答复全程没有。StreamAggregator 把该信号
+  // 逐帧透传到 stream:* 条目的 streamHasToolCall 上，这是流式期唯一可靠的区分依据
+  // （不靠猜正文长度 / 输出时长 / 是不是最后一步）。
+  // 用户实报「模型中间输出的时候全部块都折叠了，与最终输出的效果一样」：旧口径把
+  // 「正文一开写」无条件当最终答复 → 中间输出也被折叠 + 冒外部气泡，定稿后又跳回执行块。
+  // 现在：
+  //  - streamingIntermediate（已见 tool-call）= 中间输出 → 执行块保持展开，正文作为
+  //    执行块内实时的「模型回复」行逐字显示（与思考行并列），气泡隐藏；定稿后由
+  //    groupTurn 的持久 reply 行原地接管，全程不换容器。
+  //  - 其余流式正文（尚未见 tool-call）= 最终答复 → 执行块折成头行、正文在气泡逐字输出，
+  //    定稿后 isFinalReply 接棒，气泡原地不动（零挪动）。
+  // ⚠️ 协议固有限制：中间输出 text 块开写 → tool-call 块声明之间（真源实测 306~3685ms）
+  //    信号还没到，这段仍按最终答复呈现；tool-call 一到立即切回执行块内。相较旧版
+  //    「整段中间输出全程被当最终答复、定稿后才跳回」，已收敛到开头一段且执行块不再塌掉。
+  const streamingIntermediate = isStreaming && msg.streamHasToolCall === true;
+  const streamingFinal = isStreaming && msg.text.trim().length > 0 && !streamingIntermediate;
+  // 折叠观察窗（2026-11-07）：真源 session-c266dddd 全量回放 26 个 assistant 步骤，
+  // 中间输出的 tool-call 块相对 text 块开写延迟 306~3685ms（11 个带正文的步骤，
+  // 9 个 ≤1092ms，2 个 1807/3685ms）——正文第一帧根本拿不到这个信号。
+  // 空窗里 streamingFinal 暂为 true，若立刻折叠，中间输出开头仍会呈现
+  // 「全部块折叠 + 外部气泡」的最终答复皮肤（用户实报）。因此把折叠延后 1200ms：
+  // 期间 tool-call 一声明 → streamingFinal 转 false、定时器清掉、foldReady 复位 →
+  // 执行块展开；最终答复 1.2s 后照常折成头行（用户要求的「开始输出正文就折叠」）。
+  // 只延迟**折叠**，不延迟正文：气泡从第一帧逐字显示，最终答复零挪动。
+  // ⚠️ 慢模型（信号 >1.2s）仍会短暂折叠后展开；这是流式协议固有限制，
+  //    要彻底消除只能改成「所有正文先在执行块内、确认最终答复后再升气泡」，
+  //    代价是最终答复开头几秒留在执行块里（与「执行中不进执行块」冲突）。
+  const [foldReady, setFoldReady] = useState(false);
+  useEffect(() => {
+    if (!streamingFinal) {
+      setFoldReady(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setFoldReady(true), 1200);
+    return () => window.clearTimeout(timer);
+  }, [streamingFinal, msg.id]);
+  const answerActive = isFinalReply || (streamingFinal && foldReady);
+  const showBubble = !active || isFinalReply || streamingFinal;
   // 过程分组：基于投影轮（持久事件）。流式推理实时叠加：
   // 推理模型的「思考过程」在 assistant/message 持久事件（通常工具调用完成时）到达前不进投影，
   // 若不做叠加，提问后模型一开始思考时「思考执行」块里看不到思考内容，要等工具调用完才一起出现。
@@ -1172,23 +1204,25 @@ const MessageRow = memo(function MessageRow({
   // 「base 里存在任意 reasoning 成员就不叠加」——第一轮思考落库后，之后每一步的流式思考
   // 全被丢弃，头行 liveReasoningDetail 只能取到上一段。改成只与**最后一段已落库思考**
   // 比对：内容相同（落库后流式帧还没清）才跳过以免双份，不同就叠加当前实时段落。
-  // 2026-11-07 二次定版：**流式正文不再叠加进过程区**。此前「先在执行块里逐字显示、
-  // 定稿后再挪到气泡」会让最终答复在轮内换一次容器（用户实报「执行中还在执行块内部，
-  // 执行完才挪到外部」）。现在正文从第一帧起就由气泡承载，执行块只留思考 / 工具 /
-  // 已定稿的中间输出；定稿后按 hasToolCalls 分流：中间输出由 groupTurn 的 reply 行
-  // 永久接管（收进执行块、内容不丢），最终答复留在气泡原地不动 —— 全程零挪动。
+  // 2026-11-07 四次定版：**只有流式中间输出才叠加进过程区**（作为实时的「模型回复」行，
+  // 与思考行并列、最后一行展开逐字显示）；最终答复的流式正文仍由气泡承载、过程区不留副本
+  // （避免同文双份，也避免「先在执行块里、定稿后再挪到气泡」的换容器观感）。
+  // 流式中间输出正文；最终答复恒为空串（作为 useMemo 依赖，最终答复逐字增长时过程组
+  // 不重算、执行块引用稳定 —— 延续 2026-11-07 二次定版的性能口径）。
+  // 必须在 useMemo 外定义：依赖数组位于 render 作用域，取不到回调内的局部变量。
+  const liveReplyText = streamingIntermediate ? msg.text : "";
   const processGroups = useMemo<ProcessGroup[]>(() => {
     const base = pt && processMode !== "compact" ? groupTurn(pt) : EMPTY_GROUPS;
     let lastReasoning = "";
-    for (let gi = base.length - 1; gi >= 0 && lastReasoning === ""; gi--) {
+    let lastReply = "";
+    for (let gi = base.length - 1; gi >= 0; gi--) {
       const members = base[gi]?.members ?? [];
       for (let mi = members.length - 1; mi >= 0; mi--) {
         const m = members[mi];
-        if (m?.kind === "reasoning") {
-          lastReasoning = m.node.reasoning;
-          break;
-        }
+        if (lastReasoning === "" && m?.kind === "reasoning") lastReasoning = m.node.reasoning;
+        if (lastReply === "" && m?.kind === "reply") lastReply = m.node.text;
       }
+      if (lastReasoning !== "" && lastReply !== "") break;
     }
     const live = msg.reasoning ?? "";
     // 检查当前是否有正在运行的工具：有则不注入实时 reasoning（工具才是 active 行）。
@@ -1222,9 +1256,27 @@ const MessageRow = memo(function MessageRow({
         },
       });
     }
-    // 流式正文由气泡承载（见下方气泡渲染条件），此处**不叠加 reply 成员**：
-    // 过程区再放一份同文 = 重复；且定稿时该行会被 groupTurn 剔除，正是「挪」的观感来源。
-    // 只保留 reasoning 实时叠加：思考过程仍在执行块里逐字出现，动态感不丢。
+    // 流式中间输出：作为「模型回复」行插在思考行之后，由 ExecutionBody 的 live 逐字展开。
+    // 定稿瞬间持久 assistant-step 可能已进 pt、而 stream:* 条目还没删 —— 与最后一条
+    // 已落库 reply 行同文则不叠加，避免那一帧出现双份。
+    if (liveReplyText !== "" && !hasRunningTool && liveReplyText !== lastReply) {
+      extraMembers.push({
+        kind: "reply",
+        node: {
+          kind: "assistant-step",
+          key: "stream-reply",
+          seq: -1,
+          at: msg.at.getTime(),
+          turn: pt?.turn ?? 0,
+          step: 0,
+          text: liveReplyText,
+          reasoning: "",
+          hasToolCalls: true,
+          interrupted: false,
+          usage: null,
+        },
+      });
+    }
     if (extraMembers.length === 0) return base;
     const groups = base.slice();
     if (groups.length > 0) {
@@ -1239,13 +1291,13 @@ const MessageRow = memo(function MessageRow({
         counts: [],
         toolCount: 0,
         active: true,
-        liveTitle: "正在思考…",
+        liveTitle: extraMembers.some((m) => m.kind === "reply") ? "正在输出…" : "正在思考…",
       });
     }
     return groups;
-    // 依赖不含 msg.text：流式正文逐字增长不再触发 groups 重算（正文走气泡），
-    // 执行块引用更稳、流式帧只重渲染气泡。
-  }, [pt, processMode, msg.reasoning, msg.at]);
+    // 依赖含 liveReplyText（仅中间输出非空）：中间输出逐字增长才重算过程组；
+    // 最终答复走气泡时该值恒空 → 执行块引用稳定，流式帧只重渲染气泡。
+  }, [pt, processMode, msg.reasoning, msg.at, liveReplyText]);
   // 轮次 token 用量：直接取投影层轮次对象上的**累计** usage（口径与单测见 chatProjection
   // `TurnProjection.usage`：本轮每次模型调用各计一份，不取末步）。早期实现取「最后一步的
   // usage」= 末次调用用量，一轮内每次工具调用都会带全量上下文再请求一次 ⇒ 大幅低报
@@ -2029,6 +2081,7 @@ const MessageRow = memo(function MessageRow({
           groups={processGroups ?? EMPTY_GROUPS}
           finalAnswer={finalAnswer ?? false}
           active={active ?? false}
+          answerActive={answerActive}
           preparingHint={preparingHint}
           totalMs={totalMs}
           startTs={startTs}
@@ -2038,10 +2091,11 @@ const MessageRow = memo(function MessageRow({
           usage={usage}
           modelName={pt?.model?.model ?? null}
         />
-        {/* 2026-11-07 二次定版：正文从流式第一帧起就在气泡里（外部），执行块内不再
-            叠加同文的「模型回复」行。最终答复定稿后气泡原地不动（isFinalReply 继续为真），
-            实现「执行中不进执行块、执行完也不挪」；中间输出定稿后气泡收起、由 groupTurn
-            的 reply 行在执行块里永久保留。执行块与 MessageRow 全程稳定挂载，不卸载/重建。 */}
+        {/* 2026-11-07 四次定版：只有「最终答复」的流式正文进气泡（streamingFinal），
+            执行块折成头行；中间输出（已声明 tool-call 块）不进气泡，正文作为执行块内
+            实时的「模型回复」行逐字显示，与思考行并列。最终答复定稿后 isFinalReply 接棒、
+            气泡原地不动（执行中不进执行块、执行完也不挪）；中间输出定稿后由 groupTurn 的
+            持久 reply 行原地接管。执行块与 MessageRow 全程稳定挂载，不卸载/重建。 */}
         {showBubble && (
           <div className={chat.bubble} onMouseUp={onBubbleMouseUp}>{renderText(showTrans && translation !== null ? translation : parsed.body)}</div>
         )}

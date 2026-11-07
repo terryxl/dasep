@@ -223,6 +223,15 @@ export interface ChatMessage {
    * 排队模式（queue）的追加消息不带此标记（正常显示、正常切轮）。
    */
   suppressed?: boolean;
+  /**
+   * 流式阶段本条 assistant 输出**是否已声明 tool-call 块**（2026-11-07 中间输出分流）。
+   * 真源 `assistant/message.data.stream`：中间输出（正文后还要派发工具）会在 text 块之后
+   * 出现 `{type:'block-start',blockType:'tool-call'}`；最终答复全程没有。
+   * true = 中间输出 → 正文归执行块内的「模型回复」行，不冒外部气泡；
+   * false / undefined = 还没等到 tool-call 块（最终答复，或中间输出的头几帧）→ 正文走气泡。
+   * 仅 `stream:*` 条目会写；定稿消息不带此字段。
+   */
+  streamHasToolCall?: boolean;
 }
 
 /** 一条已发送、正排在 DSH 队列里等待执行的追加消息（本地 FIFO 镜像；真源在 DSH inbox）。 */
@@ -341,6 +350,8 @@ interface Entry {
   attachments: MessageAttachment[];
   /** 打断模式（steer）追加标记（2026-11-04）：true = 不显示为独立气泡、不切轮（useTurns 并入前一轮）。 */
   suppressed?: boolean;
+  /** 流式条目专用：本次 attempt 是否已声明 tool-call 块（= 中间输出），见 ChatMessage 同名注释。 */
+  streamHasToolCall?: boolean;
 }
 
 /* 调用链事件 → 条目（含「请求底座」：系统提示 / 工具定义）的转换逻辑全部在
@@ -471,6 +482,14 @@ function attachmentsOfContent(content: readonly DshJsonValue[]): MessageAttachme
 class StreamAggregator {
   private blocks: (string | null)[] = [];
   private reasoning: (string | null)[] = [];
+  /**
+   * 本次 attempt 是否已声明 tool-call 块（2026-11-07）。
+   * 真源 `assistant/message.data.stream` 里，带工具调用的步骤会在 text 块之后出现
+   * `{type:'block-start', blockType:'tool-call'}`（约正文开写后 0.6s），
+   * 最终答复步骤全程没有；`finish.reason.kind==='tool-calls'` 与 block-end 的类型兜底。
+   * 这是流式阶段唯一能区分「中间输出 / 最终答复」的真信号，不靠猜长度或时长。
+   */
+  private toolCall = false;
 
   private ensure(index: number): void {
     while (this.blocks.length <= index) this.blocks.push(null);
@@ -480,9 +499,20 @@ class StreamAggregator {
   apply(chunk: DshJsonValue): void {
     const c = asRecord(chunk);
     if (!c) return;
+    const chunkType = asStr(c.type);
+    // tool-call 检测必须放在 index 检查之前：finish / 部分 block-start 帧不带 index。
+    if (chunkType === "block-start" && asStr(c.blockType) === "tool-call") this.toolCall = true;
+    if (chunkType === "block-end") {
+      const block = asRecord(c.block);
+      if (block && asStr(block.type) === "tool-call") this.toolCall = true;
+    }
+    if (chunkType === "finish") {
+      const reason = asRecord(c.reason);
+      if (reason && asStr(reason.kind) === "tool-calls") this.toolCall = true;
+    }
     const index = asNum(c.index);
     if (index === undefined) return;
-    switch (asStr(c.type)) {
+    switch (chunkType) {
       case "block-start":
         this.ensure(index);
         this.blocks[index] = "";
@@ -521,6 +551,11 @@ class StreamAggregator {
   /** 思考过程文本（reasoning 块）。 */
   reasoningText(): string {
     return this.reasoning.filter((b): b is string => b !== null && b.length > 0).join("\n");
+  }
+
+  /** 本次 attempt 是否已声明 tool-call 块（= 中间输出，正文后面还有工具调用）。 */
+  hasToolCall(): boolean {
+    return this.toolCall;
   }
 }
 
@@ -873,6 +908,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     // 打断模式（steer）追加标记必须透传：useTurns 凭它不切轮、并入前一轮
     // （此前丢失导致追加消息在 user/message 到达后重新显示为独立气泡 + 切新轮）。
     suppressed: e.suppressed,
+    // 流式中间输出分流信号：必须透传，ChatHistory 据此把正文放进执行块而非气泡。
+    streamHasToolCall: e.streamHasToolCall,
   });
 
   /** 把内部 ref 状态拍平为渲染用 ChatMessage[] 并提交（单帧合并，局部渲染）。 */
@@ -1310,6 +1347,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         aggRef.current.apply(f.chunk as DshJsonValue);
         s.text = aggRef.current.text();
         s.reasoning = aggRef.current.reasoningText();
+        // 中间输出 / 最终答复分流：tool-call 块一声明就置 true，且只增不减
+        // （同一次 attempt 内不会从「有工具」变回「没工具」）。ChatHistory 据此决定
+        // 流式正文归执行块内的「模型回复」行还是外部气泡。
+        s.streamHasToolCall = aggRef.current.hasToolCall();
         s.at = Date.now();
         return;
       }

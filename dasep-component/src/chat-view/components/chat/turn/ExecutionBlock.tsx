@@ -13,11 +13,14 @@
  *    其中耗时与命令都动态刷新；活动文案来自 DSH `process-activity.ts` +
  *    `ChatGroupSeat#ProcessGroupHeader`，150ms 最短停留由 useLiveActivity 负责。
  *
- * 折叠规则（2026-11-07 对齐 DSH `ChatNodeSeat#liveProcess`，只认轮次是否关闭）：
- *  - turn 执行中（active=true）→ 一级展开 + 内容区展开，过程节点逐个追加；
- *  - turn 结束（active=false）→ 折叠一级（标题收起为一行，点击可展开）。
- * 不再用 finalAnswer 中途折叠：流式阶段它会被中间输出误判，导致整块来回闪。
- * `finalAnswer` 仍只用于头行文案（最终答复阶段不显示「正在运行命令」）。
+ * 折叠规则（2026-11-07 用户定版）：
+ *  - 思考 / 工具执行阶段（active=true 且 answerActive=false）→ 一级展开 + 内容区展开，
+ *    过程节点逐个追加、当前行展开 / 已完成行折叠；
+ *  - 正文开始输出（answerActive=true）或 turn 结束（active=false）→ 收起成一行头行，
+ *    内容区不渲染；即便用户手动展开，展开态的思考行也由 live=false 折回预览。
+ * answerActive 不是「猜这步是不是最终答案」，只反映气泡里确实有正文在输出，
+ * 且正文气泡不再撤回 → 不会重演旧 finalAnswer 判据的来回闪。
+ * `finalAnswer` 仍只用于头行文案。
  *
  * 注意：不能用 streaming 驱动折叠——streaming 在思考（reasoning）流式阶段即为 true。
  */
@@ -41,6 +44,13 @@ interface ExecutionBlockProps {
   finalAnswer: boolean;
   /** 该轮是否正在执行（当前活跃轮次）。 */
   active: boolean;
+  /**
+   * 正文输出阶段（2026-11-07 用户定版）：正文气泡正在逐字输出 / 最终答复已定稿。
+   * 为 true 时执行块整体折叠成头行（内容区收起），且组内不再按「当前行展开」推进
+   * —— 展开的大段思考折回预览，界面只留「一行执行摘要 + 正文气泡」。
+   * 中间输出定稿后会回落 false（下一步工具/思考继续逐行展开），历史轮恒 false。
+   */
+  answerActive?: boolean;
   /** 本轮思考+执行共用时（ms）；缺省回退组成员时间戳跨度。 */
   totalMs?: number;
   /** 本轮开始时间（ms 时间戳）：视图切换导致重挂载时计时不归零。 */
@@ -78,6 +88,7 @@ function ExecutionBlock({
   groups,
   finalAnswer,
   active,
+  answerActive = false,
   totalMs,
   startTs,
   alwaysShow,
@@ -88,11 +99,15 @@ function ExecutionBlock({
   preparingHint,
 }: ExecutionBlockProps) {
   // 一级：块标题展开态；二级：内容区是否显示。
-  const [open, setOpen] = useState(active);
-  const [bodyOpen, setBodyOpen] = useState(active);
+  // 初值同步带上 answerActive：正文输出阶段才挂载的组件（切会话/翻页重放）第一帧就
+  // 是折叠态，不靠 effect 补一刀、避免展开→收起闪一帧。
+  const [open, setOpen] = useState(active && !answerActive);
+  const [bodyOpen, setBodyOpen] = useState(active && !answerActive);
 
-  // 思考中（active 且 !finalAnswer）：本地 1s 节流计时，避免「已用时」跟着每个 token 抖。
-  const thinking = active && !finalAnswer;
+  // 思考中（active 且 !finalAnswer 且正文尚未开写）：本地 1s 节流计时，避免「已用时」
+  // 跟着每个 token 抖。正文一开写就停扫描 / 停「正在运行命令」活动文案，头行回落完成态
+  // （与执行块折叠同步）——答案都出来了头行还在扫会显得执行没结束。
+  const thinking = active && !finalAnswer && !answerActive;
   const [liveMs, setLiveMs] = useState<number | undefined>(undefined);
   const startRef = useRef<number | null>(typeof startTs === "number" ? startTs : null);
   useEffect(() => {
@@ -108,21 +123,25 @@ function ExecutionBlock({
     setLiveMs(undefined);
   }, [thinking, startTs]);
 
-  // 自动折叠（2026-11-07 照搬 DSH `ChatNodeSeat#liveProcess` / `ChatGroupSeat`）：
-  // 轮次执行中（turn 未关闭）过程区**始终展开**，只有 turn/end（active 落 false）才收起。
-  // 旧实现额外用 finalAnswer 在「正文开始输出」时折叠整块，但流式阶段 finalAnswer 会因
-  // 「最后一步还不是 tool」误判 —— 中间输出一到就折叠、下一步工具一来又展开，配上气泡
-  // 正文同步撤回，就是真机反馈的「正文展示完就没有 / 一次出来多个、中间没有动态」。
-  // DSH 的判据是 turn.status==='open'（closed 才折），与单步正文无关，这里对齐它。
+  // 自动折叠（2026-11-07 用户定版）：
+  //  - 轮结束（active=false）→ 收起；
+  //  - 正文输出阶段（answerActive=true）→ 收起：正文一开写就把整块过程折成头行，
+  //    不让大段思考 / 工具内容把答案顶出屏幕（用户真机反馈「前面这个与整个执行块
+  //    都应该折叠起来」）。
+  //  - 其余执行中阶段 → 展开，思考 / 工具逐行推进。
+  // 与旧「finalAnswer 猜判据」的区别：answerActive 不猜「这一步是不是最终答案」，
+  // 只反映「气泡里确实有正文在输出」；且正文气泡不再撤回、MessageRow 不卸载，
+  // 中间输出定稿后回落 false 只是把过程区重新展开，不会重演旧的闪动。
+  // 用户手动点开头行后 effect 不重跑，展开态保持到下一次状态切换。
   useEffect(() => {
-    if (!active) {
+    if (!active || answerActive) {
       setOpen(false);
       setBodyOpen(false);
       return;
     }
     setOpen(true);
     setBodyOpen(true);
-  }, [active]);
+  }, [active, answerActive]);
 
   // 展开时自动触发 chain 加载。
   const expandFiredRef = useRef(false);
@@ -218,10 +237,10 @@ function ExecutionBlock({
       {bodyOpen && (
         <ExecutionBody
           groups={groups}
-          // 逐行推进（当前行展开 / 已完成行折叠）贯穿整个轮次，而不是只覆盖
-          // 「思考阶段」：DSH 的过程节点在 turn 未关闭期间持续追加，最终答复的
-          // 流式正文同样是其中一行。用 active 而非 thinking 才不会中途断流。
-          live={active}
+          // 逐行推进（当前行展开 / 已完成行折叠）只到正文开写为止：
+          // answerActive 时关掉 live，所有行按 mode 默认折叠（standard 下思考行
+          // 只露首句预览）——用户手动展开执行块时也不会有一大段思考摊开占屏。
+          live={active && !answerActive}
           mode={mode}
           showPreparing={showPreparing}
           preparingHint={preparingHint}

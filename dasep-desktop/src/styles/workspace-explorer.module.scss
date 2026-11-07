@@ -186,7 +186,7 @@
 }
 .tree::-webkit-scrollbar-thumb {
   background: transparent;
-  border-radius: 8px;
+  border-radius: 2px;
   transition: background 0.2s ease;
 }
 .tree[data-sb="on"]::-webkit-scrollbar-thumb {

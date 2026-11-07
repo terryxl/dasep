@@ -64,14 +64,37 @@ body::before {
   pointer-events: none;
 }
 
+// 全局滚动条统一 4px（2026-11-07）：此前是 8px，且本规则随 index CSS 后加载，会盖掉
+// 聊天区 vendor-shim CSS 里的 4px 全局规则 —— 没写局部宽度的容器（执行块正文、代码块、
+// 表格、命令输出等）就露出宽条。统一到与已收窄区域同款 4px / 2px 圆角。
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 4px;
+  height: 4px;
 }
 
 ::-webkit-scrollbar-thumb {
   background: var(--sb-thumb);
-  border-radius: 8px;
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+// Chromium / WebView2 归位（2026-11-07 实测）：元素上只要出现非 auto 的
+// scrollbar-width / scrollbar-color，浏览器会**整体忽略** ::-webkit-scrollbar-* 自定义规则，
+// 退回 10px 系统条。本机 headless Chrome 实测：仅自定义 = 4px；thin = 10px；
+// thin + 局部 4px 规则仍 = 10px；auto = 4px；@supports selector(::-webkit-scrollbar) = true。
+// 项目里大量滚动容器写了 thin / scrollbar-color（且 scrollbar-color 是继承属性），
+// 正是「有些已改窄、有些还宽」的根因。这里统一归位为 auto，让上面的 4px 细条对
+// **所有**容器生效；auto-hide 仍由各处 thumb 的 opacity / background 机制承担，
+// 显式隐藏（scrollbar-width: none）的容器也都带 ::-webkit-scrollbar{display:none} 兜底。
+// Firefox 不支持该伪元素，@supports 为 false，保留原有 thin / scrollbar-color 语义。
+@supports selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: auto !important;
+    scrollbar-color: auto !important;
+  }
 }
 
 button {
