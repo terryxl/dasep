@@ -52,7 +52,7 @@ export interface ExecutionRowBody {
 
 export interface ExecutionRowModel {
   readonly key: string;
-  readonly variant: "tool" | "thinking" | "reply";
+  readonly variant: "tool" | "thinking" | "reply" | "compaction";
   /** 折叠行动词：读取 / 搜索 / 写入 / 编辑 / 运行命令 / 思考。 */
   readonly verb: string;
   /** ICONS 键（展示组件按名取图标，纯函数层不碰 React）。 */
@@ -520,6 +520,34 @@ function replyRow(member: Extract<ProcessMember, { kind: "reply" }>): ExecutionR
   };
 }
 
+/** 轮内自动压缩步骤：一行「压缩上下文 · 已折叠 N 条 / 释放 X tokens」，展开可看压缩摘要。 */
+function compactionRow(member: Extract<ProcessMember, { kind: "compaction" }>): ExecutionRowModel {
+  const c = member.node.compaction;
+  const bits: string[] = [];
+  if (c.shadowedItemCount !== null) bits.push(`已折叠 ${c.shadowedItemCount} 条`);
+  if (c.shadowedTokenCount !== null) bits.push(`释放 ${c.shadowedTokenCount.toLocaleString("en-US")} tokens`);
+  const detail = bits.length > 0 ? bits.join(" · ") : "上下文已压缩";
+  const text = c.summary ?? detail;
+  return {
+    key: `n:${member.node.key}:compaction`,
+    variant: "compaction",
+    verb: "压缩上下文",
+    iconKey: "layers",
+    summary: detail,
+    suffix: "",
+    exitLabel: null,
+    state: "done",
+    stateLabel: "",
+    approval: null,
+    filePath: null,
+    fileLine: null,
+    needsAttention: false,
+    bodies: [{ kind: "markdown", label: "", text }],
+    copyText: c.summary ?? "",
+    running: false,
+  };
+}
+
 /**
  * 折叠一个过程成员成一行的展示模型。
  * @param member - 投影组成员（工具 / 推理 / 中间回复）。
@@ -530,5 +558,6 @@ export function buildRowModel(member: ProcessMember, running: boolean): Executio
     case "tool": return toolRow(member, running && member.tool.phase === "running");
     case "reasoning": return thinkingRow(member, running);
     case "reply": return replyRow(member);
+    case "compaction": return compactionRow(member);
   }
 }

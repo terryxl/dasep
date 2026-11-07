@@ -50,7 +50,9 @@ function ExecutionBody({ groups, live, mode, showPreparing, preparingHint }: Exe
         }
         out.push({
           kind: "row",
-          key: member.kind === "tool" ? `t:${member.tool.key}` : `n:${member.node.key}:thinking`,
+          key: member.kind === "tool"
+            ? `t:${member.tool.key}`
+            : `n:${member.node.key}:${member.kind}`,
           model: buildRowModel(member, rowActive),
           active: rowActive,
         });

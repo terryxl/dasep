@@ -96,7 +96,8 @@ export default function ChatHistory({
   // 实时重试状态（2026-11-05v2）：模型限流/失败自动重试中即时上屏，不依赖静态回溯。
   retrying,
   retryFailure,
-  compactionStatus,
+  // /compact 的行内状态由 useChatSession 维护；ChatHistory 当前只用投影层的
+  // checkpoint 分隔线表达压缩位置，不解构这个 prop（TS6133）。
   onLoadChain,
   sessionId,
   status,
@@ -486,16 +487,19 @@ export default function ChatHistory({
     return undefined;
   };
 
-  // ── 历史中的压缩 checkpoint（2026-11-06 用户反馈「中间有一个压缩，没显示出来」）──
-  // 投影层一直有产出 compactions（compact-checkpoint 占位，seq 落在被折叠前缀之后），
-  // 但问题 1 回退删掉 CompactionBlock 后渲染层没有任何消费者 → 会话中间的压缩不留痕迹。
-  // 定版口径（对齐「只留简单标识」）：每个 checkpoint 渲染一条与顶部 compactionStatus
-  // 同款的「✓ 上下文已压缩」分隔线，挂在 checkpoint seq 之后第一个可见轮之前；
-  // checkpoint 落在最后一个可见轮之后（罕见）→ 追加到列表 footer。
+  // ── 时间线里的压缩分隔线（2026-11-06 定版「在哪里压缩就显示在哪里」）──
+  // 每次成功压缩都留一条：
+  //  - 轮外手动 /compact（compaction/start.turn=null）→ 按 checkpoint.seq 挂在
+  //    「压缩之后的第一个可见轮」**之前**，即压缩真实发生的位置（原先挂在执行块之后、
+  //    AI 回复之前，会被推到整轮末尾，看起来像「跑到最下面」）；
+  //  - 轮内自动压缩（turn=数字）→ 投影层已投成该轮的 compaction 节点，在模型执行块里
+  //    显示成一步，这里跳过，避免同一次压缩显示两遍。
+  //    compact 模式不展开执行块 → 轮内压缩也回落成分隔线，保证「每次压缩都留一条」。
   const compactionsByTurn = useMemo(() => {
     const map = new Map<string, CompactionSummary[]>();
     const trailing: CompactionSummary[] = [];
     for (const c of projection.compactions) {
+      if (c.turn != null && processMode !== "compact") continue;
       const anchor = viewTurns.find(
         (t) => (t.userMsg?.seq ?? t.aiMsg?.seq ?? Number.MAX_SAFE_INTEGER) > c.seq,
       );
@@ -508,7 +512,7 @@ export default function ChatHistory({
       }
     }
     return { map, trailing };
-  }, [projection, viewTurns]);
+  }, [projection, viewTurns, processMode]);
 
   // 限流/失败自动重试提示（2026-11-05v2）：**优先用 useChatSession 实时拦截的 retrying 状态**，
   // 一收到 llm/retry 事件立即上屏；不再依赖历史 events 回溯（限流重试时 aiMsg 抖动会让回溯丢失，
@@ -532,6 +536,21 @@ export default function ChatHistory({
     return (
             <Boundary key={id} label={id}>
             <div className={chat.turn}>
+              {/* 轮外压缩（手动 /compact）：分隔线挂在「压缩发生之后的第一个轮」之前。
+                  2026-11-06 修正：原先挂在执行块之后、AI 回复之前 → 压缩点被推到整轮末尾，
+                  看起来像「跑到最下面」。轮内自动压缩不在这里，见执行块里的 compaction 行。 */}
+              {turnCompactions && turnCompactions.length > 0 && (
+                <>
+                  {turnCompactions.map((c) => (
+                    <div key={`comp:${c.seq}`} className={chat.compactionDivider}>
+                      <span className={chat.compactionLine} />
+                      <span className={chat.compactionIcon}>✓</span>
+                      <span className={chat.compactionText}>上下文已压缩</span>
+                      <span className={chat.compactionLine} />
+                    </div>
+                  ))}
+                </>
+              )}
               {turn.userMsg && (
                 <MessageRow
                   msg={turn.userMsg}
@@ -639,19 +658,7 @@ export default function ChatHistory({
                   </>
                 );
               })()}
-              {/* 压缩分隔线放在执行块和 AI 回复之间，不把轮次切成两块。 */}
-              {turnCompactions && turnCompactions.length > 0 && (
-                <>
-                  {turnCompactions.map((c) => (
-                    <div key={`comp:${c.seq}`} className={chat.compactionDivider}>
-                      <span className={chat.compactionLine} />
-                      <span className={chat.compactionIcon}>✓</span>
-                      <span className={chat.compactionText}>上下文已压缩</span>
-                      <span className={chat.compactionLine} />
-                    </div>
-                  ))}
-                </>
-              )}
+              {/* 压缩分隔线已移到本轮最前面（见上方 turnCompactions 渲染）。 */}
               {aiMsgVisible(turn.aiMsg) && (
                 <MessageRow
                   msg={turn.aiMsg}

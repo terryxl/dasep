@@ -109,7 +109,21 @@ export interface ToolCallNode extends ChatNodeBase {
   resultReason: string | null;
 }
 
-export type ChatNode = UserNode | AssistantStepNode | ToolCallNode;
+/**
+ * 轮内自动压缩步骤（2026-11-06「压缩放进模型执行块」）。
+ *
+ * 自动压缩由 `agent/pre-step` 在某一轮第一个 `step/start` 之前触发，DSH 的
+ * `compaction/start` 带 `data.turn`，checkpoint 的 seq 也落在该轮 turn/start…turn/end
+ * 之间 —— 它本来就是这一轮的一个执行步骤，不该在时间线上另起一条分隔线。
+ * 投影把它作为轮内节点按 seq 插入，`groupTurn` 让它独立成组、渲染成执行块里的一行。
+ */
+export interface CompactionNode extends ChatNodeBase {
+  kind: "compaction";
+  /** 完整压缩摘要（与顶层 compactions 里的同源数据）。 */
+  compaction: CompactionSummary;
+}
+
+export type ChatNode = UserNode | AssistantStepNode | ToolCallNode | CompactionNode;
 
 /**
  * 本轮实际使用的模型（2026-11-06「每条回复的头后面加上使用的模型名」）。
@@ -125,17 +139,18 @@ export interface TurnModel {
 }
 
 /**
- * 一轮「自动/手动压缩」的可见摘要块（2026-11-06 修复「压缩后历史消失」）。
+ * 一次成功压缩的可见摘要（2026-11-06 定版「在哪里压缩就显示在哪里」）。
  *
- * DSH 压缩成功时事件序列：`compaction/start` → `compaction/summary`（含摘要文本 +
- * 被折叠 seq 列表 + 释放 token 数）→ `user/message`（`surfaceOp=replace` 覆盖被折叠区间
- * + `source.kind='compact-checkpoint'`，作为折叠前缀的占位标记）→ `compaction/end`。
- * 投影层原来只把 `surfaceOp=replace` 区间过滤掉，**没有渲染 `compaction/summary`**，
- * 于是被折叠的历史凭空消失、没有任何替代展示。
+ * DSH 事件序列：`compaction/start`（带 `turn` 或 `sourceCommandId`）→
+ * `compaction/summary`（摘要文本 + 被折叠 seq 列表 + 释放 token 数）→
+ * `user/message`（`surfaceOp=replace` 给出被折叠区间 + `source.kind='compact-checkpoint'`）
+ * → `compaction/end`。失败压缩只有 start/end + error，**不落 checkpoint**，因此不显示。
  *
- * 这里把 checkpoint 事件（`user/message` + compact-checkpoint）投影成一个独立的摘要块，
- * 落在原历史的位置（checkpoint 的 seq），展示压缩后的摘要 + 「已压缩 N 条 · 释放 X tokens」，
- * 与 DSH 参考实现（conversation-nodes/compaction.ts 的 `CompactionSummaryNode`）口径一致。
+ * 两类归属（唯一真源 `compaction/start.data.turn`）：
+ *  - 数字 = **执行中自动压缩**（`agent/pre-step`，在本轮第一个 step 之前）→ 投成该轮的
+ *    `CompactionNode`，在模型执行块里显示成一步，不再在时间线另起分隔线；
+ *  - null = **轮外手动 /compact 命令**（带 `sourceCommandId`）→ 按 checkpoint.seq 挂分隔线。
+ * 每次成功压缩各留一条，旧 checkpoint 不因后续压缩的 replace 覆盖而被剔除。
  */
 export interface CompactionSummary {
   /** checkpoint 事件 seq（= 被折叠前缀之后的位置，用于与轮次按 seq 交错排列）。 */
@@ -148,6 +163,21 @@ export interface CompactionSummary {
   readonly shadowedItemCount: number | null;
   /** 被折叠释放的 token 数（`data.shadowedTokenCount`）；DSH 未上报为 null。 */
   readonly shadowedTokenCount: number | null;
+  /** 压缩 ID（`compaction/start` / checkpoint 的 `compactionId`）；缺则为 null。 */
+  readonly compactionId: string | null;
+  /** 被折叠历史区间（checkpoint 自带 `surfaceOp.replace`）——「压缩位置」已落库的坐标。 */
+  readonly startSeq: number | null;
+  readonly endSeq: number | null;
+  /**
+   * 压缩归属轮号（真源 = `compaction/start.data.turn`）：
+   *  - 数字 = **执行中自动压缩**，发生在该轮第一个 `step/start` 之前；
+   *  - null = **轮外手动 /compact 命令**（带 `sourceCommandId`，不产生 turn/start）。
+   * 实锤 session-69d39af5：seq 902 `turn:null`（手动），seq 1149 `turn:14`（自动，
+   * checkpoint 1153 落在 turn/start 1143 与 turn/end 1171 之间、step/start 1155 之前）。
+   * 渲染据此分流：轮内 → 模型执行块内的一行步骤；轮外 → 时间线分隔线。
+   * 翻页/窗口截断导致归属轮不在本次投影内时回落为 null，保证「每次压缩都留一条」。
+   */
+  readonly turn: number | null;
 }
 
 export interface TurnProjection {
@@ -196,7 +226,11 @@ export interface ChatProjection {
   turns: TurnProjection[];
   /** 正在执行的轮在 turns 里的下标；全部已结束为 null。 */
   runningIndex: number | null;
-  /** 压缩摘要块（按 seq 升序），与 turns 交错渲染；无压缩为空数组。 */
+  /**
+   * 全部成功压缩（按 seq 升序，**不去重**）。主聊天按 `turn` 分流：null → 时间线分隔线，
+   * 数字 → 已在对应轮的 nodes 里投成 compaction 节点（执行块里的一步）。
+   * 数字员工单聊/群聊没有执行块，两类都按 seq 交错渲染成分隔线。
+   */
   compactions: CompactionSummary[];
 }
 
@@ -237,7 +271,35 @@ function reasoningOfContent(content: readonly DshJsonValue[]): string {
     if (!b) continue;
     if (asStr(b.type) === "reasoning" && typeof b.text === "string") out.push(b.text);
   }
-  return out.join("\n");
+  // intern-s1 会把工具调用的特殊 token 吐进 reasoning 块（见下），展示前统一清洗。
+  return sanitizeInternS1ActionTags(out.join("\n"));
+}
+
+/**
+ * 清洗 intern-s1 泄漏进正文/思考的工具调用特殊 token（2026-11-06 问题2）。
+ *
+ * 真源实锤（session-28a7b378 seq 18）：intern-s1 把工具调用以
+ *   `<|action_start|><|plugin|>` + `{"name":"glob","parameters":{...}}` + `<|action_end|>`
+ * 包在 **reasoning / text 块**里吐出来（不是 DSH 的 tool-call 块，也没有真实结果）。
+ * 展示层把它转成一段 json 代码块：token 字面量消失、调用内容照常显示（不丢信息）。
+ *
+ * 只认这组**精确字面 token**，不做通用尖括号清洗 —— 代码示例里的 `<dependency>`、
+ * Java 泛型 `List<String>`、`<think>` 等全部原样保留。未闭合的残留 token（流式半块）
+ * 单独删掉，避免乱码上屏。与 useChatSession#sanitizeInternS1ActionTags 同口径
+ * （两份实现，注释互指）。
+ */
+function sanitizeInternS1ActionTags(text: string): string {
+  if (text.indexOf("<|") < 0) return text;
+  let s = text.replace(
+    /<\|action_start\|>\s*(?:<\|plugin\|>\s*)?([\s\S]*?)\s*<\|action_end\|>/g,
+    (_all: string, body: string) => {
+      const trimmed = body.trim();
+      return trimmed === "" ? "\n" : `\n\n\`\`\`json\n${trimmed}\n\`\`\`\n\n`;
+    },
+  );
+  // 未闭合 / 单独泄漏的 token：删掉字面量，其余文本一字不动。
+  s = s.replace(/<\|(?:action_start|action_end|plugin)\|>/g, "");
+  return s;
 }
 
 /**
@@ -256,7 +318,7 @@ function stripStrayAssistantTags(text: string): string {
     if (next === s) break;
     s = next;
   }
-  return s;
+  return sanitizeInternS1ActionTags(s);
 }
 
 /** ContentBlock[] 是否含 tool-call 块（assistant 步骤「中间输出」判定）。 */
@@ -408,6 +470,9 @@ export function projectChat(
 
   const replaceRanges: Array<{ start: number; end: number }> = [];
   const builders: TurnBuilder[] = [];
+  /** `compaction/start.data.turn`：轮内自动压缩 = 轮号，轮外手动 /compact = null。
+   *  按 compactionId 关联随后的 checkpoint，决定它进执行块还是留在时间线。 */
+  const compactionTurnById = new Map<string, number | null>();
   let current: TurnBuilder | null = null;
   /** 压缩摘要块（checkpoint 事件投影；按 seq 升序，最后随 turns 一起返回）。 */
   const compactions: CompactionSummary[] = [];
@@ -443,19 +508,17 @@ export function projectChat(
     if (!data) continue;
 
     // surfaceOp=replace：**只记录「用户主动删除」载体**的区间（source.kind='dasep-message-delete'），
-    // 折叠完统一过滤节点。压缩 checkpoint 的 replace 不再折投影节点（2026-11-06 收紧）：
-    // 真机自动压缩 replace [14,492] 曾把历史轮 + 执行中轮的 user 节点全折掉 → 执行块
-    // 「共用时 0s、无 token 用量」。历史照常投影，压缩位置由 compactions 分隔线表达；
-    // 与 useChatSession 视图层 / 链路缓冲同口径。
+    // 折叠完统一过滤节点。压缩 checkpoint 的 replace 只是「被折叠历史」的坐标，
+    // 不再折投影节点、也不用于剔除旧 checkpoint（2026-11-06 定版）：每次成功压缩
+    // 都要留一条自己的痕迹，位置由 checkpoint.seq / 归属 turn 决定。
     const op = asRecord(rec.surfaceOp);
-    if (
-      op &&
-      asStr(op.op) === "replace" &&
-      asStr(asRecord(asRecord(data.source))?.kind) === "dasep-message-delete"
-    ) {
+    if (op && asStr(op.op) === "replace") {
       const start = asNum(op.startSeq);
       const end = asNum(op.endSeq);
-      if (start !== undefined && end !== undefined) replaceRanges.push({ start, end });
+      if (start !== undefined && end !== undefined) {
+        const kind = asStr(asRecord(asRecord(data.source))?.kind);
+        if (kind === "dasep-message-delete") replaceRanges.push({ start, end });
+      }
     }
 
     switch (type) {
@@ -496,23 +559,56 @@ export function projectChat(
         break;
       }
       case "user/message": {
-        // 压缩 checkpoint：本身是 user/message 且带 surfaceOp=replace + source.kind=compact-checkpoint。
-        // 它是被折叠前缀的占位标记，要渲染成「压缩摘要块」而不是普通用户消息。
-        // （surfaceOp=replace 区间已在上面记入 replaceRanges，会把 [startSeq,endSeq] 的原消息滤掉；
-        //   checkpoint 自身 seq 在区间外，不会被滤掉。）
+        // 压缩 checkpoint：user/message + surfaceOp=replace + source.kind=compact-checkpoint。
+        // 每次**成功**压缩必有一个（失败压缩只有 start/end + error，不落 checkpoint）。
         const source = asRecord(data.source);
         const op = asRecord(rec.surfaceOp);
         if (op && asStr(op.op) === "replace" && asStr(source?.kind) === "compact-checkpoint") {
-          const cid = asStr(source?.compactionId);
-          const ps = cid !== undefined && pendingSummary?.compactionId === cid ? pendingSummary : null;
-          compactions.push({
+          const cid = asStr(source?.compactionId) ?? null;
+          const ps = cid !== null && pendingSummary?.compactionId === cid ? pendingSummary : null;
+          // 归属轮：优先 compaction/start.data.turn；start 事件被翻页截断时，
+          // 用「checkpoint 落在进行中轮内」兜底（真源自动压缩正是这种形状）。
+          // 注意用 has() 区分「显式 turn=null（手动）」与「没有 start 事件」。
+          const openTurn = current !== null && current.status === "running" && current.turn > 0
+            ? current.turn
+            : null;
+          const declaredTurn = cid !== null && compactionTurnById.has(cid)
+            ? compactionTurnById.get(cid) ?? null
+            : openTurn;
+          // 归属轮不在本次投影窗口内（翻页/截断）→ 回落轮外分隔线，绝不吞掉这次压缩。
+          const turn = declaredTurn !== null
+            && current !== null
+            && current.status === "running"
+            && current.turn === declaredTurn
+            ? declaredTurn
+            : null;
+          const summary: CompactionSummary = {
             seq,
             time,
             summary: ps?.summary ?? null,
             shadowedItemCount: ps?.shadowedItemCount ?? null,
             shadowedTokenCount: ps?.shadowedTokenCount ?? null,
-          });
-          // 不投影成用户消息（也不算作轮内节点）。
+            compactionId: cid,
+            startSeq: asNum(op.startSeq) ?? null,
+            endSeq: asNum(op.endSeq) ?? null,
+            turn,
+          };
+          compactions.push(summary);
+          if (turn !== null && current !== null) {
+            // 轮内自动压缩 → 该轮执行块里的一行步骤，按 seq 落在本轮最前面。
+            current.nodes.push({
+              kind: "compaction",
+              key: `cp:${seq}`,
+              seq,
+              at: time,
+              turn,
+              step: 0,
+              compaction: summary,
+            });
+            current.segLen += 1;
+            current.lastSeq = seq;
+          }
+          // 不投影成用户消息；轮外压缩由渲染层按 seq 在该位置挂分隔线。
           break;
         }
         // 注入上下文（source.kind !== 'user'）与折叠前缀不投影（与消息层口径一致）。
@@ -611,6 +707,13 @@ export function projectChat(
           owner.runningTools.delete(node);
           nodeOwner.delete(node);
         }
+        break;
+      }
+      case "compaction/start": {
+        // 归属判定唯一真源：手动 /compact 带 sourceCommandId 且 turn=null（轮外命令）；
+        // 自动压缩（agent/pre-step）带数字 turn（该轮第一个 step 之前）。
+        const cid = asStr(data.compactionId);
+        if (cid !== undefined) compactionTurnById.set(cid, asNum(data.turn) ?? null);
         break;
       }
       case "compaction/summary": {
@@ -729,5 +832,10 @@ export function projectChat(
     if (b.status === "running") runningIndex = turns.length - 1;
   }
 
+  // 2026-11-06 定版：每次成功压缩都留一条、位置各自准确 —— **不再剔除旧 checkpoint**。
+  // 新压缩的 replace 区间覆盖旧 checkpoint 只是 DSH 的折叠语义（旧历史换成新摘要），
+  // 不代表「那次压缩没发生」；用户口径是「在哪里压缩就显示在哪里」。
+  // 轮内自动压缩已同时投成该轮的 compaction 节点（执行块里的一步），
+  // 渲染层按 turn 分流，同一次压缩不会显示两遍。
   return { turns, runningIndex, compactions };
 }

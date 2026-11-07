@@ -415,35 +415,36 @@
 
 /* ---- Agent 状态行（2026-11-06 方案 A·群聊 ①②③）----
    后端把 DSH 会话终态（回复失败/停止/截断、上下文压缩）落成 <agent-status> 标记消息，
-   时间线渲染为居中状态行（不进气泡、不进多选）。观感与单聊压缩分隔线对齐：
-   两侧细线 + 居中小字；错误态用警示红。 */
+   时间线渲染为居中状态行（不进气泡、不进多选）。
+
+   ④ 显示统一：与主聊天 .compactionDivider / .noReplyTip 同款 —— 两侧细线
+   （max-width 80px）+ 居中小字（13px, tertiary）。错误态按主聊天 2026-11-06
+   定版「不要红色，统一中性灰」，不再用警示红（.noReplyTipError 也不改色）。 */
 .tmStatus {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 10px;
-  margin: 10px 0;
-  padding: 0 6px;
+  padding: 16px 0;
+  color: var(--dsw-alias-text-tertiary, #9aa3b2);
+  font-size: 13px;
 }
-.tmStatusLine {
+.tmStatusLine,
+.tmStatusLineErr {
   flex: 1;
+  max-width: 80px;
   height: 1px;
-  background: var(--dsw-alias-border, rgba(128, 128, 128, 0.22));
+  background: var(--dsw-alias-border, rgba(255, 255, 255, 0.1));
 }
-.tmStatusText {
+.tmStatusText,
+.tmStatusTextErr {
   flex: 0 1 auto;
   max-width: 78%;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
-  color: var(--text-3, #9aa3b2);
+  color: inherit;
   text-align: center;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-/* 错误态（reply-error）：文字与线用警示红，与单聊错误条观感一致。 */
-.tmStatusLineErr {
-  background: rgba(224, 87, 87, 0.4);
-}
-.tmStatusTextErr {
-  color: #e05757;
 }

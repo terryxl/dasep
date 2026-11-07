@@ -96,6 +96,54 @@ const IDLE_CHECK_INTERVAL_MS = 5_000;
 const RECONNECT_MAX_ATTEMPTS = 3;
 
 /**
+ * 跨组件实例保存「已提交但尚未落库」的用户提问（2026-11-06 问题4）。
+ *
+ * 切页时 App 会卸载整个 Chat 组件 → useChatSession 重新挂载 → optimisticRef / working
+ * 全部归零；而 DSH 在「准备上下文」阶段既没有 activeAttempt，也还没把 user/message
+ * 写进会话历史，首帧快照里看不到这条提问 → 「用户问题 + 准备中」一起消失，要等后续
+ * 事件帧 / 重连快照才慢慢补回来（用户实报「切几次过一会才显示」）。
+ *
+ * 按 sessionId 记一份模块级轻量镜像（不随组件卸载丢失）：submit 受理成功写入；
+ * user/message 带同 rpcId 到达（已 claim）时移除；快照到达时只恢复**未被 claim**
+ * 的气泡并复位 working；TTL 兜底防止后端轮早已结束却残留「准备中」。
+ */
+interface PendingSubmit {
+  readonly rpcId: string;
+  readonly text: string;
+  readonly at: number;
+}
+const PENDING_SUBMIT_TTL_MS = 10 * 60_000;
+const pendingSubmits = new Map<string, PendingSubmit[]>();
+
+/** 登记一条已提交、等待落库的提问（顺手清掉过期项）。 */
+function recordPendingSubmit(sid: string, item: PendingSubmit): void {
+  const now = Date.now();
+  const kept = (pendingSubmits.get(sid) ?? []).filter((x) => now - x.at < PENDING_SUBMIT_TTL_MS);
+  kept.push(item);
+  pendingSubmits.set(sid, kept);
+}
+
+/** 提问已被 claim（rpcId 对账）或本轮结束时清镜像；不传 rpcId = 整会话清空。 */
+function clearPendingSubmit(sid: string, rpcId?: string): void {
+  if (rpcId === undefined) {
+    pendingSubmits.delete(sid);
+    return;
+  }
+  const rest = (pendingSubmits.get(sid) ?? []).filter((x) => x.rpcId !== rpcId);
+  if (rest.length === 0) pendingSubmits.delete(sid);
+  else pendingSubmits.set(sid, rest);
+}
+
+/** 读取仍在 TTL 内的镜像（顺手淘汰过期项）。 */
+function pendingSubmitsOf(sid: string): PendingSubmit[] {
+  const now = Date.now();
+  const kept = (pendingSubmits.get(sid) ?? []).filter((x) => now - x.at < PENDING_SUBMIT_TTL_MS);
+  if (kept.length === 0) pendingSubmits.delete(sid);
+  else pendingSubmits.set(sid, kept);
+  return kept;
+}
+
+/**
  * 「本轮真的有进展」的事件类型白名单 —— 只有它们才刷新静默看门狗计时。
  *
  * 为什么必须白名单（2026-11-05 实锤，/compact 卡 166s）：
@@ -333,6 +381,32 @@ function textOfContent(content: readonly DshJsonValue[]): string {
 }
 
 /**
+ * 清洗 intern-s1 泄漏进正文/思考的工具调用特殊 token（2026-11-06 问题2）。
+ *
+ * 真源实锤（session-28a7b378 seq 18）：intern-s1 把工具调用以
+ *   `<|action_start|><|plugin|>` + `{"name":"glob","parameters":{...}}` + `<|action_end|>`
+ * 包在 reasoning / text 块里吐出来（不是 DSH 的 tool-call 块，也没有真实结果）。
+ * 展示层把它转成一段 json 代码块：token 字面量消失、调用内容照常显示（不丢信息）。
+ *
+ * 只认这组**精确字面 token**，不做通用尖括号清洗 —— 代码示例里的 `<dependency>`、
+ * Java 泛型 `List<String>`、`<think>` 等全部原样保留。未闭合的残留 token（流式半块）
+ * 单独删掉。与 chatProjection#sanitizeInternS1ActionTags 同口径（两份实现，注释互指）。
+ */
+function sanitizeInternS1ActionTags(text: string): string {
+  if (text.indexOf("<|") < 0) return text;
+  let s = text.replace(
+    /<\|action_start\|>\s*(?:<\|plugin\|>\s*)?([\s\S]*?)\s*<\|action_end\|>/g,
+    (_all: string, body: string) => {
+      const trimmed = body.trim();
+      return trimmed === "" ? "\n" : `\n\n\`\`\`json\n${trimmed}\n\`\`\`\n\n`;
+    },
+  );
+  // 未闭合 / 单独泄漏的 token：删掉字面量，其余文本一字不动。
+  s = s.replace(/<\|(?:action_start|action_end|plugin)\|>/g, "");
+  return s;
+}
+
+/**
  * 剥掉 assistant 正文**开头**的杂散 think/ref 标签（2026-11-06 问题4）。
  *
  * 真源实锤（session-9bcb88a5 seq 488/498）：intern-s1 会把 `</think>`（有时连同 `<ref>`）
@@ -350,7 +424,7 @@ function stripStrayAssistantTags(text: string): string {
     if (next === s) break;
     s = next;
   }
-  return s;
+  return sanitizeInternS1ActionTags(s);
 }
 
 /** ContentBlock[] → 思考过程文本：仅取 reasoning 块按序 join '\n'。 */
@@ -361,7 +435,7 @@ function reasoningOfContent(content: readonly DshJsonValue[]): string {
     if (!b) continue;
     if (asStr(b.type) === "reasoning" && typeof b.text === "string") out.push(b.text);
   }
-  return out.join("\n");
+  return sanitizeInternS1ActionTags(out.join("\n"));
 }
 
 /** ContentBlock[] → 消息附带的文件 / 图片块（`file` / `image` 块窄化为展示元数据）。
@@ -906,6 +980,13 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       }
       const type = asStr(rec.type);
       const seq = asNum(rec.seq);
+      // 跨实例镜像清理（问题4）：本轮结束整会话清空；提问已被 claim 则按 rpcId 撤掉。
+      // 只处理增量事件帧；快照重放走 handleFrame 里的 claimedRpcIds 对账。
+      if (type === "turn/end") clearPendingSubmit(activeIdRef.current ?? "");
+      else if (type === "user/message") {
+        const claimedRpcId = asStr(asRecord(asRecord(rec.data)?.source)?.rpcId);
+        if (claimedRpcId) clearPendingSubmit(activeIdRef.current ?? "", claimedRpcId);
+      }
       // compaction 事件（手动 /compact 和自动压缩都会产生）：用于聊天流显示行内分隔线。
       if (type === "compaction/start") {
         setCompactionStatus("compacting");
@@ -1290,12 +1371,19 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             .filter((r): r is Record<string, DshJsonValue> => r !== null),
         );
         const snapshotEvents: Record<string, DshJsonValue>[] = [];
+        // 跨实例恢复（问题4）：快照里已 claim 的提问 rpcId —— 用来把模块级镜像里
+        // 「已经落库」的条目撤掉，只恢复真正还没进历史的（避免重复气泡）。
+        const claimedRpcIds = new Set<string>();
         // 上下文占用：快照整窗重放，顺序扫一遍取最后一条 usage（窗口内没有则为 null）。
         let snapContextTokens: number | null = null;
         for (const recJson of frame.records) {
           const ev = asRecord(asRecord(recJson)?.event);
           if (!ev) continue;
           snapshotEvents.push(ev);
+          if (asStr(ev.type) === "user/message") {
+            const rpcId = asStr(asRecord(asRecord(ev.data)?.source)?.rpcId);
+            if (rpcId) claimedRpcIds.add(rpcId);
+          }
           const entry = eventToEntry(ev, steerFollowupIdsRef.current);
           if (entry) durable.push(entry);
           const ct = contextTokensOfEvent(ev);
@@ -1313,6 +1401,34 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         const keptEntries = dropReplaced(durable, collectReplaceRanges(snapshotEvents));
         durable.splice(0, durable.length, ...keptEntries);
         durableRef.current = durable;
+        // ── 切页回来恢复乐观气泡（2026-11-06 问题4）──
+        // App 切页会卸载整个 Chat 组件，新实例的 optimisticRef 归零；而「准备上下文」
+        // 阶段的提问可能还没被 DSH claim 写进历史，快照里根本看不到它 → 用户问题与
+        // 「准备上下文…」占位一起消失，要等后续事件帧才慢慢补回来。这里按 rpcId 对账，
+        // 只恢复尚未落库的提问；已落库的从镜像里清除，避免下次快照重复恢复。
+        const sidForPending = activeIdRef.current ?? "";
+        const pending = pendingSubmitsOf(sidForPending);
+        const unclaimed = pending.filter((p) => !claimedRpcIds.has(p.rpcId));
+        for (const p of pending) {
+          if (claimedRpcIds.has(p.rpcId)) clearPendingSubmit(sidForPending, p.rpcId);
+        }
+        if (unclaimed.length > 0) {
+          const restored: Entry[] = unclaimed.map((p) => ({
+            id: `rpc:${p.rpcId}`,
+            messageId: null,
+            role: "user",
+            text: p.text,
+            reasoning: null,
+            at: p.at,
+            seq: null,
+            attachments: [],
+          }));
+          const ids = new Set(restored.map((r) => r.id));
+          optimisticRef.current = [
+            ...optimisticRef.current.filter((e) => !ids.has(e.id)),
+            ...restored,
+          ];
+        }
         // 历史 chain 默认空（延迟加载）；当前流式轮次的 chain 由 applyEvent 增量追加。
         chainLoadedRef.current = false;
         chainBufRef.current = [];
@@ -1355,6 +1471,17 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           // 之前只复位 streaming，导致 useTurns 里 turn.active=false，ExecutionBlock
           // 走完成态分支 →「共用时 0s」且执行块自动折叠、内容区空白（用户实报）。
           setWorking(true);
+        } else if (unclaimed.length > 0) {
+          // 切页回来（2026-11-06 问题4）：快照里没有 activeAttempt，但本轮提问仍未被
+          // claim 写进历史 = 还停在「准备上下文」阶段。必须复位 working，否则 useTurns
+          // 产出 turn.active=false → ExecutionBlock 不显示「准备上下文…」占位、用户
+          // 刚发出的问题看着像凭空消失。看门狗会按既有 90s 静默阈值兜底收敛。
+          setWorking(true);
+          log.info("切页重挂载：恢复未落库提问与准备中占位", {
+            op: "follow",
+            where: "useChatSession.ts#handleFrame",
+            fields: { sessionId: activeIdRef.current ?? null, restored: unclaimed.length },
+          });
         } else if (workingRef.current) {
           // 前端自认「本轮执行中」、但后端快照里没有任何进行中的尝试 → 上游那一轮已随
           // 进程 / 连接终止（turn/end 永不会再来）。这里只记诊断日志、**不**就地清执行态：
@@ -2041,6 +2168,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       } else {
         const optimistic: Entry = { id: `rpc:${requestId}`, messageId: null, role: "user", text: trimmed, reasoning: null, at: Date.now(), seq: null, attachments: [] };
         optimisticRef.current = [...optimisticRef.current, optimistic];
+        // 跨实例镜像（问题4）：切页会卸载整个 Chat 组件，回来时 optimisticRef 归零、
+        // 而这轮提问可能还没被 DSH claim 写进历史（「准备上下文」阶段），快照里看不到。
+        // 先按 sessionId 记一份，快照到达时只恢复未被 claim 的；发送失败回滚会撤掉。
+        recordPendingSubmit(sid, { rpcId: requestId, text: trimmed, at: optimistic.at });
         flush();
       }
       try {
@@ -2127,9 +2258,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           where: "useChatSession.ts#submit",
           fields: errorFields(e, { sessionId: sid, requestId }),
         });
-        // 失败回滚乐观气泡（打断追加未创建气泡，跳过）。
+        // 失败回滚乐观气泡（打断追加未创建气泡，跳过）；同时撤掉跨实例镜像，
+        // 避免切页回来把这条**没发出去**的提问恢复成气泡（问题4）。
         if (!isSteerFollowup) {
           optimisticRef.current = optimisticRef.current.filter((x) => x.id !== `rpc:${requestId}`);
+          clearPendingSubmit(sid, requestId);
         }
         // T5：提交失败且**本轮没真的开始**（没 armed）→ 立刻还槽位（否则要等 120s 租约过期）。
         // 若本轮已在跑（armed），票属于那个回合，交给回合结束的统一释放，别在这里重复释放。

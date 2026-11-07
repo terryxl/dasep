@@ -22,6 +22,7 @@
 
 import type {
   AssistantStepNode,
+  CompactionNode,
   ToolCallNode,
   TurnProjection,
 } from "./chatProjection";
@@ -67,11 +68,12 @@ const CATEGORY_VERB: Record<ToolCategory, string> = {
   other: "调用",
 };
 
-/** 组内成员：工具调用 / 推理 / 中间回复。 */
+/** 组内成员：工具调用 / 推理 / 中间回复 / 轮内压缩步骤。 */
 export type ProcessMember =
   | { kind: "tool"; tool: ToolCallNode }
   | { kind: "reasoning"; node: AssistantStepNode }
-  | { kind: "reply"; node: AssistantStepNode };
+  | { kind: "reply"; node: AssistantStepNode }
+  | { kind: "compaction"; node: CompactionNode };
 
 /** 类别计数（次数降序；同数按首次出现顺序，由构建器保证）。 */
 export interface CategoryCount {
@@ -368,6 +370,14 @@ export function groupTurn(turn: TurnProjection): ProcessGroup[] {
         // reasoning 被丢掉（渲染层又错取 reasoning 顶替正文 → 红框表格不显示）。
         if (hasReasoning) g.members.push({ kind: "reasoning", node });
         if (hasText) g.members.push({ kind: "reply", node });
+        break;
+      }
+      case "compaction": {
+        // 自动压缩是这一轮的前置步骤：独立成组（不与随后的思考/工具混在一组），
+        // 按 seq 位置自然落在执行块最前面。
+        flush();
+        const g = ensureGroup();
+        g.members.push({ kind: "compaction", node });
         break;
       }
       case "tool-call": {

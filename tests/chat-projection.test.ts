@@ -928,3 +928,116 @@ describe('压缩夹在执行中轮次（2026-11-06 问题1/2 真机复现：repl
     assert.equal(p.compactions.length, 1)
   })
 })
+
+describe('每次成功压缩各留一条（2026-11-06 定版：在哪里压缩就显示在哪里）', () => {
+  it('新 checkpoint 的 replace 区间覆盖旧 checkpoint → 两条都保留、各自 seq 正确', () => {
+    const head = [
+      turnStart(1),
+      userMsg('第一问'),
+      assistantMsg([{ type: 'text', text: '答复一' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    // 真源复刻：session-69d39af5 第二个 checkpoint 的 [904,1148] 覆盖第一个的 seq 904；
+    // session-a218b81b 第二个 checkpoint 的 [190,190] 正好是第一个 checkpoint 自身。
+    const first = compactCheckpoint('cp-1', { start: 1, end: head[0].seq + 2 })
+    const second = compactCheckpoint('cp-2', { start: first.seq, end: first.seq + 10 }, first.seq + 20)
+    const p = projectChat([...head, first, second])
+    assert.equal(p.compactions.length, 2)
+    assert.equal(p.compactions[0].seq, first.seq)
+    assert.equal(p.compactions[1].seq, second.seq)
+    // 两次都在轮外（无 compaction/start、无 open 轮）→ 都走时间线分隔线
+    assert.ok(p.compactions.every((c) => c.turn === null))
+    // 普通消息节点照常保留（压缩不剔视图）
+    assert.equal(p.turns.length, 1)
+    assert.equal(nodesOf(p.turns[0], 'user').length, 1)
+    assert.equal(nodesOf(p.turns[0], 'assistant-step').length, 1)
+  })
+})
+
+describe('压缩归属分流（2026-11-06：自动压缩进执行块 / 手动压缩留时间线）', () => {
+  it('compaction/start 带 turn=N → 该轮投出 compaction 节点，位置在 user 消息之前', () => {
+    const events = [
+      turnStart(1),
+      userMsg('第一问'),
+      assistantMsg([{ type: 'text', text: '答复一' }]),
+      turnEnd(1, { kind: 'completed' }),
+      turnStart(2),
+      ev('compaction/start', { compactionId: 'auto-1', turn: 2 }),
+      ev('compaction/summary', {
+        compactionId: 'auto-1',
+        summary: [{ type: 'text', text: '压缩摘要' }],
+        shadowedSeqs: [1, 2, 3],
+        shadowedTokenCount: 1234,
+      }),
+      compactCheckpoint('auto-1', { start: 1, end: 4 }),
+      userMsg('第二问'),
+      assistantMsg([{ type: 'text', text: '答复二' }]),
+      turnEnd(2, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.compactions.length, 1)
+    assert.equal(p.compactions[0]!.turn, 2)
+    assert.equal(p.compactions[0]!.startSeq, 1)
+    assert.equal(p.compactions[0]!.endSeq, 4)
+    assert.equal(p.compactions[0]!.summary, '压缩摘要')
+    const t2 = p.turns.find((t) => t.turn === 2)
+    const cps = nodesOf(t2, 'compaction')
+    assert.equal(cps.length, 1)
+    const users = nodesOf(t2, 'user')
+    assert.ok(Number(cps[0]!.seq) < Number(users[0]!.seq), '压缩步骤必须排在本轮提问之前')
+  })
+
+  it('手动 /compact（start.turn=null）即使落在进行中轮也不误判为自动压缩', () => {
+    const events = [
+      turnStart(1),
+      userMsg('第一问'),
+      ev('compaction/start', { compactionId: 'manual-1', sourceCommandId: 'cmd-1', turn: null }),
+      compactCheckpoint('manual-1', { start: 1, end: 2 }),
+      assistantMsg([{ type: 'text', text: '答复一' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.compactions.length, 1)
+    assert.equal(p.compactions[0]!.turn, null)
+    assert.equal(nodesOf(p.turns.find((t) => t.turn === 1), 'compaction').length, 0)
+  })
+})
+
+describe('intern-s1 工具调用 token 清洗（2026-11-06 问题2）', () => {
+  it('reasoning 里的 <|action_start|> 块转成 json 代码块；代码示例原样保留', () => {
+    const reasoning = '先想一下要调用哪个工具。\n\n<|action_start|><|plugin|>\n{\n  "name": "glob",\n  "parameters": { "pattern": "**/*" }\n}\n<|action_end|>'
+    const text = '以下是 Maven 依赖：\n<dependency>\n  <groupId>x</groupId>\n</dependency>\nList<String> list = new ArrayList<>();'
+    const events = [
+      turnStart(1),
+      userMsg('解析代码'),
+      assistantMsg([{ type: 'reasoning', text: reasoning }, { type: 'text', text }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    const steps = nodesOf(p.turns[0], 'assistant-step')
+    assert.equal(steps.length, 1)
+    const r = String(steps[0].reasoning ?? '')
+    assert.ok(!r.includes('<|action_start|>'), 'action_start 不应泄漏')
+    assert.ok(!r.includes('<|plugin|>'), 'plugin 不应泄漏')
+    assert.ok(!r.includes('<|action_end|>'), 'action_end 不应泄漏')
+    assert.ok(r.includes('```json'), '调用内容要正常显示为代码块')
+    assert.ok(r.includes('"name": "glob"') || r.includes('"name":"glob"'), '调用内容不丢')
+    assert.ok(r.includes('先想一下要调用哪个工具'), '其余思考正文保留')
+    const t = String(steps[0].text ?? '')
+    assert.ok(t.includes('<dependency>'), 'Maven 标签不能被误伤')
+    assert.ok(t.includes('List<String>'), 'Java 泛型不能被误伤')
+    assert.ok(t.includes('new ArrayList<>()'), 'Java 菱形泛型不能被误伤')
+  })
+
+  it('未闭合 / 单独泄漏的 token 删掉字面量，其余正文原样', () => {
+    const events = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'text', text: '开头<|plugin|>正文<|action_start|>结尾' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    const steps = nodesOf(p.turns[0], 'assistant-step')
+    assert.equal(steps[0].text, '开头正文结尾')
+  })
+})
