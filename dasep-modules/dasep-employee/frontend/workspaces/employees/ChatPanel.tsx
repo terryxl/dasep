@@ -409,8 +409,10 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           title: t.title,
           // 未分配 / 员工被删（列表里查不到名字）都给可直接展示的文案，模板不再兜底
           assignee: t.ownerId === null ? '未分配' : (empNameById[t.ownerId] ?? '未知员工'),
-          // 叫停的任务 status 仍是 completed（DB CHECK 三态），靠 cancelledAt 区分
-          status: t.cancelledAt !== null ? 'cancelled' : t.status,
+          // 2026-11-07：status 已是独立终态；cancelledAt 兼容旧库，两者都认。
+          // 卡片是概览（组件包 TaskPlanCardStatus 只有 4 值），死信降级成「已叫停」；
+          // 独立文案「已转死信」在任务板 / 详情页按 TaskPhase 显示。
+          status: t.status === 'cancelled' || t.status === 'dead_letter' || t.cancelledAt !== null ? 'cancelled' : t.status,
         })
       }
       if (tasks.length === 0) continue

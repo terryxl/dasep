@@ -399,7 +399,7 @@ export interface TeamTaskWire {
   teamId: string
   title: string
   description: string | null
-  status: 'pending' | 'in_progress' | 'completed'
+  status: 'pending' | 'in_progress' | 'completed' | 'cancelled' | 'dead_letter'
   ownerId: string | null
   blockedBy: string[]
   writeScopes: string[]
@@ -411,11 +411,14 @@ export interface TeamTaskWire {
   /** S16：最近失败归因 */
   lastError: string | null
   /**
-   * 叫停时刻（2026-10-29；null = 未叫停）。
-   * 叫停的任务 `status` 仍是 `'completed'`（DB CHECK 只允许三态），靠本字段区分
-   * 「做完」与「被叫停」—— 渲染时优先看它。
+   * 叫停时刻（null = 未叫停）。2026-11-07 起 `status` 直接是 `'cancelled'`；
+   * 本字段保留记时刻 + 兼容旧库数据，渲染仍可优先看它。
    */
   cancelledAt: number | null
+  /** 最近真实活动时刻（员工回话 / 进度 / 交付都刷；SLA 心跳，不再是 updatedAt）。 */
+  activityAt: number
+  /** 最近一次 status 真的变化时刻（审计用）。 */
+  stateChangedAt: number
   /** 认领开工时刻（null = 尚未认领；列表「开始时间」= claimedAt ?? createdAt）。 */
   claimedAt: number | null
   /**

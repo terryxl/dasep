@@ -50,7 +50,7 @@ function nextTs(): number {
     return lastTs
 }
 
-const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, dispatch_state, ask_state, ask_question, asked_at, asked_to, origin_kind, origin_key, created_at, updated_at'
+const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, dispatch_state, ask_state, ask_question, asked_at, asked_to, origin_kind, origin_key, created_at, updated_at, activity_at, state_changed_at'
 
 function assertValidTaskId(id: string): void {
     if (!UUID_RE.test(id)) throw new Error(`[dasep-storage] 任务 id 非法（主键/外键必须为 UUID）: ${id}`)
@@ -125,6 +125,9 @@ function rowToTask(r: Record<string, unknown>): TeamTask {
                 : null,
         originKey: r.origin_kind == null || r.origin_key == null ? null : String(r.origin_key),
         updatedAt: Number(r.updated_at),
+        // 老库（V3 迁移前）缺列 / 补列为 NULL 时回落 updated_at，不让心跳信号变成 0。
+        activityAt: r.activity_at == null ? Number(r.updated_at) : Number(r.activity_at),
+        stateChangedAt: r.state_changed_at == null ? Number(r.updated_at) : Number(r.state_changed_at),
     }
 }
 
@@ -266,9 +269,9 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                     : null
             try {
                 await db.exec(
-                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, dispatch_state, origin_kind, origin_key, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
-                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, originKind, originKey, createdAt, createdAt],
+                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, dispatch_state, origin_kind, origin_key, created_at, updated_at, activity_at, state_changed_at)
+                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, originKind, originKey, createdAt, createdAt, createdAt, createdAt],
                 )
             } catch (err) {
                 logCatch(log(), { ...WHERE, fn: 'create' }, err, { sourceKey })
@@ -376,7 +379,8 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             sets.push('revision = revision + 1')
             sets.push('updated_at = strftime(\'%s\',\'now\') * 1000')
             params.push(id, expectedRevision)
-            // 状态守卫：已结算（completed）或已叫停（cancelled_at 非空）的任务不可再被补丁改动
+            // 状态守卫：只允许在飞任务（pending/in_progress）改补丁 —— 2026-11-07 后
+            // completed / cancelled / dead_letter 都是独立终态，被 IN 条件一次性排除。
             // （标题/负责人/说明/blockedBy/writeScopes）—— 否则已完成任务可被改挂新负责人、状态机被绕过。
             // 所有正常补丁（改标题/换人/答复改说明）都发生在 pending/in_progress，不受影响。
             return casUpdate(
@@ -397,7 +401,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             const task = await get(id)
             if (task === undefined) throw new Error(`[dasep-storage] 任务不存在: ${id}`)
             // 派发确认闸门（2026-11-01）：真人还没点头的任务不许认领 —— 这是「人工确认后才真正分发」
-            // 的唯一硬约束。拒绝态（rejected）已经是终态（completed+cancelled_at），走不到这里。
+            // 的唯一硬约束。拒绝态（rejected）已经是终态（status='cancelled'），走不到这里。
             if (task.dispatchState === 'proposed') {
                 throw new Error(`[dasep-storage] 任务「${task.title}」还在等真人确认派发，暂不可认领/开工`)
             }
@@ -428,7 +432,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // 状态机：仅 pending 可 claim；CAS 在 UPDATE 条件里一起判。
             // `dispatch_state` 条件与上面那道显式检查重复 —— 故意的：上面给的是能看懂的错，
             // 这里挡的是「检查通过后、UPDATE 之前」被驳回/重提的并发窗口。
-            const sql = "UPDATE dasep_task SET status = 'in_progress', owner_id = ?, claimed_at = strftime('%s','now') * 1000, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'pending' AND (dispatch_state IS NULL OR dispatch_state = 'approved')"
+            const sql = "UPDATE dasep_task SET status = 'in_progress', owner_id = ?, claimed_at = strftime('%s','now') * 1000, revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000, state_changed_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'pending' AND (dispatch_state IS NULL OR dispatch_state = 'approved')"
             return casUpdate(id, expectedRevision, sql, [employeeId, id, expectedRevision], '不允许认领（须 pending 且已确认派发）')
         },
 
@@ -441,7 +445,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 'review_state = NULL, submitted_at = NULL, reviewed_at = NULL, reviewed_by = NULL, review_note = NULL, ' +
                 // 换人接手不继承上一任的等待态（问题问的是上一任卡在哪，对新负责人没有意义）。
                 'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
-                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000, state_changed_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status = 'in_progress'"
             return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许释放（须 in_progress）')
         },
@@ -460,8 +464,8 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 'UPDATE dasep_task SET owner_id = ?, ' +
                 "claimed_at = CASE WHEN status = 'in_progress' THEN strftime('%s','now') * 1000 ELSE claimed_at END, " +
                 'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
-                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
-                "WHERE id = ? AND revision = ? AND status <> 'completed' AND cancelled_at IS NULL " +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000 " +
+                "WHERE id = ? AND revision = ? AND status IN ('pending','in_progress') " +
                 "AND (review_state IS NULL OR review_state <> 'submitted')"
             return casUpdate(
                 id,
@@ -481,7 +485,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 'last_reclaim_owner_id = owner_id, ' +
                 'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
                 "last_reclaimed_at = strftime('%s','now') * 1000, reclaim_count = reclaim_count + 1, " +
-                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000, state_changed_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status = 'in_progress' AND review_state IS NULL"
             return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许回收（须 in_progress）')
         },
@@ -493,7 +497,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // 且因绕过 acceptReview 而**不会解锁下游**（下游永远 pending，谁也不知道为什么）。
             // 验收档关闭（reviewMode=off）时不会有 submitted，这条守卫对旧行为零影响。
             const sql =
-                "UPDATE dasep_task SET status = 'completed', ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, revision = revision + 1, updated_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status IN ('pending','in_progress') AND (review_state IS NULL OR review_state <> 'submitted')"
+                "UPDATE dasep_task SET status = 'completed', ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000, state_changed_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status IN ('pending','in_progress') AND (review_state IS NULL OR review_state <> 'submitted')"
             const task = await casUpdate(
                 id,
                 expectedRevision,
@@ -518,7 +522,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 // 交付即出口：等待答复的挂起一并清掉，否则详情页会同时显示「待验收」和「等待答复」。
                 'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
                 'revision = revision + 1, ' +
-                "updated_at = strftime('%s','now') * 1000 " +
+                "updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status IN ('pending','in_progress') " +
                 "AND (review_state IS NULL OR review_state = 'rejected')"
             return casUpdate(id, expectedRevision, sql, [at, id, expectedRevision], '不允许交付（须进行中且未交付/未待验收）')
@@ -530,7 +534,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             const cleanNote = typeof note === 'string' && note.trim() !== '' ? note.trim() : null
             const sql =
                 "UPDATE dasep_task SET status = 'completed', review_state = 'accepted', reviewed_at = ?, " +
-                "reviewed_by = ?, review_note = ?, revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "reviewed_by = ?, review_note = ?, revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000, state_changed_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status = 'in_progress' AND review_state = 'submitted'"
             const task = await casUpdate(id, expectedRevision, sql, [at, by, cleanNote, id, expectedRevision], '不允许验收通过（须待验收）')
             await settleCompleted(task)
@@ -548,7 +552,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 'review_note = ?, last_error = ?, submitted_at = NULL, ' +
                 'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
                 "claimed_at = strftime('%s','now') * 1000, revision = revision + 1, " +
-                "updated_at = strftime('%s','now') * 1000 " +
+                "updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status = 'in_progress' AND review_state = 'submitted'"
             return casUpdate(id, expectedRevision, sql, [at, by, note, note, id, expectedRevision], '不允许打回（须待验收）')
         },
@@ -575,7 +579,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             assertValidTaskId(id)
             // 只摘闸，不动 status：认领与投喂在调用方（要先看 blockedBy 满不满足）。
             const sql =
-                "UPDATE dasep_task SET dispatch_state = 'approved', revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "UPDATE dasep_task SET dispatch_state = 'approved', revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status = 'pending' AND dispatch_state = 'proposed'"
             return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许批准派发（须待派发）')
         },
@@ -585,14 +589,14 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             const at = nextTs()
             const note = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : '未通过派发确认（未写明原因）'
             const checkpoint: TeamTaskCheckpoint = { note, stage: 'dispatch-rejected', at }
-            // 驳回 = 这张单作废：复用「叫停」的终态形状（completed + cancelled_at），
+            // 驳回 = 这张单作废：直接落 'cancelled'（与叫停同一个受控中断终态），
             // 再加 dispatch_state='rejected' 让面板能区分「人否掉的草案」与「跑一半被叫停的活」。
             // 原因只写 checkpoint / last_error —— **不碰 review_note**：那是验收字段，
             // 混用会让详情页看起来「验收过并被驳回」，而这条任务从来没开工过。
             const sql =
-                "UPDATE dasep_task SET status = 'completed', cancelled_at = ?, dispatch_state = 'rejected', " +
+                "UPDATE dasep_task SET status = 'cancelled', cancelled_at = ?, dispatch_state = 'rejected', " +
                 'checkpoint = ?, last_error = ?, ' +
-                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000, state_changed_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status = 'pending' AND dispatch_state = 'proposed'"
             return casUpdate(
                 id,
@@ -615,7 +619,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // 而且真卡着不动的任务会由超时兜底接走，不至于无声无息。
             const sql =
                 "UPDATE dasep_task SET ask_state = 'waiting', ask_question = ?, asked_at = ?, asked_to = ?, " +
-                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status = 'in_progress' AND (review_state IS NULL OR review_state = 'rejected')"
             return casUpdate(id, expectedRevision, sql, [q, at, askedTo, id, expectedRevision], '不允许发起求助（须进行中且未交付）')
         },
@@ -630,7 +634,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 "UPDATE dasep_task SET ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, " +
                 "claimed_at = CASE WHEN claimed_at IS NULL OR asked_at IS NULL THEN claimed_at " +
                 "ELSE claimed_at + (strftime('%s','now') * 1000 - asked_at) END, " +
-                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND ask_state = 'waiting'"
             return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许答复（任务不在等待答复中）')
         },
@@ -648,13 +652,15 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             const at = nextTs()
             const note = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : '已叫停'
             const checkpoint: TeamTaskCheckpoint = { note, stage: 'cancelled', at }
-            // 终态复用 completed（CHECK 约束不能放宽，见 TeamTask.cancelledAt）：
-            // 叫停后既不可 claim（只收 pending）也不可 progress（只收 pending/in_progress）。
+            // 2026-11-07 终态分离：叫停直接落 'cancelled'，不再伪装成 completed。
+            // 这样「完成数统计」「看板历史」「工具层已完成判据」都不会把放弃算成做完；
+            // cancelled_at 仍写（记时刻 + 兼容旧前端渲染）。
+            // 新终态自动被所有 status IN ('pending','in_progress') 的写入/查询排除。
             const sql =
-                "UPDATE dasep_task SET status = 'completed', cancelled_at = ?, checkpoint = ?, " +
+                "UPDATE dasep_task SET status = 'cancelled', cancelled_at = ?, checkpoint = ?, " +
                 'review_state = NULL, submitted_at = NULL, reviewed_at = NULL, reviewed_by = NULL, review_note = NULL, ' +
                 'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
-                "revision = revision + 1, updated_at = strftime('%s','now') * 1000 " +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000, state_changed_at = strftime('%s','now') * 1000 " +
                 "WHERE id = ? AND revision = ? AND status IN ('pending','in_progress')"
             const task = await casUpdate(id, expectedRevision, sql, [at, JSON.stringify(checkpoint), id, expectedRevision], '不允许叫停（任务已结算）')
             // 零成本投影：叫停也是终态 → 同步重投影（已完成段会标注「已叫停」）。
@@ -691,7 +697,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             if (sets.length === 0) return (await get(id))! // 空补丁：幂等返回当前快照
             sets.push('revision = revision + 1')
             sets.push('updated_at = strftime(\'%s\',\'now\') * 1000')
-            // 只允许未结算任务记录进度（completed 任务 revision 匹配也拒绝 → 状态机错误）
+            // 只允许在飞任务记录进度（completed/cancelled/dead_letter 终态一律拒绝 → 状态机错误）
             const sql = `UPDATE dasep_task SET ${sets.join(', ')} WHERE id = ? AND revision = ? AND status IN ('pending','in_progress')`
             params.push(id, expectedRevision)
             return casUpdate(id, expectedRevision, sql, params, '任务已结算（completed/已删），不能再记录进度')
@@ -711,7 +717,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // 等待答复（ask_state='waiting'）同理：他确实在等人回话，催他等于催一个正确的人做错的事。
             // 恢复那一刻由 answerAsk 顺延 claimed_at，超时计时从答复后重新起算。
             const rows = await db.query<Record<string, unknown>>(
-                "SELECT " + TASK_COLS + " FROM dasep_task WHERE status = 'in_progress' AND owner_id IS NOT NULL AND dead_letter = 0 AND (review_state IS NULL OR review_state = 'rejected') AND (ask_state IS NULL OR ask_state <> 'waiting') ORDER BY updated_at ASC LIMIT ?",
+                "SELECT " + TASK_COLS + " FROM dasep_task WHERE status = 'in_progress' AND owner_id IS NOT NULL AND dead_letter = 0 AND (review_state IS NULL OR review_state = 'rejected') AND (ask_state IS NULL OR ask_state <> 'waiting') ORDER BY activity_at ASC LIMIT ?",
                 [limit],
             )
             return rows.map(rowToTask)
@@ -732,7 +738,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // S35 容错闭环：在飞任务里「已记录失败（last_error 非空）且未转死信」的，按最后活动升序。
             // 等待答复的不进来：那是等人回话，不是任务在失败循环里打转（重试判定对它没有意义）。
             const rows = await db.query<Record<string, unknown>>(
-                `SELECT ${TASK_COLS} FROM dasep_task WHERE status = 'in_progress' AND last_error IS NOT NULL AND dead_letter = 0 AND (ask_state IS NULL OR ask_state <> 'waiting') ORDER BY updated_at ASC LIMIT ?`,
+                `SELECT ${TASK_COLS} FROM dasep_task WHERE status = 'in_progress' AND last_error IS NOT NULL AND dead_letter = 0 AND (ask_state IS NULL OR ask_state <> 'waiting') ORDER BY activity_at ASC LIMIT ?`,
                 [limit],
             )
             return rows.map(rowToTask)
@@ -740,13 +746,27 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
 
         async markDeadLetter(id, reason) {
             assertValidTaskId(id)
-            // S35 容错闭环：死信 = 终态前的最终归因。置 dead_letter=1 并覆盖 last_error 为最终原因。
-            // 看门狗独占该列：不看 revision、不刷新 updated_at（与 setSlaState 同策略，避免与业务 CAS 打架 / 污染心跳）。
-            // 仅对未结算任务（pending/in_progress）生效；completed/已删不可写（状态机拒绝）。
+            // S35 容错闭环：死信 = **独立终态**（2026-11-07）。此前只置 dead_letter=1 而 status 仍是
+            // in_progress，看板会把它当「还在跑」、统计也不进终态；现在直接落 'dead_letter'。
+            // 不看 revision、不刷新 updated_at（与 setSlaState 同策略，避免与业务 CAS 打架）；
+            // 但活动/状态时刻要记（这是一次真实的状态迁移）。
+            // 仅对未结算任务（pending/in_progress）生效。
             const clean = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : 'failed'
             await db.exec(
-                "UPDATE dasep_task SET dead_letter = 1, last_error = ? WHERE id = ? AND status IN ('pending','in_progress')",
+                "UPDATE dasep_task SET status = 'dead_letter', dead_letter = 1, last_error = ?, activity_at = strftime('%s','now') * 1000, state_changed_at = strftime('%s','now') * 1000 WHERE id = ? AND status IN ('pending','in_progress')",
                 [clean, id],
+            )
+            const after = await db.query<{ n: number }>('SELECT changes() AS n')
+            return after.length > 0 && after[0]!.n > 0
+        },
+
+        async touchActivity(id) {
+            assertValidTaskId(id)
+            // 旁路心跳：不看 revision（不与业务 CAS 打架）、不刷 state_changed_at / updated_at /
+            // sla_state。只对在飞任务生效 —— 终态任务不该被一次迟到的回复「续命」。
+            await db.exec(
+                "UPDATE dasep_task SET activity_at = strftime('%s','now') * 1000 WHERE id = ? AND status = 'in_progress'",
+                [id],
             )
             const after = await db.query<{ n: number }>('SELECT changes() AS n')
             return after.length > 0 && after[0]!.n > 0

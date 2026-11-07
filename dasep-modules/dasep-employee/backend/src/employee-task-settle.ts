@@ -153,7 +153,8 @@ export async function unblockDependents(
         const all = await deps.taskBoard.listByTeam(completed.teamId)
         for (const succ of all) {
             if (succ.id === completed.id) continue
-            if (succ.status === 'completed' || succ.cancelledAt !== null) continue
+            // 2026-11-07：cancelled / dead_letter 同样是终态，别尝试给它们解锁。
+            if (succ.status === 'completed' || succ.status === 'cancelled' || succ.status === 'dead_letter' || succ.cancelledAt !== null) continue
             if (!succ.blockedBy.includes(completed.id)) continue
             // 只有 pending 才需要「解锁」：in_progress 早就在跑，completed / 叫停上面已排掉。
             if (succ.status !== 'pending') continue
@@ -163,6 +164,8 @@ export async function unblockDependents(
             let ready = true
             for (const depId of succ.blockedBy) {
                 const dep = await deps.taskBoard.get(depId)
+                // 前置必须**真完成**：叫停 / 死信都不算（新 status 值天然不满足 !== 'completed'），
+                // cancelledAt 是旧库兼容判据。终止的前置不该放行下游。
                 if (dep === undefined || dep.status !== 'completed' || dep.cancelledAt !== null) {
                     ready = false
                     break
@@ -262,6 +265,7 @@ export async function approveAndStart(
     }
     for (const depId of approved.blockedBy) {
         const dep = await deps.taskBoard.get(depId)
+        // 同 unblockDependents：前置只有真 completed 才算解锁条件。
         if (dep === undefined || dep.status !== 'completed' || dep.cancelledAt !== null) {
             // 放行了但前面还没完：群里要说清「已批准、等前置」，否则人会以为它已经在跑。
             await say(
@@ -303,9 +307,9 @@ export async function rejectDispatchWithNote(
     return rejected
 }
 
-/** 任务是否「已结算」（完成或叫停）—— 用于判断下游能不能开跑。 */
+/** 任务是否「已结算」（2026-11-07：完成 / 叫停 / 死信三种终态都算）。 */
 export function isSettled(task: Pick<TeamTask, 'status' | 'cancelledAt'>): boolean {
-    return task.status === 'completed' || task.cancelledAt !== null
+    return task.status === 'completed' || task.status === 'cancelled' || task.status === 'dead_letter' || task.cancelledAt !== null
 }
 
 /**

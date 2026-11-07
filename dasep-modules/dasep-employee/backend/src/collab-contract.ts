@@ -163,6 +163,70 @@ export function checkTaskAnswerArgs(
     return { ok: true, value: { taskId: taskId.value, answer: answer.value, revisedDescription } }
 }
 
+// ---------------------------------------------------------------------------
+// 2026-11-07 交付物快照断言（task_complete 的「不许自报成功」闸门）
+// ---------------------------------------------------------------------------
+
+/** 断言输入：交付前任务板的**当前快照** + 员工自报小结。刻意不接收任何外部文件/工具回执，
+ *  因为模块 backend 拿不到 DSH 会话里的工具调用记录 —— 能确定性验证的就是任务板自己的状态。 */
+export interface DeliverableSnapshotInput {
+    /** 交付前已有的检查点（来自 task_report；null = 一次都没汇报过）。 */
+    checkpoint: { note: string; stage?: string; at: number } | null
+    /** 验收态：'rejected' = 被打回后返工重交，允许不要求新的进度汇报。 */
+    reviewState: 'submitted' | 'accepted' | 'rejected' | null
+    /** 失败重试计数（有失败归因也算做过事）。 */
+    retryCount: number
+    /** 员工自报的完成小结。 */
+    summary: string
+}
+
+export interface DeliverableVerdict {
+    /** false = 存在硬伤；strict 档据此拒绝交付。 */
+    ok: boolean
+    /** 硬伤清单（会展示给员工，让他知道要补什么）。 */
+    violations: string[]
+    /** 软信号，只留痕给验收人，不拦截。 */
+    hints: string[]
+}
+
+/** 占位式小结：模型最常见的「报成功但没干活」。 */
+const PLACEHOLDER_SUMMARY_RE = /^(已完成|完成|做完了|好了|搞定|已处理|任务完成|done|ok|finished)[\s。.!！~、,，]*$/i
+
+/**
+ * 状态快照断言。三条硬判据，全部确定性、不烧模型、不读外部文件：
+ *  ① 小结不能是空 / 占位词 / 太短 / 全标点 —— 员工得说清产出是什么；
+ *  ② 交付前必须有**过程证据**：至少一次真实 `task_report` 进度汇报（检查点 note 非空
+ *     且 stage 不是 'done'），或是被打回后返工重交，或曾记录过失败重试。
+ *     关键是必须在写 `stage='done'` 检查点**之前**调用，否则检查点会自己给自己作证；
+ *  ③ 小结里有没有「交付位置 / 产出物」线索 → 只记 hints，不拦（避免误伤纯结论型任务）。
+ *
+ * 为什么不用「完成哨兵 token」：那串 token 一旦出现在注入提示词里会被输入回显自触发，
+ * 结构化工具调用 + 状态快照比它可靠（资料里最常见的静默失败就是 agent 报成功、退出码 0、
+ * 文件其实是空的 —— 这里至少要求「交付前真的有过活动痕迹」）。
+ */
+export function checkDeliverableSnapshot(input: DeliverableSnapshotInput): DeliverableVerdict {
+    const violations: string[] = []
+    const hints: string[] = []
+    const summary = typeof input.summary === 'string' ? input.summary.trim() : ''
+    if (summary.length < 12) violations.push('完成小结少于 12 字，没写清产出物或结论')
+    if (PLACEHOLDER_SUMMARY_RE.test(summary)) violations.push('完成小结只是占位词（如「已完成」），没有实际交付内容')
+    if (!/[\u4e00-\u9fa5a-zA-Z0-9]/.test(summary)) violations.push('完成小结全是标点或符号')
+
+    const cp = input.checkpoint
+    const hasRealReport =
+        cp !== null && typeof cp.note === 'string' && cp.note.trim() !== '' && cp.stage !== 'done'
+    const rework = input.reviewState === 'rejected'
+    const hadFailure = Number(input.retryCount) > 0
+    if (!hasRealReport && !rework && !hadFailure) {
+        violations.push('交付前没有任何进度汇报（task_report）、返工或失败记录，无法证明活真的做过')
+    }
+
+    if (!/(\/|\\)|\.(md|txt|docx?|xlsx?|csv|json|ya?ml|pdf|png|jpe?g|py|tsx?|js|sql|html?)\b|已(写入|生成|保存|提交|导出|创建|更新)|(产出物|交付位置|附件|清单|文档|表格|报告|文件|链接|结论|代码|脚本|记录)/i.test(summary)) {
+        hints.push('小结里未见明确的产出物 / 交付位置线索，验收时请人工核对')
+    }
+    return { ok: violations.length === 0, violations, hints }
+}
+
 /** task_complete 入参：taskId + 完成小结必填。 */
 export function checkTaskCompleteArgs(args: Record<string, unknown>): CollabCheck<{ taskId: string; summary: string }> {
     const taskId = requireNonEmpty(args.taskId, 'taskId', '传入已完成任务的 id（task_list_mine 可查）。')

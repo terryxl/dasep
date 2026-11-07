@@ -12,19 +12,20 @@ import type { TeamTaskWire } from './services/employee.rpc'
  * 这里只做语义判定，不碰样式：各组件自己的 `module.scss` 类名不同，
  * 由调用方把 phase 映射到自己的类，避免把 CSS Modules 的类名绑进公共判定。
  */
-export type TaskPhase = 'cancelled' | 'submitted' | 'dispatch' | 'waiting' | 'rework' | 'pending' | 'in_progress' | 'completed'
+export type TaskPhase = 'cancelled' | 'dead_letter' | 'submitted' | 'dispatch' | 'waiting' | 'rework' | 'pending' | 'in_progress' | 'completed'
 
 /**
  * 阶段判定。优先级按「谁在等谁」排：
- *   叫停（终态） > 待验收（人等员工交的活已在手） > 待派发（人等点头才开工）
+ *   叫停 / 死信（终态） > 待验收（人等员工交的活已在手） > 待派发（人等点头才开工）
  *   > 等待答复（员工等人回话，SLA 已暂停） > 待认领 > 返工中 > 进行中 > 已完成。
  *
- * 叫停优先：叫停的任务 `status` 仍是 `completed`，只能靠 `cancelledAt` 区分。
+ * 2026-11-07：`status` 已是独立终态值，但 `cancelledAt` 仍兼容旧库渲染判据，两者都认。
  */
 export function taskPhase(
   t: Pick<TeamTaskWire, 'cancelledAt' | 'status' | 'reviewState' | 'dispatchState'> & { askState?: 'waiting' | null },
 ): TaskPhase {
-  if (t.cancelledAt !== null) return 'cancelled'
+  if (t.status === 'dead_letter') return 'dead_letter'
+  if (t.status === 'cancelled' || t.cancelledAt !== null) return 'cancelled'
   // 待验收：员工已交付、人还没点头。此时 status 仍是 in_progress（人该动的态，SLA 不催）。
   if (t.reviewState === 'submitted') return 'submitted'
   // 待派发：Lead 提了草案、人还没点头。此时 status 仍是 pending —— 但它**不是**「待认领」，
@@ -41,6 +42,7 @@ export function taskPhase(
 /** 统一中文文案（看板 / 详情 / 侧栏共用，避免同一个态出现两种说法）。 */
 export const TASK_PHASE_LABEL: Record<TaskPhase, string> = {
   cancelled: '已叫停',
+  dead_letter: '已转死信',
   submitted: '待验收',
   dispatch: '待派发',
   waiting: '等待答复',

@@ -27,6 +27,7 @@ import {
     checkTaskCancelArgs,
     checkTaskUpdateArgs,
     checkTaskCompleteArgs,
+    checkDeliverableSnapshot,
     checkTaskAskArgs,
     checkTaskAnswerArgs,
     checkTaskReportArgs,
@@ -48,6 +49,9 @@ import { answerAsk, askForHelp, type TaskAskDeps } from './employee-task-ask.ts'
 
 /** 团队行（`ITeamStore.list()` 元素；Lead 工具复用）。 */
 type TeamRow = Awaited<ReturnType<ITeamStore['list']>>[number]
+
+/** 系统回执发件人（与 index.ts / employee-task-ask.ts 的 SYSTEM_SENDER_ID 同值）。 */
+const DELIVERABLE_SYSTEM_SENDER_ID = 'user:00000000-0000-4000-8000-000000000000'
 
 /** DSH `ctx.tools` 的最小注册面（同 dasep-office-tools 契约：register 即注册入口）。 */
 export interface CollabToolRegistry {
@@ -102,6 +106,22 @@ function textOutput(): EmployeeCollabToolDefinition['output'] {
 /** 工具失败结果（不抛：结构化错误回灌模型，让它可纠正重试）。 */
 function toolError(error: string): { ok: false; error: string } {
     return { ok: false, error }
+}
+
+/**
+ * 2026-11-07 终态分离：completed / cancelled / dead_letter 都是「不再执行」的终态。
+ * 之前全仓只判 `status === 'completed'`，叫停与死信会被当成「还能继续汇报/改派」的活。
+ * 所有工具入口统一走这里，别再各写一份。
+ */
+function isTerminalTask(t: TeamTask): boolean {
+    return t.status === 'completed' || t.status === 'cancelled' || t.status === 'dead_letter' || t.cancelledAt !== null
+}
+
+/** 终态的中文说法（错误文案里要说清是哪一种停法，别一律说「已完成」）。 */
+function terminalLabel(t: TeamTask): string {
+    if (t.status === 'cancelled' || t.cancelledAt !== null) return '已叫停'
+    if (t.status === 'dead_letter') return '已转死信（需人工介入）'
+    return '已完成'
 }
 
 /** 依赖注入（模块 backend apply 时组装：全部现成单例，不新开库）。 */
@@ -382,8 +402,10 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         checkpoint: t.checkpoint ?? null,
         lastError: t.lastError ?? null,
         retryCount: t.retryCount,
-        // 叫停标记（status 仍是 completed，本字段区分「做完」与「被叫停」）。
+        // 叫停时刻（2026-11-07 起 status 直接是 cancelled；本列记时刻 + 兼容旧数据）。
         cancelledAt: t.cancelledAt,
+        // 最近真实活动时刻（员工回话 / 进度 / 交付都刷；SLA 盯它）。
+        activityAt: t.activityAt,
         // 交付验收：员工要能看见「上次被打回的原因」，否则只知道失败了不知道改哪。
         reviewState: t.reviewState,
         reviewNote: t.reviewNote,
@@ -423,7 +445,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 if (task === undefined) return toolError(`任务不存在：${taskId}。用 task_list_mine 查看你名下的任务。`)
                 if (task.ownerId !== emp.id) return toolError(`任务「${task.title}」不属于你（当前 owner 见任务板），请只汇报自己名下的任务。`)
                 if (task.dispatchState === 'proposed') return toolError(`任务「${task.title}」还在等真人确认派发，尚未开工，无需汇报。`)
-                if (task.status === 'completed') return toolError(`任务「${task.title}」已完成，无需再汇报。`)
+                if (isTerminalTask(task)) return toolError(`任务「${task.title}」${terminalLabel(task)}，无需再汇报。`)
                 const at = Date.now()
                 const updated = await deps.taskBoard.progress(taskId, task.revision, {
                     checkpoint: { note, stage, at },
@@ -476,9 +498,55 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 if (task === undefined) return toolError(`任务不存在：${taskId}。`)
                 if (task.ownerId !== emp.id) return toolError(`任务「${task.title}」不属于你，无法标记完成。`)
                 if (task.dispatchState === 'proposed') return toolError(`任务「${task.title}」还在等真人确认派发，尚未开工，不能交付。`)
-                if (task.status === 'completed') return `任务「${task.title}」此前已完成。`
+                if (isTerminalTask(task)) return `任务「${task.title}」此前${terminalLabel(task)}，无需重复交付。`
                 if (task.reviewState === 'submitted') {
                     return `任务「${task.title}」已交付，正在等待真人验收；验收通过后会自动结算，无需重复提交。`
+                }
+                // 2026-11-07 交付物快照断言：必须在写 stage='done' 检查点**之前**读当前
+                // 快照，否则刚写下的检查点会自己给自己作证（等于没校验）。
+                const verifyMode = getEmployeeModuleSettings().task.deliverableCheck
+                if (verifyMode !== 'off') {
+                    const verdict = checkDeliverableSnapshot({
+                        checkpoint: task.checkpoint,
+                        reviewState: task.reviewState,
+                        retryCount: task.retryCount,
+                        summary,
+                    })
+                    auditLog({
+                        actorKind: 'employee',
+                        employeeId: emp.id,
+                        userId,
+                        teamId: task.teamId,
+                        action: 'task/deliverable-check',
+                        target: taskId,
+                        detailJson: JSON.stringify({
+                            mode: verifyMode,
+                            ok: verdict.ok,
+                            violations: verdict.violations,
+                            hints: verdict.hints,
+                            chars: summary.length,
+                        }),
+                    })
+                    if (!verdict.ok) {
+                        log().warn('任务交付物快照校验未通过', {
+                            where: `${WHERE.file}#task_complete.deliverable`,
+                            fields: { taskId, employeeId: emp.id, mode: verifyMode, violations: verdict.violations },
+                        })
+                        if (verifyMode === 'strict') {
+                            // 校验失败也必须以回复形式在群里可见（本模块既有口径），不能只落日志。
+                            await deps.chat.send({
+                                teamId: task.teamId,
+                                senderKind: 'human',
+                                senderId: DELIVERABLE_SYSTEM_SENDER_ID,
+                                senderName: '任务看板',
+                                content: `⚠️ 任务「${task.title}」的交付被拦下：${verdict.violations.join('；')}。请先汇报实际进展、并在完成小结里写清产出物/结论/交付位置后重新交付。`,
+                            })
+                            return toolError(
+                                `交付未通过校验：${verdict.violations.join('；')}。请先调用 task_report 汇报实际进展，再在 summary 里写清产出物/结论/交付位置，然后重试 task_complete。`,
+                            )
+                        }
+                        // soft（默认）：只留审计 + 日志，不打断交付流程。
+                    }
                 }
                 const at = Date.now()
                 // 先落小结作检查点（两种模式都要：打回后员工得知道自己上次交的是什么）。
@@ -534,7 +602,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         // 待派发（还没被真人确认）的不给员工看：他既不能开工也不该回报，
                         // 列出来只会让他对着一条动不了的任务反复试 task_report。
                         if (task.dispatchState === 'proposed') continue
-                        if (task.ownerId === emp.id && task.status !== 'completed') mine.push({ ...taskWire(task), teamName: t.name })
+                        if (task.ownerId === emp.id && !isTerminalTask(task)) mine.push({ ...taskWire(task), teamName: t.name })
                     }
                 }
                 if (mine.length === 0) return '你名下暂无未完成任务。'
@@ -1018,21 +1086,23 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const nameById = new Map<string, string>()
                 for (const e of await deps.employees.list()) nameById.set(e.id, e.name)
                 const all = await deps.taskBoard.listByTeam(team.id)
-                const counts = { pending: 0, in_progress: 0, completed: 0, cancelled: 0 }
+                // 2026-11-07：叫停与死信单独计，绝不混进 completed。
+                const counts = { pending: 0, in_progress: 0, completed: 0, cancelled: 0, dead_letter: 0 }
                 for (const t of all) {
-                    if (t.cancelledAt !== null) counts.cancelled += 1
+                    if (t.status === 'cancelled' || t.cancelledAt !== null) counts.cancelled += 1
+                    else if (t.status === 'dead_letter') counts.dead_letter += 1
                     else if (t.status === 'completed') counts.completed += 1
                     else counts[t.status] += 1
                 }
                 const rank = (t: TeamTask): number => (t.status === 'in_progress' ? 0 : t.status === 'pending' ? 1 : 2)
                 const pickedTasks = all
-                    .filter((t) => includeCompleted || t.status !== 'completed')
+                    .filter((t) => includeCompleted || !isTerminalTask(t))
                     .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt)
                     .slice(0, limit)
                     .map((t) => ({
                         id: t.id,
                         title: t.title,
-                        status: t.cancelledAt !== null ? 'cancelled' : t.status,
+                        status: t.status === 'cancelled' || t.cancelledAt !== null ? 'cancelled' : t.status,
                         owner: t.ownerId === null ? null : nameById.get(t.ownerId) ?? t.ownerId,
                         progress: t.checkpoint === null ? null : t.checkpoint.note,
                         stage: t.checkpoint?.stage ?? null,
@@ -1040,6 +1110,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         retryCount: t.retryCount,
                         blockedBy: t.blockedBy,
                         updatedAt: t.updatedAt,
+                        activityAt: t.activityAt,
                     }))
                 if (pickedTasks.length === 0) {
                     const scope = includeCompleted ? '' : '未结算的'
@@ -1092,8 +1163,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const myLeadTeams = await myLeadTeamsOf(emp.id)
                 const team = myLeadTeams.find((t) => t.id === task.teamId)
                 if (team === undefined) return toolError(`任务「${task.title}」不在你担任 Lead 的团队里，无权修改。`)
-                if (task.cancelledAt !== null) {
-                    return toolError(`任务「${task.title}」已被叫停（终态），不能再改。要重做请用 task_assign 新建。`)
+                if (isTerminalTask(task)) {
+                    return toolError(`任务「${task.title}」${terminalLabel(task)}（终态），不能再改。要重做请用 task_assign 新建。`)
                 }
                 // 只许改没开工的：开工后换人 = 前任还在写文件、后任也去写同一目录；改标题则让
                 // 负责人手里的说明与任务板对不上。
@@ -1305,8 +1376,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 if (team === undefined) {
                     return toolError(`任务「${task.title}」不在你担任 Lead 的团队里，无权叫停。`)
                 }
-                if (task.cancelledAt !== null) return `任务「${task.title}」此前已叫停，无需重复处理。`
-                if (task.status === 'completed') return `任务「${task.title}」已完成，无需叫停。`
+                if (isTerminalTask(task)) return `任务「${task.title}」${terminalLabel(task)}，无需重复叫停。`
                 const cancelled = await deps.taskBoard.cancel(task.id, task.revision, reason)
                 // 通知负责人（他自己叫停自己的任务时不发，避免无意义消息）。
                 // ⚠️ 顺序不可倒：先把「为什么停」投进负责人的任务会话，再打断 —— 反过来的话

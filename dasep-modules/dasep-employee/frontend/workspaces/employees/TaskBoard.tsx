@@ -60,7 +60,11 @@ export function startAt(t: TeamTaskWire): number {
 /** 结束时间 = 叫停时刻；自然完成的看 updatedAt；未结束 null。 */
 export function endAt(t: TeamTaskWire): number | null {
   if (t.cancelledAt !== null) return t.cancelledAt
-  return t.status === 'completed' ? t.updatedAt : null
+  // 2026-11-07：stateChangedAt 是「status 真的变化」那一刻，比 updatedAt 更准
+  // （后者会被后续改标题/进度刷新）。叫停兼容旧库仍优先用 cancelledAt。
+  return t.status === 'completed' || t.status === 'dead_letter' || t.status === 'cancelled'
+    ? (t.stateChangedAt ?? t.updatedAt)
+    : null
 }
 
 export function fmtDateTime(ms: number): string {

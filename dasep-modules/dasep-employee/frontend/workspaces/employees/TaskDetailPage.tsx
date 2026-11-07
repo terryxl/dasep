@@ -360,8 +360,13 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
               : styles.badgeDisabled
   }
   const startAt = (t: TeamTaskWire): number => t.claimedAt ?? t.createdAt
+  // 2026-11-07：stateChangedAt 才是「status 真的变化」那一刻；叫停兼容旧库仍用 cancelledAt。
   const endAt = (t: TeamTaskWire): number | null =>
-    t.cancelledAt !== null ? t.cancelledAt : t.status === 'completed' ? t.updatedAt : null
+    t.cancelledAt !== null
+      ? t.cancelledAt
+      : t.status === 'completed' || t.status === 'cancelled' || t.status === 'dead_letter'
+        ? (t.stateChangedAt ?? t.updatedAt)
+        : null
 
   return (
     <aside className={[styles.chatPanel, styles.pagePanel].join(' ')}>
@@ -608,7 +613,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                     </button>
                   </>
                 )}
-                {task.status !== 'completed' && (
+                {task.status !== 'completed' && task.status !== 'cancelled' && task.status !== 'dead_letter' && task.cancelledAt === null && (
                   <button type="button" className={styles.teamRemoveMember} disabled={busy} onClick={cancelTask}>
                     叫停
                   </button>

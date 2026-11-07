@@ -1931,6 +1931,44 @@ export function employeeChannelMethods(
           }
 
           /**
+           * 点名（@ / 路由判定）到「群外」员工 → 先把他拉进本群。
+           *
+           * 为什么单独抽出来、且必须放在所有派发 return 之前：旧实现只在 routeToEmployee
+           * 最末尾的「常规派活」分支 addMember，而「运行中追加成功」「去重命中」都会提前
+           * return —— 这几条路径下员工照样能回复，却永远不进成员表（UI 上一直挂着
+           * 「群外（自动加入本群）」）。状态查询分支更是一步都不经过 routeToEmployee。
+           * 入群是 UI 已承诺的动作，与这一条消息最后走哪条路由分支无关。
+           */
+          const autoJoined = new Set<string>()
+          const joinWarned = new Set<string>()
+          const ensureTeamMember = async (employeeId: string, name: string): Promise<void> => {
+            if (autoJoined.has(employeeId) || lead.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId)) return
+            try {
+              const detail = await teamStore.addMember(teamId, { memberType: 'employee', employeeId })
+              // 刷新本轮团队快照：后续分支（L1 判定 / routeToEmployee）都用最新成员，
+              // 同一条消息里也不会重复 INSERT。
+              lead.members = detail.members
+              autoJoined.add(employeeId)
+              auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'team/auto-addMember', target: name, detailJson: JSON.stringify({ employeeId, trigger: 'mention' }) })
+              log().info('群聊自动拉入成员', {
+                where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.ensureTeamMember',
+                fields: { teamId, employeeId, employeeName: name, members: detail.members.length },
+              })
+            } catch (addErr) {
+              // 团队配额上限 / 引用异常：不阻断后续派活，但必须让真人看见「为什么没加进来」，
+              // 否则弹层还写着「自动加入本群」，实际静默失败。
+              log().warn('群聊自动拉入成员失败（继续派活）', {
+                where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.ensureTeamMember',
+                fields: { teamId, employeeId, employeeName: name, error: String(addErr) },
+              })
+              if (!joinWarned.has(employeeId)) {
+                joinWarned.add(employeeId)
+                await say(`「${name}」未能自动加入本群（${addErr instanceof Error ? addErr.message : String(addErr)}）。这次仍会尝试派活，但他不会出现在成员列表里，请到群管理手动添加或检查团队配额。`)
+              }
+            }
+          }
+
+          /**
            * 状态应答（L0 状态类 / L1 status 判定共用）：**助理直接答**，不惊动任何员工。
            * 数据源：运行登记（TTL 内 = 正在跑）+ 任务板（in_progress + checkpoint 进展）。
            */
@@ -1992,6 +2030,38 @@ export function employeeChannelMethods(
               await say(formatUnavailableHint(emp.name, '已停用', content))
               auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/target-unavailable', target: emp.name, detailJson: JSON.stringify({ reason: 'disabled', employeeId: emp.id }) })
               return
+            }
+            // 必须早于下面所有 return：运行中追加成功 / 去重命中都会提前返回，
+            // 旧逻辑只在最后的常规派活分支加人，这两种情况就漏了成员关系。
+            await ensureTeamMember(emp.id, emp.name)
+            // 2026-11-07：@ 只决定「谁来答」，是不是任务交给模型判（对齐 grokbot 显式寻址）。
+            // chat = 打招呼 / 闲聊 / 简单问答 → 只让被点名员工回一句话，不建任务、不 claim、
+            // 不 dispatch、不进 SLA —— 从根上消除「@X 在不在」这类僵尸任务被反复催办。
+            // 必须在 running 检查之前：闲聊不该被塞进人家正在执行的任务会话。
+            const intentRaw = teamChatRouter === undefined
+                ? null
+                : await teamChatRouter.classifyIntent({ teamId, text: mentionBody, routerModel })
+            const intent: 'task' | 'chat' = intentRaw ?? (looksLikeTask(mentionBody) ? 'task' : 'chat')
+            if (intentRaw === null) {
+                log().warn('群聊意图判定不可用（回落确定性规则）', {
+                    where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.intentFallback',
+                    fields: { teamId, employeeId: emp.id, fallback: intent, chars: mentionBody.length },
+                })
+            }
+            if (intent === 'chat') {
+                const chatBody = `[群聊·${senderName}] ${content}\n（这是群里的一句对话，不是任务。请用一两句话自然回应即可：不要开工、不要产出交付物、不要调用任务/进度类工具。）`
+                try {
+                    await sessionService.sendTeamChat(emp.id, teamId, chatBody)
+                    auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/direct-reply', target: emp.name, detailJson: JSON.stringify({ employeeId: emp.id, chars: content.length, intent, source: intentRaw === null ? 'fallback' : 'llm' }) })
+                    log().info('群聊闲聊 → 直接回话（未建任务）', {
+                        where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.chatOnly',
+                        fields: { teamId, employeeId: emp.id, employeeName: emp.name, chars: content.length },
+                    })
+                } catch (err) {
+                    logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.chatOnly' }, err, { teamId, employeeId: emp.id, employeeName: emp.name })
+                    await say(`「${emp.name}」没能接上这句话（${err instanceof Error ? err.message : String(err)}），消息已保留在群里，可稍后重试。`)
+                }
+                return
             }
             const running = runningTurns?.find(teamId, emp.id)
             if (running !== undefined) {
@@ -2081,20 +2151,7 @@ export function employeeChannelMethods(
                 }
                 return
               }
-              // 被@/被点名员工不在本团队 → 自动 addMember 拉入（与 index.ts 意图消费者一致）：
-              // 否则 flushEmployeeReplyToChat 按 teamsOf(emp.id) 取不到团队 → 员工回复静默不进群。
-              if (!lead.members.some((mm) => mm.memberType === 'employee' && mm.employeeId === emp.id)) {
-                try {
-                  await teamStore.addMember(teamId, { memberType: 'employee', employeeId: emp.id })
-                  log().info('群聊自动拉入成员', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.autoAddMember', fields: { teamId, employeeId: emp.id, employeeName: emp.name } })
-                } catch (addErr) {
-                  // 已存在（迟到的成员关系 / 团队配额上限）等 → 记 warn 但不阻断派活。
-                  log().warn('群聊自动拉入成员失败（继续派活，回复可能不进群）', {
-                    where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.addMember',
-                    fields: { teamId, employeeId: emp.id, error: String(addErr) },
-                  })
-                }
-              }
+              // 自动入群已上提到 routeToEmployee 开头（幂等），覆盖运行中追加 / 去重命中 / 常规派活。
               const task = await taskBoardStore.create({ teamId, title: content, ownerId: emp.id, sourceKey, originKind: 'team', originKey: teamId })
               const claimed = await taskBoardStore.claim(task.id, task.revision, emp.id)
               const fromId = lead.leadEmployeeId ?? emp.id
@@ -2146,9 +2203,10 @@ export function employeeChannelMethods(
             }
           }
 
-          // ── L0 判定链（2026-11-03 定稿）：引用 > 显式 @ > 裸称呼 > 状态 > Router ──
-          //    · 引用优先于 @：引用 A 又 @B = 追问 A（漏洞3），混合时补一句透明回执；
-          //    · 显式 @ 优先于裸称呼：正文里顺带提到的别人不算「一次 @ 了两人」（不再误触多目标拦截）；
+          // ── L0 判定链（2026-11-07 用户确认）：显式 @ > 引用 > 裸称呼 > 状态 > Router ──
+          //    · 显式 @ 最高：引用 A 又 @B = 派给 B，引用不参与路由；不同人时补一句透明回执；
+          //    · 引用次之：无任何点名时，引用谁就回谁（对那条回答的追问）；
+          //    · 裸称呼最后：正文里顺带提到的别人不算「一次 @ 了两人」（不再误触多目标拦截）；
           //    · 多目标（多个显式 @）= 拦截提示，不拆分（漏洞4）。
           const l0 = resolveL0({ text: mentionBody, mentions, quotes: quoted.quotes, roster, strict: strictMode })
           if (l0.kind === 'mention' && l0.targets.length > 1) {
@@ -2161,8 +2219,11 @@ export function employeeChannelMethods(
             })
           } else if (l0.kind === 'mention' || l0.kind === 'quote') {
             const target = l0.targets[0]
-            // 漏洞3 透明化：引用 A 又 @B → 按 A 处理（引用优先），但要把这件事说清楚，
-            // 否则用户以为 @ 的 B 被吞了。不改变路由结果，只补一句回执。
+            // 状态查询（isStatusQuery）由助理直接答、不经过 routeToEmployee，
+            // 但「@ 群外的人会自动入群」是弹层已承诺的行为，这里先补上。
+            await ensureTeamMember(target.employeeId, target.name)
+            // 混合场景透明化：引用 A 又 @B → 按 @ 的 B 处理（@ 优先），但要把引用没参与
+            // 路由这件事说清楚，否则用户以为引用对象被无声吞掉。不改变路由结果，只补回执。
             const mixed = l0.kind === 'mention' ? l0.mixedWithQuote === true : false
             if (mixed) {
               const quotedName = quoted.quotes[0]?.sourceLabel ?? ''

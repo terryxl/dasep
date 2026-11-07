@@ -249,6 +249,15 @@ export interface EmployeeTaskSettings {
      * 计数不变不重复打扰（一直不处理就一直不催，那属于 SLA 的事，不是提醒的事）。
      */
     notifyPending: boolean
+    /**
+     * 交付物快照校验档（2026-11-07）：在 `task_complete` 写检查点之前验证「这次交付
+     * 不是凭空发生的」—— 要求小结写清产出，且交付前至少有过一次 `task_report` 进度汇报。
+     * - `off`：完全跳过（旧行为）；
+     * - `soft`（默认）：只落审计 + warn 日志，**不打断**交付；
+     * - `strict`：校验不通过就拒绝交付，并在群里发一条可见回执说明要补什么。
+     * 默认 soft 的理由：验收闸门本身已有真人点头，先让校验可观测，不擅自改变现有流程。
+     */
+    deliverableCheck: 'off' | 'soft' | 'strict'
 }
 
 /**
@@ -532,6 +541,8 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         askTimeoutHours: 24,
         // 默认开：提醒是三道闸唯一的「主动推」通道，关掉就等于退回「人去翻角标」。
         notifyPending: true,
+        // 默认 soft：先可观测、不打断；要硬拦在设置里改 'strict'。
+        deliverableCheck: 'soft',
     },
     im: {
         // 默认关：没有凭据也连不上，但「关」能让人明确知道通道没跑（而不是报一堆连接错误）。
@@ -785,6 +796,12 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             askTimeoutHours: toHours(task.askTimeoutHours, d.task.askTimeoutHours, 24 * 30),
             // 只有字面 false 才关：提醒关掉是「静默」侧的风险（人看不到闸门），笔误不该让它悄悄失效。
             notifyPending: task.notifyPending === false ? false : d.task.notifyPending,
+            // 只认三个字面值，其余（含笔误）回落默认 soft —— 校验不该被笔误悄悄关掉，
+            // 也不该被笔误悄悄升成 strict 把正常交付全拦下。
+            deliverableCheck:
+                task.deliverableCheck === 'strict' || task.deliverableCheck === 'off'
+                    ? task.deliverableCheck
+                    : d.task.deliverableCheck,
         },
         im: {
             // 只有字面 true 才开：通道一开会去连外网、会替员工回 QQ 消息，笔误不该让它自己上线。

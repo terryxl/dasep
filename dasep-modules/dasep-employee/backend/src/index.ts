@@ -18,7 +18,7 @@ import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
 import { createEmployeeMessageStore, createEmployeeSessionMapStore } from './long-conversation-store.ts'
 import type { IMessageStore, ISessionMapStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
 import { createAppDbAt, ensureSkillSchema, createSkillStore, patchDesktopConfig } from '@dasep-ai/storage'
-import { parseMentions, planGoalTasks, classifyTaskFault, normalizeCapabilityAllowlist } from './domain/index.ts'
+import { parseMentions, planGoalTasks, classifyTaskFault, normalizeCapabilityAllowlist, looksLikeTask } from './domain/index.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
 import { getDefaultLogger, logCatch, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, loadPermissionMatrix, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
@@ -309,6 +309,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   const inboxQueueStore = createInboxQueueStore(db)
   // 群聊 Router L1：便宜模型判归属（模型取团队 Lead 的 routerModel，空则壳侧全局默认）。
   const teamChatRouter = createTeamChatRouterService()
+  // 2026-11-07：SLA 催办的意图缓存（按 taskId，判过一次不重复烧模型）。
+  // 只用来拦「不是真任务」的催办，不改任何任务数据 —— 历史僵尸任务保持原状。
+  const slaTitleIntent = new Map<string, 'task' | 'chat'>()
   // P1-0（方案 A 员工侧先行）：会话维度消息镜像 DAO + 长会话统一存储（IMessageStore / ISessionMapStore）。
   sessionMessageStore = createSessionMessageStore(db)
   longConvMessageStore = createEmployeeMessageStore({
@@ -1177,11 +1180,45 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         const slaTasks = await taskBoardStore!.listInProgressForSla(50)
         for (const task of slaTasks) {
           if (task.claimedAt == null) continue
+          // 2026-11-07：催办只发给真任务。历史遗留的「@X 在不在」这类僵尸任务
+          // 数据不动（用户口径：只防新增），但不再往群里发误导性的催办。
+          // 放在任何 setSlaState / release 之前，保证全程不碰历史数据。
+          let titleIntent = slaTitleIntent.get(task.id)
+          if (titleIntent === undefined) {
+            // 确定性快速筛：含明确派活动词的标题直接认定为任务 —— 不烧模型，也不给真任务
+            // 引入「模型误判成闲聊就再也没人看护」的风险。只有「看起来不像活」的标题
+            // （历史遗留的 @X 在不在 之类）才花一次模型确认。
+            if (looksLikeTask(task.title)) {
+              titleIntent = 'task'
+            } else {
+              const probed = await teamChatRouter.classifyIntent({
+                teamId: task.teamId,
+                text: task.title,
+                routerModel: getEmployeeModuleSettings().router.model,
+              })
+              // 模型不可用/解析不了 → 按 chat 处理（宁可不催，也不发误导性催办），日志留痕。
+              titleIntent = probed ?? 'chat'
+              log().info('SLA：非任务型标题判定', {
+                where: `${WHERE.file}#apply().slaNonTask`,
+                fields: { taskId: task.id, title: task.title, intent: titleIntent, source: probed === null ? 'fallback' : 'llm' },
+              })
+            }
+            slaTitleIntent.set(task.id, titleIntent)
+            if (titleIntent === 'chat') {
+              log().info('SLA：标题不是任务 → 跳过催办（历史数据不改）', {
+                where: `${WHERE.file}#apply().slaNonTask`,
+                fields: { taskId: task.id, title: task.title },
+              })
+            }
+          }
+          if (titleIntent === 'chat') continue
           const res = evaluateWatchLevel(
             {
               startedAt: task.claimedAt,
-              lastProgressAt: task.updatedAt,
-              lastOutputAt: task.updatedAt,
+              // 2026-11-07：两个信号不再共用 updated_at（那列只在任务表状态变更时写）。
+              // activity_at 由员工回话 / task_report / 交付 / 状态变更刷新 —— 人回了话就不再被催。
+              lastProgressAt: task.activityAt,
+              lastOutputAt: task.activityAt,
               hasProgress: true,
             },
             slaThresholds(),
@@ -1198,16 +1235,46 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           await taskBoardStore!.setSlaState(task.id, level)
           const team = await teamStore!.get(task.teamId)
           const leadId = team?.leadEmployeeId ?? null
+          const leadDisplayName = (team?.leadName ?? '').trim() || '管家'
           if (level === 'stale') {
+            const owner = task.ownerId === null ? undefined : await employeeStore!.get(task.ownerId)
+            const ownerName = owner?.name ?? '负责人'
             await chatStore!.send({
               teamId: task.teamId,
               senderKind: 'human',
               senderId: SYSTEM_SENDER_ID,
               senderName: '助理',
-              content: `⏰ 任务「${task.title}」停滞 ${res.reason}，请尽快推进或主动释放，避免被自动回收。`,
+              content: `⏰ @${ownerName} 任务「${task.title}」停滞 ${res.reason}，请尽快推进或主动释放，避免被自动回收。`,
               // 带 taskIds（2026-11-04）：前端把正文里的任务标题转成任务详情页内链。
               taskIds: [task.id],
             })
+            // 2026-11-07 用户口径：催办发出来就必须是真任务，且必须真把负责人唤起（启用 @）。
+            // 群维度会话（chatKind='team'）的回复会回群；员工发言 senderKind=employee 不派活，
+            // 不会反向触发新一轮 @；再叠加「评级翻转只动作一次」的节流，无死循环。
+            if (task.ownerId !== null) {
+              try {
+                await sessionService.sendTeamChat(
+                  task.ownerId,
+                  task.teamId,
+                  `[任务催办·助理] @${ownerName}：你负责的任务「${task.title}」停滞 ${res.reason}。请回报当前进展、继续推进，或明确说明需要释放该任务。这是一条催办，用一两句话回应即可，不要重开新任务。`,
+                )
+                log().info('SLA 停滞 → 已定向唤醒负责人', {
+                  where: `${WHERE.file}#apply().slaWakeOwner`,
+                  fields: { taskId: task.id, ownerId: task.ownerId, ownerName },
+                })
+              } catch (err) {
+                logCatch(log(), { ...WHERE, fn: 'apply().slaWakeOwner' }, err, { taskId: task.id, ownerId: task.ownerId })
+                // 唤醒失败必须以回复的形式在群里可见（不能只落日志）。
+                await chatStore!.send({
+                  teamId: task.teamId,
+                  senderKind: 'human',
+                  senderId: SYSTEM_SENDER_ID,
+                  senderName: '助理',
+                  content: `⚠️ 任务「${task.title}」的催办没能送达「${ownerName}」（${err instanceof Error ? err.message : String(err)}），请在任务板里手动跟进或重派。`,
+                  taskIds: [task.id],
+                })
+              }
+            }
             await auditStore!.record({
               actorKind: 'human',
               employeeId: null,
@@ -1252,10 +1319,10 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               senderId: SYSTEM_SENDER_ID,
               senderName: '助理',
               content: escalated
-                ? `🚨 任务「${task.title}」已连续 ${reclaimed?.reclaimCount ?? maxReclaims} 次超时回收，已停止自动重派并转人工处理（任务板标记为投递/执行异常）。请 管家 或真人接手。`
+                ? `🚨 @${leadDisplayName} 任务「${task.title}」已连续 ${reclaimed?.reclaimCount ?? maxReclaims} 次超时回收，已停止自动重派并转人工处理（任务板标记为投递/执行异常）。请 ${leadDisplayName} 或真人接手。`
                 : recycle
-                  ? `⚠️ 任务「${task.title}」已超时（${res.reason}），已自动回收并退回待认领，已通知 管家 重新指派。`
-                  : `⚠️ 任务「${task.title}」已超时（${res.reason}），请尽快跟进（自动回收已关闭，任务保持原状）。`,
+                  ? `⚠️ @${leadDisplayName} 任务「${task.title}」已超时（${res.reason}），已自动回收并退回待认领，请重新指派。`
+                  : `⚠️ @${leadDisplayName} 任务「${task.title}」已超时（${res.reason}），请尽快跟进（自动回收已关闭，任务保持原状）。`,
               taskIds: [task.id],
             })
             // 唤醒 Lead 改派（2026-11-04 用户拍板「群里 @管家 唤醒」）：上面的播报只落聊天室，

@@ -62,11 +62,12 @@ export async function projectTeamStateFromBoard(db: IAppDb, teamId: string): Pro
             const owner = typeof r.owner_name === 'string' && r.owner_name !== '' ? `（${r.owner_name}）` : ''
             const title = typeof r.title === 'string' ? r.title : ''
             if (title === '') continue
+            // 2026-11-07 终态分离：done 段只放**真完成**。叫停 / 死信是受控中断，
+            // 既不算产出（不进 done），也不算在办（不进 doing）—— 完整记录在任务板，
+            // TEAM.md 不该把「放弃」写进「已完成」里骗人。
+            if (r.status === 'cancelled' || r.status === 'dead_letter') continue
             if (r.status === 'completed') {
-                if (done.length < MAX_DONE) {
-                    const cancelled = r.cancelled_at !== null && r.cancelled_at !== undefined ? '（已叫停）' : ''
-                    done.push(`${title}${owner}${cancelled}`)
-                }
+                if (done.length < MAX_DONE) done.push(`${title}${owner}`)
             } else if (doing.length < MAX_DOING) {
                 doing.push(`${title}${owner}`)
             }
@@ -135,15 +136,15 @@ export async function projectEmployeeSelfFromBoard(db: IAppDb, employeeId: strin
         const doing: string[] = []
         const done: string[] = []
         // 一次查询按 status 分流（不逐行再查库）：任务 owner 单调少，全量扫一遍最省。
-        // 终态 = completed（叫停也复用 completed，故必须看 cancelled_at 区分）。
+        // 2026-11-07：叫停 / 死信是独立终态，既不进「最近完成」也不进「手上在办」。
         for (const r of rows) {
             const title = typeof r.title === 'string' ? r.title : ''
             if (title === '') continue
+            if (r.status === 'cancelled' || r.status === 'dead_letter') continue
             const team = typeof r.team_name === 'string' && r.team_name !== '' ? `（${r.team_name}）` : ''
             if (r.status === 'completed') {
                 if (done.length >= MAX_SELF_DONE) continue
-                const cancelled = r.cancelled_at !== null && r.cancelled_at !== undefined ? '（已叫停）' : ''
-                done.push(`${title}${team}${cancelled}`)
+                done.push(`${title}${team}`)
             } else if (doing.length < MAX_SELF_DOING) {
                 doing.push(`${title}${team}`)
             }

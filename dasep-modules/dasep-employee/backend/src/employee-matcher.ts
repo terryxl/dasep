@@ -67,7 +67,10 @@ export function matchBaseline(): number {
         for (const t of teams) {
             const tasks = await deps.taskBoard.listByTeam(t.id)
             for (const task of tasks) {
-                if (task.status === 'completed' || task.ownerId === null) continue
+                // 2026-11-07：只数在飞（pending/in_progress）。completed / cancelled /
+                // dead_letter 都是终态，且 cancel 不清 ownerId —— 只判 completed 会把叫停的活
+                // 永久算进这个人的负载，派活越来越躲着他。
+                if ((task.status !== 'pending' && task.status !== 'in_progress') || task.ownerId === null) continue
                 counts.set(task.ownerId, (counts.get(task.ownerId) ?? 0) + 1)
             }
         }

@@ -109,9 +109,10 @@ export async function reassignTask(
   toEmployeeId: string,
   by: string,
 ): Promise<ReassignResult> {
-  // 叫停要先判：`cancel` 把 status 也置成 completed（终态复用），先判 status 会报「已完成」——
-  // 对用户来说「它被你叫停了」和「它做完了」是两件事，提示不能混。
-  if (task.cancelledAt !== null) throw new Error('任务已叫停，不能再改派。')
+  // 2026-11-07：三种终态各自给准确提示（叫停 / 死信 / 真完成是三件事，不能混成一句「已完成」）。
+  // cancelledAt 兼容旧库数据；DAO 的 reassign 也只用 status IN ('pending','in_progress') 放行。
+  if (task.status === 'cancelled' || task.cancelledAt !== null) throw new Error('任务已叫停，不能再改派。')
+  if (task.status === 'dead_letter') throw new Error('任务已转死信（需人工介入），不能再改派。')
   if (task.status === 'completed') throw new Error('任务已完成，不能再改派。')
   if (task.reviewState === 'submitted') {
     throw new Error('任务已交付待验收，换执行人没有意义：先通过验收或打回（打回会清交付态），再改派。')

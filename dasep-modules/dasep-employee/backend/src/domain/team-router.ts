@@ -1,12 +1,12 @@
 /**
  * 群聊 Router —— L0 判定链（纯函数，零 IO）。
  *
- * 口径（2026-11-03 用户拍板，对齐 grokbot 的显式路由）：
+ * 口径（2026-11-07 用户确认，对齐 grokbot 的显式寻址）：
  *
  *   判定顺序（先命中先赢，绝不并列）：
- *     ① 引用回复（引用谁就回谁；**引用语义优先于 @** —— 引用 A 又 @B = 追问 A）
- *     ② 显式 `@`（可多个 → 拦截，不拆分）
- *     ③ 裸称呼（群里直接喊名字/昵称，等价 @；显式 @ 在场时让位）
+ *     ① 显式 `@`（可多个 → 拦截，不拆分）—— 人当场敲下的指派，意图最强
+ *     ② 引用回复（无任何点名时才生效；引用 A 又 @B = 派给 B，引用不参与路由）
+ *     ③ 裸称呼（群里直接喊名字/昵称，等价 @；显式 @ 与引用在场时都让位）
  *     ④ 状态类（进度/还在/忙/好了吗…）：严格模式关闭时由**助理直答**，不惊动任何员工
  *     ⑤ Router L1（极简模型判归属）：以上都没命中、且**像在派活**时才用
  *
@@ -32,7 +32,7 @@ export type L0Verdict =
           targets: Array<{ employeeId: string; name: string }>
           explicit: boolean
           /**
-           * 同时含引用、且引用的是**另一个人**（漏洞3：@ 优先于引用，按 @ 对象派活）。
+           * 同时含引用、且引用的是**另一个人**（@ 优先于引用，按 @ 对象派活）。
            * 调用方据此在回执里说明「已按 @ 的对象处理」，避免用户以为引用被无声吞掉。
            */
           mixedWithQuote?: boolean
@@ -150,15 +150,15 @@ export function looksLikeTask(text: string): boolean {
 /**
  * L0 判定链（纯函数）。
  *
- * 优先级（2026-11-03 定稿，含 4 个边界漏洞的口径）：
+ * 优先级（2026-11-07 用户确认；顺序即契约，改动前先跑一遍三种组合的断言）：
  *   ① **显式 @** → 点名（多个由调用方拦截，不拆分）
- *   ② **引用**命中花名册 → 按引用对象续轮（漏洞3：@ 在场时让位，见 `mixedWithQuote`）
- *   ③ **裸称呼**（喊名字/昵称）→ 等价点名；显式 @ 在场时让位（@ 优先于昵称）
+ *   ② **引用**命中花名册 → 按引用对象续轮（仅在无显式 @ 时生效；见 `mixedWithQuote`）
+ *   ③ **裸称呼**（喊名字/昵称）→ 等价点名；显式 @ 与引用在场时都让位
  *   ④ **状态类**（严格模式关闭时）→ 助理直答
  *   ⑤ 都不中 → L1 Router
  *
- * 为什么 @ 优先于引用（用户口径 2026-11-03）：`@` 是**人当场做的明确指派**，动作意图最强；
- * 引用只是「在说哪句话」的上下文。两者指向不同人时按引用走，等于把人手上刚做的指派悄悄改掉。
+ * 为什么 @ 最高（用户口径 2026-11-07）：`@` 是**人当场做的明确指派**，动作意图最强；
+ * 引用只是「在说哪句话」的上下文。若让引用盖过 @，等于把人手上刚敲的指派悄悄改成另一个人。
  *
  * @param text      去掉引用块后的正文（引用摘录里的名字不该参与 @ 解析）
  * @param mentions  已由 `parseMentions` 解析出的点名（`explicit` 区分显式 @ 与裸称呼）
@@ -217,7 +217,7 @@ export function formatNoOwnerHint(names?: readonly string[]): string {
 }
 
 /**
- * 「@ 优先于引用」说明（漏洞3：引用 A 又 @B → 按 B 派活）。
+ * 「@ 优先于引用」说明（引用 A 又 @B → 按 B 派活）。
  * 只做透明提示，不改变路由结果。
  */
 export function formatMentionOverQuoteHint(mentionName: string, quoteName: string): string {
@@ -344,4 +344,53 @@ export function describeRunningFor(startedAt: number | undefined, now: number): 
     if (min < 60) return `已运行 ${min} 分钟`
     const h = Math.floor(min / 60)
     return `已运行 ${h} 小时 ${min % 60} 分钟`
+}
+
+
+// ---------------------------------------------------------------------------
+// 群消息意图判定（2026-11-07）——「@ 只决定谁来答，是不是任务交给模型判」
+// ---------------------------------------------------------------------------
+
+/**
+ * task = 需要派人执行、有交付物、要进任务板并受 SLA 约束的活；
+ * chat = 打招呼 / 确认在线 / 闲聊 / 简单问答 / 致谢附和，被点名的人回一句话即可。
+ *
+ * 口径（2026-11-07 用户）：对齐 grokbot 的「显式寻址只是唤醒」——@ 不等于建工单。
+ * 判不出来一律按 chat：宁可不建任务，也不要再产生「@X 在不在」这种僵尸任务被反复催办。
+ */
+export type ChatIntent = 'task' | 'chat'
+
+/** 意图分类系统提示词（短、硬、只要一行 JSON）。 */
+export const INTENT_SYSTEM_PROMPT = [
+    '你是群聊消息意图分类器。判断这条群消息是「要派一件活」还是「只是说话」，只输出一行 JSON。',
+    '规则：',
+    '1) task：明确要求某人去执行并产出东西（写/做/生成/整理/修复/测试/调研/导出/部署等），或需要持续跟进、有交付物、会占用一段时间的工作。',
+    '2) chat：打招呼、确认在不在、问状态/问进度、简单问答、致谢、附和、闲聊、纯观点讨论，以及只是点名让人回应但没有可执行交付物的话。',
+    '3) 消息里带 @ 名字不代表是任务，请只看正文语义。',
+    '4) 只输出 {"intent":"task"} 或 {"intent":"chat"}，不要解释、不要 Markdown、不要多余字段。',
+    '5) 拿不准就输出 chat。',
+].join('\n')
+
+/** 拼意图判定用户提示词（截断防超长）。 */
+export function buildIntentPrompt(text: string): string {
+    const body = text.length > 800 ? `${text.slice(0, 800)}…` : text
+    return `群消息：\n${body}`
+}
+
+/** 解析意图输出（容忍代码围栏与前后废话）；解析不了返回 null 交调用方回落确定性规则。 */
+export function parseIntentVerdict(raw: string): ChatIntent | null {
+    if (typeof raw !== 'string') return null
+    const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '')
+    const start = text.indexOf('{')
+    const end = text.lastIndexOf('}')
+    if (start < 0 || end <= start) return null
+    try {
+        const parsed: unknown = JSON.parse(text.slice(start, end + 1))
+        if (parsed === null || typeof parsed !== 'object') return null
+        const v = (parsed as Record<string, unknown>).intent
+        if (v === 'task' || v === 'chat') return v
+    } catch {
+        return null
+    }
+    return null
 }

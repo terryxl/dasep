@@ -286,7 +286,7 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     team_id       TEXT    NOT NULL REFERENCES dasep_team(id) ON DELETE CASCADE,   -- 团队 UUID
     title         TEXT    NOT NULL,                          -- 任务标题
     description   TEXT,                                      -- 任务描述
-    status        TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','in_progress','completed')),
+    status        TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','in_progress','completed','cancelled','dead_letter')),  -- 2026-11-07 终态分离：cancelled/dead_letter 不再伪装成 completed
     owner_id      TEXT    REFERENCES dasep_employee(id) ON DELETE SET NULL,       -- 员工 UUID（claim/Lead 分配后；completed 保留作完成记录）
     blocked_by    TEXT    NOT NULL DEFAULT '[]',             -- JSON：前置任务 id（UUID）列表 → DAG
     write_scopes  TEXT    NOT NULL DEFAULT '[]',             -- JSON：写作用域（重叠警告预留）
@@ -295,9 +295,13 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     retry_count   INTEGER NOT NULL DEFAULT 0,                -- S16 失败重试计数（taskProgress failed 时 +1）
     last_error    TEXT,                                      -- S16 最近一次失败归因（瞬态可重试 vs 业务失败不重试）
     source_key    TEXT,                                      -- 幂等来源键（2026-10-29：(team_id, source_key) 唯一；NULL=无幂等键）
-    cancelled_at  INTEGER,                                   -- 叫停时刻（NULL=未叫停；status 仍落 completed，本列区分「叫停」与「完成」）
+    cancelled_at  INTEGER,                                   -- 叫停时刻（2026-11-07 起 status 直接落 'cancelled'；本列保留兼容旧数据与旧 UI）
     created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    -- 2026-11-07 心跳拆分：SLA 只盯 activity_at（任何产出/回话/进度上报都刷），
+    -- state_changed_at 只记 status 真的变化（审计用）。两者旧库都由 updated_at 回填。
+    activity_at   INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+    state_changed_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     claimed_at    INTEGER,                                     -- S34 助理：进入 in_progress 的时刻（心跳起点）；release 时置 NULL
     sla_state     TEXT,                                         -- S34：最近一次 SLA 评级（ok/stale/overdue；NULL=未评估）
     dead_letter   INTEGER NOT NULL DEFAULT 0,                   -- S35 容错闭环：死信标记（1=重试耗尽/业务失败，需人工介入；0=否）
@@ -321,6 +325,8 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
 
 CREATE INDEX IF NOT EXISTS idx_dasep_task_team ON dasep_task (team_id, status);
 CREATE INDEX IF NOT EXISTS idx_dasep_task_owner ON dasep_task (owner_id);
+-- SLA 扫描按 (status, activity_at) 升序取最久没动静的任务（心跳列独立后不再复用 updated_at）。
+CREATE INDEX IF NOT EXISTS idx_dasep_task_activity ON dasep_task (status, activity_at);
 -- 待验收扫描（超时自动通过 + 面板列表）：只索引待验收那一小撮，不占正常任务的成本。
 CREATE INDEX IF NOT EXISTS idx_dasep_task_review ON dasep_task (submitted_at) WHERE review_state = 'submitted';
 -- 待派发扫描（2026-11-01）：派发确认开着时，Lead 拆完的任务先在 proposed 等着，这条索引只覆盖那一小撮。
@@ -328,6 +334,65 @@ CREATE INDEX IF NOT EXISTS idx_dasep_task_dispatch ON dasep_task (created_at) WH
 -- 求助等待扫描（2026-11-01）：等待中的任务永远很少，超时兜底与面板都只碰这一小撮。
 CREATE INDEX IF NOT EXISTS idx_dasep_task_ask ON dasep_task (asked_at) WHERE ask_state = 'waiting';
 -- 幂等建任务：同团队同来源键只允许一条（NULL 不参与唯一约束 → 人工任务可重名）。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_dasep_task_source ON dasep_task (team_id, source_key) WHERE source_key IS NOT NULL;
+`
+
+/**
+ * V3 迁移（2026-11-07，历史库专用）：一次重建同时完成两件事 ——
+ *   ① `status` 的 CHECK 放宽到 5 值，把「叫停 / 死信」从 `completed` 里分出来；
+ *   ② 补 `activity_at` / `state_changed_at` 两个心跳列。
+ *
+ * **为什么必须重建表**：SQLite 的 ALTER TABLE 只能加列，改不了 CHECK 约束；而
+ * `CREATE TABLE` 里带非常量 DEFAULT（strftime）的新列也无法通过 ADD COLUMN 补进老表。
+ * 范式照抄 `EMPLOYEE_SESSION_MIGRATE_V2_SQL`：旧表改名 → 新 DDL 建表 → 全列拷数据 → 删旧表。
+ *
+ * 数据保全：
+ *  - 显式列出全部列，旧值一列不丢；`activity_at` / `state_changed_at` 由 `updated_at` 回填；
+ *  - 旧「叫停」行（completed + cancelled_at 非空）转成 `status='cancelled'`；
+ *  - 旧死信行（dead_letter=1 且还在 pending/in_progress）转成 `status='dead_letter'`；
+ *  - 其余 status 原样搬迁，`cancelled_at` 列保留（旧前端仍靠它渲染，不冲突）。
+ *
+ * ⚠️ 索引不能在建新表那一刻就靠 `IF NOT EXISTS` 补：旧表刚被 RENAME，同名索引还挂在旧表上，
+ * 会被判定为「已存在」而跳过；等 DROP 旧表后这些索引随旧表一起消失。所以末尾显式重建一次。
+ * 中断自愈由 `ensureDigitalEmployeeSchema` 里的 `_old_v3` 残表分支负责（见下方）。
+ */
+export const TASK_MIGRATE_V3_SQL = `DROP TABLE IF EXISTS dasep_task_old_v3;
+
+ALTER TABLE dasep_task RENAME TO dasep_task_old_v3;
+
+${TASK_SCHEMA_SQL}
+
+INSERT INTO dasep_task (
+    id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision,
+    checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state,
+    dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state,
+    submitted_at, reviewed_at, reviewed_by, review_note, dispatch_state, ask_state,
+    ask_question, asked_at, asked_to, origin_kind, origin_key, created_at, updated_at,
+    activity_at, state_changed_at
+)
+SELECT
+    id, team_id, title, description,
+    CASE
+        WHEN status = 'completed' AND cancelled_at IS NOT NULL THEN 'cancelled'
+        WHEN dead_letter = 1 AND status IN ('pending','in_progress') THEN 'dead_letter'
+        ELSE status
+    END,
+    owner_id, blocked_by, write_scopes, revision,
+    checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state,
+    dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state,
+    submitted_at, reviewed_at, reviewed_by, review_note, dispatch_state, ask_state,
+    ask_question, asked_at, asked_to, origin_kind, origin_key, created_at, updated_at,
+    updated_at, updated_at
+FROM dasep_task_old_v3;
+
+DROP TABLE dasep_task_old_v3;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_task_team ON dasep_task (team_id, status);
+CREATE INDEX IF NOT EXISTS idx_dasep_task_owner ON dasep_task (owner_id);
+CREATE INDEX IF NOT EXISTS idx_dasep_task_activity ON dasep_task (status, activity_at);
+CREATE INDEX IF NOT EXISTS idx_dasep_task_review ON dasep_task (submitted_at) WHERE review_state = 'submitted';
+CREATE INDEX IF NOT EXISTS idx_dasep_task_dispatch ON dasep_task (created_at) WHERE dispatch_state = 'proposed';
+CREATE INDEX IF NOT EXISTS idx_dasep_task_ask ON dasep_task (asked_at) WHERE ask_state = 'waiting';
 CREATE UNIQUE INDEX IF NOT EXISTS uq_dasep_task_source ON dasep_task (team_id, source_key) WHERE source_key IS NOT NULL;
 `
 
@@ -794,6 +859,28 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             changed = true
         }
     }
+    // 2026-11-07 V3 迁移中断自愈：进程若在「RENAME 旧表 → 建新表 → 拷数据 → DROP 旧表」
+    // 之间崩了，会留下 dasep_task_old_v3 残表。此时新表可能只是个空壳，数据以残表为准 ——
+    // 丢掉半截新表，把残表改回原名，让下面的 V3 检测从头完整重跑一遍（绝不丢数据）。
+    const staleV3 = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_task_old_v3'",
+    )
+    if (staleV3.length > 0) {
+        await db.exec('DROP TABLE IF EXISTS dasep_task')
+        await db.exec('ALTER TABLE dasep_task_old_v3 RENAME TO dasep_task')
+        changed = true
+    }
+    // 终态分离 + 心跳列：查建表 DDL 里 CHECK 是否已含 'cancelled'。没有 → 重建表（幂等）。
+    // 用 DDL 而不是「缺哪列」做判据：CHECK 放宽和加列必须一次性完成，分两次会各重建一回。
+    const taskDdl = await db.query<{ sql: string }>(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='dasep_task'",
+    )
+    // 用 CHECK 的**完整枚举串**做判据，别只查 'cancelled' —— 新 DDL 的行内注释里
+    // 也带这个词，判松了会让旧库被误判成「已迁移」而永远不重建。
+    if (taskDdl.length > 0 && !taskDdl[0]!.sql.includes("'completed','cancelled','dead_letter'")) {
+        await db.exec(TASK_MIGRATE_V3_SQL)
+        changed = true
+    }
     // S13：历史库升级补建共享任务板表（独立幂等）。
     const taskTables = await db.query<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_task'",
@@ -843,6 +930,10 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             // 在「按会话过滤」的列表里不出现 —— 严格隔离口径，不回流旧数据。
             ['origin_kind', 'TEXT'],
             ['origin_key', 'TEXT'],
+            // 2026-11-07：心跳拆分。正常路径由 V3 重建表一次带上；这里兜的是
+            // 「DDL 已是新 CHECK 但列被手工删掉」这类畸形库。nullable 补列后立即回填。
+            ['activity_at', 'INTEGER'],
+            ['state_changed_at', 'INTEGER'],
         ]
         for (const [col, ddl] of taskMissing) {
             if (!taskNames.has(col)) {
@@ -850,6 +941,10 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
                 changed = true
             }
         }
+        // 心跳列 nullable 补进来的存量行统一用 updated_at 回填（NULL 会让 SLA 把任务判成远古心跳）。
+        await db.exec(
+            'UPDATE dasep_task SET activity_at = COALESCE(activity_at, updated_at), state_changed_at = COALESCE(state_changed_at, updated_at) WHERE activity_at IS NULL OR state_changed_at IS NULL',
+        )
         // 唯一索引必须**无条件再跑一次**：ALTER 补列不会带索引，老库补完列后没有它，
         // 幂等就只剩应用层的「先查后插」（并发下仍会放进来两条）。
         await db.exec(
@@ -867,6 +962,10 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 同款理由：求助等待扫描索引（超时兜底 tick + 面板「等待答复」统计）。
         await db.exec(
             "CREATE INDEX IF NOT EXISTS idx_dasep_task_ask ON dasep_task (asked_at) WHERE ask_state = 'waiting'",
+        )
+        // 同款理由：SLA 心跳索引（V3 重建表后由迁移 SQL 建；老库补列路径在这里补）。
+        await db.exec(
+            'CREATE INDEX IF NOT EXISTS idx_dasep_task_activity ON dasep_task (status, activity_at)',
         )
     }
     // 2026-10-29：团队工作空间列（任务会话 cwd / 沙箱可写边界）——历史库幂等补列。

@@ -120,14 +120,18 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
     else if (target.startsWith('emp:')) list = list.filter((t) => t.ownerId === target.slice(4))
     // 待派发 = status 仍是 pending + dispatch_state='proposed'（Lead 提了草案，等人点头）。
     if (tab === 'dispatch') return list.filter((t) => t.dispatchState === 'proposed')
-    if (tab === 'history') return list.filter((t) => t.status === 'completed')
+    // 2026-11-07 终态分离：历史 tab 收全部终态（真完成 / 叫停 / 死信），
+    // 但各自有独立 phase 标签，不会把「放弃」显示成「已完成」。
+    if (tab === 'history') return list.filter((t) => t.status === 'completed' || t.status === 'cancelled' || t.status === 'dead_letter' || t.cancelledAt !== null)
     // 待验收 = status 仍是 in_progress + review_state='submitted'（不是第 4 种 status）。
     if (tab === 'review') return list.filter((t) => t.reviewState === 'submitted')
     // 待答复 = in_progress + ask_state='waiting'（员工卡住、SLA 已暂停）。
     // 只有这部分才需要「有人开口」，所以单开一个 tab，不与「进行中」混在一起。
     if (tab === 'ask') return list.filter((t) => t.askState === 'waiting')
     // 进行中：把还没点头的草案挡在外面 —— 它既没开工也不该被当成「在做」。
-    return list.filter((t) => t.status !== 'completed' && t.dispatchState !== 'proposed')
+    return list.filter((t) =>
+      t.status !== 'completed' && t.status !== 'cancelled' && t.status !== 'dead_letter' &&
+      t.cancelledAt === null && t.dispatchState !== 'proposed')
   }, [allTasks, keyword, target, tab])
 
   /** 待验收总数（**不受搜索/目标/当前 tab 影响**：角标的意义是「总共还有多少等我点头」）。 */

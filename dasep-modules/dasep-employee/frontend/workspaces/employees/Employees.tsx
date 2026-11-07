@@ -523,6 +523,7 @@ export default function Employees() {
             rpc={rpc}
             onRenameTeam={selectedTeamDetail !== null ? () => setRenameTeamFor(selectedTeamDetail) : undefined}
             onOpenTask={openTaskDetail}
+            onMembersChanged={() => { void reload() }}
           />
         </Suspense>
       )}

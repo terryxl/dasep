@@ -491,7 +491,7 @@ export interface IInboxQueueStore {
 export const TEAM_TASK_STALE_REVISION = 'TEAM_TASK_STALE_REVISION'
 
 /** 团队任务状态机：pending（未开始/已释放）→ in_progress（带 owner）→ completed */
-export type TeamTaskStatus = 'pending' | 'in_progress' | 'completed'
+export type TeamTaskStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled' | 'dead_letter'
 
 /** 团队任务执行检查点（S16：断点续跑/进度记录载体；JSON 落 dasep_task.checkpoint） */
 export interface TeamTaskCheckpoint {
@@ -531,11 +531,9 @@ export interface TeamTask {
     /**
      * 叫停时刻（ms epoch；null = 未被叫停）。
      *
-     * 为什么是「列」而不是第四种 status：`dasep_task.status` 有 `CHECK (status IN
-     * ('pending','in_progress','completed'))`，SQLite 放宽 CHECK 必须重建表（有外键 + 索引），
-     * 代价远大于收益。叫停语义上就是**终态**（不再被执行、不再计入未完成），与 completed 的
-     * 唯一区别是「谁结束的」→ 用一列区分：`status='completed' AND cancelled_at IS NOT NULL`
-     * 即「已叫停」。UI 与统计按此渲染，不会把叫停伪装成完成。
+     * 2026-11-07 终态分离：`status` 已直接落 `'cancelled'`（V3 重建表放宽了 CHECK），
+     * `completed` 现在**只代表真完成**。本列保留：① 旧库迁移时兼容旧前端的渲染判据；
+     * ② 记「哪一刻被叫停」这个时间点（status 只说结果、不说时间）。
      */
     cancelledAt: number | null
     /**
@@ -560,9 +558,9 @@ export interface TeamTask {
     /**
      * 交付验收（2026-11-01）：null = 不走验收（旧行为 / 验收关闭 / 尚未交付）。
      *
-     * 为什么是列而不是第四种 `status`：`dasep_task.status` 的 CHECK 只允许三态，旧库放宽
-     * 必须重建表（有外键 + 索引）。而验收态与 `cancelledAt` 同构 —— 都是叠在执行态上的一层
-     * 标注，`status` 该是 in_progress 就还是 in_progress（员工确实还在做/在等反馈）。
+     * 为什么是列而不是一种 `status`：验收期间员工确实还在岗 / 在等人点头，`status`
+     * 该是 in_progress 就还是 in_progress —— 这是**叠在执行态上的一层标注**，不是状态迁移。
+     * （2026-11-07 起 status 的 CHECK 已放宽到 5 值，但理由没变：验收不是终态。）
      *
      * 组合读法：
      *   `status='in_progress' && reviewState==='submitted'` → **待验收**（等真人点头，SLA 不催）
@@ -621,6 +619,17 @@ export interface TeamTask {
     originKey: string | null
     createdAt: number
     updatedAt: number
+    /**
+     * 最近一次**真实活动**时刻（2026-11-07 心跳拆分）：员工回话、`task_report` 进度汇报、
+     * 交付、状态变更都会刷。SLA 看门狗只盯这一列，不再拿 `updatedAt` 同时冒充
+     * 「进度」和「产出」两个信号 —— 那是「人明明回了话却还被催」的根因。
+     */
+    activityAt: number
+    /**
+     * 最近一次 `status` 列真的变化时刻（审计用）。看门狗写 `sla_state`、员工回话、
+     * 改标题换负责人都**不刷**它：那些不是状态迁移。
+     */
+    stateChangedAt: number
 }
 
 /** 求助等待态（见 `TeamTask.askState`）。 */
@@ -963,7 +972,7 @@ export interface ITaskBoardStore {
      */
     approveDispatch(id: string, expectedRevision: number): Promise<TeamTask>
     /**
-     * 驳回派发（CAS）：`proposed` → `rejected` + status 置 completed + `cancelled_at` 标记。
+     * 驳回派发（CAS）：`proposed` → `rejected` + status 置 `cancelled` + `cancelled_at` 标记。
      *
      * 为什么直接作废而不是「退回让 Lead 改改再提」：没批准的任务在系统里等于**不存在**，
      * 让它以 pending 挂着会被候选池/看板当成「待开工」，看起来像员工迟不动手。
@@ -992,12 +1001,11 @@ export interface ITaskBoardStore {
     /** 等待答复中的任务（按 asked_at 升序；超时兜底与面板统计共用）。 */
     listWaitingAsk(limit?: number): Promise<TeamTask[]>
     /**
-     * 叫停（CAS）：pending 或 in_progress → completed + `cancelled_at` 标记（reason 记入 checkpoint）。
-     *
-     * 为什么终态复用 completed：见 `TeamTask.cancelledAt` 注释（CHECK 约束不能放宽）。
-     * 与 `complete` 的区别：① 置 cancelled_at（UI/统计可区分「做完」与「被叫停」）；
-     * ② 不要求 owner 是调用者（Lead 叫停别人的任务）；③ 语义上**不该再被 claim**——
-     * 终态天然不可 claim（claim 只接受 pending）。
+     * 叫停（CAS）：pending 或 in_progress → **独立终态 `cancelled`**（2026-11-07）+ `cancelled_at`
+     * 标记（reason 记入 checkpoint）。此前复用 completed，导致统计 / 看板 / 工具层把「放弃」
+     * 算成「做完」；现在 completed 只代表真完成。
+     * 与 `complete` 的区别：① 终态值不同；② 不要求 owner 是调用者（Lead 叫停别人的任务）；
+     * ③ 不该再被 claim —— 终态天然不可 claim（claim 只接受 pending）。
      */
     cancel(id: string, expectedRevision: number, reason?: string): Promise<TeamTask>
     /** S16：进度/失败记录（CAS；status 不动，只写 checkpoint / last_error+retry_count；幂等=以 revision 保护） */
@@ -1016,8 +1024,17 @@ export interface ITaskBoardStore {
     setSlaState(id: string, state: WatchLevel): Promise<boolean>
     /** S35 容错闭环：扫描待闭环任务（in_progress + 有 last_error + 未死信，按 updated_at 升序）。 */
     listForFaultLoop(limit?: number): Promise<TeamTask[]>
-    /** S35 容错闭环：置死信（dead_letter=1，覆盖 last_error 为最终原因；仅未结算任务可写）。 */
+    /** S35 容错闭环：置死信（dead_letter=1 + status='dead_letter'；仅未结算任务可写）。 */
     markDeadLetter(id: string, reason: string): Promise<boolean>
+    /**
+     * 2026-11-07 心跳：记录一次「真实产出/活动」（员工在群里回话、流式产出落地等）。
+     *
+     * 刻意**不走 CAS、不看 revision**（旁路信号，不能和业务写互相挤掉）、不刷
+     * `state_changed_at`（状态没变）、不刷 `sla_state`（看门狗独占）、不刷 `updated_at`
+     * （那列仍表示「任务内容被改过」，前端卡片靠它做变更检测）。
+     * 只对 `in_progress` 生效：终态任务不该被一次迟到回写「续命」。返回是否命中。
+     */
+    touchActivity(id: string): Promise<boolean>
 }
 
 // ---------------------------------------------------------------------------

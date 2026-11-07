@@ -12,7 +12,7 @@
  *  - 右上「任务列表」改为图标+文字幽灵按钮：不再跳任务板，而是**右侧浮动竖条**就地展示
  *    该群聊进行中的任务（标题/状态/执行耗时/执行人），行「⋮」→ 详细 / 叫停 / 引用回复。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ICONS, createRpcClient } from '@dasep-ai/component'
 import { TeamChat } from './team-chat/TeamChat'
 import { fetchTeamChainEntries } from './team-chat/teamChainRecords'
@@ -28,13 +28,15 @@ import styles from './employees.module.scss'
 /** roster 里单个群聊的投影（含 lead / members）。 */
 export type RosterTeam = RosterProjection['teams'][number]
 
-export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask }: {
+export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onMembersChanged }: {
   team: RosterTeam
   rpc: EmployeeRpc
   /** 名字旁「编辑笔」：弹重命名对话框。 */
   onRenameTeam?: () => void
   /** 群聊播报里的任务标题点击 → 跳任务板详情页（2026-11-04，Employees 传入）。 */
   onOpenTask?: (taskId: string, taskTitle: string) => void
+  /** @ 群外员工发送成功后后端会 addMember，通知父级刷新团队快照（人数 / 群名 / 群外标记）。 */
+  onMembersChanged?: () => void
 }) {
   /** S18 群聊聊天室数据通道（接 employee RPC）。
    *  2026-10-30 修复：发件人不再是占位 'user:local'（chatStore 强制 user:<uuid>，占位
@@ -43,13 +45,23 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask }: {
   const LOCAL_HUMAN_USER_ID = 'user:00000000-0000-4000-8000-000000000001'
   // 真人昵称（左栏「我」双击修改）：作为群聊发送者显示名，替换原先硬编码的「我」。
   const ownerNick = useOwnerNickname()
+  // transport 是 useMemo([]) 只建一次；回调放 ref 里读，避免父级每次渲染都换 transport 引用
+  // （换引用会连带重建 useTeamChat 的 send/load，甚至重复拉历史消息）。
+  const onMembersChangedRef = useRef(onMembersChanged)
+  onMembersChangedRef.current = onMembersChanged
   const teamChatTransport = useMemo<TeamChatTransport>(
     () => {
       // 宿主桥客户端：删 DSH 会话（含 jsonl）要用它，单独持一个引用即可（createRpcClient 幂等）
       const host = createRpcClient()
       return {
       list: (id, opts) => rpc.teamChatList(id, opts),
-      send: async (input) => rpc.teamChatSend(input.teamId, input.content, 'human', LOCAL_HUMAN_USER_ID, ownerNick),
+      send: async (input) => {
+        const msg = await rpc.teamChatSend(input.teamId, input.content, 'human', LOCAL_HUMAN_USER_ID, ownerNick)
+        // 后端 teamChatSend 返回时 addMember 已完成，但本地 team / roster 仍是发送前的快照：
+        // 不刷新的话左侧人数、群名、@ 弹层的「群外（自动加入本群）」会一直停在旧值。
+        onMembersChangedRef.current?.()
+        return msg
+      },
       // 执行中追加（2026-10-30）：查运行中员工 / 把追加排队进运行会话（session/prompt queue）
       listRunning: (id) => rpc.teamChatRunning(id),
       followup: (input) =>

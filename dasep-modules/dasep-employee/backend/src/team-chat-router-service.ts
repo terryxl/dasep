@@ -16,7 +16,7 @@
  * 只有「不像派活」的闲聊/讨论才回落到 Lead 参与讨论（见 employee-rpc 的 L1 分支）。
  */
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
-import { buildRouterPrompt, parseRouterVerdict, ROUTER_SYSTEM_PROMPT, splitModelRef, type RouteRosterEntry, type RouterVerdict } from './domain/team-router.ts'
+import { buildRouterPrompt, parseRouterVerdict, ROUTER_SYSTEM_PROMPT, splitModelRef, INTENT_SYSTEM_PROMPT, buildIntentPrompt, parseIntentVerdict, type RouteRosterEntry, type RouterVerdict, type ChatIntent } from './domain/team-router.ts'
 import { getDistillLlm, type DistillLlm } from './employee-memory-distill.ts'
 
 const log = () => getDefaultLogger('dasep-employee.team-router')
@@ -47,6 +47,11 @@ export interface TeamChatRouteResult {
 export interface TeamChatRouterService {
     /** 跑一次 L1 判定；返回 null = 判不出来（调用方回落 Lead）。 */
     route(input: TeamChatRouteInput): Promise<TeamChatRouteResult | null>
+    /**
+     * 意图判定（2026-11-07）：这条消息是要派的活（task）还是只需回一句话（chat）。
+     * 复用同一 LLM 通道 / routerModel 配置 / 超时；null = 判不出来（调用方回落确定性规则）。
+     */
+    classifyIntent(input: { teamId: string; text: string; routerModel: string }): Promise<ChatIntent | null>
 }
 
 /** 单次判定的硬超时（便宜模型也不该拖住群聊发送主流程）。 */
@@ -101,6 +106,49 @@ export function createTeamChatRouterService(deps?: { llm?: () => DistillLlm | nu
                 },
             })
             return { verdict, source: 'llm', model: ref === null ? null : `${ref.provider}:${ref.model}` }
+        },
+
+        async classifyIntent(input: { teamId: string; text: string; routerModel: string }): Promise<ChatIntent | null> {
+            const llm = llmOf()
+            if (llm === null) {
+                log().warn('意图判定跳过：LLM 未注入（回落确定性规则）', {
+                    where: `${WHERE.file}#classifyIntent`,
+                    fields: { teamId: input.teamId },
+                })
+                return null
+            }
+            const ref = splitModelRef(input.routerModel)
+            let raw: string
+            try {
+                raw = await llm({
+                    system: INTENT_SYSTEM_PROMPT,
+                    prompt: buildIntentPrompt(input.text),
+                    maxTokens: 64,
+                    timeoutMs: ROUTER_TIMEOUT_MS,
+                    ...(ref === null ? {} : { provider: ref.provider, model: ref.model }),
+                })
+            } catch (err) {
+                logCatch(log(), { ...WHERE, fn: 'classifyIntent' }, err, { teamId: input.teamId, routerModel: input.routerModel })
+                return null
+            }
+            const intent = parseIntentVerdict(raw)
+            if (intent === null) {
+                log().error('意图判定输出无法解析（回落确定性规则）', {
+                    where: `${WHERE.file}#classifyIntent`,
+                    fields: { teamId: input.teamId, chars: input.text.length, raw: raw.slice(0, 200) },
+                })
+                return null
+            }
+            log().info('群聊意图判定完成', {
+                where: `${WHERE.file}#classifyIntent`,
+                fields: {
+                    teamId: input.teamId,
+                    intent,
+                    chars: input.text.length,
+                    model: ref === null ? 'default' : `${ref.provider}:${ref.model}`,
+                },
+            })
+            return intent
         },
     }
 }

@@ -76,8 +76,9 @@ export interface ReplySinkDeps {
     chat: IChatMessageStore
     audit: IAuditStore
     leadIntents: ILeadIntentStore
-    /** 任务板（可选）：任务会话回复按任务所属团队路由（多团队任职不进错群，2026-10-31）。 */
-    taskBoard?: Pick<ITaskBoardStore, 'get'>
+    /** 任务板（可选）：任务会话回复按任务所属团队路由（多团队任职不进错群，2026-10-31）。
+     *  2026-11-07 起还要按 teamId 捞在飞任务并刷活动心跳（员工回话 = 真实产出）。 */
+    taskBoard?: Pick<ITaskBoardStore, 'get' | 'listByTeam' | 'touchActivity'>
     /** 审计真人占位（无 RPC userId，与协作工具同口径）。 */
     callerUserId?: string
     /** P1-1 参数化：聊天室单条消息入库上限（现读配置；缺省回落 REPLY_MAX_CHARS=2000）。 */
@@ -140,7 +141,11 @@ export async function resolveTeamForSession(
         return undefined
     }
     let team: (typeof myTeams)[number] | undefined
-    if (sess.chatKind === 'task' && sess.sessionKey !== '' && deps.taskBoard !== undefined) {
+    if (sess.chatKind === 'team' && sess.sessionKey !== '') {
+        // sendTeamChat 建的群会话，子键就是 teamId —— 按它精确回群。
+        // 旧口径直接落到「员工所属第一个团队」，员工身兼多群时回复会串群。
+        team = myTeams.find((t) => t.id === sess.sessionKey)
+    } else if (sess.chatKind === 'task' && sess.sessionKey !== '' && deps.taskBoard !== undefined) {
         try {
             const task = await deps.taskBoard.get(sess.sessionKey)
             if (task !== undefined) team = myTeams.find((t) => t.id === task.teamId)
@@ -154,6 +159,52 @@ export async function resolveTeamForSession(
     }
     const picked = team ?? myTeams[0]!
     return { id: picked.id, name: picked.name }
+}
+
+/**
+ * 员工回群后刷新关联任务的**活动心跳**（2026-11-07）。
+ *
+ * 定位口径：
+ *  - `chatKind='task'`：`sessionKey` 就是 taskId，直接精确命中；
+ *  - `chatKind='team'`：`sessionKey` 是 teamId，按「该员工 + 该团队 + in_progress」捞出
+ *    他名下在飞的任务（闲聊/催办唤醒建的就是这种会话，没有单一 taskId）。
+ *
+ * 任何异常只落日志：心跳是增强信号，绝不能让一次 touch 失败把已经写进群里的回复搞没。
+ */
+async function touchTaskActivity(
+    deps: ReplySinkDeps,
+    sess: EmployeeSession,
+    employeeId: string,
+    teamId: string,
+): Promise<void> {
+    const WHERE = 'dasep-employee/employee-reply#touchTaskActivity'
+    const board = deps.taskBoard
+    if (board === undefined) return
+    try {
+        const ids: string[] = []
+        if (sess.chatKind === 'task' && sess.sessionKey !== '') {
+            ids.push(sess.sessionKey)
+        } else {
+            const all = await board.listByTeam(teamId)
+            for (const t of all) {
+                if (t.ownerId === employeeId && t.status === 'in_progress') ids.push(t.id)
+            }
+        }
+        let touched = 0
+        for (const id of Array.from(new Set(ids))) {
+            if (await board.touchActivity(id)) touched += 1
+        }
+        if (touched > 0) {
+            log().info('任务活动心跳已刷新（员工回话）', {
+                where: WHERE,
+                fields: { sessionId: sess.sessionId, employeeId, teamId, chatKind: sess.chatKind, touched },
+            })
+        }
+    } catch (err) {
+        logCatch(log(), { file: 'dasep-employee/employee-reply', fn: 'touchTaskActivity' }, err, {
+            sessionId: sess.sessionId, employeeId, teamId,
+        })
+    }
 }
 
 /**
@@ -239,6 +290,10 @@ export async function flushEmployeeReplyToChat(
             target: emp.name,
             detailJson: JSON.stringify({ messageId: msg.id, chars: content.length, truncated: text.length > replyMax }),
         })
+        // 2026-11-07 心跳：员工在群里开口 = 一次真实产出，刷新任务 activity_at。
+        // 这是「人明明回了话、任务却被判卡死」的根因修复 —— 此前回复只写聊天表，
+        // 看门狗盯的 updated_at 停在认领那一刻。旁路执行，失败绝不影响回写。
+        await touchTaskActivity(deps, sess, emp.id, team.id)
         // 关键节点：输出（员工自然语言回复 → 团队聊天室）。
         log().info('员工回复已回写团队聊天室', {
             where: WHERE,
