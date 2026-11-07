@@ -13,9 +13,11 @@
  *    其中耗时与命令都动态刷新；活动文案来自 DSH `process-activity.ts` +
  *    `ChatGroupSeat#ProcessGroupHeader`，150ms 最短停留由 useLiveActivity 负责。
  *
- * 折叠规则（active + finalAnswer 驱动，不变）：
- *  - 思考执行阶段：一级展开 + 内容区展开；
- *  - 最终答案开始输出 / 本轮输出完成 / 历史：折叠一级（标题收起为一行，点击可展开）。
+ * 折叠规则（2026-11-07 对齐 DSH `ChatNodeSeat#liveProcess`，只认轮次是否关闭）：
+ *  - turn 执行中（active=true）→ 一级展开 + 内容区展开，过程节点逐个追加；
+ *  - turn 结束（active=false）→ 折叠一级（标题收起为一行，点击可展开）。
+ * 不再用 finalAnswer 中途折叠：流式阶段它会被中间输出误判，导致整块来回闪。
+ * `finalAnswer` 仍只用于头行文案（最终答复阶段不显示「正在运行命令」）。
  *
  * 注意：不能用 streaming 驱动折叠——streaming 在思考（reasoning）流式阶段即为 true。
  */
@@ -106,21 +108,21 @@ function ExecutionBlock({
     setLiveMs(undefined);
   }, [thinking, startTs]);
 
-  // 自动折叠（由 active + finalAnswer 驱动，规则未变）。
+  // 自动折叠（2026-11-07 照搬 DSH `ChatNodeSeat#liveProcess` / `ChatGroupSeat`）：
+  // 轮次执行中（turn 未关闭）过程区**始终展开**，只有 turn/end（active 落 false）才收起。
+  // 旧实现额外用 finalAnswer 在「正文开始输出」时折叠整块，但流式阶段 finalAnswer 会因
+  // 「最后一步还不是 tool」误判 —— 中间输出一到就折叠、下一步工具一来又展开，配上气泡
+  // 正文同步撤回，就是真机反馈的「正文展示完就没有 / 一次出来多个、中间没有动态」。
+  // DSH 的判据是 turn.status==='open'（closed 才折），与单步正文无关，这里对齐它。
   useEffect(() => {
     if (!active) {
       setOpen(false);
       setBodyOpen(false);
       return;
     }
-    if (finalAnswer) {
-      setOpen(false);
-      setBodyOpen(false);
-      return;
-    }
     setOpen(true);
     setBodyOpen(true);
-  }, [active, finalAnswer]);
+  }, [active]);
 
   // 展开时自动触发 chain 加载。
   const expandFiredRef = useRef(false);
@@ -216,7 +218,10 @@ function ExecutionBlock({
       {bodyOpen && (
         <ExecutionBody
           groups={groups}
-          live={thinking}
+          // 逐行推进（当前行展开 / 已完成行折叠）贯穿整个轮次，而不是只覆盖
+          // 「思考阶段」：DSH 的过程节点在 turn 未关闭期间持续追加，最终答复的
+          // 流式正文同样是其中一行。用 active 而非 thinking 才不会中途断流。
+          live={active}
           mode={mode}
           showPreparing={showPreparing}
           preparingHint={preparingHint}

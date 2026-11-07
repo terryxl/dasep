@@ -281,9 +281,10 @@ function summarizeCounts(counts: readonly CategoryCount[]): string {
 /**
  * 把一个投影轮的节点折叠成过程组。
  *
- * 规则补充：**最后一轮的最后一条有正文的 assistant 回复 = 最终回复**，其正文由消息气泡表达、
- * 不进过程组（避免正文在气泡与过程区重复）；但其 reasoning 仍作为 reasoning 成员进组
- * （推理模型的思考挂在最终回复节点上，不能丢）；其前面的中间输出（正文 + 后跟工具）保留。
+ * 规则补充：**轮内最后一条带正文且未派发工具调用的 assistant-step = 最终答复**，其正文由
+ * 消息气泡表达、不进过程组（2026-11-07 用户定版：气泡已有全文，执行块里再留一行是重复）；
+ * 但其 reasoning 仍作为 reasoning 成员进组（推理模型的思考挂在最终回复节点上，不能丢）；
+ * 其前面的中间输出（正文 + 后跟工具）全部保留在过程区、完成后折叠成卡片。
  *
  * @param turn - 投影轮（含 nodes 与 status）。
  * @returns 过程组数组（无任何过程成员的轮返回 []）。
@@ -297,12 +298,17 @@ export function groupTurn(turn: TurnProjection): ProcessGroup[] {
     active: boolean;
   } | null = null;
 
-  // 最终回复定位：最后一条 text 非空的 assistant-step；其正文不进过程组（reasoning 仍进）。
-  let lastReplySeq: number | null = null;
+  // 最终答复定位（2026-11-07 定版）：轮内**最后一条带正文且没有派发工具调用**的
+  // assistant-step = 最终答复。它的正文由消息气泡表达、过程区不再留一行「模型回复」
+  // （用户实报：气泡已有全文，执行块里再留一张卡片是重复，要求去掉）；
+  // 它的 reasoning 仍独立成组保留（推理模型的思考挂在最终回复节点上，不能丢）。
+  // 判据带 hasToolCalls：最后一段仍带工具调用 = 中间输出/被中断的轮，此时不做排除，
+  // 避免把中间输出误当最终答复吞掉。中间输出（含其正文）全部留在过程区。
+  let finalReplySeq: number | null = null;
   for (let i = turn.nodes.length - 1; i >= 0; i--) {
     const n = turn.nodes[i];
     if (n.kind === "assistant-step" && n.text.trim().length > 0) {
-      lastReplySeq = n.seq;
+      if (!n.hasToolCalls) finalReplySeq = n.seq;
       break;
     }
   }
@@ -338,12 +344,10 @@ export function groupTurn(turn: TurnProjection): ProcessGroup[] {
   };
 
   for (const node of turn.nodes) {
-    if (node.kind === "assistant-step" && node.seq === lastReplySeq) {
-      // 最终回复：正文交给消息气泡（不重复展示），但 reasoning 仍进过程组——
+    if (finalReplySeq !== null && node.kind === "assistant-step" && node.seq === finalReplySeq) {
+      // 最终答复：正文交给气泡（不重复展示），但 reasoning 独立成「第 N 步」组——
       // 推理模型的思考挂在最终回复节点上，整节点跳过会把「思考过程」一起丢掉
       // （纯文本轮唯一的过程内容就是它，展开后空块即此因）。
-      // 2026-11-04 按 step 分组：最终回复的 reasoning 也独立成「第 N 步」组，
-      // 不再并入前一步的工具组（否则第 4 步的思考会挂进第 3 步的组里）。
       if (node.reasoning.trim().length > 0) {
         flush();
         const g = ensureGroup();

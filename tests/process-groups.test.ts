@@ -129,17 +129,22 @@ describe('分组规则', () => {
     assert.equal(summaryOf(groups[0]), '读取 2 次、命令 1 次')
   })
 
-  it('每个带正文/思考的 assistant 步骤开新组（按 step 分组，2026-11-04）', () => {
+  it('每个带正文/思考的 assistant 步骤开新组（最终答复不进过程组，2026-11-07 定版）', () => {
     const groups = groupTurn(turnOf([
       tool('read', '{"path":"a.ts"}'),
       reply('中间输出：找到相关代码', 1),
       tool('read', '{"path":"b.ts"}'),
       reply('最终答案：完成了', 2),
     ]))
+    // 最终答复正文交给气泡 → 只有前置工具组 + 中间输出组
     assert.equal(groups.length, 2)
     assert.equal(groups[0].toolCount, 1)
     assert.equal(groups[1].toolCount, 1)
     assert.equal(groups[1].members[0].kind, 'reply')
+    assert.equal((groups[1].members[0] as { node: { text: string } }).node.text, '中间输出：找到相关代码')
+    assert.ok(groups.every((g) => !g.members.some(
+      (m) => m.kind === 'reply' && (m as { node: { text: string } }).node.text === '最终答案：完成了',
+    )))
   })
 
   it('步号 = 组首 assistant 节点的 DSH step；前置工具组无步号（null）', () => {
@@ -152,7 +157,7 @@ describe('分组规则', () => {
     assert.equal(groups.length, 2)
     // g0 = 前置工具组（第一个 assistant 之前）：无步号
     assert.equal(groups[0].stepNo, null)
-    // g1 = 第 1 步（回复 + glob）；最终回复（step 3）只贡献 reasoning/正文，不进组
+    // g1 = 第 1 步（回复 + glob）；最终回复（step 3）正文交给气泡、不独立成组
     assert.equal(groups[1].stepNo, 1)
   })
 
@@ -201,13 +206,11 @@ describe('分组规则', () => {
   it('思考与正文兼有的中间步骤出两行：reasoning（深度思考）在前、reply（中间输出）在后', () => {
     // 2026-11-04 用户纠错回归：此前只 push reply、reasoning 被丢，渲染层又错取
     // reasoning 顶替正文 → 「中间输出」展开是思考、真实正文（红框表格）不显示。
-    // 注意：轮内最后一条带正文的是「最终回复」（正文交给气泡、组内只留 reasoning），
-    // 所以这里再补一条后续正文，both 才是真正的中间步骤。
+    // 2026-11-07：最后一条 finalStep 是最终答复 → 正文交给气泡、不进过程组，
+    // 组只有中间步骤 both 一个：reasoning（深度思考）在前、reply（中间输出）在后。
     const both = { kind: 'assistant-step', key: `a:${nextSeq()}`, seq: SEQ, at: 1000 + SEQ, turn: 1, step: 3, text: '以下是目录结构表格', reasoning: '先总结再列表格', hasToolCalls: false, interrupted: false, usage: null } as ChatNode
     const finalStep = { kind: 'assistant-step', key: `a:${nextSeq()}`, seq: SEQ + 1, at: 1001 + SEQ, turn: 1, step: 4, text: '解读完毕', reasoning: '', hasToolCalls: false, interrupted: false, usage: null } as ChatNode
     const groups = groupTurn(turnOf([both, finalStep]))
-    // 最终回复（finalStep）无 reasoning 且正文交给气泡 → 不产生组；
-    // 组只有中间步骤 both 一个：reasoning（深度思考）在前、reply（中间输出）在后。
     assert.equal(groups.length, 1)
     const g1 = groups[0]
     assert.equal(g1.members.length, 2)
@@ -234,14 +237,15 @@ describe('分组规则', () => {
     assert.equal(groupTurn(turnOf([userNode('问')])).length, 0)
   })
 
-  it('纯回复（无工具）→ 一组、成员为 reply', () => {
+  it('纯回复（无工具）→ 只保留中间输出，最终答复交给气泡', () => {
     const groups = groupTurn(turnOf([userNode('问'), reply('中间输出'), reply('最终答案')]))
     assert.equal(groups.length, 1)
     assert.equal(groups[0].members[0].kind, 'reply')
+    assert.equal((groups[0].members[0] as { node: { text: string } }).node.text, '中间输出')
     assert.equal(groups[0].toolCount, 0)
   })
 
-  it('最后一轮最后一条有正文的回复 = 最终回复，不进过程组', () => {
+  it('最终答复不进过程组（2026-11-07 定版：气泡已有全文，不重复）', () => {
     const groups = groupTurn(turnOf([
       tool('read', '{"path":"a.ts"}'),
       reply('中间输出：找到相关代码'),
@@ -251,24 +255,22 @@ describe('分组规则', () => {
     assert.equal(groups.length, 2)
     assert.equal(groups[0].members[0].kind, 'tool')
     assert.equal(groups[1].members[0].kind, 'reply')
-    // 最终回复（最后一个 reply 成员）被排除：groups[1] 的 reply 是中间输出
-    const replies = groups[1].members.filter((m) => m.kind === 'reply')
+    const replies = groups.flatMap((g) => g.members.filter((m) => m.kind === 'reply'))
     assert.equal(replies.length, 1)
     assert.equal((replies[0] as { node: { text: string } }).node.text, '中间输出：找到相关代码')
   })
 
-  it('最终回复的 reasoning 仍进过程组，且独立成「第 N 步」组（正文不重复）', () => {
+  it('最终回复的 reasoning 仍独立成组（正文不重复）', () => {
     const final = { kind: 'assistant-step', key: `a:${nextSeq()}`, seq: SEQ + 1, at: 1000 + SEQ + 1, turn: 1, step: 2, text: '最终答案正文', reasoning: '先分析再作答', hasToolCalls: false, interrupted: false, usage: null } as ChatNode
     const groups = groupTurn(turnOf([
       tool('read', '{"path":"a.ts"}'),
       final,
     ]))
-    // 前置工具组 + 最终回复的 reasoning 独立成第 2 步组（不再并进工具组）
+    // 前置工具组 + 最终回复的 reasoning 独立成第 2 步组
     assert.equal(groups.length, 2)
     assert.equal(groups[0].members[0].kind, 'tool')
     assert.equal(groups[1].members[0].kind, 'reasoning')
     assert.equal(groups[1].stepNo, 2)
-    // 正文不进组：没有 reply 成员
     assert.ok(groups.every((g) => !g.members.some((m) => m.kind === 'reply')))
     assert.equal((groups[1].members[0] as { node: { reasoning: string } }).node.reasoning, '先分析再作答')
   })
@@ -282,9 +284,29 @@ describe('分组规则', () => {
     assert.equal(groups[0].toolCount, 0)
   })
 
-  it('最终回复无 reasoning → 仍完全不进组（旧行为不变）', () => {
+  it('最终回复无 reasoning → 完全不进过程组（正文只在气泡）', () => {
     const groups = groupTurn(turnOf([userNode('问'), reply('纯文本回复')]))
     assert.equal(groups.length, 0)
+  })
+
+  it('真源回归：中间输出保留、长最终答复交给气泡（用户实报「执行块里重复」）', () => {
+    const mid = { kind: 'assistant-step', key: `a:${nextSeq()}`, seq: SEQ, at: 1000 + SEQ, turn: 1, step: 1, text: '让我先查看目录结构', reasoning: '先确认文件', hasToolCalls: true, interrupted: false, usage: null } as ChatNode
+    const fin = { kind: 'assistant-step', key: `a:${nextSeq()}`, seq: SEQ + 1, at: 1001 + SEQ, turn: 1, step: 2, text: '答'.repeat(5197), reasoning: '整理答案', hasToolCalls: false, interrupted: false, usage: null } as ChatNode
+    const groups = groupTurn(turnOf([userNode('解释代码'), mid, tool('glob', '{}'), fin]))
+    const replies = groups.flatMap((g) => g.members.filter((m) => m.kind === 'reply'))
+    assert.equal(replies.length, 1)
+    assert.equal((replies[0] as { node: { text: string } }).node.text, '让我先查看目录结构')
+    // 最终答复正文不进过程区，但两轮 reasoning 都保留
+    assert.equal(groups.flatMap((g) => g.members.filter((m) => m.kind === 'reasoning')).length, 2)
+  })
+
+  it('最后一段仍带工具调用（中断轮）→ 不排除，中间输出全部留行', () => {
+    const s = nextSeq()
+    const mid = { kind: 'assistant-step', key: `a:${s}`, seq: s, at: 1000 + s, turn: 1, step: 1, text: '还在调用工具', reasoning: '', hasToolCalls: true, interrupted: false, usage: null } as ChatNode
+    const groups = groupTurn(turnOf([userNode('问'), mid]))
+    const replies = groups.flatMap((g) => g.members.filter((m) => m.kind === 'reply'))
+    assert.equal(replies.length, 1)
+    assert.equal((replies[0] as { node: { text: string } }).node.text, '还在调用工具')
   })
 })
 

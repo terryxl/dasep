@@ -451,8 +451,17 @@ export default function ChatHistory({
   // （见 useChatSession#applyStreamFrame end 分支），可能只有 reasoning 甚至全空 ——
   // 正文为空且无附件的 aiMsg 不渲染气泡（否则是一块灰色空泡，用户实报），让位给
   // 兜底执行块 + 终态说明；其 reasoning 内容仍由执行块/投影层展示。
+  // 2026-11-07：流式条目（stream:*）在思考阶段 text 仍为空，旧判据会把整轮判成
+  // 「无 AI 消息」→ 走下方兜底执行块（groups 只有 groupTurn(pt)，没有实时叠加），
+  // 于是思考阶段看不到任何过程行，等正文出现才一次性切到 MessageRow 把历史组全铺开
+  // —— 真机反馈「一次出来多个、中间没有动态」的起点。流式条目一律可见，让整轮
+  // 从第一帧起就走同一套 MessageRow + 实时叠加的执行块。
   const aiMsgVisible = (m: ChatMessage | null | undefined): m is ChatMessage =>
-    m != null && (m.text.trim() !== "" || (m.attachments?.length ?? 0) > 0);
+    m != null && (
+      m.id.startsWith("stream:") ||
+      m.text.trim() !== "" ||
+      (m.attachments?.length ?? 0) > 0
+    );
 
   // ── 投影层接入（P0-A）：过程展示（思考 / 工具卡片 / 分组摘要）改由事件投影驱动，
   //    不再依赖 useTurns 的「messages + chain 靠 seq 对齐」。
@@ -487,22 +496,30 @@ export default function ChatHistory({
     return undefined;
   };
 
-  // ── 时间线里的压缩分隔线（2026-11-06 定版「在哪里压缩就显示在哪里」）──
-  // 每次成功压缩都留一条：
-  //  - 轮外手动 /compact（compaction/start.turn=null）→ 按 checkpoint.seq 挂在
-  //    「压缩之后的第一个可见轮」**之前**，即压缩真实发生的位置（原先挂在执行块之后、
-  //    AI 回复之前，会被推到整轮末尾，看起来像「跑到最下面」）；
-  //  - 轮内自动压缩（turn=数字）→ 投影层已投成该轮的 compaction 节点，在模型执行块里
-  //    显示成一步，这里跳过，避免同一次压缩显示两遍。
-  //    compact 模式不展开执行块 → 轮内压缩也回落成分隔线，保证「每次压缩都留一条」。
+  // ── 时间线里的压缩分隔线（2026-11-07 修订：只给手动 /compact）──
+  // 每次成功压缩各留一条，但显示位置按来源严格分流：
+  //  - 模型推理时自动压缩（`origin="auto"`）→ 投影层已投成该轮的 compaction 节点，
+  //    只在模型执行块里显示成一步，这里**一律跳过**，与工作步骤展示模式无关；
+  //    简洁模式不展开执行块时它随执行块一起隐藏，也绝不回落到对话时间线。
+  //  - 轮外手动 /compact（`origin="manual"`）→ 按 checkpoint.seq 与可见轮交错，挂在
+  //    「压缩之后的第一个可见轮」之前；若之后没有可见轮（压缩发生在会话末尾、后续轮
+  //    被压缩折叠）→ 落到列表末尾，紧跟最后一条可见消息，即命令执行的位置。
+  // ⚠️ 分流只认 `origin`，不认 `turn`：窗口截断时自动压缩的 turn 会是 null，
+  //    用 turn 判定会把它误画成分隔线（真机截图里对话页多出来的那一条）。
   const compactionsByTurn = useMemo(() => {
     const map = new Map<string, CompactionSummary[]>();
     const trailing: CompactionSummary[] = [];
+    // 轮内 AI 回复的 seq 也可能晚于压缩点；只取 userMsg.seq 会把分隔线挂到
+    // 已经开始的那一轮之前（2026-11-07 修）。无 seq 的欢迎语轮沿用旧兜底。
+    const turnMaxSeq = (t: Turn): number => {
+      const u = t.userMsg?.seq;
+      const a = t.aiMsg?.seq;
+      if (u == null && a == null) return Number.MAX_SAFE_INTEGER;
+      return Math.max(u ?? 0, a ?? 0);
+    };
     for (const c of projection.compactions) {
-      if (c.turn != null && processMode !== "compact") continue;
-      const anchor = viewTurns.find(
-        (t) => (t.userMsg?.seq ?? t.aiMsg?.seq ?? Number.MAX_SAFE_INTEGER) > c.seq,
-      );
+      if (c.origin === "auto") continue;
+      const anchor = viewTurns.find((t) => turnMaxSeq(t) > c.seq);
       const id = anchor ? turnIdOf(anchor) : "";
       if (id === "") trailing.push(c);
       else {
@@ -512,7 +529,7 @@ export default function ChatHistory({
       }
     }
     return { map, trailing };
-  }, [projection, viewTurns, processMode]);
+  }, [projection, viewTurns]);
 
   // 限流/失败自动重试提示（2026-11-05v2）：**优先用 useChatSession 实时拦截的 retrying 状态**，
   // 一收到 llm/retry 事件立即上屏；不再依赖历史 events 回溯（限流重试时 aiMsg 抖动会让回溯丢失，
@@ -966,7 +983,8 @@ export default function ChatHistory({
           }}
           footer={
             <>
-              {/* checkpoint 落在最后一个可见轮之后（罕见）：追加到列表底部，不留空痕迹。 */}
+              {/* 手动 /compact 发生在最后一个可见轮之后（会话末尾压缩、后续轮已被折叠）：
+                  追加到列表底部，紧跟最后一条可见消息 = 命令执行的位置；自动压缩不在这里。 */}
               {compactionsByTurn.trailing.map((c) => (
                 <div key={`comp:${c.seq}`} className={chat.compactionDivider}>
                   <span className={chat.compactionLine} />
@@ -1122,6 +1140,30 @@ const MessageRow = memo(function MessageRow({
   const isStreaming = msg.id.startsWith("stream:");
   // ── P0-A/P1-A/P1-D/P2-C：按投影轮引用惰性派生过程展示数据（引用稳定 → memo 有效）。
   const pt = projectTurn ?? null;
+  // 最终答复节点 seq（2026-11-07）：轮内最后一条带正文、且未派发工具调用的
+  // assistant-step。定稿后即使轮还没关（active=true，assistant/message → turn/end
+  // 的空窗）也立刻显示气泡，正文不会「打完就消失」；中间输出（hasToolCalls=true）
+  // 定稿时该值为 null → 气泡保持隐藏，由过程区那行 reply 接管，不冒到气泡又撤回。
+  // 与 groupTurn 的 finalReplySeq 判据严格同源（同一份 pt.nodes）。
+  const finalReplySeq = useMemo<number | null>(() => {
+    if (!pt) return null;
+    for (let i = pt.nodes.length - 1; i >= 0; i--) {
+      const n = pt.nodes[i];
+      if (n.kind === "assistant-step" && n.text.trim().length > 0) {
+        return n.hasToolCalls ? null : n.seq;
+      }
+    }
+    return null;
+  }, [pt]);
+  const isFinalReply = msg.seq !== null && finalReplySeq !== null && msg.seq === finalReplySeq;
+  // 气泡可见性（2026-11-07 二次定版）：
+  //  - 轮已结束 → 照常显示；
+  //  - 定稿为最终答复（isFinalReply）→ 立即显示，且此后不再变动；
+  //  - 流式输出中且正文非空 → 从第一帧起就在气泡里逐字显示，不再先进执行块再挪出来。
+  //    思考阶段 text 为空 → 不显示空气泡。
+  // 中间输出定稿后 isStreaming=false、isFinalReply=false → 气泡收起，内容由 groupTurn 的
+  // reply 行在执行块里永久保留（不消失，MessageRow 也不卸载/重建）。
+  const showBubble = !active || isFinalReply || (isStreaming && msg.text.trim().length > 0);
   // 过程分组：基于投影轮（持久事件）。流式推理实时叠加：
   // 推理模型的「思考过程」在 assistant/message 持久事件（通常工具调用完成时）到达前不进投影，
   // 若不做叠加，提问后模型一开始思考时「思考执行」块里看不到思考内容，要等工具调用完才一起出现。
@@ -1130,6 +1172,11 @@ const MessageRow = memo(function MessageRow({
   // 「base 里存在任意 reasoning 成员就不叠加」——第一轮思考落库后，之后每一步的流式思考
   // 全被丢弃，头行 liveReasoningDetail 只能取到上一段。改成只与**最后一段已落库思考**
   // 比对：内容相同（落库后流式帧还没清）才跳过以免双份，不同就叠加当前实时段落。
+  // 2026-11-07 二次定版：**流式正文不再叠加进过程区**。此前「先在执行块里逐字显示、
+  // 定稿后再挪到气泡」会让最终答复在轮内换一次容器（用户实报「执行中还在执行块内部，
+  // 执行完才挪到外部」）。现在正文从第一帧起就由气泡承载，执行块只留思考 / 工具 /
+  // 已定稿的中间输出；定稿后按 hasToolCalls 分流：中间输出由 groupTurn 的 reply 行
+  // 永久接管（收进执行块、内容不丢），最终答复留在气泡原地不动 —— 全程零挪动。
   const processGroups = useMemo<ProcessGroup[]>(() => {
     const base = pt && processMode !== "compact" ? groupTurn(pt) : EMPTY_GROUPS;
     let lastReasoning = "";
@@ -1156,8 +1203,9 @@ const MessageRow = memo(function MessageRow({
     // isStreaming 已变 false，但 reasoning 还没被投影落库，此时若不注入会导致
     // reasoning 持久节点和 tool/call 在同一帧同时出现（用户反馈「一下子两个一起显示」）。
     // 只要 live 内容非空、没有 running 工具、且与最后一段已落库思考不同就叠加。
+    const extraMembers: ProcessMember[] = [];
     if (live !== "" && !hasRunningTool && live !== lastReasoning) {
-      const member: ProcessMember = {
+      extraMembers.push({
         kind: "reasoning",
         node: {
           kind: "assistant-step",
@@ -1172,27 +1220,32 @@ const MessageRow = memo(function MessageRow({
           interrupted: false,
           usage: null,
         },
-      };
-      const groups = base.slice();
-      if (groups.length > 0) {
-        const last = groups.length - 1;
-        groups[last] = { ...groups[last], members: [...groups[last].members, member] };
-      } else {
-        groups.push({
-          key: "stream-reasoning",
-          members: [member],
-          stepNo: null,
-          summary: "",
-          counts: [],
-          toolCount: 0,
-          active: true,
-          liveTitle: "正在思考…",
-        });
-      }
-      return groups;
+      });
     }
-    return base;
-  }, [pt, processMode, isStreaming, msg.reasoning]);
+    // 流式正文由气泡承载（见下方气泡渲染条件），此处**不叠加 reply 成员**：
+    // 过程区再放一份同文 = 重复；且定稿时该行会被 groupTurn 剔除，正是「挪」的观感来源。
+    // 只保留 reasoning 实时叠加：思考过程仍在执行块里逐字出现，动态感不丢。
+    if (extraMembers.length === 0) return base;
+    const groups = base.slice();
+    if (groups.length > 0) {
+      const last = groups.length - 1;
+      groups[last] = { ...groups[last], members: [...groups[last].members, ...extraMembers] };
+    } else {
+      groups.push({
+        key: "stream-live",
+        members: extraMembers,
+        stepNo: null,
+        summary: "",
+        counts: [],
+        toolCount: 0,
+        active: true,
+        liveTitle: "正在思考…",
+      });
+    }
+    return groups;
+    // 依赖不含 msg.text：流式正文逐字增长不再触发 groups 重算（正文走气泡），
+    // 执行块引用更稳、流式帧只重渲染气泡。
+  }, [pt, processMode, msg.reasoning, msg.at]);
   // 轮次 token 用量：直接取投影层轮次对象上的**累计** usage（口径与单测见 chatProjection
   // `TurnProjection.usage`：本轮每次模型调用各计一份，不取末步）。早期实现取「最后一步的
   // usage」= 末次调用用量，一轮内每次工具调用都会带全量上下文再请求一次 ⇒ 大幅低报
@@ -1582,6 +1635,115 @@ const MessageRow = memo(function MessageRow({
   // 引用回复：引用关系编码在消息文本里（DSH 只接受 text 片，见 quoteCodec），
   // 渲染前把它拆出来单独成卡，正文保持原样。
   const parsed = useMemo(() => splitQuotes(msg.text), [msg.text]);
+
+  /**
+   * 「复制元数据」（2026-11-07）：把本条回复在 DSH / 存储 / 视图里的定位信息一次性
+   * 打包成 JSON 写进剪贴板，便于排查「这条回复属于哪个会话 / 哪一轮 / 哪个模型」。
+   * 只带标识与统计量，**不带正文全文**（正文另有「复制」按钮，别把两者混在一起）。
+   */
+  const copyMetadata = async () => {
+    const atMs = msg.at.getTime();
+    const hasTime = Number.isFinite(atMs);
+    const payload = {
+      // ── 定位真源：会话 + 消息 + 事件坐标 ──
+      sessionId,
+      messageId: msg.messageId,
+      viewId: msg.id,
+      seq: msg.seq,
+      role: msg.role,
+      at: hasTime ? new Date(atMs).toISOString() : null,
+      atEpochMs: hasTime ? atMs : null,
+      // ── 所属轮次（事件投影，欢迎语 / 配对失败时为 null）──
+      turn: pt?.turn ?? null,
+      turnKey: pt?.key ?? null,
+      turnStatus: pt?.status ?? null,
+      turnStartSeq: pt?.startSeq ?? null,
+      turnEndSeq: pt?.endSeq ?? null,
+      turnStartAt: pt?.startAt ?? null,
+      turnEndAt: pt?.endAt ?? null,
+      endMessage: pt?.endMessage ?? null,
+      toolCount: pt?.toolCount ?? null,
+      nodeCount: pt?.nodes.length ?? null,
+      // ── 模型 / token 用量 / 耗时 ──
+      model: pt?.model ?? null,
+      usage: usage ?? null,
+      durationMs: totalMs ?? null,
+      // ── 内容体量（只给长度，不给全文）──
+      textChars: msg.text.length,
+      reasoningChars: msg.reasoning?.length ?? null,
+      quoteCount: parsed.quotes.length,
+      attachments: msg.attachments.map((a) => ({
+        kind: a.kind,
+        attachmentId: a.attachmentId,
+        name: a.name,
+        bytes: a.bytes,
+        mediaType: a.mediaType,
+        width: a.width,
+        height: a.height,
+      })),
+      // ── dasep_message_meta 行：收藏 / 标签 / 点赞 / 摘要等本地状态（无记录 = null）──
+      meta: metaRow
+        ? {
+            sessionId: metaRow.session_id,
+            messageId: metaRow.message_id,
+            tags: metaRow.tags,
+            favorite: metaRow.favorite === 1,
+            inContext: metaRow.in_context === 1,
+            liked: metaRow.liked === 1,
+            disliked: metaRow.disliked === 1,
+            hidden: metaRow.hidden === 1,
+            summary: metaRow.summary,
+            version: metaRow.version,
+            createdAt: metaRow.created_at,
+            updatedAt: metaRow.updated_at,
+          }
+        : null,
+      // ── 当前视图态（排查「界面上为什么长这样」）──
+      view: {
+        processMode: processMode ?? "standard",
+        isStreaming,
+        active: active ?? false,
+        finalAnswer: finalAnswer ?? false,
+        stopped: stopped ?? false,
+        hardStopped: hardStopped ?? false,
+        turnError: turnError ?? null,
+        vote,
+        favorite: faved,
+        inContext,
+        tags,
+        selectionActive: selectionActive ?? false,
+        showingTranslation: showTrans && translation !== null,
+        forkFromSeq: forkFromSeq ?? null,
+      },
+    };
+    const text = JSON.stringify(payload, null, 2);
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      // webview 下 clipboard API 可能不可用 → 走下面的降级路径。
+    }
+    if (!ok) {
+      // 与 markdown/MarkdownText.tsx#copyText 同款降级：隐藏 textarea + execCommand。
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        ta.remove();
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) toast("已复制本条回复的元数据（JSON）", { kind: "success" });
+    else toast("复制元数据失败", { kind: "error" });
+  };
   // 表单引用（输入框 `#` 选中 → `<mcp>` 块）：同样从正文里拆出来，正文只留用户自己写的文字。
   // 与引用块是两件事：`<quote>` 是「引用了哪段内容」，`<mcp>` 是「这次提问针对哪张表单」。
   const formRef = useMemo(() => splitFormRefs(parsed.body), [parsed.body]);
@@ -1834,6 +1996,16 @@ const MessageRow = memo(function MessageRow({
       },
     },
     {
+      key: "copyMetadata",
+      label: "复制元数据",
+      icon: ICONS["info"],
+      tip: "复制会话ID、消息ID、轮次、模型、token 用量等诊断信息（JSON）",
+      onClick: () => {
+        setAnchor(null);
+        void copyMetadata();
+      },
+    },
+    {
       key: "delete",
       label: "删除",
       icon: ICONS["trash"],
@@ -1866,7 +2038,13 @@ const MessageRow = memo(function MessageRow({
           usage={usage}
           modelName={pt?.model?.model ?? null}
         />
-        <div className={chat.bubble} onMouseUp={onBubbleMouseUp}>{renderText(showTrans && translation !== null ? translation : parsed.body)}</div>
+        {/* 2026-11-07 二次定版：正文从流式第一帧起就在气泡里（外部），执行块内不再
+            叠加同文的「模型回复」行。最终答复定稿后气泡原地不动（isFinalReply 继续为真），
+            实现「执行中不进执行块、执行完也不挪」；中间输出定稿后气泡收起、由 groupTurn
+            的 reply 行在执行块里永久保留。执行块与 MessageRow 全程稳定挂载，不卸载/重建。 */}
+        {showBubble && (
+          <div className={chat.bubble} onMouseUp={onBubbleMouseUp}>{renderText(showTrans && translation !== null ? translation : parsed.body)}</div>
+        )}
         {/* MCP UI（mock 阶段）：本轮命中 mock 注册表 → 在模型输出正文后附加交互面板（含悬停放大弹出）。
             仅 AI 消息渲染（user 消息的 processGroups 恒空，此处不命中）。 */}
         {mockUiDef && (

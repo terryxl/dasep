@@ -81,19 +81,29 @@ function ReplyBody({ text }: { text: string }) {
 function StepRow({
   step,
   active,
+  live = false,
   mode,
 }: {
   step: TurnStep | { kind: "thinking"; title: string; detail: string; at: number; seq: number; callId: null };
-  /** 是否正在执行这一步（仅当未传 mode 时用于决定默认展开态）。 */
+  /** 是否正在执行这一步（live 时决定自动展开/折叠；未传 mode 时也作默认展开态）。 */
   active: boolean;
+  /** 轮次是否仍在执行（2026-11-07 照搬 DSH `liveProcess`）：true 时按 active 逐步推进展开态。 */
+  live?: boolean;
   /** 工作步骤展示模式：详细 / 完全展开 → 内容默认展开；标准 → 折叠（标题恒在）；未传 → 回落 active 行为。 */
   mode?: ProcessDisplayMode;
 }) {
-  // 展开态由「工作步骤展示」模式决定：
-  //  - 详细 / 完全展开 → 内容默认展开；
-  //  - 标准 → 折叠（标题「思考过程 / 模型回复」恒显示，内容收起）；
-  //  - 未传 mode（兼容旧调用）→ 回落原 active 行为（执行中展开、完成后折叠）。
-  const initOpen = mode === undefined ? active : mode === "detailed" || mode === "verbose";
+  // 展开态（2026-11-07 修订）：
+  //  - 轮次执行中（live=true）→ **只展开当前行**（active），已完成行自动折叠，
+  //    即「执行完一个就收起上一个、再展开下一个」的逐步动态；
+  //  - 轮次结束 / 历史 → 交回「工作步骤展示」模式（详细 / 完全展开默认展开，标准折叠）；
+  //  - 未传 mode（兼容 ToolGroup 旧调用）→ 回落原 active 行为。
+  // 用 initOpen 作 useEffect 依赖：只在「当前行身份」切换时改展开态，流式每帧
+  // active 恒 true 不会反复 setOpen，也不会覆盖用户手动点开的展开态。
+  const initOpen = live
+    ? active
+    : mode === undefined
+      ? active
+      : mode === "detailed" || mode === "verbose";
   const [open, setOpen] = useState(initOpen);
   useEffect(() => {
     setOpen(initOpen);

@@ -32,7 +32,14 @@ interface ExecutionBodyProps {
 
 type FlatRow =
   | { readonly kind: "row"; readonly key: string; readonly model: ExecutionRowModel; readonly active: boolean }
-  | { readonly kind: "reply"; readonly key: string; readonly member: Extract<ProcessMember, { kind: "reply" }> };
+  | {
+      readonly kind: "reply";
+      readonly key: string;
+      readonly member: Extract<ProcessMember, { kind: "reply" }>;
+      /** 当前正在流式输出的行（live 时仅最后一行）。 */
+      readonly active: boolean;
+      readonly live: boolean;
+    };
 
 function ExecutionBody({ groups, live, mode, showPreparing, preparingHint }: ExecutionBodyProps) {
   // 行模型在这里一次性算好并缓存引用：流式高频帧只重算最后一组，
@@ -45,7 +52,10 @@ function ExecutionBody({ groups, live, mode, showPreparing, preparingHint }: Exe
         const isLast = gi === lastGroup && mi === group.members.length - 1;
         const rowActive = live && isLast;
         if (member.kind === "reply") {
-          out.push({ kind: "reply", key: `n:${member.node.key}:reply`, member });
+          // 2026-11-07：中间输出行也参与「当前展开 / 已完成折叠」的推进。
+          // 此前 reply 行硬编码 active=false，流式正文行既不自动展开，也不会在
+          // 下一步到来时收起 → 所有步骤一次性平铺，没有逐步动态。
+          out.push({ kind: "reply", key: `n:${member.node.key}:reply`, member, active: rowActive, live });
           return;
         }
         out.push({
@@ -83,7 +93,8 @@ function ExecutionBody({ groups, live, mode, showPreparing, preparingHint }: Exe
                 detail: node.text || node.reasoning,
                 callId: null,
               }}
-              active={false}
+              active={row.active}
+              live={row.live}
               mode={mode}
             />
           );

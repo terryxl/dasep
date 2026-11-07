@@ -208,39 +208,26 @@ export function useTurns(
     if (working && turns.length > 0) {
       turns[turns.length - 1].active = true;
     }
-    // 4. 标记「最终答案已开始输出」（用于折叠一级）：
-    //    - 流式轮次且 AI 消息已出现最终正文文本（思考阶段文本为空 → false）；
-    //    - 判据 = 正文文本出现 且 **本轮后续没有再派发工具**：
-    //      2026-10-16 用户诉求：模型开始输出正文时，把「工具执行」卡片与「思考执行·共用时」
-    //      标题一起折叠、给正文让位。2026-11-04 修正：旧判据只看「最后一步是不是 tool」，
-    //      工具结果（toolResult）回来后会误判成最终答案——中间输出的正文又冒充气泡摆到
-    //      折叠块外面，等下一步开始才消失（用户实报「模型输出完怎么又消息了」）。改为
-    //      「aiMsg 之后（seq 更大）还存在 tool/toolResult 步骤 → 一定是中间输出」，流式
-    //      尚未定稿的消息（seq=null）保持旧判据。
+    // 4. 流式阶段不再猜「最终答案」（2026-11-07 照搬 DSH assistant-step 节点流）：
+    //    text 块正在输出时无法区分中间输出与最终答复 —— `finish.reason.kind`
+    //    （tool-calls / stop）要等正文流完才到。旧判据靠「最后一步是不是 tool」猜，
+    //    aiMsg 未定稿（seq=null）时退化成「最后一步不是 tool 就算最终答案」：
+    //    中间正文一到 → finalAnswer=true → 正文冒到气泡 + 执行块整块折叠；
+    //    下一步 tool/call 到达 → finalAnswer=false → 气泡正文被第 5 步撤回 + 整块展开。
+    //    这就是真机反馈「中间产生好几次正文、展示完就没有、继续思考」的直接成因，
+    //    也让 MessageRow 反复挂载/卸载，看起来「一次出来多个、中间没有动态」。
+    //    现在流式期间 finalAnswer 恒 false，且**不再撤回 aiMsg**：轮次对象与
+    //    MessageRow 全程稳定挂载；流式正文直接由气泡逐字显示（2026-11-07 二次定版，
+    //    不再先叠加成过程行、定稿后再挪到气泡），最终答复定稿后气泡原地不动
+    //    （isFinalReply），不必等 active=false，避免定稿到 turn/end 的空窗。
     if (streaming && turns.length > 0) {
-      const last = turns[turns.length - 1];
-      const steps = last.steps;
-      const aiSeq = last.aiMsg?.seq ?? null;
-      const toolAfterAi =
-        aiSeq !== null &&
-        steps.some((s) => (s.kind === "tool" || s.kind === "toolResult") && s.seq > aiSeq);
-      last.finalAnswer =
-        !!last.aiMsg &&
-        typeof last.aiMsg.text === "string" &&
-        last.aiMsg.text.length > 0 &&
-        !toolAfterAi &&
-        (steps.length === 0 || steps[steps.length - 1].kind !== "tool");
+      turns[turns.length - 1].finalAnswer = false;
     }
-    // 5. 中间输出不上气泡（2026-11-04，用户定版「多段输出全收进思考折叠」）：活跃轮次里，
-    //    还没成为最终答案的正文（后面跟了工具调用）从气泡撤掉——它已作为「中间输出」行
-    //    待在折叠块里（同一条 assistant/message 的 reply 步骤），不再「气泡里摆一段、
-    //    下一步开始又消失」。轮次结束后 aiMsg 恢复为最后一条有正文的回复（气泡）。
-    if (turns.length > 0) {
-      const last = turns[turns.length - 1];
-      if (last.active && !last.finalAnswer && last.aiMsg !== null && last.aiMsg.text.trim() !== "") {
-        last.aiMsg = null;
-      }
-    }
+
+    // 5. 旧实现在这里把「中间输出」的 aiMsg 置 null（从气泡撤掉）。已废弃：
+    //    撤回会让 MessageRow 整块卸载 → 执行块跟着消失/重建（走无 AI 消息兜底分支），
+    //    正是闪动的来源。改由 ChatHistory#showBubble 精确控制气泡（流式逐字显示、
+    //    定稿后按最终答复 / 中间输出分流），轮结束后 aiMsg 自然就是最后一条定稿答复。
 
     // 6. 已渲染为正文的 reply（aiMsg / extraAiMsgs）不进折叠块：其正文已展示给用户，
     //    折叠块内不重复；中间的模型回复（临时输出，非正文）仍保留。

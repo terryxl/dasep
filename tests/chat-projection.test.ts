@@ -267,15 +267,25 @@ const compactionSummary = (
     },
     seq === undefined ? undefined : { seq },
   )
-/** compaction checkpoint：user/message + surfaceOp=replace + source.kind=compact-checkpoint。 */
-const compactCheckpoint = (id: string, range: { start: number; end: number }, seq?: number): ProjectionEvent => {
+/** compaction checkpoint：user/message + surfaceOp=replace + source.kind=compact-checkpoint。
+ *  手动 /compact 的 checkpoint 额外带 sourceCommandId（真源 904 有、自动压缩 1153 无）。 */
+const compactCheckpoint = (
+  id: string,
+  range: { start: number; end: number },
+  seq?: number,
+  sourceCommandId?: string,
+): ProjectionEvent => {
   const e = ev(
     'user/message',
     {
       id: `msg-cp-${seq ?? 0}`,
       role: 'user',
       content: [{ type: 'text', text: '已压缩的上下文' }],
-      source: { kind: 'compact-checkpoint', compactionId: id },
+      source: {
+        kind: 'compact-checkpoint',
+        compactionId: id,
+        ...(sourceCommandId !== undefined ? { sourceCommandId } : {}),
+      },
     },
     seq === undefined ? undefined : { seq },
   )
@@ -945,8 +955,9 @@ describe('每次成功压缩各留一条（2026-11-06 定版：在哪里压缩�
     assert.equal(p.compactions.length, 2)
     assert.equal(p.compactions[0].seq, first.seq)
     assert.equal(p.compactions[1].seq, second.seq)
-    // 两次都在轮外（无 compaction/start、无 open 轮）→ 都走时间线分隔线
+    // 两次都在轮外（无 compaction/start、无 open 轮）→ 都是手动压缩，走时间线分隔线
     assert.ok(p.compactions.every((c) => c.turn === null))
+    assert.ok(p.compactions.every((c) => c.origin === 'manual'))
     // 普通消息节点照常保留（压缩不剔视图）
     assert.equal(p.turns.length, 1)
     assert.equal(nodesOf(p.turns[0], 'user').length, 1)
@@ -954,7 +965,7 @@ describe('每次成功压缩各留一条（2026-11-06 定版：在哪里压缩�
   })
 })
 
-describe('压缩归属分流（2026-11-06：自动压缩进执行块 / 手动压缩留时间线）', () => {
+describe('压缩归属分流（2026-11-07：自动压缩只进执行块 / 手动压缩留时间线）', () => {
   it('compaction/start 带 turn=N → 该轮投出 compaction 节点，位置在 user 消息之前', () => {
     const events = [
       turnStart(1),
@@ -976,6 +987,7 @@ describe('压缩归属分流（2026-11-06：自动压缩进执行块 / 手动压
     ]
     const p = projectChat(events)
     assert.equal(p.compactions.length, 1)
+    assert.equal(p.compactions[0]!.origin, 'auto')
     assert.equal(p.compactions[0]!.turn, 2)
     assert.equal(p.compactions[0]!.startSeq, 1)
     assert.equal(p.compactions[0]!.endSeq, 4)
@@ -992,14 +1004,90 @@ describe('压缩归属分流（2026-11-06：自动压缩进执行块 / 手动压
       turnStart(1),
       userMsg('第一问'),
       ev('compaction/start', { compactionId: 'manual-1', sourceCommandId: 'cmd-1', turn: null }),
-      compactCheckpoint('manual-1', { start: 1, end: 2 }),
+      compactCheckpoint('manual-1', { start: 1, end: 2 }, undefined, 'cmd-1'),
       assistantMsg([{ type: 'text', text: '答复一' }]),
       turnEnd(1, { kind: 'completed' }),
     ]
     const p = projectChat(events)
     assert.equal(p.compactions.length, 1)
+    assert.equal(p.compactions[0]!.origin, 'manual')
     assert.equal(p.compactions[0]!.turn, null)
     assert.equal(nodesOf(p.turns.find((t) => t.turn === 1), 'compaction').length, 0)
+  })
+
+  it('真源复刻 session-69d39af5：904 手动 / 1153 自动，来源与落点各不相同', () => {
+    const events = [
+      turnStart(1),
+      userMsg('第一问'),
+      assistantMsg([{ type: 'text', text: '答复一' }]),
+      turnEnd(1, { kind: 'completed' }),
+      // 12:52 轮外手动 /compact：turn=null + checkpoint 带 sourceCommandId
+      ev('compaction/start', { compactionId: 'manual-904', sourceCommandId: 'cmd-5', turn: null }),
+      compactCheckpoint('manual-904', { start: 1, end: 4 }, undefined, 'cmd-5'),
+      ev('compaction/end', { compactionId: 'manual-904', turn: null }),
+      // 18:32 模型推理自动压缩：turn14 pre-step，checkpoint 无 sourceCommandId
+      turnStart(14),
+      ev('compaction/start', { compactionId: 'auto-1153', turn: 14 }),
+      compactCheckpoint('auto-1153', { start: 5, end: 10 }),
+      ev('compaction/end', { compactionId: 'auto-1153', turn: 14 }),
+      userMsg('第二问'),
+      assistantMsg([{ type: 'text', text: '答复二' }]),
+      turnEnd(14, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.compactions.length, 2)
+    assert.equal(p.compactions[0]!.origin, 'manual')
+    assert.equal(p.compactions[0]!.turn, null)
+    assert.equal(p.compactions[1]!.origin, 'auto')
+    assert.equal(p.compactions[1]!.turn, 14)
+    // 只有自动压缩那次进执行块；手动压缩不投节点、只留时间线分隔线
+    assert.equal(nodesOf(p.turns.find((t) => t.turn === 14), 'compaction').length, 1)
+    assert.equal(nodesOf(p.turns.find((t) => t.turn === 1), 'compaction').length, 0)
+  })
+
+  it('窗口截断：start 事件不在窗口，checkpoint 落在 running 轮内 → 仍判自动压缩', () => {
+    const events = [
+      turnStart(1),
+      compactCheckpoint('cp-trunc', { start: 1, end: 4 }),
+      userMsg('提问'),
+      assistantMsg([{ type: 'text', text: '答复' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.compactions.length, 1)
+    assert.equal(p.compactions[0]!.origin, 'auto')
+    assert.equal(p.compactions[0]!.turn, 1)
+    assert.equal(nodesOf(p.turns[0], 'compaction').length, 1)
+  })
+
+  it('归属轮被截断：start 声明 turn=14 但 checkpoint 落在 turn=3 → origin 仍是 auto', () => {
+    const events = [
+      turnStart(3),
+      ev('compaction/start', { compactionId: 'auto-x', turn: 14 }),
+      compactCheckpoint('auto-x', { start: 1, end: 4 }),
+      userMsg('提问'),
+      turnEnd(3, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.compactions.length, 1)
+    assert.equal(p.compactions[0]!.origin, 'auto')
+    assert.equal(p.compactions[0]!.turn, null, '归属轮不在窗口时 turn 回落 null')
+    assert.equal(nodesOf(p.turns[0], 'compaction').length, 1, '绝不因为 turn=null 就从执行块消失')
+  })
+
+  it('手动 /compact 的 checkpoint 带 sourceCommandId，即使落在 running 轮内也是 manual', () => {
+    const events = [
+      turnStart(1),
+      compactCheckpoint('manual-cp', { start: 1, end: 2 }, undefined, 'cmd-9'),
+      userMsg('提问'),
+      assistantMsg([{ type: 'text', text: '答复' }]),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    assert.equal(p.compactions.length, 1)
+    assert.equal(p.compactions[0]!.origin, 'manual')
+    assert.equal(p.compactions[0]!.turn, null)
+    assert.equal(nodesOf(p.turns[0], 'compaction').length, 0)
   })
 })
 

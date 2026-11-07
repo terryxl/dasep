@@ -139,17 +139,20 @@ export interface TurnModel {
 }
 
 /**
- * 一次成功压缩的可见摘要（2026-11-06 定版「在哪里压缩就显示在哪里」）。
+ * 一次成功压缩的可见摘要（2026-11-06 定版「在哪里压缩就显示在哪里」；
+ * 2026-11-07 修订：自动压缩只进执行块，时间线一律不画分隔线）。
  *
  * DSH 事件序列：`compaction/start`（带 `turn` 或 `sourceCommandId`）→
  * `compaction/summary`（摘要文本 + 被折叠 seq 列表 + 释放 token 数）→
  * `user/message`（`surfaceOp=replace` 给出被折叠区间 + `source.kind='compact-checkpoint'`）
  * → `compaction/end`。失败压缩只有 start/end + error，**不落 checkpoint**，因此不显示。
  *
- * 两类归属（唯一真源 `compaction/start.data.turn`）：
- *  - 数字 = **执行中自动压缩**（`agent/pre-step`，在本轮第一个 step 之前）→ 投成该轮的
- *    `CompactionNode`，在模型执行块里显示成一步，不再在时间线另起分隔线；
- *  - null = **轮外手动 /compact 命令**（带 `sourceCommandId`）→ 按 checkpoint.seq 挂分隔线。
+ * 两类来源（唯一真源 `compaction/start.data.turn`）：
+ *  - 数字 = **模型推理时自动压缩**（`agent/pre-step`，在本轮第一个 step 之前）→ 投成该轮的
+ *    `CompactionNode`，只在模型执行块里显示成一步；
+ *  - null = **轮外手动 /compact 命令**（带 `sourceCommandId`）→ 时间线分隔线，挂在压缩发生处。
+ * `origin` 是来源判定的持久化结果；`turn` 只是「归属轮落点」，可能因翻页/窗口截断而为 null。
+ * 渲染分流只认 `origin`，不认 `turn`（否则自动压缩会在窗口截断时被误画成分隔线）。
  * 每次成功压缩各留一条，旧 checkpoint 不因后续压缩的 replace 覆盖而被剔除。
  */
 export interface CompactionSummary {
@@ -169,13 +172,21 @@ export interface CompactionSummary {
   readonly startSeq: number | null;
   readonly endSeq: number | null;
   /**
+   * 压缩来源（渲染分流的唯一判据，2026-11-07）：
+   *  - `"auto"` = 模型推理时自动压缩 → 只进执行块，对话时间线不画分隔线；
+   *  - `"manual"` = 轮外手动 /compact 命令 → 时间线分隔线。
+   * 真源 = `compaction/start.data.turn` 是否为数字；start 事件被翻页截断时，用
+   * 「checkpoint 是否落在 running 轮内」兜底（真源自动压缩正是这种形状）。
+   * ⚠️ 与 `turn` 解耦：`turn` 为 null 只说明「归属轮不在本次投影窗口」，不代表是手动压缩。
+   */
+  readonly origin: "auto" | "manual";
+  /**
    * 压缩归属轮号（真源 = `compaction/start.data.turn`）：
    *  - 数字 = **执行中自动压缩**，发生在该轮第一个 `step/start` 之前；
-   *  - null = **轮外手动 /compact 命令**（带 `sourceCommandId`，不产生 turn/start）。
+   *  - null = 轮外手动 /compact 命令，**或**归属轮被翻页/窗口截断（看 `origin` 区分）。
    * 实锤 session-69d39af5：seq 902 `turn:null`（手动），seq 1149 `turn:14`（自动，
    * checkpoint 1153 落在 turn/start 1143 与 turn/end 1171 之间、step/start 1155 之前）。
-   * 渲染据此分流：轮内 → 模型执行块内的一行步骤；轮外 → 时间线分隔线。
-   * 翻页/窗口截断导致归属轮不在本次投影内时回落为 null，保证「每次压缩都留一条」。
+   * 投影据此把轮内压缩挂成执行块节点；渲染分流请用 `origin`。
    */
   readonly turn: number | null;
 }
@@ -227,8 +238,8 @@ export interface ChatProjection {
   /** 正在执行的轮在 turns 里的下标；全部已结束为 null。 */
   runningIndex: number | null;
   /**
-   * 全部成功压缩（按 seq 升序，**不去重**）。主聊天按 `turn` 分流：null → 时间线分隔线，
-   * 数字 → 已在对应轮的 nodes 里投成 compaction 节点（执行块里的一步）。
+   * 全部成功压缩（按 seq 升序，**不去重**）。主聊天按 `origin` 分流：manual → 时间线分隔线，
+   * auto → 已在对应轮的 nodes 里投成 compaction 节点（执行块里的一步），时间线一律跳过。
    * 数字员工单聊/群聊没有执行块，两类都按 seq 交错渲染成分隔线。
    */
   compactions: CompactionSummary[];
@@ -471,7 +482,8 @@ export function projectChat(
   const replaceRanges: Array<{ start: number; end: number }> = [];
   const builders: TurnBuilder[] = [];
   /** `compaction/start.data.turn`：轮内自动压缩 = 轮号，轮外手动 /compact = null。
-   *  按 compactionId 关联随后的 checkpoint，决定它进执行块还是留在时间线。 */
+   *  按 compactionId 关联随后的 checkpoint，只用于确定「挂到哪个执行轮」；
+   *  来源分流（auto/manual）见 checkpoint 分支的 `origin` 判定，窗口截断不影响它。 */
   const compactionTurnById = new Map<string, number | null>();
   let current: TurnBuilder | null = null;
   /** 压缩摘要块（checkpoint 事件投影；按 seq 升序，最后随 turns 一起返回）。 */
@@ -566,21 +578,29 @@ export function projectChat(
         if (op && asStr(op.op) === "replace" && asStr(source?.kind) === "compact-checkpoint") {
           const cid = asStr(source?.compactionId) ?? null;
           const ps = cid !== null && pendingSummary?.compactionId === cid ? pendingSummary : null;
-          // 归属轮：优先 compaction/start.data.turn；start 事件被翻页截断时，
-          // 用「checkpoint 落在进行中轮内」兜底（真源自动压缩正是这种形状）。
-          // 注意用 has() 区分「显式 turn=null（手动）」与「没有 start 事件」。
+          // 来源判定（2026-11-07：与归属轮落点解耦，避免窗口截断时自动压缩回落成分隔线）。
+          // 判据优先级：
+          //  ① checkpoint.source.sourceCommandId 非空 = 手动 /compact 命令（最硬真源，
+          //     就在 checkpoint 自身，不依赖 start 事件是否被翻页截断；真源 904 有、1153 无）；
+          //  ② 否则看 compaction/start.data.turn：数字 = 自动，显式 null = 手动；
+          //  ③ start 事件被截断时，用「checkpoint 落在 running 轮内」兜底（真源自动压缩形状）。
+          // 注意用 has() 区分「显式 turn=null」与「没有 start 事件」。
           const openTurn = current !== null && current.status === "running" && current.turn > 0
             ? current.turn
             : null;
-          const declaredTurn = cid !== null && compactionTurnById.has(cid)
-            ? compactionTurnById.get(cid) ?? null
-            : openTurn;
-          // 归属轮不在本次投影窗口内（翻页/截断）→ 回落轮外分隔线，绝不吞掉这次压缩。
-          const turn = declaredTurn !== null
-            && current !== null
-            && current.status === "running"
-            && current.turn === declaredTurn
-            ? declaredTurn
+          const hasStart = cid !== null && compactionTurnById.has(cid);
+          const declaredTurn = hasStart ? compactionTurnById.get(cid) ?? null : null;
+          const hasCommandId = asStr(source?.sourceCommandId) !== undefined;
+          const origin: "auto" | "manual" = hasCommandId
+            ? "manual"
+            : hasStart
+              ? (declaredTurn !== null ? "auto" : "manual")
+              : (openTurn !== null ? "auto" : "manual");
+          // 归属轮落点：只有「声明轮号 == 当前 running 轮」（或 start 被截断后回落到当前轮）
+          // 才记数字；窗口截断时为 null，但 origin 不变，渲染层据此仍不画时间线分隔线。
+          const turn = origin === "auto" && openTurn !== null
+            && (declaredTurn === null || declaredTurn === openTurn)
+            ? openTurn
             : null;
           const summary: CompactionSummary = {
             seq,
@@ -591,24 +611,27 @@ export function projectChat(
             compactionId: cid,
             startSeq: asNum(op.startSeq) ?? null,
             endSeq: asNum(op.endSeq) ?? null,
+            origin,
             turn,
           };
           compactions.push(summary);
-          if (turn !== null && current !== null) {
-            // 轮内自动压缩 → 该轮执行块里的一行步骤，按 seq 落在本轮最前面。
-            current.nodes.push({
+          // 自动压缩一律留执行块里的一行步骤：归属轮在窗口内挂该轮；窗口截断时挂当前
+          // 可见轮，绝不因为 turn=null 就从界面上消失、也绝不回落到时间线分隔线。
+          if (origin === "auto" && current !== null) {
+            const host = current;
+            host.nodes.push({
               kind: "compaction",
               key: `cp:${seq}`,
               seq,
               at: time,
-              turn,
+              turn: turn ?? host.turn,
               step: 0,
               compaction: summary,
             });
-            current.segLen += 1;
-            current.lastSeq = seq;
+            host.segLen += 1;
+            host.lastSeq = seq;
           }
-          // 不投影成用户消息；轮外压缩由渲染层按 seq 在该位置挂分隔线。
+          // 不投影成用户消息；手动压缩由渲染层按 seq 在压缩发生处挂分隔线。
           break;
         }
         // 注入上下文（source.kind !== 'user'）与折叠前缀不投影（与消息层口径一致）。
