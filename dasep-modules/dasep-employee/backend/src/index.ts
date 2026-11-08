@@ -12,7 +12,7 @@
  */
 import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync, existsSync } from 'node:fs'
-import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createPersonalTaskStore, createRoutineStore, createTeamDigestStore, createSessionMessageStore, createInboxQueueStore } from './db/index.ts'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createRoutineStore, createTeamDigestStore, createSessionMessageStore, createInboxQueueStore } from './db/index.ts'
 import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
 // P1-0（方案 A 员工侧先行）：长会话统一存储实现（IMessageStore / ISessionMapStore）。
 import { createEmployeeMessageStore, createEmployeeSessionMapStore } from './long-conversation-store.ts'
@@ -24,6 +24,7 @@ import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
 import { getDefaultLogger, logCatch, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, loadPermissionMatrix, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
+import { createDmChatService } from './dm-chat-service.ts'
 import { createEmployeeSessionService, createWorkspaceResolver, getSessionsService } from './employee-session-service.js'
 import { cleanWorkspacePath, defaultTeamWorkspace, ensureDir } from './workspace-defaults.js'
 import { createEmployeeMailboxService } from './employee-mailbox-service.js'
@@ -324,8 +325,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   imBridgeStore = createImBridgeStore(db)
   leadIntentStore = createLeadIntentStore(db)
   employeeMarketStore = createEmployeeMarketStore(db)
-  // P3/M6：个人任务（普通员工单聊派活；不进 dasep_task，见 personal-task-store 文件头注释）。
-  const personalTaskStore = createPersonalTaskStore(db)
+  // 2026-11-07：dasep_personal_task 停止写入。单聊派活统一落共享任务板 dasep_task
+  // （originKind='chat'），复用 SLA / 终态 / 交付物校验 / 单聊任务列表。旧表与 DAO 保留，
+  // 历史数据不删不改；本模块不再装配 personalTaskStore 实例。
   // S27：内置市场模板（config/market/digital-employees.json，差异插入幂等）
   const seeded = await seedMarketTemplatesFromConfig(employeeMarketStore)
   if (seeded > 0) log().info(`数字员工市场：内置 ${seeded} 个模板`, { where: `${WHERE.file}#apply()` })
@@ -552,7 +554,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     ctx,
     EMPLOYEE_CHANNEL,
     {
-      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, personalTaskStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore, sessionMessageStore),
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore, sessionMessageStore),
       ...pluginChannelMethods(() => pluginManagerBox.current),
       // IM 通道状态与「立即对齐」（2026-11-01）：通道实例活在 apply 里、不在 employee-rpc 的
       // 依赖里，所以这两个方法只能在这里挂（闭包读 module 级 qqChannel，调用时才是最新值）。
@@ -587,9 +589,28 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   )
   // S25：把员工能力面挂到共享 backendCtx（dasep-im 模块同样挂 ctx.dasepImApi；
   // 装配器给所有模块传同一普通对象，两个模块都 apply 后即可组合出桥接）。
+  // 2026-11-07：IM 私聊与桌面单聊共用**同一份**意图分流 + 共享任务板（dm-chat-service.ts）。
+  // 旧实现直通 sessionService.sendChat，导致 IM 里「在不在」之类闲聊只回话、真派活却从不落板，
+  // 与桌面口径不一致。source='im' 只影响日志 / 审计留痕，不改变任何业务判定。
+  const dmChat = createDmChatService({
+    sessionService,
+    teamStore: teamStore!,
+    taskBoardStore: taskBoardStore!,
+    auditStore: auditStore!,
+    teamChatRouter,
+    leadIntentStore: leadIntentStore ?? undefined,
+  })
   const employeeApi: ImBridgeEmployeeApi = {
-    async chatSend(employeeId, message) {
-      const r = await sessionService.sendChat(employeeId, message)
+    async chatSend(employeeId, message, context) {
+      const r = await dmChat.send({
+        employeeId,
+        message,
+        source: 'im',
+        userId: context?.userId ?? 'user:local',
+        senderName: context?.senderName,
+        channel: context?.channel ?? 'qq',
+        intentText: context?.intentText,
+      })
       return { sessionId: r.sessionId }
     },
     async teamChatSend(input) {
@@ -1233,6 +1254,35 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           // stale/overdue：仅在评级翻转时动作（已通知过则跳过，直到恢复 ok 或进一步恶化）。
           if (task.slaState === level) continue
           await taskBoardStore!.setSlaState(task.id, level)
+          // 2026-11-07：单聊派出的任务（originKind='chat'）沿用任务↔会话隔离口径 ——
+          // 催办只发到该员工的单聊主线，不往团队聊天室插话、不 @ 管家重派。
+          // 也不做自动回收：单聊任务没有群里的待认领池，release 回 pending 只会悬空。
+          if (task.originKind === 'chat') {
+            if (task.ownerId !== null) {
+              const notice = level === 'stale'
+                ? `⏰ [任务催办·助理] 你负责的任务「${task.title}」停滞 ${res.reason}，请尽快推进、回报进展，或明确说明需要释放该任务。这是一条催办，用一两句话回应即可，不要重开新任务。`
+                : `⚠️ [任务超时·助理] 任务「${task.title}」已超时未推进（${res.reason}）。请尽快收尾并提交交付物，或在任务板里明确叫停。`
+              try {
+                await sessionService.sendChat(task.ownerId, notice)
+                log().info('SLA：单聊任务已定向催办（不进群）', {
+                  where: `${WHERE.file}#apply().slaDmNudge`,
+                  fields: { taskId: task.id, ownerId: task.ownerId, level },
+                })
+              } catch (err) {
+                logCatch(log(), { ...WHERE, fn: 'apply().slaDmNudge' }, err, { taskId: task.id, ownerId: task.ownerId })
+              }
+            }
+            await auditStore!.record({
+              actorKind: 'human',
+              employeeId: null,
+              userId: 'user:local',
+              teamId: task.teamId,
+              action: level === 'stale' ? 'task/sla-stale-dm' : 'task/sla-overdue-dm',
+              target: task.title,
+              detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, reason: res.reason, channel: 'dm' }),
+            })
+            continue
+          }
           const team = await teamStore!.get(task.teamId)
           const leadId = team?.leadEmployeeId ?? null
           const leadDisplayName = (team?.leadName ?? '').trim() || '管家'

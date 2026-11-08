@@ -200,10 +200,24 @@ export interface ImUserWire {
   createdAt: number
 }
 
+/** IM 私聊消息的上文（可选）：只用于审计留痕 / 显示名 / 剥路由前缀，不改变业务判定。 */
+export interface ImChatSendContext {
+  /** dasep 真人身份 user:<uuid>（由 dasep_im_user 映射得到）。 */
+  userId?: string
+  /** 平台昵称，用于 Lead dm 意图登记的发送者显示名。 */
+  senderName?: string
+  /** 渠道 id（qq / …），仅日志与审计留痕。 */
+  channel?: string
+  /** 剥掉 `@名字` 临时路由前缀后的正文，用于意图判定与任务标题；缺省 = message。 */
+  intentText?: string
+}
+
 /** dasep-employee 模块经 ctx.dasepEmployeeApi 暴露给桥接的最小能力面。 */
 export interface ImBridgeEmployeeApi {
-  /** 员工单聊投喂（对齐 RPC employee/chatSend；返回会话 id）。 */
-  chatSend(employeeId: string, message: string): Promise<{ sessionId: string }>
+  /** 员工单聊投喂（对齐 RPC employee/chatSend；返回会话 id）。
+   *  2026-11-07 起与桌面单聊共用同一份意图分流 + 共享任务板；context 可选，
+   *  老调用方只传两参仍然是合法实现（不破坏既有桥接模块）。 */
+  chatSend(employeeId: string, message: string, context?: ImChatSendContext): Promise<{ sessionId: string }>
   /** 团队聊天室发言（对齐 RPC employee/teamChatSend；真人身份 userId 走 dasep_im_user 映射）。 */
   teamChatSend(input: { teamId: string; senderId: string; senderName: string; content: string }): Promise<{ id: string }>
 }

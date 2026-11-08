@@ -77,8 +77,9 @@ export interface ReplySinkDeps {
     audit: IAuditStore
     leadIntents: ILeadIntentStore
     /** 任务板（可选）：任务会话回复按任务所属团队路由（多团队任职不进错群，2026-10-31）。
-     *  2026-11-07 起还要按 teamId 捞在飞任务并刷活动心跳（员工回话 = 真实产出）。 */
-    taskBoard?: Pick<ITaskBoardStore, 'get' | 'listByTeam' | 'touchActivity'>
+     *  2026-11-07 起还要按 teamId 捞在飞任务并刷活动心跳（员工回话 = 真实产出）；
+     *  单聊主线会话的回复同样要刷「单聊派出的任务」，故 listByTeams 也在这个窄接口里。 */
+    taskBoard?: Pick<ITaskBoardStore, 'get' | 'listByTeam' | 'listByTeams' | 'touchActivity'>
     /** 审计真人占位（无 RPC userId，与协作工具同口径）。 */
     callerUserId?: string
     /** P1-1 参数化：聊天室单条消息入库上限（现读配置；缺省回落 REPLY_MAX_CHARS=2000）。 */
@@ -208,6 +209,43 @@ async function touchTaskActivity(
 }
 
 /**
+ * 员工在**单聊主线**里回话时刷新「单聊派出的任务」的活动心跳（2026-11-07）。
+ *
+ * 单聊会话 chatKind='chat' 不进群，`flushEmployeeReplyToChat` 会在第一道闸门就返回；
+ * 但员工明明开口了，任务却会因为 activity_at 停在 claim 那一刻被 SLA 判停滞 —— 群聊侧
+ * 修过的「回了我还被催」，单聊必须一起修，否则收敛到 dasep_task 后立刻复发。
+ *
+ * 定位口径：该员工所属团队下、originKind='chat' && originKey=员工 id、owner 是自己、
+ * status=in_progress 的任务。只认来源绑定，不误刷群里派给同一个人的其它任务。
+ */
+async function touchDmTaskActivity(deps: ReplySinkDeps, sessionId: string): Promise<void> {
+    const WHERE = 'dasep-employee/employee-reply#touchDmTaskActivity'
+    const board = deps.taskBoard
+    if (board === undefined) return
+    try {
+        const sess = await deps.sessionStore.getBySession(sessionId)
+        if (sess === undefined || sess.chatKind !== 'chat') return
+        const myTeams = await teamsOf(deps, sess.employeeId)
+        if (myTeams.length === 0) return
+        const all = await board.listByTeams(myTeams.map((t) => t.id))
+        let touched = 0
+        for (const t of all) {
+            if (t.originKind !== 'chat' || t.originKey !== sess.employeeId) continue
+            if (t.ownerId !== sess.employeeId || t.status !== 'in_progress') continue
+            if (await board.touchActivity(t.id)) touched += 1
+        }
+        if (touched > 0) {
+            log().info('单聊任务活动心跳已刷新（员工回话）', {
+                where: WHERE,
+                fields: { sessionId, employeeId: sess.employeeId, touched },
+            })
+        }
+    } catch (err) {
+        logCatch(log(), { file: 'dasep-employee/employee-reply', fn: 'touchDmTaskActivity' }, err, { sessionId })
+    }
+}
+
+/**
  * 把捕获到的员工回复写进其所属团队的聊天室。
  *
  * 无条件跳过（不写）：空文本 / 非员工会话 / 员工已停用 / 该会话是 Lead 意图会话 /
@@ -227,7 +265,11 @@ export async function flushEmployeeReplyToChat(
 
         // ① 会话 → 员工（含 team/task 维度闸门；停用/不存在都不回写）
         const found = await lookupTeamChatSession(deps, sessionId)
-        if (found === undefined) return { written: false, reason: '非群聊会话或员工不存在' }
+        if (found === undefined) {
+            // 单聊 / 试聊不进群，但员工回话仍是真实产出：刷新单聊任务心跳（见 touchDmTaskActivity）。
+            await touchDmTaskActivity(deps, sessionId)
+            return { written: false, reason: '非群聊会话或员工不存在' }
+        }
         const { sess, emp } = found
         // 叫停闸门（2026-11-03）：会话处于叫停态 = 这一轮被人/Lead 打断了，它的输出是「被毙掉的稿子」。
         // 旧实现只看员工状态与团队归属，叫停后迟到的回复照样进群 —— 人刚点了「叫停」，

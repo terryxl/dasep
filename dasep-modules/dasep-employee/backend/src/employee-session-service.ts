@@ -390,11 +390,16 @@ export interface EmployeeSessionService {
      * @param attachments - 待随本次消息一起提交的附件片（DSH 上传回执 receiptId）。
      *   与正文 `message` 是**并列**关系：正文在前、附件片紧随其后，一起进 content 数组。
      *   只带附件不带正文也允许（比如「把这个文件给他」）。
+     * @param systemHint - 只给模型看、不进镜像的后台备注（2026-11-07 单聊任务登记用）。
+     *   追加在正文之后一起进 DSH prompt，但 `mirrorFedMessage` 仍只写 `message` ——
+     *   用户在消息气泡 / 冷恢复历史里看到的永远是自己敲的原文，不会被系统备注污染。
+     *   群聊 `sendTeamChat` 的 body 加工是同一口径，只是群消息原本就与会话分开落库。
      */
     sendChat(
         employeeId: string,
         message: string,
         attachments?: readonly DshPromptContentPart[],
+        systemHint?: string,
     ): Promise<{ accepted: true; employeeId: string; sessionId: string }>
     /**
      * 「执行中追加」（2026-10-30）：往指定会话投一条纯文本（`mode=queue`）。
@@ -1215,9 +1220,10 @@ export function createEmployeeSessionService(deps: {
             return s === undefined ? undefined : { employeeId, interrupted: s.interruptedAt !== null, interruptedAt: s.interruptedAt }
         },
 
-        async sendChat(employeeId, message, attachments): Promise<{ accepted: true; employeeId: string; sessionId: string }> {
+        async sendChat(employeeId, message, attachments, systemHint): Promise<{ accepted: true; employeeId: string; sessionId: string }> {
             const text = typeof message === 'string' ? message.trim() : ''
             const parts = normalizeAttachments(attachments)
+            const hint = typeof systemHint === 'string' ? systemHint.trim() : ''
             if (text === '' && parts.length === 0) throw new Error('消息不能为空')
             // 幂等 open：无会话先建（先建后记；员工须 active——openChatImpl 内已校验）。
             // S37 签名 (employeeId, chatKind, sessionKey)：单聊主线 = chat 维度 + 空子键。
@@ -1230,13 +1236,15 @@ export function createEmployeeSessionService(deps: {
             }
             // 正文 + 附件片一起提交：附件先经 DSH 上传端点拿 receiptId（见前端
             // useChatAttachments#serialize），这里只做引用，不搬运字节。
-            const content: DshPromptContentPart[] = text === '' ? [...parts] : [{ type: 'text', text }, ...parts]
+            // systemHint 只拼进 DSH 的 content；下面的双写镜像仍写 `text`（用户原文）。
+            const promptText = text === '' ? hint : hint === '' ? text : `${text}\n\n${hint}`
+            const content: DshPromptContentPart[] = promptText === '' ? [...parts] : [{ type: 'text', text: promptText }, ...parts]
             const requestId = `employee-chat-${randomUUID()}`
             // session/prompt 的 controller 实现首行即 signal.throwIfAborted()，
             // 进程内直调必须给一个未中止的 signal（RPC 层由传输层注入）。
             log().info('投喂员工单聊消息 → 进入执行', {
                 where: 'dasep-employee/employee-session-service#sendChat',
-                fields: { employeeId, sessionId: opened.sessionId, chars: text.length, attachments: parts.length, requestId },
+                fields: { employeeId, sessionId: opened.sessionId, chars: text.length, attachments: parts.length, hasSystemHint: hint !== '', requestId },
             })
             let accepted: { accepted: boolean }
             try {

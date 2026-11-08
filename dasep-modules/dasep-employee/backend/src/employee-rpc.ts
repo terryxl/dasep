@@ -38,6 +38,7 @@ import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
 import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matcher.js'
 import type { MatchScore } from './matching.js'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
+import { createDmChatService } from './dm-chat-service.ts'
 import { afterAccept, announceReviewed, approveAndStart, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
 import { answerAsk, type TaskAskDeps } from './employee-task-ask.ts'
 import { reassignTask, type ReassignResult, type TaskReassignDeps } from './employee-task-reassign.ts'
@@ -469,8 +470,6 @@ export function employeeChannelMethods(
   imBridgeStore?: IImBridgeStore,
   leadIntentStore?: import('./db/index.ts').ILeadIntentStore,
   employeeMarketStore?: import('./db/index.ts').IEmployeeMarketStore,
-  /** P3/M6：个人任务（真人单聊普通员工派活） */
-  personalTaskStore?: import('./domain/index.ts').IPersonalTaskStore,
   /** 员工授权聚合（任务板「等待授权」区块 / 归属 enrich；缺省时退回裸 pending 列表）。 */
   approvalService?: import('./employee-approvals.js').EmployeeApprovalService,
   /** 运行中轮次登记（「执行中追加」：teamChatRunning/teamChatFollowup 读；mailbox 写。缺省 = 两接口报空/回落）。 */
@@ -500,6 +499,18 @@ export function employeeChannelMethods(
       logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'auditLog' }, err, { action: entry.action })
     })
   }
+  /**
+   * 单聊分流服务（2026-11-07）：桌面 `employee/chatSend` 与 IM 私聊桥 `ctx.dasepEmployeeApi.chatSend`
+   * 共用**同一份**判定链，避免两个入口判出不同的 intent。详见 dm-chat-service.ts 文件头。
+   */
+  const dmChat = createDmChatService({
+    sessionService,
+    teamStore,
+    taskBoardStore,
+    auditStore,
+    teamChatRouter,
+    leadIntentStore,
+  })
   /** S22 发起真人 userId：RPC 显式透传，缺省占位 user:local（真实 userId 由壳装配注入，S22 后）。 */
   const callerUserId = (args: Record<string, unknown>): string =>
     typeof args.userId === 'string' && args.userId.trim() !== '' ? args.userId.trim() : 'user:local'
@@ -833,6 +844,18 @@ export function employeeChannelMethods(
       const s = await sessionService.closeTaskChat(employeeId, taskId)
       return s ?? null
     },
+    /**
+     * 真人单聊投喂（S7）+ 意图分流（2026-11-07）。
+     *
+     * 与群聊 `teamChatSend.routeToEmployee` 同口径：**单聊窗口只是寻址，不等于建工单**。
+     * 判定链已抽到 `dm-chat-service.ts`（桌面 RPC 与 IM 私聊共用同一份实现）：
+     * chat（打招呼 / 在不在 / 问进度 / 简单问答）→ 只把原文投喂给员工回一句话，
+     * 不登记 Lead 意图、不建任何任务；task（有交付物、要执行）→ 才落共享任务板
+     * `dasep_task`（挂靠员工所属团队 + originKind='chat' / originKey=员工 id），
+     * 复用 SLA / 终态分离 / 交付物校验 / 单聊任务列表，且**只投喂一次**。
+     * 拿不准一律 chat，宁可不建任务，也不要再产「在不在」这类永不结算的僵尸任务。
+     * 旧的 `dasep_personal_task` 已停止写入（旧表与历史数据保留）。
+     */
     'employee/chatSend': async (args): Promise<{ accepted: true; employeeId: string; sessionId: string }> => {
       const employeeId = requireString(args.employeeId, 'employeeId')
       // 正文改成**非必填**：只带附件不打字也放行（「把这个文件给他」）。
@@ -840,57 +863,14 @@ export function employeeChannelMethods(
       const message = typeof args.message === 'string' ? args.message : ''
       // 附件片在边界就清洗干净（只收 file/receiptId，上限截断），脏数据不进服务层。
       const attachments = normalizeAttachments(args.attachments)
-      // S7：幂等 open（无会话先建）→ DSH session/prompt(steer)；persona/能力由 host 插件
-      // dasep-employee-assembly 在该会话装配链上生效。
-      const result = await sessionService.sendChat(employeeId, message, attachments)
-      auditLog({ actorKind: 'employee', employeeId, userId: callerUserId(args), action: 'chat/send', target: result.sessionId, detailJson: JSON.stringify({ accepted: true, chars: message.trim().length, attachments: attachments.length }) })
-      // 关键节点：真人 → 员工单聊（发任务/消息入口），带接收人、会话、正文长度。
-      log().info('真人单聊投喂员工', {
-        where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#chatSend',
-        fields: { employeeId, sessionId: result.sessionId, chars: message.trim().length, attachments: attachments.length, userId: callerUserId(args) },
+      const result = await dmChat.send({
+        employeeId,
+        message,
+        attachments,
+        source: 'desktop',
+        userId: callerUserId(args),
       })
-      // S26f：真人单聊给 Lead 派任务（新项目）→ 登记 dm 意图（不重复投喂——chatSend 已投喂；
-      // 只登记，等待 Lead 回复捕获器回填后由消费者拉员工进聊天室）。收件人是某团队 Lead 才登记。
-      // S26f：真人单聊给 **Lead** 派任务 → 登记 dm 意图（不重复投喂——chatSend 已投喂；
-      // 只登记，等待回复捕获器回填后由消费者处理）。
-      // P3/M6：真人单聊给 **普通员工**（非任何团队 Lead）派活 → 落**个人任务**并投递
-      // （不进 dasep_task：SQLite 无法放宽 team_id 约束，且个人任务无需 DAG/CAS）。
-      try {
-        const teams = await teamStore.list()
-        const leadTeam = teams.find((t) => t.leadEmployeeId === employeeId)
-        if (leadTeam !== undefined && leadIntentStore !== undefined) {
-          await leadIntentStore.createAwaiting({
-            sessionId: result.sessionId,
-            teamId: leadTeam.id,
-            leadEmployeeId: employeeId,
-            originalText: message,
-            senderName: '我',
-            source: 'dm',
-          })
-          auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: leadTeam.id, action: 'chat/intent-dm', target: employeeId, detailJson: JSON.stringify({ chars: message.length, sessionId: result.sessionId }) })
-          log().info('单聊意图登记（收件人是团队 Lead）', {
-            where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#chatSend.intent',
-            fields: { employeeId, teamId: leadTeam.id, sessionId: result.sessionId, chars: message.length },
-          })
-        } else if (personalTaskStore !== undefined && message.trim() !== '') {
-          const task = await personalTaskStore.create({ employeeId, title: message.trim().slice(0, 2000) })
-          await personalTaskStore.claim(task.id)
-          // 投递发起方：优先该员工所属团队的 Lead（语义更准），无则自派（与 teamChatSend fallback 同口径）。
-          const fromId =
-            teams.find((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId))
-              ?.leadEmployeeId ?? employeeId
-          await mailboxService.dispatchTask(employeeId, fromId, { id: task.id, title: task.title })
-          auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'task/personal-create', target: employeeId, detailJson: JSON.stringify({ taskId: task.id, chars: message.trim().length }) })
-          log().info('单聊落个人任务并投递', {
-            where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#chatSend.personal',
-            fields: { employeeId, taskId: task.id, fromId, chars: message.trim().length },
-          })
-        }
-      } catch (err) {
-        // 意图登记 / 个人任务落板失败不阻断单聊发送（消息已投喂员工会话）
-        logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'chatSend.postSend' }, err, { employeeId, sessionId: result.sessionId })
-      }
-      return result
+      return { accepted: true, employeeId, sessionId: result.sessionId }
     },
     // ---------- S9 团队 CRUD + 员工启停（DAO 已就绪，此处挂 handler） ----------
     'employee/setStatus': async (args): Promise<EmployeeDetail> => {

@@ -85,6 +85,20 @@ type Target = {
   name: string
   /** 命中方式：显式绑定 / 本条消息里的 @名字 / 本会话上一次的目标 / 兜底目标。 */
   matchedBy: 'binding' | 'inline' | 'last' | 'default'
+  /** 仅 matchedBy='inline' 时：本条消息里命中的名字/昵称，用于剥掉路由前缀再判意图。 */
+  inlineName?: string
+}
+
+/**
+ * 剥掉 IM 的临时路由前缀（`@小丽 …` / `小丽，…`），只用于判意图与任务标题。
+ * 投喂仍用原文：员工看到自己被点名是既有行为，不能改。只在 matchedBy='inline' 时调用；
+ * 名字不在句首就原样返回，绝不误删正文。导出为纯函数便于回归断言与其它 IM 通道复用。
+ */
+export function stripRoutePrefix(text: string, inlineName?: string): string {
+  if (inlineName === undefined || inlineName === '') return text
+  const escaped = inlineName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const body = text.replace(new RegExp(`^\\s*[@＠]?${escaped}[\\s,，:：]+`, 'u'), '').trim()
+  return body === '' ? text.trim() : body
 }
 
 /**
@@ -265,7 +279,12 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
         return
       }
       try {
-        const { sessionId } = await deps.employeeApi.chatSend(emp.id, text)
+        const { sessionId } = await deps.employeeApi.chatSend(emp.id, text, {
+          userId: user.dasepUserId,
+          senderName: user.name,
+          channel: 'qq',
+          intentText: stripRoutePrefix(text, target.inlineName),
+        })
         // 关键：登记「这个会话的回复回发到哪个 QQ 会话」——员工回合结束时据此入 outbox。
         if (sessionId !== '') {
           await deps.store.setReplyRoute(sessionId, 'qq', msg.chatType, msg.chatId)
@@ -349,7 +368,7 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
         if (hit !== undefined) {
           const emp = await deps.getEmployee(hit.employeeId)
           if (emp !== undefined && emp.status === 'active') {
-            return { kind: 'employee', id: emp.id, name: emp.name, matchedBy: 'inline' }
+            return { kind: 'employee', id: emp.id, name: emp.name, matchedBy: 'inline', inlineName: hit.name }
           }
         }
       } catch (err) {
