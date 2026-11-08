@@ -22,8 +22,10 @@
  *
  * ⚠️ 群聊消息**纯文本**：不套「思考执行中…」流式瞬态（那是 DSH 会话的流式能力，群聊消息落 SQLite）；
  * 但**唤醒占位**照出（2026-10-31）：群里 @/喊了某员工（或无 @ 投 Lead）→ 消息落库投喂后，
- * 该员工在时间线上「最后一条真人消息之后还没有发言」期间，聊天底部立即显示其头像+名字+
- * 「准备中…」占位行（数据源 = teamChatRunning 的 TTL 运行登记），回复/完成播报一进群即消失。
+ * 该员工在时间线上「最后一条真人消息之后还没有发言」期间，聊天底部显示其头像+名字+
+ * 「准备中…」占位行（数据源 = teamChatRunning 的 TTL 运行登记）。
+ * 显隐节奏（2026-11-08 对齐主程序）：延迟 600ms 渐入显示；员工回复落地后占位先保留
+ * （收尾），等内容全部渲染完 + 视口贴底再消失 —— 不再「回复一到占位瞬间蒸发」。
  *
  * 附件：与单聊同一条暂存通路（useChatAttachments 按群聊分桶 + ComposerAttachments 横条）。
  * ⚠️ 群聊消息落 SQLite 纯文本（无 DSH 会话上传通路），发送时附件转「📎 名称 (大小)」
@@ -32,7 +34,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
-import type { TeamChatChainMessageWire, TeamChatChainWire } from '../services/employee.rpc'
+import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
 import { useTeamTaskCards } from './useTeamTaskCards'
 import { ChatComposer, type ComposerQuoteItem } from '../ChatComposer'
@@ -575,12 +577,13 @@ export function TeamChat(props: TeamChatProps) {
         [quotes],
     )
 
-    /** 滚动：更新贴底标记 + 「回到底部」显隐。 */
+    /** 滚动：更新贴底标记 + 「回到底部」显隐 + 同步 hook 的自动跟随开关（翻历史时不被新消息拽走）。 */
     const onScroll = () => {
         const el = scrollRef.current
         if (!el) return
         const dist = el.scrollHeight - el.scrollTop - el.clientHeight
         nearBottomRef.current = dist < 60
+        chat.followRef.current = nearBottomRef.current
         setShowDown(dist > 24)
     }
 
@@ -589,6 +592,7 @@ export function TeamChat(props: TeamChatProps) {
         const el = scrollRef.current
         if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
         nearBottomRef.current = true
+        chat.followRef.current = true
         setShowDown(false)
     }
 
@@ -653,12 +657,96 @@ export function TeamChat(props: TeamChatProps) {
         })
     }
 
-    /** 占位行出现/消失时贴底一次（与消息数变化同口径；不打断用户向上翻历史时的既有行为）。 */
+    /**
+     * 唤醒占位行显隐节奏（2026-11-08 对齐主程序口径，用户定版）：
+     *  - **延迟显示**：占位出现前先等 600ms（短回复不闪占位）；真正渲染时带渐入动画
+     *    （.pendingRow 的 pendingIn keyframes），不再是「突然蹦出来」；
+     *  - **延迟隐藏**：员工回复落进时间线（pendingRuns 清空）那一刻占位**不立刻消失** ——
+     *    先保留原占位行（drainRows），等内容全部渲染完 + 视口贴底（ResizeObserver 贴底
+     *    兜底 + 消息停变 500ms 结算），再收掉。这样回复长内容/图片加载期间不会出现
+     *    「占位没了、新消息还在半屏外」的断层。
+     */
+    const PENDING_SHOW_DELAY_MS = 600
+    const PENDING_HIDE_SETTLE_MS = 500
+
+    const [pendingShown, setPendingShown] = useState(false)
+    /** 等待收尾的占位行（回复落地后短暂保留的那几行）。 */
+    const [drainRows, setDrainRows] = useState<TeamChatRunningWire[]>([])
+    const shownPendingRef = useRef<TeamChatRunningWire[]>([])
+
+    /** 占位 key：延迟显示计时只认「谁在等待」的组合，不因轮询心跳刷新而重置。 */
+    const pendingKey = pendingRuns.map((r) => r.employeeId).join(',')
+
     useEffect(() => {
+        if (pendingRuns.length === 0) {
+            setPendingShown(false)
+            return
+        }
+        setPendingShown(false)
+        const t = window.setTimeout(() => setPendingShown(true), PENDING_SHOW_DELAY_MS)
+        return () => window.clearTimeout(t)
+        // pendingRuns 每次心跳都换引用；这里只认员工组合。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [pendingKey])
+
+    /** 回复落地 → 占位转入收尾保留（drain）；新一轮等待开始 → 清掉残留。 */
+    useEffect(() => {
+        if (pendingRuns.length > 0) {
+            shownPendingRef.current = pendingRuns
+            setDrainRows([])
+            return
+        }
+        if (shownPendingRef.current.length > 0) {
+            // 用户贴底（在看最新消息）才做收尾保留；翻历史的场景直接收掉，不打扰。
+            if (chat.followRef.current) setDrainRows(shownPendingRef.current)
+            shownPendingRef.current = []
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [pendingRuns])
+
+    /** 收尾结算：消息（内容）停变 PENDING_HIDE_SETTLE_MS 且期间已贴底 → 收掉占位。 */
+    useEffect(() => {
+        if (drainRows.length === 0) return
+        const t = window.setTimeout(() => setDrainRows([]), PENDING_HIDE_SETTLE_MS)
+        return () => window.clearTimeout(t)
+    }, [drainRows, chat.messages])
+
+    /**
+     * 贴底跟随兜底（2026-11-08 修「点进来没有移动到最下面」）：
+     * hook 的滚底 effect 在消息**条数**变化那一刻触发，但首屏进群时 Markdown 正文里的
+     * 图片是异步加载的、字体/高亮也会让行高后续增长 —— 等内容真正长高时视口已停在中途。
+     * 用 ResizeObserver 盯滚动区的直接子元素：任何子块长高时，只要用户仍贴底
+     * （nearBottomRef），就把视口按回最底部；用户向上翻了就不打扰。
+     * 子元素集合随消息/占位行增减，observe 在下一个 effect 里补挂。
+     */
+    const roRef = useRef<ResizeObserver | null>(null)
+    useEffect(() => {
+        if (typeof ResizeObserver === 'undefined') return
+        const ro = new ResizeObserver(() => {
+            const el = scrollRef.current
+            if (el === null || !nearBottomRef.current) return
+            el.scrollTop = el.scrollHeight
+        })
+        roRef.current = ro
+        return () => {
+            ro.disconnect()
+            roRef.current = null
+        }
+    }, [])
+    useEffect(() => {
+        const el = scrollRef.current
+        const ro = roRef.current
+        if (el === null || ro === null) return
+        for (const child of Array.from(el.children)) ro.observe(child)
+    }, [chat.messages.length, pendingShown, drainRows.length > 0])
+
+    /** 占位行出现/收尾保留期间贴底一次（仅贴底跟随开启时；不打断用户翻历史）。 */
+    useEffect(() => {
+        if (!chat.followRef.current) return
         const el = chat.bottomRef.current
         if (el) el.scrollIntoView({ block: 'end' })
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [pendingRuns.length])
+    }, [pendingShown, drainRows.length > 0])
 
     return (
         <div className={styles.chatWrap}>
@@ -1013,9 +1101,10 @@ export function TeamChat(props: TeamChatProps) {
                         </div>
                     )
                 })}
-                {/* 唤醒占位行（2026-10-31）：与单聊 pendingRow 同款范式（chat-messages.module.scss 同一套类）。
-                    头像 + 名字（含昵称）+ 呼吸点 + 「准备中…」；员工回复/完成播报进群后占位自动消失。 */}
-                {pendingRuns.map((r) => {
+                {/* 唤醒占位行（2026-10-31 → 2026-11-08 显隐节奏对齐主程序）：与单聊 pendingRow 同款范式
+                    （chat-messages.module.scss 同一套类，渐入动画 shared）。头像 + 名字（含昵称）+ 呼吸点 +
+                    「准备中…」；出现前延迟 600ms；员工回复落地后先保留（收尾）等内容渲染完 + 贴底再消失。 */}
+                {(pendingShown ? pendingRuns : drainRows).map((r) => {
                     const mem = (members ?? []).find((m) => m.id === r.employeeId)
                     const name = mem?.name ?? '成员'
                     const nick = mem?.nickname ?? null

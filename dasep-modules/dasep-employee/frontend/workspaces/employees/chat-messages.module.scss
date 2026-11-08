@@ -134,6 +134,18 @@
   gap: 10px;
   align-items: flex-start;
   max-width: 100%;
+  /* 渐入（2026-11-08 对齐主程序口径）：等待占位不突然蹦出 —— 上浮 4px + 透明度渐变。 */
+  animation: pendingIn 0.24s ease-out both;
+}
+@keyframes pendingIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 .aiRow {
   /* 让「更多」不出现在右侧干扰：整行左对齐 */

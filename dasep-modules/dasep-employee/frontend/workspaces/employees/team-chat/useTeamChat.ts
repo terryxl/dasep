@@ -139,6 +139,12 @@ export function useTeamChat(
     const prependRef = useRef(false)
     /** 增量轮询并发闸门（同样走 ref，不进依赖数组）。 */
     const pollingRef = useRef(false)
+    /**
+     * 自动跟随（2026-11-08）：true = 用户贴底在看 → 新消息到达才自动滚底；
+     * false = 用户向上翻历史 → 轮询追加的新消息**不得**把视口拽走。
+     * 由组件侧 onScroll 写入（TeamChat），hook 只读；默认 true（进页即贴底）。
+     */
+    const followRef = useRef(true)
 
     /** 群聊当前运行中的员工（「执行中追加」数据源；transport 未实现 listRunning → 恒空 = 能力关闭）。 */
     const [running, setRunning] = useState<TeamChatRunningWire[]>([])
@@ -328,12 +334,16 @@ export function useTeamChat(
      * 新消息到达 → 自动滚底（仅条数变化时，避免流式更新时抖动）。
      * ⚠️ 「加载更早」是头部插入，跳过这一次：否则视口被甩回底部，用户以为点击没生效。
      * 滚动位置由 TeamChat#onLoadMore 按高度差补回。
+     * ⚠️ 2026-11-08 再补一道 followRef 闸门：轮询追加的新消息只在用户贴底时才滚底，
+     *    向上翻历史时不拽走视口（此前无条件 scrollIntoView，翻历史会被甩回底部）。
+     *    首屏/迟到内容（图片、字体）导致的后续高度增长由 TeamChat 的 ResizeObserver 兜底贴底。
      */
     useEffect(() => {
         if (prependRef.current) {
             prependRef.current = false
             return
         }
+        if (!followRef.current) return
         const el = bottomRef.current
         if (el) el.scrollIntoView({ block: 'end' })
     }, [messages.length])
@@ -349,6 +359,8 @@ export function useTeamChat(
         draft,
         setDraft,
         bottomRef,
+        /** 自动跟随开关（TeamChat onScroll 写入；true=贴底才自动滚底）。 */
+        followRef,
         load,
         loadMore,
         send,
