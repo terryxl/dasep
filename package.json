@@ -19,6 +19,7 @@
         "build": "pnpm build:dsh && pnpm build:dasep",
         "dev:all": "node ./scripts/dev-all.js",
         "test": "pnpm build:common && pnpm build:storage && node --test tests/",
+        "test:e2e": "playwright test",
         "gen:perm-prompts": "node ./scripts/gen-permission-prompts.mjs",
         "gen:user-perm-prompts": "node ./scripts/gen-user-perm-prompts.mjs",
         "test:log": "pnpm build:common && pnpm build:storage && node --test tests/log.test.ts",
@@ -30,13 +31,14 @@
         "verify:render": "node .workbuddy/build-schema-preview.mjs && node .workbuddy/verify-schema-render.mjs && node .workbuddy/verify-reflect-render.mjs"
     },
     "devDependencies": {
-        "@types/node": "^22.0.0",
-        "@types/ws": "^8.5.12",
         "@dasep-ai/common": "workspace:*",
         "@dasep-ai/component": "workspace:*",
         "@dasep-ai/core": "workspace:*",
-        "@dasep-plugins/skill-guard": "workspace:*",
         "@dasep-ai/storage": "workspace:*",
+        "@dasep-plugins/skill-guard": "workspace:*",
+        "@playwright/test": "^1.65.0",
+        "@types/node": "^22.0.0",
+        "@types/ws": "^8.5.12",
         "js-yaml": "^5.4.2",
         "typescript": "^5.9.3",
         "ws": "^8.18.0"

@@ -8,7 +8,8 @@
  * 版式与单聊 EmployeeChatMessages **完全一致**（2026-10-30 二次对齐）：
  *  - 直接复用 chat-messages.module.scss 的同一套类（.aiRow/.aiHead/.aiName/...），
  *    保证字号、基线、@ 悬浮、按钮显隐与员工聊天**逐像素同源**，不再各写一份漂移；
- *  - 左侧非真人（数字员工）消息：头像（点击=@）+ 名字头行（hover 前 @ 后按钮：复制/引用回复）
+ *  - 左侧非真人（数字员工）消息：头像（点击=@）+ 名字头行（hover 后四颗按钮：
+ *    复制 / 引用回复 / 复制元数据 / 删除，都带 tip；2026-11-08 与单聊同步）
  *    + 名字下描述副标题（岗位/角色）+ **无边框无背景**的正文（2026-10-30 去气泡）；
  *  - 左侧真人消息：同布局但不带 @ / 按钮 / 描述（名字不可点）；
  *  - 自己消息 = 右侧气泡 + 时间（与员工单聊的用户消息同款）；
@@ -32,11 +33,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
 import type { TeamChatChainMessageWire, TeamChatChainWire } from '../services/employee.rpc'
-import { useTeamChat, type TeamChatTransport, type TeamChatSender } from './useTeamChat'
+import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
 import { useTeamTaskCards } from './useTeamTaskCards'
 import { ChatComposer, type ComposerQuoteItem } from '../ChatComposer'
 import { avatarById, employeeAvatar } from '../market/employeeAvatars'
 import { employeeDisplayName, extractUnavailableOriginal, UNAVAILABLE_RECEIPT_MARK } from '../shared'
+import { COPY_METADATA_TIP, writeClipboard } from '../lib/messageMetadata'
 import styles from './team-chat.module.scss'
 import shared from '../employees.module.scss'
 import msg from '../chat-messages.module.scss'
@@ -406,6 +408,10 @@ export function TeamChat(props: TeamChatProps) {
      */
     /** 「回到底部」浮动钮显隐（滚离底部 > 24px，与壳 ChatHistory 同口径）。 */
     const [showDown, setShowDown] = useState(false)
+    /** 「复制元数据」结果回显：按钮 tip 短暂切成「已复制元数据 / 复制失败」，1.4s 后复位。 */
+    const [metaCopyResult, setMetaCopyResult] = useState<{ id: string; ok: boolean } | null>(null)
+    /** 加载更早前的滚动锚点：头部插入后按高度差补回 scrollTop，别把用户甩到底部。 */
+    const prependAnchorRef = useRef<{ height: number; top: number } | null>(null)
     const scrollRef = useRef<HTMLDivElement | null>(null)
     const nearBottomRef = useRef(true)
 
@@ -500,6 +506,63 @@ export function TeamChat(props: TeamChatProps) {
             sourceLabel: sourceLabel !== '' ? sourceLabel : undefined,
         }
         setQuotes((cur) => (cur.some((x) => x.messageId === q.messageId) ? cur : [...cur, q].slice(-6)))
+    }
+
+    /**
+     * 「复制元数据」（2026-11-08）：把本条群聊消息在 SQLite / 视图里的定位信息打成 JSON。
+     * 与单聊一样只带标识和统计量、**不带正文全文**（正文另有「复制」按钮）。
+     */
+    const copyMeta = (m: TeamChatMessage, displayName: string) => {
+        const atMs = Number(m.createdAt)
+        const hasTime = Number.isFinite(atMs)
+        const payload = {
+            scope: 'team-chat',
+            teamId,
+            messageId: m.id,
+            senderKind: m.senderKind,
+            senderId: m.senderId,
+            senderName: m.senderName,
+            displayName,
+            createdAt: hasTime ? new Date(atMs).toISOString() : null,
+            createdAtEpochMs: hasTime ? atMs : null,
+            contentChars: m.content.length,
+            quoteCount: splitQuotes(askBody(m.content)).quotes.length,
+            taskIds: m.taskIds ?? [],
+            isMine: isMine(m),
+            mockUi: m.mockUi != null,
+        }
+        void writeClipboard(JSON.stringify(payload, null, 2)).then((ok) => {
+            setMetaCopyResult({ id: m.id, ok })
+            window.setTimeout(() => setMetaCopyResult(null), 1400)
+        })
+    }
+    /** 该条元数据按钮的 tip：结果回显优先，否则给说明文案。 */
+    const metaTipOf = (id: string): string => {
+        if (metaCopyResult === null || metaCopyResult.id !== id) return COPY_METADATA_TIP
+        return metaCopyResult.ok ? '已复制元数据' : '复制失败'
+    }
+
+    /**
+     * 「加载更早」（2026-11-08 修）：按钮此前无条件常驻，且 hook 的自动滚底会把视口
+     * 拽回最底部 —— 就算真的加载到了历史消息，看起来也像「点了没反应」。
+     * 现在：① 按钮只在 chat.hasMore 为真时渲染；② 点之前记高度，加载完按高度差补回
+     * scrollTop（hook 侧 prependRef 同时跳过这次自动滚底），视口停在原来那条消息上。
+     */
+    const onLoadMore = () => {
+        const el = scrollRef.current
+        prependAnchorRef.current = el ? { height: el.scrollHeight, top: el.scrollTop } : null
+        void chat.loadMore().then((added) => {
+            if (added === 0) {
+                prependAnchorRef.current = null
+                return
+            }
+            requestAnimationFrame(() => {
+                const cur = scrollRef.current
+                const anchor = prependAnchorRef.current
+                if (cur !== null && anchor !== null) cur.scrollTop = anchor.top + (cur.scrollHeight - anchor.height)
+                prependAnchorRef.current = null
+            })
+        })
     }
 
     /** 引用条展示项：单行摘录 + ✕（无跳转通路：群聊消息没有 seq/messageId 定位）。 */
@@ -682,12 +745,12 @@ export function TeamChat(props: TeamChatProps) {
                 {!chat.loading && chat.messages.length === 0 && (
                     <div className={styles.hint}>暂无消息，群聊讨论从这里开始。</div>
                 )}
-                {chat.messages.length > 0 && (
+                {chat.hasMore && chat.messages.length > 0 && (
                     <button
                         type="button"
                         className={styles.more}
                         disabled={chat.loadingMore}
-                        onClick={() => void chat.loadMore()}
+                        onClick={onLoadMore}
                     >
                         {chat.loadingMore ? '加载中…' : '加载更早'}
                     </button>
@@ -769,7 +832,8 @@ export function TeamChat(props: TeamChatProps) {
                         )
                     }
                     /* 他人：左侧头像 + 名字头行（与单聊 AI 消息同一套类，逐像素同源）。
-                       数字员工 = @ 悬浮 + 复制/引用按钮 + 描述副标题；真人 = 同布局但无 @/按钮/描述。 */
+                       数字员工 = @ 悬浮 + 复制/引用/元数据/删除四颗按钮 + 描述副标题；
+                       真人 = 同布局但只有复制/删除（无 @/引用/元数据/描述）。 */
                     const isEmp = m.senderKind === 'employee'
                     const storedName = m.senderName !== '' ? m.senderName : '成员'
                     // 员工消息显示名实时解析：员工改名后历史消息也显示当前名字（快照名仅回落）。
@@ -833,7 +897,7 @@ export function TeamChat(props: TeamChatProps) {
                                             <button
                                                 type="button"
                                                 className={msg.aiAct}
-                                                data-tip="复制"
+                                                data-tip="复制正文"
                                                 aria-label="复制"
                                                 onClick={copy}
                                             >
@@ -848,11 +912,20 @@ export function TeamChat(props: TeamChatProps) {
                                             >
                                                 {ICONS['reply']}
                                             </button>
+                                            <button
+                                                type="button"
+                                                className={msg.aiAct}
+                                                data-tip={metaTipOf(m.id)}
+                                                aria-label="复制元数据"
+                                                onClick={() => copyMeta(m, name)}
+                                            >
+                                                {ICONS['info']}
+                                            </button>
                                             {canDelete && (
                                                 <button
                                                     type="button"
                                                     className={msg.aiAct}
-                                                    data-tip="删除"
+                                                    data-tip="删除消息（多选）"
                                                     aria-label="删除"
                                                     onClick={() => enterSelect(m.id)}
                                                 >

@@ -674,6 +674,7 @@ export default function Employees() {
           <EmployeeWizard
             editEmp={wizardEdit}
             rpc={rpc}
+            employees={employees ?? []}
             onSaved={(emp, tryChat) => {
               // 编辑（「设置」入口）：留在当前页，只把编辑目标换成最新落库快照（头部名字/头像跟着更新）
               // + 刷新左栏数据；新建：创建成功后直接跳到该员工单聊窗口（req：创建完数字员工自动进入聊天）。

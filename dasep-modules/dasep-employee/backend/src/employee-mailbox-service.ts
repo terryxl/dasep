@@ -365,7 +365,7 @@ export function createEmployeeMailboxService(deps: {
             const body = reassign !== null
                 ? `[任务改派·系统] ${reassign.reason}\n请分析后 @ 一位合适的成员接手；系统会把该任务**直接改派**给被你 @ 的成员（不会新建任务）。${digestBlock}`
                 : mergedInto === null
-                    ? `[任务意图·真人] 团队内收到一条消息，请分析判断是「任务」还是「讨论」：\n${text}${digestBlock}\n\n若为任务：请回复执行方案并 @ 相应专家员工（如 @线下专员），系统会按你的分配创建任务并指派；若为讨论：直接回复观点即可。`
+                    ? `[任务意图·真人] 团队内收到一条消息，请分析判断是「任务」还是「讨论」：\n${text}${digestBlock}\n\n若为任务：请回复执行方案并 @ 相应专家员工（如 @线下专员），系统会按你的分配创建任务并指派；若为讨论：直接回复要对真人说的话即可，不要复述你的判定过程（如「这属于讨论类型」），不要输出 Markdown 代码块围栏。`
                     : `[任务意图·补充] 同一批需求里又收到一条补充消息，已并入上一条意图（合并后的全文见下，无需重复判定，直接按整体要求一次性分派）：\n${displayName}：${text}${digestBlock}`
             const msg = await deps.mailbox.enqueue({
                 mailbox: to.id,

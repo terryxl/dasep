@@ -58,6 +58,18 @@ import {
   toast,
   SessionTitleBar
 } from "@dasep-ai/component";
+// 分屏预览顶栏 / 分屏开关的线条图标已收归 dasep-component（16 视口、14px 固定尺寸）。
+// 别名导入让下面所有功能按钮的 JSX 原样直接引用共享图标，页面里不再内联 svg。
+import {
+  ChatPaneIconRefresh as IconRefresh,
+  ChatPaneIconExternal as IconExternal,
+  ChatPaneIconFolder as IconFolder,
+  ChatPaneIconClose as IconClose,
+  ChatPaneIconSplit as IconSplit,
+  ChatPaneIconFull as IconFull,
+  ChatPaneIconCopy as IconCopy,
+  ChatPaneIconCheck as IconCheck,
+} from "@dasep-ai/component";
 import { encodeQuotes, quoteDisplayLabel, type QuoteRef, encodeFormRefs, type MessageMetaRow, getDefaultLogger } from '@dasep-ai/common';
 import { errorFields } from "@dasep-ai/component/chat-view/services/log.ts"
 import { COMPACT_WHILE_BUSY_HINT, COMPACT_WHILE_BUSY_MS, isCompactionRequest } from "@dasep-ai/component/chat-view/services/compactionGuard.ts"
@@ -78,158 +90,8 @@ const SplitPane = lazy(() => import("../components/SplitPane.tsx"));
 
 const log = getDefaultLogger("dasep-ui.chat-view");
 
-/** 分屏顶栏：刷新 / 在系统打开 / 打开所在目录 / 收起 —— 与标题栏按钮同尺寸的线条图标。 */
-function IconRefresh() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path
-        d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7M13.4 2.2v3.1h-3.1"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function IconExternal() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path
-        d="M9.5 2.5h4v4M13.5 2.5 7 9"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M12 9.8v2.7a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h2.7"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-function IconFolder() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path
-        d="M1.8 5.2h4l1.1 1.6h7.3v6a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function IconClose() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path
-        d="m4 4 8 8M12 4l-8 8"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-/** 分屏开关图标（左右两栏），与标题栏里其它 24px 按钮同尺寸。 */
-function IconSplit() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
-      <rect
-        x="1.9"
-        y="2.9"
-        width="12.2"
-        height="10.2"
-        rx="1.5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.3"
-      />
-      <path d="M9.7 3.4v9.2" stroke="currentColor" strokeWidth="1.3" />
-    </svg>
-  );
-}
-
-/** 分屏横条的「全屏/还原」图标：四角外扩 / 内收。 */
-function IconFull({ exit = false }: { exit?: boolean }) {
-  return exit ? (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path
-        d="M6.2 2.5v3.7H2.5M9.8 13.5V9.8h3.7M2.5 9.8h3.7v3.7M13.5 6.2H9.8V2.5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  ) : (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path
-        d="M9.8 2.5h3.7v3.7M6.2 13.5H2.5V9.8M13.5 9.8v3.7H9.8M2.5 6.2V2.5h3.7"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-/** 分屏横条的「复制」图标：两层圆角矩形（copy）。 */
-function IconCopy() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <rect
-        x="5.4"
-        y="5.4"
-        width="8.2"
-        height="8.2"
-        rx="1.6"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.3"
-      />
-      <path
-        d="M10.6 3.2V3a1.6 1.6 0 0 0-1.6-1.6H4a1.6 1.6 0 0 0-1.6 1.6v5A1.6 1.6 0 0 0 4 9.6h.2"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-/** 「已复制」确认态图标：对勾。 */
-function IconCheck() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path
-        d="m3.2 8.4 3.2 3.2 6.4-7.2"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
+// 分屏相关的 8 个线条图标（svg）已移到 @dasep-ai/component 的 chatPaneIcons.tsx，
+// 本页通过文件头的别名导入直接给功能按钮使用，视觉与之前逐像素一致。
 
 /**
  * 引用预览，用于展示引用文本，处理换行与CSS截断

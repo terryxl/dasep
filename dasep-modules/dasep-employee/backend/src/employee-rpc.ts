@@ -2029,7 +2029,7 @@ export function employeeChannelMethods(
                 })
             }
             if (intent === 'chat') {
-                const chatBody = `[群聊·${senderName}] ${content}\n（这是群里的一句对话，不是任务。请用一两句话自然回应即可：不要开工、不要产出交付物、不要调用任务/进度类工具。）`
+                const chatBody = `[群聊·${senderName}] ${content}\n（这是群里的一句对话，不是任务。请用一两句话自然回应即可：不要开工、不要产出交付物、不要调用任务/进度类工具；不要输出分析过程或 Markdown 代码块围栏。）`
                 try {
                     await sessionService.sendTeamChat(emp.id, teamId, chatBody)
                     auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/direct-reply', target: emp.name, detailJson: JSON.stringify({ employeeId: emp.id, chars: content.length, intent, source: intentRaw === null ? 'fallback' : 'llm' }) })

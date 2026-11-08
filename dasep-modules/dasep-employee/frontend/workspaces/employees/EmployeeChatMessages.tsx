@@ -12,7 +12,8 @@
  *
  * 呈现要点（员工模式，2026-10-30 定版）：
  *  - AI（左侧）消息：头像 + 名字头行，**时间紧跟名字**（同行、同一基线）；按钮行**默认隐藏**，
- *    鼠标移到名字那行才内联显示 —— 三颗：**复制 / 引用回复 / 删除**（2026-11-01 加删除）。
+ *    鼠标移到名字那行才内联显示 —— 四颗：**复制 / 引用回复 / 复制元数据 / 删除**
+ *    （2026-11-01 加删除、2026-11-08 加复制元数据；四颗都带 data-tip 气泡，样式见 scss）。
  *  - 头像缺失时渲染默认头像，保证每条左侧消息版面一致。
  *  - 「思考执行中…」仅在员工正在回复（working）时显示在正文上方，回复结束即隐藏。
  *  - 用户（右侧）消息：右侧气泡 + 时间 + **悬浮显隐的 复制/删除 按钮行**（2026-11-01，
@@ -32,6 +33,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CompactionDivider, ICONS, MarkdownText, McpUiRenderer, type CompactionSummary, type MockUiDefinition } from '@dasep-ai/component'
 import { splitQuotes, type QuoteRef } from '@dasep-ai/common'
+import { COPY_METADATA_TIP, writeClipboard } from './lib/messageMetadata'
 import styles from './chat-messages.module.scss'
 
 /** 本组件只用到 ChatMessage 的最小子集（结构兼容 useChatSession 的 ChatMessage）。 */
@@ -209,6 +211,7 @@ function SelBox({ on }: { on: boolean }) {
  */
 const MessageRow = memo(function MessageRow({
   msg,
+  sessionId,
   showHead,
   executorName,
   executorMentionName,
@@ -224,6 +227,8 @@ const MessageRow = memo(function MessageRow({
   onEnterSelect,
 }: {
   msg: ChatMsg
+  /** 当前 DSH 会话 id（「复制元数据」用；只带标识，不带正文）。 */
+  sessionId: string | null
   /** 连续 AI 消息是否为组首（组首才显示「头像+名字」头行，组内后续只留 hover 操作行）。 */
   showHead: boolean
   executorName: string
@@ -247,6 +252,8 @@ const MessageRow = memo(function MessageRow({
   onEnterSelect: (id: string) => void
 }) {
   const [copied, setCopied] = useState(false)
+  /** 「复制元数据」的结果回显（tip 切成「已复制 / 复制失败」，1.4s 后复位）。 */
+  const [metaCopied, setMetaCopied] = useState<'ok' | 'fail' | null>(null)
   const isUser = msg.role === 'user'
 
   /**
@@ -272,6 +279,72 @@ const MessageRow = memo(function MessageRow({
       () => {},
     )
   }
+
+  /**
+   * 「复制元数据」（2026-11-08）：把本条回复在 DSH 会话 / 视图里的定位信息打成 JSON。
+   * 只带标识与统计量，**不带正文全文**（正文另有「复制」按钮）——与壳 ChatHistory 同口径。
+   */
+  const copyMeta = () => {
+    const atMs = msg.at.getTime()
+    const hasTime = Number.isFinite(atMs)
+    const payload = {
+      scope: 'employee-chat',
+      sessionId,
+      executorName,
+      messageId: msg.messageId,
+      viewId: msg.id,
+      seq: msg.seq,
+      role: msg.role,
+      at: hasTime ? new Date(atMs).toISOString() : null,
+      atEpochMs: hasTime ? atMs : null,
+      textChars: msg.text.length,
+      quoteCount: parsed.quotes.length,
+      attachments: (msg.attachments ?? []).map((a) => ({ kind: a.kind, name: a.name })),
+      mockUi: msg.mockUi != null,
+    }
+    void writeClipboard(JSON.stringify(payload, null, 2)).then((ok) => {
+      setMetaCopied(ok ? 'ok' : 'fail')
+      window.setTimeout(() => setMetaCopied(null), 1400)
+    })
+  }
+  /** 元数据按钮的 tip：写完剪贴板短暂回显结果，之后回到说明文案。 */
+  const metaTip = metaCopied === 'ok' ? '已复制元数据' : metaCopied === 'fail' ? '复制失败' : COPY_METADATA_TIP
+
+  /**
+   * 员工回复的 hover 按钮行（组首头行 / 组内后续共用一份，避免两处文案漂移）：
+   * 复制 / 引用回复 / **复制元数据** / 删除 —— 四颗都带 data-tip（气泡样式见 chat-messages.module.scss）。
+   * 多选模式下整体不渲染（checkbox 接管交互）。
+   */
+  const aiActions = !selectionActive ? (
+    <div className={styles.aiActions}>
+      <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制正文'} aria-label="复制" onClick={copy}>
+        {ICONS['copy']}
+      </button>
+      <button
+        type="button"
+        className={styles.aiAct}
+        data-tip="引用回复"
+        aria-label="引用回复"
+        onClick={() => onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })}
+      >
+        {ICONS['reply']}
+      </button>
+      <button type="button" className={styles.aiAct} data-tip={metaTip} aria-label="复制元数据" onClick={copyMeta}>
+        {ICONS['info']}
+      </button>
+      {canDelete && (
+        <button
+          type="button"
+          className={styles.aiAct}
+          data-tip="删除消息（多选）"
+          aria-label="删除"
+          onClick={() => onEnterSelect(msg.id)}
+        >
+          {ICONS['trash']}
+        </button>
+      )}
+    </div>
+  ) : null
 
   /** 多选模式下点行 = 切换选中（普通模式点行无行为）。 */
   const rowClick = selectionActive ? () => onToggle(msg.id) : undefined
@@ -348,7 +421,7 @@ const MessageRow = memo(function MessageRow({
       <div className={styles.aiMain}>
         {/* 名字头行（组首）：名字 → 时间 → （悬浮时）按钮行；点击名字/头像即 @ 到输入框。
             组内后续条目不重复名字头行（对齐「新建任务」聊天页的轮次分组口径：一轮只报一次名），
-            只留一条 hover 本条才浮现的操作行（时间 + 复制/引用/删除），平时隐占位不显。
+            只留一条 hover 本条才浮现的操作行（时间 + 复制/引用/元数据/删除），平时隐占位不显。
             多选模式下按钮行整体隐藏（checkbox 接管交互）。 */}
         {showHead ? (
           <div className={styles.aiHead}>
@@ -360,68 +433,12 @@ const MessageRow = memo(function MessageRow({
               {executorName}
             </span>
             <span className={styles.aiTime}>{timeLabel(msg.at)}</span>
-            {!selectionActive && (
-              <div className={styles.aiActions}>
-                <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
-                  {ICONS['copy']}
-                </button>
-                <button
-                  type="button"
-                  className={styles.aiAct}
-                  data-tip="引用回复"
-                  aria-label="引用回复"
-                  onClick={() =>
-                    onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })
-                  }
-                >
-                  {ICONS['reply']}
-                </button>
-                {canDelete && (
-                  <button
-                    type="button"
-                    className={styles.aiAct}
-                    data-tip="删除"
-                    aria-label="删除"
-                    onClick={() => onEnterSelect(msg.id)}
-                  >
-                    {ICONS['trash']}
-                  </button>
-                )}
-              </div>
-            )}
+            {aiActions}
           </div>
         ) : (
           <div className={styles.aiHeadSub}>
             <span className={styles.aiTime}>{timeLabel(msg.at)}</span>
-            {!selectionActive && (
-              <div className={styles.aiActions}>
-                <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
-                  {ICONS['copy']}
-                </button>
-                <button
-                  type="button"
-                  className={styles.aiAct}
-                  data-tip="引用回复"
-                  aria-label="引用回复"
-                  onClick={() =>
-                    onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })
-                  }
-                >
-                  {ICONS['reply']}
-                </button>
-                {canDelete && (
-                  <button
-                    type="button"
-                    className={styles.aiAct}
-                    data-tip="删除"
-                    aria-label="删除"
-                    onClick={() => onEnterSelect(msg.id)}
-                  >
-                    {ICONS['trash']}
-                  </button>
-                )}
-              </div>
-            )}
+            {aiActions}
           </div>
         )}
         {/* 思考执行瞬态：仅在流式/working 时显示，结束即隐藏 */}
@@ -474,6 +491,7 @@ const MessageRow = memo(function MessageRow({
 }, (prev, next) => {
   return (
     prev.msg === next.msg &&
+    prev.sessionId === next.sessionId &&
     prev.showHead === next.showHead &&
     prev.executorName === next.executorName &&
     prev.executorMentionName === next.executorMentionName &&
@@ -494,6 +512,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   const {
     messages,
     compactions = [],
+    sessionId,
     working,
     stopped = false,
     hardStopped = false,
@@ -782,6 +801,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
               <MessageRow
                 key={m.id}
                 msg={m}
+                sessionId={sessionId}
                 showHead={m.role !== 'ai' || i === 0 || visible[i - 1]!.role !== 'ai'}
                 executorName={executorName}
                 executorMentionName={mentionName}

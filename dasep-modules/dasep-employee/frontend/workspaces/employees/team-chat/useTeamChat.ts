@@ -95,6 +95,13 @@ const log = () => getDefaultLogger('dasep-employee.team-chat')
 export const TEAM_CHAT_PAGE = 50
 
 /**
+ * 分页探针：每页多取 1 条。返回满 PAGE+1 条 ⇒ 这页之外**确实**还有更早消息；
+ * 少一条 ⇒ 已经到顶。此前「有没有更多」全靠猜，按钮无条件常驻，点到底也只是空转。
+ * 后端 `employee/teamChatList` 的 limit 上限 200，51 完全够用。
+ */
+const PROBE_LIMIT = TEAM_CHAT_PAGE + 1
+
+/**
  * 增量轮询间隔（毫秒）。
  *
  * 为什么必须是轮询：群聊聊天室的写入方不止真人——员工 `team_chat_say`、任务完成播报、
@@ -115,6 +122,8 @@ export function useTeamChat(
     const [messages, setMessages] = useState<TeamChatMessage[]>([])
     const [loading, setLoading] = useState(false)
     const [loadingMore, setLoadingMore] = useState(false)
+    /** 是否还有更早消息（探针判定；false ⇒ 「加载更早」按钮不渲染）。 */
+    const [hasMore, setHasMore] = useState(false)
     const [sending, setSending] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [draft, setDraft] = useState('')
@@ -126,6 +135,8 @@ export function useTeamChat(
     const sendingRef = useRef(false)
     /** 当前消息快照（loadMore 取游标用，避免把 messages 拉进依赖）。 */
     const messagesRef = useRef<TeamChatMessage[]>([])
+    /** 本次 messages 变化来自「头部插入历史」→ 自动滚底跳过一次（否则视口被甩回底部）。 */
+    const prependRef = useRef(false)
     /** 增量轮询并发闸门（同样走 ref，不进依赖数组）。 */
     const pollingRef = useRef(false)
 
@@ -200,15 +211,17 @@ export function useTeamChat(
         messagesRef.current = messages
     }, [messages])
 
-    /** 首屏：最近 N 条（asc 时间线）。 */
+    /** 首屏：最近 N 条（asc 时间线）；多取的第 51 条只作「还有更早」的探针，不显示。 */
     const load = useCallback(async () => {
         if (loadingRef.current) return
         loadingRef.current = true
         setLoading(true)
         setError(null)
         try {
-            const rows = await transport.list(teamId, { limit: TEAM_CHAT_PAGE })
-            setMessages(rows)
+            const rows = await transport.list(teamId, { limit: PROBE_LIMIT })
+            setHasMore(rows.length > TEAM_CHAT_PAGE)
+            setMessages(rows.slice(-TEAM_CHAT_PAGE))
+            prependRef.current = false
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err))
         } finally {
@@ -217,21 +230,29 @@ export function useTeamChat(
         }
     }, [teamId, transport])
 
-    /** 游标分页：取早于当前最旧消息的更早消息（追加到头部）。 */
-    const loadMore = useCallback(async () => {
+    /**
+     * 游标分页：取早于当前最旧消息的更早消息（追加到头部）。
+     * 返回本次插入条数（0 = 已到顶 / 失败），供 UI 决定是否补偿滚动位置。
+     */
+    const loadMore = useCallback(async (): Promise<number> => {
         const cur = messagesRef.current
-        if (loadingMoreRef.current || cur.length === 0) return
+        if (loadingMoreRef.current || cur.length === 0) return 0
         const before = cur[0]!.id
         loadingMoreRef.current = true
         setLoadingMore(true)
         setError(null)
         try {
-            const rows = await transport.list(teamId, { before, limit: TEAM_CHAT_PAGE })
-            if (rows.length > 0) {
-                setMessages((prev) => [...rows, ...prev])
+            const rows = await transport.list(teamId, { before, limit: PROBE_LIMIT })
+            setHasMore(rows.length > TEAM_CHAT_PAGE)
+            const page = rows.slice(-TEAM_CHAT_PAGE)
+            if (page.length > 0) {
+                prependRef.current = true
+                setMessages((prev) => [...page, ...prev])
             }
+            return page.length
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err))
+            return 0
         } finally {
             loadingMoreRef.current = false
             setLoadingMore(false)
@@ -295,14 +316,24 @@ export function useTeamChat(
         // 最后一条 id 当游标去查新群聊（查不到不会出错，但语义含糊）。
         messagesRef.current = []
         setMessages([])
+        setHasMore(false)
+        prependRef.current = false
         setDraft('')
         setError(null)
         setRunning([])
         void loadRef.current()
     }, [teamId])
 
-    /** 新消息到达 → 自动滚底（仅条数变化时，避免流式更新时抖动）。 */
+    /**
+     * 新消息到达 → 自动滚底（仅条数变化时，避免流式更新时抖动）。
+     * ⚠️ 「加载更早」是头部插入，跳过这一次：否则视口被甩回底部，用户以为点击没生效。
+     * 滚动位置由 TeamChat#onLoadMore 按高度差补回。
+     */
     useEffect(() => {
+        if (prependRef.current) {
+            prependRef.current = false
+            return
+        }
         const el = bottomRef.current
         if (el) el.scrollIntoView({ block: 'end' })
     }, [messages.length])
@@ -311,6 +342,8 @@ export function useTeamChat(
         messages,
         loading,
         loadingMore,
+        /** 是否还有更早消息（探针判定；TeamChat 据此决定「加载更早」按钮是否渲染）。 */
+        hasMore,
         sending,
         error,
         draft,

@@ -56,3 +56,45 @@ test('@后紧跟中文长串也能按最长前缀命中昵称', () => {
   assert.equal(r.length, 1)
   assert.equal(r[0]!.employeeId, 'xiaoli-id')
 })
+
+// ── 2026-11-08 用户口径：昵称/名字必须放在句首才唤醒 ────────────────────────
+// 真机复现：群里发「小丽在不在」，旧实现要求别名后不能紧跟中文 → 负向前瞻挡掉
+// 「小丽」→ 没唤醒小丽，消息被错投给 Lead（管家回了一句判定说明）。
+test('句首昵称后直接跟中文动词也能唤醒（旧 bug 根因）', () => {
+  const r = parseMentions('小丽在不在', teamAndAllRoster as unknown as { name: string; nickname?: string | null; id: string }[])
+  assert.equal(r.length, 1, '「小丽在不在」应唤醒小丽')
+  assert.equal(r[0]!.employeeId, 'xiaoli-id')
+  assert.equal(r[0]!.explicit, false)
+})
+
+test('句首昵称 + 空格/逗号都算唤醒', () => {
+  for (const text of ['小丽 帮我看下排期', '小丽，帮我看下排期', '  小丽在吗']) {
+    const r = parseMentions(text, teamAndAllRoster as unknown as { name: string; nickname?: string | null; id: string }[])
+    assert.equal(r.length, 1, `${text} 应唤醒小丽`)
+    assert.equal(r[0]!.employeeId, 'xiaoli-id')
+  }
+})
+
+test('句中提到昵称不再唤醒（严格句首）', () => {
+  for (const text of ['麻烦小丽看下排期', '请问小丽在不在', '让小丽来写吧', '这个和小丽没关系']) {
+    const r = parseMentions(text, teamAndAllRoster as unknown as { name: string; nickname?: string | null; id: string }[])
+    assert.equal(r.length, 0, `${text} 不该唤醒小丽（要叫人请放句首或显式 @）`)
+  }
+})
+
+test('显式 @ 不受句首限制，句中/句尾仍可点名', () => {
+  const r = parseMentions('麻烦 @小丽 看下排期', teamAndAllRoster as unknown as { name: string; nickname?: string | null; id: string }[])
+  assert.equal(r.length, 1)
+  assert.equal(r[0]!.employeeId, 'xiaoli-id')
+  assert.equal(r[0]!.explicit, true)
+})
+
+test('句首同时命中长短别名时取更长的那个', () => {
+  const roster = [
+    { name: '小丽', id: 'short-id' },
+    { name: '小丽助理', nickname: null, id: 'long-id' },
+  ]
+  const r = parseMentions('小丽助理，看下排期', roster)
+  assert.equal(r.length, 1)
+  assert.equal(r[0]!.employeeId, 'long-id')
+})

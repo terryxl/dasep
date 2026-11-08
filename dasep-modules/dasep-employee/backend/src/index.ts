@@ -13,6 +13,7 @@
 import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync, existsSync } from 'node:fs'
 import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createRoutineStore, createTeamDigestStore, createSessionMessageStore, createInboxQueueStore } from './db/index.ts'
+import { stripEmptyCodeFences } from './domain/chat-fence.ts'
 import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
 // P1-0（方案 A 员工侧先行）：长会话统一存储实现（IMessageStore / ISessionMapStore）。
 import { createEmployeeMessageStore, createEmployeeSessionMapStore } from './long-conversation-store.ts'
@@ -939,7 +940,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         } else {
           // 未命中 @ → Lead 判定为讨论：以 Lead 身份回发聊天室（讨论可见可续）
           const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
-          const reply = intent.replyText ?? ''
+          // 2026-11-08：模型偶尔在回复末尾多吐一个孤立的 ```，落库后前端会渲染成空代码块；
+          // 清洗后若整条只剩空围栏 → 视为无有效回复，不进群（也别让 DAO 抛「消息不能为空」）。
+          const reply = stripEmptyCodeFences((intent.replyText ?? '').trim())
           if (reply !== '') {
             await chatStore!.send({
               teamId: intent.teamId,

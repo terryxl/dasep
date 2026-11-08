@@ -13,6 +13,8 @@ import type { IChatMessageStore, ChatMessage, ChatListOptions } from '../domain/
 import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
 // P1-2：FTS5 检索索引维护（写入单点：send 成功后同步索引，失败 warn 不阻断）。
 import { indexMessageFts, deleteMessageFts } from './longconv-fts.ts'
+// 员工回复落库前剥掉空/孤立代码围栏（2026-11-08 群里空代码块的源头治理）。
+import { stripEmptyCodeFences } from '../domain/chat-fence.ts'
 
 const log = () => getDefaultLogger('dasep-employee.store')
 const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/chat-store.ts' }
@@ -36,6 +38,8 @@ function nextTs(): number {
     lastTs = Math.max(now, lastTs + 1)
     return lastTs
 }
+
+/** 见 domain/chat-fence.ts：员工回复落库前的空/孤立围栏清洗。 */
 
 function assertValidTeamId(teamId: string): void {
     if (!UUID_RE.test(teamId)) throw new Error(`[dasep-storage] 团队 id 非法（外键必须为 UUID）: ${teamId}`)
@@ -96,7 +100,10 @@ export function createChatStore(
     return {
         async send(input, options) {
             assertValidTeamId(input.teamId)
-            const content = typeof input.content === 'string' ? input.content.trim() : ''
+            const rawContent = typeof input.content === 'string' ? input.content.trim() : ''
+            // 员工（含 Lead）自然语言回复：落库前剥掉空/孤立的代码围栏，避免群里出现空 code 卡片。
+            // 真人消息与系统回执原样保留（用户可能真的贴了代码块）。
+            const content = input.senderKind === 'employee' ? stripEmptyCodeFences(rawContent) : rawContent
             if (content === '') throw new Error('[dasep-storage] 聊天消息不能为空')
             const contentMax = Math.min(Math.max(contentMaxCharsOption?.() ?? CONTENT_MAX_DEFAULT, 200), 8000)
             if (content.length > contentMax) throw new Error(`[dasep-storage] 聊天消息超长（上限 ${contentMax} 字）`)

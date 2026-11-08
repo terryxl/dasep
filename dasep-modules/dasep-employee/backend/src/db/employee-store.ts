@@ -231,6 +231,65 @@ async function claimRosterName(db: IAppDb, kind: 'employee' | 'team', name: stri
     await db.exec('INSERT OR IGNORE INTO dasep_roster_name (kind, name, id) VALUES (?, ?, ?)', [kind, name, ownerId])
 }
 
+/**
+ * 名称 / 昵称查重（2026-11-08 用户口径「数字员工保存的时候，名称与昵称要查重」）。
+ *
+ * 群聊里名字和昵称都能直接喊人（见 domain/chat-router.ts#parseMentions 的句首裸称呼），
+ * 所以它们实际是**同一个寻址命名空间**：A 的昵称撞 B 的名字、或两人昵称相同，都会让
+ * 「叫小丽」不知道该唤醒谁。此前只有 name 走 `dasep_roster_name`（且只管删除后不复用），
+ * 昵称完全不查、在职员工同名也不查 —— 保存时静默通过，运行时路由才出错。
+ *
+ * 校验口径：
+ *   - 名称与昵称两两互查（name↔name / name↔nick / nick↔name / nick↔nick）；
+ *   - 自己除外（编辑自身放行）；自己的 name === 自己的 nickname 允许（展示层已去重）；
+ *   - 团队名、已删除名称的永久占用同样算冲突（员工/团队共用命名空间）；
+ *   - 英文大小写不敏感，中文按 trim 后原样比较；
+ *   - 禁用中的员工也算占用（随时可能重新启用，不能让名字漂移）。
+ *
+ * 放在 DAO 而不是某个 RPC：改名弹层、设置弹层、市场模板采纳、内置 Lead 装配
+ * 全都走 employeeStore.upsert，单点校验才不会漏入口。
+ */
+function normEmployeeLabel(s: string): string {
+    return s.trim().toLowerCase()
+}
+
+async function assertEmployeeNamesAvailable(
+    db: IAppDb,
+    id: string,
+    name: string,
+    nickname: string | null,
+): Promise<void> {
+    const candidates: { label: string; key: string; field: string }[] = [
+        { label: name, key: normEmployeeLabel(name), field: '名称' },
+    ]
+    const nick = (nickname ?? '').trim()
+    if (nick !== '' && normEmployeeLabel(nick) !== normEmployeeLabel(name)) {
+        candidates.push({ label: nick, key: normEmployeeLabel(nick), field: '昵称' })
+    }
+    const [employeeRows, teamRows, claimRows] = await Promise.all([
+        db.query<{ name: string; nickname: string | null }>('SELECT name, nickname FROM dasep_employee WHERE id <> ?', [id]),
+        db.query<{ name: string }>('SELECT name FROM dasep_team'),
+        db.query<{ name: string; kind: string }>('SELECT name, kind FROM dasep_roster_name'),
+    ])
+    const occupied = new Map<string, string>()
+    for (const r of employeeRows) {
+        occupied.set(normEmployeeLabel(r.name), `员工「${r.name}」的名称`)
+        const k = normEmployeeLabel(r.nickname ?? '')
+        if (k !== '') occupied.set(k, `员工「${r.name}」的昵称`)
+    }
+    for (const r of teamRows) occupied.set(normEmployeeLabel(r.name), `团队「${r.name}」的名称`)
+    for (const r of claimRows) {
+        const label = r.kind === 'employee' ? '已删除员工的名称' : '已删除团队的名称'
+        occupied.set(normEmployeeLabel(r.name), `${label}（永久占用）`)
+    }
+    for (const c of candidates) {
+        const hit = occupied.get(c.key)
+        if (hit !== undefined) {
+            throw new Error(`[dasep-storage] ${c.field}「${c.label}」与${hit}重复，请更换（名称与昵称共用命名空间）`)
+        }
+    }
+}
+
 /** 创建员工 DAO（宿主/模块开库 + ensure 后调用一次，进程级单例）。 */
 export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IEmployeeStore {
     async function readDetail(id: string): Promise<EmployeeDetail | undefined> {
@@ -264,6 +323,9 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
             const role = input.role !== undefined ? input.role : (prev?.role ?? null)
             // 昵称：显式传（含 null=清空）覆盖；未传保留旧值；新员工默认 null。
             const nickname = input.nickname !== undefined ? (input.nickname ?? null) : (prev?.nickname ?? null)
+            // 名称/昵称查重：必须在**合并后的最终值**上判（改名弹层只传 id+name，
+            // 此时 nickname 来自 prev，也要一起参与冲突检查）。
+            await assertEmployeeNamesAvailable(db, id, name, nickname)
             const persona = input.persona !== undefined ? input.persona : (prev?.persona ?? null)
             // model：显式传（含 ''=未设置）覆盖；未传保留旧值；新员工默认 ''=未设置（装配用「模型与智能」默认模型）
             const model = input.model !== undefined ? input.model : (prev?.model ?? '')

@@ -40,6 +40,9 @@ dasep-saas/*.log
 .wb-tmp/
 artifacts/
 
+# Playwright E2E 失败现场（截图 / trace / error-context）
+test-results/
+
 # IDE
 .vscode/*
 !.vscode/settings.json

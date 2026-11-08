@@ -1035,16 +1035,25 @@
 }
 /* 「模型回复」正文容器（2026-11-06 二次定版）：折叠态改为渲染前按行截断（对齐 DiffBody，
    不再 CSS overflow:hidden 硬裁 —— 硬裁会切断代码块边框，用户截图实锤）。
-   .replyClip 已废弃删除；以下 .replyExpanded 必须写在 .thinkingDetail 之后以覆盖其 max-height。 */
+   .replyClip 已废弃删除。
+   2026-11-08 定版：折叠态正文已按行截断（StepRow REPLY_CLIP_LINES=24），自然高度即所见 ——
+   用 .replyWrap .replyMarkdown 双类覆盖 .thinkingDetail 的 110px 限高，**默认不出滚动条**；
+   点「… 其余 N 行」展开后才限高 + 内部滚动条（.replyMarkdown.replyExpanded 三类，
+   特异性压过上面的去限高规则）。 */
 .replyWrap {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   width: 100%;
 }
-/* 展开后保持固定高度 + 内部滚动条（不撑高）。 */
-.replyExpanded {
-  max-height: 220px;
+/* 折叠态（默认）：去限高、不出滚动条（覆盖 .thinkingDetail 的 max-height:110px/overflow-y:auto）。 */
+.replyWrap .replyMarkdown {
+  max-height: none;
+  overflow: visible;
+}
+/* 点「… 其余 N 行」展开后：全文 + 固定限高 + 内部滚动条（不撑高）。 */
+.replyWrap .replyMarkdown.replyExpanded {
+  max-height: min(560px, 70vh);
   overflow-y: auto;
   width: 100%;
   scrollbar-width: thin;

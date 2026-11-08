@@ -19,7 +19,7 @@
  * 「更多配置」长条（默认折叠隐藏），仅 名称 / 昵称 / 角色描述 / Persona 常显。
  * 头像默认不选 ⇒ 提交时随机取一个（前端兜底，见 saveWizard 的 finalAvatar）。
  */
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { MultiSelectDropdown, toast, useSlashSkills } from '@dasep-ai/component'
 import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
@@ -132,12 +132,14 @@ function normalizeCapForUi(ids: readonly string[] | null | undefined): string[] 
   return out
 }
 
-export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
+export default function EmployeeWizard({ editEmp, rpc, onSaved, employees = [] }: {
   /** null = 新建；否则为编辑目标（预填表单）。 */
   editEmp: EmployeeDetail | null
   rpc: EmployeeRpc
   /** 保存成功（upsert 已落库）；tryChat=true 表示「保存后立即试聊」，父级负责开单聊。 */
   onSaved: (emp: EmployeeDetail, tryChat: boolean) => void
+  /** 在职员工列表：保存前即时查「名称/昵称」重复（后端 DAO 还有一道硬校验）。 */
+  employees?: ReadonlyArray<Pick<EmployeeDetail, 'id' | 'name' | 'nickname'>>
 }) {
   const [wizardBusy, setWizardBusy] = useState(false)
   const [wizardError, setWizardError] = useState<string | null>(null)
@@ -168,6 +170,31 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   // 记忆）默认隐藏，点长条展开；与「创建群聊」同款交互。
   const [moreOpen, setMoreOpen] = useState(false)
 
+  /**
+   * 名称 / 昵称查重（2026-11-08 用户口径）：群里名字和昵称都能直接喊人，两者共用
+   * 一个寻址命名空间 —— A 的昵称撞 B 的名字、或两人昵称相同，都会让「叫小丽在不在」
+   * 不知道该唤醒谁。前端即时提示（改完输入框立刻可见），后端 DAO 还有一道硬校验
+   * （改名弹层 / 设置弹层 / 市场模板都走同一条 upsert，不会被绕过）。
+   * 自己除外；自己的名称 === 自己的昵称允许（展示层 employeeDisplayName 已去重）。
+   */
+  const dupError = useMemo(() => {
+    const norm = (s: string): string => s.trim().toLowerCase()
+    const name = norm(wName)
+    const nick = norm(wNickname)
+    for (const e of employees) {
+      if (e.id === editEmp?.id) continue
+      const ownerName = norm(e.name ?? '')
+      const ownerNick = norm(e.nickname ?? '')
+      if (name !== '' && (name === ownerName || name === ownerNick)) {
+        return `名称「${wName.trim()}」与员工「${e.name}」的名称/昵称重复，请更换`
+      }
+      if (nick !== '' && nick !== name && (nick === ownerName || nick === ownerNick)) {
+        return `昵称「${wNickname.trim()}」与员工「${e.name}」的名称/昵称重复，请更换`
+      }
+    }
+    return null
+  }, [wName, wNickname, employees, editEmp?.id])
+
   // S18b 模型选项：弹窗挂载时才直读 DSH 模型目录（失败降级为空 → 仅显示默认）。
   const modelOptions = useModelOptions()
 
@@ -179,6 +206,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
   /** 保存向导（upsert 服务端二次校验：skill 引用硬拒 / 名字复用 / model 格式）；tryChat=保存后立即试聊。 */
   const saveWizard = async (tryChat: boolean) => {
     if (wizardBusy) return
+    if (dupError !== null) { setWizardError(dupError); return }
     setWizardBusy(true)
     setWizardError(null)
     try {
@@ -224,7 +252,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
         <button
           type="button"
           className={styles.headAction}
-          disabled={wizardBusy || wName.trim() === ''}
+          disabled={wizardBusy || wName.trim() === '' || dupError !== null}
           onClick={() => void saveWizard(false)}
         >
           {wizardBusy ? '保存中…' : '保存'}
@@ -236,11 +264,11 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
         {/* 名称 + 昵称：同一行左右两栏（2026-10-30 用户口径「他俩一行显示」） */}
         <div className={styles.wizardRow}>
           <label className={styles.pubField}>
-            <span className={styles.pubLabel}>名称（必填；团队/员工共用命名空间，删除后不复用）</span>
+            <span className={styles.pubLabel}>名称（必填；名称/昵称与团队共用命名空间，不可重复，删除后不复用）</span>
             <input className={styles.pubInput} value={wName} placeholder="如：线下推广专员" onChange={(e) => setWName(e.target.value)} />
           </label>
           <label className={styles.pubField}>
-            <span className={styles.pubLabel}>昵称（可空；聊天里可直接喊，不必 @）</span>
+            <span className={styles.pubLabel}>昵称（可空且唯一；放到句首可直接唤醒，不必 @）</span>
             <input className={styles.pubInput} value={wNickname} placeholder="如：小推" onChange={(e) => setWNickname(e.target.value)} />
           </label>
         </div>
@@ -382,7 +410,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved }: {
           </div>
         )}
 
-        {wizardError !== null && <div className={styles.chatError}>{wizardError}</div>}
+        {(wizardError ?? dupError) !== null && <div className={styles.chatError}>{wizardError ?? dupError}</div>}
         </div>
       </div>
     </aside>

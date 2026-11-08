@@ -8,6 +8,9 @@
 
 // ── 图标库（全部导出：ICONS 映射 + 每个 Icon* 组件 + Svg 封装） ──
 export * from './components/icons.tsx'
+// 聊天页右侧分屏预览的专题线条图标（2026-11-08 从壳 pages/Chat.tsx 收归本包；
+// 16 视口 / 14px 固定尺寸，与上面的通用 24 视口图标是两套口径，命名带 ChatPane 前缀防撞）。
+export * from './components/chatPaneIcons.tsx'
 
 // ── 通用弹层 ──
 export { default as ConfirmDialog } from './components/ConfirmDialog.tsx'

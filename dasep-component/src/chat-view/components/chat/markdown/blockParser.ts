@@ -137,7 +137,12 @@ export function parseBlocks(text: string): Block[] {
         i++;
       }
       i++; // 跳过闭合围栏
-      out.push({ t: "code", lang, code: buf.join("\n") });
+      // 2026-11-08：空代码块不渲染。模型常在回复末尾多吐一个孤立的 ```（或把「思考」
+      // 写成空围栏），旧逻辑照样产出 code 块 → 群里冒出只有行号 1 的空 code 卡片；
+      // 未闭合的孤立围栏同样会走到这里（buf 为空），一并吞掉。
+      // 有内容的代码块（含带语言标记的）原样保留，不影响正常使用。
+      const code = buf.join("\n");
+      if (code.trim() !== "") out.push({ t: "code", lang, code });
       continue;
     }
     const mathFence = /^\$\$\s*$/.exec(t);
