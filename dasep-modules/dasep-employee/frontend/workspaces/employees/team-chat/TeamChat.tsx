@@ -23,9 +23,12 @@
  * ⚠️ 群聊消息**纯文本**：不套「思考执行中…」流式瞬态（那是 DSH 会话的流式能力，群聊消息落 SQLite）；
  * 但**唤醒占位**照出（2026-10-31）：群里 @/喊了某员工（或无 @ 投 Lead）→ 消息落库投喂后，
  * 该员工在时间线上「最后一条真人消息之后还没有发言」期间，聊天底部显示其头像+名字+
- * 「准备中…」占位行（数据源 = teamChatRunning 的 TTL 运行登记）。
- * 显隐节奏（2026-11-08 对齐主程序）：延迟 600ms 渐入显示；员工回复落地后占位先保留
- * （收尾），等内容全部渲染完 + 视口贴底再消失 —— 不再「回复一到占位瞬间蒸发」。
+ * 「准备中…」占位行。
+ * 快速识别（2026-11-08 用户口径）：占位**不等后端运行登记** —— 发送瞬间就用本地成员表
+ * 做同样的点名预测（显式 @ > 句首昵称/名字 > 引用），先立即把头像+名字画出来（带渐入），
+ * 后端 running 登记到位后无缝接管；无本地命中（如投 Lead）才等登记，不瞎猜。
+ * 显隐节奏（2026-11-08）：员工回复落地后占位先保留（收尾），等内容全部渲染完 + 视口贴底
+ * 再消失 —— 不再「回复一到占位瞬间蒸发」。
  *
  * 附件：与单聊同一条暂存通路（useChatAttachments 按群聊分桶 + ComposerAttachments 横条）。
  * ⚠️ 群聊消息落 SQLite 纯文本（无 DSH 会话上传通路），发送时附件转「📎 名称 (大小)」
@@ -183,6 +186,78 @@ function teamChainEntriesOf(msgs: readonly TeamChatChainMessageWire[]) {
 /** 待发送附件 → 附件文本行（📎 名称 (大小)；落 SQLite 纯文本的临时形态）。 */
 function attachmentLines(names: readonly { name: string; size: number }[]): string {
     return names.map((a) => `📎 ${a.name} (${fmtSize(a.size)})`).join('\n')
+}
+
+/** 乐观唤醒预测的目标（单命中才有意义；多目标会被后端拦截，不预测）。 */
+interface OptimisticWake {
+    employeeId: string
+    /** 预测时刻（毫秒）：回复晚于它 / 超时 / running 登记到位 → 撤掉乐观行。 */
+    at: number
+}
+
+/**
+ * 唤醒目标的本地预测（2026-11-08「快速识别」口径）。
+ *
+ * 与后端 L0 判定链**同序同则**（domain/team-router.ts#resolveL0）：
+ *   ① 显式 `@名字/@昵称`（正文任意位置）；② 句首裸称呼（昵称/名字，只认前面几个字，
+ *   句中提及忽略）；③ 引用块的发送者命中成员表。
+ *
+ * 只在**唯一命中**时返回目标 —— 多目标会被后端多目标拦截（谁都不派），预测了反而说谎；
+ * 无命中（大概率投 Lead / Router）返回空数组，占位行等后端 running 登记再出，不瞎猜。
+ * 注意 `body` 必须是**剥掉引用块后的正文**（与后端 mentionBody 同口径，摘录里的名字不参与）。
+ */
+function predictWakeTarget(
+    body: string,
+    quotes: readonly QuoteRef[],
+    members: readonly { id: string; name: string; nickname?: string | null; avatar?: string | null }[],
+): OptimisticWake | null {
+    if (members.length === 0) return null
+    /** 别名（名字 + 昵称）→ 成员 id；最长名优先（与后端 parseMentions 同口径）。 */
+    const aliasToId = new Map<string, string>()
+    for (const m of members) {
+        const name = m.name.trim()
+        if (name !== '' && !aliasToId.has(name)) aliasToId.set(name, m.id)
+        const nick = (m.nickname ?? '').trim()
+        if (nick !== '' && !aliasToId.has(nick)) aliasToId.set(nick, m.id)
+    }
+    if (aliasToId.size === 0) return null
+    const names = [...aliasToId.keys()].sort((a, b) => b.length - a.length)
+    const hits = new Set<string>()
+    const pushByAlias = (alias: string) => {
+        const id = aliasToId.get(alias)
+        if (id !== undefined) hits.add(id)
+    }
+    // ① 显式 @（与后端同一正则：@ 前不得是 @，@ 后至少一个词字符）
+    for (const m of body.matchAll(/(?<!@)@([\p{L}\p{N}_-]+)/gu)) {
+        const frag = m[1] as string
+        for (const alias of names) {
+            if (frag.startsWith(alias)) {
+                pushByAlias(alias)
+                break // 一个 @ 片段只认一个名字（避免前缀级联）
+            }
+        }
+    }
+    // ② 句首裸称呼（只认开头的字；`小丽在不在` 命中「小丽」）
+    if (hits.size === 0) {
+        const head = body.trimStart()
+        for (const alias of names) {
+            if (head.startsWith(alias)) pushByAlias(alias)
+        }
+    }
+    // ③ 引用块的发送者命中成员表（引用卡记的是展示名快照：名字 / 昵称 / 昵称（名字）都能对上）
+    if (hits.size === 0) {
+        for (const q of quotes) {
+            const src = (q.sourceLabel ?? '').trim()
+            if (src === '') continue
+            const hit = members.find(
+                (m) => m.name === src || (m.nickname ?? '').trim() === src || employeeDisplayName(m, m.name) === src,
+            )
+            if (hit !== undefined) hits.add(hit.id)
+        }
+    }
+    // 多目标 = 后端会拦截（谁都不派），不做预测；空 = 交给后端登记
+    if (hits.size !== 1) return null
+    return { employeeId: [...hits][0]!, at: Date.now() }
 }
 
 export interface TeamChatProps {
@@ -638,6 +713,13 @@ export function TeamChat(props: TeamChatProps) {
      * 且 10 分钟 TTL 的 running 近似值会把已答完的当成还在跑（用户提过的误拦 bug）。
      * 红线：群聊永不因「有人在跑」就拦截普通消息。
      */
+    /**
+     * 乐观唤醒行（2026-11-08「快速识别」）：发送瞬间就画头像+名字，不等后端运行登记
+     * （登记要等 teamChatSend 走完路由/投喂全程，秒级延迟 = 用户看到的空白等待）。
+     * 撤掉时机：员工已回复（时间线出现该 id 的消息）/ running 登记接管 / 45s 兜底 / 发送失败。
+     */
+    const [optimisticRuns, setOptimisticRuns] = useState<OptimisticWake[]>([])
+
     const sendNow = (composed?: string) => {
         const text = (composed ?? chat.draft).trim()
         const att = attachments.items
@@ -645,28 +727,64 @@ export function TeamChat(props: TeamChatProps) {
         const attBlock = attachmentLines(att)
         const raw = text !== '' && attBlock !== '' ? `${text}\n${attBlock}` : (text !== '' ? text : attBlock)
         const body = encodeQuotes(quotes, raw)
+        // 发送前先预测（正文剥引用块，与后端 mentionBody 同口径）；命中即画占位，零等待。
+        const wake = predictWakeTarget(splitQuotes(body).body, quotes, members ?? [])
+        if (wake !== null) setOptimisticRuns((cur) => [...cur.filter((o) => o.employeeId !== wake.employeeId), wake])
         void chat.send(body).then((ok) => {
             if (ok) {
                 chat.setDraft('')
                 setQuotes([])
                 attachments.clear()
                 // 投喂登记即时可见：send 返回时后端已完成落板/投喂（runningTurns 已登记），
-                // 立刻刷新 running 让唤醒占位行马上出现（不等 3s 心跳）。
+                // 立刻刷新 running 让真实占位行接管乐观行（不等 3s 心跳）。
                 chat.refreshRunning()
+            } else {
+                // 发送失败：后端根本没派活，乐观行必须撤，否则对着空气「准备中」。
+                if (wake !== null) setOptimisticRuns((cur) => cur.filter((o) => o.employeeId !== wake.employeeId))
             }
         })
     }
 
     /**
-     * 唤醒占位行显隐节奏（2026-11-08 对齐主程序口径，用户定版）：
-     *  - **延迟显示**：占位出现前先等 600ms（短回复不闪占位）；真正渲染时带渐入动画
-     *    （.pendingRow 的 pendingIn keyframes），不再是「突然蹦出来」；
-     *  - **延迟隐藏**：员工回复落进时间线（pendingRuns 清空）那一刻占位**不立刻消失** ——
+     * 等待行 = 真实运行登记（pendingRuns）∪ 乐观预测行（optimisticRuns 未被接管的）。
+     * 乐观行撤掉时机：员工已回复（时间线出现该 id 的晚于预测时刻的消息）/ running 登记接管 /
+     * 45s 兜底超时（后端拦截、路由失败等都不会有回复，不能永远挂着）。
+     */
+    const waitRows = useMemo<TeamChatRunningWire[]>(() => {
+        const realIds = new Set(pendingRuns.map((r) => r.employeeId))
+        const now = Date.now()
+        const extra = optimisticRuns
+            .filter((o) => !realIds.has(o.employeeId) && now - o.at < 45_000)
+            .map((o): TeamChatRunningWire => ({ teamId, employeeId: o.employeeId, sessionId: '', startedAt: o.at, isLead: false, queued: 0 }))
+        return extra.length === 0 ? pendingRuns : [...pendingRuns, ...extra]
+    }, [pendingRuns, optimisticRuns, teamId])
+
+    /** 乐观行清账：回复落地 / 登记接管 / 超时的行从 optimisticRuns 里撤掉（waitRows 已过滤显示）。 */
+    useEffect(() => {
+        if (optimisticRuns.length === 0) return
+        const realIds = new Set(pendingRuns.map((r) => r.employeeId))
+        const now = Date.now()
+        setOptimisticRuns((cur) => {
+            const next = cur.filter(
+                (o) =>
+                    !realIds.has(o.employeeId) &&
+                    now - o.at < 45_000 &&
+                    !chat.messages.some((m) => m.senderKind === 'employee' && m.senderId === o.employeeId && m.createdAt >= o.at),
+            )
+            return next.length === cur.length ? cur : next
+        })
+    }, [pendingRuns, chat.messages])
+
+    /**
+     * 唤醒占位行显隐节奏（2026-11-08 二次定版，用户口径「先把头像名字显示出来」）：
+     *  - **立即显示**：等待行一出现就渲染（PENDING_SHOW_DELAY_MS=0），不再空白等后端登记；
+     *    渐入动画保留（.pendingRow 的 pendingIn keyframes），不「突然蹦出来」；
+     *  - **延迟隐藏**：员工回复落进时间线（waitRows 清空）那一刻占位**不立刻消失** ——
      *    先保留原占位行（drainRows），等内容全部渲染完 + 视口贴底（ResizeObserver 贴底
      *    兜底 + 消息停变 500ms 结算），再收掉。这样回复长内容/图片加载期间不会出现
      *    「占位没了、新消息还在半屏外」的断层。
      */
-    const PENDING_SHOW_DELAY_MS = 600
+    const PENDING_SHOW_DELAY_MS = 0
     const PENDING_HIDE_SETTLE_MS = 500
 
     const [pendingShown, setPendingShown] = useState(false)
@@ -674,25 +792,29 @@ export function TeamChat(props: TeamChatProps) {
     const [drainRows, setDrainRows] = useState<TeamChatRunningWire[]>([])
     const shownPendingRef = useRef<TeamChatRunningWire[]>([])
 
-    /** 占位 key：延迟显示计时只认「谁在等待」的组合，不因轮询心跳刷新而重置。 */
-    const pendingKey = pendingRuns.map((r) => r.employeeId).join(',')
+    /** 占位 key：计时只认「谁在等待」的组合，不因轮询心跳刷新而重置。 */
+    const pendingKey = waitRows.map((r) => r.employeeId).join(',')
 
     useEffect(() => {
-        if (pendingRuns.length === 0) {
+        if (waitRows.length === 0) {
             setPendingShown(false)
+            return
+        }
+        if (PENDING_SHOW_DELAY_MS <= 0) {
+            setPendingShown(true)
             return
         }
         setPendingShown(false)
         const t = window.setTimeout(() => setPendingShown(true), PENDING_SHOW_DELAY_MS)
         return () => window.clearTimeout(t)
-        // pendingRuns 每次心跳都换引用；这里只认员工组合。
+        // waitRows 每次心跳都换引用；这里只认员工组合。
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pendingKey])
 
     /** 回复落地 → 占位转入收尾保留（drain）；新一轮等待开始 → 清掉残留。 */
     useEffect(() => {
-        if (pendingRuns.length > 0) {
-            shownPendingRef.current = pendingRuns
+        if (waitRows.length > 0) {
+            shownPendingRef.current = waitRows
             setDrainRows([])
             return
         }
@@ -702,7 +824,7 @@ export function TeamChat(props: TeamChatProps) {
             shownPendingRef.current = []
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [pendingRuns])
+    }, [waitRows])
 
     /** 收尾结算：消息（内容）停变 PENDING_HIDE_SETTLE_MS 且期间已贴底 → 收掉占位。 */
     useEffect(() => {
@@ -747,6 +869,38 @@ export function TeamChat(props: TeamChatProps) {
         if (el) el.scrollIntoView({ block: 'end' })
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pendingShown, drainRows.length > 0])
+
+    /**
+     * 切群重置贴底状态（2026-11-08 修「点进群聊还是不在最底部」）：
+     * followRef / nearBottomRef 是**跨群存活**的 ref —— 在 A 群向上翻过历史（follow=false），
+     * 切进 B 群后 hook 的滚底 effect 和 ResizeObserver 全被这组旧值拦住，进群就停在中途。
+     * 点进一个群聊 = 一次全新的「看最新」，贴底状态必须归零。
+     */
+    useEffect(() => {
+        nearBottomRef.current = true
+        chat.followRef.current = true
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [teamId])
+
+    /**
+     * 首屏落地强制贴底（2026-11-08 二次修复，不看 followRef）：
+     * load() 完成那刻消息一次性挂载，但 Markdown 里的图片是异步加载、字体/高亮还会让行高
+     * 后续增长 —— hook 的滚底 effect 只在条数变化瞬间跑一次，之后全靠 ResizeObserver 兜底；
+     * 而 RO 只在「nearBottom=true」时才动视口。这里在每次 load 完成（进群/切群）时直接把
+     * 滚动区摁到最底部并重置贴底标记，保证「点进来 = 在最下面」。
+     */
+    const wasLoadingRef = useRef(false)
+    useEffect(() => {
+        if (wasLoadingRef.current && !chat.loading) {
+            const el = scrollRef.current
+            if (el !== null) {
+                el.scrollTop = el.scrollHeight
+                nearBottomRef.current = true
+                chat.followRef.current = true
+            }
+        }
+        wasLoadingRef.current = chat.loading
+    }, [chat.loading])
 
     return (
         <div className={styles.chatWrap}>
@@ -1101,10 +1255,11 @@ export function TeamChat(props: TeamChatProps) {
                         </div>
                     )
                 })}
-                {/* 唤醒占位行（2026-10-31 → 2026-11-08 显隐节奏对齐主程序）：与单聊 pendingRow 同款范式
+                {/* 唤醒占位行（2026-10-31 → 2026-11-08 快速识别）：与单聊 pendingRow 同款范式
                     （chat-messages.module.scss 同一套类，渐入动画 shared）。头像 + 名字（含昵称）+ 呼吸点 +
-                    「准备中…」；出现前延迟 600ms；员工回复落地后先保留（收尾）等内容渲染完 + 贴底再消失。 */}
-                {(pendingShown ? pendingRuns : drainRows).map((r) => {
+                    「准备中…」；数据源 = 本地点名预测（发送瞬间先画，零等待）∪ 后端 running 登记接管；
+                    员工回复落地后先保留（收尾）等内容渲染完 + 贴底再消失。 */}
+                {(pendingShown ? waitRows : drainRows).map((r) => {
                     const mem = (members ?? []).find((m) => m.id === r.employeeId)
                     const name = mem?.name ?? '成员'
                     const nick = mem?.nickname ?? null
@@ -1127,8 +1282,9 @@ export function TeamChat(props: TeamChatProps) {
                                     {r.isLead ? '分析分派中…' : '准备中…'}
                                     {r.queued > 0 && <span className={styles.tmQueueHint}>（还有 {r.queued} 条排队）</span>}
                                     {/* 群聊叫停（2026-11-06 方案 A·③）：打断该员工当前轮 ——
-                                        部分已聚合回复照常进群 + turn/end aborted 落「回复中断」状态行。 */}
-                                    {chat.canStopRunning && (
+                                        部分已聚合回复照常进群 + turn/end aborted 落「回复中断」状态行。
+                                        乐观预测行（sessionId 为空 = 后端还没登记）没有可打断的轮，不出停止钮。 */}
+                                    {chat.canStopRunning && r.sessionId !== '' && (
                                         <button
                                             type="button"
                                             className={msg.aiAct}

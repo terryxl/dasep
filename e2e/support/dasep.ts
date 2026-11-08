@@ -167,9 +167,9 @@ export const api = {
   removeTeam: (request: APIRequestContext, id: string) =>
     rpc<{ removed: boolean }>(request, 'teamRemove', { id }),
   addTeamMember: (request: APIRequestContext, teamId: string, employeeId: string) =>
-    rpc<TeamWire>(request, 'teamAddMember', { teamId, employeeId }),
+    rpc<TeamWire>(request, 'teamAddMember', { teamId, member: { memberType: 'employee', employeeId } }),
   removeTeamMember: (request: APIRequestContext, teamId: string, employeeId: string) =>
-    rpc<TeamWire>(request, 'teamRemoveMember', { teamId, employeeId }),
+    rpc<TeamWire>(request, 'teamRemoveMember', { teamId, memberType: 'employee', refId: employeeId }),
 
   listTasks: (request: APIRequestContext, teamId: string) =>
     rpc<TaskWire[]>(request, 'taskList', { teamId }),
@@ -185,6 +185,13 @@ export const api = {
     rpc<TaskWire>(request, 'taskUpdate', { id, expectedRevision, patch }),
   removeTask: (request: APIRequestContext, id: string) =>
     rpc<{ removed: boolean }>(request, 'taskRemove', { id }),
+  /** 叫停（真人侧）：终态置 completed + cancelledAt，并把原因投给负责人任务会话。 */
+  cancelTask: (request: APIRequestContext, id: string, expectedRevision: number, reason?: string) =>
+    rpc<{ task: TaskWire; notified: boolean; cancelledTurn: boolean }>(request, 'taskCancel', {
+      id,
+      expectedRevision,
+      ...(reason === undefined ? {} : { reason }),
+    }),
   pendingSummary: (request: APIRequestContext) =>
     rpc<{ dispatch: number; ask: number; approval: number; review: number; degraded?: boolean }>(
       request,
@@ -281,7 +288,9 @@ export async function createTestTeam(
 ): Promise<TeamWire> {
   return api.upsertTeam(request, {
     name: uniqueName(namePrefix),
-    members: employeeIds,
+    // 成员必须写成 `{memberType:'employee', employeeId}`：服务端 `assertMemberRefs()`
+    // 按 memberType 分支，字符串会被当成「真人」并要求 userId（见 employee-store.ts:532-541）。
+    members: employeeIds.map((id) => ({ memberType: 'employee' as const, employeeId: id })),
   })
 }
 

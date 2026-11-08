@@ -510,7 +510,6 @@ export default function Employees() {
             employee={chatEmp}
             rpc={rpc}
             onRenameEmployee={chatEmp !== null ? () => setRenameFor(chatEmp) : undefined}
-            mentionCandidates={employees ?? []}
           />
         </Suspense>
       )}
@@ -588,7 +587,6 @@ export default function Employees() {
               rpc={rpc}
               taskId={taskChat.taskId}
               onClose={() => setTaskChat(null)}
-              mentionCandidates={employees ?? []}
             />
           </Suspense>
         ) : (

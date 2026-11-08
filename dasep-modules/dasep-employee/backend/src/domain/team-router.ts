@@ -3,10 +3,11 @@
  *
  * 口径（2026-11-07 用户确认，对齐 grokbot 的显式寻址）：
  *
- *   判定顺序（先命中先赢，绝不并列）：
+ *   判定顺序（先命中先赢，绝不并列；2026-11-08 用户定版）：
  *     ① 显式 `@`（可多个 → 拦截，不拆分）—— 人当场敲下的指派，意图最强
- *     ② 引用回复（无任何点名时才生效；引用 A 又 @B = 派给 B，引用不参与路由）
- *     ③ 裸称呼（群里直接喊名字/昵称，等价 @；显式 @ 与引用在场时都让位）
+ *     ② 裸称呼（句首直接喊名字/昵称，等价 @；2026-11-08 升到引用之上：
+ *        「引用了 A 的消息、但句首喊的是 B」→ 派 B，引用只是上下文）
+ *     ③ 引用回复（无任何点名时才生效；引用谁就回谁）
  *     ④ 状态类（进度/还在/忙/好了吗…）：严格模式关闭时由**助理直答**，不惊动任何员工
  *     ⑤ Router L1（极简模型判归属）：以上都没命中、且**像在派活**时才用
  *
@@ -150,15 +151,17 @@ export function looksLikeTask(text: string): boolean {
 /**
  * L0 判定链（纯函数）。
  *
- * 优先级（2026-11-07 用户确认；顺序即契约，改动前先跑一遍三种组合的断言）：
+ * 优先级（2026-11-08 用户定版；顺序即契约，改动前先跑一遍组合断言）：
  *   ① **显式 @** → 点名（多个由调用方拦截，不拆分）
- *   ② **引用**命中花名册 → 按引用对象续轮（仅在无显式 @ 时生效；见 `mixedWithQuote`）
- *   ③ **裸称呼**（喊名字/昵称）→ 等价点名；显式 @ 与引用在场时都让位
+ *   ② **裸称呼**（句首喊名字/昵称）→ 等价点名；2026-11-08 升到引用之上：
+ *      引用 A 又句首喊 B = 派 B（@ / 句首称呼都是人当场敲的指派，引用只是上下文）
+ *   ③ **引用**命中花名册 → 按引用对象续轮（仅在无任何点名时生效）
  *   ④ **状态类**（严格模式关闭时）→ 助理直答
  *   ⑤ 都不中 → L1 Router
  *
- * 为什么 @ 最高（用户口径 2026-11-07）：`@` 是**人当场做的明确指派**，动作意图最强；
- * 引用只是「在说哪句话」的上下文。若让引用盖过 @，等于把人手上刚敲的指派悄悄改成另一个人。
+ * 为什么 @ / 句首称呼最高（用户口径 2026-11-07/11-08）：它们是**人当场敲下的明确指派**，
+ * 动作意图最强；引用只是「在说哪句话」的上下文。若让引用盖过点名，等于把人手上刚敲的
+ * 指派悄悄改成另一个人。
  *
  * @param text      去掉引用块后的正文（引用摘录里的名字不该参与 @ 解析）
  * @param mentions  已由 `parseMentions` 解析出的点名（`explicit` 区分显式 @ 与裸称呼）
@@ -176,20 +179,21 @@ export function resolveL0(input: {
     const { text, mentions, quotes, roster, strict } = input
     const explicitHits = mentions.filter((m) => m.explicit === true).map((m) => ({ employeeId: m.employeeId, name: m.name }))
     const bareHits = mentions.filter((m) => m.explicit !== true).map((m) => ({ employeeId: m.employeeId, name: m.name }))
-    // ① 显式 @ 最高优先（用户口径「@ > 引用」）：@ 是人当场做的指派。
+    // ① 显式 @ 最高优先（用户口径「@ > 一切」）：@ 是人当场做的指派。
     //    引用了别人的气泡又 @ 另一个人 → 仍按 @ 走，只是补一句回执说明引用没参与路由。
     if (explicitHits.length > 0) {
         const quoted = resolveQuoteTargets(quotes, roster)
         const mixed = quoted.some((q) => !explicitHits.some((h) => h.employeeId === q.employeeId))
         return { kind: 'mention', targets: explicitHits, explicit: true, mixedWithQuote: mixed }
     }
-    // ② 引用回复（无显式 @ 时才生效）：引用谁就回谁 —— 对那条回答的追问。
-    const quoted = resolveQuoteTargets(quotes, roster)
-    if (quoted.length > 0) return { kind: 'quote', targets: quoted }
-    // ③ 裸称呼（喊名字 / 昵称）
+    // ② 裸称呼（句首喊名字 / 昵称）：2026-11-08 升到引用之上 ——「引用了小丽的消息、
+    //    但句首喊的是小东」→ 派小东；引用只当上下文，不参与指派。
     if (bareHits.length > 0) {
         return { kind: 'mention', targets: bareHits, explicit: false }
     }
+    // ③ 引用回复（无任何点名时才生效）：引用谁就回谁 —— 对那条回答的追问。
+    const quoted = resolveQuoteTargets(quotes, roster)
+    if (quoted.length > 0) return { kind: 'quote', targets: quoted }
     // ④ 状态类：严格模式关闭时由助理直答（严格模式打开 = 交给 L1 判）
     if (!strict && isStatusQuery(text)) return { kind: 'status' }
     // ⑤ 判不出来

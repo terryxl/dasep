@@ -165,7 +165,7 @@ function markRebuildSeen(sessionId: string): Set<string> {
  */
 const EmployeeChatMessages = lazy(() => import('./EmployeeChatMessages'))
 
-export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, onRenameEmployee, mentionCandidates }: {
+export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, onRenameEmployee }: {
   employeeId: string
   /** 当前员工详情（头部展示名字/在线状态；查不到时降级显示 id）。 */
   employee: EmployeeDetail | null
@@ -176,11 +176,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   onClose?: () => void
   /** 头部名字旁「编辑笔」回调（父级弹重命名对话框）；不传则不渲染笔。 */
   onRenameEmployee?: () => void
-  /**
-   * 单聊输入框的「喊人」候选（2026-10-30）：全部数字员工（父级传入，已排除本人）。
-   * 单聊里可以直接敲名字/昵称，不用打 `@` —— 打出前缀就弹层，选中即把名字整段补进输入框。
-   */
-  mentionCandidates?: ReadonlyArray<{ id: string; name: string; nickname?: string | null; role?: string | null }>
 }) {
   /** chatOpen 结果（含真实 DSH sessionId）；null = 尚未就绪或打开失败。这是「当前主线」。 */
   const [chatSession, setChatSession] = useState<EmployeeChatOpenResult | null>(null)
@@ -617,25 +612,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     </span>
   )
 
-  /** 点名字/头像 →「@ 员工」追加到输入框（若已有正文且末尾非空白，先补一个空格）。 */
-  /** `@`/裸名字提及候选（单聊 = 其他数字员工；「@」可省，直接敲名字也会弹）。
-   *  显示统一 `昵称（名字）`（2026-11-02），插入正文仍用**裸名字** —— 见 ComposerMentionItem.display。 */
-  const composerMentions = useMemo(
-    () => (mentionCandidates ?? []).filter((e) => e.id !== employeeId).map((e) => {
-      const nick = e.nickname !== null && e.nickname !== undefined ? e.nickname.trim() : ''
-      const label = nick !== '' ? nick : e.name
-      const display = employeeDisplayName(e, e.name)
-      return e.role !== null && e.role !== undefined && e.role !== ''
-        ? { key: e.id, label, display, hint: e.role }
-        : { key: e.id, label, display }
-    }),
-    [mentionCandidates, employeeId],
-  )
-
-  const mentionEmployee = useCallback((name: string) => {
-    setDraft((d) => (d.length > 0 && !/\s$/.test(d) ? `${d} @${name} ` : `${d}@${name} `))
-  }, [])
-
   /** 引用回复：把该条消息收进引用条（挂在输入盒上沿），重复引用不叠加、最多 6 条。 */
   const quoteReply = useCallback((q: QuoteRef) => {
     setQuotes((arr) => {
@@ -816,7 +792,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               // 下游按名字匹配的地方对不上，展示与提及键必须分开。
               executorMentionName={employee?.name ?? employeeId}
               executorAvatar={avatarNode}
-              onMention={mentionEmployee}
               onQuote={quoteReply}
               jump={quoteJump}
               onDelete={handleDeleteMessages}
@@ -854,7 +829,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           onClose: () => setQuotes((arr) => arr.filter((x) => quoteKeyOf(x) !== quoteKeyOf(q))),
           onJump: q.seq !== null ? () => jumpToQuote(q) : undefined,
         }))}
-        mentionItems={composerMentions}
       />
       )}
       {/* 任务列表浮动竖条（悬浮在聊天区右上；该员工跨群聊的当前任务） */}

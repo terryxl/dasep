@@ -298,6 +298,25 @@ test('TC-170 裸称呼也能派活；多名字拦下', () => {
   assert.match(formatMultiTargetHint(['小丽', '小东']), /只能指派一名员工/)
 })
 
+test('TC-172 句首裸称呼优先于引用（2026-11-08 用户口径：@ > 句首昵称/名字 > 引用）', () => {
+  // 引用了小丽的消息、但句首喊的是小东 → 派小东（引用只当上下文）
+  const m = parseMentions('小东在不在', rosterAll)
+  assert.equal(m.length, 1)
+  assert.equal(m[0].explicit, false)
+  const v = resolveL0({ text: '小东在不在', mentions: m, quotes: [{ sourceLabel: '小丽' }], roster: rosterAll, strict: false })
+  assert.equal(v.kind, 'mention')
+  if (v.kind === 'mention') {
+    assert.equal(v.explicit, false)
+    assert.equal(v.targets[0].employeeId, 'e_xiaodong')
+  }
+  // 句中提及不算点名：引用小丽 + 正文中间提到小东 → 仍按引用走（小丽接）
+  const m2 = parseMentions('按这个改一版，小东也看下', rosterAll)
+  assert.equal(m2.length, 0)
+  const v2 = resolveL0({ text: '按这个改一版，小东也看下', mentions: m2, quotes: [{ sourceLabel: '小丽' }], roster: rosterAll, strict: false })
+  assert.equal(v2.kind, 'quote')
+  if (v2.kind === 'quote') assert.equal(v2.targets[0].employeeId, 'e_xiaoli')
+})
+
 test('TC-171 状态类短句不派活；严格模式关闭时走 status 分支', () => {
   // 明确命中的状态句（忙不忙）→ true；祈使句（帮我整理进度表）→ false
   assert.equal(isStatusQuery('你们现在忙不忙'), true)

@@ -102,7 +102,7 @@ interface EmployeeChatMessagesProps {
   /** 执行者头像（已带 chatAvatar 样式的 ReactNode）；缺省时用默认头像兜底。 */
   executorAvatar?: ReactNode
   /** 点击头像/名字 →「@ 员工」追加到输入框。 */
-  onMention: (name: string) => void
+  onMention?: (name: string) => void
   /** 引用回复 → 交给 ChatPanel 挂到输入盒上沿的引用条。 */
   onQuote?: (q: QuoteRef) => void
   /** 从引用条点回原消息：按 seq（优先）/ messageId 定位并闪一下。 */
@@ -235,7 +235,7 @@ const MessageRow = memo(function MessageRow({
   /** 提及名（点名字/头像时插进输入框的那个 `@xxx`；与展示名分开）。 */
   executorMentionName: string
   executorAvatar: ReactNode
-  onMention: (name: string) => void
+  onMention?: (name: string) => void
   onQuote?: (q: QuoteRef) => void
   showThinking: boolean
   /** 最后一条 AI 消息且回合已结束仍无正文 → 气泡里按回复样式给 max-tokens 空回复说明（不再空白）。 */
@@ -402,7 +402,7 @@ const MessageRow = memo(function MessageRow({
   }
 
   /** 多选模式下名字/头像点击改为切换选中（普通模式保持 @ 员工）。 */
-  const mentionOrToggle = () => (selectionActive ? onToggle(msg.id) : onMention(executorMentionName))
+  const mentionOrToggle = () => (selectionActive ? onToggle(msg.id) : onMention?.(executorMentionName))
 
   return (
     <div className={rowClass} {...anchor} onClick={rowClick} style={rowClick ? { cursor: 'pointer' } : undefined}>
