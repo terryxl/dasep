@@ -21,7 +21,7 @@
  * 桌面与 IM 判出来的 intent 必须一样，才叫一条链路。
  */
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
-import { looksLikeTask } from './domain/index.ts'
+import { looksLikeTask, classifyIntent, GREETING_REPLY } from './domain/index.ts'
 import type { ITeamStore, ITaskBoardStore, IAuditStore, AuditEntry } from './domain/index.ts'
 import type { ILeadIntentStore } from './db/index.ts'
 import type { EmployeeSessionService } from './employee-session-service.js'
@@ -71,6 +71,8 @@ export interface DmChatResult {
     sessionId: string
     intent: 'task' | 'chat'
     taskId: string | null
+    /** 问候类（零模型）的通用回复；仅 greeting 分支非空，其余为 undefined。 */
+    replyText?: string
 }
 
 export function createDmChatService(deps: DmChatServiceDeps): { send(input: DmChatInput): Promise<DmChatResult> } {
@@ -93,7 +95,23 @@ export function createDmChatService(deps: DmChatServiceDeps): { send(input: DmCh
         const body = (input.intentText ?? message).trim()
         const trace = traceOf(input)
 
-        // ① 意图判定。空正文（只带附件）沿用旧行为：不判、不建任务，只把文件交给员工。
+        // ① 规则层意图（零模型，先行）：问候/寒暄类直接回通用话术，不进模型、不建任务、不唤醒任何人。
+        //    必须早于下方 LLM Router 判定 —— 否则「在吗」也会烧一次 Router 模型调用。
+        const ruleIntent = body !== '' ? classifyIntent(body) : null
+        if (ruleIntent?.intent === 'greeting') {
+            log().info('单聊问候类 → 通用回复（零模型）', {
+                where: `${WHERE}#chatSend.greeting`,
+                fields: { employeeId, chars: body.length, ...trace },
+            })
+            auditLog({
+                actorKind: 'human', employeeId: null, userId: input.userId,
+                action: 'chat/greeting', target: employeeId,
+                detailJson: JSON.stringify({ chars: body.length, intent: 'greeting', ...trace }),
+            })
+            return { employeeId, sessionId: '', intent: 'chat', taskId: null, replyText: GREETING_REPLY }
+        }
+
+        // ② 意图判定（task/chat）。空正文（只带附件）沿用旧行为：不判、不建任务，只把文件交给员工。
         const routerModel = getEmployeeModuleSettings().router.model
         const intentRaw = body !== '' && deps.teamChatRouter !== undefined
             ? await deps.teamChatRouter.classifyIntent({ teamId: `dm:${employeeId}`, text: body, routerModel })
@@ -213,7 +231,7 @@ export function createDmChatService(deps: DmChatServiceDeps): { send(input: DmCh
                 fields: { employeeId, chars: body.length, ...trace },
             })
         }
-        return { employeeId, sessionId: result.sessionId, intent, taskId }
+        return { employeeId, sessionId: result.sessionId, intent, taskId, replyText: undefined }
     }
 
     return { send }

@@ -55,7 +55,7 @@ import {
 } from '@dasep-ai/component'
 import type { MockUiDefinition, TaskPlanCardTask } from '@dasep-ai/component'
 import { encodeQuotes, getDefaultLogger, logCatch, modelRequestIndexBySeq, type QuoteRef } from '@dasep-ai/common'
-import { parseEmployeeModuleSettings } from '@domain/index'
+import { parseEmployeeModuleSettings, classifyIntent, GREETING_REPLY } from '@domain/index'
 import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
 import { employeeDisplayName, type EmployeeRpc } from './shared'
@@ -421,23 +421,40 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     setPlanHtmlBySeq((prev) => (sameHtmlMap(prev, next) ? prev : next))
   }, [planBatches, planTasks, empNameById, teamNameById])
 
+  /**
+   * 问候类（零模型）的本地回执：命中 `classifyIntent` 的 greeting 时不走 `chat.submit`（不烧模型），
+   * 直接在本界面渲染「用户消息 + 通用回复」两条本地气泡。仅前端可见、不落 DSH（刷新即清），
+   * 因为单聊渲染完全由 DSH 事件流驱动、前端无 turn-less 写入口；后续若要持久化可接 host 桥。
+   * 声明置于 messageList 之前，供下面的 useMemo 依赖引用。
+   */
+  const [greetingEcho, setGreetingEcho] = useState<{ user: string; reply: string; at: number } | null>(null)
+
   /** 给每条消息附加 mockUi：仅命中 mock 注册表的 AI 消息建新对象，其余保持引用稳定（MessageRow memo 不失效）。 */
   const messageList = useMemo(() => {
-    if (mockUiByAiSeq.size === 0) return chat.messages
-    return chat.messages.map((m) => {
-      if (m.role === 'ai' && m.seq != null) {
-        const mu = mockUiByAiSeq.get(m.seq) ?? null
-        if (mu === null) return m
-        // 任务拆分卡片：用**该次**派发的任务替换模板空态；数据没到 / 一条都查不到 → 不挂（不留空卡）
-        if (mu.toolName === TASK_PLAN_TOOL) {
-          const html = planHtmlBySeq.get(m.seq)
-          return html === undefined ? m : { ...m, mockUi: { ...mu, html } }
-        }
-        return { ...m, mockUi: mu }
-      }
-      return m
-    })
-  }, [chat.messages, mockUiByAiSeq, planHtmlBySeq])
+    const base = mockUiByAiSeq.size === 0
+      ? chat.messages
+      : chat.messages.map((m) => {
+          if (m.role === 'ai' && m.seq != null) {
+            const mu = mockUiByAiSeq.get(m.seq) ?? null
+            if (mu === null) return m
+            // 任务拆分卡片：用**该次**派发的任务替换模板空态；数据没到 / 一条都查不到 → 不挂（不留空卡）
+            if (mu.toolName === TASK_PLAN_TOOL) {
+              const html = planHtmlBySeq.get(m.seq)
+              return html === undefined ? m : { ...m, mockUi: { ...mu, html } }
+            }
+            return { ...m, mockUi: mu }
+          }
+          return m
+        })
+    // 问候类本地回执：在真实消息流末尾追加「用户原话 + 通用回复」两条本地气泡（不落 DSH）。
+    if (greetingEcho === null) return base
+    const at = greetingEcho.at
+    return [
+      ...base,
+      { id: 'greeting-echo-user', messageId: null, role: 'user' as const, text: greetingEcho.user, at: new Date(at), seq: null },
+      { id: 'greeting-echo-reply', messageId: null, role: 'ai' as const, text: greetingEcho.reply, at: new Date(at + 1), seq: null },
+    ]
+  }, [chat.messages, mockUiByAiSeq, planHtmlBySeq, greetingEcho])
 
   /**
    * 「复制元数据」的本次模型请求摘要（2026-11-08）：单聊直接从 DSH 会话事件流里
@@ -465,6 +482,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     setChatError(null)
     setChatSession(null)
     setDraft('')
+    setGreetingEcho(null)
     // S37：任务模式开「每任务独立会话」（子键 = taskId），与单聊主线隔离。
     const open$ = taskId !== undefined
       ? rpc.taskChatOpen(employeeId, taskId)
@@ -566,7 +584,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    *  foldCount = 折叠粘贴 chip 数（chip 状态在 ChatComposer 内部，经 onFoldedChange 上报）。 */
   const [foldCount, setFoldCount] = useState(0)
   const hasPayload = draft.trim() !== '' || attachments.items.length > 0 || foldCount > 0
-
   /**
    * 发送一条消息（可带附件）。
    *
@@ -582,6 +599,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   const sendMessage = async (explicit?: string) => {
     if (chatSession === null) return
     const text = explicit ?? draft
+    // 问候类（零模型）：不走模型，直接本地回通用话术（见 greetingEcho 说明）。
+    if (classifyIntent(text.trim()).intent === 'greeting') {
+      setGreetingEcho({ user: text.trim(), reply: GREETING_REPLY, at: Date.now() })
+      setDraft('')
+      return
+    }
+    setGreetingEcho(null)
     const body = composeFileRefs(attachments.fileRefs(), text.trim())
     if (body.trim() === '' && attachments.items.length === 0) return
     // 引用只在发送时并入 payload：`<quote …>` + 提示行 + 正文（与新建任务 Chat 页同一编解码器）

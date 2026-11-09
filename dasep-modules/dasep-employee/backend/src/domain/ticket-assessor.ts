@@ -38,9 +38,11 @@
  * - 本文件的 `ask`：工单**还没建**，问人「这事要不要做 / 该谁做」→ 由装配层交给 ask 端口。
  */
 
-import { bigramSimilarity, normalizeForMatch } from '@dasep-ai/common'
+import { bigramSimilarity } from '@dasep-ai/common'
 import type { Reason, Strength } from './ticket-core/index.ts'
 import type { MatchCandidate, MatchScore } from '../matching.js'
+// `isAcknowledgement` 已迁至 `./intent.ts`（进 barrel 供前端复用）；本文件第 368 行内部判定仍需引用。
+import { isAcknowledgement } from './intent.ts'
 
 /* ── 输入视图（不依赖 core 的完整实体，便于单测构造） ───────────────────── */
 
@@ -221,80 +223,16 @@ function stripMentions(text: string): string {
     return text.replace(/@[^\s@]{1,24}/g, ' ').replace(/[\s\u3000]+/g, ' ').trim()
 }
 
-/**
- * 比较用的规范化（复用 `dasep-common`）：全角转半角、去表情、小写、去标点与空白。
- *
- * 这里只做一层薄命名：判定层读起来是「比较用的规范化」，公共库那份叫 `normalizeForMatch`。
- */
-const normalizeForCompare = normalizeForMatch
-
-/**
- * 纯确认/寒暄词表（规范化后精确匹配）。
- *
- * 这些都是群里「你在吗 / 好的」这类话：对员工有意义，但**不构成一件事**。
- * 把它们判成 ignore 而不是 ask，是为了不让人被无意义的问句打扰。
- */
-const ACKNOWLEDGEMENTS: ReadonlySet<string> = new Set([
-    '收到',
-    '收到了',
-    '好的',
-    '好',
-    '好滴',
-    '行',
-    '可以',
-    '嗯',
-    '嗯嗯',
-    '哦',
-    '哦哦',
-    '谢谢',
-    '多谢',
-    '感谢',
-    '辛苦了',
-    '辛苦',
-    '了解',
-    '明白',
-    '知道了',
-    '没问题',
-    'ok',
-    'okay',
-    'thx',
-    'thanks',
-    '在吗',
-    '在不在',
-    '你好',
-    'hi',
-    'hello',
-    'test',
-    '测试',
-    '1',
-])
-
-/** 寒暄词按长度降序（贪婪切分要长词优先，否则「没问题」会被切成「没」+ 剩余）。 */
-const ACK_BY_LENGTH: readonly string[] = [...ACKNOWLEDGEMENTS].sort((a, b) => b.length - a.length)
-
 /** Dice 相似度 0..1（两边都空 → 0，不等于「重复」）。实现见 `dasep-common` 的 `bigramSimilarity`。 */
 export function similarity(a: string, b: string): number {
     return bigramSimilarity(a, b)
 }
 
 /**
- * 是否纯确认/寒暄。
- *
- * 不能只做「整串精确匹配」：群里更常见的是「收到，谢谢」「好的没问题」这类**组合**。
- * 所以按词表贪婪切分（长词优先），能**切完**才算寒暄 —— 只要剩下一段不是寒暄词，
- * 就不当噪声（"好，帮我查一下 3 号线" 里有 '好'，但它显然是件事）。
+ * 是否纯确认/寒暄 —— 已迁移到 `./intent.ts`（进入 domain barrel 供前端复用，避开 ticket-core）。
+ * 这里仅做**重导出**，保持既有 `from './domain/ticket-assessor.ts'` 的引入不变。
  */
-export function isAcknowledgement(text: string): boolean {
-    const normalized = normalizeForCompare(text)
-    if (normalized === '') return false
-    let index = 0
-    while (index < normalized.length) {
-        const hit = ACK_BY_LENGTH.find((word) => normalized.startsWith(word, index))
-        if (hit === undefined) return false
-        index += hit.length
-    }
-    return true
-}
+export { isAcknowledgement } from './intent.ts'
 
 /** 标题：取第一行，压空白，超长截断。 */
 export function buildTicketTitle(goal: string, maxChars: number = DEFAULT_ASSESSOR_OPTIONS.maxTitleChars): string {

@@ -24,10 +24,7 @@ import { loadPermissionMatrix } from '@dasep-ai/common'
 import { EMPLOYEE_COLLAB_TOOL_SET } from './collab-contract.ts'
 // 群聊 Router（2026-11-03）：L0 判定链 / 文案 / L1 输出解析（纯函数）+ L1 服务。
 // 2026-11-09：无 @ 消息的分流决策与即时回执文案也是纯函数（口径可单测）。
-import { resolveL0, isStatusQuery, isDeicticStatusQuery, pickDeicticTask, formatDeicticTaskStatus, type TaskStatusRef, looksLikeTask, formatMultiTargetHint, formatNoOwnerHint, formatMentionOverQuoteHint, formatUnavailableHint, describeRunningFor, resolveNoMentionDispatch, formatNoMentionReceipt } from './domain/index.ts'
-// 群聊寒暄/附和词表（2026-11-09）：与工单判噪共用同一份词表，避免两处口径漂移。
-// ⚠️ 只从后端直接引入：ticket-assessor.ts 不进 domain barrel（前端 tsc 会被 ticket-core 牵连）。
-import { isAcknowledgement } from './domain/ticket-assessor.ts'
+import { resolveL0, isStatusQuery, isDeicticStatusQuery, pickDeicticTask, formatDeicticTaskStatus, type TaskStatusRef, looksLikeTask, formatMultiTargetHint, formatNoOwnerHint, formatMentionOverQuoteHint, formatUnavailableHint, describeRunningFor, resolveNoMentionDispatch, formatNoMentionReceipt, classifyIntent } from './domain/index.ts'
 import type { TeamChatRouterService } from './team-chat-router-service.ts'
 import type { IInboxQueueStore } from './domain/index.ts'
 import { type IEmployeeStore, type ITeamStore, type ITaskBoardStore, type IChatMessageStore, type IMeetingStore, type IAuditStore, type AuditEntry, type AuditRecord, type MemoryCostRow, type EmployeeInput, type EmployeeDetail, type TeamDetail, type RosterProjection, type RosterNameClaim, type TeamTask, type TeamTaskCheckpoint, type ChatMessage, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type IEmployeeSessionStore, type EmployeeSession } from './domain/index.ts'
@@ -879,7 +876,7 @@ export function employeeChannelMethods(
      * 拿不准一律 chat，宁可不建任务，也不要再产「在不在」这类永不结算的僵尸任务。
      * 旧的 `dasep_personal_task` 已停止写入（旧表与历史数据保留）。
      */
-    'employee/chatSend': async (args): Promise<{ accepted: true; employeeId: string; sessionId: string }> => {
+    'employee/chatSend': async (args): Promise<{ accepted: true; employeeId: string; sessionId: string; replyText?: string }> => {
       const employeeId = requireString(args.employeeId, 'employeeId')
       // 正文改成**非必填**：只带附件不打字也放行（「把这个文件给他」）。
       // 空判定下沉到 sendChat（正文与附件全空才报「消息不能为空」）。
@@ -893,7 +890,7 @@ export function employeeChannelMethods(
         source: 'desktop',
         userId: callerUserId(args),
       })
-      return { accepted: true, employeeId, sessionId: result.sessionId }
+      return { accepted: true, employeeId, sessionId: result.sessionId, replyText: result.replyText }
     },
     // ---------- S9 团队 CRUD + 员工启停（DAO 已就绪，此处挂 handler） ----------
     'employee/setStatus': async (args): Promise<EmployeeDetail> => {
@@ -2356,8 +2353,10 @@ export function employeeChannelMethods(
             // ② 派发：非任务类且非严格模式 → 回执即终点（零唤醒）；其余 → 主路径投喂管家；
             // ③ 兜底：管家不可用 / 投喂失败才跑 Router L1（fail-fast），判不出提示显式 @。
             // ⚠️ 一次消息只走一条派发链：主路径成功绝不重复跑 Router。
-            const isTask = looksLikeTask(mentionBody)
-            const isCasual = isAcknowledgement(mentionBody) || !isTask
+            // 共享意图分类（greeting / task / unknown）：与单聊同一处口径，单一真源。
+            const intent = classifyIntent(mentionBody).intent
+            const isTask = intent === 'task'
+            const isCasual = intent !== 'task' // greeting 或 unknown 一律按非任务类（助理即时回执，零唤醒）
             const dispatch = resolveNoMentionDispatch({ isTask, isCasual, strictMode })
 
             /** Router L1 兜底：只在管家不可用 / 投喂失败时调用。 */
@@ -2642,10 +2641,11 @@ export function employeeChannelMethods(
       //   寒暄非严格 → 助理回执即终点（none）；像派活 / 严格模式 → 交管家（lead）。
       //   ⚠️ 预演**不调 L1 模型**：Router 只在管家不可用 / 投喂失败时兜底，预演阶段
       //      无法预知这个结果，也不该为了一句提示烧一次模型调用。
-      const isTask = looksLikeTask(quoted.body)
+      const intent = classifyIntent(quoted.body).intent
+      const isTask = intent === 'task'
       const dispatch = resolveNoMentionDispatch({
         isTask,
-        isCasual: isAcknowledgement(quoted.body) || !isTask,
+        isCasual: intent !== 'task',
         strictMode,
       })
       if (dispatch.kind === 'casual' && !dispatch.wakeLead) {

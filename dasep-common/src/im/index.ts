@@ -217,7 +217,7 @@ export interface ImBridgeEmployeeApi {
   /** 员工单聊投喂（对齐 RPC employee/chatSend；返回会话 id）。
    *  2026-11-07 起与桌面单聊共用同一份意图分流 + 共享任务板；context 可选，
    *  老调用方只传两参仍然是合法实现（不破坏既有桥接模块）。 */
-  chatSend(employeeId: string, message: string, context?: ImChatSendContext): Promise<{ sessionId: string }>
+  chatSend(employeeId: string, message: string, context?: ImChatSendContext): Promise<{ sessionId: string; replyText?: string }>
   /** 团队聊天室发言（对齐 RPC employee/teamChatSend；真人身份 userId 走 dasep_im_user 映射）。 */
   teamChatSend(input: { teamId: string; senderId: string; senderName: string; content: string }): Promise<{ id: string }>
 }

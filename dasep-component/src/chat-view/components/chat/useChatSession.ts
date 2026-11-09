@@ -975,6 +975,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   }, [commit]);
 
   /** 清除等待模型回复的挂起状态。返回 true 表示此前已超时提示过（收到回复 → 顺带清掉兜底错误）。 */
+  /**
+   * 清掉「等待首回复」挂起（含定时器）。返回值 = 挂起是否存在且**已 fire 过**：
+   * true 仅表示「30s 超时曾经触发过」（用于迟到回复/迟到完成时清错误提示），
+   * **不代表**「成功清理」—— 回复到达路径不能拿它当清除条件（2026-11-09 修复）。
+   */
   const clearPending = useCallback((): boolean => {
     const p = pendingRef.current;
     if (p?.timer) clearTimeout(p.timer);
@@ -1220,11 +1225,15 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       if (type === "assistant/message") {
         const recData = asRecord(rec.data);
         const msg = asRecord(recData?.message);
-        const cleared = clearPending();
-        if (cleared) {
-          setError(null);
-          setErrorKind(null);
-          setRetryableText(null);
+        // 收到定稿回复 = 本轮已产出结果：无条件清掉「等待首回复」挂起、错误与可重试标记。
+        // （旧实现只在 30s 超时已 fire 过才清 —— clearPending 返回 fired===true，
+        //  正常回复先于超时到达时 cleared=false，retryableText 自 submit 起一直残留，
+        //  模块单聊每轮结束都误显示「上次发送未收到回复，可重试」，2026-11-09 用户实报。）
+        clearPending();
+        setError(null);
+        setErrorKind(null);
+        setRetryableText(null);
+        {
           const msgId = asStr(msg?.id);
           const msgText = msg?.text;
           log.info("模型回复产出", {
@@ -1323,16 +1332,17 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       const attemptId = asStr(f.attemptId);
       if (type === "start") {
         // 新的 start 替换旧的尝试（只认当前 attemptId）。
-        if (clearPending()) {
-          setError(null);
-          setErrorKind(null);
-          setRetryableText(null);
-          log.info("模型回复开始（流式）", {
-            op: "reply-start",
-            where: "useChatSession.ts#applyStreamFrame",
-            fields: { attemptId: attemptId ?? null, textLength: 0 },
-          });
-        }
+        // 流式开始 = 模型已在产出：无条件清「等待首回复」挂起、错误与可重试标记
+        //（同 assistant/message，见上方 2026-11-09 注释）。
+        clearPending();
+        setError(null);
+        setErrorKind(null);
+        setRetryableText(null);
+        log.info("模型回复开始（流式）", {
+          op: "reply-start",
+          where: "useChatSession.ts#applyStreamFrame",
+          fields: { attemptId: attemptId ?? null, textLength: 0 },
+        });
         streamRef.current = attemptId
           ? { id: `stream:${attemptId}`, messageId: null, role: "ai", text: "", reasoning: "", at: Date.now(), seq: null, attachments: [] }
           : null;

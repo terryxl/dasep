@@ -279,15 +279,20 @@ export function createQqChannel(deps: QqChannelDeps): QqChannel {
         return
       }
       try {
-        const { sessionId } = await deps.employeeApi.chatSend(emp.id, text, {
+        const result = await deps.employeeApi.chatSend(emp.id, text, {
           userId: user.dasepUserId,
           senderName: user.name,
           channel: 'qq',
           intentText: stripRoutePrefix(text, target.inlineName),
         })
+        // 问候类（零模型）：直接回通用话术，不等员工回合、不登记回发路由、不烧模型。
+        if (result.replyText !== undefined) {
+          await reply(msg, result.replyText)
+          return
+        }
         // 关键：登记「这个会话的回复回发到哪个 QQ 会话」——员工回合结束时据此入 outbox。
-        if (sessionId !== '') {
-          await deps.store.setReplyRoute(sessionId, 'qq', msg.chatType, msg.chatId)
+        if (result.sessionId !== '') {
+          await deps.store.setReplyRoute(result.sessionId, 'qq', msg.chatType, msg.chatId)
         }
         log().info('QQ 消息已投喂员工', {
           where: 'dasep-employee/im/qq-channel#routeInbound',

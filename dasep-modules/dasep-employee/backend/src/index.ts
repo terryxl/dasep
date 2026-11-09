@@ -612,7 +612,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         channel: context?.channel ?? 'qq',
         intentText: context?.intentText,
       })
-      return { sessionId: r.sessionId }
+      return { sessionId: r.sessionId, replyText: r.replyText }
     },
     async teamChatSend(input) {
       const m = await chatStore!.send({

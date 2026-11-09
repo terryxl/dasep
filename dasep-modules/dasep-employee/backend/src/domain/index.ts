@@ -12,6 +12,9 @@ export * from './quota.ts'
 export * from './chat-router.ts'
 // 2026-11-03：群聊 Router 的 L0 判定链 + L1 输出解析（纯函数；执行副作用在 employee-rpc）。
 export * from './team-router.ts'
+// 2026-11-09：意图分类（greeting / task / unknown）纯函数，群聊与单聊共用；零 ticket-core 依赖，
+// 可安全进 barrel 供前端单聊直接复用（isAcknowledgement 已从 ticket-assessor 迁来此处）。
+export * from './intent.ts'
 export * from './configuredLlm.ts'
 export * from './task-fault.ts'
 export * from './employee-settings.ts'
