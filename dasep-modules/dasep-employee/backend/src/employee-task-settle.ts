@@ -11,6 +11,9 @@
  */
 import type { IChatMessageStore, IEmployeeStore, ITaskBoardStore, ITeamStore, TeamTask } from './domain/index.ts'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+// 系统回执零 UUID（与 employee-rpc 同一份取值）：chatStore 对 employee 通道强制
+// UUID + 在职员工，伪身份 'system' 两关都过不了，系统播报必须走 human 通道。
+import { SYSTEM_USER_ID } from './employee-identity.ts'
 
 /** 日志器（惰性取，避免顶层缓存 console 兜底导致不落盘）。 */
 const log = () => getDefaultLogger('dasep-employee.task')
@@ -53,11 +56,16 @@ async function say(
         })
         return
     }
+    // 系统身份（伪 id 'system'）不能走 employee 通道（2026-11-09 修复）：
+    // chatStore 对 employee 要求「UUID + status=active 员工」，'system' 两关都过不了，
+    // 消息会被整条拒掉，catch 又把异常吞成一条 warn —— 表现就是「任务看板的播报永远落不了群」。
+    // 改走 human + 固定零 UUID：系统非人身份的既定表示，前端不会把它判成「我发的」。
+    const isSystem = sender.id === 'system'
     try {
         await deps.chat.send({
             teamId: task.teamId,
-            senderKind: 'employee',
-            senderId: sender.id,
+            senderKind: isSystem ? 'human' : 'employee',
+            senderId: isSystem ? SYSTEM_USER_ID : sender.id,
             senderName: sender.name,
             content,
         })

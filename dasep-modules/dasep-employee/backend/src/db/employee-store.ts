@@ -903,7 +903,12 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
             lastActiveAt: number
         }[]> {
             const rows = await db.query<RawEmployeeSessionRow>(
-                "SELECT * FROM dasep_employee_session WHERE status = 'active' AND chat_kind IN ('chat','team','test') ORDER BY last_active_at DESC",
+                // 2026-11-09（B12）：把 'task' 一并纳入。此前这里只取 chat/team/test，而
+                // teamChatChain 的「任务会话」来源与 teamChatDelete 的「删消息连带清任务会话」
+                // 都靠本方法拿候选 —— kind 被过滤掉，两处逻辑等于永远空跑（删了群消息，
+                // 员工在任务会话里照样记得；链路 tab 也缺了任务来源）。
+                // 面向 UI 的 employee/chatSessions 在 RPC 层自行滤掉 task，展示口径不变。
+                "SELECT * FROM dasep_employee_session WHERE status = 'active' AND chat_kind IN ('chat','team','test','task') ORDER BY last_active_at DESC",
             )
             return rows.map((r) => ({
                 employeeId: r.employee_id,
@@ -914,13 +919,17 @@ export function createEmployeeSessionStore(db: IAppDb): IEmployeeSessionStore {
             }))
         },
 
-        /** 群聊删除后清映射（2026-11-02）：DSH 会话已由宿主桥删掉，这里只删「本团队 + team 维度」的行。
-         *  where 里带 team 维度是安全边界 —— 传一批别处的 sessionId 也不会被删。 */
+        /** 群聊删除后清映射（2026-11-02）：DSH 会话已由宿主桥删掉，这里只删「本团队维度」的行。
+         *  where 里带 team 维度是安全边界 —— 传一批别处的 sessionId 也不会被删。
+         *  2026-11-09（B9）：任务会话（chatKind='task'，sessionKey=taskId）也算本团队维度，
+         *  但只在该 taskId 确实属于本团队时才删（子查询回 dasep_task 校验），防止跨团队误删。 */
         async removeTeamSessions(teamId: string, sessionIds: string[]): Promise<number> {
             if (sessionIds.length === 0) return 0
             const ph = sessionIds.map(() => '?').join(',')
-            const params = [teamId, ...sessionIds]
-            const where = `WHERE chat_kind = 'team' AND session_key = ? AND session_id IN (${ph})`
+            const params = [...sessionIds, teamId, teamId]
+            const where = `WHERE session_id IN (${ph})
+                AND ((chat_kind = 'team' AND session_key = ?)
+                 OR (chat_kind = 'task' AND session_key IN (SELECT id FROM dasep_task WHERE team_id = ?)))`
             const rows = await db.query<{ c: number }>(`SELECT COUNT(*) AS c FROM dasep_employee_session ${where}`, params)
             const n = Number(rows[0]?.c ?? 0)
             if (n === 0) return 0

@@ -33,6 +33,12 @@ export * from '../utils/format-time.ts'
 // ⚠️ 漏了这一行会让壳 vite 构建直接失败（rollup: not exported by dist/ui/index.js），
 // 因为 dasep-component 从裸名 '@dasep-ai/common' 取这句话。
 export * from '../utils/turn-token-summary.ts'
+// 文本归一化与近似比较（纯函数，零依赖，浏览器安全）：数字员工意图分类（模块 domain/intent.ts
+// 的 isAcknowledgement / classifyIntent）从裸名 '@dasep-ai/common' 取 normalizeForMatch /
+// bigramSimilarity。⚠️ 漏了这行 = dev 下模块加载报
+// 「dist/ui/index.js does not provide an export named 'normalizeForMatch'」、生产被 vendor-shim
+// tree-shake 同样缺件（keepExportsAtRuntime.ts 已同步保全）。
+export * from '../utils/text-normalize.ts'
 // IM 通道共用契约（纯类型 + 常量，浏览器安全）：助理页与后端 RPC 同源。
 export * from '../im/index.ts'
 // 插件安装 spec 归一化（纯函数，浏览器安全）：市场「插件」tab 安装框命令文本 → DSH spec。

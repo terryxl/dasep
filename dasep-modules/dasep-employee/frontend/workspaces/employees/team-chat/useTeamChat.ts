@@ -257,11 +257,21 @@ export function useTeamChat(
             const rows = await transport.list(teamId, { before, limit: PROBE_LIMIT })
             setHasMore(rows.length > TEAM_CHAT_PAGE)
             const page = rows.slice(-TEAM_CHAT_PAGE)
-            if (page.length > 0) {
+            // 按 id 去重（2026-11-09）：游标行被删时后端退化为「最早一页」，
+            // 该页可能与屏上已有的历史重叠，重复插入会撞 React key。
+            // 计数走 messagesRef（同步快照）而不是 setState 回调里的闭包 ——
+            // 返回值要立刻用于滚动位置补偿，不能等 React 渲染后再算。
+            const seen = new Set(messagesRef.current.map((m) => m.id))
+            const fresh = page.filter((m) => !seen.has(m.id))
+            if (fresh.length > 0) {
                 prependRef.current = true
-                setMessages((prev) => [...page, ...prev])
+                setMessages((prev) => {
+                    const now = new Set(prev.map((m) => m.id))
+                    const add = fresh.filter((m) => !now.has(m.id))
+                    return add.length === 0 ? prev : [...add, ...prev]
+                })
             }
-            return page.length
+            return fresh.length
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err))
             return 0

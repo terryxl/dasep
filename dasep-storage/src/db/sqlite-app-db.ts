@@ -8,12 +8,24 @@
  */
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { DatabaseSync } from 'node:sqlite'
 import type { IAppDb } from '@dasep-ai/common'
 
 export class SqliteAppDb implements IAppDb {
     readonly dbPath: string
     private db: DatabaseSync | undefined
+    /**
+     * 事务串行化（2026-11-09，B7）。
+     *
+     * 同一条连接上并发开事务会直接抛 `cannot start a transaction within a transaction`；
+     * 更糟的是 A 的 `BEGIN` 与 A 的 `COMMIT` 之间插进 B 的语句，B 的写入会被 A 的
+     * `COMMIT` 一起提交、被 A 的 `ROLLBACK` 一起回滚（半成品落库或凭空消失）。
+     * 这里用一个 promise 链把「同时只有一个事务在跑」强行排队。
+     */
+    private txTail: Promise<void> = Promise.resolve()
+    /** 事务上下文标记：事务体内部的 exec/query 必须放行（否则自己等自己，直接死锁）。 */
+    private readonly inTx = new AsyncLocalStorage<true>()
 
     constructor(dbPath: string) {
         this.dbPath = dbPath
@@ -22,6 +34,20 @@ export class SqliteAppDb implements IAppDb {
     private ensureOpen(): DatabaseSync {
         if (!this.db) throw new Error(`[dasep-storage] db not open: ${this.dbPath}`)
         return this.db
+    }
+
+    /** 事务开启期间，普通读写先排队；事务内部调用（ALS 标记）直接放行。 */
+    private async waitForTx(): Promise<void> {
+        if (this.inTx.getStore() === true) return
+        // 同一个 promise 上的多个等待者恢复顺序并不保证「先等的先进」：
+        // 若在恢复瞬间已有新事务接管（txTail 变了），必须继续等它，
+        // 否则这一条普通语句会插进那个刚 BEGIN 的事务里被一起提交/回滚。
+        for (;;) {
+            const tail = this.txTail
+            await tail
+            if (this.inTx.getStore() === true) return
+            if (this.txTail === tail) return
+        }
     }
 
     async open(): Promise<void> {
@@ -47,18 +73,37 @@ export class SqliteAppDb implements IAppDb {
 
     async transaction<T>(fn: () => Promise<T>): Promise<T> {
         const db = this.ensureOpen()
-        db.exec('BEGIN')
+        // 嵌套事务（事务体里再调 transaction）：SQLite 不支持嵌套 BEGIN，
+        // 直接在外层事务上下文里执行，语义等同「并入外层事务」。
+        if (this.inTx.getStore() === true) return fn()
+        // 先占位、再等前一个事务：保证后来的事务按到达顺序排队，而不是抢跑。
+        const prev = this.txTail
+        let release!: () => void
+        this.txTail = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        await prev
         try {
-            const result = await fn()
-            db.exec('COMMIT')
-            return result
-        } catch (err) {
-            db.exec('ROLLBACK')
-            throw err
+            db.exec('BEGIN')
+            try {
+                const result = await this.inTx.run(true, fn)
+                db.exec('COMMIT')
+                return result
+            } catch (err) {
+                try {
+                    db.exec('ROLLBACK')
+                } catch {
+                    /* 事务可能已被 SQLite 自动中止（如约束失败），无需再回滚 */
+                }
+                throw err
+            }
+        } finally {
+            release()
         }
     }
 
     async exec(sql: string, params: unknown[] = []): Promise<void> {
+        await this.waitForTx()
         const db = this.ensureOpen()
         if (params.length === 0) {
             db.exec(sql)
@@ -68,6 +113,7 @@ export class SqliteAppDb implements IAppDb {
     }
 
     async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
+        await this.waitForTx()
         const db = this.ensureOpen()
         return db.prepare(sql).all(...(params as any[])) as T[]
     }

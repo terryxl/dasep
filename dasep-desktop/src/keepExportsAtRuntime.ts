@@ -117,6 +117,9 @@ import {
   encodeQuotes,
   // 数字员工「复制元数据」模型请求摘要（2026-11-08）：单聊从 chat.events 按 seq 建索引
   modelRequestIndexBySeq,
+  // 数字员工意图分类（2026-11-09）：模块 domain/intent.ts 的 isAcknowledgement/classifyIntent
+  // 从裸名 '@dasep-ai/common' 取 normalizeForMatch（问候类零模型直回链路）。
+  normalizeForMatch,
 } from "./vendor-shim";
 
 /**
@@ -246,6 +249,7 @@ import {
   splitQuotes,
   encodeQuotes,
   modelRequestIndexBySeq,
+  normalizeForMatch,
   // dasep-component 运行时值（模块前端经 import map 消费，见上方 import 处的注释）
   DataListView,
   ViewActions,

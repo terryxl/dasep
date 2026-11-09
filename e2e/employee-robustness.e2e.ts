@@ -245,27 +245,19 @@ test('TC-215 串行链遇到「无负责人」后继任务：群内 @Lead 提示
     const reviewed = await api.taskReview(request, t1.id, t1Rev, 'accept')
     expect(reviewed.decision).toBe('accept')
 
-    // ① 群内应有「前置已完成 + 还没有负责人 + 请认领」的系统播报，并点名 Lead。
+    // ① 群内必须有「前置已完成 + 还没有负责人 + 请认领」的系统播报，并点名 Lead。
     //
-    // ⚠ known-defect（2026-11-08，未改业务码）：这条播报**目前落不了群** ——
-    // `employee-task-settle.ts#say()` 用 `chat.send({ senderKind:'employee', senderId:'system' })`，
-    // 被 chat-store 的「员工发件人必须为 UUID」当场拒掉，只在日志留一条 best-effort WARN。
-    // 因此下面按现状双分支断言：播报在 → 正向校验文案；播报不在 → 必须能证明是「发了但被拒」，
-    // 而不是「压根没发」。缺陷修好后 else 分支会自然接管，可把 if 合回单条正向断言。
+    // 2026-11-09：B1 已修 —— `say()` 之前用 `senderKind:'employee'` + `senderId:'system'`，
+    // 被 chat-store 的「员工发件人必须为 UUID」当场拒掉，播报永远落不了群；现在伪身份统一
+    // 走 human + 固定零 UUID。这条播报因此是**必达项**，不再保留「播报不在」的容忍分支。
+    // （历史上的双分支断言是为缺陷让路，缺陷修完就该收回，否则用例永远证明不了需求。）
     const messages = await api.listTeamChat(request, team.id)
     const announce = messages.find((m) => m.content.includes(`任务「${t2.title}」的前置已完成`))
     const newLog = logSince(offset)
-    if (announce === undefined) {
-      expect(newLog, '播报既没落群也没有失败日志：说明根本没有发（不是缺陷，是逻辑没走到）').toContain(
-        '收尾播报失败（最佳努力，状态已落库）',
-      )
-      expect(newLog, '播报被拒的原因不是发件人非法：缺陷形态已变，需要重新判定').toContain(
-        '员工发件人必须为 UUID: system',
-      )
-    } else {
-      expect(announce.content, '提示里没说明「该任务还没有负责人」').toContain('该任务还没有负责人')
-      expect(announce.content, '提示里没 @ 团队 Lead').toContain('@')
-    }
+    expect(announce, '群里没有「前置已完成、请认领」的系统播报（B1 回归）').toBeDefined()
+    expect(announce!.content, '提示里没说明「该任务还没有负责人」').toContain('该任务还没有负责人')
+    expect(announce!.content, '提示里没 @ 团队 Lead').toContain('@')
+    expect(announce!.senderName, '系统播报的发件人展示名不对').toBe('任务看板')
 
     // ② 日志侧确认走的是「无负责人」分支（不是静默跳过）
     expect(newLog, '没走 unblockDependents 的无负责人分支').toContain(

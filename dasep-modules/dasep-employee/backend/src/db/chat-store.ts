@@ -13,6 +13,8 @@ import type { IChatMessageStore, ChatMessage, ChatListOptions } from '../domain/
 import { getDefaultLogger, logCatch, type IAppDb, type MessageModelRequest } from '@dasep-ai/common'
 // P1-2：FTS5 检索索引维护（写入单点：send 成功后同步索引，失败 warn 不阻断）。
 import { indexMessageFts, deleteMessageFts } from './longconv-fts.ts'
+// B10/O8：进程级单调时钟（首次取号读库内 MAX(created_at) 播种，时钟回拨也能保持顺序）。
+import { nextMonotonicTs } from './ts-clock.ts'
 // 员工回复落库前剥掉空/孤立代码围栏（2026-11-08 群里空代码块的源头治理）。
 import { stripEmptyCodeFences } from '../domain/chat-fence.ts'
 
@@ -29,15 +31,10 @@ const MAX_LIMIT = 200
 const CHAT_COLS = 'id, team_id, sender_kind, sender_id, sender_name, content, task_ids, model_json, created_at'
 
 /**
- * 单调递增毫秒时间戳（聊天室同毫秒连续写入也要保持先后；时钟回拨用 lastTs+1 兜底）。
- * 进程级单例 DAO 内有效；created_at 显式写入，不依赖 SQLite 秒级默认值。
+ * 单调递增毫秒时间戳 —— 实现已抽到 `db/ts-clock.ts`（B10/O8）：
+ * 首次取号会读库内 `MAX(created_at)` 播种，重启后遇到时钟回拨也不会写出“比旧消息更早”的行。
+ * 原注释保留：created_at 显式写入，不依赖 SQLite 秒级默认值。
  */
-let lastTs = 0
-function nextTs(): number {
-    const now = Date.now()
-    lastTs = Math.max(now, lastTs + 1)
-    return lastTs
-}
 
 /** 见 domain/chat-fence.ts：员工回复落库前的空/孤立围栏清洗。 */
 
@@ -141,7 +138,7 @@ export function createChatStore(
             }
             const senderName = typeof input.senderName === 'string' && input.senderName.trim() !== '' ? input.senderName.trim() : senderId
             const id = randomUUID()
-            const createdAt = nextTs()
+            const createdAt = await nextMonotonicTs(db, 'chat')
             // 本批任务 id：只有 `task_assign` 的派发播报会带（聊天窗口据此渲染「本次拆分」卡片）；
             // 其它消息为 NULL —— 过滤非法 id，避免脏数据进库后每张卡都要兜底。
             const taskIds = (input.taskIds ?? []).filter((x) => typeof x === 'string' && UUID_RE.test(x))
@@ -172,7 +169,21 @@ export function createChatStore(
                      ORDER BY created_at DESC, id DESC LIMIT ?`,
                     [teamId, beforeId, limit],
                 )
-                return rows.reverse().map(rowToMessage)
+                if (rows.length > 0) return rows.reverse().map(rowToMessage)
+                // 游标行已被删（2026-11-09 修复）：子查询取不到 created_at → 比较恒 NULL →
+                // 永远返回空集，「加载更早」被误判成「已到顶」。确认游标确实不存在后，
+                // 退化为「最早一页」，让前端仍能翻到更早的消息（前端按 id 去重，不会重复渲染）。
+                const cursor = await db.query<{ id: string }>(
+                    'SELECT id FROM dasep_chat_message WHERE id = ? AND team_id = ?',
+                    [beforeId, teamId],
+                )
+                if (cursor.length > 0) return []
+                const oldest = await db.query<Record<string, unknown>>(
+                    `SELECT ${CHAT_COLS} FROM dasep_chat_message
+                     WHERE team_id = ? ORDER BY created_at ASC, id ASC LIMIT ?`,
+                    [teamId, limit],
+                )
+                return oldest.map(rowToMessage)
             }
             if (options?.after !== undefined) {
                 // 增量轮询：取晚于此消息的新消息（asc 时间线，直接返回无需反转）。
@@ -186,7 +197,22 @@ export function createChatStore(
                      ORDER BY created_at ASC, id ASC LIMIT ?`,
                     [teamId, afterId, limit],
                 )
-                return rows.map(rowToMessage)
+                if (rows.length > 0) return rows.map(rowToMessage)
+                // 游标行已被删（2026-11-09 修复）：子查询取不到 created_at → 比较恒 NULL →
+                // 返回空集。前端 3s 轮询据此认为「没有新消息」，删掉最新一条之后群聊就
+                // **永久停止刷新**，直到切走再回来重新 load()。这里确认游标确实不存在后
+                // 退化为「最近一页」（升序返回）；前端 pollMessages 已按 id 去重，不会重复渲染。
+                const cursor = await db.query<{ id: string }>(
+                    'SELECT id FROM dasep_chat_message WHERE id = ? AND team_id = ?',
+                    [afterId, teamId],
+                )
+                if (cursor.length > 0) return []
+                const latest = await db.query<Record<string, unknown>>(
+                    `SELECT ${CHAT_COLS} FROM dasep_chat_message
+                     WHERE team_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+                    [teamId, limit],
+                )
+                return latest.reverse().map(rowToMessage)
             }
             // 首屏：最近 N 条（先取最新再反转为 asc 时间线）
             const rows = await db.query<Record<string, unknown>>(

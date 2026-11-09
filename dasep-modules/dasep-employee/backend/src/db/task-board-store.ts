@@ -23,6 +23,8 @@ const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/task-board-st
 import { projectEmployeeSelfFromBoard, projectTeamStateFromBoard } from '../employee-state-projection.ts'
 // G1（2026-11-01）：终态事件入队（常驻职责消费；内部 try/catch 不抛，旁路）。
 import { enqueueRoutineEvent } from './routine-store.ts'
+// B10/O8：与 chat-store 共用同一条进程级单调时钟（首次取号读库内 MAX(created_at) 播种）。
+import { nextMonotonicTs } from './ts-clock.ts'
 
 /** S24 团队配额 JSON 解析（脏配置防御：非对象回落空 quota）。 */
 function parseTeamQuota(raw: string | undefined): TeamQuota {
@@ -40,15 +42,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const TASK_LIMIT = 256
 
 /**
- * 单调递增毫秒时间戳（同毫秒连续创建也要保持先后；时钟回拨用 lastTs+1 兜底）。
- * created_at/updated_at 显式写入，不依赖 SQLite 秒级默认值（同秒顺序不稳会破坏 listByTeam 创建序）。
+ * 单调递增毫秒时间戳 —— 实现已抽到 `db/ts-clock.ts`（B10/O8）：
+ * 首次取号会读库内 `MAX(created_at)` 播种，重启后遇到时钟回拨也不会写出“比旧任务更早”的行。
+ * 原注释保留：created_at/updated_at 显式写入，不依赖 SQLite 秒级默认值。
  */
-let lastTs = 0
-function nextTs(): number {
-    const now = Date.now()
-    lastTs = Math.max(now, lastTs + 1)
-    return lastTs
-}
 
 const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, dispatch_state, ask_state, ask_question, asked_at, asked_to, origin_kind, origin_key, created_at, updated_at, activity_at, state_changed_at'
 
@@ -167,9 +164,15 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
     }
 
     async function assertUnderLimit(teamId: string): Promise<void> {
-        const rows = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM dasep_task WHERE team_id = ?', [teamId])
+        // 只统计「在飞」的任务（2026-11-09 修复）：之前是 team_id 全量 COUNT，
+        // 已完成 / 已叫停 / 死信这些终态历史也算配额 —— 团队累计建满 256 条后
+        // 就再也发不出任务，只能人工逐条删历史。上限的语义应该是「同时在办的上限」。
+        const rows = await db.query<{ n: number }>(
+            "SELECT COUNT(*) AS n FROM dasep_task WHERE team_id = ? AND status IN ('pending', 'in_progress')",
+            [teamId],
+        )
         if (rows.length > 0 && rows[0]!.n >= TASK_LIMIT) {
-            throw new Error(`[dasep-storage] 团队 ${teamId} 任务数已达上限 ${TASK_LIMIT}`)
+            throw new Error(`[dasep-storage] 团队 ${teamId} 进行中的任务数已达上限 ${TASK_LIMIT}`)
         }
     }
 
@@ -182,9 +185,14 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
     /** CAS 更新核心：跑一条 UPDATE（带 revision 条件），返回 0 行时区分
      *  stale（revision 不符，抛 TEAM_TASK_STALE_REVISION）与状态机拒绝（revision 匹配但状态不满足）。 */
     async function casUpdate(id: string, expectedRevision: number, sql: string, params: unknown[], stateError?: string): Promise<TeamTask> {
-        await db.exec(sql, params)
-        const changed = await db.query<{ n: number }>('SELECT changes() AS n')
-        if (changed.length === 0 || changed[0]!.n === 0) {
+        // B7（2026-11-09）：原来是 `db.exec(UPDATE)` + `db.query('SELECT changes()')` 两条语句。
+        // node:sqlite 的 exec/query 都是 async，`await` 之间是一个微任务让出点 —— 同一连接上
+        // 另一个 RPC 的写入可以插进来，这里就可能读到**别人的**影响行数：0 行被误判成成功
+        // （CAS 失效、旧副本覆盖新值），或本来成功却被误报 stale。
+        // 改成 `UPDATE ... RETURNING revision`：更新与结果在同一个同步语句里返回，
+        // 拿到的永远是本次 UPDATE 自己的影响行，中间没有让出点。
+        const affected = await db.query<{ revision: number }>(`${sql} RETURNING revision`, params)
+        if (affected.length === 0) {
             const row = await db.query<{ r: number; s: string }>('SELECT revision AS r, status AS s FROM dasep_task WHERE id = ?', [id])
             if (row.length > 0 && row[0]!.r === expectedRevision) {
                 throw new Error(`[dasep-storage] 任务 ${id} ${stateError ?? '状态不允许该操作'}（当前状态 ${row[0]!.s}）`)
@@ -256,7 +264,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
 
             const id = randomUUID()
             const description = input.description ?? null
-            const createdAt = nextTs()
+            const createdAt = await nextMonotonicTs(db, 'task')
             const dispatchState = input.dispatchState === 'proposed' ? 'proposed' : null
             // 任务↔会话隔离（2026-11-04）：来源会话绑定，成对落库（只给键不给种类 = 视为脏参数，丢弃）。
             const originKind =
@@ -511,7 +519,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
 
         async submit(id, expectedRevision) {
             assertValidTaskId(id)
-            const at = nextTs()
+            const at = await nextMonotonicTs(db, 'task')
             // 交付 = 登记「活我交了」，status 一动不动（员工还在岗，等的只是点头）。
             // `review_state='rejected'` 也允许再次交付 —— 打回后改完重新提，是同一个动作。
             // 上一轮的验收痕迹（reviewed_at/by/note）一并清空：那是「上一次」的结论，
@@ -530,7 +538,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
 
         async acceptReview(id, expectedRevision, by, note) {
             assertValidTaskId(id)
-            const at = nextTs()
+            const at = await nextMonotonicTs(db, 'task')
             const cleanNote = typeof note === 'string' && note.trim() !== '' ? note.trim() : null
             const sql =
                 "UPDATE dasep_task SET status = 'completed', review_state = 'accepted', reviewed_at = ?, " +
@@ -543,7 +551,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
 
         async rejectReview(id, expectedRevision, by, reason) {
             assertValidTaskId(id)
-            const at = nextTs()
+            const at = await nextMonotonicTs(db, 'task')
             const note = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : '未通过验收（未写明原因）'
             // 打回 = 重新派活：claimed_at 刷新，否则跑了两小时的任务打回后立刻会被判 overdue
             // （SLA 看 startedAt 到现在多久，而它并不知道中间「等人点头」那段不该算在员工头上）。
@@ -586,7 +594,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
 
         async rejectDispatch(id, expectedRevision, reason) {
             assertValidTaskId(id)
-            const at = nextTs()
+            const at = await nextMonotonicTs(db, 'task')
             const note = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : '未通过派发确认（未写明原因）'
             const checkpoint: TeamTaskCheckpoint = { note, stage: 'dispatch-rejected', at }
             // 驳回 = 这张单作废：直接落 'cancelled'（与叫停同一个受控中断终态），
@@ -611,7 +619,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             assertValidTaskId(id)
             const q = typeof question === 'string' ? question.trim() : ''
             if (q === '') throw new Error('[dasep-storage] 求助内容不能为空')
-            const at = nextTs()
+            const at = await nextMonotonicTs(db, 'task')
             // 只允许在「真在执行」的任务上挂起：待验收（submitted）本身已经是「等人」，
             // 再叠一层求助会让两种等待混在一起，答复方不知道该回哪一个。
             // 重复调用 = 覆盖问题（员工补充信息时比分两次提问自然），`asked_at` 随之刷新 ——
@@ -649,7 +657,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
         },
 
         async cancel(id, expectedRevision, reason) {            assertValidTaskId(id)
-            const at = nextTs()
+            const at = await nextMonotonicTs(db, 'task')
             const note = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : '已叫停'
             const checkpoint: TeamTaskCheckpoint = { note, stage: 'cancelled', at }
             // 2026-11-07 终态分离：叫停直接落 'cancelled'，不再伪装成 completed。
