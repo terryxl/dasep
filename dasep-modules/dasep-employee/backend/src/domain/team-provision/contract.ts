@@ -1,0 +1,82 @@
+/**
+ * 「一句话建团队」共享契约（零依赖纯类型 + 常量）。
+ *
+ * 这个文件刻意不 import 任何模块：它经 `domain/index.ts` 桶导出给**前端**复用，
+ * 一旦牵连 ticket-core / node:fs，前端 tsc 会去检查一堆无关文件（见 domain/index.ts 注释）。
+ * 文案真源在 `skills/team-builder/`，这里只放字段名与阈值。
+ */
+
+/** 内置技能名（DB `dasep_skill.name` 与 SKILL.md frontmatter 同名，kebab-case）。 */
+export const TEAM_BUILDER_SKILL_NAME = 'dasep-employee-team-builder'
+
+/** DB 种子用的技能元信息（与 SKILL.md frontmatter 对齐）。 */
+export const TEAM_BUILDER_SKILL_DESCRIPTION =
+  '一句话协助创建数字员工团队。从用户的业务自述推导岗位，为每个员工配好技能、能力白名单与人设，创建团队群并把员工拉进群。适用于任何行业、任何规模的业务。'
+export const TEAM_BUILDER_SKILL_WHEN_TO_USE =
+  '用户描述自己的业务（做什么、日常环节、想让数字员工分担的事）并要求「帮我建个团队 / 组建团队 / 创建数字员工团队 / 按这个业务配几个人 / 组建一个小组」时使用。'
+
+/** 一次最多建几个业务员工（不含内置管家）。 */
+export const TEAM_DRAFT_MAX_EMPLOYEES = 6
+
+/** 用户原文入参上限，与群聊消息上限同量级。 */
+export const TEAM_DRAFT_MAX_BUSINESS_CHARS = 2000
+
+/**
+ * 这里**没有**岗位模板 / 默认岗位常量：岗位与团队名一律由模型从用户自述推导，
+ * 可用能力与技能清单在每次请求时从权限矩阵、dasep_skill 现读注入提示词。
+ */
+
+/** 三档权限。与 `config/permission-matrix.json` 的 policy 键一致。 */
+export type TeamProvisionSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
+
+/** 草案里的一个员工（前端确认卡与提交接口共用）。 */
+export interface TeamDraftEmployee {
+  /** 岗位唯一标识（模型生成，kebab-case），仅用于去重与前端展示，不落库。 */
+  key: string
+  name: string
+  role: string
+  persona: string
+  capabilities: string[]
+  skills: string[]
+  tags: string[]
+  sandboxMode: TeamProvisionSandboxMode
+}
+
+/** 团队草案。 */
+export interface TeamDraft {
+  teamName: string
+  /** 用户原文，仅用于人设上下文与审计留痕。 */
+  business: string
+  employees: TeamDraftEmployee[]
+  quota?: Record<string, number>
+}
+
+/** 落库后每个员工的结果。 */
+export interface TeamProvisionEmployeeResult {
+  key: string
+  id: string
+  name: string
+  /** 实际写入的技能（已过滤掉未安装的）。 */
+  skills: string[]
+  /** 实际写入的能力白名单（已归一成在册工具名）。 */
+  capabilities: string[]
+}
+
+/** 落库结果。 */
+export interface TeamProvisionResult {
+  teamId: string
+  teamName: string
+  /** 服务端强制指定的 Lead（内置管家）。 */
+  leadEmployeeId: string
+  employees: TeamProvisionEmployeeResult[]
+  /** 业务员工数 + 1（内置管家）。 */
+  memberCount: number
+}
+
+/** 草案校验结果。 */
+export interface TeamDraftValidation {
+  ok: boolean
+  errors: string[]
+  /** ok=true 时为清洗后的草案；否则 undefined。 */
+  draft?: TeamDraft
+}

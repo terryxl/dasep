@@ -12,9 +12,12 @@ export * from './quota.ts'
 export * from './chat-router.ts'
 // 2026-11-03：群聊 Router 的 L0 判定链 + L1 输出解析（纯函数；执行副作用在 employee-rpc）。
 export * from './team-router.ts'
-// 2026-11-09：意图分类（greeting / task / unknown）纯函数，群聊与单聊共用；零 ticket-core 依赖，
+// 2026-11-09：意图分类（greeting / createTeam / task / unknown）纯函数，群聊与单聊共用；零 ticket-core 依赖，
 // 可安全进 barrel 供前端单聊直接复用（isAcknowledgement 已从 ticket-assessor 迁来此处）。
 export * from './intent.ts'
+// 2026-11-09：一句话建团队的 wire 契约（零依赖纯类型 + 常量）。只导出 contract.ts —— 同目录的
+// validate/templates 依赖 node:fs 与权限矩阵，进桶会牵连前端 tsc。
+export * from './team-provision/contract.ts'
 export * from './configuredLlm.ts'
 export * from './task-fault.ts'
 export * from './employee-settings.ts'

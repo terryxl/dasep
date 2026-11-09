@@ -239,6 +239,15 @@ export interface EmployeeTaskSettings {
      */
     askTimeoutHours: number
     /**
+     * 待开工老化提醒（分钟；0 = 关闭）：pending 任务超过该时长还没人开工时，
+     * supervisor tick 催一次（proposed → 提醒真人确认；已批准仍是 pending → 重新派工并提醒）。
+     *
+     * 为什么需要（L5，2026-11-09）：pending 是**唯一不被任何扫描覆盖**的状态 —— SLA 只看
+     * in_progress、验收/答复/派发都有各自兜底，而「派下去了却没人动手」既不催员工也不提醒人，
+     * 任务就静静烂在任务板第一页。节流列 `pending_nudge_at` 保证同一任务一轮内只催一次。
+     */
+    pendingNudgeMinutes: number
+    /**
      * 待办提醒（默认开）：四类「等人点头」的待办**增加**时，在应用内提示一次。
      *
      * 为什么需要：待派发 / 待答复 / 待授权 / 待验收都是**后台发生**的 —— 员工在无 UI 会话里
@@ -450,8 +459,11 @@ export interface EmployeeRoutineSettings {
 /* ── 代码级默认值（唯一真源；改这里 = 全局生效） ─────────────────────────── */
 export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
     assign: {
-        // 默认开（2026-11-01）：Lead 拆完的任务先等真人点头才派。关掉即恢复「派完就开工」。
-        assignReviewEnabled: true,
+        // 默认**关**（2026-11-09 改）：开箱即用时「群里说一句 → 员工立即开工」才是预期体验；
+        // 默认开会让每条任务都停在「待派发」等人点头，人不在电脑前就等于全员停摆（还会被老化催办反复提醒）。
+        // 需要人在派活前把关时，到「设置 → 数字员工 → 派活」显式打开——这是**取舍**，不是安全兜底：
+        // 打开后 Lead 拆出的任务先停「待派发」，真人点头才派；人类在群里显式 @ 员工仍不过闸（当场点名即确认）。
+        assignReviewEnabled: false,
         // 默认 escalate = 不替人做决定（一直等）。auto-approve/reject 是显式选择才生效。
         reviewTimeoutAction: 'escalate',
         reviewTimeoutMinutes: 30,
@@ -539,6 +551,8 @@ export const DEFAULT_EMPLOYEE_MODULE_SETTINGS: EmployeeModuleSettings = {
         autoAcceptHours: 72,
         // 24h：一天的等待足够任何人回一句话；再久就是没人管，该让员工自己往前走了。
         askTimeoutHours: 24,
+        // 30 分钟：够员工接活/接受派工，又不至于半小时就刷一次群。
+        pendingNudgeMinutes: 30,
         // 默认开：提醒是三道闸唯一的「主动推」通道，关掉就等于退回「人去翻角标」。
         notifyPending: true,
         // 默认 soft：先可观测、不打断；要硬拦在设置里改 'strict'。
@@ -794,6 +808,8 @@ export function parseEmployeeModuleSettings(raw: unknown): EmployeeModuleSetting
             autoAcceptHours: toHours(task.autoAcceptHours, d.task.autoAcceptHours, 24 * 30),
             // 同上口径：0 是明确的「不兜底」，越界回落默认（别把笔误的 999 夹成 720）。
             askTimeoutHours: toHours(task.askTimeoutHours, d.task.askTimeoutHours, 24 * 30),
+            // L5：0 = 关闭（合法的「我就是要一直等」）；越界/笔误回默认（别把 99999 夹成 1440）。
+            pendingNudgeMinutes: task.pendingNudgeMinutes === 0 ? 0 : toReviewMinutes(task.pendingNudgeMinutes, d.task.pendingNudgeMinutes),
             // 只有字面 false 才关：提醒关掉是「静默」侧的风险（人看不到闸门），笔误不该让它悄悄失效。
             notifyPending: task.notifyPending === false ? false : d.task.notifyPending,
             // 只认三个字面值，其余（含笔误）回落默认 soft —— 校验不该被笔误悄悄关掉，

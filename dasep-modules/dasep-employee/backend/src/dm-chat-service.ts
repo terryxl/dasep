@@ -21,7 +21,7 @@
  * 桌面与 IM 判出来的 intent 必须一样，才叫一条链路。
  */
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
-import { looksLikeTask, classifyIntent, GREETING_REPLY } from './domain/index.ts'
+import { looksLikeTask, classifyIntent, GREETING_REPLY, CREATE_TEAM_REPLY } from './domain/index.ts'
 import type { ITeamStore, ITaskBoardStore, IAuditStore, AuditEntry } from './domain/index.ts'
 import type { ILeadIntentStore } from './db/index.ts'
 import type { EmployeeSessionService } from './employee-session-service.js'
@@ -109,6 +109,23 @@ export function createDmChatService(deps: DmChatServiceDeps): { send(input: DmCh
                 detailJson: JSON.stringify({ chars: body.length, intent: 'greeting', ...trace }),
             })
             return { employeeId, sessionId: '', intent: 'chat', taskId: null, replyText: GREETING_REPLY }
+        }
+
+        // ①b 建团队意图（零模型，且必须早于 task 判定）：「帮我创建一个团队」含动词「创建」，
+        //     会被 looksLikeTask 命中，先落 dasep_task 再派给管家 —— 那不是用户要的。
+        //     IM 私聊没有确认卡（确认卡在桌面 ChatPanel），这里给人话兜底，不投喂、不建任务；
+        //     桌面入口在发送前已被前端拦下走 teamDraft，本分支主要覆盖 IM 与漏拦的调用。
+        if (ruleIntent?.intent === 'createTeam') {
+            log().info('单聊建团队意图 → 引导到桌面确认卡（零模型）', {
+                where: `${WHERE}#chatSend.createTeam`,
+                fields: { employeeId, chars: body.length, ...trace },
+            })
+            auditLog({
+                actorKind: 'human', employeeId: null, userId: input.userId,
+                action: 'team-provision/im-redirect', target: employeeId,
+                detailJson: JSON.stringify({ chars: body.length, intent: 'createTeam', ...trace }),
+            })
+            return { employeeId, sessionId: '', intent: 'chat', taskId: null, replyText: CREATE_TEAM_REPLY }
         }
 
         // ② 意图判定（task/chat）。空正文（只带附件）沿用旧行为：不判、不建任务，只把文件交给员工。

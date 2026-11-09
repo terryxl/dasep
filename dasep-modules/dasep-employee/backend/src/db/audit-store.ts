@@ -16,7 +16,24 @@ import type { IAppDb } from '@dasep-ai/common'
 const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 200
 
-const AUDIT_COLS = 'id, actor_kind, employee_id, user_id, team_id, action, target, detail_json, created_at'
+const AUDIT_COLS = 'id, actor_kind, employee_id, user_id, team_id, action, target, detail_json, task_id, created_at'
+
+/**
+ * O3（2026-11-09）：任务轴的归属列。
+ *
+ * 此前 `taskTimeline` 先 `list({teamId, limit:200})` 再在 JS 里 `detailJson.includes('"taskId":"<id>"')`
+ * 过滤 —— 200 条之外的该任务事件直接被丢掉，长任务的时间轴必然缺前半段。
+ * 现在写入时把 taskId 落成独立列（调用方不传就从 detailJson 里抽，历史 call site 无需改动），
+ * 查询走 SQL 过滤 + 游标翻页。
+ */
+const TASK_ID_IN_DETAIL = /"taskId"\s*:\s*"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"/
+
+function resolveTaskId(input: AuditEntry): string | null {
+    if (input.taskId !== undefined) return input.taskId
+    if (input.detailJson === undefined || input.detailJson === null) return null
+    const m = TASK_ID_IN_DETAIL.exec(input.detailJson)
+    return m?.[1] ?? null
+}
 
 function rowToAudit(r: Record<string, unknown>): AuditRecord {
     return {
@@ -28,6 +45,7 @@ function rowToAudit(r: Record<string, unknown>): AuditRecord {
         action: String(r.action),
         target: r.target === null || r.target === undefined ? null : String(r.target),
         detailJson: r.detail_json === null || r.detail_json === undefined ? null : String(r.detail_json),
+        taskId: r.task_id === null || r.task_id === undefined ? null : String(r.task_id),
         created_at: Number(r.created_at),
     }
 }
@@ -37,9 +55,10 @@ export function createAuditStore(db: IAppDb): IAuditStore {
     async function record(input: AuditEntry): Promise<AuditRecord> {
         const id = randomUUID()
         const createdAt = Date.now()
+        const taskId = resolveTaskId(input)
         await db.exec(
-            `INSERT INTO dasep_audit (id, actor_kind, employee_id, user_id, team_id, action, target, detail_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO dasep_audit (id, actor_kind, employee_id, user_id, team_id, action, target, detail_json, task_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 id,
                 input.actorKind,
@@ -49,6 +68,7 @@ export function createAuditStore(db: IAppDb): IAuditStore {
                 input.action,
                 input.target ?? null,
                 input.detailJson ?? null,
+                taskId,
                 createdAt,
             ],
         )
@@ -61,6 +81,7 @@ export function createAuditStore(db: IAppDb): IAuditStore {
             action: input.action,
             target: input.target ?? null,
             detailJson: input.detailJson ?? null,
+            taskId,
             created_at: createdAt,
         }
     }
@@ -83,6 +104,12 @@ export function createAuditStore(db: IAppDb): IAuditStore {
         if (filter.action !== undefined) {
             where.push('action = ?')
             args.push(filter.action)
+        }
+        if (filter.taskId !== undefined) {
+            // O3：新行按 task_id 列精确命中；历史行（本列上线前写入）没有 task_id，
+            // 用 detail_json LIKE 兜底，保证老任务的时间轴不至于整段消失。
+            where.push('(task_id = ? OR (task_id IS NULL AND detail_json LIKE ?))')
+            args.push(filter.taskId, `%"taskId":"${filter.taskId}"%`)
         }
         if (filter.before !== undefined) {
             // 严格更早（<）：before 本身属于上一页，不重复取回

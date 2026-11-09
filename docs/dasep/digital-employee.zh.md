@@ -382,6 +382,7 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 | 会话 cwd 落库 + 重开 | `dasep_employee_session.cwd` + `restartSession` | 漂移判定 + 显式重建（§16） |
 | 按批次任务卡片 | 聊天窗口内嵌「本次拆分任务」卡片（MCP UI），群聊同样支持；`task_assign` 返回带 `taskId`，`taskListByIds` 渲染 | 不用跳任务板筛（已落地） |
 | 代码归属收回模块 | 数字员工全部收归 `dasep-modules/dasep-employee` | 架构清晰（§17） |
+| 一句话建团队 | 内置技能 `dasep-employee-team-builder` + 确认卡 + 单事务落库 | 通用、不按行业预设（§7.6） |
 
 ### 7.5 员工提示词：模块自建一整套（2026-11-01 重构）
 
@@ -418,6 +419,28 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 
 > 已知取舍：员工会话不再继承主程序的用户偏好注入、业务表单说明、todo/goal 引导 —— 这些是
 > 面向真人任务对话的能力，员工走的是「配置 + 协作」两条轴；要加就给员工的段里加。
+
+### 7.6 一句话建数字员工团队（2026-11-09）
+
+**能力**：在管家聊天窗口说一段业务自述 + 「帮我建个团队」，系统生成岗位方案供真人过目，
+点「确认创建」后一次性创建员工、绑定技能与能力白名单、创建团队群并把员工拉进群。
+
+**通用性是硬要求**：功能适用于任何行业。代码与提示词里**没有**行业词表、岗位库、默认岗位或示例业务；
+岗位数量、岗位名、职责、人设、团队名全部由模型从用户自己的那段自述推导。能力清单
+（`config/permission-matrix.json` 的 `toolGroups`）与技能清单（当前 `dasep_skill` 中已安装且启用的记录）
+每次请求**现读注入**提示词，模型只能从当次清单里挑名字。
+
+| 环节 | 落点 | 说明 |
+|---|---|---|
+| 内置技能双注册 | `skills/team-builder/SKILL.md` → DSH `ctx.skills`；`builtin-skill.ts` → `dasep_skill` seed + 管家补绑 | 不写 DB 记录则 `/` 菜单不可见、员工技能绑定硬拒；存量库的管家也要补绑 |
+| 提示词真源 | `skills/team-builder/references/`：方法 / 输出契约 / 能力口径 | 与代码分离，md 漏打包时有内联通用契约兜底 |
+| 草案生成 | `domain/team-provision/draft-generator.ts` | 唯一生成路径：装配提示词 → 调 LLM → 抠 JSON → 清洗 → `validateTeamDraft`；不合格带反馈重试一次并放大 token 预算；模型不可用明确报错，**不回落写死的假草案** |
+| 意图拦截 | `domain/intent.ts#createTeam`（先于 task）+ 桌面 `ChatPanel` 本地拦截 | 桌面走确认卡，IM / DSH 走 Lead 的 `team_provision_preview` / `commit` 两个工具 |
+| 确认卡 | `frontend/workspaces/employees/TeamDraftCard.tsx` | 独立于 DSH 事件流；生成草案、改名都不写库，**只有点「确认创建」才落库** |
+| 单事务落库 | `db/team-provision-store.ts#provisionTeam` | **复用既有表**：`dasep_employee` / `dasep_employee_skill` / `dasep_employee_capability` / `dasep_team` / `dasep_team_member`，不新建表；服务端强制内置管家进群任 Lead、名字冲突自动加后缀、技能按已安装启用再过滤 |
+
+**生效链路**：后端 `backend/dist` 重编 → 模块前端 `frontend/dist`（vite）→ 壳 `dasep-desktop/dist/modules/`
+拷贝 → 壳 reload；改 `host/*.ts` 才需要重启 DSH。
 
 ---
 

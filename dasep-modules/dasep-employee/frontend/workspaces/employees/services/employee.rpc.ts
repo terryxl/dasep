@@ -137,6 +137,9 @@ export const EMPLOYEE_METHODS = {
   teamList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamList`,
   teamGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamGet`,
   skillListInstalled: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/skillListInstalled`,
+  // 2026-11-09：一句话建团队（预览草案 / 确认后提交）
+  teamDraft: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamDraft`,
+  teamProvision: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamProvision`,
   // S6 员工会话（chat/open 幂等可继续；send 随 S7 注入装配挂载）
   chatOpen: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatOpen`,
   chatGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatGet`,
@@ -433,6 +436,11 @@ export interface TeamTaskWire {
   reviewedBy: string | null
   /** 验收意见；打回时是原因。 */
   reviewNote: string | null
+  /**
+   * 交付小结（2026-11-09，L7）：员工 `task_complete` 写的产出物/结论/交付位置。
+   * 独立列，不再被 `taskProgress` 覆盖；`null` = 尚未交付或老库数据。
+   */
+  resultSummary: string | null
   /**
    * 派发确认态（2026-11-01；null = 无需确认 / 已放行）。
    * `proposed` 时 `status` 仍是 `pending` —— 「待派发」看这个字段，不要看 status。
@@ -821,6 +829,15 @@ export function useEmployeeRpc() {
       conversations: () => rpc.call<EmployeeConversation[]>(EMPLOYEE_METHODS.conversations, { args: {} }),
       employeeSetStatus: (id: string, status: 'active' | 'disabled') =>
         rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeSetStatus, { args: { id, status } }),
+      /**
+       * 2026-11-09：一句话建团队。teamDraft 只出草案（零写库），确认卡点「确认创建」
+       * 才调 teamProvision —— 后者是唯一写库入口，服务端还会再做一次校验与单事务落库。
+       * 类型用内联 import() 引入，避免为两个方法动本文件顶部的 @domain 导入清单。
+       */
+      teamDraft: (business: string) =>
+        rpc.call<import('@domain/index').TeamDraft>(EMPLOYEE_METHODS.teamDraft, { args: { business } }),
+      teamProvision: (draft: import('@domain/index').TeamDraft) =>
+        rpc.call<import('@domain/index').TeamProvisionResult>(EMPLOYEE_METHODS.teamProvision, { args: { draft } }),
       // S23 群聊构建器：upsert（新建不传 id / 编辑传 id 合并更新；服务端二次校验）/ remove
       employeeUpsert: (input: {
         id?: string

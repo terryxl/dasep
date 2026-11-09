@@ -44,7 +44,7 @@ import type { EmployeeSessionService } from './employee-session-service.js'
 import { matchEmployeesForGoal, type EmployeeMatcherDeps } from './employee-matcher.js'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
-import { announceSubmitted, unblockDependents, type TaskSettleDeps } from './employee-task-settle.ts'
+import { announceSubmitted, notifyLeadCollect, unblockDependents, type TaskSettleDeps } from './employee-task-settle.ts'
 import { answerAsk, askForHelp, type TaskAskDeps } from './employee-task-ask.ts'
 
 /** 团队行（`ITeamStore.list()` 元素；Lead 工具复用）。 */
@@ -142,6 +142,14 @@ export interface EmployeeCollabToolsDeps {
     sessions?: EmployeeSessionService
     /** 审计发起真人占位（工具链路无 RPC userId，固定 user:local，与 Lead 意图消费者同口径）。 */
     callerUserId?: string
+    /**
+     * 2026-11-09：一句话建团队（可选装配）。preview 只出草案不写库，commit 内部再做一次
+     * 服务端校验并在单事务里落库；工具层不知道 DB，也不自己校验，避免两套口径漂移。
+     */
+    teamProvision?: {
+        preview(business: string): Promise<import('./domain/team-provision/contract.ts').TeamDraft>
+        commit(draft: unknown): Promise<import('./domain/team-provision/contract.ts').TeamProvisionResult>
+    }
 }
 
 /** 创建协作工具集（index.ts apply 时调用一次并逐个 register）。 */
@@ -390,6 +398,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
       // ② 自动解锁后继串行任务（实现在 employee-task-settle.ts：验收通过走的是同一段，
       //    两条路各写一份迟早会走岔）
       await unblockDependents(settleDeps, completed, completer.id)
+      // ③ L1（2026-11-09）：结算后叫醒管家收口。此前群里的「@Lead」只是文本，管家不会被唤醒 ——
+      //    「收集结果、输出总结」这半段职责没有触发点。批次（lead-intent:<id>:<n>）全结束后才叫一次。
+      await notifyLeadCollect(settleDeps, completed, 'complete-tool')
     }
 
     const taskWire = (t: TeamTask): Record<string, unknown> => ({
@@ -409,6 +420,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         // 交付验收：员工要能看见「上次被打回的原因」，否则只知道失败了不知道改哪。
         reviewState: t.reviewState,
         reviewNote: t.reviewNote,
+        // 交付小结（2026-11-09）：独立列，员工可确认「我上一次交的是什么」。
+        resultSummary: t.resultSummary,
         submittedAt: t.submittedAt,
         // 求助等待：自己要能看见「还挂着等答复」，否则会重复 task_ask 或误以为卡住没人管。
         askState: t.askState,
@@ -556,8 +569,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 // 关掉验收 → 完全回到旧行为（打勾即完成），旧用户不会有任何感知差异。
                 const reviewOn = getEmployeeModuleSettings().task.reviewMode === 'on'
                 const done = reviewOn
-                    ? await deps.taskBoard.submit(taskId, (fresh ?? task).revision)
-                    : await deps.taskBoard.complete(taskId, (fresh ?? task).revision)
+                    ? await deps.taskBoard.submit(taskId, (fresh ?? task).revision, summary)
+                    : await deps.taskBoard.complete(taskId, (fresh ?? task).revision, summary)
                 // P0-4：主线会话的「完成任务」计数 +1（按任务数重构会话的触发依据；旁路失败不阻断）。
                 // 计数记在**交付**而不是验收通过上：验收是人的动作，可能隔天才点，
                 // 而会话重建看的是「这个员工这段时间干了多少活」。
@@ -861,6 +874,98 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 return `已组建团队「${name}」：${rosterText}。${workspacePath === undefined ? '' : `工作空间：${workspacePath}。`}已在团队聊天室播报分工，可继续创建任务并派发。`
             },
         },
+        /* ── 一句话建团队（2026-11-09）：先出草案给人过目，确认后才写库 ──────────────
+         * 与内置技能 dasep-employee-team-builder 配套：技能正文是说明书，这两个工具才是执行体。
+         * 不直接调 RPC、不循环 upsert —— commit 走 team-provision-store 的单事务。
+         * ---------------------------------------------------------------------- */
+        {
+            name: 'team_provision_preview',
+            description:
+                '【仅团队管家 Lead】根据用户的一句业务描述，生成数字员工团队草案：团队名、岗位清单、' +
+                '每个员工的人设 / 技能 / 能力白名单 / 权限档。只生成草案，**不会创建任何员工或团队**。' +
+                '把草案复述给真人并等待明确确认；确认后才能调用 team_provision_commit。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    business: { type: 'string', description: '用户的业务自述原文（行业、日常环节、想自动化的事）' },
+                },
+                required: ['business'],
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            // 草案生成最坏 = 两轮模型调用（首轮不合格会带反馈重试并放大预算），
+            // 30s 会在重试前把工具掐断；与 commit 同量级留足余量。
+            timeoutMs: 70_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                if (emp.kind !== 'lead') return toolError('只有团队管家（Lead）可以创建团队。')
+                if (deps.teamProvision === undefined) return toolError('团队构建能力未装配，请在桌面客户端的管家聊天窗口操作。')
+                const args = (rawArgs ?? {}) as Record<string, unknown>
+                const business = typeof args.business === 'string' ? args.business.trim() : ''
+                if (business === '') return toolError('参数 business 必须为非空字符串：请给出业务描述。')
+                try {
+                    const draft = await deps.teamProvision.preview(business)
+                    auditLog({
+                        actorKind: 'employee', employeeId: emp.id, userId,
+                        action: 'team-provision/preview', target: draft.teamName,
+                        detailJson: JSON.stringify({ employees: draft.employees.length }),
+                    })
+                    const roster = draft.employees.map((e) => `${e.name}（${e.role}）`).join('、')
+                    return [
+                        `【团队草案 · 尚未创建】「${draft.teamName}」，共 ${draft.employees.length} 人：${roster}。`,
+                        '内置管家会自动进群并担任协调者。请把这份方案复述给真人并等待明确确认，',
+                        '确认后再调用 team_provision_commit 提交下面的草案原文。',
+                        `草案 JSON：${JSON.stringify(draft)}`,
+                    ].join('\n')
+                } catch (err) {
+                    return toolError(`生成团队草案失败：${err instanceof Error ? err.message : String(err)}`)
+                }
+            },
+        },
+        {
+            name: 'team_provision_commit',
+            description:
+                '【仅团队管家 Lead】提交已由真人确认过的团队草案，一次性创建员工、绑定技能与能力白名单、' +
+                '创建团队群并把员工与内置管家拉进群。**调用前必须已用 team_provision_preview 出过草案并得到真人明确确认。**',
+            parameters: {
+                type: 'object',
+                properties: {
+                    draft: { type: 'object', description: 'preview 返回的 TeamDraft 原文（可含真人要求的小修改）', additionalProperties: true },
+                },
+                required: ['draft'],
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 60_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                if (emp.kind !== 'lead') return toolError('只有团队管家（Lead）可以创建团队。')
+                if (deps.teamProvision === undefined) return toolError('团队构建能力未装配，请在桌面客户端的管家聊天窗口操作。')
+                const args = (rawArgs ?? {}) as Record<string, unknown>
+                const draft = args.draft
+                if (draft === null || typeof draft !== 'object' || Array.isArray(draft)) {
+                    return toolError('参数 draft 必须是 preview 返回的 TeamDraft 对象。')
+                }
+                try {
+                    const result = await deps.teamProvision.commit(draft)
+                    auditLog({
+                        actorKind: 'employee', employeeId: emp.id, userId,
+                        action: 'team-provision/commit', target: result.teamName,
+                        teamId: result.teamId,
+                        detailJson: JSON.stringify({ teamId: result.teamId, employees: result.employees.length, memberCount: result.memberCount }),
+                    })
+                    return [
+                        `团队「${result.teamName}」已创建（id=${result.teamId}），共 ${result.memberCount} 名成员（含内置管家，担任协调者）。`,
+                        `员工：${result.employees.map((e) => `${e.name}[技能 ${e.skills.length} / 能力 ${e.capabilities.length}]`).join('、')}。`,
+                        '群聊会话与 TEAM.md 会在首次群聊时自动生成。',
+                    ].join('\n')
+                } catch (err) {
+                    return toolError(`创建团队失败：${err instanceof Error ? err.message : String(err)}`)
+                }
+            },
+        },
         /* ── Lead 三件套（2026-10-29）：派活 / 看板 / 叫停 ──────────────────────────
          * 共同点：① 只有 `kind='lead'` 且是该团队 leadEmployeeId 的人能用（两层校验）；
          *        ② 全部按「我担任 Lead 的团队」边界，跨团队一律拒；
@@ -870,8 +975,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
             name: 'task_assign',
             description:
                 '【仅团队 Lead】把目标拆成具体任务、派给具体的人。一次可派多条，每条写清 assignee（员工名）与 title（可验收的交付物）。' +
-                '派发是否立即落地取决于「派发确认」设置：开启时（默认）任务先进「待派发」，真人在任务板点头后才认领并叫醒员工；' +
-                '关闭时派发即落地（任务进任务板并置「进行中」，被指派员工立刻收到派工消息）。' +
+                '派发是否立即落地取决于「派发确认」设置：默认关闭，派发即落地（任务进任务板并置「进行中」，被指派员工立刻收到派工消息）；' +
+                '开启时任务先进「待派发」，真人在任务板点头后才认领并叫醒员工。' +
                 '被指派人不在团队里 → 自动拉进来。派完请用 team_chat_say 在团队聊天室播报分工。',
             parameters: {
                 type: 'object',
@@ -918,7 +1023,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const done: { id: string; title: string; assignee: string; notified: boolean | 'deferred' | 'awaiting-approval' }[] = []
                 const failures: { assignee: string; title: string; reason: string }[] = []
                 const pulled: string[] = []
-                // 派发确认闸（2026-11-01，默认开）：整批统一口径 —— 播报与返回文案都要据此改口，
+                // 派发确认闸（2026-11-01，2026-11-09 默认改关）：整批统一口径 —— 播报与返回文案都要据此改口，
                 // 否则 Lead 会以为「已派发」而员工根本没收到（最容易出的一类假象）。
                 const reviewGate = getEmployeeModuleSettings().assign.assignReviewEnabled
                 for (const item of parsed.value.tasks) {
@@ -958,7 +1063,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             memberIds.add(assignee.id)
                             pulled.push(assignee.name)
                         }
-                        // 派发确认闸（2026-11-01，默认开）：Lead 拆出来的任务先停在「待派发」，
+                        // 派发确认闸（2026-11-01，2026-11-09 默认改关）：打开时 Lead 拆出来的任务先停在「待派发」，
                         // 真人点头后才认领并投喂。**建单时就把 ownerId 写上** —— 草案要能说清
                         // 「这活打算给谁」，批准的人才有依据；只是暂时不许他去认领（claim 有守卫）。
                         const task = await deps.taskBoard.create({

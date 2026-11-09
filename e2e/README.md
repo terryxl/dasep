@@ -1,6 +1,6 @@
 # 数字员工 E2E 测试
 
-对应需求文档：`docs/dasep/digital-employee-test-case.zh.md`（TC-101～TC-271）。
+对应需求文档：`docs/dasep/digital-employee-test-case.zh.md`（TC-101～TC-271；2026-11-09 新增的 §48 `TC-272～TC-297` 目前**只有用例、尚未自动化**，需按文档手工执行或另写 spec）。
 执行方式：Playwright（`@playwright/test`，用系统 Chrome，不下载 chromium）。
 
 ## 跑法

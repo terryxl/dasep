@@ -56,8 +56,9 @@ import {
 import type { MockUiDefinition, TaskPlanCardTask } from '@dasep-ai/component'
 import { encodeQuotes, getDefaultLogger, logCatch, modelRequestIndexBySeq, type QuoteRef } from '@dasep-ai/common'
 import { parseEmployeeModuleSettings, classifyIntent, GREETING_REPLY } from '@domain/index'
-import type { EmployeeDetail } from '@domain/index'
+import type { EmployeeDetail, TeamDraft, TeamProvisionResult } from '@domain/index'
 import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
+import { TeamDraftCard } from './TeamDraftCard'
 import { employeeDisplayName, type EmployeeRpc } from './shared'
 import { ChatComposer } from './ChatComposer'
 import TaskListPanel from './TaskListPanel'
@@ -428,6 +429,11 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 声明置于 messageList 之前，供下面的 useMemo 依赖引用。
    */
   const [greetingEcho, setGreetingEcho] = useState<{ user: string; reply: string; at: number } | null>(null)
+  /** 2026-11-09：一句话建团队的草案确认卡。未点「确认创建」之前不写任何库。 */
+  const [teamDraft, setTeamDraft] = useState<TeamDraft | null>(null)
+  /** 触发草案的原始业务描述：点「再改改」时放回输入框。 */
+  const [teamDraftOrigin, setTeamDraftOrigin] = useState('')
+  const [teamDraftBusy, setTeamDraftBusy] = useState(false)
 
   /** 给每条消息附加 mockUi：仅命中 mock 注册表的 AI 消息建新对象，其余保持引用稳定（MessageRow memo 不失效）。 */
   const messageList = useMemo(() => {
@@ -597,8 +603,41 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 附件不清：`onAttachmentsConsumed` 只在 DSH 受理成功后触发，失败的附件仍留在暂存桶里可直接重发。
    */
   const sendMessage = async (explicit?: string) => {
-    if (chatSession === null) return
     const text = explicit ?? draft
+    /**
+     * 2026-11-09：建团队意图在**本地**拦截，不投喂 DSH 员工会话。
+     * 两个原因：① 它不需要模型回复；②「帮我创建一个团队」含动词，后端会判成 task
+     * 先落一条 dasep_task 再派给管家。这里只调 teamDraft 生成草案（零写库），
+     * 确认卡点「确认创建」才是唯一写库入口。
+     */
+    if (classifyIntent(text.trim()).intent === 'createTeam') {
+      if (teamDraftBusy) return
+      const business = text.trim()
+      setDraft('')
+      setTeamDraft(null)
+      setTeamDraftOrigin(business)
+      setTeamDraftBusy(true)
+      setGreetingEcho({ user: business, reply: '正在按你的业务生成团队方案…', at: Date.now() })
+      try {
+        const next = await rpc.teamDraft(business)
+        setTeamDraft(next)
+        setGreetingEcho({
+          user: business,
+          reply: '团队草案已生成，请在输入框上方过目后点「确认创建」。未确认前不会创建任何员工或团队。',
+          at: Date.now(),
+        })
+      } catch (err) {
+        setGreetingEcho({
+          user: business,
+          reply: `生成团队草案失败：${err instanceof Error ? err.message : String(err)}`,
+          at: Date.now(),
+        })
+      } finally {
+        setTeamDraftBusy(false)
+      }
+      return
+    }
+    if (chatSession === null) return
     // 问候类（零模型）：不走模型，直接本地回通用话术（见 greetingEcho 说明）。
     if (classifyIntent(text.trim()).intent === 'greeting') {
       setGreetingEcho({ user: text.trim(), reply: GREETING_REPLY, at: Date.now() })
@@ -832,6 +871,28 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
             />
           </Suspense>
         </div>
+      )}
+      {teamDraft !== null && (
+        <TeamDraftCard
+          draft={teamDraft}
+          onCancel={() => {
+            setTeamDraft(null)
+            setDraft(teamDraftOrigin)
+            setGreetingEcho({
+              user: teamDraftOrigin,
+              reply: '已取消创建。把需求改一改再发一次就行，团队和员工都还没建。',
+              at: Date.now(),
+            })
+          }}
+          onConfirmed={(result: TeamProvisionResult) => {
+            setTeamDraft(null)
+            setGreetingEcho({
+              user: teamDraftOrigin,
+              reply: `团队「${result.teamName}」已创建：${result.employees.length} 名员工 + 内置管家，共 ${result.memberCount} 名成员（团队 id=${result.teamId}）。左栏列表在下次打开工作台或刷新页面后可见；群聊会话与 TEAM.md 会在首次群聊时自动生成。`,
+              at: Date.now(),
+            })
+          }}
+        />
       )}
       {/* 输入框盒：与壳 Chat 页同一个盒型（共用 ChatComposer：--bg 底 + 同色 1px 占位边 +
           18px 圆角、内部无描边）—— 左侧 textarea，右侧竖排两颗圆钮（上回形针上传 / 下发送）。

@@ -23,7 +23,7 @@ const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-task-se
 export interface TaskSettleDeps {
     taskBoard: Pick<
         ITaskBoardStore,
-        'listByTeam' | 'get' | 'claim' | 'approveDispatch' | 'rejectDispatch'
+        'listByTeam' | 'get' | 'claim' | 'approveDispatch' | 'rejectDispatch' | 'cancel'
     >
     chat: Pick<IChatMessageStore, 'send'>
     teams: Pick<ITeamStore, 'get'>
@@ -35,6 +35,21 @@ export interface TaskSettleDeps {
             fromId: string,
             task: { id: string; title: string; teamId?: string },
         ): Promise<unknown>
+        /**
+         * 收口投喂（2026-11-09，L1）：任务**结算**后叫醒管家去汇总结果。
+         *
+         * 群里的 `@Lead` 只是一段文本（`chat.send` 不走路由），管家根本不会因此开一轮；
+         * 只有走 mailbox 的意图才真的把它叫起来。工具侧/只有在装了 mailbox 服务时才有这个方法，
+         * 缺省时收口静默跳过（不阻断结算）。
+         */
+        notifyTaskIntent?(input: {
+            toLeadId: string
+            fromId: string
+            teamId: string
+            originalText: string
+            senderName: string
+            kind?: 'task' | 'collect' | 'approval'
+        }): Promise<unknown>
     }
 }
 
@@ -110,7 +125,9 @@ export async function announceSubmitted(
 ): Promise<void> {
     const mention = await leadMention(deps, task, employee.id)
     const tail = summary.trim() === '' ? '' : `：${summary.trim()}`
-    await say(deps, task, employee, `${mention}${employee.name} 已交付任务「${task.title}」${tail}（待验收）`)
+    // L9（2026-11-09）：带上 task id。一句「已交付任务「X」」在有多条同名任务/一串子任务时
+    // 没人分得清是哪条 —— 管家与真人都要能凭这句话直接回任务板定位。
+    await say(deps, task, employee, `${mention}${employee.name} 已交付任务「${task.title}」${tail}（待验收｜任务 ${task.id}）`)
 }
 
 /**
@@ -140,7 +157,7 @@ export async function announceReviewed(
         decision,
         hasNote: typeof note === 'string' && note.trim() !== '',
     })
-    await say(deps, task, speaker, `${text}（${by}）`)
+    await say(deps, task, speaker, `${text}（${by}｜任务 ${task.id}）`)
 }
 
 /**
@@ -155,7 +172,7 @@ export async function announceReviewed(
 export async function unblockDependents(
     deps: TaskSettleDeps,
     completed: TeamTask,
-    actorEmployeeId: string,
+    actorEmployeeId: string | null,
 ): Promise<void> {
     try {
         const all = await deps.taskBoard.listByTeam(completed.teamId)
@@ -202,7 +219,9 @@ export async function unblockDependents(
             }
             try {
                 const claimed = await deps.taskBoard.claim(succ.id, succ.revision, succ.ownerId)
-                await deps.mailbox.dispatchTask(succ.ownerId, actorEmployeeId, {
+                // `dispatchTask` 要求 fromId 是**在职员工**：人工结案（没有 owner）时退到后继负责人自己，
+                // 否则投喂会因「发件人不是员工」失败，后继看着被解锁却收不到派工消息。
+                await deps.mailbox.dispatchTask(succ.ownerId, actorEmployeeId ?? succ.ownerId, {
                     id: claimed.id,
                     title: claimed.title,
                     teamId: completed.teamId,
@@ -315,9 +334,158 @@ export async function rejectDispatchWithNote(
     return rejected
 }
 
+/**
+ * 终止一条任务时**连带终止它的后继**（L4，2026-11-09）。
+ *
+ * `unblockDependents` 明确不认 cancelled/dead_letter 前置 —— 也就是说：前置一旦被叫停，
+ * 它的后继**永远解不开**，会以 pending 形态躺在任务板里（而且任何扫描都不会替它收尾）。
+ * 所以终止动作必须往下走一步：把传递依赖一起落 cancelled，并在群里说清「哪些一并停了」。
+ *
+ * 只在**真终止**（人工叫停 / 自动死信 / 派发驳回）时调用；完成/验收通过走 unblockDependents。
+ */
+export async function cancelDependentsOf(
+    deps: TaskSettleDeps,
+    task: TeamTask,
+    reason: string,
+): Promise<TeamTask[]> {
+    try {
+        const all = await deps.taskBoard.listByTeam(task.teamId)
+        const doomed: TeamTask[] = []
+        const seen = new Set<string>([task.id])
+        let frontier = [task.id]
+        // 传递闭包：A 停 → B 停 → C 停（一轮只向下走一层）。
+        while (frontier.length > 0) {
+            const next = all.filter(
+                (t) => !seen.has(t.id) && !isSettled(t) && (t.blockedBy ?? []).some((p) => frontier.includes(p)),
+            )
+            if (next.length === 0) break
+            for (const t of next) {
+                seen.add(t.id)
+                doomed.push(t)
+            }
+            frontier = next.map((t) => t.id)
+        }
+        if (doomed.length === 0) return []
+        const done: TeamTask[] = []
+        for (const dep of doomed) {
+            try {
+                done.push(await deps.taskBoard.cancel(dep.id, dep.revision, `前置任务「${task.title}」已终止（${reason}），无法继续`))
+            } catch (err) {
+                // 单条失败（并发已被别人结算）不阻断其余；残留的那条会由看板/人工收尾。
+                log().warn('连带叫停后继任务失败（继续处理其余）', {
+                    where: `${WHERE.file}#cancelDependentsOf()`,
+                    fields: { taskId: task.id, dependentId: dep.id, error: String(err) },
+                })
+            }
+        }
+        if (done.length > 0) {
+            await say(
+                deps,
+                task,
+                { id: 'system', name: '任务看板' },
+                `任务「${task.title}」已终止（${reason}）：依赖它的 ${done.length} 条后续任务一并叫停 —— ${done.map((t) => `「${t.title}」`).join('、')}`,
+            )
+        }
+        return done
+    } catch (err) {
+        log().warn('后继任务连带叫停扫描失败（不阻断终止本身）', {
+            where: `${WHERE.file}#cancelDependentsOf()`,
+            fields: { taskId: task.id, error: String(err) },
+        })
+        return []
+    }
+}
+
 /** 任务是否「已结算」（2026-11-07：完成 / 叫停 / 死信三种终态都算）。 */
 export function isSettled(task: Pick<TeamTask, 'status' | 'cancelledAt'>): boolean {
     return task.status === 'completed' || task.status === 'cancelled' || task.status === 'dead_letter' || task.cancelledAt !== null
+}
+
+/** 收口投喂的去重窗口（同一批/同一任务 60s 内只叫一次管家）。 */
+const COLLECT_DEDUP_MS = 60_000
+const collectSentAt = new Map<string, number>()
+
+/** 任务终态的中文标签（收口文案用）。 */
+function settledLabel(task: Pick<TeamTask, 'status'>): string {
+    if (task.status === 'completed') return '已完成'
+    if (task.status === 'cancelled') return '已叫停'
+    if (task.status === 'dead_letter') return '已转死信（重试耗尽/业务失败）'
+    return '未结算'
+}
+
+/** 单条任务的一句话收口素材（标题 + 结论 + 小结/原因）。 */
+function renderTaskLine(task: TeamTask): string {
+    const summary = typeof task.resultSummary === 'string' && task.resultSummary.trim() !== '' ? `｜交付小结：${task.resultSummary.trim()}` : ''
+    const reason =
+        task.status === 'cancelled' || task.status === 'dead_letter'
+            ? (task.checkpoint !== null && task.checkpoint.note.trim() !== '' ? task.checkpoint.note.trim() : (task.lastError ?? ''))
+            : ''
+    const why = reason === '' ? '' : `｜原因：${reason}`
+    return `「${task.title}」${settledLabel(task)}${summary}${why}`
+}
+
+/**
+ * 任务结算后**叫醒管家收口**（2026-11-09，L1）。
+ *
+ * 用户口径：「员工工作做完要在群里发出来，并通知管家最终收集任务结果」。
+ * 交付/验收/叫停/死信此前都只在群里发一条文本（`@Lead` 只是装饰），管家不会被唤醒，
+ * 所谓「收集结果、输出总结」只能靠人再 @ 它一次。
+ *
+ * 批量语义：Lead 拆出来的子任务带 `source_key = lead-intent:<intentId>:<序号>`，
+ * 这批活**全部结算**后才收口一次（否则 5 个子任务会叫醒管家 5 次，每次都看不到全貌）。
+ * 单条任务（人工建单/工具直派）结算即收口。
+ *
+ * 失败只 warn：收口是附加动作，不能反过来阻断结算。
+ */
+export async function notifyLeadCollect(deps: TaskSettleDeps, task: TeamTask, trigger: string): Promise<void> {
+    if (deps.mailbox.notifyTaskIntent === undefined) return
+    // 任务↔会话隔离：单聊/任务会话里派的活不进群，也不占用管家的收口轮次。
+    if (task.originKind !== undefined && task.originKind !== null && task.originKind !== 'team') return
+    try {
+        const team = await deps.teams.get(task.teamId)
+        const leadId = team?.leadEmployeeId ?? null
+        if (leadId === null) return
+        const sourceKey = task.sourceKey ?? ''
+        const batch = /^lead-intent:([^:]+):\d+$/.exec(sourceKey)
+        let text: string
+        let dedupKey: string
+        if (batch !== null) {
+            const prefix = `lead-intent:${batch[1]}:`
+            const all = (await deps.taskBoard.listByTeam(task.teamId)).filter((t) => (t.sourceKey ?? '').startsWith(prefix))
+            if (all.length === 0) return
+            // 这批还有没结束的 → 等最后一个结算时再叫（否则管家拿到的是半截结果）。
+            if (all.some((t) => !isSettled(t))) return
+            const done = all.filter((t) => t.status === 'completed').length
+            const stopped = all.filter((t) => t.status === 'cancelled' || t.status === 'dead_letter').length
+            const lines = all.map((t, i) => `${i + 1}) ${renderTaskLine(t)}`).join('\n')
+            text = `本批共 ${all.length} 条任务已全部结束（完成 ${done} / 终止 ${stopped}）。\n${lines}`
+            dedupKey = `${task.teamId}:${prefix}`
+        } else {
+            text = renderTaskLine(task)
+            dedupKey = `${task.teamId}:${task.id}`
+        }
+        const now = Date.now()
+        const last = collectSentAt.get(dedupKey)
+        if (last !== undefined && now - last < COLLECT_DEDUP_MS) return
+        collectSentAt.set(dedupKey, now)
+        await deps.mailbox.notifyTaskIntent({
+            toLeadId: leadId,
+            fromId: leadId,
+            teamId: task.teamId,
+            originalText: text,
+            senderName: '任务看板',
+            kind: 'collect',
+        })
+        log().info('任务结算后已叫醒管家收口', {
+            where: `${WHERE.file}#notifyLeadCollect()`,
+            fields: { taskId: task.id, trigger, batch: batch !== null, chars: text.length },
+        })
+    } catch (err) {
+        log().warn('管家收口投喂失败（不阻断结算）', {
+            where: `${WHERE.file}#notifyLeadCollect()`,
+            fields: { taskId: task.id, trigger, error: String(err) },
+        })
+    }
 }
 
 /**
@@ -338,4 +506,33 @@ export async function afterAccept(
 ): Promise<void> {
     await unblockDependents(deps, task, actorId)
     await announceReviewed(deps, task, 'accepted', by, note)
+    // L1：验收通过 = 真正结算 → 叫醒管家收口（批次由 notifyLeadCollect 内部判定）。
+    await notifyLeadCollect(deps, task, 'accept')
+}
+
+/**
+ * **人工直接结案**（任务详情页「完成」按钮）后的两件事，与 `afterAccept` 同一形状。
+ *
+ * 为什么必须有这个函数（2026-11-09，L2）：`employee/taskComplete` 此前只落库 —— 群里没有
+ * 「已完成」的播报，`blockedBy` 引用它的后继任务也永远停在 pending（`unblockDependents`
+ * 只认 completed 前置，而唯一的触发点在员工工具链与验收通过两条路上）。
+ * 结果就是串行链在「人替员工点了完成」这一环静默断掉：不报错、不催办、没人知道。
+ *
+ * 与 `afterAccept` 的区别只在**播报口径**：这条没有验收结论，写「已完成」而不是「验收通过」。
+ * 依赖解锁完全复用同一份实现，避免再长出一条「人工结案不解锁下游」的岔路。
+ */
+export async function afterComplete(
+    deps: TaskSettleDeps,
+    task: TeamTask,
+    by?: string,
+): Promise<void> {
+    const mention = await leadMention(deps, task, 'system')
+    const summary = typeof task.resultSummary === 'string' ? task.resultSummary.trim() : ''
+    const tail = summary === '' ? '' : `：${summary}`
+    const who = typeof by === 'string' && by.trim() !== '' ? `（${by.trim()}）` : ''
+    await say(deps, task, { id: 'system', name: '任务看板' }, `${mention}任务「${task.title}」已完成${tail}${who}`)
+    // 人工结案时任务可能没有负责人（pending 直接完成），投喂发起人由 unblockDependents 内部退到后继负责人。
+    await unblockDependents(deps, task, task.ownerId)
+    // L1：人工结案同样要叫醒管家收口（与验收通过同一条路）。
+    await notifyLeadCollect(deps, task, 'complete')
 }

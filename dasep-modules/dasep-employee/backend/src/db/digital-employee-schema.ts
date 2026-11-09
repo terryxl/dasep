@@ -313,6 +313,8 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     reviewed_at   INTEGER,                                     -- 验收时刻（人工点头或超时自动通过）
     reviewed_by   TEXT,                                        -- 验收人：user:<uuid> / employee:<uuid> / system:timeout
     review_note   TEXT,                                        -- 验收意见（打回时是原因，会转给员工）
+    result_summary TEXT,                                      -- 2026-11-09 交付小结：员工交付时写的产出物/结论/交付位置（release 清空、打回保留）
+    pending_nudge_at INTEGER,                                  -- 2026-11-09 待认领催办时刻（pending 老化提醒的节流基准；NULL=未催过）
     dispatch_state TEXT,                                       -- 2026-11-01 派发确认：NULL=无需确认/已放行 / proposed=待真人确认 / approved=已放行 / rejected=被驳回
     ask_state     TEXT,                                        -- 2026-11-01 求助等待：NULL=未在等答复 / waiting=已挂起等答复（SLA 暂停计时）
     ask_question  TEXT,                                        -- 求助正文（原样给答复方看；答复后清空）
@@ -524,6 +526,7 @@ export const AUDIT_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_audit (
     action       TEXT    NOT NULL,                          -- 动作名（chat/send、task/claim、meeting/vote、interrupt…）
     target       TEXT,                                      -- 目标对象描述（sessionId / 任务标题 / 会议标题，可空）
     detail_json  TEXT,                                      -- 非敏感元信息 JSON（结果码/参数键，不落正文与敏感值）
+    task_id      TEXT,                                      -- O3：归属任务 UUID（任务轴按此列精确过滤；老行 NULL）
     created_at   INTEGER NOT NULL,                          -- 显式毫秒（Date.now()）
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
@@ -532,6 +535,9 @@ CREATE INDEX IF NOT EXISTS idx_dasep_audit_employee ON dasep_audit (employee_id,
 CREATE INDEX IF NOT EXISTS idx_dasep_audit_user     ON dasep_audit (user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_dasep_audit_team     ON dasep_audit (team_id, created_at);
 `
+// 注意：`idx_dasep_audit_task` 不能写进上面这条 DDL —— 老库执行这段 `CREATE INDEX` 时
+// 还没有 task_id 列会直接报 `no such column`，把整个 ensure 打断。
+// 该索引在 ensureDigitalEmployeeSchema 里「补列之后」创建（幂等 CREATE IF NOT EXISTS）。
 
 // ---------------------------------------------------------------------------
 // S25 IM 桥接映射表（外部平台用户/会话 ↔ dasep 员工/团队）
@@ -633,6 +639,7 @@ export const LEAD_INTENT_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_lead_int
     source           TEXT    NOT NULL DEFAULT 'chat' CHECK (source IN ('chat','dm')),  -- chat=团队聊天室；dm=单聊 Lead
     reply_text       TEXT,                                      -- Lead 回复（host 捕获器补写）
     reassign_task_id TEXT,                                      -- 非空 = 改派意图：Lead @ 成员后把该任务直接改派（SLA 回收唤醒，2026-11-04）
+    intent_kind      TEXT    NOT NULL DEFAULT 'task',           -- 2026-11-09 意图种类：task=派活/讨论判定；collect=任务收口汇总（禁止 @ 建任务）
     status           TEXT    NOT NULL DEFAULT 'awaiting' CHECK (status IN ('awaiting','pending','done','failed')),
     attempts         INTEGER NOT NULL DEFAULT 0,                 -- P3/U2：消费重试计数；≥3 → failed 终态（毒丸不再阻塞队列）
     created_at       INTEGER NOT NULL,
@@ -866,6 +873,19 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             changed = true
         }
     }
+    // O3（2026-11-09）：审计补 task_id 列（任务轴按列精确过滤，不再靠 detailJson 全表扫 200 条）。
+    // 老库 ADD COLUMN 幂等补列（存量行 NULL，查询侧用 detailJson LIKE 兜底），索引随后补齐。
+    const auditTableForTask = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_audit'",
+    )
+    if (auditTableForTask.length > 0) {
+        const auditCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_audit)')
+        if (!auditCols.some((c) => c.name === 'task_id')) {
+            await db.exec('ALTER TABLE dasep_audit ADD COLUMN task_id TEXT')
+            changed = true
+        }
+        await db.exec('CREATE INDEX IF NOT EXISTS idx_dasep_audit_task ON dasep_audit (task_id, created_at)')
+    }
     // 2026-11-07 V3 迁移中断自愈：进程若在「RENAME 旧表 → 建新表 → 拷数据 → DROP 旧表」
     // 之间崩了，会留下 dasep_task_old_v3 残表。此时新表可能只是个空壳，数据以残表为准 ——
     // 丢掉半截新表，把残表改回原名，让下面的 V3 检测从头完整重跑一遍（绝不丢数据）。
@@ -923,6 +943,11 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             ['reviewed_at', 'INTEGER'],
             ['reviewed_by', 'TEXT'],
             ['review_note', 'TEXT'],
+            // 2026-11-09：交付小结独立成列（此前只进 checkpoint，下一次 task_progress 就覆盖掉）。
+            // 老库补列后为 NULL，仅影响「结案后回溯交付内容」，不改变任何读写路径的行为。
+            ['result_summary', 'TEXT'],
+            // 2026-11-09：待认领老化催办的节流基准（L5）。NULL = 从未催过。
+            ['pending_nudge_at', 'INTEGER'],
             // 2026-11-01：派发确认（同款「用列不用第四种 status」的理由）。历史库补列后
             // 默认 NULL = 无需确认 —— 老任务保持旧行为，不会被翻成「待批准」。
             ['dispatch_state', 'TEXT'],
@@ -1020,6 +1045,12 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 2026-11-04：SLA 回收唤醒的「改派意图」——非空 = Lead @ 成员后把该任务直接改派（不新建）。
         if (!leadIntentNames.has('reassign_task_id')) {
             await db.exec(`ALTER TABLE dasep_lead_intent ADD COLUMN reassign_task_id TEXT`)
+            changed = true
+        }
+        // 2026-11-09（L1）：意图种类 —— 收口意图（collect）与派活意图（task）走不同的消费分支，
+        // 老库补列后默认 'task'，历史意图行为完全不变。
+        if (!leadIntentNames.has('intent_kind')) {
+            await db.exec(`ALTER TABLE dasep_lead_intent ADD COLUMN intent_kind TEXT NOT NULL DEFAULT 'task'`)
             changed = true
         }
     }

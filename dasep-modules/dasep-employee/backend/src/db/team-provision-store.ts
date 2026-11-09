@@ -1,0 +1,151 @@
+/**
+ * 「一句话建团队」的单事务落库编排。
+ *
+ * 为什么不循环调 `employee/upsert` + `teamUpsert`：那两个 handler 各自开事务，
+ * 中途失败会留下「建了 3 个员工但没建群」的半成品。这里在**一个 db.transaction**
+ * 里写完员工三张表 + 团队 + 成员行，全成或全回滚。
+ *
+ * 与 `employee-store.ts` / `team-store.ts` 的 upsert 同口径（列名、默认值、幂等策略），
+ * 但不复用它们的 `upsert()`（内部自带事务，嵌套会炸）。字段口径变更时要同步这两处。
+ *
+ * 服务端固定补齐：内置管家进群并担任 Lead、工作空间默认路径、模型留空跟随全局默认、
+ * 长期记忆默认开、技能按当前库已安装且启用过滤。
+ */
+import { randomUUID } from 'node:crypto'
+import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
+import type { TeamDraft, TeamProvisionResult, TeamProvisionEmployeeResult } from '../domain/team-provision/contract.ts'
+import { defaultTeamWorkspace, ensureDir } from '../workspace-defaults.ts'
+
+const log = () => getDefaultLogger('dasep-employee.team-provision')
+const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/team-provision-store.ts', fn: 'provisionTeam' }
+
+/** 当前库里已安装且启用的技能名；表不存在 / 查询失败按空集处理（技能全被过滤，不阻断建团队）。 */
+async function installedSkillNames(db: IAppDb): Promise<Set<string>> {
+  try {
+    const rows = await db.query<{ name: string }>('SELECT name FROM dasep_skill WHERE enabled = 1')
+    return new Set(rows.map((r) => r.name))
+  } catch {
+    return new Set()
+  }
+}
+
+/** 名称占用全集：永久占用表 + 在职员工 name/nickname + 团队名。员工名与团队名共用寻址命名空间。 */
+async function takenNames(db: IAppDb): Promise<Set<string>> {
+  const set = new Set<string>()
+  const add = (v: unknown): void => {
+    if (typeof v === 'string' && v.trim() !== '') set.add(v.trim().toLowerCase())
+  }
+  try {
+    const claims = await db.query<{ name: string }>('SELECT name FROM dasep_roster_name')
+    for (const r of claims) add(r.name)
+    const employees = await db.query<{ name: string; nickname: string | null }>('SELECT name, nickname FROM dasep_employee')
+    for (const r of employees) {
+      add(r.name)
+      add(r.nickname)
+    }
+    const teams = await db.query<{ name: string }>('SELECT name FROM dasep_team')
+    for (const r of teams) add(r.name)
+  } catch (err) {
+    logCatch(log(), WHERE, err, { step: 'takenNames' })
+  }
+  return set
+}
+
+/** 名字冲突自动加后缀（名字删除后也永久不可复用，所以历史占用同样算冲突）。 */
+function uniqueName(base: string, taken: Set<string>): string {
+  const head = base.slice(0, 24)
+  let name = head
+  let n = 2
+  while (taken.has(name.toLowerCase()) && n < 100) {
+    const suffix = ` ${n}`
+    name = `${head.slice(0, Math.max(1, 24 - suffix.length))}${suffix}`
+    n += 1
+  }
+  taken.add(name.toLowerCase())
+  return name
+}
+
+export interface ProvisionTeamDeps {
+  db: IAppDb
+}
+
+/** 建团队 + 建员工 + 绑定技能/能力 + 拉进群，单个事务。 */
+export async function provisionTeam(db: IAppDb, draft: TeamDraft): Promise<TeamProvisionResult> {
+  const skills = await installedSkillNames(db)
+  const taken = await takenNames(db)
+  const leadRows = await db.query<{ id: string }>(
+    "SELECT id FROM dasep_employee WHERE is_builtin = 1 AND kind = 'lead' LIMIT 1",
+  )
+  const leadId = leadRows[0]?.id
+  if (leadId === undefined || leadId === '') {
+    throw new Error('系统内置管家尚未装配，无法创建团队（请重启后再试）')
+  }
+
+  const teamId = randomUUID()
+  const teamName = uniqueName(draft.teamName, taken)
+  const memberCount = draft.employees.length + 1
+  const quota: Record<string, number> = { ...(draft.quota ?? {}) }
+  // 别让草案自己把自己卡住：成员数含内置管家，两个上限都要兜住。
+  if (quota.maxMembers !== undefined && quota.maxMembers < memberCount) quota.maxMembers = memberCount
+  if (quota.maxEmployees !== undefined && quota.maxEmployees < memberCount) quota.maxEmployees = memberCount
+  const workspacePath = defaultTeamWorkspace(teamName)
+
+  const created: TeamProvisionEmployeeResult[] = draft.employees.map((e) => ({
+    key: e.key,
+    id: randomUUID(),
+    name: uniqueName(e.name, taken),
+    skills: e.skills.filter((s) => skills.has(s)),
+    capabilities: [...e.capabilities],
+  }))
+
+  await db.transaction(async () => {
+    for (let i = 0; i < draft.employees.length; i += 1) {
+      const e = draft.employees[i]
+      const row = created[i]
+      await db.exec(
+        `INSERT INTO dasep_employee
+           (id, name, nickname, role, persona, model, credential_scope, sandbox_mode, memory_scope,
+            context_mode, long_term_memory, status, market_template_id, kind, is_builtin, capability_tags, avatar)
+         VALUES (?, ?, NULL, ?, ?, '', NULL, ?, NULL, 'fresh', 1, 'active', NULL, 'worker', 0, ?, NULL)`,
+        [row.id, row.name, e.role, e.persona, e.sandboxMode, JSON.stringify(e.tags)],
+      )
+      for (const skill of row.skills) {
+        await db.exec('INSERT INTO dasep_employee_skill (employee_id, skill_id) VALUES (?, ?)', [row.id, skill])
+      }
+      for (const cap of row.capabilities) {
+        await db.exec('INSERT INTO dasep_employee_capability (employee_id, tool_name) VALUES (?, ?)', [row.id, cap])
+      }
+    }
+    await db.exec(
+      `INSERT INTO dasep_team
+         (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode,
+          credential_scope, workspace_path, avatar)
+       VALUES (?, ?, ?, '{}', '{}', ?, NULL, NULL, ?, NULL)`,
+      [teamId, teamName, leadId, JSON.stringify(quota), workspacePath],
+    )
+    for (const row of created) {
+      await db.exec(
+        "INSERT INTO dasep_team_member (team_id, member_type, employee_id, user_id, team_role) VALUES (?, 'employee', ?, NULL, NULL)",
+        [teamId, row.id],
+      )
+    }
+    // 内置管家始终进群（今天这段逻辑只在前端 TeamCreateForm 里有，后端必须补）。
+    await db.exec(
+      "INSERT INTO dasep_team_member (team_id, member_type, employee_id, user_id, team_role) VALUES (?, 'employee', ?, NULL, NULL)",
+      [teamId, leadId],
+    )
+  })
+
+  // 工作空间目录是文件系统副作用，放事务外；失败不回滚数据（首次群聊还会再建一次）。
+  try {
+    ensureDir(workspacePath)
+  } catch (err) {
+    logCatch(log(), WHERE, err, { step: 'ensureDir', teamId, workspacePath })
+  }
+
+  log().info('一句话建团队已落地', {
+    where: `${WHERE.file}#provisionTeam`,
+    fields: { teamId, teamName, leadId, employees: created.length, memberCount },
+  })
+  return { teamId, teamName, leadEmployeeId: leadId, employees: created, memberCount }
+}

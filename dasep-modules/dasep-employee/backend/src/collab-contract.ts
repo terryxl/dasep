@@ -70,6 +70,12 @@ export const EMPLOYEE_LEAD_TOOL_IDS = [
     'task_cancel',
     'team_pending_approvals',
     'approval_decide',
+    /**
+     * 2026-11-09：一句话建数字员工团队。拆两步是安全边界 ——
+     * preview 只出草案，commit 才写库，中间必须隔一次真人确认。
+     */
+    'team_provision_preview',
+    'team_provision_commit',
 ] as const
 
 /** Lead 专属工具集合。 */
@@ -88,8 +94,19 @@ export type EmployeeLeadToolId = (typeof EMPLOYEE_LEAD_TOOL_IDS)[number]
  * （员工的东西归模块）；调用方拿到 deny 结果后把协作工具名从摘除集里去掉即可 ——
  * 「白名单裁剪」与「协作必需面常驻」两条轴在调用侧合成，common 零改动。
  */
+/**
+ * 2026-11-09：建团队两工具定向豁免能力裁剪。
+ *
+ * 为什么单独开一个集合而不改 `EMPLOYEE_COLLAB_TOOL_ALL`：后者是「light 档豁免」清单，
+ * 改它等于把全部 Lead 工具的能力轴行为一起改掉，影响面远大于本次需求。
+ * 这里只让两个新工具不被 `employeeDenyTools` 摘掉；非 Lead 会话仍由
+ * `employee-assembly.ts` 按 `EMPLOYEE_LEAD_TOOL_IDS` 从 wire 摘除，execute 内还有身份校验。
+ */
+export const TEAM_PROVISION_TOOL_IDS = ['team_provision_preview', 'team_provision_commit'] as const
+const TEAM_PROVISION_TOOL_SET: ReadonlySet<string> = new Set<string>(TEAM_PROVISION_TOOL_IDS)
+
 export function keepCollabTools(deny: readonly string[]): string[] {
-    return deny.filter((n) => !EMPLOYEE_COLLAB_TOOL_SET.has(n))
+    return deny.filter((n) => !EMPLOYEE_COLLAB_TOOL_SET.has(n) && !TEAM_PROVISION_TOOL_SET.has(n))
 }
 
 /** 校验结果：ok=清洗后的值；fail=模型可读的错误提示。 */

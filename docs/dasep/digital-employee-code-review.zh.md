@@ -118,6 +118,8 @@
   - 其它：`match`、`taskPlan`、`teamChatQueue`、`teamChatRoute`、`teamChatFollowup`、`teamChatTransfer`、`imResolveText`、`skillListInstalled`
 - 建议：在 CI 里按 RPC 名单跑一次“是否出现在用例文档/自动化代码里”的检查，新 RPC 上线即报缺。
 
+> **2026-11-09 已落地**：上面 G1–G9 建议的 TC-272～TC-288 已全部写进用例文档新增的 §48（含前置、步骤、关键断言、失败判据）；§9 的 L1–L9 另补 TC-289～TC-297 九条生命周期回归。均**尚未执行**。G10 的「RPC → 用例矩阵」与 CI 检查仍未做。
+
 ---
 
 ## 2. 缺陷清单（已核对源码）
@@ -222,9 +224,9 @@
 
 | 编号 | 位置 | 问题 | 建议 |
 | --- | --- | --- | --- |
-| O1 | `employee-rpc.ts`（`teamChatSend` roster 构建 ≈1900-1928、`teamChatRoute` ≈2618-2626、`index.ts` Lead 意图消费者 ≈775-803） | 同一套「团队成员 ∪ 全库在职 = roster」实现**三份**，且每份都是 `employeeStore.get()` 逐人查（每次 3 条 SQL：主行 + skills + caps）。20 人团队 = 单条群消息 60+ 次查询 | 抽 `buildTeamRoster(teamId, mode)` 到一处；给 store 加 `getMany(ids)` / `listActiveRoster()` 一次批量取。三份实现迟早漂移（注释里已经反复写“与…同口径”） |
+| O1 | `employee-rpc.ts`（`teamChatSend` roster 构建 ≈1900-1928、`teamChatRoute` ≈2618-2626、`index.ts` Lead 意图消费者 ≈775-803） | 同一套「团队成员 ∪ 全库在职 = roster」实现**三份**，且每份都是 `employeeStore.get()` 逐人查（每次 3 条 SQL：主行 + skills + caps）。20 人团队 = 单条群消息 60+ 次查询；三份实现还已漂移（`teamChatRoute` 那份根本没做「∪ 全库」扩展，预演与实际派发口径不一致） | **已完成（2026-11-09）**：抽 `employee-roster.ts#buildTeamRoster({team, employeeStore, mode})` 为唯一实现，内部 `employeeStore.list()` 一次批量取（3 条 SQL，与人数无关），批量失败退回逐成员读；三处 call site 全部替换，`mode` 显式传入以保留各处口径 |
 | O2 | `employee-rpc.ts:2457-2504`（`teamChatRunning`） | 一个 **GET** 接口每 3s 被每个打开的客户端调一次，内部做 2 次 `listByTeam(200)` + 对空闲员工执行 `markDeliveredByEmployee` 写操作 | 排空挪到后端 60s tick（与 SLA 同频）；查询接口保持只读，必要时加 3s 结果缓存。多端同时开会放大写放大 |
-| O3 | `employee-rpc.ts:1510-1530`（`taskTimeline`） | 先 `auditStore.list({teamId, limit:200})` 再在 JS 里按 `detailJson.taskId` 过滤；200 条之外的事件直接丢失 | 审计表加 `task_id` 列（写入时落），SQL 过滤 + 分页；否则长任务的时间轴必然缺前半段 |
+| O3 | `employee-rpc.ts:1510-1530`（`taskTimeline`） | 先 `auditStore.list({teamId, limit:200})` 再在 JS 里按 `detailJson.taskId` 过滤；200 条之外的事件直接丢失 | **已完成（2026-11-09）**：审计表加 `task_id` 列（`record()` 自动从 detailJson 抽取，历史 call site 无需改）+ `(task_id, created_at)` 索引；`taskTimeline` 改 SQL 过滤 + 游标翻页（上限 10 页），老行 `task_id IS NULL` 用 `detail_json LIKE` 兜底 |
 | O4 | `db/task-board-store.ts:184-197`、`sqlite-app-db.ts:48-59` | 见 B7 | ~~`UPDATE ... RETURNING` 替代 `changes()`；事务加串行队列~~ **已完成（2026-11-09，随 B7 落地）** |
 | O5 | `frontend/.../TeamChat.tsx` 89.9KB、`employee-settings/settings.tsx` 82.6KB、`ChatPanel.tsx` 46.6KB、`TaskDetailPage.tsx` 38.1KB、`employees.module.scss` 116KB | 单文件过大，任何小改动都要全量重建 dist（执行结果里多次踩到“改源码不生效、必须 rebuild”） | 按“消息时间线 / 路由回执 / 队列条 / 任务卡”拆 TeamChat；设置页按 tab 拆；样式按组件拆。收益是可测试性与热更粒度，不是纯洁癖 |
 | O6 | 前端轮询 | `TEAM_CHAT_POLL_MS=3s`、`useEmployeeActivity=5s`、`TaskListPanel=5s`、`ChatPanel/TeamPanel=10s`、`useTeamTaskCards=10s`、`TaskBoard=60s` 各自独立计时器；桌面端同时开群聊+任务板+活动面板时每秒数十次本地 RPC | 抽一个共享 tick（例如 3s 基础节拍，各面板按倍数订阅），页面隐藏时统一暂停（目前只有群聊做了 `document.hidden` 判断） |
@@ -266,6 +268,7 @@
 - `employee-assembly.ts` 的回复聚合（`setTimeout` 500ms 合并 + 60s 清理）我只做了静态阅读，没有运行时观测，未列为缺陷。
 - `ticket-*` 组（约 3000 行）本次只抽读了 RPC 入口与看门狗参数，未逐函数评审；G4 建议的用例需要在补测时一并做代码走查。
 - 执行结果文档里的 228 条用例我没有逐条复跑（仓库当前未构建、未启动 `pnpm dev:all`），本报告的“通过/失败”引用均来自该文档，代码层面的结论来自源码。
+- **2026-11-09 生命周期六组修复后的未验证项**：全量 e2e（`e2e/employee-*.e2e.ts`）仍未复跑，本轮只有 `pnpm typecheck` + `tsc` 重编 + 两组临时脚本断言（数据层 20 条、收口/叫停 10 条，跑完已删）；「管家收到 collect 意图后真的回一条总结」「管家按 approval 意图代批」需要真实模型跑群聊才看得出来；`pendingNudgeMinutes` 只验证了 DAO 与设置清洗，未经过一轮真实 tick；截断告警只验证了编译，未造 200+ 积压触发过。
 
 ---
 
@@ -321,7 +324,7 @@ B4 / B5 / B6 与 TC-215 的改动同样过了 `tsc --noEmit` 并重编 dist，�
 2. 造一条 T1→T2 依赖链，删 T1 → 应报「被 N 个任务依赖」而不是删掉；
 3. 用非成员 `user:<uuid>` 调 `teamChatFollowup` / `teamChatTransfer` → 应报「你不是团队…成员」。
 
-**仍未做**：只剩 O1～O7 的优化项（O8 已随 B10 完成）。B1～B12 十二条缺陷全部落地。
+**仍未做**：只剩 O2、O5、O6、O7 四个优化项（O1/O3 已于 2026-11-09 落地，O4、O8 已随 B7/B10 完成）。B1～B12 十二条缺陷全部落地。
 
 B7～B12 中，**B7、B9、B10、B12 已做运行时验证**（临时 SQLite + 真实 DAO，脚本用完即删，不进仓库）：
 
@@ -333,4 +336,125 @@ B7～B12 中，**B7、B9、B10、B12 已做运行时验证**（临时 SQLite + �
 
 B8（`assertMemorySubject`）与 B11（`setStatus` 回执）在 RPC 闭包内，只做了类型检查；要真跑需要 `pnpm dev:all`：前者用不存在的员工 id 调 `memoryAddEntry` 应报「员工不存在」、群外员工 + teamId 应报「不是…成员」；后者给停用员工留一条 `pending` 任务，停用后群里应出现「…名下还有 1 条待认领任务」的系统回执。
 
+### 优化项落地记录（2026-11-09）
+
+**O1 花名册三处重复 + N+1** —— 新增 `backend/src/employee-roster.ts`：`buildTeamRoster({ team, employeeStore, mode })` 是唯一实现，内部先 `employeeStore.list()` 一次批量取（1 条主表 + 2 条关联查询，与人数无关），批量失败才退回逐成员 `get()`；`teamChatSend` / `teamChatRoute` / `index.ts` Lead 意图消费者三处全部改为调用它，`mode` 显式传入以保留各处口径（`teamChatRoute` 此前漏了「∪ 全库」扩展，预演与实际派发因此不一致，现已同口径）。运行时验证（6 名成员含 1 停用 + 5 名外部在职）：
+
+- `[O1] team-only = 5 人`（停用成员被排除、外部员工不在内）`| SQL = 3`
+- `[O1] team-and-all = 10 人 | SQL = 3`
+- 旧实现 6 名成员 = 18 条 SQL，且人数越多线性增长；现在恒为 3 条。
+
+**O3 `taskTimeline` 200 条截断** —— 审计表加 `task_id` 列（`AUDIT_SCHEMA_SQL` 建表即含；老库在 `ensureDigitalEmployeeSchema` 里照既有 `PRAGMA table_info` + `ALTER TABLE ADD COLUMN` 先例幂等补列）+ `idx_dasep_audit_task (task_id, created_at)`。索引**不能**写在 `AUDIT_SCHEMA_SQL` 里——老库执行那段 `CREATE INDEX` 时列还不存在，会 `no such column` 把整个 ensure 打断（验证时踩到，已拆到补列之后）。`auditStore.record()` 在调用方不传 `taskId` 时用正则从 `detailJson` 的 `"taskId"` 自动抽取，所以既有上百个 `auditLog({ detailJson: JSON.stringify({ taskId, ... }) })` 调用点一处都不用改；`AuditEntry`/`AuditFilter`/`AuditRecord`/`AUDIT_COLS`/`rowToAudit`/`list()` 六处同步加列。`taskTimeline` 改为 SQL 过滤 + 游标翻页（200/页，上限 10 页），`approval/respond` 这类只带 `sessionId` 的事件仍单独补一页再按会话命中，最后按 id 去重、时间升序。运行时验证：
+
+- `[O3] 升级前有 task_id = false | ensure 返回 changed = true | 补列后 = true | 索引 = true`（模拟老库：先建全表再 `DROP COLUMN`，重跑 ensure）
+- `[O3] 自动抽取 task_id = true | record 返回 = true`
+- `[O3] 第 1 页 = 200 | 第 2 页 = 52 | 合计 = 252`（1 claim + 250 progress + 1 条 `task_id` 为空的历史行；300 条任务二的审计未混入）
+- `[O3] 历史行（task_id 为空）仍命中 = true`（兜底 `detail_json LIKE` 生效）
+
 **用例文档待同步**：TC-215 正文可去掉“缺陷期间双分支”的口径说明；新增 TC-282（任务上限只数在飞）、TC-283（删游标后轮询）、TC-286（伪造 senderId / 非成员发言）、TC-288（删除任务与依赖链）四条回归。
+
+### 生命周期落地记录（2026-11-09，L1–L9）
+
+按用户确认的顺序 **L2 → L7 → L1 → L3 → L5+L8 → L4+L6+L9** 全部改完，`pnpm typecheck` 与 `tsc -p tsconfig.json` 均 exit=0，前端 `vite build` 成功（dev 走 `frontend/dist`，不 build 则改动不生效）。
+
+> **注意（2026-11-09 20:47 复核）**：当时绿过一次；随后**另一个并行进行的功能**（`domain/team-provision/`：`contract.ts` 重写、`templates.ts` 被删）在 20:44–20:47 之间把仓库级 typecheck 打红，报错全部落在 `src/domain/team-provision/*`（`DEFAULT_TEAM_BUILDER_KEYS` / `TeamRoleTemplate` 已不再导出、`./templates.ts` 模块缺失、`draft-generator.ts` 一处 `unknown` 入参）。**本轮生命周期改动涉及的文件零诊断**；`tsc` 仍已把 `dist` 重新产出（`dist/index.js` 含本轮全部文案与回退逻辑）。上述红是那个功能自身的中间态，不在本轮范围内，未改动其代码。
+
+- **数据层**：`dasep_task` 加 `result_summary` / `pending_nudge_at`；`dasep_lead_intent` 加 `intent_kind`（老库均走 `PRAGMA table_info` + `ALTER TABLE ADD COLUMN` 幂等补列）。运行时验证 20 条断言全绿：两列存在、complete/submit 写入、acceptReview 保留、release 清空、`listStalePending` 命中超期且不误伤新任务、`markPendingNudge` 不碰 revision、三种 `intent_kind` 落库读回、老库删列后重跑 ensure 全部补回且历史意图默认 `task`。
+- **收口/叫停逻辑**：另跑 10 条断言全绿——批次未全结束不投喂、全结束投喂一次且 `kind='collect'`、`fromId` 为管家自己、60s 内重复调用被去重、后继被连带叫停且终态 `cancelled`、重复调用不重复叫停。
+- **文档同步（同日）**：用例文档新增 §48「覆盖缺口补齐与生命周期回归」——TC-272～TC-281 补 G1–G9 缺口、TC-282～TC-285 补并发/上限/时钟、TC-286～TC-288 补安全与依赖链、TC-289～TC-297 补 L2/L1/L3/L5/L8/L6/L4/L9/L7 九条生命周期回归；同时把 §24 与 TC-144 统一成九态（补「已转死信」、修正「已完整」笔误）、TC-158 拆成 158 / 158b（原来一号两场景）、TC-215 补「collect 意图不得派活」与「派发闸先看 dispatchState」两条判失败前置、附录补 3 条新口径（29–31）。26 条新用例**尚未执行**；`e2e/README.md` 已注明其未自动化。
+- **未做/未验证**：全量 e2e 未复跑；`proposed` 串行批次需要真人逐条点头（与 `task_assign` 口径一致，但是产品取舍，已记在 §9 L3）；「管家收到 collect 后真能给出总结」「管家按 approval 意图代批」需要真实模型跑群聊才看得出来。
+
+---
+
+## 9. 任务生命周期专项审计（群聊 → 派活 → 督导 → 审批 → 交付 → 收口）
+
+这一节按「一条任务从群里提出到结案」的实际代码路径走了一遍，只列**在源码里能对上**的问题。已确认健壮的部分先记下来，免得每次评审都重新怀疑：`revision` CAS、`(team_id, source_key)` 幂等、mailbox 唯一赢家投递、SLA 三段式只在评级翻转时动作、验收 72h 超时自动通过、求助 24h 超时恢复、授权 120min fail-closed 并群内回执、死信与 owner 失效回收——这些都已经在代码里成立。
+
+### L1【P1 · 已修 2026-11-09】交付/验收之后，管家根本不会被唤醒——群里那句 `@Lead` 只是文本
+
+- 证据：`employee-task-settle.ts:42-80` 的 `say()` 直接 `chat.send` 写群，不经过 `teamChatSend`，因此**不产生任何路由或投喂**；`leadMention()`（`:83-98`）只负责把 `@管家名` 拼进字符串。全仓 `notifyTaskIntent`（唯一「唤醒 Lead 并登记意图」的入口）只有四处调用：`employee-rpc.ts:2407`（群里无 @ → 投喂）、`employee-rpc.ts:2815`（转移给管家）、`index.ts:1372`（SLA 回收）、`index.ts:1439`（owner 失效）。**交付（`announceSubmitted`）、验收通过（`afterAccept`）、打回、死信、叫停，没有任何一处**投喂管家意图。
+- 后果：管家只有在「人再发一条群消息」或「任务被回收」时才会看到这些事。用户要的「员工做完在群里发出来 + 通知管家收集结果 + 管家输出总结」目前只完成了前半句；后半句依赖人再去 @ 它一次。
+- 修法：给 `leadIntentStore` 的 `source` 加 `collect` 值（表里已有 `source` 列），在 `announceSubmitted` / `afterAccept` / 死信 / 叫停 后投喂管家：「任务「X」已交付/验收通过，交付小结：…。请汇总该任务结论并在群里给出最终结论」。消费者按 `source='collect'` 走**只讨论不派活**分支（当前 `index.ts:856-924` 的「回复含 @ → 建任务」分支对 collect 意图必须禁用，否则管家一句「@某人 继续」会凭空再派一套活）。
+- **落地（2026-11-09）**：`source` 列已有 `CHECK (chat, dm)` 约束不适合塞第三种值，改在 `dasep_lead_intent` 新增 `intent_kind TEXT NOT NULL DEFAULT 'task'`（老库幂等补列）；`lead-intent-store` 的 `LeadIntent.intentKind` 与 `createAwaiting` 入参同步，读回时映射 `task / collect / approval`。
+  - 投喂侧 `employee-mailbox-service.ts` 的 `notifyTaskIntent` 加 `kind`；收口意图**不参与合并窗口**（并进派活意图会被当成新需求再拆一遍活），文案改写为「[任务收口·系统] …请给出最终结论…不要 @ 派新活」。
+  - 触发点收敛在**服务层** `employee-task-settle.ts::notifyLeadCollect`（DAO 保持零服务依赖，不把 mailbox 拖进 `task-board-store`）：`afterAccept`（验收通过 / 72h 超时自动通过）、`afterComplete`（人工结案）、`employee-collab-tools.ts::announceAndUnblock`（reviewMode=off 的完成钩子）、tick 死信分支。批次按 `source_key` 前缀 `lead-intent:<intentId>:` 分组，**全部终态**才投喂一次；单任务即结算即投；60s 内存节流 + `markPendingNudge` 之外的失败只 warn（不阻断结算）。
+  - 消费侧 `index.ts` Lead 意图消费者在解析 `mentions` 之后、改派/派活分支之前插入 `intentKind !== 'task'` 分支：回复清洗后以管家身份回发群聊 + 审计 `task/collect-summary`、`approval/lead-reply`，`markDone`，**绝不因 @ 建任务**。awaiting 超时兜底的回执也按 kind 分文案（收口失败不再引导「@ 指定员工」）。
+
+### L2【P1 · 已修 2026-11-09】任务详情页的「完成」按钮不解锁后继、不播报
+
+- 证据：`employee-rpc.ts:1287-1297` 的 `employee/taskComplete` 只做 `taskBoard.complete` + `bumpTaskCount` + 审计。而「解锁后继 + 播报」的唯一实现 `unblockDependents` 只有两个调用点：员工工具链 `employee-collab-tools.ts:392`（`announceAndUnblock`）和验收通过 `employee-rpc.ts:1330` / 超时自动通过 `index.ts:1114`（`afterAccept`）。前端 `TaskDetailPage.tsx:608` 的「完成」按钮在 `in_progress && reviewState !== 'submitted'` 时可见——也就是说这个按钮**正常可达**。
+- 后果：真人替员工点「完成」后，`blockedBy` 引用它的后继任务永远停在 pending（`unblockDependents` 只认 `status='completed'` 的前置，没人再触发一次），群里也没有「已完成」的消息。串行链静默断在这里，且这种断法不报错、不催办。
+- 修法：从 `afterAccept` 里拆一个 `afterComplete`（解锁 + 完成播报，不碰 `review_state`），`taskComplete`、`task/cancel` 之外的「人工结案」路径统一调它。回归用例：建 T1→T2 依赖，用 RPC 完成 T1，断言 T2 被 claim + 群里有播报。
+- **落地（2026-11-09）**：`employee-task-settle.ts` 末尾新增 `afterComplete(deps, task, by?)`（播报「已完成 + 交付小结 + 结案人」→ `unblockDependents` → `notifyLeadCollect`），`employee-rpc.ts::employee/taskComplete` 调用它并写审计 `byHuman: true`。
+  - 顺带修掉一处必踩的坑：`unblockDependents` 的 `actorEmployeeId` 从 `string` 放宽为 `string | null` —— 人工结案的任务可能没有 owner，而 `mailbox.dispatchTask` 内部 `requireActiveEmployee(fromId)` 要求在职员工 UUID；函数内退到 `actorEmployeeId ?? succ.ownerId` 兜底。
+
+### L3【P1 · 已修 2026-11-09】「派发确认」闸只在 Lead 的工具里生效，群聊主路径直接开工
+
+- 证据：`assignReviewEnabled`（默认 `true`）只在 `employee-collab-tools.ts:923`（Lead 的 `task_assign` 工具）里判断。而群聊主路径——管家意图消费者 `index.ts:889-896`——创建任务后**直接 `claim` + 投喂**；人类显式 @ 员工的路径 `employee-rpc.ts:2351-2354` 同样直接 claim。
+- 后果：设置页把「派发前需确认」打开后，只有管家主动调工具才会产生「待派发」草案；管家在群里回一句「@小王 做这个」就直接开工了。安全开关的实际效果取决于入口，这比没有开关更危险（人以为自己设了闸）。
+- 修法：`index.ts` 的建任务分支按 `assignReviewEnabled` 落 `dispatch_state='proposed'`（不 claim、不投喂），后续由 `taskDispatchReview` 放行；人类显式 @ 建议**不过闸**（人当场点名就是确认），但要在播报里写清「此任务未经派发确认，因由真人直接指派」——口径要显式，不能靠读代码才知道。
+- **落地（2026-11-09）**：`index.ts` 群聊主路径建任务时按 `assignReviewEnabled` 落 `dispatch_state='proposed'`，**不 claim、不投喂**，并把草案数上抛：群播报改口为「已创建 N 个子任务，其中 M 条**待真人确认派发**，确认后才会叫醒 @某人」（原口径说「已指派」，而员工其实没收到——这是最容易出的假象）；审计 `detailJson` 补 `proposed`。
+  - 人类在群里显式 @ 员工（`employee-rpc.ts::teamChatSend`）仍不过闸（人当场点名即确认），但新增一条回执「已直接派给『X』（真人在群里点名指派，不经过派发确认闸）」——例外必须在播报里写清。
+  - 串行子任务同样逐条落 proposed：与 `task_assign` 工具的口径一致（每条都要点头），不会出现「批了第一条、后面偷偷开跑」。
+
+### L4【P2 · 已修 2026-11-09】叫停 / 死信不处理「下游被阻断」，群里也没有一句话
+
+- 证据：`employee-rpc.ts:1240-1278` 的 `taskCancel` 只给负责人发任务会话 + `interruptTaskChat`，**不落群消息**、也不看谁依赖它；`index.ts:1475-1495` 的转死信分支同样只播报自己。`unblockDependents`（`employee-task-settle.ts:165-181`）明确把 cancelled / dead_letter 当作不能放行的前置。
+- 后果：前置一叫停，后继就永久 pending——库里没人催（SLA 只管 in_progress），群里没人说，任务板只有一条静止的 pending。这正是「任务生命周期」里最容易烂尾的一种。
+- 修法：cancel / dead-letter 后扫一次 `listByTeam` 找 `blockedBy.includes(id)` 的任务，群内点名管家「下游 N 条因前置终止无法开工，请重排或删除」；若 `autoRecycle` 关掉过，这条提示尤其必要。
+- **落地（2026-11-09）**：新增 `employee-task-settle.ts::cancelDependentsOf(deps, task, reason)` —— 按 `blockedBy` 做**传递闭包**，把后继（含 proposed 的草案）一并 `cancel`（原因写明「前置任务『X』已终止，无法继续」），群内一条播报列出被连带叫停的标题；单条失败只 warn，重复调用幂等（已终态的不再动）。
+  - 接入两处：`employee-rpc.ts::employee/taskCancel`（人工叫停，**同时补一条群播报**——此前只有库变化，真人以为活还在跑）、`index.ts` 死信分支（转死信后连带叫停 + 叫醒管家收口）。
+  - 为什么必须连带：`unblockDependents` 明确不认 cancelled / dead_letter 前置，留着后继就是「永久 pending」，而且任何扫描都不会替它收尾。
+
+### L5【P2 · 已修 2026-11-09】pending 任务没有老化提醒——只要没人认领，就永远没人管
+
+- 证据：60s 巡检 tick（`index.ts:1047-1559`）只处理 `listPendingDispatch`（proposed 草案）、`listPendingReview`（待验收）、`listWaitingAsk`（求助）、`listInProgressForSla`（在飞）。**没有「pending 超过 N 分钟无人认领」这一档**。
+- 后果：SLA 回收（`index.ts:1338`）与 owner 失效回收（`index.ts:1424`）都把任务退回 pending；`employee/taskRelease` 也是。管家如果没接住（停用、忙、判断失误），任务就静默悬空——不会催办、不会升级、不会进死信。前面那些回收机制等于把任务从「有人盯」变成了「没人盯」。
+- 修法：tick 里加一档 `pending 且 (dispatch_state='approved' 或 NULL) 且 created_at/updated_at 超时`（阈值复用 `sla.escalateMinutes`），群内提示管家并写审计，用 `sla_state` 或新增 `nudge_at` 列做节流（评级翻转才动作，与现有 SLA 同款纪律）。
+- **落地（2026-11-09）**：`dasep_task` 新增 `pending_nudge_at INTEGER`（老库幂等补列，纯旁路列、不参与 CAS）；DAO 加 `listStalePending(olderThanTs, limit)` 与 `markPendingNudge(id, at)`；设置新增 `task.pendingNudgeMinutes`（默认 30，`0` = 关闭，越界/笔误回默认）。
+  - tick 分支：`proposed` → 群内提醒真人「已停在待派发确认超过 N 分钟，请到任务板确认或驳回」；已批准却仍是 `pending` → 说明投喂失败/员工没接到，**重新 claim + 投喂**并播报「已再次叫醒负责人，如持续无响应请在任务板换人」；无 owner 的交给人工。失败也写节流戳（串行链的 pending 会被误命中，claim 必然失败，不写就会每 60s 重试刷日志）。
+
+### L6【P2 · 已修 2026-11-09】授权申请到达时没有任何推送——只有角标
+
+- 证据：`employee-approvals.ts:305-321` 的 `listAll` 是纯读；请求创建侧在 `@dasep-ai/common` 的 approval registry 里，模块没有创建回调。唯一主动出群的是**超时**：`index.ts:422-448` 的 `onExpired`。
+- 后果：员工点了需要真人确认的提权工具后，只能在任务板「审批」tab 里等人偶然看到；管家也不会被通知去代批低危项（`leadProxyEnabled` 默认 true，但没人告诉它有请求）。
+- 修法：60s tick 里 `approvalService.list()` 与上一轮 id 快照做差集，新增条目按 `teamId` 发一条群播报（员工名/工具/任务/剩余 TTL），同时投喂管家一条 `approval` 意图（低危可代批、高危只提示「请真人在任务板确认」）。节流用内存 Set + 落一条审计即可。
+- **落地（2026-11-09）**：tick 里新增「待授权 id 快照差集」——新增请求按 `teamId` 落群播报（员工/工具/原因/「超时未处理按拒绝执行」，带 `taskIds`），并按 `fault.leadProxyEnabled` 投喂管家 `intent_kind='approval'` 意图（文案要求它「符合策略直接代批并说明依据，否则回复请真人处理」，且明确不许 @ 派活）；写审计 `approval/request-announced`。
+  - 首轮只建快照不播报（避免重启后历史 pending 一次性刷屏）；单条失败只 warn（面板仍可见）。消费侧与收口共用「只回发结论、绝不建任务」分支，审计单独记 `approval/lead-reply`。
+
+### L7【P2 · 已修 2026-11-09】任务的「最终结论」没有落成字段，时间轴也查不到交付小结
+
+- 证据：`employee-collab-tools.ts:553` 把 `summary` 写进 `checkpoint.note`（`stage='done'`）；`employee-rpc.ts` 的 submit/complete 审计只记 `chars`（`employee-collab-tools.ts:565-573`）。前端 `TaskDetailPage.tsx:416-419` 把它显示为「检查点」。
+- 后果：交付小结一旦被下一次 `task/progress` 覆盖就没了；验收通过后没有任何地方能列出「这个任务最后交付了什么」。管家要做「任务完结输出总结」，数据源只有 checkpoint 这一处易失点。
+- 修法：`dasep_task` 加 `result_summary TEXT`（照 O3 的 `PRAGMA table_info` + `ALTER TABLE ADD COLUMN` 先例），`submit()` / `complete()` 写入；任务详情页显示为「交付小结」，`taskTimeline` 与团队纪要优先读它。改动面比 L1 小，但它是 L1 的前提（管家要汇总，得先有可读的结论）。
+- **落地（2026-11-09）**：`dasep_task.result_summary TEXT` + `TeamTask.resultSummary`；`ITaskBoardStore.submit/complete` 加可选 `summary` 参数，DAO 用「传了才拼列」的条件 SQL —— **历史调用点不传 summary 行为零变化**；`release`（退回待认领 = 这一轮交付作废）一并清空，`acceptReview` 保留；`task_complete` 工具把 summary 传进 submit/complete，`taskWire` 与前端 `TeamTaskWire` 增加 `resultSummary`，`TaskDetailPage` 在任务描述之后、最新进度之前显示「交付小结」。
+  - 交付小结不再进 `checkpoint.note`（那里下一次 `task_progress` 就覆盖），但历史 `checkpoint` 仍原样展示，不迁移旧数据。
+  - 运行时验证：complete / submit 写入、acceptReview 保留、release 清空、老库删列后重跑 ensure 补回，全部通过。
+
+### L8【P2 · 已修 2026-11-09】督导三档都是「固定取 50 条 + 按最旧排序」，积压超过 50 条就出现监督盲区
+
+- 证据：`index.ts:1108`（`listPendingReview(50)` 超时自动通过）、`index.ts:1139`（`listPendingDispatch(50)`）、`index.ts:1189`（`listInProgressForSla(50)`）、`index.ts:1467`（`listForFaultLoop(50)`）。`task-board-store.ts:721-728` 的 SLA 查询按 `activity_at ASC` 排序，而**已经标记过 stale/overdue 的任务仍然占着名额**（它们每轮都被重新评估，只是不动作）。
+- 后果：在飞任务 > 50 时，排名 51 之后的任务永远不会被判级 → 不催办、不回收；待验收 > 50 时，靠后的永远不会自动通过。这属于「越忙越看不见」，且没有任何告警。
+- 修法：查询改成 `CASE WHEN sla_state IS NULL THEN 0 ELSE 1 END, activity_at ASC`（没评估过的优先），上限提到 200；四类扫描共用同一个「本轮预算」常量，并在日志里记本轮扫描条数，便于判断是否被截断。
+- **落地（2026-11-09）**：`listInProgressForSla` 排序改「未评级优先 + 最久未动」；`listInProgressForSla` / `listForFaultLoop` 上限放到 500（默认 100）；tick 里四类扫描 + 待开工老化统一用 `SUPERVISOR_SCAN_LIMIT = 200`（求助超时 `employee-task-ask.ts` 一并从 50 提到 200）。
+  - **截断告警（同日补）**：`checkScanSaturation(label, rows)` —— 取满上限时打一次 warn「定时扫描「X」已取满 200 条，可能有未评估的积压（按最旧优先，下轮继续）」，同一档只在首次越界告警、回落即清标记（不每 60s 刷）；覆盖待验收 / 待派发确认 / SLA 在飞 / 失败回收 / 待开工五档。
+
+### L9【P3 · 已修 2026-11-09】小问题两处
+
+- `announceSubmitted`（`employee-task-settle.ts:105-114`）发的群消息**不带 `taskIds`**，前端无法把它渲染成任务卡片内链（同文件的 SLA 播报都带了）；`announceReviewed` 同理。
+- 员工交付后验收通过时只有群消息 @ 负责人，没有像打回那样直投任务会话（`employee-rpc.ts:1332-1345` 只有 reject 直投）。群消息在任务会话里不一定会被员工下一轮看到，属于「告知可能丢失」，建议 accept 也发一句任务会话回执。
+- **落地（2026-11-09）**：`announceSubmitted` / `announceReviewed` 文末都带上 `任务 <id>`（同名任务/一串子任务时能直接回任务板定位）；`employee/taskReview` 的 accept 分支补 `sendTaskChat`：「[验收通过] 『X』已通过验收（备注）…这条任务到此结束，不用再改」，与 reject 对称，失败只 warn（库里已置 accepted）。
+
+### 建议实施顺序
+
+| 顺序 | 项 | 状态 | 理由 |
+| --- | --- | --- | --- |
+| 1 | **L2** 人工完成不解锁 | 已完成 | 一行入口级修复，直接堵住「串行链静默断」，不涉及产品取舍 |
+| 2 | **L7** 交付小结落列 | 已完成 | 是 L1 的数据前提，且改动面小（一个列 + 两处写入 + 一处展示） |
+| 3 | **L1** 交付后唤醒管家收口 | 已完成 | 需要新增意图类型与「只讨论不派活」分支，是用户明确要的能力 |
+| 4 | **L3** 派发闸统一入口 | 已完成 | 涉及产品口径（人类 @ 是否过闸），要先定口径 |
+| 5 | **L5 + L8** 督导补盲 | 已完成 | 同一 tick 同一类改动，一起做省一次回归 |
+| 6 | **L4 + L6 + L9** | 已完成 | 播报类补全，收益可感知但不动主流程 |
+
+> 2026-11-09 收尾：六组全部落地并通过 typecheck / 编译 / 两组运行时断言；L8 的截断告警同日补齐；用例文档已新增 §48（TC-272～TC-297，26 条，未执行），并把 TC-144 改成九态、TC-158 拆为 158 / 158b、TC-215 补上「collect 意图」与「派发闸」两条观察项。剩下的只有全量 e2e 复跑与需要真实模型的两条（collect 总结 / approval 代批）。
+| 6 | **L4 + L6 + L9** | 播报类补全，收益可感知但不动主流程 |

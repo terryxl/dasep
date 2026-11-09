@@ -413,6 +413,14 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                 <span className={styles.detailKey}>任务描述</span>
                 {/* 与其他字段同款样式；没有描述就留空，不显示占位横线（与审计页一致）。 */}
                 <span>{task.description ?? ''}</span>
+                {/* 交付小结（L7）：独立列，不再被下一次「记录进度」覆盖。
+                    验收人要点头，看的就是这句话；结案后回溯「交了什么」也只有这里。 */}
+                {task.resultSummary !== null && task.resultSummary.trim() !== '' && (
+                  <>
+                    <span className={styles.detailKey}>交付小结</span>
+                    <span>{task.resultSummary}</span>
+                  </>
+                )}
                 {task.checkpoint !== null && (
                   <>
                     <span className={styles.detailKey}>最新进度</span>

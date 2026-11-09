@@ -577,6 +577,20 @@ export interface TeamTask {
     /** 验收意见；打回时是原因（会原样转给员工，别写只有自己看得懂的话）。 */
     reviewNote: string | null
     /**
+     * 交付小结（2026-11-09）：员工 `task_complete` 时写的「产出物/结论/交付位置」。
+     *
+     * 此前只写进 `checkpoint.note`，下一次 `task_progress` 就把它覆盖掉了 —— 任务结案后
+     * 想回溯「这条到底交了什么」只能翻聊天记录。落成独立列后：验收人点头时看得见、
+     * 任务轴/汇总可读、管家收口有据可依。`release`（交付作废）会清空，打回保留（返工要看上次交了什么）。
+     */
+    resultSummary: string | null
+    /**
+     * 待认领老化催办时刻（2026-11-09，L5）：SLA 只管 in_progress，`pending` 任务无人认领时
+     * 没有任何一环会出声。巡检每秒/每轮回扫 `pending` 并按本列节流（每 `escalateMs` 催一次）。
+     * NULL = 从未催过（含新任务与老库）。
+     */
+    pendingNudgeAt: number | null
+    /**
      * 派发确认（2026-11-01）：`null` = 无需确认 / 已放行（旧行为）；`proposed` = 待真人确认派发；
      * `approved` = 已确认放行（可以认领）；`rejected` = 被驳回（任务已作废，等同叫停）。
      *
@@ -936,16 +950,19 @@ export interface ITaskBoardStore {
      * 否则正常协作也会把人锁进冷却。
      */
     recordReclaim(id: string, expectedRevision: number): Promise<TeamTask>
-    /** 完成（CAS）：pending 或 in_progress → completed（owner 保留作完成记录） */
-    complete(id: string, expectedRevision: number): Promise<TeamTask>
+    /** 完成（CAS）：pending 或 in_progress → completed（owner 保留作完成记录）；带 summary 时落 `resultSummary` */
+    complete(id: string, expectedRevision: number, summary?: string): Promise<TeamTask>
     /**
      * 交付验收（2026-11-01）：in_progress + 未交付 → `reviewState='submitted'`（status 不动）。
      *
      * 为什么不直接 completed：员工说「做完了」和活真的合格是两件事。交付只登记
      * 「活我交了、小结在这」，是否结算由人点头（`acceptReview`）或打回（`rejectReview`）。
      * 打回后再次交付 = 又一次 submit（submitted_at 重新计时）。
+     *
+     * `summary`（2026-11-09）：写进 `result_summary` 列（供验收人/任务轴/管家汇总读取）。
+     * 不传 = 不动该列（历史调用点行为不变）。
      */
-    submit(id: string, expectedRevision: number): Promise<TeamTask>
+    submit(id: string, expectedRevision: number, summary?: string): Promise<TeamTask>
     /**
      * 验收通过（CAS）：待验收 → completed + `reviewState='accepted'`。
      *
@@ -1035,6 +1052,16 @@ export interface ITaskBoardStore {
     setSlaState(id: string, state: WatchLevel): Promise<boolean>
     /** S35 容错闭环：扫描待闭环任务（in_progress + 有 last_error + 未死信，按 updated_at 升序）。 */
     listForFaultLoop(limit?: number): Promise<TeamTask[]>
+    /**
+     * L5（2026-11-09）：**待开工老化扫描** —— pending 且已存在超过 `olderThanTs` 的任务
+     * （含 `dispatch_state='proposed'` 的等批准任务）。按 created_at 升序，供 supervisor tick
+     * 催办：proposed → 提醒真人确认；已批准却仍是 pending → 说明投喂失败/员工没接到，重新派工。
+     *
+     * 上层用 `pending_nudge_at` 节流（同一任务 N 分钟内只催一次），避免每 tick 刷群。
+     */
+    listStalePending(olderThanTs: number, limit?: number): Promise<TeamTask[]>
+    /** L5：记录一次催办时刻（节流用；不影响 revision / activity_at，纯旁路列）。 */
+    markPendingNudge(id: string, at: number): Promise<boolean>
     /** S35 容错闭环：置死信（dead_letter=1 + status='dead_letter'；仅未结算任务可写）。 */
     markDeadLetter(id: string, reason: string): Promise<boolean>
     /**
@@ -1075,6 +1102,11 @@ export interface AuditEntry {
     target?: string | null
     /** 非敏感元信息 JSON 字符串（结果码/参数键；不落正文与敏感值） */
     detailJson?: string | null
+    /**
+     * O3（2026-11-09）：该条审计归属的任务 UUID（任务轴按此列精确过滤）。
+     * 不传时由 audit-store 从 detailJson 的 `"taskId"` 自动抽取；两者都没有 = null。
+     */
+    taskId?: string | null
 }
 
 /** 审计查询过滤（audit/list，S24 审计报表复用）：全部可选，叠加 AND。 */
@@ -1083,6 +1115,8 @@ export interface AuditFilter {
     userId?: string
     teamId?: string
     action?: string
+    /** O3：只看归属该任务的审计行（历史行无 task_id 时按 detailJson 兜底匹配） */
+    taskId?: string
     /** 上限（默认 50，最大 200） */
     limit?: number
     /** 游标：只取 created_at <= before 的更早记录（降序分页，before = 上一页最后一条 created_at） */

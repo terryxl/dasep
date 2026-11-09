@@ -40,7 +40,8 @@ import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matche
 import type { MatchScore } from './matching.js'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { createDmChatService } from './dm-chat-service.ts'
-import { afterAccept, announceReviewed, approveAndStart, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
+import { afterAccept, afterComplete, announceReviewed, approveAndStart, cancelDependentsOf, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
+import { buildTeamRoster } from './employee-roster.ts'
 import { answerAsk, type TaskAskDeps } from './employee-task-ask.ts'
 import { reassignTask, type ReassignResult, type TaskReassignDeps } from './employee-task-reassign.ts'
 // 发件人身份常量（系统回执零 UUID / 本机真人尾号 1）：chatStore 对 human 强制 user:<uuid>，
@@ -87,6 +88,9 @@ export const EMPLOYEE_METHODS = {
   teamList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamList`,
   teamGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamGet`,
   skillListInstalled: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/skillListInstalled`,
+  // 2026-11-09：一句话建团队（预览只出草案，提交才在单事务里落库）
+  teamDraft: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamDraft`,
+  teamProvision: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamProvision`,
   // ---------- S6 员工会话（chat/open 幂等可继续；send 随 S7 注入装配挂载） ----------
   chatOpen: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatOpen`,
   chatGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatGet`,
@@ -1272,7 +1276,25 @@ export function employeeChannelMethods(
         target: id,
         detailJson: JSON.stringify({ taskId: id, title: task.title, reason: reason ?? null, notified, cancelledTurn }),
       })
-      log().info('任务已叫停', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskCancel', fields: { taskId: id, teamId: task.teamId, ownerId: task.ownerId, notified, cancelledTurn } })
+      // L4（2026-11-09）：叫停此前**只有库变化**，群里没有任何痕迹 —— 真人以为活还在跑，
+      // 员工下次讨论时也在按旧目标说话。落一条群播报（系统身份），并连带终止后继：
+      // 前置一旦是 cancelled，unblockDependents 永远不会再放它下去，留着就是永久 pending。
+      const cancelReason = reason ?? '已叫停'
+      const cascaded = await cancelDependentsOf(settleDeps, task, cancelReason)
+      if (task.originKind === null || task.originKind === 'team') {
+        try {
+          await chatStore.send({
+            teamId: task.teamId,
+            senderKind: 'human',
+            senderId: SYSTEM_USER_ID,
+            senderName: '任务看板',
+            content: `任务「${task.title}」已被叫停：${cancelReason}（任务 ${task.id}）`,
+          })
+        } catch (err) {
+          log().warn('任务叫停群播报失败（终态已落，不阻断）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskCancel.announce', fields: { taskId: id, error: String(err) } })
+        }
+      }
+      log().info('任务已叫停', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskCancel', fields: { taskId: id, teamId: task.teamId, ownerId: task.ownerId, notified, cancelledTurn, cascaded: cascaded.length } })
       return { task, notified, cancelledTurn }
     },
     'employee/taskRelease': async (args): Promise<TeamTask> => {
@@ -1289,9 +1311,12 @@ export function employeeChannelMethods(
       const task = await taskBoardStore.complete(id, expectedRevision)
       // P0-4：主线会话的「完成任务」计数 +1（按任务数重构会话的触发依据；旁路失败不阻断）。
       if (task.ownerId !== null) void sessionService.bumpTaskCount(task.ownerId)
+      // L2（2026-11-09）：人工结案必须与员工侧/验收侧**同一套收尾** —— 群内播报 + 解锁后继。
+      // 此前这里只落库，串行链在「人替员工点完成」这一环静默断掉（不报错、不催办、没人知道）。
+      await afterComplete(settleDeps, task, callerUserId(args))
       // 员工动作：任务由 owner 员工执行完成（双记 owner 员工 + 发起真人）
-      auditLog({ actorKind: 'employee', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/complete', target: id, detailJson: JSON.stringify({ taskId: id, title: task.title, revision: task.revision }) })
-      log().info('任务已完成', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskComplete', fields: { taskId: id, teamId: task.teamId, ownerId: task.ownerId ?? null } })
+      auditLog({ actorKind: 'employee', employeeId: task.ownerId ?? null, userId: callerUserId(args), teamId: task.teamId, action: 'task/complete', target: id, detailJson: JSON.stringify({ taskId: id, title: task.title, revision: task.revision, byHuman: true }) })
+      log().info('任务已完成（人工结案，已播报并解锁后继）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskComplete', fields: { taskId: id, teamId: task.teamId, ownerId: task.ownerId ?? null } })
       return task
     },
     // ---------- 交付验收（2026-11-01）：待验收列表 + 通过/打回 ----------
@@ -1327,6 +1352,21 @@ export function employeeChannelMethods(
       if (decision === 'accept') {
         // 解锁后继 + 群聊播报（与员工侧完成钩子同一份实现）
         await afterAccept(settleDeps, task, task.ownerId ?? by, by, note)
+        // L9（2026-11-09）：通过也要**直投任务会话**。此前只有打回直投 —— 员工交完活就
+        // 看不到结论了，只能回群里翻（或被刷走）。他下一轮在任务会话里干活，这句「通过」得在那儿。
+        if (task.ownerId !== null) {
+          try {
+            await sessionService.sendTaskChat(
+              task.ownerId,
+              task.id,
+              `[验收通过] 「${task.title}」已通过验收${note === undefined ? '' : `。备注：${note}`}。这条任务到此结束，不用再改。`,
+            )
+            notified = true
+          } catch (err) {
+            /* 负责人可能已停用/会话未就绪 → 不阻断验收（库里已置 accepted，面板可见） */
+            log().warn('验收通过投喂员工失败（库已置 accepted，不阻断）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskReview.acceptNotify', fields: { taskId: id, ownerId: task.ownerId, error: String(err) } })
+          }
+        }
       } else {
         // 打回要**直投任务会话**：群聊那句 @ 可能被刷走，而员工是在任务会话里干活的。
         if (task.ownerId !== null) {
@@ -1357,8 +1397,9 @@ export function employeeChannelMethods(
       return { task, decision, notified }
     },
     // ---------- 派发确认（2026-11-01）：待派发列表 + 批准/驳回 ----------
-    // 「派发前」这道闸：Lead 的 task_assign 在 assignReviewEnabled（默认开）下只建草案，
-    // 真人在这里点头才认领并叫醒员工。与下面的 taskReview（交付后验收）是一前一后两道闸。
+    // 「派发前」这道闸：`assignReviewEnabled` **默认关**（2026-11-09 改，开箱即用不拦）；
+    // 打开后 Lead 的 task_assign 与群聊主路径都只建草案，真人在此点头才认领并叫醒员工。
+    // 与下面的 taskReview（交付后验收）是一前一后两道闸。
     'employee/taskPendingDispatch': async (args): Promise<TeamTask[]> =>
       taskBoardStore.listPendingDispatch(typeof args.limit === 'number' ? args.limit : undefined),
     /**
@@ -1607,7 +1648,23 @@ export function employeeChannelMethods(
       const id = requireString(args.taskId, 'taskId')
       const task = await taskBoardStore.get(id)
       if (task === undefined) throw new Error(`任务不存在: ${id}`)
-      const audits = await auditStore.list({ teamId: task.teamId, limit: 200 })
+      // O3（2026-11-09）：原来先取团队最近 200 条审计、再在 JS 里按 detailJson 过滤 ——
+      // 200 条之外的本任务事件直接丢失，长任务的时间轴必然缺前半段。
+      // 现在按 task_id 列在 SQL 里过滤 + 游标翻页（上限 10 页 / 2000 条兜底，
+      // 防止异常数据把一次 RPC 拖成几十秒）。
+      const auditEvents: AuditRecord[] = []
+      let before: number | undefined
+      for (let page = 0; page < 10; page++) {
+        const batch = await auditStore.list({
+          teamId: task.teamId,
+          taskId: id,
+          limit: 200,
+          ...(before === undefined ? {} : { before }),
+        })
+        auditEvents.push(...batch)
+        if (batch.length < 200) break
+        before = batch[batch.length - 1]!.created_at
+      }
       const sessionIds = new Set<string>()
       if (task.ownerId !== null) {
         try {
@@ -1618,19 +1675,27 @@ export function employeeChannelMethods(
           log().warn('任务时间线读取会话映射失败（仅展示生命周期事件）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskTimeline.session', fields: { taskId: id, error: String(err) } })
         }
       }
-      const events = audits
-        .filter((a) => {
-          if (a.detailJson !== null && a.detailJson !== undefined && a.detailJson.includes(`"taskId":"${id}"`)) return true
-          if (sessionIds.size > 0 && a.action === 'approval/respond' && a.detailJson !== null && a.detailJson !== undefined) {
-            try {
-              const d = JSON.parse(a.detailJson) as { sessionId?: unknown }
-              if (typeof d.sessionId === 'string' && sessionIds.has(d.sessionId)) return true
-            } catch (err) {
-              /* detailJson 非法 → 忽略该条 */
-              log().warn('任务时间线审计 detailJson 解析失败（忽略该条）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskTimeline.parse', fields: { auditId: a.id, error: String(err) } })
-            }
+      // 会话侧补充：`approval/respond` 的 detailJson 只带 sessionId、不带 taskId，
+      // 按 action 单独捞一页再用 sessionId 命中（这类事件量小，200 条足够）。
+      if (sessionIds.size > 0) {
+        const approvals = await auditStore.list({ teamId: task.teamId, action: 'approval/respond', limit: 200 })
+        for (const a of approvals) {
+          if (a.detailJson === null || a.detailJson === undefined) continue
+          try {
+            const d = JSON.parse(a.detailJson) as { sessionId?: unknown }
+            if (typeof d.sessionId === 'string' && sessionIds.has(d.sessionId)) auditEvents.push(a)
+          } catch (err) {
+            log().warn('任务时间线审计 detailJson 解析失败（忽略该条）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskTimeline.parse', fields: { auditId: a.id, error: String(err) } })
           }
-          return false
+        }
+      }
+      // 去重（同一行可能既按 task_id 命中、又按 sessionId 命中）+ 时间升序。
+      const seenEvent = new Set<string>()
+      const events = auditEvents
+        .filter((a) => {
+          if (seenEvent.has(a.id)) return false
+          seenEvent.add(a.id)
+          return true
         })
         .sort((a, b) => a.created_at - b.created_at)
       return { task, events }
@@ -2012,35 +2077,13 @@ export function employeeChannelMethods(
           // 消息被错投给 Lead（表现为「叫小丽没反应」）。扩池后任何在职员工都能被昵称/@ 直达；
           // 命中非成员在下方自动拉入本团队（否则 flushEmployeeReplyToChat 按 teamsOf 取不到团队
           // → 员工回复静默不进群）。
-          const roster: { name: string; nickname?: string | null; id: string; role?: string | null }[] = []
-          const seenEmp = new Set<string>()
-          for (const member of lead.members) {
-            if (member.memberType !== 'employee' || member.employeeId === null) continue
-            const emp = await employeeStore.get(member.employeeId)
-            // 昵称一起带上：群里直接叫昵称 = @（2026-10-30 用户口径，parseMentions 认昵称）
-            // role 只给 Router L1 做归属判断（L0 的 @/昵称匹配不用它）。
-            if (emp !== undefined && emp.status === 'active') {
-              roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id, role: emp.role })
-              seenEmp.add(emp.id)
-            }
-          }
-          // U1：roster 扩到「团队成员 ∪ 全库在职员工」（employeeModule.assign.intentRosterMode
-          // 可配；team-only 退化为仅成员）。与 index.ts 的 Lead 意图消费者同口径，避免同一个
-          // 昵称在「微信/QQ 群」能连到人、在 dasep 内部群聊却连不到的割裂。
-          const rosterMode = getEmployeeModuleSettings().assign.intentRosterMode
-          if (rosterMode === 'team-and-all') {
-            try {
-              const allEmps = await employeeStore.list()
-              for (const emp of allEmps) {
-                if (emp.status !== 'active' || seenEmp.has(emp.id)) continue
-                seenEmp.add(emp.id)
-                roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id, role: emp.role })
-              }
-            } catch (err) {
-              // 全库名单取不到 → 退回「仅成员」旧语义（不阻断聊天室发送）。
-              logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.roster' }, err, { teamId })
-            }
-          }
+          // O1（2026-11-09）：构建逻辑收敛到 employee-roster.ts（唯一实现），
+          // 且内部一次 employeeStore.list() 批量取，不再逐成员 get()（20 人团队 60+ 次查询）。
+          const roster = await buildTeamRoster({
+            team: lead,
+            employeeStore,
+            mode: getEmployeeModuleSettings().assign.intentRosterMode,
+          })
           // Router 配置只看模块级「助理」tab（2026-11-03 用户口径：Router 是看门狗/助理的配置，
           // 不落到员工身上）。每次现读 config.yml（settings-store 无缓存，改设置即时生效）。
           const moduleRouterCfg = getEmployeeModuleSettings().router
@@ -2349,6 +2392,13 @@ export function employeeChannelMethods(
               const claimed = await taskBoardStore.claim(task.id, task.revision, emp.id)
               const fromId = lead.leadEmployeeId ?? emp.id
               await mailboxService.dispatchTask(emp.id, fromId, { id: claimed.id, title: claimed.title, teamId })
+              // L3（2026-11-09）：真人点名 @ 是**明确授权**，不走「派发确认」闸（否则人自己说的话
+              // 还要自己再点一次头）；但必须播报清楚这个例外，否则事后看任务板会以为闸失效了。
+              await say(
+                getEmployeeModuleSettings().assign.assignReviewEnabled
+                  ? `已直接派给「${emp.name}」（真人在群里点名指派，不经过派发确认闸），完成后请在群里回报。`
+                  : `已派给「${emp.name}」，完成后请在群里回报。`,
+              ).catch(() => {})
               auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/assign-chat', target: emp.name, detailJson: JSON.stringify({ taskId: claimed.id, title: claimed.title, mention: emp.name }) })
               log().info('群聊定向派发已落板投喂', {
                 where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.assign',
@@ -2735,15 +2785,14 @@ export function employeeChannelMethods(
       const content = requireString(args.content, 'content')
       const team = await teamStore.get(teamId)
       if (team === undefined) throw new Error(`团队不存在：${teamId}`)
-      const roster: { name: string; nickname?: string | null; id: string; role?: string | null }[] = []
-      const seen = new Set<string>()
-      for (const member of team.members) {
-        if (member.memberType !== 'employee' || member.employeeId === null) continue
-        const emp = await employeeStore.get(member.employeeId)
-        if (emp === undefined || emp.status !== 'active' || seen.has(emp.id)) continue
-        seen.add(emp.id)
-        roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id, role: emp.role })
-      }
+      // O1（2026-11-09）：预演与实发共用同一个花名册实现（employee-roster.ts）。
+      // 此前这里漏了「∪ 全库在职」扩展 → 预演说「没人」而实际派发给了员工，用户看到的是
+      // 「提示说没匹配到，但消息确实被员工接了」。现在两边口径由同一个 mode 决定。
+      const roster = await buildTeamRoster({
+        team,
+        employeeStore,
+        mode: getEmployeeModuleSettings().assign.intentRosterMode,
+      })
       // Router 配置只看模块级「助理」tab（与 teamChatSend 同口径，2026-11-03）。
       const moduleRouterCfg = getEmployeeModuleSettings().router
       const strictMode = moduleRouterCfg.strictMode

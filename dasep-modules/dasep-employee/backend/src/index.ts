@@ -21,6 +21,7 @@ import type { IMessageStore, ISessionMapStore, SessionMapKey } from '@dasep-ai/c
 import { createAppDbAt, ensureSkillSchema, createSkillStore, patchDesktopConfig } from '@dasep-ai/storage'
 import { parseMentions, planGoalTasks, classifyTaskFault, normalizeCapabilityAllowlist, looksLikeTask } from './domain/index.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
+import { buildTeamRoster } from './employee-roster.ts'
 import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
 import { getDefaultLogger, logCatch, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, loadPermissionMatrix, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
@@ -36,7 +37,7 @@ import { recordMemoryBilling, MEMORY_BILLING_ACTIONS } from './memory-billing.ts
 import { createTeamChatRouterService } from './team-chat-router-service.js'
 import { createEmployeeApprovalService } from './employee-approvals.js'
 import { createEmployeeCollabTools, type CollabToolRegistry } from './employee-collab-tools.js'
-import { afterAccept, approveAndStart, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
+import { afterAccept, approveAndStart, cancelDependentsOf, notifyLeadCollect, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
 import { recoverExpiredAsks, type TaskAskDeps } from './employee-task-ask.ts'
 // G1（2026-11-01）：常驻职责（对标 Grok Bot 的 routine）—— 定时闹钟 + 业务事件唤醒。
 import { createRoutineScheduler } from './employee-routine-scheduler.js'
@@ -45,6 +46,13 @@ import { registerTicketTick, runTicketTick } from './ticket-runtime.js'
 // T10（2026-11-01）：事件工单运行时装配（前九步的零件在这里接成一台机器）。
 import { createTicketService, type TicketService } from './ticket-service.js'
 import { pluginChannelMethods, type PluginManagerLike } from './plugin-market-rpc.js'
+// 2026-11-09：一句话建数字员工团队（内置技能双注册 / 草案生成 / 校验 / 单事务落地）。
+import { ensureTeamBuilderSkill } from './domain/team-provision/builtin-skill.ts'
+import { buildTeamDraft, type TeamBuilderSkillBrief } from './domain/team-provision/draft-generator.ts'
+import { TEAM_BUILDER_SKILL_NAME } from './domain/team-provision/contract.ts'
+import { validateTeamDraft } from './domain/team-provision/validate.ts'
+import { provisionTeam } from './db/team-provision-store.ts'
+import { getDistillLlm } from './employee-memory-distill.ts'
 // IM 通道（QQ）：手机 QQ ↔ 员工/团队。零第三方依赖（Node 内置 fetch / WebSocket）。
 import { createQqChannel, type QqChannel } from './im/qq-channel.js'
 // 扫码接入（2026-11-01 晚）：模块自带，不依赖官方插件的路由 —— 插件停用也能出码。
@@ -488,7 +496,66 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   })
   // P1(S29)：内置 Lead 装配（幂等；失败不阻断，下次启动重试）。
   await ensureBuiltinLead(db, employeeStore)
+  // 2026-11-09：内置「团队构建助手」技能：DB 种子 + 给管家补绑（含存量库）。
+  // 必须排在 ensureBuiltinLead 之后，补绑才查得到管家行；内部 fail-open，不阻断启动。
+  await ensureTeamBuilderSkill(skillStore, db)
   // P2(S30)：员工协作工具注册进 DSH ctx.tools（身份经 exec.agent 反查，desktop 零改动）。
+  /**
+   * 2026-11-09：一句话建团队的执行面。RPC 确认卡与 Lead 工具共用**同一份实现**：
+   * preview 纯生成不写库；commit 先服务端校验，再在单个事务里落库。
+   *
+   * 能力清单来自权限矩阵、技能清单来自当前 dasep_skill 表，每次请求现读注入提示词；
+   * 岗位与团队名一律由模型从用户自述推导，代码里没有任何行业词表或岗位模板。
+   */
+  const listTeamBuilderSkills = async (): Promise<TeamBuilderSkillBrief[]> => {
+    const store = skillStore
+    if (store === null) return []
+    try {
+      const rows = await store.list()
+      return rows
+        .filter((s) => s.enabled && s.name !== TEAM_BUILDER_SKILL_NAME)
+        .map((s) => ({ name: s.name, description: s.description }))
+    } catch (err) {
+      log().warn('团队草案读取可用技能清单失败（本次按无技能生成）', {
+        where: 'dasep-modules/dasep-employee/backend/src/index.ts#listTeamBuilderSkills',
+        fields: { error: String(err) },
+      })
+      return []
+    }
+  }
+  /** 草案生成 + 服务端校验的唯一入口：确认卡、Lead 预览工具、RPC 都收敛到这里。 */
+  const draftPreview = async (business: string) => buildTeamDraft(business, {
+    llm: getDistillLlm(),
+    availableSkills: await listTeamBuilderSkills(),
+  })
+  const teamProvision = {
+    preview: draftPreview,
+    commit: async (draft: unknown) => {
+      const v = validateTeamDraft(draft)
+      if (!v.ok || v.draft === undefined) throw new Error(`团队草案不合法：${v.errors.join('；')}`)
+      const result = await provisionTeam(db, v.draft)
+      // auditStore 是模块级可空单例，闭包里 TS 不保持收窄 → 先接成局部常量再判空。
+      const audit = auditStore
+      if (audit !== null) {
+        void audit.record({
+          actorKind: 'human', employeeId: null, userId: 'user:local',
+          action: 'team-provision/commit', target: result.teamName, teamId: result.teamId,
+          detailJson: JSON.stringify({
+            teamId: result.teamId,
+            employees: result.employees.length,
+            memberCount: result.memberCount,
+            business: v.draft.business.slice(0, 200),
+          }),
+        }).catch((err: unknown) => {
+          log().warn('团队创建审计落库失败（不阻断）', {
+            where: 'dasep-modules/dasep-employee/backend/src/index.ts#teamProvision',
+            fields: { error: String(err) },
+          })
+        })
+      }
+      return result
+    },
+  }
   registerCollabTools(ctx, {
     employees: employeeStore,
     teams: teamStore,
@@ -500,6 +567,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     approvals: approvalService,
     // `task_cancel` 要真的打断负责人的活跃轮（只置任务状态 = 只到状态层）。
     sessions: sessionService,
+    // 一句话建团队（Lead 专属两个工具的执行体）。
+    teamProvision,
   })
   // S9 roster：名字占用（dasep_roster_name）读库投影（员工/团队数据由 store 提供）。
   const rosterLoader = async (): Promise<import('./domain/index.ts').RosterNameClaim[]> => {
@@ -557,6 +626,18 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     {
       ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore, sessionMessageStore),
       ...pluginChannelMethods(() => pluginManagerBox.current),
+      /**
+       * 2026-11-09：一句话建团队。
+       * 挂在装配层而不是 `employeeChannelMethods` —— 后者是 22 个位置参数的长函数，
+       * 这里能直接闭包拿到 db / store 单例，不必为两个方法改它的签名。
+       * teamDraft 只生成草案（零写库）；teamProvision 是**唯一写库入口**，
+       * 前端确认卡与 Lead 工具都收敛到 `teamProvision.commit` 同一份校验 + 事务。
+       */
+      'employee/teamDraft': async (args: Record<string, unknown>) => {
+        const business = typeof args.business === 'string' ? args.business : ''
+        return draftPreview(business)
+      },
+      'employee/teamProvision': async (args: Record<string, unknown>) => teamProvision.commit(args.draft),
       // IM 通道状态与「立即对齐」（2026-11-01）：通道实例活在 apply 里、不在 employee-rpc 的
       // 依赖里，所以这两个方法只能在这里挂（闭包读 module 级 qqChannel，调用时才是最新值）。
       // 设置页保存凭据后调 sync 就能立刻连上，不必等 60s 巡检。
@@ -772,36 +853,54 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         // 取到即已计入 attempts（takePending 内部原子 attempts+1）；不再重复 incAttempt，否则翻倍。
         attempts = intent.attempts
         const lead = await teamStore!.get(intent.teamId)
-        const roster: { name: string; nickname?: string | null; id: string }[] = []
-        const seen = new Set<string>()
-        if (lead !== undefined) {
-          for (const member of lead.members) {
-            if (member.memberType !== 'employee' || member.employeeId === null) continue
-            const emp = await employeeStore!.get(member.employeeId)
-            if (emp !== undefined && emp.status === 'active') {
-              roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id })
-              seen.add(emp.id)
-            }
-          }
-        }
-        // P4/U1：roster 从「团队成员」扩到「团队成员 ∪ 全库在职员工」。
+        // P4/U1：roster 从「团队成员」扩到「团队成员 ∪ 全库在职员工」（
+        // employeeModule.assign.intentRosterMode 可配；team-only=仅本团队成员）。
         // 此前 roster 只含成员 → parseMentions 命中者必然已是成员 → 下方「非成员自动拉入」
         // 永远 false（死代码）。扩池后「@ 一个不在本团队的员工 → 真实 addMember」才可达。
-        // 花名册范围可配（employeeModule.assign.intentRosterMode）：team-only=仅本团队成员。
-        if (mod.assign.intentRosterMode === 'team-and-all') {
-          try {
-            const allEmps = await employeeStore!.list()
-            for (const emp of allEmps) {
-              if (emp.status !== 'active' || seen.has(emp.id)) continue
-              seen.add(emp.id)
-              roster.push({ name: emp.name, nickname: emp.nickname, id: emp.id })
-            }
-          } catch (err) {
-            // 全库名单取不到 → 退回「仅成员」的旧语义（不阻断意图处理）。
-            log().warn(`全库花名册读取失败，@ 匹配退化为团队内：${String(err)}`, { where: `${WHERE.file}#leadIntentTimer` })
-          }
-        }
+        // O1（2026-11-09）：与 teamChatSend / teamChatRoute 共用 employee-roster.ts 的实现
+        // （三份重复逻辑合并，且内部批量取员工，不再逐成员 get()）。
+        const roster = employeeStore === null || employeeStore === undefined
+          ? []
+          : await buildTeamRoster({
+              team: lead,
+              employeeStore,
+              mode: mod.assign.intentRosterMode,
+            })
         const mentions = parseMentions(intent.replyText ?? '', roster)
+        // 收口 / 授权意图（L1/L6，2026-11-09）：任务批次结束后请管家汇总、授权请求请管家判断。
+        // **只回发结论，绝不建任务/改派** —— 哪怕它回复里 @ 了人（可能是「@某某 这条还没做完」这类说明），
+        // 也不能把汇总发言变成新任务。
+        // 这条分支必须放在派活解析之前，否则「请汇总」的回复一 @ 人就会凭空再派一套活。
+        if (intent.intentKind !== 'task') {
+          const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
+          const reply = stripEmptyCodeFences((intent.replyText ?? '').trim())
+          if (reply !== '') {
+            await chatStore!.send({
+              teamId: intent.teamId,
+              senderKind: 'employee',
+              senderId: intent.leadEmployeeId,
+              senderName: leadEmp?.name ?? '管家',
+              content: reply,
+            })
+            await auditStore!.record({
+              actorKind: 'employee',
+              employeeId: intent.leadEmployeeId,
+              userId: 'user:local',
+              teamId: intent.teamId,
+              action: intent.intentKind === 'approval' ? 'approval/lead-reply' : 'task/collect-summary',
+              target: intent.senderName,
+              detailJson: JSON.stringify({ intentId: intent.id, kind: intent.intentKind, chars: reply.length, mentions: mentions.length }),
+            })
+          }
+          await leadIntentStore!.markDone(intent.id)
+          log().info('管家收口/授权回复已完成（结论已回发群聊，不建任务）', {
+            where: `${WHERE.file}#apply()`,
+            intentId: intent.id,
+            kind: intent.intentKind,
+            chars: reply.length,
+          })
+          return
+        }
         // 改派支线（2026-11-04）：SLA 回收唤醒的意图带 reassignTaskId —— Lead @ 谁，就把**该任务**
         // 直接 claim + 投喂给谁（不新建）。走普通分支会按原文 planGoalTasks 新建一套任务，
         // 被回收的旧任务留在待认领里永远没人接 = 重复派活。
@@ -879,6 +978,11 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             }
             let prevId: string | null = null
             let assigned = 0
+            // L3（2026-11-09）：派发确认闸必须覆盖**群聊主路径**。此前只有 Lead 的 `task_assign` 工具
+            // 会落 proposed，而「真人发消息 → 管家回 @ 谁」这条最常用的路直接 claim + 投喂 ——
+            // 设置页里开着「派发前需真人确认」，实际只有管家主动调工具才拦得住，比没有闸更危险。
+            const reviewGate = mod.assign.assignReviewEnabled
+            let proposed = 0
             // 幂等键：同一条意图的同一个子任务只建一次。消费者在 markDone 之前抛异常会整段
             // 重跑（attempts<3），此前每跑一次就多一套子任务 → 任务板翻倍/重复派活。
             for (const [index, item] of tasks.entries()) {
@@ -895,13 +999,18 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
                   ownerId: target.employeeId,
                   blockedBy: prevId !== null ? [prevId] : undefined,
                   sourceKey,
+                  // 草案也要写清「打算给谁」：批准的人才有依据（claim 的守卫会拦住它）。
+                  ...(reviewGate ? { dispatchState: 'proposed' as const } : {}),
                 })
               }
               // 只有本次真的新建才 claim + 投喂（既有任务说明上一轮已经派过了）。
               if (existed === undefined) {
-                // 串行依赖任务（blockedBy 非空）暂不认领/投喂，等前置完成由「完成钩子」自动解锁；
-                // 否则串行 DAG 会同时开工。首任务（无 blockedBy）立即认领+投喂。
-                if ((task.blockedBy ?? []).length === 0) {
+                if (reviewGate) {
+                  // 停在「待派发」：不认领、不投喂，等真人在任务板点头（approveAndStart 会接着做）。
+                  proposed += 1
+                } else if ((task.blockedBy ?? []).length === 0) {
+                  // 串行依赖任务（blockedBy 非空）暂不认领/投喂，等前置完成由「完成钩子」自动解锁；
+                  // 否则串行 DAG 会同时开工。首任务（无 blockedBy）立即认领+投喂。
                   await taskBoardStore!.claim(task.id, task.revision, target.employeeId)
                   await mailboxService.dispatchTask(target.employeeId, intent.leadEmployeeId, {
                     id: task.id,
@@ -917,7 +1026,11 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             // 重试且全部命中既有任务时**不再播报**（否则同一批任务被重复刷屏）。
             if (assigned > 0) {
               const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
-              const collabText = `已创建任务「${intent.originalText}」（${assigned} 个子任务）并指派 @${target.name}，请在聊天室跟进讨论。`
+              // 派发确认开着时口径必须改：说「已派发/请在群里跟进」而员工其实没收到，是最容易出的假象。
+              const collabText =
+                proposed > 0
+                  ? `已创建任务「${intent.originalText}」（${assigned} 个子任务），其中 ${proposed} 条**待真人确认派发**，确认后才会叫醒 @${target.name}。`
+                  : `已创建任务「${intent.originalText}」（${assigned} 个子任务）并指派 @${target.name}，请在聊天室跟进讨论。`
               await chatStore!.send({
                 teamId: intent.teamId,
                 senderKind: 'employee',
@@ -933,7 +1046,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               teamId: intent.teamId,
               action: 'task/assign-lead',
               target: target.name,
-              detailJson: JSON.stringify({ intentId: intent.id, tasks: assigned, mention: target.name, source: intent.source, pulledIntoTeam: true }),
+              detailJson: JSON.stringify({ intentId: intent.id, tasks: assigned, proposed, mention: target.name, source: intent.source, pulledIntoTeam: true }),
             })
             log().info(`Lead 意图已落板：${assigned} 个子任务 → ${target.name}（来源 ${intent.source}，已拉入聊天室）`, { where: `${WHERE.file}#apply()`, intentId: intent.id })
           }
@@ -1057,6 +1170,21 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     }
   }
   let supervisorTimer: ReturnType<typeof setInterval> | null = null
+  // L8（2026-11-09）：四类定时扫描共用一个上限。取满 = 本轮可能被截断（排在后面的任务本轮
+  // 完全没被评估），所以到顶要告警一次——此前上限 50 且无声截断，积压超过 50 就等于「越忙越看不见」。
+  const SUPERVISOR_SCAN_LIMIT = 200
+  const saturatedScans = new Set<string>()
+  const checkScanSaturation = (label: string, rows: number): void => {
+    if (rows < SUPERVISOR_SCAN_LIMIT) {
+      saturatedScans.delete(label)
+      return
+    }
+    if (saturatedScans.has(label)) return
+    saturatedScans.add(label)
+    log().warn(`定时扫描「${label}」已取满 ${rows} 条，可能有未评估的积压（按最旧优先，下轮继续）`, { where: `${WHERE.file}#supervisor` })
+  }
+  // L6（2026-11-09）：上一轮「待授权请求 id」快照（null = 尚未建快照，首轮只记录不播报）。
+  let approvalSnapshot: Set<string> | null = null
   // P0-2：防重入 in-flight 锁（与 outbox / leadIntent 同款）—— 60s 一轮重活，回调未结束时下一 tick 不进入。
   const supervisorBusy = { v: false }
   supervisorTimer = setInterval(() => {
@@ -1085,12 +1213,20 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         for (const intent of stale) {
           try {
             const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
+            // L1/L6：收口/授权意图超时的回执不能说「请 @ 指定员工」—— 那会把「汇总失败」
+            // 引导成再派一份活；按意图种类给各自的下一步。
+            const content =
+              intent.intentKind === 'collect'
+                ? `暂无汇总结果（管家未在 ${waitLabel}内给出结论）。各任务小结都在任务板上，可稍后直接 @ 管家再汇总一次。`
+                : intent.intentKind === 'approval'
+                ? `管家未在 ${waitLabel}内对授权请求给出回复，请直接到授权面板批准或拒绝（超时按拒绝执行）。`
+                : `暂无处理结果（Lead 未在 ${waitLabel}内给出判定），请稍后重试或直接 @ 指定员工。`
             await chatStore!.send({
               teamId: intent.teamId,
               senderKind: 'employee',
               senderId: intent.leadEmployeeId,
               senderName: leadEmp?.name ?? 'Lead',
-              content: `暂无处理结果（Lead 未在 ${waitLabel}内给出判定），请稍后重试或直接 @ 指定员工。`,
+              content,
             })
             await leadIntentStore!.incAttempt(intent.id)
             await leadIntentStore!.markFailed(intent.id)
@@ -1101,7 +1237,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               teamId: intent.teamId,
               action: 'lead-intent/timeout',
               target: intent.senderName,
-              detailJson: JSON.stringify({ intentId: intent.id, waitedMs: Date.now() - intent.createdAt }),
+              detailJson: JSON.stringify({ intentId: intent.id, kind: intent.intentKind, waitedMs: Date.now() - intent.createdAt }),
             })
             log().info('Lead 未在 1 分钟内判定 → 已回执聊天室并置终态', {
               where: `${WHERE.file}#apply()`,
@@ -1120,7 +1256,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           if (autoHours > 0) {
             const deadline = Date.now() - autoHours * 3_600_000
             const settle = settleDepsOf()
-            for (const waiting of await taskBoardStore!.listPendingReview(50)) {
+            const pendingReview = await taskBoardStore!.listPendingReview(SUPERVISOR_SCAN_LIMIT)
+            checkScanSaturation('待验收', pendingReview.length)
+            for (const waiting of pendingReview) {
               if (waiting.submittedAt === null || waiting.submittedAt > deadline) continue
               try {
                 const note = `超时 ${autoHours} 小时未验收，自动通过`
@@ -1151,7 +1289,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           if (assignPolicy.assignReviewEnabled && assignPolicy.reviewTimeoutAction !== 'escalate' && assignPolicy.reviewTimeoutMinutes > 0) {
             const deadline = Date.now() - assignPolicy.reviewTimeoutMinutes * 60_000
             const settle = settleDepsOf()
-            for (const draft of await taskBoardStore!.listPendingDispatch(50)) {
+            const pendingDispatch = await taskBoardStore!.listPendingDispatch(SUPERVISOR_SCAN_LIMIT)
+            checkScanSaturation('待派发确认', pendingDispatch.length)
+            for (const draft of pendingDispatch) {
               if (draft.createdAt > deadline) continue
               try {
                 if (settle === null) break
@@ -1181,6 +1321,60 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         } catch (err) {
           log().warn('派发确认超时兜底失败（下轮重试）', { where: `${WHERE.file}#apply()`, error: String(err) })
         }
+        // 待授权（L6，2026-11-09）：审批请求**创建时一点动静都没有** —— 唯一主动出群的是
+        // 120min 超时后的拒绝回执（fail-closed 关得对，但员工白等了两小时）。这里按「上轮 id 快照」
+        // 做差集：新增请求立刻落群播报；管家在场时同时叫醒它（可代批，或催真人去面板点）。
+        // 首轮只建快照不播报（否则重启后历史 pending 会被一次性刷屏）。
+        try {
+          const approvals = await approvalService.list({})
+          const prev = approvalSnapshot
+          approvalSnapshot = new Set(approvals.map((a) => a.id))
+          if (prev !== null) {
+            for (const a of approvals) {
+              if (prev.has(a.id) || a.teamId === null) continue
+              try {
+                await chatStore!.send({
+                  teamId: a.teamId,
+                  senderKind: 'human',
+                  senderId: SYSTEM_SENDER_ID,
+                  senderName: '授权看板',
+                  content: `⏳ 员工「${a.employeeName ?? '未知'}」请求授权：${a.toolName}（${a.reason}）。请在授权面板批准或拒绝；超时未处理按拒绝执行。`,
+                  ...(a.taskId === null ? {} : { taskIds: [a.taskId] }),
+                })
+                const leadId = (await teamStore!.get(a.teamId))?.leadEmployeeId ?? null
+                if (leadId !== null) {
+                  await mailboxService.notifyTaskIntent({
+                    toLeadId: leadId,
+                    fromId: leadId,
+                    teamId: a.teamId,
+                    originalText: `员工「${a.employeeName ?? '未知'}」请求授权执行「${a.toolName}」，原因：${a.reason}。请在授权面板批准或拒绝；符合策略时你也可以直接代批并说明依据。`,
+                    senderName: '授权看板',
+                    kind: 'approval',
+                  })
+                }
+                await auditStore!.record({
+                  actorKind: 'human',
+                  employeeId: a.employeeId,
+                  userId: 'user:local',
+                  teamId: a.teamId,
+                  action: 'approval/request-announced',
+                  target: a.employeeName ?? '',
+                  detailJson: JSON.stringify({ askId: a.id, toolName: a.toolName, taskId: a.taskId, leadId }),
+                })
+                log().info('新增授权请求 → 已播报（并按需叫醒管家）', {
+                  where: `${WHERE.file}#apply()`,
+                  askId: a.id,
+                  teamId: a.teamId,
+                  leadId,
+                })
+              } catch (err) {
+                log().warn(`单条授权请求播报失败（下轮不再重试，面板仍可见）：${String(err)}`, { where: `${WHERE.file}#apply()`, askId: a.id })
+              }
+            }
+          }
+        } catch (err) {
+          log().warn('授权请求快照扫描失败（下轮重试）', { where: `${WHERE.file}#apply()`, error: String(err) })
+        }
         // 求助超时兜底（2026-11-01）：`task_ask` 会暂停 SLA 计时（不催正在等人回话的员工），
         // 代价是「没人答就永远停在那儿」。所以必须有这条到点唤醒。
         // 动作**不是替人拍板**：恢复任务 + 明确告诉他没人回复、请自行按最合理方式推进并写清判断。
@@ -1199,9 +1393,84 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         } catch (err) {
           log().warn('求助超时兜底失败（下轮重试）', { where: `${WHERE.file}#apply()`, error: String(err) })
         }
+        // 待开工老化（L5，2026-11-09）：pending 是**唯一没有任何扫描覆盖**的状态 ——
+        // SLA 只看 in_progress，验收/答复/派发各有兜底，而「派下去了却没人动手」既不催员工、
+        // 也不提醒人，任务就静静烂在任务板里。这里按 pending_nudge_at 节流催办：
+        //   proposed（等人点头）→ 群里提醒一次（催的不是员工，是真人）；
+        //   已批准却仍是 pending → 说明投喂失败/员工没接到，重新 claim + 投喂（幂等）；
+        //   无 owner → 不归这里管（属于待派发/待认领的人工动作）。
+        try {
+          const nudgeMin = getEmployeeModuleSettings().task.pendingNudgeMinutes
+          if (nudgeMin > 0) {
+            const threshold = Date.now() - nudgeMin * 60_000
+            const stalePending = await taskBoardStore!.listStalePending(threshold, SUPERVISOR_SCAN_LIMIT)
+            checkScanSaturation('待开工', stalePending.length)
+            const due = stalePending.filter(
+              (t) => t.pendingNudgeAt === null || Date.now() - t.pendingNudgeAt >= nudgeMin * 60_000,
+            )
+            let reminded = 0
+            let redispatched = 0
+            for (const stale of due) {
+              try {
+                if (stale.dispatchState === 'proposed') {
+                  await chatStore!.send({
+                    teamId: stale.teamId,
+                    senderKind: 'human',
+                    senderId: SYSTEM_SENDER_ID,
+                    senderName: '任务看板',
+                    content: `任务「${stale.title}」已停在「待派发确认」超过 ${nudgeMin} 分钟，请到任务板确认或驳回。`,
+                  })
+                  reminded += 1
+                } else if (stale.ownerId !== null) {
+                  const claimed = await taskBoardStore!.claim(stale.id, stale.revision, stale.ownerId)
+                  const leadId = (await teamStore!.get(stale.teamId))?.leadEmployeeId ?? stale.ownerId
+                  // 带 teamId：投喂成功即登记运行轮次（后续 @ 走排队而不是再建并行任务）。
+                  await mailboxService.dispatchTask(stale.ownerId, leadId, {
+                    id: claimed.id,
+                    title: claimed.title,
+                    teamId: stale.teamId,
+                  })
+                  await chatStore!.send({
+                    teamId: stale.teamId,
+                    senderKind: 'human',
+                    senderId: SYSTEM_SENDER_ID,
+                    senderName: '任务看板',
+                    content: `任务「${stale.title}」派下去 ${nudgeMin} 分钟仍未开工，已再次叫醒负责人；如持续无响应，请在任务板换人。`,
+                  })
+                  redispatched += 1
+                } else {
+                  continue
+                }
+                await taskBoardStore!.markPendingNudge(stale.id, Date.now())
+              } catch (err) {
+                // 单条失败（并发被真人抢先处理 / revision 变了 / 串行依赖还没满足）不阻断其余。
+                // 投喂失败时任务已被 claim 成 in_progress：不回退就既不在 pending 扫描里、也不在
+                // SLA 视野里（它还没开工，activity_at 刚被 claim 刷新），等于把任务从「有人盯」变成「没人盯」。
+                // 只回退我们自己 claim 的那条（owner 相同），别人刚接手的不能动。
+                const cur = await taskBoardStore!.get(stale.id).catch(() => null)
+                if (cur && cur.status === 'in_progress' && cur.ownerId === stale.ownerId) {
+                  await taskBoardStore!.release(cur.id, cur.revision).catch(() => {})
+                }
+                // 仍写节流戳：串行链的 pending 会被误命中（前置没完成 claim 必然失败），
+                // 不写就会每 60s 重试+刷日志；写了下轮只在 N 分钟后再试。
+                await taskBoardStore!.markPendingNudge(stale.id, Date.now()).catch(() => {})
+                log().warn(`单条待开工催办失败（下轮重试）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: stale.id })
+              }
+            }
+            if (reminded + redispatched > 0) {
+              log().info('待开工老化 → 已催办', {
+                where: `${WHERE.file}#apply()`,
+                fields: { reminded, redispatched, scanned: due.length, minutes: nudgeMin },
+              })
+            }
+          }
+        } catch (err) {
+          log().warn('待开工老化扫描失败（下轮重试）', { where: `${WHERE.file}#apply()`, error: String(err) })
+        }
         // P5 / S34 SLA 看门狗（助理）：扫描 in_progress 任务，用 common 的 evaluateWatchLevel 做三段式分类，        // 仅在本轮评级相对上轮「翻转」时动作一次（写 sla_state + 通知），避免每 60s 刷屏。
         // stale → 聊天室催办（不回收）；overdue → release 回 pending 退回待认领 + 通知 Lead 重派。
-        const slaTasks = await taskBoardStore!.listInProgressForSla(50)
+        const slaTasks = await taskBoardStore!.listInProgressForSla(SUPERVISOR_SCAN_LIMIT)
+        checkScanSaturation('SLA 在飞', slaTasks.length)
         for (const task of slaTasks) {
           if (task.claimedAt == null) continue
           // 2026-11-07：催办只发给真任务。历史遗留的「@X 在不在」这类僵尸任务
@@ -1479,7 +1748,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           log().info('S35 容错：owner 失效 → 自动回收任务', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId })
         }
         // S35-c：失败死信闭环 —— 在飞且已记录失败的任务，按「瞬态/业务 + 重试上限」决定自动退回重试或转死信上报。
-        const faultTasks = await taskBoardStore!.listForFaultLoop(50)
+        const faultTasks = await taskBoardStore!.listForFaultLoop(SUPERVISOR_SCAN_LIMIT)
+        checkScanSaturation('失败回收', faultTasks.length)
         for (const task of faultTasks) {
           const fault = classifyTaskFault(task.lastError)
           // 重试上限可配（employeeModule.fault.maxRetries；缺省 3 = 原 MAX_TASK_RETRY）。
@@ -1508,6 +1778,17 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, retryCount: task.retryCount, fault, leadId, reason: task.lastError }),
             })
             log().info('S35 容错：任务转死信', { where: `${WHERE.file}#apply()`, taskId: task.id, retryCount: task.retryCount, fault })
+            // L4（2026-11-09）：死信是终态 —— 它的后继永远解不开（unblockDependents 只认 completed），
+            // 必须连带叫停并叫醒管家收口，否则这批活会剩一串永远 pending 的尾巴。
+            const settle = settleDepsOf()
+            if (settle !== null) {
+              await cancelDependentsOf(settle, task, '任务失败已转死信').catch((err: unknown) => {
+                log().warn(`死信后继连带叫停失败（不阻断）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: task.id })
+              })
+              await notifyLeadCollect(settle, task, 'dead-letter').catch((err: unknown) => {
+                log().warn(`死信管家收口失败（不阻断）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: task.id })
+              })
+            }
           } else {
             // 瞬态失败且未超限 → 自动退回待认领（可被重新认领重试），并通知 Lead。
             const cur = await taskBoardStore!.get(task.id)

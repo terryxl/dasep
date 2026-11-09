@@ -301,7 +301,7 @@ export async function recoverExpiredAsks(
     if (!(timeoutHours > 0)) return 0
     const deadline = now - timeoutHours * 3_600_000
     let handled = 0
-    for (const task of await deps.taskBoard.listWaitingAsk(50)) {
+    for (const task of await deps.taskBoard.listWaitingAsk(200)) {
         if (task.askedAt === null || task.askedAt > deadline) continue
         try {
             const restored = await deps.taskBoard.answerAsk(task.id, task.revision)

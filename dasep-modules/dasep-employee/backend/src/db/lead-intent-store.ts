@@ -35,6 +35,12 @@ export interface LeadIntent {
     claimedAt: number | null
     /** 非空 = 改派意图（SLA 回收唤醒，2026-11-04）：消费者把该任务直接改派给 Lead @ 的成员，不新建任务。 */
     reassignTaskId: string | null
+    /**
+     * 意图种类（2026-11-09，L1）：`task` = 派活/讨论判定（原行为）；
+     * `collect` = 任务收口（一批活全结束后请 Lead 汇总），消费侧**禁止**因 @ 建任务。
+     * 老库补列后默认 `task`。
+     */
+    intentKind: 'task' | 'collect' | 'approval'
 }
 
 export interface ILeadIntentStore {
@@ -48,6 +54,8 @@ export interface ILeadIntentStore {
         source?: 'chat' | 'dm'
         /** 改派意图（可选）：该任务被 SLA 回收退回待认领，Lead @ 成员后直接改派给它。 */
         reassignTaskId?: string | null
+        /** 意图种类（2026-11-09）：collect = 任务收口汇总；approval = 授权请求（都禁止因 @ 建任务）；缺省 task。 */
+        intentKind?: 'task' | 'collect' | 'approval'
     }): Promise<LeadIntent>
     /** host 捕获器：Lead 会话回复到达 → 补 reply_text，awaiting/pending → pending。 */
     markReplied(intentId: string, replyText: string): Promise<LeadIntent | undefined>
@@ -82,7 +90,7 @@ export interface ILeadIntentStore {
 export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
     async function get(id: string): Promise<LeadIntent | undefined> {
         const rows = await db.query<Record<string, unknown>>(
-            'SELECT id, session_id, team_id, lead_employee_id, original_text, sender_name, source, reply_text, status, attempts, created_at, replied_at, claimed_at, reassign_task_id FROM dasep_lead_intent WHERE id = ?',
+            'SELECT id, session_id, team_id, lead_employee_id, original_text, sender_name, source, reply_text, status, attempts, created_at, replied_at, claimed_at, reassign_task_id, intent_kind FROM dasep_lead_intent WHERE id = ?',
             [id],
         )
         if (rows.length === 0) return undefined
@@ -102,6 +110,7 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
             repliedAt: r.replied_at == null ? null : Number(r.replied_at),
             claimedAt: r.claimed_at == null ? null : Number(r.claimed_at),
             reassignTaskId: r.reassign_task_id == null ? null : String(r.reassign_task_id),
+            intentKind: r.intent_kind === 'collect' ? 'collect' : r.intent_kind === 'approval' ? 'approval' : 'task',
         }
     }
 
@@ -114,10 +123,12 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
             const senderName = input.senderName === undefined || input.senderName.trim() === '' ? '真人' : input.senderName.trim()
             const source = input.source === 'dm' ? 'dm' : 'chat'
             const reassignTaskId = typeof input.reassignTaskId === 'string' && input.reassignTaskId !== '' ? input.reassignTaskId : null
+            const intentKind =
+                input.intentKind === 'collect' ? 'collect' : input.intentKind === 'approval' ? 'approval' : 'task'
             await db.exec(
-                `INSERT INTO dasep_lead_intent (id, session_id, team_id, lead_employee_id, original_text, sender_name, source, status, attempts, created_at, reassign_task_id)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'awaiting', 0, ?, ?)`,
-                [id, input.sessionId, input.teamId, input.leadEmployeeId, originalText, senderName, source, now, reassignTaskId],
+                `INSERT INTO dasep_lead_intent (id, session_id, team_id, lead_employee_id, original_text, sender_name, source, status, attempts, created_at, reassign_task_id, intent_kind)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'awaiting', 0, ?, ?, ?)`,
+                [id, input.sessionId, input.teamId, input.leadEmployeeId, originalText, senderName, source, now, reassignTaskId, intentKind],
             )
             const row = await get(id)
             if (!row) throw new Error(`[dasep-storage] Lead 意图登记后读取失败: ${id}`)
