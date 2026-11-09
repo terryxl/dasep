@@ -72,6 +72,9 @@ export default function RoutineListPage({ rpc, employees, initialEmployeeId, onO
     try {
       const updated = await rpc.routineToggle(r.id, !r.enabled)
       setRows((prev) => prev?.map((x) => (x.id === updated.id ? updated : x)) ?? prev)
+      // 成功也给一条可见回执（与员工启停同口径）：开关是乐观更新，
+      // 没有 toast 时分不清「已落库」还是「只是本地先亮了一下」。
+      toast(`「${r.name}」已${r.enabled ? '暂停' : '启用'}`, { kind: 'success' })
     } catch (err) {
       toast(`「${r.name}」${r.enabled ? '暂停' : '启用'}失败：${err instanceof Error ? err.message : String(err)}`, { kind: 'error' })
       await load()

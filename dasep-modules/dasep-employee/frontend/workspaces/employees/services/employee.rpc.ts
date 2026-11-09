@@ -942,8 +942,16 @@ export function useEmployeeRpc() {
       // S15 TaskRouter：目标 → 子任务 DAG 创建；派发 → 员工会话（from 默认群聊 Lead）
       taskPlan: (teamId: string, goal: string, assignTo?: string | null) =>
         rpc.call<TaskPlanResult>(EMPLOYEE_METHODS.taskPlan, { args: { teamId, goal, assignTo: assignTo ?? null } }),
-      taskDispatch: (taskId: string, toEmployeeId: string) =>
-        rpc.call<EmployeeMailboxSendResult>(EMPLOYEE_METHODS.taskDispatch, { args: { taskId, toEmployeeId } }),
+      taskDispatch: (taskId: string, toEmployeeId: string, fromEmployeeId?: string) =>
+        rpc.call<EmployeeMailboxSendResult>(EMPLOYEE_METHODS.taskDispatch, {
+          args: {
+            taskId,
+            toEmployeeId,
+            // 群未显式设 Lead 时后端无法推断发起方，会硬拒「请显式指定 fromEmployeeId」；
+            // 真人从发布页派发时由调用方补上（默认内置管家），避免整条派发链路在该分支上断掉。
+            ...(fromEmployeeId === undefined ? {} : { fromEmployeeId }),
+          },
+        }),
       // 任务板改版（2026-10-30）：查看页任务轴 + 产物页
       taskTimeline: (taskId: string) =>
         rpc.call<TaskTimelineResultWire>(EMPLOYEE_METHODS.taskTimeline, { args: { taskId } }),

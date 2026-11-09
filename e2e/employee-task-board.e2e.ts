@@ -115,7 +115,10 @@ test('TC-158 发布任务 → 指定数字员工：落板 + 已认领 + 立即�
   expect(task!.ownerId, '任务没有直接认领给该员工').toBe(emp.id)
   expect(task!.status, '直接派发的任务应立刻进入 in_progress').toBe('in_progress')
 
-  // 任务板「进行中任务」立刻能看到它
+  // 任务板「进行中任务」立刻能看到它。
+  // 服务端 taskList 是 `ORDER BY created_at ASC` + 每页 10 条，库里残留的 E2E 任务会把
+  // 刚发布的行挤到第 2 页；与同文件 openTaskDetail 同口径，先按标题搜索收敛再断言行。
+  await page.getByPlaceholder('搜索任务标题…').fill(title)
   await expect(page.locator('[class*="taskRow"]').filter({ hasText: title }).first()).toBeVisible()
 
   await api.removeTeam(request, team.id)

@@ -18,12 +18,14 @@
 import { test, expect, type Page } from '@playwright/test'
 import {
   api,
+  chatComposer,
   createTestEmployee,
   createTestTeam,
   displayName,
   disposeEmployee,
   expectToast,
   openEmployeeWorkspace,
+  seedTaskState,
   uniqueName,
   WITH_MODEL,
 } from './support/dasep'
@@ -35,9 +37,18 @@ async function openTaskBoard(page: Page): Promise<void> {
   await expect(page.getByText('进行中任务', { exact: true })).toBeVisible()
 }
 
-/** 在任务板上切 tab（文案带计数，如「待派发 2」）。 */
+/**
+ * 在任务板上切 tab（文案带计数，如「待派发 2」）。
+ * 必须按按钮文案定位：`[class*="boardTab"]` 会先命中容器 `boardTabsCenter`（它包含全部 tab 文本），
+ * 点它实际落在容器中心的另一个 tab 上，表现为「切了但没切到」（TC-119 首轮判红的帮凶之一）。
+ */
 async function switchBoardTab(page: Page, label: '进行中任务' | '待派发' | '待答复' | '待验收' | '历史任务') {
-  await page.locator('[class*="boardTab"], [class*="taskTab"]').filter({ hasText: label }).first().click()
+  await page.getByRole('button', { name: new RegExp(`^${label}`) }).first().click()
+}
+
+/** 任务板分页：先按标题收敛，否则新任务会被库里残留的 E2E 任务挤到第 2 页（同 TC-158 口径）。 */
+async function focusTask(page: Page, title: string): Promise<void> {
+  await page.getByPlaceholder('搜索任务标题…').fill(title)
 }
 
 /** 任务板上按标题找行（TaskListPanel 的行标题是纯文本）。 */
@@ -100,13 +111,17 @@ test('TC-119 任务板 15 秒自动刷新：状态变了不用手动刷新', asy
 
   await openEmployeeWorkspace(page)
   await openTaskBoard(page)
-  await switchBoardTab(page, '待派发')
-  await expect(taskRow(page, task.title), '新建（未认领）任务不在「待派发」').toBeVisible()
+  await focusTask(page, task.title)
+  // `taskCreate` 不传 dispatchState ⇒ 不是「待派发（proposed）」草案，普通 pending 任务落在「进行中任务」。
+  await expect(taskRow(page, task.title), '新建任务不在「进行中任务」').toBeVisible()
 
-  // 服务端认领 → 页面应在轮询周期内（15s）把它挪进「进行中任务」，不需要手动刷新
-  await api.claimTask(request, task.id, task.revision, emp.id)
-  await switchBoardTab(page, '进行中任务')
-  await expect(taskRow(page, task.title), '任务认领后 15s 内没有出现在「进行中任务」').toBeVisible({
+  // 文档 §10 的真实口径：员工交付（submitted）后最多 15s 内「待验收」出现该任务，全程不手刷。
+  // 用 seedTaskState 模拟服务端改状态：taskCreate/taskUpdate 的白名单改不了 review_state，
+  // 而 claim 对 proposed 有「等真人确认派发」硬拒，都造不出这个前置。
+  seedTaskState(task.id, { status: 'in_progress', reviewState: 'submitted' })
+
+  await switchBoardTab(page, '待验收')
+  await expect(taskRow(page, task.title), '状态改了 15s 内没自动出现在「待验收」（轮询没生效）').toBeVisible({
     timeout: 30_000,
   })
   await expect(page.locator('[class*="taskRow"]').filter({ hasText: task.title })).toHaveCount(1)
@@ -128,23 +143,31 @@ test('TC-120 任务对话视图：头部「任务对话」+「返回」，发消
 
   await openEmployeeWorkspace(page)
   await openTaskBoard(page)
+  await focusTask(page, task.title)
   await switchBoardTab(page, '进行中任务')
 
-  // 待核：行内「任务操作」菜单里的对话入口文案（源码里是「任务对话 / 详情」其中之一）
-  await taskRow(page, task.title).getByRole('button', { name: '任务操作' }).click()
-  await page.getByRole('menuitem', { name: /任务对话|打开对话/ }).click()
+  // 现行任务板行是直排操作按钮（对话 / 查看 / 产物 / 审计 / 删除），没有「任务操作」⋮ 菜单；
+  // 点「对话」直接走 onOpenTaskChat → ChatPanel(taskId) 覆盖在任务板之上。
+  await taskRow(page, task.title).getByRole('button', { name: '对话', exact: true }).click()
 
   const chatHead = page.locator('[class*="chatHead"]').first()
   await expect(chatHead).toContainText('任务对话')
-  await expect(chatHead).toContainText(task.title)
+  // S37 口径：头部只显「员工展示名 + 任务对话」标记，不显任务标题
+  await expect(chatHead).toContainText(displayName(emp))
   await expect(page.getByRole('button', { name: '返回' }), '任务对话模式下应出现「返回」').toBeVisible()
 
-  // 任务时间线里落一条真人消息（taskTimeline 可回读）
-  await page.getByPlaceholder(/说点什么|给负责人留言/).fill(uniqueName('任务留言'))
-  await page.keyboard.press('Enter')
+  // 任务会话与单聊共用同一个 ChatComposer（placeholder 同款），发一句推进指令看是否落在该会话
+  const note = uniqueName('任务留言')
+  await chatComposer(page).fill(note)
+  await chatComposer(page).press('Enter')
+  await expect(page.getByText(note).first()).toBeVisible()
 
   const timeline = await api.listTasks(request, team.id)
   expect(timeline.filter((t) => t.id === task.id), '任务对话不应影响任务记录').toHaveLength(1)
+
+  // 返回任务板：视图关闭后原页面重现
+  await page.getByRole('button', { name: '返回' }).click()
+  await expect(page.getByText('进行中任务', { exact: true })).toBeVisible()
 
   await api.removeTeam(request, team.id)
   await disposeEmployee(request, emp.id)
@@ -198,7 +221,7 @@ test.fixme('TC-124 拒绝审批：员工不执行该调用、给出替代说明�
 // §14 叫停 / 接管
 // ═══════════════════════════════════════════════════════════════════════════════
 
-test('TC-125 叫停进行中任务：任务终止、后继任务解锁', async ({ page, request }) => {
+test('TC-125 叫停进行中任务：任务终止、后继任务不误解锁', async ({ page, request }) => {
   test.setTimeout(120_000)
   const emp = await createTestEmployee(request, { namePrefix: 'E2E叫停' })
   const team = await createTestTeam(request, [emp.id])
@@ -214,24 +237,24 @@ test('TC-125 叫停进行中任务：任务终止、后继任务解锁', async (
 
   await openEmployeeWorkspace(page)
   await openTaskBoard(page)
+  await focusTask(page, first.title)
   await switchBoardTab(page, '进行中任务')
   await expect(taskRow(page, first.title)).toBeVisible()
 
-  // 行内「任务操作」→ 停止（title 明确写「叫停后任务终止…」）
-  await taskRow(page, first.title).getByRole('button', { name: '任务操作' }).click()
-  await page.getByRole('menuitem', { name: /停止|叫停/ }).click()
-  // 叫停是破坏性操作，要过确认框
-  const dialog = page.getByRole('dialog')
-  if (await dialog.count()) {
-    await dialog.getByRole('button', { name: /停止|确认|叫停/ }).click()
-  }
-  await expectToast(page, /已叫停|已停止|已取消/)
+  // 现行任务板行没有「停止」⋮ 菜单：叫停入口在「查看」→ 任务详情页（TaskDetailPage#cancelTask），
+  // 二次确认是原生 window.confirm，成功后回执落在页面内 .chatHint（不是顶部 toast）。
+  page.on('dialog', (d) => d.accept())
+  await taskRow(page, first.title).getByRole('button', { name: '查看', exact: true }).click()
+  const cancelBtn = page.getByRole('button', { name: '叫停', exact: true })
+  await expect(cancelBtn).toBeVisible()
+  await cancelBtn.click()
+  await expect(page.getByText('已叫停。', { exact: true }), '叫停后没有可见回执').toBeVisible()
 
   const after = await api.tasksByIds(request, [first.id, second.id])
   expect(after.find((t) => t.id === first.id)?.status, '叫停后任务状态不是 cancelled').toBe('cancelled')
-  expect(after.find((t) => t.id === second.id)?.status, '后继任务没有随叫停解锁（仍被 blockedBy 卡住）').not.toBe(
-    'pending',
-  )
+  // 2026-11-07 终态分离：叫停 ≠ 完成，unblockDependents 只认 completed，后继仍被 blockedBy 卡住
+  // （与 TC-246 同口径）。文档 §14 写的「后继解锁」是旧口径，按现行实现断言「不误解锁」。
+  expect(after.find((t) => t.id === second.id)?.status, '叫停被误当成完成、把后继解锁了').toBe('pending')
 
   await api.removeTeam(request, team.id)
   await disposeEmployee(request, emp.id)

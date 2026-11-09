@@ -611,7 +611,11 @@ export default function Employees() {
               <TaskPublishPage
                 rpc={rpc}
                 onBack={() => setBoardPage({ name: 'list' })}
-                onPublished={() => setBoardPage({ name: 'list' })}
+                onPublished={(message) => {
+                  // 发布成功后必须给可见回执：页面会直接跳回任务板，用户看不到「刚才那一步成没成」
+                  toast(message, { kind: 'success' })
+                  setBoardPage({ name: 'list' })
+                }}
               />
             )}
             {boardPage.name === 'view' && (

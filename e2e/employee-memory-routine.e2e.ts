@@ -103,18 +103,36 @@ test('TC-128 IM 绑定入口打开二维码弹窗（扫码前只到这一步）'
   const emp = await createTestEmployee(request, { namePrefix: 'E2E IM绑定' })
   await openEmployeeWorkspace(page)
 
-  // 待核：入口有两种可能——左栏「更多功能 → IM绑定」页里选员工，或员工「…」菜单里的 IM 项。
-  // 这里走前者（`Sidebar.tsx` 确有 `IM绑定` 入口）；若产品改成后者，换成
-  //   openRowMenu → clickMenuAction(menu, /IM/) 即可。
+  // 「更多功能 → IM绑定」打开的是右侧独立页 ImBindingPage（不是弹窗）。
   await page.getByRole('button', { name: '更多功能' }).click()
   await page.getByRole('menuitem', { name: 'IM绑定' }).click()
 
-  const panel = page.locator('aside, [role="dialog"]').filter({ hasText: /IM|绑定/ }).first()
+  const panel = page.locator('aside').filter({ hasText: 'IM 绑定' }).first()
   await expect(panel).toBeVisible()
-  await panel.getByText(displayName(emp)).first().click()
 
-  const qr = page.locator('img, canvas').first()
-  await expect(qr, 'IM 绑定弹窗里没有二维码（img/canvas）').toBeVisible({ timeout: 30_000 })
+  // 绑定目标是原生 <select>：直接 `panel.getByText(展示名).click()` 既改不了选中值，
+  // 又会按 DOM 顺序误点左栏同名员工行 → 页面切回单聊、绑定页整个消失（TC-128 首轮真因）。
+  const target = panel.getByLabel(/绑定到/)
+  const options = await target.locator('option').evaluateAll((nodes) =>
+    (nodes as HTMLOptionElement[]).map((n) => ({ value: n.value, label: n.textContent ?? '' })),
+  )
+  const hit = options.find((o) => o.label.includes(displayName(emp)))
+  expect(hit, 'IM 绑定下拉里没有该员工').toBeTruthy()
+  await target.selectOption(hit!.value)
+  await expect(panel).toContainText(displayName(emp))
+
+  // 二维码区：QQ 码由模块后端 SDK 出（qrSvg 是 data:image/svg+xml），出码依赖后端装配/网络。
+  // 无论出没出码，这一块必须有可见内容：有码校验 data URL，没码必须是可读的人话原因，不能空白。
+  const qrFrame = panel.locator('[class*="imQrFrame"]')
+  await expect(qrFrame).toBeVisible()
+  const qrImg = qrFrame.locator('img[alt*="二维码"]')
+  const qrHint = qrFrame.locator('[class*="imQrPlaceholder"]')
+  await expect(qrImg.or(qrHint).first(), '二维码区既没有码也没有状态提示').toBeVisible({ timeout: 30_000 })
+  if ((await qrImg.count()) > 0) {
+    await expect(qrImg).toHaveAttribute('src', /^data:image\/svg\+xml;base64,/)
+  } else {
+    await expect(qrHint, '出码失败时必须给出可读原因，不能空白').not.toBeEmpty()
+  }
   // 未绑定状态不应出现「解绑」
   await expect(page.getByRole('button', { name: /解绑/ })).toHaveCount(0)
 
@@ -159,19 +177,19 @@ test('TC-130 新建常驻职责（每天 09:00）：列表回显 + 落库', asyn
   await page
     .getByPlaceholder(/如：翻一遍群聊任务板/)
     .fill('翻一遍群聊任务板与待答复，挑 3 个可做的选题写成清单。')
-  await page.getByLabel(/触发方式/).selectOption('schedule')
-  await page.getByLabel(/频率/).selectOption('daily')
-  const hour = page.getByLabel(/时/).first()
-  if (await hour.count()) await hour.fill('09')
-  const minute = page.getByLabel(/分/).first()
-  if (await minute.count()) await minute.fill('00')
+  // 「什么时候叫醒它」与「频率」是按钮组（.rtSeg），不是原生 select；
+  // 时间是单个 type="time" 输入框，不是「时 / 分」两个框。按实现形态走真人操作。
+  await page.getByRole('button', { name: '按点（定时）', exact: true }).click()
+  await page.getByRole('button', { name: '每天', exact: true }).click()
+  await page.getByLabel(/时间（本机时区）/).fill('09:00')
 
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expectToast(page, /已保存|已创建/)
 
   await expect(page.getByText(/\d+ 条 · 启用\s*\d+ 条/)).toBeVisible()
+  // 职责列表行的 class 是 rlistRow；旧用例写的 routineRow / routineItem 已不存在。
   await expect(
-    page.locator('[class*="routineRow"], [class*="routineItem"]').filter({ hasText: name }).first(),
+    page.locator('[class*="rlistRow"]').filter({ hasText: name }).first(),
   ).toBeVisible()
   await expect(page.getByText('每天 09:00').first(), '列表行没有回显「每天 09:00」').toBeVisible()
   await expect(page.getByText('启用中').first()).toBeVisible()
@@ -193,24 +211,30 @@ test('TC-131 暂停 / 启用 / 删除职责：状态同步，删除要二次确�
     name,
     prompt: '巡检一遍待答复与待验收，把卡住的点整理成一句话发到群聊。',
     triggerType: 'schedule',
-    frequency: { kind: 'daily', hour: 10, minute: 30 },
+    // 频率按现行 Frequency 契约写；旧夹具的 `{ kind, hour, minute }` 是过时形状，
+    // 服务端会把缺失的 time 直接 `.trim()` 而抛内部异常（产品侧已补归一化，需重启 DSH 生效）。
+    frequency: {
+      mode: 'cycle', kind: 'daily', time: '10:30', weekdays: [],
+      monthlyDay: '1', month: '1', day: '1', onceAt: '', intervalHours: '1',
+    },
     enabled: true,
   })
 
   await openEmployeeWorkspace(page)
   await openRoutineList(page, displayName(emp))
-  const row = page.locator('[class*="routineRow"], [class*="routineItem"]').filter({ hasText: name }).first()
+  // 列表行 class 是 rlistRow；启停控件是 role="switch"（不是 button）。
+  const row = page.locator('[class*="rlistRow"]').filter({ hasText: name }).first()
   await expect(row).toBeVisible()
 
   // ① 暂停 → 行内变「已暂停」
-  await row.getByRole('button', { name: '暂停' }).click()
+  await row.getByRole('switch', { name: '暂停' }).click()
   await expectToast(page, /已暂停/)
   await expect(row.getByText('已暂停')).toBeVisible()
-  await expect(row.getByRole('button', { name: '启用' })).toBeVisible()
+  await expect(row.getByRole('switch', { name: '启用' })).toBeVisible()
   expect((await api.listRoutines(request, emp.id)).find((r) => r.id === routine.id)?.enabled).toBe(false)
 
   // ② 启用回来
-  await row.getByRole('button', { name: '启用' }).click()
+  await row.getByRole('switch', { name: '启用' }).click()
   await expect(row.getByText('启用中')).toBeVisible()
   expect((await api.listRoutines(request, emp.id)).find((r) => r.id === routine.id)?.enabled).toBe(true)
 

@@ -3244,9 +3244,40 @@ export function employeeChannelMethods(
       const triggerType = args.triggerType === 'event' ? 'event' : 'schedule'
       const teamId = typeof args.teamId === 'string' && args.teamId.trim() !== '' ? args.teamId.trim() : null
       const enabled = typeof args.enabled === 'boolean' ? args.enabled : undefined
-      const frequency = args.frequency !== null && typeof args.frequency === 'object'
-        ? (args.frequency as import('@dasep-ai/common').Frequency)
+      /**
+       * 频率入参归一（2026-11-09）：
+       * 早期调用方（含旧版 e2e 夹具）会传 `{ kind, hour, minute }` 这种旧契约，或省略字段。
+       * 直接 cast 成 Frequency 再交给 `validateFrequency` / `missingFrequencyFields`，
+       * 会在 `f.time.trim()` 上抛 `Cannot read properties of undefined (reading 'trim')`
+       * —— 一个 JS 内部异常，用户既看不懂也没法修。这里统一补齐标准字段并兼容旧契约，
+       * 使非法载荷落到明确的「执行频率不合法」业务错误，合法旧载荷则照常落库。
+       */
+      const rawFrequency = args.frequency !== null && typeof args.frequency === 'object'
+        ? (args.frequency as Record<string, unknown>)
         : null
+      let frequency: import('@dasep-ai/common').Frequency | null = null
+      if (rawFrequency !== null) {
+        const o = rawFrequency
+        const legacyHour = typeof o.hour === 'number' ? o.hour : undefined
+        const legacyMinute = typeof o.minute === 'number' ? o.minute : undefined
+        const legacyTime = legacyHour === undefined
+          ? undefined
+          : `${String(legacyHour).padStart(2, '0')}:${String(legacyMinute ?? 0).padStart(2, '0')}`
+        const cycleKinds = ['once', 'daily', 'weekly', 'biweekly', 'monthly', 'yearly'] as const
+        frequency = {
+          mode: o.mode === 'interval' ? ('interval' as const) : ('cycle' as const),
+          kind: cycleKinds.find((k) => k === o.kind) ?? 'daily',
+          time: typeof o.time === 'string' ? o.time : (legacyTime ?? '09:00'),
+          weekdays: Array.isArray(o.weekdays)
+            ? o.weekdays.map(Number).filter((w): w is 0 | 1 | 2 | 3 | 4 | 5 | 6 => Number.isInteger(w) && w >= 0 && w <= 6)
+            : [],
+          monthlyDay: typeof o.monthlyDay === 'string' ? o.monthlyDay : '1',
+          month: typeof o.month === 'string' ? o.month : '1',
+          day: typeof o.day === 'string' ? o.day : '1',
+          onceAt: typeof o.onceAt === 'string' ? o.onceAt : '',
+          intervalHours: typeof o.intervalHours === 'string' ? o.intervalHours : '1',
+        }
+      }
       const validity = args.validity !== null && typeof args.validity === 'object'
         ? (args.validity as import('@dasep-ai/common').Validity)
         : undefined

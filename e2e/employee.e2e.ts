@@ -46,6 +46,8 @@ import {
   openRowMenu,
   pickInDropdown,
   rpcExpectFail,
+  teamComposer,
+  teamRow,
   uniqueName,
   WITH_MODEL,
   wizardOf,
@@ -418,6 +420,9 @@ test('TC-108 停用后删除成功，且群成员行被级联清理', async ({ p
 test('TC-132 展示名统一「昵称（名字）」：侧栏 / 单聊头 / @ 弹层一致', async ({ page, request }) => {
   const emp = await createTestEmployee(request, { namePrefix: 'E2E展示', nicknamePrefix: '展示昵称' })
   const expected = displayName(emp)
+  // 群必须在进页面之前建好：左栏列表只在挂载时拉一次，页面开着再 RPC 建群不会出现新行
+  // （首轮把这一步放在单聊之后，导致 teamRow 150s 等不到）。
+  const team = await createTestTeam(request, [emp.id])
 
   await openEmployeeWorkspace(page)
 
@@ -429,13 +434,20 @@ test('TC-132 展示名统一「昵称（名字）」：侧栏 / 单聊头 / @ �
   // 反序 / 半角括号都是错的（文档明写「顺序固定 昵称（名字）」）
   await expect(page.locator('[class*="chatHead"]').first()).not.toContainText(`${emp.name}(${emp.nickname})`)
 
-  // ③ @ 弹层（单聊里敲 @ 也会弹，候选只有该员工）
-  await chatComposer(page).fill('@')
+  // ③ @ 弹层：单聊 @ 已于 2026-11-08 下线（ChatPanel 不传 mentionItems），
+  //    只有群聊 TeamChat 传候选；所以这处必须到群聊里验。
+  //    候选 display 由 TeamPanel 带上 nickname 后走 shared.ts#employeeDisplayName → 「昵称（名字）」。
+  await teamRow(page, team.name).click()
+  await expect(teamComposer(page), '群聊没打开').toBeVisible()
+  await teamComposer(page).fill('@')
   const mentionMenu = page.getByRole('listbox', { name: '@ 数字员工' })
   await expect(mentionMenu).toBeVisible()
   await expect(mentionMenu.getByText(expected).first()).toBeVisible()
+  // 反序 / 半角括号形态也不该出现
+  await expect(mentionMenu.getByText(`${emp.name}(${emp.nickname})`)).toHaveCount(0)
   await page.keyboard.press('Escape')
 
+  await api.removeTeam(request, team.id)
   await disposeEmployee(request, emp.id)
 })
 

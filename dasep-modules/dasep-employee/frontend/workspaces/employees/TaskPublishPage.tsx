@@ -10,6 +10,7 @@
  * 另保留 S15 目标拆解：勾选「拆解为多个子任务」后，描述按编号/换行拆成串行子任务 DAG。
  */
 import { useEffect, useState } from 'react'
+import { toast } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
@@ -52,7 +53,12 @@ export default function TaskPublishPage({ rpc, onBack, onPublished }: {
     setBusy(true)
     setError(null)
     try {
-      const [kind, id] = [target.slice(0, 4), target.slice(5)]
+      // 目标编码是 `team:<id>` / `emp:<id>`，两种前缀长度不同。
+      // 旧写法 slice(0,4)/slice(5) 只对 team 成立：emp 会切出 kind='emp:' 且吃掉 id 首字符，
+      // 导致「指定员工」永远找不到所属群聊。按分隔符切才与编码一致。
+      const sep = target.indexOf(':')
+      const kind = target.slice(0, sep)
+      const id = target.slice(sep + 1)
       if (planMode) {
         // 目标拆解：按编号/换行拆成串行子任务 DAG（指定员工 = 顺手派给他）
         const res = await rpc.taskPlan(
@@ -72,13 +78,21 @@ export default function TaskPublishPage({ rpc, onBack, onPublished }: {
       const teamId = teamIdOfEmployee(id)
       const task = await rpc.taskCreate({ teamId, title: title.trim(), description: description.trim() === '' ? null : description.trim(), ownerId: id })
       await rpc.taskClaim(task.id, task.revision, id)
-      const dispatched = await rpc.taskDispatch(task.id, id)
+      // 群没显式设 Lead 时后端无法推断派发发起方 → 按「默认由内置管家担任协调者」的口径补上，
+      // 否则真人直接派发会在 taskDispatch 上被「团队未设置 Lead」硬拒（任务已落板却没投喂）。
+      const team = (teams ?? []).find((t) => t.id === teamId)
+      // 用 `||` 而非 `??`：未设 Lead 时后端可能是 null，前端表单里是空串，两种都要回落到内置管家。
+      const fromEmployeeId = team?.leadEmployeeId || (employees ?? []).find((e) => e.isBuiltin === true)?.id
+      const dispatched = await rpc.taskDispatch(task.id, id, fromEmployeeId)
       const name = (employees ?? []).find((e) => e.id === id)?.name ?? id
       onPublished(dispatched.delivered
         ? `已发布并派发给「${name}」（其会话已收到）。`
         : `已发布并派发给「${name}」（暂未在线，已排队待投）。`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const msg = err instanceof Error ? err.message : String(err)
+      // 表单内的红字容易被长页面盖住，同时给一条顶部 toast，保证「发布被拒」有明确可见回执
+      setError(msg)
+      toast(msg, { kind: 'error' })
     } finally {
       setBusy(false)
     }

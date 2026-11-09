@@ -616,8 +616,14 @@ export async function pickInDropdown(
   optionTexts: readonly string[],
 ): Promise<void> {
   await trigger.click()
+  // 候选行必须限定在弹出面板内：面板里也有 `div[role="button"]`，而左栏员工/群聊行同样是
+  // `div[role="button"]`。若按整个页面取 `.first()`，选项文本恰好等于某个左栏行名字时
+  // 会误点左栏（页面被切走、创建面板消失，表现为「保存按钮找不到」）。面板结构固定：
+  // input[搜索选项] → .search → .panel，用 xpath 上溯两级最稳。
+  const popup = page.getByLabel('搜索选项').locator('xpath=../..')
+  await expect(popup).toBeVisible()
   for (const text of optionTexts) {
-    const row = page.locator('div[role="button"]').filter({ hasText: text }).first()
+    const row = popup.locator('div[role="button"]').filter({ hasText: text }).first()
     await expect(row, `下拉里找不到选项「${text}」`).toBeVisible()
     await row.click()
     await expect(trigger).toContainText(text)

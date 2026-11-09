@@ -27,8 +27,10 @@ import {
   createTestTeam,
   displayName,
   disposeEmployee,
+  dropdownTrigger,
   expectToast,
   getOrCreateActiveEmployee,
+  pickInDropdown,
   openEmployeeChat,
   openEmployeeWorkspace,
   openRowMenu,
@@ -179,16 +181,10 @@ test('TC-113 新建群聊并指定 Lead：落库 + 左栏出现一行', async ({
   if (!(await more.getAttribute('aria-expanded'))?.includes('true')) await more.click()
   await panel.getByLabel(/群名/).fill(teamName)
 
-  // 群成员：必填多选（不含内置管家）
-  const memberTrigger = panel
-    .locator('[class*="pubField"]')
-    .filter({ hasText: '群成员（必填' })
-    .first()
-    .locator('button')
-    .first()
-  await memberTrigger.click()
-  await page.locator('div[role="button"]').filter({ hasText: emp.name }).first().click()
-  await page.keyboard.press('Escape')
+  // 群成员：必填多选（不含内置管家）。
+  // 必须走共享的 pickInDropdown：候选行限定在下拉面板内，否则 `div[role="button"]` 会先命中
+  // 左栏同名员工行，把页面切回单聊、创建面板整个消失（TC-113 首轮 150s 超时的真因）。
+  await pickInDropdown(page, dropdownTrigger(panel, '群成员（必填'), [emp.name])
 
   // 管家（Lead）：默认 = 内置管家担任；显式选「系统协调者」不在下拉里，选任一真实员工或留默认
   await panel.getByRole('button', { name: '保存', exact: true }).click()
@@ -211,35 +207,46 @@ test('TC-114 群成员弹框加人 / 移出：人数变化且刷新后持久', a
   const team = await createTestTeam(request, [empA.id])
 
   await openEmployeeWorkspace(page)
-  const row = teamRow(page, team.name)
-  const menu = await openRowMenu(page, 'team', row)
-  await clickMenuAction(menu, '成员（多选，勾上即入群 / 取消即退群）')
 
-  // TeamMemberDialog：勾选即入群 / 取消即退群（待核：对话框标题以「成员」开头）
-  const dialog = page.getByRole('dialog').filter({ hasText: /成员/ }).first()
-  await expect(dialog).toBeVisible()
+  /**
+   * 打开成员弹框 → 展开多选下拉 → 在面板内按名字切换勾选 → 收起并关闭。
+   * 现行实现是「勾选即入群 / 取消即退群」的差量即时落库（TeamMemberDialog#applySelection），
+   * 既没有两段式「添加」按钮，也不弹成功 toast；候选行只在下拉展开后才存在于 DOM。
+   */
+  const toggleMember = async (name: string, wantIn: boolean) => {
+    const menu = await openRowMenu(page, 'team', teamRow(page, team.name))
+    await clickMenuAction(menu, '成员（多选，勾上即入群 / 取消即退群）')
+    const dialog = page.getByRole('dialog').filter({ hasText: /成员/ }).first()
+    await expect(dialog).toBeVisible()
+    const trigger = dialog.locator('[class*="dialogLabel"] button').first()
+    await trigger.click()
+    const popup = page.getByLabel('搜索选项').locator('xpath=../..')
+    await expect(popup, '成员下拉没有展开').toBeVisible()
+    await popup.locator('div[role="button"]').filter({ hasText: name }).first().click()
+    if (wantIn) await expect(trigger).toContainText(name)
+    else await expect(trigger).not.toContainText(name)
+    await page.keyboard.press('Escape')
+    await dialog.getByRole('button', { name: '完成' }).click()
+  }
 
-  // 加入 B
-  await dialog.getByText(empB.name).first().click()
-  await dialog.getByRole('button', { name: /确定|保存|完成/ }).first().click()
-  await expectToast(page, /已保存|已加入|成功/)
-
-  await expect(
-    (await api.getTeam(request, team.id)).members.filter((m) => m.employeeId === empB.id),
+  // 加入 B（差量提交是异步的，用 poll 等服务端回读，不假设有 toast）
+  await toggleMember(empB.name, true)
+  await expect.poll(
+    async () => (await api.getTeam(request, team.id)).members.filter((m) => m.employeeId === empB.id).length,
     '加入后服务端成员数没变',
-  ).toHaveLength(1)
+  ).toBe(1)
 
-  // 移出 B
-  const menu2 = await openRowMenu(page, 'team', teamRow(page, team.name))
-  await clickMenuAction(menu2, '成员（多选，勾上即入群 / 取消即退群）')
-  const dialog2 = page.getByRole('dialog').filter({ hasText: /成员/ }).first()
-  await dialog2.getByText(empB.name).first().click()
-  await dialog2.getByRole('button', { name: /确定|保存|完成/ }).first().click()
-
-  await expect(
-    (await api.getTeam(request, team.id)).members.filter((m) => m.employeeId === empB.id),
+  // 移出 B：重新打开弹框取消勾选，刷新 UI 后仍以服务端回读为准（持久性）
+  await toggleMember(empB.name, false)
+  await page.reload()
+  await expect.poll(
+    async () => (await api.getTeam(request, team.id)).members.filter((m) => m.employeeId === empB.id).length,
     '移出后服务端成员仍在',
-  ).toHaveLength(0)
+  ).toBe(0)
+  await expect.poll(
+    async () => (await api.getTeam(request, team.id)).members.filter((m) => m.employeeId === empA.id).length,
+    '移出 B 时误删了原有成员 A',
+  ).toBe(1)
 
   await api.removeTeam(request, team.id)
   await disposeEmployee(request, empA.id)
@@ -301,7 +308,9 @@ test('TC-116 多选删除群聊消息：输入框收起、消息消失、二次�
   // ① 点某条消息的「删除」= 进入多选并预选整轮（不是直接删）
   const msg = page.getByText(textA).first()
   await msg.hover()
-  const deleteEntry = page.getByRole('button', { name: '删除' }).first()
+  // 必须 exact：左栏堆着大量名字含「删除」的 E2E 员工行，非精确匹配会按 DOM 顺序先命中
+  // 那个员工行，页面被切到他的单聊（TC-116 首轮失败截图正是如此），自然永远等不到「已选」。
+  const deleteEntry = page.getByRole('button', { name: '删除', exact: true }).first()
   await expect(deleteEntry, '群聊消息上没有删除入口').toBeVisible()
   await deleteEntry.click()
 
@@ -309,9 +318,12 @@ test('TC-116 多选删除群聊消息：输入框收起、消息消失、二次�
   await expect(page.getByText(/已选\s*/).first()).toBeVisible()
   await expect(teamComposer(page), '多选时输入框应被收起').toHaveCount(0)
 
-  // ③ 删除 → 确认框文案要写明「不可恢复」
+  // ③ 删除 → 确认框文案写明「不可恢复」；确认按钮文案是「确认」，不是「删除」
   await page.getByRole('button', { name: '删除', exact: true }).last().click()
-  await confirmDialog(page, '确认删除', '删除')
+  const confirm = page.getByRole('dialog', { name: '确认删除' })
+  await expect(confirm).toBeVisible()
+  await expect(confirm).toContainText('不可恢复')
+  await confirm.getByRole('button', { name: '确认' }).click()
 
   // ④ 消息从时间线消失，且服务端也真的删了
   await expect(page.getByText(textA)).toHaveCount(0)
