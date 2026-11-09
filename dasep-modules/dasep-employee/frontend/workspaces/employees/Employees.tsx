@@ -170,6 +170,57 @@ export default function Employees() {
     | { name: 'audit'; taskId: string; taskTitle: string }
   const [boardPage, setBoardPage] = useState<BoardPage>({ name: 'list' })
 
+  /**
+   * 右侧「新建 / 编辑」页的返回快照（2026-11-09）。
+   * 这些页的入口不止一个（左栏加号、员工「…→设置」、群聊消息 hover「设置」、
+   * 群聊「…→编辑」…），进来前可能开着群聊 / 单聊 / 任务板子页 / 职责页。
+   * `page` 是单值状态，一进编辑页就把来源覆盖掉了 —— 所以进入前把整份视图存下来，
+   * 「← 返回」时原样恢复，而不是写死回空态。
+   */
+  type ViewSnapshot = {
+    page: SidePage | null
+    chatFor: string | null
+    selectedTeamId: string | null
+    taskChat: { employeeId: string; taskId: string } | null
+    boardPage: BoardPage
+    boardTarget: string
+    boardTab: 'active' | 'dispatch' | 'ask' | 'review' | 'history'
+    routinePage: RoutinePage
+    routineTarget: string
+    teamEdit: TeamDetail | null
+    wizardEdit: EmployeeDetail | null
+  }
+  const [returnTo, setReturnTo] = useState<ViewSnapshot | null>(null)
+
+  /** 抓当前视图快照：必须在任何 setXxx 之前同步调用（读的是本次渲染的值）。 */
+  const captureView = (): ViewSnapshot => ({
+    page, chatFor, selectedTeamId, taskChat, boardPage, boardTarget, boardTab,
+    routinePage, routineTarget, teamEdit, wizardEdit,
+  })
+
+  /** 「← 返回」：恢复进新建/编辑页之前的视图；没有快照（兜底）则退回空态。 */
+  const goBack = () => {
+    const s = returnTo
+    setReturnTo(null)
+    if (s === null) {
+      setPage(null)
+      setWizardEdit(null)
+      setTeamEdit(null)
+      return
+    }
+    setPage(s.page)
+    setChatFor(s.chatFor)
+    setSelectedTeamId(s.selectedTeamId)
+    setTaskChat(s.taskChat)
+    setBoardPage(s.boardPage)
+    setBoardTarget(s.boardTarget)
+    setBoardTab(s.boardTab)
+    setRoutinePage(s.routinePage)
+    setRoutineTarget(s.routineTarget)
+    setTeamEdit(s.teamEdit)
+    setWizardEdit(s.wizardEdit)
+  }
+
   /** 重载全部数据（写操作成功后调用，roster 同步刷新；聊天窗口列表与任务名一并刷新）。
    *  `initial=true`（首屏）失败 → 整页错误；后续静默刷新失败 → 顶部 toast，页面数据保持旧值。 */
   const reload = (initial = false) => {
@@ -323,6 +374,7 @@ export default function Employees() {
 
   /** 打开群聊编辑页（预填；群聊「…→编辑」与聊天页「编辑」按钮共用）。 */
   const openTeamEdit = (team: TeamDetail) => {
+    setReturnTo(captureView())
     setChatFor(null)
     setSelectedTeamId(null)
     setTeamEdit(team)
@@ -393,6 +445,7 @@ export default function Employees() {
 
   /** 打开向导（右侧独立页）：新建（null）或编辑（预填 EmployeeDetail；设置入口复用）。 */
   const openNewEmployee = (emp: EmployeeDetail | null) => {
+    setReturnTo(captureView())
     setChatFor(null)
     setSelectedTeamId(null)
     setPage('newEmployee')
@@ -468,7 +521,7 @@ export default function Employees() {
           selectedTeamId={selectedTeamId}
           onOpenChat={openChatPanel}
           onOpenTeam={openTeamPanel}
-          onOpenNewTeam={() => { setTeamEdit(null); openPage('newTeam') }}
+          onOpenNewTeam={() => { setReturnTo(captureView()); setTeamEdit(null); openPage('newTeam') }}
           onOpenMeeting={() => openPage('meeting')}
           onOpenIm={() => openPage('im')}
           onOpenMemoryCost={() => openPage('memoryCost')}
@@ -525,6 +578,11 @@ export default function Employees() {
             onRenameTeam={selectedTeamDetail !== null ? () => setRenameTeamFor(selectedTeamDetail) : undefined}
             onOpenTask={openTaskDetail}
             onMembersChanged={() => { void reload() }}
+            onOpenEmployeeSettings={(id) => {
+              // 与左栏员工「… → 设置」完全同一条链路：拿最新落库快照打开向导编辑态。
+              const emp = employees?.find((e) => e.id === id)
+              if (emp !== undefined) openNewEmployee(emp)
+            }}
           />
         </Suspense>
       )}
@@ -536,11 +594,15 @@ export default function Employees() {
             employees={employees}
             rpc={rpc}
             editTeam={teamEdit}
+            onBack={goBack}
             onCreated={(team) => {
               void reload()
               // 新建群聊：创建成功后直接跳到该群聊窗口（req：创建完群自动进入聊天）。
               // 编辑保存成功后**留在当前页**（用户口径：看到顶部 5 秒成功 toast 与已保存的值，不跳回）。
-              if (teamEdit === null && team) openTeamPanel(team.id)
+              if (teamEdit === null && team) {
+                setReturnTo(null)
+                openTeamPanel(team.id)
+              }
             }}
           />
         </Suspense>
@@ -679,13 +741,17 @@ export default function Employees() {
             editEmp={wizardEdit}
             rpc={rpc}
             employees={employees ?? []}
+            onBack={goBack}
             onSaved={(emp, tryChat) => {
               // 编辑（「设置」入口）：留在当前页，只把编辑目标换成最新落库快照（头部名字/头像跟着更新）
-              // + 刷新左栏数据；新建：创建成功后直接跳到该员工单聊窗口（req：创建完数字员工自动进入聊天）。
+              // + 刷新左栏数据；快照保留，用户仍可「← 返回」回进来的那一页。
+              // 新建：创建成功后直接跳到该员工单聊窗口（req：创建完数字员工自动进入聊天），
+              // 此时已经离开向导页，来源快照作废。
               if (wizardEdit !== null) {
                 setWizardEdit(emp)
                 void reload()
               } else {
+                setReturnTo(null)
                 void reload()
                 openChatPanel(emp.id)
               }

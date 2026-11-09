@@ -5,28 +5,32 @@
  * 不会漂移）；本组件只负责页面外壳。
  *
  * 2026-11-01（用户口径：所有新建页统一成「创建职责」那套）：
- *   头部 = 标题 + **右上角「保存」**（不再有「← 返回」，退出靠左栏切换或保存后自动回列表）；
- *   主体 = pageForm 里一张**满宽** pubCard 卡片（pubCardWide），字段用 pubField/pubInput；
- *   底部不再有按钮（主按钮已上移到头部，与新建员工/创建职责三页同款）。
+ *   头部 = 标题 + **右上角「保存」**；主体 = pageForm 里一张**满宽** pubCard 卡片
+ *   （pubCardWide），字段用 pubField/pubInput；底部不再有按钮。
+ * 2026-11-09：头部补「← 返回」—— 创建/编辑群聊可能来自左栏、群聊窗口、任务板等多处，
+ *   返回目标由父级的视图快照决定，不写死回某个列表。
  */
 import { TeamCreateFields, useTeamCreate } from './TeamCreateForm'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 
-export default function TeamCreatePanel({ employees, rpc, editTeam, onCreated }: {
+export default function TeamCreatePanel({ employees, rpc, editTeam, onCreated, onBack }: {
   employees: EmployeeDetail[]
   rpc: EmployeeRpc
   /** 编辑模式的目标团队（null / 不传 = 新建；预填名称/成员/Lead/工作空间/配额）。 */
   editTeam?: TeamDetail | null
   /** 创建/编辑成功回调（带回落库的 TeamDetail，父级负责跳转 / 留在当前页）。 */
   onCreated: (team: TeamDetail) => void
+  /** 「← 返回」：父级恢复进本页之前的视图。 */
+  onBack: () => void
 }) {
   const state = useTeamCreate(rpc, onCreated, employees, editTeam ?? null)
 
   return (
     <aside className={[styles.chatPanel, styles.pagePanel].join(' ')}>
       <div className={styles.chatHead}>
+        <button type="button" className={styles.ssnBtn} onClick={onBack}>← 返回</button>
         <span className={styles.pubHeadTitle}>
           {editTeam != null ? `编辑群聊 · ${editTeam.name}` : '创建群聊'}
         </span>

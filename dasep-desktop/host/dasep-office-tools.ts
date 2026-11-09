@@ -125,11 +125,18 @@ function resolveLlmService(ctx: PluginContext): LlmService | undefined {
   return undefined
 }
 
-/** 从 DSH config 对象里尽量取「第一个 LLM provider 的 provider/model」（best-effort）。 */
+/** 从 DSH config 对象里尽量取「默认 provider/model」（best-effort）。 */
 function probeDefaultModel(config: unknown): { provider: string; model: string } {
+  interface ProviderShape {
+    id?: string
+    model?: string
+    default?: string
+    models?: Array<{ id?: string }>
+  }
   const c = config as {
     llm?: { defaultProvider?: string; defaultModel?: string }
-    'llm-pi-ai'?: { providers?: Array<{ id?: string; default?: string; model?: string }> }
+    'agent-default-model'?: { provider?: string; model?: string }
+    'llm-pi-ai'?: { providers?: ProviderShape[] | Record<string, ProviderShape> }
   } | null
   if (!c) return { provider: '', model: '' }
   // 显式默认字段优先
@@ -137,13 +144,29 @@ function probeDefaultModel(config: unknown): { provider: string; model: string }
   if (llm && typeof llm.defaultProvider === 'string' && typeof llm.defaultModel === 'string') {
     return { provider: llm.defaultProvider, model: llm.defaultModel }
   }
-  // 否则取第一个 provider 及其默认模型
-  const providers = c['llm-pi-ai']?.providers
-  if (Array.isArray(providers) && providers.length > 0) {
-    const p = providers[0]
+  // 2026-11-09：dasep preset 把默认模型写在 `agent-default-model` 的 {provider, model}。
+  const adm = c['agent-default-model']
+  if (adm && typeof adm.provider === 'string' && adm.provider !== '' && typeof adm.model === 'string' && adm.model !== '') {
+    return { provider: adm.provider, model: adm.model }
+  }
+  // providers 的真实形态是**对象**（cordis.patch.yml: `providers: { intern-s1: { models: [...] } }`），
+  // 旧代码只认数组 → 永远解析不到默认模型，generateText 会抛「未配置默认模型」。
+  const raw = c['llm-pi-ai']?.providers
+  const list: ProviderShape[] = Array.isArray(raw)
+    ? raw
+    : raw !== null && typeof raw === 'object'
+      ? Object.entries(raw).map(([id, p]) => ({ id, ...p }))
+      : []
+  for (const p of list) {
     const provider = typeof p?.id === 'string' && p.id !== '' ? p.id : ''
-    const model = typeof p?.model === 'string' && p.model !== '' ? p.model : (typeof p?.default === 'string' ? p.default : '')
-    return { provider, model }
+    const model = typeof p?.model === 'string' && p.model !== ''
+      ? p.model
+      : typeof p?.default === 'string' && p.default !== ''
+        ? p.default
+        : Array.isArray(p?.models) && typeof p.models[0]?.id === 'string'
+          ? p.models[0].id
+          : ''
+    if (provider !== '' && model !== '') return { provider, model }
   }
   return { provider: '', model: '' }
 }
@@ -201,25 +224,50 @@ function registerAll(ctx: PluginContext): void {
  */
 export function apply(ctx?: PluginContext): void {
   if (ctx === undefined) return
+  const c = ctx as { inject?: (deps: string[], cb: (scoped: PluginContext) => void) => void }
 
-  // LLM 注入先行：无论工具注册是否可用，先把 llm 服务喂给内容型工具（用 ctx.get，不读 service 属性）。
-  const llm = resolveLlmService(ctx)
-  if (llm !== undefined) {
-    const { provider, model } = resolveDefaultModel(ctx)
-    configureLlm({ call: { stream: llm.stream }, defaultProvider: provider, defaultModel: model })
+  /** 把 llm 服务喂给内容型工具（同时也供员工模块蒸馏 / 群聊 Router 用）；返回是否成功。 */
+  const wireLlm = (scope: PluginContext): boolean => {
+    const llm = resolveLlmService(scope)
+    if (llm === undefined) return false
+    const { provider, model } = resolveDefaultModel(scope)
+    // ⚠️ 必须包一层箭头：DSH `LlmRuntime.stream` 内部走 `this.streamWithRegistration`，
+    //    直接把方法解绑挂到 call 上会丢 this，调用时必崩。
+    configureLlm({
+      call: { stream: (options) => llm.stream(options) },
+      defaultProvider: provider,
+      defaultModel: model,
+    })
     log().info('office tools: 已注入 LLM 服务' + (provider ? `（默认模型 ${provider}/${model}）` : '（未解析到默认模型，内容型工具需参数显式传 provider/model）'), {
       where: `${WHERE.file}#apply`,
     })
-  } else {
+    return true
+  }
+
+  // 2026-11-09 实跑发现：apply 时 llm 服务常常还没 provide，四种读法全落空 →
+  // `configureLlm` 从未执行，长期记忆蒸馏一直报「LLM 服务尚未就绪」、群聊 Router 也返回 null。
+  // 先即时尝试，再按 cordis 懒注入等 llm 就绪补一次（同 tools 的等待口径）。
+  if (!wireLlm(ctx) && typeof c.inject === 'function') {
+    try {
+      c.inject(['llm'], (scoped) => { wireLlm(scoped) })
+      log().warn('office tools: apply 时未解析到 llm 服务，已挂懒注入等待 llm 就绪', {
+        where: `${WHERE.file}#apply`,
+      })
+    } catch (error) {
+      log().warn('office tools: 未解析到 llm 服务，内容型工具调用会报错', {
+        where: `${WHERE.file}#apply`, error: String(error),
+      })
+    }
+  } else if (!llmReady()) {
     log().warn('office tools: 未解析到 llm 服务，内容型工具（summary/write/translate/minutes）调用会报错', {
       where: `${WHERE.file}#apply`,
     })
   }
 
   // 懒注入 tools：等服务就绪再注册；inject 不可用时兜底直读（DSH base 可能已 provide）。
-  const c = ctx as { inject?: (deps: string[], cb: (scoped: PluginContext) => void) => void }
   if (typeof c.inject === 'function') {
     c.inject(['tools'], (scoped) => {
+      if (!llmReady()) wireLlm(scoped) // tools 就绪时 llm 大概率也已 provide，再补一次
       try { registerAll(scoped) } catch (error) {
         logCatch(log(), { ...WHERE, fn: 'inject.registerAll' }, error)
       }

@@ -28,13 +28,15 @@ import styles from './employees.module.scss'
 /** roster 里单个群聊的投影（含 lead / members）。 */
 export type RosterTeam = RosterProjection['teams'][number]
 
-export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onMembersChanged }: {
+export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenEmployeeSettings, onMembersChanged }: {
   team: RosterTeam
   rpc: EmployeeRpc
   /** 名字旁「编辑笔」：弹重命名对话框。 */
   onRenameTeam?: () => void
   /** 群聊播报里的任务标题点击 → 跳任务板详情页（2026-11-04，Employees 传入）。 */
   onOpenTask?: (taskId: string, taskTitle: string) => void
+  /** 员工消息 hover「设置」→ 跳该员工的编辑页（与左栏「…→设置」同源；Employees 传入）。 */
+  onOpenEmployeeSettings?: (employeeId: string) => void
   /** @ 群外员工发送成功后后端会 addMember，通知父级刷新团队快照（人数 / 群名 / 群外标记）。 */
   onMembersChanged?: () => void
 }) {
@@ -296,6 +298,7 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onMembe
           members={mentionMembers}
           injectedQuote={injectedQuote}
           onOpenTask={onOpenTask}
+          onOpenEmployeeSettings={onOpenEmployeeSettings}
         />
       </div>
       {/* 任务列表浮动竖条（悬浮在聊天区右上；就地看/叫停/引用，不跳任务板） */}

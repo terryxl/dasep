@@ -8,8 +8,9 @@
  * 版式与单聊 EmployeeChatMessages **完全一致**（2026-10-30 二次对齐）：
  *  - 直接复用 chat-messages.module.scss 的同一套类（.aiRow/.aiHead/.aiName/...），
  *    保证字号、基线、@ 悬浮、按钮显隐与员工聊天**逐像素同源**，不再各写一份漂移；
- *  - 左侧非真人（数字员工）消息：头像（点击=@）+ 名字头行（hover 后四颗按钮：
- *    复制 / 引用回复 / 复制元数据 / 删除，都带 tip；2026-11-08 与单聊同步）
+ *  - 左侧非真人（数字员工）消息：头像（点击=@）+ 名字头行（hover 后按钮：
+ *    复制 / 引用回复 / 复制元数据 / 设置（跳员工编辑页）/ 删除，都带 tip；
+ *    2026-11-08 与单聊同步，2026-11-09 群聊在删除前补「设置」）
  *    + 名字下描述副标题（岗位/角色）+ **无边框无背景**的正文（2026-10-30 去气泡）；
  *  - 左侧真人消息：同布局但不带 @ / 按钮 / 描述（名字不可点）；
  *  - 自己消息 = 右侧气泡 + 时间（与员工单聊的用户消息同款）；
@@ -293,6 +294,12 @@ export interface TeamChatProps {
      * 正文里的「任务标题」渲染成内链，点击回调（Employee 层跳任务板详情页）。未注入 = 标题纯文字。
      */
     onOpenTask?: (taskId: string, taskTitle: string) => void
+    /**
+     * 数字员工消息 hover 按钮组里的「设置」（2026-11-09）：按 senderId 跳该员工的
+     * 编辑/设置页，与左栏员工「… → 设置」同一条链路（父级打开 EmployeeWizard 编辑态）。
+     * 未注入 = 不渲染这颗按钮（组件可被其他宿主复用，不留点了没反应的入口）。
+     */
+    onOpenEmployeeSettings?: (employeeId: string) => void
 }
 
 function timeLabel(at: number): string {
@@ -321,7 +328,7 @@ function SenderAvatar({ avatarId, name }: { avatarId: string | null; name: strin
  */
 
 export function TeamChat(props: TeamChatProps) {
-    const { teamId, sender, transport, title, members, injectedQuote, loadChain, onOpenTask } = props
+    const { teamId, sender, transport, title, members, injectedQuote, loadChain, onOpenTask, onOpenEmployeeSettings } = props
     const chat = useTeamChat(teamId, sender, transport)
     /** 链路加载器：props.loadChain 优先，回落 transport.chain（TeamPanel 走 transport 注入）。 */
     const chainLoader = useMemo(() => loadChain ?? transport.chain ?? undefined, [loadChain, transport])
@@ -1150,8 +1157,8 @@ export function TeamChat(props: TeamChatProps) {
                         )
                     }
                     /* 他人：左侧头像 + 名字头行（与单聊 AI 消息同一套类，逐像素同源）。
-                       数字员工 = @ 悬浮 + 复制/引用/元数据/删除四颗按钮 + 描述副标题；
-                       真人 = 同布局但只有复制/删除（无 @/引用/元数据/描述）。 */
+                       数字员工 = @ 悬浮 + 复制/引用/元数据/设置/删除按钮 + 描述副标题；
+                       真人 = 同布局但只有复制/删除（无 @/引用/元数据/设置/描述）。 */
                     const isEmp = m.senderKind === 'employee'
                     const storedName = m.senderName !== '' ? m.senderName : '成员'
                     // 员工消息显示名实时解析：员工改名后历史消息也显示当前名字（快照名仅回落）。
@@ -1239,6 +1246,19 @@ export function TeamChat(props: TeamChatProps) {
                                             >
                                                 {ICONS['info']}
                                             </button>
+                                            {/* 设置（2026-11-09）：与左栏员工「… → 设置」同一条链路，
+                                                按消息 senderId 打开该员工的向导编辑页；父级未注入则不渲染。 */}
+                                            {onOpenEmployeeSettings !== undefined && (
+                                                <button
+                                                    type="button"
+                                                    className={msg.aiAct}
+                                                    data-tip="设置员工"
+                                                    aria-label="设置员工"
+                                                    onClick={() => onOpenEmployeeSettings(m.senderId)}
+                                                >
+                                                    {ICONS['gear']}
+                                                </button>
+                                            )}
                                             {canDelete && (
                                                 <button
                                                     type="button"

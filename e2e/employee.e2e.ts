@@ -462,12 +462,16 @@ test('TC-133 侧栏「正在回复中 / 未查看消息」标记与任务板角�
   test.setTimeout(180_000)
 
   const emp = await createTestEmployee(request, { namePrefix: 'E2E活动标' })
+  const other = await createTestEmployee(request, { namePrefix: 'E2E活动标切走' })
   await openEmployeeWorkspace(page)
   await openEmployeeChat(page, emp)
 
-  // 唤醒：真人发一条消息，侧栏该行应出现「正在回复中」蓝标
+  // 唤醒：真人发一条消息。⚠️ sessionActivityStore 的 sessionRowRunning / sessionRowUnread
+  // **都先判 isActive** —— 当前正看着的会话两种标记都豁免，所以发完必须立刻切到别的员工，
+  // 让目标会话变成「非当前」，才能看到 running 或回复完成后的「未查看消息」。
   await chatComposer(page).fill('你好，自报一下你是谁')
   await chatComposer(page).press('Enter')
+  await openEmployeeChat(page, other)
   const row = employeeRow(page, displayName(emp))
   await expect(row.locator('[aria-label="正在回复中"], [aria-label="未查看消息"]').first()).toBeVisible({
     timeout: 60_000,
@@ -478,6 +482,7 @@ test('TC-133 侧栏「正在回复中 / 未查看消息」标记与任务板角�
   const total = summary.dispatch + summary.ask + summary.approval + summary.review
   expect(summary.degraded ?? false, '待办汇总降级（某类查询失败按 0 兜底）').toBe(false)
 
+  await disposeEmployee(request, other.id)
   await disposeEmployee(request, emp.id)
 })
 

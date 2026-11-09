@@ -67,7 +67,7 @@ test('TC-109 打开单聊发消息，员工以自身人设接管作答', async (
 
   // 唤醒占位：底部出现该员工头像 + 名字 + 「准备中…/正在回复」
   await expect(
-    page.getByText(/准备中|正在回复/).first(),
+    page.getByText(/准备中|正在回复|回复中|分析分派中/).first(),
     '发送后没有出现唤醒占位行',
   ).toBeVisible({ timeout: 30_000 })
 
@@ -85,24 +85,27 @@ test('TC-110 单聊引用回复 + @ 提及：引用条可移除、气泡不露 <
   await openEmployeeWorkspace(page)
   await openEmployeeChat(page, emp)
   await sendChat(page, '第一条：请随便回一句短话')
-  await expect(page.getByText(/准备中|正在回复/).first()).toBeVisible({ timeout: 30_000 })
-  const aiRow = page.locator('[class*="chatMsgAi"], [class*="aiRow"]').first()
-  await expect(aiRow).toBeVisible({ timeout: 120_000 })
-
-  // ① 引用：hover 员工消息 → 引用回复 → 输入盒上沿出现引用条
-  await aiRow.hover()
-  await aiRow.getByRole('button', { name: '引用回复' }).click()
+  await expect(page.getByText(/准备中|正在回复|回复中|分析分派中/).first()).toBeVisible({ timeout: 30_000 })
+  // ① 引用：四颗按钮只在 `.aiHead:hover .aiActions` 时才从 visibility:hidden 变可见，
+  //    hover 整个 aiRow 不生效（首轮 180s 超时就卡在这里）。
+  const aiHead = page.locator('[class*="aiRow"] [class*="aiHead"]').first()
+  await expect(aiHead).toBeVisible({ timeout: 120_000 })
+  await aiHead.hover()
+  const quoteBtn = aiHead.getByRole('button', { name: '引用回复' })
+  await expect(quoteBtn, 'hover 名字头行后没有「引用回复」入口').toBeVisible()
+  await quoteBtn.click()
   const quoteBar = page.locator('[class*="chatQuoteBar"]').first()
   await expect(quoteBar, '点引用回复后没有出现引用条').toBeVisible()
   // 引用条可移除
   await expect(quoteBar.getByRole('button', { name: '取消引用' }).first()).toBeVisible()
 
-  // ② @：输入框敲 @ → 弹层列出该员工，展示名是「昵称（名字）」
+  // ② @：单聊 @ 已于 2026-11-08 下线（ChatPanel 不传 mentionItems），敲 @ 只插文本、
+  //    不弹候选层；@ 弹层的「昵称（名字）」展示名口径改由 TC-132 在群聊里验。
   await chatComposer(page).fill('@')
-  const mentionMenu = page.getByRole('listbox', { name: '@ 数字员工' })
-  await expect(mentionMenu).toBeVisible()
-  await expect(mentionMenu.getByText(displayName(emp)).first()).toBeVisible()
-  await page.keyboard.press('Escape')
+  await expect(
+    page.getByRole('listbox', { name: '@ 数字员工' }),
+    '单聊不该再出现 @ 候选层',
+  ).toHaveCount(0)
 
   // ③ 带着引用条发送：气泡里只有摘录 + 正文，不出现 <quote> 原文标签
   await chatComposer(page).fill('接着刚才那条继续')
@@ -120,7 +123,21 @@ test('TC-111 群聊无 @ 输入 → Lead（内置管家）接管回答', async (
   test.setTimeout(180_000)
 
   const emp = await getOrCreateActiveEmployee(request)
+  // 无 @ 消息由团队 Lead 接管；后端 teamChatTransfer 明确要求 leadEmployeeId 非空，
+  // 否则只回「团队未设置 Lead（管家），无法转交」，不会唤醒任何人。
+  // createTestTeam 默认不设 Lead，这里显式把内置管家指为 Lead 并加进成员。
+  const builtin = (await api.listEmployees(request)).find((e) => e.isBuiltin === true)
+  expect(builtin, '库里没有内置管家，无法构造 Lead 路由').toBeDefined()
   const team = await createTestTeam(request, [emp.id])
+  await api.upsertTeam(request, {
+    id: team.id,
+    name: team.name,
+    leadEmployeeId: builtin!.id,
+    members: [
+      { memberType: 'employee', employeeId: builtin!.id },
+      { memberType: 'employee', employeeId: emp.id },
+    ],
+  })
   await openEmployeeWorkspace(page)
   await openTeamChat(page, team.name)
 
@@ -128,7 +145,7 @@ test('TC-111 群聊无 @ 输入 → Lead（内置管家）接管回答', async (
   await teamComposer(page).fill(text)
   await teamComposer(page).press('Enter')
   await expect(page.getByText(text).first()).toBeVisible()
-  await expect(page.getByText(/准备中|正在回复/).first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByText(/准备中|正在回复|回复中|分析分派中/).first()).toBeVisible({ timeout: 30_000 })
 
   // 最终发言来自 Lead（内置管家），不是被 @ 的成员
   await expect(page.getByText('管家').first()).toBeVisible({ timeout: 120_000 })
@@ -346,16 +363,21 @@ test('TC-117 单聊多选删除：消息消失、切走再回来不复活、输�
   await openEmployeeChat(page, a)
   await sendChat(page, marker)
   await expect(page.getByText(marker).first()).toBeVisible()
-  await expect(page.getByText(/准备中|正在回复/).first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByText(/准备中|正在回复|回复中|分析分派中/).first()).toBeVisible({ timeout: 30_000 })
   await page.waitForTimeout(40_000) // 等这一轮落定（员工回复完成）
 
-  // 进入多选：hover 消息 → 删除按钮（进入多选，预选整轮）
-  await page.getByText(marker).first().hover()
-  await page.getByRole('button', { name: '删除' }).first().click()
+  // 进入多选：hover 用户消息行 → 点该行内的「删除」。必须 exact 且限定在行内：
+  // 左栏堆着大量名字含「删除」的 E2E 员工行，非精确匹配会先命中它们把页面切走（同 TC-116）。
+  const msgRow = page.locator('[class*="userRow"]').filter({ hasText: marker }).first()
+  await msgRow.hover()
+  await msgRow.getByRole('button', { name: '删除', exact: true }).click()
   await expect(page.getByText(/已选\s*/).first()).toBeVisible()
   await expect(chatComposer(page), '多选时输入框应被收起').toHaveCount(0)
   await page.getByRole('button', { name: '删除', exact: true }).last().click()
-  await confirmDialog(page, '删除', '删除')
+  const confirm = page.getByRole('dialog', { name: '确认删除' })
+  await expect(confirm).toBeVisible()
+  await expect(confirm).toContainText('不可恢复')
+  await confirm.getByRole('button', { name: '确认' }).click()
 
   await expect(page.getByText(marker)).toHaveCount(0)
 

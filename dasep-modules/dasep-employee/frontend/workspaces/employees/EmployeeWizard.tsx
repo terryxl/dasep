@@ -132,12 +132,14 @@ function normalizeCapForUi(ids: readonly string[] | null | undefined): string[] 
   return out
 }
 
-export default function EmployeeWizard({ editEmp, rpc, onSaved, employees = [] }: {
+export default function EmployeeWizard({ editEmp, rpc, onSaved, onBack, employees = [] }: {
   /** null = 新建；否则为编辑目标（预填表单）。 */
   editEmp: EmployeeDetail | null
   rpc: EmployeeRpc
   /** 保存成功（upsert 已落库）；tryChat=true 表示「保存后立即试聊」，父级负责开单聊。 */
   onSaved: (emp: EmployeeDetail, tryChat: boolean) => void
+  /** 「← 返回」：由父级恢复进本页之前的视图（编辑/新建可能来自群聊、单聊、任务板等多处）。 */
+  onBack: () => void
   /** 在职员工列表：保存前即时查「名称/昵称」重复（后端 DAO 还有一道硬校验）。 */
   employees?: ReadonlyArray<Pick<EmployeeDetail, 'id' | 'name' | 'nickname'>>
 }) {
@@ -242,10 +244,12 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved, employees = [] }
   }
 
   // 页面载体（非弹窗）：右侧区域常驻。2026-11-01（用户口径：三个新建页统一成「创建职责」那套）：
-  // 头部 = 标题 + 右上角「保存」（无「← 返回」）；主体 = pageForm 里一张满宽 pubCard；底部无按钮。
+  // 头部 = 「← 返回」+ 标题 + 右上角「保存」；主体 = pageForm 里一张满宽 pubCard；底部无按钮。
+  // 2026-11-09 补返回：编辑/新建入口不止一个，返回目标由父级的视图快照决定。
   return (
     <aside className={[styles.chatPanel, styles.pagePanel].join(' ')} aria-label={editEmp === null ? '新建数字员工' : '编辑数字员工'}>
       <div className={styles.chatHead}>
+        <button type="button" className={styles.ssnBtn} onClick={onBack}>← 返回</button>
         <span className={styles.pubHeadTitle}>
           {editEmp === null ? '新建数字员工' : `编辑 · ${editEmp.name}`}
         </span>
