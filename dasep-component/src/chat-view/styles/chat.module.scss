@@ -889,6 +889,18 @@
   color: var(--text-3);
   font-size: 14px;
 }
+
+/* 嵌入模式（2026-11-08 群聊推理链路）：外层容器已经负责滚动，这里不能再
+   flex:1 + min-height:0 + overflow-y:auto —— 两层滚动容器叠在一起会把链路压成
+   固定高度的小框并长出内部滚动条，和用户截图的「第一个固定高度」完全对上。
+   双类选择器保证压过 .chain / .chainEmpty 的单类规则。 */
+.chain.chainEmbedded,
+.chainEmpty.chainEmbedded {
+  flex: 0 0 auto;
+  min-height: auto;
+  overflow: visible;
+  padding: 0;
+}
 // 一轮完整问答：外层大括号容器
 .chainTurn {
   border: 1px solid var(--line);

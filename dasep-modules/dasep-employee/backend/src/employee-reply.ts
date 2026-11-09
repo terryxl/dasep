@@ -32,7 +32,7 @@
 import type { EmployeeDetail, EmployeeSession, IEmployeeStore, ITeamStore, IChatMessageStore, IAuditStore, IEmployeeSessionStore, ITaskBoardStore } from './domain/index.ts'
 import type { ILeadIntentStore } from './db/index.ts'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
-import { encodeAgentStatus, type AgentStatusMarker } from '@dasep-ai/common'
+import { encodeAgentStatus, type AgentStatusMarker, type MessageModelRequest } from '@dasep-ai/common'
 import { RUNNING_TURN_TTL_MS } from './employee-running-turns.ts'
 
 /** 运行时日志（输出回写）：落 .dasep，便于排查「员工回了但群里没看到」。 */
@@ -256,6 +256,12 @@ export async function flushEmployeeReplyToChat(
     sessionId: string,
     rawText: string,
     rawReasoning?: string,
+    /**
+     * 本轮模型请求摘要（2026-11-08）：由 employee-assembly 的 session/event 捕获器
+     * 从 `assistant/message` 定稿帧汇总后递进来，随回复正文写进 `dasep_chat_message.model_json`
+     * （群聊「复制元数据」用）。不传 = 无数据（真人消息、系统回执、Lead 意图等路径）。
+     */
+    modelRequest?: MessageModelRequest | null,
 ): Promise<ReplySinkResult> {
     const WHERE = 'dasep-employee/employee-reply#flushEmployeeReplyToChat'
     try {
@@ -319,6 +325,8 @@ export async function flushEmployeeReplyToChat(
                 senderId: emp.id,
                 senderName: emp.name,
                 content,
+                // 本轮模型请求摘要（provider/model/usage/耗时） → model_json，元数据按钮读它。
+                modelRequest: modelRequest ?? null,
             },
             // 停用宽限：只有「宽松判定通过」的那一轮才放行，避免停用员工借这条通道继续发言。
             disabledGrace ? { allowInactiveSender: true } : undefined,

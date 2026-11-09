@@ -439,6 +439,7 @@ export const CHAT_MESSAGE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_chat_me
     sender_name TEXT    NOT NULL,                          -- 发件人显示名快照
     content     TEXT    NOT NULL,                          -- 正文（≤2000 字）
     task_ids    TEXT,                                      -- 本批任务 id（JSON 数组；仅 task_assign 派发播报有，聊天卡片用）
+    model_json  TEXT,                                      -- 本轮模型请求摘要（JSON；员工自然语言回复有，其余/老库 NULL，见 chat/modelRequest.ts）
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
@@ -856,6 +857,12 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         const chatCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_chat_message)')
         if (!chatCols.some((c) => c.name === 'task_ids')) {
             await db.exec('ALTER TABLE dasep_chat_message ADD COLUMN task_ids TEXT')
+            changed = true
+        }
+        // 群聊消息补「本轮模型请求摘要」（2026-11-08）：员工自然语言回复回写时随行落库，
+        // 前端「复制元数据」据此带上 provider/model/token 用量/耗时。老库幂等 ALTER，存量 NULL。
+        if (!chatCols.some((c) => c.name === 'model_json')) {
+            await db.exec('ALTER TABLE dasep_chat_message ADD COLUMN model_json TEXT')
             changed = true
         }
     }

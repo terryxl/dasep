@@ -6,3 +6,5 @@ export * from './formRef.ts'
 export * from './followupDraft.ts'
 /** 群聊 Agent 状态标记（错误/停止/截断/压缩 → 聊天室文本行的编解码）。 */
 export * from './agentStatus.ts'
+/** 「复制元数据」里的本次模型请求摘要（provider/model/usage/耗时；后端落库 + 前端单聊同源解析）。 */
+export * from './modelRequest.ts'

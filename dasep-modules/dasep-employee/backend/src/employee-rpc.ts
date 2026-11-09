@@ -437,6 +437,19 @@ export interface TeamChatChainMessage {
   createdAt: number
 }
 
+/**
+ * 历史轮次准入锚点（2026-11-08）：一条「本群员工消息」。
+ * 老版本群里 @ 员工走员工单聊 / 任务会话，这些会话没有 team 隔离标记；
+ * 前端用它做「文本指纹 + 时间窗」精确匹配，只回放在本群真实产生过的轮次，
+ * 员工私聊 / 别的群的轮次一律不进群链路。
+ */
+export interface TeamChatChainAnchor {
+  /** 群消息落库时间（ms）。 */
+  at: number
+  /** 消息正文前 240 字（含推理原文标记），前端归一化后取前 40 字比对。 */
+  text: string
+}
+
 /** 群聊推理链路：一个成员的一条会话镜像链（按会话分组；lastActiveAt 倒序由服务端排好）。 */
 export interface TeamChatChainSession {
   employeeId: string
@@ -449,10 +462,16 @@ export interface TeamChatChainSession {
    * 群里 @ 成员的需求经常被 Lead/Router 转成任务 → 回复经任务会话播报进群
    * （flushEmployeeReplyToChat 闸门只放行 team/task），这类回复在群聊专用会话里查不到 ——
    * 不把任务会话算进来，成员的群内回复就没有链路可拉（实报：小丽答了话、链路 tab 只有管家的）。
+   *
+   * 2026-11-08 补 `history`：11-03~11-07 群里 @ 员工的回复走的是员工单聊 chat 会话，
+   * 或任务已被清库的 task 会话（sessionKey 在任务表里查不到），上面两条过滤都命中不了。
+   * 这类会话只按「本群消息锚点」准入，前端严格按锚点挑轮次，不整条会话回放。
    */
-  chainKind: 'team' | 'task'
-  /** `chainKind='task'` 时的任务标题（前端链路条目标注归属用）；team 会话为 null。 */
+  chainKind: 'team' | 'task' | 'history'
+  /** `chainKind='task'` 时的任务标题（前端链路条目标注归属用）；team/history 会话为 null。 */
   taskTitle: string | null
+  /** `chainKind='history'` 时该员工在本群的消息锚点；其余会话不带。 */
+  anchors?: TeamChatChainAnchor[]
 }
 
 export function employeeChannelMethods(
@@ -1718,6 +1737,33 @@ export function employeeChannelMethods(
         logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatChain' }, err, { teamId })
       }
       const taskSessions = active.filter((s) => s.chatKind === 'task' && taskTitleById.has(s.sessionKey))
+
+      // ③ 历史轮次会话（2026-11-08）：11-03~11-07 群里 @ 员工的回复走员工单聊 chat 会话，
+      //    或任务已被清库的 task 会话（sessionKey 在任务表里查不到），①② 都命中不了，
+      //    但群消息行和 DSH 会话日志都还在。唯一准入凭据是「本群员工消息行」：
+      //    先按消息里的 senderId 圈定候选会话，再把该员工在本群的消息作为锚点交给前端，
+      //    由前端做「文本指纹 + 时间窗 + 轮次区间」三重匹配。后端不整条会话回放，
+      //    因此员工私聊 / 别的群的轮次不会混进群链路。
+      const anchorsByEmployee = new Map<string, TeamChatChainAnchor[]>()
+      try {
+        const rows = await chatStore.listByTeam(teamId, { limit: 200 })
+        for (const m of rows) {
+          if (m.senderKind !== 'employee' || m.content === '') continue
+          const list = anchorsByEmployee.get(m.senderId) ?? []
+          list.push({ at: m.createdAt, text: m.content.slice(0, 240) })
+          anchorsByEmployee.set(m.senderId, list)
+        }
+      } catch (err) {
+        logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatChain.anchors' }, err, { teamId })
+      }
+      const claimed = new Set([...teamSessions, ...taskSessions].map((s) => s.sessionId))
+      const historySessions = active.filter(
+        (s) =>
+          (s.chatKind === 'chat' || s.chatKind === 'task') &&
+          !claimed.has(s.sessionId) &&
+          anchorsByEmployee.has(s.employeeId),
+      )
+
       const out: TeamChatChainSession[] = []
       for (const s of [...teamSessions, ...taskSessions]) {
         const isTask = s.chatKind === 'task'
@@ -1731,6 +1777,19 @@ export function employeeChannelMethods(
           messages,
           chainKind: isTask ? 'task' : 'team',
           taskTitle: isTask ? (taskTitleById.get(s.sessionKey) ?? null) : null,
+        })
+      }
+      for (const s of historySessions) {
+        out.push({
+          employeeId: s.employeeId,
+          sessionId: s.sessionId,
+          lastActiveAt: s.lastActiveAt,
+          // 不给镜像链：history 会话里混着员工私聊轮次，快照拉取失败时回退镜像会把私话显示出来。
+          // 准入判断全在前端按锚点完成，失败 = 这个会话不贡献任何条目。
+          messages: [],
+          chainKind: 'history',
+          taskTitle: null,
+          anchors: anchorsByEmployee.get(s.employeeId) ?? [],
         })
       }
       // 最近活跃的成员排前面（与侧栏口径一致）。

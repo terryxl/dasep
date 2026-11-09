@@ -10,7 +10,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { IChatMessageStore, ChatMessage, ChatListOptions } from '../domain/index.ts'
-import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch, type IAppDb, type MessageModelRequest } from '@dasep-ai/common'
 // P1-2：FTS5 检索索引维护（写入单点：send 成功后同步索引，失败 warn 不阻断）。
 import { indexMessageFts, deleteMessageFts } from './longconv-fts.ts'
 // 员工回复落库前剥掉空/孤立代码围栏（2026-11-08 群里空代码块的源头治理）。
@@ -26,7 +26,7 @@ const CONTENT_MAX_DEFAULT = 2000
 const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 200
 
-const CHAT_COLS = 'id, team_id, sender_kind, sender_id, sender_name, content, task_ids, created_at'
+const CHAT_COLS = 'id, team_id, sender_kind, sender_id, sender_name, content, task_ids, model_json, created_at'
 
 /**
  * 单调递增毫秒时间戳（聊天室同毫秒连续写入也要保持先后；时钟回拨用 lastTs+1 兜底）。
@@ -54,6 +54,8 @@ function rowToMessage(r: Record<string, unknown>): ChatMessage {
         senderName: String(r.sender_name),
         content: String(r.content),
         taskIds: parseTaskIds(r.task_ids),
+        // 2026-11-08：模型请求摘要（JSON 列）。老库 / 非员工回复为 NULL；坏数据回落 null。
+        modelRequest: parseModelRequest(r.model_json),
         createdAt: Number(r.created_at),
     }
 }
@@ -71,6 +73,24 @@ function parseTaskIds(raw: unknown): string[] {
     } catch (err) {
         logCatch(log(), { ...WHERE, fn: 'parseTaskIds' }, err)
         return []
+    }
+}
+
+/**
+ * `model_json` 列 → 模型请求摘要。与 task_ids 同口径：坏数据一律 null，
+ * 元数据按钮只显示「无模型请求信息」，绝不因一行脏数据挡住整页聊天。
+ */
+function parseModelRequest(raw: unknown): MessageModelRequest | null {
+    if (typeof raw !== 'string' || raw === '') return null
+    try {
+        const parsed: unknown = JSON.parse(raw)
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+        const o = parsed as Record<string, unknown>
+        if (typeof o.requests !== 'number' || !Number.isFinite(o.requests)) return null
+        return parsed as MessageModelRequest
+    } catch (err) {
+        logCatch(log(), { ...WHERE, fn: 'parseModelRequest' }, err)
+        return null
     }
 }
 
@@ -125,9 +145,11 @@ export function createChatStore(
             // 本批任务 id：只有 `task_assign` 的派发播报会带（聊天窗口据此渲染「本次拆分」卡片）；
             // 其它消息为 NULL —— 过滤非法 id，避免脏数据进库后每张卡都要兜底。
             const taskIds = (input.taskIds ?? []).filter((x) => typeof x === 'string' && UUID_RE.test(x))
+            // 本轮模型请求摘要：只有员工自然语言回复回写时带（其余消息 / 老数据为 NULL）。
+            const modelJson = input.modelRequest != null ? JSON.stringify(input.modelRequest) : null
             await db.exec(
-                'INSERT INTO dasep_chat_message (id, team_id, sender_kind, sender_id, sender_name, content, task_ids, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [id, input.teamId, senderKind, senderId, senderName, content, taskIds.length > 0 ? JSON.stringify(taskIds) : null, createdAt],
+                'INSERT INTO dasep_chat_message (id, team_id, sender_kind, sender_id, sender_name, content, task_ids, model_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [id, input.teamId, senderKind, senderId, senderName, content, taskIds.length > 0 ? JSON.stringify(taskIds) : null, modelJson, createdAt],
             )
             const rows = await db.query<Record<string, unknown>>(`SELECT ${CHAT_COLS} FROM dasep_chat_message WHERE id = ?`, [id])
             const msg = rows.length > 0 ? rowToMessage(rows[0]!) : undefined

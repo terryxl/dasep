@@ -13,6 +13,9 @@
  */
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 /** 数字员工 RPC 命名空间（对应 `/api/dasep-employee/employee/<method>`）。 */
 export const EMPLOYEE_NS = 'dasep-employee/employee'
@@ -70,6 +73,13 @@ export interface TaskWire {
   originKey?: string | null
   createdAt?: number
   cancelledAt?: number | null
+  /** SLA 相关（看门狗按 claimed_at / activity_at 判档，`sla_state` 落 'ok'|'stale'|'overdue'） */
+  claimedAt?: number | null
+  activityAt?: number | null
+  stateChangedAt?: number | null
+  slaState?: string | null
+  reclaimCount?: number
+  deadLetter?: boolean
 }
 
 export interface ChatMessageWire {
@@ -192,12 +202,27 @@ export const api = {
       expectedRevision,
       ...(reason === undefined ? {} : { reason }),
     }),
+  /** 换人**唯一**正确入口：`taskUpdate` 的 patch 白名单里没有 ownerId（传了会被静默忽略）。 */
+  reassignTask: (request: APIRequestContext, id: string, expectedRevision: number, toEmployeeId: string, by?: string) =>
+    rpc<{ fromOwnerId: string | null; toOwnerId: string; notified: boolean; interrupted: boolean }>(
+      request,
+      'taskReassign',
+      { id, expectedRevision, toEmployeeId, ...(by === undefined ? {} : { by }) },
+    ),
   pendingSummary: (request: APIRequestContext) =>
     rpc<{ dispatch: number; ask: number; approval: number; review: number; degraded?: boolean }>(
       request,
       'taskPendingSummary',
       {},
     ),
+  /** 验收：accept 会结算并解锁后继任务（群播报 + mailbox 投喂都在这一步）。 */
+  taskReview: (request: APIRequestContext, id: string, expectedRevision: number, decision: 'accept' | 'reject', note?: string) =>
+    rpc<{ task: TaskWire; decision: 'accept' | 'reject'; notified: boolean }>(request, 'taskReview', {
+      id,
+      expectedRevision,
+      decision,
+      ...(note === undefined ? {} : { note }),
+    }),
 
   listTeamChat: (request: APIRequestContext, teamId: string) =>
     rpc<ChatMessageWire[]>(request, 'teamChatList', { teamId }),
@@ -205,6 +230,22 @@ export const api = {
     rpc<ChatMessageWire>(request, 'teamChatSend', { teamId, content, senderKind: 'human' }),
   deleteTeamChat: (request: APIRequestContext, teamId: string, ids: string[]) =>
     rpc<{ removed: number }>(request, 'teamChatDelete', { teamId, ids }),
+  /**
+   * 显式重开会话（关旧建新，上下文清零）。
+   * `chatKind` 只影响映射维度：`chat` 用空 sessionKey，`team` 用 teamId，`task` 用 taskId。
+   * 用于「同群恒一条 team 映射 / UPSERT 不累积」这类语义断言 —— 不需要真实模型轮次。
+   */
+  sessionRestart: (
+    request: APIRequestContext,
+    employeeId: string,
+    chatKind: 'chat' | 'team' | 'task' | 'test',
+    sessionKey = '',
+  ) =>
+    rpc<{ session: { sessionId: string }; sessionKey: string; previousSessionId: string | null }>(
+      request,
+      'sessionRestart',
+      { employeeId, chatKind, sessionKey },
+    ),
 
   listRoutines: (request: APIRequestContext, employeeId?: string) =>
     rpc<RoutineWire[]>(request, 'routineList', employeeId === undefined ? {} : { employeeId }),
@@ -267,6 +308,162 @@ export async function createTestEmployee(
 }
 
 /**
+ * 测试专用只读查询：直接读业务库，用于断言「镜像 / FTS / 映射是否真的清零」（这些表没有 RPC 出口）。
+ * 只允许 SELECT —— 写操作一律走 RPC 或 `seedTaskState`。
+ */
+export function queryDb<T = Record<string, unknown>>(sql: string, params: Array<string | number | null> = []): T[] {
+  if (!/^\s*(select|pragma\s+table_info|pragma\s+index_list)/i.test(sql)) {
+    throw new Error('queryDb 只接受 SELECT / PRAGMA table_info 类只读语句')
+  }
+  const dbPath = process.env.DASEP_DB_PATH ?? join(homedir(), '.dasep', 'storage', 'dasep.db')
+  const db = new DatabaseSync(dbPath)
+  try {
+    return db.prepare(sql).all(...params) as T[]
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * 测试专用造数：**写**业务库（只允许 INSERT / UPDATE / DELETE，且专用于造前置 / 清理自己造的行）。
+ *
+ * 为什么需要它：有些前置数据只有真实模型轮次才会产生（会话映射、镜像行），
+ * 而本套用例「先写完、不要求跑通」且不改业务码 —— 只好自己落一行等价数据来测**下游清理逻辑**。
+ * 用前请确认 SQL 只会碰 e2e 自己造出来的行（用独立 employee_id / session_id / 团队 id），
+ * 别去 UPDATE 用户既有数据。返回受影响行数。
+ */
+export function execDb(sql: string, params: Array<string | number | null> = []): number {
+  if (!/^\s*(insert|update|delete)/i.test(sql)) {
+    throw new Error('execDb 只接受 INSERT / UPDATE / DELETE（SELECT 请用 queryDb）')
+  }
+  const dbPath = process.env.DASEP_DB_PATH ?? join(homedir(), '.dasep', 'storage', 'dasep.db')
+  const db = new DatabaseSync(dbPath)
+  try {
+    return Number(db.prepare(sql).run(...params).changes ?? 0)
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * 测试专用造数：把一条任务直接置成「草案 / 待答复 / 待验收」。
+ *
+ * 为什么不能走 RPC：`taskCreate` / `taskUpdate` 改不了这三态 —— `requirePatch()` 的白名单只有
+ * `title / description / blockedBy / writeScopes`（employee-rpc.ts:255-277），三态在实现里只由
+ * 员工轮次的 `task_assign` / `task_ask` / `task_complete` 写入。
+ *
+ * 做法：直连业务库 `~/.dasep/storage/dasep.db`（Node 22 内置 `node:sqlite`），**只 UPDATE 指定 id 这一行**，
+ * 并把 `revision` 加一（乐观锁：前端拿到旧 revision 会刷新，不会拿旧值做 CAS）。
+ * 造完记得 `api.removeTask()` 清行；前端要 `page.reload()` 才会重新拉任务列表（tab 只过滤内存）。
+ */
+export function seedTaskState(
+  taskId: string,
+  patch: {
+    status?: 'pending' | 'in_progress' | 'completed' | 'cancelled' | 'dead_letter'
+    dispatchState?: 'proposed' | 'approved'
+    reviewState?: 'none' | 'submitted' | 'rejected' | 'accepted'
+    askState?: 'none' | 'waiting'
+    askQuestion?: string
+    askedTo?: 'human' | 'lead'
+    ownerId?: string | null
+    reviewNote?: string
+  },
+): void {
+  const dbPath = process.env.DASEP_DB_PATH ?? join(homedir(), '.dasep', 'storage', 'dasep.db')
+  const db = new DatabaseSync(dbPath)
+  try {
+    const now = Date.now()
+    const sets: string[] = ['revision = revision + 1', 'updated_at = ?', 'activity_at = ?']
+    const args: Array<string | number | null> = [now, now]
+
+    if (patch.status !== undefined) {
+      sets.push('status = ?')
+      args.push(patch.status)
+      sets.push('state_changed_at = ?')
+      args.push(now)
+    }
+    if (patch.ownerId !== undefined) {
+      sets.push('owner_id = ?')
+      args.push(patch.ownerId)
+      if (patch.ownerId !== null) {
+        sets.push('claimed_at = ?')
+        args.push(now)
+      }
+    }
+    if (patch.dispatchState !== undefined) {
+      sets.push('dispatch_state = ?')
+      args.push(patch.dispatchState)
+    }
+    if (patch.reviewState !== undefined) {
+      sets.push('review_state = ?')
+      args.push(patch.reviewState)
+      sets.push('submitted_at = ?')
+      args.push(patch.reviewState === 'submitted' ? now : null)
+    }
+    if (patch.reviewNote !== undefined) {
+      sets.push('review_note = ?')
+      args.push(patch.reviewNote)
+    }
+    if (patch.askState !== undefined) {
+      sets.push('ask_state = ?')
+      args.push(patch.askState)
+      sets.push('asked_at = ?')
+      args.push(patch.askState === 'waiting' ? now : null)
+      sets.push('ask_question = ?')
+      args.push(patch.askState === 'waiting' ? (patch.askQuestion ?? 'E2E：这一步按哪个口径做？') : null)
+      sets.push('asked_to = ?')
+      args.push(patch.askState === 'waiting' ? (patch.askedTo ?? 'human') : null)
+    }
+
+    const updated = db
+      .prepare(`UPDATE dasep_task SET ${sets.join(', ')} WHERE id = ?`)
+      .run(...args, taskId)
+    if (Number(updated.changes) !== 1) {
+      throw new Error(`seedTaskState 没命中任务 ${taskId}（changes=${String(updated.changes)}）`)
+    }
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * 测试专用造数：把任务的「时间轴」往前拨，用来命中 SLA 各档位（不改配置、不改业务代码）。
+ *
+ * 判定见 `dasep-common/supervisor/watchdog-core.ts:83`，默认阈值（employee-settings.ts:468）：
+ *   stale    ：activity 停 > 10min（产出）且 > 15min（进展）
+ *   overdue  ：activity 停 > 45min（升级），或 claimed_at 早于 480min（硬线）
+ * 巡检每 60s 跑一次（`index.ts#apply`），所以拨完要等 ≤60s 才落 `sla_state`。
+ */
+export function ageTask(
+  taskId: string,
+  opts: { claimedAgoMinutes?: number; activityAgoMinutes?: number; stateAgoMinutes?: number },
+): void {
+  const dbPath = process.env.DASEP_DB_PATH ?? join(homedir(), '.dasep', 'storage', 'dasep.db')
+  const db = new DatabaseSync(dbPath)
+  try {
+    const now = Date.now()
+    const sets: string[] = ['revision = revision + 1', 'updated_at = ?']
+    const args: Array<string | number | null> = [now]
+    if (opts.claimedAgoMinutes !== undefined) {
+      sets.push('claimed_at = ?')
+      args.push(now - opts.claimedAgoMinutes * 60_000)
+    }
+    if (opts.activityAgoMinutes !== undefined) {
+      sets.push('activity_at = ?')
+      args.push(now - opts.activityAgoMinutes * 60_000)
+    }
+    if (opts.stateAgoMinutes !== undefined) {
+      sets.push('state_changed_at = ?')
+      args.push(now - opts.stateAgoMinutes * 60_000)
+    }
+    const updated = db.prepare(`UPDATE dasep_task SET ${sets.join(', ')} WHERE id = ?`).run(...args, taskId)
+    if (Number(updated.changes) !== 1) throw new Error(`ageTask 没命中任务 ${taskId}`)
+  } finally {
+    db.close()
+  }
+}
+
+/**
  * 收尾：先停用再删除（后端硬规则：在职员工不可删）。
  * `remove` 失败不抛断言，返回 false —— 收尾失败不该把用例判负。
  */
@@ -314,7 +511,9 @@ export async function getOrCreateActiveEmployee(
 /** 进入「数字员工」工作区（已跑通）。 */
 export async function openEmployeeWorkspace(page: Page): Promise<void> {
   await page.goto('/')
-  const nav = page.getByText('数字员工', { exact: true }).first()
+  // 定位**左栏 nav** 里的「数字员工」：`getByText(...).first()` 会先命中首页卡片里的同名标题，
+  // 点进去不是员工工作区（reload 后尤为明显），「更多功能」按钮就不会出现。
+  const nav = page.locator('nav').getByText('数字员工', { exact: true }).first()
   await expect(nav, '左栏导航未出现「数字员工」：确认 dev:all 已启动且页面加载完成').toBeVisible()
   await nav.click()
   await expect(page.getByRole('button', { name: '更多功能' })).toBeVisible()
@@ -327,8 +526,13 @@ export async function openNewEmployeeWizard(page: Page): Promise<void> {
   await expect(page.locator('aside[aria-label="新建数字员工"]')).toBeVisible()
 }
 
-/** 当前打开的员工表单（新建 / 编辑共用一个 aside，已跑通）。 */
-export const wizardOf = (page: Page) => page.locator('aside[aria-label="新建数字员工"]')
+/**
+ * 当前打开的员工表单（新建 / 编辑共用一个 aside，已跑通）。
+ * 编辑态的 aria-label 是「编辑数字员工」（EmployeeWizard.tsx 按 editEmp 是否为 null 切换），
+ * 只认新建态会在编辑场景里永远等不到节点。
+ */
+export const wizardOf = (page: Page) =>
+  page.locator('aside[aria-label="新建数字员工"], aside[aria-label="编辑数字员工"]')
 
 /** 员工行（role=button，含展示名与角色描述）。 */
 export function employeeRow(page: Page, display: string): Locator {

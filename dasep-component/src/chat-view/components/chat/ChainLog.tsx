@@ -182,13 +182,26 @@ function collapseRepeatedCommands(entries: readonly ChainEntry[]): ChainEntry[] 
 }
 
 /** 模型调用链面板：展示会话内每次模型交互 / 工具调用记录（数据来自 useChatSession.chain）。 */
-export default function ChainLog({ chain }: { chain: readonly ChainEntry[] }) {
+export default function ChainLog({ chain, embedded = false, defaultOpenTurn = 'none' }: {
+  chain: readonly ChainEntry[]
+  /**
+   * 嵌入模式（2026-11-08 群聊推理链路）：根容器不再 `flex:1 + 限高 + 自带滚动条`，
+   * 高度由内容撑开，统一交给外层滚动。默认 false —— 主程序 / 单聊仍按原样自己滚。
+   */
+  embedded?: boolean
+  /**
+   * 轮次默认展开策略：'none' 全折叠（默认，主程序口径）| 'last' 展开最后一轮 | 'all' 全部展开。
+   * 群聊推理链路传 'last'：进 tab 直接看到最新一轮的「提问/请求底座/模型回复/模型调用」明细，
+   * 不用先点一下（用户实报「没有模型调用链路」多半就是全折叠只剩一条轮次头）。
+   */
+  defaultOpenTurn?: 'none' | 'last' | 'all'
+}) {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (chain.length === 0) {
-    return <div className={chat.chainEmpty}>暂无模型调用记录</div>;
+    return <div className={`${chat.chainEmpty}${embedded ? ` ${chat.chainEmbedded}` : ''}`}>暂无模型调用记录</div>;
   }
 
   // 先折叠连续重复命令（历史 /permission 垃圾），再做轮次切分。
@@ -226,9 +239,15 @@ export default function ChainLog({ chain }: { chain: readonly ChainEntry[] }) {
   }
 
   return (
-    <div className={chat.chain} data-selectable>
+    <div className={`${chat.chain}${embedded ? ` ${chat.chainEmbedded}` : ''}`} data-selectable>
       {turns.map((turn, i) => (
-        <TurnGroup key={i} index={i} turn={turn} cmdResults={cmdResults} />
+        <TurnGroup
+          key={i}
+          index={i}
+          turn={turn}
+          cmdResults={cmdResults}
+          defaultOpen={defaultOpenTurn === 'all' || (defaultOpenTurn === 'last' && i === turns.length - 1)}
+        />
       ))}
     </div>
   );
@@ -236,11 +255,12 @@ export default function ChainLog({ chain }: { chain: readonly ChainEntry[] }) {
 
 /**
  * 单轮问答分组（2026-11-04 用户反馈）：整条「第 N 轮问答 · 输入X / 输出Y tok」标题行
- * 可点击折叠/展开该轮全部明细，带旋转箭头指示状态。**默认全部折叠** —— 链路动辄几十
- * 条记录，默认摊开会把轮次汇总淹没；折叠后标题行（含 token 汇总）仍然常驻。
+ * 可点击折叠/展开该轮全部明细，带旋转箭头指示状态。主程序 / 单聊默认全部折叠
+ * （链路动辄几十条记录，默认摊开会把轮次汇总淹没；折叠后标题行含 token 汇总仍常驻）；
+ * 群聊嵌入模式可传 defaultOpen 让最后一轮直接展开，进 tab 就看得见调用明细。
  */
-function TurnGroup({ index, turn, cmdResults }: { index: number; turn: readonly ChainEntry[]; cmdResults: Map<string, CommandDone> }) {
-  const [open, setOpen] = useState(false);
+function TurnGroup({ index, turn, cmdResults, defaultOpen }: { index: number; turn: readonly ChainEntry[]; cmdResults: Map<string, CommandDone>; defaultOpen: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
   // 每轮汇总输入/输出 token（dasep-common 公共函数）；无数据则省略统计片段。
   const summaryText = formatTurnTokenSummary(summarizeTurnTokens(turn));
   return (

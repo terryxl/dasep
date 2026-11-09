@@ -54,7 +54,7 @@ import {
   createRpcClient,
 } from '@dasep-ai/component'
 import type { MockUiDefinition, TaskPlanCardTask } from '@dasep-ai/component'
-import { encodeQuotes, getDefaultLogger, logCatch, type QuoteRef } from '@dasep-ai/common'
+import { encodeQuotes, getDefaultLogger, logCatch, modelRequestIndexBySeq, type QuoteRef } from '@dasep-ai/common'
 import { parseEmployeeModuleSettings } from '@domain/index'
 import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
@@ -440,6 +440,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   }, [chat.messages, mockUiByAiSeq, planHtmlBySeq])
 
   /**
+   * 「复制元数据」的本次模型请求摘要（2026-11-08）：单聊直接从 DSH 会话事件流里
+   * `assistant/message` 定稿帧按 seq 索引，**不落库**（取的是本次实际调用的模型与用量）。
+   * `chat.events` 只在 durable 事件 / snapshot / 翻页提交时换引用，流式帧不会触发重算。
+   */
+  const modelRequestBySeq = useMemo(() => modelRequestIndexBySeq(chat.events), [chat.events])
+
+  /**
    * 切到「推理链路」时补建历史链（loadChain 内部幂等：snapshot records 只构建一次）。
    *
    * ⚠️ 修复（issue 1）：原先只在 `view` 切到 chain 时触发一次。若那一刻 follow 的 snapshot
@@ -772,6 +779,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               // 会话切换 = 重挂载 = 重新走「打开 → 定位到底」（与壳 Chat 页同口径）
               key={followSessionId ?? 'opening'}
               messages={messageList}
+              modelRequestBySeq={modelRequestBySeq}
               compactions={projection.compactions}
               sessionId={chat.sessionId}
               working={chat.working}

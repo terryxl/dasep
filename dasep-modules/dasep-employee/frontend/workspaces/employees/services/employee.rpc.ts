@@ -8,7 +8,7 @@
  */
 import { useMemo } from 'react'
 import { type EmployeeDetail, type EmployeeSession, type TeamDetail, type RosterProjection } from '@domain/index'
-import { createDshRpc, type ImBindingWire, type DshPromptContentPart } from '@dasep-ai/common'
+import { createDshRpc, type ImBindingWire, type DshPromptContentPart, type MessageModelRequest } from '@dasep-ai/common'
 import type { ChainEntry, MockUiDefinition } from '@dasep-ai/component'
 
 /** 默认档目标解析结果（backend employee/imResolveText；matchedBy 区分命中来源）。 */
@@ -520,6 +520,11 @@ export interface TeamChatMessageWire {
   taskIds?: string[]
   /** MCP-UI 预埋：后端补齐群聊消息的工具调用数据后写入此字段，前端 TeamChat 即直接亮起（与 TeamChatMessage 同构透传）。 */
   mockUi?: MockUiDefinition | null
+  /**
+   * 本轮模型请求摘要（2026-11-08「复制元数据」）：后端 `dasep_chat_message.model_json`
+   * 解析所得，只有员工自然语言回复有值；真人消息 / 老库数据为 null。
+   */
+  modelRequest?: MessageModelRequest | null
 }
 
 /** 群聊推理链路（2026-11-04）：一条镜像消息（后端 dasep_session_message 行的 wire 形态）。 */
@@ -544,9 +549,15 @@ export interface TeamChatChainWire {
    * `team` = 群聊专用会话；`task` = 本团队名下任务的任务会话（群里 @ 常被转成任务，
    * 回复经任务会话播报进群 —— 不算进来成员的群内回复就没有链路）。旧后端可能不带。
    */
-  chainKind?: 'team' | 'task'
-  /** `chainKind='task'` 时的任务标题；team 会话为 null/缺省。 */
+  chainKind?: 'team' | 'task' | 'history'
+  /** `chainKind='task'` 时的任务标题；team/history 会话为 null/缺省。 */
   taskTitle?: string | null
+  /**
+   * 历史轮次会话的准入锚点（2026-11-08，对齐 backend TeamChatChainAnchor）：
+   * 本群该员工的消息（时间 + 正文片段）。前端按「文本指纹 + 时间窗」精确挑轮次，
+   * 保证 `chainKind='history'` 只显示这个员工在这个群里真实产生过的回复。
+   */
+  anchors?: { at: number; text: string }[]
   /**
    * DSH 逐事件回放出的完整调用链（2026-11-04，前端 transport.chain 二次取数填充）。
    * undefined = 该会话 DSH 快照拉取失败/超时 → 渲染层回退 `messages` 镜像链；

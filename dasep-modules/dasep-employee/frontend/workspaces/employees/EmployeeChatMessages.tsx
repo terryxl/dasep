@@ -32,7 +32,7 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CompactionDivider, ICONS, MarkdownText, McpUiRenderer, type CompactionSummary, type MockUiDefinition } from '@dasep-ai/component'
-import { splitQuotes, type QuoteRef } from '@dasep-ai/common'
+import { splitQuotes, type QuoteRef, type MessageModelRequest } from '@dasep-ai/common'
 import { COPY_METADATA_TIP, writeClipboard } from './lib/messageMetadata'
 import styles from './chat-messages.module.scss'
 
@@ -118,6 +118,12 @@ interface EmployeeChatMessagesProps {
    * 「已选 N 条 / 取消 / 删除」操作条），否则弹层/操作条会被输入框挤掉。
    */
   onSelectionChange?: (active: boolean) => void
+  /**
+   * seq → 本次模型请求摘要（2026-11-08「复制元数据」）：ChatPanel 从 `chat.events` 的
+   * `assistant/message` 定稿帧建索引，取的是**实际调用**的 provider/model/usage/耗时。
+   * 不传 / 该消息查不到（流式未定稿、用户消息）= 元数据里 modelRequest 为 null。
+   */
+  modelRequestBySeq?: ReadonlyMap<number, MessageModelRequest>
 }
 
 /** 默认头像（无人形图标可用时的兜底）：保证每条左侧消息都有头像块，版面一致。 */
@@ -225,6 +231,7 @@ const MessageRow = memo(function MessageRow({
   canDelete,
   onToggle,
   onEnterSelect,
+  modelRequestBySeq,
 }: {
   msg: ChatMsg
   /** 当前 DSH 会话 id（「复制元数据」用；只带标识，不带正文）。 */
@@ -250,6 +257,8 @@ const MessageRow = memo(function MessageRow({
   onToggle: (id: string) => void
   /** 点「删除」进入多选模式并预选整轮（父级 useCallback 稳定化）。 */
   onEnterSelect: (id: string) => void
+  /** seq → 本次模型请求摘要（「复制元数据」用；不传 = 该条无模型信息）。 */
+  modelRequestBySeq?: ReadonlyMap<number, MessageModelRequest>
 }) {
   const [copied, setCopied] = useState(false)
   /** 「复制元数据」的结果回显（tip 切成「已复制 / 复制失败」，1.4s 后复位）。 */
@@ -301,6 +310,8 @@ const MessageRow = memo(function MessageRow({
       quoteCount: parsed.quotes.length,
       attachments: (msg.attachments ?? []).map((a) => ({ kind: a.kind, name: a.name })),
       mockUi: msg.mockUi != null,
+      // 本次模型请求的运行时事实（provider/model/usage/耗时）；流式未定稿 / 用户消息 = null。
+      modelRequest: msg.seq !== null ? (modelRequestBySeq?.get(msg.seq) ?? null) : null,
     }
     void writeClipboard(JSON.stringify(payload, null, 2)).then((ok) => {
       setMetaCopied(ok ? 'ok' : 'fail')
@@ -504,7 +515,8 @@ const MessageRow = memo(function MessageRow({
     prev.selected === next.selected &&
     prev.canDelete === next.canDelete &&
     prev.onToggle === next.onToggle &&
-    prev.onEnterSelect === next.onEnterSelect
+    prev.onEnterSelect === next.onEnterSelect &&
+    prev.modelRequestBySeq === next.modelRequestBySeq
   )
 })
 
@@ -815,6 +827,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
                 canDelete={onDelete !== undefined}
                 onToggle={toggleSel}
                 onEnterSelect={enterSelect}
+                modelRequestBySeq={props.modelRequestBySeq}
               />,
             )
             // 终态行内块紧跟出错那一轮，不落在列表底部。

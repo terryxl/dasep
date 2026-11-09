@@ -58,7 +58,7 @@
  */
 
 import { employeeDenyTools, effectiveEmployeeTools, narrowestSandboxMode, normalizeCapabilityAllowlist, SKILL_TOOL_NAME, buildEmployeePromptSections, DEFAULT_EMPLOYEE_CAPABILITIES, type EmployeePromptSkill } from './domain/index.ts'
-import { getDefaultLogger, getSandboxMode, loadPermissionMatrix, setSandboxMode, logCatch } from '@dasep-ai/common'
+import { getDefaultLogger, getSandboxMode, loadPermissionMatrix, setSandboxMode, logCatch, parseAssistantMessageEvent, mergeModelRequests, type MessageModelRequest } from '@dasep-ai/common'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
 // P1-1：群聊聊天室入库上限参数化（现读配置，与模块后端 index.ts 装配同款）。
@@ -1416,6 +1416,20 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
   }
 
   const replyAggs = new Map<string, S25ReplyAgg>()
+  /**
+   * `${sessionId}:${turn}` → 本轮模型请求摘要（2026-11-08「复制元数据」）。
+   * `session/event` 的 assistant/message 定稿帧按轮汇总（一轮多 step 用 mergeModelRequests 累加），
+   * flushReply 回写聊天室时取走并随行落 `dasep_chat_message.model_json`。
+   * 全局监听会收到所有会话：上限 500 条，超出清最旧 250 条（不设定时器，避免热路径堆 timer）。
+   */
+  const turnModelRequests = new Map<string, MessageModelRequest>()
+  const recordModelRequest = (key: string, request: MessageModelRequest): void => {
+    const prev = turnModelRequests.get(key)
+    turnModelRequests.set(key, prev === undefined ? request : mergeModelRequests(prev, request))
+    if (turnModelRequests.size > 500) {
+      for (const k of Array.from(turnModelRequests.keys()).slice(0, 250)) turnModelRequests.delete(k)
+    }
+  }
   /** 诊断：每会话见过的未识别 chunk 类型（避免重复刷日志）。 */
   const diagChunkTypes = new Map<string, Set<string>>()
   /**
@@ -1463,6 +1477,10 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
         if (!(await ensureStores())) return
         // 只处理员工会话：全局监听会把普通聊天也带进来，缓存挡掉（非员工直接返回）。
         if (!(await isEmployeeSession(sessionId))) return
+        // 2026-11-08：取走本轮模型请求摘要（session/event 汇总），随回复正文落库供元数据复制。
+        // 取完即删，避免同一 key 的旧数据串到后续轮次 / 常驻内存。
+        const modelRequest = turnModelRequests.get(key) ?? null
+        turnModelRequests.delete(key)
         // 长期记忆·自动蒸馏（2026-11-01）：员工一轮回复落定，best-effort 蒸馏进状态 md。
         // 三个作用域（员工 SELF.md / 群 TEAM.md / 群员工 <employeeId>.md）按会话维度推导；
         // LLM 未注入 / 员工关长期记忆 / 停用 / 模型调用失败 均静默跳过，绝不阻断回复回发。
@@ -1544,6 +1562,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
             sessionId,
             text,
             reasoning,
+            modelRequest,
           )
           if (sink.written) {
             log().info('员工回复已回写团队聊天室', { ...WHERE, fields: { sessionId, chars: text.length } })
@@ -1788,10 +1807,18 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
       try {
         const ev = event as StatusSessionEvent | undefined
         const type = typeof ev?.type === 'string' ? ev.type : ''
-        // 同步快过滤：只放行四种类型，其余（assistant/message、tool/*、step/*…每轮几十条）零成本早退。
-        if (type !== 'turn/start' && type !== 'turn/end' && type !== 'llm/retry' && type !== 'user/message') return
+        // 同步快过滤：只放行五种类型，其余（tool/*、step/*…每轮几十条）零成本早退。
+        if (type !== 'turn/start' && type !== 'turn/end' && type !== 'llm/retry' && type !== 'user/message' && type !== 'assistant/message') return
         const sid = sessionIdOfSubject(subject)
         if (sid === '') return
+        // 2026-11-08：assistant/message 定稿帧带精确 usage / provider / model —— 按轮汇总，
+        // flushReply 回写聊天室时随行落 dasep_chat_message.model_json（群聊「复制元数据」）。
+        // 纯同步 Map 操作，不做异步员工会话判定（热路径）；非员工会话的条目由上限清理回收。
+        if (type === 'assistant/message') {
+          const info = parseAssistantMessageEvent(ev)
+          if (info !== null && info.turn !== null) recordModelRequest(`${sid}:${info.turn}`, info.request)
+          return
+        }
         if (type === 'turn/start') {
           // 新一轮：重试计数归零（按轮累计，与前端 retryingRef 同语义）。
           statusRetryInfo.delete(sid)

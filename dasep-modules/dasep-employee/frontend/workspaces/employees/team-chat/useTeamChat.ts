@@ -13,7 +13,7 @@
  *   另：`messagesRef` 供 loadMore 取「当前最旧消息」而不把 messages 拉进依赖。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch, type MessageModelRequest } from '@dasep-ai/common'
 import type { MockUiDefinition } from '@dasep-ai/component'
 import type { TeamChatChainWire, TeamChatRunningWire, TeamTaskWire } from '../services/employee.rpc'
 
@@ -31,6 +31,12 @@ export interface TeamChatMessage {
      * 群聊窗口据此渲染「本次任务拆分」卡片；普通消息为空数组/未定义。
      */
     taskIds?: string[]
+    /**
+     * 本轮模型请求摘要（2026-11-08「复制元数据」）：后端落库时从 DSH `assistant/message`
+     * 定稿帧取实际 provider/model/usage/耗时，随消息行写 `model_json`。
+     * 真人消息 / 系统回执 / 老库数据为 null（不是读员工配置里的静态模型字段）。
+     */
+    modelRequest?: MessageModelRequest | null
     /** MCP-UI 预埋字段：群聊消息目前落 SQLite 纯文本、无工具数据源，恒为 null 不渲染；
      *  后端补齐工具调用数据（写入 TeamChatMessageWire.mockUi）后，前端即直接亮起交互面板。 */
     mockUi?: MockUiDefinition | null

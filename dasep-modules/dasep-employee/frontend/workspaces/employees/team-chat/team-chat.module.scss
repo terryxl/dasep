@@ -352,8 +352,11 @@
   width: 38%;
 }
 
-/* ── 推理链路 tab（issue 3）：聚合展示群聊里 <reasoning> 包裹的推理过程 ──
-   版式与单聊 ChainLog 同一套观感，但走模块内自研（群聊无 DSH 会话事件流，数据来自 SQLite 文本）。 */
+/* ── 推理链路 tab（2026-11-08 改版）──
+   主体是与单聊/主程序同一个 ChainLog（各成员会话逐事件回放后按时间归并的一条链路），
+   下段「推理过程原文」只是可折叠的次要出口。
+   ⚠️ 滚动只在这一层做：ChainLog 用 embedded 模式（自带 flex/overflow 被覆盖），
+      不能再套一层滚动容器，否则会被压成固定高度 + 内部滚动条。 */
 .chainWrap {
   flex: 1;
   min-height: 0;
@@ -402,14 +405,101 @@
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
-/* 链路 tab 分区标题（2026-11-04）：「模型上下文链路」与「推理过程原文」两段的分界。
-   之前推理原文段没有标题，长得像「某个人的旧链路卡片」，被误读成链路没更新。 */
+/* 每条推理卡片的「调用摘要 + 明细 + 思考原文」（2026-11-08 二次改版）：
+   卡片里再嵌一份 ChainLog（embedded，不套内部滚动），明细直接摊开；
+   thinking 原文收进 details，避免下段又变成一屏长正文。 */
+.chainCardSummary {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2, #888);
+}
+
+.chainThinking {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--white-10);
+
+  summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--text-2, #888);
+    list-style: none;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+
+    &::before {
+      content: '›';
+      display: inline-block;
+      margin-right: 6px;
+      transition: transform 0.15s ease;
+    }
+
+    &:hover {
+      color: var(--text-strong, #1c1c1e);
+    }
+  }
+
+  &[open] summary::before {
+    transform: rotate(90deg);
+  }
+
+  .chainBody {
+    margin-top: 8px;
+  }
+}
+
+/* 链路 tab 分区标题（2026-11-08 改为可折叠按钮）：「推理过程原文」默认收起，
+   不再让几十段长正文把上段的模型调用链挤出首屏。 */
+.chainSectionToggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 4px;
+  border: 1px solid var(--white-10);
+  border-radius: 8px;
+  background: var(--white-04);
+  color: var(--text-2);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+
+  &:hover {
+    background: var(--white-07);
+    color: var(--text);
+  }
+}
+
+.chainSectionCaret {
+  flex: 0 0 auto;
+  display: inline-flex;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--text-3);
+  transition: transform 0.15s ease;
+
+  &[data-open="true"] {
+    transform: rotate(90deg);
+  }
+}
+
 .chainSectionHead {
   font-size: 12px;
   font-weight: 600;
-  color: var(--text-2, #888);
+  color: inherit;
   letter-spacing: 0.02em;
-  padding: 2px 2px 0;
+}
+
+.chainSectionCount {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
 }
 
 

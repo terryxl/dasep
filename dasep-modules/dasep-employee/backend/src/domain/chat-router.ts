@@ -93,6 +93,7 @@ export function parseMentions(text: string, roster: readonly ChatMentionRosterEn
         if (seenIds.has(employeeId)) continue
         if (!head.startsWith(alias)) continue
         push(alias, employeeId, false)
+        break // names 已按长度降序：句首只认最长命中的那个别名，短前缀不能再点第二个人
     }
 
     return out

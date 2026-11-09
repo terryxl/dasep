@@ -3028,7 +3028,9 @@
 
 .taskList {
   flex: none;
-  min-width: 900px;
+  /* 2026-11-08：866px 是 7 列最小需求（含 gap/padding），给 860 让常见面板宽度不必横向滚；
+     再窄才由 .taskListWrap 的 overflow-x 兜底。旧值 900 比实际需要大，容易把名称列滚出视野。 */
+  min-width: 860px;
   display: flex;
   flex-direction: column;
   border: solid 1px var(--line-soft);
@@ -3049,9 +3051,15 @@
   /* 列模板（表头与数据行共用）：名称 / 负责人 / 描述 / 开始 / 结束 / 状态 / 操作。
      ⚠️ fr 是按「行自身可用宽度」算的 —— 行必须撑满同一宽度（width:100% + min-width:0），
      否则某行被内容顶宽后，两行列宽各自解析 → 表头与数据列错位（2026-11-01 修）。 */
+  /* 2026-11-08：状态列 58px 装不下「等待答复」、操作列 232px 装不下最多 7 个按钮，
+     而 grid item 默认 min-width:auto 会被内容 min-content 撑破轨道 → 徽章和按钮叠在一起、
+     整行实际宽度顶到 1000px+ 触发横向滚动把「任务名称」列滚出视野（用户实报重叠+显示不全）。
+     这里给状态/操作列留够下限，并让操作按钮可换行；各单元格统一 min-width:0 不撑破轨道。 */
+  /* 列最小值合计 754 + 6×10 gap + 24 padding = 838px < .taskList 的 860px 下限，
+     保证 860px 以上面板不需要横向滚动（名称列不会再被滚出视野）。 */
   grid-template-columns:
-    minmax(140px, 1.2fr) 100px minmax(110px, 1.5fr)
-    82px 82px 58px 232px;
+    minmax(140px, 1.2fr) 80px minmax(110px, 1.4fr)
+    76px 76px 72px minmax(200px, 1.4fr);
   align-items: center;
   gap: 10px;
   padding: 9px 12px;
@@ -3213,12 +3221,13 @@
   text-overflow: ellipsis;
 }
 
-/* 状态列：彩色徽章（badgeActive/badgeDisabled/badgeTaskDone） */
+/* 状态列：彩色徽章。2026-11-08 去掉 overflow:hidden —— 「等待答复」四字徽章
+   在旧 58px 列宽下被裁掉右边框，看起来和右侧按钮糊成一团。 */
 .taskCellStatus {
+  min-width: 0;
   display: flex;
   align-items: center;
   white-space: nowrap;
-  overflow: hidden;
 
   .badgeActive,
   .badgeDisabled,
@@ -3233,10 +3242,14 @@
   }
 }
 
-/* 操作列：固定列宽内贴右排列 */
+/* 操作列：2026-11-08 加 min-width:0 + flex-wrap —— grid item 默认 min-width:auto
+   会被 7 个按钮的 min-content 撑破轨道、向左溢出压住状态列（用户实报「重叠」）。
+   现在宁可折成两行，也绝不侵占相邻列。 */
 .taskCellOps {
+  min-width: 0;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   justify-content: flex-end;
 

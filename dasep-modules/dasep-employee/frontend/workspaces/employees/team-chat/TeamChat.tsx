@@ -35,7 +35,7 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments } from '@dasep-ai/component'
+import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments, type ChainEntry } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
 import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
@@ -392,6 +392,9 @@ export function TeamChat(props: TeamChatProps) {
      * 对话时间线不再渲染推理消息（客户不可见），链路 tab 是它唯一的展示出口。
      */
     const [view, setView] = useState<'chat' | 'chain'>('chat')
+    /** 「推理过程原文」默认折叠（2026-11-08）：正文卡片是次要信息，摊开会把模型调用链
+     *  挤出首屏，看起来像「只有一堆文字、没有链路」。点标题才展开看原文。 */
+    const [reasoningOpen, setReasoningOpen] = useState(false)
     /**
      * 工单问询的机器块（第 6 步）：正文里人可读的部分在前，`<ticket-ask>{json}</ticket-ask>`
      * 只给程序认（拿 askId 用）。群聊里把它剥掉 —— 人不需要看到那段 JSON。
@@ -422,6 +425,48 @@ export function TeamChat(props: TeamChatProps) {
             .finally(() => { if (alive) setChainLoading(false) })
         return () => { alive = false }
     }, [view, chainLoader, teamId])
+    /**
+     * 下段「推理过程」每条对应的**模型调用明细**（2026-11-08 二次改版）。
+     *
+     * 为什么下段不能只是文本：上段 ChainLog 的 reply 条目只收 `type='text'` 块
+     * （chainEntries.ts#textOfContent），thinking 全文压根不进明细 —— 下段是它在界面上的
+     * 唯一出口。但每条 reasoning 消息又确实对应一次独立模型调用，只摊开 `<pre>` 会让人
+     * 以为「这些没有调用链」（用户实报）。现在按「同一员工 + 落库时间窗 ±5min」把该次
+     * 调用的 7 类条目找出来，每条推理直接挂一份 ChainLog；thinking 原文改收进折叠。
+     * 取不到明细（DSH 快照超时 / 该历史轮次未接入）时写明原因，绝不伪造数据。
+     */
+    const reasoningChainOf = useMemo(() => {
+        const byEmployee = new Map<string, ChainEntry[]>()
+        for (const s of chainSessions ?? []) {
+            // 与上段 merged 同源：优先逐事件回放的条目，快照失败才回退镜像链。
+            const entries = s.entries ?? teamChainEntriesOf(s.messages)
+            const list = byEmployee.get(s.employeeId) ?? []
+            list.push(...entries)
+            byEmployee.set(s.employeeId, list)
+        }
+        return (employeeId: string, at: number): ChainEntry[] =>
+            (byEmployee.get(employeeId) ?? [])
+                .filter((e) => Math.abs(e.at - at) <= 5 * 60 * 1000)
+                .sort((a, b) => a.at - b.at || a.seq - b.seq)
+                // 不同会话的 seq 各自从 0 起，ChainLog 拿它当 React key → 重编号防撞键。
+                .map((e, i) => ({ ...e, seq: i + 1 }))
+    }, [chainSessions])
+    /** 卡片头摘要：provider/model + 模型回复次数 + 真实 usage 汇总 + 明细条数。 */
+    const reasoningSummary = (entries: readonly ChainEntry[]): string => {
+        const replies = entries.filter((e) => e.kind === 'reply')
+        const inSum = replies.reduce((n, e) => n + (e.inputTokens ?? 0), 0)
+        const outSum = replies.reduce((n, e) => n + (e.outputTokens ?? 0), 0)
+        const fmt = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(2)}k` : String(n))
+        // request/header 的 detail 首行是 `provider / model：X / Y`（chainEntries.ts 口径）。
+        // 取不到就省略模型名，不影响其余摘要，也不猜。
+        const model = entries
+            .filter((e) => e.kind === 'request')
+            .map((e) => /provider \/ model：\s*([^\n]+?)\s*\/\s*([^\n]+)/.exec(e.detail))
+            .find((x) => x !== null)?.[2]?.trim() ?? ''
+        const head = model !== '' ? `${model} · ` : ''
+        if (replies.length === 0) return `${head}${entries.length} 条明细`
+        return `${head}模型回复 ${replies.length} 次 · 输入 ${fmt(inSum)} / 输出 ${fmt(outSum)} tok · ${entries.length} 条明细`
+    }
     /**
      * 「本次任务拆分」卡片（2026-10-31）：只给带 `taskIds` 的派发播报消息挂，一张卡 = 一次拆分。
      * 负责人名优先取群聊成员（派单会自动把被指派人拉进群聊，基本都能命中），取不到显示「未知员工」。
@@ -607,6 +652,8 @@ export function TeamChat(props: TeamChatProps) {
             taskIds: m.taskIds ?? [],
             isMine: isMine(m),
             mockUi: m.mockUi != null,
+            // 本次模型请求的运行时事实（provider/model/token/耗时）；真人消息 / 老数据为 null。
+            modelRequest: m.modelRequest ?? null,
         }
         void writeClipboard(JSON.stringify(payload, null, 2)).then((ok) => {
             setMetaCopyResult({ id: m.id, ok })
@@ -950,35 +997,64 @@ export function TeamChat(props: TeamChatProps) {
                                     .map((e, i) => ({ ...e, seq: i + 1 }))
                                 return merged.length === 0
                                     ? <div className={styles.hint}>暂无上下文链路记录</div>
-                                    : <ChainLog chain={merged} />
+                                    : /* embedded：外层 .chainWrap 已负责滚动，别再套一层固定高度+内部滚动条；
+                                         defaultOpenTurn="last"：进 tab 直接摊开最新一轮的调用明细（主程序同款）。 */
+                                      <ChainLog chain={merged} embedded defaultOpenTurn="last" />
                             })()
                         ) : (
                             <div className={styles.hint}>暂无上下文链路记录</div>
                         )
                     )}
-                    {/* 推理过程原文（原有口径）：聊天室里 <reasoning> 包裹的消息按发生正序。
-                        2026-11-04 补标题 —— 之前没标题，这些原文卡片长得像「某个人的旧链路」，
-                        被误读成小丽的链路没更新。它们只是思考文本的原文出口，链路看上段。 */}
-                    <div className={styles.chainSectionHead}>推理过程原文（不进对话时间线）</div>
-                    {reasoningMsgs.length === 0 ? (
-                        <div className={styles.hint}>暂无推理过程记录</div>
-                    ) : (
-                        reasoningMsgs.map((m) => {
-                            const body = REASONING_RE.exec(m.content)?.[1] ?? ''
-                            // 展示名统一 `昵称（名字）`；成员已退群/查不到 → 回落消息里的快照名
-                            const author = m.senderKind === 'employee'
-                                ? employeeDisplayName(members?.find((mm) => mm.id === m.senderId), m.senderName !== '' ? m.senderName : '员工')
-                                : (m.senderName ?? '我')
-                            return (
-                                <div key={m.id} className={styles.chainCard}>
-                                    <div className={styles.chainCardHead}>
-                                        <span className={styles.chainAuthor}>{author}</span>
-                                        <span className={styles.chainTime}>{timeLabel(m.createdAt)}</span>
+                    {/* 推理过程与调用明细（2026-11-08 二次改版）：
+                        每条 <reasoning> 消息对应一次**独立**模型调用。以前这里只平铺 thinking
+                        原文（上段 ChainLog 的 reply 只收 type=text 块，不收 thinking），用户实报
+                        「下面的那些没有模型调用链路」。现在每条按「同一员工 + 落库时间窗」把该次
+                        调用的 7 类条目找出来挂一份 ChainLog；thinking 原文收进 <details>。
+                        整块仍默认折叠，避免长正文把上段的轮次挤出首屏。 */}
+                    <button
+                        type="button"
+                        className={styles.chainSectionToggle}
+                        aria-expanded={reasoningOpen}
+                        onClick={() => setReasoningOpen((v) => !v)}
+                    >
+                        <span className={styles.chainSectionCaret} data-open={reasoningOpen ? 'true' : undefined}>›</span>
+                        <span className={styles.chainSectionHead}>推理过程与调用明细（不进对话时间线）</span>
+                        <span className={styles.chainSectionCount}>{reasoningMsgs.length} 次调用</span>
+                    </button>
+                    {reasoningOpen && (
+                        reasoningMsgs.length === 0 ? (
+                            <div className={styles.hint}>暂无推理过程记录</div>
+                        ) : (
+                            reasoningMsgs.map((m) => {
+                                const body = REASONING_RE.exec(m.content)?.[1] ?? ''
+                                // 展示名统一 `昵称（名字）`；成员已退群/查不到 → 回落消息里的快照名
+                                const author = m.senderKind === 'employee'
+                                    ? employeeDisplayName(members?.find((mm) => mm.id === m.senderId), m.senderName !== '' ? m.senderName : '员工')
+                                    : (m.senderName ?? '我')
+                                // 真人消息 / 播报不产生模型调用；员工消息才去链数据里找该轮明细。
+                                const entries = m.senderKind === 'employee' ? reasoningChainOf(m.senderId, m.createdAt) : []
+                                return (
+                                    <div key={m.id} className={styles.chainCard}>
+                                        <div className={styles.chainCardHead}>
+                                            <span className={styles.chainAuthor}>{author}</span>
+                                            <span className={styles.chainTime}>{timeLabel(m.createdAt)}</span>
+                                        </div>
+                                        <div className={styles.chainCardSummary}>
+                                            {entries.length > 0
+                                                ? reasoningSummary(entries)
+                                                : '调用明细未接入（该轮 DSH 快照未取到）'}
+                                        </div>
+                                        {entries.length > 0 && (
+                                            <ChainLog chain={entries} embedded defaultOpenTurn="all" />
+                                        )}
+                                        <details className={styles.chainThinking}>
+                                            <summary>思考原文 · {body.length} 字</summary>
+                                            <pre className={styles.chainBody}>{body}</pre>
+                                        </details>
                                     </div>
-                                    <pre className={styles.chainBody}>{body}</pre>
-                                </div>
-                            )
-                        })
+                                )
+                            })
+                        )
                     )}
                 </div>
             ) : (

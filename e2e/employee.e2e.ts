@@ -201,8 +201,11 @@ test('TC-102 能力白名单服务端二次校验：未在册工具被硬拒、�
   expect(error, '未在册工具没有被服务端拒掉（白名单等于任意字符串都能存）').toContain('未在册')
   expect(error).toContain(unknownTool)
 
-  // 被拒后原值不变（没有半写入）
-  expect((await api.getEmployee(request, emp.id)).capabilityAllowlist).toEqual(['read', 'grep'])
+  // 被拒后原值不变（没有半写入）。
+  // 服务端回读白名单按工具名排序以保确定性输出（employee-store.ts#CAPS_SELECT ORDER BY tool_name），
+  // 因此这里按集合比较，不再假设写入时的数组顺序。
+  const capsAfter = (await api.getEmployee(request, emp.id)).capabilityAllowlist
+  expect([...(capsAfter ?? [])].sort()).toEqual(['grep', 'read'])
 
   // ② UI 侧：能力下拉里搜不到这个未在册工具
   await openEmployeeWorkspace(page)

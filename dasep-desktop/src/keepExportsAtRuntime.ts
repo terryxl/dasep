@@ -115,6 +115,8 @@ import {
   // 员工聊天模块整体加载失败（窗口只剩骨架屏）。
   splitQuotes,
   encodeQuotes,
+  // 数字员工「复制元数据」模型请求摘要（2026-11-08）：单聊从 chat.events 按 seq 建索引
+  modelRequestIndexBySeq,
 } from "./vendor-shim";
 
 /**
@@ -243,6 +245,7 @@ import {
   formatRelativeTime,
   splitQuotes,
   encodeQuotes,
+  modelRequestIndexBySeq,
   // dasep-component 运行时值（模块前端经 import map 消费，见上方 import 处的注释）
   DataListView,
   ViewActions,

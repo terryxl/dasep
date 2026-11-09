@@ -74,13 +74,14 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onMembe
       // 「本次任务拆分」卡片的数据源：按播报消息带的 taskIds 批量取最新状态
       taskStatus: (ids) => rpc.taskListByIds(ids),
       // 群聊推理链路（2026-11-04）：各成员群会话的投喂/回复镜像，链路 tab 数据源
-      // 群聊推理链路（2026-11-04）：先拿严格隔离的 team 会话列表（RPC 已过滤 chat/task），
-      // 再对每个 sessionId 回放 DSH 逐事件日志 → 7 类条目齐全（请求底座/模型调用/工具结果等），
-      // 历史轮次也补齐。单会话失败只回退该会话的镜像链，不影响其他人。
+      // 群聊推理链路（2026-11-04，2026-11-08 补历史轮次）：先拿会话列表，
+      // 再对每个 sessionId 回放 DSH 逐事件日志 → 7 类条目齐全（请求底座/模型调用/工具结果等）。
+      // team/task 会话全量回放；history 会话带本群消息锚点，只回放确实在本群产生过的轮次，
+      // 员工单聊私话不会混进来。单会话失败只回退该会话的镜像链，不影响其他人。
       chain: async (id) => {
         const sessions = await rpc.teamChatChain(id)
         return Promise.all(sessions.map(async (s) => {
-          const entries = await fetchTeamChainEntries(s.sessionId)
+          const entries = await fetchTeamChainEntries(s.sessionId, s.chainKind === 'history' ? s.anchors : undefined)
           return entries === undefined ? s : { ...s, entries }
         }))
       },

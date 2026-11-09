@@ -8,7 +8,7 @@
  */
 
 /** 四个 hover 按钮里「复制元数据」那颗的 tip 文案。 */
-export const COPY_METADATA_TIP = '复制消息元数据（ID / 时间 / 序号，JSON）'
+export const COPY_METADATA_TIP = '复制消息元数据（ID / 时间 / 序号 / 模型请求，JSON）'
 
 /**
  * 写剪贴板：优先 navigator.clipboard；webview 下该 API 常不可用 →

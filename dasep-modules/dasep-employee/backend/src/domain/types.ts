@@ -8,7 +8,7 @@
  * 纯函数（intersectCapabilities / missingSkillReferences）见 ./capabilities.ts。
  */
 
-import type { WatchLevel } from '@dasep-ai/common'
+import type { WatchLevel, MessageModelRequest } from '@dasep-ai/common'
 
 /** 员工状态：active=启用可被调度；disabled=停用（不再装配/派单）。 */
 export type EmployeeStatus = 'active' | 'disabled'
@@ -710,6 +710,12 @@ export interface ChatMessage {
     content: string                   // 正文（≤2000 字）
     /** 本批任务 id（2026-10-31）：仅 `task_assign` 派发播报有；空数组 = 普通消息 */
     taskIds: string[]
+    /**
+     * 本轮模型请求摘要（2026-11-08「复制元数据」）：provider/model/usage/耗时。
+     * 只有员工自然语言回复回写时带；真人消息、系统回执、老库数据为 null。
+     * 形状见 `@dasep-ai/common` 的 `MessageModelRequest`（后端落库 / 前端解析同源）。
+     */
+    modelRequest?: MessageModelRequest | null
     createdAt: number                 // ms epoch
 }
 
@@ -747,6 +753,11 @@ export interface IChatMessageStore {
              * 群聊窗口据此渲染「本次任务拆分」卡片。其它消息不传（= NULL）。
              */
             taskIds?: string[]
+            /**
+             * 本轮模型请求摘要（2026-11-08）：只有员工自然语言回复回写 (`flushEmployeeReplyToChat`)
+             * 会带，随行写 `model_json`；其它路径不传（= NULL）。前端「复制元数据」读它。
+             */
+            modelRequest?: MessageModelRequest | null
         },
         options?: { allowInactiveSender?: boolean },
     ): Promise<ChatMessage>

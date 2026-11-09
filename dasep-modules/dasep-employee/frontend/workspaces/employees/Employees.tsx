@@ -355,6 +355,8 @@ export default function Employees() {
     try {
       await rpc.employeeSetStatus(emp.id, next)
       await reload()
+      // 成功也给一条可见回执：行状态位变化很轻，用户需要明确知道「停用/启用已生效」
+      toast(`「${emp.name}」已${next === 'active' ? '启用' : '停用'}`, { kind: 'success' })
     } catch (err) {
       toast(`「${emp.name}」${next === 'active' ? '启用' : '停用'}失败：${errText(err)}`, { kind: 'error' })
     }

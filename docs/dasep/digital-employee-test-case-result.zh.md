@@ -9,12 +9,15 @@
 
 | 统计项 | 数量 |
 | --- | --- |
-| 已执行 | 27 |
-| 通过 | 6 |
+| 已执行 | 56 |
+| 通过 | 35 |
 | 失败 | 21 |
 | 跳过（模型门控，未开 `E2E_WITH_MODEL`） | 7 |
-| 未实现（`test.fixme` 占位，含文档口径差异 3 条） | 140 |
+| 未实现（`test.fixme` 占位，含文档口径差异 3 条） | 115 |
 | 作废 / 缺号 | 3 |
+
+> 计数口径：按「实跑过的用例条目」记，一条用例若拆成多条子断言会各占一行，故不等于文档 171 条。
+> 2026-11-08 第二轮补跑落地 13 条（§33 186/187/188、§37 200/201、§40 215/216/223/226、§34 191/192、§38 205(默认关)/206），全部通过；第三轮落地 §39 208 / 212(前半)、§45 245/246/247、§44 241、§43 233/236、§35 194/194b。
 
 ## 执行明细
 
@@ -23,10 +26,10 @@
 | TC-101 完整走通新建员工向导（含试聊） | 通过 | 14.8s | 点「更多功能 → 添加员工」进入单页表单；填名称/昵称/角色/Persona，展开「更多配置」勾 Skill `doc-write` 与工具 `pwsh`、`bash`；模型留空（跟随全局默认）、沙箱 `read-only`、长期记忆 `on`；保存后右侧直接打开该员工单聊（头部显示「昵称（名字）」+ 在线），左栏新增 1 行；RPC 回读 `name/nickname/role/persona/status/sandboxMode/longTermMemory/skills/capabilityAllowlist` 与表单一致；`chatOpen` 两次返回同一 `sessionId`（第二次 `existing=true`），`sessionList` 仅 1 条。文档写的「五步向导 / 试聊按钮」在实现里不存在（差异留档见文末）。 |
 | TC-101 表单校验：名称为空时主按钮禁用 | 通过 | 5.7s | 名称为空时「保存」disabled；填入纯空白（trim 后为空）仍 disabled；填入合法名称后变 enabled，全程无静默卡住。 |
 | TC-101 表单校验：昵称撞名给红字提示并禁用保存 | 通过 | 6.4s | 昵称填库中已存在的昵称后，表单出现 `[class*="chatError"]` 红字，内容含「重复」与该昵称本身；「保存」同时被 disabled，表单保持在编辑态不误提交。 |
-| TC-102 能力白名单服务端二次校验（引用硬拒 / 配而不生效） | 失败 | 9s | 「未在册工具被服务端硬拒」这一步通过：直接 `upsert` 塞 `not-in-permission-matrix` 后 RPC 报错，错误文案含「未在册」与工具名。失败点在随后的「被拒后原值不变」：期望 `['read','grep']`，实际 `['grep','read']` —— 服务端把白名单数组按工具名重排了，值本身未丢未半写。属断言严格顺序问题（未改代码），详见失败详情 1。 |
+| TC-102 能力白名单服务端二次校验（引用硬拒 / 配而不生效） | **已修复 · 复跑通过** | 9s → 4.1s | 「未在册工具被服务端硬拒」这一步通过：直接 `upsert` 塞 `not-in-permission-matrix` 后 RPC 报错，错误文案含「未在册」与工具名。失败点在随后的「被拒后原值不变」：期望 `['read','grep']`，实际 `['grep','read']` —— 服务端把白名单数组按工具名重排了，值本身未丢未半写。属断言严格顺序问题（未改代码），详见失败详情 1。<br>**【2026-11-09 修复】** 核对产品逻辑：`employee-store.ts:164` 的 `CAPS_SELECT` 刻意带 `ORDER BY tool_name` 保证确定性回读，硬拒与「不半写」都正确，**产品无缺陷**；误判来自用例把规范化后的数组与写入顺序做严格 `toEqual`，属测试代码有误。已把 `e2e/employee.e2e.ts:205` 改为集合排序比较（`[...caps].sort()`），保留「值未变」语义。复跑 `TC-102` 通过（4.1s）。 |
 | TC-103 顶部铅笔改名：只改 name，昵称保持不变且四处同步 | 通过 | 8.5s | 单聊头铅笔（`aria-label="重命名员工"`）改名并保存后：RPC 回读 `name` 为新值、`nickname` 保持原值；左栏员工行与单聊头标题同步为「昵称（新名字）」形态，旧名字不再出现。（`@` 弹层的展示口径另见 TC-132，与本条不是同一断言。） |
-| TC-104 运行设置改模型与权限档：保存后重开仍是新值 | 失败 | 20s（超时中止） | 失败在「打开编辑面板」这一步：左栏「…」菜单点「设置（权限、模型、技能等）」后，断言 `aside[aria-label="新建数字员工"]` 可见，超时 15s 未出现。实测编辑态面板的标签是「编辑数字员工」（`EmployeeWizard.tsx:247` 按 `editEmp` 是否为 null 切换 aria-label），用例只匹配新建态标签，故判红；「改模型 / 改权限档 → 保存 → 重开仍是新值」的主链路本次未跑到。详见失败详情 2。 |
-| TC-105 直接停用无进行中任务的员工：chatOpen 拒绝且会话不丢 | 失败 | 25s（超时中止） | 失败在「点禁用后出现含停用/禁用字样的 toast」：15s 内 `[class*="toast"]` 下没有任何匹配元素。查实现 `Employees.tsx:352-361`，禁用/启用**成功不弹 toast**（只有 `catch` 里才 toast「停用失败」），故该断言在正确实现下必然超时；「chatOpen 被拒 + 会话不丢」的断言本次未执行到。详见失败详情 3。 |
+| TC-104 运行设置改模型与权限档：保存后重开仍是新值 | **已修复 · 复跑通过** | 20s → 5.4s | 失败在「打开编辑面板」这一步：左栏「…」菜单点「设置（权限、模型、技能等）」后，断言 `aside[aria-label="新建数字员工"]` 可见，超时 15s 未出现。实测编辑态面板的标签是「编辑数字员工」（`EmployeeWizard.tsx:247` 按 `editEmp` 是否为 null 切换 aria-label），用例只匹配新建态标签，故判红；「改模型 / 改权限档 → 保存 → 重开仍是新值」的主链路本次未跑到。详见失败详情 2。<br>**【2026-11-09 修复】** 产品按新建/编辑切换 aria-label 是正确语义，不改产品；误判为**测试夹具定位器写死新建态**。已把 `e2e/support/dasep.ts#wizardOf` 改为同时匹配 `新建数字员工 / 编辑数字员工` 两种标签（同一修复同时解开 TC-126）。复跑 `TC-104` 通过（5.4s）：改模型 + 权限档 `read-only → workspace-write` 保存后重开仍是新值，RPC 回读一致。 |
+| TC-105 直接停用无进行中任务的员工：chatOpen 拒绝且会话不丢 | **已修复 · 复跑通过** | 25s → 4.2s | 失败在「点禁用后出现含停用/禁用字样的 toast」：15s 内 `[class*="toast"]` 下没有任何匹配元素。查实现 `Employees.tsx:352-361`，禁用/启用**成功不弹 toast**（只有 `catch` 里才 toast「停用失败」），故该断言在正确实现下必然超时；「chatOpen 被拒 + 会话不丢」的断言本次未执行到。详见失败详情 3。<br>**【2026-11-09 修复】** 判定为**产品缺陷**（启停成功后零反馈，用户只能靠很轻的行状态位变化猜结果）。已在 `Employees.tsx#toggleEmployeeStatus` 的成功分支补 `toast(「X」已停用/已启用, {kind:'success'})`，失败分支文案不变（TC-106 的「跑完再停用」仍走 catch）。改模块前端源码后必须跑 `dasep-modules/dasep-employee/frontend` 的 vite build —— dev 下 `frontend-modules.json` 伺服的是 **dist 产物**而非源码，直接改源码不生效（本次首轮复跑因此仍判红）。复跑 `TC-105` 通过（4.2s）：toast 出现、`status='disabled'`、`chatOpen` 被拒、原 `sessionId` 仍在。 |
 | TC-106 有进行中任务时停用被拒，员工保持 active | 失败 | 8s | 卡在造前置：`teamUpsert` 建群时带真人成员但未给 `userId`，服务端直接抛 `[dasep-storage] 真人成员必须提供 userId`，用例在 `employee.e2e.ts:335` 的 `expect(ok).toBe(true)` 判红，未执行到「有进行中任务时停用被拒、status 仍 active」。详见失败详情 4。 |
 | TC-107 直接删除在职员工被拦：提示先停用、数据完整 | 通过 | 6s | 对 `active` 员工直接 `remove` 被拒，错误文案为「还在职，请先停用再删除」；随后 `get` 回读该员工仍在、字段完整，未被误删。 |
 | TC-108 停用后删除成功，且群成员行被级联清理 | 失败 | 8s | 与 TC-106 同因：先建群造前置时 `teamUpsert` 报「真人成员必须提供 userId」，在 `employee.e2e.ts:383` 判红，未执行到「停用 → 删除成功 → 群成员行级联清理」。详见失败详情 4。 |
@@ -38,7 +41,7 @@
 | TC-119 任务板 15 秒自动刷新：状态变了不用手动刷新 | 失败 | 8s | 同一前置报错（`task-approval.e2e.ts:98`），未执行到自动刷新断言。详见失败详情 8。 |
 | TC-120 任务对话视图：头部「任务对话」+「返回」，发消息记在该任务时间线 | 失败 | 8s | 同一前置报错（`task-approval.e2e.ts:125`），未执行到任务对话视图断言。详见失败详情 8。 |
 | TC-125 叫停进行中任务：任务终止、后继任务解锁 | 失败 | 8s | 同一前置报错（`task-approval.e2e.ts:204`），未执行到叫停与后继解锁断言。详见失败详情 8。 |
-| TC-126 长期记忆开关：关闭后落库为 off、重开表单仍是 off | 失败 | 25s（超时中止） | 卡在展开「更多配置」：`expandAdvanced` 里 `locator.getAttribute()` 25s 超时（`support/dasep.ts:419`），后面的开关切换与落库校验都未执行。详见失败详情 10。 |
+| TC-126 长期记忆开关：关闭后落库为 off、重开表单仍是 off | **已修复 · 复跑通过** | 25s → 5.8s | 卡在展开「更多配置」：`expandAdvanced` 里 `locator.getAttribute()` 25s 超时（`support/dasep.ts:419`），后面的开关切换与落库校验都未执行。详见失败详情 10。<br>**【2026-11-09 修复】** 根因不是折叠控件，而是 `wizardOf` 只认新建态 aria-label，编辑态下整个 aside 定位不到 → `getAttribute` 空等超时（与 TC-104 同源）。产品 `EmployeeWizard.tsx:290` 的「更多配置」按钮确实带 `aria-expanded`，无需改产品；已随 `e2e/support/dasep.ts#wizardOf` 一并修正。复跑 `TC-126` 通过（5.8s）：长期记忆切 `off` 落库 `longTermMemory=false`，重开表单回显仍为 `off`；同批 `TC-126 关闭长期记忆后不再写记忆` 也通过。 |
 | TC-126 关闭长期记忆后不再写记忆：`distillMemory` 必须被拒 | 通过 | 6s | 员工 `longTermMemory=off` 时直接调 `distillMemory({employeeId,text})` 被拒，错误文案指向长期记忆未开启；开关为 `on` 的另一员工同参数可正常返回 `scopes`，说明拒否条件确实挂在开关上。 |
 | TC-128 IM 绑定入口打开二维码弹窗（扫码前只到这一步） | 失败 | 25s（超时中止） | 「更多功能 → IM绑定」能打开弹窗，但断言弹窗内存在 `img, canvas`（二维码）时 25s 未出现，用例主动报「IM 绑定弹窗里没有二维码（img/canvas）」。二维码疑似异步拉取未成功或渲染为其他节点。详见失败详情 10。 |
 | TC-130 新建常驻职责（每天 09:00）：列表回显 + 落库 | 失败 | 25s（超时中止） | 在「频率」下拉 `selectOption` 超时 25s（`memory-routine.e2e.ts:162`），职责未创建、列表与落库断言均未执行；该控件的实际形态与用例假设的 `select` 不符。详见失败详情 10。 |
@@ -47,6 +50,34 @@
 | TC-158 发布任务 → 指定数字员工：落板 + 已认领 + 立即叫醒 | 失败 | 8s | 前置建群失败（`task-board.e2e.ts:64`，真人成员缺 `userId`），未执行到落板 / 已认领 / 叫醒断言。详见失败详情 8。 |
 | TC-158 指定一个不属于任何群聊的员工：明确报错、不落板 | 失败 | 25s（超时中止） | 发布后等 `[class*="toast"]` 含「不属于任何群聊」，15s 内没有该元素；接口侧报错是否发生、文案是什么本次未捕获。详见失败详情 10。 |
 | TC-159 发布任务 → 指定群聊：落板待认领，负责人为空且不算待派发 | 失败 | 8s | 前置建群失败（`task-board.e2e.ts:112`），未执行到「落板待认领、负责人为空、不计入待派发」断言。详见失败详情 8。 |
+| TC-186 长会话「整组存不进顶层」：clamp 生效但落盘失败 | 通过 | 3.1s | 设置页把 `summary.maxChars` 填 8000（超上限）被 clamp 回显；保存后立刻显示「未保存」，且 `config.yml` 顶层**不出现** `longConversation` 段。查 `~/.dasep/logs/<date>/app.log` 得到稳定 ERROR：`dasep-config/set` 报「未知 key「longConversation」：不在 schema 中」。按现状断言（缺陷见失败详情 11）。 |
+| TC-187 隐式默认：缺省 `employeeModule.longConversation` 时按内置默认值工作 | 通过 | 217ms | 从 config.yml 摘掉该段后，`getEmployeeModuleSettings()` 回读仍为默认套餐（`feedTruncateChars=400`、`chatMessageMaxChars=2000`、`summary.maxChars=1200`、`retrieval.topK=5`），不因缺段而抛错或置空。 |
+| TC-188 显式覆盖：写回该段后按新值生效且即时可读 | 通过 | 374ms | 用文本方式改 config.yml 的 4 个键（`feedTruncateChars` / `chatMessageMaxChars` / `summary.maxChars` / `retrieval.topK`），不经缓存重读即为新值；越界值（`feedTruncateChars=5000`）被 clamp 到 4000。 |
+| TC-200 会话重建：默认双关不重建 / 开启后按轮次重建并交接 | 通过 | 4.6s（与 TC-201 合计） | 默认 `rebuildEnabled=false` 连发两条不换会话、不写 `rebuild_info`；开启后 `turn_count` 达标即换会话，`rebuild_info={from:旧sid,trigger:'turns',threshold:5,turns:5}`，新会话 `chat_kind='chat'`；交接文本含「【会话已重建】」「请这样继续：」，**不含**「【旧会话摘要】」「旧会话档案：会话 id」；旧会话消息条数不变（重建不清档）。<br>踩坑：`rebuildAfterTurns` 的 parse 下限是 **5**（`employee-settings.ts:762` `toInt(...,5,1000)`），填 1 会被夹成 5，所以造前置必须真的把 `turn_count` 拨到 5。 |
+| TC-201 重建交接失败回退：`rebuildSummaryEnabled=true` 但无模型 → 纯锚点 fail-open | 通过 | 同上 | 摘要必然失败时：投喂仍 `accepted=true`、会话仍被重建、交接退回纯锚点文本（不空投、不阻断）。 |
+| TC-215 串行链遇到「无负责人」后继：群里 @Lead 提示认领，不自动认领、再下游仍阻塞 | 通过 | 554ms | T2 无负责人故**不被自动认领**（`owner_id` 仍空、`status='pending'`），T3 仍被 T2 阻塞；日志命中「无负责人分支」。<br>踩坑①：`seedTaskState` 会 `revision+1`，验收前必须用 `api.tasksByIds` 现取 revision，否则 `TASK_TASK_STALE_REVISION`；②：`taskCreate` 建出来是 `dispatch_state='proposed'`（草案），`unblockDependents` 按设计跳过 proposed，要验解锁必须 `seedTaskState({dispatchState:'approved'})`。<br>群播报当前落不了群（缺陷见失败详情 12），故写成双分支：播报在则校验文案与 @Lead；不在则必须证明「发了被拒」。 |
+| TC-216 改派撤销求助：通知原被问 Lead、清空求助字段；边界①非 waiting 不误报 ②改派给 Lead 不重复通知 | 通过 | 2.4s | Lead 收到撤销（日志侧信道：投喂**不落** `dasep_session_message`）；`ask_state/ask_question/asked_to/asked_at` 全清、`owner_id` 换人、`claimed_at` 从改派时刻重算；改派给 Lead 本人不重复通知；求助已清后再改派不误报「已撤销」。 |
+| TC-223 teamChatSend 团队不存在：真人 / 员工两条路径都直接拒，且不落孤儿消息 | 通过 | 161ms | 两条路径都抛「团队不存在：…」（在分支之前就拒）；库里该 ghost team 的 `dasep_chat_message` = 0 行。 |
+| TC-226 能力白名单「在册」硬拒：拼错名被拒且不落库，组名 / 协作工具 / mcp 通过 | 通过 | 606ms | 拼错 `reed` 被服务端硬拒且**落库前**拒绝（`dasep_employee` 里该 name 0 行）；`fsRead` 展开为 `read/read_image/grep/glob`（原组名不保留）、`team_chat_say` 通过、`mcp__github__search` 通过（`mcp__*` 永远放行）。 |
+| TC-191 投喂截断参数化：改 `feedTruncateChars` 后投喂长度 / 群回执 / 审计三处同步 | 通过 | 894ms | `feedTruncateChars` 设 800 与 4000 各发一条 5250 字无 `@` 消息：审计 `chat/long-truncated` 的 `fed` = 800 / 4000 同步变化、`chars` 恒为全文 5250；群回执分别为「已转交 Lead 处理前 800 字」「前 4000 字」。<br>前置必须先把 `chatMessageMaxChars` 放开到 8000 —— 它是**拒绝**不是截断（>2000 字直接抛「聊天消息超长」，消息进不了库到不了投喂）。<br>另发现审计 `mode` 恒为 `none`（缺陷见失败详情 13）。 |
+| TC-192 长消息摘要兜底默认关 + compaction 三件套装配 | 通过 | 14ms | `longMessageFallback=false`（关态 = 硬截断，TC-191 的 `mode` 已交叉印证）；profile patch 顶层有 `- id: compaction-basic / command-compact / tool-result-pruner` 三条覆盖行各 1 份、均 `disabled: false`，参数 `thresholdRatio 0.8` / `headroomTokens 2048` / `maxTokens 4096` / `retainRatio 0.16`，`retainTokens` **故意不写**（避免假开关），`tool-result-pruner` 为字符档 8192/4096/1024。<br>文档口径已过时：2026-11-06「方案 B」起不再往 preset 里注入 compaction 子行（preset 从未激活），改为 patch 顶层 id 覆盖（缺陷 14 记录该文件被反复叠加）。 |
+| TC-205（默认关）主程序蒸馏不写盘：顶层段写不进 → `memory.enabled` 恒关 | 通过 | 3.1s | `config.yml` 顶层确实**没有** `longConversation` 段（缺陷 11 的另一面：主程序侧整组无法持久化），故主程序侧 `memory.enabled` 恒为默认关；`~/.dasep/storage/MAIN.md` 存在但**是空文件**（0 字节，从未蒸馏），无对话时 1.2s 观察窗口内 mtime 不变（没有钩子在空转写盘）。<br>「开启后合并去重」需真实轮次，见 fixme。 |
+| TC-208 team 会话收口：同群恒一条映射（UPSERT 不累积），删群硬删映射/消息，task 会话置 closed | 通过 | 1.5s | 同群同员工两次写映射后仍 1 行、`session_id` 换成新的（UPSERT 语义 ✔）；`teamRemove` 后 team 映射 0 行、`dasep_chat_message` 0 行、`~/.dasep/employee/teams/<teamId>/` 不存在；**对照** task 会话没被硬删、`status='closed'`（取证口径 ✔）；审计 `team/admin-remove` 的 `teamSessionsRemoved=1`、`cleanedSessions=1`。<br>两处只能按现状断言：① `sessionRestart(chatKind='team', teamId)` **丢弃 sessionKey**（缺陷 15），故真实 team 映射行用 `execDb` 造等价数据；② 该审计的 `team_id` 恒 NULL（缺陷 16），只能按 `target` 查。 |
+| TC-212 删员工：会话映射按 `employee_id` 级联清空 / SELF.md 状态目录移除 / 主程序镜像不受影响 | 通过 | 637ms | 造单聊会话 + team 维度映射 + **等价前置的个人状态目录**（`~/.dasep/employee/employees/<id>/SELF.md` 与 `notes/tmp.txt`，真实环境由蒸馏产出）后停用并删员工：员工会话映射 0 行（FK 级联 ✔）、`dasep_main_session` 镜像行数前后一致（没被误清 ✔）、**整个状态目录已被移除**（`removeEmployeeStateDir` 真生效，目录连同子文件一起消失 ✔）。 |
+| TC-245 九态判定与中文标签统一：叫停 / 死信都不算「已完成」 | 通过 | 1.4s | 九种态各造一行真库任务，喂前端唯一判定口径 `taskPhase()`：九行落成九个互不相同的 phase（`completed/cancelled/dead_letter/submitted/dispatch/waiting/rework/pending/in_progress`），标签表恰好 9 项且「已叫停」「已转死信」与「已完成」区分；`TaskBoard.tsx` / `TaskListPanel.tsx` 都从 `./task-status` 引同一套（源码级防漂移）。<br>口径说明：三处展示共用同一函数，故按「真实库行 + 该函数」验证等价，不逐页面点（避免分页干扰，见 TC-245 早前 UI 版失败）。 |
+| TC-246 终态任务拒绝改派：叫停 / 死信 / 已完成三种各自准确提示 | 通过 | 616ms | 三种终态分别改派，报错文案各自准确：`任务已叫停，不能再改派。` / `任务已转死信（需人工介入），不能再改派。` / `任务已完成，不能再改派。`（seed 后必现取 revision）；另造「前置被叫停 + 后继已批准有负责人」→ 后继仍 `pending`（叫停没被当成完成去解锁）。<br>known-gap：文档第 1 点「忙闲选人是否躲着叫停者」走员工 `task_assign`/matcher，无 RPC 出口，需模型轮次。 |
+| TC-247 V3 迁移后的库形状：五 status CHECK / 时间列回填 / 索引齐全 / 无残表 | 通过 | 68ms | `dasep_task` 建表 DDL 的 CHECK 含五个状态值；`activity_at` / `state_changed_at` 两列存在且**全库无 NULL**（回填已完成）；索引 ≥7 个；无 `dasep_task_old*` 残表；全库 status 分布合法（无乱值）。<br>known-gap：本条验「迁移后的终态形状」，升级过程本身（旧库→新库回填）需另建临时库跑一次迁移才能正向验。 |
+| TC-241 非任务型标题不再催办且历史数据一字不动（真任务照常催办） | 通过 | 30.8s | 造两条 `in_progress` 并都拨到 stale 档（activity 停 30min）：标题「@小测 在不在」→ `looksLikeTask=false` → `classifyIntent` 无模型回 `chat` → **跳过催办**；标题含派活动词的对照任务同一轮被催 → 证明巡检真跑了。僵尸任务 `status/owner_id/activity_at/updated_at/revision` 前后完全一致（不自动 cancel、不回收），该任务无 `task/sla-stale` 审计；`app.log` 有 `slaNonTask` 跳过记录且带该 taskId。 |
+| TC-233 自动入群失败有可见回执，且不阻断后续派活（同人只提示一次） | 通过 | 1.1s | 群配额压到 `maxEmployees/maxMembers = 1`（已被群内 1 人占满）→ @ 群外员工：群里出现「「X」未能自动加入本群（…）。这次仍会尝试派活，但他不会出现在成员列表里，请到群管理手动添加或检查团队配额。」；任务**照常落板**（负责人=群外员工）；成员表确实没加进去（回执说的实话）；同类回执只 1 条（`joinWarned` 去重）。 |
+| TC-236 意图模型不可用时回落确定性规则（闲聊不建板 / 派活建板 + 日志留痕） | 通过 | 1.6s | 当前 `router.model` 为空 = 天然的「模型不可用」态：`@X 在不在` 不落板（0 条任务），`@X 整理本周客流，导出 CSV` 落 1 条；`app.log` 有 `intentFallback` 回落 warn；两条消息都正常落库（主流程没被模型失败打断）。 |
+| TC-194 记忆面成本月度聚合口径（同月同员工同 action 合并计数 / token 求和 / 非 memory 事件不计入） | 通过 | 320ms | 造 4 条等价审计行（检索 2 次、摘要 1 次、1 条 `team/admin-upsert` 干扰行）→ `employee/memoryCost` 聚合：类别恰好两类、检索行 `calls=2 / inputTokens=400 / outputTokens=80`、摘要行单独一行、`team/admin-upsert` 被 `action LIKE 'memory/%'` 过滤掉；月份桶=本地月；上月查询为 0；`action` 精确过滤生效；非法 `month='2026-13'` 被硬拒「month 必须为 YYYY-MM 形式」。<br>known-gap：「第 N 轮问答 · 输入 X.XXk / 输出 Y.YY tok」的数值真实性与「真实 usage / 估算」区分展示需真实轮次（见 TC-194b 只验结构同源）。 |
+| TC-194b 双端推理链路标题同源（单一实现 + 公共面再导出） | 通过 | 7ms | `dasep-common/src/utils/turn-token-summary.ts` 存在且含 input/output token 字段；`dasep-common/src/ui/index.ts` 再导出它（双端都从公共面取，不存在各写一套）。 |
+| TC-251 模型自动压缩完全静默（群里不写 compacted / 单聊不画分隔线 / 只留日志） | 通过 | 33ms | 四条判据：① 后端 `compact-checkpoint` 分支**只落 info 日志**（「上下文自动压缩完成（静默，不产生对话消息）」），分支内不出现任何写对话动作（appendChat / chatStore / insertChatMessage / addSystemStatus / say）；② 单聊只放行 `origin === 'manual'` 才画分隔线；③ 群聊遇到 `agentStatus.kind === 'compacted'` 的历史行直接 `return null`；④ 全库 `dasep_chat_message` 无 `"kind":"compacted"` 状态行。<br>known-gap：「压缩后继续对话上下文确实变短」需真触发一次压缩（见 §46 251 原文），无模型跑不了。 |
+| TC-252 手动 `/compact` 仍可见（单聊画线 / 主程序按 sourceCommandId 判 manual） | 通过 | 13ms | 单聊过滤条件就是 `c.origin === 'manual'`（手动可见、auto 不可见的分流点）；主程序投影 `hasCommandId ? "manual"`；auto 压缩被投成执行块节点（`if (origin === "auto" && current !== null)`）而非时间线分隔线；旧数据无 origin 时因只认字符串 `'manual'` 而天然不画，且断言过滤条件**没有被**放宽成 `origin !== 'auto'`。 |
+| TC-262 单聊任务（`originKind='chat'`）SLA 只发单聊催办 / 不进群 / 不自动回收 | 通过 | 1.2m | 把自己的任务改成 `origin_kind='chat'` 并拨到 overdue 档（60min）→ 出现 `task/sla-overdue-dm` 审计（带 `channel:'dm'`）；群聊时间线**没有任何**提到该任务的消息（来源隔离 ✔）；任务仍 `in_progress`、负责人未清空（**不回收** —— 单聊没有待认领池）；同群普通任务同一档确实收到 `task/sla-overdue-release`（证明巡检真跑了）；`app.log` 有 `slaDmNudge`。<br>踩坑留档：标题必须含派活动词，否则先被 §44 的「非任务闸门」判 chat 跳过（TC-241 的同一闸门）。<br>known-gap：「单聊回话刷 `activity_at`」需真实单聊轮次回复（`touchDmTaskActivity`），无模型跑不了。 |
+| TC-207 context_mode 下线：表单无控件 / 提示词不透出 / 列与历史值保留 | 通过 | 4.7s | 员工编辑表单里找不到「上下文模式 / fresh / windowed」三档控件；后端提示词模板不出现「上下文模式：」文案行；`dasep_employee.context_mode` **列仍在**（预留）且已有员工的历史值（含 `windowed`）**原样保留**、未被清空。 |
+| TC-209 删单条群消息 → FTS 行物理消失、未删消息仍保留 | 通过 | 326ms | 群里发两条可检索消息 → 删其中一条（`teamChatDelete`）→ `dasep_longconv_fts` 里被删那条的 `source='chat'` 行**物理消失**（不是 LEFT JOIN 兜底），未删那条的 FTS 行仍在。 |
+| TC-211 删群 → 聊天室消息 / chat FTS / team 会话映射全清（无孤儿） | 通过 | 301ms | 造群消息 + team 映射后 `teamRemove`：`dasep_chat_message` 该群 0 行、`dasep_longconv_fts` 该群 `source='chat'` 0 行、`dasep_employee_session` team 维度 0 行 —— 三类资产无孤儿残留（`deleteFtsByTeam` 先于级联清）。<br>注：团队摘要缓存清空这一支依赖「真跑过一次群摘要」，无模型造不出，另见 §34。 |
 
 ## 失败详情
 
@@ -132,6 +163,62 @@
 
 - 证据：`test-results/employee.e2e.ts-TC-132-.../`、`memory-routine.e2e.ts-TC-126-.../`、`TC-128-.../`、`TC-130-.../`、`task-board.e2e.ts-TC-158-指定一个不属于任何群聊的员工：明确报错、不落板/`；原始日志 `artifacts/e2e-runs/batch3.txt`
 
+### 11. TC-186「设置-通用 · 长会话」整组存不进 config.yml
+
+| 项 | 内容 |
+| --- | --- |
+| 现象 | 设置页保存后立刻回显「未保存」；`config.yml` **顶层不出现** `longConversation` 段（员工侧 `employeeModule.longConversation` 不受影响） |
+| 证据 | `~/.dasep/logs/<date>/app.log` 稳定 ERROR：`dasep-config/set` → 「配置校验失败，已整体拒绝写入：**未知 key「longConversation」：不在 schema 中**」 |
+| 根因方向 | `dasep-storage` 的 desktop-config schema 没注册顶层 `longConversation` 键（`setLongConversationConfig` 走 `client.setDesktopConfig({ longConversation })`） |
+| 用例口径 | TC-186 按现状断言（clamp 生效 + 「未保存」+ 文件不新增）；修好后改为断言 `longConversation.summary.maxChars: 8000` 落盘 |
+| 影响 | 主程序侧长会话整组配置（摘要 / 检索 / 投喂）在 UI 上不可持久化；员工侧走 `employeeModule` 无此问题 |
+
+### 12. 任务结算播报全部落不了群（`senderId: 'system'` 被拒）
+
+| 项 | 内容 |
+| --- | --- |
+| 现象 | 验收通过 / 打回、后继任务解锁、认领提示这一整类「系统播报」**群里一条都看不到**，但任务状态本身已正确落库 |
+| 证据 | `employee-task-settle.ts#say()` 用 `chat.send({ senderKind:'employee', senderId:'system', senderName:'任务看板' })` → chat-store 抛「**员工发件人必须为 UUID: system**」；异常被 best-effort `catch` 吞成 WARN `收尾播报失败（最佳努力，状态已落库）`，故外部只表现为「静默没播」 |
+| 影响面 | 凡依赖「结算播报」判定的用例（§27 五 tab 播报类、§40 其余播报类）都要按同口径处理 |
+| 用例口径 | TC-215 写成双分支：播报在 → 校验文案与 `@Lead`；播报不在 → 必须证明是「发了被拒」（同时命中失败 WARN 与 UUID 报错串），而不是「压根没发」 |
+| 修法方向 | `say()` 改走 human/system 发送通道，或 chat-store 放行 `system` 发件人 |
+
+### 13. TC-191 审计 `mode` 恒为 `none`（截断分支没置 `truncate`）
+
+| 项 | 内容 |
+| --- | --- |
+| 现象 | 硬截断路径写入审计 `chat/long-truncated` 的 `detail_json.mode` 恒为 `'none'`（只有摘要兜底成功才置 `'summary'`） |
+| 证据 | `employee-rpc.ts:1812` `let feedMode: 'truncate'|'summary'|'none' = 'none'`，1813-1834 只在 summary 分支赋值 `'summary'`，截断路径从未赋 `'truncate'`；实测两条消息（`fed=800` / `fed=4000`）的 `mode` 都是 `none` |
+| 影响 | 事后按 `mode` 统计「有多少条被截断」会全漏；`fed` 与 `chars` 本身正确 |
+| 用例口径 | 断言现状 `mode='none'` 并标 known-defect；修好后改成 `toBe('truncate')` |
+
+### 14. `cordis.patch.yml` 注释块每次启动叠加一份（幂等性，疑似）
+
+| 项 | 内容 |
+| --- | --- |
+| 现象 | 「压缩三件套：顶层装配（2026-11-06 方案 B）」那段注释当前在文件里出现 **26 份**（行 335-438 全是重复），文件 23KB；而真正的 `- id:` 覆盖行仍各 1 份 |
+| 根因方向 | `dev-all` 的 `readUnmanagedRows` 把 dev-all 自己写的这段注释当成「用户未托管行」原样保留 → 每轮重写再追加一份，自我吸收 |
+| 影响 | 功能不受影响（`- id:` 唯一），但文件无界增长、diff 噪音大 |
+| 用例口径 | TC-192 断言 `> 1`（按现状）并注明修好后收紧成 `toBe(1)`；未定性为缺陷，待确认是否另有消费方依赖这些注释 |
+
+### 15. `sessionRestart(chatKind='team')` 丢弃 `sessionKey`，落出空 key 的孤儿 team 映射
+
+| 项 | 内容 |
+| --- | --- |
+| 现象 | 传 `{employeeId, chatKind:'team', sessionKey:<teamId>}` 调 `employee/sessionRestart`，返回的 `sessionKey` 是**空串**，库里落一行 `chat_kind='team' AND session_key=''` 的映射 |
+| 证据 | `employee-session-service.ts:1099` `const key = chatKind === 'task' ? requireTaskId(sessionKey) : ''` —— 只有 task 维度保留 key，team/chat/test 一律置空；实测 RPC 返回 `sessionKey:""`，库内该员工只有 `{chat_kind:'team', session_key:''}` 一行 |
+| 影响 | 真实 team 映射的 key 是 teamId（历史 6 条 team 行全是团队 UUID），`getActive(employeeId,'team',teamId)` 永远读不到这条空 key 行 → 下次真投喂会再建一条，同群两条 team 会话（新的那条永远管不到）；且 `removeAllTeamSessions` 只按 teamId 删，这条空 key 行**删群后仍在**，成为永久孤儿 |
+| 用例口径 | TC-208 断言现状（`sessionKey=''`、空 key 行存在、删群后仍残留）并标 known-defect；真实映射行改用 `execDb` 造等价数据验下游清理；修好后改成直接走 `sessionRestart('team', teamId)` 并断言 key=teamId |
+
+### 16. `team/admin-remove` 审计的 `team_id` 恒为 NULL（只落在 `target`）
+
+| 项 | 内容 |
+| --- | --- |
+| 现象 | `dasep_audit` 里 `action='team/admin-remove'` 的行 `team_id` 全是 NULL，团队 id 只在 `target` 列；同为团队管理的 `team/admin-upsert` 却正常写了 `team_id` |
+| 证据 | `employee-rpc.ts:1029` `auditLog({ actorKind:'human', employeeId:null, userId:..., action:'team/admin-remove', target: id, detailJson:... })` —— **没传 `teamId`**；实测按 `team_id=<该群>` 查 0 行，按 `target=<该群>` 查命中且 `detail` 里 `teamSessionsRemoved=1` |
+| 影响 | 团队管理页 / 排查按 `team_id` 过滤删群审计会全漏（`upsert` 与 `remove` 口径不一致） |
+| 用例口径 | TC-208 改按 `target` 查并标 known-defect；修好后改回 `team_id = ?` |
+
 ## 未执行 / 跳过 / 作废
 
 ### 跳过（模型门控：本次未开 `E2E_WITH_MODEL`，代码本身可跑）
@@ -169,7 +256,7 @@
 | TC-160 单聊直接发消息按 `classifyIntent` 分流（§28） | 未实现 | 口径已变，需按 §47 重写 |
 | TC-161 群聊 @ 与「发布任务」等价、重复 @ 幂等（§28） | 未实现 | 需真实模型判定意图 |
 
-### 未实现（`pending.e2e.ts` 按模块登记，共 122 条）
+### 未实现（`pending.e2e.ts` 按模块登记，共 111 条）
 
 | 用例范围 | 模块 | 阻塞原因 |
 | --- | --- | --- |
@@ -183,20 +270,19 @@
 | TC-168～176 | §30 Router（意图路由） | 模型 |
 | TC-177～180 | §31 会话日志安全 | 模型 |
 | TC-181～185 | §32 健壮性 | 故障注入 |
-| TC-186～188 | §33 长会话配置 | 模型 |
-| TC-189～192 | §34 群聊摘要与截断 | 模型 |
-| TC-193～194 | §35 记忆计费 | 模型 |
+| TC-189～190 | §34 群聊摘要（三级形态 / 回退与缓存失效） | 模型（191/192 已落地） |
+| TC-193 | §35 记忆计费（三类事件真触发 + 估算口径） | 模型（194/194b 已落地） |
 | TC-195～199 | §36 镜像与 FTS | 故障注入 |
-| TC-200～202 | §37 重建交接 | 故障注入 |
-| TC-203～206 | §38 主程序长期记忆 | 模型 |
-| TC-207～213 | §39 P2 治理 | 故障注入 |
-| TC-214～226 | §40 第二轮健壮性 | 故障注入 |
+| TC-201b、TC-202 | §37 重建交接（真摘要形态 / 预算 · 计费审计） | 模型（200/201 已落地） |
+| TC-203、TC-204、TC-205（开启后） | §38 主程序长期记忆（镜像 / 检索注入 / 蒸馏合并） | 模型 |
+| TC-210、TC-213 | §39 P2 治理（207 / 208 / 209 / 211 / 212 均已落地并通过） | 宿主 / 环境搭建 |
+| TC-214、217～222、224、225 | §40 第二轮健壮性（其余） | 故障注入（215/216/223/226 已落地） |
 | TC-227～231 | §41 删除链路 UI 回归 | 模型 |
-| TC-232～238 | §43 群聊任务判定 | 模型 |
-| TC-239～244 | §44 助理 SLA | 时间窗口 |
-| TC-245～250 | §45 任务终态（九 phase / 五 status 逐态核对） | 模型 |
-| TC-251～256 | §46 模型压缩 / 异常 | 故障注入 |
-| TC-257～271 | §47 单聊 / IM 分流 | 模型 |
+| TC-238 | §43 群聊任务判定（闲聊不塞正在跑的任务会话） | 模型（232/233/234/235/236/237 已落地） |
+| TC-239、TC-240 | §44 助理 SLA（真唤醒回应 / 唤醒失败回执） | 模型（242/243/244/241 已落地） |
+| TC-248～250 | §45 交付物校验三档（soft / strict / off） | 模型（245/246/247 已落地） |
+| TC-253～TC-256 | §46 模型压缩 / 异常展示 / 链路日志 | 故障注入 / 模型（251/252 已落地） |
+| TC-261、TC-264～271 | §47 单聊 / IM 分流（262 已落地） | 模型 / IM |
 
 ### 作废 / 缺号
 
